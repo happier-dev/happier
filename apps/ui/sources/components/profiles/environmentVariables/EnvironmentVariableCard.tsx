@@ -222,6 +222,7 @@ export function EnvironmentVariableCard({
             }
             return emptyValue; // unset
         }
+        if (machineId && machineEnvPolicy !== null) return t('common.unknown');
 
         // Fallback (no machine context / older daemon): best-effort preview.
         if (hideValueInUi) {
@@ -291,12 +292,12 @@ export function EnvironmentVariableCard({
                 </Text>
             )}
         </View>
-    ) : (Boolean(effectiveSourceRequirement?.useSecretVault) ? (
+    ) : (onPickDefaultSecretForSourceVar ? (
         <Pressable
             testID={testIDPrefix ? `${testIDPrefix}-secret` : undefined}
             accessibilityRole="button"
             accessibilityLabel={t('profiles.environmentVariables.card.defaultSecretLabel')}
-            onPress={() => onPickDefaultSecretForSourceVar?.(requirementVarName)}
+            onPress={() => onPickDefaultSecretForSourceVar(requirementVarName)}
             style={({ pressed }) => ({ opacity: pressed ? motionTokens.press.opacitySubtle : 1 })}
         >
             <View style={styles.valueRowContent}>
@@ -342,10 +343,12 @@ export function EnvironmentVariableCard({
 
                     {(!hideValueInUi && machineId && remoteVariableName.trim() !== '') && (
                         <View style={styles.machineStatusContainer}>
-                            {isMachineEnvLoading || remoteEntry === undefined ? (
+                            {isMachineEnvLoading ? (
                                 <Text style={[styles.secondaryText, styles.machineStatusLoading]}>
                                     {t('profiles.environmentVariables.card.checkingMachine', { machine: machineLabel })}
                                 </Text>
+                            ) : remoteEntry === undefined ? (
+                                <Text style={[styles.secondaryText, styles.machineStatusLoading]}>{t('common.unknown')}</Text>
                             ) : (remoteEntry.display === 'unset' || remoteValue === null || remoteValue === '') ? (
                                 <Text style={[styles.secondaryText, styles.machineStatusWarning]}>
                                     {remoteValue === '' ? (
@@ -494,6 +497,7 @@ export function EnvironmentVariableCard({
                         showChevron={false}
                         rightElement={(
                             <Switch
+                                testID={testIDPrefix ? `${testIDPrefix}-required` : undefined}
                                 value={Boolean(effectiveSourceRequirement?.required)}
                                 onValueChange={(next) => {
                                     if (!onUpdateSourceRequirement) return;

@@ -8,6 +8,7 @@ import { parseProviderManualModelInput } from '@happier-dev/protocol/providers/m
 import { readOwnRecordValue } from '@happier-dev/protocol/providers/ownRecordValue';
 import { projectAccountProviderConnectionModelsV1 } from '@happier-dev/protocol/providers/catalog/accountModelProjectionV1';
 import { projectProviderModelGenerationSettings } from '@happier-dev/protocol/models/descriptor';
+import type { CapabilitySupport } from '@happier-dev/protocol/providers/capabilities/v1';
 import { parseProviderModelContextWindow } from '../ProviderModelContextWindowField';
 import type { ProviderReasoningEffortLevelV1 } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ModelVisibilityRefV1 } from '@happier-dev/protocol/providers/model-selection';
@@ -73,6 +74,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
     const [editorOpen, setEditorOpen] = React.useState(input.startAdding === true);
     const [manualModelText, setManualModelText] = React.useState('');
     const [manualContextWindowText, setManualContextWindowText] = React.useState('');
+    const [manualImageInput, setManualImageInput] = React.useState<CapabilitySupport>('unknown');
     // Tiers the models being added declare; none declares none.
     const [manualEffortLevels, setManualEffortLevels] = React.useState<readonly ProviderReasoningEffortLevelV1[]>([]);
     // The one manual model being edited; null while adding new models.
@@ -103,7 +105,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         }) : catalog.models;
     }, [catalog.models, declaredManualModels, input.declarationContext, savedConnection, savedVisibility]);
     const catalogCount = useProviderConnectionCatalogCount({
-        serverId, declarationContext: input.declarationContext, connectionId, enabled: enabled && input.active !== false,
+        scope: addressedScope, declarationContext: input.declarationContext, connectionId, enabled: enabled && input.active !== false,
         models, retainedModelCount: connection?.runtime?.modelCount,
     });
     // The Account's declaration and saved revision remain available when a vendor catalog cannot be read.
@@ -142,6 +144,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
     const discardManualModelDraft = React.useCallback(() => {
         setManualModelText('');
         setManualContextWindowText('');
+        setManualImageInput('unknown');
         setManualEffortLevels([]);
         setEditingModelId(null);
         setGenerationModelId(null);
@@ -407,6 +410,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
                 models: parsed.accepted.map((id) => ({
                     id,
                     ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
+                    ...(manualImageInput === 'unknown' ? {} : { imageInput: manualImageInput }),
                     ...(manualEffortLevels.length > 0 ? { reasoningEffortLevels: [...manualEffortLevels] } : {}),
                 })),
             }, async () => { await addManualModels(contextWindowTokens); });
@@ -416,6 +420,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
             if (parsed.rejected.length === 0) {
                 setManualEffortLevels([]);
                 setManualContextWindowText('');
+                setManualImageInput('unknown');
             }
             setEditorOpen(parsed.rejected.length > 0);
             setEditorError(parsed.rejected.length > 0
@@ -425,12 +430,13 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         } finally {
             if (accountStillCurrent()) setSavingManualModels(false);
         }
-    }, [accountStillCurrent, connectionRevision, connectionId, declaredManualModels, machineId, manualEffortLevels, manualModelText, models, runModelSettingsMutation, savingManualModels]);
+    }, [accountStillCurrent, connectionRevision, connectionId, declaredManualModels, machineId, manualEffortLevels, manualImageInput, manualModelText, models, runModelSettingsMutation, savingManualModels]);
 
     const editingModel = editingModelId === null ? null
         : declaredManualModels?.find((model) => model.id === editingModelId) ?? null;
     const editingModelDirty = editingModel !== null
         && (contextWindowText !== String(editingModel.contextWindowTokens ?? '')
+            || manualImageInput !== (editingModel.imageInput ?? 'unknown')
             || manualEffortLevels.join() !== (editingModel.reasoningEffortLevels ?? []).join());
     const updateManualModel = React.useCallback(async (contextWindowTokens?: number): Promise<boolean> => {
         if (!accountStillCurrent() || connectionRevision === null || savingManualModels || !editingModel) return false;
@@ -446,6 +452,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
                     id: editingModel.id,
                     ...(editingModel.name ? { name: editingModel.name } : {}),
                     ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
+                    ...(manualImageInput === 'unknown' ? {} : { imageInput: manualImageInput }),
                     ...(manualEffortLevels.length > 0 ? { reasoningEffortLevels: [...manualEffortLevels] } : {}),
                 }],
             }, async () => { await updateManualModel(contextWindowTokens); });
@@ -455,7 +462,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         } finally {
             if (accountStillCurrent()) setSavingManualModels(false);
         }
-    }, [accountStillCurrent, connectionRevision, connectionId, discardManualModelDraft, editingModel, machineId, manualEffortLevels, runModelSettingsMutation, savingManualModels]);
+    }, [accountStillCurrent, connectionRevision, connectionId, discardManualModelDraft, editingModel, machineId, manualEffortLevels, manualImageInput, runModelSettingsMutation, savingManualModels]);
 
     // Generation settings: the output allowance a model may write per reply. The saved value is the
     // connection's own explicit setting (never a default), read from the Account catalog.
@@ -493,8 +500,13 @@ export function useProviderConnectionModelsSection(input: Readonly<{
             return false;
         }
         const exceedsReplyAllowance = reportedReplyAllowance !== undefined && allowance > reportedReplyAllowance;
-        const editorCannotUseAllowance = usesEditorOutputAllowance && generationDescriptor !== undefined
-            && !isFileEditorAiSuggestionModel(projectProviderModelGenerationSettings(generationDescriptor, { maxTokens: allowance }));
+        const projectedEditorModel = generationDescriptor && usesEditorOutputAllowance
+            ? projectProviderModelGenerationSettings(generationDescriptor, { maxTokens: allowance })
+            : null;
+        const editorCannotUseAllowance = projectedEditorModel && (
+            (projectedEditorModel.inlineCompletion && !isFileEditorAiSuggestionModel(projectedEditorModel, 'inline'))
+            || (projectedEditorModel.nextEdit && !isFileEditorAiSuggestionModel(projectedEditorModel, 'nextEdit'))
+        );
         if (exceedsReplyAllowance || editorCannotUseAllowance) {
             setEditorError(t('settingsProviders.models.outputAllowanceTooLarge'));
             return false;
@@ -518,7 +530,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
     // A typed manual-model draft is unsaved work; the hosting page joins it to
     // its unsaved-changes guard.
     manualDraftDirtyRef.current = generationModelId !== null ? outputAllowanceDirty
-        : editingModelId === null ? manualModelText.trim().length > 0 || contextWindowText.length > 0 : editingModelDirty;
+        : editingModelId === null ? manualModelText.trim().length > 0 || contextWindowText.length > 0 || manualImageInput !== 'unknown' : editingModelDirty;
 
     const removeManualModel = React.useCallback(async (removeConnectionId: string, modelId: string) => {
         if (!accountStillCurrent() || connectionRevision === null || removeConnectionId !== connectionId) return;
@@ -613,6 +625,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         contextWindowError,
         manualModelText,
         manualContextWindowText,
+        manualImageInput,
         manualEffortLevels,
         editingModel,
         editingModelDirty,
@@ -640,6 +653,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
                     setEditingModelId(null);
                     setManualEffortLevels([]);
                     setManualContextWindowText('');
+                    setManualImageInput('unknown');
                 }
                 setGenerationModelId(null);
                 setOutputAllowanceText(null);
@@ -661,6 +675,10 @@ export function useProviderConnectionModelsSection(input: Readonly<{
             setManualEffortLevels(levels);
             setEditorError(null);
         },
+        onManualImageInputChange: (imageInput: CapabilitySupport) => {
+            if (!accountStillCurrent()) return;
+            setManualImageInput(imageInput);
+        },
         onEditManualModel: (editConnectionId: string, modelId: string) => {
             const declared = declaredManualModels?.find((model) => model.id === modelId);
             if (!accountStillCurrent() || editConnectionId !== connectionId || !declared) return;
@@ -669,6 +687,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
             setContextWindowError(null);
             setEditingModelId(modelId);
             setManualContextWindowText(String(declared.contextWindowTokens ?? ''));
+            setManualImageInput(declared.imageInput ?? 'unknown');
             setManualEffortLevels(declared.reasoningEffortLevels ?? []);
             setEditorOpen(true);
         },
@@ -676,6 +695,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
             if (!accountStillCurrent() || editConnectionId !== connectionId) return;
             setManualModelText('');
             setManualContextWindowText('');
+            setManualImageInput('unknown');
             setManualEffortLevels([]);
             setEditingModelId(null);
             setEditorError(null);

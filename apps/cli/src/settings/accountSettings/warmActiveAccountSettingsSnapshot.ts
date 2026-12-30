@@ -1,4 +1,5 @@
 import type { StoredCredentials } from '@/persistence';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { logger as defaultLogger } from '@/ui/logger';
 
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from './activeAccountSettingsSnapshot';
@@ -41,6 +42,8 @@ export async function warmActiveAccountSettingsSnapshotBestEffort(params: Readon
   notificationChannels?: 'background' | 'skip';
   signal?: AbortSignal;
 }>): Promise<boolean> {
+  // The installed credential cannot read Account settings from Home.
+  if (readRestrictedMachineCredentialScope(params.credentials.token) !== undefined) return false;
   const logger = params.logger ?? defaultLogger;
   try {
     const getActiveSnapshot =

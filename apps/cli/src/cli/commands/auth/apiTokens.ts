@@ -5,6 +5,7 @@ import type { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/
 import type { StoredCredentials } from '@/persistence';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 class ApiTokenCommandError extends Error {
   constructor(
@@ -19,7 +20,7 @@ class ApiTokenCommandError extends Error {
       api_token_id_conflict: 'The generated token ID already exists. Retry creation to generate a new ID.',
       credential_authentication_evidence_limit: 'This credential has too many authentication facts to copy safely. Re-authenticate with only the required method, then create the token again.',
       credential_authentication_evidence_unavailable: 'This signed-in credential has no current authentication evidence to authorize for unattended Team access. Re-authenticate with the required method, then create the token again.',
-      not_authenticated: 'Run happier auth login for the selected Home first.',
+      not_authenticated: `Run ${readCliToolName()} auth login for the selected Home first.`,
       present_user_required: 'Use a present-user Account sign-in for the selected Home to manage API tokens.',
       api_token_operation_failed: 'The API-token operation failed. Open API tokens in Account settings for the selected Home to review the token list before trying again.',
       cancelled: 'The API-token operation was cancelled before creation began.',
@@ -62,33 +63,23 @@ async function unwrap(result: ActionExecuteResult): Promise<unknown> {
 }
 
 type OpenedAccountApiTokenSummaryV1 = Omit<AccountApiTokenSummaryV1, 'label'> & Readonly<{
-  label: string;
+  label: string | null;
 }>;
 
-async function accountContentPrivateKey(credentials: StoredCredentials): Promise<Uint8Array | null> {
-  const { deriveCliPrivateLabelAccountKey } = await import('@/api/privateLabels');
-  return deriveCliPrivateLabelAccountKey(credentials.encryption);
-}
-
-async function openTokenLabels(
-  tokens: readonly AccountApiTokenSummaryV1[],
+async function openTokenLabel(
+  token: AccountApiTokenSummaryV1,
   credentials: StoredCredentials,
   accountContentEncryptionMode: AccountEncryptionCurrentnessResponse['mode'],
-  options?: Readonly<{ recoveredAccountKey?: Uint8Array; history?: ResourceDataKeyHistory }>,
-): Promise<readonly OpenedAccountApiTokenSummaryV1[]> {
+  history?: ResourceDataKeyHistory,
+): Promise<string | null> {
   const { openCliPrivateLabelForAccount } = await import('@/api/privateLabels');
-  return Promise.all(tokens.map(async (token) => {
-    const label = await openCliPrivateLabelForAccount({
-      binding: { entity: 'account_api_token', field: 'label', id: token.tokenId },
-      label: token.label,
-      readPolicy: { kind: 'account-owned', contentEncryptionMode: accountContentEncryptionMode },
-      encryption: credentials.encryption,
-      ...(options?.recoveredAccountKey ? { accountKey: options.recoveredAccountKey } : {}),
-      ...(options?.history ? { history: options.history } : {}),
-    });
-    if (!label) throw new ApiTokenCommandError('private_label_unavailable');
-    return { ...token, label };
-  }));
+  return openCliPrivateLabelForAccount({
+    binding: { entity: 'account_api_token', field: 'label', id: token.tokenId },
+    label: token.label,
+    readPolicy: { kind: 'account-owned', contentEncryptionMode: accountContentEncryptionMode },
+    encryption: credentials.encryption,
+    ...(history ? { history } : {}),
+  });
 }
 
 function formatTokenAccess(
@@ -104,7 +95,10 @@ function formatTokenAccess(
   if (grant.create) parts.push('managed creation');
   parts.push(grant.approve ? 'approvals on' : 'approvals off');
   if (grant.origins.length) parts.push(`${grant.origins.length} websites`);
-  if (token.hasEncryptionAccess) parts.push('content access');
+  if (token.hasEncryptionAccess) {
+    if (token.embedConfig) parts.push('content of allowed sessions');
+    else parts.push(token.embedSessionRecipient ? 'content of its own sessions' : 'content access');
+  }
   return parts.join('; ');
 }
 
@@ -112,7 +106,7 @@ async function printTokenList(tokens: readonly OpenedAccountApiTokenSummaryV1[])
   const { isApiTokenGrantRestrictedV1 } = await import('@happier-dev/protocol/auth/apiTokenGrant');
   const rows = [
     ['Label', 'Token', 'Access', 'Expires'],
-    ...tokens.map((token) => [token.label.replace(/\s+/gu, ' '), token.tokenId,
+    ...tokens.map((token) => [token.label?.replace(/\s+/gu, ' ') ?? 'Label unavailable', token.tokenId,
       formatTokenAccess(token, isApiTokenGrantRestrictedV1), token.expiresAt ?? 'Never']),
   ];
   const widths = rows[0]!.map((_, index) => rows.reduce((width, row) => Math.max(width, row[index]!.length), 0));
@@ -177,7 +171,7 @@ async function prepareEncryption(
     { default: tweetnacl },
     { computeAccountEncryptionMigrateKeyFingerprintV1 },
     { resolveAccountContentSecretKey },
-    { openApiTokenEncryptionAccessV1, wrapApiTokenEncryptionAccessV1 },
+    { issuesApiTokenContentRoot, openApiTokenEncryptionAccessV1, wrapApiTokenEncryptionAccessV1 },
     { deriveAccountContentRootV2 },
     { decodeBase64, encodeBase64 },
     { fetchServerFeaturesSnapshot },
@@ -199,14 +193,13 @@ async function prepareEncryption(
   const features = await fetchServerFeaturesSnapshot({ serverUrl, signal });
   const serverIdentityId = features.status === 'ready' ? features.features.capabilities.serverIdentity.serverIdentityId : null;
   if (!serverIdentityId) throw new ApiTokenCommandError('unsupported');
-  const writeV2 = currentness.accountScopedWriteV2At != null;
+  const writeV2 = issuesApiTokenContentRoot({ currentness });
   const locator = material.type === 'dataKey' ? undefined : material.recoveryLocator;
   const contentRoot = writeV2
     ? material.type === 'legacy' ? deriveAccountContentRootV2(material.secret) : material.contentRoot?.slice()
     : undefined;
   let contentPrivateKey: Uint8Array | undefined;
   let recoveredRecipient: string | undefined;
-  let recoveredAccountKey: Uint8Array | undefined;
   let wrappingSecret: Uint8Array | undefined;
   let wrappingSecretTransferred = false;
   try {
@@ -268,9 +261,8 @@ async function prepareEncryption(
         opened.contentPrivateKey.fill(0);
         opened.contentRoot.fill(0);
       }
-      if (recoveredRecipient) recoveredAccountKey = contentPrivateKey;
       wrappingSecretTransferred = true;
-      return { context, accountXWingPublicKey, wrappingSecret, encryptionAccess, recoveredAccountKey };
+      return { context, accountXWingPublicKey, wrappingSecret, encryptionAccess };
     }
 
     const encryptionAccess = wrapApiTokenEncryptionAccessV1({ context, wrappingSecret, contentPrivateKey, randomBytes });
@@ -283,7 +275,7 @@ async function prepareEncryption(
     return { context, wrappingSecret, encryptionAccess };
   } finally {
     if (!wrappingSecretTransferred) wrappingSecret?.fill(0);
-    if (!recoveredAccountKey) contentPrivateKey?.fill(0);
+    contentPrivateKey?.fill(0);
     contentRoot?.fill(0);
   }
 }
@@ -359,10 +351,10 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
       valueFlags: command === 'create' ? ['--label', '--expires-at'] : [],
       maxPositionals: command === 'revoke' ? 1 : 0,
     });
-    const credentials = await readStoredCredentials();
-    if (!credentials) throw new ApiTokenCommandError('not_authenticated', 'Run happier auth login first.');
-    if (!hasStoredSessionCredentialProvenance(credentials)
-      || credentials.token.startsWith('hapc_') || parseAccountApiTokenBearerV1(credentials.token)) {
+    const stored = await readStoredCredentials();
+    if (!stored) throw new ApiTokenCommandError('not_authenticated', `Run ${readCliToolName()} auth login first.`);
+    if (!hasStoredSessionCredentialProvenance(stored)
+      || stored.token.startsWith('hapc_') || parseAccountApiTokenBearerV1(stored.token)) {
       throw new ApiTokenCommandError('present_user_required', 'Use the selected Home’s stored interactive login to manage API tokens.');
     }
     if (command === 'revoke-all') {
@@ -373,19 +365,20 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
       { configuration },
       { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl },
       { createCliActionExecutorFromCredentials },
-      { ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1 },
+      { ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1, ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1 },
+      { renewCredentialForActionInvocation },
     ] = await Promise.all([
       import('@/configuration'),
       import('@/api/client/serverHttpBaseUrl'),
       import('@/session/actions/createCliActionExecutorFromCredentials'),
       import('@happier-dev/protocol/actions/actionIds'),
+      import('@/auth/refreshStoredCredentials'),
     ]);
     const serverId = configuration.activeServerId;
     const serverUrl = resolveServerHttpBaseUrl();
-    const approvalActionId = command === 'create' ? ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1
-      : command === 'revoke' ? 'account.apiTokens.revoke' : null;
-    const liveApproval = approvalActionId ? {
-      actionId: approvalActionId, surface: 'cli', signal: signal ?? new AbortController().signal,
+    const credentials = await renewCredentialForActionInvocation(serverId, stored, { serverHttpBaseUrl: serverUrl, signal });
+    const liveApproval = command === 'create' ? {
+      actionId: ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1, surface: 'cli', signal: signal ?? new AbortController().signal,
     } satisfies NonNullable<ActionExecutorDeps['hostActionApprovalLifetime']> : null;
     const requestSignal = liveApproval?.signal ?? signal;
     const executor = createCliActionExecutorFromCredentials({
@@ -394,11 +387,12 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
       serverApiUrl: serverUrl,
       onAccountServerRequestIssued: () => { createRequestStarted = true; },
       ...(liveApproval ? {
-        // The original command keeps the Account effect and its result while the Inbox settles the Ask.
+        // Only creation returns a secret once, to this process.
         pluginActionExecutionOwner: 'current_process' as const,
         hostActionApprovalLifetime: liveApproval,
         onApprovalRequested: (await import('@/cli/actions/createCliActionApprovalPresenter')).createCliActionApprovalPresenter({
           actionId: liveApproval.actionId, json: wantsJson(args), envelopeKind: kind, appOnly: true,
+          pendingMessage: 'Keep this command open to receive the new token after approval.',
         }),
       } : {}),
     });
@@ -488,10 +482,8 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
         ) {
           throw new ApiTokenCommandError('api_token_response_mismatch');
         }
-        const openedCreated = {
-          ...created,
-          apiToken: (await openTokenLabels([created.apiToken], credentials, author.currentness.mode, { recoveredAccountKey: prepared?.recoveredAccountKey }))[0]!,
-        };
+        // The matched acknowledgement carries the only copy of the bearer.
+        const openedCreated = { ...created, apiToken: { ...created.apiToken, label: requestedLabel.data } };
         if (prepared) {
           const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
           data = { ...openedCreated, token: formatAccountApiTokenCredentialV1({
@@ -512,7 +504,6 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
         throw error;
       } finally {
         prepared?.wrappingSecret.fill(0);
-        prepared?.recoveredAccountKey?.fill(0);
       }
     } else if (command === 'list') {
       const [listed, currentness] = await Promise.all([
@@ -523,12 +514,22 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
       const { withCliReadRecoveryHistory } = await import('@/api/client/accountKvJsonTransport');
       openedListedTokens = await withCliReadRecoveryHistory({
         credentials, serverBaseUrl: serverUrl, admittedCurrentness: currentness, allowUnavailableHistory: true, signal,
-      }, history => openTokenLabels(listed.tokens, credentials, currentness.mode, { history }));
+      }, history => Promise.all(listed.tokens.map(async (token) => ({
+        ...token,
+        label: await openTokenLabel(token, credentials, currentness.mode, history),
+      }))));
       data = { ...listed, tokens: openedListedTokens };
     } else if (command === 'revoke') {
       const input = AccountApiTokensRevokeActionInputV1Schema.safeParse({ tokenId: readCommandPositionals(args, { startIndex: 1 })[0] });
       if (!input.success) throw new ApiTokenCommandError('invalid_arguments', USAGE);
-      data = await unwrap(await executor.execute('account.apiTokens.revoke', input.data, context));
+      data = await unwrap(await executor.execute(ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1, input.data, context));
+      if (!wantsJson(args)) {
+        const { isApprovalRequestCreatedResult } = await import('../session/shared/tryHandleApprovalRequestCreated');
+        if (isApprovalRequestCreatedResult(data)) {
+          console.log(`Approve request ${data.artifactId} in the Happier app Inbox. The token still works until you approve it.`);
+          return;
+        }
+      }
     } else data = await unwrap(await executor.execute('account.apiTokens.revokeAll', {}, context));
     if (wantsJson(args)) await printJsonEnvelope({ ok: true, kind, data });
     else if (command === 'list') await printTokenList(openedListedTokens ?? []);

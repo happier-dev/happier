@@ -25,6 +25,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         sharing: ({ item }: { item: string }) => `正在公開${item}…`,
         hidden: ({ item }: { item: string }) => `${item}已在你的公開頁面上隱藏。`,
         shared: ({ item }: { item: string }) => `${item}已在你的公開頁面上公開。`,
+        enabledWithoutContent: ({ item }: { item: string }) => `已開啟「${item}」的分享。在「詳細資料」中加入內容並套用變更後，內容才會顯示。`,
         failedHide: ({ item }: { item: string }) => `無法隱藏${item}，你的公開頁面未改變。`,
         failedShare: ({ item }: { item: string }) => `無法公開${item}，你的公開頁面未改變。`,
         uncertain: ({ item }: { item: string }) => `不確定對${item}的變更是否已儲存。請先查看頁面再重試。`,
@@ -79,7 +80,6 @@ export const publicIdentity: PublicIdentityTranslations = {
       removeRepository: ({ name }: { name: string }) => `移除${name}`,
       addRepository: "新增儲存庫",
       repositoryPlaceholder: "owner/repository 或其位址",
-      repositoryPrivate: "這個儲存庫不是公開的，不能放在你的頁面上。",
       add: "新增",
       pageTitle: "你的頁面",
       periodDescription: "所有數字、日曆、徽章和卡片都涵蓋相同的天數。",
@@ -230,12 +230,12 @@ export const publicIdentity: PublicIdentityTranslations = {
       loadFailedBody: '未做任何變更。請稍後再試。',
       retry: '重試',
       actionFailed: '操作未成功。未做任何變更。',
-      actionUncertain: '服務沒有回應。下方的頁面是它目前顯示的內容。',
+      actionUncertain: '無法確認變更。請先檢查你的個人資料，再試一次。',
       reasons: {
         feature_disabled: '此服務已關閉公開檔案。',
         username_required: '請先選擇使用者名稱。',
         report_contact_unconfigured:
-          '此服務尚未設定檢舉聯絡方式，因此無法發布頁面。請詢問其營運者。',
+          '此服務尚未設定檢舉聯絡方式，因此無法發布頁面。擁有者可以在「Home設定」中搜尋「report」來新增。',
         public_ingress_unconfigured:
           '此服務尚未設定公開位址，因此無法發布頁面。請詢問其營運者。',
         not_published: '你的頁面尚未發布。',
@@ -249,7 +249,8 @@ export const publicIdentity: PublicIdentityTranslations = {
         period_unavailable: '用量時段無法使用。請選擇時段後重試。',
         invalid_snapshot: '無法準備可分享的用量資料。請重試。',
         usage_query_result_invalid: '你的用量回傳不完整。請重試。',
-        project_visibility_unavailable: '無法確認某個專案是否公開。它不會出現在你的頁面上。',
+        project_visibility_unavailable:
+          '無法確認某個專案是否公開。這由你的一台機器檢查：請連接一台已登入該專案 Git 服務（例如 GitHub）的機器後再試一次，或在「公開資料」中關閉「專案」。',
         preparation_unavailable: '此裝置目前無法準備你的頁面。',
       },
     },

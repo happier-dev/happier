@@ -4,11 +4,14 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { LayoutChangeEvent } from 'react-native';
 import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { formatExecutionRunTranscriptCallId, SIDE_QUESTION_TRANSCRIPT_META_KEY } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { installPopoverCommonModuleMocks } from '@/components/ui/popover/popoverTestHelpers';
+import type { SessionSideQuestionPresentation } from '@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionUiState';
 import type { SessionSideQuestionAdmissionRefusal, SessionSideQuestionRun } from './useSessionSideQuestion';
 
 (
@@ -30,7 +33,7 @@ installPopoverCommonModuleMocks({
 });
 const { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } =
   await import('@/dev/testkit/harness/homeGovernanceHarness');
-const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+const { configureConnectedServerSocketBoundary, restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 
@@ -46,7 +49,7 @@ const { View, Text } = await import('react-native');
 const { SideQuestionAddToMessage, useSideQuestionTranscriptClearance } =
   await import('./SideQuestionSurfaceParts');
 const { SideQuestionSurface } = await import('./SideQuestionSurface');
-const { buildSideQuestionStatusBadge } = await import('./useSessionSideQuestion');
+const { buildSideQuestionStatusBadge, useSessionSideQuestion } = await import('./useSessionSideQuestion');
 const { resolveSideQuestionStatus } = await import('@/sync/domains/session/subagents/sideQuestions/sideQuestionStatus');
 const { SessionInstrumentStrip } = await import('../agentInput/instrumentStrip/SessionInstrumentStrip');
 const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
@@ -337,7 +340,7 @@ it.each([
     });
     const sideQuestion: SessionSideQuestionRun = {
       kind: 'run', run, runState, privateAnswer: null, open: true, openOrigin: 'chip', controlFailure: null,
-      status: resolveSideQuestionStatus({ unread: false, refusal: null }, { run: runState }),
+      status: resolveSideQuestionStatus({ unread: false }, { run: runState }),
       setOpen() {}, async dismiss() {}, registerCollapseMotion: () => () => {},
       stop() {}, async askAgain() {}, addToMessage() {}, async promote() { return null; },
     };
@@ -435,6 +438,216 @@ it('copies a Side Question answer only after the person confirms the clipboard A
     platform.os = 'web';
     storage.setState(previous);
   }
+});
+
+describe('bare /btw in a hosted Session on a fresh device', () => {
+  const asker = 'side-question-asker';
+  const reader = 'side-question-reader';
+  const question = 'Where are the draft notes?';
+  const answer = 'The notes are in the shared folder.';
+  const listTitle = 'A private list title';
+
+  function runRow(runId: string, startedAtMs: number, title: string, promoted = false) {
+    const sidechainId = formatExecutionRunTranscriptCallId('side_question', runId);
+    const row = ExecutionRunPublicStateSchema.parse({
+      runId, callId: sidechainId, sidechainId,
+      intent: 'side_question', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming',
+      status: 'succeeded', startedAtMs, finishedAtMs: startedAtMs + 1,
+      display: { title }, ...(promoted ? { promoted } : {}),
+    });
+    return { ...row, sidechainId };
+  }
+
+  it.each([
+    { scenario: 'recalls the newest question and answer', accountId: asker, outcome: 'reopen' },
+    { scenario: 'keeps the saved answer and retries an unreadable Run header', accountId: asker, outcome: 'read-failed' },
+    { scenario: 'keeps the field when the only Run was promoted', accountId: asker, outcome: 'promoted' },
+    { scenario: 'refuses a different Account without looking for an older Run', accountId: reader, outcome: 'foreign' },
+    { scenario: 'keeps the field if the Run list is unreachable', accountId: asker, outcome: 'offline' },
+    { scenario: 'keeps text typed before the chain arrives', accountId: asker, outcome: 'edited' },
+    { scenario: 'keeps the field after text was typed and erased', accountId: asker, outcome: 'erased' },
+  ])('$scenario', async ({ accountId, outcome }) => {
+    const { socketRpcCodec } = await import('@happier-dev/sync-client');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { executeSessionComposerResolution } = await import('@/sync/domains/input/slashCommands/executeSessionComposerResolution');
+    const { resolveSessionComposerSend } = await import('@/sync/domains/input/slashCommands/resolveSessionComposerSend');
+    const previous = storage.getState();
+    const serverUrl = 'https://side-question-recall.test';
+    const sessionId = 'side-question-recall-' + outcome;
+    const latest = runRow('run_latest_' + outcome, 20, listTitle, outcome === 'promoted');
+    const older = runRow('run_older_' + outcome, 10, 'The older title');
+    const latestRef = { runId: latest.runId, startedAtMs: latest.startedAtMs, askerAccountId: asker, question };
+    const olderRef = { runId: older.runId, startedAtMs: older.startedAtMs, askerAccountId: accountId,
+      question: 'Should I archive the older draft?' };
+    const olderAnswer = 'Keep the earlier draft in the archive.';
+    const runs = outcome === 'promoted' ? [latest] : [older, latest];
+    const chainRequests: string[] = [];
+    const listRequested = vi.fn();
+    let headerReadable = outcome !== 'read-failed';
+    const alert = vi.fn();
+    const execute = vi.fn();
+    let releaseList!: () => void;
+    let releaseChain!: () => void;
+    const listReply = new Promise<void>(resolve => { releaseList = resolve; });
+    const chainReply = new Promise<void>(resolve => { releaseChain = resolve; });
+    let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
+    const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+    const restoreActionLoader = await installRealActionExecutorModuleLoader();
+    try {
+      await homes.reset();
+      const serverId = await homes.addHome({ name: 'Recall Home', serverUrl, accountId });
+      await homes.selectHomes([serverId]);
+      connection = await restoreServerAccountForTest({
+        serverUrl, accountId,
+        configureSocket(socket) {
+          configureConnectedServerSocketBoundary(socket);
+          socket.emitWithAck = async (event: string, payload: unknown) => {
+            if (event !== SOCKET_RPC_EVENTS.CALL || !payload || typeof payload !== 'object'
+                || !('method' in payload)
+                || (payload.method !== sessionId + ':execution.run.list' && payload.method !== sessionId + ':execution.run.get')) {
+              return { ok: false, errorCode: 'test_read_not_served', error: 'Test read unavailable' };
+            }
+            if (!('params' in payload)) throw new Error('Missing Run read parameters');
+            if (payload.method === sessionId + ':execution.run.get') {
+              if (!headerReadable) return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
+              const request = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, payload.params, payload.method);
+              expect(request.params).toMatchObject({ runId: latest.runId });
+              return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, { run: latest }, request.callId) };
+            }
+            listRequested();
+            await listReply;
+            if (outcome === 'offline') return { ok: false, errorCode: 'rpc_timeout', error: 'Session host did not answer' };
+            const request = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, payload.params, payload.method);
+            return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, { runs }, request.callId) };
+          };
+        },
+        async request(url, init) {
+          const path = new URL(String(url));
+          if (path.pathname !== '/v1/sessions/' + sessionId + '/messages' || path.searchParams.get('scope') !== 'sidechain') {
+            return homes.request(url, init);
+          }
+          const sidechainId = path.searchParams.get('sidechainId');
+          if (!sidechainId) throw new Error('Expected a known chain');
+          chainRequests.push(sidechainId);
+          await chainReply;
+          const row = sidechainId === latest.sidechainId ? latest : older;
+          return Response.json({
+            messages: [{
+              id: 'hidden-' + row.runId, seq: 5, localId: null, sidechainId, createdAt: 20, updatedAt: 20,
+              content: { t: 'plain', v: {
+                role: 'agent', content: { type: 'acp', agentId: 'claude', data: {
+                  type: 'message', message: row === latest ? answer : olderAnswer, sidechainId,
+                } },
+                meta: { [SIDE_QUESTION_TRANSCRIPT_META_KEY]: row === latest ? latestRef : olderRef },
+              } },
+            }],
+            hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+          });
+        },
+      });
+      const accountLifetime = captureActiveServerAccountScopeLifetime();
+      expect(accountLifetime?.scope.accountId).toBe(accountId);
+      const session = createSessionFixture({ id: sessionId, serverId: connection.serverId, active: true,
+        ...(accountId === reader ? { accessLevel: 'edit' as const } : {}) });
+      function Harness() {
+        const anchorRef = React.useRef<React.ComponentRef<typeof View>>(null);
+        const editedAsk = React.useRef<SessionSideQuestionPresentation | null>(null);
+        const sideQuestion = useSessionSideQuestion({ sessionId, accountLifetime, actionExecutor: { execute }, editedAsk });
+        const press = () => executeSessionComposerResolution({
+          resolved: resolveSessionComposerSend({ input: '/btw', executionRunsEnabled: true, sessionId }),
+          sessionId, accountLifetime, agentId: 'claude', permissionMode: 'default', actionExecutor: { execute },
+          sideQuestionAskEdit: editedAsk,
+          setMessage() {}, clearDraft() {}, trackMessageSent() {}, navigateToRuns() {}, modalAlert: alert,
+        });
+        return <><button onClick={press}>Send /btw</button><View ref={anchorRef} />
+          {sideQuestion && <SideQuestionSurface sideQuestion={sideQuestion} sessionId={sessionId}
+            serverId={session.serverId ?? null} canWrite refusalMachineId={null} anchorRef={anchorRef} onRequestClose={() => {}} />}
+        </>;
+      }
+      const input = () => document.querySelector<HTMLInputElement>('[data-testid="session-side-question-ask-input"]');
+      const body = () => document.querySelector('[data-testid="session-side-question-body"]');
+      const press = () => act(async () => container.querySelector('button')!.click());
+      const type = (value: string) => act(async () => {
+        const field = input();
+        if (!field) throw new Error('Expected the question field');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => {
+        storage.getState().applySessions([session]);
+        storage.getState().applyMessagesLoaded(sessionId);
+        root.render(<Harness />);
+      });
+      expect(input()).toBeNull();
+      expect(storage.getState().sessionMessages[sessionId]?.reducerState.sidechains.size ?? 0).toBe(0);
+      expect(listRequested).not.toHaveBeenCalled();
+      expect(chainRequests).toEqual([]);
+
+      await press();
+      expect(input()?.value).toBe('');
+      await vi.waitFor(() => expect(listRequested).toHaveBeenCalledTimes(1));
+      await act(async () => releaseList());
+
+      if (outcome === 'promoted' || outcome === 'offline') {
+        expect(input()?.value).toBe('');
+        expect(chainRequests).toEqual([]);
+        if (outcome === 'offline') {
+          await press();
+          await vi.waitFor(() => expect(listRequested).toHaveBeenCalledTimes(2));
+          expect(input()?.value).toBe('');
+        }
+      } else {
+        await vi.waitFor(() => expect(chainRequests).toEqual([latest.sidechainId]));
+        if (outcome === 'edited' || outcome === 'erased') {
+          await type('My new question');
+          expect(input()?.value).toBe('My new question');
+          if (outcome === 'erased') await type('');
+          expect(listRequested).toHaveBeenCalledTimes(1);
+        }
+        await act(async () => releaseChain());
+        await vi.waitFor(() => expect(
+          storage.getState().sessionMessages[sessionId]?.reducerState.sidechains.get(latest.sidechainId),
+        ).toEqual([expect.objectContaining({ text: answer, meta: { [SIDE_QUESTION_TRANSCRIPT_META_KEY]: latestRef } })]));
+        if (outcome === 'reopen' || outcome === 'read-failed') {
+          await vi.waitFor(() => expect(body()?.textContent).toContain(answer));
+          expect(body()?.textContent).toContain(question);
+          expect(input()).toBeNull();
+          if (outcome === 'read-failed') {
+            const { t } = await import('@/text');
+            await vi.waitFor(() => expect(body()?.textContent).toContain(t('workflows.readState.storageBody')));
+            expect(body()?.textContent).not.toContain(t('runs.runDetails.failedWithoutCause'));
+            headerReadable = true;
+            const retry = body()?.querySelector<HTMLButtonElement>('[data-testid="session-side-question-fix-try_again"]');
+            expect(retry).toBeTruthy();
+            await act(async () => retry!.click());
+          }
+          await vi.waitFor(() => expect(body()?.querySelector('[data-testid="session-side-question-continue"]')).toBeTruthy());
+          expect(body()?.textContent).toContain(answer);
+        } else {
+          expect(input()?.value).toBe(outcome === 'edited' ? 'My new question' : '');
+          expect(document.body.textContent).not.toContain(question);
+          expect(document.body.textContent).not.toContain(answer);
+          expect(document.body.textContent).not.toContain(olderRef.question);
+          expect(document.body.textContent).not.toContain(olderAnswer);
+        }
+        expect(chainRequests).toEqual([latest.sidechainId]);
+      }
+      expect(document.body.textContent).not.toContain(listTitle);
+      expect(listRequested).toHaveBeenCalledTimes(outcome === 'offline' ? 2 : 1);
+      expect(alert).not.toHaveBeenCalled();
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      releaseList();
+      releaseChain();
+      await act(async () => root.unmount());
+      root = createRoot(container);
+      await connection?.dispose();
+      restoreActionLoader();
+      await homes.reset();
+      storage.setState(previous);
+    }
+  });
 });
 
 function selectText(node: Node, start: number, end: number) {

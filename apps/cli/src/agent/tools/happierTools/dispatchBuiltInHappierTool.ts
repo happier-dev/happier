@@ -58,6 +58,7 @@ type DispatchDeps = Readonly<{
     | null
   >;
   isActionEnabled?: (id: ActionId) => boolean;
+  isUnlistedTool?: (toolName: string, args: unknown) => boolean;
 }>;
 
 function getExecutionRunStartEquivalentActionId(args: unknown): ActionId | null {
@@ -118,6 +119,7 @@ export async function dispatchBuiltInHappierTool(params: Readonly<{
   toolName: string;
   args: unknown;
   sessionId?: string;
+  sessionServerId?: string | null;
   sessionMachineId?: string | null;
   sessionRootPath?: string | null;
   sessionWorkspace?: WorkspaceAddressV1 | null;
@@ -129,6 +131,9 @@ export async function dispatchBuiltInHappierTool(params: Readonly<{
   requiredDirectActionIds?: readonly ActionId[];
   deps: DispatchDeps;
 }> & DispatchExecutionOptions): Promise<HappierBuiltInToolDispatchResult> {
+  if (params.deps.isUnlistedTool?.(params.toolName, params.args)) {
+    return err('unlisted_tool_denied', `The tool ${params.toolName} isn't in this Agent's tool list.`);
+  }
   const isActionEnabled = params.deps.isActionEnabled ?? (() => true);
   const surface = params.surface ?? 'agent';
   const readActionsSettings = () => params.getActionsSettings?.() ?? params.actionsSettings ?? null;
@@ -220,6 +225,7 @@ export async function dispatchBuiltInHappierTool(params: Readonly<{
     );
     if (!result.ok || typeof result.result !== 'object' || result.result === null) return result;
     const payload = result.result as Readonly<Record<string, unknown>>;
+    if (payload.schemaSection !== undefined) return result;
     if (typeof payload.actionSpec !== 'object' || payload.actionSpec === null) return result;
     const actionSpec = payload.actionSpec as Readonly<Record<string, unknown>>;
     if (typeof actionSpec.id !== 'string' || !Object.prototype.hasOwnProperty.call(actionSpec, 'inputSchema')) return result;
@@ -244,6 +250,7 @@ export async function dispatchBuiltInHappierTool(params: Readonly<{
           inputSchema: actionSpec.inputSchema,
           context: {
             defaultSessionId: params.sessionId,
+            defaultSessionServerId: params.sessionServerId,
             defaultSessionMachineId: params.sessionMachineId,
             defaultSessionRootPath: params.sessionRootPath,
             defaultSessionWorkspace: params.sessionWorkspace,

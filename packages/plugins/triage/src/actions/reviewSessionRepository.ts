@@ -23,7 +23,14 @@ export async function readReviewSessionRepository(
   }>,
 ) {
   const status = await services.actions.execute('scm.status.snapshot', { sessionId, detail: 'facts' }, { signal });
-  const checkout = 'success' in status && status.success ? status.snapshot : undefined;
+  if ('success' in status && !status.success) {
+    throw new PluginError({
+      code: status.errorCode ?? 'workspace_unavailable',
+      message: status.error,
+      effectAttempted: false,
+    });
+  }
+  const checkout = 'success' in status ? status.snapshot : undefined;
   const provider = checkout?.hostingProvider;
   const repository = provider && normalizeScmHostingRepositoryIdentity({
     kind: provider.kind, deployment: provider.baseUrl, repository: provider.nameWithOwner,

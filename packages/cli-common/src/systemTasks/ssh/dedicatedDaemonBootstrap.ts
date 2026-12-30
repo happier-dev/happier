@@ -1,3 +1,4 @@
+import type { SshCommandFailurePhase } from '@happier-dev/protocol/ssh/commandFailure';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -22,7 +23,7 @@ import { MachineAdministratorEstablishFrameSchema, MachineEffectInternalRecordSc
 
 /** OS/SSH transport only; requests carry transient stdin and optional live stdout. */
 export type DedicatedDaemonBootstrapExec = (request: Readonly<{
-  command: string; input?: string; signal?: AbortSignal; timeoutMs?: number | null;
+  command: string; input?: string; signal?: AbortSignal; timeoutMs?: number | null; phase?: SshCommandFailurePhase;
   onStdoutChunk?: (chunk: string) => void; includeStdoutInError?: boolean;
 }>) => Promise<Readonly<{ status: number; stdout: string; stderr: string }>>;
 
@@ -188,7 +189,7 @@ export async function prepareDedicatedDaemonBootstrap(input: DedicatedDaemonBoot
   }
   if (applied.status !== 'applied') throw new SystemTaskExecutionError(`bootstrap_effect_${applied.status}`, 'Bootstrap preparation did not complete.');
   if (identity.adminAccessAtCreation === 'preauthorized') {
-    const grant = await input.exec({ command: buildDedicatedDaemonInvocationCommand('sudo -n -u root -- true'), signal: input.signal });
+    const grant = await input.exec({ command: buildDedicatedDaemonInvocationCommand('sudo -n -u root -- true', input.channel), signal: input.signal });
     if (grant.status !== 0) throw new SystemTaskExecutionError('administrator_grant_unconfirmed', 'The reviewed administrator grant could not be confirmed.');
   }
   return policy;

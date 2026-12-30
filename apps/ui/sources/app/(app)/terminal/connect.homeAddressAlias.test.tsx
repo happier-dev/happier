@@ -234,6 +234,11 @@ describe('a computer link that carries another address', () => {
         // The link itself is the permission to decline it; no sign-in travels with the answer.
         expect(sent.filter(request => request.path === '/v1/auth/request/decline')).toEqual([{ origin: TRUSTED, path: '/v1/auth/request/decline', bearer: null }]);
         expect(approvals()).toEqual([]);
+        // The next link in the same tab changes only what stands after the '#'.
+        window.location.hash = new URL(printedLink(TRUSTED, OWN, SECOND_KEY)).hash;
+        await settle();
+        expect(screen.getTextContent()).not.toContain(t(shown));
+        expect(screen.findByTestId('terminal-connect-approve'), JSON.stringify(state(screen))).toBeTruthy();
         await screen.unmount();
     });
 

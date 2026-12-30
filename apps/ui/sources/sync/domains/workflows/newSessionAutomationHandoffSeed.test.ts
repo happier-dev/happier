@@ -111,6 +111,37 @@ describe('New Session → Automation handoff', () => {
         expect(reopened.defaults.organizationPlacement).toEqual(organizationPlacement);
     });
 
+    it('reopens a scheduled Workflow with the composed worktree and base ref', () => {
+        const seed = readySeed({
+            draftId: 'handoff-worktree',
+            authoring: authoringDraft({
+                checkoutCreationDraft: { kind: 'git_worktree', displayName: 'nightly', baseRef: 'release', branchMode: 'new' },
+            }),
+            automation: automationDraft,
+        });
+
+        const saved = validateWorkflowEditorDraft(seed.draft);
+        expect(saved.issues).toEqual([]);
+        if (!saved.normalizedDefinition) throw new Error('Expected the saved Workflow definition');
+        const reopened = buildWorkflowEditorDraftFromDefinition({
+            draftId: 'saved-workflow', name: seed.name, definition: saved.normalizedDefinition,
+        });
+        expect(seed.project).toEqual({ machineId: 'machine-1', directory: '/repo' });
+        expect(reopened.defaults.workspace).toEqual({
+            kind: 'new_worktree', source: { kind: 'original' }, displayName: 'nightly', baseRef: 'release',
+        });
+    });
+
+    it('refuses to schedule an existing branch as a new-branch worktree', () => {
+        expect(buildNewSessionAutomationHandoffSeed({
+            draftId: 'handoff-existing-branch',
+            authoring: authoringDraft({
+                checkoutCreationDraft: { kind: 'git_worktree', displayName: 'release', baseRef: 'release', branchMode: 'existing' },
+            }),
+            automation: automationDraft,
+        })).toEqual({ kind: 'incomplete', reason: 'selection_unrepresentable' });
+    });
+
     /**
      * The chip hands over the live composer exactly as it stands. The saved
      * definition may only hold the portable projection, but the destination's

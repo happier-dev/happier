@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { act, createDeferred, createMachineFixture, flushHookEffects, renderScreen, standardCleanup, teamGroupFixture, teamSummaryFixture, teamCapabilitiesFixture, waitForTestEvent } from '@/dev/testkit';
@@ -39,6 +39,7 @@ const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles
 const { PageHeader } = await import('@/components/ui/layout/PageHeader');
 const { Item } = await import('@/components/ui/lists/Item');
 const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+const { TextLinkButton } = await import('@/components/ui/buttons/TextLinkButton');
 const { createDeploymentActions } = await import('./deploymentActions');
 const { DeploymentPlatformInspectState } = await import('./DeploymentPlatformInspectState');
 const { createDeploymentTargetsTestPlugin, DEPLOYMENT_TARGETS_TEST_EXECUTION, answerDeploymentTargetInspectForHome } = await import('./deploymentPlatformTargetPlugin.testFixture');
@@ -68,7 +69,7 @@ describe('Environment draft Machine Home', () => {
         [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
         actionId: 'deployments.environments.create', tokenEpoch: 0, execute: raw => {
-          const { definition, mode: _mode, name: _name, firstTargetLink: _link, ...selectors } =
+          const { definition, mode: _mode, name: _name, firstTargetLink: _link, expectedOwner: _expectedOwner, ...selectors } =
             DeploymentEnvironmentCreateIntentInputV1Schema.parse(raw);
           definitions.push(definition);
           return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: { ...selectors,
@@ -112,7 +113,7 @@ describe('Environment draft Machine Home', () => {
       await answerExternalActionAccountForHome(homes, serverId, { machineId, installationId: 'runtime-installation',
         actionId: 'deployments.environments.create', tokenEpoch: 0, execute: raw => {
           const intent = DeploymentEnvironmentCreateIntentInputV1Schema.parse(raw);
-          const { mode: _mode, name: _name, definition: _definition, firstTargetLink: _link, ...selectors } = intent;
+          const { mode: _mode, name: _name, definition: _definition, firstTargetLink: _link, expectedOwner: _expectedOwner, ...selectors } = intent;
           return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: { ...selectors,
             controllerMachineId: machineId, contentArtifactId: 'reviewed-content', contentHeaderVersion: 1, contentBodyVersion: 1 },
             review: { creationDefaults: { values: { controllerMachineId: machineId, retainPreviousDeployments: 1 },
@@ -181,7 +182,7 @@ describe('Environment draft Machine Home', () => {
           if (typeof input === 'object' && input !== null && 'mode' in input) {
             const intent = DeploymentEnvironmentCreateIntentInputV1Schema.parse(input);
             authored.push(intent);
-            const { mode: _mode, name: _name, definition: _definition, firstTargetLink: _link, ...selectors } = intent;
+            const { mode: _mode, name: _name, definition: _definition, firstTargetLink: _link, expectedOwner: _expectedOwner, ...selectors } = intent;
             return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: { ...selectors,
               controllerMachineId: 'runtime', contentArtifactId: 'reviewed-content', contentHeaderVersion: 1, contentBodyVersion: 1 },
               review: { creationDefaults: { values: { controllerMachineId: 'runtime', retainPreviousDeployments: 1 },
@@ -666,6 +667,178 @@ describe('Environment draft Machine Home', () => {
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });
 
+  it('shows who received the bindings sealed for a cross-Machine copy restore', async () => {
+    const { DeploymentCopyRestoreContinuation } = await import('./DeploymentCopyRestoreContinuation');
+    const { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
+    const { ACTION_OPERATION_RPC_METHODS_V2 } = await import('@happier-dev/protocol/actions');
+    const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const { createAccountEncryptionCurrentnessFixtureForCredentials } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+    const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+    const rpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+    const credentials = { token: createAccountTokenForTests('alice', { currentAccount: true }),
+      secret: encodeBase64(new Uint8Array(32).fill(17), 'base64url') };
+    const homeId = `srv_${'7'.repeat(32)}`;
+    const serverId = await homes.addHome({ name: 'Encrypted copy', serverUrl: 'https://encrypted-copy.test',
+      accountId: 'alice', serverIdentityId: homeId, currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
+    homes.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const base = createDeploymentEnvironmentDetailV1();
+    const sourceEnvironment = { ...base.environment, serverId: account.accountLifetime.scope.serverId, id: 'original',
+      projectSourceId: 'source-app', controllerMachineId: 'source-machine', runtimeTargetLinkId: 'original-target' };
+    const originalLink = createDeploymentTargetLinkHeaderV1({ id: 'original-target', environmentId: 'original',
+      machines: ['source-machine'], members: [{ machineId: 'source-machine', installationId: 'source-installation', state: 'active' }] });
+    const source = createDeploymentEnvironmentDetailV1({ environment: sourceEnvironment,
+      targetLinks: [{ ...base.targetLinks[0]!, targetLink: originalLink }] });
+    const snapshotId = 'a'.repeat(64);
+    const pick = { service: 'db', deploymentId: 'original-release', source: { kind: 'repository' as const, snapshotId,
+      backupOperationId: 'original-backup', origin: { environmentId: sourceEnvironment.id, targetLinkId: originalLink.id } } };
+    const copyLink = createDeploymentTargetLinkHeaderV1({ id: 'copy-target', environmentId: 'copy', state: 'deployed',
+      activeDeploymentId: 'copy-release', machines: ['copy-machine'],
+      members: [{ machineId: 'copy-machine', installationId: 'copy-installation', state: 'active' }] });
+    const copy = { ...base, environment: { ...sourceEnvironment, id: 'copy', controllerMachineId: 'copy-machine', runtimeTargetLinkId: copyLink.id },
+      content: { ...base.content, pendingCopyRestores: [pick] }, runtimeTargetLink: copyLink,
+      targetLinks: [{ ...base.targetLinks[0]!, targetLink: copyLink }] };
+    const controller = createDeploymentReadControllerV1({
+      scope: { ...account.accountLifetime.scope, projectSourceId: 'source-app' },
+      transport: {
+        listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+        readEnvironment: async () => ({ ok: true, value: copy }),
+        readReceipt: async () => ({ ok: false, failure: { code: 'not_found', retryable: false } }),
+        listHistory: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      },
+    });
+    const manifest = { schemaVersion: 1, environmentId: sourceEnvironment.id, sourceId: 'db', kind: 'dump', configRevision: 1,
+      repositoryId: 'b'.repeat(64), producerChecksumSha256: 'c'.repeat(64), totalBytesProcessed: 42, totalFilesProcessed: 1,
+      snapshot: { snapshotId, treeId: 'd'.repeat(64), hostname: 'source', time: '2026-11-09T10:00:00Z', paths: ['dump'], tags: [] } };
+    const capture = { source: manifest, sourceFormat: 'postgresCustom', target: { service: 'db', adapter: 'postgres-v1', database: 'orders' },
+      configuration: { configRevision: 1, destinationRef: { pluginId: 'happier.backup-local', localId: 'local' },
+        occurrenceId: 'local', config: { path: '/backups' }, credentialBindings: [],
+        sources: [{ kind: 'dump', sourceId: 'db', service: 'db', consistency: 'logical' }],
+        ownership: { environmentId: sourceEnvironment.id, prefix: 'source' }, retention: { kind: 'keepEverything' } },
+      repository: { repository: '/backups' } };
+    const boundary = vi.spyOn(rpc, 'machineRpcWithServerScope')
+      .mockImplementation(async <R, A>(params: Parameters<typeof rpc.machineRpcWithServerScope<R, A>>[0]): Promise<R> => {
+        if (params.method === ACTION_OPERATION_RPC_METHODS_V2.list) return { items: [], nextCursor: null } as R;
+        expect(params.method).toBe(ACTION_OPERATION_RPC_METHODS_V2.get);
+        expect(params.machineId).toBe('source-machine');
+        expect(params.payload).toMatchObject({ operationId: pick.source.backupOperationId });
+        return { kind: 'found', operation: { version: 1, revision: 1, state: 'succeeded', actionId: 'deployments.backups.run',
+          operationId: pick.source.backupOperationId, scope: { accountId: 'alice', machineId: 'source-machine' },
+          title: 'Back up database', createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'supported',
+          result: { kind: 'verified', operationId: pick.source.backupOperationId, manifests: [manifest], restoreCaptures: [capture] } } } as R;
+      });
+    const save = vi.fn((_input: unknown) => ({ ok: true, environmentId: sourceEnvironment.id, revision: sourceEnvironment.revision + 1,
+      secretRecipients: [{ machineId: 'ada-machine', owner: { accountId: 'ada-account', displayName: 'Ada' } }] }));
+    try {
+      homes.answer(serverId, 'GET /v1/deployments/environments/original', { body: {
+        ok: true, environment: sourceEnvironment, targetLinks: [originalLink], secretScope: source.secretScope,
+      } });
+      await answerExternalActionAccountForHome(homes, serverId, { machineId: 'source-machine', installationId: 'source-installation',
+        actionId: 'deployments.bindings.set', tokenEpoch: 0, deploymentSource: { id: 'source-app', revision: 1 }, execute: save });
+      const screen = await renderScreen(<DeploymentCopyRestoreContinuation lifetime={account.accountLifetime} controller={controller}
+        source={source} name="Copy" environmentId="copy" projectSourceId="source-app" onApprovalRequested={() => {}} onOpen={() => {}} />);
+      try {
+        await waitForHomeGovernance(() => expect(save.mock.calls[0]?.[0]).toMatchObject({
+          environmentId: 'original', copyRestoreSeal: { machineId: 'copy-machine', installationId: 'copy-installation' },
+        }));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Secrets were sent to a computer of Ada.'));
+      } finally { await screen.unmount(); }
+    } finally { boundary.mockRestore(); controller.retire(); account.dispose(); storage.setState(previous); }
+  });
+
+  it('joins a pending copy restore after reopening before clearing its snapshot', async () => {
+    const { DeploymentCopyRestoreContinuation } = await import('./DeploymentCopyRestoreContinuation');
+    const { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
+    const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } = await import('@happier-dev/deployment-protocol/v1');
+    const { ACTION_OPERATION_RPC_METHODS_V2 } = await import('@happier-dev/protocol/actions');
+    const { readDeploymentActionOperationRequestIdV1 } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+    const rpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+    const homeId = `srv_${'6'.repeat(32)}`;
+    const serverId = await homes.addHome({ name: 'Copy recovery', serverUrl: 'https://copy-recovery.test',
+      accountId: 'alice', serverIdentityId: homeId, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const detail = createDeploymentEnvironmentDetailV1();
+    const environment = { ...detail.environment, id: 'copy', serverId: homeId, revision: 3, projectSourceId: 'source-app',
+      runtimeTargetLinkId: 'copy-target', controllerMachineId: 'runtime' };
+    const link = createDeploymentTargetLinkHeaderV1({ id: 'copy-target', environmentId: environment.id,
+      state: 'deployed', activeDeploymentId: 'copy-deploy', machines: ['runtime'],
+      members: [{ machineId: 'runtime', installationId: 'runtime-installation', state: 'active' }] });
+    const picks = ['db', 'reporting'].map((service, index) => ({ service, deploymentId: 'original-deploy',
+      source: { kind: 'repository' as const, snapshotId: String(index + 1).repeat(64), backupOperationId: `${service}-backup`,
+        origin: { environmentId: detail.environment.id, targetLinkId: 'original-target' } } }));
+    const first = picks[0]!;
+    const prepareInput = { serverId, mode: 'prepare', environmentId: environment.id, targetLinkId: link.id, expectedRevision: 2,
+      machineId: 'runtime', installationId: 'runtime-installation', deploymentId: first.deploymentId,
+      source: first.source, destination: { kind: 'database', service: first.service, database: 'app' } };
+    const restoreAction = 'deployments.backups.restore';
+    const requestId = readDeploymentActionOperationRequestIdV1(restoreAction, { ...prepareInput, mode: 'confirm', prepareOperationId: 'prep-db' });
+    const domainRef = { kind: 'deploymentEnvironment', serverId: homeId, environmentId: environment.id };
+    const operation = { version: 1, revision: 1, actionId: restoreAction, scope: { accountId: 'alice', machineId: 'runtime' },
+      title: 'Restore backup', createdAt: 1, startedAt: 2, cancellation: 'supported', domainRef };
+    const prepare = { ...operation, state: 'succeeded', operationId: 'prep-db', settledAt: 3 };
+    const confirm = { ...operation, state: 'running', operationId: 'confirm-db', requestId };
+    const joined = createDeferred<void>();
+    const finished = createDeferred<void>();
+    const writes: unknown[] = [];
+    const read = vi.spyOn(rpc, 'machineRpcWithServerScope')
+      .mockImplementation(async <R, A>(params: Parameters<typeof rpc.machineRpcWithServerScope<R, A>>[0]): Promise<R> => {
+        const input = readRecord(params.payload);
+        const answer = (value: unknown) => value as R;
+        if (params.method === ACTION_OPERATION_RPC_METHODS_V2.list) {
+          expect(params.machineId).toBe('runtime');
+          if (input?.requestIdentity) {
+            expect(input.requestIdentity).toEqual({ actionId: restoreAction, requestId });
+            return answer({ items: [confirm], nextCursor: null });
+          }
+          return answer({ items: [prepare], nextCursor: null });
+        }
+        if (params.method !== ACTION_OPERATION_RPC_METHODS_V2.get) throw new Error(`Unexpected RPC ${params.method}`);
+        if (input?.operationId === 'prep-db') return answer({ kind: 'found', operation: { ...prepare,
+          result: { kind: 'prepared', operationId: 'prep-db', evidence: { input: prepareInput } } } });
+        expect(input).toEqual({ operationId: 'confirm-db', waitForTerminal: true });
+        joined.resolve(undefined);
+        await finished.promise;
+        return answer({ kind: 'found', operation: { ...confirm, state: 'succeeded', settledAt: 4,
+          result: { kind: 'restored', verified: true, nextAction: 'none', evidence: {} } } });
+      });
+    try {
+      await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({
+        id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now(),
+      })]);
+      const artifact = await account.createArtifactDocument({ artifactId: 'copy-content',
+        header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Copy' },
+        body: JSON.stringify({ ...detail.content, name: 'Copy', pendingCopyRestores: picks }) });
+      homes.answer(serverId, 'GET /v1/projects/sources/source-app', { body: { ok: true, canManage: true, source: {
+        id: 'source-app', revision: 1, name: 'App', owner: { kind: 'account', accountId: 'alice' }, audience: [],
+        createdByAccountId: 'alice', repository, defaultRef: 'main' } } });
+      homes.answer(serverId, 'GET /v1/deployments/environments/copy', { body: {
+        ok: true, environment: { ...environment, contentArtifactId: artifact.artifactId,
+          contentHeaderVersion: artifact.revision.headerVersion, contentBodyVersion: artifact.revision.bodyVersion },
+        targetLinks: [link], secretScope: detail.secretScope,
+      } });
+      await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
+        actionId: 'deployments.environments.update', tokenEpoch: 0, execute: input => {
+          writes.push(input);
+          return { ok: true, environmentId: environment.id, revision: 4 };
+        } });
+      const screen = await renderScreen(<DeploymentCopyRestoreContinuation lifetime={account.accountLifetime} source={detail}
+        name="Copy" environmentId={environment.id} projectSourceId="source-app" onApprovalRequested={() => {}} onOpen={() => {}} />);
+      try {
+        await waitForHomeGovernance(() => expect(read).toHaveBeenCalledWith(expect.objectContaining({
+          payload: { operationId: 'confirm-db', waitForTerminal: true },
+        })));
+        await joined.promise;
+        expect(writes).toEqual([]);
+        finished.resolve(undefined);
+        await waitForHomeGovernance(() => expect(writes).toHaveLength(1));
+        expect(writes[0]).toMatchObject({ environmentId: 'copy', expectedRevision: 3,
+          patch: { completedCopyRestore: { service: 'db', snapshotId: first.source.snapshotId } } });
+      } finally { finished.resolve(undefined); await screen.unmount(); }
+    } finally { read.mockRestore(); account.dispose(); storage.setState(previous); }
+  });
+
   it.each(['the person picks', 'the newest is already chosen', 'the chosen backup has disappeared', 'listing the chosen backup fails once', 'two pickers share a pending list'] as const)('handles a verified PostgreSQL backup when %s', async choice => {
     const manual = choice === 'the person picks';
     const shared = choice === 'two pickers share a pending list';
@@ -713,7 +886,6 @@ describe('Environment draft Machine Home', () => {
     let copies = 0;
     let deploys = 0;
     const onSaved = vi.fn();
-    const onCopyRestoreStatus = vi.fn();
     try {
       homes.answer(serverId, 'GET /v1/projects/sources/source-app', { body: { ok: true, canManage: true, source: {
         id: 'source-app', revision: 1, name: 'App', owner: { kind: 'account', accountId: 'alice' }, audience: [],
@@ -721,16 +893,22 @@ describe('Environment draft Machine Home', () => {
       await publishMachineInventoryForTest(account.accountLifetime.scope,
         [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
       const { template: _template, backup: _backup, ...copiedContent } = detail.content;
+      const pendingCopyRestores = [{ service: 'db', deploymentId: 'source-deploy', source: { kind: 'repository' as const, snapshotId,
+        backupOperationId: 'source-capture', origin: { environmentId, targetLinkId: link.id } } }];
       const artifact = await account.createArtifactDocument({ artifactId: 'copied-content',
-        header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Copy' }, body: JSON.stringify({ ...copiedContent, name: 'Copy' }) });
-      const copiedEnvironment = { ...detail.environment, id: 'copied-environment', revision: 1, runtimeTargetLinkId: 'copied-link',
+        header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Copy' },
+        body: JSON.stringify({ ...copiedContent, name: 'Copy', pendingCopyRestores }) });
+      let copiedEnvironment = { ...detail.environment, id: 'copied-environment', revision: 1, runtimeTargetLinkId: 'copied-link',
         contentArtifactId: artifact.artifactId, contentHeaderVersion: artifact.revision.headerVersion, contentBodyVersion: artifact.revision.bodyVersion };
       const copiedLink = createDeploymentTargetLinkHeaderV1({ id: copiedEnvironment.runtimeTargetLinkId, environmentId: copiedEnvironment.id,
         state: 'configured', activeDeploymentId: undefined,
         machines: ['runtime'], members: [{ machineId: 'runtime', installationId: 'runtime-installation', state: 'joining' }] });
-      homes.answer(serverId, `GET /v1/deployments/environments/${copiedEnvironment.id}`, { body: {
+      const presentCopy = () => homes.answer(serverId, `GET /v1/deployments/environments/${copiedEnvironment.id}`, { body: {
         ok: true, environment: copiedEnvironment, targetLinks: [copiedLink], secretScope: detail.secretScope,
       } });
+      presentCopy();
+      homes.answer(serverId, `GET /v1/deployments/environments/${copiedEnvironment.id}/deployments`,
+        { body: { ok: true, items: [], nextCursor: null } });
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
         actionId: 'deployments.backups.inventory', tokenEpoch: 0, execute: async raw => {
           expect(raw).toMatchObject({ environmentId, targetLinkId: link.id, deploymentId: 'source-deploy', configRevision: 1 });
@@ -775,15 +953,20 @@ describe('Environment draft Machine Home', () => {
           copies++;
           return { ok: true, environmentId: copiedEnvironment.id, revision: copiedEnvironment.revision,
             projectSourceId: copiedEnvironment.projectSourceId, runtimeTargetLinkId: copiedLink.id,
-            copyRestores: [{ service: 'db', deploymentId: 'source-deploy', source: { kind: 'repository', snapshotId,
-              backupOperationId: 'source-capture', origin: { environmentId, targetLinkId: link.id } } }] };
+            copyRestores: pendingCopyRestores };
         } });
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
-        actionId: 'deployments.templates.instantiate', tokenEpoch: 0, execute: input => {
+        actionId: 'deployments.templates.instantiate', tokenEpoch: 0, execute: async input => {
           expect(input).toMatchObject({ environment: { environmentId: copiedEnvironment.id, expectedRevision: copiedEnvironment.revision },
             destination: { kind: 'copiedDefinition', services: ['db'], source: { environmentId, expectedRevision: detail.environment.revision } } });
-          return latest ? { kind: 'reattached', environmentId: copiedEnvironment.id, revision: copiedEnvironment.revision, targetLinkId: copiedLink.id }
-            : { errorCode: 'source_changed' };
+          if (!latest) return { errorCode: 'source_changed' };
+          const attached = await account.createArtifactDocument({ artifactId: 'attached-copy-content',
+            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Copy' },
+            body: JSON.stringify({ ...copiedContent, name: 'Copy', pendingCopyRestores, template: detail.content.template }) });
+          copiedEnvironment = { ...copiedEnvironment, revision: 2, contentArtifactId: attached.artifactId,
+            contentHeaderVersion: attached.revision.headerVersion, contentBodyVersion: attached.revision.bodyVersion };
+          presentCopy();
+          return { kind: 'reattached', environmentId: copiedEnvironment.id, revision: copiedEnvironment.revision, targetLinkId: copiedLink.id };
         }, failure: () => latest ? null : ({ error: 'source_changed', errorCode: 'source_changed' }) });
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
         actionId: 'deployments.deploy', tokenEpoch: 0, deploymentSource: { id: 'source-app', revision: 1 }, execute: (input, transport) => {
@@ -797,7 +980,7 @@ describe('Environment draft Machine Home', () => {
           : { error: 'deployment_conflict', errorCode: 'deployment_conflict' } });
       const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId="source-app"
         phone={false} actions={createDeploymentActions(account.accountLifetime, 'source-app')} copyFrom={detail} copyLatestBackup={latest ? 'latest' : exact ? { service: 'reporting', snapshotId: requestedSnapshot } : undefined}
-        onApprovalRequested={() => {}} onSaved={onSaved} onCopyRestoreStatus={onCopyRestoreStatus} onDiscard={() => {}} />);
+        onApprovalRequested={() => {}} onSaved={onSaved} onDiscard={() => {}} />);
       try {
         const id = `project-deployments.draft.copy.native:${exact ? 'reporting' : 'db'}`;
         const create = () => screen.findAllByType(PageHeader)[0]!.props.primaryAction;
@@ -862,6 +1045,8 @@ describe('Environment draft Machine Home', () => {
         await waitForHomeGovernance(() => expect(capture()).toBeDefined());
         expect(inventoryReads).toBe(1);
         expect(screen.getTextContent()).toContain('files starts empty.');
+        // The copy a restore kept is only the way back from that restore, never what a new Environment starts with.
+        expect(capture()!.props.items.map((item: Readonly<{ id: string }>) => item.id)).toEqual([snapshotId, 'e'.repeat(64)]);
         if (latest) await waitForHomeGovernance(() => expect(capture()!.props.selectedId).toBe(snapshotId));
         else await act(async () => capture()!.props.onSelect(snapshotId));
         await act(async () => screen.findAllByType(PageHeader)[0]!.props.primaryAction.onPress());
@@ -872,7 +1057,6 @@ describe('Environment draft Machine Home', () => {
         await act(async () => screen.findAllByType(PageHeader)[0]!.props.primaryAction.onPress());
         const restore = 'project-deployments.draft.copy.restore';
         if (latest) {
-          expect(onCopyRestoreStatus).toHaveBeenCalledExactlyOnceWith('copied-environment', 'pending');
           // Create copy already said yes: its database starts by itself, and only a failure waits for the person.
           await waitForHomeGovernance(() => expect(screen.findByTestId(`${restore}.retry`), screen.getTextContent()).not.toBeNull());
           await screen.pressByTestIdAsync(`${restore}.failed-details-toggle`);
@@ -896,7 +1080,7 @@ describe('Environment draft Machine Home', () => {
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });
 
-  it.each(['partial', 'confirmed', 'refused', 'pinned-volume', 'host-bind', 'host-variable', 'repository'] as const)('settles a reviewed copy (%s)', async outcome => {
+  it.each(['partial', 'adoption', 'database-link', 'confirmed', 'refused', 'pinned-volume', 'host-bind', 'host-variable', 'repository'] as const)('settles a reviewed copy (%s)', async outcome => {
     const { ActionConfirmationReviewFacts } = await import('@/components/approvals/ActionConfirmationReview');
     const { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
     const { createDeploymentSecretVariableBindingV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
@@ -911,8 +1095,23 @@ describe('Environment draft Machine Home', () => {
       { purpose: 'variable', name: 'PUBLIC', phase: 'runtime', source: { kind: 'value', value: 'visible' } },
     ] }, targetLinks: [...base.targetLinks, { targetLink: createDeploymentTargetLinkHeaderV1({
       id: 'source-data', role: 'data', targetKind: 'database',
-      source: { kind: 'plugin', contribution: { pluginId: 'database', localId: 'database' } },
+      source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.railway-data', localId: 'postgresql' } },
       machines: [], members: [], machineId: 'runtime', installationId: 'runtime-installation' }), content: {} }] });
+    const dataAdoption = { contribution: { pluginId: 'happier.deploy.railway-data', localId: 'postgresql' },
+      credentialRef: { service: { pluginId: 'happier.machine.railway', localId: 'railway-account' }, accountId: 'railway-connection' },
+      receipt: { status: 'adoption_required', workflowId: 'railway-workflow', workspaceId: 'railway-workspace',
+        providerAccountId: 'railway-project', railwayEnvironmentId: 'railway-environment' } };
+    const linkInput = { serverId, environmentId: 'copied-environment', expectedRevision: 1,
+      requestKey: 'copied-database-link', targetId: 'postgresql', targetKind: 'database', role: 'data', machines: [],
+      source: { kind: 'plugin', contribution: dataAdoption.contribution },
+      provider: { credentialPrincipal: { kind: 'account', accountId: 'alice',
+        purpose: { consumer: { pluginId: dataAdoption.contribution.pluginId, localId: 'provision' }, purpose: 'manage' },
+        target: { kind: 'account', account: dataAdoption.credentialRef } }, providerResourceOrigin: 'created',
+        providerIdentity: { providerAccountId: 'provider-account', providerResourceId: 'opaque-database-id', providerEnvironment: 'primary' },
+        providerEnvironment: { kind: 'native', selection: { branchId: 'primary' } },
+        preparedNative: { projectName: 'Billing sandbox DB' },
+        data: { engine: 'postgres', providerConsole: { label: 'Open provider', url: 'https://provider.test/billing' } } } };
+    const links: unknown[] = [];
     let authored: unknown;
     const saved: unknown[] = [];
     let creates = 0;
@@ -943,7 +1142,7 @@ describe('Environment draft Machine Home', () => {
                   omitted: [], ...(outcome === 'host-variable' ? { storageNotices: [{ service: 'db', setting: 'DATA_DIR' }] } : {}) } } });
             return preview;
           }
-          if (outcome !== 'partial') {
+          if (outcome !== 'partial' && outcome !== 'adoption' && outcome !== 'database-link') {
             if (!transport.invocation.presentUserConfirmation) {
               return { errorCode: 'action_interactive_review_required',
                 details: { review: { actionArgs: input, preview: { summary: 'Set the copied bindings' } }, reviewDigest: 'R'.repeat(43) } };
@@ -951,22 +1150,49 @@ describe('Environment draft Machine Home', () => {
             expect(transport.invocation.presentUserConfirmation.reviewDigest).toBe('R'.repeat(43));
             if (outcome === 'refused') return { errorCode: 'deployment_conflict' };
             creates++;
-            return { ok: true, environmentId: 'copied-environment', revision: 1 };
+            return { ok: true, environmentId: 'copied-environment', revision: 1,
+              ...(outcome === 'confirmed' ? { pageFilesKeptFromSource: true } : {}) };
           }
           creates++;
+          if (outcome === 'adoption') return { kind: 'partial', phase: 'target', errorCode: 'adoption_required',
+            environmentId: 'copied-environment', revision: 1, savedSecrets: [], unattemptedRestores: ['db'], dataAdoption };
+          if (outcome === 'database-link') return DeploymentTemplateInstantiationPartialV1Schema.parse({
+            kind: 'partial', phase: 'target', errorCode: 'action_forbidden', environmentId: 'copied-environment',
+            revision: 1, savedSecrets: [], unattemptedRestores: ['db'],
+            continuation: { actionId: 'deployments.targets.link', input: linkInput },
+          });
           const partial = DeploymentTemplateInstantiationPartialV1Schema.parse({ kind: 'partial', phase: 'bindings',
             errorCode: 'action_forbidden', environmentId: 'copied-environment', revision: 1, savedSecrets: [],
             unattemptedRestores: ['db'] });
           return partial;
         }, failure: result => {
+          if (outcome === 'adoption' && result && typeof result === 'object' && 'dataAdoption' in result) {
+            return { errorCode: 'adoption_required', error: 'adoption_required', details: result };
+          }
           const partial = DeploymentTemplateInstantiationPartialV1Schema.safeParse(result);
           if (partial.success) return { errorCode: partial.data.errorCode, error: partial.data.errorCode, details: partial.data };
           if (result && typeof result === 'object' && 'errorCode' in result && typeof result.errorCode === 'string')
             return { ...result, errorCode: result.errorCode, error: result.errorCode };
           return null;
         } });
+      if (outcome === 'database-link') {
+        homes.answer(serverId, `GET /v1/deployments/environments/${linkInput.environmentId}`, { body: { ok: true,
+          environment: { ...detail.environment, id: linkInput.environmentId, revision: 1, serverId,
+            projectSourceId: 'source-app', controllerMachineId: 'runtime' }, targetLinks: [], secretScope: detail.secretScope } });
+        await answerExternalActionAccountForHome(homes, serverId, {
+          machineId: 'runtime', installationId: 'runtime-installation', actionId: 'deployments.targets.link', tokenEpoch: 0,
+          deploymentSource: { id: 'source-app', revision: 3 },
+          execute: input => {
+            links.push(input);
+            return { ok: true, environmentId: linkInput.environmentId, revision: 2, targetLinkId: 'linked-database', targetLinkRevision: 1 };
+          },
+        });
+      }
       await publishMachineInventoryForTest(account.accountLifetime.scope,
         [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
+      const { Modal } = await import('@/modal');
+      const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+      onTestFinished(() => alert.mockRestore());
       const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId="source-app"
         phone={false} actions={createDeploymentActions(account.accountLifetime, 'source-app')} copyFrom={detail}
         onApprovalRequested={() => {}} onSaved={(...args) => saved.push(args)} onDiscard={() => {}} />);
@@ -1006,10 +1232,13 @@ describe('Environment draft Machine Home', () => {
       expect([formStyle].flat(4).some((style: unknown) => (style as { display?: string } | null)?.display === 'none')).toBe(true);
       expect(header().props.primaryAction.title).toBe('Create copy');
       await act(async () => header().props.primaryAction.onPress());
-      if (outcome !== 'partial') {
+      if (outcome !== 'partial' && outcome !== 'adoption' && outcome !== 'database-link') {
         // The review was the question: Create copy answers it, and no second one with the Action's raw input follows.
         if (outcome === 'confirmed' || outcome === 'host-variable' || outcome === 'repository') {
           await waitForHomeGovernance(() => expect(saved).toEqual([['copied-environment', { projectSourceId: 'source-app' }]]));
+          // Pages that stayed behind are said by the first Environment's name: deleting it takes them from the copy.
+          if (outcome === 'confirmed') expect(alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Staging'), expect.stringContaining('Staging'));
+          else expect(alert).not.toHaveBeenCalled();
           expect(creates).toBe(1);
           expect(screen.findAllByType(ActionConfirmationReviewFacts)).toHaveLength(0);
         } else {
@@ -1025,11 +1254,43 @@ describe('Environment draft Machine Home', () => {
       await waitForHomeGovernance(() => expect(creates, 'controller created exactly one copy').toBe(1));
       await waitForHomeGovernance(async () => { await act(async () => {});
         expect(header().props.primaryAction.loading, 'copy settled with recovery').toBe(false); });
-      expect(screen.findByTestId('project-deployments.draft.progress')).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.draft.progress'), screen.getTextContent()).not.toBeNull();
       expect(screen.getTextContent()).toContain('Restore skipped for db.');
       // What already exists is named by its name, never its id (DESIGN-ACCEPT-WIZARD-1201 #13).
       expect(screen.getTextContent()).not.toContain('copied-environment');
       expect(header().props.cancelAction.testID).not.toBe('project-deployments.draft.back');
+      if (outcome === 'database-link') {
+        expect(screen.getTextContent()).toContain('Billing sandbox DB was created and is not connected');
+        expect(screen.getTextContent()).toContain('Open provider');
+        expect(header().props.primaryAction.title).toBe('Connect it to the copy');
+        await act(async () => header().props.primaryAction.onPress());
+        await waitForHomeGovernance(() => expect(saved, screen.getTextContent()).toEqual([['copied-environment', { projectSourceId: 'source-app' }]]));
+        expect(links).toEqual([expect.objectContaining({ environmentId: linkInput.environmentId,
+          requestKey: linkInput.requestKey, expectedRevision: 1, role: 'data', provider: expect.objectContaining({
+            providerIdentity: linkInput.provider.providerIdentity,
+          }) })]);
+        expect(creates).toBe(1);
+        await screen.unmount();
+        return;
+      }
+      if (outcome === 'adoption') {
+        expect(header().props.primaryAction.title).toBe('Connect it to the copy');
+        const { Modal } = await import('@/modal');
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('managed-adoption-sheet');
+        try {
+          await act(async () => header().props.primaryAction.onPress());
+          await waitForHomeGovernance(() => expect(show).toHaveBeenCalledWith(expect.objectContaining({
+            chrome: expect.objectContaining({ testID: 'project-deployments.managed.modal' }),
+            props: expect.objectContaining({ initialAdoption: dataAdoption, detail: { environment: {
+              id: 'copied-environment', revision: 1, serverId: account.accountLifetime.scope.serverId, controllerMachineId: 'runtime',
+            } } }),
+          })));
+          expect(creates).toBe(1);
+          expect(saved).toEqual([]);
+          await screen.unmount();
+        } finally { show.mockRestore(); }
+        return;
+      }
       await act(async () => header().props.primaryAction.onPress());
       expect(saved).toEqual([['copied-environment', { projectSourceId: 'source-app', tab: 'variables' }]]);
       expect(creates).toBe(1);
@@ -1046,6 +1307,173 @@ describe('Environment draft Machine Home', () => {
     standardCleanup();
     await homes.reset();
     routerMock.resetParams();
+  });
+
+  it.each(['skip', 'serving app', 'databases only'] as const)('handles a pending restore from the Environment when %s', async scenario => {
+    const { Modal } = await import('@/modal');
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    const modalPresentation = createModalModuleMock({ renderCustomModals: true });
+    const { ModalProvider } = modalPresentation.module;
+    const { AccountNoticeInvestigationBoundary } = await import('@/hooks/inbox/AccountNoticeInvestigationProvider');
+    const { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
+    const { ACTION_OPERATION_RPC_METHODS_V2 } = await import('@happier-dev/protocol/actions');
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const { FeaturesResponseSchema } = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
+    const rpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+    const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } = await import('@happier-dev/deployment-protocol/v1');
+    const homeId = `srv_${'6'.repeat(32)}`;
+    const serverId = await homes.addHome({ name: 'Pending restore', serverUrl: 'https://pending-restore.test',
+      accountId: 'alice', serverIdentityId: homeId, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const base = createDeploymentEnvironmentDetailV1();
+    const machineId = base.environment.controllerMachineId!;
+    const environmentId = base.environment.id;
+    const baseReceipt = createDeploymentReceiptDetailV1();
+    const services = scenario === 'serving app' ? ['db', 'reporting', 'web'] : ['db', 'reporting'];
+    const link = createDeploymentTargetLinkHeaderV1({ ...base.targetLinks[0]!.targetLink, environmentId,
+      state: 'deployed', activeDeploymentId: baseReceipt.deployment.id, machines: [machineId],
+      members: [{ machineId, installationId: 'runtime-installation', state: 'active' }] });
+    const receipt = createDeploymentReceiptDetailV1({
+      deployment: { ...baseReceipt.deployment, environmentId, targetLinkId: link.id },
+      content: { ...baseReceipt.content, ownServer: { approvedInputBasis: {
+        v: 1, environmentId, environmentRevision: 3, targetLinkId: link.id, targetLinkRevision: link.revision,
+        sourceIntent: baseReceipt.content.sourceIntent, manifestFingerprint: 'manifest', configInputDigests: [],
+        physicalProjectName: 'copy', toolVersion: '2.40.1', services, profiles: [],
+        members: [{ machineId, installationId: 'runtime-installation' }], bindings: [], images: [],
+        ownServer: { rollout: 'recreate', autoRestorePreviousRelease: true },
+      } } },
+    });
+    const environment = { ...base.environment, serverId: account.accountLifetime.scope.serverId, projectSourceId: 'source-app', runtimeTargetLinkId: link.id,
+      revision: 3, contentArtifactId: 'copy-content', contentHeaderVersion: 1, contentBodyVersion: 1 };
+    const picks = (scenario === 'skip' ? ['db', 'reporting'] : ['db']).map((service, index) => ({ service,
+      deploymentId: 'source-release', source: { kind: 'repository' as const, snapshotId: String(index + 1).repeat(64),
+        backupOperationId: `${service}-backup`, origin: { environmentId: 'source-environment', targetLinkId: 'source-target' } } }));
+    const first = picks[0]!;
+    const backupTime = '2026-11-09T10:00:00Z';
+    const prepareInput = { serverId, mode: 'prepare', environmentId, targetLinkId: link.id, expectedRevision: environment.revision,
+      machineId, installationId: 'runtime-installation', deploymentId: first.deploymentId, source: first.source,
+      destination: { kind: 'database', service: first.service, database: 'orders' } };
+    const sourceConfig = { configRevision: 1, destinationRef: { pluginId: 'happier.backup-local', localId: 'local' },
+      occurrenceId: 'local', config: { path: '/backups' }, credentialBindings: [],
+      sources: [{ kind: 'dump', sourceId: 'db', service: 'db', consistency: 'logical' }],
+      ownership: { environmentId: 'source-environment', prefix: 'source' }, retention: { kind: 'keepEverything' } };
+    const prepared = { kind: 'prepared', operationId: 'prepare-db', evidence: { input: prepareInput,
+      native: { configuration: sourceConfig, prepared: { kind: 'prepared', operationId: 'prepare-db',
+        sourceFormat: 'postgresCustom', repository: { repository: '/backups' },
+        source: { schemaVersion: 1, environmentId: 'source-environment', sourceId: 'db', kind: 'dump', configRevision: 1,
+          repositoryId: 'a'.repeat(64), producerChecksumSha256: 'b'.repeat(64), totalBytesProcessed: 42, totalFilesProcessed: 1,
+          snapshot: { snapshotId: first.source.snapshotId, treeId: 'd'.repeat(64), hostname: 'source', time: backupTime, paths: ['dump'], tags: [] } },
+        destination: { service: first.service, adapter: 'postgres-v1', database: 'orders', environmentId, revision: link.revision,
+          stagingDatabase: 'orders_staging', recoveryDatabase: 'orders_recovery', databaseExists: true,
+          hasMeaningfulData: scenario === 'serving app', writerServices: scenario === 'serving app' ? ['web'] : [] },
+      } } } };
+    const restoreAction = 'deployments.backups.restore';
+    const prepareOperation = { version: 1, revision: 1, state: 'succeeded', actionId: restoreAction, operationId: 'prepare-db',
+      scope: { accountId: 'alice', machineId }, title: 'Restore backup', createdAt: 1, startedAt: 2, settledAt: 3,
+      cancellation: 'supported', domainRef: { kind: 'deploymentEnvironment', serverId: homeId, environmentId } };
+    const rpcBoundary = vi.spyOn(rpc, 'machineRpcWithServerScope')
+      .mockImplementation(async <R, A>(params: Parameters<typeof rpc.machineRpcWithServerScope<R, A>>[0]): Promise<R> => {
+        const input = readRecord(params.payload);
+        if (params.method === ACTION_OPERATION_RPC_METHODS_V2.list) {
+          return { items: input?.requestIdentity ? [] : [prepareOperation], nextCursor: null } as R;
+        }
+        if (params.method === ACTION_OPERATION_RPC_METHODS_V2.get && input?.operationId === 'prepare-db') {
+          return { kind: 'found', operation: { ...prepareOperation, result: prepared } } as R;
+        }
+        throw new Error(`Unexpected RPC ${params.method}`);
+      });
+    const detail = createDeploymentEnvironmentDetailV1({ environment, targetLinks: [{ targetLink: link, content: base.targetLinks[0]!.content }],
+      content: { ...base.content, name: 'Copy', pendingCopyRestores: picks, template: {
+        templateRef: { sourceId: 'apps', itemId: 'pg', version: '17', ref: { kind: 'version', version: '17' } },
+        definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` }, services: ['db', 'reporting'],
+        data: ['db', 'reporting'].map(service => ({ engine: 'postgres', service, logicalBackup: { adapter: 'postgres-v1' } })),
+      } } });
+    let current = { ...detail, runtimeTargetLink: link };
+    const controller = createDeploymentReadControllerV1({
+      scope: { ...account.accountLifetime.scope, projectSourceId: 'source-app' },
+      transport: {
+        listEnvironments: async () => ({ ok: true, value: { items: [{ environment: current.environment, title: 'Copy' }], nextCursor: null } }),
+        readEnvironment: async (_scope, id) => id === environmentId ? { ok: true, value: current } :
+          { ok: true, value: { ...base, environment: { ...environment, id }, targetLinks: [], runtimeTargetLink: null } },
+        readReceipt: async () => ({ ok: true, value: receipt }),
+        listHistory: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      },
+    });
+    const restores: unknown[] = [];
+    const writes: unknown[] = [];
+    try {
+      primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready',
+        features: FeaturesResponseSchema.parse({ features: { deployments: { enabled: true } }, capabilities: {} }) } });
+      homes.answer(serverId, 'GET /v1/projects/sources/source-app', { body: { ok: true, canManage: true, source: {
+        id: 'source-app', revision: 1, name: 'App', owner: { kind: 'account', accountId: 'alice' }, audience: [],
+        createdByAccountId: 'alice', repository, defaultRef: 'main' } } });
+      storage.getState().applySettingsLocal({ featureToggles: { ...previous.settings.featureToggles, deployments: true } });
+      await publishMachineInventoryForTest(account.accountLifetime.scope,
+        [createMachineFixture({ id: machineId, installationId: 'runtime-installation', activeAt: Date.now() })]);
+      const artifact = await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
+        header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Copy' }, body: JSON.stringify(detail.content) });
+      current = { ...current, environment: { ...current.environment, contentHeaderVersion: artifact.revision.headerVersion,
+        contentBodyVersion: artifact.revision.bodyVersion } };
+      homes.answer(serverId, `GET /v1/deployments/environments/${environmentId}`, { select: () => ({ body: {
+        ok: true, environment: current.environment, targetLinks: [link], secretScope: detail.secretScope,
+      } }) });
+      await answerExternalActionAccountForHome(homes, serverId, { actionId: restoreAction, machineId,
+        installationId: 'runtime-installation', tokenEpoch: 0, execute: input => {
+          restores.push(input);
+          return readRecord(input)?.mode === 'prepare' ? prepared : { kind: 'restored', verified: true, nextAction: 'none', evidence: {} };
+        } });
+      await answerExternalActionAccountForHome(homes, serverId, { actionId: 'deployments.environments.update', machineId,
+        installationId: 'runtime-installation', tokenEpoch: 0, execute: input => {
+          writes.push(input);
+          const completed = readRecord(readRecord(readRecord(input)?.patch)?.completedCopyRestore);
+          const header = current.environment;
+          expect(input).toMatchObject({ expectedRevision: header.revision, contentBodyVersion: header.contentBodyVersion });
+          current = { ...current, environment: { ...header, revision: header.revision + 1, contentBodyVersion: header.contentBodyVersion! + 1 },
+            content: { ...current.content!, pendingCopyRestores: current.content!.pendingCopyRestores?.filter(pick =>
+              pick.service !== completed?.service || pick.source.snapshotId !== completed.snapshotId) } };
+          return { ok: true, environmentId, revision: current.environment.revision };
+        } });
+      routerMock.spies.setParams({ deploymentEnvironment: environmentId });
+      const showModal = vi.spyOn(Modal, 'show').mockImplementation(modalPresentation.spies.show);
+      try {
+        const screen = await renderScreen(<AccountNoticeInvestigationBoundary><ModalProvider>
+          <ProjectDeploymentsView lifetime={account.accountLifetime} sourceId="source-app" controller={controller}
+            demand={{ mounted: true, visible: true, focused: true }} accountId="alice" serverId={serverId}
+            actions={createDeploymentActions(account.accountLifetime, 'source-app')} />
+        </ModalProvider></AccountNoticeInvestigationBoundary>);
+        const banner = 'project-deployments.environment.copyRestore';
+        try {
+          await waitForHomeGovernance(() => expect(screen.findByTestId(`${banner}.continue`), screen.getTextContent()).not.toBeNull());
+          if (scenario === 'skip') {
+            expect(screen.findByTestId(`${banner}.secondaryAction`)).not.toBeNull();
+            await screen.pressByTestIdAsync(`${banner}.secondaryAction`);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(banner)).toBeNull());
+            expect(writes).toEqual(picks.map((pick, index) => expect.objectContaining({ expectedRevision: 3 + index,
+              patch: { completedCopyRestore: { service: pick.service, snapshotId: pick.source.snapshotId } } })));
+            expect(restores).toEqual([]);
+            return;
+          }
+          await screen.pressByTestIdAsync(`${banner}.continue`);
+          if (scenario === 'serving app') {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.restore.check'),
+              `restore calls before review: ${restores.map(value => readRecord(value)?.mode).join(', ')}`).not.toBeNull());
+            expect(restores).toEqual([]);
+            expect(writes).toEqual([]);
+            const { formatAsOfTime } = await import('@/utils/time/formatAsOfTime');
+            expect(screen.getTextContent()).toContain(formatAsOfTime(Date.parse(backupTime)));
+            await screen.pressByTestIdAsync('project-deployments.restore.check');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.restore.confirm')).not.toBeNull());
+            expect(screen.getTextContent()).toContain('orders');
+            expect(restores).toEqual([expect.objectContaining({ mode: 'prepare', source: first.source })]);
+            await screen.pressByTestIdAsync('project-deployments.restore.confirm');
+          }
+          await waitForHomeGovernance(() => expect(writes).toHaveLength(1));
+          expect(restores.at(-1)).toMatchObject({ mode: 'confirm', source: first.source, prepareOperationId: 'prepare-db' });
+          expect(writes[0]).toMatchObject({ patch: { completedCopyRestore: { service: first.service, snapshotId: first.source.snapshotId } } });
+        } finally { await screen.unmount(); }
+      } finally { showModal.mockRestore(); }
+    } finally { rpcBoundary.mockRestore(); controller.retire(); account.dispose(); storage.setState(previous); }
   });
 
   it.each(['the backup settings', 'the database page'] as const)('opens a copy with the latest backup chosen from the restore drill on %s', async door => {
@@ -1299,7 +1727,7 @@ describe('Environment draft Machine Home', () => {
             previewRequests++;
             // The daemon response is a genuine system boundary. Its canonical
             // defaults resolution/Team exclusion is exercised by D1's CLI owners.
-            const { mode: _mode, name: _name, definition: _definition, firstTargetLink, ...selectors } = authored;
+            const { mode: _mode, name: _name, definition: _definition, firstTargetLink, expectedOwner: _expectedOwner, ...selectors } = authored;
             const source = projectDefaults ? 'project' : owner.kind === 'team' ? 'builtin' : 'account';
             const preview = DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: {
               ...selectors, controllerMachineId: expected.controllerMachineId, buildMachineId: expected.buildMachineId,
@@ -1543,13 +1971,14 @@ describe('Environment draft Machine Home', () => {
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
         actionId: 'deployments.environments.create', tokenEpoch: 0, execute: input => {
           authored = DeploymentEnvironmentCreateIntentInputV1Schema.parse(input);
-          const { mode: _mode, name: _name, definition: _definition, firstTargetLink, ...selectors } = authored;
+          const { mode: _mode, name: _name, definition: _definition, firstTargetLink, expectedOwner: _expectedOwner, ...selectors } = authored;
           return { kind: 'preview', input: { ...selectors, controllerMachineId: 'runtime', buildMachineId: 'runtime',
             contentArtifactId: 'folder-definition', contentHeaderVersion: 1, contentBodyVersion: 1,
             firstTargetLink: { ...firstTargetLink, contentArtifactId: 'folder-target', contentHeaderVersion: 1, contentBodyVersion: 1 },
           }, review: { creationDefaults: { values: { controllerMachineId: 'runtime', buildMachineId: 'runtime', retainPreviousDeployments: 1 },
             sources: { controllerMachineId: 'explicit', buildMachineId: 'explicit', retainPreviousDeployments: 'builtin' } },
             folder: { kind: 'folder', manifestFingerprint: `sha256:${'a'.repeat(64)}`, fileCount: 3, totalBytes: 2_000_000,
+              includedPaths: ['index.html', 'src/main.ts', 'static/favicon.ico'],
               excludedPaths: ['build.pipe', 'ignored.txt'], unsupportedFilePaths: ['build.pipe'],
               exclusionReasons: [{ path: 'ignored.txt', reason: 'gitIgnore' }] } } };
         } });
@@ -1582,7 +2011,53 @@ describe('Environment draft Machine Home', () => {
         expect(screen.getTextContent()).toContain(`ignored.txt (${t('workspaceSync.review.reasonGitIgnore')})`);
         expect(screen.getTextContent()).toContain(`build.pipe (${t('projects.deployments.review.folderUnsupportedFile')})`);
       });
+      expect(screen.getTextContent().split(t('projects.deployments.review.folderFiles'))).toHaveLength(2);
+      expect(screen.getTextContent()).not.toContain('src/main.ts');
+      const contents = screen.findAllByType(TextLinkButton).find(button => /^3 files · 2[\s\u00a0]MB$/.test(button.props.label));
+      expect(contents).toBeDefined();
+      await act(async () => contents!.props.onPress());
+      expect(screen.getTextContent()).toContain('index.html');
+      expect(screen.getTextContent()).toContain('src/main.ts');
+      expect(screen.getTextContent()).toContain('static/favicon.ico');
       await screen.unmount();
+    } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
+  });
+
+  it('re-reads Compose discovery after confirming the same folder', async () => {
+    const { FILESYSTEM_BROWSER_ACTION_IDS_V1 } = await import('@happier-dev/protocol/actions/filesystemActionFamily');
+    const { t } = await import('@/text');
+    const path = '/Users/tester/src/web';
+    const serverId = await homes.addHome({ name: 'Project', serverUrl: 'https://draft-confirm-folder.test', accountId: 'alice',
+      serverIdentityId: `srv_${'j'.repeat(32)}`, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    try {
+      let hasCompose = false;
+      let reads = 0;
+      await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
+        actionId: FILESYSTEM_BROWSER_ACTION_IDS_V1.browseDirectory, tokenEpoch: 0, requesterInvocation: 'optional', execute: input => {
+          expect(input).toMatchObject({ path, includeFiles: true });
+          reads++;
+          return { ok: true, path, truncated: false, entries: hasCompose ? [{ name: 'compose.yaml', path: `${path}/compose.yaml`, type: 'file' }] : [] };
+        } });
+      await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({ id: 'runtime',
+        installationId: 'runtime-installation', activeAt: Date.now() })]);
+      const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId="source-app" definitionKind="folder"
+        initialMachineId="runtime" initialFolder={{ machineId: 'runtime', path }}
+        phone={false} actions={createDeploymentActions(account.accountLifetime, 'source-app')}
+        onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />);
+      try {
+        const warning = t('newApp.deploy.folderComposeMissing', { file: 'compose.yaml' });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(warning));
+        expect(reads).toBe(1);
+        hasCompose = true;
+        folderChooser.open.mockResolvedValueOnce(path);
+        await screen.pressByTestIdAsync('project-deployments.draft.folder');
+        await vi.waitFor(() => {
+          expect(reads).toBe(2);
+          expect(screen.getTextContent()).not.toContain(warning);
+        });
+      } finally { await screen.unmount(); }
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });
 
@@ -1756,7 +2231,7 @@ describe('Environment draft Machine Home', () => {
         execute: input => {
           if (typeof input === 'object' && input !== null && 'mode' in input) {
             authored = DeploymentEnvironmentCreateIntentInputV1Schema.parse(input) as Record<string, unknown>;
-            const { mode: _mode, name: _name, definition: _definition, intendedPlatform: _intended, ...selectors } = authored;
+            const { mode: _mode, name: _name, definition: _definition, intendedPlatform: _intended, expectedOwner: _expectedOwner, ...selectors } = authored;
             const preview = DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: {
               ...selectors, controllerMachineId: 'runtime', buildMachineId: 'runtime',
               contentArtifactId: 'host-prepared-content', contentHeaderVersion: 2, contentBodyVersion: 3,
@@ -1880,35 +2355,8 @@ describe('Environment draft Machine Home', () => {
         const inspect = () => execute('action.invoke', {
           action: { pluginId, localId: 'inspect-beta' }, input: inspections[0],
         }, { surface: 'cli', serverId, expectedAccountId: 'alice' });
-        const { PluginProjectionV2Schema, PluginProjectedActionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
-        const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
-          actionsById: Object.fromEntries((authoredPlugin.manifest.contributes.actions ?? []).map(action =>
-            [`${pluginId}/${action.id}`, {
-              ...Object.fromEntries(Object.entries(action).filter(([key]) => Object.hasOwn(PluginProjectedActionV2Schema.shape, key))),
-              pluginId, occurrenceId: 'runtime-plugin:1', available: true,
-            }])) });
-        const rpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
-        const { answerMachineProjectionDescribeAtRpcBoundary } = await import('@/dev/testkit/mocks/machineProjectionRpc');
-        const describe = answerMachineProjectionDescribeAtRpcBoundary(machineId => {
-          expect(machineId).toBe('runtime');
-          return { supported: true, projection };
-        });
-        const receiverProjection = vi.spyOn(rpc, 'machineRpcWithServerScope')
-          .mockImplementation(async <R, A>(params: Parameters<typeof rpc.machineRpcWithServerScope<R, A>>[0]): Promise<R> =>
-            // The RPC boundary's generic payload is validated by the real projection reader.
-            await describe(params) as R);
-        try {
-          // Automatic Account placement needs an own receiver, unlike the UI's explicit target.
-          expect(await inspect()).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
-          const runtime = createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() });
-          const access = { custodian: { accountId: 'other-account', displayName: 'Other owner' },
-            role: 'manage' as const, resourceMode: 'plain' as const, accessState: 'ready' as const };
-          await publishMachineInventoryForTest(account.accountLifetime.scope, [{ ...runtime, access }]);
-          expect(await inspect()).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
-          await publishMachineInventoryForTest(account.accountLifetime.scope,
-            [{ ...runtime, access: { ...access, custodian: { accountId: 'alice', displayName: 'Alice' } } }]);
-          expect(await inspect()).toMatchObject({ ok: true, result: linkedProvider });
-        } finally { receiverProjection.mockRestore(); }
+        // An Account Action runs in the App itself, so no computer is needed.
+        expect(await inspect()).toMatchObject({ ok: true, result: linkedProvider });
       }
       if (linkRefused) {
         expect(saved).toEqual([]);
@@ -1924,22 +2372,38 @@ describe('Environment draft Machine Home', () => {
 
   // COR6 #4 (UI refinements 11-15 19:41Z): a new provider project or Worker is made from the draft itself, through the
   // platform editor's Create new and the same create intent the editor sends, once the Environment exists to link it to.
-  it('creates a new platform resource from the draft through the same create intent, after the Environment exists', async () => {
+  it.each(['new', 'repository', 'folder', 'unavailable folder'] as const)('reviews a new platform resource with %s source input', async sourceKind => {
     const serverId = await homes.addHome({ name: 'Project', serverUrl: 'https://draft-platform-create.test', accountId: 'alice',
       serverIdentityId: `srv_${'e'.repeat(32)}`, currentAccount: true });
     const account = await captureLazyActionAccountContext(serverId);
     const previous = storage.getState();
     let committed = false;
     let previewRequests = 0;
+    let workspaceReadRefused = false;
     let configureCommits = 0;
     let countConfigureCommits = false;
     const creates: unknown[] = [];
     const saved: Array<[string, unknown]> = [];
     const pluginId = 'com.example.draft-platform-create';
     const { DeploymentTargetLinkCreateIntentInputV1Schema } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+    const { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
+    const source = createDeploymentEnvironmentDetailV1();
+    const workspaceId = 'original-upload-workspace';
+    const copiedFolder = sourceKind === 'folder' || sourceKind === 'unavailable folder';
+    const copyFrom = sourceKind === 'new' ? undefined : {
+      ...source, environment: { ...source.environment, controllerMachineId: 'runtime', buildMachineId: 'runtime' },
+      targetLinks: [{ targetLink: createDeploymentTargetLinkHeaderV1({
+        environmentId: source.environment.id, role: 'runtime', targetKind: 'beta', machines: [], members: [],
+        source: { kind: 'plugin', contribution: { pluginId, localId: 'beta' } },
+      }) }],
+      content: { ...source.content, bindings: [{ purpose: 'variable' as const, name: 'MODE', phase: 'build' as const,
+        source: { kind: 'value' as const, value: 'production' } }], definition: copiedFolder
+        ? { kind: 'folder' as const, workspaceId }
+        : { kind: 'repository' as const, ref: 'main' } },
+    };
     const notice = 'Beta: the source is final at creation.';
     const pin = `sha256:3d27e5${'a'.repeat(58)}`;
-    const authoredPlugin = createDeploymentTargetsTestPlugin(pluginId, undefined, { create: true, reviewNotice: notice, plans: true, createProductionBranch: true,
+    const authoredPlugin = createDeploymentTargetsTestPlugin(pluginId, undefined, { create: true, upload: true, reviewNotice: notice, plans: true, createProductionBranch: true,
       createResourceField: true, createNameRule: { pattern: '^[a-z-]+$',
         description: 'Use lowercase letters and dashes.' },
       buildRuntime: { name: 'Node.js', version: '24.21.0', pin, tool: 'Wrangler', toolVersion: '4.156.0' } });
@@ -1952,14 +2416,24 @@ describe('Environment draft Machine Home', () => {
         id: 'source-app', revision: 3, name: 'App', owner: { kind: 'account', accountId: 'alice' }, audience: [],
         createdByAccountId: 'alice', repository, defaultRef: 'main' } } });
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
-        actionId: 'deployments.environments.create', tokenEpoch: 0,
-        execute: input => {
+        actionId: 'deployments.environments.create', tokenEpoch: 0, requesterInvocation: 'optional',
+        failure: result => {
+          const { errorCode } = readRecord(result);
+          return typeof errorCode === 'string' ? { errorCode, error: errorCode } : null;
+        },
+        execute: (input, { authorization }) => {
           if (typeof input === 'object' && input !== null && 'mode' in input) {
             previewRequests++;
             const authored = DeploymentEnvironmentCreateIntentInputV1Schema.parse(input) as Record<string, unknown>;
-            const { mode: _mode, name: _name, definition: _definition, intendedPlatform: _intended, ...selectors } = authored;
+            const admission = authorization?.binding.deploymentPreparationAdmission;
+            expect(admission?.operation).toBe('create');
+            workspaceReadRefused = copiedFolder && (admission?.operation !== 'create' || admission.workspace?.id !== workspaceId);
+            if (workspaceReadRefused) return { errorCode: 'action_forbidden' };
+            if (sourceKind === 'unavailable folder') return { errorCode: 'deployment_folder_source_not_shared' };
+            const { mode: _mode, name: _name, definition: _definition, intendedPlatform: _intended, expectedOwner: _expectedOwner, ...selectors } = authored;
             return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: {
-              ...selectors, controllerMachineId: 'runtime', buildMachineId: 'runtime',
+              ...selectors, ...(copyFrom ? { copyPlan: { bindings: [] }, copyIntentCommitment: 'A'.repeat(43) } : {}),
+              controllerMachineId: 'runtime', buildMachineId: 'runtime',
               contentArtifactId: 'host-prepared-content', contentHeaderVersion: 2, contentBodyVersion: 3,
             }, review: { creationDefaults: { values: { buildMachineId: 'runtime', controllerMachineId: 'runtime', retainPreviousDeployments: 1 },
               sources: { controllerMachineId: 'explicit', buildMachineId: 'builtin', retainPreviousDeployments: 'builtin' } },
@@ -1983,6 +2457,13 @@ describe('Environment draft Machine Home', () => {
           creates.push(create);
           return { ok: true, environmentId: 'created-environment', revision: 2, targetLinkId: 'created-link', targetLinkRevision: 1 };
         } });
+      const variableSaves: unknown[] = [];
+      await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
+        actionId: 'deployments.bindings.set', tokenEpoch: 0, execute: input => {
+          variableSaves.push(input);
+          return { ok: true, environmentId: 'created-environment', revision: 3, providerVariables: { v: 1, variables: [], persisted: true,
+            failures: copiedFolder ? [{ key: 'MODE', code: 'provider_request_failed' }] : [] } };
+        } });
       await publishMachineInventoryForTest(account.accountLifetime.scope,
         [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
       // The app's Account credentials: Review reads the chosen account's plan through the existing quota owner.
@@ -1997,12 +2478,13 @@ describe('Environment draft Machine Home', () => {
             expect(configureCommits, 'Create new must settle before Review').toBeLessThanOrEqual(16);
           }
         }}><DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId="source-app"
-        phone={false} platformAvailable actions={createDeploymentActions(account.accountLifetime, 'source-app')}
+        phone={false} platformAvailable copyFrom={copyFrom} actions={createDeploymentActions(account.accountLifetime, 'source-app')}
         onApprovalRequested={() => {}} onSaved={(id, next) => saved.push([id, next])} onDiscard={() => {}} /></React.Profiler></InjectedAuthProvider>);
       const header = () => screen.findAllByType(PageHeader)[0]!;
       await act(async () => header().props.titleEditor.onChangeText('Marketing site'));
-      await waitForTestEvent(screen.subscribe,
-        () => screen.findHostByTestId(`project-deployments.draft.target:${pluginId}/beta`), node => node !== null);
+      await waitForHomeGovernance(() => {
+        expect(screen.findHostByTestId(`project-deployments.draft.target:${pluginId}/beta`), screen.getTextContent()).not.toBeNull();
+      });
       await screen.pressByTestIdAsync(`project-deployments.draft.target:${pluginId}/beta`);
       const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
       const mode = () => screen.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'project-deployments.platform.mode');
@@ -2032,10 +2514,24 @@ describe('Environment draft Machine Home', () => {
       await waitForHomeGovernance(async () => { await act(async () => {});
         expect(header().props.primaryAction.disabled, screen.getTextContent()).toBe(false); });
       await act(async () => header().props.primaryAction.onPress());
+      await waitForHomeGovernance(() => expect(previewRequests).toBe(1));
+      expect(workspaceReadRefused, 'The signed Create preview authorizes the copied folder').toBe(false);
+      if (sourceKind === 'unavailable folder') {
+        const { readDeploymentRefusalRecoveryV1 } = await import('@happier-dev/protocol/deployments/deploymentFailureRecoveryV1');
+        const recovery = readDeploymentRefusalRecoveryV1('deployment_folder_source_not_shared');
+        await waitForHomeGovernance(() => {
+          expect(screen.findHostByTestId('project-deployments.draft.refused')).not.toBeNull();
+          expect(screen.getTextContent()).toContain(recovery!.remedy);
+        });
+        expect(screen.findHostByTestId('project-deployments.draft.defaults')).toBeNull();
+        expect(committed).toBe(false);
+        expect(creates).toEqual([]);
+        await screen.unmount();
+        return;
+      }
       await waitForHomeGovernance(async () => { await act(async () => {});
         expect(screen.findHostByTestId('project-deployments.draft.defaults'), screen.getTextContent()).not.toBeNull(); });
       countConfigureCommits = false;
-      expect(previewRequests).toBe(1);
       // Review says, before Create, what making this resource means, in the platform's own words (deploy auto-mode U8).
       await waitForHomeGovernance(async () => { await act(async () => {});
         expect(screen.findHostByTestId('project-deployments.draft.reviewNotice'), screen.getTextContent()).not.toBeNull(); });
@@ -2058,7 +2554,10 @@ describe('Environment draft Machine Home', () => {
         source: { kind: 'plugin', contribution: { pluginId, localId: 'beta' } },
         providerCreate: { providerAccountId: 'organization', resourceName: 'new-project',
           productionBranch: 'main', sourceMethod: 'upload', providerEnvironment: { kind: 'native', selection: { kind: 'production' } } } });
-      expect(saved).toEqual([['created-environment', { projectSourceId: 'source-app' }]]);
+      // A copy brings its variables to the platform it is linked to; what could not be sent opens in Variables.
+      expect(variableSaves).toEqual(copyFrom
+        ? [expect.objectContaining({ environmentId: 'created-environment', expectedRevision: 2, set: [], remove: [] })] : []);
+      expect(saved).toEqual([['created-environment', { projectSourceId: 'source-app', ...(copiedFolder ? { tab: 'variables' } : {}) }]]);
       await screen.unmount();
     } finally { standardCleanup(); await receiver.dispose(); await installed.dispose(); account.dispose(); storage.setState(previous); }
   });
@@ -2073,7 +2572,7 @@ describe('Environment draft Machine Home', () => {
     check: (screen: PlatformRefusalScreen) => Promise<void>,
     refusal: { code: string; details?: unknown; effectAttempted?: boolean } = { code: 'provider_request_failed' },
     continuation?: 'approve' | 'decline' | 'occupied' | 'existing' | 'unlinked' | 'otherPlace' | 'unlinkedOtherPlace' | 'unlinkedUnknownPlace' | 'provisioned'
-      | 'useExisting' | 'providerNotice' | 'checkoutProviderNotice', deploySettlement: 'failed' | 'cancelled' = 'failed') {
+      | 'useExisting' | 'providerNotice' | 'checkoutProviderNotice' | 'updatedController', deploySettlement: 'failed' | 'cancelled' = 'failed') {
     const checkout = continuation === 'approve' || continuation === 'decline' || continuation === 'occupied' ? continuation : undefined;
     const holdDeploy = checkout === 'approve';
     const deploymentResult = createDeferred<void>();
@@ -2084,7 +2583,8 @@ describe('Environment draft Machine Home', () => {
     const retryLink = (refusal.code === 'railway_options_unavailable' || refusal.code === 'needsGitAccess') && refusal.effectAttempted === false;
     const checkoutNotice = continuation === 'checkoutProviderNotice';
     const destinationOccupied = checkout === 'occupied' || checkoutNotice;
-    const reviewNotice = continuation === 'providerNotice' || continuation === 'checkoutProviderNotice'
+    const updatedController = continuation === 'updatedController';
+    const reviewNotice = continuation === 'providerNotice' || continuation === 'checkoutProviderNotice' || updatedController
       ? 'Uploads build on the controller using the pinned toolchain.' : undefined;
     const imagePin = `sha256:${'b1'.repeat(32)}`;
     const serverId = await homes.addHome({ name: 'Project', serverUrl: `https://${host}.test`, accountId: 'alice',
@@ -2129,7 +2629,7 @@ describe('Environment draft Machine Home', () => {
         execute: input => {
           if (typeof input === 'object' && input !== null && 'mode' in input) {
             const authored = DeploymentEnvironmentCreateIntentInputV1Schema.parse(input) as Record<string, unknown>;
-            const { mode: _mode, name: _name, definition: _definition, intendedPlatform: _intended, ...selectors } = authored;
+            const { mode: _mode, name: _name, definition: _definition, intendedPlatform: _intended, expectedOwner: _expectedOwner, ...selectors } = authored;
             expect(_intended).toEqual({ pluginId, localId: 'beta' });
             return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: {
               ...selectors, controllerMachineId: 'runtime', buildMachineId: 'runtime',
@@ -2332,11 +2832,11 @@ describe('Environment draft Machine Home', () => {
                   target: { kind: 'account', account: selectedAccountRef } },
                 providerIdentity: { providerAccountId: 'organization', providerResourceId: 'created-beta', providerEnvironment: 'production' },
                 providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
-                preparedNative: { projectName: 'taken-project', reviewNotice },
+                preparedNative: { projectName: 'taken-project', reviewNotice: updatedController ? 'The controller will build the reviewed commit.' : reviewNotice },
               },
             } },
             context: {} as Parameters<NonNullable<typeof confirmation>>[0]['context'] });
-          if (!confirmed) return { ok: false as const, error: 'approval_canceled' as const };
+          if (!confirmed) throw Object.assign(new Error('declined'), { code: 'approval_canceled' });
           attempts.push('deploy');
           return { ok: true as const, environmentId: input.environmentId, revision: 2, deploymentId: 'first-deploy', deploymentRevision: 1, state: 'succeeded' as const };
         } } as typeof realActions : continuation === 'useExisting' ? { ...realActions,
@@ -2349,7 +2849,7 @@ describe('Environment draft Machine Home', () => {
             preview: { hostReviewedChildren: { children: [{ action: { pluginId, localId: 'beta' }, role: 'deploy.source',
               input: { machineId: 'runtime' } }] } },
             context: {} as Parameters<NonNullable<typeof confirmation>>[0]['context'] });
-          if (!confirmed) return { ok: false as const, error: 'approval_canceled' as const };
+          if (!confirmed) throw Object.assign(new Error('declined'), { code: 'approval_canceled' });
           deployedExisting.push(input);
           return { ok: true as const, environmentId: input.environmentId, revision: 2, deploymentId: 'existing-deploy', deploymentRevision: 1, state: 'cancelled' as const };
         } } as typeof realActions : realActions;
@@ -2440,6 +2940,15 @@ describe('Environment draft Machine Home', () => {
         expect(attempts).toEqual(['checkout-required']);
         expect(screen.getTextContent()).toContain(reviewNotice);
         await act(async () => frame().press());
+        if (updatedController) {
+          await settle(() => expect(frame().primary.title).toBe(t('newApp.deploy.deployWithTheseAction')));
+          await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({
+            id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now(),
+            metadata: createMachineMetadataFixture({ homeDir: '/work', host: 'renamed-controller.local' }),
+          })]);
+          await settle(() => expect(frame().primary.title).toBe(t('newApp.deploy.deployWithTheseAction')));
+          await act(async () => frame().press());
+        }
         await settle(() => expect(attempts, screen.getTextContent()).toEqual(['checkout-required', 'open', 'deploy']));
         expect(screen.findHostByTestId('project-deployments.draft.deployReview')).toBeNull();
         expect(creates).toBe(1);
@@ -2656,6 +3165,11 @@ describe('Environment draft Machine Home', () => {
   it.each(['decline', 'occupied'] as const)('handles the %s checkout inline after creating the platform service', async checkout => {
     await refusePlatformCreateAfterSave('draft-platform-checkout-' + checkout,
       { phase: 'unused', errorClass: 'Error', errorCode: null, httpStatus: 0 }, async () => {}, undefined, checkout);
+  });
+
+  it('keeps the first Deploy review open when the saved Environment’s controller name updates', async () => {
+    await refusePlatformCreateAfterSave('draft-platform-updated-controller',
+      { phase: 'unused', errorClass: 'Error', errorCode: null, httpStatus: 0 }, async () => {}, undefined, 'updatedController');
   });
 
   it('keeps a known Railway deploy refusal out of the unknown state while Home delivers its failed receipt', async () => {

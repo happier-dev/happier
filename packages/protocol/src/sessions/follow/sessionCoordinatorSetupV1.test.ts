@@ -1,10 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { accountSettingsParse } from '../../account/settings/accountSettings.js';
 import { normalizeSessionListFilterV1 } from '../listFilter/sessionListFilterV1.js';
 import { OpenedSessionFollowRuleV1Schema } from './actions.js';
 import { prepareSessionCoordinatorSetupV1 } from './sessionCoordinatorSetupV1.js';
 
-const settings = accountSettingsParse({});
 const ruleIds = { project: 'project-rule', home: 'home-rule' };
 const project = { serverId: 'home', projectKey: 'payments' };
 const homeFilter = normalizeSessionListFilterV1({ show: ['sessions'], startedBy: ['you'], scope: 'all_accessible', homeServerIds: ['home'] });
@@ -12,7 +10,7 @@ const rule = (sessionId: string, ruleId = 'daily') => OpenedSessionFollowRuleV1S
   ruleId, receiver: { kind: 'session', sessionId }, version: 1,
   definition: { v: 1, enabled: true, filter: homeFilter, policy: { preset: 'important' } },
 });
-const input = { serverId: 'home', sessionId: 'new', scope: 'project' as const, project, settings, ruleIds };
+const input = { serverId: 'home', sessionId: 'new', scope: 'project' as const, project, managedDefaults: {}, ruleIds };
 
 describe('coordinator setup preparation', () => {
   it('recognizes the same Home-wide filter after strict schema projection changes object-key insertion order', () => {
@@ -36,11 +34,29 @@ describe('coordinator setup preparation', () => {
     ]);
     expect(prepareSessionCoordinatorSetupV1({ ...input, scope: 'home' }).keep).toBe('list_pin');
     expect(prepareSessionCoordinatorSetupV1({ ...input, project: null, scope: 'home' }).ruleSuggestions.map(value => value.source.ruleId)).toEqual(['home-rule']);
-    const explicit = prepareSessionCoordinatorSetupV1({ ...input, settings: { ...settings,
+    const explicit = prepareSessionCoordinatorSetupV1({ ...input, managedDefaults: { memberDefaults: { settings: {
       coordinationCoordinatorRoleId: 'custom', coordinationCoordinatorKeep: 'none', coordinationCoordinatorAnswersWorkerQuestions: false,
-      coordinationCoordinatorSuggestProjectRule: false, coordinationCoordinatorSuggestHomeRule: false } });
+      coordinationCoordinatorSuggestProjectRule: false, coordinationCoordinatorSuggestHomeRule: false } } } });
     expect(explicit).toMatchObject({ roleId: 'custom', answersWorkerQuestions: false, keepPreference: 'none', keep: 'none', ruleSuggestions: [] });
     expect(() => prepareSessionCoordinatorSetupV1({ ...input, project: { ...project, serverId: 'foreign' } })).toThrow('invalid_parameters');
+  });
+
+  it('uses the Project to set up the lead and keeps a helper Preset out of job choices', () => {
+    const personalProjectDefaults = { settings: {
+      coordinationCoordinatorRoleId: 'incident-lead', coordinationCoordinatorKeep: 'none',
+      coordinationCoordinatorSuggestProjectRule: false, coordinationCoordinatorSuggestHomeRule: false,
+      coordinationCoordinatorAnswersWorkerQuestions: false,
+    } };
+    const teamDefaults = { team: { settings: { coordinationCoordinatorRoleId: 'team-lead' } }, groups: {} };
+    const helperPreset = { coordinationCoordinatorRoleId: 'helper', coordinationCoordinatorKeep: 'suggest' };
+    const managedDefaults = { personalProjectDefaults, teamDefaults,
+      nearer: [{ source: 'preset' as const, settings: helperPreset, agentLocal: true as const }] };
+    expect(prepareSessionCoordinatorSetupV1({ ...input, managedDefaults })).toMatchObject({
+      roleId: 'incident-lead', keep: 'none', ruleSuggestions: [], answersWorkerQuestions: false,
+    });
+    expect(prepareSessionCoordinatorSetupV1({ ...input, managedDefaults: { teamDefaults } })).toMatchObject({
+      roleId: 'team-lead', keep: 'list_pin', answersWorkerQuestions: true,
+    });
   });
 
   it('preselects only one other enabled Home-wide Session receiver from a complete admitted same-Home census', () => {

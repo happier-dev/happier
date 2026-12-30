@@ -282,6 +282,7 @@ export function createAgentExternalSessionsExecutionSurface(
                 const result = unwrap('hydrateCandidates', await contribution.hydrateCandidates({
                     source: toAgentSource(request.source, 'hydrateCandidates'),
                     candidates: request.candidates,
+                    localHistory: request.localHistory,
                     ...invocation(
                         request.maxBytes ?? EXTERNAL_SESSIONS_INVOCATION_POLICY.listCandidates.maxSerializedBytes,
                         request.signal,
@@ -350,7 +351,7 @@ export function createAgentExternalSessionsExecutionSurface(
                 remoteSessionId: request.remoteSessionId,
                 ...(request.sourceItemId === undefined ? {} : { sourceItemId: request.sourceItemId }),
                 direction: request.direction,
-                maxItems: request.maxItems,
+                maxItems: request.maxItems ?? EXTERNAL_SESSIONS_INVOCATION_POLICY.pageTranscript.maxItems,
                 ...invocation(
                     request.maxBytes,
                     request.signal,
@@ -374,7 +375,7 @@ export function createAgentExternalSessionsExecutionSurface(
                 source: toAgentSource(request.source, 'readAfterTranscript'),
                 remoteSessionId: request.remoteSessionId,
                 cursor: request.cursor,
-                maxItems: request.maxItems,
+                maxItems: request.maxItems ?? EXTERNAL_SESSIONS_INVOCATION_POLICY.readAfterTranscript.maxItems,
                 ...invocation(
                     request.maxBytes,
                     request.signal,

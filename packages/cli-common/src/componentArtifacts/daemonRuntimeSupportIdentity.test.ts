@@ -366,6 +366,39 @@ await main(['--root', ${JSON.stringify(root)}, ...process.argv.slice(2)]);`);
 }
 
 describe('daemon runtime support identity', () => {
+  it('extracts ZIP payloads from the split native CLI code bundle', async () => {
+    const root = await makeTempRepo();
+    await createSupportIdentityFixture(root, { nativeSupport: false });
+    const repoDir = fileURLToPath(new URL('../../../../', import.meta.url));
+    const archiveRuntime = 'packages/release-runtime';
+    await cp(join(repoDir, archiveRuntime, 'src'), join(root, archiveRuntime, 'src'), { recursive: true });
+    await copyFile(join(repoDir, archiveRuntime, 'package.json'), join(root, archiveRuntime, 'package.json'));
+    await symlink(join(repoDir, 'node_modules'), join(root, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+    await writeFixtureFile(join(root, 'apps/cli/src/index.ts'), `
+      export { extractArchivePayloadToDirectory } from '@happier-dev/release-runtime/archiveExtraction';
+    `);
+    const payloadDir = join(root, 'payload');
+    await buildCliBinaryArtifactCodePayload({
+      repoRoot: root,
+      payloadDir,
+      compileBinary: async ({ outfile }) => writeFixtureFile(outfile, 'external native compiler'),
+    });
+    // A stored ZIP containing tool.txt with one line of text.
+    const archivePath = join(root, 'tool.zip');
+    await writeFile(archivePath, Buffer.from(
+      'UEsDBBQAAAAAAAAAIQB6DT1dEAAAABAAAAAIAAAAdG9vbC50eHRhcmNoaXZlIHBheWxvYWQKUEsBAhQDFAAAAAAAAAAhAHoNPV0QAAAAEAAAAAgAAAAAAAAAAAAAAIABAAAAAHRvb2wudHh0UEsFBgAAAAABAAEANgAAADYAAAAAAA==',
+      'base64',
+    ));
+    const extractDir = join(root, 'extracted');
+    const entrypoint = pathToFileURL(join(payloadDir, 'package-dist/index.mjs')).href;
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+      const { extractArchivePayloadToDirectory } = await import(${JSON.stringify(entrypoint)});
+      await extractArchivePayloadToDirectory(${JSON.stringify({ archivePath, archiveName: 'tool.zip', extractDir })});
+    `], { encoding: 'utf8', cwd: root, env: { ...process.env, NODE_OPTIONS: '', NODE_PATH: '' } });
+    expect(result.status, result.stderr).toBe(0);
+    expect(await readFile(join(extractDir, 'tool.txt'), 'utf8')).toBe('archive payload\n');
+  });
+
   it('loads the real iMapFlow transport and Fastify from a split native code payload with their installed Pino versions', async () => {
     const root = await makeTempRepo();
     await createSupportIdentityFixture(root, { nativeSupport: false });

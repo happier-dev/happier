@@ -1,3 +1,5 @@
+import { listenForPreparedBrowserRequests } from './preparedRequestsProxy';
+import type { PreparedBrowserRequests } from './preparedRequests';
 import { spawn } from 'node:child_process';
 import { observeProcessLaunch } from '@/processes/launchNotification';
 import { randomUUID } from 'node:crypto';
@@ -36,6 +38,7 @@ import {
 
 export type BrowserSidecarLaunchOwnerControlAdapterFactoryInput = Readonly<{
     browserSessionId: string;
+    preparedRequests?: PreparedBrowserRequests;
     sidecarId: string;
     profile: BrowserProfileV1;
     profileDirectory: string;
@@ -140,23 +143,42 @@ export function createBrowserSidecarLaunchOwnerControlAdapterFactory(
             await cleanupPrivateProfile(input, privateLaunch);
             return unavailable('launch_failed', 'Browser sidecar launch was cancelled.');
         }
-        const processLaunch = processController.launch(privateLaunch);
+        let proxy: Awaited<ReturnType<typeof listenForPreparedBrowserRequests>> | undefined;
+        if (input.preparedRequests) {
+            try {
+                proxy = await listenForPreparedBrowserRequests(input.preparedRequests);
+            } catch {
+                await cleanupPrivateProfile(input, privateLaunch);
+                return unavailable('browser_request_rules_unsupported', 'Browser request rules could not seal the network.');
+            }
+        }
+        const processLaunch = processController.launch(proxy
+            ? { ...privateLaunch, args: [...privateLaunch.args, ...proxy.args, '--disable-extensions', '--disable-background-networking',
+                // Only open targets after the prepared Fetch handlers are attached.
+                '--no-startup-window'] }
+            : privateLaunch);
         if (!processLaunch.ok) {
+            proxy?.close();
             await cleanupPrivateProfile(input, privateLaunch);
             return unavailable('launch_failed', 'Browser sidecar process could not be launched.');
         }
+
+        if (proxy) void processController.waitForExit().then(proxy.close);
 
         const connection = processController.getCdpPipe({ sidecarId: privateLaunch.sidecarId });
         if (!connection.ok) {
             await processController.stopAndWait();
             await cleanupPrivateProfile(input, privateLaunch);
-            return unavailable('cdp_unavailable', 'Browser sidecar inherited CDP pipe is unavailable on this platform.');
+            const failure = processController.getCdpPipe({ sidecarId: privateLaunch.sidecarId });
+            return !failure.ok && failure.errorCode === 'browser_root_unsupported' ? failure
+                : unavailable('cdp_unavailable', 'Browser sidecar inherited CDP pipe is unavailable on this platform.');
         }
 
         const adapterFactory = createBrowserSidecarCdpControlAdapterFactory({
             browserSessionId: input.browserSessionId,
             sidecarId: privateLaunch.sidecarId,
             pipe: connection.pipe,
+            preparedRequests: input.preparedRequests,
             signal: input.signal,
             deadlineMs: input.deadlineMs,
             ...(input.connectTransport ? { connectTransport: input.connectTransport } : {}),
@@ -166,6 +188,7 @@ export function createBrowserSidecarLaunchOwnerControlAdapterFactory(
             await processController.stopAndWait();
             await cleanupPrivateProfile(input, privateLaunch);
             const failure = processController.getCdpPipe({ sidecarId: privateLaunch.sidecarId });
+            if (!failure.ok && failure.errorCode === 'browser_root_unsupported') return failure;
             if (!failure.ok && failure.sandboxUnavailable && await isAppArmorUserNamespaceRestriction()) {
                 return unavailable('sandbox_unavailable', `Managed Chromium sandbox is unavailable. ${BROWSER_SANDBOX_NEXT_ACTION}`);
             }
@@ -231,10 +254,11 @@ export function createBrowserSidecarLaunchOwnerControlAdapterFactory(
         return {
             ok: true,
             isProcessAlive: () => processController.getPid ? processController.getPid() !== null : processController.getStatus().state === 'running',
+            waitForProcessExit: () => processController.waitForExit(),
             adapter: { ...adapterResult.adapter, async dispatchCommand(command, scope) {
                 return runCommand(async () => {
                     const result = await adapterResult.adapter.dispatchCommand(command, scope);
-                    if (command.kind === 'openView' && !command.retireOnAbort && result.status === 'dispatched' && !wayBack) {
+                    if (command.kind === 'openView' && !command.retireOnAbort && !input.preparedRequests && result.status === 'dispatched' && !wayBack) {
                         // Re-admit the original open Action with a fresh command receipt identity.
                         wayBack = [{ label: 'reopen', actionId: 'browser.view.open',
                             input: projectNativeJsonValueForTransport({ ...command, commandId: randomUUID() }) }];

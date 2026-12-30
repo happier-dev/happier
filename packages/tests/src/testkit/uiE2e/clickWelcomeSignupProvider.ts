@@ -29,6 +29,9 @@ async function clickVisible(locator: Locator): Promise<boolean> {
   }
 }
 
+// The door for a new person is `welcome-primary-start`; a Home that knows the person offers the provider by name.
+const WELCOME_SIGNUP_DOOR = /^welcome-(primary-start|provider-primary|login-provider-[a-z0-9-]+)$/;
+
 export async function clickWelcomeSignupProvider(params: Readonly<{
   page: ClickWelcomeSignupProviderPage;
   timeoutMs?: number;
@@ -37,7 +40,7 @@ export async function clickWelcomeSignupProvider(params: Readonly<{
   const startedAt = Date.now();
 
   while (Date.now() - startedAt < timeoutMs) {
-    const providerSignup = params.page.getByTestId('welcome-signup-provider');
+    const providerSignup = params.page.getByTestId(WELCOME_SIGNUP_DOOR);
     const visibleProviderSignup = await firstVisible(providerSignup);
     if (visibleProviderSignup) {
       await expect(visibleProviderSignup).toBeEnabled({ timeout: 30_000 });

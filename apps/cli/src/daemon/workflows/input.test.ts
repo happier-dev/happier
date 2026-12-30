@@ -2,14 +2,19 @@ import { describe, expect, it, vi } from 'vitest';
 import { metricAlertScenarios, metricAlertSeriesFixture } from '../../../../../packages/tests/src/testkit/metricAlertSeriesFixture';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
 import { AutomationConversationOccurrenceEvidenceV1Schema, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationRunConversationTriggerEvidenceV1Schema } from '@happier-dev/protocol/automations/automationRunRecipeSchemaV1';
 import { WorkflowValueReferenceSchema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { WorkflowActionFieldBindingV1Schema } from '@happier-dev/protocol/workflows/workflowLeafV1';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import { buildReviewStepsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
+import { readDiscussionContextBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { z } from 'zod';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { parseWorkflowDocumentJsonV1, serializeWorkflowDocumentJsonV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { getWorkflowStarterExamplesV1, resolveBuiltinWorkflowDefinitionV1, type WorkflowCondition } from '@happier-dev/protocol/workflows';
 import type { JsonValue } from '@happier-dev/protocol';
+import { WORKFLOW_DISCUSSION_ROUND_PROJECT_ACTION_ID_V1 } from '@happier-dev/protocol/workflows/workflowEffectActionIdsV1';
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { Session } from 'node:inspector/promises';
 import { manifest as socialManifest } from '@happier-dev/plugins-social/manifest';
@@ -42,6 +47,27 @@ const runtime: WorkflowValueResolutionRuntime = {
   }),
 };
 
+it('passes the admitted Document to the existing prompt owner and refuses a partial edition', async () => {
+  const subject = { kind: 'document', artifactId: 'release-notes', bodyVersion: 1 };
+  const review = ReviewStartInputSchema.parse({ scope: 'document', subject, instructions: 'Review the release notes.',
+    reviewers: [{ kind: 'engine', engineId: 'codex' }] });
+  const round = { reviewId: 'review', roundOrdinal: 1 };
+  const edition = JSON.stringify({ title: 'Release notes', markdown: `Opening ${'context '.repeat(200)}Closing` });
+  const built = buildReviewStepsWorkflowV1(review, round, undefined, undefined, undefined, 'Release notes', edition);
+  const stage = built.definition.blocks.find(block => block.kind === 'parallel');
+  const leaf = stage?.kind === 'parallel' ? stage.branches[0]?.blocks[0] : undefined;
+  if (leaf?.kind !== 'action') throw new Error('Expected the native reviewer');
+  const binding = WorkflowActionFieldBindingV1Schema.parse(leaf.input?.instructions);
+  if (binding.kind !== 'text') throw new Error('Expected reviewer instructions');
+  const promptRuntime = { ...runtime, inputs: built.inputs, resolveResult: async () => ({ reviewRound: round }) };
+  await expect(resolveWorkflowActionFieldBinding(binding, promptRuntime, undefined, 'plain')).resolves.toContain(edition);
+  const prompt = await materializeWorkflowStepInput({ document: { ...binding.document, attachments: [] },
+    references: binding.input.map(reference => WorkflowValueReferenceSchema.parse(reference)),
+    compactForRunStart: true, runtime: promptRuntime });
+  expect(prompt.values).toContain(edition);
+  expect(prompt.compactForInstructions?.(edition.length - 1)).toBeNull();
+});
+
 it('binds a recurring metric series Action range from its accepted schedule point', async () => {
   const binding = WorkflowActionFieldBindingV1Schema.parse({ kind: 'metric_series_range',
     granularity: 'day', seasonality: 'weekday', previewDays: 30 });
@@ -60,13 +86,14 @@ it.each(metricAlertScenarios)('checks the latest complete $name for a workflow o
   const condition = { cooldownMs: 0, series: { kind: 'result' as const,
     producer: { blockId: 'data-view', scope: { kind: 'current' as const } }, path: [] } };
   const observed = { ...runtime, resolveResult: async () => series };
+  const latestValue = periods.find(({ period }) => period.to === completeTo)?.value;
   await expect(evaluateWorkflowAnomalyCondition({ ...condition, kind: 'anomaly', ...policy }, observed))
-    .resolves.toEqual({ evaluation: expected, periodTo: completeTo });
+    .resolves.toEqual({ evaluation: expected, periodTo: completeTo, latestValue });
   for (const { policy, kind } of otherPolicyChecks) {
     // Only the Home checks a threshold.
     if (policy.kind === 'threshold') continue;
     await expect(evaluateWorkflowAnomalyCondition({ ...condition, ...policy }, observed))
-      .resolves.toEqual({ evaluation: { kind }, periodTo: completeTo });
+      .resolves.toEqual({ evaluation: { kind }, periodTo: completeTo, latestValue });
   }
 });
 
@@ -99,14 +126,14 @@ describe('sealed trigger Event values', () => {
   });
 });
 
+/** The App reads a finished step's Input back through this same reader. */
 function promptValues(text: string): Record<string, unknown>[] {
-  const entries = text.split('<happier_discussion_context>\n')[1]!.split('\n</happier_discussion_context>')[0]!
-    .split('\n').slice(1).map(line => JSON.parse(line.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')));
+  const entries = readDiscussionContextBlockV1(text, text.slice(0, text.indexOf('\n\n<happier_discussion_context>')))!;
   return entries.flatMap((entry, index) => {
-    if (entry.kind === 'host_reference_metadata') return [];
+    if ('kind' in entry) return [];
     let value: unknown;
     try { value = JSON.parse(entry.text); } catch { value = entry.text; }
-    return [{ ...JSON.parse(entries[index - 1].text), value }];
+    return [{ ...JSON.parse(entries[index - 1]!.text), value }];
   });
 }
 
@@ -222,6 +249,24 @@ describe('workflow input materialization', () => {
     expect(resolved.text).toContain('addressing_message');
     expect(resolved.displayText === 'Answer').toBe(true);
   });
+  it('binds a previous calendar month from the admitted due instant and prefers its zone to the reviewed fallback', () => {
+    const scheduledFor = Date.parse('2027-01-01T00:30:00Z');
+    const definition = { inputs: [{ name: 'period', valueType: 'json' as const, required: true,
+      defaultFrom: { kind: 'previous_calendar_month' as const, timeZone: 'America/Los_Angeles' } }] };
+    const admittedSchedule = { at: scheduledFor, timeZone: 'Europe/Amsterdam' };
+    const december = { startDate: '2026-12-01', endDate: '2026-12-31' };
+    const november = { startDate: '2026-11-01', endDate: '2026-11-30' };
+    expect(bindAutomationWorkflowInputs({ definition, evidence: {}, admittedSchedule })).toEqual({ period: december });
+    expect(bindAutomationWorkflowInputs({ definition, evidence: {}, admittedSchedule: { at: scheduledFor, timeZone: null } }))
+      .toEqual({ period: november });
+    expect(bindAutomationWorkflowInputs({ definition, evidence: { period: november }, admittedSchedule })).toEqual({ period: november });
+    expect(bindAutomationWorkflowInputs({ definition, evidence: {}, constants: { period: november } })).toEqual({ period: november });
+    expect(() => bindAutomationWorkflowInputs({ definition, evidence: { scheduledFor } }))
+      .toThrowError('missing_required_input');
+    const withoutReviewedZone = { inputs: [{ ...definition.inputs[0]!, defaultFrom: { kind: 'previous_calendar_month' as const } }] };
+    expect(() => bindAutomationWorkflowInputs({ definition: withoutReviewedZone, evidence: {}, admittedSchedule: { at: scheduledFor, timeZone: null } }))
+      .toThrowError('missing_required_input');
+  });
   it('leaves required Session context defaults for canonical materialization and resolves qualified input paths', async () => {
     const definition = { inputs: [{ name: 'reviewSession', valueType: 'json' as const, required: true,
       inputType: { hostType: 'session' as const }, defaultFrom: 'origin_session' as const }] };
@@ -311,10 +356,32 @@ describe('workflow input materialization', () => {
     expect(result.text).toContain('"author":{"kind":"person","displayName":"Public link guest"}');
     expect(result.text).not.toContain('"kind":"agent_session"');
   });
+  it.each<WorkflowJsonValue>([
+    { discussion: { serverId: 'home', discussionId: 'ordinary' }, messages: [], retained: 'keep empty messages' },
+    { discussion: { serverId: 'home', discussionId: 'ordinary' }, messages: [{ id: 'ordinary' }], retained: 'keep enclosing fields' },
+    { outcomeReferences: [{ participant: { kind: 'custom' }, result: 'value' }],
+      nextParticipants: ['ordinary'], context: { detail: 'keep context' }, retained: 'keep all fields' },
+  ])('keeps an ordinary result intact in the Agent prompt ($retained)', async value => {
+    const result = await materializeWorkflowStepInput({
+      document: { text: 'Read this result', references: [], attachments: [] },
+      references: [{ kind: 'result', producer: { blockId: 'analyze', scope: { kind: 'current' } }, path: [] }],
+      runtime: { ...runtime, resolveResult: async () => value },
+    });
+
+    expect(result.values).toEqual([value]);
+    expect(result.text).toContain('<happier_discussion_context>');
+    expect(promptValues(result.text).map(entry => entry.value)).toEqual([value]);
+  });
+  const discussionRoundSource: NonNullable<WorkflowValueResolutionRuntime['resolveResultSource']> = async () => ({
+    author: { kind: 'agent_session', displayName: 'Collect opinions' },
+    source: { invocation: { recordId: 'collect-opinions' } },
+    actionId: WORKFLOW_DISCUSSION_ROUND_PROJECT_ACTION_ID_V1,
+  });
+
   it('labels collected outcomes by their actual participant rather than the projection Action', async () => {
     const result = await materializeWorkflowStepInput({ document: { text: 'Synthesize', references: [], attachments: [] },
       references: [{ kind: 'result', producer: { blockId: 'outcomes', scope: { kind: 'current' } }, path: [] }],
-      runtime: { ...runtime, resolveResult: async () => ({ allPassed: false, outcomeReferences: [{
+      runtime: { ...runtime, resolveResultSource: discussionRoundSource, resolveResult: async () => ({ allPassed: false, outcomeReferences: [{
         participant: { kind: 'session', session: { serverId: 'home', sessionId: 'actual-author' } }, kind: 'answer', result: 'opinion',
         runId: 'run', invocationRecordId: 'answer-invocation' }] }) } });
     expect(result.text).toContain('"sessionId":"actual-author"');
@@ -325,7 +392,7 @@ describe('workflow input materialization', () => {
       profileId: 'PRIVATE-CREDENTIAL-SELECTION' } };
     const result = await materializeWorkflowStepInput({ document: { text: 'Synthesize', references: [], attachments: [] },
       references: [{ kind: 'result', producer: { blockId: 'outcomes', scope: { kind: 'current' } }, path: [] }],
-      runtime: { ...runtime, resolveResult: async () => ({ allPassed: false, hasNext: true, nextParticipants: [model], outcomeReferences: [{
+      runtime: { ...runtime, resolveResultSource: discussionRoundSource, resolveResult: async () => ({ allPassed: false, hasNext: true, nextParticipants: [model], outcomeReferences: [{
         participant: model, kind: 'answer', result: 'Opinion to summarize', runId: 'run', invocationRecordId: 'invocation' }] }) } });
     expect(result.text).toContain('Opinion to summarize');
     expect(result.text).toContain('"kind":"model"');
@@ -436,13 +503,31 @@ describe('workflow input materialization', () => {
       },
     })).resolves.toEqual(actionResult);
   });
+  it('stops the job starter before any claim when a list cannot confirm the exact job scope', async () => {
+    const { definition } = getWorkflowStarterExamplesV1().find(example => example.key === 'work-through-a-job')!;
+    const stop = definition.blocks[1];
+    if (stop?.kind !== 'finish' || !stop.onlyWhen) throw new Error('Missing stop before work');
+    const whenUnconfirmed = stop.onlyWhen;
+    const inputs = { taskId: 'phase', ownerAccountId: 'owner' };
+    const exactScope = { ...inputs, complete: false };
+    const shouldStop = (response: WorkflowJsonValue) => evaluateWorkflowCondition(whenUnconfirmed, {
+      ...runtime, inputs, resolveResult: async () => response,
+    });
+    await expect(shouldStop({ status: 'ok', todos: [{ id: 'outside' }] })).resolves.toBe(true);
+    await expect(shouldStop({ status: 'ok', descendantsOf: { ...exactScope, ownerAccountId: 'other' } })).resolves.toBe(true);
+    await expect(shouldStop({ status: 'ok', descendantsOf: { ...exactScope, taskId: 'other' } })).resolves.toBe(true);
+    await expect(shouldStop({ status: 'unavailable' })).resolves.toBe(true);
+    await expect(shouldStop({ status: 'ok', descendantsOf: exactScope })).resolves.toBe(false);
+  });
   it.each([undefined, false, true])('requests a restart only with positive native evidence (%s)', async rebootNeeded => {
     const { definition } = getWorkflowStarterExamplesV1().find(example => example.key === 'restart-when-needed')!;
     const restart = definition.blocks.find(block => block.id === 'restart');
     if (restart?.kind !== 'action' || !restart.onlyWhen) throw new Error('Missing restart condition');
-    const observation = rebootNeeded === undefined ? { status: 'unavailable' } : { status: 'satisfied', rebootNeeded };
     await expect(evaluateWorkflowCondition(restart.onlyWhen, { ...runtime,
-      resolveResult: async () => ({ updates: { observation } }),
+      resolveResult: async () => {
+        const observation: JsonValue = rebootNeeded === undefined ? { status: 'unavailable' } : { status: 'satisfied', rebootNeeded };
+        return { updates: { observation } };
+      },
     })).resolves.toBe(rebootNeeded === true);
   });
   it('retains the source when the stateless move cannot read its destination service identity', async () => {
@@ -591,7 +676,9 @@ describe('workflow input materialization', () => {
         evidence: { scheduledFor: 1_714_000_000_000 },
       }),
       openedEvidence: null,
-    })).toEqual({ automationId: 'automation-1', scheduledFor: 1_714_000_000_000, triggerId: 'trigger-1', occurrenceKey: deriveAutomationOccurrenceKeyV1({
+    })).toEqual({ automationId: 'automation-1', scheduledFor: 1_714_000_000_000, triggerId: 'trigger-1',
+      firingTrigger: { automationId: 'automation-1', triggerId: 'trigger-1', expectedRevision: 4 },
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({
       triggerId: 'trigger-1', evidence: { v: 1, kind: 'schedule', scheduledFor: 1_714_000_000_000 },
     }) });
   });
@@ -605,7 +692,8 @@ describe('workflow input materialization', () => {
     const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'action', triggerId: 'trigger-1',
       triggerRevision: 1, occurredAt: 42, evidence, occurrenceKey });
     const seed = resolveAutomationWorkflowOccurrenceSeed({ automationId: 'automation-1', cause, openedEvidence: null });
-    expect(seed).toEqual({ automationId: 'automation-1', ...evidence, triggerId: 'trigger-1', occurrenceKey });
+    expect(seed).toEqual({ automationId: 'automation-1', ...evidence, triggerId: 'trigger-1', occurrenceKey,
+      firingTrigger: { automationId: 'automation-1', triggerId: 'trigger-1', expectedRevision: 1 } });
     expect(bindAutomationWorkflowInputs({ definition: { inputs: [] }, evidence: seed })).toEqual({});
     expect(bindAutomationWorkflowInputs({ definition: { inputs: [
       { name: 'requestId', valueType: 'string', required: true },
@@ -770,6 +858,11 @@ describe('workflow input materialization', () => {
       .toEqual({ prUpdate });
     expect(seed).not.toHaveProperty('caller');
     expect(seed).not.toHaveProperty('bindingId');
+    const restrictedEvidence = AutomationRunConversationTriggerEvidenceV1Schema.parse({
+      ...evidence, observationReceivedAt: 2,
+    });
+    expect(resolveAutomationWorkflowOccurrenceSeed({ automationId: 'automation-1', cause, openedEvidence: restrictedEvidence }))
+      .toEqual(seed);
     expect(() => resolveAutomationWorkflowOccurrenceSeed({ automationId: 'automation-1', cause, openedEvidence: { ...evidence, input: undefined } }))
       .toThrowError('invalid_input');
   });
@@ -866,7 +959,9 @@ describe('workflow input materialization', () => {
       }),
       openedEvidence: null,
     });
-    expect(seed).toEqual({ automationId: 'automation-1', scheduledFor, triggerId: 'trigger-1', occurrenceKey: deriveAutomationOccurrenceKeyV1({
+    expect(seed).toEqual({ automationId: 'automation-1', scheduledFor, triggerId: 'trigger-1',
+      firingTrigger: { automationId: 'automation-1', triggerId: 'trigger-1', expectedRevision: 4 },
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({
       triggerId: 'trigger-1', evidence: { v: 1, kind: 'schedule', scheduledFor },
     }) });
     const definition = { version: 1 as const, inputs: [], defaults: {}, blocks: [] };

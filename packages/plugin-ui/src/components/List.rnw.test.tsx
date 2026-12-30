@@ -749,6 +749,31 @@ describe('plugin-ui List item presentation', () => {
     mount.unmount();
   });
 
+  it('reads a row action\'s second line when its menu opens, and with the item', () => {
+    const context = createSurfaceContext();
+    const read = vi.fn(() => 'Its files are deleted on 28 Jan');
+    const mount = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <PluginUiPresentationHostProviderInternal host={{
+          renderMarkdown: () => null,
+          renderCodeBlock: () => null,
+          renderIcon: () => null,
+          renderPopover: (input) => input.content({ maxHeight: 600, requestClose: () => input.onRequestClose() }),
+        }}>
+          <List accessibilityLabel="Machines">
+            <List.Item title="Build cloud" secondaryActions={[{ id: 'stop', label: 'Stop', subtitle: read }]} onSecondaryAction={() => undefined} />
+          </List>
+        </PluginUiPresentationHostProviderInternal>
+      </PluginUiProvider>,
+    );
+    expect(read).not.toHaveBeenCalled();
+    act(() => { mount.container.querySelector<HTMLElement>('[aria-haspopup="menu"]')!.click(); });
+    const item = mount.container.querySelector('[role="menuitem"]');
+    expect(item?.textContent).toContain('Its files are deleted on 28 Jan');
+    expect(item?.getAttribute('aria-label')).toBe('Stop · Its files are deleted on 28 Jan');
+    mount.unmount();
+  });
+
   // PRESETS-ACCEPT-1119 fix 5: the row-actions "…" drew bold primary-ink dots, the loudest mark on a healthy row. It is
   // quiet: the secondary ink and the small glyph, as core's row "⋯" draws it.
   it('draws the row-actions trigger quiet: the secondary ink at the small glyph size', async () => {

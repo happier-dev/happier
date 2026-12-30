@@ -76,6 +76,7 @@ function createDeferred<T>() {
 function buildSession(sessionId: string): Session {
     return {
         id: sessionId,
+        serverId: getActiveServerSnapshot().serverId,
         seq: 1,
         encryptionMode: 'plain',
         createdAt: 1,
@@ -110,14 +111,12 @@ function buildBaseParams(overrides: Partial<HandleUpdateContainerBaseParams> = {
         markSessionMaterializedMaxSeq: vi.fn(),
         onMessageGapDetected: vi.fn(),
         assumeUsers: vi.fn(async () => {}),
-        applyTodoSocketUpdates: vi.fn(async () => {}),
         invalidateMachines: vi.fn(),
         invalidateSessions: vi.fn(),
         invalidateArtifacts: vi.fn(),
         invalidateFriends: vi.fn(),
         invalidateFeed: vi.fn(),
         invalidateAutomations: vi.fn(),
-        invalidateTodos: vi.fn(),
         onTaskLifecycleEvent: vi.fn(),
         log: { log: vi.fn() },
         ...overrides,
@@ -125,6 +124,80 @@ function buildBaseParams(overrides: Partial<HandleUpdateContainerBaseParams> = {
 }
 
 describe('socket update handling: plaintext update-session', () => {
+    it('updates a held Session and its row from inline metadata with list-display demand', async () => {
+        const sessionId = 'held-list-display-rename';
+        const serverId = String(getActiveServerSnapshot().serverId);
+        const session = { ...buildSession(sessionId), metadata: { path: '/tmp', host: 'localhost', name: 'Before' } };
+        storage.getState().applySessions([session]);
+        const release = retainVisibleSessionListSurfaces([{ serverId, sessionId }], 'list-display');
+        try {
+            const params = buildBaseParams({ applySessions: storage.getState().applySessions });
+            await handleUpdateContainer({ ...params, sourceServerId: serverId, updateData: {
+                id: 'list-display-rename', seq: 2, createdAt: 2, body: {
+                    t: 'update-session', id: sessionId,
+                    metadata: { version: 2, value: JSON.stringify({ ...session.metadata, name: 'Renamed' }) },
+                },
+            } });
+            socketApplyFrame.flushNow();
+            expect(storage.getState().sessions[sessionId]?.metadata?.name).toBe('Renamed');
+            expect(storage.getState().sessionListRowsByServerId[serverId]?.[sessionId]?.metadata?.name).toBe('Renamed');
+            expect(params.hydrateSessionById).not.toHaveBeenCalled();
+            expect(params.fetchSessions).not.toHaveBeenCalled();
+            expect(params.invalidateSessions).not.toHaveBeenCalled();
+        } finally { release(); }
+    });
+
+    it.each(['single Home', 'two Homes'] as const)('publishes the omitted-metadata update only on its Home (%s)', async (homes) => {
+        vi.useFakeTimers();
+        const activeServerId = String(getActiveServerSnapshot().serverId);
+        const otherServerId = 'socket-update-other-home';
+        const sessionId = `same-id-${homes}`;
+        const focused = {
+            ...buildSession(sessionId), serverId: activeServerId,
+            metadata: { path: '/workspace', host: 'focused', name: 'Focused Home title' },
+        };
+        const remote = {
+            ...buildSession(sessionId), serverId: otherServerId, archivedAt: null, hasUnreadMessages: false,
+            metadata: { path: '/workspace', host: 'remote', name: 'Other Home title' },
+        };
+        const neighbor = { ...buildSession('same-id-update-neighbor'), serverId: activeServerId };
+        storage.getState().applySessions([focused, neighbor]);
+        const hasOtherHome = homes === 'two Homes';
+        if (hasOtherHome) {
+            storage.getState().applyServerScopedSessionListRows(otherServerId, [remote], { source: 'ordinary', mode: 'replace' });
+        }
+        const { sessions, sessionListRowsByServerId } = storage.getState();
+        const sourceServerId = hasOtherHome ? otherServerId : activeServerId;
+        let writes = 0;
+        const unsubscribe = storage.subscribe(() => { writes++; });
+        try {
+            await handleSocketUpdate({
+                ...buildBaseParams({ sourceServerId, applySessions: rows => storage.getState().applySessions(rows, 'projection') }),
+                update: { id: 'same-id-archive', seq: 2, createdAt: 200, body: {
+                    t: 'update-session', id: sessionId, archivedAt: 200,
+                    metadataDocument: 'omitted', metadataLayoutVersion: 0, metadataVersion: 2,
+                } },
+            });
+            socketApplyFrame.flushNow();
+            await vi.advanceTimersByTimeAsync(loadSyncTuning().activityUpdateDebounceMs);
+            const state = storage.getState();
+            expect(state.sessionListRowsByServerId[sourceServerId][sessionId]).toMatchObject({
+                archivedAt: 200, metadata: { name: hasOtherHome ? 'Other Home title' : 'Focused Home title' },
+            });
+            expect(state.sessions[neighbor.id]).toBe(sessions[neighbor.id]);
+            expect(state.sessionListRowsByServerId[activeServerId][neighbor.id]).toBe(sessionListRowsByServerId[activeServerId][neighbor.id]);
+            if (hasOtherHome) {
+                expect(state.sessions[sessionId]).toBe(sessions[sessionId]);
+                expect(state.sessionListRowsByServerId[activeServerId]).toBe(sessionListRowsByServerId[activeServerId]);
+            } else {
+                expect(state.sessions[sessionId].archivedAt).toBe(200);
+            }
+            expect(writes).toBe(1);
+        } finally {
+            unsubscribe();
+        }
+    });
+
     it('publishes a streamed Session once per frame when every socket update brings its own apply callback', async () => {
         vi.useFakeTimers();
         try {
@@ -140,12 +213,12 @@ describe('socket update handling: plaintext update-session', () => {
                     // The Sync wiring builds a fresh callback per update (it records that update's observation).
                     const params = buildBaseParams({ applySessions: (rows) => storage.getState().applySessions(rows) });
                     await handleSocketUpdate({ ...params, update: { id: `streamed-${seq}`, seq, createdAt: seq * 100,
-                        body: { t: 'update-session', id: session.id, active: true, activeAt: seq * 100 } } });
+                        body: { t: 'update-session', id: session.id, meaningfulActivityAt: seq * 100 } } });
                 }
                 expect(publishes).toBe(0);
                 await vi.advanceTimersByTimeAsync(16);
                 expect(publishes).toBe(1);
-                expect(storage.getState().sessions[session.id].activeAt).toBe(400);
+                expect(storage.getState().sessions[session.id].meaningfulActivityAt).toBe(400);
             } finally {
                 unsubscribe();
             }
@@ -848,7 +921,6 @@ describe('socket update handling: plaintext update-session', () => {
         const sessionId = 's_hidden_voice_post_end_permission';
         storage.getState().applySessions([{
             ...buildSession(sessionId),
-            serverId: 'server-a',
             access: normalizeSessionAccessProjection({ share: null }, { allowLegacy: true }),
             metadata: {
                 path: '/tmp',
@@ -2141,7 +2213,7 @@ describe('socket update handling: plaintext update-session', () => {
 
     it.each(['terminal', 'earlier-turn-anchors', 'archive', 'unarchive', 'archive-held', 'unarchive-held'] as const)('target-hydrates live full-content session turn projections after %s updates', async kind => {
         const sessionId = 's_live_turn_projection';
-        const sourceServerId = 'server-live-turns';
+        const sourceServerId = getActiveServerSnapshot().serverId;
         const held = kind.endsWith('-held');
         const archive = kind.startsWith('archive');
         const unarchive = kind.startsWith('unarchive');
@@ -2194,7 +2266,7 @@ describe('socket update handling: plaintext update-session', () => {
         'does not hydrate a held Session without waiting turns or open Turn questions on %s',
         async kind => {
             const sessionId = 's_held_settled';
-            const sourceServerId = 'server-live-turns';
+            const sourceServerId = getActiveServerSnapshot().serverId;
             const initiallyArchived = kind === 'unarchive-settled';
             storage.getState().applySessions([{
                 ...buildSession(sessionId),
@@ -2441,7 +2513,7 @@ describe('socket update handling: plaintext update-session', () => {
 
     it('retains layout-1 participant turn-projection hydration without requesting owner metadata', async () => {
         const sessionId = 's_layout1_participant_turn_projection';
-        const sourceServerId = 'server-layout1-participant-turns';
+        const sourceServerId = getActiveServerSnapshot().serverId;
         markSessionSurfaceVisible(sessionId, sourceServerId);
         storage.getState().applySessions([{
             ...buildSession(sessionId),
@@ -2639,7 +2711,9 @@ describe('socket update handling: plaintext update-session', () => {
                     metadataDocument: 'omitted', metadataLayoutVersion: 0, metadataVersion: 1,
                     agentState: { version, value: encryptionMode === 'plain' ? '{}' : 'opaque-agent-state' },
                     pendingUserActionRequestCount: 1, pendingPermissionRequestCount: 1,
-                    ...(requests ? { newAgentRequests: requests } : {}),
+                    ...(requests ? { newAgentRequests: requests,
+                        newAgentRequestCreatedAtById: Object.fromEntries(requests.map(({ requestId }) => [requestId, version * 10])),
+                    } : {}),
                 },
             } });
 
@@ -2651,8 +2725,8 @@ describe('socket update handling: plaintext update-session', () => {
         await send(6, [question]);
         await send(6, [question]);
         await send(7, [approval]);
-        expect(notifyActivityAgentRequest.mock.calls.map(([event]) => [event.requestId, event.turnId, event.requestKind]))
-            .toEqual([['question', 'turn-1', 'user_action'], ['approval', 'turn-1', 'permission']]);
+        expect(notifyActivityAgentRequest.mock.calls.map(([event]) => [event.requestId, event.turnId, event.requestKind, event.requestCreatedAt]))
+            .toEqual([['question', 'turn-1', 'user_action', 60], ['approval', 'turn-1', 'permission', 70]]);
         expect(params.hydrateSessionById).not.toHaveBeenCalled();
         expect(refreshSessionRows).not.toHaveBeenCalled();
         expect(params.applySessions).not.toHaveBeenCalled();
@@ -2666,16 +2740,20 @@ describe('socket update handling: plaintext update-session', () => {
         notifyActivityAgentRequest.mockClear();
         const state = { requests: { approval: {
             tool: 'Bash', kind: 'permission' as const, turnId: 'turn-1', arguments: { command: 'echo fixture' },
+            createdAt: 600,
         } } };
         storage.getState().applySessions([{ ...session, agentStateVersion: 6, agentState: state }]);
         markSessionSurfaceVisible(session.id, serverId);
         const params = buildBaseParams({ sourceServerId: serverId, applySessions: storage.getState().applySessions });
-        const send = async (version: number, requestId: string, value: Session['agentState']) => handleSocketUpdate({
+        const send = async (version: number, requestId: string, value: Session['agentState'], requestCreatedAt?: number) => handleSocketUpdate({
             ...params,
             update: { id: `u-${version}`, seq: version, createdAt: version * 100, body: {
                 t: 'update-session', id: session.id,
                 agentState: { version, value: JSON.stringify(value) },
                 newAgentRequests: [{ requestId, sourceTurnId: 'turn-1', requestKind: 'permission' }],
+                ...(requestCreatedAt !== undefined ? {
+                    newAgentRequestCreatedAtById: { [requestId]: requestCreatedAt },
+                } : {}),
             } },
         });
 
@@ -2686,7 +2764,13 @@ describe('socket update handling: plaintext update-session', () => {
         await send(7, 'approval2', nextState);
         expect(notifyActivityAgentRequest).toHaveBeenCalledExactlyOnceWith({
             address: { serverId, sessionId: session.id }, requestId: 'approval2', turnId: 'turn-1',
-            requestKind: 'permission', toolName: 'Bash', toolArgs: { command: 'echo fixture' },
+            requestKind: 'permission', requestCreatedAt: 600, toolName: 'Bash', toolArgs: { command: 'echo fixture' },
+        });
+        notifyActivityAgentRequest.mockClear();
+        await send(8, 'approval2', { requests: { approval2: { ...state.requests.approval, createdAt: 800 } } }, 700);
+        expect(notifyActivityAgentRequest).toHaveBeenCalledExactlyOnceWith({
+            address: { serverId, sessionId: session.id }, requestId: 'approval2', turnId: 'turn-1',
+            requestKind: 'permission', requestCreatedAt: 700,
         });
     });
 
@@ -4545,7 +4629,7 @@ describe('socket update handling: plaintext update-session', () => {
         expect(event?.fields).toEqual(expect.objectContaining({
             updates: 2,
             sessions: 1,
-            renderablePatches: 1,
+            renderablePatches: 2,
         }));
     });
 

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PromptArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
 import type { PromptStackIntentV1 } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 
@@ -16,6 +17,7 @@ import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
+import { PromptLibraryRowOperationError } from '@/sync/api/account/apiPromptLibraryCatalog';
 import {
   useActiveServerAccountScope,
 } from '@/sync/domains/state/storage';
@@ -29,7 +31,7 @@ import {
   isMemoryStackEntry,
   promptStackEntryHref,
   promptStackEntryTitle,
-  usePromptStackEntryPresentations,
+  isPromptStackEntryUnavailable, usePromptStackEntryPresentations,
 } from './promptStackEntryPresentation';
 import { usePromptStackEntries } from './usePromptStackEntries';
 
@@ -77,7 +79,10 @@ export const PromptStackEditorScreen = React.memo(
     const update = React.useCallback(
       (intent: PromptStackIntentV1) => {
         setUpdateFailed(false);
-        void stack.update(intent).catch(() => setUpdateFailed(true));
+        void stack.update(intent).catch((error: unknown) => {
+          if (error instanceof PromptLibraryRowOperationError && isActionApprovalDeclinedErrorCode(error.code)) return;
+          setUpdateFailed(true);
+        });
       },
       [stack.update],
     );
@@ -223,7 +228,7 @@ export const PromptStackEditorScreen = React.memo(
               title={locked?.title ?? promptStackEntryTitle(entry, presentations)}
               note={locked?.hint}
               loading={presentationStatus === 'loading'}
-              unavailable={presentationStatus === 'unavailable'}
+              unavailable={isPromptStackEntryUnavailable(presentationStatus)}
               disabled={!stack.canUpdate}
               onOpen={presentationStatus !== 'ready' ? undefined : () => {
                 const href = promptStackEntryHref(entry, presentations(entry).kind, scope?.serverId ?? '');

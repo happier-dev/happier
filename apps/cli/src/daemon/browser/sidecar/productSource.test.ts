@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as filesystem from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { BrowserOpenViewCommandV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { installLocalServiceCensusFixture } from '../../local/services/inventory/platform/censusFixture.testkit';
 import { createSidecarCdpDiagnosticsRuntime } from './diagnostics/runtime';
 import { createBrowserDiagnosticsDaemonStore } from '../diagnostics/store';
 import { createBrowserDiagnosticsRoutes } from '../diagnostics/routes';
 import { createBrowserDaemonControlBroker } from '../control/broker';
+import { createBrowserDaemonControlRoutes } from '../control/routes';
 import { createBrowserAutomationOwnerRegistry } from '../automation/owners';
 import { createBrowserAutomationDaemonService } from '../automation/service';
 import { createBrowserAutomationCdpAdapter } from '../automation/adapters/cdp';
@@ -97,6 +98,12 @@ describe('browser sidecar product source owner', () => {
                     return { transport: {
                         openPage: async () => ({ targetId: 'target', sessionId: 'cdp' }),
                         dispatchPageCommand: async command => {
+                            if (command.method === 'Page.getFrameTree') {
+                                return { frameTree: { frame: { id: 'main', loaderId: 'initial-document', url: 'https://example.test' } } };
+                            }
+                            if (command.method === 'Runtime.evaluate' && command.params?.expression === 'document.readyState') {
+                                return { result: { value: 'complete' } };
+                            }
                             if (command.method === 'Runtime.evaluate') return { result: { value: `selected:${input.browserSessionId}` } };
                             if (command.method === 'Input.insertText') pasted.push(String(command.params?.text));
                             return {};
@@ -219,8 +226,12 @@ describe('browser sidecar product source owner', () => {
         }
     });
 
-    it('offers the page again as soon as its engine dies, at the address it showed', async () => {
-        const engines: Array<Readonly<{ die: () => void; emit: BrowserSidecarCdpEventSubscriber }>> = [];
+    it('reopens the page at its last address after the engine exits', async () => {
+        const view = { browserSessionId: 'session', viewId: 'view' };
+        const owners = createBrowserAutomationOwnerRegistry();
+        const engines: Array<Readonly<{
+            die: () => void; disconnect: () => void; emit: BrowserSidecarCdpEventSubscriber;
+        }>> = [];
         const profileStore = createBrowserProfileStore({
             storageRootDirectory: profileRoot,
             partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: profileRoot }),
@@ -241,7 +252,9 @@ describe('browser sidecar product source owner', () => {
                         const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
                         const closed = Promise.withResolvers<BrowserSidecarCdpTransportError>();
                         engines.push({ emit: event => { for (const listener of [...listeners]) listener(event); },
-                            die: () => { child.emit('exit', null, 'SIGKILL'); closed.resolve(new BrowserSidecarCdpTransportError('cdp_transport_closed', 'closed')); } });
+                            die: () => { child.emit('exit', null, 'SIGKILL'); },
+                            disconnect: () => closed.resolve(new BrowserSidecarCdpTransportError('cdp_transport_closed', 'closed')),
+                        });
                         return { transport: {
                             closed: closed.promise,
                             openPage: async () => ({ targetId: 'target', sessionId: 'cdp' }),
@@ -252,32 +265,199 @@ describe('browser sidecar product source owner', () => {
                     },
                 });
             },
-        })({ machineId: 'machine' });
+        })({ machineId: 'machine', resolveInputControl: owners.getInputControl });
         if (!runtime.ok) throw new Error(runtime.errorCode);
         const broker = createBrowserDaemonControlBroker();
         broker.registerAdapter(runtime.adapter);
+        const automation = createBrowserAutomationDaemonService({ owners,
+            adapter: createBrowserAutomationCdpAdapter({ transport: createControlAdapterAutomationTransport({
+                adapter: runtime.adapter, contextCapture: runtime.contextCapture,
+            }) }),
+            subscribeViewLifecycle: runtime.adapter.subscribeViewLifecycle,
+        });
+        const control = createBrowserDaemonControlRoutes({ broker, automation: () => automation });
         try {
-            expect(await broker.dispatchCommand({ kind: 'openView', commandId: 'open', browserSessionId: 'session', viewId: 'view',
+            expect(await control.dispatchCommand({ ...view, kind: 'openView', commandId: 'open',
                 platform: 'web', focus: true, target: { kind: 'externalUrl', targetId: 'fixture', url: 'https://example.test' },
             })).toMatchObject({ status: 'dispatched' });
             engines[0]!.emit({ method: 'Page.frameNavigated', sessionId: 'cdp',
                 params: { frame: { id: 'main', loaderId: 'document-2', url: 'https://example.test/followed' } } });
+            await automation.getInputControl(view).beginConfidentialityHold();
             const watched = broker.watchViews({ browserSessionId: 'session', knownViewIds: ['view'] });
-            engines[0]!.die();
+            engines[0]!.disconnect();
             await watched;
             const left = broker.listViews('session');
             expect(left).toMatchObject([{ viewId: 'view', events: [{ kind: 'viewClosed' }], closedAfterRestart: {
                 kind: 'openView', viewId: 'view', target: { kind: 'externalUrl', url: 'https://example.test/followed' } } }]);
-            // What the App sends back starts a new engine for the same view.
-            expect(await broker.dispatchCommand({ ...left[0]!.closedAfterRestart!, commandId: 'reopen' })).toMatchObject({ status: 'dispatched' });
+            const reopen = left[0]!.closedAfterRestart!;
+            expect(await control.dispatchCommand({ ...reopen, commandId: 'before-exit' })).toMatchObject({
+                status: 'failed', error: { code: 'permission_denied' },
+            });
+            engines[0]!.die();
+            await expect.poll(() => automation.getInputControl(view).isObservationHeld()).toBe(false);
+            expect(await control.dispatchCommand({ ...reopen, commandId: 'reopen' })).toMatchObject({ status: 'dispatched' });
             expect(engines).toHaveLength(2);
             expect(broker.listViews('session')).toMatchObject([{ viewId: 'view', events: expect.arrayContaining([
                 expect.objectContaining({ kind: 'viewOpened' })]) }]);
         } finally {
-            for (const engine of engines) engine.die();
+            for (const engine of engines) { engine.disconnect(); engine.die(); }
+            automation.dispose();
             await runtime.dispose?.();
         }
     });
+
+    it.each(['daemon stop', 'target destroyed before daemon stop', 'engine exit before daemon stop', 'closeView', 'closeView during save', 'logout'] as const)(
+        'offers the page last visited after restart when appropriate: %s', async mode => {
+            const view = { browserSessionId: 'session', viewId: 'view' };
+            const firstUrl = 'http://127.0.0.1:39145/';
+            const lastUrl = `${firstUrl}sign-in/`;
+            const createStore = () => createBrowserProfileStore({
+                storageRootDirectory: profileRoot,
+                partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: profileRoot }),
+            });
+            const profiles = createStore();
+            const closeTarget = Promise.withResolvers<void>();
+            const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
+            const emit: BrowserSidecarCdpEventSubscriber = event => {
+                for (const listener of [...listeners]) listener(event);
+            };
+            const disconnected = Promise.withResolvers<BrowserSidecarCdpTransportError>();
+            const stderr = new PassThrough();
+            const child = Object.assign(new EventEmitter(), { pid: 42, stderr,
+                stdio: [null, null, stderr, new PassThrough(), new PassThrough()],
+                kill() { child.emit('exit', null, 'SIGTERM'); return true; } });
+            const destroyTarget = () => {
+                emit({ method: 'Target.targetDestroyed', params: { targetId: 'target' } });
+            };
+            const endEngine = () => {
+                destroyTarget();
+                disconnected.resolve(new BrowserSidecarCdpTransportError('cdp_transport_closed', 'closed'));
+                child.emit('exit', null, 'SIGTERM');
+            };
+            const createRuntime = (profileStore: ReturnType<typeof createStore>) =>
+                productSource.createProductBrowserSidecarControlAdapterFactory({
+                    platform: 'linux', profileStore,
+                    resolveManagedCandidate: async () => managedCandidate(),
+                    createLaunchOwnerFactory: input => createBrowserSidecarLaunchOwnerControlAdapterFactory({
+                        ...input,
+                        spawnProcess: () => child,
+                        connectTransport: async () => ({ transport: {
+                            closed: disconnected.promise,
+                            openPage: async () => ({ targetId: 'target', sessionId: 'cdp' }),
+                            dispatchPageCommand: async command => command.method === 'Page.getFrameTree'
+                                ? { frameTree: { frame: { id: 'main', loaderId: 'initial-document', url: firstUrl } } }
+                                : {},
+                            dispatchBrowserCommand: async command => {
+                                if (command.method === 'Browser.close') endEngine();
+                                if (command.method === 'Target.closeTarget') {
+                                    destroyTarget();
+                                    closeTarget.resolve();
+                                }
+                                return { success: true };
+                            },
+                            subscribeCdpEvents: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+                        } }),
+                    }),
+                })({ machineId: 'machine' });
+            const runtime = await createRuntime(profiles);
+            if (!runtime.ok || !runtime.contextCapture) throw new Error('Browser fixture unavailable');
+            const stagedSave = Promise.withResolvers<void>();
+            const releaseSave = Promise.withResolvers<void>();
+            const completedSave = Promise.withResolvers<void>();
+            let pendingForget: Promise<void> | undefined;
+            let restoreFilesystem: (() => void) | undefined;
+            try {
+                const navigation = Promise.withResolvers<void>();
+                runtime.contextCapture.subscribeBrowserEvents?.(event => {
+                    if (event.kind === 'navigationStateChanged' && event.viewId === view.viewId && event.currentUrl === lastUrl) {
+                        navigation.resolve();
+                    }
+                });
+                expect(await runtime.adapter.dispatchCommand({
+                    ...view, kind: 'openView', commandId: 'open', platform: 'web', focus: true,
+                    target: { kind: 'externalUrl', targetId: 'site', url: firstUrl },
+                })).toMatchObject({ status: 'dispatched' });
+                if (mode === 'closeView during save') {
+                    // Delay the real file replacement at the OS boundary while Close reaches CDP.
+                    const rename = vi.spyOn(filesystem, 'rename').mockImplementation(async (source, destination) => {
+                        if (basename(String(destination)) !== 'session-page.json') return actualFilesystem.rename(source, destination);
+                        try {
+                            stagedSave.resolve();
+                            await releaseSave.promise;
+                            await actualFilesystem.rename(source, destination);
+                        } finally {
+                            completedSave.resolve();
+                        }
+                    });
+                    const rm = vi.spyOn(filesystem, 'rm').mockImplementation((path, options) => {
+                        const removal = actualFilesystem.rm(path, options);
+                        if (basename(String(path)) === 'session-page.json') pendingForget = removal;
+                        return removal;
+                    });
+                    restoreFilesystem = () => { rename.mockRestore(); rm.mockRestore(); };
+                }
+                // A same-tab link requests the new document without a Browser command.
+                emit({ method: 'Network.requestWillBeSent', sessionId: 'cdp', params: {
+                    frameId: 'main', loaderId: 'signed-in', requestId: 'signed-in', type: 'Document',
+                    request: { url: lastUrl, method: 'GET' },
+                } });
+                emit({ method: 'Network.responseReceived', sessionId: 'cdp', params: {
+                    frameId: 'main', loaderId: 'signed-in', requestId: 'signed-in', type: 'Document',
+                    response: { url: lastUrl, status: 200 },
+                } });
+                emit({ method: 'Page.frameNavigated', sessionId: 'cdp',
+                    params: { frame: { id: 'main', loaderId: 'signed-in', url: lastUrl } } });
+                await navigation.promise;
+                if (mode === 'daemon stop' || mode === 'target destroyed before daemon stop' || mode === 'engine exit before daemon stop') {
+                    // A forced daemon exit can skip disposal, so the latest address must already be on disk.
+                    await expect.poll(() => profiles.readRetainedSessionPages())
+                        .toMatchObject([{ ...view, target: { url: lastUrl } }]);
+                }
+
+                if (mode === 'target destroyed before daemon stop') {
+                    // The flattened target can disappear before CDP and the child report exit.
+                    destroyTarget();
+                    expect(runtime.adapter.listViews?.(view.browserSessionId)).toEqual([]);
+                } else if (mode === 'engine exit before daemon stop') {
+                    endEngine();
+                } else if (mode === 'closeView' || mode === 'closeView during save') {
+                    if (mode === 'closeView during save') await stagedSave.promise;
+                    const close = runtime.adapter.dispatchCommand({ ...view, kind: 'closeView', commandId: 'close' });
+                    if (mode === 'closeView during save') {
+                        await closeTarget.promise;
+                        // Let the acknowledgement reach the retain/forget owner before the rename completes.
+                        await new Promise<void>(resolve => setImmediate(resolve));
+                        await pendingForget;
+                        releaseSave.resolve();
+                        await completedSave.promise;
+                    }
+                    expect(await close).toMatchObject({ status: 'dispatched' });
+                    expect(await profiles.readRetainedSessionPages()).toEqual([]);
+                } else if (mode === 'logout') {
+                    expect(await profiles.purgeForLogout()).toMatchObject({ failedProfileIds: [] });
+                }
+                await runtime.dispose?.();
+
+                const restarted = await createRuntime(createStore());
+                if (!restarted.ok) throw new Error(restarted.errorCode);
+                try {
+                    const offered = restarted.adapter.listTerminalViews?.(view.browserSessionId);
+                    if (mode === 'closeView' || mode === 'closeView during save' || mode === 'logout') {
+                        expect(offered).toEqual([]);
+                        expect(await createStore().readRetainedSessionPages()).toEqual([]);
+                    } else {
+                        expect(offered).toMatchObject([{ ...view, closedAfterRestart: { target: { url: lastUrl } } }]);
+                    }
+                } finally {
+                    await restarted.dispose?.();
+                }
+            } finally {
+                releaseSave.resolve();
+                restoreFilesystem?.();
+                await runtime.dispose?.();
+            }
+        },
+    );
 
     it('qualifies native observation only for the exact owned headless Session view', async () => {
         class OwnedProcess extends EventEmitter {
@@ -353,6 +533,42 @@ describe('browser sidecar product source owner', () => {
         } finally { await runtime.dispose?.(); }
         expect(runtime.contextCapture?.resolveNativeObservation?.(view)).toBeUndefined();
     });
+    it('reports the supported recovery when Chromium refuses to start as root', async () => {
+        const factory = productSource.createProductBrowserSidecarControlAdapterFactory({
+            platform: 'linux',
+            resolveManagedCandidate: async () => managedCandidate(),
+            createLaunchOwnerFactory: (input) => createBrowserSidecarLaunchOwnerControlAdapterFactory({
+                ...input,
+                spawnProcess: (_executable, args) => {
+                    expect(args).not.toContain('--no-sandbox');
+                    const child = new EventEmitter();
+                    const stderr = new PassThrough();
+                    const request = new PassThrough();
+                    const response = new PassThrough();
+                    request.once('data', () => {
+                        stderr.write('Running as root without --no-');
+                        stderr.end('sandbox is not supported. See https://crbug.com/638180.');
+                        child.emit('exit', 1, null);
+                    });
+                    return Object.assign(child, { pid: 42, stderr, stdio: [null, null, stderr, request, response],
+                        kill: () => false });
+                },
+            }),
+        });
+        const runtime = await factory({ machineId: 'machine' });
+        if (!runtime.ok) throw new Error(runtime.disabledReason);
+        try {
+            await expect(runtime.adapter.dispatchCommand({
+                kind: 'openView', commandId: 'open', browserSessionId: 'session', viewId: 'view', platform: 'web', focus: true,
+                target: { kind: 'externalUrl', targetId: 'target', url: 'https://example.test' },
+            })).resolves.toMatchObject({ status: 'failed', error: { code: 'browser_root_unsupported',
+                message: 'Happier runs as root on this computer. Run it as an ordinary user, then try again.',
+            } });
+        } finally {
+            await runtime.dispose?.();
+        }
+    });
+
     it('settles a pending process acquisition before purging a closed Session profile', async () => {
         class StartingProcess extends EventEmitter {
             pid = 42;

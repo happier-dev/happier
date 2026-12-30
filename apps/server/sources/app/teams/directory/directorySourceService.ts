@@ -1,3 +1,5 @@
+import { resolveWorkosDirectoryOrganizationBrokerInTx } from "@/app/auth/providers/workos/teamWorkosConnectionRuntime";
+import type { WorkosDirectoryBrokerBinding } from '@/app/integrations/workos/workosDirectoryAdapter';
 import { randomUUID } from "node:crypto";
 import type { Prisma, TeamDirectorySource } from "@prisma/client";
 import { db, isPrismaErrorCode } from "@/storage/db";
@@ -6,9 +8,11 @@ import { parseTeamIdentityConnectionDocuments } from "@/app/auth/providers/manag
 import { resolveStoredGitHubDirectoryReadiness } from "@/app/integrations/github/githubManagedDirectory";
 import { readHomeGovernancePolicyInTx } from "@/app/home/governance/governancePolicy";
 import {
+    DIRECTORY_SOURCE_KINDS,
     deriveGithubDirectoryExternalSourceKey,
     deriveWorkosDirectoryExternalSourceKey,
     parseTeamDirectoryBindingConfigV1,
+    workosDirectoryBindingMatchesPlatform,
     type TeamDirectoryBindingConfigV1,
 } from "./directorySourceBinding";
 import {
@@ -33,6 +37,7 @@ export type CreateDirectorySourceInput =
         workosDirectoryId: string;
         displayName: string;
         now?: Date;
+        broker?: Readonly<{ binding: WorkosDirectoryBrokerBinding; env: NodeJS.ProcessEnv }>;
     }>
     | Readonly<{
         kind: "github_organization";
@@ -207,15 +212,26 @@ export async function createDirectorySourceInTx(
         ) {
             return { ok: false, code: "directory_source_identity_mismatch" };
         }
+        const externalReference = { ...documents.value.externalReference, organizationId: documents.value.externalReference.organizationId };
+        if (input.broker) {
+            const current = await resolveWorkosDirectoryOrganizationBrokerInTx(tx, {
+                env: input.broker.env, teamId: input.teamId, reference: externalReference,
+            });
+            if (input.broker.binding.link.directoryId !== input.workosDirectoryId
+                || !workosDirectoryBindingMatchesPlatform({ broker: input.broker.binding }, "broker", externalReference.organizationId, current?.binding.permit)) {
+                return { ok: false, code: "directory_source_identity_mismatch" };
+            }
+        }
         owner = {
             externalSourceKey: deriveWorkosDirectoryExternalSourceKey({
-                organizationId: documents.value.externalReference.organizationId,
+                organizationId: externalReference.organizationId,
                 directoryId: input.workosDirectoryId,
             }),
             bindingConfig: {
                 v: 1,
                 kind: "workos_directory",
                 workosDirectoryId: input.workosDirectoryId,
+                ...(input.broker ? { broker: input.broker.binding } : {}),
             },
             teamIdentityConnectionId: connection.id,
             githubAppInstallationId: null,
@@ -282,8 +298,6 @@ export async function createDirectorySourceInTx(
         throw error;
     }
 }
-
-const DIRECTORY_SOURCE_KINDS = ["workos_directory", "github_organization"] as const;
 
 function directorySourceDueWhere(
     now: Date,
@@ -394,7 +408,7 @@ export async function readNextDirectorySourceDueAt(params: Readonly<{ now?: Date
         } else if (
             (source.state === "active" || source.state === "needs_attention")
             && source.manualSyncRequestedAt !== null
-            && (retryable || source.lastAttemptAt === null || source.manualSyncRequestedAt.getTime() > source.lastAttemptAt.getTime())
+            && (retryable || hasUnconsumedDirectorySyncRequest(source))
         ) {
             baseDueAtMs = nowMs;
         } else if (!retryable) {
@@ -466,6 +480,11 @@ export async function findNextDirectorySourceDueForSync(params: Readonly<{
 }
 
 /** Preserve the request, position and retry decision captured by either claim. */
+function hasUnconsumedDirectorySyncRequest(source: Pick<TeamDirectorySource, "manualSyncRequestedAt" | "lastAttemptAt">): boolean {
+    return source.manualSyncRequestedAt !== null
+        && (source.lastAttemptAt === null || source.manualSyncRequestedAt > source.lastAttemptAt);
+}
+
 function directorySourceClaimWhere(current: Pick<TeamDirectorySource,
     "id" | "kind" | "state" | "activeReconcileRunId" | "manualSyncRequestedAt"
     | "eventCursor" | "eventRangeStart" | "consecutiveFailureCount" | "retryNotBefore" | "lastErrorCode"
@@ -512,6 +531,7 @@ export async function claimDirectorySourceFullReconcile(params: Readonly<{
                 eventRangeStart: true,
                 activeReconcileRunId: true,
                 manualSyncRequestedAt: true,
+                lastAttemptAt: true,
                 consecutiveFailureCount: true,
                 retryNotBefore: true,
                 lastErrorCode: true,
@@ -565,8 +585,12 @@ export async function claimDirectorySourceFullReconcile(params: Readonly<{
             });
             return { ok: false, code: "directory_sync_needs_attention" } as const;
         }
+        const explicitRepair = hasUnconsumedDirectorySyncRequest(current);
+        const position = current.kind === "workos_directory" && (explicitRepair || current.eventCursor === null)
+            ? { eventCursor: null, eventRangeStart: now }
+            : { eventCursor: current.eventCursor, eventRangeStart: current.eventRangeStart };
         const updated = await tx.teamDirectorySource.updateMany({
-            where: directorySourceClaimWhere(current),
+            where: { ...directorySourceClaimWhere(current), lastAttemptAt: current.lastAttemptAt },
             data: {
                 state: "initializing",
                 activeReconcileRunId: reconcileRunId,
@@ -575,9 +599,7 @@ export async function claimDirectorySourceFullReconcile(params: Readonly<{
                 lastErrorCode: null,
                 consecutiveFailureCount: 0,
                 retryNotBefore: null,
-                ...(current.kind === "workos_directory" && current.eventCursor === null
-                    ? { eventRangeStart: now }
-                    : {}),
+                ...position,
             },
         });
         if (updated.count !== 1) {
@@ -598,10 +620,7 @@ export async function claimDirectorySourceFullReconcile(params: Readonly<{
                 kind: current.kind,
                 binding,
                 reconcileRunId,
-                eventCursor: current.eventCursor,
-                eventRangeStart: current.kind === "workos_directory" && current.eventCursor === null
-                    ? now
-                    : current.eventRangeStart,
+                ...position,
                 observedManualSyncRequestedAt: current.manualSyncRequestedAt,
                 consecutiveFailureCount: current.consecutiveFailureCount,
             },
@@ -934,12 +953,8 @@ export async function requestDirectorySourceSyncInTx(
     // already observed — coalesces. One an attempt already consumed is spent:
     // a new press is a new request, never a silent coalesce into a failure.
     if (
-        current.manualSyncRequestedAt !== null
-        && (
-            current.activeReconcileRunId !== null
-            || current.lastAttemptAt === null
-            || current.manualSyncRequestedAt.getTime() > current.lastAttemptAt.getTime()
-        )
+        hasUnconsumedDirectorySyncRequest(current)
+        || (current.manualSyncRequestedAt !== null && current.activeReconcileRunId !== null)
     ) {
         return { ok: true, status: "coalesced" } as const;
     }

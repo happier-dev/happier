@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import {
   buildSessionDisplayNameSubscriptionScope,
@@ -18,12 +19,15 @@ import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRec
 /**
  * Who another Session is, as a transcript names it: its title and its agent mark. One owner for every
  * row that points at another Session (a returned answer, an Ask record's targets), qualified by the
- * transcript's own Home like the provenance label.
+ * transcript's own Home like the provenance label. Its title is asked for while such a row is shown.
  */
 export function useTranscriptSessionIdentity(sessionId: string | null, serverId: string | null) {
   const session = useSessionDisplayNameSource(sessionId ?? '', serverId);
   const isSessionVisible = useSessionRecordingVisibility();
-  const visibleSession = sessionId && isSessionVisible({ sessionId, serverId }) ? session : null;
+  const visible = sessionId !== null && isSessionVisible({ sessionId, serverId });
+  useSessionContentDemand(visible && sessionId && serverId ? [{ sessionId, serverId }] : [],
+    { tag: 'transcript.readSessionIdentity', hydrate: 'unsettled', contentDemand: 'list-display' });
+  const visibleSession = visible ? session : null;
   return {
     name: visibleSession ? getSessionName(visibleSession, serverId) : t('message.provenanceSession'),
     agentId: visibleSession ? readSessionPresentationAgentId(visibleSession) : null,

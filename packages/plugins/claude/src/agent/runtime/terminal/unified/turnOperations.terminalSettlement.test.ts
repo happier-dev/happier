@@ -3,14 +3,20 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/protocol/runtime';
-import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/plugin-sdk/sessions';
 
 import { createEventsFixture, createPluginContextFixture, createTerminalHostFixture } from '../../engine.testkit.js';
 import { createClaudeNativeSessionRuntimeFromOperations } from '../../nativeRuntime.js';
 import { createFakeControlPort } from './tuiControls/fakeControlPort.js';
 import { createClaudeUnifiedTerminalTurnOperations } from './turnOperations.js';
 
-async function createFixture(awaitTurnPublication?: (turnId: string, signal?: AbortSignal) => Promise<void>, followFailure?: Promise<Error>) {
+async function createFixture(
+  awaitTurnPublication?: (turnId: string, signal?: AbortSignal) => Promise<void>,
+  followFailure?: Promise<Error>,
+  source: 'startup' | 'resume' = 'startup',
+  createFailure?: PluginError,
+) {
   const terminal = createTerminalHostFixture();
   let exit: Parameters<NonNullable<typeof terminal.service.subscribeExit>>[1] | undefined;
   terminal.service.subscribeExit = vi.fn(async (_handle, listener) => {
@@ -31,6 +37,7 @@ async function createFixture(awaitTurnPublication?: (turnId: string, signal?: Ab
   const operations = createClaudeUnifiedTerminalTurnOperations({
     ctx, directory: '/tmp/claude-project', happierSessionId: 'terminal-settlement',
     hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default',
+    ...(source === 'resume' ? { launchIntent: { kind: 'resume_native', providerSessionId: 'claude-native' } } : {}),
   });
   const session = createClaudeNativeSessionRuntimeFromOperations(operations, {
     kind: 'create', sessionId: 'terminal-settlement', cwd: '/tmp/claude-project',
@@ -39,13 +46,22 @@ async function createFixture(awaitTurnPublication?: (turnId: string, signal?: Ab
   } } } as unknown as AgentSessionRuntimeContext);
   const events: AgentSessionRuntimeEvent[] = [];
   session.watch(event => events.push(event));
-  await operations.startProviderSession();
-  const hooks = vi.mocked(ctx.agentRuntime.sessionHooks.startServer).mock.calls[0]?.[0];
-  const hook = hooks?.onSessionHook;
-  const submit = hooks?.onPermissionHook;
-  if (!hook || !submit || !session.observeSourceTranscript) throw new Error('Native hooks/transcript were not bound');
-  await hook('claude-native', { hook_event_name: 'SessionStart', session_id: 'claude-native',
-    transcript_path: '/tmp/claude-native.jsonl', source: 'startup' });
+  if (createFailure) {
+    vi.mocked(terminal.service.createOrAttachHost).mockRejectedValue(createFailure);
+  } else {
+    await operations.startProviderSession();
+  }
+  const readHooks = () => {
+    const hooks = vi.mocked(ctx.agentRuntime.sessionHooks.startServer).mock.calls[0]?.[0];
+    if (!hooks?.onSessionHook || !hooks.onPermissionHook) throw new Error('Native hooks were not bound');
+    return { hook: hooks.onSessionHook, submit: hooks.onPermissionHook };
+  };
+  const hook: ReturnType<typeof readHooks>['hook'] = (...args) => readHooks().hook(...args);
+  const submit: ReturnType<typeof readHooks>['submit'] = (...args) => readHooks().submit(...args);
+  if (!createFailure) {
+    await hook('claude-native', { hook_event_name: 'SessionStart', session_id: 'claude-native',
+      transcript_path: '/tmp/claude-native.jsonl', source });
+  }
   let sequence = 0;
   const row = async (value: Record<string, JsonValue>) => {
     const nativeRow = { ...value, sessionId: 'claude-native' };
@@ -63,6 +79,69 @@ async function createFixture(awaitTurnPublication?: (turnId: string, signal?: Ab
 }
 
 describe('Claude terminal native settlement', () => {
+  it('carries the missing CLI refusal before any prompt was written', async () => {
+    const code = SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING;
+    const f = await createFixture(undefined, undefined, 'startup', new PluginError({
+      code, message: 'Claude CLI not installed', retryable: false,
+    }));
+    try {
+      await f.send();
+      expect(f.events.filter(event => event.kind.startsWith('input-'))).toMatchObject([
+        { kind: 'input-rejected', inputIds: ['input-1'], retryable: false, diagnostic: { code } },
+      ]);
+      expect(f.terminal.service.injectUserPrompt).not.toHaveBeenCalled();
+    } finally { await f.session.dispose(); }
+  });
+
+  it('carries invalid prompt text as a non-retryable refusal of that input', async () => {
+    const f = await createFixture();
+    vi.mocked(f.terminal.service.injectUserPrompt).mockImplementationOnce(async (handle) => ({
+      status: 'failed',
+      phase: 'before_write',
+      reason: 'invalid_prompt_text',
+      recoverable: false,
+      duplicateRisk: 'none',
+      observedAt: 123,
+      hostKind: handle.kind,
+      hostSessionName: handle.sessionName,
+    }));
+    try {
+      await f.session.send({ inputIds: ['invalid-input'], input: { text: 'bad\u0001prompt' },
+        delivery: { kind: 'newTurn', turnId: 'host-turn' } });
+      expect(f.events.filter(event => event.kind.startsWith('input-'))).toMatchObject([
+        { kind: 'input-rejected', inputIds: ['invalid-input'], retryable: false,
+          diagnostic: { code: 'invalid_prompt_text' } },
+      ]);
+    } finally { await f.session.dispose(); }
+  });
+
+  it.each(['readiness', 'injection'] as const)('reports a closed pane before writing from %s', async (observation) => {
+    const f = await createFixture();
+    try {
+      if (observation === 'readiness') {
+        vi.mocked(f.terminal.service.evaluateLiveness).mockResolvedValue({
+          paneAlive: false, paneDead: true, observedAt: 123,
+        });
+      } else {
+        vi.mocked(f.terminal.service.injectUserPrompt).mockImplementationOnce(async (handle) => ({
+          status: 'failed',
+          phase: 'liveness',
+          reason: 'pane_dead',
+          recoverable: false,
+          duplicateRisk: 'none',
+          observedAt: 123,
+          hostKind: handle.kind,
+          hostSessionName: handle.sessionName,
+        }));
+      }
+      await f.send();
+      await vi.waitFor(() => expect(f.events.filter(event => event.kind.startsWith('input-'))).toMatchObject([
+        { kind: 'input-rejected', inputIds: ['input-1'], diagnostic: { code: 'host_retired_before_dispatch' } },
+      ]));
+      if (observation === 'readiness') expect(f.terminal.service.injectUserPrompt).not.toHaveBeenCalled();
+    } finally { await f.session.dispose(); }
+  });
+
   it('rejects a Send whose transcript follow failed before typing, then types the next Send', async () => {
     const f = await createFixture();
     const failureCause = { code: 'native_agent_identity_publication_unavailable', phase: 'client_start', failureReason: 'unknown' };
@@ -167,6 +246,35 @@ describe('Claude terminal native settlement', () => {
     }
   });
 
+  it('assigns the first prompt and reply after resume to the host Turn that sent the prompt', async () => {
+    vi.useFakeTimers();
+    const f = await createFixture(undefined, undefined, 'resume');
+    try {
+      await vi.advanceTimersByTimeAsync(800);
+      expect(f.events.filter(event => event.kind === 'turn-cancelled')).toHaveLength(1);
+      const eventCount = f.events.length;
+      await expect(f.send()).resolves.toEqual({ status: 'admitted' });
+      await f.user();
+      await f.hook('claude-native', {
+        hook_event_name: 'Stop', session_id: 'claude-native', last_assistant_message: 'The answer',
+      });
+      await f.row({ type: 'assistant', uuid: 'first-answer-after-resume', parentUuid: 'native-user',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'The answer' }], stop_reason: 'end_turn' } });
+
+      const resumed = f.events.slice(eventCount);
+      expect(resumed.filter(event => event.kind === 'input-accepted')).toMatchObject([
+        { inputIds: ['input-1'], delivery: { kind: 'newTurn', turnId: 'host-turn' } },
+      ]);
+      expect(resumed.filter(event => event.kind === 'turn-start' || event.kind === 'turn-complete' || event.kind === 'turn-failed'))
+        .toMatchObject([{ kind: 'turn-start', turnId: 'host-turn' }, { kind: 'turn-complete', turnId: 'host-turn' }]);
+      expect(resumed.filter(event => event.kind === 'transcript-message-committed' && event.role === 'assistant'))
+        .toMatchObject([{ turnId: 'host-turn', text: 'The answer' }]);
+    } finally {
+      await f.session.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps Stop → SessionEnd → ordered answer completed without inventing a process failure', async () => {
     const f = await createFixture();
     try {
@@ -204,6 +312,60 @@ describe('Claude terminal native settlement', () => {
     } finally { await f.session.dispose(); }
   });
 
+  it('ends an idle Session on confirmed native exit without inventing a failed Turn', async () => {
+    const f = await createFixture();
+    try {
+      await f.hook('claude-native', { hook_event_name: 'SessionEnd', session_id: 'claude-native', reason: 'prompt_input_exit' });
+      f.exit()?.({ code: 0, signal: null, nativeExited: true });
+
+      await vi.waitFor(() => expect(f.events.filter(event => event.kind === 'runtime-ended')).toMatchObject([
+        { kind: 'runtime-ended', cause: 'processExited' },
+      ]));
+      expect(f.events.filter(event => event.kind === 'turn-start' || event.kind === 'turn-failed')).toEqual([]);
+    } finally { await f.session.dispose(); }
+  });
+
+  it.each([
+    { written: false, outcome: { kind: 'input-rejected', diagnostic: { code: 'host_retired_before_dispatch' } } },
+    { written: true, outcome: { kind: 'input-custody-unknown' } },
+  ] as const)('reports exact input custody before native exit (terminal write: $written)', async ({ written, outcome }) => {
+    const f = await createFixture();
+    try {
+      if (!written) {
+        vi.mocked(f.terminal.service.captureInputState).mockResolvedValue({
+          stable: true, currentInput: '│ > /exit │', cursor: { x: 9, y: 0 }, observedAt: 300,
+        });
+      }
+      await expect(f.send()).resolves.toEqual({ status: 'admitted' });
+      expect(f.terminal.service.injectUserPrompt).toHaveBeenCalledTimes(written ? 1 : 0);
+
+      await f.hook('claude-native', {
+        hook_event_name: 'SessionEnd', session_id: 'claude-native', reason: 'prompt_input_exit',
+      });
+      f.exit()?.({ code: 0, signal: null, nativeExited: true });
+
+      await vi.waitFor(() => expect(f.events.filter(event => event.kind === 'runtime-ended')).toHaveLength(1));
+      expect(f.events.filter(event => event.kind.startsWith('input-') || event.kind === 'runtime-ended')).toMatchObject([
+        { ...outcome, inputIds: ['input-1'] },
+        { kind: 'runtime-ended', cause: 'processExited' },
+      ]);
+    } finally { await f.session.dispose(); }
+  });
+
+  it('fails the running Turn once when only the terminal wrapper is known to have exited', async () => {
+    const f = await createFixture();
+    try {
+      await expect(f.send()).resolves.toEqual({ status: 'admitted' });
+      await f.user();
+      f.exit()?.({ code: 1, signal: null });
+
+      await vi.waitFor(() => expect(f.events.filter(event => event.kind === 'turn-failed')).toMatchObject([
+        { turnId: 'host-turn', diagnostic: { code: 'claude.process_exited' } },
+      ]));
+      expect(f.events.filter(event => event.kind === 'runtime-ended')).toEqual([]);
+    } finally { await f.session.dispose(); }
+  });
+
   it('preserves the real process exit after SessionEnd while a turn has no completion evidence', async () => {
     const f = await createFixture();
     try {
@@ -211,7 +373,10 @@ describe('Claude terminal native settlement', () => {
       await f.user();
       await f.hook('claude-native', { hook_event_name: 'SessionEnd', session_id: 'claude-native' });
       f.exit()?.({ code: 137, signal: 'SIGKILL', nativeExited: true });
-      await vi.waitFor(() => expect(f.events.filter(event => event.kind === 'turn-failed')).toHaveLength(1));
+      await vi.waitFor(() => expect(f.events.filter(event => event.kind === 'turn-failed' || event.kind === 'runtime-ended')).toMatchObject([
+        { kind: 'turn-failed', turnId: 'host-turn' },
+        { kind: 'runtime-ended', cause: 'processExited' },
+      ]));
       expect(f.events.find(event => event.kind === 'turn-failed')).toMatchObject({
         turnId: 'host-turn', diagnostic: { code: 'claude.process_exited', message: expect.stringContaining('code 137 signal SIGKILL') },
       });
@@ -219,12 +384,13 @@ describe('Claude terminal native settlement', () => {
   });
 
   it.each([
-    { timing: 'after injection', kind: 'structured 429' },
-    { timing: 'during injection', kind: 'structured 429' },
+    { timing: 'after injection', kind: 'model credits' },
+    { timing: 'during injection', kind: 'model credits' },
     { timing: 'after injection', kind: 'RUN89 weekly limit' },
     { timing: 'during injection', kind: 'RUN89 weekly limit' },
-  ] as const)('settles a native $kind with acceptance and a typed usage failure $timing', async ({ timing, kind }) => {
+  ] as const)('settles a native $kind after accepting input $timing', async ({ timing, kind }) => {
     const f = await createFixture();
+    const creditsMessage = 'Fable 5.2 requires usage credits. Switch to another model to continue.';
     const fail = async () => {
       await f.user();
       await f.row(kind === 'RUN89 weekly limit' ? {
@@ -232,8 +398,8 @@ describe('Claude terminal native settlement', () => {
         message: { role: 'assistant', stop_reason: 'stop_sequence',
           content: [{ type: 'text', text: "You've hit your weekly limit · resets Nov 9, 4pm (Europe/Amsterdam)" }] },
       } : { type: 'assistant', uuid: 'native-api-error', isApiErrorMessage: true,
-        apiError: 'long_context_credits_required', apiErrorStatus: 429, error: 'rate_limit',
-        message: { role: 'assistant', content: [{ type: 'text', text: 'Usage credits are required for long context requests.' }] } });
+        apiError: 'model_requires_usage_credits', apiErrorType: 'rate_limit_error', apiErrorStatus: 429, error: 'rate_limit',
+        message: { role: 'assistant', content: [{ type: 'text', text: creditsMessage }] } });
     };
     if (timing === 'during injection') {
       vi.mocked(f.terminal.service.injectUserPrompt).mockImplementationOnce(async (_handle, input) => {
@@ -249,13 +415,19 @@ describe('Claude terminal native settlement', () => {
         .toEqual([
           expect.objectContaining({ kind: 'input-accepted', inputIds: ['input-1'] }),
           expect.objectContaining({ kind: 'turn-start', turnId: 'host-turn' }),
-          expect.objectContaining({ kind: 'turn-failed', turnId: 'host-turn', diagnostic: {
-            code: 'claude.usage_limit', severity: 'error', message: expect.any(String),
-            details: expect.objectContaining({ source: 'usage_limit', usageLimit: expect.objectContaining({
-              limitCategory: 'usage_limit', quotaScope: kind === 'RUN89 weekly limit' ? 'account' : 'unknown',
+          expect.objectContaining({ kind: 'turn-failed', turnId: 'host-turn', diagnostic: kind === 'RUN89 weekly limit'
+            ? expect.objectContaining({ code: 'claude.usage_limit', details: expect.objectContaining({
+              source: 'usage_limit', usageLimit: expect.objectContaining({ limitCategory: 'usage_limit', quotaScope: 'account' }),
+            }) })
+            : expect.objectContaining({ message: creditsMessage, details: expect.objectContaining({
+              source: 'agent_session_error',
+              failureCause: expect.objectContaining({ failureReason: 'unclassified_provider_error', providerErrorMessage: creditsMessage }),
             }) }),
-          } }),
+          }),
         ]);
+      if (kind === 'model credits') {
+        expect(f.events.find(event => event.kind === 'turn-failed')?.diagnostic?.details).not.toHaveProperty('usageLimit');
+      }
       expect(f.events.filter(event => event.kind === 'input-custody-unknown')).toEqual([]);
       expect(f.events.filter(event => event.kind === 'turn-complete')).toEqual([]);
       expect(f.terminal.service.injectUserPrompt).toHaveBeenCalledTimes(1);

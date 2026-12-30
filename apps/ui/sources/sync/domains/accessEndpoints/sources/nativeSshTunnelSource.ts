@@ -3,6 +3,7 @@ import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHo
 
 import type { AccessEndpoint, AccessEndpointDiagnostic, AccessEndpointStatus } from '../model';
 import { createScopedAccessEndpointRemediationAction } from '../remediation';
+import type { RemoteHostAccessEndpointInput } from './remoteHostSource';
 import {
     deriveAccessEndpointWsBaseUrl,
     normalizeAccessEndpointHttpBaseUrl,
@@ -44,11 +45,13 @@ export function buildNativeSshTunnelDiagnostics(params: Readonly<{
 
 export function buildNativeSshTunnelAccessEndpoints(params: Readonly<{
     snapshot?: NativeSshTunnelAccessEndpointInput;
+    remoteHosts?: readonly Pick<RemoteHostAccessEndpointInput, 'id' | 'name'>[];
 }>): readonly AccessEndpoint[] {
     if (!params.snapshot) {
         return [];
     }
 
+    const hostNamesById = new Map(params.remoteHosts?.map(({ id, name }) => [id, name] as const));
     return params.snapshot.leases.flatMap((lease): AccessEndpoint[] => {
         if (lease.purpose !== 'server-http') {
             return [];
@@ -60,7 +63,7 @@ export function buildNativeSshTunnelAccessEndpoints(params: Readonly<{
         const wsBaseUrl = deriveAccessEndpointWsBaseUrl(httpBaseUrl);
         return [{
             id: `ssh-tunnel-native:${lease.remoteHostId}:${lease.key}`,
-            label: 'settings.accessEndpoints.kind.ssh-tunnel-native',
+            label: hostNamesById.get(lease.remoteHostId) ?? 'settings.accessEndpoints.kind.ssh-tunnel-native',
             source: 'ssh-tunnel-native',
             remoteHostId: lease.remoteHostId,
             reachability: 'loopback',

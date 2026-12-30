@@ -1,3 +1,4 @@
+import { readSessionAnswersWorkerQuestionsV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { readSessionExplicitStopRefusal } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { resolveSessionReadStateAction } from '@/sync/domains/session/readState/sessionReadState';
 import { canStartSession } from '@/sync/domains/session/control/sessionStartAccess';
@@ -46,6 +47,19 @@ export function describeSessionActionTargetDecisions(target: SessionActionTarget
     return JSON.stringify(decisions);
 }
 
+function readSessionActionOwnerMetadata(session: SessionActionSession) {
+    return 'agentState' in session
+        ? readSessionOwnerMetadataView(session)
+        : readSessionListRenderableOwnerMetadataView(session) ?? null;
+}
+
+export function readSessionCanStop(
+    session: SessionActionSession,
+    ownerMetadata = readSessionActionOwnerMetadata(session),
+): boolean {
+    return session.access?.capabilities.stopSession === true && readSessionExplicitStopRefusal(ownerMetadata) === null;
+}
+
 export function createSessionActionTarget(params: Readonly<{
     session: SessionActionSession;
     /** Exact same-Home Session whose owner metadata is not carried by a lightweight row. */
@@ -53,6 +67,7 @@ export function createSessionActionTarget(params: Readonly<{
     serverId?: string | null;
     currentUserId?: string | null;
     isConnected?: boolean;
+    hasTemporaryComputerAccess?: boolean;
     isPinned?: boolean;
     isRailPinned?: boolean;
     attentionStandingEnabled?: boolean;
@@ -78,14 +93,15 @@ export function createSessionActionTarget(params: Readonly<{
         terminalControlServiceability?.v === 1
         && terminalControlServiceability.state === 'recoverable_unservable'
     );
-    const deleteOwnerMetadata = ownerSession ? ownerMetadata : readSessionListRenderableOwnerMetadataView(session);
+    const compactOwnerMetadata = 'agentState' in session ? undefined : readSessionListRenderableOwnerMetadataView(session);
+    const deleteOwnerMetadata = ownerSession ? ownerMetadata : compactOwnerMetadata ?? null;
     const authoredStatus = readSessionAuthoredDisplayV1(deleteOwnerMetadata?.work, ownerSession?.agentState);
     const hasReadableOwnerMetadataWithoutTerminalLifecycle = deleteOwnerMetadata !== null
         && terminalControlServiceability == null;
     const contentAvailability = readSessionContentAvailability(session);
     const hasSettledUnavailableEncryptedContent = readBlockedSessionContentAvailability(contentAvailability) !== null;
     const canRetireRunner = session.access?.capabilities.stopSession === true;
-    const canStop = canRetireRunner && readSessionExplicitStopRefusal(deleteOwnerMetadata) === null;
+    const canStop = readSessionCanStop(session, deleteOwnerMetadata);
     const canArchive = session.access?.capabilities.archiveSession === true && !isArchived && (!isActive || canRetireRunner);
     const canResume = !isActive
         && canStartSession(session)
@@ -109,6 +125,7 @@ export function createSessionActionTarget(params: Readonly<{
         isOwnedByCurrentUser,
         canUnarchive,
         canStop,
+        canStopAfterPresenceExpiry: canStop && params.hasTemporaryComputerAccess === true,
         followEnabled: params.followEnabled === true,
         canArchive,
         canRename: session.access?.capabilities.renameSession === true,
@@ -118,6 +135,9 @@ export function createSessionActionTarget(params: Readonly<{
             && contentAvailability === 'ready'
             && session.access?.capabilities.renameSession === true
             && Boolean(authoredStatus?.statusReason || authoredStatus?.statusProgress),
+        answersWorkerQuestions: ('workerQuestionHandling' in session
+            ? session.workerQuestionHandling?.answersWorkerQuestions
+            : undefined) ?? readSessionAnswersWorkerQuestionsV1(ownerMetadata),
         toolCallsOverride: viewPreferences?.toolCalls ?? null,
         canResume,
         canStopAndDelete: serverId !== null
@@ -134,7 +154,7 @@ export function createSessionActionTarget(params: Readonly<{
                 || isSessionTerminalPermanentlyAbsent(terminalControlServiceability)),
         readStateAction: isArchived
             ? { kind: 'none', visible: false }
-            : resolveSessionReadStateAction(session),
+            : resolveSessionReadStateAction(session, compactOwnerMetadata),
         attentionStandingAction: isArchived
             ? { kind: 'none', visible: false }
             : resolveSessionAttentionStandingAction({

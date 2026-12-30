@@ -132,7 +132,7 @@ export function createSlackApi(input: Readonly<{ credentials: SlackCredentials; 
     if (options?.signal?.aborted) return { ok: false as const, failure: { kind: 'notReady', reason: 'network' } satisfies SlackApiFailure };
     return response && response.status >= 200 && response.status < 300 && record(response.body) && response.body.ok === true
       ? { ok: true as const, body: response.body }
-      : { ok: false as const, failure: failure(response) };
+      : { ok: false as const, failure: failure(response), ...(response === null ? { unanswered: true as const } : {}) };
   }
 
   async function writeMessage(
@@ -257,6 +257,12 @@ export function createSlackApi(input: Readonly<{ credentials: SlackCredentials; 
       if (!result.ok) return result.failure;
       const url = slackUrl(result.body.url, 'wss:');
       return url ? { url: url.href } : INVALID_CONFIGURATION;
+    },
+    /** What speaks against the app-level token. A browser can't ask Slack about it (null); the computer that opens the socket does. */
+    async readAppTokenRefusal(options?: RequestOptions): Promise<SlackApiFailure | null> {
+      const result = await read('apps.connections.open', {}, options);
+      if (result.ok) return slackUrl(result.body.url, 'wss:') ? null : INVALID_CONFIGURATION;
+      return result.unanswered && 'document' in globalThis ? null : result.failure;
     },
     async getChannel(id: string, options?: RequestOptions): Promise<SlackChannel | SlackApiFailure> {
       if (!slackId(id)) return INVALID_CONFIGURATION;

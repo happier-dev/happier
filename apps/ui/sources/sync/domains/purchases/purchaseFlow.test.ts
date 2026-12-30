@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { HAPPIER_CLOUD_ORIGIN as HAPPIER_CLOUD_SERVER_URL } from '@happier-dev/cli-common/happierCloud';
 import type { PlanDefinitionV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
 import { getAccountPlanEntry, refreshAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
@@ -11,7 +12,7 @@ import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntim
 import { supporterCodeApplyError } from '@/components/plans/offer/supporterCodeApplyCopy';
 import { t } from '@/text';
 
-import { applySupporterCode, buildCheckoutUrl, checkPurchaseAgain, claimGithubSponsorship, openBillingManage, openPlanCheckout, openSupporterCheckout, redeemAppleReferralReward, resolvePurchaseRef } from './purchaseFlow';
+import { applySupporterCode, buildCheckoutUrl, checkPurchaseAgain, claimGithubSponsorship, openBillingManage, openPlanCheckout, openSupporterCheckout, readNativePlanPrice, redeemAppleReferralReward, resolvePurchaseRef } from './purchaseFlow';
 
 const browserOpen = vi.hoisted(() => vi.fn(async (_url: string) => true));
 const storeSdk = vi.hoisted(() => ({
@@ -241,6 +242,42 @@ describe('purchaseFlow', () => {
             await expect(openPlanCheckout({ plan: displayed, interval: 'month', accountId: 'acct-1' }))
                 .resolves.toEqual({ storePurchaseCompleted: true });
             expect(storeSdk.purchaseSubscriptionOption).toHaveBeenCalledExactlyOnceWith(option);
+        } finally {
+            scope.dispose();
+            Platform.OS = originalPlatform;
+        }
+    });
+
+    it('quotes the recovered Plan’s current Play product when the native price is retried', async () => {
+        const originalPlatform = Platform.OS;
+        Platform.OS = 'android';
+        const scope = await activateStorageAccountScope({ serverId: 'billing-home', accountId: 'acct-1' });
+        try {
+            const account = captureActiveServerAccountScopeLifetime();
+            if (!account) throw new Error('Missing Account lifetime');
+            const quote = () => readNativePlanPrice('plus', 'month', account, new AbortController().signal);
+            const plan = {
+                id: 'plus', name: 'Plus', limits: planBody.limits,
+                prices: [{ interval: 'month' as const, amountMinor: 599, currency: 'usd',
+                    storeProductIds: { appStore: 'dev.happier.app.plus.monthly', playStore: 'old:monthly' } }],
+            };
+            billingReference = 'account';
+            plans = [plan];
+            await refreshAccountPlan();
+            expect(getAccountPlanEntry().status).toBe('ready');
+
+            planStatus = 503;
+            await refreshAccountPlan();
+            expect(getAccountPlanEntry().status).toBe('error');
+            storeSdk.getProducts.mockClear();
+            await expect(quote()).resolves.toBeNull();
+            expect(storeSdk.getProducts).not.toHaveBeenCalled();
+
+            planStatus = 200;
+            plans = [{ ...plan, prices: [{ ...plan.prices[0], storeProductIds: { ...plan.prices[0].storeProductIds, playStore: 'new:monthly' } }] }];
+            storeSdk.getProducts.mockResolvedValueOnce([{ identifier: 'new:monthly', priceString: 'CHF 7.00' }]);
+            await expect(quote()).resolves.toBe('CHF 7.00');
+            expect(storeSdk.getProducts).toHaveBeenCalledExactlyOnceWith(['new']);
         } finally {
             scope.dispose();
             Platform.OS = originalPlatform;

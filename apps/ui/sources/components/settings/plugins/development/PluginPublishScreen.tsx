@@ -52,6 +52,7 @@ import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/accoun
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useBotTemplatePublicationSeed } from './useBotTemplatePublicationSeed';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 type TextField = { [K in keyof PluginPublishFields]: PluginPublishFields[K] extends string ? K : never }[keyof PluginPublishFields];
 type CopyKey = Parameters<typeof t>[0];
@@ -340,7 +341,7 @@ function PublicationResult({ controller, onScaffold }: Readonly<{ controller: Pl
             subtitle={effect.github.errorCode} detail={effect.github.status} mode="info" showChevron={false}
             rightElement={effect.github.releaseUrl || effect.github.repositoryUrl ? <RoundButton title={copy('openGithub')} size="small"
                 display="secondary" onPress={() => { void controller.openExternal(effect.github?.releaseUrl ?? effect.github?.repositoryUrl ?? ''); }} /> : undefined} /> : null}
-        {effect?.github && effect.github.status !== 'published' ? <SectionButtonRow>
+        {effect?.github && (effect.github.status === 'outcome_unknown' || effect.github.status !== 'published' && controller.canRetryGithub) ? <SectionButtonRow>
             {effect.github.status === 'outcome_unknown' ? <Text>{copy('githubReviewUnknown')}</Text> :
                 <RoundButton title={copy('retryGithub')} display="secondary" disabled={controller.pending !== null || !controller.available}
                     onPress={() => { void controller.retryGithub(); }} />}
@@ -521,6 +522,8 @@ function SavedTemplatePublisher(props: Readonly<{ artifactId: string; serverId: 
     const publication = useBotTemplatePublicationSeed(props);
     useCurrentUiContextLocalCommands(publication.failed ? [{ key: 'plugin-publish.retry-template', title: t('common.retry'),
         invoke: publication.retry }] : []);
+    if (publication.failure) return <SurfaceStateCard kind="error"
+        title={resolveActionExecutionErrorMessage(publication.failure, t('botTemplates.unavailable'), { closedCodesOnly: true })} />;
     if (!publication.seed) return <SurfaceStateCard kind={publication.failed ? 'error' : 'loading'}
         title={t(publication.failed ? 'botTemplates.unavailable' : 'common.loading')}
         action={publication.failed ? { label: t('common.retry'), onPress: publication.retry } : undefined} />;

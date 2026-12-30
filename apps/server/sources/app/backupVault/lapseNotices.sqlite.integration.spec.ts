@@ -1,3 +1,4 @@
+import { Expo } from 'expo-server-sdk';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
 import type { AuthEmailDelivery } from '@/app/auth/email/authEmailDelivery';
@@ -55,3 +56,41 @@ it('batches settled no-address notices and reopens them for newly verified mail 
     }));
     expect(requests).toEqual(['mailbox']);
 });
+
+it.each(['DeviceNotRegistered', 'MessageRateExceeded'] as const)(
+    'only repeats a Vault push after a retryable Expo ticket (%s)',
+    async (error) => {
+        const accountId = `vault-push-${error}`;
+        const now = new Date();
+        const lapsedAt = now.toISOString();
+        const healthy = `ExponentPushToken[${accountId}-healthy]`;
+        const declined = `ExponentPushToken[${accountId}-declined]`;
+        await db.account.create({ data: { id: accountId, encryptionMode: 'plain' } });
+        await db.simpleCache.create({ data: { key: backupVaultLapseKey(accountId), value: lapsedAt } });
+        await db.accountPushToken.createMany({
+            data: [healthy, declined].map(token => ({ accountId, token })),
+        });
+        const push = vi.spyOn(Expo.prototype, 'sendPushNotificationsAsync')
+            .mockImplementation(async messages => messages.map(({ to }) => to === declined
+                ? { status: 'error', message: error, details: { error } }
+                : { status: 'ok', id: 'ticket' }));
+        try {
+            const input = {
+                lapses: [{ accountId, lapsedAt }], now, env: process.env,
+                polar: { listOrdersForRef: async () => [] },
+            };
+            await deliverDueBackupVaultLapseNotices(input);
+            expect(push.mock.calls.flatMap(([messages]) => messages.map(({ to }) => to))).toEqual(
+                expect.arrayContaining([healthy, declined]),
+            );
+            expect(await db.accountPushToken.count({ where: { accountId, token: declined } }))
+                .toBe(error === 'DeviceNotRegistered' ? 0 : 1);
+            push.mockClear();
+            await deliverDueBackupVaultLapseNotices(input);
+            expect(push.mock.calls.flatMap(([messages]) => messages.map(({ to }) => to)).sort())
+                .toEqual(error === 'DeviceNotRegistered' ? [] : [healthy, declined].sort());
+        } finally {
+            push.mockRestore();
+        }
+    },
+);

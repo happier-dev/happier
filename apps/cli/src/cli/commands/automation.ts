@@ -4,13 +4,15 @@ import { randomUUID } from 'node:crypto';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 
 import type { AutomationDefinitionListResponse } from '@happier-dev/protocol';
+import type { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { AvailableAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import type { CommandContext } from '@/cli/commandRegistry';
-import { assertCommandArguments, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
+import { assertCommandArguments, invalidCommandArguments, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
 import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
 import type { StoredCredentials } from '@/persistence';
 import type { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { fail } from '@happier-dev/cli-common/output';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type AutomationCommandDeps = Readonly<{
   readCredentialsFn: (serverId: string) => Promise<StoredCredentials | null>;
@@ -29,7 +31,7 @@ type AutomationCommandDeps = Readonly<{
 const DEFAULT_DEPS: AutomationCommandDeps = {
   readCredentialsFn: async (serverId) => {
     const persistence = await import('@/persistence');
-    return persistence.readStoredCredentialsForServerId(serverId);
+    return persistence.readStoredCredentials({ serverId });
   },
   listAutomationDefinitionsFn: async (params) => (
     await import('@/api/automations')
@@ -42,6 +44,16 @@ const DEFAULT_DEPS: AutomationCommandDeps = {
 };
 
 
+
+function printTriggerFollowUpWarning(
+  receipt: ReturnType<typeof WorkflowTriggerWriteResultV1Schema.parse>,
+  pullRequestWarning: string,
+): void {
+  if (!receipt.postWriteFailure) return;
+  const trigger = receipt.set.triggers.find(item => item.id === receipt.triggerId);
+  const subject = trigger?.kind === 'prComment' || trigger?.kind === 'ciFailed' ? pullRequestWarning : 'Automation follow-up';
+  console.log(chalk.yellow(`${subject} needs attention (${receipt.postWriteFailure.errorCode}).`));
+}
 
 function parseListArgs(args: readonly string[]): Readonly<{ cursor: string | null }> {
   const usage = 'Usage: happier automation list [--cursor <opaque>] [--json]';
@@ -62,6 +74,7 @@ async function parseRunArgs(args: readonly string[]): Promise<Readonly<{
   automationId: string;
   idempotencyKey: string | null;
 }>> {
+  const usage = 'Usage: happier automation run <automation-id> [--idempotency-key <key>] [--json]';
   const positionals: string[] = [];
   let idempotencyKey: string | null = null;
   for (let index = 1; index < args.length; index += 1) {
@@ -69,27 +82,27 @@ async function parseRunArgs(args: readonly string[]): Promise<Readonly<{
     if (value === '--json') continue;
     if (value === '--idempotency-key') {
       const next = args[index + 1]?.trim();
-      if (!next || next.startsWith('-')) throw new Error('Missing value for --idempotency-key');
+      if (!next || next.startsWith('-')) throw invalidCommandArguments(usage, 'Missing value for --idempotency-key');
       idempotencyKey = next;
       index += 1;
       continue;
     }
     if (value.startsWith('--idempotency-key=')) {
       idempotencyKey = value.slice('--idempotency-key='.length).trim();
-      if (!idempotencyKey) throw new Error('Missing value for --idempotency-key');
+      if (!idempotencyKey) throw invalidCommandArguments(usage, 'Missing value for --idempotency-key');
       continue;
     }
-    if (value.startsWith('-')) throw new Error(`Unknown automation run option: ${value}`);
+    if (value.startsWith('-')) throw invalidCommandArguments(usage, `Unknown automation run option: ${value}`);
     positionals.push(value.trim());
   }
   if (positionals.length !== 1 || !positionals[0]) {
-    throw new Error('Usage: happier automation run <automation-id> [--idempotency-key <key>] [--json]');
+    throw invalidCommandArguments(usage);
   }
   if (idempotencyKey) {
     const { AutomationManualIdempotencyKeyV1Schema } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
     const parsedKey = AutomationManualIdempotencyKeyV1Schema.safeParse(idempotencyKey);
     if (!parsedKey.success) {
-      throw new Error('--idempotency-key must be NFC-normalized and at most 191 UTF-8 bytes');
+      throw invalidCommandArguments(usage, '--idempotency-key must be NFC-normalized and at most 191 UTF-8 bytes');
     }
     idempotencyKey = parsedKey.data;
   }
@@ -167,7 +180,7 @@ async function materializeAutomationListDisplays(
   result: AutomationDefinitionListResponse,
   resolveEncryption: (credentials: StoredCredentials) => Promise<AvailableAutomationAccountEncryptionV1>,
   credentials: StoredCredentials,
-): Promise<AutomationDefinitionListResponse> {
+) {
   const [
     { hasPrivateAutomationDefinitionDisplayCarrierV1, materializeAutomationDefinitionDisplaysV1 },
     { sameAvailableAutomationAccountContentIdentityV1 },
@@ -209,7 +222,7 @@ export async function handleAutomationCommand(
     const { configuration } = await import('@/configuration');
     const credentials = await deps.readCredentialsFn(configuration.activeServerId);
     if (!credentials) {
-      const error = new Error('Not authenticated. Run "happier auth login" first.');
+      const error = new Error(`Not authenticated. Run "${readCliToolName()} auth login" first.`);
       (error as Error & { code?: string }).code = 'not_authenticated';
       throw error;
     }
@@ -228,7 +241,10 @@ export async function handleAutomationCommand(
     } else {
       for (const automation of result.automations) {
         const state = automation.enabled ? chalk.green('active') : chalk.yellow('paused');
-        console.log(`${automation.id}\t${automation.name || '(unnamed)'}\t${state}`);
+        const name = 'displayUnavailable' in automation ? '(display unavailable)' : automation.name || '(unnamed)';
+        const needsSetup = automation.triggers.some(trigger => trigger.kind === 'pluginEvent' && trigger.sourceSetupRequired);
+        const setup = needsSetup ? chalk.yellow('needs setup (Environment computer changed)') : null;
+        console.log([automation.id, name, state, ...(setup ? [setup] : [])].join('\t'));
       }
     }
     if (result.nextCursor) {
@@ -257,7 +273,7 @@ export async function handleAutomationCommand(
   const serverApiUrl = resolveServerHttpBaseUrl();
   const credentials = await deps.readCredentialsFn(serverId);
   if (!credentials) {
-    const error = new Error('Not authenticated. Run "happier auth login" first.');
+    const error = new Error(`Not authenticated. Run "${readCliToolName()} auth login" first.`);
     (error as Error & { code?: string }).code = 'not_authenticated';
     throw error;
   }
@@ -278,32 +294,10 @@ export async function handleAutomationCommand(
       ...(invocation.input.idempotencyKey ? { idempotencyKey: invocation.input.idempotencyKey } : {}),
     };
   } else {
-    let expectedRevision = invocation.input.expectedRevision;
-    if (expectedRevision === null) {
-      const listed = await executor.execute(
-        'workflow.trigger.list',
-        { automationId: invocation.input.automationId },
-        actionContext(),
-      );
-      if (!listed.ok) {
-        throw Object.assign(new Error(listed.error), {
-          code: listed.errorCode,
-          actionFailure: true,
-          ...(listed.details === undefined ? {} : { details: listed.details }),
-        });
-      }
-      const { WorkflowActionOutputSchemasV1 } = await import('@happier-dev/protocol/workflows/actionsV1');
-      const parsedList = WorkflowActionOutputSchemasV1['workflow.trigger.list'].parse(listed.result);
-      const currentSet = parsedList.sets.find((set) => set.automationId === invocation.input.automationId);
-      if (!currentSet) {
-        throw Object.assign(new Error('automation_not_found'), { code: 'automation_not_found', actionFailure: true });
-      }
-      expectedRevision = currentSet.revision;
-    }
     actionInput = {
       automationId: invocation.input.automationId,
       ...(invocation.input.triggerId ? { triggerId: invocation.input.triggerId } : {}),
-      expectedRevision,
+      ...(invocation.input.expectedRevision === null ? {} : { expectedRevision: invocation.input.expectedRevision }),
       patch: { enabled: invocation.enabled },
     };
   }
@@ -322,7 +316,7 @@ export async function handleAutomationCommand(
     if (wantsJson(args)) await printJsonEnvelope({ ok: true, kind: invocation.kind, data: receipt });
     else {
       console.log(chalk.green(`Saved PR watch ${receipt.triggerId ?? receipt.set.automationId}`));
-      if (receipt.postWriteFailure) console.log(chalk.yellow(`PR binding needs attention (${receipt.postWriteFailure.errorCode}).`));
+      printTriggerFollowUpWarning(receipt, 'PR binding');
     }
     return;
   }
@@ -337,6 +331,7 @@ export async function handleAutomationCommand(
         ? `Paused automation ${receipt.set.automationId}`
         : `Resumed automation ${receipt.set.automationId}`,
     ));
+    printTriggerFollowUpWarning(receipt, invocation.kind === 'automation_pause' ? 'PR detachment' : 'PR attachment');
     return;
   }
   const receipt = WorkflowActionOutputSchemasV1['workflow.trigger.run_now'].parse(outcome.result);

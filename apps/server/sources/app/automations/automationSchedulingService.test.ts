@@ -1,8 +1,28 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { computeNextDueAtForAutomation, readAutomationScheduleKind } from "./automationSchedulingService";
 
+import { assertHostedDataViewSchedule } from "./automationValidation";
+import { isPrivateBrokerDueOccurrence } from "@/app/deployments/privateBroker/privateBrokerSchedule";
+
 describe("automationSchedulingService", () => {
+    it("keeps an admitted hashed cron on the same hourly phase across independent due checks", () => {
+        const now = new Date("2026-02-12T10:00:00.000Z");
+        const schedule = { kind: "cron", everyMs: null, scheduleExpr: "H * * * *", timezone: "UTC" } as const;
+        const random = vi.spyOn(Math, "random").mockReturnValue(0);
+        try {
+            expect(() => assertHostedDataViewSchedule(schedule)).not.toThrow();
+            const first = computeNextDueAtForAutomation({ ...schedule, scheduleKind: schedule.kind, now })!;
+            expect(first).toBeInstanceOf(Date);
+
+            random.mockReturnValue(0.9);
+            const second = computeNextDueAtForAutomation({ ...schedule, scheduleKind: schedule.kind, now: first })!;
+            expect(second.getTime() - first.getTime()).toBe(3_600_000);
+            expect(isPrivateBrokerDueOccurrence({ schedule, startsAt: now.getTime() }, first.getTime(), second.getTime())).toBe(true);
+        } finally {
+            random.mockRestore();
+        }
+    });
     it("computes next due time for interval schedules", () => {
         const now = new Date("2026-02-12T10:00:00.000Z");
         const due = computeNextDueAtForAutomation({

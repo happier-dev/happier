@@ -1,10 +1,15 @@
 import * as React from 'react';
+import type { StorageItemV1 } from '@happier-dev/protocol/storage/storageV1';
 import { machineStorageStore, type MachineStorageItemsState } from './machineStorageStore';
 import { useMachineStorageTarget, type MachineStorageHookInput } from './useMachineStorage';
-import type { MachineStorageItemsInput } from './machineRpc';
+import type { MachineStorageFailure, MachineStorageItemsInput } from './machineRpc';
 
 export type MachineStorageItemsHookInput = MachineStorageHookInput & Pick<MachineStorageItemsInput, 'list' | 'projectId' | 'filter' | 'group' | 'quickestForVolume'>;
-export type MachineStorageItemsHookResult = MachineStorageItemsState & Readonly<{ offline: boolean; retry: () => void }>;
+export type MachineStorageItemsHookResult = MachineStorageItemsState & Readonly<{
+    offline: boolean;
+    retry: () => void;
+    checkItem: (item: StorageItemV1) => Promise<MachineStorageFailure | undefined>;
+}>;
 
 /** Worktrees or Suggestions for one machine (`worktrees.list` / `suggestions.list`), read again on each storage revision. */
 export function useMachineStorageItems(input: MachineStorageItemsHookInput): MachineStorageItemsHookResult {
@@ -18,5 +23,6 @@ export function useMachineStorageItems(input: MachineStorageItemsHookInput): Mac
     const state = React.useSyncExternalStore(subscribe, snapshot, snapshot);
     React.useEffect(() => { if (enabled) return machineStorageStore.demandItems(listInput); }, [enabled, listInput]);
     const retry = React.useCallback(() => machineStorageStore.retryItems(listInput), [listInput]);
-    return React.useMemo(() => ({ ...state, offline, retry }), [state, offline, retry]);
+    const checkItem = React.useCallback((item: StorageItemV1) => machineStorageStore.checkListItem(listInput, item), [listInput]);
+    return React.useMemo(() => ({ ...state, offline, retry, checkItem }), [state, offline, retry, checkItem]);
 }

@@ -382,6 +382,9 @@ function defaultSymlinkUnavailableDiagnostic(params: Readonly<{
     effectiveStateMode: 'isolated',
     entryName: error.entryName,
     reason: 'symlink_unavailable',
+    ...(error.hardLinkFsCode !== undefined ? {
+      stateLinkFailure: { symlinkCode: error.fsCode, hardLinkCode: error.hardLinkFsCode },
+    } : {}),
   });
 }
 
@@ -605,6 +608,30 @@ function buildSessionFileMappings(params: Readonly<{
     });
   }
   return mappings;
+}
+
+async function resolveSharedStateRoot(
+  input: ApplyConnectedServiceStateSharingDescriptorInput,
+  sourceRoot: string,
+  environmentKey: string,
+): Promise<string> {
+  const { rootConfig } = input.descriptor.state;
+  const sourceEnv = input.nativeSourceContext.sourceEnv;
+  if (rootConfig) {
+    const configPath = join(sourceRoot, rootConfig.entry);
+    const toml = await import('smol-toml');
+    try {
+      const content = await readFile(configPath, 'utf8');
+      const configured = toml.parse(content, { integersAsBigInt: 'asNeeded' })[rootConfig.key];
+      if (typeof configured === 'string') return resolve(dirname(configPath), expandHomeDirPath(configured, sourceEnv));
+    } catch (error) {
+      // Config sharing can be disabled independently of shared state. Leave
+      // invalid or unreadable source config to the existing config-copy path.
+      if (!(error instanceof toml.TomlError) && !(error instanceof Error && 'code' in error)) throw error;
+    }
+  }
+  const configured = sourceEnv[environmentKey]?.trim();
+  return configured ? resolve(input.cwd, expandHomeDirPath(configured, sourceEnv)) : sourceRoot;
 }
 
 export async function applyConnectedServiceStateSharingDescriptor(
@@ -978,11 +1005,8 @@ export async function applyConnectedServiceStateSharingDescriptor(
   const stateRootEnvironmentKey = input.descriptor.state.rootEnvironmentKey;
   let stateRootEnvironment: Record<string, string> | undefined;
   if (stateRootEnvironmentKey) {
-    const configuredSourceRoot = input.nativeSourceContext.sourceEnv[stateRootEnvironmentKey]?.trim();
     const selectedRoot = effectiveStateMode === 'shared'
-      ? configuredSourceRoot
-        ? resolve(input.cwd, expandHomeDirPath(configuredSourceRoot, input.nativeSourceContext.sourceEnv))
-        : sourceRoot
+      ? await resolveSharedStateRoot(input, sourceRoot, stateRootEnvironmentKey)
       : targetRoot;
     envOverrides[stateRootEnvironmentKey] = selectedRoot;
     stateRootEnvironment = { [stateRootEnvironmentKey]: effectiveStateMode === 'shared' ? selectedRoot : '.' };

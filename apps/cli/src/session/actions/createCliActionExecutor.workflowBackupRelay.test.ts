@@ -51,6 +51,7 @@ import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/ext
 import { assertDeploymentContentAuthorityForHost } from '@/deployments/deploymentDefinitionAdmission';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -400,6 +401,7 @@ function harness(
     const workflowActionOrigin = authorization.binding.workflowActionOrigin;
     if (options.actualReceiver || options.productionReceiver || options.linkReplay) {
       const receive = () => executeExternalAction({
+        receivingCustody: testAccountActionCustody,
         actionId,
         envelope: request.envelope,
         principal: { accountId, authentication, authority: 'account_automation', workflowActionOrigin },
@@ -572,7 +574,7 @@ function harness(
       installationFile.identity = { installationId: targetFields.installationId,
         publicKey: encodeBase64(receiverKey.publicKey, 'base64url'), privateKey: encodeBase64(receiverKey.secretKey, 'base64url') };
       try {
-        const prepare = createDaemonApprovalExecutionAuthorizationPreparer({ machineId: targetFields.machineId,
+        const prepare = createDaemonApprovalExecutionAuthorizationPreparer({ receivingCustody: testAccountActionCustody, machineId: targetFields.machineId,
           serverId: targetFields.serverId, serverBaseUrl: 'https://deployment-home.test',
           daemonWorkSignal: new AbortController().signal,
           resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: targetFields.machineId, serverIdentityId: 'srv_deployment_home' }),
@@ -594,7 +596,7 @@ function harness(
             serverIdentityId: 'srv_deployment_home', runtimeAccountId: accountId, actionRequestId: stored.binding.requestId,
             actionCaller: caller, externalActionExecutionAuthorization: prepared.authorization, externalActionTarget: target,
             originalActionEnvelope: linkDelivery.envelope, bypassApprovals: true,
-            approvedActionReplay: { artifactId: 'receiver-ask', origin: { surface: 'agent', caller, accountId } },
+            approvedActionReplay: { artifactId: 'receiver-ask', origin: { authority: 'account_automation', surface: 'agent', caller, accountId } },
           });
           return { execution, contentGuard };
         } finally { await prepared.dispose?.(); }
@@ -867,7 +869,10 @@ it('preserves a typed relay refusal and rejects a malformed backup result', asyn
   const actionId = 'deployments.backups.run';
   const refusal = { ok: false, errorCode: 'deployment_access_denied', error: 'deployment_access_denied', effectAttempted: false } as const;
   const denied = harness(actionId, { waived: true, relayExecution: refusal });
-  expect(await denied.executor.execute(actionId, denied.input, workflowContext)).toMatchObject(refusal);
+  expect(await denied.executor.execute(actionId, denied.input, workflowContext)).toMatchObject({
+    ok: false, errorCode: refusal.errorCode, effectAttempted: false,
+    error: expect.stringContaining('Ask its owner for deployment access'),
+  });
 
   const malformed = harness(actionId, { waived: true, relayExecution: { ok: true, result: { kind: 'verified' } } });
   expect(await malformed.executor.execute(actionId, malformed.input, workflowContext)).toMatchObject({

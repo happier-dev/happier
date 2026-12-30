@@ -1,6 +1,7 @@
+import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { renderHook, standardCleanup } from '@/dev/testkit';
+import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import {
     cleanupWorkspaceFileDetailsActionBoundary,
     getWorkspaceFileDetailsActionBoundary,
@@ -227,6 +228,59 @@ describe('file editor entry and persisted restoration', () => {
         expect(hook.getCurrent().editorDirty).toBe(false);
     });
 
+    it('takes a new disk version while the engine is still starting', async () => {
+        const hook = await harness({ displayMode: 'file', fileText: 'base', fileHash: 'base-hash' });
+        await act(async () => hook.getCurrent().startEditingFile());
+        const resetKey = hook.getCurrent().editorResetKey;
+        hook.getCurrent().editorHandleRef.current = {
+            getValue: () => 'base',
+            flushPendingChange: async () => { throw new Error('editor_document_snapshot_unconfirmed'); },
+            replaceDocumentIfCurrent: async () => ({ ok: false, code: 'unavailable' }),
+        };
+        await hook.rerender({ displayMode: 'file', fileText: 'disk', fileHash: 'disk-hash' });
+        expect(hook.getCurrent().editorSeedText).toBe('disk');
+        expect(hook.getCurrent().editorResetKey).toBeGreaterThan(resetKey);
+        expect(hook.getCurrent().readSnapshot()).toMatchObject({ dirty: false, hash: 'disk-hash', conflict: null });
+    });
+
+    it('leaves the document of an engine that does not answer and shows the conflict once typing arrives', async () => {
+        const hook = await harness({ displayMode: 'file', fileText: 'base', fileHash: 'base-hash' });
+        await act(async () => hook.getCurrent().startEditingFile());
+        const resetKey = hook.getCurrent().editorResetKey;
+        hook.getCurrent().editorHandleRef.current = {
+            getValue: () => 'base', flushPendingChange: async () => {},
+            replaceDocumentIfCurrent: async () => { throw new Error('editor_document_snapshot_unconfirmed'); },
+        };
+        await hook.rerender({ displayMode: 'file', fileText: 'disk', fileHash: 'disk-hash' });
+        expect(hook.getCurrent().editorResetKey).toBe(resetKey);
+        expect(hook.getCurrent().readSnapshot()).toMatchObject({ hash: 'base-hash' });
+        await act(async () => hook.getCurrent().onEditorChange('base typed'));
+        expect(hook.getCurrent().conflict).toEqual({ theirsText: 'disk', theirsHash: 'disk-hash' });
+        expect(hook.getCurrent().getEditorText()).toBe('base typed');
+    });
+
+    it('ends on the newest disk version when a second one arrives before the engine has answered', async () => {
+        const hook = await harness({ displayMode: 'file', fileText: 'base', fileHash: 'base-hash' });
+        await act(async () => hook.getCurrent().startEditingFile());
+        let document = 'base';
+        const answers: (() => void)[] = [];
+        hook.getCurrent().editorHandleRef.current = {
+            getValue: () => document, flushPendingChange: async () => {},
+            replaceDocumentIfCurrent: async ({ expectedText, replacement }) => {
+                await new Promise<void>(resolve => { answers.push(resolve); });
+                if (document !== expectedText) return { ok: false, code: 'version_mismatch' };
+                const before = document; document = replacement;
+                hook.getCurrent().onEditorChange(document);
+                return { ok: true, before, after: document };
+            },
+        };
+        await hook.rerender({ displayMode: 'file', fileText: 'first', fileHash: 'first-hash' });
+        await hook.rerender({ displayMode: 'file', fileText: 'second', fileHash: 'second-hash' });
+        while (answers.length > 0) await act(async () => { answers.shift()!(); });
+        expect(document).toBe('second');
+        expect(hook.getCurrent().readSnapshot()).toMatchObject({ dirty: false, savedText: 'second', hash: 'second-hash', conflict: null });
+    });
+
     it('restores persisted draft bytes and derives a conflict against changed disk without original text', async () => {
         const draft: WorkspaceFileEditorDraft = {
             accountId: 'alice', isEditingFile: true, editorOriginalHash: 'base-hash', editorText: 'unfinished draft',
@@ -237,25 +291,53 @@ describe('file editor entry and persisted restoration', () => {
         expect(hook.getCurrent().conflict).toEqual({ theirsText: 'disk', theirsHash: 'disk-hash' });
     });
 
-    it('flushes the last edit through persisted tab state before a group move and editor remount', async () => {
+    it('hands off the final buffer when the replacement renders before the outgoing editor checkpoints', async () => {
+        const tabKey = 'file:src/a.ts';
         let details = applyOpenDetailsTab(createEmptyPaneDetailsState(), {
-            tab: { key: 'file:src/a.ts', kind: 'file', title: 'a.ts', resource: { path: 'src/a.ts' } }, openAs: 'pinned',
+            tab: { key: tabKey, kind: 'file', title: 'a.ts', resource: { path: 'src/a.ts' } }, openAs: 'pinned',
         });
-        const disk: Inputs = { displayMode: 'file', fileText: 'base', fileHash: 'base-hash' };
-        const hook = await harness(disk, draft => { details = applySetDetailsTabState(details, 'file:src/a.ts', draft); });
+        const readPersistedDraft = () => readWorkspaceFileEditorDraft(details.tabState[tabKey], 'alice');
+        const persistDraft = (draft: WorkspaceFileEditorDraft | null) => {
+            details = applySetDetailsTabState(details, tabKey, draft);
+        };
+        type Editor = ReturnType<typeof useWorkspaceFileEditorState>;
+        const editors = new Map<string, Editor>();
+        function EditorOwner({ id }: { id: string }) {
+            const editor = useWorkspaceFileEditorState({
+                accountId: 'alice', scope: { serverId, machineId: 'm1', rootPath: '/repo' }, filePath: 'src/a.ts',
+                displayMode: 'file', fileText: 'base', fileHash: 'base-hash',
+                fileWriteSupported: true, setFileWriteSupported: () => {},
+                fileEditorFeatureEnabled: true, filesEditorWebMonacoEnabled: true, filesEditorNativeCodeMirrorEnabled: true,
+                filesEditorAutoSave: false, filesEditorChangeDebounceMs: 10, mountedRef: { current: true },
+                refreshAll: async () => {}, persistedDraft: readPersistedDraft(), persistDraft, readPersistedDraft,
+            });
+            React.useLayoutEffect(() => { editors.set(id, editor); });
+            return null;
+        }
+        const tree = (id: string) => <><EditorOwner key={id} id={id} /><EditorOwner key="other" id="other" /></>;
+        const screen = await renderScreen(tree('wide'));
         await act(async () => {
-            hook.getCurrent().startEditingFile();
-            hook.getCurrent().onEditorChange('last unsaved edit');
+            const other = editors.get('other')!;
+            other.startEditingFile();
+            other.onEditorChange('side-by-side unsaved edit');
+            const wide = editors.get('wide')!;
+            wide.startEditingFile();
+            wide.onEditorChange('first unsaved edit');
+            wide.editorHandleRef.current = {
+                getValue: () => 'last unsaved edit',
+                flushPendingChange: async () => {},
+            };
         });
-        await hook.unmount();
+        expect(readPersistedDraft()?.editorText).toBe('first unsaved edit');
         details = applySplitDetailsGroup(details, { axis: 'horizontal', groupId: 'group:1' });
-        details = applyMoveDetailsTabToGroup(details, { tabKey: 'file:src/a.ts', targetGroupId: 'group:2' });
+        details = applyMoveDetailsTabToGroup(details, { tabKey, targetGroupId: 'group:2' });
+        await screen.update(tree('phone'));
+        expect(editors.get('phone')?.editorSeedText).toBe('last unsaved edit');
+        expect(editors.get('phone')?.editorDirty).toBe(true);
+        expect(editors.get('other')?.getEditorText()).toBe('side-by-side unsaved edit');
+
         const remounted = migrateLegacyDetailsWorkspaceState(JSON.parse(JSON.stringify(serializeDetailsWorkspaceState(details))));
-        const persistedDraft = readWorkspaceFileEditorDraft(remounted.tabState['file:src/a.ts'], 'alice');
-        expect(persistedDraft).toEqual({ accountId: 'alice', isEditingFile: true, editorOriginalHash: 'base-hash', editorText: 'last unsaved edit' });
-        const restored = await harness({ ...disk, persistedDraft });
-        expect(restored.getCurrent().getEditorText()).toBe('last unsaved edit');
-        expect(restored.getCurrent().editorDirty).toBe(true);
+        expect(readWorkspaceFileEditorDraft(remounted.tabState[tabKey], 'alice')?.editorText).toBe('last unsaved edit');
     });
 
     it('ignores a dev-intermediate draft without its original hash', async () => {

@@ -1,14 +1,15 @@
 export {
   classifyTailscaleServeRootSlot,
+  proxyTargetMatchesInternalServerUrl,
   HAPPIER_TRANSFER_SERVE_PATH,
   readTailscaleFunnelConflict,
-  parseTailscaleServeHttpsBaseUrlForPort,
+  readTailscaleServeAddress,
   extractTailscaleServeHttpsUrl,
   tailscaleServeHttpsUrlForOwnedConfigFromStatus,
   tailscaleServeHttpsUrlForInternalServerUrlFromStatus,
-  tailscaleServeStatusMatchesInternalServerUrl,
 } from './serveStatus.js';
 export type { TailscaleServeRootSlot } from './serveStatus.js';
+export { isTailscaleExecutableMissing } from './commandError.js';
 export {
   extractTailscaleInstallerDownloadUrl,
   resolveTailscaleInstallStrategy,

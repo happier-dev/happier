@@ -1,5 +1,7 @@
 import React from "react";
 import { Platform, ScrollView, View, type LayoutChangeEvent } from 'react-native';
+import { MACHINE_AGENT_UNPLACED_SECTION } from '@/components/machines/agents/machineAgentPresentation';
+import { useMachineAgentRowOrder } from '@/components/machines/agents/useMachineAgentRowOrder';
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
@@ -46,10 +48,12 @@ export function AgentInputChipPickerPanel(
   const railFill = paintColor(theme.colors.background.canvas, theme.colors.surface.sectionTint);
   const railFades = useScrollEdgeFades({ enabledEdges: { top: true, bottom: true } });
   const styles = stylesheet;
-  const sections = React.useMemo(
-    () => buildAgentInputChipPickerSections(props.options),
-    [props.options],
-  );
+  const machineAgentScope = props.options.find(option => option.machineAgentScope)?.machineAgentScope ?? null;
+  const { primary, trailing } = useMachineAgentRowOrder(machineAgentScope, props.options, option => option.id, option => option.sectionId === MACHINE_AGENT_UNPLACED_SECTION);
+  const sections = React.useMemo(() => buildAgentInputChipPickerSections([
+    ...primary,
+    ...trailing.map(option => ({ ...option, sectionId: MACHINE_AGENT_UNPLACED_SECTION, sectionLabel: undefined })),
+  ]), [primary, trailing]);
   const detailed = React.useMemo(
     () => agentInputChipPickerHasDetailPane(props.options),
     [props.options],
@@ -202,7 +206,7 @@ export function AgentInputChipPickerPanel(
                     showDivider={index < section.options.length - 1}
                     onPress={() => {
                       if (option.disabled) return;
-                      props.onSelect(option.id);
+                      if (props.onSelect(option.id) === false) return;
                       deferAgentInputPopoverClose(props.onRequestClose);
                     }}
                   />
@@ -303,17 +307,13 @@ export function AgentInputChipPickerPanel(
                     option={focusedOption}
                     onApply={() => {
                       if (focusedOption.disabled) return;
-                    if (focusedOption.onApply) {
-                      focusedOption.onApply();
-                    } else {
-                      props.onSelect(focusedOption.id);
-                    }
-                    deferAgentInputPopoverClose(props.onRequestClose);
-                  }}
-                  applyLabel={focusedOption.applyLabel ?? props.applyLabel ?? t("common.use")}
-                  onSelectDetailOption={(id) => {
-                    props.onSelect(id);
-                  }}
+                      const result = focusedOption.onApply
+                        ? focusedOption.onApply()
+                        : props.onSelect(focusedOption.id);
+                      if (result !== false) deferAgentInputPopoverClose(props.onRequestClose);
+                    }}
+                    applyLabel={focusedOption.applyLabel ?? props.applyLabel ?? t("common.use")}
+                    onSelectDetailOption={props.onSelect}
                     onRequestClose={props.onRequestClose}
                   />
                 </View>
@@ -322,6 +322,7 @@ export function AgentInputChipPickerPanel(
           </View>
         </View>
       )}
+      {props.footer}
     </View>
   );
 }

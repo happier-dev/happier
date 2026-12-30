@@ -1,5 +1,5 @@
 import { buildComposerReferenceMentionPayloadV1 } from '@happier-dev/protocol/runtime/input/composerReferenceProviderV1';
-import { buildMentionRefForKindV1, MENTION_KIND_V1, MENTION_BOUNDS, type BuiltInMentionKindV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { buildMentionRefForKindV1, MENTION_KIND_V1, MENTION_BOUNDS, MentionRefV1Schema, type BuiltInMentionKindV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { formatWidgetInstanceRefKeyV1, type WidgetInstanceRefV1 } from '@happier-dev/protocol/widgets';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { resolveSkillCatalogItemIdentityV1 } from '@happier-dev/protocol/runtime/catalog/skills';
@@ -21,8 +21,20 @@ function buildBuiltInReferenceSelection<TKind extends BuiltInMentionKindV1>(kind
     return { label, ref, token: formatInlineReferenceTokenV1({ label, ref }), payload: { kind, ref, label } };
 }
 
+function admitInlineReferenceSelection<TPayload extends Readonly<{ kind: string; ref: string; label?: string }>>(
+    label: string,
+    payload: TPayload,
+) {
+    const token = formatInlineReferenceTokenV1({ label, ref: payload.ref });
+    return MentionRefV1Schema.safeParse({ ...payload, token }).success
+        ? { label, ref: payload.ref, token, payload } : null;
+}
+
 export function buildComposerFileReferenceSelection(path: string, label: string) {
-    return buildBuiltInReferenceSelection(MENTION_KIND_V1.file, path, label);
+    const ref = buildMentionRefForKindV1(MENTION_KIND_V1.file, path);
+    label = referenceLabel(label);
+    return admitInlineReferenceSelection(label, { kind: MENTION_KIND_V1.file, ref, label })
+        ?? { label, ref, token: path, payload: undefined };
 }
 
 export function buildComposerWorkflowReferenceSelection(id: string, label: string) {
@@ -47,7 +59,7 @@ export function buildContributedComposerReferenceSelection(input: Readonly<{
 }>) {
     const label = referenceLabel(input.candidate.label);
     const payload = buildComposerReferenceMentionPayloadV1({ ...input, candidate: { ...input.candidate, label } });
-    return { label, ref: payload.ref, token: formatInlineReferenceTokenV1({ label, ref: payload.ref }), payload };
+    return admitInlineReferenceSelection(label, payload);
 }
 
 export function buildComposerVendorPluginReferenceSelection(payload: Omit<ComposerVendorPluginMention, 'tokenText' | 'start' | 'end'>) {

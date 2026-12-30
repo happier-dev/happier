@@ -20,6 +20,7 @@ import { getMemoryWindow } from '../../../../../../cli/src/daemon/memory/getMemo
 import { withConfiguredDaemonTestHome } from '../../../../../../cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
 import type { StoredCredentials } from '../../../../../../cli/src/persistence';
 import { resolveForkCutoffSeqInclusive } from '../../../../../../cli/src/session/fork/resolveForkCutoffSeqInclusive';
+import { openSessionForRead } from '../../../../../../cli/src/session/transport/encryption/sessionEncryptionContext';
 import { sealSessionMessageContent } from '../../../../../../cli/src/session/transport/encryption/sessionEncryptionContext';
 import { commitSessionStoredMessage, fetchSessionById } from '../../../../../../cli/src/session/transport/http/sessionsHttp';
 import { createAuthenticatedTestApp } from '../../testkit/sqliteFastify';
@@ -137,7 +138,10 @@ describe('CLI readers of a managed Session birth (SQLite + HTTP)', () => {
                 expect(window.snippets.map(snippet => snippet.text)).toEqual([`User: ${text}`]);
                 const parentRawSession = await fetchSessionById({ reason: 'session-control', token: credentials.token, sessionId });
                 if (!parentRawSession) throw new Error('Expected the managed parent Session');
-                expect(await resolveForkCutoffSeqInclusive({ credentials, parentSessionId: sessionId, parentRawSession,
+                const { crypto: parentCrypto } = await openSessionForRead({
+                    credentials, rawSession: parentRawSession, accountEncryptionMode: 'e2ee',
+                });
+                expect(await resolveForkCutoffSeqInclusive({ credentials, parentSessionId: sessionId, parentCrypto,
                     targetSeqInclusive: committed.seq })).toMatchObject({ cutoffSeqInclusive: 0, firstPrompt: { text } });
             });
         });

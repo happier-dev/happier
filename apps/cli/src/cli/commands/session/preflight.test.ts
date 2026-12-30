@@ -21,6 +21,15 @@ afterEach(() => {
 
 const target = ['--machine-id', 'private-machine-id', '--path', '/private/project', '--agent', 'codex'];
 
+const configuredDefinitions = ['first', 'second'].map(id => ({
+  id, name: id, title: `ACP ${id}`, launch: { kind: 'command' as const, command: `fixture-${id}`, args: ['acp'] },
+  env: {}, capabilities: {
+    supportsLoadSession: true, supportsModes: 'unknown', supportsModels: 'unknown',
+    supportsConfigOptions: 'unknown', promptImageSupport: 'no',
+  }, createdAt: 1, updatedAt: 2,
+}));
+const customAcpAgent = 'happier.agent.custom-acp/custom-acp';
+
 const inaccessibleMachineChecks = {
   remoteMachine: { status: 'not_ready', code: 'access_denied' },
   workspacePath: { status: 'unknown' },
@@ -91,6 +100,21 @@ describe('session preflight', () => {
       workspacePath: { status: 'ready' },
       agent: { status: 'unknown', code: 'missing_result' },
     } },
+    { scenario: 'first configured ACP target', definitionId: 'first', directory: 'ready', inventory: 'ready', expected: {
+      remoteMachine: { status: 'ready' },
+      workspacePath: { status: 'ready' },
+      agent: { status: 'ready' },
+    } },
+    { scenario: 'second configured ACP target', definitionId: 'second', directory: 'ready', inventory: 'ready', expected: {
+      remoteMachine: { status: 'ready' },
+      workspacePath: { status: 'ready' },
+      agent: { status: 'not_ready', code: 'notInstalled' },
+    } },
+    { scenario: 'missing configured ACP target', definitionId: 'missing', directory: 'ready', inventory: 'ready', expected: {
+      remoteMachine: { status: 'ready' },
+      workspacePath: { status: 'ready' },
+      agent: { status: 'unknown', code: 'missing_result' },
+    } },
     { scenario: 'RPC deadlines', directory: 'timeout', inventory: 'timeout', expected: {
       remoteMachine: { status: 'unknown' },
       workspacePath: { status: 'unknown' },
@@ -102,7 +126,10 @@ describe('session preflight', () => {
       agent: { status: 'unknown', code: 'machine_agent_inventory_unavailable' },
     } },
   ])('reports $scenario without preparing a Session', async ({ requestedMachineId = 'private-machine-id',
-    hasSharedGrant = false, directory, inventory, expected, agentId = 'codex' }) => {
+    hasSharedGrant = false, directory, inventory, expected, agentId = 'codex', definitionId }) => {
+    const definition = configuredDefinitions.find(candidate => candidate.id === definitionId);
+    const accountReads: string[] = [];
+    const probes: unknown[] = [];
     const machineId = requestedMachineId;
     const accountId = 'requester';
     const machineOwners = new Map([
@@ -121,7 +148,19 @@ describe('session preflight', () => {
       throw new Error('Unexpected Home request');
     });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
-      if (new URL(String(url)).pathname !== `/v1/machines/${machineId}`) throw new Error('Unexpected Home read');
+      const pathname = new URL(String(url)).pathname;
+      if (definitionId) {
+        if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: {
+          mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+        } };
+        if (pathname === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: {} } } };
+        if (pathname === '/v1/account/entity-rows/acp') {
+          accountReads.push(pathname);
+          return { status: 200, data: { status: 'present', revision: 4,
+            content: { t: 'plain', v: { v: 1, definitions: configuredDefinitions } } } };
+        }
+      }
+      if (pathname !== `/v1/machines/${machineId}`) throw new Error('Unexpected Home read');
       if (!visibleMachine) {
         const headers = new AxiosHeaders();
         const config = { headers };
@@ -155,6 +194,18 @@ describe('session preflight', () => {
           } } };
           break;
         case RPC_METHODS.CAPABILITIES_DETECT:
+          if (definitionId) {
+            probes.push(decoded.params);
+            result = { protocolVersion: 1, results: { 'tool.acpAgentInventory': { ok: true, checkedAt: 1, data: {
+              items: definition ? [{ agentId: customAcpAgent, definitionId: definition.id, title: definition.title,
+                installed: definition.id === 'first', managed: false, version: null, latestVersion: null, update: { supported: false, command: null },
+                signIn: { status: 'unknown', loginSupport: 'unsupported' }, platform: { supported: true },
+                install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [],
+                fit: { kind: 'can_run', via: 'command' },
+              }] : [],
+            } } } };
+            break;
+          }
           expect(decoded.params).toEqual({ requests: [{ id: `cli.${agentId}`, params: { includeLoginStatus: true } }] });
           if (inventory === 'timeout') throw new Error('operation has timed out');
           result = { protocolVersion: 1, results: inventory === 'missingResult' ? {} : { [`cli.${agentId}`]: { ok: true, checkedAt: 1, data: {
@@ -172,18 +223,25 @@ describe('session preflight', () => {
     const output = captureConsoleText();
     const exitCode = process.exitCode;
     try {
-      await handleSessionCommand(['preflight', '--machine-id', machineId, ...target.slice(2, -1), agentId, '--json'],
+      const agentFlags = definitionId ? ['--backend', `agent:${customAcpAgent}:definition:${definitionId}`] : ['--agent', agentId];
+      await handleSessionCommand(['preflight', '--machine-id', machineId, ...target.slice(2, -2), ...agentFlags, '--json'],
         { readCredentialsFn: async () => credentials });
-      expect(methods.sort()).toEqual(visibleMachine ? [
-        RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT,
-        RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
-        RPC_METHODS.CAPABILITIES_DETECT,
-      ].sort() : []);
       const envelope = JSON.parse(output.text());
       const checks = envelope.ok ? envelope.data : envelope.error.checks;
       expect(envelope).toMatchObject({ v: 1, kind: 'session_preflight' });
       expect(checks).toEqual({ relayAuth: { status: 'ready' },
         localDaemon: { status: expect.stringMatching(/^(ready|not_ready|unknown)$/u) }, ...expected });
+      expect(methods.sort()).toEqual(visibleMachine ? [
+        RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT,
+        RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
+        RPC_METHODS.CAPABILITIES_DETECT,
+      ].sort() : []);
+      if (definitionId) {
+        expect(accountReads).toContain('/v1/account/entity-rows/acp');
+        expect(probes).toEqual([{ requests: [{ id: 'tool.acpAgentInventory', params: {
+          definitions: definition ? [{ definitionId: definition.id, title: definition.title, launch: definition.launch }] : [],
+        } }] }]);
+      }
       if (hasSharedGrant) {
         expect(envelope).toMatchObject({ ok: true, data: { localDaemon: { status: 'not_ready' }, ...expected } });
         expect(process.exitCode).toBe(0);

@@ -92,6 +92,17 @@ export function selectHomeRetentionSettings(settings: HomeSettingsProjectionV1):
     });
 }
 
+/** The effective rules used by a preview, independent of unrelated settings and draft edits. */
+export function homeRetentionPreviewRules(retention: HomeRetentionSettings): string {
+    return JSON.stringify([
+        retention.enabled?.value,
+        retention.dryRun?.value,
+        ...[...retention.user, ...retention.system].map(domain => [
+            domain.id, domain.mode.value, domain.deleteMode ? homeRetentionDomainDays(domain) : null,
+        ]),
+    ]);
+}
+
 export function homeRetentionDomainDays(domain: HomeRetentionDomain): number | null {
     const value = domain.days?.value;
     return typeof value === 'number' ? value : null;

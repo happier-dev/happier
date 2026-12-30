@@ -71,6 +71,29 @@ function installCanvasBoundary() {
 }
 
 describe('transparent window PNGs through sending flatten', () => {
+    it.each(['web', 'native'] as const)('replaces RGBA in overlapping blur regions using the original pixels (%s)', async platform => {
+        if (platform === 'web') installCanvasBoundary();
+        const flattenAnnotatedImage = platform === 'web' ? flattenWeb : flattenNative;
+        const result = await flattenAnnotatedImage({ uri, width: 3, height: 3, scale: 1 }, {
+            v: 1, image: { width: 3, height: 3, scale: 1 }, marks: [
+                { id: 'first', kind: 'blur', rect: { x: 0, y: 0, width: 2, height: 2 }, size: 's' },
+                { id: 'second', kind: 'blur', rect: { x: 1, y: 1, width: 2, height: 1 }, size: 's' },
+            ],
+        });
+        if (!result.ok) throw new Error(result.reason);
+        const image = skia.Image.MakeImageFromEncoded(skia.Data.fromBytes(result.png))!;
+        const pixels = image.readPixels(0, 0, { width: 3, height: 3,
+            colorType: skiaTypes.ColorType.RGBA_8888, alphaType: skiaTypes.AlphaType.Unpremul })!;
+        const first = [64, 0, 0, 64];
+        const second = [128, 0, 0, 128];
+        const outside = [0, 0, 0, 0];
+        expect(Array.from(pixels)).toEqual([
+            ...first, ...first, ...outside,
+            ...first, ...second, ...second,
+            ...outside, ...outside, ...outside,
+        ]);
+    });
+
     it.each(['web', 'native'] as const)('covers selected pixels with an opaque fill (%s)', async platform => {
         if (platform === 'web') installCanvasBoundary();
         const flattenAnnotatedImage = platform === 'web' ? flattenWeb : flattenNative;

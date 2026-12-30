@@ -55,7 +55,7 @@ describe('CLAUDE_AGENT_SETTINGS_CONTRIBUTION', () => {
         maxLength: 16_384,
       }),
       default: '',
-      presentation: { control: 'textarea' },
+      presentation: { control: 'json' },
     }));
 
     expect(CLAUDE_REMOTE_AGENT_SETTINGS_DEFAULTS).toMatchObject({

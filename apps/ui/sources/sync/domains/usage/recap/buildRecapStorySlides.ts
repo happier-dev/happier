@@ -1,6 +1,6 @@
 import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { compareUsageMeasurementsDescending } from '@happier-dev/protocol/usage/usageAggregation';
-import { formatUsageDurationCompact, formatUsageUtcOffset } from '@happier-dev/protocol/usage/usageFormatting';
+import { formatUsageDurationCompact, formatUsageUtcOffset, isUnattributedUsageAgentId } from '@happier-dev/protocol/usage/usageFormatting';
 import { formatUsageClockLabel } from '@/sync/api/account/formatUsageRhythmLabel';
 import type { UsageRecapComposed } from '@happier-dev/protocol/usage/usageRecap';
 import { formatHappierDataShare } from '@happier-dev/plugin-ui/presentation';
@@ -59,14 +59,16 @@ function countSlide(id: RecapStorySlideId, label: string, count: number, sentenc
 
 function measuredAgentTitles(recap: UsageRecapComposed | undefined): string[] {
     return [...recap?.facts.agentMix ?? []]
-        .filter(row => row.agentId && row.tokens !== null && row.tokens > 0)
+        .filter(row => !isUnattributedUsageAgentId(row.agentId) && row.tokens !== null && row.tokens > 0)
         .sort((left, right) => compareUsageMeasurementsDescending(left.tokens, right.tokens))
         .map(row => usageAgentTitle(row.agentId!));
 }
 
 function appendComposedSlides(slides: RecapStorySlide[], recap: UsageRecapComposed): void {
     const { agentMix, work, night, parallel, coach } = recap.facts;
-    const agentCount = agentMix?.filter(row => row.tokens !== null && row.tokens > 0).length ?? 0;
+    // A row without an id has its name withheld; only a recorded "unknown" id names no Agent.
+    const agentCount = agentMix?.filter(row => row.tokens !== null && row.tokens > 0
+        && !(row.agentId && isUnattributedUsageAgentId(row.agentId))).length ?? 0;
     if (agentCount > 0) {
         slides.push(countSlide('agentMix', t('usage.board.recap.field_agentMix'), agentCount,
             t('usage.board.recap.story.agents', { count: agentCount })));

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { renderHook, renderScreen as renderAppScreen, standardCleanup } from '@/dev/testkit';
 import { installAgentInputCommonModuleMocks } from '@/components/sessions/agentInput/agentInputTestHelpers';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createReadyMachineAgentInventoryFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness, installBundledProviderDeclarationsRpcBoundary,
     installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -61,6 +61,51 @@ it('reads the chosen Machine\'s Agents only once the open picker renders its dem
     expect(inventoryReads()).toBe(0);
     await renderScreen(<>{hook.getCurrent().readinessDemand}</>);
     await vi.waitFor(() => expect(inventoryReads()).toBeGreaterThan(0));
+});
+
+it.each(['Workflow replay', 'reviewer'] as const)('offers Agent setup when opening the cold %s picker', async surface => {
+    const machineId = surface === 'Workflow replay' ? 'replay-machine' : 'reviewer-machine';
+    const serverId = await restoreModelProbeMachine(machineId);
+    account.home.answer(serverId, ACP_CATALOG_ROWS_ROUTE_V1, { body: {
+        status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } },
+    } });
+    const { projection, capabilities } = createReadyMachineAgentInventoryFixture([{ agentId: 'codex', title: 'Codex' }]);
+    rpc.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, () => ({
+        protocolVersion: 1, projection: { ...projection, agentsById: {
+            codex: { ...projection.agentsById.codex, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        } },
+    }));
+    const codex = capabilities.results['cli.codex']!;
+    const checkedAt = Date.now();
+    rpc.setResponse(RPC_METHODS.CAPABILITIES_DETECT, {
+        ...capabilities, results: { 'cli.codex': { ...codex, checkedAt, data: { ...codex.data,
+            installed: false, version: null, isLoggedIn: false,
+            signIn: { ...codex.data.signIn, status: 'signedOut' },
+            authStatus: { state: 'logged_out', checkedAt },
+        } } },
+    });
+    const { AgentInputChipPickerPopover } = await import('@/components/sessions/agentInput/components/AgentInputChipPickerPopover');
+    const { WorkflowRunAgentOverrideField } = await import('@/components/workflows/run/WorkflowRunAgentOverrideField');
+    const { useReviewerEngineChanges } = await import('@/components/reviews/detail/reviewerEngineChange');
+    const placement = { serverId, machineId, directory: '/repo' };
+    function Reviewer() {
+        const { present } = useReviewerEngineChanges(placement);
+        return <>{present({ id: 'lead', label: 'Lead', mark: null, continuity: 'fresh' }, undefined).engine}</>;
+    }
+
+    const screen = await renderScreen(surface === 'Workflow replay'
+        ? <WorkflowRunAgentOverrideField {...placement} step="Check changes" value={undefined} disabled={false} onChange={vi.fn()} />
+        : <Reviewer />);
+    const reads = () => rpc.state.requests.filter(request => request.machineId === machineId && request.method === RPC_METHODS.CAPABILITIES_DETECT);
+    expect(reads()).toHaveLength(0);
+    await screen.pressByTestIdAsync(surface === 'Workflow replay'
+        ? 'workflow-run-another-agent-field' : 'review-new-round:reviewer:lead:engine');
+    const choice = () => screen.findAllByType(AgentInputChipPickerPopover)
+        .flatMap(picker => picker.props.options).find(option => option.id === 'agent:happier.agent.codex/codex');
+    await waitForHomeGovernance(() => expect(reads().length).toBeGreaterThan(0));
+    await waitForHomeGovernance(() => expect(choice()).toMatchObject({ sectionId: 'notOnMachine' }));
+    await screen.pressByTestIdAsync(`agent-input-chip-picker.option:${choice()!.id}`);
+    expect(screen.findByTestId('engine-setup.codex.checkAgain')).not.toBeNull();
 });
 
 it('keeps the last engine choices on HTTP 503 and offers Retry through the picker', async () => {

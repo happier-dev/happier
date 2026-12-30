@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { welcomePlanetPose } from '@happier-dev/brand/planet-placement';
 import { glyphFieldDurationS, glyphFrame } from '@happier-dev/brand/glyph-scene';
 import { Text, TextInput, View } from 'react-native';
 import { act } from 'react-test-renderer';
@@ -8,6 +9,7 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storage';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { FirstOpenContentLayout, FirstOpenWelcomeEpoch } from '@/components/onboarding/firstOpen/FirstOpenWelcomeModelContext';
 import { AuthRouteStepFrame } from '@/components/onboarding/ui/AuthRouteStepFrame';
 import { GlyphSurface, type GlyphSurfaceProps } from '@/components/atmosphere/glyph/GlyphSurface';
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
@@ -205,6 +207,10 @@ describe('UnauthenticatedSplitShell', () => {
             const view = { width: 1000, height: 800 };
             await act(async () => {
                 screen.findHostByTestId('welcome-atmosphere')?.props.onLayout({ nativeEvent: { layout: view } });
+                // Beside the sampled columns, so it softens none of them yet.
+                screen.findHostByTestId('unauth-shell-step-transition')?.props.onLayout?.({
+                    nativeEvent: { layout: { x: 900, y: 200, width: 1, height: 230 } },
+                });
             });
             const sampleMask = () => {
                 const { scene } = screen.findByType(GlyphSurface).props as GlyphSurfaceProps;
@@ -233,6 +239,130 @@ describe('UnauthenticatedSplitShell', () => {
         }
     });
 
+    it('starts the Welcome planet below its measured column in a low window, on its first frame and in the opening alike', async () => {
+        setLayoutFixture('desktop');
+        const opening: Array<number | undefined> = [];
+        const entry = (stepId: string, isWelcomeStep: boolean) => (
+            <FirstOpenContentLayout.Provider value={(_event, _pose, minLimb) => { opening.push(minLimb); }}>
+                <UnauthenticatedSplitShell stepId={stepId} isWelcomeStep={isWelcomeStep}>
+                    <FakeBody label={stepId} />
+                </UnauthenticatedSplitShell>
+            </FirstOpenContentLayout.Provider>
+        );
+        const screen = await renderScreen(entry('welcome', true));
+        const layOut = (testID: string, layout: Readonly<Record<string, number>>) => act(async () => {
+            screen.findHostByTestId(testID)?.props.onLayout?.({ nativeEvent: { layout } });
+        });
+        const limb = (view: Readonly<{ width: number; height: number }>) => {
+            const { scene } = screen.findByType(GlyphSurface).props as GlyphSurfaceProps;
+            const layers = typeof scene === 'function' ? scene(0) : scene;
+            const { disc } = glyphFrame({ view: { w: view.width, h: view.height }, dpr: 1, theme: 'dark', layers }).body!;
+            return disc.cy - disc.R;
+        };
+        try {
+            const low = { width: 1280, height: 577 };
+            await layOut('welcome-atmosphere', low);
+            // No planet stands at the window's share before the column says where it ends.
+            expect(screen.findAllByType(GlyphSurface)).toHaveLength(0);
+            await layOut('unauth-shell-step-transition', { x: 390, y: 110, width: 500, height: 308 });
+            const lowLimb = limb(low);
+            expect(lowLimb).toBeGreaterThan(418 + 16);
+            expect(opening).toHaveLength(1);
+            expect(opening[0]).toBeCloseTo(lowLimb, 6);
+
+            // A taller window has room, so the planet takes its share of it.
+            const normal = { width: 1440, height: 900 };
+            await layOut('welcome-atmosphere', normal);
+            await layOut('unauth-shell-step-transition', { x: 470, y: 247, width: 500, height: 308 });
+            expect(limb(normal)).toBeCloseTo(welcomePlanetPose('welcome', normal).limb, 6);
+
+            // Lower at the same width, the column keeps its size and only moves: the space above it reports that.
+            const lower = { width: 1440, height: 640 };
+            await act(async () => {
+                screen.findHostByTestId('welcome-atmosphere')?.props.onLayout({ nativeEvent: { layout: lower } });
+                screen.findHostByTestId('unauth-shell-welcome-lead')?.props.onLayout?.({ nativeEvent: { layout: { x: 32, y: 40, width: 1376, height: 92 } } });
+            });
+            expect(limb(lower)).toBeCloseTo(lowLimb + (132 - 110), 6);
+
+            // A later step's column fills the window and never places the planet.
+            await screen.update(entry('approve', false));
+            await layOut('welcome-atmosphere', low);
+            await layOut('unauth-shell-step-transition', { x: 390, y: 96, width: 500, height: 453 });
+            expect(limb(low)).toBeCloseTo(welcomePlanetPose('deep', low).limb, 6);
+            expect(opening.at(-1)).toBeUndefined();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each([
+        // The column ends with the Home door (40 px); the last words stand above it.
+        ['a short phone', { width: 375, height: 667 }, { y: 88, height: 469 }, 517],
+        ['a phone with room', { width: 390, height: 844 }, { y: 160, height: 468 }, welcomePlanetPose('welcome', { width: 390, height: 844 }, { phone: true }).limb],
+    ] as const)('keeps the Welcome planet below the last words on %s', async (_case, view, column, expected) => {
+        setLayoutFixture('compact');
+        const screen = await renderScreen(<UnauthenticatedSplitShell stepId="welcome" isWelcomeStep><FakeBody label="Welcome body" /></UnauthenticatedSplitShell>);
+        try {
+            await act(async () => { screen.findHostByTestId('welcome-atmosphere')?.props.onLayout({ nativeEvent: { layout: view } }); });
+            // The phone's column is measured on the frame around the step.
+            const step = screen.findHostByTestId('unauth-shell-step-transition');
+            let frame = step?.parent;
+            while (frame && typeof frame.props.onLayout !== 'function') frame = frame.parent;
+            await act(async () => { frame?.props.onLayout({ nativeEvent: { layout: { x: 16, width: view.width - 32, ...column } } }); });
+            const { scene } = screen.findByType(GlyphSurface).props as GlyphSurfaceProps;
+            const layers = typeof scene === 'function' ? scene(0) : scene;
+            const { disc } = glyphFrame({ view: { w: view.width, h: view.height }, dpr: 1, theme: 'dark', layers }).body!;
+            expect(disc.cy - disc.R).toBeCloseTo(expected, 6);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('glides the Welcome planet when a notice under the column goes, and holds it still while the opening lands', async () => {
+        setLayoutFixture('desktop');
+        setReducedMotionPreferenceOverride(false);
+        const clock = vi.spyOn(performance, 'now').mockReturnValue(1000);
+        const entry = (epoch: number | null) => (
+            <FirstOpenWelcomeEpoch.Provider value={epoch}>
+                <UnauthenticatedSplitShell stepId="welcome" isWelcomeStep><FakeBody label="Welcome body" /></UnauthenticatedSplitShell>
+            </FirstOpenWelcomeEpoch.Provider>
+        );
+        const screen = await renderScreen(entry(null));
+        const low = { width: 1280, height: 577 };
+        const column = (height: number) => act(async () => {
+            screen.findHostByTestId('unauth-shell-step-transition')?.props.onLayout?.({ nativeEvent: { layout: { x: 390, y: 110, width: 500, height } } });
+        });
+        const surface = () => screen.findByType(GlyphSurface).props as GlyphSurfaceProps;
+        const limb = (seconds: number) => {
+            const { scene } = surface();
+            const layers = typeof scene === 'function' ? scene(seconds) : scene;
+            const { disc } = glyphFrame({ view: { w: low.width, h: low.height }, dpr: 1, theme: 'dark', layers }).body!;
+            return disc.cy - disc.R;
+        };
+        try {
+            await act(async () => { screen.findHostByTestId('welcome-atmosphere')?.props.onLayout({ nativeEvent: { layout: low } }); });
+            await column(368);
+            await act(async () => { surface().onReady?.('ready'); });
+            const withNotice = limb(0);
+            await column(308);
+            expect(limb(0)).toBeCloseTo(withNotice, 6);
+            expect(limb(0.3)).toBeLessThan(withNotice);
+            expect(limb(3)).toBeCloseTo(withNotice - 60, 6);
+
+            // The opening falls to the place its first layout gave; the change shows once it has handed over, as a glide.
+            await screen.update(entry(1000));
+            await column(368);
+            expect(limb(3)).toBeCloseTo(withNotice - 60, 6);
+            await screen.update(entry(null));
+            expect(limb(0)).toBeCloseTo(withNotice - 60, 6);
+            expect(limb(3)).toBeCloseTo(withNotice, 6);
+        } finally {
+            await screen.unmount();
+            clock.mockRestore();
+            setReducedMotionPreferenceOverride(null);
+        }
+    });
+
     it('eases a step pose and renews the same field calm window even when the next pose is identical', async () => {
         setLayoutFixture('desktop');
         setReducedMotionPreferenceOverride(false);
@@ -247,6 +377,9 @@ describe('UnauthenticatedSplitShell', () => {
             const view = { width: 1000, height: 800 };
             await act(async () => {
                 screen.findHostByTestId('welcome-atmosphere')?.props.onLayout({ nativeEvent: { layout: view } });
+                screen.findHostByTestId('unauth-shell-step-transition')?.props.onLayout?.({
+                    nativeEvent: { layout: { x: 250, y: 200, width: 500, height: 230 } },
+                });
             });
             const surface = () => screen.findByType(GlyphSurface).props as GlyphSurfaceProps;
             const centreY = (seconds: number) => {
@@ -256,6 +389,11 @@ describe('UnauthenticatedSplitShell', () => {
             };
             await act(async () => { surface().onReady?.('ready'); });
             const welcomeY = centreY(0);
+            // The page's own arrival calms first.
+            await act(async () => {
+                const arrival = surface().motion;
+                if (arrival?.kind === 'field-calm') arrival.onSettled?.();
+            });
             expect(surface().motion).toBeNull();
             await screen.update(entry('approve'));
             const first = surface().motion;

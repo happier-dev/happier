@@ -14,7 +14,7 @@ import { SessionMediaMessageMetaV1Schema } from '@happier-dev/protocol/sessions/
 import type { SessionMediaMessageMetaV1, ComposerAttachmentInputV1, ComposerContentHandleV1 } from '@happier-dev/protocol';
 import type {
     PrimaryTurnStatusV1,
-    PendingRequestedActionV1,
+    PendingMessageRequestedActionV1,
     ParticipantRecipientV1,
     SessionInputAdmissionResultV1,
     SessionInputRequest,
@@ -50,6 +50,7 @@ import {
     prepareSessionEventMessageViaPort,
     type SessionClientTranscriptSendPort,
 } from './sendMessages';
+import { projectProtectedTranscriptAppend } from '../transport/outboundSessionMessagePayload';
 import { SESSION_STREAM_APPEND_BINDING_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
 import {
     prepareCommittedAgentMessageViaPort,
@@ -304,7 +305,7 @@ export type SessionClientTranscriptApiDeps = Readonly<{
         text: string;
         meta: Record<string, unknown>;
         composerAttachments: readonly ComposerAttachmentInputV1[];
-        requestedAction?: PendingRequestedActionV1;
+        requestedAction?: PendingMessageRequestedActionV1;
         recipient?: ParticipantRecipientV1;
         startsExecutionRun?: true;
         settlement?: SessionInputAdmissionSettlement;
@@ -336,7 +337,7 @@ export type SessionClientTranscriptApi = Readonly<{
         text: string;
         localId?: string;
         meta?: Record<string, unknown>;
-        requestedAction?: PendingRequestedActionV1;
+        requestedAction?: PendingMessageRequestedActionV1;
         recipient?: ParticipantRecipientV1;
         structuredInputAdmissionPolicy?: SessionStructuredInputAdmissionPolicyV1;
         inputAdmission?: Readonly<{
@@ -349,7 +350,7 @@ export type SessionClientTranscriptApi = Readonly<{
         text: string;
         localId: string;
         meta?: Record<string, unknown>;
-        requestedAction?: PendingRequestedActionV1;
+        requestedAction?: PendingMessageRequestedActionV1;
         recipient?: ParticipantRecipientV1;
         startsExecutionRun?: true;
         structuredInputAdmissionPolicy?: SessionStructuredInputAdmissionPolicyV1;
@@ -376,6 +377,7 @@ export type SessionClientTranscriptApi = Readonly<{
             workingDirectory: string;
             createdWorkspaceRelativePaths: readonly string[];
         }>;
+        settlement?: SessionInputAdmissionSettlement;
     }>>;
     enqueueAgentMessageCommitted: (
         provider: ACPProvider,
@@ -645,18 +647,19 @@ export function createSessionClientTranscriptApi(
         assertCommittedTranscriptAdmission(opts.admission);
         // The append crosses the same envelope/encryption choke point as the full body, with its
         // binding (message, base, result) sealed inside so Home cannot splice it elsewhere.
-        const append = opts.append
+        const protectedAppend = opts.append && projectProtectedTranscriptAppend(normalizedBody, opts.append.body, opts.append.baseLength, opts.meta);
+        const append = opts.append && protectedAppend
             ? {
                 content: (await prepareCommittedAgentMessageViaPort(getTranscriptSendPort(), provider, opts.append.body, {
                     localId,
                     meta: {
                         ...opts.meta,
                         [SESSION_STREAM_APPEND_BINDING_META_KEY]: {
-                            v: 1, localId, baseLength: opts.append.baseLength, length: opts.append.length,
+                            v: 1, localId, ...protectedAppend,
                         },
                     },
                 })).payload,
-                baseLength: opts.append.baseLength,
+                baseLength: protectedAppend.baseLength,
                 baseUpdatedAt: opts.append.baseUpdatedAt,
             }
             : undefined;
@@ -774,7 +777,7 @@ export function createSessionClientTranscriptApi(
         text: string;
         localId: string;
         meta?: Record<string, unknown>;
-        requestedAction?: PendingRequestedActionV1;
+        requestedAction?: PendingMessageRequestedActionV1;
         recipient?: ParticipantRecipientV1;
         startsExecutionRun?: true;
         structuredInputAdmissionPolicy?: SessionStructuredInputAdmissionPolicyV1;
@@ -910,6 +913,7 @@ export function createSessionClientTranscriptApi(
                     ? { stagedMediaReleaseIntents: transformed.settlement.stagedMediaReleaseIntents }
                     : {}),
                 ...(sessionMediaMetadata ? { sessionMediaMetadata } : {}),
+                ...(transformed.settlement ? { settlement: transformed.settlement } : {}),
                 ...(transformed.settlement
                     && transformed.settlement.workingDirectory
                     && transformed.settlement.createdWorkspaceRelativePaths

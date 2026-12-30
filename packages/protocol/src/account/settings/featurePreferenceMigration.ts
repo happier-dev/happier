@@ -7,15 +7,15 @@ export function migrateAccountSettingsFeaturePreferences(raw: Readonly<Record<st
         : ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION;
     const next = { ...raw };
 
-    // Fixed promotion boundary: subsequent schema versions must preserve opt-outs.
+    // Fixed promotion boundaries: subsequent schema versions must preserve opt-outs.
     if (inputVersion < 9 && raw.featureToggles && typeof raw.featureToggles === 'object' && !Array.isArray(raw.featureToggles)) {
-        const toggles = raw.featureToggles as Record<string, unknown>;
-        if (toggles['files.markdownRichEditor'] === false) {
-            const migrated = { ...toggles };
-            delete migrated['files.markdownRichEditor'];
-            next.featureToggles = migrated;
-        }
+        // Released 0.2.0 stored its defaults as v6, before the file editor was one.
+        const promoted = inputVersion < 7 ? ['files.markdownRichEditor', 'files.editor'] : ['files.markdownRichEditor'];
+        const toggles = Object.entries(raw.featureToggles);
+        const kept = toggles.filter(([key, value]) => value !== false || !promoted.includes(key));
+        if (kept.length < toggles.length) next.featureToggles = Object.fromEntries(kept);
     }
+    if (inputVersion < 7 && raw.filesDiffPresentationStyle === 'split') next.filesDiffPresentationStyle = 'unified';
     // The unreleased boolean only carried an opt-out. An explicit layout wins.
     if (!Object.hasOwn(raw, 'botFacesLayout') && raw.homeBotFacesEnabled === false) {
         next.botFacesLayout = 'off';

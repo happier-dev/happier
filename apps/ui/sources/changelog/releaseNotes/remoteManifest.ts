@@ -100,8 +100,8 @@ export async function revalidateRemoteManifest(): Promise<ReleaseNotesRevalidati
                 assetIndex: { committed: false, url: assetIndexUrl },
             };
         }
+        const committedAssetIndex = commitRemoteAssetIndex(assetIndexText, false);
         const committedManifest = commitRemoteManifest(manifestText);
-        const committedAssetIndex = commitRemoteAssetIndex(assetIndexText);
         return {
             manifest: { committed: committedManifest != null, url: manifestUrl },
             assetIndex: { committed: committedAssetIndex != null, url: assetIndexUrl },

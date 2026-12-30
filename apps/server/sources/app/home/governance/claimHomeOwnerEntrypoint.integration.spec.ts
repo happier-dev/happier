@@ -1,8 +1,12 @@
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { db } from "@/storage/db";
+import { setHomeSettings } from "@/app/home/settings/homeSettings";
 import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { redeemHomeClaimCode } from "./homeClaimCode";
@@ -39,7 +43,11 @@ let sequence = 0;
  * self-hosted Home rather than a managed Personal Home, which is the deployment
  * the operator command exists for.
  */
-function runEntrypoint(entrypoint: string, args: readonly string[]): EntrypointRun {
+function runEntrypoint(
+    entrypoint: string,
+    args: readonly string[],
+    overrides: NodeJS.ProcessEnv = {},
+): EntrypointRun {
     const env: Record<string, string> = {};
     for (const [key, value] of Object.entries(harness.envBase)) {
         if (typeof value === "string") env[key] = value;
@@ -57,7 +65,14 @@ function runEntrypoint(entrypoint: string, args: readonly string[]): EntrypointR
         ["./scripts/runTsx.mjs", "--tsconfig", "./tsconfig.exec.json", entrypoint, ...args],
         {
             cwd: fileURLToPath(new URL('../../../../', import.meta.url)),
-            env,
+            env: {
+                ...env,
+                HAPPIER_SERVER_LOG_LEVEL: undefined,
+                HAPPIER_LOG_LEVEL: undefined,
+                LOG_LEVEL: undefined,
+                HAPPIER_SERVER_DB_SIZE_WARN_BYTES: "1",
+                ...overrides,
+            },
             encoding: "utf8",
             stdio: ["ignore", "pipe", "pipe"],
             timeout: ENTRYPOINT_TIMEOUT_MS,
@@ -70,20 +85,8 @@ function runEntrypoint(entrypoint: string, args: readonly string[]): EntrypointR
     };
 }
 
-/**
- * Extract the single structured command result from the process output. The
- * server logger may also write diagnostic lines to stdout.
- */
 function readClaimOutput(run: EntrypointRun): Record<string, unknown> {
-    const results = run.stdout.split("\n").flatMap((line) => {
-        if (!line.trim().startsWith("{")) return [];
-        const value: unknown = JSON.parse(line);
-        if (!value || typeof value !== 'object' || !('v' in value) || value.v !== 1 || !('command' in value)) return [];
-        if (value.command !== 'claim-home-owner' && value.command !== 'print-home-claim-code') return [];
-        return [value];
-    });
-    expect(results, `missing or duplicate command result. stderr: ${run.stderr}`).toHaveLength(1);
-    return results[0]!;
+    return JSON.parse(run.stdout);
 }
 
 async function createAccount(
@@ -220,5 +223,93 @@ describe.each(["./sources/main.light.ts", "./sources/main.ts"])("Home claim code
         expect(run.status).toBe(1);
         expect(readClaimOutput(run)).toEqual({ v: 1, command: "print-home-claim-code", result: { status: "already_owned" } });
         await expect(db.simpleCache.count({ where: { key: "home.owner-claim-code.v1" } })).resolves.toBe(0);
+    }, ENTRYPOINT_TIMEOUT_MS);
+});
+
+describe("SQLite maintenance command stdout", () => {
+    it.each([
+        { args: ["run"], outcome: "completed" },
+        { args: ["verify", "--stability-ms=1000"], outcome: "verified_zero" },
+    ])("prints only JSON for Voice identity backfill $outcome", ({ args, outcome }) => {
+        const run = runEntrypoint("./scripts/voiceProviderIdentityBackfill.ts", args);
+
+        expect(run.status, run.stderr).toBe(0);
+        expect(JSON.parse(run.stdout)).toMatchObject({ exitCode: 0, outcome });
+    }, ENTRYPOINT_TIMEOUT_MS);
+
+    it("prints only JSON for stopped Personal Home readiness", async () => {
+        await createAccount({ homeRole: "owner" });
+        await writeFile(join(harness.baseDir, "handy-master-secret.txt"), randomBytes(32).toString("base64"), { mode: 0o600 });
+        const operationId = "stdout-readiness";
+        const operationsDir = join(harness.baseDir, ".operations");
+        await mkdir(operationsDir, { recursive: true });
+        await writeFile(join(operationsDir, "relocation-destination.json"), JSON.stringify({
+            version: 1,
+            operationId,
+            status: "receiving",
+            bundleSha256: "a".repeat(64),
+            expectedHomeServerIdentityId: await readCurrentServerIdentityId(),
+            expectedCanonicalServerUrl: "https://source.example.test",
+            sourceDescriptorRevision: 7,
+        }));
+
+        const run = runEntrypoint("./sources/main.light.ts", ["--attest-personal-home-readiness"], {
+            HAPPIER_MANAGED_RELAY_PURPOSE: "personal-home",
+            HAPPIER_PERSONAL_HOME_RELOCATION_OPERATION_ID: operationId,
+            HAPPIER_FEATURE_TEAMS__ENABLED: "0",
+        });
+
+        expect(run.status, run.stderr).toBe(0);
+        expect(JSON.parse(run.stdout)).toMatchObject({ authenticated: true, accountCount: 1 });
+    }, ENTRYPOINT_TIMEOUT_MS);
+
+    it("materializes a stopped Home with a saved sign-in address and current HTTPS ingress", async () => {
+        harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined });
+        try {
+            const ownerAccountId = await createAccount({ homeRole: "owner" });
+            const signInAddress = "https://first.example.test";
+            const publicAddress = "https://current.example.test";
+            await expect(setHomeSettings({
+                actorAccountId: ownerAccountId,
+                write: { expectedRevision: 0, values: { HAPPIER_PUBLIC_SERVER_URL: signInAddress } },
+            })).resolves.toMatchObject({ status: "applied" });
+            await expect(setHomeSettings({
+                actorAccountId: ownerAccountId,
+                write: { expectedRevision: 1, values: { HAPPIER_PUBLIC_SERVER_URL: publicAddress } },
+            })).resolves.toMatchObject({ status: "applied" });
+
+            const run = runEntrypoint("./sources/main.light.ts", [
+                "--materialize-iroh-endpoint-descriptor",
+                "--source-descriptor-revision=7",
+            ], {
+                HAPPIER_CANONICAL_SERVER_URL: undefined,
+                HAPPIER_PUBLIC_SERVER_URL: undefined,
+                HAPPIER_IROH_RELAY_POLICY: "disabled",
+            });
+
+            expect(run.status, run.stderr).toBe(0);
+            expect(JSON.parse(run.stdout), run.stdout).toMatchObject({
+                status: "ready",
+                connectionDescriptor: {
+                    canonicalServerUrl: signInAddress,
+                    endpoints: expect.arrayContaining([{ kind: "https", url: publicAddress }]),
+                },
+            });
+        } finally {
+            await db.homeSettings.deleteMany({});
+            harness.resetEnv();
+        }
+    }, ENTRYPOINT_TIMEOUT_MS);
+
+    it("prints only JSON for a stopped endpoint materialization refusal", () => {
+        const run = runEntrypoint("./sources/main.light.ts", [
+            "--materialize-iroh-endpoint-descriptor",
+            "--source-descriptor-revision=7",
+        ], {
+            HAPPIER_IROH_RELAY_POLICY: "invalid",
+        });
+
+        expect(run.status, run.stderr).toBe(0);
+        expect(JSON.parse(run.stdout)).toEqual({ status: "failed", failureReason: "invalid_iroh_config" });
     }, ENTRYPOINT_TIMEOUT_MS);
 });

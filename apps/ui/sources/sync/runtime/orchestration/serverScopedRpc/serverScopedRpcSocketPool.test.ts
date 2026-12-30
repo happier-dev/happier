@@ -10,6 +10,22 @@ import { createOwnedHomeCarrierRelease } from '@/sync/runtime/homeCarrierPolicy'
 import type { ScopedSocketClient } from './serverScopedRpcTypes';
 import { createServerScopedRpcSocketPool } from './serverScopedRpcSocketPool';
 
+import { commitVerifiedHomeClientCertificate, prepareHomeClientCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
+import { createHomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
+import { peekServerReachabilityState, startServerReachabilitySupervisor, stopServerReachabilitySupervisor } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
+import { pushRuntimeFetchOverlay } from '@/utils/system/runtimeFetch';
+
+
+const reconfirmationHome = 'https://reconfirm-home.example.test';
+// Only the OS store and its transport are modeled; the pool consumes the real runtime event.
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({ homeClientCertificateNative: {
+    async prepareBinding() { return { status: 'ready', bindingId: 'original' }; },
+    async startEndpoint() { return { handle: 'reconfirm', capability: 'local', port: 0, direct: true }; },
+    async stopEndpoint() {},
+    async isEndpointListening() { return true; },
+    async commitTrial() { return { status: 'unchanged' }; },
+} }));
+
 /**
  * A semantic Home carrier is only ever identified here; the pool never moves bytes
  * through it in these tests because `createSocket` is supplied directly.
@@ -53,6 +69,85 @@ function createFakeSocket(options: Readonly<{
 }
 
 describe('serverScopedRpcSocketPool', () => {
+    it('keeps an admitted dial when the same Home certificate is chosen during reachability', async () => {
+        let resume!: () => void;
+        const held = new Promise<void>(resolve => { resume = resolve; });
+        const waitForReachable = vi.fn(() => held);
+        const physical = createFakeSocket({ connectionId: 'held-dial' });
+        const createSocket = vi.fn(() => physical.socket);
+        const pool = createServerScopedRpcSocketPool({
+            createSocket,
+            reachability: {
+                startReachability: async () => {},
+                waitForReachable,
+                subscribeNetworkAllowed: () => () => {},
+            },
+        });
+        const certificateEndpoint = await prepareHomeClientCertificateEndpoint(reconfirmationHome, null);
+        if (!certificateEndpoint) throw new Error('Expected the existing desktop certificate');
+        const acquiring = pool.acquire({ serverUrl: reconfirmationHome, token: 'fixture', certificateEndpoint, timeoutMs: 5_000 })
+            .then(client => ({ client }), error => ({ error }));
+        try {
+            await vi.waitFor(() => expect(waitForReachable).toHaveBeenCalledTimes(1));
+            await expect(commitVerifiedHomeClientCertificate(reconfirmationHome,
+                createHomeCertificateAttempt(reconfirmationHome, 'same-trial'))).resolves.toBeNull();
+            resume();
+            const settled = await acquiring;
+            expect(settled).toMatchObject({ client: { connected: true } });
+            expect(createSocket).toHaveBeenCalledTimes(1);
+            expect(physical.connectSpy).toHaveBeenCalledTimes(1);
+            if ('client' in settled) settled.client.disconnect();
+        } finally {
+            resume();
+            await pool.stopAll();
+            pool.resetForTests();
+            await certificateEndpoint.endpoint.release();
+        }
+    });
+
+    it('restarts a pending dial after a genuine refusal when the certificate is chosen again', async () => {
+        let resume!: () => void;
+        const held = new Promise<void>(resolve => { resume = resolve; });
+        const waitForReachable = vi.fn<() => Promise<void>>().mockReturnValueOnce(held).mockResolvedValue(undefined);
+        const physical = createFakeSocket({ connectionId: 'retry-dial' });
+        const createSocket = vi.fn().mockReturnValueOnce(createFakeSocket().socket).mockReturnValueOnce(physical.socket);
+        const pool = createServerScopedRpcSocketPool({
+            createSocket,
+            reachability: {
+                startReachability: async () => {},
+                waitForReachable,
+                subscribeNetworkAllowed: () => () => {},
+            },
+        });
+        const certificateEndpoint = await prepareHomeClientCertificateEndpoint(reconfirmationHome, null);
+        if (!certificateEndpoint) throw new Error('Expected the existing desktop certificate');
+        const target = { serverUrl: reconfirmationHome, token: 'refused-token', certificateEndpoint, timeoutMs: 5_000 };
+        const restoreFetch = pushRuntimeFetchOverlay(() => async () => Response.json({ error: 'invalid_token' }, { status: 401 }));
+        const first = pool.acquire(target).then(client => ({ client }), error => ({ error }));
+        try {
+            await vi.waitFor(() => expect(waitForReachable).toHaveBeenCalledTimes(1));
+            const readiness = startServerReachabilitySupervisor(target);
+            await vi.waitFor(() => expect(peekServerReachabilityState(target.serverUrl, target.token, certificateEndpoint)?.phase).toBe('auth_failed'));
+            await readiness;
+            await expect(commitVerifiedHomeClientCertificate(reconfirmationHome,
+                createHomeCertificateAttempt(reconfirmationHome, 'same-refused-trial'))).resolves.toBeNull();
+            resume();
+            expect(await first).toHaveProperty('error');
+            const retry = await pool.acquire(target);
+            expect(retry.connected).toBe(true);
+            expect(physical.connectSpy).toHaveBeenCalledTimes(1);
+            retry.disconnect();
+        } finally {
+            resume();
+            await first;
+            await pool.stopAll();
+            pool.resetForTests();
+            await stopServerReachabilitySupervisor(target.serverUrl, target.token, certificateEndpoint);
+            restoreFetch();
+            await certificateEndpoint.endpoint.release();
+        }
+    });
+
     it.each([
         { scope: 'Account relay', sessionId: undefined },
         { scope: 'Session relay', sessionId: 'session-relay' },

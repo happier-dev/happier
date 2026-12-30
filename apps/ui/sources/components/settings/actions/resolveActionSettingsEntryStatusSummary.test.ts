@@ -186,6 +186,17 @@ describe('resolveActionSettingsEntryStatusSummary', () => {
             danger: null,
         })).toEqual([{ labelKey: 'settingsActions.status.agentAskFirst', partial: false }]);
     });
+    it('names every caller of a profile’s rule whose callers differ, defaults included, but not the person’s own press', () => {
+        expect(listActionSettingsEntryStatusParts({
+            allowedCount: 2, askFirstCount: 2, offCount: 0, unavailableCount: 0,
+            audiences: [
+                { audience: 'human', allowedCount: 1, askFirstCount: 0, offCount: 0 },
+                { audience: 'agent', allowedCount: 1, askFirstCount: 0, offCount: 0 },
+                { audience: 'integration', allowedCount: 0, askFirstCount: 2, offCount: 0 },
+            ],
+            danger: null,
+        }, 'callers').map(({ labelKey }) => labelKey)).toEqual(['settingsActions.status.agentAllowed', 'settingsActions.status.integrationAskFirst']);
+    });
     it('does not count an opt-in placement left at its default (off) as a change', () => {
         const settings = normalizeActionsSettings({ v: 1, actions: {} });
         const summary = resolveActionSettingsEntryStatusSummary({

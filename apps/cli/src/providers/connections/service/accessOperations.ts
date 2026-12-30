@@ -38,10 +38,6 @@ export function createProviderAccessOperations(context: ProviderConnectionServic
     }) };
     const lifetime = createProviderOperationLifetime({});
     const snapshot = await deps.loadSnapshot();
-    const registryProjection = {
-      registry: snapshot.registry,
-      ...(snapshot.registryGeneration ? { generation: snapshot.registryGeneration } : {}),
-    };
     const connection = readSnapshotSettings(snapshot).connections.find((entry) => entry.id === input.connectionId);
     if (!connection) return { status: 'error', error: createProviderErrorV1('provider_connection_not_found', { connectionId: input.connectionId, machineId: input.machineId }) };
     const scope = input.scope;
@@ -67,7 +63,7 @@ export function createProviderAccessOperations(context: ProviderConnectionServic
       }) };
       previewResolution = resolution;
     }
-    await deps.updateProviderSettings((providerSettings) => {
+    const committedSettings = await deps.updateProviderSettings((providerSettings) => {
       const settings = readSettings(providerSettings);
       const resolution = input.enabled
         ? deps.resolveConnection({
@@ -95,7 +91,7 @@ export function createProviderAccessOperations(context: ProviderConnectionServic
       });
     });
     if (input.enabled && deps.refreshOnEnable) {
-      await deps.refreshOnEnable(
+      void deps.refreshOnEnable(
         { connectionId: input.connectionId, machineId: input.machineId },
         'enable',
       ).catch(() => undefined);
@@ -103,9 +99,8 @@ export function createProviderAccessOperations(context: ProviderConnectionServic
     const described = await describe({
       machineId: input.machineId,
       connectionId: input.connectionId,
-      registryProjection,
       lifetime,
-    });
+    }, { ...snapshot, providerSettings: committedSettings });
     if (described.status === 'error') return described;
     const view = described.connections[0];
     return view
@@ -126,15 +121,12 @@ export function createProviderAccessOperations(context: ProviderConnectionServic
     }) };
     const lifetime = createProviderOperationLifetime({});
     const snapshot = await deps.loadSnapshot();
-    const registryProjection = {
-      registry: snapshot.registry,
-      ...(snapshot.registryGeneration ? { generation: snapshot.registryGeneration } : {}),
-    };
+    let committedSettings: Awaited<ReturnType<typeof deps.updateProviderSettings>>;
     try {
       if (input.preparedSavedSecret && input.savedSecretId !== input.preparedSavedSecret.id) {
         throw new ProviderConnectionValidationError('The prepared SavedSecret must be the exact bound secret');
       }
-      await deps.updateProviderSettings((providerSettings) => {
+      committedSettings = await deps.updateProviderSettings((providerSettings) => {
         const settings = readSettings(providerSettings);
         const connection = settings.connections.find((entry) => entry.id === input.connectionId);
         if (!connection) {
@@ -190,9 +182,8 @@ export function createProviderAccessOperations(context: ProviderConnectionServic
     const described = await describe({
       machineId: input.machineId,
       connectionId: input.connectionId,
-      registryProjection,
       lifetime,
-    });
+    }, { ...snapshot, providerSettings: committedSettings });
     if (described.status === 'error') return described;
     const view = described.connections[0];
     return view

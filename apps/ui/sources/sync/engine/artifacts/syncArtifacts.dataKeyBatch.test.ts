@@ -28,6 +28,7 @@ function createEncryptionHarness(dataKeyByEnvelope: ReadonlyMap<string, Uint8Arr
         dataKeyByEnvelope.get(value) ?? null);
     return {
         encryption: { decryptEncryptionKeys, decryptEncryptionKey,
+            beginSessionRecoveryHistoryRead: Encryption.prototype.beginSessionRecoveryHistoryRead,
             confirmsWorkflowQuestion: Encryption.prototype.confirmsWorkflowQuestion } as never,
         decryptEncryptionKeys, decryptEncryptionKey,
     };
@@ -82,7 +83,12 @@ describe('fetchAndApplyArtifactsList artifact data-key unwrapping', () => {
         expect(opened[1]).toMatchObject({ title: 'title-b', rawHeader: { title: 'title-b' }, isDecrypted: true });
         expect(opened[1]?.body).toBeUndefined();
         expect(opened[2]?.isDecrypted).toBe(false);
-        expect(decryptEncryptionKeys).toHaveBeenCalledTimes(1);
+        // Only the row that didn't open is tried for the other purposes, once each.
+        const [first, ...later] = decryptEncryptionKeys.mock.calls;
+        expect(first![0]).toEqual(['env-a', 'env-b', 'env-c']);
+        expect(later.every(([envelopes]) => envelopes.length === 1 && envelopes[0] === 'env-c')).toBe(true);
+        const purposes = decryptEncryptionKeys.mock.calls.map(([, scope]) => scope?.dataKeyPurpose);
+        expect(new Set(purposes).size).toBe(purposes.length);
     });
 
     it('opens a Home-sealed Account notice key with the notice purpose', async () => {
@@ -115,8 +121,9 @@ describe('fetchAndApplyArtifactsList artifact data-key unwrapping', () => {
         const opened = await decryptArtifactListItems({ artifacts, encryption, artifactDataKeys });
         expect(opened.map(item => item.isDecrypted)).toEqual([true, true, true, true]);
         expect(decryptEncryptionKeys.mock.calls.map(([values, scope]) => [scope?.dataKeyPurpose, values])).toEqual([
-            ['artifact', ['envelope-named', 'envelope-unlisted-review']], ['review', ['envelope-new-review', 'envelope-older-review']],
-            ['artifact', ['envelope-older-review']], ['review', ['envelope-unlisted-review']]]);
+            ['review', ['envelope-new-review', 'envelope-older-review']], ['library-item', ['envelope-named']],
+            ['artifact', ['envelope-unlisted-review']], ['artifact', ['envelope-older-review', 'envelope-named']],
+            ['library-item', ['envelope-unlisted-review']], ['review', ['envelope-unlisted-review']]]);
         expect(Object.fromEntries([...artifactDataKeys].map(([id, entry]) => [id, entry.purpose]))).toEqual({
             'new-review': 'review', 'older-review': 'artifact', named: 'artifact', 'unlisted-review': 'review' });
     });
@@ -182,9 +189,9 @@ describe('fetchAndApplyArtifactsList artifact data-key unwrapping', () => {
         expect(opened.map(row => row?.title)).toEqual(['title-a', 'title-b']);
         expect(decryptEncryptionKey).not.toHaveBeenCalled();
         expect(decryptEncryptionKeys).toHaveBeenCalledTimes(2);
-        expect(decryptEncryptionKeys.mock.calls).toEqual([
-            [['content-a', 'content-b'], { dataKeyPurpose: 'artifact', workClass: undefined }],
-            [['provenance-a', 'provenance-b'], { dataKeyPurpose: 'artifact-provenance', workClass: undefined }],
+        expect(decryptEncryptionKeys.mock.calls).toMatchObject([
+            [['content-a', 'content-b'], { dataKeyPurpose: 'artifact' }],
+            [['provenance-a', 'provenance-b'], { dataKeyPurpose: 'artifact-provenance' }],
         ]);
         await decryptArtifactListItems({ artifacts, encryption, artifactDataKeys });
         expect(decryptEncryptionKeys).toHaveBeenCalledTimes(2);
@@ -260,7 +267,8 @@ describe('fetchAndApplyArtifactsList artifact data-key unwrapping', () => {
         fetchArtifactsMock.mockResolvedValue([await buildArtifact('a', 'env-a-rotated', keyA)]);
         await fetchAndApplyArtifactsList(params);
 
-        expect(decryptEncryptionKeys).toHaveBeenCalledTimes(2);
+        expect(decryptEncryptionKeys.mock.calls[0]![0]).toEqual(['env-a']);
+        expect(decryptEncryptionKeys.mock.calls.slice(1).map(([envelopes]) => envelopes)).toContainEqual(['env-a-rotated']);
         expect(artifactDataKeys.has('a')).toBe(false);
         // ../dev keeps the row and surfaces it as locked rather than dropping it.
         expect(applyArtifacts.mock.calls[1]![0]).toMatchObject([

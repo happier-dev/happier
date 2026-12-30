@@ -34,8 +34,20 @@ export function encodeKeysetCursorV1(input: Readonly<{
   return encodeBase64(KEYSET_CURSOR_ENCODER.encode(payload), 'base64url');
 }
 
-export function decodeKeysetCursorV1(value: string, queryKey: string): KeysetCursorPartsDecodeV1 {
-  if (value.length === 0 || value.length > KEYSET_CURSOR_MAX_LENGTH_V1) return { status: 'invalid' };
+/** Maximum encoded length for a tuple admitted as bounded UTF-16 strings. */
+export function keysetCursorMaxEncodedLengthV1(stringPartMaxLengths: readonly number[]): number {
+  const emptyPayload = JSON.stringify({ v: 1, q: queryBinding(''), p: stringPartMaxLengths.map(() => '') });
+  // JSON can encode one UTF-16 code unit as a six-byte Unicode escape.
+  const maxPayloadBytes = emptyPayload.length + 6 * stringPartMaxLengths.reduce((sum, length) => sum + length, 0);
+  return Math.ceil(maxPayloadBytes * 4 / 3);
+}
+
+export function decodeKeysetCursorV1(
+  value: string,
+  queryKey: string,
+  maxLength = KEYSET_CURSOR_MAX_LENGTH_V1,
+): KeysetCursorPartsDecodeV1 {
+  if (value.length === 0 || value.length > maxLength) return { status: 'invalid' };
   let candidate: unknown;
   try {
     candidate = JSON.parse(KEYSET_CURSOR_DECODER.decode(decodeBase64(value, 'base64url')));

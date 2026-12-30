@@ -21,7 +21,7 @@ describe('Voice carrier advertisement cost', () => {
     // Discovery aliases and ordinary Actions still cross the same decoder.
     for (const action of [
       { t: getActionSpec('action.spec.get').bindings!.voiceClientToolName, args: { id: 'session.spawn_new' } },
-      { t: 'sendSessionMessage', args: { message: 'Continue.' } },
+      { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Continue.' } },
     ]) expect(decodeVoiceAssistantActions([action]).actions).toEqual([action]);
   });
 });
@@ -41,7 +41,7 @@ describe('decodeVoiceAssistantActions', () => {
   });
 
   it('retains content-free repair facts when global Voice supplies a null optional target', () => {
-    const result = decodeVoiceAssistantActions([{ t: 'sendSessionMessage', args: { sessionId: null, message: 'private content' } }]);
+    const result = decodeVoiceAssistantActions([{ t: 'sendSessionMessage', args: { sessionTitle: null, sessionId: null, message: 'private content' } }]);
     expect(result.actions).toEqual([]);
     expect(result.failure).toMatchObject({ ok: false, errorCode: 'invalid_parameters', details: {
       issues: expect.arrayContaining([expect.objectContaining({ path: ['sessionId'], expected: 'string' })]),
@@ -56,17 +56,17 @@ describe('decodeVoiceAssistantActions', () => {
 
   it('decodes a structured native Action alongside assistant text', () => {
     const input = [
-      { t: 'sendSessionMessage', args: { message: 'Please do X.' } },
+      { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Please do X.' } },
     ];
 
     const result = decodeVoiceAssistantActions(input, 'Ok, I will send that to the session.');
     expect(result.assistantText).toBe('Ok, I will send that to the session.');
-    expect(result.actions).toEqual([{ t: 'sendSessionMessage', args: { message: 'Please do X.' } }]);
+    expect(result.actions).toEqual([{ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Please do X.' } }]);
   });
 
   it('rejects all native Actions when a permission action accompanies a valid message', () => {
     const input = [
-      { t: 'sendSessionMessage', args: { sessionId: 's1', message: 'Please do X.' } },
+      { t: 'sendSessionMessage', args: { sessionTitle: null, sessionId: 's1', message: 'Please do X.' } },
       { t: 'processPermissionRequest', args: { sessionId: 's1', decision: 'allow', requestId: 'req_1' } },
     ];
 
@@ -78,8 +78,8 @@ describe('decodeVoiceAssistantActions', () => {
 
   it('refuses malformed message input plainly without executing its valid sibling', () => {
     const result = decodeVoiceAssistantActions([
-      { t: 'sendSessionMessage', args: { sessionId: 's1', message: 'Valid request.' } },
-      { t: 'sendSessionMessage', args: { sessionId: 's2', message: { text: 'private request content' } } },
+      { t: 'sendSessionMessage', args: { sessionTitle: null, sessionId: 's1', message: 'Valid request.' } },
+      { t: 'sendSessionMessage', args: { sessionTitle: null, sessionId: 's2', message: { text: 'private request content' } } },
     ], 'Sending both messages now.');
     expect(result.invalidActionBlock).toBe(true);
     expect(result.actions).toEqual([]);
@@ -91,7 +91,7 @@ describe('decodeVoiceAssistantActions', () => {
 
   it.each([
     { t: 'listSessions', args: { limit: { title: 'VOICE-RUN96 R118 approval target' } }, field: 'limit' },
-    { t: 'sendSessionMessage', args: { sessionId: 'cmw806d1u006bmcraf5efazah', message: { text: 'private request content' } }, field: 'message' },
+    { t: 'sendSessionMessage', args: { sessionTitle: null, sessionId: 'cmw806d1u006bmcraf5efazah', message: { text: 'private request content' } }, field: 'message' },
   ])('refuses invalid $t input without disclosing fields or values', ({ t, args, field }) => {
     const result = decodeVoiceAssistantActions([{ t, args }]);
     expect(result.actions).toEqual([]);
@@ -224,6 +224,13 @@ describe('decodeVoiceAssistantActions', () => {
     ]);
   });
 
+  it('keeps message text that looks like a number, a truth value or null while repairing another field', () => {
+    for (const message of ['404', 'true', 'null']) {
+      expect(decodeVoiceAssistantActions([{ t: 'sendSessionMessage', args: { sessionTitle: null, message, reply: 'wait', timeoutSeconds: '30' } }]).actions)
+        .toEqual([{ t: 'sendSessionMessage', args: { sessionTitle: null, message, reply: 'wait', timeoutSeconds: 30 } }]);
+    }
+  });
+
   it.each([
     { t: 'inbox_get', args: {} },
     { t: 'searchActionSpecs', args: { query: 'recent paths directory', limit: 5 } },
@@ -290,7 +297,7 @@ describe('decodeVoiceAssistantActions', () => {
 
   it('rejects all native Actions when one action has invalid numeric args', () => {
     const input = [
-      { t: 'sendSessionMessage', args: { message: 'Please continue.' } },
+      { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Please continue.' } },
       { t: 'listSessions', args: { limit: 'not-a-number' } },
     ];
 

@@ -1,5 +1,6 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrantSchemaV1';
 import { withApiTokenApprovalSettingsV1 } from '@happier-dev/protocol/auth/apiTokenChildStatementV1';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1,
     type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -60,6 +61,7 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
     return { prepareHostReviewedChildren, buildApprovalPreview,
         projectSourcesMoveToTeam: async (input, context): Promise<ProjectSourcesMoveToTeamOutputV1 | ActionExecuteFailure> => {
             let source: ProjectSourceV1 | undefined;
+            let documentRecipientsAwaitingSignIn: Extract<ProjectSourcesMoveToTeamOutputV1, { kind: 'completed' }>['documentRecipientsAwaitingSignIn'];
             let changed = false;
             const childOperations: Extract<ProjectSourcesMoveToTeamOutputV1, { kind: 'completed' }>['childOperations'] = [];
             const resourceEffects: ProjectSourceMoveResourceEffectsV1 = {
@@ -90,7 +92,7 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                     if (result.kind !== 'saved') throw new MoveStopped('failed', moveFailure(result.kind === 'refused' ? result.code : 'invalid_action_output'));
                     resourceEffects.machineGrants.push({ ...result.grant, readiness: result.readiness });
                     changed = true;
-                    if (result.readiness === 'ready') continue;
+                    if (result.readiness !== 'refused') continue;
                     // Home aggregates the grant across the roster. A plaintext recipient cannot use
                     // this encrypted Machine, even when the grant is effective for its custodian.
                     const rosterResult = await ports.machineAccessAction({
@@ -110,11 +112,11 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                     const unavailable = grant?.audience.filter(member => member.readiness !== 'ready') ?? [];
                     const blocker = unavailable.find(member =>
                         member.readiness !== 'refused' || member.reason !== 'recipient_encryption_incompatible');
-                    if (result.readiness === 'refused' && grant?.readiness === 'refused' && unavailable.length && !blocker
+                    if (grant?.readiness === 'refused' && unavailable.length && !blocker
                         && roster.access.resourceMode === 'e2ee' && roster.custodian.accountId === account.accountId
                         && roster.access.accessState === 'ready') continue;
                     throw new MoveStopped('held', moveFailure(blocker?.reason ?? unavailable[0]?.reason
-                        ?? (result.readiness === 'key_pending' ? 'recipient_key_pending' : 'deployment_content_unavailable')));
+                        ?? 'deployment_content_unavailable'));
                 }
                 let copiedIndex = 0;
                 let copyFailure: MoveStopped | undefined;
@@ -187,10 +189,12 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                         if (!changed && !PROJECT_SOURCE_MOVE_CONTINUITY_FAILURES_V1.some(code => code === owner.error)) return owner;
                         return { kind: changed ? 'partial' : 'held', source: owner.current ?? source, childOperations, resourceEffects,
                             failure: { ...moveFailure(owner.error),
-                                ...(owner.effectAttempted === undefined ? {} : { effectAttempted: owner.effectAttempted }) } };
+                                ...(owner.effectAttempted === undefined ? {} : { effectAttempted: owner.effectAttempted }),
+                                ...(owner.details ? { details: owner.details } : {}) } };
                     }
                     changed = true;
                     source = owner.source;
+                    documentRecipientsAwaitingSignIn = owner.documentRecipientsAwaitingSignIn;
                 }
                 if (inventory.ciTokens.length > 0) {
                     if (!ports.revealApiToken || (ports.canRevealApiToken && !await ports.canRevealApiToken(context))) {
@@ -199,18 +203,12 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                     const contentEncryptionMode = await account.resolveAccountMode(context.signal);
                     const labelClient = createPrivateLabelClientForActionAccountContext(account);
                     const readPolicy = { kind: 'account-owned' as const, contentEncryptionMode };
-                    // Create root tokens before their children so reissued children link to the new parent,
-                    // and reveal every replacement before revoking any incumbent token.
-                    const orderedTokens = [...inventory.ciTokens].sort(
-                        (left, right) => (left.parentTokenId ? 1 : 0) - (right.parentTokenId ? 1 : 0),
-                    );
-                    const needsEncryptionAccess = orderedTokens.some(token => token.hasEncryptionAccess);
+                    const needsEncryptionAccess = inventory.ciTokens.some(token => token.hasEncryptionAccess);
                     const encryptionCurrentness = needsEncryptionAccess
                         ? await account.readBorrowedAccountEncryptionCurrentness(context.signal)
                         : null;
                     const reissuedTokenIds = new Map<string, string>();
-                    const revealedOldTokenIds: string[] = [];
-                    for (const token of orderedTokens) {
+                    for (const token of inventory.ciTokens) {
                         const openedLabel = await labelClient.open({
                             binding: accountApiTokenLabelBindingV1(token.tokenId),
                             label: token.label,
@@ -239,7 +237,10 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                                         serverIdentityId: account.serverIdentityId,
                                         accountId: account.accountId,
                                         tokenId: newTokenId,
-                                        ...(token.embedSessionRecipient && token.grant ? { limited: { expiresAt: token.expiresAt, request: account.request,
+                                        // The Home's row alone never becomes a signed rule: a limited token is replaced by its own statement.
+                                        ...(token.embedSessionRecipient || token.embedConfig || isApiTokenGrantRestrictedV1(token.grant) ? { limited: {
+                                            expiresAt: token.expiresAt, request: account.request,
+                                            replaces: { tokenId: token.tokenId, binding: token.embedSessionRecipient?.binding },
                                             grant: token.embedConfig ? withApiTokenApprovalSettingsV1(token.grant) : token.grant } } : {}),
                                         signal: context.signal,
                                     });
@@ -289,10 +290,9 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                             replacedTokenId: token.tokenId,
                         }, context).catch(() => false);
                         if (!revealed) throw new MoveStopped('held');
-                        revealedOldTokenIds.push(token.tokenId);
                     }
-                    // Revoke children before roots so revoking a root never cascades an un-revealed child.
-                    for (const oldTokenId of [...revealedOldTokenIds].reverse()) {
+                    // The reviewed retirement plan is child-first. Every replacement has been revealed.
+                    for (const oldTokenId of inventory.retiringCiTokenIds) {
                         AccountApiTokensRevokeActionOutputV1Schema.parse(await invoke('account.apiTokens.revoke', role('token-revoke', oldTokenId), {
                             tokenId: oldTokenId,
                         }));
@@ -331,7 +331,8 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                     source = removed.source;
                 }
                 if (source.owner?.kind !== 'team' || source.owner.teamId !== input.teamId) throw new MoveStopped('held');
-                return { kind: 'completed', source: { ...source, owner: source.owner }, childOperations, resourceEffects };
+                return { kind: 'completed', source: { ...source, owner: source.owner }, childOperations, resourceEffects,
+                    ...(documentRecipientsAwaitingSignIn ? { documentRecipientsAwaitingSignIn } : {}) };
             } catch (error) {
                 if (error instanceof ProjectSourceTeamMoveReadFailure) return error.result;
                 if (error instanceof MoveStopped) {

@@ -3,6 +3,14 @@ import { describe, expect, it } from 'vitest';
 import { AgentExecutionRunEventV1Schema } from './agentExecutionRunV1.js';
 
 describe('AgentExecutionRunEventV1Schema', () => {
+  it('preserves the provider checkpoint identifier exactly', () => {
+    const checkpoint = {
+      sequence: 2, runId: 'run-1', emittedAtMs: 2, kind: 'checkpoint', checkpointId: ' native-session ',
+    };
+    expect(AgentExecutionRunEventV1Schema.safeParse({ ...checkpoint, checkpointId: '   ' }).success).toBe(false);
+    expect(AgentExecutionRunEventV1Schema.parse(checkpoint)).toEqual(checkpoint);
+  });
+
   it('preserves a keyed authoritative output snapshot and rejects an unkeyed replacement', () => {
     const snapshot = {
       sequence: 2, runId: 'run-1', emittedAtMs: 2,

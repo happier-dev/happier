@@ -506,11 +506,12 @@ describe('useNewSessionActionOperationReconciliation', () => {
     });
 
     describe('approval of the launch', () => {
+        const executionScope = { serverId: 'server-b', accountId: 'account-b' };
         const spawnSuccess = projectSessionSpawnNewActionResultV1({
             type: 'success',
             disposition: 'created',
             sessionId: 'session-created',
-            executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
+            executionTarget: { serverId: 'server-b', machineId: 'machine-b' },
             organizationPlacement: { folderId: null, tagIds: [] },
             initialInput: { status: 'notRequested' },
         } as const);
@@ -528,8 +529,7 @@ describe('useNewSessionActionOperationReconciliation', () => {
                     authority: 'present_user',
                     surface: 'ui',
                     caller: { kind: 'host' },
-                    serverId: 'server-a',
-                    accountId: 'account-a',
+                    ...executionScope,
                     actionId: 'session.spawn_new',
                     requestId,
                 },
@@ -574,17 +574,23 @@ describe('useNewSessionActionOperationReconciliation', () => {
             await act(async () => {
                 hook.getCurrent().launchApproval.request(createActionApprovalContinuation({
                     artifactId: 'approval-spawn', actionId: 'session.spawn_new',
-                    expectedRequestId: 'request-1', scope: draftScope,
+                    expectedRequestId: 'request-1', scope: executionScope,
                     refreshAfterExecution: false, onSucceeded, onFailed,
                 }));
             });
             return { hook, onSucceeded, onFailed, ...callbacks };
         }
 
-        it('returns the approved result once to the incumbent creation completion without presenting or clearing itself', async () => {
+        it('reviews a different Home’s approval and returns its approved result once to the original launch', async () => {
+            const { Modal } = await import('@/modal');
+            const showReview = vi.spyOn(Modal, 'show').mockReturnValue('review-modal');
             const { hook, router, disableDraftPersistence, resetLaunchRequestId, onSucceeded, onFailed } = await renderWaitingLaunch();
 
-            expect(hook.getCurrent().launchApproval.pending).toEqual(expect.objectContaining({ artifactId: 'approval-spawn', serverId: 'server-a' }));
+            expect(hook.getCurrent().launchApproval.pending).toEqual({ artifactId: 'approval-spawn', serverId: 'server-b' });
+            await act(async () => { hook.getCurrent().launchApproval.notice?.onOpen(); });
+            expect(showReview).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                props: expect.objectContaining({ artifactId: 'approval-spawn', serverId: 'server-b' }),
+            }));
             expect(hook.getCurrent().isCreatingFromOperation).toBe(true);
             expect(router.replace).not.toHaveBeenCalled();
             expect(clearCapturedDraftMock).not.toHaveBeenCalled();

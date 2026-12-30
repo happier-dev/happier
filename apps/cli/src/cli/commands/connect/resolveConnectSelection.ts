@@ -4,6 +4,7 @@ import { resolveCanonicalAgentIdFromFlavor } from '@happier-dev/agents/resolveAg
 import { resolveCatalogAgentConnectedServiceIds } from '@/agent/catalog/registry';
 import { legacyServiceIdFor, localizedText, type ConnectTarget } from './help';
 import type { ConnectParsedOptions } from './parseConnectArgs';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type Mode = PluginConnectedAccountAuthenticationModeV2;
 
@@ -78,7 +79,7 @@ export function selectConnectMode(
   }
   const offered = targets.flatMap(target => target.descriptor.authentication.modes.map(mode => {
     const option = MODE_OPTIONS.find(({ fits }) => fits(mode))?.flag ?? `--mode ${mode.id}`;
-    return `  happier connect ${word} ${option}  ${localizedText(mode.title) || localizedText(target.descriptor.title)}`;
+    return `  ${readCliToolName()} connect ${word} ${option}  ${localizedText(mode.title) || localizedText(target.descriptor.title)}`;
   }));
   const refused = [...(options.modeId ? [`--mode ${options.modeId}`] : []), ...chosen.map(({ flag }) => flag)].join(' ');
   throw new Error([`${word} can't be connected with ${refused}. Use one of:`, ...new Set(offered)].join('\n'));

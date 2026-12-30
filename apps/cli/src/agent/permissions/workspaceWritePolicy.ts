@@ -4,7 +4,8 @@ import { resolve } from 'node:path';
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
 import { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { resolveHappierActionForMcpToolName } from '@/agent/tools/happierTools/resolveHappierActionForMcpToolName';
+import { isActionWorkspaceWriteV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { resolveHappierActionInvocation } from '@/agent/tools/happierTools/resolveHappierActionForMcpToolName';
 import { resolveAgentRequestKind } from './requestKind';
 import { isSharedPermissionSafeToolName, isSharedPermissionWriteLikeToolName } from './permissionTaxonomy';
 import { isReadingShellCommandAllowed } from './shellCommandAllowlist';
@@ -168,8 +169,10 @@ export function isWorkspaceWriteDeniedByRole(input: Readonly<{
     mcpEffectClass?: 'read' | 'write' | 'unknown';
 }>): boolean {
     if (input.workspaceWrites !== 'deny' || resolveAgentRequestKind(input.toolName) === 'user_action') return false;
-    const actionId = resolveHappierActionForMcpToolName({ toolName: input.toolName, input: input.toolInput });
-    if (actionId) return getActionSpec(actionId).workspaceWrite === true;
+    const invocation = resolveHappierActionInvocation({ toolName: input.toolName, input: input.toolInput });
+    if (invocation) {
+        return isActionWorkspaceWriteV1(getActionSpec(invocation.actionId), invocation.input, isReadOnlyWorkspaceShellCommand);
+    }
     if (input.mcpEffectClass !== undefined) return input.mcpEffectClass !== 'read';
     if (isSharedPermissionSafeToolName(input.toolName)) return false;
     const normalized = input.toolName.trim().toLowerCase();

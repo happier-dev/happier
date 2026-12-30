@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { z } from 'zod';
 import { indexedDB, IDBKeyRange } from 'fake-indexeddb';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import { GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID } from '@happier-dev/protocol/identity/githubApps';
@@ -35,6 +36,7 @@ import { getActiveServerAccountScope, captureActiveServerAccountScopeLifetime } 
 import { installConnectedAccountDescriptorProjection, retireConnectedAccountDescriptorProjection,
     getAccountConnectedServiceConfigurationMode, getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { apiSocket } from '@/sync/api/session/apiSocket';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
@@ -112,17 +114,25 @@ import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowMuta
     type ConnectedAccountCatalogRecordV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { ANTHROPIC_API_KEY_INPUT_SCHEMA } from '../../../../../../../packages/plugins/claude/src/connectedAccounts/anthropicRuntime';
 import { BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
+import * as bundledPluginEntries from '@/agents/registry/generatedBundledPluginEntries';
 import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { ConnectedServiceSetupPanel, type ConnectedServiceSetupCatalogEntry, type ConnectedServiceSetupTarget } from '../setup/ConnectedServiceSetupPanel';
 import { ConnectedServicesConnectMore } from '../setup/ConnectedServicesConnectMore';
 import { ConnectSheetContent } from '../setup/ConnectSheetContent';
 import { presentConnectSheet } from '../setup/ConnectedServiceSetupModal';
 import { ConnectedServicesSettingsView } from '../ConnectedServicesSettingsView';
+import { SessionConnectionAccounts } from '@/components/sessions/panes/SessionConnectionAccounts';
+import { TranscriptEventRow } from '@/components/sessions/transcript/events/TranscriptEventRow';
+import { SidebarUsagePopoverContent } from '@/components/navigation/shell/sidebarFooter/SidebarUsagePopoverContent';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { connectedServiceProfileKey } from '@/sync/domains/connectedServices/connectedServiceProfilePreferences';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { AppShellPluginUiProjectionProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { buildConnectedServicesIndexModel } from '../model/buildConnectedServicesIndexModel';
 import { buildConnectedAccountSettingsRoute } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
 import { getActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
+import { HappyError } from '@/utils/errors/errors';
 import { HappierChoiceField } from '@happier-dev/plugin-ui/presentation';
 import { resetConnectedMetadataCatalogEngineForTests } from '@/sync/engine/settings/connectedMetadataCatalogEngine';
 import { resetConnectedMetadataCatalogSnapshotsForTests } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
@@ -137,6 +147,8 @@ const platform = vi.hoisted(() => ({
     params: {} as Record<string, string | undefined>,
     confirm: vi.fn<IModal['confirm']>(async () => true),
     navigate: vi.fn(),
+    canGoBack: vi.fn(() => false),
+    back: vi.fn(),
     replace: vi.fn(),
     dismissTo: vi.fn(),
 }));
@@ -159,7 +171,7 @@ vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mock
 vi.mock('@/components/ui/popover', async (importOriginal) => (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
 vi.mock('expo-router', async () => {
     const mocked = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ params: () => platform.params }).module;
-    const router = { ...mocked.router, canGoBack: () => false, push: platform.navigate, replace: platform.replace, dismissTo: platform.dismissTo };
+    const router = { ...mocked.router, canGoBack: platform.canGoBack, back: platform.back, push: platform.navigate, replace: platform.replace, dismissTo: platform.dismissTo };
     return { ...mocked, router, useRouter: () => router };
 });
 vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
@@ -1008,7 +1020,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         let pending = true;
         handleControl = command => command.operation === 'listPendingAttempts'
             ? { status: 'pendingAttempts', attempts: pending ? [{ attemptId: 'first-reconnect', kind: 'oauth', modeId: 'oauth',
-                intent: 'reconnect', phase: 'awaitingOAuth', createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000 }] : [] }
+                intent: 'reconnect', reconnectAccountId: first.ref.accountId, phase: 'awaitingOAuth', createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000 }] : [] }
             : description;
         handleAuthentication = () => ({ status: 'awaitingOAuth', attemptId: 'first-reconnect',
             authorizationUrl: 'https://provider.example/authorize', callbackUrl: 'http://127.0.0.1:4000/auth/callback' });
@@ -1115,9 +1127,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
             account: saved.ref, expectedCredentialRevision: credentialRevision,
             cleanupGroupReferences: false,
         }]));
-        await vi.waitFor(() => expect(platform.replace, JSON.stringify({ rendered: screen.getTextContent(),
-            commands: controlCommands, paths: httpRequests.map(url => url.pathname),
-            bindings: purposeBoundary!.readBindings() })).toHaveBeenCalledWith(buildConnectedAccountSettingsRoute(savedService)));
+        await vi.waitFor(() => expect(platform.dismissTo).toHaveBeenCalledWith('/(app)/settings/connected-services'));
         expect(authenticationCommands).toEqual([]);
         await screen.unmount();
     });
@@ -1265,6 +1275,8 @@ describe('ConnectedAccountSetupController real ownership', () => {
         platform.os = 'web';
         platform.params = {};
         platform.navigate.mockClear();
+        platform.canGoBack.mockReset().mockReturnValue(false);
+        platform.back.mockClear();
         platform.replace.mockClear();
         platform.dismissTo.mockClear();
         platform.confirm.mockReset().mockResolvedValue(true);
@@ -1902,10 +1914,17 @@ describe('ConnectedAccountSetupController real ownership', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each(['controller', 'controller stale reconnect', 'controller multi-field reconnect', 'setup-panel', 'Gemini mixed panel', 'Gemini mixed sheet', 'Gemini native begin'] as const)('saves an explicitly Account-direct API key through the real %s draft and Action without reading or contacting a Machine', async surface => {
+    it.each([
+        'controller', 'controller stale reconnect', 'controller refreshed reconnect', 'controller multi-field reconnect',
+        'controller late inventory reconnect', 'controller CAS reconnect', 'panel refreshed reconnect', 'sheet refreshed reconnect',
+        'setup-panel', 'Gemini mixed panel', 'Gemini mixed sheet', 'Gemini native begin',
+    ] as const)('saves an explicitly Account-direct API key through the real %s draft and Action without reading or contacting a Machine', async surface => {
         const staleReconnect = surface === 'controller stale reconnect';
+        const casReconnect = surface === 'controller CAS reconnect';
         const multiFieldReconnect = surface === 'controller multi-field reconnect';
-        const reconnectCase = staleReconnect || multiFieldReconnect;
+        const refreshedReconnect = surface.endsWith('refreshed reconnect');
+        const lateInventoryReconnect = surface === 'controller late inventory reconnect';
+        const reconnectCase = surface.endsWith('reconnect');
         const controller = surface === 'controller' || reconnectCase;
         const gemini = surface.startsWith('Gemini');
         const draftService = gemini ? { pluginId: 'happier.agent.gemini', localId: 'gemini-account' } : service;
@@ -2026,7 +2045,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
                 revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null,
                 savedSecretResourceIds: held.savedSecretResourceIds,
             });
-            storage.getState().applyProfile({ ...storage.getState().profile, connectedAccountsV4: [viewed] });
+            storage.getState().applyProfile({ ...storage.getState().profile, connectedAccountsV4: lateInventoryReconnect ? [] : [viewed] });
             const material = SavedSecretResourceMaterialV1Schema.parse({
                 resourceId: resource.resourceId, encryptionMode: resource.encryptionMode, storedContent: resource.storedContent,
                 recipientEnvelope: null,
@@ -2038,7 +2057,10 @@ describe('ConnectedAccountSetupController real ownership', () => {
                 },
             });
             const newerRevision = 'csr_abcdefghijklmnopqrstuvwxyz';
+            let currentRevision = staleReconnect ? newerRevision : credentialRevision;
+            let profileUnavailable = false;
             const credentialReads: unknown[] = [];
+            const rejectedRevisions: string[] = [];
             const credentialWrites: Array<ReturnType<typeof QualifiedConnectedAccountCredentialMutationV4Schema.parse>> = [];
             const secretWrites: Array<ReturnType<typeof SharedSavedSecretUpdateInputV1Schema.parse>> = [];
             const beforeReconnectHttp = handleHttp;
@@ -2051,9 +2073,21 @@ describe('ConnectedAccountSetupController real ownership', () => {
                     triggerReads.push(JSON.parse(String(init?.body)));
                     return Response.json({ automations: [], nextCursor: null });
                 }
+                if (url.pathname === '/v1/account/profile') {
+                    if (profileUnavailable) return Response.json({}, { status: 503 });
+                    return Response.json({ ...storage.getState().profile,
+                        connectedAccountsV4: [{ ...viewed, credentialRevision: currentRevision }] });
+                }
                 if (url.pathname === '/v4/connect/qualified/credential') {
                     if (init?.method === 'POST') {
-                        credentialWrites.push(QualifiedConnectedAccountCredentialMutationV4Schema.parse(JSON.parse(String(init.body))));
+                        const write = QualifiedConnectedAccountCredentialMutationV4Schema.parse(JSON.parse(String(init.body)));
+                        if (casReconnect) currentRevision = newerRevision;
+                        if (write.expectedCredentialRevision !== currentRevision) {
+                            rejectedRevisions.push(write.expectedCredentialRevision ?? 'missing');
+                            return Response.json({ error: 'connect_credential_mutation_superseded', reason: 'credential_revision_mismatch',
+                                credentialRevision: currentRevision, configurationRevision: null }, { status: 409 });
+                        }
+                        credentialWrites.push(write);
                         return Response.json({ success: true, credentialRevision: newerRevision, configurationRevision: null });
                     }
                     credentialReads.push(parseQualifiedConnectedAccountV4StructuredQueryValue(
@@ -2061,7 +2095,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
                     ));
                     return Response.json({
                         ref: viewed.ref, authenticationModeId: viewed.authenticationModeId,
-                        revisionSemantics: 'revisioned', credentialRevision: staleReconnect ? newerRevision : credentialRevision,
+                        revisionSemantics: 'revisioned', credentialRevision: currentRevision,
                         configurationRevision: null, content: held.content, metadata: held.metadata,
                     });
                 }
@@ -2076,11 +2110,31 @@ describe('ConnectedAccountSetupController real ownership', () => {
             };
             onConnected.mockClear();
             const reconnect = await renderScreen(<InjectedAuthProvider credentials={null}>
-                <ConnectedAccountSetupController service={draftService} targetSelection={selection}
-                    panel={{ intent: { kind: 'reconnect', accountId: held.ref.accountId }, modeId: mode.id, onConnected, onCancel }} />
+                {surface === 'sheet refreshed reconnect' ? <ConnectSheetContent onClose={onCancel}
+                    request={{ intent: 'reconnect', service: draftService, account: held.ref, targetSelection: selection }}
+                    onResult={result => { if ('account' in result) onConnected(result.account); }} />
+                : surface === 'panel refreshed reconnect' ? <ConnectedServiceSetupPanel chrome="page" registry={registry}
+                    target={{ kind: 'reconnect', serviceKey, accountId: held.ref.accountId }} targetSelection={selection}
+                    catalog={[{ serviceKey, service: draftService, entry: registry.entries.find(entry => entry.service?.pluginId === draftService.pluginId) ?? null,
+                        legacyServiceId: null, label: 'Acme Work', usedBy: [], usedByAgentIds: [], connectedCount: 1, section: 'tools', canAdd: true }]}
+                    targetLocked onTargetChange={() => {}} onClose={onCancel} onConnected={ref => onConnected(ref)} />
+                : <ConnectedAccountSetupController service={draftService} targetSelection={selection}
+                    panel={{ intent: { kind: 'reconnect', accountId: held.ref.accountId }, modeId: mode.id, onConnected, onCancel }} />}
             </InjectedAuthProvider>);
             try {
+                const { sync } = await import('@/sync/sync');
+                if (lateInventoryReconnect) {
+                    expect(storage.getState().profile.connectedAccountsV4).toEqual([]);
+                    await act(async () => { await sync.refreshProfile(); });
+                }
                 await vi.waitFor(() => expect(reconnect.findHostByTestId('connected-account-manual:token')).not.toBeNull());
+                if (refreshedReconnect) {
+                    currentRevision = newerRevision;
+                    await act(async () => { await sync.refreshProfile(); });
+                    expect(storage.getState().profile.connectedAccountsV4).toContainEqual(
+                        expect.objectContaining({ ref: held.ref, credentialRevision: newerRevision }),
+                    );
+                }
                 await act(async () => {
                     reconnect.changeTextByTestId('connected-account-manual:token', 'replacement-key');
                     if (multiFieldReconnect) reconnect.changeTextByTestId('connected-account-manual:namespace', 'next-namespace');
@@ -2092,11 +2146,28 @@ describe('ConnectedAccountSetupController real ownership', () => {
                     || reconnect.findHostByTestId('connected-account:error') !== null).toBe(true));
                 const settled = JSON.stringify({ text: reconnect.getTextContent(), credentialReads,
                     credentialWriteCount: credentialWrites.length, secretWriteCount: secretWrites.length });
-                if (staleReconnect) {
+                if (staleReconnect || refreshedReconnect || casReconnect) {
+                    expect(credentialWrites.map(write => write.expectedCredentialRevision)).toEqual([]);
+                    expect(rejectedRevisions).toEqual(casReconnect ? [credentialRevision] : []);
                     expect(reconnect.getTextContent(), settled).toContain(t('connectedServices.errors.accountConfigurationChanged'));
-                    expect(credentialWrites).toEqual([]);
                     expect(secretWrites).toEqual([]);
                     expect(onConnected).not.toHaveBeenCalled();
+                    expect(reconnect.findHostByTestId('connected-account-manual:token')?.props.value).toBe('replacement-key');
+                    if (staleReconnect) {
+                        profileUnavailable = true;
+                        await reconnect.pressByTestIdAsync('connected-account:error:retry');
+                        await vi.waitFor(() => expect(reconnect.findHostByTestId('connected-account:error:retry')?.props.disabled).toBe(false));
+                        expect(reconnect.findHostByTestId('connected-account-manual:token')?.props.value).toBe('replacement-key');
+                        expect(credentialWrites).toEqual([]);
+                        profileUnavailable = false;
+                    }
+                    await reconnect.pressByTestIdAsync('connected-account:error:retry');
+                    await vi.waitFor(() => expect(reconnect.findHostByTestId('connected-account:error')).toBeNull());
+                    expect(reconnect.findHostByTestId('connected-account-manual:token')?.props.value).toBe('replacement-key');
+                    expect(credentialWrites).toEqual([]);
+                    await reconnect.pressByTestIdAsync('connected-account-manual:submit');
+                    await vi.waitFor(() => expect(onConnected).toHaveBeenCalledWith(held.ref));
+                    expect(credentialWrites).toEqual([expect.objectContaining({ expectedCredentialRevision: newerRevision })]);
                 } else {
                     expect(onConnected, settled).toHaveBeenCalledWith(held.ref);
                     // The held key changes only inside the credential write fenced by the viewed revision.
@@ -2110,12 +2181,12 @@ describe('ConnectedAccountSetupController real ownership', () => {
                     if (content?.t !== 'plain') throw new Error('Expected revised plain Account credential');
                     expect(parseQualifiedConnectedAccountCredentialPlaintextV1({ ref: held.ref, authenticationModeId: mode.id,
                         plaintext: content.v })).toEqual({
-                        v: 1, values: { namespace: 'next-namespace' },
+                        v: 1, values: multiFieldReconnect ? { namespace: 'next-namespace' } : {},
                         secretRefs: { token: formatSharedSavedSecretRefV1(resource.resourceId) },
                     });
                 }
                 expect(triggerReads).toEqual([]);
-                expect(credentialReads).toEqual([held.ref]);
+                expect(credentialReads).toEqual(refreshedReconnect || staleReconnect || casReconnect ? [held.ref, held.ref] : [held.ref]);
                 expect(promoted).toBe(resource);
             } finally { await reconnect.unmount(); }
         }
@@ -2356,6 +2427,157 @@ describe('ConnectedAccountSetupController real ownership', () => {
         await vi.waitFor(() => expect(authenticationCommands.filter(command => command.operation === 'beginConnect' && command.modeId === 'device')).toHaveLength(2));
     });
 
+    async function installDeviceAttemptJourney() {
+        const [{ captureLazyActionAccountContext }, { answerAttemptTransaction }, { createUiConnectedAccountAttemptTransactionApi },
+            { createUiConnectedAccountContent }, { getRandomBytes }, {
+                createConnectedAccountAttemptTransactionAdapters, createConnectedAccountAuthenticationAttemptOwner,
+                executeConnectedAccountAuthenticationCommand,
+            }] = await Promise.all([
+            import('@/sync/ops/actions/actionAccountContext'),
+            import('@/dev/testkit/fixtures/connectedAccountAuthentication'),
+            import('@/sync/ops/connectedAccounts/connectedAccountAttemptTransactions'),
+            import('@/sync/ops/connectedAccounts/connectedAccountContent'),
+            import('@/platform/cryptoRandom'),
+            import('@happier-dev/cli-common/connectedAccounts'),
+        ]);
+        const descriptor = PluginConnectedAccountAuthenticationModeV2Schema.parse({
+            id: 'device', kind: 'oauthDeviceCode', outcomeReconciliation: 'none',
+        });
+        const saved = ['first', 'second'].map(accountId => QualifiedConnectedAccountProfileV4Schema.parse({
+            ref: { service, accountId }, status: 'needs_reauth', authenticationModeId: descriptor.id,
+            revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null,
+        }));
+        installDescription({ ...described, accounts: saved, descriptor: { ...described.descriptor,
+            authentication: { defaultModeId: descriptor.id, modes: [descriptor] } } });
+        storage.getState().applyProfile({ ...profileDefaults, id: 'account-a', connectedAccountsV4: saved });
+
+        const captured = await captureLazyActionAccountContext(account.home.id);
+        const api = createUiConnectedAccountAttemptTransactionApi(captured);
+        const content = createUiConnectedAccountContent(captured);
+        const records: Parameters<typeof answerAttemptTransaction>[2] = new Map();
+        const previousHttp = handleHttp;
+        handleHttp = async (input, init) => await answerAttemptTransaction(new URL(String(input)), init, records)
+            ?? previousHttp(input, init);
+
+        const now = Date.now();
+        const firstExpiry = now + 60_000;
+        const transactions = createConnectedAccountAttemptTransactionAdapters({
+            api, randomBytes: getRandomBytes, now: () => now,
+            getMachineId: () => selection.selectedTarget!.machineId,
+            generatePkceCodes: async () => { throw new Error('Expected device authentication'); },
+            seal: payload => content.seal('attempt', undefined, payload),
+            open: async record => {
+                const opened = await content.openResult('attempt', undefined, record.content);
+                if (opened.status !== 'opened') throw new Error('Expected readable attempt contents');
+                return opened.value;
+            },
+        });
+        let attemptNumber = 0;
+        let challengeNumber = 0;
+        const createOwner = () => createConnectedAccountAuthenticationAttemptOwner({
+            now: () => now,
+            createAttemptId: () => `device-attempt-${++attemptNumber}`,
+            createAccountId: () => 'new-device-account',
+            oauth: transactions.oauth, attemptAddresses: transactions.address, deviceTransactions: transactions.device,
+            accounts: {
+                readExact: async ref => saved.some(item => item.ref.accountId === ref.accountId)
+                    ? { account: ref, authenticationModeId: descriptor.id, credentialRevision, configurationRevision: null }
+                    : null,
+            },
+            configuration: {
+                admit: async ({ service, mode }) => ({ status: 'ready',
+                    snapshot: { target: { kind: 'service', service, modeId: mode.id },
+                        revision: 'configuration-1', values: {}, getSecret: async () => null } }),
+                isCurrent: () => true,
+                destroyAttempt: () => {},
+            },
+            runtime: {
+                admit: async () => ({ service, descriptor, occurrenceId: 'generation-1',
+                    sourceCustody: { kind: 'managed', immutableGenerationId: 'artifact-1', installSource: 'archive' } }),
+                isCurrent: () => true,
+                invoke: async ({ operation }) => {
+                    if (operation.kind !== 'beginDevice') throw new Error('Expected a new device challenge');
+                    const number = ++challengeNumber;
+                    return { status: 'awaitingDeviceAuthorization', userCode: `CODE-${number}`,
+                        verificationUri: 'https://provider.example/device', pollIntervalMs: 120_000,
+                        expiresAtMs: firstExpiry + (number - 1) * 60_000 };
+                },
+            },
+            settlement: { settle: async () => { throw new Error('Expected an unfinished sign-in'); } },
+        });
+        let attempts = createOwner();
+        onTestFinished(() => attempts.dispose());
+        handleControl = async command => command.operation === 'listPendingAttempts'
+            ? { status: 'pendingAttempts', attempts: await attempts.selectResumableAttempts(await transactions.listPending(command.service)) }
+            : description;
+        handleAuthentication = command => executeConnectedAccountAuthenticationCommand({ attempts, command });
+
+        async function open(accountId?: string) {
+            if (!accountId) return renderScreen(element());
+            platform.params = { ...service, accountId };
+            return renderScreen(<InjectedAuthProvider credentials={account.credentials}><ConnectedAccountServiceView /></InjectedAuthProvider>);
+        }
+
+        return { first: saved[0]!, second: saved[1]!, firstExpiry, records, open,
+            reopenOwner() {
+                attempts.dispose();
+                attempts = createOwner();
+            },
+        };
+    }
+
+    it('restores a pending reconnect on its saved account and keeps a second account independent', async () => {
+        const { first, second, records, open, reopenOwner } = await installDeviceAttemptJourney();
+        const firstScreen = await open(first.ref.accountId);
+        await pressReadyAction(firstScreen, 'qualified-account-detail:signed-out-banner:sign-in-again');
+        await vi.waitFor(() => expect(firstScreen.getTextContent()).toContain('CODE-1'));
+        await firstScreen.unmount();
+        reopenOwner();
+
+        const secondScreen = await open(second.ref.accountId);
+        await vi.waitFor(() => expect(secondScreen.findHostByTestId('qualified-account-detail:signed-out-banner:sign-in-again')).not.toBeNull());
+        expect(secondScreen.findHostByTestId('qualified-account-detail:sign-in-pending')).toBeNull();
+        await pressReadyAction(secondScreen, 'qualified-account-detail:signed-out-banner:sign-in-again');
+        await vi.waitFor(() => expect(secondScreen.getTextContent()).toContain('CODE-2'));
+        await secondScreen.unmount();
+
+        const reopened = await open(first.ref.accountId);
+        await vi.waitFor(() => expect(reopened.findHostByTestId('qualified-account-detail:sign-in-pending:cancel')).not.toBeNull());
+        await reopened.pressByTestIdAsync('qualified-account-detail:sign-in-pending:cancel');
+        await vi.waitFor(() => expect([...records.keys()]).toEqual(['device-attempt-2']));
+    });
+
+    it.each(['connect', 'reconnect'] as const)('reopens the original device code and gets a fresh code after expiry for %s', async intent => {
+        const { first, firstExpiry, records, open } = await installDeviceAttemptJourney();
+        const target = intent === 'reconnect' ? first.ref.accountId : undefined;
+        const screen = await open(target);
+        await pressReadyAction(screen, target
+            ? 'qualified-account-detail:signed-out-banner:sign-in-again' : 'connected-account-device:start');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('CODE-1'));
+        await screen.unmount();
+
+        const reopened = await open(target);
+        if (target) {
+            await vi.waitFor(() => expect(reopened.findHostByTestId('qualified-account-detail:sign-in-pending:continue')).not.toBeNull());
+            await reopened.pressByTestIdAsync('qualified-account-detail:sign-in-pending:continue');
+        }
+        await vi.waitFor(() => expect(reopened.getTextContent()).toContain('CODE-1'));
+        const begin = target ? { operation: 'beginReconnect', account: first.ref } : { operation: 'beginConnect', service, modeId: 'device' };
+        expect(authenticationCommands.filter(command => command.operation === begin.operation)).toEqual([begin]);
+
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(firstExpiry + 1);
+        try {
+            await vi.waitFor(() => expect(reopened.findHostByTestId('connected-account-device:resume')).not.toBeNull(), { timeout: 2_500 });
+            await reopened.pressByTestIdAsync('connected-account-device:resume');
+            await vi.waitFor(() => expect(reopened.getTextContent()).toContain('CODE-2'));
+            expect([...records.keys()]).toEqual(['device-attempt-2']);
+            expect(authenticationCommands.filter(command => command.operation === begin.operation)).toEqual([begin, begin]);
+        } finally {
+            clock.mockRestore();
+            await reopened.unmount();
+        }
+    });
+
     it('keeps a signed-out account page around its resumed reconnect and cancels only the flow', async () => {
         const saved = QualifiedConnectedAccountProfileV4Schema.parse({ ref: { service, accountId: 'existing' },
             status: 'needs_reauth', authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision,
@@ -2366,7 +2588,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         storage.getState().applyProfile({ ...profileDefaults, id: 'account-a', connectedAccountsV4: [saved] });
         handleControl = command => command.operation === 'listPendingAttempts'
             ? { status: 'pendingAttempts', attempts: [{ attemptId: 'persisted-reconnect', kind: 'oauth', modeId: 'oauth',
-                intent: 'reconnect', phase: 'awaitingOAuth', createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000 }] }
+                intent: 'reconnect', reconnectAccountId: saved.ref.accountId, phase: 'awaitingOAuth', createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000 }] }
             : description;
         handleAuthentication = command => command.operation === 'cancel'
             ? { status: 'cancelled', attemptId: command.attemptId }
@@ -2412,7 +2634,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         storage.getState().applyProfile({ ...profileDefaults, id: 'account-a', connectedAccountsV4: [saved] });
         handleControl = command => command.operation === 'listPendingAttempts'
             ? { status: 'pendingAttempts', attempts: [{ attemptId: 'left-over', kind: 'manual', modeId: 'manual',
-                intent: 'connect', phase: 'awaitingManual', createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000 }] }
+                intent: 'reconnect', reconnectAccountId: saved.ref.accountId, phase: 'awaitingManual', createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000 }] }
             : description;
         handleAuthentication = command => command.operation === 'cancel'
             ? { status: 'cancelled', attemptId: command.attemptId }
@@ -2950,7 +3172,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         expect(JSON.stringify(screen.tree.toJSON())).not.toContain(JSON.stringify(t('connectedServicesSettings.accountMachineInvitation')));
     });
 
-    it('recovers an unavailable description through user retry without starting authentication first', async () => {
+    it('keeps a served description refusal until manual Retry after the App reconnects', async () => {
         let available = false;
         handleControl = (command) => command.operation === 'listPendingAttempts'
             ? { status: 'pendingAttempts', attempts: [] }
@@ -2959,10 +3181,78 @@ describe('ConnectedAccountSetupController real ownership', () => {
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account:error:retry')).not.toBeNull());
         expect(JSON.stringify(screen.tree.toJSON())).not.toContain('connected_account_service_description_unavailable');
         expect(authenticationCommands).toEqual([]);
+        const readsBeforeReconnect = controlCommands.filter(command => command.operation === 'describeService').length;
+
         available = true;
+        await act(async () => publishHomeAccountChange(getActiveServerSnapshot().serverId, undefined, {
+            source: 'connected', changesCatchUp: true,
+        }));
+        await flushHookEffects();
+
+        expect(screen.findHostByTestId('connected-account:error:retry')).not.toBeNull();
+        expect(controlCommands.filter(command => command.operation === 'describeService')).toHaveLength(readsBeforeReconnect);
         await screen.pressByTestIdAsync('connected-account:error:retry');
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token')).not.toBeNull());
         expect(screen.findHostByTestId('connected-account:error')).toBeNull();
+        expect(controlCommands.filter(command => command.operation === 'describeService')).toHaveLength(readsBeforeReconnect + 1);
+    });
+
+    it('retries an endpoint-offline description when the App publishes its Home reconnect', async () => {
+        let available = false;
+        handleControl = (command) => {
+            if (command.operation === 'listPendingAttempts') return { status: 'pendingAttempts', attempts: [] };
+            if (!available) throw new HappyError('server_unreachable', false, { kind: 'network', code: 'endpoint_offline' });
+            return description;
+        };
+        const screen = await renderScreen(element());
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account:error:retry')).not.toBeNull());
+        const readsBeforeReconnect = controlCommands.filter(command => command.operation === 'describeService').length;
+
+        available = true;
+        await act(async () => publishHomeAccountChange(getActiveServerSnapshot().serverId, undefined, {
+            source: 'connected', changesCatchUp: true,
+        }));
+
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token')).not.toBeNull());
+        expect(screen.findHostByTestId('connected-account:error')).toBeNull();
+        expect(controlCommands.filter(command => command.operation === 'describeService')).toHaveLength(readsBeforeReconnect + 1);
+        expect(authenticationCommands).toEqual([]);
+    });
+
+    it('lets a newer refusal supersede an older endpoint-offline reconnect failure', async () => {
+        let response: 'offline' | 'refused' | 'available' = 'offline';
+        handleControl = (command) => {
+            if (command.operation === 'listPendingAttempts') return { status: 'pendingAttempts', attempts: [] };
+            if (response === 'offline') return { status: 'unavailable', code: 'endpoint_offline' };
+            if (response === 'refused') {
+                throw new HappyError('request_refused', false, {
+                    kind: 'server', code: 'connected_account_service_description_unavailable',
+                });
+            }
+            return description;
+        };
+        const screen = await renderScreen(element());
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account:error:retry')).not.toBeNull());
+        const readsBeforeReconnect = controlCommands.filter(command => command.operation === 'describeService').length;
+
+        response = 'refused';
+        await act(async () => publishHomeAccountChange(getActiveServerSnapshot().serverId, undefined, {
+            source: 'connected', changesCatchUp: true,
+        }));
+        await vi.waitFor(() => expect(controlCommands.filter(command => command.operation === 'describeService'))
+            .toHaveLength(readsBeforeReconnect + 1));
+
+        response = 'available';
+        await act(async () => publishHomeAccountChange(getActiveServerSnapshot().serverId, undefined, {
+            source: 'connected', changesCatchUp: true,
+        }));
+        await flushHookEffects();
+
+        expect(screen.findHostByTestId('connected-account:error:retry')).not.toBeNull();
+        expect(controlCommands.filter(command => command.operation === 'describeService')).toHaveLength(readsBeforeReconnect + 1);
+        await screen.pressByTestIdAsync('connected-account:error:retry');
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account:error')).toBeNull());
+        expect(controlCommands.filter(command => command.operation === 'describeService')).toHaveLength(readsBeforeReconnect + 2);
     });
 
     it('says the sign-in could not load when its description fails without a typed reason', async () => {
@@ -3598,6 +3888,131 @@ describe('ConnectedAccountSetupController real ownership', () => {
         await screen.unmount();
     });
 
+    it.each([
+        { entry: 'Session accounts', catalog: 'one service' },
+        { entry: 'Session accounts', catalog: 'several services' },
+        { entry: 'transcript repair', catalog: 'one service' },
+        { entry: 'transcript repair', catalog: 'several services' },
+        { entry: 'sidebar sign-in', catalog: 'several services' },
+        { entry: 'explicit add', catalog: 'several services' },
+    ] as const)('submits the intended account from $entry with $catalog', async ({ entry, catalog }) => {
+        if (catalog === 'one service') {
+            // Use an external-only plugin inventory. The real registry and sheet still build the catalog.
+            vi.spyOn(bundledPluginEntries, 'BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS', 'get').mockReturnValue({});
+        }
+        await seedConnectedServicesPage();
+        const native = await import('react-native');
+        vi.spyOn(native, 'useWindowDimensions').mockReturnValue({ width: 1440, height: 900, scale: 1, fontScale: 1 });
+
+        const serviceKey = buildQualifiedPluginContributionKey(service);
+        const ref = { service, accountId: 'work-account' };
+        const accounts = ['other-account', ref.accountId].map(accountId => QualifiedConnectedAccountProfileV4Schema.parse({
+            ref: { service, accountId }, status: 'needs_reauth', authenticationModeId: 'manual',
+            revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null,
+        }));
+        installDescription({ ...described, accounts });
+        const profile = { ...storage.getState().profile, connectedAccountsV4: accounts };
+        storage.getState().applyProfile(profile);
+        const previousHttp = handleHttp;
+        handleHttp = async (url, init) => new URL(String(url)).pathname === '/v1/account/profile'
+            ? Response.json(profile) : previousHttp(url, init);
+
+        const serverId = account.home.id;
+        const session = createSessionFixture({ id: 'reconnect-session', serverId });
+        const sessions = storage.getState().sessions;
+        storage.setState({ sessions: { ...sessions, [session.id]: { ...session, metadata: {
+            ...session.metadata!,
+            connectedServices: { v: 2, bindingsByServiceId: {
+                [serviceKey]: { source: 'connected', selection: 'profile', profileId: ref.accountId },
+            } },
+        } } } });
+        onTestFinished(() => { storage.setState({ sessions }); });
+
+        handleAuthentication = () => ({ status: 'unavailable', code: 'plugin_setup_unavailable' });
+        const add = entry === 'explicit add';
+        const source = entry === 'Session accounts' ? {
+            element: <SessionConnectionAccounts address={{ sessionId: session.id, serverId }} active />,
+            action: `session-connections.sign-in:${serviceKey}`,
+        } : entry === 'transcript repair' ? {
+            element: <TranscriptEventRow sessionId={session.id} serverId={serverId} event={{
+                type: 'connected-service-runtime-auth-recovery', status: 'cancelled', terminal: true,
+                serviceId: serviceKey, profileId: ref.accountId, groupId: 'pool-routing-id',
+                diagnostic: {
+                    code: 'connected_service_credential_reconnect_required', failurePhase: 'runtime_auth_recovery',
+                    source: 'runtime_auth_recovery', serviceId: serviceKey, retryable: false, suggestedActions: ['reconnect_profile'],
+                },
+            }} />,
+            action: 'transcript-event-reconnect-account',
+        } : {
+            element: <SidebarUsagePopoverContent close={() => {}} maxHeight={520} />,
+            action: `sidebar-usage-sign-in-again-${connectedServiceProfileKey({
+                serviceId: serviceKey, profileId: ref.accountId,
+            })}`,
+        };
+        const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}>
+            <ModalProvider>{!add ? source.element : null}</ModalProvider>
+        </InjectedAuthProvider>);
+        try {
+            if (add) {
+                await act(async () => { void presentConnectSheet({ intent: 'add', service, account: ref }); });
+            } else {
+                await vi.waitFor(() => expect(screen.findHostByTestId(source.action)).not.toBeNull());
+                await screen.pressByTestIdAsync(source.action);
+            }
+            const tokenInput = 'connected-account-manual:token';
+            const catalogContinue = 'connected-service-setup:catalog-continue';
+            await vi.waitFor(() => expect(Boolean(screen.findHostByTestId(tokenInput) ?? screen.findHostByTestId(catalogContinue))
+                || authenticationCommands.length > 0).toBe(true));
+            expect(Boolean(screen.findHostByTestId(catalogContinue)), 'opens the selected account directly').toBe(false);
+            if (screen.findHostByTestId(tokenInput)) {
+                await act(async () => screen.changeTextByTestId(tokenInput, 'fixture-token'));
+                await screen.pressByTestIdAsync('connected-account-manual:submit');
+            }
+            await vi.waitFor(() => expect(authenticationCommands).toEqual([
+                add ? { operation: 'beginConnect', service, modeId: 'manual' } : { operation: 'beginReconnect', account: ref },
+            ]));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('shows a refusal when a previous computer rejects an inline secret removal', async () => {
+        waiveConfigurationConfirmation();
+        const ref = { service, accountId: 'account-1' };
+        const target = { kind: 'account' as const, account: ref, modeId: 'oauth' };
+        installDescription({ ...described, accounts: [{ ref, status: 'needs_reauth', authenticationModeId: 'oauth',
+            revisionSemantics: 'revisioned', credentialRevision, configurationReady: false, configurationRevision: 'config-1', scopes: [] }],
+            descriptor: { ...described.descriptor, authentication: { defaultModeId: 'oauth', modes: [configuredMode] } },
+        });
+        // The predecessor computer validates the request before dispatching it to the owner.
+        const predecessorSecretValues = z.record(z.string().trim().min(1).max(128), z.string().min(1).max(64 * 1024));
+        handleControl = command => {
+            if (command.operation === 'listPendingAttempts') return { status: 'pendingAttempts', attempts: [] };
+            if (command.operation === 'readConfiguration') return { ...configurationReply, target };
+            if (command.operation === 'replaceConfiguration') predecessorSecretValues.parse(command.secretValues);
+            return description;
+        };
+        handleAuthentication = () => ({ status: 'configurationRequired', attemptId: 'attempt-1', target, missingFieldIds: [] });
+        await installNativeConfigurationAttemptBoundary();
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+            <ConnectedAccountSetupController service={service} targetSelection={selection}
+                panel={{ intent: { kind: 'reconnect', accountId: ref.accountId }, onConnected, onCancel }} />
+        </InjectedAuthProvider>);
+        const remove = 'connected-account-configuration:secret:clear';
+        await vi.waitFor(() => expect(screen.findHostByTestId(remove)).not.toBeNull());
+        await screen.pressByTestIdAsync(remove);
+        await screen.pressByTestIdAsync('connected-account-configuration:save');
+
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account:error')).not.toBeNull());
+        expect(screen.findHostByTestId('connected-account-configuration:secret')?.props.placeholder).toBe(t('common.notProvided'));
+        expect(controlCommands.filter(command => command.operation === 'replaceConfiguration')).toEqual([
+            { operation: 'replaceConfiguration', target: { kind: 'account', account: ref }, expectedRevision: 'config-1',
+                values: { endpoint: 'https://old.example' }, secretValues: { secret: null } },
+        ]);
+        expect(authenticationCommands.some(command => command.operation === 'continueConnect')).toBe(false);
+        expect(onConnected).not.toHaveBeenCalled();
+    });
+
     it('reconnects and continues only the requested qualified account after its configuration commit', async () => {
         waiveConfigurationConfirmation();
         const ref = { service, accountId: 'account-1' };
@@ -4001,6 +4416,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         const screen = await focusedScreen(false, true);
         try {
             await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-configuration:endpoint')).not.toBeNull());
+            expect(screen.getTextContent()).toContain(t('connectedServices.account.configurationSignInAgain'));
             await act(async () => screen.changeTextByTestId('connected-account-configuration:endpoint', 'https://new.example'));
             await screen.pressByTestIdAsync('connected-account-configuration:save');
             const title = t('connectedServices.account.configurationUpdatedTitle');
@@ -4302,6 +4718,36 @@ describe('ConnectedAccountSetupController real ownership', () => {
         expect(controlCommands.filter((command) => command.operation === 'revokeAccount')).toEqual([]);
     });
 
+    it('shows the Muse probe refusal and retries from the same account detail', async () => {
+        const saved = QualifiedConnectedAccountProfileV4Schema.parse({ ref: { service, accountId: 'account-1' },
+            status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned', credentialRevision,
+            configurationReady: true, configurationRevision: null });
+        installDescription({ ...described, descriptor: { ...described.descriptor, capabilities: ['connectionTest'] }, accounts: [] });
+        storage.getState().applyProfile({ ...profileDefaults, id: 'account-a', connectedAccountsV4: [saved] });
+        const nativeControl = handleControl;
+        const reason = 'Muse returned HTTP 403 for the connection check.';
+        let refused = true;
+        handleControl = command => command.operation === 'testConnection'
+            ? { status: 'connectionTested', result: refused
+                ? { status: 'networkUnavailable', code: 'muse_test_http_403', reason }
+                : { status: 'ok' } }
+            : nativeControl(command);
+        const screen = await focusedScreen(true);
+        const testButton = 'qualified-account-detail:action:test-connection';
+        await vi.waitFor(() => expect(screen.findHostByTestId(testButton)).not.toBeNull());
+        await screen.pressByTestIdAsync(testButton);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(reason));
+        expect(screen.findHostByTestId(testButton)?.props.accessibilityState?.disabled).toBe(false);
+
+        refused = false;
+        await screen.pressByTestIdAsync(testButton);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('connectedServicesSettings.testConnectionSucceeded'));
+        expect(controlCommands.filter(command => command.operation === 'testConnection')).toEqual([
+            { operation: 'testConnection', account: saved.ref },
+            { operation: 'testConnection', account: saved.ref },
+        ]);
+    });
+
     it('tests the focused account through the shared Sign-in Action, then explains unsupported', async () => {
         const saved = QualifiedConnectedAccountProfileV4Schema.parse({ ref: { service, accountId: 'account-1' },
             status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned', credentialRevision,
@@ -4412,9 +4858,11 @@ describe('ConnectedAccountSetupController real ownership', () => {
         const bindings = seedPurposeDefaults({ kind: 'account', account: targetAccount.ref }, actionsSettingsV1);
         installDescription({ ...described, accounts: [targetAccount] });
         const approvals = installApprovalBoundary();
+        const revocationInstruction = 'Revoke the Acme key at https://acme.example/keys.';
         handleControl = command => command.operation === 'revokeAccount'
-            ? { status: 'revoked', account: targetAccount.ref, remoteStatus: 'remoteUnsupported' }
+            ? { status: 'revoked', account: targetAccount.ref, remoteStatus: 'remoteUnsupported', revocationInstruction }
             : command.operation === 'listPendingAttempts' ? { status: 'pendingAttempts', attempts: [] } : description;
+        vi.mocked(Modal.alertAsync).mockClear();
         platform.confirm.mockResolvedValue(accepted);
         const screen = await focusedScreen();
         await vi.waitFor(() => expect(screen.findHostByTestId('qualified-account-detail:action:disconnect')).not.toBeNull());
@@ -4427,7 +4875,13 @@ describe('ConnectedAccountSetupController real ownership', () => {
             operation: 'revokeAccount', account: targetAccount.ref, cleanupGroupReferences: false,
             expectedCredentialRevision: credentialRevision,
         }] : []);
-        if (!accepted) {
+        if (accepted) {
+            expect(Modal.alertAsync).toHaveBeenCalledWith(
+                t('connectedServicesSettings.detailAccountRemoved'),
+                [revocationInstruction, t('connectedServicesSettings.detailRemoveSavedSecretCleanupIncomplete')].join('\n\n'),
+            );
+        } else {
+            expect(Modal.alertAsync).not.toHaveBeenCalled();
             expect(purposeBoundary!.readBindings()).toEqual(bindings);
             expect(screen.findHostByTestId('qualified-account-detail')).not.toBeNull();
         }
@@ -4563,11 +5017,15 @@ describe('ConnectedAccountSetupController real ownership', () => {
         { outcome: 'declined', poolCount: 0, fromOverflow: false, unnamed: false },
         { outcome: 'declined', poolCount: 0, fromOverflow: true, unnamed: false },
         { outcome: 'declined', poolCount: 0, fromOverflow: false, unnamed: true },
-    ] as const)('settles exact account removal after confirmation ($outcome, $poolCount loaded pools, overflow: $fromOverflow, unnamed: $unnamed)', async ({ outcome, poolCount, fromOverflow, unnamed }) => {
+        { outcome: 'declined', poolCount: 0, fromOverflow: false, unnamed: false, apiKey: true },
+    ] as const)('settles exact account removal after confirmation ($outcome, $poolCount loaded pools, overflow: $fromOverflow, unnamed: $unnamed)', async (scenario) => {
+        const { outcome, poolCount, fromOverflow, unnamed } = scenario;
+        const apiKey = 'apiKey' in scenario;
         const targetAccount: QualifiedConnectedAccountProfileV4 = {
             ref: { service, accountId: 'account-1' }, status: 'connected', authenticationModeId: 'manual',
             revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null, scopes: [],
             ...(unnamed ? {} : { displayName: 'Work account' }),
+            ...(apiKey ? { accessMode: 'apiKey' } : {}),
         };
         const otherAccount = { ...targetAccount, ref: { service, accountId: 'account-2' }, ...(unnamed ? {} : { displayName: 'Personal account' }) };
         const group = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1,
@@ -4632,7 +5090,8 @@ describe('ConnectedAccountSetupController real ownership', () => {
                         // Two unnamed keys: the question names the one this page shows.
                         ? t('connectedServicesCollection.accountLabelNumbered', { service: 'Acme Work', number: 2 }) : 'Work account' }),
                 t('connectedServicesSettings.detailRemoveSavedSecrets'),
-                t('connectedServicesSettings.detailRemoveProviderSignOut', { provider: 'Acme' })].join('\n\n'),
+                apiKey ? t('connectedServicesSettings.detailRemoveProviderKeyRevocation', { provider: 'Acme' })
+                    : t('connectedServicesSettings.detailRemoveProviderSignOut', { provider: 'Acme' })].join('\n\n'),
             { confirmText: 'connectedServicesSettings.detailRemoveAccount', cancelText: 'common.cancel', destructive: true },
         );
         expect(controlCommands.filter((command) => command.operation === 'revokeAccount')).toEqual(
@@ -4667,7 +5126,8 @@ describe('ConnectedAccountSetupController real ownership', () => {
             .toEqual(outcome === 'revoked' ? bindings.slice(2) : bindings));
     });
 
-    it('cleans only the exact account group references on Account-only removal without a post-success modal', async () => {
+    it('returns to Credentials after Account-only removal with Saved Secrets in the back stack', async () => {
+        platform.canGoBack.mockReturnValue(true);
         await seedConnectedServicesPage();
         const saved = QualifiedConnectedAccountProfileV4Schema.parse({ ref: { service, accountId: 'account-1' },
             status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned', credentialRevision,
@@ -4730,9 +5190,45 @@ describe('ConnectedAccountSetupController real ownership', () => {
         expect(platform.confirm).toHaveBeenCalledWith('connectedServicesSettings.detailRemoveAccount',
             expect.stringContaining(t('connectedServicesSettings.detailRemovePresets', { names: 'Build box' })), expect.any(Object));
         expect(Modal.alert).not.toHaveBeenCalled();
-        await vi.waitFor(() => expect(platform.replace).toHaveBeenCalled());
+        await vi.waitFor(() => expect(platform.dismissTo).toHaveBeenCalledWith('/(app)/settings/connected-services'));
+        expect(platform.back).not.toHaveBeenCalled();
         expect(authenticationCommands).toEqual([]);
         expect(controlCommands.filter(command => command.operation !== 'describeService')).toEqual([]);
+    });
+
+    it('keeps the pool visible while a sign-in started elsewhere is pending', async () => {
+        const { open, reopenOwner } = await installDeviceAttemptJourney();
+        const signIn = await open();
+        await pressReadyAction(signIn, 'connected-account-device:start');
+        await vi.waitFor(() => expect(signIn.getTextContent()).toContain('CODE-1'));
+        await signIn.unmount();
+        reopenOwner();
+
+        const group = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1,
+            ref: { service, groupId: 'work-pool' }, incarnation: 'pool-life', displayName: 'Work pool',
+            policy: {}, activeConnectedAccountId: null, generation: 1, runtimeStateRevision: 0,
+            state: {}, createdAt: 0, updatedAt: 0, members: [] });
+        resetServerFeaturesClientForTests();
+        primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({
+            features: { connectedServices: { enabled: true, accountGroups: { enabled: true } } },
+            capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 }, credentialDelete: { revisionGuard: false } } },
+        }) } });
+        const previousHttp = handleHttp;
+        handleHttp = async (input, init) => new URL(String(input)).pathname === '/v4/connect/qualified/groups'
+            ? Response.json({ groups: [group] })
+            : previousHttp(input, init);
+        await publishServedPoolGroups();
+
+        const page = () => <InjectedAuthProvider credentials={account.credentials}><ConnectedAccountServiceView /></InjectedAuthProvider>;
+        platform.params = { ...service, groupId: group.ref.groupId };
+        const pool = await renderScreen(page());
+        await flushHookEffects({ cycles: 8, turns: 8 });
+        expect(pool.findHostByTestId('connected-services-pool-detail:delete'), pool.getTextContent()).not.toBeNull();
+        await pool.unmount();
+
+        const resumedSignIn = await open();
+        await vi.waitFor(() => expect(resumedSignIn.getTextContent()).toContain('CODE-1'));
+        await resumedSignIn.unmount();
     });
 
     it('opens Account pool detail without choosing a machine', async () => {
@@ -4832,8 +5328,16 @@ describe('ConnectedAccountSetupController real ownership', () => {
             if (request.pathname === '/v4/connect/qualified/group' && init?.method === 'PATCH') {
                 const mutation = QualifiedConnectedAccountGroupPatchV4Schema.parse(JSON.parse(String(init.body)));
                 expect(mutation.expectedGeneration).toBe(group.generation);
-                group = { ...group, generation: group.generation + 1, policy: mutation.policy ?? group.policy,
-                    displayName: mutation.displayName === undefined ? group.displayName : mutation.displayName };
+                group = {
+                    ...group,
+                    generation: group.generation + 1,
+                    policy: {
+                        ...group.policy,
+                        ...mutation.policy,
+                        switchOn: { ...group.policy.switchOn, ...mutation.policy?.switchOn },
+                    },
+                    displayName: mutation.displayName === undefined ? group.displayName : mutation.displayName,
+                };
                 return Response.json({ group });
             }
             if (request.pathname === '/v4/connect/qualified/group/active-account' && init?.method === 'POST') {

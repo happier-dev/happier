@@ -6,6 +6,7 @@ import {
     resolveExecutionRunLaunchTitle,
     createInteractiveExecutionRunDraftDetailsTab,
     createComparisonReviewExecutionRunDraftDetailsTab,
+    createExecutionRunLauncherDetailsTab,
     resolveExecutionRunLauncherIntent,
 } from './executionRunLauncherModel';
 
@@ -18,11 +19,25 @@ describe('execution Run conversation details resources', () => {
             .toEqual({ kind: 'executionRunLauncher', intent: 'review', sessionId: null,
                 workspace: { machineId: 'machine-a', cwd: '/work' }, comparisonReview });
     });
+    it('keeps the starts of two comparisons as two tabs, and the same comparison as one', () => {
+        const start = (comparison: { kind: 'workingTree' } | { kind: 'branch'; base: string; head: string }) =>
+            createComparisonReviewExecutionRunDraftDetailsTab({ cwd: '/work', comparison, scopeLabel: 'Changes', defaultWalkthrough: false }).key;
+        expect(start({ kind: 'branch', base: 'main', head: 'HEAD' })).not.toBe(start({ kind: 'workingTree' }));
+        expect(start({ kind: 'workingTree' })).toBe(start({ kind: 'workingTree' }));
+        expect(start({ kind: 'workingTree' })).not.toBe(createExecutionRunLauncherDetailsTab('review').key);
+    });
     it('retains the authorized evidence Session when a Workspace starts a private comparison', () => {
         const comparisonReview = { cwd: '/work', comparison: { kind: 'session' as const },
             scopeLabel: 'Session changes', defaultWalkthrough: true };
         expect(createComparisonReviewExecutionRunDraftDetailsTab(comparisonReview, undefined, 'evidence-session').resource)
             .toMatchObject({ sessionId: 'evidence-session', comparisonReview });
+    });
+    it('keeps uncaptured Project review tabs separate for two evidence Sessions in the same folder', () => {
+        const comparisonReview = { cwd: '/work', comparison: { kind: 'session' as const },
+            scopeLabel: 'Session changes', defaultWalkthrough: true };
+        const open = (sessionId: string) => createComparisonReviewExecutionRunDraftDetailsTab(comparisonReview, undefined, sessionId);
+        expect(open('session-a').key).not.toBe(open('session-b').key);
+        expect(open('session-a').key).toBe(open('session-a').key);
     });
     it('preserves detached Machine authority when a launcher becomes a known Run with recovery', () => {
         expect(createExecutionRunDetailsTab('run_1', { retryInputLocalId: 'input_1' }, 'Question', {

@@ -116,6 +116,8 @@ export function WidgetSheetShell(props: Readonly<{
     title: string;
     /** Draws the sheet's own header: the title, this quiet fact beside it, and Done. */
     heading?: Readonly<{ meta?: string; doneTestID?: string }>;
+    /** The sheet changes the card behind it: the page stays clear, without the frost. */
+    pageInView?: boolean;
     onRequestClose: () => void;
     testID: string;
     children: React.ReactNode;
@@ -134,7 +136,7 @@ export function WidgetSheetShell(props: Readonly<{
         <BaseModal
             visible
             placement="bottom"
-            showBackdrop
+            showBackdrop={!props.pageInView}
             accessibilityLabel={props.title}
             onClose={props.onRequestClose}
         >
@@ -192,6 +194,8 @@ export function WidgetFlowShell(props: Readonly<{
     title: string;
     width?: number;
     placement?: 'top' | 'bottom';
+    /** The flow changes the card it was opened from, so a phone sheet leaves the page clear. */
+    pageInView?: boolean;
     onRequestClose: () => void;
     testID: string;
     children: React.ReactNode;
@@ -203,7 +207,7 @@ export function WidgetFlowShell(props: Readonly<{
     const body = <WidgetFlowBodySlot mount={retained.mount} />;
     return <>
         {phone ? (
-            <WidgetSheetShell title={props.title} onRequestClose={props.onRequestClose} testID={`${props.testID}.sheet`}>{body}</WidgetSheetShell>
+            <WidgetSheetShell title={props.title} pageInView={props.pageInView} onRequestClose={props.onRequestClose} testID={`${props.testID}.sheet`}>{body}</WidgetSheetShell>
         ) : (
             <AnchoredWidgetShell anchorRef={props.anchorRef} placement={props.placement} width={props.width ?? WIDGET_FLOW_WIDTH_PX.panel}
                 onRequestClose={props.onRequestClose}>{body}</AnchoredWidgetShell>

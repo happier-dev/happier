@@ -170,8 +170,13 @@ describe('Triage activation', () => {
     const contributor = await createPluginTestkit({ manifest: definition.manifest, module: definition });
     const invoker = createTestkitActionInvoker({ spawn: [mode === 'spawnRefused'
       ? { type: 'error', code: 'permission_denied', retryable: false } : spawnSuccess()] });
+    const takes: JsonValue[] = [];
     const actions = { execute: async (id: string, input: JsonValue) => {
       if (id === 'projects.list') return { items: [], truncated: false };
+      if (id === 'tasks.internal.create') {
+        takes.push(input);
+        return { status: 'applied', scope: { serverId: 'server-a', accountId: 'account-a' }, todo: { id: 'outside-task', version: 1 } };
+      }
       if (id === 'session.spawn_new' || id === 'session.message.send' || id === 'session.open') {
         return invoker.execute(id, PLUGIN_ACTION_INPUT_SCHEMAS[id].parse(input));
       }
@@ -196,9 +201,14 @@ describe('Triage activation', () => {
         if (mode === 'spawnRefused') {
           expect(rows).toHaveLength(0);
           expect(result).toMatchObject({ status: 'single', result: { type: 'creationFailed', failureCode: 'permission_denied' } });
+          expect(takes).toEqual([]);
         } else {
           expect(rows).toHaveLength(1);
           expect(result).toMatchObject({ status: 'single', result: { type: 'opened', sessionId: 'session-a', linkTag: rows[0]!.rowId } });
+          expect(takes).toEqual([expect.objectContaining({
+            fields: expect.objectContaining({ about: entryRef }),
+            claim: expect.objectContaining({ kind: 'take', attemptBinding: { sessionId: 'session-a' } }),
+          })]);
         }
       }, TRIAGE_PLUGIN, actions, { plugin: contributor, descriptor: fixture.descriptor });
     } finally { await contributor.dispose(); }
@@ -287,8 +297,9 @@ describe('Triage activation', () => {
       const authored = sent.attachments?.[0]?.value;
       const value = authored !== null && typeof authored === 'object' && 'value' in authored ? authored.value : undefined;
       const evidence = readTriageComposerForgeEvidenceV1(value);
-      expect(evidence?.items).toHaveLength(1);
-      expect(JSON.parse(evidence!.items[0]!.text)).toEqual({ notice, recordedAt: 1,
+      expect(evidence?.items).toHaveLength(2);
+      expect(evidence!.items[0]!.text).toBe('Busy CPU');
+      expect(JSON.parse(evidence!.items[1]!.text)).toEqual({ notice, recordedAt: 1,
         artifactRevision: { headerVersion: 1, bodyVersion: 1 },
         read: { actionId: 'artifact.get', input: { artifactId: 'resource-notice' } } });
       expect(JSON.stringify(sent)).not.toContain('cpu_busy');

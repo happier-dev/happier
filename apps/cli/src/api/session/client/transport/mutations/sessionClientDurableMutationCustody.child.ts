@@ -334,7 +334,7 @@ async function runDaemonRecovery(args: readonly string[]): Promise<void> {
 }
 
 async function runWaitCancel(args: readonly string[], restart: boolean): Promise<void> {
-    const [sessionId, boundaryPath, resultPath] = args;
+    const [sessionId, boundaryPath, resultPath, account] = args;
     if (!sessionId || !boundaryPath || !resultPath) throw new Error('Missing wait cancellation fixture arguments');
     const { default: axios } = await import('axios');
     const { FeaturesResponseSchema } = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
@@ -343,12 +343,18 @@ async function runWaitCancel(args: readonly string[], restart: boolean): Promise
     const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
     const { SessionMetadataTuplePatchV1Schema } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
     const { createDaemonSessionMutationCustody } = await import('@/daemon/connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody');
+    const { createRequesterSessionAccountContextCustody } = await import('@/daemon/sessionEncryption/requesterSessionAccountContextCustody');
+    const { releaseUnretainedRequesterSessionRuntimeContext } = await import('@/daemon/sessionEncryption/requesterSessionRuntimeContextLifetime');
+    const { requesterActionContext } = await import('@/daemon/sessionEncryption/requesterAccountActionContext');
+    const { projectSessionAccessCapabilitiesV1 } = await import('@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1');
     const { buildSessionMetadataEnvelopeFields } = await import('@/session/metadata/buildSessionMetadataEnvelopeCreateFields');
     const { readSessionMetadataViews } = await import('@/session/transport/encryption/sessionEncryptionContext');
     const { buildRecoveryIntentFromUsageLimitIssue } = await import('@/session/usageLimitRecoveryControls/buildUsageLimitRecoveryIntent');
     const { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } = await import('@/testkit/backends/sessionFixtures');
     const { createTestMetadata } = await import('@/testkit/backends/sessionMetadata');
-    const credentials = { token: 'daemon-token', encryption: null } as const;
+    const installed = { token: 'daemon-token', encryption: null } as const;
+    const guest = account === 'guest' || account === 'guest-shared';
+    const credentials = guest ? { token: 'guest-token', encryption: null } as const : installed;
     const machineId = 'machine-1';
     const issue = { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit', code: 'usage_limit',
         agentId: 'claude', agentTurnId: 'interrupted-turn', occurredAt: 100,
@@ -366,13 +372,32 @@ async function runWaitCancel(args: readonly string[], restart: boolean): Promise
         latestTurnStatus: 'failed', lastRuntimeIssue: issue, metadataLayoutVersion: fields.metadataLayoutVersion,
         metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,
         displayProjectionV1: fields.displayProjectionV1, metadataVersion: fields.displayProjectionV1.sourceMetadataVersion, share: null,
+        effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+            capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
     });
+    const { ownerMetadata: _ownerMetadata, displayProjectionV1: _displayProjection, ...shared } = home;
+    const edit = { accessLevel: 'edit', canApprovePermissions: false } as const;
+    const sharedWithInstalled = account === 'guest-shared' ? {
+        ...shared,
+        share: edit,
+        effectiveAccess: { v: 1, level: 'edit', sources: [{ kind: 'direct', shareId: 'share-1' }],
+            capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [edit] }) },
+    } : undefined;
     const allowCommit = Promise.withResolvers<void>();
+    let commits = 0;
     axios.defaults.adapter = async (request) => {
         const path = new URL(request.url ?? '', request.baseURL).pathname;
         const reply = (data: unknown) => ({ status: 200, statusText: 'OK', headers: {}, config: request, data });
         if (path === '/v1/account/encryption/currentness') return reply(createAccountEncryptionCurrentnessFixture());
+        if (path === '/v2/sessions' || path === '/v2/sessions/archived') return reply({ sessions: [], nextCursor: null });
+        if (path === '/v2/sessions/lookup-by-tags') return reply({ sessions: [] });
         if (path !== `/v2/sessions/${sessionId}`) throw new Error(`Unexpected Home request: ${path}`);
+        if (request.headers.get('authorization') !== `Bearer ${credentials.token}`) {
+            if (request.method === 'get' && sharedWithInstalled && request.headers.get('authorization') === `Bearer ${installed.token}`) {
+                return reply({ session: sharedWithInstalled });
+            }
+            return { ...reply({ error: 'session_not_found' }), status: 404 };
+        }
         if (request.method === 'get') return reply({ session: home });
         if (request.method !== 'patch') throw new Error(`Unexpected Home method: ${request.method}`);
         const patch = SessionMetadataTuplePatchV1Schema.parse(JSON.parse(request.data));
@@ -382,6 +407,7 @@ async function runWaitCancel(args: readonly string[], restart: boolean): Promise
             await new Promise(() => {});
         }
         await allowCommit.promise;
+        commits++;
         const committed = readSessionMetadataViews({ credentials, accountEncryptionMode: 'plain', rawSession: {
             ...home, metadata: patch.sharedMetadata.ciphertext, ownerMetadata: patch.ownerMetadata,
         } }).presentation.metadata?.sessionUsageLimitRecoveryV1;
@@ -390,7 +416,23 @@ async function runWaitCancel(args: readonly string[], restart: boolean): Promise
         return reply({ success: true, metadataLayoutVersion: 1,
             sharedMetadata: { version: home.metadataVersion + 1 }, agentState: { version: home.agentStateVersion } });
     };
-    const custody = createDaemonSessionMutationCustody({ credentials });
+    const custody = createDaemonSessionMutationCustody({ credentials: installed });
+    const requester = { credentials, serverHttpBaseUrl: configuration.apiServerUrl, isCurrent: async () => true };
+    const guestCustody = guest ? createDaemonSessionMutationCustody({ credentials }) : null;
+    // The test supplies the retained sign-in at the Account-opening boundary.
+    // The real custody releases the restarted Account as soon as the operation ends.
+    const sessionAccount = {
+        bootstrap: requester,
+        daemonSessionMutationCustody: guestCustody,
+        dispose: async () => { await guestCustody?.close(); },
+    } as unknown as import('@/daemon/sessionEncryption/requesterSessionCredentials').RequesterSessionRuntimeContext;
+    const { withSessionAccountContext } = createRequesterSessionAccountContextCustody({
+        trackedSessions: new Map(), serverId: configuration.activeServerId, machineId,
+        externalActionAccountId: 'owner', isRetired: () => false,
+        resolveRequesterSessionRuntimeContext: async target => guest && target === sessionId ? sessionAccount : null,
+        releaseRequesterSessionRuntimeContext: context =>
+            releaseUnretainedRequesterSessionRuntimeContext(context, restart ? [] : [sessionAccount]),
+    });
     const owner = createInactiveUsageLimitRecoveryCheckOwner();
     let nowMs = issue.occurredAt;
     const scheduler = owner.createScheduler({ nowMs: () => nowMs,
@@ -398,10 +440,12 @@ async function runWaitCancel(args: readonly string[], restart: boolean): Promise
     const { registerMachineSessionGoalRpcHandlers } = await import('@/api/machine/rpcHandlers.sessionGoals');
     const { RpcHandlerManager } = await import('@/api/rpc/RpcHandlerManager');
     const { RPC_METHODS } = await import('@happier-dev/protocol/rpc/methods');
-    const rpc = new RpcHandlerManager({ scopePrefix: machineId, encryptionMode: 'plain', logger: () => {} });
+    const rpc = new RpcHandlerManager({ scopePrefix: machineId, encryptionMode: 'plain', logger: () => {},
+        authorizeRequest: async () => ({ ok: true }) });
     let launches = 0;
     const { probeInactiveUsageLimitRecovery } = registerMachineSessionGoalRpcHandlers({ rpcHandlerManager: rpc, deps: {
-        currentMachineId: machineId, readStoredCredentials: async () => credentials, isUsageLimitRecoveryEnabled: () => true,
+        currentMachineId: machineId, readStoredCredentials: async () => installed, isUsageLimitRecoveryEnabled: () => true,
+        withSessionAccountContext,
         stageUsageLimitRecoveryMutation: input => custody.stage(input),
         readInactiveSessionUsageLimitRecovery: ({ sessionId: target }) => scheduler.read(target),
         cancelInactiveSessionUsageLimitRecoveryCheck: async input => { await owner.cancelExact({ ...input, scheduler }); },
@@ -409,8 +453,9 @@ async function runWaitCancel(args: readonly string[], restart: boolean): Promise
     } });
     if (restart) {
         const { ApiMachineClient } = await import('@/api/apiMachine');
-        const machine = new ApiMachineClient(credentials.token, { id: machineId, encryptionKey: new Uint8Array(32),
-            encryptionVariant: 'legacy', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+        const machine = new ApiMachineClient(installed.token, { id: machineId, encryptionKey: new Uint8Array(32),
+            encryptionVariant: 'legacy', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
+            undefined, { withSessionAccountContext });
         const recovery = machine.recoverDaemonTerminalSessionMutationJournals({
             bindUsageLimitRecoveryJournals: ids => custody.bindRecoveredJournals(ids),
         });
@@ -426,7 +471,7 @@ async function runWaitCancel(args: readonly string[], restart: boolean): Promise
                 readWait: async () => watch, runInAccount: run => run(), isCurrent: () => true,
                 currentMachineHost: metadata.host, currentMachineHomeDir: metadata.homeDir ?? tmpdir(),
                 getServerFeaturesSnapshot: () => ({ status: 'ready', features }),
-                runCheckNow: probeInactiveUsageLimitRecovery,
+                runCheckNow: target => probeInactiveUsageLimitRecovery(target, intent.resumePromptMode, guest),
             });
             const result = await scheduler.checkNow({ sessionId });
             if (result.status !== 'inactive' || launches !== 0) {
@@ -439,13 +484,19 @@ async function runWaitCancel(args: readonly string[], restart: boolean): Promise
             if (!recovered.recoveredSessionIds.includes(sessionId) || recovered.retainedSessionIds.length) {
                 throw new Error(`Restart did not recover the exact Session journal: ${JSON.stringify(recovered)}`);
             }
+            if (commits !== 1) throw new Error(`Expected one Cancel committed by the Session Account, got ${commits}`);
             await custody.close();
         }
         return;
     }
     const result = await rpc.invokeLocal(RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, {
         sessionId, issueFingerprint: intent.issueFingerprint, armedAtMs: intent.armedAtMs,
-    });
+    }, guest ? { rpcContext: {
+        machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'owner', machineId, installationId: 'installation',
+            role: 'use', encryptionMode: 'plain' },
+        callerInputAuthorization: { requesterAccountProjection: { [requesterActionContext]: requester } } as unknown as
+            NonNullable<import('@/api/rpc/types').RpcHandlerContext['callerInputAuthorization']>,
+    } } : undefined);
     const replyFile = `${resultPath}.tmp`;
     await writeFile(replyFile, JSON.stringify({
         result, expected: { issueFingerprint: intent.issueFingerprint, armedAtMs: intent.armedAtMs },

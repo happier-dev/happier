@@ -18,6 +18,8 @@ export const presentsSettledPetImportApproval: ApprovalSettledPresentation =
 /** A host result without a tool origin carries the approval's exact Artifact id. */
 export const presentsDeliveredApprovalReceipt: ApprovalSettledPresentation =
     (approval) => presentsSettledPetImportApproval(approval)
+        // An Agent that names no call still leaves its proposal's receipt or declined line, with the way back.
+        || presentsSettledResourceProposal(approval)
         || (approval.status === 'failed' && presentsSettledBrowserToolApproval(approval));
 
 /**

@@ -91,7 +91,7 @@ export function readDetailsTabRehydrationFallbackState(value: unknown): DetailsT
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     const candidate = value as Record<string, unknown>;
     if (candidate.kind !== DETAILS_TAB_REHYDRATION_FALLBACK_KIND) return null;
-    if (Object.keys(candidate).some((key) => key !== 'kind' && key !== 'tab' && key !== DETAILS_TAB_FILE_VIEWER_LAUNCH_FIELD)) return null;
+    // Editor and viewer fields share the runtime record. Only the original tab is read here.
     return isDetailsTabState(candidate.tab) ? candidate.tab : null;
 }
 

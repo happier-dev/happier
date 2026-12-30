@@ -17,7 +17,7 @@ import {
 import type { HappierTypeRole } from '../environment/types.js';
 import type { HappierCollectionKey, HappierCollectionSection } from '../presentation/collection/collectionModel.js';
 import { resolveHappierCollectionGridRows } from '../presentation/collection/collectionModel.js';
-import { HappierCardActionsCornerContext, HappierCardFillsCellContext, HappierCardSelectionRingContext } from '../presentation/collection/CollectionList.js';
+import { HappierCardActionsCornerContext, HappierCardFillsCellContext, HappierCardSelectionRingContext, HappierCollectionRowActionsAtRestContext } from '../presentation/collection/CollectionList.js';
 import { HAPPIER_COLLECTION_GRID_MIN_CARD_WIDTH_PX, resolveHappierCollectionGridGeometry } from '../presentation/collection/collectionTable.js';
 import { useHappierCollectionViewport, type HappierCollectionModel, type HappierCollectionViewport } from '../presentation/collection/useCollection.js';
 import { HappierSkeletonBlock, HappierSkeletonTitle } from '../presentation/feedback/Skeleton.js';
@@ -35,7 +35,7 @@ import { HAPPIER_WORK_STATUS_SEMANTIC_TONE } from '../presentation/work/workStat
 import { resolveHappierTypeRoleStyle } from '../presentation/text/typeRole.js';
 import { scaleTextStyleMetrics } from '../presentation/text/textStyleScale.js';
 import type { CollectionAnatomy, CollectionGroupAction, CollectionProps } from './Collection.js';
-import { ListItemTrailingValue } from '../presentation/collection/ListItemFrame.js';
+import { ListItemOverlayActions, ListItemTrailingValue, useHappierListRowHovered } from '../presentation/collection/ListItemFrame.js';
 import { List, ListItemSelectionContext, useRowFocusRequest, type ItemProps } from './List.js';
 import { activateListItem, useListMultiSelectionRow, type ListMultiSelectionStore } from './ListMultiSelection.js';
 import { renderCollectionItemDestination } from './collectionItemDestination.js';
@@ -76,6 +76,18 @@ const CARD = Object.freeze({
   twoLineTitleBelow: 200,
   /** The list row's transparent focus-ring edge (1 each side) around the card's own edge. */
   rowLayerEdge: 2 * HAPPIER_PAGE_METRICS.cardFocusEdgePx,
+});
+/** A card that is its picture: the words under it, close to it and on its edge (`CollectionAnatomy.card.picture`). */
+const PICTURE = Object.freeze({ gap: 8, inset: 2 });
+/** A dense Board (lab agents-at-work s=7, `.cls .clh .ac`): many small cards between hairlines. */
+const DENSE = Object.freeze({
+  firstColumnMinWidth: 232, columnMinWidth: 196, firstColumnWeight: 1.25,
+  /** Where empty columns stand narrow, the full ones share what is left, and stay readable from here on. */
+  sharedColumnMinWidth: 150, emptyColumnMinWidth: 112, emptyColumnWeight: 0.35,
+  headerHeight: 44, headerInsetX: 14, markGap: 8,
+  columnInsetX: 10,
+  /** Seven between two cards, with the row's transparent focus edge. */
+  cardGap: 7 - 2 * HAPPIER_PAGE_METRICS.cardFocusEdgePx, cardRadius: 11, cardInsetX: 11, cardInsetTop: 9, cardInsetBottom: 10, factsGap: 6,
 });
 const GUTTER = HAPPIER_PAGE_METRICS.sheetInsetPx;
 /**
@@ -268,6 +280,8 @@ function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatom
   const age = anatomy.card?.facts ? null : anatomy.age?.(item);
   const actionsCorner = useContext(HappierCardActionsCornerContext);
   const swapsAge = board && actionsCorner !== null && anatomy.card?.headerRight === undefined && !present(action);
+  // A ⋯ that is always drawn has its own place beside the age; else the two take turns in one.
+  const actionsAtRest = useContext(HappierCollectionRowActionsAtRestContext);
   // The right slot says one thing: the item's own state when it speaks, else the marks of what it brings together.
   const ownHeaderRight = anatomy.card?.headerRight?.(item);
   const headerRight = swapsAge ? <ListItemTrailingValue><Slot value={age} tone="muted" /></ListItemTrailingValue>
@@ -315,7 +329,7 @@ function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatom
     source={anatomy.card?.description ? <Passive>{anatomy.card.description(item)}</Passive>
       : hasDescription(description) ? <Passive><HappierText variant="body" tone="secondary" numberOfLines={2} testID={testID === undefined ? undefined : `${testID}:description`}>{description}</HappierText></Passive>
       : placeUnderTitle && present(place) ? <Passive><Slot value={place} tone="muted" /></Passive> : null}
-    accessory={actionsCorner === null ? headerRight : <View pointerEvents="box-none" style={swapsAge
+    accessory={actionsCorner === null ? headerRight : <View pointerEvents="box-none" style={swapsAge && !actionsAtRest
       ? { minWidth: actionsCorner.height, alignItems: 'flex-end' }
       : { paddingEnd: actionsCorner.height, minWidth: 0 }}>{headerRight}</View>}
     facts={Array.isArray(facts) && facts.length === 0 ? null : facts}
@@ -346,6 +360,92 @@ const boardMarkStyle: HappierPortableStyle = { justifyContent: 'center', flexShr
 const footerControlStyle: HappierPortableStyle = { marginLeft: 'auto', flexShrink: 0 };
 const passiveBodyStyle: HappierPortableStyle = { flexGrow: 1, minWidth: 0 };
 
+/** A title's ink on a row and on a dense card. */
+export const titleTone = <Item,>(anatomy: Readonly<{ titleQuiet?: boolean | ((item: Item) => boolean) }>, item: Item): 'secondary' | 'neutral' =>
+  (typeof anatomy.titleQuiet === 'function' ? anatomy.titleQuiet(item) : anatomy.titleQuiet === true) ? 'secondary' : 'neutral';
+
+/** A card that is its picture: the band alone has an edge, and the name and one line of facts stand under it on the page. */
+function PictureCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatomy<Item>; previewHeight: number; minHeight?: number }>): ReactElement {
+  const { item, anatomy } = props;
+  const { palette } = useCardColors();
+  const actionsCorner = useContext(HappierCardActionsCornerContext);
+  const testID = anatomy.testID?.(item);
+  const about = anatomy.card?.description?.(item) ?? anatomy.where?.(item);
+  return <View {...(testID === undefined ? {} : { testID: `${testID}:chrome` })}
+    style={[pictureCardStyle, { paddingTop: props.previewHeight + 2 + PICTURE.gap }, props.minHeight === undefined ? null : { minHeight: props.minHeight }]}>
+    <View pointerEvents="none" style={[pictureEdgeStyle, { height: props.previewHeight + 2, borderColor: palette.sheetBorder }]} />
+    <View pointerEvents="none" style={{ paddingEnd: actionsCorner?.height ?? 0 }}>
+      <HappierText variant="body" emphasis="medium" tone={titleTone(anatomy, item)} numberOfLines={1} accessibilityRole="header" style={shrinkStyle}>{anatomy.title(item)}</HappierText>
+    </View>
+    {present(about) ? <Passive><Slot value={about} /></Passive> : null}
+  </View>;
+}
+const pictureCardStyle: HappierPortableStyle = { paddingHorizontal: PICTURE.inset, minWidth: 0, pointerEvents: HAPPIER_ROW_CONTENT_POINTER_EVENTS };
+const pictureEdgeStyle: HappierPortableStyle = { position: 'absolute', left: 0, right: 0, top: 0, borderWidth: 1, borderRadius: RADIUS - 1 };
+
+/** A dense Board's card: its title with the time at the end, and one quiet line of what is going on beneath. */
+function DenseBoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatomy<Item>; selected: boolean; minHeight?: number }>): ReactElement {
+  const { item, anatomy } = props;
+  const { palette, theme } = useCardColors();
+  const text = useCardText();
+  const hovered = useHappierListRowHovered();
+  const actionsCorner = useContext(HappierCardActionsCornerContext);
+  const mark = anatomy.glyph(item);
+  const actionsAtRest = useContext(HappierCollectionRowActionsAtRestContext) && actionsCorner !== null;
+  const age = (anatomy.card?.age ?? anatomy.age)?.(item);
+  const facts = anatomy.card?.facts?.(item) ?? anatomy.description?.(item);
+  const footer = anatomy.card?.footer?.render(item);
+  const testID = anatomy.testID?.(item);
+  const choice = anatomy.card?.choice?.(item) ?? null;
+  const chosen = choice?.chosen === true;
+  const checkAtRest = choice?.atRest === true;
+  const onHovered = choice?.onHovered;
+  const renderHelp = useOptionalPluginUiPresentationHost()?.renderPassiveControlTooltip;
+  useEffect(() => { if (hovered) onHovered?.(); }, [hovered, onHovered]);
+  const cardRef = useRef<View>(null);
+  const help = hovered ? anatomy.card?.help?.(item) : undefined;
+  const card = <View ref={cardRef} {...(testID === undefined ? {} : { testID: `${testID}:chrome` })}
+    style={[denseCardStyle, { backgroundColor: chosen ? palette.navigationSelected : hovered ? palette.navigationHover : palette.sheet, borderColor: palette.sheetBorder },
+      props.minHeight === undefined ? null : { minHeight: props.minHeight }]}>
+    <View style={[denseTitleStyle, actionsAtRest ? { paddingEnd: actionsCorner?.height } : checkAtRest ? { paddingEnd: 28 } : null]}>
+      {present(mark) ? <View style={[boardMarkStyle, { height: text.description }]}>{mark}</View> : null}
+      <HappierText variant="body" emphasis="medium" tone={titleTone(anatomy, item)} numberOfLines={2} accessibilityRole="header" style={denseNameStyle}>{anatomy.title(item)}</HappierText>
+      {!present(age) ? null : <View style={[boardMarkStyle, { height: text.description }, choice !== null && !checkAtRest && (chosen || hovered) ? { opacity: 0 } : null]}>
+        {actionsCorner === null ? <Slot value={age} /> : <ListItemTrailingValue><Slot value={age} /></ListItemTrailingValue>}
+      </View>}
+    </View>
+    {!present(facts) ? null : <View style={denseFactsStyle}>
+      {typeof facts === 'string' ? <HappierText variant="meta" tone="secondary" numberOfLines={2} style={shrinkStyle}>{facts}</HappierText> : facts}
+    </View>}
+    {!present(footer) ? null : <View style={denseFooterStyle}>{footer}</View>}
+    {choice === null ? null : <View style={denseCheckStyle}><ListItemOverlayActions held={chosen || checkAtRest} precisePointer>{choice.check}</ListItemOverlayActions></View>}
+    {help === undefined ? null : renderHelp?.({ anchorRef: cardRef, label: help, activationKey: 'hovered', hovered })}
+    {props.selected || chosen ? <View pointerEvents="none" style={[ringStyle, { borderRadius: DENSE.cardRadius + 1, borderColor: theme.colors.text, borderWidth: 1.5 }]} /> : null}
+  </View>;
+  if (anatomy.card?.stacked?.(item) !== true) return card;
+  // The edges of the cards beneath it.
+  const edge = [denseStackEdgeStyle, { backgroundColor: palette.sheet, borderColor: palette.sheetBorder }];
+  return <View style={{ marginBottom: 9 }}>
+    <View pointerEvents="none" style={[edge, { left: 4, right: 4, bottom: -7 }]} />
+    <View pointerEvents="none" style={[edge, { left: 2, right: 2, bottom: -4 }]} />
+    {card}
+  </View>;
+}
+const denseStackEdgeStyle: HappierPortableStyle = { position: 'absolute', height: 20, borderWidth: 1, borderRadius: DENSE.cardRadius };
+const denseCardStyle: HappierPortableStyle = { borderWidth: 1, borderRadius: DENSE.cardRadius, paddingHorizontal: DENSE.cardInsetX,
+  paddingTop: DENSE.cardInsetTop, paddingBottom: DENSE.cardInsetBottom, gap: DENSE.factsGap, pointerEvents: HAPPIER_ROW_CONTENT_POINTER_EVENTS };
+const denseFooterStyle: HappierPortableStyle = { flexDirection: 'row', paddingTop: 3, pointerEvents: HAPPIER_ROW_CONTENT_POINTER_EVENTS };
+/** A column's name with its mark and count, about: only decides how narrow an empty column may get. */
+const emptyColumnNameWidth = (title: string) => 84 + 7 * title.length;
+/** A name wraps between its words; one word too long for the card ends in "…". */
+const denseNameStyle: HappierPortableStyle = { flex: 1, minWidth: 0, ...(Platform.OS === 'web' ? { overflowWrap: 'normal', textOverflow: 'ellipsis' } as object : {}) };
+const denseCheckStyle: HappierPortableStyle = { position: 'absolute', top: 7, right: 7 };
+const denseItemStyle: HappierPortableStyle = { paddingHorizontal: DENSE.columnInsetX, paddingBottom: DENSE.cardGap };
+const densePagedStyle: HappierPortableStyle = { flex: 1, minHeight: 0, marginHorizontal: -DENSE.columnInsetX };
+const denseAboveStyle: HappierPortableStyle = { paddingHorizontal: DENSE.columnInsetX };
+const denseTitleStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'flex-start', gap: DENSE.markGap };
+const denseFactsStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: 7, minWidth: 0 };
+
 function BoardCardRow<Item>(props: Readonly<{
   item: Item;
   anatomy: CollectionAnatomy<Item>;
@@ -357,6 +457,7 @@ function BoardCardRow<Item>(props: Readonly<{
   const card = useCardLayout();
   const cardText = useCardText();
   const { anatomy } = props;
+  const dense = anatomy.card?.dense === true;
   const item = props.useRowItem?.(props.item) ?? props.item;
   const actions = props.useRowActions?.(item) ?? {};
   // Row actions are the card's own corner control, not a sibling beside the card: they sit at the title line's
@@ -365,18 +466,20 @@ function BoardCardRow<Item>(props: Readonly<{
   const hasRowActions = ((actions.secondaryActions !== undefined && actions.secondaryActions.length > 0)
     || (host?.renderDestinationRow !== undefined && anatomy.destination?.(item) != null));
   const actionsCorner = useMemo(() => hasRowActions ? {
-    top: card.padding + card.boardItemStyle.paddingVertical - (CARD.markSize - cardText.title) / 2,
-    end: card.padding + card.boardItemStyle.paddingHorizontal,
+    top: (dense ? DENSE.cardInsetTop : card.padding + card.boardItemStyle.paddingVertical) - (CARD.markSize - (dense ? cardText.description : cardText.title)) / 2,
+    end: dense ? DENSE.cardInsetX + DENSE.columnInsetX : card.padding + card.boardItemStyle.paddingHorizontal,
     height: CARD.markSize,
-  } : null, [card.padding, card.boardItemStyle.paddingHorizontal, card.boardItemStyle.paddingVertical, cardText.title, hasRowActions]);
+  } : null, [card.padding, card.boardItemStyle.paddingHorizontal, card.boardItemStyle.paddingVertical, cardText.description, cardText.title, dense, hasRowActions]);
   const row: ReactElement<ItemProps> = <List.Item
     {...actions} density="compact" showDivider={false} accessoryOutsidePressable contentBesidePressable
     accessibilityLabel={anatomy.accessibilityLabel(item)}
     accessibilityHint={anatomy.accessibilityHint?.(item)}
-    testID={anatomy.testID?.(item)} style={card.boardItemStyle}
-  ><BoardCard item={item} anatomy={anatomy} selected={props.selected} board /></List.Item>;
+    testID={anatomy.testID?.(item)} style={dense ? denseItemStyle : card.boardItemStyle}
+  >{dense ? <DenseBoardCard item={item} anatomy={anatomy} selected={props.selected} />
+    : <BoardCard item={item} anatomy={anatomy} selected={props.selected} board />}</List.Item>;
   const composed = <HappierCardActionsCornerContext.Provider value={actionsCorner}>{renderCollectionItemDestination(host, anatomy, item, row)}</HappierCardActionsCornerContext.Provider>;
-  return <>{composed}</>;
+  const above = dense ? anatomy.card?.above?.(item) : null;
+  return <>{present(above) ? <View style={denseAboveStyle}>{above}</View> : null}{composed}</>;
 }
 
 function BoardColumn<Item>(props: Readonly<{
@@ -396,10 +499,26 @@ function BoardColumn<Item>(props: Readonly<{
   style: HappierStyleProp;
   showHeader: boolean;
   pageScroll?: boolean;
+  /** Present only when this column shares its containing page's physical scroller. */
+  pageWidth?: number | null;
   testID?: string;
 }>): ReactElement {
-  const { section, model, anatomy, selectedKey } = props;
+  const { section, model, anatomy, selectedKey, pageWidth } = props;
   const card = useCardLayout();
+  const text = useCardText();
+  const { textScale } = useHappierUiAccessibility();
+  // List measures the actual card on mount. Its initial placement uses the card's text bands, insets and borders.
+  const frame = HAPPIER_WIDGET_FRAME_METRICS;
+  const dense = anatomy.card?.dense === true;
+  const rowHeight = dense ? DENSE.cardGap + 2 + DENSE.cardInsetTop + DENSE.cardInsetBottom + 2 * text.description + DENSE.factsGap + text.meta : 2 * (card.boardCardInsetY + frame.cardInsetPx + 1) + 2 * text.title
+    + (anatomy.description === undefined && anatomy.card?.description === undefined ? 0 : frame.cardDescriptionGapPx + 2 * text.description)
+    + (anatomy.card?.body?.heightAtNormalText ?? 0) * textScale
+    + (anatomy.byline === undefined && anatomy.where === undefined && anatomy.reason === undefined && anatomy.signal === undefined
+      && anatomy.agent === undefined && anatomy.age === undefined && anatomy.card?.facts === undefined && anatomy.card?.footer === undefined
+      ? 0 : frame.cardFactsGapPx + Math.max(text.meta, (anatomy.card?.footer?.heightAtNormalText ?? 0) * textScale));
+  const pageVirtualization = useMemo(() => pageWidth === undefined ? undefined : {
+    rowHeight: () => rowHeight, defaultRowHeight: rowHeight, headerHeight: 0, width: pageWidth,
+  }, [pageWidth, rowHeight]);
   const keyOf = model.keyOf;
   const open = model.actions.open;
   const single = props.selection?.single;
@@ -416,34 +535,42 @@ function BoardColumn<Item>(props: Readonly<{
     hideChrome: true,
     ...(single === undefined ? {} : { collectionRole: 'group' as const }),
     pageScroll: props.pageScroll,
+    pageVirtualization,
     scroll: { offsetRef: viewport.offsetRef, request: scrollRequest },
     focus: { key: model.focusKey, tabStopKey: props.tabStopKey, request: model.focusRequest,
       onRequestHandled: model.actions.consumeFocusRequest,
       onKey: (key, from, event) => model.actions.navigate({ key, from, event, presentation: 'board',
         store: props.selection?.multiple?.store, eligibleKeys: props.eligibleKeys,
         ...(single === undefined ? {} : { onValueChange: choose }) }) },
-  }), [choose, model, props.eligibleKeys, props.pageScroll, props.selection?.multiple?.store, props.tabStopKey, scrollRequest, single === undefined, viewport]);
+  }), [choose, model, pageVirtualization, props.eligibleKeys, props.pageScroll, props.selection?.multiple?.store, props.tabStopKey, scrollRequest, single === undefined, viewport]);
   const group = section.group;
   const content = <>
       {!props.showHeader || group === null || group.title === '' ? null : (
-        <View style={card.columnHeaderStyle}>
-          <View style={card.lineStyle}>
-            <HappierText variant="label" tone={HAPPIER_WORK_STATUS_SEMANTIC_TONE[section.items.length > 0 ? group.tone ?? 'neutral' : 'neutral']} style={[titleStyle, { flexShrink: 1 }]}>{group.title}</HappierText>
-            <HappierText variant="meta" tone="muted" tabularNumbers>{String(section.items.length)}</HappierText>
+        <View style={dense ? denseHeaderStyle : card.columnHeaderStyle}>
+          <View style={dense ? denseHeaderLineStyle : card.lineStyle}>
+            {group.mark ?? null}
+            <HappierText variant={dense ? 'body' : 'label'} {...(dense ? { numberOfLines: 1 } : {})}
+              tone={section.items.length > 0 ? HAPPIER_WORK_STATUS_SEMANTIC_TONE[group.tone ?? 'neutral'] : dense ? 'secondary' : HAPPIER_WORK_STATUS_SEMANTIC_TONE.neutral}
+              style={[dense && section.items.length === 0 ? null : titleStyle, { flexShrink: 1 }]}>{group.title}</HappierText>
+            <HappierText variant={dense ? 'body' : 'meta'} tone={dense ? 'secondary' : 'muted'} tabularNumbers>{String(dense ? group.count ?? section.items.length : section.items.length)}</HappierText>
+            {!dense || group.description === undefined ? null : <HappierText variant="body" tone="secondary" numberOfLines={1} style={{ flexShrink: 1 }}>{group.description}</HappierText>}
           </View>
-          {group.description === undefined ? null : (
+          {dense || group.description === undefined ? null : (
             <HappierText variant="meta" tone="muted" numberOfLines={2}>{group.description}</HappierText>
           )}
         </View>
       )}
-      {/* An empty column says so by its header's count ("Needs you 0"); it draws no second line. */}
+      {/* An empty column says so by its header's count ("Needs you 0"); only a dense Board's caller adds a line. */}
+      {dense && section.items.length === 0 && group?.emptyStatement !== undefined && !present(group.lead) ? <HappierText variant="body" tone="secondary"
+        style={denseEmptyStyle}>{group.emptyStatement}</HappierText> : null}
+      {dense && group !== null && present(group.lead) ? <View style={denseLeadStyle}>{group.lead}</View> : null}
       <View style={props.pageScroll ? undefined : fillStyle}>
         <ListCollectionControlContext.Provider value={control}>
           <List<Item>
             accessibilityLabel={props.label}
             accessibilityPattern="grid"
             density="compact"
-            contentContainerStyle={card.boardListContentStyle}
+            contentContainerStyle={dense ? props.pageScroll ? densePageListContentStyle : denseListContentStyle : card.boardListContentStyle}
             items={section.items}
             keyForItem={keyOf}
             renderItem={renderItem}
@@ -466,6 +593,19 @@ function BoardColumn<Item>(props: Readonly<{
   </View>;
 }
 
+/** Shares a Board's width by weight; no column gets narrower than its least, and without room for that the Board scrolls. */
+function shareBoardWidth(available: number, columns: readonly Readonly<{ min: number; weight: number }>[]): readonly number[] {
+  const fixed = new Set<number>();
+  for (;;) {
+    const room = available - [...fixed].reduce((sum, index) => sum + columns[index]!.min, 0);
+    const weights = columns.reduce((sum, column, index) => fixed.has(index) ? sum : sum + column.weight, 0);
+    const widths = columns.map((column, index) => fixed.has(index) ? column.min : room * column.weight / weights);
+    const short = widths.findIndex((width, index) => !fixed.has(index) && width < columns[index]!.min);
+    if (short < 0) return widths;
+    fixed.add(short);
+  }
+}
+
 function CollectionBoard<Item>(props: CollectionCardsProps<Item>): ReactElement {
   const { model } = props;
   const card = useCardLayout();
@@ -479,12 +619,19 @@ function CollectionBoard<Item>(props: CollectionCardsProps<Item>): ReactElement 
   const stackedScroll = useRef<ScrollView | null>(null);
   const horizontalScroll = useRef<ScrollView | null>(null);
   // A caller's narrowest card sets the track (the card plus its insets); otherwise the compact track.
-  const minColumn = props.minCardWidth === undefined ? CARD.boardColumnMinWidth * textScale
+  const dense = props.anatomy.card?.dense === true;
+  const minColumn = dense ? DENSE.columnMinWidth * textScale : props.minCardWidth === undefined ? CARD.boardColumnMinWidth * textScale
     : props.minCardWidth * textScale + 2 * card.boardCardInsetX;
-  // Empty and populated buckets keep the same track; arrivals never resize their neighbours.
+  // Empty and populated buckets keep the same track, so arrivals never resize their neighbours, unless the Board asked
+  // for narrow empty columns: then all its groups fit beside each other.
+  const emptyNarrow = dense && props.anatomy.card?.emptyNarrow === true;
   const availableWidth = props.width === null ? null : Math.max(0, props.width - 2 * (GUTTER - card.boardCardInsetX));
-  const fits = availableWidth === null || sections.length * minColumn <= availableWidth;
-  const columnWidth = availableWidth === null ? null : Math.max(minColumn, availableWidth / Math.max(1, sections.length));
+  const tracks = sections.map((section, index) => emptyNarrow
+    ? section.items.length > 0 ? { min: DENSE.sharedColumnMinWidth * textScale, weight: 1 }
+      : { min: Math.max(DENSE.emptyColumnMinWidth, emptyColumnNameWidth(section.group?.title ?? '')) * textScale, weight: DENSE.emptyColumnWeight }
+    : dense && index === 0 ? { min: DENSE.firstColumnMinWidth * textScale, weight: DENSE.firstColumnWeight } : { min: minColumn, weight: 1 });
+  const fits = availableWidth === null || tracks.reduce((sum, track) => sum + track.min, 0) <= availableWidth;
+  const columnWidths = availableWidth === null ? null : shareBoardWidth(availableWidth, tracks);
   useLayoutEffect(() => {
     horizontalScroll.current?.scrollTo({ x: boardViewport.horizontalOffsetRef.current, animated: false });
     if (!props.pageScroll) stackedScroll.current?.scrollTo({ y: boardViewport.offsetRef.current, animated: false });
@@ -499,10 +646,10 @@ function CollectionBoard<Item>(props: CollectionCardsProps<Item>): ReactElement 
   // A board that does not fit scrolls sideways to show one whole column, edge and focus ring included; the
   // nearest edge moves, and a column already on screen stays put.
   const revealColumn = (column: number) => {
-    if (fits || narrow || stacked || column < 0 || columnWidth === null || props.width === null) return;
+    if (fits || narrow || stacked || column < 0 || columnWidths === null || props.width === null) return;
     const edge = GUTTER - card.boardCardInsetX;
-    const start = edge + column * columnWidth;
-    const end = start + columnWidth;
+    const start = columnWidths.slice(0, column).reduce((sum, width) => sum + width, edge);
+    const end = start + columnWidths[column]!;
     const offset = boardViewport.horizontalOffsetRef.current;
     const next = start - edge < offset ? Math.max(0, start - edge)
       : end + edge > offset + props.width ? end + edge - props.width : offset;
@@ -517,7 +664,7 @@ function CollectionBoard<Item>(props: CollectionCardsProps<Item>): ReactElement 
   useEffect(() => {
     revealColumn(openColumn);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openColumn, fits, columnWidth, props.width]);
+  }, [openColumn, fits, columnWidths?.[openColumn], props.width]);
   useEffect(() => {
     if (focusRequest === null) return;
     const column = sections.findIndex(section => section.items.some(item => model.keyOf(item) === focusRequest.key));
@@ -566,6 +713,7 @@ function CollectionBoard<Item>(props: CollectionCardsProps<Item>): ReactElement 
         style={style}
         showHeader={showHeader}
         pageScroll={stacked}
+        pageWidth={stacked && props.pageScroll ? availableWidth : undefined}
         {...(props.testID === undefined ? {} : { testID: `${props.testID}:column:${columnKey}` })}
       />
     );
@@ -607,13 +755,15 @@ function CollectionBoard<Item>(props: CollectionCardsProps<Item>): ReactElement 
             />
           </View>
         )}
-        {section === undefined ? null : columnFor(section, index, fillStyle, sections.length < 2)}
+        {/* One dense column alone stands on the page's own edge, as its pager does. */}
+        {section === undefined ? null : columnFor(section, index, dense ? densePagedStyle : fillStyle, sections.length < 2)}
       </View>
     );
   }
 
   const columns = sections.map((section, index) => columnFor(section, index, [
-    columnWidth === null ? { flex: 1, minWidth: 0 } : { width: columnWidth, flexShrink: 0 },
+    columnWidths === null ? { flex: 1, minWidth: 0 } : { width: columnWidths[index]!, flexShrink: 0 },
+    dense && index > 0 ? { borderLeftWidth: 1, borderLeftColor: palette.rowDivider } : null,
   ], true));
   return fits ? (
     <View style={card.boardRowStyle}>{columns}</View>
@@ -708,7 +858,7 @@ function readGridSlots<Item>(items: readonly Item[], anatomy: CollectionAnatomy<
  * has a description or a footer drops that band), so heights stay equal within a shelf.
  */
 function useGridGeometryResolver(width: number | null, minCardWidth: number, contentHeightAtNormalText: number | null,
-  previewAspectRatio?: number): (slots: GridSlots) => GridGeometry {
+  previewAspectRatio?: number, dense = false, picture = false): (slots: GridSlots) => GridGeometry {
   const card = useCardLayout();
   const text = useCardText();
   const { textScale } = useHappierUiAccessibility();
@@ -716,6 +866,8 @@ function useGridGeometryResolver(width: number | null, minCardWidth: number, con
   return useCallback((slots: GridSlots): GridGeometry => {
     const inner = Math.max(0, (width ?? 0) - 2 * gutter);
     const { columns, cardWidth } = resolveHappierCollectionGridGeometry({ width: inner, minCardWidth: minCardWidth * textScale, gap: CARD_GAP });
+    if (dense) return { compact: false, columns, cardWidth, previewHeight: 0, fitContent: columns === 1,
+      cardHeight: CARD.rowLayerEdge + 2 + DENSE.cardInsetTop + DENSE.cardInsetBottom + 2 * text.description + DENSE.factsGap + text.meta };
     const previewHeight = !slots.preview ? 0 : previewAspectRatio ? Math.round(cardWidth / previewAspectRatio)
       : Math.min(CARD.previewHeight, Math.round(cardWidth * CARD.previewHeight / (CARD.gridMinCardWidth * textScale)));
     // The arithmetic of what the one frame draws (WidgetFrame card): its border, insets, identity row and gaps.
@@ -724,6 +876,10 @@ function useGridGeometryResolver(width: number | null, minCardWidth: number, con
       // One line: the frame centres the mark on the title's line, so the line is the title's.
       return { compact: true, columns, cardWidth, cardHeight: CARD.rowLayerEdge + 2 + 2 * card.padding + text.title,
         previewHeight };
+    }
+    if (previewHeight > 0 && picture) {
+      return { compact: false, columns, cardWidth, previewHeight, fitContent: columns === 1,
+        cardHeight: CARD.rowLayerEdge + 2 + previewHeight + PICTURE.gap + text.description + text.meta };
     }
     if (previewHeight > 0) {
       // The band, the title beside the mark over its `where` line (reserved while any card has one), then the foot.
@@ -743,7 +899,7 @@ function useGridGeometryResolver(width: number | null, minCardWidth: number, con
       + (slots.facts ? (slots.body ? 0 : F.cardFactsGapPx) + factsLine + card.padding : slots.body ? 0 : card.padding);
     return { compact: false, columns, cardWidth, cardHeight, previewHeight,
       fitContent: columns === 1 };
-  }, [card, contentHeightAtNormalText, gutter, minCardWidth, previewAspectRatio, text, textScale, width]);
+  }, [card, contentHeightAtNormalText, dense, gutter, minCardWidth, picture, previewAspectRatio, text, textScale, width]);
 }
 
 const EMPTY_GRID_ROW_ACTIONS: Readonly<Record<string, never>> = Object.freeze({});
@@ -797,12 +953,15 @@ function GridCardView<Item>(props: Readonly<{
   const hasRowActions = ((actions.secondaryActions !== undefined && actions.secondaryActions.length > 0)
     || (host?.renderDestinationRow !== undefined && anatomy.destination?.(item) != null));
   // Under a band there is no identity row: the corner centres on the title's own line instead.
-  const actionsTop = geometry.previewHeight > 0
+  const picture = geometry.previewHeight > 0 && anatomy.card?.picture === true;
+  const actionsTop = picture
+    ? CARD.rowLayerEdge / 2 + geometry.previewHeight + 2 + PICTURE.gap - (CARD.markSize - cardText.description) / 2
+    : geometry.previewHeight > 0
     ? geometry.previewHeight + cardLayout.padding - (CARD.markSize - cardText.title) / 2 : cardLayout.padding;
   const actionsCorner = useMemo(() => hasRowActions ? {
     top: actionsTop,
-    end: cardLayout.padding, height: CARD.markSize,
-  } : null, [actionsTop, cardLayout.padding, hasRowActions]);
+    end: picture ? 0 : cardLayout.padding, height: CARD.markSize,
+  } : null, [actionsTop, cardLayout.padding, hasRowActions, picture]);
   const select = useCallback((event?: import('../presentation/portableTypes.js').HappierGestureResponderEvent): 'handled' | 'open' => {
     if (singleChoice) {
       onFocus(itemKey);
@@ -840,8 +999,12 @@ function GridCardView<Item>(props: Readonly<{
       // takes the whole grid's height under React Native's Yoga errata, and every card stretched to it on iOS.
       testID={testID} style={GRID_CARD_ITEM_STYLE}
     >
-      <BoardCard item={item} anatomy={anatomy} selected={false} previewInset={geometry.previewHeight} titleLines={geometry.titleLines} fillsCell
+      {anatomy.card?.dense ? <DenseBoardCard item={item} anatomy={anatomy} selected={false}
         minHeight={geometry.fitContent ? undefined : geometry.cardHeight - CARD.rowLayerEdge} />
+        : picture ? <PictureCard item={item} anatomy={anatomy} previewHeight={geometry.previewHeight}
+          {...(geometry.fitContent ? {} : { minHeight: geometry.cardHeight - CARD.rowLayerEdge })} />
+        : <BoardCard item={item} anatomy={anatomy} selected={false} previewInset={geometry.previewHeight} titleLines={geometry.titleLines} fillsCell
+          minHeight={geometry.fitContent ? undefined : geometry.cardHeight - CARD.rowLayerEdge} />}
     </List.Item>
   );
   const card = (
@@ -868,6 +1031,7 @@ function GridCardView<Item>(props: Readonly<{
             height: geometry.previewHeight,
             borderTopLeftRadius: RADIUS - 2,
             borderTopRightRadius: RADIUS - 2,
+            ...(picture ? { borderBottomLeftRadius: RADIUS - 2, borderBottomRightRadius: RADIUS - 2, borderBottomWidth: 0 } : {}),
             // On the card's own material (lab A1): a second fill made the foot under it read as a slab.
             borderBottomColor: palette.rowDivider,
           }]}
@@ -898,7 +1062,7 @@ function CollectionGrid<Item>(props: CollectionCardsProps<Item>): ReactElement {
   const [scrolledWidth, setScrolledWidth] = useState(0);
   const width = props.width === null || scrolledWidth <= 0 ? props.width : Math.min(props.width, scrolledWidth);
   const resolveGeometry = useGridGeometryResolver(width, props.minCardWidth ?? CARD.gridMinCardWidth,
-    anatomy.card?.body?.heightAtNormalText ?? null, anatomy.previewAspectRatio);
+    anatomy.card?.body?.heightAtNormalText ?? null, anatomy.previewAspectRatio, anatomy.card?.dense, anatomy.card?.picture);
   const gridSlots = useGridSlots(model, anatomy);
   const { textScale } = useHappierUiAccessibility();
   const gutter = useGridGutterPx();
@@ -1318,6 +1482,12 @@ function revealNearest(node: unknown): void {
   (node as RevealTarget | null)?.scrollIntoView?.({ block: 'nearest' });
 }
 
+const denseHeaderStyle: HappierPortableStyle = { minHeight: DENSE.headerHeight, justifyContent: 'center', paddingHorizontal: DENSE.headerInsetX };
+const denseHeaderLineStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: DENSE.markGap, minWidth: 0 };
+const denseLeadStyle: HappierPortableStyle = { paddingHorizontal: DENSE.columnInsetX, paddingBottom: 12 };
+const denseEmptyStyle: HappierPortableStyle = { paddingHorizontal: DENSE.headerInsetX + 2, paddingVertical: 6 };
+const densePageListContentStyle: HappierPortableStyle = { gap: 0, paddingBottom: 7 };
+const denseListContentStyle: HappierPortableStyle = { gap: 0, paddingBottom: 96 };
 const fillStyle: HappierPortableStyle = { flex: 1, minWidth: 0, minHeight: 0 };
 /** The scrollbar's room is kept on the web, so cards never change size, and its need, as it comes and goes. */
 const gridScrollerStyle = { ...fillStyle, ...(Platform.OS === 'web' ? { scrollbarGutter: 'stable' } : {}) } as HappierPortableStyle;

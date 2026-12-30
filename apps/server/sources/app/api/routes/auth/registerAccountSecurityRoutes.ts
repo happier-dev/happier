@@ -1,14 +1,15 @@
-import { ACCOUNT_EMAIL_CHANGE_PATH_V1, ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, ACCOUNT_PASSWORD_CHANGE_PATH_V1, ACCOUNT_PASSWORD_ENROLL_PATH_V1, ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1, ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1, ACCOUNT_PASSWORD_REMOVE_PATH_V1, ACCOUNT_SECURITY_PATH_V1, ACCOUNT_SECURITY_RECOVERY_ROTATION_ACCEPT_V1, NATIVE_AUTH_PASSWORD_RESET_SUBMIT_PATH_V1, AccountEmailChangeCompleteRequestV1Schema, AccountEmailChangeRequestV1Schema, AccountEmailChangeRequestResponseV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordEnrollRequestV1Schema, AccountPasswordEnrollEmailRequestV1Schema, AccountPasswordRemoveRequestV1Schema, AccountSecurityGetRequestV1Schema, AccountSecurityGetResponseV1Schema, AccountSecurityRouteErrorV1Schema, AccountPasswordMutationResponseV1Schema, PasswordMutationPreparationRequestV1Schema, PasswordMutationPreparationResponseV1Schema, PlainPasswordResetSubmitRequestV1Schema, PlainPasswordResetSubmitResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
+import { ACCOUNT_SECURITY_ENCRYPTION_OFF_PREVIEW_PURPOSE_V1, ACCOUNT_EMAIL_CHANGE_PATH_V1, ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, ACCOUNT_PASSWORD_CHANGE_PATH_V1, ACCOUNT_PASSWORD_ENROLL_PATH_V1, ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1, ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1, ACCOUNT_PASSWORD_REMOVE_PATH_V1, ACCOUNT_SECURITY_PATH_V1, ACCOUNT_SECURITY_RECOVERY_ROTATION_ACCEPT_V1, NATIVE_AUTH_PASSWORD_RESET_SUBMIT_PATH_V1, AccountEmailChangeCompleteRequestV1Schema, AccountEmailChangeRequestV1Schema, AccountEmailChangeRequestResponseV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordEnrollRequestV1Schema, AccountPasswordEnrollEmailRequestV1Schema, AccountPasswordRemoveRequestV1Schema, AccountSecurityGetRequestV1Schema, AccountSecurityGetResponseV1Schema, AccountSecurityRouteErrorV1Schema, AccountPasswordMutationResponseV1Schema, PasswordMutationPreparationRequestV1Schema, PasswordMutationPreparationResponseV1Schema, PlainPasswordResetSubmitRequestV1Schema, PlainPasswordResetSubmitResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { createPasswordCredentialTargetDigestV1, createPasswordCredentialMutationDigestV1, type PasswordCredentialMutationV1 } from '@happier-dev/protocol/auth/passwordMutationChallenge';
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
 import { decodePasswordCredentialFieldV1, parseAccountPasswordCredentialV1, type AccountPasswordCredentialV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 
-import { requireNonMachinePresentUserSignIn } from "@/app/api/utils/requirePresentUser";
+import { isNonMachinePresentUserSignIn, requireNonMachinePresentUserSignIn } from "@/app/api/utils/requirePresentUser";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { eventRouter } from "@/app/events/eventRouter";
 import { consumeAccountPasswordEnrollmentExternalAuthProofInTx } from "@/app/auth/accountEncryptionFirstKeyExternalAuthProof";
 import { auth } from "@/app/auth/auth";
+import { captureAccountTeamSignInRemovalInTx } from "@/app/auth/entry/accountTeamSignInRemoval";
 import {
     requestNativeEmailVerification,
     sendAccountAuthenticationChangedNotice,
@@ -19,13 +20,14 @@ import { resolveAuthEmailReadiness } from "@/app/auth/email/resolveAuthEmailDeli
 import { createHomeAuthEmailDelivery } from "@/app/auth/email/homeAuthEmailDelivery";
 import type { AuthEmailDelivery } from "@/app/auth/email/authEmailDelivery";
 import { consumePasswordMutationKeyChallengeInTx, issuePasswordMutationKeyChallengeV1 } from "@/app/auth/keyChallengeV2";
-import { buildAccountLoginViabilityFactsAfterProviderRemoval, checkAccountRetainsLoginRouteForDecisions, readAccountLoginViabilityFactsAfterProviderRemovalInTx, resolveEffectiveAccountLoginMethodsForDecisions } from "@/app/auth/methods/effectiveAccountLoginMethods";
-import { captureHomeAuthenticationAvailabilityForWithdrawalInTx, isEffectiveHomeAuthMethodActionEnabledInTx, isResolvedHomeAuthMethodActionEnabled, resolveEffectiveHomeAuthMethodsInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
+import { buildAccountLoginViabilityFactsAfterProviderRemoval, checkAccountRetainsLoginRouteForDecisions, readAccountLoginViabilityFactsAfterProviderRemovalInTx, resolveEffectiveAccountLoginMethodsForDecisions, resolveEncryptionOffSignInWarningForDecisions } from "@/app/auth/methods/effectiveAccountLoginMethods";
+import { captureHomeAuthenticationAvailabilityForWithdrawalInTx, captureHomeAuthenticationAvailabilityInTx, isEffectiveHomeAuthMethodActionEnabledInTx, isResolvedHomeAuthMethodActionEnabled, resolveEffectiveHomeAuthMethodsInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { prepareE2eeAccountPasswordCredentialV1, preparePlainAccountPasswordCredentialV1, verifyAccountPasswordAuthenticationKey } from "@/app/auth/password/accountPasswordCredentialPreparation";
 import { isCurrentE2eePasswordEnvelopeBindingInTx, isE2eePasswordCredentialBoundToAccount } from "@/app/auth/password/e2eePasswordCredentialAccountBinding";
 import { replaceAccountPasswordCredentialAtRevisionInTx } from "@/app/auth/password/recoveryRotationPasswordCredential";
 import { PasswordHashOverloadedError } from "@/app/auth/password/passwordHashAdmission";
 import { linkIdentityInTx, ProviderAlreadyLinkedError, unlinkIdentityInTx } from "@/app/auth/providers/accountIdentityLifecycle";
+import { readSignInPolicyGeneration } from "@/app/auth/signInPolicyGeneration";
 import { countActiveHomeOwnersInTx } from "@/app/home/governance/homeCapabilities";
 import { upsertVerifiedMailboxEvidenceInTx } from "@/app/auth/verifiedMailboxEvidence";
 import { db, getDbProviderFromEnv, isPrismaUniqueConstraintError } from "@/storage/db";
@@ -38,6 +40,7 @@ import {
 import { isTrulyKeylessPlainAccountRow } from "@/app/encryption/accountEncryptionMode";
 import type { z } from "zod/mini";
 import type { Fastify } from "../../types";
+import { buildHomeLoginEligibilityEnv, readHomeConfigSnapshotInTx } from "@/app/home/settings/homeSettings";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 
 class InvalidResetMutation extends Error {}
@@ -253,10 +256,27 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
             && row.encryptionMode === 'e2ee' && row.pqSigningPublicKey
             && row.xWingContentPublicKey && request.authAuthority === 'present_user' && request.authSignInId
             ? { recoveryKeyRotation: 'available' as const } : {};
+        let encryptionOffSignInWarning: string | undefined;
+        if (row.encryptionMode === 'e2ee' && isNonMachinePresentUserSignIn(request)
+            && request.headers['x-happier-request-purpose'] === ACCOUNT_SECURITY_ENCRYPTION_OFF_PREVIEW_PURPOSE_V1) {
+            // The preview is advisory. Account Security still returns its usual facts if this read fails.
+            encryptionOffSignInWarning = await (async () => {
+                const env = await readRequestHomeEnv(request);
+                return await inReadSnapshot(async tx => {
+                    const home = await captureHomeAuthenticationAvailabilityInTx(tx, { env });
+                    if (home.effectiveHome.status !== 'ready') return;
+                    const facts = await readAccountLoginViabilityFactsAfterProviderRemovalInTx(tx, {
+                        accountId: request.userId, env, excludedProviderId: null, identityEligibility: 'current',
+                    });
+                    return facts ? resolveEncryptionOffSignInWarningForDecisions(home.effectiveHome.decisions, facts, home.providerDescriptors) : undefined;
+                });
+            })().catch(() => undefined);
+        }
         return reply.send({
             v: 1, encryptionMode: row.encryptionMode, nativeEmail: row.AccountIdentity[0]?.providerUserId ?? null,
             password,
             ...recoveryKeyRotation,
+            ...(encryptionOffSignInWarning ? { encryptionOffSignInWarning } : {}),
         });
     });
 
@@ -458,7 +478,6 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
     });
 
     app.post(ACCOUNT_PASSWORD_REMOVE_PATH_V1, { preHandler: authenticated, attachValidation: true, config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.password.mutate"), connectionAuthFailureError: "invalid_token" }, schema: { body: AccountPasswordRemoveRequestV1Schema, response: { 200: AccountPasswordMutationResponseV1Schema, ...ACCOUNT_SECURITY_ROUTE_ERROR_RESPONSES } } }, async (request, reply) => {
-        const requestHomeEnv = await readRequestHomeEnv(request);
         if (request.validationError) return reply.code(400).send({ error: "invalid_request" });
         const body = request.body;
         const snapshot = await db.account.findUnique({ where: { id: request.userId }, select: { status: true, encryptionMode: true, AccountIdentity: { where: { provider: "email" }, select: { id: true, providerUserId: true } }, AccountPasswordCredential: { select: { revision: true, credential: true } } } });
@@ -475,22 +494,49 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
         const passwordMutation = mutation({ action: "remove", accountId: request.userId, revision: body.expectedCredentialRevision, email, credential: null });
         const outcome = await inTx(async (tx) => {
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, request.userId, "exclusive");
-            const account = await tx.account.findUnique({ where: { id: request.userId }, select: { status: true, encryptionMode: true, publicKey: true, homeRole: true } });
-            const identity = await tx.accountIdentity.findUnique({ where: { accountId_provider: { accountId: request.userId, provider: "email" } }, select: { id: true, providerUserId: true } });
-            const current = await tx.accountPasswordCredential.findUnique({ where: { accountId: request.userId }, select: { revision: true, credential: true } });
+            const account = await tx.account.findUnique({
+                where: { id: request.userId },
+                select: {
+                    status: true, encryptionMode: true, publicKey: true, homeRole: true,
+                    AccountIdentity: { select: { id: true, provider: true, providerUserId: true, profile: true, eligibilityStatus: true } },
+                    AccountPasswordCredential: { select: { revision: true, credential: true } },
+                },
+            });
+            const identity = account?.AccountIdentity.find(({ provider }) => provider === "email");
+            const current = account?.AccountPasswordCredential;
             if (!account || account.status !== "active" || account.encryptionMode !== body.kind || identity?.providerUserId !== email || identity?.id !== snapshot.AccountIdentity[0]?.id || !current || current.revision !== body.expectedCredentialRevision) return "conflict" as const;
             const parsedCurrent = parseAccountPasswordCredentialV1(account.encryptionMode, current.credential);
             if (!parsedCurrent.ok || (parsedCurrent.mode === "e2ee"
                 && !await isCurrentE2eePasswordEnvelopeBindingInTx(tx, {
                     accountId: request.userId, publicKey: account.publicKey, envelope: parsedCurrent.credential.envelope,
                 }))) return "inconsistent" as const;
-            const { loginDecisions } = await captureHomeAuthenticationAvailabilityForWithdrawalInTx(tx, { env: requestHomeEnv });
-            const facts = await readAccountLoginViabilityFactsAfterProviderRemovalInTx(tx, { accountId: request.userId, env: requestHomeEnv, excludedProviderId: "email", identityEligibility: "current" });
-            if (loginDecisions === null || !facts) return "last_login_method" as const;
+            const signInPolicyGeneration = readSignInPolicyGeneration();
+            const home = await readHomeConfigSnapshotInTx(tx);
+            const homeEnv = buildHomeLoginEligibilityEnv(home, signInPolicyGeneration);
+            const homeAvailability = await captureHomeAuthenticationAvailabilityForWithdrawalInTx(tx, {
+                env: homeEnv, homeGovernancePolicy: home.homeGovernancePolicy,
+            });
+            const { loginDecisions } = homeAvailability;
+            if (loginDecisions === null) return "last_login_method" as const;
+            const accountFactSource = {
+                status: account.status,
+                publicKey: account.publicKey,
+                encryptionMode: account.encryptionMode,
+                hasPasswordCredential: true,
+                identities: account.AccountIdentity,
+            };
+            const facts = buildAccountLoginViabilityFactsAfterProviderRemoval(accountFactSource, {
+                env: homeEnv, excludedProviderId: "email", identityEligibility: "current",
+            });
             const otherActiveOwners = account.homeRole === "owner" ? await countActiveHomeOwnersInTx(tx, { excludeAccountId: request.userId }) : 0;
             const viability = checkAccountRetainsLoginRouteForDecisions(loginDecisions, { ...facts, hasPasswordCredential: false, isLastHomeAdministrator: account.homeRole === "owner" && otherActiveOwners === 0 }, { requireLastAdministratorProof: true });
             if (!viability.ok) return "last_login_method" as const;
-            if (body.kind === "e2ee" && !await consumePasswordMutationKeyChallengeInTx(tx, { mutation: passwordMutation, proof: body.proof, env: requestHomeEnv })) return "authentication" as const;
+            const teamSignIn = await captureAccountTeamSignInRemovalInTx(tx, {
+                accountId: request.userId, account: accountFactSource, env: homeEnv, homeAvailability,
+            });
+            const { requiredByTeams } = teamSignIn.evaluateRemoval("email");
+            if (requiredByTeams.length > 0) return "last_login_method" as const;
+            if (body.kind === "e2ee" && !await consumePasswordMutationKeyChallengeInTx(tx, { mutation: passwordMutation, proof: body.proof, env: homeEnv })) return "authentication" as const;
             const deleted = await tx.accountPasswordCredential.deleteMany({ where: { accountId: request.userId, revision: body.expectedCredentialRevision } });
             if (deleted.count !== 1) throw new CredentialMutationConflict();
             await unlinkIdentityInTx(tx, { accountId: request.userId, provider: "email" });
@@ -554,7 +600,7 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
             if (!verifiedEmail) throw new Error("verified_native_email_operation_not_normalized");
             await upsertVerifiedMailboxEvidenceInTx(tx, { accountId: request.userId, email: verifiedEmail });
             await markAccountChanged(tx, { accountId: request.userId, kind: "account", entityId: "self" });
-            return operation.normalizedEmail;
+            return { newEmail: operation.normalizedEmail, previousEmail: operation.consumer.expectedNativeIdentity };
         }).catch((error) => {
             if (error instanceof ProviderAlreadyLinkedError
                 || error instanceof AccountSessionOwnerMetadataFenceAccountNotFoundError
@@ -563,7 +609,9 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
         });
         if (result === null) return reply.code(400).send({ error: "verification_invalid" });
         if (result === "conflict") return reply.code(409).send({ error: "identity_changed" });
-        await sendNotice({ delivery: authEmailDelivery, resolveApplicationLinkTarget }, result, "sign_in_email_changed");
+        // The address it was changed from hears of it too: a person whose sign-in was taken over still reads mail there.
+        await Promise.all([result.newEmail, result.previousEmail].map(email =>
+            sendNotice({ delivery: authEmailDelivery, resolveApplicationLinkTarget }, email, "sign_in_email_changed")));
         return reply.send({ v: 1, status: "updated" });
     });
 }

@@ -109,6 +109,52 @@ describe('authQRWait runtime active gating', () => {
         expect(endpointFetchMock).not.toHaveBeenCalled();
     });
 
+    it('aborts a stalled status body when hidden and polls on return', async () => {
+        appState.currentState = 'active';
+        const keypair = await generateAuthKeyPair();
+        const issuedAtMs = Date.now();
+        const controller = new AbortController();
+        const bodyStarted = vi.fn();
+        const bodyAborted = vi.fn();
+        endpointFetchMock.mockImplementationOnce(async (_path: string, init: RequestInit) => {
+            const response = new Response(null);
+            vi.spyOn(response, 'json').mockImplementation(() => new Promise((_resolve, reject) => {
+                bodyStarted();
+                init.signal?.addEventListener('abort', () => {
+                    bodyAborted();
+                    reject(init.signal?.reason);
+                }, { once: true });
+            }));
+            return response;
+        }).mockResolvedValueOnce(new Response(null, { status: 410 }));
+        const result = authQRWait(keypair, target, {
+            signal: controller.signal,
+            v2Context: {
+                pairId: 'pair-background-body',
+                homeServerIdentityId: target.homeServerIdentityId,
+                qrSecret: new Uint8Array(32).fill(7),
+                bindingProof: 'proof',
+                direction: 'trusted_home_displays',
+                issuedAtMs,
+                expiresAtMs: issuedAtMs + 60_000,
+            },
+        });
+        try {
+            await vi.waitFor(() => expect(bodyStarted).toHaveBeenCalledOnce());
+            appState.currentState = 'background';
+            visibilityEvents.dispatchEvent(new Event('change'));
+            expect(bodyAborted).toHaveBeenCalledOnce();
+            expect(endpointFetchMock).toHaveBeenCalledTimes(1);
+
+            appState.currentState = 'active';
+            visibilityEvents.dispatchEvent(new Event('change'));
+            await expect(result).resolves.toEqual({ ok: false, reason: 'expired' });
+            expect(endpointFetchMock).toHaveBeenCalledTimes(2);
+        } finally {
+            controller.abort();
+        }
+    });
+
     it('polls once per visible cadence and schedules no wakes or requests during a hidden minute', async () => {
         vi.useFakeTimers();
         appState.currentState = 'active';

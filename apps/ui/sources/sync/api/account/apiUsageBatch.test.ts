@@ -100,6 +100,39 @@ it.each(['stream', 'buffered', 'older-home'] as const)('admits identical contrib
     expect(chunks).toEqual([chunk]);
 });
 
+it.each(['stream', 'buffered'] as const)('lets pending input run during coalesced %s accounting delivery', async mode => {
+    const delivery = [1, 2, 3].map(eventCount => ({ v: 1, results: [{ query: input.queries[0]!, value: { v: 1,
+        totals: { eventCount, tokens: { input: eventCount, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: eventCount },
+            cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } } } }] }));
+    const wire = delivery.map(frame => JSON.stringify(frame)).join('\n');
+    const transport: CapturedServerReadTransport = { key: 'coalesced-accounting', async read(_path, _init, _options, consume) {
+        const response = new Response(wire, { headers: { 'Content-Type': 'application/x-ndjson' } });
+        if (mode === 'buffered') Object.defineProperty(response, 'body', { value: null });
+        return consume(response);
+    } };
+    const received: UsageAnalyticsQueryBatchResponse[] = [];
+    let elapsedMs = 0;
+    let framesWhenInputRan = 0;
+    let pendingInput: Promise<void> | undefined;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => elapsedMs);
+    try {
+        await queryUsageAnalyticsBatch({ token: 'test' }, input, { readTransport: transport,
+            signal: new AbortController().signal, onChunk(frame) {
+                received.push(frame);
+                pendingInput ??= new Promise(resolve => setTimeout(() => {
+                    framesWhenInputRan = received.length;
+                    resolve();
+                }, 0));
+                elapsedMs += 250;
+            } });
+        await pendingInput;
+        expect(framesWhenInputRan).toBeLessThan(delivery.length);
+        expect(JSON.stringify(received)).toBe(JSON.stringify(delivery));
+    } finally {
+        clock.mockRestore();
+    }
+});
+
 it.each(['json', 'ndjson'] as const)('carries only safe issue codes and paths for rejected %s accounting', async wire => {
     const payload = { v: 1, results: [{ query: input.queries[0], value: { v: 1,
         totals: { eventCount: 1, tokens: { input: 'private-value-must-not-leak', output: 0, reasoning: 0,

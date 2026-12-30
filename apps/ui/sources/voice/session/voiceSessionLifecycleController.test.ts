@@ -129,7 +129,10 @@ function createAdapter(params: Readonly<{
     };
 }
 
-async function createActualLifecycle(input: Readonly<{ currentUiContext?: boolean }> = {}) {
+async function createActualLifecycle(input: Readonly<{
+    currentUiContext?: boolean;
+    activation?: { isRegistered: () => boolean; activate: (providerId: string) => Promise<void> };
+}> = {}) {
     setPlatformOs('web');
     const { createOpenAiVoiceRuntimeEnvironment } = await import('@/dev/testkit/harness/openAiVoiceRuntime');
     const { installVoiceWebRtcBrowserBoundary, TestVoiceAudioContext } = await import('@/dev/testkit/harness/voiceWebRtcHarness');
@@ -171,18 +174,31 @@ async function createActualLifecycle(input: Readonly<{ currentUiContext?: boolea
     }
     const audioContext = new TestVoiceAudioContext();
     const audioContexts: InstanceType<typeof TestVoiceAudioContext>[] = [];
-    const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => {
+    const attachedTracks: Array<{ track: MediaStreamTrack; enabledOnAttach: boolean }> = [];
+    const browser = installVoiceWebRtcBrowserBoundary({ onCreatePeer: peer => {
+        peer.addTrack.mockImplementation((track: MediaStreamTrack) => {
+            attachedTracks.push({ track, enabledOnAttach: track.enabled });
+        });
+    }, createAudioContext: () => {
         const context = audioContexts.length === 0 ? audioContext : new TestVoiceAudioContext();
         audioContexts.push(context);
         return context as unknown as AudioContext;
     } });
     const runtime = await environment.createRuntime(browser, { ...(currentUiContext.current ? { currentUiContext: currentUiContext.current } : {}) });
     const captureAdmission = createVoiceCaptureAdmissionController();
-    const lifecycle = createVoiceSessionLifecycleController({ captureAdmission });
+    const { getVoiceAdapterRegistry } = await import('./voiceAdapterRegistry');
+    const activation = input.activation;
+    const lifecycle = createVoiceSessionLifecycleController({ captureAdmission, ...(activation ? {
+        activateProvider: activation.activate,
+        getRegistry: () => {
+            const registry = getVoiceAdapterRegistry();
+            return { ...registry, get: (id: string) => id !== OPENAI_PROVIDER_ID || activation.isRegistered() ? registry.get(id) : null };
+        },
+    } : {}) });
     lifecycle.setConfiguredProviderId(OPENAI_PROVIDER_ID);
     const target = { serverId: getActiveServerSnapshot().serverId, sessionId: runtime.historySessionId };
     return {
-        environment, browser, runtime, audioContext, captureAdmission, lifecycle, target,
+        environment, browser, runtime, audioContext, captureAdmission, lifecycle, target, attachedTracks,
         async start(global = false) {
             const peerIndex = browser.peers.length;
             const starting = lifecycle.toggle(global ? null : target);
@@ -1176,11 +1192,15 @@ describe('createVoiceSessionLifecycleController', () => {
         const reconnectPeer = new TestVoiceWebRtcPeer();
         try {
             await fixture.start();
+            await fixture.lifecycle.setMuted(fixture.runtime.historySessionId, true);
+            const enabledOnAttach: boolean[] = [];
+            reconnectPeer.addTrack.mockImplementation((track: MediaStreamTrack) => { enabledOnAttach.push(track.enabled); });
             stubVoiceWebRtcPeerConstructor(() => reconnectPeer);
             fixture.browser.peer.connectionState = 'failed';
             fixture.browser.peer.dispatchEvent(new Event('connectionstatechange'));
             await reconnectPeer.dataChannelCreated;
             expect(reconnectPeer.createDataChannel).toHaveBeenCalledWith('oai-events');
+            expect(enabledOnAttach).toEqual([false]);
             const retry = fixture.lifecycle.retry('another-visible-session');
             reconnectPeer.channel.open();
             await retry;
@@ -1236,6 +1256,7 @@ describe('createVoiceSessionLifecycleController', () => {
             expect(toolsAt(0)).toEqual([]);
             await setMode('on_demand');
             await finishRestart(2);
+            expect(fixture.attachedTracks.map(track => track.enabledOnAttach)).toEqual([true, true]);
             expect(toolsAt(1)).toEqual(expect.arrayContaining([...currentUiToolNames]));
             expect(fixture.browser.peers[0]?.connectionState).toBe('closed');
             const incumbent = fixture.browser.peer;
@@ -1244,11 +1265,112 @@ describe('createVoiceSessionLifecycleController', () => {
             expect(fixture.browser.peers).toHaveLength(2);
             expect(incumbent.connectionState).not.toBe('closed');
             expect(fixture.lifecycle.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
+            const sessionId = fixture.runtime.historySessionId;
+            await fixture.lifecycle.setMuted(sessionId, true);
+            expect(fixture.browser.micTrack.enabled).toBe(false);
             await setMode('off');
-            await finishRestart(3);
-            expect(toolsAt(2)).toEqual([]);
+            const firstReplacement = await fixture.browser.peerCreated(2);
+            await firstReplacement.dataChannelCreated;
             expect(incumbent.connectionState).toBe('closed');
+            expect(fixture.attachedTracks[2]?.enabledOnAttach).toBe(false);
+            expect(fixture.browser.micTrack.enabled).toBe(false);
+            const { projectVoiceAttemptControlSnapshot } = await import('@/components/voice/attempt/projectVoiceAttemptControlSnapshot');
+            expect(projectVoiceAttemptControlSnapshot({ snapshot: fixture.lifecycle.getSnapshot(), capturing: false,
+                startAdmitted: false, hasRecovery: false, setupOffered: false })).toMatchObject({ canMute: true, muted: true });
+
+            // Both presses arrive before the channel is ready. The last choice
+            // must also survive the next change of the tool catalog.
+            await fixture.lifecycle.setMuted(sessionId, false);
+            expect(fixture.browser.micTrack.enabled).toBe(true);
+            await fixture.lifecycle.setMuted(sessionId, true);
+            expect(fixture.browser.micTrack.enabled).toBe(false);
+            await setMode('on_demand');
+            await finishRestart(4);
+            expect(firstReplacement.connectionState).toBe('closed');
+            expect(toolsAt(3)).toEqual(expect.arrayContaining([...currentUiToolNames]));
+            expect(fixture.attachedTracks.map(track => track.enabledOnAttach)).toEqual([true, true, false, false]);
+            expect(fixture.attachedTracks.slice(0, -1).every(({ track }) => track.readyState === 'ended')).toBe(true);
+            expect(fixture.browser.micTrack.enabled).toBe(false);
+            await fixture.lifecycle.setMuted(sessionId, false);
+            expect(fixture.browser.micTrack.enabled).toBe(true);
         } finally { await fixture.dispose(); }
+    });
+
+    it('ends a cold Start while provider activation is pending without offering Retry', async () => {
+        const registering = createDeferred<void>();
+        const releaseRegistration = createDeferred<void>();
+        let registered = false;
+        const fixture = await createActualLifecycle({
+            activation: {
+                isRegistered: () => registered,
+                activate: async () => {
+                    registering.resolve();
+                    await releaseRegistration.promise;
+                    registered = true;
+                },
+            },
+        });
+        const starting = fixture.lifecycle.toggle(fixture.target);
+        try {
+            await registering.promise;
+            const connecting = fixture.lifecycle.getSnapshot();
+            expect(connecting).toMatchObject({ status: 'connecting', canStop: true });
+            await fixture.lifecycle.stop(connecting.sessionId!);
+            expect(fixture.lifecycle.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+            expect(fixture.lifecycle.getSnapshot().errorRecoveryAction).toBeUndefined();
+            releaseRegistration.resolve();
+            await starting;
+            expect(fixture.lifecycle.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+            expect(fixture.lifecycle.getSnapshot().errorRecoveryAction).toBeUndefined();
+            expect(fixture.browser.peers).toHaveLength(0);
+        } finally {
+            releaseRegistration.resolve();
+            await starting;
+            await fixture.dispose();
+        }
+    });
+
+    it('applies the last mute press at the microphone when replacement waits for provider activation', async () => {
+        const registering = createDeferred<void>();
+        const releaseRegistration = createDeferred<void>();
+        let registered = true;
+        const fixture = await createActualLifecycle({
+            currentUiContext: true,
+            activation: {
+                isRegistered: () => registered,
+                activate: async () => {
+                    registering.resolve();
+                    await releaseRegistration.promise;
+                    registered = true;
+                },
+            },
+        });
+        try {
+            fixture.lifecycle.setCurrentUiContextToolSetEnabled(true);
+            await fixture.start();
+            const { historySessionId } = fixture.runtime;
+            await fixture.lifecycle.setMuted(historySessionId, true);
+            const voice = storage.getState().settings.voice;
+            await fixture.environment.configureVoice({ ...voice, privacy: { ...voice.privacy, currentUiContextMode: 'off' } });
+            fixture.lifecycle.setCurrentUiContextToolSetEnabled(false);
+            registered = false;
+            await registering.promise;
+            expect(fixture.browser.peers[0]?.connectionState).toBe('closed');
+            expect(fixture.lifecycle.getSnapshot()).toMatchObject({ status: 'connecting', canMuteWhileConnecting: true, micMuted: true });
+            await fixture.lifecycle.setMuted(historySessionId, false);
+            expect(fixture.lifecycle.getSnapshot().micMuted).toBe(false);
+            await fixture.lifecycle.setMuted(historySessionId, true);
+            releaseRegistration.resolve();
+            const replacement = await fixture.browser.peerCreated(1);
+            await replacement.dataChannelCreated;
+            expect(fixture.attachedTracks.map(track => track.enabledOnAttach)).toEqual([true, false]);
+            replacement.channel.open();
+            await waitForTestEvent(fixture.lifecycle.subscribe, () => fixture.lifecycle.getSnapshot(), snapshot => snapshot.status === 'connected');
+            expect(fixture.browser.micTrack.enabled).toBe(false);
+        } finally {
+            releaseRegistration.resolve();
+            await fixture.dispose();
+        }
     });
 
     it('restarts a realtime provider-switch target when current-UI disclosure changes while it connects', async () => {
@@ -1270,6 +1392,7 @@ describe('createVoiceSessionLifecycleController', () => {
             String(getActionSpec('ui.current_context.command.invoke').bindings?.voiceClientToolName ?? '').trim(),
         ]);
         const targetToolSetsSeenByProvider: string[][] = [];
+        const targetStartMuted: (boolean | undefined)[] = [];
         const targetFirstStart = createDeferred<void>();
         let targetStarts = 0;
         let sourceSnapshot: VoiceSessionSnapshot = {
@@ -1316,8 +1439,9 @@ describe('createVoiceSessionLifecycleController', () => {
         const targetAdapter: VoiceAdapterController = {
             id: 'realtime-target',
             engineKind: 'realtime',
-            start: vi.fn(async ({ sessionId }) => {
+            start: vi.fn(async ({ sessionId, startMuted }) => {
                 targetStarts += 1;
+                targetStartMuted.push(startMuted);
                 targetToolSetsSeenByProvider.push(
                     hostLease.host.getRealtimeClientToolDefinitions({ exposure: 'voice_assistant' })
                         .map((tool) => tool.name)
@@ -1390,6 +1514,7 @@ describe('createVoiceSessionLifecycleController', () => {
             setMode('on_demand');
             controller.setCurrentUiContextToolSetEnabled(true);
             controller.setConfiguredProviderId(sourceAdapter.id);
+            await controller.setMuted('voice-session', true);
             controller.setConfiguredProviderId(targetAdapter.id);
             await vi.waitFor(() => expect(targetAdapter.start).toHaveBeenCalledTimes(1));
 
@@ -1402,6 +1527,7 @@ describe('createVoiceSessionLifecycleController', () => {
                 ['readCurrentUiContext', 'invokeCurrentUiCommand'],
                 [],
             ]);
+            expect(targetStartMuted).toEqual([true, true]);
         } finally {
             targetFirstStart.resolve();
             await controller.dispose();
@@ -1453,7 +1579,11 @@ describe('createVoiceSessionLifecycleController', () => {
             } finally { acknowledgeEnqueue.resolve(); await controller.dispose(); await committing?.catch(() => undefined); }
         });
 
-        it.each([429, 503])('retains the cause when the previous provider Stop refuses with status %s', async status => {
+        it.each([
+            { status: 429, endQueuedStart: false },
+            { status: 503, endQueuedStart: false },
+            { status: 503, endQueuedStart: true },
+        ])('retains the cause when the previous Stop refuses with $status (End queued Start: $endQueuedStart)', async ({ status, endQueuedStart }) => {
             const state = await getStorage();
             const settings = state.getState().settings;
             state.__setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_direct' } } });
@@ -1486,6 +1616,7 @@ describe('createVoiceSessionLifecycleController', () => {
                 const stopping = controller.stop('s1').catch(error => error);
                 await cleanupStarted.promise;
                 const starting = controller.toggle(target);
+                if (endQueuedStart) await controller.stop('s1');
                 const refusal = Object.assign(new Error('recording_cleanup_failed'), { failureCause });
                 cleanup.reject(refusal);
                 expect(await stopping).toBe(refusal);
@@ -1661,6 +1792,81 @@ describe('createVoiceSessionLifecycleController', () => {
             } finally { await controller.dispose(); }
         });
 
+        it.each([
+            { scenario: 'inactive Home target', stayInVoiceHome: true, archivedAt: null, targetKind: 'global' },
+            { scenario: 'archived Home target', stayInVoiceHome: true, archivedAt: 1, targetKind: 'global' },
+            { scenario: 'inactive required Session root', stayInVoiceHome: false, archivedAt: null, targetKind: 'session' },
+            { scenario: 'archived required Session root', stayInVoiceHome: false, archivedAt: 1, targetKind: null },
+        ] as const)('History Continue reuses the exact carrier for an $scenario', async ({ stayInVoiceHome, archivedAt, targetKind }) => {
+            const state = await getStorage();
+            const { readLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
+            const { createVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleController');
+            const { acknowledgeVoiceSessionRuntimeReady, setVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleControllerStore');
+            const { getVoiceSessionPresentedAttemptId, setVoiceSessionSnapshot } = await import('./voiceSessionStore');
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+            const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
+            const { readVoiceConversationScopeMetadata } = await import('@/voice/persistence/voiceConversationScopeMetadata');
+            const { readVoiceSessionOwnerMetadataFromState } = await import('@/voice/shared/readVoiceSessionOwnerMetadata');
+            const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+            const { Modal } = await import('@/modal');
+            const settings = state.getState().settings;
+            const config = readLocalConversationVoiceSettings(settings.voice);
+            state.__setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_conversation',
+                providers: { ...settings.voice.providers, local_conversation: { schemaVersion: 1, config: { ...config,
+                    conversationMode: 'agent', agent: { ...config.agent, stayInVoiceHome, prewarmOnConnect: false } } } },
+            } } });
+            await loadLocalVoiceEngineWithCompatState();
+            const controller = createVoiceSessionLifecycleController();
+            controller.setConfiguredProviderId('local_conversation');
+            setVoiceSessionLifecycleController(controller);
+            acknowledgeVoiceSessionRuntimeReady(true);
+            const unsubscribe = controller.subscribe(() => setVoiceSessionSnapshot(controller.getSnapshot()));
+            const modalBoundary = createModalModuleMock({ confirmResult: true });
+            const confirm = vi.spyOn(Modal, 'confirm').mockImplementation(modalBoundary.module.Modal.confirm);
+            const show = vi.spyOn(Modal, 'show').mockImplementation(modalBoundary.module.Modal.show);
+            const executor = createDefaultActionExecutor();
+            const context = { surface: 'ui' as const, serverId: localVoiceHomeId };
+            const target = { serverId: localVoiceHomeId, sessionId: 's1' };
+            try {
+                expect(await executor.execute('ui.voice_global.new_conversation', {
+                    target: { kind: 'session', sessionAddress: target }, expectedAttempt: null,
+                }, context)).toMatchObject({ ok: true, result: { status: 'completed' } });
+                const binding = voiceSessionBindingStore.getState().getByControlSessionId(VOICE_AGENT_GLOBAL_SESSION_ID);
+                if (!binding) throw new Error('Missing Voice binding after Start');
+                const conversation = binding.conversationSessionAddress;
+                expect(binding.targetSessionAddress).toEqual(target);
+                expect(readVoiceConversationScopeMetadata(readVoiceSessionOwnerMetadataFromState(state.getState(), conversation)))
+                    .toEqual(stayInVoiceHome ? { kind: 'voice_home' } : { kind: 'session_root', sessionRootId: 's1' });
+                expect(await executor.execute('ui.voice_global.end', {
+                    expectedAttempt: getVoiceSessionPresentedAttemptId(),
+                }, context)).toMatchObject({ ok: true, result: { status: 'completed' } });
+                expect(await executor.execute('ui.voice_global.dismiss', {
+                    kind: 'ended', expectedAttempt: getVoiceSessionPresentedAttemptId(),
+                }, context)).toMatchObject({ ok: true, result: { status: 'completed' } });
+
+                const session = state.getState().sessions.s1!;
+                state.getState().applySessions([{ ...session, active: false, archivedAt, updatedAt: session.updatedAt + 1 }]);
+                const continued = await executor.execute('ui.voice_global.continue_conversation', {
+                    conversationSessionAddress: conversation, expectedAttempt: null,
+                }, context);
+                if (targetKind === null) {
+                    expect(continued).toMatchObject({ ok: true, result: { status: 'unavailable', code: 'VOICE_AGENT_TARGET_SESSION_INACTIVE' } });
+                    expect(controller.getSnapshot().canStop).toBe(false);
+                } else {
+                    expect(continued).toMatchObject({ ok: true, result: { status: 'completed', voice: {
+                        status: 'connected', conversationSessionAddress: conversation,
+                        targetSessionAddress: targetKind === 'session' ? target : null,
+                    } } });
+                }
+            } finally {
+                await controller.dispose();
+                unsubscribe();
+                setVoiceSessionLifecycleController(null);
+                confirm.mockRestore();
+                show.mockRestore();
+            }
+        });
+
         it('starts and sends on an executable conversation while exact blocked and uncertain inputs remain held', async () => {
             const state = await getStorage();
             const { readLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
@@ -1684,10 +1890,13 @@ describe('createVoiceSessionLifecycleController', () => {
             const { z } = await import('zod/mini');
             const { localVoicePendingEnqueue, setLocalVoiceHttpResponder } = await import('@/voice/local/localVoiceEngine.testHarness');
             const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+            const { getFocusedSessionAddress, setFocusedSessionId } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+            const { useVoiceTargetStore } = await import('@/voice/runtime/voiceTargetStore');
             const { Modal } = await import('@/modal');
             const settings = state.getState().settings;
             const config = readLocalConversationVoiceSettings(settings.voice);
             state.__setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_conversation',
+                ui: { ...settings.voice.ui, scopeDefault: 'session' },
                 providers: { ...settings.voice.providers, local_conversation: { schemaVersion: 1, config: { ...config,
                     conversationMode: 'agent', agent: { ...config.agent, prewarmOnConnect: false },
                     tts: { ...config.tts, autoSpeakReplies: false } } } },
@@ -1706,6 +1915,8 @@ describe('createVoiceSessionLifecycleController', () => {
             const executor = createDefaultActionExecutor();
             const actionContext = { surface: 'ui' as const, serverId: localVoiceHomeId };
             const target = { serverId: localVoiceHomeId, sessionId: 's1' };
+            const previousFocus = getFocusedSessionAddress();
+            const previousLastFocus = useVoiceTargetStore.getState().lastFocusedSessionAddress;
             try {
                 // Create and bind through the ordinary executable Session owner.
                 // Its persisted identity, rather than a candidate pool, owns restart.
@@ -1722,6 +1933,9 @@ describe('createVoiceSessionLifecycleController', () => {
                 expect(carrierId).not.toBe(target.sessionId);
                 expect(await executor.execute('ui.voice_global.end', {
                     expectedAttempt: getVoiceSessionPresentedAttemptId(),
+                }, actionContext)).toMatchObject({ ok: true, result: { status: 'completed' } });
+                expect(await executor.execute('ui.voice_global.dismiss', {
+                    kind: 'ended', expectedAttempt: getVoiceSessionPresentedAttemptId(),
                 }, actionContext)).toMatchObject({ ok: true, result: { status: 'completed' } });
 
 
@@ -1777,9 +1991,16 @@ describe('createVoiceSessionLifecycleController', () => {
                 expect(before).toMatchObject(retained.map(({ localId, reason }) => ({ localId, reason })));
                 const captures = localVoiceSpeechOutputBoundary.fileRecording.start.mock.calls.length;
 
+                setFocusedSessionId(null);
+                useVoiceTargetStore.getState().setLastFocusedSessionAddress(null);
+                expect(await executor.execute('ui.voice_global.get', {}, actionContext))
+                    .toMatchObject({ ok: true, result: { voice: { canStart: false } } });
                 expect(await executor.execute('ui.voice_global.continue_conversation', {
                     conversationSessionAddress: binding.conversationSessionAddress, expectedAttempt: null,
-                }, actionContext)).toMatchObject({ ok: true, result: { status: 'completed' } });
+                }, actionContext)).toMatchObject({ ok: true, result: { status: 'completed', voice: {
+                    target: { kind: 'session', sessionAddress: target },
+                    conversationSessionAddress: binding.conversationSessionAddress,
+                } } });
                 expect(controller.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
                 expect(localVoiceSpeechOutputBoundary.fileRecording.start).toHaveBeenCalledTimes(captures + 1);
                 expect(await sendVoiceSessionComposerText({ conversationSessionId: carrierId, text: 'Fresh question after held inputs',
@@ -1796,6 +2017,8 @@ describe('createVoiceSessionLifecycleController', () => {
             } finally {
                 setLocalVoiceHttpResponder(null);
                 await controller.dispose();
+                setFocusedSessionId(previousFocus?.sessionId ?? null, previousFocus?.serverId);
+                useVoiceTargetStore.getState().setLastFocusedSessionAddress(previousLastFocus);
                 unsubscribe();
                 setVoiceSessionLifecycleController(null);
                 confirm.mockRestore();
@@ -1996,6 +2219,107 @@ describe('createVoiceSessionLifecycleController', () => {
             }
         });
 
+        it.each(['acknowledges', 'rejects'] as const)('keeps Local Voice private when the recorder %s mute after private entry', async outcome => {
+            const state = await getStorage();
+            const settings = state.getState().settings;
+            state.__setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_direct' } } });
+            await loadLocalVoiceEngineWithCompatState();
+            const { renderScreen } = await import('@/dev/testkit');
+            const { VoiceSessionRuntime } = await import('./VoiceSessionRuntime');
+            const { getVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleControllerStore');
+            const { ConfidentialSecretApproval } = await import('@/components/approvals/ConfidentialSecretApproval');
+            const runtime = await renderScreen(React.createElement(VoiceSessionRuntime));
+            try {
+                const controller = getVoiceSessionLifecycleController();
+                if (!controller) throw new Error('Mounted Voice lifecycle unavailable');
+                await act(async () => { await controller.toggle({ serverId: localVoiceHomeId, sessionId: 's1' }); });
+                const sessionId = controller.getSnapshot().sessionId;
+                if (!sessionId) throw new Error('Expected the Local Voice control Session');
+                expect(controller.getSnapshot().status).toBe('connected');
+                expect(controller.getSnapshot().micMuted).not.toBe(true);
+                const recording = localVoiceSpeechOutputBoundary.fileRecording;
+                recording.setMuted.mockClear();
+                const mute = createDeferred<void>();
+                recording.setMuted.mockImplementationOnce(() => mute.promise);
+                const form = await renderScreen(React.createElement(ConfidentialSecretApproval, {
+                    artifactId: 'secret-approval', serverId: localVoiceHomeId, isOpen: true, isDeciding: false, blocked: null,
+                    approval: { kind: 'action_inputs', actionId: 'secrets.request', requestId: 'test-secret', request: {}, machineId: null,
+                        expectedServerIdentityId: null, inputs: [{ path: 'value', label: 'Value' }] },
+                    onDecision: async () => {},
+                }));
+                try {
+                    expect(recording.setMuted).toHaveBeenCalledWith(expect.objectContaining({ muted: true }));
+                } finally {
+                    await form.unmount();
+                }
+                if (outcome === 'rejects') {
+                    await act(async () => { mute.reject(new Error('file_recording_mute_failed')); });
+                    expect.soft(recording.setMuted.mock.calls.map(([input]) => input.muted)).toEqual([true]);
+                    expect(controller.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+                } else {
+                    await act(async () => { mute.resolve(); });
+                    expect.soft(recording.setMuted.mock.calls.map(([input]) => input.muted)).toEqual([true]);
+                    expect.soft(controller.getSnapshot()).toMatchObject({ micMuted: true });
+                    await act(async () => { await controller.setMuted(sessionId, false); });
+                    expect(recording.setMuted).toHaveBeenLastCalledWith(expect.objectContaining({ muted: false }));
+                    expect(controller.getSnapshot().micMuted).not.toBe(true);
+                }
+            } finally { await runtime.unmount(); }
+        });
+
+        it.each(['acknowledges', 'rejects'] as const)('keeps the Local microphone closed when the recorder %s the held capture cancellation during private entry', async outcome => {
+            const state = await getStorage();
+            const settings = state.getState().settings;
+            state.__setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_direct' } } });
+            await loadLocalVoiceEngineWithCompatState();
+            const { renderScreen } = await import('@/dev/testkit');
+            const { VoiceSessionRuntime } = await import('./VoiceSessionRuntime');
+            const { getVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleControllerStore');
+            const { usePrivateEntry } = await import('@/components/ui/forms/privateEntry');
+            function PrivateEntry() {
+                usePrivateEntry(true);
+                return null;
+            }
+            const runtime = await renderScreen(React.createElement(VoiceSessionRuntime));
+            const closeCapture = createDeferred<void>();
+            try {
+                const controller = getVoiceSessionLifecycleController();
+                if (!controller) throw new Error('Mounted Voice lifecycle unavailable');
+                await act(async () => { await controller.toggle({ serverId: localVoiceHomeId, sessionId: 's1' }); });
+                const sessionId = controller.getSnapshot().sessionId;
+                if (!sessionId) throw new Error('Expected the Local Voice control Session');
+                await act(async () => {
+                    const hold = controller.beginHoldToTalk(sessionId);
+                    if (!hold) throw new Error('The active Local call did not admit Hold');
+                    expect(await hold.ready).toBe(true);
+                });
+                const recording = localVoiceSpeechOutputBoundary.fileRecording;
+                const recordingsBeforeEntry = recording.start.mock.calls.length;
+                recording.setMuted.mockClear().mockImplementationOnce(() => closeCapture.promise);
+                const form = await renderScreen(React.createElement(PrivateEntry));
+                try {
+                    expect(recording.setMuted.mock.calls.map(([input]) => input.muted)).toEqual([true]);
+                } finally {
+                    await form.unmount();
+                }
+                if (outcome === 'rejects') {
+                    await act(async () => { closeCapture.reject(new Error('held_recording_mute_failed')); });
+                    expect.soft(recording.start).toHaveBeenCalledTimes(recordingsBeforeEntry);
+                    expect(controller.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+                } else {
+                    await act(async () => { closeCapture.resolve(); });
+                    expect(controller.getSnapshot()).toMatchObject({ status: 'connected', micMuted: true });
+                    expect(recording.start).toHaveBeenCalledTimes(recordingsBeforeEntry);
+                    await act(async () => { await controller.setMuted(sessionId, false); });
+                    expect(controller.getSnapshot().micMuted).not.toBe(true);
+                    expect(recording.start).toHaveBeenCalledTimes(recordingsBeforeEntry + 1);
+                }
+            } finally {
+                closeCapture.resolve();
+                await runtime.unmount();
+            }
+        });
+
         it('keeps the ended local conversation muted with no live microphone controls', async () => {
             const state = await getStorage();
             const settings = state.getState().settings;
@@ -2123,6 +2447,8 @@ describe('createVoiceSessionLifecycleController', () => {
                     expect(controller.getSnapshot().sessionId).toBe(controlSessionId);
                     expect(localVoiceSpeechOutputBoundary.fileRecording.start).toHaveBeenCalledTimes(captureStarts + 1);
                     expect(localVoiceSpeechOutputBoundary.fileRecording.stop).toHaveBeenCalledTimes(captureStops + 1);
+                    if (!controlSessionId) throw new Error('Local Voice control session missing');
+                    await controller.setMuted(controlSessionId, true);
                     setMode(restoredMode);
                     await waitForLocalVoiceBoundaryEvent('agent-start', 3);
                     await voiceAgentSessions.ensureRunning(VOICE_AGENT_GLOBAL_SESSION_ID);
@@ -2131,10 +2457,10 @@ describe('createVoiceSessionLifecycleController', () => {
                         ?.conversationSessionAddress).toEqual(conversationAddress);
                     expect(seeds()[2]?.disabledActionIds ?? []).not.toEqual(expect.arrayContaining(currentUiActionIds));
                     expect(localVoiceAgentRpc.requests.filter(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP)).toHaveLength(2);
-                    expect(localVoiceSpeechOutputBoundary.fileRecording.start).toHaveBeenCalledTimes(captureStarts + 2);
+                    expect(localVoiceSpeechOutputBoundary.fileRecording.start).toHaveBeenCalledTimes(captureStarts + 1);
                     expect(localVoiceSpeechOutputBoundary.fileRecording.stop).toHaveBeenCalledTimes(captureStops + 2);
                     expect(controller.getSnapshot()).toMatchObject({ adapterId: 'local_conversation', sessionId: controlSessionId,
-                        status: 'connected', canStop: true });
+                        status: 'connected', canStop: true, micMuted: true });
                     expect(localVoiceAgentRpc.readRetainedRun()?.status).toBe('running');
                 } finally { await controller.dispose(); }
             },

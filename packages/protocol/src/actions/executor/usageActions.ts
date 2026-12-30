@@ -34,6 +34,8 @@ export type UsageActionReadChild = (actionId: 'deployments.environments.list' | 
   Promise<ActionExecuteResult>;
 
 export type UsageActionPorts = Readonly<{
+  checkWorkSpendingLimitV1?(input: import('../../usage/workSpendingLimitV1.js').WorkSpendingLimitCheckInputV1,
+    context: ActionExecutorContext): Promise<import('../../usage/workSpendingLimitV1.js').WorkSpendingLimitCheckResultV1>;
   /** The Account Usage owner holds progress and its local cancellation signal. */
   history?(input: UsageHistoryReadInput, context: ActionExecutorContext): Promise<UsageHistoryReadState | ActionExecuteFailure>;
   coachSuppressions?(context: ActionExecutorContext): import('../../usage/coach/coachActions.js').UsageCoachSuppressionPort;
@@ -127,8 +129,7 @@ export async function executeUsageAction(actionId: UsageActionId, value: unknown
     const parsed = UsageQueryBatchResultSchema.safeParse(raw);
     if (!parsed.success) return failure('usage_query_result_invalid', { issues: projectUsageQueryResultIssues(parsed.error.issues, UsageQueryBatchResultSchema) });
     const wanted = new Set(queries.map(getUsageQueryKey));
-    if (parsed.data.results.length !== wanted.size || parsed.data.results.some(slice =>
-      !wanted.delete(slice.key) || getUsageQueryKey(slice.requestedQuery) !== slice.key || getUsageQueryKey(slice.shownQuery) !== slice.key)) {
+    if (parsed.data.results.length !== wanted.size || parsed.data.results.some(slice => !wanted.has(slice.key))) {
       return failure('usage_query_result_invalid', { issues: [{ code: 'custom', path: ['results'] }] });
     }
     return parsed.data;
@@ -158,12 +159,17 @@ export async function executeUsageAction(actionId: UsageActionId, value: unknown
       // Explicit selected evidence still uses the negotiated query delivery.
       const selected = new Set(request.selectedFields);
       const privateDetail = selected.has('parallel') || selected.has('night') || selected.has('coach');
-      const query = normalizeUsageQuery({ ...resolveUsageRecapQuery(request),
+      const recapQuery = resolveUsageRecapQuery(request);
+      const dayCounts = selected.has('activeDays') || selected.has('streak');
+      const executionFiltered = recapQuery.execution !== undefined;
+      const calendar = selected.has('rhythm') || (executionFiltered && dayCounts);
+      const weekdayHour = selected.has('rhythm') || selected.has('night');
+      const query = normalizeUsageQuery({ ...recapQuery,
         includeAccounting: true, includeContributions: false, includeComparison: false,
         includeQuota: false, includeQuotaHistory: false, includeQuotaExactHistory: false,
-        includeInsights: selected.has('activeDays') || selected.has('streak'),
-        includeActivity: selected.has('rhythm') || selected.has('night'),
-        activityResolution: selected.has('night') && !selected.has('rhythm') ? 'weekdayHour' : 'both',
+        includeInsights: dayCounts && !executionFiltered,
+        includeActivity: calendar || weekdayHour,
+        activityResolution: calendar && weekdayHour ? 'both' : calendar ? 'calendar' : weekdayHour ? 'weekdayHour' : undefined,
         includeSeries: selected.has('highlights'), includeLeaders: false, includeModelTimeline: false, includeEngineTimeline: undefined, includeMessageStats: false,
         includeSessionEvidence: privateDetail, includeTranscriptEvidence: privateDetail, includeCoach: selected.has('coach'),
         deferUnconvertedTranscripts: undefined,

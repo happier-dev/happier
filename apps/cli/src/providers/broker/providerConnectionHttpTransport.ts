@@ -8,7 +8,7 @@ import { openPinnedHttpStream, type PinnedHttpStreamResponse, type PinnedHttpStr
 import type { ManagedProviderEndpointAccessProjection } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
 import type { resolveRuntimeProviderCredential } from '@/providers/spawn/runtimeCredential';
 
-import { ProviderBrokerApplicationFailureError, providerBrokerApplicationFailureBody } from './providerBrokerApplicationFailure';
+import { ProviderBrokerApplicationFailureError, providerBrokerApplicationFailureBody, providerBrokerApplicationFailureHeaders } from './providerBrokerApplicationFailure';
 import { preserveBrokerSourceHealthFailure } from './sourceFailure';
 import { withProviderBrokerGenerationHeaderDefaultsV1 } from './requestPolicyV1';
 import { markBrokerAccountExhausted, replayBrokerPoolRequest, type BrokerPoolRequestAttempt } from './replayBrokerPoolRequest';
@@ -67,13 +67,13 @@ export function isProviderConnectionTransportFailure(response: ManagedServiceRes
 }
 
 function upstreamUnavailable(cause?: unknown): ManagedServiceResponse {
-  const failure = cause === undefined ? null : providerBrokerApplicationFailureBody({
+  const failure = cause === undefined ? null : {
     ok: false, reasonCode: 'broker_unavailable', failureCause: projectActionFailureCauseV1(cause),
-  }, undefined);
+  } as const;
   return {
     ok: false, status: 502, statusText: UPSTREAM_UNAVAILABLE,
-    headers: failure ? { 'content-type': 'application/json' } : {},
-    body: failure ? new Response(JSON.stringify(failure)).body : null,
+    headers: failure ? { ...providerBrokerApplicationFailureHeaders(failure), 'content-type': 'application/json' } : {},
+    body: failure ? new Response(JSON.stringify(providerBrokerApplicationFailureBody(failure, undefined))).body : null,
   };
 }
 

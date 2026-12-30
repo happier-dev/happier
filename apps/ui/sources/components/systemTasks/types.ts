@@ -117,6 +117,8 @@ export type SystemTaskRunner = Readonly<{
     /** Tasks this runner started that have no result yet — the one fact of what is in flight. */
     listActiveTasks?: () => readonly Readonly<{ taskId: string; spec: SystemTaskSpec }>[];
     getSnapshot: (taskId: string) => SystemTaskRunState | null;
+    /** The Home and Account recorded at task admission. */
+    getTaskAccountScope?: (taskId: string) => SystemTaskAccountScope | null;
     /** Original spec remains owned by this runner, including after task settlement. */
     getTaskSpec?: (taskId: string) => SystemTaskSpec | null;
     subscribe(taskId: string, listener: () => void): () => void;

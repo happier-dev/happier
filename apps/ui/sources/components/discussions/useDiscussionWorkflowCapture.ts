@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { DiscussionAddressV1 } from '@happier-dev/protocol/discussions';
 import type { WorkflowDefinitionCaptureRequestV1, WorkflowDefinitionCaptureResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { prepareWorkflowCaptureEditorEntry } from '@/components/workflows/authoring/useWorkflowMakeRepeatable';
+import { prepareWorkflowCaptureEditorEntry } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { captureWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';

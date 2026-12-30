@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { bindTransferEnvelope } from '@happier-dev/transfers';
+import { buildDirectPeerTransferEndpointPath, createDirectPeerTransferApp, createDirectPeerTransferRegistry, requestDirectPeerTransferToFile } from './directPeerTransport';
 
 let failFirstRenameWith: NodeJS.ErrnoException['code'] | null = null;
 let maxWriteBytesPerCall: number | null = null;
@@ -171,23 +173,53 @@ describe('transferPayloadFileSink', () => {
     },
   );
 
-  it('preserves the temporary source and typed recovery state when destination restoration fails', async () => {
+  it.each(['local', 'direct'] as const)('preserves both files after failed publication and restoration (%s)', async (mode) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-transfer-file-sink-rollback-failure-'));
     tempDirs.push(root);
     const destinationPath = join(root, 'payload.bin');
     await writeFile(destinationPath, 'old-payload');
-    const sink = await createTransferPayloadFileSink({ destinationPath });
     const payload = Buffer.from('new-payload');
     const manifestHash = `sha256:${createHash('sha256').update(payload).digest('hex')}`;
-    await sink.appendChunk(payload);
     failFirstRenameWith = 'EXDEV';
     failDestinationPublication = true;
     failBackupRestore = true;
 
-    const outcome = await sink.finalize(manifestHash).then(
-      () => null,
-      (error: unknown) => error,
-    );
+    const download = async () => {
+      if (mode === 'local') {
+        return await writeTransferPayloadSourceToFile({ destinationPath, source: {
+          kind: 'native', sizeBytes: payload.length, manifestHash,
+          readChunk: async ({ offset, length }) => payload.subarray(offset, offset + length),
+        } });
+      }
+      const transferId = 'download-recovery';
+      const envelope = bindTransferEnvelope({ homeId: 'home', accountId: 'account', grantId: transferId });
+      if (envelope.format === 'unavailable') throw new Error('Expected admitted transfer');
+      const registry = createDirectPeerTransferRegistry({ advertisedPort: 46001 });
+      const published = registry.publishTransfer({ transferId, payload });
+      const app = createDirectPeerTransferApp({ readPublishedTransfer: registry.readPublishedTransfer,
+        readTransferEnvelope: () => envelope });
+      const fetchFn: typeof fetch = async (input, init) => {
+        const url = new URL(String(input));
+        if (url.port !== '46001') throw new Error('Tried a second endpoint after publication failed');
+        const response = await app.inject({ method: init?.method === 'POST' ? 'POST' : 'GET',
+          url: url.pathname, headers: Object.fromEntries(new Headers(init?.headers)) });
+        return new Response(Uint8Array.from(response.rawPayload), { status: response.statusCode,
+          headers: { 'content-type': String(response.headers['content-type']) } });
+      };
+      try {
+        return await requestDirectPeerTransferToFile({
+          transferId, envelope, fetchFn, destinationPath,
+          endpointCandidates: [46001, 46002].map(port => ({
+            kind: 'http', url: `http://127.0.0.1:${port}${buildDirectPeerTransferEndpointPath(transferId)}`,
+            authorizationToken: published.transferToken, expiresAt: published.expiresAt,
+          })),
+        });
+      } finally {
+        await app.close();
+        await registry.dispose();
+      }
+    };
+    const outcome = await download().then(() => null, (error: unknown) => error);
 
     expect(outcome).toBeInstanceOf(CrossDeviceMoveSourceCleanupError);
     expect(temporaryPath).not.toBeNull();

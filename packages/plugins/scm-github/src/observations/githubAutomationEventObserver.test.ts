@@ -1,6 +1,7 @@
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { describe, expect, it, vi } from 'vitest';
 import { AutomationEventAdmitInputV1Schema, AutomationEventSourcesListInputV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
+import { readAdmittedEventTriageEntryV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol';
 import { PluginWebhookEndpointCheckCorrespondenceInputV1Schema, PluginWebhookEndpointCheckCorrespondenceResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
@@ -1172,29 +1173,33 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       eventRef: fresh.eventRef, sourceSelectorId: fresh.sourceSelectorId }))).toMatchObject({ value: { payload: { cursor: { pending: [newPending] } } } });
   });
 
-  it('does not resolve a still-pending run outside the waiting list when another candidate arrives', async () => {
+  it('keeps checking a pending deployment after its run leaves the waiting list', async () => {
     const base = definition({ automationId: 'deployment-lingering', sourceSelectorId: sourceSelectorA,
       eventLocalId: 'automation/deployment-review-v1' });
     const source = parseGithubDeploymentMonitoringSourceConfig({ ...base.sourceConfig as Readonly<Record<string, JsonValue>>,
       deploymentReview: { monitoringMachineId: 'machine-1' } });
-    let phase: 'waiting' | 'absent' | 'other' = 'waiting';
+    let waiting = true;
+    let pending = true;
     const transport = createStubGithubTransport({ nativeMaterialization: { kind: 'httpHeaders', headers: { Authorization: 'Bearer synthetic' } },
       respond: request => {
-        if (request.url.includes('?')) return { status: 200, headers: { etag: phase },
-          body: { total_count: phase === 'absent' ? 0 : 1, workflow_runs: phase === 'absent' ? [] : [{ id: phase === 'waiting' ? 81 : 82, run_attempt: 2 }] } };
-        if (request.url.endsWith('/pending_deployments')) return { status: 200, body: request.url.includes('/runs/81/')
+        if (request.url.includes('?')) return { status: 200, headers: { etag: waiting ? 'waiting' : 'absent' },
+          body: { total_count: waiting ? 1 : 0, workflow_runs: waiting ? [{ id: 81, run_attempt: 2 }] : [] } };
+        if (request.url.endsWith('/pending_deployments')) return { status: 200, body: pending && request.url.includes('/runs/81/')
           ? [{ environment: { id: 42, name: 'production' }, current_user_can_approve: true }] : [] };
         return { status: 200, body: { id: Number(request.url.split('/').at(-1)), run_attempt: 2, repository: { id: 77 } } };
       } });
     const first = await observeGithubDeploymentReviewsV1({ source, previous: null }, transport.context);
-    phase = 'absent';
+    waiting = false;
     const absent = await observeGithubDeploymentReviewsV1({ source, previous: first.cursor }, transport.context);
     expect(absent.cursor.pending).toHaveLength(1);
-    phase = 'other';
+    pending = false;
+    const resolved = await observeGithubDeploymentReviewsV1({ source, previous: absent.cursor }, transport.context);
+    expect(resolved.cursor.pending).toEqual([]);
+
     const requestCount = transport.requests.length;
-    const other = await observeGithubDeploymentReviewsV1({ source, previous: absent.cursor }, transport.context);
-    expect(other.cursor.pending).toEqual(absent.cursor.pending);
-    expect(transport.requests.slice(requestCount).some(request => request.url.endsWith('/runs/81/pending_deployments'))).toBe(true);
+    const settled = await observeGithubDeploymentReviewsV1({ source, previous: resolved.cursor }, transport.context);
+    expect(settled.cursor.pending).toEqual([]);
+    expect(transport.requests.slice(requestCount).some(request => request.url.includes('/runs/81'))).toBe(false);
   });
   it.each([{ unchangedResponse: '304', pageCount: 1, etags: true }, { unchangedResponse: 'identical200', pageCount: 1, etags: true },
     { unchangedResponse: 'identical200', pageCount: 1, etags: false },
@@ -1412,13 +1417,14 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     };
     const checkpoints = createCheckpointCollection([]);
     let conclusion: string | null = null;
+    let checkRunId = 'check-1';
     let definitions: readonly SourceDefinition[] = [source];
     let catalogRevision = '7';
     const admissions: AutomationEventAdmitInput[] = [];
     const http = { request: vi.fn(async (_request: { url: string }) => ({ status: 200, headers: {},
       body: new TextEncoder().encode(JSON.stringify({ data: { repository: { pullRequest: {
         headRefOid: sha, commits: { nodes: [{ commit: { oid: sha, statusCheckRollup: { contexts: {
-          nodes: [{ __typename: 'CheckRun', id: 'check-1', name: 'build', status: conclusion === null ? 'IN_PROGRESS' : 'COMPLETED',
+          nodes: [{ __typename: 'CheckRun', id: checkRunId, name: 'build', status: conclusion === null ? 'IN_PROGRESS' : 'COMPLETED',
             conclusion, isRequired: true, detailsUrl: null, startedAt: null, completedAt: null,
             checkSuite: { createdAt: '2026-08-10T12:00:00Z' } }],
           pageInfo: { hasNextPage: false, endCursor: null },
@@ -1451,6 +1457,18 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect(admissions[0]).toMatchObject({ eventRef: source.eventRef,
       occurredAt: Date.parse('2026-08-10T12:00:00Z'), observationReceivedAt: now,
       payload: { checks: { headSha: sha, complete: true, passed: kind !== 'failed' } } });
+    const readSubject = ({ eventRef, payload }: AutomationEventAdmitInput) =>
+      readAdmittedEventTriageEntryV1({ pluginId: eventRef.pluginId, payload, subjects: [] });
+    const firstSubject = readSubject(admissions[0]!);
+    expect(firstSubject).toEqual({
+      source: { pluginId: GITHUB_PLUGIN_ID, localId: 'github-forge' },
+      kindId: 'pull-request',
+      collisionScope: 'github:77',
+      entryId: '7',
+    });
+    const event = PLUGIN_MANIFEST.contributes.events?.find(({ id }) => id === source.eventRef.localId);
+    if (!event?.payloadSchema) throw new Error('Expected the checks event schema');
+    expect(compilePluginJsonSchema(event.payloadSchema)(admissions[0]!.payload)).toBe(true);
     expect(checkpoints.rowCount()).toBe(2);
     expect(checkpoints.put).toHaveBeenCalledTimes(3);
     expect(http.request).toHaveBeenCalledTimes(2);
@@ -1468,6 +1486,14 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect(admissions).toHaveLength(1);
     expect(checkpoints.put).toHaveBeenCalledTimes(4);
     expect(checkpoints.put.mock.lastCall?.[0].payload.lastEvaluatedTriggerRevision).toBe(revised.triggerRevision);
+
+    definitions = [revised];
+    checkRunId = 'check-2';
+    now += 60_000;
+    await observer.runCycle(sourceAttemptContext(observer, context));
+    expect(admissions).toHaveLength(2);
+    expect(admissions[1]!.occurrenceId).not.toBe(admissions[0]!.occurrenceId);
+    expect(readSubject(admissions[1]!)).toEqual(firstSubject);
     expect(http.request.mock.calls.every(([request]) => (request as { url: string }).url.endsWith('/graphql'))).toBe(true);
   });
   it('admits lifecycle and existing projections through one shared checkpointed provider scan', async () => {
@@ -3905,6 +3931,46 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect(checkpoints.read(softDeletedWithRun.id)).not.toBeNull();
   });
 
+  it.each([100, 25])('retires 101 checkpoints within the deployed batch limit of %i while polling an active trigger', async maxBatchRows => {
+    const source = definition({ automationId: 'automation-active', sourceSelectorId: sourceSelectorA });
+    const active = checkpointRow({ automationId: source.automationId, sourceSelectorId: sourceSelectorA });
+    const retired = Array.from({ length: 101 }, (_, index) => checkpointRow({
+      automationId: `retired-${index}`, sourceSelectorId: sourceSelectorA,
+    }));
+    const checkpoints = createCheckpointCollection([active, ...retired]);
+    const batch: CheckpointCollection['batch'] = async operations => {
+      if (operations.length > maxBatchRows) throw new PluginError({ code: 'plugin_collection_batch_too_large' });
+      const results = [];
+      for (const operation of operations) {
+        if (operation.kind !== 'delete') throw new Error('Expected only checkpoint deletes');
+        results.push(await checkpoints.collection.delete(operation.rowId, { expectedRevision: operation.expectedRevision }));
+      }
+      return { status: 'updated', results, changeCursor: 1 };
+    };
+    Object.assign(checkpoints.collection, { batch, limits: async () => ({ maxBatchRows }) });
+    const actions = {
+      execute: vi.fn(async (actionId: string, input: unknown) => {
+        if (actionId === 'automation.event.source.status.report') return {};
+        if (actionId !== 'automation.event.sources.list') throw new Error(`unexpected Action ${actionId}`);
+        const request = input as PluginActionInputById['automation.event.sources.list'];
+        if (!request.checkpointRetirementCandidates) return sourceListResult(input, '7', [source]);
+        expect(request.knownRevision).toBe('7');
+        return { kind: 'unchanged', revision: '7', checkpointRetirements: request.checkpointRetirementCandidates } satisfies PluginActionResultById['automation.event.sources.list'];
+      }),
+    };
+    const request = vi.fn(async () => ({
+      status: 200, headers: { etag: 'after-retirement' }, body: new TextEncoder().encode('[]'),
+    }));
+    const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => 2_000 });
+    const context = observerBackgroundContext({ actions, collection: checkpoints.collection, http: { request } });
+
+    await observer.runCycle(sourceAttemptContext(observer, context));
+
+    expect(checkpoints.rowCount()).toBe(1);
+    expect(checkpoints.read(active.id)).not.toBeNull();
+    expect(request).toHaveBeenCalled();
+  });
+
   it('withholds checkpoint CAS when server retirement classification races the adopted revision', async () => {
     const row = checkpointRow({ automationId: 'automation-raced', sourceSelectorId: sourceSelectorA });
     const checkpoints = createCheckpointCollection([row]);
@@ -4748,13 +4814,18 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect(http.request).toHaveBeenCalledTimes(2);
   });
 
-  it('continues authorized provider work when observational catalog status is unavailable', async () => {
+  it('retries an unacknowledged current catalog on a same-revision wake without pausing provider work', async () => {
     const source = definition({ automationId: 'automation-a', sourceSelectorId: sourceSelectorA });
     const checkpoints = createCheckpointCollection([]);
     const controller = new AbortController();
+    let invalidate = () => {};
+    const events = { host: { subscribe: (_target: unknown, listener: SourcesInvalidatedListener) => {
+      invalidate = () => listener(sourcesInvalidated()); return { dispose() {} };
+    } } };
     let now = 1_000;
     let sourceListCalls = 0;
     let catalogStatusCalls = 0;
+    const publishedCatalogStates: AutomationEventSourceStatusReport[] = [];
     const waits: number[] = [];
     const http = {
       request: vi.fn(async () => ({
@@ -4772,7 +4843,7 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
             expect(request).toEqual({ transport: { kind: 'checkpointedPull' }, catalogRefresh: { kind: 'refresh' } });
             return sourceListResult(input, '7', [source]);
           }
-          expect(request).toEqual({ transport: { kind: 'checkpointedPull' }, knownRevision: '7' });
+          expect(request).toEqual({ transport: { kind: 'checkpointedPull' }, knownRevision: '7', catalogRefresh: { kind: 'refresh' } });
           return { kind: 'unchanged', revision: '7' } satisfies PluginActionResultById['automation.event.sources.list'];
         }
         if (actionId === 'automation.event.source.status.report') {
@@ -4780,6 +4851,7 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
           if (status.kind === 'catalogReconciliation') {
             catalogStatusCalls += 1;
             if (catalogStatusCalls === 2) throw new Error('temporary Automation catalog-status failure');
+            publishedCatalogStates.push(status);
           }
           return {} satisfies PluginActionResultById['automation.event.source.status.report'];
         }
@@ -4793,7 +4865,7 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       materialization: watcherMaterializationRef,
       signal: controller.signal,
       services: {
-        actions,
+        actions, events,
         connectedAccounts: { materialize: vi.fn(async () => ({ kind: 'httpHeaders' as const, headers: { Authorization: 'Bearer token' } })) },
         http: createPluginHttpFixture({ request: http.request }),
         storage: { account: { collection: vi.fn(() => checkpoints.collection) } },
@@ -4804,15 +4876,21 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       sleep: async (delayMs) => {
         waits.push(delayMs);
         now += delayMs;
-        if (waits.length === 1) controller.abort();
+        if (waits.length === 1) {
+          expect(http.request).toHaveBeenCalledOnce();
+          invalidate();
+        } else controller.abort();
       },
     });
 
     await observer.run(sourceAttemptContext(observer, context));
 
-    expect(waits).toEqual([60_000]);
-    expect(catalogStatusCalls).toBeGreaterThanOrEqual(2);
-    expect(http.request).toHaveBeenCalledOnce();
+    expect(sourceListCalls).toBe(2);
+    expect(http.request).toHaveBeenCalledTimes(2);
+    expect(publishedCatalogStates).toMatchObject([
+      { state: 'reconciling', observedRevision: '7' },
+      { state: 'current', observedRevision: '7', adoptedRevision: '7', scanStartedAt: null },
+    ]);
     expect(checkpoints.rowCount()).toBe(1);
   });
 

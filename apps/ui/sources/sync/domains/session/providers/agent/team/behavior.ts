@@ -54,11 +54,11 @@ export function createAgentTeamSessionProviderBehavior(
 ): AgentTeamSessionProviderBehavior {
     return {
         participants: {
-            deriveSnapshot: ({ flavor, messages }) => (
-                isAgentTeamProviderSession({ descriptor, flavor, messages })
-                    ? { [descriptor.snapshotKey]: deriveAgentTeamParticipants({ descriptor, messages }) }
-                    : null
-            ),
+            deriveSnapshot: ({ flavor, messages }) => {
+                if (!isAgentTeamProviderSession({ descriptor, flavor, messages })) return null;
+                const { teamId, members } = deriveAgentTeamParticipants({ descriptor, messages });
+                return { [descriptor.snapshotKey]: { teamId, members } };
+            },
             deriveSidechainIds: ({ flavor, messages }) => (
                 isAgentTeamProviderSession({ descriptor, flavor, messages })
                     ? deriveAgentTeamSidechainIds({ descriptor, messages })

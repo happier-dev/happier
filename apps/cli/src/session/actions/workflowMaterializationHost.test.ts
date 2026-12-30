@@ -1,13 +1,17 @@
+import { observeForRunStart } from '@/daemon/workflows/missingAgentInstall';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { SessionDetailInvalidResponseError } from '@/session/transport/http/sessionDetailInvalidResponse';
+import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 // Collect the real Session resolver graph before timing individual admission cases.
-import '@/daemon/workflows/invocationRecoveryObserver';
+import '@/daemon/workflows/authorizedSession';
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { bindHeldWorkflowRun } from '@/persistence';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { DaemonContributionRegistryProjectionDescribeResponseSchema, resolveRoleSelectionV1, materializeWorkflowAcceptedSnapshotV1, admitAgentStartV1, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, WorkflowActionFailureV1Schema } from '@happier-dev/protocol';
+import { DaemonContributionRegistryProjectionDescribeResponseSchema, resolveRoleSelectionV1, materializeWorkflowAcceptedSnapshotV1, admitAgentStartV1, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, WorkflowActionFailureV1Schema, API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
 import { createCredentialedWorkflowMaterializationHostV1, createWorkflowMaterializationHostV1, projectWorkflowConversationRoleSelection, type WorkflowMaterializationHostDeps } from './workflowMaterializationHost';
 import { resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -33,10 +37,11 @@ const credentials = { token: 'workflow-session-admission', encryption: null } as
 const sessionId = 'c123456789012345678901234';
 
 function sessionAdmissionHost(machineId: string, readHostActionContract?: WorkflowMaterializationHostDeps['readHostActionContract'],
-  readAcpCatalog?: WorkflowMaterializationHostDeps['readAcpCatalog'], nativeSignIn: 'unknown' | 'signedOut' = 'unknown') {
+  readAcpCatalog?: WorkflowMaterializationHostDeps['readAcpCatalog'], nativeSignIn: 'unknown' | 'signedOut' = 'unknown',
+  sessionMetadata: Readonly<Record<string, unknown>> | ((authorization: unknown) => Readonly<Record<string, unknown>>) = {}) {
   // Only authenticated HTTP and daemon RPC are replaced; Session resolution,
   // owner-metadata opening, Machine authority and the materializer stay real.
-  vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+  vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
     expect(String(url).startsWith('http://127.0.0.1:41371/')).toBe(true);
     if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
@@ -44,7 +49,8 @@ function sessionAdmissionHost(machineId: string, readHostActionContract?: Workfl
     if (String(url).endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: {
       id: sessionId, seq: 0, createdAt: 0, updatedAt: 0, active: true, activeAt: 0,
       metadataVersion: 0, agentStateVersion: 0, agentState: null, dataEncryptionKey: null,
-      encryptionMode: 'plain', metadata: JSON.stringify({ machineId, path: '/repo' }),
+      encryptionMode: 'plain', metadata: JSON.stringify({ machineId, path: '/repo', ...(typeof sessionMetadata === 'function'
+        ? sessionMetadata(config?.headers?.Authorization) : sessionMetadata) }),
     } } };
     throw new Error(`unexpected_session_read:${url}`);
   });
@@ -75,6 +81,75 @@ function sessionAdmissionHost(machineId: string, readHostActionContract?: Workfl
 }
 
 describe('exact-machine workflow materialization effects', () => {
+  it.each(['account Session', 'external requester without content custody'] as const)(
+    'uses one exact Session observation for Goal sourcing and target resolution for %s', async (requester) => {
+      const goal = { id: 'installed-goal', kind: 'goal', title: 'Measure page load', status: 'active', origin: 'happier',
+        revision: 'goal-revision', updatedAt: 1 };
+      try {
+        const host = sessionAdmissionHost('run-machine', undefined, undefined, 'unknown', {
+          sessionWorkStateV1: { v: 1, backendId: 'claude', updatedAt: 1, items: [goal] },
+        });
+        const originSession = requester === 'account Session' ? undefined : {
+          caller: { surface: 'api' as const, defaultSessionId: sessionId, externalActionCredential: {
+            accountId: 'another-account', principalId: 'token', credentialId: 'credential', grant: API_TOKEN_FULL_GRANT_V1,
+          } },
+        };
+        const admission = await host({ machineId: 'run-machine', directory: '/repo', originSession });
+        const [observed, resolved] = await Promise.all([
+          admission.effects.readOriginGoal?.(sessionId), admission.effects.resolveSessionTarget?.(sessionId),
+        ]);
+        if (requester === 'account Session') expect(observed).toMatchObject({ id: goal.id, revision: goal.revision });
+        else expect(observed).toBeNull();
+        expect(resolved).toMatchObject({ address: { sessionId }, machineId: 'run-machine' });
+        const sessionReads = vi.mocked(axios.get).mock.calls.filter(([url]) => url.endsWith(`/v2/sessions/${sessionId}`));
+        expect(sessionReads).toHaveLength(1);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    },
+  );
+
+  it('reads the admitted Agent Session Goal with the requester Account rather than the installed Account', async () => {
+    const requesterAccountId = 'agent-account';
+    const requesterCredentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: requesterAccountId })).toString('base64url')}.fixture`, encryption: null };
+    const caller = { kind: 'session', sessionId, starterDepth: 0, turnDepth: 1 } as const;
+    const target = { kind: 'machine', machineId: 'run-machine' } as const;
+    const installationId = 'run-installation';
+    const serverIdentityId = 'srv_workflow_home';
+    const requestId = 'workflow-admission';
+    const bearer = `Bearer ${requesterCredentials.token}`;
+    const host = sessionAdmissionHost(target.machineId, undefined, undefined, 'unknown', authorization => ({
+      sessionWorkStateV1: { v: 1, backendId: 'claude', updatedAt: 1, items: [{
+        id: authorization === bearer ? 'requester-goal' : 'installed-goal', kind: 'goal', title: 'Measure page load', status: 'active',
+        origin: 'happier', revision: 'goal-revision', updatedAt: 1,
+      }] },
+    }));
+    try {
+      const signed = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-workflow', binding: {
+        serverIdentityId, accountId: requesterAccountId, custodianAccountId: 'installed-account',
+        authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain', target,
+        machineId: target.machineId, installationId, actionId: 'workflow.run.start', requestId, requestEnvelopeDigest: 'A'.repeat(43),
+        sessionActionOrigin: { v: 1, requestId, caller, sourceTurnId: 'agent-turn', callerPermissionMode: 'yolo',
+          causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' } },
+        sessionActionSource: { machineId: target.machineId, installationId },
+      } });
+      const authorization = await projectRequesterAccountActionAuthorization({ authorization: signed, serverIdentityId,
+        bootstrap: { credentials: requesterCredentials, serverHttpBaseUrl: 'http://127.0.0.1:41371', isCurrent: async () => true,
+          getBoundSessionId: () => sessionId, attribution: { serverId: serverIdentityId, accountId: requesterAccountId,
+            machineId: target.machineId, installationId } },
+      });
+      if (!authorization) throw new Error('Requester custody was refused in the fixture');
+      const admission = await host({ machineId: target.machineId, directory: '/repo', originSession: { caller: {
+        surface: 'agent', actionCaller: caller, defaultSessionId: sessionId, externalActionExecutionAuthorization: authorization,
+      } } });
+      await expect(admission.effects.readOriginGoal?.(sessionId)).resolves.toMatchObject({ id: 'requester-goal', revision: 'goal-revision' });
+      const sessionReads = vi.mocked(axios.get).mock.calls.filter(([url]) => url.endsWith(`/v2/sessions/${sessionId}`));
+      expect(sessionReads.map(([, config]) => config?.headers?.Authorization)).toEqual([bearer]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it('preserves an exact Session read refusal rather than reporting an absent Session', async () => {
     const { createServer } = await import('node:http');
     const server = createServer((_request, response) => {
@@ -203,6 +278,40 @@ describe('exact-machine workflow materialization effects', () => {
       sessionId, machineId: 'origin-machine', directory: '/repo', agentTarget,
       runtimeSnapshot: { permissionMode: null, teamModelSelection: null, modelSelection: { updatedAt: 1, value: modelSelection } } }, 'step-machine') });
     expect(materialization.roleSelection?.defaultEngine).toEqual({ agentTargetKey, modelId: 'session-model', ...(keeps ? { providerConnectionId: connectionId } : {}) });
+  });
+
+  it('resolves Me from the Workflow requester on another Account’s Machine', async () => {
+    const { setActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
+    const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');
+    const { resolveLeveledSettingV1 } = await import('@happier-dev/protocol/teams/managedDefaults');
+    const serverHttpBaseUrl = 'http://127.0.0.1:41371';
+    const login = (accountId: string) => ({
+      token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+      encryption: null,
+    });
+    const guest = login('workflow-quiet-guest');
+    const installed = login('workflow-quiet-machine-owner');
+    const snapshot = (token: string, afterMinutes: number | null) => ({
+      source: 'network' as const, scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      settings: accountSettingsParse({}), rawSettings: { coordinationHelperQuietReport: { afterMinutes } },
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+    });
+    await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+      setActiveAccountSettingsSnapshot(snapshot(installed.token, 17));
+      const resolve = createCredentialedWorkflowMaterializationHostV1({
+        credentials: guest, serverId: 'workflow-home', serverHttpBaseUrl,
+        savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({
+          credentials: guest, snapshot: snapshot(guest.token, null), serverHttpBaseUrl, isCurrent: async () => true,
+        }),
+        readWorkflowDefinition: async () => null, callMachineAction: async () => null,
+      });
+      const workspace = { machineId: 'owner-machine', directory: '/repo', checkoutRootPath: '/repo' };
+      const materialization = await resolve(workspace);
+      const managed = await materialization.effects.readScheduledRoleManagedDefaults!(workspace);
+      expect(resolveLeveledSettingV1({ ...managed, id: 'coordinationHelperQuietReport' })).toMatchObject({
+        status: 'available', source: 'member', value: { afterMinutes: null },
+      });
+    });
   });
 
   afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); resetInMemoryAccountSettingsContextForTests(); });
@@ -502,6 +611,57 @@ describe('exact-machine workflow materialization effects', () => {
     expect(replay).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: { connectedServices } }] } });
   });
 
+  it('does not install ordinary OpenCode for a fresh Session step using a Preset program', async () => {
+    const machineId = 'run-machine';
+    const directory = '/repo';
+    const identity = { pluginId: 'happier.agent.opencode', localId: 'opencode' };
+    const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'alternate-program',
+      name: 'Alternate program', createdAt: 1, updatedAt: 1,
+      extraEnvironmentVariables: [{ name: 'HAPPIER_OPENCODE_PATH', value: '/local/walk29-preset-opencode', isSecret: false }] });
+    const install = vi.fn(async () => ({ ok: false, errorCode: 'install_unavailable' }));
+    const resolveHost = createWorkflowMaterializationHostV1({
+      credentials, readRoleSelection: async () => ({}), readLaunchProfile: async id => id === preset.id ? preset : null,
+      readWorkflowDefinition: async () => null,
+      callMachineAction: async ({ method }) => {
+        if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
+          protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: { opencode: {
+            id: 'opencode', identity, capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+          } } },
+        };
+        if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: {
+          'cli.opencode': { ok: true, data: { installed: false, version: null, latestVersion: null,
+            update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' },
+            platform: { supported: true }, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] } },
+        } };
+        throw new Error(`Unexpected Machine request: ${method}`);
+      },
+    });
+    const definition = { version: 1, defaults: {}, blocks: [{ kind: 'step', id: 'reply',
+      document: { text: 'Reply', references: [], attachments: [] },
+      execution: { agentTarget: { kind: 'agent', identity }, profileId: preset.id },
+    }] };
+    const host = await observeForRunStart({ observe: () => resolveHost({ machineId, directory }), machineId,
+      transport: { machineId, invoke: install }, owner: async () => 'home_delegated', admitted: true });
+    const admitted = await materializeWorkflowAcceptedSnapshotV1({ ...host, definition, admission: { kind: 'user' },
+      context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } },
+        authorization: { principal: { kind: 'host' } } },
+    });
+    expect(install, JSON.stringify(admitted)).not.toHaveBeenCalled();
+    expect(admitted, JSON.stringify(admitted)).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: { profileId: preset.id } }] } });
+    if (!admitted.ok) throw new Error('Expected the first Run to be admitted');
+
+    // Repeating the Run neither reopens the Preset nor asks for the ordinary program.
+    const replay = await materializeWorkflowAcceptedSnapshotV1({ ...host, definition, admission: { kind: 'user' },
+      effects: { ...host.effects, readLaunchProfile: async () => { throw new Error('Replay opened the Preset'); } },
+      context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } },
+        authorization: { principal: { kind: 'host' } } },
+      replay: { snapshot: admitted.snapshot },
+    });
+    expect(replay, JSON.stringify(replay)).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: { profileId: preset.id } }] } });
+  });
+
   it('preserves the failed Agent observation through materialization and the Workflow Action refusal', async () => {
     const host = createWorkflowMaterializationHostV1({
       credentials, readRoleSelection: async () => ({}), readLaunchProfile: async () => null,
@@ -716,9 +876,13 @@ describe('exact-machine workflow materialization effects', () => {
         expect(machineId).toBe('run-machine');
         calls.push(method);
         if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
-          protocolVersion: 1, projection: { v: 2, generation: 3, agentsById: { installed: {
-            id: 'installed', identity: { pluginId: 'test.agent', localId: 'agent' }, catalogAgentId: 'installed',
+          protocolVersion: 1, projection: { v: 2, generation: 3, agentsById: { writes: {
+            // Listed first and installed, but nothing keeps it from changing files.
+            id: 'writes', identity: { pluginId: 'writing.agent', localId: 'agent' }, catalogAgentId: 'writes',
             capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+          }, installed: {
+            id: 'installed', identity: { pluginId: 'test.agent', localId: 'agent' }, catalogAgentId: 'installed',
+            capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true, workspaceWrites: 'deny' } },
           }, nativeOnly: {
             id: 'nativeOnly', identity: { pluginId: 'native.agent', localId: 'agent' }, catalogAgentId: 'nativeOnly',
             capabilities: { executionRuns: { open: ['create'], checkpoint: false, stop: true } },
@@ -727,10 +891,12 @@ describe('exact-machine workflow materialization effects', () => {
             capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
           } } },
         };
+        const installedCli = { ok: true, data: { installed: true, version: '1', latestVersion: null,
+          update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' },
+          platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] } };
         if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: {
-          'cli.installed': { ok: true, data: { installed: true, version: '1', latestVersion: null,
-            update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' },
-            platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] } },
+          'cli.writes': installedCli,
+          'cli.installed': installedCli,
           'tool.executionRuns': { ok: true, data: { available: detachedAvailable, features: { detachedScope: true }, backends: { installed: { available: true }, nativeOnly: { available: true } } } },
         } };
         throw new Error('unexpected_machine_method');

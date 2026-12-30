@@ -121,23 +121,30 @@ describe('SelectionListRenderPlan (R14 extracted)', () => {
         })]);
     });
 
-    it('draws a static section its owner says is loading or failed, whatever is typed, without a resolver', async () => {
+    it.each([false, true])('keeps status and matching available rows together while searching (cross-section=%s)', async (searchAcrossSections) => {
         const { synthesizeSelectionListRenderPlan } = await import('../SelectionListRenderPlan');
         const onPress = () => {};
-        const plan = synthesizeSelectionListRenderPlan({
+        const work = { id: 'work', label: 'Work' };
+        const options = [work, { id: 'direct', label: 'Direct' }];
+        const args = {
             sections: [
-                { kind: 'static', id: 'roles', title: 'Roles', options: [], status: { kind: 'loading', skeletonRows: 2 } },
-                { kind: 'static', id: 'crews', title: 'Crews', options: [],
+                { kind: 'static', id: 'presets', title: 'Presets', options, status: { kind: 'loading', skeletonRows: 2 } },
+                { kind: 'static', id: 'crews', title: 'Crews', options,
                     status: { kind: 'failed', hint: 'Crews couldn’t load.', retry: { label: 'Retry', onPress } } },
-            ],
-            inputValue: 'zz',
-            filterQuery: 'zz',
+            ] satisfies Parameters<typeof synthesizeSelectionListRenderPlan>[0]['sections'],
             dynamicSectionStates: new Map(),
-        });
+            searchAcrossSections,
+        };
+        const plan = synthesizeSelectionListRenderPlan({ ...args, inputValue: 'work', filterQuery: 'work' });
         expect(plan).toEqual([
-            expect.objectContaining({ id: 'roles', title: 'Roles', options: [], dynamicState: 'loading', skeletonRowCount: 2 }),
-            expect.objectContaining({ id: 'crews', title: 'Crews', options: [], dynamicState: 'error',
+            expect.objectContaining({ id: 'presets', options: [work], dynamicState: 'loading', skeletonRowCount: 2 }),
+            expect.objectContaining({ id: 'crews', options: [work], dynamicState: 'error',
                 hint: 'Crews couldn’t load.', retry: { label: 'Retry', onPress } }),
+        ]);
+        const noMatches = synthesizeSelectionListRenderPlan({ ...args, inputValue: 'zz', filterQuery: 'zz' });
+        expect(noMatches).toEqual([
+            expect.objectContaining({ id: 'presets', options: [], dynamicState: 'loading' }),
+            expect.objectContaining({ id: 'crews', options: [], dynamicState: 'error' }),
         ]);
     });
 

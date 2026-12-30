@@ -24,6 +24,16 @@ describe('buildAgentRequestNotificationContent', () => {
     expect(readNotificationQuestionAnswer(undefined, PUSH_NOTIFICATION_ACTION_IDS.questionChoice2V1, undefined)).toBeNull();
   });
 
+  it.each([undefined, 'turn-1'])('keeps visual content out of notifications for turn %s', (turnId) => {
+    const picture = { artifactId: 'private-picture', bodyVersion: 42, description: 'Private picture caption' };
+    const page = { artifactId: 'private-page', bodyVersion: 1, description: 'Private page caption' };
+    const base = { kind: 'user_action' as const, sessionId: 'session-1', requestId: 'question-1', turnId, toolName: 'AskUserQuestion' };
+    const question = { id: 'branch', question: 'Which branch?', options: [{ id: 'main', label: 'Main' }] };
+    expect(buildAgentRequestNotificationContent({ ...base, toolInput: { questions: [{
+      ...question, picture, page, options: [{ ...question.options[0], picture }],
+    }] } })).toEqual(buildAgentRequestNotificationContent({ ...base, toolInput: { questions: [question] } }));
+  });
+
   it.each([
     { question: 'Notes?', selection: 'text', freeform: { allowEmpty: true } },
     { question: 'Notes?', selection: 'text', required: false },

@@ -1,6 +1,7 @@
 import { AUTH_TOKEN_AUTHENTICATION_EVIDENCE_MAX_ITEMS, AuthTokenAuthenticationEvidenceSnapshotV1Schema, StoredAuthTokenAuthenticationEvidenceSnapshotV1Schema, authTokenAuthenticationEvidenceIdentityV1, type AuthTokenAuthenticationEvidenceSnapshotV1, type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
 
 import {
+    isEnabledTeamProofAction,
     readAccountLoginViabilityFactsAfterProviderRemovalInTx,
     resolveAvailableAccountAuthenticationMethodIdsForDecisions,
 } from "@/app/auth/methods/effectiveAccountLoginMethods";
@@ -190,8 +191,7 @@ export async function resolveCurrentAuthenticationEvidenceInTx(
             continue;
         }
         const decision = effectiveHomeById.get(normalized(item.providerId));
-        if (decision?.actions.some((action) =>
-            (action.id === "login" || action.id === "connect") && action.enabled)) current.push(item);
+        if (decision?.actions.some(isEnabledTeamProofAction)) current.push(item);
     }
     return current;
 }
@@ -233,10 +233,19 @@ export async function readOAuthAuthenticationEvidenceInTx(
         select: { id: true },
     });
     if (!identity) return undefined;
+    return createOAuthAuthenticationEvidence({ ...input, identityId: identity.id });
+}
+
+export function createOAuthAuthenticationEvidence(input: Readonly<{
+    identityId: string;
+    providerId: string;
+    runtimeFingerprint: string;
+    teamConnectionId?: string;
+}>): readonly AuthTokenAuthenticationEvidenceV1[] {
     return [{
         kind: "provider",
         providerId: input.providerId,
-        identityId: identity.id,
+        identityId: input.identityId,
         runtimeFingerprint: input.runtimeFingerprint,
         ...(input.teamConnectionId ? { teamConnectionId: input.teamConnectionId } : {}),
     }];

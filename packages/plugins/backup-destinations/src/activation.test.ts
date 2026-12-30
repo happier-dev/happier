@@ -54,6 +54,11 @@ describe('installed S3 destination Actions', () => {
       base: { repository: '/run/happier/backup/repository', local: { path: '/srv/recovery' } },
       scoped: { repository: '/run/happier/backup/repository/previews/environment-staging',
         local: { path: join('/srv/recovery', 'previews/environment-staging'), mountPath: '/srv/recovery' } } },
+    // The computer that runs the backup expands `~`; `..` directly after it must survive until then.
+    ...['~/../backups', '~\\..\\backups', '~/../backups/'].map(path => ({ id: 'local', config: { path },
+      base: { repository: '/run/happier/backup/repository', local: { path } },
+      scoped: { repository: '/run/happier/backup/repository/previews/environment-staging',
+        local: { path: `${path.replace(/\/$/u, '')}/previews/environment-staging`, mountPath: path } } })),
     { id: 'sftp', config: { host: 'receiver', username: 'archive', path: '~/authored/base',
       hostKey: 'receiver ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJXmQhNPw7NtvqN7BA5pjk3OmlG6GgD2uXfMWLNa7z5h' },
       base: { repository: 'sftp://archive@receiver/authored/base' },

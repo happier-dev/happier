@@ -6,14 +6,15 @@ import { HappierField, HappierTextField } from '@happier-dev/plugin-ui/presentat
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Modal } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { t } from '@/text';
 
-function RestrictionReasonSheet({ onClose, setChrome, onAnswer }: CustomModalInjectedProps & Readonly<{
+function RestrictionReasonSheet({ onClose, setChrome, listing, onAnswer }: CustomModalInjectedProps & Readonly<{
+  listing: string;
   onAnswer: (reason: string | null) => void;
 }>) {
   const { theme } = useUnistyles();
@@ -28,9 +29,8 @@ function RestrictionReasonSheet({ onClose, setChrome, onAnswer }: CustomModalInj
       footer: (
         <ModalCardFooterActions
           cancel={{ onPress: () => { onAnswer(null); onClose(); }, testID: 'home-community-report-restrict-cancel' }}
-          note={t('homeGovernance.communityReports.restrictConsequence')}
         >
-          <RoundButton display="destructive"
+          <RoundButton display="default"
             title={t('homeGovernance.communityReports.restrictAction')}
             testID="home-community-report-restrict-confirm"
             disabled={!reason}
@@ -47,10 +47,12 @@ function RestrictionReasonSheet({ onClose, setChrome, onAnswer }: CustomModalInj
             testID="home-community-report-restrict-reason" />
         </HappierField>
         {reason ? (
-          <SurfaceStateCard kind="warning" size="line"
-            title={t('common.preview')}
-            reason={t('capabilities.store.community.mine.restrictedBody', { reason })}
-            testID="home-community-report-restrict-preview" />
+          <HappierField label={t('common.preview')} theme={pluginTheme}>
+            {/* The notice the publisher reads in My listings. */}
+            <AttentionBanner placement="inline" testID="home-community-report-restrict-preview"
+              title={t('capabilities.store.community.mine.restrictedTitle', { name: listing })}
+              description={t('capabilities.store.community.mine.restrictedBody', { reason })} />
+          </HappierField>
         ) : null}
       </View>
     </CorePluginUiPresentationScope>
@@ -61,7 +63,7 @@ export function requestCommunityRestrictionReason(listing: string): Promise<stri
   return new Promise(resolve => {
     Modal.show({
       component: RestrictionReasonSheet,
-      props: { onAnswer: resolve },
+      props: { listing, onAnswer: resolve },
       onRequestClose: () => resolve(null),
       onHostUnmount: () => resolve(null),
       chrome: {

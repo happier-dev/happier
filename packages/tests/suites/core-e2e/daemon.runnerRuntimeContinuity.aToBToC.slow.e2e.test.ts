@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
@@ -20,7 +20,6 @@ import { fakeClaudeFixturePath, waitForFakeClaudeInvocation } from '../../src/te
 import {
   assertPidAlive,
   readFakeClaudeRuntimeContinuityEvidence,
-  readFakeClaudeSessionId,
   releaseFakeClaudeRuntimeContinuityTurn,
   waitForFakeClaudeRuntimeContinuityEffect,
 } from '../../src/testkit/providers/fakeClaudeContinuity';
@@ -185,7 +184,6 @@ describe('core e2e: runner-owned Agent runtime survives daemon A to B to C', () 
       rm(releaseFilePath, { force: true }),
     ]);
 
-    const secret = Uint8Array.from(randomBytes(32));
     await seedCliAuthForTestAccount({
       cliHome: daemonHomeDir,
       serverUrl: server.baseUrl,
@@ -241,12 +239,21 @@ describe('core e2e: runner-owned Agent runtime survives daemon A to B to C', () 
       throw new Error('Missing sessionId from daemon spawn-session');
     }
 
+    const { dataEncryptionKey } = await fetchSessionV2(server.baseUrl, auth.token, sessionId);
+    if (typeof dataEncryptionKey !== 'string') throw new Error('New Session did not publish its data key');
+    const secret = openSessionDataEncryptionKey({
+      credential: { token: auth.token, encryption: { type: 'legacy', secret: auth.accountSigningSeed } },
+      encryptedDataEncryptionKeyBase64: dataEncryptionKey,
+    });
+    if (!secret) throw new Error('Owning Account could not open the Session key');
+
     const baselinePrompt = `DAEMON_RUNTIME_CONTINUITY_BASELINE_${randomUUID()}`;
     await enqueueSessionPromptForScenario({
       baseUrl: server.baseUrl,
       token: auth.token,
       sessionId,
       secret,
+      encryptionVariant: 'dataKey',
       text: baselinePrompt,
     });
     const providerInvocation = await waitForFakeClaudeInvocation(
@@ -259,6 +266,7 @@ describe('core e2e: runner-owned Agent runtime survives daemon A to B to C', () 
       token: auth.token,
       sessionId,
       secret,
+      encryptionVariant: 'dataKey',
       requiredSubstring: 'FAKE_CLAUDE_OK_1',
       timeoutMs: 120_000,
     });
@@ -273,14 +281,10 @@ describe('core e2e: runner-owned Agent runtime survives daemon A to B to C', () 
     const authorityA = await waitForRunnerDaemonServiceAuthority({
       happyHomeDir: daemonHomeDir,
       sessionId,
+      expectedHttpPort: daemonA.state.httpPort,
     });
-    const providerSessionId = await readFakeClaudeSessionId({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      sessionId,
-      secret,
-    });
-    expect(providerSessionId).toEqual(expect.any(String));
+    const providerSessionId = providerInvocation.sessionId;
+    if (typeof providerSessionId !== 'string') throw new Error('Fake Claude did not report its native Session identity');
     expect(authorityA.sessionId).toBe(sessionId);
     expect(authorityA.runner.pid).toBe(runnerPid);
     expect(authorityA.httpPort).toBe(daemonA.state.httpPort);
@@ -319,6 +323,7 @@ describe('core e2e: runner-owned Agent runtime survives daemon A to B to C', () 
           token: auth.token,
           sessionId,
           secret,
+          encryptionVariant: 'dataKey',
           text: authorityGapPrompt,
         });
         await sleep(750);
@@ -334,6 +339,7 @@ describe('core e2e: runner-owned Agent runtime survives daemon A to B to C', () 
     const authorityB = await waitForRunnerDaemonServiceAuthority({
       happyHomeDir: daemonHomeDir,
       sessionId,
+      expectedHttpPort: daemonB.state.httpPort,
     });
     expect(authorityB.path).toBe(authorityA.path);
     expect(authorityB.sessionId).toBe(sessionId);
@@ -372,6 +378,7 @@ describe('core e2e: runner-owned Agent runtime survives daemon A to B to C', () 
       token: auth.token,
       sessionId,
       secret,
+      encryptionVariant: 'dataKey',
       requiredSubstring: 'FAKE_CLAUDE_OK_2',
       timeoutMs: 120_000,
     });
@@ -392,6 +399,7 @@ describe('core e2e: runner-owned Agent runtime survives daemon A to B to C', () 
       token: auth.token,
       sessionId,
       secret,
+      encryptionVariant: 'dataKey',
       text: activePrompt,
     });
     const activeEffect = await waitForFakeClaudeRuntimeContinuityEffect({
@@ -418,6 +426,7 @@ describe('core e2e: runner-owned Agent runtime survives daemon A to B to C', () 
     const authorityC = await waitForRunnerDaemonServiceAuthority({
       happyHomeDir: daemonHomeDir,
       sessionId,
+      expectedHttpPort: daemonC.state.httpPort,
     });
     expect(authorityC.path).toBe(authorityA.path);
     expect(authorityC.sessionId).toBe(sessionId);
@@ -472,6 +481,7 @@ describe('core e2e: runner-owned Agent runtime survives daemon A to B to C', () 
       token: auth.token,
       sessionId,
       secret,
+      encryptionVariant: 'dataKey',
       requiredSubstring: 'FAKE_CLAUDE_OK_3',
       timeoutMs: 120_000,
     });
@@ -481,19 +491,12 @@ describe('core e2e: runner-owned Agent runtime survives daemon A to B to C', () 
       expect(finalEvidence.sdkInvocationCount).toBe(1);
       expect(finalEvidence.sdkProviderPids).toEqual([providerPid]);
       expect(
-        finalEvidence.providerEffectEntries.filter(
-          (entry) => entry.userTextPreview.includes(activePrompt),
-        ),
-      ).toHaveLength(1);
-      expect(
         finalEvidence.userPromptPreviews.filter((text) => text.includes(activePrompt)),
       ).toHaveLength(1);
-      expect(await readFakeClaudeSessionId({
-        baseUrl: server!.baseUrl,
-        token: auth.token,
-        sessionId,
-        secret,
-      })).toBe(providerSessionId);
+      const activeEffects = finalEvidence.providerEffectEntries.filter(entry => entry.userTextPreview.includes(activePrompt));
+      expect(activeEffects.map(entry => ({ sessionId: entry.sessionId, pid: entry.pid }))).toEqual([
+        { sessionId: providerSessionId, pid: providerPid },
+      ]);
       return true;
     }, {
       timeoutMs: 30_000,

@@ -1,5 +1,7 @@
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES, isBundledAgentId } from '@happier-dev/agents/agent-ids';
-import { getDaemonRuntimeContributionRegistry, getDaemonRuntimeContributionRegistryForPlugin } from '@/plugins/projection/registry/builtIn/daemonRuntimeSnapshot';
+import { getDaemonRuntimeContributionRegistry, getDaemonRuntimeContributionRegistryForPlugin,
+  getDaemonRuntimeContributionRegistryForPlugins } from '@/plugins/projection/registry/builtIn/daemonRuntimeSnapshot';
+import { BUNDLED_FIRST_PARTY_SYSTEM_TOOL_LAUNCH_PLUGIN_IDS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 
@@ -39,11 +41,27 @@ export function readCurrentContributionRegistry(pluginId?: string): ResolvedCont
  */
 export function readAgentCatalogSnapshot(selection?: Readonly<{ agentId: string } | { pluginId: string }>): Pick<
   ResolvedContributionRegistry,
-  'agentDefinitionsById' | 'catalogEntriesById' | 'executionRunProfiles' | 'pluginEnablementById'
+  'agentDefinitionsById' | 'catalogEntriesById' | 'executionRunProfiles' | 'pluginEnablementById' | 'systemToolsById'
 > {
-  const pluginId = selection && ('pluginId' in selection ? selection.pluginId
-    : isBundledAgentId(selection.agentId) ? BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[selection.agentId].pluginId : undefined);
+  const pluginId = selection && ('pluginId' in selection ? selection.pluginId : readBundledAgentPluginId(selection.agentId));
   return readCurrentContributionRegistry(pluginId);
+}
+
+function readBundledAgentPluginId(agentId: string): string | undefined {
+  return isBundledAgentId(agentId) ? BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId].pluginId : undefined;
+}
+
+/**
+ * CLI launch defaults need the selected Agent and tool purposes, including
+ * tools provided by a different plugin. An admitted registry still answers
+ * first, since it can include tool purposes from installed plugins.
+ */
+export function readCurrentLaunchPurposeContributions(agentId: string): Pick<ResolvedContributionRegistry, 'agentDefinitionsById' | 'catalogEntriesById' | 'systemTools'> {
+  const active = readAdmittedContributions();
+  if (active) return active;
+  const pluginId = readBundledAgentPluginId(agentId);
+  return pluginId === undefined ? getDaemonRuntimeContributionRegistry()
+    : getDaemonRuntimeContributionRegistryForPlugins([pluginId, ...BUNDLED_FIRST_PARTY_SYSTEM_TOOL_LAUNCH_PLUGIN_IDS]);
 }
 
 /** Read the daemon's admitted catalog for a new request. */

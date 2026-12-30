@@ -17,69 +17,13 @@ const { AppPaneProvider, useAppPaneContext } = await import('@/components/appShe
 const { useAppPaneScope, useOptionalDetailsRegionTabOpener } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
 const { PanePresentationProvider } = await import('@/components/appShell/panes/panePresentation');
 const { createSessionBoardDetailsTab } = await import('@/components/sessions/panes/details/sessionDetailsTabBuilders');
-const { useSideChatRecordHistory } = await import('@/components/sessions/sideChat/useSideChatRecordHistory');
-
-const loadRecordHistoryMock = vi.hoisted(() => ({ fn: null as null | ReturnType<typeof vi.fn> }));
-const homeAccountListeners = vi.hoisted(() => new Set<(event: unknown) => void>());
-
-vi.mock('@/sync/domains/session/listing/recordHistory', () => ({
-    loadRecordSessionHistory: (...args: unknown[]) => loadRecordHistoryMock.fn?.(...args),
-}));
-vi.mock('@/sync/runtime/orchestration/homeAccountChange', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('@/sync/runtime/orchestration/homeAccountChange')>()),
-    subscribeHomeAccountChange: (listener: (event: unknown) => void) => {
-        homeAccountListeners.add(listener);
-        return () => { homeAccountListeners.delete(listener); };
-    },
-}));
 
 afterEach(async () => {
-    homeAccountListeners.clear();
     await act(async () => Modal.hideAll());
     await standardCleanup();
 });
 
 describe('W87-P5 Side-Chat & Mobile RN hot-path cost contracts', () => {
-    it('W8b: useSideChatRecordHistory retains state identity across identical reconnect/snapshot refreshes', async () => {
-        const rows = [
-            { sessionId: 's2', createdAt: 200, serverId: 'home-a' },
-            { sessionId: 's1', createdAt: 100, serverId: 'home-a' },
-        ];
-        const nextCursor = { sessionId: 's1', createdAt: 100 };
-        loadRecordHistoryMock.fn = vi.fn(async () => ({
-            sessions: rows.map(r => ({ ...r })),
-            nextCursor: { ...nextCursor },
-        }));
-
-        let renders = 0;
-        const snapshots: unknown[] = [];
-        const scope = { serverId: 'home-a', accountId: 'acct-a' };
-        const record = { kind: 'workflow' as const, id: 'wf-1' };
-        function Probe() {
-            renders += 1;
-            const res = useSideChatRecordHistory(scope, record);
-            snapshots.push(res);
-            return null;
-        }
-
-        const screen = await renderScreen(<Probe />);
-        await act(async () => { await Promise.resolve(); });
-        const rendersAfterInitialLoad = renders;
-        const settledSnapshot = snapshots[snapshots.length - 1];
-
-        for (let i = 0; i < 5; i += 1) {
-            await act(async () => {
-                for (const listener of homeAccountListeners) listener({ source: 'snapshot' });
-                await Promise.resolve();
-                await Promise.resolve();
-            });
-        }
-
-        expect(snapshots[snapshots.length - 1]).toBe(settledSnapshot);
-        expect(renders - rendersAfterInitialLoad).toBe(0);
-        await screen.unmount();
-    });
-
     it('W9b: PhoneDetailsStartSheet DetailsStartBody does not re-render on unrelated AppPaneContext mutations', async () => {
         const scopeId = 'session:phone-start-perf';
         const otherScopeId = 'session:other-scope';

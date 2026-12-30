@@ -2,8 +2,6 @@ import * as React from 'react';
 
 import { useCapabilityAddRouteParams } from '@/components/capabilities/add/CapabilityAddModal';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { SKILLS_COLLECTION_ROUTE, skillHref } from '../skillsCollectionModel';
 import { openSkillAddModal, type OpenSkillAddModalParams, type SkillAddModeKey } from './openSkillAddModal';
@@ -17,8 +15,7 @@ const MODES: readonly SkillAddModeKey[] = ['browse', 'link', 'upload', 'write'];
 export function useOpenSkillAddModal(): (params?: Readonly<Pick<OpenSkillAddModalParams, 'modeKey' | 'sourceId' | 'query' | 'initialSelection'>>) => void {
     const router = useRouter();
     const go = React.useCallback((href: string) => {
-        const result = runGuardedNavigation(() => router.push(href as never));
-        if (result !== true) fireAndForget(result, { tag: 'SkillsAdd.open' });
+        router.push(href as never);
     }, [router]);
     return React.useCallback((params) => {
         openSkillAddModal({

@@ -1,4 +1,4 @@
-import { createServer } from 'node:http';
+import { createServer, ServerResponse } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { createServer as createTcpServer } from 'node:net';
 import { readFile } from 'node:fs/promises';
@@ -10,6 +10,9 @@ import { Agent, getGlobalDispatcher, setGlobalDispatcher } from 'undici';
 import * as undici from 'undici';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PLUGIN as MARITIME } from '@happier-dev/plugins-machine-maritime';
+import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 
 import { createGlobalFetchRuntime } from './globalFetchRuntime';
 import { createPluginHttpService } from './service';
@@ -209,6 +212,23 @@ describe('createGlobalFetchRuntime', () => {
         }
     });
 
+    it('applies the ordinary response ceiling to a streamed HTTP refusal', async () => {
+        const tracked = createTrackedStream([
+            new Uint8Array(STABLE_RESPONSE_BODY_CEILING_BYTES),
+            new Uint8Array(1),
+            new Uint8Array(1),
+        ]);
+        stubFetch(vi.fn(async () => new Response(tracked.body, { status: 403 })));
+        const read = async () => {
+            const stream = await createGlobalFetchRuntime().requestStream!({ url: 'https://logs.example/read', redirect: 'error' });
+            try { for await (const _chunk of stream.chunks) { /* consume the refusal */ } }
+            finally { await stream.dispose(); }
+        };
+        await expect(read()).rejects.toMatchObject({ code: 'plugin_fetch_response_too_large' });
+        expect(tracked.getPullCount()).toBe(2);
+        expect(tracked.wasCancelled()).toBe(true);
+    });
+
     it('reads a stream only on demand and retains no body read after disposal', async () => {
         const tracked = createTrackedStream([new TextEncoder().encode('first'), new TextEncoder().encode('later')]);
         // Genuine network boundary; a declared total length is not a buffered-body limit for a stream.
@@ -283,6 +303,85 @@ describe('createGlobalFetchRuntime', () => {
             await ambient.destroy();
             server.closeAllConnections();
             await new Promise<void>(resolve => server.close(() => resolve()));
+        }
+    });
+
+    it.each(['headers', 'body'] as const)('saves a prepared sandbox after 300 seconds waiting for command %s', async phase => {
+        const name = 'happier-prepared-daemon';
+        const guestHost = 'api-builder.sb.mtm.sh';
+        const builder = { id: 'builder', name: name + '-builder', state: 'running', forEndUser: true,
+            dataPlaneUrl: 'https://' + guestHost + '/v1', secret: 'sandbox-token' };
+        const choices = { from: 'base', vcpu: 1, memoryMib: 1024, diskGib: 5 };
+        const snapshot = { name, sourceSandboxId: builder.id, resources: { vcpu: 1, memoryMib: 1024, diskGib: 5 } };
+        const command = JSON.stringify({ state: 'exited', exitCode: 0, stdout: '', stderr: '', truncated: false });
+        const arrived = Promise.withResolvers<ServerResponse>();
+        const server = createServer((request, response) => {
+            request.resume();
+            request.on('end', () => {
+                if (phase === 'body') response.write(command.slice(0, 5));
+                arrived.resolve(response);
+            });
+        });
+        await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('Missing loopback listener');
+        const native = await vi.importActual<typeof undici>('undici');
+        let saved = false;
+        let builderExists = false;
+        vi.mocked(undici.fetch).mockImplementation(async (request, init) => {
+            const url = new URL(String(request));
+            if (url.hostname === guestHost) {
+                expect(url.pathname).toBe('/v1/commands');
+                const headers = new native.Headers(init?.headers);
+                expect(headers.get('authorization')).toBeNull();
+                expect(headers.get('x-maritime-token')).toBe('sandbox-token');
+                const response = await native.fetch(`http://127.0.0.1:${address.port}${url.pathname}`, init);
+                return new native.Response(response.body, { status: response.status, headers: response.headers });
+            }
+            expect(url.origin).toBe('https://api.maritime.sh');
+            if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+                builderExists = true;
+                return native.Response.json(builder);
+            }
+            if (url.pathname.endsWith('/save')) { saved = true; return native.Response.json(snapshot); }
+            if (init?.method === 'DELETE') {
+                builderExists = false;
+                return native.Response.json({ deleted: true });
+            }
+            if (saved && url.pathname.includes('/snapshots/')) return native.Response.json(snapshot);
+            if (builderExists && url.pathname === '/v1/sandboxes/builder') return native.Response.json(builder);
+            return native.Response.json({ code: 'sandbox_not_found' }, { status: 404 });
+        });
+        const service = createPluginHttpService({ adapter: createGlobalFetchRuntime() });
+        const kit = await createPluginTestkit({ manifest: MARITIME.manifest, module: MARITIME, services: {
+            connectedAccounts: {
+                ...createUnavailablePluginServices().connectedAccounts,
+                materialize: async () => ({ kind: 'httpHeaders', headers: { authorization: 'Bearer fixture' } }),
+            },
+            http: createPluginHttpFixture(service),
+        } });
+        const pending = kit.invokeAction('prepare-build', { operationId: 'daemon', input: {
+            launch: { provider: { pluginId: MARITIME.manifest.id, localId: 'maritime-sandbox' }, schemaVersion: 1, choices },
+            cli: { identity: 'release:0.3', versionId: '0.3', binaryPath: '/opt/happier/cli/happier', installScript: 'printf install', files: [] },
+            setupScript: 'printf setup',
+        } }, { surface: 'plugin' });
+        try {
+            const response = await Promise.race([arrived.promise, pending]);
+            expect(response).toBeInstanceOf(ServerResponse);
+            if (!(response instanceof ServerResponse)) throw new Error('Preparation did not reach the guest command');
+            expect(saved).toBe(false);
+            await nextIoTurn();
+            await nextIoTurn();
+            httpClock.tick();
+            httpClock.tick(301_000);
+            await nextIoTurn();
+            response.end(phase === 'body' ? command.slice(5) : command);
+            await expect(pending).resolves.toMatchObject({ kind: 'ready' });
+            expect(saved).toBe(true);
+        } finally {
+            server.closeAllConnections();
+            await new Promise<void>(resolve => server.close(() => resolve()));
+            await kit.dispose();
         }
     });
 

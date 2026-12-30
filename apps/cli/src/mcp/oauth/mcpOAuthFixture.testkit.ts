@@ -37,7 +37,7 @@ export async function authorizationServer(options: Readonly<{
     resource?: string;
     tool?: 'public' | 'oauth';
     resourceUri?: string;
-    insecureEndpoint?: 'metadata' | 'issuer' | 'authorization' | 'token' | 'registration' | 'revocation';
+    insecureEndpoint?: 'resource' | 'metadata' | 'issuer' | 'authorization' | 'token' | 'registration' | 'revocation';
 }> = {}) {
     const requests: Array<{ path: string; body: string; authorization: string | undefined }> = [];
     const fetches: string[] = [];
@@ -79,6 +79,7 @@ export async function authorizationServer(options: Readonly<{
                 response.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }));
                 return;
             }
+            if (options.insecureEndpoint === 'resource') { response.writeHead(307, { location: `${insecureBase}/moved` }); response.end('{}'); return; }
             if (options.probeSse) { response.writeHead(200, { 'content-type': 'text/event-stream' }); response.write(': keepalive\n\n'); return; }
             response.writeHead(401, { 'www-authenticate': options.challenge ?? `Bearer resource_metadata="${options.insecureEndpoint === 'metadata' ? `${insecureBase}/prm` : new URL('/prm', resource).href}", scope="read"` });
             response.end('{}');

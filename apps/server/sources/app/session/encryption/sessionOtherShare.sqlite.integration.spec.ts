@@ -18,7 +18,7 @@ import { createAccountKvCipher } from "@happier-dev/protocol/crypto/accountKvCip
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, sealLegacyQuotaSnapshotAccountScopedCiphertext, type AccountScopedBlobKind } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { ACCOUNT_SCOPED_KIND_BYTE, ACCOUNT_SCOPED_BLOB_V2_PREFIX } from "@happier-dev/protocol/crypto/accountScopedCipherEnvelope";
 import { openSessionDataKeyBundle, openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0, sealSessionMessageDataKeyBundle } from "@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto";
-import { decryptSecretValueForAccount, encryptSecretStringForAccount } from "@happier-dev/protocol/crypto/settingsSecretStringsV1";
+import { decryptSecretValueForAccount, resealAccountSettingsSecretsForWrite, type SecretStringV1 } from "@happier-dev/protocol/crypto/settingsSecretStringsV1";
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { decodeBase64, encodeBase64 } from "@happier-dev/protocol/crypto/base64";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
@@ -72,7 +72,6 @@ import { PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1, sealPlug
 import { readPluginsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { createPluginAvailabilityOperations } from "@/app/plugins/availability/operations";
 import { migrateAccountJsonKvEncryptionInTx } from "@/app/kv/migrateAccountJsonKvEncryptionInTx";
-import { applyPluginCollectionAccountEncryptionTransitionInTx } from "@/app/plugins/data/collections/accountEncryptionTransition";
 import { mutatePluginCollectionInTx } from "@/app/plugins/data/collections/mutation";
 import { setCollectionGrant } from "@/app/plugins/data/collections/sharingAccessService";
 import { setTaskGrantInTx } from "@/app/todos/taskAccessService";
@@ -169,7 +168,17 @@ describe("protected Session share", () => {
         // The Account now has a signed classical content binding from setup. Enrollment below
         // must use the real proof and publication owners, and must not write either Session key.
         await db.account.update({ where: { id: waiting.id }, data: createSignedAccountContentBinding(undefined, signer) });
+        const { seq: beforeEnrollment } = await db.account.findUniqueOrThrow({
+            where: { id: owner.accountId }, select: { seq: true },
+        });
         await enrollE2eeFixtureAccount(waiting.id, recoverySecret);
+        await withAuthenticatedTestApp(register, async app => {
+            const wake = await app.inject({ method: "GET", url: `/v2/changes?after=${beforeEnrollment}&kinds=share`, headers });
+            expect(wake.statusCode, wake.body).toBe(200);
+            expect(wake.json().changes).toEqual(expect.arrayContaining([
+                expect.objectContaining({ kind: "share", entityId: current.id }),
+            ]));
+        });
         const peerHeaders = { ...headers, "x-test-user-id": waiting.id };
         const seek = { sessionIds: [current.id], accessProjectionVersion: 1,
             includeTurns: false, includeSnapshot: true, includeMessages: true };
@@ -873,11 +882,13 @@ describe("protected Session share", () => {
             }
             expect(() => sealLegacyQuotaSnapshotAccountScopedCiphertext({ material: rotatedMaterial, payload, randomBytes }))
                 .toThrow(expect.objectContaining({ code: "re_link_required" }));
-            const nestedSettingsSecret = encryptSecretStringForAccount("current nested Settings secret", {
+            const nestedSettingsSecret = resealAccountSettingsSecretsForWrite<SecretStringV1>({
+                _isSecretValue: true, value: "current nested Settings secret",
+            }, undefined, {
                 ...activated, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: activated.accountScopedWriteV2At ?? null }),
-            });
-            expect(nestedSettingsSecret.t).toBe("enc-v2");
-            expect(decryptSecretValueForAccount({ _isSecretValue: true, encryptedValue: nestedSettingsSecret }, currentMaterial))
+            })!;
+            expect(nestedSettingsSecret.encryptedValue?.t).toBe("enc-v2");
+            expect(decryptSecretValueForAccount(nestedSettingsSecret, currentMaterial))
                 .toBe("current nested Settings secret");
             const rawKv = { mode: "e2ee" as const, randomBytes, dataKeyCipher: (key: Uint8Array) => ({
                 seal: async (value: unknown) => encodeBase64(await sealSessionDataKeyBundleV0(value, key)),
@@ -1143,40 +1154,6 @@ describe("protected Session share", () => {
             }))).toEqual({ status: "migration_incomplete" });
             expect.soft(await db.taskKeyEnvelope.count({ where: { taskId: plainTask.id } })).toBe(0);
             expect.soft(await db.userKVStore.findUniqueOrThrow({ where: { id: plainTask.id } })).toEqual(plainTask);
-
-            await createPluginAvailabilityOperations().claimCollectionWriters({ accountId: migrationAccount.accountId, input: { manifest } });
-            const migratingRowId = randomUUID();
-            const sourceEnvelope = { t: "plain", v: privatePayload } as const;
-            expect((await inTx(tx => mutatePluginCollectionInTx({
-                tx, accountId: migrationAccount.accountId, authentication, deployment: readPluginsFeatureEnv(process.env).collectionLimits,
-                request: {
-                    pluginId: manifest.id, collectionId,
-                    writerContext: { schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest },
-                    operations: [{
-                        kind: "put", rowId: migratingRowId, expectedRevision: "absent", expectedAbsenceEpoch: 0,
-                        content: sourceEnvelope, projection: { title: "Shared plain Collection row" },
-                    }],
-                },
-            }))).status).toBe("updated");
-            const migratingRow = await db.pluginCollectionRow.findFirstOrThrow({
-                where: { accountId: migrationAccount.accountId, pluginId: manifest.id, collectionId, rowId: migratingRowId },
-            });
-            await db.pluginCollectionGrant.create({ data: { principalKind: "account", rowDbId: migratingRow.id,
-                accountId: recipient.id, accessLevel: "edit", createdByAccountId: migrationAccount.accountId } });
-            expect.soft(await inTx(tx => applyPluginCollectionAccountEncryptionTransitionInTx({
-                ...migrationAccount, tx, limits: { participantLimit: 8, encodedByteLimit: 1024n * 1024n },
-                directive: { action: "migrate", items: [{
-                    pluginId: manifest.id, collectionId, rowId: migratingRowId,
-                    expectedRevision: migratingRow.revision, schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest,
-                    sourceEnvelope, targetEnvelope: { t: "encrypted", k: "collection", c: sealPluginCollectionPrivatePayloadV1({
-                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-                        material: { type: "dataKey", machineKey: dataKey }, payload: privatePayload, randomBytes,
-                    }) },
-                    recipientKeyEnvelopes: migrationKeys,
-                }] },
-            }))).toEqual({ status: "invalid_content" });
-            expect.soft(await db.pluginCollectionKeyEnvelope.count({ where: { rowDbId: migratingRow.id } })).toBe(0);
-            expect.soft(await db.pluginCollectionRow.findUniqueOrThrow({ where: { id: migratingRow.id } })).toEqual(migratingRow);
 
             await expect(applySessionDataKeyEnvelopes({
                 actorAccountId: owner.id, sessionId: predecessorSession.id, authentication: createPresentUserSessionAccessAuthentication(),

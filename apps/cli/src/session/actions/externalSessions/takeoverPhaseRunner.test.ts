@@ -1,3 +1,4 @@
+import { withTempDir } from '@/testkit/fs/tempDir';
 import { createStoppedTakeoverQuiescenceFixture } from '@/testkit/backends/externalSessionFixtures';
 import {
   resolveExternalSessionOperationTimelineV1,
@@ -22,6 +23,8 @@ import {
   reconstructPersistedTakeoverTargetFromRetiredMetadata,
 } from './takeoverPhaseRunner';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
+
+import { openCursorHistory } from './cursorHistory.test-support';
 
 function admittingRecord(
   currentSourceCursor: string,
@@ -97,6 +100,34 @@ function admittingRecord(
 }
 
 describe('persisted takeover source continuity', () => {
+  it('allows takeover catch-up after an assistant record with text and a tool call', () => withTempDir('happier-cursor-takeover-', async (homeDir) => {
+      const history = await openCursorHistory(homeDir);
+      try {
+        const { source, remoteSessionId, providerOps, qualifiedIdentity } = history;
+        const before = await providerOps.pageTranscript!({
+          source, remoteSessionId, direction: 'older', maxBytes: 512 * 1024, maxItems: 10,
+        });
+        expect(before.items).toHaveLength(1);
+        if (!before.tailCursor) throw new Error('Expected the initial transcript tail');
+        const record = admittingRecord(before.tailCursor);
+        history.writeAnswer();
+        await expect(assertExternalSessionPersistedTakeoverSourceContinuity({
+          record: {
+            ...record,
+            request: {
+              ...record.request,
+              source: { ...record.request.source, remoteSessionId, qualifiedIdentity },
+            },
+          },
+          providerOps,
+          source,
+          requirement: 'allow_advanced_for_catch_up',
+        })).resolves.toBeUndefined();
+      } finally {
+        history.close();
+      }
+    }));
+
   it.each(['operating_system_process_state', 'happier_managed_process_state'] as const)(
     'prepares persisted historical import with %s and retains only OS replay evidence', async kind => {
     const record = admittingRecord('source-cursor-b');

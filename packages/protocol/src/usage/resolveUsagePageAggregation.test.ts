@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import * as coachEvaluation from './coach/evaluateUsageCoach.js';
 import { getUsageQueryKey, normalizeUsageQuery, resolveUsageQueryPeriod, usageQueryToAnalyticsRequest, type UsageQuery } from '../inputs/usageQuery.js';
 import { UsageAnalyticsQueryResponseSchema, UsageAnalyticsSourceCoverageSchema, type UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
-import { readUsageAgentAccountingCalendar, projectUsageQuotaCoverage, projectUsagePoolRoster, resolveUsageQuotaPageAggregation, resolveUsagePageAggregation, resolveUsagePageAccountingRequests, projectUsageAccountingSnapshotPrices, projectUsageAccountingSnapshotCalendar, retainUsageQueryResultReferences, UsageQueryBatchResultSchema, withdrawUsageQueryWork, readUsageSharedQuotaByQuery, mergeUsageSharedQuota, type UsageWorkSourceSnapshot } from './resolveUsagePageAggregation.js';
+import { readUsageAgentAccountingCalendar, projectUsageQuotaAccountSources, projectUsageQuotaCoverage, projectUsagePoolRoster, resolveUsageQuotaPageAggregation, resolveUsagePageAggregation, resolveUsagePageAccountingRequests, projectUsageAccountingSnapshotPrices, projectUsageAccountingSnapshotCalendar, retainUsageQueryResultReferences, UsageQueryBatchResultSchema, withdrawUsageQueryWork, readUsageSharedQuotaByQuery, mergeUsageSharedQuota, type UsageWorkSourceSnapshot } from './resolveUsagePageAggregation.js';
 import type { UsageWorkEvidence } from './usageOutcomeAllocation.js';
 import { buildProviderAccountUsageRecordId } from '../connect/providerAccountUsagePrimitives.js';
 import { ConnectedServiceQuotaGetResultV1Schema } from '../connect/providerAccountUsageHistorySchemasV1.js';
@@ -377,6 +377,10 @@ describe('resolveUsagePageAggregation', () => {
       coverage: { status: 'complete', reasons: [], missingDimensions: [], ranked: [], sources: [],
         range: { startMs: 100, endMs: 1_000, complete: true } },
     });
+    const request = usageQueryToAnalyticsRequest(query, 1_000);
+    const summarize = (contributions: NonNullable<typeof value.contributions>) =>
+      ({ ...projectUsageAnalyticsSummary({ ...value, contributions }, request, contributions), contributions });
+    const withSummary = summarize(value.contributions!);
     let accountingVisits = 0;
     let intervalVisits = 0;
     let workVisits = 0;
@@ -402,7 +406,7 @@ describe('resolveUsagePageAggregation', () => {
       agentId: 'claude', machineId: null, kind: 'busy' as const, startMs: 110, endMs: 160,
     }));
     const inputs = { queries: [query], nowMs: 1_000,
-      accounting: [{ query, value, status: 'available' as const, asOfMs: 1_000 }],
+      accounting: [{ query, value: withSummary, status: 'available' as const, asOfMs: 1_000 }],
       work: [{ query, status: 'available' as const, evidence }],
       howYouWork: [{ query, asOfMs: 1_000, detail: { status: 'available' as const, facts } }],
     };
@@ -439,7 +443,7 @@ describe('resolveUsagePageAggregation', () => {
     expect(retained.results[0]!.howYouWork!.intervals).toEqual(original.howYouWork!.intervals);
 
     const changed = resolveUsagePageAggregation({ ...inputs, previous,
-      accounting: [{ ...inputs.accounting[0]!, value: { ...value, contributions: value.contributions!.slice(1, 2) } }],
+      accounting: [{ ...inputs.accounting[0]!, value: summarize(value.contributions!.slice(1, 2)) }],
     }, bundledUsageModelPriceCatalog);
     expect(accountingVisits).toBeGreaterThan(0);
     expect(changed.results[0]!.work!.allocations).toHaveLength(1);
@@ -1029,6 +1033,26 @@ describe('resolveUsagePageAggregation', () => {
     expect(batch.results[2]?.sources).toContainEqual({ source: 'quota', status: 'error', errorCode: 'resource_forbidden' });
     expect(batch.results.slice(3).every(slice => !slice.sharedQuota)).toBe(true);
   });
+  it('preserves a personal reconnect failure alongside available Team quota', async () => {
+    const query = normalizeUsageQuery({ session: ['recipient-session'], includeAccounting: false });
+    const shared = {
+      resourceId: 'team-share', service: { pluginId: 'example.accounts', localId: 'contributor' },
+      windows: [{ meterId: 'weekly', label: 'Weekly', windowDurationMs: 604800000, remainingPct: 98, resetsAt: null }],
+    };
+    const sharedByQuery = await readUsageSharedQuotaByQuery([query], async () => ({ kind: 'available', value: shared }));
+    const resolve = (accounts: Parameters<typeof projectUsageQuotaAccountSources>[0]) => {
+      const { unavailable } = projectUsageQuotaAccountSources(accounts, () => ['usage']);
+      const quota = mergeUsageSharedQuota(unavailable, sharedByQuery.get(getUsageQueryKey(query)));
+      return UsageQueryBatchResultSchema.parse(resolveUsageQuotaPageAggregation({ queries: [query], quota })).results[0]!;
+    };
+    const teamOnly = resolve([]);
+    expect(teamOnly.sharedQuota).toEqual([shared]);
+    expect(teamOnly.sources.filter(source => source.source.startsWith('quota') && source.status === 'error')).toEqual([]);
+
+    const combined = resolve([{ ref: { service: shared.service }, status: 'needs_reauth' }]);
+    expect(combined.sharedQuota).toEqual([shared]);
+    expect(combined.sources).toContainEqual({ source: 'quota:personal', status: 'error', errorCode: 'connected_account_needs_reauth' });
+  });
   it('projects Work allocations only for the slice that requested Work evidence', () => {
     const query = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 }, includeWorkEvidence: false });
     const workQuery = normalizeUsageQuery({ ...query, includeWorkEvidence: true });
@@ -1066,14 +1090,15 @@ describe('resolveUsagePageAggregation', () => {
         agentId: 'claude', source: 'native', observedAtMs: 150 + index * 50, eventCount: 1,
         machineId: null, projectKey: null, workspaceId: null, tokens: requestTokens, tokenCategories: requestTokens, cost };
     }) });
+    const compact = projectUsageAnalyticsSummary(rich, usageQueryToAnalyticsRequest(query, 300), rich.contributions);
+    const observed = { ...compact, contributions: rich.contributions };
     const evidence = { query, asOfMs: 300, detail: { status: 'partial' as const },
       coachSessionCoverage: { selected: 1, admitted: 1 } };
     const first = resolveUsagePageAggregation({ queries: [query], nowMs: 300,
-      accounting: [{ query, value: rich, status: 'available', asOfMs: 300 }], howYouWork: [evidence],
+      accounting: [{ query, value: observed, status: 'available', asOfMs: 300 }], howYouWork: [evidence],
     }, bundledUsageModelPriceCatalog);
     const original = first.results[0]!.coach!;
     expect(original.findings.map(row => row.detectorId)).toEqual(['context_bloat', 'cache_economics']);
-    const compact = projectUsageAnalyticsSummary(rich, usageQueryToAnalyticsRequest(query, 300));
     const previous = { ...first, results: first.results.map(slice => ({ ...slice, accounting: compact })) };
     const failedRead = { queries: [query], nowMs: 310, previous,
       accounting: [{ query, status: 'error' as const, errorCode: 'database_transaction_timeout' }],
@@ -1093,9 +1118,10 @@ describe('resolveUsagePageAggregation', () => {
     const withdrawn = resolveUsagePageAggregation({ ...failedRead,
       howYouWork: [{ query, asOfMs: 310, detail: { status: 'unknown' }, coachSessionCoverage: { selected: 1, admitted: 0 } }],
     }, bundledUsageModelPriceCatalog).results[0]!;
-    expect(withdrawn.coach?.findings).toEqual([]);
+    expect(withdrawn.coach?.findings).toMatchObject([{ detectorId: 'cache_economics', currentness: 'stale',
+      cacheCauses: [], evidence: [{ kind: 'accounting', observedAtMs: 100 }] }]);
     const recovered = resolveUsagePageAggregation({ ...failedRead, previous: failedBatch,
-      accounting: [{ query, status: 'available', value: rich, asOfMs: 310 }],
+      accounting: [{ query, status: 'available', value: observed, asOfMs: 310 }],
     }, bundledUsageModelPriceCatalog).results[0]!;
     expect(recovered.coach).toMatchObject({ currentness: 'current', asOfMs: 310,
       findings: original.findings.map(finding => ({ evidenceKey: finding.evidenceKey, currentness: 'current' })) });
@@ -1394,6 +1420,21 @@ describe('resolveUsagePageAggregation', () => {
       weather: [{ meterId: 'model', status: 'available', outlook: 'within_even_pace', projectedUsedFraction: 0.5, sampleCount: 1, method: 'witnessed_linear_pace' }],
       modelHeadroom: [{ meterId: 'model', modelId: 'witnessed-model', status: 'available', remainingFraction: 0.75, method: 'model_specific_quota_meter' }],
     }] } });
+    // A pool saw this account refused after the reading: what is left and the forecast of that reading no longer count.
+    const sibling = ConnectedServiceQuotaGetResultV1Schema.parse({ ...quota, source: { ...quota.source, ref: { ...quota.source.ref, accountId: 'two' } } });
+    const quotaRead = { status: 'available' as const, value: [quota, sibling] };
+    const pools = (untilMs?: number) => [{ query, value: [{ group: { service: quota.source.ref.service, groupId: 'pool' }, activeAccountId: null,
+      selection: { status: 'pending' as const }, memberAccountIds: ['one', 'two'],
+      ...(untilMs === undefined ? {} : { quotaRefusals: [{ accountId: 'one', untilMs }] }) }] }];
+    const plans = (input: Omit<Parameters<typeof resolveUsagePageAggregation>[0], 'queries' | 'quota'>) =>
+      resolveUsagePageAggregation({ queries: [query], quota: quotaRead, ...input }, bundledUsageModelPriceCatalog);
+    const measured = { weather: [{ status: 'available' }], modelHeadroom: [{ status: 'available', remainingFraction: 0.75 }] };
+    const before = plans({ nowMs: 150000, pools: pools() });
+    expect(before.results[0]).toMatchObject({ planInsights: { accounts: [measured, measured] } });
+    const refused = plans({ nowMs: 150000, pools: pools(200000), previous: before });
+    expect(refused.results[0]).toMatchObject({ planInsights: { accounts: [
+      { weather: [{ status: 'insufficient_basis' }], modelHeadroom: [{ status: 'available', remainingFraction: 0 }] }, measured] } });
+    expect(plans({ nowMs: 150000, pools: pools(), previous: refused }).results[0]).toMatchObject({ planInsights: { accounts: [measured, measured] } });
     const stale = resolveUsagePageAggregation({ queries: [query], nowMs: 250000, quota: { status: 'available', value: [quota] } }, bundledUsageModelPriceCatalog).results[0]!;
     expect(stale).toMatchObject({ planInsights: { accounts: [{ weather: [{ status: 'insufficient_basis', reason: 'stale' }],
       modelHeadroom: [{ status: 'insufficient_basis', reason: 'stale' }] }] } });
@@ -1601,6 +1642,35 @@ describe('resolveUsagePageAggregation', () => {
     expect(refused!.pace.map(({ meterId }) => meterId)).toEqual(['weekly']);
     expect(other).toEqual(quota[1]);
     expect(at(refusedUntilMs).quota).toEqual(quota);
+  });
+  it('takes only the limit the vendor named from an account whose limits renew together', () => {
+    const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+    const recordKey = { providerId: 'claude', accountSubjectId: 'refused', subjectKind: 'account', quotaScope: 'account' } as const;
+    const query = normalizeUsageQuery({ includeAccounting: false });
+    const meter = { used: 10, limit: 100, utilizationPct: 10, unit: 'count', status: 'ok', resetsAt: 9_000, windowDurationMs: 8_000 };
+    const usedUp = (names: readonly string[], lastFailureProviderLimitId: string) => {
+      const read = ConnectedServiceQuotaGetResultV1Schema.parse({ source: { ref: { service, accountId: 'refused' }, bindingKind: 'account' },
+        current: { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey, providerId: 'claude',
+          accountSubject: { kind: 'providerSubject', id: 'refused' }, observedAtMs: 1, fetchedAtMs: 1,
+          staleAfterMs: 300_000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', planLabel: null,
+          meters: names.map(meterId => ({ ...meter, meterId, label: meterId, providerLimitId: meterId })) },
+        pace: names.map(meterId => ({ meterId, value: { status: 'unavailable', reason: 'not_loaded' } })),
+        targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' } });
+      const pools = [{ group: { service, groupId: 'pool' }, activeAccountId: null, selection: { status: 'pending' as const },
+        ...projectUsagePoolRoster([{ v: 1, connectedAccountId: 'refused', priority: 1, enabled: true, createdAt: 0, updatedAt: 0,
+          state: { quotaExhaustedUntilMs: 9_000, lastFailureKind: 'usage_limit', lastFailureProviderLimitId } }]) }];
+      const [refused] = UsageQueryBatchResultSchema.parse(resolveUsageQuotaPageAggregation({ queries: [query], nowMs: 5_000,
+        pools: [{ query, value: pools }], quota: { status: 'available', value: [read] } })).results[0]!.quota!;
+      expect(refused!.pace.map(({ meterId }) => meterId))
+        .toEqual(refused!.current!.meters.filter(row => !row.isExhausted).map(row => row.meterId));
+      return refused!.current!.meters.filter(row => row.isExhausted).map(row => row.meterId);
+    };
+    for (const names of [['seven_day', 'seven_day_opus'], ['seven_day_opus', 'seven_day']]) {
+      expect.soft(usedUp(names, 'seven_day_opus')).toEqual(['seven_day_opus']);
+      expect.soft(usedUp(names, 'seven_day')).toEqual(['seven_day']);
+      // A name this reading does not use leaves only the reset to go by.
+      expect.soft(usedUp(names, 'renamed_limit')).toEqual([names[0]]);
+    }
   });
   it('retains exact admitted pool decisions through repeated failed reads and replaces them on recovery', () => {
     const query = normalizeUsageQuery({ includeAccounting: false, machines: ['machine'] });

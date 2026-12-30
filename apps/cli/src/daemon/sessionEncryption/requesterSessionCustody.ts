@@ -6,10 +6,10 @@ import { RotatedAccountContentCredentialV1Schema } from '@happier-dev/protocol/a
 import { readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { readXWingDraft11PublicKeyBase64 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { RequesterWorkAttributionV1Schema, type RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
-import { RequesterActionChoicesV1Schema, WorkflowRunBirthV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { RequesterActionChoicesV1Schema, type RequesterActionChoicesV1, WorkflowRunBirthV1Schema, type WorkflowRunBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ManagedWorkspaceRefV2WriteSchema, type ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { WorkspaceSyncRequestRowsV1Schema } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
+import { WorkspaceSyncRequestRowsV1Schema, type WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { WorkspaceSyncSourceRoutingV1Schema } from '@happier-dev/protocol/socketRpc';
 import { configuration } from '@/configuration';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -17,6 +17,7 @@ import { bindRequesterSessionCredentialScope, decodeStoredCredentials, type Stor
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { logger } from '@/utils/logger';
 import { readPrivateOwnerFile, removePrivateBearerFile } from '../privateBearerFile';
+import { readOrCreateDeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 
 // File custody is also read by the runner's first metadata write. Keep this
 // codec and opener independent of daemon admission and provider services.
@@ -59,7 +60,33 @@ const StoredRequesterCustodyCredentialsSchema = z.strictObject({
   rotatedContent: z.optional(RotatedAccountContentCredentialV1Schema),
 }).check(z.refine(credentials => !credentials.rotatedContent || !credentials.encryption));
 
-export const CustodySchema = z.strictObject({
+// A due schedule wraps the Run key for its owner. An interactive start carries the owner's self envelope.
+const HeldWorkflowRunBirthSchema = z.strictObject({ ...WorkflowRunBirthV1Schema.shape,
+  dataEncryptionKey: z.string().check(z.refine(value => (readEncryptedDataKeyEnvelopeV1Base64Tag(value) ?? 0) !== 0)),
+});
+
+export type RequesterSessionCustodyV1 = {
+  v: 1;
+  sessionId: string;
+  scope?: 'workflow_trigger' | 'workspace_sync_relationship';
+  endpointRole?: 'source';
+  executionIdentity?: z.output<typeof IsolatedExecutionIdentitySchema>;
+  automationId?: string;
+  automationScopePending?: true;
+  retireWhenIdle?: true;
+  materializationKey?: string;
+  attribution: RequesterWorkAttributionV1;
+  homeServerIdentityId?: string;
+  machineAdmission?: { custodianAccountId: string; role?: 'use' | 'manage'; encryptionMode?: 'plain' | 'e2ee' };
+  sourceAdmission?: WorkspaceSyncSourceStandingAdmission;
+  workspaceSyncRows?: WorkspaceSyncRequestRowsV1;
+  actionChoices?: RequesterActionChoicesV1;
+  workflowRunBirth?: WorkflowRunBirthV1;
+  armedWorkflow?: string;
+  credentials: z.output<typeof StoredRequesterCustodyCredentialsSchema>;
+};
+
+export const CustodySchema: z.ZodMiniType<RequesterSessionCustodyV1> = z.strictObject({
   v: z.literal(1),
   sessionId: z.string().check(z.minLength(1)),
   scope: z.optional(z.enum(['workflow_trigger', 'workspace_sync_relationship'])),
@@ -84,8 +111,7 @@ export const CustodySchema = z.strictObject({
   /** An encrypted guest's saved Off and Ask choices as their App sent them; this installation can't read their Settings. */
   actionChoices: z.optional(RequesterActionChoicesV1Schema),
   /** One Run's key as an encrypted guest's device sealed it for this installation, or as this installation made it for their due schedule. */
-  workflowRunBirth: z.optional(z.strictObject({ ...WorkflowRunBirthV1Schema.shape,
-    dataEncryptionKey: z.string().check(z.refine(value => (readEncryptedDataKeyEnvelopeV1Base64Tag(value) ?? 0) !== 0)) })),
+  workflowRunBirth: z.optional(HeldWorkflowRunBirthSchema),
   /** An encrypted guest's schedule: the Workflow as their device sealed it for this installation. Opened only when a Run is due. */
   armedWorkflow: z.optional(z.string().check(z.minLength(1))),
   credentials: StoredRequesterCustodyCredentialsSchema,
@@ -117,6 +143,23 @@ export const WorkspaceSyncManagedTargetCustodySchema = z.strictObject({
   z.refine(value => value.sourceExecutionIdentity === undefined
     || isDeepStrictEqual(value.sourceExecutionIdentity.requester, value.attribution)),
 );
+
+async function workflowRunBirthStorage(happyHomeDir: string) {
+  return await readOrCreateDeviceLocalSecretStorage({ path: join(happyHomeDir, 'device-local-secret-key.json') });
+}
+
+/** Only the local Run custody record gets this disk encoding. */
+export async function encodeRequesterCustodyForDisk(value: z.output<typeof CustodySchema>, happyHomeDir: string): Promise<string> {
+  if (!value.workflowRunBirth) return JSON.stringify(value);
+  const storage = await workflowRunBirthStorage(happyHomeDir);
+  return JSON.stringify({ ...value, workflowRunBirth: storage.sealJson({ purpose: 'workflow_run_birth',
+    value: { sessionId: value.sessionId, attribution: value.attribution, birth: value.workflowRunBirth } }) });
+}
+
+const SealedWorkflowRunCustodySchema = z.looseObject({ sessionId: z.string(), attribution: RequesterWorkAttributionV1Schema,
+  workflowRunBirth: z.string() });
+const OpenedWorkflowRunBirthSchema = z.strictObject({ sessionId: z.string(), attribution: RequesterWorkAttributionV1Schema,
+  birth: HeldWorkflowRunBirthSchema });
 
 const RequesterCredentialCustodyStoredReadSchema = createStoredReadSchema(z.union([
   CustodySchema, WorkspaceSyncManagedTargetCustodySchema,
@@ -196,7 +239,15 @@ export async function readRequesterCredentialCustodyRecord(path: string, happyHo
   const credentialFields = StoredCredentialRetirementFieldsSchema.safeParse(record);
   if (options?.skipRetiredRecoverySecret && typeof credentialFields.data?.credentials.secret === 'string') return null;
   const encryption = credentialFields.data?.credentials.encryption;
-  const value = RequesterCredentialCustodyStoredReadSchema.parse(record);
+  const sealed = record && typeof record === 'object' && 'workflowRunBirth' in record
+    ? SealedWorkflowRunCustodySchema.parse(record) : undefined;
+  const opened = sealed && OpenedWorkflowRunBirthSchema.safeParse((await workflowRunBirthStorage(happyHomeDir))
+    .openJson({ purpose: 'workflow_run_birth', ciphertext: sealed.workflowRunBirth })).data;
+  if (sealed && (!opened || opened.sessionId !== sealed.sessionId || !isDeepStrictEqual(opened.attribution, sealed.attribution))) {
+    throw new Error('requester_session_custody_binding_mismatch');
+  }
+  const value = RequesterCredentialCustodyStoredReadSchema.parse(opened
+    ? { ...sealed, workflowRunBirth: opened.birth } : record);
   if (encryption && typeof encryption === 'object' && 'contentRoot' in encryption) {
     if (path !== requesterSessionCredentialPath({ ...value, happyHomeDir })) {
       throw new Error('requester_session_custody_binding_mismatch');

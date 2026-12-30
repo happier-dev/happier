@@ -36,10 +36,12 @@ const [{ useRegisterSessionPaneDriver }, { SessionCockpitChromeRegistryProvider,
     import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry'),
 ]);
 const { getStorage } = await import('@/sync/domains/state/storage');
+const { serverAccountScopeKeySuffix } = await import('@/sync/domains/scope/serverAccountScope');
 const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
 const initialState = getStorage().getState();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let serverId = '';
+const savedPaneKey = (scopeId: string) => `ui-state:pane-scopes-v1:${serverAccountScopeKeySuffix({ serverId, accountId: 'account-a' })}:${scopeId}`;
 
 beforeEach(async () => {
     serverId = await homes.addHome({ name: 'Find Home', serverUrl: 'https://file-find-home.test', accountId: 'account-a' });
@@ -119,24 +121,81 @@ describe('AppPaneProvider persistence', () => {
         }
     });
 
+    it('keeps Files closed in a second ordinary window after the first window writes its pane', async () => {
+        const { Dimensions } = await import('react-native');
+        const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ ...Dimensions.get('window'), width: 1440, height: 900 });
+        const { AppPaneProvider, useAppPaneContext } = await import('./AppPaneProvider');
+        const { getPersistenceStorage, getPersistenceStorageWebKey } = await import('@/sync/domains/state/persistenceStorage');
+        const scopeId = 'session:ordinary-window-isolation';
+        const key = savedPaneKey(scopeId);
+        const device = getPersistenceStorage();
+        const wrapper = ({ children }: React.PropsWithChildren) => <AppPaneProvider>{children}</AppPaneProvider>;
+        const first = await renderHook(useAppPaneContext, { wrapper });
+        try {
+            await act(async () => first.getCurrent().dispatch({ type: 'openRight', scopeId, tabId: 'files' }));
+            expect(first.getCurrent().state.scopes[scopeId].right.isOpen).toBe(true);
+            const written = device.getString(key)!;
+            expect(written).toBeDefined();
+
+            // The test shares a module cache. Give the second document its pre-event view of storage.
+            await act(async () => paneUiState.remove(scopeId));
+            const browser = Object.assign(new EventTarget(), { localStorage: {}, location: { href: 'https://app.test/' } });
+            vi.stubGlobal('window', browser);
+            vi.stubGlobal('document', {});
+            const second = await renderHook(useAppPaneContext, { wrapper });
+            try {
+                await act(async () => second.getCurrent().dispatch({ type: 'activateScope', scopeId }));
+                expect(second.getCurrent().state.scopes[scopeId].right.isOpen).toBe(false);
+                await act(async () => {
+                    device.set(key, written);
+                    browser.dispatchEvent(Object.assign(new Event('storage'), {
+                        key: getPersistenceStorageWebKey(key), storageArea: browser.localStorage,
+                    }));
+                });
+                expect(second.getCurrent().state.scopes[scopeId].right.isOpen).toBe(false);
+                expect(first.getCurrent().state.scopes[scopeId].right.isOpen).toBe(true);
+            } finally { await second.unmount(); }
+        } finally {
+            await first.unmount();
+            vi.unstubAllGlobals();
+            viewport.mockRestore();
+        }
+    });
+
     it('keeps the current Shell inventory across stale sibling writes and honors explicit Close', async () => {
         const { AppPaneProvider, useAppPaneContext } = await import('./AppPaneProvider');
         const { EMPTY_TERMINAL_WORKSPACE, readSessionTerminalWorkspace, reduceSessionTerminalWorkspace } = await import('@/components/sessions/terminal/sessionTerminalWorkspace');
         const { PersistedPaneScopeSchema } = await import('./model/paneScopePersistenceSchema');
         const { getPersistenceStorage } = await import('@/sync/domains/state/persistenceStorage');
+        const { selectedPaneDestinationTabKey } = await import('./model/selectedPaneDestination');
+        const { setPaneTabWindowPresentation } = await import('./paneTabWindowTransfer');
+        const { dispatchSessionTerminalWorkspaceCommand } = await import('@/components/sessions/terminal/sessionTerminalWorkspaceRuntime');
         const scopeId = 'session:shared-shell-inventory';
+        const tabKey = selectedPaneDestinationTabKey('bottom');
+        const address = { kind: 'paneTab' as const, serverId, accountId: 'account-a', layoutId: 'layout-a', scopeId, tabKey };
         const wrapper = ({ children }: React.PropsWithChildren) => <AppPaneProvider>{children}</AppPaneProvider>;
         const first = await renderHook(useAppPaneContext, { wrapper });
-        const second = await renderHook(useAppPaneContext, { wrapper });
+        await act(async () => {
+            first.getCurrent().dispatch({ type: 'openBottom', scopeId, tabId: 'terminal' });
+            setPaneTabWindowPresentation(first.getCurrent(), address, 'recipient');
+        });
+        const recipientWrapper = ({ children }: React.PropsWithChildren) =>
+            <AppPaneProvider presentedPaneTab={{ scopeId, tabKey }}>{children}</AppPaneProvider>;
+        const second = await renderHook(useAppPaneContext, { wrapper: recipientWrapper });
         const savedIds = () => readSessionTerminalWorkspace(paneUiState.readStrict(scopeId, value => PersistedPaneScopeSchema.parse(value))?.bottom.tabState.terminal)
             .tabs.flatMap(tab => tab.terminals.map(terminal => terminal.id));
         try {
             await act(async () => first.getCurrent().dispatch({ type: 'setBottomTabState', scopeId, tabId: 'terminal', nextState: EMPTY_TERMINAL_WORKSPACE }));
             await act(async () => first.getCurrent().dispatch({ type: 'terminalWorkspace', scopeId,
                 command: { type: 'open', terminal: { id: 'desktop-shell', target: { kind: 'workspace_shell' } } } }));
+            expect(savedIds()).toEqual(['desktop-shell']);
+            expect(readSessionTerminalWorkspace(second.getCurrent().state.scopes[scopeId].bottom.tabState.terminal)
+                .tabs.flatMap(tab => tab.terminals.map(terminal => terminal.id))).toEqual(['desktop-shell']);
             const staleScope = first.getCurrent().state.scopes[scopeId];
-            await act(async () => second.getCurrent().dispatch({ type: 'terminalWorkspace', scopeId,
-                command: { type: 'open', terminal: { id: 'phone-shell', target: { kind: 'workspace_shell' } } } }));
+            await act(async () => {
+                expect(dispatchSessionTerminalWorkspaceCommand(scopeId,
+                    { type: 'open', terminal: { id: 'phone-shell', target: { kind: 'workspace_shell' } } })).toBe(true);
+            });
             expect(savedIds()).toEqual(['desktop-shell', 'phone-shell']);
             // The older presenter still owns its layout, but must not replace newer Shell membership.
             await act(async () => first.getCurrent().dispatch({ type: 'openRight', scopeId, tabId: 'files' }));
@@ -150,7 +209,7 @@ describe('AppPaneProvider persistence', () => {
             expect(savedIds()).toEqual(['phone-shell']);
             // Another browser realm writes the real adapter before its storage event is delivered.
             const saved = paneUiState.read(scopeId)!;
-            getPersistenceStorage().set(`ui-state:pane-scopes-v1:${scopeId}`, JSON.stringify({ ...saved,
+            getPersistenceStorage().set(savedPaneKey(scopeId), JSON.stringify({ ...saved,
                 bottom: { ...saved.bottom, tabState: { ...saved.bottom.tabState, terminal: reduceSessionTerminalWorkspace(
                     readSessionTerminalWorkspace(saved.bottom.tabState.terminal),
                     { type: 'open', terminal: { id: 'other-realm-shell', target: { kind: 'workspace_shell' } } },
@@ -168,14 +227,17 @@ describe('AppPaneProvider persistence', () => {
                         command: { type: 'open', terminal: { id: 'phone-new-shell', target: { kind: 'workspace_shell' } } } });
                     // Each real write reads its retained record once and reuses that read at persistence;
                     // the adapter's existing idempotent-set comparison is the other backing read.
-                    expect(reads.mock.calls.filter(([key]) => key === `ui-state:pane-scopes-v1:${scopeId}`)).toHaveLength(4);
+                    expect(reads.mock.calls.filter(([key]) => key === savedPaneKey(scopeId))).toHaveLength(4);
                 });
             } finally { reads.mockRestore(); }
             expect(savedIds()).toEqual(['phone-shell', 'other-realm-shell', 'desktop-new-shell', 'phone-new-shell']);
             expect(readSessionTerminalWorkspace(first.getCurrent().state.scopes[scopeId].bottom.tabState.terminal)
                 .tabs.flatMap(tab => tab.terminals.map(terminal => terminal.id))).toEqual(savedIds());
-            await first.unmount();
             await second.unmount();
+            await act(async () => { setPaneTabWindowPresentation(first.getCurrent(), address, null); });
+            expect(first.getCurrent().state.scopes[scopeId].bottom.presentation).toBeUndefined();
+            expect(savedIds()).toEqual(['phone-shell', 'other-realm-shell', 'desktop-new-shell', 'phone-new-shell']);
+            await first.unmount();
             const restored = await renderHook(useAppPaneContext, { wrapper });
             try {
                 expect(readSessionTerminalWorkspace(restored.getCurrent().state.scopes[scopeId].bottom.tabState.terminal)
@@ -184,6 +246,70 @@ describe('AppPaneProvider persistence', () => {
         } finally {
             await first.unmount();
             await second.unmount();
+        }
+    });
+
+    it('observes Shell changes from a different window while retaining a recipient draft', async () => {
+        const { AppPaneProvider, useAppPaneContext } = await import('./AppPaneProvider');
+        const { getPersistenceStorage, getPersistenceStorageWebKey } = await import('@/sync/domains/state/persistenceStorage');
+        const { setPaneTabWindowPresentation } = await import('./paneTabWindowTransfer');
+        const { EMPTY_TERMINAL_WORKSPACE, readSessionTerminalWorkspace, reduceSessionTerminalWorkspace } = await import('@/components/sessions/terminal/sessionTerminalWorkspace');
+        const scopeId = 'session:recipient-shell-inventory';
+        const tabKey = 'file:/repo/draft.ts';
+        const address = { kind: 'paneTab' as const, serverId, accountId: 'account-a', layoutId: 'layout-a', scopeId, tabKey };
+        const source = await renderHook(useAppPaneContext, { wrapper: ({ children }) => <AppPaneProvider>{children}</AppPaneProvider> });
+        await act(async () => {
+            source.getCurrent().dispatch({ type: 'openDetailsTab', scopeId, tab: {
+                key: tabKey, kind: 'file', title: 'draft.ts', resource: { kind: 'file', path: '/repo/draft.ts' },
+            }, openAs: 'pinned' });
+            source.getCurrent().dispatch({ type: 'setBottomTabState', scopeId, tabId: 'terminal', nextState: EMPTY_TERMINAL_WORKSPACE });
+            setPaneTabWindowPresentation(source.getCurrent(), address, 'recipient');
+        });
+        const browser = Object.assign(new EventTarget(), { localStorage: {}, location: { href: 'https://app.test/' } });
+        vi.stubGlobal('window', browser);
+        vi.stubGlobal('document', {});
+        const recipient = await renderHook(() => useAppPaneScope(scopeId), {
+            wrapper: ({ children }) => <AppPaneProvider presentedPaneTab={{ scopeId, tabKey }}>{children}</AppPaneProvider>,
+        });
+        const otherKey = savedPaneKey('session:unrelated-recipient-scope');
+        const device = getPersistenceStorage();
+        const deliverStorageEvent = (key: string) => browser.dispatchEvent(Object.assign(new Event('storage'), {
+            key: getPersistenceStorageWebKey(key), storageArea: browser.localStorage,
+        }));
+        try {
+            await act(async () => recipient.getCurrent().patchDetailsTabState(tabKey,
+                { accountId: 'account-a', isEditingFile: true, editorText: 'keep typing' }, { persist: false }));
+            const saved = paneUiState.read(scopeId)!;
+            device.set(otherKey, JSON.stringify(saved));
+            const reads = vi.spyOn(device, 'getString');
+            try {
+                await act(async () => { deliverStorageEvent(otherKey); });
+                expect(reads).not.toHaveBeenCalledWith(otherKey);
+            } finally { reads.mockRestore(); }
+            expect(saved.details.tabState[tabKey]).toBeUndefined();
+            const key = savedPaneKey(scopeId);
+            const terminal = reduceSessionTerminalWorkspace(readSessionTerminalWorkspace(saved.bottom.tabState.terminal),
+                { type: 'open', terminal: { id: 'remote-shell', target: { kind: 'workspace_shell' } } });
+            await act(async () => {
+                device.set(key, JSON.stringify({ ...saved, bottom: {
+                    ...saved.bottom, tabState: { ...saved.bottom.tabState, terminal },
+                } }));
+                deliverStorageEvent(key);
+            });
+            expect(readSessionTerminalWorkspace(recipient.getCurrent().scopeState?.bottom.tabState.terminal)).toEqual(terminal);
+            expect(recipient.getCurrent().scopeState?.details.tabState[tabKey]).toMatchObject({ editorText: 'keep typing' });
+            expect(readSessionTerminalWorkspace(source.getCurrent().state.scopes[scopeId].bottom.tabState.terminal).tabs).toEqual([]);
+
+            await act(async () => source.getCurrent().dispatch({ type: 'terminalWorkspace', scopeId,
+                command: { type: 'open', terminal: { id: 'local-shell', target: { kind: 'workspace_shell' } } } }));
+            expect(readSessionTerminalWorkspace(paneUiState.read(scopeId)?.bottom.tabState.terminal)
+                .tabs.flatMap(tab => tab.terminals.map(member => member.id))).toEqual(['remote-shell', 'local-shell']);
+            expect(recipient.getCurrent().scopeState?.details.tabState[tabKey]).toMatchObject({ editorText: 'keep typing' });
+        } finally {
+            device.delete(otherKey);
+            await recipient.unmount();
+            await source.unmount();
+            vi.unstubAllGlobals();
         }
     });
 
@@ -457,7 +583,7 @@ describe('AppPaneProvider persistence', () => {
             const retainedScopes = publishedScopes;
             const retainedTabs = publishedScopes?.[scopeId].details.tabsByKey;
             const subscriptionsBefore = ownerSubscription.mock.calls.length;
-            writes.mockClear(); broadNotifications.mockClear(); keyedNotifications.mockClear();
+            writes.mockClear(); deletes.mockClear(); broadNotifications.mockClear(); keyedNotifications.mockClear();
             renders.reset(); callbacks = 0;
             // Exercise the real store's Machine-arrival path without a live Account.
             await act(async () => getStorage().getState().applyMachines([createMachineFixture({ id: 'unrelated-idle-machine' })]));
@@ -672,7 +798,7 @@ describe('AppPaneProvider persistence', () => {
             expect(pane.getCurrent().editor.getEditorText()).toBe(recoveredDraft.editorText);
             expect(paneUiState.readAll()['project:wr_1'].details.tabState[tabKey]).toEqual(recoveredDraft);
             expect(readWorkspaceFileEditorDraft(paneUiState.readAll()['project:wr_1'].details.tabState[tabKey], 'account-a')).toEqual(recoveredDraft);
-            const stored: unknown = JSON.parse(mmkv.getString('ui-state:pane-scopes-v1:project:wr_1') ?? 'null');
+            const stored: unknown = JSON.parse(mmkv.getString(savedPaneKey('project:wr_1')) ?? 'null');
             expect(PersistedPaneScopesSchema.parse(
                 { 'project:wr_1': stored },
             )['project:wr_1'].details.tabState[tabKey]).toEqual(recoveredDraft);

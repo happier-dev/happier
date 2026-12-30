@@ -92,16 +92,17 @@ async function acquireRegistryCatalogEntry(
 export async function readRegistryCatalogHook<T>(
   registry: ResolvedExecutablePluginRuntimeRegistry,
   agentId: CatalogAgentLookupId,
-  read: (entry: AgentCatalogEntry) => T | Promise<T>,
+  read: (entry: AgentCatalogEntry, registry: ResolvedExecutablePluginRuntimeRegistry) => T | Promise<T>,
 ): Promise<T | null> {
   const entry = await acquireRegistryCatalogEntry(registry, agentId);
-  return entry ? await read(entry) : null;
+  return entry ? await read(entry, registry) : null;
 }
 
 async function acquireCurrentCatalogEntry(
   agentId: CatalogAgentLookupId,
 ): Promise<Readonly<{
   entry: AgentCatalogEntry | null;
+  registry?: ResolvedExecutablePluginRuntimeRegistry;
   release(): Promise<void>;
 }>> {
   const { acquireAuthoritativePluginRuntimeRegistryLease } = await import(
@@ -121,7 +122,7 @@ async function acquireCurrentCatalogEntry(
   }
   try {
     const entry = await acquireRegistryCatalogEntry(lease.registry, agentId);
-    return Object.freeze({ entry, release: lease.release });
+    return Object.freeze({ entry, registry: lease.registry, release: lease.release });
   } catch (error) {
     await lease.release().catch(() => {});
     throw error;
@@ -130,11 +131,11 @@ async function acquireCurrentCatalogEntry(
 
 export async function readCurrentCatalogHook<T>(
   agentId: CatalogAgentLookupId,
-  read: (entry: AgentCatalogEntry) => T | Promise<T>,
+  read: (entry: AgentCatalogEntry, registry?: ResolvedExecutablePluginRuntimeRegistry) => T | Promise<T>,
 ): Promise<T | null> {
   const acquired = await acquireCurrentCatalogEntry(agentId);
   try {
-    return acquired.entry ? await read(acquired.entry) : null;
+    return acquired.entry ? await read(acquired.entry, acquired.registry) : null;
   } finally {
     await acquired.release();
   }

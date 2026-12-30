@@ -46,11 +46,23 @@ The canonical audience may be a stable `*.localhost` or HTTPS URL and need not e
 the bound API address or port. The native acceptor targets only an unadvertised
 `127.0.0.1` listener owned by `app/api/irohIngress.ts`, which dispatches the original
 HTTP and upgrade events to the same API. Its port never enters a Home descriptor.
+The Home prefers the bound API TCP port number for direct IPv4 UDP and uses the same
+port for IPv6 when available. If the IPv4 bind fails, it logs the fallback to automatically
+assigned UDP ports and tries the usual port again on the next start.
 An ingress-less loopback Home must explicitly close anonymous signup before composition.
 Personal Home bootstrap already closes and verifies signup after creating its first local
 Account; Iroh must not expose the preceding signup window. An existing non-loopback API or
 declared non-loopback ingress retains its own signup policy. Carrier failures leave ordinary
-HTTP/HTTPS running.
+HTTP/HTTPS running. After the optional carrier settles, startup commits the Home
+descriptor through the existing publisher. Any Redis Streams process can publish
+a new HTTPS address when continuity is empty or HTTPS-only. A follower whose
+unchanged publication was superseded stays silent. The holder publishes from
+current continuity. On full Homes with a shared database, followers serve the
+holder's saved Iroh publication when continuity, Home identity, canonical address,
+and the configured HTTPS endpoint match. Public features apply the usual
+direct-address redaction. Followers keep serving the last valid record while the
+holder is stopped. A stale or unreadable copy is omitted. With no saved copy, a
+follower can recover its configured HTTPS address and retains the Iroh identity pin.
 
 On its hosting desktop, a completed managed Personal Home can use its canonical
 loopback listener even when its shareable Iroh descriptor has no reachable address.
@@ -100,6 +112,8 @@ continuity, missing internal ingress and refused exposure proof report
 `continuity_metadata_unavailable`, `api_listen_port_unavailable` and
 `exposure_proof_missing`, respectively; an unexpected startup exception reports
 `native_error`. The Home reachability projection carries that same reason.
+The exposure check runs in `startComposedHomeIrohEndpoint`, which both startup and the owner's
+Reach control use, with the settings of that moment.
 
 The public `/v1/features` projection publishes the current Home Iroh descriptor without private
 direct-address hints. After Home authentication, `/v1/features/authenticated` returns the exact
@@ -108,9 +122,14 @@ authentication fetches that exact projection before persisting the profile, and 
 same authenticated snapshot for refresh. The existing profile owner reconciles newer observations
 and rejects an identity mismatch or equal-revision conflict instead of creating a second descriptor
 authority. Links the Home writes (invitation, sign-in, password) carry the public shape too; they keep direct
-hints only when neither a relay nor a non-loopback HTTPS address reaches the Home. The server
+hints only when neither a relay nor a non-loopback HTTPS address reaches the Home, and then without
+those of container and virtual machine networks, which no other device reaches. The server
 persists one outer `{ revision, contentKey }` continuity fact so an
-Iroh-to-HTTPS-only transition cannot regress across restart.
+Iroh-to-HTTPS-only transition cannot regress across restart. If retiring Iroh
+from Home settings leaves its key cleanup pending, the eligible holder retries
+at startup and keeps the EndpointId pinned until cleanup succeeds. Clearing
+that pin advances the descriptor revision even when it already advertises HTTPS
+alone.
 
 Before a descriptor is committed, public discovery may legitimately omit it. In 0.3
 development, terminal enrollment can still make first contact using its trusted selected
@@ -140,13 +159,14 @@ unavailable.
 
 In 0.3 development, the canonical server publisher
 `homeConnectionDescriptorPublication.ts#httpsEndpointFromIngress` publishes an explicit
-ingress as a `kind: 'https'` endpoint when it uses HTTPS or loopback HTTP. The Protocol
-`HomeApplicationOriginV1Schema` and shared `isLoopbackHostname` own endpoint validation
-and loopback classification. LAN/public HTTP and URLs with credentials, queries, or
-fragments are rejected. Canonical identity alone never supplies an ingress endpoint.
-Loopback HTTP is a same-computer route without TLS confidentiality; it does not establish
-cross-device reachability. CLI first-contact trust still requires its exact selected
-HTTPS/loopback origin, and public projection never supplies exact descriptor authority.
+ingress as a `kind: 'https'` endpoint when it uses HTTPS or private network HTTP.
+`HomeApplicationOriginV1Schema` owns the explicit address policy and uses the shared
+`isLoopbackHostname` classification. The policy rejects public HTTP and URLs with
+credentials, queries, or fragments. Canonical identity alone never supplies an ingress
+endpoint. Loopback HTTP is a same-computer route. CLI first contact uses the person's
+selected address. The App confirms a private HTTP address supplied only by a link or QR
+code before using it for credentials. Public projection never supplies exact descriptor
+authority or downgrades a saved HTTPS Home to HTTP.
 
 Transport selection defaults to automatic. The 0.3 client-local Standard-only setting in the UI,
 or `HAPPIER_HOME_CARRIER_POLICY=standard_only` in the CLI/daemon process environment, prevents
@@ -759,7 +779,8 @@ its image retention policy; opaque codec metadata and Browser input results are 
 The direct HTTP start endpoint is not a complete live-stream carrier. It verifies signed grants,
 proofs and scope, then returns `direct_stream_channel_unavailable` before starting capture or
 consuming the grant. Frames, receipts, acknowledgements, control and stop must all have a connected
-consumer before a direct carrier can be admitted. The current product viewer uses the server relay.
+consumer before a direct carrier can be admitted. Home keeps the direct feature bit off for older
+clients and exposes the server relay as the live-stream delivery option.
 The direct refusal owner is `registerMachineLiveStreamRoutes` in
 `apps/cli/src/daemon/peer/mediation/stream/registerRoutes.ts`.
 
@@ -966,8 +987,9 @@ do not require rebuilding the workspace runtime (`createWorkspaceMachineCarrierT
 TCP admission creates one signed mux authority, not an unused parent TCP connection.
 Each child opens its own connection at the admitted destination. The shared
 `createPeerTcpTunnelStreamSession` owner carries native EOF, error and close events: queued
-bytes drain before directional EOF, reverse writes remain available, and both completed
-halves or a reset release the child. Parent close, abort or carrier loss releases its children.
+bytes drain in order before directional EOF, and a stalled write leaves sibling connections
+free to proceed. Receive credit returns when the child delivers bytes to TCP. Reverse writes remain
+available, and both completed halves or a reset release the child. Parent close, abort or carrier loss releases its children.
 The Provider broker's consumed application stream remains a distinct, intentional parent path.
 
 TCP tunnels live with their consumer. Grant expiry bounds admission, not the lifetime of an
@@ -1058,7 +1080,11 @@ Both gates are enforced when the relay authorization is minted
 | port absent from the scope, or neither operator-listed nor the admitted product-service port | `destination_port_not_allowed` |
 | requested caps exceed server caps | `relay_cap_exceeded` |
 
-The canonical port decision is `isPeerTcpTunnelRelayPortAllowed`. The preview registration
+The Home's relay port decision is `isPeerTcpTunnelRelayPortAllowed`. The daemon applies
+its own destination policy on both direct and relayed routes. TCP tunnels use local preview
+registrations or service-export bindings. Voice dispatches to the speech application
+in process without dialing the destination port.
+The preview registration
 and access routes obtain the exact managed occurrence and endpoint through
 `readLocalServicePreviewAdmission` (`app/local/services/preview/admission.ts`), which asks
 the Machine's existing declared-service owner and preserves viewer/starter Machine admission.
@@ -1183,7 +1209,11 @@ Partitioned, so native WebKit can retain the cookie. Configured HTTPS terminatio
 the secure defaults. This context selects delivery attributes only; the token, admission,
 registration binding and access checks are unchanged. API token exchanges retain the
 secure defaults.
-Those default attributes also apply to embedded loopback HTTP previews: Chromium's
+The shared response rewriter gives service cookies `SameSite=None; Secure; Partitioned`
+when the browser sends `Sec-Fetch-Storage-Access`, which it does only inside a page of another
+site. On HTTPS it also preserves the application’s explicit `SameSite=None; Secure; Partitioned`
+opt-in. Other service cookies use `SameSite=Lax` when the header is absent.
+Those default admission attributes also apply to embedded loopback HTTP previews: Chromium's
 [cookie access policy](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/net/cookies/cookie_util.cc)
 treats localhost names as trustworthy, including subdomains, and its
 [partitioned-cookie change](https://chromium.googlesource.com/chromium/src/+/0f684d1f369ddfaa15266b233cf13e138cddc0c0%5E%21/)
@@ -1498,7 +1528,7 @@ The configuration table reflects the 0.3 development signer default as of 2026-1
 
 | Configuration | What runs |
 | --- | --- |
-| Defaults with the Home master secret | The derived signer enables the peer-mediation substrate and the loopback-direct half (`directPeerEnabled` is already true), and the preview relay, whose tunnel gate is on by default. Arbitrary ports still need the operator allowlist. Observability is off (fail-closed). |
+| Defaults with the Home master secret | The derived signer enables the peer-mediation substrate and the loopback-direct half (`directPeerEnabled` is already true), and the preview relay, whose tunnel gate is on by default. The daemon accepts destinations from its local product bindings. Observability is off (fail-closed). |
 | Explicit signing override | A complete, valid override replaces the derived authority. Partial, invalid or expired configuration refuses signing, disables peer mediation and makes the mint route return 404. |
 | + `…PEER_MEDIATION_OBSERVABILITY__ENABLED` with a usable signer | PMS-9 observability, readable through the socket subscription and the daemon snapshot action. |
 | + `…TUNNEL_SERVER_ROUTED__ENABLED` and a non-empty `…TUNNEL_ALLOWED_PORTS` | Historical ~16,000 LOC inventory: voice tunnel, private preview, simulator relay, direct machine RPC. This is not the current speech enablement contract. |
@@ -1506,7 +1536,7 @@ The configuration table reflects the 0.3 development signer default as of 2026-1
 
 In 0.3 development, binary speech relay instead consumes the canonical voice relay feature
 and application caps plus socket-bound grant signing. It does not require a non-empty TCP
-port allowlist; the same empty allowlist still denies generic TCP relay destinations.
+port allowlist. Voice is dispatched inside the daemon.
 Its payload privacy follows Account mode through a daemon-issued stream key; see
 [Encryption: daemon speech stream payloads](encryption-wire.md#daemon-speech-stream-payloads-03-development).
 
@@ -1716,8 +1746,10 @@ EndpointId independently; target admission compares that observed identity and i
 EndpointId with the signed witness before selecting the fixed readiness application. The readiness
 arm cannot be passed to the inference handler.
 
-The application forwards only that strict signed envelope to the Home's currentness owner and
-returns content-free readiness. It does not carry a prompt, model request, credential, local bearer,
+Admission forwards the strict signed envelope to the Home's currentness owner once. The existing
+readiness application returns that typed result to the Runner, including a request to reconnect
+a credential. When the Home reports availability, the application checks local currentness before
+replying. The exchange carries no prompt, model request, credential, local bearer,
 or arbitrary destination. Closing it retains no tunnel or service lease for later Session use. Final
 materialization consumes the same signed witness and independently rereads the current resource,
 selection binding, broker endpoint, source revision, consent, and installation facts before

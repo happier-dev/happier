@@ -4,7 +4,8 @@ import { eventRouter } from '@/app/events/connectionEventRouter';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1, type PublicProfileSnapshotV1 } from '@happier-dev/protocol/account/publicProfile';
 import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfileContextV1Schema, PublicProfileOwnerRecordV1Schema,
-    PublicProfilePublishBodyV1Schema, PublicProfileRefreshBodyV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
+    PublicProfilePublishBodyV1Schema, PublicProfileRefreshBodyV1Schema, PublicProfileViewV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
+import { PublicEmbedInputV1Schema } from '@happier-dev/protocol/account/publicProfileEmbeds';
 import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { db } from '@/storage/db';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
@@ -97,13 +98,35 @@ describe('Account public profile durable lifecycle', () => {
         } finally { eventRouter.clearIo(); }
     });
 
+    it('returns the withdrawn profile without a second caller read', async () => {
+        const account = await db.account.create({ data: { publicKey: 'profile-withdraw-owner', username: 'withdraw_owner' } });
+        const operator = await db.account.create({ data: { publicKey: 'profile-withdraw-operator', homeRole: 'owner' } });
+        const withdraw = async () => {
+            const reads: string[] = [];
+            const stop = observeSqliteRequests({ before(request) {
+                if (request.model === 'AccountPublicProfile' && request.action.startsWith('find')) reads.push(request.action);
+            } });
+            try { return { result: await unpublishPublicProfile(account.id), reads }; } finally { stop(); }
+        };
+        expect(await withdraw()).toEqual({ result: { kind: 'updated', record: null }, reads: ['findUnique'] });
+        await publishPublicProfile(account.id, body(), publicationEnv, deps);
+        expect(await withdraw()).toEqual({ result: { kind: 'updated', record: null }, reads: ['findUnique'] });
+        await publishPublicProfile(account.id, body(), publicationEnv, deps);
+        await moderatePublicProfile(operator.id, account.id, 'restrict', 'operator restriction');
+        expect(await withdraw()).toMatchObject({
+            result: { kind: 'updated', record: { state: 'draft', restriction: { reason: 'operator restriction' } } },
+            reads: ['findUnique', 'findUniqueOrThrow'],
+        });
+    });
+
     it('serves an embed from one publication snapshot and admits each mutation body once', async () => {
         const account = await db.account.create({ data: { publicKey: 'profile-embed-cost', username: 'profile_cost' } });
         const candidate = body();
         const replacement = { query, snapshot: { ...snapshot, computedAtMs: 3000 } };
         // Observe actual schema traversals, including Fastify's native lazy parser handle.
         const parseObserver = (schema: typeof PublicProfilePublishBodyV1Schema | typeof PublicProfileRefreshBodyV1Schema
-            | typeof PublicProfileContextV1Schema | typeof PublicProfileOwnerRecordV1Schema) => {
+            | typeof PublicProfileContextV1Schema | typeof PublicProfileOwnerRecordV1Schema
+            | typeof PublicProfileViewV1Schema | typeof PublicEmbedInputV1Schema) => {
             void schema._zod;
             return vi.spyOn(getResolvedLazyDefinitionValue(schema)._zod, 'run');
         };
@@ -111,6 +134,8 @@ describe('Account public profile durable lifecycle', () => {
         const refreshBody = parseObserver(PublicProfileRefreshBodyV1Schema);
         const context = parseObserver(PublicProfileContextV1Schema);
         const record = parseObserver(PublicProfileOwnerRecordV1Schema);
+        const view = parseObserver(PublicProfileViewV1Schema);
+        const embedQuery = parseObserver(PublicEmbedInputV1Schema);
         const reads = { profile: 0, context: 0, storeListings: 0 };
         const stop = observeSqliteRequests({ before(request) {
             if (request.action === 'findUnique' && request.model === 'AccountPublicProfile') reads.profile++;
@@ -132,6 +157,18 @@ describe('Account public profile durable lifecycle', () => {
                 expect(embed.json()).toMatchObject({ kind: 'ready', url: 'https://profiles.example/prefix/@profile_cost' });
                 const embedCost = { ...reads, contextParses: context.mock.calls.length, recordParses: record.mock.calls.length };
                 expect(embedCost.storeListings).toBe(0);
+                for (const [query, suffix] of [
+                    ['kind=badge&metric=tokens&theme=dark&syntax=url', '/badge/tokens.svg?theme=dark'],
+                    ['kind=card&theme=auto&syntax=picture', '/card.svg?theme=auto'],
+                ]) {
+                    view.mockClear();
+                    embedQuery.mockClear();
+                    const response = await app.inject({ method: 'GET', headers, url: `/v1/account/public-profile/embed?${query}` });
+                    expect(response.statusCode).toBe(200);
+                    expect(response.json()).toMatchObject({ kind: 'ready', url: `https://profiles.example/prefix/@profile_cost${suffix}` });
+                    expect.soft({ view: view.mock.calls.length, query: embedQuery.mock.calls.length })
+                        .toEqual({ view: 1, query: 1 });
+                }
                 const refreshed = await app.inject({ method: 'PUT', url: '/v1/account/public-profile/snapshot',
                     headers, payload: replacement });
                 expect(refreshed.json()).toMatchObject({ kind: 'updated', record: { state: 'published' } });
@@ -153,7 +190,7 @@ describe('Account public profile durable lifecycle', () => {
             });
         } finally {
             stop();
-            for (const observed of [publishBody, refreshBody, context, record]) observed.mockRestore();
+            for (const observed of [publishBody, refreshBody, context, record, view, embedQuery]) observed.mockRestore();
         }
     });
 

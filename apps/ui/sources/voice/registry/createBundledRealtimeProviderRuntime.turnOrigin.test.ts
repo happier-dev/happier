@@ -328,12 +328,12 @@ describe('realtime response origin and canonical approval', () => {
         expect(writes).toBe(asked ? 1 : 0);
         expect(approvals.list()).toHaveLength(asked ? 0 : 1);
         const message = { arguments_json: JSON.stringify({ actionId: 'session.message.send',
-          input: { sessionId: 'qa-history', message: 'Run the tests.' } }) };
+          input: { sessionTitle: null, message: 'Run the tests.' } }) };
         options.onIncomingEvent?.({ type: 'client_tool_call', client_tool_call: {
           tool_call_id: 'eleven-message', tool_name: 'action_execute', parameters: message,
         } });
         // No such Session is open here: a message the person asked for gets as far as looking for it.
-        await expect(options.clientTools?.action_execute?.(message)).rejects.toThrow(asked ? 'target_unavailable' : 'voice_tool_requires_user_input');
+        await expect(options.clientTools?.action_execute?.(message)).rejects.toThrow(asked ? 'session_not_selected' : 'voice_tool_requires_user_input');
       }, {
         canApproveRequests: true,
         actionsSettings: actionApprovalSettings,

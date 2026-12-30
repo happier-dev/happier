@@ -12,7 +12,7 @@ import { sessionRpcWithServerScope } from '@/sync/runtime/orchestration/serverSc
 import { readMachineControlTargetForSession } from './sessionMachineTarget';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
-import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { readMachineRpcFailureReply, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -85,6 +85,14 @@ function hasCatalogSnapshot(metadata: unknown, key: 'sessionVendorPluginCatalogV
     return Array.isArray(value.skills) || Array.isArray(value.items);
 }
 
+function readCatalogRefusalDiagnostic(response: unknown, unavailable: string): string | undefined {
+    if (isRecord(response) && response.ok === false) {
+        return typeof response.errorCode === 'string' ? response.errorCode : unavailable;
+    }
+    const failure = readMachineRpcFailureReply(response);
+    return failure ? readRpcErrorCode(failure) ?? unavailable : undefined;
+}
+
 async function listVendorPluginCatalog(
     sessionId: string,
     cwd: string | undefined,
@@ -100,6 +108,10 @@ async function listVendorPluginCatalog(
                 payload: cwd ? { cwd } : {},
                 signal,
             });
+        const diagnostic = readCatalogRefusalDiagnostic(response, 'session_vendor_plugin_catalog_unavailable');
+        if (diagnostic !== undefined) {
+            return SessionVendorPluginCatalogListResponseV1Schema.parse({ vendorPlugins: [], diagnostic });
+        }
         const parsed = SessionVendorPluginCatalogListResponseV1Schema.safeParse(response);
         if (parsed.success) return parsed.data;
     } catch {
@@ -123,9 +135,9 @@ async function listSkillCatalog(
                 payload: cwd ? { cwd } : {},
                 signal,
             });
-        if (isRecord(response) && response.ok === false) {
-            return SessionSkillCatalogListResponseV1Schema.parse({ skills: [], diagnostic: typeof response.errorCode === 'string'
-                ? response.errorCode : 'session_skill_catalog_unavailable' });
+        const diagnostic = readCatalogRefusalDiagnostic(response, 'session_skill_catalog_unavailable');
+        if (diagnostic !== undefined) {
+            return SessionSkillCatalogListResponseV1Schema.parse({ skills: [], diagnostic });
         }
         const parsed = SessionSkillCatalogListResponseV1Schema.safeParse(response);
         if (parsed.success) return parsed.data;

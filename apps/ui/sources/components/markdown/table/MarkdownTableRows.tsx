@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { PixelRatio, Platform, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { resolveHappierTypeScale } from '@happier-dev/plugin-ui/presentation/typeScale';
 
 import { Typography } from '@/constants/Typography';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
@@ -11,10 +12,22 @@ import {
     type MarkdownTableLayout,
     type MarkdownTableLayoutEstimator,
 } from './estimateMarkdownTableLayout';
+import { PinnedTableCell, type PinnedTableColumn } from './pinnedTableColumn';
 
 const CELL_FONT_SIZE = 16;
 const CELL_PADDING_HORIZONTAL = 16;
 const CELL_BORDER_WIDTH = 1;
+/** A table opened by itself, as a sheet: interface text, tight rows without column lines, its first column always in view. */
+const SHEET_FONT_SIZE = resolveHappierTypeScale('body', Platform.OS).fontSize;
+const SHEET_CELL_PADDING_HORIZONTAL = 14;
+const SHEET_CELL_PADDING_VERTICAL = 5;
+/** A row of one line in a sheet, with its line below. */
+export const MARKDOWN_TABLE_SHEET_ROW_HEIGHT = resolveHappierTypeScale('body', Platform.OS).lineHeight + SHEET_CELL_PADDING_VERTICAL * 2 + CELL_BORDER_WIDTH;
+
+/** The soft edges of a sheet that goes on sideways: under its head, and on the left where the first column ends. */
+export function markdownTableSheetFadeStyles(layout: MarkdownTableLayout): Readonly<{ leftStyle: ViewStyle; rightStyle: ViewStyle }> {
+    return { leftStyle: { left: layout.columns[0]?.floor, top: MARKDOWN_TABLE_SHEET_ROW_HEIGHT }, rightStyle: { top: MARKDOWN_TABLE_SHEET_ROW_HEIGHT } };
+}
 
 export type MarkdownTableContent = Readonly<{
     headers: string[];
@@ -71,7 +84,7 @@ function areMarkdownTableLayoutsEqual(
  * Retains the previous layout identity when column measurements are unchanged so streaming
  * updates inside settled columns avoid cascading through headers and unchanged cells.
  */
-export function useMarkdownTableLayout(headers: readonly string[], rows: readonly (readonly string[])[]): MarkdownTableLayout {
+export function useMarkdownTableLayout(headers: readonly string[], rows: readonly (readonly string[])[], sheet = false): MarkdownTableLayout {
     const uiFontScale = useLocalSetting('uiFontScale');
     const fontScale = uiFontScale * readSystemFontScale();
     const previousLayoutRef = React.useRef<MarkdownTableLayout | null>(null);
@@ -83,19 +96,19 @@ export function useMarkdownTableLayout(headers: readonly string[], rows: readonl
         const next = estimatorRef.current.estimate({
             headers,
             rows,
-            fontSize: CELL_FONT_SIZE,
+            fontSize: sheet ? SHEET_FONT_SIZE : CELL_FONT_SIZE,
             fontScale,
-            cellHorizontalChrome: CELL_PADDING_HORIZONTAL * 2 + CELL_BORDER_WIDTH,
+            cellHorizontalChrome: sheet ? SHEET_CELL_PADDING_HORIZONTAL * 2 : CELL_PADDING_HORIZONTAL * 2 + CELL_BORDER_WIDTH,
         });
         if (areMarkdownTableLayoutsEqual(previousLayoutRef.current, next)) {
             return previousLayoutRef.current!;
         }
         previousLayoutRef.current = next;
         return next;
-    }, [fontScale, headers, rows]);
+    }, [fontScale, headers, rows, sheet]);
 }
 
-function useColumnStyles(layout: MarkdownTableLayout): readonly ViewStyle[] {
+export function useMarkdownTableColumnStyles(layout: MarkdownTableLayout): readonly ViewStyle[] {
     const previousStylesRef = React.useRef<readonly ViewStyle[] | null>(null);
     return React.useMemo(() => {
         const previous = previousStylesRef.current;
@@ -136,12 +149,14 @@ type MarkdownTableRowsProps = MarkdownTableContent & Readonly<{
     renderCell: RenderMarkdownTableCell;
     /** Caller text style applied after the cell typography. */
     textStyle?: StyleProp<TextStyle>;
+    /** Drawn as a sheet, with this column kept in view. */
+    sheet?: PinnedTableColumn;
 }>;
 
 export const MarkdownTableHeaderRow = React.memo(function MarkdownTableHeaderRow(props: MarkdownTableRowsProps & Readonly<{
     style?: StyleProp<ViewStyle>;
 }>) {
-    const columnStyles = useColumnStyles(props.layout);
+    const columnStyles = useMarkdownTableColumnStyles(props.layout);
     const hasRows = props.rows.length > 0;
     return (
         <View style={[styles.row, styles.headerRow, !hasRows && styles.rowLast, props.style]}>
@@ -156,6 +171,7 @@ export const MarkdownTableHeaderRow = React.memo(function MarkdownTableHeaderRow
                     columnStyle={columnStyles[columnIndex]}
                     alignment={props.alignments[columnIndex] ?? 'default'}
                     textStyle={props.textStyle}
+                    sheet={props.sheet}
                     renderCell={props.renderCell}
                 />
             ))}
@@ -167,11 +183,12 @@ export const MarkdownTableHeaderRow = React.memo(function MarkdownTableHeaderRow
     && prev.layout === next.layout
     && prev.renderCell === next.renderCell
     && prev.textStyle === next.textStyle
+    && prev.sheet === next.sheet
     && prev.style === next.style
     && (prev.rows.length === 0) === (next.rows.length === 0)
 ));
 
-const MarkdownTableBodyRow = React.memo(function MarkdownTableBodyRow(props: Readonly<{
+export const MarkdownTableBodyRow = React.memo(function MarkdownTableBodyRow(props: Readonly<{
     row: readonly string[];
     rowIndex: number;
     isLastRow: boolean;
@@ -179,6 +196,7 @@ const MarkdownTableBodyRow = React.memo(function MarkdownTableBodyRow(props: Rea
     columnStyles: readonly ViewStyle[];
     alignments: readonly MarkdownTableAlignment[];
     textStyle?: StyleProp<TextStyle>;
+    sheet?: PinnedTableColumn;
     renderCell: RenderMarkdownTableCell;
 }>) {
     const lastColumnIndex = props.columnCount - 1;
@@ -195,6 +213,7 @@ const MarkdownTableBodyRow = React.memo(function MarkdownTableBodyRow(props: Rea
                     columnStyle={columnStyle}
                     alignment={props.alignments[columnIndex] ?? 'default'}
                     textStyle={props.textStyle}
+                    sheet={props.sheet}
                     renderCell={props.renderCell}
                 />
             ))}
@@ -203,7 +222,7 @@ const MarkdownTableBodyRow = React.memo(function MarkdownTableBodyRow(props: Rea
 });
 
 export const MarkdownTableBodyRows = React.memo(function MarkdownTableBodyRows(props: MarkdownTableRowsProps) {
-    const columnStyles = useColumnStyles(props.layout);
+    const columnStyles = useMarkdownTableColumnStyles(props.layout);
     const columnCount = props.headers.length;
     const lastRowIndex = props.rows.length - 1;
     return (
@@ -218,6 +237,7 @@ export const MarkdownTableBodyRows = React.memo(function MarkdownTableBodyRows(p
                     columnStyles={columnStyles}
                     alignments={props.alignments}
                     textStyle={props.textStyle}
+                    sheet={props.sheet}
                     renderCell={props.renderCell}
                 />
             ))}
@@ -234,31 +254,34 @@ const MarkdownTableCellView = React.memo(function MarkdownTableCellView(props: R
     columnStyle: ViewStyle | undefined;
     alignment: MarkdownTableAlignment;
     textStyle?: StyleProp<TextStyle>;
+    sheet?: PinnedTableColumn;
     renderCell: RenderMarkdownTableCell;
 }>) {
+    const { sheet } = props;
     const cellTextStyle = React.useMemo(
-        () => [props.header ? styles.headerText : styles.cellText, textAlignmentStyle(props.alignment), webCellTextWrapStyle, props.textStyle],
-        [props.alignment, props.header, props.textStyle],
+        () => [props.header ? styles.headerText : styles.cellText, sheet && styles.sheetText, sheet && props.alignment === 'right' && styles.sheetNumber, textAlignmentStyle(props.alignment), webCellTextWrapStyle, props.textStyle],
+        [props.alignment, props.header, props.textStyle, sheet],
     );
-    return (
-        <View
-            style={[
-                styles.cell,
-                props.columnStyle,
-                cellAlignmentStyle(props.alignment),
-                props.header && styles.headerCell,
-                props.last && styles.cellLast,
-            ]}
-        >
-            {props.renderCell({
-                markdown: props.markdown,
-                header: props.header,
-                rowIndex: props.rowIndex,
-                columnIndex: props.columnIndex,
-                textStyle: cellTextStyle,
-            })}
-        </View>
-    );
+    const content = props.renderCell({
+        markdown: props.markdown,
+        header: props.header,
+        rowIndex: props.rowIndex,
+        columnIndex: props.columnIndex,
+        textStyle: cellTextStyle,
+    });
+    const cellStyle = [
+        styles.cell,
+        props.columnStyle,
+        cellAlignmentStyle(props.alignment),
+        sheet && styles.sheetCell,
+        // The other columns pass behind the first one.
+        sheet && props.columnIndex === 0 && styles.sheetFirstCell,
+        props.header && styles.headerCell,
+        props.last && styles.cellLast,
+    ];
+    return sheet && props.columnIndex === 0
+        ? <PinnedTableCell pin={sheet} style={cellStyle}>{content}</PinnedTableCell>
+        : <View style={cellStyle}>{content}</View>;
 });
 
 // Web: constrain the text flex item so long tokens in nested spans can wrap inside the column.
@@ -321,6 +344,17 @@ const styles = StyleSheet.create((theme) => ({
         fontSize: CELL_FONT_SIZE,
         lineHeight: 24,
     },
+    sheetCell: {
+        paddingHorizontal: SHEET_CELL_PADDING_HORIZONTAL,
+        paddingVertical: SHEET_CELL_PADDING_VERTICAL,
+        borderRightWidth: 0,
+    },
+    sheetFirstCell: {
+        backgroundColor: theme.colors.surface.base,
+    },
+    sheetText: (({ fontSize, lineHeight, letterSpacing }) => ({ fontSize, lineHeight, letterSpacing }))(resolveHappierTypeScale('body', Platform.OS)),
+    // Even-width digits line numbers up; in a date or an order number they look like code.
+    sheetNumber: { ...Typography.tabular() },
 }));
 
 function cellAlignmentStyle(alignment: MarkdownTableAlignment) {

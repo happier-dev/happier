@@ -3,6 +3,7 @@ import { createCanonicalJsonSigningInput, type PluginServiceLaunchEnvironmentInp
 import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import type { DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
 import { postgresqlCaptureUrl, type PostgresqlCaptureUrl } from '@happier-dev/databases/postgresql';
+import type { AdmitWorktreeFindingSubject } from './telemetry/databaseFindings.js';
 import type { bindLocalCapture, CaptureUrlOffer } from './launch.js';
 import { readCapturePreference } from './configuration.js';
 import type { LocalCaptureInput } from './background.js';
@@ -116,30 +117,36 @@ export function createLocalCaptureContribution(options: LocalCaptureContribution
   for (const key of keys) if (ports[key] === undefined) return unavailable('project_worktree_ports_unavailable');
   const members = selected.length ? await input.readWorktreeDatabaseMembers?.() : undefined;
   const admitFinding = input.admitWorktreeDatabaseAutomation;
+  const openFindingPublication = input.openWorktreeDatabaseFindingPublication;
   const databaseMembers = new Map(members?.map(member => [member.source.variable, member]));
   const urls = selected.map(({ slot, offer }) => ({ ...offer, assignedPort: ports[slot]!,
    databaseMember: databaseMembers.get(offer.name) }));
   const controller = new AbortController();
-  const candidates = localOtlp && admitFinding ? urls.flatMap(({ databaseMember }) => {
-   if (!databaseMember) return [];
+  const publicationSignal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
+  const candidates = new Map<string, AdmitWorktreeFindingSubject>();
+  if (localOtlp) await Promise.all(urls.map(async ({ databaseMember }) => {
+   if (!databaseMember) return;
+   const key = createCanonicalJsonSigningInput(databaseMember);
    const subject = projectAutomationDatabaseFindingSubjectV1(scope.serverId, databaseMember);
-   let admission: Promise<boolean> | undefined;
-   const active = () => !controller.signal.aborted && !options.signal?.aborted;
-   // Retain the launch's decision when a captured repetition first needs it.
-   const admit = async () => {
-    if (!active()) return undefined;
-    admission ??= admitFinding(databaseMember).catch(() => false);
-    return await admission && active() ? subject : undefined;
-   };
-   return [[createCanonicalJsonSigningInput(databaseMember), admit] as const];
-  }) : undefined;
+   if (openFindingPublication) {
+    const report = await openFindingPublication(databaseMember, publicationSignal).catch(() => undefined);
+    if (report) candidates.set(key, async () => publicationSignal.aborted ? undefined : { subject, report });
+   } else if (admitFinding) {
+    let admission: Promise<boolean> | undefined;
+    candidates.set(key, async () => {
+     if (publicationSignal.aborted) return;
+     // Retain the launch's decision when a captured repetition first needs it.
+     admission ??= admitFinding(databaseMember).catch(() => false);
+     return await admission && !publicationSignal.aborted ? { subject } : undefined;
+    });
+   }
+  }));
   let lease: Awaited<ReturnType<typeof bindLocalCapture>>;
   try {
    lease = await options.acquireLocalCapture({ enabled: true,
     projectScope: scope, ownerAccountId, physicalRootIdentity: input.physicalRootIdentity,
     partition,
-    ...(admitFinding && { worktreeSource }),
-    ...(candidates?.length && { findingSubjects: new Map(candidates) }),
+    ...(candidates.size && { worktreeSource, findingSubjects: candidates }),
     urls,
     ...(localOtlp ? { otlpPort: ports[otlpSlot]! } : {}), signal: options.signal ?? controller.signal });
   } catch (error) {

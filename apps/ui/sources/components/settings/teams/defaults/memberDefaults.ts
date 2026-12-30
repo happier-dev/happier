@@ -24,7 +24,7 @@ export type MemberDefaultsScope =
 type ModelDefault = SessionModelSelectionV1 | SessionModelSelectionV2;
 type MemberDefaultsPatch = Pick<
   TeamPolicySetInputV1,
-  'managedDefaults' | 'managedGroupDefaults'
+  'managedDefaults' | 'managedTeamDefaults' | 'managedGroupDefaults'
 >;
 
 const NO_DEFAULTS: ManagedSessionDefaultsV1 = Object.freeze({});
@@ -41,11 +41,12 @@ export function readMemberDefaults(
 
 /**
  * What a defaults layer sets, for a row that summarizes it before opening the editor: whether it
- * names a Machine, and how many Agents carry any default (each Agent once, whatever it sets).
+ * names a Machine, how many Agents carry any default, whether it sets an approval profile or explicit None, and
+ * whether it says anything about how agents work.
  */
 export function memberDefaultsSummary(
   defaults: ManagedSessionDefaultsV1,
-): Readonly<{ machine: boolean; agents: number }> {
+): Readonly<{ machine: boolean; agents: number; approvalProfile: 'unset' | 'none' | 'set'; work: boolean }> {
   const agents = new Set<string>([
     ...Object.keys(defaults.permissionModeByAgentTargetKey ?? {}),
     ...Object.keys(defaults.modelByAgentTargetKey ?? {}),
@@ -53,7 +54,10 @@ export function memberDefaultsSummary(
       .filter(([, services]) => services.length > 0)
       .map(([key]) => key),
   ]);
-  return { machine: defaults.placement !== undefined, agents: agents.size };
+  const approvalProfile = defaults.approvalProfileId === undefined ? 'unset'
+    : defaults.approvalProfileId === null ? 'none' : 'set';
+  return { machine: defaults.placement !== undefined, agents: agents.size, approvalProfile,
+    work: Object.keys(defaults.settings ?? {}).length > 0 };
 }
 
 function withAgentEntry<
@@ -141,17 +145,18 @@ export function withConnectedService(
 }
 
 /**
- * The `teams.policy.set` input for one edit. A Team edit replaces the whole
- * document and carries every Group layer unchanged (its editor reads them all);
- * a Group edit sends only that Group's layer, and an emptied layer is removed.
+ * The `teams.policy.set` input for one layer. A full Team save repairs an
+ * unreadable document. An empty Group layer is removed.
  */
 export function buildMemberDefaultsPatch(
-  stored: ManagedDefaultsV1 | null | undefined,
   scope: MemberDefaultsScope,
   next: ManagedSessionDefaultsV1,
+  repairRequired = false,
 ): MemberDefaultsPatch {
   if (scope.kind === 'team') {
-    return { managedDefaults: { team: next, groups: stored?.groups ?? {} } };
+    return repairRequired
+      ? { managedDefaults: { team: next, groups: {} } }
+      : { managedTeamDefaults: next };
   }
   return {
     managedGroupDefaults: {

@@ -12,7 +12,7 @@ import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { getActiveServerSnapshot, setActiveServer, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { adoptPersonalHomeProfileAndComplete, captureActiveServerRuntimeTarget,
-    publishActiveServerRuntimeOrigin, resetServerProfilesRuntimeForTests, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+    publishActiveServerRuntimeOrigin, resetServerProfilesRuntimeForTests, setServerProfileShareableUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { expireServerFeaturesSnapshotForReconnect, getServerFeaturesSnapshot, primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resetServerRetentionPolicyClientForTests } from '@/sync/api/capabilities/serverRetentionPolicyClient';
 import { useAuthEntryOptions } from './useAuthEntryOptions';
@@ -30,7 +30,7 @@ const endpoint = 'https://api.example.test';
 const network = vi.fn<(input: string | URL | Request, init?: RequestInit) => Promise<Response>>();
 let features: () => Response | Promise<Response>;
 let entry: () => Response | Promise<Response>;
-let retention: () => Response | Promise<Response>;
+let retention: (init?: RequestInit) => Response | Promise<Response>;
 function keyFeatures(provision = true, login = true) {
     return createRootLayoutFeaturesResponse({ capabilities: { auth: { methods: [{ id: 'key_challenge', actions: [
         { id: 'login', enabled: login, mode: 'keyed' }, { id: 'provision', enabled: provision, mode: 'keyed' },
@@ -52,11 +52,11 @@ beforeEach(async () => {
     entry = () => new Response('', { status: 404 });
     retention = () => new Response('', { status: 503 });
     network.mockReset();
-    network.mockImplementation(async (input) => {
+    network.mockImplementation(async (input, init) => {
         switch (new URL(String(input)).pathname) {
             case '/v1/features': return await features();
             case '/v1/auth/entry': return await entry();
-            case '/v2/retention-policy': return await retention();
+            case '/v2/retention-policy': return await retention(init);
             default: return new Response('', { status: 404 });
         }
     });
@@ -176,6 +176,71 @@ describe('useAuthEntryOptions', () => {
         expect(hook.getCurrent().retentionDisclosure).toMatchObject({
             kind: 'summary',
             summary: expect.stringContaining('tool outputs after 30 days'),
+        });
+    });
+
+    it('reads the data retention again when this Home\'s saved entry changed during the read', async () => {
+        const policy = () => Response.json(ServerRetentionPolicyV2Schema.parse({ version: 2, enabled: true, complete: true,
+            domains: [{ id: 'toolOutputs', policy: { mode: 'delete_older_than', days: 30 } }] }));
+        const pendingPolicy = createDeferred<Response>();
+        retention = () => pendingPolicy.promise;
+        const hook = await mount();
+        await settle();
+        expect(calls('/v2/retention-policy')).toHaveLength(1);
+        // The Home's features name an address to share; saving it moves the active entry on while the policy is read.
+        await act(async () => { await setServerProfileShareableUrl(getActiveServerSnapshot().serverId, 'https://share.example.test'); });
+        retention = policy;
+        pendingPolicy.resolve(policy());
+        await settle();
+        expect(hook.getCurrent().retentionDisclosure).toMatchObject({
+            kind: 'summary', summary: expect.stringContaining('tool outputs after 30 days'),
+        });
+        expect(calls('/v2/retention-policy')).toHaveLength(2);
+    });
+
+    it('reads the data retention for the next look at the Home when the look before it was given up', async () => {
+        const home = await adoptPersonalHomeProfileAndComplete({
+            source: 'desktop-personal-home',
+            descriptorAuthority: 'current_connection_observation',
+            descriptor: homeConnectionDescriptorFixture({
+                homeServerIdentityId: 'srv_descriptor',
+                canonicalServerUrl: endpoint,
+                endpoints: [{ kind: 'https', url: endpoint }],
+            }),
+        });
+        await setActiveServer({ serverId: home.id, scope: 'device' });
+        features = () => {
+            const response = keyFeatures();
+            Object.assign(response.capabilities, { serverIdentity: { serverIdentityId: 'srv_descriptor' } });
+            return Response.json(response);
+        };
+        const answers: Array<(answer: Response) => void> = [];
+        // As a browser does: a request given up by its reader ends with that reader's reason.
+        retention = (init) => new Promise<Response>((resolve, reject) => {
+            answers.push(resolve);
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+        });
+        const hook = await mount();
+        await settle();
+        expect(calls('/v2/retention-policy')).toHaveLength(1);
+        await act(async () => hook.getCurrent().retryServerCheck());
+        await settle();
+        expect(calls('/v2/retention-policy')).toHaveLength(2);
+        answers[1]?.(Response.json(ServerRetentionPolicyV2Schema.parse({ version: 2, enabled: true, complete: true,
+            domains: [{ id: 'toolOutputs', policy: { mode: 'delete_older_than', days: 30 } }] })));
+        await settle();
+        expect(hook.getCurrent().retentionDisclosure).toMatchObject({ kind: 'summary' });
+    });
+
+    it('names what the Home still deletes before sign-in while its automatic deletion is off', async () => {
+        retention = () => Response.json(ServerRetentionPolicyV2Schema.parse({ version: 2, enabled: false, complete: true,
+            domains: [{ id: 'publicShareAccessLogs', policy: { mode: 'delete_older_than', days: 90 } }] }));
+        const hook = await mount();
+        await settle();
+        expect(hook.getCurrent().serverAvailability).toBe('ready');
+        expect(hook.getCurrent().retentionDisclosure).toMatchObject({
+            kind: 'summary',
+            summary: expect.stringContaining('public share access logs after 90 days'),
         });
     });
 
@@ -389,6 +454,26 @@ describe('useAuthEntryOptions', () => {
         await settle();
         expect(hook.getCurrent()).toMatchObject({ serverAvailability: 'ready', showAuthActions: true });
         expect(calls('/v1/features')).toHaveLength(1);
+    });
+
+    it('says after ten seconds that a silent Home does not answer, and still takes its late answer', async () => {
+        const pending = createDeferred<Response>();
+        features = () => pending.promise;
+        entry = () => pending.promise.then(() => new Response('', { status: 404 }));
+        vi.useFakeTimers();
+        const hook = await mount();
+        await settle();
+        await act(async () => { await vi.advanceTimersByTimeAsync(9_000); });
+        expect(hook.getCurrent().serverAvailability).toBe('loading');
+        await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+        expect(hook.getCurrent().serverAvailability).toBe('unavailable');
+        await act(async () => hook.getCurrent().retryServerCheck());
+        expect(hook.getCurrent().serverAvailability).toBe('loading');
+        await act(async () => { await vi.advanceTimersByTimeAsync(10_500); });
+        expect(hook.getCurrent().serverAvailability).toBe('unavailable');
+        pending.resolve(Response.json(keyFeatures()));
+        await settle();
+        expect(hook.getCurrent()).toMatchObject({ serverAvailability: 'ready', showAuthActions: true });
     });
 
     it('issues both probes concurrently and keeps the observed feature catalog when auth-entry is unavailable', async () => {

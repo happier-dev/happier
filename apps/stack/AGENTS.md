@@ -56,7 +56,9 @@ compile a replacement in the consumer stack. `buildSourceRuntimeBundle` owns
 runtime production and reuse; `resolveRuntimeBuildAuthority` owns producer
 identity; `apps/stack/scripts/build/source_revision.mjs` owns what a revision
 (+ overlay) means. A reload selects `--rev=<sha|HEAD>`; by default it takes the
-latest revision this controller's producer built, so it adopts without building.
+latest revision this controller's producer built, so it adopts without building, or the
+nearest version that has its generated files when that one lacks them. For a commit you name,
+a start and an App Seat only say so in one line.
 `--overlay=<paths>` (or the Stack env `HAPPIER_STACK_SOURCE_OVERLAY`) layers this
 Stack's declared files on HEAD (or on `--rev`); that build is keyed by revision
 plus overlay digest and never becomes the latest built revision. The rolling
@@ -97,7 +99,9 @@ standalone seat. The default checks a pair. Placement requires live host
 `MemAvailable` to cover the seat peak plus 10 GB of emergency headroom.
 Before selection, the worker disk budget checks the seat's
 measured installed footprint against the target's disk floor. If every worker refuses, the launcher exits
-with the reasons. Seat placement is immediate. `start --queue-first` is accepted and has no effect.
+with the reasons. One seat starts on a worker at a time: a start holds that worker's turn until its Home or App
+answers, and the next start there reads the worker's memory again after the wait, so it sees what the seat before
+really uses. `start --queue-first` is accepted and has no effect.
 Placement tries eligible dedicated workers before the controller host. Among dedicated workers it
 prefers load below one per CPU, then ranks by room. Use
 `--target=<target>` to pin a seat to an eligible worker or restrict listing and
@@ -132,7 +136,7 @@ origin recorded at its launch. Retry stop after the consumer exits.
 Stop removes the seat's own routes and units, releases its Stack port
 reservation even after the checkout is gone, and removes its disposable Git
 worktree. It keeps the install log and Stack storage, except what the next start makes again (`cache`, `expo-dev`). Use `stop --keep-checkout`
-if you plan to reuse the installation. For a stopped checkout that predates
+to pause a seat: it keeps its checkout and addresses, and `refresh` starts it again. For a stopped checkout that predates
 lifecycle locking, use `stop --retire-legacy` with the recorded owner. The worker
 requires all three seat units to have exited and refuses on a live process
 reference or incomplete pathname census. The census inspects the remaining

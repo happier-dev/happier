@@ -2482,7 +2482,7 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
                 .bindSession(SESSION_ID)
                 .executeFollow({
                     ref: {
-                        agentId: AGENT_ID,
+                        agentId: QUALIFIED_AGENT_ID,
                         sourceId: 'default',
                         remoteSessionId: 'remote-g',
                     },
@@ -2498,7 +2498,7 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
             expect(exactGFollow).toHaveBeenCalledWith(
                 expect.objectContaining({
                     pluginId: PLUGIN_ID,
-                    contributionId: AGENT_ID,
+                    contributionId: QUALIFIED_AGENT_ID,
                     occurrenceId: expect.any(String),
                     sessionId: SESSION_ID,
                 }),
@@ -2537,7 +2537,7 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
                 .bindSession(SESSION_ID)
                 .executeFollow({
                     ref: {
-                        agentId: AGENT_ID,
+                        agentId: QUALIFIED_AGENT_ID,
                         sourceId: 'default',
                         remoteSessionId: 'remote-g-missing',
                     },
@@ -2726,7 +2726,7 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
                 });
             await expect(establishedHMcpClient.listTools())
                 .rejects.toMatchObject({
-                    code: 'plugin_final_generation_retired',
+                    code: 'plugin_mcp_registration_stale',
                 });
             await Promise.all([
                 currentIMcpClient.dispose(),

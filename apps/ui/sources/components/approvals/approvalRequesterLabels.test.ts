@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { removeServerProfile, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { removeServerProfile, setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
@@ -37,11 +37,15 @@ function requestFrom(actionId: ActionId, args: unknown, createdBy: ApprovalReque
 }
 
 describe('the Home a requesting session is said to live on', () => {
-    it('names a Home by its own name, else as this Home when this device has it but never named it', async () => {
+    it('names a Home by its own name, else as this Home only while it is the one in front', async () => {
         const named = await upsertServerProfile({ name: 'Studio Home', serverUrl: 'https://studio-label.example.test' });
         const unnamed = await upsertServerProfile({ name: 'unnamed-label.example.test', serverUrl: 'https://unnamed-label.example.test' });
         created.push(named.id, unnamed.id);
         expect(resolveApprovalHomeSentenceName(named.id)).toBe('Studio Home');
+        // Another Home is in front: calling this one "this Home" would name the wrong one.
+        await setActiveServerId(named.id);
+        expect(resolveApprovalHomeSentenceName(unnamed.id)).toContain('unnamed-label.example.test');
+        await setActiveServerId(unnamed.id);
         expect(resolveApprovalHomeSentenceName(unnamed.id)).toBe(t('settingsAccount.thisHome'));
         expect(describeUnnamedApprovalSession(resolveApprovalHomeSentenceName(unnamed.id)))
             .toBe(t('detailPages.approval.sessionOnHome', { home: t('settingsAccount.thisHome') }));

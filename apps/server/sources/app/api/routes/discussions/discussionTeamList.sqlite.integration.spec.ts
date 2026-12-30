@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import { DiscussionListResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -105,6 +106,26 @@ describe('Selected-Team native Discussion HTTP pages', () => {
             const messages = await app.inject({ method: 'GET', url: `/v1/discussions/${selected[0]}/messages`, headers });
             expect(messages.statusCode).toBe(403);
             expect(messages.json()).toEqual(signInRequired);
+            const discussionId = selected[0]!;
+            const { id: messageId } = await db.discussionMessage.findFirstOrThrow({ where: { discussionId }, select: { id: true } });
+            const reaction = { kind: 'unicode', emoji: '👍' } as const;
+            const equalityToken = deriveMessageReactionEqualityTokenV1({ targetKind: 'discussion_message', targetId: messageId, actorId: viewer.id }, reaction, null);
+            const refusals = await Promise.all([
+                app.inject({ method: 'POST', url: '/v1/discussions/messages/read', headers,
+                    payload: { messages: [{ discussionId, messageId }] } }),
+                app.inject({ method: 'GET', url: `/v1/discussions/${discussionId}/messages/${messageId}/attachments/${crypto.randomUUID()}`, headers }),
+                app.inject({ method: 'PUT', url: `/v1/discussions/${discussionId}/messages/${messageId}/reactions`, headers,
+                    payload: { operation: 'remove', equalityToken } }),
+            ]);
+            for (const response of refusals) {
+                expect.soft(response.statusCode, response.body).toBe(403);
+                expect.soft(response.json()).toEqual(signInRequired);
+            }
+            const readable = await db.discussionMessage.findFirstOrThrow({ where: { discussionId: direct }, select: { id: true } });
+            const mixed = await app.inject({ method: 'POST', url: '/v1/discussions/messages/read', headers,
+                payload: { messages: [{ discussionId, messageId }, { discussionId: direct, messageId: readable.id }] } });
+            expect(mixed.statusCode).toBe(200);
+            expect(mixed.json()).toMatchObject({ discussions: [{ discussionId: direct, messages: [{ id: readable.id }] }] });
             const batch = await app.inject({ method: 'POST', url: '/v1/discussions/read-batch', headers,
                 payload: { discussionIds: [selected[0], hidden, direct] } });
             expect(batch.json().discussions.map((row: { id: string }) => row.id)).toEqual([direct]);

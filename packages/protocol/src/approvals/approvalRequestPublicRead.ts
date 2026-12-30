@@ -27,7 +27,7 @@ import { readApprovalDeploymentEnvironmentIdV1, type ApprovalReceiptFactsV1 } fr
 /** Matches projectApprovalRequestForPublicRead; never accepts private replay custody. */
 const ApprovalPublicExecutionOriginV1Schema = lazyZodSchema(() => {
   const { externalActionExecutionAuthorization: _authorization, externalActionInputSignature: _signature,
-    originalActionEnvelope: _envelope, requesterSessionMachineId: _requesterMachine,
+    originalActionEnvelope: _envelope, proposalKeyEvidence: _keyEvidence, requesterSessionMachineId: _requesterMachine,
     pluginPermissionGrantCallerMaterializationV1: _grantPublisher, workflowInvocationRecordId: _workflowInvocation, ...shape } = ApprovalExecutionOriginV1Schema.shape;
   return z.strictObject({ ...shape, caller: ApprovalPublicExecutionOriginCallerV1Schema });
 });

@@ -1,9 +1,36 @@
-import type { PlanIntervalV1, PlansConfigV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import type { AccountPlanRenewalTargetV1, PlanIntervalV1, PlansConfigV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { BACKUP_VAULT_TIER_IDS, resolveBackupVaultTierByProductId, type BackupVaultConfig } from '@/app/plans/backupVaultConfig';
 import { isMonthlyBillingPeriod, isPolarAccountPlanInterval, LIVE_SUBSCRIPTION_STATUSES } from './billingFacts';
 import type { PolarOrder, PolarSubscription } from './polarClient';
 
-export type MappedPolarAccountPlanProduct = Readonly<{ productId: string; planId: string; interval: PlanIntervalV1 }>;
+type AccountPlanBindings = readonly Pick<PlansConfigV1['plans'][number], 'id' | 'prices'>[];
+
+export type MappedPolarAccountPlanProduct = Readonly<AccountPlanRenewalTargetV1 & { productId: string }>;
+
+export type PolarAccountPlanRenewalFacts = Readonly<{
+    nextInterval?: PlanIntervalV1;
+    nextPlan?: AccountPlanRenewalTargetV1;
+}>;
+
+function findMappedPolarAccountPlanProduct(plans: AccountPlanBindings, productId: string | null | undefined) {
+    if (!productId) return null;
+    for (const { id: planId, prices } of plans) {
+        const price = prices.find(candidate => candidate.polarProductId === productId);
+        if (price) return { planId, interval: price.interval };
+    }
+    return null;
+}
+
+export function readPolarAccountPlanRenewalFacts(
+    current: AccountPlanRenewalTargetV1,
+    pending: AccountPlanRenewalTargetV1 | null | undefined,
+): PolarAccountPlanRenewalFacts {
+    if (!pending || !isPolarAccountPlanInterval(pending.planId, pending.interval)) return {};
+    if (pending.planId !== current.planId) return {
+        nextPlan: { planId: pending.planId, interval: pending.interval },
+    };
+    return pending.interval !== current.interval ? { nextInterval: pending.interval } : {};
+}
 
 export function listMappedPolarAccountPlanProducts(config: PlansConfigV1 | null): MappedPolarAccountPlanProduct[] {
     const products = new Map<string, MappedPolarAccountPlanProduct>();
@@ -18,20 +45,24 @@ export function listMappedPolarAccountPlanProducts(config: PlansConfigV1 | null)
     return [...products.values()];
 }
 
-export function productKind(item: PolarSubscription | PolarOrder): string | null {
+export function isPolarTeamProduct(product: PolarSubscription['product']): boolean {
+    return productKind({ product }) === 'team';
+}
+
+export const POLAR_SUPPORTER_PRODUCT_KIND = 'supporter';
+
+export function productKind(item: Pick<PolarSubscription, 'product'>): string | null {
     const kind = item.product?.metadata?.happier_kind;
     return typeof kind === 'string' ? kind : null;
 }
 
 export function resolvePolarBillingProductKind(
     item: PolarSubscription | PolarOrder,
-    plans: readonly Pick<PlansConfigV1['plans'][number], 'id' | 'prices'>[],
+    plans: AccountPlanBindings,
 ): string | null {
     const productId = item.product_id;
-    if (productId) {
-        const configured = plans.find(plan => plan.prices.some(price => price.polarProductId === productId));
-        if (configured) return configured.id;
-    }
+    const configured = findMappedPolarAccountPlanProduct(plans, productId);
+    if (configured) return configured.planId;
     const kind = productKind(item);
     // Older provider rows can lack a product ID, and custom catalogs can have metadata-only tiers.
     const taggedPlan = plans.find(plan => plan.id === kind);
@@ -40,10 +71,40 @@ export function resolvePolarBillingProductKind(
     return productId && taggedPlan?.prices.some(price => price.polarProductId) ? null : kind;
 }
 
-export function hasYearlyPlusProductTag(item: PolarSubscription | PolarOrder): boolean {
+export function hasYearlyPlusProductTag(item: Pick<PolarSubscription, 'product'>): boolean {
     const interval = item.product?.metadata?.happier_interval;
     const kind = productKind(item);
     return interval === 'year' && kind !== null && isPolarAccountPlanInterval(kind, interval);
+}
+
+/** Positive order items must agree on the exact coverage period. */
+export function readPolarOrderChargedPeriod(order: Pick<PolarOrder, 'items'>): Readonly<{ startsAt: Date; endsAt: Date }> | undefined {
+    let period: { startsAt: Date; endsAt: Date } | undefined;
+    for (const item of order.items ?? []) {
+        // A prorated credit can share the order but does not define the new paid term.
+        if (item.amount <= 0) continue;
+        const startsAt = Date.parse(item.start_timestamp ?? '');
+        const endsAt = Date.parse(item.end_timestamp ?? '');
+        if (!Number.isFinite(startsAt) || !Number.isFinite(endsAt) || startsAt >= endsAt) return undefined;
+        if (period && (period.startsAt.getTime() !== startsAt || period.endsAt.getTime() !== endsAt)) return undefined;
+        period = { startsAt: new Date(startsAt), endsAt: new Date(endsAt) };
+    }
+    return period;
+}
+
+/** Polar keeps the checkout date after conversion and advances the current period each renewal. */
+export function readPolarSubscriptionPayment(subscription: PolarSubscription): Readonly<{
+    beganWithTrial: boolean;
+    paid: Readonly<{ startedAt: Date | null }> | null;
+}> {
+    const startedAt = Date.parse(subscription.started_at ?? '');
+    const beganWithTrial = startedAt === Date.parse(subscription.trial_start ?? '');
+    if (subscription.status === 'trialing' || subscription.status === 'trial_ended') {
+        return { beganWithTrial, paid: null };
+    }
+    // Polar can add a trial to an already-paid subscription. Only an initial trial shifts the start.
+    const paidStart = beganWithTrial ? Date.parse(subscription.trial_end ?? '') : startedAt;
+    return { beganWithTrial, paid: { startedAt: Number.isFinite(paidStart) ? new Date(paidStart) : null } };
 }
 
 /** The share of the paid period that is left: what Polar charges for a change that starts now. */
@@ -58,8 +119,8 @@ export function readRemainingPolarPeriodShare(
 
 export function readPolarAccountPlanFacts(
     subscription: PolarSubscription,
-    plans: readonly Pick<PlansConfigV1['plans'][number], 'id' | 'prices'>[],
-): Readonly<{ planId: string; interval: PlanIntervalV1; nextInterval?: PlanIntervalV1 }> | null {
+    plans: AccountPlanBindings,
+): Readonly<AccountPlanRenewalTargetV1 & PolarAccountPlanRenewalFacts> | null {
     const planId = resolvePolarBillingProductKind(subscription, plans);
     const plan = plans.find(candidate => candidate.id === planId);
     if (!plan) return null;
@@ -69,12 +130,9 @@ export function readPolarAccountPlanFacts(
     if (interval === 'month' && !isMonthlySubscription(subscription)) return null;
     if (interval === 'year' && (!subscription.product_id || subscription.recurring_interval_count !== 1
         || (!binding && !hasYearlyPlusProductTag(subscription)))) return null;
-    const next = plan.prices.find(price => price.polarProductId && price.polarProductId === subscription.pending_update?.product_id);
-    return {
-        planId: plan.id, interval,
-        ...(next && next.interval !== interval && isPolarAccountPlanInterval(plan.id, next.interval)
-            ? { nextInterval: next.interval } : {}),
-    };
+    const current = { planId: plan.id, interval };
+    const pending = findMappedPolarAccountPlanProduct(plans, subscription.pending_update?.product_id);
+    return { ...current, ...readPolarAccountPlanRenewalFacts(current, pending) };
 }
 
 function isIdentifiedBackupVaultProduct(item: PolarOrder | PolarSubscription, config: BackupVaultConfig | null): boolean {
@@ -97,7 +155,9 @@ export function isIdentifiedLiveBackupVaultSubscription(subscription: PolarSubsc
 }
 
 /** Adapter for products with a single monthly period. */
-export function isMonthlySubscription(item: PolarSubscription): boolean {
+export function isMonthlySubscription(
+    item: Pick<PolarSubscription, 'product' | 'metadata' | 'recurring_interval' | 'recurring_interval_count'>,
+): boolean {
     // Older subscription responses omit the count for a single interval.
     const { recurring_interval_count: count = 1 } = item;
     if (!isMonthlyBillingPeriod(item.recurring_interval, count)) return false;

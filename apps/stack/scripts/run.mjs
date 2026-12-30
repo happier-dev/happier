@@ -17,8 +17,6 @@ import { mkdir, mkdtemp } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { maybeResetTailscaleServe } from './tailscale.mjs';
 import { checkDaemonState, checkDaemonStatePingAware, getDaemonEnv, isDaemonRunning, startLocalDaemonWithAuth, stopLocalDaemon } from './daemon.mjs';
-import { readRunningStackIdentityDaemons, restartStackIdentityDaemons } from './stack/identity_daemon_reload.mjs';
-import { resolveCliHomeDirForIdentity } from './utils/stack/cli_identities.mjs';
 import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
 import { assertServerComponentDirMatches, assertServerPrismaProviderMatches } from './utils/server/validate.mjs';
 import { resolveServerStartScript } from './utils/server/flavor_scripts.mjs';
@@ -1026,16 +1024,6 @@ async function main() {
     forceRestart = restart && (!reuseSourceRuntime || preparedSourceReload) && !serviceMode,
     preserveExistingRunning = reuseSourceRuntime && !preparedSourceReload && daemonAlreadyRunning,
   } = {}) => {
-    const sourceRuntime = sourceSnapshot && localDaemonRequested
-      ? await readStackRuntimeStateFile(runtimeStatePath) : null;
-    const sourceLaunch = sourceRuntime?.sourceRuntimeLaunch;
-    const skipped = [];
-    const failures = [];
-    const identities = sourceLaunch
-      ? await readRunningStackIdentityDaemons({
-        runtimeState: sourceRuntime, cliHomeDir, skipped, failures,
-        stackName, serverUrl: effectiveInternalServerUrl, env: daemonScopeEnv,
-      }) : [];
     const launchOptions = {
       cliBin,
       cliEntrypoint: cliLaunchSpec?.entrypoint ?? '',
@@ -1073,22 +1061,6 @@ async function main() {
       env: daemonEnvForState,
     });
     ownedDaemonPid = typeof daemonState?.pid === 'number' ? daemonState.pid : null;
-    if (daemonState?.status === 'running') {
-      await restartStackIdentityDaemons({ stackName, identities, skipped, failures, stackBaseDir: runtimeStatePath ? dirname(runtimeStatePath) : null }, {
-        startIdentityDaemonImpl: identity => startLocalDaemonWithAuth({
-          ...launchOptions,
-          cliHomeDir: resolveCliHomeDirForIdentity({ cliHomeDir, identity }),
-          cliIdentity: identity,
-          env: { ...daemonScopeEnv, HAPPIER_STACK_CLI_IDENTITY: identity },
-          forceRestart: true, preserveExistingRunning: false, preserveSessionsOnRestart: true,
-          refreshSelectedSource: true,
-          sourceRuntimeLaunchUpdate: {
-            launch: sourceLaunch,
-            identity: sourceRuntime.sourceRuntimeIdentities.daemon.selected,
-          },
-        }),
-      });
-    }
   };
 
   if (startupDecision.startDaemon) {

@@ -43,8 +43,8 @@ import type { DeploymentReceiptDispatchV1 } from '../createCliDeploymentActionDe
 import type { OwnServerDeploymentTransition, OwnServerDeploymentTargetHostInput } from './ownServer/ownServerDeploymentTarget';
 import { readDeploymentSourceIntentForHost } from '../readDeploymentSourceIntentForHost';
 import { readDeploymentTargetV1 } from './deploymentTargetCatalog';
-import { admitDeploymentTargetRoleForHost, type DeploymentTargetRoleEnvironment } from './admitDeploymentTargetRoleForHost';
-import type { TargetLinkEnvironment } from '../readTargetLinkForHost';
+import { readDeploymentManagedHostedPreviewCleanupV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
+import { admitDeploymentTargetRoleForHost, readDeploymentLinkCredentialRef, type DeploymentTargetRoleEnvironment } from './admitDeploymentTargetRoleForHost';
 import { projectDeploymentException, projectDeploymentFailure as failure, projectDeploymentReceiptFailure,
     readProviderTeardownAbsenceFailure } from '../deploymentFailure';
 import { readDeploymentObservationTargetFailure } from '../readObservationForHost';
@@ -84,6 +84,7 @@ type SourceScope = Readonly<{
     credentials: StoredCredentials;
     gitSource?: import('@happier-dev/deployments/contracts/v1').DeploymentRuntimeTargetV1['gitSource'];
     gitProviders?: readonly string[];
+    folderTargetPluginId: string;
     assertCurrent(): Promise<void>;
 }>;
 type Host = Readonly<{
@@ -94,8 +95,15 @@ type Host = Readonly<{
     readEnvironment(request: Readonly<{ environmentId: string; targetLinkId?: string; context: ActionExecutorContext }>,
         metadata?: EnvironmentMetadata): Promise<DeploymentEnvironmentDetailV1>;
     readEnvironmentMetadata(request: Pick<ScopeRequest, 'environmentId' | 'context'>): Promise<EnvironmentMetadata>;
-    readTargetLink(link: DeploymentTargetLinkHeaderV1, context: ActionExecutorContext, environment: TargetLinkEnvironment): Promise<DeploymentTargetRoleEnvironment['targetLinks'][number]>;
+    readTargetLink(link: DeploymentTargetLinkHeaderV1, context: ActionExecutorContext,
+        environment: Pick<EnvironmentMetadata['environment'], 'id' | 'owner'>): Promise<DeploymentTargetRoleEnvironment['targetLinks'][number]>;
     readReceipt(request: Readonly<{ environmentId: string; deploymentId: string; context: ActionExecutorContext }>): Promise<DeploymentReceiptDetailV1>;
+    watchDeploymentStop?(environmentId: string, deploymentId: string, context: ActionExecutorContext): Readonly<{
+        signal: AbortSignal;
+        refresh(): Promise<void>;
+        stoppedReceipt(): DeploymentReceiptHeaderV1 | undefined;
+        close(): Promise<void>;
+    }>;
     readPreparedDeploymentContent(request: Readonly<{ input: ReturnType<typeof DeploymentDeployInputV1Schema.parse>; context: ActionExecutorContext }>):
         Promise<Readonly<{ ok: true; content: DeploymentContentV1 }> | ActionExecuteFailure>;
     assertCurrent(context: ActionExecutorContext): Promise<void>;
@@ -184,10 +192,11 @@ export function createContributedDeploymentTargetForHost(host: Host) {
         } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.contributed_target.cleanup'); }
     }
 
-    async function withRole<T>(request: ScopeRequest, environment: DeploymentTargetRoleEnvironment, role: Role | 'link',
+    async function withRole<T>(request: ScopeRequest, environment: DeploymentTargetRoleEnvironment, requestedRole: Role | 'link',
         run: (scope: SourceScope & Readonly<{
             common: ReturnType<typeof DeploymentTargetRoleCommonInputV1Schema.parse> & { targetLinkId: string; expectedTargetLinkRevision: number };
             action: Readonly<{ pluginId: string; localId: string }>;
+            role: Role | 'link';
             generatedDomains: boolean;
             children: HostReviewedChildrenPlanV1['children'];
             credentials: StoredCredentials;
@@ -203,8 +212,11 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             const row = environment.targetLinks.find(item => item.targetLink.id === request.targetLinkId);
             if (!row || row.targetLink.source.kind !== 'plugin') return refuse('target_mismatch');
             const link = row.targetLink;
+            const folderTargetPluginId = row.targetLink.source.contribution.pluginId;
             const registry = lease.registry.contributes;
             const descriptor = readRuntimeDescriptor(link, registry);
+            const role = requestedRole === 'cancel' && descriptor.actions.cancel === undefined && descriptor.actions.observe
+                ? 'observe' : requestedRole;
             if (absent && (role === 'cancel' && descriptor.actions.cancel === undefined
                 || role === 'findPreview' && descriptor.actions.findPreview === undefined)) return absent();
             const rootActionId = request.context.externalActionExecutionAuthorization?.binding.actionId;
@@ -217,11 +229,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 ...(role !== 'observe' && role !== 'findPreview' && !role.includes('.') && descriptor.actions.observe
                     ? [{ action: readRoleAction(descriptor, 'observe', registry).action, role: 'observe' }] : [])];
             const principal = row.content?.credentialPrincipal;
-            const credentialRef = principal?.kind === 'team' && principal.selection.deliveryMode === 'direct'
-                ? principal.selection.disclosedMember
-                : principal?.kind === 'team' && principal.selection.deliveryMode === 'brokered'
-                    ? { teamId: principal.teamId, selection: principal.selection }
-                    : principal?.kind === 'account' && principal.target.kind === 'account' ? principal.target.account : undefined;
+            const credentialRef = readDeploymentLinkCredentialRef(principal);
             if (!principal || !credentialRef) return refuse('deployment_target_role_unavailable');
             const common = { ...DeploymentTargetRoleCommonInputV1Schema.parse({ v: 1, serverId: host.serverId,
                 environmentId: environment.environment.id, expectedRevision: environment.environment.revision,
@@ -258,20 +266,21 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 });
             };
             await assertCurrent();
-            return await run({ common, action, children, credentials, admit, assertCurrent,
+            return await run({ common, action, role, children, credentials, admit, assertCurrent,
                 activeDeploymentId: link.activeDeploymentId, targetTitle: descriptor.title,
                 generatedDomains: descriptor.generatedDomains === true,
-                gitSource: descriptor.gitSource, gitProviders: descriptor.sources?.gitIntegration,
+                gitSource: descriptor.gitSource, gitProviders: descriptor.sources?.gitIntegration, folderTargetPluginId,
                 pendingReceiptEvents: descriptor.statusIntervalMs === undefined ? undefined : lease.registry.stableEventsBroker,
                 statusIntervalMs: descriptor.statusIntervalMs,
             });
         } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.contributed_target.cleanup'); }
     }
 
-    function readSource(request: Omit<Parameters<typeof readDeploymentSourceIntentForHost>[0]['request'], 'retainFolderExport'>, scope: SourceScope,
+    async function readSource(request: Omit<Parameters<typeof readDeploymentSourceIntentForHost>[0]['request'], 'retainFolderExport'>, scope: SourceScope,
         sourceMethod: 'gitIntegration' | 'upload') {
         const gitSource = sourceMethod === 'gitIntegration' ? scope.gitSource : undefined;
-        return readDeploymentSourceIntentForHost({ request: { ...request, requireWorkspace: sourceMethod === 'upload',
+        const source = await readDeploymentSourceIntentForHost({ request: { ...request, requireWorkspace: sourceMethod === 'upload',
+            ...(sourceMethod === 'upload' ? { retainFolderExport: true as const, folderTargetPluginId: scope.folderTargetPluginId } : {}),
             ...(gitSource ? { gitRepository: { access: scope.common.repositoryAccess } } : {}),
             publishedGitProviders: gitSource?.guarantee === 'exactCommit' && gitSource.requiresPublishedCheckout
                 ? scope.gitProviders ?? [] : undefined },
@@ -279,6 +288,13 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 resolveRepositoryRef: (repository, ref, context) => resolveScmHostingRefForHost({ repository, ref, context,
                     acquireRuntimeRegistryLease: host.acquirePluginRuntimeRegistryLease,
                     executeSourceReadAction: host.executeSourceReadAction }) } });
+        const folderExport = source.folderExport;
+        try {
+            await source.assertSourceCurrent();
+            return source.sourceIntent;
+        } finally {
+            if (folderExport) await settleDeploymentCleanup('folder_export', () => folderExport.dispose(), 'deployment.contributed_target.cleanup');
+        }
     }
 
     async function prepareCandidate(request: DaemonDeploymentCandidateRequest & { targetLinkId: string },
@@ -291,9 +307,9 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             if (link.targetLink.contentArtifactId === null) return failure('deployment_content_unavailable');
             await scope.admit(scope.common, 'preparation');
             const assertCurrent = scope.assertCurrent;
-            const source = await readSource({ environment, context: request.context, sourceIntent: request.sourceIntent,
+            const sourceIntent = await readSource({ environment, context: request.context, sourceIntent: request.sourceIntent,
                 sha: request.sha }, scope, sourceMethod);
-            const content = DeploymentPlatformContentV1Schema.parse({ sourceIntent: source.sourceIntent, sourceMethod,
+            const content = DeploymentPlatformContentV1Schema.parse({ sourceIntent, sourceMethod,
                 machines: [], images: [], machineResults: [], steps: [], platform: {
                     targetLinkRevision: scope.common.expectedTargetLinkRevision,
                     credentialPrincipal: scope.common.credentialPrincipal, providerIdentity: scope.common.providerIdentity,
@@ -302,7 +318,6 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                     ...(scope.common.preparedNative ? { preparedNative: scope.common.preparedNative } : {}),
                     observation: { v: 1, state: 'queued', observedAtMs: Date.now() },
                 } });
-            await source.assertSourceCurrent();
             const reference = await host.createCandidate({ environment, content, context: request.context, targetLinkArtifactId: link.targetLink.contentArtifactId, assertCurrent });
             return { ok: true, content, input: DeploymentDeployInputV1Schema.parse({ serverId: host.serverId,
                 environmentId: request.environmentId, targetLinkId: request.targetLinkId,
@@ -332,9 +347,8 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             if (request.actionId === 'deployments.deploy'
                 && !(candidate.sourceMethod === 'gitIntegration' && scope.gitSource && sourceAdmitted)) {
                 if (candidate.sourceIntent.kind === 'repositoryRef') return failure('unsupported_action');
-                const source = await readSource({ environment: openedEnvironment, context: request.context, sourceIntent: candidate.sourceIntent,
+                await readSource({ environment: openedEnvironment, context: request.context, sourceIntent: candidate.sourceIntent,
                     actionId: request.actionId }, scope, candidate.sourceMethod);
-                await source.assertSourceCurrent();
             }
             const summary = [request.actionId === 'deployments.deploy' && candidate.sourceIntent.kind === 'repository'
                 && openedEnvironment.content.definition.kind === 'repository'
@@ -411,11 +425,13 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 pluginId: source.contribution.pluginId, targetId: source.contribution.localId,
                 ...(descriptor.actions.teardown ? { teardown: true as const } : {}),
             }], row.content?.providerResourceOrigin);
+            const previewCleanup = request.reason === 'previewClosed'
+                ? readDeploymentManagedHostedPreviewCleanupV1(environment.environment, link, row.content) : undefined;
             const removal = request.providerRemoval ?? choices.defaultChoice;
-            if (!choices.choices.includes(removal)) return refuse('unsupported_action');
-            if (removal === 'delete') {
+            if (!previewCleanup && !choices.choices.includes(removal)) return refuse('unsupported_action');
+            if (previewCleanup || removal === 'delete') {
                 return await withRole(request, environment, 'teardown', async scope => {
-                    await scope.admit(scope.common, 'preparation');
+                    await scope.admit({ ...scope.common, ...(previewCleanup ? { previewCleanup } : {}) }, 'preparation');
                     const platform = readDeploymentTargetDisplayNameV1(descriptor);
                     const name = readPlatformResourceName(scope.common) ?? readPlatformResourceName(row.content ?? undefined) ?? platform;
                     const content = DeploymentProviderTeardownContentV1Schema.parse({ machines: [], images: [],
@@ -435,7 +451,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                         expectedRevision: environment.environment.revision, targetLinkId: link.id,
                         expectedTargetLinkRevision: link.revision, candidate: reference }),
                         hostReviewedChildren: { children: scope.children }, preview: normalizeStrictJsonValue({
-                            summary: 'Delete this linked resource at its provider.',
+                            summary: previewCleanup ? 'Remove this preview’s deployments and branch variables.' : 'Delete this linked resource at its provider.',
                             removal: { subject: { kind: 'platformResource', name, platform },
                                 environment: requireOpenedDeploymentEnvironmentForHost(environment).content.name, removeEnvironment: request.removeEnvironment === true },
                         }) };
@@ -456,10 +472,13 @@ export function createContributedDeploymentTargetForHost(host: Host) {
         } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.contributed_target.cleanup'); }
     }
 
-    async function prepareTeardownChildren(request: ScopeRequest,
+    async function prepareTeardownChildren(request: ScopeRequest & Pick<DeploymentTeardownRequestInputV1, 'reason'>,
         environment: DeploymentEnvironmentDetailV1): Promise<HostReviewedChildrenPlanV1> {
+        const row = environment.targetLinks.find(item => item.targetLink.id === request.targetLinkId);
+        const previewCleanup = request.reason === 'previewClosed' && row
+            ? readDeploymentManagedHostedPreviewCleanupV1(environment.environment, row.targetLink, row.content) : undefined;
         return withRole(request, environment, 'teardown', async scope => {
-            await scope.admit(scope.common, 'preparation');
+            await scope.admit({ ...scope.common, ...(previewCleanup ? { previewCleanup } : {}) }, 'preparation');
             return { children: scope.children };
         });
     }
@@ -481,9 +500,11 @@ export function createContributedDeploymentTargetForHost(host: Host) {
         const observed = providerRefusal
             ? receiptFailureContent(observedReceiptContent(content, observation), providerRefusal, 'observe')
             : observedReceiptContent(content, observation);
-        // Observation records provider progress without reclaiming an unknown receipt's released effect slot.
-        const state = receipt.deployment.state === 'outcome_unknown' && deploymentInProgressStates().includes(observation.state)
-            ? receipt.deployment.state : observation.state;
+        // Provider progress can arrive behind the controller's recorded build or after Home released the effect slot.
+        const currentState = receipt.deployment.state;
+        const retainsCurrentState = currentState === 'running' && observation.state === 'queued'
+            || currentState === 'outcome_unknown' && deploymentInProgressStates().includes(observation.state);
+        const state = retainsCurrentState ? currentState : observation.state;
         // A provider's read timestamp is liveness, not new receipt content.
         if (receipt.deployment.state === state && sameStrictJsonValue(
             { ...content.platform.observation, observedAtMs: 0 }, { ...observed.platform.observation, observedAtMs: 0 })
@@ -537,17 +558,25 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 targetLinkId: link.id, context: request.context }, environment, 'cancel', async scope => {
                 // Home advances the exact revision once. Its acknowledgement selects the one caller
                 // which may spend the prepared child; a replay returns the committed receipt alone.
-                const input = normalizeStrictJsonValue(DeploymentTargetRoleInputSchemasV1.cancel.parse({ ...scope.common,
+                const role = scope.role === 'observe' ? 'observe' : 'cancel';
+                const input = normalizeStrictJsonValue(DeploymentTargetRoleInputSchemasV1[role].parse({ ...scope.common,
+                    ...(role === 'observe' ? { expectedTargetLinkRevision: content.platform.targetLinkRevision } : {}),
                     deploymentId, expectedDeploymentRevision: expectedReceiptRevision + 1,
                     actionOperationId: retained.actionOperationId, operation: retained.operation, providerDeploymentId }));
-                return { children: [{ action: scope.action, role: 'cancel', input }],
+                return { children: [{ action: scope.action, role, input }],
                     executeAdmittedAction: async ({ context }) => {
                         const { result, accepted } = await request.stop(context);
                         if (!result.ok) return 'errorCode' in result ? result : failure(result.error);
                         if (!accepted || !('deploymentRevision' in result) || result.state !== 'outcome_unknown'
                             || result.deploymentRevision !== expectedReceiptRevision + 1) return { ok: true, result };
+                        if (role === 'observe') {
+                            return invokeObservation({ action: scope.action, input, content, context, controller,
+                                receipt: { ...receipt, deployment: { ...retained, state: result.state, revision: result.deploymentRevision } },
+                                environmentRevision: result.revision, expectedTargetLinkRevision: scope.common.expectedTargetLinkRevision,
+                                afterStop: true });
+                        }
                         if (!context.hostReviewedChild) return failure('unsupported_action');
-                        const outcome = await context.hostReviewedChild.invoke({ action: scope.action, role: 'cancel', input });
+                        const outcome = await context.hostReviewedChild.invoke({ action: scope.action, role, input });
                         if (!outcome.ok) return carryActionFailureDiagnostic({ ...outcome, effectAttempted: true }, outcome);
                         const observed = DeploymentTargetRoleResultV1Schema.safeParse(outcome.result);
                         if (!observed.success || observed.data.providerDeploymentId !== providerDeploymentId)
@@ -572,14 +601,23 @@ export function createContributedDeploymentTargetForHost(host: Host) {
         environmentRevision: number;
         controller: NonNullable<DeploymentReceiptDetailV1['deployment']['acceptedExecution']>['controller'];
         expectedTargetLinkRevision: number;
+        afterStop?: true;
         context: ActionExecutorContext;
     }>): Promise<PlatformDeploymentObservationResult> {
-        const { action, input, receipt, content, environmentRevision, controller, expectedTargetLinkRevision, context } = request;
+        const { action, input, receipt, content, environmentRevision, controller, expectedTargetLinkRevision, context, afterStop } = request;
+        const stopping = receipt.deployment.operation === 'deploy' && (afterStop || receipt.deployment.cancelRequestedAtMs !== undefined);
         try {
             if (!context.hostReviewedChild) return failure('unsupported_action');
             const result = await context.hostReviewedChild.invoke({ action, role: 'observe', input });
             if (!result.ok) {
                 context.signal?.throwIfAborted();
+                if (stopping && result.errorCode === 'deployment_unavailable'
+                    && result.failureCause?.phase === 'deployment.provider.observe' && result.failureCause.httpStatus === 404) {
+                    const written = await writeObservation(receipt, content, {
+                        ...content.platform.observation, state: 'cancelled', observedAtMs: Date.now(),
+                    }, context, environmentRevision, controller);
+                    return written.ok ? { ok: true, result: written } : written;
+                }
                 const disposition = classifyContributedObservationFailure(result);
                 if (!deploymentInProgressStates().includes(receipt.deployment.state)
                     || result.effectAttempted === false
@@ -598,8 +636,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 && observation.data.providerDeploymentId !== content.platform.observation.providerDeploymentId)
                 return failure('provider_response_invalid');
             const written = await writeObservation(receipt, content, observation.data, context, environmentRevision,
-                controller, { observedTargetLinkRevision: receipt.deployment.operation === 'deploy'
-                    && receipt.deployment.cancelRequestedAtMs !== undefined ? expectedTargetLinkRevision : undefined });
+                controller, { observedTargetLinkRevision: stopping ? expectedTargetLinkRevision : undefined });
             return written.ok ? { ok: true, result: written,
                 ...(written.state === 'outcome_unknown' && deploymentInProgressStates().includes(observation.data.state)
                     ? { providerStillRunning: true as const } : {}),
@@ -639,7 +676,10 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             return await withRole<HostReviewedChildrenPreparationV1>({ environmentId: request.input.environmentId,
                 targetLinkId: receipt.deployment.targetLinkId, context: request.context }, environment, 'observe', async scope => {
                 // The provider read follows the retained Receipt. The live Link revision is a separate settlement operand.
+                const previewCleanup = 'teardown' in content && content.teardown?.reason === 'previewClosed'
+                    ? readDeploymentManagedHostedPreviewCleanupV1(environment.environment, row.targetLink, row.content) : undefined;
                 const input = DeploymentTargetRoleInputSchemasV1.observe.parse({ ...scope.common,
+                    ...(previewCleanup ? { previewCleanup } : {}),
                     expectedTargetLinkRevision: content.platform.targetLinkRevision,
                     deploymentId: receipt.deployment.id, expectedDeploymentRevision: receipt.deployment.revision,
                     actionOperationId: receipt.deployment.actionOperationId,
@@ -711,11 +751,12 @@ export function createContributedDeploymentTargetForHost(host: Host) {
         let effectContent: ContributedReceiptContent | undefined;
         let ownsReceipt = false;
         let buildOutput: DeploymentStageLogWriter | undefined;
+        let stop: ReturnType<NonNullable<Host['watchDeploymentStop']>> | undefined;
         try {
             const expectsPreparedCandidate = request.actionId === 'deployments.deploy'
                 && (observed.receipt ? observed.receipt.deployment.state === 'queued' : request.receipt.state === 'queued');
             const [targetLinkResult, receiptResult, preparedCandidateResult] = await Promise.allSettled([
-                host.readTargetLink(observed.link, request.context, { id: request.input.environmentId }),
+                host.readTargetLink(observed.link, request.context, { id: request.input.environmentId, owner: observed.environment.owner }),
                 observed.receipt !== undefined
                     ? Promise.resolve(observed.receipt)
                     : host.readReceipt({ environmentId: request.input.environmentId,
@@ -769,7 +810,10 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 const priorProviderDeploymentId = previous?.content.platform?.observation.providerDeploymentId;
                 if ((role === 'rollback' || role === 'promote') && (!previous || !priorProviderDeploymentId)) return failure('deployment_conflict');
                 const { repositoryAccess: _currentRepositoryAccess, preparedNative: _currentPreparedNative, ...common } = scope.common;
+                const previewCleanup = (role === 'teardown' || role === 'observe') && 'teardown' in content && content.teardown?.reason === 'previewClosed'
+                    ? readDeploymentManagedHostedPreviewCleanupV1(environment.environment, targetLinkResult.value.targetLink, targetLinkResult.value.content) : undefined;
                 const input = DeploymentTargetRoleInputSchemasV1[role].parse(bindPlatformDeploymentReceipt({ ...common,
+                    ...(previewCleanup ? { previewCleanup } : {}),
                     ...(role === 'observe' ? { expectedTargetLinkRevision: content.platform.targetLinkRevision } : {}),
                     ...(preparedPlatform.repositoryAccess ? { repositoryAccess: preparedPlatform.repositoryAccess } : {}),
                     ...(preparedPlatform.preparedNative ? { preparedNative: preparedPlatform.preparedNative } : {}),
@@ -793,11 +837,16 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 providerInvocationStarted = true;
                 const recordsUploadBuild = role === 'uploadDeploy'
                     && (observed.link.targetKind === 'cloudflare-workers' || observed.link.targetKind === 'cloudflare-pages');
+                if (recordsUploadBuild) {
+                    stop = host.watchDeploymentStop?.(receipt!.deployment.environmentId, receipt!.deployment.id, request.context);
+                    await stop?.refresh();
+                }
+                let uploadPhaseRefused = false;
                 async function publishUploadPhase(phase: 'source' | 'build') {
                     const current = receipt!;
                     const now = Date.now();
                     const steps: ContributedReceiptContent['steps'] = phase === 'source'
-                        ? [{ id: 'source', label: 'Clone', state: 'running', startedAtMs: now },
+                        ? [{ id: 'source', label: content.sourceIntent?.kind === 'folder' ? 'Copy' : 'Clone', state: 'running', startedAtMs: now },
                             { id: 'build', label: 'Build', state: 'pending' }]
                         : content.steps.map(step => step.id === 'source'
                             ? { ...step, state: 'succeeded', settledAtMs: now }
@@ -807,20 +856,42 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                     const written = await host.writeTransition({ environmentId: current.deployment.environmentId,
                         deploymentId: current.deployment.id, receiptHeader: current.deployment,
                         expectedRevision: current.deployment.revision, state: 'running', content: next, context: request.context });
-                    if (!written.ok) throw createActionExecuteFailureError(written);
+                    if (!written.ok) {
+                        uploadPhaseRefused = true;
+                        throw createActionExecuteFailureError(written);
+                    }
                     content = next;
                     effectContent = next;
                     receipt = { ...current, content: next,
                         deployment: { ...current.deployment, state: written.state, revision: written.deploymentRevision } };
                 }
-                const result = await request.context.hostReviewedChild!.invoke({ action: scope.action, role,
-                    input: normalizeStrictJsonValue(input), ...(buildOutput ? { invocationServices: {
-                        deploymentBuildOutput: output => buildOutput!.appendRedacted(output.stream, output.data),
-                        ...(recordsUploadBuild ? { deploymentUploadPhase: publishUploadPhase } : {}),
-                    } } : {}) });
+                const result = stop?.stoppedReceipt() ? { ...failure('cancelled'), effectAttempted: false as const }
+                    : await request.context.hostReviewedChild!.invoke({ action: scope.action, role,
+                        input: normalizeStrictJsonValue(input), ...(buildOutput ? { invocationServices: {
+                            deploymentBuildOutput: output => buildOutput!.appendRedacted(output.stream, output.data),
+                            ...(recordsUploadBuild ? { deploymentUploadPhase: publishUploadPhase } : {}),
+                            ...(stop ? { deploymentBuildSignal: stop.signal } : {}),
+                        } } : {}) });
                 content = captureControllerBuildLog(content, buildOutput);
                 effectContent = content;
                 if (!result.ok) {
+                    const buildDidNotPublish = uploadPhaseRefused || result.effectAttempted === false
+                        || result.errorCode === 'plugin_exec_aborted' || result.failureCause?.phase === 'deployment.cloudflare.build';
+                    if (stop && buildDidNotPublish) {
+                        // A phase write can lose to Stop before its push arrives.
+                        if (uploadPhaseRefused && !stop.stoppedReceipt()) await stop.refresh().catch(() => undefined);
+                        const stopped = stop.stoppedReceipt();
+                        if (stopped) {
+                            transitionAttempted = true;
+                            const settledAtMs = Date.now();
+                            return writeObservation({ ...receipt!, deployment: {
+                                ...stopped, contentArtifactId: receipt!.deployment.contentArtifactId } }, content, {
+                                ...content.platform.observation, state: 'cancelled', observedAtMs: settledAtMs,
+                                steps: content.steps.map(step => step.state === 'running'
+                                    ? { ...step, state: 'cancelled', settledAtMs } : step),
+                            }, request.context, environment.environment.revision, accepted.controller);
+                        }
+                    }
                     if (role === 'observe') {
                         request.context.signal?.throwIfAborted();
                         const disposition = classifyContributedObservationFailure(result);
@@ -951,6 +1022,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             }
             return result;
         } finally {
+            await stop?.close();
             await buildOutput?.close();
         }
     }
@@ -997,7 +1069,8 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 } };
             }
             const role = address.kind === 'build' ? 'logs.build' : 'logs.runtime';
-            const environment = { environment: metadata.environment, targetLinks: [await host.readTargetLink(link, request.context, { id: address.environmentId })] };
+            const targetLink = await host.readTargetLink(link, request.context, { id: address.environmentId, owner: metadata.environment.owner });
+            const environment = { environment: metadata.environment, targetLinks: [targetLink] };
             return await withRole<HostReviewedChildrenPreparationV1 | ActionExecuteFailure | null>({ environmentId: address.environmentId, targetLinkId,
                 context: request.context }, environment, role, async scope => {
                 const input = DeploymentTargetRoleInputSchemasV1[role].parse({ ...scope.common,

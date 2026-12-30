@@ -10,6 +10,7 @@ export type DeclaredSettingsWrite = ReturnType<typeof useSettingActionFeedback>[
 /** Presentation only: declared-setting admission and custody stay with the canonical writer. */
 export function useSettingActionFeedback(options?: Parameters<typeof useSettingActionWriter>[0]) {
     const write = useSettingActionWriter(options);
+    const scope = options?.accountLifetime?.scope;
     const setSetting = React.useCallback(async (setting: SettingActionAddress, value: SettingValue,
         operation?: Parameters<typeof write>[2]): Promise<boolean> => {
         const canPreview = write.isCurrent(setting);
@@ -19,7 +20,7 @@ export function useSettingActionFeedback(options?: Parameters<typeof useSettingA
                 ? current => {
                     const parsed = binding.parse(value);
                     return parsed.success ? binding.mutate(current, parsed.value) : null;
-                } : undefined)
+                } : undefined, scope)
             : undefined;
         try {
             const result = await write(setting, value, { ...operation, onApprovalPending: () => {
@@ -33,6 +34,6 @@ export function useSettingActionFeedback(options?: Parameters<typeof useSettingA
             presentSettingWriteFailure(error);
         } finally { withdraw?.(); }
         return false;
-    }, [write]);
-    return { setSetting, isCurrent: write.isCurrent, ready: write.ready, approval: write.approval };
+    }, [write, scope]);
+    return { setSetting, accountServerId: write.accountServerId, isCurrent: write.isCurrent, ready: write.ready, approval: write.approval };
 }

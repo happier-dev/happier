@@ -5,7 +5,7 @@ import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCreden
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
-import { backoff, backoffForever } from '@/utils/timing/time';
+import { backoffForever } from '@/utils/timing/time';
 import type { ApiChangeEntry } from '@/sync/api/types/apiTypes';
 import { createServerFetchForActiveServer, serverFetch, type ServerFetch, type ServerFetchOptions } from '@/sync/http/client';
 import { sync } from '@/sync/sync';
@@ -530,11 +530,13 @@ type AccountEncryptionIdentityReadOptions = AccountEncryptionCurrentnessReadOpti
     canonicalServerId?: string;
     /** Internal opt-in for socket-boot admission handoff (resolveScopedAccountEncryption -> apiSocket.initialize). */
     seedSocketBootWitness?: true;
+    /** How long an unanswered `readTransport` read may take. */
+    timeoutMs?: number;
 }>;
 
 async function readPendingAccountEncryptionCurrentness(
     credentials: AuthCredentials,
-    { request, readTransport, canonicalServerId, seedSocketBootWitness, signal }: AccountEncryptionIdentityReadOptions,
+    { request, readTransport, canonicalServerId, seedSocketBootWitness, signal, timeoutMs }: AccountEncryptionIdentityReadOptions,
 ): Promise<AccountEncryptionCurrentnessResponse> {
     const credScopeKey = resolveAuthCredentialsScopeKey(credentials);
     if (!readTransport && !request) {
@@ -592,7 +594,8 @@ async function readPendingAccountEncryptionCurrentness(
     const homeScopeId = transportHome?.portableIdentity ?? transportHome?.profileId ?? effectiveServerId ?? '';
     const physicalRequest: AccountEncryptionCurrentnessReadOptions['request'] = readTransport
         ? lendHttpConditionalTransportScope(
-            (path, init, options) => readTransport.read(path, init, { ...options, recoveryRead: false }, bufferResponse),
+            (path, init, options) => readTransport.read(path, init, { ...options, recoveryRead: false,
+                ...(timeoutMs === undefined ? {} : { timeoutMs }) }, bufferResponse),
             readTransport,
         )
         : request;
@@ -1239,57 +1242,4 @@ async function readSharedAccountEncryptionMode(
  */
 export function getCachedAccountEncryptionMode(credentials: AuthCredentials, serverId?: string): AccountEncryptionMode | null {
     return sync?.getAccountEncryptionObservationBinding(credentials, serverId)?.peek()?.mode ?? null;
-}
-
-export async function updateAccountEncryptionMode(
-    credentials: AuthCredentials,
-    mode: AccountEncryptionMode,
-    opts: Readonly<{ retry?: 'default' | 'none' }> = {},
-): Promise<AccountEncryptionModeResult> {
-    const target = getActiveServerSnapshot();
-    const request = createServerFetchForActiveServer();
-    const run = async (): Promise<AccountEncryptionModeResponse> => {
-        const response = await request(
-            '/v1/account/encryption',
-            {
-                method: 'PATCH',
-                headers: {
-                    Authorization: `Bearer ${credentials.token}`,
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({ mode }),
-            },
-            { includeAuth: false },
-        );
-
-        if (!response.ok) {
-            if (response.status === 404) {
-                throw new HappyError('Encryption opt-out is not enabled on this server', false, { status: response.status, kind: 'config' });
-            }
-            if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
-                throw new HappyError('Failed to update encryption setting', false, { status: response.status, kind: 'server' });
-            }
-            throw new Error(`Failed to update account encryption mode: ${response.status}`);
-        }
-
-        const data: unknown = await response.json();
-        const parsed = AccountEncryptionModeResponseSchema.safeParse(data);
-        if (!parsed.success) {
-            throw new Error('Failed to parse account encryption mode response');
-        }
-        return {
-            mode: normalizeAccountEncryptionMode(parsed.data.mode),
-            updatedAt: normalizeUpdatedAt(parsed.data.updatedAt),
-        };
-    };
-
-    if (opts.retry === 'none') {
-        const result = await run();
-        invalidateAccountEncryptionModeCache({ serverId: target.serverId });
-        return result;
-    }
-
-    const result = await backoff(run);
-    invalidateAccountEncryptionModeCache({ serverId: target.serverId });
-    return result;
 }

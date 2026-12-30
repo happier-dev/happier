@@ -21,7 +21,7 @@ describe('createClaudeGoalWorkStateSource', () => {
     const admitted: SessionWorkStateV1[] = [];
     const source = createClaudeGoalWorkStateSource({ backendId: 'claude',
       getCurrentClaudeSessionId: () => currentSessionId,
-      publishWorkStateSnapshot(snapshot, afterAdmission) { if (afterAdmission) admitted.push(snapshot); } });
+      publishWorkStateSnapshot(snapshot, control) { if (control === 'set') admitted.push(snapshot); } });
     source.observeTranscriptMessage({ type: 'user', uuid: 'old-input', sessionId: currentSessionId });
     source.beginGoalCommandObservation('idle-command');
     source.recordGoalSetIntent();
@@ -39,7 +39,7 @@ describe('createClaudeGoalWorkStateSource', () => {
   it.each([true, false])('joins the R58 pre-echo sentinel only through its native parent identity (matching: %s)', matching => {
     const admitted: SessionWorkStateV1[] = [];
     const source = createClaudeGoalWorkStateSource({ backendId: 'claude', getCurrentClaudeSessionId: () => 's1',
-      publishWorkStateSnapshot(snapshot, afterAdmission) { if (afterAdmission) admitted.push(snapshot); } });
+      publishWorkStateSnapshot(snapshot, control) { if (control === 'set') admitted.push(snapshot); } });
     source.beginGoalCommandObservation('sdk-command');
     source.recordGoalSetIntent();
     source.observeTranscriptMessage({ type: 'attachment', uuid: 'native-sentinel', sessionId: 's1',
@@ -51,11 +51,31 @@ describe('createClaudeGoalWorkStateSource', () => {
       status: 'active', title: 'R58 objective', vendorRef: 'native-sentinel',
     })] })] : []);
   });
+  it.each([
+    { name: 'as set when its own echo follows', parentUuid: 'goal-row', controls: ['set'] },
+    { name: 'as found when another echo follows', parentUuid: 'other-row', controls: [undefined] },
+    { name: 'as found when no echo ever comes', parentUuid: null, controls: [undefined] },
+  ])('publishes a Goal that Claude wrote before the echo of its command only once, $name', ({ parentUuid, controls }) => {
+    const publications: Array<{ title: string | undefined; control: 'set' | 'clear' | undefined }> = [];
+    const source = createClaudeGoalWorkStateSource({ backendId: 'claude', getCurrentClaudeSessionId: () => 's1',
+      publishWorkStateSnapshot(snapshot, control) { publications.push({ title: snapshot.items[0]?.title, control }); } });
+    source.beginGoalCommandObservation('sdk-command');
+    source.recordGoalSetIntent();
+    source.observeTranscriptMessage({ type: 'attachment', uuid: 'goal-row', sessionId: 's1',
+      attachment: { type: 'goal_status', sentinel: true, met: false, condition: 'Sell the planters' } });
+    // In an empty conversation Claude lists its commands only now.
+    source.observeTranscriptMessage({ type: 'system', sessionId: 's1', slash_commands: ['goal'] });
+    // Saving the Goal here would leave the conditions of the same command nothing to be saved with.
+    expect(publications).toEqual([]);
+    if (parentUuid) source.observeTranscriptMessage({ type: 'user', uuid: 'sdk-command', sessionId: 's1', parentUuid });
+    source.beginGoalCommandObservation(null);
+    expect(publications).toEqual(controls.map(control => ({ title: 'Sell the planters', control })));
+  });
   it('publishes one fresh receipt after the exact command echo when its sentinel preceded that echo', () => {
-    const publications: Array<{ snapshot: SessionWorkStateV1; admitted: boolean }> = [];
+    const publications: Array<{ snapshot: SessionWorkStateV1; control: 'set' | 'clear' | undefined }> = [];
     const source = createClaudeGoalWorkStateSource({
       backendId: 'claude', getCurrentClaudeSessionId: () => 's1', now: () => 1000,
-      publishWorkStateSnapshot: (snapshot, admitted = false) => { publications.push({ snapshot, admitted }); },
+      publishWorkStateSnapshot: (snapshot, control) => { publications.push({ snapshot, control }); },
     });
     source.observeTranscriptMessage({ type: 'system', sessionId: 's1', slash_commands: ['goal'] });
     source.recordGoalSetIntent();
@@ -68,13 +88,13 @@ describe('createClaudeGoalWorkStateSource', () => {
     source.observeTranscriptMessage({ type: 'assistant', sessionId: 's1', message: { stop_reason: 'end_turn', usage: { output_tokens: 7 } } });
     source.observeTranscriptMessage({ type: 'user', sessionId: 's1', uuid: 'another-command' });
     source.observeTranscriptMessage(goalRow('before-exact-echo'));
-    expect(publications.some(publication => publication.admitted)).toBe(false);
+    expect(publications.some(publication => publication.control === 'set')).toBe(false);
     source.observeTranscriptMessage({ type: 'user', sessionId: 's1', uuid: 'this-command' });
     source.observeTranscriptMessage(goalRow('foreign-after-echo', 'other-session'));
     source.observeTranscriptMessage(goalRow('fresh-after-echo'));
     source.observeTranscriptMessage(goalRow('later-unchanged-check'));
-    expect(publications.filter(publication => publication.admitted)).toEqual([
-      { admitted: true, snapshot: expect.objectContaining({ items: [expect.objectContaining({
+    expect(publications.filter(publication => publication.control === 'set')).toEqual([
+      { control: 'set', snapshot: expect.objectContaining({ items: [expect.objectContaining({
         vendorRef: 'fresh-after-echo', status: 'active', title: 'Reach it', tokensUsed: 7,
       })] }) },
     ]);
@@ -385,6 +405,23 @@ describe('createClaudeGoalWorkStateSource — live usage accumulation (G-3/E)', 
     // The parent's own completed turn: only ITS 600 tokens are the parent's to bill.
     source.observeTranscriptMessage(assistantWithUsage({ inputTokens: 500, outputTokens: 100, endTurn: true }));
     expect(goalItem(published[published.length - 1])).toMatchObject({ tokensUsed: 600 });
+  });
+
+  it('checkpoints only parent usage when SDK subagent messages share the stream', () => {
+    const { source, published } = createUsageSource();
+    source.observeTranscriptMessage(activeGoalAttachment({ uuid: 'goal-1', condition: 'Verify the configuration' }));
+    const afterGoal = published.length;
+    expect(afterGoal).toBeGreaterThan(0);
+    const assistant = (uuid: string, parentToolUseId: string | null, input: number, output: number, stopReason: string) => ({
+      type: 'assistant', uuid, session_id: SESSION_ID, parent_tool_use_id: parentToolUseId,
+      message: { role: 'assistant', stop_reason: stopReason, usage: { input_tokens: input, output_tokens: output } },
+    });
+    source.observeTranscriptMessage(assistant('parent-start', null, 2, 3, 'tool_use'));
+    source.observeTranscriptMessage(assistant('child-start', 'tool-1', 17, 13, 'tool_use'));
+    source.observeTranscriptMessage(assistant('child-end', 'tool-1', 19, 11, 'end_turn'));
+    source.observeTranscriptMessage(assistant('parent-end', null, 1, 1, 'end_turn'));
+
+    expect(published.slice(afterGoal).map(snapshot => goalItem(snapshot)?.tokensUsed)).toEqual([7]);
   });
 
   it('does not accumulate usage when there is no active goal', () => {

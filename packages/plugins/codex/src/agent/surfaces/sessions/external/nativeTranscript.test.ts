@@ -7,6 +7,7 @@ import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { describe, expect, it } from 'vitest';
 
 import { pageCodexNativeTranscript } from './nativeTranscript.js';
+import { pageCodexExternalSessionTranscript } from './transcriptSource.js';
 
 // Boundary: the native app-server JSON-RPC client. Paging, projection and the
 // unsupported-record diagnostic below it are the real owner code.
@@ -176,13 +177,67 @@ describe('pageCodexNativeTranscript', () => {
     { type: 'localAudio', path: '/repo/audio.wav' },
     { type: 'mention', name: 'README', path: '/repo/README.md' },
     { type: 'skill', name: 'review', path: '/repo/SKILL.md' },
-  ])('retains native $type user content through external history', async part => {
+  ])('keeps visible native $type user content in external history', async part => {
     const content = [{ type: 'text', text: 'Inspect this', text_elements: [] }, part];
     const page = await pageCodexNativeTranscript({ client: nativeClient([{ id: 'mixed', type: 'userMessage', content }]),
       home: '/codex-home', remoteSessionId: 'thread-1', direction: 'older', maxItems: 50, maxBytes: 512 * 1024 });
     expect(page.items).toHaveLength(1);
-    expect(page.items[0]?.raw).toMatchObject({ role: 'user', meta: { nativeContent: content } });
-    expect(JSON.stringify(page.items[0]?.raw.content)).not.toContain('cHJpdmF0ZQ==');
+    expect(page.items[0]?.raw).toEqual({ role: 'user', content: { type: 'text', text: expect.stringContaining('Inspect this') } });
+    expect(JSON.stringify(page.items[0]?.raw)).not.toContain('cHJpdmF0ZQ==');
+  });
+
+  it.each(['native', 'rollout'] as const)('pages marker quotations and media in %s history', async reader => {
+    const home = mkdtempSync(join(tmpdir(), 'happier-codex-quoted-marker-'));
+    const threadId = '019df7d4-a069-7480-9e09-9ef182d9fd10';
+    const marker = '<environment_context>';
+    const quoted = `The recorder prints "${marker}" here.`;
+    const reply = `"${marker}" starts the context record.`;
+    const nativeReply = `${reply}\uE200cite\uE202turn4view2\uE201`;
+    const image = { type: 'image', url: 'https://example.invalid/diagram.png' };
+    const nativeContent = [{ type: 'text', text: quoted }, image];
+    const harness = `${marker}\ncwd=/fixture\n</environment_context>`;
+    try {
+      const sessionDir = join(home, 'sessions', '2026', '03', '08');
+      mkdirSync(sessionDir, { recursive: true });
+      const rolloutFile = join(sessionDir, `rollout-2026-03-08T10-00-00-${threadId}.jsonl`);
+      const message = (role: 'user' | 'assistant', content: unknown[], second: number) => ({
+        type: 'response_item', timestamp: `2026-03-08T10:00:0${second}.000Z`, payload: { type: 'message', role, content },
+      });
+      writeFileSync(rolloutFile, [
+        { type: 'session_meta', timestamp: '2026-03-08T10:00:00.000Z', payload: { id: threadId, cwd: '/fixture' } },
+        message('user', [{ type: 'input_text', text: quoted }, { type: 'input_image', image_url: image.url }], 1),
+        message('user', [{ type: 'input_text', text: harness }], 2),
+        message('assistant', [{ type: 'output_text', text: nativeReply }], 3),
+      ].map(value => JSON.stringify(value)).join('\n') + '\n');
+
+      const client = nativeClient([
+        { id: 'question', type: 'userMessage', content: nativeContent },
+        { id: 'context', type: 'userMessage', content: [{ type: 'text', text: harness }] },
+        { id: 'reply', type: 'agentMessage', text: nativeReply },
+      ]);
+      const page = (cursor?: string) => {
+        const bounds = { direction: 'older' as const, remoteSessionId: threadId, maxItems: 50, maxBytes: 530, cursor };
+        return reader === 'native' ? pageCodexNativeTranscript({ ...bounds, home, client })
+          : pageCodexExternalSessionTranscript({ ...bounds, source: { kind: 'codexHome', home: 'user', homePath: home, rolloutPath: rolloutFile },
+            env: { CODEX_HOME: home } });
+      };
+      const newest = await page();
+      expect(newest.items.map(item => item.raw)).toMatchObject([
+        { role: 'agent', content: { data: { message: reply } } },
+      ]);
+      expect(newest.nextCursor).toBeTruthy();
+      const older = await page(newest.nextCursor!);
+      expect(older.items.map(item => item.raw)).toMatchObject([
+        { role: 'user', content: { text: expect.stringContaining(quoted) } },
+      ]);
+      // A rollout page may stop before scanning the session metadata at the head.
+      if (older.hasMore) {
+        expect(older.nextCursor).toBeTruthy();
+        const head = await page(older.nextCursor!);
+        expect(head.items).toEqual([]);
+        expect(head.hasMore).toBe(false);
+      }
+    } finally { rmSync(home, { recursive: true, force: true }); }
   });
 
   it('honors the 0.3 hard byte allowance for an indivisible record', async () => {

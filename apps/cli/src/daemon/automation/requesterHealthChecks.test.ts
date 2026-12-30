@@ -166,7 +166,11 @@ it.each(['removed', 'disposed'] as const)('stops when the last saved check is %s
   await vi.advanceTimersByTimeAsync(0);
   if (end === 'removed') f.owner.update('guest', new Map());
   else f.owner.dispose();
+  const reconnected = schedule();
+  reconnected.owner.update('guest', new Map());
   await vi.advanceTimersByTimeAsync(600_000);
   expect(home.dispatch).toHaveBeenCalledTimes(1);
+  expect(f.withdraw.mock.calls).toEqual([['guest']]);
   f.owner.dispose();
+  reconnected.owner.dispose();
 });

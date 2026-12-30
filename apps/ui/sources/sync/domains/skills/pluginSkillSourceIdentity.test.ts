@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { projectPluginSkillDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/skills';
+import { pluginSkillIdV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 import { createPluginSkillSourceIdentityPublication } from './pluginSkillSourceIdentity';
 import { PluginMachineExecutionOriginV1Schema } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
@@ -12,7 +13,8 @@ it('observes only selected plugin declarations while retaining changes to those 
         definition: { id: 'selected', directory: './selected' } });
     const unrelated = projectPluginSkillDeclarationV1({ pluginId: 'com.acme.skills', pluginVersion: '1.0.0',
         definition: { id: 'other', directory: './other' } });
-    const owner = createPluginSkillSourceIdentityPublication([selected.id]);
+    const skillId = pluginSkillIdV1({ pluginId: selected.pluginId, localId: selected.definition.id });
+    const owner = createPluginSkillSourceIdentityPublication([skillId]);
     const first = owner.publish({ ...EMPTY_PLUGIN_UI_PROJECTION, skillsById: { [selected.id]: selected } });
     expect(owner.publish({ ...EMPTY_PLUGIN_UI_PROJECTION, skillsById: { [selected.id]: selected, [unrelated.id]: unrelated } })).toBe(first);
     expect(owner.publish({ ...EMPTY_PLUGIN_UI_PROJECTION, skillsById: { [selected.id]: { ...selected, pluginVersion: '2.0.0' } } })).not.toBe(first);

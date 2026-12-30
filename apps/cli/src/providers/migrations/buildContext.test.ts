@@ -4,10 +4,13 @@ import { DEFAULT_PROVIDER_SETTINGS_V1, ProviderSettingsV1Schema } from '@happier
 import { ProviderContributionV1Schema } from '@happier-dev/protocol/providers/contributions';
 import { migrateLegacyAiLaunchProfilesV1 } from '@happier-dev/protocol/providers/migrations/legacyProfilesV1';
 
+import { getHistoricalBuiltInAiLaunchProfileV1 } from '@happier-dev/protocol/profiles/historicalCompatibilityV1';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 
-import { buildLegacyProfileMigrationContext } from './buildContext';
+import { buildLegacyProfileMigrationContext as buildContext } from './buildContext';
 import { MINIMAX_CN_PROVIDER_CONTRIBUTION, MINIMAX_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/minimax/src/provider/contribution';
+
+import { OPENAI_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/openai-models/src/provider/contribution';
 
 const contribution = ProviderContributionV1Schema.parse({
   v: 1,
@@ -52,7 +55,24 @@ const contribution = ProviderContributionV1Schema.parse({
 
 const registry = new Map([['happier.provider.deepseek/deepseek', { definition: contribution }]]);
 
+function buildLegacyProfileMigrationContext(input: Parameters<typeof buildContext>[0]) {
+  return buildContext({ processEnv: {}, ...input });
+}
+
 describe('buildLegacyProfileMigrationContext', () => {
+  it('keeps stock OpenAI available with the inherited key until there is a saved binding', () => {
+    const rawSettings = { favoriteProfiles: ['openai'] };
+    const input = { providerSettings: DEFAULT_PROVIDER_SETTINGS_V1,
+      authoringMemory: { lastUsedProfile: null }, processEnv: { OPENAI_API_KEY: 'machine-fixture' },
+      providersByContributionKey: new Map([['happier.provider.openai/openai', {
+        definition: ProviderContributionV1Schema.parse(OPENAI_PROVIDER_CONTRIBUTION),
+      }]]), allocatedConnectionIdsBySourceProfileId: { openai: 'pc-openai' }, migratedAt: 20,
+    };
+    expect(buildLegacyProfileMigrationContext({ ...input, rawSettings }).candidates).toEqual([]);
+    expect(buildLegacyProfileMigrationContext({ ...input, rawSettings: { ...rawSettings,
+      secretBindingsByProfileId: { openai: { OPENAI_API_KEY: 'saved-openai' } },
+    } }).candidates).toMatchObject([{ kind: 'connection', sourceProfileId: 'openai' }]);
+  });
   it('retains versioned source rows instead of reinterpreting them as legacy profiles', () => {
     const context = buildLegacyProfileMigrationContext({ providerSettings: DEFAULT_PROVIDER_SETTINGS_V1,
       rawSettings: { favoriteProfiles: ['deepseek'], profiles: [{ v: 99, id: 'deepseek', name: 'Future DeepSeek',
@@ -113,7 +133,8 @@ describe('buildLegacyProfileMigrationContext', () => {
       }],
     });
     const context = buildLegacyProfileMigrationContext({ providerSettings: DEFAULT_PROVIDER_SETTINGS_V1, authoringMemory: { lastUsedProfile: null },
-      rawSettings: { favoriteProfiles: [sourceProfileId] },
+      rawSettings: { favoriteProfiles: [sourceProfileId],
+        secretBindingsByProfileId: { [sourceProfileId]: { DEEPSEEK_AUTH_TOKEN: 'fixture-saved-key' } } },
       providersByContributionKey: new Map([[
         `happier.provider.${sourceProfileId}/${sourceProfileId}`,
         { definition },
@@ -140,7 +161,7 @@ describe('buildLegacyProfileMigrationContext', () => {
       })),
     });
     const context = buildLegacyProfileMigrationContext({ providerSettings: DEFAULT_PROVIDER_SETTINGS_V1, authoringMemory: { lastUsedProfile: null },
-      rawSettings: { favoriteProfiles: ['deepseek'] },
+      rawSettings: { favoriteProfiles: ['deepseek'], secretBindingsByProfileId: { deepseek: { DEEPSEEK_AUTH_TOKEN: 'fixture-saved-key' } } },
       providersByContributionKey: new Map([[
         'happier.provider.deepseek/deepseek',
         { definition: legacyDefaultContribution },
@@ -217,9 +238,26 @@ describe('buildLegacyProfileMigrationContext', () => {
     expect(context.pendingCustomProfileIds).toEqual(['company']);
   });
 
+  it.each([
+    { name: 'an unknown Machine', env: undefined },
+    { name: 'an alternate Machine endpoint', env: { DEEPSEEK_BASE_URL: 'https://machine-gateway.example.test/anthropic' } },
+  ])('keeps the original routing with $name', ({ env }) => {
+    const context = buildContext({
+      providerSettings: DEFAULT_PROVIDER_SETTINGS_V1,
+      authoringMemory: { lastUsedProfile: null },
+      rawSettings: { favoriteProfiles: ['deepseek'], secretBindingsByProfileId: { deepseek: { DEEPSEEK_AUTH_TOKEN: 'fixture-saved-key' } } },
+      providersByContributionKey: registry,
+      allocatedConnectionIdsBySourceProfileId: { deepseek: 'pc-deepseek' },
+      migratedAt: 20,
+      ...(env ? { processEnv: env } : {}),
+    });
+    expect(context.candidates).toEqual([]);
+  });
+
   it('migrates deterministic defaults to the verified replacement while preserving explicit retired aliases as stale', () => {
+    const rawSettings = { favoriteProfiles: ['deepseek'], secretBindingsByProfileId: { deepseek: { DEEPSEEK_AUTH_TOKEN: 'fixture-saved-key' } } };
     const implicit = buildLegacyProfileMigrationContext({ providerSettings: DEFAULT_PROVIDER_SETTINGS_V1, authoringMemory: { lastUsedProfile: null },
-      rawSettings: { favoriteProfiles: ['deepseek'] },
+      rawSettings,
       providersByContributionKey: registry,
       allocatedConnectionIdsBySourceProfileId: { deepseek: 'pc-deepseek' },
       migratedAt: 20,
@@ -233,7 +271,7 @@ describe('buildLegacyProfileMigrationContext', () => {
     });
 
     const explicit = buildLegacyProfileMigrationContext({ providerSettings: DEFAULT_PROVIDER_SETTINGS_V1, authoringMemory: { lastUsedProfile: null },
-      rawSettings: { favoriteProfiles: ['deepseek'] },
+      rawSettings,
       providersByContributionKey: registry,
       allocatedConnectionIdsBySourceProfileId: { deepseek: 'pc-deepseek' },
       processEnv: { DEEPSEEK_MODEL: 'deepseek-reasoner' },
@@ -252,6 +290,7 @@ describe('buildLegacyProfileMigrationContext', () => {
     const rawSettings = {
       favoriteProfiles: ['deepseek'],
       lastUsedProfile: 'deepseek',
+      secretBindingsByProfileId: { deepseek: { DEEPSEEK_AUTH_TOKEN: 'fixture-saved-key' } },
     };
     const context = buildLegacyProfileMigrationContext({ providerSettings: DEFAULT_PROVIDER_SETTINGS_V1, authoringMemory: { lastUsedProfile: null },
       rawSettings,
@@ -543,6 +582,27 @@ const miniMaxRegions = [
 ] as const;
 
 describe('MiniMax source defaults migration', () => {
+  it.each(miniMaxRegions)('moves the released stock $id model once the saved key is available', ({ id, prefix, contribution }) => {
+    const source = getHistoricalBuiltInAiLaunchProfileV1(id);
+    if (!source) throw new Error(`Missing historical preset ${id}`);
+    const context = buildLegacyProfileMigrationContext({
+      rawSettings: {
+        profiles: [source],
+        secretBindingsByProfileId: { [id]: { [`${prefix}_AUTH_TOKEN`]: 'same-minimax-secret' } },
+      },
+      providerSettings: DEFAULT_PROVIDER_SETTINGS_V1,
+      authoringMemory: { lastUsedProfile: null },
+      providersByContributionKey: new Map([[`happier.provider.minimax/${id}`, { definition: ProviderContributionV1Schema.parse(contribution) }]]),
+      allocatedConnectionIdsBySourceProfileId: { [id]: `pc-${id}` },
+      migratedAt: 20,
+    });
+    expect(context.candidates).toMatchObject([{
+      kind: 'connection', sourceProfileId: id,
+      selectedModel: { modelId: 'MiniMax-M3.1-Flash' },
+      secretBindings: { account: { apiKey: 'same-minimax-secret' } },
+    }]);
+  });
+
   it.each(miniMaxRegions)('imports an unpersisted $id built-in as Flash while retaining all catalog choices', ({ id, prefix, contribution }) => {
     const rawSettings = { favoriteProfiles: [id],
       secretBindingsByProfileId: { [id]: { [`${prefix}_AUTH_TOKEN`]: 'same-minimax-secret' } } };
@@ -572,7 +632,9 @@ describe('MiniMax source defaults migration', () => {
   });
 
   it.each(miniMaxRegions)('preserves explicit and completed $id model selections', ({ id, prefix, contribution }) => {
-    const input = { rawSettings: { favoriteProfiles: [id] }, authoringMemory: { lastUsedProfile: null },
+    const input = { rawSettings: { favoriteProfiles: [id],
+      secretBindingsByProfileId: { [id]: { [`${prefix}_AUTH_TOKEN`]: 'same-minimax-secret' } },
+    }, authoringMemory: { lastUsedProfile: null },
       providersByContributionKey: new Map([[`happier.provider.minimax/${id}`, { definition: ProviderContributionV1Schema.parse(contribution) }]]),
       allocatedConnectionIdsBySourceProfileId: { [id]: `pc-${id}` }, migratedAt: 20,
     };
@@ -594,7 +656,9 @@ describe('MiniMax source defaults migration', () => {
   });
 
   it.each(miniMaxRegions)('retains saved $id tier values and recognizes the historical source expression', ({ id, prefix, contribution }) => {
-    const rawSettings = { favoriteProfiles: [id], profiles: [{ id, name: 'Saved MiniMax',
+    const rawSettings = { favoriteProfiles: [id],
+      secretBindingsByProfileId: { [id]: { [`${prefix}_AUTH_TOKEN`]: 'same-minimax-secret' } },
+      profiles: [{ id, name: 'Saved MiniMax',
       environmentVariables: [
         ...contribution.legacyProfileMigrations[0]!.migratedEnvironmentVariables,
         { name: 'ANTHROPIC_DEFAULT_HAIKU_MODEL', value: 'MiniMax-M2.7' },

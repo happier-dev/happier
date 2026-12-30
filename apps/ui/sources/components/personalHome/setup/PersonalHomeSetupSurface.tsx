@@ -5,6 +5,9 @@ import { HappierDisclosureToggle } from '@happier-dev/plugin-ui/presentation';
 
 import type { SystemTaskRunState } from '@/components/systemTasks/types';
 import { presentActiveCliAcquisition } from '@/components/systemTasks/cliAcquisitionPresentation';
+import { PlanChecklistCard } from '@/components/systemTasks/planChecklist/PlanChecklistCard';
+import { projectReportedSteps } from '@/components/systemTasks/planChecklist/projectReportedSteps';
+import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteAccessibilityStatus';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
@@ -23,7 +26,7 @@ import {
 } from './PersonalHomeExistingRuntimeDecision';
 import { PersonalHomeDiagnosticDetails } from './PersonalHomeDiagnosticDetails';
 import { derivePersonalHomeSetupProgress } from './personalHomeSetupProgress';
-import { presentPersonalHomeSetup } from './personalHomeSetupPresentation';
+import { presentPersonalHomeSetup, presentPersonalHomeSetupStep } from './personalHomeSetupPresentation';
 
 const CONTENT_MAX_WIDTH = 520;
 /** The mark's room when no Loading host places the planet in it (the former setup mark's size). */
@@ -45,16 +48,19 @@ const styles = StyleSheet.create((theme) => ({
         ...Typography.variant('display'),
         textAlign: 'center',
     },
-    // While setup works, two lines are reserved so a changing status sentence never moves the mark above it.
     status: {
         ...Typography.variant('reading'),
         color: theme.colors.text.secondary,
         maxWidth: 400,
         textAlign: 'center',
     },
-    workingStatus: { minHeight: 44 },
+    steps: { width: '100%', maxWidth: RECOVERY_MAX_WIDTH, alignItems: 'center', gap: theme.space.s16 },
+    // While setup works, two lines are reserved so a download that starts or ends never moves the steps above it.
+    activity: { minHeight: 44, alignItems: 'center' },
     recovery: { width: '100%', maxWidth: RECOVERY_MAX_WIDTH, alignItems: 'center', gap: theme.space.s16 },
     actions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', alignItems: 'center', gap: theme.space.s10 },
+    // Tasks start and end between steps; the Details line keeps its room so the centred page stays still.
+    details: { alignSelf: 'stretch', minHeight: Typography.variant('meta').lineHeight, gap: theme.space.s16 },
     detailsPanel: { alignSelf: 'stretch' },
 }));
 
@@ -77,8 +83,9 @@ function focusAction(target: FocusableAction | null): void {
 
 /**
  * First-run Personal Home setup. Each state of the canonical bootstrap snapshot reads as itself:
- * setup working (the Loading planet in its progress ring), a choice (the question as the heading,
- * its answers as cards), a failure (what did not happen, why in human words, Retry), ready. The one
+ * setup working (the Loading planet in its progress ring, then the steps with where each stands), a
+ * choice (the question as the heading, its answers as cards), a failure (what did not happen, why in
+ * human words, the step it stopped at, Retry), ready. The one
  * "Technical details" disclosure holds the runtime's own words and reason code.
  */
 export const PersonalHomeSetupSurface = React.memo(function PersonalHomeSetupSurface(props: Readonly<{
@@ -101,7 +108,10 @@ export const PersonalHomeSetupSurface = React.memo(function PersonalHomeSetupSur
     const markSize = useLoadingMarkSize(MARK_FALLBACK_SIZE);
     const recoveryActionRef = React.useRef<FocusableAction | null>(null);
     const focusedRecoveryStateRef = React.useRef<string | null>(null);
-    const progress = derivePersonalHomeSetupProgress(props.snapshot);
+    const progress = React.useMemo(() => derivePersonalHomeSetupProgress(props.snapshot), [props.snapshot]);
+    const checklist = React.useMemo(() => projectReportedSteps(progress.steps.map(({ milestone, state }) => (
+        { key: milestone, state, title: presentPersonalHomeSetupStep(milestone) }
+    ))), [progress.steps]);
     const presentation = presentPersonalHomeSetup(props.snapshot);
     const acquisition = progress.working ? presentActiveCliAcquisition(props.activeTask) : null;
     const showsProgress = presentation.kind === 'working' || presentation.kind === 'ready';
@@ -117,6 +127,20 @@ export const PersonalHomeSetupSurface = React.memo(function PersonalHomeSetupSur
     // A choice is a question, not a fault: only working and failed setup carry Technical details.
     const hasDetails = choice === null && (props.activeTask != null || props.snapshot.detail != null || props.onOpenDetails != null);
     const status = acquisition?.status ?? presentation.status;
+    const showsSteps = choice === null && checklist.items.length > 0;
+    const runningStep = progress.steps.find((step) => step.state === 'running')?.milestone ?? null;
+    /** One live sentence: what goes on now while setup works, a question's line, an alert when it failed. */
+    const statusLine = (
+        <Text
+            testID="personal-home-bootstrap-phase"
+            {...(failure
+                ? { accessibilityRole: 'alert' as const, accessibilityLiveRegion: 'assertive' as const }
+                : { accessibilityLiveRegion: 'polite' as const })}
+            style={styles.status}
+        >
+            {status}
+        </Text>
+    );
 
     const recoveryFocusState = showSignedInDecision
         ? 'signed-in-home'
@@ -165,22 +189,30 @@ export const PersonalHomeSetupSurface = React.memo(function PersonalHomeSetupSur
                     <Text testID="personal-home-bootstrap-title" style={styles.title} accessibilityRole="header">
                         {presentation.title}
                     </Text>
-                    {/* One live sentence: a status while setup works or asks, an alert when it failed. */}
-                    <Text
-                        testID="personal-home-bootstrap-phase"
-                        {...(failure
-                            ? { accessibilityRole: 'alert' as const, accessibilityLiveRegion: 'assertive' as const }
-                            : { accessibilityLiveRegion: 'polite' as const })}
-                        style={[styles.status, showsProgress ? styles.workingStatus : null]}
-                    >
-                        {status}
-                    </Text>
-                    {acquisition?.downloadProgress ? (
-                        <Text testID="personal-home-bootstrap-download-progress" style={styles.status}>
-                            {acquisition.downloadProgress}
-                        </Text>
-                    ) : null}
+                    {showsProgress ? null : statusLine}
                 </View>
+
+                {showsSteps ? (
+                    <View style={styles.steps}>
+                        <PlanChecklistCard testID="personal-home-bootstrap-steps" phase="execute" variant="onboarding" {...checklist} />
+                        {showsProgress ? (
+                            <View style={styles.activity}>
+                                {statusLine}
+                                {acquisition?.downloadProgress ? (
+                                    <Text testID="personal-home-bootstrap-download-progress" style={styles.status}>
+                                        {acquisition.downloadProgress}
+                                    </Text>
+                                ) : null}
+                                {/* The list is read on demand; only the step that starts is announced. */}
+                                <PoliteAccessibilityStatus
+                                    statusTestID="personal-home-bootstrap-step-announcement"
+                                    transitionKey={runningStep ?? presentation.kind}
+                                    announcement={runningStep ? presentPersonalHomeSetupStep(runningStep) : ''}
+                                />
+                            </View>
+                        ) : null}
+                    </View>
+                ) : null}
 
                 {showExistingDecision ? (
                     <View style={styles.recovery}>
@@ -204,7 +236,7 @@ export const PersonalHomeSetupSurface = React.memo(function PersonalHomeSetupSur
                     </View>
                 ) : null}
 
-                {choice === null && (onFailureRetry || props.onUseAnotherHome || hasDetails) ? (
+                {choice === null && (onFailureRetry || props.onUseAnotherHome || hasDetails || showsProgress) ? (
                     <View testID={failure ? 'personal-home-bootstrap-failure' : undefined} style={styles.recovery}>
                         {onFailureRetry || props.onUseAnotherHome ? (
                             <View style={styles.actions}>
@@ -224,13 +256,17 @@ export const PersonalHomeSetupSurface = React.memo(function PersonalHomeSetupSur
                                 ) : null}
                             </View>
                         ) : null}
-                        {hasDetails ? (
-                            <PersonalHomeSetupDetails
-                                snapshot={props.snapshot}
-                                activeTask={props.activeTask}
-                                shownSummary={status}
-                                onOpenDetails={props.onOpenDetails}
-                            />
+                        {hasDetails || showsProgress ? (
+                            <View style={styles.details}>
+                                {hasDetails ? (
+                                    <PersonalHomeSetupDetails
+                                        snapshot={props.snapshot}
+                                        activeTask={props.activeTask}
+                                        shownSummary={status ?? ''}
+                                        onOpenDetails={props.onOpenDetails}
+                                    />
+                                ) : null}
+                            </View>
                         ) : null}
                     </View>
                 ) : null}

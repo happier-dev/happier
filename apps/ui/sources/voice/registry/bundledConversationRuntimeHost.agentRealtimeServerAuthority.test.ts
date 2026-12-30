@@ -95,6 +95,25 @@ describe('Agent-realtime voice RPCs keep the server they were bound to', () => {
     }
   });
 
+  it('refuses to replace an explicit History conversation with its target Session', async () => {
+    const target = agentSessionOn(homeA.id);
+    const history = createSessionFixture({ ...target, id: 'voice-history-conversation' });
+    storage.setState({ sessions: { [target.id]: target, [history.id]: history } });
+    const lease = createBundledConversationRuntimeHostLease();
+    try {
+      await expect(lease.host.resolveAgentRealtimeVoiceConversationBinding!({
+        provider: PROVIDER, agent: AGENT, controlSessionId: target.id, settings: {},
+        requestedTargetSessionAddress: { serverId: homeA.id, sessionId: target.id },
+        conversationSelection: {
+          kind: 'continue', conversationSessionAddress: { serverId: homeA.id, sessionId: history.id },
+        },
+      })).rejects.toMatchObject({ code: 'feature_unavailable' });
+      expect(network.requests).toEqual([]);
+    } finally {
+      lease.revoke();
+    }
+  });
+
   it('retires an unanswered inspection when its runtime is revoked', async () => {
     installSessionOn(homeA.id);
     network.setRpcResponder(async () => await new Promise(() => {}));

@@ -2,6 +2,8 @@ import * as React from 'react';
 
 import type { ScmBranchListEntry } from '@happier-dev/protocol/scm/branches';
 
+import { useMountedRef } from '@/hooks/ui/useMountedRef';
+
 import { sortScmBranchListEntries } from './sortScmBranchListEntries';
 
 export type RepoScmBranchListPhase = 'idle' | 'loading' | 'refreshing';
@@ -31,11 +33,10 @@ export function useRepoScmBranchList(input: Readonly<{
     });
     const [phase, setPhase] = React.useState<RepoScmBranchListPhase>('idle');
     const requestVersionRef = React.useRef(0);
-    const mountedRef = React.useRef(true);
+    const mountedRef = useMountedRef();
 
     React.useEffect(() => {
         return () => {
-            mountedRef.current = false;
             requestVersionRef.current += 1;
         };
     }, []);
@@ -71,7 +72,7 @@ export function useRepoScmBranchList(input: Readonly<{
                 setPhase('idle');
             }
         }
-    }, [fetch, onError, readSortedCached, ready]);
+    }, [fetch, mountedRef, onError, readSortedCached, ready]);
 
     React.useEffect(() => {
         if (!ready) {

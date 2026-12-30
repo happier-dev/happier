@@ -199,6 +199,7 @@ export function buildNewSessionAutomationHandoffSeed(params: Readonly<{
         target,
         machineId: null,
     });
+    if (projection === null) return { kind: 'incomplete', reason: 'selection_unrepresentable' };
     return {
         kind: 'ready',
         ...base,

@@ -134,8 +134,16 @@ describe('browser recording daemon routes', () => {
     });
     expect(await routes.listRecordingsForView({ browserSessionId: 'browser_session_1', viewId: 'view_1' })).toHaveLength(1);
 
+    const refused = await routes.stopRecording({
+      recordingId: started.recording.recordingId,
+      expectedView: { browserSessionId: 'other_session', viewId: 'view_1' },
+      navigationGenerationEnd: 8,
+    });
+    expect(refused).toMatchObject({ status: 'unavailable', reason: { code: 'browser_recording_missing' } });
+
     const stopped = await routes.stopRecording({
       recordingId: started.recording.recordingId,
+      expectedView: { browserSessionId: 'browser_session_1', viewId: 'view_1' },
       stoppedAtMs: 12_000,
       navigationGenerationEnd: 8,
       expiresAtMs: 20_000,

@@ -5,11 +5,10 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { TransferEndpointCandidateSchema } from '../machines/transfer/transferStream.js';
 import { WorkspaceSyncEntryExpectationV1Schema } from '../sessions/control/handoff/workspaceSyncSchemas.js';
 import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
-import { FilesystemEffectFailureDetailsV1Schema } from '../machines/filesystemFailure.js';
+import { FilesystemEffectFailureDetailsV1Schema, FILESYSTEM_WRITE_GUARD_ERROR_CODES } from '../machines/filesystemFailure.js';
 import { ManagedWorkspaceAddressV2Schema } from '../workspaces/workspaceRefV1.js';
-export { FilesystemEffectFailureDetailsV1Schema, type FilesystemEffectFailureDetailsV1 } from '../machines/filesystemFailure.js';
+export { FILESYSTEM_WRITE_GUARD_ERROR_CODES, FilesystemEffectFailureDetailsV1Schema, type FilesystemEffectFailureDetailsV1 } from '../machines/filesystemFailure.js';
 
-export const FILESYSTEM_WRITE_GUARD_ERROR_CODES = ['hash_mismatch', 'expected_file_missing', 'expected_file_absent'] as const;
 export type FilesystemWriteGuardErrorCode = typeof FILESYSTEM_WRITE_GUARD_ERROR_CODES[number];
 export function isFilesystemWriteGuardErrorCode(value: unknown): value is FilesystemWriteGuardErrorCode {
   return typeof value === 'string' && (FILESYSTEM_WRITE_GUARD_ERROR_CODES as readonly string[]).includes(value);
@@ -53,16 +52,35 @@ export const FilesystemWriteFileOutputSchema = lazyZodSchema(() => z.union([
   z.strictObject({ success: z.literal(true), hash: z.string().check(z.minLength(1)) }),
   FilesystemFailureSchema,
 ]));
+const filesystemDirectoryEntryType = () => z.enum(['file', 'directory', 'other']);
+const FilesystemDirectoryContinuationSchema = lazyZodSchema(() => z.strictObject({
+  type: filesystemDirectoryEntryType(), name: z.string().check(z.minLength(1)),
+}));
+export type FilesystemDirectoryContinuation = ReturnType<typeof FilesystemDirectoryContinuationSchema.parse>;
+
+const compareDirectoryNames = new Intl.Collator('en', { sensitivity: 'base' }).compare;
+
+export function compareFilesystemDirectoryPositions(left: FilesystemDirectoryContinuation, right: FilesystemDirectoryContinuation): number {
+  const folderFirst = Number(right.type === 'directory') - Number(left.type === 'directory');
+  if (folderFirst) return folderFirst;
+  const byName = compareDirectoryNames(left.name.normalize('NFKC'), right.name.normalize('NFKC'));
+  // Distinct filenames can collate equally. The raw name gives the cursor a strict position.
+  return byName || (left.name < right.name ? -1 : Number(left.name > right.name));
+}
+
 export const FilesystemDirectoryEntrySchema = lazyZodSchema(() => z.strictObject({
-  name: z.string(), type: z.enum(['file', 'directory', 'other']), size: z.optional(z.number()),
+  name: z.string(), type: filesystemDirectoryEntryType(), size: z.optional(z.number()),
   modified: z.optional(z.number()), gitIgnored: z.optional(z.boolean()),
 }));
 export const FilesystemListDirectoryInputSchema = lazyZodSchema(() => z.strictObject({
   ...filesystemRoot(), path: z.string().check(z.minLength(1)), includeGitIgnore: z.optional(z.boolean()),
+  // Omission is the legacy wire shape. Null opts into continuation on the first page.
+  continuation: z.optional(z.nullable(FilesystemDirectoryContinuationSchema)),
 }));
 export const FilesystemListDirectoryOutputSchema = lazyZodSchema(() => z.union([
   z.strictObject({ success: z.literal(true), entries: z.array(FilesystemDirectoryEntrySchema),
-    truncated: z.optional(z.boolean()), gitIgnoreAvailable: z.optional(z.boolean()) }),
+    truncated: z.optional(z.boolean()), gitIgnoreAvailable: z.optional(z.boolean()),
+    nextContinuation: z.optional(FilesystemDirectoryContinuationSchema) }),
   FilesystemFailureSchema,
 ]));
 export interface FilesystemTreeNode {
@@ -180,6 +198,15 @@ export const FileDownloadDestinationV1Schema = lazyZodSchema(() => z.strictObjec
 }));
 export const FileDownloadDestinationV1ProtocolSchema = projectZodProtocolSchema(FileDownloadDestinationV1Schema);
 export type FileDownloadDestinationV1 = z.infer<typeof FileDownloadDestinationV1Schema>;
+
+/** In-process acquisition input; streaming sources are opened once with the staging lifetime. */
+export type AcquiredFileDownloadInput = Readonly<{
+  name: string;
+  destination: FileDownloadDestinationV1;
+}> & (
+  | Readonly<{ bytes: Uint8Array }>
+  | Readonly<{ bytes: (signal: AbortSignal) => AsyncIterable<Uint8Array>; expectedSizeBytes?: number }>
+);
 
 export const FilesystemDownloadInputSchema = lazyZodSchema(() => z.strictObject({
   ...filesystemRoot(),

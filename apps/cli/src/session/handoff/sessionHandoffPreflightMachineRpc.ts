@@ -3,9 +3,9 @@ import { SessionHandoffCapabilityV3Schema, SessionHandoffExistingStateCheckRespo
 import { SessionRequesterHandoffPreflightBootstrapRpcRequestV1Schema, SessionRequesterHandoffWorkspaceCaptureRpcRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { SessionHandoffWorkspaceCaptureRequestV3 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { createRpcCallError, isRpcMethodNotAvailableError, isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
+import { createRpcCallError, isRpcError, isRpcMachineAdmissionUnavailable, isRpcMethodNotAvailableError, isRpcMethodNotFoundError, readMachineRpcFailureReply } from '@happier-dev/protocol/rpcErrors';
 
-import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readExternalActionHandoffControllerV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareExternalActionHandoffPreflightAuthorization, type ExternalActionHandoffAuthorizationRefusalReason,
   type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -69,9 +69,10 @@ export function createSessionHandoffPreflightMachineRpc(deps: Readonly<{
         const boundary = deps.authorization;
         const signer = boundary?.readSourceInstallation();
         const admission = root.binding.handoffAdmission;
-        if (!boundary || !signer || !admission || admission.sessionId !== input.request.sessionId
+        const controller = admission && readExternalActionHandoffControllerV1(admission);
+        if (!boundary || !signer || !admission || !controller || admission.sessionId !== input.request.sessionId
           || admission.sourceMachineId !== input.request.sourceMachineId || admission.targetMachineId !== input.request.targetMachineId
-          || signer.machineId !== admission.sourceMachineId || signer.installationId !== admission.sourceInstallationId
+          || signer.machineId !== controller.machineId || signer.installationId !== controller.installationId
           || ![admission.sourceMachineId, admission.targetMachineId].includes(input.machineId)
           || input.method !== RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET && input.machineId !== admission.targetMachineId) return sessionControlUnavailable('session.handoff.preflight.admission');
         let childRefusal: ExternalActionHandoffAuthorizationRefusalReason = 'construction_failed';
@@ -102,13 +103,16 @@ export function createSessionHandoffPreflightMachineRpc(deps: Readonly<{
           ...(externalAction ? { externalAction, authorityCeiling: 'account_automation' as const } : {}),
           ...(signal ? { signal } : {}),
         });
-        if (result && typeof result === 'object' && !('ok' in result)
-          && 'error' in result && typeof result.error === 'string') {
-          throw createRpcCallError({ error: result.error,
-            errorCode: 'errorCode' in result && typeof result.errorCode === 'string' ? result.errorCode : undefined });
-        }
+        signal?.throwIfAborted();
+        const failure = readMachineRpcFailureReply(result);
+        if (failure) throw failure;
         return result;
       } catch (error) {
+        signal?.throwIfAborted();
+        if (isRpcError(error) && isRpcMachineAdmissionUnavailable(error.rpcErrorCode, error.failureCause)) {
+          throw createRpcCallError({ error: 'Machine unavailable', errorCode: 'machine_unavailable',
+            failureCause: error.failureCause, effectAttempted: false });
+        }
         // A TARGET without capture also has no capture-required ingress rule;
         // its Sync phases keep their existing placement there.
         if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3
@@ -156,5 +160,8 @@ export async function admitSessionHandoffExistingState(input: Readonly<{
     error: 'The target could not verify existing session state. Turn session data transfer on.' };
   if (checked.data.ok) return null;
   if (checked.data.errorCode === 'handoff_existing_state_update_required' && !checked.data.error) return updateRequired();
+  if (checked.data.errorCode === 'existing_session_state_unsupported') {
+    return { ...checked.data, error: 'The destination cannot resume this Session from existing data. Turn on Transfer session data and try again.' };
+  }
   return { ...checked.data, error: checked.data.error ?? checked.data.errorCode };
 }

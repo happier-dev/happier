@@ -74,7 +74,7 @@ import { UsagePeriodSummaryWidget } from './UsagePeriodSummaryWidget';
 import { UsageCoachWidget } from './UsageCoachWidget';
 import { storage } from '@/sync/domains/state/storage';
 import { formatUsageObservedAt } from '@/sync/domains/usage/usageCalendarPresentation';
-import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionAccessFixture, createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { UsagePlanFitWidget } from './UsagePlanFitWidget';
@@ -924,6 +924,48 @@ describe('Work and Coach widget bodies', () => {
     expect(claims).not.toContain(t('usage.board.work.noOutcome'));
     if (linked) expect(claims).toContain('Retry relay handshake');
   });
+  it('keeps witnessed PRs and branch rows while an unread Machine leaves other outcomes unknown', async () => {
+    const rows = [
+      contribution('linked', 's1', 't1'),
+      { ...contribution('branch', 's2', 't2'), projectKey: 'p2', machineId: 'offline' },
+    ];
+    const work = allocateFixtureWork({ contributions: rows, evidence: [evidence('s1', 't1', 2493)],
+      branchEvidence: [{ sessionId: 's2', turnId: 't2', repositoryKey: 'second-repo', checkpointRef: 'checkpoint/s2/t2',
+        checkpointCommitSha: 'a'.repeat(40), commitSha: 'b'.repeat(40), attributionScope: 'no_happier_checkpoint_overlap_observed',
+        branch: { ref: 'refs/heads/branch-only', headSha: 'c'.repeat(40) } }] });
+    for (const complete of [false, true]) {
+      const shown = withFixtureWorkAccounting({ ...slice, work,
+        workSummary: projectUsageWorkSummary(work.outcomes, complete, { work, contributions: rows }),
+        sources: [...slice.sources.filter(source => source.source !== 'work'), complete
+          ? { source: 'work' as const, status: 'available' as const }
+          : { source: 'work' as const, status: 'partial' as const, unreadSessions: { machine_unavailable: 1 } }],
+      });
+      const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'large',
+        footprint: { columns: 2, columnSpan: 2, rowSpan: 2, width: 'full', height: 'regular' },
+        geometry: { width: 1100, height: 600 } }}>
+        <UsageProjectLedgerWidget {...props} slice={shown} id="usage_project_ledger" testID="coverage-ledger" />
+        <UsageSessionValueWidget {...props} slice={shown} id="usage_session_value" testID="coverage-value" />
+        <UsageWorkAutopsy {...props} slice={shown} id="usage_session_value" testID="coverage-autopsy"
+          query={normalizeUsageQuery({ ...query, session: 's2' })} />
+      </WidgetPresentationProvider>);
+      const table = screen.findAllByType(HappierDataTable).find(node => node.props.testID === 'coverage-ledger.projects')!;
+      const prColumn = table.props.columns.findIndex((column: { label: string }) => column.label === t('usage.board.work.linkedPrs'));
+      expect(prColumn).toBeGreaterThanOrEqual(0);
+      expect.soft(table.props.rows[0][prColumn]).toBe(1);
+      expect.soft(table.props.rows[1][prColumn]).toBe(complete ? 0 : '—');
+      expect.soft(table.props.totalRow[0]).toContain(complete ? t('usage.board.work.allProjects') : t('usage.board.work.workPartialTitle'));
+      expect.soft(screen.getTextContent()).toContain('branch-only');
+      expect.soft(screen.getTextContent().includes(t('usage.board.work.noOutcome'))).toBe(complete);
+      const unlinked = screen.findAllByType(RankedRows).find(node => node.props.rows.some((row: { id: string }) => row.id === 's2'));
+      expect.soft(unlinked?.props.label === t('usage.board.work.unlinkedTitle')).toBe(complete);
+      expect.soft(unlinked?.props.rows.some((row: { id: string }) => row.id === 's2')).toBe(true);
+      const autopsy = screen.findByTestId('coverage-autopsy.summary');
+      expect.soft(autopsy !== null).toBe(true);
+      expect.soft(screen.getTextContent().split(t('usage.board.work.unlinkedTitle')).length - 1).toBe(complete ? 2 : 0);
+      await screen.unmount();
+    }
+  });
+
   it('leads a Project’s Sessions with the largest six behind Show all · n and keeps the Project total (acceptance r224 #48)', async () => {
     const rows = Array.from({ length: 10 }, (_, index) => ({ ...contribution(`c${index}`, `s${index}`, `t${index}`),
       tokens: { ...tokens, total: 10 + index } }));
@@ -2108,7 +2150,8 @@ describe('Work and Coach widget bodies', () => {
     expect(text).toContain('Turn 1');
     // The row for usage with no turn opens like every other row title (acceptance 1122 Session page).
     expect(text).toContain(`${t('usage.board.work.reason_missing_turn').charAt(0).toLocaleUpperCase()}${t('usage.board.work.reason_missing_turn').slice(1)}`);
-    expect(text.toLowerCase()).toContain('waiting for your approval');
+    expect(text).toMatch(/Waited .+ for your approval/);
+    expect(text.toLowerCase()).not.toContain('waiting for your approval');
     expect(text).not.toContain('["s1","t1"]');
     expect(text).not.toContain('b'.repeat(40));
     expect(screen.findByTestId('value.autopsy.summary')).toBeTruthy();
@@ -3278,15 +3321,54 @@ describe('Work and Coach widget bodies', () => {
       const planned = resolveUsagePageAggregation({ queries: [planQuery], nowMs: now, quota: { status: 'available', value: [quota] },
         howYouWork: [{ query: planQuery, asOfMs: now, detail: { status: 'partial', facts: [], permissions: [], acceptedInputs: [] } }],
       }, bundledUsageModelPriceCatalog).results[0]!;
-      const screen = await renderScreen(<UsageCoachWidget {...props} query={planQuery} slice={{ ...planned, accounting: slice.accounting }}
-        id="usage_coach" testID="coach" />);
+      const serverId = actionHome!.homes.work!.id;
+      const widget = <UsageCoachWidget {...props} serverId={serverId} query={planQuery} slice={{ ...planned, accounting: slice.accounting }}
+        id="usage_coach" testID="coach" />;
+      const screen = await renderScreen(widget);
       const line = screen.findHostByTestId('coach.finding.unused_allowance.meta')!.children.join('');
       // Half the week used 20%, so 60% is left when it resets.
-      expect(line).toContain(`60% ${t('usage.board.coach.metric_unused_allowance_share')}`);
-      expect(line.split(' · ')).toHaveLength(3);
-      expect(line).toContain('3d 12h');
+      const [account, forecast] = line.split(' · ');
+      expect(account).toBeTruthy();
+      expect(forecast).toContain('60%');
+      expect(forecast).toContain('3d 12h');
       expect(screen.findAllHostsByTestId('coach.finding.unused_allowance.nextStep')).toHaveLength(1);
       expect(screen.getTextContent()).toContain(t('usage.board.coach.firstUseAction'));
+      expect(screen.findByTestId('coach.finding.unused_allowance.sessions.waiting')).toBeNull();
+      const open = (id: string, title: string, accountId: string, updatedAt: number, waiting = false) => createSessionFixture({
+        id, serverId, updatedAt, meaningfulActivityAt: updatedAt,
+        ...(waiting ? { active: true, activeAt: updatedAt,
+          agentState: { requests: { approval: { kind: 'permission', tool: 'Bash', arguments: {}, createdAt: updatedAt } } } } : {}),
+        metadata: { path: '/repo', host: 'local', flavor: 'codex', summary: { text: title, updatedAt },
+          connectedServices: { v: 2, bindingsByServiceId: {
+            'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: accountId },
+          } },
+          sessionWorkStateV1: { v: 1, backendId: 'codex', updatedAt,
+            items: [{ id: 'goal', kind: 'goal', origin: 'happier', title: 'Release checklist', status: 'active', updatedAt }] } },
+      });
+      await act(async () => storage.getState().applySessions([
+        open('waiting', 'Review the migration', 'work', now - 60, true),
+        open('recent', 'Finish the checklist', 'work', now - 10),
+        open('older', 'Update the guide', 'work', now - 20),
+        open('fourth', 'Check the fixtures', 'work', now - 80),
+        open('different-plan', 'A different plan', 'personal', now - 5),
+        { ...open('shared', 'A shared Session', 'work', now - 3), accessLevel: 'view', access: createSessionAccessFixture('view') },
+      ]));
+      const text = screen.getTextContent();
+      expect.soft(text).toContain('Review the migration');
+      expect.soft(text).toContain('Finish the checklist');
+      expect.soft(text).toContain('Update the guide');
+      expect.soft(text).not.toContain('Check the fixtures');
+      expect.soft(text).not.toContain('A different plan');
+      expect.soft(text).not.toContain('A shared Session');
+      expect.soft(text.indexOf('Review the migration')).toBeLessThan(text.indexOf('Finish the checklist'));
+      expect.soft(text.indexOf('Finish the checklist')).toBeLessThan(text.indexOf('Update the guide'));
+      expect.soft(text.indexOf('Update the guide')).toBeLessThan(text.indexOf(t('usage.board.coach.firstUseAction')));
+      expect.soft(text).toContain(t('session.transcriptNavigation.waitingForYou'));
+      expect.soft(text).toContain(t('usage.board.coach.sessionGoalOpen'));
+      await screen.pressByTestIdAsync('coach.finding.unused_allowance.sessions.recent');
+      const href = new URL(String(vi.mocked(router.push).mock.calls.at(-1)?.[0]), 'https://usage-work-controls.test');
+      expect(href.pathname).toBe('/session/recent');
+      expect(href.searchParams.get('serverId')).toBe(serverId);
     } finally { clock.mockRestore(); }
   });
 

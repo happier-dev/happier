@@ -1,9 +1,10 @@
 import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -12,7 +13,8 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainSessionCurrentProjectionRecordFixture, createPlainV2SessionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -22,6 +24,8 @@ import { flushHookEffects, renderHook } from '@/dev/testkit';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 const machineMethods: string[] = [];
+const guestStartSessionId = 'guest-start-session';
+let guestStartCipher: NonNullable<ReturnType<import('@/sync/encryption/encryption').Encryption['getSessionEncryption']>> | undefined;
 const attachedReadBoundary: { code: string; result?: unknown; beforeReply?: () => Promise<void> } = { code: 'target_unavailable' };
 // Only the external Socket.IO SDK transport is synthetic. Scoped Account,
 // Machine setup/reachability, RPC envelopes and response correlation stay real.
@@ -40,6 +44,14 @@ installDisconnectedServerSocketBoundary(socket => {
             return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, {
                 ok: false, errorCode: 'plugin_exec_native_launch_unavailable', error: 'Native launch preparation unavailable',
             }, request.callId) };
+        }
+        if (payload.method === `${guestStartSessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1}`) {
+            if (!guestStartCipher) throw new Error('Missing guest Session cipher');
+            const content = { mode: 'e2ee' as const, cipher: guestStartCipher };
+            const request = await socketRpcCodec.decodeRequestParams(content, payload.params, payload.method);
+            return { ok: true, result: await socketRpcCodec.encodeResponse(
+                content, refuseActionOnSessionWithoutRequesterSignInV1(), request.callId,
+            ) };
         }
         if (payload.method.startsWith('retained-session:execution.run.')) {
             await attachedReadBoundary.beforeReply?.();
@@ -75,7 +87,7 @@ const { sessionExecutionRunGet, sessionExecutionRunList, sessionExecutionRunWait
 
 beforeEach(async () => { await homes.reset(); machineMethods.length = 0;
     attachedReadBoundary.code = 'target_unavailable'; attachedReadBoundary.result = undefined; attachedReadBoundary.beforeReply = undefined; });
-afterEach(() => standardCleanup());
+afterEach(() => { guestStartCipher = undefined; return standardCleanup(); });
 
 it.each([true, false])('admits attached Voice once through the signed Account front door: approval=%s', async canApproveRequests => {
     await loadSyncSingletonForTests();
@@ -107,11 +119,91 @@ it.each([true, false])('admits attached Voice once through the signed Account fr
     expect(machineMethods).not.toContain('voice-session:execution.run.ensureOrStart');
 });
 
-it('carries the mounted conversation draft through the signed Account front door', async () => {
+it.each(['attached', 'detached'] as const)('cancels the exact %s Side Question response through the signed Account front door', async scope => {
+    await loadSyncSingletonForTests();
+    const serverId = await homes.addHome({ name: 'Side Question Cancel', serverUrl: 'https://side-question-cancel.test',
+        serverIdentityId: 'srv_side_question_cancel', accountId: 'requester', currentAccount: true });
+    const sessionId = scope === 'attached' ? 'side-question-session' : null;
+    const input = { sessionId, runId: 'question-run', occurrenceId: 'current-occurrence',
+        turnId: 'current-turn', sideQuestion: true };
+    if (sessionId) {
+        const metadata = { machineId: 'machine', path: '/repo', host: 'question.test', homeDir: '/home/test' };
+        const session = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata });
+        homes.answer(serverId, `/v2/sessions/${sessionId}`, { body: { session } });
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId, metadata, active: true })]);
+    }
+    const response = { ok: true, status: 'requested', runId: input.runId, occurrenceId: input.occurrenceId, turnId: input.turnId };
+    const boundary = await answerExternalActionAccountForHome(homes, serverId, {
+        machineId: 'machine', ...(sessionId ? { sessionId } : {}), actionId: 'execution.run.cancel_turn', tokenEpoch: 0,
+        execute(request, context) {
+            expect(request).toEqual(input);
+            expect(context.authorization.binding).toMatchObject({ accountId: 'requester', actionId: 'execution.run.cancel_turn' });
+            return response;
+        },
+    });
+    homes.answer(serverId, 'GET /v1/machines', { body: [boundary.machine] });
+    const result = await createFrontDoorActionExecute(createDefaultActionExecutor())('execution.run.cancel_turn', input,
+        { serverId, surface: 'ui', actionCaller: { kind: 'host' }, executionRunTargetMachineId: 'machine' });
+    expect(result).toMatchObject({ ok: true, result: response });
+    expect(machineMethods).not.toContain(`${sessionId ?? 'machine'}:${SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1}`);
+});
+
+it.each(['accepted', 'refused'] as const)('presents %s Side Question promotion through the signed Account front door', async outcome => {
+    await loadSyncSingletonForTests();
+    const serverId = await homes.addHome({ name: 'Side Question promotion', serverUrl: 'https://side-question-promotion.test',
+        serverIdentityId: 'srv_side_question_promotion', accountId: 'requester', currentAccount: true });
+    const sessionId = 'side-question-session';
+    const runId = 'answered-run';
+    const { SIDE_QUESTION_PROMOTE_ACTION_ID } = await import('@happier-dev/protocol/actions/actionIds');
+    const { ActionExecuteFailureSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+    const metadata = { machineId: 'machine', path: '/repo', host: 'question.test', homeDir: '/home/test' };
+    const session = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata });
+    homes.answer(serverId, `/v2/sessions/${sessionId}`, { body: { session } });
+    const boundary = await answerExternalActionAccountForHome(homes, serverId, {
+        machineId: 'machine', sessionId, actionId: 'execution.run.action', tokenEpoch: 0,
+        failure: result => ActionExecuteFailureSchema.safeParse(result).data ?? null,
+        execute(input, context) {
+            expect(input).toMatchObject({ sessionId, runId, actionId: SIDE_QUESTION_PROMOTE_ACTION_ID });
+            expect(context.invocation).toMatchObject({ surface: 'ui', authority: 'present_user', caller: { kind: 'host' } });
+            return outcome === 'accepted'
+                ? { ok: true, result: { runId, promoted: true } }
+                : { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' };
+        },
+    });
+    homes.answer(serverId, 'GET /v1/machines', { body: [boundary.machine] });
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId, metadata, active: true })]);
+    const { promoteSessionSideQuestion } = await import('@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionActions');
+    const { openSessionSideQuestion, readSessionSideQuestionState } = await import('@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionUiState');
+    const target = { scope: { serverId, accountId: 'requester' }, sessionId };
+    openSessionSideQuestion(target, { runId, sidechainId: 'private-answer', question: 'Why?' });
+    const openDetails = vi.fn();
+    const result = await promoteSessionSideQuestion(target, runId, {
+        execute: createFrontDoorActionExecute(createDefaultActionExecutor()),
+    }, openDetails, () => true);
+    if (outcome === 'accepted') {
+        expect(result).toMatchObject({ ok: true, result: { ok: true, result: { runId, promoted: true } } });
+        expect(openDetails).toHaveBeenCalledWith(runId);
+        expect(readSessionSideQuestionState(target).presentation).toBe('dismissed');
+    } else {
+        expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_not_found', error: 'Not found' });
+        expect(openDetails).not.toHaveBeenCalled();
+        expect(readSessionSideQuestionState(target)).toMatchObject({ presentation: 'open', run: { runId } });
+        const { resolveActionExecutionErrorMessage } = await import('./resolveActionExecutionFailureMessage');
+        expect(resolveActionExecutionErrorMessage(result, 'Generic promotion failure')).toBe('Not found');
+    }
+});
+
+it.each([
+    { kind: 'session' as const, sessionId: 'guest-session', draftCorrelationId: 'my-conversation' },
+    { kind: 'discussion' as const, serverId: 'srv_conversation_admission', discussionId: 'discussion', messageIds: ['message'], draftCorrelationId: 'my-conversation' },
+])('carries the mounted $kind conversation draft through the signed Account front door', async launchOrigin => {
     const serverId = await homes.addHome({ name: 'Conversation admission', serverUrl: 'https://conversation-admission.test',
         serverIdentityId: 'srv_conversation_admission', accountId: 'requester', currentAccount: true });
     const sessionId = 'guest-session';
-    const launchOrigin = { kind: 'session' as const, sessionId, draftCorrelationId: 'my-conversation' };
     const boundary = await answerExternalActionAccountForHome(homes, serverId, {
         machineId: 'machine', actionId: 'execution.run.start', tokenEpoch: 0,
         execute(input) {
@@ -128,6 +220,62 @@ it('carries the mounted conversation draft through the signed Account front door
         instructions: 'A question for my Session.', launchOrigin, permissionMode: 'read_only',
     }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, exactMachineId: 'machine' }))
         .resolves.toMatchObject({ runId: 'conversation' });
+});
+
+it.each(['accept', 'decline'] as const)('uses the child Run review for a Side Question: %s', async decision => {
+    await loadSyncSingletonForTests();
+    const homeId = 'srv_side_question_review';
+    const serverId = await homes.addHome({ name: 'Side Question Review', serverUrl: 'https://side-question-review.test',
+        serverIdentityId: homeId, accountId: 'requester', currentAccount: true });
+    const sessionId = 'side-question-session';
+    const machineId = 'machine';
+    const actionId = 'execution.run.start';
+    const metadata = { machineId, path: '/repo', host: 'question.test', homeDir: '/home/test', flavor: 'codex' };
+    const session = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata });
+    homes.answer(serverId, `/v2/sessions/${sessionId}`, { body: { session } });
+
+    const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+    const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
+    const { ActionExecuteFailureSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+    const launch = vi.fn(async () => ({ runId: 'mine', callId: 'call', sidechainId: 'side' }));
+    const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } });
+    const receiver = createActionExecutor({ readActionsSettings: () => settings, executionRunStart: launch });
+    const requests: string[] = [];
+    const boundary = await answerExternalActionAccountForHome(homes, serverId, {
+        machineId, sessionId, actionId, tokenEpoch: 0,
+        failure: result => ActionExecuteFailureSchema.safeParse(result).data ?? null,
+        async execute(input, { invocation, envelope }) {
+            requests.push(envelope.requestId!);
+            expect(input).toMatchObject({ sessionId, intent: 'side_question', instructions: 'Why?' });
+            const answer = await receiver.execute(actionId, input, {
+                runtimeAccountId: 'requester', serverId: homeId, serverIdentityId: homeId,
+                surface: invocation.surface, authority: invocation.authority, actionCaller: invocation.caller,
+                actionRequestId: envelope.requestId, externalActionTarget: envelope.target,
+                ...(invocation.presentUserConfirmation ? { presentUserConfirmation: invocation.presentUserConfirmation } : {}),
+            });
+            return answer.ok ? answer.result : answer;
+        },
+    });
+    homes.answer(serverId, 'GET /v1/machines', { body: [boundary.machine] });
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId, metadata, active: true })]);
+    const present = vi.fn(async () => decision === 'accept');
+    const executor = createDefaultActionExecutor({ presentUserActionConfirmation: present });
+    const answer = await createFrontDoorActionExecute(executor)('subagents.side_question.start',
+        { sessionId, question: 'Why?' },
+        { serverId, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+    expect(present).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ actionId,
+        preview: expect.objectContaining({ actionId, actionArgs: expect.objectContaining({ intent: 'side_question' }) }) }));
+    if (decision === 'accept') {
+        expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true, result: { runId: 'mine', callId: 'call', sidechainId: 'side' } });
+        expect(launch).toHaveBeenCalledTimes(1);
+        expect(new Set(requests).size).toBe(2);
+    } else {
+        expect(answer).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+        expect(launch).not.toHaveBeenCalled();
+        expect(requests).toHaveLength(1);
+    }
 });
 
 it("asks about another person's stopped Session on the reader's own computer, with their ready Agent", async () => {
@@ -174,6 +322,16 @@ it("asks about another person's stopped Session on the reader's own computer, wi
     expect(machineMethods.filter(method => method.startsWith('their-computer:') || method.startsWith('their-session:'))).toEqual([]);
     expect(homes.requests.filter(request => request.method !== 'GET' && /^\/v[12]\/sessions\/their-session(?:[/?]|$)/.test(request.path)))
         .toEqual([]);
+
+    homes.answer(serverId, 'POST /v1/actions/agents.models.list', { select: input => {
+        const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(input);
+        const refusal = projectExternalActionHttpError('requester_account_context_unavailable', request.envelope.requestId);
+        return { status: refusal.statusCode, body: refusal.payload };
+    } });
+    await expect(createFrontDoorActionExecute()('subagents.side_question.start',
+        { sessionId: 'their-session', question: 'What changed?' }, { serverId, surface: 'ui', actionCaller: { kind: 'host' } }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'requester_account_context_unavailable' });
+    expect(starts).toHaveLength(1);
 
     // Another person's computer never holds the reader's keys: it can answer about a plain Session only.
     const { chooseSharedSessionQuestionMachine } = await import('./sharedSessionSideQuestion');
@@ -423,6 +581,135 @@ it.each((['send', 'ensure'] as const).flatMap(operation =>
         : scenario === 'uncertain' ? 'outcome_unknown' : 'project_requester_credentials_unavailable' });
     expect(homes.requestsFor(`/v1/actions/${actionId}`)).toHaveLength(scenario === 'foreign-root' ? 0 : 1);
     expect(machineMethods).toEqual(['machine:capabilities.describe']);
+});
+
+it.each(['named Provider', 'Session selection'] as const)('starts an attached Run as a Full encrypted guest using %s', async selection => {
+    await loadSyncSingletonForTests();
+    const secret = new Uint8Array(32).fill(17);
+    const credentials = { token: createAccountTokenForTests('requester', { currentAccount: true }),
+        secret: encodeBase64(secret).replace(/=+$/, '') };
+    const serverId = await homes.addHome({
+        name: 'Guest Run start', serverUrl: 'https://guest-run-start.test',
+        serverIdentityId: 'srv_guest_run_start', accountId: 'requester', currentAccount: true,
+        accountEncryptionMode: 'e2ee', credentials,
+    });
+    homes.answer(serverId, '/v1/account/encryption/currentness', {
+        body: { ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials), pqEnrollmentAvailable: true },
+    });
+    const { Encryption } = await import('@/sync/encryption/encryption');
+    const encryption = await Encryption.create(secret);
+    const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+    const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+    const { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
+        ProviderConnectionsCatalogV1Schema, sealProviderConnectionsContentV1 } = await import('@happier-dev/protocol/providers/connections/connectionRowsV1');
+    const sealing = { material: { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(secret) },
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), randomBytes: nacl.randomBytes };
+    const { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+    homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', coverage: 'complete', rows: [] } });
+    const providerId = 'pc_guest';
+    const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+        connections: [{ v: 1, id: providerId, source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
+            role: 'named', displayName: 'Guest Provider', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+        machineGrants: [{ v: 1, connectionId: providerId, machineId: 'machine', connectionSecurityFingerprint: 'fixture',
+            endpointSetFingerprint: 'fixture', confirmedAt: 1 }],
+    });
+    homes.answer(serverId, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, { body: { status: 'present', revision: 1,
+        content: sealProviderConnectionsContentV1({ mode: 'e2ee', catalog, ...sealing }) } });
+    const sessionId = guestStartSessionId;
+    const dataKey = new Uint8Array(32).fill(23);
+    await encryption.initializeSessions(new Map([[sessionId, dataKey]]));
+    guestStartCipher = encryption.getSessionEncryption(sessionId)!;
+    const metadata = { machineId: 'machine', path: '/repo', host: 'guest-run.test', homeDir: '/home/test' };
+    const { ownerMetadata: _ownerMetadata, ...legacyRow } = createPlainV2SessionRecordFixture({ id: sessionId, active: true, metadata });
+    homes.answer(serverId, `/v2/sessions/${sessionId}`, { body: { session: {
+        ...legacyRow, metadataLayoutVersion: 0, encryptionMode: 'e2ee',
+        responsibleAccountId: null, responsibleAccount: null,
+        metadata: await guestStartCipher.encryptRaw(metadata),
+        dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' })),
+    } } });
+    const execution: { received?: { input: unknown; binding: unknown; invocation: unknown; providerIds?: string[] } } = {};
+    const boundary = await answerExternalActionAccountForHome(homes, serverId, {
+        machineId: 'machine', sessionId, actionId: 'execution.run.start', tokenEpoch: 0,
+        custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+        sharedMachineRole: 'use', accessClass: 'full', sessionStart: 'scoped',
+        execute(input, context) {
+            execution.received = { input, binding: context.authorization.binding, invocation: context.invocation,
+                providerIds: context.runSignIns?.providers?.map(({ connectionId }) => connectionId) };
+            return { runId: 'guest-attached-run', callId: 'guest-call', sidechainId: 'guest-chain', status: 'running', startedAtMs: 1 };
+        },
+    });
+    homes.answer(serverId, 'GET /v1/machines', { body: [boundary.machine] });
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const previousStorage = storage.getState();
+    onTestFinished(() => storage.setState(previousStorage, true));
+    storage.getState().applyMachines([createMachineFixture({
+        id: 'machine', access: boundary.machine.access, accessClass: 'full',
+    })], true, { sourceServerId: serverId });
+    storage.getState().applySessions([createSessionFixture({
+        id: sessionId, serverId, metadata, active: true, encryptionMode: 'e2ee',
+    })]);
+
+    const result = await createFrontDoorActionExecute(createDefaultActionExecutor())('execution.run.start', {
+        sessionId, intent: 'delegate', instructions: 'Read only', permissionMode: 'read_only',
+        retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+        ...(selection === 'named Provider'
+            ? { modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_guest', modelId: 'fixture-model' } }
+            : {}),
+    }, { surface: 'ui', serverId, expectedAccountId: 'requester', actionCaller: { kind: 'host' } });
+
+    const observedPaths = [`/v2/sessions/${sessionId}`, '/v1/machines/machine', '/v1/account/encryption/currentness',
+        '/v2/account/settings', PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, '/v1/actions/execution.run.start/execution-authorization',
+        '/v1/actions/execution.run.start'].filter(path => homes.requestsFor(path).length);
+    expect(result, JSON.stringify({ result, machineMethods, observedPaths })).toMatchObject({ ok: true, result: { runId: 'guest-attached-run' } });
+    expect(execution.received).toMatchObject({
+        input: { sessionId, intent: 'delegate' },
+        binding: { accountId: 'requester', custodianAccountId: 'machine-owner', fullRequesterStart: true },
+        invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
+    });
+    expect((execution.received?.input as { modelSelection?: unknown } | undefined)?.modelSelection).toEqual(selection === 'named Provider'
+        ? { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: providerId, modelId: 'fixture-model' }
+        : undefined);
+    expect(execution.received?.providerIds).toEqual(selection === 'named Provider' ? [providerId] : undefined);
+    expect(machineMethods).not.toContain(`${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1}`);
+    expect(homes.requestsFor('/v1/actions/execution.run.start/execution-authorization')).toHaveLength(1);
+});
+
+it.each(['get', 'list', 'wait'] as const)('reopens a plain Restricted guest Run through the signed %s Action', async operation => {
+    const serverId = await homes.addHome({ name: 'Restricted Run', serverUrl: 'https://restricted-run.test',
+        serverIdentityId: 'srv_restricted_run', accountId: 'requester', currentAccount: true });
+    const actionId = `execution.run.${operation}` as const;
+    const refusal = { errorCode: 'execution_run_not_found', error: 'Run not found' };
+    const boundary = await answerExternalActionAccountForHome(homes, serverId, {
+        machineId: 'machine', actionId, tokenEpoch: 0, requesterInvocation: 'optional',
+        custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+        sharedMachineRole: 'use', accessClass: 'restricted', sessionStart: 'scoped',
+        execute(input, context) {
+            expect(input).toMatchObject({ sessionId: null, ...(operation === 'list' ? {} : { runId: 'guest-run' }) });
+            expect(context.authorization?.binding).toMatchObject({
+                accountId: 'requester', custodianAccountId: 'machine-owner', restrictedTarget: true,
+            });
+            expect(context.authorization?.requesterAccountContext).toBeUndefined();
+            return {};
+        },
+        failure: () => refusal,
+    });
+    homes.answer(serverId, 'GET /v1/machines', { body: [boundary.machine] });
+    const { storage } = await import('@/sync/domains/state/storage');
+    storage.getState().applyMachines([createMachineFixture({
+        id: 'machine', access: boundary.machine.access, accessClass: 'restricted',
+    })], true, { sourceServerId: serverId });
+
+    const execute = createFrontDoorActionExecute(createDefaultActionExecutor());
+    const input = { sessionId: null, ...(operation === 'list' ? {} : { runId: 'guest-run' }) };
+    const result = await execute(actionId, input, {
+        surface: 'ui', serverId, expectedAccountId: 'requester', executionRunTargetMachineId: 'machine',
+    });
+    const sent = homes.requestsFor(`/v1/actions/${actionId}/execution-authorization`).map(request =>
+        ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.input).envelope.v);
+    expect(result, `Run request envelope version ${sent.join(', ')}`).toMatchObject({ ok: false, ...refusal });
+    expect(homes.requestsFor(`/v1/actions/${actionId}`)).toHaveLength(1);
 });
 
 it.each(['review.new_round', 'review.follow_up'] as const)('starts %s with the signed requester Account instead of bare Machine custody', async childActionId => {

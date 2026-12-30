@@ -36,6 +36,8 @@ import {
 import { ProviderBatchResultV1Schema, type ProviderBatchResultV1 } from '@happier-dev/protocol/providers/contributions';
 import {
     DaemonContributionRegistryProjectionDescribeResponseSchema,
+    DaemonPluginActionSchemasReadResponseSchema,
+    type DaemonPluginActionSchemasReadResponse,
     DaemonProjectionDeferredSectionsResponseSchema,
     DaemonProjectionSectionBodyResponseSchema,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -101,6 +103,7 @@ export function installProviderConnectionsCatalogHttpBoundary(input: Readonly<{
 }
 
 type ProviderRpcResponse =
+    | DaemonPluginActionSchemasReadResponse
     | CapabilitiesDetectResponse
     | CapabilitiesInvokeResponse
     | ReturnType<typeof DaemonContributionRegistryProjectionDescribeResponseSchema.parse>
@@ -127,6 +130,7 @@ export type ProviderRpcRequest = Readonly<{
     serverId: string | null;
     method: string;
     payload: unknown;
+    notifyContinuation(value: unknown): Promise<void>;
 }>;
 
 type ProviderRpcNext = () => Promise<ProviderRpcResponse>;
@@ -380,6 +384,8 @@ function parseResponse(method: string, response: unknown): ProviderRpcResponse {
             return DaemonProviderProfileMigrationConfirmResponseV1Schema.parse(response);
         case RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_CONFLICT_CONFIRM:
             return DaemonProviderProfileMigrationConflictConfirmResponseV1Schema.parse(response);
+        case RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ:
+            return DaemonPluginActionSchemasReadResponseSchema.parse(response);
         default:
             throw new Error(`Unexpected Provider RPC method: ${method}`);
     }
@@ -571,9 +577,20 @@ function configureProviderSettingsSocket(socket: Socket, serverUrl: string | und
         if (!profile || !auth || typeof auth !== 'object' || typeof auth.token !== 'string') throw new Error('Provider Socket has no credentialed Home');
         const separator = payload.method.indexOf(':');
         if (separator < 1) throw new Error('Provider Socket has no Machine target');
+        const requestId = 'continuation' in payload && payload.continuation === true && 'requestId' in payload
+            ? payload.requestId : undefined;
+        const senderSocketId = 'provider-daemon';
+        const deliver = (frame: object) => {
+            for (const listener of socket.listeners(SOCKET_RPC_EVENTS.CONTINUATION)) listener(frame);
+        };
+        if (typeof requestId === 'string') deliver({ requestId, selectedSocketId: senderSocketId });
         const request = {
             machineId: payload.method.slice(0, separator), serverId: resolveServerProfileScopeId(profile),
             accountId: parseToken(auth.token), method: payload.method.slice(separator + 1), payload: payload.params,
+            async notifyContinuation(params: unknown) {
+                if (typeof requestId !== 'string') return;
+                deliver({ requestId, senderSocketId, params, callId: '0123456789abcdef0123456789abcdef', notification: true });
+            },
         };
         const acknowledgement = { ok: true as const, result: await current.machineRpc(request) };
         const transform = current.state.acknowledgementTransformers.get(request.method);
@@ -718,6 +735,9 @@ export function createProviderSettingsAccountHarness() {
             features?: ReturnType<typeof createRootLayoutFeaturesResponse>;
             /** Genuine Home HTTP overrides installed before the first Account bootstrap read. */
             httpAnswers?: Readonly<Record<string, HomeDomainAnswer>>;
+            /** Drop the reply after the Settings boundary serves the read or commits the write. */
+            loseAccountSettingsReply?: (method: 'GET' | 'POST') => boolean;
+            captureSocket?: (socket: Socket) => void;
             /** Explicit synthetic E2EE Account fixture, not a key-presence mode decision. */
             e2eeSecret?: Uint8Array;
         }> = {}) {
@@ -784,7 +804,12 @@ export function createProviderSettingsAccountHarness() {
             home.answer(serverId, '/v2/account/settings', { select: async (_input, request) => {
                 const response = settingsHttp.handle(request.url, request.init);
                 if (!response) throw new Error('Missing Provider Account settings HTTP fixture');
-                return { status: response.status, body: await response.json() };
+                const body = await response.json();
+                const method = request.init?.method === 'POST' ? 'POST' : 'GET';
+                if (response.ok && (method === 'GET' || body.success === true) && options.loseAccountSettingsReply?.(method)) {
+                    return { dispatchThenFail: true };
+                }
+                return { status: response.status, body };
             } });
             home.answer(serverId, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, { select: () => ({ body: row.revision === null
                 ? { status: 'absent' } : {
@@ -825,7 +850,11 @@ export function createProviderSettingsAccountHarness() {
             if (machines) await publishMachines(serverId, machines);
             for (const [path, answer] of Object.entries(options.httpAnswers ?? {})) home.answer(serverId, path, answer);
             connection = await restoreServerAccountForTest({ serverUrl, accountId, request: bootstrapHome.request, credentials,
-                ...(options.activation ? { activation: options.activation } : {}) });
+                ...(options.activation ? { activation: options.activation } : {}),
+                ...(options.captureSocket ? { configureSocket: (socket: Socket, socketServerUrl: string | undefined) => {
+                    configureProviderSettingsSocket(socket, socketServerUrl);
+                    options.captureSocket?.(socket);
+                } } : {}) });
             // Account restoration scopes its bootstrap port to one Home. Subsequent
             // peer Provider reads use every declared Home's same HTTP response owner.
             installHomeGovernanceBoundaries(bootstrapHome);

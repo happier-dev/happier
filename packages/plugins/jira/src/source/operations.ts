@@ -14,7 +14,7 @@ import {
 import { readTriageSourceAccountListingV1 } from '@happier-dev/triage-sources/runtime';
 import { JIRA_ACCOUNT_PURPOSE, JIRA_SORT_COLUMNS } from '../contracts.js';
 import { createJiraClient, invalidJira, jiraCloudOrigin, jiraFailure, numericId, object, string, type JiraClient } from '../api.js';
-import { readJiraConfiguration, readJiraIssue, projectJiraIssue, jiraTaskFields, type JiraConfiguration, type JiraIssue } from './model.js';
+import { readJiraConfiguration, readJiraIssue, projectJiraIssue, projectJiraOverview, jiraTaskFields, type JiraConfiguration, type JiraIssue } from './model.js';
 import { projectJiraTaskCapabilities, readJiraTransitions } from './metadata.js';
 import { encodeJiraConfiguration, jiraConfiguredScopeUnits, jiraProjectIncluded, JiraProjectCursorSchema } from './configurationContract.js';
 
@@ -228,7 +228,10 @@ export async function getJiraEntry(raw: unknown, context: JiraSourceContext): Pr
         if (viewerResult.status === 'rejected') throw viewerResult.reason;
         const issue = issueResult.value;
         const observation = projectJiraIssue(issue, client.origin, viewerResult.value);
-        return { ...observation, taskFields: jiraTaskFields(issue, client.origin),
-            snapshot: { ...observation.snapshot, taskCapabilities: projectJiraTaskCapabilities(issue, editResult, transitionsResult) } };
+        const taskFields = jiraTaskFields(issue, client.origin);
+        return { ...observation, taskFields, detailData: projectJiraOverview(issue, taskFields.body),
+            snapshot: { ...observation.snapshot,
+                ...(observation.sourceUpdatedAtMs === undefined ? {} : { version: observation.sourceUpdatedAtMs }),
+                taskCapabilities: projectJiraTaskCapabilities(issue, editResult, transitionsResult) } };
     } catch (error) { return { kind: 'unresolved', localRef: input.localRef, failure: jiraFailure(error) }; }
 }

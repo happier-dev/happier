@@ -8,7 +8,9 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
-import { createSessionRuntimeModesPublisher } from './sessionRuntimeModesPublisher';
+import { releaseSessionModeIntent } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { applySessionRuntimeModes, createSessionRuntimeModesPublisher } from './sessionRuntimeModesPublisher';
+import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
 import { createOpenCodeServerRuntimeAssembly } from '../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly';
 import { createContextFixture } from '../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit';
 
@@ -57,6 +59,18 @@ function createTupleMetadataSession(sessionId: string, initialMetadata: Metadata
 describe('native session modes publication', () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it('keeps an existing observation-only Plan when the provider next reports Build', () => {
+    const modes = [{ id: 'build', name: 'Build' }, { id: 'plan', name: 'Plan' }];
+    const metadata = createTestMetadata({ flavor: 'opencode', sessionModesV2: {
+      v: 2, agentId: 'opencode', currentModeId: 'plan', availableModes: modes, updatedAt: 4,
+    } });
+    expect(resolveSessionModeKind(metadata)).toBe('plan');
+    const next = applySessionRuntimeModes(metadata, 'opencode', { currentModeId: 'build', modes, observedAt: 5 });
+    expect(readSessionModesMetadata(next)).toMatchObject({ currentModeId: 'build' });
+    expect(next.sessionModeOverrideV1).toMatchObject({ modeId: 'plan', updatedAt: 4 });
+    expect(resolveSessionModeKind(next)).toBe('plan');
+  });
+
   it('writes mode metadata once for each change, even after re-observing the catalog', async () => {
     const fixture = createTupleMetadataSession('happi-mode-count', createTestMetadata({ flavor: 'opencode' }));
     const publications = createNativeAgentSessionPublications({ agentId: 'opencode', session: fixture.session,
@@ -89,8 +103,77 @@ describe('native session modes publication', () => {
       await publisher.flush();
       expect(axios.patch).toHaveBeenCalledTimes(3);
       expect(readSessionModesMetadata(fixture.readMetadata())).toMatchObject({ availableModes: [], currentModeId: 'plan', updatedAt: 5 });
+      const hold = fixture.readMetadata().sessionModeOverrideV1;
+      const modeId = hold?.modeId;
+      if (!hold || !modeId) throw new Error('Expected an owned Plan intent');
+      await fixture.session.updateMetadataAsCurrentPublisher(current =>
+        releaseSessionModeIntent(current, { modeId, updatedAt: hold.updatedAt }, 6));
+      observe({ ...initial, currentModeId: 'plan', observedAt: 7 });
+      await publisher.flush();
+      expect(resolveSessionModeKind(fixture.readMetadata())).toBeNull();
+      observe({ ...initial, observedAt: 8 });
+      await publisher.flush();
+      observe({ ...initial, currentModeId: 'plan', observedAt: 9 });
+      await publisher.flush();
+      observe({ ...initial, observedAt: 10 });
+      await publisher.flush();
+      expect(readSessionModesMetadata(fixture.readMetadata())).toMatchObject({ currentModeId: 'build', updatedAt: 10 });
+      expect(resolveSessionModeKind(fixture.readMetadata())).toBe('plan');
     } finally {
       await publisher.stopAndDrain();
+      await binding.dispose();
+      publications.dispose();
+    }
+  });
+
+  it('publishes the next observed mode after a temporary save failure and stops on authority loss', async () => {
+    const fixture = createTupleMetadataSession('happi-mode-recovery', createTestMetadata({ flavor: 'opencode' }));
+    const publications = createNativeAgentSessionPublications({ agentId: 'opencode', session: fixture.session,
+      signal: new AbortController().signal, isCurrent: () => true, supportsInFlightSteer: false });
+    const initial: AgentSessionModesSnapshot = {
+      modes: [{ id: 'build', name: 'Build' }, { id: 'explore', name: 'Explore' }, { id: 'plan', name: 'Plan' }],
+      currentModeId: 'build',
+      observedAt: 1,
+    };
+    let observe: (snapshot: AgentSessionModesSnapshot) => void = () => { throw new Error('Missing native mode subscription'); };
+    const binding = publications.services.modes.bind({
+      read: () => initial,
+      subscribe(listener) {
+        observe = listener;
+        return { dispose() {} };
+      },
+    });
+    let saved: AgentSessionModesSnapshot | null = null;
+    // The daemon call is the external boundary. Native observations still flow through the real publisher.
+    const publishToDaemon = vi.fn(async (snapshot: AgentSessionModesSnapshot) => { saved = snapshot; });
+    const publisher = createSessionRuntimeModesPublisher({
+      agentId: 'opencode', session: fixture.session, source: publications.modesSource, publishToDaemon,
+    });
+    const temporaryFailure = Object.assign(new Error('Daemon connection interrupted'), { code: 'ECONNRESET' });
+    const authorityLoss = Object.assign(new Error('Session publisher authority is no longer current'), {
+      code: 'session_publisher_authority_lost', retryable: false,
+    });
+    try {
+      await publisher.flush();
+      expect(saved).toMatchObject({ currentModeId: 'build', observedAt: 1 });
+
+      publishToDaemon.mockRejectedValueOnce(temporaryFailure);
+      observe({ ...initial, currentModeId: 'explore', observedAt: 2 });
+      await expect(publisher.flush()).rejects.toBe(temporaryFailure);
+      expect(saved).toMatchObject({ currentModeId: 'build', observedAt: 1 });
+
+      observe({ ...initial, currentModeId: 'plan', observedAt: 3 });
+      await publisher.flush();
+      expect(saved).toMatchObject({ currentModeId: 'plan', observedAt: 3 });
+
+      publishToDaemon.mockRejectedValueOnce(authorityLoss);
+      observe({ ...initial, observedAt: 4 });
+      await expect(publisher.flush()).rejects.toBe(authorityLoss);
+      observe({ ...initial, currentModeId: 'explore', observedAt: 5 });
+      await expect(publisher.flush()).rejects.toBe(authorityLoss);
+      expect(saved).toMatchObject({ currentModeId: 'plan', observedAt: 3 });
+    } finally {
+      publisher.dispose();
       await binding.dispose();
       publications.dispose();
     }

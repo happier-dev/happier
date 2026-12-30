@@ -1,7 +1,7 @@
 import * as React from 'react';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { usePeripheralFeedDemand } from '@/sync/domains/state/storage';
-import { DaemonPetDiscoverResponseV1Schema, DaemonPetForgetLocalPackageResponseV1Schema, DaemonPetImportLocalPackageResponseV1Schema, PET_DAEMON_RPC_METHODS, type DaemonPetDiscoverRequestV1, type DaemonPetForgetLocalPackageRequestV1, type DaemonPetImportLocalPackageRequestV1, type DiscoveredPetPackageV1, type ImportedLocalPetPackageV1 } from '@happier-dev/protocol/pets/daemonRpc';
-import type { AccountPetLibraryEntryV1 } from '@happier-dev/protocol/pets/accountLibrary';
+import { DaemonPetDiscoverResponseV1Schema, DaemonPetForgetLocalPackageResponseV1Schema, DaemonPetImportLocalPackageResponseV1Schema, PET_DAEMON_RPC_METHODS, type DaemonPetDiscoverRequestV1, type DaemonPetForgetLocalPackageRequestV1, type DaemonPetImportLocalPackageRequestV1 } from '@happier-dev/protocol/pets/daemonRpc';
 
 import type { SegmentedChoiceOption } from '@/components/ui/lists/SegmentedChoiceItem';
 import { Item } from '@/components/ui/lists/Item';
@@ -12,6 +12,7 @@ import {
     resolveBuiltInPetPackage,
 } from '@/components/pets/builtIns/builtInPetRegistry';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
+import { presentPetSelectionFailure } from '@/components/pets/source/presentPetSelectionFailure';
 import { usePetSelectionAction } from '@/components/pets/source/usePetSelectionAction';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { t } from '@/text';
@@ -23,7 +24,7 @@ import {
 } from '@/sync/domains/machines/administration/useTargetSelection';
 import { isMachineAdministrationExecutionTargetCurrent } from '@/sync/domains/machines/administration/operationCurrentness';
 import { normalizePetCompanionSizeScale } from '@/sync/domains/pets/companionSizeScale';
-import { normalizeLocalPetSourceMetadata } from '@/sync/domains/pets/normalizeLocalPetSources';
+import { makeLocalPetCatalogKey, normalizeLocalPetSourceMetadata } from '@/sync/domains/pets/normalizeLocalPetSources';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { useApplyLocalSettings, useApplySettings } from '@/sync/store/settingsWriters';
 import { settingRendersOnHost } from '@/components/settings/catalog/settingDeclarations';
@@ -44,9 +45,7 @@ import {
     isLocalPetImportFailure,
     isManagedLocalPet,
     isRpcMethodNotAvailableError,
-    managedPetToLocalPetRow,
     metadataToLocalPetRow,
-    upsertByKey,
 } from './petsSettingsScreen/helpers';
 import { usePetSourceActionRows } from './petsSettingsScreen/usePetSourceActionRows';
 import {
@@ -55,6 +54,7 @@ import {
 } from './petSettingsCommandEvents';
 import type {
     CodexDetectionState,
+    DetectedPet,
     LocalPetImportDiagnostic,
     LocalDevicePetRow,
     PetEnabledOverride,
@@ -105,18 +105,22 @@ export function PetsSettingsScreen() {
     const applyLocalSettings = useApplyLocalSettings();
     const settingsScope = useStorage((state) => state.settingsScope);
     const resetPositionAction = useMountedActionExecution(settingsScope);
-    const importPet = usePetImport(targetServerId);
-    const selectPet = usePetSelectionAction();
+    const executePetSelection = usePetSelectionAction();
+    const selectPet = React.useCallback<typeof executePetSelection>(async (input, operation) => {
+        const result = await executePetSelection(input, operation);
+        if (!operation?.signal?.aborted) presentPetSelectionFailure(result);
+        return result;
+    }, [executePetSelection]);
     const companionEnabled = useFeatureEnabled('pets.companion');
     const syncEnabled = useFeatureEnabled('pets.sync');
+    const accountImportTarget = syncEnabled && administrationTargetSelection.selectedTargetServerMatchesActiveAccount
+        ? executionTarget : null;
+    const importPet = usePetImport(accountImportTarget?.serverId ?? null);
     usePeripheralFeedDemand('accountPets', syncEnabled);
     const [codexDetectionState, setCodexDetectionState] = React.useState<CodexDetectionState>('idle');
     const [codexDetectionTargetKey, setCodexDetectionTargetKey] = React.useState<string | null>(null);
-    const [discoveredPets, setDiscoveredPets] = React.useState<DiscoveredPetPackageV1[]>([]);
+    const [discoveredPets, setDiscoveredPets] = React.useState<DetectedPet[]>([]);
     const [discoveredPetsTargetKey, setDiscoveredPetsTargetKey] = React.useState<string | null>(null);
-    const [importedLocalPets, setImportedLocalPets] = React.useState<ImportedLocalPetPackageV1[]>([]);
-    const [importedLocalPetsTargetKey, setImportedLocalPetsTargetKey] = React.useState<string | null>(null);
-    const [importedAccountPets, setImportedAccountPets] = React.useState<AccountPetLibraryEntryV1[]>([]);
     const [localImportDiagnostic, setLocalImportDiagnostic] = React.useState<LocalPetImportDiagnostic | null>(null);
     const [localImportDiagnosticTargetKey, setLocalImportDiagnosticTargetKey] = React.useState<string | null>(null);
     const forgottenLocalPetSourceKeysRef = React.useRef(new Set<string>());
@@ -139,8 +143,7 @@ export function PetsSettingsScreen() {
     }, [executionTargetKey]);
     const showDesktopOverlaySettings = settingRendersOnHost(PETS_SETTINGS.settings.desktopOverlayEnabled);
     const companionSizeScale = normalizePetCompanionSizeScale(petsCompanionSizeScale);
-    const scopedDiscoveredPets = discoveredPetsTargetKey === executionTargetKey ? discoveredPets : [];
-    const scopedImportedLocalPets = importedLocalPetsTargetKey === executionTargetKey ? importedLocalPets : [];
+    const detectedPetRows = discoveredPetsTargetKey === executionTargetKey ? discoveredPets : [];
     const scopedCodexDetectionState = codexDetectionTargetKey === executionTargetKey
         ? codexDetectionState
         : 'idle';
@@ -154,46 +157,16 @@ export function PetsSettingsScreen() {
         { id: 'disabled', label: t('settingsPets.overrideDisabled') },
     ];
 
-    const localPetRows = React.useMemo((): LocalDevicePetRow[] => {
-        const rows = new Map<string, LocalDevicePetRow>();
-        for (const source of Object.values(localPetSourcesBySourceKey)) {
-            const row = metadataToLocalPetRow(source);
-            if (row) rows.set(row.sourceKey, row);
-        }
-        const daemonTarget = targetMachineId && targetServerId
-            ? { machineId: targetMachineId, serverId: targetServerId }
-            : null;
-        if (!daemonTarget) {
-            return Array.from(rows.values());
-        }
-        for (const pet of scopedDiscoveredPets) {
-            if (isManagedLocalPet(pet)) {
-                rows.set(pet.sourceKey, managedPetToLocalPetRow(pet, daemonTarget));
-            }
-        }
-        for (const pet of scopedImportedLocalPets) {
-            if (isManagedLocalPet(pet)) {
-                rows.set(pet.sourceKey, managedPetToLocalPetRow(pet, daemonTarget));
-            }
-        }
-        return Array.from(rows.values());
-    }, [localPetSourcesBySourceKey, scopedDiscoveredPets, scopedImportedLocalPets, targetMachineId, targetServerId]);
+    const localPetRows = React.useMemo((): LocalDevicePetRow[] => (
+        Object.entries(localPetSourcesBySourceKey).map(metadataToLocalPetRow).filter((row) => row !== null)
+    ), [localPetSourcesBySourceKey]);
 
-    const detectedPetRows = React.useMemo(
-        () => scopedDiscoveredPets.filter(isDetectedPet),
-        [scopedDiscoveredPets],
-    );
     const builtInPetRows = React.useMemo(
         () => BUILT_IN_PET_IDS.map((petId) => resolveBuiltInPetPackage(petId)),
         [],
     );
 
-    const accountPets = React.useMemo(() => {
-        const byId = new Map<string, AccountPetLibraryEntryV1>();
-        for (const pet of Object.values(accountPetsById)) byId.set(pet.accountPetId, pet);
-        for (const pet of importedAccountPets) byId.set(pet.accountPetId, pet);
-        return Array.from(byId.values());
-    }, [accountPetsById, importedAccountPets]);
+    const accountPets = React.useMemo(() => Object.values(accountPetsById), [accountPetsById]);
 
     const discoverPets = React.useCallback(async () => {
         const target = administrationTargetSelection.resolveExecutionTarget();
@@ -230,18 +203,17 @@ export function PetsSettingsScreen() {
             }
             const parsed = DaemonPetDiscoverResponseV1Schema.parse(raw);
             if (parsed.ok) {
+                const daemonTarget = { serverId: target.serverId, machineId: target.machine.id };
                 const visiblePets = parsed.pets.filter((pet) => (
                     !isManagedLocalPet(pet)
-                    || !forgottenLocalPetSourceKeysRef.current.has(pet.sourceKey)
+                    || !forgottenLocalPetSourceKeysRef.current.has(makeLocalPetCatalogKey({ daemonTarget, sourceKey: pet.sourceKey }))
                 ));
-                setDiscoveredPets(visiblePets);
+                const detectedPets = visiblePets.filter(isDetectedPet);
+                setDiscoveredPets(detectedPets);
                 setDiscoveredPetsTargetKey(targetKey);
-                storage.getState().upsertLocalPetSources(normalizeLocalPetSourceMetadata(visiblePets, {
-                    serverId: target.serverId,
-                    machineId: target.machine.id,
-                }));
+                storage.getState().upsertLocalPetSources(normalizeLocalPetSourceMetadata(visiblePets, daemonTarget));
                 setCodexDetectionTargetKey(targetKey);
-                setCodexDetectionState(visiblePets.some(isDetectedPet) ? 'success' : 'empty');
+                setCodexDetectionState(parsed.partial ? 'partial' : detectedPets.length > 0 ? 'success' : 'empty');
             } else {
                 setDiscoveredPets([]);
                 setDiscoveredPetsTargetKey(targetKey);
@@ -295,17 +267,14 @@ export function PetsSettingsScreen() {
                 return;
             }
             const importedPet = parsed.importedPet;
-            forgottenLocalPetSourceKeysRef.current.delete(importedPet.sourceKey);
-            setImportedLocalPets((pets) => upsertByKey(pets, importedPet, (pet) => pet.sourceKey));
-            setImportedLocalPetsTargetKey(targetKey);
-            storage.getState().upsertLocalPetSources(normalizeLocalPetSourceMetadata([importedPet], {
-                serverId: target.serverId,
-                machineId: target.machine.id,
-            }));
+            const daemonTarget = { serverId: target.serverId, machineId: target.machine.id };
+            forgottenLocalPetSourceKeysRef.current.delete(makeLocalPetCatalogKey({ daemonTarget, sourceKey: importedPet.sourceKey }));
+            const [sourceKey] = storage.getState().upsertLocalPetSources(normalizeLocalPetSourceMetadata([importedPet], daemonTarget));
+            if (!sourceKey) return;
             await selectPet({
                 deviceOverride: {
                     kind: 'happierManagedLocal',
-                    sourceKey: importedPet.sourceKey,
+                    sourceKey,
                 },
             }, { signal: request.signal });
         } catch {
@@ -318,9 +287,8 @@ export function PetsSettingsScreen() {
     }, [administrationTargetSelection.resolveExecutionTarget, selectPet, beginRequest, finishRequest, isExecutionTargetCurrent]);
 
     const importAccountPet = React.useCallback(async (candidate: PetImportCandidate) => {
-        if (!syncEnabled) return;
-        const target = administrationTargetSelection.resolveExecutionTarget();
-        if (!target) return;
+        const target = accountImportTarget;
+        if (!target || !isExecutionTargetCurrent(target)) return;
         const importPayload = buildImportPayload(candidate);
         if (!importPayload) return;
         const request = beginRequest('accountImport');
@@ -339,14 +307,13 @@ export function PetsSettingsScreen() {
                 return;
             }
             const { pet } = outcome;
-            setImportedAccountPets((pets) => upsertByKey(pets, pet, (entry) => entry.accountPetId));
             await selectPet({ petRef: { kind: 'accountPet', accountPetId: pet.accountPetId } }, { signal: request.signal });
         } catch {
             if (request.signal.aborted || !isExecutionTargetCurrent(target)) return;
         } finally {
             finishRequest('accountImport', request);
         }
-    }, [administrationTargetSelection.resolveExecutionTarget, importPet, selectPet, beginRequest, finishRequest, isExecutionTargetCurrent, syncEnabled]);
+    }, [accountImportTarget, importPet, selectPet, beginRequest, finishRequest, isExecutionTargetCurrent]);
 
     const removeLocalPet = React.useCallback(async (pet: LocalDevicePetRow) => {
         const requestKey = `remove:${pet.sourceKey}`;
@@ -362,23 +329,35 @@ export function PetsSettingsScreen() {
                 if (!selected.ok) return;
             }
             // Device removal is local intent; the daemon cleanup below is best effort.
-            forgottenLocalPetSourceKeysRef.current.add(pet.sourceKey);
+            forgottenLocalPetSourceKeysRef.current.add(makeLocalPetCatalogKey({
+                daemonTarget: pet.previewAsset.target,
+                sourceKey: pet.previewAsset.sourceKey,
+            }));
             storage.getState().removeLocalPetSource(pet.sourceKey);
-            setImportedLocalPets((pets) => pets.filter((candidate) => candidate.sourceKey !== pet.sourceKey));
-            setDiscoveredPets((pets) => pets.filter((candidate) => candidate.sourceKey !== pet.sourceKey));
             // The persisted local-source record owns cleanup routing. Administration
             // selection only authorizes new discovery/import work, never relocation.
-            const payload: DaemonPetForgetLocalPackageRequestV1 = { sourceKey: pet.sourceKey };
-            const raw = await machineRpcWithServerScope<unknown, DaemonPetForgetLocalPackageRequestV1>({
+            const payload: DaemonPetForgetLocalPackageRequestV1 = { sourceKey: pet.previewAsset.sourceKey };
+            const cleanup = await machineRpcWithServerScope<unknown, DaemonPetForgetLocalPackageRequestV1>({
                 machineId: pet.previewAsset.target.machineId,
                 serverId: pet.previewAsset.target.serverId,
                 method: PET_DAEMON_RPC_METHODS.FORGET_LOCAL_PACKAGE,
                 payload,
                 signal: request.signal,
-            });
-            DaemonPetForgetLocalPackageResponseV1Schema.safeParse(raw);
+            }).then(
+                (raw) => {
+                    const response = DaemonPetForgetLocalPackageResponseV1Schema.safeParse(raw);
+                    return response.success ? response.data : { ok: false as const, errorCode: readRpcErrorCode(raw) };
+                },
+                (error: unknown) => ({ ok: false as const, errorCode: readRpcErrorCode(error) }),
+            );
+            if (!cleanup.ok && !request.signal.aborted) {
+                Modal.alert(
+                    t('settingsPets.removeFromDeviceDaemonErrorTitle'),
+                    cleanup.errorCode ? t('settingsPets.removeFromDeviceDaemonErrorSubtitle', { code: cleanup.errorCode }) : undefined,
+                );
+            }
         } catch {
-            // Removal from the device list is local user intent; daemon cleanup is best effort.
+            // Selection failed before the local removal could take effect.
         } finally {
             finishRequest(requestKey, request);
         }
@@ -414,12 +393,11 @@ export function PetsSettingsScreen() {
     const { detectedPetTileRows, localSelectorRows } = usePetSourceActionRows({
         selectPet,
         detectedPetRows,
-        importAccountPet,
+        importAccountPet: accountImportTarget ? importAccountPet : undefined,
         importLocalPet,
         localPetRows,
         petsSelectedPetOverride,
         removeLocalPet,
-        syncEnabled,
         targetMachineId,
         targetServerId,
     });

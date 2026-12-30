@@ -1,4 +1,4 @@
-import { appendFile, mkdir, mkdtemp, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -8,6 +8,11 @@ import { createPluginDisposableRegistry } from '@/plugins/runtime/lifecycle/disp
 
 import { createPluginTranscriptFileFollowService } from './fileFollow';
 import { createTranscriptFileFollowPathGrantRegistry } from './fileFollowGrants';
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+    const fs = await importOriginal<typeof import('node:fs/promises')>();
+    return { ...fs, realpath: vi.fn(fs.realpath) };
+});
 
 async function createTempRoot(prefix: string): Promise<string> {
     return await mkdtemp(join(tmpdir(), prefix));
@@ -129,6 +134,46 @@ describe('createPluginTranscriptFileFollowService', () => {
         } finally {
             await rm(root, { recursive: true, force: true });
             await rm(outsideRoot, { recursive: true, force: true });
+        }
+    });
+
+    it('resolves a late transcript once for each open, including after replacement', async () => {
+        const root = await createTempRoot('happier-plugin-file-follow-reopen-');
+        const filePath = join(root, 'provider-session.jsonl');
+        const replacementPath = join(root, 'replacement.jsonl');
+        const registry = createTranscriptFileFollowPathGrantRegistry();
+        const scope = { kind: 'session' as const, sessionId: 'session-late' };
+        const received: string[] = [];
+        const service = createPluginTranscriptFileFollowService({
+            pluginId: 'acme.transcript', runtimeId: 'runtime-late',
+            readSessionId: () => scope.sessionId, fileFollowPathGrants: registry,
+            watchFile: () => () => {},
+        });
+        try {
+            await registry.grant({
+                pluginId: 'acme.transcript', runtimeId: 'runtime-late', scope, path: filePath,
+                reason: 'providerTranscriptSource',
+                evidence: { kind: 'sessionStartTranscriptPath', providerSessionId: 'provider-late' },
+            });
+            const handle = await service.follow({
+                path: filePath, startAt: 'beginning', onLine: ({ line }) => { received.push(line); },
+            });
+            try {
+                vi.mocked(realpath).mockClear();
+                await writeFile(filePath, '{"n":1}\n{"n":2}\n');
+                await handle.drainNow();
+                await appendFile(filePath, '{"n":3}\n{"n":4}\n');
+                await handle.drainNow();
+                await writeFile(replacementPath, '{"n":5}\n{"n":6}\n');
+                await rename(replacementPath, filePath);
+                await handle.drainNow();
+                expect(received).toEqual([1, 2, 3, 4, 5, 6].map(n => JSON.stringify({ n })));
+                expect(vi.mocked(realpath).mock.calls.filter(([name]) => name === filePath)).toHaveLength(3);
+            } finally {
+                await handle.close();
+            }
+        } finally {
+            await rm(root, { recursive: true, force: true });
         }
     });
 

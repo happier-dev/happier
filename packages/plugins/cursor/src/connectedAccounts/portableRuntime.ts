@@ -1,3 +1,4 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginAccountApi } from '@happier-dev/plugin-sdk';
 import type {
@@ -53,7 +54,7 @@ const materialize: NonNullable<ConnectedAccountPortableRuntime['materialize']> =
     if (request.origin !== CURSOR_CLOUD_ORIGIN) throw new Error('Cursor Cloud API key origin is unsupported');
     if (!request.headerNames.some(name => name.toLowerCase() === 'authorization')) return { kind: 'httpHeaders', headers: {} };
     const apiKey = (await context.credentials.get(API_KEY_CREDENTIAL_KEY, options))?.trim();
-    if (!apiKey) throw new Error('Cursor connected-account API key is unavailable');
+    if (!apiKey) throw new PluginError({ code: 'credential_unavailable', effectAttempted: false });
     return { kind: 'httpHeaders', headers: { Authorization: `Basic ${encodeBase64(new TextEncoder().encode(`${apiKey}:`))}` } };
   }
   if (request.kind !== 'environment') throw new Error('Unsupported Cursor API key materialization');

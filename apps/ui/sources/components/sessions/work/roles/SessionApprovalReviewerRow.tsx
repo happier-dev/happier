@@ -3,18 +3,20 @@ import * as React from 'react';
 import { settleSessionRoleWrite } from '@/components/roles/session/sessionRole';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { useSessionSelector, useSetting } from '@/sync/domains/state/storage';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { useSessionSelector } from '@/sync/domains/state/storage';
+import { useScopedAccountSetting } from '@/sync/store/settingsReadHooks';
 import { roleActions } from '@/sync/ops/roles/roleActions';
 import { t } from '@/text';
 
 type ApprovalReviewerChoice = 'default' | 'on' | 'off';
 
-export function SessionApprovalReviewerRow(props: Readonly<{ sessionId: string; serverId?: string | null }>) {
+export function SessionApprovalReviewerRow(props: Readonly<{ sessionId: string; serverId?: string | null; accountScope?: ServerAccountScope | null }>) {
     const sessionValue = useSessionSelector(props.sessionId, props.serverId, (session) => {
         const value = session ? readSessionOwnerMetadataView(session)?.approvalReviewerEnabled : undefined;
         return typeof value === 'boolean' ? value : null;
     });
-    const accountDefault = t(useSetting('approvalReviewerEnabled') === true ? 'common.on' : 'common.off');
+    const accountDefault = t(useScopedAccountSetting(props.accountScope, 'approvalReviewerEnabled') === true ? 'common.on' : 'common.off');
     const value: ApprovalReviewerChoice = sessionValue === null ? 'default' : sessionValue ? 'on' : 'off';
     const [pending, setPending] = React.useState(false);
     const choose = async (next: ApprovalReviewerChoice) => {

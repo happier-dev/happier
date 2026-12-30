@@ -19,6 +19,7 @@ import { useImageCompare } from '@/components/workspaces/scm/review/imageCompare
 import { useMediaStage } from '@/components/ui/media/stage/useMediaStage';
 import { FileReadAskControls } from '@/components/workspaces/files/file/FileReadAskControls';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
+import type { ScmDiffArea } from '@happier-dev/protocol/scm';
 import type { ReviewUnit } from '@happier-dev/protocol/scm/comparisonOccurrences';
 import { t } from '@/text';
 import {
@@ -32,7 +33,7 @@ function baseName(path: string): string {
 
 /**
  * The review strip / Changes scope row for the File page notice slot (lab ade-shell RV2, CK1).
- * Phones keep the scope only; the review bar carries the counter and actions.
+ * On phones the review bar carries the counter and per-change actions.
  */
 export function FileChangesStrip(
   props: Readonly<{ review: FileChangesReview }>,
@@ -53,7 +54,7 @@ export function FileChangesStrip(
       ? {
           filesLeft: strip.fileCountsKnown ? strip.filesLeft : 0,
           nextFileName: strip.nextFile ? baseName(strip.nextFile) : null,
-          onNextFile: strip.nextFile ? review.controller.nextFile : undefined,
+          onNextFile: strip.nextFile || strip.canLoadNextFile ? review.controller.nextFile : undefined,
         }
       : null;
   return (
@@ -66,6 +67,8 @@ export function FileChangesStrip(
       onPrevious={strip.total > 0 ? review.controller.previous : undefined}
       onNext={strip.total > 0 ? review.controller.next : undefined}
       onKeepAll={strip.canKeepAll ? review.controller.keepAll : undefined}
+      onResetReview={review.status === 'ready' && strip.fileReviewKind === 'local' ? review.controller.reset : undefined}
+      resetReviewDisabled={!strip.canResetReview}
       complete={complete}
       fileMark={sourceViewed && review.controller.cursor ? (
         <ScmFileViewedMark source={sourceViewed} path={review.controller.cursor.path}
@@ -106,7 +109,7 @@ export function FileChangesBody(
     keyboardActive: boolean;
     containsFocus?: () => boolean;
     /** Image and SVG files compare as images instead of the text diff. */
-    image?: Readonly<{ scope: WorkspaceScopeBase; filePath: string; liveChangeKind?: string | null }> | null;
+    image?: Readonly<{ scope: WorkspaceScopeBase; filePath: string; area?: ScmDiffArea; signature?: string | null; previousPath?: string | null; liveChangeKind?: string | null }> | null;
     /** The shared selection toolbar over the diff (web): the pane scope and Session Ask writes to. */
     ask?: FileChangesAsk | null;
     children: (surface: FileChangesDiffSurface) => React.ReactNode;
@@ -166,6 +169,7 @@ export function FileChangesBody(
           onPrevious={review.controller.previous}
           onNext={review.controller.next}
           onKeep={review.controller.keepCurrentAndAdvance}
+          keepDisabledReason={review.controller.keepDisabledReason}
           // A kept current change reads "Kept" (pressing it lets go, as on the row); a Review's change, "Mark reviewed".
           keepLabel={presentDiffHunkKeep(review.hunks, Boolean(review.controller.currentHunk
             && review.hunks.stateOf?.(review.controller.currentHunk) === 'kept')).title}
@@ -178,7 +182,7 @@ export function FileChangesBody(
                   nextFileName: strip.nextFile
                     ? baseName(strip.nextFile)
                     : null,
-                  onNextFile: strip.nextFile
+                  onNextFile: strip.nextFile || strip.canLoadNextFile
                     ? review.controller.nextFile
                     : undefined,
                 }
@@ -196,7 +200,7 @@ export function FileChangesBody(
   if (props.image && viewer && (viewer.kind === 'image' || viewer.kind === 'svg') && review.status !== 'loading' && review.status !== 'error') {
     const imageCompare = (
       <FileChangesImageCompare review={review} scope={props.image.scope} filePath={props.image.filePath}
-        liveChangeKind={props.image.liveChangeKind} />
+        area={props.image.area} signature={props.image.signature} previousPath={props.image.previousPath} liveChangeKind={props.image.liveChangeKind} />
     );
     // Phones (lab RV1vp): Before over After, then the source changes, in one scroll. The wells lead the
     // diff inside its own scroller, so they scroll away and the changes get the screen.
@@ -284,6 +288,9 @@ export function FileChangesSection(props: Readonly<{
     filePath: string;
     keyboardActive: boolean;
     containsFocus?: () => boolean;
+    area: ScmDiffArea;
+    signature?: string | null;
+    previousPath?: string | null;
     liveChangeKind?: string | null;
     /** Mounts the shared selection toolbar (Ask · Comment · Copy) over the diff; the page's pane scope and Session. */
     ask?: Pick<FileChangesAsk, 'scopeId' | 'sessionId' | 'active' | 'lineRange' | 'onCommentRange' | 'onPhoneBarShownChange' | 'rootRef'>;
@@ -297,7 +304,7 @@ export function FileChangesSection(props: Readonly<{
                 <FileChangesStrip review={review} />
             </View>
             <FileChangesBody review={review} keyboardActive={keyboardActive} containsFocus={containsFocus}
-        image={{ scope: props.scope, filePath: props.filePath, liveChangeKind }}
+        image={{ scope: props.scope, filePath: props.filePath, area: props.area, signature: props.signature, previousPath: props.previousPath, liveChangeKind }}
         ask={props.ask ? { ...props.ask, scope: props.scope, filePath: props.filePath } : null}>
                 {children}
             </FileChangesBody>
@@ -318,7 +325,7 @@ const sectionStyles = StyleSheet.create({
 
 /** Changes of an image or SVG file: the visual compare (files lab RV1), bytes from the pinned revisions. */
 function FileChangesImageCompare(props: Readonly<{ review: FileChangesReview; scope: WorkspaceScopeBase; filePath: string;
-    liveChangeKind?: string | null; }>) {
+    area?: ScmDiffArea; signature?: string | null; previousPath?: string | null; liveChangeKind?: string | null; }>) {
     const { review } = props;
     const viewer = resolveFileViewerKind({ path: props.filePath });
     const captured = review.capturedFile && review.comparison
@@ -327,7 +334,7 @@ function FileChangesImageCompare(props: Readonly<{ review: FileChangesReview; sc
         enabled: review.live || captured !== null,
         scope: props.scope,
         filePath: props.filePath,
-        source: captured ?? { kind: 'workingTree', changeKind: props.liveChangeKind ?? 'modified', area: 'both' },
+        source: captured ?? { kind: 'workingTree', changeKind: props.liveChangeKind ?? 'modified', area: props.area ?? 'both', signature: props.signature, previousPath: props.previousPath },
     });
     const stage = useMediaStage();
     const openStage = (side: 'before' | 'after') => {

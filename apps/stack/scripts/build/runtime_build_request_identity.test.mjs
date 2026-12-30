@@ -156,15 +156,6 @@ test('explicit build targets determine request identity independently of the wor
   }));
 });
 
-test('QA stale outputs give artifacts distinct identities even with identical current inputs', () => {
-  const inputs = { component: 'web', sourceMetadata, componentSourceFingerprint: 'same-source' };
-  const stalePackages = [{ packageName: '@happier-dev/example', outputIdentity: 'old-output' }];
-  const stale = createRuntimeArtifactFingerprint({ ...inputs, stalePackages });
-  assert.notEqual(stale, createRuntimeArtifactFingerprint(inputs));
-  assert.notEqual(stale, createRuntimeArtifactFingerprint({ ...inputs, stalePackages: [{ ...stalePackages[0], outputIdentity: 'different-output' }] }));
-  assert.equal(stale, createRuntimeArtifactFingerprint({ ...inputs, stalePackages: [{ ...stalePackages[0], diagnosticSummary: 'another failure' }] }));
-});
-
 test('component artifact recipes use only their consumed source, toolchain, and support identities', () => {
   const baseline = {
     web: createRuntimeArtifactFingerprint({

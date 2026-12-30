@@ -84,6 +84,38 @@ describe.runIf(process.platform === 'linux')('reviewed Machine OS update Action'
     expect(await review('all')).toMatchObject({ ok: false, errorCode: 'needs_admin_to_check' });
   });
 
+  it('refuses security review without OS package lists even when All has a tool update', async () => {
+    const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt' });
+    packageOs.runNative = async command => {
+      if (command.executable === '/usr/bin/dpkg-query') return { code: 0, stdout: 'ii  2.24.1', stderr: '' };
+      if (command.executable === 'apt-cache') return { code: 0, stdout: 'Package files:\n 100 /var/lib/dpkg/status\n', stderr: '' };
+      return null;
+    };
+    const version = '2.25.0';
+    const name = `coder_${version}_linux_amd64.deb`;
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (!url.endsWith('/coder/coder/releases/latest')) throw new TypeError('Unexpected release request');
+      return Response.json({
+        tag_name: version, draft: false, prerelease: false,
+        assets: [{ name, browser_download_url: `https://github.com/coder/coder/releases/download/${version}/${name}`,
+          digest: `sha256:${'a'.repeat(64)}` }],
+      });
+    });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const review = (scope: 'security' | 'all') => fixture.machineSetupPlan({
+      input: MachineSetupPlanInputV1Schema.parse({ homeId: 'srv_home', machineId: fixture.machine.id, mode: 'effects', updates: { scope } }),
+      context: fixture.context('machines.setup.plan'),
+    });
+    const all = MachineSetupPlanResultV1Schema.parse(await review('all'));
+    expect(all.updates).toMatchObject({
+      observation: { status: 'drifted', reason: 'package_lists_missing' },
+      plan: { steps: [{ kind: 'coderPackage', updateTo: version }] },
+    });
+    expect(await review('security')).toMatchObject({ ok: false, errorCode: 'package_lists_missing' });
+    expect(fixture.machine.daemonState?.setup?.updates).toMatchObject({ status: 'drifted', reason: 'package_lists_missing' });
+    expect(fixture.rootLaunches).toEqual([]);
+  });
+
   it('returns one exact hold for individual Apply and refuses it as a Fleet upgrade target', async () => {
     const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt' });
     const state = JSON.parse(await readFile(fixture.statePath, 'utf8'));

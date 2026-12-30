@@ -25,8 +25,10 @@ import type { StoreApi } from 'zustand/vanilla';
 import { t } from '@/text';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
+import { BrowserHoveredLinkText } from '../BrowserHoveredLinkText';
 import { BROWSER_DRAWER_MAX_HEIGHT_FRACTION } from '../browserChromeDensity';
 import { BrowserDiagnosticsPanel } from './BrowserDiagnosticsPanel';
+import { BrowserAutomationTimelinePanel, type ReadBrowserAutomationTimeline } from './BrowserAutomationTimelinePanel';
 import type { BrowserDiagnosticsAvailability } from '@/sync/domains/browser/adapters/capabilities';
 import { BrowserDiagnosticsRequestDetailSourceContext, type BrowserDiagnosticsRequestDetailSource } from './BrowserNetworkRequestExtras';
 import type {
@@ -58,7 +60,8 @@ type SectionFamily = (typeof SECTION_FAMILY_ORDER)[number];
  * title — two identical "Diagnostics" headers, one above the other. It is a section now.
  */
 const PREVIEW_PROXY_SECTION = 'previewProxy' as const;
-type SectionKey = SectionFamily | typeof PREVIEW_PROXY_SECTION;
+type DiagnosticsSectionKey = SectionFamily | typeof PREVIEW_PROXY_SECTION;
+type SectionKey = DiagnosticsSectionKey | 'automation';
 
 const SECTION_FAMILY_SET: ReadonlySet<BrowserDiagnosticFamilyProjection['family']> = new Set(SECTION_FAMILY_ORDER);
 
@@ -159,6 +162,11 @@ const stylesheet = StyleSheet.create((theme) => ({
         flex: 1,
         minWidth: 0,
     },
+    hoveredLink: {
+        ...StyleSheet.absoluteFill,
+        justifyContent: 'center',
+        backgroundColor: theme.colors.surface.base,
+    },
     sectionBarContent: {
         alignItems: 'center',
     },
@@ -192,6 +200,8 @@ function sectionLabel(section: SectionKey): string {
             return t('browserShell.devtools.section.performance');
         case PREVIEW_PROXY_SECTION:
             return t('browserShell.origin.localPreview');
+        case 'automation':
+            return t('browserShell.devtools.automation.title');
     }
 }
 
@@ -224,7 +234,7 @@ function BrowserDiagnosticsDrawerBody(props: Readonly<{
     eventSource?: DiagnosticsEventSource;
     diagnosticsAvailability?: BrowserDiagnosticsAvailability;
     daemonSnapshot?: UseBrowserDiagnosticsDaemonSnapshotInput;
-    section: SectionKey | null;
+    section: DiagnosticsSectionKey | null;
     interaction?: BrowserDiagnosticsInteractionControls;
     interactionSurface?: BrowserDiagnosticsInteractionSurface;
     testID: string;
@@ -277,6 +287,7 @@ export function BrowserDiagnosticsDrawer(props: Readonly<{
      * do, and there was no way to tell them apart.
      */
     supplemental?: BrowserDiagnosticsPanelProjection | null;
+    readAutomationTimeline?: ReadBrowserAutomationTimeline;
     interaction?: BrowserDiagnosticsInteractionControls;
     /**
      * Height of the surface the drawer sits in. The drawer takes a fraction of it rather than a
@@ -284,6 +295,8 @@ export function BrowserDiagnosticsDrawer(props: Readonly<{
      */
     surfaceHeightPx?: number;
     handleRef?: React.Ref<BrowserDiagnosticsDrawerHandle>;
+    hoveredLink?: string | null;
+    closedFooter?: React.ReactElement | null;
     testID?: string;
 }>): React.ReactElement | null {
     const testID = props.testID ?? 'browser-diagnostics-drawer';
@@ -310,6 +323,7 @@ export function BrowserDiagnosticsDrawer(props: Readonly<{
     }, [collapsedHeight, expandedHeight]);
 
     const isHost = props.diagnostics.sourceKind === 'browserDiagnostics';
+    const hasAutomationTimeline = isHost && props.readAutomationTimeline !== undefined;
     const sections = React.useMemo<readonly SectionKey[]>(() => {
         const hostSections: SectionKey[] = [];
         if (isHost) {
@@ -319,12 +333,13 @@ export function BrowserDiagnosticsDrawer(props: Readonly<{
                     .filter(isSectionFamily),
             );
             hostSections.push(...SECTION_FAMILY_ORDER.filter((family) => present.has(family)));
+            if (hasAutomationTimeline) hostSections.push('automation');
         }
         if (props.supplemental) {
             hostSections.push(PREVIEW_PROXY_SECTION);
         }
         return hostSections;
-    }, [isHost, props.diagnostics, props.supplemental]);
+    }, [hasAutomationTimeline, isHost, props.diagnostics, props.supplemental]);
 
     const persistenceKey = React.useMemo(() => diagnosticsViewKey(props.diagnostics), [props.diagnostics]);
     const persistedState = drawerStateByDiagnosticsViewKey.get(persistenceKey);
@@ -460,7 +475,7 @@ export function BrowserDiagnosticsDrawer(props: Readonly<{
         [sections],
     );
 
-    if (!bodyVisible) return null;
+    if (!bodyVisible) return props.closedFooter ?? null;
 
     return (
         <View testID={`${testID}-container-${drawerState}`} style={[stylesheet.root, { minHeight: headerHeightPx }]}>
@@ -483,27 +498,32 @@ export function BrowserDiagnosticsDrawer(props: Readonly<{
                   * tablist, roving focus, the sliding thumb and target sizing.
                   */}
                 <View style={stylesheet.handleRow}>
-                    {activeSection !== null && tabs.length > 0 ? (
-                        <ScrollView
-                            testID={`${testID}-sections`}
-                            horizontal
-                            showsHorizontalScrollIndicator={false}
-                            style={stylesheet.sectionScroll}
-                            contentContainerStyle={stylesheet.sectionBarContent}
-                        >
-                            <SegmentedTabBar<SectionKey>
-                                testIDPrefix={`${testID}-tab`}
-                                tabs={tabs}
-                                activeTabId={activeSection}
-                                onSelectTab={section => { void commands.invoke(`section:${section}`); }}
-                                compact
-                                segmentSizing="content"
-                                accessibilityLabel={t('browserShell.devtools.title')}
-                            />
-                        </ScrollView>
-                    ) : (
-                        <View style={stylesheet.sectionScroll} />
-                    )}
+                    <View style={stylesheet.sectionScroll}>
+                        {activeSection !== null && tabs.length > 0 ? (
+                            <ScrollView
+                                testID={`${testID}-sections`}
+                                horizontal
+                                showsHorizontalScrollIndicator={false}
+                                style={stylesheet.sectionScroll}
+                                contentContainerStyle={stylesheet.sectionBarContent}
+                            >
+                                <SegmentedTabBar<SectionKey>
+                                    testIDPrefix={`${testID}-tab`}
+                                    tabs={tabs}
+                                    activeTabId={activeSection}
+                                    onSelectTab={section => { void commands.invoke(`section:${section}`); }}
+                                    compact
+                                    segmentSizing="content"
+                                    accessibilityLabel={t('browserShell.devtools.title')}
+                                />
+                            </ScrollView>
+                        ) : null}
+                        {props.hoveredLink ? (
+                            <View style={stylesheet.hoveredLink} pointerEvents="none">
+                                <BrowserHoveredLinkText destination={props.hoveredLink} testID={`${testID}-hovered-link`} />
+                            </View>
+                        ) : null}
+                    </View>
                     {drawerState === 'expanded' ? (
                         <IconButton
                             testID={`${testID}-collapse`}
@@ -543,17 +563,28 @@ export function BrowserDiagnosticsDrawer(props: Readonly<{
             {bodyVisible ? (
                 <Animated.View testID={`${testID}-body-clip`} style={[stylesheet.bodyClip, bodyAnimatedStyle]}>
                     <ScrollView style={stylesheet.bodyScroll}>
-                        <BrowserDiagnosticsDrawerBody
-                            diagnostics={bodyDiagnostics}
-                            state={showingSupplemental ? undefined : props.state}
-                            eventSource={showingSupplemental ? undefined : props.eventSource}
-                            diagnosticsAvailability={showingSupplemental ? undefined : props.diagnosticsAvailability}
-                            daemonSnapshot={props.daemonSnapshot}
-                            section={activeSection}
-                            interaction={bodyInteraction}
-                            interactionSurface={bodyInteractionSurface}
-                            testID={bodyTestID}
-                        />
+                        {activeSection === 'automation' && props.readAutomationTimeline
+                            && props.diagnostics.sourceKind === 'browserDiagnostics' ? (
+                            <BrowserAutomationTimelinePanel
+                                key={persistenceKey}
+                                browserSessionId={props.diagnostics.browserSessionId}
+                                viewId={props.diagnostics.viewId}
+                                read={props.readAutomationTimeline}
+                                testID={bodyTestID}
+                            />
+                        ) : (
+                            <BrowserDiagnosticsDrawerBody
+                                diagnostics={bodyDiagnostics}
+                                state={showingSupplemental ? undefined : props.state}
+                                eventSource={showingSupplemental ? undefined : props.eventSource}
+                                diagnosticsAvailability={showingSupplemental ? undefined : props.diagnosticsAvailability}
+                                daemonSnapshot={props.daemonSnapshot}
+                                section={activeSection === 'automation' ? null : activeSection}
+                                interaction={bodyInteraction}
+                                interactionSurface={bodyInteractionSurface}
+                                testID={bodyTestID}
+                            />
+                        )}
                     </ScrollView>
                 </Animated.View>
             ) : null}

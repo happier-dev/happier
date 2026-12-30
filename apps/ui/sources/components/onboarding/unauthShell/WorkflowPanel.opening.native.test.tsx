@@ -44,7 +44,7 @@ it("keeps a phone's Welcome out of sight while the opening draws its mark, and s
     await act(async () => {
       stage!.attach({
         key: 'opening-destination', compact: true, warmOnMount: true, webElement: () => null, nativeElement: () => view,
-        focal: () => null, focus() {}, paintOpacity: () => () => {}, fadeIn: () => () => {},
+        focal: () => null, focus: () => false, paintOpacity: () => () => {}, fadeIn: () => () => {},
       });
       stage!.prepareBuild();
       await vi.dynamicImportSettled();

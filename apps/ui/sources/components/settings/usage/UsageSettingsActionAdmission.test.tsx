@@ -2,6 +2,7 @@ import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/c
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { buildProviderAccountUsageMaterialChangesV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
+import { USAGE_COACH_DISMISS_ACTION_ID } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -46,7 +47,7 @@ const { ProviderUsageGaugeSettingsGroup } = await import('../connectedServices/P
 const { UsageNightShiftWidget } = await import('./widgets/UsageNightShiftWidget');
 const { formatUsageClockHour } = await import('./widgets/usageHowYouWorkPresentation');
 const { UsageCoachWidget } = await import('./widgets/UsageCoachWidget');
-const { UsageModelPricesEditor } = await import('./widgets/UsageModelPrices');
+const { UsageModelPricesEditor, UsageModelPricesLine } = await import('./widgets/UsageModelPrices');
 const { UsageSubscriptionPriceEditor } = await import('./widgets/plans/UsagePlanActions');
 const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
 const { SessionModelRoutingHint } = await import('@/components/sessions/modelPicker/SessionModelRoutingHint');
@@ -181,6 +182,365 @@ function routingPoolBindings(
 }
 
 describe('Usage settings UI Action admission', () => {
+    it('shows and edits Coach, model prices and night hours for the viewed Home', async () => {
+        const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } =
+            await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const { UsageWidgetPageAuthorityContext } = await import('./widgets/usageWidgetPageContext');
+        const { readSettingWithPreview } = await import('@/sync/store/settingsPreview');
+        const { Modal } = await import('@/modal');
+        const other = await harness.addHome({ name: 'Other Usage Home', serverUrl: 'https://other-usage.test', accountId: 'other-usage-account' });
+        const resolved = await resolveServerCredentialAccountScope(other);
+        if (resolved.kind !== 'bound') throw new Error('Second Home did not bind');
+        const authority = captureServerCredentialAccountScopeLifetime(resolved);
+        const price = (rate: number) => ({ kind: 'rates' as const, inputUsdPerMillion: rate, outputUsdPerMillion: rate });
+        const foreground = {
+            usageCoachPreferencesV1: { v: 1 as const, disabledChecks: [], modelSuggestion: 'suggest_with_estimates' as const },
+            usageModelPriceOverridesV1: { 'qa-private-model': price(3) },
+            usageNightHoursV1: { startHour: 21, endHour: 5 },
+        };
+        const background = {
+            usageCoachPreferencesV1: { v: 1 as const, disabledChecks: [], modelSuggestion: 'complete_only' as const },
+            usageModelPriceOverridesV1: { 'qa-private-model': price(9) },
+            usageNightHoursV1: { startHour: 23, endHour: 7 },
+        };
+        Object.assign(raw, foreground);
+        storage.getState().applySettings(settingsParse(raw), ++version);
+        let otherVersion = 2;
+        let otherRaw: Record<string, unknown> = {
+            ...background, actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
+        };
+        harness.answer(other, 'GET /v2/account/settings', { select: () => ({ body: { content: { t: 'plain', v: otherRaw }, version: otherVersion } }) });
+        harness.answer(other, 'POST /v2/account/settings', { select: input => {
+            const parsed = settingsInput.parse(input);
+            expect(parsed.expectedVersion).toBe(otherVersion);
+            expect(readSettingWithPreview('usageCoachPreferencesV1')).toEqual(foreground.usageCoachPreferencesV1);
+            expect(readSettingWithPreview('usageModelPriceOverridesV1')).toEqual(foreground.usageModelPriceOverridesV1);
+            expect(readSettingWithPreview('usageNightHoursV1')).toEqual(foreground.usageNightHoursV1);
+            otherRaw = parsed.content.v;
+            return { body: { success: true, version: ++otherVersion } };
+        } });
+        const { query, slice } = priceSlice();
+        const identity = { query, authority: authority.scope };
+        const model: UsageWidgetBodyModel = { requestedQuery: identity, shownQuery: identity, slice, pending: false, error: null,
+            freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} };
+        const screen = await renderScreen(<UsageWidgetPageAuthorityContext.Provider value={authority}>
+            <CaptureCommands />
+            <UsageCoachWidget id="usage_coach" testID="coach" serverId={other} {...{ query, slice, model }} />
+            <UsageNightShiftWidget id="usage_night_shift" testID="night" serverId={other} {...{ query, slice, model }} />
+            <UsageModelPricesLine slice={slice} serverId={other} testID="prices" />
+        </UsageWidgetPageAuthorityContext.Provider>);
+        const dropdown = (testID: string) => screen.findAllByType(DropdownMenu).find(node => node.props.testID === testID)!;
+        await screen.pressByTestIdAsync('coach.configure-header');
+        await screen.pressByTestIdAsync('night.hours-header');
+        await waitForHomeGovernance(() => {
+            expect(dropdown('coach.preferences.model').props.selectedId).toBe('complete_only');
+            expect(dropdown('night.startHour').props.selectedId).toBe('23');
+            expect(dropdown('night.endHour').props.selectedId).toBe('7');
+        });
+        expect(harness.requestsFor('/v2/account/settings')
+            .filter(request => request.serverId === other && request.method === 'GET')).toHaveLength(1);
+        await screen.pressByTestIdAsync('prices.open');
+        const row = 'prices.editor.model.qa-private-model';
+        await screen.pressByTestIdAsync(`${row}.set`);
+        const priceInput = () => screen.findAllByType(FieldTextInput).find(node => node.props.testID === `${row}.input`)!;
+        expect.soft(priceInput().props.value).toBe('9');
+
+        await act(async () => { priceInput().props.onChangeText('12'); });
+        await screen.pressByTestIdAsync(`${row}.save`);
+        await waitForHomeGovernance(() => expect(otherRaw.usageModelPriceOverridesV1).toEqual({
+            'qa-private-model': { ...price(9), inputUsdPerMillion: 12 },
+        }));
+        await act(async () => { Modal.hideAll(); });
+        await screen.pressByTestIdAsync('prices.open');
+        await screen.pressByTestIdAsync(`${row}.set`);
+        expect(priceInput().props.value).toBe('12');
+        await act(async () => { Modal.hideAll(); });
+        await screen.pressByTestIdAsync('coach.preferences.check.mcp_overhead');
+        await waitForHomeGovernance(() => expect(otherRaw.usageCoachPreferencesV1).toEqual({
+            ...background.usageCoachPreferencesV1, disabledChecks: ['mcp_overhead'],
+        }));
+        await act(async () => { dropdown('night.startHour').props.onSelect('22'); });
+        await waitForHomeGovernance(() => expect(otherRaw.usageNightHoursV1).toEqual({ startHour: 22, endHour: 7 }));
+        await waitForHomeGovernance(() => expect(dropdown('night.startHour').props.selectedId).toBe('22'));
+
+        let refusedHours: unknown;
+        harness.answer(other, 'POST /v2/account/settings', { select: input => {
+            refusedHours = settingsInput.parse(input).content.v.usageNightHoursV1;
+            return { status: 403, body: { error: 'credential_scope_denied' } };
+        } });
+        const refusedOption = mountedReader!.readCurrentUiContext()!.commands.find(command =>
+            command.title.endsWith(`${t('usage.board.howYouWork.nightStart')}: ${formatUsageClockHour(20)}`))!;
+        await act(async () => {
+            expect(await createDefaultActionExecutor().execute(ACTION_ID_FAMILIES_V1.current_ui_context[1],
+                { commandId: refusedOption.id }, { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: false });
+        });
+        expect(refusedHours).toEqual({ startHour: 20, endHour: 7 });
+        expect(otherRaw.usageNightHoursV1).toEqual({ startHour: 22, endHour: 7 });
+        expect(screen.findAllByType(DropdownMenu)
+            .filter(control => control.props.testID?.startsWith('night.'))
+            .map(control => control.props.selectedId)).toEqual(['22', '7']);
+        expect(raw).toMatchObject(foreground);
+        expect(storage.getState().settings).toMatchObject(foreground);
+        await screen.unmount();
+    });
+
+    it.each((['prices', 'coach'] as const).flatMap(editor => (['delayed', 'failed', 'failed after a good read'] as const).map(read => [editor, read] as const)))(
+        'keeps the other %s of a Home whose settings read is %s', async (editor, read) => {
+        const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } =
+            await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const { refreshScopedAccountSettings } = await import('@/sync/ops/account/scopedAccountSettings');
+        const { UsageWidgetPageAuthorityContext } = await import('./widgets/usageWidgetPageContext');
+        const { UsageCoachSettingsGroup } = await import('./UsageCoachSettingsGroup');
+        const other = await harness.addHome({ name: 'Slow Usage Home', serverUrl: 'https://slow-usage.test', accountId: 'slow-usage-account' });
+        const resolved = await resolveServerCredentialAccountScope(other);
+        if (resolved.kind !== 'bound') throw new Error('Second Home did not bind');
+        const authority = captureServerCredentialAccountScopeLifetime(resolved);
+        const price = (rate: number) => ({ kind: 'rates' as const, inputUsdPerMillion: rate, outputUsdPerMillion: rate });
+        const coach = { v: 1 as const, disabledChecks: ['repeated_file_reads'], modelSuggestion: 'complete_only' as const };
+        let otherVersion = 2;
+        let otherRaw: Record<string, unknown> = { usageCoachPreferencesV1: coach,
+            usageModelPriceOverridesV1: { 'qa-private-model': price(9), 'another-model': price(7) },
+            actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } } };
+        // Only the page's own read is late or refused; the Home answers every later one, so a write would go through.
+        let interrupted = read === 'failed after a good read' ? 0 : 1;
+        let release = () => {};
+        const held = new Promise<void>(resolve => { release = resolve; });
+        harness.answer(other, 'GET /v2/account/settings', { select: () => {
+            const interrupt = interrupted > 0;
+            if (interrupt) interrupted -= 1;
+            if (interrupt && read !== 'delayed') return { status: 503, body: { error: 'unavailable' } };
+            return { ...(interrupt ? { respondAfter: held } : {}), body: { content: { t: 'plain', v: otherRaw }, version: otherVersion } };
+        } });
+        harness.answer(other, 'POST /v2/account/settings', { select: input => {
+            otherRaw = settingsInput.parse(input).content.v;
+            return { body: { success: true, version: ++otherVersion } };
+        } });
+        const { slice } = priceSlice();
+        const screen = await renderScreen(<UsageWidgetPageAuthorityContext.Provider value={authority}>
+            {editor === 'coach' ? <UsageCoachSettingsGroup serverId={other} testID="coach" />
+                : <>
+                    <UsageModelPricesEditor slice={slice} serverId={other} testID="prices" />
+                    <UsageModelPricesEditor slice={{ ...slice, accounting: { ...slice.accounting, contributions: [] } }} serverId={other} testID="no-models" />
+                </>}
+        </UsageWidgetPageAuthorityContext.Provider>);
+        const row = 'prices.model.qa-private-model';
+        const input = (field: 'input' | 'output') => screen.findAllByType(FieldTextInput).find(node => node.props.testID === `${row}.${field}`);
+        const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });
+        const edit = async () => {
+            if (editor === 'coach') {
+                if (screen.findByTestId('coach.check.mcp_overhead')) await screen.pressByTestIdAsync('coach.check.mcp_overhead');
+                return;
+            }
+            if (!input('input') && screen.findByTestId(`${row}.set`)) await screen.pressByTestIdAsync(`${row}.set`);
+            for (const field of ['input', 'output'] as const) await act(async () => { input(field)?.props.onChangeText('12'); });
+            const save = screen.findByTestId(`${row}.save`);
+            if (save && !save.props.disabled && !save.props.accessibilityState?.disabled) await screen.pressByTestIdAsync(`${row}.save`);
+        };
+        const loaded = () => editor === 'coach' ? expect(screen.findByTestId('coach.check.mcp_overhead')).toBeTruthy()
+            : expect(screen.findByTestId(`${row}.set`)).toBeTruthy();
+        const writes = () => harness.requestsFor('/v2/account/settings').filter(request => request.serverId === other && request.method === 'POST');
+        if (read === 'failed after a good read') {
+            await waitForHomeGovernance(loaded);
+            if (editor === 'prices') {
+                await screen.pressByTestIdAsync(`${row}.set`);
+                await waitForHomeGovernance(() => expect(input('input')?.props.value).toBe('9'));
+            }
+            interrupted = 1;
+            await act(async () => { refreshScopedAccountSettings(authority); });
+        }
+        await settle();
+        await edit();
+        await settle();
+        expect(writes()).toEqual([]);
+        // Without a recorded model the saved prices are unread too, not absent.
+        if (editor === 'prices' && read === 'failed') {
+            expect(screen.findByTestId('no-models.settings-retry')).toBeTruthy();
+            expect(screen.findByTestId('no-models.empty')).toBeNull();
+        }
+
+        if (read === 'delayed') await act(async () => { release(); });
+        else {
+            // What was typed before the read failed is still there.
+            if (editor === 'prices' && read === 'failed after a good read') expect(input('input')?.props.value).toBe('12');
+            await screen.pressByTestIdAsync(`${editor}.settings-retry`);
+        }
+        await waitForHomeGovernance(() => { loaded(); expect(screen.findByTestId(`${editor}.settings-retry`)).toBeNull(); });
+        await edit();
+        await waitForHomeGovernance(() => expect(otherRaw).toMatchObject({
+            usageModelPriceOverridesV1: { 'qa-private-model': price(editor === 'prices' ? 12 : 9), 'another-model': price(7) },
+            usageCoachPreferencesV1: { ...coach, disabledChecks: ['repeated_file_reads', ...(editor === 'coach' ? ['mcp_overhead'] : [])] },
+        }));
+        await screen.unmount();
+    });
+
+    it('keeps both prices when a second model is saved while the first is still saving on another Home', async () => {
+        const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } =
+            await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const { UsageWidgetPageAuthorityContext } = await import('./widgets/usageWidgetPageContext');
+        const other = await harness.addHome({ name: 'Busy Usage Home', serverUrl: 'https://busy-usage.test', accountId: 'busy-usage-account' });
+        const resolved = await resolveServerCredentialAccountScope(other);
+        if (resolved.kind !== 'bound') throw new Error('Second Home did not bind');
+        const price = (rate: number) => ({ kind: 'rates' as const, inputUsdPerMillion: rate, outputUsdPerMillion: rate });
+        const nightHours = { startHour: 23, endHour: 7 };
+        let otherVersion = 2;
+        let otherRaw: Record<string, unknown> = { usageNightHoursV1: nightHours,
+            usageModelPriceOverridesV1: { 'first-model': price(9), 'second-model': price(7) },
+            actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } } };
+        let release = () => {};
+        const held = new Promise<void>(resolve => { release = resolve; });
+        let writes = 0;
+        harness.answer(other, 'GET /v2/account/settings', { select: () => ({ body: { content: { t: 'plain', v: otherRaw }, version: otherVersion } }) });
+        harness.answer(other, 'POST /v2/account/settings', { select: input => {
+            otherRaw = settingsInput.parse(input).content.v;
+            return { ...(++writes === 1 ? { respondAfter: held } : {}), body: { success: true, version: ++otherVersion } };
+        } });
+        const screen = await renderScreen(<UsageWidgetPageAuthorityContext.Provider value={captureServerCredentialAccountScopeLifetime(resolved)}>
+            <UsageModelPricesEditor slice={priceSlice().slice} serverId={other} testID="prices" />
+        </UsageWidgetPageAuthorityContext.Provider>);
+        const row = (model: string) => `prices.model.${model}`;
+        const canSave = (model: string) => {
+            const save = screen.findByTestId(`${row(model)}.save`);
+            return Boolean(save && !save.props.disabled && !save.props.accessibilityState?.disabled);
+        };
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${row('first-model')}.set`)).toBeTruthy());
+        for (const model of ['first-model', 'second-model']) {
+            await screen.pressByTestIdAsync(`${row(model)}.set`);
+            for (const field of ['input', 'output']) await act(async () => {
+                screen.findAllByType(FieldTextInput).find(node => node.props.testID === `${row(model)}.${field}`)!.props.onChangeText('12');
+            });
+        }
+        await act(async () => { screen.pressByTestId(`${row('first-model')}.save`); });
+        await waitForHomeGovernance(() => expect(writes).toBe(1));
+        if (canSave('second-model')) await act(async () => { screen.pressByTestId(`${row('second-model')}.save`); });
+        await act(async () => { release(); });
+        // What was typed for the second model is still there to save once the first price is stored.
+        if (writes === 1) {
+            await waitForHomeGovernance(() => expect(canSave('second-model')).toBe(true));
+            await act(async () => { screen.pressByTestId(`${row('second-model')}.save`); });
+        }
+        await waitForHomeGovernance(() => expect(writes).toBe(2));
+        expect(otherRaw).toMatchObject({ usageNightHoursV1: nightHours,
+            usageModelPriceOverridesV1: { 'first-model': price(12), 'second-model': price(12) } });
+        await screen.unmount();
+    });
+
+    it('keeps both Coach choices when a second check is pressed during a save on another Home', async () => {
+        const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } =
+            await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const { UsageWidgetPageAuthorityContext } = await import('./widgets/usageWidgetPageContext');
+        const { UsageCoachSettingsGroup } = await import('./UsageCoachSettingsGroup');
+        const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+        const other = await harness.addHome({ name: 'Busy Coach Home', serverUrl: 'https://busy-coach.test', accountId: 'busy-coach-account' });
+        const resolved = await resolveServerCredentialAccountScope(other);
+        if (resolved.kind !== 'bound') throw new Error('Second Home did not bind');
+        const authority = captureServerCredentialAccountScopeLifetime(resolved);
+        const firstCheck = 'repeated_file_reads';
+        const secondCheck = 'mcp_overhead';
+        const coach = { v: 1, disabledChecks: [], modelSuggestion: 'complete_only' };
+        let otherVersion = 2;
+        let otherRaw: Record<string, unknown> = {
+            usageCoachPreferencesV1: coach,
+            actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
+        };
+        const before = storage.getState().settings.usageCoachPreferencesV1;
+        const held = createDeferred<void>();
+        let writes = 0;
+        harness.answer(other, 'GET /v2/account/settings', { select: () => ({ body: { content: { t: 'plain', v: otherRaw }, version: otherVersion } }) });
+        harness.answer(other, 'POST /v2/account/settings', { select: input => {
+            otherRaw = settingsInput.parse(input).content.v;
+            return { ...(++writes === 1 ? { respondAfter: held.promise } : {}), body: { success: true, version: ++otherVersion } };
+        } });
+        const screen = await renderScreen(<UsageWidgetPageAuthorityContext.Provider value={authority}>
+            <UsageCoachSettingsGroup serverId={other} testID="coach" />
+        </UsageWidgetPageAuthorityContext.Provider>);
+        const row = (check: string) => `coach.check.${check}`;
+        const canChoose = (check: string) => {
+            const control = screen.findByTestId(row(check));
+            return Boolean(control && !control.props.disabled && !control.props.accessibilityState?.disabled);
+        };
+        try {
+            await waitForHomeGovernance(() => expect(canChoose(firstCheck)).toBe(true));
+            await act(async () => { screen.pressByTestId(row(firstCheck)); });
+            await waitForHomeGovernance(() => expect(writes).toBe(1));
+            const secondWasAvailable = canChoose(secondCheck);
+            if (secondWasAvailable) {
+                await act(async () => { screen.pressByTestId(row(secondCheck)); });
+            }
+            await act(async () => { held.resolve(); });
+            if (!secondWasAvailable) {
+                await waitForHomeGovernance(() => expect(canChoose(secondCheck)).toBe(true));
+                await act(async () => { screen.pressByTestId(row(secondCheck)); });
+            }
+            await waitForHomeGovernance(() => expect(writes).toBe(2));
+            expect(otherRaw.usageCoachPreferencesV1).toEqual({ ...coach, disabledChecks: [firstCheck, secondCheck] });
+            expect(storage.getState().settings.usageCoachPreferencesV1).toEqual(before);
+        } finally {
+            held.resolve();
+            await screen.unmount();
+        }
+    });
+
+    it('hides and restores a Coach finding only on the viewed Home', async () => {
+        const { applyUsageCoachPreferences, evaluateUsageCoach } = await import('@happier-dev/protocol/usage/coach/evaluateUsageCoach');
+        const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } =
+            await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const { UsageWidgetPageAuthorityContext } = await import('./widgets/usageWidgetPageContext');
+        const other = await harness.addHome({ name: 'Viewed Coach Home', serverUrl: 'https://viewed-coach.test', accountId: 'viewed-coach-account' });
+        const resolved = await resolveServerCredentialAccountScope(other);
+        if (resolved.kind !== 'bound') throw new Error('Second Home did not bind');
+        const authority = captureServerCredentialAccountScopeLifetime(resolved);
+        const actionId = USAGE_COACH_DISMISS_ACTION_ID;
+        raw.actionsSettingsV1 = { v: 1, actions: { [actionId]: { enabled: false } } };
+        storage.getState().applySettings(settingsParse(raw), ++version);
+        harness.answer(other, 'GET /v2/account/settings', { body: { content: { t: 'plain', v: {
+            actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { [actionId]: ['ui'] } },
+        } }, version: 1 } });
+        const kv = createAccountKvHttpFixture();
+        for (const route of ['POST /v1/kv/bulk', 'POST /v1/kv']) {
+            harness.answer(other, route, { select: async (_input, request) => {
+                const response = await kv.handleFetch(request.url, request.init);
+                if (!response) throw new Error('Expected Account KV route');
+                return { status: response.status, body: await response.json() };
+            } });
+        }
+        const { query, slice: seedSlice } = priceSlice();
+        const coach = evaluateUsageCoach({ queryKey: seedSlice.key, period: { startMs: 0, endMs: 1000 }, asOfMs: 1000,
+            currentness: 'current', detail: { coverage: 'partial', compactions: [10, 20, 30].map((observedAtMs, index) => ({
+                evidenceId: `c${index}`, observedAtMs, sessionId: 'session', turnId: 'turn', immediateRefillToLimit: true,
+            })) } }, bundledUsageModelPriceCatalog);
+        const finding = coach.findings[0]!;
+        const slice = { ...seedSlice, coach };
+        const model = { refresh: async () => {} };
+        const renderCoach = (shownCoach: typeof coach) => {
+            const shownSlice = { ...slice, coach: shownCoach };
+            return <UsageWidgetPageAuthorityContext.Provider value={authority}>
+                <UsageCoachWidget id="usage_coach" testID="coach" serverId={other} query={query} slice={shownSlice}
+                    model={model} />
+            </UsageWidgetPageAuthorityContext.Provider>;
+        };
+        const screen = await renderScreen(renderCoach(coach));
+        const findingId = `coach.finding.${finding.detectorId}`;
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${findingId}.more`)).toBeTruthy());
+        await screen.pressByTestIdAsync(`${findingId}.more`);
+        await screen.pressByTestIdAsync('dismiss');
+        const readSuppressions = async () => {
+            const row = kv.read(USAGE_COACH_SUPPRESSIONS_KV_KEY);
+            return row && await decodeAccountStoredJsonContent({ encoded: row.value, expectedMode: 'plain', encryption: null });
+        };
+        await waitForHomeGovernance(async () => expect(await readSuppressions())
+            .toMatchObject({ suppressions: [{ kind: 'dismissed', evidenceKey: finding.evidenceKey }] }));
+        const { UsageCoachSuppressionStateV1Schema } = await import('@happier-dev/protocol/usage/coach/coachActions');
+        const persisted = UsageCoachSuppressionStateV1Schema.parse(await readSuppressions());
+        await screen.update(renderCoach(applyUsageCoachPreferences(coach, persisted, 1_000)));
+        await screen.pressByTestIdAsync('coach.hidden-header');
+        await screen.pressByTestIdAsync(`coach.hidden.${finding.detectorId}.restore`);
+        await waitForHomeGovernance(async () => expect(await readSuppressions()).toMatchObject({ suppressions: [] }));
+        expect(harness.requestsFor('/v1/kv').filter(request => request.method === 'POST').map(request => request.serverId))
+            .toEqual([other, other]);
+        expect(getActiveServerAccountScope()).toEqual({ serverId, accountId: 'usage-account' });
+        await screen.unmount();
+    });
+
     it.each(['disabled', 'approval'] as const)('announces a Coach failure and distinguishes a waiting native confirmation: %s', async (admission) => {
         const { evaluateUsageCoach } = await import('@happier-dev/protocol/usage/coach/evaluateUsageCoach');
         const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 } });

@@ -330,6 +330,37 @@ describe('MultiTextInput web surface', () => {
         expect(onBlur).toHaveBeenCalledOnce();
     });
 
+    it('handles a configured shifted digit shortcut without consuming typing or composition', async () => {
+        const { resolveComposerSendShortcutAction } = await import('@/keyboard/composer');
+        const onSend = vi.fn();
+        const view = await render({
+            value: 'draft',
+            onKeyPress(event) {
+                const action = resolveComposerSendShortcutAction(event, {
+                    platformOS: 'web',
+                    webPlatform: 'Linux',
+                    hasSendableInput: Boolean(event.inputState?.text),
+                    sendActionDisabled: false,
+                    keyboardSingleKeyShortcutsEnabled: false,
+                    keyboardShortcutDisabledCommandIdsV1: [],
+                    keyboardShortcutOverridesV1: { 'composer.sendImmediate': [{ binding: 'Ctrl+Shift+9' }] },
+                });
+                if (!action) return false;
+                onSend(action);
+                return true;
+            },
+        });
+        await act(async () => view.ref.current?.focus());
+        const chord = { code: 'Digit9', ctrlKey: true, shiftKey: true };
+        expect((await key(view.input, 'j', { code: 'KeyJ' })).defaultPrevented).toBe(false);
+        await act(async () => { view.input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })); });
+        expect((await key(view.input, '(', chord)).defaultPrevented).toBe(false);
+        expect(onSend).not.toHaveBeenCalled();
+        await act(async () => { view.input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true })); });
+        expect((await key(view.input, '(', chord)).defaultPrevented).toBe(true);
+        expect(onSend).toHaveBeenCalledExactlyOnceWith('sendAlternate');
+    });
+
     it('restores draft scroll on external adoption and new restore tokens while preserving user scroll through edits', async () => {
         const onScrollYChange = vi.fn();
         const view = await render({ value: 'first', initialScrollY: 12, scrollRestoreToken: 'a', onScrollYChange });
@@ -403,12 +434,8 @@ describe('MultiTextInput web surface', () => {
         } finally { vi.unstubAllGlobals(); }
     });
 
-    it('measures window and caret coordinates through the handle and releases caret notifications', async () => {
+    it('measures caret coordinates through the handle and releases caret notifications', async () => {
         const view = await render({ value: 'hello' });
-        vi.spyOn(view.host, 'getBoundingClientRect').mockReturnValue(new DOMRect(5, 15, 200, 30));
-        const measured = vi.fn(); view.ref.current?.measureInWindow(measured);
-        expect(measured).toHaveBeenCalledWith(5, 15, 200, 30);
-        expect(view.ref.current?.getReactNodeTag()).toBeNull();
         expect(view.ref.current?.getCaretRect()).toEqual({ left: 25, top: 35, height: 18 });
         const onCaret = vi.fn();
         const unsubscribe = view.ref.current!.subscribeCaretRect(onCaret);

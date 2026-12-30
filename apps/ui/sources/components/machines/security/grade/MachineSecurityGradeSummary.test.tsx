@@ -24,7 +24,7 @@ const { t } = await import('@/text');
 const { formatAsOfTime } = await import('@/utils/time/formatAsOfTime');
 
 const updates = {
-  status: 'drifted', pendingSecurity: 3, pendingAll: 11,
+  status: 'drifted', pendingSecurity: 3, pendingAll: 11, rebootNeeded: false,
 } satisfies MachineSecurityInspectResultV1['updates'];
 
 const failing = (): MachineSecurityInspectResultV1 => ({
@@ -107,7 +107,7 @@ describe('Machine Security grade summary', () => {
       kind: 'ready',
       result: {
         grade: { kind: 'graded', band: 'F' },
-        updates,
+        updates: { ...updates, rebootNeeded: true },
         rows: [
           { check: 'privateExposure', state: 'fail', risk: 'direct' },
           { check: 'firewall', state: 'fail', risk: 'gap' },
@@ -211,7 +211,7 @@ describe('Machine Security grade summary', () => {
           recovery: { actionId: 'machines.security.inspect', target: { machineId: 'shop-prod' } } },
         { check: 'sshPassword', state: 'unread', reason: 'needs_admin_to_check',
           recovery: { actionId: 'machines.setup.adminAccess.set', target: { machineId: 'shop-prod' } } },
-        { check: 'rebootRequired', state: 'unread', reason: 'reboot_status_unreported' },
+        { check: 'rebootRequired', state: 'unread', reason: 'updates_observation_unavailable' },
       ],
     };
     const { screen, onRecover } = await render({ kind: 'ready', result });
@@ -219,7 +219,9 @@ describe('Machine Security grade summary', () => {
     expect(text).toContain(t('machineDetailPage.security.grade.checks.osUpdates.unread'));
     expect(text).toContain(t('machineDetailPage.security.grade.reasons.updatesObservationUnavailable'));
     expect(text).toContain(t('machineDetailPage.security.reasons.needsAdminToCheck'));
-    expect(text).toContain(t('machineDetailPage.security.grade.reasons.rebootStatusUnreported'));
+    const restartRow = screen.findHostByTestId('machine-security-grade-row-rebootRequired');
+    expect(restartRow).not.toBeNull();
+    expect(screen.getTextContent(restartRow!)).toContain(t('machineDetailPage.security.grade.reasons.updatesObservationUnavailable'));
     expect(text).not.toContain(t('machineDetailPage.security.grade.notCheckedReason'));
     // A row without a recovery has nothing to press.
     expect(screen.findAll((node) => node.props?.testID === 'machine-security-grade-recover-rebootRequired')).toHaveLength(0);
@@ -449,6 +451,44 @@ describe('Machine Security grade summary', () => {
     expect(passAfterDrift?.findAll((node) => node.props?.testID === 'machine-security-grade-row-osUpdates')).toEqual([]);
   });
 
+  it('moves a newly required restart out of Passed while retaining the administrator checks', async () => {
+    const settled = { status: 'satisfied', pendingSecurity: 0, pendingAll: 0, rebootNeeded: false } as const;
+    const projection = {
+      grade: { kind: 'graded', band: 'A' },
+      updates: settled,
+      rows: [{ check: 'rebootRequired', state: 'pass' }, { check: 'firewall', state: 'pass' }],
+    } as const;
+    const fix = { onFix: vi.fn(), onRecover: vi.fn(), onRecheck: vi.fn(), busy: false, checking: false, canFix: true, canRecheck: true };
+    const draw = (rebootNeeded: boolean) => {
+      const updates = { ...settled, rebootNeeded };
+      const view = machineSecurityGradeView(
+        { status: 'ready', projection: { ...projection, rows: [...projection.rows] }, failure: null,
+          refresh: vi.fn(), updates: { observation: updates } },
+        { machineId: 'shop-prod', canManage: true },
+      );
+      return { view, element: <MachineSecurityGradeSummary view={view} machineName="shop-prod"
+        machineId="shop-prod" updates={updates} fix={fix} /> };
+    };
+    const initial = draw(false);
+    const screen = await renderScreen(initial.element);
+    const inSection = (section: string, check: string) => Boolean(screen.findByTestId(`machine-security-grade-${section}`)
+      ?.findAll(node => node.props?.testID === `machine-security-grade-row-${check}`).length);
+    expect(inSection('pass', 'rebootRequired')).toBe(true);
+    const needsRestart = draw(true);
+    await screen.update(needsRestart.element);
+    expect(inSection('pass', 'rebootRequired')).toBe(false);
+    expect(inSection('fail', 'rebootRequired')).toBe(true);
+    expect(screen.findAllHostsByTestId('machine-security-grade-row-rebootRequired')).toHaveLength(1);
+    expect(inSection('pass', 'firewall')).toBe(true);
+    expect(machineSecurityGradeSays(needsRestart.view).restart).toBe(true);
+    expect(needsRestart.view).toMatchObject({ gradeStale: true });
+    const recovered = draw(false);
+    await screen.update(recovered.element);
+    expect(inSection('pass', 'rebootRequired')).toBe(true);
+    expect(inSection('fail', 'rebootRequired')).toBe(false);
+    expect(machineSecurityGradeSays(recovered.view).restart).toBe(false);
+  });
+
   it('unifies unread-to-gap and gap-to-unread transitions across gradeView, gradeSays, and repair entitlement', async () => {
     const fix = { onFix: vi.fn(), onRecover: vi.fn(), onRecheck: vi.fn(), busy: false, checking: false, canFix: true, canRecheck: true };
     const drifted = { status: 'drifted' as const, pendingSecurity: 3, pendingAll: 5, rebootNeeded: false };
@@ -512,6 +552,7 @@ describe('Machine Security grade summary', () => {
     );
     expect(gapToUnreadScreen.findByTestId('machine-security-grade.tile')?.props.accessibilityLabel)
       .toBe(t('machineDetailPage.security.grade.gradeUnknownLabel'));
+    expect(gapToUnreadScreen.getTextContent()).toContain(t('machineDetailPage.security.grade.incomplete'));
     expect(gapToUnreadScreen.findByTestId('machine-security-grade-fail')).toBeNull();
     expect(gapToUnreadScreen.findByTestId('machine-security-grade-fix-osUpdates')).toBeNull();
     expect(gapToUnreadScreen.findByTestId('machine-security-grade-unread')?.findAll((node) => node.props?.testID === 'machine-security-grade-row-osUpdates').length).toBeGreaterThan(0);

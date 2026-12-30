@@ -1,12 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SessionBackgroundProgramV1 } from '@happier-dev/protocol/local/services/inventory/v1';
-import { LocalServiceInventoryUpdateEventV1Schema } from '@happier-dev/protocol/local/services/inventory';
 import { createLocalServiceInventoryAnnotationsFileStore } from './annotationsFile';
 import { normalizeLocalServiceScan } from './scanner';
 import { createLocalServiceInventoryRoutes } from './routes';
+import { projectLocalServiceInventorySnapshotDeltaV1, projectLocalServiceInventorySnapshotV1 } from './wire';
 
 import {
     createLocalServiceInventoryRegistry,
@@ -80,23 +80,26 @@ describe('createLocalServiceInventoryRegistry', () => {
 
     it('replaces only the changed background program when a sibling changes', () => {
         const registry = createLocalServiceInventoryRegistry();
-        const api: SessionBackgroundProgramV1 = {
+        const api = {
             id: 'api', sessionId: 'session', workspacePath: '/project', pid: 101, command: 'api',
             label: 'API', uptimeMs: 1_000, status: 'running', ports: [],
-        };
+            startedAtEpochMs: 1_000,
+        } satisfies SessionBackgroundProgramV1 & { startedAtEpochMs: number };
         const worker: SessionBackgroundProgramV1 = {
             ...api, id: 'worker', pid: 102, command: 'worker', label: 'Worker',
         };
-        registry.replaceSnapshot({ ...snapshot, backgroundPrograms: [api, worker] });
-        const before = registry.getSnapshot().backgroundPrograms!;
+        registry.replaceSnapshot({ ...snapshot, generatedAt: 2_000, backgroundPrograms: [api, worker] });
+        const base = registry.getSnapshot();
+        const before = base.backgroundPrograms!;
         let published = 0;
         registry.subscribe(() => { published++; });
 
-        registry.replaceSnapshot({ ...snapshot, backgroundPrograms: [
+        registry.replaceSnapshot({ ...snapshot, generatedAt: 3_000, backgroundPrograms: [
             { ...api, uptimeMs: 2_000 },
             { ...worker, label: 'Worker ready' },
         ] });
-        const after = registry.getSnapshot().backgroundPrograms!;
+        const next = registry.getSnapshot();
+        const after = next.backgroundPrograms!;
         expect(after.map(program => program.label)).toEqual(['API', 'Worker ready']);
         expect({ published, replacedPrograms: after.filter((program, index) => program !== before[index]).length })
             .toEqual({ published: 1, replacedPrograms: 1 });
@@ -107,6 +110,9 @@ describe('createLocalServiceInventoryRegistry', () => {
         ] });
         expect(registry.getSnapshot().backgroundPrograms).toBe(after);
         expect(published).toBe(1);
+        expect(projectLocalServiceInventorySnapshotV1(base).backgroundPrograms?.[0]?.uptimeMs).toBe(1_000);
+        expect(projectLocalServiceInventorySnapshotV1(next).backgroundPrograms?.[0]?.uptimeMs).toBe(2_000);
+        expect(projectLocalServiceInventorySnapshotDeltaV1(base, next).backgroundPrograms?.[0]?.uptimeMs).toBe(2_000);
     });
 
     it('uses the latest silent observation for disappearance, gone and removal deadlines', () => {
@@ -151,21 +157,31 @@ describe('createLocalServiceInventoryRegistry', () => {
         const routes = createLocalServiceInventoryRoutes({ registry });
         const watchAfter = async (mutate: () => void) => {
             const sinceGeneratedAt = registry.getSnapshot().generatedAt;
-            mutate();
             const cancellation = new AbortController();
             const pending = routes.watchSnapshot({ sinceGeneratedAt, signal: cancellation.signal });
-            // A missed publication would park; cancel it so the regression fails without waiting for liveness.
-            cancellation.abort();
-            expect(await pending).toMatchObject({ changed: true });
+            let result: Awaited<typeof pending> | undefined;
+            void pending.then(watched => { result = watched; });
+            try {
+                mutate();
+                await vi.waitFor(() => expect(result).toMatchObject({ changed: true }));
+                if (!result?.changed || !result.base) throw new Error('Expected a delta from the held snapshot');
+                return projectLocalServiceInventorySnapshotDeltaV1(result.base, result.snapshot);
+            } finally {
+                cancellation.abort();
+                await pending;
+            }
         };
-        await watchAfter(() => { registry.applyLabelPatch({ inventoryId: 'entry-1', text: 'Web', source: 'user', updatedAt: 1_000 }); });
+        const labeled = await watchAfter(() => { registry.applyLabelPatch({ inventoryId: 'entry-1', text: 'Web', source: 'user', updatedAt: 1_000 }); });
+        expect(labeled.upserts).toMatchObject([{ id: 'entry-1', labels: [{ text: 'Web' }] }]);
         let undoKey = '';
-        await watchAfter(() => {
+        const forgotten = await watchAfter(() => {
             const result = registry.forgetEntry({ inventoryId: 'entry-1', updatedAt: 1_000 });
             if (!result.ok) throw new Error('Expected known entry');
             undoKey = result.undoKey;
         });
-        await watchAfter(() => { registry.undoForget(undoKey); });
+        expect(forgotten.removedIds).toEqual(['entry-1']);
+        const restored = await watchAfter(() => { registry.undoForget(undoKey); });
+        expect(restored.upserts).toMatchObject([{ id: 'entry-1' }]);
     });
 
     it.each(['process', 'unattributed'] as const)('restores extended stored annotations and writes canonical %s suppression data', (kind) => {
@@ -213,9 +229,9 @@ describe('createLocalServiceInventoryRegistry', () => {
     });
 
     it('publishes snapshots and applies labels only to existing entries', () => {
-        const events: unknown[] = [];
+        let publications = 0;
         const registry = createLocalServiceInventoryRegistry();
-        const unsubscribe = registry.subscribe((event) => events.push(event));
+        const unsubscribe = registry.subscribe(() => { publications++; });
 
         registry.replaceSnapshot(snapshot);
         expect(registry.getSnapshot().entries[0]?.labels).toEqual([]);
@@ -234,14 +250,7 @@ describe('createLocalServiceInventoryRegistry', () => {
             updatedAt: 1_600,
         })).toEqual({ ok: false, reason: 'unknown_inventory_entry' });
         expect(registry.getSnapshot().entries[0]?.labels.map((label) => label.text)).toEqual(['Web app']);
-        expect(events.map((event) => LocalServiceInventoryUpdateEventV1Schema.parse(event).kind)).toEqual([
-            'snapshot',
-            'entry_upserted',
-        ]);
-        expect(events).toEqual([
-            expect.objectContaining({ v: 1, kind: 'snapshot' }),
-            expect.objectContaining({ v: 1, kind: 'entry_upserted' }),
-        ]);
+        expect(publications).toBe(2);
 
         unsubscribe();
     });
@@ -369,13 +378,13 @@ describe('createLocalServiceInventoryRegistry', () => {
             const annotations = createLocalServiceInventoryAnnotationsFileStore({ path: join(blocker, 'annotations.json') });
             const registry = createLocalServiceInventoryRegistry({ annotations });
             registry.replaceSnapshot(snapshot);
-            const events: unknown[] = [];
-            registry.subscribe((event) => events.push(event));
+            let publications = 0;
+            registry.subscribe(() => { publications++; });
             expect(() => registry.applyLabelPatch({ inventoryId: 'entry-1', text: 'Failed', source: 'user', updatedAt: 2_000 })).toThrow();
             expect(() => registry.forgetEntry({ inventoryId: 'entry-1', updatedAt: 3_000 })).toThrow();
             registry.replaceSnapshot(snapshot);
             expect(registry.getSnapshot().entries).toEqual(snapshot.entries);
-            expect(events).toHaveLength(0); // Neither the failed mutation nor the unchanged census publishes.
+            expect(publications).toBe(0); // Neither the failed mutation nor the unchanged census publishes.
         } finally {
             rmSync(dir, { recursive: true, force: true });
         }
@@ -447,11 +456,11 @@ describe('createLocalServiceInventoryRegistry', () => {
         const forgotten = registry.forgetEntry({ inventoryId: 'entry-1', updatedAt: 2_000 });
         expect(forgotten.ok).toBe(true);
         if (!forgotten.ok) throw new Error('Forget must succeed');
-        const events: unknown[] = [];
-        registry.subscribe((event) => events.push(event));
+        let publications = 0;
+        registry.subscribe(() => { publications++; });
         rejectWrites = true;
         expect(() => registry.undoForget(forgotten.undoKey)).toThrow('disk unavailable');
-        expect(events).toEqual([]);
+        expect(publications).toBe(0);
         expect(stored.read()?.forgottenFallbackKeys).toHaveLength(1);
         registry.replaceSnapshot({ ...snapshot, generatedAt: 3_000, entries: [] });
         rejectWrites = false;

@@ -1,0 +1,58 @@
+import type { SessionId } from '@happier-dev/plugin-sdk/sessions';
+import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
+import type { TriageTakeTaskV1, TriageTaskClaimReceiptV1 } from '../actions/taskTakeProtocol.js';
+import { INTERNAL_TASK_SOURCE_RECORD_V1 } from './configuration.js';
+import { internalTaskLocalRefV1, isInternalTaskReferenceV1 } from './identity.js';
+import { transitionInternalTask } from './source.js';
+
+export async function releaseInternalTaskForSession(
+    target: TriageEntryRefV1 | NonNullable<TriageTaskClaimReceiptV1['task']>,
+    sessionId: SessionId,
+    receipt: TriageTaskClaimReceiptV1,
+    context: Parameters<typeof transitionInternalTask>[1],
+): Promise<{ kind: 'released'; version: number } | { kind: 'failed'; code: string }> {
+    if (receipt.attempt.sessionId !== sessionId) return { kind: 'failed', code: 'task_claim_lost' };
+    const reference = 'taskId' in target
+        ? internalTaskLocalRefV1(target.taskId, target.ownerAccountId)
+        : isInternalTaskReferenceV1(target) ? target : undefined;
+    if (reference === undefined) return { kind: 'failed', code: 'task_claim_lost' };
+
+    const { entryId, collisionScope, kindId } = reference;
+    const result = await transitionInternalTask({
+        v: 1, instance: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured, localRef: { entryId, collisionScope, kindId }, transitionId: 'unstarted',
+        expectedVersion: receipt.version, claim: { kind: 'release', attemptBinding: receipt.attempt },
+    }, context);
+    if (result.kind !== 'applied') {
+        return { kind: 'failed', code: result.kind === 'refused' ? result.reason : result.failure?.code ?? 'action_failed' };
+    }
+    const version = result.observation.snapshot.version;
+    return version === undefined ? { kind: 'failed', code: 'action_failed' } : { kind: 'released', version };
+}
+
+export async function takeInternalTaskForSession(
+    entryRef: TriageEntryRefV1,
+    sessionId: SessionId,
+    take: TriageTakeTaskV1,
+    takeKey: string | undefined,
+    context: Parameters<typeof transitionInternalTask>[1],
+): Promise<{ status: 'linked'; taskClaim: TriageTaskClaimReceiptV1; claimOwnedByCall?: true }
+    | { status: 'failed'; takeRefusal?: string; failure?: { codes: string[] } }> {
+    // The claim names the Session, so it is the relation too: one write, and a refusal sends nothing.
+    if (!isInternalTaskReferenceV1(entryRef)) return { status: 'failed' };
+    const { source: _source, ...localRef } = entryRef;
+    const attempt = { sessionId };
+    const taken = await transitionInternalTask({
+        v: 1, instance: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured, localRef, transitionId: 'started',
+        expectedVersion: take.expectedVersion,
+        claim: { kind: 'take', attemptBinding: attempt, ...(takeKey === undefined ? {} : { takeKey }),
+            ...(take.replaceAttempt === undefined ? {} : { replaceAttempt: take.replaceAttempt }) },
+    }, context);
+    if (taken.kind === 'applied') {
+        const version = taken.observation.snapshot.version;
+        return version === undefined ? { status: 'failed' } : { status: 'linked', taskClaim: { attempt, version },
+            ...(taken.claimOwnedByCall === true ? { claimOwnedByCall: true } : {}) };
+    }
+    if (taken.kind === 'refused') return { status: 'failed', takeRefusal: taken.reason, failure: { codes: [taken.reason] } };
+    const code = taken.failure?.code;
+    return { status: 'failed', ...(code === undefined ? {} : { failure: { codes: [code] } }) };
+}

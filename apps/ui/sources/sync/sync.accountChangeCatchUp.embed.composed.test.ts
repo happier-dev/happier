@@ -3,11 +3,111 @@ import { ACCOUNT_ID, type SyncAccountChangeCatchUpHarness, configureNextTestSock
 import { describe, expect, it, vi } from 'vitest';
 import { AccountApiTokenSelfV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { createElement } from 'react';
+import { act } from 'react-test-renderer';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+
 describe('sync AccountChange catch-up projection · embedded Sessions', () => {
+    it('offers Retry on throttled entry and keeps an open chat through a failed Home renewal', async () => {
+        const endpointUrl = 'http://localhost:53288';
+        const origin = 'http://localhost:5199';
+        const sessionId = 'embed';
+        vi.stubGlobal('window', { location: new URL(`${endpointUrl}/embed/session/${sessionId}`), localStorage: globalThis.localStorage,
+            addEventListener: vi.fn(), removeEventListener: vi.fn() });
+        await loadTestSync();
+        const { EmbedSessionRuntimeProvider, useEmbedSessionRuntime } = await import('@/embed/runtime/EmbedSessionRuntimeProvider');
+        const { EmbedSessionViewport } = await import('@/embed/EmbedSessionViewport');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { ChatList } = await import('@/components/sessions/transcript/ChatList');
+        const self = AccountApiTokenSelfV1Schema.parse({
+            accountId: ACCOUNT_ID, accountEncryptionMode: 'plain', expiresAt: null, embedConfig: null,
+            credentialId: '00000000-0000-4000-8000-000000000001', parentTokenId: null,
+            grant: { v: 1, actions: { families: ['messaging', 'session_transcripts'], ids: [] },
+                targets: { sessions: [sessionId], machines: [] }, approve: false, origins: [origin],
+                models: null, permissionModes: null, create: null },
+        });
+        let selfStatus = 429;
+        vi.stubGlobal('fetch', vi.fn(createSessionReadBatchFetchBoundary(async (input) => {
+            switch (new URL(String(input)).pathname) {
+                case '/v1/auth/api-tokens/self': return selfStatus === 200 ? jsonResponse(self) : new Response(null, { status: selfStatus });
+                case '/v1/features': return currentAccountStoredContentCompatibilityFeaturesResponse();
+                case '/v2/cursor': return jsonResponse({ cursor: 8, changesFloor: 0 });
+                case '/v2/changes': return jsonResponse({ changes: [], nextCursor: 8 });
+                case '/v2/sessions/embed': return jsonResponse({ session: {
+                    id: sessionId, createdAt: 1, updatedAt: 1, seq: 1, active: false, activeAt: 0,
+                    encryptionMode: 'plain', dataEncryptionKey: null, metadataLayoutVersion: 0,
+                    metadataVersion: 1, metadata: JSON.stringify({ path: '/hidden', host: 'hidden', name: 'Embedded' }),
+                    agentStateVersion: 0, agentState: null, share: null, responsibleAccountId: null, responsibleAccount: null,
+                    effectiveAccess: { v: 1, level: 'edit', sources: [],
+                        capabilities: projectLegacySessionAccessCapabilitiesV1({ level: 'edit' }) },
+                } });
+                case '/v1/sessions/embed/turns': return jsonResponse({ v: 1, sessionId, updatedAt: 1, turns: [] });
+                case '/v1/sessions/embed/messages': return jsonResponse({
+                    messages: [{ id: 'existing-message', seq: 1, localId: null, createdAt: 1, updatedAt: 1,
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Already in the chat' } } } }],
+                    hasMore: false, nextBeforeSeq: null,
+                });
+                case '/v2/sessions/embed/pending': return jsonResponse({ pending: [], pendingVersion: 0 });
+                default: return new Response(null, { status: 404 });
+            }
+        })));
+        let runtime: ReturnType<typeof useEmbedSessionRuntime>['runtime'] | undefined;
+        function Probe() { runtime = useEmbedSessionRuntime().runtime; return null; }
+
+        let credentialCount = 0;
+        const credential = () => ({ token: `hap_v1_visitor_${++credentialCount}`,
+            expiresAt: new Date(Date.now() + 900_000).toISOString() });
+        const screen = await renderScreen(createElement(AppPaneProvider, {
+            children: createElement(EmbedSessionRuntimeProvider, { endpointUrl, children: [
+                createElement(Probe, { key: 'runtime' }),
+                createElement(EmbedSessionViewport, { key: 'viewport' }),
+            ] }),
+        }));
+        const retryVisible = () => Boolean(screen.findByTestId('embed-reconnecting-retry'));
+        const mountedTranscripts = () => screen.tree.findAll((node) => node.type === ChatList.type);
+        const hasTranscript = () => mountedTranscripts().length === 1;
+        try {
+            await vi.waitFor(() => expect(runtime).toBeDefined());
+            if (!runtime) throw new Error('Expected the mounted embed runtime');
+            const mountedRuntime = runtime;
+            mountedRuntime.attachBridge({ requestCredential: async () => credential(), sessionCreated: () => {} });
+            await act(async () => { await mountedRuntime.initialize({ parentOrigin: origin, sessionId, credential: credential() }); });
+            expect(retryVisible()).toBe(true);
+            expect(hasTranscript()).toBe(false);
+
+            selfStatus = 200;
+            await screen.pressByTestIdAsync('embed-reconnecting-retry');
+            await vi.waitFor(() => expect(hasTranscript()).toBe(true));
+            expect(retryVisible()).toBe(false);
+            const transcript = mountedTranscripts()[0];
+
+            selfStatus = 503;
+            await act(async () => { await mountedRuntime.retry(); });
+            expect(retryVisible()).toBe(true);
+            expect(mountedTranscripts()[0]).toBe(transcript);
+
+            selfStatus = 200;
+            await screen.pressByTestIdAsync('embed-reconnecting-retry');
+            await vi.waitFor(() => expect(retryVisible()).toBe(false));
+            expect(mountedTranscripts()[0]).toBe(transcript);
+
+            selfStatus = 401;
+            await act(async () => { await mountedRuntime.retry(); });
+            expect(Boolean(screen.findByTestId('embed-error-state'))).toBe(true);
+            expect(retryVisible()).toBe(false);
+            expect(hasTranscript()).toBe(false);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('sends an awake encrypted Embed message and answers an Agent question using the frame Session key', async () => {
         vi.stubGlobal('window', { location: { pathname: '/embed/session/embed' }, localStorage: globalThis.localStorage,
             addEventListener: vi.fn(), removeEventListener: vi.fn() });
@@ -36,8 +136,9 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
         await host.encryption.initializeSessions(new Map([[sessionId, dataKey]]));
         const cipher = host.encryption.getSessionEncryption(sessionId);
         if (!cipher) throw new Error('Expected the runner Session key');
+        const { loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
         const sessionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'session', suite: 'legacy', dataKey, recipientPublicKey: decodeBase64(frame.embedPublicKey, 'base64url'),
+            purpose: 'session', suite: 'other', kem: await loadXWingDraft11(), dataKey, recipientPublicKey: decodeBase64(frame.embedPublicKey, 'base64url'),
             randomBytes: n => new Uint8Array(n).fill(5),
         }), 'base64');
         const metadata = await cipher.encryptRaw({ v: 1 });
@@ -117,8 +218,17 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
         const auth = await renderHook(() => null, { wrapper: ({ children }) => createElement(InjectedAuthProvider,
             { credentials: { token }, children }) });
         try {
-            await runtime.initialize({ sessionId, parentOrigin: origin,
-                credential: { token, sessionKey, expiresAt: new Date(Date.now() + 900_000).toISOString() } });
+            const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')!;
+            Object.defineProperty(globalThis, 'localStorage', {
+                configurable: true,
+                get: () => { throw new DOMException('Storage access denied', 'SecurityError'); },
+            });
+            try {
+                await runtime.initialize({ sessionId, parentOrigin: origin,
+                    credential: { token, sessionKey, expiresAt: new Date(Date.now() + 900_000).toISOString() } });
+            } finally {
+                Object.defineProperty(globalThis, 'localStorage', previousStorage);
+            }
             expect(runtime.getSnapshot().phase, JSON.stringify({
                 error: runtime.getSnapshot().error,
                 paths: fetchHome.mock.calls.map(([url]) => new URL(String(url)).pathname),
@@ -277,6 +387,8 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
             policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), approvalInputCustody: 'live_only',
             replayPlacement: { serverId: 'daemon-local-profile', machineId: 'fixture-machine', defaultSessionId: 'embed' },
             summary: 'Update this lead’s stage?',
+            automaticChecks: { phase: 'consent', humanApprovalRequired: true, selectionStatus: 'ready',
+                subjects: [], notices: [], selected: [], consents: [], runs: [], results: [] },
             executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
                 caller: { kind: 'session', sessionId: 'embed', starterDepth: 0, turnDepth: 0 },
                 accountId: ACCOUNT_ID, serverId: 'daemon-local-profile', machineId: 'fixture-machine', sessionId: 'embed',
@@ -388,10 +500,19 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
         });
         else expect(state.getState().artifacts['embed-approval']).toBeUndefined();
         const { listOpenApprovalArtifactsForSession } = await import('./domains/artifacts/approvalArtifacts');
-        const selected = listOpenApprovalArtifactsForSession(Object.values(state.getState().artifacts), {
+        const selected = listOpenApprovalArtifactsForSession(Object.values(state.getState().artifactApprovalArtifactsBySessionId.embed ?? {}), {
             serverId: 'http://localhost:53288', sessionId: 'embed',
         });
         expect(selected.map(entry => entry.artifact.id)).toEqual(approvalGranted ? ['embed-approval'] : []);
+        if (approvalGranted) {
+            expect(selected[0]?.approval).toMatchObject({ automaticChecks: { phase: 'consent' } });
+            const artifact = state.getState().artifacts['embed-approval'];
+            expect(artifact.body).toBeUndefined();
+            expect(artifact.embeddedPublicApproval).toMatchObject({ automaticChecks: { phase: 'consent' } });
+            expect(artifact.embeddedPublicApproval).not.toHaveProperty('automaticChecks.subjects');
+            const { readAdmittedApprovalArtifactBody } = await import('./domains/artifacts/approvalArtifactAdmission');
+            expect(readAdmittedApprovalArtifactBody(state.getState().artifacts['embed-approval'])?.parsed).toBeNull();
+        }
         if (approvalGranted) {
             const { getCurrentAuth, setCurrentAuth } = await import('@/auth/context/currentAuth');
             const previousAuth = getCurrentAuth();

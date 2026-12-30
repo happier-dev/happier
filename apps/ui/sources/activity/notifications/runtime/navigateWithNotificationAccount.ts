@@ -12,12 +12,16 @@ import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/dom
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { resolveNotificationSavedHome as findSavedServerProfile } from '../resolveNotificationSavedHome';
 
+import type { ActivityQuestionTarget } from '@/activity/actions/activityQuestionTarget';
+import { setPendingNavigationLanding } from '@/activity/source/pendingNavigationRuntime';
+
 export type NotificationAccountNavigationTarget = Readonly<{
     serverId?: string | null;
     serverUrl?: string | null;
     route: string;
     accountId?: string | null;
     expectedScope?: ServerAccountScope;
+    questionTarget?: ActivityQuestionTarget;
 }>;
 
 let latestNavigationIntent: symbol | null = null;
@@ -91,7 +95,16 @@ export async function navigateWithNotificationAccount({ target, navigate, refres
                 suffix: route.pathname.replace(/^\/session\/[^/]+/, ''),
                 query: Object.fromEntries(route.searchParams),
             }, {
-                router: { navigate: (href, options) => { if (!isInactive()) navigate(href, options); } },
+                router: { navigate: (href, options) => {
+                    if (isInactive()) return;
+                    const question = target.questionTarget;
+                    if (question?.sessionId === destination.params.id) {
+                        const address = { serverId: admitted.scope.serverId, sessionId: question.sessionId };
+                        setPendingNavigationLanding(address, question.requestId, 'pending', 'prompt', undefined,
+                            { ...question, ...address, accountId: admitted.scope.accountId }, 'exact');
+                    }
+                    navigate(href, options);
+                } },
                 refreshFromActiveServer: refreshAuth ?? (async () => {}),
                 activeHomeScope: current.scope,
             });

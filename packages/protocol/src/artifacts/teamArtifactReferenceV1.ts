@@ -1,6 +1,7 @@
 import { getBuiltInApprovalProfileV1 } from '../actions/approvalProfiles.js';
 import { parseSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { getBuiltInBackendProfile } from '../profiles/builtInBackendProfiles.js';
+import { sameStrictJsonValue } from '../json/sameStrictJsonValue.js';
 import type { LaunchProfileV2 } from '../profiles/v2/schema.js';
 import { readBuiltInSessionPreset } from '../profiles/visibilityV1.js';
 import { BUILT_IN_ROLES_V1 } from '../prompts/roles/builtInRolesV1.js';
@@ -21,10 +22,10 @@ type Path = readonly (string | number)[];
 export type TeamReferenceKindV1 = 'role' | 'preset' | 'crew' | 'workflow' | 'prompt' | 'skill' | 'approvalProfile' | 'agent' | 'model'
   | 'account' | 'environmentVariable' | 'savedSecret' | 'teamCredential' | 'session';
 /** A choice in an item that may exist only for its author. `document` is what it names; without one the choice itself is personal. */
-export type TeamArtifactReferenceV1 = Readonly<{ path: Path; what: TeamReferenceKindV1; title?: string; repair?: ReferenceRepair; document?: Readonly<{ id: string; kind: string; serverId?: string }> }>;
+export type TeamArtifactReferenceV1 = Readonly<{ path: Path; what: TeamReferenceKindV1; title?: string; repair?: ReferenceRepair; document?: Readonly<{ id: string; kind: string; serverId?: string; forStart?: true }> }>;
 type ReferenceEdit = 'prompt' | 'presetSetup' | 'crewSetup' | 'crewRole' | 'secretBinding';
 type ReferenceRepair = Readonly<{ omit: Path; edit?: ReferenceEdit }>;
-type ReferenceDetail = Readonly<{ id?: string; kind?: string; title?: string; repair?: ReferenceRepair; serverId?: string }>;
+type ReferenceDetail = Readonly<{ id?: string; kind?: string; title?: string; repair?: ReferenceRepair; serverId?: string; forStart?: true }>;
 type Add = (path: Path, what: TeamReferenceKindV1, detail?: ReferenceDetail) => void;
 
 function addRole(add: Add, path: Path, roleId: string | null | undefined, repair?: ReferenceRepair) {
@@ -49,7 +50,9 @@ function addModel(add: Add, path: Path, ref: NonNullable<WorkflowStepSelectionV1
     : ref.providerConnectionId !== null)) add(path, 'model');
 }
 function addEngine(add: Add, path: Path, engine: RoleEngineV1 | undefined) {
-  addAgentTargetKey(add, [...path, 'agentTargetKey'], engine?.agentTargetKey);
+  if (engine && isPersonalTarget(engine.agentTargetKey)) {
+    add([...path, 'agentTargetKey'], 'agent', { repair: { omit: path } });
+  }
   if (engine?.providerConnectionId) add([...path, 'providerConnectionId'], 'model');
 }
 function addInstructions(add: Add, path: Path, instructions: RoleInstructionsV1) {
@@ -128,8 +131,8 @@ function addWorkflowDefinition(add: Add, path: Path, definition: Pick<WorkflowDe
 
 function collect(run: (add: Add) => void): TeamArtifactReferenceV1[] {
   const references: TeamArtifactReferenceV1[] = [];
-  run((path, what, { id, kind, title, repair, serverId }: ReferenceDetail = {}) => {
-    const document = id && kind ? { id, kind, ...(serverId === undefined ? {} : { serverId }) } : undefined;
+  run((path, what, { id, kind, title, repair, serverId, forStart }: ReferenceDetail = {}) => {
+    const document = id && kind ? { id, kind, ...(serverId === undefined ? {} : { serverId }), ...(forStart ? { forStart } : {}) } : undefined;
     references.push({ path, what, ...(title ? { title } : {}), ...(repair ? { repair } : {}), ...(document ? { document } : {}) });
   });
   return references;
@@ -137,6 +140,30 @@ function collect(run: (add: Add) => void): TeamArtifactReferenceV1[] {
 
 export const collectWorkflowTeamReferencesV1 = (definition: WorkflowDefinitionV1, teamId: string) =>
   collect(add => addWorkflowDefinition(add, [], definition, teamId));
+/** Review only choices introduced by this save, even when an existing choice moves to another field. */
+export function collectAddedWorkflowTeamReferencesV1(
+  saved: WorkflowDefinitionV1, next: WorkflowDefinitionV1, teamId: string, serverId?: string,
+): TeamArtifactReferenceV1[] {
+  const identity = (definition: WorkflowDefinitionV1, { document, path, what, title }: TeamArtifactReferenceV1) => {
+    if (document) return { key: JSON.stringify([document.kind, document.id, document.serverId ?? serverId]), value: null };
+    // Personal selections without an Artifact id are compared by their selected value.
+    const value = path.reduce<unknown>((current, segment) =>
+      current !== null && typeof current === 'object' && Object.hasOwn(current, segment)
+        ? (current as Readonly<Record<string | number, unknown>>)[segment] : undefined, definition);
+    return { key: JSON.stringify([what, title]), value };
+  };
+  const existing = new Map<string, unknown[]>();
+  for (const reference of collectWorkflowTeamReferencesV1(saved, teamId)) {
+    const { key, value } = identity(saved, reference);
+    const values = existing.get(key);
+    if (values) values.push(value);
+    else existing.set(key, [value]);
+  }
+  return collectWorkflowTeamReferencesV1(next, teamId).filter(reference => {
+    const { key, value } = identity(next, reference);
+    return !existing.get(key)?.some(previous => sameStrictJsonValue(previous, value, { omitUndefinedObjectMembers: true }));
+  });
+}
 export const collectRoleTeamReferencesV1 = (role: RoleArtifactV1, teamId: string) => collect(add => {
   addEngine(add, ['engine'], role.engine);
   addInstructions(add, ['instructions'], role.instructions);
@@ -149,14 +176,14 @@ export const collectPresetTeamReferencesV1 = (preset: LaunchProfileV2, teamId: s
     add(['extraEnvironmentVariables', index], 'environmentVariable', { title: variable.name });
   });
   if (preset.startsAs?.kind === 'role') addRole(add, ['startsAs', 'roleId'], preset.startsAs.roleId, { omit: ['startsAs'] });
-  if (preset.startsAs?.kind === 'crew') add(['startsAs', 'crewId'], 'crew', { id: preset.startsAs.crewId, kind: CREW_ARTIFACT_KIND_V1, repair: { omit: ['startsAs'] } });
+  if (preset.startsAs?.kind === 'crew') add(['startsAs', 'crewId'], 'crew', { id: preset.startsAs.crewId, kind: CREW_ARTIFACT_KIND_V1, forStart: true, repair: { omit: ['startsAs'] } });
   addAutomations(add, ['automations'], preset.automations, teamId);
 });
 export const collectCrewTeamReferencesV1 = (crew: CrewArtifactV1, teamId: string) => collect(add => {
   const row = ({ roleId, setup }: CrewRowV1, path: Path) => {
     addRole(add, [...path, 'roleId'], roleId, { omit: [...path, 'roleId'], edit: 'crewRole' });
     if (setup?.kind === 'preset') addPreset(add, [...path, 'setup'], setup.presetId, { omit: [...path, 'setup'], edit: 'presetSetup' }, setup.presetName);
-    if (setup?.kind === 'crew') add([...path, 'setup'], 'crew', { id: setup.crewId, kind: CREW_ARTIFACT_KIND_V1,
+    if (setup?.kind === 'crew') add([...path, 'setup'], 'crew', { id: setup.crewId, kind: CREW_ARTIFACT_KIND_V1, forStart: true,
       title: setup.crewName, repair: { omit: [...path, 'setup'], edit: 'crewSetup' } });
     if (setup?.kind === 'custom') addSessionSetup(add, [...path, 'setup', 'setup'], setup.setup, teamId);
   };
@@ -165,7 +192,7 @@ export const collectCrewTeamReferencesV1 = (crew: CrewArtifactV1, teamId: string
 });
 
 type TeamReferenceRow = Pick<ArtifactActionResultV1<'artifact.list'>['items'][number],
-  'artifactId' | 'header' | 'availability' | 'sharedWithTeamScope'>;
+  'artifactId' | 'availability' | 'sharedWithTeamScope'> & Readonly<{ header: Readonly<Record<string, unknown>> }>;
 
 export type TeamReferenceChoice = Readonly<{ id: string; title: string }>;
 export type UnreadableTeamReferenceV1 = TeamArtifactReferenceV1 & Readonly<{ replacements: readonly TeamReferenceChoice[] }>;
@@ -173,11 +200,14 @@ export type UnreadableTeamReferenceV1 = TeamArtifactReferenceV1 & Readonly<{ rep
 type ListTeamDocumentsV1 = (options: Readonly<{ sharedWithTeamId?: string; kinds: string[]; limit: number; cursor?: string }>)
   => Promise<Readonly<{ items: readonly TeamReferenceRow[]; nextCursor?: string }>>;
 
-function readChoice({ artifactId, header }: TeamReferenceRow): (TeamReferenceChoice & Readonly<{ kind: string }>) | null {
+type ProjectedTeamReferenceChoice = TeamReferenceChoice & Readonly<{ kind: string; canStart: boolean }>;
+
+function readChoice({ artifactId, header }: TeamReferenceRow): ProjectedTeamReferenceChoice | null {
   const id = header.kind === LAUNCH_PROFILE_ARTIFACT_KIND_V1 ? header.profileId : artifactId;
   if (typeof header.kind !== 'string' || typeof id !== 'string') return null;
   const title = [header.title, header.name].find(value => typeof value === 'string');
-  return { kind: header.kind, id, title: typeof title === 'string' && title ? title : id };
+  return { kind: header.kind, id, title: typeof title === 'string' && title ? title : id,
+    canStart: header.kind !== CREW_ARTIFACT_KIND_V1 || header.startable === true };
 }
 
 /** Project the whole-Team rows this maker can open from the Home’s Team-scoped Artifact list. */
@@ -185,38 +215,44 @@ export function readTeamArtifactReferenceChoiceV1(row: TeamReferenceRow): Return
   return row.availability || (row.sharedWithTeamScope !== 'team' && row.sharedWithTeamScope !== 'team_and_group') ? null : readChoice(row);
 }
 
-/** Review one create or copy for its maker, using only the Home's existing Artifact list. */
+/** Review one Team draft using the Home’s existing Artifact list. */
 export async function reviewTeamArtifactReferencesV1(input: Readonly<{
   teamId: string;
   serverId?: string;
   references: readonly TeamArtifactReferenceV1[];
   list: ListTeamDocumentsV1;
 }>): Promise<UnreadableTeamReferenceV1[]> {
-  const { teamId, references, list } = input;
+  const { teamId, serverId, references, list } = input;
+  const documentKey = ({ kind, id, serverId: referencedHome }: NonNullable<TeamArtifactReferenceV1['document']>) =>
+    JSON.stringify([kind, id, referencedHome ?? serverId]);
+  const pending = new Set(references.flatMap(({ document }) => document ? [documentKey(document)] : []));
   // Stops at the page that answers: `visit` returns true once nothing is missing.
   const visitRows = async (kinds: string[], sharedWithTeamId: string | undefined, visit: (row: TeamReferenceRow) => boolean) => {
     let cursor: string | undefined;
     if (kinds.length > 0) do {
       const page = await list({ kinds, limit: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ...(sharedWithTeamId ? { sharedWithTeamId } : {}), ...(cursor ? { cursor } : {}) });
-      if (page.items.map(visit).includes(true)) return;
+      if (page.items.some(visit)) return;
       cursor = page.nextCursor;
     } while (cursor);
   };
-  const choices = new Map<string, Map<string, TeamReferenceChoice>>();
+  const choices = new Map<string, Map<string, ProjectedTeamReferenceChoice>>();
   await visitRows([...new Set(references.flatMap(({ document }) => document ? [document.kind] : []))], teamId, row => {
     const choice = readTeamArtifactReferenceChoiceV1(row);
     if (!choice) return false;
-    const { kind, id, title } = choice;
+    const { kind, id } = choice;
     let byKind = choices.get(kind);
     if (!byKind) choices.set(kind, byKind = new Map());
-    byKind.set(id, { id, title });
-    return false;
+    byKind.set(id, choice);
+    pending.delete(documentKey(choice));
+    return pending.size === 0;
   });
   const unreadable = references.flatMap((reference): UnreadableTeamReferenceV1[] => {
     const { document } = reference;
     const available = document ? choices.get(document.kind) : undefined;
-    return document && (document.serverId === undefined || document.serverId === input.serverId) && available?.has(document.id)
-      ? [] : [{ ...reference, replacements: [...available?.values() ?? []] }];
+    if (document && !pending.has(documentKey(document))) return [];
+    const replacements = [...available?.values() ?? []].flatMap(({ id, title, canStart }) =>
+      document?.forStart && !canStart ? [] : [{ id, title }]);
+    return [{ ...reference, replacements }];
   });
   // Name what the maker is asked about from their own list.
   const unnamed = new Map(unreadable.flatMap(({ document, title }) => document && !title ? [[document.id, document.kind] as const] : []));

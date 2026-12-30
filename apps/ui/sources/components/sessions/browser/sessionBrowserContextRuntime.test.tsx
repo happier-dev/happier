@@ -132,14 +132,15 @@ function AttachedBrowserPage(): null {
     React.useEffect(() => {
         if (!onStateChange || !onAttachPageReferenceChange) return;
         let mounted = true;
+        let release: (() => void) | void;
         void Promise.resolve().then(() => {
             if (!mounted) return;
             onStateChange(contextState);
-            onAttachPageReferenceChange(() => onStateChange(contextState));
+            release = onAttachPageReferenceChange(() => onStateChange(contextState));
         });
         return () => {
             mounted = false;
-            onAttachPageReferenceChange(null);
+            release?.();
         };
     }, [contextState, onAttachPageReferenceChange, onStateChange]);
     return null;

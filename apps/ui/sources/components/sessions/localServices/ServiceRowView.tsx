@@ -23,19 +23,20 @@ import { Typography } from '@/constants/Typography';
 import { formatMachineDuration } from '@/components/machines/durationWords';
 import type { LocalServiceLaunchTarget } from '@/sync/domains/local/services/launch';
 import type { ServicesOpenInBrowserResult } from '@/components/browser/surfaces/openBrowserTargetInWorkspace';
-import type { ServiceRow, ServiceRowStatus } from '@/sync/domains/local/services/serviceRow';
+import type { ServiceRow } from '@/sync/domains/local/services/serviceRow';
 import type { LocalServicePublicPreviewState } from '@/sync/domains/local/services/publicPreview/store';
 import type { LocalServicePreviewState } from '@/sync/domains/local/services/preview/store';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { formatLocalServiceDiagnostic, resolveLocalServiceOutput } from '@/sync/domains/local/services/serviceFailure';
+import { projectPackageManagerNote } from '@/components/projects/projectSetup/projectPackageManagerCopy';
+import { RowStatusLine } from '@/components/ui/status/RowStatusLine';
 import { t } from '@/text';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
-import type { TranslationKey } from '@/text/i18n';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 
 import { LocalServiceActionFailureNotice } from './LocalServiceActionFailureNotice';
 import { ServiceOutputDisclosure } from './ServiceOutputDisclosure';
-import { describeLocalServiceStartFailure, describeRetainedLocalServiceStartFailure, useLocalServiceActionRunner, type LocalServiceActionFailure } from './localServiceActionOutcome';
+import { describeLocalServiceStartFailure, describeRetainedLocalServiceStartFailure, useLocalServiceActionRunner, type LocalServiceActionFailure, type LocalServiceActionOutcome } from './localServiceActionOutcome';
 import type { LocalServiceActionInvocationOptions } from './localServiceActionAdmission';
 import { serviceTerminalCloseConfirmation } from './terminalCloseConfirmation';
 import {
@@ -54,7 +55,7 @@ import {
 } from './LocalServicePublicPreviewControls';
 import type { LocalServicePublicPreviewActions } from './publicPreviewActions';
 import { ServiceMark } from './ServiceMark';
-import { ServiceStatusDot } from './ServiceStatusDot';
+import { SERVICE_STATUS_LABEL_KEYS, ServiceStatusDot } from './ServiceStatusDot';
 import type { LocalServiceCapabilityDisabledReasons } from './useLocalServicePublicPreviewFeature';
 import { useProjectServicePlacementObservation } from '@/components/projects/detail/services/projectServicePlacementObservation';
 
@@ -67,7 +68,7 @@ export type ServiceRowManagedControlHandler = (target: LocalServiceLaunchTarget,
 export type ServiceRowCopyUrlHandler = (
     target: LocalServiceLaunchTarget,
     value: string,
-) => Promise<boolean>;
+) => Promise<LocalServiceActionOutcome>;
 
 /** The gap between the expansion's controls, shared with their press frames. */
 const ROW_ACTION_GAP_PX = 8;
@@ -204,17 +205,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
 }));
 
-const STATUS_LABEL_KEYS: Readonly<Record<ServiceRowStatus, TranslationKey>> = {
-    loading: 'common.loading',
-    running: 'localServices.rowStatus.running',
-    starting: 'localServices.rowStatus.starting',
-    stopping: 'localServices.rowStatus.stopping',
-    stale: 'localServices.rowStatus.stale',
-    stopped: 'localServices.rowStatus.stopped',
-    failed: 'localServices.rowStatus.failed',
-    unavailable: 'localServices.rowStatus.unavailable',
-};
-
 /** A declaration nobody has started yet: it is Ready to start, so it carries no status word. */
 function isNotStarted(row: ServiceRow): boolean {
     return row.status === 'stopped'
@@ -247,7 +237,7 @@ function ServiceRowTitle(props: Readonly<{
     const statusLabel = props.operationText ?? (props.offline
         ? t('localServices.rowStatus.lastKnown')
         : unsettled ? t('localServices.rowStatus.unknown')
-            : props.row.status === 'starting' ? startingLabel : t(STATUS_LABEL_KEYS[props.row.status]));
+            : props.row.status === 'starting' ? startingLabel : t(SERVICE_STATUS_LABEL_KEYS[props.row.status]));
     // Hydration is not a state of the service: a loading row reads like a Ready one, with its own spinner.
     const ready = !props.operationText && ((props.row.scope === 'suggestion' && props.row.status === 'stopped')
         || isNotStarted(props.row) || props.row.status === 'loading');
@@ -277,8 +267,8 @@ function ServiceRowTitle(props: Readonly<{
  * The address is text here; copying it is the expansion's job, so a collapsed row carries no
  * controls of its own. Lab `s-services`: `localhost:3005 · [project.json] on devbox`.
  */
-function resolveRowFacts(row: ServiceRow, machineName: string | null, startedByName: string | null, unavailableMachineName: string | null,
-    portsAssignedAtStart: boolean): Readonly<{
+function resolveRowFacts(row: ServiceRow, machineName: string | null, startedByName: string | null,
+    unavailableMachineName: string | null, sessionTitle: string | null): Readonly<{
     lead: readonly string[];
     tail: readonly string[];
     /** The tail is the reason the row cannot act (lab `db`: "Docker isn't available on devbox"). */
@@ -308,12 +298,6 @@ function resolveRowFacts(row: ServiceRow, machineName: string | null, startedByN
         const lead = [row.processLabel, row.distinguishingWorkspaceLabel].filter((part): part is string => Boolean(part));
         if (row.status === 'failed') return { lead, tail: [], tailReason: null, reason };
         if (reason) return { lead, tail: [reason.body], tailReason: reason, reason: null };
-        // "Ready to start" already says it is not started: one quiet line, the command then the same
-        // source chip a running row draws (lab s-services). In a checkout whose services take their ports
-        // at start, a row with no port yet says that instead (lab L8 "Gets its port when it starts").
-        if (portsAssignedAtStart && isNotStarted(row) && !row.portLabel) {
-            return { lead: [t('localServices.row.portWhenStarts')], tail: [], tailReason: null, reason: null };
-        }
         return { lead, tail: [], tailReason: null, reason: null };
     }
     const address = formatServiceRowDisplayAddress(row)
@@ -330,7 +314,7 @@ function resolveRowFacts(row: ServiceRow, machineName: string | null, startedByN
     const what = row.serviceLabel ?? row.processLabel;
     return {
         lead: [address].filter((part): part is string => Boolean(part)),
-        tail: [what !== row.title ? what : null, row.distinguishingWorkspaceLabel, where, age].filter((part): part is string => Boolean(part)),
+        tail: [sessionTitle, what !== row.title ? what : null, row.distinguishingWorkspaceLabel, where, age].filter((part): part is string => Boolean(part)),
         tailReason: null,
         reason,
     };
@@ -353,13 +337,12 @@ function ServiceRowFacts(props: Readonly<{
     machineName: string | null;
     startedByName: string | null;
     unavailableMachineName: string | null;
-    portsAssignedAtStart: boolean;
+    sessionTitle: string | null;
     testID: string;
 }>): React.ReactElement {
     const styles = stylesheet;
     const { row } = props;
-    const facts = resolveRowFacts(row, props.machineName, props.startedByName, props.unavailableMachineName,
-        props.portsAssignedAtStart);
+    const facts = resolveRowFacts(row, props.machineName, props.startedByName, props.unavailableMachineName, props.sessionTitle);
     const badge = row.sourceBadge ?? null;
     const lead = facts.lead.join(' · ');
     const tail = facts.tail.join(' · ');
@@ -461,6 +444,10 @@ export function ServiceRowView(props: Readonly<{
     onForgetDetectedService?: ServiceRowForgetHandler;
     onStopManagedService?: ServiceRowManagedControlHandler;
     onRestartManagedService?: ServiceRowManagedControlHandler;
+    backgroundProgramActions?: Readonly<{
+        stop?: (options?: LocalServiceActionInvocationOptions) => void | Promise<unknown>;
+        restart?: () => void | Promise<unknown>;
+    }>;
     onCopyServiceUrl?: ServiceRowCopyUrlHandler;
     /** Attaches the service's retained output as a terminal tab (never starts it). */
     onShowServiceTerminal?: LocalServiceEntryHandlers['onShowServiceTerminal'];
@@ -473,6 +460,7 @@ export function ServiceRowView(props: Readonly<{
     /** The occurrence's actual Machine, independent of the pane's Source. */
     machineName?: string | null;
     unavailableMachineName?: string | null;
+    sessionTitle?: string | null;
     /** The machine is unreachable: every fact on the row is last known. */
     offline?: boolean;
     /**
@@ -480,11 +468,6 @@ export function ServiceRowView(props: Readonly<{
      * someone other than the viewer. Never a name made from a bare id.
      */
     startedByName?: string | null;
-    /**
-     * The checkout gives its services their ports when they start (the ports owner's ready worktree-ports
-     * result): a not-started row with no port yet says so instead of its command (lab L8).
-     */
-    portsAssignedAtStart?: boolean;
     /**
      * Where the service runs next (plan 32 "Runs on" / "If it can't run there"), drawn by its
      * placement owner inside the expansion under the row's controls. The row only hosts it.
@@ -542,11 +525,12 @@ export function ServiceRowView(props: Readonly<{
     const canOpen = !operationActive && offered.open !== null && !elsewhere;
     const canStart = !operationActive && !runner.failure?.awaitingNativeStart && offered.start !== null;
     const startLabel = t('localServices.actions.startA11y');
-    const canTerminate = !operationActive && offered.terminateDetected;
+    const programActions = props.backgroundProgramActions;
+    const canTerminate = !operationActive && !programActions && offered.terminateDetected;
     const canForget = offered.forget;
     // A Start under way is no reason to hide it: a program that never gets ready ends only here.
-    const canStop = !relocation.relocating && offered.stopManaged;
-    const canRestart = !operationActive && offered.restartManaged;
+    const canStop = !relocation.relocating && (offered.stopManaged || Boolean(programActions?.stop));
+    const canRestart = !operationActive && (offered.restartManaged || Boolean(programActions?.restart));
     const showTerminalTarget = operationActive ? null : offered.showTerminal;
     const showLogOccurrence = operationActive ? null : offered.showLogs;
     const detail = props.presentation === 'detail';
@@ -611,23 +595,24 @@ export function ServiceRowView(props: Readonly<{
     }, [menuPendingId, props, row, runner]);
 
     const handleStop = React.useCallback(() => {
-        void (async () => {
-            if (!props.onStopManagedService) return;
-            await runner.run({
-                id: menuPendingId,
-                failureTitle: t('localServices.actions.failureTitle.stop', { service: row.title }),
-                action: async () => props.onStopManagedService?.(row.target),
-            });
-        })();
-    }, [menuPendingId, props, row.target, row.title, runner]);
+        const terminal = programActions?.stop && row.closingTerminalId && row.port !== undefined
+            ? { id: row.closingTerminalId, name: `${row.title} (:${row.port})`, port: row.port } : undefined;
+        void runner.run({
+            id: menuPendingId,
+            failureTitle: t('localServices.actions.failureTitle.stop', { service: row.title }),
+            action: async () => programActions?.stop
+                ? (terminal ? programActions.stop(serviceTerminalCloseConfirmation(terminal)) : programActions.stop())
+                : props.onStopManagedService?.(row.target),
+        });
+    }, [menuPendingId, programActions, props.onStopManagedService, row, runner]);
 
     const handleRestart = React.useCallback(() => {
         void runner.run({
             id: menuPendingId,
             failureTitle: t('localServices.actions.failureTitle.restart', { service: row.title }),
-            action: async () => props.onRestartManagedService?.(row.target),
+            action: async () => programActions?.restart ? programActions.restart() : props.onRestartManagedService?.(row.target),
         });
-    }, [menuPendingId, props, row.target, row.title, runner]);
+    }, [menuPendingId, programActions, props.onRestartManagedService, row.target, row.title, runner]);
 
     const handleForget = React.useCallback(() => {
         void (async () => {
@@ -646,13 +631,13 @@ export function ServiceRowView(props: Readonly<{
     const retainedFailure = React.useMemo((): LocalServiceActionFailure | null => {
         const presented = retainedStart ? describeRetainedLocalServiceStartFailure(retainedStart) : null;
         return presented ? { ...presented, title: t('localServices.actions.failureTitle.start', { service: row.title }),
-            retry: canStart ? () => { relocation.clear(); handleStart(); } : null } : null;
+            retry: canStart && !presented.packageManagerVersion ? () => { relocation.clear(); handleStart(); } : null } : null;
     }, [canStart, handleStart, relocation.clear, retainedStart, row.title]);
     // The service's own record of why it failed: the row that was pressed is gone once the service moves to another group.
     const recordedFailure = React.useMemo((): LocalServiceActionFailure | null => {
-        const presented = operationActive ? null : describeLocalServiceStartFailure(row.target);
-        return presented?.establishmentFailure ? { ...presented, title: t('localServices.actions.failureTitle.start', { service: row.title }),
-            retry: canStart ? () => { void handleStart(); } : null } : null;
+        const presented = operationActive ? null : describeLocalServiceStartFailure(row.target,
+            t('localServices.actions.failureTitle.start', { service: row.title }));
+        return presented?.establishmentFailure ? { ...presented, retry: canStart ? () => { void handleStart(); } : null } : null;
     }, [canStart, handleStart, operationActive, row.target, row.title]);
     // A start that collided with this project's own running instance points at it instead of repeating itself.
     const failure = runner.failure ?? retainedFailure ?? recordedFailure;
@@ -809,8 +794,7 @@ export function ServiceRowView(props: Readonly<{
     const machineName = props.machineName ?? null;
     const title = <ServiceRowTitle row={row} operationText={operationText} offline={offline} machineName={machineName} animationEnabled={props.animationEnabled} testID={props.testID} />;
     const subtitle = <ServiceRowFacts row={row} machineName={machineName} startedByName={props.startedByName ?? null}
-        portsAssignedAtStart={props.portsAssignedAtStart === true}
-        unavailableMachineName={props.unavailableMachineName ?? null} testID={props.testID} />;
+        unavailableMachineName={props.unavailableMachineName ?? null} sessionTitle={props.sessionTitle ?? null} testID={props.testID} />;
     const identity = <ServiceMark row={row} testID={`${props.testID}-identity`} />;
     // One tap: a running row's signature action sits on the row itself, like ▶ on a row that can be
     // started (services lab O, H-UX F-8). Pressing the row still grows it into what you do less often.
@@ -842,6 +826,9 @@ export function ServiceRowView(props: Readonly<{
     // Capture (or another launch contributor) could not be set up for this running service: the shared unavailable
     // line with its typed code under Details, and a restart (which prepares the launch again) as the one next step.
     const launchWarnings = !operationActive && running ? row.target.diagnostics?.flatMap((diagnostic, index) => {
+        const version = diagnostic.details?.packageManagerVersion;
+        const note = version && projectPackageManagerNote(version);
+        if (note) return [<RowStatusLine key={index} tone="quiet" text={note} numberOfLines={2} />];
         const message = diagnostic.severity === 'warning' ? formatLocalServiceDiagnostic(diagnostic) : undefined;
         return message ? [(
             <SurfaceStateCard

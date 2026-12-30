@@ -2,6 +2,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
+import { AgentSessionRunnerBindingV1Schema, type AgentSessionRunnerBindingV1 } from '../../../../../../apps/cli/src/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
+
+import { parseSessionTrackingKey } from '../../../../../../apps/cli/src/daemon/sessions/sessionTrackingKey';
+
 import { daemonControlPostJson } from '../../daemon/controlServerClient';
 import {
   replaceTestDaemonWithoutStoppingSessions,
@@ -30,38 +34,6 @@ import {
 import { normalizeDecodedTranscriptValue } from '../normalizeDecodedTranscriptValue';
 import { readCompletedTurnId } from './harnessSignals';
 
-type RetainedAgentFactoryBinding = Readonly<{
-  v: 1;
-  pluginId: string;
-  pluginVersion: string;
-  agentId: string;
-  localAgentId: string;
-  immutableGenerationId: string;
-  locator: Readonly<{
-    module: string;
-    export: string;
-    runtimeApiVersion: 1;
-    externalSessionsExport?: string;
-  }>;
-  normalizedModulePath: string;
-  loadMode: 'immutable-js' | 'source-ts';
-}>;
-
-type RetainedDeclarativeAcpAgentBinding = Readonly<{
-  kind: 'host_declarative_acp_v1';
-  v: 1;
-  pluginId: string;
-  pluginVersion: string;
-  agentId: string;
-  qualifiedAgentId: string;
-  localAgentId: string;
-  immutableGenerationId: string;
-}>;
-
-type RetainedAgentBinding =
-  | RetainedAgentFactoryBinding
-  | RetainedDeclarativeAcpAgentBinding;
-
 export type RunnerDaemonServiceAuthority = Readonly<{
   path: string;
   sessionId: string;
@@ -72,7 +44,7 @@ export type RunnerDaemonServiceAuthority = Readonly<{
     snapshotIdentity: string;
   }>;
   pluginHardRevocationRevision: number;
-  retainedAgent: RetainedAgentBinding;
+  retainedAgent: AgentSessionRunnerBindingV1;
   httpPort: number;
   capability: string;
 }>;
@@ -351,111 +323,6 @@ function hasExactKeys(value: Record<string, unknown>, expectedKeys: readonly str
     && expectedKeys.every((key) => Object.prototype.hasOwnProperty.call(value, key));
 }
 
-function isBoundedNonEmptyString(value: unknown, maxLength: number): value is string {
-  return typeof value === 'string'
-    && value.length > 0
-    && value.length <= maxLength
-    && value.trim() === value;
-}
-
-function isIdentifier(value: unknown): value is string {
-  return typeof value === 'string'
-    && /^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(value);
-}
-
-function parseRetainedAgentBinding(value: unknown): RetainedAgentBinding | null {
-  if (!isRecord(value)) return null;
-  if (value.kind === 'host_declarative_acp_v1') {
-    if (
-      !hasExactKeys(value, [
-        'kind',
-        'v',
-        'pluginId',
-        'pluginVersion',
-        'agentId',
-        'qualifiedAgentId',
-        'localAgentId',
-        'immutableGenerationId',
-      ])
-      || value.v !== 1
-      || !isBoundedNonEmptyString(value.pluginId, 256)
-      || !isBoundedNonEmptyString(value.pluginVersion, 256)
-      || !isBoundedNonEmptyString(value.agentId, 512)
-      || !isBoundedNonEmptyString(value.qualifiedAgentId, 1_024)
-      || !isBoundedNonEmptyString(value.localAgentId, 256)
-      || !isBoundedNonEmptyString(value.immutableGenerationId, 512)
-    ) {
-      return null;
-    }
-    return {
-      kind: 'host_declarative_acp_v1',
-      v: 1,
-      pluginId: value.pluginId,
-      pluginVersion: value.pluginVersion,
-      agentId: value.agentId,
-      qualifiedAgentId: value.qualifiedAgentId,
-      localAgentId: value.localAgentId,
-      immutableGenerationId: value.immutableGenerationId,
-    };
-  }
-  if (
-    !hasExactKeys(value, [
-      'v',
-      'pluginId',
-      'pluginVersion',
-      'agentId',
-      'localAgentId',
-      'immutableGenerationId',
-      'locator',
-      'normalizedModulePath',
-      'loadMode',
-    ])
-    || value.v !== 1
-    || !isBoundedNonEmptyString(value.pluginId, 256)
-    || !isBoundedNonEmptyString(value.pluginVersion, 256)
-    || !isBoundedNonEmptyString(value.agentId, 512)
-    || !isBoundedNonEmptyString(value.localAgentId, 256)
-    || !isBoundedNonEmptyString(value.immutableGenerationId, 512)
-    || !isRecord(value.locator)
-    || !hasExactKeys(
-      value.locator,
-      Object.prototype.hasOwnProperty.call(value.locator, 'externalSessionsExport')
-        ? ['module', 'export', 'runtimeApiVersion', 'externalSessionsExport']
-        : ['module', 'export', 'runtimeApiVersion'],
-    )
-    || typeof value.locator.module !== 'string'
-    || !/^\.[/][A-Za-z0-9._/-]+$/u.test(value.locator.module)
-    || !isIdentifier(value.locator.export)
-    || value.locator.runtimeApiVersion !== 1
-    || (
-      value.locator.externalSessionsExport !== undefined
-      && !isIdentifier(value.locator.externalSessionsExport)
-    )
-    || !isBoundedNonEmptyString(value.normalizedModulePath, 16_384)
-    || (value.loadMode !== 'immutable-js' && value.loadMode !== 'source-ts')
-  ) {
-    return null;
-  }
-  return {
-    v: 1,
-    pluginId: value.pluginId,
-    pluginVersion: value.pluginVersion,
-    agentId: value.agentId,
-    localAgentId: value.localAgentId,
-    immutableGenerationId: value.immutableGenerationId,
-    locator: {
-      module: value.locator.module,
-      export: value.locator.export,
-      runtimeApiVersion: 1,
-      ...(value.locator.externalSessionsExport === undefined
-        ? {}
-        : { externalSessionsExport: value.locator.externalSessionsExport }),
-    },
-    normalizedModulePath: value.normalizedModulePath,
-    loadMode: value.loadMode,
-  };
-}
-
 export function parseRunnerDaemonServiceAuthority(
   path: string,
   value: unknown,
@@ -477,7 +344,7 @@ export function parseRunnerDaemonServiceAuthority(
     return null;
   }
   const runner = value.runner;
-  const retainedAgent = parseRetainedAgentBinding(value.retainedAgent);
+  const retainedAgent = AgentSessionRunnerBindingV1Schema.safeParse(value.retainedAgent);
   if (
     typeof value.sessionId !== 'string'
     || typeof runner.pid !== 'number'
@@ -494,7 +361,7 @@ export function parseRunnerDaemonServiceAuthority(
     || !Number.isInteger(value.pluginHardRevocationRevision)
     || value.pluginHardRevocationRevision < 0
     || value.pluginHardRevocationRevision > Number.MAX_SAFE_INTEGER
-    || retainedAgent === null
+    || !retainedAgent.success
     || typeof value.httpPort !== 'number'
     || !Number.isInteger(value.httpPort)
     || value.httpPort < 1
@@ -514,7 +381,7 @@ export function parseRunnerDaemonServiceAuthority(
       snapshotIdentity: runner.snapshotIdentity,
     },
     pluginHardRevocationRevision: value.pluginHardRevocationRevision,
-    retainedAgent,
+    retainedAgent: retainedAgent.data,
     httpPort: value.httpPort,
     capability: value.capability,
   };
@@ -578,21 +445,21 @@ export async function probeTurnContributionsAuthority(
 export async function waitForRunnerDaemonServiceAuthority(params: Readonly<{
   happyHomeDir: string;
   sessionId: string;
+  expectedHttpPort?: number;
 }>): Promise<RunnerDaemonServiceAuthority> {
   let authority: RunnerDaemonServiceAuthority | null = null;
   await waitFor(async () => {
     const authorityPaths = new Set<string>();
+    let matchingMarker = false;
     for (const basename of ['daemon-sessions', 'daemon-sessions.dev', 'daemon-sessions.preview']) {
       const markerDir = join(params.happyHomeDir, 'tmp', basename);
       for (const name of await readdir(markerDir).catch(() => [])) {
-        if (!name.startsWith('pid-') || !name.endsWith('.json')) continue;
+        if (!name.endsWith('.json') || !parseSessionTrackingKey(name.slice(0, -5))) continue;
         try {
           const marker = JSON.parse(await readFile(join(markerDir, name), 'utf8')) as unknown;
-          if (
-            isRecord(marker)
-            && marker.happySessionId === params.sessionId
-            && typeof marker.agentRuntimeDaemonServiceAuthorityFilePath === 'string'
-          ) {
+          if (!isRecord(marker) || marker.happySessionId !== params.sessionId) continue;
+          matchingMarker = true;
+          if (typeof marker.agentRuntimeDaemonServiceAuthorityFilePath === 'string') {
             authorityPaths.add(marker.agentRuntimeDaemonServiceAuthorityFilePath);
           }
         } catch {
@@ -600,17 +467,24 @@ export async function waitForRunnerDaemonServiceAuthority(params: Readonly<{
         }
       }
     }
-    if (authorityPaths.size !== 1) return false;
-    const [authorityPath] = [...authorityPaths];
+    if (!matchingMarker) throw new Error('Tracked Session marker absent or unreadable');
+    if (authorityPaths.size === 0) throw new Error('Tracked Session marker lacks the daemon-service authority pointer');
+    if (authorityPaths.size !== 1) throw new Error('Tracked Session markers disagree on the daemon-service authority pointer');
+    const [authorityPath] = authorityPaths;
+    const raw = await readFile(authorityPath, 'utf8').catch(() => {
+      throw new Error('Published daemon-service authority file is absent or unreadable');
+    });
     try {
-      authority = parseRunnerDaemonServiceAuthority(
-        authorityPath,
-        JSON.parse(await readFile(authorityPath, 'utf8')) as unknown,
-      );
+      authority = parseRunnerDaemonServiceAuthority(authorityPath, JSON.parse(raw) as unknown);
     } catch {
       authority = null;
     }
-    return authority?.sessionId === params.sessionId;
+    if (!authority) throw new Error('Published daemon-service authority has an unsupported shape');
+    if (authority.sessionId !== params.sessionId) throw new Error('Published daemon-service authority belongs to another Session');
+    if (params.expectedHttpPort !== undefined && authority.httpPort !== params.expectedHttpPort) {
+      throw new Error('Published daemon-service authority still names the previous daemon');
+    }
+    return true;
   }, {
     timeoutMs: 30_000,
     intervalMs: 50,

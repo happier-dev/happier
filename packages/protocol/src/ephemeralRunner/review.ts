@@ -39,8 +39,18 @@ export const RunnerConsentDisplayFactsV1Schema = lazyZodSchema(() => z.strictObj
   homeName: RunnerVerifiedDisplayLabelV1Schema,
   requesterId: RunnerResourceIdSchema,
   requesterName: RunnerVerifiedDisplayLabelV1Schema,
-  teamId: RunnerResourceIdSchema,
-  teamName: RunnerVerifiedDisplayLabelV1Schema,
+  credentialScope: z.discriminatedUnion('kind', [
+    z.strictObject({
+      kind: z.literal('team'),
+      teamId: RunnerResourceIdSchema,
+      teamName: RunnerVerifiedDisplayLabelV1Schema,
+    }),
+    z.strictObject({
+      kind: z.literal('personal'),
+      accountId: RunnerResourceIdSchema,
+      displayName: RunnerVerifiedDisplayLabelV1Schema,
+    }),
+  ]),
 }));
 export type RunnerConsentDisplayFactsV1 = z.infer<typeof RunnerConsentDisplayFactsV1Schema>;
 

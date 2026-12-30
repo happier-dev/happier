@@ -24,12 +24,10 @@ import {
     type RemoteHostLocalOverrides,
 } from '@/sync/domains/remoteHosts/remoteHostLocalOverrides';
 import { getDefaultSystemTaskRunner } from '@/components/systemTasks';
-import { useSystemTaskSnapshot } from '@/components/systemTasks/useSystemTaskSnapshot';
-import { readLatestSystemTaskPrompt } from '@/components/systemTasks/prompts/readLatestSystemTaskPrompt';
-import { useSshSystemTaskPromptModals } from '@/components/systemTasks/ssh/useSshSystemTaskPromptModals';
-import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
+import type { SystemTaskRunState } from '@/components/systemTasks/types';
 import { resolveRemoteHostActionRefusal } from '../resolveRemoteHostActionRefusal';
-import { readNativeSshBridgeInterruptionKey, type NativeSshBridgeInterruptionMarker } from '@/components/systemTasks/createNativeSshBridge';
+import type { NativeSshBridgeInterruptionMarker } from '@/components/systemTasks/createNativeSshBridge';
+import { readNativeSshBridgeInterruptionKey } from '@/components/systemTasks/remoteSshBootstrap/nativeTaskIdentity';
 import { NATIVE_SSH_BOOTSTRAP_TASK_KIND } from '@/components/systemTasks/bridges/native';
 import { createDefaultNativeSshBridgeInterruptionStore } from '@/components/systemTasks/nativeSshBridgeInterruptionStore';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
@@ -125,7 +123,7 @@ function useNativeSshBootstrapInterruptions(
                 kind: NATIVE_SSH_BOOTSTRAP_TASK_KIND,
                 params: { remoteHostId: host.id },
             });
-            const marker = markers.get(key) ?? store.read(key);
+            const marker = key ? markers.get(key) ?? store.read(key) : null;
             return marker && !activeTaskIdSet.has(marker.taskId)
                 ? [{
                     remoteHostId: host.id,
@@ -176,6 +174,13 @@ export type RemoteHostsGates = ReturnType<typeof useRemoteHostsGates>;
 export type RemoteHostSaveReceipt = Readonly<{ ok: false }>
     | Readonly<{ ok: true; revision: number; host: RemoteHost; localOverrides: 'saved' | 'pending' | 'retired' }>;
 
+type MaintenanceTaskReceipt = Readonly<{
+    taskId: string;
+    action: keyof typeof REMOTE_HOST_MAINTENANCE_ACTION_IDS;
+    title: string;
+    hostName: string;
+}>;
+
 export function useRemoteHostsCollectionController(gates: RemoteHostsGates): Readonly<RemoteHostsGates & {
     hosts: ReturnType<typeof sortByLastUsedDesc>;
     remoteHosts: NonNullable<NonNullable<ReturnType<typeof useRemoteHostCatalogSnapshot>>['data']>;
@@ -189,6 +194,7 @@ export function useRemoteHostsCollectionController(gates: RemoteHostsGates): Rea
     buildHostActions: (host: RemoteHost) => ItemAction[];
     saveHost: (input: Readonly<{
         remoteHost: RemoteHost;
+        expectedRevision: number | 'absent' | null;
         localOverrides: RemoteHostLocalOverrides | null;
         credentialChanges?: RemoteHostCredentialChanges;
         accountDirty?: boolean;
@@ -204,7 +210,10 @@ export function useRemoteHostsCollectionController(gates: RemoteHostsGates): Rea
         action: Readonly<{ ownerSurface: string; payload?: Readonly<Record<string, unknown>> }>;
     }>) => void;
     nativeSshBootstrapInterruptions: ReturnType<typeof useNativeSshBootstrapInterruptions>;
-    activeTask: { snapshot: NonNullable<ReturnType<typeof useSystemTaskSnapshot>>; title: string | null; cancel: (() => void) | undefined } | null;
+    maintenanceTasks: readonly MaintenanceTaskReceipt[];
+    forgetMaintenanceTask: (taskId: string) => void;
+    cancelTask: (taskId: string) => void;
+    activeTask: { snapshot: SystemTaskRunState; title: string | null; cancel: (() => void) | undefined } | null;
 }> {
     const router = useRouter();
     const scope = useActiveServerAccountScope();
@@ -234,41 +243,10 @@ export function useRemoteHostsCollectionController(gates: RemoteHostsGates): Rea
     const hosts = React.useMemo(() => sortByLastUsedDesc(remoteHosts), [remoteHosts]);
 
     const runner = gates.runner;
-    const [activeTaskId, setActiveTaskId] = React.useState<string | null>(null);
-    const [activeTaskTitle, setActiveTaskTitle] = React.useState<string | null>(null);
-    const [activeTaskAction, setActiveTaskAction] = React.useState<string | null>(null);
-    const activeTaskSnapshot = useSystemTaskSnapshot(runner, activeTaskId);
-    const latestPrompt = React.useMemo(() => readLatestSystemTaskPrompt(activeTaskSnapshot), [activeTaskSnapshot]);
-    useSshSystemTaskPromptModals({
-        runner,
-        taskId: activeTaskId,
-        snapshot: activeTaskSnapshot,
-        prompt: latestPrompt,
-    });
-
-    React.useEffect(() => {
-        if (!activeTaskId) return;
-        const result = activeTaskSnapshot?.result;
-        if (!result) return;
-        void (async () => {
-            try {
-                if (result.ok) {
-                    if (activeTaskAction === 'testConnection') {
-                        Modal.alert(t('common.success'), t('settings.remoteHostsConnectionSucceeded'));
-                    } else {
-                        Modal.alert(t('common.success'), activeTaskTitle ?? t('common.success'));
-                    }
-                } else {
-                    const message = resolveSystemTaskFailureMessage(result.error) ?? t('settings.remoteHostsConnectionFailed');
-                    Modal.alert(t('common.error'), message);
-                }
-            } finally {
-                setActiveTaskId(null);
-                setActiveTaskTitle(null);
-                setActiveTaskAction(null);
-            }
-        })();
-    }, [activeTaskAction, activeTaskId, activeTaskSnapshot?.result, activeTaskTitle]);
+    const [maintenanceTasks, setMaintenanceTasks] = React.useState<readonly MaintenanceTaskReceipt[]>([]);
+    const forgetMaintenanceTask = React.useCallback((taskId: string) => {
+        setMaintenanceTasks(tasks => tasks.filter(task => task.taskId !== taskId));
+    }, []);
 
     const sshTunnelControl = useRemoteHostSshTunnelControl({ runner });
     useRemoteHostNativeTunnelPrompts(runner);
@@ -289,7 +267,6 @@ export function useRemoteHostsCollectionController(gates: RemoteHostsGates): Rea
         && runner.capabilities?.nativeSsh?.supportsLoopbackTunnel === true;
     const nativeSshTunnelSnapshot = useNativeSshTunnelSnapshot(runner.mode === 'native' && nativeSshLoopbackTunnelAvailable);
     const activeNativeSshBootstrapTaskIds = React.useMemo(() => [
-        ...(activeTaskId && activeTaskSnapshot && !activeTaskSnapshot.result ? [activeTaskId] : []),
         ...(remoteHostOutcomeActions.activeTaskSnapshot && !remoteHostOutcomeActions.activeTaskSnapshot.result
             ? [remoteHostOutcomeActions.activeTaskSnapshot.taskId]
             : []),
@@ -297,8 +274,6 @@ export function useRemoteHostsCollectionController(gates: RemoteHostsGates): Rea
             ? [sshTunnelControl.activeTaskSnapshot.taskId]
             : []),
     ], [
-        activeTaskId,
-        activeTaskSnapshot,
         remoteHostOutcomeActions.activeTaskSnapshot,
         sshTunnelControl.activeTaskSnapshot,
     ]);
@@ -384,9 +359,9 @@ export function useRemoteHostsCollectionController(gates: RemoteHostsGates): Rea
             if (result?.ok && result.result && typeof result.result === 'object'
                 && 'status' in result.result && result.result.status === 'task_started'
                 && 'taskId' in result.result && typeof result.result.taskId === 'string') {
-                setActiveTaskId(result.result.taskId);
-                setActiveTaskTitle(title);
-                setActiveTaskAction(action);
+                const { taskId } = result.result;
+                setMaintenanceTasks(tasks => tasks.some(task => task.taskId === taskId)
+                    ? tasks : [...tasks, { taskId, title, action, hostName: remoteHost.name }]);
             }
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error ?? '');
@@ -396,6 +371,7 @@ export function useRemoteHostsCollectionController(gates: RemoteHostsGates): Rea
 
 
     const saveHost = React.useCallback(async (input: Readonly<{ remoteHost: RemoteHost;
+        expectedRevision: number | 'absent' | null;
         localOverrides: RemoteHostLocalOverrides | null; credentialChanges?: RemoteHostCredentialChanges;
         accountDirty?: boolean }>): Promise<RemoteHostSaveReceipt> => {
         if (!scope || !canMutate || catalogRevision === null) return { ok: false };
@@ -420,8 +396,12 @@ export function useRemoteHostsCollectionController(gates: RemoteHostsGates): Rea
                         return { ok: true, revision: current.revision, host, localOverrides: 'pending' };
                     }
                 }
+                if (input.expectedRevision === null) {
+                    Modal.alert(t('common.error'), t('approvals.conflictFailure'));
+                    return { ok: false };
+                }
                 const prepared = await prepareRemoteHostSaveInContext(account, { host: input.remoteHost,
-                    expectedRevision: catalogRevision, credentialChanges: input.credentialChanges });
+                    expectedRevision: input.expectedRevision, credentialChanges: input.credentialChanges });
                 try {
                     account.assertCurrent();
                     const result = await executeAction('remote_hosts.save', prepared.input);
@@ -590,12 +570,10 @@ export function useRemoteHostsCollectionController(gates: RemoteHostsGates): Rea
         startManageHostAction,
     ]);
 
-    const combinedTaskSnapshot = remoteHostOutcomeActions.activeTaskSnapshot ?? sshTunnelControl.activeTaskSnapshot ?? activeTaskSnapshot ?? null;
+    const combinedTaskSnapshot = remoteHostOutcomeActions.activeTaskSnapshot ?? sshTunnelControl.activeTaskSnapshot ?? null;
     const combinedTaskTitle = remoteHostOutcomeActions.activeTaskSnapshot
         ? (remoteHostOutcomeActions.activeTaskTitle ?? t('settings.remoteHostsActiveTaskTitle'))
-        : sshTunnelControl.activeTaskSnapshot
-            ? t('settings.remoteHostsSshTunnelGroupTitle')
-            : (activeTaskTitle ?? t('settings.remoteHostsActiveTaskTitle'));
+        : t('settings.remoteHostsSshTunnelGroupTitle');
     const cancelActiveTask = React.useCallback(() => {
         const taskId = combinedTaskSnapshot?.taskId;
         if (taskId) remoteHostOutcomeActions.cancelTask(taskId);
@@ -623,6 +601,9 @@ export function useRemoteHostsCollectionController(gates: RemoteHostsGates): Rea
         accessEndpointProjection,
         handleAccessEndpointRemediationActionPress,
         nativeSshBootstrapInterruptions,
+        maintenanceTasks,
+        forgetMaintenanceTask,
+        cancelTask: remoteHostOutcomeActions.cancelTask,
         activeTask: combinedTaskSnapshot
             ? { snapshot: combinedTaskSnapshot, title: combinedTaskTitle, cancel: combinedTaskSnapshot.result ? undefined : cancelActiveTask }
             : null,

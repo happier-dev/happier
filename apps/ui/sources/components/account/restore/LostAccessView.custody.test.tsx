@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ACCOUNT_ENCRYPTION_FIRST_KEY_PENDING_TTL_MS, TokenStorage, type PendingExternalAuth } from '@/auth/storage/tokenStorage';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import * as cryptoRandom from '@/platform/cryptoRandom';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { Modal } from '@/modal';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
@@ -39,6 +40,8 @@ afterEach(async () => {
     resetServerFeaturesClientForTests();
     locks.restore();
     localStorage.restore();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     vi.clearAllMocks();
 });
 
@@ -77,7 +80,7 @@ describe('LostAccessView custody', () => {
         await vi.waitFor(() => expect(screen.findByTestId('lost-access-provider-github')).not.toBeNull());
         await screen.pressByTestIdAsync('lost-access-provider-github');
 
-        expect(Modal.confirm).toHaveBeenCalledOnce();
+        expect(Modal.confirm).not.toHaveBeenCalled();
         expect(Modal.show).toHaveBeenCalledOnce();
         expect(await TokenStorage.readPendingExternalAuthState()).toEqual({ value: pending, serverMismatch: false });
         expect((await guardAccountEncryptionFirstKeyCredentialMutation()).kind).toBe('finish_encryption_setup');
@@ -85,7 +88,60 @@ describe('LostAccessView custody', () => {
         expect(authRequests).toEqual([]);
     });
 
-    it('says in place why a reset could not start and starts again on the next press', async () => {
+    it.each(['before saving', 'after another provider starts'] as const)('keeps the other provider return when reset fails %s', async (failure) => {
+        const features = createRootLayoutFeaturesResponse({
+            features: { auth: { recovery: { providerReset: { enabled: true } } } },
+            capabilities: { auth: { recovery: { providerReset: { providers: ['github', 'google'] } } } },
+        });
+        const firstRequest = createDeferred<void>();
+        const firstResponse = createDeferred<Response>();
+        const destination = 'https://provider.example.test/return';
+        const assign = vi.fn();
+        vi.stubGlobal('window', { ...globalThis.window, localStorage: globalThis.localStorage,
+            location: { ...globalThis.window?.location, assign } });
+        setRuntimeFetch(async (input) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/features') return Response.json(features);
+            if (url.pathname === '/v1/auth/external/github/params') {
+                firstRequest.resolve();
+                return firstResponse.promise;
+            }
+            if (url.pathname === '/v1/auth/external/google/params') return Response.json({ url: destination });
+            return new Response('{}', { status: 404 });
+        });
+        const home = await upsertAndActivateServer({ serverUrl: 'https://relay.example.test', source: 'manual', scope: 'device' });
+        expect((await getServerFeaturesSnapshot({ serverId: home.id, force: true })).status).toBe('ready');
+        const screen = await renderScreen(<LostAccessView returnTo="/restore" onStartNew={() => {}} />);
+        await vi.waitFor(() => expect(screen.findByTestId('lost-access-provider-google')).not.toBeNull());
+
+        const firstButton = 'lost-access-provider-github';
+        const concurrent = failure === 'after another provider starts';
+        const firstReset = concurrent ? screen.pressByTestIdAsync(firstButton) : undefined;
+        try {
+            if (concurrent) await firstRequest.promise;
+            await screen.pressByTestIdAsync('lost-access-provider-google');
+            expect(assign).toHaveBeenCalledWith(destination);
+            const waiting = (await TokenStorage.readPendingExternalAuthState()).value;
+            expect(waiting).toMatchObject({ provider: 'google', intent: 'reset' });
+
+            if (firstReset) {
+                firstResponse.resolve(new Response('{}', { status: 503 }));
+                await firstReset;
+            } else {
+                vi.spyOn(cryptoRandom, 'getRandomBytesAsync').mockRejectedValueOnce(new Error('Random source unavailable'));
+                await screen.pressByTestIdAsync(firstButton);
+            }
+            await vi.waitFor(() => expect(screen.findByTestId('lost-access-start-failed')).not.toBeNull());
+            const retained = (await TokenStorage.readPendingExternalAuthState()).value;
+            expect(retained?.provider).toBe('google');
+            expect(retained?.secret === waiting?.secret).toBe(true);
+        } finally {
+            firstResponse.resolve(new Response('{}', { status: 503 }));
+            await firstReset;
+        }
+    });
+
+    it.each(['https://relay.example.test', 'http://127.0.0.1:3005/'])('says in place why a reset could not start and starts again on the next press (%s)', async (serverUrl) => {
         const features = createRootLayoutFeaturesResponse({
             features: { auth: { recovery: { providerReset: { enabled: true } } } },
             capabilities: { auth: { recovery: { providerReset: { providers: ['github'] } } } },
@@ -98,7 +154,7 @@ describe('LostAccessView custody', () => {
             starts += 1;
             return new Response('{}', { status: starts === 1 ? 503 : 422 });
         });
-        const home = await upsertAndActivateServer({ serverUrl: 'https://relay.example.test', source: 'manual', scope: 'device' });
+        const home = await upsertAndActivateServer({ serverUrl, source: 'manual', scope: 'device' });
         expect((await getServerFeaturesSnapshot({ serverId: home.id, force: true })).status).toBe('ready');
         const screen = await renderScreen(<LostAccessView returnTo="/restore" onStartNew={() => {}} />);
         await vi.waitFor(() => expect(screen.findByTestId('lost-access-provider-github')).not.toBeNull());

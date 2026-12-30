@@ -5,7 +5,7 @@
  * NO React node views (D4), so it is consumed identically by the `@tiptap/react`
  * web surface and the headless `@tiptap/core` WebView bundle entry.
  *
- * Phase-1 scope (R-A9): headings (H1-H3), bold/italic/strike/inline-code,
+ * Phase-1 scope (R-A9): headings (H1-H6), bold/italic/strike/inline-code,
  * bullet/ordered/task lists, blockquote, fenced code block, horizontal rule, and
  * links. Links are creation-by-autolink/paste only (R-A13) — there is NO
  * insert-link UI in Phase 1; the toolbar can only unlink/open an existing link.
@@ -36,6 +36,34 @@ import {
     RawMarkdownHtmlBlock,
     RawMarkdownHtmlInline,
 } from './rawMarkdownHtmlNodes';
+
+const MarkdownStarterKit = StarterKit.extend({
+    addExtensions() {
+        return this.parent?.().map((extension) => {
+            if (extension.name === 'paragraph') {
+                return extension.extend({
+                    // Tiptap writes a blank line after another as `&nbsp;`, text the person never typed.
+                    renderMarkdown: (node, helpers) => (node.content ? helpers.renderChildren(node.content) : ''),
+                });
+            }
+            if (extension.name !== 'codeBlock') return extension;
+
+            return extension.extend({
+                renderMarkdown(node, helpers) {
+                    const body = node.content ? helpers.renderChildren(node.content) : '';
+                    const info = node.attrs?.language || '';
+                    const useTildes = info.includes('`');
+                    let fenceLength = 3;
+                    for (const run of body.matchAll(useTildes ? /~+/g : /`+/g)) {
+                        fenceLength = Math.max(fenceLength, run[0].length + 1);
+                    }
+                    const fence = (useTildes ? '~' : '`').repeat(fenceLength);
+                    return `${fence}${info}\n${body}\n${fence}`;
+                },
+            });
+        }) ?? [];
+    },
+});
 
 /** Heading levels offered in Phase 1 (H1-H3 only). */
 export const MARKDOWN_EDITOR_HEADING_LEVELS: ReadonlyArray<1 | 2 | 3> = [1, 2, 3];
@@ -69,10 +97,9 @@ export function createMarkdownEditorExtensions(
     options?: CreateMarkdownEditorExtensionsOptions,
 ): AnyExtension[] {
     return [
-        StarterKit.configure({
+        MarkdownStarterKit.configure({
             ...(options?.sharedHistory ? { undoRedo: false as const } : {}),
-            // H1-H3 only (Phase-1 scope).
-            heading: { levels: [...MARKDOWN_EDITOR_HEADING_LEVELS] },
+            heading: { levels: [...MARKDOWN_EDITOR_HEADING_LEVELS, 4, 5, 6] },
             // Preserve + autolink + paste-to-link; never auto-open inside the editor
             // (the toolbar drives open/unlink). No insert-link dialog in Phase 1.
             link: {

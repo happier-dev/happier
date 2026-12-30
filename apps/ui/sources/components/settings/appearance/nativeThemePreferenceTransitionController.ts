@@ -15,23 +15,48 @@ export type NativeThemePreferenceTransitionBreadcrumb = Readonly<{
 export function createNativeThemePreferenceTransitionController<Surface>(
     dependencies: NativeThemePreferenceTransitionControllerDependencies<Surface>,
 ) {
+    let active: (() => void) | null = null;
     return {
+        cancel() { active?.(); },
         async run(mutation: () => void, direction?: 'sunrise' | 'night'): Promise<void> {
-            const surface = await dependencies.captureSurface();
-            if (surface === null) {
-                mutation();
-                return;
-            }
+            active?.();
+            let surface: Surface | null = null;
+            let shown = false;
+            const finish = () => {
+                if (active !== finish) return;
+                active = null;
+                try {
+                    if (shown) dependencies.hideOverlay();
+                } finally {
+                    if (surface !== null) dependencies.releaseSurface?.(surface);
+                }
+            };
+            active = finish;
             try {
+                try {
+                    surface = await dependencies.captureSurface();
+                } catch (error) {
+                    if (active !== finish) return;
+                    throw error;
+                }
+                if (active !== finish) {
+                    if (surface !== null) dependencies.releaseSurface?.(surface);
+                    return;
+                }
+                if (surface === null) {
+                    mutation();
+                    return;
+                }
                 dependencies.recordBreadcrumb?.({ phase: 'mutation-before-overlay' });
                 mutation();
+                if (active !== finish) return;
                 dependencies.recordBreadcrumb?.({ phase: 'overlay-shown' });
+                shown = true;
                 dependencies.showOverlay(surface, direction);
                 await dependencies.waitForFrame();
-                await dependencies.animateOverlay();
+                if (active === finish) await dependencies.animateOverlay();
             } finally {
-                dependencies.hideOverlay();
-                dependencies.releaseSurface?.(surface);
+                finish();
             }
         },
     };

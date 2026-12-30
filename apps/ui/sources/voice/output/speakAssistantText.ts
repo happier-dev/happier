@@ -11,6 +11,7 @@ type AssistantSpeechParams = {
   networkTimeoutMs: number;
   registerPlaybackStopper: VoicePlaybackStopperRegistrar;
   onSpeaking: () => void;
+  onPlaybackCancelled?: () => void;
   onTtsFailed?: (error: VoiceMachineError) => void;
 };
 
@@ -44,6 +45,7 @@ export async function speakAssistantSpeech(params: AssistantSpeechParams): Promi
     networkTimeoutMs: params.networkTimeoutMs,
     registerPlaybackStopper,
     onSpeaking: params.onSpeaking,
+    onPlaybackCancelled: params.onPlaybackCancelled,
     onTtsFailed: params.onTtsFailed,
   });
 }

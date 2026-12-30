@@ -10,6 +10,7 @@ import { PluginProjectionV2Schema, type PluginProjectionV2 } from '@happier-dev/
 import { MachineAgentInventoryItemSchema, type CapabilitiesDetectResponse } from '@happier-dev/protocol/capabilities';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import type { BugReportMachineDiagnosticsSnapshot } from '@happier-dev/protocol/diagnostics/bugReportMachineDiagnostics';
@@ -35,7 +36,7 @@ export function installationXWingPublicKeyAnswer(installationPublicKey: string |
 export async function createOwnMachineRowFixture(input: Readonly<{ homeId: string; accountId: string; contentRoot: Uint8Array; machineId: string; fill: number }>) {
     const { homeId, accountId, contentRoot, machineId, fill } = input;
     const installationId = `installation-${machineId}`;
-    const installationPublicKey = new Uint8Array(32).fill(fill);
+    const installationPublicKey = deriveEd25519KeyPair(new Uint8Array(32).fill(fill)).publicKey;
     const { publicKey } = await createXWingDraft11Recipient(new Uint8Array(32).fill(fill));
     const installationXWingPublicKey = encodeBase64(publicKey, 'base64url');
     return { ...createPlainMachineRowFixture({ id: machineId, accountId }), installationId, installationPublicKey: encodeBase64(installationPublicKey), installationXWingPublicKey,

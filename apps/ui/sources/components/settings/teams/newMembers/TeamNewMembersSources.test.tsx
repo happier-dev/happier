@@ -39,11 +39,14 @@ vi.mock('expo-router/build/react-navigation/native/index', async () =>
     await import('@/dev/testkit/mocks/reactNavigation')
   ).createReactNavigationNativeMock(),
 );
-const router = vi.hoisted(() => ({ push: null as null | ((...args: unknown[]) => unknown) }));
+const router = vi.hoisted(() => ({
+  push: null as null | ReturnType<typeof vi.fn>,
+  params: {} as Record<string, string>,
+}));
 installSettingsViewCommonModuleMocks({
   storage: 'real',
   router: async () => {
-    const mock = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock();
+    const mock = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ params: () => router.params });
     router.push = mock.spies.push;
     return mock.module;
   },
@@ -57,6 +60,7 @@ const account = createProviderSettingsAccountHarness();
 const declarations = createProviderSettingsHarness();
 installProviderSettingsRpcBoundary(declarations);
 const { TeamNewMembersScreen } = await import('./TeamNewMembersScreen');
+const { ProjectSourcesScreen } = await import('@/components/projects/sources/ProjectSourcesScreen');
 const { ModalProvider, Modal } = await import('@/modal');
 const { resetTeamsSnapshotsForTests } =
   await import('@/sync/store/teams/teamsSnapshots');
@@ -103,6 +107,8 @@ const infra = ProjectSourceListItemV1Schema.parse({
 });
 
 beforeEach(() => {
+  router.params = {};
+  router.push?.mockClear();
   resetTeamsSnapshotsForTests();
   resetTeamsDirectoryEngineForTests();
   resetTeamActionClientForTests();
@@ -124,8 +130,9 @@ async function renderNewMembers(
   credentials?: readonly unknown[],
   answerHome?: (serverId: string) => void,
   placementHomeId?: string,
+  secondaryHome = false,
 ) {
-  const { serverId } = await account.restore({
+  const { serverId: focusedServerId } = await account.restore({
     accountId: 'admin',
     currentAccount: true,
     ...(placementHomeId ? { serverIdentityId: placementHomeId } : {}),
@@ -144,6 +151,10 @@ async function renderNewMembers(
         : { enabled: true } },
     }),
   });
+  const serverId = secondaryHome ? await account.home.addHome({
+    name: 'Team Home', serverUrl: 'https://team-source.test', accountId: 'admin',
+    teamsEnabled: true, active: false,
+  }) : focusedServerId;
   const team = teamSummaryFixture({
     capabilities: teamCapabilitiesFixture({ manageSettings }),
     policy: teamPolicyFixture({
@@ -170,7 +181,7 @@ async function renderNewMembers(
       <TeamNewMembersScreen serverId={serverId} teamId="team-1" />
     </ModalProvider>,
   );
-  return { screen, team, serverId };
+  return { screen, team, serverId, focusedServerId };
 }
 
 it('opens Declared Agents at the authored preset on this Home', async () => {
@@ -286,12 +297,56 @@ it('keeps hydrated empty sections visible while the Sources refetch after a Team
   } finally { await act(async () => { release(); await pending; }); }
 });
 
-it('opens each repository in its Source editor, where its sharing is changed', async () => {
-  const { screen } = await renderNewMembers([web], false);
+it.each([false, true])('shows an offline Source refresh and retries (retained repository: %s)', async (retained) => {
+  const { screen, serverId } = await renderNewMembers(retained ? [infra] : [], true);
+  const initialRow = retained ? `team-new-members-repository:${infra.id}` : 'team-new-members-repositories-empty';
+  await waitForHomeGovernance(() => expect(screen.findByTestId(initialRow)).not.toBeNull());
+  account.home.answer(serverId, '/v1/projects/sources', {
+    status: 503, body: { ok: false, error: 'source_backend_unavailable' },
+  });
+  const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+  const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol/changes');
+  await act(async () => publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]));
+  await waitForHomeGovernance(() => expect(screen.findByTestId('team-new-members-repositories-failed')).not.toBeNull());
+  expect(screen.findByTestId('team-new-members-repositories-empty')).toBeNull();
+  if (retained) expect(screen.findByTestId(initialRow)).not.toBeNull();
+
+  account.home.answer(serverId, '/v1/projects/sources', {
+    body: { ok: true, sources: [web], coverage: { complete: true, nextCursor: null } },
+  });
+  await screen.pressByTestIdAsync('team-new-members-repositories-failed-retry');
+  await waitForHomeGovernance(() => expect(screen.findByTestId(`team-new-members-repository:${web.id}`)).not.toBeNull());
+  expect(screen.findByTestId('team-new-members-repositories-failed')).toBeNull();
+});
+
+it('opens the Team Home repository in the editor while another Home stays focused', async () => {
+  const { screen, serverId, focusedServerId } = await renderNewMembers([web], false, undefined, undefined, undefined, true);
+  const { storage } = await import('@/sync/domains/state/storage');
+  expect(storage.getState().profileScope?.serverId).toBe(focusedServerId);
+  const focusedCopy = ProjectSourceListItemV1Schema.parse({ ...web, name: 'Other Storefront',
+    repository: { ...web.repository, repository: { nameWithOwner: 'other/web' } },
+  });
+  const detailPath = '/v1/projects/sources/source-web';
+  for (const [home, source] of [[focusedServerId, focusedCopy], [serverId, web]] as const) {
+    account.home.answer(home, detailPath, { body: { ok: true, source, canManage: false } });
+    account.home.answer(home, '/v1/projects/sources', {
+      body: { ok: true, sources: [source], coverage: { complete: true, nextCursor: null } },
+    });
+  }
+
   const row = 'team-new-members-repository:source-web';
   await waitForHomeGovernance(() => expect(screen.findByTestId(row)).not.toBeNull());
   await screen.pressByTestIdAsync(row);
-  expect(router.push).toHaveBeenCalledWith('/projects/sources?source=source-web');
+  const href = router.push?.mock.lastCall?.[0];
+  if (typeof href !== 'string') throw new Error('Expected the repository row to open the Source editor');
+  router.params = Object.fromEntries(new URL(href, 'https://app.test').searchParams);
+  await screen.unmount();
+  const editor = await renderScreen(<ModalProvider><ProjectSourcesScreen /></ModalProvider>);
+  await waitForHomeGovernance(() => {
+    const body = editor.getTextContent();
+    expect(body).toMatch(/github\.com\/acme\s*\/web/);
+  });
+  expect(storage.getState().profileScope?.serverId).toBe(focusedServerId);
 });
 
 it('offers sharing another Source with the Team to people who manage it only', async () => {

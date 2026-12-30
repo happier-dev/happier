@@ -76,7 +76,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(
 
 /** Home, Cloudflare and native Socket.IO are the system boundaries. The
  * reviewed issuer, Account module, credential purpose, sealing and CAS stay real. */
-it.each(['connector grant authorization refused', 'create connector grant authorization refused', 'prepared', 'connector admitted Domain child proof', 'adopt omitted configuration', 'adopt omitted configuration result', 'create configuration without version', 'create malformed configuration', 'authored ui', 'authored agent', 'Home Domain admission refused', 'authored domain ingress', 'authored domain ingress null configuration', 'authored domain DNS refused', 'rejected authored', 'vendor unknown', 'content conflict', 'two members', 'partial grant', 'remove shared', 'remove final', 'remove created final', 'remove created shared', 'remove adopted final', 'remove legacy final',
+it.each(['connector grant authorization refused', 'create connector grant authorization refused', 'prepared', 'connector admitted Domain child proof', 'adopt omitted configuration', 'adopt omitted configuration result', 'create configuration without version', 'create malformed configuration', 'authored ui', 'authored agent', 'Home Domain admission refused', 'authored domain ingress', 'authored domain ingress null configuration', 'authored domain DNS refused', 'rejected authored', 'vendor unknown', 'content conflict', 'prepared content rolled back', 'prepared content timeout', 'two members', 'partial grant', 'remove shared', 'remove final', 'remove created final', 'remove created shared', 'remove adopted final', 'remove legacy final',
     'remove adopter after creator', 'remove foreign-routed tunnel after creator', 'remove different tunnel after creator',
     'recovery Add a3318568 missing selection', 'recovery Add no recorded ingress', 'recovery Add no recorded ingress multiple members', 'remove unprepared absent tunnel', 'remove unprepared partial config', 'remove unprepared foreign route', 'remove unprepared app gone',
     'remove unprepared configuration without version', 'remove unprepared null configuration', 'remove unprepared malformed configuration',
@@ -117,7 +117,10 @@ it.each(['connector grant authorization refused', 'create connector grant author
     const transitionRefused = scenario === 'Home transition refused after tunnel preparation';
     const malformedConfigurationValue = 'private-malformed-configuration-value';
     const grantAuthorizationRefused = scenario === 'connector grant authorization refused' || scenario === 'create connector grant authorization refused';
-    const creatingTunnel = createWithoutVersion || malformedPreparation || routeFailure || scenario === 'create connector grant authorization refused' || scenario === 'content conflict';
+    const preparedContentRolledBack = scenario === 'prepared content rolled back';
+    const preparedContentTimedOut = scenario === 'prepared content timeout';
+    const creatingTunnel = createWithoutVersion || malformedPreparation || routeFailure || scenario === 'create connector grant authorization refused'
+        || scenario === 'content conflict' || preparedContentRolledBack;
     const removing = scenario === 'remove shared' || scenario === 'remove final' || settledRemoval || unprepared;
     const actionId = removing ? 'deployments.domains.remove' as const : 'deployments.domains.add' as const;
     const origin = 'https://cloudflare-domain-home.test';
@@ -380,6 +383,10 @@ it.each(['connector grant authorization refused', 'create connector grant author
         const environmentUpdate = prepared.environmentContentUpdate;
         preparedEnvironmentUpdate = environmentUpdate;
         if (scenario === 'content conflict') return reply.code(409).send({ ok: false, error: 'deployment_conflict' });
+        if (preparedContentRolledBack || preparedContentTimedOut) return reply.code(503).send({
+            error: 'database_transaction_timeout', statusCode: 503,
+            ...(preparedContentRolledBack ? { transactionOutcome: 'rolled_back' } : {}),
+        });
         const row = authored.artifacts.read(authoredInput.contentArtifactId);
         if (!row) throw new Error('Expected the original Domain Artifact at CAS');
         row.body = prepared.contentUpdate.body;
@@ -708,7 +715,7 @@ it.each(['connector grant authorization refused', 'create connector grant author
         }
         if (scenario === 'Home Domain admission refused') {
             expect(result).toMatchObject({ ok: false, errorCode: 'action_forbidden',
-                error: 'action_forbidden (home_signed_authorization_rejected:verification_purpose)',
+                error: expect.stringMatching(/^Home refused a request outside the scope of this approved Action\./),
                 details: { requiredFact: 'verification_purpose', remedy: expect.any(String) },
                 failureCause: { phase: 'home.authorization.verification_purpose', httpStatus: 403 } });
             expect(trace).toContain('domain-admitted');
@@ -862,6 +869,21 @@ it.each(['connector grant authorization refused', 'create connector grant author
             expect(preparedEnvironmentUpdate).toMatchObject({ body: expect.any(String), expectedBodyVersion: 1 });
             expect(preparedEnvironmentBody).toEqual({ ...environmentContent,
                 cloudflareTunnels: [{ accountId: 'vendor-account', tunnelId: 'reviewed-tunnel' }] });
+        }
+        if (preparedContentRolledBack || preparedContentTimedOut) {
+            expect(result).toMatchObject({ ok: false, effectAttempted: true,
+                errorCode: preparedContentRolledBack ? 'database_transaction_timeout' : 'outcome_unknown',
+                failureCause: { phase: 'home.database.transaction', errorCode: 'database_transaction_timeout', httpStatus: 503 },
+                details: { environmentId: authoredInput.environmentId, domainId: authoredInput.domainId, tunnelId: 'reviewed-tunnel' } });
+            if (preparedContentRolledBack) {
+                expect(result).toMatchObject({ details: { requiredFact: 'transaction_commit', remedy: expect.stringMatching(/retry|try again/i) } });
+                expect(trace).toContain('vendor-tunnel-created');
+            } else {
+                expect(result).not.toMatchObject({ details: { remedy: expect.stringMatching(/retry|try again/i) } });
+            }
+            expect(nativeJobs).toEqual([]);
+            expect(authored.artifacts.read(authoredInput.contentArtifactId)?.bodyVersion).toBe(1);
+            return;
         }
         expect(result).toMatchObject({ ok: false, errorCode: scenario === 'prepared' || scenario === 'connector admitted Domain child proof' || createWithoutVersion || omittedConfiguration || scenario === 'two members' ? 'native_route_unavailable'
             : scenario === 'content conflict' ? 'deployment_conflict' : 'outcome_unknown' });

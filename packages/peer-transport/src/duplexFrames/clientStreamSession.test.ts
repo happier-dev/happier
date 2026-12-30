@@ -365,6 +365,121 @@ describe('client-side duplex stream session', () => {
         await expect(endWrite).resolves.toEqual({ ok: true });
     });
 
+    it('pauses backlogged TCP input during an asynchronous send and drains bytes arriving on resume', async () => {
+        type Connection = Parameters<typeof createPeerTcpTunnelStreamSession>[0]['connection'];
+        let deliver!: Parameters<NonNullable<Connection['onData']>>[0];
+        let end!: Parameters<NonNullable<Connection['onEnd']>>[0];
+        let releaseSend!: () => void;
+        let releaseResume!: () => void;
+        let startedResume!: () => void;
+        const sending = new Promise<void>((resolve) => { releaseSend = resolve; });
+        const resuming = new Promise<void>((resolve) => { releaseResume = resolve; });
+        const resumeStarted = new Promise<void>((resolve) => { startedResume = resolve; });
+        const sent: Array<{ kind: string; payload?: Uint8Array }> = [];
+        const pauseRead = vi.fn();
+        const session = createPeerTcpTunnelStreamSession({
+            tunnelId: 'slow_tcp',
+            initialWindowBytes: 2,
+            maxFrameBytes: 1024,
+            connection: {
+                close: async () => undefined,
+                onData: (handler) => { deliver = handler; return () => {}; },
+                onEnd: (handler) => { end = handler; return () => {}; },
+                pauseRead,
+                resumeRead: () => { startedResume(); return resuming; },
+            },
+            sendFrame: (frame) => {
+                sent.push(frame);
+                if (sent.length === 1) return sending;
+            },
+        });
+
+        try {
+            const first = deliver(new Uint8Array([0]));
+            await deliver(new Uint8Array([1]));
+            expect(pauseRead).toHaveBeenCalledOnce();
+            expect(sent.map((frame) => frame.kind)).toEqual(['data']);
+            releaseSend();
+            await resumeStarted;
+            await deliver(new Uint8Array([2]));
+            end();
+            await session.acceptFrame({
+                v: 1, kind: 'ack', tunnelId: 'slow_tcp', direction: 'daemon_to_client',
+                nextSequence: 2, windowBytes: 2,
+            });
+            releaseResume();
+            await first;
+            expect(sent.map((frame) => frame.kind)).toEqual(['data', 'data', 'data', 'close']);
+            expect(sent.flatMap((frame) => [...(frame.payload ?? [])])).toEqual([0, 1, 2]);
+        } finally {
+            releaseSend();
+            releaseResume();
+            await session.close();
+        }
+    });
+
+    it('sends the queued rest when the ACK arrives while the read pause settles', async () => {
+        type Connection = Parameters<typeof createPeerTcpTunnelStreamSession>[0]['connection'];
+        let deliver!: Parameters<NonNullable<Connection['onData']>>[0];
+        let releasePause!: () => void;
+        const pausing = new Promise<void>((resolve) => { releasePause = resolve; });
+        let startedPause!: () => void;
+        const pauseStarted = new Promise<void>((resolve) => { startedPause = resolve; });
+        const sent: Array<{ kind: string; payload?: Uint8Array }> = [];
+        const session = createPeerTcpTunnelStreamSession({
+            tunnelId: 'pausing_tcp',
+            initialWindowBytes: 2,
+            maxFrameBytes: 1024,
+            connection: {
+                close: async () => undefined,
+                onData: (handler) => { deliver = handler; return () => {}; },
+                pauseRead: () => { startedPause(); return pausing; },
+            },
+            sendFrame: (frame) => { sent.push(frame); },
+        });
+
+        try {
+            const delivered = deliver(new Uint8Array([0, 1, 2, 3]));
+            await pauseStarted;
+            await session.acceptFrame({
+                v: 1, kind: 'ack', tunnelId: 'pausing_tcp', direction: 'daemon_to_client',
+                nextSequence: 2, windowBytes: 2,
+            });
+            releasePause();
+            await delivered;
+            expect(sent.flatMap((frame) => [...(frame.payload ?? [])])).toEqual([0, 1, 2, 3]);
+        } finally {
+            releasePause();
+            await session.close();
+        }
+    });
+
+    it('keeps the synchronous TCP path to one send per fitting read', async () => {
+        type Connection = Parameters<typeof createPeerTcpTunnelStreamSession>[0]['connection'];
+        let deliver!: Parameters<NonNullable<Connection['onData']>>[0];
+        const pauseRead = vi.fn();
+        const sendFrame = vi.fn(() => {});
+        const session = createPeerTcpTunnelStreamSession({
+            tunnelId: 'fast_tcp',
+            initialWindowBytes: 1024,
+            maxFrameBytes: 1024,
+            connection: {
+                close: async () => undefined,
+                onData: (handler) => { deliver = handler; return () => {}; },
+                pauseRead,
+            },
+            sendFrame,
+        });
+
+        try {
+            for (let index = 0; index < 8; index++) await deliver(new Uint8Array(128));
+            expect(sendFrame).toHaveBeenCalledTimes(8);
+            expect(pauseRead).not.toHaveBeenCalled();
+        } finally {
+            await session.close();
+        }
+    });
+
     it('rejects regressive and beyond-sent ACKs at the shared owner', async () => {
         const sent: unknown[] = [];
         const session = createPeerTcpTunnelStreamSession({

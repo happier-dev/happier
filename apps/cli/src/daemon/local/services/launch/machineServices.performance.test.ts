@@ -27,7 +27,7 @@ import { createCliActionExecutor } from '@/session/actions/createCliActionExecut
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { DaemonPluginUiResourceReadResponseSchema, DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { DaemonPluginUiResourceReadResponseSchema, DaemonPluginUiResourceWatchNextResponseSchema, DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import type { RpcHandler } from '@/api/rpc/types';
 import * as persistence from '@/persistence';
@@ -96,6 +96,7 @@ describe('Machine Services exact demand cost', () => {
             const release = await materializer.materialize({ environmentId: 'environment', deploymentId: 'deployment' });
             await release.commit();
             const nativeIds = services.map((_, index) => String(index + 1).repeat(64));
+            const secondWebReplica = '5'.repeat(64);
             const projectName = 'minute-accounting';
             const args = ['compose', '--project-name', projectName, '--file', join(release.rootPath, 'compose.yaml')];
             const io = {
@@ -106,18 +107,20 @@ describe('Machine Services exact demand cost', () => {
                         statsCommands.push([...ids]);
                         if (failedContainer && ids.includes(failedContainer)) return { exitCode: 1, stdout: '' };
                         return { exitCode: 0, stdout: ids.map(id =>
-                            JSON.stringify({ ID: id, CPUPerc: '25%', MemUsage: '256B / 1GiB' })).join('\n') };
+                            JSON.stringify({ ID: id, CPUPerc: id === secondWebReplica ? '35%' : '25%',
+                                MemUsage: id === secondWebReplica ? '512B / 1GiB' : '256B / 1GiB' })).join('\n') };
                     }
                     return { exitCode: 0, stdout: JSON.stringify(request.args.slice(3).map(id => ({
                         Id: id, Config: { Labels: { 'com.docker.compose.project': projectName,
-                            'com.docker.compose.service': services[nativeIds.indexOf(id)] } },
+                            'com.docker.compose.service': id === secondWebReplica ? 'web' : services[nativeIds.indexOf(id)],
+                            'com.docker.compose.container-number': id === secondWebReplica ? '2' : '1' } },
                         State: { Status: 'running' }, NetworkSettings: { Ports: {} },
                     }))) };
                 },
             };
             for (const [index, composeService] of services.entries()) {
                 const capture = createNativeComposeLifecycle({ args, engineId: 'minute-accounting', io,
-                    environment: { composeService, containerIds: [nativeIds[index]] } });
+                    environment: { composeService, containerIds: composeService === 'web' ? [nativeIds[index]!, secondWebReplica] : [nativeIds[index]!] } });
                 capture.bindLaunch({ command: '/docker', args, cwd: release.rootPath,
                     env: composeService === 'other-context' ? { DOCKER_CONTEXT: 'other' } : {}, release() {} });
                 handles.push(await fixture.registry.projectManagedServices.superviseProject({ kind: 'environment',
@@ -130,13 +133,14 @@ describe('Machine Services exact demand cost', () => {
                 }));
             }
             readSettings.mockClear();
-            expect(await runtime.sampleUsage()).toEqual(['web', 'worker', 'other-context'].map(service =>
-                ({ serviceId: `instance/${service}`, cpuPercent: 25, memoryBytes: 256 })));
-            expect(statsCommands).toEqual([nativeIds.slice(0, 2), [nativeIds[2]]]);
+            const webUsage = { serviceId: 'instance/web', cpuPercent: 60, memoryBytes: 768, replicas: [[1, 25, 256], [2, 35, 512]] };
+            expect(await runtime.sampleUsage()).toEqual([webUsage, ...['worker', 'other-context'].map(service =>
+                ({ serviceId: `instance/${service}`, cpuPercent: 25, memoryBytes: 256 }))]);
+            expect(statsCommands.map(ids => [...ids].sort())).toEqual([[nativeIds[0], nativeIds[1], secondWebReplica], [nativeIds[2]]]);
             expect(readSettings).toHaveBeenCalledTimes(1);
             failedContainer = nativeIds[1];
             expect(await runtime.sampleUsage()).toEqual([
-                { serviceId: 'instance/web', cpuPercent: 25, memoryBytes: 256 },
+                webUsage,
                 { serviceId: 'instance/worker', cpuPercent: null, memoryBytes: null },
                 { serviceId: 'instance/other-context', cpuPercent: 25, memoryBytes: 256 },
             ]);
@@ -161,7 +165,9 @@ describe('Machine Services exact demand cost', () => {
             observation: { signal: demand.signal, invalidate() {}, retire() { retired++; demand.abort(); },
                 accept(subscription) { held = subscription; } },
         } };
-        const list = (input: typeof target & { environmentId?: string } = target) => runtime.execute({ actionId: 'machines.services.list', input, context,
+        const list = (input: typeof target & { environmentId?: string } = target,
+            admitEnvironmentWatch?: (ids: readonly string[]) => Promise<ReadonlySet<string>>) => runtime.execute({ actionId: 'machines.services.list', input, context,
+            ...(admitEnvironmentWatch ? { admitEnvironmentWatch } : {}),
             canReadEnvironments: async ids => new Set(ids),
             // The credentialed Account feed is unavailable; the native producer and disclosure remain real.
             observeEnvironmentAccessChanges: async () => ({ ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' }),
@@ -194,6 +200,13 @@ describe('Machine Services exact demand cost', () => {
                 accept(subscription) { held = subscription; } } } };
             expect(await list(), 'an Environment row still needs its live access observer').toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
             nextDemand.abort();
+            const homeDemand = new AbortController();
+            context = { ...context, machineServicesListResource: { observation: { signal: homeDemand.signal,
+                invalidate() {}, retire() { homeDemand.abort(); }, accept(subscription) { held = subscription; } } } };
+            try {
+                expect(await list({ ...target, environmentId: 'environment' }, async ids => new Set(ids)))
+                    .toMatchObject({ kind: 'snapshot', services: [{ serviceId: 'instance/web' }] });
+            } finally { homeDemand.abort(); }
         } finally {
             demand.abort(); await held?.dispose(); await runtime.dispose(); await fixture.dispose();
         }
@@ -266,7 +279,7 @@ describe('Machine Services exact demand cost', () => {
         const next = handlers.get(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT)!;
         const close = handlers.get(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE)!;
         const read = handlers.get(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)!;
-        const listInput = target;
+        const listInput = { ...target, includeUsage: true as const };
         const request = { machineId: target.machineId, resource: { hostRead: 'machines.services.list', input: listInput },
             subscriptionId: 'services-resource-cost' };
         const readRequest = { machineId: target.machineId, resource: request.resource };
@@ -323,6 +336,15 @@ describe('Machine Services exact demand cost', () => {
                 { serviceId: 'instance/worker', cpuPercent: null, memoryBytes: 256 },
             ]);
             expect(accountingSamples).toBe(2);
+            const usageEvent = DaemonPluginUiResourceWatchNextResponseSchema.parse(await next(
+                { ...request, waitMs: DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS }, ingress));
+            if (!usageEvent.ok || usageEvent.status !== 'event' || usageEvent.event.kind !== 'pages') throw new Error('Expected the usage snapshot push');
+            const [usagePage] = usageEvent.event.pages;
+            expect(MachineServicesListResultV1Schema.parse(JSON.parse(Buffer.from(usagePage!.bytesBase64, 'base64').toString('utf8'))))
+                .toMatchObject({ kind: 'snapshot', services: expect.arrayContaining([
+                    expect.objectContaining({ serviceId: 'instance/web', usage: { sampledAt: expect.any(Number), cpuPercent: null, memoryBytes: 256 } }),
+                    expect.objectContaining({ serviceId: 'instance/worker', usage: null }),
+                ]) });
             expect(listReads()).toBe(baseline + 3);
             // These callbacks are the Account HTTP access-read boundary used by disclosure.
             expect(await runtime.canReadHistory('instance/web', { requesterAccountId: accountId,

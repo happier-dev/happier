@@ -1,6 +1,8 @@
 import {
+  isTerminalWorkflowRunStatus as isTerminalRunStatus,
   isWorkflowRunSnapshotMaterialChange,
   SESSION_WORKFLOW_RUN_SNAPSHOT_PROJECTION_VERSION,
+  SESSION_WORKFLOW_RUN_SNAPSHOT_TITLE_MAX,
   type SessionWorkflowAgentSnapshotV1,
   type SessionWorkflowAgentStatusV1,
   type SessionWorkflowPhaseSnapshotV1,
@@ -46,7 +48,6 @@ type MutablePhase = {
   id: string;
   index: number;
   title?: string;
-  agentIds: string[];
 };
 
 type MutableAgent = {
@@ -164,17 +165,6 @@ export type ClaudeWorkflowActivityTracker = Readonly<{
   /** Run ids whose latest published agents are workflow-owned (CWF4 suppression hook). */
   getWorkflowOwnedAgentToolUseIds(): ReadonlySet<string>;
 }>;
-
-const TERMINAL_RUN_STATUSES: ReadonlySet<SessionWorkflowRunStatusV1> = new Set([
-  'complete',
-  'failed',
-  'stopped',
-  'cancelled',
-]);
-
-function isTerminalRunStatus(status: SessionWorkflowRunStatusV1): boolean {
-  return TERMINAL_RUN_STATUSES.has(status);
-}
 
 const TERMINAL_AGENT_STATUSES: ReadonlySet<SessionWorkflowAgentStatusV1> = new Set([
   'complete',
@@ -294,20 +284,7 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
       id: `phase:${index}`,
       index,
       ...(title ? { title } : {}),
-      agentIds: [],
     });
-  }
-
-  function assignAgentToPhase(run: MutableRun, agentId: string, phaseIndex: number | undefined): void {
-    if (phaseIndex === undefined) return;
-    let phase = run.phasesByIndex.get(phaseIndex);
-    if (!phase) {
-      upsertPhase(run, phaseIndex, undefined);
-      phase = run.phasesByIndex.get(phaseIndex);
-    }
-    if (phase && !phase.agentIds.includes(agentId)) {
-      phase.agentIds.push(agentId);
-    }
   }
 
   /**
@@ -356,8 +333,8 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
     startedAt?: number;
     completedAt?: number;
     updatedAt: number;
-  }>): void {
-    const rowId = resolveAgentRowId(run, agent.id, agent.vendorRef);
+  }>, rowId = resolveAgentRowId(run, agent.id, agent.vendorRef)): void {
+    if (agent.phaseIndex !== undefined) upsertPhase(run, agent.phaseIndex, undefined);
     if (agent.vendorRef) run.agentIdByVendorRef.set(agent.vendorRef, rowId);
     const vendorRef = agent.vendorRef && agent.vendorRef !== rowId ? agent.vendorRef : undefined;
     const existing = run.agentsById.get(rowId);
@@ -386,7 +363,6 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
       };
       run.agentsById.set(rowId, created);
       run.agentOrder.push(rowId);
-      assignAgentToPhase(run, rowId, agent.phaseIndex);
       return;
     }
     const existingAttempt = existing.attempt;
@@ -427,7 +403,6 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
     if (agent.startedAt !== undefined) existing.startedAt = agent.startedAt;
     if (agent.completedAt !== undefined) existing.completedAt = agent.completedAt;
     else if (isTerminalAgentStatus(existing.status) && existing.completedAt === undefined) existing.completedAt = agent.updatedAt;
-    assignAgentToPhase(run, rowId, agent.phaseIndex);
   }
 
   function applyWorkflowStart(fact: WorkflowStartFact, updatedAt: number): string | null {
@@ -490,6 +465,13 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
             taskId: priorProviderTaskId,
           });
           runIdByTaskId.delete(priorProviderTaskId);
+        }
+        if (priorProviderTaskId && fact.taskId && priorProviderTaskId !== fact.taskId
+          && isTerminalRunStatus(correlatedRun.status)) {
+          correlatedRun.status = 'active';
+          delete correlatedRun.completedAt;
+          delete correlatedRun.statusReason;
+          delete correlatedRun.reconciledCounts;
         }
         for (const [toolUseId, ownedRunId] of runIdByWorkflowToolUseId) {
           if (ownedRunId === supersededRunId) {
@@ -752,14 +734,14 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
     if (entry.vendorRef) runIdByChildToolUseId.set(entry.vendorRef, run.runId);
   }
 
-  function resolveJournalPhaseIndex(run: MutableRun, fact: WorkflowJournalFact): number | undefined {
-    if (fact.phaseTitle) {
-      const normalized = fact.phaseTitle.toLocaleLowerCase();
+  function resolveJournalPhaseIndex(run: MutableRun, phaseTitle: string | undefined): number | undefined {
+    if (phaseTitle) {
+      const normalized = phaseTitle.toLocaleLowerCase();
       for (const phase of run.phasesByIndex.values()) {
         if (phase.title?.toLocaleLowerCase() === normalized) return phase.index;
       }
       const nextIndex = Math.max(0, ...[...run.phasesByIndex.keys()]) + 1;
-      upsertPhase(run, nextIndex, fact.phaseTitle);
+      upsertPhase(run, nextIndex, phaseTitle);
       return nextIndex;
     }
     if (run.phasesByIndex.size === 1) {
@@ -831,30 +813,26 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
     if (!run) return null;
     if (fact.sourceSessionId && !run.sourceSessionId) run.sourceSessionId = fact.sourceSessionId;
     const journalSpec = resolveJournalSpec(run, fact);
-    const effectiveFact = journalSpec
-      ? {
-        ...fact,
-        title: fact.title === fact.agentId ? journalSpec.label : fact.title,
-        phaseTitle: fact.phaseTitle ?? journalSpec.phaseTitle,
-      }
-      : fact;
-    const phaseIndex = resolveJournalPhaseIndex(run, effectiveFact);
+    const rowId = resolveAgentRowId(run, fact.agentId, fact.agentId);
+    const hasCurrentPhase = run.agentsById.get(rowId)?.phaseIndex !== undefined;
+    const phaseTitle = fact.phaseTitle ?? (hasCurrentPhase ? undefined : journalSpec?.phaseTitle);
+    const phaseIndex = !phaseTitle && hasCurrentPhase ? undefined : resolveJournalPhaseIndex(run, phaseTitle);
     upsertAgent(run, {
-      id: effectiveFact.agentId,
+      id: fact.agentId,
       // The journal's own key IS the concrete id, so it is also the join key: if the live stream
       // already filed this agent by position, the row is found rather than duplicated.
-      vendorRef: effectiveFact.agentId,
-      title: effectiveFact.title,
-      status: effectiveFact.status,
+      vendorRef: fact.agentId,
+      title: fact.title === fact.agentId ? journalSpec?.label ?? fact.title : fact.title,
+      status: fact.status,
       updatedAt,
-      parentId: effectiveFact.workflowToolUseId,
+      parentId: fact.workflowToolUseId,
       ...(phaseIndex !== undefined ? { phaseIndex } : {}),
-      ...(effectiveFact.phaseTitle ? { phaseTitle: effectiveFact.phaseTitle } : {}),
-      ...(effectiveFact.summary ? { summary: effectiveFact.summary } : {}),
-      ...(effectiveFact.resultPreview ? { resultPreview: effectiveFact.resultPreview } : {}),
-    });
-    run.childToolUseIds.add(effectiveFact.agentId);
-    runIdByChildToolUseId.set(effectiveFact.agentId, run.runId);
+      ...(phaseTitle ? { phaseTitle } : {}),
+      ...(fact.summary ? { summary: fact.summary } : {}),
+      ...(fact.resultPreview ? { resultPreview: fact.resultPreview } : {}),
+    }, rowId);
+    run.childToolUseIds.add(fact.agentId);
+    runIdByChildToolUseId.set(fact.agentId, run.runId);
     run.updatedAt = updatedAt;
     return run.runId;
   }
@@ -947,15 +925,35 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
     run.updatedAt = params.updatedAt;
   }
 
-  function projectPhases(run: MutableRun): SessionWorkflowPhaseSnapshotV1[] {
+  function projectPhases(run: MutableRun, agents: readonly SessionWorkflowAgentSnapshotV1[]): SessionWorkflowPhaseSnapshotV1[] {
+    const agentIdsByPhase = new Map<number, string[]>();
+    for (const agent of agents) {
+      if (agent.phaseIndex === undefined) continue;
+      const members = agentIdsByPhase.get(agent.phaseIndex);
+      if (members) members.push(agent.id);
+      else agentIdsByPhase.set(agent.phaseIndex, [agent.id]);
+    }
     return [...run.phasesByIndex.values()]
       .sort((a, b) => a.index - b.index)
       .map((phase) => ({
         id: phase.id,
         order: phase.index,
-        agentIds: [...phase.agentIds],
+        agentIds: agentIdsByPhase.get(phase.index) ?? [],
         ...(phase.title ? { title: phase.title } : {}),
       }));
+  }
+
+  function projectAgentTitle(title: string): string {
+    if (title.length <= SESSION_WORKFLOW_RUN_SNAPSHOT_TITLE_MAX) return title;
+
+    let codePoints = 0;
+    let end = 0;
+    for (const character of title) {
+      if (codePoints === SESSION_WORKFLOW_RUN_SNAPSHOT_TITLE_MAX) return title.slice(0, end);
+      codePoints += 1;
+      end += character.length;
+    }
+    return title;
   }
 
   function projectAgents(run: MutableRun): SessionWorkflowAgentSnapshotV1[] {
@@ -966,7 +964,7 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
         id: agent.id,
         ...(agent.vendorRef ? { vendorRef: agent.vendorRef } : {}),
         ...(agent.sidechainId ? { sidechainId: agent.sidechainId } : {}),
-        title: agent.title,
+        title: projectAgentTitle(agent.title),
         status: agent.status,
         updatedAt: agent.updatedAt,
         ...(agent.parentId ? { parentId: agent.parentId } : {}),
@@ -992,8 +990,8 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
    * projection. The publisher overwrites the placeholder recordRevision with the committed value.
    */
   function projectRun(run: MutableRun): { snapshot: SessionWorkflowRunSnapshotV1; material: boolean } {
-    const phases = projectPhases(run);
     const agents = projectAgents(run);
+    const phases = projectPhases(run, agents);
     const previous = lastSnapshotByRun.get(run.runId);
 
     const completedAgents = run.reconciledCounts?.completedAgents ?? countAgents(agents, 'complete');

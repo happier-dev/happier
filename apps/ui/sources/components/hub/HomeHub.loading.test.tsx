@@ -100,13 +100,14 @@ describe('Home Loading at the RN-web layout boundary', () => {
         { delay: 100, layoutAt: 0, placement: 'corner' as const, coldProfile: false, emptySessions: false },
         { delay: 100, layoutAt: 0, placement: 'corner' as const, coldProfile: false, emptySessions: false, standaloneRecovery: true },
         { delay: 600, layoutAt: 0, placement: 'corner' as const, coldProfile: false, emptySessions: false, warmLayout: true },
+        { delay: 600, layoutAt: 0, placement: 'corner' as const, coldProfile: false, emptySessions: false, layoutFailure: true },
         { delay: 600, layoutAt: 0, placement: 'corner' as const, coldProfile: false, emptySessions: false },
         { delay: 600, layoutAt: 400, placement: 'corner' as const, coldProfile: false, emptySessions: false },
         { delay: 600, layoutAt: 400, placement: 'side' as const, coldProfile: false, emptySessions: false },
         { delay: 600, layoutAt: 400, placement: 'side' as const, coldProfile: true, emptySessions: false },
         { delay: 600, layoutAt: 0, placement: 'corner' as const, coldProfile: false, emptySessions: true },
     ])(
-        'waits $delay ms for the $placement Home layout, receiving positive pane geometry at $layoutAt ms (cold Profile $coldProfile, empty Sessions $emptySessions, standalone Recovery Key handoff $standaloneRecovery, curtain reachability $reachability, warm layout $warmLayout)', async ({ delay, layoutAt, placement, coldProfile, emptySessions, standaloneRecovery, reachability, warmLayout }) => {
+        'waits $delay ms for the $placement Home layout, receiving positive pane geometry at $layoutAt ms (cold Profile $coldProfile, empty Sessions $emptySessions, standalone Recovery Key handoff $standaloneRecovery, curtain reachability $reachability, warm layout $warmLayout, layout failure $layoutFailure)', async ({ delay, layoutAt, placement, coldProfile, emptySessions, standaloneRecovery, reachability, warmLayout, layoutFailure }) => {
         const machine = createPlainMachineRowFixture({ id: 'loading-dom-machine', accountId: 'loading-dom-account' });
         // This layout test seeds a current list display, not metadata/display backfill.
         const session = createPlainSessionWithDisplayRecordFixture({ id: 'loading-dom-session' });
@@ -120,8 +121,9 @@ describe('Home Loading at the RN-web layout boundary', () => {
         if (!warmLayout) sessionsRead.resolve();
         releaseRead = () => { read.resolve(); profileRead.resolve(); sessionsRead.resolve(); };
         let layoutReads = 0;
+        let rejectLayout = layoutFailure === true;
         connection = await restoreServerAccountForTest({
-            serverUrl: `https://home-loading-dom-${placement}-${delay}-${layoutAt}-${coldProfile}-${emptySessions}-${Boolean(standaloneRecovery)}-${Boolean(reachability)}-${Boolean(warmLayout)}.test`, accountId: 'loading-dom-account',
+            serverUrl: `https://home-loading-dom-${placement}-${delay}-${layoutAt}-${coldProfile}-${emptySessions}-${Boolean(standaloneRecovery)}-${Boolean(reachability)}-${Boolean(warmLayout)}-${Boolean(layoutFailure)}.test`, accountId: 'loading-dom-account',
             request: async (url, init) => {
                 const path = new URL(String(url)).pathname;
                 if (path === '/v1/account/profile') await profileRead.promise;
@@ -148,6 +150,7 @@ describe('Home Loading at the RN-web layout boundary', () => {
                         && input.artifactIds.includes(artifact.artifactId)) {
                         layoutReads++;
                         await read.promise;
+                        if (rejectLayout) return Response.json({ error: 'forbidden' }, { status: 403 });
                         const response = await artifact.request(new URL(`/v1/artifacts/${artifact.artifactId}`, String(url)));
                         return Response.json({ items: [{ artifactId: artifact.artifactId, ok: true, artifact: await response.json() }] });
                     }
@@ -155,6 +158,7 @@ describe('Home Loading at the RN-web layout boundary', () => {
                 if (path === `/v1/artifacts/${artifact.artifactId}`) {
                     layoutReads++;
                     await read.promise;
+                    if (rejectLayout) return Response.json({ error: 'forbidden' }, { status: 403 });
                 }
                 return createEmptyAccountBootstrapHttpResponse(path, init) ?? artifact.request(url, init);
             },
@@ -303,7 +307,17 @@ describe('Home Loading at the RN-web layout boundary', () => {
             }
             return;
         }
-        await act(async () => root!.render(home));
+        if (layoutFailure) {
+            // Launch completes on another destination before opening a cold Home.
+            const launch = startTestLaunchCurtain();
+            await act(async () => root!.render(<LaunchCurtainObservation />));
+            expect(find('curtain-state')?.getAttribute('data-state')).toBe('up');
+            launch.releaseShell();
+            await frames(32, () => {});
+            expect(find('curtain-state')?.getAttribute('data-state')).toBe('leaving');
+            await act(async () => launch.finish());
+        }
+        await act(async () => root!.render(<>{home}{layoutFailure ? <LaunchCurtainObservation /> : null}</>));
         if (coldProfile) {
             await act(async () => { profileRead.resolve(); });
             await vi.waitFor(sessionsReady);
@@ -370,8 +384,8 @@ describe('Home Loading at the RN-web layout boundary', () => {
         }
         await frames(delay - layoutAt, observe);
         expect(assemblyShown).toBe(delay > 250);
-        expect(cloudDraws > 0).toBe(delay > 250);
-        if (delay > 250) {
+        if (!layoutFailure) expect(cloudDraws > 0).toBe(delay > 250);
+        if (!layoutFailure && delay > 250) {
             expect(find('loading-planet.assembly')?.querySelector('canvas[style*="visibility: visible"]')?.getAttribute('width')).toBe('800');
             width = 640;
             await deliverLayout();
@@ -380,6 +394,27 @@ describe('Home Loading at the RN-web layout boundary', () => {
         }
         await act(async () => read.resolve());
         await flushHookEffects({ cycles: 20, turns: 2 });
+        if (layoutFailure) {
+            expect(find('curtain-state')?.getAttribute('data-state')).toBe('gone');
+            const retry = find('home-hub.layout.retry');
+            expect(retry).toBeInstanceOf(HTMLElement);
+            expect(find('home-hero')).toBeNull();
+            expect(find('home-planet')).toBeNull();
+            expect(find('loading-planet')).toBeNull();
+
+            rejectLayout = false;
+            const readsBeforeRetry = layoutReads;
+            await act(async () => (retry as HTMLElement).click());
+            await vi.waitFor(() => {
+                expect(layoutReads).toBeGreaterThan(readsBeforeRetry);
+                expect(find('home-hero')).not.toBeNull();
+            });
+            await deliverLayout();
+            await frames(64, () => {});
+            expect(find('home-hub.layout.retry')).toBeNull();
+            expect(find('home-planet')).not.toBeNull();
+            return;
+        }
         expect(isHomeArrivalSettled()).toBe(false);
         await deliverLayout();
         await frames(1600, observe);

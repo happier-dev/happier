@@ -22,6 +22,7 @@ import type { createCliMachineInventoryActionDeps } from '@/session/actions/cliA
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readProvenLimitedApiToken, readRequesterApiTokenExactSessionMaterial } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SESSION_STATUS_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 
 type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionStatusGet' | 'sessionWorkStateGet' | 'sessionWaitIdle'>;
@@ -45,16 +46,14 @@ export function createCliSessionStatusActionDeps(
     readHomeDomainAction: () => ActionExecutorDeps['homeDomainAction'];
   }>,
 ): FamilyActionDeps {
-  // A limited token's call opens its one Session with the key it proved, as its history read does.
+  // The admitted token can open only the Session for which it proved the key.
   const provenSessionKey = (context: ActionExecutorContext | undefined, sessionId: string) => {
-    const authorization = context?.externalActionExecutionAuthorization;
-    const exactSessionMaterial = readProvenLimitedApiToken(authorization)
-      ? readRequesterApiTokenExactSessionMaterial(authorization, sessionId) : undefined;
+    const exactSessionMaterial = readRequesterApiTokenExactSessionMaterial(context?.externalActionExecutionAuthorization, sessionId);
     return exactSessionMaterial ? { exactSessionMaterial } : {};
   };
   return {
 
-    sessionStatusGet: async ({ sessionId, live, readiness, includeAcceptedWorkspace, operation, credentialPurpose, credentialTeamSelection, context, signal, serverId }) => {
+    sessionStatusGet: async ({ sessionId, pendingRequest, live, readiness, includeAcceptedWorkspace, operation, credentialPurpose, credentialTeamSelection, context, signal, serverId }) => {
       const operationSignal = signal ?? context?.signal;
       operationSignal?.throwIfAborted();
       if (!params.credentials) {
@@ -67,8 +66,20 @@ export function createCliSessionStatusActionDeps(
         return !id || isSameActionHomeId(id) || await isServerProfileHomeIdentity(projectHomeId, id.trim());
       };
       if (!await sessionHome(serverId) || !await sessionHome(context?.serverId)) return executionRunActionFailure('server_scope_mismatch');
+      const limitedToken = readProvenLimitedApiToken(context?.externalActionExecutionAuthorization);
+      if (limitedToken?.keylessStatusSessionId) {
+        if (limitedToken.keylessStatusSessionId !== sessionId
+          || (context?.expectedSessionAddress && context.expectedSessionAddress.sessionId !== sessionId)) {
+          return executionRunActionFailure('session_not_found');
+        }
+        const { getKeylessSessionStatus } = await import("@/session/services/getSessionStatus");
+        return withProjectHome(() => getKeylessSessionStatus({
+          sessionId, serverUrl: params.serverHttpBaseUrl, signal: operationSignal,
+          resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, SESSION_STATUS_GET_ACTION_ID_V1, request),
+        }));
+      }
       const credentials = params.credentials;
-      const effectActionId = context?.externalActionExecutionAuthorization?.binding.actionId ?? 'session.status.get';
+      const effectActionId = context?.externalActionExecutionAuthorization?.binding.actionId ?? SESSION_STATUS_GET_ACTION_ID_V1;
       // Only the existing admitted host authority may use the ordinary Account
       // transport. Preserve signed/custom credentials and automation ceilings;
       // a different read token must never borrow the content credential to write.
@@ -79,8 +90,8 @@ export function createCliSessionStatusActionDeps(
       const { exactSessionMaterial } = provenSessionKey(context, sessionId);
       const openRequesterSessionHere = (context as RpcActionExecutorContext | undefined)?.openRequesterSessionHere;
       const readProjectFromSessionStart = includeAcceptedWorkspace === true && !live && !readiness;
-      const scopedSession = (readProjectFromSessionStart || !credentials.encryption)
-        && !readProvenLimitedApiToken(context?.externalActionExecutionAuthorization)
+      const scopedSession = !exactSessionMaterial && (readProjectFromSessionStart || !credentials.encryption)
+        && !limitedToken
         ? await openRequesterSessionHere?.(sessionId, operationSignal)
         : undefined;
       const read = () => getSessionStatus({
@@ -89,6 +100,7 @@ export function createCliSessionStatusActionDeps(
         ...(readProjectFromSessionStart && scopedSession ? { acceptedWorkspaceFromSessionStart: true as const } : {}),
         ...(context?.expectedSessionAddress ? { expectedSessionAddress: context.expectedSessionAddress } : {}),
         ...(context?.workflowAutomationCause ? { workflowAutomationCause: context.workflowAutomationCause } : {}),
+        ...(pendingRequest ? { pendingRequest } : {}),
         ...(includeAcceptedWorkspace === true ? { includeAcceptedWorkspace: true, readAcceptedWorkspaceContext: async (metadata: unknown, resolvedSessionId: string) => {
           const unavailable = { projectContextSource: { kind: 'unavailable' as const } };
           try {
@@ -154,10 +166,13 @@ export function createCliSessionStatusActionDeps(
           readReadinessTeamProviderResources: async ({ teamId, resourceId }) => {
             const homeDomainAction = readHomeDomainAction();
             if (!homeDomainAction) return [];
-            const { readSpawnConnectedServicesTeamResources } = await import('./sessionTeamCredentialCatalog');
-            return readSpawnConnectedServicesTeamResources({
-              homeDomainAction: request => homeDomainAction({ ...request, context: context ?? request.context }),
-              teamIds: [teamId], resourceId, serverId: serverId ?? undefined, signal: operationSignal,
+            const { readSessionTeamCredentialResourceCatalog, readSpawnConnectedServicesTeamResources } = await import('./sessionTeamCredentialCatalog');
+            const readResource: Parameters<typeof readSessionTeamCredentialResourceCatalog>[0]['homeDomainAction'] = request =>
+              homeDomainAction({ ...request, context: context ?? request.context });
+            return teamId === null ? readSessionTeamCredentialResourceCatalog({
+              homeDomainAction: readResource, resourceIds: [resourceId], applications: [], signal: operationSignal,
+            }) : readSpawnConnectedServicesTeamResources({
+              homeDomainAction: readResource, teamIds: [teamId], resourceId, serverId: serverId ?? undefined, signal: operationSignal,
             });
           },
           readReadinessCredential: async ({ machineId, purpose, machineAccess, teamSelection }) => {

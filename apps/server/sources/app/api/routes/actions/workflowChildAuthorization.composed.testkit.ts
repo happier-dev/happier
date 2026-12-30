@@ -1,6 +1,8 @@
 import { expect, it } from 'vitest';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
+import { MACHINE_ACCESS_GRANTS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/accessActionIdsV1';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
@@ -96,7 +98,7 @@ export function registerWorkflowChildAuthorizationCharacterization(): void {
                     binding: { v: 1, purpose: 'accepted_snapshot', accountId: f.account.id, runId }, acceptedSnapshot: accepted })) }))
                 .toMatchObject({ run: { id: runId, state: 'queued', workflowCustodyState: 'pending' } });
             const claimed = await claimAutomationRun({ accountId: f.account.id, machineId: f.machine.id,
-                leaseDurationMs: 30_000, scope: 'workflow', recipeFeaturePolicy: { workflowsEnabled: true } });
+                leaseDurationMs: 30_000, scope: 'workflow' });
             expect(claimed.run).toMatchObject({ id: runId });
             if (!claimed.run) throw new Error('workflow_claim_required');
             const initialized = await storage.execute({ operation: 'initialize', runId, parentAttempt: claimed.run.attempt,
@@ -141,7 +143,7 @@ export function registerWorkflowChildAuthorizationCharacterization(): void {
     });
 
     it('opens a committed Workflow question through real signed preparation HTTP and refuses a freshly signed foreign Account read', async () => {
-        const f = await createReviewedChildAuthorizationFixture();
+        const f = await createReviewedChildAuthorizationFixture({ machineReads: true });
         const foreign = await createReviewedChildAuthorizationFixture();
         try {
             const question = async (accountId: string) => {
@@ -157,6 +159,18 @@ export function registerWorkflowChildAuthorizationCharacterization(): void {
             const own = await question(f.account.id);
             const other = await question(foreign.account.id);
             const serverId = await getOrCreateServerIdentityId();
+            // The first Start press reads Machine access before minting the Workflow authorization.
+            const readMachineAccess = async (machineId: string) => {
+                const { path } = bindMachineAccessActionHttpRequestV1(MACHINE_ACCESS_GRANTS_LIST_ACTION_ID_V1,
+                    { serverId, machineId, includeAccessClass: true });
+                const response = await f.app.inject({ method: 'GET', url: path,
+                    headers: { authorization: `Bearer ${f.presentUserToken}` } });
+                expect(response.statusCode).toBe(200);
+                return response.json();
+            };
+            expect(await readMachineAccess(crypto.randomUUID())).toEqual({ kind: 'refused', code: 'access_denied' });
+            expect(await readMachineAccess(f.machine.id)).toMatchObject({ machineId: f.machine.id,
+                custodian: { accountId: f.account.id }, access: { accessState: 'ready' } });
             const origin = { kind: 'discussion' as const, discussion: { serverId, discussionId: own.discussion.id },
                 addressingMessageId: own.firstMessage.id };
             const input = getActionSpec('workflow.run.start').inputSchema.parse({ runId: crypto.randomUUID(),

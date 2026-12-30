@@ -16,7 +16,7 @@ export type HomeAccountSearchState = Readonly<{
 }>;
 
 const NO_ROWS: readonly HomeAccountPickerRowV1[] = Object.freeze([]);
-type HomeAccountSearchAnswer = Pick<HomeAccountSearchState, 'rows' | 'failure'>;
+type HomeAccountSearchAnswer = Pick<HomeAccountSearchState, 'rows' | 'failure'> & Readonly<{ query: string }>;
 
 /**
  * Finds a person on one exact Home.
@@ -34,6 +34,7 @@ export function useHomeAccountSearch(
     scope: ServerAccountScope | null,
     query: string,
     enabled: boolean,
+    { hidePreviousRowsOnFailure = false }: Readonly<{ hidePreviousRowsOnFailure?: boolean }> = {},
 ): HomeAccountSearchState {
     const [retryFailure, setRetryFailure] = React.useState<Readonly<{
         scopeKey: string;
@@ -70,21 +71,23 @@ export function useHomeAccountSearch(
             }
             setRetryFailure(null);
             if (isAuthoritativeScopedSnapshotRefusalKind(outcome.failure.kind)) request.invalidateCache();
-            return [{ rows: NO_ROWS, failure: outcome.failure }];
+            return [{ query: raw, rows: NO_ROWS, failure: outcome.failure }];
         }
         setRetryFailure(null);
-        return [{ rows: [...outcome.value.accounts], failure: null }];
+        return [{ query: raw, rows: [...outcome.value.accounts], failure: null }];
     }, [enabled, serverId, accountId, scopeKey]);
 
     const { results, isSearching, retry } = useSearch(query, search, scopeKey, enabled);
     const answer = results[0];
+    const currentRetryFailure = enabled && retryFailure?.scopeKey === scopeKey && retryFailure.query === query
+        ? retryFailure.value
+        : null;
+    const hideRows = hidePreviousRowsOnFailure && currentRetryFailure !== null && answer?.query !== query;
 
     return React.useMemo(() => Object.freeze({
-        rows: answer?.rows.length ? answer.rows : NO_ROWS,
+        rows: !hideRows && answer?.rows.length ? answer.rows : NO_ROWS,
         searching: isSearching,
-        failure: enabled && retryFailure?.scopeKey === scopeKey && retryFailure.query === query
-            ? retryFailure.value
-            : answer?.failure ?? null,
+        failure: currentRetryFailure ?? answer?.failure ?? null,
         retry,
-    }), [answer, isSearching, retryFailure, retry, scopeKey, query, enabled]);
+    }), [answer, hideRows, isSearching, currentRetryFailure, retry]);
 }

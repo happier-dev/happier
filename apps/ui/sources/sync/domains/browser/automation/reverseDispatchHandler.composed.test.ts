@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BrowserInjectedRuntimeResultMessageV1Schema, BrowserAutomationActionResultV1Schema} from '@happier-dev/protocol/browser/automation/v1';
 import { UiBrowserAutomationDispatchRequestV1Schema, UiBrowserAutomationDispatchResultV1Schema, uiBrowserAutomationDispatchMethod} from '@happier-dev/protocol/browser/automation/reverseDispatchV1';
 import { type RuntimeActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
+import { createRuntimeActionDisabledResult } from '@happier-dev/protocol/actions/executor/dispatch';
+import type { LocalServiceLaunchTargetV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 
 import { handleUiBrowserAutomationDispatchRequest } from './reverseDispatchHandler';
 import { createBrowserAutomationControlService } from './controlService';
@@ -22,6 +24,8 @@ import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { act } from 'react-test-renderer';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { importSavedSecretPasskeysInContext } from '@/sync/ops/actions/browserProfileLoginsImport';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { emitWithAckCancellable } from '@happier-dev/sync-client/rpc/callSocketRpc';
 
 const { nativeInvoke, nativeHost } = vi.hoisted(() => ({ nativeInvoke: vi.fn(), nativeHost: vi.fn(() => true) }));
 vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
@@ -76,6 +80,36 @@ afterEach(() => {
 });
 
 describe('daemon to exact mounted UI browser Action', () => {
+  it('refuses navigation to a matched Service and keeps its mounted tab', async () => {
+    const service = {
+      id: 'inventory:web', source: 'inventory_entry', sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'web' },
+      title: 'Web', machineId: 'machine-1', endpointUrl: 'http://127.0.0.1:5173/',
+      sessionId: boundView.sessionId, confidence: 'high', state: 'available', actions: ['open_preview'],
+      browserTarget: { kind: 'localServicePreview', targetId: 'preview-web', machineId: 'machine-1',
+        sessionId: boundView.sessionId, display: { title: 'Web', addressLabel: 'localhost:5173' } },
+    } as const satisfies LocalServiceLaunchTargetV1;
+    const currentUrl = 'http://localhost:5173/original';
+    let state = applyBrowserControlEvent(createBrowserControlState(), {
+      kind: 'viewOpened', eventId: 'service-view-opened', ...view, occurredAt: 2, platform: 'web',
+      adapterKind: 'localPreview', engineKind: 'webIframe', target: service.browserTarget, currentUrl,
+      adapterCapabilities: buildBrowserAdapterCapabilities({ adapterKind: 'localPreview',
+        supportedTargetKinds: ['localServicePreview'], supportedRenderEngines: ['webIframe'] }),
+    });
+    const dispose = registerBrowserRuntimeControlAdapter({ browserSessionId: view.browserSessionId, control: {
+      readState: () => state, applyDispatchResult: result => { state = result.state; },
+      readAddressFacts: () => ({ localServiceTargets: [service] }),
+    } });
+    try {
+      const result = await handleUiBrowserAutomationDispatchRequest({ v: 1, actionId: 'browser.navigate',
+        sessionId: boundView.sessionId, authority: 'account_automation', input: {
+          ...view, kind: 'navigate', commandId: 'service-address', url: 'http://localhost:5173/docs?tab=one#section',
+        } }, boundView);
+      expect(result).toEqual(createRuntimeActionDisabledResult({ actionId: 'localServices.preview.openOrCreate' }));
+      expect(Object.keys(state.viewsById)).toEqual([view.viewId]);
+      expect(state.viewsById[view.viewId]).toMatchObject({ target: service.browserTarget, currentUrl });
+    } finally { dispose(); }
+  });
+
   it('continues one approved Agent eval at its mounted engine without another App approval', async () => {
     let approvals = 0;
     let decision: 'approve' | 'reject' = 'approve';
@@ -84,8 +118,9 @@ describe('daemon to exact mounted UI browser Action', () => {
     const mounted = mountView(undefined, false, desktopAvailability, 'externalUrl');
     const hook = await renderHook(() => useBrowserDiagnosticsRuntime({ enabled: true,
       view: mounted.state.viewsById[view.viewId] }));
+    const accountScope = { serverId: 'home', accountId: 'account' };
     const retireDiagnostics = registerBrowserRuntimeControlAdapter({ browserSessionId: view.browserSessionId,
-      control: { readState: () => mounted.state, applyDispatchResult: () => {} },
+      control: { readState: () => mounted.state, applyDispatchResult: () => {}, accountLifetime: { scope: accountScope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) } },
       diagnostics: hook.getCurrent()?.runtimeAdapter });
     expect(hook.getCurrent()?.interaction?.state).toBe('disabled');
     let dispatched: Readonly<{ method: string; payload: unknown }> | undefined;
@@ -94,7 +129,7 @@ describe('daemon to exact mounted UI browser Action', () => {
       callConnectedClientRpc: async (method, payload, options) => {
         dispatched = { method, payload };
         options?.onIssued?.();
-        return { ok: true, result: await handleUiBrowserAutomationDispatchRequest(payload, boundView, { signal: options?.signal }) };
+        return { ok: true, result: await handleUiBrowserAutomationDispatchRequest(payload, { ...boundView, accountScope }, { signal: options?.signal }) };
       },
     }));
     const { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalActionTargetResolver } = await loadBrowserDaemonApprovalCurrentnessForTests();
@@ -327,6 +362,45 @@ describe('daemon to exact mounted UI browser Action', () => {
     expect(timeline).toMatchObject({ textLength: text.length,
       elements: data.elements.map(() => ({ selectorAvailable: true, textLength: text.length })) });
     expect(JSON.stringify(timeline)).not.toMatch(/Observation|#item-|private-token/);
+  });
+
+  it('returns the mounted page timeout after slow delivery to the same connected client', async () => {
+    vi.useFakeTimers();
+    const mounted = mountView();
+    mounted.controlService.unregisterOwner({ ownerId: 'mounted-owner', reasonCode: 'owner_disconnected' });
+    mounted.controlService.registerOwner({ ownerId: 'waiting-page', ...view, navigationGeneration: 0,
+      authority: 'uiLocal', adapterKind: 'localPreview', fidelity: 'injectedPage', trustedInput: false,
+      supportedActions: ['waitFor'], executeAction: async (_request, { signal }) => {
+        // The page never produces a matching element. Its owner retires the wait on timeout.
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        return { status: 'canceled' };
+      } });
+    let pageResult: unknown;
+    const dispatch = createBrowserAutomationReverseDispatcher({ getMachineClient: () => ({
+      callConnectedClientRpc: async (method, payload, options) => {
+        expect(method).toBe(uiBrowserAutomationDispatchMethod(view));
+        try {
+          const result = await emitWithAckCancellable<unknown>({ event: SOCKET_RPC_EVENTS.CALL, payload,
+            timeoutMs: options.timeoutMs, signal: options.signal, onIssued: options.onIssued,
+            socket: { connected: true, emit() {}, async emitWithAck(_event, body) {
+              await new Promise<void>(resolve => setTimeout(resolve, 1_500));
+              pageResult = await handleUiBrowserAutomationDispatchRequest(body, boundView, { signal: options.signal });
+              return pageResult;
+            } } });
+          return { ok: true, result };
+        } catch {
+          return { ok: false, errorCode: 'transport_unavailable' };
+        }
+      },
+    }) });
+    try {
+      const result = dispatch({ ...args, actionId: 'browser.automation.waitFor', input: {
+        ...request, actionKind: 'waitFor', automationRequestId: 'missing-element', payload: { locator: '#absent' },
+      } });
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(pageResult).toMatchObject({ status: 'timed_out', errorCode: 'timed_out' });
+      await expect(result).resolves.toMatchObject({ status: 'timed_out', errorCode: 'timed_out' });
+    } finally { mounted.dispose(); }
   });
 
   it('takes and hands back the mounted controller through scoped Actions', async () => {

@@ -23,9 +23,9 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
-import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import { useHostActivelyViewedEffect } from '@/utils/runtime/useHostActivelyViewed';
 
+import { McpPendingSignInActions } from './McpPendingSignInActions';
 import type { McpServerSignIn, McpSignInView } from './useMcpServerSignIn';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
@@ -39,6 +39,7 @@ type Props = Readonly<{
     Readonly<{ view: McpSignInView }>;
   /** Client refused: the Configuration's headers can carry an API key instead. */
   onUseApiKey?: () => void;
+  onEditAddress?: () => void;
 }>;
 
 const MCP_SIGN_IN_DAY_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ month: 'short', day: 'numeric' });
@@ -235,23 +236,8 @@ function Signing(
           </Text>
           {waiting(
             t('capabilities.mcpSignIn.waiting', { name: props.name }),
-            // A browser may drop the window opened when the link arrived, and never says so.
-            <View style={styles.waitingActions}>
-              <RoundButton
-                testID={`${props.testID}:open`}
-                size="small"
-                display="secondary"
-                title={t('connectedServices.oauthPaste.openAuthorizationUrl')}
-                onPress={() => void openExternalUrl(props.authorizationUrl)}
-              />
-              <RoundButton
-                testID={`${props.testID}:cancel`}
-                size="small"
-                display="inverted"
-                title={t('capabilities.mcpSignIn.cancel')}
-                onPress={() => void props.signIn.cancel()}
-              />
-            </View>,
+            <McpPendingSignInActions testID={props.testID} authorizationUrl={props.authorizationUrl}
+              cancel={props.signIn.cancel} />,
           )}
         </View>
       </SectionContentRow>
@@ -533,6 +519,19 @@ export function McpSignInSection(props: Props) {
         />
       );
       break;
+    case 'https_address_required':
+      body = (
+        <Resting
+          testID={`${testID}:https-address-required`}
+          body={t('capabilities.mcpSignIn.httpsAddressBody')}
+          action={props.onEditAddress ? {
+            label: t('capabilities.mcpSignIn.editAddress'),
+            display: 'secondary',
+            onPress: props.onEditAddress,
+          } : undefined}
+        />
+      );
+      break;
     case 'did_not_finish':
       body = (
         <Resting
@@ -578,7 +577,7 @@ export function McpSignInSection(props: Props) {
       );
       break;
   }
-  if (editingApp && view.state !== 'signing' && view.state !== 'finishing') {
+  if (editingApp && view.state !== 'signing' && view.state !== 'finishing' && view.state !== 'https_address_required') {
     body = <SectionContentRow testID={`${testID}:own-app-form`}>
       <View style={styles.form}>
         <View style={styles.stack}>
@@ -661,7 +660,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     marginTop: theme.space.s6,
   },
   waiting: { flexGrow: 1, flexShrink: 1, flexBasis: 140, color: theme.colors.text.secondary },
-  waitingActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
   elsewhere: {
     flexDirection: 'row',
     alignItems: 'flex-start',

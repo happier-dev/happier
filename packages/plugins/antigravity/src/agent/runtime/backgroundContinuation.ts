@@ -79,7 +79,7 @@ export function createAntigravityBackgroundContinuation(
     subagents?.attach(host.sessionId, records!.profileDir);
     const executedModel = records ? createAntigravityTranscriptModelReader(records.profileDir, host.sessionId) : null;
     const revise = (update: Update): Update => subagents?.reviseToolUpdate(update) ?? update;
-    const hasWorkingSubagents = () => subagents?.hasWorkingSubagents() === true;
+    const hasWorkingSubagents = () => subagents?.hasWorkingSubagents('continuation') === true;
     const legacyWaitCanDetach = readAntigravityCliVersion(host.agentVersion) !== null
       && !isAntigravityCliAtLeast(host.agentVersion, 'awaitsNonDaemonCommands');
     const foreground: ToolCalls = new Map();
@@ -88,13 +88,12 @@ export function createAntigravityBackgroundContinuation(
     const pending: Update[] = [];
     /** Pending launch terminals read from agy's records rather than streamed by agy. */
     const recorded = new WeakSet<Update>();
+    const resumed = subagents?.resumeRecordedWork() ?? [];
     let observedBackground = false;
     let open: Continuation | null = null;
     let sequence = 0;
     let delivery = Promise.resolve();
     let stopped = false;
-    /** Cards an earlier process left open are republished in a continuation of their own, which ends once delivered. */
-    let finishAfterResumedCards = false;
 
     const current = () => !stopped && !host.signal.aborted;
     const enqueue = (work: () => Promise<void>) => {
@@ -217,16 +216,13 @@ export function createAntigravityBackgroundContinuation(
         if (recorded.has(update)) deliverRecorded(open, update);
         else deliver(open, update);
       }
-      if (finishAfterResumedCards) {
-        finishAfterResumedCards = false;
-        finish(open, { kind: 'completed' });
-      }
     }
 
     function observeForeground(rawUpdate: Update): void {
       const update = revise(rawUpdate);
       const id = toolId(update);
-      if (!id) return;
+      // A card reconstructed from disk can be displayed but cannot witness a newly admitted task.
+      if (!id || subagents?.isRestored(id)) return;
       if (background.has(id)) {
         if (isTerminal(update.status)) background.delete(id);
       } else {
@@ -239,7 +235,7 @@ export function createAntigravityBackgroundContinuation(
      * (a call, a usage report, a mirrored inbox message, a finished call) or work resuming outside any turn.
      */
     function shouldReadRecords(update: Update, foregroundActive: boolean): boolean {
-      if (!subagents?.needsRecordsRead()) return false;
+      if (!subagents?.hasWorkingSubagents(foregroundActive ? 'foreground' : 'continuation')) return false;
       const kind = update.sessionUpdate;
       // A reloaded agy records that its restart stopped every subagent when the session is next configured or prompted.
       if (kind === 'usage_update' || kind === 'tool_call' || kind === 'user_message_chunk' || kind === 'config_option_update') return true;
@@ -249,7 +245,7 @@ export function createAntigravityBackgroundContinuation(
 
     /** Publish the terminal updates of launches whose subagents all stopped, through the turn that now owns the session. */
     function publishStoppedSubagents(foregroundActive: boolean): Promise<void> | null {
-      const settled = subagents?.reconcile() ?? [];
+      const settled = subagents?.reconcile(foregroundActive ? 'foreground' : 'continuation') ?? [];
       if (!settled.length) return null;
       if (open && !open.pendingFinish) {
         for (const update of settled) deliverRecorded(open, update);
@@ -265,40 +261,26 @@ export function createAntigravityBackgroundContinuation(
       return null;
     }
 
-    /**
-     * Reopen the cards of subagents an earlier process held open and agy's records show still at work. Runs once the
-     * host has registered this source, so the continuation that republishes them can be admitted.
-     */
-    function publishResumedSubagents(): void {
-      const resumed = current() ? subagents?.resumeRecordedWork() ?? [] : [];
-      if (!resumed.length) return;
-      pending.push(...resumed);
-      finishAfterResumedCards = true;
-      admit();
-    }
-    const resumeTimer = subagents ? timer(0, publishResumedSubagents) : undefined;
-
-    async function releaseToForeground(): Promise<void> {
-      if (!pending.length) return;
+    function releaseToForeground(): Promise<void> | null {
+      if (!resumed.length && !pending.length) return null;
       const updates = pending.splice(0);
-      finishAfterResumedCards = false;
       for (const update of updates) observeForeground(update);
-      await host.releaseClaimedUpdates(updates);
+      return host.releaseClaimedUpdates([...resumed.splice(0), ...updates]);
     }
 
-    function claim(update: Update, foregroundActive: boolean): boolean | Promise<boolean> {
+    function claim(update: Update, foregroundActive: boolean): boolean {
       if (foregroundActive) {
-        const release = pending.length ? releaseToForeground() : null;
         observeForeground(update);
-        return release ? release.then(() => false) : false;
+        return false;
       }
       const kind = update.sessionUpdate;
       if (kind !== 'usage_update' && !progressUpdates.has(kind)) return false;
+      const id = toolId(update);
+      if (id && subagents?.isRestored(id)) return false;
       if (open) {
         deliver(open, update);
         return true;
       }
-      const id = toolId(update);
       const settlesBackground = id !== null && background.has(id) && isTerminal(revise(update).status);
       const beginsWork = observedBackground
         && (kind === 'tool_call' || kind === 'agent_message_chunk' || kind === 'agent_thought_chunk');
@@ -308,13 +290,21 @@ export function createAntigravityBackgroundContinuation(
       return true;
     }
 
+    function routeLiveUpdate(update: Update, foregroundActive: boolean): boolean | Promise<boolean> {
+      const published = shouldReadRecords(update, foregroundActive) ? publishStoppedSubagents(foregroundActive) : null;
+      const claimed = claim(update, foregroundActive);
+      return published ? published.then(() => claimed) : claimed;
+    }
+
     return {
       async catchUp(input) {
         if (!current()) return;
         try {
           registerWitnesses();
-          if (input?.foregroundActive) await releaseToForeground();
-          else admit();
+          if (input?.foregroundActive) {
+            await releaseToForeground();
+            if (subagents?.hasWorkingSubagents('foreground')) await publishStoppedSubagents(true);
+          } else admit();
         } catch (error) {
           stopped = true;
           host.fail(error instanceof Error ? error : new Error('Cannot admit Antigravity continuation'));
@@ -325,24 +315,25 @@ export function createAntigravityBackgroundContinuation(
       claimLiveUpdate(update, { foregroundActive }) {
         if (!current()) return false;
         subagents?.observeLiveUpdate(update);
-        const published = shouldReadRecords(update, foregroundActive) ? publishStoppedSubagents(foregroundActive) : null;
-        const claimed = claim(update, foregroundActive);
-        return published ? published.then(() => claimed) : claimed;
+        const release = foregroundActive ? releaseToForeground() : null;
+        return release
+          ? release.then(() => routeLiveUpdate(update, foregroundActive))
+          : routeLiveUpdate(update, foregroundActive);
       },
       hasUnattributedWork: () => observedBackground,
       readExecutedModelId: () => executedModel?.read() ?? null,
       onForegroundTurnFinished: outcome => {
         const completed = outcome.kind === 'completed';
         // A launch whose turn was abandoned is no longer followed; it keeps the state agy reported.
-        if (!completed) subagents?.release([...foreground.keys()]);
+        const restored = subagents?.retainedRestoredCallIds() ?? [];
+        if (!completed) subagents?.release([...foreground.keys(), ...restored]);
         const retained = stageWitnesses(foreground, completed);
         // Subagents that stopped during the turn close their launches once the retained calls are registered.
-        if (completed && subagents?.needsRecordsRead()) void publishStoppedSubagents(false);
-        return retained;
+        if (completed && hasWorkingSubagents()) void publishStoppedSubagents(false);
+        return completed ? [...retained, ...restored] : retained;
       },
       dispose() {
         stopped = true;
-        clearTimeout(resumeTimer);
         if (open) {
           clearTimeout(open.settle);
           clearTimeout(open.stall);

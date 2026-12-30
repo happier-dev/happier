@@ -5,7 +5,9 @@ import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentat
 import * as census from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { buildCustomProviderTemplate, createCustomProviderDraft } from '@/providers/authoring/state';
-import { renderHook, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { getStorage } from '@/sync/domains/state/storageStore';
@@ -23,34 +25,22 @@ import { applyConnectedMetadataCatalogSnapshot } from '@/sync/store/settings/con
 import { applySavedSecretCatalogPage } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { readSavedSecretUsedBy } from '@/sync/store/settings/savedSecretUsedBy';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
 
 installSettingsViewCommonModuleMocks({ storage: 'real' });
 afterEach(async () => { await standardCleanup(); vi.restoreAllMocks(); resetRuntimeFetch(); });
 let accountFixture = 0;
 function heldAccount() {
     const scope = { serverId: `secret-used-by-test-${++accountFixture}`, accountId: 'account-a' };
-    getStorage().setState({ settingsScope: scope, settings: settingsParse({ secrets: [] }),
+    getStorage().setState({ settingsScope: scope, profileScope: scope, settings: settingsParse({ secrets: [] }),
         profile: AccountProfileSchema.parse({ id: scope.accountId }) });
     const request = vi.fn(async () => new Response('{}', { status: 404 }));
     setRuntimeFetch(request);
     return { scope, request };
 }
 
-it('opens one secret with one real census, zero fetches and no rereads on renders or sibling-Home pushes', async () => {
-    const home = heldAccount();
-    const scope = home.scope;
-    const ref = census.formatSharedSavedSecretRefV1('selected');
-    applySavedSecretCatalogPage({ scope, observedAt: 1, materializedSecrets: [], entries: ['selected', 'other'].map(id =>
-        SavedSecretCatalogEntryV1Schema.parse({ ref: census.formatSharedSavedSecretRefV1(id), source: 'shared_resource',
-            relationship: 'owner', name: 'Key', kind: 'apiKey', revision: 1, materialStatus: 'ready',
-            deploymentReferenceState: 'unreferenced', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } })) });
-    const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-chat'),
-        name: 'Northwind', baseUrl: 'https://models.example/v1', requiresApiKey: true });
-    const providers = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
-        connections: [{ v: 1, id: 'pc_northwind', source: { kind: 'custom', template }, role: 'named',
-            displayName: 'Northwind models', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
-        secretBindingsByConnectionId: { pc_northwind: { account: { apiKey: ref }, byMachineId: {} } },
-    });
+function holdReferenceCatalogs(scope: ServerAccountScope, providers = DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1) {
     applyProfileCatalogSnapshot(scope, { status: 'ready', authority: 'inactive', source: 'destination', control: null,
         controlRevision: 'absent', records: [], diagnostics: [], referenceGuardRevision: 1 }, true);
     applyProviderCatalogSnapshot(scope, { status: 'ready', revision: 1, catalog: providers }, true);
@@ -68,6 +58,24 @@ it('opens one secret with one real census, zero fetches and no rereads on render
         key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: [] },
     } }], diagnostics: [], tombstones: [] }, rawSettings: {}, sourceSettingsVersion: 1 }, true);
     applyRemoteHostCatalogSnapshot(scope, { status: 'ready', hosts: [], diagnostics: [], revision: 1 }, true);
+}
+
+it('opens one secret with one real census, zero fetches and no rereads on renders or sibling-Home pushes', async () => {
+    const home = heldAccount();
+    const scope = home.scope;
+    const ref = census.formatSharedSavedSecretRefV1('selected');
+    applySavedSecretCatalogPage({ scope, observedAt: 1, materializedSecrets: [], entries: ['selected', 'other'].map(id =>
+        SavedSecretCatalogEntryV1Schema.parse({ ref: census.formatSharedSavedSecretRefV1(id), source: 'shared_resource',
+            relationship: 'owner', name: 'Key', kind: 'apiKey', revision: 1, materialStatus: 'ready',
+            deploymentReferenceState: 'unreferenced', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } })) });
+    const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-chat'),
+        name: 'Northwind', baseUrl: 'https://models.example/v1', requiresApiKey: true });
+    const providers = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+        connections: [{ v: 1, id: 'pc_northwind', source: { kind: 'custom', template }, role: 'named',
+            displayName: 'Northwind models', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+        secretBindingsByConnectionId: { pc_northwind: { account: { apiKey: ref }, byMachineId: {} } },
+    });
+    holdReferenceCatalogs(scope, providers);
     // Call-through observation of the public census owner: no internal behavior is replaced.
     const reads = vi.spyOn(census, 'listAccountSettingsSavedSecretReferences');
     const requestsBefore = home.request.mock.calls.length;
@@ -205,4 +213,97 @@ it('keeps missing coverage and a foreign Account unknown without fetching', asyn
     expect(hook.getCurrent()).toBeNull();
     expect(reads).not.toHaveBeenCalled();
     expect(home.request.mock.calls).toHaveLength(before);
+});
+
+it('uses only the secondary signed-in Home’s Settings and profile and waits for both sources', async () => {
+    const home = createHomeGovernanceHarness();
+    installHomeGovernanceBoundaries(home);
+    setRuntimeFetch(home.request);
+    const focused = { serverId: await home.addHome({ name: 'Focused Home', serverUrl: 'https://used-by-a.example.test',
+        accountId: 'used-by-account-a', currentAccount: true, active: true }), accountId: 'used-by-account-a' };
+    const secondary = { serverId: await home.addHome({ name: 'Secondary Home', serverUrl: 'https://used-by-b.example.test',
+        accountId: 'used-by-account-b', currentAccount: true, active: false }), accountId: 'used-by-account-b' };
+    const ref = census.formatSharedSavedSecretRefV1('regional-secret');
+    const profileFor = (accountId: string, credentialAccountId: string, displayName: string) => AccountProfileSchema.parse({
+        id: accountId, connectedAccountsV4: [{
+            ref: { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: credentialAccountId },
+            displayName, status: 'connected', authenticationModeId: 'api-key', revisionSemantics: 'revisioned',
+            credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationReady: true, configurationRevision: null,
+            savedSecretResourceIds: ['regional-secret'],
+        }],
+    });
+    const { promise: profileResponse, resolve: releaseProfile } = createDeferred<void>();
+    try {
+        getStorage().setState({ settingsScope: focused, profileScope: focused,
+            settings: settingsParse({ focusedCarrier: { secretRef: ref } }),
+            profile: profileFor(focused.accountId, 'focused-credential', 'Focused credential') });
+        const holdSecondaryCatalogs = () => {
+            holdReferenceCatalogs(secondary);
+            applyConnectedMetadataCatalogSnapshot(secondary, {
+                presentation: { status: 'ready', revision: 1, entries: [], diagnostics: [] },
+                acknowledgements: { status: 'ready', revision: 1, entries: [], diagnostics: [] },
+            }, true);
+            applySavedSecretCatalogPage({ scope: secondary, observedAt: 1, materializedSecrets: [], entries: [
+                SavedSecretCatalogEntryV1Schema.parse({ ref, source: 'shared_resource', relationship: 'owner', name: 'Regional key',
+                    kind: 'apiKey', revision: 1, materialStatus: 'ready', deploymentReferenceState: 'unreferenced',
+                    capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }),
+            ] });
+        };
+        holdSecondaryCatalogs();
+        home.answer(secondary.serverId, 'GET /v1/account/encryption/currentness', {
+            body: createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 1 }),
+        });
+        home.answer(secondary.serverId, 'GET /v2/account/settings', {
+            body: { version: 1, content: { t: 'plain', v: { secondaryCarrier: { secretRef: ref } } } },
+        });
+        home.answer(secondary.serverId, 'GET /v1/account/profile', {
+            respondAfter: profileResponse, body: profileFor(secondary.accountId, 'secondary-credential', 'Secondary credential'),
+        });
+        const { useSavedSecretUsedBy, useSavedSecretUsedBySourcesDemand } = await import('./useSavedSecretUsedBy');
+        const hook = await renderHook(() => {
+            useSavedSecretUsedBySourcesDemand(secondary);
+            return useSavedSecretUsedBy(secondary, ref);
+        });
+        expect(hook.getCurrent()).toBeNull();
+        await act(async () => releaseProfile());
+        const expected = [
+            expect.objectContaining({ owner: 'connectedAccountCredential', referrer: expect.objectContaining({ displayName: 'Secondary credential' }) }),
+            { owner: 'unknown', path: 'secondaryCarrier.secretRef' },
+        ];
+        await waitForHomeGovernance(async () => {
+            await act(async () => {});
+            expect(hook.getCurrent()).toHaveLength(expected.length);
+            expect(hook.getCurrent()).toEqual(expect.arrayContaining(expected));
+        });
+        expect(readSavedSecretUsedBy(secondary, ref)).toEqual(hook.getCurrent());
+        const accountReadPaths = ['/v2/account/settings', '/v1/account/profile'];
+        const accountReads = (scope: ServerAccountScope) => home.requests.filter(request =>
+            request.serverId === scope.serverId && request.method === 'GET' && accountReadPaths.includes(request.path));
+        expect(accountReads(focused)).toHaveLength(0);
+        const secondaryPaths = accountReads(secondary).map(request => request.path);
+        expect(secondaryPaths.filter(path => path === '/v1/account/profile')).toHaveLength(1);
+        expect(secondaryPaths).toContain('/v2/account/settings');
+        expect(getStorage().getState().profileScope).toEqual(focused);
+        expect(getStorage().getState().settingsScope).toEqual(focused);
+        // The same person edits that Home's Settings on another device.
+        home.answer(secondary.serverId, 'GET /v1/account/encryption/currentness', {
+            body: createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 2 }),
+        });
+        home.answer(secondary.serverId, 'GET /v2/account/settings', {
+            body: { version: 2, content: { t: 'plain', v: { movedCarrier: { secretRef: ref } } } },
+        });
+        await act(async () => { publishHomeAccountChangeWake(secondary.serverId,
+            { t: 'account-change', changeKinds: ['account'] }, 'socket'); });
+        // The other catalogs answer their own re-read with what they had.
+        await act(async () => holdSecondaryCatalogs());
+        await waitForHomeGovernance(async () => {
+            await act(async () => {});
+            expect(hook.getCurrent()).toContainEqual({ owner: 'unknown', path: 'movedCarrier.secretRef' });
+        });
+        expect(hook.getCurrent()).toHaveLength(expected.length);
+        await hook.unmount();
+    } finally {
+        releaseProfile();
+        await home.reset();
+    }
 });

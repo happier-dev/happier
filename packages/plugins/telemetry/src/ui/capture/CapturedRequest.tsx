@@ -113,7 +113,7 @@ function SlowestSteps({ waterfall, locale }: Readonly<{ waterfall: WaterfallV1; 
           // The step's time and its share of the request, at the row's end in the interface face (lab p7AddNow-trace).
           accessory={
             <Stack gap="none" align="flex-end">
-              <Text variant="body" value={formatHappierDuration(row.end - row.start, locale)} />
+              <Text variant="body" value={formatHappierDuration(row.durationMs, locale)} />
               <Text
                 variant="meta"
                 tone="secondary"
@@ -202,7 +202,7 @@ export function CapturedRequestWaterfall({
                     ? theme.colors.info
                     : theme.colors.mutedText,
               // label | bar | duration, with the flagged span tagged once (lab p7Issues occurrence).
-              value: formatHappierDuration(row.end - row.start, locale),
+              value: formatHappierDuration(row.durationMs, locale),
               ...(raised ? { flag: flag.label } : {}),
               // A query reads as code, led by the database mark (lab p7AddNow-trace).
               ...(row.kind === 'query'
@@ -235,11 +235,13 @@ export function CapturedRequestLogs({
   trace,
   locale,
   readBody,
+  title,
   testIDPrefix = 'telemetry.request',
 }: Readonly<{
   trace: CapturedTraceV1;
   locale: string;
   readBody: CapturedLogBodyReader;
+  title?: string;
   testIDPrefix?: string;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
@@ -253,7 +255,7 @@ export function CapturedRequestLogs({
   if (logs.length === 0) return null;
   return (
     <ItemGroup
-      title={text('plugins.telemetry.exceptions.requestLogs', 'Logs from this request')}
+      title={title ?? text('plugins.telemetry.exceptions.requestLogs', 'Logs from this request')}
       description={text(
         logs.length === 1 ? 'plugins.telemetry.exceptions.requestLogs.one' : 'plugins.telemetry.exceptions.requestLogs.many',
         logs.length === 1 ? '1 line' : '{count} lines',

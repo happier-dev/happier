@@ -2,6 +2,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { getSessionStorageKind } from '@/sync/domains/session/sessionStorageKind';
 import { fetchSessionListPageCompat } from '@/sync/engine/sessions/sessionHttpCompat';
 import { captureEncryptionGenerationCurrentness } from '@/sync/encryption/encryption';
+import { resolveSessionContentReader } from '@/sync/encryption/scopedAccountEncryption';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
@@ -54,9 +55,11 @@ function withTranscriptExport<T>(options: ExportOptions, work: (read: {
                 if (session.currentStorageState === 'machine_only' || getSessionStorageKind(session) === 'direct') return null;
                 if (!session.access?.capabilities.readTranscript) throw new Error('Transcript access denied');
                 if (session.encryptionMode !== 'plain' && session.encryptionMode !== 'e2ee') throw new Error('Transcript encryption unavailable');
+                const reader = resolveSessionContentReader(encryption, authority.context.targetServerId);
                 return await readTranscriptForExport({
                     sessionId, seqs, format: options.format, includeSubagents: options.includeSubagents, encryptionMode: session.encryptionMode,
-                    request, getSessionEncryption: (id) => encryption?.getSessionEncryption(id) ?? null, shouldContinue: isCurrent,
+                    request, getSessionEncryption: (id) => reader?.getSessionEncryption(id) ?? null, shouldContinue: isCurrent,
+                    signal: guard.signal,
                 });
             };
             async function* accountSessions(retrySessionIds?: readonly string[]): AsyncGenerator<TranscriptArchiveSession> {

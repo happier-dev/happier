@@ -3,10 +3,13 @@ import { View, type StyleProp, type ViewProps, type ViewStyle } from 'react-nati
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
+import { FloatingChromeClearedFrame } from './FloatingChromeClearedFrame';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { FloatingChromeClearanceReservedContext, useFloatingChromeClearanceReservation } from '@/components/ui/layout/useFloatingChromeClearance';
 import { PageBarFoldedChrome, useClaimPhoneBottomForPageBar } from '@/components/navigation/mobile/chrome/PageBarFoldedChrome';
 import { resolveTabBarMetrics } from '@/components/ui/navigation/tabBarMetrics';
+import { useDestinationPathname } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { usePageOwnedNewSessionPath } from '@/components/sessions/new/navigation/pageOwnedNewSessionPath';
 import { useSetting } from '@/sync/domains/state/storage';
 
 /**
@@ -26,13 +29,32 @@ export const PagePinnedBarGutterContext = React.createContext(0);
  * On a phone it is the one bottom chrome while on screen: the shell's bar folds, and a detail page's way
  * between its pages comes along as one More beside the contents.
  */
-export function PagePinnedBar(props: Readonly<Pick<ViewProps, 'testID' | 'children'> & { style?: StyleProp<ViewStyle> }>) {
+type PagePinnedBarProps = Readonly<Pick<ViewProps, 'testID' | 'children'> & {
+    style?: StyleProp<ViewStyle>;
+    /** `none`: what stands on the page above the bar already ends itself (a card), so the bar draws no hairline and no ground of its own. */
+    edge?: 'hairline' | 'none';
+    /** A pane's bar keeps its own appearance and lives alongside the shell's navigation. */
+    appearance?: 'page' | 'embedded';
+}>;
+
+export function PagePinnedBar({ appearance, edge, ...props }: PagePinnedBarProps) {
+    if (appearance === 'embedded') {
+        return <FloatingChromeClearedFrame>
+            <View {...props} />
+        </FloatingChromeClearedFrame>;
+    }
+    return <PageNavigationPinnedBar {...props} edge={edge} />;
+}
+
+function PageNavigationPinnedBar(props: Omit<PagePinnedBarProps, 'appearance'>) {
     const { theme } = useUnistyles();
     // The bar stands on the page's material: clear under glass, the page surface without it (never its own band).
     const materialColor = useHappierMaterialColorResolver();
     const insets = useChromeSafeAreaInsets();
     const { clearance, reserved } = useFloatingChromeClearanceReservation();
-    const claimsBottom = useClaimPhoneBottomForPageBar();
+    const covered = usePageOwnedNewSessionPath() === useDestinationPathname();
+    const claimsBottom = useClaimPhoneBottomForPageBar(true, covered);
+    const hidden = claimsBottom && covered;
     const gutter = React.useContext(PagePinnedBarGutterContext);
     // The folded tab's widest ink (its label, "Overview") starts on the page gutter, as the contents' own inset does:
     // the tab's padding is taken back from that gutter, so a label wider than its tab's floor never reaches the edge.
@@ -41,8 +63,10 @@ export function PagePinnedBar(props: Readonly<Pick<ViewProps, 'testID' | 'childr
         ? theme.space.s12 + clearance
         : Math.max(theme.space.s12, insets.bottom);
     return (
-        <View testID={props.testID} style={[styles.bar, { paddingBottom, backgroundColor: materialColor(theme.colors.surface.base, 'transparent') },
-            gutter === 0 ? null : { marginHorizontal: -gutter }]}>
+        <View testID={props.testID} accessibilityElementsHidden={hidden || undefined}
+            importantForAccessibility={hidden ? 'no-hide-descendants' : undefined}
+            aria-hidden={hidden || undefined} style={[styles.bar, hidden ? { display: 'none' } : null, { paddingBottom, backgroundColor: props.edge === 'none' ? 'transparent' : materialColor(theme.colors.surface.base, 'transparent') },
+            props.edge === 'none' ? styles.noEdge : null, gutter === 0 ? null : { marginHorizontal: -gutter }]}>
             <View style={styles.row}>
                 {claimsBottom ? <PageBarFoldedChrome style={[styles.folded, { paddingLeft: theme.space.s16 - foldedTabPadding }]} /> : null}
                 <View style={[styles.content, props.style]}>
@@ -60,6 +84,7 @@ const styles = StyleSheet.create((theme) => ({
         borderTopWidth: StyleSheet.hairlineWidth,
         borderTopColor: theme.colors.border.subtle,
     },
+    noEdge: { borderTopWidth: 0 },
     row: {
         flexDirection: 'row',
         alignItems: 'center',

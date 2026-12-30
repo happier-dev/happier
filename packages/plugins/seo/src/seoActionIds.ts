@@ -1,4 +1,4 @@
-import { SEO_PLUGIN_ID, seoRedirectSuggestionsRef, seoSitesListRef } from '@happier-dev/seo-protocol/v1';
+import { SEO_PLUGIN_ID, seoCollectorAnalyticsReadRef, seoRedirectSuggestionsRef, seoSitesListRef } from '@happier-dev/seo-protocol/v1';
 
 export { SEO_PLUGIN_ID };
 export const GSC_SERVICE = 'gsc';
@@ -9,9 +9,12 @@ export const gscServiceRef = { pluginId: SEO_PLUGIN_ID, localId: GSC_SERVICE } a
 export const bingServiceRef = { pluginId: SEO_PLUGIN_ID, localId: BING_SERVICE } as const;
 export const PRODUCT_CONTEXT_PATH = '.agents/product-marketing.md';
 export const SEO_SITES_RESOURCE_ID = 'site-list';
+export const SEO_PLACED_HISTORY_RESOURCE_ID = 'placed-history';
+export const SEO_ENVIRONMENT_SEARCH_VIEW_ID = 'environment-search';
 export const socialPostsView = { pluginId: 'happier.social', localId: 'posts' } as const;
 export const socialScheduledList = { pluginId: socialPostsView.pluginId, localId: 'scheduled-list' } as const;
 export const SEO_ACTION_IDS = {
+    collectorAnalyticsRead: seoCollectorAnalyticsReadRef.localId,
     sitesList: seoSitesListRef.localId, siteSave: 'sites/save', siteMove: 'sites/move', sitePlacement: 'sites/placement', siteRemove: 'sites/remove',
     historyExport: 'sites/history-export', historyImportBegin: 'sites/history-import-begin',
     historyImport: 'sites/history-import', historyImportFinish: 'sites/history-import-finish',

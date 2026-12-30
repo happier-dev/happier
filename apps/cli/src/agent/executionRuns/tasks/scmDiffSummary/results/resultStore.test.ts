@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ScmComparisonSchema, ScmDiffSummaryGenerateOutputSchema, ScmDiffSummaryGenerateSuccessSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { ScmDiffSummaryResultEditSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
+import { applyScmReviewedMarkIntent, createScmReviewedMarksRecordPort, executeScmDiffSummaryClear } from '@happier-dev/protocol/scm';
 import { createScmDiffSummaryResultStore, scmDiffSummaryResultStore } from './resultStore';
 import { presentReviewFindingCitations } from '@/agent/executionRuns/profiles/review/reviewFindingCitations';
 import { configuration } from '@/configuration';
@@ -380,6 +381,29 @@ describe('saved SCM result owner', () => {
     expect(await reopened.list()).toMatchObject({ count: 1, results: [{ resultId, revision: 0, title: 'Original' }] });
     expect(await reopened.read({ cwd, resultId })).toMatchObject({ success: true, result: { revision: 0 } });
   });
+  it('recovers the current revision for clearing when a rename interrupts shelf publication', async () => {
+    const { directory, store, request } = await setup();
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const sibling = await store.create({ cwd, output });
+    filesystem.interruptedProjection = join(directory, 'selection.json');
+    filesystem.projectionWrites = 0;
+    try {
+      expect(await store.edit({ ...request, expectedRevision: 0, edit: { kind: 'renameWalkthrough', title: 'Updated' } }))
+        .toMatchObject({ success: true, result: { revision: 1 } });
+    } finally { filesystem.interruptedProjection = null; }
+
+    const reopened = createScmDiffSummaryResultStore({ directory });
+    expect(await reopened.edit({ ...request, expectedRevision: 0, edit: { kind: 'renameWalkthrough', title: 'Other edit' } }))
+      .toMatchObject({ success: false, errorCode: 'revision_conflict', latestRevision: 1 });
+    const inventory = await reopened.list();
+    expect(inventory.results).toEqual(expect.arrayContaining([
+      expect.objectContaining({ resultId: request.resultId, revision: 1, title: 'Updated' }),
+      expect.objectContaining({ resultId: sibling.resultId, revision: 0, title: 'Original' }),
+    ]));
+    const selected = inventory.results.find(item => item.resultId === request.resultId)!;
+    expect(await reopened.delete({ ...request, expectedRevision: selected.revision })).toMatchObject({ success: true });
+    expect(await reopened.list()).toMatchObject({ count: 1, results: [{ resultId: sibling.resultId }] });
+  });
   it('keeps concurrent writers on different results in the same rebuildable shelf', async () => {
     const { directory, store, request } = await setup();
     const second = await store.create({ cwd, sessionId: request.sessionId, output });
@@ -566,6 +590,23 @@ describe('saved SCM result owner', () => {
       output: { outputs: { summary: { value: { summaryMarkdown: 'Manual intervening edit' } } },
         analysis: { parts: { completed: 3, total: 4, phase: 'merge' } } },
     } });
+  });
+  it.each([true, false])('keeps a partial walkthrough after renaming a stop (unassigned change: %s)', async (unassigned) => {
+    const { directory, store } = await setup();
+    const walkthrough = output.outputs!.walkthrough!.value!;
+    const progress = { state: 'partial' as const, reasonCode: 'SUMMARY_FAILED' as const, reason: 'Walkthrough generation ended early' };
+    const value = { ...walkthrough, stops: unassigned ? walkthrough.stops.slice(0, 1) : walkthrough.stops };
+    const created = await store.create({ cwd, sessionId: 'session-1', output: { ...output, outputs: {
+      ...output.outputs, walkthrough: { ...progress, value },
+    } } });
+    const request = { cwd, sessionId: 'session-1', resultId: created.resultId };
+
+    const edited = await store.edit({ ...request, expectedRevision: 0,
+      edit: { kind: 'renameStop', stopId: 's1', title: 'Edited title' } });
+    expect(edited).toMatchObject({ success: true, result: { revision: 1, output: { outputs: {
+      walkthrough: { ...progress, value: { stops: [{ ...value.stops[0], title: 'Edited title' }, ...value.stops.slice(1)] } },
+    } } } });
+    expect(await createScmDiffSummaryResultStore({ directory }).read(request)).toEqual(edited);
   });
   it('projects edited titles, moved/changed stops and the immediate update notice across reload and Undo', async () => {
     const { directory, store, request } = await setup();
@@ -827,6 +868,47 @@ describe('saved SCM result owner', () => {
     expect(await reopened.delete({ ...request, expectedRevision: 0 })).toMatchObject({ success: false, errorCode: 'revision_conflict' });
     expect(await reopened.delete({ ...request, expectedRevision: 1 })).toMatchObject({ success: true });
     expect((await reopened.list()).results.map(item => item.resultId)).toEqual([another.resultId]);
+  });
+  it('keeps the marks of a review scope while another result saved from a subdirectory still uses it', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-scm-results-'));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const create = createScmDiffSummaryResultStore({ directory });
+    const saveIn = (directoryInRepository: string, id: string) => create.create({ cwd: directoryInRepository,
+      output: { ...output, sourceKey: id, comparison: { ...comparison, id }, metadata: { source: comparison.source, sourceKey: id } } });
+    const selected = await saveIn('/repo/packages/app', 'comparison-1');
+    const refused = await saveIn('/repo/packages/app', 'comparison-2');
+    const unselected = await saveIn('/repo/docs', 'comparison-3');
+    // An index written before rows carried their review scope is repaired from the saved results.
+    const indexPath = join(directory, 'selection.json');
+    const index = JSON.parse(await readFile(indexPath, 'utf8')) as { entries: { item: Record<string, unknown> }[] };
+    for (const entry of index.entries) delete entry.item.reviewScopeId;
+    await writeFile(indexPath, JSON.stringify(index));
+
+    const store = createScmDiffSummaryResultStore({ directory });
+    let marks: unknown = applyScmReviewedMarkIntent(comparison, null, ['change-1'], true);
+    let version = 1;
+    const clear = (results: readonly { cwd: string; resultId: string; expectedRevision: number; comparisonId: string }[]) =>
+      executeScmDiffSummaryClear({ input: { results: [...results] }, assertCurrent: () => {},
+        list: async () => ({ success: true, ...await store.list() }),
+        read: reference => store.read(reference), delete: reference => store.delete(reference),
+        clearReviewedMarks: captured => createScmReviewedMarksRecordPort({ comparison: captured, transport: {
+          read: async () => ({ value: marks, version }),
+          compareAndSet: async value => { marks = value; return { success: true, version: ++version }; },
+        } }).clear(),
+      });
+    const before = structuredClone(marks);
+    expect(await clear([
+      { cwd: '/repo/packages/app', resultId: selected.resultId, expectedRevision: 0, comparisonId: 'comparison-1' },
+      { cwd: '/repo/packages/app', resultId: refused.resultId, expectedRevision: 7, comparisonId: 'comparison-2' },
+    ])).toMatchObject({ success: true, deleted: [{ resultId: selected.resultId }],
+      failures: [{ resultId: refused.resultId, errorCode: 'revision_conflict' }] });
+    expect(marks).toEqual(before);
+    expect(await clear([{ cwd: '/repo/packages/app', resultId: refused.resultId, expectedRevision: 0, comparisonId: 'comparison-2' }]))
+      .toMatchObject({ success: true, deleted: [{ resultId: refused.resultId }], failures: [] });
+    expect(marks).toEqual(before);
+    expect(await clear([{ cwd: '/repo/docs', resultId: unselected.resultId, expectedRevision: 0, comparisonId: 'comparison-3' }]))
+      .toMatchObject({ success: true, deleted: [{ resultId: unselected.resultId }], failures: [] });
+    expect(marks).toMatchObject({ reviewedChangeKeys: [] });
   });
   it('moves exact commit selections to new groups, left out and existing groups without changing other outputs', async () => {
     const { store, request } = await setup();

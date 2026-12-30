@@ -43,6 +43,24 @@ describe('resolveSessionSkillPlanV1', () => {
     }
     expect(resolve({ items, selected: items.map(value => selected(value.skillId)), agentSkills: null }).items.every(value => value.state === 'delivered')).toBe(true);
   });
+  it('assigns the folder to a deliverable name winner when other imports cannot use it', () => {
+    const items = [
+      { ...item('deliverable', 'first', 1), sourceFolderName: 'shared' },
+      { ...item('masked', 'native', 3), sourceFolderName: 'shared' },
+      { ...item('older-duplicate', 'duplicate', 2), sourceFolderName: 'shared' },
+      { ...item('newer-duplicate', 'duplicate', 4), sourceFolderName: 'separate' },
+    ];
+    const nativeSkills = { status: 'ok', names: [{ name: 'native', path: '/native/SKILL.md', root: '/native' }] } as const;
+    for (const available of [items.slice(0, 2), items]) {
+      const plan = resolve({ items: available, selected: available.map(value => selected(value.skillId)), nativeSkills });
+      expect(plan.items.map(value => [value.skillId, value.state])).toEqual(available.length === 2 ? [
+        ['deliverable', 'delivered'], ['masked', 'masked_by_native'],
+      ] : [
+        ['deliverable', 'delivered'], ['masked', 'masked_by_native'],
+        ['older-duplicate', 'name_conflict'], ['newer-duplicate', 'delivered'],
+      ]);
+    }
+  });
   it('preserves known masking while withholding all other selected items on a failed scan', () => {
     const plan = resolve({ items: [item('masked'), item('unknown', 'other')], selected: [selected('masked'), selected('unknown')],
       nativeSkills: { status: 'failed', roots: ['/unreadable'], names: [{ name: 'sample', path: '/native/sample/SKILL.md', root: '/native' }] } });

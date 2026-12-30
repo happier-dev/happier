@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { resolveAgentConnectedServicesDefaultBindings } from './resolveAgentConnectedServicesDefaultBindings';
 
 const consumer = { pluginId: 'acme.review', localId: 'reviewer' };
@@ -69,6 +70,17 @@ describe('resolveAgentConnectedServicesDefaultBindings managed defaults', () => 
                 explicitBindings: { [serviceKey]: binding } };
             expect(resolveAgentConnectedServicesDefaultBindings(input).bindingsByServiceId[serviceKey]).toEqual(binding);
         }
+    });
+
+    it('keeps a Team account picked in the composer when a Preset is used too', () => {
+        const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'acme.review', localId: 'reviewer' } };
+        const binding = { source: 'team_resource' as const, resourceId: 'picked-resource', deliveryMode: 'direct' as const,
+            disclosedMember: { service, accountId: 'disclosed' } };
+        const result = resolveAgentConnectedServicesDefaultBindings({ ...base, agentTarget,
+            agentTargetKey: buildBackendTargetKeyV2(agentTarget), managedSessionDefaults: {},
+            explicitBindings: { [serviceKey]: binding }, setup: { preset: [], authoredConnectedServices: null } });
+        expect(result.setupRefusal).toBeUndefined();
+        expect(result.bindingsByServiceId[serviceKey]).toEqual(binding);
     });
 
     it('preserves the qualified Team resource selection, including its disclosed member', () => {

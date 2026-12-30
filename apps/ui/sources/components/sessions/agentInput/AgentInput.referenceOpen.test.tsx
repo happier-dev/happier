@@ -61,6 +61,7 @@ async function mount(referenceValue: ReturnType<typeof reference>, existingSessi
 it('opens a Session chip through the exact Home owner and fences its retained callback after Account change', async () => {
     const fixture = await mount(reference('happier.session', 'session', 'target-session'), true);
     const open = fixture.chip().onOpen;
+    expect(fixture.chip().activation).toBe('button');
     expect(open).toBeTypeOf('function');
     await act(async () => { open?.(); });
     expect(Object.values(fixture.state().tabs)).toContainEqual(expect.objectContaining({ target: expect.objectContaining({
@@ -74,6 +75,7 @@ it('opens a Session chip through the exact Home owner and fences its retained ca
 
 it('opens a Session file through the real preview Action and normalizes Windows separators', async () => {
     const fixture = await mount(reference('happier.file', 'file', 'src\\file.ts'), true);
+    expect(fixture.chip().activation).toBe('button');
     expect(fixture.chip().onOpen).toBeTypeOf('function');
     await act(async () => { fixture.chip().onOpen?.(); });
     await vi.waitFor(() => expect(Object.values(fixture.state().tabs)).toContainEqual(expect.objectContaining({
@@ -108,4 +110,5 @@ it('does not reinterpret mismatched identities or a known directory as a file pr
     await mismatch.screen.unmount();
     const directory = await mount(reference('happier.file', 'file', 'src/'), true);
     expect(directory.chip().onOpen).toBeUndefined();
+    expect(directory.chip().activation).toBeUndefined();
 });

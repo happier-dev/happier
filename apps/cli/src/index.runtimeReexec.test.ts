@@ -5,7 +5,6 @@ import { captureConsoleText } from '@/testkit/logger/captureOutput';
 
 const {
   dispatchCliMock,
-  ensureWindowsUtf8CodePageMock,
   initToolTraceIfEnabledMock,
   installAxiosProxySupportMock,
   maybeAutoUpdateNoticeMock,
@@ -18,7 +17,6 @@ const {
   loggerFatalMock,
 } = vi.hoisted(() => ({
   dispatchCliMock: vi.fn(async () => undefined),
-  ensureWindowsUtf8CodePageMock: vi.fn(),
   initToolTraceIfEnabledMock: vi.fn(),
   installAxiosProxySupportMock: vi.fn(),
   maybeAutoUpdateNoticeMock: vi.fn(),
@@ -72,10 +70,6 @@ vi.mock('@/utils/proxy/axiosProxy', () => ({
   installAxiosProxySupport: installAxiosProxySupportMock,
 }));
 
-vi.mock('@/utils/platform/windows/ensureWindowsUtf8CodePage', () => ({
-  ensureWindowsUtf8CodePage: ensureWindowsUtf8CodePageMock,
-}));
-
 vi.mock('@/utils/writeConsoleBestEffort', () => ({
   installConsoleWriteErrorGuards: installConsoleWriteErrorGuardsMock,
   shouldInstallConsoleWriteErrorGuards: shouldInstallConsoleWriteErrorGuardsMock,
@@ -112,7 +106,6 @@ describe('CLI startup runtime reexec', () => {
     }
     dispatchCliMock.mockReset();
     dispatchCliMock.mockResolvedValue(undefined);
-    ensureWindowsUtf8CodePageMock.mockReset();
     initToolTraceIfEnabledMock.mockReset();
     installAxiosProxySupportMock.mockReset();
     maybeAutoUpdateNoticeMock.mockReset();

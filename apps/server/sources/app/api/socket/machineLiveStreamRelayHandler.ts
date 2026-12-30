@@ -66,6 +66,8 @@ type RelayIo = Pick<Server, 'to'> | Readonly<{
     to: (room: string) => Readonly<{ emit: (event: string, payload: unknown) => void }>;
 }>;
 
+type RelayEmitter = Readonly<{ emit: (event: string, payload: unknown) => void }>;
+
 type RelayAuthorizationTrustRoot = Readonly<{
     keyId: string;
     publicKeyBase64Url: string;
@@ -303,7 +305,7 @@ function hasSameAuthorizationBinding(previous: MachineLiveStreamStartRequestV1, 
         && JSON.stringify(previousPayload.personalSourceAdmission) === JSON.stringify(nextPayload.personalSourceAdmission);
 }
 
-function emitError(socket: Socket, error: string): void {
+function emitError(socket: RelayEmitter, error: string): void {
     socket.emit(SOCKET_RPC_EVENTS.ERROR, {
         type: 'machine-live-stream',
         error,
@@ -359,7 +361,7 @@ function emitToConsumer(params: Readonly<{
 }
 
 function emitViewerSocketRequired(input: Readonly<{
-    socket: Socket;
+    socket: RelayEmitter;
     envelope: MachineLiveStreamRelayEnvelopeV1;
     streamId: string;
 }>): void {
@@ -436,11 +438,6 @@ function estimateFrameEnvelopeBytes(
 function getFrameBytes(frame: MachineLiveStreamFrameV1): number {
     // The wire schema verifies this against decoded plain/encrypted bytes at ingress.
     return frame.payloadSizeBytes;
-}
-
-// Meter opaque wire bytes without decrypting them; metadata is not image cadence.
-function meterFrame(frame: MachineLiveStreamFrameV1) {
-    return { payloadKind: frame.payloadKind, payloadBase64: frame.payload.t === 'plain' ? frame.payload.v : frame.payload.c };
 }
 
 function fromBase64Url(value: string): Uint8Array | null {
@@ -557,7 +554,7 @@ function pruneInactiveSocketStreamKeys(socketStreamKeys: Set<MachineLiveStreamKe
 }
 
 function emitCapFailure(input: Readonly<{
-    socket: Socket;
+    socket: RelayEmitter;
     io: RelayIo;
     userId: string;
     state: MachineLiveStreamRelayState;
@@ -638,7 +635,7 @@ function validateRelayAuthorizationTime(
 }
 
 function emitReceipt(input: Readonly<{
-    socket: Socket;
+    socket: RelayEmitter;
     envelope: MachineLiveStreamRelayEnvelopeV1;
     receipt: unknown;
 }>): void {
@@ -771,7 +768,7 @@ function drainRelayQueue(input: Readonly<{
     userId: string;
     state: MachineLiveStreamRelayState;
     nowMs: number;
-    undeliverableSocket?: Socket;
+    undeliverableSocket?: RelayEmitter;
     onCapFailure: (frame: MachineLiveStreamFrameV1, reasonCode: string) => void;
 }>): void {
     const queue = input.state.queuedFrames;
@@ -785,7 +782,7 @@ function drainRelayQueue(input: Readonly<{
             const frameBytes = getFrameBytes(nextFrame);
             if (frameBytes > input.state.availableWindowBytes) return;
             // Decide and record the aggregate/time budget once at its forwarding effect.
-            const recorded = input.state.meter.recordFrame(meterFrame(nextFrame), input.nowMs);
+            const recorded = input.state.meter.recordFrame(nextFrame, input.nowMs);
             if (!recorded.ok) {
                 input.onCapFailure(nextFrame, recorded.reasonCode);
                 return;
@@ -832,7 +829,7 @@ function drainRelayQueue(input: Readonly<{
 }
 
 function applyAckControl(input: Readonly<{
-    socket: Socket;
+    socket: RelayEmitter;
     io: RelayIo;
     userId: string;
     state: MachineLiveStreamRelayState;
@@ -870,52 +867,14 @@ function applyAckControl(input: Readonly<{
     return true;
 }
 
-export function machineLiveStreamRelayHandler(
-    userId: string,
-    socket: Socket,
-    ctx: Readonly<{
-        io: RelayIo;
-        resolveAccountEncryptionMode?: () => Promise<'plain' | 'e2ee' | null>;
-        readMachineAdmission?: (machineId: string) => ReturnType<typeof resolveMachineAdmission>;
-        serverRoutedLiveStreamEnabled?: boolean;
-        relayCaps?: MachineLiveStreamRelayCaps | null;
-        relayAuthorizationTrustRoots?: readonly RelayAuthorizationTrustRoot[];
-        relayWindowFrames?: number;
-        relayWindowBytes?: number;
-        socketMaxHttpBufferSize?: number;
-        nowMs?: () => number;
-        verifyViewerSocketOwnership?: PeerMediationViewerSocketOwnershipVerifier;
-        readViewerSessionAuthentication?: PeerMediationViewerSessionAuthenticationReader;
-        observability?: PeerMediationObservabilityEmitter;
-    }>,
-): void {
-    const socketStreamKeys = new Set<MachineLiveStreamKey>();
-    let disconnected = false;
-    const socketMaxHttpBufferSize = ctx.socketMaxHttpBufferSize ?? resolveSocketMaxHttpBufferSizeFromEnv(process.env);
-    const readMachineAdmission = ctx.readMachineAdmission ?? ((machineId: string) => resolveMachineAdmission({ actorAccountId: userId, machineId }));
+type RelayControlContext = Readonly<{
+    io: RelayIo;
+    nowMs?: () => number;
+    relayAuthorizationTrustRoots?: readonly RelayAuthorizationTrustRoot[];
+    observability?: PeerMediationObservabilityEmitter;
+}>;
 
-    const readCurrentInstallations = async (sourceMachineId: string, targetMachineId: string,
-        expected?: Pick<MachineLiveStreamRelayState, 'sourceMachineInstallationId' | 'targetMachineInstallationId'>,
-    ): Promise<{ sourceMachineInstallationId: string; targetMachineInstallationId: string } | null> => {
-        try {
-            const sourceAdmission = readMachineAdmission(sourceMachineId);
-            const [source, target] = await Promise.all([
-                sourceAdmission,
-                sourceMachineId === targetMachineId ? sourceAdmission : readMachineAdmission(targetMachineId),
-            ]);
-            if (source.kind !== 'admitted' || target.kind !== 'admitted'
-                || source.custodianAccountId !== userId || target.custodianAccountId !== userId
-                || source.actorAccountId !== userId || target.actorAccountId !== userId
-                || (expected && (source.installationId !== expected.sourceMachineInstallationId || target.installationId !== expected.targetMachineInstallationId))) return null;
-            const socketMachineId = readMachineId(socket);
-            if (socketMachineId) {
-                const installationId = socketMachineId === sourceMachineId ? source.installationId : target.installationId;
-                if (socket.data.verifiedMachineInstallationId !== installationId) return null;
-            }
-            return { sourceMachineInstallationId: source.installationId, targetMachineInstallationId: target.installationId };
-        } catch { return null; }
-    };
-
+function createRelayLifecycle(userId: string, ctx: RelayControlContext, socketStreamKeys?: Set<MachineLiveStreamKey>) {
     const emitObservability = (input: Readonly<{
         accountId?: string;
         streamId: string;
@@ -945,7 +904,7 @@ export function machineLiveStreamRelayHandler(
         const existing = streamStateByKey.get(streamKey);
         if (existing) removeStreamSecondaryIndexes(streamKey, existing);
         streamStateByKey.delete(streamKey);
-        socketStreamKeys.delete(streamKey);
+        socketStreamKeys?.delete(streamKey);
     };
 
     // Centralized terminal close: read the server-authoritative byte facts off
@@ -981,6 +940,7 @@ export function machineLiveStreamRelayHandler(
     };
 
     const closeCapExceeded = (
+        socket: RelayEmitter,
         streamKey: MachineLiveStreamKey,
         state: MachineLiveStreamRelayState,
         frame: MachineLiveStreamFrameV1,
@@ -997,6 +957,282 @@ export function machineLiveStreamRelayHandler(
         emitToMachine({ io: ctx.io, machineId: state.sourceMachineId, envelope });
         closeStreamWithObservability({ streamKey, kind: 'flow.errored', reasonCode: 'live_stream_authorization_expired' });
     };
+
+    return { emitObservability, closeStreamWithObservability, closeCapExceeded, closeExpiredState };
+}
+
+function handleStreamControl(input: Readonly<{
+    ctx: RelayControlContext;
+    lifecycle: ReturnType<typeof createRelayLifecycle>;
+    userId: string;
+    socket: RelayEmitter;
+    socketViewerId: string;
+    streamKey: MachineLiveStreamKey;
+    envelope: MachineLiveStreamRelayEnvelopeV1;
+    state: MachineLiveStreamRelayState | undefined;
+    isSourceSocket: boolean;
+    isTargetControlSocket: boolean;
+}>): void {
+    const { ctx, userId, socket, socketViewerId, streamKey, envelope, state, isSourceSocket, isTargetControlSocket } = input;
+    const { closeStreamWithObservability, closeCapExceeded, closeExpiredState } = input.lifecycle;
+
+    if (envelope.message.kind === 'renew') {
+        const { startRequest } = envelope.message;
+        if (!state) {
+            emitError(socket, 'live_stream_start_required');
+            return;
+        }
+        if (!isSourceSocket && !isTargetControlSocket) {
+            emitError(socket, 'target_machine_control_required');
+            return;
+        }
+        const nowMs = ctx.nowMs?.() ?? Date.now();
+        const authorizationFailure = validateRelayAuthorization({
+            userId: state.userId, startRequest, trustRoots: ctx.relayAuthorizationTrustRoots,
+        }) ?? (startRequest.authorization ? validateRelayAuthorizationTime(startRequest.authorization, nowMs) : null);
+        if (authorizationFailure) {
+            emitError(socket, authorizationFailure);
+            return;
+        }
+        const immutableFields = [
+            'streamId', 'streamFamily', 'sourceId', 'routeKind', 'sourceMachineId', 'targetMachineId',
+            'viewerSocketId', 'codecId', 'maxBitrateBps', 'maxFramesPerSecond', 'maxFrameBytes',
+            'maxDurationMs', 'maxTotalBytes',
+        ] as const;
+        if (immutableFields.some((field) => startRequest[field] !== state.startRequest[field])
+            || JSON.stringify(startRequest.viewerCodecs) !== JSON.stringify(state.startRequest.viewerCodecs)) {
+            emitError(socket, 'live_stream_authorization_mismatch');
+            return;
+        }
+        if (!hasSameAuthorizationBinding(state.startRequest, startRequest)) {
+            emitError(socket, 'live_stream_authorization_mismatch');
+            return;
+        }
+        const expiresAtMs = startRequest.authorization!.payload.exp;
+        if (expiresAtMs <= state.expiresAtMs) {
+            emitError(socket, 'live_stream_authorization_mismatch');
+            return;
+        }
+        if (isRelayStateExpired(state, nowMs)) {
+            closeExpiredState(streamKey, state);
+            return;
+        }
+        state.expiresAtMs = expiresAtMs;
+        removeStreamSecondaryIndexes(streamKey, state);
+        state.startRequest = startRequest;
+        addStreamSecondaryIndexes(streamKey, state);
+        if (!isSourceSocket) emitToMachine({ io: ctx.io, machineId: state.sourceMachineId, envelope });
+        emitToConsumer({
+            io: ctx.io, userId, sourceMachineId: state.sourceMachineId, targetMachineId: state.targetMachineId,
+            viewerSocketId: state.viewerSocketId,
+            envelope: createControlEnvelope(envelope, { v: 1, streamId: state.streamId, kind: 'grant_expiring', expiresAtMs }),
+        });
+        return;
+    }
+
+    if (envelope.message.kind === 'control') {
+        if (envelope.message.control.kind === 'ack') {
+            if (!state && socketViewerId) {
+                emitError(socket, 'live_stream_start_required');
+                return;
+            }
+            if (!isTargetControlSocket) {
+                emitError(socket, 'target_machine_ack_required');
+                return;
+            }
+            if (!state) {
+                emitError(socket, 'live_stream_start_required');
+                return;
+            }
+            const nowMs = ctx.nowMs?.() ?? Date.now();
+            if (isRelayStateExpired(state, nowMs)) {
+                closeExpiredState(streamKey, state);
+                emitError(socket, 'live_stream_authorization_expired');
+                return;
+            }
+            const accepted = applyAckControl({
+                socket,
+                io: ctx.io,
+                userId,
+                state,
+                control: envelope.message.control,
+                nowMs,
+                onCapFailure: (frame, reasonCode) => closeCapExceeded(socket, streamKey, state, frame, reasonCode),
+            });
+            if (!accepted) return;
+            // Relay credit stays here; demand-driven capture also needs the
+            // admitted acknowledgement to produce its next frame.
+            emitToMachine({
+                io: ctx.io,
+                machineId: state.sourceMachineId,
+                envelope,
+            });
+            return;
+        }
+        if (!state && (socketViewerId || (isSourceSocket && envelope.targetMachineId !== envelope.sourceMachineId))) {
+            emitError(socket, 'live_stream_start_required');
+            return;
+        }
+        if (!isSourceSocket && !isTargetControlSocket) {
+            emitError(socket, 'target_machine_control_required');
+            return;
+        }
+        if (isSourceSocket) {
+            // Source-initiated control flows to the consumer (per-tab viewer when the stream
+            // was minted with a viewerSocketId, otherwise the legacy target machine room).
+            const delivered = emitToConsumer({
+                io: ctx.io,
+                userId,
+                sourceMachineId: envelope.sourceMachineId,
+                targetMachineId: envelope.targetMachineId,
+                viewerSocketId: state?.viewerSocketId ?? '',
+                envelope,
+            });
+            if (!delivered.delivered) {
+                emitViewerSocketRequired({
+                    socket,
+                    envelope,
+                    streamId: envelope.message.control.streamId,
+                });
+            }
+        } else {
+            // Consumer-initiated control flows to the source machine.
+            emitToMachine({
+                io: ctx.io,
+                machineId: envelope.sourceMachineId,
+                envelope,
+            });
+        }
+        // Installation-bound routing needs the admitted state until the
+        // terminal control has reached the opposite endpoint.
+        if (envelope.message.control.kind === 'stop') {
+            closeStreamWithObservability({
+                streamKey,
+                kind: 'flow.closed',
+                reasonCode: envelope.message.control.reasonCode ?? 'stream_stopped',
+            });
+        }
+        return;
+    }
+
+    if (envelope.message.kind === 'sideband_control') {
+        if (state && (state.encryptionMode === 'plain') !== (envelope.message.control.payload.t === 'plain')) {
+            emitError(socket, 'stream_payload_mode_mismatch');
+            return;
+        }
+        if (!state && socketViewerId) {
+            emitError(socket, 'live_stream_start_required');
+            return;
+        }
+        if (!isTargetControlSocket) {
+            emitError(socket, 'target_machine_control_required');
+            return;
+        }
+        if (!state) {
+            emitError(socket, 'live_stream_start_required');
+            return;
+        }
+        const access = state.startRequest.authorization?.payload;
+        if (access?.v === 2 && access.sessionBrowserAccess
+            && !access.sessionBrowserAccess.effectiveAccess.capabilities.submitAgentInput
+            && envelope.message.control.payload.t === 'plain'
+            && machineLiveStreamControlRequiresInputLeaseV1(envelope.message.control.payload.v)) {
+            emitError(socket, 'capture_source_denied');
+            return;
+        }
+        const nowMs = ctx.nowMs?.() ?? Date.now();
+        if (isRelayStateExpired(state, nowMs)) {
+            closeExpiredState(streamKey, state);
+            emitError(socket, 'live_stream_authorization_expired');
+            return;
+        }
+        emitToMachine({
+            io: ctx.io,
+            machineId: envelope.sourceMachineId,
+            envelope,
+        });
+        return;
+    }
+}
+
+const VIEWER_CONTROL_EVENT = 'happier:machine-live-stream:viewer-control:v1';
+
+export function registerMachineLiveStreamRelayViewerControls(io: Server, options: Omit<RelayControlContext, 'io'>) {
+    const ctx = { ...options, io };
+    // Only the replica holding the admitted stream can consume viewer control.
+    // The sending replica supplies the Account and socket id from its authenticated connection.
+    io.on(VIEWER_CONTROL_EVENT, (userId: string, socketViewerId: string, streamKey: MachineLiveStreamKey,
+        envelope: MachineLiveStreamRelayEnvelopeV1) => {
+        const handle = () => {
+            const state = streamStateByKey.get(streamKey);
+            if (!state) return;
+            const socket = io.to(socketViewerId);
+            if (!isConsumerControlSocketForState({ userId, socketViewerId, socketMachineId: '', envelope, state })) {
+                emitError(socket, envelope.message.kind === 'control' && envelope.message.control.kind === 'ack'
+                    ? 'target_machine_ack_required' : 'target_machine_control_required');
+                return;
+            }
+            handleStreamControl({ ctx, lifecycle: createRelayLifecycle(userId, ctx), userId, socket, socketViewerId,
+                streamKey, envelope, state, isSourceSocket: false, isTargetControlSocket: true });
+        };
+        const pending = pendingStartAdmissionsByKey.get(streamKey);
+        if (pending) void pending.then(handle);
+        else handle();
+    });
+    return (userId: string, socketViewerId: string, streamKey: MachineLiveStreamKey, envelope: MachineLiveStreamRelayEnvelopeV1) => {
+        io.serverSideEmit(VIEWER_CONTROL_EVENT, userId, socketViewerId, streamKey, envelope);
+    };
+}
+
+export function machineLiveStreamRelayHandler(
+    userId: string,
+    socket: Socket,
+    ctx: Readonly<{
+        io: RelayIo;
+        resolveAccountEncryptionMode?: () => Promise<'plain' | 'e2ee' | null>;
+        readMachineAdmission?: (machineId: string) => ReturnType<typeof resolveMachineAdmission>;
+        serverRoutedLiveStreamEnabled?: boolean;
+        relayCaps?: MachineLiveStreamRelayCaps | null;
+        relayAuthorizationTrustRoots?: readonly RelayAuthorizationTrustRoot[];
+        relayWindowFrames?: number;
+        relayWindowBytes?: number;
+        socketMaxHttpBufferSize?: number;
+        nowMs?: () => number;
+        verifyViewerSocketOwnership?: PeerMediationViewerSocketOwnershipVerifier;
+        readViewerSessionAuthentication?: PeerMediationViewerSessionAuthenticationReader;
+        observability?: PeerMediationObservabilityEmitter;
+        forwardViewerControl?: ReturnType<typeof registerMachineLiveStreamRelayViewerControls>;
+    }>,
+): void {
+    const socketStreamKeys = new Set<MachineLiveStreamKey>();
+    let disconnected = false;
+    const socketMaxHttpBufferSize = ctx.socketMaxHttpBufferSize ?? resolveSocketMaxHttpBufferSizeFromEnv(process.env);
+    const readMachineAdmission = ctx.readMachineAdmission ?? ((machineId: string) => resolveMachineAdmission({ actorAccountId: userId, machineId }));
+
+    const readCurrentInstallations = async (sourceMachineId: string, targetMachineId: string,
+        expected?: Pick<MachineLiveStreamRelayState, 'sourceMachineInstallationId' | 'targetMachineInstallationId'>,
+    ): Promise<{ sourceMachineInstallationId: string; targetMachineInstallationId: string } | null> => {
+        try {
+            const sourceAdmission = readMachineAdmission(sourceMachineId);
+            const [source, target] = await Promise.all([
+                sourceAdmission,
+                sourceMachineId === targetMachineId ? sourceAdmission : readMachineAdmission(targetMachineId),
+            ]);
+            if (source.kind !== 'admitted' || target.kind !== 'admitted'
+                || source.custodianAccountId !== userId || target.custodianAccountId !== userId
+                || source.actorAccountId !== userId || target.actorAccountId !== userId
+                || (expected && (source.installationId !== expected.sourceMachineInstallationId || target.installationId !== expected.targetMachineInstallationId))) return null;
+            const socketMachineId = readMachineId(socket);
+            if (socketMachineId) {
+                const installationId = socketMachineId === sourceMachineId ? source.installationId : target.installationId;
+                if (socket.data.verifiedMachineInstallationId !== installationId) return null;
+            }
+            return { sourceMachineInstallationId: source.installationId, targetMachineInstallationId: target.installationId };
+        } catch { return null; }
+    };
+
+    const lifecycle = createRelayLifecycle(userId, ctx, socketStreamKeys);
+    const { emitObservability, closeStreamWithObservability, closeExpiredState } = lifecycle;
 
     const closeStreamsForViewerSocket = (viewerSocketId: string): void => {
         const keys = streamKeysByViewerSocketId.get(viewerSocketId);
@@ -1067,9 +1303,10 @@ export function machineLiveStreamRelayHandler(
             return;
         }
 
-        const activeState = streamStateByKey.get(buildStreamKey({
+        const streamKey = buildStreamKey({
             sourceMachineId: envelope.sourceMachineId, targetMachineId: envelope.targetMachineId, streamId,
-        }));
+        });
+        const activeState = streamStateByKey.get(streamKey);
         const isSourceSocket = socketMachineId !== '' && envelope.sourceMachineId === socketMachineId
             && (!activeState || (activeState.userId === userId
                 && socket.data.verifiedMachineInstallationId === activeState.sourceMachineInstallationId));
@@ -1098,10 +1335,7 @@ export function machineLiveStreamRelayHandler(
             if (message.kind === 'start_response' || message.kind === 'metering') {
                 return;
             }
-            const streamKey = buildStreamKey({ sourceMachineId: envelope.sourceMachineId,
-                targetMachineId: envelope.targetMachineId, streamId });
-            const state = streamStateByKey.get(streamKey);
-            if (state && !isSourceSocket && !isTargetControlSocket) {
+            if (activeState && !isSourceSocket && !isTargetControlSocket) {
                 emitError(socket, envelope.message.kind === 'control' && envelope.message.control.kind === 'ack'
                     ? 'target_machine_ack_required' : 'target_machine_control_required');
                 return;
@@ -1109,6 +1343,16 @@ export function machineLiveStreamRelayHandler(
             // START is the one Machine admission for both V1 and V2. Later envelopes consume
             // the admitted state and its bound installation sockets; withdrawal reaches an open
             // stream through the committed access-loss producer handled by this source socket.
+        }
+
+        if (isControlKind) {
+            if (socketViewerId && !activeState && ctx.forwardViewerControl) {
+                ctx.forwardViewerControl(userId, socketViewerId, streamKey, envelope);
+                return;
+            }
+            handleStreamControl({ ctx, lifecycle, userId, socket, socketViewerId, streamKey, envelope,
+                state: activeState, isSourceSocket, isTargetControlSocket });
+            return;
         }
 
         if (envelope.message.kind === 'start') {
@@ -1384,66 +1628,6 @@ export function machineLiveStreamRelayHandler(
             });
         }
 
-        if (envelope.message.kind === 'renew') {
-            const { startRequest } = envelope.message;
-            const streamKey = buildStreamKey({
-                sourceMachineId: envelope.sourceMachineId,
-                targetMachineId: envelope.targetMachineId,
-                streamId: startRequest.streamId,
-            });
-            const state = streamStateByKey.get(streamKey);
-            if (!state) {
-                emitError(socket, 'live_stream_start_required');
-                return;
-            }
-            if (!isSourceSocket && !isTargetControlSocket) {
-                emitError(socket, 'target_machine_control_required');
-                return;
-            }
-            const nowMs = ctx.nowMs?.() ?? Date.now();
-            const authorizationFailure = validateRelayAuthorization({
-                userId: state.userId, startRequest, trustRoots: ctx.relayAuthorizationTrustRoots,
-            }) ?? (startRequest.authorization ? validateRelayAuthorizationTime(startRequest.authorization, nowMs) : null);
-            if (authorizationFailure) {
-                emitError(socket, authorizationFailure);
-                return;
-            }
-            const immutableFields = [
-                'streamId', 'streamFamily', 'sourceId', 'routeKind', 'sourceMachineId', 'targetMachineId',
-                'viewerSocketId', 'codecId', 'maxBitrateBps', 'maxFramesPerSecond', 'maxFrameBytes',
-                'maxDurationMs', 'maxTotalBytes',
-            ] as const;
-            if (immutableFields.some((field) => startRequest[field] !== state.startRequest[field])
-                || JSON.stringify(startRequest.viewerCodecs) !== JSON.stringify(state.startRequest.viewerCodecs)) {
-                emitError(socket, 'live_stream_authorization_mismatch');
-                return;
-            }
-            if (!hasSameAuthorizationBinding(state.startRequest, startRequest)) {
-                emitError(socket, 'live_stream_authorization_mismatch');
-                return;
-            }
-            const expiresAtMs = startRequest.authorization!.payload.exp;
-            if (expiresAtMs <= state.expiresAtMs) {
-                emitError(socket, 'live_stream_authorization_mismatch');
-                return;
-            }
-            if (isRelayStateExpired(state, nowMs)) {
-                closeExpiredState(streamKey, state);
-                return;
-            }
-            state.expiresAtMs = expiresAtMs;
-            removeStreamSecondaryIndexes(streamKey, state);
-            state.startRequest = startRequest;
-            addStreamSecondaryIndexes(streamKey, state);
-            if (!isSourceSocket) emitToMachine({ io: ctx.io, machineId: state.sourceMachineId, envelope });
-            emitToConsumer({
-                io: ctx.io, userId, sourceMachineId: state.sourceMachineId, targetMachineId: state.targetMachineId,
-                viewerSocketId: state.viewerSocketId,
-                envelope: createControlEnvelope(envelope, { v: 1, streamId: state.streamId, kind: 'grant_expiring', expiresAtMs }),
-            });
-            return;
-        }
-
         if (envelope.message.kind === 'frame') {
             if (!isSourceSocket) {
                 emitError(socket, 'source_machine_mismatch');
@@ -1465,7 +1649,7 @@ export function machineLiveStreamRelayHandler(
             }
             const nowMs = ctx.nowMs?.() ?? Date.now();
             if (estimateFrameEnvelopeBytes(envelope, envelope.message.frame, state.viewerSocketId) > socketMaxHttpBufferSize) {
-                closeCapExceeded(streamKey, state, envelope.message.frame, 'socket_message_bytes_exceeded');
+                lifecycle.closeCapExceeded(socket, streamKey, state, envelope.message.frame, 'socket_message_bytes_exceeded');
                 return;
             }
             if (isRelayStateExpired(state, nowMs)) {
@@ -1475,7 +1659,7 @@ export function machineLiveStreamRelayHandler(
             }
             // An oversized frame can never drain; refuse it before retaining it.
             if (state.caps.maxFrameBytes !== undefined && getFrameBytes(envelope.message.frame) > state.caps.maxFrameBytes) {
-                closeCapExceeded(streamKey, state, envelope.message.frame, 'max_frame_bytes_exceeded');
+                lifecycle.closeCapExceeded(socket, streamKey, state, envelope.message.frame, 'max_frame_bytes_exceeded');
                 return;
             }
             enqueueRelayFrame({
@@ -1492,7 +1676,7 @@ export function machineLiveStreamRelayHandler(
                 state,
                 nowMs,
                 undeliverableSocket: socket,
-                onCapFailure: (frame, reasonCode) => closeCapExceeded(streamKey, state, frame, reasonCode),
+                onCapFailure: (frame, reasonCode) => lifecycle.closeCapExceeded(socket, streamKey, state, frame, reasonCode),
             });
             return;
         }
@@ -1537,141 +1721,6 @@ export function machineLiveStreamRelayHandler(
             return;
         }
 
-        if (envelope.message.kind === 'control') {
-            const streamKey = buildStreamKey({
-                sourceMachineId: envelope.sourceMachineId,
-                targetMachineId: envelope.targetMachineId,
-                streamId: envelope.message.control.streamId,
-            });
-            const state = streamStateByKey.get(streamKey);
-            if (envelope.message.control.kind === 'ack') {
-                if (!state && socketViewerId) {
-                    emitError(socket, 'live_stream_start_required');
-                    return;
-                }
-                if (!isTargetControlSocket) {
-                    emitError(socket, 'target_machine_ack_required');
-                    return;
-                }
-                if (!state) {
-                    emitError(socket, 'live_stream_start_required');
-                    return;
-                }
-                const nowMs = ctx.nowMs?.() ?? Date.now();
-                if (isRelayStateExpired(state, nowMs)) {
-                    closeExpiredState(streamKey, state);
-                    emitError(socket, 'live_stream_authorization_expired');
-                    return;
-                }
-                const accepted = applyAckControl({
-                    socket,
-                    io: ctx.io,
-                    userId,
-                    state,
-                    control: envelope.message.control,
-                    nowMs,
-                    onCapFailure: (frame, reasonCode) => closeCapExceeded(streamKey, state, frame, reasonCode),
-                });
-                if (!accepted) return;
-                // Relay credit stays here; demand-driven capture also needs the
-                // admitted acknowledgement to produce its next frame.
-                emitToMachine({
-                    io: ctx.io,
-                    machineId: state.sourceMachineId,
-                    envelope,
-                });
-                return;
-            }
-            if (!state && (socketViewerId || (isSourceSocket && envelope.targetMachineId !== envelope.sourceMachineId))) {
-                emitError(socket, 'live_stream_start_required');
-                return;
-            }
-            if (!isSourceSocket && !isTargetControlSocket) {
-                emitError(socket, 'target_machine_control_required');
-                return;
-            }
-            if (isSourceSocket) {
-                // Source-initiated control flows to the consumer (per-tab viewer when the stream
-                // was minted with a viewerSocketId, otherwise the legacy target machine room).
-                const delivered = emitToConsumer({
-                    io: ctx.io,
-                    userId,
-                    sourceMachineId: envelope.sourceMachineId,
-                    targetMachineId: envelope.targetMachineId,
-                    viewerSocketId: state?.viewerSocketId ?? '',
-                    envelope,
-                });
-                if (!delivered.delivered) {
-                    emitViewerSocketRequired({
-                        socket,
-                        envelope,
-                        streamId: envelope.message.control.streamId,
-                    });
-                }
-            } else {
-                // Consumer-initiated control flows to the source machine.
-                emitToMachine({
-                    io: ctx.io,
-                    machineId: envelope.sourceMachineId,
-                    envelope,
-                });
-            }
-            // Installation-bound routing needs the admitted state until the
-            // terminal control has reached the opposite endpoint.
-            if (envelope.message.control.kind === 'stop') {
-                closeStreamWithObservability({
-                    streamKey,
-                    kind: 'flow.closed',
-                    reasonCode: envelope.message.control.reasonCode ?? 'stream_stopped',
-                });
-            }
-            return;
-        }
-
-        if (envelope.message.kind === 'sideband_control') {
-            const streamKey = buildStreamKey({
-                sourceMachineId: envelope.sourceMachineId,
-                targetMachineId: envelope.targetMachineId,
-                streamId: envelope.message.control.streamId,
-            });
-            const state = streamStateByKey.get(streamKey);
-            if (state && (state.encryptionMode === 'plain') !== (envelope.message.control.payload.t === 'plain')) {
-                emitError(socket, 'stream_payload_mode_mismatch');
-                return;
-            }
-            if (!state && socketViewerId) {
-                emitError(socket, 'live_stream_start_required');
-                return;
-            }
-            if (!isTargetControlSocket) {
-                emitError(socket, 'target_machine_control_required');
-                return;
-            }
-            if (!state) {
-                emitError(socket, 'live_stream_start_required');
-                return;
-            }
-            const access = state.startRequest.authorization?.payload;
-            if (access?.v === 2 && access.sessionBrowserAccess
-                && !access.sessionBrowserAccess.effectiveAccess.capabilities.submitAgentInput
-                && envelope.message.control.payload.t === 'plain'
-                && machineLiveStreamControlRequiresInputLeaseV1(envelope.message.control.payload.v)) {
-                emitError(socket, 'capture_source_denied');
-                return;
-            }
-            const nowMs = ctx.nowMs?.() ?? Date.now();
-            if (isRelayStateExpired(state, nowMs)) {
-                closeExpiredState(streamKey, state);
-                emitError(socket, 'live_stream_authorization_expired');
-                return;
-            }
-            emitToMachine({
-                io: ctx.io,
-                machineId: envelope.sourceMachineId,
-                envelope,
-            });
-            return;
-        }
     };
 
     socket.on(MACHINE_LIVE_STREAM_SOCKET_EVENT, async (raw: unknown) => {

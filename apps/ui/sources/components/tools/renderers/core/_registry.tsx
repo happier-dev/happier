@@ -136,9 +136,17 @@ export function getToolDisplayTextProjector(toolName: string): ToolDisplayTextPr
     return getToolViewDescriptor(toolName).projectDisplayText;
 }
 
-// Helper function to get the appropriate view component for a tool
-export function getToolViewComponent(toolName: string): ToolViewComponent | null {
-    return getToolViewDescriptor(toolName).component;
+export function getToolViewComponent(toolName: string): ToolViewComponent;
+export function getToolViewComponent(
+    toolName: string,
+    options: Readonly<{ includeUnknownFallback: boolean }>,
+): ToolViewComponent | null;
+export function getToolViewComponent(
+    toolName: string,
+    options?: Readonly<{ includeUnknownFallback: boolean }>,
+): ToolViewComponent | null {
+    const descriptor = getToolViewDescriptor(toolName);
+    return options?.includeUnknownFallback === false && descriptor === unknownToolViewDescriptor ? null : descriptor.component;
 }
 
 // Export individual components

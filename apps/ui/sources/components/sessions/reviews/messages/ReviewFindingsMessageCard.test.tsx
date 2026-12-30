@@ -213,7 +213,7 @@ beforeEach(async () => {
         homes: [
             { key: 'other', serverUrl: 'https://review-card-other.test', accountId: 'account-2' },
             { key: 'home', serverUrl: 'https://review-card-home.test', accountId: 'account-1', currentAccount: true, settings: {
-                actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'execution.run.action': ['ui'] } },
+                actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'execution.run.action': ['ui'], 'execution.run.get': ['ui'] } },
             } },
         ],
         route: async (request) => {
@@ -291,6 +291,35 @@ beforeAll(async () => {
 }, 600_000);
 
 describe('ReviewFindingsMessageCard', () => {
+    it('leads to the Session Run when a finding question ends without an answer', async () => {
+        serveComments([commentFor('f1')]);
+        const runId = 'answering-run';
+        sessionExecutionRunActionSpy.mockResolvedValue({ ok: true, result: { runId, threadId: 'finding-thread' } });
+        const answeringRun = {
+            runId, callId: 'answering-call', sidechainId: 'answering-side', intent: 'review',
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'default',
+            retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming', startedAtMs: 2,
+        };
+        let status = 'running';
+        sessionExecutionRunGetSpy.mockImplementation(async (_sessionId: string, request: { runId: string }) =>
+            request.runId === runId ? { run: { ...answeringRun, status } } : { ok: false, error: 'not found' });
+        const screen = await renderScreen(<ReviewFindingsMessageCard serverId={home.serverId}
+            payload={payloadFor([finding('f1', 'high')])} sessionId="sess_1" canSendMessages presentation="page" />);
+        await act(async () => { await screen.pressByTestIdAsync('review-finding-toggle:f1'); });
+        await sendThroughComposer(screen, 'review-finding-ask-field:f1', 'Which case fails?');
+        await vi.waitFor(() => expect(sessionExecutionRunActionSpy).toHaveBeenCalledWith(
+            'sess_1', expect.objectContaining({ actionId: 'review.follow_up' }), expect.objectContaining({ serverId: home.serverId }),
+        ));
+        await vi.waitFor(() => expect(sessionExecutionRunGetSpy).toHaveBeenCalledWith(
+            'sess_1', expect.objectContaining({ runId }), expect.objectContaining({ serverId: home.serverId }),
+        ));
+        expect(screen.findByTestId('review-finding-open-answer-run:f1')).toBeNull();
+
+        status = 'succeeded';
+        await act(async () => notifyExecutionRunActivity({ serverId: home.serverId, sessionId: 'sess_1' }, { runId }));
+        await vi.waitFor(() => expect(screen.findByTestId('review-finding-open-answer-run:f1')).not.toBeNull());
+    });
+
     it('continues the comment window and retries its failed page before enabling the later finding decision', async () => {
         const first = commentFor('first');
         const second = commentFor('second');
@@ -666,12 +695,11 @@ describe('ReviewFindingsMessageCard', () => {
         await act(async () => {
             await screen.pressByTestIdAsync('review-findings-walk-me-through');
         });
-        await flush();
+        await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith(expect.stringContaining('view=walkthrough')));
         // The host decides continue-or-narrate; the card only names the review and its captured comparison.
         expect(sessionExecutionRunActionSpy).toHaveBeenCalledWith('sess_1', expect.objectContaining({
             runId: 'run_1', actionId: 'review.walkthrough', input: { reviewRunIds: ['run_1'], comparisonId: 'cmp_1' },
         }), expect.anything());
-        expect(navigate).toHaveBeenCalledWith(expect.stringContaining('view=walkthrough'));
         expect(navigate).toHaveBeenCalledWith(expect.stringContaining('comparison=turnCheckpoint'));
         expect(navigate).toHaveBeenCalledWith(expect.stringContaining(capturedBy === 'turn' ? 'turnId=turn-4' : 'checkpointReceiptId=receipt-4'));
         expect(navigate).toHaveBeenCalledWith(expect.stringContaining('comparisonId=cmp_1'));
@@ -749,23 +777,28 @@ describe('ReviewFindingsMessageCard', () => {
         await card.unmount();
     });
 
-    it('highlights a finding title in the shared compact Review summary', async () => {
+    it.each(['Title f1', 'f1.ts:3'])('finds and highlights %s in the shared compact Review summary', async (query) => {
         serveComments([]);
         const store = createTranscriptFindRowStore();
+        const payload = payloadFor([finding('f1', 'high')]);
         const source = createTestSessionTranscriptSource({ sessionId: 'sess_1', serverId: home.serverId, navigate: vi.fn() });
         const card = await renderWithSessionTranscriptSource(<TranscriptFindProvider store={store}>
             <StructuredFindMessageProvider messageId="compact-review-message">
-                <ReviewFindingsMessageCard serverId={home.serverId} payload={payloadFor([finding('f1', 'high')])}
+                <ReviewFindingsMessageCard serverId={home.serverId} payload={payload}
                     sessionId="sess_1" canSendMessages={false} />
             </StructuredFindMessageProvider>
         </TranscriptFindProvider>, source);
-        await act(() => store.publish(new Map([['compact-review-message', {
-            blocks: [{ id: 'structured-review-finding:f1:title', sourceRanges: [{ start: 0, end: 3, current: true }] }],
-            reveal: { blockId: 'structured-review-finding:f1:title', requestId: 1 },
-        }]])));
-        expect(card.findByTestId('review-summary')).not.toBeNull();
-        expect(card.findByTestId('find-match-current')).not.toBeNull();
-        await card.unmount();
+        try {
+            expect(card.getTextContent()).toContain(query);
+            const block = projectReviewFindingsFindText(payload, { canNavigate: true }).find((item) => item.text === query);
+            expect(block).toBeDefined();
+            await act(() => store.publish(new Map([['compact-review-message', {
+                blocks: [{ id: block!.id, sourceRanges: [{ start: 0, end: query.length, current: true }] }],
+                reveal: { blockId: block!.id, requestId: 1 },
+            }]])));
+            expect(card.findByTestId('review-summary')).not.toBeNull();
+            expect(card.findByTestId('find-match-current')).not.toBeNull();
+        } finally { await card.unmount(); }
     });
 
     it('offers no decision, question or fix once the transcript is read-only', async () => {
@@ -819,6 +852,44 @@ describe('ReviewFindingsMessageCard', () => {
             await composerPart(screen, 'review-findings-follow-up', 'new-session-composer-send', 'onPress').props.onPress();
         });
         await vi.waitFor(() => expect(composerText(screen, 'review-findings-follow-up')).toBe(''));
+    });
+
+    it('keeps a newer question visible after the earlier question is accepted', async () => {
+        serveComments([commentFor('f1')]);
+        let accept!: () => void;
+        sessionExecutionRunActionSpy.mockImplementationOnce(() => new Promise(resolve => {
+            accept = () => resolve({ ok: true, result: {} });
+        }));
+        const [{ SessionViewerDestinationScope, useSessionDestinationAccountBinding }, { InjectedAuthProvider }, { TokenStorage }] =
+            await Promise.all([
+                import('@/components/sessions/viewer/SessionViewerDestinationScope'),
+                import('@/auth/context/AuthContext'),
+                import('@/auth/storage/tokenStorage'),
+            ]);
+        const credentials = await TokenStorage.getCredentialsForServerUrl('https://review-card-home.test', { serverId: home.serverId });
+        const payload = payloadFor([finding('f1', 'high')]);
+        function ReviewPage() {
+            const binding = useSessionDestinationAccountBinding('sess_1', home.serverId);
+            return <ReviewFindingsMessageCard serverId={home.serverId} payload={payload} sessionId="sess_1"
+                canSendMessages={binding?.isCurrent() === true} presentation="page" />;
+        }
+        const page = <InjectedAuthProvider credentials={credentials}>
+            <SessionViewerDestinationScope serverId={home.serverId} sessionId="sess_1"><ReviewPage /></SessionViewerDestinationScope>
+        </InjectedAuthProvider>;
+        const screen = await renderScreen(page);
+        const composerId = 'review-findings-follow-up';
+        await sendThroughComposer(screen, composerId, 'What is the first step?');
+        await vi.waitFor(() => expect(accept).toBeTypeOf('function'));
+        await act(async () => {
+            changeTextTestInstance(composerPart(screen, composerId, 'new-session-composer-input', 'onChangeText'), 'What happens next?');
+        });
+        await act(async () => { accept(); });
+        await flush();
+        expect(composerText(screen, composerId)).toBe('What happens next?');
+
+        await act(async () => { screen.tree.unmount(); });
+        const reopened = await renderScreen(page);
+        await vi.waitFor(() => expect(composerText(reopened, composerId)).toBe('What happens next?'));
     });
 
     it('keeps the result\'s unsent follow-up in the run\'s draft when the pane closes and opens again', async () => {

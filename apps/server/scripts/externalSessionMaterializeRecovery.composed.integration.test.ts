@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -142,6 +142,8 @@ function registerMaterializeRpcExecutor(
           return { ok: true, result: await fixture.executor.status(input) };
         case 'sessions.external.operation.resume':
           return { ok: true, result: await fixture.executor.resume(input) };
+        case 'sessions.external.operation.cancel':
+          return { ok: true, result: await fixture.executor.cancel(input) };
         default:
           return {
             ok: false,
@@ -408,7 +410,7 @@ describe('materialize recovery composed across the daemon and SQLite server owne
     }
   }, 120_000);
 
-  it('replays a large newest-first synthetic Agent capture once through registered RPC after passive daemon restart', async () => {
+  it.each(['socket interruption', 'Cancel'] as const)('resumes a large import once through registered RPC after %s', async (interruption) => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-registered-restart-'));
     const account = await db.account.create({
       data: { publicKey: `materialize-registered-${randomUUID()}` },
@@ -498,16 +500,34 @@ describe('materialize recovery composed across the daemon and SQLite server owne
       chronologicalItems.slice(150, 300),
       chronologicalItems.slice(0, 150),
     ];
+    const checkout = join(activeServerDir, 'checkout');
+    const sourceFile = join(checkout, 'history.json');
+    const sourceBytes = JSON.stringify(sourcePages);
+    await mkdir(checkout);
+    await writeFile(sourceFile, sourceBytes);
+    const expectCheckoutUnchanged = async () => {
+      expect(await readdir(checkout, { recursive: true })).toEqual(['history.json']);
+      expect(await readFile(sourceFile, 'utf8')).toBe(sourceBytes);
+    };
     let sourceReadCount = 0;
-    let loseFirstBatchCallback = true;
+    let acceptedBatches = 0;
+    let holdAfterCommit!: () => void;
+    const secondBatchCommitted = new Promise<void>((resolve) => { holdAfterCommit = resolve; });
+    let releaseBatch!: () => void;
+    const batchReleased = new Promise<void>((resolve) => { releaseBatch = resolve; });
     const commandKinds: ExternalSessionOperationSocketCommandV1['kind'][] = [];
     const sendHistoricalCommand = async (
       command: ExternalSessionOperationSocketCommandV1,
     ): Promise<ExternalSessionOperationSocketResponseV1> => {
       commandKinds.push(command.kind);
       const committed = await executeServerCommand(command);
-      if (command.kind === 'batch' && loseFirstBatchCallback) {
-        loseFirstBatchCallback = false;
+      if (command.kind !== 'batch' || committed.kind !== 'batch_accepted') return committed;
+      acceptedBatches += 1;
+      if (interruption === 'Cancel' && acceptedBatches === 2) {
+        holdAfterCommit();
+        await batchReleased;
+      }
+      if (interruption === 'socket interruption' && acceptedBatches === 1) {
         return {
           v: 1,
           kind: 'error',
@@ -548,7 +568,8 @@ describe('materialize recovery composed across the daemon and SQLite server owne
         expect(sourceSnapshotEvidenceRef).toBe('revision-1');
       },
       readNewestFirstPages: async function* () {
-        for (const [pageIndex, items] of sourcePages.entries()) {
+        const pages: typeof sourcePages = JSON.parse(await readFile(sourceFile, 'utf8'));
+        for (const [pageIndex, items] of pages.entries()) {
           sourceReadCount += 1;
           yield {
             groupId: `synthetic-newest-page:${pageIndex}`,
@@ -581,17 +602,31 @@ describe('materialize recovery composed across the daemon and SQLite server owne
         RPC_METHODS.DAEMON_EXTERNAL_SESSION_MATERIALIZE_START,
         publicRequest,
       );
-      expect(ExternalSessionOperationActionResponseV1Schema.parse(interrupted))
-        .toMatchObject({ ok: true, progress: { status: 'running' } });
+      const started = ExternalSessionOperationActionResponseV1Schema.parse(interrupted);
+      expect(started).toMatchObject({ ok: true, progress: { status: 'running' } });
+      if (!started.ok) throw new Error('Expected to start the import.');
+      if (interruption === 'Cancel') {
+        await Promise.race([
+          secondBatchCommitted,
+          activeRpc.waitForStart().then(() => { throw new Error('Import settled before its second batch.'); }),
+        ]);
+        await expect(db.sessionMessage.count({ where: { sessionId: session.id } })).resolves.toBe(300);
+        await expect(activeRpc.invoke(RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_CANCEL, {
+          sessionId: session.id,
+          operationId: started.progress.operationId,
+          revision: started.progress.revision,
+        })).resolves.toMatchObject({ ok: true, progress: { status: 'cancel_requested' } });
+        releaseBatch();
+      }
       const interruptedResponse = await activeRpc.waitForStart();
       expect(interruptedResponse).toMatchObject({
         ok: true,
         progress: {
           status: 'awaiting_user_resume',
           phase: 'importing',
-          currentStorageState: 'machine_only',
+          currentStorageState: interruption === 'Cancel' ? 'server_partial' : 'machine_only',
           checkpoint: {
-            importedItemCount: 0,
+            importedItemCount: interruption === 'Cancel' ? 150 : 0,
           },
         },
       });
@@ -600,7 +635,8 @@ describe('materialize recovery composed across the daemon and SQLite server owne
       }
       const known = interruptedResponse.progress;
       await expect(db.sessionMessage.count({ where: { sessionId: session.id } }))
-        .resolves.toBe(150);
+        .resolves.toBe(interruption === 'Cancel' ? 300 : 150);
+      await expectCheckoutUnchanged();
 
       const effectsBeforePassiveRestart = {
         sourceReadCount,
@@ -688,6 +724,7 @@ describe('materialize recovery composed across the daemon and SQLite server owne
         },
       });
       expect(commandKinds.filter((kind) => kind === 'finalize')).toHaveLength(1);
+      await expectCheckoutUnchanged();
       const stagingDirectory = await resolveExternalSessionOperationStagingDirectory(activeServerDir, known.operationId);
       expect(await readdir(stagingDirectory).catch((error: NodeJS.ErrnoException) => {
         if (error.code === 'ENOENT') return [];
@@ -695,6 +732,7 @@ describe('materialize recovery composed across the daemon and SQLite server owne
       }))
         .toEqual([]);
     } finally {
+      releaseBatch();
       await activeRpc?.dispose();
       await rm(activeServerDir, { recursive: true, force: true });
     }

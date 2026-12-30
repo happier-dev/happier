@@ -164,6 +164,7 @@ import {
 } from '../../../../packages/plugins/triage/src/actions/reobserveEntryProtocol';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -395,6 +396,7 @@ it(
         });
         publishAccountSettings();
         const actionsSettingsProvider = createActionSettingsProvider({
+          allowEnvironmentOverride: false,
           getAccountSettings: () => accountSettings,
         });
         const homeFeatures = registerAccountHomeHttp(app, {
@@ -765,6 +767,7 @@ it(
             });
           const isApprovalExecutionOriginCurrent = approvalOriginCurrentness(receiverCredentials);
           const prepareApprovalExecutionAuthorization = createDaemonApprovalExecutionAuthorizationPreparer({
+            receivingCustody: testAccountActionCustody,
             machineId, serverId, serverBaseUrl: origin, requesterAccountContext,
             daemonWorkSignal: daemonWork.signal,
             resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: serverId, machineId }),
@@ -1259,6 +1262,7 @@ it(
             requestShutdown: () => {},
             onHappySessionWebhook: () => {},
             externalActionApi: {
+              receivingCustody: testAccountActionCustody,
               currentServerId: serverId,
               currentAccountId: accountId,
               executor: requesterRoot.executor,

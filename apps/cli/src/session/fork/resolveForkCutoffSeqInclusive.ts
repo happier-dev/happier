@@ -6,14 +6,9 @@ import { RpcError } from '@happier-dev/protocol/rpcErrors';
 
 import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import type { StoredCredentials } from '@/persistence';
-import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import {
-  openSessionReadEncryptionContext,
-  resolveSessionStoredContentEncryptionMode,
-  type SessionStoredContentCryptoContext,
-} from '@/session/transport/encryption/sessionEncryptionContext';
+import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
 import { decryptTranscriptRows } from '@/session/replay/decryptTranscriptRows';
 import { throwIfSessionTranscriptStoredContentUnavailableResponse } from '@/api/session/sessionTranscriptStoredContentUnavailable';
 import { fetchEarliestCommittedUserMessage } from '@/api/session/transcriptQueries';
@@ -31,12 +26,11 @@ export type SelectedForkDraft = Readonly<{ text: string; sourceMessageId?: strin
 export async function resolveForkCutoffSeqInclusive(params: Readonly<{
   credentials: StoredCredentials;
   parentSessionId: string;
-  parentRawSession: Readonly<{ encryptionMode?: unknown; dataEncryptionKey?: unknown }>;
+  parentCrypto: SessionStoredContentCryptoContext | null;
   targetSeqInclusive: number;
-  /** The fork's history lease, for a parent written before a recovery-key replacement. */
-  history?: ResourceDataKeyHistory;
 }>): Promise<Readonly<{ cutoffSeqInclusive: number; firstPrompt?: SelectedForkDraft; draftPrompt?: SelectedForkDraft }>> {
-  const { targetSeqInclusive } = params;
+  const { targetSeqInclusive, parentCrypto: crypto } = params;
+  if (!crypto) throw new RpcError('The selected Fork message could not be opened', 'target_unavailable');
 
   const serverUrl = resolveServerHttpBaseUrl();
   const response = await axios.get(`${serverUrl}/v1/sessions/${params.parentSessionId}/messages`, {
@@ -68,19 +62,8 @@ export async function resolveForkCutoffSeqInclusive(params: Readonly<{
     throw new RpcError('The selected Fork message was not returned', 'target_unavailable');
   }
 
-  // Which row the fork cuts at is decided from authenticated content only: the
-  // established mode travels with the key so the canonical opener refuses an
-  // envelope kind this Session cannot have written. An e2ee parent this caller
-  // holds no material for is unreadable, never plain.
-  const mode = resolveSessionStoredContentEncryptionMode(params.parentRawSession);
-  const ctx = mode === 'e2ee'
-    ? await openSessionReadEncryptionContext(params.credentials, params.parentRawSession, params.history)
-    : null;
-  const crypto: SessionStoredContentCryptoContext | null = mode === 'e2ee'
-    ? (ctx ? { mode: 'e2ee', ctx } : null)
-    : { mode: 'plain', ctx: null };
-  const decrypted = crypto ? decryptTranscriptRows({ crypto, rows: [row] })[0] : undefined;
-  if (!crypto || !decrypted) {
+  const decrypted = decryptTranscriptRows({ crypto, rows: [row] })[0];
+  if (!decrypted) {
     throw new RpcError('The selected Fork message could not be opened', 'target_unavailable');
   }
 

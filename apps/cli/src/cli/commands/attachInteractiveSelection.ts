@@ -23,12 +23,12 @@ import {
   resolveEffectiveSessionTmuxFromAccountSettings,
   type EffectiveSessionTmuxResolution,
 } from '@/session/attach/resolveEffectiveSessionTmuxFromAccountSettings';
-import { resolveCliSessionAttachBackendId } from '@/session/attach/resolveCliSessionAttachBackendId';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { readSessionMetadataViews, readSessionRowsPredecessorHistory } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { fetchSessionsPage, RawSessionListRow } from '@/session/transport/http/sessionsHttp';
 import type { TerminalAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import type { SessionActionSelectorRow } from '@/ui/ink/SessionActionSelector';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type FetchSessionsPageFn = typeof fetchSessionsPage;
 
@@ -204,9 +204,8 @@ export async function buildAttachSelectionModelFromSessions(params: Readonly<
       && resolvedEligibility.attachScope === 'remote';
 
     if (isRemoteProviderAttach) {
-      const backendId = resolveCliSessionAttachBackendId(resolvedEligibility.metadata);
       remoteProviderMetadataBySessionId.set(rowModel.id, {
-        backendId: backendId ?? rowModel.agentId ?? UNKNOWN_CLI_SESSION_AGENT_LABEL,
+        backendId: resolvedEligibility.backendId,
         metadata: resolvedEligibility.metadata,
       });
     }
@@ -302,13 +301,13 @@ export function formatAttachIneligibilityFooter(hint: AttachSelectionFooterHint)
     case 'machine_identity_mismatch':
       return `${ineligible} ${sessionWord} ${beVerb} running on this computer under a different Happier machine identity, but no tmux target or local attachment marker is available. Use the same Happier app or daemon that started ${ineligible === 1 ? 'it' : 'them'}, or start a new tmux-backed session from this CLI profile.`;
     case 'remote_machine':
-      return `${ineligible} ${sessionWord} ${beVerb} running on other machines. Use \`happier session list --active\` to see all running sessions.`;
+      return `${ineligible} ${sessionWord} ${beVerb} running on other machines. Use \`${readCliToolName()} session list --active\` to see all running sessions.`;
     case 'no_local_state':
-      return `${ineligible} ${sessionWord} ${beVerb} running but ${ineligible === 1 ? 'its' : 'their'} local attachment state is not visible. Try \`happier daemon start\` and rerun, or attach from the original terminal.`;
+      return `${ineligible} ${sessionWord} ${beVerb} running but ${ineligible === 1 ? 'its' : 'their'} local attachment state is not visible. Try \`${readCliToolName()} daemon start\` and rerun, or attach from the original terminal.`;
     case 'archived_or_inactive':
-      return `${ineligible} ${sessionWord} ${beVerb} no longer active. Use \`happier resume\` to revive a stopped session.`;
+      return `${ineligible} ${sessionWord} ${beVerb} no longer active. Use \`${readCliToolName()} resume\` to revive a stopped session.`;
     case 'metadata_unreadable':
-      return `${ineligible} ${sessionWord} cannot be decrypted on this machine. Sign in on the original device or pair this one with \`happier auth pair-remote\`.`;
+      return `${ineligible} ${sessionWord} cannot be decrypted on this machine. Sign in on the original device or pair this one with \`${readCliToolName()} auth pair-remote\`.`;
     case 'unsupported_agent':
       return `${ineligible} ${sessionWord} use an agent that does not support local terminal attach.`;
     default:

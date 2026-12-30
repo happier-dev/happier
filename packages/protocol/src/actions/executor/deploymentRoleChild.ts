@@ -6,7 +6,7 @@ import { isDeploymentChildEffectActionIdV1, isDeploymentDomainAddActionIdV1, dep
   DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
   DEPLOYMENT_REFERENCE_READ_CHILD_ROLE_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_TELEMETRY_BINDINGS_CHILD_ROLE_V1,
   DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1,
-  DEPLOYMENT_DATABASE_READ_ACCESS_BINDINGS_CHILD_ROLE_V1 } from '../../deployments/deploymentActionIdsV1.js';
+  DEPLOYMENT_DATABASE_READ_ACCESS_BINDINGS_CHILD_ROLE_V1, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { DeploymentBindingsPatchInputV1Schema } from '../../deployments/deploymentBindingPatchV1.js';
 import { projectDeploymentReadAdmissionV1, readDeploymentDatabaseReadAccessBindingChildV1 } from '../../deployments/deploymentReadAdmissionV1.js';
 import { DeploymentSecretBindingSourceV1Schema } from '../../deployments/storedAppInputV1.js';
@@ -16,7 +16,7 @@ import { projectDeploymentNativeAdmissionV1, isDeploymentDomainNativeAdmissionV1
   isDeploymentBackupConfigureNativeAdmissionV1, isDeploymentTelemetryNativeAdmissionV1, type DeploymentNativeAdmissionV1 } from '../../deployments/deploymentCandidatePublicationV1.js';
 import type { ActionEnvironmentApprovalScopeAdmissionV1 } from '../actionApprovalPolicy.js';
 import { matchesApprovedOperationStepV1, type HostReviewedParentV1, type WorkflowApprovedOperationV1 } from '../approvedOperationV1.js';
-import { ActionIdSchema, type ActionId } from '../actionIds.js';
+import { ActionIdSchema, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isReviewRecordStepActionIdV1, type ActionId } from '../actionIds.js';
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../workflowTriggerActionIds.js';
 import { readDeploymentRolloutRecoveryInputDigestV1 } from '../specs/deploymentPreparationScope.js';
@@ -24,12 +24,13 @@ import { isPresentUserHostInvocation } from '../invocationAuthority.js';
 import { readAuthenticatedActionRequesterAccountIdV1 } from '../actionRequestAttributionV1.js';
 import { readExternalActionBindingAuthority } from '../externalActionBindingAuthority.js';
 import { isBackupReceiverSetupChildOperandV1 } from '../../machines/peer/mediation/rpc/reviewedChildFamilyV1.js';
+import { readLimitedTokenReviewWorkflowV1 } from '../../reviews/reviewStart.js';
 import { deriveBackupReceiverSetupRunIdV1 } from '../../workflows/workflowInvocationIdentityV1.js';
 import type { ExternalActionExecutionAuthorizationV1, ReviewedActionChildHttpProofV1 } from '../externalActionApi.js';
 import type { SocketRpcMachineAdmissionContextV1 } from '../../rpc/socket.js';
 import type { ApiTokenGrantV1 } from '../../auth/apiTokenGrant.js';
 import { readTeamCredentialActionHttpPurposeV1 } from '../../teams/credentials/actionHttpPurposeV1.js';
-import { DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1, DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1, selectDeploymentReviewedChildPlanV1 } from '../specs/deploymentPreparationScope.js';
+import { DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1, DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1, readDeploymentReviewedChildV1, selectDeploymentReviewedChildPlanV1 } from '../specs/deploymentPreparationScope.js';
 import type { ActionExecutorContext, ActionExecuteResult, ActionExecuteFailure,
   HostReviewedChildPortV1, HostReviewedChildInvocationV1, HostReviewedChildrenPlanV1 } from './types.js';
 
@@ -222,7 +223,13 @@ export function readHostReviewedChildRootV1(context: ActionExecutorContext, acti
   // this child request. Its existing child credential remains the ceiling.
   if (proof && context.externalActionExecutionAuthorization?.binding.actionId
     && context.externalActionExecutionAuthorization.binding.actionId !== proof.rootActionId) return null;
-  return proof ? readHostAdmittedReviewedRootV1(context) ?? proof.operation?.parent ?? null : null;
+  const admittedRoot = proof && readHostAdmittedReviewedRootV1(context);
+  // A generated Review Workflow can prepare its own record before the child policy is decided.
+  const reviewRoot = proof?.parentProof?.operation?.parent;
+  if (proof?.rootActionId === REVIEW_START_ACTION_ID_V1 && reviewRoot?.actionId === REVIEW_START_ACTION_ID_V1) {
+    return admittedRoot || reviewRoot;
+  }
+  return admittedRoot || proof?.operation?.parent || null;
 }
 
 /** Spend this invocation's exact prepared scope admission; public context cannot supply the symbol proof. */
@@ -380,6 +387,9 @@ function attachReviewedChildHttpProjection(context: ActionExecutorContext, child
       || reviewedChild.role === DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1
       || reviewedChild.role === MACHINE_SERVICE_ADOPT_BINDINGS_ROLE_V1);
   const dataTeardownPreview = reviewedChild.role === DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1;
+  const copyDataLink = authorization.binding.deploymentPreparationAdmission?.operation === 'create'
+    && authorization.binding.deploymentPreparationAdmission.copyFrom !== undefined
+    && readDeploymentReviewedChildV1(authorization.binding, reviewedChild, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1)?.roleOperand !== undefined;
   const rolloutRecovery = reviewedChild.role === DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1;
   const childAuthorization: ExternalActionExecutionAuthorizationV1 = { ...authorization };
   Object.defineProperties(proof, {
@@ -408,7 +418,7 @@ function attachReviewedChildHttpProjection(context: ActionExecutorContext, child
         // spending its deploy intent) keeps its effect: Home binds the root's
         // candidate publication to that operation and its reviewed role, never to the root.
         // These bindings children also read the content they are preparing under their own reviewed role.
-        if (!proof.envelope && !spendsRootOperation && !rolloutRecovery && !readsUnderBindingsChild && request.effectActionId === proof.qualifiedActionId
+        if (!proof.envelope && !spendsRootOperation && !rolloutRecovery && !readsUnderBindingsChild && !copyDataLink && request.effectActionId === proof.qualifiedActionId
           && request.method.toUpperCase() === 'GET'
           && (await import('../actionSpecs.js')).getActionSpec(proof.qualifiedActionId as ActionId).sideEffectClass === 'write')
           return http.createRequestHeaders({ ...parentRequest, effectActionId: rootActionId });
@@ -559,6 +569,13 @@ export async function invokeHostReviewedChildV1<T = ActionExecuteResult, TAction
       || readRecord(proofInput).environmentId !== params.environmentId
       || !rolloutRecoveryDigest)) return reviewedChildScopeDenied('child_mismatch');
   const callerProof = readProof(context, parent.actionId, parentInput);
+  const round = readRecord(readRecord(proofInput).reviewRound);
+  const reviewWorkflow = parent.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+    && callerProof?.operation?.parent.actionId === REVIEW_START_ACTION_ID_V1
+    ? readLimitedTokenReviewWorkflowV1(binding) : undefined;
+  const ownReviewRecord = reviewWorkflow !== undefined && readRecord(parentInput).runId === reviewWorkflow.runId
+    && isReviewRecordStepActionIdV1(qualifiedActionId)
+    && round.roundOrdinal === 1 && round.reviewId === reviewWorkflow.reviewId;
   const parentProof = callerProof?.operation?.[deploymentRoleChild] === true
     && (!binding || binding.actionId === callerProof.rootActionId) ? callerProof : undefined;
   const admittedParent = readHostAdmittedReviewedParentV1(context.hostReviewedChild);
@@ -594,7 +611,7 @@ export async function invokeHostReviewedChildV1<T = ActionExecuteResult, TAction
         return reviewedChildScopeDenied('child_mismatch');
     }
   }
-  const rootActionId = parentProof?.rootActionId ?? parent.actionId;
+  const rootActionId = parentProof?.rootActionId ?? (ownReviewRecord ? REVIEW_START_ACTION_ID_V1 : parent.actionId);
   const reviewedChild = reviewAdmitted && binding?.actionId === rootActionId
     ? createReviewedChildProof(qualifiedActionId, child.role, proofInput, rootActionId,
       parentProof?.reviewedChild?.deploymentNativeAdmission ?? binding?.deploymentNativeAdmission, params.environmentId,
@@ -602,7 +619,7 @@ export async function invokeHostReviewedChildV1<T = ActionExecuteResult, TAction
   const proof: ChildProof = {
     rootActionId, role: child.role, qualifiedActionId, input: proofInput,
     ...(params.workflowOnceScheduleConsent ? { workflowOnceScheduleConsent: params.workflowOnceScheduleConsent } : {}),
-    ...(parentProof ? { parentProof } : {}),
+    ...(parentProof || ownReviewRecord ? { parentProof: parentProof ?? callerProof ?? undefined } : {}),
     ...(reviewedChild ? { reviewedChild } : {}),
     ...(environmentApprovalScope ? { environmentApprovalScope } : {}),
     ...(context.signal ? { signal: context.signal } : {}),

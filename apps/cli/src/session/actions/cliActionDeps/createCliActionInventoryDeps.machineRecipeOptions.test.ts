@@ -309,7 +309,7 @@ it('submits primitive package fields from the actual published chosen recipe wit
     for (const [manager, identity] of [
         ['apt', { name: 'jq', version: '1.7.1-1' }],
         ['brew', { name: 'google-chrome', kind: 'cask' }],
-        ['winget', { name: 'Google.Chrome' }],
+        ['winget', { name: 'Google.Chrome', source: 'winget' }],
     ] as const) {
         let input: Record<string, unknown> = writeInputPath({}, 'package.manager', manager);
         for (const [key, value] of Object.entries(identity)) input = writeInputPath(input, `package.${manager}.${key}`, value);

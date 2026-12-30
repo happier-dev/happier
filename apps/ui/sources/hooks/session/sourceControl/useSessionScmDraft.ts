@@ -1,5 +1,7 @@
 import * as React from 'react';
 
+import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import {
     getSessionDraftSnapshot,
@@ -10,6 +12,18 @@ import {
     type SessionScmPullRequestDraftV1,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
+type PullRequestCheckout = Readonly<{
+    repo: Pick<ScmWorkingSnapshot['repo'], 'rootPath'>;
+    branch: Pick<ScmWorkingSnapshot['branch'], 'detached' | 'head' | 'headOid'>;
+}>;
+
+function pullRequestDraftKey(snapshot: PullRequestCheckout | null | undefined): string | null {
+    if (!snapshot?.repo.rootPath) return null;
+    const { branch, repo } = snapshot;
+    return JSON.stringify([repo.rootPath, branch.detached ? 'detached' : 'branch',
+        branch.detached ? branch.headOid ?? null : branch.head]);
+}
+
 const EMPTY: SessionScmDraft = Object.freeze({ commitMessage: '', pullRequest: null });
 
 /**
@@ -17,12 +31,19 @@ const EMPTY: SessionScmDraft = Object.freeze({ commitMessage: '', pullRequest: n
  * owner so every placement of a form — the sidebar, a Details pane, another device — reads and writes the same
  * value. `available` is false while the Home's account is not bound; writes are then dropped, never rerouted.
  */
-export function useSessionScmDraft(input: Readonly<{ sessionId: string; serverId?: string | null }>): Readonly<{
+export function useSessionScmDraft(input: Readonly<{
+    sessionId: string;
+    serverId?: string | null;
+    snapshot?: PullRequestCheckout | null;
+}>): Readonly<{
+    pullRequestKey: string | null;
     available: boolean;
+    scope: ServerAccountScope | null;
     draft: SessionScmDraft;
     setCommitMessage: (value: string) => void;
     setPullRequest: (value: SessionScmPullRequestDraftV1 | null | ((current: SessionScmPullRequestDraftV1 | null) => SessionScmPullRequestDraftV1 | null)) => void;
 }> {
+    const key = pullRequestDraftKey(input.snapshot);
     const binding = useServerCredentialAccountScopeBinding(input.serverId).binding;
     const scope = binding?.isCurrent() ? binding.scope : null;
     const address = React.useMemo(() => ({ kind: 'session' as const, sessionId: input.sessionId }), [input.sessionId]);
@@ -30,20 +51,20 @@ export function useSessionScmDraft(input: Readonly<{ sessionId: string; serverId
         (listener: () => void) => (scope ? subscribeSessionDraft(scope, address, listener) : () => undefined),
         [address, scope],
     );
-    const lastRef = React.useRef<{ document: unknown; draft: SessionScmDraft }>({ document: null, draft: EMPTY });
+    const lastRef = React.useRef<{ document: unknown; key: string | null; draft: SessionScmDraft }>({ document: null, key: null, draft: EMPTY });
     const read = React.useCallback((): SessionScmDraft => {
         if (!scope) return EMPTY;
         const document = getSessionDraftSnapshot(scope, address)?.document ?? null;
-        if (lastRef.current.document === document) return lastRef.current.draft;
-        const next = readSessionScmDraftFromDraft(document);
+        if (lastRef.current.document === document && lastRef.current.key === key) return lastRef.current.draft;
+        const next = readSessionScmDraftFromDraft(document, key);
         const previous = lastRef.current.draft;
         // Keep the reference while the values are equal, so unrelated composer edits do not re-render the form.
         const draft = previous.commitMessage === next.commitMessage && samePullRequest(previous.pullRequest, next.pullRequest)
             ? previous
             : next;
-        lastRef.current = { document, draft };
+        lastRef.current = { document, key, draft };
         return draft;
-    }, [address, scope]);
+    }, [address, key, scope]);
     const draft = React.useSyncExternalStore(subscribe, read, read);
 
     const setCommitMessage = React.useCallback((value: string) => {
@@ -51,16 +72,16 @@ export function useSessionScmDraft(input: Readonly<{ sessionId: string; serverId
         writeExistingSessionDraft({ scope, sessionId: address.sessionId, patch: { scmCommitMessageV1: value } });
     }, [address.sessionId, scope]);
     const setPullRequest = React.useCallback((value: SessionScmPullRequestDraftV1 | null | ((current: SessionScmPullRequestDraftV1 | null) => SessionScmPullRequestDraftV1 | null)) => {
-        if (!scope) return;
-        const current = readSessionScmDraftFromDraft(getSessionDraftSnapshot(scope, address)?.document).pullRequest;
+        if (!scope || key === null) return;
+        const current = readSessionScmDraftFromDraft(getSessionDraftSnapshot(scope, address)?.document, key).pullRequest;
         const next = typeof value === 'function' ? value(current) : value;
         if (current === next) return;
-        writeExistingSessionDraft({ scope, sessionId: address.sessionId, patch: { scmPullRequestV1: next } });
-    }, [address, scope]);
+        writeExistingSessionDraft({ scope, sessionId: address.sessionId, patch: { scmPullRequestV1: { key, value: next } } });
+    }, [address, key, scope]);
 
     return React.useMemo(
-        () => ({ available: scope !== null, draft, setCommitMessage, setPullRequest }),
-        [draft, scope, setCommitMessage, setPullRequest],
+        () => ({ available: scope !== null, scope, draft, setCommitMessage, setPullRequest, pullRequestKey: key }),
+        [draft, key, scope, setCommitMessage, setPullRequest],
     );
 }
 

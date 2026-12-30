@@ -168,7 +168,7 @@ describe('profile-scoped passkey activation', () => {
     const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger: () => {} });
     registerDaemonBrowserControlHandler(rpc, { browserControl: routes });
     const open = (viewId: string) => routes.dispatchCommand({ ...view, viewId, kind: 'openView', commandId: `open-${viewId}`,
-      platform: 'web', target: { kind: 'externalUrl', targetId: 'external', url: 'https://example.com/' } });
+      platform: 'web', focus: true, target: { kind: 'externalUrl', targetId: 'external', url: 'https://example.com/' } });
     try {
       await open(view.viewId);
       await open('sibling');

@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { runtimeFetchWithServerReachability } from '@/sync/runtime/connectivity/serverReachabilityRuntimeFetch';
 import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
 import { runtimeFetch } from '@/utils/system/runtimeFetch';
@@ -41,7 +42,7 @@ type ScopedServerAccountRequestContext = Extract<
     { scope: 'scoped' }
 >;
 
-export type ServerAccountRequestOptions = Readonly<Pick<ServerFetchOptions, 'onIssued' | 'retry' | 'recoveryRead' | 'timeoutMs' | 'requestOrigin' | 'requestTraceId'>>;
+export type ServerAccountRequestOptions = Readonly<Pick<ServerFetchOptions, 'onIssued' | 'retry' | 'requireBearer' | 'recoveryRead' | 'timeoutMs' | 'requestOrigin' | 'requestTraceId'>>;
 export type ServerAccountResponseRequest = ServerResponseRequest<ServerAccountRequestOptions>;
 type RawServerAccountRequest = (path: string, init?: RequestInit, options?: ServerAccountRequestOptions) => Promise<Response>;
 
@@ -175,7 +176,7 @@ export function createServerRequestWithServerScope(params: Readonly<{
             // returned Response without racing tunnel teardown.
             return await bufferResponse(response);
         } finally {
-            if (context.scope === 'scoped') await context.release?.();
+            if (context.scope === 'scoped') await releaseCompletedServerRequest(context);
         }
     };
     const explicitServerId = params.serverId?.trim();
@@ -213,7 +214,7 @@ export async function captureServerRequestAuthorityForServerAccountScope(params:
     }
     const resolvedScope = createServerAccountScope(context.targetServerId, context.targetAccountId);
     if (!resolvedScope || (params.scope && !areServerAccountScopesEqual(resolvedScope, params.scope))) {
-        await context.release?.();
+        await releaseCompletedServerRequest(context);
         throw new Error('Account-scoped request authenticated account does not match requested scope');
     }
     // Release ownership must survive a rejection: coalesce concurrent callers,
@@ -270,7 +271,7 @@ export async function runWithServerRequestAuthorityForServerAccountScope<TResult
     try {
         return await operation(authority);
     } finally {
-        await authority.release();
+        await releaseCompletedServerRequest(authority);
     }
 }
 

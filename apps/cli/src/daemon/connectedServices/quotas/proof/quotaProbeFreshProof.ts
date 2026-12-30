@@ -2,6 +2,7 @@ import type {
     ConnectedServiceId,
     ConnectedServiceQuotaSnapshotV1,
 } from '@happier-dev/protocol';
+import { readConnectedServiceQuotaMeterExhaustion } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
 import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
 import { normalizeConnectedServiceAuthGroupQuotaMeter } from '../../accountGroups/quotas/projection';
 import { selectEffectiveQuotaMeter } from '../normalization';
@@ -84,6 +85,7 @@ export function resolveQuotaProbeFreshProof(input: Readonly<{
     expectedAppliedIdentity: QuotaProbeAppliedIdentity | null;
     snapshotAppliedIdentity: QuotaProbeAppliedIdentity | null;
     snapshot: ConnectedServiceQuotaSnapshotV1;
+    ordinaryUsageAllowed?: boolean;
 }>): QuotaProbeFreshProofResult {
     if (input.snapshot.serviceId !== input.serviceId) {
         return { status: 'no_proof', reason: 'service_mismatch' };
@@ -108,13 +110,19 @@ export function resolveQuotaProbeFreshProof(input: Readonly<{
     if (!isConnectedServiceQuotaObservationFresh({ observedAtMs: fetchedAt, nowMs, maxAgeMs: input.snapshot.staleAfterMs })) {
         return { status: 'no_proof', reason: 'stale_snapshot' };
     }
-    const meters = input.snapshot.meters.map(normalizeConnectedServiceAuthGroupQuotaMeter);
+    if (input.ordinaryUsageAllowed === false) return { status: 'no_proof', reason: 'snapshot_exhausted' };
+    if (input.ordinaryUsageAllowed === true) return { status: 'proof', proofKind: 'quota_probe_fresh' };
+
+    const meters = input.snapshot.meters.map((meter) => {
+        const normalized = normalizeConnectedServiceAuthGroupQuotaMeter(meter);
+        return { ...normalized, isExhausted: readConnectedServiceQuotaMeterExhaustion({ ...meter, remainingPct: normalized.remainingPct }) };
+    });
     if (meters.length > 0 && meters.every((meter) => !meter.applicable)) {
         return { status: 'no_proof', reason: 'snapshot_unavailable' };
     }
     const effective = selectEffectiveQuotaMeter(meters);
     if (!effective) return { status: 'no_proof', reason: 'no_reliable_quota_meter' };
-    if (effective.remainingPct !== null && effective.remainingPct <= 0) {
+    if (effective.isExhausted === true) {
         return { status: 'no_proof', reason: 'snapshot_exhausted' };
     }
     return { status: 'proof', proofKind: 'quota_probe_fresh' };

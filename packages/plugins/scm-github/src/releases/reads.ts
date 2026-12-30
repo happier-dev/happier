@@ -85,7 +85,7 @@ export function createGithubReleaseReadsV1(options: Readonly<{
         transport: typeof options.invoke = options.invoke): Promise<ReadResult<K>> {
         if (retired || signal?.aborted) return unavailable('github_release_scope_retired') as ReadResult<K>;
         const cell = cellFor(operation, input);
-        if (!cell.pending) {
+        if (!cell.pending || cell.controller?.signal.aborted) {
             const controller = new AbortController(); cell.controller = controller;
             const pending = produce(operation, input, cell, controller, transport); cell.pending = pending;
             void pending.then(() => { if (cell.pending === pending) { cell.pending = undefined; cell.controller = undefined; } });

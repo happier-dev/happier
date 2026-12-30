@@ -15,10 +15,11 @@ import {
   BrowserRecordingRetentionClassV1Schema,
 } from '../../../browser/recording/kinds.js';
 import { BrowserViewTargetKindV1Schema } from '../../../browser/target/kinds.js';
+import { knownValues } from './knownValues.js';
 
 export const BrowserViewTargetCapabilitiesSchema = lazyZodSchema(() => z.object({
     enabled: z._default(z.optional(z.boolean()), false),
-    supportedTargetKinds: z._default(z.optional(z.array(BrowserViewTargetKindV1Schema)), []),
+    supportedTargetKinds: z._default(z.optional(knownValues(BrowserViewTargetKindV1Schema)), []),
     iframeAvailable: z._default(z.optional(z.boolean()), false),
     webViewAvailable: z._default(z.optional(z.boolean()), false),
     streamedSurfaceAvailable: z._default(z.optional(z.boolean()), false),
@@ -37,8 +38,8 @@ export const DEFAULT_BROWSER_VIEW_TARGET_CAPABILITIES: BrowserViewTargetCapabili
 
 export const BrowserInternalCapabilitiesSchema = lazyZodSchema(() => z.object({
     enabled: z._default(z.optional(z.boolean()), false),
-    supportedStorageModes: z._default(z.optional(z.array(z.enum(['ephemeral', 'session', 'user', 'plugin']))), []),
-    supportedPermissionKinds: z._default(z.optional(z.array(BrowserPermissionKindV1Schema)), []),
+    supportedStorageModes: z._default(z.optional(knownValues(z.enum(['ephemeral', 'session', 'user', 'plugin']))), []),
+    supportedPermissionKinds: z._default(z.optional(knownValues(BrowserPermissionKindV1Schema)), []),
     disabledReasons: z._default(z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))), []),
   }));
 export type BrowserInternalCapabilities = z.infer<typeof BrowserInternalCapabilitiesSchema>;
@@ -85,9 +86,9 @@ const BrowserCaptureAvailabilitySchema = lazyZodSchema(() => z.enum(['unavailabl
 export const BrowserDiagnosticsCapabilitiesSchema = lazyZodSchema(() => z.object({
     enabled: z._default(z.optional(z.boolean()), false),
     available: z._default(z.optional(z.boolean()), false),
-    supportedFamilies: z._default(z.optional(z.array(BrowserDiagnosticFamilyV1Schema)), []),
-    supportedFidelities: z._default(z.optional(z.array(BrowserDiagnosticFidelityV1Schema)), []),
-    supportedAdapterKinds: z._default(z.optional(z.array(BrowserSemanticAdapterKindV1Schema)), []),
+    supportedFamilies: z._default(z.optional(knownValues(BrowserDiagnosticFamilyV1Schema)), []),
+    supportedFidelities: z._default(z.optional(knownValues(BrowserDiagnosticFidelityV1Schema)), []),
+    supportedAdapterKinds: z._default(z.optional(knownValues(BrowserSemanticAdapterKindV1Schema)), []),
     retention: z._default(z.optional(BrowserDiagnosticsRetentionCapabilitiesSchema), DEFAULT_BROWSER_DIAGNOSTICS_RETENTION_CAPABILITIES),
     bodyCapture: z._default(z.optional(BrowserCaptureAvailabilitySchema), 'unavailable'),
     payloadCapture: z._default(z.optional(BrowserCaptureAvailabilitySchema), 'unavailable'),
@@ -132,8 +133,8 @@ export const DEFAULT_BROWSER_CONTEXT_TEXT_CAPABILITIES: BrowserContextTextCapabi
 export const BrowserContextCapabilitiesSchema = lazyZodSchema(() => z.object({
     enabled: z._default(z.optional(z.boolean()), false),
     available: z._default(z.optional(z.boolean()), false),
-    supportedContextKinds: z._default(z.optional(z.array(BrowserContextKindV1Schema)), []),
-    supportedAdapterKinds: z._default(z.optional(z.array(BrowserSemanticAdapterKindV1Schema)), []),
+    supportedContextKinds: z._default(z.optional(knownValues(BrowserContextKindV1Schema)), []),
+    supportedAdapterKinds: z._default(z.optional(knownValues(BrowserSemanticAdapterKindV1Schema)), []),
     screenshot: z._default(z.optional(BrowserContextScreenshotCapabilitiesSchema), DEFAULT_BROWSER_CONTEXT_SCREENSHOT_CAPABILITIES),
     text: z._default(z.optional(BrowserContextTextCapabilitiesSchema), DEFAULT_BROWSER_CONTEXT_TEXT_CAPABILITIES),
     disabledReasons: z._default(z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))), []),
@@ -209,9 +210,9 @@ export const DEFAULT_BROWSER_AUTOMATION_EVAL_CAPABILITIES: BrowserAutomationEval
 export const BrowserAutomationCapabilitiesSchema = lazyZodSchema(() => z.object({
     enabled: z._default(z.optional(z.boolean()), false),
     available: z._default(z.optional(z.boolean()), false),
-    supportedActions: z._default(z.optional(z.array(BrowserAutomationActionKindCapabilitiesSchema)), []),
-    supportedFidelities: z._default(z.optional(z.array(BrowserAutomationFidelityCapabilitiesSchema)), []),
-    supportedAdapterKinds: z._default(z.optional(z.array(BrowserSemanticAdapterKindV1Schema)), []),
+    supportedActions: z._default(z.optional(knownValues(BrowserAutomationActionKindCapabilitiesSchema)), []),
+    supportedFidelities: z._default(z.optional(knownValues(BrowserAutomationFidelityCapabilitiesSchema)), []),
+    supportedAdapterKinds: z._default(z.optional(knownValues(BrowserSemanticAdapterKindV1Schema)), []),
     maxActionTimeoutMs: z._default(z.optional(z.number().check(z.int(), z.positive())), 15_000),
     timeline: z._default(z.optional(BrowserAutomationTimelineCapabilitiesSchema), DEFAULT_BROWSER_AUTOMATION_TIMELINE_CAPABILITIES),
     injectedPage: z._default(z.optional(BrowserAutomationInjectedPageCapabilitiesSchema), DEFAULT_BROWSER_AUTOMATION_INJECTED_PAGE_CAPABILITIES),
@@ -237,14 +238,14 @@ export const BrowserRecordingCapabilitiesSchema = lazyZodSchema(() => z.object({
     enabled: z._default(z.optional(z.boolean()), false),
     attachmentsEnabled: z._default(z.optional(z.boolean()), false),
     available: z._default(z.optional(z.boolean()), false),
-    supportedCaptureKinds: z._default(z.optional(z.array(BrowserRecordingCaptureKindV1Schema)), []),
+    supportedCaptureKinds: z._default(z.optional(knownValues(BrowserRecordingCaptureKindV1Schema)), []),
     supportedMimeTypes: z._default(z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))), []),
-    supportedAdapterKinds: z._default(z.optional(z.array(BrowserSemanticAdapterKindV1Schema)), []),
+    supportedAdapterKinds: z._default(z.optional(knownValues(BrowserSemanticAdapterKindV1Schema)), []),
     maxFps: z._default(z.optional(z.number().check(z.positive())), 12),
     audioSupported: z._default(z.optional(z.boolean()), false),
     cursorOverlaySupported: z._default(z.optional(z.boolean()), false),
     actionTimelineChaptersSupported: z._default(z.optional(z.boolean()), false),
-    supportedRetentionClasses: z._default(z.optional(z.array(BrowserRecordingRetentionClassV1Schema)), []),
+    supportedRetentionClasses: z._default(z.optional(knownValues(BrowserRecordingRetentionClassV1Schema)), []),
     disabledReasons: z._default(z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))), []),
     policyDeniedReasons: z._default(z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))), []),
   }));
@@ -271,7 +272,10 @@ export const BrowserCapabilitiesSchema = lazyZodSchema(() => z
     viewTargets: z._default(z.optional(BrowserViewTargetCapabilitiesSchema), DEFAULT_BROWSER_VIEW_TARGET_CAPABILITIES),
     internal: z._default(z.optional(BrowserInternalCapabilitiesSchema), DEFAULT_BROWSER_INTERNAL_CAPABILITIES),
     sidecar: z._default(z.optional(BrowserSidecarCapabilitiesSchema), DEFAULT_BROWSER_SIDECAR_CAPABILITIES),
-    diagnostics: z._default(z.optional(BrowserDiagnosticsCapabilitiesSchema), DEFAULT_BROWSER_DIAGNOSTICS_CAPABILITIES),
+    diagnostics: z.catch(
+      z._default(z.optional(BrowserDiagnosticsCapabilitiesSchema), DEFAULT_BROWSER_DIAGNOSTICS_CAPABILITIES),
+      DEFAULT_BROWSER_DIAGNOSTICS_CAPABILITIES,
+    ),
     context: z._default(z.optional(BrowserContextCapabilitiesSchema), DEFAULT_BROWSER_CONTEXT_CAPABILITIES),
     automation: z._default(z.optional(BrowserAutomationCapabilitiesSchema), DEFAULT_BROWSER_AUTOMATION_CAPABILITIES),
     recording: z._default(z.optional(BrowserRecordingCapabilitiesSchema), DEFAULT_BROWSER_RECORDING_CAPABILITIES),

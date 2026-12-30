@@ -5,6 +5,7 @@ export const SESSION_STATE_FIELD_IDS = [
   'intent.role',
   'intent.sessionRoles',
   'intent.memoryEnabled',
+  'intent.workCapacityLimit',
   'intent.approvalProfileId',
   'intent.voicePreference',
   'intent.templateDraftRef',

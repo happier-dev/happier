@@ -1,9 +1,7 @@
-import type { Socket } from 'socket.io-client';
 import { applyCliActionAutomationUpdateV1, reconnectCliActionAutomationsV1 } from '@/api/actionAutomations';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { sessionSignInToken } from '@/api/client/sessionSignInToken';
 
-import { createSessionScopedSocket, createSessionScopedSocketConnection, createUserScopedSocketConnection } from '@/api/session/sockets';
+import { createSessionScopedSocketConnection, createUserScopedSocketConnection } from '@/api/session/sockets';
 import { acquireSharedUserScopedSocket } from '@/session/transport/rpc/withUserScopedRpcSocket';
 import { createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY, readManagedConnectionFailureError } from '@happier-dev/connection-supervisor';
 import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
@@ -387,6 +385,7 @@ function createCliIdleSocketObserver(params: Readonly<{
   token: string;
   sessionId: string;
   scope?: 'user';
+  signal?: AbortSignal;
   ctx: SessionEncryptionContext | null;
   sessionEncryptionMode: SessionStoredContentEncryptionMode;
   resolveAuthorizationHeaders?: Parameters<typeof fetchSessionById>[0]['resolveAuthorizationHeaders'];
@@ -407,10 +406,12 @@ function createCliIdleSocketObserver(params: Readonly<{
     observe,
     readSnapshot: async () => {
       const projection = await fetchSessionById({
-        reason: 'reconnect', token: params.token, sessionId: params.sessionId,
+        reason: 'reconnect', token: params.token, sessionId: params.sessionId, signal: params.signal,
         ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
       });
-      return projection ? { projection, agentState: open(typeof projection.agentState === 'string' ? projection.agentState : null) } : null;
+      return projection
+        ? { projection, agentState: open(typeof projection.agentState === 'string' ? projection.agentState : null) }
+        : 'session_not_found' as const;
     },
   };
 }
@@ -423,78 +424,58 @@ export async function readLatestAgentStateSummaryViaSocket(params: Readonly<{
   timeoutMs: number;
   onAgentStateObserved?: (value: unknown, observedAtMs: number) => void;
 }>): Promise<AgentStateSummary | null> {
-  const token = await sessionSignInToken(params.token, resolveServerHttpBaseUrl);
-  const socket = createSessionScopedSocket({ token, sessionId: params.sessionId }) as unknown as Socket;
+  const { socket, transport } = createSessionScopedSocketConnection({ token: params.token, sessionId: params.sessionId });
   const timeoutMs = Math.max(1, Math.trunc(params.timeoutMs));
 
-  const result = await new Promise<AgentStateSummary | null>((resolve, reject) => {
-    let settled = false;
+  try {
+    return await new Promise<AgentStateSummary | null>((resolve, reject) => {
+      const timer = setTimeout(() => resolve(null), timeoutMs);
 
-    const cleanup = () => {
-      if (settled) return;
-      settled = true;
-      try {
-        socket.off('update', onUpdate as any);
-        socket.off('connect_error', onConnectError as any);
-      } catch {
-        // ignore
-      }
-      try {
-        socket.disconnect();
-        socket.close();
-      } catch {
-        // ignore
-      }
-    };
+      const onUpdate = (raw: unknown) => {
+        const parsed = UpdateContainerSchema.safeParse(raw);
+        if (!parsed.success) return;
+        const update: UpdateContainer = parsed.data;
 
-    const timer = setTimeout(() => {
-      cleanup();
-      resolve(null);
-    }, timeoutMs);
+        if (update.body?.t !== 'update-session') return;
+        const body = update.body;
+        if (String(body.id ?? '') !== params.sessionId) return;
 
-    const onConnectError = (err: any) => {
-      clearTimeout(timer);
-      cleanup();
-      reject(err instanceof Error ? err : new Error(String(err)));
-    };
+        const agentStateCiphertext = body.agentState?.value;
+        if (typeof agentStateCiphertext !== 'string' || agentStateCiphertext.trim().length === 0) return;
 
-    const onUpdate = (raw: unknown) => {
-      const parsed = UpdateContainerSchema.safeParse(raw);
-      if (!parsed.success) return;
-      const update: UpdateContainer = parsed.data;
+        try {
+          const decrypted = params.sessionEncryptionMode === 'plain'
+            ? JSON.parse(agentStateCiphertext)
+            : params.ctx
+              ? decrypt(
+                  params.ctx.encryptionKey,
+                  params.ctx.encryptionVariant,
+                  decodeBase64(agentStateCiphertext, 'base64'),
+                )
+              : null;
+          if (decrypted === null) return;
+          const summary = summarizeAgentState(decrypted);
+          params.onAgentStateObserved?.(decrypted, update.createdAt);
+          clearTimeout(timer);
+          socket.off('update', onUpdate);
+          resolve(summary);
+        } catch {
+          return;
+        }
+      };
 
-      if (update.body?.t !== 'update-session') return;
-      const body = update.body;
-      if (String(body.id ?? '') !== params.sessionId) return;
-
-      const agentStateCiphertext = body.agentState?.value;
-      if (typeof agentStateCiphertext !== 'string' || agentStateCiphertext.trim().length === 0) return;
-
-      try {
-        const decrypted = params.sessionEncryptionMode === 'plain'
-          ? JSON.parse(agentStateCiphertext)
-          : params.ctx
-            ? decrypt(
-                params.ctx.encryptionKey,
-                params.ctx.encryptionVariant,
-                decodeBase64(agentStateCiphertext, 'base64'),
-              )
-            : null;
-        if (decrypted === null) return;
-        const summary = summarizeAgentState(decrypted);
-        params.onAgentStateObserved?.(decrypted, update.createdAt);
+      socket.on('update', onUpdate);
+      transport.onDisconnected(event => {
         clearTimeout(timer);
-        cleanup();
-        resolve(summary);
-      } catch {
-        return;
-      }
-    };
-
-    socket.on('connect_error', onConnectError as any);
-    socket.on('update', onUpdate as any);
-    socket.connect();
-  });
-
-  return result;
+        if (event.error) reject(event.error);
+        else resolve(null);
+      });
+      void transport.connect().catch(error => {
+        clearTimeout(timer);
+        reject(error);
+      });
+    });
+  } finally {
+    await transport.destroy().catch(() => process.emitWarning('Failed to release a live Session status connection.'));
+  }
 }

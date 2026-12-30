@@ -19,7 +19,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { findDirectOriginals, readDirectHomeCopies, type DirectOriginal } from '@/sync/domains/session/retention/directHomeCopies';
-import { writeLeavingFootDismissal } from '@/sync/domains/session/retention/leavingFootDismissal';
+import { dismissHomeCopies } from '@/sync/domains/session/retention/leavingFootDismissal';
 import { storage } from '@/sync/domains/state/storage';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
@@ -79,7 +79,8 @@ export function HomeCopiesReview(props: HomeCopiesReviewProps) {
             subtitle: t('keepOrLetGo.homeCopies.subtitle'),
             footer: settled
                 ? <ModalCardFooterActions noteAction={recheck}><RoundButton testID="home-copies-done" title={t('common.done')} onPress={finish} /></ModalCardFooterActions>
-                : <ModalCardFooterActions noteAction={busy ? null : recheck} cancel={{ onPress: onKeep, title: t('keepOrLetGo.homeCopies.keep'), testID: 'home-copies-keep' }}>
+                : <ModalCardFooterActions noteAction={busy ? null : recheck}>
+                    <RoundButton display="secondary" testID="home-copies-keep" title={t('keepOrLetGo.homeCopies.keep')} onPress={onKeep} />
                     {phase === 'ready' ? <RoundButton testID="home-copies-delete-all" display="destructive" disabled={busy || deletable.length === 0} loading={busy}
                         title={t('keepOrLetGo.homeCopies.deleteAll', { count: Math.max(1, deletable.length) })} onPress={() => onDelete(deletable)} /> : null}
                 </ModalCardFooterActions>,
@@ -169,9 +170,9 @@ function HomeCopiesSheet(props: CustomModalInjectedProps & Readonly<{ account: S
         }
     })(), { tag: 'HomeCopiesSheet.delete' }), [account, accountId, mark, serverId]);
     const keep = React.useCallback(() => {
-        writeLeavingFootDismissal(serverId, { homeCopies: true });
+        dismissHomeCopies(account.scope);
         onClose();
-    }, [onClose, serverId]);
+    }, [account, onClose]);
 
     return <HomeCopiesReview setChrome={props.setChrome} onClose={onClose} home={home} phase={phase} copies={copies}
         onRetry={load} onDelete={remove} onKeep={keep} />;

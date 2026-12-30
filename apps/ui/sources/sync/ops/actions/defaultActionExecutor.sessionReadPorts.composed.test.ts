@@ -4,6 +4,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createPlainMachineRowFixture } from "@/dev/testkit/fixtures/machineFixtures";
 import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { publishHomeAccountChange, publishSessionRecordHistorySocketUpdate } from '@/sync/runtime/orchestration/homeAccountChange';
 
 const homes = createHomeGovernanceHarness();
 const network = await installSessionOpsNetworkBoundary();
@@ -79,6 +80,37 @@ it('waits on requester evidence for an idle Session and conceals a foreign Sessi
     expect(await execute('foreign-session')).toMatchObject({ ok: false, errorCode: 'session_not_found', details: { ok: false, code: 'session_not_found' } });
 });
 
+it.each(['account update', 'reconnect'] as const)('settles an active idle wait when deletion is learned by %s', async observedBy => {
+    const serverId = await homes.addHome({ name: 'Idle Home', serverUrl: 'https://session-idle-removal.test',
+        accountId: 'reader', currentAccount: true, accountEncryptionMode: 'plain' });
+    const sessionId = 'deleted-session';
+    const sessionRequest = `GET /v2/sessions/${sessionId}`;
+    const response = createPlainSessionByIdResponseFixture(createSessionFixture({
+        id: sessionId, active: true, encryptionMode: 'plain', access: createSessionAccessFixture('owner'),
+        agentState: { controlledByUser: false, requests: {} },
+    }));
+    homes.answer(serverId, sessionRequest, { body: { session: {
+        ...response.session, latestTurnStatus: 'in_progress', pendingCount: 0,
+        pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
+    } } });
+    homes.answer(serverId, `GET /v1/sessions/${sessionId}/messages`, { body: {
+        messages: [], hasMore: false, activity: { latestTurnStatus: 'in_progress',
+            pendingCount: 0, pendingBlockedCount: 0, pendingBlockedNoEffectCount: 0,
+            pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0 },
+    } });
+    const pending = createDefaultActionExecutor().execute('session.wait.idle', { sessionId, timeoutSeconds: 1 },
+        { surface: 'ui', serverId, expectedAccountId: 'reader' });
+    await vi.waitFor(() => expect(network.socketBoundaries.some(socket => socket.listeners.get('update')?.size)).toBe(true),
+        { timeout: 750 });
+    if (observedBy === 'account update') {
+        publishSessionRecordHistorySocketUpdate(serverId, 'reader', { t: 'delete-session', sid: sessionId });
+    } else {
+        homes.answer(serverId, sessionRequest, { status: 404, body: { error: 'Session not found' } });
+        publishHomeAccountChange(serverId, undefined, { source: 'connected', changesCatchUp: true });
+    }
+    expect(await pending).toMatchObject({ ok: false, errorCode: 'session_not_found', details: { ok: false, code: 'session_not_found' } });
+});
+
 it('projects the Machine preview and preserves the Machine refusal', async () => {
     const serverId = await homes.addHome({ name: 'Preview Home', serverUrl: 'https://spawn-preview.test',
         accountId: 'reader', currentAccount: true, accountEncryptionMode: 'plain' });
@@ -100,4 +132,48 @@ it('projects the Machine preview and preserves the Machine refusal', async () =>
     }] } });
     network.setRpcAckResponder(async () => ({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, error: 'Access denied' }));
     expect(await execute()).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+});
+
+it.each([
+    { reply: { ok: true, builtIn: [], managed: [], detected: [] },
+      direct: { ok: true, result: { ok: true, items: [] } }, options: { ok: true, result: { options: [] } } },
+    { reply: { ok: false, errorCode: 'preparation_pending', reason: 'project_association_unavailable', error: 'Project association unavailable' },
+      direct: { ok: false, errorCode: 'project_association_unavailable', details: { status: 'preparation_pending' } },
+      options: { ok: false, errorCode: 'project_association_unavailable', details: { status: 'preparation_pending' } } },
+    { reply: { ok: false, errorCode: 'internal_error', error: 'Preview service unavailable' },
+      direct: { ok: false, errorCode: 'internal_error', error: 'Preview service unavailable' },
+      options: { ok: false, errorCode: 'internal_error', error: 'Preview service unavailable' } },
+])('preserves the addressed Home’s MCP preview result through both Actions ($reply)', async ({ reply, direct, options }) => {
+    await homes.addHome({ name: 'Focused Home', serverUrl: 'https://focused.test',
+        accountId: 'different-reader', currentAccount: true, accountEncryptionMode: 'plain' });
+    const serverId = await homes.addHome({ name: 'Preview Home', serverUrl: 'https://preview-result.test',
+        accountId: 'reader', currentAccount: false, accountEncryptionMode: 'plain' });
+    const machineId = 'preview-machine';
+    homes.answer(serverId, `/v1/machines/${machineId}`, {
+        body: { machine: createPlainMachineRowFixture({ id: machineId, accountId: 'reader' }) },
+    });
+    network.respond(RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, reply);
+    const executor = createDefaultActionExecutor();
+    const context = { surface: 'ui', serverId, expectedAccountId: 'reader' } as const;
+    const input = { machineId, agentId: 'codex', directory: '/workspace' };
+    const results = await Promise.all([
+        executor.execute('sessions.spawn.mcp_servers.preview', input, context),
+        executor.execute('action.options.resolve', { optionsSourceId: 'sessions.spawn.mcp_servers.preview', draftInput: input }, context),
+    ]);
+    expect(results).toMatchObject([direct, options]);
+});
+
+it('asks for a Machine when neither the MCP preview nor a Session names one', async () => {
+    const serverId = await homes.addHome({ name: 'Preview Home', serverUrl: 'https://preview-target.test',
+        accountId: 'reader', currentAccount: true, accountEncryptionMode: 'plain' });
+    network.respond(RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, { ok: true, builtIn: [], managed: [], detected: [] });
+    const executor = createDefaultActionExecutor();
+    const context = { surface: 'ui', serverId, expectedAccountId: 'reader' } as const;
+    const input = { agentId: 'codex', directory: '/workspace' };
+    const calls = network.requests.length;
+    expect(await Promise.all([
+        executor.execute('sessions.spawn.mcp_servers.preview', input, context),
+        executor.execute('action.options.resolve', { optionsSourceId: 'sessions.spawn.mcp_servers.preview', draftInput: input }, context),
+    ])).toMatchObject([{ ok: false, errorCode: 'machine_not_selected' }, { ok: false, errorCode: 'machine_not_selected' }]);
+    expect(network.requests).toHaveLength(calls);
 });

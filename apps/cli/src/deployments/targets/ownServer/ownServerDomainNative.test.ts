@@ -188,6 +188,7 @@ it.each([
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', verify: true, publicListener: true, dns: 'ipv6' },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none' },
     { encryptionMode: 'e2ee', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', ownComputer: true },
+    { encryptionMode: 'e2ee', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', ownComputer: true, legacySavedDomain: true },
     { encryptionMode: 'e2ee', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none' },
     { encryptionMode: 'plain', missingEngine: true, mismatchedEngine: false, cutover: false, connectorRetirement: 'none' },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: true, cutover: false, connectorRetirement: 'none' },
@@ -215,7 +216,7 @@ it.each([
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', publicListener: true, firewall: 'accessRefused' },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', publicListener: true, firewall: 'replaced' },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', collectorTopology: 'boundAdd', repeatedOrdinaryDomain: 'edgeCaddy', firewall: 'closedListener' },
-] as const)('settles captured $encryptionMode Domain custody (cutover: $cutover, missing engine: $missingEngine, mismatched engine: $mismatchedEngine, connector: $connectorRetirement, artifact refusal: $artifactRefusal, diagnostic: $diagnostic, Desktop: $desktop, preview: $preview, public: $publicListener, DNS: $dns, collector topology: $collectorTopology, offer: $offer, repeated ordinary Domain: $repeatedOrdinaryDomain, firewall: $firewall, own computer: $ownComputer)', async scenario => withSocketTempDir(async directory => {
+] as const)('settles captured $encryptionMode Domain custody (cutover: $cutover, missing engine: $missingEngine, mismatched engine: $mismatchedEngine, connector: $connectorRetirement, artifact refusal: $artifactRefusal, diagnostic: $diagnostic, Desktop: $desktop, preview: $preview, public: $publicListener, DNS: $dns, collector topology: $collectorTopology, offer: $offer, repeated ordinary Domain: $repeatedOrdinaryDomain, firewall: $firewall, own computer: $ownComputer, earlier save: $legacySavedDomain)', async scenario => withSocketTempDir(async directory => {
     const { encryptionMode, missingEngine, mismatchedEngine, cutover, connectorRetirement } = scenario;
     const verifying = 'verify' in scenario && scenario.verify;
     const preview = 'preview' in scenario && scenario.preview;
@@ -225,6 +226,7 @@ it.each([
     const offer = 'offer' in scenario && scenario.offer;
     const firewall = 'firewall' in scenario ? scenario.firewall : undefined;
     const ownComputer = 'ownComputer' in scenario && scenario.ownComputer;
+    const legacySavedDomain = 'legacySavedDomain' in scenario && scenario.legacySavedDomain;
     vi.spyOn(os, 'networkInterfaces').mockReturnValue(dns === 'ipv6' || offer ? { eth0: [
         { address: '93.184.216.34', family: 'IPv4', internal: false, netmask: '255.255.255.0', mac: '00:00:00:00:00:00', cidr: '93.184.216.34/24' },
     ] } : {});
@@ -268,21 +270,22 @@ it.each([
     const diagnostic = 'diagnostic' in scenario ? scenario.diagnostic : undefined;
     const socketPath = join(directory, 'admin.sock');
     const configPath = join(directory, 'initial.json');
-    const domain = { ...(dns === 'mismatch'
+    const tunnelId = 'environment-tunnel';
+    const domain = { ...(connectorRetirement === 'none' ? {} : { cloudflarePreparation: { tunnelId, owned: [], dnsOwnership: [] } }), ...(dns === 'mismatch'
         ? { hostname: 'sample.93-184-216-34.sslip.io', addressKind: 'generatedCaddy' as const }
         : { hostname: 'app.example.test' }), target: repeatedOrdinaryDomain ? { service: 'collector', containerPort: 4318 }
         : collectorTopology ? { kind: 'telemetry' as const } : { service: 'web', containerPort: 8080 },
         healthCheck: { path: '/health', expectStatus: 200 } };
     const connectorSubject = { v: 1 as const, kind: 'connectorToken' as const, machineId: 'receiver',
         installationId: 'receiver-installation', provider: { kind: 'builtin' as const, id: 'cloudflareNamed' as const },
-        connectorId: 'environment-tunnel' };
+        connectorId: tunnelId };
     // Fixture Home issued this opaque reference. Native consumers must retain
     // it verbatim, not reconstruct it from caller operands.
     const connector = { tunnelId: connectorSubject.connectorId, networkName: 'environment_default',
         grantRef: machineSecretGrantSubjectKey(connectorSubject),
         connector: { imageRef: 'cloudflare/cloudflared:2026.10.0', version: '2026.10.0' } };
     const tokenPath = '/etc/cloudflared/happier-environment-tunnel.token';
-    const token = 'private-minted-connector-token', unrelated = 'another-environment-token';
+    const token = Buffer.from(JSON.stringify({ a: 'fixture-account', t: tunnelId, s: 'c2VjcmV0' })).toString('base64'), unrelated = 'another-environment-token';
     if (connectorRetirement !== 'none') {
         connectorFs.directory = join(directory, 'cloudflared');
         await mkdir(connectorFs.directory, { mode: 0o700 });
@@ -444,9 +447,13 @@ it.each([
                 ? { ...job.input, ...job.capture.content, expectedRevision: environment.environment.revision,
                     targetLinkId: link.id, expectedTargetLinkRevision: link.revision, requestKey: 'add' }
                 : { ...job.input, expectedRevision: environment.environment.revision, expectedDomainRevision: 3, requestKey: 'remove' } });
+        const isCurrentDomainSave = ownComputer && !legacySavedDomain;
         const resourceKey = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials: fixture.bob, mode: encryptionMode });
-        const encode = (value: unknown) => resourceKey.mode === 'plain' ? encodePlainArtifactStoredContent(value)
-            : encodeBase64(encryptWithDataKey(value, resourceKey.dataKey));
+        const domainKey = isCurrentDomainSave
+            ? await createResourceDataKey({ suite: 'self', purpose: 'artifact', credentials: fixture.bob, mode: encryptionMode })
+            : resourceKey;
+        const encode = (key: typeof resourceKey, value: unknown) => key.mode === 'plain' ? encodePlainArtifactStoredContent(value)
+            : encodeBase64(encryptWithDataKey(value, key.dataKey));
         const content = new Map<string, Readonly<{ kind: string; value: unknown }>>([
             ['domain-content', { kind: 'deployment-domain.v1', value: domain }],
             [environment.environment.contentArtifactId, { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, value: environment.content }],
@@ -476,9 +483,11 @@ it.each([
             artifactReads++;
             const document = content.get(id);
             if (!document) throw new Error('Unexpected private resource read');
+            const key = id === 'domain-content' ? domainKey : resourceKey;
             return { status: 200, data: { id, ownerAccountId: 'bob', access: 'owner', publicAudience: 'none', encryptionMode,
-                dataEncryptionKey: resourceKey.dataEncryptionKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encode({ kind: document.kind, title: 'Domain' }),
-                body: encode({ body: JSON.stringify(document.value) }), headerVersion: 1, bodyVersion: 1,
+                dataEncryptionKey: key.dataEncryptionKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                header: encode(key, { kind: document.kind, title: 'Domain', environmentId: placement.environmentId }),
+                body: encode(key, { body: JSON.stringify(document.value) }), headerVersion: 1, bodyVersion: 1,
                 seq: 1, createdAt: 1, updatedAt: 1 } };
         });
         if (collectorAdd) {
@@ -699,7 +708,8 @@ it.each([
             const signal = new AbortController().signal;
             await machineNativeEffectAdmission.run({ operation: { operationId: 'cutover', kind: 'deploy', signal },
                 keys: [{ kind: 'dockerEngine', dockerEndpoint: 's0-docker-engine' }] }, async context => {
-                const routes = await readRoutes(request, { installationId: placement.installationId, affectedServices: ['web'], context, signal,
+                const routes = await readRoutes(request, { installationId: placement.installationId, affectedServices: ['web'],
+                    environmentOwner: environment.environment.owner, context, signal,
                     docker: { engineId: 's0-docker-engine', async run(args, nativeSignal, inputBytes) {
                         nativeSignal?.throwIfAborted();
                         // The shared Docker executable has no network writer.

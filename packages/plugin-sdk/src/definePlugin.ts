@@ -216,6 +216,8 @@ export type PluginActionExecutionV2 =
         account: Readonly<{ artifactId: string; exportName: string }>;
         /** Retain ordinary UI authoring on an invoking UI host; headless hosts remain portable. */
         invokingUi?: true;
+        /** Uses native HTTP in the App, or the selected Account receiver when invoked in a browser. */
+        requiresNativeHttp?: true;
         /** Account Action inputs requiring the Agent’s invoking App for authoring. */
         agentInvokingUi?: Readonly<{
             when: InputPredicate;
@@ -3152,11 +3154,11 @@ function definePluginImplementation<
     let collectionMigrations: PluginAccountCollectionMigrationRuntimeProjection | undefined;
     const readDaemonDatabases = () => daemonDatabases ??= normalizePluginDaemonDatabaseRuntimeProjection(
         authorInput.daemonDatabases,
-        readManifest().contributes.daemonDatabases ?? [],
+        manifest?.contributes.daemonDatabases ?? DAEMON_DATABASES_ADAPTER.project(authorInput).daemonDatabases ?? [],
     );
     const readCollectionMigrations = () => collectionMigrations ??= normalizePluginAccountCollectionMigrationRuntimeProjection(
         projectPluginAccountCollectionMigrationRuntimeProjection(authorInput.accountCollections),
-        readManifest().contributes.accountCollections ?? [],
+        manifest?.contributes.accountCollections ?? ACCOUNT_COLLECTIONS_ADAPTER.project(authorInput).accountCollections ?? [],
     );
     const actionContracts = projectActionContracts(capturedInput.id, authorInput.actions) as DefinedPlugin<
         TPluginId,

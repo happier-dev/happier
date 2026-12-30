@@ -1,4 +1,5 @@
 import type { AgentSessionModesService } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { ApprovalInteractionOptions } from '@happier-dev/plugin-sdk/interactions';
 import { describeToolPermissionRefusalV1 } from '@happier-dev/plugin-sdk/interactions';
 import {
     NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
@@ -26,7 +27,12 @@ export type ClaudePermissionEngine = Readonly<{
             signal?: AbortSignal;
             toolUseId?: string | null;
             requireExplicitApproval?: true;
+            nativeSubagentInheritsPlan?: true;
+            allowSessionEditGrant?: false;
             preToolUse?: true;
+            useNativePermissionSuggestions?: true;
+            permissionSuggestions?: readonly unknown[];
+            onPermissionAbort?: () => void;
         }>,
     ): Promise<PermissionResult>;
 }>;
@@ -76,7 +82,7 @@ function resolveRequestId(toolName: string, toolUseId?: string | null, requestId
     return `claude:${toolName}:${Date.now().toString(36)}`;
 }
 
-function isExitPlanModeToolName(toolName: string): boolean {
+export function isExitPlanModeToolName(toolName: string): boolean {
     const normalized = typeof toolName === 'string' ? toolName.trim() : '';
     return normalized === 'ExitPlanMode' || normalized === 'exit_plan_mode';
 }
@@ -88,10 +94,9 @@ function resolveAllowUpdatedPermissions(
     if (Array.isArray(result.updatedPermissions) && result.updatedPermissions.length > 0) {
         return result.updatedPermissions;
     }
-    // Historical responses did not carry the follow-up mode. Native selections
-    // carry their complete setMode effect in the producer-owned offer above.
-    if (!result.nativeChoice && isExitPlanModeToolName(toolName)) {
-        return [{ type: 'setMode', mode: 'default' }];
+    // An approval that names no next mode still ends Claude's plan mode.
+    if (isExitPlanModeToolName(toolName)) {
+        return [{ type: 'setMode', mode: 'default', destination: 'session' }];
     }
     return undefined;
 }
@@ -101,6 +106,7 @@ export function resolveClaudePermissionResult(
     toolName: string,
     input: unknown,
     result: ClaudePermissionDecision,
+    onPermissionAbort?: () => void,
 ): PermissionResult {
     if (result.decision === 'approved' || result.decision === 'approved_for_session'
         || result.decision === 'approved_execpolicy_amendment') {
@@ -108,26 +114,33 @@ export function resolveClaudePermissionResult(
         return { behavior: 'allow', updatedInput: resolveAllowedToolInput(toolName, normalizeToolInput(input), result),
             ...(updatedPermissions ? { updatedPermissions } : {}) };
     }
+    if (result.decision === 'abort' && result.nativeChoice) onPermissionAbort?.();
     return {
         behavior: 'deny',
         message: result.reasonCode
-            ? describeToolPermissionRefusalV1(result.reasonCode) ?? `Permission denied (${result.reasonCode})`
+            ? describeToolPermissionRefusalV1(result.reasonCode) ?? result.rationale ?? `Permission denied (${result.reasonCode})`
             : result.nativeChoice?.feedback || result.rationale || 'Permission denied',
         ...(result.decision === 'abort' ? { interrupt: true } : {}),
     };
 }
 
-/** Native acceptance completes the saved Plan intent without guessing its next permission policy. */
-export async function completeClaudePlanModeBestEffort(ctx: ClaudePermissionContext, toolName: string): Promise<void> {
+/** Complete the saved Plan Mode after Claude accepts the plan. */
+export async function completeClaudePlanModeBestEffort(
+    ctx: Pick<ClaudePermissionContext, 'agentRuntime' | 'logger'>,
+    toolName: string,
+): Promise<void> {
     if (!isExitPlanModeToolName(toolName)) return;
+    const modeId = 'plan';
     try {
         const modes = ctx.agentRuntime?.modes;
-        if (!modes?.complete) throw new Error('claude_native_plan_completion_unavailable');
-        await modes.complete({ modeId: 'plan' });
+        if (!modes?.complete) {
+            throw new Error('claude_native_plan_completion_unavailable');
+        }
+        await modes.complete({ modeId });
     } catch (error) {
         if (!ctx.logger) throw error;
-        ctx.logger.warn('[Claude] accepted native Plan completion could not update the saved mode', {
-            error: error instanceof Error ? error.message : String(error),
+        ctx.logger.warn('[Claude] accepted native mode completion could not update the saved mode', {
+            modeId, error: error instanceof Error ? error.message : String(error),
         });
     }
 }
@@ -142,7 +155,18 @@ export function createClaudePermissionEngine(ctx: ClaudePermissionContext): Clau
             const requestId = resolveRequestId(toolName, options.toolUseId, options.requestId);
             const requireExplicitApproval = options.requireExplicitApproval === true
                 && !isAskUserQuestionToolName(toolName);
-            const allowSessionPersistence = !requireExplicitApproval;
+            // Claude always requires an answer to a plan. That answer still chooses the next Mode.
+            const onceOnly = requireExplicitApproval && !isExitPlanModeToolName(toolName);
+            const choiceInput = {
+                requestId,
+                toolName,
+                toolInput: publishedInput,
+                allowSessionPersistence: !onceOnly,
+                allowSessionEditGrant: options.allowSessionEditGrant !== false,
+            };
+            const buildNativeChoices: NonNullable<ApprovalInteractionOptions['buildNativeChoices']> = ({ mcpTool }) =>
+                buildClaudePermissionChoices({ ...choiceInput, mcpTool });
+            if (options.preToolUse) buildNativeChoices.acceptsListedToolApproval = true;
             const result = await ctx.sessions.current.permissions.requestDecision({
                 provider: 'claude',
                 requestId,
@@ -151,15 +175,11 @@ export function createClaudePermissionEngine(ctx: ClaudePermissionContext): Clau
                 input: publishedInput,
                 ...(requireExplicitApproval ? {
                     requireExplicitApproval: true,
-                    source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
+                    ...(onceOnly ? { source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } : {}),
                 } : {}),
-                ...(!isAskUserQuestionToolName(toolName) ? { nativeChoices: buildClaudePermissionChoices({
-                    requestId, toolName, toolInput: publishedInput, allowSessionPersistence,
-                }) } : {}),
+                ...(!isAskUserQuestionToolName(toolName) ? { nativeChoices: buildClaudePermissionChoices(choiceInput) } : {}),
             }, { signal: options.signal,
-                ...(!isAskUserQuestionToolName(toolName) ? { buildNativeChoices: ({ mcpTool }) => buildClaudePermissionChoices({
-                    requestId, toolName, toolInput: publishedInput, mcpTool, allowSessionPersistence,
-                }) } : {}),
+                ...(!isAskUserQuestionToolName(toolName) ? { buildNativeChoices } : {}),
             });
             if (
                 result.decision === 'approved'
@@ -168,7 +188,7 @@ export function createClaudePermissionEngine(ctx: ClaudePermissionContext): Clau
             ) {
                 await completeClaudePlanModeBestEffort(ctx, toolName);
             }
-            return resolveClaudePermissionResult(toolName, normalizedInput, result);
+            return resolveClaudePermissionResult(toolName, normalizedInput, result, options.onPermissionAbort);
         },
     });
 }

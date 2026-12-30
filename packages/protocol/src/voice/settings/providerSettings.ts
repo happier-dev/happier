@@ -100,14 +100,12 @@ export type VoiceProviderSettingsOwner = Readonly<{
     schemaVersion: number;
     config: unknown;
   }> | null;
-  projectAnalytics?: (config: unknown) => Readonly<Record<string, boolean | string>>;
 }>;
 
 export type VoiceProviderSettingsCatalog = Readonly<{
   get(providerId: string): VoiceProviderSettingsOwner | null;
   list(): readonly VoiceProviderSettingsOwner[];
   defaultEnvelopes(): Record<string, VoiceProviderSettingsEnvelopeV1>;
-  projectAnalytics(providers: Readonly<Record<string, VoiceProviderSettingsEnvelopeV1>>): Record<string, boolean | string>;
 }>;
 
 /**
@@ -291,18 +289,6 @@ export function createVoiceProviderSettingsCatalog(input: Readonly<{
         owner.providerId,
         { schemaVersion: owner.currentSchemaVersion, config: cloneJson(owner.defaultConfig) },
       ]));
-    },
-    projectAnalytics(providers) {
-      const result: Record<string, boolean | string> = {};
-      for (const owner of frozenOwners) {
-        if (!owner.projectAnalytics) continue;
-        const envelope = providers[owner.providerId];
-        if (!envelope || envelope.schemaVersion !== owner.currentSchemaVersion) continue;
-        const config = owner.parseStoredConfig(envelope.config);
-        if (config === null) continue;
-        Object.assign(result, owner.projectAnalytics(config));
-      }
-      return result;
     },
   };
   return Object.freeze(catalog);

@@ -8,6 +8,7 @@ import {
 } from '../presentation/content/ansiTokens.js';
 import type { FindTextRange } from '../presentation/find/findTypes.js';
 import type { HappierPortableStyle } from '../presentation/portableTypes.js';
+import { resolveHappierToneTextColor } from '../presentation/semantics.js';
 import { HappierText } from '../presentation/text/Text.js';
 import type { PluginUiThemeV1 } from '@happier-dev/plugin-sdk/ui';
 import { usePluginTheme } from './PluginUiProvider.js';
@@ -66,15 +67,12 @@ function ink(
 function styleOf(
   theme: PluginUiThemeV1,
   style: AnsiTextStyle,
+  tone: NonNullable<AnsiTextProps['tone']>,
 ): HappierPortableStyle | null {
-  const foreground = ink(
-    theme,
-    style.inverse ? style.background : style.foreground,
-  );
-  const background = ink(
-    theme,
-    style.inverse ? (style.foreground ?? 'text') : style.background,
-  );
+  const textInk = ink(theme, style.foreground);
+  const surfaceInk = ink(theme, style.background);
+  const foreground = style.inverse ? surfaceInk ?? theme.colors.surface : textInk;
+  const background = style.inverse ? textInk ?? resolveHappierToneTextColor(theme, tone) : surfaceInk;
   const decoration = style.underline
     ? style.strikethrough ? 'underline line-through' : 'underline'
     : style.strikethrough ? 'line-through' : undefined;
@@ -227,7 +225,7 @@ export function AnsiText({
   };
 
   for (const token of tokenized.tokens) {
-    const style = styleOf(theme, token.style);
+    const style = styleOf(theme, token.style, tone);
     const start = token.start - base;
     const end = token.end - base;
     if (start < prevTokenEnd) rangeIndex = 0;

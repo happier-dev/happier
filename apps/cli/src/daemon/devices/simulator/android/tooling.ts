@@ -259,12 +259,18 @@ async function collectCandidates(input: Required<Pick<AndroidAdbToolingResolverI
     return { candidates, diagnostics };
 }
 
-export async function resolveAndroidAdbTooling(input: AndroidAdbToolingResolverInput = {}): Promise<AndroidAdbToolingResolution> {
+type AndroidAdbLocation = Readonly<
+    | { ok: true; command: string; source: Exclude<AndroidAdbResolutionSource, 'unavailable'>; diagnostics: readonly Record<string, unknown>[] }
+    | Extract<AndroidAdbToolingResolution, { ok: false }>
+>;
+
+/** Finds adb without starting it, for a caller whose own next adb command says whether it works. */
+export async function locateAndroidAdb(
+    input: Pick<AndroidAdbToolingResolverInput, 'env' | 'pathExists' | 'findOnPath'> = {},
+): Promise<AndroidAdbLocation> {
     const env = input.env ?? process.env;
     const pathExists = input.pathExists ?? defaultPathExists;
     const findOnPath = input.findOnPath ?? defaultFindOnPath;
-    const runner = input.runner ?? defaultAndroidToolRunner;
-    const timeoutMs = input.timeoutMs ?? ADB_PROBE_TIMEOUT_MS;
     const candidateResult = await collectCandidates({ env, pathExists, findOnPath });
     const [candidate] = candidateResult.candidates;
 
@@ -284,6 +290,15 @@ export async function resolveAndroidAdbTooling(input: AndroidAdbToolingResolverI
             ],
         };
     }
+    return { ok: true, ...candidate, diagnostics: candidateResult.diagnostics };
+}
+
+/** Finds adb and asks its version, for inventory and server start. */
+export async function resolveAndroidAdbTooling(input: AndroidAdbToolingResolverInput = {}): Promise<AndroidAdbToolingResolution> {
+    const runner = input.runner ?? defaultAndroidToolRunner;
+    const timeoutMs = input.timeoutMs ?? ADB_PROBE_TIMEOUT_MS;
+    const candidate = await locateAndroidAdb(input);
+    if (!candidate.ok) return candidate;
 
     try {
         const probe = await runner({
@@ -305,7 +320,7 @@ export async function resolveAndroidAdbTooling(input: AndroidAdbToolingResolverI
             ok: false,
             reasonCode: 'adb_unavailable',
             diagnostics: [
-                ...candidateResult.diagnostics,
+                ...candidate.diagnostics,
                 {
                     platform: 'android',
                     severity: 'error',
@@ -326,7 +341,7 @@ export async function resolveAndroidAdbTooling(input: AndroidAdbToolingResolverI
             ok: false,
             reasonCode: 'adb_unavailable',
             diagnostics: [
-                ...candidateResult.diagnostics,
+                ...candidate.diagnostics,
                 {
                     platform: 'android',
                     severity: 'error',

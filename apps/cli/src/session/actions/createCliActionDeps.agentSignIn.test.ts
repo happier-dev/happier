@@ -46,15 +46,21 @@ describe('machine Agent sign-in Actions', () => {
   it.each(['machines.agents.signIn.cancel', 'machines.agents.signIn.restart'] as const)(
     'executes %s against the acquired terminal without closing a replacement', async (actionId) => {
       let terminal = 'old-login';
+      let running = true;
       const closed: string[] = [];
       const invoke = vi.fn(async (method: string, request: unknown) => {
         if (method === 'daemon.terminal.list') return { ok: true, terminals: [
           { terminalId: terminal, terminalKey: 'provider-login:machine:codex', cwd: '/fixture', ended: false, exit: null },
           { terminalId: 'other', terminalKey: 'ordinary-shell', cwd: '/fixture', ended: false, exit: null },
         ] };
-        if (method === 'daemon.terminal.close') { closed.push((request as { terminalId: string }).terminalId); return { ok: true }; }
+        if (method === 'daemon.terminal.close') { closed.push((request as { terminalId: string }).terminalId); running = false; return { ok: true }; }
         if (method === 'daemon.agents.signIn.prepare') return { method: 'native', launch: { kind: 'agent_login', agentId: 'codex' } };
-        if (method === 'daemon.terminal.ensure') { terminal = 'new-login'; return { ok: true, terminalId: terminal, reused: false }; }
+        if (method === 'daemon.terminal.ensure') {
+          const reused = running;
+          if (!reused) terminal = 'new-login';
+          running = true;
+          return { ok: true, terminalId: terminal, reused };
+        }
         throw new Error(method);
       });
       const executor = createActionExecutor(createCliActionDeps({ token: 'fixture', sessionId: 'session', mode: 'plain', ctx: null,
@@ -86,6 +92,8 @@ describe('machine Agent sign-in Actions', () => {
   it('retains cleanup failure and does not launch a replacement when Restart cannot close custody', async () => {
     const invoke = vi.fn(async (method: string) => {
       if (method === 'daemon.terminal.list') return { ok: true, terminals: [{ terminalId: 'login', terminalKey: 'provider-login:machine:codex', cwd: '/fixture', ended: false, exit: null }] };
+      if (method === 'daemon.agents.signIn.prepare') return { method: 'native', launch: { kind: 'agent_login', agentId: 'codex' } };
+      if (method === 'daemon.terminal.ensure') return { ok: true, terminalId: 'login', reused: true };
       if (method === 'daemon.terminal.close') return { ok: false, errorCode: 'terminal_not_found', error: 'Fixture cleanup failure' };
       throw new Error(`Restart reached launch after failed cleanup: ${method}`);
     });
@@ -94,7 +102,7 @@ describe('machine Agent sign-in Actions', () => {
     expect(await executor.execute('machines.agents.signIn.restart', { machineId: 'machine', agentId: 'codex', terminalId: 'login' },
       { surface: 'cli', authority: 'present_user', presentUserConfirmation: { actionId: 'machines.agents.signIn.restart' } }))
       .toMatchObject({ ok: false, errorCode: 'terminal_not_found' });
-    expect(invoke.mock.calls.map(([method]) => method)).toEqual(['daemon.terminal.list', 'daemon.terminal.close']);
+    expect(invoke.mock.calls.filter(([method]) => method === 'daemon.terminal.ensure')).toHaveLength(1);
   });
 
   it.each(['machines.agents.signIn.cancel', 'machines.agents.signIn.restart'] as const)(

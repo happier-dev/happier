@@ -199,6 +199,7 @@ export function RecordingTimeline(props: Readonly<{
         const direction = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
         if (direction === 0) return;
         event.preventDefault();
+        event.stopPropagation();
         const step = (event.shiftKey ? FINE_KEY_STEP_MS : KEY_STEP_MS) * direction;
         const next = trimBoundary(edge, (edge === 'start' ? trim.startMs : trim.endMs) + step);
         onTrim(Math.round(next.startMs), Math.round(next.endMs));

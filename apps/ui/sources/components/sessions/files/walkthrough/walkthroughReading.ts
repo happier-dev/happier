@@ -309,7 +309,7 @@ function buildWalkthroughFileEvidence(file: ScmComparisonFile) {
     const evidence = file.evidence;
     const state = evidence.state;
     const unavailableReason = state === 'unavailable' ? evidence.reason : null;
-    const declaredAvailable = unavailableReason === null;
+    const declaredAvailable = state === 'available';
     const textualCount = file.occurrences.filter(occurrence => !isMetadataOccurrence(occurrence)).length;
     const fullReason = declaredAvailable && (textualCount > hunks.length
         || (hunks.length > 0 && completeFilePatch(file, hunks) === null)) ? 'invalid_diff' : unavailableReason;
@@ -325,8 +325,13 @@ function buildWalkthroughFileEvidence(file: ScmComparisonFile) {
         return { added, removed, reservedRows };
     });
     const { added, removed } = sumLineFacts(hunkFacts);
-    return { file, occurrences, hunks, declaredAvailable, deferred: state === 'deferred',
-        unavailableReason: fullReason, hunkFacts, added, removed, silhouette: sampleSilhouette(hunks) };
+    const deferred = state === 'deferred';
+    return { file, occurrences, hunks, declaredAvailable, deferred,
+        unavailableReason: fullReason, hunkFacts,
+        added: declaredAvailable ? added : file.linesAdded ?? added,
+        removed: declaredAvailable ? removed : file.linesRemoved ?? removed,
+        linesKnown: fullReason === null && (!deferred || (file.linesAdded !== undefined && file.linesRemoved !== undefined)),
+        silhouette: sampleSilhouette(hunks) };
 }
 
 type WalkthroughFileEvidence = ReturnType<typeof buildWalkthroughFileEvidence>;
@@ -341,6 +346,7 @@ export function buildWalkthroughComparisonEvidence(
     let added = 0;
     let removed = 0;
     let unavailableCount = 0;
+    let linesKnown = comparison.inventory.state === 'complete';
     for (const file of comparison.inventory.files) {
         const prior = previous?.get(file.path);
         const evidence = prior?.file === file ? prior : buildWalkthroughFileEvidence(file);
@@ -349,14 +355,15 @@ export function buildWalkthroughComparisonEvidence(
         added += evidence.added;
         removed += evidence.removed;
         if (evidence.unavailableReason !== null) unavailableCount++;
+        linesKnown &&= evidence.linesKnown;
     }
-    return { located, evidenceByPath, added, removed, unavailableCount };
+    return { located, evidenceByPath, added, removed, linesKnown, unavailableCount };
 }
 
 export function buildWalkthroughReading(input: WalkthroughReadingInput, evidence = buildWalkthroughComparisonEvidence(input.comparison)): WalkthroughReading {
     const { comparison } = input;
     const progress = buildWalkthroughReadingProgress(input);
-    const { located, evidenceByPath, added, removed, unavailableCount } = evidence;
+    const { located, evidenceByPath, added, removed, linesKnown, unavailableCount } = evidence;
     const changeCount = located.size;
 
     /** A selection's exact hunks as one patch: the same boundary for a stop's code and the hunks left outside stops. */
@@ -578,7 +585,7 @@ export function buildWalkthroughReading(input: WalkthroughReadingInput, evidence
             changeCount,
             added,
             removed,
-            linesKnown: comparison.inventory.state === 'complete' && unavailableCount === 0,
+            linesKnown,
             unavailableCount,
             inventoryState: comparison.inventory.state,
         },

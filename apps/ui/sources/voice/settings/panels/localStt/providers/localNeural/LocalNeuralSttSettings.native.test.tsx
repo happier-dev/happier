@@ -114,6 +114,15 @@ describe('LocalNeuralSttSettings native model download accessory', () => {
     } finally { text.mockRestore(); }
   });
 
+  it('keeps the saved model blank when opening daemon Dictation settings', async () => {
+    route.pathname = SETTINGS_ROUTES.voiceDictation;
+    const cfg = { provider: 'local_neural', localNeural: { assetId: null, language: 'en', execution: 'daemon' } } as const;
+    const setCfg = vi.fn();
+    await renderScreen(<LocalNeuralSttSettings cfg={cfg} recognitionLanguage="en" setCfg={setCfg} />);
+
+    expect(setCfg).not.toHaveBeenCalled();
+  });
+
   it.each(['conversation', 'dictation'] as const)('keeps %s download cancellation outside the row with named button semantics', async purpose => {
     if (purpose === 'dictation') {
       route.pathname = SETTINGS_ROUTES.voiceDictation;

@@ -4,25 +4,21 @@ import { StyleSheet } from 'react-native-unistyles';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { setWorkflowDefaultField, setWorkflowInputs } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowWorkspaceSelection } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
-import { workflowInputToFieldHint } from '@happier-dev/protocol/workflows/workflowV1';
 
 import {
   SessionAuthoringControls,
   useSessionAuthoringEngineSummary,
+  useSessionAuthoringFieldSummary,
 } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
-import {
-  readSessionAuthoringAgentTargetValue,
-  retireUnavailableSessionAuthoringRuntimeDescriptor,
-  type SessionAuthoringControlFacts,
-} from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
+import type { SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { SESSION_COMPOSER_CHIP_FIELDS } from '@/components/sessions/new/sessionComposerChipFields';
+import { describeWorkQuietHelper, WorkQuietHelperField, type WorkSettingsReading } from '@/components/settings/levels/WorkLeveledSettings';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { workflowDefaultsChooseAgent, type WorkflowExistingSessionOption } from '@/sync/domains/workflows/workflowAuthoring';
-import { withWorkflowAuthoringEngine, withWorkflowAuthoringEngineFields } from '@/sync/domains/workflows/workflowAuthoringEngineSelection';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { t } from '@/text';
@@ -31,14 +27,15 @@ import type {
   WorkflowRunAsTarget,
   WorkflowRunAsTargetKind,
 } from '../run/workflowRunAsTargets';
-import { WorkflowContinuityControls } from './WorkflowContinuityControls';
+import { formatWorkflowConversationLabel, formatWorkflowWorkspaceLabel, useWorkflowContinuedSessionLabel, WorkflowContinuityControls } from './WorkflowContinuityControls';
 import {
   useWorkflowEditorSelector,
   type WorkflowEditorDraftStore,
 } from './workflowEditorDraftStore';
 import { WorkflowInputsEditor } from './WorkflowInputsEditor';
 import { WorkflowCardGutterRow, WorkflowKindCard } from './WorkflowKindCard';
-import { WorkflowMoreSettings, type WorkflowTriggerDispatchControl } from './WorkflowMoreSettings';
+import { useWorkflowMoreSettingsSummary, WorkflowMoreSettings, WorkflowSettingsFoldHead, type WorkflowTriggerDispatchControl } from './WorkflowMoreSettings';
+import { WorkflowMachinePresetReviewProvider } from './WorkflowRunEndEffectField';
 import { renderWorkflowCardFieldRow } from './workflowCardFieldRow';
 import {
   useWorkflowPlace,
@@ -48,10 +45,13 @@ import {
 } from './WorkflowProjectTargetControl';
 import { useWorkflowSettingsReveal, type WorkflowSettingsReveal } from './workflowSettingsReveal';
 import { WorkflowFieldPair } from './WorkflowStepDataEditor';
+import { useWorkflowDefaultEngineWriters } from './useWorkflowDefaultEngineWriters';
 import type { WorkflowSessionDrop } from './useWorkflowSessionBinding';
-import { workflowEditorStyles } from './workflowEditorStyles';
+import { WorkflowDocumentGridContext, workflowEditorStyles } from './workflowEditorStyles';
+import { useWorkflowQuietHelper } from './useWorkflowQuietHelper';
 import { useUnsetWorkflowApproval } from './useInheritedWorkflowStepApproval';
 import type { WorkflowApprovalStarts } from '../presentation/workflowApprovalStarts';
+import { resolveWorkflowInputTitle } from '../presentation/workflowBuiltinInputPresentation';
 import { formatWorkflowFieldLabel } from '../presentation/workflowValuePresentation';
 
 /**
@@ -116,8 +116,11 @@ export function WorkflowHowAndWhereCard(
     usesApprovalProfile?: boolean;
     /** How the workflow starts, so an unset approval profile says what really applies. */
     approvals?: WorkflowApprovalStarts;
+    /** What the places behind the workflow say for its work (null while that isn't known). */
+    workSettings?: WorkSettingsReading | null;
     accountLifetime: ServerAccountScopeLifetime | null | undefined;
     whereRef: React.RefObject<WorkflowProjectTargetControlHandle | null>;
+    whereSaveReason?: string;
     projectTarget: WorkflowAuthoringTarget | null | undefined;
     machineName: string | null;
     projectMachines: readonly Machine[] | undefined;
@@ -133,6 +136,8 @@ export function WorkflowHowAndWhereCard(
     /** A card that folds; without a handler it stays open and draws no caret. */
     expanded?: boolean;
     onExpandedChange?: (expanded: boolean) => void;
+    /** Where still needs a choice on a phone: it stays open, and `expanded` is the rest, folded to one line. */
+    whereStaysOpen?: boolean;
     /** Flat on its panel (the settings drawer): the panel is the edge, so no card box of its own. */
     flat?: boolean;
     /** Conversation: an existing Session to continue, through the host's Session candidacy owner. */
@@ -173,6 +178,7 @@ export function WorkflowHowAndWhereCard(
     values,
     engine: readWorkflowEngineChoiceV1(defaults),
     workflowRoles: roles,
+    workflowInputs: inputs,
     ...(props.authoringFacts === undefined
       ? {}
       : { facts: props.authoringFacts }),
@@ -191,6 +197,35 @@ export function WorkflowHowAndWhereCard(
     props.showsWorkflowAgent && workflowDefaultsChooseAgent(defaults)
       ? agent
       : null;
+  const compact = React.useContext(WorkflowDocumentGridContext) !== 'wide';
+  const foldsRest = props.whereStaysOpen === true;
+  const restOpen = !foldsRest || props.expanded === true;
+  // What the person set beside the sentence, so nothing chosen folds away without a trace.
+  const whoFields = React.useMemo(
+    () => SESSION_FIELDS_WITH_ENGINE.filter((field) => field !== 'agentTarget' && Object.hasOwn(defaults, field)),
+    [defaults],
+  );
+  const whoSummary = useSessionAuthoringFieldSummary({
+    fields: whoFields, values, namesOthers: true,
+    ...(props.authoringFacts === undefined ? {} : { facts: props.authoringFacts }),
+  });
+  const moreSummary = useWorkflowMoreSettingsSummary(props);
+  const quietHelper = useWorkflowQuietHelper({ reading: props.workSettings, defaults, facts: props.authoringFacts });
+  const quietHelperChoice = describeWorkQuietHelper(defaults.settings);
+  const sessionLabel = useWorkflowContinuedSessionLabel(defaults.conversation);
+  const restSummary = [
+    ...(inputs.length === 0 ? [] : [`${t('workflows.canvas.inputs')} ${inputs.length}`]),
+    ...whoSummary,
+    ...(defaults.conversation === undefined ? [] : [formatWorkflowConversationLabel({
+      draft: props.draftStore.get(), conversation: defaults.conversation, sessionLabel,
+    })]),
+    ...(quietHelperChoice === null ? [] : [quietHelperChoice]),
+    ...moreSummary.chosen,
+  ].join(' · ');
+  const foldedSummary = [
+    ...(defaults.workspace === undefined || defaults.workspace.kind === 'inherit' ? [] : [formatWorkflowWorkspaceLabel(null, defaults.workspace)]),
+    ...(restSummary.length === 0 ? [] : [restSummary]),
+  ].join(' · ');
   const executionTarget = props.executionTarget ?? 'session';
   const background = executionTarget === 'detached_run';
   const summary =
@@ -241,36 +276,9 @@ export function WorkflowHowAndWhereCard(
   }), [defaults.workspace, onChange, readDraft, readOnly]);
 
   // Who runs it: the composer's own chips and writers, as the Workflow settings agent group wrote them.
-  const changeEngine = React.useCallback<NonNullable<React.ComponentProps<typeof SessionAuthoringControls>['onChangeEngine']>>((engine) => {
-    if (readOnly) return;
-    const draft = readDraft();
-    onChange({ ...draft, defaults: withWorkflowAuthoringEngine(draft.defaults, engine) });
-  }, [onChange, readDraft, readOnly]);
-  const changeFields = React.useCallback<NonNullable<React.ComponentProps<typeof SessionAuthoringControls>['onChangeFields']>>((fields) => {
-    if (readOnly) return;
-    const draft = readDraft();
-    let next = { ...draft, defaults: withWorkflowAuthoringEngineFields(draft.defaults, fields) };
-    const retired = retireUnavailableSessionAuthoringRuntimeDescriptor({
-      runtimeDescriptorV1: draft.defaults.runtimeDescriptorV1,
-      agentTarget: fields.agentTarget ?? draft.defaults.agentTarget, facts: props.authoringFacts,
-    });
-    if (retired !== draft.defaults.runtimeDescriptorV1) next = setWorkflowDefaultField(next, 'runtimeDescriptorV1', retired);
-    onChange(next);
-  }, [onChange, props.authoringFacts, readDraft, readOnly]);
-  const changeField = React.useCallback<React.ComponentProps<typeof SessionAuthoringControls>['onChangeField']>((field, value) => {
-    if (readOnly) return;
-    const draft = readDraft();
-    let next = setWorkflowDefaultField(draft, field, value);
-    if (field === 'agentTarget') {
-      const retired = retireUnavailableSessionAuthoringRuntimeDescriptor({
-        runtimeDescriptorV1: draft.defaults.runtimeDescriptorV1,
-        agentTarget: readSessionAuthoringAgentTargetValue(value),
-        facts: props.authoringFacts,
-      });
-      if (retired !== draft.defaults.runtimeDescriptorV1) next = setWorkflowDefaultField(next, 'runtimeDescriptorV1', retired);
-    }
-    onChange(next);
-  }, [onChange, props.authoringFacts, readDraft, readOnly]);
+  const { changeEngine, changeFields, changeField } = useWorkflowDefaultEngineWriters({
+    draftStore: props.draftStore, onChange, editable: props.documentEditable, authoringFacts: props.authoringFacts,
+  });
 
   return (
     <WorkflowCardGutterRow icon={props.gutter === false ? null : 'laptop'} {...(props.hasSteps === true ? { spineTo: 'steps' as const } : {})}
@@ -278,8 +286,10 @@ export function WorkflowHowAndWhereCard(
       <WorkflowKindCard
         testID={id}
         title={t('workflows.page.sections.howWhereTitle')}
-        summary={summary}
-        {...(props.onExpandedChange === undefined ? {} : {
+        // Closed on a phone, where a new workflow rests closed too, the sentence also says what is set inside.
+        summary={compact && !foldsRest && props.expanded === false && foldedSummary.length > 0 ? `${summary} ${foldedSummary}` : summary}
+        // Where stays open while it is missing, so the card itself has nothing to close.
+        {...(props.onExpandedChange === undefined || foldsRest ? {} : {
           disclosure: { expanded: props.expanded ?? true, onExpandedChange: props.onExpandedChange },
         })}
         // Flat, it is the settings panel's page: the panel's title names it, so no title or summary repeats here.
@@ -289,7 +299,13 @@ export function WorkflowHowAndWhereCard(
           <Text style={styles.groupTitle}>
             {t('workflows.page.sections.whereTitle')}
           </Text>
+          {props.whereSaveReason === undefined ? null : (
+            <Text testID={`${id}-where-save-reason`} accessibilityLiveRegion="polite" style={workflowEditorStyles.actionFieldNote}>
+              {props.whereSaveReason}
+            </Text>
+          )}
           <View testID={`${props.testIDPrefix}-where-chips`} style={styles.whereRows}>
+          <WorkflowMachinePresetReviewProvider draftStore={props.draftStore}>
           <WorkflowProjectTargetControl
             accountLifetime={props.accountLifetime}
             purpose="workflow"
@@ -307,8 +323,16 @@ export function WorkflowHowAndWhereCard(
               : { onChange: props.onChangeProjectTarget })}
             testIDPrefix={props.testIDPrefix}
           />
+          </WorkflowMachinePresetReviewProvider>
           </View>
         </View>
+        {foldsRest ? (
+          <View style={[styles.group, styles.groupRule]} testID={`${id}-rest`}>
+            <WorkflowSettingsFoldHead title={t('workflows.run.stepIo.workflowSettings')} summary={restSummary}
+              open={restOpen} onToggle={() => props.onExpandedChange?.(!restOpen)} testID={`${id}-rest`} />
+          </View>
+        ) : null}
+        {!restOpen ? null : <>
         {!props.showsWorkflowAgent && props.usesApprovalProfile !== true ? null : (
           <View style={[styles.group, styles.groupRule]} testID={`${id}-who`}>
             <Text style={styles.groupTitle}>
@@ -343,6 +367,7 @@ export function WorkflowHowAndWhereCard(
               <WorkflowFieldPair
                 label={t('workflows.page.sections.runsInRow')}
                 trackKey="runs-in"
+                labelAlign="control"
               >
                 {props.documentEditable ? (
                   <SegmentedTabBar<WorkflowRunAsTargetKind>
@@ -381,6 +406,10 @@ export function WorkflowHowAndWhereCard(
               testIDPrefix={`${props.testIDPrefix}-defaults-continuity`}
             />
           )}
+          {renderWorkflowCardFieldRow('quiet-helper', t('leveledSettings.work.quietHelper'),
+            <WorkQuietHelperField settings={defaults.settings} {...quietHelper} disabled={readOnly}
+              onChange={(settings) => { if (!readOnly) onChange(setWorkflowDefaultField(readDraft(), 'settings', settings)); }}
+              testID={`${id}-quiet-helper`} />)}
         </View>
         <View ref={inputsGroupRef} collapsable={false} style={[styles.group, styles.groupRule]} testID={`${id}-asks`}>
           {props.documentEditable ? (
@@ -399,7 +428,7 @@ export function WorkflowHowAndWhereCard(
               {/* Read-only, the declared inputs read by their titles, never their wire keys. */}
               {inputs.map((input) => (
                 <Text key={input.name} style={workflowEditorStyles.metaText}>
-                  {formatWorkflowFieldLabel(input.name, workflowInputToFieldHint(input).title)}
+                  {formatWorkflowFieldLabel(input.name, resolveWorkflowInputTitle(input))}
                 </Text>
               ))}
               <Text style={styles.note}>{t('workflows.page.sections.asksNote')}</Text>
@@ -418,6 +447,7 @@ export function WorkflowHowAndWhereCard(
           reveal={props.reveal ?? null}
           testIDPrefix={props.testIDPrefix}
         />
+        </>}
       </WorkflowKindCard>
     </WorkflowCardGutterRow>
   );

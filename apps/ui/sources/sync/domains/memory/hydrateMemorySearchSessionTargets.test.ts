@@ -24,7 +24,7 @@ vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 
 const {
-    authorizeMemorySessionRange,
+    readVisibleMemorySessionEnd,
     authorizeMemorySearchResult,
     hydrateMemorySearchSessionTargets,
     readMemorySearchSessionForServerScope,
@@ -168,26 +168,22 @@ describe('hydrateMemorySearchSessionTargets', () => {
     });
     it('rejects a memory window for a revoked Session before daemon access', async () => {
         const reads = sessionReads({ absent: ['local-1'] });
-        await expect(authorizeMemorySessionRange({
+        await expect(readVisibleMemorySessionEnd({
             target: TARGETS[0],
-            seqFrom: 1,
-            seqTo: 2,
             authority: reads.authority,
             accountLifetime: { isCurrent: () => true, onRetire: () => ({ dispose: () => undefined }) },
             readSessionForServerScope: reads.readSessionForServerScope,
-        })).resolves.toBe(false);
+        })).resolves.toBeNull();
     });
 
-    it('rejects a memory window whose range crosses the projected transcript ceiling', async () => {
+    it('ends a memory window at the projected transcript ceiling', async () => {
         const reads = sessionReads({ ceiling: 5 });
-        await expect(authorizeMemorySessionRange({
+        await expect(readVisibleMemorySessionEnd({
             target: TARGETS[0],
-            seqFrom: 4,
-            seqTo: 6,
             authority: reads.authority,
             accountLifetime: { isCurrent: () => true, onRetire: () => ({ dispose: () => undefined }) },
             readSessionForServerScope: reads.readSessionForServerScope,
-        })).resolves.toBe(false);
+        })).resolves.toBe(5);
     });
 
     it('reads one Session batch and filters revoked summaries from a public Action result', async () => {

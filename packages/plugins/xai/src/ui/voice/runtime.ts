@@ -1,5 +1,6 @@
 import type { PluginApi } from '@happier-dev/plugin-sdk';
 import type {
+  PrepareVoiceConversationReplay,
   RealtimeVoiceProviderRuntime,
   VoiceClientAuthArtifact,
   VoiceConnectionMediaHost,
@@ -11,7 +12,7 @@ import { createOpenAiHostTextPlayback } from '@happier-dev/plugin-sdk/voice/clie
 
 import { XAI_VOICE_PROVIDER_CONTRIBUTION_ID } from '../../constants.js';
 import { XaiRealtimeSettingsV1Schema } from '../../protocol/voice/settings.js';
-import { createXaiWebSocketDriver } from './connection.js';
+import { createXaiWebSocketDriver, XAI_REALTIME_ENDPOINT } from './connection.js';
 import type { XaiWebSocketDriverInput } from './connection.js';
 import {
   createXaiRealtimeProtocolAdapter,
@@ -48,9 +49,10 @@ export function createXaiRealtimeProviderRuntime(options: Readonly<{
 }> = {}): RealtimeVoiceProviderRuntime {
   const createConnectionDriver = options.createConnectionDriver ?? createXaiWebSocketDriver;
   const credentialOperations = createXaiRealtimeCredentialOperations();
-  const providerConversationByPreparationId = new Map<number, Readonly<{
+  const conversationByPreparationId = new Map<number, Readonly<{
     attemptId: number;
-    service: VoiceProviderConversationService;
+    service: VoiceProviderConversationService | null;
+    takeEarlierTurns?: ReturnType<PrepareVoiceConversationReplay>;
   }>>();
   const customInstructionsByAttemptId = new Map<number, string | null>();
   let nextPreparationId = 0;
@@ -81,6 +83,7 @@ export function createXaiRealtimeProviderRuntime(options: Readonly<{
       credentials,
       providerConversation,
       attemptPolicy,
+      prepareConversationReplay,
       signal,
     }) {
       const parsed = XaiRealtimeSettingsV1Schema.safeParse(providerConfig);
@@ -101,6 +104,9 @@ export function createXaiRealtimeProviderRuntime(options: Readonly<{
           code: 'plugin_voice_credential_access_unavailable',
         };
       }
+      const takeEarlierTurns = reason === 'initial'
+        ? prepareConversationReplay?.({ endpoint: XAI_REALTIME_ENDPOINT })
+        : undefined;
       const resumableConversation = settings.resumptionEnabled ? providerConversation : null;
       const conversationRead = resumableConversation
         ? resumableConversation.read().then(
@@ -132,10 +138,11 @@ export function createXaiRealtimeProviderRuntime(options: Readonly<{
         : settings.instructions;
       if (attemptPolicy) customInstructionsByAttemptId.set(attemptId, customInstructions);
       const preparationId = ++nextPreparationId;
-      if (resumableConversation) {
-        providerConversationByPreparationId.set(preparationId, {
+      if (resumableConversation || takeEarlierTurns) {
+        conversationByPreparationId.set(preparationId, {
           attemptId,
           service: resumableConversation,
+          takeEarlierTurns,
         });
       }
       return {
@@ -162,9 +169,9 @@ export function createXaiRealtimeProviderRuntime(options: Readonly<{
     releasePrepared({ attemptId }) {
       customInstructionsByAttemptId.delete(attemptId);
       if (activeMedia?.attemptId === attemptId) activeMedia = null;
-      for (const [preparationId, prepared] of providerConversationByPreparationId) {
+      for (const [preparationId, prepared] of conversationByPreparationId) {
         if (prepared.attemptId === attemptId) {
-          providerConversationByPreparationId.delete(preparationId);
+          conversationByPreparationId.delete(preparationId);
         }
       }
     },
@@ -208,24 +215,28 @@ export function createXaiRealtimeProviderRuntime(options: Readonly<{
       if (!settings.success || !auth || !model || !preparationId) {
         throw new Error('voice_websocket_preparation_invalid');
       }
-      const preparedProviderConversation =
-        providerConversationByPreparationId.get(preparationId) ?? null;
+      const preparedConversation =
+        conversationByPreparationId.get(preparationId) ?? null;
       if (
-        preparedProviderConversation
-        && preparedProviderConversation.attemptId !== attemptId
+        preparedConversation
+        && preparedConversation.attemptId !== attemptId
       ) {
         throw new Error('voice_websocket_preparation_attempt_mismatch');
       }
       if (isClientAuthExpired(auth)) {
         throw Object.assign(new Error('voice_auth_expired'), { code: 'voice_auth_expired' });
       }
-      const providerConversation = preparedProviderConversation?.service ?? null;
-      providerConversationByPreparationId.delete(preparationId);
+      const providerConversation = preparedConversation?.service ?? null;
+      conversationByPreparationId.delete(preparationId);
+      protocol.resetOutput();
       let attemptMedia: VoicePcmConnection | null = null;
       const driver = createConnectionDriver({
         auth,
         model,
         conversationId,
+        ...(!conversationId && preparedConversation?.takeEarlierTurns
+          ? { takeEarlierTurns: preparedConversation.takeEarlierTurns }
+          : {}),
         greetOnOpen: config?.greetOnOpen === true,
         ...(onSyntheticResponseRequested ? { onSyntheticResponseRequested } : {}),
         sessionUpdate: createXaiSessionUpdate({
@@ -254,7 +265,7 @@ export function createXaiRealtimeProviderRuntime(options: Readonly<{
             hostText.observe(event);
             handlers.onControl(event);
           },
-          onRemoteClose: reason => { hostText.cancel(); handlers.onRemoteClose(reason); },
+          onRemoteClose: (...args) => { hostText.cancel(); handlers.onRemoteClose(...args); },
         }),
         close: async (reason: Parameters<typeof driver.close>[0]) => {
           hostText.cancel(); signal.removeEventListener('abort', hostText.cancel); await driver.close(reason);
@@ -305,7 +316,7 @@ export function createXaiRealtimeProviderRuntime(options: Readonly<{
     },
     dispose() {
       activeMedia = null;
-      providerConversationByPreparationId.clear();
+      conversationByPreparationId.clear();
       customInstructionsByAttemptId.clear();
     },
   });

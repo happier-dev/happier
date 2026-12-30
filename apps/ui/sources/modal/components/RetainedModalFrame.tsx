@@ -16,6 +16,7 @@ import { SurfacePlanesTransfer, useContainingSurfacePlanes } from '@/components/
 import { FloatingOverlayPhonePanelContext, FloatingOverlaySheetContext } from '@/components/ui/overlays/FloatingOverlay';
 import { PhoneSheetPushContext } from '@/components/ui/popover/phoneSheetPush';
 import { PhonePushedViewContext } from '@/components/ui/popover/phonePushedView';
+import { PopoverAnchorPointContext } from '@/components/ui/popover/popoverAnchorPoint';
 import { retainDeep, retainShallow } from '@/sync/domains/state/structuralSharing';
 import type { ModalCardFrame } from './card/ModalCardFrame';
 
@@ -46,6 +47,8 @@ type ShellFacts = Readonly<{
     onPhonePanel: boolean;
     pushStack: React.ContextType<typeof PhoneSheetPushContext>;
     pushedView: React.ContextType<typeof PhonePushedViewContext>;
+    /** Where the control stands along the popover's edge, for a body that points at it. */
+    anchorPoint: React.ContextType<typeof PopoverAnchorPointContext>;
 }>;
 type Placement<TArgs> = ShellFacts & Readonly<{ args: TArgs }>;
 
@@ -132,8 +135,10 @@ export function useRetainedPlacement<TArgs>(
                                                 <FloatingOverlayPhonePanelContext.Provider value={placement.onPhonePanel}>
                                                     <PhoneSheetPushContext.Provider value={placement.pushStack}>
                                                         <PhonePushedViewContext.Provider value={placement.pushedView}>
-                                                            {/* A presented body never owns the backdrop of the screen that renders it. */}
-                                                            <ScreenBackdropBoundary>{render(placement.args)}</ScreenBackdropBoundary>
+                                                            <PopoverAnchorPointContext.Provider value={placement.anchorPoint}>
+                                                                {/* A presented body never owns the backdrop of the screen that renders it. */}
+                                                                <ScreenBackdropBoundary>{render(placement.args)}</ScreenBackdropBoundary>
+                                                            </PopoverAnchorPointContext.Provider>
                                                         </PhonePushedViewContext.Provider>
                                                     </PhoneSheetPushContext.Provider>
                                                 </FloatingOverlayPhonePanelContext.Provider>
@@ -194,7 +199,7 @@ function RetainedPlacementSlot<TArgs>(props: Readonly<{
     const isBottomSheet = useIsBottomSheet();
     const shellDismiss = useSheetDismiss();
     const shellDismissRef = React.useRef(shellDismiss);
-    const [stableDismiss] = React.useState(() => () => { shellDismissRef.current?.(); });
+    const [stableDismiss] = React.useState(() => () => shellDismissRef.current?.());
     const dismiss = shellDismiss === null ? null : stableDismiss;
     const drag = useSheetDragHandlers();
     const scroll = usePopoverScrollSourceRef();
@@ -207,6 +212,7 @@ function RetainedPlacementSlot<TArgs>(props: Readonly<{
     const onPhonePanel = React.useContext(FloatingOverlayPhonePanelContext);
     const pushStack = React.useContext(PhoneSheetPushContext);
     const pushedView = React.useContext(PhonePushedViewContext);
+    const anchorPoint = React.useContext(PopoverAnchorPointContext);
     const { host, owner, publish, retire, args } = props;
     React.useLayoutEffect(() => {
         owner.current = token;
@@ -230,9 +236,9 @@ function RetainedPlacementSlot<TArgs>(props: Readonly<{
     const publishArgs = React.useCallback((nextArgs: TArgs) => {
         if (owner.current !== token) return;
         publish({ args: nextArgs, viewport, inside, modalId, escape, portal, isBottomSheet, dismiss, drag, scroll, contained, onSheet, focus, region,
-            planes, onFloatingSheet, onPhonePanel, pushStack, pushedView });
+            planes, onFloatingSheet, onPhonePanel, pushStack, pushedView, anchorPoint });
     }, [owner, token, publish, viewport, inside, modalId, escape, portal, isBottomSheet, dismiss, drag, scroll, contained, onSheet, focus, region,
-        planes, onFloatingSheet, onPhonePanel, pushStack, pushedView]);
+        planes, onFloatingSheet, onPhonePanel, pushStack, pushedView, anchorPoint]);
     React.useImperativeHandle(props.publishArgsRef, () => publishArgs, [publishArgs]);
     React.useLayoutEffect(() => publishArgs(args), [args, publishArgs]);
     return <div ref={slot} style={{ display: 'contents' }} />;

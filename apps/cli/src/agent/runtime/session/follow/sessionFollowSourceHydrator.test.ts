@@ -1,4 +1,5 @@
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
+import type { SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { SessionFollowUpdateEnvelopeV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowUpdateEnvelopeV1';
 import type { SessionFollowFrontierV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
 import type { SessionAwarenessProjectionV1 } from '@happier-dev/protocol';
@@ -6,6 +7,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { SessionFollowSourceProjectionResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
+import { VOICE_SETTINGS_CURRENT_WRITER_MARKER } from '@happier-dev/protocol/voice/settings/voiceSettingsPersistence';
 
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -161,7 +164,7 @@ describe('Session Follow source hydrator', () => {
     const key = new Uint8Array(32).fill(21);
     const ctx = { encryptionKey: key, encryptionVariant: 'dataKey' as const };
     const material = createSessionFollowSourceMaterialResolver();
-    material.installPreparedDataKey({ sourceSessionId: 'source', dataKey: key });
+    if (mode === 'e2ee') material.installPreparedDataKey({ sourceSessionId: 'source', dataKey: key });
     try {
       for (const status of ['completed', 'failed', 'cancelled'] as const) {
         const finalText = 'Exact historical final answer é😀'.repeat(400);
@@ -385,8 +388,40 @@ describe('Session Follow source hydrator', () => {
     expect(acknowledgements[0]).toMatchObject({ localInputId: 'accepted-notice', consumed: observed });
   });
 
+  it('hydrates the exact admitted quiet notice for the lead', async () => {
+    const summary = 'The helper is still working on the draft.';
+    const quietV1 = { elapsedMs: 300_000, command: { name: 'npm test', elapsedMs: 720_000 } };
+    const original = {
+      id: 'quiet-row', localId: 'quiet-original', seq: 2, createdAt: 2, updatedAt: 2, messageRole: 'agent',
+      content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', data: {
+        type: 'helper-quiet-v1', summary, quietV1, permissionCeiling: 'default',
+        requester: { requestRef: 'turn', requester: null, persona: { serverId: 'home', sessionId: 'source' }, origin: null },
+      } } } },
+    } satisfies SessionMessagesPageV1['messages'][number];
+    const hydrate = createSessionFollowSourceHydrator({
+      session: destinationSession,
+      credentials: { token: 'token', encryption: null },
+      deps: {
+        resolveSourceTransport: async () => plainSourceTransport(),
+        fetchTranscriptPage: async () => ({ messages: [original], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null }),
+        projectSourceAwareness: () => awareness,
+      },
+    });
+    const envelope = await hydrate({
+      signal: new AbortController().signal,
+      observation: { kind: 'admitted_input', localInputId: 'accepted-quiet', effectiveDelivery: 'wake',
+        sourceSessionId: 'source', destinationSessionId: 'destination',
+        delivered: observation.delivered, observed: { ...observation.delivered, transcriptSeq: 2 },
+        delivery: SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake', event: { kind: 'helper_quiet' },
+          original: { sourceSessionId: 'source', sourceMessage: { localId: 'quiet-original', seq: 2 } } }) },
+    });
+    expect(envelope?.workerUpdate).toMatchObject({
+      ownerState: 'running', result: summary, quietV1, transcriptPointer: { kind: 'session', sessionId: 'source', seq: 2 },
+    });
+  });
   it('represents an admitted original report and its deliverables without consuming a later report or terminal turn', async () => {
     const reportText = 'Complete published report é😀'.repeat(240);
+    const occurrence = { kind: 'question_answer', requestId: 'original-ask', turnId: 'original-turn', createdAt: 123 };
     const hydrate = createSessionFollowSourceHydrator({
       session: destinationSession,
       credentials: { token: 'token', encryption: null },
@@ -395,8 +430,9 @@ describe('Session Follow source hydrator', () => {
           rawSession: { id: 'source', encryptionMode: 'plain' },
           accountEncryptionCurrentness: { mode: 'plain' }, ctx: null, mode: 'plain' })) as never,
         fetchTranscriptPage: (async () => ({
-          messages: [2, 3].map(seq => ({ seq, createdAt: seq, content: { t: 'plain', v: {
+          messages: [2, 3].map(seq => ({ seq, localId: seq === 2 ? 'report-original' : 'report-later', createdAt: seq, content: { t: 'plain', v: {
             role: 'agent', content: { type: 'event', data: { type: 'worker-report', summary: seq === 2 ? reportText : `Report ${seq}`,
+              directionReport: { leadSessionId: 'destination', occurrence: seq === 2 ? occurrence : { ...occurrence, createdAt: 124 } },
               deliverables: [{ kind: 'workspace_file', sessionId: 'source', path: `report-${seq}.md` }] } },
           } } })),
           hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
@@ -412,6 +448,7 @@ describe('Session Follow source hydrator', () => {
     });
     expect(envelope?.workerUpdate).toMatchObject({ ownerState: 'published', headline: 'Published an update', result: reportText,
       deliverables: [{ kind: 'workspace_file', sessionId: 'source', path: 'report-2.md' }],
+      directionReport: { leadSessionId: 'destination', occurrence },
       transcriptPointer: { kind: 'session', sessionId: 'source', seq: 2 } });
     expect(envelope?.workerUpdate?.truncated).not.toBe(true);
     expect(envelope?.observed).toMatchObject({ transcriptSeq: 2, turn: null });
@@ -500,6 +537,33 @@ describe('Session Follow source hydrator', () => {
       ...wireEnvelope
     } = envelope!;
     expect(() => SessionFollowUpdateEnvelopeV1Schema.parse(wireEnvelope)).not.toThrow();
+  });
+
+  it('shows a restricted source as unavailable when its stored mode conflicts with a prepared key', async () => {
+    const material = createSessionFollowSourceMaterialResolver();
+    const projection = SessionFollowSourceProjectionResponseV1Schema.parse({
+      v: 1,
+      source: {
+        id: 'source', encryptionMode: 'plain', metadata: JSON.stringify({ path: '/source', host: 'test' }),
+        archivedAt: null, createdAt: 1, updatedAt: 1, active: true, activeAt: 1, thinking: false, thinkingAt: null,
+        latestTurnStatus: null, latestTurnId: null, latestTurnStatusObservedAt: null,
+        latestReadyEventSeq: null, latestReadyEventAt: null, meaningfulActivityAt: null, agentStateVersion: 0,
+      },
+      messages: [{ seq: 2, localId: null, createdAt: 2, content: {
+        t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Recent update' } },
+      } }],
+      hasMore: false,
+    });
+    const hydrate = createSessionFollowSourceHydrator({
+      session: destinationSession, credentials: { token: 'runner-token', encryption: null },
+      sourceMaterialResolver: material, deps: { fetchRunnerSourceProjection: async () => projection },
+    });
+    const request = { observation, signal: new AbortController().signal };
+    try {
+      expect((await hydrate(request))?.recentMessages).toEqual([expect.objectContaining({ text: 'Recent update' })]);
+      material.installPreparedDataKey({ sourceSessionId: 'source', dataKey: new Uint8Array(32).fill(17) });
+      expect(await hydrate(request)).toMatchObject({ reason: 'source_unavailable', recentMessages: [] });
+    } finally { material.dispose(); }
   });
 
   it('hydrates an awareness-only frontier without requiring a transcript page', async () => {
@@ -1122,6 +1186,70 @@ describe('Session Follow source hydrator', () => {
     expect(() => SessionFollowUpdateEnvelopeV1Schema.parse(wireEnvelope)).not.toThrow();
   });
 
+  it('opens an explicit guest Follow on cold catch-up, reuses the bounded page, and can reopen after eviction', async () => {
+    const sourceKey = new Uint8Array(32).fill(58);
+    const ctx = { encryptionKey: sourceKey, encryptionVariant: 'dataKey' as const };
+    const projection = SessionFollowSourceProjectionResponseV1Schema.parse({
+      v: 1,
+      source: {
+        id: 'source', encryptionMode: 'e2ee', metadata: encryptSessionPayload({ ctx, payload: { path: '/source', host: 'guest' } }),
+        metadataLayoutVersion: 0, archivedAt: null, createdAt: 1, updatedAt: 2, active: true, activeAt: 2,
+        thinking: false, thinkingAt: null, latestTurnStatus: null, latestTurnStatusObservedAt: null,
+        latestReadyEventSeq: null, latestReadyEventAt: null, meaningfulActivityAt: null, agentStateVersion: 0,
+      },
+      messages: [{ seq: 2, localId: null, createdAt: 2, content: {
+        t: 'encrypted', c: encryptSessionPayload({ ctx, payload: { role: 'user', content: { type: 'text', text: 'guest Follow marker' } } }),
+      } }],
+      hasMore: false,
+    });
+    let prepared = true;
+    const terminalPage = { ...projection, messages: [{
+      seq: 2, localId: null, createdAt: 2, messageRole: 'agent' as const,
+      content: { t: 'encrypted' as const, c: encryptSessionPayload({
+        ctx, payload: { role: 'agent', content: { type: 'text', text: 'guest terminal marker' } },
+      }) },
+    }] };
+    const readGuestSourceProjection: NonNullable<Parameters<typeof createSessionFollowSourceHydrator>[0]['readGuestSourceProjection']> =
+      vi.fn(async ({ projection: request }) => ({
+        projection: request.localInputId ? terminalPage : projection,
+        ...(prepared && request.includeGuestSourceKey ? { dataKey: sourceKey.slice() } : {}),
+      }));
+    const fetchRunnerSourceProjection = vi.fn(async () => { throw new Error('Unsigned guest projection'); });
+    const material = createSessionFollowSourceMaterialResolver();
+    const hydrate = createSessionFollowSourceHydrator({
+      session: destinationSession,
+      credentials: { token: 'guest-session-bearer', encryption: null },
+      sourceMaterialResolver: material,
+      readGuestSourceProjection,
+      deps: { fetchRunnerSourceProjection },
+    });
+    const signal = new AbortController().signal;
+    const follow = { ...observation, observed: { ...observation.observed, transcriptSeq: 2 } };
+    try {
+      expect((await hydrate({ observation: follow, signal }))?.recentMessages).toEqual([
+        expect.objectContaining({ text: 'guest Follow marker' }),
+      ]);
+      expect(readGuestSourceProjection).toHaveBeenCalledTimes(1);
+      expect(fetchRunnerSourceProjection).toHaveBeenCalledTimes(0);
+      material.retainSources([]);
+      prepared = false;
+      expect(await hydrate({ observation: follow, signal })).toMatchObject({
+        reason: 'source_unavailable', recentMessages: [],
+      });
+      prepared = true;
+      const original = { sourceSessionId: 'source', sourceTurn: { id: 'finished', status: 'completed' as const } };
+      const terminal = { kind: 'admitted_input' as const, sourceSessionId: 'source', destinationSessionId: 'destination',
+        localInputId: 'guest-finished-input', effectiveDelivery: 'next_turn' as const,
+        delivered: { ...follow.delivered, transcriptSeq: 0 }, observed: { ...follow.observed, transcriptSeq: 0, turn: original.sourceTurn },
+        delivery: SessionFollowInputV1Schema.parse({ v: 1, delivery: 'next_turn', event: { kind: 'finished' }, original }) };
+      expect(await hydrate({ observation: terminal, signal })).toMatchObject({
+        workerUpdate: { workerKind: 'session', ownerState: 'settled', result: 'guest terminal marker' },
+      });
+      expect((await hydrate({ observation: follow, signal }))?.recentMessages).toHaveLength(1);
+      expect(fetchRunnerSourceProjection).not.toHaveBeenCalled();
+    } finally { material.dispose(); }
+  });
+
   it('hydrates an E2EE source from explicitly supplied standalone material without Account key fallback', async () => {
     const sourceDataKey = new Uint8Array(32).fill(41);
     const encryptedContent = encryptSessionPayload({
@@ -1402,7 +1530,7 @@ describe('Account Voice Follow disclosure, through the real reconciler and hydra
       deps: {
         resolveSourceTransport: resolveSourceTransport as never,
         fetchTranscriptPage: fetchTranscriptPage as never,
-        projectSourceAwareness: () => awareness as never,
+        projectSourceAwareness: () => ({ ...awareness, currentWork: { title: 'Reworking billing' } }),
       },
     });
     const reconcile = createSessionFollowContextReconciler({
@@ -1443,23 +1571,44 @@ describe('Account Voice Follow disclosure, through the real reconciler and hydra
     }));
   });
 
-  it('quotes the user\'s own messages when the Account explicitly shares them in snippets', async () => {
-    const fixture = createAccountVoiceFixture({
-      voice: {
-        privacy: { shareSessionSummary: true, shareRecentMessages: true },
-        ui: { updates: { activeSession: 'snippets', includeUserMessagesInSnippets: true, snippetsMaxMessages: 10 } },
-      },
+  it.each(['predecessor', 'canonical', 'marked', 'off', 'malformed'] as const)(
+    'applies %s Account choices to source excerpts in the next prompt', async carrier => {
+    const shared = carrier !== 'off' && carrier !== 'malformed';
+    const settings = {
+      privacy: { shareSessionSummary: true, shareRecentMessages: carrier === 'malformed' ? 'yes' : shared },
+      ui: { updates: { activeSession: 'snippets', includeUserMessagesInSnippets: true, snippetsMaxMessages: 10 } },
+    };
+    const fixture = createAccountVoiceFixture(carrier === 'predecessor' ? { voice: settings } : {
+      voiceSettingsV1: settings,
+      ...(carrier === 'marked' ? { voice: { [VOICE_SETTINGS_CURRENT_WRITER_MARKER]: true,
+        privacy: { shareRecentMessages: false }, ui: { updates: { activeSession: 'none' } },
+      } } : {}),
     });
 
     const prepared = await fixture.prepare();
 
-    expect(prepared?.updates[0]?.recentMessages.map((message) => message.text)).toEqual([
+    expect(prepared?.updates[0]?.recentMessages.map((message) => message.text)).toEqual(shared ? [
       'human private words',
       'assistant one',
       'assistant two',
       'assistant three',
-    ]);
+    ] : []);
+    const prompt = renderSessionInputContextPromptV1({ sessionFollowUpdates: prepared?.updates ?? [],
+      transformedUserText: 'Continue the conversation' });
+    expect(prompt.includes('human private words')).toBe(shared);
+    expect(prompt.includes('assistant three')).toBe(shared);
   });
+
+  it.each([{}, { voiceSettingsV1: { privacy: { shareRecentMessages: false } } }])(
+    'uses the default summary permission in the next prompt for an unset Account preference (%j)', async accountSettings => {
+      const prepared = await createAccountVoiceFixture(accountSettings).prepare();
+      const prompt = renderSessionInputContextPromptV1({ sessionFollowUpdates: prepared?.updates ?? [],
+        transformedUserText: 'Continue the conversation' });
+      expect(prompt).toContain('Reworking billing');
+      expect(prompt).not.toContain('human private words');
+      expect(prompt).not.toContain('assistant three');
+    },
+  );
 
   it('produces no source update at all when the Account Voice update level is none', async () => {
     const fixture = createAccountVoiceFixture({

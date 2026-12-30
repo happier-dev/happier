@@ -1,3 +1,3 @@
-import { plugin } from './manifest.js';
+import { plugin } from './definition.js';
 
 export const activate = plugin.activate;

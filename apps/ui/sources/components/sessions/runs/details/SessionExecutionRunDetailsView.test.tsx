@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema, SessionConsumptionReplaceAckV1Schema } from '@happier-dev/protocol/sessions/sessionConsumptionV1';
 import { t } from '@/text';
-import { Platform } from 'react-native';
+import { Dimensions, Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
@@ -19,19 +19,21 @@ import {
 import {
     SessionAgentActivityHeadlineV1Schema} from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { SessionMessagesPageV1Schema} from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { withParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { SessionStoredMessageContentSchema} from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS, SocketRpcRequestIdSchema } from '@happier-dev/protocol/socketRpc';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { StopSessionResultSchema } from '@happier-dev/protocol/sessionStop';
+import { QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { RawRecordSchema, type NormalizedMessage } from '@happier-dev/session-core/raw';
 import type { Message } from '@happier-dev/session-core/messages';
 
 import { createDeferred, createPendingMessageFixture, createSessionFixture, flattenTestStyle,
-    renderScreen, standardCleanup } from '@/dev/testkit';
+    flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
-import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -44,12 +46,13 @@ import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtu
 import { createScmRunActionHttpBoundary } from '@/dev/testkit/harness/scmActionTransport';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionExecutionRunPendingEnqueueRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
-import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import type { PendingMessageRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { readHostActionDiscoveryDefinition } from '@happier-dev/protocol/actions/actionCatalog';
 import { DaemonExecutionRunListResponseSchema } from '@happier-dev/protocol/daemon/executionRuns';
 import { reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { readComposerText } from '@/dev/testkit/readComposerText';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { AgentInput } from '@/components/sessions/agentInput';
 import { PermissionPromptCard } from '@/components/tools/shell/permissions/PermissionPromptCard';
 import { getStorage } from '@/sync/domains/state/storageStore';
@@ -76,6 +79,7 @@ import { SessionBrowserContextRuntimeProvider, useSessionBrowserContextRuntime,
     type SessionBrowserContextRuntime } from '@/components/sessions/browser/sessionBrowserContextRuntime';
 import { Modal, ModalProvider } from '@/modal';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { SessionCockpitChromeRegistryProvider, useSessionCockpitBottomChromeHeightSetter } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import type { SessionTranscriptSource } from '@/components/sessions/transcript/source/types';
@@ -197,15 +201,17 @@ const sentMessages: unknown[] = [];
 let pendingActionApproval: Readonly<{ artifactId: string; read: ReturnType<typeof createDeferred<Response>> }> | undefined;
 let sendReply: (input: ReturnType<typeof ExecutionRunSendRequestSchema.parse>) => Promise<unknown>;
 let loseRunSendReply: boolean;
+let loseNextSessionSendReply: boolean;
 let waitReply: (() => Promise<unknown>) | undefined;
 let pendingVersion = 1;
+let keptRunAnswer: Readonly<Record<string, unknown>> | undefined;
 /** Holds the App's next read of the Run's queue: Home has answered, the answer is still on its way. */
 let delayedPendingRead: Readonly<Record<'asked' | 'answer', ReturnType<typeof createDeferred<void>>>> | undefined;
 let sidechainHistory: ReturnType<typeof SessionMessagesPageV1Schema.parse> | undefined;
 const pendingRows: Array<Readonly<{
     localId: string; recipient: { kind: 'execution_run'; runId: string }; messageRole: 'user';
     content: ReturnType<typeof SessionStoredMessageContentSchema.parse>;
-    requestedAction?: PendingRequestedActionV1;
+    requestedAction?: PendingMessageRequestedActionV1;
     status: 'queued'; deliveryStatus?: Readonly<{ status: 'blocked'; reason: 'session_input_target_unavailable' | 'steering_unavailable' }>;
     position: number; createdAt: number; updatedAt: number;
 }>> = [];
@@ -226,9 +232,14 @@ function liveRun(patch: Partial<ExecutionRunPublicState> = {}) {
             kind: 'retained_agent_session.v1', capabilities: { open: ['create', 'resume'], delivery: ['newTurn', 'steer'], cancel: true },
         }, ...patch });
 }
-/** The Run's page and the Runs page send a person's Stop; the Machine's page sends one for its process alone. */
-const surfaceStopPayload = (surface: 'details' | 'runs' | 'machine') => surface === 'machine'
-    ? { sessionId: 's1' } : { sessionId: 's1', stopIntent: 'explicit_stop' };
+const explicitSessionStopPayload = { sessionId: 's1', stopIntent: 'explicit_stop' };
+function shareWithGuest(machineId: string | null = null, level: 'view' | 'edit' = 'edit') {
+    sharedMachineId = machineId;
+    const { access, accessLevel } = createSessionFixture({ accessLevel: level, canApprovePermissions: false });
+    getStorage().setState({ sessions: {}, sessionListRowsByServerId: {} });
+    getStorage().getState().applySessions([createSessionFixture({ id: 's1', serverId, active: true, access, accessLevel,
+        metadata: { path: '/repo', host: 'owner-computer', flavor: 'codex' } })]);
+}
 function daemonRunListReply() {
     return DaemonExecutionRunListResponseSchema.parse({ runs: [{ ...runState,
         happyHomeDir: '/tmp/happier', happySessionId: 's1', pid: 123, process: { pid: 123 },
@@ -358,7 +369,7 @@ const animationFrames = new Set<ReturnType<typeof setTimeout>>();
 beforeEach(async ({ task }) => {
     const commandSuite = task.suite?.name === 'Teammate command Action admission';
     const walkthroughConversation = task.name.startsWith('sends a walkthrough conversation through');
-    const runNotifications = task.name.startsWith('loads Notify me for a');
+    const runNotifications = task.name.startsWith('loads Notify me for a') || task.name.includes('its room under Notify me');
     const portableIdentity = 'srv_run_details_' + (sequence + 1);
     const stopPolicy = (commandSuite || task.suite?.name === 'Neighboring user Run Stop admission') && task.name.startsWith('refuses ')
         ? { actionsSettingsV1: { v: 1 as const, actions: {
@@ -388,6 +399,7 @@ beforeEach(async ({ task }) => {
     pendingActionApproval = undefined;
     sidechainHistory = undefined;
     pendingRows.length = 0;
+    keptRunAnswer = undefined;
     pendingVersion = 1;
     delayedPendingRead = undefined;
     runState = createRun();
@@ -397,6 +409,7 @@ beforeEach(async ({ task }) => {
     resumeReply = async () => ({ ok: true });
     sendReply = async () => ({ ok: true });
     loseRunSendReply = false;
+    loseNextSessionSendReply = false;
     waitReply = undefined;
     boundary.call.mockReset();
     boundary.requests.length = 0;
@@ -464,6 +477,10 @@ beforeEach(async ({ task }) => {
                 // Serve that tuple's CAS through the shared persistence boundary.
                 if (request.method === 'GET' && sessionMetadata.writes.length === 0) {
                     const session = getStorage().getState().sessions.s1;
+                    if (keptRunAnswer && session) {
+                        const { session: projected } = createPlainSessionByIdResponseFixture(session);
+                        return Response.json({ session: { ...projected, pendingVersion: 1, pendingCount: 0 } });
+                    }
                     const { ownerMetadata, ...sharedRecord } = createPlainSessionCurrentProjectionRecordFixture({ id: 's1', active: session?.active ?? true,
                         metadata: readSessionOwnerMetadataView(session ?? {}) ?? { path: '/worktree', host: 'localhost' },
                     });
@@ -474,7 +491,8 @@ beforeEach(async ({ task }) => {
                         ...(guestAccess ? { effectiveAccess: guestAccess, share: { accessLevel: 'edit', canApprovePermissions: guestAccess.capabilities.approveRuntimePermissions },
                             ...(sharedMachineId ? { computerMachineBinding: { homeId: portableIdentity, machineId: sharedMachineId } } : {}) }
                             : { ownerMetadata, effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: session!.access!.capabilities } }),
-                        ...(commandSuite || walkthroughConversation || task.name.startsWith('clears an admitted Run draft') ? { pendingVersion: 1, pendingCount: 0 } : {}),
+                        ...(commandSuite || walkthroughConversation || task.name.startsWith('clears an admitted Run draft')
+                            || task.name.startsWith('offers Run replies') ? { pendingVersion: 1, pendingCount: 0 } : {}),
                     });
                 }
                 return sessionMetadata.handle(request.url, { method: request.method,
@@ -482,7 +500,7 @@ beforeEach(async ({ task }) => {
             }
             if (request.method === 'POST' && request.path === '/v2/sessions/s1/execution-runs/run_1/pending') {
                 const input = SessionExecutionRunPendingEnqueueRequestV1Schema.parse(request.body);
-                if (input.targetMachineId !== sharedMachineId) return Response.json({ error: 'forbidden' }, { status: 403 });
+                if (input.targetMachineId !== undefined && input.targetMachineId !== sharedMachineId) return Response.json({ error: 'forbidden' }, { status: 403 });
                 const recipient = { kind: 'execution_run', runId: 'run_1' } as const;
                 const record = input.content.t === 'plain' ? RawRecordSchema.parse(input.content.v) : undefined;
                 const message = record?.role === 'user' && record.content.type === 'text' ? record.content.text : undefined;
@@ -494,11 +512,19 @@ beforeEach(async ({ task }) => {
             }
             if (request.path.includes('/messages') || request.path.includes('/pending')) {
                 httpReads.push(request);
+                if (request.url.searchParams.get('targetExecutionRunId') === 'run_1'
+                    && request.url.searchParams.get('role') === 'user'
+                    && request.url.searchParams.get('scope') === 'all'
+                    && request.url.searchParams.get('afterSeq') === '0'
+                    && request.url.searchParams.get('limit') === '1') {
+                    const row = sidechainHistory?.messages[0];
+                    return Response.json({ messages: row ? [row] : [], hasMore: false, nextBeforeSeq: null });
+                }
                 if (request.path.includes('/messages/by-local-id/')) return Response.json({ error: 'message_not_found' }, { status: 404 });
                 if (request.url.searchParams.get('scope') === 'sidechain' && sidechainHistory) return Response.json(sidechainHistory);
                 if (request.path.includes('/messages') && initialHistoryResponse) return initialHistoryResponse;
                 return Response.json(request.path.endsWith('/pending')
-                    ? { pending: request.path.includes('/execution-runs/run_1/') ? pendingRows : [],
+                    ? { pending: request.path.includes('/execution-runs/run_1/') ? pendingRows : keptRunAnswer ? [keptRunAnswer] : [],
                         discarded: [], pendingVersion, pendingCount: pendingRows.length }
                     : SessionMessagesPageV1Schema.parse({ messages: [], hasMore: false, nextBeforeSeq: null }));
             }
@@ -541,6 +567,10 @@ beforeEach(async ({ task }) => {
             const response = await accountActions.handle(request.url, { method: request.method,
                 ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
             if (response && loseRunSendReply && request.path === '/v1/actions/execution.run.send') {
+                return new Response('', { status: 502 });
+            }
+            if (response && loseNextSessionSendReply && request.path === '/v1/actions/session.message.send') {
+                loseNextSessionSendReply = false;
                 return new Response('', { status: 502 });
             }
             if (response && pendingActionApproval && request.path === '/v1/actions/execution.run.send') {
@@ -734,6 +764,83 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await loaded(); await menu();
         expect(screen.findByTestId('session-run-details-delete')).toBeNull();
     });
+    it.each([
+        { withMarker: false, writable: true },
+        { withMarker: true, writable: true },
+        { withMarker: true, writable: false },
+    ])('offers Run replies at their destination (marker=$withMarker, writable=$writable)', async ({ withMarker, writable }) => {
+        recyclerBoundary.measured = true;
+        runState = writable ? liveRun({ intent: 'side_question' }) : createRun({ intent: 'delegate' });
+        if (withMarker) publishMarker();
+        const option = 'Explain the next line';
+        getStorage().getState().applyMessages('s1', [{
+            id: 'run-reply-options', localId: null, createdAt: 3, seq: 3,
+            role: 'agent', isSidechain: true, sidechainId: 'toolu_1',
+            content: [{ type: 'text', text: `What should I explain?\n\n<options>\n<option>${option}</option>\n</options>`,
+                uuid: 'reply-options', parentUUID: null }],
+        }]);
+        getStorage().getState().applyMessagesLoaded('s1');
+        getStorage().getState().applySessions([{ ...getStorage().getState().sessions.s1!, pendingVersion: 1, pendingCount: 0 }]);
+        getStorage().setState(state => ({
+            settings: { ...state.settings, sessionMessageSendMode: 'server_pending' },
+        }));
+        const draft = 'A separate unsent Run draft';
+        if (writable) {
+            const { writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+            writeExistingSessionDraft({ scope: { serverId, accountId: 'account-1' },
+                sessionId: 's1', runId: 'run_1', patch: { text: draft } });
+        }
+        await mount(); await loaded();
+        const buttons = () => screen.findAllByType(HappierPressable)
+            .filter(node => typeof node.props.onLongPress === 'function'
+                && node.findAll(child => child.props.text === option).length > 0);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(option));
+        if (!writable) {
+            expect(composer()).toHaveLength(0);
+            expect(buttons()).toHaveLength(0);
+            expect(sentMessages).toEqual([]);
+            return;
+        }
+        expect(composer()[0]?.props.recipient).toMatchObject({ kind: 'execution_run', runId: 'run_1' });
+        await vi.waitFor(() => expect(readComposerText(screen.findByType(AgentInput))).toBe(draft));
+        await vi.waitFor(() => expect(buttons()).toHaveLength(1));
+        await act(async () => buttons()[0]!.props.onPress());
+        await vi.waitFor(() => expect(sentMessages, JSON.stringify(vi.mocked(Modal.alert).mock.calls)).toEqual([
+            expect.objectContaining({ sessionId: 's1', message: option,
+                recipient: expect.objectContaining({ kind: 'execution_run', runId: 'run_1' }) }),
+        ]));
+        expect(readComposerText(screen.findByType(AgentInput))).toBe(draft);
+    });
+
+    it.each([
+        { runBusy: false, parentBusy: true, withMarker: false },
+        { runBusy: true, parentBusy: false, withMarker: true },
+    ])('labels pending Send now by the Run turn (busy=$runBusy, marker=$withMarker)', async ({ runBusy, parentBusy, withMarker }) => {
+        const originalPlatform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+        onTestFinished(() => { Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform }); });
+        recyclerBoundary.measured = true;
+        runState = liveRun({ intent: 'agent', turnInFlight: runBusy });
+        if (withMarker) publishMarker();
+        const store = getStorage().getState();
+        store.applySessions([{ ...store.sessions.s1!, active: true, thinking: parentBusy,
+            runtimeActivityState: parentBusy ? 'active' : 'idle', runtimeActivityActiveCount: parentBusy ? 1 : 0 }]);
+        const recipient = { kind: 'execution_run', runId: 'run_1' } as const;
+        const queued = createPendingMessageFixture({ id: 'later', localId: 'later', recipient, text: 'Keep going' });
+        pendingRows.push({ localId: 'later', recipient, messageRole: 'user',
+            content: SessionStoredMessageContentSchema.parse({ t: 'plain', v: {
+                role: 'user', content: { type: 'text', text: queued.text }, meta: {},
+            } }), status: 'queued', position: 0, createdAt: 1, updatedAt: 1 });
+        store.applyPendingSnapshot('s1', { messages: [queued], discarded: [] });
+        await mount(); await loaded();
+        const row = () => screen.findByTestId('pendingMessages.row:later');
+        await vi.waitFor(() => expect(row()).not.toBeNull());
+        await act(async () => { row()!.props.onPointerEnter(); });
+        expect(screen.findByTestId('pendingMessages.sendNow:later')?.props.accessibilityLabel).toBe(
+            runBusy ? 'session.pendingMessages.actions.sendNowInterrupt' : 'session.pendingMessages.actions.sendNow',
+        );
+    });
+
     it('sends a promoted Side Question follow-up to the same attached Run', async () => {
         const { buildExpressionAttachment } = await import('@/components/expressions/expressionChoice');
         const expression = buildExpressionAttachment({
@@ -878,6 +985,20 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             };
         }
 
+        it('keeps detached history and names the Home outage when Delete cannot reach it', async () => {
+            runState = liveRun({ status: 'cancelled' });
+            await mount({ sessionId: null, workspace: { machineId: 'm1' } });
+            await loaded(); await menu();
+            vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+            await cutHome();
+            await screen.pressByTestIdAsync('session-run-details-delete');
+            await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(
+                'common.error', 'settingsPlugins.targetSelection.unreachableThisHome',
+            ));
+            expect(info().run).toEqual(runState);
+            expect(calls('session.delete')).toEqual([]);
+        });
+
         it.each(['detached', 'attached'] as const)('leaves the %s Run draft after two offline presses and sends once on manual retry', async scope => {
             const detached = scope === 'detached';
             runState = detached ? liveRun({ turnInFlight: true }) : createRun({
@@ -989,6 +1110,56 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(bridge.getPublic(runId)?.turnInFlight).toBe(true);
         await vi.waitFor(() => expect(readComposerText(screen.findByType(AgentInput))).toBe(''));
     });
+    it.each([
+        { scope: 'detached', frame: { vendorGot: ['/compact'] } },
+        { scope: 'attached', frame: { vendorGot: ['/clear'] } },
+    ] as const)('keeps a refused special command in the $scope Run composer', async ({ scope, frame }) => {
+        const [command] = frame.vendorGot;
+        const detached = scope === 'detached';
+        runState = liveRun({ intent: 'agent', turnInFlight: false });
+        await mount(detached ? { sessionId: null, workspace: { machineId: 'm1' } } : {});
+        await loaded();
+
+        const inputId = detached ? 'new-session-composer-input' : 'session-composer-input';
+        const sendId = detached ? 'new-session-composer-send' : 'session-composer-send';
+        const sent = () => detached
+            ? calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND).map(([, request]) => ExecutionRunSendRequestSchema.parse(request).message)
+            : sentMessages.map(entry => typeof entry === 'object' && entry !== null && 'message' in entry ? entry.message : undefined);
+        const pressSend = async (text: string) => {
+            const input = screen.findAllByTestId(inputId).find(node => typeof node.props.onChangeText === 'function')!;
+            await act(async () => input.props.onChangeText(text));
+            await screen.pressByTestIdAsync(sendId);
+        };
+        // Prove ordinary input reaches this same Run before trying the command.
+        await pressSend('Continue this conversation');
+        await vi.waitFor(() => expect(sent()).toHaveLength(1));
+
+        await pressSend(command);
+        const refusal = () => screen.findByTestId('execution-run-first-send-error');
+        await vi.waitFor(() => expect(refusal() !== null || sent().length > 1).toBe(true));
+        expect(sent()).toHaveLength(1);
+        expect(refusal()).not.toBeNull();
+        expect(readComposerText(screen.findByType(AgentInput))).toBe(command);
+
+        const prose = `${command} in this conversation`;
+        await pressSend(prose);
+        await vi.waitFor(() => expect(sent()).toEqual(['Continue this conversation', prose]));
+        expect(refusal()).toBeNull();
+
+        const { requestRegisteredComposerSubmit } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
+        const ref = screen.findByType(AgentInput).props.composerRef!;
+        await act(async () => {
+            const submission = requestRegisteredComposerSubmit({
+                ref, scope: { serverId, accountId: 'account-1' },
+                options: { inputTextOverride: command, preserveDraft: true },
+            });
+            expect(submission).not.toBeNull();
+            await submission;
+        });
+        await vi.waitFor(() => expect(sent()).toEqual(['Continue this conversation', prose, command]));
+        expect(refusal()).toBeNull();
+    });
+
     it('keeps the detached Run composer Unicode-only while sending ordinary text to the exact Run', async () => {
         runState = liveRun();
         await mount({ sessionId: null, workspace: { machineId: 'm1' } });
@@ -1026,8 +1197,11 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
                 connectedAccountsV4: [{ ref: { service, accountId: 'limit-account' }, displayName: 'Work account',
                     status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
                     credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [] }],
-                connectedAccountGroupsV4: [{ ref: { service, groupId: 'limit-pool' }, displayName: 'Daily pool',
-                    members: [], activeConnectedAccountId: 'limit-account' }],
+                connectedAccountGroupsV4: [QualifiedConnectedAccountGroupV4Schema.parse({
+                    v: 1, ref: { service, groupId: 'limit-pool' }, incarnation: 'pool-incarnation', displayName: 'Daily pool',
+                    policy: {}, generation: 1, runtimeStateRevision: 0, createdAt: 1, updatedAt: 1,
+                    activeConnectedAccountId: 'limit-account',
+                })],
             },
         }));
         const attached = selected === 'pool';
@@ -1061,6 +1235,24 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         }
     });
 
+    it.each([
+        { helper: 'in a worktree of its own', rootPath: '/worktrees/calm-otter', shown: true },
+        { helper: 'in the folder of its lead', rootPath: '/repo/', shown: false },
+    ])('says where the edits of a helper land when it works $helper', async ({ rootPath, shown }) => {
+        runState = liveRun({ workspace: { serverId, workspaceId: 'helper-folder', machineId: 'm1', rootPath } });
+        await mount();
+        await loaded();
+        expect(screen.getTextContent().includes('calm-otter')).toBe(shown);
+        // Live updates leave the folder out: it stays on the page the person already reads.
+        const { workspace: _workspace, ...pushed } = liveRun({ turnInFlight: true });
+        await act(async () => notifyExecutionRunActivityFromUpdate(serverId, { type: 'execution-run-updated', sessionId: 's1', run: pushed }));
+        expect(info().run.turnInFlight).toBe(true);
+        expect(screen.getTextContent().includes('calm-otter')).toBe(shown);
+        await menu();
+        expect(screen.findAllByTestId('session-run-menu-fact-folder').length > 0).toBe(shown);
+        expect(screen.getTextContent().includes('/worktrees/calm-otter')).toBe(shown);
+    });
+
     it('shows the provider rate limit and scheduled retry in detached Run details', async () => {
         runState = liveRun({ usageLimitRecovery: {
             status: 'waiting', reason: 'rate_limit', resetAtMs: null, nextCheckAtMs: Date.now() + 60_000,
@@ -1069,6 +1261,45 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await loaded();
         expect(screen.getTextContent()).toContain('session.usageLimitRecovery.banner.waitingTitle');
         expect(screen.getTextContent()).toContain('session.usageLimitRecovery.banner.retryAt');
+    });
+
+    it('renders and pages detached Run rows in the shared transcript beside its separate answer', async () => {
+        runState = liveRun();
+        latestToolResult = 'The Run answer';
+        const row = (seq: number, messageRole: string, data: Record<string, unknown>) => ({
+            id: `row-${seq}`, seq, localId: `row-${seq}`, messageRole, createdAt: seq * 100,
+            content: { t: 'plain', v: {
+                role: 'agent', content: { type: 'acp', agentId: 'codex', data }, meta: { source: 'cli' },
+            } },
+        });
+        getReply = async input => ({
+            ...wireResult(),
+            ...(input.transcript ? { transcript: input.transcript.beforeSeq === 2 ? {
+                messages: [row(1, 'event', { type: 'tool-call', callId: 'fixture-call', name: 'Bash', input: { command: 'pwd' } })],
+                hasMore: false, nextBeforeSeq: null,
+            } : {
+                messages: [row(2, 'event', { type: 'tool-result', callId: 'fixture-call', output: '/fixture' }),
+                    row(3, 'event', { type: 'event', id: 'notice-1',
+                        data: { type: 'message', message: 'Guardian notice fixture' } })],
+                hasMore: true, nextBeforeSeq: 2,
+            } } : {}),
+        });
+        await mount({ sessionId: null, workspace: { machineId: 'm1' } });
+        await loaded();
+        const transcript = screen.findByType(ChainTranscriptList);
+        expect(transcript.props.messages).toEqual([
+            expect.objectContaining({ kind: 'agent-event', event: { type: 'message', message: 'Guardian notice fixture' } }),
+        ]);
+        await act(async () => {
+            expect(await transcript.props.loadOlder()).toMatchObject({ loaded: 1, hasMore: false });
+        });
+        expect(screen.findByType(ChainTranscriptList).props.messages).toEqual([
+            expect.objectContaining({ kind: 'tool-call', tool: expect.objectContaining({ result: '/fixture' }) }),
+            expect.objectContaining({ kind: 'agent-event', event: { type: 'message', message: 'Guardian notice fixture' } }),
+        ]);
+        await screen.pressByTestIdAsync('session-run-details-latest-tool-result-raw-toggle');
+        expect(screen.findByTestId('session-run-details-latest-tool-result-raw')?.props.children)
+            .toBe(JSON.stringify('The Run answer'));
     });
 
     it('shows a newly settled detached reply in the open inspector after the exact Machine Socket.IO hint', async () => {
@@ -1113,7 +1344,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await vi.waitFor(() => expect(displayedResult(), 'the reply displayed in the open Run Details')
             .toBe(JSON.stringify(newReply)), { timeout: 5_000 });
         expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET).slice(getCount)).toEqual([
-            [SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: 'run_1', includeStructured: true }],
+            [SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: 'run_1', includeStructured: true, transcript: {} }],
         ]);
     });
 
@@ -1364,7 +1595,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         // The popover fixture supplies measurement, not a browser URL. Install
         // the actual route at the browser boundary before the Provider reads it.
         const events = new EventTarget();
-        Object.assign(window, { location: new URL(routeBoundary.pathname, 'http://localhost:8081'),
+        Object.assign(window, { location: new URL(`${routeBoundary.pathname}?serverId=${encodeURIComponent(serverId)}`, 'http://localhost:8081'),
             history: { state: null, pushState: () => {}, replaceState: () => {} }, sessionStorage: { getItem: () => 'main' },
             addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events),
             dispatchEvent: events.dispatchEvent.bind(events) });
@@ -1463,6 +1694,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(screen.findByTestId('session-run-details-accessibility-status')?.props.children.props.children).toContain(label);
     });
     it('renders the actual info and tool transcript under the app Session source, carrying mounted browser context', async () => {
+        runState = liveRun();
         publishMarker();
         await mount({}, true); await loaded();
         const details = screen.findByType(SessionMessageDetailsView);
@@ -1472,7 +1704,8 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
                 payload: { runId: 'run_1', includeStructured: true } })]),
         );
         expect(details.props).toMatchObject({ sessionId: 's1', recipientOverride: { kind: 'execution_run', runId: 'run_1' } });
-        expect(details.props.browserContextState).toBe(browserRuntime?.composerContext.state);
+        await vi.waitFor(() => expect(composer()).toHaveLength(1));
+        expect(composer()[0]!.props.browserContextState).toBe(browserRuntime?.composerContext.state);
         expect(details.props).not.toHaveProperty('presentation');
     });
     it.each([false, 0])('shows a defined latest result %j, and hides it when absent', async (result) => {
@@ -1608,6 +1841,110 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(screen.getTextContent()).toContain('req-quota-fixture');
         expect(screen.findByTestId('session-run-details-turn-failure')).not.toBeNull();
     });
+    it.each([
+        { presentation: 'panel', marker: true },
+        { presentation: 'screen', marker: false },
+    ] as const)('offers key replacement in the current Run notice on the $presentation', async ({ presentation, marker }) => {
+        recyclerBoundary.measured = true;
+        const { ProviderConnectionIdSchema } = await import('@happier-dev/protocol/providers/ids');
+        const issue = { v: 1, scope: 'primary_session', status: 'failed', occurredAt: 3,
+            code: 'provider_endpoint_unauthorized', source: 'auth_error', failureCause: {
+                phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401,
+            } } as const;
+        const model = { agentTargetKey: 'agent:codex', providerConnectionId: ProviderConnectionIdSchema.parse('pc_run'), modelId: 'gpt-test' };
+        const selection = { intent: 'agent', resolvedSelection: { source: 'explicit', modelSelection: model } } as const;
+        const turn = { turnId: 'refused', inputIds: ['input'] };
+        const occurrenceId = 'occurrence';
+        runState = liveRun({ ...selection, turnInFlight: true,
+            inputTurns: { occurrenceId, current: { ...turn, state: 'active' } } });
+        const store = getStorage().getState();
+        const session = store.sessions.s1!;
+        store.applySessions([{ ...session, updatedAt: session.updatedAt + 1, metadata: { ...session.metadata!,
+            providerBindingV1: { v: 1, connectionId: 'pc_parent', contributionKey: null, connectionRevision: 1,
+                protocol: 'openai-chat', materialization: 'spawnEnv', compatibilityFingerprint: 'compatibility',
+                bindingSecurityFingerprint: 'binding', displaySnapshot: { providerName: 'Gateway', connectionName: 'Parent',
+                    connectionRole: 'default', connectionDisplayNameMode: 'automatic' } },
+        } }]);
+        if (marker) publishMarker();
+        const publishNotice = (occurredAt: number, text: string) => store.applyMessages('s1', [{
+            id: 'key-refused-' + occurredAt, localId: null, createdAt: occurredAt, seq: occurredAt,
+            role: 'agent', isSidechain: true, sidechainId: 'toolu_1',
+            content: [{ type: 'text', text, uuid: 'key-refusal-' + occurredAt,
+                parentUUID: marker ? 'run-marker' : null }],
+            meta: { source: 'runtime', runtimeIssueV1: { ...issue, occurredAt } },
+        }]);
+        const olderAt = 2;
+        publishNotice(olderAt, 'The API key is invalid');
+        store.applyMessagesLoaded('s1');
+
+        const { router } = await import('expo-router');
+        const { TranscriptFailureNotice } = await import('@/components/sessions/transcript/events/TranscriptEventRow');
+        vi.mocked(router.push).mockClear();
+        await mount({ presentation }); await loaded();
+        const buttons = () => screen.findAllHostsByTestId('provider-key-recovery');
+        const notice = (occurredAt: number) => screen.findAllByType(TranscriptFailureNotice)
+            .find(row => row.props.issue?.occurredAt === occurredAt);
+        await vi.waitFor(() => expect(notice(olderAt)).toBeDefined());
+        expect(buttons()).toHaveLength(0);
+
+        const accountSocket = boundary.accountSockets.find(socket =>
+            socket.serverUrl === home.homes.home!.serverUrl && socket.isConnected());
+        expect(accountSocket, 'the active Home sync Socket.IO connection').toBeDefined();
+        const failedWitness = { ...turn, state: 'failed' } as const;
+        const activityRun = liveRun({ ...selection, turnInFlight: false,
+            inputTurns: { occurrenceId, last: failedWitness } });
+        runState = liveRun({ ...activityRun, inputTurns: { occurrenceId, last: {
+            ...failedWitness, error: { code: issue.code, runtimeIssueV1: issue },
+        } } });
+        await act(async () => {
+            publishNotice(issue.occurredAt, 'The API key was revoked');
+            accountSocket!.trigger('ephemeral', { type: 'execution-run-updated', sessionId: 's1', run: activityRun });
+        });
+
+        await vi.waitFor(() => expect(notice(issue.occurredAt)).toBeDefined());
+        await vi.waitFor(() => expect(buttons(), 'recovery in the already-open Run Details').toHaveLength(1));
+        expect(notice(olderAt)?.findAll(node => node.props.testID === 'provider-key-recovery')).toHaveLength(0);
+        expect(notice(issue.occurredAt)?.findAll(node => node.props.testID === 'provider-key-recovery').length).toBeGreaterThan(0);
+        await screen.pressByTestIdAsync('provider-key-recovery');
+        expect(router.push).toHaveBeenCalledWith(expect.stringContaining('/(app)/settings/providers/pc_run?'));
+        await screen.unmount();
+        await mount({ presentation }); await loaded();
+        await vi.waitFor(() => expect(notice(issue.occurredAt)).toBeDefined());
+        expect(buttons()).toHaveLength(1);
+
+        runState = liveRun({ intent: 'agent', resolvedSelection: { source: 'explicit', modelSelection: model },
+            inputTurns: { occurrenceId: 'occurrence', last: { turnId: 'recovered', inputIds: ['retry'], state: 'completed' } } });
+        await refresh();
+        expect(buttons()).toHaveLength(0);
+        expect(notice(issue.occurredAt)).toBeDefined();
+        await screen.unmount();
+        await mount({ presentation }); await loaded();
+        await vi.waitFor(() => expect(notice(issue.occurredAt)).toBeDefined());
+        expect(buttons()).toHaveLength(0);
+    });
+
+    it('opens the refused connection from a kept background Run', async () => {
+        const { ProviderConnectionIdSchema } = await import('@happier-dev/protocol/providers/ids');
+        runState = createRun({ status: 'failed', finishedAtMs: 2, error: {
+            code: 'provider_endpoint_unauthorized',
+            runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1,
+                code: 'provider_endpoint_unauthorized', source: 'auth_error', failureCause: {
+                    phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401,
+                } },
+        }, resolvedSelection: { source: 'explicit', modelSelection: {
+            agentTargetKey: 'agent:codex', providerConnectionId: ProviderConnectionIdSchema.parse('pc_work'), modelId: 'gpt-test',
+        } } });
+        const { router } = await import('expo-router');
+        vi.mocked(router.push).mockClear();
+        await mount({ sessionId: null, workspace: { machineId: 'm1' } }); await loaded();
+        const text = screen.getTextContent();
+        expect(text).toContain(t('settingsProviders.errors.unauthorizedTitle'));
+        expect(text).toContain(t('settingsProviders.errors.unauthorizedDescription'));
+        expect(screen.findAllHostsByTestId('provider-key-recovery')).toHaveLength(1);
+        await screen.pressByTestIdAsync('provider-key-recovery');
+        expect(router.push).toHaveBeenCalledWith(expect.stringContaining('/(app)/settings/providers/pc_work?'));
+    });
+
     it.each(['runs', 'machine'] as const)('dismisses the detached failed Run opened from %s before navigating to Credentials', async surface => {
         // J3's real detached native failure: no Session, and provider authentication failed with HTTP 401.
         runState = createRun({ status: 'failed', finishedAtMs: 2, error: {
@@ -1755,16 +2092,17 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(screen.findByTestId('session-run-details-turn-failure')).not.toBeNull();
         expect(screen.getTextContent()).toContain('runs.runDetails.toolRefusedNamed');
     });
-    it.each(['a refused tool', 'the reason of the Agent'] as const)('says %s once when the conversation has its failure too', async kind => {
+    it.each(['a refused tool', 'the reason of the Agent', 'the reason the conversation states'] as const)('says %s once when the conversation has its failure too', async kind => {
         recyclerBoundary.measured = true;
         const refusedTool = kind === 'a refused tool' ? { name: 'Write', readOnly: true } : undefined;
         const code = refusedTool ? 'execution_run_tool_refused' : 'provider_error';
         const said = refusedTool ? 'runs.runDetails.toolRefusedNamed' : 'The model is not available.';
         const issue = { v: 1, scope: 'primary_session', status: 'failed', code, source: 'agent_session_error', occurredAt: 7,
             sanitizedPreview: 'Provider session failed' } as const;
+        const issueWithReason = { ...issue, failureCause: { code, phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorMessage: said } } as const;
+        const rowIssue = kind === 'the reason the conversation states' ? issueWithReason : issue;
         runState = liveRun({ intent: 'agent', inputTurns: { occurrenceId: 'occurrence-1', last: { turnId: 'turn-1', inputIds: ['input-1'], state: 'failed',
-            error: { code, message: 'raw', ...(refusedTool ? { refusedTool } : { runtimeIssueV1: { ...issue,
-                failureCause: { code, phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorMessage: said } } }) } } } });
+            error: { code, message: 'raw', ...(refusedTool ? { refusedTool } : { runtimeIssueV1: issueWithReason }) } } } });
         const row = (id: string, seq: number, role: 'user' | 'agent', text: string, meta?: Record<string, unknown>) => ({
             id, seq, createdAt: seq, sidechainId: runState.sidechainId, messageRole: role,
             content: { t: 'plain', v: { role, isSidechain: true, sidechainId: runState.sidechainId,
@@ -1772,14 +2110,73 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
                     data: { type: 'message', message: text, sidechainId: runState.sidechainId } }, ...(meta ? { meta } : {}) } } });
         sidechainHistory = SessionMessagesPageV1Schema.parse({ hasMore: false, nextBeforeSeq: null, messages: [
             row('question', 6, 'user', 'Write the file'),
-            row('failure', 7, 'agent', `Droid turn failed: ${said}`, { source: 'runtime', runtimeIssueCode: code, runtimeIssueV1: issue,
+            row('failure', 7, 'agent', `Droid turn failed: ${said}`, { source: 'runtime', runtimeIssueCode: code, runtimeIssueV1: rowIssue,
+                ...(kind === 'the reason the conversation states' ? { runtimeIssueHasNativeReason: true } : {}),
                 ...(refusedTool ? { runtimeRefusedToolV1: refusedTool } : {}) }),
         ] });
         await mount(); await loaded();
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Write the file'));
         expect(screen.getTextContent().split(said)).toHaveLength(2);
         expect(screen.getTextContent()).not.toContain('Provider session failed');
-        expect(screen.findByTestId('session-run-details-turn-failure') === null).toBe(refusedTool !== undefined);
+        expect(screen.findByTestId('session-run-details-turn-failure') === null).toBe(kind !== 'the reason of the Agent');
+    });
+    it.each([
+        { last: 'the same words', answer: 'Not the asked result.' },
+        { last: 'other words', answer: 'Something else.' },
+    ])('says once why a Run with its tool marker failed when the conversation ends in $last', async ({ answer }) => {
+        recyclerBoundary.measured = true;
+        const reason = 'Not the asked result.';
+        runState = createRun({ intent: 'delegate', status: 'failed', finishedAtMs: 8, error: { code: 'invalid_output', message: reason } });
+        publishMarker('failed');
+        sidechainHistory = SessionMessagesPageV1Schema.parse({ hasMore: false, nextBeforeSeq: null, messages: [{
+            id: 'answer', seq: 7, createdAt: 7, sidechainId: runState.sidechainId, messageRole: 'agent',
+            content: { t: 'plain', v: { role: 'agent', isSidechain: true, sidechainId: runState.sidechainId,
+                content: { type: 'acp', agentId: 'droid', data: { type: 'message', message: answer, sidechainId: runState.sidechainId } } } },
+        }] });
+        await mount(); await loaded();
+        await vi.waitFor(() => expect(screen.findAllByType(ChainTranscriptList).some(list => list.props.messages.length > 0)).toBe(true));
+        expect(screen.getTextContent()).toContain(answer);
+        expect(screen.getTextContent().split(reason)).toHaveLength(2);
+    });
+    it.each(['before its tool marker', 'under its tool marker'] as const)('keeps the composer above the phone\'s bottom bar %s', async placement => {
+        runState = liveRun();
+        if (placement === 'under its tool marker') publishMarker();
+        function PhoneBar({ height }: Readonly<{ height: number }>) {
+            const setHeight = useSessionCockpitBottomChromeHeightSetter();
+            React.useLayoutEffect(() => setHeight(height), [height, setHeight]);
+            return null;
+        }
+        screen = await renderScreen(<SessionCockpitChromeRegistryProvider>
+            <PhoneBar height={94} />
+            <SessionExecutionRunDetailsView sessionId="s1" serverId={serverId} runId="run_1" presentation="panel" />
+        </SessionCockpitChromeRegistryProvider>);
+        await loaded();
+        await vi.waitFor(() => expect(composer()).toHaveLength(1));
+        // It stands in the composer band a Session's own composer uses, and one frame clears the bar: never twice.
+        const cleared: number[] = [];
+        const around: unknown[] = [];
+        for (let node = composer()[0]!.parent; node; node = node.parent) {
+            if (typeof node.type !== 'string') continue;
+            around.push(node.props.testID);
+            cleared.push(Number(flattenTestStyle(node.props.style).paddingBottom ?? 0));
+        }
+        expect(around).toContain('agent-content-input-footer');
+        expect(cleared.filter(padding => padding >= 94)).toEqual([94]);
+    });
+    it.each([
+        { device: 'phone', width: 390, height: 844, marker: false, scrolls: true },
+        { device: 'phone', width: 390, height: 844, marker: true, scrolls: true },
+        { device: 'desktop', width: 1440, height: 960, marker: false, scrolls: false },
+    ])('leaves a $device conversation its room under Notify me (tool marker=$marker)', async ({ width, height, marker, scrolls }) => {
+        const windowSize = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height, scale: 1, fontScale: 1 });
+        onTestFinished(() => windowSize.mockRestore());
+        runState = liveRun();
+        if (marker) publishMarker();
+        await mount(); await loaded();
+        const notify = 'notify-run-terminal-switch:run_1';
+        await vi.waitFor(() => expect(screen.findAllByTestId(notify).length).toBeGreaterThan(0));
+        // On a phone the choice scrolls with the conversation; beside a wide one it stands still above it.
+        expect(screen.findAllByType(ChainTranscriptList).some(list => list.findAllByProps({ testID: notify }).length > 0)).toBe(scrolls);
     });
     it('mounts the exact retained Run composer before any tool marker, with canonical queue/steer controls', async () => {
         runState = liveRun();
@@ -1806,6 +2203,56 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(composer()).toHaveLength(0);
         await act(async () => publishMarker());
         expect(screen.findByTestId('session-run-details-pre-marker-state')).toBeNull();
+    });
+    it('opens the Session Run route on its Home before the first tool marker', async () => {
+        runState = liveRun({ display: { title: 'Prepared handoff' } });
+        await mount(); await loaded();
+        const { router } = await import('expo-router');
+        await screen.pressByTestIdAsync('session-run-details-open-run');
+        const href = vi.mocked(router.push).mock.calls.at(-1)?.[0];
+        if (typeof href !== 'string') throw new Error('Expected the clicked link to supply a URL');
+        const url = new URL(href, 'https://happier.test');
+        expect(url.pathname).toBe('/session/s1/runs/run_1');
+        expect(url.searchParams.get('serverId')).toBe(serverId);
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: false, workflows: false, friends: false,
+        } });
+        routeBoundary.pathname = url.pathname;
+        const events = new EventTarget();
+        Object.assign(window, { location: url,
+            history: { state: null, pushState: () => {}, replaceState: () => {} }, sessionStorage: { getItem: () => 'main' },
+            addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events),
+            dispatchEvent: events.dispatchEvent.bind(events) });
+        const { SessionRunDetailsScreen } = await import('@/app/(app)/session/[id]/runs/[runId]');
+        const { renderRealAppRoute } = await import('@/dev/testkit/render/renderRealAppRoute');
+        const credentials = await TokenStorage.getCredentialsForServerUrl(home.homes.home!.serverUrl);
+        await screen.unmount();
+        // Opening from an already visible Session carries its current turn projection.
+        const session = getStorage().getState().sessions.s1!;
+        getStorage().getState().applySessions([{ ...session,
+            sessionTurns: { v: 1, sessionId: session.id, updatedAt: session.updatedAt, turns: [] },
+        }]);
+        screen = await renderRealAppRoute(() => (
+            <WorkspaceProvider enabled catalog={catalog}>{navigation => {
+                const group = navigation.state.groups[navigation.state.focusedGroupId];
+                const tab = navigation.state.tabs[group.activeTabId];
+                expect(tab.target.params).toMatchObject({ id: 's1', runId: 'run_1', serverId });
+                return <DestinationInstanceHost tabId={tab.id} ref={tab.target} pathname={url.pathname}
+                    focused visible navigation={navigation.navigationForTab(tab.id)}>
+                    <SessionRunDetailsScreen />
+                </DestinationInstanceHost>;
+            }}</WorkspaceProvider>
+        ), credentials);
+        await loaded();
+        expect(info().run).toMatchObject({ runId: 'run_1', display: { title: 'Prepared handoff' } });
+        expect(screen.findByTestId('session-run-details-open-run')).toBeNull();
+    });
+    it('preserves an unqualified Session address when opening the Run route', async () => {
+        runState = liveRun();
+        await mount({ serverId: undefined }); await loaded();
+        const { router } = await import('expo-router');
+        await screen.pressByTestIdAsync('session-run-details-open-run');
+        expect(router.push).toHaveBeenLastCalledWith('/session/s1/runs/run_1');
     });
     it('does not announce waiting for updates for a finished empty Run', async () => {
         runState = createRun({ status: 'succeeded', finishedAtMs: 2 });
@@ -1836,6 +2283,38 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         });
         expect(screen.getTextContent()).toContain('Why keep the selection?');
         expect(screen.getTextContent()).not.toContain('Captured evidence for the Run.');
+    });
+
+    it('shows only the Run activity after its tool marker arrives with tool calls hidden', async () => {
+        const originalPlatform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+        onTestFinished(() => { Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform }); });
+        recyclerBoundary.measured = true;
+        runState = liveRun({ intent: 'plan' });
+        const store = getStorage();
+        const { TranscriptSessionActivityLine } = await import('@/components/sessions/transcript/TranscriptSessionActivityLine');
+        screen = await renderScreen(<>
+            <TranscriptSessionActivityLine sessionId="s1" serverId={serverId} />
+            <SessionExecutionRunDetailsView sessionId="s1" serverId={serverId} runId="run_1" presentation="panel" />
+        </>);
+        await loaded();
+        expect(screen.findByTestId('session-run-details-accessibility-status')).not.toBeNull();
+        expect(screen.findByTestId('transcript-session-activity-status')).toBeNull();
+
+        await act(async () => publishMarker());
+        await vi.waitFor(() => expect(screen.findByType(ChainTranscriptList).props.messageWrapperTestIdPrefix)
+            .toBe('tool-fullview-transcript-message'));
+        await act(async () => {
+            const now = Date.now();
+            const session = store.getState().sessions.s1!;
+            store.setState({ settings: { ...store.getState().settings, transcriptToolCalls: 'hidden' } });
+            store.getState().applySessions([{ ...session, active: true, activeAt: now, thinking: true, thinkingAt: now,
+                latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now }]);
+        });
+        expect(screen.findByTestId('session-run-details-accessibility-status')).not.toBeNull();
+        expect(screen.findByTestId('transcript-session-activity-status')).not.toBeNull();
+        const chain = screen.findByType(ChainTranscriptList);
+        expect(chain.findAll(node => node.props.testID === 'transcript-session-activity-status')).toHaveLength(0);
     });
 
     it('keeps a saved walkthrough receipt navigable inside the tool-marker Run transcript', async () => {
@@ -2017,7 +2496,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
 
         // Home could no longer hand the last message to the Run: it had just finished.
         const refused = createPendingMessageFixture({ id: 'refused-1', localId: 'refused-1',
-            recipient: { kind: 'execution_run', runId: 'run_1' }, text: 'Keep it short' });
+            pendingOutboxScope: { serverId, accountId: 'account-1' }, recipient: { kind: 'execution_run', runId: 'run_1' }, text: 'Keep it short' });
         pendingRows.push({ localId: refused.localId!, recipient: { kind: 'execution_run', runId: 'run_1' },
             messageRole: 'user', content: SessionStoredMessageContentSchema.parse({ t: 'plain', v: {
                 role: 'user', content: { type: 'text', text: refused.text }, meta: {},
@@ -2041,51 +2520,68 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             .toEqual([expect.objectContaining({ localId: 'refused-1', text: 'Keep it short' })]);
     });
 
-    function shareWithGuest(machineId: string | null = null) {
-        sharedMachineId = machineId;
-        const { access, accessLevel } = createSessionFixture({ accessLevel: 'edit', canApprovePermissions: false });
-        getStorage().setState({ sessions: {}, sessionListRowsByServerId: {} });
-        getStorage().getState().applySessions([createSessionFixture({ id: 's1', serverId, active: true, access, accessLevel,
-            metadata: { path: '/repo', host: 'owner-computer', flavor: 'codex' } })]);
-    }
-
-    it.each(['before its transcript marker', 'from its transcript marker'] as const)(
-        'tells a guest before they write that the Run is on a computer that isn’t shared with them (opened %s)', async opened => {
-        runState = liveRun({ intent: 'delegate', turnInFlight: true });
-        if (opened === 'from its transcript marker') publishMarker();
-        shareWithGuest();
+    it.each([
+        { role: 'owner alone', starter: 'account-1', recipient: false, shown: false },
+        { role: 'colleague', starter: 'owner', recipient: true, shown: true },
+        { role: 'owner with a colleague starter', starter: 'colleague', recipient: false, shown: true },
+    ])('shows the Run starter only when someone else started it ($role)', async ({ starter, recipient, shown }) => {
+        if (recipient) shareWithGuest();
+        runState = liveRun({ intent: 'agent', startedByAccountId: starter });
         await mount(); await loaded();
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain('runPage.machineNotShared'));
-        expect(screen.findAllByType(AgentInput)).toHaveLength(0);
 
-        // What they had already written stays readable, and can't be sent.
-        const { writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
-        await act(async () => writeExistingSessionDraft({ scope: { serverId, accountId: 'account-1' }, sessionId: 's1', runId: 'run_1',
-            patch: { text: 'Look at the logs too' } }));
-        await vi.waitFor(() => expect(readComposerText(screen.findByType(AgentInput))).toBe('Look at the logs too'));
-        expect(composer()).toHaveLength(1);
-        expect(composer()[0]!.props.isSendDisabled).toBe(true);
-        expect(screen.getTextContent()).toContain('runPage.machineNotShared');
-        expect(screen.getTextContent()).not.toContain('sessionWork.notify.runFinished');
+        expect(screen.getTextContent().includes('sessionsList.library.startedBy')).toBe(shown);
     });
 
-    it('says why, and keeps the words, when the computer stops being shared with a guest who is writing', async () => {
-        runState = liveRun({ intent: 'delegate', turnInFlight: true });
-        shareWithGuest('m1');
-        await mount(); await loaded();
-        await vi.waitFor(() => expect(composer().some(node => node.props.canSendMessages === true)).toBe(true));
-        expect(screen.getTextContent()).not.toContain('runPage.machineNotShared');
-        await act(async () => screen.findByType(AgentInput).props.onSend({ inputTextOverride: 'Look at the logs too' }));
-        await vi.waitFor(() => expect(sentMessages, JSON.stringify(vi.mocked(Modal.alert).mock.calls)).toEqual([expect.objectContaining({
-            message: 'Look at the logs too', recipient: { kind: 'execution_run', runId: 'run_1' }, targetMachineId: 'm1' })]));
+    it.each(['view', 'edit'] as const)('shows attached Run input, Stop and Cancel only with edit access (%s)', async (level) => {
+        shareWithGuest('m1', level);
+        runState = liveRun({ intent: 'agent', turnInFlight: true, inputTurns: { occurrenceId: 'occurrence-1', current: {
+            turnId: 'turn-1', inputIds: ['input-1'], state: 'active',
+        } } });
+        await mount(); await loaded(); await menu();
 
-        sharedMachineId = null;
-        const input = screen.findAllByTestId('session-composer-input').find(node => typeof node.props.onChangeText === 'function')!;
-        await act(async () => input.props.onChangeText('Also check the links'));
-        await act(async () => screen.findByType(AgentInput).props.onSend({ inputTextOverride: 'Also check the links' }));
-        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('common.error', 'runPage.machineNotShared'));
-        expect(readComposerText(screen.findByType(AgentInput))).toBe('Also check the links');
-        expect(sentMessages).toHaveLength(1);
+        expect.soft(Boolean(screen.findByTestId('session-run-details-stop'))).toBe(level === 'edit');
+        expect.soft(Boolean(screen.findByTestId('session-run-details-cancel-turn'))).toBe(level === 'edit');
+        expect(composer()).toHaveLength(level === 'edit' ? 1 : 0);
+    });
+
+    it.each(['view', 'edit'] as const)('shows Resume only with edit access to the attached Session (%s)', async (level) => {
+        shareWithGuest('m1', level);
+        runState = liveRun({ status: 'succeeded', interaction: undefined, lifecycle: { v: 1, state: 'recoverable' } });
+        await mount(); await loaded(); await menu();
+
+        expect(Boolean(screen.findByTestId('session-run-details-resume'))).toBe(level === 'edit');
+    });
+
+    it.each(['view', 'edit'] as const)('offers to send a Run result to the lead Session only with edit access (%s)', async level => {
+        shareWithGuest('m1', level);
+        runState = liveRun({ status: 'succeeded' });
+        latestToolResult = 'The Run result';
+        await mount(); await loaded(); await menu();
+
+        expect(screen.findByTestId('session-run-menu-copy-result')).not.toBeNull();
+        expect(Boolean(screen.findByTestId('session-run-menu-send-to-session'))).toBe(level === 'edit');
+    });
+
+    it('shows Home’s refusal for an issued attached Run Stop without offering to stop the Session', async () => {
+        runState = liveRun();
+        stopReply = async () => ({ ok: false, errorCode: 'RPC_FORBIDDEN', error: 'Forbidden' });
+        await mount(); await loaded(); await menu();
+        await screen.pressByTestIdAsync('session-run-details-stop');
+
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('errors.permissionDenied'));
+        expect(screen.findByTestId('session-run-details-stop-failed-secondary-action')).toBeNull();
+        expect(calls(RPC_METHODS.STOP_SESSION)).toHaveLength(0);
+    });
+
+    it.each([null, 'm1'])('sends the editor’s Run message through Home with computer projection %s', async machineId => {
+        runState = liveRun({ intent: 'delegate', turnInFlight: true });
+        shareWithGuest(machineId);
+        await mount(); await loaded();
+        await vi.waitFor(() => expect(composer()[0]?.props.canSendMessages).toBe(true));
+        await act(async () => screen.findByType(AgentInput).props.onSend({ inputTextOverride: 'Look at the logs too' }));
+        await vi.waitFor(() => expect(sentMessages).toEqual([{
+            message: 'Look at the logs too', recipient: { kind: 'execution_run', runId: 'run_1' }, targetMachineId: undefined,
+        }]));
     });
 
     /** What the Session waits for: this Run's question, another Run's, and its own Agent's. */
@@ -2099,6 +2595,27 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         } } }]));
     }
     const runRequestId = 'execution-run:run_1:occurrence:ask';
+
+    it('reads the exact kept answer for a permission on the cold attached Run', async () => {
+        runState = createRun();
+        keptRunAnswer = {
+            localId: 'd'.repeat(32), position: 0, createdAt: 2, updatedAt: 2, messageRole: 'user',
+            authorAccountId: 'account-1', requestedAction: { v: 3, kind: 'respond_to_agent' }, status: 'queued',
+            content: { t: 'plain', v: { id: runRequestId, requestCreatedAt: 1, approved: true } },
+        };
+        getStorage().setState({ sessionPending: {} });
+        await publishRequests();
+        getStorage().getState().applySessions([{ ...getStorage().getState().sessions.s1!, pendingVersion: 1 }]);
+        await mount(); await loaded();
+        const { readRetainedSessionAnswerMessage } = await import('@/sync/engine/pending/readWaitingSessionAnswer');
+        await vi.waitFor(() => {
+            expect(screen.findAllByType(PermissionPromptCard).map(card => card.props.request.id)).toEqual([runRequestId]);
+            const queue = getStorage().getState().sessionPending.s1;
+            expect(readRetainedSessionAnswerMessage(queue, { id: runRequestId, createdAt: 1 }, { serverId, accountId: 'account-1' })
+                ?.pendingNativeAnswer).toMatchObject({ id: runRequestId, approved: true });
+        });
+        expect(httpReads.some(request => request.path === '/v2/sessions/s1/pending')).toBe(true);
+    });
 
     it.each(['before its transcript marker', 'from its transcript marker'] as const)(
         'asks on the Run’s own page, once, and sends the answer to the Session’s own decision (opened %s)', async opened => {
@@ -2248,6 +2765,90 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(calls(method)).toHaveLength(unavailable === 'Home' ? 1 : 2);
     });
 
+    it.each([
+        { kind: 'permission', failure: 'lost reply' },
+        { kind: 'question', failure: 'lost reply' },
+        { kind: 'question', failure: 'unconfirmed provider submission' },
+    ] as const)(
+        'checks the detached $kind after $failure and only reads the Run', async ({ kind, failure }) => {
+        const method = RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND;
+        const requestId = `unconfirmed-${kind}`;
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const mountRun = async () => {
+            screen = await renderScreen(<AppPaneProvider>
+                <SessionExecutionRunDetailsView sessionId={null} serverId={serverId} runId="run_1" presentation="panel"
+                    workspace={{ machineId: 'm1' }} />
+            </AppPaneProvider>);
+        };
+        const prefix = kind === 'permission' ? 'permission-footer' : 'ask-user-question';
+        const answer = `${prefix}.${kind === 'permission' ? 'allow' : 'submit'}`;
+        const check = `${prefix}.check-again`;
+        let unavailable = false;
+        let pending = true;
+        getReply = async () => {
+            if (unavailable) return { ok: false, errorCode: 'execution_run_target_unavailable', error: 'Run unavailable' };
+            runState = liveRun({ intent: 'agent', turnInFlight: true, ...(pending ? {
+                attention: { kind: kind === 'permission' ? 'permission_required' : 'user_action_required', requestIds: [requestId] },
+            } : {}) });
+            return { ...wireResult(), ...(pending && kind === 'permission' ? { permissionOffers: [{
+                requestId, tool: 'Bash', arguments: { command: 'printf runpage' }, createdAt: 1,
+            }] } : {}), ...(pending && kind === 'question' ? { questionOffers: [{
+                requestId, questions: [{ id: 'target', type: 'singleChoice', prompt: 'Where should the report go?', required: true,
+                    allowCustom: false, choices: [{ id: 'inbox', label: 'Inbox' }, { id: 'drafts', label: 'Drafts' }] }],
+            }] } : {}) };
+        };
+        const originalCall = boundary.call.getMockImplementation()!;
+        const reply = createDeferred<void>();
+        boundary.call.mockImplementation(async (rpcMethod, input) => {
+            if (rpcMethod !== method) return originalCall(rpcMethod, input);
+            await reply.promise;
+            if (failure === 'unconfirmed provider submission') {
+                return { ok: false, errorCode: 'STRUCTURED_QUESTION_SUBMISSION_UNCONFIRMED', error: 'Provider acknowledgment pending' };
+            }
+            throw new Error('socket has been disconnected');
+        });
+
+        await mountRun(); await loaded();
+        const chooseAnswer = async () => {
+            if (kind === 'question') await screen.pressByTestIdAsync('ask-user-question.option:0:1');
+        };
+        await chooseAnswer();
+        await act(async () => { void screen.findByTestId(answer)?.props.onPress(); });
+        await vi.waitFor(() => expect(calls(method)).toHaveLength(1));
+
+        await act(async () => reply.resolve());
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('errors.permissionAnswerUnconfirmed'));
+        await screen.unmount();
+        await mountRun(); await loaded();
+        expect(screen.getTextContent()).toContain('errors.permissionAnswerUnconfirmed');
+
+        unavailable = true;
+        await screen.pressByTestIdAsync(check);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('errors.permissionCheckAgainFailed'));
+        expect(calls(method)).toHaveLength(1);
+
+        unavailable = false;
+        await screen.pressByTestIdAsync(check);
+        if (failure === 'unconfirmed provider submission') {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('errors.permissionAnswerUnconfirmed'));
+            expect(screen.findByTestId(answer)?.props.accessibilityState.disabled).toBe(true);
+        } else {
+            await vi.waitFor(() => expect(screen.findByTestId(check)).toBeNull());
+        }
+        expect(calls(method)).toHaveLength(1);
+
+        if (failure === 'lost reply') {
+            await chooseAnswer();
+            await screen.pressByTestIdAsync(answer);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('errors.permissionAnswerUnconfirmed'));
+            expect(calls(method)).toHaveLength(2);
+        }
+        pending = false;
+        await screen.pressByTestIdAsync(check);
+        await vi.waitFor(() => expect(screen.findByTestId(answer)).toBeNull());
+        expect(calls(method)).toHaveLength(failure === 'lost reply' ? 2 : 1);
+    });
+
     it('does not resend a detached permission while its reply is pending or after the reply is lost', async () => {
         const method = RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND;
         const requestId = 'unconfirmed-permission';
@@ -2365,7 +2966,8 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await vi.waitFor(() => expect(waiting()).toEqual([]));
     });
 
-    it('queues two new messages for a kept Run in order while the first Send reply is in flight', async () => {
+    it.each(['accepted', 'refused', 'lost reply'] as const)('queues two new messages for a kept Run in order while the first Send reply is in flight (%s)', async firstOutcome => {
+        recyclerBoundary.measured = true;
         const { createLightSqliteHarness } = await import('../../../../../../server/sources/testkit/lightSqliteHarness');
         const { db } = await import('../../../../../../server/sources/storage/db');
         const { getOrCreateServerIdentityId } = await import('../../../../../../server/sources/app/serverIdentity/serverIdentity');
@@ -2395,13 +2997,19 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             if (typeof sessionId !== 'string' || !localId || !message || recipient?.kind !== 'execution_run' || !requestedAction) {
                 throw new Error('Expected an exact Run input from the App');
             }
+            const isFirst = message === 'Check the links';
+            if (isFirst && firstOutcome !== 'accepted') {
+                await firstReply.promise;
+                loseNextSessionSendReply = firstOutcome === 'lost reply';
+                return { status: 'rejected', code: 'session_input_target_unavailable' };
+            }
             const result = await enqueuePendingMessageByAuthenticatedMachine({
                 accountId: 'account-1', sourceMachineId: 'm1', targetMachineId: 'm1', sessionId,
                 targetExecutionRunId: recipient.runId, localId, requestedAction,
                 content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: message }, meta: messageMeta ?? {} } },
             });
             receipts.push(result);
-            if (receipts.length === 1) await firstReply.promise;
+            if (isFirst) await firstReply.promise;
             return result;
         };
 
@@ -2415,25 +3023,47 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         };
         await selectRunDelivery('steer_now');
         await typeAndSend('Check the links');
-        await vi.waitFor(() => expect(receipts).toEqual([{ status: 'accepted', localId: expect.any(String) }]));
-        await vi.waitFor(() => expect(readComposerText(screen.findByType(AgentInput))).toBe(''));
+        expect(readComposerText(screen.findByType(AgentInput))).toBe('');
+        await vi.waitFor(() => expect(sentMessages).toHaveLength(1));
+        const firstId = (sentMessages[0] as { localId: string }).localId;
+        if (firstOutcome === 'accepted') {
+            await vi.waitFor(() => expect(receipts).toEqual([{ status: 'accepted', localId: firstId }]));
+        }
 
         runState = liveRun({ intent: 'agent', turnInFlight: false });
         await act(async () => notifyExecutionRunActivity({ sessionId: 's1', serverId }, { runId: 'run_1' }));
         await vi.waitFor(() => expect(info().run.turnInFlight).toBe(false));
         await selectRunDelivery('enqueue');
         await typeAndSend('Update the index');
-        await vi.waitFor(() => expect(receipts).toHaveLength(2));
+        expect(readComposerText(screen.findByType(AgentInput))).toBe('');
+        const pending = screen.findAllByType(PendingMessagesTranscriptBlock).flatMap(
+            node => node.props.pendingMessages as React.ComponentProps<typeof PendingMessagesTranscriptBlock>['pendingMessages'],
+        );
+        const second = pending.find(message => message.text === 'Update the index')!;
+        expect(second).toMatchObject({ localId: expect.any(String), source: 'local_outbound', deliveryStatus: 'queued' });
+        expect(screen.findByTestId(`pendingMessages.row:${second.id}`)).not.toBeNull();
+        await flushHookEffects({ cycles: 8, turns: 4 });
+        expect(sentMessages).toHaveLength(1);
+
         await act(async () => firstReply.resolve());
-        expect(receipts[1]).toEqual({ status: 'accepted', localId: expect.any(String) });
+        const firstMessage = { localId: firstId, message: 'Check the links', requestedAction: { v: 1, kind: 'steer_now' } };
+        const secondMessage = { localId: second.localId, message: 'Update the index', requestedAction: { v: 1, kind: 'enqueue' } };
+        await vi.waitFor(() => expect(sentMessages).toEqual([
+            expect.objectContaining(firstMessage), expect.objectContaining(secondMessage),
+        ]));
+        expect(second.localId).not.toBe(firstId);
+        const acceptedMessages = firstOutcome === 'accepted' ? [firstMessage, secondMessage] : [secondMessage];
+        await vi.waitFor(() => expect(receipts).toEqual(
+            acceptedMessages.map(({ localId }) => ({ status: 'accepted', localId })),
+        ));
         const rows = await db.sessionPendingMessage.findMany({ where: { sessionId: 's1' }, orderBy: { position: 'asc' } });
-        expect(rows).toEqual([
-            expect.objectContaining({ targetExecutionRunId: 'run_1', requestedAction: { v: 1, kind: 'steer_now' },
-                content: { t: 'plain', v: expect.objectContaining({ content: { type: 'text', text: 'Check the links' } }) } }),
-            expect.objectContaining({ targetExecutionRunId: 'run_1', requestedAction: { v: 1, kind: 'enqueue' },
-                content: { t: 'plain', v: expect.objectContaining({ content: { type: 'text', text: 'Update the index' } }) } }),
-        ]);
-        expect(Modal.alert).not.toHaveBeenCalled();
+        expect(rows).toEqual(acceptedMessages.map(({ localId, requestedAction, message }) => expect.objectContaining({
+            localId, targetExecutionRunId: 'run_1', requestedAction,
+            content: { t: 'plain', v: expect.objectContaining({ content: { type: 'text', text: message } }) },
+        })));
+        await vi.waitFor(() => expect(readComposerText(screen.findByType(AgentInput)))
+            .toBe(firstOutcome === 'accepted' ? '' : 'Check the links'));
+        if (firstOutcome === 'accepted') expect(Modal.alert).not.toHaveBeenCalled();
     });
 
     it('keeps a "Steer now" message in view when the Run cannot take it', async () => {
@@ -2467,50 +3097,124 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(sentMessages[1]).toMatchObject({ message: 'Then update the index', recipient, requestedAction: { v: 1, kind: 'steer_if_active' } });
     });
 
-    it('hydrates both retained Run turns from the canonical sidechain on a cold open', async () => {
+    it.each(['reachable', 'unavailable', 'no longer holding it', 'unavailable with another Run’s input'] as const)(
+        'reads only the addressed Run’s retained turns on a cold open with the computer %s', async reachability => {
+            recyclerBoundary.measured = true;
+            runState = liveRun({ intent: 'agent', ioMode: 'request_response', turnInFlight: false });
+            if (reachability !== 'reachable') {
+                getReply = async () => ({ ok: false, error: 'Computer unavailable',
+                    errorCode: reachability === 'no longer holding it' ? 'execution_run_not_found' : 'target_unavailable' });
+            }
+            const before = getStorage().getState().sessionMessages.s1!;
+            const mainMessagesVersion = before.messagesVersion;
+            const reducerVersion = before.reducerVersion;
+            sidechainHistory = SessionMessagesPageV1Schema.parse({
+                messages: [
+                    { role: 'user', text: 'Reply exactly QAC68_INITIAL_OK.' },
+                    { role: 'agent', text: 'QAC68_INITIAL_OK' },
+                    { role: 'user', text: 'Reply exactly QAC68_CONTINUE_OK.' },
+                    { role: 'agent', text: 'QAC68_CONTINUE_OK' },
+                ].map(({ role, text }, index) => ({
+                    id: `cold-row-${index}`, seq: index + 6, createdAt: index + 6,
+                    ...(index === 0 ? { localId: reachability === 'unavailable'
+                        ? 'application-generated-initial-input' : 'execution-run-initial:run_1' } : {}),
+                    sidechainId: runState.sidechainId, messageRole: role,
+                    content: { t: 'plain', v: {
+                        role,
+                        content: role === 'user' ? { type: 'text', text } : {
+                            type: 'acp', agentId: 'codex', data: { type: 'message', message: text, sidechainId: runState.sidechainId },
+                        },
+                        isSidechain: true, sidechainId: runState.sidechainId,
+                        ...(index === 0 ? { meta: withParticipantRecipientV1({}, {
+                            kind: 'execution_run', runId: reachability === 'unavailable with another Run’s input' ? 'run_other' : 'run_1',
+                        }) } : {}),
+                    } },
+                })), hasMore: false, nextBeforeSeq: null,
+            });
+            await mount({ serverId });
+            if (reachability === 'reachable') {
+                await loaded();
+            } else {
+                await vi.waitFor(() => expect(httpReads.some(request =>
+                    request.url.searchParams.get('targetExecutionRunId') === 'run_1')).toBe(true));
+            }
+            if (reachability === 'unavailable with another Run’s input') {
+                await vi.waitFor(() => expect(screen.findByTestId('session-run-details-load-error')).toBeTruthy());
+                expect(httpReads.some(request => request.url.searchParams.get('scope') === 'sidechain')).toBe(false);
+                return;
+            }
+            await vi.waitFor(() => expect(httpReads.filter(request => request.url.searchParams.get('scope') === 'sidechain'
+                && request.url.searchParams.get('sidechainId') === runState.sidechainId)).toHaveLength(1));
+            await vi.waitFor(() => expect(getStorage().getState().sessionMessages.s1?.reducerState?.sidechains.get(runState.sidechainId)
+                ?.map(row => row.text)).toEqual([
+                'Reply exactly QAC68_INITIAL_OK.', 'QAC68_INITIAL_OK', 'Reply exactly QAC68_CONTINUE_OK.', 'QAC68_CONTINUE_OK',
+            ]));
+            expect(getStorage().getState().sessionMessages.s1?.messagesVersion).toBe(mainMessagesVersion);
+            expect(getStorage().getState().sessionMessages.s1?.reducerVersion).toBeGreaterThan(reducerVersion ?? 0);
+            await vi.waitFor(() => expect(screen.findByType(ChainTranscriptList).props.messages).toEqual([
+                expect.objectContaining({ kind: 'user-text', text: 'Reply exactly QAC68_INITIAL_OK.' }),
+                expect.objectContaining({ kind: 'agent-text', text: 'QAC68_INITIAL_OK' }),
+                expect.objectContaining({ kind: 'user-text', text: 'Reply exactly QAC68_CONTINUE_OK.' }),
+                expect.objectContaining({ kind: 'agent-text', text: 'QAC68_CONTINUE_OK' }),
+            ]));
+            expect(screen.getTextContent()).toContain('QAC68_INITIAL_OK');
+            expect(screen.getTextContent()).toContain('QAC68_CONTINUE_OK');
+            expect(screen.findByTestId('session-run-details-pre-marker-state')).toBeNull();
+            if (reachability !== 'reachable') {
+                // The conversation stands; only the computer is missing, or has let the Run go.
+                expect(screen.findByTestId('session-run-details-load-error')).toBeNull();
+                const notice = reachability === 'unavailable' ? 'session-run-details-offline' : 'session-run-details-gone';
+                expect(screen.findByTestId(notice)).not.toBeNull();
+                expect(screen.findByTestId(`${notice}-action`)).not.toBeNull();
+                expect(composer()).toHaveLength(0);
+                expect(screen.findAllByType(SessionExecutionRunInfoCard)).toHaveLength(0);
+            }
+            expect(httpReads.filter(request => request.url.searchParams.get('scope') === 'sidechain'
+                && request.url.searchParams.get('sidechainId') === runState.sidechainId)).toHaveLength(1);
+        },
+    );
+
+    it('refreshes the live Run transcript when the Home saved rows after the opening read', async () => {
         recyclerBoundary.measured = true;
-        runState = liveRun({ intent: 'agent', ioMode: 'request_response', turnInFlight: false });
-        const before = getStorage().getState().sessionMessages.s1!;
-        const mainMessagesVersion = before.messagesVersion;
-        const reducerVersion = before.reducerVersion;
+        runState = liveRun({ intent: 'delegate', ioMode: 'streaming', turnInFlight: true });
+        const details = React.createRef<React.ElementRef<typeof SessionExecutionRunDetailsView>>();
+        await mount({ ref: details, presentation: 'screen' });
+        await loaded();
+        const sidechainReads = () => httpReads.filter(request =>
+            request.url.searchParams.get('scope') === 'sidechain'
+                && request.url.searchParams.get('sidechainId') === runState.sidechainId);
+        await vi.waitFor(() => expect(sidechainReads()).toHaveLength(1));
+        expect(screen.findByTestId('session-run-details-pre-marker-state')).not.toBeNull();
+
+        // Home has persisted a Claude text, Read and tool result. The open App
+        // has seen no newer transcript delivery when the person presses Refresh.
+        const sidechainId = runState.sidechainId;
         sidechainHistory = SessionMessagesPageV1Schema.parse({
             messages: [
-                { role: 'user', text: 'Reply exactly QAC68_INITIAL_OK.' },
-                { role: 'agent', text: 'QAC68_INITIAL_OK' },
-                { role: 'user', text: 'Reply exactly QAC68_CONTINUE_OK.' },
-                { role: 'agent', text: 'QAC68_CONTINUE_OK' },
-            ].map(({ role, text }, index) => ({
-                id: `cold-row-${index}`, seq: index + 6, createdAt: index + 6,
-                sidechainId: runState.sidechainId, messageRole: role,
+                { type: 'message', message: 'Reading the draft now.' },
+                { type: 'tool-call', callId: 'toolu_live_read', name: 'Read', input: { file_path: '/repo/draft.txt' } },
+                { type: 'tool-result', callId: 'toolu_live_read', output: 'The prepared draft.', isError: false },
+            ].map((data, index) => ({
+                id: `read-row-${index}`, seq: index + 6, createdAt: index + 6,
+                sidechainId, messageRole: 'agent',
                 content: { t: 'plain', v: {
-                    role,
-                    content: role === 'user' ? { type: 'text', text } : {
-                        type: 'acp', agentId: 'codex', data: { type: 'message', message: text, sidechainId: runState.sidechainId },
-                    },
-                    isSidechain: true, sidechainId: runState.sidechainId,
+                    role: 'agent', isSidechain: true, sidechainId,
+                    content: { type: 'acp', agentId: 'claude', data: { ...data, sidechainId } },
                 } },
-            })), hasMore: false, nextBeforeSeq: null,
+            })),
+            hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
         });
-        await mount(); await loaded();
-        await vi.waitFor(() => expect(httpReads.filter(request => request.url.searchParams.get('scope') === 'sidechain'
-            && request.url.searchParams.get('sidechainId') === runState.sidechainId)).toHaveLength(1));
-        await vi.waitFor(() => expect(getStorage().getState().sessionMessages.s1?.reducerState?.sidechains.get(runState.sidechainId)
-            ?.map(row => row.text)).toEqual([
-            'Reply exactly QAC68_INITIAL_OK.', 'QAC68_INITIAL_OK', 'Reply exactly QAC68_CONTINUE_OK.', 'QAC68_CONTINUE_OK',
-        ]));
-        expect(getStorage().getState().sessionMessages.s1?.messagesVersion).toBe(mainMessagesVersion);
-        expect(getStorage().getState().sessionMessages.s1?.reducerVersion).toBeGreaterThan(reducerVersion ?? 0);
-        await vi.waitFor(() => expect(screen.findByType(ChainTranscriptList).props.messages).toEqual([
-            expect.objectContaining({ kind: 'user-text', text: 'Reply exactly QAC68_INITIAL_OK.' }),
-            expect.objectContaining({ kind: 'agent-text', text: 'QAC68_INITIAL_OK' }),
-            expect.objectContaining({ kind: 'user-text', text: 'Reply exactly QAC68_CONTINUE_OK.' }),
-            expect.objectContaining({ kind: 'agent-text', text: 'QAC68_CONTINUE_OK' }),
-        ]));
-        expect(screen.getTextContent()).toContain('QAC68_INITIAL_OK');
-        expect(screen.getTextContent()).toContain('QAC68_CONTINUE_OK');
+
+        await act(async () => { await details.current!.reload(); });
+        expect(sidechainReads()).toHaveLength(2);
+        expect(sidechainReads()[1]?.url.searchParams.has('afterSeq')).toBe(true);
+        expect(info().run).toMatchObject({ status: 'running', turnInFlight: true });
+        expect(screen.findByType(ChainTranscriptList).props.messages).toEqual([
+            expect.objectContaining({ kind: 'agent-text', text: 'Reading the draft now.' }),
+            expect.objectContaining({ kind: 'tool-call', tool: expect.objectContaining({ name: 'Read',
+                state: 'completed', result: 'The prepared draft.' }) }),
+        ]);
         expect(screen.findByTestId('session-run-details-pre-marker-state')).toBeNull();
-        expect(httpReads.filter(request => request.url.searchParams.get('scope') === 'sidechain'
-            && request.url.searchParams.get('sidechainId') === runState.sidechainId)).toHaveLength(1);
     });
 
     it('renders committed direct-start sidechain rows and the exact Run pending queue with one mounted composer', async () => {
@@ -2785,6 +3489,66 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             unrelatedReads: 0, nonTerminalPushes: 100, nonTerminalReads: 0, terminalReads: 1, missingStateReads: 1, unknownRunReads: 1 });
     });
 
+    it('reads a changed settled turn once and shows a completed answer with its notice', async () => {
+        const getCount = () => calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET).length;
+        const notify = (run: ExecutionRunPublicState) => notifyExecutionRunActivityFromUpdate(serverId, {
+            type: 'execution-run-updated', sessionId: 's1', run,
+        });
+        const publish = (run: ExecutionRunPublicState) => act(async () => notify(run));
+        const occurrenceId = 'occurrence-1';
+        const turn = { turnId: 'first-turn', inputIds: ['first-input'] };
+        runState = liveRun({ intent: 'agent', inputTurns: { occurrenceId, current: { ...turn, state: 'active' } } });
+        await mount(); await loaded();
+        const initial = getCount();
+        const failed = liveRun({ intent: 'agent', inputTurns: { occurrenceId, last: { ...turn, state: 'failed' } } });
+        getReply = async () => ({ ok: false, error: 'Run not found', errorCode: 'execution_run_not_found' });
+        await publish(failed);
+        await vi.waitFor(() => expect(getCount()).toBeGreaterThan(initial));
+        const countAfterFailure = getCount();
+        let unrelatedAt2 = 0;
+        for (let frame = 1; frame <= 20; frame += 1) {
+            await publish({ ...failed, transcript: { persistenceMode: 'persistent', epoch: frame } });
+            if (frame === 2) {
+                unrelatedAt2 = getCount() - countAfterFailure;
+                console.info('settled turn lookups after 2 unrelated frames', unrelatedAt2);
+            }
+        }
+        const unrelatedAt20 = getCount() - countAfterFailure;
+        console.info('settled turn lookups after 20 unrelated frames', unrelatedAt20);
+
+        const nextTurn = { turnId: 'second-turn', inputIds: ['second-input'], state: 'completed' as const };
+        const idle = liveRun({ intent: 'agent', inputTurns: { occurrenceId, last: nextTurn } });
+        const notice = { code: 'agent_turn_output_limit', message: 'Output limit' };
+        runState = { ...idle, inputTurns: { occurrenceId, last: { ...nextTurn, error: notice } } };
+        latestToolResult = { stdout: 'The completed answer is here.', exitCode: 0 };
+        getReply = async () => wireResult();
+        // Two pushes can arrive before React commits the first.
+        await act(async () => {
+            notify(idle);
+            notify({ ...idle, transcript: { persistenceMode: 'persistent', epoch: 21 } });
+        });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('session.runtimeFailure.outputLimit'));
+        const nextTurnReads = getCount() - countAfterFailure - unrelatedAt20;
+        console.info('settled turn lookups on next real change', nextTurnReads);
+        expect(nextTurnReads).toBe(1);
+
+        await publish({ ...idle, transcript: { persistenceMode: 'persistent', epoch: 22 } });
+        expect(screen.getTextContent()).toContain('The completed answer is here.');
+        expect(screen.getTextContent()).toContain('session.runtimeFailure.outputLimit');
+        expect(getCount() - countAfterFailure - unrelatedAt20).toBe(1);
+
+        const completed = createRun({ intent: 'agent', status: 'succeeded', finishedAtMs: 23 });
+        runState = { ...completed, error: notice };
+        await publish(completed);
+        await vi.waitFor(() => expect(info().run.status).toBe('succeeded'));
+        expect(screen.getTextContent()).toContain('The completed answer is here.');
+        expect({
+            unrelatedReadsAfter2: unrelatedAt2,
+            unrelatedReadsAfter20: unrelatedAt20,
+            completionNoticeVisible: screen.getTextContent().includes('session.runtimeFailure.outputLimit'),
+        }).toEqual({ unrelatedReadsAfter2: 0, unrelatedReadsAfter20: 0, completionNoticeVisible: true });
+    });
+
     it('applies public Run pushes to lean reviewer reads and shared headers without another get', async () => {
         const runs = [{ kind: 'execution' as const, machineId: 'm1', sessionId: 's1', runId: 'run_1' }];
         let run = createRun();
@@ -2850,6 +3614,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             });
             try {
                 if (method === RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST) {
+                    publishMarker('succeeded');
                     getReply = async () => ({ ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable' });
                 }
                 await mount();
@@ -2908,20 +3673,46 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE)[0]![1]).toEqual({ runId: 'run_1', resume: true });
         await act(async () => settle({ ok: true }));
     });
-    it('uses the person’s message to resume an attached Run that needs input', async () => {
-        runState = createRun({ runClass: 'bounded', retentionPolicy: 'resumable', status: 'succeeded',
+    it.each(['succeeded', 'failed'] as const)('admits the person’s follow-up to a %s attached Run through Pending', async status => {
+        runState = createRun({ runClass: 'bounded', retentionPolicy: 'resumable', status,
             finishedAtMs: 2, lifecycle: { v: 1, state: 'recoverable_with_input' } });
-        publishMarker('succeeded');
+        publishMarker(status);
         await mount(); await loaded();
         await screen.pressByTestIdAsync('session-run-details-resume');
 
         const prompt = 'Continue the same Run';
         await act(async () => screen.findByType(AgentInput).props.onSend({ inputTextOverride: prompt }));
-        await vi.waitFor(() => expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toHaveLength(1));
-        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)[0]?.[1]).toMatchObject({
-            runId: runState.runId, message: prompt, resume: true, delivery: 'prompt',
-        });
+        await vi.waitFor(() => expect(sentMessages).toEqual([
+            expect.objectContaining({ sessionId: 's1', message: prompt, localId: expect.any(String),
+                recipient: { kind: 'execution_run', runId: runState.runId },
+                requestedAction: { v: 2, kind: 'recover_execution_run' } }),
+        ]));
+        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toHaveLength(0);
         expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE)).toHaveLength(0);
+    });
+    it('keeps the Run draft when Pending admission refuses an issued attachment handle', async () => {
+        runState = createRun({ runClass: 'bounded', retentionPolicy: 'resumable', status: 'succeeded',
+            finishedAtMs: 2, lifecycle: { v: 1, state: 'recoverable_with_input' } });
+        publishMarker('succeeded');
+        admitSentMessage = async () => ({ status: 'rejected', code: 'session_attachment_upload_checkpoint_stale' });
+        await mount(); await loaded();
+        await screen.pressByTestIdAsync('session-run-details-resume');
+        const draft = 'Review the upload';
+        const input = screen.findAllByTestId('session-composer-input')
+            .find(node => typeof node.props.onChangeText === 'function')!;
+        await act(async () => input.props.onChangeText(draft));
+        expect(readComposerText(screen.findByType(AgentInput))).toBe(draft);
+        const { buildSessionAttachmentIngressMeta } = await import('@/components/sessions/attachments/uploadAttachmentDraftsToSession');
+        const handle = { v: 1, sessionId: 's1', id: 'upload-1' } as const;
+        await act(async () => screen.findByType(AgentInput).props.onSend({
+            inputTextOverride: draft,
+            structuredInputMetaOverrides: buildSessionAttachmentIngressMeta([{ attachmentHandle: handle }]),
+        }));
+        expect(sentMessages).toEqual([expect.objectContaining({ message: draft,
+            requestedAction: { v: 2, kind: 'recover_execution_run' },
+            structuredInput: { v: 1, sessionAttachments: [handle] } })]);
+        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toHaveLength(0);
+        expect(readComposerText(screen.findByType(AgentInput))).toBe(draft);
     });
     it('says the retained host loss once, with the localized reason above the Run result', async () => {
         const code = 'execution_run_host_lost';
@@ -3046,7 +3837,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         if (markerArrival === 'before') publishMarker('succeeded');
         else getStorage().getState().applyMessagesLoaded('s1');
         getReply = async () => ({ ok: false, error: 'Run not found', errorCode: 'execution_run_not_found' });
-        await mount({ serverId: undefined });
+        await mount({ serverId });
         if (markerArrival === 'after') {
             await vi.waitFor(() => expect(screen.findByTestId('session-run-details-gone')).not.toBeNull());
             await act(async () => publishMarker('succeeded'));
@@ -3056,6 +3847,82 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(composer()).toHaveLength(0);
         expect(mutationMethods.flatMap(method => calls(method))).toEqual([]);
         expect(calls(RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST)).toEqual([]);
+    });
+    it.each([
+        { errorCode: 'forbidden', error: 'Forbidden', testId: 'session-run-details-load-error-action' },
+        { errorCode: 'execution_run_not_found', error: 'Run not found', testId: 'session-run-details-gone' },
+    ])('settles an attached Run Get returning $errorCode without querying the known computer', async ({ errorCode, error, testId }) => {
+        getStorage().getState().applyMessagesLoaded('s1');
+        getReply = async () => ({ ok: false, errorCode, error });
+
+        await mount({ serverId });
+        await vi.waitFor(() => expect(screen.findByTestId(testId)).not.toBeNull());
+        expect(calls(RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST)).toHaveLength(0);
+    });
+    it('uses the known computer on the Run Home when an absent host has matching retained evidence', async () => {
+        runState = liveRun();
+        publishMarker('succeeded');
+        getReply = async () => ({ ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable' });
+        const original = boundary.call.getMockImplementation()!;
+        boundary.call.mockImplementation(async (method, input) => method === RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST
+            ? daemonRunListReply()
+            : original(method, input));
+
+        await mount({ serverId });
+        await loaded();
+        expect(info().run).toMatchObject({ runId: 'run_1', status: 'running' });
+        expect(boundary.requests.filter(request => request.method === RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST)).toEqual([
+            { serverUrl: home.homes.home!.serverUrl, targetId: 'm1', method: RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST, payload: {} },
+        ]);
+    });
+    it.each(['owner', 'editor'] as const)('checks saved history again for the %s without disconnecting Home', async role => {
+        if (role === 'editor') shareWithGuest();
+        runState = liveRun();
+        publishMarker('succeeded');
+        getReply = async () => ({ ok: false, error: 'Run target unavailable', errorCode: 'execution_run_target_unavailable' });
+        await mount({ serverId }); await loaded();
+        expect(info().run.status).toBe('succeeded');
+        expect(composer()).toHaveLength(0);
+
+        getReply = async () => wireResult();
+        await screen.pressByTestIdAsync('session-run-details-history-retry');
+        await vi.waitFor(() => {
+            expect(info().run.status).toBe('running');
+            expect(composer()).toHaveLength(1);
+        });
+    });
+
+    it('restores a Run and its editor’s composer after Home reconnects without a new transcript event', async () => {
+        shareWithGuest();
+        runState = liveRun();
+        publishMarker('succeeded');
+        getReply = async () => ({ ok: false, error: 'Run target unavailable', errorCode: 'execution_run_target_unavailable' });
+        await mount({ serverId });
+        await loaded();
+        expect(info().run.status).toBe('succeeded');
+        expect(composer()).toHaveLength(0);
+
+        getReply = async () => wireResult();
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        await act(async () => publishHomeAccountChange(serverId, undefined, { source: 'connected', changesCatchUp: true }));
+        await vi.waitFor(() => {
+            expect(info().run.status).toBe('running');
+            expect(composer()).toHaveLength(1);
+        });
+    });
+    it('opens retained evidence when an attached Run host is unavailable', async () => {
+        runState = liveRun();
+        publishMarker('succeeded');
+        getReply = async () => ({
+            ok: false, error: 'Run target unavailable', errorCode: 'execution_run_target_unavailable',
+        });
+        await mount();
+        await vi.waitFor(() => expect(screen.findByTestId('session-run-details-loading')).toBeNull());
+        expect(screen.findByTestId('session-run-details-load-error-action')).toBeNull();
+        expect(info().run).toMatchObject({ runId: 'run_1', status: 'succeeded' });
+        expect(screen.findAllByType(SessionMessageDetailsView)).toHaveLength(1);
+        expect(composer()).toHaveLength(0);
+        expect(info().stopAction).toBeNull();
     });
     it.each(['panel', 'screen'] as const)('opens a stopped Run from Work transcript evidence in the %s after its parent stops', async presentation => {
         runState = createRun({ status: 'cancelled', finishedAtMs: 2 });
@@ -3072,6 +3939,19 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).toEqual([]);
         expect(calls(RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST)).toEqual([]);
         expect(mutationMethods.flatMap(method => calls(method))).toEqual([]);
+    });
+    it('names the offline computer instead of asking for a message beside a stopped parent Session', async () => {
+        const { clearMachineRequestReachabilityForTest, recordMachineRequestFailed } = await import('@/sync/domains/machines/reachability/machineReachability');
+        onTestFinished(clearMachineRequestReachabilityForTest);
+        runState = liveRun();
+        publishMarker();
+        getStorage().getState().applySessions([{ ...getStorage().getState().sessions.s1!, active: false }]);
+        getReply = async () => ({ ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable' });
+        await mount(); await loaded();
+        await act(async () => { recordMachineRequestFailed({ serverId, accountId: 'account-1', machineId: 'm1' }); });
+        const machine = (await import('@/utils/sessions/machineDisplayNames')).readMachineName(getStorage().getState().machines.m1!) ?? 'tester.local';
+        expect(screen.getTextContent()).toContain(t('session.transcriptNavigation.machineOffline', { machine }));
+        expect(screen.getTextContent()).not.toContain(t('sessionPages.newRun.sessionStoppedReadOnly'));
     });
     it('loads main transcript history before failing closed on an absent Run, then offers a way out', async () => {
         getStorage().setState({ sessionMessages: { s1: createSessionMessagesFixture({ isLoaded: false }) } });
@@ -3240,7 +4120,7 @@ describe('Neighboring user Run Stop admission', () => {
         expect(boundary.frames.filter(frame => frame.event === SOCKET_RPC_EVENTS.CANCEL)).toEqual([]);
     });
 
-    async function mountStopSurface(surface: 'runs' | 'machine' | 'subagent') {
+    async function mountStopSurface(surface: 'runs' | 'machine' | 'subagent', viewer = false) {
         const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
         const profile = getServerProfileById(serverId);
         expect(profile?.serverIdentityId).toBe(serverId);
@@ -3264,7 +4144,7 @@ describe('Neighboring user Run Stop admission', () => {
                     parentId: null, runId: 'run_1', sidechainId: 'toolu_1', subagentId: 'execution_run:run_1', attentionKinds: [] },
             };
             screen = await renderScreen(<SessionSubagentRow sessionId="s1" serverId={serverId} row={row}
-                onPress={() => {}} onOpenFull={null} onOpenAdvanced={null} />);
+                onPress={() => {}} onOpenFull={null} />);
             return async () => { await act(async () => screen.findByTestId('session-subagent-actions:execution_run:run_1')!.props.onSelect('stop')); };
         }
         const { router } = await import('expo-router');
@@ -3276,12 +4156,28 @@ describe('Neighboring user Run Stop admission', () => {
         const Screen = surface === 'runs' ? (await import('@/app/(app)/runs')).default
             : (await import('@/app/(app)/machines/[id]/[page]')).WorkspaceRouteBody;
         screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><AppPaneProvider><Screen /></AppPaneProvider></InjectedAuthProvider>);
+        if (viewer) {
+            const { ExecutionRunRow } = await import('@/components/sessions/runs/ExecutionRunRow');
+            await vi.waitFor(() => expect(screen.findAllByType(ExecutionRunRow).length).toBeGreaterThan(0));
+            return async () => {};
+        }
         await vi.waitFor(() => expect(screen.findAllByProps({ accessibilityLabel: 'runs.stop.stopRunA11y' }).length,
             screen.getTextContent()).toBeGreaterThan(0));
         return async () => { await act(async () => {
             await screen.findAllByProps({ accessibilityLabel: 'runs.stop.stopRunA11y' })[0]!.props.onPress();
         }); };
     }
+
+    it.each(['runs', 'machine', 'subagent'] as const)('keeps the Run visible without offering Stop to a viewer on %s', async surface => {
+        shareWithGuest('m1', 'view');
+        await mountStopSurface(surface, true);
+        if (surface === 'subagent') {
+            expect(screen.getTextContent()).toContain('Reviewer');
+            expect(screen.findByTestId('session-subagent-actions:execution_run:run_1')).toBeNull();
+        } else {
+            expect(screen.findAllByProps({ accessibilityLabel: 'runs.stop.stopRunA11y' })).toHaveLength(0);
+        }
+    });
 
     it.each(['runs', 'machine', 'subagent'] as const)('refuses %s Stop through Action policy before transport or Session fallback', async surface => {
         await setActionPolicy(normalizeActionsSettingsV1({ v: 1, actions: {
@@ -3347,7 +4243,7 @@ describe('Neighboring user Run Stop admission', () => {
         const method = RPC_METHODS.STOP_SESSION;
         await vi.waitFor(() => expect(calls(method)).toHaveLength(1));
         expect(boundary.requests.filter(request => request.method === method)).toEqual([
-            { serverUrl: home.homes.home!.serverUrl, targetId: 'm1', method, payload: surfaceStopPayload(surface) },
+            { serverUrl: home.homes.home!.serverUrl, targetId: 'm1', method, payload: explicitSessionStopPayload },
         ]);
         expect(vi.mocked(Modal.alert).mock.calls.filter(([title]) => title === 'common.error')).toEqual([]);
         expect(calls(RPC_METHODS.KILL_SESSION)).toEqual([]);
@@ -3466,7 +4362,7 @@ describe('Session Stop fallback Action policy', () => {
         expect(reviews.every(actionId => actionId === 'session.stop')).toBe(true);
         if (policy === 'Off') expect(vi.mocked(Modal.alert)).toHaveBeenCalledWith('common.error', 'actionConfirmations.turnedOffUnnamedMessage');
         if (stops) expect(boundary.requests.filter(request => request.method === RPC_METHODS.STOP_SESSION)).toEqual([
-            { serverUrl: home.homes.home!.serverUrl, targetId: 'm1', method: RPC_METHODS.STOP_SESSION, payload: surfaceStopPayload(surface) },
+            { serverUrl: home.homes.home!.serverUrl, targetId: 'm1', method: RPC_METHODS.STOP_SESSION, payload: explicitSessionStopPayload },
         ]);
         if (stops) expect(vi.mocked(Modal.alert).mock.calls.filter(([title]) => title === 'common.error')).toEqual([]);
         expect(calls(RPC_METHODS.KILL_SESSION)).toEqual([]);
@@ -3564,9 +4460,9 @@ describe('Teammate command Action admission', () => {
         };
         screen = await renderScreen(surface === 'member'
             ? <SessionSubagentRow sessionId="s1" serverId={serverId} row={row} onPress={() => {}}
-                onOpenFull={null} onOpenAdvanced={null} />
+                onOpenFull={null} />
             : <SessionSubagentGroup sessionId="s1" serverId={serverId} label="qa-team" rows={[row]}
-                activityPreviewById={new Map()} onOpenPreview={() => {}} onOpenFull={() => {}} onOpenAdvanced={() => {}} />);
+                activityPreviewById={new Map()} onOpenPreview={() => {}} readFullPress={() => null} />);
         return async () => { await act(async () => {
             const menu = surface === 'member'
                 ? screen.findByTestId('session-subagent-actions:agent_team_member:qa-team:alpha')!

@@ -5,9 +5,9 @@ import { admitAccountWritePolicy } from './accountScopedCipher.js';
 import {
   decryptSecretValueForAccount,
   deriveSettingsSecretsKeySetV1,
-  encryptSecretStringForAccount,
   encryptSecretStringV1,
   resealAccountSettingsSecrets,
+  resealAccountSettingsSecretsForWrite,
   SecretStringV1Schema,
 } from './settingsSecretStringsV1.js';
 
@@ -29,19 +29,20 @@ it('accepts and opens strict enc-v2 secret strings independently of the write po
 });
 
 it('refuses to write a nested Settings secret without Account write admission', () => {
-  const missing = { material, randomBytes } as Parameters<typeof encryptSecretStringForAccount>[1];
-  expect(() => encryptSecretStringForAccount(plaintext, missing)).toThrow(TypeError);
+  const missing = { material, randomBytes } as Parameters<typeof resealAccountSettingsSecretsForWrite>[2];
+  expect(() => resealAccountSettingsSecretsForWrite({ _isSecretValue: true, value: plaintext }, undefined, missing)).toThrow(TypeError);
 });
 
 it('writes and selectively re-seals only when the Account write policy uses v2', () => {
   const priorKeys = deriveSettingsSecretsKeySetV1(material);
   const prior = encryptSecretStringV1(plaintext, priorKeys.writeKey, randomBytes);
-  expect(encryptSecretStringForAccount(plaintext, { material, randomBytes,
+  const newSecret = { _isSecretValue: true, value: plaintext };
+  expect(resealAccountSettingsSecretsForWrite(newSecret, undefined, { material, randomBytes,
     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-  })).toEqual(prior);
-  expect(encryptSecretStringForAccount(plaintext, { material, randomBytes,
+  })).toBeNull();
+  expect(resealAccountSettingsSecretsForWrite(newSecret, undefined, { material, randomBytes,
     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
-  })).toEqual(encryptedValue);
+  })).toEqual({ _isSecretValue: true, encryptedValue });
   const unrelated = { c: prior.c, provider: 'preserve' };
   const input = { secrets: [{ _isSecretValue: true, encryptedValue: prior, reference: 'keep' }], unrelated };
   const activated = { material, randomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) };

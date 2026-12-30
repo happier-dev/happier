@@ -476,6 +476,15 @@ describe('plugin session runtime adapters', () => {
     // newTurn and a host start. Its replaceable adapter lost the start reader.
     const localId = 'discussion-follow-v1:-Oiy1dozYZkhU4o7tj-KPTADEdqwq1R3ql8MP0O1Fvk';
     const turnId = 'native-turn-408b3aeb-5b38-4c7f-8e16-55fc6cdb3e76-2';
+    const sourceAuthority = { kind: 'mediatedExternal', mediatorPluginId: 'example.messages',
+      sourceRef: 'source', sourceRevisionOrEpoch: 'revision', remoteApprovalMaxScope: 'off',
+    } as const;
+    const startingAuthority = { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default',
+      sourceAuthority: { ...sourceAuthority, admittedPermissionCeiling: 'default', approvalProfileId: 'initial-profile' },
+    } as const;
+    const steerAuthority = { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only',
+      sourceAuthority: { ...sourceAuthority, admittedPermissionCeiling: 'read-only', approvalProfileId: 'steer-profile' },
+    } as const;
     const plan = await createPublicPluginSessionRuntimePlan({
       backend: createBackendFixture(), agent: createAgentFixture(),
       sessionInput: buildPluginSessionBindingInput({ credentials: tokenOnlyCredentials, startedBy: 'daemon', startingMode: 'remote' }),
@@ -514,22 +523,27 @@ describe('plugin session runtime adapters', () => {
         const inputId = runtime.readTurnStartingInputId?.(id);
         return inputId ? { turnId: id, inputId } : null;
       },
+      readCurrentTurnInput: () => runtime.readCurrentTurnAuthorityInput?.() ?? null,
     });
     const unsubscribe = runtime.subscribeRuntimeEvents(event => lifecycle.observeRuntimeEvent(event));
     try {
       expect(runtime.readTurnStartingInputId?.(turnId) ?? null).toBeNull();
-      await runtime.sendTurnPrompt('Addressed Discussion question', { localId, turnId });
+      await runtime.sendTurnPrompt('Addressed Discussion question', { localId, turnId, causalPermissionAuthority: startingAuthority });
       await lifecycle.drainAcceptedLifecycle();
-      expect(mutations).toMatchObject([{ action: 'begin', turnId, startingInputId: localId }]);
-      await runtime.steerInFlightTurn('Same-turn supplement', { localId: 'later-steer', turnId });
+      expect(mutations).toMatchObject([{ action: 'begin', turnId, startingInputId: localId, currentAuthorityInputId: localId }]);
+      await runtime.steerInFlightTurn('Supplement with narrower authority', { localId: 'later-steer', turnId,
+        causalPermissionAuthority: steerAuthority });
+      await lifecycle.drainAcceptedLifecycle();
       expect(runtime.readTurnStartingInputId?.(turnId)).toBe(localId);
-      expect(mutations).toHaveLength(1);
+      expect(mutations[1]).toMatchObject({ action: 'touch_active', turnId, currentAuthorityInputId: 'later-steer' });
       await runtime.resetOrDisposeRuntime('runtime_recovery', { kind: 'create' });
       expect(runtime.readTurnStartingInputId?.(turnId) ?? null).toBeNull();
+      expect(runtime.readCurrentTurnAuthorityInput?.()).toBeNull();
       await runtime.sendTurnPrompt('New lifetime', { localId: 'successor-input', turnId: 'successor-turn' });
       await lifecycle.drainAcceptedLifecycle();
       expect(mutations).toMatchObject([{ action: 'begin', startingInputId: localId },
-        { action: 'begin', turnId: 'successor-turn', startingInputId: 'successor-input' }]);
+        { action: 'touch_active', currentAuthorityInputId: 'later-steer' },
+        { action: 'begin', turnId: 'successor-turn', startingInputId: 'successor-input', currentAuthorityInputId: 'successor-input' }]);
     } finally { unsubscribe(); await runtime.resetOrDisposeRuntime(); }
   });
 
@@ -662,6 +676,44 @@ describe('plugin session runtime adapters', () => {
       await result;
       unbind();
     }
+  });
+
+  it.each(['hostShutdown', 'sessionDispose', 'user'] as const)('preserves the native cancellation reason %s', async reason => {
+    const host = createHostFactoryParams();
+    const vendorStops: string[] = [];
+    let observe: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+    const cancel: NonNullable<AgentSessionRuntime['cancel']> = async request => {
+      if (request.reason !== 'user') return { status: 'unsupported' };
+      vendorStops.push(request.turnId);
+      return { status: 'requested' };
+    };
+    const native: AgentSessionRuntime = {
+      async send(input) {
+        observe?.({ sequence: 1, sessionId: host.session.sessionId, emittedAtMs: 1,
+          kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+        return { status: 'admitted' };
+      },
+      watch(listener) { observe = listener; return { dispose() { observe = undefined; } }; },
+      cancel,
+      dispose() {},
+    };
+    const plan = await createPublicPluginSessionRuntimePlan({
+      backend: createBackendFixture(), agent: createAgentFixture(),
+      sessionInput: buildPluginSessionBindingInput({ credentials: tokenOnlyCredentials, startedBy: 'daemon', startingMode: 'remote' }),
+      createSessionRuntime: async () => createNativeAgentSessionOperations(
+        native, host.session.sessionId, undefined, undefined, undefined, undefined, undefined, {
+          context: { signal: new AbortController().signal } as AgentSessionRuntimeContext,
+          cwd: host.directory, connectedAccounts: [], capabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
+          cancellation: { declared: true, cancel }, configuration: { declared: false }, compaction: { capability: null },
+        }),
+    });
+    const runtime = (await plan.config.createSessionRuntime?.(host))?.nativeRuntime;
+    if (!runtime) throw new Error('Missing composed native runtime');
+    try {
+      await runtime.sendTurnPrompt('Running turn', { localId: 'input', turnId: 'turn' });
+      await runtime.cancelTurn(reason);
+      expect(vendorStops).toEqual(reason === 'user' ? ['turn'] : []);
+    } finally { await runtime.resetOrDisposeRuntime(); }
   });
 
   it('delivers the retiring native turn cancellation through host publication before the runtime closes', async () => {

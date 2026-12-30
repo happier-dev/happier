@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocation } from '@happier-dev/plugin-sdk/sessions/external';
 import { AgentExternalSessionTranscriptRawRecordSchema } from '@happier-dev/plugin-sdk/sessions/external';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
+import { AGENT_UNSUPPORTED_CONTENT_TEXT } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { ManagedServiceHandle } from '@happier-dev/plugin-sdk/managed-services';
 import { KILO_PLUGIN } from '../../manifest.js';
 
@@ -120,7 +121,7 @@ describe('registered Kilo 7.8.40 SQLite history', () => {
     expect(await readFile(file, 'utf8')).toBe(JSON.stringify(source.row) + '\n');
   });
 
-  it('browses and imports a real session, then reads the continuation from the live WAL', async () => {
+  it('follows SQLite through assistant finalization and a WAL append, and detects a text rewrite', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-kilo-sqlite-'));
     roots.push(root);
     const path = join(root, 'kilo.db');
@@ -128,6 +129,16 @@ describe('registered Kilo 7.8.40 SQLite history', () => {
     try {
       db.exec('PRAGMA journal_mode = WAL');
       db.exec(await readFile(new URL('./__fixtures__/kilo-sqlite-7.8.40-initial.sql', import.meta.url), 'utf8'));
+      // Kilo 7.11.3 adds numeric metrics to the step-finish record.
+      db.prepare(`UPDATE part SET data = json_set(data, '$.metrics', json(?))
+        WHERE json_extract(data, '$.type') = 'step-finish'`).run(JSON.stringify({ total: 17 }));
+      const assistantMessage = db.prepare(`SELECT id, data FROM message
+        WHERE json_extract(data, '$.role') = 'assistant'`).get();
+      if (typeof assistantMessage?.id !== 'string' || typeof assistantMessage.data !== 'string') {
+        throw new Error('Expected the finalized assistant message in the fixture');
+      }
+      db.prepare(`UPDATE message SET data = json_remove(data, '$.time.completed', '$.finish', '$.cost', '$.tokens')
+        WHERE id = ?`).run(assistantMessage.id);
       const { reader, request } = await registeredReader(root);
       const initial = await reader.listCandidates({ ...request, searchTarget: 'content', searchTerm: 'Reader capture question 1' });
       expect(initial).toMatchObject({ ok: true, value: { contentCoverage: 'complete',
@@ -146,6 +157,10 @@ describe('registered Kilo 7.8.40 SQLite history', () => {
       ], hasMore: false } });
       if (!page.ok || !page.value.tailCursor) throw new Error('Current Kilo session had no tail cursor');
       expect(page.value.truncated).toBeFalsy();
+      expect(page.value.diagnostics).toBeUndefined();
+      db.prepare('UPDATE message SET data = ? WHERE id = ?').run(assistantMessage.data, assistantMessage.id);
+      expect(await reader.readAfterTranscript({ ...session, cursor: page.value.tailCursor }))
+        .toMatchObject({ ok: true, value: { outcome: 'already_current' } });
       db.exec(await readFile(new URL('./__fixtures__/kilo-sqlite-7.8.40-append.sql', import.meta.url), 'utf8'));
       const follow = await reader.readAfterTranscript({ ...session, cursor: page.value.tailCursor });
       expect(follow).toMatchObject({ ok: true, value: { outcome: 'advanced', items: [
@@ -160,11 +175,41 @@ describe('registered Kilo 7.8.40 SQLite history', () => {
       );
       expect(await reader.readAfterTranscript({ ...session, cursor: follow.value.nextCursor }))
         .toMatchObject({ ok: true, value: { outcome: 'source_replaced' } });
+      db.exec(`UPDATE part SET data = json_set(data, '$.type', 'future-part')
+        WHERE json_type(data, '$.metrics') IS NOT NULL`);
+      expect(await reader.pageTranscript({ ...session, direction: 'older' })).toMatchObject({ ok: true, value: {
+        truncated: true,
+        diagnostics: [{ code: 'unsupported_record', severity: 'required' }],
+        items: expect.arrayContaining([
+          { id: expect.any(String), localId: expect.any(String), createdAtMs: expect.any(Number), messageRole: 'agent',
+            raw: { role: 'agent', content: { type: 'acp', agentId: 'kilo', data: { type: 'message', message: AGENT_UNSUPPORTED_CONTENT_TEXT } } } },
+        ]),
+      } });
     } finally { db.close(); }
   });
 });
 
 describe('registered Kilo JSON history', () => {
+  it('reopens a tool permission refusal with the reason displayed by the live session', async () => {
+    const f = await fixture();
+    const part = f.data.parts.find(item => item.type === 'tool')!;
+    const path = join(f.root, 'part', part.messageID, `${part.id}.json`);
+    const original = JSON.parse(await readFile(path, 'utf8'));
+    const reason = 'The user has specified a rule which prevents you from using this specific tool call.';
+    await f.put(path, { ...original, state: {
+      status: 'error',
+      input: original.state.input,
+      error: reason + ' Here are some of the relevant rules [{"permission":"bash","action":"deny","pattern":"*"}]',
+    } });
+
+    const page = await f.reader.pageTranscript({ ...f.request, remoteSessionId: part.sessionID, direction: 'older' });
+    expect(page).toMatchObject({ ok: true, value: { items: expect.arrayContaining([
+      expect.objectContaining({ raw: expect.objectContaining({ content: expect.objectContaining({
+        data: expect.objectContaining({ type: 'tool-result', output: reason, isError: true }),
+      }) }) }),
+    ]) } });
+  });
+
   it('observes the complete source, honors admission-only resolution, and binds continuations to the source and query', async () => {
     const f = await fixture();
     const resolved = await f.reader.resolveSource(f.request);
@@ -239,6 +284,36 @@ describe('registered Kilo JSON history', () => {
         candidates: [{ remoteSessionId: 'ses_fixture', match: { snippet: expect.stringContaining('body-only') } }] } });
   });
 
+  it.each(['directly', 'after resuming'])('finds an older readable item across a missing message %s', async mode => {
+    const f = await fixture();
+    await rm(join(f.root, 'part', 'msg_02'), { recursive: true });
+    const request = { ...f.request, searchTarget: 'content' as const, searchTerm: 'quartz' };
+    let cursor: string | undefined;
+    if (mode === 'after resuming') {
+      const first = await f.reader.listCandidates({ ...request, scanDeadlineAtMs: Date.now() });
+      expect(first).toMatchObject({ ok: true, value: { contentCoverage: 'partial', candidates: [], nextCursor: expect.any(String) } });
+      if (!first.ok || !first.value.nextCursor) throw new Error('Expected a search continuation');
+      cursor = first.value.nextCursor;
+    }
+    expect(await f.reader.listCandidates({ ...request, cursor })).toMatchObject({
+      ok: true, value: { contentCoverage: 'partial', searchIncomplete: true, nextCursor: null,
+        candidates: [{ remoteSessionId: 'ses_fixture', match: {
+          sourceItemId: 'prt_01', messageIndex: 0, snippet: expect.stringContaining('quartz'),
+        } }],
+      },
+    });
+  });
+
+  it('preserves partial coverage on a native miss when an active message has no parts', async () => {
+    const f = await fixture();
+    const request = { ...f.request, searchTarget: 'content' as const, searchTerm: 'absent phrase',
+      ripgrep: { run: async () => ({ exitCode: 1, stdout: '', stderr: '' }) },
+    };
+    expect(await f.reader.listCandidates(request)).toMatchObject({ ok: true, value: { candidates: [], contentCoverage: 'complete' } });
+    await rm(join(f.root, 'part', 'msg_02'), { recursive: true });
+    expect(await f.reader.listCandidates(request)).toMatchObject({ ok: true, value: { candidates: [], contentCoverage: 'partial' } });
+  });
+
   it('reports unknown versions and missing parts as incomplete, and confines ids and symlinks', async () => {
     const f = await fixture();
     await f.put(f.sessionPath, { ...f.data.session, version: '99.0.0' });
@@ -265,6 +340,10 @@ describe('registered Kilo JSON history', () => {
     await f.put(join(f.root, 'part', 'msg_02', 'prt_03.json'), { ...f.data.parts[1], futureVisibility: 'hidden' });
     expect(await f.reader.listCandidates({ ...f.request, searchTarget: 'content', searchTerm: 'body-only' }))
       .toMatchObject({ ok: true, value: { candidates: [], contentCoverage: 'partial' } });
+    expect(await f.reader.listCandidates({ ...f.request, searchTarget: 'content', searchTerm: 'visible tool result' }))
+      .toMatchObject({ ok: true, value: { contentCoverage: 'partial', candidates: [{
+        remoteSessionId: 'ses_fixture', match: { sourceItemId: 'prt_04', messageIndex: 4 },
+      }] } });
     expect(await f.reader.readAfterTranscript({ ...f.request, remoteSessionId: 'ses_fixture', cursor: initial.value.tailCursor! }))
       .toMatchObject({ ok: true, value: { outcome: 'read_failed', diagnostics: [{ code: 'unsupported_record', severity: 'required' }] } });
   });

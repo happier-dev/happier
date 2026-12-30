@@ -18,7 +18,7 @@ function row(overrides: Partial<ModelCatalogRow>): ModelCatalogRow {
         lastError: null,
         isDefault: false,
         canInstall: true,
-        canRemove: false,
+        removal: null,
         canSetDefault: false,
         licenseReview: null,
         sourcePluginId: null,

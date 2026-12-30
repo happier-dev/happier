@@ -1,3 +1,7 @@
+import { createRunnerIsolationIdentity } from './runnerIsolationIdentity';
+import { prepareAdmittedSessionNativeIdentity, readSessionAgentIsolationPolicy } from '@/daemon/agentIsolation/sessionPreparation';
+import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { prepareSessionDirectoryEffect, type OpenSessionDirectoryEffect } from '@/rpc/handlers/fileSystem/sessionDirectoryEffect';
 import { resolveExecutionRunRuntimeBackendTarget } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { randomUUID } from 'node:crypto';
@@ -15,6 +19,7 @@ import type { AgentRuntimeDaemonServiceRoutes } from '@/daemon/controlServer';
 import type { TrackedSession } from '@/daemon/types';
 import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
 import { resolveDefaultScmBackendRegistry } from '@/scm/scmBackendCatalog';
+import { runWithScmAccountScope } from '@/scm/accountScope';
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
 import { getPathRemainderWithinBase } from '@/session/handoff/paths/sessionHandoffPathNormalization';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -44,6 +49,7 @@ type Held = Readonly<{ context: Context;
   projection: ReturnType<typeof RunnerExecutionRunSnapshotV1Schema.parse>;
   backendTarget?: ExecutionRunProviderLaunchRequest['backendTarget'];
   nativeRequester?: ExecutionRunNativeRequesterIdentity | null;
+  scmRequesterAccountId?: string;
   pickedSecretNames?: readonly string[];
   /** Aborts when the runner's process ended: nothing asks it anything any more. */
   runnerEnded: AbortController;
@@ -69,9 +75,16 @@ function selectSessionWorkspaceSource(tracked: TrackedSession, custodianAccountI
 export function createRunnerExecutionRunSnapshots(input: Readonly<{ controller?: PluginReloadController;
   /** The Account of a Session that names no other requester. */
   custodianAccountId?: string | null;
+  sessionDirectory?: Readonly<Pick<Parameters<typeof createRunnerIsolationIdentity>[0],
+    'serverId' | 'serverBaseUrl' | 'machineId' | 'credentials' | 'readOrigin' | 'releaseRuntime'> & {
+    agentIsolation?: HostAgentIsolationLaunchContext;
+    resolveRuntime?(sessionId: string, attribution: TrackedSession['requesterWorkAttributionV1'],
+      signal: AbortSignal): ReturnType<NonNullable<Parameters<typeof createRunnerIsolationIdentity>[0]['resolveRuntime']>>;
+    open: OpenSessionDirectoryEffect;
+  }>;
   resolveProviderPreparation?(request: ExecutionRunProviderLaunchRequest, context: Context): Promise<RunnerExecutionRunProviderPreparation | null>;
   withNativeModelAccount?<T>(context: Context, read: (account: Pick<Parameters<typeof readNativeExecutionRunOfferedModel>[0],
-    'accountSettings' | 'promptCredentials' | 'preflightDependencies'>) => Promise<T>): Promise<T>;
+    'accountSettings' | 'promptCredentials' | 'preflightDependencies' | 'withholdAccount'>) => Promise<T>): Promise<T>;
 }>) {
   const held = new Map<string, Held>();
   const profileProjections = new WeakMap<PluginRuntimeRegistryLease['registry'], Readonly<{
@@ -142,6 +155,7 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ controller?:
           held.set(projection.snapshotId, { context, snapshot, projection,
             ...(operation.backendTarget ? { backendTarget: operation.backendTarget } : {}),
             nativeRequester: operation.nativeRequester, pickedSecretNames: operation.pickedSecretNames,
+            scmRequesterAccountId: operation.scmRequesterAccountId,
             runnerEnded: new AbortController(),
             provider: { resources: createProviderLaunchResourceScope(), retired: false } });
           return { ok: true as const, result: projection };
@@ -254,12 +268,15 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ controller?:
             await provider.resources.release();
             return unavailable();
           }
+          const directResult = prepared.voiceStreamingEndpoint
+            ? { voiceStreamingEndpoint: prepared.voiceStreamingEndpoint }
+            : providerRequest.backgroundTaskDirect && prepared.generateBackgroundTaskText
+              ? { backgroundTaskGeneration: true as const }
+              : null;
           return { ok: true as const, result: { kind: 'execution_run.provider.prepared' as const,
-            ...(prepared.voiceStreamingEndpoint
-              ? { ok: true as const, voiceStreamingEndpoint: prepared.voiceStreamingEndpoint, environmentOverlay: [], additionalRedactionValues: [] }
-              : providerRequest.backgroundTaskDirect && prepared.generateBackgroundTaskText
-              ? { ok: true as const, backgroundTaskGeneration: true as const, environmentOverlay: [], additionalRedactionValues: [] }
-              : projectRunnerExecutionRunProviderLaunch(prepared)) } };
+            ...(directResult ? { ok: true as const, ...directResult, environmentOverlay: [], additionalRedactionValues: [],
+              ...(prepared.retainedConnectedServices ? { retainedConnectedServices: prepared.retainedConnectedServices } : {}),
+            } : projectRunnerExecutionRunProviderLaunch(prepared)) } };
         } catch (error) {
           const details = error && typeof error === 'object' && 'details' in error ? error.details : null;
           const parsed = ProviderErrorV1Schema.safeParse(details && typeof details === 'object' && 'providerError' in details ? details.providerError : error);
@@ -268,6 +285,44 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ controller?:
             ok: false as const, providerError: parsed.data,
             childChoiceRequired: Boolean(error && typeof error === 'object' && 'code' in error && error.code === 'execution_run_child_choice_required') } };
         }
+      }
+      if (operation.kind === 'execution_run.shared_workspace.prepare_v1') {
+        const snapshotId = request.context.executionRunSnapshotId;
+        const retained = snapshotId ? read(snapshotId, context) : null;
+        const tracked = context.trackedSession;
+        const host = input.sessionDirectory;
+        if (!retained || !tracked || !host || !await context.isCurrent()) return unavailable();
+        const signal = context.signal ? AbortSignal.any([context.signal, retained.runnerEnded.signal]) : retained.runnerEnded.signal;
+        signal.throwIfAborted();
+        const source = await selectSessionWorkspaceSource(tracked, input.custodianAccountId);
+        if (source.kind !== 'local') return unavailable();
+        const origin = await host.readOrigin?.(signal) ?? null;
+        const lifetimeCurrent = () => !signal.aborted && read(snapshotId!, context) === retained;
+        const attribution = tracked.requesterWorkAttributionV1 ?? tracked.spawnOptions?.requesterWorkAttributionV1
+          ?? tracked.scopedSessionRequester?.attribution;
+        const requester = await createRunnerIsolationIdentity({
+          ...host, signal, sessionId: context.sessionId, tracked, origin, nativeRequester: retained.nativeRequester,
+          custodianAccountId: input.custodianAccountId, isCurrent: lifetimeCurrent,
+          resolveRuntime: requestSignal => host.resolveRuntime?.(context.sessionId, attribution, requestSignal) ?? Promise.resolve(null),
+        }).resolve(signal);
+        if (requester.kind !== 'isolated' || !origin)
+          throw new PluginError({ code: 'agent_isolation_unavailable', message: 'Requester native execution is unavailable', retryable: false });
+        const policy = await readSessionAgentIsolationPolicy(host.agentIsolation, signal);
+        const birth = tracked.requesterSessionRuntimeContext?.bootstrap;
+        const identity = await prepareAdmittedSessionNativeIdentity({
+          identity: requester, homeServerIdentityId: origin.serverIdentityId, agentIsolation: host.agentIsolation, policy, signal,
+          requesterMachineRole: birth?.attribution.accountId === requester.requester.accountId
+            ? birth.savedSecretOperationContext.machineAdmission?.role : undefined,
+        });
+        if (!lifetimeCurrent() || !await context.isCurrent()) return unavailable();
+        const { sessionCreationTag, displayName, baseRef } = operation.draft;
+        const result = await prepareSessionDirectoryEffect({
+          request: { directory: { kind: 'path', path: context.invocationContext.cwd }, sessionCreationTag,
+            checkoutCreationDraft: { kind: 'git_worktree', displayName, baseRef: baseRef ?? null, branchMode: 'new' } },
+          approvedNewDirectoryCreation: false, registry: retained.snapshot.runtimeRegistry, signal,
+          ...(identity ? { native: { identity, open: host.open } } : {}),
+        });
+        return { ok: true as const, result: { kind: 'execution_run.shared_workspace.prepared' as const, result } };
       }
       if (operation.kind === 'execution_run.review_scm_scope.resolve_v1'
         || operation.kind === 'execution_run.commit_message_context.resolve_v1'
@@ -290,7 +345,7 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ controller?:
         const cwd = source.kind === 'target' && source.rootPath && getPathRemainderWithinBase(sessionCwd, source.rootPath) === null
           ? source.rootPath : sessionCwd;
         const registry = await resolveDefaultScmBackendRegistry({ pluginRuntimeRegistry: retained.snapshot.runtimeRegistry });
-        const result = await runWithWorkspaceSourceDemand(source, async () => operation.kind === 'execution_run.review_scm_scope.resolve_v1'
+        const prepareScm = () => runWithWorkspaceSourceDemand(source, async () => operation.kind === 'execution_run.review_scm_scope.resolve_v1'
           ? { kind: 'execution_run.review_scm_scope' as const,
             scope: await resolveReviewScmScope({ cwd, intentInput: operation.intentInput, registry }) }
           : operation.kind === 'execution_run.commit_message_context.resolve_v1'
@@ -298,7 +353,9 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ controller?:
               context: await loadScmCommitMessageContext({ ...operation, workingDirectory: cwd, registry }).then(context => context.ok
                 ? { ...context, diffsByPath: [...context.diffsByPath] } : context) }
             : { kind: 'execution_run.scm_commit_target' as const,
-              capture: await captureScmComparisonCommitTarget({ cwd, registry }) });
+              capture: await captureScmComparisonCommitTarget({ cwd, registry, comparisonRepositoryRoot: operation.comparisonRepositoryRoot }) });
+        const result = await (retained.scmRequesterAccountId
+          ? runWithScmAccountScope(retained.scmRequesterAccountId, prepareScm) : prepareScm());
         context.signal?.throwIfAborted();
         if (read(snapshotId!, context) !== retained || !await context.isCurrent()) return unavailable();
         return { ok: true as const, result };

@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { markRpcRequestDisposition } from '@happier-dev/sync-client';
 import { installOwnMachineApprovalReplayBoundary } from '@/dev/testkit/harness/approvalInbox';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
@@ -327,6 +328,26 @@ describe('requestActionOperationStop', () => {
         expect(hook.getCurrent().failureCode).toBeNull();
         expect(rpc.machine).not.toHaveBeenCalled();
         expect(harness.artifacts(serverId).list()).toHaveLength(0);
+    });
+
+    it('reports an interrupted Stop reply until the operation owner settles', async () => {
+        const serverId = await addOriginHome({ name: 'Origin', serverUrl: 'https://origin.test', accountId: 'alice' });
+        harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {
+            actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'action.operations.cancel': ['ui'] } },
+        } }, version: 1 } });
+        rpc.machine.mockRejectedValue(markRpcRequestDisposition(new Error('Connection interrupted'), 'outcomeUnknown'));
+        let target = operation(serverId);
+        const hook = await renderHook(() => useActionOperationStopControl(target));
+        try {
+            act(() => hook.getCurrent().requestStop());
+            await waitForHomeGovernance(() => expect(rpc.machine).toHaveBeenCalledOnce());
+            await waitForHomeGovernance(() => expect(hook.getCurrent().pending).toBe(false));
+            expect(hook.getCurrent()).toMatchObject({ feedback: 'outcome_unknown', failureCode: 'outcome_unknown', stopRequested: false });
+            target = { ...target, snapshot: { ...target.snapshot, state: 'cancelled', revision: 2, settledAt: 3 } };
+            await hook.rerender();
+            expect(hook.getCurrent()).toMatchObject({ feedback: null, failureCode: null, failureReason: null, pending: false });
+            expect(rpc.machine).toHaveBeenCalledOnce();
+        } finally { await hook.unmount(); }
     });
 
     it('fails closed without exact Home evidence', async () => {

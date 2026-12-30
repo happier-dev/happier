@@ -80,6 +80,7 @@ export async function isBackupReceiverSetupRunHttpPurpose(
         case 'wait':
         case 'run-key.commit':
         case 'invocations.list':
+        case 'invocations.get':
             break;
         default:
             return false;

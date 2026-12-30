@@ -1,6 +1,8 @@
+import { projectSpawnValidationFailure } from '@/session/shared/spawnSessionContract';
+import { ConnectedAccountOwnMachineRequiredError } from '../connectedAccountMachinePlacement';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { formatAgentLikeIdForDisplay } from '@happier-dev/agents/presentation';
-import { readSessionStartupFailurePreview, readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readSessionStartupFailurePreview, readSessionRuntimeFailureCause, SessionRuntimeTeamCredentialDenialDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES, ConnectedServiceCredentialReconnectCauseV1Schema, ConnectedServiceUxDiagnosticCodeV1Schema } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { isConnectedServiceUxDiagnosticSpawnErrorDetail, SPAWN_SESSION_ERROR_CODES, SPAWN_SESSION_ERROR_DETAIL_KINDS } from '@happier-dev/protocol/spawnSession';
 import type { ConnectedServiceUxDiagnosticV1, SpawnSessionResult } from '@happier-dev/protocol';
@@ -11,6 +13,8 @@ import {
   sanitizeConnectedServiceDiagnosticString,
 } from '../runtimeAuth/sanitizeConnectedServiceDiagnosticString';
 import { buildConnectedServiceUxDiagnostic } from './connectedServiceUxDiagnostics';
+
+export const CONNECTED_SERVICE_PROFILE_MISSING_CODE = 'connected_service_profile_missing';
 
 type ConnectedServiceCredentialRefreshSpawnError = Readonly<{
   name?: unknown;
@@ -94,8 +98,17 @@ export function buildConnectedServiceCredentialSpawnErrorResult(input: Readonly<
   agentId: CatalogAgentId;
   error: unknown;
 }>): Extract<SpawnSessionResult, { type: 'error' }> | null {
+  if (input.error instanceof ConnectedAccountOwnMachineRequiredError) {
+    return projectSpawnValidationFailure(input.error.code, input.error.message);
+  }
   if (isPluginError(input.error)) {
     const details = readRecord(input.error.details);
+    if (input.error.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired) {
+      const teamCredential = SessionRuntimeTeamCredentialDenialDetailsV1Schema.safeParse(details?.teamCredential).data;
+      if (teamCredential?.reasonCode === input.error.code) return projectSpawnValidationFailure({
+        kind: 'launch_error', code: input.error.code, message: input.error.message, teamCredential,
+      });
+    }
     const failureCause = readSessionRuntimeFailureCause(input.error, 'client_start');
     const requiredKinds = Array.isArray(details?.requiredCredentialKinds)
       ? details.requiredCredentialKinds.flatMap(kind => kind === 'token' ? ['API key'] : kind === 'oauth' ? ['OAuth subscription'] : [])
@@ -120,7 +133,7 @@ export function buildConnectedServiceCredentialSpawnErrorResult(input: Readonly<
     authorityMessage = kind === 'active_profile_missing'
       ? 'The selected Connected Account profile is unavailable in your Account. Select a profile in your own Account and update the launch selection. For a Workflow, edit its Connected Account selection before starting a new Run.'
       : kind === 'group_missing'
-        ? 'The selected Connected Account group is unavailable in your Account.'
+        ? readSessionStartupFailurePreview(authorityCode) ?? undefined
         : 'Happier could not verify the selected Connected Account group.';
   }
   if (authorityCode && authorityMessage) {
@@ -135,7 +148,7 @@ export function buildConnectedServiceCredentialSpawnErrorResult(input: Readonly<
     const kind = readStringField(authorityError, 'kind');
     if (kind === 'confirmed_missing' || kind === 'unknown') {
       const code = kind === 'confirmed_missing'
-        ? 'connected_service_profile_missing'
+        ? CONNECTED_SERVICE_PROFILE_MISSING_CODE
         : 'connected_service_credential_resolution_unavailable';
       const message = kind === 'confirmed_missing'
         ? 'The selected login is no longer available. Open Connected Accounts and select a profile in your own Account. For a Workflow, edit its Connected Account selection before starting a new Run.'

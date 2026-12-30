@@ -8,6 +8,7 @@ import {
     TriageListInstancesResultV1Schema,
     TriageSourceInstanceDraftV1Schema,
 } from './instances.js';
+import { TriageTaskCreateInputV1Schema, TriageTaskEditInputV1Schema } from './tasks.js';
 import { TriageReadConfiguredSourceInstancesResultV1Schema } from './configuredInstances.js';
 import {
     TriageGetInputV1Schema,
@@ -67,6 +68,24 @@ it('keeps complete editable values on the exact read, separate from bounded scan
     expect(TriageGetResultV1Schema.safeParse({ ...present, taskFields: fields }).success).toBe(true);
     expect(TriageGetResultV1Schema.safeParse({ ...present, taskFields: { unknown: 'value' } }).success).toBe(false);
     expect(TriageScanResultV1Schema.safeParse({ kind: 'complete', observations: [{ ...present, taskFields: fields }], evidence: { kind: 'walkFinished' } }).success).toBe(false);
+});
+
+it('uses line text for labels and keeps entry and assignee IDs bounded', () => {
+    const label = ` ${'界'.repeat(43)} `;
+    const fields = { title: 'Update the issue', labelIds: [label] };
+    const exact = { ...present, taskFields: fields, taskFieldChoices: { labelIds: [{ id: label, label }] } };
+    expect(TriageGetResultV1Schema.parse(exact)).toMatchObject(exact);
+    const create = { v: 1, instance, kindId: present.localRef.kindId, fields };
+    const edit = { v: 1, instance, localRef: present.localRef, fields };
+    expect(TriageTaskCreateInputV1Schema.parse(create).fields).toEqual(fields);
+    expect(TriageTaskEditInputV1Schema.parse(edit).fields).toEqual(fields);
+    for (const invalid of ['', 'two\nlines']) {
+        expect(TriageTaskCreateInputV1Schema.safeParse({ ...create, fields: { ...fields, labelIds: [invalid] } }).success).toBe(false);
+        expect(TriageGetResultV1Schema.safeParse({ ...exact, taskFieldChoices: { labelIds: [{ id: invalid, label }] } }).success).toBe(false);
+    }
+    expect(TriageTaskEditInputV1Schema.safeParse({ ...edit, fields: { ...fields, assigneeIds: [label] } }).success).toBe(false);
+    expect(TriageGetResultV1Schema.safeParse({ ...exact, taskFieldChoices: { assigneeIds: [{ id: label, label }] } }).success).toBe(false);
+    expect(TriageTaskEditInputV1Schema.safeParse({ ...edit, localRef: { ...present.localRef, entryId: label } }).success).toBe(false);
 });
 
 describe('Triage connected-Account source inputs', () => {
@@ -313,7 +332,18 @@ describe('Triage get result', () => {
         expect(TriageGetResultV1Schema.safeParse({ kind: 'absent', localRef: present.localRef, comparisonSource }).success).toBe(false);
     });
 
-    it('is exactly the complete four-arm observation union', () => {
+    it('keeps content-withheld presence on the exact read without snapshot fields', () => {
+        const withheld = { kind: 'present_content_withheld', localRef: present.localRef,
+            reason: 'resource_encryption_material_unavailable' };
+        expect(TriageGetResultV1Schema.parse(withheld)).toEqual(withheld);
+        expect(TriageGetResultV1Schema.safeParse({ ...withheld, snapshot: present.snapshot }).success).toBe(false);
+        expect(TriageGetResultV1Schema.safeParse({ ...withheld, reason: 'source-forbidden' }).success).toBe(false);
+        expect(TriageScanResultV1Schema.safeParse({
+            kind: 'complete', observations: [withheld], evidence: { kind: 'walkFinished' },
+        }).success).toBe(false);
+    });
+
+    it('accepts the exact observation outcomes', () => {
         expect(TriageGetResultV1Schema.safeParse(present).success).toBe(true);
         expect(TriageGetResultV1Schema.safeParse({
             kind: 'absent',

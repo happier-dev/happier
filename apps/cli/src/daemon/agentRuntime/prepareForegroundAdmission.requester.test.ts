@@ -229,7 +229,8 @@ describe('foreground requester Account admission through protected custody', () 
         expect(await readFile(join(aliceNativeHome, 'config.toml'), 'utf8')).toBe('alice-private-config');
         expect(getActiveAccountSettingsSnapshot()).toBe(alice);
         expect(await fixture.prepare({ ...request, attemptId: 'stale-profile-selection', profileRecordRevision: 2 }, dependencies))
-          .toMatchObject({ ok: false, error: { code: 'provider_agent_runtime_unsupported' } });
+          .toMatchObject({ ok: false, error: { code: 'profile_launch_unavailable',
+            profileRefusal: { profileId: profile.id, reason: 'profile_changed' } } });
         const wrongTarget = await fixture.prepare({ ...request, attemptId: 'other-session-claim' }, dependencies);
         expect(wrongTarget.ok).toBe(true);
         if (!wrongTarget.ok) throw new Error('Current Bob foreground preparation failed');

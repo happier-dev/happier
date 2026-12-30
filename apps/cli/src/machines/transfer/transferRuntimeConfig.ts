@@ -3,7 +3,6 @@ import { parseBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
 import { readPositiveIntEnv } from '@/utils/readPositiveIntEnv';
 import { HAPPIER_TRANSFER_SERVE_PATH } from '@happier-dev/cli-common/tailscale';
 import { clampTransferChunkBytes } from '@happier-dev/transfers/node';
-import { resolveInMemoryTransferMaxBytes } from './inMemoryTransferSizeLimit';
 
 const DEFAULT_DIRECT_PEER_TTL_MS = 10 * 60_000;
 const DEFAULT_DIRECT_PEER_REQUEST_TIMEOUT_MS = 5_000;
@@ -20,12 +19,6 @@ export const DIRECT_PEER_LOOPBACK_HOST = '127.0.0.1';
 // Separate daemons/stacks coexist on one host; the listener publishes its actual bound port.
 const DEFAULT_DIRECT_PEER_BIND_PORT = 0;
 const DEFAULT_DIRECT_PEER_EXPIRY_SKEW_MS = 2_000;
-const DEFAULT_TRANSFER_TIMEOUT_MS = 10 * 60_000;
-const DEFAULT_TRANSFER_MAX_ACTIVE_TRANSFERS = 128;
-const TRANSFER_MAX_ACTIVE_TRANSFERS_HARD_MAX = 10_000;
-const DEFAULT_TRANSFER_CHUNK_BYTES = 256 * 1024;
-const DEFAULT_TRANSFER_OPEN_PAYLOAD_MAX_BYTES = 64 * 1024;
-const TRANSFER_OPEN_PAYLOAD_HARD_MAX_BYTES = 64 * 1024;
 const DEFAULT_TRANSFER_TAILSCALE_SERVE_ENABLED = false;
 const DEFAULT_TRANSFER_TAILSCALE_SERVE_HTTPS_PORT = 443;
 
@@ -144,38 +137,6 @@ export function resolveTransferTailscaleServeHttpsPort(): number {
   ) ?? DEFAULT_TRANSFER_TAILSCALE_SERVE_HTTPS_PORT;
 }
 
-export function resolveServerRoutedTransferTimeoutMs(): number {
-  return Math.min(
-    readPositiveIntEnv('HAPPIER_MACHINE_TRANSFER_SERVER_ROUTED_TIMEOUT_MS', DEFAULT_TRANSFER_TIMEOUT_MS),
-    30 * 60_000,
-  );
-}
-
-export function resolveServerRoutedTransferMaxActiveTransfers(): number {
-  return Math.min(
-    readPositiveIntEnv(
-      'HAPPIER_MACHINE_TRANSFER_SERVER_ROUTED_MAX_ACTIVE_TRANSFERS',
-      DEFAULT_TRANSFER_MAX_ACTIVE_TRANSFERS,
-    ),
-    TRANSFER_MAX_ACTIVE_TRANSFERS_HARD_MAX,
-  );
-}
-
-export function resolveServerRoutedTransferChunkBytes(): number {
-  return clampTransferChunkBytes(readPositiveIntEnv(
-    'HAPPIER_MACHINE_TRANSFER_SERVER_ROUTED_CHUNK_BYTES',
-    DEFAULT_TRANSFER_CHUNK_BYTES,
-  ));
-}
-
-export function resolveServerRoutedTransferOpenPayloadMaxBytes(): number {
-  const configured = readPositiveIntEnv(
-    'HAPPIER_MACHINE_TRANSFER_SERVER_ROUTED_OPEN_PAYLOAD_MAX_BYTES',
-    DEFAULT_TRANSFER_OPEN_PAYLOAD_MAX_BYTES,
-  );
-  return Math.min(configured, resolveInMemoryTransferMaxBytes(), TRANSFER_OPEN_PAYLOAD_HARD_MAX_BYTES);
-}
-
 export function resolveMachineTransferRuntimeConfig(): Readonly<{
   directPeer: Readonly<{
     ttlMs: number;
@@ -193,12 +154,6 @@ export function resolveMachineTransferRuntimeConfig(): Readonly<{
     enabled: boolean;
     servePath: string;
     httpsPort: number;
-  }>;
-  serverRouted: Readonly<{
-    timeoutMs: number;
-    maxActiveTransfers: number;
-    chunkBytes: number;
-    openPayloadMaxBytes: number;
   }>;
 }> {
   return {
@@ -218,12 +173,6 @@ export function resolveMachineTransferRuntimeConfig(): Readonly<{
       enabled: resolveTransferTailscaleServeEnabled(),
       servePath: resolveTransferTailscaleServePath(),
       httpsPort: resolveTransferTailscaleServeHttpsPort(),
-    },
-    serverRouted: {
-      timeoutMs: resolveServerRoutedTransferTimeoutMs(),
-      maxActiveTransfers: resolveServerRoutedTransferMaxActiveTransfers(),
-      chunkBytes: resolveServerRoutedTransferChunkBytes(),
-      openPayloadMaxBytes: resolveServerRoutedTransferOpenPayloadMaxBytes(),
     },
   };
 }

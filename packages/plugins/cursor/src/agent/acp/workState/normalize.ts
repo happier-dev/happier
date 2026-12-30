@@ -25,11 +25,10 @@ function encodeCursorTodoIdPart(value: string): string {
 
 function buildCursorTodoLocalId(params: Readonly<{
   providerRef?: string;
-  content: string;
   index: number;
 }>): string {
   if (params.providerRef) return `todo:cursor:${encodeCursorTodoIdPart(params.providerRef)}`;
-  return `todo:cursor:derived:${encodeCursorTodoIdPart(`${params.content}|${params.index}`)}`;
+  return `todo:cursor:derived:${params.index}`;
 }
 
 function normalizeCursorTodoStatus(status: string): WorkStateItem['status'] {
@@ -64,7 +63,6 @@ export function buildCursorTodoWorkState(params: Readonly<{
   const items = params.todos.map((todo, index): WorkStateItem => ({
     localId: buildCursorTodoLocalId({
       ...(todo.id ? { providerRef: todo.id } : {}),
-      content: todo.content,
       index,
     }),
     kind: 'todo',

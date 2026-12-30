@@ -119,9 +119,9 @@ describe('MiniMax provider contributions', () => {
         name: `ANTHROPIC_DEFAULT_${tier}_MODEL`, value: '${' + prefix + '_' + tier + '_MODEL:-MiniMax-M3.1-Flash}',
       });
     }
-    // Source recognition is historical; changing launch defaults must not rewrite it.
+    // Recognizes the preset as released 0.2 stored it, whose main model matches its tier defaults.
     expect(contribution.legacyProfileMigrations[0]?.migratedEnvironmentVariables).toContainEqual({
-      name: 'ANTHROPIC_MODEL', value: '${' + prefix + '_MODEL:-MiniMax-M3[1m]}',
+      name: 'ANTHROPIC_MODEL', value: '${' + prefix + '_MODEL:-MiniMax-M3.1-Flash}',
     });
   });
 

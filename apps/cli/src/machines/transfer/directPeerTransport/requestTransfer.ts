@@ -1,5 +1,5 @@
 import { createFiniteTransferRecipient, openFiniteTransfer } from '@happier-dev/transfers/node';
-import { bindTransferEnvelope, FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH, type TransferEnvelope } from '@happier-dev/transfers';
+import { bindTransferEnvelope, FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH, type FiniteTransferRecipient, type TransferEnvelope } from '@happier-dev/transfers';
 import { createTransferPayloadFileSink, type TransferPayloadFileResult } from '../transferPayloadFileSink';
 import {
   resolveDirectPeerTransferChunkBytes,
@@ -10,9 +10,10 @@ import {
 import { IN_MEMORY_TRANSFER_SIZE_LIMIT_ERROR } from '../inMemoryTransferSizeLimit';
 import { estimateJsonUtf8BytesBounded } from '@/transfers/shared/estimateJsonUtf8BytesBounded';
 import { machineCarrierUnavailableError } from '@/daemon/peer/iroh/machineCarrier';
+import { CrossDeviceMoveSourceCleanupError } from '@/utils/fs/moveFileWithCrossDeviceFallback';
 
 import { isSafeDirectTransferEndpointCandidate } from '@happier-dev/protocol/machines/transfer/directPeerUrls';
-import { TransferChunkEnvelopeSchema, TransferEndpointCandidateSchema } from '@happier-dev/protocol/machines/transfer/transferStream';
+import { TransferChunkEnvelopeSchema } from '@happier-dev/protocol/machines/transfer/transferStream';
 import type { TransferEndpointCandidate } from '@happier-dev/protocol';
 
 import {
@@ -539,6 +540,7 @@ function createDirectPeerOpenRequestBodyTransmission(params: Readonly<{
 async function requestDirectPeerTransfer<TPayload>(params: Readonly<{
   transferId: string;
   envelope: TransferEnvelope;
+  recipient?: FiniteTransferRecipient;
   endpointCandidates: readonly TransferEndpointCandidate[];
   expectedSizeBytes?: number;
   expectedManifestHash?: string;
@@ -586,7 +588,7 @@ async function requestDirectPeerTransfer<TPayload>(params: Readonly<{
   const expirySkewMs = readDirectPeerExpirySkewMs();
   const requestTimeoutMs = resolveDirectPeerRequestTimeoutOverrideMs(params.timeoutMs);
   const context = { ...params.envelope.admission, transferId: params.transferId, direction: 'download' as const };
-  const recipient = await createFiniteTransferRecipient();
+  const recipient = params.recipient ?? await createFiniteTransferRecipient();
   const { recipientPublicKeyBase64 } = recipient;
   let finiteReader: Awaited<ReturnType<typeof openFiniteTransfer>> | undefined;
   let openBodyTransmission: DirectPeerOpenRequestBodyTransmission | undefined;
@@ -605,18 +607,13 @@ async function requestDirectPeerTransfer<TPayload>(params: Readonly<{
   for (const candidate of params.endpointCandidates) {
     params.signal?.throwIfAborted();
     if (!isSafeDirectTransferEndpointCandidate(candidate)) continue;
-    const parsedCandidate = TransferEndpointCandidateSchema.safeParse(candidate);
-    if (!parsedCandidate.success) continue;
-    if (parsedCandidate.data.expiresAt + expirySkewMs < now()) continue;
-    if (parsedCandidate.data.kind !== 'http' && parsedCandidate.data.kind !== 'https') {
-      continue;
-    }
+    if (candidate.expiresAt + expirySkewMs < now()) continue;
     let auth: Readonly<{
       requestUrl: string;
       authorizationHeader?: string;
     }>;
     try {
-      auth = extractDirectPeerRequestAuth(parsedCandidate.data);
+      auth = extractDirectPeerRequestAuth(candidate);
     } catch {
       continue;
     }
@@ -700,6 +697,7 @@ async function requestDirectPeerTransfer<TPayload>(params: Readonly<{
             method: 'GET',
             headers: {
               ...(auth.authorizationHeader ? { authorization: auth.authorizationHeader } : {}),
+              ...(params.recipient ? { [DIRECT_PEER_RECIPIENT_PUBLIC_KEY_HEADER]: recipientPublicKeyBase64 } : {}),
             },
             signal: params.signal ? AbortSignal.any([params.signal, timeoutSignal]) : timeoutSignal,
           });
@@ -768,6 +766,7 @@ async function requestDirectPeerTransfer<TPayload>(params: Readonly<{
           throw error;
         }
       } catch (error) {
+        if (error instanceof CrossDeviceMoveSourceCleanupError) throw error;
         params.signal?.throwIfAborted();
         const isProtocolError = isDirectPeerTransferProtocolError(error);
         await params.onAbort?.(isProtocolError);
@@ -790,6 +789,7 @@ async function requestDirectPeerTransfer<TPayload>(params: Readonly<{
 export async function requestDirectPeerTransferToFile(params: Readonly<{
   transferId: string;
   envelope?: TransferEnvelope;
+  recipient?: FiniteTransferRecipient;
   endpointCandidates: readonly TransferEndpointCandidate[];
   destinationPath: string;
   expectedSizeBytes?: number;
@@ -803,7 +803,7 @@ export async function requestDirectPeerTransferToFile(params: Readonly<{
 }>): Promise<TransferPayloadFileResult> {
   params.signal?.throwIfAborted();
   const admitted = params.envelope?.format === 'finite_manifest_v1' ? params.envelope.admission : undefined;
-  const envelope = bindTransferEnvelope(admitted, params.envelope?.format);
+  const envelope = bindTransferEnvelope(admitted);
   if (envelope.format === 'unavailable') throw machineCarrierUnavailableError();
   let receivedBytes = 0;
   let sink = await createTransferPayloadFileSink({

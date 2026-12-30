@@ -1,3 +1,4 @@
+import { TeamCredentialSourceVersionV1Schema } from '../teams/credentials/directMaterialUseV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -199,9 +200,12 @@ export const RequestAuthCredentialContextV1Schema = lazyZodSchema(() => z.strict
     groupId: ConnectedServiceAuthGroupIdSchema,
     generation: z.number().check(z.int(), z.nonnegative()),
   })),
-  credentialRevision: ConnectedServiceCredentialRevisionV1Schema,
+  credentialRevision: z.union([ConnectedServiceCredentialRevisionV1Schema, TeamCredentialSourceVersionV1Schema]),
   failingAccessTokenFingerprint: z.optional(RequestAuthTokenFingerprintV1Schema),
-}));
+}).check(z.refine(context => context.group === undefined
+  || ConnectedServiceCredentialRevisionV1Schema.safeParse(context.credentialRevision).success, {
+  path: ['credentialRevision'], message: 'A pool binding requires an Account credential revision.',
+})));
 
 export const RequestAuthFactsV1Schema = lazyZodSchema(() => z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])));
 

@@ -19,6 +19,7 @@ import { definePlugin, type MachineRecipeV1 } from '@happier-dev/plugin-sdk';
 import { ActionIdSchema, getActionSpec, isApprovalRequiredByActionsSettings, createActionExecutor, createEmptyMachineSetupDesiredV1, getMachineAdminAccessV1, sealSavedSecretResourceStoredContentV1,
   verifyMachineInstallationProof, ActionsSettingsV1Schema, setActionApprovalOverride,
   type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol';
+import { renderMachineFirewallOpenPortsV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { readAuthTokenProvenance, AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
@@ -108,13 +109,15 @@ import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadAction
 import { defineAccessProviderSchemas } from '@happier-dev/plugin-sdk/access-providers';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 
+type SyncFixtureOperation = (...args: never[]) => unknown;
+
 // The VM's named builtin imports must enter the same OS boundary as the
 // interpreter. Native plugin modules contain no private filesystem authority.
 const fixtureOs = vi.hoisted(() => ({
   promises: null as typeof import('node:fs/promises') | null,
   sync: null as typeof import('node:fs') | null,
   promiseRoute: null as ((method: string, args: unknown[]) => unknown) | null,
-  syncRoute: null as ((method: string, args: unknown[]) => unknown) | null,
+  syncRoute: null as ((method: string, args: unknown[], operation: SyncFixtureOperation) => unknown) | null,
   initialRoots: new Set<string>(),
 }));
 
@@ -146,6 +149,7 @@ vi.mock('node:fs/promises', async importOriginal => {
 vi.mock('node:fs', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs')>(); fixtureOs.sync = actual;
   const path = await import('node:path');
+  const { EMBEDDED_PUBLIC_RELEASE_RING_MARKER_FILE } = await import('@happier-dev/cli-common/firstPartyRuntime/installLayoutContract');
   const repo = path.resolve(new URL('../../../../../', import.meta.url).pathname);
   // This exact disposable root is installed by the canonical Vitest
   // createTestHomeEnvironment owner BEFORE Configuration is imported.
@@ -157,24 +161,32 @@ vi.mock('node:fs', async importOriginal => {
   const inBootstrap = (target: string) => bootstrap !== null
     && (target === bootstrap || target.startsWith(bootstrap + path.sep));
   const functions: Record<string, unknown> = { ...actual };
-  for (const method of ['existsSync', 'lstatSync', 'statSync', 'readFileSync', 'accessSync', 'realpathSync', 'readlinkSync', 'readdirSync',
-    'readFile', 'lstat', 'stat', 'access', 'realpath', 'readlink', 'readdir', 'createReadStream']) {
-    functions[method] = (...args: unknown[]) => {
-      if (fixtureOs.syncRoute) return fixtureOs.syncRoute(method, args);
+  const readMethods = ['existsSync', 'lstatSync', 'statSync', 'readFileSync', 'accessSync', 'realpathSync', 'readlinkSync', 'readdirSync',
+    'readFile', 'lstat', 'stat', 'access', 'realpath', 'readlink', 'readdir', 'createReadStream'] as const;
+  const guardRead = (method: typeof readMethods[number], operation: SyncFixtureOperation) =>
+    (...args: unknown[]) => {
       const target = typeof args[0] === 'string' ? path.resolve(args[0]) : '';
+      // The fixture runs from source and has no installed release marker.
+      if (method === 'lstatSync' && path.basename(target) === EMBEDDED_PUBLIC_RELEASE_RING_MARKER_FILE
+        && args[1] && typeof args[1] === 'object' && 'throwIfNoEntry' in args[1]
+        && args[1].throwIfNoEntry === false) return undefined;
+      if (fixtureOs.syncRoute) return fixtureOs.syncRoute(method, args, operation);
       if (target === repo || target.startsWith(repo + path.sep) || method === 'existsSync' && inBootstrap(target)) {
-        const original: unknown = Reflect.get(actual, method);
-        if (typeof original === 'function') return Reflect.apply(original, actual, args);
+        return Reflect.apply(operation, actual, args);
       }
       throw Object.assign(new Error('Fixture filesystem is not admitted'), { code: 'generic_fixture_os_refused' });
     };
+  for (const method of readMethods) {
+    const guarded = guardRead(method, actual[method]);
+    functions[method] = method === 'realpathSync'
+      ? Object.assign(guarded, { native: guardRead(method, actual.realpathSync.native) })
+      : guarded;
   }
   for (const [method, value] of Object.entries(actual)) {
     if (typeof value === 'function' && !['Dirent', 'Stats'].includes(method)
-      && !['existsSync', 'lstatSync', 'statSync', 'readFileSync', 'accessSync', 'realpathSync', 'readlinkSync', 'readdirSync',
-        'readFile', 'lstat', 'stat', 'access', 'realpath', 'readlink', 'readdir', 'createReadStream'].includes(method)) {
+      && !readMethods.some(readMethod => readMethod === method)) {
       functions[method] = (...args: unknown[]) => {
-        if (fixtureOs.syncRoute && ['mkdirSync', 'chmodSync', 'writeFileSync', 'renameSync', 'unlinkSync'].includes(method)) return fixtureOs.syncRoute(method, args);
+        if (fixtureOs.syncRoute && ['mkdirSync', 'chmodSync', 'writeFileSync', 'renameSync', 'unlinkSync'].includes(method)) return fixtureOs.syncRoute(method, args, value);
         const target = typeof args[0] === 'string' ? path.resolve(args[0]) : '';
         if (!fixtureOs.syncRoute && ['mkdirSync', 'chmodSync'].includes(method) && inBootstrap(target)) {
           return Reflect.apply(value, actual, args);
@@ -844,7 +856,7 @@ export async function installGenericRootFileSystemBoundary(directory: string) {
     }
     return result;
   };
-  fixtureOs.syncRoute = (method, args) => {
+  fixtureOs.syncRoute = (method, args, operation) => {
     // The canonical settings lock observes only this runner's real procfs
     // identity. Other runtime paths still require scratch confinement.
     const writing = ['mkdirSync', 'chmodSync', 'writeFileSync', 'renameSync', 'unlinkSync'].includes(method);
@@ -852,9 +864,7 @@ export async function installGenericRootFileSystemBoundary(directory: string) {
     const mappedArgs = [paths[0], ...args.slice(1)];
     if (method === 'renameSync') { paths.push(mapped(args[1], true)); mappedArgs[1] = paths[1]; }
     if (writing) mutations.push({ method, paths });
-    const original: unknown = Reflect.get(sync, method);
-    if (typeof original !== 'function') return refused();
-    const result: unknown = Reflect.apply(original, sync, mappedArgs);
+    const result: unknown = Reflect.apply(operation, sync, mappedArgs);
     return method === 'lstatSync' || method === 'statSync' ? ownedStat(result, paths[0]!) : result;
   };
   // Prove the named VM imports enter the fail-closed adapter BEFORE any
@@ -1421,16 +1431,18 @@ export function createGenericHostNativeBoundary(params: Readonly<{
       nativeSshPort = port; socketActivatedSsh = socketActivated;
     },
     /** A person already turned Happier's firewall on; it keeps today's SSH access. */
-    async turnFirewallOn() {
+    async turnFirewallOn(openTcp?: string[]) {
       const backend = createMachineSetupNativeBackend({ run: runNative });
       const intent = { v: 1 as const, kind: 'preserveSsh' as const, caddy: {}, publicSsh: { kind: 'closed' as const } };
       const rules = materializeMachineFirewallTransitionV1(intent, readMachineFirewallTransitionFactsV1(
         await backend.observe(createMachineFirewallTransitionObservationStepV1(intent))));
       if (rules.status !== 'ready') throw new Error('The OS fixture could not turn its firewall on');
-      await backend.apply(rules.steps[0]);
+      const step = openTcp ? { ...rules.steps[0], ...renderMachineFirewallOpenPortsV1({ tcp: openTcp }) } : rules.steps[0];
+      await backend.apply(step);
       firewallStages.length = 0; calls.length = 0;
     },
     tailscaleMutations, tailscaleState: () => tailscaleState,
+    setTailscaleState(value: string) { tailscaleState = value; },
     setTailscaleProfileId(value: string) { tailscaleProfileId = value; },
     setTailscaleOperator(value: string) { tailscaleOperator = value; },
     setTailscaleLocalApiMode(value: string) { tailscaleLocalApiMode = value; },
@@ -1936,6 +1948,7 @@ export async function createGenericDefaultFactoryJourney(fixture: Awaited<Return
     fixture.home.bindMachine(() => machine);
     const statePublications: unknown[] = [], metadataPublications: unknown[] = [];
     let rejectStatePublication = false;
+    let rejectNextMetadataPublication = false;
     const statePublicationRejections: Readonly<{ nativeMutations: number; keyPresent: boolean; setupInstalled: boolean }>[] = [];
     client = runWithServerHttpBaseUrl(fixture.accountRuntime.serverHttpBaseUrl,
       () => new ApiMachineClient(daemonCredentials.token, machine, { runtimeId }));
@@ -1963,7 +1976,12 @@ export async function createGenericDefaultFactoryJourney(fixture: Awaited<Return
         return { result: 'success', version: request.expectedVersion + 1, daemonState: request.daemonState };
       }
       if (event === 'machine-update-metadata') {
-        metadataPublications.push(raw); return { result: 'success', version: request.expectedVersion + 1, metadata: request.metadata };
+        metadataPublications.push(raw);
+        if (rejectNextMetadataPublication) {
+          rejectNextMetadataPublication = false;
+          throw Object.assign(new Error('Synthetic Machine metadata Socket transport refusal'), { code: 'ECONNRESET' });
+        }
+        return { result: 'success', version: request.expectedVersion + 1, metadata: request.metadata };
       }
       if (event === SOCKET_RPC_EVENTS.CALL && raw && typeof raw === 'object'
         && Reflect.get(raw, 'method') === `${machine.id}:${RPC_METHODS.CAPABILITIES_DESCRIBE}`) {
@@ -2281,6 +2299,7 @@ export async function createGenericDefaultFactoryJourney(fixture: Awaited<Return
       },
       statePublications, metadataPublications, processBoundary, statePublicationRejections, unsupportedSocket, socketOutcomes,
       setStatePublicationRejected(value: boolean) { rejectStatePublication = value; },
+      refuseNextMetadataPublication() { rejectNextMetadataPublication = true; },
       listOperations: async () => ActionOperationListV1ResponseSchema.parse(await invoke(ACTION_OPERATION_RPC_METHODS_V2.list, {})),
       decide: (artifactId: string, decision: 'approve' | 'reject' = 'approve') =>
         executeOriginalCli('approval.request.decide', { artifactId, decision }, 'present_user'),

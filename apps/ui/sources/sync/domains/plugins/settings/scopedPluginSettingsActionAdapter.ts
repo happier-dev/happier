@@ -158,7 +158,8 @@ export function createScopedPluginSettingsActionAdapter(params: Readonly<{
             const revision = readRevision(receipt.data.data.revision, input.expectedRevision.kind);
             if (!revision) return { status: 'outcomeUnknown' };
             // The record store owns presentation refresh after an applied receipt.
-            return { status: 'applied', revision };
+            const cleanup = 'cleanup' in receipt.data.data ? receipt.data.data.cleanup : undefined;
+            return { status: 'applied', revision, ...(cleanup ? { cleanup } : {}) };
         },
         ...(params.adapter.daemonSecret ? { daemonSecret: {
             read: params.adapter.daemonSecret.read,

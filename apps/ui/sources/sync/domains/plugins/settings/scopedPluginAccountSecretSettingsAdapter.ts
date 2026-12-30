@@ -1,6 +1,8 @@
 import { applyAccountSettingsSavedSecretMutation, eraseAccountSettingsPluginSecretBindings, resolveAccountSettingsPluginSecretBinding, resolveAccountSettingsPluginSecret, listUnreferencedPluginCreatedSecretResources } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
+import { log } from '@/log';
+
 import type {
     ScopedPluginSettingsAccountTarget,
     ScopedPluginSettingsAdapter,
@@ -30,7 +32,7 @@ export type AccountPluginSecretSettingsWriteResult =
  * bindings, or SavedSecret identity to a cross-domain coordinator.
  */
 export type AccountPluginSecretSettingsEraseResult =
-    | Readonly<{ status: 'completed'; changed: boolean }>
+    | Readonly<{ status: 'completed'; changed: boolean; cleanup?: 'incomplete' }>
     | Readonly<{ status: 'conflict' }>
     | Readonly<{ status: 'outcomeUnknown' }>
     | Readonly<{ status: 'unavailable' }>;
@@ -53,6 +55,24 @@ export type AccountPluginSecretSettingsBoundary = Readonly<{
         mutate(settings: Readonly<Record<string, unknown>>): Record<string, unknown>;
     }>): Promise<AccountPluginSecretSettingsWriteResult>;
 }>;
+
+/** Report resource cleanup separately from the settled Settings mutation. */
+export async function cleanupAccountPluginSecretResources(
+    references: readonly string[],
+    deleteResource: AccountPluginSecretSettingsBoundary['deleteResource'],
+): Promise<Readonly<{ cleanup?: 'incomplete' }>> {
+    let failed = false;
+    for (const ref of references) {
+        try {
+            if (!deleteResource) throw new Error('plugin_secret_resource_cleanup_unavailable');
+            await deleteResource(ref);
+        } catch {
+            failed = true;
+            log.log('[pluginSettings] plugin_secret_resource_cleanup_unavailable');
+        }
+    }
+    return failed ? { cleanup: 'incomplete' } : {};
+}
 
 /**
  * Remove every Account SavedSecret binding owned by one plugin through the
@@ -82,11 +102,11 @@ export async function eraseAccountPluginSecretSettingsBindings(params: Readonly<
             mutate: () => ({ ...erased.settings }),
         });
         if (result.status === 'applied') {
-            for (const ref of listUnreferencedPluginCreatedSecretResources(before.settings, erased.settings)) {
-                if (!params.boundary.deleteResource) return { status: 'unavailable' };
-                await params.boundary.deleteResource(ref);
-            }
-            return { status: 'completed', changed: true };
+            const cleanup = await cleanupAccountPluginSecretResources(
+                listUnreferencedPluginCreatedSecretResources(before.settings, erased.settings),
+                params.boundary.deleteResource,
+            );
+            return { status: 'completed', changed: true, ...cleanup };
         }
         if (result.status === 'outcomeUnknown') return { status: 'outcomeUnknown' };
         return result.status === 'conflict'
@@ -124,7 +144,7 @@ function secretName(pluginId: string, fieldId: string): string {
     return name.length <= 100 ? name : name.slice(0, 100);
 }
 
-function projectSecretSnapshot(input: ScopedPluginSettingsReadInput, snapshot: AccountPluginSecretSettingsSnapshot): ScopedPluginSettingsReadResult {
+export function projectAccountPluginSecretSettingsSnapshot(input: ScopedPluginSettingsReadInput, snapshot: AccountPluginSecretSettingsSnapshot): ScopedPluginSettingsReadResult {
     if (!isAccountSecretInput(input)) return unavailable('scope-mismatch');
     const secretStates: Record<string, 'configured' | 'missing'> = {};
     try {
@@ -159,7 +179,7 @@ function projectSecretConflict(
     input: ScopedPluginSettingsReadInput,
     snapshot: AccountPluginSecretSettingsSnapshot,
 ): ScopedPluginSettingsWriteResult {
-    const projected = projectSecretSnapshot(input, snapshot);
+    const projected = projectAccountPluginSecretSettingsSnapshot(input, snapshot);
     if (projected.status !== 'ready') return { status: 'conflict' };
     return { status: 'conflict', snapshot: projected.snapshot };
 }
@@ -186,7 +206,7 @@ export function createAccountPluginSecretSettingsAdapter(
     async function read(input: ScopedPluginSettingsReadInput): Promise<ScopedPluginSettingsReadResult> {
         if (!isAccountSecretInput(input)) return unavailable('scope-mismatch');
         const snapshot = boundary.readSnapshot({ target: input.target });
-        return snapshot ? projectSecretSnapshot(input, snapshot) : unavailable('transport');
+        return snapshot ? projectAccountPluginSecretSettingsSnapshot(input, snapshot) : unavailable('transport');
     }
 
     return Object.freeze({
@@ -221,7 +241,7 @@ export function createAccountPluginSecretSettingsAdapter(
                     localId: input.fieldId,
                 });
                 if ((input.mutation.kind === 'delete' || input.mutation.kind === 'unbind') && !existingBinding) {
-                    return projectSecretSnapshot(input, before);
+                    return projectAccountPluginSecretSettingsSnapshot(input, before);
                 }
                 if (!isWriteIntentCurrent(input)) return unavailable('transport');
                 if (typeof requestedSecretValue === 'string' && !boundary.createResource) return unavailable('transport');
@@ -292,29 +312,26 @@ export function createAccountPluginSecretSettingsAdapter(
                 }
                 if (result.status === 'unavailable') return unavailable('transport');
                 if (result.status === 'conflict') {
-                    if (replacementRef && boundary.deleteResource) await boundary.deleteResource(replacementRef);
-                    return result.snapshot
-                        ? projectSecretConflict(input, result.snapshot)
-                        : { status: 'conflict' };
+                    const conflict = result.snapshot ? projectSecretConflict(input, result.snapshot) : { status: 'conflict' as const };
+                    const cleanup = await cleanupAccountPluginSecretResources(replacementRef ? [replacementRef] : [], boundary.deleteResource);
+                    return { ...conflict, ...cleanup };
                 }
                 if (result.status === 'outcomeUnknown') {
                     if (!result.snapshot) return { status: 'outcomeUnknown' };
-                    const projected = projectSecretSnapshot(input, result.snapshot);
+                    const projected = projectAccountPluginSecretSettingsSnapshot(input, result.snapshot);
                     return projected.status === 'ready'
                         ? { status: 'outcomeUnknown', snapshot: projected.snapshot }
                         : { status: 'outcomeUnknown' };
                 }
-                // Unbinding only detaches: the Saved Secret stays with its owner, also one created for this plugin.
-                if (producedSettings && input.mutation.kind !== 'unbind') {
-                    for (const ref of listUnreferencedPluginCreatedSecretResources(before.settings, producedSettings)) {
-                        if (!boundary.deleteResource) return { status: 'outcomeUnknown' };
-                        await boundary.deleteResource(ref);
-                    }
-                }
-                const projected = result.snapshot ? projectSecretSnapshot(input, result.snapshot) : null;
+                const projected = result.snapshot ? projectAccountPluginSecretSettingsSnapshot(input, result.snapshot) : null;
+                // Unbinding leaves the Saved Secret with its owner.
+                const released = producedSettings && input.mutation.kind !== 'unbind'
+                    ? listUnreferencedPluginCreatedSecretResources(before.settings, producedSettings)
+                    : [];
+                const cleanup = await cleanupAccountPluginSecretResources(released, boundary.deleteResource);
                 return projected?.status === 'ready'
-                    ? projected
-                    : { status: 'applied', revision: { kind: 'account-secret', value: result.revision } };
+                    ? { ...projected, ...cleanup }
+                    : { status: 'applied', revision: { kind: 'account-secret', value: result.revision }, ...cleanup };
             } catch {
                 return unavailable('transport');
             }

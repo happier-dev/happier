@@ -1,17 +1,18 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { lstat, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { machineSetup } from '@happier-dev/cli-common';
 import type { MachineAdminAccessV1, MachineRecipeStepV1 } from '@happier-dev/protocol';
-import { buildManagedSudoersSteps, recognizeManagedSudoersDropIn } from './managedSudoers';
+import { buildManagedAskSudoersConsoleCommand, buildManagedSudoersSteps, recognizeManagedSudoersDropIn } from './managedSudoers';
 
 const none = { version: 1, mode: 'none' } as const;
 const preauthorized = { version: 1, mode: 'preauthorized' } as const;
 const ask = { version: 1, mode: 'ask', administratorUsername: 'operator.name' } as const;
 const preauthorizedBytes = 'happier ALL=(ALL:ALL) NOPASSWD: ALL\n';
-const askBytes = 'Defaults:happier targetpw, timestamp_timeout=0\nhappier ALL=(operator.name) PASSWD: ALL\n';
+const askBytes = 'Defaults>operator.name targetpw, timestamp_timeout=0\nhappier ALL=(operator.name) PASSWD: ALL\n';
 const basis = { kind: 'setup', machineId: 'machine', desiredRevision: 1 } as const;
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
@@ -51,6 +52,38 @@ async function fixture(daemonUsername = 'happier') {
 }
 
 describe('managed daemon sudoers effect producer', () => {
+    it.skipIf(process.platform !== 'linux')('confirms both console pastes and explains how to retry if a different file exists', async () => {
+        const f = await fixture();
+        const [step] = f.steps(none, ask);
+        const command = buildManagedAskSudoersConsoleCommand(step!);
+        for (const [name, script] of Object.entries({
+            sudo: '#!/bin/sh\nshift\nexec "$@"\n', chown: '#!/bin/sh\nexit 0\n', visudo: '#!/bin/sh\ncase "$1" in *q*) ;; *) printf "%s: parsed OK\\n" "$2" ;; esac\n',
+        })) await writeFile(join(f.root, name), script, { mode: 0o755 });
+        const paste = () => spawnSync('sh', ['-c', command!], { encoding: 'utf8',
+            env: { ...process.env, PATH: `${f.root}:${process.env.PATH}` } });
+        const firstPaste = paste();
+        expect.soft(firstPaste, firstPaste.stderr).toMatchObject({ status: 0, stdout: 'Ask each time is set up.\n' });
+        expect(paste()).toMatchObject({ status: 0, stdout: expect.stringContaining('already set up') });
+        await rm(f.path);
+        await writeFile(f.path, 'foreign policy\n', { mode: 0o440 });
+        expect(paste()).toMatchObject({ status: 1, stderr: `Review it with sudo visudo -f ${f.path}. If it is Happier's, remove it and run this command again.\n` });
+        expect(await readFile(f.path, 'utf8')).toBe('foreign policy\n');
+    });
+
+    it.skipIf(process.platform !== 'linux')('cleans up an interrupted console paste before publishing the rule', async () => {
+        const f = await fixture();
+        const [step] = f.steps(none, ask);
+        const command = buildManagedAskSudoersConsoleCommand(step!);
+        for (const [name, script] of Object.entries({
+            sudo: '#!/bin/sh\nshift\nexec "$@"\n', chown: '#!/bin/sh\nexit 0\n',
+            visudo: '#!/bin/sh\nkill -INT "$PPID"\n',
+        })) await writeFile(join(f.root, name), script, { mode: 0o755 });
+        const paste = spawnSync('sh', ['-c', command!], { encoding: 'utf8',
+            env: { ...process.env, PATH: `${f.root}:${process.env.PATH}` } });
+        expect(paste.status).toBe(130);
+        expect((await readdir(f.root)).filter(name => name.startsWith(basename(f.path)))).toEqual([]);
+    });
+
     it('installs and retires a second daemon user without changing the existing host daemon grant', async () => {
         const f = await fixture('qa-native-1116');
         const existing = join(f.root, '90-happier-daemon');

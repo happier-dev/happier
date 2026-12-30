@@ -29,6 +29,7 @@ import {
   type ManagedNetworkOption,
   type ManagedSizeOption,
 } from './managedMachineDisplay';
+import { managedSizeCpu } from './managedSizePresentation';
 
 /**
  * The configurator's three kinds of choice: size compares specifications and rates; the
@@ -198,7 +199,7 @@ function sizeByline(size: ManagedSizeOption, fieldColumns = false): string {
   const cores = Number(size.cpu);
   return [
     fieldColumns || size.hourly === undefined ? null : `${size.hourly} ${formatPriceUnit('hour')}`,
-    size.cpu === '' ? null : Number.isFinite(cores) ? t('managedMachines.receipt.cores', { count: cores }) : size.cpu,
+    size.cpu === '' ? null : Number.isFinite(cores) ? managedSizeCpu(cores) : size.cpu,
     size.memory,
     size.disk,
   ]

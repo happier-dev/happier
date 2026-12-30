@@ -131,6 +131,31 @@ describe('IdentityConnectionDetailScreen test return', () => {
         expect(screen.findByTestId('identity-connection-sign-in')).toBeNull();
     });
 
+    it('keeps both saved OIDC group lists when editing an allowed user', async () => {
+        const action = 'teams.identity.connections.settings.update';
+        const groupsAny = ['Platform, Infra, Core', 'Product'];
+        const groupsAll = ['Ops, On-call, East', 'Employees'];
+        connection = teamIdentityConnectionFixture({
+            allowedActions: [action],
+            settings: { v: 1, kind: 'oidc', allowedUsers: [], allowedEmailDomains: [], groupsAny, groupsAll },
+        });
+        harness.answer(serverId, updatePath, { select: input => {
+            const update = input as { settings: TeamIdentityConnectionV1['settings'] };
+            connection = { ...connection, revision: connection.revision + 1, settings: update.settings };
+            return { body: homeDomainActionOutputSchemaV1(action).parse({ connection }) };
+        } });
+        const screen = await renderDetail();
+        await act(async () => screen.changeTextByTestId('identity-settings-allowed-users', 'alice@example.com'));
+        await screen.pressByTestIdAsync('identity-settings-save');
+        expect(harness.requestsFor(updatePath)[0]?.input).toMatchObject({
+            settings: { allowedUsers: ['alice@example.com'], groupsAny, groupsAll },
+        });
+        await screen.unmount();
+        const reopened = await renderDetail();
+        expect(reopened.findByTestId('identity-settings-groups-any')?.props.value).toBe(groupsAny.join('\n'));
+        expect(reopened.findByTestId('identity-settings-groups-all')?.props.value).toBe(groupsAll.join('\n'));
+    });
+
     it('keeps a failed mapping read distinct from an empty mapping list', async () => {
         harness.answer(serverId, bindingPath, { status: 503, body: { error: 'home_unreachable' } });
         const screen = await renderDetail();
@@ -356,6 +381,138 @@ describe('IdentityConnectionDetailScreen test return', () => {
         expect(openExternalUrlMock).not.toHaveBeenCalled();
     });
 
+    it.each([
+        { kind: 'oidc', ask: false },
+        { kind: 'github_app_identity', ask: false },
+        { kind: 'oidc', ask: true },
+        { kind: 'github_app_identity', ask: true },
+    ] as const)('keeps later $kind edits after Save (confirmation: $ask)', async ({ kind, ask }) => {
+        const action = 'teams.identity.connections.settings.update';
+        const oidc = kind === 'oidc';
+        const field = oidc ? 'identity-settings-allowed-users' : 'identity-settings-organization';
+        const submitted = oidc ? 'first@example.com' : 'first-org';
+        const later = oidc ? 'second@example.com' : 'second-org';
+        connection.allowedActions = [action];
+        if (!oidc) {
+            connection = {
+                ...connection,
+                provider: { id: 'provider-github', kind, displayName: 'GitHub' },
+                externalReference: { v: 1, kind, installationId: 'installation-1' },
+                settings: { v: 1, kind, organizationLogin: 'original-org' },
+                lastObservation: { v: 1, kind },
+            };
+        }
+        if (ask) await harness.requireUiApproval(serverId, action);
+
+        const held = createDeferred<void>();
+        harness.answer(serverId, updatePath, { select: async input => {
+            await held.promise;
+            const update = input as { settings: TeamIdentityConnectionV1['settings'] };
+            connection = { ...connection, revision: connection.revision + 1, settings: update.settings };
+            return { body: homeDomainActionOutputSchemaV1(action).parse({ connection }) };
+        } });
+        const screen = await renderDetail();
+        await act(async () => screen.changeTextByTestId(field, submitted));
+        screen.pressByTestId('identity-settings-save');
+        await waitForHomeGovernance(() => expect(harness.requestsFor(updatePath)).toHaveLength(1));
+        if (ask) expect(Modal.confirm).toHaveBeenCalledOnce();
+        expect(screen.findByTestId(field)?.props.editable).toBe(true);
+        await act(async () => screen.changeTextByTestId(field, later));
+
+        const reads = harness.requestsFor(listPath).length;
+        await act(async () => held.resolve());
+        await waitForHomeGovernance(() => expect(harness.requestsFor(listPath).length).toBeGreaterThan(reads));
+        await waitForHomeGovernance(() => expect(screen.findByTestId(field)?.props.editable).toBe(true));
+        expect(screen.findByTestId(field)?.props.value).toBe(later);
+        expect(screen.findByTestId('identity-settings-save')?.props.disabled).toBe(false);
+
+        await screen.pressByTestIdAsync('identity-settings-save');
+        await waitForHomeGovernance(() => {
+            expect(harness.requestsFor(updatePath).map(request => request.input)).toMatchObject([
+                { expectedRevision: 1, settings: oidc ? { allowedUsers: [submitted] } : { organizationLogin: submitted } },
+                { expectedRevision: 2, settings: oidc ? { allowedUsers: [later] } : { organizationLogin: later } },
+            ]);
+        });
+    });
+
+    it.each([
+        { kind: 'oidc', changedElsewhere: false },
+        { kind: 'github_app_identity', changedElsewhere: false },
+        { kind: 'oidc', changedElsewhere: true },
+        { kind: 'github_app_identity', changedElsewhere: true },
+    ] as const)('keeps $kind fields open while the list is read again after Save (changed elsewhere: $changedElsewhere)', async ({ kind, changedElsewhere }) => {
+        const action = 'teams.identity.connections.settings.update';
+        const oidc = kind === 'oidc';
+        const fields = oidc
+            ? ['identity-settings-allowed-users', 'identity-settings-allowed-domains', 'identity-settings-groups-any', 'identity-settings-groups-all']
+            : ['identity-settings-organization'];
+        const field = fields[0]!;
+        const later = oidc ? 'second@example.com' : 'second-org';
+        connection.allowedActions = [action];
+        if (!oidc) {
+            connection = {
+                ...connection,
+                provider: { id: 'provider-github', kind, displayName: 'GitHub' },
+                externalReference: { v: 1, kind, installationId: 'installation-1' },
+                settings: { v: 1, kind, organizationLogin: 'original-org' },
+                lastObservation: { v: 1, kind },
+            };
+        }
+        harness.answer(serverId, updatePath, { select: input => {
+            const update = input as { settings: TeamIdentityConnectionV1['settings'] };
+            connection = { ...connection, revision: connection.revision + 1, settings: update.settings };
+            return { body: homeDomainActionOutputSchemaV1(action).parse({ connection }) };
+        } });
+        const screen = await renderDetail();
+        await act(async () => screen.changeTextByTestId(field, oidc ? 'first@example.com' : 'first-org'));
+        const reread = createDeferred<void>();
+        harness.answer(serverId, listPath, { select: async () => {
+            await reread.promise;
+            return { body: TeamIdentityConnectionListResultV1Schema.parse({
+                items: [connection], eligibleProviders: [], memberSignInUrl: null,
+                admissionModeApplicability: { v: 1, modes: { invite_only: { status: 'available' }, provisioned: { status: 'available' }, jit: { status: 'available' } } },
+            }) };
+        } });
+        // The Home also announces the saved change, so the Team itself is read again.
+        const teamReread = createDeferred<void>();
+        harness.answer(serverId, '/v1/teams/get', { select: async () => {
+            await teamReread.promise;
+            return { body: teamSummaryFixture({ archivedAt: null, capabilities: teamCapabilitiesFixture({ manageAuthentication: true }) }) };
+        } });
+        const reads = harness.requestsFor(listPath).length;
+        const teamReads = harness.requestsFor('/v1/teams/get').length;
+        await screen.pressByTestIdAsync('identity-settings-save');
+        await act(async () => publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]));
+        await waitForHomeGovernance(() => {
+            expect(harness.requestsFor(listPath).length).toBeGreaterThan(reads);
+            expect(harness.requestsFor('/v1/teams/get').length).toBeGreaterThan(teamReads);
+        });
+
+        for (const testID of [...fields, 'identity-external-group-id']) expect(screen.findByTestId(testID)?.props.editable).toBe(true);
+        await act(async () => screen.changeTextByTestId(field, later));
+        // Another Save waits until the list is current again.
+        expect(screen.findByTestId('identity-settings-save')?.props.disabled).toBe(true);
+        if (changedElsewhere) connection = { ...connection, revision: connection.revision + 1 };
+        await act(async () => { reread.resolve(); teamReread.resolve(); });
+
+        if (changedElsewhere) {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('identity-settings-reload-conflict')).not.toBeNull());
+            expect(screen.findByTestId('identity-settings-save')?.props.disabled).toBe(true);
+        } else {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('identity-settings-save')?.props.disabled).toBe(false));
+        }
+        expect(screen.findByTestId(field)?.props.value).toBe(later);
+        if (changedElsewhere) {
+            expect(harness.requestsFor(updatePath)).toHaveLength(1);
+            return;
+        }
+        await screen.pressByTestIdAsync('identity-settings-save');
+        await waitForHomeGovernance(() => expect(harness.requestsFor(updatePath)).toHaveLength(2));
+        expect(harness.requestsFor(updatePath)[1]?.input).toMatchObject({
+            expectedRevision: 2, settings: oidc ? { allowedUsers: [later] } : { organizationLogin: later },
+        });
+    });
+
     it('requires reloading and reapplying a preserved draft before saving against a refreshed revision', async () => {
         connection.allowedActions = ['teams.identity.connections.settings.update'];
         harness.answer(serverId, updatePath, { status: 409, body: { error: 'identity_connection_conflict' } });
@@ -522,7 +679,7 @@ describe('IdentityConnectionDetailScreen test return', () => {
         expect(harness.requestsFor(path('teams.identity.workos.reconcile'))[0]?.input).toMatchObject({ connectionId: 'connection-1' });
     });
 
-    it('chooses a WorkOS connection through one named primary action, never through a draft candidate', async () => {
+    it.each([false, true])('requires explicit WorkOS selection when a draft candidate is also offered (%s)', async (hasDraft) => {
         // Choosing a candidate permanently fixes the provider namespace for
         // every future identity under this binding, so the commit is the
         // explicit "Use <name>" action, not a tap on a row.
@@ -540,7 +697,7 @@ describe('IdentityConnectionDetailScreen test return', () => {
                 connection, outcome: 'selection_required',
                 candidates: [
                     { connectionId: 'workos-connection-a', displayName: 'Acme SAML', strategy: 'saml', status: 'active' },
-                    { connectionId: 'workos-connection-b', displayName: 'Acme OIDC', strategy: 'oidc', status: 'draft' },
+                    ...(hasDraft ? [{ connectionId: 'workos-connection-b', displayName: 'Acme OIDC', strategy: 'oidc', status: 'draft' }] : []),
                 ],
         });
         const { Modal } = await import('@/modal');
@@ -553,7 +710,9 @@ describe('IdentityConnectionDetailScreen test return', () => {
         const candidate = screen.findByTestId('identity-workos-candidate:workos-connection-a');
         expect(candidate?.props.role).toBe('radio');
         expect(candidate?.props['aria-checked']).toBe(false);
-        expect(screen.findByTestId('identity-workos-candidate:workos-connection-b')?.props.disabled).toBe(true);
+        const draft = screen.findByTestId('identity-workos-candidate:workos-connection-b');
+        if (hasDraft) expect(draft?.props.disabled).toBe(true);
+        else expect(draft).toBeNull();
         // Nothing is committed until a candidate is chosen.
         expect(screen.findByTestId('team-identity-workos-use')?.props.disabled).toBe(true);
 

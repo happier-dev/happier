@@ -5,13 +5,56 @@ import {
   resolveVoiceSessionUpdatePolicyV1,
   resolveVoiceSourceDisclosureV1,
 } from './sourceDisclosureV1.js';
+import { voicePrivacySettingsParse } from './settings/voiceSettings.js';
+import { VOICE_SETTINGS_CURRENT_WRITER_MARKER } from './settings/voiceSettingsPersistence.js';
 
 describe('Voice source disclosure', () => {
-  it('shares only on an explicit true, so a malformed value cannot inherit a default', () => {
+  it('uses explicit choices from canonical-only settings or a marked projection, and accepts a predecessor edit', () => {
+    const current = {
+      privacy: { shareSessionSummary: true, shareRecentMessages: true },
+      ui: { updates: { activeSession: 'snippets' } },
+    };
+    const predecessor = {
+      privacy: { shareSessionSummary: 'yes', shareRecentMessages: false },
+      ui: { updates: { activeSession: 'summaries' } },
+    };
+    const resolve = (accountSettings: unknown) => resolveVoiceSourceDisclosureV1({ accountSettings, includeInVoice: true });
+    expect(resolve({ voiceSettingsV1: current })).toEqual({
+      level: 'snippets', shareSessionSummary: true, shareRecentMessages: true,
+    });
+    expect(resolve({ voiceSettingsV1: current, voice: { ...predecessor, [VOICE_SETTINGS_CURRENT_WRITER_MARKER]: true } })).toEqual({
+      level: 'snippets', shareSessionSummary: true, shareRecentMessages: true,
+    });
+    expect(resolve({ voiceSettingsV1: current, voice: predecessor })).toEqual({
+      level: 'summaries', shareSessionSummary: false, shareRecentMessages: false,
+    });
+    expect(resolve({ voiceSettingsV1: { ...current, privacy: predecessor.privacy } })).toEqual({
+      level: 'snippets', shareSessionSummary: false, shareRecentMessages: false,
+    });
+  });
+  it.each([
+    {},
+    { voiceSettingsV1: { ui: { updates: { activeSession: 'summaries' } } } },
+    { voice: { privacy: {} } },
+    { voiceSettingsV1: { privacy: { shareRecentMessages: false } } },
+  ])('uses the settings defaults to summarize a followed Session when the preference is absent (%j)', accountSettings => {
+    const defaults = voicePrivacySettingsParse(undefined);
+    expect(resolveVoiceSourceDisclosureV1({ accountSettings, includeInVoice: true })).toEqual({
+      level: 'summaries', shareSessionSummary: defaults.shareSessionSummary, shareRecentMessages: false,
+    });
+  });
+
+  it('uses the saved field and falls back only for a missing field', () => {
+    const defaults = voicePrivacySettingsParse(undefined);
+    expect(readVoiceContentDisclosureV1({ voiceSettingsV1: { privacy: { shareSessionSummary: false } } }))
+      .toEqual({ shareSessionSummary: false, shareRecentMessages: defaults.shareRecentMessages });
+  });
+
+  it('withholds when a saved field, family, or Account settings read is malformed', () => {
     expect(readVoiceContentDisclosureV1({
       voice: { privacy: { shareSessionSummary: 'yes', shareRecentMessages: 1 } },
     })).toEqual({ shareSessionSummary: false, shareRecentMessages: false });
-    expect(readVoiceContentDisclosureV1({ voice: { privacy: {} } }))
+    expect(readVoiceContentDisclosureV1({ voice: { privacy: null } }))
       .toEqual({ shareSessionSummary: false, shareRecentMessages: false });
     expect(readVoiceContentDisclosureV1(null))
       .toEqual({ shareSessionSummary: false, shareRecentMessages: false });

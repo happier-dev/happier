@@ -64,6 +64,50 @@ describe('native Action configuration discovery', () => {
       '/hosted/second', '/explicit/project', '/metadata/project', process.cwd()].sort());
   });
 
+  it.each([
+    { reply: { ok: true, builtIn: [], managed: [], detected: [] },
+      direct: { ok: true, result: { ok: true, items: [] } }, options: { ok: true, result: { options: [] } } },
+    { reply: { ok: false, errorCode: 'preparation_pending', reason: 'project_association_unavailable', error: 'Project association unavailable' },
+      direct: { ok: false, errorCode: 'project_association_unavailable', details: { status: 'preparation_pending' } },
+      options: { ok: false, errorCode: 'project_association_unavailable', details: { status: 'preparation_pending' } } },
+    { reply: { ok: false, errorCode: 'internal_error', error: 'Preview service unavailable' },
+      direct: { ok: false, errorCode: 'internal_error', error: 'Preview service unavailable' },
+      options: { ok: false, errorCode: 'internal_error', error: 'Preview service unavailable' } },
+  ])('preserves the MCP preview result through both Actions ($reply)', async ({ reply, direct, options }) => {
+    const inventory = createCliActionInventoryDeps({ token: 'fixture-token', sessionId: '', mode: 'plain', ctx: null,
+      // The selected Machine RPC supplies its actual response shape.
+      callMachineAction: async () => reply,
+    });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...inventory });
+    const context = { surface: 'cli', authority: 'present_user' } as const;
+    const input = { agentId: 'codex', machineId: 'worker', directory: '/repo' };
+    const results = await Promise.all([
+      executor.execute('sessions.spawn.mcp_servers.preview', input, context),
+      executor.execute('action.options.resolve', { optionsSourceId: 'sessions.spawn.mcp_servers.preview', draftInput: input }, context),
+    ]);
+    expect(results).toMatchObject([direct, options]);
+  });
+
+  it('asks for a Machine when neither the preview nor a Session names one', async () => {
+    const machineIds: string[] = [];
+    const run = async (rawSession: { machineId: string } | null) => {
+      const inventory = createCliActionInventoryDeps({ token: 'fixture-token', sessionId: '', mode: 'plain', ctx: null, rawSession,
+        callMachineAction: async input => { machineIds.push(input.machineId); return { ok: true, builtIn: [], managed: [], detected: [] }; },
+      });
+      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...inventory });
+      const context = { surface: 'cli', authority: 'present_user' } as const;
+      const input = { agentId: 'codex', directory: '/repo' };
+      return await Promise.all([
+        executor.execute('sessions.spawn.mcp_servers.preview', input, context),
+        executor.execute('action.options.resolve', { optionsSourceId: 'sessions.spawn.mcp_servers.preview', draftInput: input }, context),
+      ]);
+    };
+    expect(await run(null)).toMatchObject([{ ok: false, errorCode: 'machine_not_selected' }, { ok: false, errorCode: 'machine_not_selected' }]);
+    expect(machineIds).toEqual([]);
+    expect(await run({ machineId: 'worker' })).toMatchObject([{ ok: true, result: { ok: true, items: [] } }, { ok: true, result: { options: [] } }]);
+    expect(machineIds).toEqual(['worker', 'worker']);
+  });
+
   it('keeps complete Machine model discovery and honors a deliberate 201-row projection', async () => {
     const agentId = 'acme.discovery/assistant';
     const inventory = createCliActionInventoryDeps({ token: 'fixture-token', sessionId: '', mode: 'plain', ctx: null,
@@ -153,7 +197,7 @@ describe('native Action configuration discovery', () => {
     }
   });
 
-  it('discovers selected-model and session-wide declarations for an external Agent through the real catalog', async () => {
+  it('discovers local modes and selected-model and session-wide declarations for an external Agent through the real catalog', async () => {
     const pluginId = 'acme.discovery';
     const identity = { pluginId, localId: 'assistant' };
     const agentId = buildQualifiedPluginContributionKey(identity);
@@ -177,14 +221,19 @@ describe('native Action configuration discovery', () => {
           api.agents.register('assistant', createRuntime, {
             sessionRunnerFactory: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
             preflightSessionControls: {
-            probeModels: async () => {
+            probeModes: async () => [{ id: 'plan', name: 'Plan with Discovery Assistant' }],
+            probeModels: async ({ configOptionOverrides }) => {
+              if (configOptionOverrides?.provider === 'alternate') return [{ id: 'alternate-model', name: 'Alternate model' }];
               const observation = ++modelProbes;
               await Promise.resolve();
               return [
               { id: 'small', name: 'Small', description: 'model-probe-' + observation, modelOptions: [effort(['low', 'high'])] },
               { id: 'large', name: 'Large', modelOptions: [effort(['medium', 'ultra'])] }
             ]; },
-            probeConfigOptions: async () => {
+            probeConfigOptions: async ({ configOptionOverrides }) => {
+              if (configOptionOverrides?.provider === 'alternate') return [{
+                id: 'provider', name: 'Provider', type: 'select', options: [{ value: 'alternate', name: 'Alternate' }],
+              }];
               const observation = ++configProbes;
               await Promise.resolve();
               return [effort(['session-only']),
@@ -211,6 +260,9 @@ describe('native Action configuration discovery', () => {
       const executor = createActionExecutor(inventory);
       const context = { surface: 'agent' as const, authority: 'account_automation' as const, serverId: 'home' };
       const backendTargetKey = `agent:${agentId}`;
+      const localModes = await executor.execute('agents.session_modes.list', { agentId, backendTargetKey }, context);
+      expect(localModes).toMatchObject({ ok: true, result: { agentId, source: 'dynamic',
+        items: [{ id: 'plan', label: 'Plan with Discovery Assistant' }] } });
       const readDefinitions = () => executor.execute('agents.config_options.list', { agentId, backendTargetKey, modelId: 'small', machineId: 'machine' }, context);
       const [definitions, concurrentDefinitions] = await Promise.all([readDefinitions(), readDefinitions()]);
       expect(concurrentDefinitions).toEqual(definitions);
@@ -249,6 +301,14 @@ describe('native Action configuration discovery', () => {
       const foreignHome = await inventory.agentsConfigOptionsList!({ agentId, backendTargetKey, modelId: 'small',
         machineId: 'machine', serverId: 'other-home' });
       expect(foreignHome).toMatchObject({ ok: false, errorCode: 'server_scope_mismatch' });
+
+      const draft = { agentId, backendTargetKey, probe: { configOptionOverrides: { provider: 'alternate' } } };
+      expect.soft(await executor.execute('agents.models.list', draft, context)).toMatchObject({
+        ok: true, result: { items: expect.arrayContaining([expect.objectContaining({ id: 'alternate-model' })]) },
+      });
+      expect.soft(await executor.execute('agents.config_options.list', draft, context)).toMatchObject({
+        ok: true, result: { items: [{ id: 'provider', options: [{ value: 'alternate' }] }] },
+      });
     } finally { await fixture.dispose(); }
   });
 });

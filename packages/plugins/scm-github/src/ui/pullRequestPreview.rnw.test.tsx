@@ -234,7 +234,7 @@ describe('the PR Overview Preview step', () => {
     await expect(detail.getByText('Preserve the persisted finding')).resolves.toBeDefined();
     await detail.press(await detail.getByRole('button', { name: 'Preserve the persisted finding' }));
     await expect(detail.getByText('The current finding explanation.')).resolves.toBeDefined();
-    await expect(detail.getByText('Implement fix')).resolves.toBeDefined();
+    await expect(detail.getByText('Fix it')).resolves.toBeDefined();
     expect(resourceReads.filter(resource => typeof resource === 'object' && resource !== null
       && 'hostRead' in resource && resource.hostRead === 'reviews.comments.list')).toEqual([
       { hostRead: 'reviews.comments.list', input: { reviewId: 'embedded-review' } },
@@ -497,6 +497,25 @@ describe('the PR Overview Preview step', () => {
     await detail.getByText('a1b2c3d is still live');
     expect(await agentRead()).toMatchObject({ kind: 'preview', previews: [{ state: 'deploying', targetUrl: null,
       serving: { sha: servingSha, targetUrl: 'https://pr-1284.example.test/' } }] });
+  });
+
+  it('shows an unconfirmed outcome for the same head and keeps the earlier live preview', async () => {
+    const servingSha = 'a1b2c3d4'.repeat(5);
+    const { detail, changed, agentRead, requests } = await mountOverview({
+      operation: 'deploy', receiptState: 'running', stillServingSha: servingSha,
+    });
+    expect(await agentRead()).toMatchObject({ kind: 'preview', previews: [{ state: 'deploying', targetUrl: null }] });
+    const statusPath = /\/(?:statuses|status)\b/u;
+    const before = requests.filter(request => statusPath.test(request.url)).length;
+    await changed({ receiptState: 'outcome_unknown' });
+    const result = GithubPreviewResultV1Schema.parse(await agentRead());
+    expect(result).toMatchObject({ kind: 'preview', previews: [{ state: 'outcome_unknown', targetUrl: null,
+      serving: { sha: servingSha, targetUrl: 'https://pr-1284.example.test/' } }] });
+    if (result.kind !== 'preview') throw new Error('Expected the preview read');
+    expect(result.previews[0]).not.toHaveProperty('publication');
+    await vi.waitFor(() => detail.getByText('Preview outcome not confirmed'));
+    await detail.getByText('a1b2c3d is still live');
+    expect(requests.filter(request => statusPath.test(request.url))).toHaveLength(before);
   });
 
   it('keeps the address of the live commit while a newer push has no deploy yet', async () => {

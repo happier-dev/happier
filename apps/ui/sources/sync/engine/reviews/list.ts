@@ -6,7 +6,7 @@ import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine
 import { subscribeAccountCatalogInvalidation } from '@/sync/engine/settings/accountCatalogInvalidation';
 import { homeAccountChangeAffectsArtifactKinds, homeAccountChangeAffectsResourceSpaceMembership, reviewChangeMayAffectSelection } from '@/sync/runtime/orchestration/changesPlanner';
 import { applyReviewListFailure, applyReviewListPage, beginReviewListLoad, getReviewListSnapshot,
-    invalidateReviewList, retireReviewList, reviewListKey } from '@/sync/store/domains/reviews/list';
+    invalidateReviewList, retireReviewList, reviewListKey, settleReviewListContinuation } from '@/sync/store/domains/reviews/list';
 
 type Target = ScopedLoadTarget & Readonly<{ scope: ServerAccountScope; input: ReviewListRequestV1 }>;
 const kinds = Object.freeze([REVIEW_ARTIFACT_KIND_V1]);
@@ -88,7 +88,10 @@ export function loadMoreReviews(scope: ServerAccountScope, input: ReviewListRequ
             if (canPublish()) applyReviewListPage(target.key, result.value, true, true, titles, titlesPending);
         };
         publish(await openMyWorkPageTitles(target, result.value, signal, titles => publish(titles, true)));
-    }).finally(() => { continuations.delete(target.key); });
+    }).finally(() => {
+        continuations.delete(target.key);
+        settleReviewListContinuation(target.key, cursor);
+    });
     continuations.set(target.key, pending);
     return pending;
 }

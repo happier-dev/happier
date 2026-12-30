@@ -19,7 +19,7 @@ export function createWorkspaceBrowserTransport(input: Readonly<{
     createId: () => string;
     accept: (href: string, entry?: WorkspaceNavigationEntry, position?: number) => boolean | void;
     /** Settles the shared decision against the still-current destination, including cancellation. */
-    guard?: (direction: -1 | 1, proceed: () => void) => boolean | Promise<boolean>;
+    guard?: (direction: -1 | 1, proceed: () => void, intent?: 'traversal', entry?: WorkspaceNavigationEntry) => boolean | Promise<boolean>;
     needsGuard?: (direction: -1 | 1) => boolean;
 }>): WorkspaceUrlTransport & Readonly<{
     enterHref: (href: string, replace: boolean, admitted?: boolean) => void;
@@ -32,7 +32,7 @@ export function createWorkspaceBrowserTransport(input: Readonly<{
     const entries = new Map<string, Readonly<{ entry: WorkspaceNavigationEntry; position: number; browserPosition: number }>>();
     let currentPosition: number | null = null;
     let authorizedPosition: number | null = null;
-    let pending: { sourcePosition: number; delta: number; deciding: boolean } | null = null;
+    let pending: { sourcePosition: number; delta: number; deciding: boolean; entry?: WorkspaceNavigationEntry } | null = null;
     const writeHref = (href: string, replace: boolean) => {
         pending = null;
         authorizedPosition = null;
@@ -127,7 +127,9 @@ export function createWorkspaceBrowserTransport(input: Readonly<{
                     authorizedPosition = decision.sourcePosition + decision.delta;
                     input.history.go(decision.delta);
                 };
-                const result = input.guard ? input.guard(direction, proceed) : proceed();
+                const result = input.guard
+                    ? input.guard(direction, proceed, decision.delta === -1 ? 'traversal' : undefined, decision.entry)
+                    : proceed();
                 // Keep editing/refused Save end this traversal. A later gesture
                 // must get its own direction and continuation, not this target.
                 void Promise.resolve(result).then(() => {
@@ -141,7 +143,7 @@ export function createWorkspaceBrowserTransport(input: Readonly<{
             if (currentPosition !== null && browserPosition !== currentPosition && authorizedPosition !== browserPosition
                 && input.guard && (input.needsGuard?.(direction) ?? true)) {
                 const delta = browserPosition - currentPosition;
-                pending = { sourcePosition: currentPosition, delta, deciding: false };
+                pending = { sourcePosition: currentPosition, delta, deciding: false, entry: found?.entry };
                 // Native pop already changed the URL. Restore the source without adding
                 // an entry before asking its editor to leave.
                 input.history.go(-delta);

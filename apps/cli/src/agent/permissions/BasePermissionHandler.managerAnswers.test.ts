@@ -70,7 +70,7 @@ function prepareQuestion() {
     session.agentState.requests!.question = {
         tool: 'AskUserQuestion', kind: 'user_action', createdAt: 100,
         arguments: { questions: [{ question: 'Choose?', options: [{ label: 'Yes' }], multiSelect: false, allowCustom: false }, { question: 'Revision?' }] },
-        questionV1: { mode: 'wait', lasting: false }, currentHandler: { kind: 'session', sessionId: 'manager' },
+        questionV1: { mode: 'wait', lasting: false }, questionKind: 'wording', currentHandler: { kind: 'session', sessionId: 'manager' },
     };
     new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Manager question]' });
     const rpc = session.rpcHandlerManager.handlers.get('session.user_action.answer')!;
@@ -80,6 +80,72 @@ function prepareQuestion() {
 const answer = { id: 'question', approved: true, answers: { 'Choose?': ['Yes'], 'Revision?': ['3'] } };
 
 describe('manager answers at the registered question RPC owner', () => {
+    it.each([
+        { mode: 'continue', handler: { kind: 'person' } },
+        { mode: 'wait', handler: { kind: 'session', sessionId: 'lead' } },
+    ] as const)('passes up a $mode question under Important follow policy', async ({ mode, handler }) => {
+        const { session, rpc } = prepareQuestion();
+        session.agentState.requests!.question!.questionV1 = {
+            mode, lasting: false, ...(mode === 'continue' ? { assumption: 'Revision 3' } : {}),
+        };
+        await expect(rpc({ id: 'question', disposition: 'pass_up' }, managerContext())).resolves.toBeUndefined();
+        expect(session.agentState.requests!.question!.currentHandler).toEqual(handler);
+    });
+
+    it.each([
+        { questionKind: undefined, refusal: 'question_kind_unknown' },
+        { questionKind: 'money', refusal: 'question_money' },
+        { questionKind: 'customer_message', refusal: 'question_customer_message' },
+    ] as const)('refuses $refusal even on a previously assigned manager question', async ({ questionKind, refusal }) => {
+        const { session, rpc } = prepareQuestion();
+        Object.assign(session.agentState.requests!.question!, { questionKind });
+        await expect(rpc(answer, managerContext())).resolves.toMatchObject({
+            ok: false, errorCode: 'present_user_required', failureCause: { errorCode: refusal },
+        });
+        expect(session.agentState.requests!.question).toBeDefined();
+        expect(session.agentState.completedRequests!.question).toBeUndefined();
+    });
+
+    it('refuses agent replies to a marked question without closing it before the person answers', async () => {
+        const session = new QuestionSession();
+        const toolInput = { questions: [{ id: 'revision', question: 'Revision?', selection: 'text', isSecret: true }] };
+        session.agentState.requests!.question = {
+            tool: 'AskUserQuestion', kind: 'user_action', createdAt: 100, turnId: 'asking-turn',
+            arguments: toolInput, questionV1: { mode: 'wait', lasting: false }, questionKind: 'wording',
+            currentHandler: { kind: 'session', sessionId: 'manager' },
+        };
+        const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Marked question]' });
+        const rpc = session.rpcHandlerManager.handlers.get('session.user_action.answer')!;
+        const workflowContext: RpcHandlerContext = {
+            signal: new AbortController().signal,
+            callerAuthority: 'account_automation',
+            localActionContext: {
+                authority: 'account_automation',
+                actionCaller: {
+                    kind: 'workflowRun', runId: 'triage-run', workflowId: 'triage',
+                    authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+                },
+            },
+            authorization: managerContext().authorization,
+        };
+        const occurrence = { id: 'question', approved: true };
+        for (const context of [managerContext(), workflowContext, tokenContext()]) {
+            await expect(rpc({ ...occurrence, answers: { revision: ['agent-guess'] } }, context)).resolves.toMatchObject({
+                ok: false, errorCode: 'present_user_required', failureCause: { errorCode: 'question_secret' },
+            });
+            expect(session.agentState.requests?.question).toBeDefined();
+            expect(session.agentState.completedRequests?.question).toBeUndefined();
+        }
+
+        const pending = handler.handleToolCall('question', 'AskUserQuestion', toolInput, { turnId: 'asking-turn' });
+        const answers = { revision: ['person-private-reply'] };
+        await expect(rpc({ ...occurrence, answers })).resolves.toBeUndefined();
+        await expect(pending).resolves.toMatchObject({ decision: 'approved', answers });
+        expect(session.agentState.requests?.question).toBeUndefined();
+        expect(session.agentState.completedRequests?.question).toMatchObject({ status: 'approved', structuredAnswersV1: {} });
+        expect(JSON.stringify(session.agentState.completedRequests?.question)).not.toContain('person-private-reply');
+    });
+
     it('answers a typed question independently of its tool name', async () => {
         const { session, rpc } = prepareQuestion();
         const request = session.agentState.requests!.question!;
@@ -142,7 +208,7 @@ describe('manager answers at the registered question RPC owner', () => {
         'deny', 'abort', 'missing-answer', 'session-grant', 'approval-like-user-action',
         'native-approval-question', 'action-confirmation-question', 'explicit-permission-kind',
         'facts-unavailable', 'facts-error',
-    ])('refuses %s without completing or transferring the request', async (reason) => {
+    ])('refuses %s without completing the request', async (reason) => {
         const { session, rpc } = prepareQuestion();
         const request = session.agentState.requests!.question!;
         let context: RpcHandlerContext = managerContext();
@@ -175,10 +241,14 @@ describe('manager answers at the registered question RPC owner', () => {
         const cause = reason === 'missing-actor' ? 'actor_missing'
             : reason === 'facts-error' ? 'admission_unavailable'
             : ['deny', 'abort', 'missing-answer', 'session-grant'].includes(reason) ? 'response_ineligible'
+            : reason === 'lasting' ? 'policy'
             : 'admission_refused';
         await expect(rpc(response, context)).resolves.toMatchObject({ ok: false, errorCode: 'present_user_required',
-            failureCause: { phase: `rpc.handler.manager_question.${cause}` } });
-        if (!['deny', 'abort', 'missing-answer', 'session-grant'].includes(reason)) {
+            failureCause: { phase: `rpc.handler.manager_question.${cause}`, ...(reason === 'lasting' ? { errorCode: 'question_lasting' } : {}) } });
+        if (reason === 'lasting') {
+            await expect(rpc({ id: 'question', disposition: 'pass_up' }, context)).resolves.toBeUndefined();
+            expect(session.agentState.requests!.question?.currentHandler).toEqual({ kind: 'person' });
+        } else if (!['deny', 'abort', 'missing-answer', 'session-grant'].includes(reason)) {
             await expect(rpc({ id: 'question', disposition: 'pass_up' }, context))
                 .resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
         }
@@ -466,27 +536,19 @@ describe('manager answers at the registered question RPC owner', () => {
         expect(session.agentState.completedRequests!['live-question']).not.toHaveProperty('responseTarget');
     });
 
-    it.each([true, false])('selects the handler once for a native question with manager availability %s', async (available) => {
+    it('keeps an unclassified native question with the person even when the manager is available', async () => {
         const session = new QuestionSession();
-        session.sessions.set('manager', { ...session.sessions.get('manager')!, available });
         const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Native manager question]' });
         const pending = handler.handleToolCall('native-question', 'AskUserQuestion', {
             questions: [{ question: 'Choose?', options: [{ label: 'Yes' }], multiSelect: false }],
         });
         await vi.waitFor(() => expect(session.agentState.requests!['native-question']).toBeDefined());
-        const currentHandler = available ? { kind: 'session', sessionId: 'manager' } : { kind: 'person' };
-        expect(session.agentState.requests!['native-question']).toMatchObject({ currentHandler });
-        // Later presence changes affect presentation, not the admitted handler.
-        session.sessions.set('manager', { ...session.sessions.get('manager')!, available: !available });
+        expect(session.agentState.requests!['native-question']).toMatchObject({ currentHandler: { kind: 'person' } });
         const rpc = session.rpcHandlerManager.handlers.get('session.user_action.answer')!;
         const response = { id: 'native-question', approved: true, answers: { 'Choose?': ['Yes'] } };
-        if (!available) {
-            await expect(rpc(response, managerContext())).resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
-        }
-        await expect(rpc(response, available ? managerContext() : undefined)).resolves.toBeUndefined();
+        await expect(rpc(response, managerContext())).resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
+        await expect(rpc(response)).resolves.toBeUndefined();
         await expect(pending).resolves.toMatchObject({ decision: 'approved', answers: response.answers });
-        if (available) expect(session.agentState.completedRequests!['native-question'])
-            .toMatchObject({ answeredBy: { kind: 'session', sessionId: 'manager' } });
     });
 
     it('rejoins a persisted native question without replacing its passed-up handler', async () => {
@@ -494,7 +556,7 @@ describe('manager answers at the registered question RPC owner', () => {
         session.agentState.requests!.question = {
             tool: 'AskUserQuestion', kind: 'user_action', createdAt: 100,
             arguments: { questions: [{ question: 'Choose?', options: [{ label: 'Yes' }], multiSelect: false }] },
-            questionV1: { mode: 'wait', lasting: false }, currentHandler: { kind: 'session', sessionId: 'lead' },
+            questionV1: { mode: 'wait', lasting: false }, questionKind: 'wording', currentHandler: { kind: 'session', sessionId: 'lead' },
         };
         const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Rejoined manager question]' });
         const pending = handler.handleToolCall('question', 'AskUserQuestion', session.agentState.requests!.question.arguments);

@@ -1,10 +1,10 @@
-import { readJoinedUsageContributions } from './usageJoinedContributions.js';
+import { readUsageContributionCount } from './usageJoinedContributions.js';
 import { COACH_VENDOR_FACTS } from './coach/coachVendorFacts.js';
 import type { UsageObservationTokens, UsageAnalyticsContribution, UsageAnalyticsQueryRequest, UsageAnalyticsQueryResponse, UsageObservationCost, UsageTokenCategories } from './usageAnalyticsContracts.js';
 import { resolveUsageModelPrice, type ResolvedUsageModelPrice, type UsageModelPriceCatalog, type UsageModelPriceOverridesV1, type UsageModelPriceRates } from './usageModelPriceSchemas.js';
 import { hasWholeUsageTokenCategories, hasZeroUsageTokens, readUsagePricingTokenCategories } from './usageTokenCategories.js';
 import { createUsageSourceCostFacts } from './usageCostFactTotals.js';
-import { reprojectUsageLeadersSteps, usageTimelinePartitionKey, type UsageAnalyticsPricingPartitions } from './usageLeaderProjection.js';
+import { reprojectUsageLeadersSteps, usageTimelinePartitionKey, type UsageAnalyticsPricingPartitions, type UsageBreakdownContextRow, type UsageLeaderDimension } from './usageLeaderProjection.js';
 import { usageCostAggregationBasis } from './usageAggregation.js';
 import { addUsageMoney, createUsageMoneyAccumulator, subtractUsageMoney, multiplyUsageMoney, divideUsageMoneyByMillion, usageMoneyFromNumber,
   usageMoneyToNumber, readUsageMoney, withUsageMoney, type ExactUsageMoney } from './usageMoney.js';
@@ -194,7 +194,8 @@ export function repriceUsageAnalyticsResponse(value: UsageAnalyticsQueryResponse
 }
 
 type UsagePriceGroup = {
-  row: UsageAnalyticsContribution;
+  modelId: UsageAnalyticsContribution['modelId'];
+  cost: UsageObservationCost;
   keys: readonly (string | symbol)[];
   projection: ReturnType<typeof priceUsageObservation>;
 };
@@ -204,7 +205,7 @@ function hasSameScalarUsageCost(cost: UsageObservationCost, basis: UsagePriceGro
   return keys.length === basis.keys.length && keys.every((key, index) => {
     if (typeof key === 'symbol' || key !== basis.keys[index]) return false;
     const raw: unknown = Reflect.get(cost, key);
-    return (raw === null || typeof raw !== 'object') && Object.is(raw, Reflect.get(basis.row.cost, key));
+    return (raw === null || typeof raw !== 'object') && Object.is(raw, Reflect.get(basis.cost, key));
   });
 }
 
@@ -212,14 +213,25 @@ function hasSameScalarUsageCost(cost: UsageObservationCost, basis: UsagePriceGro
 export function* repriceUsageAnalyticsResponseSteps(value: UsageAnalyticsQueryResponse, catalog: UsageModelPriceCatalog,
   overrides: UsageModelPriceOverridesV1 = {}, mode: UsageCostMode = 'auto',
   rankingDemand?: Pick<UsageAnalyticsQueryRequest, 'breakdowns' | 'includeLeaders' | 'topLimit'>,
-  shouldYield: () => boolean = () => true, reuse?: UsagePricingReuseSource, groupRankedPrices = false): Generator<void, UsageAnalyticsQueryResponse, void> {
+  shouldYield: () => boolean = () => true, reuse?: UsagePricingReuseSource,
+  { groupRankedPrices = false, projectedRows, rankedRows, chartRows, contextRows, includeCalendar }: {
+    groupRankedPrices?: boolean;
+    /** Freshly projected rows whose ownership passes to this reducer. */
+    projectedRows?: Iterable<UsageAnalyticsContribution>;
+    /** Entity operands admitted in the same snapshot as the time operands. */
+    rankedRows?: ReadonlyMap<UsageLeaderDimension, readonly UsageAnalyticsContribution[]>;
+    chartRows?: readonly UsageAnalyticsContribution[];
+    contextRows?: readonly UsageBreakdownContextRow[];
+    includeCalendar?: boolean;
+  } = {}): Generator<void, UsageAnalyticsQueryResponse, void> {
   const completed = readUsagePageCostProjectionBasis(value);
   const deferred = typeof reuse === 'function';
-  if ((!reuse || deferred) && !rankingDemand && completed?.mode === mode
+  if (!projectedRows && (!reuse || deferred) && !rankingDemand && completed?.mode === mode
     && completed.catalog === catalog && sameStrictJsonValue(completed.overrides, overrides)) return value;
   const pricing = deferred ? reuse() : reuse;
-  if (value.summary && !value.contributions) return repriceUsageAnalyticsSummary(value, catalog, overrides, mode, pricing);
-  if (!value.contributions) return { ...value, priceCatalog: catalog };
+  const rows = projectedRows ?? value.contributions;
+  if (value.summary && !rows) return repriceUsageAnalyticsSummary(value, catalog, overrides, mode, pricing);
+  if (!rows) return { ...value, priceCatalog: catalog };
   const completeCostEvidence = hasCompleteUsageCostEvidence(value);
   const facts = createUsageSourceCostFacts();
   const cacheSavings = value.insights ? createUsageCacheSavingsAccumulator() : undefined;
@@ -228,24 +240,39 @@ export function* repriceUsageAnalyticsResponseSteps(value: UsageAnalyticsQueryRe
   // Ranked delivery can share a price for equal scalar operands while keeping the
   // admitted sequence. Calendar insertion order and rank ties follow that sequence.
   const groups = groupRankedPrices ? new Map<UsageModelCostEstimate, UsagePriceGroup>() : undefined;
-  for (const row of value.contributions) {
+  const priceRow = (row: UsageAnalyticsContribution) => {
     const categories = readUsagePricingTokenCategories(row);
     const estimated = estimateCost(row.modelId, categories);
     const group = estimated ? groups?.get(estimated) : undefined;
-    const projection = group && row.modelId === group.row.modelId && hasSameScalarUsageCost(row.cost, group)
+    const projection = group && row.modelId === group.modelId && hasSameScalarUsageCost(row.cost, group)
       ? group.projection
       : priceUsageObservation(row.cost, row.modelId, categories, catalog, overrides, mode, estimated);
-    if (groups && estimated && !group) groups.set(estimated, { row, keys: Reflect.ownKeys(row.cost), projection });
-    const { estimate, cost } = projection;
+    if (groups && estimated && !group) groups.set(estimated, { modelId: row.modelId, cost: row.cost, keys: Reflect.ownKeys(row.cost), projection });
+    return { ...projection, categories };
+  };
+  if (value.summary?.pricing && value.contributions && !projectedRows) {
+    // Request evidence is a subset of the summary's accounted population.
+    // Reprice the rows independently of the totals and chart facts.
+    for (const row of value.contributions) {
+      contributions.push({ ...row, cost: priceRow(row).cost });
+      if (shouldYield()) yield;
+    }
+    return repriceUsageAnalyticsSummary({ ...value, contributions }, catalog, overrides, mode, pricing);
+  }
+  for (const row of rows) {
+    const { estimate, cost, categories } = priceRow(row);
     cacheSavings?.add(estimate, row.tokens);
     const existing = resolveUsageCostFacts(cost);
     const base = { tokens: row.tokens, eventCount: row.eventCount ?? 1, asOfMs: row.observedAtMs,
       complete: row.eventCount !== undefined && completeCostEvidence };
-    const contributionCount = readJoinedUsageContributions(row)?.count;
+    const contributionCount = readUsageContributionCount(row);
     for (const fact of existing) facts.add({ ...base, ...fact }, contributionCount);
     if (!estimate && cost.apiEquivalentUsd === undefined) facts.add({ ...base, kind: 'unpriced', currency: 'USD', amountUsd: null,
       source: readUsageUnpricedSource(estimateCost.readTariff(row.modelId), categories), complete: false }, contributionCount);
-    contributions.push({ ...row, cost });
+    if (projectedRows) {
+      row.cost = cost;
+      contributions.push(row);
+    } else contributions.push({ ...row, cost });
     if (shouldYield()) yield;
   }
   const { total: totalPartition, project: buildPartition } = yield* buildUsagePricedProjectionSteps(contributions, mode, shouldYield);
@@ -273,7 +300,27 @@ export function* repriceUsageAnalyticsResponseSteps(value: UsageAnalyticsQueryRe
     return selected ? withUsageMoney({ ...selectedCost, effectiveUsd: selected.amountUsd },
       { effectiveUsd: readUsageMoney(selected, 'amountUsd', selected.amountUsd) }) : selectedCost;
   };
-  const ranking = yield* reprojectUsageLeadersSteps(value, contributions, mode, projectCost, rankingDemand, { partitions, price: pricePartition }, shouldYield);
+  const rank = rankedRows && function* (dimension: UsageLeaderDimension) {
+    const admitted = rankedRows.get(dimension);
+    if (!admitted) return undefined;
+    return yield* priceRows(admitted);
+  };
+  function* priceRows(admitted: readonly UsageAnalyticsContribution[]) {
+    const rows: UsageAnalyticsContribution[] = [];
+    for (const row of admitted) {
+      rows.push({ ...row, cost: priceRow(row).cost });
+      if (shouldYield()) yield;
+    }
+    const { total, project } = yield* buildUsagePricedProjectionSteps(rows, mode, shouldYield);
+    return { rows, price: function* (subset: readonly UsageAnalyticsContribution[]) {
+      return subset.length === rows.length ? total : yield* project(subset);
+    } };
+  }
+  const chart = chartRows && (value.series || value.modelTimeline || value.engineTimeline || includeCalendar)
+    ? yield* priceRows(chartRows) : undefined;
+  if (chart && includeCalendar) partitions.calendarRows = chart.rows;
+  const ranking = yield* reprojectUsageLeadersSteps(value, contributions, mode, projectCost, rankingDemand,
+    { partitions, price: pricePartition, rank, chart, contextRows }, shouldYield);
   const totals = { ...value.totals, cost: yield* projectCost(value.totals.cost, contributions) };
   const selected = resolveUsageCostBasis(totalCost, mode);
   const costPresentation = selected ? { mode, effectiveUsd: selected.amountUsd, currency: selected.currency, source: selected.source } : undefined;

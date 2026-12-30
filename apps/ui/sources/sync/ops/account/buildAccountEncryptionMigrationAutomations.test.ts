@@ -1,12 +1,20 @@
+import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
+import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { materializeWorkflowAcceptedSnapshotFixture } from '../../../../../../apps/server/sources/testkit/workflowAcceptedSnapshot';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { describe, expect, it } from 'vitest';
 import { createE2eeAccountScopedStorageFixture, PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext,
     deriveAutomationTriggerEvidenceEqualityKeyV1, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { AutomationOccurrenceEvidenceV1Schema, deriveAutomationOccurrenceKeyV1, deriveAutomationOccurrenceEvidenceEqualityTagV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationOccurrenceEvidenceV1Schema, AutomationPluginEventOccurrenceEvidenceV1Schema, deriveAutomationOccurrenceKeyV1, deriveAutomationOccurrenceEvidenceEqualityTagV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationStoredContentEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
-import { openAutomationTemplateStoredForMigrationV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
+import { openAutomationTemplateStoredForMigrationV1, openAutomationTemplateStoredV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
 import { parseAutomationRunExecutionRecipeV1, parseAutomationStoredDefinitionExecutionRecipeV1, serializeAutomationRunExecutionRecipeV1, serializeAutomationStoredDefinitionExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { parseAutomationStoredWorkflowDefinitionRecipeV2, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import type { AccountEncryptionMigrateAutomationsInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
@@ -15,6 +23,9 @@ import {
     AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED,
     AUTOMATION_TEMPLATE_V02_EXISTING_RAW_ENCRYPTED,
     AUTOMATION_TEMPLATE_V02_RAW_ENCRYPTED,
+    AUTOMATION_TEMPLATE_V02_MCP_PLAIN,
+    AUTOMATION_TEMPLATE_V02_MCP_ENCRYPTED,
+    AUTOMATION_TEMPLATE_V02_MCP_SELECTION,
 } from '../../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
 import {
     buildAccountEncryptionMigrationAutomations,
@@ -28,7 +39,109 @@ const plainSession = async (sessionId: string) => ({ sessionId, encryptionMode: 
 const retainedSession = async (sessionId: string) => ({ sessionId, encryptionMode: 'e2ee' as const });
 const row = (templateCiphertext: string) => ({ automationId: 'automation-old', expectedTemplateVersion: 4, templateCiphertext });
 
+const retainedRun = {
+    runId: 'run-kept', expectedRunRevision: 1, automationId: 'automation-a', triggerId: null, occurrenceKey: null,
+    summaryCiphertext: null, triggerEvidenceEnvelope: null, occurrenceEvidenceEqualityTag: null,
+    executionInputEnvelope: null, resultEnvelope: null, replyContextEnvelope: null, failureDetailEnvelope: null,
+} satisfies AccountEncryptionMigrateAutomationsInventoryResponse['runs'][number];
+
 describe('Account transition Automation recovery', () => {
+    const recoverySecret = new Uint8Array(32).fill(17);
+    const recoveryLocator = encodeBase64(new Uint8Array(16).fill(9), 'base64url');
+    const typed = { token: 'account', secret: encodeBase64(recoverySecret, 'base64url'), recoveryLocator };
+    const rotated = { token: 'account', rotatedContent: {
+        contentRoot: encodeBase64(deriveAccountContentRootV2(recoverySecret)), recoveryLocator,
+    } };
+    it.each([
+        { signIn: 'Recovery Key with original key', credentials: { ...typed, legacyContentKey: encodeBase64(new Uint8Array(32).fill(7), 'base64url') } },
+        { signIn: 'Recovery Key alone', credentials: typed },
+        { signIn: 'paired Device', credentials: rotated },
+    ])('round-trips saved Automation content after key replacement using $signIn', async ({ credentials }) => {
+        const accountId = 'account-a';
+        const homeId = 'srv_encryption_switch';
+        const { verified } = await makeSignedAccountResourceRecipient({ accountId, homeId, recoverySecret });
+        const contentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(await deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(recoverySecret)));
+        const snapshot = await materializeWorkflowAcceptedSnapshotFixture({
+            definition: { version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'example.agent', localId: 'agent' } } },
+                blocks: [{ kind: 'step', id: 'step', document: { text: 'Retained work', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] },
+            context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' },
+                workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+                origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+        });
+        const acceptedSnapshotEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+            mode: 'plain', binding: { v: 1, accountId, runId: retainedRun.runId, purpose: 'accepted_snapshot' }, acceptedSnapshot: snapshot,
+        }));
+        const recipe = serializeAutomationRunExecutionRecipeV1({
+            v: 1, templateVersion: 4, template: { t: 'plain', v: { v: 1, prompt: '',
+                actionInput: { kind: 'literal', value: { marker: 'retained-action' } } } },
+            triggerEvidence: null, target: { kind: 'contributedAction', action: { pluginId: 'example.automations', localId: 'retained-action' } },
+            assignmentMachineIds: ['machine-a'],
+        });
+        if (recipe.kind !== 'available') throw new Error('Expected Action recipe');
+        const triggerId = AutomationTriggerIdSchema.parse('trigger-a');
+        const scheduleEvidence = { v: 1 as const, kind: 'schedule' as const, scheduledFor: 1234 };
+        const scheduled = { ...retainedRun, runId: 'run-action', automationId: 'automation-old', triggerId,
+            occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: scheduleEvidence }),
+            triggerEvidenceEnvelope: JSON.stringify({ t: 'plain', v: scheduleEvidence }),
+            executionInputEnvelope: recipe.serialized };
+        const workflow = { keyCensus: { runId: retainedRun.runId, ownerAccountId: accountId, access: 'owner' as const,
+            encryptionMode: 'plain' as const, visibleTeamId: null, ownerAccountCurrentness: { mode: 'plain' as const, version: 1, contentKeyFingerprint: null },
+            dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] },
+            acceptedSnapshotEnvelope, checkpointEnvelope: null, invocations: [] };
+        const inventory: AccountEncryptionMigrateAutomationsInventoryResponse = {
+            templates: [{ ...row(AUTOMATION_TEMPLATE_V02_MCP_PLAIN), triggerDefinitionEnvelopes: [] }],
+            runs: [scheduled, { ...retainedRun, workflow }],
+        };
+        const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 });
+        const on = await buildAccountEncryptionMigrationAutomations({ accountId, fromMode: 'plain', toMode: 'e2ee',
+            inventory, sourceStorage: PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE, targetCredentials: credentials, targetWritePolicy: writePolicy,
+            targetAccountRecipient: verified, targetRecipientHomeId: homeId });
+        if (on.action !== 'migrate') throw new Error('Expected encrypted migration');
+        expect(JSON.parse(on.runs[0]!.triggerEvidenceEnvelope!)).toMatchObject({ t: 'encrypted' });
+        expect(on.runs[0]!.occurrenceEvidenceEqualityTag).toBeTruthy();
+        expect(parseAutomationRunExecutionRecipeV1(on.runs[0]!.executionInputEnvelope!)).toMatchObject({ kind: 'available', recipe: { template: { t: 'encrypted' } } });
+        const encryptedRun = on.runs[1]!.workflow!;
+        const encryptedKey = encryptedRun.recipientKeyEnvelopes[0]!.encryptedDataKey;
+        const off = await buildAccountEncryptionMigrationAutomations({ accountId, fromMode: 'e2ee', toMode: 'plain',
+            inventory: {
+                templates: on.templates.map(template => ({ ...template, expectedTemplateVersion: template.expectedTemplateVersion + 1 })),
+                runs: [{ ...scheduled, triggerEvidenceEnvelope: on.runs[0]!.triggerEvidenceEnvelope,
+                    occurrenceEvidenceEqualityTag: on.runs[0]!.occurrenceEvidenceEqualityTag, executionInputEnvelope: on.runs[0]!.executionInputEnvelope },
+                    { ...retainedRun, workflow: { ...workflow, acceptedSnapshotEnvelope: encryptedRun.acceptedSnapshotEnvelope,
+                        keyCensus: { ...workflow.keyCensus, encryptionMode: 'e2ee', dataEncryptionKey: encryptedKey, callerDataEncryptionKey: encryptedKey,
+                            ownerAccountCurrentness: { mode: 'e2ee', version: 2, contentKeyFingerprint } } } }],
+            },
+            sourceStorage: { mode: 'e2ee', material: resolveAccountScopedCryptoMaterialFromCredentials(credentials, true, true), writePolicy },
+            sourceCredentials: credentials, sourceContentKeyFingerprint: contentKeyFingerprint, targetCredentials: null });
+        if (off.action !== 'migrate') throw new Error('Expected plaintext migration');
+        expect(openAutomationTemplateStoredV1({ accountMode: 'plain', templateCiphertext: off.templates[0]!.templateCiphertext }))
+            .toMatchObject({ ok: true, template: { capabilitySelection: { mcp: AUTOMATION_TEMPLATE_V02_MCP_SELECTION } } });
+        expect(off.runs[0]!.triggerEvidenceEnvelope).toBe(scheduled.triggerEvidenceEnvelope);
+        expect(off.runs[0]!.occurrenceEvidenceEqualityTag).toBeNull();
+        expect(JSON.parse(off.runs[0]!.executionInputEnvelope!)).toEqual(JSON.parse(recipe.serialized));
+        expect(off.runs[1]!.workflow?.acceptedSnapshotEnvelope).toBe(acceptedSnapshotEnvelope);
+    });
+
+    it('keeps retained public Home monitor occurrences public through both mode changes', async () => {
+        const evidence = AutomationPluginEventOccurrenceEvidenceV1Schema.parse({ v: 1, kind: 'pluginEvent',
+            eventRef: HOME_MONITOR_EVENT_REFS_V1.failed, sourceSelectorId: '11111111-1111-4111-8111-111111111111', occurrenceId: 'incident-a', occurredAt: 1234,
+            payload: { transition: 'failed' } });
+        const triggerId = AutomationTriggerIdSchema.parse('trigger-a');
+        const run = { ...retainedRun, triggerId, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
+            triggerEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }) };
+        const credentials = { token: 'account', secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') };
+        const on = await buildAccountEncryptionMigrationAutomations({ accountId: 'account-a', fromMode: 'plain', toMode: 'e2ee',
+            inventory: { templates: [], runs: [run] }, sourceStorage: PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE, targetCredentials: credentials,
+            targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }) });
+        if (on.action !== 'migrate') throw new Error('Expected encrypted migration');
+        expect(on.runs[0]?.triggerEvidenceEnvelope).toBe(run.triggerEvidenceEnvelope);
+        expect(on.runs[0]?.occurrenceEvidenceEqualityTag).toBeNull();
+        const off = await buildAccountEncryptionMigrationAutomations({ accountId: 'account-a', fromMode: 'e2ee', toMode: 'plain',
+            inventory: { templates: [], runs: [run] }, sourceStorage: createE2eeAccountScopedStorageFixture(credentials), targetCredentials: null });
+        if (off.action !== 'migrate') throw new Error('Expected plaintext migration');
+        expect(off.runs[0]?.triggerEvidenceEnvelope).toBe(run.triggerEvidenceEnvelope);
+    });
+
     it('preserves observation-only intent while advancing the existing definition revision on a mode change', async () => {
         const observationOnly = JSON.stringify({ kind: 'observationOnly', templateVersion: 4 });
         const converted = await convertAccountEncryptionMigrationTemplate({ id: 'monitor',
@@ -41,6 +154,31 @@ describe('Account transition Automation recovery', () => {
         })).toEqual([{ automationId: 'automation-old', status: 'already_plain' }]);
         expect(writes).toEqual([]);
     });
+    const destination = { connectionId: 'connection-a', endpoint: { kind: 'direct', audience: 'direct', id: 'destination-a' } };
+    it.each([
+        { hostedDataViewAlert: { destination, condition: {
+            kind: 'percent_change', series: { kind: 'result', producer: { blockId: 'data-view', scope: { kind: 'current' } }, path: [] },
+            cooldownMs: 900_000, direction: 'increase', percentThreshold: 25, minAbsoluteChange: 1, minPercentChange: 0, seasonality: 'none',
+        } } },
+        { hostedDataViewDigest: { destination } },
+    ])('omits plain Channel delivery from the encrypted Account migration request (%j)', async delivery => {
+        const observation = { kind: 'observationOnly', templateVersion: 4, ...delivery };
+        const templateCiphertext = JSON.stringify(observation);
+        const directive = await buildAccountEncryptionMigrationAutomations({
+            accountId: 'account-a', fromMode: 'plain', toMode: 'e2ee', sourceStorage: PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE,
+            targetCredentials: typed, targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }),
+            inventory: { templates: [{ ...row(templateCiphertext), triggerDefinitionEnvelopes: [] }], runs: [] },
+        });
+        expect(directive.action).toBe('migrate');
+        if (directive.action !== 'migrate') throw new Error('Expected encrypted migration');
+        expect(JSON.parse(directive.templates[0]!.templateCiphertext)).toEqual({ kind: 'observationOnly', templateVersion: 5 });
+
+        const scheduleOnly = await convertAccountEncryptionMigrationTemplate({ id: 'automation-old', templateCiphertext, toMode: 'e2ee' });
+        expect(JSON.parse(scheduleOnly)).toEqual({ kind: 'observationOnly', templateVersion: 5 });
+        const plain = await convertAccountEncryptionMigrationTemplate({ id: 'automation-old', templateCiphertext, toMode: 'plain' });
+        expect(JSON.parse(plain)).toEqual({ ...observation, templateVersion: 5 });
+    });
+
     it('normalizes retained occurrence evidence before deriving transition equality', async () => {
         const targetCredentials = { token: 'target', secret: Buffer.from(new Uint8Array(32).fill(7)).toString('base64url') };
         const knownEvidence = { v: 1 as const, kind: 'schedule' as const, scheduledFor: 1234 };
@@ -57,8 +195,7 @@ describe('Account transition Automation recovery', () => {
             replyContextEnvelope: null, failureDetailEnvelope: null,
         }] };
         const produced = await buildAccountEncryptionMigrationAutomations({ accountId: 'account-a', fromMode: 'e2ee', toMode: 'plain',
-            inventory: sealedInventory, sourceStorage: createE2eeAccountScopedStorageFixture(targetCredentials), targetCredentials: null,
-            sourceEncryption: null, targetEncryption: null });
+            inventory: sealedInventory, sourceStorage: createE2eeAccountScopedStorageFixture(targetCredentials), targetCredentials: null });
         if (produced.action !== 'migrate') throw new Error('Expected canonical migration producer output');
         const stored = AutomationStoredContentEnvelopeV1Schema.parse(JSON.parse(produced.runs[0]!.triggerEvidenceEnvelope!));
         if (stored.t !== 'plain') throw new Error('Expected canonical plain producer output');
@@ -68,8 +205,7 @@ describe('Account transition Automation recovery', () => {
         }] };
         const result = await buildAccountEncryptionMigrationAutomations({ accountId: 'account-a', fromMode: 'plain', toMode: 'e2ee',
             inventory, sourceStorage: PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE, targetCredentials,
-            targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }),
-            sourceEncryption: null, targetEncryption: null });
+            targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }) });
         expect(result.action).toBe('migrate');
         if (result.action !== 'migrate') throw new Error('Expected transition');
         expect(result.runs[0]?.occurrenceEvidenceEqualityTag).toBe(deriveAutomationOccurrenceEvidenceEqualityTagV1({
@@ -83,8 +219,7 @@ describe('Account transition Automation recovery', () => {
         await expect(buildAccountEncryptionMigrationAutomations({ accountId: 'account-a', fromMode: 'plain', toMode: 'e2ee',
             inventory: { ...inventory, runs: [{ ...inventory.runs[0]!, triggerEvidenceEnvelope: JSON.stringify({ t: 'plain',
                 v: { ...evidence, scheduledFor: -1 } }) }] }, sourceStorage: PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE, targetCredentials,
-            targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }),
-            sourceEncryption: null, targetEncryption: null })).rejects.toThrow();
+            targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }) })).rejects.toThrow();
     });
     it('does not declare historical material dispensable while trigger or retained Run content still needs it', () => {
         const plain = JSON.stringify({ t: 'plain', v: { retained: 'content' } });
@@ -171,7 +306,8 @@ describe('Account transition Automation recovery', () => {
                     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                     kind: 'automation_template_payload', material: historicalMaterial,
                     payload: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
-                        display: { name: 'Private workflow', description: 'Keep this title private' } },
+                        display: { name: 'Private workflow', description: 'Keep this title private' },
+                        fixedEnvironmentOwners: { staging: { kind: 'team', teamId: 'team' } } },
                     randomBytes: length => new Uint8Array(length).fill(3),
                 }) },
                 triggerEvidence: null,
@@ -181,6 +317,7 @@ describe('Account transition Automation recovery', () => {
                 if (parsed.kind !== 'available' || parsed.recipe.workflow.t !== 'plain') throw new Error('expected plain Workflow recipe');
                 const payload = parsed.recipe.workflow.v;
                 if (payload === null || typeof payload !== 'object' || Array.isArray(payload) || !('display' in payload)) throw new Error('expected Workflow display');
+                expect(payload).not.toHaveProperty('fixedEnvironmentOwners');
                 return payload.display;
             },
         },
@@ -206,7 +343,7 @@ describe('Account transition Automation recovery', () => {
             inventory: { templates: [{ ...row(retainedRecipe), automationId: 'automation-current',
                 triggerDefinitionEnvelopes: [{ triggerId: AutomationTriggerIdSchema.parse('trigger-current'), triggerRevision: 1,
                     envelope: triggerEnvelope }] }], runs: [] },
-            sourceStorage: createE2eeAccountScopedStorageFixture(sourceCredentials), targetCredentials: null, sourceEncryption: null, targetEncryption: null,
+            sourceStorage: createE2eeAccountScopedStorageFixture(sourceCredentials), targetCredentials: null,
         });
         if (directive.action !== 'migrate') throw new Error('expected migration directive');
         expect(readDisplay(directive.templates[0]!.templateCiphertext)).toMatchObject({ name: expect.stringMatching(/^Private /) });
@@ -228,7 +365,7 @@ describe('Account transition Automation recovery', () => {
             resultEnvelope: null, replyContextEnvelope: null, failureDetailEnvelope: null });
         const off = await buildAccountEncryptionMigrationAutomations({ accountId: 'account-a', fromMode: 'e2ee', toMode: 'plain',
             inventory: { templates: [], runs: [run(AUTOMATION_TEMPLATE_V02_ENCRYPTED)] },
-            sourceStorage: createE2eeAccountScopedStorageFixture(credentials), targetCredentials: null, sourceEncryption: null, targetEncryption: null });
+            sourceStorage: createE2eeAccountScopedStorageFixture(credentials), targetCredentials: null });
         if (off.action !== 'migrate') throw new Error('expected migration directive');
         const plain = JSON.parse(off.runs[0]!.executionInputEnvelope!);
         expect(plain).toMatchObject({ kind: 'happier_automation_run_execution_input_v1', templateVersion: 4, origin });
@@ -236,11 +373,32 @@ describe('Account transition Automation recovery', () => {
             payload: { directory: '/repo', prompt: 'Review the release' } });
         const on = await buildAccountEncryptionMigrationAutomations({ accountId: 'account-a', fromMode: 'plain', toMode: 'e2ee',
             inventory: { templates: [], runs: [run(plain.templateCiphertext)] }, sourceStorage: PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE,
-            targetCredentials: credentials, targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }),
-            sourceEncryption: null, targetEncryption: null });
+            targetCredentials: credentials, targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }) });
         if (on.action !== 'migrate') throw new Error('expected migration directive');
         expect(JSON.parse(JSON.parse(on.runs[0]!.executionInputEnvelope!).templateCiphertext).kind).toBe('happier_automation_template_encrypted_v1');
         expect(on.runs[0]!.executionInputEnvelope).not.toContain('Review the release');
+    });
+
+    it.each([
+        { fromMode: 'plain', toMode: 'e2ee', templateCiphertext: AUTOMATION_TEMPLATE_V02_MCP_PLAIN },
+        { fromMode: 'e2ee', toMode: 'plain', templateCiphertext: AUTOMATION_TEMPLATE_V02_MCP_ENCRYPTED },
+    ] as const)('preserves the released MCP choice when changing encryption from $fromMode to $toMode', async ({ fromMode, toMode, templateCiphertext }) => {
+        const credentials = { token: 'account', secret: Buffer.from(new Uint8Array(32).fill(7)).toString('base64url') };
+        const directive = await buildAccountEncryptionMigrationAutomations({
+            accountId: 'account-a', fromMode, toMode,
+            inventory: { templates: [{ ...row(templateCiphertext), triggerDefinitionEnvelopes: [] }], runs: [] },
+            sourceStorage: fromMode === 'e2ee' ? createE2eeAccountScopedStorageFixture(credentials) : PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE,
+            targetCredentials: toMode === 'e2ee' ? credentials : null,
+            ...(toMode === 'e2ee' ? { targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }) } : {}),
+        });
+        if (directive.action !== 'migrate') throw new Error('expected migration directive');
+        const result = openAutomationTemplateStoredV1({
+            accountMode: toMode, templateCiphertext: directive.templates[0]!.templateCiphertext,
+            ...(toMode === 'e2ee' ? { material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(7)) } } : {}),
+        });
+        expect(result).toMatchObject({ ok: true, template: {
+            capabilitySelection: { mcp: AUTOMATION_TEMPLATE_V02_MCP_SELECTION },
+        } });
     });
 
     it('converts the Action recipe a Run kept, with its evidence', async () => {
@@ -254,13 +412,12 @@ describe('Account transition Automation recovery', () => {
             replyContextEnvelope: null, failureDetailEnvelope: null }] });
         const on = await buildAccountEncryptionMigrationAutomations({ accountId: 'account-a', fromMode: 'plain', toMode: 'e2ee',
             inventory: inventory(recipe.serialized), sourceStorage: PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE, targetCredentials: credentials,
-            targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), sourceEncryption: null, targetEncryption: null });
+            targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) });
         if (on.action !== 'migrate') throw new Error('expected migration directive');
         const sealed = on.runs[0]!.executionInputEnvelope!;
         expect(parseAutomationRunExecutionRecipeV1(sealed)).toMatchObject({ kind: 'available', recipe: { template: { t: 'encrypted' } } });
         const off = await buildAccountEncryptionMigrationAutomations({ accountId: 'account-a', fromMode: 'e2ee', toMode: 'plain',
-            inventory: inventory(sealed), sourceStorage: createE2eeAccountScopedStorageFixture(credentials), targetCredentials: null,
-            sourceEncryption: null, targetEncryption: null });
+            inventory: inventory(sealed), sourceStorage: createE2eeAccountScopedStorageFixture(credentials), targetCredentials: null });
         if (off.action !== 'migrate') throw new Error('expected migration directive');
         expect(JSON.parse(off.runs[0]!.executionInputEnvelope!)).toEqual(JSON.parse(recipe.serialized));
     });
@@ -282,7 +439,7 @@ describe('Account transition Automation recovery', () => {
                         triggerRevision: 1, triggerKind: 'pluginEvent', eventRef: { pluginId: 'com.example.events', localId: 'changed' },
                         sourceSelectorId: '11111111-1111-4111-8111-111111111111' }, definition } }) }] }], runs: [] },
                 sourceStorage: PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE, targetCredentials,
-                targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }), sourceEncryption: null, targetEncryption: null });
+                targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }) });
             if (directive.action !== 'migrate') throw new Error('expected migration directive');
             const opened = openAccountScopedBlobCiphertext({ kind: 'automation_trigger_definition',
                 material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(7)) },

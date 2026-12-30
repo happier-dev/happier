@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
     isOverlaySurfaceRoutePathname,
-    resolveSurfaceAnchorPathname,
+    resolveSurfaceRouteAnchor,
 } from './sessionSurfaceAnchorPathname';
 
 describe('sessionSurfaceAnchorPathname', () => {
@@ -25,14 +25,14 @@ describe('sessionSurfaceAnchorPathname', () => {
     });
 
     it('holds the last non-overlay route while an overlay is open and hands the route back on close', () => {
-        expect(resolveSurfaceAnchorPathname('/session/session-1', null)).toBe('/session/session-1');
-        expect(resolveSurfaceAnchorPathname('/new', '/session/session-1')).toBe('/session/session-1');
-        expect(resolveSurfaceAnchorPathname('/new/pick/machine', '/session/session-1')).toBe('/session/session-1');
-        expect(resolveSurfaceAnchorPathname('/session/session-2', '/session/session-1')).toBe('/session/session-2');
+        expect(resolveSurfaceRouteAnchor('/session/session-1', null).anchorPathname).toBe('/session/session-1');
+        expect(resolveSurfaceRouteAnchor('/new', '/session/session-1').anchorPathname).toBe('/session/session-1');
+        expect(resolveSurfaceRouteAnchor('/new/pick/machine', '/session/session-1').anchorPathname).toBe('/session/session-1');
+        expect(resolveSurfaceRouteAnchor('/session/session-2', '/session/session-1').anchorPathname).toBe('/session/session-2');
     });
 
     it('uses the root stack Home anchor when a direct modal link has no observed background', () => {
-        expect(resolveSurfaceAnchorPathname('/new', null)).toBe('/');
-        expect(resolveSurfaceAnchorPathname('/new/pick/machine', null)).toBe('/');
+        expect(resolveSurfaceRouteAnchor('/new', null).anchorPathname).toBe('/');
+        expect(resolveSurfaceRouteAnchor('/new/pick/machine', null).anchorPathname).toBe('/');
     });
 });

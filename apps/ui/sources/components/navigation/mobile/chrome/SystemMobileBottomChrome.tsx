@@ -18,6 +18,7 @@ import { WorkflowCockpitTabBar, useWorkflowCockpitBarPresentation } from '@/comp
 import { EnvironmentCockpitTabBar, useEnvironmentCockpitBarPresentation } from '@/components/projects/deployments/EnvironmentNavigationViews';
 import { PluginDetailCockpitTabBar, usePluginDetailCockpitBarPresentation } from '@/components/plugins/pages/PluginDetailNavigationViews';
 import { SystemTabBar, type SystemTabItem, type SystemTabBarSessionNavigationEvent } from './SystemTabBar';
+import { usePageCreateAction } from './pageCreateAction';
 import { useSessionSwitcher } from './lateralSwipe/useSessionSwitcher';
 import { useSessionSwitcherInputEnabled } from './lateralSwipe/useSessionSwitcherInputEnabled';
 import { resolveSessionSwitcherRelease } from './lateralSwipe/sessionSwitcherGesture';
@@ -44,7 +45,9 @@ export function SystemMobileBottomChrome(props: Readonly<{ model: SystemMobileBo
                     : model.kind === 'environmentCockpit' ? <EnvironmentPresentation {...model.props} onPresentation={setPresentation} />
                     : model.kind === 'pluginCockpit' ? <PluginDetailPresentation {...model.props} onPresentation={setPresentation} />
                     : <DiscussionPresentation {...model.props} onPresentation={setPresentation} />}
-        {presentation ? <SystemTabBar {...presentation} showLabels={showLabels} hidden={props.hidden} tintColor={theme.colors.accent.blue} /> : null}
+        {presentation ? <SystemTabBar {...presentation}
+            selectedId={presentation.items.some(item => item.id === presentation.selectedId) ? presentation.selectedId : 'more'}
+            showLabels={showLabels} hidden={props.hidden} tintColor={theme.colors.accent.blue} /> : null}
     </>;
 }
 
@@ -61,6 +64,7 @@ function nativeBadge(badge: CockpitTabBadge | Readonly<{ kind: 'dot' }> | undefi
 const MainPresentation = React.memo(function MainPresentation(props: React.ComponentProps<typeof MainAppTabBar> & Publication) {
     const tabs = useMainAppTabDefinitions();
     const newSessionPress = useTabBarNewSessionPress();
+    const pageCreate = usePageCreateAction();
     // The bar's own tabs are placements too: More lists them, and only the placed ones (or the open one) ride UIKit.
     const activeId = props.selectedDestinationId ?? props.activeTab;
     const main = React.useMemo(() => ({ activeId, onTabPress: props.onTabPress }), [activeId, props.onTabPress]);
@@ -76,17 +80,18 @@ const MainPresentation = React.memo(function MainPresentation(props: React.Compo
         if (visitorTab) items.push({ id: visitorTab.key, title: visitorTab.label, sfSymbol: visitorTab.sfSymbol,
             accessibilityLabel: visitorTab.accessibilityLabel, badge: nativeBadge(visitorTab.badge) });
         if (more.available) items.push({ id: 'more', title: t('common.more'), sfSymbol: 'ellipsis', action: true });
-        const destinationId = props.selectedDestinationId ?? props.activeTab;
-        const selectedId = items.some(item => item.id === destinationId) ? destinationId : 'more';
-        if (selectedId === 'sessions') items.push({ id: 'newSession', title: t('newSession.title'), sfSymbol: 'square.and.pencil', action: true });
-        props.onPresentation({ items, selectedId, onPress: id => {
-            if (id === 'newSession' && selectedId === 'sessions') { newSessionPress(); return; }
+        const showNewSession = activeId === 'sessions' && items.some(item => item.id === activeId);
+        if (showNewSession) items.push({ id: 'newSession', title: t('newSession.title'), sfSymbol: 'square.and.pencil', action: true });
+        else if (pageCreate) items.push({ id: 'pageCreate', title: pageCreate.label, sfSymbol: 'plus', action: true });
+        props.onPresentation({ items, selectedId: activeId, onPress: id => {
+            if (id === 'newSession' && showNewSession) { newSessionPress(); return; }
+            if (id === 'pageCreate' && pageCreate) { pageCreate.onPress(); return; }
             if (id === 'more') { more.open(); return; }
             const tab = tabs.find(tab => tab.key === id);
             if (tab) props.onTabPress(tab.key);
             else more.bar.onPress(id);
         } });
-    }, [tabs, placedTabs, visitorTab, newSessionPress, more.available, more.open, more.bar.tabs, more.bar.onPress, props.activeTab, props.selectedDestinationId, props.onTabPress, props.onPresentation]);
+    }, [tabs, placedTabs, visitorTab, newSessionPress, pageCreate, more.available, more.open, more.bar.tabs, more.bar.onPress, activeId, props.onTabPress, props.onPresentation]);
     return more.menu;
 });
 
@@ -144,8 +149,7 @@ function ProjectPresentationContent(props: Omit<React.ComponentProps<typeof Proj
         props.onPresentation({ items: [...tabs.map(tab => ({ id: tab.id, title: tab.label, sfSymbol: tab.sfSymbol,
             accessibilityLabel: tab.accessibilityLabel, disabled: tab.disabled })),
             { id: 'more', title: t('common.more'), sfSymbol: 'ellipsis', action: true }],
-            selectedId: presentation.shown.some(item => item.id === presentation.activeId) ? presentation.activeId
-                : presentation.behindMore.some(item => item.id === presentation.activeId) ? 'more' : '', onPress: id => {
+            selectedId: presentation.activeId, onPress: id => {
                 if (id === 'more') presentation.openMore(); else presentation.select(id);
             } });
     }, [tabs, presentation.activeId, presentation.openMore, presentation.select, props.onPresentation]);
@@ -158,11 +162,10 @@ const DiscussionPresentation = React.memo(function DiscussionPresentation(props:
     React.useLayoutEffect(() => {
         props.onPresentation({ items: [...tabs.map(tab => ({ id: tab.id, title: tab.label, sfSymbol: tab.sfSymbol,
             disabled: tab.disabled })), { id: 'more', title: t('common.more'), sfSymbol: 'ellipsis', action: true }],
-            selectedId: presentation.shown.some(item => item.id === presentation.activeId) ? props.activeSurface
-                : presentation.behindMore.some(item => item.id === presentation.activeId) ? 'more' : '', onPress: id => {
+            selectedId: props.activeSurface, onPress: id => {
                 if (id === 'more') presentation.openMore(); else presentation.select(id);
             } });
-    }, [tabs, props.activeSurface, presentation.activeId, presentation.openMore, presentation.select, props.onPresentation]);
+    }, [tabs, props.activeSurface, presentation.openMore, presentation.select, props.onPresentation]);
     return presentation.menu;
 });
 
@@ -172,8 +175,7 @@ const MachinePresentation = React.memo(function MachinePresentation(props: React
     React.useLayoutEffect(() => {
         props.onPresentation({ items: [...tabs.map(tab => ({ id: tab.id, title: tab.label, sfSymbol: tab.sfSymbol,
             disabled: tab.disabled })), { id: 'more', title: t('common.more'), sfSymbol: 'ellipsis', action: true }],
-            selectedId: presentation.shown.some(item => item.id === props.activeId) ? props.activeId
-                : presentation.behindMore.some(item => item.id === props.activeId) ? 'more' : '', onPress: id => {
+            selectedId: props.activeId, onPress: id => {
                 if (id === 'more') presentation.openMore(); else props.onSelect(id);
             } });
     }, [tabs, props.activeId, presentation.openMore, props.onSelect, props.onPresentation]);
@@ -201,7 +203,7 @@ const PluginDetailPresentation = React.memo(function PluginDetailPresentation(pr
 
 /** The same More/selection projection serves each detail kind's native presenter. */
 function usePublishDetailPresentation(
-    presentation: Pick<ReturnType<typeof useEnvironmentCockpitBarPresentation>, 'shown' | 'behindMore' | 'openMore'>,
+    presentation: Pick<ReturnType<typeof useEnvironmentCockpitBarPresentation>, 'shown' | 'openMore'>,
     activeId: string,
     onSelect: (id: string) => void,
     onPresentation: Publication['onPresentation'],
@@ -210,8 +212,7 @@ function usePublishDetailPresentation(
     React.useLayoutEffect(() => {
         onPresentation({ items: [...tabs.map(tab => ({ id: tab.id, title: tab.label, sfSymbol: tab.sfSymbol,
             disabled: tab.disabled })), { id: 'more', title: t('common.more'), sfSymbol: 'ellipsis', action: true }],
-            selectedId: presentation.shown.some(item => item.id === activeId) ? activeId
-                : presentation.behindMore.some(item => item.id === activeId) ? 'more' : '', onPress: id => {
+            selectedId: activeId, onPress: id => {
                 if (id === 'more') presentation.openMore(); else onSelect(id);
             } });
     }, [tabs, activeId, presentation.openMore, onSelect, onPresentation]);

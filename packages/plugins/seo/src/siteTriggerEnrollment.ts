@@ -40,7 +40,7 @@ export async function prepareDeployWatcher(site: Site, context: PluginInvocation
 }
 
 async function addTrigger(kind: TriggerKind, site: Site, project: NonNullable<Site['workspaceTarget']>,
-    context: TriggerContext, cloud: boolean, getDeployWatcher: () => Promise<DeployWatcher>) {
+    context: TriggerContext, cloud: boolean, getDeployWatcher: () => Promise<DeployWatcher>, useBroker: boolean) {
     const { actions } = context.services;
     const { signal } = context;
     let input: AddTrigger;
@@ -83,7 +83,7 @@ async function addTrigger(kind: TriggerKind, site: Site, project: NonNullable<Si
             } },
             ...(cloud ? { cloudGrowth: { siteId: site.id, jobKind: 'gsc_sync' as const,
                 gscProperty: site.gscProperty!, connectedAccountId: site.gscConnectedAccountId!,
-                secret: requireCloudDailySyncSecret(site) } } : {}),
+                ...(useBroker ? {} : { secret: requireCloudDailySyncSecret(site) }) } } : {}),
             trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', scheduleExpr: null, timezone: null, everyMs: 86_400_000 } },
         };
     }
@@ -106,22 +106,22 @@ export async function prepareSiteRebind(input: ReturnType<typeof historyLocalInp
 }
 
 export async function enrollMovedSiteTriggers(row: Awaited<ReturnType<typeof readSite>>, context: PluginAccountActionContext,
-    placementKind: 'cloud' | 'machine', prepare: () => Promise<unknown>) {
+    placementKind: 'cloud' | 'machine', prepare: () => Promise<unknown>, useBroker: boolean) {
     const site = row.value;
     const watcher = wantsTrigger(site, 'deploy') && !site.workflowTriggers?.deploy
         ? deployWatcherResult.parse(await prepare()) : undefined;
     return updateSavedSiteTriggers(row, context, refs => enrollMissingSiteTriggers(site, refs, context, placementKind, async () => {
         if (!watcher) throw new PluginError({ code: 'seo_deploy_watcher_unavailable' });
         return watcher;
-    }));
+    }, useBroker));
 }
 
 export async function enrollMissingSiteTriggers(site: Site, refs: SiteTriggers, context: TriggerContext,
-    placementKind: 'cloud' | 'machine', getDeployWatcher: () => Promise<DeployWatcher>) {
+    placementKind: 'cloud' | 'machine', getDeployWatcher: () => Promise<DeployWatcher>, useBroker: boolean) {
     const project = triggerProject(site);
     const additions = triggerKinds.filter(kind => wantsTrigger(site, kind) && !refs[kind]);
     const outcomes = await Promise.allSettled(additions.map(async kind => {
-        refs[kind] = await addTrigger(kind, site, project, context, placementKind === 'cloud', getDeployWatcher);
+        refs[kind] = await addTrigger(kind, site, project, context, placementKind === 'cloud', getDeployWatcher, useBroker);
     }));
     for (const outcome of outcomes) {
         if (outcome.status === 'rejected') throw outcome.reason;

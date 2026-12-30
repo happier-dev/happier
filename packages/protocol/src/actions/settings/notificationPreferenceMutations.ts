@@ -1,9 +1,8 @@
-import { accountSettingsParse, AttentionDeliveryPolicyV1Schema, resolveAttentionDeliveryPolicyDecision, type AttentionDeliveryPolicyV1 } from '../../account/settings/accountSettings.js';
+import { accountSettingsParse, AttentionDeliveryPolicyV1Schema, type AttentionDeliveryPolicyV1 } from '../../account/settings/accountSettings.js';
 import { AttentionQuietHoursInputSchema, HAPPIER_NOTIFICATION_SOUNDS_BY_EVENT } from '../../account/settings/attentionDeliveryPolicy.js';
 import { resolveAttentionDeliveryPreviewBehavior, resolveAttentionNotificationSound } from '../../account/settings/attentionDeliveryPolicyDecision.js';
 import { PUSH_NOTIFICATION_SOUND_IDS } from '../../push/pushNotificationActions.js';
 import type { NotificationChannelConfigurationPatch } from '../notificationConfigurationActionFamily.js';
-import type { NotificationChannelRecordV1 } from '../../account/settings/notificationChannelRecordV1.js';
 import type { SettingDomainValueV1 } from './settingsOwnerActions.js';
 import type { PortableAccountSettingBindingV1 } from './accountSettingBindings.js';
 
@@ -91,27 +90,26 @@ export function accountNotificationEventSoundStorageBinding(event: NotificationS
 
 export function resolveNotificationQuietHoursTimezone(policy: AttentionDeliveryPolicyV1): string {
     const configured = policy.quietHours.timezone.trim();
-    if (configured && configured !== 'UTC') return configured;
+    // UTC is also the default; hours somebody saved make it their choice.
+    const established = policy.quietHours.enabled || policy.quietHours.windows.length > 0;
+    if (configured && (configured !== 'UTC' || established)) return configured;
     try { return Intl.DateTimeFormat().resolvedOptions().timeZone || configured || 'UTC'; }
     catch { return configured || 'UTC'; }
 }
 
-export function readAccountNotificationPreference(policy: AttentionDeliveryPolicyV1, id: AccountNotificationPreference,
-    builtin?: Extract<NotificationChannelRecordV1, { kind: 'expo_push' }> | null): string | boolean {
+export function readAccountNotificationPreference(policy: AttentionDeliveryPolicyV1, id: AccountNotificationPreference): string | boolean {
     const push = policy.channels.expo_push;
-    if (id === 'pushEnabled') return push.enabled !== false && (builtin === undefined || builtin?.enabled === true);
+    if (id === 'pushEnabled') return push.enabled !== false;
     if (id === 'mutePhoneWhenComputerFocused') return policy.mutePhoneWhenComputerFocused === true;
     if (id === 'encryptedContentOnly') return policy.privacy.encryptedContentOnly === true;
-    if (id === 'readyPreview') return push.previewBehavior !== 'status_only' && (builtin === undefined || builtin?.readyIncludeMessageText === true);
-    if (id === 'requestPreview') return (builtin === undefined || builtin?.requestIncludeMessageText === true) && ['permission_request', 'user_action_request'].every(event =>
-        resolveAttentionDeliveryPolicyDecision({ policy, event, channel: 'expo_push', now: new Date(0) }).previewBehavior === 'include_preview');
+    if (id === 'readyPreview') return resolveAttentionDeliveryPreviewBehavior({ policy, event: 'ready', channel: 'expo_push' }) === 'include_preview';
+    if (id === 'requestPreview') return ['permission_request', 'user_action_request'].every(event =>
+        resolveAttentionDeliveryPreviewBehavior({ policy, event, channel: 'expo_push' }) === 'include_preview');
     if (id === 'messageContent') return MESSAGE_CONTENT_CHANNELS.every(channel =>
         resolveAttentionDeliveryPreviewBehavior({ policy, event: 'notify_me', channel }) === 'include_preview');
     if (id === 'soundPreset') return readNotificationSoundPreset(policy);
     if (id === 'quietHours') return !policy.quietHours.enabled ? 'off' : isNightlyQuietHoursWindowSet(policy.quietHours.windows) ? 'nightly' : 'custom';
-    const topic = NOTIFICATION_TOPIC_PREFERENCES.find(([, event]) => event === id)?.[0];
-    return push.events[id].enabled !== false && policy.events[id].enabled !== false
-        && (builtin === undefined || topic === undefined || builtin?.topics[topic] === true);
+    return push.events[id].enabled !== false && policy.events[id].enabled !== false;
 }
 
 /** Screen intents and declaration CAS rebases apply the same coupled policy edit. */
@@ -144,7 +142,7 @@ export function updateAccountNotificationPreference(policy: AttentionDeliveryPol
         })),
     } });
     const nextPush = id === 'pushEnabled' ? { ...push, enabled: value }
-        : id === 'readyPreview' ? { ...push, previewBehavior }
+        : id === 'readyPreview' ? { ...push, events: { ...push.events, ready: { ...push.events.ready, previewBehavior } } }
         : id === 'requestPreview' ? { ...push, events: { ...push.events,
             permission_request: { ...push.events.permission_request, previewBehavior },
             user_action_request: { ...push.events.user_action_request, previewBehavior },
@@ -185,7 +183,9 @@ export function applyNotificationChannelPreferencePatchToRawSettings(raw: Readon
     const events = rawObject(policy.events);
     const pushEvents = rawObject(push.events);
     if (patch.enabled !== undefined) push.enabled = edited.channels.expo_push.enabled;
-    if (patch.readyIncludeMessageText !== undefined) push.previewBehavior = edited.channels.expo_push.previewBehavior;
+    if (patch.readyIncludeMessageText !== undefined) {
+        pushEvents.ready = { ...rawObject(pushEvents.ready), previewBehavior: edited.channels.expo_push.events.ready.previewBehavior };
+    }
     for (const [topic, event] of NOTIFICATION_TOPIC_PREFERENCES) {
         if (patch.topics?.[topic] === undefined) continue;
         events[event] = { ...rawObject(events[event]), enabled: edited.events[event].enabled };
@@ -196,7 +196,7 @@ export function applyNotificationChannelPreferencePatchToRawSettings(raw: Readon
     }
     const editsTopicPreference = NOTIFICATION_TOPIC_PREFERENCES.some(([topic]) => patch.topics?.[topic] !== undefined);
     if (editsTopicPreference) policy.events = events;
-    if (editsTopicPreference || patch.requestIncludeMessageText !== undefined) push.events = pushEvents;
+    if (editsTopicPreference || patch.readyIncludeMessageText !== undefined || patch.requestIncludeMessageText !== undefined) push.events = pushEvents;
     channels.expo_push = push;
     policy.channels = channels;
     return { ...raw, attentionDeliveryPolicyV1: policy };

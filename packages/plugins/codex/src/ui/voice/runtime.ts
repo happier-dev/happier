@@ -103,17 +103,9 @@ export function createCodexRealtimeVoiceProviderRuntime(): RealtimeVoiceProvider
     protocol,
     microphoneMode: 'host_webrtc',
     outputLevelMeter: 'unavailable',
-    async createConnection({ attemptId, media, signal, execution, ui }) {
+    async createConnection({ attemptId, media, execution, ui }) {
       if (execution.kind !== 'experimental_agent_session_realtime') {
         throw new Error('voice_agent_realtime_execution_authority_required');
-      }
-      const availability = await execution.agentSessionRealtime.inspect({ signal });
-      if (availability.status !== 'available') {
-        throw agentRealtimeError(
-          availability.reason,
-          `voice_agent_realtime_${availability.reason}:${availability.diagnostic.code}`,
-          availability.diagnostic,
-        );
       }
       const decoder = activeAttemptsById.get(attemptId)?.decoder ?? createCodexV3ControlDecoder({
         attemptId,

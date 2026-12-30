@@ -286,6 +286,24 @@ describe("Home settings owner", () => {
         expect(record.values).toEqual({ METRICS_PORT: 9191 });
     });
 
+    it("keeps reading and saving a Home's settings when its row still carries a retired key", async () => {
+        const owner = await createAccount("owner");
+        const stored = { METRICS_PORT: 9191, VOICE_MAX_MINUTES_PER_DAY: 45, HAPPIER_VOICE_PROVIDER_IDENTITY_BACKFILL_ENABLED: true };
+        await db.homeSettings.create({ data: { id: "home", revision: 1, values: stored } });
+
+        expect((await readHomeConfigEnv()).VOICE_MAX_MINUTES_PER_DAY).toBe("45");
+        const read = await inTx(async (tx) => await readHomeSettingsProjectionInTx(tx, { actorAccountId: owner }));
+        if (read.status !== "ok") throw new Error(read.status);
+        const values = Object.fromEntries(read.projection.entries.map((entry) => [entry.key, entry]));
+        expect(values.VOICE_MAX_MINUTES_PER_DAY).toMatchObject({ value: 45 });
+        expect(values.HAPPIER_VOICE_PROVIDER_IDENTITY_BACKFILL_ENABLED).toBeUndefined();
+
+        await expect(setHomeSettings({ actorAccountId: owner, write: { expectedRevision: 1, values: { VOICE_MAX_MINUTES_PER_DAY: 30 } } }))
+            .resolves.toMatchObject({ status: "applied" });
+        const record = await inTx(async (tx) => await readHomeSettingsInTx(tx));
+        expect(record.values).toEqual({ ...stored, VOICE_MAX_MINUTES_PER_DAY: 30 });
+    });
+
     it("projects the address the GitHub OAuth callback route answers at, and none without a public server URL", async () => {
         const admin = await createAccount("admin");
         const read = async () => {

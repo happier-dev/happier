@@ -95,10 +95,11 @@ export async function recoverPgliteFormatPublication(databaseDir: string): Promi
     throw new Error(`Cannot resolve the PGlite format at ${databaseDir}. Preserve both ${stage} and ${backup} for recovery.`);
 }
 
+/** `restore` returns an error to refuse the source. The database then stays as it was, and the caller gets that error. */
 export async function publishPgliteFormatUpgrade(
     databaseDir: string,
-    restore: (sourceCopy: string, restored: string) => Promise<void>,
-): Promise<void> {
+    restore: (sourceCopy: string, restored: string) => Promise<Error | void>,
+): Promise<Error | void> {
     if (await recoverPgliteFormatPublication(databaseDir) !== '17') return;
 
     const { backup, stage, restored } = formatPaths(databaseDir);
@@ -108,7 +109,11 @@ export async function publishPgliteFormatUpgrade(
         // Run the old engine against its own copy so failures preserve the original bytes.
         const source = join(stage, 'source');
         await cp(databaseDir, source, { recursive: true, errorOnExist: true, force: false });
-        await restore(source, restored);
+        const refusal = await restore(source, restored);
+        if (refusal) {
+            await removePathDurably(stage);
+            return refusal;
+        }
         if (await readPgliteFormat(restored) !== '19') throw new Error('The restored database has no PG19 data');
         await syncPersonalHomeTree(restored);
         await syncPersonalHomeParentDirectory(restored);

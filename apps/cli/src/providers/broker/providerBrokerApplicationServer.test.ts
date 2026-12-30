@@ -37,7 +37,9 @@ import { ProviderBrokerApplicationFailureError } from './providerBrokerApplicati
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { PROVIDER_BROKER_ACTION_EXECUTE_PATH_V3 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { requestThroughApplicationTarget } from './providerBroker.testkit';
+import { ANTHROPIC_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/claude/src/provider/contribution';
 import { CLIPROXYAPI_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/cliproxyapi/src/provider/contribution';
+import { OPENAI_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/openai-models/src/provider/contribution';
 import { OPENROUTER_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/openrouter/src/provider/contribution';
 import { VERCEL_AI_GATEWAY_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/vercel-ai-gateway/src/provider/contribution';
 
@@ -239,7 +241,8 @@ describe('Provider broker target application integration', () => {
   });
 
   it.each<{
-    contribution: typeof OPENROUTER_PROVIDER_CONTRIBUTION | typeof CLIPROXYAPI_PROVIDER_CONTRIBUTION | typeof VERCEL_AI_GATEWAY_PROVIDER_CONTRIBUTION;
+    contribution: typeof OPENROUTER_PROVIDER_CONTRIBUTION | typeof CLIPROXYAPI_PROVIDER_CONTRIBUTION | typeof VERCEL_AI_GATEWAY_PROVIDER_CONTRIBUTION
+      | typeof OPENAI_PROVIDER_CONTRIBUTION | typeof ANTHROPIC_PROVIDER_CONTRIBUTION;
     status: number;
     headers: Record<string, string>;
     visibleError: Record<string, unknown>;
@@ -279,24 +282,51 @@ describe('Provider broker target application integration', () => {
       visibleError: { type: 'quota_for_entity_exceeded', message: 'Current spend: $173.00, limit: $172.00' },
       hiddenError: { type: 'quota_for_entity_exceeded' },
     },
+    {
+      contribution: OPENAI_PROVIDER_CONTRIBUTION,
+      status: 429,
+      headers: { 'x-ratelimit-remaining-tokens': '0' },
+      visibleError: { type: 'tokens', code: 'rate_limit_exceeded',
+        message: 'Rate limit reached for gpt-5 in organization org-fixture on tokens per min: Limit 30000, Used 29000.' },
+      hiddenError: { type: 'tokens', code: 'rate_limit_exceeded' },
+    },
+    {
+      contribution: OPENAI_PROVIDER_CONTRIBUTION,
+      status: 429,
+      headers: { 'Retry-After': '8' },
+      visibleError: { type: 'insufficient_quota', code: 'insufficient_quota', message: 'You exceeded your current quota.' },
+      hiddenError: { type: 'insufficient_quota', code: 'insufficient_quota' },
+    },
+    {
+      contribution: ANTHROPIC_PROVIDER_CONTRIBUTION,
+      status: 429,
+      headers: { 'anthropic-ratelimit-tokens-remaining': '0' },
+      visibleError: { type: 'rate_limit_error',
+        message: 'This request would exceed the rate limit for your organization (org-fixture) of 30000 input tokens per minute.' },
+      hiddenError: { type: 'rate_limit_error' },
+    },
   ])('applies quota visibility to $contribution.id HTTP $status refusals', async ({ contribution, status, headers, visibleError, hiddenError }) => {
     const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection',
       connectionId: 'pc_source', connectionSecurityFingerprint: 'connection-security:v1:source', credentialSlotId: 'apiKey' });
     const definition = ProviderContributionV1Schema.parse(contribution);
-    const endpoint = definition.endpointTemplates.find(template => template.protocol === 'openai-chat')!;
+    const endpoint = definition.endpointTemplates.find(template => template.protocol === 'openai-chat') ?? definition.endpointTemplates[0]!;
     const providerPayload = { ...payload, application: { ...payload.application, endpointTemplateId: endpoint.id,
       implementationIdentity: { pluginId: `happier.provider.${definition.id}`, localId: definition.id } } };
     const requestPolicy = { resourceRevision: 7, sourceRevision: providerPayload.sourceRevision,
       application: providerPayload.application, source, policy: null,
       modelCatalog: { models: [{ id: 'gpt-5' }], resolveModel: (id: string) => ({ id: id }) } };
     let quotaVisible = true;
+    let streamed = false;
+    const failedEvent = (error: Record<string, unknown>) => JSON.stringify({ type: 'response.failed', response: { error } });
     const server = await startProviderBrokerApplicationServer({ handler: createProviderBrokerRequestHandler({
       shareAdmission: plainShareAdmission(), resolveRequestPolicy: async () => requestPolicy,
       createRequestId: () => 'broker-quota-visibility',
       admit: async () => ({ ok: true, sourceMemberKey: 'member', quotaVisible, access: {
         endpointUrl: () => 'http://127.0.0.1:43120/v1',
         quotaTelemetry: definition.quotaTelemetry,
-        request: async () => ({ ok: false, status, statusText: 'Provider refusal',
+        request: async () => streamed ? { ok: true, status: 200, statusText: 'OK',
+          headers: { 'content-type': 'text/event-stream' },
+          body: new Response(`data: ${failedEvent(visibleError)}\n\n`).body } : ({ ok: false, status, statusText: 'Provider refusal',
           headers: { ...headers, 'x-request-id': 'upstream-request', 'content-type': 'application/json' },
           body: new Response(JSON.stringify({ error: visibleError })).body }),
       } }),
@@ -319,6 +349,10 @@ describe('Provider broker target application integration', () => {
       expect(hidden).toContain(`HTTP/1.1 ${status}`);
       expect(hidden).toContain('x-request-id: upstream-request');
       expect(hidden).toContain(JSON.stringify({ error: hiddenError }));
+      streamed = true;
+      expect(await send()).toContain(failedEvent(hiddenError));
+      quotaVisible = true;
+      expect(await send()).toContain(failedEvent(visibleError));
     } finally { await server.close(); }
   });
 
@@ -375,6 +409,7 @@ describe('Provider broker target application integration', () => {
           authenticatedRemoteEndpointId: payload.initiator.endpointId,
           authority: signedAuthority(), expected: expectedBinding,
         }));
+        if (!payload.teamId) throw new Error('Expected an external API key bound to a Team');
         const binding = { v: 1, kind: 'external_api_key', teamId: payload.teamId, resourceId: payload.resourceId,
           requestId: 'external-request', brokerPlacementFingerprint: payload.brokerPlacementFingerprint,
           externalApiKeyId: '550e8400-e29b-41d4-a716-446655440000',

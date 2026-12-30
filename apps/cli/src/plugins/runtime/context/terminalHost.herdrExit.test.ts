@@ -70,7 +70,7 @@ describe('independent Herdr host exit observation', () => {
                     // Real provider startup is complete before controlling only the
                     // observation timer; socket and process I/O remain real.
                     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-                    subscription = await host.subscribeExit!(handle, exit => exits.push(exit));
+                    subscription = await host.subscribeExit!(handle, exit => { exits.push(exit); });
                     expect(subscription).not.toBeNull();
                     await vi.waitFor(() => expect(api.requests.some(request => request.method === 'pane.process_info')).toBe(true));
 
@@ -162,7 +162,7 @@ describe('independent Herdr host exit observation', () => {
             try {
                 vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
                 for (let index = 0; index < 2; index++) {
-                    const subscription = await host.subscribeExit!(handle, exit => exits.push(exit));
+                    const subscription = await host.subscribeExit!(handle, exit => { exits.push(exit); });
                     expect(subscription).not.toBeNull();
                     subscriptions.push(subscription!);
                 }
@@ -177,7 +177,7 @@ describe('independent Herdr host exit observation', () => {
                 expect(queryCount()).toBe(3);
                 expect(exits).toEqual([]);
 
-                const restarted = await host.subscribeExit!(handle, exit => exits.push(exit));
+                const restarted = await host.subscribeExit!(handle, exit => { exits.push(exit); });
                 subscriptions.push(restarted!);
                 await vi.waitFor(() => expect(queryCount()).toBe(4));
                 await host.dispose(handle, { kind: 'destroy_owned_host', reason: 'session_closed' });

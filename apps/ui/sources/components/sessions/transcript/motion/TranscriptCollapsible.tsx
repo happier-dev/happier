@@ -12,8 +12,9 @@ const COLLAPSED_IDLE_STYLE = {
     opacity: 0,
 };
 
+// Not clipped, so that what stands in it can stay in view while the chat scrolls (a waiting plan's answers).
 const EXPANDED_IDLE_STYLE = {
-    overflow: 'hidden' as const,
+    overflow: 'visible' as const,
     maxHeight: undefined,
     opacity: 1,
 };

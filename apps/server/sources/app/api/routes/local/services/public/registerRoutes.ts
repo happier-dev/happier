@@ -26,7 +26,7 @@ import { scopedLocalServiceViewerTokenCookie } from '@/app/local/services/viewer
 import { resolveLocalServiceTemporaryPreviewTtlMs } from '@/app/local/services/public/policy';
 import { readLocalServicePublicStatus } from './status';
 import { LOCAL_SERVICE_APPLICATION_HTTP_METHODS } from '../hostRoutes';
-import { localServiceHostRedirectLocation, readLocalServiceRequestHostname, resolveLocalServiceExternalProtocol } from '@/app/local/services/preview/origin';
+import { isLocalServiceHttpRequestOriginAdmitted, localServiceHostRedirectLocation, readLocalServiceRequestHostname, resolveLocalServiceExternalProtocol } from '@/app/local/services/preview/origin';
 import { readLocalServicePublicClientKey } from "@/app/local/services/public/accessAuthorization";
 import {
     createPublicExposureObservabilityEmitter,
@@ -417,10 +417,6 @@ async function handleGetStatus(
     reply: RouteReply,
     options: RegisterLocalServicePublicRoutesOptions,
 ): Promise<void> {
-    if (!await isPublicPreviewFeatureEnabled(options, request)) {
-        sendFeatureDisabled(reply);
-        return;
-    }
     if (!options.getStatus) {
         sendError(reply, 503, "public_preview_status_unavailable", "public_status_unavailable");
         return;
@@ -590,10 +586,6 @@ async function handleRevokeExposure(
     reply: RouteReply,
     options: RegisterLocalServicePublicRoutesOptions,
 ): Promise<void> {
-    if (!await isPublicPreviewFeatureEnabled(options, request)) {
-        sendFeatureDisabled(reply);
-        return;
-    }
 
     const exposureId = readExposureId(request);
     if (!exposureId) {
@@ -647,10 +639,6 @@ async function handleAdmitViewer(
     reply: RouteReply,
     options: RegisterLocalServicePublicRoutesOptions,
 ): Promise<void> {
-    if (!await isPublicPreviewFeatureEnabled(options, request)) {
-        sendFeatureDisabled(reply);
-        return;
-    }
     const exposureId = readExposureId(request);
     const viewerAccountId = readString(request.userId);
     if (!exposureId || !viewerAccountId) {
@@ -741,6 +729,10 @@ export async function handleLocalServicePublicHttpRequest(
     });
     if (!access.ok) {
         refuseGuest(request, reply, access.reasonCode === "exposure_not_found" ? 404 : 403, access.reasonCode);
+        return undefined;
+    }
+    if (!isLocalServiceHttpRequestOriginAdmitted(request.method, request.headers)) {
+        refuseGuest(request, reply, 403, "cross_origin_request");
         return undefined;
     }
 

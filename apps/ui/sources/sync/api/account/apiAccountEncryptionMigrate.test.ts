@@ -12,6 +12,7 @@ let cacheRevision: number;
 import {
   AccountEncryptionMigrateRequestSchema,
   migrateAccountEncryptionMode,
+  readAccountEncryptionMigrationPluginDataInventory,
 } from './apiAccountEncryptionMigrate';
 
 const EMPTY_STORAGE_DIRECTIVES = {
@@ -66,15 +67,39 @@ describe('migrateAccountEncryptionMode', () => {
   it.each([
     { status: 400, body: { error: 'invalid-params', reason: 'migration_inventory_changed' },
       code: 'migration_inventory_changed', messageKey: 'settingsAccount.encryptionInventoryChanged' },
+    { status: 400, body: { error: 'invalid-params', reason: 'broker_operation_unavailable' },
+      code: 'broker_operation_unavailable', messageKey: 'settingsAccount.encryptionCloudItemsBlock' },
+    { status: 413, body: { error: 'migration_too_large' }, code: 'migration_too_large', messageKey: 'settingsAccount.encryptionRequestTooLarge' },
+    { status: 400, body: { error: 'pets_not_empty' }, code: 'pets_not_empty', messageKey: 'settingsAccount.encryptionPetBlocks' },
     { status: 400, body: { error: 'artifacts_not_empty' }, code: 'artifacts_not_empty', messageKey: 'settingsAccount.encryptionInventoryChanged' },
     { status: 403, body: { error: 'e2ee-required' }, code: 'e2ee-required', messageKey: 'settingsAccount.encryptionRequiredByHome' },
     { status: 403, body: { error: 'plaintext-only' }, code: 'plaintext-only', messageKey: 'settingsAccount.encryptionPlainOnlyHome' },
-    { status: 400, body: { error: 'plugin_collections_not_empty' }, code: 'plugin_collections_not_empty', messageKey: 'settingsAccount.encryptionPluginDataBlocks' },
+    { status: 400, body: { error: 'plugin_webhooks_pending' }, code: 'plugin_webhooks_pending', messageKey: 'settingsAccount.encryptionPluginWebhooksPending' },
   ] as const)('presents the typed $code refusal without losing its code or status', async ({ status, body, code, messageKey }) => {
-    fetchBoundary.mockResolvedValueOnce(jsonResponse(body, status));
+    const response = jsonResponse(body, status);
+    response.headers.set('x-request-id', 'migration-request');
+    fetchBoundary.mockResolvedValueOnce(response);
     await expect(migrateAccountEncryptionMode({ token: 't' }, PLAIN_REQUEST, { retry: 'none' }))
       .rejects.toSatisfy((error: unknown) => error instanceof HappyError && error.code === code
-        && error.status === status && error.message === t(messageKey));
+        && error.status === status && error.message === t(messageKey) && error.requestId === 'migration-request');
+  });
+
+  it('reads both plugin inventories and refuses a malformed Home response', async () => {
+    const { createServerFetchForActiveServer } = await import('@/sync/http/client');
+    const settings = { pluginId: 'example.absent-plugin', revision: 1, envelope: { t: 'plain', v: { v: 1, values: { enabled: false } } } };
+    fetchBoundary.mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption/migrate/plugin-records/inventory') {
+        return jsonResponse({ settings: [settings], storage: [] });
+      }
+      if (path === '/v1/account/encryption/migrate/collections/inventory') return jsonResponse({ items: [] });
+      return jsonResponse({}, 404);
+    });
+    const read = () => readAccountEncryptionMigrationPluginDataInventory(createServerFetchForActiveServer());
+    await expect(read()).resolves.toEqual({ pluginRecords: { settings: [settings], storage: [] }, collections: [] });
+
+    fetchBoundary.mockImplementation(async () => jsonResponse({ items: 'invalid' }));
+    await expect(read()).rejects.toThrow();
   });
 
   it('retains committed authoring-memory rows through the canonical migration response adapter', async () => {

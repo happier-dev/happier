@@ -1,0 +1,71 @@
+import type { SessionStartProvenanceV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
+
+import { t } from '@/text';
+
+import type { StartAsFact } from './startAsPickerTypes';
+
+/** Where a start value comes from, in words. Null when nobody decided it or nothing recorded it. */
+function describeSessionStartSource(source: SessionStartProvenanceV1['target'] | undefined, presetName: string | null): string | null {
+    switch (source) {
+        case 'composer':
+        case 'request':
+        case 'explicit':
+            return t('newSession.startAs.source.yours');
+        case 'member':
+            return t('newSession.startAs.source.yourUsual');
+        case 'account':
+            return t('newSession.startAs.source.yourDefault');
+        case 'preset':
+            return presetName ? t('newSession.startAs.source.named', { name: presetName }) : t('newSession.startAs.source.preset');
+        case 'project':
+        case 'personal-project':
+            return t('newSession.startAs.source.project');
+        case 'team':
+            return t('newSession.startAs.source.team');
+        case 'group':
+            return t('newSession.startAs.source.group');
+        case 'machine':
+            return t('newSession.startAs.source.machine');
+        case 'home':
+            return t('newSession.startAs.source.home');
+        case 'policy':
+            return t('newSession.startAs.source.policy');
+        case 'role':
+            return t('newSession.startAs.source.role');
+        case 'row':
+        case 'crew-row':
+            return t('newSession.startAs.source.crew');
+        case 'parent':
+            return t('newSession.startAs.source.parent');
+        case 'step':
+        case 'workflow':
+            return t('newSession.startAs.source.workflow');
+        case 'automation':
+            return t('newSession.startAs.source.automation');
+        case 'bot':
+            return t('newSession.startAs.source.bot');
+        default:
+            return null;
+    }
+}
+
+/**
+ * The lines of a start, the same before it (Start as details) and after it (Session info): each value it applies and
+ * where that came from. A start without recorded sources keeps its values and says nothing more.
+ */
+export function buildSessionStartFacts(
+    values: Readonly<Partial<Record<'agent' | 'model' | 'permission' | 'machine', string | null>> & { folder?: Pick<StartAsFact, 'value' | 'full'> | null }>,
+    provenance: SessionStartProvenanceV1 | null | undefined,
+    presetName: string | null,
+): StartAsFact[] {
+    const fact = (id: string, label: string, value: string | null | undefined, source: SessionStartProvenanceV1['target'] | undefined): StartAsFact[] =>
+        value ? [{ id, label, value, source: describeSessionStartSource(source, presetName) ?? undefined }] : [];
+    return [
+        ...fact('agent', t('newSession.startAs.agent'), values.agent, provenance?.target),
+        ...fact('model', t('newSession.startAs.model'), values.model, provenance?.model),
+        ...fact('permission', t('newSession.startAs.permission'), values.permission, provenance?.permission),
+        ...fact('machine', t('newSession.startAs.machine'), values.machine, provenance?.placement),
+        ...fact('folder', t('newSession.wizardSection.folder'), values.folder?.value, provenance?.directory)
+            .map((line) => ({ ...line, full: values.folder?.full })),
+    ];
+}

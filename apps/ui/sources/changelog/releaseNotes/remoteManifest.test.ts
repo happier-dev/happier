@@ -1,11 +1,42 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { act } from 'react-test-renderer';
+import Constants from 'expo-constants';
+import { renderHook, standardCleanup } from '@/dev/testkit';
+import { resolveStoryDeckImageSources } from '@/components/ui/storyDeck/StoryDeckMediaSources';
+
+import { resolveReleaseNotesLaunchOutcome } from './launchPolicy';
+import { useReleaseNotesUnread } from './useReleaseNotesUnread';
 import { commitRemoteAssetIndex, getAssetIndex, resetAssetIndexForTests } from './assetIndex';
 import { resolveAssetUrl } from './assetUrlResolver';
 import { commitRemoteManifest, getActiveManifest, resetManifestRuntimeCacheForTests } from './manifestRuntime';
 import { parseReleaseNotesAssetIndex, parseReleaseNotesManifest } from './schema';
 import { resetRemoteManifestForTests, revalidateRemoteManifest } from './remoteManifest';
 import * as releaseNotesStorage from './storage';
+
+vi.mock('expo-constants', () => ({ default: { expoConfig: { version: '0.0.0' } } }));
+vi.mock('./manifest.generated.json', () => ({ default: {
+    schemaVersion: 'v1', latestReleaseId: 'v9.9.9', generatedAt: '2026-05-10',
+    assetBaseUrl: 'https://bundled.example/releases/',
+    releases: [{
+        releaseId: 'v9.9.9', versionLabel: 'v9.9.9', publishedAt: '2026-05-10',
+        titleKey: 'releaseNotes.v9.title',
+        cards: [{
+            kind: 'image', titleKey: 'releaseNotes.v9.card.title', bodyKey: 'releaseNotes.v9.card.body',
+            media: { key: 'v9.9.9/hero.webp', altKey: 'releaseNotes.v9.card.alt' },
+        }],
+    }],
+} }));
+vi.mock('./asset-index.generated.json', () => ({ default: {
+    schemaVersion: 'v1', generatedAt: '2026-05-10', assetsBaseUrl: 'https://bundled.example/releases/',
+    assets: {
+        'v9.9.9/hero.webp': {
+            assetKey: 'v9.9.9/hero.webp', releaseId: 'v9.9.9', path: 'v9.9.9/hero.webp',
+            fileName: 'release-notes__v9.9.9__hero.webp', sha256: 'bundled12345',
+            contentType: 'image/webp', sizeBytes: 123,
+        },
+    },
+} }));
 
 function responseWithText(body: string, ok = true): Response {
     return new Response(body, { status: ok ? 200 : 503 });
@@ -71,11 +102,15 @@ describe('revalidateRemoteManifest', () => {
         resetManifestRuntimeCacheForTests();
         resetAssetIndexForTests();
         resetRemoteManifestForTests();
+        (Constants as { expoConfig: { version: string } }).expoConfig.version = '0.0.0';
     });
 
     afterEach(() => {
+        standardCleanup();
+        releaseNotesStorage.clearLastSeenReleaseId();
         vi.restoreAllMocks();
         vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
         releaseNotesStorage.clearCachedManifest();
         releaseNotesStorage.clearCachedAssetIndex();
         resetManifestRuntimeCacheForTests();
@@ -121,6 +156,52 @@ describe('revalidateRemoteManifest', () => {
         expect(resolved?.primary.uri).toBe(
             'https://cdn.example/releases/release-notes__v0.0.0__hero.webp?v=feedfacecafe',
         );
+    });
+
+    it('resolves an admitted relative hero key to the pipeline file through the deck', async () => {
+        (Constants as { expoConfig: { version: string } }).expoConfig.version = '9.9.9';
+        vi.stubGlobal('fetch', vi.fn(async (url: string) => (
+            String(url).includes('release-notes__assets-index.json')
+                ? responseWithText(validAssetIndex.replaceAll('v0.0.0', 'v9.9.9'))
+                : responseWithText(validManifest.replaceAll('v0.0.0', 'v9.9.9').replace('v9.9.9/hero.webp', 'hero.webp'))
+        )));
+        const result = await revalidateRemoteManifest();
+        expect(result.manifest.committed).toBe(true);
+        const card = getActiveManifest()?.releases[0]?.cards[0];
+        expect(card?.kind).toBe('image');
+        expect(resolveStoryDeckImageSources(card?.kind === 'image' ? card.media : null).primarySource)
+            .toMatchObject({ uri: 'https://cdn.example/releases/release-notes__v9.9.9__hero.webp?v=feedfacecafe' });
+    });
+
+    it('keeps the unread installed story and its bundle assets when a remote pair lags', async () => {
+        (Constants as { expoConfig: { version: string } }).expoConfig.version = '9.9.9';
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_ALLOW', 'app.ui.releaseNotes');
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY', '');
+        releaseNotesStorage.setLastSeenReleaseId('v0.0.0');
+        const badge = await renderHook(useReleaseNotesUnread);
+        const expectInstalledStory = () => {
+            const outcome = resolveReleaseNotesLaunchOutcome();
+            expect(outcome).toMatchObject({ kind: 'open-story', release: { releaseId: 'v9.9.9' } });
+            expect(badge.getCurrent().hasUnread).toBe(true);
+            const card = outcome.kind === 'open-story' ? outcome.release.cards[0] : null;
+            expect(resolveStoryDeckImageSources(card?.kind === 'image' ? card.media : null).primarySource)
+                .toMatchObject({ uri: 'https://bundled.example/releases/release-notes__v9.9.9__hero.webp?v=bundled12345' });
+        };
+        expectInstalledStory();
+
+        vi.stubGlobal('fetch', vi.fn(async (url: string) => (
+            String(url).includes('release-notes__assets-index.json')
+                ? responseWithText(validAssetIndex)
+                : responseWithText(validManifest)
+        )));
+        await act(async () => { await revalidateRemoteManifest(); });
+        expectInstalledStory();
+
+        resetManifestRuntimeCacheForTests();
+        resetAssetIndexForTests();
+        expectInstalledStory();
+        const reopenedBadge = await renderHook(useReleaseNotesUnread);
+        expect(reopenedBadge.getCurrent().hasUnread).toBe(true);
     });
 
     it('does not activate a remote manifest without its matching asset index', async () => {

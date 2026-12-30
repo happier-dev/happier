@@ -10,6 +10,7 @@ export const GithubOverviewRepositoryIdsV1Schema = defineProtocolObject({
 
 export const GithubOverviewTargetResultV1Schema = defineTriageValueResultV1(defineProtocolObject({
     repository: ScmHostingRepositoryIdentityV1ProtocolSchema,
+    canonicalRepository: ScmHostingRepositoryIdentityV1ProtocolSchema.optional(),
     branch: defineProtocolString({ minLength: 1 }),
     headSha: GithubWorkflowShaV1Schema,
     repositoryIds: GithubOverviewRepositoryIdsV1Schema.optional(),

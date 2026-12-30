@@ -37,6 +37,7 @@ import { inTx } from '@/storage/inTx';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { runWithServerHttpBaseUrl } from '../../../../../cli/src/api/client/serverHttpBaseUrl';
+import { updatePendingQueueV2RequestedAction } from '../../../../../cli/src/api/session/pendingQueueV2Transport';
 import { encodeBase64, encrypt } from '../../../../../cli/src/api/encryption';
 import { createPendingResetStartRecoveryPorts } from '../../../../../cli/src/daemon/connectedServices/usageLimitRecovery/createPendingResetStartRecoveryPorts';
 import { UsageLimitRecoveryScheduler } from '../../../../../cli/src/daemon/connectedServices/usageLimitRecovery/UsageLimitRecoveryScheduler';
@@ -102,7 +103,7 @@ describe("Send at reset in a Session on another person's computer", () => {
     }
 
     /** A person who may use a friend's computer, their Session there and one usage window that is used up. */
-    async function createHold(mode: 'e2ee' | 'plain', resetAtMs: number) {
+    async function createHold(mode: 'e2ee' | 'plain', resetAtMs: number, existingInput = true) {
         const encryption = { type: 'legacy' as const, secret: new Uint8Array(randomBytes(32)) };
         const guest = await db.account.create({ data: mode === 'plain' ? { publicKey: randomUUID(), encryptionMode: 'plain' } : { encryptionMode: 'e2ee',
             ...createSignedAccountContentBinding(tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(encryption.secret)).publicKey) } });
@@ -140,8 +141,10 @@ describe("Send at reset in a Session on another person's computer", () => {
         const localId = randomUUID();
         const content = mode === 'plain' ? { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'go on' } } } : { t: 'encrypted' as const, c: 'opaque' };
         const authentication = createPresentUserSessionAccessAuthentication();
-        expect(await enqueuePendingMessage({ actorUserId: guest.id, authentication, sessionId: session.id,
-            localId, messageRole: 'user', targetMachineId: machine.id, requestedAction: { v: 1, kind: 'enqueue' }, content })).toMatchObject({ ok: true });
+        if (existingInput) {
+            expect(await enqueuePendingMessage({ actorUserId: guest.id, authentication, sessionId: session.id,
+                localId, messageRole: 'user', targetMachineId: machine.id, requestedAction: { v: 1, kind: 'enqueue' }, content })).toMatchObject({ ok: true });
+        }
         const press = () => runWithServerHttpBaseUrl(origin, () => createCliActionDeps({ token: guestToken,
             credentials: { token: guestToken, encryption: mode === 'plain' ? null : encryption },
             sessionId: session.id, mode: 'plain', ctx: null }).sessionPendingResetStartSet!({ sessionId: session.id, localId, reset,
@@ -174,12 +177,49 @@ describe("Send at reset in a Session on another person's computer", () => {
                 } }) });
             return { scheduler, readTimed, call };
         };
-        return { guest, friend, machine, session, reset, localId, content, authentication, press, cancel, startComputer, errors, released,
+        return { guest, friend, machine, session, reset, localId, content, authentication, guestToken, keys, press, cancel, startComputer, errors, released,
             hold: { sessionId: session.id, localId, resetAtMs }, readRow: () => db.sessionPendingMessage.findUnique({
                 where: { sessionId_localId: { sessionId: session.id, localId } }, select: { status: true, requestedAction: true } }) };
     }
 
     const done = JSON.stringify({ v: 1, ok: true, didUpdate: true });
+
+    it.each([
+        { timing: true, automated: false },
+        { timing: false, automated: true },
+        { timing: true, automated: true },
+    ])('queues one new hold from the signed CLI POST (timing=$timing, automated=$automated)', async ({ timing, automated }) => {
+        const now = Date.now();
+        const fixture = await createHold('plain', now + 60_000, false);
+        const { session, localId, content, machine, guestToken, keys, readRow } = fixture;
+        const reset = { ...fixture.reset, resetAtMs: fixture.hold.resetAtMs };
+        const actionId = 'session.pending.resetStart.set';
+        const target = { kind: 'machine' as const, machineId: machine.id };
+        const requestId = randomUUID();
+        const initialInput = { content, targetMachineId: machine.id,
+            ...(timing ? { usageTimingV1: { v: 1 as const, minMs: now, maxMs: now } } : {}) };
+        const issued = await send(guestToken, `/v1/actions/${actionId}/execution-authorization`, {
+            v: 1, machineId: machine.id, envelope: { v: 1, requestId, target, input: { sessionId: session.id, localId, reset, initialInput } },
+        });
+        const signed = ExternalActionExecutionAuthorizationV1Schema.parse(issued);
+        const requestedAction = { v: 1 as const, kind: 'reset_start' as const, reset };
+        const post = () => runWithServerHttpBaseUrl(origin, () => updatePendingQueueV2RequestedAction({
+            token: '', sessionId: session.id, localId, requestedAction, initialInput,
+            executionAuthority: automated ? 'account_automation' : 'present_user',
+            resolveAuthorizationHeaders: ({ method, path, body }) => ({
+                [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: signed.token,
+                [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                    authorizationToken: signed.token, effectActionId: actionId, target, installationId: machine.installationId!,
+                    requestId, method, path, body, privateKey: keys.secretKey,
+                }),
+            }),
+        }));
+        await expect(post()).resolves.toMatchObject({ didUpdate: true });
+        expect(await readRow()).toMatchObject({ status: 'queued', requestedAction: { kind: 'reset_start' } });
+        expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(1);
+    });
 
     it.each([
         { whose: "an encrypted person's", mode: 'e2ee' },

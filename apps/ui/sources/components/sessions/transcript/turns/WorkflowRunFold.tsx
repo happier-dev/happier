@@ -26,7 +26,6 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import { t } from '@/text';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
-import { useWorkflowsAvailability } from '@/components/workflows/gating/workflowsAvailability';
 import { WorkflowRunFoldHeader } from '@/components/workflows/presentation/WorkflowRunFoldHeader';
 import {
   describeReviewAndConvergeRound,
@@ -41,22 +40,16 @@ import {
   useSessionManagedWorkflowRunFlowRead,
   type SessionManagedWorkflowRunFlow,
 } from '@/components/workflows/run/useContextManagedWorkflowRuns';
+import { useOpenedWorkflowRunRow } from '@/components/workflows/run/useOpenedWorkflowRunRow';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readWorkflowRunInvocationProgress } from '@/sync/domains/workflows/workflowInvocationReads';
-import { workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
-import { publishOpenedWorkflowRunDetail } from '@/sync/engine/workflows/refreshWorkflowRun';
-import {
-  useActiveServerAccountScope,
-  useActiveServerAccountScopeLifetime,
-  useWorkflowRun,
-} from '@/sync/store/hooks';
+import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
+import { findLast } from '@/utils/findLast';
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
 
 import { useTranscriptRowLayoutMutation } from '../measurement/TranscriptRowLayoutMutationContext';
@@ -64,77 +57,28 @@ import { useSessionTranscriptSource } from '../source/SessionTranscriptSourceCon
 import { useTranscriptWorkflowRunAnswer } from '../source/TranscriptWorkflowRunAnswer';
 import type { WorkflowOriginRunFold } from '../turnGrouping/workflowTranscriptTurns';
 
-type RunRow = ReturnType<typeof useWorkflowRun>;
-
-/**
- * The exact Run behind a fold, read through the one Account-scoped Run row owner.
- *
- * The accepted source, inputs and recorded result are frozen once the Run settles, so a mounted fold
- * opens the Run once and once more when its change-stream summary turns terminal; the store keeps the
- * body for every other surface. Static, public or another Home's transcripts read nothing private.
- */
-function useTriggerRunRow(
-  runId: string,
-  serverId: string | null | undefined,
-): Readonly<{ row: RunRow; scope: ServerAccountScope | null; loading: boolean }> {
+/** The exact Run behind a fold. Static, public or another Home's transcripts read nothing private. */
+function useTriggerRunRow(runId: string, serverId: string | null | undefined): ReturnType<typeof useOpenedWorkflowRunRow> {
   const source = useSessionTranscriptSource();
-  const activeScope = useActiveServerAccountScope();
-  const workflowsAvailable = useWorkflowsAvailability().available;
-  const readable =
-    source.kind === 'app' &&
-    workflowsAvailable &&
-    activeScope !== null &&
-    typeof serverId === 'string' &&
-    areServerProfileIdentifiersEquivalent(activeScope.serverId, serverId);
-  const row = useWorkflowRun(readable ? runId : null);
-  const [unreadable, setUnreadable] = React.useState<Readonly<{ runId: string; scope: ServerAccountScope }> | null>(null);
-  const summaryTerminal = row?.summary
-    ? isTerminalWorkflowRunState(row.summary.state)
-    : false;
-  const detailCurrent =
-    row?.detail !== undefined &&
-    (!summaryTerminal || isTerminalWorkflowRunState(row.detail.run.state));
-  React.useEffect(() => {
-    if (!readable || detailCurrent) return;
-    const lifetime = captureActiveServerAccountScopeLifetime();
-    if (lifetime === null) return;
-    const controller = new AbortController();
-    const retirement = lifetime.onRetire(() => controller.abort());
-    void workflowRunDetailActions.getRun(runId, controller.signal).then(
-      (detail) => {
-        if (controller.signal.aborted || !lifetime.isCurrent()) return;
-        publishOpenedWorkflowRunDetail(detail, lifetime.scope);
-      },
-      () => {
-        if (!controller.signal.aborted && lifetime.isCurrent()) setUnreadable({ runId, scope: activeScope });
-      },
-    );
-    return () => {
-      retirement.dispose();
-      controller.abort();
-    };
-  }, [activeScope, detailCurrent, readable, runId, summaryTerminal]);
-  const loading = readable && row?.detail === undefined
-    && (unreadable?.runId !== runId || unreadable.scope !== activeScope);
-  return { row: readable ? row : null, scope: readable ? activeScope : null, loading };
+  return useOpenedWorkflowRunRow(source.kind === 'app' ? runId : null, serverId);
 }
 
 /**
  * Whether Keep going's second opinion disagreed (08 §3.1): the branch its own condition recorded. The step
- * index names the condition but not the branch, so its content is opened. Null until it is read.
+ * index names the condition but not the branch, so its content is opened. Null until it is read. A Goal that
+ * changed while the opinion was written refuses to be completed: then the first step of the other branch failed.
  */
 const SecondOpinionOutcome = React.memo(function SecondOpinionOutcome(
   props: Readonly<{
     runId: string;
     serverId: string | null;
-    children: (disagreed: boolean | null) => React.ReactNode;
+    children: (disagreed: boolean | null, completionRefused: boolean) => React.ReactNode;
   }>,
 ) {
   const flow = useSessionManagedWorkflowRunFlow(props.runId, props.serverId);
   const lifetime = useActiveServerAccountScopeLifetime();
   const { runId } = props;
-  const decisionId = flow?.runStates.get('second-opinion-disagreed')
-    ?.find((state) => state.lifecycle === 'completed')?.invocationId;
+  const decisionId = findLast(flow?.runStates.get('second-opinion-disagreed') ?? [], (state) => state.lifecycle === 'completed')?.invocationId;
   const storeKey = lifetime === null ? null : workflowRunStoreKey(runId, lifetime.scope);
   const subscription = React.useMemo(
     () => storeKey === null ? undefined : { workflowRunInvocationsByRunId: [storeKey] as const },
@@ -153,8 +97,11 @@ const SecondOpinionOutcome = React.memo(function SecondOpinionOutcome(
       signal: controller.signal }).catch(() => undefined);
     return () => controller.abort();
   }, [decisionId, lifetime, runId, selected]);
+  const completionRefused = useStorage((state) => storeKey !== null && selected === 'otherwise'
+    && Object.values(state.workflowRunInvocationsByRunId[storeKey]?.factsById ?? {}).some((row) =>
+      row.parentRecordId === decisionId && row.memberOrdinal === '0' && row.lifecycle === 'failed'), subscription);
   const disagreed = selected === null ? null : selected === 'then';
-  return <>{props.children(disagreed)}</>;
+  return <>{props.children(disagreed, completionRefused)}</>;
 });
 
 export const WorkflowRunFold = React.memo(function WorkflowRunFold(
@@ -203,7 +150,7 @@ export const WorkflowRunFold = React.memo(function WorkflowRunFold(
     ? readWorkflowFinalLoopOutcome(result)
     : null;
   const probeSecondOpinion = outcome?.kind === 'stop_condition' && outcome.arm === 0;
-  const renderHeader = (secondOpinionDisagreed: boolean | null) => {
+  const renderHeader = (secondOpinionDisagreed: boolean | null, completionRefused = false) => {
     const presentation = describeWorkflowTriggerRunFold({
       catalogRef,
       workflowTitle:
@@ -212,12 +159,14 @@ export const WorkflowRunFold = React.memo(function WorkflowRunFold(
       run: summary
         ? {
             state: summary.state,
+            errorCode: summary.errorCode,
             workflowCustodyState: summary.workflowCustodyState,
           }
         : null,
       result,
       inputs: inputs ?? null,
       secondOpinionDisagreed,
+      completionRefused,
       trigger:
         summary?.origin.kind === 'automation' ? summary.origin.cause : null,
     });
@@ -413,9 +362,16 @@ function StopReviewingAction(props: Readonly<{
   });
   if (controls.cancelRequested) return null;
   return (
-    <RoundButton testID={props.testID} size="small" display="inverted" title={t('workflows.transcriptCard.stopReviewing')}
-      loading={controls.pendingControl === 'cancel'} disabled={controls.pendingControl !== null}
-      onPress={() => void controls.submitControl('cancel')} />
+    <>
+      <RoundButton testID={props.testID} size="small" display="inverted" title={t('workflows.transcriptCard.stopReviewing')}
+        loading={controls.pendingControl === 'cancel'} disabled={controls.pendingControl !== null}
+        onPress={() => void controls.submitControl('cancel')} />
+      {controls.controlError ? <SurfaceStateCard
+        testID={`${props.testID}-control-error`} size="line" kind="error"
+        accessibilitySemantics={controls.controlError.accessibilitySemantics}
+        title={controls.controlError.title} reason={controls.controlError.message}
+      /> : null}
+    </>
   );
 }
 

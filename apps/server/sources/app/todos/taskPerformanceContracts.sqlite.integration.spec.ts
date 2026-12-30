@@ -3,12 +3,17 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { executeInternalTaskAction, type TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { observePrismaReads } from '@/testkit/observePrismaReads';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { taskRoutes } from '@/app/api/routes/todos/taskRoutes';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { admitTeamMemberInTx } from '@/app/teams/memberships/membershipService';
@@ -36,12 +41,142 @@ describe('Task server performance cost contracts (R2-BE-1, R2-BE-2, R2-BE-3)', (
         harness = await createLightSqliteHarness({
             tempDirPrefix: 'happier-task-perf-contracts-',
             initAuth: false,
+            initEncrypt: true,
             env: { HAPPIER_FEATURE_TEAMS__ENABLED: '1' },
         });
     }, 180_000);
 
     afterAll(async () => {
         if (harness) await harness.close();
+    });
+
+    it.each(['unshared', 'viewer'] as const)('gives a Task through Share then Ask, and retires the title-free Inbox entry (%s)', async startingAccess => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const person = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const editor = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(owner.id, [person.id, editor.id]);
+        const taskId = randomUUID();
+        const content = { t: 'plain', v: { id: taskId, title: 'Private task', done: false, createdAt: 1, updatedAt: 1 } };
+        await db.userKVStore.create({ data: { accountId: owner.id, key: `todo.${taskId}`, version: 3,
+            value: new TextEncoder().encode(JSON.stringify(content)) } });
+        const notices = (accountId: string) => db.artifact.findMany({ where: { accountId, deletedAt: null },
+            select: { id: true } });
+        await withAuthenticatedTestApp(app => { taskRoutes(app); artifactsRoutes(app); }, async app => {
+            const url = `/v1/tasks/${owner.id}/${taskId}`;
+            const actor = { 'x-test-user-id': owner.id };
+            const recipient = { 'x-test-user-id': person.id };
+            const edit = (headers: typeof actor, expectedVersion: number, ask: { kind: string; accountId: string }) =>
+                app.inject({ method: 'PUT', url, headers, payload: { expectedVersion, content, ask } });
+            const grant = (accessLevel: 'view' | 'edit') =>
+                app.inject({ method: 'PUT', url: `${url}/grants`, headers: actor, payload: {
+                    principal: { kind: 'account', accountId: person.id }, accessLevel,
+                } });
+            const action = (accountId: string, actionId: 'tasks.internal.edit' | 'tasks.internal.share', input: object) => {
+                const scope = { serverId: 'home', accountId };
+                const unavailable = () => { throw new Error('Plain addressed Tasks do not use Account KV or crypto'); };
+                const resources: TaskResourceClientOptionsV1 = {
+                    accountId, requireCurrent() {},
+                    request: async ({ method, path, body }) => {
+                        const headers = { 'x-test-user-id': accountId, 'content-type': 'application/json' };
+                        const reply = await app.inject({ method, url: path, headers,
+                            ...(body === undefined ? {} : { payload: JSON.stringify(body) }) });
+                        return { status: reply.statusCode, body: reply.json() };
+                    },
+                    crypto: { randomBytes: unavailable, openAccount: unavailable, sealAccount: unavailable,
+                        openKey: unavailable, open: unavailable, seal: unavailable },
+                };
+                return executeInternalTaskAction({ actionId, input: { scope, ownerAccountId: owner.id, taskId, ...input },
+                    scope, resources, requireCurrent() {}, createId: unavailable,
+                    port: { read: unavailable, list: unavailable, mutate: unavailable } });
+            };
+            const asked = { kind: 'asked', accountId: person.id };
+            expect((await edit(actor, 3, asked)).json()).toEqual({ error: 'task_share_required' });
+            if (startingAccess === 'viewer') {
+                expect((await grant('view')).statusCode).toBe(200);
+                expect((await app.inject({ method: 'GET', url, headers: recipient })).json()).toMatchObject({ access: 'view' });
+            } else {
+                expect((await app.inject({ method: 'GET', url, headers: recipient })).statusCode).toBe(404);
+            }
+            const viewOnly = await edit(actor, 3, asked);
+            expect(viewOnly.statusCode).toBe(409);
+            expect(viewOnly.json()).toEqual({ error: 'task_share_required' });
+            expect((await app.inject({ method: 'GET', url, headers: actor })).json()).toMatchObject({ version: 3, content });
+            expect(await notices(person.id)).toHaveLength(0);
+            const editorGrant = { principal: { kind: 'account', accountId: editor.id }, accessLevel: 'edit' };
+            expect((await app.inject({ method: 'PUT', url: `${url}/grants`, headers: actor, payload: editorGrant })).statusCode).toBe(200);
+            expect(await action(startingAccess === 'viewer' ? editor.id : owner.id, 'tasks.internal.edit', { expectedVersion: 3, fields: { owner: person.id } }))
+                .toMatchObject({ status: 'applied', todo: { owner: person.id, version: 4 } });
+            const share = { principal: { kind: 'account', accountId: person.id }, accessLevel: 'edit' };
+            expect(await action(editor.id, 'tasks.internal.share', share)).toEqual({ status: 'refused', reason: 'task_access_forbidden' });
+            const assigned = (await app.inject({ method: 'GET', url, headers: actor })).json();
+            expect(assigned).toMatchObject({ version: 4, content: { v: { owner: person.id } } });
+            const beforeShare = await app.inject({ method: 'GET', url, headers: recipient });
+            if (startingAccess === 'viewer') expect(beforeShare.json()).toMatchObject({ access: 'view' });
+            else expect(beforeShare.statusCode).toBe(404);
+            expect(assigned.content.v).not.toHaveProperty('ask');
+            expect(await notices(person.id)).toHaveLength(0);
+
+            expect(await action(owner.id, 'tasks.internal.share', share)).toMatchObject({ status: 'applied', todo: { version: 4 } });
+            expect((await app.inject({ method: 'GET', url, headers: recipient })).json()).toMatchObject({ access: 'edit' });
+            const withTitle = { ...asked, noticeTitle: 'Private task' };
+            expect((await edit(actor, 4, withTitle)).statusCode).toBe(400);
+            expect(await action(owner.id, 'tasks.internal.edit', { expectedVersion: 4, ask: { ask: person.id } }))
+                .toMatchObject({ status: 'applied', todo: { version: 5, ask: { to: person.id, by: owner.id } } });
+            expect((await edit(actor, 4, asked)).json()).toEqual({ error: 'task_version_conflict' });
+            const open = await notices(person.id);
+            expect(open).toHaveLength(1);
+            const notice = await app.inject({ method: 'GET', url: `/v1/artifacts/${open[0]!.id}`, headers: recipient });
+            expect(notice.statusCode).toBe(200);
+            const header = decodePlainArtifactStoredContent(notice.json().header);
+            expect(header).toMatchObject({ source: { kind: 'host', topic: 'task_ask', event: 'asked',
+                actorAccountId: owner.id, task: { ownerAccountId: owner.id, taskId } } });
+            expect(JSON.stringify(header)).not.toContain('Private task');
+            expect(await action(person.id, 'tasks.internal.edit', { expectedVersion: 5, ask: 'take' }))
+                .toMatchObject({ status: 'applied', todo: { version: 6, state: 'started', ask: { answer: 'taken' } } });
+            expect(await notices(person.id)).toHaveLength(0);
+            const answer = await notices(owner.id);
+            expect(answer).toHaveLength(1);
+            const answerNotice = await app.inject({ method: 'GET', url: `/v1/artifacts/${answer[0]!.id}`, headers: actor });
+            expect(decodePlainArtifactStoredContent(answerNotice.json().header)).toMatchObject({
+                source: { topic: 'task_ask', event: 'taken', actorAccountId: person.id },
+            });
+            expect((await edit(actor, 6, asked)).json()).toMatchObject({ version: 7 });
+            expect((await edit(recipient, 7, { kind: 'not_now', accountId: owner.id })).json()).toMatchObject({ version: 8 });
+            expect(await notices(person.id)).toHaveLength(0);
+            expect(await notices(owner.id)).toHaveLength(2);
+            expect((await edit(actor, 8, asked)).json()).toMatchObject({ version: 9 });
+            expect((await grant('view')).statusCode).toBe(200);
+            expect((await edit(recipient, 9, { kind: 'taken', accountId: owner.id })).statusCode).toBe(404);
+            expect(await notices(person.id)).toHaveLength(1);
+            expect((await edit(actor, 9, { kind: 'taken_back', accountId: person.id })).json()).toMatchObject({ version: 10 });
+            expect(await notices(person.id)).toHaveLength(0);
+            expect(await notices(owner.id)).toHaveLength(2);
+        });
+    });
+
+    it('requires an enrolled reader’s usable encrypted Task envelope before publishing the ask', async () => {
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const person = await createEnrolledE2eeFixtureAccount();
+        await makeShareEligibleForTest(owner.id, [person.id]);
+        const taskId = randomUUID();
+        const content = { t: 'encrypted' as const, k: 'task' as const, c: 'Y2lwaGVy' };
+        const row = await db.userKVStore.create({ data: { accountId: owner.id, key: `todo.${taskId}`, version: 3,
+            value: new TextEncoder().encode(JSON.stringify(content)) } });
+        const key = tweetnacl.randomBytes(32);
+        await db.taskKeyEnvelope.create({ data: { taskId: row.id, ...storedTaskKey(await sealTaskKey(owner.id, key)) } });
+        await db.taskGrant.create({ data: { taskId: row.id, principalKind: 'account', accountId: person.id,
+            accessLevel: 'edit', createdByAccountId: owner.id } });
+        await withAuthenticatedTestApp(app => { taskRoutes(app); }, async app => {
+            const ask = () => app.inject({ method: 'PUT', url: `/v1/tasks/${owner.id}/${taskId}`,
+                headers: { 'x-test-user-id': owner.id }, payload: { expectedVersion: 3,
+                    content, ask: { kind: 'asked', accountId: person.id } } });
+            expect((await ask()).json()).toEqual({ error: 'task_share_required' });
+            expect(await db.userKVStore.findUnique({ where: { id: row.id }, select: { version: true } })).toEqual({ version: 3 });
+            await db.taskKeyEnvelope.create({ data: { taskId: row.id, ...storedTaskKey(await sealTaskKey(person.id, key)) } });
+            expect((await ask()).json()).toMatchObject({ version: 4 });
+            const notice = await db.artifact.findFirst({ where: { accountId: person.id }, select: { dataEncryptionKey: true } });
+            expect(notice?.dataEncryptionKey).toBeTruthy();
+        });
     });
 
     /** Seal a Task key as the owner's client does, for the recipient's current signed key. */
@@ -167,16 +302,30 @@ describe('Task server performance cost contracts (R2-BE-1, R2-BE-2, R2-BE-3)', (
         // Real-change control: committing the owed recipient key for one task removes it from owed.
         const first = createdTasks[0]!;
         const laterEnvelope = await sealTaskKey(later.id, first.dataKey);
-        const committed = await inTx(tx => commitTaskRecipientKeyEnvelopesInTx(tx, {
-            actorAccountId: owner.id,
-            ownerAccountId: owner.id,
-            taskId: first.taskId,
-            request: {
-                expectedDataEncryptionKey: first.ownerEnvelopeB64,
-                recipientKeyEnvelopes: [laterEnvelope],
-            },
-        }));
-        expect(committed).toEqual({
+        const commit = (actorAccountId: string, envelope: typeof laterEnvelope) =>
+            inTx(tx => commitTaskRecipientKeyEnvelopesInTx(tx, {
+                actorAccountId,
+                ownerAccountId: owner.id,
+                taskId: first.taskId,
+                request: {
+                    expectedDataEncryptionKey: first.ownerEnvelopeB64,
+                    recipientKeyEnvelopes: [envelope],
+                },
+            }));
+        expect(await commit(early.id, laterEnvelope)).toEqual({
+            ok: true,
+            value: { appliedRecipientAccountIds: [later.id], skippedRecipientAccountIds: [] },
+        });
+        const replacement = await sealTaskKey(later.id, first.dataKey);
+        expect.soft(await commit(early.id, replacement)).toEqual({
+            ok: true,
+            value: { appliedRecipientAccountIds: [], skippedRecipientAccountIds: [later.id] },
+        });
+        const stored = await db.taskKeyEnvelope.findUniqueOrThrow({ where: {
+            taskId_recipientAccountId: { taskId: first.rowId, recipientAccountId: later.id },
+        } });
+        expect.soft(privacyKit.encodeBase64(stored.encryptedDataKey) === laterEnvelope.encryptedDataKey).toBe(true);
+        expect(await commit(owner.id, replacement)).toEqual({
             ok: true,
             value: { appliedRecipientAccountIds: [later.id], skippedRecipientAccountIds: [] },
         });
@@ -376,11 +525,37 @@ describe('Task server performance cost contracts (R2-BE-1, R2-BE-2, R2-BE-3)', (
             value: { appliedRecipientAccountIds: [viewer.id], skippedRecipientAccountIds: [] },
         });
 
-        // 5. deleteTaskResource: tombstones task and deletes grants + key envelopes
+        // The child's ciphertext changes under its existing key in the same commit that retires the phase.
+        const childId = `child-${e2eeTaskId}`;
+        const child = await db.userKVStore.create({ data: {
+            accountId: owner.id, key: `todo.${childId}`, version: 1,
+            value: new TextEncoder().encode(JSON.stringify({ t: 'encrypted', k: 'task', c: 'old-child-cipher' })),
+        } });
+        const childKey = tweetnacl.randomBytes(32);
+        await db.taskKeyEnvelope.createMany({ data: [
+            { taskId: child.id, ...storedTaskKey(await sealTaskKey(owner.id, childKey)) },
+            { taskId: child.id, ...storedTaskKey(await sealTaskKey(viewer.id, childKey)) },
+        ] });
+        await db.taskGrant.create({ data: {
+            taskId: child.id, principalKind: 'account', accountId: viewer.id, accessLevel: 'view', createdByAccountId: owner.id,
+        } });
+        const readTaskKeys = (taskId: string) => db.taskKeyEnvelope.findMany({ where: { taskId }, orderBy: { recipientAccountId: 'asc' } });
+        const childKeys = await readTaskKeys(child.id);
+        const phaseKeys = await readTaskKeys(e2eeRow.id);
+        const update = { taskId: childId, expectedVersion: 0, content: { t: 'encrypted', k: 'task', c: 'new-child-cipher' } as const };
+        const actor = { actorAccountId: owner.id, ownerAccountId: owner.id, taskId: e2eeTaskId };
+        expect(await deleteTaskResource({ ...actor, request: { expectedVersion: e2eeRow.version, changes: [update] } }))
+            .toEqual({ ok: false, error: 'task_version_conflict' });
+        expect(await readTaskKeys(e2eeRow.id)).toEqual(phaseKeys);
+        expect(await readTaskKeys(child.id)).toEqual(childKeys);
+
         const deleted = await deleteTaskResource({
-            actorAccountId: owner.id,
-            ownerAccountId: owner.id,
-            taskId: e2eeTaskId,
+            ...actor, request: { expectedVersion: e2eeRow.version, changes: [{ ...update, expectedVersion: child.version }] },
+        });
+        expect(await readTaskKeys(child.id)).toEqual(childKeys);
+        expect(await db.taskGrant.count({ where: { taskId: child.id } })).toBe(1);
+        expect(await db.userKVStore.findUnique({ where: { id: child.id } })).toMatchObject({
+            version: child.version + 1, value: new TextEncoder().encode(JSON.stringify(update.content)),
         });
         expect(deleted).toEqual({ ok: true, value: { deleted: true } });
         expect(await db.taskGrant.count({ where: { taskId: e2eeRow.id } })).toBe(0);

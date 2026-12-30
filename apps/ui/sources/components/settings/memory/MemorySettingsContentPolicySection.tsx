@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { MachineMemorySettingsWriter } from './useMachineMemorySettings';
 
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -8,10 +9,7 @@ import type { MemoryContentPolicyV1, MemorySettingsV1 } from '@happier-dev/proto
 import { SettingRow } from '@/components/settings/shell/SettingRow';
 import type { SettingRef } from '@/components/settings/catalog/settingDeclarations';
 import { MEMORY_SETTINGS } from '@/components/settings/memory/memorySettings';
-import {
-    readMemoryContentPolicy,
-    withMemoryContentPolicy,
-} from './memorySettingsPolicies';
+import { readMemoryContentPolicy } from './memorySettingsPolicies';
 
 type MemoryContentPolicyKey = keyof MemoryContentPolicyV1;
 
@@ -24,7 +22,7 @@ const CONTENT_ROWS = [
 
 export const MemorySettingsContentPolicySection = React.memo(function MemorySettingsContentPolicySection(props: Readonly<{
     settings: MemorySettingsV1;
-    writeSettings: (next: MemorySettingsV1) => void | Promise<void>;
+    writeSettings: MachineMemorySettingsWriter;
 }>) {
     const contentPolicy = readMemoryContentPolicy(props.settings);
 
@@ -43,9 +41,8 @@ export const MemorySettingsContentPolicySection = React.memo(function MemorySett
                             testID={row.testID}
                             value={contentPolicy[row.key]}
                             onValueChange={(value) => {
-                                void props.writeSettings(withMemoryContentPolicy(props.settings, {
-                                    ...contentPolicy,
-                                    [row.key]: Boolean(value),
+                                void props.writeSettings(current => ({
+                                    ...current, contentPolicy: { ...current.contentPolicy, [row.key]: Boolean(value) },
                                 }));
                             }}
                         />

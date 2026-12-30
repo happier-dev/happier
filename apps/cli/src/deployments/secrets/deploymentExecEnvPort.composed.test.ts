@@ -1,3 +1,4 @@
+import { fakeDockerLogResponse, unexpectedDockerLogInspect } from '@/daemon/local/services/launch/dockerLogBoundary.testkit';
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -34,6 +35,7 @@ const buildSentinel = 'finite-build-only-sentinel-190d';
 const sharedSentinel = 'shared-build-runtime-sentinel-e155';
 const nativeComposeVersion = process.env.HAPPIER_NATIVE_COMPOSE_CONFIG_VERSION ?? '2.39.4';
 const adoptedComposeValues = { K: 'reviewed-project-fixture', web_K: 'reviewed-web-fixture', worker_K: 'reviewed-worker-fixture' } as const;
+const adoptedListValues = { LITERAL: 'reviewed=literal', INHERITED: 'reviewed-inherited', CROSS_NAME: 'reviewed-cross-name' } as const;
 const nativeInterpolationValues = {
     AM9_DOLLAR: 'prefix$sentinel $literal ${DO_NOT_EXPAND} $$ $(untouched) ${AM9_RESOURCE_LITERAL:?must-remain-literal}',
     AM9_BACKSLASH: 'C:\\one\\two\\\\tail\\',
@@ -154,6 +156,9 @@ async function withInvocation(run: (input: Readonly<{
             ['COMPOSE_PARALLEL_LIMIT', 'application-not-an-integer'],
         ]) bindings.push(createDeploymentVariableBindingV1({ phase: 'runtime', name, source: { kind: 'value', value } }));
         if (connections === 'nativeAdoption' || connections === 'adoptedBindings') for (const [name, value] of Object.entries(adoptedComposeValues)) {
+            bindings.push(createDeploymentVariableBindingV1({ phase: 'runtime', name, source: { kind: 'value', value } }));
+        }
+        if (connections === 'nativeAdoption') for (const [name, value] of Object.entries(adoptedListValues)) {
             bindings.push(createDeploymentVariableBindingV1({ phase: 'runtime', name, source: { kind: 'value', value } }));
         }
         const materializer = createSavedSecretMaterializerV1({ accountSettings: {}, settingsSecretsReadKeys: [],
@@ -583,7 +588,9 @@ process.stdout.write(JSON.stringify(args.includes('--variables')
             await withInvocation(async ({ service, source, port, outside }) => {
                 const configFile = join(outside, 'compose.json');
                 await writeFile(configFile, JSON.stringify({ services: {
-                    web: { image: 'app:1', command: 'use ${K}', environment: { K: 'native-web-fixture' } },
+                    web: { image: 'app:1', command: 'use ${K}', environment: [
+                        'K=native-web-fixture', 'LITERAL=native=literal', 'INHERITED', 'CROSS_NAME=${K}',
+                    ] },
                     worker: { image: 'app:1', env_file: ['worker.env'] },
                 } }));
                 await writeFile(join(outside, 'worker.env'), 'K=native-worker-fixture\n');
@@ -611,7 +618,7 @@ process.stdout.write(JSON.stringify(args.includes('--variables')
                     expect(output.exitCode).toBe(0);
                     const resolved = JSON.parse(output.stdout);
                     expect(resolved.services.web.command).toEqual(['use', adoptedComposeValues.K]);
-                    expect(resolved.services.web.environment).toEqual({ K: adoptedComposeValues.web_K });
+                    expect(resolved.services.web.environment).toEqual({ K: adoptedComposeValues.web_K, ...adoptedListValues });
                     expect(resolved.services.worker.environment).toEqual({ K: adoptedComposeValues.worker_K });
                 } finally { await launch.release(); }
             }, 'nativeAdoption');
@@ -780,10 +787,8 @@ process.stdout.write(JSON.stringify(args.includes('--variables')
             // Only native Docker output is substituted; the original grant,
             // attachment, detached lease and native page reader stay real.
             const read = () => readNativeComposeLogsForHost({ containerIds: ['a'.repeat(64)],
-                environment: true, redactionLease, async run(_args, _signal, capture) {
-                    capture?.output?.onChunk('stdout', Buffer.from(capture.output.redaction.redact(diagnostic)));
-                    return { exitCode: 0 };
-                },
+                environment: true, redactionLease, run: unexpectedDockerLogInspect,
+                open: fakeDockerLogResponse(() => [['stdout', diagnostic]]),
             }, { kind: 'read', maxBytes: MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES });
             try {
                 expect(await read()).toMatchObject({ kind: 'page', page: { text: 'raw [REDACTED] PORT=3000' } });

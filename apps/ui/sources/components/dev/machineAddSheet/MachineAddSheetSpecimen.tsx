@@ -15,6 +15,7 @@ const ARRIVED = { machineId: 'specimen-studio-linux', name: 'studio-linux', fact
 const COMMAND = 'curl -fsSL https://happier.dev/install | bash -s -- --run setup -- --home-url https://fathom.happier.dev';
 const COMMANDS = { macos: COMMAND, linux: COMMAND, windows: 'irm https://happier.dev/install.ps1 | iex' };
 const noop = () => {};
+const noopAsync = () => Promise.resolve();
 type SpecimenState = 'command' | 'arrived';
 
 /**
@@ -37,7 +38,9 @@ const STARTED_MS = Date.now() - 42_000;
 function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ state: SpecimenState }>) {
     const flow = useMachineAddFlow({ initialPath: 'anotherComputer', initialCreating: false, startedFrom: 'picker' });
     if (!props.setChrome) return null;
-    const shown = props.state === 'arrived' ? { ...flow, path: 'anotherComputer' as const, homeName: 'fathom', arrived: ARRIVED } : {
+    const shown = props.state === 'arrived' ? {
+        ...flow, path: 'anotherComputer' as const, homeName: 'fathom', arrived: ARRIVED, addAnother: noopAsync,
+    } : {
         ...flow, path: 'anotherComputer' as const, homeName: 'fathom', remoteHomeUnavailable: false, commands: COMMANDS, os: 'linux' as const,
         detectedOs: 'linux' as const, watch: { status: 'watching' as const, startedAtMs: STARTED_MS, notSeeing: false }, startWatching: noop,
     };

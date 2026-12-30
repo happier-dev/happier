@@ -124,7 +124,10 @@ async function requestVerification(returnTo?: string, admission?: TeamInvitation
     ));
     await fill('email-password-email', 'person@example.test');
     await screen.pressByTestIdAsync('email-password-create');
-    expect(homes.requestsFor(verificationPath)).toHaveLength(1);
+    expect(homes.requestsFor(verificationPath).at(-1)?.input).toMatchObject({
+        email: 'person@example.test',
+        ...(admission ? { admission } : {}),
+    });
     await screen.unmount();
     screen = null;
 }
@@ -266,16 +269,21 @@ it('recovers sign-in discovery after a completed reset without resetting the pas
     await screen!.pressByTestIdAsync('native-auth-reset-sign-in'); await chooseLoginMethod();
     expect(homes.requestsFor(RESET_SUBMIT)).toHaveLength(1); expect(homes.requestsFor(RESET_PREVIEW)).toHaveLength(1);
 });
-it('resumes transferable invitation provision with the unchanged admission and exact mailbox bearer', async () => {
-    const admission = { kind: 'team_invitation' as const, token: 'I'.repeat(43) };
-    rememberNativeEmailVerificationContinuation({ homeServerIdentityId: SAVED_HOME_IDENTITY, normalizedEmail: 'person@example.test', admission });
-    await mountVerify(); await openProvision(); await createAccount('team-a');
-    expect(NativeEmailPasswordProvisionRequestV1Schema.parse(homes.requestsFor(PROVISION)[0]?.input).admission).toEqual({ ...admission, emailVerificationToken: VERIFY });
+it('uses the opened mail for discovery and provision when a later request was made for the same address', async () => {
+    await requestVerification(undefined, { kind: 'team_invitation', token: 'I'.repeat(43) });
+    await requestVerification(undefined, { kind: 'team_invitation', token: 'J'.repeat(43) });
+    answerEntry({ invited: true });
+    await mountVerify({ bearer: OLD }); await openProvision(); await createAccount('team-a');
+    const openedMail = { kind: 'native_email_verification', token: OLD };
+    expect(AuthEntryRequestV1Schema.parse(homes.requestsFor(ENTRY)[0]?.input).scope).toEqual(openedMail);
+    expect(NativeEmailPasswordProvisionRequestV1Schema.parse(homes.requestsFor(PROVISION)[0]?.input).admission).toEqual(openedMail);
+    expect(router.replace).toHaveBeenCalledWith(`/settings/teams/${SAVED_HOME_IDENTITY}/team-a`);
     expect(currentContinuation()).toBeNull();
 });
 it('says the invited Account waits for its seat when the Home admitted it to no Team yet', async () => {
     const admission = { kind: 'team_invitation' as const, token: 'I'.repeat(43) };
     await requestVerification(PROTECTED_RETURN, admission);
+    answerEntry({ invited: true });
     await mountVerify(); await openProvision(); await createAccount(null, 'native-auth-verify-seat-pending');
     expect(screen!.getTextContent()).toContain(t('teams.billing.requestedTitle'));
     expect(screen!.getTextContent()).toContain(t('teams.seats.joinPending'));
@@ -304,11 +312,10 @@ it('brings the mailbox it just verified back to self-service Account creation', 
     await mountVerify(); await openProvision();
     expect(screen!.findByTestId('email-password-email')?.props.value).toBe('person@example.test');
 });
-it('uses invitation-scoped admission actions when the ordinary Home is invitation-only', async () => {
-    const admission = { kind: 'team_invitation' as const, token: 'I'.repeat(43) };
-    rememberNativeEmailVerificationContinuation({ homeServerIdentityId: SAVED_HOME_IDENTITY, normalizedEmail: 'person@example.test', admission });
-    answerEntry({ publicClosed: true }); await mountVerify(); await openProvision();
-    expect(AuthEntryRequestV1Schema.parse(homes.requestsFor(ENTRY)[0]?.input).scope).toEqual({ kind: 'invitation', token: admission.token });
+it('uses the opened link on an invitation-only Home', async () => {
+    await requestVerification(undefined, { kind: 'team_invitation', token: 'I'.repeat(43) });
+    answerEntry({ publicClosed: true, invited: true }); await mountVerify({ bearer: NEW }); await openProvision();
+    expect(AuthEntryRequestV1Schema.parse(homes.requestsFor(ENTRY)[0]?.input).scope).toEqual({ kind: 'native_email_verification', token: NEW });
     expect(homes.requestsFor(ENTRY)[0]?.serverId).toBe(savedHomeProfileId);
 });
 it('uses the verification-scoped entry after a fresh-document invitation link and routes its Team result', async () => {
@@ -328,8 +335,7 @@ it('fails closed without a portable Home target and never previews the bearer ag
 it('fails a password-reset landing closed when the Home profile cannot be resolved', async () => {
     await mountReset(RESET, null); await waitForId('native-auth-reset-invalid'); expect(homes.requestsFor(RESET_PREVIEW)).toHaveLength(0);
 });
-it('asks for a fresh reset link when the password changed after the link was issued', async () => {
-    // An unused older link can still pass preview, then fail against the current password revision.
+it('asks for a fresh reset link when the password changes after the form opens', async () => {
     homes.answer(savedHomeProfileId, RESET_SUBMIT, { status: 400, body: { error: 'invalid_reset' } });
 
     await mountReset();
@@ -342,6 +348,7 @@ it('opens password reset recovery on the exact Home named by an expired link', a
     homes.answer(savedHomeProfileId, RESET_REQUEST, { body: { v: 1, accepted: true } });
     await mountReset();
     await waitForId('native-auth-reset-request-new-link');
+    expect(screen!.findByTestId('native-auth-reset-password')).toBeNull();
     expect(screen!.getTextContent()).toContain('Saved Home');
     await screen!.pressByTestIdAsync('native-auth-reset-request-new-link');
     await waitForId('email-password-request-reset');
@@ -408,7 +415,7 @@ it('signs in to the exact carried Home after a successful reset instead of falli
     expect(homes.requestsFor(LOGIN)[0]?.serverId).toBe(savedHomeProfileId);
     expect(await TokenStorage.getCredentialsForServerUrl(SAVED_HOME_URL, { serverId: savedHomeProfileId })).toEqual({ token });
 });
-function freshHomeBoundary(identity: string) {
+function freshHomeBoundary(identity: string, reset = false) {
     const features = createRootLayoutFeaturesResponse();
     Object.assign(features.capabilities, { serverIdentity: { serverIdentityId: identity } });
     const calls: Array<{ path: string; input: unknown }> = [];
@@ -418,11 +425,53 @@ function freshHomeBoundary(identity: string) {
         calls.push({ path: url.pathname, input: typeof init?.body === 'string' ? JSON.parse(init.body) : null });
         if (url.pathname === '/health') return Response.json({ status: 'ok' });
         if (url.pathname === '/v1/features') return Response.json(features);
+        if (reset) {
+            if (url.pathname === ENTRY) return Response.json(AuthEntryProjectionV1Schema.parse({
+                v: 1, scope: { kind: 'home' }, state: 'ready', autoRedirect: null,
+                actions: [{ kind: 'authenticate', action: 'login', methodId: 'email_password',
+                    mode: 'keyless', origin: 'home', presentation: { displayName: 'Email and password' } }],
+            }));
+            if (url.pathname === RESET_PREVIEW) return Response.json({ v: 1, valid: true });
+            if (url.pathname === RESET_SUBMIT) return Response.json({ v: 1, status: 'password_reset' });
+            if (url.pathname === '/v1/auth/email/prelogin') return Response.json({
+                v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: 'AAAAAAAAAAAAAAAAAAAAAA' },
+            });
+            if (url.pathname === LOGIN) return Response.json({ token });
+        }
         if (url.pathname === PREVIEW) return Response.json(NativeEmailVerifyPreviewResponseV1Schema.parse({ v: 1, valid: true, maskedDestination: MASKED_EMAIL, continuation: 'account_admission' }));
         return new Response('{}', { status: 404 });
     });
     return calls;
 }
+it('finishes a marked reset on a fresh device with a Directory credential for the reset service', async () => {
+    const calls = freshHomeBoundary(FRESH_HOME_IDENTITY, true);
+    const previousHome = getActiveServerSnapshot().serverId;
+    expect(listServerProfiles().some(profile => profile.serverIdentityId === FRESH_HOME_IDENTITY)).toBe(false);
+    screen = await renderScreen(root(<NativeAuthPasswordResetScreen token={RESET}
+        homeTarget={currentLinkCarrier(FRESH_HOME_IDENTITY, FRESH_HOME_URL)} purpose="account_service" />));
+    await waitForId('native-auth-reset-password');
+    await fill('native-auth-reset-password', PASSWORD);
+    await fill('native-auth-reset-confirm', PASSWORD);
+    await screen!.pressByTestIdAsync('native-auth-reset-submit');
+    await waitForId('native-auth-reset-sign-in');
+    await screen!.pressByTestIdAsync('native-auth-reset-sign-in');
+    if (screen!.findByTestId('home-auth-email_password-login-keyless')) await chooseLoginMethod();
+    await waitForId('email-password-email');
+    await fill('email-password-email', 'person@example.test');
+    await fill('email-password-password', PASSWORD);
+    await screen!.pressByTestIdAsync('email-password-submit');
+    expect(AuthEntryRequestV1Schema.parse(calls.find(call => call.path === ENTRY)?.input))
+        .toMatchObject({ scope: { kind: 'home' }, purpose: 'account_service' });
+    expect(calls.filter(call => call.path === RESET_SUBMIT)).toHaveLength(1);
+    await waitForHomeGovernance(() => expect(calls.find(call => call.path === LOGIN)?.input)
+        .toMatchObject({ credentialTarget: 'account_directory' }));
+    await waitForHomeGovernance(() => expect(router.replace).toHaveBeenCalledWith('/settings/account'));
+    expect(await TokenStorage.accountDirectoryAuthCredentials.get({
+        endpoint: FRESH_HOME_URL, serverIdentityId: FRESH_HOME_IDENTITY,
+    })).toEqual({ token });
+    expect(getActiveServerSnapshot().serverId).toBe(previousHome);
+    expect(router.replace).toHaveBeenCalledWith('/settings/account');
+});
 it('acquires the exact Home a fresh-device link names, then previews the bearer against it', async () => {
     const calls = freshHomeBoundary(FRESH_HOME_IDENTITY);
     expect(listServerProfiles().some(profile => profile.serverIdentityId === FRESH_HOME_IDENTITY)).toBe(false);
@@ -515,7 +564,7 @@ it('says a mail link that arrived cut off no longer works, not that the Home is 
 });
 it.each(['the Home', 'another machine'])('asks who answers before a reset sends the new password and its code (%s answers)', async (answers) => {
     const identity = 'srv_plain_http_home';
-    const home = await homes.addHome({ name: 'Plain Home', serverUrl: 'http://192.0.2.10:3005', serverIdentityId: identity, accountId: null, active: false });
+    const home = await homes.addHome({ name: 'Plain Home', serverUrl: 'http://192.168.10.20:3005', serverIdentityId: identity, accountId: null, active: false });
     homes.answer(home, RESET_PREVIEW, { body: NativePasswordResetPreviewResponseV1Schema.parse({ v: 1, valid: true }) });
     homes.answer(home, RESET_SUBMIT, { body: PlainPasswordResetSubmitResponseV1Schema.parse({ v: 1, status: 'password_reset' }) });
     homes.answer(home, ENTRY, { status: 503, body: { error: 'unavailable' } });
@@ -541,7 +590,7 @@ it.each([
         retry: 'native-auth-verify-retry', ready: 'native-auth-verify-create-account' },
 ])('keeps the code of $link from another machine when the page opens, and uses it after Retry', async ({ open, preview: path, code, body, retry, ready }) => {
     const identity = 'srv_plain_http_home';
-    const home = await homes.addHome({ name: 'Plain Home', serverUrl: 'http://192.0.2.10:3005', serverIdentityId: identity, accountId: null, active: false });
+    const home = await homes.addHome({ name: 'Plain Home', serverUrl: 'http://192.168.10.20:3005', serverIdentityId: identity, accountId: null, active: false });
     const answerAs = (serverIdentityId: string) => homes.answer(home, '/v1/features', { body: createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } }) });
     homes.answer(home, path, { body });
     homes.answer(home, ENTRY, { body: AuthEntryProjectionV1Schema.parse({ v: 1, scope: { kind: 'home' }, state: 'ready', autoRedirect: null, actions: [

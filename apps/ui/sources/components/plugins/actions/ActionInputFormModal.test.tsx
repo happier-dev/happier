@@ -2,8 +2,9 @@ import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { INBOX_NOTICE_REMINDER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/appShellActionIdsV1';
 
-import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
+import { changeTextTestInstance, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 
 import { publishPresentationNotice, readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 
@@ -308,13 +309,49 @@ describe('ActionInputFormModal', () => {
         } finally { await act(async () => { form.retire(); }); }
     });
 
+    it('submits explicit JSON null to clear a reminder while keeping a blank required input invalid', async () => {
+        const spec = getActionSpec(INBOX_NOTICE_REMINDER_SET_ACTION_ID_V1);
+        const initialInput = { artifactId: 'notice-a', expectedRevision: { headerVersion: 1, bodyVersion: 2 } };
+        const submit = vi.fn(async (candidate: Readonly<Record<string, unknown>>) => ({
+            ok: spec.inputSchema.safeParse(candidate).success,
+        }));
+        const form = createActionInputForm({
+            presentation: {
+                title: spec.title,
+                description: null,
+                inputHints: { fields: spec.inputHints!.fields.filter(field => field.path === 'remindAt') },
+            },
+            initialInput,
+            submit,
+        });
+        const setChrome = vi.fn();
+        const onClose = vi.fn();
+        const screen = await renderScreen(<ActionInputFormModal form={form} onClose={onClose} setChrome={setChrome} />);
+        const press = async () => {
+            const button = findSubmitButton(setChrome.mock.calls.at(-1)?.[0] as ChromeWithFooter);
+            if (!button) throw new Error('Expected form submit');
+            await act(async () => { button.props.onPress?.(); });
+        };
+
+        await press();
+        expect(submit).not.toHaveBeenCalled();
+        expect(screen.getTextContent()).toContain('pluginRuntime.requiredFieldMissing');
+        const input = screen.findAllByType('TextInput')[0];
+        if (!input) throw new Error('Expected reminder field');
+        await act(async () => { changeTextTestInstance(input, 'null', 'reminder field'); });
+        expect(form.getInput().remindAt).toBeNull();
+        await press();
+        expect(submit.mock.calls[0]?.[0]).toEqual({ ...initialInput, remindAt: null });
+        expect(onClose).toHaveBeenCalledOnce();
+    });
+
     it('stays quiet about a schema refusal until the person asks, then says it in field copy and never in schema text', async () => {
         const submit = vi.fn(async (_candidate: Readonly<Record<string, unknown>>) => ({ ok: true }));
         const schemaText = 'Invalid input: expected string, received undefined';
         const form = createActionInputForm({
             presentation: { title: 'Import', description: null, inputHints: { fields: [
                 { path: 'engineId', title: 'Reviewer', widget: 'text' },
-                { path: 'cwd', title: 'Directory', widget: 'text' },
+                { path: 'cwd', title: 'Directory', widget: 'json' },
             ] } },
             submit,
         });
@@ -322,7 +359,7 @@ describe('ActionInputFormModal', () => {
         // The Action's own schema refuses the draft; its text is the owner's, never presented.
         const validateInput = (input: Readonly<Record<string, unknown>>) => {
             if (typeof input.engineId !== 'string' || input.engineId === '') return { path: 'engineId', message: undefined };
-            if (input.cwd === 'bad') return { path: 'cwd', message: undefined };
+            if (typeof input.cwd !== 'string') return { path: 'cwd', message: undefined };
             return undefined;
         };
         try {
@@ -343,7 +380,7 @@ describe('ActionInputFormModal', () => {
             expect(submit).not.toHaveBeenCalled();
             expect(screen.getTextContent()).toContain('pluginRuntime.requiredFieldMissing');
             expect(screen.getTextContent()).not.toContain(schemaText);
-            await act(async () => { form.replaceInput({ engineId: 'codex', cwd: 'bad' }); });
+            await act(async () => { form.replaceInput({ engineId: 'codex', cwd: null }); });
             await press();
             expect(submit).not.toHaveBeenCalled();
             expect(screen.getTextContent()).toContain('pluginRuntime.fieldInvalid');

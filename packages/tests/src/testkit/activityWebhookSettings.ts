@@ -1,3 +1,28 @@
+import { ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS as notificationActions } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
+import { NotificationConfigurationActionOutputSchemas } from '@happier-dev/protocol/actions/notificationConfigurationActionFamily';
+
+import type { startProjectDaemonFixture } from './daemon/projectDaemon';
+
+type ProjectPerson = Awaited<ReturnType<Awaited<ReturnType<typeof startProjectDaemonFixture>>['createAccount']>>;
+
+export async function saveActivityWebhook(person: ProjectPerson, url: string, userActionRequest: boolean) {
+  await person.withPersonActionClient(async execute => {
+    const disabledPush = await execute(notificationActions.updateExpoPush, { patch: { enabled: false } });
+    if (!disabledPush.ok) throw new Error(`Could not disable Expo push for the fixture: ${disabledPush.errorCode}`);
+    const added = await execute(notificationActions.addWebhook, { url });
+    if (!added.ok) throw new Error(`Could not add the test webhook: ${added.errorCode}`);
+    const { channelId } = NotificationConfigurationActionOutputSchemas[notificationActions.addWebhook].parse(added.result);
+    const updated = await execute(notificationActions.updateWebhook, {
+      channelId,
+      patch: {
+        topics: { ready: true, permissionRequest: false, userActionRequest },
+        requestIncludeMessageText: false,
+      },
+    });
+    if (!updated.ok) throw new Error(`Could not choose test webhook topics: ${updated.errorCode}`);
+  });
+}
+
 export function buildCanonicalWebhookAccountSettings(params: Readonly<{
   webhookUrl: string;
   readyEventEnabled?: boolean;

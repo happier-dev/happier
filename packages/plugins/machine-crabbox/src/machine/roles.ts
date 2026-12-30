@@ -61,7 +61,7 @@ export async function bootstrapCrabbox<TContext extends CoordinatorContext>(inpu
 
 export async function inspectCrabbox<TContext extends CoordinatorContext>(input: RoleInput<'resourceInput'>, context: TContext,
   providerFor: CrabboxProviderResolver<TContext>) {
-  if (!input.resource.nativeInstanceId) return observeMachineProvisionerNativeRead(context.invokedAtMs,
+  if (input.resource.transport === 'direct' && !input.resource.nativeInstanceId) return observeMachineProvisionerNativeRead(context.invokedAtMs,
     { kind: 'unknown', reason: 'crabbox_connection_custody_unavailable' });
   try { return await (await providerFor(input.resource, context)).inspect(input.resource); }
   catch (error) { return projectMachineProvisionerActionFailure(error, () => observeMachineProvisionerNativeRead(context.invokedAtMs, { kind: 'unknown', reason: providerFailureCode(error, input.resource) })); }
@@ -125,6 +125,7 @@ export async function crabboxOptions(input: ProtocolSchemaOutput<typeof CrabboxO
   return { dimensions, base: { launch,
     ...(prerequisites ? { prerequisites } : {}),
     ...(preparationGuest ? { nativeFacts: { preparationGuest } } : {}),
+    billing: { location: launch.backendId === 'local-container' ? 'local' as const : 'cloud' as const, stoppedBilling: 'unknown' as const },
     guestPlatform: launch.target === 'macos' ? 'darwin' as const : 'linux' as const,
     enrollmentRole: launch.backendId === 'local-container' ? 'sandbox' as const : 'server' as const, available,
     ...(!available && launch.transport === 'direct' ? { unavailableReason: {

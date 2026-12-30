@@ -20,7 +20,7 @@ import {
 } from '@/utils/fs/protectedLocalState';
 import { resolveCliHomeTarget, resolveCurrentCliHomeTarget } from '@/server/homeTarget';
 import { describeThisComputer } from '@/auth/describeThisComputer';
-import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
+import { acquireTerminalAuthEnrollmentRuntime, closeTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
 import {
   createTerminalAuthRequest,
   verifyTerminalAuthEnrollmentRuntime,
@@ -44,7 +44,9 @@ function pendingAuthStatePath(publicKey: Uint8Array): string {
   return join(pendingAuthStateDir(), `${publicKeyHex}.json`);
 }
 
-export async function handleAuthRequest(args: string[], signal?: AbortSignal, input: Readable = process.stdin): Promise<void> {
+export async function handleAuthRequest(
+  args: string[], signal?: AbortSignal, input: Readable = process.stdin, mode?: 'hosted-pairing',
+): Promise<void> {
   signal?.throwIfAborted();
   args = await applyServerSelectionFromArgs(args);
 
@@ -60,9 +62,17 @@ export async function handleAuthRequest(args: string[], signal?: AbortSignal, in
     throw new Error('Managed enrollment requires protected remote Home input.');
   }
   if (remoteEnrollment && !args.includes('--home-target-stdin')) throw new Error('Remote enrollment requires --home-target-stdin.');
+  if (mode === 'hosted-pairing' && (!remoteEnrollment || !args.includes('--managed-enrollment-stdin'))) {
+    throw new Error('Hosted pairing requires protected managed enrollment input.');
+  }
   const managed = remoteEnrollment && args.includes('--managed-enrollment-stdin')
-    ? await readManagedEnrollmentInputFromStdin(input) : undefined;
-  const homeInput = remoteEnrollment ? managed?.homeTarget ?? await readHomeTargetInputFromStdin(input) : undefined;
+    ? await readManagedEnrollmentInputFromStdin(input, mode, signal) : undefined;
+  const hosted = managed?.hostedManagedPairing;
+  if (mode === 'hosted-pairing' && (!hosted || !managed || !('managedId' in managed.managedEnrollment)
+    || hosted.homeId !== managed.managedEnrollment.homeId || hosted.managedId !== managed.managedEnrollment.managedId)) {
+    throw new Error('Hosted pairing does not match the admitted allocation.');
+  }
+  const homeInput = remoteEnrollment ? managed?.homeTarget ?? await readHomeTargetInputFromStdin(input, signal) : undefined;
   if (managed && (homeInput?.kind !== 'descriptor' || homeInput.descriptor.homeServerIdentityId !== managed.managedEnrollment.homeId)) {
     throw new Error('Managed enrollment does not match the selected Home.');
   }
@@ -87,18 +97,21 @@ export async function handleAuthRequest(args: string[], signal?: AbortSignal, in
     const claimSecret = new Uint8Array(randomBytes(32));
     const claimSecretB64Url = Buffer.from(claimSecret).toString('base64url');
     const claimSecretHash = sha256Base64Url(claimSecret);
-    let pairing = createTerminalPairingAuthentication({
-      nowMs: Date.now(),
+    const pairingAuthentication = createTerminalPairingAuthentication({
+      nowMs: hosted?.createdAtMs ?? Date.now(),
       randomBytes: (length) => new Uint8Array(randomBytes(length)),
     });
-    const pairingSecretB64Url = Buffer.from(pairing.secret).toString('base64url');
+    const pairingSecretB64Url = Buffer.from(pairingAuthentication.secret).toString('base64url');
 
     const publicKeyB64 = encodeBase64(keypair.publicKey);
     const installationBindingCandidate = await buildTerminalInstallationBindingCandidate({
       ...(managed && 'managedId' in managed.managedEnrollment ? { supportsRestrictedMachine: true } : {}),
-      pairingSecret: pairing.secret, terminalPublicKey: keypair.publicKey, homeServerIdentityId: serverIdentityId,
+      ...(hosted ? { hostedAllocation: { accountId: hosted.accountId, managedId: hosted.managedId } } : {}),
+      pairingSecret: pairingAuthentication.secret, terminalPublicKey: keypair.publicKey, homeServerIdentityId: serverIdentityId,
     });
-    const response = await createTerminalAuthRequest({
+    // The pinned provider's private command prepares the claim, but only Home
+    // may create a request already bound to this hosted allocation.
+    const response = hosted ? { expiresAt: hosted.expiresAtMs } : await createTerminalAuthRequest({
       runtime: acquired.runtime,
       publicKey: publicKeyB64,
       supportsV2: true,
@@ -107,7 +120,7 @@ export async function handleAuthRequest(args: string[], signal?: AbortSignal, in
       headers: buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
       ...(signal ? { signal } : {}),
     });
-    pairing = applyTerminalAuthRequestExpiry(pairing, response);
+    const pairing = applyTerminalAuthRequestExpiry(pairingAuthentication, response);
 
     const statePath = pendingAuthStatePath(keypair.publicKey);
     await ensureProtectedLocalStateDirectory(pendingAuthStateDir(), PENDING_AUTH_STATE_PROTECTION);
@@ -128,6 +141,7 @@ export async function handleAuthRequest(args: string[], signal?: AbortSignal, in
           ...(managed ? { managedEnrollment: managed.managedEnrollment, installationBindingCandidate,
             machineDisplayName: managed.machineDisplayName, initialMachineMetadata: managed.initialMachineMetadata,
             deploymentAppBinding: managed.deploymentAppBinding } : {}),
+          ...(hosted ? { hostedManagedPairingAccountId: hosted.accountId } : {}),
           ...(prepared ? { remoteProfileId: prepared.profileId } : {}),
           createdAt: new Date().toISOString(),
         },
@@ -189,7 +203,8 @@ export async function handleAuthRequest(args: string[], signal?: AbortSignal, in
         publicKey: publicKeyB64, homeServerIdentityId: serverIdentityId,
         machineId: installationBindingCandidate.machineId, installationId: installationBindingCandidate.installationId,
         pairing: remotePairingContext.pairing, supportsTokenOnly: true, pairingRequirement: 'v3',
-        remoteProfileId: prepared!.profileId });
+        remoteProfileId: prepared!.profileId,
+        ...(hosted ? { hostedManagedPairing: { installationBindingCandidate, claimSecretHash } } : {}) });
       return;
     }
     if (remotePairingContextOnly) {
@@ -215,6 +230,6 @@ export async function handleAuthRequest(args: string[], signal?: AbortSignal, in
       stateFile: statePath,
     });
   } finally {
-    await acquired.close();
+    await closeTerminalAuthEnrollmentRuntime(acquired, 'requesting terminal approval');
   }
 }

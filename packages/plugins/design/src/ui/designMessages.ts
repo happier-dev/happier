@@ -1,12 +1,39 @@
 import { readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreatedResult, type ActionExecuteResult } from '@happier-dev/plugin-sdk/actions';
 import { readSessionComposerMessageAdmission, SessionInputHandoffResultV1Schema, type SessionInputHandoffResultV1, type ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
-import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
+import { isActionOutcomeUnknownErrorCodeV1, isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { presentActionFailure, type PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { say } from './designText.js';
 
 /** What a browser says when a request never reached the Home. It isn't words for a person. */
 const BROWSER_NETWORK_FAILURE = /^(?:TypeError: )?(?:Failed to fetch|Load failed|fetch failed|Network request failed|NetworkError when attempting to fetch resource)\.?$/u;
+
+/** The request got no answer from the Home, or the host knew that it wouldn't (the browser is offline) and sent nothing. */
+const HOME_NOT_REACHED = new Set<unknown>(['network_error', 'server_unreachable', 'home_unreachable', 'endpoint_offline', 'transport_unavailable']);
+const HOME_UNAVAILABLE_MESSAGE = 'This Home didn’t answer. Check that it’s running and reachable from this device.';
+
+function isUnreachableAccountStorage(cause: PluginError): boolean {
+    return cause.code === 'plugin_account_storage_unavailable' && cause.data.retryable === true;
+}
+
+/** The repository action preserves the Machine's reason when its source becomes unavailable. */
+export function isDesignCheckoutOffline(cause: unknown): boolean {
+    return isPluginError(cause) && (cause.code === 'machine_offline'
+        || (cause.code === 'source_unavailable' && cause.data.failureCause?.errorCode === 'machine_offline'));
+}
+
+export function designCheckoutOfflineMessage(machineName?: string): string {
+    return machineName
+        ? say('plugins.design.ui.checkoutMachineOfflineNamed', '{machineName} is offline.', { machineName })
+        : say('plugins.design.ui.checkoutMachineOffline', 'This Machine is offline.');
+}
+
+export function isDesignNetworkFailure(cause: unknown): boolean {
+    if (isPluginError(cause)) return HOME_NOT_REACHED.has(cause.code) || (cause.code === 'action_failed'
+        && (HOME_NOT_REACHED.has(cause.data.failureCause?.errorCode) || HOME_NOT_REACHED.has(cause.data.message)
+            || BROWSER_NETWORK_FAILURE.test(cause.data.message ?? '')));
+    return cause instanceof TypeError && BROWSER_NETWORK_FAILURE.test(cause.message);
+}
 
 /** A message a person can read: never `internal_error` or a bare error code (a PluginError without its own message). */
 export function readableDesignMessage(message: string | undefined) {
@@ -18,6 +45,7 @@ const askHost = new WeakMap<Error, () => Promise<string | undefined>>();
 
 /** Design's own sentences are plain Errors; a runtime or schema error (TypeError, ZodError) has no words for a person. */
 export function errorMessage(error: unknown, fallback: string) {
+    if (isPluginError(error) && isUnreachableAccountStorage(error)) return HOME_UNAVAILABLE_MESSAGE;
     return (error instanceof Error && (error.name === 'Error' || isPluginError(error)) ? readableDesignMessage(error.message) : undefined) ?? fallback;
 }
 
@@ -35,12 +63,12 @@ export function presentDesignActionFailure(
     if (typeof hostApi.presentActionFailure !== 'function' || typeof hostApi.version !== 'function') return;
     let failure: Parameters<typeof presentActionFailure>[1];
     if (isPluginError(cause)) {
-        const message = readableDesignMessage(cause.data.message);
+        const accountStorageUnreachable = isUnreachableAccountStorage(cause);
+        const message = accountStorageUnreachable ? undefined : readableDesignMessage(cause.data.message);
         const requestId = readPluginErrorRequestIdV1(cause);
         failure = {
             ok: false,
-            // The generic code says nothing; the browser's own words do: the Home never answered.
-            errorCode: cause.code === 'action_failed' && BROWSER_NETWORK_FAILURE.test(cause.data.message ?? '') ? 'network_error' : cause.code,
+            errorCode: accountStorageUnreachable || (cause.code === 'action_failed' && isDesignNetworkFailure(cause)) ? 'network_error' : cause.code,
             ...(message === undefined ? {} : { message }),
             ...(requestId === undefined ? {} : { requestId }),
             ...(cause.details === undefined ? {} : { details: cause.details }),
@@ -81,9 +109,16 @@ export async function refusalText(error: unknown, fallback: string) {
     return words ?? errorMessage(error, fallback);
 }
 
+export function isDesignCommentOutcomeUnknown(error: unknown) {
+    return isPluginError(error) && isActionOutcomeUnknownErrorCodeV1(error.code);
+}
+
 /** Why a step failed: the host's words for a refused Action, else the step's own sentence. */
 export async function failureText(error: unknown, fallback: string, presentFailure: PresentDesignFailure | undefined,
-    signal: AbortSignal, itemComment?: 'pinnedCreate' | 'plainReply') {
+    signal: AbortSignal, itemComment?: 'comment' | 'pinnedCreate' | 'plainReply') {
+    if (itemComment && isDesignCommentOutcomeUnknown(error)) {
+        return say('plugins.design.ui.commentPostingNotConfirmed', 'Posting wasn’t confirmed. Press Send again. Your message won’t be posted twice.');
+    }
     if (itemComment && isPluginError(error) && error.code === 'discussion_encryption_mode_mismatch'
         && error.data.failureCause?.httpStatus === 400) {
         const { phase } = error.data.failureCause;
@@ -108,12 +143,15 @@ export async function designFailureWords(cause: Readonly<{ code: string; message
 
 /** What a Session handoff (`session.input.handoff`) did, in words, and the Session it reached when it reached one. */
 export type DesignHandoff = Readonly<{ outcome: string; delivered: boolean; session?: ActionSessionAddressV1;
-    newDraftOpened?: true; approvalPending?: ActionApprovalRequestCreatedResult;
+    newDraftOpened?: true; retractionFailure?: unknown; approvalPending?: ActionApprovalRequestCreatedResult;
     failure?: Extract<SessionInputHandoffResultV1, { kind: 'failed' }>['failure'];
     sendResult?: Extract<SessionInputHandoffResultV1, { kind: 'sendResult' }>['result'] }>;
 
 /** Reads the handoff's typed result once; a shape the schema refuses is reported as not sent, never guessed. */
 export function readDesignHandoff(result: unknown): DesignHandoff {
+    if (result && typeof result === 'object' && 'handoff' in result && 'retractionFailure' in result) {
+        return { ...readDesignHandoff(result.handoff), retractionFailure: result.retractionFailure };
+    }
     if (isPluginActionApprovalRequestCreated(result)) return { delivered: false, approvalPending: result, outcome: say('plugins.design.ui.waitingForApprovalBeforeIt', 'Waiting for approval before it is sent.') };
     const parsed = SessionInputHandoffResultV1Schema.safeParse(result);
     if (!parsed.success) return { delivered: false, outcome: say('plugins.design.ui.theRequestCouldNotBe', 'The request could not be sent.') };
@@ -189,6 +227,11 @@ export async function presentDesignMarkupFailure(host: FailureHost | undefined, 
 export type DesignMarkupApprovalObservation = Readonly<{ settled: boolean; handoff: DesignHandoff }>;
 
 export const DESIGN_MARKUP_APPROVAL_INBOX = say('plugins.design.ui.checkInboxForThePending', 'Check Inbox for the pending request.');
+
+export function designMarkupApprovalInbox(outcome?: string): string {
+    return outcome && outcome !== DESIGN_MARKUP_APPROVAL_INBOX
+        ? `${outcome} ${DESIGN_MARKUP_APPROVAL_INBOX}` : DESIGN_MARKUP_APPROVAL_INBOX;
+}
 
 export function readDesignMarkupApproval(observation: unknown): DesignMarkupApprovalObservation {
     if (typeof observation !== 'object' || observation === null || !('settled' in observation)

@@ -19,6 +19,7 @@ type Props = Readonly<{
   purpose: HostedWorkerSecretPurposeV1;
   value: HostedConnectedAccountCredentialPin | null;
   onChange: (pin: HostedConnectedAccountCredentialPin | null) => void;
+  disabled?: boolean;
   label: string;
   allowLabel: string;
   encryptedLoginMessage: string;
@@ -36,7 +37,7 @@ export function HostedConnectedAccountCredential(props: Props) {
 }
 
 function CredentialForAccount({ account: { service, accountId }, purpose, value, onChange, label, allowLabel,
-  encryptedLoginMessage, testID, encrypted }: Props & Readonly<{ encrypted: boolean }>) {
+  encryptedLoginMessage, testID, encrypted, disabled = false }: Props & Readonly<{ encrypted: boolean }>) {
   const read = useExecutePluginAction(SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1);
   const grant = useExecutePluginAction('secrets.shared.create');
   const lifetime = useRef<AbortController | null>(null);
@@ -97,10 +98,11 @@ function CredentialForAccount({ account: { service, accountId }, purpose, value,
       : <ActionFailure execution={read.execution} onRetry={() => load(lifetime.current?.signal)} />;
   }
   if (choices.length) {
-    return <Select presentation="field" label={label} testID={testID}
+    return <Select presentation="field" label={label} testID={testID} disabled={disabled}
       options={choices.map(choice => ({ value: choice.resourceId, label: choice.displayName }))}
       value={resourceId ?? ''}
       onChange={id => {
+        if (disabled) return;
         const choice = choices.find(item => item.resourceId === id);
         if (choice) onChange({ resourceId: choice.resourceId, revision: choice.revision });
       }} />;
@@ -108,7 +110,7 @@ function CredentialForAccount({ account: { service, accountId }, purpose, value,
   if (encrypted) return <Text variant="meta" tone="secondary" value={encryptedLoginMessage} />;
   return <Stack gap="xsmall">
     <Button title={allowLabel} variant="secondary" size="small" testID={`${testID}.allow`}
-      busy={grant.execution.status === 'pending'} onPress={allow} />
+      busy={grant.execution.status === 'pending'} disabled={disabled} onPress={allow} />
     {!isPluginActionConfirmationDeclined(grant.execution)
       && !(grant.execution.status === 'error' && grant.execution.code === 'terms_acceptance_declined')
       && <ActionFailure execution={grant.execution} />}

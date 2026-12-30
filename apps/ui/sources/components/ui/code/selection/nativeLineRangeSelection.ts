@@ -40,10 +40,7 @@ export function askSelectionFromCodeLines(lines: readonly CodeLine[], source: Na
         if (first.newLine === null || last.newLine === null) return null;
         return { startLine: first.newLine, endLine: last.newLine, text, key };
     }
-    const resolved = resolveDiffSelectionLines(
-        { oldLine: first.oldLine, newLine: first.newLine },
-        { oldLine: last.oldLine, newLine: last.newLine },
-    );
+    const resolved = resolveDiffSelectionLines(first, last, lines);
     return resolved ? { ...resolved, text, key } : null;
 }
 

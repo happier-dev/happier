@@ -122,6 +122,23 @@ describe('locale literal extraction', () => {
         expect(output).toContain("'l\\'apostrophe'");
         expect(output).toContain('"le \\"guillemet\\""');
     });
+
+    it('round-trips carriage return and CRLF in quoted and template translations', () => {
+        const source = [
+            `export const en = { single: 'plain', double: "plain",`,
+            '    template: `physical',
+            'line`,',
+            '    fragments: (value: string) => `start${value}end`,',
+            '};',
+        ].join('\n');
+        const literals = extractLiterals(source);
+        const translations = Object.fromEntries(literals.map(({ key }, index) => [key, `text ${index}\r\nline\rreturn`]));
+        const values = Object.values(translations);
+        const { output, applied } = applyTranslations(source, literals, translations);
+
+        expect(applied).toBe(values.length);
+        expect(extractLiterals(output).map((literal) => literal.text)).toEqual(values);
+    });
 });
 
 describe('satellite translation modules', () => {

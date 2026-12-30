@@ -32,7 +32,8 @@ const SOURCE_CONTRIBUTION = Object.freeze({
   localId: 'bitbucket-forge',
 });
 const BASE_SHA = 'c07d5b21f4ae';
-const HEAD_SHA = '3f6c1a8e9b24';
+const HEAD_PREFIX = '3f6c1a8e9b24';
+const HEAD_SHA = HEAD_PREFIX.padEnd(40, '0');
 
 function configurationToken(): string {
   const encoded = encodeBitbucketConfiguration({ v: 1, workspaceUuid: WORKSPACE_UUID });
@@ -316,16 +317,6 @@ describe('Bitbucket selected-PR review workspace preparation', () => {
     );
   });
 
-  it('accepts the full commits an exact entry read reports for the same abbreviated pull request', async () => {
-    const execute = vi.fn(async () => ({ success: true, targetPath: '/selected/repository/fork', branchName: 'fix/poller-deadline',
-      created: true, currentness: { kind: 'currentAtObservedHead' } }));
-    const seam = workspaceRuntime({ execute });
-    const headSha = HEAD_SHA.padEnd(40, '0');
-    await expect(prepareBitbucketReviewWorkspace(preparationInput({
-      observed: { baseSha: BASE_SHA.padEnd(40, '0'), headSha, nativeRevision: headSha },
-    }), seam.runtime)).resolves.toMatchObject({ kind: 'prepared' });
-  });
-
   it.each([
     ['baseSha', 'ffffffffffff'],
     ['headSha', 'eeeeeeeeeeee'],
@@ -485,8 +476,8 @@ describe('Bitbucket selected-PR review workspace preparation', () => {
 
     expect(observation.snapshot.reviewRevision).toEqual({
       baseSha: BASE_SHA,
-      headSha: HEAD_SHA,
-      nativeRevision: HEAD_SHA,
+      headSha: HEAD_PREFIX,
+      nativeRevision: HEAD_PREFIX,
     });
   });
 });

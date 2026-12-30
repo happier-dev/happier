@@ -14,7 +14,7 @@ import { buildHappierSeriesPath, createHappierPeriodReading, createHappierSeries
 import { createPlanetDots, createPlanetScene, planetLightForProgress } from '@happier-dev/brand/planet';
 import { registryKindWordEn } from '@happier-dev/protocol/registries/registryKindCopy';
 import type { PublicProfileReadResultV1 } from '@happier-dev/protocol/account/publicProfilePublication';
-import { isPluginDeclarativeDataNodeV1, readPluginDeclarativeDataFieldV1, readPluginDeclarativeDataRowsV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
+import { isPluginDeclarativeDataNodeV1, readPluginDeclarativeDataFieldV1, readPluginDeclarativeDataRowsV1, type PluginDeclarativeCountedGroupStateV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import type { ReportSnapshotV1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { createPublicProfileTheme, PUBLIC_PROFILE_TYPOGRAPHY, PUBLIC_PROFILE_PALETTES } from './publicProfileEnvironment';
@@ -44,8 +44,8 @@ const PUBLIC_PROFILE_STORE_CARD_LABELS = {
     likesLabel: (count: number) => `${formatHappierCapabilityCount(count)} ${count === 1 ? 'like' : 'likes'}`,
 } satisfies Pick<HappierPublicProfileStorePublishedHost, 'kindLabel' | 'usesLabel' | 'likesLabel'>;
 
-/** A listing cover as a plain image: the page paints it before any script runs. */
-function renderStoreCover(url: string) {
+/** A plain image that can paint before any script runs. */
+function renderProfileImage(url: string) {
     return createElement('img', { src: url, alt: '', loading: 'lazy', decoding: 'async',
         style: { display: 'block', width: '100%', height: '100%', objectFit: 'cover' } });
 }
@@ -67,16 +67,19 @@ export function renderPublicProfileBody(input: PublicProfileBodyInput): { markup
             labels: publicProfileUsageLabels(input.result.view),
             renderPlanet: (spec: UsagePlanetSpec) => renderUsagePlanet(spec, input.scheme),
         },
-        ...(input.storePublished ? { storePublished: { ...PUBLIC_PROFILE_STORE_CARD_LABELS, renderCover: renderStoreCover, ...input.storePublished } } : {}),
+        renderAvatarImage: renderProfileImage,
+        ...(input.storePublished ? { storePublished: { ...PUBLIC_PROFILE_STORE_CARD_LABELS, renderCover: renderProfileImage, ...input.storePublished } } : {}),
         ...(hero ? { renderHero: (geometry: HappierPublicProfileHeroGeometry) => {
             const images = hero.editions[input.scheme][geometry.singleColumn ? 'phone' : 'wide'];
-            return createElement('img', { src: images.one.src, srcSet: `${images.one.src} 1x, ${images.two.src} 2x`,
-                alt: '', width: images.one.width, height: images.one.height,
-                style: { display: 'block', width: '100%', height: geometry.bandHeightPx, objectFit: 'cover' } });
+            // The page's media rules hide whole editions. Only the visible band's CSS requests pixels.
+            return createElement('div', { 'aria-hidden': true,
+                style: { height: geometry.bandHeightPx, backgroundSize: 'cover', backgroundPosition: 'center',
+                    backgroundImage: `image-set(url(${JSON.stringify(images.one.src)}) 1x, url(${JSON.stringify(images.two.src)}) 2x)` } });
         } } : {}),
     }) : createElement(HappierPublicProfile, { result: input.result,
         labels: publicProfileWithdrawalLabels(input.result, input.service), brand: publicProfileBrand(input.service),
         singleColumn: input.singleColumn ?? false,
+        renderAvatarImage: renderProfileImage,
         renderPlanet: (spec: UsagePlanetSpec) => renderUsagePlanet(spec, input.scheme),
         renderHero: (geometry: HappierPublicProfileHeroGeometry) => renderQuietHorizon(geometry, input.scheme, withdrawnKind) });
     const markup = renderToStaticMarkup(createElement(HappierUiEnvironmentProvider, {
@@ -144,6 +147,12 @@ type ReportChart = Readonly<{
     }>[];
 }>;
 
+const REPORT_COUNTED_GROUP_STATE_LABELS = {
+    known: 'I know this',
+    needsYou: 'I need you here',
+    asks: 'I’ll ask you',
+} satisfies Record<PluginDeclarativeCountedGroupStateV1, string>;
+
 function renderReportNode(node: unknown, charts: ReportChart[]): ReturnType<typeof createElement> | null {
     if (!node || typeof node !== 'object' || Array.isArray(node) || typeof (node as { kind?: unknown }).kind !== 'string') return null;
     const record = node as Readonly<Record<string, unknown>> & { kind: string };
@@ -164,6 +173,24 @@ function renderReportNode(node: unknown, charts: ReportChart[]): ReturnType<type
                         ` · ${comparison.label}: ${comparison.value}`) : null);
             }
             const rows = readPluginDeclarativeDataRowsV1(record.data.value, record.rows);
+            if (record.kind === 'countedGroups') {
+                const { example } = record;
+                // The frozen report schema admits only whole nonnegative counts and known states.
+                let total = 0;
+                const groups = rows.map((row, index) => {
+                    const count = readPluginDeclarativeDataFieldV1(row, record.count) as number;
+                    const state = readPluginDeclarativeDataFieldV1(row, record.state) as PluginDeclarativeCountedGroupStateV1;
+                    const name = readPluginDeclarativeDataFieldV1(row, record.name);
+                    const sample = example ? readPluginDeclarativeDataFieldV1(row, example) : '';
+                    total += count;
+                    return createElement('li', { key: index },
+                        `${name}: ${formatReportValue(count)} · ${REPORT_COUNTED_GROUP_STATE_LABELS[state]}${sample ? ` · ${sample}` : ''}`);
+                });
+                const label = resolvePluginLocalizedStringV2Text(record.label);
+                return createElement('section', null,
+                    createElement('h3', null, `${label} (${PUBLIC_PROFILE_REPORT_NUMBER_FORMAT.format(total)})`),
+                    createElement('ul', null, groups));
+            }
             if (record.kind === 'chart') {
                 const label = resolvePluginLocalizedStringV2Text(record.label);
                 const groups = new Map<string, { id: string; label: string; points: ReturnType<typeof createHappierSeriesCategoryPoint>[] }>();

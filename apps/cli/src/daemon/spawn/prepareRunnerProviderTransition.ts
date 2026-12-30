@@ -16,6 +16,7 @@ type ProviderLaunchInput = Parameters<typeof prepareDaemonProviderLaunch>[0];
 export async function prepareRunnerProviderTransition(
     input: ProviderLaunchInput & Readonly<{
         memberLaunch: boolean;
+        ordinaryNativeHome?: string;
         isolatedNativeHomeSourceRoot?: string | null;
         connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
     }>,
@@ -76,7 +77,10 @@ export async function prepareRunnerProviderTransition(
         // Member-owned native file staging belongs to the member launch owner.
         throw createProviderErrorV1('provider_switch_unsupported');
     }
-    const materialized = await attempt.materializeAfterHooks(input.normalizedExistingSessionId, input.isolatedNativeHomeSourceRoot);
+    const materialized = await attempt.materializeAfterHooks(
+        input.normalizedExistingSessionId,
+        input.isolatedNativeHomeSourceRoot,
+    );
     if (!materialized.ok) throw materialized.error;
     const { launchMaterialization, providerEnvironmentOverlay } = materialized.materialization;
     const current = await attempt.revalidateBeforeCommit(input.signal);
@@ -94,6 +98,8 @@ export async function prepareRunnerProviderTransition(
     });
     const preparation = {
         handoff,
+        ...(input.ordinaryNativeHome && launchMaterialization.kind === 'spawnEnv' && launchMaterialization.nativeSignInStandInEnvKeys
+            ? { ordinaryNativeHome: input.ordinaryNativeHome } : {}),
         environmentOverlay: providerEnvironmentOverlay.filter(entry => !isSessionControlEnvKey(entry.name)),
         additionalRedactionValues: [...materialized.redactionLease.values()],
     };

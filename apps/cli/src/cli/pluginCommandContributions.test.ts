@@ -10,7 +10,7 @@ import { resolvePluginCommandProjection } from './pluginCommandProjection';
 import {
   findCommandDispatchDescriptor,
   resolveCommandCompletionCandidates,
-  resolvePluginCommandTmuxMode,
+  resolvePluginCommandTmux,
   synchronizePluginCommandContributions,
 } from './commandRegistry';
 import { listRootHelpCommands } from './commandSurfaceManifest';
@@ -348,15 +348,15 @@ describe('plugin command completion snapshot', () => {
       command({ pluginId: 'acme.notes', id: 'watch', path: ['notes', 'watch'], tmux: 'required' }),
       command({ pluginId: 'acme.notes', id: 'write', path: ['notes', 'write'], tmux: 'forbidden' }),
     ]));
-    expect(resolvePluginCommandTmuxMode(['notes', 'read'])).toBe('inherit');
-    expect(resolvePluginCommandTmuxMode(['notes', 'watch', '--input', '{"value":"C:\\\\tmp"}'])).toBe('required');
-    expect(resolvePluginCommandTmuxMode(['notes', 'write', '--json'])).toBe('forbidden');
+    expect(resolvePluginCommandTmux(['notes', 'read'])).toEqual({ mode: 'inherit', path: ['notes', 'read'] });
+    expect(resolvePluginCommandTmux(['notes', 'watch', '--input', '{"value":"C:\\\\tmp"}'])).toEqual({ mode: 'required', path: ['notes', 'watch'] });
+    expect(resolvePluginCommandTmux(['notes', 'write', '--json'])).toEqual({ mode: 'forbidden' });
 
     synchronizePluginCommandContributions(registry([
       command({ pluginId: 'acme.alpha', id: 'dupe', path: ['shared', 'run'], tmux: 'inherit' }),
       command({ pluginId: 'acme.beta', id: 'dupe', path: ['shared', 'run'], tmux: 'required' }),
     ]));
-    expect(resolvePluginCommandTmuxMode(['shared', 'run'])).toBe('forbidden');
+    expect(resolvePluginCommandTmux(['shared', 'run'])).toEqual({ mode: 'forbidden' });
     expect(await resolveCommandCompletionCandidates(['shared', 'r'])).toEqual([]);
   });
 
@@ -372,7 +372,7 @@ describe('plugin command completion snapshot', () => {
       },
     })]));
 
-    expect(resolvePluginCommandTmuxMode(['notes', 'watch', '--value', 'hello'])).toBe('required');
+    expect(resolvePluginCommandTmux(['notes', 'watch', '--value', 'hello'])).toEqual({ mode: 'required', path: ['notes', 'watch'] });
   });
 
 
@@ -496,7 +496,12 @@ describe('handlePluginCommandCliCommand help', () => {
 });
 
 describe('plugin command host registry synchronization', () => {
-  it('dispatches a supported command to the applied daemon without activating a CLI runtime', async () => {
+  it.each([
+    ['--input', '{"value":"hello"}'],
+    ['--input-json', '{"value":"hello"}'],
+    ['--input={"value":"hello"}'],
+    ['--input-json={"value":"hello"}'],
+  ])('dispatches a schema-less command with %j to the applied daemon without activating a CLI runtime', async (...tokens) => {
     const notes = command({
       pluginId: 'happier.bundled.notes',
       id: 'add-local-command',
@@ -522,9 +527,11 @@ describe('plugin command host registry synchronization', () => {
     }) as typeof process.stdout.write);
     const previousExitCode = process.exitCode;
     try {
+      const signal = new AbortController().signal;
       await handlePluginCommandCliCommand('memo', {
-        args: ['memo', 'add', '--input', '{"value":"hello"}', '--json'],
-        rawArgv: ['happier', 'memo', 'add', '--input', '{"value":"hello"}', '--json'],
+        signal,
+        args: ['memo', 'add', ...tokens, '--json'],
+        rawArgv: ['happier', 'memo', 'add', ...tokens, '--json'],
         terminalRuntime: null,
       });
 
@@ -533,7 +540,7 @@ describe('plugin command host registry synchronization', () => {
         actionId: 'happier.bundled.notes/add-local-command',
         input: { value: 'hello' },
         surface: 'cli',
-      });
+      }, { signal });
       expect(runtimeLeaseMock.acquire).not.toHaveBeenCalled();
       expect(output).toHaveBeenCalledWith(
         expect.stringContaining('"kind":"plugin_command"'),
@@ -558,7 +565,7 @@ describe('plugin command host registry synchronization', () => {
       await handlePluginCommandCliCommand('notes', { args, rawArgv: ['happier', ...args], terminalRuntime: null });
       expect(daemonCommandMock.execute).not.toHaveBeenCalled();
       expect(boundary.calls).toMatchObject([{ name: 'action_execute',
-        arguments: { actionId: 'happier.bundled.notes/add-local-command', input: { value: 'hello' } } }]);
+        arguments: { actionId: 'happier.bundled.notes/actions/add-local-command', input: { value: 'hello' } } }]);
       expect(output.json()).toMatchObject({ ok: true, kind: 'plugin_command', data: { actionId: 'happier.bundled.notes/add-local-command' } });
     } finally {
       output.restore();
@@ -605,7 +612,7 @@ describe('plugin command host registry synchronization', () => {
       output.mockRestore();
     }
 
-    expect(daemonCommandMock.execute).toHaveBeenCalledWith(expect.objectContaining({ input: { value: 'hello' } }));
+    expect(daemonCommandMock.execute).toHaveBeenCalledWith(expect.objectContaining({ input: { value: 'hello' } }), { signal: undefined });
   });
 
   it('validates whole-input JSON against the canonical Action schema before daemon execution', async () => {
@@ -666,7 +673,7 @@ describe('plugin command host registry synchronization', () => {
       actionId: 'acme.notes/add',
       input: { input: 'not-a-transport-flag' },
       surface: 'cli',
-    });
+    }, { signal: undefined });
   });
 
   it('does not interpret help or output flags after the option terminator', async () => {

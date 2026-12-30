@@ -44,6 +44,18 @@ type ProviderContributionV1 = never; /* @sdk-negative-type-case-end */
 type VoiceModelPackContributionV1 = never; /* @sdk-negative-type-case-end */
 
 describe('manifest authoring contract', () => {
+    it('exposes authored sounds and the default empty list on the public parsed manifest', () => {
+        const sound = { label: 'Bell', src: 'https://example.com/bell.mp3' };
+        const plugin = sdk.definePlugin({ id: 'acme.sounds', version: '1.0.0', sounds: { bell: sound } });
+        const populated = publicManifestSdk.parsePluginManifest(plugin.manifest);
+        const empty = publicManifestSdk.parsePluginManifest(
+            sdk.definePlugin({ id: 'acme.no-sounds', version: '1.0.0' }).manifest,
+        );
+        if (!populated.ok || !empty.ok) throw new Error('Expected both manifests to parse');
+        expect(populated.manifest.contributes.sounds).toEqual([{ id: 'bell', ...sound }]);
+        expect(empty.manifest.contributes.sounds).toEqual([]);
+    });
+
     it('authors status-strip regions using the public Composer family', () => {
         const plugin = sdk.definePlugin({
             id: 'acme.composer-status', version: '1.0.0',
@@ -228,9 +240,10 @@ describe('manifest authoring contract', () => {
     });
 
     it('keeps the public manifest barrel aligned with its canonical author exports', async () => {
-        const sourceText = await readFile(new URL('./manifest.ts', import.meta.url), 'utf8');
+        const publicBarrel = new URL('./manifest/index.public.ts', import.meta.url);
+        const sourceText = await readFile(publicBarrel, 'utf8');
         const sourceFile = ts.createSourceFile(
-            'manifest.ts',
+            publicBarrel.pathname,
             sourceText,
             ts.ScriptTarget.Latest,
             true,
@@ -261,7 +274,7 @@ describe('manifest authoring contract', () => {
 
         const publicExports = manifestPublicInventory.symbols.filter((symbol) => symbol.specifier === './manifest');
         expect(publicExports.length).toBeGreaterThan(0);
-        expect(exportedNames).toEqual(expect.arrayContaining(publicExports.map((symbol) => symbol.exportName)));
+        expect(exportedNames.sort()).toEqual(publicExports.map((symbol) => symbol.exportName).sort());
         expect(Object.keys(publicManifestSdk).sort()).toEqual(publicExports
             .filter((symbol) => symbol.kind === 'value')
             .map((symbol) => symbol.exportName)

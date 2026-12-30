@@ -40,7 +40,8 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); boundary.control 
 it.each(['supported', 'unknown', 'unsupported'] as const)(
   'uses the requester native source through installed SCM, nested Run transport and Account projection (%s)', async support => {
   boundary.support = support;
-  const homeId = 'srv_scm_native_catalog';
+  const homeId = `srv_scm_native_catalog_${support}`;
+  const serverUrl = `https://scm-native-${support}.test`;
   const accountId = 'requester';
   const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`, encryption: null };
@@ -50,6 +51,12 @@ it.each(['supported', 'unknown', 'unsupported'] as const)(
   const modelId = 'meta/muse-spark-1.3-contributor';
   const accountSettings = accountSettingsParse({ actionsSettingsV1: { v: 1, actions: {} } });
   let models: RuntimeProviderModelManagementServices | undefined;
+  type InstalledAccount = Awaited<ReturnType<typeof createInstalledProjectAgentDaemonFixture>>['requester'];
+  let installedAccount: InstalledAccount | undefined;
+  const requireInstalledAccount = () => {
+    if (!installedAccount) throw new Error('Missing installed Connected Account owner');
+    return installedAccount;
+  };
   const projections: DaemonProviderModelProjectionResponseV1[] = [];
   const publicProjections: DaemonProviderModelProjectionResponseV1[] = [];
   const nativeFetch = globalThis.fetch;
@@ -112,8 +119,21 @@ it.each(['supported', 'unknown', 'unsupported'] as const)(
           availableModels: [{ id: modelId, name: 'Muse Contributor', capabilities: { structuredOutput: boundary.support } }] }; } } });
     } }),
   }, pluginReloadController, { credentials: installedCredentials, accountActionCredentials: installedCredentials, requesterCredentials: installedCredentials,
-    serverId: 'scm-native-home', externalActionAccountId: accountId, ordinaryAccountSession: true,
-    homeServerIdentityId: homeId, accountSettings, machineAccess: { custodianAccountId: accountId, role: 'manage' },
+    pluginRuntimeOptions: { connectedAccounts: {
+      getBinding: input => requireInstalledAccount().connectedAccountsOwner.getBinding(input),
+      requestSelection: input => requireInstalledAccount().connectedAccountsOwner.requestSelection(input),
+      materialize: input => requireInstalledAccount().connectedAccountsOwner.materialize(input),
+      listAccounts: input => requireInstalledAccount().connectedAccountsOwner.listAccounts(input),
+      materializeListedAccount: input => requireInstalledAccount().connectedAccountsOwner.materializeListedAccount(input),
+      watch: input => requireInstalledAccount().connectedAccountsOwner.watch(input),
+    } },
+    activatePurposeBindings: input => {
+      const activate = requireInstalledAccount().activatePurposeBindings;
+      if (!activate) throw new Error('Missing installed purpose owner');
+      return activate(input);
+    },
+    serverId: 'scm-native-home', serverUrl, externalActionAccountId: accountId, ordinaryAccountSession: true,
+    homeServerIdentityId: homeId, accountSettings, machineAccess: { custodianAccountId: accountId, role: 'manage', admitted: true },
     machineRpcMethods: [RPC_METHODS.SCM_DIFF_SUMMARY_GENERATE, RPC_METHODS.CAPABILITIES_INVOKE,
       RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, SESSION_RPC_METHODS.EXECUTION_RUN_START],
     resolveQualifiedConnectedAccountV4Support: () => 'advertised',
@@ -182,6 +202,7 @@ it.each(['supported', 'unknown', 'unsupported'] as const)(
     invokeConnectedAccountNativeModels: async () => { throw new Error('Requester must not borrow custodian native observer'); },
     modelSettingsMutation: async () => { throw new Error('Read-only admission'); } });
   const pickerAccount = h.requester;
+  installedAccount = pickerAccount;
   if (!pickerAccount.resolveManagedPurposeBindingIntent || !pickerAccount.invokeConnectedAccountNativeModels)
     throw new Error('Missing installed requester Provider owners');
   const readSourceModels = vi.fn(pickerAccount.invokeConnectedAccountNativeModels);
@@ -200,7 +221,6 @@ it.each(['supported', 'unknown', 'unsupported'] as const)(
       });
       publicProjections.push(projected); return projected;
     },
-    prepareProfileMigrationSource: unrelatedProviderOperation,
     describeConnections: unrelatedProviderOperation, mutateConnection: unrelatedProviderOperation,
     previewProfileMigration: unrelatedProviderOperation, confirmProfileMigration: unrelatedProviderOperation,
     confirmProfileMigrationConflict: unrelatedProviderOperation,

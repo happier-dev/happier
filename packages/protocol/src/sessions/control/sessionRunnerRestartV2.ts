@@ -4,6 +4,7 @@ import { readSessionRunnerRestartIdentityGuardV1, RestartSessionRunnerRequestV1S
 
 import { SessionRunnerProcessIdentityV2Schema, type SessionRunnerProcessIdentityV2 } from './sessionRunnerRuntimeV2.js';
 import { QualifiedConnectedAccountPurposeBindingV1Schema, qualifiedPurposeKey } from '../../connect/connectedAccountPurposeBindings.js';
+import { AgentModelOptionValueIdSchema } from '../../models/descriptor.js';
 import { ConnectedAccountSessionModelRefV2Schema } from '../../providers/selection/v2.js';
 import type { SessionRunnerRuntimeStateV1 } from './sessionRunnerRuntimeV1.js';
 
@@ -14,6 +15,7 @@ const SessionRunnerPidV2Schema = lazyZodSchema(() => z.number().check(z.int(), z
 const ConnectedAccountRestartModelV1Schema = lazyZodSchema(() => z.strictObject({
   modelRef: ConnectedAccountSessionModelRefV2Schema,
   binding: QualifiedConnectedAccountPurposeBindingV1Schema,
+  reasoningEffort: z.optional(AgentModelOptionValueIdSchema),
 }).check(z.refine(value => qualifiedPurposeKey(value.modelRef.purpose) === qualifiedPurposeKey(value.binding.purpose))));
 
 /** Process-attested restart on current peers. V1 retains its exact predecessor wire. */

@@ -12,7 +12,7 @@ import { AgentSessionRunnerBindingV1Schema, createAgentSessionRunnerFactoryBindi
 import { loadRetainedAgentRuntimeLeaf } from '@/plugins/runtime/runner/loadRetainedAgentRuntimeLeaf';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture, retireAdmittedPluginRuntimeRegistry } from '@/plugins/testkit/admittedRuntime';
-import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
+import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { reloadConfiguration } from '@/configuration';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
@@ -24,6 +24,7 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { resolveExecutionRunRuntimeBackendTarget } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { CLAWPATCH_PLUGIN } from '../../../../../packages/plugins/review-slices/src/manifest';
 import { resolveRunnerAgentSessionDescriptorForLease } from '@/daemon/spawn/prepareAgentRuntimeSessionBridge';
 
@@ -278,6 +279,8 @@ describe('runner execution-run snapshot SCM preparation', () => {
       vi.stubEnv('HAPPIER_HOME_DIR', runtime.happyHomeDir);
       reloadConfiguration();
       expect(pluginReloadController.getState().activeRegistry).toBeNull();
+      await writeFile(join(repository.rootPath, repository.trackedPath), 'staged-commit-context-evidence\n');
+      runScmExecutable(repository.rootPath, 'git', ['add', '--', repository.trackedPath]);
       await writeFile(join(repository.rootPath, repository.trackedPath), 'retained-commit-context-evidence\n');
       await writeFile(join(repository.rootPath, 'unselected.txt'), 'unselected-commit-evidence\n');
       const acquired = await dispatch({ kind: 'execution_run.snapshot.acquire_v1' });
@@ -300,16 +303,54 @@ describe('runner execution-run snapshot SCM preparation', () => {
       });
       expect(patch).toMatchObject({ permissionMode: 'no_tools', instructions: expect.stringContaining('retained-commit-context-evidence') });
       expect(patch?.instructions).not.toContain('unselected-commit-evidence');
-      const summary = await runWithScmAccountScope('commit-requester', () => profileCatalog.builtInProfilesByIntent.get('scm_diff_summary')!.prepareStartParams!({
-        cwd: repository.rootPath, sessionId: context.sessionId,
-        request: { intent: 'scm_diff_summary', backendTarget: { kind: 'builtInAgent', agentId: 'commit-agent' },
-          instructions: '', intentInput: { cwd: repository.rootPath, source: { kind: 'workingTree' }, outputs: ['summary'] },
-          permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' },
-      }));
-      expect(summary).toMatchObject({ intentInput: { comparison: {
+      const captureSummary = async (activeContext: typeof context, selectedCwd = activeContext.invocationContext.cwd) => {
+        const snapshot = await dispatch({ kind: 'execution_run.snapshot.acquire_v1' }, undefined, activeContext);
+        if (!snapshot.ok || snapshot.result.kind !== 'execution_run.snapshot') throw new Error('Summary snapshot unavailable');
+        const summarySnapshotId = snapshot.result.snapshotId;
+        try {
+          const catalog = createRunnerExecutionRunProfileCatalog({
+            snapshot: snapshot.result, sessionId: activeContext.sessionId,
+            engineRegistry: await engineRegistryModule.resolveCliEngineRegistry({ runtimeRegistry: retained.snapshot.runtimeRegistry }),
+            dispatch: async operation => {
+              const response = await dispatch(operation, summarySnapshotId, activeContext);
+              if (!response.ok) throw new Error('Commit target unavailable');
+              return response.result;
+            },
+          });
+          return await runWithScmAccountScope('commit-requester', () =>
+            catalog.builtInProfilesByIntent.get('scm_diff_summary')!.prepareStartParams!({
+              cwd: activeContext.invocationContext.cwd, sessionId: activeContext.sessionId,
+              request: { intent: 'scm_diff_summary', backendTarget: { kind: 'builtInAgent', agentId: 'commit-agent' },
+                instructions: '', intentInput: { cwd: selectedCwd, source: { kind: 'workingTree' }, outputs: ['summary'] },
+                permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' },
+            }));
+        } finally {
+          await dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId: summarySnapshotId }, undefined, activeContext);
+        }
+      };
+      const rootSummary = await captureSummary(context);
+      const nestedSummary = await captureSummary({
+        ...context, invocationContext: { ...context.invocationContext, cwd: repository.nestedPath },
+      });
+      const expected = { intentInput: { comparison: {
         commitTarget: { headOid: repository.headCommit, ref: `refs/heads/${repository.branchName}` },
-        inventory: { state: 'complete' },
-      } } });
+        inventory: { state: 'complete', files: expect.arrayContaining([
+          expect.objectContaining({ path: repository.trackedPath, occurrences: expect.arrayContaining([
+            expect.objectContaining({ layer: 'staged' }),
+            expect.objectContaining({ layer: 'unstaged' }),
+          ]) }),
+        ]) },
+      } } };
+      expect(rootSummary).toMatchObject(expected);
+      expect(nestedSummary).toMatchObject(expected);
+      const rootComparison = readRecord(rootSummary?.intentInput)?.comparison;
+      expect(readRecord(nestedSummary?.intentInput)?.comparison).toEqual(rootComparison);
+      const selectedSummary = await captureSummary(context, repository.nestedPath);
+      expect(readRecord(selectedSummary?.intentInput)?.comparison).toEqual(rootComparison);
+      expect(await dispatch({ kind: 'execution_run.scm_commit_target.capture_v1', cwd: repository.rootPath,
+        comparisonRepositoryRoot: repository.nestedPath }, snapshotId)).toEqual({ ok: true, result: {
+        kind: 'execution_run.scm_commit_target', capture: { success: false, errorCode: 'INVALID_PATH' },
+      } });
       expect(pluginReloadController.getState().activeRegistry).toBeNull();
       const operation = { kind: 'execution_run.commit_message_context.resolve_v1', workingDirectory: repository.rootPath,
         maxFiles: 20, maxTotalDiffChars: 60_000 };

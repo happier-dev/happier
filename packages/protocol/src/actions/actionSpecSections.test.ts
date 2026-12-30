@@ -32,6 +32,18 @@ describe('Action schema sections', () => {
     console.info(JSON.stringify({ surface, discoveryReads: 2, wireBytes }));
   });
 
+  it('marks an input required only when a start from a Session really needs it', () => {
+    const requiredFields = (id: Parameters<typeof getActionSpec>[0]) => {
+      const overview = projectActionSpecSchemaSections(
+        actionSpecToActionDefinitionV1(getActionSpec(id), { surface: 'mcp' }), undefined, { invocationContext: null });
+      return overview.actionSpec.inputHints?.fields.filter(field => field.required).map(field => field.path);
+    };
+    // The invoking Session supplies the computer, the folder and the Agent.
+    expect(requiredFields('session.spawn_new')).toEqual([]);
+    expect(requiredFields('subagents.delegate.start')).toEqual(['instructions']);
+    expect(requiredFields('execution.run.start')).toEqual(['intent', 'retentionPolicy', 'runClass', 'ioMode']);
+  });
+
   it('stores the frozen deploy terminal schema once across output and completion', () => {
     const definition = actionSpecToActionDefinitionV1(getActionSpec('deployments.deploy'));
     const contract = freezeWorkflowActionContractV1(definition)!;
@@ -102,14 +114,18 @@ describe('Action schema sections', () => {
     const root = await read({ id: 'deployments.deploy' });
     expect(root.actionSpec.completion).toEqual({ awaits: 'action_operations',
       terminalOutputSchema: { $ref: '#/completion/terminalOutputSchema' } });
-    expect(root.schemaSections.filter(section => section.path.startsWith('/completion/')))
-      .toEqual([{ path: '/completion/terminalOutputSchema' }]);
+    expect(root.schemaSections.map(section => section.path).filter(path => path.startsWith('/completion/')))
+      .toEqual(['/completion/terminalOutputSchema']);
 
     const terminal = freezeActionCompletionContractV1(getActionSpec('deployments.deploy').completion!).terminalOutputSchema;
     const section = await read({ id: 'deployments.deploy', schemaPath: '/completion/terminalOutputSchema' });
-    expect(section.schemaSection?.schema).not.toHaveProperty('definitions');
-    expect(section.schemaSections.map(item => item.path)).toEqual(Object.keys(terminal.definitions ?? {})
-      .map(name => `/completion/terminalOutputSchema/definitions/${name}`));
+    if (surface === 'mcp') {
+      expect(section.schemaSection?.schema).not.toHaveProperty('definitions');
+      expect(section.schemaSections.map(item => item.path)).toEqual(Object.keys(terminal.definitions ?? {})
+        .map(name => `/completion/terminalOutputSchema/definitions/${name}`));
+    } else {
+      expect(JSON.stringify(section).length).toBeLessThan(50_000);
+    }
 
     const restored = await readCompleteActionSpecV1({ actionId: 'deployments.deploy', read });
     const { inputSchema, outputSchema, completion } = actionSpecToActionDefinitionV1(getActionSpec('deployments.deploy'),

@@ -132,17 +132,25 @@ describe('E2B native REST leaf', () => {
     expect(h.requests[0]!.headers.get('idempotency-key')).toBe(resource.managedId);
     expect(await h.client.bootstrap(resource)).toMatchObject({ kind: 'native', daemonStartup: 'native-process' });
   });
+  it('pauses a retained broker-funded computer at the paid deadline', async () => {
+    const h = vendor();
+    const choices = { ...launch, onTimeout: 'kill' as const };
+    const duration = { deadlineAt: 301_000 };
+    await expect(h.client.acquire(choices, resource.managedId, launch.templateId, duration)).resolves.toHaveProperty('resource.value', resource);
+    await expect(h.client.recover({ kind: 'acquire', managedId: resource.managedId, launch: choices }, duration))
+      .resolves.toHaveProperty('resource.value', resource);
+    expect(await h.requests[0]!.json()).toMatchObject({
+      timeout: 300, autoPause: true, autoPauseMemory: true, autoResume: { enabled: false },
+    });
+  });
   it('uses provider kill-on-timeout for a finite broker-funded allocation', async () => {
     const h = vendor();
-    const finiteLaunch = {
-      templateId: 'base',
-      timeoutSeconds: 300,
-      // The broker must opt out of the legacy paused-sandbox default: a
-      // paused E2B sandbox can be resumed forever and would evade the
-      // private allocation deadline.
-      onTimeout: 'kill',
-    };
-    await expect(h.client.acquire(finiteLaunch, resource.managedId)).resolves.toMatchObject({ kind: 'bound' });
+    const duration = { deadlineAt: 301_000, finiteRun: true } as const;
+    const finiteResource = { ...resource, timeoutSeconds: 300 };
+    await expect(h.client.acquire(launch, resource.managedId, launch.templateId, duration))
+      .resolves.toHaveProperty('resource.value', finiteResource);
+    await expect(h.client.recover({ kind: 'acquire', managedId: resource.managedId, launch }, duration))
+      .resolves.toHaveProperty('resource.value', finiteResource);
     const body = await h.requests[0]!.json() as Record<string, unknown>;
     expect(body).toMatchObject({ templateID: 'base', timeout: 300, autoPause: false, autoResume: { enabled: false } });
     expect(body).not.toHaveProperty('autoPauseMemory');

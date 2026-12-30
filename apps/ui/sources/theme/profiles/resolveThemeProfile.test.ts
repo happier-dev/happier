@@ -48,6 +48,14 @@ describe('resolveThemeProfile', () => {
         expect(resolver.resolveWithPaint({ mode: 'light', profile: null }).theme).toBe(lightTheme);
     });
 
+    it('preserves imported edge ink equal to the stock color when text changes', () => {
+        const stockInk = darkTheme.colors.effect.surfaceHighlight;
+        const authored = profile({ light: {}, dark: { 'text.primary': '#cdd6f4', 'effect.surfaceHighlight': stockInk } });
+        const resolved = createThemeProfileResolver().resolveWithPaint({ mode: 'dark', profile: authored });
+        expect(resolved.theme.colors.effect.surfaceHighlight).toBe(stockInk);
+        expect(resolved.paint.edgeHighlight).toEqual({ color: stockInk, source: { kind: 'token', ref: 'effect.surfaceHighlight' } });
+    });
+
     it('keeps canonical composer paint fixed and attributes changed dark glass paint to its actual surface', () => {
         const unchanged = deriveThemeColorsWithPaint(darkTheme, darkTheme);
         expect(unchanged.paint.glassComposer.source).toEqual({ kind: 'fixed' });

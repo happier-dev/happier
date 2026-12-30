@@ -113,6 +113,32 @@ describe('webTranscriptKeyboardOwner', () => {
         unregister();
     });
 
+    it('leaves Space on a focused transcript button and keeps paging available', () => {
+        const scroller = document.createElement('div');
+        const button = document.createElement('button');
+        button.textContent = 'Copy';
+        scroller.append(button);
+        document.body.append(scroller);
+        const onViewportKeyboardInput = vi.fn();
+        const unregister = registerWebTranscriptKeyboardOwner({
+            document, onViewportKeyboardInput, resolveScroller: () => scroller,
+        });
+        try {
+            button.focus();
+            for (const key of [' ', 'Spacebar']) {
+                const press = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key });
+                expect(button.dispatchEvent(press)).toBe(true);
+            }
+            expect(onViewportKeyboardInput).not.toHaveBeenCalled();
+            expect(document.activeElement).toBe(button);
+
+            button.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'PageDown' }));
+            expect(onViewportKeyboardInput).toHaveBeenCalledExactlyOnceWith('toward-end');
+        } finally {
+            unregister();
+        }
+    });
+
     it('resolves each registered scroller once per press, however deep the pressed element sits', () => {
         // Each retained Session tab registers a transcript; resolving a scroller searches the DOM with computed
         // styles, so a press must not repeat that search for every ancestor of its target.
@@ -138,6 +164,33 @@ describe('webTranscriptKeyboardOwner', () => {
 
         expect({ perPress, input: inputs.map((input) => input.mock.calls.length) })
             .toEqual({ perPress: [1, 1, 1], input: [0, 1, 0] });
+        for (const unregister of unregisters) unregister();
+    });
+
+    it('scrolls the transcript that was clicked when the click focuses the pane around it', () => {
+        const pane = document.createElement('section');
+        pane.tabIndex = -1;
+        const control = document.createElement('button');
+        const scrollers = [document.createElement('div'), document.createElement('div')];
+        pane.append(control, ...scrollers);
+        document.body.append(pane);
+        const inputs = scrollers.map(() => vi.fn());
+        const unregisters = scrollers.map((scroller, index) => registerWebTranscriptKeyboardOwner({
+            document,
+            onViewportKeyboardInput: inputs[index]!,
+            resolveScroller: () => scroller,
+        }));
+
+        scrollers[1]!.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+        pane.focus();
+        pane.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'PageUp' }));
+        expect(inputs.map((input) => input.mock.calls)).toEqual([[], [['toward-start']]]);
+        expect(document.activeElement).toBe(scrollers[1]);
+
+        control.focus();
+        control.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: ' ' }));
+        expect(inputs[1]).toHaveBeenCalledTimes(1);
+        expect(document.activeElement).toBe(control);
         for (const unregister of unregisters) unregister();
     });
 

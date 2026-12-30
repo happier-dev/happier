@@ -13,7 +13,7 @@ function createPinExecutor(sessionOrganizationPinSet: NonNullable<ActionExecutor
     agentsBackendsList: unexpectedBoundary, agentsModelsList: unexpectedBoundary, sessionSendMessage: unexpectedBoundary,
     sessionPermissionRespond: unexpectedBoundary, sessionUserActionAnswer: unexpectedBoundary, sessionModeSet: unexpectedBoundary,
     sessionModesList: unexpectedBoundary, sessionTargetPrimarySet: unexpectedBoundary, sessionTargetTrackedSet: unexpectedBoundary,
-    sessionList: unexpectedBoundary, sessionActivityGet: unexpectedBoundary, sessionRecentMessagesGet: unexpectedBoundary,
+    sessionList: unexpectedBoundary, sessionActivityGet: unexpectedBoundary,
     resetGlobalVoiceAgent: () => { throw new Error('unexpected host boundary'); },
     sessionOrganizationPinSet,
   };

@@ -15,6 +15,7 @@ import { getThemeTryOnOwner } from '@/theme/profiles/themeTryOnRuntime';
 import { prepareThemeProfileCssAsync } from '@/theme/css/prepareThemeCss';
 import type { ThemeCssCoverage } from '@/theme/css/types';
 import { Modal } from '@/modal';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { describeStoreThemeModes, projectStoreThemeCoverageFacts } from './catalog/storeThemes';
 import type { StoreThemeListingViewProps } from './storeThemeViewTypes';
@@ -58,7 +59,7 @@ export function StorePluginThemeListingController(props: Readonly<{ reference: S
         try {
             const result = await executeForPresentation(action, input);
             if (!result) return;
-            if (!result.ok) Modal.alert(t('common.error'), result.error);
+            if (!result.ok) Modal.alert(t('common.error'), presentActionExecutionFailure(result).reason);
             else if (kind === 'duplicate') {
                 const { entry: duplicate } = result.result as ThemeActionOutput<typeof THEME_ACTION_IDS.duplicate>;
                 router.push({ pathname: '/settings/appearance/themes/[profileId]', params: { profileId: getThemePresetSourceReferenceId(duplicate.reference) } });
@@ -87,7 +88,7 @@ export function StorePluginThemeListingController(props: Readonly<{ reference: S
         onTryFace: id => id === contributionId && document.document && entry
             ? run('try', THEME_ACTION_IDS.tryOn, { document: document.document, mode: entry.mode, origin: { kind: 'store' } }) : undefined,
         onRevert: () => matching ? run('revert', THEME_ACTION_IDS.revert, { previewRef: matching.previewRef }) : undefined,
-        onInstall: apply, onRetryFaces: document.retry, onRetryAcquisition: document.retry,
+        onInstall: apply, onRetryFaces: document.retry,
         onDuplicate: entry ? () => run('duplicate', THEME_ACTION_IDS.duplicate, { ref: props.reference }) : undefined,
         onManageSource: () => router.push(buildPluginDetailRoute('app', pluginId)),
     });

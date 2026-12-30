@@ -49,7 +49,7 @@ describe('the form after a create attempt', () => {
             openedProviderPage: null,
         });
         expect(resolveGitPullRequestFormAfterCreate({ kind: 'reused', url: pullRequest.url, pullRequest })).toMatchObject({
-            clearDraft: true, closeForm: true, created: pullRequest,
+            clearDraft: false, closeForm: false, created: null, reused: pullRequest,
         });
     });
 

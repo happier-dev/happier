@@ -45,6 +45,7 @@ const {
   readFollowedCommunityListings,
   readStorePublisherActionRouting,
   recordCommunityIndexUse,
+  storeListingGalleryImageUrl,
   readMyCommunityListings,
   reportCommunityListing,
   updateCommunityListingMetadata,
@@ -120,6 +121,22 @@ async function serve(
 }
 
 describe('Community Index publisher client', () => {
+  it('keeps the listing gallery on the saved Home beneath its mount path', async () => {
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://gateway.example.test/managed/home', accountId, currentAccount: true }],
+      route: () => undefined,
+    });
+    const destination = homeDestination({ serverId: served.homes.home!.id, accountId });
+    const key = 'a'.repeat(64);
+
+    expect(storeListingGalleryImageUrl(destination, pack.slug, key)).toBe(
+      `https://gateway.example.test/managed/home/v1/community-index/listings/${pack.slug}/assets/${key}`,
+    );
+    // An Index followed by its catalog address serves the pictures from the same place.
+    expect(storeListingGalleryImageUrl({ kind: 'public', catalogUrl: 'https://index.example.test/v1/community-index/catalog.json' },
+      pack.slug, key)).toBe(`https://index.example.test/v1/community-index/listings/${pack.slug}/assets/${key}`);
+  });
+
   it('keeps an invalid public listing address in the typed report outcome', async () => {
     await expect(reportCommunityListing(
       { kind: 'public', catalogUrl: 'https://foreign-community-index.test/v1/community-index/catalog.json' },
@@ -335,6 +352,61 @@ describe('Community Index publisher client', () => {
       )).resolves.toMatchObject({ ok: true, result: { liked: true, following: true } });
     } finally {
       await TokenStorage.accountDirectoryAuthCredentials.remove(target);
+    }
+  });
+
+  it.each([503, 200])('keeps Home Following listings with a linked Index response of %i', async (status) => {
+    const target = { endpoint: 'https://following-index.example.test', serverIdentityId: 'srv_following_index' };
+    const directoryAccountId = 'following-reader';
+    const homeUrl = 'https://following-home.example.test';
+    const followed = { sourceId: 'community', itemId: pack.slug, kind: pack.kind, version: pack.version, title: pack.title };
+    const linkPath = buildAccountDirectoryLinkHttpPathV1(target.serverIdentityId);
+    const features = (await import('@/dev/testkit/fixtures/featureFixtures')).createRootLayoutFeaturesResponse();
+    const { tryWriteServerEnabledBitInPlace } = await import('@happier-dev/protocol/features/serverEnabledBit');
+    expect(tryWriteServerEnabledBitInPlace(features, 'communityIndex', true)).toBe(true);
+    const { createPromptLibraryCatalogBoundary } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
+    const { HAPPIER_COMMUNITY_SOURCE_ID } = await import('@happier-dev/protocol/registries');
+    const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources', value: {
+      v: 2, disabledSourceIds: [HAPPIER_COMMUNITY_SOURCE_ID], sources: [],
+    } }] });
+    served = await serveActionHomes({
+      homes: [
+        { key: 'index', serverUrl: target.endpoint, serverIdentityId: target.serverIdentityId, accountId: directoryAccountId, currentAccount: true },
+        { key: 'home', serverUrl: homeUrl, accountId, currentAccount: true },
+      ],
+      route: async request => {
+        if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(features);
+        if (request.path === linkPath) return Response.json({ v: 1, issuerSubjectId: directoryAccountId });
+        if (request.path === '/v1/account-directory/community-index/publisher-credential') {
+          return Response.json({ token: 'linked-publisher-credential' });
+        }
+        if (request.path === '/v1/community-index/following') {
+          if (request.home === 'home') return Response.json({ listings: [followed] });
+          return status === 200 ? Response.json({ listings: [{ ...followed, itemId: 'unmapped-item' }] })
+            : new Response(null, { status });
+        }
+        return await catalog.handle(request.path, { method: request.method }) ?? undefined;
+      },
+    });
+    const scope = { serverId: served.homes.home!.id, accountId };
+    const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { readCommunityFollowingListings } = await import('./apiCommunityIndexFollowing');
+    const { deriveMarketplaceSourceId } = await import('@happier-dev/protocol/marketplace/marketplaceSourceRegistryV1');
+    primeServerFeaturesSnapshot({ serverId: scope.serverId, snapshot: { status: 'ready', features } });
+    await TokenStorage.accountDirectoryAuthCredentials.set(target, { token: createServedHomeAccountToken(directoryAccountId) });
+    try {
+      const destinations = resolveStorePublishDestinations({
+        scope, homeCommunityIndexEnabled: true, cloudCommunityPublishEnabled: true,
+        homeLabel: 'Home', accountServiceLabel: 'Community', accountServiceTarget: target,
+      });
+      await expect(readCommunityFollowingListings(destinations)).resolves.toEqual({
+        ok: true, incomplete: true,
+        listings: [{ ...followed, sourceId: deriveMarketplaceSourceId(homeUrl + '/v1/community-index/catalog.json') }],
+      });
+    } finally {
+      await TokenStorage.accountDirectoryAuthCredentials.remove(target);
+      resetServerFeaturesClientForTests();
     }
   });
 

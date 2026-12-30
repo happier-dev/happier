@@ -9,7 +9,8 @@ import { openDaemonSessionTeamCredentialProviderBinding } from '@/daemon/provide
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { resolveProviderSourceFacts } from '@/providers/registry/sourceFacts';
 import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
-import { TeamCredentialResourceReadInputV1Schema, TeamCredentialResourceCatalogEntryV1Schema, teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { matchesTeamCredentialProviderApplicationV1, type TeamCredentialProviderApplicationQueryV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceReadInputV1Schema, TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDiscoverInputV1Schema, teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import type { TeamCredentialResourceReadinessV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
 import { readSessionTeamCredentialProviderModels } from './sessionTeamCredentialLaunch';
@@ -215,17 +216,31 @@ describe('Session Team runtime catalog', () => {
     const home = Fastify();
     let materialOpens = 0;
     let encryptionReads = 0;
+    const projectOffer = (application?: TeamCredentialProviderApplicationQueryV1) => ({
+      resources: [application && matchesTeamCredentialProviderApplicationV1(application, selectedModel.application)
+        ? resource
+        : { ...resource, readiness: { kind: 'broker_unavailable', reason: 'incompatible' },
+          recoveryAction: 'source_owner_action', providerModels: [] }],
+      nextCursor: null,
+    });
     home.post('/v1/teams/credential-resources/entitled/list', (request, reply) => {
       const input = TeamCredentialResourceReadInputV1Schema.parse(request.body);
       expect(input.executionMachineId).toBe(worker.machineId);
       if (request.headers.authorization !== `Bearer ${recipient.token}`) {
         return reply.code(404).send({ error: 'not_found_or_not_visible' });
       }
-      if (input.application?.endpointTemplateId !== endpoint.id) {
-        return { resources: [{ ...resource, readiness: { kind: 'broker_unavailable', reason: 'incompatible' },
-          recoveryAction: 'source_owner_action', providerModels: [] }], nextCursor: null };
-      }
-      return { resources: [resource], nextCursor: null };
+      return projectOffer(input.application);
+    });
+    home.post(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, request => {
+      const input = TeamCredentialResourceDiscoverInputV1Schema.parse(request.body);
+      expect(input).toMatchObject({
+        teamIds: [resource.teamId], resourceIds: [resource.id], executionMachineId: worker.machineId,
+      });
+      const visible = request.headers.authorization === `Bearer ${recipient.token}`;
+      const page = visible ? projectOffer(input.application) : { resources: [], nextCursor: null };
+      return { ...page, failures: visible ? [] : [{ teamId: resource.teamId, error: 'not_found_or_not_visible' }],
+        ...(input.applications ? { applicationPages: input.applications.map(application =>
+          visible ? projectOffer(application) : page) } : {}) };
     });
     home.get('/v1/account/encryption', () => {
       encryptionReads++;
@@ -292,7 +307,10 @@ describe('Session Team runtime catalog', () => {
         expect(binding.providerBinding.upstream.normalizedUrl).toBe('https://provider.test/v1');
         expect(binding.additionalRedactionValues).toContain('synthetic-provider-key');
       } finally { await binding.cleanup(); }
-      await expect(open('foreign')).rejects.toMatchObject({ code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+      await expect(open('foreign')).rejects.toMatchObject({
+        code: 'session_team_credential_binding_rejected',
+        failureCause: { failureReason: 'permission_denied', providerErrorCode: 'access_removed' },
+      });
       expect(materialOpens).toBe(1);
     } finally { unregisterCurrentness(); currentness.dispose(); restoreHttp(); await home.close(); await worker.cleanup(); }
   });
@@ -333,7 +351,13 @@ describe('Session Team runtime catalog', () => {
         const pending = readSessionTeamCredentialProviderModels({
           lease: worker.lease, agentId: worker.agentId, agentTargetKey: worker.agentTargetKey,
           resourceId: resource.id, teamId: resource.teamId, deliveryMode, signal: new AbortController().signal,
-          homeDomainAction: async () => { reads++; return { resources: [resource], nextCursor: null }; },
+          homeDomainAction: async request => {
+            reads++;
+            const page = { resources: [resource], nextCursor: null };
+            if (deliveryMode !== 'direct') return page;
+            const { applications } = TeamCredentialResourceDiscoverInputV1Schema.parse(request.input);
+            return { ...page, failures: [], applicationPages: applications?.map(() => page) };
+          },
         });
         if (code) await expect(pending).rejects.toMatchObject({ code, phase: 'readiness' });
         else await expect(pending).resolves.toEqual(resource.providerModels);

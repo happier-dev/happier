@@ -36,11 +36,13 @@ vi.mock('@/utils/platform/responsive', async (importOriginal) => {
     return { ...actual, useDeviceType: () => device.current ?? actual.useDeviceType() };
 });
 const { RegistrySourcesView } = await import('./RegistrySourcesView');
+const { useRegistrySources } = await import('./useRegistrySources');
+const { useRegistrySourcesSlotWithSources } = await import('./useRegistrySourcesSlot');
 const { CapabilityDetailHeader } = await import('@/components/capabilities/detail/CapabilityDetailHeader');
 const actionFrontDoor = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
 
 describe('RegistrySourcesView through real registry Actions', () => {
-    it('manages the selected app source on the Environment Home even when another Home is active', async () => {
+    it.each(['app', 'crew'] as const)('manages %s sources on the addressed Home while another Home is active', async kind => {
         const [
             { installRealActionExecutorModuleLoader, serveAccountHomes },
             { createPromptLibraryCatalogBoundary },
@@ -52,7 +54,7 @@ describe('RegistrySourcesView through real registry Actions', () => {
         ]);
         const source = {
             id: 'my-app-catalog', url: 'https://registry.acme.test/apps.json',
-            format: 'happier-catalog' as const, kinds: ['app' as const], enabled: true, addedAt: 1,
+            format: 'happier-catalog' as const, kinds: [kind], enabled: true, addedAt: 1,
         };
         const catalog = (title: string) => createPromptLibraryCatalogBoundary({ records: [{
             key: 'registry-sources', value: { v: 2, disabledSourceIds: BUILT_IN_REGISTRY_SOURCES_V1.map(row => row.id), sources: [{ ...source, title }] },
@@ -85,18 +87,97 @@ describe('RegistrySourcesView through real registry Actions', () => {
         storage.getState().applySettingsForScope(activeScope, storage.getState().settings, 1);
         storage.getState().activateProfileScope(activeScope);
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
-        const screen = await renderScreen(<RegistrySourcesView kind="app" initialIntent="manage" testID="registries" lifetime={account.accountLifetime}
-            selection={{ value: source.id, onChange() {}, onStale() {}, navigationBackClosesDetail: true }} />);
+        function CrewRegistries({ intent = 'manage' }: { intent?: 'manage' | 'add' }) {
+            const registry = useRegistrySources('crew', true, account.accountLifetime.scope);
+            const options = { lifetime: account.accountLifetime, testID: 'registries' };
+            const slot = useRegistrySourcesSlotWithSources('crew', registry, options);
+            return <>{slot.sources.renderRegistriesView({ intent, back() {} })}</>;
+        }
+        const screen = await renderScreen(kind === 'crew' ? <CrewRegistries /> :
+            <RegistrySourcesView kind="app" initialIntent="manage" testID="registries" lifetime={account.accountLifetime}
+                selection={{ value: source.id, onChange() {}, onStale() {}, navigationBackClosesDetail: true }} />);
+        const testId = kind === 'crew' ? 'registries.view' : 'registries';
         const promptLibraryReads = () => homes.httpRequests.filter(request => request.path.includes('/prompt-library'))
             .map(({ home, method, path }) => ({ home, method, path }));
-        await waitForHomeGovernance(() => expect(screen.findByTestId('registries:detail:name')?.props.value,
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${testId}:detail:name`)?.props.value,
             JSON.stringify(promptLibraryReads())).toBe('Environment apps'));
-        await waitForHomeGovernance(() => expect(screen.findByTestId('registries:detail:enabled')?.props.disabled).toBe(false));
-        await React.act(async () => { screen.findByTestId('registries:detail:enabled')!.props.onValueChange(false); });
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${testId}:detail:enabled`)?.props.disabled).toBe(false));
+        await React.act(async () => { screen.findByTestId(`${testId}:detail:enabled`)!.props.onValueChange(false); });
         await waitForHomeGovernance(() => expect(deploymentCatalog.read('registry-sources').value)
             .toMatchObject({ sources: [expect.objectContaining({ id: source.id, enabled: false })] }));
+        if (kind === 'crew') {
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${testId}:detail:remove`)?.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync(`${testId}:detail:remove`);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${testId}:detail:name`)).toBeNull());
+            expect(readRegistrySourcesRecordV1(deploymentCatalog.read('registry-sources').value).sources).toEqual([]);
+
+            const addedUrl = 'https://registry.acme.test/crews.json';
+            const { pushRuntimeFetchOverlay } = await import('@/utils/system/runtimeFetch');
+            onTestFinished(pushRuntimeFetchOverlay(next => async (input, init) =>
+                String(input) === addedUrl ? Response.json({ v: 1, kind: 'happier-catalog', items: [{
+                    summary: { sourceId: 'acme', kind: 'crew', itemId: 'design', title: 'Design crew', version: '1' },
+                }] }) : next(input, init)));
+            const addScreen = await renderScreen(<CrewRegistries intent="add" />);
+            await waitForHomeGovernance(() => expect(addScreen.findByTestId(`${testId}:add:link`)).not.toBeNull());
+            vi.useFakeTimers();
+            try {
+                await React.act(async () => { addScreen.changeTextByTestId(`${testId}:add:link`, addedUrl); });
+                await React.act(async () => { await vi.runOnlyPendingTimersAsync(); });
+            } finally { vi.useRealTimers(); }
+            await waitForHomeGovernance(() => expect(addScreen.findByTestId(`${testId}:add:submit`)?.props.disabled).toBe(false));
+            await addScreen.pressByTestIdAsync(`${testId}:add:submit`);
+            await waitForHomeGovernance(() => expect(readRegistrySourcesRecordV1(deploymentCatalog.read('registry-sources').value).sources)
+                .toEqual([expect.objectContaining({ url: addedUrl })]));
+            const refreshed = await renderScreen(<CrewRegistries />);
+            await waitForHomeGovernance(() => expect(refreshed.getTextContent()).toContain('registry.acme.test/crews.json'));
+        }
         expect(activeCatalog.read('registry-sources').value)
             .toMatchObject({ sources: [expect.objectContaining({ id: source.id, enabled: true })] });
+        expect(promptLibraryReads().filter(request => request.home === 'active' && request.method === 'POST'
+            && request.path.endsWith('/registry-sources'))).toEqual([]);
+    });
+
+    it('retries an Account read in Add registries while keeping already loaded rows on a later outage', async () => {
+        let unavailable = true;
+        const { Pressable } = await import('react-native');
+        const { useRegistrySources } = await import('./useRegistrySources');
+        const { useRegistrySourcesSlotWithSources } = await import('./useRegistrySourcesSlot');
+        const { buildPromptLibraryPhysicalKeyV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { getPromptLibraryCatalogValue } = await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { home, source } = await createRegistrySourcesUiHome('add-outage', {
+            handleRequest: async (path, init) => unavailable && path.startsWith('/v1/account/entity-rows/prompt-library')
+                && (init?.method ?? 'GET') === 'GET' ? new Response(null, { status: 503 }) : null,
+        });
+        function AddRegistries() {
+            const registry = useRegistrySources('skill');
+            const slot = useRegistrySourcesSlotWithSources('skill', registry, { testID: 'addRegistries' });
+            return <>
+                {slot.sources.renderRegistriesView({ intent: 'manage', back() {} })}
+                <Pressable testID="refresh-sources" onPress={() => { void registry.refresh(); }} />
+            </>;
+        }
+
+        const screen = await renderScreen(<AddRegistries />);
+        const retry = 'addRegistries.view:unavailable-action';
+        const detailName = () => screen.findByTestId('addRegistries.view:detail:name')?.props.value;
+        await waitForHomeGovernance(() => expect(screen.findByTestId(retry)).not.toBeNull());
+        unavailable = false;
+        await screen.pressByTestIdAsync(retry);
+        await waitForHomeGovernance(() => expect(detailName()).toBe(source.title));
+        expect(screen.findByTestId(retry)).toBeNull();
+
+        unavailable = true;
+        const key = buildPromptLibraryPhysicalKeyV1('registry-sources');
+        await React.act(async () => publishHomeAccountChange(home.home.id, [key], {
+            source: 'socket', changeKinds: ['account'], entityRevisions: { [key]: home.read().revision + 1 },
+        }));
+        await waitForHomeGovernance(() => expect(getPromptLibraryCatalogValue(storage.getState().settingsScope!, 'registry-sources').status)
+            .toBe('unavailable'));
+        await screen.pressByTestIdAsync('refresh-sources');
+        await waitForHomeGovernance(() => expect(screen.findByTestId(retry)).not.toBeNull());
+        expect(detailName()).toBe(source.title);
     });
 
     it('withdraws the prior detection when the edited registry link changes', async () => {
@@ -161,11 +242,12 @@ describe('RegistrySourcesView through real registry Actions', () => {
     });
 
     it.each([
-        ['https://fixture-user:fixture-password@registry.acme.test/catalog.json', 'capabilities.registries.add.credentialsInLink'],
-        ['http://registry.acme.test/catalog.json?qa=jop84', 'promptLibrary.registriesStatus.invalidSource'],
-    ])('shows the registry URL refusal for %s and recovers with an accepted link', async (refusedUrl, reason) => {
-        // A company catalog on its own network, without a certificate.
-        const url = 'http://registry.acme.test/catalog.json';
+        ['http://registry.acme.test/catalog.json', 'https://fixture-user:fixture-password@registry.acme.test/catalog.json', 'capabilities.registries.add.credentialsInLink'],
+        ['http://registry.acme.test/catalog.json', 'http://registry.acme.test/catalog.json?qa=jop84', 'promptLibrary.registriesStatus.invalidSource'],
+        ['http://catalog/catalog.json'],
+        ['http://localhost:3000/catalog.json'],
+        ['http://[::1]:3000/catalog.json'],
+    ])('detects and adds catalog %s after any URL refusal', async (url: string, refusedUrl?: string, reason?: string) => {
         const { home } = await createRegistrySourcesUiHome('detect-url-refusal', {
             external: async candidate => candidate === url || candidate === `${url}?qa=jop84`
                 ? Response.json(MarketplaceIndexSourceSnapshotV1Schema.parse({
@@ -183,14 +265,43 @@ describe('RegistrySourcesView through real registry Actions', () => {
                 await React.act(async () => { await vi.runOnlyPendingTimersAsync(); });
             } finally { vi.useRealTimers(); }
         }
-        await detect(refusedUrl);
-        await waitForHomeGovernance(() => expect(fieldError()).toBe(reason));
-        expect(screen.findByTestId('registries:add:submit')?.props.disabled).toBe(true);
+        if (refusedUrl) {
+            await detect(refusedUrl);
+            await waitForHomeGovernance(() => expect(fieldError()).toBe(reason));
+            expect(screen.findByTestId('registries:add:submit')?.props.disabled).toBe(true);
+        }
         await detect(url);
         await waitForHomeGovernance(() => expect(screen.findByTestId('registries:add:submit')?.props.disabled).toBe(false));
         expect(fieldError()).toBeNull();
         await screen.pressByTestIdAsync('registries:add:submit');
         await waitForHomeGovernance(() => expect(readRegistrySourcesRecordV1(home.read().record.value).sources.some(source => source.url === url)).toBe(true));
+    });
+
+    it('shows the Home revision conflict when adding a detected source', async () => {
+        const url = 'https://index.acme.test/v1/community-index/catalog.json';
+        let writes = 0;
+        const { home } = await createRegistrySourcesUiHome('add-conflict', {
+            handleRequest: async (path, init) => {
+                if (path !== '/v1/account/entity-rows/prompt-library/registry-sources' || init?.method !== 'POST') return null;
+                writes++;
+                return Response.json({ status: 'conflict', revision: 5 });
+            },
+            external: async candidate => candidate === url
+                ? Response.json({ v: 1, kind: 'happier-catalog', items: [] }) : null,
+        });
+        const screen = await renderScreen(<RegistrySourcesView initialIntent="add" testID="registries" />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('registries:add:link')).not.toBeNull());
+        vi.useFakeTimers();
+        try {
+            await React.act(async () => { screen.changeTextByTestId('registries:add:link', url); });
+            await React.act(async () => { await vi.runOnlyPendingTimersAsync(); });
+        } finally { vi.useRealTimers(); }
+        await waitForHomeGovernance(() => expect(screen.findByTestId('registries:add:submit')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('registries:add:submit');
+        await waitForHomeGovernance(() => expect(writes).toBeGreaterThan(0));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('approvals.conflictFailure'));
+        expect(writes).toBe(1);
+        expect(readRegistrySourcesRecordV1(home.read().record.value).sources.some(source => source.url === url)).toBe(false);
     });
 
     it('keeps the catalog rate-limit reason when Add rechecks a detected source', async () => {
@@ -366,6 +477,79 @@ describe('RegistrySourcesView through real registry Actions', () => {
             expect(reads).toEqual([]);
         } finally { observer.mockRestore(); }
     });
+    it('says in the list which source that is on didn\'t answer, reads each once, and clears it after Retry there', async () => {
+        const catalogs = ['answers', 'fails', 'off'].map(name => ({ id: `catalog-${name}`, title: `Catalog ${name}`,
+            url: `https://registry.acme.test/${name}.json`, format: 'happier-catalog' as const, kinds: ['app' as const],
+            enabled: name !== 'off', addedAt: 1 }));
+        const { createPromptLibraryCatalogBoundary } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
+        const records = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources', value: { v: 2,
+            disabledSourceIds: BUILT_IN_REGISTRY_SOURCES_V1.map(source => source.id), sources: catalogs } }] });
+        let down = true;
+        const reads: string[] = [];
+        await createRegistrySourcesUiHome('row-outage', {
+            handleRequest: async (path, init) => path.startsWith('/v1/account/entity-rows/prompt-library')
+                ? records.handle(path, init) : null,
+            external: async url => {
+                if (!catalogs.some(source => source.url === url)) return null;
+                reads.push(url);
+                return down && url === catalogs[1]!.url ? new Response(null, { status: 503 })
+                    : Response.json({ v: 1, kind: 'happier-catalog', items: [] });
+            },
+        });
+        device.current = 'phone';
+        onTestFinished(() => { device.current = null; });
+        const view = (open: string | null) => <RegistrySourcesView kind="app" pageSheet testID="registries"
+            selection={{ value: open, onChange() {}, onStale() {}, navigationBackClosesDetail: true }} />;
+        const screen = await renderScreen(view(null));
+        const row = (id: string, part: string) => screen.findByTestId(`registries:row:${id}:${part}`);
+        await waitForHomeGovernance(() => expect(reads).toHaveLength(2));
+        await waitForHomeGovernance(() => expect(row('catalog-fails', 'retry')).not.toBeNull());
+        expect([...reads].sort()).toEqual([catalogs[0]!.url, catalogs[1]!.url]);
+        for (const id of ['catalog-answers', 'catalog-off']) expect(row(id, 'failure')).toBeNull();
+        expect(screen.getTextContent()).toContain('promptLibrary.registriesStatus.unreachable');
+
+        // Opening it says the same from the same read.
+        await screen.update(view('catalog-fails'));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('registries:detail:refresh-now')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('promptLibrary.registriesStatus.unreachable');
+        expect(reads).toHaveLength(2);
+
+        await screen.update(view(null));
+        down = false;
+        await screen.pressByTestIdAsync('registries:row:catalog-fails:retry');
+        await waitForHomeGovernance(() => expect(row('catalog-fails', 'failure')).toBeNull());
+        expect(row('catalog-fails', 'retry')).toBeNull();
+        expect(reads.filter(url => url === catalogs[0]!.url)).toHaveLength(1);
+    });
+    it('keeps a title changed on another device when the untouched field blurs', async () => {
+        const { home, source, catalog } = await createRegistrySourcesUiHome('external-rename');
+        const { buildPromptLibraryPhysicalKeyV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const screen = await renderScreen(<RegistrySourcesView kind="skill" testID="registries" />);
+        const field = () => screen.findByTestId('registries:detail:name')!.props;
+        await waitForHomeGovernance(() => expect(field().value).toBe(source.title));
+
+        const record = home.read().record;
+        const title = 'Skills for everyone';
+        const response = await catalog.handle('/v1/account/entity-rows/prompt-library/registry-sources', {
+            method: 'POST',
+            body: JSON.stringify({ expectedRevision: home.read().revision, content: {
+                t: 'plain', v: { ...record, value: {
+                    ...readRegistrySourcesRecordV1(record.value), sources: [{ ...source, title }],
+                } },
+            } }),
+        });
+        expect(await response?.json()).toMatchObject({ status: 'updated' });
+        const key = buildPromptLibraryPhysicalKeyV1('registry-sources');
+        await React.act(async () => publishHomeAccountChange(home.home.id, [key], {
+            source: 'socket', changeKinds: ['account'], entityRevisions: { [key]: home.read().revision },
+        }));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(title));
+        await React.act(async () => { field().onBlur(); });
+        expect(field().value).toBe(title);
+        expect(catalog.requests.map(request => request.key)).toEqual(['registry-sources']);
+    });
+
     it('saves a source name once on Return, and restores enable and name through Undo after the acknowledged rows refresh', async () => {
         const savedTitles: unknown[] = [];
         const create = actionFrontDoor.createFrontDoorActionExecute;
@@ -446,7 +630,8 @@ describe('RegistrySourcesView through real registry Actions', () => {
     });
     it('asks for a token when a registry needs one, names where it goes, and offers Add only once one is chosen', async () => {
         const { home } = await createRegistrySourcesUiHome('needs-token', { savedSecretResourceIds: ['acme-token'],
-            external: async url => url === 'https://registry.acme.test/.claude-plugin/marketplace.json'
+            external: async url => ['https://registry.acme.test/.claude-plugin/marketplace.json',
+                'https://other.example.test/.claude-plugin/marketplace.json'].includes(url)
                 ? new Response(null, { status: 401 }) : null });
         const screen = await renderScreen(<RegistrySourcesView kind="skill" initialIntent="add" testID="registries" />);
         vi.useFakeTimers();
@@ -463,6 +648,14 @@ describe('RegistrySourcesView through real registry Actions', () => {
         await React.act(async () => { props.onResult({ kind: 'connected', secretRef: 'happier:shared-secret:v1:acme-token' }); });
         await waitForHomeGovernance(() => expect(screen.findByTestId('registries:add:submit')!.props.disabled).toBe(false));
         expect(home.read().record.value).toMatchObject({ sources: [expect.objectContaining({ title: 'Review skills' })] });
+        vi.useFakeTimers();
+        try {
+            await React.act(async () => { screen.changeTextByTestId('registries:add:link', 'https://other.example.test/.claude-plugin/marketplace.json'); });
+            await React.act(async () => { await vi.runOnlyPendingTimersAsync(); });
+        } finally { vi.useRealTimers(); }
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('host=other.example.test'));
+        expect(screen.findByTestId('registries:add:token')).not.toBeNull();
+        expect(screen.findByTestId('registries:add:submit')!.props.disabled).toBe(true);
     });
     it('replaces and removes a private Happier catalog token while built-in picks stay read-only', async () => {
         const url = 'https://registry.acme.test/catalog.json';

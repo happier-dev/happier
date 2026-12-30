@@ -3,8 +3,10 @@ import { Platform } from 'react-native';
 import { EnrichedMarkdownTextAdapter } from '../enriched/EnrichedMarkdownTextAdapter';
 import { MarkdownBlockView } from '../MarkdownBlockView';
 import type { MarkdownBlock, MarkdownSpan } from '../parseMarkdown';
-import { parseMarkdownSyntax } from '../streaming/splitMarkdownIntoBlockSources';
-import { projectFindTextThroughSourceOffsets, projectMarkdownFindSpans } from '@/components/markdown/rendering/markdownFindProjection';
+import { parseMarkdownSyntax } from '../markdownSyntax';
+import { markdownReferenceDefinitionPrefix } from '../streaming/splitMarkdownIntoBlockSources';
+import { readMarkdownReferenceDefinitions } from '../markdownReferenceSyntax';
+import { projectFindTextThroughSourceMap, projectFindTextThroughSourceOffsets, projectMarkdownFindSpans } from '@/components/markdown/rendering/markdownFindProjection';
 import type { FindTextRange } from '@happier-dev/plugin-ui/presentation';
 import { markdownProfileToLegacyVariant } from './MarkdownRenderingProfile';
 import { MarkdownFindDecorationContext, projectLeafRanges } from './MarkdownFindDecorationContext';
@@ -20,6 +22,7 @@ type Props = Pick<React.ComponentProps<typeof MarkdownView>, 'onOptionPress' | '
     sourceStart: number;
     ranges: readonly FindTextRange[];
     sourceOffsets?: readonly number[];
+    sourceOffset?: (offset: number) => number;
     profile: NonNullable<React.ComponentProps<typeof MarkdownView>['profile']>;
     selectable: boolean;
     first: boolean;
@@ -33,12 +36,18 @@ export function MarkdownFindFallback(props: Props) {
     const workspaceFileLinks = React.useContext(MarkdownWorkspaceFileLinksContext);
     const prepared = React.useMemo(() => {
         const decorations = new Map<MarkdownSpan, readonly FindTextRange[]>();
+        const tree = parseMarkdownSyntax(props.markdown);
+        const referencePrefix = props.renderMarkdown !== undefined
+            ? props.renderMarkdown.slice(0, props.renderMarkdown.length - props.markdown.length)
+            : props.markdown.includes(']:') ? markdownReferenceDefinitionPrefix(readMarkdownReferenceDefinitions(props.markdown, tree)) : '';
         const spansAt = (start: number, end: number): MarkdownSpan[] => {
-            const leaves = projectMarkdownFindSpans(props.markdown.slice(start, end), { workspaceFileLinks });
+            const leaves = projectMarkdownFindSpans(referencePrefix + props.markdown.slice(start, end), { workspaceFileLinks });
+            const localStart = start - referencePrefix.length;
             return leaves.map((leaf) => {
                 const span: MarkdownSpan = { text: leaf.text, styles: leaf.styles, url: leaf.url };
-                const projection = props.sourceOffsets ? projectFindTextThroughSourceOffsets(leaf, props.sourceOffsets, start) : leaf;
-                decorations.set(span, projectLeafRanges(projection, props.sourceOffsets ? 0 : props.sourceStart + start, props.ranges));
+                const projection = props.sourceOffsets ? projectFindTextThroughSourceOffsets(leaf, props.sourceOffsets, localStart)
+                    : props.sourceOffset ? projectFindTextThroughSourceMap(leaf, props.sourceOffset, localStart) : leaf;
+                decorations.set(span, projectLeafRanges(projection, projection === leaf ? props.sourceStart + localStart : 0, props.ranges));
                 return span;
             });
         };
@@ -74,10 +83,9 @@ export function MarkdownFindFallback(props: Props) {
                 blocks.push({ type: 'text', content: spansAt(node.from, node.to) });
             }
         };
-        const tree = parseMarkdownSyntax(props.markdown);
         for (let node = tree.topNode.firstChild; node; node = node.nextSibling) visit(node);
         return { blocks, decorations, marked: [...decorations.values()].some(ranges => ranges.length > 0) };
-    }, [props.markdown, props.ranges, props.sourceStart, props.sourceOffsets, workspaceFileLinks]);
+    }, [props.markdown, props.renderMarkdown, props.ranges, props.sourceStart, props.sourceOffsets, props.sourceOffset, workspaceFileLinks]);
     // Find being open does not require character decoration on an unmarked block.
     // Retain its canonical native selection carrier; marked blocks keep their exact highlights.
     if (Platform.OS !== 'web' && props.contextMenuItems?.length && !prepared.marked) {

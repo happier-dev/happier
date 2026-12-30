@@ -191,6 +191,55 @@ it.each([
     } finally { await screen.unmount(); unpublish(); await harness.dispose(); }
 });
 
+it('renders compact Services counts with exact readouts and omits the zero issue byline', async () => {
+    const { ServiceColumnCell, ServiceBylineFact } = await import('@/components/projects/deployments/ServiceColumnCell');
+    const { Tooltip } = await import('@/components/ui/overlays/Tooltip');
+    const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+    const count = 1_234_567;
+    const harness = await createPortableAccountResourceHarness({
+        read({ context }) {
+            if (context.kind !== 'surface') throw new Error('Expected Services surface');
+            const { environmentIds } = PluginServiceListFieldResourceInputV1Schema.parse(context.launchInput);
+            return JSON.stringify({ items: environmentIds.map(environmentId => ({
+                environmentId, value: count, trend: [{ at: 100, value: 100 }, { at: 200, value: 200 }],
+                facts: { issues: { value: environmentId === 'complete' ? 0 : null } },
+            })) });
+        },
+        observe() { return { dispose() {} }; },
+    }, {}, 'surface');
+    const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, resourcesById: harness.input.resourcesById,
+        installedPackagesById: { [harness.pluginId]: widgetInstalledPackage(harness.pluginId, 'Service facts') } };
+    const fieldFor = (id: string, unit: string, title: string) => {
+        const admitted = admitPluginListFilterFieldV1({ pluginId: harness.pluginId, factKeys: new Set(), field: {
+            id, title, source: { resource: 'status', ...(id === 'issues' ? { fact: id } : {}) },
+            value: { kind: 'number', unit },
+        } });
+        if (admitted.kind !== 'admitted') throw new Error('Expected public number field');
+        return { key: admitted.field.id, title, field: admitted.field, source: 'Service facts', description: title,
+            pluginId: harness.pluginId, minWidth: 112, priority: 20, listColumn: true as const };
+    };
+    const requests = fieldFor('requests', '{request}', 'Requests');
+    const issues = fieldFor('issues', '{issue}', 'Open issues');
+    const unpublish = publishCommittedAppShellPluginUiProjection(() => projection);
+    const screen = await renderScreen(<ServiceColumnResources projection={projection} lifetime={harness.account.lifetime}>
+        <ServiceColumnCell column={requests} environmentId="complete" collectorMachineId={null} />
+        <ServiceColumnCell column={issues} environmentId="complete" collectorMachineId={null} />
+        <ServiceColumnCell column={issues} environmentId="incomplete" collectorMachineId={null} />
+        <ServiceBylineFact fact={issues} environmentId="complete" collectorMachineId={null} testID="zero-issues-byline" />
+    </ServiceColumnResources>);
+    try {
+        const readout = (label: string) => screen.findAllByType(Tooltip).find(node => node.props.label.startsWith(label));
+        await vi.waitFor(() => expect(readout('Requests 1,234,567')).toBeDefined());
+        expect.soft(screen.getTextContent()).toContain('1.2M');
+        expect.soft(screen.getTextContent()).not.toContain('1,234,567');
+        expect.soft(screen.findAllByType(StackedSeriesChart)).toHaveLength(1);
+        await vi.waitFor(() => expect(readout('Open issues 0')).toBeDefined());
+        expect.soft(readout('Open issues Unavailable')).toBeDefined();
+        expect.soft(screen.getTextContent()).toContain('—');
+        expect.soft(screen.findHostByTestId('zero-issues-byline')).toBeNull();
+    } finally { await screen.unmount(); unpublish(); await harness.dispose(); }
+});
+
 it('collects only mounted Services fields into one Resource batch and releases hidden fields', async () => {
     let reads = 0;
     let observers = 0;
@@ -2718,6 +2767,50 @@ describe('PluginContextualResourceStoreProvider', () => {
         } finally { await act(async () => { screen.tree.unmount(); }); }
     });
 
+    it('refreshes a Resource that failed before its first widget snapshot preview', async () => {
+        installLiveResourceRpc();
+        const a = await createAccountLifetime({ accountId: 'account-a' });
+        const document = PluginDeclarativeDocumentV1Schema.parse({ version: 1, root: { kind: 'metric', label: 'Checks',
+            data: { kind: 'resource', resource: { pluginId: 'acme.composer', localId: RESOURCE_ID },
+                inputSchema: { type: 'object', additionalProperties: false }, outputSchema: { type: 'number' } },
+            value: { path: [], type: 'number' } } });
+        const projection = widgetProjectionOf([{ pluginId: 'acme.composer', localId: 'widget', target: 'app' }],
+            { 'acme.composer': { ...widgetInstalledPackage('acme.composer', 'Composer'), occurrenceId: 'occurrence-42' } },
+            { state: { id: RESOURCE_ID, pluginId: 'acme.composer', resourceKind: 'config', contentType: 'application/json', scope: 'session' } });
+        const runtime = { pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current' as const,
+            interactionEnabled: true, machineId: 'machine-1', serverId: a.lifetime.scope.serverId, platform: 'web' as const, accountLifetime: a.lifetime };
+        machineResourceRpc.read.mockResolvedValue({ supported: true,
+            result: { ok: false, reason: 'unavailable', code: 'plugin_resource_unavailable' } });
+        const captureSlot = createWidgetSnapshotCaptureSlot();
+        const renderWidget = (showConfirm: boolean) => <>
+            <WidgetSnapshotCaptureContext.Provider value={captureSlot}>
+                <DeclarativeWidgetDocument document={document} input={{}} runtime={runtime}
+                    accountLifetime={a.lifetime} sessionId="session-1" isCurrent={a.lifetime.isCurrent} testID="first-read-widget" />
+            </WidgetSnapshotCaptureContext.Provider>
+            {showConfirm ? <WidgetSnapshotConfirmPanel surface={{ ...a.lifetime.scope, owner: { kind: 'sessionBoard', sessionId: 'session-1' } }}
+                title="Checks" sourceLabel="Composer" capture={captureSlot.capture} watch={captureSlot.watch}
+                onCancel={() => {}} onDone={() => {}} testID="first-read-confirm" /> : null}
+        </>;
+        const screen = await renderScreen(renderWidget(false));
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('first-read-widget-data')).not.toBeNull());
+            await screen.update(renderWidget(true));
+            expect(screen.findByTestId('first-read-confirm.primary')?.props.disabled).toBe(true);
+            expect(screen.findByTestId('first-read-confirm.preview')).toBeNull();
+            expect(screen.findByTestId('first-read-widget-freshness')).toBeNull();
+            expect(captureSlot.capture()?.digests).toEqual([]);
+
+            const reads = machineResourceRpc.read.mock.calls.length;
+            machineResourceRpc.read.mockResolvedValue({ ...resourceResponse('c'),
+                result: { ...resourceResponse('c').result, bytesBase64: 'Mw==' } });
+            await screen.pressByTestIdAsync('first-read-confirm.refresh');
+            await vi.waitFor(() => expect(machineResourceRpc.read).toHaveBeenCalledTimes(reads + 1));
+            await vi.waitFor(() => expect(screen.findByTestId('first-read-confirm.preview')).not.toBeNull());
+            expect(screen.findByTestId('first-read-confirm.primary')?.props.disabled).toBe(false);
+            expect(captureSlot.capture()?.frozenByPath.values().next().value).toMatchObject({ data: { kind: 'value', value: 3 } });
+        } finally { await act(async () => { screen.tree.unmount(); }); }
+    });
+
     it('removes private typed content on server authority loss before the local projection retires', async () => {
         installLiveResourceRpc();
         const a = await createAccountLifetime({ accountId: 'account-a' });
@@ -2900,6 +2993,61 @@ describe('PluginContextualResourceStoreProvider', () => {
             expect(machineResourceRpc.read).toHaveBeenCalledTimes(baselineReads + 2);
             expect(machineResourceRpc.open).toHaveBeenCalledTimes(mode === 'live' ? 1 : 0);
         } finally { await act(async () => { tree?.unmount(); }); adapter.dispose(); controller.dispose(); release?.(); lease?.dispose(); }
+    });
+    it('shows a native Account Resource in its widget frame while the Machine is offline', async () => {
+        installLiveResourceRpc();
+        const harness = await createPortableAccountResourceHarness({
+            read: () => JSON.stringify({ status: 'Linked pull request ready' }), observe: () => ({ dispose() {} }),
+        });
+        const store = createPluginDeclaredResourceStore({ ...harness.input, resourcesById: {
+            ...harness.input.resourcesById, machine: { id: 'machine-status', pluginId: harness.pluginId,
+                resourceKind: 'config', contentType: 'application/json', scope: 'session' },
+        } })!;
+        const surface = createPluginSurfaceContextFixture({ machineConnectionPending: false, machineExecutionReady: false });
+        const requestSurface = { pluginId: harness.pluginId, contributionId: 'widget', surfaceId: 'widget-native',
+            placement: 'appSurface' as const, platform: 'web' as const, channel: 'internal' as const,
+            resourceScope: [], diagnostics: [] };
+        const controller = createBoundPluginSurfaceController({ facts: { ...requestSurface,
+            accountLifetime: harness.account.lifetime, machineId: null, serverId: harness.input.serverId,
+            sessionId: harness.input.sessionId, occurrenceId: harness.input.expectedCallerOccurrenceId,
+            resourceCapability: { readable: true, dynamic: true }, interactionEnabled: true, daemonInteractionEnabled: false } });
+        const adapter = createCanonicalPluginReactNativeHostApiAdapter({ surface, requestSurface,
+            handleRequest: controller.hostApi.handleRequest, installedMethods: controller.hostApi.installedMethods });
+        function NativeBody() {
+            const account = useLivePluginResource('status').resource;
+            const machine = useLivePluginResource('machine-status').resource;
+            return <><Text>{account.value ? 'Linked pull request ready' : 'Linked pull request unavailable'}</Text>
+                <Text>{machine.value ? 'Machine result ready' : 'Machine result unavailable'}</Text></>;
+        }
+        const renderSurface = defineUiSurface(() => <NativeBody />);
+        const { PluginReactNativeSurface } = await import('@/components/plugins/reactNative/PluginReactNativeSurface');
+        let tree: renderer.ReactTestRenderer | undefined;
+        try {
+            await act(async () => { tree = renderer.create(<WidgetFrame testID="native-frame" frameStyle="card" placement="board"
+                title="Native checks" source="Composer" body={{ kind: 'content', children: <PluginReactNativeSurface surfaceId="widget-native"
+                decision={{ state: 'load', reason: 'compatible', diagnostics: [] }}
+                module={{ renderSurface: context => {
+                    const result = renderSurface(context);
+                    if (result === null || React.isValidElement(result)) return result;
+                    throw new Error('Expected a React element from the native surface boundary');
+                } }} interactionEnabled
+                privateHostBindings={{ resourceStore: store, resourceStoreGeneration: harness.input.expectedCallerOccurrenceId,
+                    accountLifetime: harness.account.lifetime }}
+                renderContext={{ plugin: { id: harness.pluginId, version: '1.0.0' },
+                    surface, hostApi: adapter.api, signal: new AbortController().signal }} /> }} />); });
+            await vi.waitFor(() => {
+                const rendered = JSON.stringify(tree?.toJSON());
+                expect(rendered).toContain('Linked pull request ready');
+                expect(rendered).toContain('Machine result unavailable');
+            });
+            expect(machineResourceRpc.read).not.toHaveBeenCalled();
+        } finally {
+            await act(async () => { tree?.unmount(); });
+            adapter.dispose();
+            controller.dispose();
+            store.dispose();
+            await harness.dispose();
+        }
     });
     it('does not bind shared transport to its first Action invocation signal', async () => {
         const rpc = installLiveResourceRpc({ read: call => resourceResponse(call === 1 ? 'a' : 'b') });

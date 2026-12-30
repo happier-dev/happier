@@ -1,3 +1,5 @@
+import { readHistoricalEncryptionInventory } from './forgetHistoricalEncryptionKey';
+import { ACCOUNT_ENCRYPTION_MIGRATION_AUTOMATIONS_INVENTORY_PATH } from './fetchAccountEncryptionMigrationAutomationsInventory';
 import { describe, expect, it, vi } from 'vitest';
 import { createCompactSessionListFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { projectSessionDisplayV1, sealSessionSharedDisplayEnvelopeV1Sync } from '@happier-dev/protocol/sessions';
@@ -83,6 +85,19 @@ describe('fetchAccountEncryptionMigrationSessionInventory', () => {
         expect(rows[0]).toMatchObject({ encryptionMode: 'plain', displayProjectionV1 });
     });
 
+    it('reports the mode of every visible Session, also of one the migration leaves out', async () => {
+        const modes = new Map<string, string>();
+        const rows = await fetchAccountEncryptionMigrationSessionInventory({ token: 'token', scope,
+            request: requestListSources(async path => jsonResponse({ hasNext: false, nextCursor: null,
+                sessions: path.startsWith('/v2/sessions/archived') ? []
+                    : [buildSessionRow({ id: 'own' }), buildSessionRow({ id: 'older', layout: 0 }),
+                        buildSessionRow({ id: 'shared', owner: false, encryptionMode: 'e2ee' })] })),
+            onSession: session => { modes.set(session.sessionId, session.encryptionMode); },
+        });
+        expect(rows.map(row => row.id)).toEqual(['own']);
+        expect([...modes]).toEqual([['own', 'plain'], ['older', 'plain'], ['shared', 'e2ee']]);
+    });
+
     it('normalizes stored Bot owner extensions while preserving the canonical migration precondition', async () => {
         const row = { ...buildSessionRow({ id: 'bot' }), ownerMetadata: {
             t: 'plain', future: true, v: { v: 1, future: true,
@@ -97,30 +112,32 @@ describe('fetchAccountEncryptionMigrationSessionInventory', () => {
             bot: { kind: 'bot' }, createdAsBot: true, viewPreferences: { toolCalls: 'grouped' },
         } } });
     });
-    it('observes retained Session modes before layout and ownership filtering, including archived Sessions', async () => {
-        const modes: Array<Readonly<{ sessionId: string; encryptionMode: 'plain' | 'e2ee' }>> = [];
-        const request = async (path: string) => jsonResponse({
-            sessions: path.startsWith('/v2/sessions/archived')
-                ? [buildSessionRow({ id: 'archived-encrypted', layout: 0, encryptionMode: 'e2ee' })]
-                : [buildSessionRow({ id: 'plain-owner' }),
-                    buildSessionRow({ id: 'encrypted-recipient', layout: 0, owner: false, encryptionMode: 'e2ee' })],
-            hasNext: false, nextCursor: null,
+    it('reads historical Session modes, including archived Sessions, without full snapshots', async () => {
+        const request = createCompactSessionListFetchBoundary(async (path) => {
+            if (path === ACCOUNT_ENCRYPTION_MIGRATION_AUTOMATIONS_INVENTORY_PATH) {
+                return Response.json({ templates: [], runs: [] });
+            }
+            if (path === '/v2/sessions/read-batch') {
+                return Response.json({ error: 'unavailable' }, { status: 503 });
+            }
+            return Response.json({ sessions: path.startsWith('/v2/sessions/archived')
+                ? [buildSessionRow({ id: 'archived-encrypted', encryptionMode: 'e2ee' })]
+                : [buildSessionRow({ id: 'active-plain' })], hasNext: false, nextCursor: null });
         });
-
-        const migrationRows = await fetchAccountEncryptionMigrationSessionInventory({
-            token: 'token', request: requestListSources(request), scope, onSession: (session) => modes.push(session),
+        const inventory = await readHistoricalEncryptionInventory({
+            ...scope, credentials: { token: 'token' }, request, endpointUrl: 'https://home.test',
+            target: { serverId: 'home-a', serverUrl: 'https://home.test' }, signal: new AbortController().signal,
+            prepareCredentialAdoption: () => {}, dispose: () => {},
         });
-
-        expect(migrationRows.map((row) => row.id)).toEqual(['plain-owner']);
-        expect(modes).toEqual([
-            { sessionId: 'plain-owner', encryptionMode: 'plain' },
-            { sessionId: 'encrypted-recipient', encryptionMode: 'e2ee' },
+        expect([...inventory.sessions.values()]).toEqual([
+            { sessionId: 'active-plain', encryptionMode: 'plain' },
             { sessionId: 'archived-encrypted', encryptionMode: 'e2ee' },
         ]);
     });
+
     it('exhausts active and archived pages and keeps only owned layout-1 rows', async () => {
         const request = vi.fn(async (path: string) => {
-            if (path === '/v2/sessions?limit=200') {
+            if (path === '/v2/sessions?includePinned=false&limit=200') {
                 return jsonResponse({
                     sessions: [
                         buildSessionRow({ id: 'active-owner' }),
@@ -135,7 +152,7 @@ describe('fetchAccountEncryptionMigrationSessionInventory', () => {
             }
             if (
                 path
-                === '/v2/sessions?limit=200&cursor=active-next'
+                === '/v2/sessions?includePinned=false&limit=200&cursor=active-next'
             ) {
                 return jsonResponse({
                     sessions: [
@@ -200,7 +217,7 @@ describe('fetchAccountEncryptionMigrationSessionInventory', () => {
 
     it('fails closed when pagination repeats a cursor', async () => {
         const request = vi.fn(async (path: string) => {
-            if (path === '/v2/sessions?limit=200') {
+            if (path === '/v2/sessions?includePinned=false&limit=200') {
                 return jsonResponse({
                     sessions: [],
                     hasNext: true,
@@ -231,7 +248,7 @@ describe('fetchAccountEncryptionMigrationSessionInventory', () => {
                 hasNext: false, nextCursor: null });
         });
         await expect(fetchAccountEncryptionMigrationSessionInventory({ token: 'token', scope, request }))
-            .rejects.toMatchObject({ httpStatus: status, body: { code: 'session_inventory_unavailable' } });
+            .rejects.toMatchObject({ status, code: 'session_inventory_unavailable' });
     });
 
     it('fails closed when owner access is revoked between the census and full snapshot', async () => {

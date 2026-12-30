@@ -38,6 +38,9 @@ export function readSep3415HomeRenewalUrlV1(candidate: string | undefined): stri
   }
 }
 
+/** The HTTP name produced by a static x-mcp-header event or tool parameter. */
+export const MCP_2026_ARGUMENT_HEADER_NAME_PATTERN_V1 = /^mcp-param-[!#$%&'*+.^_`|~0-9A-Za-z-]+$/i;
+
 /** Header values outside plain ASCII travel in the transport's Base64 form. */
 export function encodeMcp2026HttpHeaderValueV1(value: string): string {
   const unsafe = !/^[\x09\x20-\x7e]*$/u.test(value) || value.trim() !== value

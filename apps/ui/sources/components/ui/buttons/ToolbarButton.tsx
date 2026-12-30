@@ -67,6 +67,7 @@ export type ToolbarButtonProps = Readonly<{
     accessibilityLabel?: string;
     /** How far the hit area may reach past the button on each side (half the gap to a neighbour; `0` toward a row that owns that space). */
     hitReach?: HappierPressableProps['hitReach'];
+    controlRef?: HappierPressableProps['controlRef'];
     /**
      * The side this button shares with its sibling in a split button (Publish branch | ⌄), as
      * `RoundButton` names it: that side is drawn square and the two halves meet with no gap, so they read
@@ -175,6 +176,7 @@ export const ToolbarButton = React.memo((props: ToolbarButtonProps) => {
     return (
         <HappierPressable
             testID={props.testID}
+            controlRef={props.controlRef}
             onPress={event => { props.onPress?.(event as GestureResponderEvent); }}
             disabled={props.disabled}
             accessibilityRole="button"

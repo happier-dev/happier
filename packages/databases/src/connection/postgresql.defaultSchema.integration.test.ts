@@ -50,7 +50,9 @@ it('lists the connection default schema first, then the others alphabetically ac
     started = true;
     await client.connect();
     await client.query(
-      'CREATE SCHEMA analytics; CREATE SCHEMA auth; CREATE SCHEMA zeta',
+      `CREATE SCHEMA analytics; CREATE SCHEMA auth; CREATE SCHEMA zeta;
+       CREATE SCHEMA pgapp; CREATE SCHEMA pgjobs;
+       CREATE TABLE pgapp.jobs(id bigint); CREATE TABLE pgjobs.jobs(id bigint)`,
     );
 
     const connection = await openPostgresqlConnection(
@@ -78,11 +80,38 @@ it('lists the connection default schema first, then the others alphabetically ac
         target,
         page: { rows: 2, after: 'analytics' },
       });
-      expect(second).toMatchObject({
+      expect.soft(second).toMatchObject({
         ok: true,
-        schemas: [{ name: 'auth' }, { name: 'zeta' }],
+        schemas: [{ name: 'auth' }, { name: 'pgapp' }],
+        completeness: { complete: false, continuation: { after: 'pgapp' } },
+      });
+      expect.soft(await connection.execute({
+        operation: 'schemas.list',
+        target,
+        page: { rows: 10 },
+      })).toMatchObject({
+        ok: true,
+        schemas: ['public', 'analytics', 'auth', 'pgapp', 'pgjobs', 'zeta'].map(name => ({ name })),
         completeness: { complete: true },
       });
+      const relations = { operation: 'relations.list', target, exactName: 'jobs', page: { rows: 10 } } as const;
+      expect.soft(await connection.execute(relations)).toMatchObject({
+        ok: true,
+        relations: ['pgapp', 'pgjobs'].map(schema => ({ relation: { schema, name: 'jobs' } })),
+        completeness: { complete: true },
+      });
+      expect(await connection.execute({ ...relations, schema: 'pgjobs' })).toMatchObject({
+        ok: true, relations: [{ relation: { schema: 'pgjobs', name: 'jobs' } }],
+      });
+      for (const [schema, name] of [['pg_catalog', 'pg_class'], ['information_schema', 'tables']] as const) {
+        expect(await connection.execute({ ...relations, exactName: name, schema })).toMatchObject({
+          ok: true, relations: [{ relation: { schema, name } }],
+        });
+        expect(await connection.execute({ ...relations, exactName: name })).toMatchObject({ ok: true, relations: [] });
+      }
+      expect(await connection.execute({
+        operation: 'schemas.list', target, page: { rows: 2, after: 'pgapp' },
+      })).toMatchObject({ ok: true, schemas: [{ name: 'pgjobs' }, { name: 'zeta' }], completeness: { complete: true } });
       const searched = await connection.execute({
         operation: 'schemas.list',
         target,
@@ -91,7 +120,7 @@ it('lists the connection default schema first, then the others alphabetically ac
       });
       expect(searched).toMatchObject({
         ok: true,
-        schemas: [{ name: 'analytics' }, { name: 'auth' }, { name: 'zeta' }],
+        schemas: [{ name: 'analytics' }, { name: 'auth' }, { name: 'pgapp' }, { name: 'zeta' }],
       });
     } finally {
       await connection.close();

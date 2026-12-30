@@ -12,10 +12,15 @@ import {
   ExternalActionRequestEnvelopeV2Schema,
   ExternalActionResponseEnvelopeV1Schema,
   FeaturesResponseSchema,
-  TargetActionApprovalRequestV1Schema,
-  type TargetActionApprovalRequestV1,
 } from '@happier-dev/protocol';
-import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import {
+  ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1,
+  APPROVAL_REQUEST_GET_ACTION_ID_V1,
+  SESSION_SPAWN_NEW_ACTION_ID_V1,
+  SESSION_STATUS_GET_ACTION_ID_V1,
+} from '@happier-dev/protocol/actions/actionIds';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { ExternalActionHttpErrorCodeSchema, ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionHttpError';
 import {
@@ -37,26 +42,18 @@ import { MachineAccessRefusalCodeV1Schema, MachineAvailabilityDiagnosticV1Schema
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SpawnSessionErrorCodeSchema } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
+import { buildSessionMessagesPath } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { prepareCliPrivateLabel } from '../../../../apps/cli/src/api/privateLabels';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
-import { PLUGIN_CHANGE_REQUEST_PATH } from '../../../../apps/cli/src/plugins/daemon/controlRoutes';
 import { packLocalPlugin } from '../../../../apps/cli/src/plugins/packaging/pack';
 import { exportPackSandboxTarball } from '../../../../apps/stack/scripts/pack.mjs';
 import type { HappierSessionSpawnInput } from '../../../../packages/sdk/src/index.public';
-import {
-  decodeEncryptedArtifactJsonBase64ForCliAccessKey,
-  fetchArtifactViaApi,
-  listArtifactsViaApi,
-  updateEncryptedArtifactViaApi,
-  type ArtifactRecord,
-} from '../../src/testkit/artifactApi';
 import { readEncryptedAccountWritePolicy, upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
 import { createPqEnrolledTestAccount, createTestAccountRecoveryAuth, createTestAuth, createTestTerminalAuth, type TestAuth } from '../../src/testkit/auth';
 import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
-import { readCliAccessKey, type CliAccessKey } from '../../src/testkit/cliAccessKey';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import {
@@ -69,7 +66,6 @@ import { createIsolatedFakeClaudeControlShim, fakeClaudeFixturePath, waitForFake
 import { fetchJson } from '../../src/testkit/http';
 import { startHttpRequestRecordingProxy, type HttpRequestRecordingProxy, type RecordedHttpProxyRequest } from '../../src/testkit/httpRequestRecordingProxy';
 import { repoRootDir } from '../../src/testkit/paths';
-import { decideAuthenticatedPluginInstallReview } from '../../src/testkit/pluginPlatform/authenticatedInstallReview';
 import {
   resolveCliTestLaunchSpec,
   type CliTestLaunchSpec,
@@ -80,9 +76,11 @@ import {
   spawnLoggedProcess,
   type SpawnedProcess,
 } from '../../src/testkit/process/spawnProcess';
+import { pairRecoveryMachineFixture } from '../../src/testkit/recoveryMachinePairing';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2, fetchSessionsV2 } from '../../src/testkit/sessions';
 import { sleep, waitFor } from '../../src/testkit/timing';
+import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 
 const run = createRunDirs({ runLabel: 'core' });
 const sourceRetryFixture = process.env.HAPPIER_E2E_SOURCE_SESSION_RETRY_ONLY;
@@ -95,13 +93,13 @@ const sourceRetryTestTitle = {
   'e2ee-opt-in': 'rejoins one E2EE Session through the opted-in source SDK after losing its sealed reply',
 } satisfies Record<NonNullable<typeof sourceRetryMode>, string>;
 
-const PACKED_SDK_SESSION_IDLE_TIMEOUT_SECONDS = 300;
-const PACKED_SDK_SESSION_IDLE_WAITS_PER_FLOW = 2;
+const PACKED_SDK_SESSION_TIMEOUT_SECONDS = 300;
+const PACKED_SDK_SESSION_WAITS_PER_FLOW = 3;
 const PACKED_SDK_SESSION_FLOW_DRIVER_HEADROOM_MS = 30_000;
 const PACKED_SDK_SESSION_FLOW_DRIVER_TIMEOUT_MS = (
-  PACKED_SDK_SESSION_IDLE_TIMEOUT_SECONDS * PACKED_SDK_SESSION_IDLE_WAITS_PER_FLOW * 1_000
+  PACKED_SDK_SESSION_TIMEOUT_SECONDS * PACKED_SDK_SESSION_WAITS_PER_FLOW * 1_000
 ) + PACKED_SDK_SESSION_FLOW_DRIVER_HEADROOM_MS;
-const LIVE_SESSION_FLOW_COUNT = 5;
+const LIVE_SESSION_FLOW_COUNT = 4;
 const DUAL_ORIGIN_E2E_NON_SESSION_HEADROOM_MS = 300_000;
 const DUAL_ORIGIN_E2E_TIMEOUT_MS = (
   PACKED_SDK_SESSION_FLOW_DRIVER_TIMEOUT_MS * LIVE_SESSION_FLOW_COUNT
@@ -134,6 +132,7 @@ type ExternalSdkDriverRequest =
     fakeClaudeSessionId: string;
     followUpMessage: string;
     initialMessage: string;
+    runMessage: string;
     workspaceDir: string;
   }>
   | Readonly<{
@@ -147,6 +146,7 @@ type ExternalSdkDriverResult = Readonly<{
   ok: boolean;
   code?: string;
   status?: number;
+  step?: string;
   result?: unknown;
 }>;
 
@@ -164,22 +164,10 @@ type FakeClaudeSessionTurnSentinel = Readonly<{
   initialMessage: string;
 }>;
 
-type PackedSdkRunStreamProbe = Readonly<{
-  cancelled: true;
-  firstEventType: string;
-  runId: string;
-  streamId: string;
-}>;
-
 type FirstClassCliSessionFlowResult = Readonly<{
   logPaths: readonly string[];
   sessionId: string;
   transcript: unknown;
-}>;
-
-type OpenTargetActionApproval = Readonly<{
-  artifact: ArtifactRecord;
-  request: TargetActionApprovalRequestV1;
 }>;
 
 function asRecord(value: unknown): Readonly<Record<string, unknown>> | null {
@@ -231,6 +219,7 @@ function parseExternalSdkDriverResult(raw: string): ExternalSdkDriverResult {
   return {
     ok: parsed.ok,
     ...(typeof parsed.code === 'string' ? { code: parsed.code } : {}),
+    ...(typeof parsed.step === 'string' ? { step: parsed.step } : {}),
     ...(typeof parsed.status === 'number' && Number.isInteger(parsed.status)
       ? { status: parsed.status }
       : {}),
@@ -287,7 +276,7 @@ function externalConsumerEnv(params: Readonly<{
 async function writePackedSdkDriver(params: Readonly<{ consumerDir: string }>): Promise<string> {
   const driverPath = resolve(join(params.consumerDir, 'external-sdk-driver.mjs'));
   await writeFile(driverPath, [
-    'import { connect } from "@happier-dev/sdk";',
+    'import { connect, isHappierActionApprovalRequestCreated } from "@happier-dev/sdk";',
     '',
     'const request = JSON.parse(process.env.HAPPIER_E2E_SDK_DRIVER_REQUEST ?? "{}");',
     'const token = process.env.HAPPIER_TOKEN;',
@@ -295,6 +284,7 @@ async function writePackedSdkDriver(params: Readonly<{ consumerDir: string }>): 
     '  throw new Error("invalid_sdk_driver_environment");',
     '}',
     'const account = connect({ endpoint: request.endpoint, token });',
+    'let step;',
     'try {',
     '  const requireMachineId = () => {',
     '    if (typeof request.machineId !== "string" || request.machineId.trim().length === 0) {',
@@ -319,12 +309,13 @@ async function writePackedSdkDriver(params: Readonly<{ consumerDir: string }>): 
     '  } else if (request.operation === "search") {',
     '    result = await account.machine(requireMachineId()).actions.search({ query: request.query, limit: 10 });',
     '  } else if (request.operation === "sessionStatus") {',
-    '    result = await account.machine(requireMachineId()).actions.execute("session.status.get", { sessionId: request.sessionId, live: false });',
+    `    result = await account.machine(requireMachineId()).actions.execute(${JSON.stringify(SESSION_STATUS_GET_ACTION_ID_V1)}, { sessionId: request.sessionId, live: false });`,
     '  } else if (request.operation === "sessionFlow") {',
     '    const requiredValues = [',
     '      request.workspaceDir,',
     '      request.initialMessage,',
     '      request.followUpMessage,',
+    '      request.runMessage,',
     '      request.fakeClaudePath,',
     '      request.fakeClaudeLogPath,',
     '      request.fakeClaudeInvocationId,',
@@ -333,9 +324,16 @@ async function writePackedSdkDriver(params: Readonly<{ consumerDir: string }>): 
     '    if (!requiredValues.every((value) => typeof value === "string" && value.trim().length > 0)) {',
     '      throw new Error("invalid_sdk_driver_session_flow");',
     '    }',
+    '    step = "discover Machine";',
     '    const machine = account.machine(await discoverMachineId());',
+    '    step = "read Agent inventory";',
+    '    const inventory = await machine.actions.agents.backends.list({ includeDisabled: true });',
+    '    if (!inventory.items.some((agent) => agent.agentId === "claude")) {',
+    '      throw new Error("packed_sdk_agent_inventory_missing_claude");',
+    '    }',
+    '    step = "spawn Session";',
     '    const session = await machine.sessions.spawn({',
-    '      directory: request.workspaceDir,',
+    '      directory: { kind: "path", path: request.workspaceDir },',
     '      agent: "claude",',
     '      initialMessage: request.initialMessage,',
     '      environmentVariables: {',
@@ -347,51 +345,39 @@ async function writePackedSdkDriver(params: Readonly<{ consumerDir: string }>): 
     '      },',
     '    });',
     '    try {',
-    `      await session.waitForIdle({ timeoutSeconds: ${PACKED_SDK_SESSION_IDLE_TIMEOUT_SECONDS} });`,
+    '      step = "wait for initial Session turn";',
+    `      await session.waitForIdle({ timeoutSeconds: ${PACKED_SDK_SESSION_TIMEOUT_SECONDS} });`,
+    '      step = "send Session follow-up";',
     '      await session.send(request.followUpMessage);',
-    `      await session.waitForIdle({ timeoutSeconds: ${PACKED_SDK_SESSION_IDLE_TIMEOUT_SECONDS} });`,
+    '      step = "wait for Session follow-up";',
+    `      await session.waitForIdle({ timeoutSeconds: ${PACKED_SDK_SESSION_TIMEOUT_SECONDS} });`,
+    '      step = "start Run";',
     '      const startedRun = await machine.actions.execute("execution.run.start", {',
     '        sessionId: session.id,',
-    '        intent: "voice_agent",',
+    '        intent: "agent",',
+    '        instructions: "Say hello, then wait for the next Run message.",',
     '        backendTarget: { kind: "backend", backendId: "claude", sourceKind: "built_in" },',
     '        permissionMode: "read_only",',
     '        retentionPolicy: "resumable",',
     '        runClass: "long_lived",',
-    '        ioMode: "streaming",',
-    '        chatModelId: "packed-sdk-stream-chat",',
-    '        commitModelId: "packed-sdk-stream-commit",',
-    '        idleTtlSeconds: 300,',
-    '        initialContext: "Exercise the packed SDK execution-run stream.",',
-    '        verbosity: "short",',
+    '        ioMode: "request_response",',
     '      });',
+    '      if (isHappierActionApprovalRequestCreated(startedRun)) {',
+    '        throw Object.assign(new Error("Run start requires approval"), { code: "packed_sdk_run_approval_required" });',
+    '      }',
+    '      const run = session.runs.get(startedRun.runId);',
     '      try {',
-    '        const stream = await machine.runs.startStream({',
-    '          sessionId: session.id,',
-    '          runId: startedRun.runId,',
-    '          message: "Emit one stream event, then let the caller cancel it.",',
-    '        });',
-    '        const iterator = stream[Symbol.asyncIterator]();',
-    '        const first = await iterator.next();',
-    '        if (first.done || !first.value || typeof first.value.t !== "string") {',
-    '          throw new Error("packed_sdk_run_stream_emitted_no_event");',
-    '        }',
-    '        if (!iterator.return) throw new Error("packed_sdk_run_stream_is_not_cancellable");',
-    '        await iterator.return();',
+    '        step = "send Run message";',
+    `        const reply = await run.sendAndWait(request.runMessage, { timeoutSeconds: ${PACKED_SDK_SESSION_TIMEOUT_SECONDS} });`,
+    '        step = "read Session and Run history";',
     '        result = {',
     '          sessionId: session.id,',
     '          transcript: await session.history({ limit: 10 }),',
-    '          runStream: {',
-    '            runId: stream.runId,',
-    '            streamId: stream.streamId,',
-    '            firstEventType: first.value.t,',
-    '            cancelled: true,',
-    '          },',
+    '          runReply: reply,',
+    '          runHistory: await run.history({ limit: 10 }),',
     '        };',
     '      } finally {',
-    '        await machine.actions.execute("execution.run.stop", {',
-    '          sessionId: session.id,',
-    '          runId: startedRun.runId,',
-    '        });',
+    '        await run.stop();',
     '      }',
     '    } finally {',
     '      await session.stop();',
@@ -404,6 +390,7 @@ async function writePackedSdkDriver(params: Readonly<{ consumerDir: string }>): 
     '  const candidate = error && typeof error === "object" ? error : {};',
     '  console.log(JSON.stringify({',
     '    ok: false,',
+    '    step,',
     '    ...(typeof candidate.code === "string" ? { code: candidate.code } : {}),',
     '    ...(typeof candidate.status === "number" ? { status: candidate.status } : {}),',
     '  }));',
@@ -418,6 +405,7 @@ async function writePackedSdkDriver(params: Readonly<{ consumerDir: string }>): 
 async function installPackedSdkConsumer(params: Readonly<{
   testDir: string;
   sdkCandidateTarballPath: string | null;
+  signal: AbortSignal;
 }>): Promise<PackedSdkConsumer> {
   const packageDir = resolve(join(params.testDir, 'packed-sdk'));
   const consumerDir = resolve(join(params.testDir, 'sdk-consumer'));
@@ -454,7 +442,8 @@ async function installPackedSdkConsumer(params: Readonly<{
     env: process.env,
     stdoutPath: npmInstallStdoutPath,
     stderrPath: npmInstallStderrPath,
-    timeoutMs: 120_000,
+    timeoutMs: null,
+    abortSignal: params.signal,
   });
 
   const driverPath = await writePackedSdkDriver({ consumerDir });
@@ -469,15 +458,11 @@ async function installPackedSdkConsumer(params: Readonly<{
 async function runPackedSdkBasicExample(params: Readonly<{
   consumer: PackedSdkConsumer;
   endpoint: string;
-  endpointMode: 'daemon' | 'server';
   token: string;
+  machineId: string;
   workspaceDir: string;
   logPrefix: string;
-}>): Promise<Readonly<{
-  sessionId: string;
-  followedTranscript: readonly unknown[];
-  transcript: readonly unknown[];
-}>> {
+}>): Promise<void> {
   const examplePath = resolve(
     params.consumer.consumerDir,
     'node_modules',
@@ -494,29 +479,21 @@ async function runPackedSdkBasicExample(params: Readonly<{
   await runLoggedCommand({
     command: process.execPath,
     args: ['--import', tsxLoader, examplePath],
-    cwd: params.consumer.consumerDir,
+    cwd: params.workspaceDir,
     env: {
       ...externalConsumerEnv({
         endpoint: params.endpoint,
         token: params.token,
         workspaceDir: params.workspaceDir,
       }),
-      HAPPIER_ENDPOINT_MODE: params.endpointMode,
       HAPPIER_AGENT_ID: 'claude',
+      HAPPIER_MACHINE_ID: params.machineId,
     },
     stdoutPath,
     stderrPath,
     timeoutMs: PACKED_SDK_SESSION_FLOW_DRIVER_TIMEOUT_MS,
   });
-  const result = parseSingleJsonRecord(await readFile(stdoutPath, 'utf8'), 'Packed SDK basic example');
-  if (!Array.isArray(result.followedTranscript) || !Array.isArray(result.transcript)) {
-    throw new Error('Packed SDK basic example did not return transcript arrays');
-  }
-  return {
-    sessionId: requireNonEmptyString(result.sessionId, 'packed SDK basic-example session id'),
-    followedTranscript: result.followedTranscript,
-    transcript: result.transcript,
-  };
+  expect((await readFile(stdoutPath, 'utf8')).trim()).toMatch(/^FAKE_CLAUDE_OK_\d+$/u);
 }
 
 function createFakeClaudeSessionTurnSentinel(origin: 'server' | 'local' | 'cli'): FakeClaudeSessionTurnSentinel {
@@ -539,13 +516,11 @@ async function assertFakeClaudeSessionTurnSentinel(params: Readonly<{
     mode: 'sdk',
     invocationId: params.sentinel.fakeClaudeInvocationId,
   }));
-  const userTextPreviews = events
+  const userTexts = events
     .filter((event) => event.type === 'sdk_stdin' && event.invocationId === params.sentinel.fakeClaudeInvocationId)
-    .flatMap((event) => typeof event.userTextPreview === 'string' ? [event.userTextPreview] : []);
-  expect(userTextPreviews).toEqual(expect.arrayContaining([
-    params.sentinel.initialMessage,
-    params.sentinel.followUpMessage,
-  ]));
+    .flatMap((event) => typeof event.userText === 'string' ? [event.userText] : []);
+  expect(userTexts.some(text => text.includes(params.sentinel.initialMessage)), 'Agent received the initial Session message').toBe(true);
+  expect(userTexts.some(text => text.includes(params.sentinel.followUpMessage)), 'Agent received the follow-up Session message').toBe(true);
 }
 
 async function runPackedSdkSessionFlow(params: Readonly<{
@@ -561,8 +536,8 @@ async function runPackedSdkSessionFlow(params: Readonly<{
 }>): Promise<Readonly<{
   sessionId: string;
   transcript: unknown;
-  runStream: PackedSdkRunStreamProbe;
 }>> {
+  const runMessage = `Run message for ${params.fakeClaudeSentinel.fakeClaudeInvocationId}`;
   const response = await runExternalSdkDriver({
     consumer: params.consumer,
     endpoint: params.endpoint,
@@ -578,31 +553,35 @@ async function runPackedSdkSessionFlow(params: Readonly<{
       fakeClaudeSessionId: params.fakeClaudeSentinel.fakeClaudeSessionId,
       initialMessage: params.fakeClaudeSentinel.initialMessage,
       followUpMessage: params.fakeClaudeSentinel.followUpMessage,
+      runMessage,
     },
     logPrefix: params.logPrefix,
     timeoutMs: PACKED_SDK_SESSION_FLOW_DRIVER_TIMEOUT_MS,
   });
   if (!response.ok) {
-    throw new Error(`Packed SDK session flow failed (${response.code ?? 'unknown'})`);
+    throw new Error(`Packed SDK session flow failed at ${response.step ?? 'driver setup'} (${response.code ?? 'unknown'})`);
   }
   const result = asRecord(response.result);
-  const runStream = asRecord(result?.runStream);
-  if (!result || !Object.hasOwn(result, 'transcript') || !runStream || runStream.cancelled !== true) {
-    throw new Error('Packed SDK session flow did not return transcript and cancelled stream evidence');
+  if (!result || !Object.hasOwn(result, 'transcript')
+    || !Object.hasOwn(result, 'runReply') || !Object.hasOwn(result, 'runHistory')) {
+    throw new Error('Packed SDK session flow did not return Session history, a Run reply, and Run history');
   }
+  expect(result.runReply).toMatchObject({
+    status: 'replied',
+    outcome: { kind: 'answer', text: expect.stringContaining('FAKE_CLAUDE_OK_') },
+  });
+  const runHistory = JSON.stringify(result.runHistory);
+  expect(runHistory).toContain(runMessage);
+  expect(runHistory).toContain('FAKE_CLAUDE_OK_');
+  expect(runHistory).not.toContain(params.fakeClaudeSentinel.followUpMessage);
   return {
     sessionId: requireNonEmptyString(result.sessionId, 'session-flow session id'),
     transcript: result.transcript,
-    runStream: {
-      runId: requireNonEmptyString(runStream.runId, 'session-flow stream run id'),
-      streamId: requireNonEmptyString(runStream.streamId, 'session-flow stream id'),
-      firstEventType: requireNonEmptyString(runStream.firstEventType, 'session-flow stream first event type'),
-      cancelled: true,
-    },
   };
 }
 
 async function runFirstClassCliSessionFlow(params: Readonly<{
+  terminal: TestAuth;
   cliLaunchSpec: CliTestLaunchSpec;
   env: NodeJS.ProcessEnv;
   fakeClaudeLogPath: string;
@@ -698,14 +677,17 @@ async function runFirstClassCliSessionFlow(params: Readonly<{
   }
 
   let followProcess: SpawnedProcess | null = null;
+  let followHome: HttpRequestRecordingProxy | undefined;
+  let flowFailed = false;
   try {
     const initialIdle = await invoke('cli-first-class-wait-initial', [
+      'session',
       'wait',
       sessionId,
       '--timeout',
-      String(PACKED_SDK_SESSION_IDLE_TIMEOUT_SECONDS),
+      String(PACKED_SDK_SESSION_TIMEOUT_SECONDS),
       '--json',
-    ], PACKED_SDK_SESSION_IDLE_TIMEOUT_SECONDS * 1_000 + 30_000);
+    ], PACKED_SDK_SESSION_TIMEOUT_SECONDS * 1_000 + 30_000);
     expect(initialIdle).toMatchObject({
       v: 1,
       ok: true,
@@ -716,25 +698,50 @@ async function runFirstClassCliSessionFlow(params: Readonly<{
     const followStdoutPath = join(params.logDir, 'cli-first-class-history-follow.stdout.log');
     const followStderrPath = join(params.logDir, 'cli-first-class-history-follow.stderr.log');
     logPaths.push(followStdoutPath, followStderrPath);
+    const followProxy = await startHttpRequestRecordingProxy({ targetBaseUrl: params.serverUrl });
+    followHome = followProxy;
+    const followerHomeDir = join(params.logDir, 'cli-history-follower-home');
+    await seedCliAuthForTestAccount({
+      cliHome: followerHomeDir,
+      serverUrl: followProxy.baseUrl,
+      auth: params.terminal,
+      mode: 'dataKey',
+    });
+    const followerEnv: NodeJS.ProcessEnv = {
+      ...cliEnv,
+      HAPPIER_HOME_DIR: followerHomeDir,
+      HAPPIER_SERVER_URL: followProxy.baseUrl,
+      HAPPIER_WEBAPP_URL: followProxy.baseUrl,
+    };
+    delete followerEnv.HAPPIER_TOKEN;
     followProcess = spawnLoggedProcess({
       command: params.cliLaunchSpec.command,
       args: [
         ...params.cliLaunchSpec.args,
         '--server-url',
-        params.serverUrl,
+        followProxy.baseUrl,
         'history',
         uniqueSessionPrefix,
         '--follow',
         '--jsonl',
       ],
       cwd: params.cliLaunchSpec.cwd ?? params.logDir,
-      env: cliEnv,
+      env: followerEnv,
       stdoutPath: followStdoutPath,
       stderrPath: followStderrPath,
     });
-    // The finite follow action starts from tail. Give the first CLI poll time
-    // to acquire that cursor before the distinct follow-up turn is admitted.
-    await sleep(1_000);
+    // The follower reads the Home's current tail after its observation starts.
+    // Send only after that read has completed, so the new input is after its cursor.
+    const tailPath = buildSessionMessagesPath({ sessionId, scope: 'main', limit: 1 });
+    await waitFor(() => {
+      if (followProcess?.child.exitCode != null || followProcess?.child.signalCode != null) {
+        throw new Error('First-class CLI history follower exited before reading the starting cursor');
+      }
+      return followProxy.entries().some((entry) =>
+        entry.method === 'GET' && entry.path === tailPath
+        && entry.statusCode === 200 && entry.endedAtMs !== null && entry.error === null
+      );
+    }, { timeoutMs: 120_000, intervalMs: 100, failFast: true, context: 'first-class history --follow tail' });
 
     const sent = await invoke('cli-first-class-send', [
       'send',
@@ -750,18 +757,30 @@ async function runFirstClassCliSessionFlow(params: Readonly<{
     });
 
     const followUpIdle = await invoke('cli-first-class-wait-follow-up', [
+      'session',
       'wait',
       uniqueSessionPrefix,
       '--timeout',
-      String(PACKED_SDK_SESSION_IDLE_TIMEOUT_SECONDS),
+      String(PACKED_SDK_SESSION_TIMEOUT_SECONDS),
       '--json',
-    ], PACKED_SDK_SESSION_IDLE_TIMEOUT_SECONDS * 1_000 + 30_000);
+    ], PACKED_SDK_SESSION_TIMEOUT_SECONDS * 1_000 + 30_000);
     expect(followUpIdle).toMatchObject({
       v: 1,
       ok: true,
       kind: 'session_wait',
       data: { sessionId, idle: true },
     });
+
+    await waitFor(async () => {
+      const output = await readFile(followStdoutPath, 'utf8');
+      const records = parseJsonRecords(output);
+      return records.length === output.split(/\r?\n/u).filter((line) => line.trim()).length
+        && JSON.stringify(records).includes(params.fakeClaudeSentinel.followUpMessage);
+    }, { timeoutMs: 45_000, intervalMs: 100, context: 'first-class history --follow input' });
+    await followProcess.stop('SIGINT');
+    followProcess = null;
+    await followProxy.stop();
+    followHome = undefined;
 
     const firstClassHistoryRaw = await invokeRaw('cli-first-class-history', [
       'history',
@@ -798,7 +817,7 @@ async function runFirstClassCliSessionFlow(params: Readonly<{
       '--tail',
       '10',
     ]);
-    expect(compactHistory).toContain(`assistant: FAKE_CLAUDE_OK_2`);
+    expect(compactHistory).toContain('agent: FAKE_CLAUDE_OK_2');
     expect(compactHistory).toContain('History fetched (');
 
     const delegated = await invoke('cli-first-class-delegate', [
@@ -824,30 +843,32 @@ async function runFirstClassCliSessionFlow(params: Readonly<{
     });
 
     return { sessionId, transcript: historyData.messages, logPaths };
+  } catch (error) {
+    flowFailed = true;
+    throw error;
   } finally {
-    try {
-      const stopped = await invoke('cli-first-class-stop', ['stop', uniqueSessionPrefix, '--json']);
-      expect(stopped).toMatchObject({
-        v: 1,
-        ok: true,
-        kind: 'session_stop',
-        data: { sessionId },
-      });
-    } finally {
-      if (followProcess) {
+    const cleanup = await Promise.allSettled([
+      (async () => {
         try {
-          await waitForLoggedProcessExit(followProcess, 'first-class history --follow termination');
-        } catch (error) {
-          await followProcess.stop().catch(() => {});
-          throw error;
+          await followProcess?.stop('SIGINT');
+        } finally {
+          await followHome?.stop();
         }
-        const followOutput = await readFile(followProcess.stdoutPath, 'utf8');
-        const followLines = followOutput.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
-        const followRecords = parseJsonRecords(followOutput);
-        expect(followRecords).toHaveLength(followLines.length);
-        expect(followRecords).not.toHaveLength(0);
-        expect(JSON.stringify(followRecords)).toContain(params.fakeClaudeSentinel.followUpMessage);
-      }
+      })(),
+      (async () => {
+        const stopped = await invoke('cli-first-class-stop', ['stop', uniqueSessionPrefix, '--json']);
+        expect(stopped).toMatchObject({
+          v: 1,
+          ok: true,
+          kind: 'session_stop',
+          data: { sessionId },
+        });
+      })(),
+    ]);
+    const failures = cleanup.flatMap((result) => result.status === 'rejected' ? [result.reason] : []);
+    if (failures.length > 0) {
+      if (!flowFailed) throw new AggregateError(failures, 'CLI Session cleanup failed');
+      console.warn(`CLI Session cleanup encountered ${failures.length} failure(s) after the journey failed`);
     }
   }
 }
@@ -910,210 +931,11 @@ async function runExternalSdkDriver(params: Readonly<{
   return parseExternalSdkDriverResult(await readFile(stdoutPath, 'utf8'));
 }
 
-function startExternalSdkDriver(params: Readonly<{
-  consumer: PackedSdkConsumer;
-  endpoint: string;
-  token: string;
-  request: ExternalSdkDriverRequest;
-  logPrefix: string;
-}>): SpawnedProcess {
-  const stdoutPath = join(params.consumer.consumerDir, `${params.logPrefix}.stdout.log`);
-  const stderrPath = join(params.consumer.consumerDir, `${params.logPrefix}.stderr.log`);
-  params.consumer.logPaths.push(stdoutPath, stderrPath);
-  return spawnLoggedProcess({
-    command: process.execPath,
-    args: [params.consumer.driverPath],
-    cwd: params.consumer.consumerDir,
-    env: externalDriverEnv(params),
-    stdoutPath,
-    stderrPath,
-  });
-}
-
-async function waitForExternalSdkDriverResult(process: SpawnedProcess): Promise<ExternalSdkDriverResult> {
-  if (process.child.exitCode === null && process.child.signalCode === null) {
-    await new Promise<void>((resolvePromise, rejectPromise) => {
-      process.child.once('error', rejectPromise);
-      process.child.once('exit', (code, signal) => {
-        if (code === 0 && signal === null) {
-          resolvePromise();
-          return;
-        }
-        rejectPromise(new Error(`Packed SDK driver exited unsuccessfully (${signal ?? code ?? 'unknown'})`));
-      });
-    });
-  }
-  if (process.child.exitCode !== 0 || process.child.signalCode !== null) {
-    throw new Error('Packed SDK driver exited unsuccessfully');
-  }
-  return parseExternalSdkDriverResult(await readFile(process.stdoutPath, 'utf8'));
-}
-
-async function waitForLoggedProcessExit(process: SpawnedProcess, context: string): Promise<void> {
-  await waitFor(async () => process.child.exitCode !== null || process.child.signalCode !== null, {
-    timeoutMs: 45_000,
-    intervalMs: 100,
-    context,
-  });
-  expect(process.child.exitCode).toBe(0);
-  expect(process.child.signalCode).toBeNull();
-}
-
-function buildTargetActionArtifactHeader(request: TargetActionApprovalRequestV1): Readonly<Record<string, unknown>> {
-  return {
-    v: 1,
-    kind: 'target_action_approval.v1',
-    title: request.summary,
-    approvalStatus: request.status,
-    qualifiedActionId: request.qualifiedActionId,
-    subjectFingerprint: request.subjectFingerprint,
-  };
-}
-
-function decodeTargetActionArtifact(params: Readonly<{
-  artifact: ArtifactRecord;
-  cliAccessKey: CliAccessKey;
-}>): OpenTargetActionApproval | null {
-  const header = decodeEncryptedArtifactJsonBase64ForCliAccessKey<Record<string, unknown>>({
-    encryptedJsonBase64: params.artifact.header,
-    dataEncryptionKeyBase64: params.artifact.dataEncryptionKey,
-    cliAccessKey: params.cliAccessKey,
-  });
-  if (
-    header?.kind !== 'target_action_approval.v1'
-    || typeof header.qualifiedActionId !== 'string'
-    || typeof header.subjectFingerprint !== 'string'
-  ) {
-    return null;
-  }
-  const body = decodeEncryptedArtifactJsonBase64ForCliAccessKey<{ body?: unknown }>({
-    encryptedJsonBase64: params.artifact.body,
-    dataEncryptionKeyBase64: params.artifact.dataEncryptionKey,
-    cliAccessKey: params.cliAccessKey,
-  });
-  if (typeof body?.body !== 'string') return null;
-  const parsed = (() => {
-    try {
-      return TargetActionApprovalRequestV1Schema.safeParse(JSON.parse(body.body));
-    } catch {
-      return { success: false as const };
-    }
-  })();
-  if (!parsed.success) return null;
-  if (
-    parsed.data.qualifiedActionId !== header.qualifiedActionId
-    || parsed.data.subjectFingerprint !== header.subjectFingerprint
-  ) {
-    return null;
-  }
-  return { artifact: params.artifact, request: parsed.data };
-}
-
-async function waitForOpenTargetActionApproval(params: Readonly<{
-  baseUrl: string;
-  token: string;
-  cliAccessKey: CliAccessKey;
-  inputMarker: string;
-}>): Promise<OpenTargetActionApproval> {
-  let found: OpenTargetActionApproval | null = null;
-  await waitFor(async () => {
-    const artifacts = await listArtifactsViaApi({ baseUrl: params.baseUrl, token: params.token });
-    for (const item of artifacts) {
-      const artifact = await fetchArtifactViaApi({
-        baseUrl: params.baseUrl,
-        token: params.token,
-        artifactId: item.id,
-      });
-      const opened = decodeTargetActionArtifact({ artifact, cliAccessKey: params.cliAccessKey });
-      if (
-        opened?.request.status === 'open'
-        && opened.request.qualifiedActionId === EXTERNAL_ACTION_ID
-        && asRecord(opened.request.input)?.marker === params.inputMarker
-      ) {
-        found = opened;
-        return true;
-      }
-    }
-    return false;
-  }, {
-    timeoutMs: 45_000,
-    intervalMs: 100,
-    context: `open API target-action approval for ${params.inputMarker}`,
-  });
-  if (!found) throw new Error('Expected open target-action approval artifact');
-  return found;
-}
-
-async function decideTargetActionApproval(params: Readonly<{
-  baseUrl: string;
-  token: string;
-  cliAccessKey: CliAccessKey;
-  approval: OpenTargetActionApproval;
-  decision: 'approve' | 'reject';
-}>): Promise<TargetActionApprovalRequestV1> {
-  const decidedAtMs = Math.max(Date.now(), params.approval.request.updatedAtMs + 1);
-  const request = TargetActionApprovalRequestV1Schema.parse({
-    ...params.approval.request,
-    status: params.decision === 'approve' ? 'approved' : 'rejected',
-    updatedAtMs: decidedAtMs,
-    decision: { kind: params.decision, decidedAtMs },
-  });
-  const updated = await updateEncryptedArtifactViaApi({
-    baseUrl: params.baseUrl,
-    token: params.token,
-    artifact: params.approval.artifact,
-    cliAccessKey: params.cliAccessKey,
-    headerJson: buildTargetActionArtifactHeader(request),
-    bodyJson: { body: JSON.stringify(request) },
-  });
-  expect(updated).toMatchObject({ success: true });
-  return request;
-}
-
-async function waitForTargetActionApprovalExecution(params: Readonly<{
-  baseUrl: string;
-  token: string;
-  cliAccessKey: CliAccessKey;
-  artifactId: string;
-}>): Promise<TargetActionApprovalRequestV1> {
-  let request: TargetActionApprovalRequestV1 | null = null;
-  await waitFor(async () => {
-    const artifact = await fetchArtifactViaApi({
-      baseUrl: params.baseUrl,
-      token: params.token,
-      artifactId: params.artifactId,
-    });
-    const opened = decodeTargetActionArtifact({ artifact, cliAccessKey: params.cliAccessKey });
-    if (opened?.request.status === 'executed' && opened.request.execution?.ok === true) {
-      request = opened.request;
-      return true;
-    }
-    return false;
-  }, {
-    timeoutMs: 45_000,
-    intervalMs: 100,
-    context: 'executed target-action approval',
-  });
-  if (!request) throw new Error('Expected executed target-action approval');
-  return request;
-}
-
 async function readMarkerLines(markerPath: string): Promise<string[]> {
   return (await readFile(markerPath, 'utf8').catch(() => ''))
     .split(/\r?\n/u)
     .map((line) => line.trim())
     .filter(Boolean);
-}
-
-async function waitForMarkerLineCount(markerPath: string, expected: number): Promise<void> {
-  await waitFor(async () => {
-    expect(await readMarkerLines(markerPath)).toHaveLength(expected);
-    return true;
-  }, {
-    timeoutMs: 45_000,
-    intervalMs: 100,
-    context: `plugin action marker count ${expected}`,
-  });
 }
 
 type ApiTokenAuthor = Readonly<{ baseUrl: string; homeId: string; auth: TestAuth; accountMode: 'plain' | 'e2ee' }>;
@@ -1255,8 +1077,8 @@ async function waitForMachineRegistration(params: Readonly<{
 
 async function installReviewedPackedPlugin(params: Readonly<{
   testDir: string;
-  daemon: StartedDaemon;
   daemonHomeDir: string;
+  cliLaunchSpec: CliTestLaunchSpec;
   serverBaseUrl: string;
   markerPath: string;
 }>): Promise<void> {
@@ -1290,7 +1112,7 @@ async function installReviewedPackedPlugin(params: Readonly<{
       '',
       'export async function activate(api) {',
       `  api.actions.register(${JSON.stringify(EXTERNAL_ACTION_LOCAL_ID)}, async (input) => {`,
-      `    await appendFile(${JSON.stringify(params.markerPath)}, "invoked\\n", "utf8");`,
+      `    await appendFile(${JSON.stringify(params.markerPath)}, input.marker + "\\n", "utf8");`,
       '    return { input: input ?? null };',
       '  });',
       '}',
@@ -1301,41 +1123,32 @@ async function installReviewedPackedPlugin(params: Readonly<{
   expect(packed.ok, packed.ok ? '' : packed.diagnostics.map((entry) => entry.message).join('\n')).toBe(true);
   if (!packed.ok) throw new Error('Packed plugin fixture was rejected');
 
-  const requested = await daemonControlPostJson<Record<string, unknown>>({
-    port: params.daemon.state.httpPort,
-    controlToken: params.daemon.state.controlToken,
-    path: PLUGIN_CHANGE_REQUEST_PATH,
-    body: {
-      kind: 'installArchive',
-      locator: packed.archivePath,
-      expectedIntegrity: packed.archiveIntegrity,
-    },
+  const installed = await runCliJson({
+    testDir: params.testDir,
+    cliHomeDir: params.daemonHomeDir,
+    cliLaunchSpec: params.cliLaunchSpec,
+    serverUrl: params.serverBaseUrl,
+    webappUrl: params.serverBaseUrl,
+    env: process.env,
+    label: 'reviewed-plugin-install',
+    acceptedExitCodes: [1],
+    args: [
+      'actions', 'invoke', 'plugins.install',
+      '--kind', 'archive', '--path', packed.archivePath, '--integrity', packed.archiveIntegrity,
+      '--yes', '--json',
+    ],
   });
-  expect(requested.status).toBe(200);
-  expect(requested.data).toMatchObject({
-    kind: 'reviewRequired',
-    review: {
-      pluginId: EXTERNAL_PLUGIN_ID,
-      source: {
-        kind: 'archive',
-        locator: packed.archivePath,
-        integrity: packed.archiveIntegrity,
+  expect(installed).toMatchObject({
+    ok: true,
+    data: {
+      outcome: 'applied',
+      change: {
+        kind: 'committed',
+        pluginId: EXTERNAL_PLUGIN_ID,
+        desiredGeneration: expect.any(String),
+        appliedGeneration: expect.any(String),
       },
     },
-  });
-  const pendingChangeId = requireNonEmptyString(requested.data.pendingChangeId, 'plugin review pending change id');
-  const decision = await decideAuthenticatedPluginInstallReview({
-    cliHomeDir: params.daemonHomeDir,
-    serverUrl: params.serverBaseUrl,
-    pendingChangeId,
-    optionalSelections: [],
-    confirmPresentUser: async () => true,
-  });
-  expect(decision).toMatchObject({
-    kind: 'committed',
-    pluginId: EXTERNAL_PLUGIN_ID,
-    desiredGeneration: expect.any(String),
-    appliedGeneration: expect.any(String),
   });
 }
 
@@ -1749,7 +1562,7 @@ async function assertSourceSdkSessionCreation(params: Readonly<{
     });
     expect(retried.id === original.sessionId, 'SDK retry should rejoin the committed Session').toBe(true);
     expect(spawnRequestIds().map(id => id === original.requestId)).toEqual([true, true]);
-    await retried.waitForIdle({ timeoutSeconds: PACKED_SDK_SESSION_IDLE_TIMEOUT_SECONDS }).catch((error: unknown) => {
+    await retried.waitForIdle({ timeoutSeconds: PACKED_SDK_SESSION_TIMEOUT_SECONDS }).catch((error: unknown) => {
       throw new Error('Retried Session did not become idle ' + JSON.stringify(describeSdkFailure(error)));
     });
     const after = await readHomeSessions();
@@ -1773,12 +1586,9 @@ async function assertSourceSdkSessionCreation(params: Readonly<{
 describe('core e2e: packed SDK external Actions use one authenticated daemon executor through local and relay origins', () => {
   let server: StartedServer | null = null;
   let daemon: StartedDaemon | null = null;
-  let pendingDriver: SpawnedProcess | null = null;
   let pendingDaemonLaunchSpec: CliTestLaunchSpec | null = null;
 
   afterEach(async () => {
-    await pendingDriver?.stop().catch(() => {});
-    pendingDriver = null;
     await daemon?.stop().catch(() => {});
     daemon = null;
     await Promise.resolve()
@@ -1791,7 +1601,7 @@ describe('core e2e: packed SDK external Actions use one authenticated daemon exe
 
   it(sourceRetryMode
     ? sourceRetryTestTitle[sourceRetryMode]
-    : 'runs the packed external SDK over the server relay and local daemon, with reviewed plugin approval and bounded PAT validation', async () => {
+    : 'runs the packed external SDK over the server relay and local daemon, with reviewed plugin approval and bounded PAT validation', async ({ signal }) => {
     const testDir = run.testDir(`external-actions-dual-origin-${randomUUID()}`);
     const daemonHomeDir = resolve(join(testDir, 'daemon-home'));
     const daemonRuntimeDir = resolve(join(testDir, 'daemon-runtime'));
@@ -1809,17 +1619,15 @@ describe('core e2e: packed SDK external Actions use one authenticated daemon exe
         HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
       } : {}),
     });
-    pendingDaemonLaunchSpec = await resolveCliTestLaunchSpec(
+    const daemonLaunchSpec = await resolveCliTestLaunchSpec(
       {
         testDir: daemonRuntimeDir,
         env: {
           ...process.env,
           ...liveEnv,
-          HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '0',
-          HAPPY_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '0',
           CI: '1',
-          // An absent override selects the live workspace source entrypoint.
-          HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: sourceRetryOnly ? undefined : 'copy',
+          // Both public SDK origins use the real workspace daemon.
+          HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: undefined,
           HAPPIER_VARIANT: 'dev',
           HAPPIER_DISABLE_CAFFEINATE: '1',
           HAPPIER_HOME_DIR: daemonHomeDir,
@@ -1827,10 +1635,11 @@ describe('core e2e: packed SDK external Actions use one authenticated daemon exe
       },
       {
         snapshotDir: resolve(join(daemonRuntimeDir, 'cli-source-snapshot')),
-        preferSourceEntrypoint: sourceRetryOnly,
+        preferSourceEntrypoint: true,
         skipDistIntegrityCheck: true,
       },
     );
+    pendingDaemonLaunchSpec = daemonLaunchSpec;
     server = await startServerLight({
       testDir,
       dbProvider: 'sqlite',
@@ -1844,16 +1653,40 @@ describe('core e2e: packed SDK external Actions use one authenticated daemon exe
       ? createPlainSourceRetryAccount(server.baseUrl)
       : createPqEnrolledTestAccount(server.baseUrl, homeId));
     const apiTokenAuthor = { baseUrl: server.baseUrl, homeId, auth, accountMode } satisfies ApiTokenAuthor;
-    const seeded = await seedCliAuthForTestAccount({
-      cliHome: daemonHomeDir,
-      serverUrl: server.baseUrl,
-      auth: terminal,
-      mode: accountMode === 'plain' ? 'tokenOnly' : 'dataKey',
-    });
-    if (accountMode === 'e2ee') await upsertEncryptedAccountSettingsV2({
-      baseUrl: server.baseUrl,
+    const homeUrl = server.baseUrl;
+    const seeded = await (async () => {
+      if (accountMode === 'plain') {
+        return seedCliAuthForTestAccount({ cliHome: daemonHomeDir, serverUrl: homeUrl, auth: terminal, mode: 'tokenOnly' });
+      }
+      const accountId = readAccountIdFromToken(auth.token);
+      if (!accountId) throw new Error('SDK recovery pairing requires an Account ID');
+      return pairRecoveryMachineFixture({
+        homeUrl,
+        cliHome: daemonHomeDir,
+        accountId,
+        recoverySeed: auth.accountSigningSeed,
+        login: async (args, stdin) => {
+          const login = await runCliJson({
+            testDir,
+            cliHomeDir: daemonHomeDir,
+            serverUrl: homeUrl,
+            webappUrl: homeUrl,
+            env: { ...process.env, ...liveEnv },
+            label: 'recovery-pair',
+            cliLaunchSpec: daemonLaunchSpec,
+            acceptedExitCodes: [1],
+            args: [...args, '--json'],
+            stdin,
+          });
+          if (!login.ok) throw new Error('SDK recovery pairing refused');
+          return login.data;
+        },
+      });
+    })();
+    const configureApiActionPolicy = async (disableSessionStatus: boolean) => upsertEncryptedAccountSettingsV2({
+      baseUrl: homeUrl,
       token: auth.token,
-      writePolicy: await readEncryptedAccountWritePolicy({ baseUrl: server.baseUrl, token: auth.token }),
+      writePolicy: await readEncryptedAccountWritePolicy({ baseUrl: homeUrl, token: auth.token }),
       material: {
         type: 'dataKey',
         machineKey: auth.accountMachineKey,
@@ -1864,12 +1697,14 @@ describe('core e2e: packed SDK external Actions use one authenticated daemon exe
         actionsSettingsV1: {
           v: 1,
           actions: {
-            'session.status.get': {
-              enabled: true,
-              disabledSurfaces: ['api'],
-              disabledPlacements: [],
-              approvalRequiredSurfaces: [],
-            },
+            ...(disableSessionStatus ? {
+              [SESSION_STATUS_GET_ACTION_ID_V1]: {
+                enabled: true,
+                disabledSurfaces: ['api'],
+                disabledPlacements: [],
+                approvalRequiredSurfaces: [],
+              },
+            } : {}),
             [EXTERNAL_ACTION_ID]: {
               enabled: true,
               disabledSurfaces: [],
@@ -1880,11 +1715,12 @@ describe('core e2e: packed SDK external Actions use one authenticated daemon exe
         },
       },
     });
-    // A daemon-default launch can retain the executable while losing its ambient log settings.
-    const daemonDefaultClaude = sourceRetryMode === 'e2ee-opt-in' ? await createIsolatedFakeClaudeControlShim({
+    if (accountMode === 'e2ee') await configureApiActionPolicy(false);
+    // First-turn context can make the Agent's input longer than the fixture preview.
+    const daemonDefaultClaude = !sourceRetryOnly || sourceRetryMode === 'e2ee-opt-in' ? await createIsolatedFakeClaudeControlShim({
       testDir,
       captureEnvironmentKeys: [],
-      logFullStdin: false,
+      logFullStdin: !sourceRetryOnly,
     }) : undefined;
     const fakeClaudePath = daemonDefaultClaude?.executablePath ?? fakeClaudeFixturePath();
     const fakeClaudeLogPath = daemonDefaultClaude?.logPath ?? resolve(join(testDir, 'fake-claude.jsonl'));
@@ -1914,8 +1750,6 @@ describe('core e2e: packed SDK external Actions use one authenticated daemon exe
       daemonEnv.HAPPIER_CLAUDE_PATH = fakeClaudePath;
       if (!daemonDefaultClaude) daemonEnv.HAPPIER_E2E_FAKE_CLAUDE_LOG = fakeClaudeLogPath;
     }
-    const daemonLaunchSpec = pendingDaemonLaunchSpec;
-    if (!daemonLaunchSpec) throw new Error('Expected a prepared daemon CLI launch spec');
     // startTestDaemon owns launch-spec cleanup from invocation onward, including startup failure.
     pendingDaemonLaunchSpec = null;
     daemon = await startTestDaemon({
@@ -1941,11 +1775,8 @@ describe('core e2e: packed SDK external Actions use one authenticated daemon exe
       });
       return;
     }
-    const cliAccessKey = await readCliAccessKey(daemonHomeDir);
-    if (!cliAccessKey || !('encryption' in cliAccessKey)) {
-      throw new Error('Expected seeded data-key CLI access key');
-    }
-    const consumer = await installPackedSdkConsumer({ testDir, sdkCandidateTarballPath });
+    const sessionPat = await createEncryptionCapableApiToken(apiTokenAuthor, 'dual-origin SDK Session content');
+    const consumer = await installPackedSdkConsumer({ testDir, sdkCandidateTarballPath, signal });
 
     // No daemon address or machine id is supplied here. The packed test-owned
     // consumer must discover the current machine through the Account server then relay.
@@ -1953,7 +1784,7 @@ describe('core e2e: packed SDK external Actions use one authenticated daemon exe
     const serverSession = await runPackedSdkSessionFlow({
       consumer,
       endpoint: server.baseUrl,
-      token: primaryPat.token,
+      token: sessionPat.token,
       workspaceDir,
       fakeClaudePath,
       fakeClaudeLogPath,
@@ -1965,19 +1796,13 @@ describe('core e2e: packed SDK external Actions use one authenticated daemon exe
       sentinel: serverFakeClaudeSentinel,
     });
     expect(JSON.stringify(serverSession.transcript)).toContain('FAKE_CLAUDE_OK_2');
-    expect(serverSession.runStream).toMatchObject({
-      cancelled: true,
-      runId: expect.any(String),
-      streamId: expect.any(String),
-      firstEventType: expect.any(String),
-    });
 
     const localEndpoint = `http://127.0.0.1:${daemon.state.httpPort}`;
     const localFakeClaudeSentinel = createFakeClaudeSessionTurnSentinel('local');
     const localSession = await runPackedSdkSessionFlow({
       consumer,
       endpoint: localEndpoint,
-      token: primaryPat.token,
+      token: sessionPat.token,
       workspaceDir,
       machineId: seeded.machineId,
       fakeClaudePath,
@@ -1991,56 +1816,20 @@ describe('core e2e: packed SDK external Actions use one authenticated daemon exe
     });
     expect(localSession.sessionId).not.toBe(serverSession.sessionId);
     expect(JSON.stringify(localSession.transcript)).toContain('FAKE_CLAUDE_OK_2');
-    expect(localSession.runStream).toMatchObject({
-      cancelled: true,
-      runId: expect.any(String),
-      streamId: expect.any(String),
-      firstEventType: expect.any(String),
-    });
 
     if (consumer.sdkCandidateTarballPath) {
-      const serverBasicExample = await runPackedSdkBasicExample({
-        consumer,
-        endpoint: server.baseUrl,
-        endpointMode: 'server',
-        token: primaryPat.token,
-        workspaceDir,
-        logPrefix: 'server-shipped-basic-example',
-      });
-      const localBasicExample = await runPackedSdkBasicExample({
+      await runPackedSdkBasicExample({
         consumer,
         endpoint: localEndpoint,
-        endpointMode: 'daemon',
-        token: primaryPat.token,
+        token: sessionPat.token,
+        machineId: seeded.machineId,
         workspaceDir,
         logPrefix: 'local-shipped-basic-example',
       });
-      expect(serverBasicExample.sessionId).not.toBe(localBasicExample.sessionId);
-      expect(serverBasicExample.followedTranscript).not.toHaveLength(0);
-      expect(serverBasicExample.transcript).not.toHaveLength(0);
-      expect(localBasicExample.followedTranscript).not.toHaveLength(0);
-      expect(localBasicExample.transcript).not.toHaveLength(0);
     }
 
-    const cliFakeClaudeSentinel = createFakeClaudeSessionTurnSentinel('cli');
-    const cliSession = await runFirstClassCliSessionFlow({
-      cliLaunchSpec: daemonLaunchSpec,
-      env: daemonEnv,
-      fakeClaudeLogPath,
-      fakeClaudePath,
-      fakeClaudeSentinel: cliFakeClaudeSentinel,
-      logDir: testDir,
-      machineId: seeded.machineId,
-      serverUrl: server.baseUrl,
-      token: primaryPat.token,
-      workspaceDir,
-    });
-    await assertFakeClaudeSessionTurnSentinel({
-      logPath: fakeClaudeLogPath,
-      sentinel: cliFakeClaudeSentinel,
-    });
-    expect(JSON.stringify(cliSession.transcript)).toContain('FAKE_CLAUDE_OK_2');
-
+    // A bare HTTP token has no encrypted requester context. The packaged
+    // SDK flow above reads Agent inventory with an encryption-capable token.
     const rawBackendsRequestId = `raw-backends-${randomUUID()}`;
     const serverRawBackends = await requestRawExternalAction({
       actionId: 'agents.backends.list',
@@ -2060,8 +1849,9 @@ describe('core e2e: packed SDK external Actions use one authenticated daemon exe
       actionId: 'agents.backends.list',
       requestId: rawBackendsRequestId,
       execution: {
-        ok: true,
-        result: { items: expect.any(Array) },
+        ok: false,
+        errorCode: 'client_required',
+        details: { requiredFact: 'api_token_encryption_access' },
       },
     });
     const serverRawMalformed = await requestRawExternalAction({
@@ -2096,8 +1886,9 @@ describe('core e2e: packed SDK external Actions use one authenticated daemon exe
       actionId: 'agents.backends.list',
       requestId: rawBackendsRequestId,
       execution: {
-        ok: true,
-        result: { items: expect.any(Array) },
+        ok: false,
+        errorCode: 'client_required',
+        details: { requiredFact: 'api_token_encryption_access' },
       },
     });
     expect(daemonRawBackends.data).toEqual(serverRawBackends.data);
@@ -2118,8 +1909,8 @@ describe('core e2e: packed SDK external Actions use one authenticated daemon exe
 
     await installReviewedPackedPlugin({
       testDir,
-      daemon,
       daemonHomeDir,
+      cliLaunchSpec: daemonLaunchSpec,
       serverBaseUrl: server.baseUrl,
       markerPath: actionMarkerPath,
     });
@@ -2127,7 +1918,7 @@ describe('core e2e: packed SDK external Actions use one authenticated daemon exe
     const localActionSearch = await runExternalSdkDriver({
       consumer,
       endpoint: localEndpoint,
-      token: primaryPat.token,
+      token: sessionPat.token,
       request: {
         endpoint: localEndpoint,
         machineId: seeded.machineId,
@@ -2147,7 +1938,7 @@ describe('core e2e: packed SDK external Actions use one authenticated daemon exe
     const relayActionSearch = await runExternalSdkDriver({
       consumer,
       endpoint: server.baseUrl,
-      token: primaryPat.token,
+      token: sessionPat.token,
       request: {
         endpoint: server.baseUrl,
         machineId: seeded.machineId,
@@ -2165,142 +1956,95 @@ describe('core e2e: packed SDK external Actions use one authenticated daemon exe
       },
     });
 
-    const approvedMarker = `approve-${randomUUID()}`;
-    const directApprovalDriver = startExternalSdkDriver({
-      consumer,
-      endpoint: localEndpoint,
-      token: primaryPat.token,
-      request: {
-        endpoint: localEndpoint,
-        machineId: seeded.machineId,
-        operation: 'invoke',
-        input: { marker: approvedMarker },
-      },
-      logPrefix: 'direct-approved-action',
-    });
-    pendingDriver = directApprovalDriver;
-    const directApproval = await waitForOpenTargetActionApproval({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      cliAccessKey,
-      inputMarker: approvedMarker,
-    });
-    expect(directApproval.request).toMatchObject({
-      requestedSurface: 'api',
-      qualifiedActionId: EXTERNAL_ACTION_ID,
-      status: 'open',
-      input: { marker: approvedMarker },
-      subjectFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u),
-    });
-    expect(await readMarkerLines(actionMarkerPath)).toEqual([]);
-    expect(directApprovalDriver.child.exitCode).toBeNull();
-    expect(directApprovalDriver.child.signalCode).toBeNull();
-    await decideTargetActionApproval({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      cliAccessKey,
-      approval: directApproval,
-      decision: 'approve',
-    });
-    expect(await waitForExternalSdkDriverResult(directApprovalDriver)).toMatchObject({ ok: true });
-    pendingDriver = null;
-    await waitForMarkerLineCount(actionMarkerPath, 1);
-    const execution = await waitForTargetActionApprovalExecution({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      cliAccessKey,
-      artifactId: directApproval.artifact.id,
-    });
-    expect(execution.execution).toMatchObject({ ok: true });
+    const executedMarkers: string[] = [];
+    for (const { endpoint, decision, logPrefix } of [
+      { endpoint: localEndpoint, decision: 'approve', logPrefix: 'direct-approved-action' },
+      { endpoint: homeUrl, decision: 'approve', logPrefix: 'relay-approved-action' },
+      { endpoint: homeUrl, decision: 'reject', logPrefix: 'relay-rejected-action' },
+    ] as const) {
+      const marker = randomUUID();
+      const invoked = await runExternalSdkDriver({
+        consumer,
+        endpoint,
+        token: sessionPat.token,
+        request: { endpoint, machineId: seeded.machineId, operation: 'invoke', input: { marker } },
+        logPrefix,
+      });
+      expect(invoked, logPrefix).toMatchObject({
+        ok: true,
+        result: { kind: 'approval_request_created', actionId: ACTION_INVOKE_ACTION_ID_V1 },
+      });
+      const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(invoked.result);
+      const reviewCli = {
+        testDir,
+        cliHomeDir: daemonHomeDir,
+        cliLaunchSpec: daemonLaunchSpec,
+        serverUrl: homeUrl,
+        webappUrl: homeUrl,
+        env: process.env,
+        acceptedExitCodes: [1],
+      };
 
-    const relayApprovedMarker = `relay-approve-${randomUUID()}`;
-    const relayApprovalDriver = startExternalSdkDriver({
-      consumer,
-      endpoint: server.baseUrl,
-      token: primaryPat.token,
-      request: {
-        endpoint: server.baseUrl,
-        machineId: seeded.machineId,
-        operation: 'invoke',
-        input: { marker: relayApprovedMarker },
-      },
-      logPrefix: 'relay-approved-action',
-    });
-    pendingDriver = relayApprovalDriver;
-    const relayApproved = await waitForOpenTargetActionApproval({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      cliAccessKey,
-      inputMarker: relayApprovedMarker,
-    });
-    expect(relayApproved.request).toMatchObject({
-      requestedSurface: 'api',
-      qualifiedActionId: EXTERNAL_ACTION_ID,
-      status: 'open',
-      input: { marker: relayApprovedMarker },
-    });
-    expect(await readMarkerLines(actionMarkerPath)).toHaveLength(1);
-    expect(relayApprovalDriver.child.exitCode).toBeNull();
-    expect(relayApprovalDriver.child.signalCode).toBeNull();
-    await decideTargetActionApproval({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      cliAccessKey,
-      approval: relayApproved,
-      decision: 'approve',
-    });
-    expect(await waitForExternalSdkDriverResult(relayApprovalDriver)).toMatchObject({ ok: true });
-    pendingDriver = null;
-    await waitForMarkerLineCount(actionMarkerPath, 2);
-    const relayExecution = await waitForTargetActionApprovalExecution({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      cliAccessKey,
-      artifactId: relayApproved.artifact.id,
-    });
-    expect(relayExecution.execution).toMatchObject({ ok: true });
+      const read = await runCliJson({
+        ...reviewCli,
+        label: `${logPrefix}-read`,
+        args: ['actions', 'invoke', APPROVAL_REQUEST_GET_ACTION_ID_V1, '--input-json', JSON.stringify({ artifactId }), '--json'],
+      });
+      expect(read).toMatchObject({ ok: true });
+      expect(ApprovalRequestGetResultV1Schema.parse(read.data)).toMatchObject({
+        artifactId,
+        queryPlan: { kind: 'approval_artifact_id_lookup' },
+        request: {
+          kind: 'plugin_target_action',
+          requestedSurface: 'api',
+          qualifiedActionId: EXTERNAL_ACTION_ID,
+          status: 'open',
+          input: { marker },
+          subjectFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u),
+        },
+      });
+      expect(await readMarkerLines(actionMarkerPath)).toEqual(executedMarkers);
 
-    const rejectedMarker = `reject-${randomUUID()}`;
-    const relayRejectionDriver = startExternalSdkDriver({
-      consumer,
-      endpoint: server.baseUrl,
-      token: primaryPat.token,
-      request: {
-        endpoint: server.baseUrl,
-        machineId: seeded.machineId,
-        operation: 'invoke',
-        input: { marker: rejectedMarker },
-      },
-      logPrefix: 'relay-rejected-action',
-    });
-    pendingDriver = relayRejectionDriver;
-    const relayApproval = await waitForOpenTargetActionApproval({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      cliAccessKey,
-      inputMarker: rejectedMarker,
-    });
-    expect(await readMarkerLines(actionMarkerPath)).toHaveLength(2);
-    expect(relayRejectionDriver.child.exitCode).toBeNull();
-    expect(relayRejectionDriver.child.signalCode).toBeNull();
-    await decideTargetActionApproval({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      cliAccessKey,
-      approval: relayApproval,
-      decision: 'reject',
-    });
-    expect(await waitForExternalSdkDriverResult(relayRejectionDriver)).toMatchObject({
-      ok: false,
-      code: 'plugin_action_current_intent_rejected',
-    });
-    pendingDriver = null;
-    expect(await readMarkerLines(actionMarkerPath)).toHaveLength(2);
+      const decided = await runCliJson({
+        ...reviewCli,
+        label: `${logPrefix}-decide`,
+        args: ['actions', 'invoke', APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, '--input-json', JSON.stringify({ artifactId, decision }), '--json'],
+      });
+      if (decision === 'approve') {
+        expect(decided).toMatchObject({ ok: true, data: { status: 'executed', execution: { ok: true } } });
+        executedMarkers.push(marker);
+      } else {
+        expect(decided).toMatchObject({ ok: true, data: { status: 'rejected' } });
+      }
+      expect(await readMarkerLines(actionMarkerPath)).toEqual(executedMarkers);
+    }
 
+    const cliFakeClaudeSentinel = createFakeClaudeSessionTurnSentinel('cli');
+    const cliSession = await runFirstClassCliSessionFlow({
+      terminal,
+      cliLaunchSpec: daemonLaunchSpec,
+      env: daemonEnv,
+      fakeClaudeLogPath,
+      fakeClaudePath,
+      fakeClaudeSentinel: cliFakeClaudeSentinel,
+      logDir: testDir,
+      machineId: seeded.machineId,
+      serverUrl: server.baseUrl,
+      token: sessionPat.token,
+      workspaceDir,
+    });
+    await assertFakeClaudeSessionTurnSentinel({
+      logPath: fakeClaudeLogPath,
+      sentinel: cliFakeClaudeSentinel,
+    });
+    expect(JSON.stringify(cliSession.transcript)).toContain('FAKE_CLAUDE_OK_2');
+
+    // Transcript follow reads Session status during the happy-path example.
+    await configureApiActionPolicy(true);
     const disabled = await runExternalSdkDriver({
       consumer,
       endpoint: localEndpoint,
-      token: primaryPat.token,
+      token: sessionPat.token,
       request: {
         endpoint: localEndpoint,
         machineId: seeded.machineId,
@@ -2333,7 +2077,8 @@ describe('core e2e: packed SDK external Actions use one authenticated daemon exe
       },
       logPrefix: 'cache-warm-direct',
     });
-    expect(warmDirect).toMatchObject({ ok: false, code: 'action_disabled' });
+    // The bearer-only token reaches the encrypted-settings prerequisite.
+    expect(warmDirect).toMatchObject({ ok: false, code: 'client_required' });
     await revokeApiToken({
       baseUrl: server.baseUrl,
       presentUserToken: auth.token,
@@ -2352,7 +2097,7 @@ describe('core e2e: packed SDK external Actions use one authenticated daemon exe
       logPrefix: 'cache-revoked-server',
     });
     expect(revokedAtServer).toMatchObject({ ok: false, code: 'invalid_token', status: 401 });
-    const cachedAtDaemon = await runExternalSdkDriver({
+    const revokedAtDaemon = await runExternalSdkDriver({
       consumer,
       endpoint: localEndpoint,
       token: cachedPat.token,
@@ -2362,9 +2107,10 @@ describe('core e2e: packed SDK external Actions use one authenticated daemon exe
         operation: 'sessionStatus',
         sessionId: serverSession.sessionId,
       },
-      logPrefix: 'cache-still-warm-direct',
+      logPrefix: 'cache-revoked-direct',
     });
-    expect(cachedAtDaemon).toMatchObject({ ok: false, code: 'action_disabled' });
+    // Home also refuses fresh execution authorization for the direct request.
+    expect(revokedAtDaemon).toMatchObject({ ok: false, code: 'invalid_token', status: 401 });
 
     const serverLogPaths = [server.proc.stdoutPath, server.proc.stderrPath];
     await server.stop();
@@ -2385,7 +2131,7 @@ describe('core e2e: packed SDK external Actions use one authenticated daemon exe
     });
     expect(expiredWithServerDown).toMatchObject({ ok: false, code: 'auth_unavailable', status: 503 });
     await assertTokensAbsentFromLogs({
-      tokens: [primaryPat.token, cachedPat.token],
+      tokens: [primaryPat.token, sessionPat.token, cachedPat.token],
       paths: [
         ...serverLogPaths,
         daemon.proc.stdoutPath,

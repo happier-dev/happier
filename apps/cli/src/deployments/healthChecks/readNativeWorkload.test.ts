@@ -22,7 +22,9 @@ import { controlNativeServiceForHost } from '@/daemon/local/services/launch/nati
 import { createDeploymentSourceMaterializationPort } from '../targets/ownServer/exactCommitRelease';
 
 describe('current workload aggregate', () => {
-    it('publishes Production recovery without verification after service Start, Restart or a Docker restart policy', async () => {
+    it.each(['first receipt is serving', 'failed rollout restored the serving receipt'] as const)(
+        'publishes Production recovery without verification after Start, Restart or a Docker restart policy when the %s',
+        async latest => {
         const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [] } });
         const lifetime = new AbortController();
         const environment = createDeploymentEnvironmentHeaderV1({ protection: 'production' });
@@ -79,10 +81,25 @@ describe('current workload aggregate', () => {
                 isCurrent: () => true, releaseObservation: async () => {}, nativeEffects: { keys: [
                     { kind: 'composeProject', dockerEndpoint: 'production-recovery-engine', projectName: 'production-compose' },
                 ] }, processSpec: { mode: { kind: 'native', observationOnly: true, builtinLifecycle: capture.lifecycle } } });
-            const { health } = await observeNativeWorkload({ environment: createDeploymentEnvironmentDetailV1({ environment,
-                    targetLinks: [{ targetLink, content: {} }] }), receipts: (async function* () { yield receipt; })(),
+            const failed = createDeploymentReceiptDetailV1({ deployment: { ...createDeploymentReceiptHeaderV1({
+                id: 'release-2', environmentId: environment.id, targetLinkId: targetLink.id, state: 'failed',
+            }), contentArtifactId: 'artifact-release-2' } });
+            failed.content.machineResults = [{ ...member, steps: [], activation: 'failed', health: 'unverified',
+                restoration: 'succeeded', currentDeploymentId: deploymentId }];
+            const restored = latest === 'failed rollout restored the serving receipt';
+            const readReceipt = vi.fn(async (id: string) => {
+                expect(id).toBe(deploymentId);
+                return receipt;
+            });
+            const workload = { environment: createDeploymentEnvironmentDetailV1({ environment,
+                    targetLinks: [{ targetLink, content: {} }] }),
+                receipts: (async function* () {
+                    yield restored ? failed : receipt;
+                    throw new Error('The latest receipt already identifies the serving deployment');
+                })(), readReceipt,
                 signal: lifetime.signal, observedAtMs: 1000, local: { machineId: 'machine-a', installationId: 'installation-a',
-                    rows: services.machineServiceRows, resolve: () => handle } }) ?? {};
+                    rows: services.machineServiceRows, resolve: () => handle } };
+            const { health } = await observeNativeWorkload(workload) ?? {};
             if (!health || !dockerEvent) throw new Error('Expected the retained workload and Docker event subscription');
             const published = vi.fn();
             health.observe(published);
@@ -108,6 +125,7 @@ describe('current workload aggregate', () => {
                     status: 'unknown', down: 0, unknown: 1, authoritativeRecovery: false,
                 }));
             }
+            expect(readReceipt).toHaveBeenCalledTimes(restored ? 1 : 0);
         } finally {
             lifetime.abort();
             await runtime.dispose();
@@ -128,7 +146,7 @@ describe('current workload aggregate', () => {
             kind: { pluginId: 'happier.machine.services', localId: 'http' },
             binding: { kind: 'environmentHealth', domainId: domain.id, targetLinkId: targetLink.id },
             config: {}, periodMs: 1000, consecutiveFailuresBeforeAlerting: 1 });
-        const proof = { sourceInstanceId: 'saved', sourceRevision: '1', checkId: check.checkId, kind: 'http',
+        const proof = { sourceInstanceId: 'saved', checkId: check.checkId, kind: 'http',
             caller: { pluginId: 'happier.machine.services', machineId: observer.machineId, materializationId: 'installed' },
             occurrenceId: 'occurrence', check, environment, targetLink, domain, observer,
             result: finiteHealthCheckResult({ observer, vantage: 'outside' }, 'http', 1000, 995, 'down', { reason: 'connection' }) } as const;
@@ -136,6 +154,7 @@ describe('current workload aggregate', () => {
         const readEdge = vi.fn(edge.readAggregateObservations);
         const input = { environment: createDeploymentEnvironmentDetailV1({ environment,
                 targetLinks: [{ targetLink, content: {} }] }), receipts: (async function* () {})(),
+            readReceipt: async () => { throw new Error('Unexpected receipt read'); },
             signal: new AbortController().signal, observedAtMs: 1000,
             local: { machineId: 'controller', installationId: 'installation-controller',
                 rows: { read: () => { throw new Error('no retained native handle'); }, subscribe: () => ({ dispose() {} }) },
@@ -262,7 +281,7 @@ describe('current workload aggregate', () => {
 
             const edge = createCurrentDomainEdgeObservation();
             edge.publish({
-                sourceInstanceId: 'saved', sourceRevision: '1', checkId: domainCheck.checkId, kind: 'http',
+                sourceInstanceId: 'saved', checkId: domainCheck.checkId, kind: 'http',
                 caller: { pluginId: 'happier.machine.services', machineId: observer.machineId, materializationId: 'installed' },
                 occurrenceId: 'occurrence', check: domainCheck, environment, targetLink, domain, observer,
                 result: publicResult,
@@ -281,6 +300,7 @@ describe('current workload aggregate', () => {
             const { health: lease } = await observeNativeWorkload({
                 environment: createDeploymentEnvironmentDetailV1({ environment, targetLinks: [{ targetLink, content: {} }] }),
                 receipts: (async function* () { yield receipt; })(),
+                readReceipt: async () => { throw new Error('Unexpected receipt read'); },
                 signal: lifetime.signal,
                 observedAtMs: 2000,
                 edge,
@@ -325,7 +345,7 @@ describe('current workload aggregate', () => {
 
             // A subsequent fresh public HTTP 200 edge update must still not mask the failing member 503.
             edge.publish({
-                sourceInstanceId: 'saved', sourceRevision: '1', checkId: domainCheck.checkId, kind: 'http',
+                sourceInstanceId: 'saved', checkId: domainCheck.checkId, kind: 'http',
                 caller: { pluginId: 'happier.machine.services', machineId: observer.machineId, materializationId: 'installed' },
                 occurrenceId: 'occurrence', check: domainCheck, environment, targetLink, domain, observer,
                 result: { ...publicResult, observedAt: 3000 },

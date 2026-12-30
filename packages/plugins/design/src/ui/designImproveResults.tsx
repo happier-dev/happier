@@ -6,7 +6,8 @@ import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/
 import type { z } from 'zod/v4';
 
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
-import { designPanelVariantRevisionKey, type DesignPanelImproveInputSchema, type projectDesignImprovementRounds } from '../workflows/designPanelResults.js';
+import { designImprovementFontSource, designPanelVariantRevisionKey, type DesignPanelImproveInputSchema, type projectDesignImprovementRounds } from '../workflows/designPanelResults.js';
+import type { DesignStudioVisitorImprovement } from './designStudioRoutes.js';
 import { DesignStylesheet } from './DesignStylesheet.js';
 import { designFailureWords, failureText, readableDesignMessage, type PresentDesignFailure } from './designMessages.js';
 import { sameDesignRevision } from './designDisplayedRevision.js';
@@ -66,20 +67,24 @@ export function designImproveSetup(args: Readonly<{
     signal: AbortSignal;
     presentFailure?: PresentDesignFailure;
     target: DesignImproveTarget;
+    /** Another round of a visitor test: its own frame is improved as it was drawn and goes back to the test. Any other frame is an ordinary improvement. */
+    visitorImprovement?: Pick<DesignStudioVisitorImprovement, 'frameId' | 'revision' | 'visitorTest'>;
     from: Readonly<{ previous: Readonly<{ runId: string; round: number }> } | { brief: string }>;
 }>): DesignImproveSetup {
     const { executeAction, sessionId, signal, target } = args;
+    const round = args.visitorImprovement?.frameId === target.frameId ? args.visitorImprovement : undefined;
     return {
         name: target.name,
         ...(target.drewWith === undefined ? {} : { drewWith: target.drewWith }),
         async start({ engine, judge, rounds, engineLabels }) {
             let result: unknown;
             try {
-                const revision = await target.revision();
+                const revision = round?.revision ?? await target.revision();
                 result = await executeAction(DESIGN_ACTION_IDS.panelStart, {
                     runId: globalThis.crypto.randomUUID(), sessionId, engines: [engine], judgeEngine: judge, ...args.from,
                     improve: { ref: target.ref, revision, frameId: target.frameId, rounds },
                     ...(engineLabels ? { engineLabels } : {}),
+                    ...(round ? { visitorTest: round.visitorTest } : {}),
                 } as unknown as JsonValue, { signal });
             } catch (error) {
                 // The sheet shows this sentence: a refusal keeps the host's reason and next step.
@@ -108,6 +113,7 @@ export function DesignImproveSheetHost({ setup, models, onClose }: Readonly<{
 export type DesignImprovementView = Readonly<{
     improve: ImproveInput;
     bestRevision: ArtifactRevisionV1;
+    lastStartedRound: number;
     rounds: readonly DesignImprovementRound[];
     /**
      * A saved round's notes: the Design comments the run published on that revision, read like Details reads them, so a
@@ -125,14 +131,19 @@ export const designImprovedRevisionKey = (improve: ImproveInput, revision: Artif
 
 const roundTitle = (round: number) => (round === 0 ? say('plugins.design.ui.asDrawn', 'As drawn') : say('plugins.design.ui.round', 'Round {round}', { round }));
 
+export type DesignImprovementPreviewFailure =
+    | Readonly<{ kind: 'history-unavailable'; showDraft: boolean }>
+    | Readonly<{ kind: 'retryable'; message: string }>;
+
 /** `words`: the host's words for a failed round's code, once read; a bare code is never shown. */
 export function designImprovementVariant(view: DesignImprovementView, round: DesignImprovementRound,
     words: ReadonlyMap<string, string>, preview?: DesignPanelPreview, refinement?: DesignPanelVariant['refinement'],
-    previewFailure?: string): DesignPanelVariant {
+    previewFailure?: DesignImprovementPreviewFailure): DesignPanelVariant {
     const base = { id: String(round.round), index: round.round + 1, title: roundTitle(round.round), frameId: view.improve.frameId };
     // A saved round's notes are its published comments; a rejected round published nothing, so its notes are the review's own.
     const published = round.status === 'saved' ? view.published.get(designImprovedRevisionKey(view.improve, round.revision)) ?? [] : [];
-    const retainedNotes = round.status === 'saved' && round.publicationFailure ? round.review?.notes.slice(round.publicationFailure.firstNote)
+    const retainedNotes = round.status === 'saved' && (round.publicationFailure || view.ended === 'cancelled')
+        ? round.review?.notes.slice(round.publicationFailure?.firstNote ?? round.publishedNoteCount ?? 0)
         : round.status === 'rejected' ? round.review.notes : undefined;
     const notes = [...published, ...(retainedNotes?.map((note, at) => ({ id: `retained-${at}`, ...note })) ?? [])];
     const review = 'review' in round && round.review ? {
@@ -146,7 +157,11 @@ export function designImprovementVariant(view: DesignImprovementView, round: Des
         }
         case 'rejected':
         case 'saved':
-            if (previewFailure !== undefined) return { ...base, ...review, status: 'unopenable', error: previewFailure };
+            if (previewFailure?.kind === 'history-unavailable') {
+                return { ...base, ...review, status: 'history-unavailable',
+                    ...(round.status === 'rejected' && previewFailure.showDraft ? { work: round.draft } : {}) };
+            }
+            if (previewFailure?.kind === 'retryable') return { ...base, ...review, status: 'unopenable', error: previewFailure.message };
             return preview ? { ...base, ...review, ...preview, status: 'ready', ...(refinement ? { refinement } : {}) }
                 : { ...base, ...review, status: 'queued' };
     }
@@ -169,15 +184,18 @@ export function designImprovementRounds(view: DesignImprovementView, name: strin
     const started = { text: say('plugins.design.ui.youStartedKeepImproving', 'You started Keep improving'), detail: `${name} · ${engines.judge ? say('plugins.design.ui.reviewedBy', '{plan}, reviewed by {judge}', { plan: upTo, judge: engines.judge }) : upTo}` };
     // A failed round ends the loop, also while its Run still waits for attention and has no terminal state.
     if (!view.ended && !reason && !(failed && !running)) {
-        const round = Math.min(running?.round ?? drawn + 1, max);
-        return { name, started, ...(onStop ? { running: {
+        const round = view.lastStartedRound;
+        return { name, started, onStop, ...(onStop && round > 0 ? { running: {
             text: engines.improve ? say('plugins.design.ui.roundOfImprovingWith', 'Round {round} of {max} · Improving with {engine}…', { round, max, engine: engines.improve })
                 : say('plugins.design.ui.roundOfImproving', 'Round {round} of {max} · Improving…', { round, max }), onStop,
         } } : {}) };
     }
     // Putting a Run away after a round failed doesn't make the failure the person's.
     const ended: DesignPanelRounds['ended'] = view.ended === 'cancelled' && !failed && !reason
-        ? { tone: 'stopped', text: say('plugins.design.ui.youStoppedKeepImprovingDuring', 'You stopped Keep improving during round {value}', { value: Math.min(drawn + 1, max) }), detail: say('plugins.design.ui.isKept', '{kept} is kept', { kept }) }
+        ? { tone: 'stopped', text: view.lastStartedRound
+            ? say('plugins.design.ui.youStoppedKeepImprovingDuring', 'You stopped Keep improving during round {value}', { value: view.lastStartedRound })
+            : say('plugins.design.ui.keepImprovingStopped', 'Keep improving stopped'),
+            detail: say('plugins.design.ui.isKept', '{kept} is kept', { kept }) }
         : failed ? { tone: 'failed', text: say('plugins.design.ui.keepImprovingStopped', 'Keep improving stopped'), detail: failed.reviewFailed
             ? engines.judge ? say('plugins.design.ui.roundCouldntBeReviewedBy', 'round {round} couldn’t be reviewed by {judge}', { round: failed.round, judge: engines.judge })
                 : say('plugins.design.ui.roundCouldntBeReviewed', 'round {round} couldn’t be reviewed', { round: failed.round }) : say('plugins.design.ui.roundCouldntBeDrawn', 'round {round} couldn’t be drawn', { round: failed.round }) }
@@ -216,6 +234,7 @@ export async function saveDesignImprovementRound(executeAction: Execute, improve
     const result = await executeAction(DESIGN_ACTION_IDS.frame, {
         ref: improve.ref, expectedRevision: basis, frame: unsaved,
         title: round.draft.nodes[improve.frameId]?.title ?? name,
+        ...designImprovementFontSource(round.draft, improve.frameId, { ref: improve.ref, revision: round.baseRevision }),
     } as unknown as JsonValue, { signal });
     if (isPluginActionApprovalRequestCreated(result)) throw new Error(say('plugins.design.ui.approveSavingThisRoundTo', 'Approve saving this round to use it.'));
     return ArtifactRevisionV1Schema.parse(isRecord(result) ? result.revision : undefined);

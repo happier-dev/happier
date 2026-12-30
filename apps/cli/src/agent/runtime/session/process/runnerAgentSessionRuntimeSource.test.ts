@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, rmSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { prepareRunnerDaemonPluginServices } from './runnerDaemonPluginServices';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -57,7 +58,23 @@ const mocks = vi.hoisted(() => ({
     disposeDaemonFacets: vi.fn(),
     disposeInvocationServices: vi.fn(),
     prepareRunnerDaemonPluginServices: vi.fn(),
+    closeProviderGateway: vi.fn(),
 }));
+
+vi.mock('fastify', async importOriginal => {
+    const native = await importOriginal<typeof import('fastify')>();
+    return {
+        ...native,
+        default(options?: import('fastify').FastifyServerOptions) {
+            const app = native.default(options);
+            const close = app.close.bind(app);
+            app.close = ((callback?: (error?: Error) => void) => callback
+                ? close(callback)
+                : close().then(() => { mocks.closeProviderGateway(); })) as typeof app.close;
+            return app;
+        },
+    };
+});
 
 vi.mock('@/daemon/agentRuntime/sessionBridgeAuthorization', () => ({
     readCurrentRunnerAgentRuntimeDaemonServiceAuthority:
@@ -124,6 +141,7 @@ import {
     AgentRuntimeDaemonServiceRequestV1Schema,
 } from './agentRuntimeDaemonServiceProtocol';
 import { logger } from '@/ui/logger';
+import { RunnerExecutionRunSnapshotV1Schema } from './executionRunSnapshotProtocol';
 import type {
     RunnerManagedProviderCustodyScopeV1,
 } from './runnerManagedServicesCustody';
@@ -756,10 +774,9 @@ describe('runner Agent session runtime source', () => {
         });
         expect(source).not.toBeNull();
         expect(mocks.bindManagedServicesCustodyRequestPort)
-            .toHaveBeenCalledWith(expect.objectContaining({
+            .toHaveBeenCalledExactlyOnceWith({
                 request: expect.any(Function),
-                isCurrent: expect.any(Function),
-            }));
+            });
         expect(source!.identity).not.toHaveProperty('runtimeAuthority');
         expect(source!.externalSessionHostOperations)
             .toBeDefined();
@@ -1583,6 +1600,70 @@ describe('runner Agent session runtime source', () => {
             code: 'plugin_external_sessions_companion_unavailable',
         });
         expect(mocks.dispatch).not.toHaveBeenCalled();
+    });
+
+    it.each(['materialization', 'launch setup'] as const)('preserves the Provider %s refusal when the local gateway also fails to close', async (phase) => {
+        const refused = Object.assign(new Error('Launch setup refused'), { code: 'launch_setup_refused' });
+        const closeFailure = Object.assign(new Error('Gateway close failed'), { code: 'EIO' });
+        const scope = managedProviderScope('provider-gateway');
+        const runtimeBindingBasis: ProviderRuntimeBindingBasisV1 = {
+            ...scope.runtimeBindingBasis,
+            runtimeCredentialTransport: {
+                id: 'bearer', protocols: ['anthropic'], uses: ['runtime'],
+                destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' },
+            },
+        };
+        let gatewayPort: number | undefined;
+        mocks.closeProviderGateway.mockImplementationOnce(() => { throw closeFailure; });
+        const warning = vi.spyOn(logger, 'warnLocalFile');
+        mocks.prepareRunnerDaemonPluginServices.mockImplementationOnce(async (
+            { onManagedProviderStarted }: Parameters<typeof prepareRunnerDaemonPluginServices>[0],
+        ) => {
+            await onManagedProviderStarted!({
+                bootstrap: {
+                    v: 1, scope: { ...scope, runtimeBindingBasis }, custody: 'daemonShared',
+                    requestAuth: null, providerPluginHardRevocationRevisionAtAdmission: 4,
+                    sessionBindingMetadata: {
+                        v: 1, connectionId: runtimeBindingBasis.connectionId,
+                        contributionKey: runtimeBindingBasis.contributionKey, connectionRevision: 1,
+                        protocol: 'anthropic', materialization: 'spawnEnv', runtimeBindingBasis,
+                        compatibilityFingerprint: 'compatible', bindingSecurityFingerprint: 'binding',
+                        displaySnapshot: { providerName: 'Test Provider', connectionName: 'Default',
+                            connectionRole: 'default', connectionDisplayNameMode: 'automatic' },
+                    },
+                },
+                readSharedGatewayAccess: async () => ({ endpointUrl: 'http://127.0.0.1:1/v1', headers: {} }),
+                reportSharedGatewayOutage: async () => false,
+                materialize: async ({ endpointUrl, credentialPlaceholder }) => {
+                    gatewayPort = Number(new URL(endpointUrl).port);
+                    if (phase === 'materialization') throw refused;
+                    return { v: 1, kind: 'spawnEnv', env: [
+                        { name: 'PROVIDER_URL', value: endpointUrl, source: 'provider' },
+                        { name: 'PROVIDER_TOKEN', value: credentialPlaceholder, source: 'provider' },
+                    ] };
+                },
+                registerLaunchEnvironmentTransformer() { throw refused; },
+            });
+        });
+        const source = await createRunnerAgentSessionRuntimeSource({
+            happyHomeDir: '/tmp/happier-runner-source', publicReleaseRing: 'stable',
+            authorityFilePath: '/tmp/happier-runner-source/authority.json',
+        });
+        try {
+            await expect(source!.prepareManagedProviderBinding!({
+                sessionId: 'session-1', cwd: '/repo', environment: {},
+                signal: new AbortController().signal, session: { id: 'session-1', current: {} as never },
+                readActiveTurnAdmissionWitness: () => null,
+            })).rejects.toBe(refused);
+            expect(gatewayPort).toBeGreaterThan(0);
+            expect(warning).toHaveBeenCalledWith(
+                expect.stringContaining('cleanup failed'), expect.objectContaining({ errorCode: 'EIO' }),
+            );
+        } finally {
+            mocks.closeProviderGateway.mockReset();
+            warning.mockRestore();
+            await source?.retire?.();
+        }
     });
 
     it('retries early managed Provider preparation only after a proven before-effect refusal', async () => {
@@ -2659,6 +2740,45 @@ describe('runner Agent session runtime source', () => {
             expect(source!.identity.isCurrent()).toBe(false);
         },
     );
+
+    it('preserves the admitted Run snapshot refusal when retiring its source fails', async () => {
+        const { retainedAgent } = authority();
+        const snapshot = RunnerExecutionRunSnapshotV1Schema.parse({
+            kind: 'execution_run.snapshot',
+            snapshotId: '4fdff73a-35d8-470c-a228-ddfcaf39ec20',
+            profiles: [],
+            agent: { binding: retainedAgent, descriptor: {
+                v: 1,
+                pluginId: retainedAgent.pluginId,
+                pluginVersion: '2.0.0',
+                agentId: retainedAgent.agentId,
+                backendId: retainedAgent.agentId,
+                occurrenceId: 'occurrence:happier.agent.codex:1',
+                sourceCustody: retainedAgent.sourceCustody,
+                agentDeclaration: exactAgentDescriptorDeclaration(),
+                runtimeAuthority: { runtimeCapabilities: ['sessionHooks'] },
+            } },
+        });
+        mocks.disposeDaemonFacets.mockRejectedValueOnce(new Error('Daemon facet retirement failed'));
+        const warning = vi.spyOn(logger, 'warnLocalFile');
+        const terminal = vi.spyOn(logger, 'warn');
+        try {
+            await expect(createRunnerAgentSessionRuntimeSource({
+                happyHomeDir: '/tmp/happier-runner-source',
+                publicReleaseRing: 'stable',
+                authorityFilePath: '/tmp/happier-runner-source/authority.json',
+                occurrenceId: snapshot.agent?.descriptor.occurrenceId,
+                executionRunSnapshot: snapshot,
+            })).rejects.toMatchObject({ code: 'RUNNER_AGENT_SESSION_RUNTIME_SOURCE_MISSING' });
+            expect(mocks.disposeInvocationServices).toHaveBeenCalledOnce();
+            expect(warning).toHaveBeenCalledWith(
+                expect.stringContaining('Runner Agent source cleanup failed'),
+                expect.objectContaining({ errorClass: expect.any(String) }),
+            );
+            // The person may be looking at their own terminal while the Agent closes.
+            expect(terminal).not.toHaveBeenCalled();
+        } finally { warning.mockRestore(); terminal.mockRestore(); }
+    });
 
     it('retires an exact claimed source when the bootstrap G declaration differs from verified authority', async () => {
         mocks.readPrivateBearerFile.mockResolvedValue(

@@ -1,11 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const machineTerminalStreamReadBytesMock = vi.hoisted(() => vi.fn());
-const machineTerminalStreamAcknowledgeMock = vi.hoisted(() => vi.fn());
 const machineTerminalStreamSendInputMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/sync/ops/machineTerminal', () => ({
-    machineTerminalStreamAcknowledge: machineTerminalStreamAcknowledgeMock,
     machineTerminalStreamReadBytes: machineTerminalStreamReadBytesMock,
     machineTerminalStreamSendInput: machineTerminalStreamSendInputMock,
 }));
@@ -13,11 +11,10 @@ vi.mock('@/sync/ops/machineTerminal', () => ({
 describe('machine RPC terminal stream carrier', () => {
     beforeEach(() => {
         machineTerminalStreamReadBytesMock.mockReset();
-        machineTerminalStreamAcknowledgeMock.mockReset();
         machineTerminalStreamSendInputMock.mockReset();
     });
 
-    it('uses the byte-stream RPC for byte-offset reads', async () => {
+    it('carries renderer credit on a direct machine byte-stream read', async () => {
         machineTerminalStreamReadBytesMock.mockResolvedValueOnce({
             ok: true,
             terminalId: 'term-1',
@@ -159,126 +156,18 @@ describe('machine RPC terminal stream carrier', () => {
         }));
     });
 
-    it('routes acknowledgements and input events through TERM-2 stream RPC', async () => {
-        machineTerminalStreamAcknowledgeMock.mockResolvedValueOnce({ ok: true });
+    it('routes typed input through the stream RPC', async () => {
         machineTerminalStreamSendInputMock.mockResolvedValueOnce({ ok: true });
         const { createMachineRpcTerminalStreamCarrier } = await import('./carrier');
 
         const carrier = createMachineRpcTerminalStreamCarrier({ machineId: 'machine-1', timeoutMs: 2000 });
-        await carrier.acknowledge({
-            terminalId: 'term-1',
-            rendererId: 'renderer-a',
-            surfaceEpoch: 2,
-            ackedByteOffset: 24,
-            creditBytes: 1024,
-        });
         await carrier.sendInput('term-1', { t: 'paste', text: 'hello', bracketed: true });
 
-        expect(machineTerminalStreamAcknowledgeMock).toHaveBeenCalledWith(
-            'machine-1',
-            {
-                terminalId: 'term-1',
-                rendererId: 'renderer-a',
-                surfaceEpoch: 2,
-                ackedByteOffset: 24,
-                creditBytes: 1024,
-            },
-            { serverId: undefined, timeoutMs: 2000 },
-        );
         expect(machineTerminalStreamSendInputMock).toHaveBeenCalledWith(
             'machine-1',
             { terminalId: 'term-1', event: { t: 'paste', text: 'hello', bracketed: true } },
             { serverId: undefined, timeoutMs: 2000 },
         );
-    });
-
-    it('classifies a structured terminal_not_found ACK response for obsolete-delivery suppression', async () => {
-        machineTerminalStreamAcknowledgeMock.mockResolvedValue({
-            ok: false,
-            code: 'terminal_not_found',
-            message: 'terminal_not_found',
-        });
-        const { createMachineRpcTerminalStreamCarrier } = await import('./carrier');
-        const { createTerminalRendererAckDelivery } = await import('./ackDelivery');
-        const carrier = createMachineRpcTerminalStreamCarrier({ machineId: 'machine-1' });
-        const onDiagnostic = vi.fn();
-        const delivery = createTerminalRendererAckDelivery({
-            send: carrier.acknowledge,
-            onDiagnostic,
-        });
-
-        delivery.enqueue({
-            terminalId: 'term-missing',
-            rendererId: 'renderer-a',
-            surfaceEpoch: 2,
-            ackedByteOffset: 24,
-            creditBytes: 1024,
-        });
-
-        await vi.waitFor(() => {
-            expect(onDiagnostic).toHaveBeenCalledWith({
-                kind: 'delivery-suppressed',
-                errorCode: 'terminal_not_found',
-            });
-        });
-        delivery.enqueue({
-            terminalId: 'term-missing',
-            rendererId: 'renderer-a',
-            surfaceEpoch: 2,
-            ackedByteOffset: 48,
-            creditBytes: 1024,
-        });
-        await Promise.resolve();
-
-        expect(machineTerminalStreamAcknowledgeMock).toHaveBeenCalledTimes(1);
-        delivery.dispose();
-    });
-
-    it('classifies a structured transient ACK response for bounded delivery retry', async () => {
-        vi.useFakeTimers();
-        machineTerminalStreamAcknowledgeMock
-            .mockResolvedValueOnce({
-                ok: false,
-                code: 'terminal_ack_temporarily_unavailable',
-                message: 'retry later',
-            })
-            .mockResolvedValueOnce({ ok: true });
-        const { createMachineRpcTerminalStreamCarrier } = await import('./carrier');
-        const { createTerminalRendererAckDelivery } = await import('./ackDelivery');
-        const carrier = createMachineRpcTerminalStreamCarrier({ machineId: 'machine-1' });
-        const onDiagnostic = vi.fn();
-        const delivery = createTerminalRendererAckDelivery({
-            send: carrier.acknowledge,
-            onDiagnostic,
-        });
-
-        try {
-            delivery.enqueue({
-                terminalId: 'term-1',
-                rendererId: 'renderer-a',
-                surfaceEpoch: 2,
-                ackedByteOffset: 24,
-                creditBytes: 1024,
-            });
-            await vi.advanceTimersByTimeAsync(0);
-
-            expect(onDiagnostic).toHaveBeenCalledWith({
-                kind: 'retry-scheduled',
-                errorCode: 'terminal_ack_temporarily_unavailable',
-                retryAttempt: 1,
-            });
-            expect(machineTerminalStreamAcknowledgeMock).toHaveBeenCalledTimes(1);
-
-            await vi.advanceTimersByTimeAsync(250);
-
-            expect(machineTerminalStreamAcknowledgeMock).toHaveBeenCalledTimes(2);
-            expect(onDiagnostic).not.toHaveBeenCalledWith(expect.objectContaining({
-                kind: 'delivery-abandoned',
-            }));
-        } finally {
-            delivery.dispose();
-            vi.useRealTimers();
-        }
     });
 
     it('does not start a second input send while the previous send is still in flight', async () => {

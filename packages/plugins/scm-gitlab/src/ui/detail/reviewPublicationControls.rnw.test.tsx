@@ -12,9 +12,11 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import { completeReviewComment, createReviewPublicationPreviewFixture } from '../../../../../plugin-ui/src/testing/reviewPublicationPreview.testSupport.js';
 import { defineUiSurface, Tabs, Text } from '@happier-dev/plugin-ui';
 import {
+  TriageDetailPanelNavigationProvider,
   TriageEvidenceDisclosureProvider,
   TriagePostMutationCompletionProvider,
   triageSourcePanelIntentKeyV1,
+  type TriageDetailPanelNavigationV1,
   type TriageSourcePanelActionsV1,
   type TriageSourcePanelCommandV1,
   type TriageSourcePanelHandlerV1,
@@ -150,7 +152,7 @@ const SETTLED = {
     verdict: { kind: 'notRequested' },
   },
   preexistingDraftCount: 0,
-} as unknown as JsonValue;
+} satisfies JsonValue;
 
 const mounted: PluginUiTestkit[] = [];
 type MountedFixture = PluginUiTestkit & { controls: ReturnType<typeof createPluginUiActionControlTestHost> };
@@ -158,6 +160,8 @@ const recorded: Array<{ action: unknown; input: unknown }> = [];
 let nextResult: JsonValue = SETTLED;
 let nextError: PluginError | null = null;
 let completed = 0;
+/** The Review's own comments in the shared finding window. */
+let findingComments: readonly object[] = [];
 
 type MountedControl = 'merge-request' | 'thread-reply' | 'issue-comment';
 
@@ -222,8 +226,8 @@ async function mountControl(kind: MountedControl, options?: Readonly<{
               </Tabs.Item>
             </Tabs>
             : kind === 'thread-reply'
-              ? <GitlabThreadReplyPublicationControl input={INPUT} discussionId="discussion-7" proposals={PROPOSALS} />
-              : <GitlabIssueCommentPublicationControl input={issueInput} proposals={PROPOSALS} />}
+              ? <GitlabThreadReplyPublicationControl input={INPUT} discussionId="discussion-7" proposals={options?.proposals ?? PROPOSALS} />
+              : <GitlabIssueCommentPublicationControl input={issueInput} proposals={options?.proposals ?? PROPOSALS} />}
         </TriagePostMutationCompletionProvider>
         </TriageEvidenceDisclosureProvider>
       )),
@@ -270,6 +274,7 @@ async function mountControl(kind: MountedControl, options?: Readonly<{
 async function mountRenderedDetail(
   input: TriageDetailSurfaceInputV1,
   renderReviewRoundChanges?: (input: Readonly<{ reviewId: string; roundOrdinal: number }>) => React.ReactElement,
+  publication?: TriageDetailPanelNavigationV1['publication'],
 ): Promise<MountedFixture> {
   const preview = input.admittedReview ? publicationPreviewFor(input.admittedReview, [PROPOSAL]) : undefined;
   const controls = createPluginUiActionControlTestHost(async ({ action, input }) => {
@@ -292,7 +297,8 @@ async function mountRenderedDetail(
           })
           : body as React.ReactNode;
         return <TriagePostMutationCompletionProvider onComplete={async () => { completed += 1; }}>
-          {content}
+          {publication === undefined ? content : <TriageDetailPanelNavigationProvider
+            navigation={{ panels: ['overview', 'actions'], select: () => {}, publication }}>{content}</TriageDetailPanelNavigationProvider>}
         </TriagePostMutationCompletionProvider>;
       },
       surfaceContext: createSurfaceContextFixture(),
@@ -308,8 +314,9 @@ async function mountRenderedDetail(
           const value = resource.hostRead === 'review.get' ? {
             review: { reviewId: 'embedded-review', state: 'completed', counts: { total: 1, needsDecision: 1 } },
             human: { needsYou: { needsYou: true } },
+            ...(findingComments.length === 0 ? {} : { roundRevision: { roundOrdinal: 1, reviewedHead: HEAD } }),
           } : {
-            status: 'loaded', cursor: null, pending: {}, comments: [], unavailableFindings: [],
+            status: 'loaded', cursor: null, pending: {}, comments: findingComments, unavailableFindings: [],
             rows: [{ rowId: PROPOSAL.id,
               finding: { id: 'engine-finding', title: 'Use the shared persisted finding', severity: 'high',
                 category: 'correctness', summary: 'This finding also opens in Reviews.' },
@@ -392,6 +399,7 @@ afterEach(async () => {
   nextResult = SETTLED;
   nextError = null;
   completed = 0;
+  findingComments = [];
   for (const fixture of mounted.splice(0)) await fixture.dispose();
 });
 
@@ -416,6 +424,28 @@ describe('mounted GitLab Review publication controls', () => {
     expect(reads()[afterOverview]?.input).not.toHaveProperty('sessionId');
   });
 
+  it('says on the Review card what is not posted yet, and in the sheet which account posts', async () => {
+    const input = { ...INPUT, admittedReview: { reviewId: 'embedded-review', roundOrdinal: 1 },
+      observation: { ...INPUT.observation, viewer: { ...INPUT.observation.viewer, accountName: '@leeroy' } } };
+    const linkedRefs = [{ kind: 'pullRequest', url: INPUT.observation.locator.webUrl }];
+    findingComments = [PROPOSAL, { ...PROPOSAL, id: 'review-comment-2' },
+      { ...PROPOSAL, id: 'review-comment-3', published: true }].map(comment => ({ ...comment, linkedRefs }));
+    const card = { open: false, onOpenChange: () => {} };
+    const page = await mountRenderedDetail({ ...input, panel: 'overview' }, undefined, card);
+    await vi.waitFor(() => page.getByText('2 not posted'));
+    expect(recorded.filter(({ action }) => action === 'reviews.comments.list')).toHaveLength(1);
+
+    // Everything is posted: the card counts nothing any more, on a new opening too.
+    findingComments = findingComments.map(comment => ({ ...comment, published: true }));
+    const reopened = await mountRenderedDetail({ ...input, panel: 'overview' }, undefined, card);
+    await reopened.findByRole('button', { name: 'Publish to GitLab…' });
+    expect(await reopened.queryByText('3 not posted') ?? await reopened.queryByText('2 not posted')).toBeUndefined();
+
+    const changes = await mountRenderedDetail({ ...input, panel: 'actions' });
+    await act(async () => changes.press(await changes.getByRole('button', { name: 'Publish review' })));
+    await vi.waitFor(() => changes.getByText('Posts on GitLab as @leeroy. Nothing is posted until you press Publish.'));
+  });
+
   it.each([
     ['unsupported', 'human', 'GitLab did not report this author’s account type, and only merge requests by people are reviewed under the repository’s review rules.'],
     ['bot', 'human', 'The author is a bot, and only merge requests by people are reviewed under the repository’s review rules.'],
@@ -435,7 +465,22 @@ describe('mounted GitLab Review publication controls', () => {
     await vi.waitFor(() => detail.getByText('Use the shared persisted finding'));
     await detail.press(await detail.getByRole('button', { name: 'Use the shared persisted finding' }));
     await expect(detail.getByText('Persisted current body after a decision.')).resolves.toBeDefined();
-    await expect(detail.getByText('Ignored')).resolves.toBeDefined();
+    await expect(detail.getByText('Leave it')).resolves.toBeDefined();
+  });
+  it.each([
+    ['issue-comment', 'Publish comment', 'Publish a proposed comment'],
+    ['thread-reply', 'Publish reply', 'Publish a proposed reply'],
+  ] as const)('draws no %s control without a proposal, and says when an issue’s proposals could not be read', async (kind, publish, title) => {
+    for (const status of ['ready', 'loading'] as const) {
+      const none = await mountControl(kind, { input: INPUT, proposals: { status, proposals: [] } });
+      expect(none.controls.presentation(publish)).toBeUndefined();
+      await expect(none.queryByText(title)).resolves.toBeUndefined();
+    }
+    const failed = await mountControl(kind, { input: INPUT, proposals: { status: 'failed', proposals: [] } as GitlabReviewProposalReadV1 });
+    expect(failed.controls.presentation(publish)).toBeUndefined();
+    const said = await failed.queryByText('Proposed review comments are unavailable');
+    // A conversation leaves it to the one notice above them all.
+    expect(said !== undefined).toBe(kind === 'issue-comment');
   });
   it('reaches all four controls through the real GitLab MR/issue surface compositions', async () => {
     const mergeRequest = await mountRenderedDetail(INPUT);
@@ -826,7 +871,10 @@ describe('mounted GitLab Review publication controls', () => {
     expect(completed).toBe(1);
   });
 
-  it('reports pre-existing drafts, does not redispatch, and requires a second explicit press', async () => {
+  it.each([
+    { verdict: 'approve', choice: 'Approve', report: 'Approved.' },
+    { verdict: 'requestChanges', choice: 'Request changes', report: 'Changes requested.' },
+  ])('reports a confirmed $verdict after the explicit second press about existing drafts', async ({ verdict, choice, report }) => {
     nextResult = {
       kind: 'rejected',
       reason: 'preexisting_drafts',
@@ -834,6 +882,7 @@ describe('mounted GitLab Review publication controls', () => {
       preexistingDraftIds: ['draft-9', 'draft-10'],
     } as JsonValue;
     const detail = await mountControl('merge-request');
+    await act(async () => detail.press(await detail.getByRole('radio', { name: choice })));
     await act(async () => detail.controls.press('Publish 1 comment'));
 
     expect(recorded).toHaveLength(1);
@@ -841,12 +890,19 @@ describe('mounted GitLab Review publication controls', () => {
       'Happier left 2 existing draft(s) pending and published nothing. Continue only if you want to publish this Happier review without those drafts.',
     )).resolves.toBeDefined();
 
-    nextResult = SETTLED;
+    nextResult = {
+      ...SETTLED,
+      publication: {
+        ...SETTLED.publication,
+        verdict: { publicationCorrelationId: 'V'.repeat(43), outcome: { kind: 'published', externalRef: '92' } },
+      },
+    };
     await act(async () => detail.controls.press('Continue without publishing existing drafts'));
     expect(recorded).toHaveLength(2);
     expect(recorded.at(-1)).toMatchObject({
-      input: { acknowledgedPreexistingDraftIds: ['draft-9', 'draft-10'] },
+      input: { acknowledgedPreexistingDraftIds: ['draft-9', 'draft-10'], publicationPlan: { verdict: { kind: verdict } } },
     });
+    expect(document.body.textContent).toContain(report);
   });
 
   it('binds a reply to the exact review-thread subtarget before dispatch', async () => {

@@ -142,7 +142,8 @@ export function withPrismaQueryValidationDiagnostic(
 export function readPrismaDatabaseMigrationRequiredDiagnostic(error: unknown) {
     if (!isPrismaErrorCode(error, 'P2010') && !isPrismaErrorCode(error, 'P2021')) return null;
     const cause = readPrismaDriverErrorCause(error);
-    if (cause?.kind !== 'TableDoesNotExist' || cause.table !== 'AccountPluginDeclarationBody') return null;
+    if (cause?.kind !== 'TableDoesNotExist'
+        || (cause.table !== 'AccountPluginDeclarationBody' && cause.table !== 'SharedPluginDeclarationBody')) return null;
     return {
         error: 'database_migration_required',
         message: 'Apply pending server database migrations before reloading this server.',

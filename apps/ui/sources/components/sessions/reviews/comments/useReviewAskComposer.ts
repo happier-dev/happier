@@ -25,7 +25,7 @@ export function useReviewAskComposer(input: Readonly<{
     serverId?: string | null;
     drafts: readonly ReviewCommentDraft[];
     reviewScope: WorkspaceScopeBase | null;
-    deleteDraft: (commentId: string) => void;
+    deleteDraft: (commentId: string, expectedDraft: ReviewCommentDraft) => void;
     handOffToComposer: () => void;
 }>): ReviewDraftSummaryProps['composer'] {
     const binding = useServerCredentialAccountScopeBinding(input.serverId).binding;
@@ -70,7 +70,7 @@ export function useReviewAskComposer(input: Readonly<{
             drafts: current.drafts,
             reviewScope: current.reviewScope,
             signal: request.signal,
-            clearSentDrafts: (sent) => { for (const draft of sent) current.deleteDraft(draft.id); },
+            clearSentDrafts: (sent) => { for (const draft of sent) current.deleteDraft(draft.id, draft); },
         }).then((outcome) => {
             if (request.signal.aborted) return;
             if (outcome === 'handoff') current.handOffToComposer();

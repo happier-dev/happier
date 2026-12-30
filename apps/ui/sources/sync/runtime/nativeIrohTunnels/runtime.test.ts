@@ -160,6 +160,8 @@ function createSupervisorFake(): {
     const supervisor = {
         ensureTunnel,
         listTunnels,
+        canUseTunnel: (key: string, leaseId: string) => stored.lease?.key === key && stored.lease.leaseId === leaseId
+            && stored.lease.status === 'ready' && referenceCounts.has(leaseId),
         releaseTunnel,
         dispose,
         markSuspended,
@@ -220,7 +222,7 @@ describe('Iroh Home tunnel lifecycle runtime', () => {
         vi.useRealTimers();
     });
 
-    it('retains the native listener across QUIC loss and republishes its recovered connection', async () => {
+    it('keeps the active loopback address dialable while the retained listener has lost QUIC', async () => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
         const home = await profiles.upsertServerProfile({ serverUrl: 'https://terminal.example.test', source: 'manual' });
         await profiles.setActiveServerId(home.id, { scope: 'device' });
@@ -246,7 +248,8 @@ describe('Iroh Home tunnel lifecycle runtime', () => {
             expect(recovery).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
                 homeServerIdentityId: HOME_IDENTITY_A, reason: 'degraded', activePublication: true,
             }));
-            expect(profiles.getActiveServerSnapshot().runtimeOrigin).toBeUndefined();
+            // A new loopback request is what makes the retained listener redial.
+            expect(profiles.getActiveServerSnapshot().runtimeOrigin).toBe(retained.runtimeOrigin);
             await vi.advanceTimersByTimeAsync(4_000);
             expect(recovery).toHaveBeenCalledTimes(1);
             connectionActive = true;
@@ -254,6 +257,116 @@ describe('Iroh Home tunnel lifecycle runtime', () => {
             expect(native.startCount()).toBe(1);
             expect(native.stops).toEqual([]);
             expect(profiles.getActiveServerSnapshot().runtimeOrigin).toBe(retained.runtimeOrigin);
+        } finally {
+            await runtime.dispose();
+        }
+    });
+
+    it('withdraws the retained origin before stopping its listener when Retry refuses the Home identity', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const home = await profiles.upsertServerProfile({ serverUrl: 'https://retry-refusal.example.test', source: 'manual' });
+        await profiles.setActiveServerId(home.id, { scope: 'device' });
+        const native = createRecordingNativeLifecycle();
+        const originsAtStop: Array<string | undefined> = [];
+        native.module.releaseHomeTunnel.mockImplementationOnce(async () => {
+            originsAtStop.push(profiles.getActiveServerSnapshot().runtimeOrigin);
+        });
+        let returnedIdentity = HOME_IDENTITY_A;
+        let connectionActive = true;
+        setRuntimeFetch(async (input) => String(input).endsWith('/v1/features')
+            ? jsonResponse(200, identityFeaturesPayload(returnedIdentity))
+            : jsonResponse(200, { ok: true }));
+        const runtime = createIrohHomeTunnelRuntime({
+            native: {
+                ...native.module,
+                getTunnelStatus: async () => ({ active: true, connectionActive, observedPath: 'direct' }),
+            },
+        });
+        const request = {
+            homeServerIdentityId: HOME_IDENTITY_A,
+            endpoint: { endpointId: 'endpoint-a' },
+            canonicalServerUrl: home.serverUrl,
+            verification: { kind: 'authenticated' as const, token: 'token-a' },
+        };
+        vi.useFakeTimers();
+        try {
+            const retained = await runtime.ensureHomeTunnel(request);
+            connectionActive = false;
+            await vi.advanceTimersByTimeAsync(2_000);
+            expect(profiles.getActiveServerSnapshot().runtimeOrigin).toBe(retained.runtimeOrigin);
+
+            returnedIdentity = HOME_IDENTITY_B;
+            native.module.ensureHomeTunnel.mockRejectedValueOnce(new Error('Home start unavailable'));
+            await expect(runtime.ensureHomeTunnel(request)).rejects.toThrow();
+            expect(originsAtStop).toEqual([undefined]);
+            expect(profiles.getActiveServerSnapshot().runtimeOrigin).toBeUndefined();
+        } finally {
+            await runtime.dispose();
+        }
+    });
+
+    it('refuses to publish the replaced port of a verified native listener', async () => {
+        const home = await profiles.upsertServerProfile({ serverUrl: 'https://replaced-port.example.test', source: 'manual' });
+        await profiles.setActiveServerId(home.id, { scope: 'device' });
+        const native = createRecordingNativeLifecycle();
+        const runtime = createIrohHomeTunnelRuntime({
+            native: {
+                ...native.module,
+                getTunnelStatus: async (leaseId) => leaseId === 'native-lease-1' && closed
+                    ? null : { active: true, observedPath: 'direct' },
+            },
+        });
+        let closed = false;
+        setRuntimeFetch(async input => String(input).endsWith('/v1/features')
+            ? jsonResponse(200, identityFeaturesPayload(HOME_IDENTITY_A))
+            : jsonResponse(200, { ok: true }));
+        vi.useFakeTimers();
+        try {
+            const target = profiles.captureActiveServerRuntimeTarget();
+            const request = {
+                homeServerIdentityId: HOME_IDENTITY_A, endpoint: { endpointId: 'endpoint-a' },
+                canonicalServerUrl: home.serverUrl, verification: { kind: 'authenticated' as const, token: 'token-a' },
+            };
+            const old = await runtime.acquireHomeRuntimeOrigin(request);
+            await vi.advanceTimersByTimeAsync(0);
+            closed = true;
+            await vi.advanceTimersByTimeAsync(2_000);
+            expect(runtime.listTunnels().leases[0]?.status).toBe('stopped');
+            const replacement = await runtime.acquireHomeRuntimeOrigin(request);
+            expect(replacement.leaseId).toBe(old.leaseId);
+            expect(replacement.runtimeOrigin).not.toBe(old.runtimeOrigin);
+
+            await expect(runtime.publishHomeTunnel(old, target)).rejects.toThrow();
+            expect(profiles.getActiveServerSnapshot().runtimeOrigin).toBeUndefined();
+        } finally {
+            await runtime.dispose();
+        }
+    });
+
+    it('refuses to publish an admitted native listener already observed closed', async () => {
+        const home = await profiles.upsertServerProfile({ serverUrl: 'https://closed-before-publication.example.test', source: 'manual' });
+        await profiles.setActiveServerId(home.id, { scope: 'device' });
+        const native = createRecordingNativeLifecycle();
+        let active = true;
+        const runtime = createIrohHomeTunnelRuntime({
+            native: { ...native.module, getTunnelStatus: async () => active ? { active, observedPath: 'direct' } : null },
+        });
+        setRuntimeFetch(async input => String(input).endsWith('/v1/features')
+            ? jsonResponse(200, identityFeaturesPayload(HOME_IDENTITY_A))
+            : jsonResponse(200, { ok: true }));
+        vi.useFakeTimers();
+        try {
+            const target = profiles.captureActiveServerRuntimeTarget();
+            const lease = await runtime.acquireHomeRuntimeOrigin({
+                homeServerIdentityId: HOME_IDENTITY_A, endpoint: { endpointId: 'endpoint-a' },
+                canonicalServerUrl: home.serverUrl, verification: { kind: 'authenticated', token: 'token-a' },
+            });
+            await vi.advanceTimersByTimeAsync(0);
+            active = false;
+            await vi.advanceTimersByTimeAsync(2_000);
+            expect(runtime.listTunnels().leases[0]?.status).toBe('stopped');
+            await expect(runtime.publishHomeTunnel(lease, target)).rejects.toThrow();
+            expect(profiles.getActiveServerSnapshot().runtimeOrigin).toBeUndefined();
         } finally {
             await runtime.dispose();
         }
@@ -1237,6 +1350,46 @@ describe('Iroh Home tunnel lifecycle runtime', () => {
         expect(recoveryEvents).toEqual([
             expect.objectContaining({ leaseId: lease.leaseId, reason: 'terminal' }),
         ]);
+    });
+
+    it('requests recovery for the active Home when the foreground probe stops its native listener', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const home = await profiles.upsertServerProfile({ serverUrl: 'https://foreground-recovery.example.test', source: 'manual' });
+        await profiles.setActiveServerId(home.id, { scope: 'device' });
+        const native = createRecordingNativeLifecycle();
+        const runtime = createIrohHomeTunnelRuntime({ native: native.module });
+        const recovery = vi.fn();
+        runtime.subscribeRecoveryRequired(recovery);
+        let homeOnline = true;
+        setRuntimeFetch(async (input) => {
+            if (!homeOnline) return new Response(null, { status: 503 });
+            return String(input).endsWith('/v1/features')
+                ? jsonResponse(200, identityFeaturesPayload(HOME_IDENTITY_A))
+                : jsonResponse(200, { ok: true });
+        });
+        try {
+            const lease = await runtime.ensureHomeTunnel({
+                homeServerIdentityId: HOME_IDENTITY_A,
+                endpoint: { endpointId: 'endpoint-a' },
+                canonicalServerUrl: home.serverUrl,
+                verification: { kind: 'authenticated', token: 'token-a' },
+            });
+
+            runtime.markSuspended();
+            homeOnline = false;
+            await runtime.markForeground();
+
+            expect(native.stops).toEqual(['native-lease-1']);
+            expect(profiles.getActiveServerSnapshot().runtimeOrigin).toBeUndefined();
+            expect(recovery).toHaveBeenCalledExactlyOnceWith({
+                leaseId: lease.leaseId,
+                homeServerIdentityId: HOME_IDENTITY_A,
+                reason: 'foreground_probe_failed',
+                activePublication: true,
+            });
+        } finally {
+            await runtime.dispose();
+        }
     });
 
     it('requests replacement for a terminal native lease and a foreground probe failure', async () => {

@@ -86,11 +86,11 @@ function measureEncryptedMessage(params: Readonly<{
   });
 }
 
-function fitPushBody(body: string, fits: (body: string) => boolean): string {
-  if (fits(body)) return body;
+function fitPushText(text: string, fits: (text: string) => boolean): string {
+  if (fits(text)) return text;
   // Every retained code unit takes at least one byte on either path. Include one
   // extra code unit so an astral character at the edge is counted as a single point.
-  const points = Array.from(body.slice(0, MAX_EXPO_MESSAGE_BYTES + 1));
+  const points = Array.from(text.slice(0, MAX_EXPO_MESSAGE_BYTES + 1));
   let low = 0;
   let high = points.length;
   while (low < high) {
@@ -101,11 +101,11 @@ function fitPushBody(body: string, fits: (body: string) => boolean): string {
   return points.slice(0, low).join('') + '…';
 }
 
-/** Shrinks only the encrypted presentation: the answer mapping first, then the body's end. */
+/** Shrinks only the encrypted presentation: the answer mapping first, then the ends of its texts. `null` when its data alone is too large. */
 function fitEncryptedContent(params: Readonly<{
   title: string; body: string; clear: Record<string, unknown>; content: EncryptedPushContentPlaintextV1;
   envelope: boolean; categoryId?: string; userActionCategoryId?: string;
-}>): Readonly<{ content: EncryptedPushContentPlaintextV1; categoryId?: string }> {
+}>): Readonly<{ content: EncryptedPushContentPlaintextV1; categoryId?: string }> | null {
   const fits = (content: EncryptedPushContentPlaintextV1, categoryId?: string) =>
     measureEncryptedMessage({ ...params, content, categoryId }) <= MAX_EXPO_MESSAGE_BYTES;
   let content = params.content;
@@ -115,8 +115,12 @@ function fitEncryptedContent(params: Readonly<{
     content = { ...content, data };
     categoryId = params.userActionCategoryId;
   }
-  const body = fitPushBody(content.body, body => fits({ ...content, body }, categoryId));
-  return { content: { ...content, body }, categoryId };
+  // The order in which `boundExpoPushMessage` shortens a clear message.
+  for (const field of ['body', 'subtitle', 'title'] as const) {
+    const text = content[field];
+    if (text) content = { ...content, [field]: fitPushText(text, fitted => fits({ ...content, [field]: fitted }, categoryId)) };
+  }
+  return fits(content, categoryId) ? { content, categoryId } : null;
 }
 
 /**
@@ -143,16 +147,17 @@ export async function protectPushContent(params: Readonly<{
   const { clear, sealed } = splitPushDataForEncryptionV1(params.data);
   const key = resolveSealKey(params.keys, clear.sessionId);
   const generic = resolveGenericPushTextV1(params.topic);
+  const withoutContent = { title: generic.title, body: generic.body, data: clear, presentation: { subtitle: null } } as const;
   if (!key || !clear.homeServerIdentityId || !clear.registrationId || !clear.accountId) {
     if (!key && !params.encryptedContentOnly) {
       const { title, data, originalPresentation } = params;
-      const body = fitPushBody(params.body, body =>
+      const body = fitPushText(params.body, body =>
         measurePushMessage({ title, body, data, ...originalPresentation }) <= MAX_EXPO_MESSAGE_BYTES);
       return { title, body, data };
     }
     if (key?.kind === 'account_notice') key.contentRoot.fill(0);
     else key?.dataKey.fill(0);
-    return { title: generic.title, body: generic.body, data: clear, presentation: { subtitle: null } };
+    return withoutContent;
   }
 
   const original = params.originalPresentation;
@@ -169,6 +174,7 @@ export async function protectPushContent(params: Readonly<{
     },
   });
   try {
+    if (!fitted) return withoutContent;
     const encrypted = await sealEncryptedPushContentV1({ content: fitted.content, routing: clear, key, randomBytes: getRandomBytes });
     return {
       title: generic.title,
@@ -187,10 +193,8 @@ function fingerprint(value: unknown): string {
 }
 
 /**
- * The same decision for Live Activity remote updates. ActivityKit cannot decrypt,
- * so by default they are sent as today. With "Only send encrypted notification
- * content" they travel by the background wake: the visible state is status-only
- * and the full state is sealed for the app, which opens it and updates locally.
+ * Protect the content after transport selection. For encrypted-only wake updates
+ * the visible state is status-only, and the full state is sealed for the app.
  */
 export async function protectLiveActivityRequest(params: Readonly<{
   request: LiveActivityRemoteUpdateRequestV1;
@@ -198,9 +202,7 @@ export async function protectLiveActivityRequest(params: Readonly<{
   keys: PushContentKeys;
 }>): Promise<LiveActivityRemoteUpdateRequestV1> {
   if (!params.encryptedContentOnly) return params.request;
-  const statusOnly = projectLiveActivityRemoteUpdateForPreview(
-    { ...params.request, transportMode: 'background_wake_best_effort' }, 'status_only',
-  );
+  const statusOnly = projectLiveActivityRemoteUpdateForPreview(params.request, 'status_only');
   const generic = { ...statusOnly, snapshotFingerprint: fingerprint(statusOnly.contentState ?? null) };
   if (params.request.event !== 'update' || !params.keys.encryption) return generic;
 

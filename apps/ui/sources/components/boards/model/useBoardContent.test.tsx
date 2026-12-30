@@ -571,6 +571,53 @@ describe('Board shared Run filter membership', () => {
         expect(hook.getCurrent().members.map(member => member.ref.qualifiedId.id)).toEqual(['owned', 'shared']);
     });
 
+    it.each(['section include', 'section exclude', 'agent'] as const)('opens a saved Board with a cold %s filter', async facet => {
+        const { createSectionSnapshotResponseFixture } = await import('@/dev/testkit/fixtures/sessionFolderTree');
+        const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
+        const serverId = resolveServerProfileScopeIdForIdentifier(homes.activeServerId);
+        const mountedHomes: BoardHomes = {
+            activeServerId: serverId, mountedServerIds: [serverId], isHomeMounted: id => id === serverId,
+        };
+        const features = createRootLayoutFeaturesResponse({ features: {
+            sessions: { enabled: true, filteredListing: { enabled: true } },
+        } });
+        harness.home.answer(serverId, '/v1/features', { body: features });
+        harness.home.answer(serverId, '/v1/features/authenticated', { body: features });
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        await getServerFeaturesSnapshot({ serverId, force: true });
+        const matching = createSessionFixture({ id: 'matching', metadata: { path: '/repo', host: 'studio', flavor: 'codex' } });
+        const unknown = createSessionFixture({ id: 'unknown', metadata: { path: '/repo', host: 'studio' } });
+        const listingFor = (sessions: readonly (typeof matching)[]) => createSessionListSourceFixture({
+            sessions: sessions.map(session => ({ ...createPlainSessionCurrentProjectionRecordFixture({
+                id: session.id, active: session.active, activeAt: session.activeAt, metadata: session.metadata,
+            }), viewer: createSessionOwnerViewerFixture(session) })),
+            nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+        });
+        harness.home.answer(serverId, '/v2/sessions', { body: listingFor([matching, unknown]) });
+        harness.home.answer(serverId, '/v2/sessions/query', { body: listingFor(facet === 'section include' ? [matching] : [matching, unknown]) });
+        if (facet === 'section exclude') {
+            const organization = createSectionSnapshotResponseFixture({ folderId: 'other', name: 'Other',
+                folderAssignments: [{ sessionId: matching.id, folderId: 'other' }] });
+            storage.getState().applySessionOrganizationSnapshot(serverId, organization.snapshot);
+        }
+        const section = { serverId, sectionId: 'selected' };
+        const filter = normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible', homeServerIds: [serverId],
+            ...(facet === 'section include' ? { sections: { include: [section], exclude: [] } }
+                : facet === 'section exclude' ? { sections: { include: [], exclude: [section] } }
+                    : { agents: { include: [buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' })], exclude: [] } }),
+        });
+        const board = { ...createWorkBoardV1({ id: 'cold-board', name: 'Filtered Sessions' }), source: { picked: [], filter } };
+        const hook = await renderHook(() => useBoardMembership(board, mountedHomes));
+        try {
+            await waitForHomeGovernance(() => {
+                expect(harness.home.requestsFor('/v2/sessions/query')).not.toHaveLength(0);
+                const result = hook.getCurrent();
+                expect({ ids: result.members.map(member => member.ref.qualifiedId.id), withheld: result.undetermined?.count })
+                    .toEqual({ ids: [matching.id], withheld: facet === 'section include' ? 0 : 1 });
+            });
+        } finally { await hook.unmount(); }
+    });
+
     it('refreshes exclude-only Session filter membership at its canonical freshness deadline without store writes', async () => {
         const serverId = resolveServerProfileScopeIdForIdentifier(homes.activeServerId);
         const mountedHomes: BoardHomes = {
@@ -1106,8 +1153,11 @@ describe('Board shared Run filter membership', () => {
         const laterPage = await boardRunStoragePage([later]);
         runAnswer.mockImplementation(input => runPageCursor(input) === 'page-two'
             ? { body: laterPage, respondAfter: pending.promise } : { body: firstPage, respondAfter: retryPending.promise });
+        const readsBeforeRetry = runAnswer.mock.calls.length;
         await act(async () => { hook.getCurrent().window.retry(); });
-        await waitForHomeGovernance(() => expect(hook.getCurrent().window.loadMoreFailed).toBe(false));
+        await waitForHomeGovernance(() => expect(runAnswer.mock.calls.length).toBeGreaterThan(readsBeforeRetry));
+        // The list keeps saying that it could not be read until a read succeeds.
+        expect(hook.getCurrent().window.loadMoreFailed).toBe(true);
         expect(hook.getCurrent().membership.complete).toBe(false);
         await act(async () => { retryPending.resolve(); await retryPending.promise; });
         await waitForHomeGovernance(() => expect(hook.getCurrent().window.loadingMore).toBe(true));
@@ -1115,6 +1165,7 @@ describe('Board shared Run filter membership', () => {
         await act(async () => { pending.resolve(); await pending.promise; });
         await waitForHomeGovernance(() => expect(hook.getCurrent().membership.members.map(member => member.ref.qualifiedId.id)).toEqual(['later']));
         expect(hook.getCurrent().membership.complete).toBe(true);
+        expect(hook.getCurrent().window.loadMoreFailed).toBe(false);
     });
 
     it('preserves placed Runs from a mounted Home not served by the active Home window', async () => {

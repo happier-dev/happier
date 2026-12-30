@@ -8,14 +8,15 @@
  *
  * The calling test file owns the boundary module mocks (daemon loopback control
  * server, OS process identity, Home network reads) and hands their hoisted
- * state in. Each composition commits the parent Agent through the process-wide
- * plugin reload controller and shuts it down on cleanup, so one test file
- * composes exactly once.
+ * state in. Each journey owns the reload controller for its temporary daemon Home.
  */
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import { build } from 'esbuild';
 
 import { expect, vi } from 'vitest';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -47,9 +48,6 @@ import type { Metadata } from '@/api/types';
 import { createAgentRuntimeDaemonServiceAuthorityPath } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import { refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority';
 import {
-    commitPackedPublicHandoffFixture,
-    createPublicHandoffArchiveChangeService,
-    packPublicHandoffFixture,
     PUBLIC_HANDOFF_AGENT_ID,
     PUBLIC_HANDOFF_AGENT_PLUGIN_ID,
     PUBLIC_HANDOFF_AGENT_PROVIDER_ENV_KEY,
@@ -62,8 +60,11 @@ import {
     writeSessionMarker,
 } from '@/daemon/sessionRegistry';
 import type { TrackedSession } from '@/daemon/types';
+import { createDaemonPluginChangeService } from '@/plugins/daemon/changeService';
+import { createDaemonPathPluginChangePreparer } from '@/plugins/daemon/pathChangePreparer';
+import { PLUGIN_MANIFEST_RELATIVE_PATH } from '@/plugins/store/paths';
 import { createDaemonPluginRegistryRuntimeLifecycle } from '@/plugins/runtime/reload/registryRuntimeLifecycle';
-import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -204,7 +205,6 @@ export async function composeAttachedRunJourney(params: Readonly<{
         const entrypoint = await readFile(entrypointPath, 'utf8');
         const insertionPoint = '  systemTools: {';
         if (!entrypoint.includes(insertionPoint)) throw new Error('Expected the fixture Agent declaration');
-        // The existing author fixture already packages this real text resource.
         // AUTO selection must retain the available asset and omit its disabled peer.
         await writeFile(entrypointPath, entrypoint.replace(insertionPoint, [
             '  resources: {',
@@ -220,23 +220,58 @@ export async function composeAttachedRunJourney(params: Readonly<{
             insertionPoint,
         ].join('\n')), 'utf8');
     }
-    // Author packing uses the execution Home's managed tools, not Session state.
-    const packed = await packPublicHandoffFixture({
-        archivePath: join(happyHomeDir, 'agent-g.tgz'),
-        pluginId: PUBLIC_HANDOFF_AGENT_PLUGIN_ID,
-        pluginRoot: agentPluginRoot,
+    // The Run journey starts with a published Agent generation. Stage the shared
+    // fixture with the workspace SDK so installation stays local and offline.
+    const pluginRoot = join(agentPluginRoot, 'portable');
+    const manifestPath = join(pluginRoot, PLUGIN_MANIFEST_RELATIVE_PATH);
+    const daemonPath = join(pluginRoot, 'dist', 'index.js');
+    await build({
+        entryPoints: [join(agentPluginRoot, 'index.ts'), join(agentPluginRoot, 'agentRuntime.ts')],
+        outdir: join(pluginRoot, 'dist'),
+        bundle: true,
+        platform: 'node',
+        format: 'esm',
+        conditions: ['happier-source'],
+        alias: {
+            '@happier-dev/plugin-sdk': fileURLToPath(new URL(
+                '../../../../../packages/plugin-sdk/src/definePlugin.ts', import.meta.url,
+            )),
+        },
     });
+    await writeFile(join(pluginRoot, 'package.json'), JSON.stringify({ type: 'module' }));
+    const { manifest } = await import(pathToFileURL(daemonPath).href);
+    await mkdir(dirname(manifestPath), { recursive: true });
+    await writeFile(manifestPath, JSON.stringify(manifest));
+    if (params.withOptionalPromptAsset) {
+        await copyFile(join(agentPluginRoot, 'agentRuntime.ts'), join(pluginRoot, 'agentRuntime.ts'));
+    }
+
     envScope.patch({ HAPPIER_HOME_DIR: happyHomeDir });
     reloadConfiguration();
-    const changeService = createPublicHandoffArchiveChangeService(
-        happyHomeDir,
-        createDaemonPluginRegistryRuntimeLifecycle({ happyHomeDir, reloadController: pluginReloadController }),
-    );
+    const reloadController = createPluginReloadController({ happyHomeDir });
     cleanups.push(async () => {
-        await pluginReloadController.shutdown({ timeoutMs: 5_000 });
+        await reloadController.shutdown({ timeoutMs: 5_000 });
     });
-    await commitPackedPublicHandoffFixture({ changeService, packed });
-    const registryLease = await pluginReloadController.acquireRuntimeRegistry();
+    const changeService = createDaemonPluginChangeService({
+        prepare: createDaemonPathPluginChangePreparer({
+            happyHomeDir,
+            runtimeLifecycle: createDaemonPluginRegistryRuntimeLifecycle({ happyHomeDir, reloadController }),
+        }),
+    });
+    cleanups.push(async () => await changeService.shutdown());
+    const review = await changeService.requestPluginChange({ kind: 'installPath', locator: pluginRoot });
+    if (review.kind !== 'reviewRequired') {
+        throw new Error(`Expected the parent Agent installation review, received ${JSON.stringify(review)}`);
+    }
+    const installed = await changeService.decidePluginChange({
+        pendingChangeId: review.pendingChangeId,
+        decision: 'installAndTrust',
+    });
+    expect(installed, JSON.stringify(installed)).toMatchObject({
+        kind: 'committed',
+        pluginId: PUBLIC_HANDOFF_AGENT_PLUGIN_ID,
+    });
+    const registryLease = await reloadController.acquireRuntimeRegistry();
     cleanups.push(async () => await registryLease.release());
     const registry = registryLease.registry;
     const retainedAgent = registry.agentRuntimesByAgentId.get(PARENT_AGENT_ID)?.sessionRunnerFactoryBinding;
@@ -273,7 +308,13 @@ export async function composeAttachedRunJourney(params: Readonly<{
         deliveryMode: parentDeliveryMode,
         teamId: 'team-a',
     });
-    testState.acceptedTeamCredentialBinding = parentTeamCredentialBinding;
+    testState.acceptedTeamCredentialBinding = Object.freeze({
+        ...parentTeamCredentialBinding,
+        providerModelSelection: {
+            agentTargetKey: parentModelSelection.ref.agentTargetKey,
+            modelId: parentModelSelection.ref.modelId,
+        },
+    });
     const tracked: TrackedSession = {
         trackingKey: legacyPidSessionTrackingKey(process.pid),
         pid: process.pid,
@@ -333,6 +374,7 @@ export async function composeAttachedRunJourney(params: Readonly<{
     // --- The real daemon dispatcher. ---
     const trackedSessionsByKey = new Map([[tracked.trackingKey, tracked]]);
     const daemon = await startDaemonSessionControlRuntime({
+        pluginRuntimeController: reloadController,
         machineId,
         serverId: 'server-attached-run-broker',
         serverBaseUrl: 'https://account.example.test',

@@ -18,7 +18,7 @@ import type {
 import { ReviewFollowUpIntentInputSchema } from '../followUp/reviewFollowUpIntentInput';
 import { decodeNativeOutputOptionalNulls } from '../../executionRuns/profiles/shared/nativeOutputSchema';
 import { describeUnreadableAnswer } from '../../executionRuns/profiles/shared/invalidResultOutput';
-import { parseTrailingJsonObject } from '../../executionRuns/profiles/shared/parseTrailingJsonObject';
+import { parseInterruptedObjectArrayPrefix, parseTrailingJsonObject } from '../../executionRuns/profiles/shared/parseTrailingJsonObject';
 import { createReviewScopeAttribution } from './scopeAttribution';
 import { redactTranscriptSecrets, redactTranscriptSecretsExcept } from '@/api/session/client/transport/transcriptSecretRedaction';
 
@@ -35,7 +35,7 @@ function decodeReviewModelValue(value: unknown, schema: z.core.$ZodType) {
 function parseModelFinding(value: unknown) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return ReviewFindingSchema.safeParse(value);
   // Persisted references are attached only by the host ReviewComment owner.
-  const { comment: _modelComment, scopeAttribution: _modelScopeAttribution, ...finding } = value as Record<string, unknown>;
+  const { comment: _modelComment, scopeAttribution: _modelScopeAttribution, tryItStep: _modelTryItStep, ...finding } = value as Record<string, unknown>;
   // Models use an empty patch to report that no replacement was proposed.
   if (finding.patch === '') delete finding.patch;
   // Replacement code without diff markers would be drawn as the reviewed code itself.
@@ -71,12 +71,25 @@ const ReviewOutputValueEnvelopeSchema = z.strictObject({
   required: z.array(z.string()),
 });
 
-function readReviewOutputRecord(value: unknown): Record<string, unknown> | null {
+export function readReviewOutputRecord(value: unknown): Record<string, unknown> | null {
   if (!isRecord(value)) return null;
   if (!hasOwn(value, '$schema')) return value;
   // Some model replies retain the prompt's schema envelope and put the actual Review values in properties.
   const envelope = ReviewOutputValueEnvelopeSchema.safeParse(value);
   return envelope.success ? envelope.data.properties : value;
+}
+
+/** Keep fully emitted findings when the reviewer runs out of output. */
+export function completeInterruptedReviewOutput(rawText: string, summary: string): string {
+  const text = rawText.trim();
+  const recovered = parseInterruptedObjectArrayPrefix(text, 'findings');
+  if (!isRecord(recovered)) return text;
+
+  return JSON.stringify({
+    ...recovered,
+    reviewOutcome: recovered.reviewOutcome === 'failed' ? 'failed' : 'partial',
+    summary: typeof recovered.summary === 'string' && recovered.summary.trim() ? recovered.summary : summary,
+  });
 }
 
 /** Normalize actual review content independently of the executing run or Session. */
@@ -158,7 +171,7 @@ function normalizeReviewContent(params: Readonly<{
     // Remaining model fields are Agent prose; the host-owned fields below replace any model copy.
     ...redactTranscriptSecrets(modelContent),
     reviewOutcome,
-    ...(quality.success ? { quality: quality.data } : {}),
+    ...(quality.success ? { quality: redactTranscriptSecrets(quality.data) } : {}),
     ...(fileCount !== undefined ? { fileCount } : {}),
     // The comparison binding is captured by the host, never by model JSON.
     comparisonId: params.intentInput && typeof params.intentInput === 'object'

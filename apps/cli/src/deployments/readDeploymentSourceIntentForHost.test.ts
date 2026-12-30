@@ -312,6 +312,29 @@ it.each(['public', 'renamed', 'shallow', 'native renamed shallow', 'unpushed', '
     }
 });
 
+it.each([
+    { status: 502, data: '<html>Bad Gateway</html>', code: 'home_unreachable' },
+    { status: 503, data: { error: 'database_transaction_timeout', statusCode: 503 }, code: 'database_transaction_timeout' },
+])('reports $code from the repository Source read in the CLI', async ({ status, data, code }) => {
+    const request = vi.spyOn(axios, 'request').mockResolvedValue({ status, data });
+    const environment = createDeploymentEnvironmentDetailV1();
+    const source = await readDeploymentSourceIntentForHost({
+        request: { environment, requireWorkspace: false, context: {} },
+        host: { credentials: { token: 'fixture-only', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
+            machineId: 'controller', async assertAuthority() {}, async resolveRequesterIdentity() {
+                throw new Error('Provider source reads do not acquire a host workspace');
+            },
+        },
+    }).catch(error => projectDeploymentException(error));
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+        method: 'GET', url: expect.stringContaining('/v1/projects/sources/'),
+    }));
+    if (!('ok' in source)) throw new Error('Expected the Source read to fail');
+    const result = normalizeActionExecuteResult(source);
+    if (result.ok) throw new Error('A failed Source read cannot become success');
+    expect(projectCliActionFailure(result)).toMatchObject({ code, failureCause: { httpStatus: status } });
+});
+
 it('retains the Home Source purpose refusal and recovery through the deployment and public CLI result', async () => {
     const environment = createDeploymentEnvironmentDetailV1();
     const sourceIntent: DeploymentSourceIntentV1 = createDeploymentReceiptDetailV1().content.sourceIntent;
@@ -463,17 +486,20 @@ it('uses the stored Compose definition for a Use redeploy without acquiring the 
 it.each([
     { actorAccountId: 'owner', session: false, enabled: true, direct: true },
     { actorAccountId: 'owner', session: true, enabled: false, direct: true },
-    { actorAccountId: 'owner', session: true, enabled: true, direct: false },
+    { actorAccountId: 'owner', session: true, enabled: true, direct: true },
+    { actorAccountId: 'owner', session: true, enabled: true, direct: false, folder: true },
+    { actorAccountId: 'owner', session: true, enabled: true, direct: false, unverified: true },
     { actorAccountId: 'use-grantee', session: false, enabled: false, direct: true },
     { actorAccountId: 'use-grantee', session: false, enabled: true, direct: false },
     // The registry of a deployment platform selects the requester without a filesystem admission.
     { actorAccountId: 'owner', session: false, enabled: true, direct: true, platform: true },
     { actorAccountId: 'owner', session: true, enabled: false, direct: true, platform: true },
-    { actorAccountId: 'owner', session: true, enabled: true, direct: false, platform: true },
+    { actorAccountId: 'owner', session: true, enabled: true, direct: true, platform: true },
     { actorAccountId: 'use-grantee', session: false, enabled: false, direct: true, platform: true },
     { actorAccountId: 'use-grantee', session: true, enabled: false, direct: true, platform: true },
+    { actorAccountId: 'use-grantee', session: true, enabled: true, direct: false, platform: true },
     { actorAccountId: 'use-grantee', session: false, enabled: true, direct: false, platform: true },
-])('acquires requester workspace only for admitted direct placement ($actorAccountId, session=$session, isolation=$enabled, platform=$platform)', async ({ actorAccountId, session, enabled, direct, platform }) => {
+])('admits only qualified deployment source requesters ($actorAccountId, session=$session, isolation=$enabled, platform=$platform, folder=$folder, unverified=$unverified)', async ({ actorAccountId, session, enabled, direct, platform, folder, unverified }) => {
     const runtime = await mountReviewedCheckoutGit();
     onTestFinished(() => runtime.dispose());
     await withTempDir('deployment-source-requester-', async directory => {
@@ -484,6 +510,7 @@ it.each([
         await writeFile(join(repository, 'compose.yaml'), 'services: {}');
         git(['add', '.']); git(['commit', '--quiet', '-m', 'Pinned source']);
         const environment = createDeploymentEnvironmentDetailV1();
+        if (folder) environment.content.definition = { kind: 'folder', workspaceId: 'workspace' };
         const receipt = createDeploymentReceiptDetailV1();
         if (receipt.content.sourceIntent.kind !== 'repository') throw new Error('Repository fixture required');
         const sourceIntent = { ...receipt.content.sourceIntent, sha: git(['rev-parse', 'HEAD']) };
@@ -495,14 +522,16 @@ it.each([
                 audience: [], owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner', repository: { protocol: 'https', provider: {
                     id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' }, repository: {
                     nameWithOwner: 'example/app', cloneUrl: 'https://github.com/example/app.git' } } } }) });
-        const context = { authority: 'present_user' as const, signal: new AbortController().signal,
+        const context = { authority: session ? 'account_automation' as const : 'present_user' as const,
+            signal: new AbortController().signal,
             ...(session ? { actionCaller: { kind: 'session' as const, sessionId: 'build-session', starterDepth: 0, turnDepth: 0 } } : {}),
             machineAdmission: { actorAccountId, custodianAccountId: 'owner', machineId: 'controller',
                 installationId: 'installation', role: 'use' as const, encryptionMode: 'plain' as const },
-            verifyMachineAdmissionCurrent: async () => true };
+            ...(unverified ? {} : { verifyMachineAdmissionCurrent: async () => true }) };
         // The existing identity owner consumes held physical receiver facts and admitted ingress.
         const readAgentIsolation = () => ({ enabled, workspaceRoots: [], status: enabled
-            ? { kind: 'unavailable' as const, code: 'provisioning_unavailable' as const } : { kind: 'disabled' as const } });
+            ? { kind: 'effective' as const, platform: 'linux' as const } : { kind: 'disabled' as const },
+            ...(enabled ? { memberProvisioning: 'linuxUsersV1' as const } : {}) });
         const identityOwner = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => 'home', readAgentIsolation,
             resolveHostIdentity: async () => ({ machineId: 'controller', installationId: 'installation', custodianAccountId: 'owner' }) });
         const host = { credentials: { token: 'fixture', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
@@ -518,7 +547,8 @@ it.each([
         const phases: string[] = [];
         const port = createDeploymentSourceMaterializationPort({ registry: createDeploymentGitRegistry(),
             onProgress: phase => { phases.push(phase); }, async admit() {
-                const selected = await readDeploymentSourceIntentForHost({ host, request: { environment, sourceIntent, context } });
+                const selected = await readDeploymentSourceIntentForHost({ host, request: { environment, context,
+                    ...(folder ? { retainFolderExport: true as const } : { sourceIntent }) } });
                 return { environmentId: environment.environment.id, deploymentId: receipt.deployment.id,
                     environmentInstanceId: 'fixture-instance', machineId: 'controller', installationId: 'installation',
                     deploymentRoot: join(directory, 'deployments'), artifactDirectory: join(directory, 'artifacts'),
@@ -531,7 +561,8 @@ it.each([
             expect(phases).toEqual(['export', 'materialize']);
             await source.abort();
         } else {
-            await expect(operation).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
+            await expect(operation).rejects.toMatchObject({ code: 'agent_isolation_unavailable',
+                details: { reason: unverified ? 'requester_authority_unavailable' : 'requester_workspace_requires_owner' } });
             expect(rows).not.toHaveBeenCalled();
             expect(phases).toEqual([]);
         }
@@ -614,6 +645,23 @@ it('names the other computer that owns a folder when the chosen builder cannot r
     expect(failure).toMatchObject({ ok: false, errorCode: 'deployment_folder_source_other_machine',
         details: { sourceMachineName: 'Studio',
             remedy: 'This app’s files are only on Studio. Build on Studio, or use a repository.' } });
+});
+
+it("says who can deploy when the app's folder isn't among the requester's folders", async () => {
+    const environment = createDeploymentEnvironmentDetailV1();
+    environment.content.definition = { kind: 'folder', workspaceId: 'owner-folder' };
+    mockProjectAccountRowsHttpBoundary([createPlainProjectAccountRefRow({ id: 'admin-folder', serverId: 'home',
+        machineId: 'machine', rootPath: '/admin', createdAtMs: 1 })]);
+    const host = { credentials: { token: 'fixture', encryption: null }, serverId: 'home',
+        serverHttpBaseUrl: 'https://home.test', machineId: 'machine', async assertAuthority() {}, readMachine: async () => null,
+        async resolveRequesterIdentity() {
+            return { kind: 'owner_person' as const, requester: { serverId: 'home', accountId: 'admin',
+                machineId: 'machine', installationId: 'installation' } };
+        } };
+    const request = { environment, context: {}, retainFolderExport: true } as const;
+    const failure = await readDeploymentSourceIntentForHost({ request, host }).catch(projectDeploymentException);
+    expect(failure).toMatchObject({ ok: false, errorCode: 'deployment_folder_source_not_shared',
+        details: { remedy: expect.stringContaining('The person who added the folder can deploy it') } });
 });
 
 it('refuses a proven writable host folder in Duplicate using the selected Compose captured by folder preview', async () => {
@@ -726,6 +774,7 @@ it.each([
 it.each([
     ['Upload', 'removed', true], ['pinned Upload', 'removed', true],
     ['published Git', 'removed', true], ['pinned Upload', 'main only', true], ['pinned Upload', 'main only', false],
+    ['Upload', 'main only', true], ['Upload', 'main only', false],
 ] as const)('selects the reviewed checkout for %s with an old %s checkout and a replacement: %s', async (method, oldCheckout, addReplacement) => {
     const runtime = await mountReviewedCheckoutGit();
     onTestFinished(() => runtime.dispose());
@@ -743,6 +792,7 @@ it.each([
             id, serverId: 'home', machineId: 'controller', rootPath, createdAtMs, source: { sourceId, revision: 1 },
         });
         await withTempDir('deployment-old-checkout-', async mainDir => {
+            const cloneUrl = 'https://github.com/example/app.git';
             if (oldCheckout === 'main only') {
                 const main = (...args: string[]) => execFileSync('git', args, { cwd: mainDir, encoding: 'utf8' }).trim();
                 main('init', '--quiet', '--initial-branch=main');
@@ -750,6 +800,14 @@ it.each([
                 main('add', 'index.html');
                 main('-c', 'user.name=Source Fixture', '-c', 'user.email=source@example.test', 'commit', '--quiet', '-m', 'Main only');
                 expect(main('rev-parse', 'HEAD')).not.toBe(sha);
+                if (method === 'Upload') {
+                    // Both checkouts use a local transport for the remote without release.
+                    const remoteRewrite = `url.${pathToFileURL(mainDir).href}.insteadOf`;
+                    main('remote', 'add', 'origin', cloneUrl);
+                    git('remote', 'add', 'origin', cloneUrl);
+                    main('config', remoteRewrite, cloneUrl);
+                    git('config', remoteRewrite, cloneUrl);
+                }
             }
             mockProjectAccountRowsHttpBoundary([
                 workspaceRow('old', oldCheckout === 'removed' ? join(directory, 'removed') : mainDir, 1),
@@ -759,7 +817,7 @@ it.each([
                 ok: true, canManage: true, source: { id: sourceId, revision: 1, name: 'App', audience: [],
                     owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner', repository: { protocol: 'https', provider: { id: 'github', kind: 'github',
                         displayName: 'GitHub', baseUrl: 'https://github.com' }, repository: {
-                        nameWithOwner: 'example/app', cloneUrl: 'https://github.com/example/app.git' } } },
+                        nameWithOwner: 'example/app', cloneUrl } } },
             }) });
             const publishedGit = method === 'published Git';
             const source = readDeploymentSourceIntentForHost({ request: { environment, context: {}, requireWorkspace: !publishedGit,
@@ -770,7 +828,11 @@ it.each([
                         return { kind: 'owner_person' as const, requester: { serverId: 'home', accountId: 'owner',
                             machineId: 'controller', installationId: 'installation' } };
                     } } });
-            if (!addReplacement) {
+            if (!addReplacement && method === 'Upload') {
+                await expect(source.catch(projectDeploymentException)).resolves.toMatchObject({
+                    ok: false, errorCode: 'deployment_source_unavailable', failureCause: { errorCode: 'not_found' },
+                });
+            } else if (!addReplacement) {
                 await expect(source).rejects.toMatchObject({ code: 'deployment_source_checkout_required' });
             } else {
                 await expect(source).resolves.toMatchObject({ workspace: { id: 'new', rootPath: directory },

@@ -65,6 +65,11 @@ export function BrowserLoadProgressBar(props: Readonly<{
     progress: number | null;
     loadingState: BrowserNavigationLoadingStateV1;
     reducedMotion?: boolean;
+    /**
+     * Where the row that opened this page was pressed, as a share of the page's width. The next fresh
+     * line starts there instead of at the left edge, and takes the value with it.
+     */
+    originRef?: React.MutableRefObject<number | null>;
     testID?: string;
 }>): React.ReactElement | null {
     const detectedReducedMotion = useReducedMotionPreference();
@@ -77,6 +82,8 @@ export function BrowserLoadProgressBar(props: Readonly<{
     const [phase, setPhase] = React.useState<Phase>(loading ? 'loading' : 'hidden');
     const fill = useSharedValue(loading ? INITIAL_SLIVER : 0);
     const opacity = useSharedValue(1);
+    const origin = useSharedValue(0);
+    const originRef = props.originRef;
 
     const hide = React.useCallback(() => setPhase('hidden'), []);
     // Whether the line on screen belongs to the current load. A load that begins after the last one
@@ -91,8 +98,18 @@ export function BrowserLoadProgressBar(props: Readonly<{
             if (!lineBelongsToLoadRef.current) {
                 lineBelongsToLoadRef.current = true;
                 fill.value = INITIAL_SLIVER;
+                const pressedAt = originRef?.current ?? 0;
+                if (originRef) originRef.current = null;
+                origin.value = reducedMotion ? 0 : pressedAt;
+                if (origin.value !== 0) {
+                    origin.value = withTiming(0, {
+                        duration: reanimatedMotionTokens.durationMs.base,
+                        easing: reanimatedMotionTokens.easing.standard,
+                    });
+                }
             }
-            const known = typeof props.progress === 'number' && Number.isFinite(props.progress);
+            // A page that has only begun is at 0 until its engine says more, and an iframe never does.
+            const known = typeof props.progress === 'number' && Number.isFinite(props.progress) && props.progress > 0;
             const target = known ? Math.max(INITIAL_SLIVER, Math.min(1, props.progress as number)) : UNKNOWN_PROGRESS_DRIFT_TARGET;
             if (reducedMotion) {
                 fill.value = known ? target : INITIAL_SLIVER;
@@ -106,7 +123,7 @@ export function BrowserLoadProgressBar(props: Readonly<{
         }
         lineBelongsToLoadRef.current = false;
         setPhase((current) => (current === 'hidden' || !ready ? 'hidden' : 'settling'));
-    }, [fill, loading, opacity, props.progress, ready, reducedMotion]);
+    }, [fill, loading, opacity, origin, originRef, props.progress, ready, reducedMotion]);
 
     React.useEffect(() => {
         if (phase !== 'settling') return;
@@ -131,7 +148,7 @@ export function BrowserLoadProgressBar(props: Readonly<{
 
     const fillStyle = useAnimatedStyle(() => ({
         opacity: opacity.value * 0.55,
-        transform: [{ scaleX: fill.value }],
+        transform: [{ translateX: `${origin.value * 100}%` as const }, { scaleX: fill.value }],
     }));
 
     if (phase === 'hidden' || (!loading && !ready)) {

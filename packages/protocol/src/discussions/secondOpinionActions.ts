@@ -12,7 +12,8 @@ import { actionInputRefinementMessage } from '../actions/executor/actionInputVal
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { mergeSessionTeamCredentialBindingIntents } from '../teams/credentials/sessionBindingIntentV1.js';
 import { RPC_METHODS } from '../rpc/methods.js';
-import { SessionCreationTargetPreparationRequestV1Schema } from '../sessions/creation/sessionCreationTargetPreparationV1.js';
+import { buildSessionCreationDirectoryPreflightRequestV1, needsSessionCreationDirectoryApprovalPreflightV1,
+  SessionCreationTargetPreparationRequestV1Schema } from '../sessions/creation/sessionCreationTargetPreparationV1.js';
 import { DiscussionSessionParticipantRefV1Schema } from './references.js';
 import { WorkflowProjectTargetV1Schema } from '../workflows/workflowWorkspaceV1.js';
 import {
@@ -33,6 +34,9 @@ export const DiscussionSecondOpinionStartInputV1Schema = lazyZodSchema(() => z.s
   intent: z.enum(['preview', 'ask']),
   source: DiscussionSecondOpinionSourceV1Schema,
   title: DiscussionTitleV1Schema.shape.title,
+  /** Authored Session quote text. The committed source remains the anchor and determines disclosure. */
+  selectedQuote: z.optional(z.string().check(z.refine(value => value.trim().length > 0,
+    actionInputRefinementMessage('A selected quote must contain text')))),
   question: z.string().check(z.refine(value => value === value.normalize('NFC'), 'A question must contain normalized text')),
   reviewers: z.array(DiscussionSecondOpinionReviewerV1Schema),
   participants: z.optional(DiscussionInitialAccountParticipantsV1Schema),
@@ -42,11 +46,22 @@ export const DiscussionSecondOpinionStartInputV1Schema = lazyZodSchema(() => z.s
   confirmedPreview: z.optional(DiscussionSecondOpinionPreviewV1Schema),
   /** Ordinary Workflow execution placement for a multi-reviewer ask. */
   project: z.optional(WorkflowProjectTargetV1Schema),
-}).check(z.refine(value => value.intent === 'preview' && value.reviewers.length === 0 || value.question.trim().length > 0,
+}).check(z.refine(value => value.selectedQuote === undefined || value.source.kind === 'session',
+  actionInputRefinementMessage('A selected quote requires a Session source', ['selectedQuote'])),
+  z.refine(value => value.intent === 'preview' && value.reviewers.length === 0 || value.question.trim().length > 0,
   actionInputRefinementMessage('A reviewer question must contain text', ['question'])), z.refine(value => value.intent !== 'ask' || value.reviewers.length > 0 || (value.participants?.length ?? 0) > 0,
   actionInputRefinementMessage('Ask requires at least one reviewer or person', ['reviewers'])), z.refine(value => value.intent !== 'ask' || value.confirmedPreview !== undefined,
   actionInputRefinementMessage('Ask requires the returned preview as confirmedPreview', ['confirmedPreview']))));
 export type DiscussionSecondOpinionStartInputV1 = z.infer<typeof DiscussionSecondOpinionStartInputV1Schema>;
+
+/** The confirmed Discussion audience includes the people asked and the readers admitted alongside them. */
+export function projectConfirmedSecondOpinionParticipantsV1(
+  input: Pick<DiscussionSecondOpinionStartInputV1, 'participants' | 'confirmedPreview'>,
+): DiscussionSecondOpinionStartInputV1['participants'] {
+  const additional = input.confirmedPreview?.additionalDiscussionAccountIds;
+  return additional?.length ? [...(input.participants ?? []),
+    ...additional.map(accountId => ({ kind: 'account' as const, accountId }))] : input.participants;
+}
 
 /** Exact public child shape only; the receiver separately proves this Discussion's retained creation and slot. */
 export function isDiscussionSecondOpinionModelRpcMethodV1(method: string): boolean {
@@ -59,7 +74,7 @@ function matchesAuthoredReviewerV1(selection: AuthoredAgentParticipantSelectionV
   if (!parsed.success) return false;
   const launch = parsed.data;
   const { executionTarget, directory, terminal } = launch;
-  return launch.permissionMode === 'read-only' && launch.checkoutCreationDraft == null
+  return launch.permissionMode === 'read-only' && launch.checkoutCreationDraft == null && !launch.configuration?.providerSessionResume
     && sameStrictJsonValue(selection.placement, { executionTarget, directory, ...(terminal ? { terminal } : {}) })
     && (selection.choice.kind === 'preset' ? launch.profileId === selection.choice.presetId
       : launch.profileId === undefined && launch.roleId === selection.choice.roleId);
@@ -76,7 +91,9 @@ function matchesAuthoredLaunchV1(authored: DiscussionModelParticipantLaunchV1, v
 /** A Preset fills in what the root left open. It adds accounts beside the ones the root chose, and never replaces a choice the root made. */
 function keepsAuthoredStartV1(authored: Partial<DiscussionModelParticipantLaunchV1>, start: Partial<DiscussionModelParticipantLaunchV1>): boolean {
   const { connectedServices, teamCredentialBindings } = authored;
-  return (['agentTarget', 'permissionMode', 'roleId', 'modelSelection', 'approvalProfileId'] as const)
+  // No reviewer continues a conversation the root didn't name.
+  return sameStrictJsonValue(start.configuration?.providerSessionResume, authored.configuration?.providerSessionResume)
+    && (['agentTarget', 'permissionMode', 'roleId', 'modelSelection', 'approvalProfileId'] as const)
       .every(key => authored[key] === undefined || sameStrictJsonValue(authored[key], start[key]))
     && (connectedServices === undefined || (connectedServices === null ? start.connectedServices === null : sameStrictJsonValue(start.connectedServices,
       { ...start.connectedServices, ...connectedServices, bindingsByServiceId: { ...start.connectedServices?.bindingsByServiceId, ...connectedServices.bindingsByServiceId } })))
@@ -110,25 +127,27 @@ export function readDiscussionSecondOpinionModelChildV1(rootInput: unknown, mach
   const matchesLaunch = (stored: unknown) => matchesDiscussionSecondOpinionReviewerLaunchV1(selection, stored);
   if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
     const child = SessionCreationTargetPreparationRequestV1Schema.safeParse(childInput);
-    if (placement.directory.kind === 'path' && !(selection.kind === 'model' && selection.launch.checkoutCreationDraft) && child.success
-      && sameStrictJsonValue(child.data, { directory: placement.directory })
+    if (needsSessionCreationDirectoryApprovalPreflightV1(placement) && child.success
+      && sameStrictJsonValue(child.data, buildSessionCreationDirectoryPreflightRequestV1(placement.directory))
       ) return { root: root.data, reviewer, executionTarget, spawn: null, matchesLaunch };
     continue;
   }
   const child = SessionSpawnNewInputV2Schema.safeParse(childInput);
   if (method !== RPC_METHODS.SESSION_SPAWN_NEW || !child.success
     || child.data.executionTarget.machineId !== machineId || !child.data.discussionParticipant) continue;
-  // A Preset or a saved choice fills the start it owns before the child exists. What the root authored itself stays exact.
+  // What the root authored itself stays exact.
   const authored: Partial<DiscussionModelParticipantLaunchV1> = selection.kind === 'model' ? readDiscussionSecondOpinionReviewerLaunchV1(selection.launch) : { ...selection.placement,
     ...(child.data.title === undefined ? {} : { title: child.data.title }),
     permissionMode: 'read-only', ...(selection.choice.kind === 'preset' ? { profileId: selection.choice.presetId } : { roleId: selection.choice.roleId }) };
-  const resolved = selection.kind === 'agent' || selection.launch.profileId !== undefined;
-  if (resolved) {
-    const { sessionPlacement } = child.data;
-    if (!keepsAuthoredStartV1(authored, child.data)
-      || sessionPlacement && !(sessionPlacement.kind === 'machine' && sameStrictJsonValue(sessionPlacement.target, child.data.executionTarget))) continue;
-  }
-  const launch = resolved ? applyDiscussionProfileSelectionV1(authored, projectDiscussionProfileSelectionV1(child.data)) : authored;
+  const { connectedServices, sessionPlacement, teamCredentialBindings } = child.data;
+  if (!keepsAuthoredStartV1(authored, child.data)
+    || sessionPlacement && !(sessionPlacement.kind === 'machine' && sameStrictJsonValue(sessionPlacement.target, child.data.executionTarget))) continue;
+  // A Preset or a saved choice fills the start it owns. For a named model the asker's computer settles only the accounts and the place.
+  // A Team's default account signs an Agent in; a Team's model would be another choice than the approved one.
+  const launch = selection.kind === 'agent' || selection.launch.profileId !== undefined
+    ? applyDiscussionProfileSelectionV1(authored, projectDiscussionProfileSelectionV1(child.data))
+    : { ...(connectedServices === undefined ? {} : { connectedServices }),
+      ...(teamCredentialBindings?.every(({ slot }) => slot.kind === 'connected_service_purpose') ? { teamCredentialBindings } : {}), ...(sessionPlacement ? { sessionPlacement } : {}), ...authored };
   const expected = SessionSpawnNewInputV2Schema.safeParse({ ...launch,
     // Connection labels are local routing, not Home identity. The receiver
     // proves both labels against its captured Home before spending the child.

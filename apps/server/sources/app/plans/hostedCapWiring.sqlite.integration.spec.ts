@@ -87,11 +87,14 @@ describe("Live production wiring of hosted plan caps (machines, interactive runs
             installationIdentity: null, contentPublicKeyFingerprint: null, replacementReason: 'test',
         }));
 
-        expect((await register(second.id)).machine.accountId).toBe(second.id);
-        await expect(register(second.id)).rejects.toMatchObject({
-            code: 'registered_persistent_machines_limit', limit, current: limit,
-        });
+        const results = await Promise.allSettled([register(first.id), register(second.id)]);
+        expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
+        expect(results.filter(result => result.status === "rejected")).toMatchObject([
+            { reason: { code: 'registered_persistent_machines_limit', limit, current: limit } },
+        ]);
+        expect(await db.machine.count({ where: { accountId: { in: [first.id, second.id] } } })).toBe(limit);
         expect((await getPlanQuotaSnapshot({ accountId: second.id, env: process.env }))?.live?.connectedMachines).toBe(limit);
+        expect((await getPlanQuotaSnapshot({ accountId: personalPro.id, env: process.env }))?.live?.connectedMachines).toBe(1);
         expect((await register(personalPro.id)).machine.accountId).toBe(personalPro.id);
     });
 
@@ -526,9 +529,9 @@ describe("Live production wiring of hosted plan caps (machines, interactive runs
         const baseEnv: NodeJS.ProcessEnv = {
             HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1),
         };
-        // Seed 15 persistent machines (at Free cap)
+        // The allowance sees the 15 existing Machines and the staged registration.
         await db.machine.createMany({
-            data: Array.from({ length: 15 }, (_, i) => ({
+            data: Array.from({ length: 16 }, (_, i) => ({
                 id: `rollout-m-${i}`,
                 accountId: account.id,
                 kind: "persistent",
@@ -539,6 +542,7 @@ describe("Live production wiring of hosted plan caps (machines, interactive runs
         const offRes = await inTx((tx) =>
             admitRegisteredPersistentMachineInTx(tx, {
                 accountId: account.id,
+                registeredSlotDelta: 1,
                 env: { ...baseEnv, HAPPIER_PLANS__CAPACITY_ROLLOUT_MODE: "off" },
                 now,
             }),
@@ -548,6 +552,7 @@ describe("Live production wiring of hosted plan caps (machines, interactive runs
         const shadowRes = await inTx((tx) =>
             admitRegisteredPersistentMachineInTx(tx, {
                 accountId: account.id,
+                registeredSlotDelta: 1,
                 env: { ...baseEnv, HAPPIER_PLANS__CAPACITY_ROLLOUT_MODE: "shadow" },
                 now,
             }),
@@ -557,6 +562,7 @@ describe("Live production wiring of hosted plan caps (machines, interactive runs
         const warnRes = await inTx((tx) =>
             admitRegisteredPersistentMachineInTx(tx, {
                 accountId: account.id,
+                registeredSlotDelta: 1,
                 env: { ...baseEnv, HAPPIER_PLANS__CAPACITY_ROLLOUT_MODE: "warn" },
                 now,
             }),
@@ -569,6 +575,7 @@ describe("Live production wiring of hosted plan caps (machines, interactive runs
         const enforceRes = await inTx((tx) =>
             admitRegisteredPersistentMachineInTx(tx, {
                 accountId: account.id,
+                registeredSlotDelta: 1,
                 env: { ...baseEnv, HAPPIER_PLANS__CAPACITY_ROLLOUT_MODE: "enforce" },
                 now,
             }),

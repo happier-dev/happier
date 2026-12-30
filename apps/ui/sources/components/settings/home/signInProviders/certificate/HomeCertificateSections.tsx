@@ -2,10 +2,14 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { HomeGovernanceProjectionV1, HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { HappierRadioChoiceList } from '@happier-dev/plugin-ui/presentation';
 
+import { useExactSavedHomeAuthenticationCatalog } from '@/components/account/auth/useExactSavedHomeAuthenticationCatalog';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -15,16 +19,20 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { ITEM_SUBTITLE_TEXT_METRICS, ITEM_TITLE_TEXT_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { NoticeLine } from '@/components/ui/lists/NoticeLine';
+import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { SetupSteps } from '@/components/ui/setupBlocks/SetupSteps';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { readDocumentFocusReturnRef } from '@/keyboard/focusReturn';
 import { t } from '@/text';
+import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 
 import type { HomeAdministrationContext } from '../../governance/homeAdministrationContext';
-import { homeAdministrationPoliciesPath } from '../../governance/homeAdministrationRoutes';
+import { homeAdministrationPoliciesPath, homeAdministrationReachPath } from '../../governance/homeAdministrationRoutes';
 import { HOME_AUTHENTICATION_SETTINGS } from '../../governance/homeAuthenticationSettings';
 import { HomeIrohModeRow } from '../../governance/HomeIrohModeRow';
 import { homeAdmissionModeLabel, homeGovernanceFailureNotice } from '../../governance/homeGovernanceLabels';
+import { isHomeSettingWritable } from '../../governance/homeSettingDeclaration';
 import type { HomeSettingDraftValue } from '../../governance/homeSettingDraft';
 import {
     homeCertificateForwardedFormatDescription,
@@ -41,17 +49,21 @@ import {
     type HomeCertificateIdentitySource,
 } from './homeCertificatePresentation';
 import {
+    CERTIFICATE_METHOD_ID,
     draftedEmailDomains,
     draftedIssuers,
     draftedTrustedProxies,
     draftedValue,
+    needsHomeCertificateConfirmation,
     readHomeAccountTypes,
     readHomeAdmission,
     readHomeCertificateAutomatic,
+    readSavedHomeAutomatic,
     stageEmailDomains,
     stageHomeCertificateAutomatic,
     stageIssuers,
     stageTrustedProxies,
+    stageUnrecordedCertificateChoices,
     type HomeCertificateEntries,
     type HomeCertificateSectionId,
 } from './homeCertificateSettings';
@@ -71,7 +83,7 @@ type SectionProps = Readonly<{
 
 /** A key this card may write: the owner edits, the Home accepts writes, the deployment does not fix it. */
 function canWrite(editor: HomeCertificateEditor, entry: HomeSettingEntryV1 | undefined): entry is HomeSettingEntryV1 {
-    return entry !== undefined && editor.editable && !editor.writing && !entry.fixed && entry.editable === 'home';
+    return editor.editable && !editor.writing && isHomeSettingWritable(entry);
 }
 
 /** A boolean staged only when it differs from what is saved. */
@@ -91,34 +103,50 @@ function BodyGroup(props: Readonly<{ title?: string; hint?: string; children?: R
 }
 
 /** A Home-wide page this setting belongs to, named as the phrase that leads there. */
-export function HomeCertificateLink(props: Readonly<{ label: string; href: string; testID: string }>) {
+export function HomeCertificateLink(props: Readonly<{ label: string; href: string; testID: string; guardDraft?: boolean }>) {
     const router = useRouter();
     return (
         <Text
             testID={props.testID}
             accessibilityRole="link"
             style={styles.link}
-            onPress={() => router.push(props.href as never)}
+            onPress={() => {
+                const navigate = () => router.push(props.href as never);
+                if (props.guardDraft) void runGuardedNavigation(navigate);
+                else navigate();
+            }}
         >
             {props.label}
         </Text>
     );
 }
 
-/**
- * A saved list edited one entry per field: the draft holds only real entries, so a just-added or emptied field lives
- * here until it has text (it never reaches Save as an empty value).
- */
-function DraftListField(props: Readonly<Omit<React.ComponentProps<typeof StringListField>, 'onChange'> & { onChange: (values: readonly string[]) => void }>) {
-    const { values, onChange, ...rest } = props;
-    const [blank, setBlank] = React.useState(0);
-    const shown = React.useMemo(() => (blank > 0 ? [...values, ...Array.from({ length: blank }, () => '')] : values), [blank, values]);
-    const change = React.useCallback((next: string[]) => {
-        const filled = next.filter((value) => value.trim() !== '');
-        setBlank(next.length - filled.length);
-        onChange(filled);
-    }, [onChange]);
-    return <StringListField {...rest} values={shown} onChange={change} />;
+/** Keep the raw rows while the editor still holds the draft and saved value they were based on. */
+function DraftListField(props: Readonly<Omit<React.ComponentProps<typeof StringListField>, 'onChange'> & {
+    entry: HomeSettingEntryV1;
+    editor: HomeCertificateEditor;
+    stageValues: (entry: HomeSettingEntryV1, rows: readonly string[]) => HomeSettingDraftValue | null;
+    onEdit?: (rows: readonly string[]) => void;
+}>) {
+    const { entry, editor, values, stageValues, onEdit, ...rest } = props;
+    const [edit, setEdit] = React.useState<{
+        rows: string[];
+        savedValue: unknown;
+        draft: HomeSettingDraftValue | null;
+    } | null>(null);
+    const matches = edit !== null
+        && sameStrictJsonValue(edit.savedValue, entry.value)
+        && sameStrictJsonValue(edit.draft, editor.values[entry.key] ?? null);
+    if (edit && !matches) setEdit(null);
+
+    return (
+        <StringListField {...rest} values={matches ? edit.rows : values} onChange={(rows) => {
+            const draft = stageValues(entry, rows);
+            setEdit({ rows, savedValue: entry.value, draft });
+            editor.stage(entry.key, draft);
+            onEdit?.(rows);
+        }} />
+    );
 }
 
 function FieldErrors(props: Readonly<{ editor: HomeCertificateEditor; keys: readonly (string | undefined)[]; testID: string }>) {
@@ -205,10 +233,14 @@ function GatewayTrustPart(props: SectionProps) {
                         monospace
                         values={proxyList}
                         disabled={!canWrite(editor, proxiesEntry)}
-                        onChange={(next) => {
-                            editor.stage(proxiesEntry.key, stageTrustedProxies(proxiesEntry, next));
-                            // Naming the first gateway is the yes to its certificates, unless the owner already saved an answer.
-                            if (trust?.source === 'default' && canWrite(editor, trust) && !proxyList.some((address) => address.trim()) && next.some((address) => address.trim())) {
+                        editor={editor}
+                        entry={proxiesEntry}
+                        stageValues={stageTrustedProxies}
+                        onEdit={(next) => {
+                            // An emptied draft of a saved peer list is still an edit of that list.
+                            if (trust?.source === 'default' && canWrite(editor, trust) && values[trust.key] === undefined
+                                && proxies.kind !== 'list' && draftedTrustedProxies(entries, {}).kind !== 'list'
+                                && next.some((address) => address.trim())) {
                                 editor.stage(trust.key, stagedBoolean(trust, true));
                             }
                         }}
@@ -244,7 +276,9 @@ function GatewayTrustPart(props: SectionProps) {
                                 value={draftedValue(trust, values) === true}
                                 disabled={!canWrite(editor, trust)}
                                 accessibilityLabel={t('homeGovernance.certificate.forwardedTrustChoice')}
-                                onValueChange={(next) => editor.stage(trust.key, stagedBoolean(trust, next))}
+                                onValueChange={(next) => editor.stage(trust.key, trust.source === 'default' && !next
+                                    ? { kind: 'value', value: false }
+                                    : stagedBoolean(trust, next))}
                             />
                         )}
                     />
@@ -257,7 +291,9 @@ function GatewayTrustPart(props: SectionProps) {
                         testID={`${testID}.issuers`}
                         values={issuers}
                         disabled={!canWrite(editor, issuersEntry)}
-                        onChange={(next) => editor.stage(issuersEntry.key, stageIssuers(issuersEntry, next))}
+                        editor={editor}
+                        entry={issuersEntry}
+                        stageValues={stageIssuers}
                         itemLabel={() => t('homeGovernance.certificate.issuer')}
                         removeLabel={() => t('homeGovernance.certificate.removeIssuer')}
                         addLabel={t('homeGovernance.certificate.addIssuer')}
@@ -290,6 +326,7 @@ function GatewaySection(props: SectionProps) {
                         />
                     </ItemGroup>
                     <Text style={styles.hint}>{t('homeGovernance.certificate.irohApplies')}</Text>
+                    <HomeCertificateLink testID={`${testID}.reach`} label={t('homeGovernance.reach.title')} href={homeAdministrationReachPath(props.serverId)} guardDraft />
                 </View>
             ) : reach?.failure ? (
                 <View style={styles.group}>
@@ -312,7 +349,7 @@ function GatewaySection(props: SectionProps) {
 }
 
 function RecogniseSection(props: SectionProps) {
-    const { editor, entries, testID } = props;
+    const { editor, entries, projection, testID } = props;
     const { theme } = useUnistyles();
     const fieldTheme = usePluginUiTheme(theme);
     const entry = entries.identitySource;
@@ -324,6 +361,16 @@ function RecogniseSection(props: SectionProps) {
     const domains = draftedEmailDomains(entries, editor.values);
     if (!entry) return null;
     const writable = canWrite(editor, entry);
+    // Only new people wait for the record, so it is asked for only while a certificate can bring them in.
+    const asksToConfirm = editor.editable && !editor.dirty && !formatWarning && editor.method.on
+        && needsHomeCertificateConfirmation(entries)
+        && readHomeCertificateNewAccounts(entries, editor.values, projection) === 'create';
+    const confirmChoice = () => {
+        // The draft's Save bar replaces this button, so note where focus returns first.
+        const focusReturnRef = typeof document === 'undefined' ? undefined : readDocumentFocusReturnRef(document);
+        editor.replaceValues(stageUnrecordedCertificateChoices(entries, editor.values));
+        void editor.save(focusReturnRef);
+    };
     const domainDetail = (
         <View style={styles.optionDetail}>
             {chosen === 'san_email' ? (
@@ -335,7 +382,9 @@ function RecogniseSection(props: SectionProps) {
                         testID={`${testID}.domains`}
                         values={domains}
                         disabled={!canWrite(editor, domainsEntry)}
-                        onChange={(next) => editor.stage(domainsEntry.key, stageEmailDomains(domainsEntry, next))}
+                        editor={editor}
+                        entry={domainsEntry}
+                        stageValues={stageEmailDomains}
                         itemLabel={() => t('homeGovernance.certificate.domain')}
                         removeLabel={() => t('homeGovernance.certificate.removeDomain')}
                         addLabel={t('homeGovernance.certificate.addDomain')}
@@ -366,16 +415,35 @@ function RecogniseSection(props: SectionProps) {
                 <NoticeLine testID={`${testID}.source.incompatible-format`} iconName="warning" iconColor={theme.colors.state.warning.foreground} title={formatWarning} wrap />
             ) : null}
             <FieldErrors editor={editor} keys={[entry.key]} testID={`${testID}.source`} />
+            {asksToConfirm ? (
+                <SectionButtonRow
+                    trailing={<RoundButton testID={`${testID}.confirm`} size="small" display="secondary" title={t('common.confirm')} disabled={editor.writing} onPress={confirmChoice} />}
+                >
+                    <Text style={[styles.hint, styles.confirmText]}>{t('homeGovernance.certificate.confirmRecognise')}</Text>
+                </SectionButtonRow>
+            ) : null}
         </>
     );
 }
 
 function OpeningSection(props: SectionProps) {
-    const { editor, entries, projection, testID } = props;
+    const { editor, entries, projection, serverId, testID } = props;
     const automatic = readHomeCertificateAutomatic(entries, editor.values);
-    const enabledEntry = entries.autoRedirectEnabled;
-    const providerEntry = entries.autoRedirectProvider;
-    const writable = canWrite(editor, enabledEntry) && canWrite(editor, providerEntry);
+    const saved = readSavedHomeAutomatic(entries);
+    const preferredMethodId = saved.certificate ? CERTIFICATE_METHOD_ID : saved.otherProviderId;
+    const { automaticMethodId } = useExactSavedHomeAuthenticationCatalog(getServerProfileById(serverId), {
+        settings: editor.settingsRevision,
+        policy: projection.policy.revision,
+    });
+    const effectiveLine = automaticMethodId !== undefined && automaticMethodId !== preferredMethodId && !saved.automaticWhenOnlyChoice
+        ? t('homeGovernance.certificate.openingEffective', {
+            value: automaticMethodId === null
+                ? t('homeGovernance.certificate.showAllWays')
+                : homeSignInMethodName(projection, automaticMethodId),
+        })
+        : null;
+    const writable = editor.editable && !editor.writing
+        && stageHomeCertificateAutomatic(entries, editor.values, !automatic.certificate) !== editor.values;
     const other = automatic.otherProviderId ? homeSignInMethodName(projection, automatic.otherProviderId) : null;
     const body = automatic.certificate
         ? t('homeGovernance.certificate.openingOnBody')
@@ -384,11 +452,14 @@ function OpeningSection(props: SectionProps) {
             : automatic.automaticWhenOnlyChoice
                 ? t('homeGovernance.certificate.openingImplicitBody')
                 : t('homeGovernance.certificate.openingOffBody');
+    const subtitle = effectiveLine && !automatic.certificate
+        ? `${body}\n${effectiveLine}`
+        : effectiveLine ?? body;
     return (
         <Item
             testID={`${testID}.automatic`}
             title={t('homeGovernance.certificate.signInAutomatically')}
-            subtitle={body}
+            subtitle={subtitle}
             subtitleLines={0}
             rightElement={(
                 <Switch
@@ -535,6 +606,9 @@ const styles = StyleSheet.create((theme) => ({
         ...Typography.default('regular'),
         ...ITEM_SUBTITLE_TEXT_METRICS.comfortable,
         color: theme.colors.text.secondary,
+    },
+    confirmText: {
+        flexShrink: 1,
     },
     optionDetail: {
         gap: theme.space.s12,

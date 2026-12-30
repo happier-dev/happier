@@ -1,7 +1,8 @@
 import type {
   SessionHandoffPrepareTargetRequest,
 } from '@happier-dev/protocol';
-import { bindTransferEnvelope, selectTransferEnvelopeFormat } from '@happier-dev/transfers';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { bindTransferEnvelope } from '@happier-dev/transfers';
 import { copyFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { withPinnedUnixDirectory, type PinnedUnixDirectoryAccess } from '@/utils/fs/unixPathAccess';
@@ -40,8 +41,12 @@ export type HandoffPayloadTransport = Readonly<{
   release(): Promise<void>;
 }>;
 
-export function handoffTransportUnavailable(): Error {
-  return Object.assign(new Error('The handoff transfer is unavailable'), { code: 'transport_unavailable' });
+export function handoffTransportUnavailable(cause?: Readonly<{ stage: string; error: unknown }>): Error {
+  return Object.assign(new Error('The handoff transfer is unavailable', cause ? { cause: cause.error } : undefined), {
+    code: 'transport_unavailable',
+    ...(cause ? { failureCause: projectActionFailureCauseV1(cause.error, `session_handoff.prepare_transport.${cause.stage}`,
+      { allowUnknownErrorCode: true }) } : {}),
+  });
 }
 
 export async function acquireHandoffPayloadTransport(input: Readonly<{
@@ -52,7 +57,6 @@ export async function acquireHandoffPayloadTransport(input: Readonly<{
   prepare(carrierPublicKey: string): ReturnType<typeof prepareAdmittedExternalActionHandoffCarrier>;
 }>): Promise<HandoffPayloadTransport> {
   const { request, transferTimeoutMs, signal } = input;
-  const format = selectTransferEnvelopeFormat();
   const invalidExport = (message: string) => Object.assign(new Error(message), { code: 'handoff_admission_mismatch' });
   let prepared: ReturnType<typeof parsePreparedDirectTransferExport> | undefined;
   try {
@@ -72,15 +76,19 @@ export async function acquireHandoffPayloadTransport(input: Readonly<{
         return admission.carrier;
       },
     });
+    const release = async () => {
+      try { await tunnel.close(); }
+      catch { logger.warn('[session-handoff] Finite transfer carrier cleanup failed'); }
+    };
     const exportPublication = prepared;
     if (!exportPublication) {
-      await tunnel.close();
+      await release();
       throw invalidExport('Handoff carrier has no admitted source export');
     }
-    const envelope = bindTransferEnvelope(tunnel.finiteAdmission, format);
+    const envelope = bindTransferEnvelope(tunnel.finiteAdmission);
     if (envelope.format === 'unavailable') {
-      await tunnel.close();
-      throw handoffTransportUnavailable();
+      await release();
+      throw handoffTransportUnavailable({ stage: 'envelope_binding', error: envelope });
     }
     const copy = createDirectTransferCopy({ sourceCandidate: exportPublication.sourceCandidate, issuedTunnel: tunnel,
       localMachineId: request.targetMachineId, sourceMachineId: request.sourceMachineId });
@@ -102,19 +110,21 @@ export async function acquireHandoffPayloadTransport(input: Readonly<{
           transferSignal?.throwIfAborted();
           const failure = await tunnel.readFailureDiagnostic?.().catch(() => undefined);
           if (failure?.closingStage === 'transport' || failure?.closingStage === 'stream_decision') {
-            throw handoffTransportUnavailable();
+            // The shared seed adapter wraps an untyped root fetch failure for its own caller.
+            const original = error instanceof Error && 'code' in error && error.code === 'target_bootstrap_offline'
+              ? error.cause ?? error : error;
+            throw handoffTransportUnavailable({ stage: failure.closingStage, error: original });
           }
           throw error;
         }
       },
-      release: async () => { try { await tunnel.close(); }
-        catch { logger.warn('[session-handoff] Finite transfer carrier cleanup failed'); } },
+      release,
     };
   } catch (error) {
     signal?.throwIfAborted();
     const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
     if (code !== MACHINE_CARRIER_UNAVAILABLE_CODE && code !== 'transport' && code !== 'transport_timeout' && code !== 'transport_closed' && code !== 'unavailable') throw error;
-    throw handoffTransportUnavailable();
+    throw handoffTransportUnavailable({ stage: 'carrier_open', error });
   }
 }
 

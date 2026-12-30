@@ -5,7 +5,7 @@ import { readSessionMetadataTupleWriterSnapshot, updateSessionMetadataEnvelopeTu
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
-import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectSessionRuntimeFailureCause, SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { reportSessionRunnerFailure } from '@/cli/resolveSessionRunnerFailureExitCode';
 import { SessionActionConfirmationsV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
 import { SessionDetailInvalidResponseError } from '@/session/transport/http/sessionDetailInvalidResponse';
@@ -85,6 +85,21 @@ describe('metadata tuple terminal diagnostics', () => {
         value: { metadata: { name: 'private-title' } } });
       expect(patch).toHaveBeenCalledTimes(disposition === 'committed' ? 2 : 3);
     }
+  });
+
+  it('carries the Home binding refusal to the metadata log and the turn-start cause', async () => {
+    const code = 'session_team_credential_binding_rejected';
+    const reason = 'resource_changed';
+    vi.spyOn(axios, 'patch').mockResolvedValue({ status: 409, data: { code, reason } });
+    const info = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+    const failure: unknown = await updateSessionMetadataEnvelopeTupleWithRetry(await createRequest())
+      .catch((error: unknown) => error);
+
+    expect(failure).toMatchObject({ code, reason, retryable: false });
+    expect(info).toHaveBeenCalledWith('[API] session_metadata_update_failed', expect.objectContaining({ code, reason }));
+    expect(projectSessionRuntimeFailureCause(failure, 'turn_start')).toMatchObject({
+      code, phase: 'turn_start', failureReason: 'permission_denied', providerErrorCode: reason,
+    });
   });
 
   it('logs the real follow-status admission failure with safe owner details once', async () => {
@@ -212,7 +227,6 @@ describe('metadata tuple terminal diagnostics', () => {
       schema,
       schemaIssues: [
         { path: ['sharedMetadata'], code: 'invalid_type' },
-        { path: ['sharedMetadata'], code: 'unrecognized_keys' },
       ],
     });
     const diagnostic = JSON.stringify(info.mock.calls);

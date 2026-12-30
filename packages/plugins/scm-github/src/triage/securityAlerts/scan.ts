@@ -99,9 +99,15 @@ function keepEvidence(previous: TriageSourceScanEvidenceV1 | undefined,
   current: TriageSourceScanEvidenceV1): TriageSourceScanEvidenceV1 | undefined {
   // The bounded native frontier combines the two families, so its newer report
   // retains both failures rather than permanently hiding the second one.
-  if (current.kind === 'partial' && current.reason.startsWith('github-alerts-')) return sticky({ ...current,
-    ...(previous?.kind === 'partial' && previous.failure !== undefined ? { failure: previous.failure } : {}) });
-  return previous ?? sticky(current);
+  const retained = sticky(current);
+  if (previous?.kind !== 'partial' || retained?.kind !== 'partial') return previous ?? retained;
+  const evidence = retained.reason.startsWith('github-alerts-') ? retained : previous;
+  const failure = previous.failure ?? retained.failure;
+  return { ...evidence, ...(failure === undefined ? {} : { failure }) };
+}
+
+function forgeFailureEvidence(failure: Extract<TriageScanResultV1, { kind: 'failed' }>['failure']): TriageSourceScanEvidenceV1 {
+  return { kind: 'partial', reason: `github-forge-${failure.class}`, failure };
 }
 
 /** Reuses the forge scanner and native alert frontiers for legacy rotation or field ordering. */
@@ -156,9 +162,10 @@ export async function scanGithubForgeWithAlerts(input: Readonly<{
     input.signal.throwIfAborted();
     if (result.kind === 'failed') {
       // One failed family must not erase other readable work.
+      const evidence = forgeFailureEvidence(result.failure);
       frontier = { ...frontier, forgeEnded: true, forge: undefined, turn: 'alerts',
-        evidence: keepEvidence(frontier.evidence, { kind: 'partial', reason: `github-forge-${result.failure.class}` }) };
-      result = { kind: 'complete', observations: [], evidence: { kind: 'partial', reason: `github-forge-${result.failure.class}` } };
+        evidence: keepEvidence(frontier.evidence, evidence) };
+      result = { kind: 'complete', observations: [], evidence };
     } else frontier = { ...frontier, forgeEnded: result.kind === 'complete',
       forge: result.kind === 'page' ? result.continuation.token : undefined, turn: 'alerts',
       evidence: keepEvidence(frontier.evidence, result.evidence) };
@@ -213,7 +220,7 @@ async function scanOrderedAlertPage(input: Parameters<typeof scanGithubForgeWith
         : { kind: 'continuation', continuation: { v: 1, token: frontier.forge } });
       input.signal.throwIfAborted();
       if (result.kind === 'failed') frontier = { ...frontier, forgeEnded: true, forge: undefined,
-        evidence: keepEvidence(frontier.evidence, { kind: 'partial', reason: `github-forge-${result.failure.class}` }) };
+        evidence: keepEvidence(frontier.evidence, forgeFailureEvidence(result.failure)) };
       else {
         forgePending.push(...result.observations);
         frontier = { ...frontier, forgeEnded: result.kind === 'complete', forge: result.kind === 'page' ? result.continuation.token : undefined,

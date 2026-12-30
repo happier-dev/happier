@@ -33,8 +33,7 @@ import {
 import { createEnrolledE2eeFixtureAccount, sealSessionGrantEnvelopeFixture } from "@/testkit/accountEncryption";
 import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 import { readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
-import { applySessionDataKeyEnvelopes, readSessionDataKeyEnvelopePage } from "./sessionDataKeyEnvelopeService";
-import { publishAccountEncryptionCurrentnessAfterTx } from "@/app/encryption/accountEncryptionCurrentness";
+import { applySessionDataKeyEnvelopes, publishSessionRecipientReadinessWake, readSessionDataKeyEnvelopePage } from "./sessionDataKeyEnvelopeService";
 import { sealAccountRecipientDataKey } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 
 
@@ -380,8 +379,8 @@ describe("Membership session data-key envelope history (SQLite)", () => {
             expect(readyPage(await readPage(manager.id, subject)).items.map(item => item.sessionId).sort())
                 .toEqual([direct.sessionId, historical.sessionId].sort());
             const previousCursors = new Map((await shareChanges()).map(change => [change.entityId, change.cursor]));
-            await inTx(tx => publishAccountEncryptionCurrentnessAfterTx(tx, target.id));
-            await expect.poll(async () => (await shareChanges()).filter(change =>
+            await publishSessionRecipientReadinessWake(target.id);
+            expect((await shareChanges()).filter(change =>
                 change.cursor > (previousCursors.get(change.entityId) ?? 0),
             ).map(change => change.entityId)).toEqual([direct.sessionId, historical.sessionId].sort());
 

@@ -33,6 +33,7 @@ const SessionEmbeddedTerminalPaneContent = React.memo(function SessionEmbeddedTe
                 testIdPrefix={model.testIdPrefix}
                 nativeSurfaceKey={model.terminalKey}
                 toolbarActionsStart={model.toolbarActionsStart}
+                askSelection={model.askSelection}
             />
             {model.revealMark}
         </View>

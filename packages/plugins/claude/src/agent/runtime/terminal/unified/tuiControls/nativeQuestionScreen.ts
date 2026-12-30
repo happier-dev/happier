@@ -12,7 +12,10 @@ export type ClaudeNativeQuestionPresentation = Readonly<{
   question: string | null;
   multiSelect: boolean;
   advance: Readonly<{ kind: 'next' | 'submit'; focused: boolean }> | null;
-  /** Preview choices have annotations instead of an inline freeform answer. */
+  /** Ordinals of the visible window and the entire choice list, including any freeform row. */
+  firstOptionIndex: number;
+  optionCount: number;
+  /** Index within the visible window, or null when the freeform row is absent or hidden. */
   freeformIndex: number | null;
   notes: 'none' | 'draft' | 'editing';
   options: readonly Readonly<{ label: string; focused: boolean; checked: boolean | null; continuationLines?: readonly string[] }>[];
@@ -25,13 +28,15 @@ type ClaudeNativeQuestionReviewAnswer = Readonly<({ question: string } | { heade
 
 const FOCUS = '[>›❯]';
 const ROW = new RegExp(`^\\s*(${FOCUS})?\\s*(\\d+)\\.(?:\\s+(.+?))?\\s*$`, 'u');
+const FOLDED_ROW = /^\s*[\u2191\u2193](?=\s+\d+\.)/u;
+const HIDDEN_OPTIONS = /^\s*\+([1-9]\d*) more options?$/u;
 const ADVANCE_ROW = new RegExp(`^\\s*(${FOCUS})?\\s+(Next|Submit)$`, 'u');
 const REVIEW_SUBMIT_ROW = new RegExp(`^\\s*${FOCUS}?\\s*1\\. Submit answers$`, 'u');
 const RULE = /^[\s\u2500\u2501]+$/u;
 const HEADER = /^\s*(?:\u2190\s+)?[\u2610\u2612]\s+.+?\s*$/u;
 const HINT = /^Enter to select \u00B7 (?:\u2191\/\u2193 to navigate|Tab\/Arrow keys to navigate)(?: \u00B7 n to add notes)?(?: \u00B7 Tab to switch questions)?(?: \u00B7 ctrl\+g to edit in .+)? \u00B7 Esc to cancel$/u;
 const COMPACT_HEADER = /^\s*Ask(?: \u00B7 | {2,})(\S.*)$/u;
-const COMPACT_HINT = /^\u2191\/\u2193 to navigate \u00B7 (?:\u2190\/\u2192 to switch \u00B7 )?(?:enter to (?:select|confirm)|space to toggle)(?: \u00B7 ctrl\+g to edit in .+)? \u00B7 esc to cancel$/iu;
+const COMPACT_HINT = /^\u2191\/\u2193 to navigate \u00B7 (?:\u2190\/\u2192 to switch \u00B7 )?(?:enter to (?:select|confirm|submit)|space to toggle)(?: \u00B7 ctrl\+g to edit in .+)? \u00B7 esc to cancel$/iu;
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
@@ -147,10 +152,14 @@ export function parseClaudeNativeQuestionScreen(rawText: string): ClaudeNativeQu
   if (!compactFooter && tabs && (tabs.length === 0 || (!multiple && tabs.length !== 1))) return null;
   const body = lines.slice(bodyStart, contentEnd);
   while (compactFooter && body.at(-1)?.trim() === '') body.pop();
+  const hiddenOptions = compactHeader !== undefined && !review ? HIDDEN_OPTIONS.exec(body.at(-1) ?? '') : null;
+  if (hiddenOptions) body.pop();
+  // Scroll indicators can occupy the same column as the focus marker.
+  const readRow = (line: string) => ROW.exec(hiddenOptions ? line.replace(FOLDED_ROW, (marker) => ' '.repeat(marker.length)) : line);
   // Review answers are arbitrary text and may themselves contain numbered controls.
   const first = review
     ? body.reduce((last, line, index) => REVIEW_SUBMIT_ROW.test(line) ? index : last, -1)
-    : body.findIndex((line) => ROW.test(line));
+    : body.findIndex((line) => readRow(line) !== null);
   if (first < 0) return null;
   // A preview is a second column inside the native dialog, not part of an option.
   // Restrict clipping to the choices: the question and footer still span the dialog.
@@ -175,7 +184,8 @@ export function parseClaudeNativeQuestionScreen(rawText: string): ClaudeNativeQu
   let labelColumn = 0;
   let advance: ClaudeNativeQuestionPresentation['advance'] = null;
   let multiSelect = false;
-  let lastNumber = 0;
+  const firstOptionIndex = hiddenOptions ? Number(readRow(body[first]!)?.[2]) - 1 : 0;
+  let lastNumber = firstOptionIndex;
   let optionsEnd = first;
   for (let index = first; index < body.length; index += 1) {
     const line = body[index]!;
@@ -190,7 +200,7 @@ export function parseClaudeNativeQuestionScreen(rawText: string): ClaudeNativeQu
       optionsEnd = index + 1;
       continue;
     }
-    const match = ROW.exec(line);
+    const match = readRow(line);
     const advanceRow = !review && multiSelect ? ADVANCE_ROW.exec(line) : null;
     if (match) {
       if (Number(match[2]) !== lastNumber + 1) return null;
@@ -218,6 +228,9 @@ export function parseClaudeNativeQuestionScreen(rawText: string): ClaudeNativeQu
     }
     optionsEnd = index + 1;
   }
+  const optionCount = options.length + Number(hiddenOptions?.[1] ?? 0);
+  if (firstOptionIndex < 0 || lastNumber > optionCount) return null;
+  const freeformIndex = !review && previewColumn === null && lastNumber === optionCount ? options.length - 1 : null;
   if (options.filter((option) => option.focused).length + Number(advance?.focused ?? false) !== 1) return null;
   const reviewAnswers: ClaudeNativeQuestionReviewAnswer[] = [];
   if (review && (options.length !== 2 || options[0]?.label !== 'Submit answers' || options[1]?.label !== 'Cancel'
@@ -281,13 +294,13 @@ export function parseClaudeNativeQuestionScreen(rawText: string): ClaudeNativeQu
       if (previewColumn !== null && hint.includes(' · ctrl+g to edit in ')) notes = 'editing';
     }
     if (multiSelect && options.some((option) => option.checked === null)) return null;
-    if (previewColumn === null) {
-      const freeform = options.at(-1)!;
+    if (freeformIndex !== null) {
+      const freeform = options[freeformIndex]!;
       const continuation = freeform.continuationLines;
       if (continuation.length > 0) freeform.label = [freeform.label, ...continuation].join('\n');
     }
   }
-  return { kind: review ? 'review' : 'question', tabs, question: review || heading.length === 0 ? null : heading.map((line) => line.trim()).join('\n'), multiSelect, advance, freeformIndex: review || previewColumn !== null ? null : options.length - 1, notes, options, reviewClipped, reviewAnswers };
+  return { kind: review ? 'review' : 'question', tabs, question: review || heading.length === 0 ? null : heading.map((line) => line.trim()).join('\n'), multiSelect, advance, firstOptionIndex, optionCount, freeformIndex, notes, options, reviewClipped, reviewAnswers };
 }
 
 /** One page identity for publication and navigation, independent of selection progress. */
@@ -323,10 +336,14 @@ export function resolveClaudeNativeQuestionScreen(
   }
   const matches = summary.flatMap((question, questionIndex) => {
     const hasFreeformRow = !isClaudeNativePreviewQuestion(questions[questionIndex]!);
+    const folded = presentation.optionCount !== presentation.options.length;
     return (question.selection === 'multiple') === presentation.multiSelect
-      && (presentation.freeformIndex !== null) === hasFreeformRow
-      && presentation.options.length === question.choices.length + Number(hasFreeformRow)
-      && question.choices.every((option, index) => matchesOptionLabel(presentation.options[index]!, option.label))
+      && (folded ? hasFreeformRow : (presentation.freeformIndex !== null) === hasFreeformRow)
+      && presentation.optionCount === question.choices.length + Number(hasFreeformRow)
+      && presentation.options.every((option, visibleIndex) => {
+        const choice = question.choices[presentation.firstOptionIndex + visibleIndex];
+        return !choice || matchesOptionLabel(option, choice.label);
+      })
       // Only the answer operation that identified this page and still sees its own draft
       // can retain its identity after typing scrolls the entire heading out of view.
       && (presentation.question === null && tabs === null

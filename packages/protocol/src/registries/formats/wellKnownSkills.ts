@@ -9,10 +9,10 @@ import { readSkillZipFilesV1, skillFileFromBytesV1 } from '../../prompts/library
 import { readTarGzipEntriesV1 } from '../../archives/tarEntriesV1.js';
 import { computeGitBlobShaV1, type RegistrySkillFileBytesV1 } from '../registryGitTreeV1.js';
 import { RegistryFetchErrorV1 } from '../registryListV1.js';
-import { WellKnownSkillRefV1Schema, type RegistryContentRefV1, type RegistryProvenanceV1, type RegistrySkillItemV1, type WellKnownSkillRefV1 } from '../registryItemsV1.js';
-import { isCatalogWebUrlV1 } from '../../marketplace/marketplaceSourceRegistryV1.js';
+import { WellKnownSkillRefV1Schema, type RegistryProvenanceV1, type RegistrySkillItemV1, type WellKnownSkillRefV1 } from '../registryItemsV1.js';
+import { isCatalogWebUrlV1 } from '../../marketplace/catalogWebUrlV1.js';
 import { deriveRegistrySourceIdV1 } from '../registrySourcesV1.js';
-import type { RegistryFetchContextV1 } from './registryFormatAdapterV1.js';
+import type { RegistryFetchContextV1, RegistryLatestRefV1 } from './registryFormatAdapterV1.js';
 
 const discoverySchema = 'https://schemas.agentskills.io/discovery/0.2.0/schema.json';
 const digestSchema = WellKnownSkillRefV1Schema.shape.digest;
@@ -151,9 +151,9 @@ export async function readWellKnownSkillsV1(ctx: RegistryFetchContextV1, url: st
   return items.filter(item => item !== null);
 }
 
-/** Missing entries are removed; unreadable or unverifiable entries remain unchecked. */
-export async function readWellKnownSkillUpdatesV1(ctx: RegistryFetchContextV1, items: readonly RegistryProvenanceV1[]): Promise<ReadonlyMap<string, RegistryContentRefV1 | 'removed'>> {
-  const result = new Map<string, RegistryContentRefV1 | 'removed'>();
+/** Missing entries are removed; an entry that could not be read keeps its reason. */
+export async function readWellKnownSkillUpdatesV1(ctx: RegistryFetchContextV1, items: readonly RegistryProvenanceV1[]): Promise<ReadonlyMap<string, RegistryLatestRefV1>> {
+  const result = new Map<string, RegistryLatestRefV1>();
   const indexes = new Map<string, Promise<Index | null>>();
   for (const item of items) {
     if (item.ref.kind !== 'wellKnown') continue;
@@ -165,7 +165,10 @@ export async function readWellKnownSkillUpdatesV1(ctx: RegistryFetchContextV1, i
     const entry = index.entries.find(entry => entry.name === item.itemId);
     if (!entry) { if (!index.names.has(item.itemId)) result.set(item.itemId, 'removed'); continue; }
     try { result.set(item.itemId, (await materialize(ctx, index, entry)).item.payload.skill.ref); }
-    catch { ctx.signal?.throwIfAborted(); }
+    catch (error) {
+      ctx.signal?.throwIfAborted();
+      if (error instanceof RegistryFetchErrorV1) result.set(item.itemId, error);
+    }
   }
   return result;
 }

@@ -116,7 +116,7 @@ describe('workspace navigation delivery of shared tab records', () => {
         stored = sharedRecord('account'); version++;
         const readsBefore = reads;
         await act(async () => { await dispatchKvBatchUpdate({ kvUpdate: { changes: [{ key: 'workspace:tabs:v1', value: null, version }] },
-            credentials, shouldContinue: () => true, applyTodoSocketUpdates: async () => {}, invalidateTodosSync: () => {}, log: { log: () => {} } }); });
+            credentials, shouldContinue: () => true }); });
         await vi.waitFor(() => expect(reads).toBe(readsBefore + 1));
         await act(async () => {});
 
@@ -162,6 +162,125 @@ describe('workspace navigation delivery of shared tab records', () => {
         expect(latest().state.groups[latest().state.focusedGroupId].tabIds).toEqual([first, 'other']);
         expect(active()).toBe(first);
         expect(latest().state.tabs[first]).toMatchObject({ target: shown, pinned: true, preview: false });
+    });
+
+    it('applies pointer and keyboard file-tab drops to the mounted Workspace strips', async () => {
+        const { EntityDragDropLayerProvider } = await import('@/components/ui/treeDragDrop/entityDragDropHooks');
+        const { createEntityDragDropRuntime } = await import('@/components/ui/treeDragDrop/entityDragDropRuntime');
+        const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { workspaceLayoutsState } = await import('@/sync/domains/state/filePaneUiState');
+        const { buildWorkspaceFileLink } = await import('@/utils/url/sessionFileDeepLink');
+        const { resolveDestinationRefFromHref } = await import('../destinations/compactAppDestinationCatalog');
+        const { WorkspaceGroupTabs } = await import('./titleBar/WorkspaceGroupTabs');
+        const { serializeWorkspaceLayout, workspaceLayoutScopeKey } = await import('./workspacePersistence');
+        const { createWorkspaceState, reduceWorkspaceState } = await import('./workspaceState');
+        const { projectWorkspaceSharedTabs } = await import('./workspaceSyncedTabs');
+        const home = homes.homeA;
+        const credentials = { token: home.token };
+        const scope = getActiveServerAccountScope()!;
+        const sessionId = 'file-tabs-session';
+        homes.setSessions(home, [homes.session({ id: sessionId })]);
+        const file = (id: string, preview = false) => ({ id, preview, pinned: false,
+            target: resolveDestinationRefFromHref(catalog, buildWorkspaceFileLink({
+                target: { kind: 'session', sessionId, serverId: home.id }, path: `${id}.txt`,
+            }))!,
+        });
+        let layout = createWorkspaceState({ id: 'sessions', target: { kind: 'sessions', params: {} }, pinned: false, preview: false });
+        const left = layout.focusedGroupId;
+        const right = 'group:right';
+        layout = reduceWorkspaceState(layout, { type: 'openTab', groupId: left, tab: file('alpha') });
+        layout = reduceWorkspaceState(layout, { type: 'splitTab', tabId: 'alpha', sourceGroupId: left,
+            targetGroupId: left, newGroupId: right, axis: 'row', placement: 'after', availableSizePx: 1440,
+            minimumFirstSizePx: 420, minimumSecondSizePx: 420 });
+        layout = reduceWorkspaceState(layout, { type: 'openTab', groupId: left, tab: file('charlie') });
+        layout = reduceWorkspaceState(layout, { type: 'openTab', groupId: right, tab: file('delta') });
+        layout = reduceWorkspaceState(layout, { type: 'activateTab', groupId: left, tabId: 'sessions' });
+        workspaceLayoutsState.set(workspaceLayoutScopeKey({ ...scope, windowId: 'main' }), serializeWorkspaceLayout(layout));
+        const record = projectWorkspaceSharedTabs(layout);
+        homes.setResponder(async (input, init) => {
+            if (new URL(String(input)).pathname !== '/v1/kv/bulk') return null;
+            const { keys } = JSON.parse(String(init?.body)) as { keys: string[] };
+            return Response.json({ values: keys.includes('workspace:tabs:v1') ? [{ key: 'workspace:tabs:v1',
+                value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: record }), version: 1 }] : [] });
+        });
+        const runtime = createEntityDragDropRuntime();
+        const safe = (group: string) => group.replace(':', '_');
+        const latest = () => published.at(-1)!;
+        const mount = () => renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <WorkspaceProvider enabled catalog={catalog}>{workspace => <EntityDragDropLayerProvider runtime={runtime} layer={0}>
+                <NavigationConsumer />
+                {Object.values(workspace.state.groups).map(group => <WorkspaceGroupTabs key={group.id} workspace={workspace}
+                    group={group} catalog={catalog} placement="bar" focused={group.id === workspace.state.focusedGroupId} />)}
+            </EntityDragDropLayerProvider>}</WorkspaceProvider>
+        </InjectedAuthProvider>, {
+            createNodeMock: node => {
+                const id = String(node.props.testID ?? '');
+                if (id.startsWith('workspace-tabs-')) return { getBoundingClientRect: () => ({
+                    x: id === `workspace-tabs-${safe(right)}` ? 720 : 0, y: 0, width: 720, height: 40,
+                }) };
+                if (!id.startsWith('document-tab-entity-')) return null;
+                const tabId = id.slice('document-tab-entity-'.length);
+                return { getBoundingClientRect: () => {
+                    const group = Object.values(latest().state.groups).find(item => item.tabIds.includes(tabId));
+                    return { x: (group?.id === right ? 720 : 0) + (group?.tabIds.indexOf(tabId) ?? 0) * 100,
+                        y: 0, width: 96, height: 40 };
+                } };
+            },
+        });
+        const screen = await mount();
+        const shown = (group: string) => screen.findHostByTestId(`workspace-tabs-${safe(group)}`)!.findAll(node =>
+            typeof node.type === 'string' && String(node.props.testID).startsWith('document-tab-entity-'))
+            .map(node => String(node.props.testID).slice('document-tab-entity-'.length));
+        await vi.waitFor(() => {
+            expect(latest()?.active).toBe(true);
+            expect(latest()?.tabSyncStatus).toBe('synced');
+            expect(shown(left)).toEqual(['sessions', 'charlie']);
+            expect(shown(right)).toEqual(['alpha', 'delta']);
+        });
+        const sourceId = (group: string, tab: string) => JSON.stringify(['document-tab', `workspace-tabs:${group}`, tab, 'source']);
+        const pointerDrop = async (group: string, tab: string, x: number, anchor?: string) => {
+            const source = sourceId(group, tab);
+            await act(async () => {
+                const carry = runtime.begin(source, 'pointer');
+                expect(carry).not.toBeNull();
+                carry!.move({ x, y: 20 });
+            });
+            expect(screen.findHostByTestId(anchor ? `document-tab-drop-before-${anchor}` : 'document-tab-drop-slot')).not.toBeNull();
+            await act(async () => { expect(await runtime.release()).toEqual({ status: 'applied' }); });
+        };
+        await pointerDrop(left, 'charlie', 840, 'delta');
+        expect(shown(left)).toEqual(['sessions']);
+        expect(shown(right)).toEqual(['alpha', 'charlie', 'delta']);
+        await pointerDrop(right, 'delta', 740, 'alpha');
+        expect(shown(right)).toEqual(['delta', 'alpha', 'charlie']);
+        await pointerDrop(right, 'delta', 940, 'charlie');
+        expect(shown(right)).toEqual(['alpha', 'delta', 'charlie']);
+        await pointerDrop(right, 'delta', 1260);
+        expect(shown(right)).toEqual(['alpha', 'charlie', 'delta']);
+
+        await act(async () => {
+            const source = sourceId(right, 'delta');
+            const carry = runtime.begin(source, 'keyboard');
+            expect(carry).not.toBeNull();
+            const destination = runtime.getDestinations(source).find(candidate =>
+                candidate.targetId === JSON.stringify(['document-tab', `workspace-tabs:${right}`, 'alpha', 'target']));
+            expect(destination?.admission.status).toBe('allowed');
+            carry!.choose(destination!.targetId, destination!.destination);
+            expect(await carry!.release()).toEqual({ status: 'applied' });
+        });
+        expect(shown(right)).toEqual(['delta', 'alpha', 'charlie']);
+
+        await act(async () => {
+            latest().dispatch({ type: 'setPinned', tabId: 'delta', pinned: true });
+            latest().dispatch({ type: 'openTab', groupId: left, tab: file('preview', true) });
+        });
+        expect(shown(left)).toEqual(['sessions', 'preview']);
+        await pointerDrop(right, 'charlie', 840, 'alpha');
+        expect(shown(right)).toEqual(['delta', 'charlie', 'alpha']);
+        await pointerDrop(left, 'preview', 840, 'charlie');
+        expect(shown(left)).toEqual(['sessions']);
+        expect(shown(right)).toEqual(['delta', 'preview', 'charlie', 'alpha']);
+        expect(latest().state.tabs.preview.preview).toBe(false);
     });
 
     it('keeps the cold Session cockpit through delayed Account tab restore at 390 px', async () => {

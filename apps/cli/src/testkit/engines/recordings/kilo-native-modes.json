@@ -1,0 +1,297 @@
+{
+  "unavailable": [
+    {
+      "update": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "toolu_6rlnklffop",
+        "title": "bash",
+        "kind": "execute",
+        "status": "pending",
+        "locations": [
+          {
+            "path": "/work/r-LkUiJ1/ws"
+          }
+        ],
+        "rawInput": {
+          "cwd": "/work/r-LkUiJ1/ws"
+        }
+      }
+    },
+    {
+      "update": {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "toolu_6rlnklffop",
+        "status": "failed",
+        "kind": "execute",
+        "title": "git log -1 --oneline",
+        "locations": [
+          {
+            "path": "/work/r-LkUiJ1/ws"
+          }
+        ],
+        "rawInput": {
+          "command": "git log -1 --oneline",
+          "description": "look",
+          "cwd": "/work/r-LkUiJ1/ws"
+        },
+        "content": [
+          {
+            "type": "content",
+            "content": {
+              "type": "text",
+              "text": "Model tried to call unavailable tool 'bash'. Available tools: board_post, board_read, glob, grep, plan_exit, question, read, skill, suggest, task, webfetch."
+            }
+          }
+        ],
+        "rawOutput": {
+          "error": "Model tried to call unavailable tool 'bash'. Available tools: board_post, board_read, glob, grep, plan_exit, question, read, skill, suggest, task, webfetch."
+        }
+      }
+    },
+    {
+      "stopReason": "end_turn"
+    }
+  ],
+  "plan": [
+    {
+      "update": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "toolu_re5pqglpis",
+        "title": "bash",
+        "kind": "execute",
+        "status": "pending",
+        "locations": [
+          {
+            "path": "/work/r-i3Gxr1/ws"
+          }
+        ],
+        "rawInput": {
+          "cwd": "/work/r-i3Gxr1/ws"
+        }
+      }
+    },
+    {
+      "update": {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "toolu_re5pqglpis",
+        "status": "completed",
+        "title": "look",
+        "content": [
+          {
+            "type": "content",
+            "content": {
+              "type": "text",
+              "text": "11adb31 hello-commit\n"
+            }
+          }
+        ],
+        "rawOutput": {
+          "output": "11adb31 hello-commit\n",
+          "metadata": {
+            "output": "11adb31 hello-commit\n",
+            "exit": 0,
+            "description": "look",
+            "truncated": false,
+            "approval": {
+              "source": "agent",
+              "agent": "plan",
+              "rule": {
+                "permission": "bash",
+                "pattern": "git log *",
+                "action": "allow"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "stopReason": "end_turn"
+    }
+  ],
+  "ask": [
+    {
+      "update": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "toolu_gi81b6b8ne",
+        "title": "bash",
+        "kind": "execute",
+        "status": "pending",
+        "locations": [
+          {
+            "path": "/work/r-621AMz/ws"
+          }
+        ],
+        "rawInput": {
+          "cwd": "/work/r-621AMz/ws"
+        }
+      }
+    },
+    {
+      "update": {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "toolu_gi81b6b8ne",
+        "status": "completed",
+        "title": "look",
+        "content": [
+          {
+            "type": "content",
+            "content": {
+              "type": "text",
+              "text": "70318ec hello-commit\n"
+            }
+          }
+        ],
+        "rawOutput": {
+          "output": "70318ec hello-commit\n",
+          "metadata": {
+            "output": "70318ec hello-commit\n",
+            "exit": 0,
+            "description": "look",
+            "truncated": false,
+            "approval": {
+              "source": "agent",
+              "agent": "ask",
+              "rule": {
+                "permission": "bash",
+                "pattern": "git log *",
+                "action": "allow"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "stopReason": "end_turn"
+    }
+  ],
+  "planWrite": [
+    {
+      "update": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "toolu_5ygr1izios",
+        "title": "bash",
+        "kind": "execute",
+        "status": "pending",
+        "locations": [
+          {
+            "path": "/work/r-rH5XD4/ws"
+          }
+        ],
+        "rawInput": {
+          "cwd": "/work/r-rH5XD4/ws"
+        }
+      }
+    },
+    {
+      "update": {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "toolu_5ygr1izios",
+        "status": "failed",
+        "kind": "execute",
+        "title": "touch made.txt",
+        "locations": [
+          {
+            "path": "/work/r-rH5XD4/ws"
+          }
+        ],
+        "rawInput": {
+          "command": "touch made.txt",
+          "description": "look",
+          "cwd": "/work/r-rH5XD4/ws"
+        },
+        "content": [
+          {
+            "type": "content",
+            "content": {
+              "type": "text",
+              "text": "The user has specified a rule which prevents you from using this specific tool call. Here are some of the relevant rules [{\"permission\":\"*\",\"action\":\"allow\",\"pattern\":\"*\"},{\"permission\":\"bash\",\"pattern\":\"touch *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"mkdir *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"cp *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"mv *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tsc *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tsgo *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tar *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"unzip *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gzip *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gunzip *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"action\":\"ask\",\"pattern\":\"*\"},{\"permission\":\"*\",\"action\":\"ask\",\"pattern\":\"*\"},{\"permission\":\"*\",\"action\":\"deny\",\"pattern\":\"*\"},{\"permission\":\"bash\",\"pattern\":\"*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"cat *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"head *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tail *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"less *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"ls *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tree *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"pwd *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"echo *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"wc *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"which *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"type *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"file *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"diff *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"du *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"df *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"date *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"uname *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"whoami *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"printenv *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"man *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"grep *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"rg *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"ag *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"sort *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"uniq *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"cut *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tr *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"jq *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git *\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"git log *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git show *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git diff *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git status *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git blame *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git rev-parse *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git rev-list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git ls-files *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git ls-tree *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git ls-remote *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git shortlog *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git describe *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git cat-file *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git name-rev *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git stash list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git tag -l *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git branch --list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git branch -a *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git branch -r *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git remote -v *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"cat *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"head *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"tail *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"less *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"diff *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"sort *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"uniq *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"cut *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"jq *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * .env\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * .env *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * .env.*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * .env.* *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * *.env\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * *.env.*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * */.env *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * */.env.* *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * .env\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * .env *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * .env.*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * .env.* *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * *.env\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * *.env.*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * */.env *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * */.env.* *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * .env\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * .env *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * .env.*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * .env.* *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * *.env\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * *.env.*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * */.env *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * */.env.* *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"tr *<*.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"git show *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"git cat-file *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"git diff *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"git log *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"git blame *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"cat .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"head .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tail .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"less .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"diff .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"sort .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"uniq .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"cut .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"jq .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"grep .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"rg .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"ag .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"gh pr view *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh pr list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh pr status *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh pr diff *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh pr checks *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh issue view *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh issue list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh issue status *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh repo view *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh run list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh run view *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh release list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh release view *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh search *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"*\\n*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*<(*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*|*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*;*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*&*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*$(*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*`*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*>*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"sort -o *\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"sort * -o *\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"sort *--output*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"sort *--compress-program*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"sort *--files0-from*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"rg *--pre *\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"rg *--pre=*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"rg *--hostname-bin*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"ag *--pager*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"man *-P*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"man *--pager*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"man *-H*\",\"action\":\"deny\"}]"
+            }
+          }
+        ],
+        "rawOutput": {
+          "error": "The user has specified a rule which prevents you from using this specific tool call. Here are some of the relevant rules [{\"permission\":\"*\",\"action\":\"allow\",\"pattern\":\"*\"},{\"permission\":\"bash\",\"pattern\":\"touch *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"mkdir *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"cp *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"mv *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tsc *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tsgo *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tar *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"unzip *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gzip *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gunzip *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"action\":\"ask\",\"pattern\":\"*\"},{\"permission\":\"*\",\"action\":\"ask\",\"pattern\":\"*\"},{\"permission\":\"*\",\"action\":\"deny\",\"pattern\":\"*\"},{\"permission\":\"bash\",\"pattern\":\"*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"cat *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"head *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tail *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"less *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"ls *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tree *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"pwd *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"echo *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"wc *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"which *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"type *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"file *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"diff *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"du *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"df *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"date *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"uname *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"whoami *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"printenv *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"man *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"grep *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"rg *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"ag *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"sort *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"uniq *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"cut *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tr *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"jq *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git *\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"git log *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git show *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git diff *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git status *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git blame *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git rev-parse *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git rev-list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git ls-files *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git ls-tree *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git ls-remote *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git shortlog *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git describe *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git cat-file *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git name-rev *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git stash list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git tag -l *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git branch --list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git branch -a *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git branch -r *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git remote -v *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"cat *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"head *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"tail *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"less *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"diff *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"sort *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"uniq *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"cut *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"jq *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * .env\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * .env *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * .env.*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * .env.* *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * *.env\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * *.env.*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * */.env *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * */.env.* *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * .env\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * .env *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * .env.*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * .env.* *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * *.env\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * *.env.*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * */.env *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * */.env.* *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * .env\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * .env *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * .env.*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * .env.* *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * *.env\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * *.env.*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * */.env *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * */.env.* *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"tr *<*.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"git show *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"git cat-file *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"git diff *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"git log *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"git blame *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"cat .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"head .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tail .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"less .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"diff .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"sort .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"uniq .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"cut .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"jq .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"grep .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"rg .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"ag .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"gh pr view *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh pr list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh pr status *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh pr diff *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh pr checks *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh issue view *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh issue list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh issue status *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh repo view *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh run list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh run view *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh release list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh release view *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh search *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"*\\n*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*<(*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*|*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*;*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*&*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*$(*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*`*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*>*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"sort -o *\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"sort * -o *\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"sort *--output*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"sort *--compress-program*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"sort *--files0-from*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"rg *--pre *\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"rg *--pre=*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"rg *--hostname-bin*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"ag *--pager*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"man *-P*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"man *--pager*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"man *-H*\",\"action\":\"deny\"}]",
+          "metadata": {
+            "approval": {
+              "source": "agent",
+              "agent": "plan",
+              "rule": {
+                "permission": "bash",
+                "pattern": "touch made.txt",
+                "action": "deny"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "stopReason": "end_turn"
+    }
+  ],
+  "askWrite": [
+    {
+      "update": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "toolu_tssvob303s",
+        "title": "bash",
+        "kind": "execute",
+        "status": "pending",
+        "locations": [
+          {
+            "path": "/work/r-G8v7sf/ws"
+          }
+        ],
+        "rawInput": {
+          "cwd": "/work/r-G8v7sf/ws"
+        }
+      }
+    },
+    {
+      "update": {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "toolu_tssvob303s",
+        "status": "failed",
+        "kind": "execute",
+        "title": "touch made.txt",
+        "locations": [
+          {
+            "path": "/work/r-G8v7sf/ws"
+          }
+        ],
+        "rawInput": {
+          "command": "touch made.txt",
+          "description": "look",
+          "cwd": "/work/r-G8v7sf/ws"
+        },
+        "content": [
+          {
+            "type": "content",
+            "content": {
+              "type": "text",
+              "text": "The user has specified a rule which prevents you from using this specific tool call. Here are some of the relevant rules [{\"permission\":\"*\",\"action\":\"allow\",\"pattern\":\"*\"},{\"permission\":\"bash\",\"pattern\":\"touch *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"mkdir *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"cp *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"mv *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tsc *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tsgo *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tar *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"unzip *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gzip *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gunzip *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"action\":\"ask\",\"pattern\":\"*\"},{\"permission\":\"*\",\"action\":\"ask\",\"pattern\":\"*\"},{\"permission\":\"*\",\"action\":\"deny\",\"pattern\":\"*\"},{\"permission\":\"bash\",\"pattern\":\"*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"cat *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"head *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tail *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"less *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"ls *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tree *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"pwd *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"echo *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"wc *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"which *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"type *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"file *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"diff *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"du *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"df *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"date *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"uname *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"whoami *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"printenv *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"man *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"grep *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"rg *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"ag *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"sort *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"uniq *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"cut *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tr *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"jq *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git *\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"git log *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git show *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git diff *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git status *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git blame *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git rev-parse *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git rev-list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git ls-files *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git ls-tree *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git ls-remote *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git shortlog *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git describe *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git cat-file *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git name-rev *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git stash list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git tag -l *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git branch --list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git branch -a *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git branch -r *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git remote -v *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"cat *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"head *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"tail *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"less *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"diff *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"sort *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"uniq *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"cut *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"jq *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * .env\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * .env *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * .env.*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * .env.* *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * *.env\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * *.env.*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * */.env *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * */.env.* *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * .env\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * .env *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * .env.*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * .env.* *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * *.env\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * *.env.*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * */.env *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * */.env.* *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * .env\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * .env *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * .env.*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * .env.* *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * *.env\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * *.env.*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * */.env *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * */.env.* *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"tr *<*.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"git show *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"git cat-file *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"git diff *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"git log *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"git blame *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"cat .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"head .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tail .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"less .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"diff .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"sort .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"uniq .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"cut .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"jq .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"grep .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"rg .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"ag .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"gh pr view *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh pr list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh pr status *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh pr diff *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh pr checks *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh issue view *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh issue list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh issue status *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh repo view *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh run list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh run view *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh release list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh release view *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh search *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"*\\n*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*<(*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*|*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*;*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*&*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*$(*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*`*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*>*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"sort -o *\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"sort * -o *\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"sort *--output*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"sort *--compress-program*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"sort *--files0-from*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"rg *--pre *\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"rg *--pre=*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"rg *--hostname-bin*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"ag *--pager*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"man *-P*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"man *--pager*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"man *-H*\",\"action\":\"deny\"}]"
+            }
+          }
+        ],
+        "rawOutput": {
+          "error": "The user has specified a rule which prevents you from using this specific tool call. Here are some of the relevant rules [{\"permission\":\"*\",\"action\":\"allow\",\"pattern\":\"*\"},{\"permission\":\"bash\",\"pattern\":\"touch *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"mkdir *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"cp *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"mv *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tsc *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tsgo *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tar *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"unzip *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gzip *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gunzip *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"action\":\"ask\",\"pattern\":\"*\"},{\"permission\":\"*\",\"action\":\"ask\",\"pattern\":\"*\"},{\"permission\":\"*\",\"action\":\"deny\",\"pattern\":\"*\"},{\"permission\":\"bash\",\"pattern\":\"*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"cat *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"head *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tail *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"less *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"ls *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tree *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"pwd *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"echo *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"wc *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"which *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"type *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"file *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"diff *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"du *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"df *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"date *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"uname *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"whoami *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"printenv *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"man *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"grep *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"rg *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"ag *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"sort *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"uniq *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"cut *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tr *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"jq *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git *\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"git log *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git show *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git diff *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git status *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git blame *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git rev-parse *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git rev-list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git ls-files *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git ls-tree *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git ls-remote *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git shortlog *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git describe *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git cat-file *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git name-rev *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git stash list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git tag -l *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git branch --list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git branch -a *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git branch -r *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"git remote -v *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"cat *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"head *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"tail *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"less *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"diff *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"sort *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"uniq *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"cut *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"jq *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * .env\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * .env *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * .env.*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * .env.* *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * *.env\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * *.env.*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * */.env *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"grep * */.env.* *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * .env\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * .env *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * .env.*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * .env.* *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * *.env\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * *.env.*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * */.env *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"rg * */.env.* *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * .env\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * .env *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * .env.*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * .env.* *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * *.env\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * *.env.*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * */.env *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"ag * */.env.* *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"tr *<*.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"git show *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"git cat-file *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"git diff *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"git log *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"git blame *.env*\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"cat .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"head .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"tail .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"less .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"diff .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"sort .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"uniq .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"cut .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"jq .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"grep .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"rg .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"ag .env.example\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh *\",\"action\":\"ask\"},{\"permission\":\"bash\",\"pattern\":\"gh pr view *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh pr list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh pr status *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh pr diff *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh pr checks *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh issue view *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh issue list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh issue status *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh repo view *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh run list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh run view *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh release list *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh release view *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"gh search *\",\"action\":\"allow\"},{\"permission\":\"bash\",\"pattern\":\"*\\n*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*<(*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*|*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*;*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*&*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*$(*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*`*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"*>*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"sort -o *\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"sort * -o *\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"sort *--output*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"sort *--compress-program*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"sort *--files0-from*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"rg *--pre *\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"rg *--pre=*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"rg *--hostname-bin*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"ag *--pager*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"man *-P*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"man *--pager*\",\"action\":\"deny\"},{\"permission\":\"bash\",\"pattern\":\"man *-H*\",\"action\":\"deny\"}]",
+          "metadata": {
+            "approval": {
+              "source": "agent",
+              "agent": "ask",
+              "rule": {
+                "permission": "bash",
+                "pattern": "touch made.txt",
+                "action": "deny"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "stopReason": "end_turn"
+    }
+  ]
+}

@@ -366,6 +366,7 @@ export async function getQualifiedConnectedAccountQuotaV4(
   ref: QualifiedConnectedAccountRef,
   opts?: Readonly<{
     expectedActiveServer?: ExpectedActiveServerFetchBasis;
+    request?: ServerFetch;
   }>,
 ): Promise<z.infer<typeof QualifiedConnectedAccountQuotaResponseV4Schema> | null> {
   try {
@@ -377,6 +378,7 @@ export async function getQualifiedConnectedAccountQuotaV4(
         ref,
       )}`,
       requestPurpose: 'connected-accounts:quota-qualification',
+      ...(opts?.request ? { request: opts.request } : {}),
       parse: (value) =>
         QualifiedConnectedAccountQuotaResponseV4Schema.parse(value),
       ...(opts?.expectedActiveServer

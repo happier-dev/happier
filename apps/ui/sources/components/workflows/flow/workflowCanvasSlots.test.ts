@@ -34,13 +34,13 @@ const definition = createWorkflowDefinitionFixture({
     },
     wait('post'),
   ],
-} as never);
+});
 const projection = projectWorkflowFlow(definition);
 
 describe('canvas slots', () => {
   it('places a connection after the block above it, before the block below it, or into its empty container', () => {
     const slot = (parentNodeId: string | null, index: number) =>
-      resolveWorkflowCanvasSlot(definition, projection, {
+      resolveWorkflowCanvasSlot({ ...definition, name: 'Canvas slots' }, projection, {
         parentNodeId,
         index,
         count: 0,

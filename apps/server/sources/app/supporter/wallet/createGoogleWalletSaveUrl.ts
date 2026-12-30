@@ -1,12 +1,10 @@
 import { createHash, createPrivateKey, createSign } from "node:crypto";
 
-import { encodeBase64 } from "privacy-kit";
-
 import type { WalletCard } from "./readWalletCard";
 import type { GoogleWalletConfig } from "./walletConfig";
 
 function jwtSegment(value: object): string {
-    return encodeBase64(Buffer.from(JSON.stringify(value)), "base64url");
+    return Buffer.from(JSON.stringify(value)).toString("base64url");
 }
 
 function localized(value: string) {
@@ -43,5 +41,5 @@ export function createGoogleWalletSaveUrl(card: WalletCard, config: GoogleWallet
     if (key.asymmetricKeyType !== "rsa") throw new Error("Google Wallet requires an RSA private key");
     const input = `${header}.${claims}`;
     const signature = createSign("RSA-SHA256").update(input).sign(key);
-    return `https://pay.google.com/gp/v/save/${input}.${encodeBase64(signature, "base64url")}`;
+    return `https://pay.google.com/gp/v/save/${input}.${signature.toString("base64url")}`;
 }

@@ -1,5 +1,5 @@
 import { staticCommandDescriptors } from './commandDescriptors';
-import { ensureWindowsUtf8CodePage } from '@/utils/platform/windows/ensureWindowsUtf8CodePage';
+import { isReleasedRegistryAgentCommand } from './releasedRegistryAgentCommand';
 import { installConsoleWriteErrorGuards, shouldInstallConsoleWriteErrorGuards } from '@/utils/writeConsoleBestEffort';
 import { takeCliApiTokenEnvironmentFrom } from '@/auth/cliApiTokenEnvironmentCore';
 import { argvBeforeOptionTerminator, isFamilyHelpRequest } from './processArgs';
@@ -59,7 +59,6 @@ async function prepareBundledAgentHelp(
 }
 
 function prepareHelpTerminalEnvironment(): void {
-  ensureWindowsUtf8CodePage();
   if (shouldInstallConsoleWriteErrorGuards({ processVersions: process.versions })) installConsoleWriteErrorGuards();
   takeCliApiTokenEnvironmentFrom(process.env);
 }
@@ -107,7 +106,7 @@ export async function tryPrintFamilyHelp(args: readonly string[]): Promise<boole
       agentHelp = await prepareBundledAgentHelp(args, happyHomeDir, declarations);
     } else {
       pluginHelp = await (await import('./pluginCommandHelp')).resolveReadOnlyPluginCommandHelp(args, happyHomeDir, declarations);
-      if (pluginHelp === null && !descriptor) {
+      if (pluginHelp === null && !descriptor && !isReleasedRegistryAgentCommand(root)) {
         agentHelp = await prepareBundledAgentHelp(args, happyHomeDir, declarations, { allowDefaultAgentFallback: true });
       }
     }

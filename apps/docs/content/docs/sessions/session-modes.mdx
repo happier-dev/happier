@@ -103,7 +103,20 @@ Common choices are:
 - **Request changes**
 - provider-specific approval variants
 
-## Claude plan mode
+## Claude modes
+
+In 0.3 development builds, Claude’s **Mode** picker offers **Build**, **Plan**
+and **Ask first**. **Ask first** uses Claude Code’s native `default` mode for
+approvals, including when you resume a Session. Happier also caps wider
+Permissions at Default while **Ask first** is active. **Build** uses the
+mode mapped from **Permissions**. Workspace write restrictions apply in every
+Mode. For Claude SDK sessions, **Allow all edits for this session** covers
+ordinary edits in the working folder across reopenings of the same Session.
+Protected files and paths outside the folder still prompt. Claude terminal
+edit prompts are answered individually. Choose **Ask first** again to restore
+ordinary edit prompts.
+
+### Claude plan mode
 
 Claude’s plan flow is the main provider-specific case today.
 

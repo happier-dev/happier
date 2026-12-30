@@ -9,15 +9,17 @@ import type { VoiceConversationInUseVoice } from '@happier-dev/protocol/actions/
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { resolveSessionVoicePreference } from '@/voice/settings/resolveSessionVoicePreference';
 
+import { storage } from '@/sync/domains/state/storage';
+import { resolveLocalVoiceRecognitionLanguage } from '@/voice/local/localVoiceSettings';
 import { runtimeFetch } from '@/utils/system/runtimeFetch';
 import { guessAudioMimeType } from '@/voice/input/guessAudioMimeType';
 import { playAudioBytesWithStopper } from '@/voice/output/playAudioBytesWithStopper';
 import type { VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 import { bundledSpeechDaemonClient } from '@/voice/credentials/bundledSpeechClient';
-import { createVoicePlaybackController, type VoicePlaybackStopperRegistrar } from '@/voice/runtime/playback/VoicePlaybackController';
+import { createVoicePlaybackController, registerNestedPlayback, type VoicePlaybackStopperRegistrar } from '@/voice/runtime/playback/VoicePlaybackController';
 
 type BundledSpeechClient = Pick<typeof bundledSpeechDaemonClient, 'transcribe' | 'synthesize'>
-  & Partial<Pick<typeof bundledSpeechDaemonClient, 'fetchCatalog'>>;
+  & Partial<Pick<typeof bundledSpeechDaemonClient, 'fetchCatalog' | 'bindOperation'>>;
 
 export type BundledSpeechPreparation = Readonly<{
   targetSessionAddress: SessionAddress | null;
@@ -79,6 +81,7 @@ export function createBundledSpeechRuntime(input: Readonly<{
     ttsProviderIds: () => ttsIds,
     async transcribeRecordedAudio(providerId: string, params: Readonly<{
       uri: string;
+      webBlob?: Blob | null;
       providerConfig: unknown;
       capturePurpose?: 'conversation' | 'dictation';
       /** Daemon the originating capture attempt was admitted against. */
@@ -86,13 +89,21 @@ export function createBundledSpeechRuntime(input: Readonly<{
       signal?: AbortSignal | null;
     }>): Promise<string | null> {
       const { contribution, declaration, settings } = readDescriptor(providerId, 'stt');
-      const config = settings.parseStoredConfig(params.providerConfig);
+      const client = getClient();
+      const placement = client.bindOperation?.(contribution, params.originMachineId);
+      const config = placement?.kind === 'app' ? placement.config : settings.parseStoredConfig(params.providerConfig);
       if (!config || !isVoiceProviderSettingsJsonObject(config)) {
         throw createRuntimeError('provider_settings_invalid');
       }
       let correspondence: ReturnType<typeof resolveVoiceSpeechSettingsCorrespondence>;
       try {
-        correspondence = resolveVoiceSpeechSettingsCorrespondence({ contribution: declaration, settings: config });
+        correspondence = resolveVoiceSpeechSettingsCorrespondence({
+          contribution: declaration,
+          settings: config,
+          ...(placement?.kind === 'app' ? {
+            recognitionLanguage: resolveLocalVoiceRecognitionLanguage(storage.getState().settings, params.capturePurpose),
+          } : {}),
+        });
       } catch {
         throw createRuntimeError('provider_settings_invalid');
       }
@@ -101,22 +112,23 @@ export function createBundledSpeechRuntime(input: Readonly<{
       let source: { kind: 'native'; uri: string } | { kind: 'memory'; bytes: Uint8Array };
       let mimeType: ReturnType<typeof normalizeMimeType>;
       if ((input.platformOs ?? Platform.OS) === 'web' && params.uri.startsWith('blob:')) {
-        const blob = await (input.fetchImpl ?? runtimeFetch)(params.uri).then((response) => response.blob());
+        const blob = params.webBlob ?? await (await (input.fetchImpl ?? runtimeFetch)(params.uri)).blob();
         mimeType = normalizeMimeType(blob.type || 'audio/webm');
         source = { kind: 'memory', bytes: new Uint8Array(await blob.arrayBuffer()) };
       } else {
         mimeType = normalizeMimeType(guessAudioMimeType(params.uri));
         source = { kind: 'native', uri: params.uri };
       }
-      const text = await getClient().transcribe({
+      const text = await client.transcribe({
         entry: contribution,
         source,
         mimeType,
         fileName: `recording.${mimeType === 'audio/wav' ? 'wav' : mimeType.split('/')[1]}`,
+        correspondence,
         originMachineId: params.originMachineId ?? null,
         ...(params.capturePurpose ? { capturePurpose: params.capturePurpose } : {}),
         signal: params.signal,
-      });
+      }, placement);
       return text.trim() || null;
     },
     async speak(providerId: string, params: Readonly<{
@@ -129,45 +141,18 @@ export function createBundledSpeechRuntime(input: Readonly<{
       originMachineId?: string | null;
       registerPlaybackStopper: VoicePlaybackStopperRegistrar;
       onPlaybackStarted?: () => void;
+      onPlaybackCancelled?: () => void;
       signal?: AbortSignal | null;
     }>): Promise<void> {
       const { contribution, declaration, settings } = readDescriptor(providerId, 'tts');
-      let config = settings.parseStoredConfig(params.providerConfig);
+      const client = getClient();
+      if (params.signal?.aborted || params.preparation?.isCurrent() === false) return;
+      const placement = client.bindOperation?.(contribution, params.originMachineId);
+      let config = placement?.kind === 'app' ? placement.config : settings.parseStoredConfig(params.providerConfig);
       if (!config || !isVoiceProviderSettingsJsonObject(config)) {
         throw createRuntimeError('provider_settings_invalid');
       }
-      let catalog: readonly Readonly<{ id: string; name: string }>[] | null = null;
-      if (params.preparation) {
-        if (!params.preparation.isCurrent() || params.signal?.aborted) return;
-        if (readSessionVoiceSettingFieldV1(declaration)) {
-          try { catalog = await getClient().fetchCatalog?.(contribution, 'voices', params.signal, params.originMachineId) ?? null; }
-          catch (error) { if (params.signal?.aborted) throw error; }
-        }
-        if (!params.preparation.isCurrent() || params.signal?.aborted) return;
-        const resolved = resolveSessionVoicePreference({ providerContributionId: providerId,
-          declaration, providerConfig: config, preference: params.preparation.preference, catalog });
-        if (resolved.kind === 'unavailable') throw createRuntimeError('provider_settings_invalid');
-        config = resolved.providerConfig;
-      }
-      if (!isVoiceProviderSettingsJsonObject(config)) throw createRuntimeError('provider_settings_invalid');
-      let correspondence: ReturnType<typeof resolveVoiceSpeechSettingsCorrespondence>;
-      try {
-        correspondence = resolveVoiceSpeechSettingsCorrespondence({ contribution: declaration, settings: config });
-      } catch {
-        throw createRuntimeError('provider_settings_invalid');
-      }
-      if (!correspondence.synthesize) throw createRuntimeError('provider_settings_invalid');
-      const batches = batchSpeechTextForSynthesis(params.text, resolveVoiceSpeechSynthesisInputLimits({
-        contribution: declaration, settings: config,
-      }), { readAloudChunkChars: params.readAloudChunkChars });
       const abortController = new AbortController();
-      const synthesize = (text: string) => getClient().synthesize({
-        entry: contribution,
-        input: text,
-        originMachineId: params.originMachineId,
-        ...(params.preparation?.preference ? { voicePreference: params.preparation.preference } : {}),
-        signal: abortController.signal,
-      });
       const playback = createVoicePlaybackController();
       const registerPlaybackOnly = playback.registerStopper.captureAttempt?.() ?? playback.registerStopper;
       const stop = () => {
@@ -180,8 +165,47 @@ export function createBundledSpeechRuntime(input: Readonly<{
 
       let clearStopper = () => {};
       try {
-        clearStopper = params.registerPlaybackStopper(stop);
+        clearStopper = registerNestedPlayback(params.registerPlaybackStopper, playback, stop);
         if (abortController.signal.aborted) return;
+        const voiceField = params.preparation ? readSessionVoiceSettingFieldV1(declaration) : null;
+        let catalog: readonly Readonly<{ id: string; name: string }>[] | null = null;
+        if (params.preparation) {
+          if (!params.preparation.isCurrent()) return;
+          if (voiceField) {
+            try { catalog = await client.fetchCatalog?.(contribution, 'voices', abortController.signal, params.originMachineId, placement) ?? null; }
+            catch { if (abortController.signal.aborted) return; }
+          }
+          if (!params.preparation.isCurrent() || abortController.signal.aborted) return;
+          const resolved = resolveSessionVoicePreference({ providerContributionId: providerId,
+            declaration, providerConfig: config, preference: params.preparation.preference, catalog });
+          if (resolved.kind === 'unavailable') throw createRuntimeError('provider_settings_invalid');
+          config = resolved.providerConfig;
+        }
+        if (!isVoiceProviderSettingsJsonObject(config)) throw createRuntimeError('provider_settings_invalid');
+        let correspondence: ReturnType<typeof resolveVoiceSpeechSettingsCorrespondence>;
+        try {
+          correspondence = resolveVoiceSpeechSettingsCorrespondence({ contribution: declaration, settings: config });
+        } catch {
+          throw createRuntimeError('provider_settings_invalid');
+        }
+        if (!correspondence.synthesize) throw createRuntimeError('provider_settings_invalid');
+        const appliedVoice = voiceField ? {
+          providerContributionId: providerId,
+          settingFieldPath: voiceField.path,
+          value: correspondence.synthesize.voiceName,
+        } : null;
+        const batches = batchSpeechTextForSynthesis(params.text, resolveVoiceSpeechSynthesisInputLimits({
+          contribution: declaration, settings: config,
+        }), { readAloudChunkChars: params.readAloudChunkChars });
+        const synthesize = (text: string) => client.synthesize({
+          entry: contribution,
+          input: text,
+          correspondence,
+          appliedVoice,
+          originMachineId: params.originMachineId,
+          ...(params.preparation?.preference ? { voicePreference: params.preparation.preference } : {}),
+          signal: abortController.signal,
+        }, placement);
         let playbackStarted = false;
         let nextAudio: ReturnType<typeof synthesize> | undefined;
         for (const [index, text] of batches.entries()) {
@@ -202,6 +226,10 @@ export function createBundledSpeechRuntime(input: Readonly<{
             ) as ArrayBuffer,
             format: result.mimeType === 'audio/wav' ? 'wav' : 'mp3',
             registerPlaybackStopper: registerPlaybackOnly,
+            onPlaybackCancelled: () => {
+              stop();
+              params.onPlaybackCancelled?.();
+            },
             onPlaybackStarted: () => {
               if (playbackStarted || abortController.signal.aborted || params.preparation?.isCurrent() === false) return;
               playbackStarted = true;

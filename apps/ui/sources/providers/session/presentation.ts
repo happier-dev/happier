@@ -1,7 +1,7 @@
 import type { ProviderErrorV1} from '@happier-dev/protocol/providers/errors';
 import type { SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import type { DaemonProviderBindingStatusResponseV1 } from '@happier-dev/protocol/rpc';
-import { presentProviderConnectionIdentity } from '@/providers/connection/presentation';
+import { presentProviderConnectionSnapshotSourceLabel } from '@/providers/connection/presentation';
 import { presentProviderError, type ProviderErrorPresentation } from '@/providers/connection/errorPresentation';
 
 export type SessionProviderBindingBanner = Readonly<{
@@ -22,9 +22,7 @@ export function presentSessionProviderBinding(input: Readonly<{
     banner: SessionProviderBindingBanner | null;
 }> {
     const snapshot = input.binding.displaySnapshot;
-    const launchLabel = presentProviderConnectionIdentity({ providerName: snapshot.providerName,
-        displayName: snapshot.connectionName, role: snapshot.connectionRole,
-        displayNameMode: snapshot.connectionDisplayNameMode }).sourceLabel;
+    const launchLabel = presentProviderConnectionSnapshotSourceLabel(snapshot);
     const common = { providerName: snapshot.providerName, connectionName: snapshot.connectionName };
     const error = input.error ?? (input.status && 'error' in input.status && input.status.error.action === 'retry'
         ? input.status.error : null);

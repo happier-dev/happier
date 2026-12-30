@@ -263,10 +263,16 @@ describe('execution Run runtime auth refresh HTTP authority', () => {
         const first = h.post(firstRequest);
         await entered;
         const second = h.post(secondRequest);
-        settle(oauthResponse('concurrent-access'));
+        const staleReplay = { ...firstRequest, expectedCredentialRevision: h.thirdRevision };
+        try {
+            expect((await h.post(staleReplay)).json()).toMatchObject({ ok: true, result: { status: 'unavailable' } });
+        } finally {
+            settle(oauthResponse('concurrent-access'));
+        }
         const [firstReply, secondReply] = await Promise.all([first, second]);
         expect(firstReply.json()).toMatchObject({ result: { status: 'refreshed' } });
         expect(secondReply.json()).toEqual(firstReply.json());
+        expect((await h.post(staleReplay)).json()).toMatchObject({ ok: true, result: { status: 'unavailable' } });
         expect((await h.post(firstRequest)).json()).toEqual(firstReply.json());
         expect((await h.post(secondRequest)).json()).toEqual(secondReply.json());
         expect(fetch).toHaveBeenCalledTimes(1);
@@ -274,7 +280,7 @@ describe('execution Run runtime auth refresh HTTP authority', () => {
             .toMatchObject({ tokens: { access_token: 'concurrent-access', refresh_token: '' } });
     });
 
-    it('renews again under the same attempt once a passing failure is over', async () => {
+    it.each(['same', 'new'] as const)('renews again under a %s attempt ID once a passing failure is over', async retry => {
         const fetch = vi.fn()
             .mockResolvedValueOnce(new Response('{}', { status: 503, headers: { 'content-type': 'application/json' } }))
             .mockResolvedValueOnce(oauthResponse('after-failure-access'));
@@ -282,8 +288,9 @@ describe('execution Run runtime auth refresh HTTP authority', () => {
         await h.activate();
         expect((await h.post()).json()).toMatchObject({ ok: true, result: { status: 'failed',
             reason: 'connected_service_credential_refresh_unavailable' } });
-        // An Agent keeps one attempt until it succeeds.
-        expect((await h.post()).json()).toMatchObject({ ok: true, result: { status: 'refreshed',
+        const retryRequest = retry === 'same' ? h.request
+            : { ...h.request, refreshAttemptId: h.request.refreshAttemptId + '-retry' };
+        expect((await h.post(retryRequest)).json()).toMatchObject({ ok: true, result: { status: 'refreshed',
             result: { accessToken: 'after-failure-access' } } });
         expect(fetch).toHaveBeenCalledTimes(2);
     });

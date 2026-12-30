@@ -1,5 +1,5 @@
 import { inventoryDeploymentBackupsV1, runDeploymentBackupV1, verifyDeploymentBackupV1,
-    pruneDeploymentBackupsV1, testDeploymentBackupDestinationV1,
+    pruneDeploymentBackupsV1, readDeploymentBackupPruneNoopV1, testDeploymentBackupDestinationV1,
     type DeploymentBackupRunInputV1, type ResticAccessV1 } from '@happier-dev/deployments';
 import type { DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentBackupActionResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
@@ -15,6 +15,14 @@ export type AdmittedBackupExecutionForHost = Readonly<{
     execute(): Promise<DeploymentBackupActionResultV1>;
 }>;
 
+export function readOwnServerBackupPruneNoopForHost(request: OwnServerBackupRequestForHost,
+    configuration: DeploymentBackupConfigurationV1): DeploymentBackupActionResultV1 | undefined {
+    if (request.actionId !== 'deployments.backups.prune') return undefined;
+    const { environmentId } = request.input;
+    const noop = readDeploymentBackupPruneNoopV1({ environmentId, configuration, verification: request.verification });
+    return noop && { kind: 'noop', environmentId, configRevision: configuration.configRevision, forgottenSnapshotIds: [] };
+}
+
 /** Shared backup action dispatch for both full native backup runs and lightweight repository-only ops. */
 export async function executeOwnServerBackupOperationForHost(
     request: OwnServerBackupRequestForHost,
@@ -22,10 +30,10 @@ export async function executeOwnServerBackupOperationForHost(
     operands: Pick<OwnServerBackupRepositoryOperandsForHost, 'configuration'> | OwnServerPreMigrationBackupOperandsForHost | OwnServerBackupRunOperandsForHost,
     operationId: string,
 ): Promise<DeploymentBackupActionResultV1> {
-    const destinations = 'destinations' in operands ? operands.destinations : 'destination' in operands ? [operands.destination] : undefined;
+    const destinations = 'destinations' in operands ? operands.destinations : undefined;
     const restoreTargets = destinations?.map(({ environmentId: _environmentId, ...target }) => target);
     const common = { environmentId: request.input.environmentId, configuration: operands.configuration,
-        access: native.access, signal: native.signal, execute: native.executeBackup };
+        destinationRef: operands.configuration.destinationRef, access: native.access, signal: native.signal, execute: native.executeBackup };
     switch (request.actionId) {
         case DEPLOYMENT_BACKUP_TEST_ACTION_ID_V1: return testDeploymentBackupDestinationV1({ ...common, operationId });
         case 'deployments.backups.run': {
@@ -75,7 +83,7 @@ export async function executeOwnServerBackupForHost(request: OwnServerBackupRequ
     input: OwnServerNativeRestoreInput,
     operands: Pick<OwnServerBackupRepositoryOperandsForHost, 'configuration'> | OwnServerPreMigrationBackupOperandsForHost | OwnServerBackupRunOperandsForHost,
     operationId: string): Promise<DeploymentBackupActionResultV1> {
-    const destinations = 'destinations' in operands ? operands.destinations : 'destination' in operands ? [operands.destination] : undefined;
+    const destinations = 'destinations' in operands ? operands.destinations : undefined;
     return withOwnServerNativeBackup<DeploymentBackupActionResultV1>(input, destinations, native =>
         executeOwnServerBackupOperationForHost(request, native, operands, operationId));
 }

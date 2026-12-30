@@ -41,6 +41,15 @@ describe("databaseTransactions", () => {
             .toMatchObject({ timeoutMs: 45_000, maxWaitMs: 12_000, totalRetryBudgetMs: 114_100 });
     });
 
+    it.each([
+        { provider: "sqlite", base: 2_000 },
+        { provider: "postgres", base: 6_000 },
+    ] as const)("keeps the default $provider retry cap at or above a raised base", ({ provider, base }) => {
+        const config = readDatabaseTransactionConfigFromEnv({ HAPPIER_DB_TX_RETRY_BASE_DELAY_MS: String(base) }, provider);
+
+        expect(resolveTransactionRetryDelayMs({ ...config, attempt: 2, randomUnit: 1 })).toBe(base);
+    });
+
     it("allows environment overrides within safe bounds", () => {
         expect(
             readDatabaseTransactionConfigFromEnv(

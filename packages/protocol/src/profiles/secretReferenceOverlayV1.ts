@@ -17,6 +17,7 @@ import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZod
 
 /** The Profile requirement-name owner. Reused so there is one name vocabulary. */
 const SecretRequirementNameSchema = EnvVarRequirementSchema.shape.name;
+export const SavedSecretReferenceRevisionV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.positive()));
 
 /**
  * Personal Saved Secrets have no revision — the materializer's record
@@ -25,7 +26,7 @@ const SecretRequirementNameSchema = EnvVarRequirementSchema.shape.name;
  */
 export const SavedSecretReferenceV1Schema = lazyZodSchema(() => z.strictObject({
   ref: z.string().check(z.refine(isCanonicalProviderSavedSecretIdV1, 'Saved-secret reference must be canonical')),
-  revision: z.optional(z.number().check(z.int(), z.positive())),
+  revision: z.optional(SavedSecretReferenceRevisionV1Schema),
 }).check(z.superRefine((value, ctx) => {
   let kind: 'personal' | 'shared_resource';
   try {
@@ -96,7 +97,7 @@ export function readSecretReferenceOverlayV1Reference(
 // Only an exact shared override is revision-bound, as in SecretReferenceOverlayV1.
 const AdmittedSavedSecretBindingV1Schema = lazyZodSchema(() => z.strictObject({
   ref: SavedSecretReferenceV1Schema.shape.ref,
-  revision: z.optional(z.number().check(z.int(), z.positive())),
+  revision: z.optional(SavedSecretReferenceRevisionV1Schema),
 }));
 
 /** Saved Secrets a Run's Preset names, by variable. The launch opens each one's current version. */

@@ -171,10 +171,11 @@ export type AgentFaqItem = {
 
 /**
  * Whether a session can move between your terminal and the app, read from
- * `localControl` in the shipped manifest (packages/agents/src/manifest.ts).
+ * `localControl` in this repository's own Agent definitions.
  *
- * Three entries declare an attach strategy that exists — claude and codex over
- * tmux, opencode over its own attach. Three more (kiro, cursor, grok) declare
+ * Three entries declare an attach strategy that exists — Claude Code over tmux,
+ * Codex over its App Server socket, and OpenCode over its own attach. Three more
+ * (kiro, cursor, grok) declare
  * `localControl.supported` with `attachStrategy: 'unsupported'`, which is not a
  * hand-off anyone can perform, and the remaining seven declare nothing at all.
  * Both of those collapse to 'none' here, because a page that distinguished them
@@ -346,7 +347,7 @@ export function setupLinkFor(agent: AgentRecord): string | null {
 export const UNLISTED_AGENTS: Record<string, string> = {
     gemini: 'Happier features Google’s coding agent through Antigravity, which has its own card in the agent directory.',
     devin:
-        'The Happier docs cover Devin CLI and 0.3 development Cloud Sessions. A plaintext Account can host a Devin Cloud Session on Home without a paired Machine.',
+        'The Happier docs cover Devin CLI and Devin Cloud Sessions. A Devin Cloud Session can run through your Home without a computer of your own.',
     customAcp:
         'Custom ACP is not a vendor integration, it is the door for the ones we have not built: any CLI that speaks the Agent Client Protocol can be added as a backend of your own. There is no page because what it can do is whatever your CLI implements, and a page about that would be a page about your code. The Happier docs cover the configuration.',
     agy:
@@ -354,9 +355,11 @@ export const UNLISTED_AGENTS: Record<string, string> = {
     fx:
         'FX CLI is available experimentally through happier fx. Its Happier docs guide covers installation, authentication, ACP sessions, and current limits; this site does not have a dedicated marketing page for it yet.',
     droid:
-        'The Happier docs cover Factory Droid ACP and 0.3 development Cloud Sessions. A plaintext Account can host a Factory Cloud Session on Home without a paired Machine.',
+        'The Happier docs cover Factory Droid ACP and Factory Cloud Sessions. A Factory Cloud Session can run through your Home without a computer of your own.',
     codebuddy:
         'CodeBuddy Code is available experimentally through happier codebuddy. The Happier docs explain its ACP session, models and permission modes; this site does not have a dedicated marketing page for it yet.',
+    goose:
+        'goose runs in Happier 0.2 as an experimental agent through happier goose. In v0.3 you add it from the ACP Registry, and the permission level you choose in Happier sets the approval mode goose itself uses.',
 };
 
 /**
@@ -464,14 +467,13 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             'Claude Code keeps running on your own computer, signed in with your own Anthropic account. Happier gives it a phone, a browser tab and a desktop window.',
         lead: [
             'Claude Code is the agent Happier can run inside its own terminal interface rather than in front of it. Turn on the unified terminal runtime and Happier starts the real `claude` TUI in a shared terminal host, streams that session to your devices, and types what you send from the app straight into it — so a correction can land in the turn that is already running instead of waiting for the end of it. Anthropic’s own terminal is the thing accepting the correction, and Happier is holding the keyboard for you; that is a different arrangement from talking to a runner about a session, and it is the reason this page exists.',
-            'The default runtime is the Agent SDK one, and for most sessions it is the right one. It resumes a conversation, it lists the Claude Code sessions on that computer, it can carry vendor state to a second computer, and when a usage limit stops you it can go and ask whether the limit has actually cleared instead of leaving you to guess. What it does not do is take a message into a turn that is already running: Anthropic documents the Agent SDK’s streaming input as queued messages that process sequentially, with the ability to interrupt. Choosing between the two runtimes changes that one behaviour and nothing about where your code lives.',
-            'Signing in stays Anthropic’s flow, started from wherever you happen to be. The Claude Code provider page runs `claude` on the computer you picked and sends it `/login`, so the browser step happens on the computer that will hold the credential rather than on the phone in your hand. Happier looks for the binary where Anthropic’s installer puts it — `~/.local/bin`, the versioned directory under `~/.local/share/claude`, a Homebrew prefix, `~/.claude/local/cli.js` — before it offers to show you an install command, because on most computers it is already there.',
+            'The default runtime is the Agent SDK one, and for most sessions it is the right one. It resumes a conversation, it lists the Claude Code sessions on that computer, it can carry vendor state to a second computer, and when a usage limit stops you Happier can wait for the reset and carry on by itself instead of leaving you to guess.',
+            'Signing in stays Anthropic’s flow, started from wherever you happen to be. The Claude Code page under Settings → Agents runs `claude` on the computer you picked and sends it `/login`, so the browser step happens on the computer that will hold the credential rather than on the phone in your hand. Happier looks for the binary where Anthropic’s installer puts it — `~/.local/bin`, the versioned directory under `~/.local/share/claude`, a Homebrew prefix, `~/.claude/local/cli.js` — before it offers to show you an install command, because on most computers it is already there.',
         ],
         whatItDoes: [
             'Claude Code is Anthropic’s terminal coding agent: you run `claude` in a repository and it reads files, edits them and runs commands. Happier does not change any of that. `happier claude` starts the same binary, in the same directory, under the same login, and mirrors the conversation to every device you are signed in on.',
             'What it buys you is the walk away. Start a refactor at your desk, read the diff on your phone on the way to lunch, answer the permission request it stopped on, and pick the session back up in your terminal when you sit down again. The repository stays on the computer it was already on.',
             'Change the model or reasoning effort while the session is working in the Agent SDK and in unified terminal sessions with a supported Claude Code version.',
-            'Steering and interrupting are not the same move, and Claude Unified is about the first one. Interrupting stops the turn and starts another; steering adds to the turn that is running. Anthropic documents the Agent SDK’s streaming input as queued messages that process sequentially, with the option to interrupt — which is the default runtime here, and it is the right one for most sessions. Claude Code’s own terminal takes the other kind: type while it is working and the instruction joins the work in progress. Unified drives that terminal, so the app can do it from a phone.',
             'It is one Claude Code process either way. In unified mode the terminal and the app are both live at once — you can be typing in the TUI on the computer while the session is answered from a phone, and neither of you is locked out. That is what “unified” means here: one process, one transcript, two places you can type into it.',
         ],
         faq: [
@@ -485,11 +487,11 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             },
             {
                 q: 'How do I turn the unified terminal runtime on?',
-                a: 'It is a Claude Code provider setting in the app — Settings, Providers, Claude Code, “Use unified terminal runtime” — and it is off until you turn it on, because the Agent SDK runtime is the default. It needs a terminal host to put the TUI in: tmux if you have it, otherwise the zellij Happier bundles. That means macOS and Linux today; on Windows the CLI points you at WSL2. Either way `happier attach <session-id>` puts you back at that session in a terminal, and going to your phone afterwards does not start a second one.',
+                a: 'In the app, open Settings → Agents → Claude Code and switch on “Use unified terminal mode”. It is off until you do, because the Agent SDK runtime is the default, and it counts for the next session you start. It needs a terminal host to put the TUI in: on macOS and Linux that is tmux if you have it, otherwise the zellij Happier bundles; on Windows it runs natively in a console host, and only tmux needs WSL2. In tmux or zellij, `happier attach <session-id>` puts you back at that session in a terminal, and going to your phone afterwards does not start a second one.',
             },
             {
                 q: 'What happens if I send a message while Claude is working?',
-                a: 'On the default runtime it is queued or it interrupts, and the app tells you which before you commit to it. With the unified terminal runtime the message is typed into Claude Code’s own composer, so it can join the turn already in flight; when the screen is in a state where that would be unsafe — a dialog is open, or you are mid-draft in the terminal yourself — Happier holds it rather than typing over you.',
+                a: 'The Agent SDK runtime can queue your message or interrupt the turn. When your remote Session offers Steer now, choose it to move a running command or helper to the background so Claude can read your message immediately. An ordinary message added to the turn reaches Claude at the next tool boundary. Claude reports when the task finishes. In a unified terminal session, Happier types your message into Claude’s composer and holds it if a dialog or an unfinished draft is in the way.',
             },
             {
                 q: 'Does my CLAUDE.md still apply?',
@@ -514,7 +516,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         installKind: 'happier-managed-release',
         managedSource: 'openai/codex',
         runtime: {
-            localControl: { kind: 'tmux', topology: 'exclusive' },
+            localControl: { kind: 'provider-attach', topology: 'shared' },
             toolsDelivery: 'native-mcp',
             connectedServices: ['openai-codex', 'openai'],
             terminalPromptInjection: false,
@@ -524,8 +526,8 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             'The openai/codex CLI runs on hardware you own, under your own ChatGPT subscription or API key. Happier is the window onto it from wherever you happen to be.',
         lead: [
             'Codex is the agent Happier launches in App Server mode by default, and the useful consequence is a refusal: if that mode is unavailable for a new session the launch fails instead of dropping quietly to something weaker, so ACP or MCP are choices you make on purpose rather than fallbacks that happen to you behind a session that then behaves differently from the last one.',
-            'What is at stake in that choice is written down rather than felt. On the default runtime a Codex conversation can be forked, rolled back to an earlier point, and asked whether a usage limit has cleared yet; pick the MCP or ACP runtime instead and the release drops all three, which is exactly why a quiet downgrade would be the wrong kindness. Codex also keeps a vendor TUI you can be handed back — `happier attach` gives you the real Codex interface on the session already running, and while that terminal holds it, anything you send from the app waits in the queue instead of arriving underneath your cursor.',
-            'It is also one of the two agents whose account can change mid-session. Connect a Codex subscription or an OpenAI key once, and a session that runs into a limit on one of them can be carried onto another profile in the same group instead of being abandoned — at most once a turn, and three times in a session hour, so it is a recovery rather than a rotation. The sign-in itself stays the vendor’s: the provider page runs `codex login` on the computer you chose, and the credential it writes stays there.',
+            'What is at stake in that choice is written down rather than felt. On the default runtime a Codex conversation can be forked, rolled back to an earlier point, and asked whether a usage limit has cleared yet; pick the MCP or ACP runtime instead and all three are gone, which is exactly why a quiet downgrade would be the wrong kindness. With Codex CLI 0.131.0 or later on macOS and Linux, `happier attach` opens the Codex terminal on the running App Server session. You can still send messages and approve requests from the app. New messages wait for the active turn to finish. In Auto, Codex’s own reviewer looks at risky steps first, and you are asked when it can’t. In Default, those questions come to you. In Read-only and Plan, writing to the workspace is refused without a question.',
+            'Its account can change in the middle of a turn, too. Connect your Codex subscriptions once and put them in a pool, and a session that is close to the limit of one of them carries on with the next: the request in flight finishes, and the one after it uses the other account. By default, Happier prefers the usable account whose long quota window resets first or whose non-renewing subscription ends first. The sign-in itself stays the vendor’s: the Codex page under Settings → Agents runs `codex login` on the computer you chose, and the credential it writes stays there.',
         ],
         whatItDoes: [
             'Codex CLI is OpenAI’s terminal coding agent, shipped as a release binary from the openai/codex repository. `happier codex` starts that binary in the repository you point it at — same approval prompts, same working directory, same account as running it yourself.',
@@ -554,7 +556,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             },
             {
                 q: 'Can I start a session in Codex Cloud?',
-                a: 'In 0.3 development builds, choose `In Codex Cloud` under `Where`. A paired machine with an eligible ChatGPT sign-in relays messages and progress. Choose a GitHub.com checkout for the default environment or enter a saved environment ID. For approvals or remote cancellation, use `Open in Codex` in the session header.',
+                a: 'Yes. Choose `In Codex Cloud` under `Where`. A paired machine with an eligible ChatGPT sign-in relays messages and progress. Choose a GitHub.com checkout for the default environment or enter a saved environment ID. On macOS and Linux machines, Stop asks Codex to interrupt the turn. Use `Open in Codex` for approvals, to check an unknown outcome, or to stop a turn from Windows.',
             },
         ],
     },
@@ -581,8 +583,8 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             'OpenCode is open source. Happier is an open-source app, and self-hostable. Neither of them needs a server you do not control.',
         lead: [
             'OpenCode reaches its own interface through its own attach flow, with no multiplexer in the picture and nothing to enable first — the session Happier started is the session `opencode` reattaches to, and the app keeps taking messages while a terminal is sitting on it.',
-            'The other half of the story is credentials: OpenCode brings a provider layer of its own, so Codex, OpenAI, Claude-subscription and Anthropic profiles you connected once are all selectable at session start, and a pool assembled for a different agent turns out to be useful here. The Claude subscription entry accepts both shapes the release brokers — a browser login and a setup token — while the Anthropic one stays an API key, and which of them you are running under is chosen when the session starts rather than inherited from whatever that computer was last signed into.',
-            'Forking is where the release gives this one room. An OpenCode conversation can be forked whole, and it can be forked from a particular message — the difference between “try that again differently” and “go back to before the third tool call, then try that again differently”. Skills and slash commands you keep in `.opencode/skills` and `.opencode/commands`, or under `~/.config/opencode`, are read as prompt assets and travel with the session, so what you taught the CLI at your desk is still there when the session is being answered from a phone.',
+            'The other half of the story is credentials: OpenCode brings a provider layer of its own, so Codex, OpenAI, Claude-subscription and Anthropic profiles you connected once are all selectable at session start, and a pool assembled for a different agent turns out to be useful here. The Claude subscription entry accepts both shapes Happier brokers — a browser login and a setup token — while the Anthropic one stays an API key, and which of them you are running under is chosen when the session starts rather than inherited from whatever that computer was last signed into.',
+            'Forking is where this one has room. An OpenCode conversation can be forked whole, and it can be forked from a particular message — the difference between “try that again differently” and “go back to before the third tool call, then try that again differently”. Skills and slash commands you keep in `.opencode/skills` and `.opencode/commands`, or under `~/.config/opencode`, are read as prompt assets and travel with the session, so what you taught the CLI at your desk is still there when the session is being answered from a phone.',
         ],
         whatItDoes: [
             'OpenCode is SST’s terminal coding agent, and it brings its own provider layer: you point it at a model you already have access to and it drives that model against your repository. `happier opencode` runs the same binary with the same `opencode auth` credentials, in the same directory.',
@@ -635,13 +637,13 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         lead: [
             'The thing to know about Cursor before anything else is that the binary is not the one you installed for the editor. Happier looks for `cursor-agent`, the headless CLI, and deliberately never for `cursor`, which on most computers launches an editor window — no use on a computer nobody is sitting at. Cursor’s own CLI documentation writes the command as `agent`, so Happier will take a binary by that name too, but only after asking it `about --format json` and reading a Cursor version back: a stray `agent` on your PATH does not get to become your coding agent by accident.',
             'Anysphere describes the CLI as a way to “interact with AI agents directly from your terminal to write, review, and modify code”, and puts an interactive interface and print automation for scripts and CI pipelines on the same footing. That second half is the reason this page exists — the thing runs perfectly well with nobody watching it, which makes the question of where you read it from a real question. Happier can also answer whether Cursor is signed in on that computer rather than shrugging: the same `about` call reports the account, and a `CURSOR_API_KEY` in the environment is honoured if that is how the box is set up.',
-            'Two Cursor behaviours needed work of their own on the Happier side. It generates images, and they arrive in the transcript as session media instead of a file path you have to go and find. And it asks structured questions — with choices, multiple selection and a freeform box — which the app draws as a question rather than as a wall of text you have to answer in prose; its plan step comes through as a plan you approve or send back. Model choice is read off your own CLI, and a model that advertises variants arrives as one entry with a reasoning-effort control and a fast toggle. Resume is the one place Happier is deliberately pessimistic: the release marks it experimental, checks it against the binary you have before offering it, and a resume that fails fails, rather than quietly opening a fresh conversation under the old title.',
+            'Two Cursor behaviours needed work of their own on the Happier side. It generates images, and they arrive in the transcript as session media instead of a file path you have to go and find. And it asks structured questions — with choices, multiple selection and a freeform box — which the app draws as a question rather than as a wall of text you have to answer in prose; its plan step comes through as a plan you approve or send back. Model choice is read off your own CLI, and a model that advertises variants arrives as one entry with a reasoning-effort control and a fast toggle. Resume is the one place Happier is deliberately pessimistic: it checks it against the binary you have before offering it, and a resume that fails fails, rather than quietly opening a fresh conversation under the old title.',
         ],
         whatItDoes: [
             'Cursor’s command-line agent is a separate binary from the editor: `cursor-agent`, which drives a repository from a terminal and therefore runs perfectly well on a box with no GUI. `happier cursor` starts it under your own Cursor account.',
             'If the reason you are here is "I pay for Cursor and I am not at my desk", that is the whole feature. The agent runs where your repository is; you read it, approve it and steer it from whichever device you are holding.',
             'Open External Sessions and select a Cursor API-key Connected Account to find and read the cloud conversations that account can access.',
-            'In 0.3 development builds, start a Cursor Cloud Session with a Cursor API-key Connected Account and a saved Cursor environment. A plaintext Account can host the Session on Home without a paired Machine. Choose a Cloud model available to that key and choose Plan to draft a plan before editing code. Send follow-ups, stop its active run in Happier, and reopen the same Cursor Agent.',
+            'Start a Cursor Cloud Session with a Cursor API-key Connected Account and a saved Cursor environment. It can run through your Home, even when none of your own computers is on; what you send there isn’t end-to-end encrypted. Choose a Cloud model available to that key and choose Plan to draft a plan before editing code. Send follow-ups, stop its active run in Happier, and reopen the same Cursor Agent.',
         ],
         faq: [
             {
@@ -654,11 +656,11 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             },
             {
                 q: 'Does it use my Cursor subscription?',
-                a: 'It uses whatever `cursor-agent` is signed in with on that computer. Happier starts the process and reads its output; it does not hold Cursor credentials or route requests through anything of ours.',
+                a: 'It uses whatever `cursor-agent` is signed in with on that computer, or the Cursor key you connected in Happier and picked for the session. Happier starts the process and reads its output; it does not route your model requests through anything of ours.',
             },
             {
                 q: 'Is there a Happier docs page for Cursor?',
-                a: 'Yes. The Cursor guide covers CLI setup, browsing conversations, and running Cursor Cloud Sessions in 0.3 development builds.',
+                a: 'Yes. The Cursor guide covers CLI setup, browsing conversations, and running Cursor Cloud Sessions.',
             },
             {
                 q: 'Can I use Cursor and Claude Code from the same app?',
@@ -690,11 +692,12 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         lead: [
             'Copilot can use the GitHub login on its machine or a GitHub Connected Account you select in Happier. You can also select your own model Provider and keep that GitHub account for features such as code search and the GitHub MCP server.',
             'Machine-local sign-in follows the CLI on the computer running the Session. The CLI checks `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` and `GITHUB_TOKEN` before falling back to a stored login or the GitHub CLI. Check the chosen machine when you use its local login.',
-            'Enable account status for your selected GitHub account to see its Copilot allowance during a running Session.',
-            'The thing that is easy to miss, and the thing worth having on a phone: your skills come with it. SKILL.md bundles under `.github/skills` in the repository and `~/.copilot/skills` on that computer are discovered as prompt assets, so the instructions you wrote for Copilot at your desk are in force in a session you started from a train. Tools go the other way — Copilot does not take MCP servers directly, so the ones you defined in Happier reach it through the `happier tools` shell bridge, as commands rather than as inventory, and the app shows you which surface a session got before it starts.',
+            'Enable account status for your selected GitHub account to see its Copilot allowance during a running Session. That account supplies GitHub access. If you also select a model from your own Provider, requests for that model use the Provider’s credentials while GitHub features keep using the selected GitHub account.',
+            'Copilot uses the skills in `.github/skills` in your repository and `~/.copilot/skills` on the computer running the session. When you select MCP servers for a session, Happier passes those settings to Copilot in a temporary launch file. A server you select for the session takes precedence over a global server with the same name. The global settings stay as they were, so you can keep a different setup in your own shell.',
         ],
         whatItDoes: [
             'GitHub ships a Copilot agent for the command line that works against a repository the way the other CLIs here do, on the Copilot entitlement you already have. `happier copilot` runs that binary under your GitHub identity.',
+            'With Copilot CLI 1.0.106 or newer, use Native fork on a saved, completed reply. The new session keeps the conversation through that reply and leaves the original session intact.',
             'Because it is a terminal program, the computer it runs on does not have to be the one you are looking at. Happier keeps the session readable and answerable from a phone, a browser tab or the desktop app while the repository stays put.',
         ],
         faq: [
@@ -743,12 +746,14 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             'Qwen Code on your own computer, with the session on your phone. Both halves are open source and neither needs an account with us to be useful.',
         lead: [
             'Qwen Code is an open-source coding agent for the terminal. It has its own authentication and model configuration, and Happier starts it with the environment on your machine.',
-            'Qwen carries a single approval mode of its own, and Happier translates into it at launch rather than layering a policy of its own on top. The command is `qwen --acp --approval-mode`, and the value is `plan` when you chose Read-only or a plan mode, `auto-edit` for Safe YOLO, `yolo` when you have decided you do not want to be asked, and `default` the rest of the time. Change the setting in the app and that flag is what changes, so what the CLI enforces and what the app shows you cannot drift apart.',
-            'Sign-in is the same shape: Qwen keeps its authentication behind a slash command, so the provider page starts `qwen` on the computer you picked and types `/auth` into it for you. What Happier will not do is go rummaging afterwards to work out whether it took — some of these commands print credentials to a terminal, so the status probe is left off and the page says Unknown rather than reading something it should not. Tools reach it through the `happier tools` shell bridge instead of native MCP: the same surface, handed over as commands it can run.',
+            'Qwen carries a single approval mode of its own, and Happier translates into it at launch rather than layering a policy of its own on top. The command is `qwen --acp --approval-mode`, and the value is `plan` when you chose Read-only or a plan mode, `auto-edit` for Safe YOLO, `yolo` when you have decided you do not want to be asked, and the mode from your own Qwen settings the rest of the time. Change the setting in the app and that flag is what changes, so what the CLI enforces and what the app shows you cannot drift apart.',
+            'Sign-in is the same shape: Qwen keeps its authentication behind a slash command, so the Qwen Code page under Settings → Agents starts `qwen` on the computer you picked and types `/auth` into it for you. What Happier will not do is go rummaging afterwards to work out whether it took — some of these commands print credentials to a terminal, so the status probe is left off and the page says Unknown rather than reading something it should not. Happier passes your configured MCP servers to Qwen Code when the session starts.',
         ],
         whatItDoes: [
             'Qwen Code is Alibaba’s terminal coding agent, distributed as an npm package. `happier qwen` starts it in your repository with the credentials the CLI already has, and does not put a model of its own in the path.',
             'If you are on Qwen because of where your models are hosted rather than because of an editor preference, the useful part here is that nothing about that changes. The agent runs where your code is; Happier only makes the conversation portable.',
+            'Use Native fork on a completed reply with Qwen Code 0.22.0 or newer to try a different direction in a new session. The branch carries the conversation through that reply and leaves the original session intact.',
+            'With Qwen Code 0.21.0 or newer, you can stop an active foreground child agent while the parent session and other children continue.',
         ],
         faq: [
             {
@@ -786,7 +791,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         installKind: 'vendor-script',
         managedSource: null,
         runtime: {
-            localControl: { kind: 'tmux', topology: 'exclusive' },
+            localControl: { kind: 'none' },
             toolsDelivery: 'native-mcp',
             connectedServices: [],
             terminalPromptInjection: false,
@@ -797,7 +802,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         lead: [
             'Kimi is the one Happier will not upgrade for you, and that is worth knowing on day one rather than on the day a release goes out. Moonshot distributes it with an install script rather than a package, so there is no managed copy under `~/.happier/` for Happier to bump — the version on your PATH is the version you last installed, and getting a newer one means running Moonshot’s installer again yourself.',
             'The second thing that is particular to this one is what the permission choices turn into. Happier starts it as `kimi acp` and picks one of Kimi’s own modes. Kimi has no read-only mode there, so Read only opens the same mode as Default, the one that asks before it acts. That makes it a good way to say you want reading and planning, but not a lock: Kimi still asks before an edit or a command, and goes ahead if you approve. The other names are easy to mix up. Auto in Happier uses the mode Kimi calls YOLO, which still asks about sensitive actions. YOLO in Happier uses the mode Kimi calls Auto, meant for work you leave unattended.',
-            'Signing in is a slash command: the provider page starts `kimi` on the computer you picked and sends it `/setup`. Afterwards Happier does not go looking for confirmation — some of these status commands print tokens to a terminal, so the probe is left off and the page shows Unknown rather than reading something it has no business reading. If the session does hit an authentication error, that is where you find out: a 401 on the way out of the CLI is turned into a plain instruction to run `kimi login` and try again, instead of a stack trace in a log you were not watching.',
+            'Signing in is one command: the Kimi page under Settings → Agents runs `kimi login` on the computer you picked. Afterwards Happier does not go looking for confirmation — some of these status commands print tokens to a terminal, so the probe is left off and the page shows Unknown rather than reading something it has no business reading. If the session does hit an authentication error, that is where you find out: a 401 on the way out of the CLI is turned into a plain instruction to run `kimi login` and try again, instead of a stack trace in a log you were not watching.',
         ],
         whatItDoes: [
             'Kimi CLI is Moonshot AI’s terminal coding agent, driving Kimi models against your repository. `happier kimi` runs the binary you already installed, in the directory you point it at, with your own Kimi account.',
@@ -855,13 +860,13 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         // 'shell_bridge', support: 'experimental' }`
         // (remote-dev/packages/agents/src/manifest.ts:317).
         lead: [
-            'Kilo is an experimental provider in Happier, and this page says so up front rather than at the bottom. What that means in practice is narrow: the install is an ordinary npm package, the session is an ordinary subprocess, and the parts people install Happier for — transcript, diffs, approvals on every device — are the ordinary ones. It does mean the provider sits behind the experimental rollout in the app’s provider settings, so it is a switch you turn on rather than a row that is already there.',
-            'Kilo’s own pitch is orchestration — “plan, debug, and code fast with keyboard-first navigation on the command line”, with Architect, Ask, Debug and Orchestrator modes and its own gateway to a large model catalogue. Happier does not put a model in front of any of that; what it does is speak the same permission dialect Kilo already understands. Approvals arrive as an `OPENCODE_PERMISSION` object in the environment of the process, the same one the OpenCode family reads, so a Read-only or Safe YOLO choice made on a phone is enforced by the CLI’s own policy rather than by something guessing on its behalf.',
-            'One approval detail is worth knowing before it surprises you. When you allow a Kilo tool call, Happier picks the “allow for this session” option rather than “allow once”, because the once-only choice was observed to leave the tool call hanging. The other thing to expect is the first start: Kilo can install plugins and fetch model metadata the first time it comes up over the protocol, so the launch is given ninety seconds before it is called a failure, and if the plugin step is what failed you are told to run `kilo` once in a terminal instead of being shown its stderr. Its login is a slash command too — the provider page opens Kilo and sends `/connect`.',
+            'Kilo asks for very little before it starts. The install is an ordinary npm package, the session is an ordinary subprocess, and the parts people install Happier for — transcript, diffs, approvals on every device — are the ordinary ones. Kilo’s free models work without a sign-in, so it is ready as soon as it is installed; an account is something you connect when you want one. Its page is under Settings → Agents, and Kilo is a switch you turn on there rather than a row that is already in the list.',
+            'Kilo’s own pitch is orchestration — “plan, debug, and code fast with keyboard-first navigation on the command line”, with Plan, Ask, Debug and Orchestrator modes and its own gateway to a large model catalogue. Happier does not put a model in front of any of that; what it does is speak the same permission dialect Kilo already understands. Approvals arrive as a `KILO_PERMISSION` object in the environment of the process, in the shape the OpenCode family reads, so a Read-only or Auto choice made on a phone is enforced by the CLI’s own policy rather than by something guessing on its behalf.',
+            'One approval detail is worth knowing before it surprises you. When you allow a Kilo tool call, Happier picks the “allow for this session” option rather than “allow once”, because the once-only choice was observed to leave the tool call hanging. The other thing to expect is the first start: Kilo can install plugins and fetch model metadata the first time it comes up over the protocol, so the launch is given ninety seconds before it is called a failure, and if the plugin step is what failed you are told to run `kilo` once in a terminal instead of being shown its stderr. Its login is a slash command — the settings page opens Kilo and sends `/connect`.',
         ],
         whatItDoes: [
             'Kilo CLI is a terminal coding agent installed as an npm package. `happier kilo` runs it in your repository under your own Kilo account, as a plain subprocess on your computer.',
-            'In Happier 0.3 development, Kilo Cloud takes a GitHub repository and branch. Where shows whether the selected controller’s Kilo profile bills the personal account or a Kilo organization.',
+            'Kilo Cloud takes a GitHub repository and branch. Where shows whether the selected controller’s Kilo profile bills the personal account or a Kilo organization.',
             'For Local Sessions, transcripts, diffs and approval requests are on every signed-in device, and code stays on the computer running the agent.',
         ],
         faq: [
@@ -921,7 +926,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             'AWS’s agentic CLI, running under your own AWS identity on your own computer, with an app in front of it.',
         lead: [
             'Kiro is the one agent on this list Happier has no install path for at all. There is no managed package, no release binary and no vendor recipe it can offer to run — you install `kiro-cli` the way AWS documents and Happier picks it up from your PATH afterwards.',
-            'It is also a built-in Agent Client Protocol provider, launched as `kiro-cli acp` on a transport profile written for it. That distinction matters more than it sounds: Happier has a generic door for any CLI that speaks the protocol, and Kiro does not go through it. The built-in entry declares up front that this CLI can load an existing session, that it advertises real modes and models, and that it will take images in a prompt — so the app renders those controls because the integration says they exist, not because it hopes. Kiro turns up in the ACP backends screen for the same reason, and you can safely leave it alone there; the provider page is the one to use.',
+            'It is also a built-in Agent Client Protocol provider, launched as `kiro-cli acp` on a transport profile written for it. That distinction matters more than it sounds: Happier has a generic door for any CLI that speaks the protocol, and Kiro does not go through it. The built-in entry declares up front that this CLI can load an existing session, that it advertises real modes and models, and that it will take images in a prompt — so the app renders those controls because the integration says they exist, not because it hopes. Kiro turns up in the ACP backends screen for the same reason, and you can safely leave it alone there; the Kiro page under Settings → Agents is the one to use.',
             'Happier launches Kiro CLI on your Machine with its native sign-in. You can also import the current sign-in from a Linux Machine in Connected Accounts and select that account when starting a Kiro Session. Kiro CLI keeps the refresh grant. MCP servers you define in Happier reach Kiro as native tools, and you can resume its Sessions.',
         ],
         whatItDoes: [
@@ -982,9 +987,9 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         standfirst:
             'Augment Code’s CLI, running on your own computer under your own Augment entitlement, with the conversation on every device you own.',
         lead: [
-            'Auggie is the agent whose two names catch people out. The CLI is Auggie; the vendor is Augment Code; the Happier documentation page is filed at `/providers/augment` and is the same page. Underneath the naming it is an npm install of `@augmentcode/auggie`, run under whichever Augment entitlement that computer is signed in with. Augment Code’s own framing is that it puts agentic coding “in your terminal, on your server, or anywhere your code runs”, which is the half of the product Happier is here for.',
-            'Indexing is the setting to know about. Auggie can index a repository, and Happier does not turn that on for you: the flag is added only when `HAPPIER_AUGGIE_ALLOW_INDEXING` is set in the environment of the session, so a repository you have not decided about is one it has not indexed. It is opt-in per environment rather than a global preference, which is the right shape for the case where one of your computers holds work code and another does not.',
-            'Permissions are the other thing this integration does its own way, because Auggie wants them tool by tool. Happier expands a single choice into a `--permission` rule for every tool the CLI publishes — its editing and file tools, its process tools, web search and fetch, its task list, and its named sub-agents for reviewing code, building components, designing databases and writing tests. Read-only adds Auggie’s own ask mode and then denies the editing and process tools by name on top of it, rather than trusting one flag to cover both. Tools going the other way arrive through the `happier tools` shell bridge, since Auggie takes no MCP inventory directly.',
+            'Auggie is the agent whose two names catch people out. The CLI is Auggie; the vendor is Augment Code; the Happier documentation page is filed at `/agents/augment` and is the same page. Underneath the naming it is an npm install of `@augmentcode/auggie`, run under whichever Augment entitlement that computer is signed in with. Augment Code’s own framing is that it puts agentic coding “in your terminal, on your server, or anywhere your code runs”, which is the half of the product Happier is here for.',
+            'Indexing is the setting to know about. Auggie can index a repository, and Happier does not turn that on for you: it is a switch in the composer of a new Auggie session, so a repository you have not decided about is one it has not indexed. You decide it session by session rather than once for everything, which is the right shape for the case where one of your repositories is work code and another is not.',
+            'Permissions are the other thing this integration does its own way, because Auggie wants them tool by tool. Happier expands a single choice into a `--permission` rule for every tool the CLI publishes — its editing and file tools, its process tools, web search and fetch, its task list, and its named sub-agents for reviewing code, building components, designing databases and writing tests. Read-only adds Auggie’s own ask mode and then denies the editing and process tools by name on top of it, rather than trusting one flag to cover both. Happier passes your configured MCP servers to Auggie when the session starts.',
         ],
         whatItDoes: [
             'Auggie is Augment Code’s command-line agent. `happier auggie` runs it against your repository from an npm-installed binary, with the account the CLI is already signed in with.',
@@ -997,7 +1002,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             },
             {
                 q: 'Why does the Happier docs page say Augment?',
-                a: 'Because the docs page is named after the vendor and the CLI is named after the agent. Same thing: `/providers/augment` in the Happier docs is the Auggie page.',
+                a: 'Because the docs page is named after the vendor and the CLI is named after the agent. Same thing: `/agents/augment` in the Happier docs is the Auggie page.',
             },
             {
                 q: 'Does Augment Code see anything extra because I use Happier?',
@@ -1042,13 +1047,13 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         lead: [
             'Pi ships no model, which turns out to be the interesting fact about running it here: every agent credential Happier holds is one Pi will take. Claude-subscription profiles, Anthropic keys, Codex logins and OpenAI keys all work, so the accounts you pooled because you use Claude Code can drive this too — chosen when the session starts rather than decided by whatever that computer was last logged into.',
             'The mechanism is worth a sentence because it explains what does and does not move. Before launch Happier writes the profile you picked into Pi’s own isolated credentials file, in the shape Pi expects: a subscription login becomes an OAuth credential, a setup token or an API key becomes a key. Pi then reads its own file and talks to the provider directly, with no request of yours routed through anything of ours. If several of your profiles fit, the app asks which one rather than picking for you.',
-            'There is no sign-in button for this one, and that is Pi rather than an omission: it exposes no interactive login for Happier to drive, so the provider page reports the environment-backed credentials that computer already carries and stops there. Steering does work — a message sent into a turn that is already running is taken by the agent instead of waiting behind it — while typing into a vendor terminal is not something this agent offers. Pi is an experimental provider in Happier, which is the state to read it in.',
+            'There is no sign-in button for this one, and that is Pi rather than an omission: it exposes no interactive login for Happier to drive, so its page under Settings → Agents reports the environment-backed credentials that computer already carries and stops there. Steering does work — a message sent into a turn that is already running is taken by the agent instead of waiting behind it — and when you start Pi from a terminal with its native sign-in, you can choose Pi’s own interface there: switch on “Use Pi’s native terminal” on the same page.',
         ],
         whatItDoes: [
             'Pi is a bring-your-own-key terminal coding agent: it does not ship a model, it drives whichever provider you have credentials for. `happier pi` runs it in your repository with the environment your shell already has.',
             'That fits the way Happier works, because Happier does not hold those keys either. The agent process reads them on your computer, talks to the provider directly, and the only thing that crosses the network is an encrypted transcript going to your own devices.',
             'So the shape of a Pi session is: your keys, your computer, your repository, and a phone in your pocket that can read the conversation and answer it. Nothing in that list is rented from us, and the relay in the middle is one you can run yourself if you would rather not use ours.',
-            'In unreleased 0.3 development builds, rewind to a recorded Pi prompt to continue the same session from that point. Your workspace files stay as they are.',
+            'Rewind to a recorded Pi prompt to continue the same session from that point. Your workspace files stay as they are.',
         ],
         faq: [
             {
@@ -1061,7 +1066,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             },
             {
                 q: 'Is this the same as oh-my-pi?',
-                a: 'No — different project, different binary. oh-my-pi ships as `omp` from its own repository, and Happier does not run it in the version you can install today. It is coming in the next version, so it is something we are working on rather than something we support; this page is about `pi`.',
+                a: 'No — different project, different binary. oh-my-pi ships as `omp` from its own repository, and Happier runs that one, too, as an agent of its own with `happier ohmypi`. This page is about `pi`.',
             },
             {
                 q: 'Can I switch models mid-session?',
@@ -1101,25 +1106,25 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         // `sessionCapabilities` / `handoff` blocks at :485-490.
         h1: 'Grok Build CLI from your phone or your desk',
         standfirst:
-            'xAI’s coding CLI, running on your own computer with your own xAI account. The Happier integration is experimental, and this page says so before you install anything.',
+            'xAI’s coding CLI, running on your own computer with your own xAI account. Plan with it, branch a conversation or go back in it, and follow all of that from your phone.',
         lead: [
-            'Grok Build carries the longest list of things Happier cannot do with it, and the list is specific rather than vague: no session listing, no forking, no rollback, no vendor-state handoff. Happier launches `grok` in an update-safe Agent Client Protocol mode — the CLI’s auto-update is switched off for the session, so a release landing mid-conversation cannot change the program you are talking to — and hands it MCP servers natively, though that path is marked experimental too.',
-            'The quirk that looks alarming and is not: Grok gives Happier no reliable non-interactive way to check a cached login, so the provider page shows “Unknown” for it. That is a missing signal, not a verdict — the protocol handshake validates the account for every session independently, so a session that starts is a session that authenticated. There is also a second way in for a computer you cannot open a browser on: alongside the ordinary login, the provider page can run the device-code flow, which is the difference between signing in to a headless box and giving up on it. An `XAI_API_KEY` in the environment is honoured too, and Happier keeps the value out of session metadata and logs.',
+            'Grok Build can branch a conversation and go back in it, and it does both with functions of its own. Before Happier rewinds, it checks the exact prompt and asks Grok for a rewind point; if either is unclear, it stops rather than guess. The limits are specific rather than vague: Grok cannot hand its state to another computer, and it does not list its sessions over the protocol, so Happier reads the history on that computer instead. Happier launches `grok` in an update-safe Agent Client Protocol mode — the CLI’s auto-update is switched off for the session, so a release landing mid-conversation cannot change the program you are talking to — and hands it MCP servers natively.',
+            'The quirk that looks alarming and is not: Grok gives Happier no reliable non-interactive way to check a cached login, so its page under Settings → Agents shows “Unknown” for it. That is a missing signal, not a verdict — the protocol handshake validates the account for every session independently, so a session that starts is a session that authenticated. There is also a second way in for a computer you cannot open a browser on: alongside the ordinary login, that page can run the device-code flow, which is the difference between signing in to a headless box and giving up on it. An `XAI_API_KEY` in the environment is honoured too, and Happier keeps the value out of session metadata and logs.',
             'Two more places the integration is deliberately literal. Models are only the ones the running session advertises: a reasoning-effort control appears for a model that says it has one, no fallback model id is invented when the CLI offers no inventory, and a switch the CLI rejects is reported as a rejection rather than shown as success. And Grok’s structured questions are drawn as questions — a prompt with no advertised choices takes free text, one with choices can still take an answer of your own, and commas and newlines survive the trip. Happier looks for the binary on your PATH and in `~/.grok/bin`, which is where xAI’s installer puts it.',
         ],
         whatItDoes: [
             'Grok Build is xAI’s coding CLI. `happier grok` runs the `grok` binary in your repository over the Agent Client Protocol, under whichever xAI credentials that computer already has.',
-            'Happier 0.3 development supports changing a compatible Grok Build session between Build, Plan, and Ask for the next prompt.',
-            'This integration is experimental, and these are the limits: session listing, forking, rewind and vendor-state handoff are not supported for Grok today. The Happier docs page linked below is the one to read before you plan a workflow around it.',
+            'Change a compatible Grok Build session between Build, Plan, and Ask for the next prompt.',
+            'These are the limits: Grok does not list its sessions over the protocol, sends no media of its own, and cannot hand its state to another computer. Forking, rewind and the rest follow the version of Grok Build you have installed. The Happier docs page linked below is the one to read before you plan a workflow around it.',
         ],
         faq: [
             {
                 q: 'What does "experimental" mean here?',
-                a: 'It means the integration is shipped and used, and that some of what Happier does with other agents is not wired up for this one. The Happier docs page for Grok Build lists the current limits explicitly rather than leaving you to discover them.',
+                a: 'It is the word the app puts beside Grok Build: what Happier can do with it follows the version of Grok Build you have installed, and an older one may offer less. The Happier docs page for Grok Build lists the limits explicitly rather than leaving you to discover them.',
             },
             {
                 q: 'Can Happier fork or rewind a Grok conversation?',
-                a: 'No. Session listing, forking, rollback and vendor-state handoff are not supported for Grok Build in the shipped build, and Happier does not fake them by replaying a transcript into a new session — a reconstruction would quietly lose whatever the agent knew and had not said.',
+                a: 'Yes, both, with a current Grok Build. A fork uses Grok’s own fork function, so the new session keeps what the agent knew. Before a rewind, Happier checks the exact prompt you chose and the rewind point Grok offers; if one of them does not match, it stops and leaves your conversation as it is.',
             },
             {
                 q: 'How do I install the CLI?',
@@ -1219,6 +1224,6 @@ export const AGENT_META: Record<string, { title: string; description: string }> 
     grok: {
         title: 'Grok Build CLI from your phone — Happier',
         description:
-            'xAI’s coding CLI on your own computer, driven from any device. The integration is experimental and this page names what it does not support yet.',
+            'xAI’s coding CLI on your own computer, driven from any device. Plan, fork and rewind a Grok session from your phone, with your own xAI account.',
     },
 };

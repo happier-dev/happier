@@ -28,11 +28,12 @@ const patchDescriptions = {
 /** Borrows the controlled form's state; submission remains an ordinary approved template Action. */
 export function useBotTemplateDraftCommands(options: Readonly<{
     kind: 'setup' | 'review';
+    enabled?: boolean;
     isCurrent(): boolean;
     read(): Readonly<Record<string, unknown> & { selections: BotTemplateSetupSelectionsV1 }>;
     patch(input: PluginUiJsonValueV1): boolean;
 }>) {
-    return useCurrentUiContextLocalCommands([
+    return useCurrentUiContextLocalCommands(options.enabled === false ? [] : [
         { key: `bot-template.${options.kind}.read`, title: t('common.details'),
             description: JSON.stringify({ draft: options.kind, operation: 'read' }),
             invoke: () => {

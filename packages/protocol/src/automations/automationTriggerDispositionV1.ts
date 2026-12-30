@@ -1,10 +1,32 @@
+import { readInputPath } from '../inputs/inputPredicates.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
 import { z } from '../zodRuntimePolicy.js';
+import { AutomationEventSourceInstanceIdV1Schema } from './automationEventJsonBoundsV1.js';
+import { readAdmittedEventTriageEntryV1 } from './automationSubjectV1.js';
+
+export const AutomationMissedIssueEvidenceV1Schema = lazyZodSchema(() => z.strictObject({
+    entryRef: asProtocolZod(TriageEntryRefV1Schema),
+    sourceInstanceId: AutomationEventSourceInstanceIdV1Schema,
+}));
+export type AutomationMissedIssueEvidenceV1 = z.infer<typeof AutomationMissedIssueEvidenceV1Schema>;
+
+/** Retain an issue address only when the admitted source occurrence identifies an assignment. */
+export function readAdmittedAutomationMissedIssueEvidenceV1(params: Readonly<{
+    pluginId: string; payload: unknown; sourceInstanceId: string;
+}>): AutomationMissedIssueEvidenceV1 | undefined {
+    if (readInputPath(params.payload, 'reviewTarget.assignment') !== true) return;
+    const entryRef = readAdmittedEventTriageEntryV1({ ...params, subjects: [] });
+    if (entryRef) return { entryRef, sourceInstanceId: params.sourceInstanceId };
+}
 
 export const AUTOMATION_TRIGGER_DISPOSITION_CODES_V1 = [
     'source_unavailable',
     'no_matching_event',
     'filter_rejected',
     'admitted_ran',
+    'cancelled',
     'failed',
 ] as const;
 
@@ -30,92 +52,3 @@ export const AutomationTriggerDispositionEntryV1Schema = z.strictObject({
     payloadExcerpt: z.optional(z.string()),
 });
 export type AutomationTriggerDispositionEntryV1 = z.infer<typeof AutomationTriggerDispositionEntryV1Schema>;
-
-export type AutomationTriggerDispositionCountsV1 = Readonly<Record<AutomationTriggerDispositionCodeV1, number>>;
-
-export type AutomationTriggerDispositionTrailV1 = Readonly<{
-    triggerId: string;
-    entries: readonly AutomationTriggerDispositionEntryV1[];
-    counts: AutomationTriggerDispositionCountsV1;
-    emptyDisposition: 'no_matching_event' | null;
-    contentLockedCount: number;
-}>;
-
-export function createEmptyDispositionCountsV1(): Record<AutomationTriggerDispositionCodeV1, number> {
-    return {
-        source_unavailable: 0,
-        no_matching_event: 0,
-        filter_rejected: 0,
-        admitted_ran: 0,
-        failed: 0,
-    };
-}
-
-/**
- * Projects a bounded, newest-first trigger disposition trail while preserving the
- * E2EE Content locked boundary for viewers who do not hold decryption keys.
- */
-export function projectTriggerDispositionTrailV1(params: Readonly<{
-    triggerId: string;
-    automationId?: string;
-    entries: readonly AutomationTriggerDispositionEntryV1[];
-    canDecryptContent: boolean;
-    sourceUnavailable?: Readonly<{ code?: string; observedAt: number }> | null;
-    limit?: number;
-}>): AutomationTriggerDispositionTrailV1 {
-    const limit = Math.max(
-        1,
-        Math.min(
-            params.limit ?? DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1,
-            DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1,
-        ),
-    );
-
-    const matching = params.entries.filter((entry) => entry.triggerId === params.triggerId);
-    const sorted = [...matching].sort((a, b) => b.observedAt - a.observedAt);
-
-    if (params.sourceUnavailable) {
-        const latest = sorted[0];
-        if (!latest || latest.disposition !== 'source_unavailable' || latest.observedAt < params.sourceUnavailable.observedAt) {
-            sorted.unshift({
-                v: 1,
-                id: `source_unavailable:${params.triggerId}:${params.sourceUnavailable.observedAt}`,
-                triggerId: params.triggerId,
-                automationId: params.automationId ?? latest?.automationId ?? 'unknown',
-                disposition: 'source_unavailable',
-                observedAt: params.sourceUnavailable.observedAt,
-                ...(params.sourceUnavailable.code ? { reasonCode: params.sourceUnavailable.code } : {}),
-                contentLocked: !params.canDecryptContent,
-            });
-        }
-    }
-
-    const bounded = sorted.slice(0, limit).map((entry): AutomationTriggerDispositionEntryV1 => {
-        if (!params.canDecryptContent || entry.contentLocked) {
-            const { payloadExcerpt: _omitted, ...safeMetadata } = entry;
-            return {
-                ...safeMetadata,
-                contentLocked: true,
-            };
-        }
-        return {
-            ...entry,
-            contentLocked: false,
-        };
-    });
-
-    const counts = createEmptyDispositionCountsV1();
-    let contentLockedCount = 0;
-    for (const entry of bounded) {
-        counts[entry.disposition] += 1;
-        if (entry.contentLocked) contentLockedCount += 1;
-    }
-
-    return {
-        triggerId: params.triggerId,
-        entries: bounded,
-        counts,
-        emptyDisposition: bounded.length === 0 ? 'no_matching_event' : null,
-        contentLockedCount,
-    };
-}

@@ -13,6 +13,8 @@ import { tmpdir } from 'node:os';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import nacl from 'tweetnacl';
+import { IrohError } from '@happier-dev/iroh-native/node';
+import { createDirectRouteGrantSigningInputV2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import { z } from 'zod';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
@@ -30,6 +32,7 @@ import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { ApiClient } from '@/api/api';
 import { createTrackedSessionHandoffCoordinator } from '@/daemon/actionOperations/createTrackedSessionHandoffCoordinator';
+import { coordinateTrackedSessionHandoff } from '@/daemon/actionOperations/sessionHandoffCoordinator';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { registerMachineWorkspaceSyncRpcHandlers } from '@/api/machine/rpcHandlers.workspaceSync';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
@@ -40,7 +43,7 @@ import { ProjectWorkerActionOutputSchemasV1 } from '@happier-dev/protocol/action
 import { computeWorkspaceSyncRootFingerprint } from '@/workspaces/sync/workspaceSyncTargetBootstrap';
 import { observeWorkspaceSyncEntryAtRoot } from '@/workspaces/sync/workspaceSyncFileRead';
 import { deriveWorkspaceSyncRelationshipId } from '@/workspaces/sync/workspaceSyncRelationshipIdentity';
-import { composeBindChildSourcePhaseTestRuntime, composeInstalledBindTargetTransport } from './createProductionDaemonWorkspaceSyncRuntime.testkit';
+import { composeBindChildSourcePhaseTestRuntime, composeInstalledBindTargetTransport, workspaceSyncPlainAccountHttpResponse } from './createProductionDaemonWorkspaceSyncRuntime.testkit';
 import { openProject } from '@/workspaces/activation/openProject';
 import { registerProjectOpenRpcHandlers } from '@/rpc/handlers/projects/registerProjectOpenRpcHandlers';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
@@ -68,6 +71,7 @@ import {
   ApprovalRequestV2Schema,
   ExternalActionExecutionAuthorizationV1Schema,
   computeWorkspaceSyncPolicyDigest,
+  deriveWorkspaceSyncConflictAsidePaths,
   type WorkspaceSyncRelationshipV1,
   createActionExecutor,
   normalizeActionsSettingsV1,
@@ -378,8 +382,9 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     await expect(fixture.parent.activity.read()).resolves.toEqual({ items: [], coverage: 'complete' });
   });
 
-  it.each(['open', 'source', 'source confirmed refusal', 'source uncertain rollback'] as const)('opens a signed personal persistent Sync through registered Project ingress and the production relationship owner (%s)', async entry => {
+  it.each(['open', 'source', 'source git', 'source confirmed refusal', 'source uncertain rollback'] as const)('opens a signed personal persistent Sync through registered Project ingress and the production relationship owner (%s)', async entry => {
     const sourceEntry = entry !== 'open';
+    const gitWorktreeSeed = entry === 'source git';
     const failNativeCreate = entry === 'source confirmed refusal' || entry === 'source uncertain rollback';
     const settlementLog = vi.spyOn(logger, 'warnLocalFile');
     onTestFinished(() => settlementLog.mockRestore());
@@ -406,18 +411,19 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     let sourceCredentialExistedBeforeRefusal = false;
     onTestFinished(() => {
       if (!sourceEntry) return;
+      // Git also releases the finite seed export through the same-Account machine RPC.
       expect(sourceVerificationReads, JSON.stringify({ sourceReads: sourceVerificationReads.length,
         sourceAdmissions: transport?.observed.sourceAdmissionChecks,
         phases: transport?.observed.phaseOutcomes.map(value => ({ phase: value.phase, errorCode: value.errorCode,
           result: value.result && typeof value.result === 'object' && 'kind' in value.result ? value.result.kind : undefined })) }))
-        .toEqual([]);
+        .toHaveLength(gitWorktreeSeed ? 1 : 0);
       expect(transport?.observed.sourceAdmissionChecks).toBe(0);
       expect(transport?.observed.releaseReasons, JSON.stringify({
         phases: transport?.observed.phaseOutcomes.map(value => ({ phase: value.phase, errorCode: value.errorCode,
           result: value.result && typeof value.result === 'object' && 'kind' in value.result ? value.result.kind : undefined })),
         sourceReads: sourceVerificationReads.length })).toContain(failNativeCreate ? 'abort' : 'relationship_committed');
     });
-    const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, projectRowsFromHttp: true,
+    const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, projectRowsFromHttp: true, gitWorktreeSeed,
       ...(failNativeCreate ? {
         nativeCreateFailure: new Error('External synchronization agent version handshake failed: version mismatch'),
         onNativeCreate: async () => {
@@ -428,6 +434,10 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
         },
       } : {}),
       ...(sourceEntry ? { separateTargetParent: true, ordinaryTarget: true, withTargetChildRuntime: true,
+        callWorkspaceSeedExport: async (descriptor, context) => {
+          if (!transport) throw new Error('The installed SOURCE transport is unavailable');
+          return await transport.callSeed(descriptor, context);
+        },
         requesterMachineAdmissionBoundary: { machineId: 'source-parent', get daemonToken() { return sourceDaemonToken; },
           isHomeCurrent: () => true, readInstallation: () => sourceInstallation ?? null },
         callWorkspaceTargetPhase: async (descriptor, context) => {
@@ -447,9 +457,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       readAdditionalHttpResponse: async url => {
         if (observeSourceVerification && url.endsWith('/v1/machines/source-parent')) sourceVerificationReads.push(url);
         return url.endsWith('/v1/account/profile') ? { status: 200, data: { id: 'owner' } }
-        : url.endsWith('/v2/account/settings') ? { status: 200, data: { content: settingsContent, version: 1 } }
-          : url.endsWith('/v1/account/encryption/currentness') ? { status: 200, data: { mode: 'plain', version: 1,
-            signingKeyFingerprint: null, contentKeyFingerprint: null, settingsVersion: 1, updatedAt: 1 } } : undefined;
+          : url.endsWith('/v2/account/settings') ? { status: 200, data: { content: settingsContent, version: 1 } } : undefined;
       },
       readAdditionalHttpPostResponse: async (url, body) => {
         if (!url.includes('/v1/account/project-rows/')) return await transport?.homeResponse(url, body);
@@ -474,14 +482,17 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       source: { kind: 'workspace', workspaceId: fixture.sourceRef.id, checkout: { serverId: fixture.serverId,
         workspaceId: fixture.sourceRef.id, machineId: fixture.sourceRef.machineId, rootPath: fixture.sourceRef.rootPath } },
       materialization: { kind: 'sync', targetPath: fixture.targetPath,
-        workspaceAction: { kind: 'create_relationship', mode: 'keep_both_in_sync', contentPolicy, flushBeforeCommit: true } } });
+        workspaceAction: { kind: 'create_relationship', mode: 'keep_both_in_sync',
+          contentPolicy: gitWorktreeSeed ? fixture.prepareInput.action.contentPolicy : contentPolicy, flushBeforeCommit: true } } });
     const envelope = { v: 1 as const, requestId: 'personal-sync-open',
       target: { kind: 'machine' as const, machineId: receiver.machineId }, input: StrictJsonValueSchema.parse(request) };
-    sourceCredentialPath = requesterSessionCredentialPath({
+    const expectedSourceCredentialPath = requesterSessionCredentialPath({
       happyHomeDir: join(fixture.sourcePath, '..', fixture.sourceRef.machineId),
       sessionId: deriveWorkspaceSyncRelationshipId(envelope.requestId),
       scope: 'workspace_sync_relationship', endpointRole: 'source', attribution: { serverId: fixture.serverId },
     });
+    if (!expectedSourceCredentialPath) throw new Error('Expected a Source credential path');
+    sourceCredentialPath = expectedSourceCredentialPath;
     const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-personal-project-root', binding: {
       accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: fixture.serverId,
       accountEncryptionMode: 'plain', actionId: 'projects.open', machineId: receiver.machineId,
@@ -562,13 +573,13 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       if (entry === 'source uncertain rollback') {
         expect(rollbackReplyLost).toBe(true);
         expect(result).toMatchObject({ kind: 'outcomeUnknown' });
-        await expect(access(sourceCredentialPath)).resolves.toBeUndefined();
+        await expect(access(expectedSourceCredentialPath)).resolves.toBeUndefined();
       } else {
         expect(result).toMatchObject({ kind: 'refused', code: 'engine_unavailable' });
         const graph = rows.find(row => row.key.kind === 'relationship-graph');
         expect(graph?.content).toMatchObject({ t: 'plain', v: { value: { relationships: [] } } });
         expect(fixture.parent.handoffAdapter.resolvePrivateExecution?.({ operationId: envelope.requestId })).toBe(null);
-        await expect(access(sourceCredentialPath)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(access(expectedSourceCredentialPath)).rejects.toMatchObject({ code: 'ENOENT' });
       }
       return;
     }
@@ -593,7 +604,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     expect(snapshot.relationships).toEqual([expect.objectContaining({ enabled: true, mode: 'keep_both_in_sync' })]);
     if (entry === 'source') {
       await fixture.parent.stop();
-      await expect(access(sourceCredentialPath)).resolves.toBeUndefined();
+      await expect(access(expectedSourceCredentialPath)).resolves.toBeUndefined();
     }
   });
 
@@ -645,7 +656,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     await expect(prepare({ v: 1, bootstrapOperationId: relationship.relationshipId,
       owner: { kind: 'relationship', relationshipId: relationship.relationshipId }, transientRelationship: { ...relationship, enabled: true },
       targetWorkspaceRefId: fixture.targetRef.id, endpointRole: 'beta', policyDigest: contentPolicy.policyDigest,
-      createIfMissing: false, targetBootstrap: 'use_existing' })).resolves.toMatchObject({ state: 'ready' });
+      createIfMissing: false, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'use_existing' })).resolves.toMatchObject({ state: 'ready' });
     const recover = fixture.targetParentRpcHandlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_RECOVER);
     if (!recover) throw new Error('The receiving target recovery RPC is not registered');
     await expect(recover({ relationshipId: relationship.relationshipId,
@@ -805,7 +816,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     await expect(prepare(WorkspaceSyncTargetBootstrapPrepareV1Schema.parse({ v: 1,
       bootstrapOperationId: relationship.relationshipId, owner: { kind: 'relationship', relationshipId: relationship.relationshipId },
       transientRelationship: { ...relationship, enabled: true }, targetWorkspaceRefId: fixture.targetRef.id,
-      endpointRole: 'beta', policyDigest: contentPolicy.policyDigest, createIfMissing: true, targetBootstrap: 'use_existing' }), context))
+      endpointRole: 'beta', policyDigest: contentPolicy.policyDigest, createIfMissing: true, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'use_existing' }), context))
       .resolves.toMatchObject({ state: 'ready' });
     const request = { relationshipId: relationship.relationshipId, targetMachineId: fixture.targetRef.machineId,
       targetWorkspaceRefId: fixture.targetRef.id };
@@ -911,14 +922,16 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: 403 } };
   const homeNoSocketAnswer = { ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable' };
 
-  it.each(['staged', 'legacy', 'committed', 'allow', 'ask', 'conflict-allow', 'conflict-two-machines', 'conflict-capture-once', 'conflict-target-drift', 'conflict-capture-mismatch', 'retargeted-root', 'changed-definition', 'changed-provenance', 'active-dependency', 'foreign-actor'] as const)('retires a worker through the public Action (%s)', async lifetime => {
+  it.each(['staged', 'legacy', 'committed', 'allow', 'ask', 'conflict-allow', 'conflict-keep-both', 'conflict-keep-both-home-offline', 'conflict-two-machines', 'conflict-capture-once', 'conflict-target-drift', 'conflict-capture-mismatch', 'retargeted-root', 'changed-definition', 'changed-provenance', 'active-dependency', 'foreign-actor'] as const)('retires a worker through the public Action (%s)', async lifetime => {
     const conflict = lifetime.startsWith('conflict-');
+    const keepBoth = lifetime === 'conflict-keep-both' || lifetime === 'conflict-keep-both-home-offline';
+    const competingWrite = lifetime === 'conflict-capture-once' || lifetime === 'conflict-target-drift' || lifetime === 'conflict-capture-mismatch';
     const removeFiles = !['staged', 'legacy', 'committed'].includes(lifetime);
     const rows: ProjectAccountRowV1[] = [];
     let offline = false;
     let resolutionRoots: Readonly<{ source: string; target: string }> | undefined;
     const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, projectRowsFromHttp: true,
-      separateTargetParent: !conflict || lifetime === 'conflict-two-machines',
+      separateTargetParent: !conflict || lifetime === 'conflict-two-machines' || competingWrite,
       ...(conflict ? { resolutionTransfer: true } : {}),
       ...(lifetime === 'active-dependency' ? { workerRunAtMost: 1 } : {}),
       handleAdditionalSocketAck: async raw => {
@@ -1007,7 +1020,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       await prepare({ v: 1, bootstrapOperationId: relationship.relationshipId,
         owner: { kind: 'relationship', relationshipId: relationship.relationshipId },
         transientRelationship: { ...relationship, enabled: true }, targetWorkspaceRefId: fixture.targetRef.id,
-        endpointRole: 'beta', policyDigest: contentPolicy.policyDigest, createIfMissing: true,
+        endpointRole: 'beta', policyDigest: contentPolicy.policyDigest, createIfMissing: true, seedRequestKey: 'a'.repeat(64),
         targetBootstrap: 'materialize_from_source_workspace' });
       await writeFile(join(fixture.targetPath, 'payload.txt'), 'committed copy');
       await commit({ v: 1, bootstrapOperationId: relationship.relationshipId,
@@ -1067,26 +1080,47 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       presentUserConfirmation: { actionId: 'projects.worker.copy.retire' as const } };
     if (conflict) {
       await writeFile(join(fixture.targetPath, 'payload.txt'), 'conflicting target');
+      const targetExpected = await observeWorkspaceSyncEntryAtRoot({ rootPath: fixture.targetPath, relativePath: 'payload.txt' });
+      if (targetExpected.kind !== 'file') throw new Error('The competing version must be a file');
+      const [alternatePath] = deriveWorkspaceSyncConflictAsidePaths('payload.txt', targetExpected);
       const actionInput = { controllerMachineId: fixture.sourceRef.machineId, hubWorkspaceRefId: fixture.sourceRef.id,
         path: 'payload.txt', source: { workspaceRefId: fixture.sourceRef.id,
           expected: await observeWorkspaceSyncEntryAtRoot({ rootPath: fixture.sourcePath, relativePath: 'payload.txt' }) },
-        targets: [{ workspaceRefId: fixture.targetRef.id,
-          expected: await observeWorkspaceSyncEntryAtRoot({ rootPath: fixture.targetPath, relativePath: 'payload.txt' }) }],
-        relationshipIds: [expectedRelationship.relationshipId], strategy: 'use_source' as const };
-      if (!['conflict-allow', 'conflict-two-machines'].includes(lifetime)) {
+        targets: [{ workspaceRefId: fixture.targetRef.id, expected: targetExpected }],
+        relationshipIds: [expectedRelationship.relationshipId], ...(keepBoth ? { strategy: 'keep_both' as const, alternatives: [{
+          source: { workspaceRefId: fixture.targetRef.id, expected: targetExpected },
+          destination: { workspaceRefId: fixture.sourceRef.id, path: alternatePath, expected: { kind: 'missing' as const } },
+          consequence: { propagatingToWorkspaceRefIds: [fixture.targetRef.id] },
+        }] } : { strategy: 'use_source' as const }) };
+      if (competingWrite) {
         // Keep subsequent ordinary reconciliation separate from the finite
         // install assertion; a previously paused link must stay paused.
         await fixture.parentManagedWorkspaceSync.pause(expectedRelationship.relationshipId);
         resolutionRoots = { source: fixture.sourcePath, target: fixture.targetPath };
       }
-      const resolution = await executor.execute('workspace.sync.conflict.resolve', actionInput, {
+      const resolve = () => executor.execute('workspace.sync.conflict.resolve', actionInput, {
         ...context, presentUserConfirmation: { actionId: 'workspace.sync.conflict.resolve' },
       });
+      const resolution = await (lifetime === 'conflict-keep-both-home-offline' ? (async () => {
+        // The Action arrived at the controller before Home stopped accepting new sockets.
+        const connectToHome = socketIo.getMockImplementation()!;
+        socketIo.mockImplementation(() => {
+          const socket = createApiSessionSocketStub();
+          socket.connect.mockImplementation(() => {
+            throw Object.assign(new Error('Socket connect timeout after 10000ms'), { code: 'socket_connect_timeout' });
+          });
+          return socket;
+        });
+        try { return await resolve(); }
+        finally { socketIo.mockImplementation(connectToHome); }
+      })() : resolve());
       expect(resolution, JSON.stringify({ resolution, approvalReads: approvalsGet.mock.calls }))
         .toMatchObject({ ok: true, result: { endpoints: [{ workspaceRefId: fixture.targetRef.id,
-          status: ['conflict-allow', 'conflict-two-machines'].includes(lifetime) ? 'applied' : lifetime === 'conflict-capture-once' ? 'applied_paused' : 'changed' }] } });
+          status: !competingWrite ? 'applied' : lifetime === 'conflict-capture-once' ? 'applied_paused' : 'changed' }],
+          ...(keepBoth ? { preserved: [{ path: alternatePath, outcome: { status: 'preserved' } }] } : {}) } });
       expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe(lifetime === 'conflict-target-drift'
         ? 'new target writer' : lifetime === 'conflict-capture-mismatch' ? 'conflicting target' : 'before quiesce');
+      if (keepBoth) expect(await readFile(join(fixture.sourcePath, alternatePath), 'utf8')).toBe('conflicting target');
       if (lifetime === 'conflict-capture-once') expect(await readFile(join(fixture.sourcePath, 'payload.txt'), 'utf8')).toBe('new live source');
       return;
     }
@@ -1216,7 +1250,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     } else await expect(stat(fixture.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it.each(['idle', 'unavailable', 'unavailable-no-socket', 'unavailable-with-sibling', 'running', 'another-persons-copy', 'target-refuses'] as const)('retires a fresh remote copy on both sides (%s)', async scenario => {
+  it.each(['idle', 'unavailable', 'unavailable-no-socket', 'unavailable-with-sibling', 'running', 'another-persons-copy', 'target-refuses', 'stop-with-refusing-peer'] as const)('settles a fresh remote copy on both sides (%s)', async scenario => {
     const rows: ProjectAccountRowV1[] = [];
     const http = createProjectAccountRowsHttpBoundary(rows);
     let offline: false | 'stopped' | 'no-socket' = false;
@@ -1293,7 +1327,17 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     }
     if (scenario === 'unavailable-with-sibling') await fixture.targetParent!.stop();
     offline = scenario === 'unavailable' || scenario === 'unavailable-with-sibling' ? 'stopped' : scenario === 'unavailable-no-socket' ? 'no-socket' : false;
-    refuseTarget = scenario === 'target-refuses';
+    refuseTarget = scenario === 'target-refuses' || scenario === 'stop-with-refusing-peer';
+    if (scenario === 'stop-with-refusing-peer') {
+      const stop = fixture.parentRpcHandlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TERMINATE);
+      if (!stop) throw new Error('Workspace Sync Stop handler missing');
+      await expect(stop({ relationshipId: created.relationshipId })).resolves.toEqual({
+        ok: true, uncheckedMachineIds: [fixture.targetRef.machineId],
+      });
+      expect(getActiveProjectAccountRowsSnapshot()?.relationships).toEqual([]);
+      expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
+      return;
+    }
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), projectWorkerAction: createProjectWorkerAction({
       machineId: fixture.sourceRef.machineId, serverId: fixture.serverId, serverHttpBaseUrl: 'https://bind-child-home.invalid',
       credentials: fixture.credentials, accountId: 'owner', admission: fixture.workerAdmissions.get(fixture.sourceRef.machineId)!,
@@ -1621,7 +1665,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       const errorCode = intent === 'pinned-9' ? 'workspace_sync_update_required'
         : intent === 'remote-refusal' || intent === 'native-dial-refusal' ? 'peer_unavailable'
           : intent === 'carrier-refusal' ? 'machine_carrier_unavailable' : 'engine_unavailable';
-      const carrierReason = intent === 'carrier-refusal' ? 'Authenticated Iroh machine carrier is unavailable'
+      const carrierReason = intent === 'carrier-refusal' ? expect.stringContaining('target_endpoint_unavailable')
         : intent === 'native-dial-refusal' ? 'machine transport is unavailable' : undefined;
       const projectedFailure = await Promise.resolve().then(() => create(request)).then(
         () => { throw new Error('The native boundary refusal unexpectedly succeeded'); }, error => error,
@@ -1645,11 +1689,12 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
         expect(targetWasRetained()).toBe(false);
       }
       if (carrierTrace) {
+        const operationId = deriveWorkspaceSyncRelationshipId(request.operationId);
+        const completedStages = ['target_read', 'grant_mint', 'endpoint_revalidation', 'handshake_verify']
+          .flatMap(stage => [`${stage}.begin`, `${stage}.end`]);
+        const expectedStages = [...completedStages, 'native_tunnel_open.begin', 'native_tunnel_open.refused', 'native_tunnel_open.end'];
         expect(carrierTrace.mock.calls.filter(([message]) => message === '[workspace-sync-carrier-stage]'))
-          .toEqual(['target_read', 'grant_mint', 'endpoint_revalidation', 'native_tunnel_open'].flatMap(stage =>
-            ['begin', 'end'].map(edge => ['[workspace-sync-carrier-stage]', {
-              operationId: deriveWorkspaceSyncRelationshipId(request.operationId), stage: `${stage}.${edge}`,
-            }])));
+          .toEqual(expectedStages.map(stage => ['[workspace-sync-carrier-stage]', { operationId, stage }]));
         // The same public Action still returns its typed native reason with
         // tracing disabled, without producing a carrier diagnostic record.
         carrierTrace.mockClear();
@@ -2108,23 +2153,65 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     expect(await readFile(join(fixture.sourcePath, 'payload.txt'), 'utf8')).toBe('before quiesce');
   });
 
-  it.each(['Home carrier refusal', 'Target admission refusal'] as const)('carries the %s when handoff bootstrap requests Git seed bytes from a shared Machine', async refusal => {
+  it.each([
+    { refusal: 'Home carrier refusal', code: 'peer_unavailable', stage: 'grant_mint', mints: true },
+    { refusal: 'Target admission refusal', code: 'RPC_FORBIDDEN', stage: null, mints: false },
+    { refusal: 'Missing source endpoint authority', code: 'endpoint_unavailable', stage: 'target_read', mints: false },
+    { refusal: 'Source endpoint renews during grant issuance', code: 'grant_endpoint_mismatch', stage: 'endpoint_revalidation', mints: true },
+    { refusal: 'Grant names a different source Machine', code: 'transport_identity_mismatch', stage: 'handshake_verify', mints: true },
+    { refusal: 'Home signing key renews before the trust snapshot refreshes', code: 'grant_unknown_key', stage: 'handshake_verify', mints: true },
+    { refusal: 'Missing verified Home binding', code: 'home_binding_missing', stage: 'home_binding', mints: true },
+    { refusal: 'No route without a relay', code: 'machines_unreachable_no_relay', stage: 'native_tunnel_open', mints: true },
+  ])('carries the $refusal from the seed carrier to the handoff result', async ({ refusal, code, stage, mints }) => {
+    const operationId = 'c3d6c785-e398-47d2-8d52-09b2beed349b';
+    vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
+    const warnings = vi.spyOn(logger, 'warnLocalFile');
+    onTestFinished(() => { warnings.mockRestore(); vi.unstubAllEnvs(); });
     const rows: ProjectAccountRowV1[] = [];
     const http = createProjectAccountRowsHttpBoundary(rows);
     const targetCredentials = { token: [Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url'),
       Buffer.from(JSON.stringify({ sub: 'target-owner' })).toString('base64url'), 'fixture-signature'].join('.'), encryption: null };
     const targetApi = await ApiClient.create(targetCredentials);
-    const nativeDial = vi.fn(async () => { throw new Error('Home refused the carrier before a native dial'); });
+    const nativeDial = vi.fn(async () => { throw new IrohError('transport_timeout', 'private native address'); });
+    const signingIdentity = nacl.sign.keyPair();
+    const rotatedSigningIdentity = refusal === 'Home signing key renews before the trust snapshot refreshes'
+      ? nacl.sign.keyPair() : undefined;
+    let targetReads = 0;
+    const sourceEndpoint = { endpointId: 'a'.repeat(64), directAddresses: ['127.0.0.1:7777'] };
     let targetRpc: RpcHandlerManager | undefined;
     const grantScopes: unknown[] = [];
     const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, projectRowsFromHttp: true,
       separateTargetParent: true, gitWorktreeSeed: true, targetCredentials, useNativeSeedCarrier: true,
       nativeCarrierHome: {
-        resolveTrustRoots: () => [],
-        readTargetMachine: async id => ({ id, operationProtocolCapabilitiesRevision: 1,
-          operationProtocolCapabilities: { irohMachineEndpoint: { protocolVersions: [1],
-            endpointId: 'a'.repeat(64), directAddresses: ['127.0.0.1:7777'] } } }),
-        mintGrant: async (request, signal) => await targetApi.mintPeerMediationRouteGrant(request, { signal }),
+        resolveTrustRoots: () => [{ keyId: 'current', publicKey: Buffer.from(signingIdentity.publicKey).toString('base64url') }],
+        readTargetMachine: async id => {
+          targetReads += 1;
+          if (refusal === 'Missing source endpoint authority') return { id };
+          const renewed = refusal === 'Source endpoint renews during grant issuance' && targetReads > 1;
+          return { id, operationProtocolCapabilitiesRevision: renewed ? 2 : 1,
+            operationProtocolCapabilities: { irohMachineEndpoint: { ...sourceEndpoint, protocolVersions: [1],
+              ...(renewed ? { endpointId: 'c'.repeat(64) } : {}) } } };
+        },
+        ...(refusal === 'Missing verified Home binding' ? { resolveVerifiedHomeId: async () => undefined } : {}),
+        mintGrant: async (request, signal) => {
+          if (refusal === 'Home carrier refusal') return await targetApi.mintPeerMediationRouteGrant(request, { signal });
+          if (request.kind !== 'ephemeral_ed25519') throw new Error('Expected the finite-carrier grant request');
+          grantScopes.push(request.scope);
+          const { kind, ttlMs, ...binding } = request;
+          const otherMachine = code === 'transport_identity_mismatch' ? 'different-source-machine' : undefined;
+          const now = Date.now();
+          const payload = { ...binding,
+            ...(otherMachine && binding.iroh ? { machineId: otherMachine,
+              iroh: { ...binding.iroh, target: { ...binding.iroh.target, machineId: otherMachine } } } : {}),
+            grantId: 'seed-carrier-grant', accountId: 'target-owner', iat: now, exp: now + ttlMs,
+            aud: 'happier-daemon-route-grant' as const, proofKind: kind };
+          const grant = { payload, signature: {
+            keyId: rotatedSigningIdentity ? 'renewed' : 'current',
+            alg: 'Ed25519' as const, valueBase64Url: Buffer.from(nacl.sign.detached(
+              Buffer.from(createDirectRouteGrantSigningInputV2(payload)), (rotatedSigningIdentity ?? signingIdentity).secretKey)).toString('base64url'),
+          } };
+          return refusal === 'Source endpoint renews during grant issuance' ? grant : { grant, targetEndpoint: sourceEndpoint };
+        },
         admitNativeTunnel: nativeDial,
       },
       readAdditionalHttpPostResponse: async (url, body) => {
@@ -2151,7 +2238,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       encryptionMode: 'plain', logger: () => {}, authorizeRequest: incoming => authorizeMachineRpcRequest(incoming, {
         machineId: fixture.targetRef.machineId, resolveInstallationId: () => 'target-parent-installation',
         resolveCustodianAccountId: async () => 'target-owner', resolveHomeServerIdentityId: async () => fixture.serverId,
-        verifyMachineAdmission: async () => refusal === 'Home carrier refusal',
+        verifyMachineAdmission: async () => refusal !== 'Target admission refusal',
       }) });
     registerMachineWorkspaceSyncRpcHandlers({ rpcHandlerManager: targetRpc, service: fixture.targetParent.workspaceSync });
     rows.push(createPlainProjectAccountRefRow(fixture.sourceRef, 0));
@@ -2172,14 +2259,16 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     const result = await runWithServerHttpBaseUrl('https://bind-child-home.invalid', async () => {
       await readProjectAccountRows({ credentials: fixture.credentials, serverId: fixture.serverId, publication: 'installed' });
       await fixture.settleProjects();
-      return await coordinate({ operationId: 'seed-carrier-refusal', actionInput: { sessionId: 'moving-session',
+      return await coordinate({ operationId, actionInput: { sessionId: 'moving-session',
         targetMachineId: fixture.targetRef.machineId, targetPath: fixture.targetPath, accountServerId: fixture.serverId,
         workspaceAction: { kind: 'create_relationship', mode: 'keep_synced', flushBeforeCommit: true,
           contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } } },
         start, signal: new AbortController().signal, publishOwnerUpdate: () => {} });
     });
-    expect(grantScopes).toEqual(refusal === 'Home carrier refusal' ? [{ kind: 'bounded_transfer', mode: 'carrier' }] : []);
-    expect(nativeDial).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: false, errorCode: code });
+    expect(grantScopes).toEqual(mints ? [{ kind: 'bounded_transfer', mode: 'carrier' }] : []);
+    if (code === 'machines_unreachable_no_relay') expect(nativeDial).toHaveBeenCalled();
+    else expect(nativeDial).not.toHaveBeenCalled();
     expect(start).not.toHaveBeenCalled();
     await expect(stat(fixture.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
     if (refusal === 'Home carrier refusal') {
@@ -2187,9 +2276,20 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
         phase: 'rpc.handler', errorClass: 'RpcError', errorCode: 'peer_unavailable',
         httpStatus: null, nativeErrorReason: 'route_unavailable',
       } });
-    } else {
+    } else if (refusal === 'Target admission refusal') {
       expect(result).toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN', effectAttempted: false });
+    } else {
+      expect(result).toMatchObject({ failureCause: { phase: 'rpc.handler', errorCode: code } });
     }
+    const stages = warnings.mock.calls.filter(([message]) => message === '[workspace-sync-carrier-stage]');
+    if (stage) {
+      const seedOperationId = deriveWorkspaceSyncRelationshipId(operationId);
+      expect(stages).toContainEqual(['[workspace-sync-carrier-stage]', { operationId: seedOperationId, stage: `${stage}.refused` }]);
+      for (const [, fields] of stages) {
+        expect(fields).toEqual({ operationId: seedOperationId, stage: expect.stringMatching(/^[a-z_]+\.(?:begin|end|refused)$/u) });
+      }
+    }
+    else expect(stages).toEqual([]);
   });
 
   it('composes one daemon-owned runtime and keeps it available after a transient engine start failure', async () => {
@@ -2214,7 +2314,8 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     });
     const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
       expect(new URL(url).origin).toBe(expectedHomeOrigin);
-      if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      const account = workspaceSyncPlainAccountHttpResponse(url);
+      if (account) return account;
       const id = url.slice(url.lastIndexOf('/') + 1);
       return { status: 200, data: { machine: { id, active: true,
         installationId: `${id}-installation`, devcontainerChild: null,
@@ -2236,8 +2337,8 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       withSourceSeedAuthorization: vi.fn(async (
         _operation: Readonly<{ operationId: string }>,
         _handles: readonly unknown[],
-        action: () => Promise<unknown>,
-      ) => await action()),
+        action: (seedRequestKey: string) => Promise<unknown>,
+      ) => await action('a'.repeat(64))),
     });
     let handoffAdapter = createWorkspaceSyncHandoffAdapter({
       sync: controller as unknown as Parameters<typeof createWorkspaceSyncHandoffAdapter>[0]['sync'],
@@ -2487,16 +2588,15 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     const remoteSeedCancellation = new AbortController();
     await remoteMaterialize?.({
       operationId: 'rel-1', sourceMachineId: 'machine-b', sourceWorkspaceRefId: 'workspace-beta',
-      canonicalRoot: '/work/alpha', contentPolicy,
+      canonicalRoot: '/work/alpha', seedRequestKey: 'a'.repeat(64), contentPolicy,
       materializationReceiptPath: '/work/.alpha.happier-materialization.json',
       originalTargetExists: false,
       targetFence: { state: 'missing', identity: null },
       signal: remoteSeedCancellation.signal,
     });
     // Three files, one connection and so one permission from the Home.
-    expect(openMachineCarrierTunnelCalls.map((request) => request.flow)).toEqual(['file_transfer']);
+    expect(openMachineCarrierTunnelCalls).toEqual([expect.objectContaining({ flow: 'file_transfer', operationId: 'rel-1' })]);
     expect(closeTunnel).toHaveBeenCalledTimes(1);
-    expect(openMachineCarrierTunnelCalls.every((request) => !('operationId' in request))).toBe(true);
     expect(requestDirectTransferPayloadFile).toHaveBeenCalledTimes(3);
     for (const [request] of requestDirectTransferPayloadFile.mock.calls) {
       expect(request.envelope).toEqual({ format: 'finite_manifest_v1', admission: seedAdmission });
@@ -2582,6 +2682,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       endpointRole: 'alpha',
       policyDigest: contentPolicy.policyDigest,
       createIfMissing: true,
+      seedRequestKey: expect.any(String),
     }, undefined);
     await expect(daemonRuntimeInput.handoffRelationshipController?.flush('rel-1')).resolves.toEqual(controllerStatus);
     const nativeRefusal = createRpcCallError({ error: 'Recovery refused', errorCode: 'agent_isolation_unavailable' });
@@ -2637,7 +2738,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     });
     expect(prepareBootstrapAtTarget).toHaveBeenLastCalledWith(expect.objectContaining({
       owner: { kind: 'relationship', relationshipId: 'rel-1' },
-      targetWorkspaceRefId: 'workspace-alpha', endpointRole: 'alpha', createIfMissing: false,
+      targetWorkspaceRefId: 'workspace-alpha', endpointRole: 'alpha', createIfMissing: false, seedRequestKey: expect.any(String),
     }), undefined);
     expect(prepareBootstrapAtTarget.mock.lastCall).not.toHaveProperty('0.targetBootstrap');
     expect(prepareSourceSeedExport).not.toHaveBeenCalled();
@@ -2712,6 +2813,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       operationId: 'seed-op-git',
       sourceWorkspaceRefId: 'workspace-alpha',
       targetMachineId: 'machine-b',
+      seedRequestKey: 'a'.repeat(64),
       contentPolicy: gitPolicy,
     });
     expect(prepareSourceSeedExport).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -2864,11 +2966,12 @@ describe('source handoff through real daemon controllers', () => {
     }
   });
 
-  it.each(['installed source row', 'shared source row', 'plain requester source row', 'shared source row with content-only', 'access withdrawn before release', 'shared source with a moved root'] as const)(
+  it.each(['installed source row', 'shared source row', 'plain requester source row', 'shared source row with content-only', 'access withdrawn before release', 'shared source with a moved root', 'one-way encrypted share', 'one-way plain share'] as const)(
     'copies from a remote source or reports the source refusal (%s)', async (placement) => {
     const movedRoot = placement === 'shared source with a moved root';
     const shared = placement !== 'installed source row';
-    const plainRequester = placement === 'plain requester source row';
+    const oneWayShare = placement === 'one-way encrypted share' || placement === 'one-way plain share';
+    const plainRequester = placement === 'plain requester source row' || placement === 'one-way plain share';
     const withdrawn = placement === 'access withdrawn before release';
     const encryptionMode = shared && !plainRequester ? 'e2ee' : 'plain';
     const actor = shared ? 'friend' : 'owner';
@@ -2886,9 +2989,20 @@ describe('source handoff through real daemon controllers', () => {
       import('@/api/externalActionExecutionAuthorization'), import('@/api/rpc/workspaceSyncTargetContent'),
       import('@happier-dev/protocol/socketRpc'),
     ]);
+    const ordinaryCarrierReads: string[] = [];
     let transport: Awaited<ReturnType<typeof composeInstalledBindTargetTransport>> | undefined;
+    let requesterAccessCurrent = true;
     const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, separateTargetParent: true, ordinaryTarget: true, withTargetChildRuntime: true,
       requesterOwnsSourceRow: plainRequester,
+      ...(oneWayShare ? { nativeCarrierHome: {
+        resolveTrustRoots: () => [],
+        readTargetMachine: async (id: string) => {
+          ordinaryCarrierReads.push(id);
+          return null;
+        },
+        mintGrant: async () => { throw new Error('The one-way share carries no grant on the receiver for the installed source owner'); },
+        admitNativeTunnel: async () => { throw new Error('Expected the admitted copy carrier'); },
+      } } : {}),
       ...(shared ? { targetCredentials, withScmRuntime: true, remoteSeed: true } : {}),
       callWorkspaceSeedExport: async (descriptor, context) => {
         if (!transport) throw new Error('The seed transport is unavailable');
@@ -2904,6 +3018,11 @@ describe('source handoff through real daemon controllers', () => {
       },
       callWorkspaceTargetPhase: async (descriptor, context) => {
         if (!transport) throw new Error('The installed TARGET transport is unavailable');
+        if (withdrawn && descriptor.routing.phase === 'release') {
+          expect(transport.observed.prepared).toBe(true);
+          expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
+          requesterAccessCurrent = false;
+        }
         return transport.call(descriptor, context);
       },
       readAdditionalHttpPostResponse: async (url, body) => transport?.homeResponse(url, body),
@@ -2916,13 +3035,13 @@ describe('source handoff through real daemon controllers', () => {
     const operationId = 'ready63-ordinary';
     const { policyDigest: _policyDigest, ...basePolicy } = fixture.prepareInput.action.contentPolicy;
     const seedPolicy = { ...basePolicy, contentOnly: true as const };
-    const action = placement === 'shared source row with content-only' || movedRoot || plainRequester || withdrawn ? {
+    const action = placement === 'shared source row with content-only' || movedRoot || placement === 'plain requester source row' || withdrawn ? {
       ...fixture.prepareInput.action,
       contentPolicy: { ...seedPolicy, policyDigest: computeWorkspaceSyncPolicyDigest(seedPolicy) },
     } : fixture.prepareInput.action;
     const admission = { actorAccountId: actor, custodianAccountId: 'owner', machineId: selected.machineId,
       installationId: fixture.controller.installationId,
-      role: 'manage' as const, encryptionMode };
+      role: oneWayShare ? 'use' as const : 'manage' as const, encryptionMode };
     const projectInput = OpenProjectInputV1Schema.parse({ serverId: fixture.serverId, machineId: fixture.targetRef.machineId,
       source: { kind: 'workspace', workspaceId: selected.id, checkout: { serverId: fixture.serverId,
         workspaceId: selected.id, machineId: selected.machineId, rootPath: selected.rootPath } },
@@ -2961,13 +3080,9 @@ describe('source handoff through real daemon controllers', () => {
         externalActionExecutionAuthorization: authorization, externalActionTarget: authorization.binding.target }, effectActionId: 'projects.open',
         installationId: installedTarget.installationId, method, requestId: 'ready63-source-packet', params,
         workspaceSyncSourceRouting: sourceRouting, privateKey: installedTarget.privateKey }) });
-    let releaseRefused = false;
     transport = await composeInstalledBindTargetTransport(fixture, { operationId, releaseReason: 'copy_committed',
       originalRoot: authorization, sourceRouting, sourceExecution, installedIdentities,
-      ...(withdrawn ? { refuseReleaseAfterCopy: async () => {
-        expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
-        releaseRefused = true;
-      } } : {}) });
+      ...(withdrawn ? { isRequesterAccessCurrent: () => requesterAccessCurrent, onCompletedPrepare: async () => {} } : {}) });
     const handlers = new Map<string, (request: unknown, context?: RpcHandlerContext) => unknown>();
     registerProjectOpenRpcHandlers({ registerHandler(method, handler) {
       handlers.set(method, (request, admitted) => handler(request as Parameters<typeof handler>[0], admitted));
@@ -2991,7 +3106,7 @@ describe('source handoff through real daemon controllers', () => {
     const result = await source(projectInput, context);
     const settlement = warnings.mock.calls.filter(([message]) => message === '[Project Open] Source Sync settlement failed')
       .map(([, fields]) => fields);
-    const diagnosis = JSON.stringify({ result, settlement, phases: transport.observed.phaseOutcomes.map(({ phase, errorCode, error, result: reply }) => ({
+    const diagnosis = JSON.stringify({ result, settlement, ordinaryCarrierReads, phases: transport.observed.phaseOutcomes.map(({ phase, errorCode, error, result: reply }) => ({
       phase, errorCode, error, reply: reply && typeof reply === 'object' && 'errorCode' in reply ? reply.errorCode : undefined,
     })) });
     if (movedRoot) {
@@ -3001,16 +3116,19 @@ describe('source handoff through real daemon controllers', () => {
     } else {
       expect(result, diagnosis).toMatchObject({ kind: 'materialized' });
       if (withdrawn) {
-        expect(releaseRefused, diagnosis).toBe(true);
-        expect(result, diagnosis).toMatchObject({ copyCleanupFailure: { phase: 'workspace_sync.target.release' } });
-      } else {
-        expect(result, diagnosis).not.toHaveProperty('copyCleanupFailure');
+        expect(requesterAccessCurrent, diagnosis).toBe(false);
+        expect(transport.observed.releaseDestination, diagnosis).toBe(fixture.targetRef.machineId);
+        expect(transport.observed.phaseOutcomes, diagnosis).toContainEqual(expect.objectContaining({
+          phase: 'release', result: { ok: true, released: true },
+        }));
       }
+      expect(result, diagnosis).not.toHaveProperty('copyCleanupFailure');
       expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
     }
     expect(sourceReads).toEqual([]);
+    expect(ordinaryCarrierReads).toEqual([]);
     expect(transport.observed.sourceAdmissionChecks).toBe(0);
-    for (const probe of withdrawn ? [fixture.probeSource] : [fixture.probeSource, fixture.probeTarget]) {
+    for (const probe of [fixture.probeSource, fixture.probeTarget]) {
       const loan = await probe();
       expect(loan).not.toHaveProperty('kind');
       if (!('kind' in loan)) await loan.release();
@@ -3074,7 +3192,7 @@ describe('source handoff through real daemon controllers', () => {
 });
 
 describe('retained admitted target custody', () => {
-  it('releases physical target custody when cancellation loses a completed preparation acknowledgement', async () => {
+  it.each([true, false])('settles cancellation after a lost preparation acknowledgement (target reachable: %s)', async (targetReachable) => {
     const work = new AbortController();
     const completedTargetRequest = new AbortController();
     let releaseAcknowledgement = () => {};
@@ -3083,8 +3201,12 @@ describe('retained admitted target custody', () => {
     let targetPrepared = false;
     const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, separateTargetParent: true,
       handleAdditionalSocketAck: async raw => {
-        if (!raw || typeof raw !== 'object' || !('method' in raw)
-          || raw.method !== `target-parent:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE}`) return undefined;
+        if (!raw || typeof raw !== 'object' || !('method' in raw)) return undefined;
+        if (!targetReachable && raw.method === `target-parent:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE}`) {
+          return { ok: false, error: 'Forbidden', errorCode: 'RPC_FORBIDDEN', effectAttempted: false,
+            failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: 403 } };
+        }
+        if (raw.method !== `target-parent:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE}`) return undefined;
         if (!currentFixture || !('params' in raw)) throw new Error('Physical target network fixture was not composed');
         const decoded = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, raw.params, raw.method);
         const receiver = currentFixture.targetParentRpcHandlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE);
@@ -3113,21 +3235,42 @@ describe('retained admitted target custody', () => {
         return acknowledgement;
       } });
     currentFixture = fixture;
-    const input = { ...fixture.prepareInput, operationId: 'cancel-completed-target-preparation', signal: work.signal,
-      sourceMachineId: fixture.sourceRef.machineId, sourceWorkspaceRefId: fixture.sourceRef.id,
-      sourceRootPath: fixture.sourcePath };
+    const unexpected = async () => { throw new Error('Session state transfer must not start before workspace preparation completes'); };
+    const start = vi.fn(unexpected);
     try {
-      await expect(fixture.parent.handoffAdapter.prepare(input)).rejects.toThrow();
+      const result = await coordinateTrackedSessionHandoff({
+        input: {
+          operationId: 'cancel-completed-target-preparation',
+          sessionId: 'source-session',
+          targetMachineId: fixture.targetRef.machineId,
+          workspaceAction: fixture.prepareInput.action,
+          workspaceSyncSourceWorkspaceRefId: fixture.sourceRef.id,
+          workspaceSyncTargetWorkspaceRefId: fixture.targetRef.id,
+          workspaceSyncSourceRootPath: fixture.sourcePath,
+          workspaceSyncTargetRootPath: fixture.targetPath,
+        },
+        signal: work.signal,
+        workspaceSyncAdapter: fixture.parent.handoffAdapter,
+        resolveSource: async () => ({ ok: true, sourceMachineId: fixture.sourceRef.machineId, sessionStorageMode: 'persisted' }),
+        start, prepareTarget: unexpected, observePreparedTarget: unexpected, resumeTarget: unexpected,
+        confirmTarget: unexpected, commitTarget: unexpected, cleanupSource: unexpected, abort: unexpected,
+        publishOwnerUpdate: () => {},
+      });
       expect(targetPrepared).toBe(true);
-      // This local preparation never proceeds to finalize/copy. Neither
-      // writer's custody may be stranded by the lost acknowledgement.
+      expect(start).not.toHaveBeenCalled();
       expect(await readFile(join(fixture.sourcePath, 'payload.txt'), 'utf8')).toBe('before quiesce');
-      for (const probe of [fixture.probeSource, fixture.probeTarget]) {
+      for (const probe of targetReachable ? [fixture.probeSource, fixture.probeTarget] : [fixture.probeSource]) {
         const loan = await probe();
         expect(loan).not.toHaveProperty('kind');
         if (!('kind' in loan)) await loan.release();
       }
-      await expect(stat(fixture.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      if (targetReachable) {
+        await expect(stat(fixture.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      } else {
+        expect(await readdir(fixture.targetPath)).toEqual([]);
+      }
+      expect(result).toEqual({ ok: false, errorCode: 'cancelled', error: 'cancelled',
+        ...(!targetReachable ? { details: { warning: 'session_handoff_cancellation_unconfirmed' } } : {}) });
     } finally {
       releaseAcknowledgement();
     }
@@ -3144,7 +3287,7 @@ describe('retained admitted target custody', () => {
         contentPolicy: fixture.prepareInput.action.contentPolicy } },
       targetWorkspaceRefId: fixture.targetRef.id, endpointRole: 'beta',
       policyDigest: fixture.prepareInput.action.contentPolicy.policyDigest,
-      createIfMissing: true, targetBootstrap: 'materialize_from_source_workspace' });
+      createIfMissing: true, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'materialize_from_source_workspace' });
     const allowed = WorkspaceSyncSourceContextV1Schema.parse({
       machineAdmission: { actorAccountId: 'borrower', custodianAccountId: 'owner', machineId: fixture.targetRef.machineId,
         installationId: fixture.managedTargetChild.controller!.installationId, role: 'use', encryptionMode: 'plain' },
@@ -3634,8 +3777,8 @@ describe('recovered requester cleanup target phase routing', () => {
     // 1. 'dependencies' via relationshipDependencyReader -> callRetainedCopyPhase('dependencies')
     //    must route through installed sourceWriter without a prior prepare endpoint.
     await expect(capturedReadRelationshipDependencies!(relationship, snapshot, {
-      workspaceRefId: relationship.betaWorkspaceRefId,
-      rootFingerprint,
+      expectedRelationship: relationship,
+      removeTargetCopy: { workspaceRefId: relationship.betaWorkspaceRefId, rootFingerprint },
     })).resolves.toEqual({
       dependencies: [],
     });
@@ -3770,7 +3913,7 @@ describe('recovered requester cleanup target phase routing', () => {
         targetWorkspaceRefId: relationship.betaWorkspaceRefId,
         endpointRole: 'beta',
         policyDigest: contentPolicy.policyDigest,
-        createIfMissing: true,
+        createIfMissing: true, seedRequestKey: 'a'.repeat(64),
       },
       routing: {
         v: 1,
@@ -4508,7 +4651,7 @@ describe('recovered requester cleanup target phase routing', () => {
           targetWorkspaceRefId: 'workspace-beta',
           endpointRole: 'beta',
           policyDigest: contentPolicy.policyDigest,
-          createIfMissing: true,
+          createIfMissing: true, seedRequestKey: 'a'.repeat(64),
           targetBootstrap: 'use_existing',
         }),
         routing: {

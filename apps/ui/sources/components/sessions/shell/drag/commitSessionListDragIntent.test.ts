@@ -172,7 +172,38 @@ describe('Account section destinations', () => {
             .toEqual({ ok: false, reason: 'date-ordering-mode' });
         expect(await commitSessionListDragIntent({ intent, context })).toEqual({ ok: true });
         expect(spies.setSessionFolderAssignment).not.toHaveBeenCalled();
-        expect(spies.setSessionListGroupOrderV1).toHaveBeenCalledTimes(1);
+        expect(spies.setSessionListGroupOrderV1).toHaveBeenCalledExactlyOnceWith({
+            pinned: ['filed-pin', 'first-pin'].map(sessionId => sessionAddressKey({ serverId: 'server-a', sessionId })),
+        });
+    });
+
+    it.each(['pointer cue', 'mounted move'] as const)('refuses an anchor on a foreign Pin (%s)', async (path) => {
+        const scope = { serverId: 'server-a', accountId: 'account' };
+        const pinnedGroup = 'pinned';
+        const { context, spies } = makeContext({ scope, latestItems: [
+            { type: 'header', headerKind: 'pinned', title: 'Pinned', groupKey: pinnedGroup },
+            { ...sessionItem('foreign-pin', pinnedGroup, null, 0), groupKind: 'pinned', serverId: 'server-b',
+                workspace: { ...workspaceA, serverId: 'server-b' } },
+            { ...sessionItem('home-pin', pinnedGroup, null, 0), groupKind: 'pinned' },
+            { ...sessionItem('carried-pin', pinnedGroup, null, 0), groupKind: 'pinned' },
+        ] });
+        const sourceRowId = treeRowId.session(scope.serverId, 'carried-pin');
+        const targetRowId = treeRowId.session('server-b', 'foreign-pin');
+        if (path === 'pointer cue') {
+            const tree = buildSessionListTreeRows({ items: context.latestItems,
+                rowBoundsById: new Map([[targetRowId, { x: 0, y: 40, width: 300, height: 40 }]]) });
+            expect(resolveSessionListInstruction({ tree, source: buildSessionListDragSource({ tree, sourceRowId }),
+                pointer: { x: 10, y: 42 }, foldersFeatureEnabled: true }))
+                .toMatchObject({ visual: { kind: 'none' }, sessionListBlockReason: 'scope-mismatch' });
+        } else {
+            const execute = createSessionListOrganizationActionAdapter(() => context);
+            expect(await execute({ mutationScope, input: { scope, sourceRowId, sourceKind: 'leaf',
+                instructionKind: 'reorder-before', targetRowId, containerId: pinnedGroup,
+                parentRowId: null, depth: 0, edge: 'top' } }))
+                .toEqual({ status: 'refused', reason: 'scope-mismatch' });
+        }
+        expect(spies.setSessionListGroupOrderV1).not.toHaveBeenCalled();
+        expect(spies.setSessionFolderAssignment).not.toHaveBeenCalled();
     });
 
     it('refuses an incidental attention Session as a durable sibling-order anchor', () => {
@@ -775,6 +806,24 @@ describe('session list chooser destinations independent of folder presentation',
             preview: () => ({ verb: 'Move', target: 'Folder' }), reason: code => ({ code, message: code }) });
         expect(resolve(null).status).toBe('allowed');
         expect(resolve('folder-a').status).toBe('refused');
+    });
+
+    it('files only the selected Sessions that need moving regardless of which Session initiated the move', () => {
+        const scope = { serverId: 'server-a', accountId: 'account' };
+        const filed = sessionItem('inside-a', folderAGroupKey, 'folder-a', 1);
+        const unfiled = sessionItem('root-a', projectGroupKey, null, 0);
+        const { context } = makeContext({ scope, isFolderOrganizationEnabled: () => true,
+            latestItems: [projectHeader(), folderHeader('folder-a', folderAGroupKey, 0), filed, unfiled] });
+        const resolve = (sessionId: string, carriedSessions: readonly (typeof filed)[]) => resolveSessionListFolderAssignmentDrop({
+            item: { kind: 'session', scope, address: { serverId: scope.serverId, sessionId } },
+            folderId: 'folder-a', context, carriedSessions,
+            preview: () => ({ verb: 'Move', target: 'Folder' }), reason: code => ({ code, message: code }),
+        });
+        expect(resolve('root-a', [filed, unfiled])).toMatchObject({ status: 'allowed', effect: {
+            actionId: 'session.folder.set', input: { sessionIds: ['root-a'], folderId: 'folder-a' },
+        } });
+        expect(resolve('inside-a', [filed, unfiled])).toEqual(resolve('root-a', [filed, unfiled]));
+        expect(resolve('inside-a', [filed])).toMatchObject({ status: 'refused', reason: { code: 'no-change' } });
     });
 
     it('offers a workspace folder absent from the visible list index', async () => {

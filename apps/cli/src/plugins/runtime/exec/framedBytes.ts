@@ -282,6 +282,7 @@ export function createFramedBytesProcessClient(params: CreateFramedBytesProcessC
             enqueueFrame(frame);
         }, {
             maxFrameBytes,
+            onEnd: settleClosed,
             onError: (error) => failClient(createPluginExecClientProtocolError('Framed-bytes content-length reader failed', error, readStderrPreview())),
             onTrailingPartialFrame: () => failClient(createPluginExecClientProtocolError('Framed-bytes stream ended with a trailing partial frame', undefined, readStderrPreview())),
         });

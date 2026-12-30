@@ -1009,6 +1009,19 @@ export function createExternalSessionObservationProjection(
             );
         },
 
+        async clearPassiveDemand(input: Readonly<{ sessionId: string; linkGeneration: string }>) {
+            return await runSerialized(input.sessionId, async () => {
+                const existing = recordsBySessionId.get(input.sessionId);
+                if (existing?.link.linkGeneration !== input.linkGeneration) return;
+                await reconcileLinkNow({
+                    resource: existing.resource,
+                    link: existing.link,
+                    target: existing.target,
+                    demand: { ...existing.demand, passiveEvent: false, persistedPolicy: false },
+                }, true);
+            });
+        },
+
         async reconcileTranscriptDemand(input: Readonly<{
             resolved: ExternalSessionObservationLinkInput;
             demanded: boolean;

@@ -13,10 +13,11 @@ export function WorkflowLibraryFreshness(props: Readonly<{
     hasRows: boolean;
     sourceSummaries: SummaryRead<WorkflowLibraryRunSummary>;
     retryContinuation?: boolean;
+    hasHomeStatus?: boolean;
 }>): React.ReactElement | null {
     const homeUnavailable = useActiveHomeUnavailable();
     const { library, sourceSummaries } = props;
-    if (homeUnavailable) return null;
+    if (props.hasHomeStatus && homeUnavailable) return null;
     if (library.status === 'failed') {
         return props.hasRows ? <SurfaceFreshnessLine testID="workflow-library:refresh-failed" tone="warning"
             reason={library.failure?.message ?? t('workflows.loadFailedBody')}

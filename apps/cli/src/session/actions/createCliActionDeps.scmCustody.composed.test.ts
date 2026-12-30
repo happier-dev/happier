@@ -24,6 +24,7 @@ import { createCliActionExecutorFromCredentials } from './createCliActionExecuto
 import { createTestRpcManager } from '@/scm/rpc/__tests__/testRpcHarness';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -79,7 +80,7 @@ describe('original terminal saved-result custody', () => {
           stopSession: async () => { throw new Error('No process stop expected'); },
           spawnSession: async () => { throw new Error('No process spawn expected'); },
           requestShutdown: () => { throw new Error('No shutdown expected'); }, onHappySessionWebhook: () => {},
-          externalActionApi: { currentServerId: 'custody-home', currentAccountId: 'owner', currentServerHttpBaseUrl: serverUrl, executor: receiver,
+          externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: 'custody-home', currentAccountId: 'owner', currentServerHttpBaseUrl: serverUrl, executor: receiver,
             resolvePluginExecutionOriginContext: async () => ({ serverIdentityId: 'srv_custody', machineId: 'machine' }),
             resolveInstallationId: () => 'installation',
             verifyPat: async () => { throw new Error('Local control has no PAT'); }, resolveTarget: async () => target },
@@ -133,7 +134,7 @@ describe('original terminal saved-result custody', () => {
             }) };
           }
           const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-          const result = await executeExternalAction({ actionId: path.split('/').at(-1), envelope: request.envelope,
+          const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: path.split('/').at(-1), envelope: request.envelope,
             executionAuthorization: request.executionAuthorization,
             principal: { accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, authority: 'present_user' },
             currentMachineId: 'machine', currentAccountId: 'owner', currentServerId: 'custody-home',

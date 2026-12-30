@@ -60,7 +60,7 @@ function modelRows(): DaemonProviderModelRowV1[] {
     ].map(row => DaemonProviderModelRowV1Schema.parse(row));
 }
 async function openModelPicker() {
-    const screen = await renderScreen(<FileEditorAiSuggestionSettings machineId="machine-a" serverId={account.serverId} />);
+    const screen = await renderScreen(<FileEditorAiSuggestionSettings machineId="machine-a" />);
     await flushHookEffects();
     const menus = screen.findAllByType(DropdownMenu);
     await act(async () => { menus[1]!.props.onOpenChange(true); });
@@ -102,7 +102,7 @@ describe('Editor AI suggestions model picker', () => {
     });
 
     it('shows the saved provider by name on first paint, before any dropdown is opened', async () => {
-        const screen = await renderScreen(<FileEditorAiSuggestionSettings machineId="machine-a" serverId={account.serverId} />);
+        const screen = await renderScreen(<FileEditorAiSuggestionSettings machineId="machine-a" />);
         await flushHookEffects();
         const provider = screen.findAllByType(DropdownMenu)[0]!;
         await act(async () => { await vi.waitFor(() => expect(provider.props.itemTrigger.detailFormatter(null)).toBe('Ollama')); });
@@ -117,7 +117,7 @@ describe('Editor AI suggestions model picker', () => {
         providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODELS, () => new Promise(() => {}));
         getStorage().getState().applySettingsLocal({ filesEditorAiSuggestionsV1: { ...DEFAULT_FILES_EDITOR_AI_SUGGESTIONS_V1,
             enabled: true, connectionId, modelId: qwen.id } });
-        const screen = await renderScreen(<FileEditorAiSuggestionSettings machineId="machine-a" serverId={account.serverId} />);
+        const screen = await renderScreen(<FileEditorAiSuggestionSettings machineId="machine-a" />);
         await flushHookEffects();
         const [provider, model] = screen.findAllByType(DropdownMenu);
         expect(provider!.props.itemTrigger.detailFormatter(null)).not.toBe(t('files.editing.aiSuggestions.choose'));
@@ -128,7 +128,7 @@ describe('Editor AI suggestions model picker', () => {
         savedAllowance = 128;
         getStorage().getState().applySettingsLocal({ filesEditorAiSuggestionsV1: { ...DEFAULT_FILES_EDITOR_AI_SUGGESTIONS_V1,
             enabled: true, connectionId, modelId: qwen.id } });
-        const screen = await renderScreen(<FileEditorAiSuggestionSettings machineId="machine-a" serverId={account.serverId} />);
+        const screen = await renderScreen(<FileEditorAiSuggestionSettings machineId="machine-a" />);
         await flushHookEffects();
         const model = screen.findAllByType(DropdownMenu)[1]!;
         await act(async () => { await vi.waitFor(() => expect(model.props.itemTrigger.detailFormatter(null)).toBe(qwen.name)); });
@@ -170,7 +170,7 @@ describe('Editor AI suggestions model picker', () => {
             savedAllowance = 128; offerNextEditModel = true;
             getStorage().getState().applySettingsLocal({ filesEditorAiSuggestionsV1: { ...DEFAULT_FILES_EDITOR_AI_SUGGESTIONS_V1,
                 enabled: true, connectionId, modelId: qwen.id } });
-            const screen = await renderScreen(<FileEditorAiSuggestionSettings machineId="machine-a" serverId={account.serverId} />);
+            const screen = await renderScreen(<FileEditorAiSuggestionSettings machineId="machine-a" />);
             await flushHookEffects();
             expect(nextEditPicker(screen)).toBeDefined();
             await act(async () => { nextEditPicker(screen).props.onOpenChange(true); });
@@ -190,7 +190,7 @@ describe('Editor AI suggestions model picker', () => {
             savedAllowance = 128;
             getStorage().getState().applySettingsLocal({ filesEditorAiSuggestionsV1: { ...DEFAULT_FILES_EDITOR_AI_SUGGESTIONS_V1,
                 enabled: true, connectionId, modelId: qwen.id } });
-            const screen = await renderScreen(<FileEditorAiSuggestionSettings machineId="machine-a" serverId={account.serverId} />);
+            const screen = await renderScreen(<FileEditorAiSuggestionSettings machineId="machine-a" />);
             await flushHookEffects();
             await act(async () => { await vi.waitFor(() => expect(nextEditRow(screen).props.subtitle).toMatch(/^files\.editing\.aiSuggestions\.nextEditNoneOnSource/)); });
             expect(nextEditRow(screen).props.disabled).toBe(true);

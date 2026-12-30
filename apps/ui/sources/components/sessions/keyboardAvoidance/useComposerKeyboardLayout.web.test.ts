@@ -26,6 +26,24 @@ vi.mock('react-native-reanimated', async () => {
     };
 });
 
+function stubKeyboardViewport({ width, height, visualHeight, touch }: {
+    width: number;
+    height: number;
+    visualHeight: number;
+    touch: boolean;
+}) {
+    const document = Object.assign(new EventTarget(), {
+        activeElement: { tagName: 'TEXTAREA', getAttribute: () => null } as { tagName: string; getAttribute(): null } | null,
+    });
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('navigator', { maxTouchPoints: touch ? 1 : 0 });
+    vi.stubGlobal('window', Object.assign(new EventTarget(), {
+        innerHeight: height,
+        visualViewport: Object.assign(new EventTarget(), { height: visualHeight, width, offsetTop: 0 }),
+    }));
+    return document;
+}
+
 describe('useComposerKeyboardLayout web', () => {
     beforeEach(() => {
         standardCleanup();
@@ -51,14 +69,7 @@ describe('useComposerKeyboardLayout web', () => {
         // A phone browser: the keyboard covers the 64 px tab-bar reservation the composer already sits
         // above, so the composer lands on the keyboard rather than 64 px over it (R9) — the same rule as
         // the native layout's `resolveKeyboardHeightWithinScaffold`.
-        const noop = () => {};
-        vi.stubGlobal('window', {
-            innerHeight: 844,
-            visualViewport: { height: 508, width: 390, offsetTop: 0, addEventListener: noop, removeEventListener: noop },
-            addEventListener: noop,
-            removeEventListener: noop,
-        });
-        vi.stubGlobal('document', { activeElement: { tagName: 'TEXTAREA', getAttribute: () => null } });
+        stubKeyboardViewport({ width: 390, height: 844, visualHeight: 508, touch: true });
         try {
             const { useComposerKeyboardLayout } = await import('./useComposerKeyboardLayout.web');
             const hook = await renderHook(() => useComposerKeyboardLayout({
@@ -66,7 +77,46 @@ describe('useComposerKeyboardLayout web', () => {
                 safeAreaBottom: 0,
             }));
 
-            expect(hook.getCurrent().bottomInset.value).toBe(336 - 64);
+            try {
+                expect(hook.getCurrent().bottomInset.value).toBe(336 - 64);
+            } finally {
+                await hook.unmount();
+            }
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('lifts the composer above the landscape phone keyboard and settles on blur', async () => {
+        const document = stubKeyboardViewport({ width: 844, height: 390, visualHeight: 210, touch: true });
+        try {
+            const { useComposerKeyboardLayout } = await import('./useComposerKeyboardLayout.web');
+            const hook = await renderHook(() => useComposerKeyboardLayout({ safeAreaBottom: 0 }));
+            try {
+                expect(hook.getCurrent().bottomInset.value).toBe(180);
+                act(() => {
+                    document.activeElement = null;
+                    document.dispatchEvent(new Event('focusout'));
+                });
+                expect(hook.getCurrent().bottomInset.value).toBe(0);
+            } finally {
+                await hook.unmount();
+            }
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('leaves the composer in place in a narrow pointer-only browser window', async () => {
+        stubKeyboardViewport({ width: 390, height: 844, visualHeight: 508, touch: false });
+        try {
+            const { useComposerKeyboardLayout } = await import('./useComposerKeyboardLayout.web');
+            const hook = await renderHook(() => useComposerKeyboardLayout({ safeAreaBottom: 0 }));
+            try {
+                expect(hook.getCurrent().bottomInset.value).toBe(0);
+            } finally {
+                await hook.unmount();
+            }
         } finally {
             vi.unstubAllGlobals();
         }

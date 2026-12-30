@@ -6,9 +6,8 @@ import {
   acquireSingleFlightLock,
   CLI_UPDATE_CHECK_INTERVAL_MS,
   CLI_UPDATE_CHECK_LOCK_TTL_MS,
-  compareVersions,
-  doesVersionMatchReleaseRing,
   formatUpdateNotice,
+  readCachedCliUpdateState,
   readUpdateCache,
   resolveCliUpdateCachePath,
   resolveCliUpdateCheckLockPath,
@@ -104,6 +103,7 @@ function resolveUpdateCheckEntrypoint(cliRootDir: string): string {
 export function maybeAutoUpdateNotice(params: Readonly<{
   argv: string[];
   isTTY: boolean;
+  currentVersion: string;
   homeDir: string;
   cliRootDir: string;
   env: NodeJS.ProcessEnv;
@@ -123,12 +123,10 @@ export function maybeAutoUpdateNotice(params: Readonly<{
   const now = params.nowMs ?? Date.now();
   const publicReleaseRing = params.publicReleaseRing ?? 'stable';
 
-  const cachePath = resolveCliUpdateCachePath({
-    happierHomeDir: params.homeDir,
-    channelLabel: resolvePublicReleaseRingLabelForId(publicReleaseRing),
+  const state = readCachedCliUpdateState({
+    happierHomeDir: params.homeDir, publicReleaseRing, currentVersion: params.currentVersion,
   });
-  const cached = readUpdateCache(cachePath);
-  const checkedAt = typeof cached?.checkedAt === 'number' ? cached.checkedAt : 0;
+  const checkedAt = state?.checkedAt ?? 0;
 
   const checkInterval =
     params.checkIntervalMs ??
@@ -141,36 +139,30 @@ export function maybeAutoUpdateNotice(params: Readonly<{
 
   const shouldCheck = !checkedAt || (Number.isFinite(checkInterval) && now - checkedAt > checkInterval);
 
-  const latest = typeof cached?.latest === 'string' ? cached.latest : null;
-  const current = typeof cached?.current === 'string' ? cached.current : null;
-  const effectiveCurrent = current
-    ?? (typeof cached?.runtimeVersion === 'string' ? cached.runtimeVersion : null)
-    ?? (typeof cached?.invokerVersion === 'string' ? cached.invokerVersion : null);
-  const candidateIsNewer = !latest || !effectiveCurrent || compareVersions(latest, effectiveCurrent) > 0;
-  const updateAvailable = Boolean(cached?.updateAvailable) && candidateIsNewer;
-  const notifiedAt = typeof cached?.notifiedAt === 'number' ? cached.notifiedAt : null;
-  const candidateMatchesChannel = !latest || doesVersionMatchReleaseRing(latest, publicReleaseRing);
-
-  const shouldNotify = shouldNotifyUpdate({
-    isTTY: params.isTTY,
-    cmd,
-    updateAvailable: updateAvailable && candidateMatchesChannel,
-    latest,
-    notifiedAt,
-    notifyIntervalMs: notifyInterval,
-    nowMs: now,
-  });
-
-  if (shouldNotify && cached) {
-    const from = current || cached.runtimeVersion || cached.invokerVersion || 'current';
-    const msg = formatUpdateNotice({
-      toolName: resolveManagedCliToolNameForRing(publicReleaseRing),
-      from,
-      to: latest ?? 'latest',
-      updateCommand: resolveUpdateCommand(publicReleaseRing),
+  if (state?.updateAvailable && state.latestVersion) {
+    const cachePath = resolveCliUpdateCachePath({
+      happierHomeDir: params.homeDir,
+      channelLabel: resolvePublicReleaseRingLabelForId(publicReleaseRing),
     });
-    console.error(msg);
-    writeUpdateCache(cachePath, { ...cached, notifiedAt: now });
+    const cached = readUpdateCache(cachePath);
+    // A background check can replace the cached release before the notice is recorded.
+    if (typeof cached?.latest === 'string' && cached.latest.trim() === state.latestVersion && shouldNotifyUpdate({
+      isTTY: params.isTTY,
+      cmd,
+      updateAvailable: state.updateAvailable,
+      latest: state.latestVersion,
+      notifiedAt: typeof cached.notifiedAt === 'number' ? cached.notifiedAt : null,
+      notifyIntervalMs: notifyInterval,
+      nowMs: now,
+    })) {
+      console.error(formatUpdateNotice({
+        toolName: resolveManagedCliToolNameForRing(publicReleaseRing),
+        from: params.currentVersion,
+        to: state.latestVersion,
+        updateCommand: resolveUpdateCommand(publicReleaseRing),
+      }));
+      writeUpdateCache(cachePath, { ...cached, notifiedAt: now });
+    }
   }
 
   if (!shouldCheck) return;

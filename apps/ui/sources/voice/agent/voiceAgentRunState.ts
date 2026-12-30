@@ -1,4 +1,3 @@
-import { isSessionRuntimeRunning } from '@/sync/domains/session/attention/runtimePresentation';
 import type { BackendTargetRefV1 } from '@happier-dev/protocol/backends/targets/backendTargetRef';
 import { sessionExecutionRunStop } from '@/sync/ops/sessionExecutionRuns';
 import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
@@ -12,10 +11,7 @@ import { isMachineReachable, resolveMachineReachability } from '@/sync/domains/m
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
-import {
-    readPersistedVoiceConversationRuntimeState,
-    resolvePersistedVoiceConversationMetadataSessionId,
-} from '@/voice/binding/voiceConversationBindingPersistence';
+import { resolvePersistedVoiceConversationMetadataSessionId } from '@/voice/binding/voiceConversationBindingPersistence';
 import { readLastVoiceConversationAddress } from '@/voice/binding/resolveVoiceConversationSelection';
 import { voiceConversationBindingResolver } from '@/voice/binding/VoiceConversationBindingResolver';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
@@ -111,16 +107,12 @@ export async function assertActiveDaemonTargetSession(target: SessionAddress | s
     const machineId = normalizeNonEmptyString(metadata?.machineId);
     // The coding target supplies context, not a terminal attachment. The
     // carrier's Execution Run owner admits the selected Voice Agent runtime.
-    if (session.active === false) {
+    // Its own Agent need not run: a message Voice sends there starts it again, or waits
+    // when a person stopped it, and the send says which. An archived Session takes none.
+    if (session.archivedAt != null) {
         throw Object.assign(
-            new Error('Target session is inactive. Resume it before starting local voice.'),
+            new Error('Target session is archived. Reopen it before starting local voice.'),
             { code: 'VOICE_AGENT_TARGET_SESSION_INACTIVE' },
-        );
-    }
-    if (!isSessionRuntimeRunning(session)) {
-        throw Object.assign(
-            new Error('Target session is offline. Reconnect it before starting local voice.'),
-            { code: 'VOICE_AGENT_TARGET_SESSION_OFFLINE' },
         );
     }
     const machine = machineId ? resolveMachineForActiveServerFromState(state, machineId, { serverId: address?.serverId }) : null;
@@ -186,6 +178,7 @@ export async function persistVoiceAgentRunMetadata(
         runId: string;
         backendTarget: BackendTargetRefV1;
         resumeHandle: VoiceAgentStartParams['resumeHandle'];
+        transcriptEpoch?: number;
         welcomedEpoch?: number;
         accountLifetime?: ServerAccountScopeLifetime;
     }>,
@@ -197,6 +190,7 @@ export async function persistVoiceAgentRunMetadata(
         backendTarget: params.backendTarget,
         resumeHandle: params.resumeHandle ?? null,
         updatedAtMs: Date.now(),
+        transcriptEpoch: params.transcriptEpoch,
         accountLifetime: params.accountLifetime,
         ...(typeof params.welcomedEpoch === 'number' ? { welcomedEpoch: params.welcomedEpoch } : {}),
     });
@@ -227,26 +221,9 @@ export async function clearVoiceAgentRunMetadata(metadataSessionId: string | nul
     await clearVoiceAgentRunMetadataFromSession({ sessionId: metadataSessionId, accountLifetime });
 }
 
-export async function clearStaleDaemonRunState(
-    sessionId: string,
-    handle: VoiceAgentHandle | null,
-): Promise<void> {
-    const accountLifetime = handle?.accountLifetime ?? captureActiveServerAccountScopeLifetime();
-    if (!accountLifetime) return;
-    const persistedRuntimeState = readPersistedVoiceConversationRuntimeState({
-        managedSessionId: sessionId,
-        conversationSessionId: handle?.rpcSessionId,
-    });
-    const metadataSessionId = handle ? handle.metadataSessionId : persistedRuntimeState?.metadataSessionId ?? null;
-    const persistedRunMeta = persistedRuntimeState?.runMetadata ?? null;
-    const staleRunId = normalizeNonEmptyString(handle?.voiceAgentId ?? persistedRunMeta?.runId ?? null);
-    const staleRpcSessionId =
-        normalizeNonEmptyString(handle?.rpcSessionId)
-        ?? normalizeNonEmptyString(metadataSessionId)
-        ?? sessionId;
-
-    if (staleRunId) {
-        await sessionExecutionRunStop(staleRpcSessionId, { runId: staleRunId }, { scope: accountLifetime.scope }).catch(() => {});
-    }
-    await clearVoiceAgentRunMetadata(metadataSessionId, accountLifetime).catch(() => {});
+export async function clearStaleDaemonRunState(handle: VoiceAgentHandle): Promise<void> {
+    await sessionExecutionRunStop(handle.rpcSessionId, { runId: handle.voiceAgentId }, {
+        scope: handle.accountLifetime.scope,
+    }).catch(() => {});
+    await clearVoiceAgentRunMetadata(handle.metadataSessionId, handle.accountLifetime).catch(() => {});
 }

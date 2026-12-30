@@ -8,6 +8,7 @@ import {
     useSettingsSelector,
 } from '@/sync/domains/state/storage';
 import { resolveProfileById } from '@/sync/domains/profiles/profileUtils';
+import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { SecretRequirementScreen, type SecretRequirementModalResult } from '@/components/secrets/requirements';
 import { storeTempData } from '@/utils/sessions/tempDataStore';
 import { PopoverScope } from '@/components/ui/popover';
@@ -60,6 +61,7 @@ export default React.memo(function SecretRequirementPickerScreen() {
         profileId?: string;
         secretEnvVarName?: string;
         secretEnvVarNames?: string;
+        allowSessionOnly?: string;
         machineId?: string;
         revertOnCancel?: string;
         spawnServerId?: string;
@@ -225,6 +227,7 @@ export default React.memo(function SecretRequirementPickerScreen() {
                     secretEnvVarName={secretEnvVarName}
                     secretEnvVarNames={secretEnvVarNames.length > 0 ? secretEnvVarNames : undefined}
                     machineId={machineId}
+                    machineServerId={spawnServerId ?? getActiveServerId()}
                     defaultSecretId={defaultBindingsForProfile?.[secretEnvVarName] ?? null}
                     selectedSavedSecretId={
                         typeof selectedSecretIdByEnvVarName?.[secretEnvVarName] === 'string' &&
@@ -245,7 +248,7 @@ export default React.memo(function SecretRequirementPickerScreen() {
                         });
                     }}
                     allowManage
-                    allowSessionOnly={true}
+                    strictLaunch={params.allowSessionOnly !== '1'}
                     onResolve={sendResultToNewSession}
                     onClose={handleCancel}
                 />

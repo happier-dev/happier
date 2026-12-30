@@ -26,4 +26,10 @@ describe('a plugin page offers to open the plugin', () => {
         expect(selectPluginOpenDestination(catalog, 'happier.channels')?.id).toBe('plugin:happier.channels:channels');
         expect(selectPluginOpenDestination(catalog, 'happier.tasks')).toBeNull();
     });
+
+    it("prefers the page a plugin puts in the navigation over one reached from elsewhere", () => {
+        const catalog = [page('happier.triage', 'tasks', { contextual: true }), page('happier.triage', 'triage')];
+        expect(selectPluginOpenDestination(catalog, 'happier.triage')?.id).toBe('plugin:happier.triage:triage');
+        expect(selectPluginOpenDestination(catalog.slice(0, 1), 'happier.triage')?.id).toBe('plugin:happier.triage:tasks');
+    });
 });

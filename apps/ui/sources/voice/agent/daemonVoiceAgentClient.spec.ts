@@ -2,7 +2,7 @@ import { beforeEach, afterAll, describe, expect, it, vi } from 'vitest';
 import { t } from '@/text';
 import { presentProviderError, presentProviderRecoveryAction } from '@/providers/connection/errorPresentation';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { VOICE_RUNTIME_START_REFUSAL_PHASE, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { presentVoiceAgentFailure } from './presentVoiceAgentFailure.testSupport';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ProviderBoundModelRefSchema} from '@happier-dev/protocol/providers/selection/v1';
@@ -316,9 +316,14 @@ describe('DaemonVoiceAgentClient', () => {
     expect(JSON.stringify(presentation)).not.toContain('PRIVATE_START_RESPONSE');
   });
 
-  it('preserves the signed Start failure code', async () => {
-    daemonAction.mockResolvedValueOnce({ ok: false, error: 'unsupported', errorCode: 'VOICE_AGENT_UNSUPPORTED',
-      details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } });
+  it.each([
+    { error: 'unsupported', errorCode: 'VOICE_AGENT_UNSUPPORTED',
+      details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } },
+    { error: 'Run skill preparation was refused', errorCode: 'skill_rules_changed',
+      details: { executionRunStart: { v: 1, runCreation: 'outcomeUnknown' } },
+      failureCause: { phase: VOICE_RUNTIME_START_REFUSAL_PHASE, errorClass: 'Error', errorCode: null, httpStatus: null } },
+  ])('preserves the signed Start failure code $errorCode', async (failure) => {
+    daemonAction.mockResolvedValueOnce({ ok: false, ...failure });
 
     const { DaemonVoiceAgentClient } = await import('./daemonVoiceAgentClient');
     const client = new DaemonVoiceAgentClient(voiceScope);
@@ -335,7 +340,7 @@ describe('DaemonVoiceAgentClient', () => {
         idleTtlSeconds: 300,
         initialContext: 'ctx',
       }),
-    ).rejects.toMatchObject({ message: 'unsupported', rpcErrorCode: 'VOICE_AGENT_UNSUPPORTED' });
+    ).rejects.toMatchObject({ message: failure.error, rpcErrorCode: failure.errorCode });
   });
 
   it.each([undefined, '', '   '])('rejects missing or blank agentId before RPC (%s)', async (agentId) => {
@@ -988,6 +993,73 @@ describe('DaemonVoiceAgentClient', () => {
     expect(String(outcome.state === 'rejected' ? (outcome.reason as any)?.name ?? '' : '')).toBe('AbortError');
     await cancelEntered.promise;
     expect(cancelCalled).toBe(true);
+  });
+
+  it.each([true, false])('accepts the next turn while the previous Stop is still settling (first cancel succeeds: %s)', async firstCancelSucceeds => {
+    const readEntered = createDeferred<void>();
+    const firstCancelEntered = createDeferred<void>();
+    const releaseFirstCancel = createDeferred<void>();
+    const streamClosed = createDeferred<void>();
+    const operations: string[] = [];
+    let cancelAttempts = 0;
+    let previousStreamClosed = false;
+    daemonRpc.mockImplementation(async ({ method, payload }) => {
+      if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START) {
+        operations.push(String(payload.message));
+        if (payload.message === 'first') return { streamId: 'stopped-stream' };
+        if (!previousStreamClosed) return { error: 'Voice agent is busy', errorCode: 'execution_run_busy' };
+        expect(payload).toMatchObject({ runId: 'm1', message: 'What did you send to Willow?' });
+        return { streamId: 'next-stream' };
+      }
+      if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_CANCEL) {
+        expect(payload).toMatchObject({ runId: 'm1', streamId: 'stopped-stream' });
+        operations.push('cancel');
+        if (++cancelAttempts === 1) {
+          firstCancelEntered.resolve();
+          await releaseFirstCancel.promise;
+          if (!firstCancelSucceeds) return { error: 'unavailable', errorCode: 'unavailable' };
+        }
+        previousStreamClosed = true;
+        streamClosed.resolve();
+        return { ok: true };
+      }
+      if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ) {
+        if (payload.streamId === 'stopped-stream') {
+          readEntered.resolve();
+          await streamClosed.promise;
+          return { streamId: 'stopped-stream', events: [], nextCursor: 0, done: true };
+        }
+        expect(payload).toMatchObject({ runId: 'm1', streamId: 'next-stream', cursor: 0 });
+        return {
+          streamId: 'next-stream', nextCursor: 1, done: true,
+          events: [{ t: 'voice_output', output: { v: 1, kind: 'turn_final', turnId: 'next-stream', seq: 0, text: 'I sent the draft to Willow.' } }],
+        };
+      }
+      throw new Error(`unexpected rpc method: ${method}`);
+    });
+
+    const { DaemonVoiceAgentClient } = await import('./daemonVoiceAgentClient');
+    const client = new DaemonVoiceAgentClient(voiceScope);
+    const turn = { sessionId: 'session-1', voiceAgentId: 'm1' };
+    const stop = new AbortController();
+    const first = client.sendTurn({ ...turn, userText: 'first', signal: stop.signal });
+    try {
+      await Promise.race([readEntered.promise, first.then(() => { throw new Error('Expected the first turn to be reading its stream'); })]);
+      stop.abort();
+      await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+      await firstCancelEntered.promise;
+      const next = client.sendTurn({ ...turn, userText: 'What did you send to Willow?' });
+      void next.catch(() => {});
+      await new Promise<void>(resolve => setImmediate(resolve));
+      releaseFirstCancel.resolve();
+      await expect(next).resolves.toMatchObject({ assistantText: 'I sent the draft to Willow.' });
+      expect(operations).toEqual([
+        'first', 'cancel', ...(firstCancelSucceeds ? [] : ['cancel']), 'What did you send to Willow?',
+      ]);
+    } finally {
+      releaseFirstCancel.resolve();
+      streamClosed.resolve();
+    }
   });
 
   it('sendTurn does not fall back to networkTimeoutMs when turnStreamTimeoutMs is null', async () => {

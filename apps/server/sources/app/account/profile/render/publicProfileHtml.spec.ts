@@ -83,6 +83,29 @@ describe('cold public-profile document', () => {
         }
     });
 
+    it('keeps both overflow Agent colors visible in published Agent Mix', () => {
+        const { view } = published();
+        const ids = ['codex', ...Array.from({ length: 7 }, (_, index) => `company-assistant-${index}`)];
+        const agentMix = ids.map((agentId, index) => ({
+            agentId, share: (ids.length - index) / 36, coverage: { status: 'partial', method: 'runtime' },
+        }));
+        const crew = PublicProfileViewV1Schema.parse({ ...view,
+            snapshot: { ...view.snapshot, facts: { ...view.snapshot.facts, agentMix } },
+            layout: { v: 1, items: [{ kind: 'widget', id: 'crew', title: 'Crew', size: 'medium', frameStyle: 'plain',
+                presentation: { kind: 'usage', widgetId: 'usage_breakdowns', inputs: { style: 'crew' } } }] },
+        });
+        for (const theme of ['light', 'dark'] as const) {
+            const html = renderPublicProfileHtml({ kind: 'published', view: { ...crew, appearance: { ...crew.appearance, theme } } });
+            const colors = ['Company Assistant 5', 'Company Assistant 6'].map(name => {
+                const marker = `>${name}<`;
+                expect(html).toContain(marker);
+                return [...html.slice(0, html.indexOf(marker)).matchAll(/background-color:(rgba\([^)]*\))/g)].at(-1)?.[1];
+            });
+            expect(colors).toEqual([expect.any(String), expect.any(String)]);
+            expect(new Set(colors).size).toBe(2);
+        }
+    });
+
     it('shows the handle once when no display name is shared, keeping the service and membership date', () => {
         const { view } = published();
         view.identity = { sinceMs: Date.UTC(2026, 2, 1) };

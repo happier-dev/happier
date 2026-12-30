@@ -4,17 +4,15 @@ import { projectUsageContributionTokenCategories } from '@happier-dev/protocol/u
 import { readUsageRequestAttribution } from "@happier-dev/protocol/usage/usageAnalyticsContracts";
 import { isScopedUsageTurnDelta, readScopedUsageAccountingEvidence } from './scopedUsageEventRow';
 import { resolveUsageContributionDimensionKey } from "@happier-dev/protocol/usage/usageCost";
-import { joinedUsageContributions, readJoinedUsageContributions, usageContextOrder, type UsageContextOrder } from '@happier-dev/protocol/usage/usageJoinedContributions';
+import { joinedUsageContributions, usageContextOrder, type UsageContextOrder } from '@happier-dev/protocol/usage/usageJoinedContributions';
 import { hasWholeUsageTokenCategories, resolveObservedUsageTokenCategories } from "@happier-dev/protocol/usage/usageTokenCategories";
 import { ProviderConnectionIdSchema, ProviderContributionKeySchema } from "@happier-dev/protocol/providers/ids";
 
-import { usageContributionEventCount, type ScopedUsageContribution } from "./resolveScopedUsageContributions";
+import { usageContributionEventCount, type ScopedUsageContribution, type UsageContributionProviderAttribution } from "./resolveScopedUsageContributions";
 import { resolveUsageContributionSourceContext } from "./resolveScopedUsageContributions";
 import { projectUsageCoverageEvidence, type UsageCoverageEvidence } from './projectUsageCoverageEvidence';
 
 type RankedCoverage = UsageAnalyticsCoverage["ranked"][number];
-type UsageContributionProviderAttribution = Pick<UsageAnalyticsContribution,
-    'providerId' | 'providerConnectionId' | 'providerAttribution' | 'providerSource' | 'connectedAccount'>;
 
 /** Resolve the response's witnessed source without treating current runtime dimensions as attribution. */
 export function resolveUsageContributionProviderAttribution(row: ScopedUsageContribution): UsageContributionProviderAttribution {
@@ -39,31 +37,31 @@ export function resolveUsageContributionProviderAttribution(row: ScopedUsageCont
     };
 }
 
+export type UsageResultContribution = ScopedUsageContribution | UsageAnalyticsContribution;
+
 export interface UsageResultProjectionInput {
-    contributions: readonly ScopedUsageContribution[];
+    contributions: Iterable<UsageResultContribution>;
     evidenceRows: Parameters<typeof projectUsageCoverageEvidence>[0];
     coverageEvidence?: UsageCoverageEvidence;
-    coverageReasons: readonly UsageAccountingCoverageReason[];
+    coverageReasons?: readonly UsageAccountingCoverageReason[];
+    scope?: ReadonlySet<UsageAnalyticsBreakdownDimension>;
     missingDimensions?: UsageAnalyticsBreakdownDimension[];
+    dimensionRows?: ReadonlyMap<UsageAnalyticsBreakdownDimension, readonly UsageResultDimensionRow[]>;
     request: UsageAnalyticsQueryRequest;
     ranked?: readonly RankedCoverage[];
     timelineTruncated?: boolean;
 }
 
-export function projectScopedUsageContribution(row: ScopedUsageContribution): UsageAnalyticsContribution {
-    return projectScopedUsageContributionWithCategories(row,
-        resolveObservedUsageTokenCategories(row.tokens, readScopedUsageAccountingEvidence(row).accounting));
-}
-
-function projectScopedUsageContributionWithCategories(row: ScopedUsageContribution,
-    categories: UsageObservationTokens | null): UsageAnalyticsContribution {
-    const joined = readJoinedUsageContributions(row);
+export function projectScopedUsageContribution(row: UsageResultContribution): UsageAnalyticsContribution {
+    if ('observedAtMs' in row) return row;
+    const categories = resolveObservedUsageTokenCategories(row.tokens, readScopedUsageAccountingEvidence(row).accounting);
+    const joined = row[joinedUsageContributions];
     const contextOrder = (row as UsageContextOrder)[usageContextOrder];
     return {
         id: row.id, eventCount: usageContributionEventCount(row), context: { usedTokens: row.contextUsedTokens, windowTokens: row.contextWindowTokens },
         observedAtMs: row.observedAt.getTime(), sessionId: row.sessionId, turnId: row.turnId,
         agentId: row.agentId, modelId: row.modelId, backendMode: row.backendMode, machineId: row.machineId ?? null, projectKey: row.projectKey,
-        ...resolveUsageContributionProviderAttribution(row),
+        ...(joined?.attribution ?? resolveUsageContributionProviderAttribution(row)),
         workspaceId: row.workspaceId, source: row.source, sourceContext: resolveUsageContributionSourceContext(row), tokens: row.tokens, cost: row.cost,
         ...(categories ? { tokenCategories: categories } : {}),
         ...(joined ? { [joinedUsageContributions]: joined } : {}),
@@ -96,48 +94,55 @@ function coverageDimensions(request: UsageAnalyticsQueryRequest): UsageAnalytics
     return [...new Set<UsageAnalyticsBreakdownDimension>(['model', 'machine', ...request.breakdowns ?? []])];
 }
 
-export function* projectUsageResultDimensions(rows: readonly ScopedUsageContribution[], request: UsageAnalyticsQueryRequest,
-    ranked: ReadonlySet<UsageAnalyticsBreakdownDimension>,
+export type UsageResultDimensionRow = Parameters<typeof resolveUsageContributionDimensionKey>[0];
+
+export function* projectUsageResultDimensions(rows: Iterable<UsageResultDimensionRow>, request: UsageAnalyticsQueryRequest,
     scope: ReadonlySet<UsageAnalyticsBreakdownDimension>,
-    shouldYield?: () => boolean) {
+    shouldYield?: () => boolean, dimensionRows?: UsageResultProjectionInput['dimensionRows']) {
     const coverage = new Set(coverageDimensions(request));
-    const dimensions = [...new Set([...ranked, ...scope, ...coverage])].map(dimension => ({
+    const dimensions = [...new Set([...scope, ...coverage])].map(dimension => ({
         dimension,
         checkCoverage: coverage.has(dimension),
-        keys: ranked.has(dimension) || scope.has(dimension) ? new Set<string>() : undefined,
+        keys: scope.has(dimension) ? new Set<string>() : undefined,
         projectMachines: scope.has(dimension) && dimension === 'project' ? new Map<string, Set<string>>() : undefined,
     }));
     const missing = new Set<UsageAnalyticsBreakdownDimension>();
-    let active = dimensions;
-    for (const row of rows) {
-        let coverageOnlyResolved = false;
-        for (const state of active) {
-            const { dimension, keys, projectMachines } = state;
-            const resolved = resolveUsageContributionDimensionKey(row, dimension);
-            if (state.checkCoverage && !resolved) {
-                missing.add(dimension);
-                state.checkCoverage = false;
-                coverageOnlyResolved ||= !keys;
+    function* collect(selected: Iterable<UsageResultDimensionRow>, active: typeof dimensions) {
+        for (const row of selected) {
+            let coverageOnlyResolved = false;
+            for (const state of active) {
+                const { dimension, keys, projectMachines } = state;
+                const resolved = resolveUsageContributionDimensionKey(row, dimension);
+                if (state.checkCoverage && !resolved) {
+                    missing.add(dimension);
+                    state.checkCoverage = false;
+                    coverageOnlyResolved ||= !keys;
+                }
+                const key = resolved ?? 'unknown';
+                keys?.add(key);
+                if (projectMachines && row.projectKey && row.machineId) {
+                    let machines = projectMachines.get(key);
+                    if (!machines) projectMachines.set(key, machines = new Set());
+                    machines.add(row.machineId);
+                }
             }
-            const key = resolved ?? 'unknown';
-            keys?.add(key);
-            if (projectMachines && row.projectKey && row.machineId) {
-                let machines = projectMachines.get(key);
-                if (!machines) projectMachines.set(key, machines = new Set());
-                machines.add(row.machineId);
+            if (coverageOnlyResolved) {
+                active = active.filter(state => state.keys || state.checkCoverage);
+                if (active.length === 0) break;
             }
+            if (shouldYield?.()) yield;
         }
-        if (coverageOnlyResolved) {
-            active = active.filter(state => state.keys || state.checkCoverage);
-            if (active.length === 0) break;
-        }
-        if (shouldYield?.()) yield;
     }
 
-    const dimensionCounts = new Map<UsageAnalyticsBreakdownDimension, number>();
+    const common = dimensions.filter(({ dimension }) => !dimensionRows?.has(dimension));
+    if (common.length) yield* collect(rows, common);
+    for (const state of dimensions) {
+        const selected = dimensionRows?.get(state.dimension);
+        if (selected) yield* collect(selected, [state]);
+    }
+
     const scopeKeys: NonNullable<UsageAnalyticsQueryResponse['scopeKeys']> = [];
     for (const { dimension, keys, projectMachines } of dimensions) {
-        if (keys) dimensionCounts.set(dimension, keys.size);
         if (scope.has(dimension) && keys) scopeKeys.push({
             dimension, keys: [...keys], ...(projectMachines && {
                 projectMachines: Array.from(projectMachines, ([key, ids]) => ({ key, machineIds: [...ids] })),
@@ -145,7 +150,7 @@ export function* projectUsageResultDimensions(rows: readonly ScopedUsageContribu
         });
         yield;
     }
-    return { dimensionCounts, scopeKeys, missingDimensions: [...coverage].filter(dimension => missing.has(dimension)) };
+    return { scopeKeys, missingDimensions: [...coverage].filter(dimension => missing.has(dimension)) };
 }
 
 function createUsageResultCoverageProjector(facts: UsageResultCoverageFacts, evidence: UsageCoverageEvidence,
@@ -165,6 +170,7 @@ function createUsageResultCoverageProjector(facts: UsageResultCoverageFacts, evi
 }
 
 type UsageResultProjection = {
+    scopeKeys: NonNullable<UsageAnalyticsQueryResponse['scopeKeys']>;
     coverage: UsageAnalyticsCoverage;
     contributions: NonNullable<UsageAnalyticsQueryResponse["contributions"]>;
     tokenCategories?: UsageObservationTokens;
@@ -181,35 +187,28 @@ export function buildUsageResultProjection(input: UsageResultProjectionInput): U
 /** Projects selected canonical contributions; it never reconciles or admits observations. */
 export function* buildUsageResultProjectionSteps(input: UsageResultProjectionInput,
     shouldYield: () => boolean): Generator<void, UsageResultProjection, void> {
-    let unknownTokenCategories = false;
     const contributions: UsageResultProjection['contributions'] = [];
-    for (const row of input.contributions) {
-        const categories = resolveObservedUsageTokenCategories(row.tokens, readScopedUsageAccountingEvidence(row).accounting);
-        if (!hasWholeUsageTokenCategories(categories)) unknownTokenCategories = true;
-        contributions.push(projectScopedUsageContributionWithCategories(row, categories));
+    const coverageReasons = new Set(input.coverageReasons);
+    let unknownTokenCategories = false;
+    for (const scoped of input.contributions) {
+        const row = projectScopedUsageContribution(scoped);
+        if (!hasWholeUsageTokenCategories(row.tokenCategories)) unknownTokenCategories = true;
+        if (!input.coverageReasons && 'coverageReasons' in scoped) {
+            for (const reason of scoped.coverageReasons ?? []) coverageReasons.add(reason);
+        }
+        contributions.push(row);
         if (shouldYield()) yield;
     }
-    let missingDimensions = input.missingDimensions;
-    if (!missingDimensions) {
-        const dimensions = projectUsageResultDimensions(input.contributions, input.request, new Set(), new Set());
-        let next = dimensions.next();
-        while (!next.done) next = dimensions.next();
-        missingDimensions = next.value.missingDimensions;
-    }
+    const { scopeKeys, missingDimensions } = yield* projectUsageResultDimensions(contributions, input.request, input.scope ?? new Set(), shouldYield, input.dimensionRows);
     const coverageFacts: UsageResultCoverageFacts = {
-        coverageReasons: [...new Set(input.coverageReasons)],
-        missingDimensions,
+        coverageReasons: [...coverageReasons],
+        missingDimensions: input.missingDimensions ?? missingDimensions,
         unknownTokenCategories,
     };
     const tokenCategories = projectUsageContributionTokenCategories(contributions);
     const ranked = [...input.ranked ?? []];
     const evidence = input.coverageEvidence ?? projectUsageCoverageEvidence(input.evidenceRows, input.request.dateRange);
-    // Monetary facts and selection belong to the protocol pricing projection.
     const projectCoverage = createUsageResultCoverageProjector(coverageFacts, evidence, input.request);
-    return {
-        coverage: projectCoverage(input.request, ranked, input.timelineTruncated === true),
-        projectCoverage,
-        contributions,
-        ...(tokenCategories ? { tokenCategories } : {}),
-    };
+    return { coverage: projectCoverage(input.request, ranked, input.timelineTruncated === true),
+        projectCoverage, contributions, scopeKeys, ...(tokenCategories ? { tokenCategories } : {}) };
 }

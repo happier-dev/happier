@@ -1,3 +1,4 @@
+import { resolveParticipantRoutedSend } from '../../../../ui/sources/sync/domains/input/participants/resolveParticipantRoutedSend';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { verifyRequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
@@ -6,17 +7,20 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import nacl from 'tweetnacl';
-import { createSocketTransportAdapter } from '@happier-dev/sync-client';
+import { createSocketTransportAdapter, markRpcRequestDisposition } from '@happier-dev/sync-client';
+import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { buildSessionStopHoldV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, ExecutionRunPublicStateSchema, FeaturesResponseSchema, createActionExecutor, deriveSessionCreationTagV1, deriveAccountMachineKeyFromRecoverySecret,
-  sealEncryptedDataKeyEnvelopeV1, SessionPendingEnqueueByMachineRequestV1Schema, SessionMessageSendResultV1Schema,
-  withParticipantRecipientV1 } from '@happier-dev/protocol';
+  sealEncryptedDataKeyEnvelopeV1, SessionPendingEnqueueByMachineRequestV1Schema, SessionMessageSendResultV1Schema } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { HttpStatusError } from '@/api/client/httpStatusError';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
+import { buildSessionInputForgeEvidenceAttachmentValuesV1, SESSION_INPUT_FORGE_EVIDENCE_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceAttachmentV1';
+import { submitSpawnInitialInput } from './submitSpawnInitialInput';
 import { sendSessionMessage, waitForSessionInputResult } from './sendSessionMessage';
 import { resolveSessionUserMessageRequestedAction } from './resolveSessionUserMessageRequestedAction';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
@@ -45,6 +49,7 @@ import { SessionMessageReplyCapabilityV1Schema, SessionMessageReplyReadResultV1S
 import { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1, SessionPendingAdmissionSettlementRequestV1Schema,
   SessionPendingAdmissionSettlementResponseV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 // HTTP and fetch are the real process boundaries; authoring, crypto envelopes,
 // Session resolution, capability parsing and Pending transport stay real.
@@ -117,6 +122,65 @@ function mockRunReads(inputTurns: readonly unknown[]) {
 }
 
 describe('target Session input authoring through HTTP', () => {
+  it.each(['plain', 'e2ee'] as const)('stores composer evidence for both Start and a later queued Send (%s)', async (mode) => {
+    const secret = new Uint8Array(32).fill(17);
+    const ctx = { encryptionKey: secret, encryptionVariant: 'legacy' as const };
+    const sendCredentials = { token: credentials.token, encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret } };
+    const text = 'Prepare the telemetry change for review';
+    const forgeEvidence = { v: 1 as const, items: [{ source: { kind: 'databaseFinding' as const, label: 'Add telemetry' },
+      author: { kind: 'process' as const }, text: '{"task":"add_telemetry"}' }] };
+    const structuredInput = { v: 1 as const,
+      composerAttachments: buildSessionInputForgeEvidenceAttachmentValuesV1(forgeEvidence).map(value => ({
+        v: 1 as const, instanceId: 'finding', attachment: SESSION_INPUT_FORGE_EVIDENCE_ATTACHMENT_IDENTITY_V1, ...value,
+        presentation: { ...value.presentation, typeLabel: 'Evidence' },
+      })),
+    };
+    const messageMeta = { happierStructuredInputV1: structuredInput };
+    const inputAdmission = buildTrustedHostSessionInputAdmissionV1('ui');
+    const stored: { localId: string; requestedAction: unknown; payload: unknown }[] = [];
+    let active = true;
+    http.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/currentness')) return { status: 200, data: { mode, version: 1, updatedAt: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: null } };
+      if (url.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
+      if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
+        id: sessionId, active, encryptionMode: mode, share: null, dataEncryptionKey: null,
+        metadata: mode === 'plain' ? JSON.stringify({ machineId: 'machine-a' })
+          : encryptSessionPayload({ ctx, payload: { machineId: 'machine-a' } }),
+      }) } };
+      throw new Error(`Unexpected read: ${url}`);
+    });
+    http.post.mockImplementation(async (url: string, body: { localId: string; requestedAction: unknown; content: unknown }) => {
+      expect(url).toContain(`/v2/sessions/${sessionId}/pending`);
+      const content = SessionMessageContentSchema.parse(body.content);
+      if (content.t !== 'plain') throw new Error('Expected plain Pending content');
+      stored.push({ ...body, payload: content.v });
+      return { status: 200, data: { didWrite: true, terminal: false } };
+    });
+    const machineAdmissionTransport: NonNullable<Parameters<typeof sendSessionMessage>[0]['machineAdmissionTransport']> = async raw => {
+      const request = SessionPendingEnqueueByMachineRequestV1Schema.parse(raw);
+      if (request.content.t !== 'encrypted') throw new Error('Expected encrypted Pending content');
+      stored.push({ ...request, payload: decryptSessionPayload({ ctx, ciphertextBase64: request.content.c }) });
+      return { status: 'accepted', localId: request.localId };
+    };
+    const common = { credentials: sendCredentials, targetMachineId: 'machine-a', resumeInactiveSession: false as const,
+      machineAdmissionTransport };
+    expect(await submitSpawnInitialInput({ ...common, sessionId, initialInput: { text, structuredInput },
+      initialInputHandoff: { inputAdmission, meta: messageMeta }, localId: 'first-input' })).toMatchObject({ status: 'accepted' });
+    active = false;
+    expect(await sendSessionMessage({ ...common, idOrPrefix: sessionId, message: text, messageMeta, inputAdmission,
+      localId: 'queued-input', requestedAction: { v: 1, kind: 'enqueue' }, wait: false, timeoutMs: 1000 }))
+      .toMatchObject({ ok: true, admissionResult: { status: 'accepted' } });
+    expect(stored.map(({ localId, requestedAction }) => ({ localId, requestedAction }))).toEqual([
+      { localId: 'first-input', requestedAction: { v: 1, kind: 'send_now' } },
+      { localId: 'queued-input', requestedAction: { v: 1, kind: 'enqueue' } },
+    ]);
+    for (const { payload } of stored) {
+      expect(payload).toMatchObject({ role: 'user', content: { type: 'text', text }, meta: messageMeta });
+      expect(readSessionInputForgeEvidenceV1(UserMessageSchema.parse(payload).meta)).toEqual(forgeEvidence);
+    }
+  });
+
   it.each([{ mode: 'plain', malformed: false }, { mode: 'e2ee', malformed: false }, { mode: 'plain', malformed: true }] as const)(
     'admits Bob Follow through Account HTTP and rejoins a late accepted original ($mode, malformed forge metadata=$malformed)', async ({ mode, malformed }) => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.fixture`;
@@ -245,6 +309,7 @@ describe('target Session input authoring through HTTP', () => {
     });
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId, mode: 'plain', ctx: null });
     const invoke = (localId: string, permissionModeOverride?: string) => executeExternalAction({
+      receivingCustody: testAccountActionCustody,
       actionId: 'session.message.send', envelope: { v: 1, requestId: localId,
         input: { sessionId, message: 'Read this turn', localId, reply: 'none',
           requestedAction: { v: 1, kind: 'enqueue' }, ...(permissionModeOverride ? { permissionModeOverride } : {}) } },
@@ -435,7 +500,7 @@ describe('target Session input authoring through HTTP', () => {
         expect(await execute('signed-cli-retry-2', changedAction)).toMatchObject({
           ok: true, result: { status: 'rejected', code: 'session_input_idempotency_conflict' },
         });
-        expect(admitted.map(({ requestedAction }) => requestedAction.kind)).toEqual(['steer_if_active', 'send_now', 'send_now']);
+        expect(admitted.map(({ requestedAction }) => requestedAction.kind)).toEqual(['steer_if_active', 'steer_if_active', 'send_now']);
         return;
       }
       expect(result, JSON.stringify(result)).toMatchObject(assertedCause
@@ -618,6 +683,7 @@ describe('target Session input authoring through HTTP', () => {
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId,
       mode: 'plain', ctx: null });
     const result = await executeExternalAction({
+      receivingCustody: testAccountActionCustody,
       actionId: 'session.message.send',
       envelope: { v: 1, requestId: 'external-send', input: {
         sessionId, message: 'ordinary input', localId: 'external-retry',
@@ -765,7 +831,14 @@ describe('target Session input authoring through HTTP', () => {
     }
   });
 
-  it.each(['plain', 'e2ee'] as const)('reads the exact answer after native completion without a busy edge (%s)', async mode => {
+  it.each([
+    { mode: 'plain', losesResumeAcknowledgement: false },
+    { mode: 'e2ee', losesResumeAcknowledgement: false },
+    { mode: 'plain', losesResumeAcknowledgement: true },
+  ] as const)('reads the exact answer after native completion ($mode, lost Resume acknowledgement: $losesResumeAcknowledgement)', async ({ mode, losesResumeAcknowledgement }) => {
+    const hold = buildSessionStopHoldV1({ rawSession: { id: sessionId }, stopIntent: 'explicit_stop',
+      executionAuthority: 'present_user', requestId: 'stop-a', requestedAtMs: 1794322917000 });
+    if (hold.kind !== 'hold') throw new Error('Expected an explicit person Stop');
     const ctx = { encryptionKey: credentials.encryption.secret, encryptionVariant: 'legacy' as const };
     const content = (value: unknown) => SessionMessageContentSchema.parse(mode === 'plain'
       ? { t: 'plain', v: value }
@@ -797,10 +870,14 @@ describe('target Session input authoring through HTTP', () => {
         return { status: 200, data: { messages: [assistant], hasMore: false } };
       }
       if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
-        id: sessionId, active: true, encryptionMode: mode, share: null, dataEncryptionKey: null,
+        id: sessionId, active: !losesResumeAcknowledgement || completed, encryptionMode: mode, share: null, dataEncryptionKey: null,
         latestTurnStatus: 'completed', latestTurnStatusObservedAt: 1794322921749,
         pendingCount: 0, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
-        metadata: mode === 'plain' ? '{}' : encryptSessionPayload({ ctx, payload: { machineId: 'machine-a' } }),
+        metadata: mode === 'plain' ? JSON.stringify(losesResumeAcknowledgement ? {
+          machineId: 'machine-a', path: '/repo', claudeSessionId: 'native-1',
+          runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} },
+          sessionExplicitStopV1: hold.stop,
+        } : {}) : encryptSessionPayload({ ctx, payload: { machineId: 'machine-a' } }),
       }) } };
       return read(url);
     });
@@ -825,7 +902,12 @@ describe('target Session input authoring through HTTP', () => {
       return { status: 'accepted' as const, localId: admitted.localId };
     });
     const deps = createCliActionDeps({ token: credentials.token, credentials: senderCredentials, sessionId,
-      ...(mode === 'plain' ? { mode: 'plain' as const, ctx: null } : { mode: 'e2ee' as const, ctx, machineAdmissionTransport }) });
+      ...(mode === 'plain' ? { mode: 'plain' as const, ctx: null } : { mode: 'e2ee' as const, ctx, machineAdmissionTransport }),
+      ...(losesResumeAcknowledgement ? { machineActionDirectTargetTransport: { machineId: 'machine-a', invoke: async () => {
+        expect(http.post.mock.calls.some(([url]) => String(url).endsWith('/pending'))).toBe(true);
+        throw markRpcRequestDisposition(new RpcError('socket has been disconnected', RPC_ERROR_CODES.OUTCOME_UNKNOWN), 'outcomeUnknown');
+      } } } : {}),
+    });
     const pending = createActionExecutor({
       readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings,
         approvalWaivedSurfaces: { 'session.message.send': Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces } }),
@@ -930,34 +1012,66 @@ describe('target Session input authoring through HTTP', () => {
   it.each([
     { kind: 'agent_team_member' as const, teamId: 'team-a', memberId: 'member-a' },
     { kind: 'agent_team_broadcast' as const, teamId: 'team-a' },
-  ])('refuses $kind through the real Action send owner before Pending or resume', async (nativeRecipient) => {
+  ])('refuses $kind on an Agent without teams before Pending or resume', async (nativeRecipient) => {
+    const read = http.get.getMockImplementation()!;
+    http.get.mockImplementation(async (url: string, ...args: unknown[]) => (
+      url.includes(`/v2/sessions/${sessionId}`)
+        ? { status: 200, data: { session: createSessionRecordFixture({
+          id: sessionId, active: false, encryptionMode: 'plain', metadata: JSON.stringify({ flavor: 'codex' }),
+        }) } }
+        : read(url, ...args)
+    ));
+    const app = resolveParticipantRoutedSend({ text: '/clear', recipient: nativeRecipient });
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId, mode: 'plain', ctx: null });
     const executor = createActionExecutor({
     readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"session.message.send": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }), ...deps });
-    const input = { sessionId, localId: 'native-input', message: 'Only the selected native recipient',
-      recipient: nativeRecipient, reply: 'none' };
+    const input = { sessionId, localId: 'native-input', message: app.text,
+      recipient: app.recipient, reply: 'none' };
     const result = await executor.execute('session.message.send', input, cliActionContext);
-    expect(result).toMatchObject({ ok: true, result: { status: 'rejected', code: 'session_input_target_update_required' } });
+    expect(result).toMatchObject({ ok: true, result: { status: 'rejected', code: 'session_input_target_unavailable' } });
     if (!result.ok) throw new Error('Expected a typed admission refusal');
     expect(SessionMessageSendResultV1Schema.parse(result.result)).toEqual({
-      status: 'rejected', code: 'session_input_target_update_required',
+      status: 'rejected', code: 'session_input_target_unavailable',
     });
     expect(http.post).not.toHaveBeenCalled();
     expect(rpc.callSessionRpc).not.toHaveBeenCalled();
     const metadataOnly = await sendSessionMessage({ credentials, idOrPrefix: sessionId, message: input.message,
-      messageMeta: withParticipantRecipientV1({}, nativeRecipient), wait: false, timeoutMs: 1_000 });
-    expect(metadataOnly).toMatchObject({ ok: false, code: 'unsupported' });
+      messageMeta: app.metaOverrides, wait: false, timeoutMs: 1_000 });
+    expect(metadataOnly).toMatchObject({ ok: false, code: 'unsupported',
+      admissionResult: { status: 'rejected', code: 'session_input_target_unavailable' } });
     expect(http.post).not.toHaveBeenCalled();
     const miswiredDeps = {
     readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"session.message.send": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }), ...deps };
     Reflect.deleteProperty(miswiredDeps, 'sessionSendMessage');
     const miswired = await createActionExecutor(miswiredDeps).execute('session.message.send', input, cliActionContext);
     expect(() => expect(miswired).toMatchObject({ ok: true,
-      result: { status: 'rejected', code: 'session_input_target_update_required' } })).toThrow();
+      result: { status: 'rejected', code: 'session_input_target_unavailable' } })).toThrow();
     const main = await executor.execute('session.message.send', { ...input, recipient: undefined,
       localId: 'primary-control', requestedAction: { v: 1, kind: 'enqueue' } }, cliActionContext);
     expect(main).toMatchObject({ ok: true, result: { status: 'accepted', localId: 'primary-control' } });
     expect(http.post).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { kind: 'agent_team_member' as const, teamId: 'team-a', memberId: 'beta@team-a', memberLabel: 'beta' },
+    { kind: 'agent_team_broadcast' as const, teamId: 'team-a' },
+  ])('stores original App text through the public Action ($kind)', async (recipient) => {
+    const app = resolveParticipantRoutedSend({ text: '/clear', recipient });
+    const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId, mode: 'plain', ctx: null });
+    const executor = createActionExecutor({
+      ...deps,
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
+        approvalWaivedSurfaces: { 'session.message.send': Object.keys(ActionSurfaceSchema.shape) } }),
+    });
+    const result = await executor.execute('session.message.send', {
+      sessionId, localId: 'team-input', message: app.text, recipient: app.recipient, messageMeta: app.metaOverrides,
+      requestedAction: { v: 1, kind: 'enqueue' }, reply: 'none',
+    }, cliActionContext);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'accepted', localId: 'team-input' } });
+    expect(http.post.mock.calls[0]?.[1]).toMatchObject({ localId: 'team-input', content: { t: 'plain', v: {
+      role: 'user', content: { type: 'text', text: '/clear' },
+      meta: { happier: { kind: 'participant_message.v1', payload: { recipient } } },
+    } } });
   });
 
   it('authors recipient once and admits to the exact nested resource without resuming the parent', async () => {

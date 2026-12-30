@@ -6,6 +6,7 @@ import { resolveAuthPolicyFromEnv } from "@/app/auth/authPolicy";
 import {
     createProviderAuthMethodActionTable,
     isAccountProvisionModePermittedByHomePolicy,
+    isAuthMethodActionEnabled,
     applyHomePolicyToAuthMethodDecision,
     projectProviderDecisionPresentation,
     resolveEffectiveAuthMethodDecisions,
@@ -70,6 +71,7 @@ function buildEffectiveHomeAuthMethodsFromDescriptors(input: Readonly<{
     homeAuthenticationPolicy: HomeAuthenticationPolicyReadV1;
     providerDescriptors: readonly ProviderDescriptorResolution[];
     emailDeliveryReady?: boolean;
+    nativeEmailProvisionProof?: "verified";
     admission?: Readonly<{ kind: "team_invitation" | "team_provisioned_identity" | "team_jit_identity" }>;
 }>): HomeAuthenticationAvailabilityCapture {
     const { env, providerDescriptors } = input;
@@ -77,6 +79,7 @@ function buildEffectiveHomeAuthMethodsFromDescriptors(input: Readonly<{
     const baseDecisions = resolveEffectiveAuthMethodDecisions({
         env,
         homeAuthenticationPolicy: input.homeAuthenticationPolicy,
+        ...(input.nativeEmailProvisionProof === undefined ? {} : { nativeEmailProvisionProof: input.nativeEmailProvisionProof }),
         ...(input.emailDeliveryReady === undefined ? {} : { emailDeliveryReady: input.emailDeliveryReady }),
         ...(input.admission === undefined ? {} : { admission: input.admission }),
     });
@@ -143,10 +146,11 @@ async function resolveEffectiveHomeAuthMethodsForPolicyInTx(
         homeAuthenticationPolicy: HomeAuthenticationPolicyReadV1;
         homeGovernancePolicy?: HomeGovernancePolicyRecord;
         emailDeliveryReady?: boolean;
+        nativeEmailProvisionProof?: "verified";
         admission?: Readonly<{ kind: "team_invitation" | "team_provisioned_identity" | "team_jit_identity" }>;
     }>,
     readCapture: TeamAuthenticationReadCapture | undefined,
-    includePendingGateway: boolean,
+    includePendingRestart: boolean,
 ): Promise<HomeAuthenticationAvailabilityCapture & { loginDecisions: HomeLoginDecisions | null }> {
     if (input.homeAuthenticationPolicy.status === "unreadable") {
         return { effectiveHome: { status: "unavailable" }, providerDescriptors: [], loginDecisions: null };
@@ -159,14 +163,15 @@ async function resolveEffectiveHomeAuthMethodsForPolicyInTx(
         env,
         homeAuthenticationPolicy: input.homeAuthenticationPolicy,
         providerDescriptors,
+        ...(input.nativeEmailProvisionProof === undefined ? {} : { nativeEmailProvisionProof: input.nativeEmailProvisionProof }),
         ...(input.emailDeliveryReady === undefined ? {} : { emailDeliveryReady: input.emailDeliveryReady }),
         ...(input.admission === undefined ? {} : { admission: input.admission }),
     });
     const running = project(env);
-    if (!includePendingGateway) return { ...running, loginDecisions: null };
+    if (!includePendingRestart) return { ...running, loginDecisions: null };
 
-    const { projectHomeEnvAfterCertificateGatewayRestart } = await import("@/app/home/settings/homeSettings");
-    const afterRestartEnv = projectHomeEnvAfterCertificateGatewayRestart(input.env);
+    const { projectHomeSignInEnvAfterRestart } = await import("@/app/home/settings/homeSettings");
+    const afterRestartEnv = projectHomeSignInEnvAfterRestart(input.env, input.homeAuthenticationPolicy);
     const afterRestart = afterRestartEnv
         ? project(applyHomeAuthenticationPolicyToEnv(afterRestartEnv, input.homeAuthenticationPolicy)).effectiveHome
         : null;
@@ -188,18 +193,22 @@ export async function compareHomeAuthenticationPolicyMethodsInTx(
     }>,
 ): Promise<Readonly<{
     current: EffectiveHomeAuthMethodsResult;
-    prospective: EffectiveHomeAuthMethodsResult;
+    prospectiveAvailability: HomeAuthenticationAvailabilityCapture;
     prospectiveLoginDecisions: HomeLoginDecisions | null;
 }>> {
     // Other live settings in the same save can change the provider inventory.
     if (input.refreshProviderInventory) {
         const home = { homeGovernancePolicy: input.homeGovernancePolicy };
         const current = await resolveEffectiveHomeAuthMethodsInTx(tx, { ...home, env: input.env });
-        const prospective = await resolveEffectiveHomeAuthMethodsInTx(tx, { ...home, env: input.prospectiveEnv ?? input.env });
+        const prospectiveAvailability = await captureHomeAuthenticationAvailabilityInTx(tx, { ...home, env: input.prospectiveEnv ?? input.env });
         const afterRestart = input.afterRestartEnv
             ? await resolveEffectiveHomeAuthMethodsInTx(tx, { ...home, env: input.afterRestartEnv })
             : null;
-        return { current, prospective, prospectiveLoginDecisions: resolveHomeLoginDecisions(prospective, afterRestart) };
+        return {
+            current,
+            prospectiveAvailability,
+            prospectiveLoginDecisions: resolveHomeLoginDecisions(prospectiveAvailability.effectiveHome, afterRestart),
+        };
     }
     // Authentication policy changes method decisions. Provider descriptors are
     // resolved against the same deployment, stored provider policy, and inventory.
@@ -217,7 +226,7 @@ export async function compareHomeAuthenticationPolicyMethodsInTx(
     const afterRestart = input.afterRestartEnv ? project(input.afterRestartEnv, input.prospective) : null;
     return {
         current: project(input.env, input.homeGovernancePolicy.authentication),
-        prospective,
+        prospectiveAvailability: { effectiveHome: prospective, providerDescriptors },
         prospectiveLoginDecisions: resolveHomeLoginDecisions(prospective, afterRestart),
     };
 }
@@ -241,18 +250,19 @@ async function captureHomeAuthenticationStateInTx(
     tx: Tx,
     input: Parameters<typeof resolveEffectiveHomeAuthMethodsInTx>[1],
     readCapture: TeamAuthenticationReadCapture | undefined,
-    includePendingGateway: boolean,
+    includePendingRestart: boolean,
 ) {
     const home = input.homeGovernancePolicy
         ?? (input.homeAuthenticationPolicyOverride === undefined ? await readHomeGovernancePolicyInTx(tx, readCapture) : undefined);
     const authentication = input.homeAuthenticationPolicyOverride ?? home!.authentication;
     return await resolveEffectiveHomeAuthMethodsForPolicyInTx(tx, {
         env: await readHomeEffectiveEnv({ env: input.env, tx }),
+        ...(input.nativeEmailProvisionProof === undefined ? {} : { nativeEmailProvisionProof: input.nativeEmailProvisionProof }),
         ...(input.emailDeliveryReady === undefined ? {} : { emailDeliveryReady: input.emailDeliveryReady }),
         ...(input.admission === undefined ? {} : { admission: input.admission }),
         homeAuthenticationPolicy: authentication,
         ...(home === undefined ? {} : { homeGovernancePolicy: home }),
-    }, readCapture, includePendingGateway);
+    }, readCapture, includePendingRestart);
 }
 
 /** Resolves the persisted Home policy through the same effective owner. */
@@ -262,6 +272,7 @@ export async function resolveEffectiveHomeAuthMethodsInTx(
         env: NodeJS.ProcessEnv;
         emailDeliveryReady?: boolean;
         admission?: Readonly<{ kind: "team_invitation" | "team_provisioned_identity" | "team_jit_identity" }>;
+        nativeEmailProvisionProof?: "verified";
         /** Server-owned prospective override used by Home policy validation/projection. */
         homeAuthenticationPolicyOverride?: HomeAuthenticationPolicyReadV1;
         /** Already read by the enclosing transaction, never a cross-request snapshot. */
@@ -355,16 +366,6 @@ function findHomeAuthMethodDecision(result: EffectiveHomeAuthMethodsResult, meth
     if (result.status !== "ready") return undefined;
     const id = normalizeId(methodId);
     return result.decisions.find((decision) => decision.id === id);
-}
-
-function isAuthMethodActionEnabled(
-    decision: EffectiveAuthMethodDecision | undefined,
-    actionId: AuthMethodActionId,
-    mode?: EffectiveAuthMethodAction["mode"],
-): boolean {
-    return decision?.actions.some((action) => action.enabled
-        && action.id === actionId
-        && (mode === undefined || action.mode === mode || action.mode === "either")) === true;
 }
 
 /** Use an already resolved Home policy for ordinary method admission. */

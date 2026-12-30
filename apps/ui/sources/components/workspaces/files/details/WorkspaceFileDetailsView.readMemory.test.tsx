@@ -2,11 +2,13 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createDeferred, standardCleanup } from '@/dev/testkit';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import type { AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import type { FileFindSeed } from '@/components/appShell/panes/fileFindSeedHandoff';
+import { buildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
 import { ScmComparisonSchema, ScmWorkingEntrySchema } from '@happier-dev/protocol/scm';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { SessionScmReviewComparison } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
@@ -26,6 +28,7 @@ const { FileChangesSection } = await import('../file/changes/FileChangesRegions'
 const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
 const { FilePageHeader } = await import('../file/FilePageHeader');
 const { CodeLinesViewCore } = await import('@/components/ui/code/view/CodeLinesViewCore');
+const { HtmlDocumentFrame } = await import('@/components/ui/surfaces/framed/HtmlDocumentFrame');
 const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 const { readWorkspaceFileView } = await import('./workspaceFileDetails/workspaceFileView');
 const { selectWorkspaceFilePaneFacts, useWorkspaceFileView } = await import('./workspaceFileDetails/useWorkspaceFileView');
@@ -111,6 +114,8 @@ beforeEach(async () => {
                             }] }] : [] } });
                 return { success: true, comparison, metadata: { sourceKey: comparison.id, source: comparison.source } };
             }
+            readStarted = true;
+            if (readFails) return { success: false, error: 'Live file unavailable' };
             return { success: true, exists: true, kind: 'file', sizeBytes: Buffer.byteLength(text) };
         } });
     fixture.storage.getState().updateWorkspaceScmSnapshot(fixture.scope, fileViewSnapshot());
@@ -160,7 +165,8 @@ it.each(['project', 'session', 'project-same-file'] as const)('addresses Search 
     try {
         await vi.waitFor(() => expect(screen.findAllByType(CodeLinesViewCore)).toHaveLength(host === 'project' ? 2 : 1));
         const owner = readActiveFileViewActionOwner();
-        expect(owner?.tabId).toBe(tabKey);
+        expect(owner?.tabId).toBe(JSON.stringify(['alice', buildWorkspaceCacheKey(fixture.scope), filePath]));
+        expect(owner?.legacyTabId).toBe(tabKey);
         expect(owner?.search?.scope).toMatchObject({ ...fixture.scope, accountId: 'alice' });
         expect(owner?.search?.symbols?.target.path).toBe(filePath);
         expect(owner?.search?.symbols?.getText()).toBe(text);
@@ -169,6 +175,26 @@ it.each(['project', 'session', 'project-same-file'] as const)('addresses Search 
             await screen.update(fixture.wrap(page(false)));
             expect(readActiveFileViewActionOwner()?.search?.symbols?.target.path).toBe(mainPath);
         }
+    } finally { await screen.unmount(); }
+});
+
+it.each(['html', 'htm'])('offers read intelligence and an outline in %s Source and keeps Preview passive', async extension => {
+    const path = `index.${extension}`;
+    readText = '<!doctype html><html><body><main>Hello</main></body></html>';
+    const screen = await fixture.render(<PluginSurfaceFocusEligibilityProvider active><KeyboardShortcutProvider handlers={{}}>
+        <WorkspaceFileDetailsView scopeId={scopeId} scope={fixture.scope} filePath={path} sessionIdForAugmentation={null} />
+    </KeyboardShortcutProvider></PluginSurfaceFocusEligibilityProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.findAllByType(HtmlDocumentFrame)).toHaveLength(1));
+        await screen.pressByTestIdAsync('file-details-view-mode:file');
+        expect.soft(screen.findByType(CodeLinesViewCore).props.intelligence?.onActivateToken).toEqual(expect.any(Function));
+        expect.soft(readActiveFileViewActionOwner()?.search?.symbols?.target.path).toBe(path);
+
+        await screen.pressByTestIdAsync('file-details-view-mode:markdown');
+        expect(screen.findAllByType(HtmlDocumentFrame)).toHaveLength(1);
+        expect(screen.findAllByType(CodeLinesViewCore)).toHaveLength(0);
+        expect(screen.findByType(FilePageHeader).props.menuActions).not.toContainEqual(expect.objectContaining({ id: 'code.showInfo' }));
+        expect(readActiveFileViewActionOwner()?.search?.symbols).toBeFalsy();
     } finally { await screen.unmount(); }
 });
 
@@ -413,5 +439,28 @@ it('captures the real read owners into tab state and restores both after a pane 
         await vi.waitFor(() => expect(screen.findByTestId('file-viewer-find.input')?.props.value).toBe('line 12'));
         await vi.waitFor(() => expect(scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({ index: 11 })));
         expect(scrollToIndex.mock.calls.some(([target]) => target.index === 7)).toBe(false);
+    } finally { await screen.unmount(); }
+});
+
+it.each([['source.txt', 'file-details-unreachable'], ['Spring prices.xlsx', 'office-computer-off-waits']])('waits for the computer of %s that failed to open and reads it when the computer is back', async (name, waits) => {
+    const presence = (online: boolean) => {
+        const machine = fixture.storage.getState().machines[fixture.scope.machineId]!;
+        return publishMachineInventoryForTest({ serverId: fixture.scope.serverId, accountId: fixture.storage.getState().profileScope!.accountId },
+            [{ ...machine, presenceProtocolVersion: 1, active: online, activeAt: Date.now() }]);
+    };
+    readFails = true;
+    const screen = await fixture.render(<PluginSurfaceFocusEligibilityProvider active><KeyboardShortcutProvider handlers={{}}>
+        <WorkspaceFileDetailsView scopeId={scopeId} scope={fixture.scope} filePath={name} sessionIdForAugmentation={null} />
+    </KeyboardShortcutProvider></PluginSurfaceFocusEligibilityProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('file-details-error')).toBeTruthy());
+        await act(async () => { await presence(false); });
+        await vi.waitFor(() => expect(screen.findByTestId(waits)).toBeTruthy());
+        expect(screen.findByTestId('file-details-error')).toBeNull();
+        readFails = false; readStarted = false;
+        await act(async () => { await presence(true); });
+        await vi.waitFor(() => expect(readStarted).toBe(true));
+        await vi.waitFor(() => expect(screen.findByTestId(waits)).toBeNull());
+        expect(screen.findByTestId('file-details-error')).toBeNull();
     } finally { await screen.unmount(); }
 });

@@ -28,13 +28,13 @@ export function buildThemeCommands(input: ThemeCommandInput): Command[] {
         title: t('settingsAppearance.themeProfiles.useBuiltInTheme'), icon: 'palette', category,
         action: async () => { await input.execute(THEME_ACTION_IDS.apply, { ref: null, mode: input.mode }); } });
     for (const entry of input.entries) {
-        if (entry.mode !== input.mode) continue;
+        if (!(entry.modes ?? [entry.mode]).includes(input.mode)) continue;
         const source = entry.source.kind;
         commands.push({ id: `theme:${getThemePresetSourceReferenceId(entry.reference)}`, actionSpecId: THEME_ACTION_IDS.apply,
             title: entry.name, subtitle: source === 'built-in' ? t('settingsAppearance.themeProfiles.builtInTheme')
                 : source === 'store' ? t('settingsAppearance.themeProfiles.sourceStore')
                     : source === 'plugin' ? t('settingsAppearance.themeProfiles.sourcePlugin') : t('settingsAppearance.themeProfiles.sourceYours'),
-            mark: { kind: 'theme', miniature: entry.miniature }, category,
+            mark: { kind: 'theme', miniature: entry.miniatures?.[input.mode] ?? entry.miniature }, category,
             action: async () => { await input.execute(THEME_ACTION_IDS.apply, { ref: entry.reference, mode: input.mode }); } });
     }
     commands.push({ id: 'theme.library', title: t('themePalette.open'), icon: 'palette', category,

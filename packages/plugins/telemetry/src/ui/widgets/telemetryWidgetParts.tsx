@@ -20,7 +20,7 @@ import {
 
 import type { TelemetryWidgetReadState } from './useTelemetryWidgetRead.js';
 
-/** A decorative line at a fixed box; the number beside it is what assistive technology reads. */
+/** The inline chart exposes its reading when the widget has no separate number. */
 export function TelemetryWidgetLine(
   props: Readonly<{
     series: HappierSeries | null;
@@ -29,6 +29,7 @@ export function TelemetryWidgetLine(
     height: number;
     color?: string;
     testID?: string;
+    reading?: Readonly<{ label: string; formatValue: (value: number) => string }>;
   }>,
 ): React.ReactElement {
   const theme = usePluginTheme();
@@ -40,10 +41,7 @@ export function TelemetryWidgetLine(
     () => (props.series ? [{ ...props.series, color, ...(props.variant === 'area' ? { fillOpacity: wash } : {}) }] : null),
     [color, props.series, props.variant, wash],
   );
-  // No interval yet is not a reading of zero: the line keeps its room and draws nothing.
-  const drawn =
-    series !== null &&
-    series[0]!.points.some((point) => typeof point.y === 'number');
+  // The sparkline keeps its room when the read has no drawable series.
   return (
     <Stack
       testID={props.testID}
@@ -55,11 +53,13 @@ export function TelemetryWidgetLine(
           : { width: props.width }),
       }}
     >
-      {drawn ? (
+      {series !== null ? (
         <StackedSeriesChart
           theme={theme}
-          label=""
+          label={props.reading?.label ?? ''}
           series={series}
+          valueFormatter={props.reading?.formatValue}
+          formattedReadings={props.reading?.formatValue}
           variant={props.variant}
           size="inline"
           {...(props.width === undefined ? {} : { width: props.width })}
@@ -69,7 +69,7 @@ export function TelemetryWidgetLine(
           showLegend={false}
           showGrid={false}
           showReadout={false}
-          decorative
+          decorative={props.reading === undefined}
         />
       ) : null}
     </Stack>
@@ -85,6 +85,8 @@ export function TelemetryWidgetState(
     state: Exclude<TelemetryWidgetReadState<unknown>, { kind: 'ready' }>;
     retry: () => void;
     testID: string;
+    /** Heap use comes from the app's runtime, not from its requests. */
+    heap?: boolean;
   }>,
 ): React.ReactElement {
   const text = usePluginTranslation();
@@ -110,14 +112,12 @@ export function TelemetryWidgetState(
         <EmptyState
           testID={`${props.testID}.quiet`}
           scene="nothingListening"
-          title={text(
-            'plugins.telemetry.widgets.waiting',
-            'Waiting for traffic',
-          )}
-          description={text(
-            'plugins.telemetry.widgets.waitingDescription',
-            'Numbers appear once the app serves requests.',
-          )}
+          title={props.heap
+            ? text('plugins.telemetry.widgets.noHeap', 'No heap use yet')
+            : text('plugins.telemetry.widgets.waiting', 'Waiting for traffic')}
+          description={props.heap
+            ? text('plugins.telemetry.widgets.noHeapDescription', 'The app sent no heap use in this period.')
+            : text('plugins.telemetry.widgets.waitingDescription', 'Numbers appear once the app serves requests.')}
         />
       );
     case 'unavailable':

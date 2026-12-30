@@ -1,6 +1,7 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { readDistinctNativeForkChildSessionId } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import type { CodexAppServerPolicy } from '../../../runtime/appServer/runtime.js';
 import { readThreadId } from '../../../runtime/appServer/wire/fields.js';
 import { isCodexAppServerApplicationRejectionForMethod } from '../../../runtime/appServer/compatibility.js';
 import { readExactCodexProviderSessionId } from '../../../../protocol/runtimeDescriptorV1.js';
@@ -17,6 +18,7 @@ export type CodexAppServerNativeForkClient = Readonly<{
       lastTurnId?: string;
       persistExtendedHistory: true;
       excludeTurns?: true;
+      approvalsReviewer?: CodexAppServerPolicy['approvalsReviewer'];
       config?: Readonly<Record<string, JsonValue>>;
     }>,
     options?: Readonly<{ signal?: AbortSignal; timeoutMs?: number | null }>,
@@ -73,6 +75,7 @@ function isDefinitiveNativeForkMethodUnsupported(
 async function attemptCodexNativeAppServerConversationFork(params: Readonly<{
   client: CodexAppServerNativeForkClient;
   parentCodexSessionId: string;
+  approvalsReviewer?: CodexAppServerPolicy['approvalsReviewer'];
   lastTurnId?: string;
   config?: Readonly<Record<string, JsonValue>>;
   signal?: AbortSignal;
@@ -98,7 +101,10 @@ async function attemptCodexNativeAppServerConversationFork(params: Readonly<{
         threadId: parentCodexSessionId,
         ...(params.lastTurnId === undefined ? {} : { lastTurnId: params.lastTurnId }),
         persistExtendedHistory: true,
-        ...(method === 'thread/fork' ? { excludeTurns: true } : {}),
+        ...(method === 'thread/fork' ? {
+          excludeTurns: true,
+          ...(params.approvalsReviewer ? { approvalsReviewer: params.approvalsReviewer } : {}),
+        } : {}),
         ...(params.config && Object.keys(params.config).length > 0 ? { config: params.config } : {}),
       }, {
         ...NATIVE_FORK_REQUEST_OPTIONS,
@@ -140,6 +146,7 @@ async function attemptCodexNativeAppServerConversationFork(params: Readonly<{
 export async function forkCodexNativeAppServerConversation(params: Readonly<{
   client: CodexAppServerNativeForkClient;
   parentCodexSessionId: string;
+  approvalsReviewer?: CodexAppServerPolicy['approvalsReviewer'];
   lastTurnId?: string;
   config?: Readonly<Record<string, JsonValue>>;
   signal?: AbortSignal;

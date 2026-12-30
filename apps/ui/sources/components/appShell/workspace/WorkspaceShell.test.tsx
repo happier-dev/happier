@@ -4,7 +4,7 @@ import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { usePluginSurfaceFocusEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { createRenderCommitCounter, createSessionListRenderableSessionFixture, flattenTestStyle, installBrowserStorageLockBoundary, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createRenderCommitCounter, createSessionFixture, createSessionListRenderableSessionFixture, flattenTestStyle, installBrowserStorageLockBoundary, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { HorizontalSafeArea } from '@/components/navigation/safeArea/horizontalSafeAreaGeometry';
 import { createServedHomeAccountToken, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -17,9 +17,12 @@ import { registerWorkspaceRouteContext } from './workspaceRouteContext';
 import { WorkspaceKeyboardShortcuts } from './useWorkspaceKeyboardShortcuts';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { openWorkspaceHrefOrElse } from './workspaceActionRuntime';
+import { registerMountedTabUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
+import type { BugReportDiagnosticsPreviewArtifact } from '@/components/settings/bugReports/BugReportDiagnosticsPreviewModal';
 
-const route = vi.hoisted(() => ({ pathname: '/', fixturePluginBody: false }));
+const route = vi.hoisted(() => ({ pathname: '/', fixturePluginBody: false, reportSession: null as ReturnType<typeof createSessionFixture> | null }));
 
 // Observe the React SDK boundary without replacing any shell, selector or title logic.
 // A tab row has exactly one external-store hook, in useDocumentTabItem.
@@ -51,6 +54,9 @@ vi.mock('react', async importOriginal => {
 });
 
 installPanelCommonModuleMocks();
+// Render search rows at the native recycler boundary, where the test renderer has no viewport.
+vi.mock('@legendapp/list/react-native', async () =>
+    (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock());
 vi.mock('@/utils/web/reactDomCjs', async () =>
     (await import('@/dev/testkit/mocks/reactDomCjs')).createReactDomCjsRendererMock());
 const { HorizontalSafeAreaProvider, ScreenSafeAreaFrame, useHorizontalSafeArea, useScreenSafeAreaBackdrop, useScreenSafeAreaBleed } =
@@ -66,11 +72,13 @@ vi.mock('@/modal', async () => {
 // Expo's module-loader boundary supplies stateful page bodies; the shell and sidebar stay real.
 const routeModuleKeys = ['./(app)/index.tsx', './(app)/projects/[workspaceRefId]/index.tsx',
     './(app)/settings/appearance.tsx', './(app)/settings/connected-services/index.tsx',
+    './(app)/settings/report-issue.tsx',
     './(app)/machines/index.tsx', './(app)/settings/machines/index.tsx',
     './(app)/settings/machines/_layout.tsx', './(app)/settings/machines/presets/new.tsx',
     './(app)/settings/machines/presets/[presetId].tsx'];
 registerWorkspaceRouteContext(Object.assign((key: string) => {
     if (!routeModuleKeys.includes(key)) throw new Error(`Unexpected shell route: ${key}`);
+    if (key === './(app)/settings/report-issue.tsx') return import('@/app/(app)/settings/report-issue');
     if (key === './(app)/settings/machines/_layout.tsx') return import('@/app/(app)/settings/machines/_layout');
     if (key.endsWith('/machines/index.tsx')) return { WorkspaceRouteBody: PresetCollectionEntry };
     if (key.includes('/machines/presets/')) return { WorkspaceRouteBody: PresetRouteProbe };
@@ -113,7 +121,9 @@ function StatefulRouteBody(props: Readonly<{ plugin?: true }>) {
     return React.createElement('StatefulRouteBodyProbe', { tabId, mount, draft, viewport, setDraft, setViewport, safeArea, bleed, focused, windowEligible, plugin: props.plugin === true });
 }
 // The Session body is the shell's lazily loaded page module, the same loader boundary as the route bodies above.
-vi.mock('@/components/sessions/shell/SessionDestinationBody', () => ({ SessionDestinationBody: () => React.createElement(StatefulRouteBody, {}) }));
+vi.mock('@/components/sessions/shell/SessionDestinationBody', () => ({ SessionDestinationBody: () => route.reportSession
+    ? <SessionHeaderActionMenu sessionId={route.reportSession.id} session={route.reportSession} />
+    : <StatefulRouteBody /> }));
 // Match the existing route-module loader boundary while keeping the retained shell and instance host real.
 vi.mock('@/components/appShell/plugins/PluginAppPageScreen', async importOriginal => {
     const actual = await importOriginal<typeof import('@/components/appShell/plugins/PluginAppPageScreen')>();
@@ -147,6 +157,7 @@ const loadProduction = () => Promise.all([
     import('@/sync/domains/state/shellColumnUiState'),
 ]);
 let production!: Awaited<ReturnType<typeof loadProduction>>;
+let SessionHeaderActionMenu!: typeof import('@/components/sessions/actions/SessionHeaderActionMenu')['SessionHeaderActionMenu'];
 let MachinePresetsPage!: (typeof import('@/components/settings/machines/presets/MachinePresetsIndex'))['MachinePresetsPage'];
 let useMachinesDoor!: (typeof import('@/components/machines/page/machinesDoor'))['useMachinesDoor'];
 let DestinationInstanceHost!: (Awaited<ReturnType<typeof loadProduction>>)[2]['DestinationInstanceHost'];
@@ -177,6 +188,7 @@ let baseline: ReturnType<(Awaited<ReturnType<typeof loadProduction>>)[7]['storag
 beforeEach(() => {
     route.pathname = '/';
     route.fixturePluginBody = false;
+    route.reportSession = null;
     baseline = production[7].storage.getState();
     // A new entry: replacing '/' over an entry the shell admitted keeps that entry's address (the router's mirror does so).
     window.history.pushState(null, '', '/');
@@ -204,7 +216,7 @@ function ShellColumnProbe() {
 function Harness(props: Readonly<{ catalog: readonly CompactAppDestination[]; horizontalArea?: HorizontalSafeArea; sidebar?: boolean; presentation?: 'destination' }>) {
     const [{ WorkspaceProvider }, { WorkspaceShell }, , , , { KeyboardShortcutProvider }] = production;
     const { SettingsSidebar } = production[10];
-    return <KeyboardShortcutProvider handlers={{}}><WorkspaceProvider enabled catalog={props.catalog}>{navigation => <>
+    return <InjectedAuthProvider credentials={null}><KeyboardShortcutProvider handlers={{}}><WorkspaceProvider enabled catalog={props.catalog}>{navigation => <>
         <WorkspaceKeyboardShortcuts />
         {React.createElement('WorkspaceStateProbe', { state: navigation.state, navigation })}
         <ShellColumnProbe />
@@ -212,7 +224,7 @@ function Harness(props: Readonly<{ catalog: readonly CompactAppDestination[]; ho
         <HorizontalSafeAreaProvider value={props.horizontalArea ?? { left: 0, right: 0, padded: false }}>
             <WorkspaceShell catalog={props.catalog} presentation={props.presentation} />
         </HorizontalSafeAreaProvider>
-    </>}</WorkspaceProvider></KeyboardShortcutProvider>;
+    </>}</WorkspaceProvider></KeyboardShortcutProvider></InjectedAuthProvider>;
 }
 
 function initialState() {
@@ -242,11 +254,12 @@ async function measureContentSlots(screen: Awaited<ReturnType<typeof renderScree
 
 async function renderWorkspace(initial: WorkspaceState, horizontalArea?: HorizontalSafeArea, scale?: Readonly<{
     seed: (serverId: string) => void;
-}>, additionalDestinations: readonly CompactAppDestination[] = []) {
+    route?: Parameters<typeof serveActionHomes>[0]['route'];
+}>, additionalDestinations: readonly CompactAppDestination[] = [], renderOptions?: Parameters<typeof renderScreen>[1]) {
     restoreLocks = installBrowserStorageLockBoundary();
     installDisconnectedServerSocketBoundary();
     fixture = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://workspace-shell.test', accountId: 'alice', currentAccount: true,
-        settings: {} }], route: () => undefined });
+        settings: {} }], route: scale?.route ?? (() => undefined) });
     disconnect = await fixture.restoreActiveConnection();
     const { storage } = production[7];
     const scope = storage.getState().profileScope;
@@ -264,7 +277,7 @@ async function renderWorkspace(initial: WorkspaceState, horizontalArea?: Horizon
     window.history.replaceState(null, '', href);
     if (scale) route.pathname = new URL(href, window.location.origin).pathname;
     const element = <Harness catalog={catalog} horizontalArea={horizontalArea} sidebar={Boolean(scale)} />;
-    const screen = await renderScreen(additionalDestinations.length ? <AppPaneProvider>{element}</AppPaneProvider> : element);
+    const screen = await renderScreen(additionalDestinations.length ? <AppPaneProvider>{element}</AppPaneProvider> : element, renderOptions);
     await settle(() => { expect(Object.keys(stateOf(screen).tabs)).toEqual(Object.keys(initial.tabs)); });
     await measureContentSlots(screen);
     return screen;
@@ -302,6 +315,168 @@ function measureCanvas(screen: Awaited<ReturnType<typeof renderScreen>>, width: 
     screen.findByTestId('split-canvas-leaf-interaction-surface-group:1')?.props.onLayout(event);
 }
 
+describe('WorkspaceShell issue reports', () => {
+    it('asks before closing a report with a typed title and keeps it available to continue editing', async () => {
+        const { persistPreRestartBugReportSnapshot, clearPreRestartBugReportSnapshot } =
+            await import('@/utils/system/preRestartBugReportSnapshot');
+        onTestFinished(async () => { await clearPreRestartBugReportSnapshot(); });
+        await persistPreRestartBugReportSnapshot({
+            v: 1, createdAtMs: Date.now(), reason: 'crash', platform: 'web', origin: null,
+            isSecureContext: null, errorDetails: 'Fixture crash', appLogs: '', userActions: [],
+        });
+        const screen = await renderWorkspace(initialState(), undefined, { seed: () => {} });
+        const reportEntry = 'settings-sidebar.item.reportIssue';
+        await settle(() => expect(screen.findByTestId(reportEntry)).not.toBeNull());
+        await screen.pressByTestIdAsync(reportEntry);
+        await settle(() => expect(screen.findByTestId('bug-report-title')?.props.value).toBe('appCrash.title'));
+        const reportTabId = stateOf(screen).groups['group:1'].activeTabId;
+        const close = `workspace-tab-close-${reportTabId}`;
+        const alert = vi.mocked(production[8].Modal.alert);
+        alert.mockClear();
+
+        await act(async () => screen.changeTextByTestId('bug-report-title', 'Typed report title'));
+        await screen.pressByTestIdAsync(close);
+        await settle(() => expect(alert).toHaveBeenCalledTimes(1));
+        expect(stateOf(screen).groups['group:1'].activeTabId).toBe(reportTabId);
+
+        await act(async () => alert.mock.lastCall?.[2]?.find(button => button.style === 'cancel')?.onPress?.());
+        expect(screen.findByTestId('bug-report-title')?.props.value).toBe('Typed report title');
+
+        await screen.pressByTestIdAsync(close);
+        await settle(() => expect(alert).toHaveBeenCalledTimes(2));
+        await act(async () => alert.mock.lastCall?.[2]?.find(button => button.style === 'destructive')?.onPress?.());
+        await settle(() => expect(stateOf(screen).tabs[reportTabId]).toBeUndefined());
+
+        await screen.pressByTestIdAsync(reportEntry);
+        await settle(() => expect(screen.findByTestId('bug-report-title')?.props.value).toBe('appCrash.title'));
+        const untouchedTabId = stateOf(screen).groups['group:1'].activeTabId;
+        await screen.pressByTestIdAsync(`workspace-tab-close-${untouchedTabId}`);
+        await settle(() => expect(stateOf(screen).tabs[untouchedTabId]).toBeUndefined());
+        expect(alert).toHaveBeenCalledTimes(2);
+    });
+
+    it('returns from a successfully submitted typed report without asking to discard', async () => {
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { DEFAULT_BUG_REPORT_CAPABILITIES } = await import('@/components/settings/bugReports/bugReportFeatureDefaults');
+        const providerUrl = 'https://reports.example.test';
+        const features = createRootLayoutFeaturesResponse({
+            capabilities: { bugReports: { ...DEFAULT_BUG_REPORT_CAPABILITIES, providerUrl, defaultIncludeDiagnostics: false } },
+        });
+        const screen = await renderWorkspace(initialState(), undefined, {
+            seed: serverId => primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } }),
+            route: ({ path }) => path === '/v1/features' || path === '/v1/features/authenticated' ? Response.json(features) : undefined,
+        });
+        const fetch = globalThis.fetch;
+        const submittedTitle = 'Typed title for submission';
+        const postedTitles: string[] = [];
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            if (url.origin !== providerUrl) return fetch(input, init);
+            if (url.pathname === '/v1/issues/similar') return Response.json({ issues: [] });
+            if (url.pathname === '/v1/reports/session') {
+                postedTitles.push(JSON.parse(String(init?.body)).form.title);
+                return Response.json({ reportId: 'report-1', uploadTargets: [] });
+            }
+            if (url.pathname === '/v1/reports/submit') {
+                return Response.json({ reportId: 'report-1', issueNumber: 123, issueUrl: `${providerUrl}/issues/123` });
+            }
+            throw new Error(`Unexpected report service request: ${url.pathname}`);
+        });
+        const { Linking } = await import('react-native');
+        vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+        const originalTabId = stateOf(screen).groups['group:1'].activeTabId;
+        const originalTarget = stateOf(screen).tabs[originalTabId].target;
+        const reportEntry = 'settings-sidebar.item.reportIssue';
+        await settle(() => expect(screen.findByTestId(reportEntry)).not.toBeNull());
+        await screen.pressByTestIdAsync(reportEntry);
+        await settle(() => expect(screen.findByTestId('bug-report-title')).not.toBeNull());
+        await act(async () => {
+            screen.changeTextByTestId('bug-report-title', submittedTitle);
+            screen.changeTextByTestId('bug-report-summary', 'Typed summary for submission');
+        });
+        const alert = vi.mocked(production[8].Modal.alert);
+        alert.mockClear();
+
+        const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
+        const confirmation = holdNativeConfirmation();
+        const submit = screen.findByTestId('bug-report-submit')!;
+        let submitting!: Promise<void>;
+        await act(async () => { submitting = submit.props.onPress(); });
+        await settle(() => {
+            expect(alert.mock.calls).toEqual([]);
+            expect(confirmation.presented).toHaveLength(1);
+        });
+        await act(async () => { confirmation.settle(true); await submitting; });
+        expect(alert.mock.calls.map(([title]) => title)).toEqual(['bugReports.composer.alerts.submittedTitle']);
+        expect(postedTitles).toEqual([submittedTitle]);
+        await settle(() => {
+            const state = stateOf(screen);
+            expect(state.tabs[state.groups['group:1'].activeTabId].target).toEqual(originalTarget);
+        });
+    });
+
+    it.each(['rail', 'search'] as const)('clears Session diagnostics when the Settings %s opens a general report', async entry => {
+        ({ SessionHeaderActionMenu } = await import('@/components/sessions/actions/SessionHeaderActionMenu'));
+        const sessionId = 'report-session-a';
+        const screen = await renderWorkspace(createWorkspaceState({ id: 'report-source',
+            target: { kind: 'session', params: { id: sessionId } }, pinned: false, preview: false,
+        }), undefined, { seed: serverId => {
+            route.reportSession = createSessionFixture({ id: sessionId, serverId });
+        } });
+        const trigger = 'session-header-action-menu-trigger';
+        await settle(() => expect(screen.findByTestId(trigger)).not.toBeNull());
+        await act(async () => screen.findByTestId(trigger)!.props.onClick({ stopPropagation() {} }));
+        const reportOption = 'dropdown-option-header_reportIssue';
+        await settle(() => expect(screen.findByTestId(reportOption)).not.toBeNull());
+        await screen.pressByTestIdAsync(reportOption);
+        await settle(() => expect(screen.findByTestId('bug-report-remove-session')).not.toBeNull());
+
+        const showModal = vi.mocked(production[8].Modal.show);
+        async function preview() {
+            showModal.mockClear();
+            await screen.pressByTestIdAsync('bug-report-preview-diagnostics');
+            const config = showModal.mock.calls.find(([modal]) => modal.chrome?.testID === 'bug-report-diagnostics-preview-modal')?.[0];
+            expect(config).toBeDefined();
+            return (config?.props as { artifacts: BugReportDiagnosticsPreviewArtifact[] }).artifacts;
+        }
+        const sessionSummary = 'selected-session-summary.json';
+        const reportTabId = stateOf(screen).groups['group:1'].activeTabId;
+        const routeParams = stateOf(screen).tabs[reportTabId].target.params;
+        expect(routeParams.sessionId).toBe(sessionId);
+        expect(screen.getTextContent()).toContain(sessionId.slice(0, 12));
+        const sessionArtifact = (await preview()).find(artifact => artifact.filename === sessionSummary);
+        expect(sessionArtifact).toBeDefined();
+        expect(JSON.parse(sessionArtifact!.content)).toMatchObject({ serverId: routeParams.serverId, accountId: 'alice' });
+        await act(async () => screen.changeTextByTestId('bug-report-title', 'Retained report draft'));
+
+        if (entry === 'search') {
+            const { loadSettingsPagePresentation } = await import('@/components/settings/catalog/loadSettingsPagePresentation');
+            await act(async () => {
+                // This fixture presents translation keys in place of localized labels.
+                screen.changeTextByTestId('settings-sidebar.searchInput', 'reportIssue');
+                await loadSettingsPagePresentation();
+            });
+        }
+        const generalReport = `settings-sidebar.${entry === 'search' ? 'searchResult' : 'item'}.reportIssue`;
+        await settle(() => expect(screen.findByTestId(generalReport)).not.toBeNull());
+        const alert = vi.mocked(production[8].Modal.alert);
+        alert.mockClear();
+        await screen.pressByTestIdAsync(generalReport);
+        await settle(() => {
+            const state = stateOf(screen);
+            expect(state.groups['group:1'].activeTabId).toBe(reportTabId);
+            expect(state.tabs[reportTabId].target.params.sessionId).toBeUndefined();
+        });
+        expect(screen.findByTestId('bug-report-title')?.props.value).toBe('Retained report draft');
+        expect(alert).not.toHaveBeenCalled();
+        const generalArtifacts = await preview();
+        expect(generalArtifacts.map(artifact => artifact.filename)).toContain('app-context.json');
+        expect.soft(generalArtifacts.map(artifact => artifact.filename)).not.toContain(sessionSummary);
+        expect(screen.findByTestId('bug-report-remove-session') === null).toBe(true);
+    });
+});
+
 describe('WorkspaceShell Machines preset entries', () => {
     it.each(['new', 'edit'] as const)('opens the real preset %s entry beside the Machines column', async operation => {
         route.pathname = '/machines';
@@ -320,6 +495,58 @@ describe('WorkspaceShell Machines preset entries', () => {
         await act(async () => navigation.back());
         await settle(() => expect(screen.findByTestId('machine-presets.new:header')).not.toBeNull());
         expect(screen.root.findByType('ShellColumnProbe').props.column).toEqual({ kind: 'builtin', id: 'machines' });
+    });
+});
+
+describe('WorkspaceShell title strip geometry', () => {
+    it('keeps both tab spans above their panes when the sidebar moves a minimum-width pane', async () => {
+        const { AppShellMaterialFrame } = await import('@/components/navigation/shell/AppShellMaterialFrame');
+        const { APP_SHELL_CONTENT_SHEET_TEST_ID } = await import('@/components/navigation/shell/desktopChrome/desktopChromeMetrics');
+        const { createWorkspaceBarGeometry, WorkspaceBarGeometryContext } = await import('./titleBar/workspaceBarGeometry');
+        const { WORKSPACE_VIEW_MINIMUM } = await import('./workspaceSplit');
+        const minimum = WORKSPACE_VIEW_MINIMUM.width;
+        const initial = reduceWorkspaceState(initialState(), { type: 'splitTab', tabId: 'b', sourceGroupId: 'group:1',
+            targetGroupId: 'group:1', newGroupId: 'group:2', axis: 'row', placement: 'after',
+            availableSizePx: 1200, minimumFirstSizePx: minimum, minimumSecondSizePx: minimum });
+        const geometry = createWorkspaceBarGeometry();
+        let sidebarEdge = 240;
+        let rightWidth = 640;
+        const measureFirst = vi.fn((callback: (x: number, y: number, width: number) => void) =>
+            callback(sidebarEdge, 0, minimum));
+        const screen = await renderWorkspace(initial, undefined, undefined, [], {
+            wrapper: ({ children }) => (
+                <WorkspaceBarGeometryContext.Provider value={geometry}>
+                    <AppShellMaterialFrame showChrome={false} dragEnabled={false} leftOffsetPx={0} sidebarWidth={0}
+                        titleStrip={null} rail={null} column={null} peek={null}>{children}</AppShellMaterialFrame>
+                </WorkspaceBarGeometryContext.Provider>
+            ),
+            createNodeMock: ({ props }) => {
+                if (props.testID === 'workspace-group-group_1') return { measureInWindow: measureFirst };
+                if (props.testID === 'workspace-group-group_2') {
+                    return { measureInWindow: (callback: (x: number, y: number, width: number) => void) =>
+                        callback(sidebarEdge + minimum, 0, rightWidth) };
+                }
+                return null;
+            },
+        });
+        expect(geometry.getFrames().get('group:1')).toEqual({ x: sidebarEdge, width: minimum });
+        expect(geometry.getFrames().get('group:2')).toEqual({ x: sidebarEdge + minimum, width: rightWidth });
+        measureFirst.mockClear();
+
+        sidebarEdge += 80;
+        rightWidth -= 80;
+        // The clamped pane's local layout stays equal, so only the containing sheet reports the move.
+        await act(async () => {
+            screen.findHostByTestId(APP_SHELL_CONTENT_SHEET_TEST_ID)?.props.onLayout({
+                nativeEvent: { layout: { x: 0, y: 0, width: minimum + rightWidth, height: 800 } },
+            });
+        });
+        expect(geometry.getFrames().get('group:1')).toEqual({ x: sidebarEdge, width: minimum });
+        expect(geometry.getFrames().get('group:2')).toEqual({ x: sidebarEdge + minimum, width: rightWidth });
+        expect(measureFirst).toHaveBeenCalledTimes(1);
+
+        await screen.unmount();
+        expect(geometry.getFrames().size).toBe(0);
     });
 });
 
@@ -402,7 +629,8 @@ describe('WorkspaceShell retained member layer', () => {
     // hidden Session layers stay within the transcript retention keep count (3 by default); older ones unmount
     // and a revisit remounts from the persisted draft and viewport.
     it('keeps only the most recently presented hidden Session layers mounted', async () => {
-        const sessionTab = (id: string) => ({ id, target: { kind: 'session', params: { id } }, pinned: true, preview: false });
+        const serverId = 'workspace-shell.test'; // renderWorkspace's signed-in Home
+        const sessionTab = (id: string) => ({ id, target: { kind: 'session', params: { id, serverId } }, pinned: true, preview: false });
         let initial = createWorkspaceState(restoredTab('list'));
         for (let index = 0; index < 6; index++) {
             initial = reduceWorkspaceState(initial, { type: 'openTab', groupId: 'group:1', tab: sessionTab(`s${index}`) });
@@ -841,6 +1069,52 @@ describe('WorkspaceShell', () => {
         expect(closeKey.defaultPrevented).toBe(true);
         await settle(() => { expect(stateOf(screen).tabs[openedTab]).toBeUndefined(); });
         expect(stateOf(screen).groups['group:1'].tabIds).toEqual(['a', 'b']);
+    });
+
+    it.each([false, true])('closes the visible preview before kept and pinned tabs (kept tab refuses: %s)', async (refuses) => {
+        let initial = createWorkspaceState(restoredTab('kept'));
+        initial = reduceWorkspaceState(initial, { type: 'openTab', groupId: 'group:1', tab: { ...restoredTab('pinned'), pinned: true } });
+        initial = reduceWorkspaceState(initial, { type: 'openTab', groupId: 'group:1', tab: restoredTab('survivor') });
+        initial = reduceWorkspaceState(initial, { type: 'splitTab', tabId: 'survivor', sourceGroupId: 'group:1',
+            targetGroupId: 'group:1', newGroupId: 'group:2', axis: 'row', placement: 'after',
+            availableSizePx: 1200, minimumFirstSizePx: 420, minimumSecondSizePx: 420 });
+        const screen = await renderWorkspace(initial);
+        const probe = screen.root.findByType('WorkspaceStateProbe');
+        const serverId = production[7].storage.getState().profileScope!.serverId;
+        await act(async () => {
+            for (const id of ['first-preview', 'parked-preview']) {
+                probe.props.navigation.dispatch({ type: 'openTab', groupId: 'group:1', beforeTabId: 'kept',
+                    tab: { id, target: { kind: 'session', params: { id, serverId } }, pinned: false, preview: true },
+                    recentSessionPreviewKeepCount: 2 });
+            }
+        });
+        await act(async () => { probe.props.navigation.dispatch({ type: 'activateTab', groupId: 'group:1', tabId: 'first-preview' }); });
+        expect(stateOf(screen).groups['group:1']).toMatchObject({
+            activeTabId: 'first-preview', tabIds: ['first-preview', 'parked-preview', 'kept', 'pinned'],
+        });
+
+        const decision = vi.fn(async () => 'keepEditing' as const);
+        const unregister = refuses ? registerMountedTabUnsavedChangesGuard('kept', {
+            isDirtyRef: { current: true }, requestDecision: decision, tag: 'workspace-pane-close',
+        }) : undefined;
+        try {
+            const closeKey = new KeyboardEvent('keydown', {
+                key: 'Backspace', code: 'Backspace', altKey: true, bubbles: true, cancelable: true,
+            });
+            await act(async () => { window.dispatchEvent(closeKey); });
+            expect(closeKey.defaultPrevented).toBe(true);
+            if (refuses) {
+                await settle(() => { expect(decision).toHaveBeenCalled(); });
+                expect(stateOf(screen).groups['group:1'].tabIds).toEqual(['kept', 'pinned']);
+                expect(stateOf(screen).tabs.pinned.pinned).toBe(true);
+            } else {
+                await settle(() => { expect(stateOf(screen).groups['group:1']).toBeUndefined(); });
+                expect(Object.keys(stateOf(screen).tabs)).toEqual(['survivor']);
+            }
+            expect(production[8].Modal.alertAsync).not.toHaveBeenCalled();
+        } finally {
+            unregister?.();
+        }
     });
 
     it('keeps a signed-in cold detail frame and pending tab titles through an empty first catalog', async () => {

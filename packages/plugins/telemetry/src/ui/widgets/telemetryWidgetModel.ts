@@ -174,18 +174,15 @@ export function readTelemetryWidgetSeries(
   read: TelemetryMetricsReadResultV1,
   id: string,
   pick: (interval: Interval) => number | null | undefined,
-): HappierSeries | null {
+) {
   if (measurementsOf(read)?.basis !== 'metric_points' || read.trend.length < 2)
     return null;
-  return {
-    id,
-    label: id,
-    points: read.trend.map((interval) => ({
-      id: JSON.stringify([interval.since, interval.until]),
-      x: interval.until,
-      y: pick(interval) ?? null,
-    })),
-  };
+  const points = read.trend.map((interval) => ({
+    id: JSON.stringify([interval.since, interval.until]),
+    x: interval.until,
+    y: pick(interval) ?? null,
+  }));
+  return points.some(point => point.y !== null) ? ({ id, label: id, points } satisfies HappierSeries) : null;
 }
 
 export const intervalRequestRate = (interval: Interval): number | null => {
@@ -210,6 +207,32 @@ export function intervalMetricValue(
   return (interval) => interval.value;
 }
 
+/** A gap can withhold the window figure even when the collector measured some intervals. */
+export function readTelemetryWidgetFigure(
+  metric: TelemetryWidgetMetricV1,
+  read: TelemetryMetricsReadResultV1,
+  seriesId: string = metric,
+) {
+  const value = readMetricValue(metric, read);
+  const pick = intervalMetricValue(metric);
+  const series = readTelemetryWidgetSeries(read, seriesId, pick);
+  const measurements = measurementsOf(read);
+  if (value === null && (metric === 'p95' || metric === 'errorRate')
+    && measurements?.basis === 'metric_points' && measurements.reasons.includes('gap')) {
+    let latestUntil = -Infinity;
+    let latestValue = null;
+    for (const interval of read.trend) {
+      const measured = pick(interval);
+      if (measured != null && interval.until >= latestUntil) {
+        latestUntil = interval.until;
+        latestValue = measured;
+      }
+    }
+    if (latestValue !== null) return { value: latestValue, series, latestMeasuredInterval: true };
+  }
+  return { value, series, latestMeasuredInterval: false };
+}
+
 const TELEMETRY_WIDGET_UTF8_DECODER = new TextDecoder();
 const MAX_TELEMETRY_NUMBER_FORMATTERS = 64;
 let lastTelemetryNumberFormatCtor: typeof Intl.NumberFormat | undefined;
@@ -220,7 +243,8 @@ const telemetryNumberFormatters = new Map<string, Intl.NumberFormat>();
  * reads as 100%.
  */
 export function formatWorkedShare(errorRate: number, locale: string | undefined): string {
-  return `${formatTelemetryNumber(locale, 1, Math.floor(Math.round((1 - errorRate) * 1e6) / 1e3) / 10)}%`;
+  const worked = Math.floor(Math.round((1 - errorRate) * 1e6) / 1e3) / 10;
+  return `${formatTelemetryNumber(locale, 1, errorRate > 0 ? Math.min(worked, 99.9) : worked)}%`;
 }
 
 function formatTelemetryNumber(
@@ -273,11 +297,10 @@ export function formatTelemetryMetric(
   return number(0, value);
 }
 
-/** "billing-api · Production" from the Environment list's own names; null while either is unknown. */
-export function describeTelemetryEnvironment(
+export function projectTelemetryEnvironment(
   bytes: Uint8Array,
   environmentId: string,
-): string | null {
+): Readonly<{ caption: string | null; metricsEnabled?: boolean }> | null {
   let payload: unknown;
   try {
     payload = JSON.parse(TELEMETRY_WIDGET_UTF8_DECODER.decode(bytes));
@@ -298,7 +321,15 @@ export function describeTelemetryEnvironment(
   const parts = [readText(item.projectSourceName), readText(item.title)].filter(
     (part): part is string => part !== null,
   );
-  return parts.length > 0 ? parts.join(' · ') : null;
+  return {
+    caption: parts.length > 0 ? parts.join(' · ') : null,
+    ...(typeof item.metricsEnabled === 'boolean' ? { metricsEnabled: item.metricsEnabled } : {}),
+  };
+}
+
+/** "billing-api · Production" from the Environment list's own names. */
+export function describeTelemetryEnvironment(bytes: Uint8Array, environmentId: string): string | null {
+  return projectTelemetryEnvironment(bytes, environmentId)?.caption ?? null;
 }
 
 /** A route's mean time per request over the window, which the slowest-routes list ranks by. */

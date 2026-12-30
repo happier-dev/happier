@@ -5,6 +5,7 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { SessionOpenDestination } from '@happier-dev/protocol/actions/sessionOpenDestination';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { hrefForDestinationRef, resolveDestinationRefFromHref, type CompactAppDestination, type DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import type { listPaneWindowTabs } from '@/components/appShell/panes/paneTabWindowTransfer';
 import type { WorkspaceAction, WorkspaceState, WorkspaceTab } from '@/components/appShell/workspace/workspaceState';
 import { reduceWorkspaceState, sameDestinationRef } from '@/components/appShell/workspace/workspaceState';
 import { parseWorkspaceLayout, serializeWorkspaceLayout, workspaceLayoutScopeKey } from '@/components/appShell/workspace/workspacePersistence';
@@ -30,6 +31,11 @@ import { isWorkflowAuthoringActionId, workflowDraftClientRpcMethod } from '@happ
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 export { useDesktopHomeResponder } from './useDesktopHomeResponder';
 
+type DesktopPaneTab = ReturnType<typeof listPaneWindowTabs>[number];
+type DesktopWindowWorkspaceLayout = Omit<WorkspaceTabsListOutput, 'tabs'> & {
+    tabs: (Extract<WorkspaceTabsListOutput['tabs'][number], { target: unknown }> | DesktopPaneTab)[];
+};
+
 type WorkspaceOwner = Readonly<{
     windowId: string | null;
     layoutId?: string;
@@ -39,14 +45,15 @@ type WorkspaceOwner = Readonly<{
     catalog: readonly CompactAppDestination[];
     activateTab: (tabId: string) => void;
     panes?: Readonly<{
-        list: (address: PaneTabAddress) => WorkspaceTabsListOutput['tabs'];
+        list: (address: PaneTabAddress) => DesktopPaneTab[];
         prepare: (address: PaneTabAddress) => Promise<boolean>;
         resolveTarget: (address: PaneTabAddress) => Extract<AppWindowRecord['selectedAddress'], { kind: 'paneTab' }> | null;
         setPresentation: (address: PaneTabAddress, windowId: string | null) => void;
         clearPresentations: (windowId: string) => void;
         activate: (address: PaneTabAddress) => void;
         close: (address: PaneTabAddress) => Promise<boolean>;
-        move: (address: PaneTabAddress, targetGroupId: string, beforeMove?: () => Promise<boolean>) => Promise<boolean>;
+        move: (address: PaneTabAddress, targetGroupId: string, beforeTabId: string | null | undefined,
+            beforeMove?: () => Promise<boolean>) => Promise<boolean>;
     }>;
     placementMetrics: Readonly<{ cascadeOffset: number; screenInset: number }>;
     onRestoreError?: (error: unknown, retry?: () => void) => void;
@@ -290,9 +297,9 @@ export async function focusDesktopAppWindow(windowId: string, scope: Readonly<{ 
 
 /** Read the destination's existing layout; no-source tabs are never fabricated in main. */
 export function getDesktopAppWindowWorkspaceLayouts(scope?: Readonly<{ serverId: string; accountId: string }>): readonly Readonly<{
-    windowId: string; layout: WorkspaceTabsListOutput;
+    windowId: string; layout: DesktopWindowWorkspaceLayout;
 }>[] {
-    return [...records.values()].flatMap<{ windowId: string; layout: WorkspaceTabsListOutput }>(record => {
+    return [...records.values()].flatMap<{ windowId: string; layout: DesktopWindowWorkspaceLayout }>(record => {
         if (scope && (scope.serverId !== record.homeId || scope.accountId !== record.accountId)) return [];
         if (record.selectedAddress.kind === 'paneTab') {
             const selected = record.selectedAddress;
@@ -462,7 +469,7 @@ export async function moveDesktopAppWindowTab(address: WorkspaceTabAddress, targ
     if (address.kind === 'paneTab') {
         const record = paneWindow(address);
         if (!record) return false;
-        return await workspace?.panes?.move(address, targetGroupId, () => returnWindow(record.windowId)) ?? false;
+        return await workspace?.panes?.move(address, targetGroupId, beforeTabId, () => returnWindow(record.windowId)) ?? false;
     }
     const sourceCandidate = readSourceLayout(address.serverId, address.accountId, address.layoutId);
     const source = sourceCandidate?.state.tabs[address.tabId] ? sourceCandidate : undefined;
@@ -880,6 +887,11 @@ async function openWindow(input: DesktopWindowsOpenInput,
         records.set(windowId, record);
         const opened = await invokeDesktopHost<OpenResult>('desktop_app_window_open', { record, ...(frame ? { frame } : {}) });
         if (opened.ready) {
+            if (released) {
+                // A ready window can be reused without a record update to remount its released body.
+                const { requestDesktopAppWindowResume } = await import('@/sync/ops/actions/desktopAppWindowActionDispatch');
+                await requestDesktopAppWindowResume(`destination_${windowId}`);
+            }
             commitPlacement();
         } else {
             // Native creation settles the Action. Keep the source transfer held

@@ -32,7 +32,6 @@ export function createUiSkillActionExecuteV1(account: LazyActionAccountContext, 
     readFoundSkillBundle: NonNullable<Parameters<typeof createSkillActionExecuteV1>[0]['readFoundSkillBundle']>): NonNullable<ActionExecutorDeps['skillActionExecute']> {
     return async ({ actionId, input, context }) => {
         if (!store.organization) throw new Error('skill_catalog_unavailable');
-        const registry = await createUiRegistryHostV1(account, store.organization, context, { githubSkillAction: true });
         let privateSourceId: string | undefined;
         if (actionId === 'skills.updates.diff' || actionId === 'skills.updates.apply') {
             const inputValue = SKILL_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
@@ -42,6 +41,10 @@ export function createUiSkillActionExecuteV1(account: LazyActionAccountContext, 
                 if (provenance?.kind === 'registry') privateSourceId = provenance.registry.sourceId;
             }
         }
+        const canDelegateInstall = context.surface !== 'agent';
+        const registry = await createUiRegistryHostV1(account, store.organization, context, {
+            skillMachineFallback: privateSourceId || (canDelegateInstall && actionId === 'skills.install') ? 'enclosing' : 'github',
+        });
         const privateSource = privateSourceId ? await registry.readRegistrySource(privateSourceId) : undefined;
         const updateOnMachine = privateSourceId ? async () => {
             // Keep pinned file reads and their mutation in the existing Node
@@ -67,10 +70,12 @@ export function createUiSkillActionExecuteV1(account: LazyActionAccountContext, 
             : skillRules;
         const output = await createSkillActionExecuteV1({ store, skillRules: catalogRules, includeInSession, readFoundSkillBundle,
             savedBy: artifactSavedByFromActionContextV1(context),
-            readPluginSkills: async (signal, skillIds) => Promise.all([...new Set(skillIds ?? [])].filter(isPluginSkillIdV1)
-                .map(skillId => readUiPluginSkillBundleV1(account, skillId, { ...context, signal: signal ?? context.signal }))),
+            ...(actionId !== 'skills.list' ? {
+                readPluginSkills: async (signal, skillIds) => Promise.all([...new Set(skillIds ?? [])].filter(isPluginSkillIdV1)
+                    .map(skillId => readUiPluginSkillBundleV1(account, skillId, { ...context, signal: signal ?? context.signal }))),
+            } : {}),
             readRegistryItem: registry.readRegistryItem, readRegistrySource: registry.readRegistrySource,
-            ...(context.surface !== 'agent' ? { executeRegistryInstall: async (request: Parameters<NonNullable<SkillActionPortV1['executeRegistryInstall']>>[0]) => {
+            ...(canDelegateInstall ? { executeRegistryInstall: async (request: Parameters<NonNullable<SkillActionPortV1['executeRegistryInstall']>>[0]) => {
                 const result = await registry.executeActionForSource(request.source.sourceId, 'skills.install', request);
                 if (!result.ok) {
                     const effects = SkillInstallAcknowledgedEffectsV1Schema.safeParse(result.details);

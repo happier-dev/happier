@@ -21,13 +21,13 @@ import { Typography } from '@/constants/Typography';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { t } from '@/text';
 
-import { StartAsDetailsBody } from './StartAsDetails';
+import { StartAsDetailsBody, StartAsRowFacts } from './StartAsDetails';
 import { useStartAsRowOption } from './useStartAsRowOption';
 import {
   startAsChoiceKey,
   type StartAsChoice,
   type StartAsFact,
-  type StartAsRow,
+  type StartAsListRow,
   type StartAsSection,
 } from './startAsPickerTypes';
 
@@ -38,22 +38,37 @@ const START_AS_DETAIL_PANE = Object.freeze({
 });
 const HIDDEN_UNDER_STEP = Object.freeze({ display: 'none' as const });
 const RECENT_SECTION_ID = 'recent';
-const ComposerFactsContext = React.createContext<ReadonlyArray<StartAsFact>>([]);
+type StartFacts = Pick<StartAsPickerProps, 'selected' | 'composerFacts' | 'startFacts'>;
+const StartFactsContext = React.createContext<StartFacts>({ selected: null, composerFacts: [] });
 
-function StartAsPaneDetails({ row }: Readonly<{ row: StartAsRow }>) {
-  const composerFacts = React.useContext(ComposerFactsContext);
-  return <StartAsDetailsBody row={row} composerFacts={composerFacts} />;
+/** The details of a row, with the sources of its values once it is the one this start uses. */
+function StartAsRowDetails({ row, titled }: Readonly<{ row: StartAsListRow; titled?: boolean }>) {
+  const { selected, composerFacts, startFacts } = React.useContext(StartFactsContext);
+  const chosen = selected !== null && startAsChoiceKey(selected) === startAsChoiceKey(row);
+  return <StartAsDetailsBody row={row} composerFacts={composerFacts} startFacts={chosen ? startFacts : undefined} titled={titled} />;
+}
+
+/** A sheet has no pane beside its list, so what the chosen row starts with ends the list (lab `startAs`, phone). */
+function StartAsChosenFacts({ row }: Readonly<{ row: StartAsListRow }>) {
+  const { composerFacts, startFacts } = React.useContext(StartFactsContext);
+  return (
+    <View style={stylesheet.chosenFacts}>
+      <StartAsRowFacts row={row} composerFacts={composerFacts} startFacts={startFacts} testID="start-as-chosen.facts" />
+    </View>
+  );
 }
 
 export type StartAsPickerProps = Readonly<{
-  /** In order: a Project's own section first when there is one (`leads`), then Presets, Crews and Roles. */
+  /** In order: a Project's own section first when there is one (`leads`), then Presets, ways of working, Crews and Roles. */
   sections: ReadonlyArray<StartAsSection>;
   /** Lifted out of their own sections into "Recent" while nothing is typed. */
   recent: ReadonlyArray<StartAsChoice>;
   selected: StartAsChoice | null;
   /** What the composer sets today (Machine, Folder, Permission); a row that sets one of them hides it. */
   composerFacts: ReadonlyArray<StartAsFact>;
-  onChoose: (row: StartAsRow) => void;
+  /** Everything the selected choice starts with, each value with its source; shown in that row's details. */
+  startFacts?: ReadonlyArray<StartAsFact>;
+  onChoose: (row: StartAsListRow) => void;
   onEditAll: () => void;
   /** Names the footer's edit link when it opens one kind ("Edit crews"). */
   editAllLabel?: string;
@@ -65,10 +80,12 @@ export type StartAsPickerProps = Readonly<{
   maxHeight: number;
   /** `sheet`: a phone sheet; rows open their details as a pushed step instead of a pane. */
   presentation?: 'popover' | 'sheet';
+  /** A section of a page (the setup wizard) doesn't take the keyboard when the page opens. */
+  inline?: boolean;
   onRequestClose: () => void;
 }>;
 
-function matchesQuery(row: StartAsRow, query: string): boolean {
+function matchesQuery(row: StartAsListRow, query: string): boolean {
   const needle = query.trim().toLocaleLowerCase();
   if (needle.length === 0) return true;
   return [row.title, row.summary, row.tag, row.searchText].some(
@@ -79,19 +96,22 @@ function matchesQuery(row: StartAsRow, query: string): boolean {
 
 /**
  * Start as: one list of what a new Session can start as (Recent, Presets, Roles, Crews), its details beside it.
- * Rows come from their owners as `StartAsRow`s; this body owns their look, search, selection and details.
+ * Rows come from their owners as `StartAsListRow`s; this body owns their look, search, selection and details.
  */
 export function StartAsPicker(props: StartAsPickerProps) {
   const { theme } = useUnistyles();
   const styles = stylesheet;
   const pushStack = React.useContext(PhoneSheetPushContext);
   const sheet = props.presentation === 'sheet';
-  const [detailRow, setDetailRow] = React.useState<StartAsRow | null>(null);
+  const [detailRow, setDetailRow] = React.useState<StartAsListRow | null>(null);
+  // A search shows its matches alone.
+  const [searching, setSearching] = React.useState(false);
+  const trackSearch = React.useCallback((query: string) => setSearching(query.trim().length > 0), []);
   const closeDetails = React.useCallback(() => setDetailRow(null), []);
   const { onChoose, onRequestClose } = props;
   const selectedKey = props.selected ? startAsChoiceKey(props.selected) : null;
   const choose = React.useCallback(
-    (row: StartAsRow) => {
+    (row: StartAsListRow) => {
       if (row.unavailable) return;
       // Choosing the chosen row again is done with it.
       if (row.keepsOpen && startAsChoiceKey(row) !== selectedKey) {
@@ -115,7 +135,7 @@ export function StartAsPicker(props: StartAsPickerProps) {
         props.sections.flatMap((section) =>
           section.source.status === 'ready'
             ? section.source.rows.map(
-                (row) => [startAsChoiceKey(row), row] as const,
+                (row: StartAsListRow) => [startAsChoiceKey(row), row] as const,
               )
             : [],
         ),
@@ -138,7 +158,7 @@ export function StartAsPicker(props: StartAsPickerProps) {
       recentKeys
         .filter((key) => !leadingSet.has(key))
         .map((key) => readyRows.get(key))
-        .filter((row): row is StartAsRow => row !== undefined),
+        .filter((row): row is StartAsListRow => row !== undefined),
     [leadingSet, readyRows, recentKeys],
   );
   const recentSet = React.useMemo(
@@ -148,9 +168,9 @@ export function StartAsPicker(props: StartAsPickerProps) {
 
   const presentOption = useStartAsRowOption();
   const toOption = React.useCallback(
-    (row: StartAsRow): SelectionListOption => ({
+    (row: StartAsListRow): SelectionListOption => ({
       ...presentOption(row),
-      detailContent: () => <StartAsPaneDetails row={row} />,
+      detailContent: () => <StartAsRowDetails row={row} />,
       ...(sheet
         ? {
             rightAccessory: (
@@ -171,6 +191,11 @@ export function StartAsPicker(props: StartAsPickerProps) {
               </HappierPressable>
             ),
             rightAccessoryOutsidePressable: true,
+            // Who is in the chosen Crew stands under its row.
+            expandedContent: row.kind === 'crew' ? row.details.sections.map((section) => (
+              <React.Fragment key={section.id}>{section.content}</React.Fragment>
+            )) : undefined,
+            expandedContentInset: 'text' as const,
           }
         : {}),
       onSelect: () => choose(row),
@@ -230,9 +255,10 @@ export function StartAsPicker(props: StartAsPickerProps) {
           });
           continue;
         }
+        const listed: ReadonlyArray<StartAsListRow> = source.rows;
         const rows = section.leads
-          ? source.rows
-          : source.rows.filter((row) => !leadingSet.has(startAsChoiceKey(row)));
+          ? listed
+          : listed.filter((row) => !leadingSet.has(startAsChoiceKey(row)));
         sections.push({
           kind: 'static',
           id: section.id,
@@ -293,9 +319,17 @@ export function StartAsPicker(props: StartAsPickerProps) {
     </HappierPressable>
   );
 
+  const chosenRow = selectedKey === null ? undefined : readyRows.get(selectedKey);
+  const { selected, composerFacts, startFacts } = props;
+  const startFactsValue = React.useMemo(
+    () => ({ selected, composerFacts, startFacts }),
+    [selected, composerFacts, startFacts],
+  );
   const details = detailRow ? (
     <View testID="start-as-details-step" style={styles.step}>
-      <StartAsDetailsBody row={detailRow} composerFacts={props.composerFacts} />
+      <StartFactsContext.Provider value={startFactsValue}>
+        <StartAsRowDetails row={detailRow} titled={false} />
+      </StartFactsContext.Provider>
     </View>
   ) : null;
   const applyDetails = useEventCallback(() => {
@@ -325,7 +359,7 @@ export function StartAsPicker(props: StartAsPickerProps) {
         <RoundButton
           testID="start-as-details.use"
           size="normal"
-          title={t('newSession.startAs.use', { title: detailRow.title })}
+          title={detailRow.kind === 'way' ? detailRow.useLabel : t('newSession.startAs.use', { title: detailRow.title })}
           disabled={detailRow.unavailable !== undefined}
           onPress={applyDetails}
         />
@@ -348,17 +382,20 @@ export function StartAsPicker(props: StartAsPickerProps) {
       <View
         style={detailRow && pushStack === null ? HIDDEN_UNDER_STEP : undefined}
       >
-        <ComposerFactsContext.Provider value={props.composerFacts}>
+        <StartFactsContext.Provider value={startFactsValue}>
           <SelectionList
             rootStep={rootStep}
             testID="start-as-list"
             maxHeight={props.maxHeight}
             heightBehavior="fixedToMaxHeight"
-            autoFocusInputOnWeb
+            autoFocusInputOnWeb={!props.inline}
             listAccessibilityLabel={t('newSession.wizardSection.startAs')}
             selectedOptionId={selectedKey}
             pagination={props.pagination}
-            {...(sheet ? {} : { detailPane: START_AS_DETAIL_PANE })}
+            {...(sheet ? {
+              onChangeInputValue: trackSearch,
+              bodyFooter: chosenRow && !searching ? <StartAsChosenFacts row={chosenRow} /> : undefined,
+            } : { detailPane: START_AS_DETAIL_PANE })}
             pinnedRow={props.pinnedRow}
             footerAction={props.useOwnAccount ? (
               <View style={styles.recoveryFooter}>
@@ -378,7 +415,7 @@ export function StartAsPicker(props: StartAsPickerProps) {
             onSelect={() => {}}
             onRequestClose={onRequestClose}
           />
-        </ComposerFactsContext.Provider>
+        </StartFactsContext.Provider>
       </View>
       {detailRow && pushStack === null ? (
         <View style={[styles.localStep, { height: props.maxHeight }]}>
@@ -407,6 +444,7 @@ const NOOP_PUSH_STACK = Object.freeze({
   set: () => {},
   remove: () => {},
   back: () => {},
+  getDismissHandler: () => undefined,
   subscribe: () => () => {},
   getChrome: () => null,
   getVersion: () => 0,
@@ -423,6 +461,14 @@ const stylesheet = StyleSheet.create((theme) => ({
   footerLink: {
     ...Typography.variant('body', 'medium'),
     color: theme.colors.text.primary,
+  },
+  chosenFacts: {
+    marginTop: theme.space.s8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: theme.colors.border.default,
+    paddingHorizontal: theme.space.s16,
+    paddingTop: theme.space.s16,
+    paddingBottom: theme.space.s16,
   },
   localStep: {
     gap: theme.space.s4,

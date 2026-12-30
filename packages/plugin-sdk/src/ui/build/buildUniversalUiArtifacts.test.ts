@@ -1,7 +1,10 @@
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { runInNewContext } from 'node:vm';
 import { tmpdir } from 'node:os';
 import { evaluatePortableCommonJs } from '../../test-support/evaluatePortableCommonJs.js';
+
+import { webcrypto } from 'node:crypto';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -35,6 +38,70 @@ async function hostedFixture(): Promise<string> {
 }
 
 describe('buildUniversalPluginUiArtifacts hosted static staging', () => {
+    it('stages an imported package asset closure with runtime-relative paths', async () => {
+        const root = await hostedFixture();
+        const source = join(root, '.happier-plugin/ui/hosted-web/panel');
+        const dependency = join(root, 'node_modules', 'fixture-wasm');
+        await mkdir(join(dependency, 'dist', 'runtime'), { recursive: true });
+        await writeFile(join(dependency, 'package.json'), JSON.stringify({
+            name: 'fixture-wasm',
+            exports: { './core': { import: './dist/core.js' } },
+        }));
+        await writeFile(join(dependency, 'dist', 'core.js'), 'export const core = true;');
+        await writeFile(join(dependency, 'dist', 'runtime', 'module.wasm'), Uint8Array.of(0, 97, 115, 109));
+        await writeFile(join(dependency, 'dist', 'runtime', 'excluded.wasm'), 'excluded');
+        await writeFile(join(root, 'fixture.assets.json'), JSON.stringify({
+            entry: 'fixture-wasm/core', target: 'fixture-wasm',
+            files: ['core.js', 'runtime/module.wasm'],
+        }));
+        await writeFile(join(source, 'entry.ts'), `
+            import directory, { importModule } from '../../../../fixture.assets.json?hosted-package';
+            globalThis.packageRoot = new URL(directory, import.meta.url).href;
+            globalThis.core = importModule('core.js');
+        `);
+
+        const result = await buildUniversalPluginUiArtifacts(root);
+        const artifact = result.manifest.entries.find(entry => entry.artifactId === 'panel');
+        const target = 'hosted-web/panel/assets/';
+        expect(artifact?.files.map(file => file.relativePath).sort()).toEqual([
+            target + 'app.js', target + 'fixture-wasm/core.js', target + 'fixture-wasm/runtime/module.wasm',
+            'hosted-web/panel/index.html',
+        ]);
+        expect(await readFile(join(result.artifactsRoot, target, 'fixture-wasm/runtime/module.wasm')))
+            .toEqual(Buffer.from([0, 97, 115, 109]));
+        expect(await readFile(join(result.artifactsRoot, target, 'app.js'), 'utf8')).toContain('./fixture-wasm/');
+    });
+
+    it('validates the renderer export through a relative star re-export', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-ui-renderer-barrel-'));
+        roots.push(root);
+        await mkdir(join(root, '.happier-plugin'));
+        await mkdir(join(root, 'src'));
+        await writeFile(join(root, 'package.json'), JSON.stringify({
+            name: 'fixture',
+            exports: { './happier-plugin-ui/panel': './src/panel.ts' },
+        }));
+        await writeFile(join(root, '.happier-plugin/plugin.json'), JSON.stringify({
+            contributes: { ui: { renderers: [{ id: 'panel', kind: 'reactNative', artifact: 'panel' }] } },
+        }));
+        await writeFile(join(root, 'src/panel.ts'), 'export * from "./renderer";');
+        const rendererPath = join(root, 'src/renderer.ts');
+        await writeFile(rendererPath, 'export default function renderSurface() { return "default"; }');
+        await expect(buildUniversalPluginUiArtifacts(root)).rejects.toMatchObject({ code: 'requested_export_missing' });
+
+        await writeFile(rendererPath, 'export function renderSurface() { return "panel"; }');
+        const result = await buildUniversalPluginUiArtifacts(root);
+        expect(result.manifest.entries).toHaveLength(1);
+        const [artifact] = result.manifest.entries;
+        if (!artifact) throw new Error('Missing renderer artifact');
+        expect(artifact).toMatchObject({ executable: { exports: ['renderSurface'] } });
+        const module: { exports: Record<string, unknown> } = { exports: {} };
+        evaluatePortableCommonJs(await readFile(join(result.artifactsRoot, artifact.entry), 'utf8'), module);
+        const renderSurface = module.exports.renderSurface;
+        if (typeof renderSurface !== 'function') throw new Error('Missing renderer export');
+        expect(renderSurface()).toBe('panel');
+    });
+
     it('builds the exact Collection migration artifact declared by the Account Collection owner', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-ui-collection-migration-'));
         roots.push(root);
@@ -264,6 +331,71 @@ describe('buildUniversalPluginUiArtifacts hosted static staging', () => {
             .resolves.toContain('.player-frame');
         await expect(readFile(join(result.artifactsRoot, 'hosted-web/panel/assets/app.js'), 'utf8'))
             .resolves.not.toContain('.player-frame');
+    });
+
+    it('keeps a lazily imported module inside the one page script, its worker and WebAssembly beside it', async () => {
+        const root = await hostedFixture();
+        const source = join(root, '.happier-plugin/ui/hosted-web/panel');
+        // Keep the relative URLs in dependency sources, as published by browser engines.
+        await mkdir(join(root, 'vendor'), { recursive: true });
+        await writeFile(join(source, 'entry.ts'), 'void import("../../../../vendor/viewer.mjs").then(({ open }) => open());');
+        await writeFile(join(root, 'vendor/viewer.mjs'), 'export const open = () => new Worker(new URL("./engine.mjs", import.meta.url), { type: "module" });');
+        await writeFile(join(root, 'vendor/engine.mjs'), 'const url = new URL("./engine.wasm", import.meta.url); void WebAssembly.instantiateStreaming(fetch(url)).then(() => self.postMessage("ready"));');
+        const wasm = Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]);
+        await writeFile(join(root, 'vendor/engine.wasm'), wasm);
+
+        const result = await buildUniversalPluginUiArtifacts(root);
+        const files = result.manifest.entries[0]!.files;
+        const app = await readFile(join(result.artifactsRoot, 'hosted-web/panel/assets/app.js'), 'utf8');
+        const worker = files.find(({ relativePath }) => /\.worker-[^/]+\.js$/u.test(relativePath));
+        expect(worker).toBeDefined();
+        // The opaque frame maps every page script by address, so a page split into hundreds of modules never opens.
+        expect(files.filter(file => file.relativePath.endsWith('.js') && file !== worker).map(file => file.relativePath))
+            .toEqual(['hosted-web/panel/assets/app.js']);
+        expect(app).toContain(worker!.relativePath.split('/').at(-1));
+        const wasmFile = files.find(({ relativePath }) => relativePath.endsWith('.wasm'));
+        expect(wasmFile).toBeDefined();
+        const workerCode = await readFile(join(result.artifactsRoot, worker!.relativePath), 'utf8');
+        expect(workerCode).toContain(wasmFile!.relativePath.split('/').at(-1));
+        await expect(readFile(join(result.artifactsRoot, wasmFile!.relativePath))).resolves.toEqual(wasm);
+    });
+
+    it('runs a hosted entry that reads the Node-style global, as React Native Web does', async () => {
+        const root = await hostedFixture();
+        await writeFile(join(root, '.happier-plugin/ui/hosted-web/panel/entry.ts'), 'global.opened = true;');
+
+        const result = await buildUniversalPluginUiArtifacts(root);
+        const app = await readFile(join(result.artifactsRoot, 'hosted-web/panel/assets/app.js'), 'utf8');
+        const page: { opened?: boolean } = {};
+        runInNewContext(app, page);
+
+        expect(page.opened).toBe(true);
+    });
+
+    it('gives a page and its worker crypto.randomUUID where the browser leaves it out', async () => {
+        const root = await hostedFixture();
+        await mkdir(join(root, 'vendor'), { recursive: true });
+        const create = 'globalThis.ids = [crypto.randomUUID(), crypto.randomUUID()];';
+        await writeFile(join(root, 'vendor/engine.mjs'), create);
+        await writeFile(join(root, '.happier-plugin/ui/hosted-web/panel/entry.ts'),
+            `${create} globalThis.open = () => new Worker(new URL("../../../../vendor/engine.mjs", import.meta.url), { type: "module" });`);
+
+        const result = await buildUniversalPluginUiArtifacts(root);
+        const scripts = result.manifest.entries[0]!.files.filter(({ relativePath }) => relativePath.endsWith('.js'));
+        expect(scripts).toHaveLength(2);
+        for (const { relativePath } of scripts) {
+            const script = await readFile(join(result.artifactsRoot, relativePath), 'utf8');
+            // An opaque frame and an HTTP page have crypto, but no secure context.
+            const realm: { ids?: string[]; crypto: object } = { crypto: { getRandomValues: (bytes: Uint8Array) => webcrypto.getRandomValues(bytes) } };
+            runInNewContext(script.replaceAll('import.meta.url', '"https://page.test/app.js"'), realm);
+            expect(new Set(realm.ids).size).toBe(2);
+            for (const id of realm.ids!) expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+
+            // Where the browser has its own, that one stays.
+            const secure: { ids?: string[]; crypto: object } = { crypto: { randomUUID: () => 'from-the-browser' } };
+            runInNewContext(script.replaceAll('import.meta.url', '"https://page.test/app.js"'), secure);
+            expect(secure.ids).toEqual(['from-the-browser', 'from-the-browser']);
+        }
     });
 
     it('rejects symlinks anywhere in a hosted static artifact', async () => {

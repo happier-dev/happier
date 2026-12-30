@@ -7,7 +7,7 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 
 import type { Credentials, StoredCredentials } from '@/persistence';
 import type { RpcHandler, RpcHandlerContext, RpcHandlerRegistrar } from '../rpc/types';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createSessionRecordFixture, createSessionTransportResolverFixture } from '@/testkit/backends/sessionFixtures';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 
 const routeMocks = vi.hoisted(() => ({
@@ -101,7 +101,7 @@ describe('rpcHandlers.sessionGoals', () => {
       deps: {
         isUsageLimitRecoveryEnabled: async () => true,
         readStoredCredentials: async () => credentials,
-        resolveSessionTransportContext: async () => ({
+        resolveSessionTransportContext: createSessionTransportResolverFixture(async () => ({
           ok: true,
           sessionId: 'resolved-session',
           rawSession,
@@ -115,7 +115,7 @@ describe('rpcHandlers.sessionGoals', () => {
             encryptionVariant: 'legacy',
           },
           mode: 'e2ee',
-        }),
+        })),
         currentMachineId: 'machine-1',
         stageUsageLimitRecoveryMutation: async ({ mutation }) => {
           await stageUsageLimitRecoveryMutation(mutation);
@@ -191,7 +191,7 @@ describe('rpcHandlers.sessionGoals', () => {
     });
     registerWithTransport({
       readStoredCredentials: async () => tokenOnlyCredentials,
-      resolveSessionTransportContext: async () => ({
+      resolveSessionTransportContext: createSessionTransportResolverFixture(async () => ({
         ok: true,
         sessionId: 'resolved-session',
         rawSession,
@@ -202,7 +202,7 @@ describe('rpcHandlers.sessionGoals', () => {
         },
         ctx: null,
         mode: 'plain',
-      }),
+      })),
     });
 
     await expect(handlers.get(RPC_METHODS.DAEMON_SESSION_GOAL_GET)?.({
@@ -241,24 +241,24 @@ describe('rpcHandlers.sessionGoals', () => {
 
     await expect(handlers.get(RPC_METHODS.DAEMON_SESSION_VENDOR_PLUGIN_CATALOG_LIST)?.({
       sessionId: 'session-prefix',
-      cwd: '/repo',
+      cwd: '/repo ',
     })).resolves.toEqual({
       vendorPlugins: [{ name: 'gmail', vendorPluginRef: 'plugin://gmail@openai-curated' }],
     });
     await expect(handlers.get(RPC_METHODS.DAEMON_SESSION_SKILL_CATALOG_LIST)?.({
       sessionId: 'session-prefix',
-      cwd: '/repo',
+      cwd: '/repo ',
     })).resolves.toEqual({
       skills: [{ name: 'review', origin: 'codex_native' }],
     });
 
     expect(sessionVendorPluginCatalogList).toHaveBeenCalledWith({
       sessionId: 'resolved-session',
-      cwd: '/repo',
+      cwd: '/repo ',
     });
     expect(sessionSkillCatalogList).toHaveBeenCalledWith({
       sessionId: 'resolved-session',
-      cwd: '/repo',
+      cwd: '/repo ',
     });
   });
 
@@ -430,7 +430,7 @@ describe('rpcHandlers.sessionGoals', () => {
     });
     registerWithTransport({
       readStoredCredentials: async () => tokenOnlyCredentials,
-      resolveSessionTransportContext: async () => ({
+      resolveSessionTransportContext: createSessionTransportResolverFixture(async () => ({
         ok: true,
         sessionId: 'resolved-session',
         rawSession,
@@ -441,7 +441,7 @@ describe('rpcHandlers.sessionGoals', () => {
         },
         ctx: null,
         mode: 'plain',
-      }),
+      })),
     });
 
     await expect(handlers.get(RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE)?.({
@@ -459,11 +459,11 @@ describe('rpcHandlers.sessionGoals', () => {
   it('preserves typed unavailable for retained E2EE usage-limit control without material', async () => {
     registerWithTransport({
       readStoredCredentials: async () => tokenOnlyCredentials,
-      resolveSessionTransportContext: async () => ({
+      resolveSessionTransportContext: createSessionTransportResolverFixture(async () => ({
         ok: false,
         code: 'encryption_material_unavailable',
         sessionId: 'resolved-session',
-      }),
+      })),
     });
 
     await expect(handlers.get(RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE)?.({

@@ -12,6 +12,10 @@ import type {
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { useHighContrastPreference } from '@/hooks/ui/useHighContrastPreference';
+import { useProjectContext } from '@/components/projects/useProjectContext';
+import { useProjectAccountWorkspaceRef } from '@/sync/domains/workspaces/projectAccountRows';
+import { useServerScopedMachine } from '@/sync/store/hooks';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useScreenReaderEnabled } from '@/hooks/ui/useScreenReaderEnabled';
 import {
@@ -102,6 +106,7 @@ export type PluginSurfaceTargetFacts = Readonly<{
     session?: Extract<PluginSurfaceTarget, { kind: 'session' }> | null;
     /** Supplied by the canonical admitted Project context, never a checkout-address alias. */
     project?: ProjectSurfaceTargetV1 | null;
+    checkoutMachineName?: string | null;
     deploymentEnvironment?: Extract<PluginSurfaceTarget, { kind: 'deploymentEnvironment' }>;
     /** The addressed Machine, independently of the plugin's selected execution origin. */
     serverId?: string | null;
@@ -110,6 +115,34 @@ export type PluginSurfaceTargetFacts = Readonly<{
     installationId?: string | null;
     browserTarget?: BrowserViewTargetV1 | null;
 }>;
+
+/** Use the same admitted Project for a Details viewer and its eventual surface. */
+export function usePluginSurfaceProjectContext(input: Readonly<{
+    serverId?: string | null;
+    sessionId?: string | null;
+    projectRefId?: string | null;
+    projectContext?: ReturnType<typeof useProjectContext> | null;
+    enabled?: boolean;
+}>) {
+    const enabled = input.enabled !== false;
+    const sessionId = enabled ? input.sessionId : null;
+    const projectRef = useProjectAccountWorkspaceRef(enabled && input.projectContext === undefined
+        ? input.projectRefId ?? null : null, input.serverId ?? undefined);
+    const resolved = useProjectContext({ serverId: input.serverId ?? projectRef?.serverId ?? '', sessionId,
+        projectRef: sessionId ? undefined : projectRef, activeCheckout: sessionId ? undefined : projectRef,
+        accountLifetime: enabled ? undefined : null });
+    const context = enabled ? (input.projectContext === undefined ? resolved : input.projectContext) : null;
+    return context && (context.scope.authority?.isCurrent() ?? true)
+        && (!input.serverId || areServerProfileIdentifiersEquivalent(context.scope.serverId, input.serverId)) ? context : null;
+}
+
+const selectInstallationId = (machine: Machine | null) => machine && !machine.revokedAt && !machine.replacedByMachineId
+    ? machine.installationId ?? null : null;
+
+/** Subscribe to the addressed installation independently of the plugin's execution origin. */
+export function usePluginSurfaceInstallationId(serverId?: string | null, machineId?: string | null) {
+    return useServerScopedMachine(serverId, machineId, selectInstallationId);
+}
 
 function readId(value: string | null | undefined): string | undefined {
     return typeof value === 'string' && value.trim().length > 0 ? value : undefined;
@@ -215,11 +248,15 @@ export function resolvePluginSurfaceTarget(
             return resolvedTarget({ ...target, ...(facts.project ? { project: readPluginProjectTarget(facts.project) } : {}), ...(installationId ? { installationId } : {}) });
         }
         case 'project': {
-            return facts.project && readId(facts.project.projectKey)
-                ? resolvedTarget(readId(facts.installationId)
-                    ? { ...readPluginProjectTarget(facts.project), installationId: readId(facts.installationId) }
-                    : readPluginProjectTarget(facts.project))
-                : unresolvedTarget('project_target_identity_unavailable');
+            if (!facts.project || !readId(facts.project.projectKey)) return unresolvedTarget('project_target_identity_unavailable');
+            const target = readPluginProjectTarget(facts.project);
+            const installationId = readId(facts.installationId);
+            const checkoutMachineName = target.checkout && readId(facts.checkoutMachineName);
+            return resolvedTarget(installationId || checkoutMachineName ? {
+                ...target,
+                ...(installationId ? { installationId } : {}),
+                ...(checkoutMachineName ? { checkoutMachineName } : {}),
+            } : target);
         }
         case 'browser': {
             const browserTarget = facts.browserTarget ?? null;
@@ -450,6 +487,7 @@ export function createPluginSurfaceContext(input: Readonly<{
     target: PluginSurfaceTarget;
     /** Resolved by the Account-lifetime-bound host admission path. */
     accountEncryptionMode: SurfaceContext['accountEncryptionMode'];
+    connectedAccountBrokerConfigured?: boolean;
     /** The physical mount's admitted lifetime, never the globally focused Account. */
     accountLifetime?: PreferredAgentLifetime;
     preferredAgent?: PreferredAgent | null;
@@ -484,6 +522,8 @@ export function createPluginSurfaceContext(input: Readonly<{
             ? projectPreferredAgent(readLastUsedBackendSelection(scope), readBackendEnablement(scope), getAcpCatalogSnapshot(scope)?.catalog)
             : input.preferredAgent,
         accountEncryptionMode: input.accountEncryptionMode,
+        ...(scope && input.connectedAccountBrokerConfigured !== undefined
+            ? { connectedAccountBrokerConfigured: input.connectedAccountBrokerConfigured } : {}),
         platform: input.environment.platform,
         locale: input.environment.locale,
         direction: input.environment.direction,

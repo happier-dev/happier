@@ -92,12 +92,7 @@ function SelectionTreeRow(props: ComponentProps<typeof HappierTreeRow> & Readonl
   const { store, selectable, selectionKey, ...row } = props;
   return <HappierTreeRow {...row}
     selected={selection.isSelectionMode && selectable ? selection.isSelected : row.selected}
-    onLongPress={store && selectable ? () => store.enter(selectionKey) : row.onLongPress}
-    onActivate={event => {
-      if (!store || !selectable) { row.onActivate(event); return; }
-      activateListItem({ key: selectionKey, event, store,
-        focus: key => { store.setFocusedKey(key); row.onFocus(); }, open: () => row.onActivate(event) });
-    }} />;
+    onLongPress={store && selectable ? () => store.enter(selectionKey) : row.onLongPress} />;
 }
 
 export function Tree(props: TreeProps): ReactElement {
@@ -159,6 +154,16 @@ export function Tree(props: TreeProps): ReactElement {
       {props.items.map((item, itemIndex) => {
         const itemSelectionKey = selectionKeyOf(item);
         const itemSelectable = selectable.has(itemSelectionKey);
+        const store = multiple?.store;
+        const focusRow = () => {
+          store?.setFocusedKey(itemSelectionKey);
+          interaction.onFocusChange(item.key, true);
+        };
+        const activateRow: ComponentProps<typeof HappierTreeRow>['onActivate'] = event => {
+          const open = () => props.onActivate(item.key);
+          if (!store || !itemSelectable) { open(); return; }
+          activateListItem({ key: itemSelectionKey, event, store, focus: focusRow, open });
+        };
         const row = (
           <SelectionTreeRow
             key={item.key}
@@ -183,14 +188,13 @@ export function Tree(props: TreeProps): ReactElement {
             compact={compact}
             theme={theme}
             reducedMotion={reducedMotion}
-            onActivate={() => props.onActivate(item.key)}
-            onFocus={() => { multiple?.store.setFocusedKey(selectionKeyOf(item)); interaction.onFocusChange(item.key, true); }}
+            onActivate={activateRow}
+            onFocus={focusRow}
             onBlur={() => interaction.onFocusChange(item.key, false)}
             onKeyDown={(keyboardKey, event) => {
               const nested = event && typeof event === 'object' && 'target' in event && 'currentTarget' in event
                 && event.target !== event.currentTarget;
               if (nested) return false;
-              const store = multiple?.store;
               const intent = store && multiSelectionEntries ? resolveHappierListMultiSelectionKeyboardIntent({ key: keyboardKey,
                 ...readHappierPointerModifiers(event), platform: resolveHappierPointerPlatform(Platform.OS), rtl,
                 entries: multiSelectionEntries,
@@ -209,7 +213,10 @@ export function Tree(props: TreeProps): ReactElement {
                 }
                 return true;
               }
-              return interaction.onKeyDown(item.key, keyboardKey, event);
+              return interaction.onKeyDown(item.key, keyboardKey, event, {
+                onExpandedChange: props.onExpandedChange,
+                onActivate: () => activateRow(),
+              });
             }}
             controlRef={(target) => interaction.bindFocusTarget(item.key, target)}
             disclosure={

@@ -1,6 +1,6 @@
 import { Expo } from "expo-server-sdk";
 
-import { LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES, type LiveActivityRemoteUpdateRequestV1 } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import { fitLiveActivityContent, LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES, type LiveActivityRemoteUpdateRequestV1 } from '@happier-dev/protocol/activity/live/remoteUpdates';
 
 export type SendExpoBackgroundWakeLiveActivityUpdateParams = Readonly<{
     expoPushToken: string;
@@ -67,7 +67,7 @@ export async function sendExpoBackgroundWakeLiveActivityUpdates(
             results[index] = { status: "failed", reason: "invalid_expo_push_token" };
             continue;
         }
-        const message = buildExpoBackgroundWakeMessage(params);
+        let message = buildExpoBackgroundWakeMessage(params);
         let baseBytes = requestTemplateBaseBytes.get(params.request);
         if (baseBytes === undefined) {
             baseBytes = countJsonBytes(buildExpoBackgroundWakeMessage({
@@ -78,8 +78,14 @@ export async function sendExpoBackgroundWakeLiveActivityUpdates(
         }
         const messageBytes = baseBytes + Buffer.byteLength(JSON.stringify(params.expoPushToken), "utf8");
         if (messageBytes > LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES) {
-            results[index] = { status: "failed", reason: "expo_background_wake_payload_too_large" };
-            continue;
+            const { contentState } = params.request;
+            const encode = (state: typeof contentState) => ({ ...message, data: { ...message.data, contentState: state ?? null } });
+            const fitted = contentState ? fitLiveActivityContent(contentState, encode) : null;
+            if (!fitted) {
+                results[index] = { status: "failed", reason: "expo_background_wake_payload_too_large" };
+                continue;
+            }
+            message = encode(fitted);
         }
         pending.push({ index, message });
     }

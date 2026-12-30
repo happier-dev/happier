@@ -1,5 +1,6 @@
 import { DomHandler, Parser, Tokenizer, parseDocument, type TokenizerCallbacks } from 'htmlparser2';
 import { computeSha256HexDigest, isRecord } from '@happier-dev/plugin-sdk';
+import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import postcss from 'postcss';
 import valueParser from 'postcss-value-parser';
 import { z } from 'zod/v4';
@@ -7,6 +8,7 @@ import { CanvasDesignIdV1Schema, CanvasLayerElementV1Schema, CanvasLayerTextV1Sc
 
 export const designId = CanvasDesignIdV1Schema;
 export const DESIGN_TARGET_ATTRIBUTE = 'data-design-target';
+export const DESIGN_LAYER_ATTRIBUTE = 'data-sc-layer';
 export const DESIGN_BLOCK_BASE_ATTRIBUTE = 'data-design-block-base';
 export const designBlockProvenanceAttribute = {
     system: 'data-design-block-system',
@@ -19,6 +21,7 @@ const isDesignTargetId = (value: string) => /^[\w.-]+$/u.test(value) && designId
 const words = (value: string) => new Set(value.split(' '));
 
 const htmlTags = words('article aside b blockquote br button caption code dd details div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 header hr i img label li main nav ol p pre section small span strong sub summary sup table tbody td th thead tr u ul');
+const inlineHtmlTags = words('b button code em i img label small span strong sub sup svg u');
 export const designHtmlVoidTags: ReadonlySet<string> = words('br hr img');
 // SEC D16: filter primitives are admitted without `feImage`, and no tag admits `href`/`xlink:href`.
 const svgTags = words('svg g path circle ellipse line polyline polygon rect text tspan defs symbol use clipPath mask linearGradient radialGradient stop title desc filter feBlend feColorMatrix feComponentTransfer feComposite feFlood feFuncA feFuncB feFuncG feFuncR feGaussianBlur feMerge feMergeNode feOffset');
@@ -118,12 +121,15 @@ function setDesignDeclaration(styles: DesignStylesV1, name: string, value: strin
         styles[name] = value;
         return false;
     }
-    const important = [earlier, value].map(candidate => FAST_CSS_IMPORTANT_PATTERN.test(candidate));
-    if (important[0] && !important[1]) return false;
+    const earlierImportant = FAST_CSS_IMPORTANT_PATTERN.exec(earlier);
+    const laterImportant = FAST_CSS_IMPORTANT_PATTERN.exec(value);
+    // A browser that cannot use the winning value can still use the alternative.
+    const dropped = (earlierImportant?.[1]?.trim() ?? earlier) !== (laterImportant?.[1]?.trim() ?? value);
+    if (earlierImportant && !laterImportant) return dropped;
     // A repeat takes its later place, so a shorthand between the two doesn't override it.
     delete styles[name];
     styles[name] = value;
-    return earlier !== value && important[0] === important[1];
+    return dropped;
 }
 
 type FastDeclarationsOutcome =
@@ -173,8 +179,8 @@ function tryParseDesignCssDeclarationsFast(source: string): FastDeclarationsOutc
     return { kind: 'parsed', styles, dropped, hasImportant, hasUppercaseProp };
 }
 
-export function parseDesignCssDeclarations(source: string): DesignStylesV1 | undefined {
-    return readDesignCssDeclarations(source);
+export function parseDesignCssDeclarations(source: string, reportDropped?: () => void): DesignStylesV1 | undefined {
+    return readDesignCssDeclarations(source, reportDropped);
 }
 
 /** With `reportDropped`, keeps what is supported and says once when something written there can't be kept. */
@@ -195,12 +201,31 @@ function readDesignCssDeclarations(source: string, reportDropped?: () => void): 
     stylesheet.walkDecls(declaration => {
         const name = declaration.prop.startsWith('--') ? declaration.prop : declaration.prop.toLowerCase();
         const value = declaration.value + (declaration.important ? ' !important' : '');
+        const { between, important, value: rawValue } = declaration.raws;
+        if (reportDropped && (between?.includes('/*') || important?.includes('/*') || rawValue?.raw.includes('/*'))) {
+            dropped = true;
+        }
         if (reportDropped && !isDesignCssDeclaration([name, value])) dropped = true;
         else if (setDesignDeclaration(styles, name, value)) dropped = true;
     });
     if (dropped) reportDropped?.();
     const parsed = DesignStylesV1Schema.safeParse(styles);
     return parsed.success ? parsed.data : undefined;
+}
+
+export function mapDesignSvgPresentationAttributes(
+    namespace: string, attributes: Record<string, string>, map: (value: string) => string,
+): Record<string, string> {
+    if (namespace !== 'svg') return attributes;
+    let mapped = attributes;
+    for (const [name, value] of Object.entries(attributes)) {
+        if (!designSvgPresentationAttributes.has(name)) continue;
+        const next = map(value);
+        if (next === value) continue;
+        if (mapped === attributes) mapped = { ...attributes };
+        mapped[name] = next;
+    }
+    return mapped;
 }
 
 /** Renames the custom properties a value reads through `var()`, inside fallbacks too, and keeps everything else as written. */
@@ -266,8 +291,36 @@ export const DesignStylesheetV1Schema = z.string().transform((source, context) =
     return z.NEVER;
 });
 
-export function readDesignRepoStylesheet(source: string, report: (line: number, message: string) => void): string {
-    return sanitizeDesignCss(source, report)?.toString() ?? '';
+type RepoTextLayoutHints = Readonly<{
+    mayPreserveBreaks: boolean;
+    mayDisplayInline: boolean;
+}>;
+
+export function readDesignRepoStylesheet(source: string, report: (line: number, message: string) => void) {
+    const stylesheet = sanitizeDesignCss(source, report);
+    return {
+        source: stylesheet?.toString() ?? '',
+        get textLayout(): RepoTextLayoutHints | undefined {
+            let affectsTextLayout = false;
+            let mayPreserveBreaks = false;
+            let mayDisplayInline = false;
+            stylesheet?.walkDecls(/^(?:display|white-space)$/u, declaration => {
+                affectsTextLayout = true;
+                const mayAffectText = declaration.prop === 'white-space'
+                    ? !mayPreserveBreaks && repoPreservesBreaks(declaration.value, false)
+                    : !mayDisplayInline && repoDisplayAllowsInline(declaration.value);
+                if (!mayAffectText) return;
+                for (let ancestor: postcss.Node | undefined = declaration.parent; ancestor; ancestor = ancestor.parent) {
+                    if (ancestor.type !== 'atrule') continue;
+                    if (declaration.prop === 'white-space') mayPreserveBreaks = true;
+                    else mayDisplayInline = true;
+                    break;
+                }
+                if (mayPreserveBreaks && mayDisplayInline) return false;
+            });
+            return affectsTextLayout ? { mayPreserveBreaks, mayDisplayInline } : undefined;
+        },
+    };
 }
 
 function allowedAttribute(namespace: 'html' | 'svg', name: string, value: string): boolean {
@@ -311,6 +364,29 @@ export const DesignLayerTreeV1Schema = z.strictObject({ ...CanvasLayerTreeV1Sche
 export type DesignLayerTreeV1 = z.infer<typeof DesignLayerTreeV1Schema>;
 export type DesignLayerV1 = z.infer<typeof DesignLayerV1Schema>;
 
+/** Inline declarations are written in this order. A shorthand and a longhand can have a different winner after a reorder. */
+export function sameDesignInlineStyles(before: Readonly<Record<string, unknown>>, next: Readonly<Record<string, unknown>>): boolean {
+    if (before === next) return true;
+    const beforeKeys = Object.keys(before);
+    const nextKeys = Object.keys(next);
+    return beforeKeys.length === nextKeys.length && nextKeys.every((key, index) =>
+        key === beforeKeys[index] && before[key] === next[key]);
+}
+
+export function sameDesignLayer(before: DesignLayerV1 | undefined, next: DesignLayerV1 | undefined): boolean {
+    return before === next || (pluginJsonValuesEqual(before, next)
+        && (before?.kind !== 'element' || next?.kind !== 'element' || sameDesignInlineStyles(before.styles, next.styles)));
+}
+
+export function sameDesignLayerTree(before: DesignLayerTreeV1, next: DesignLayerTreeV1 | undefined): boolean {
+    if (before === next) return true;
+    if (!next || !pluginJsonValuesEqual(before, next)) return false;
+    return Object.entries(next.nodes).every(([id, layer]) => {
+        const previous = before.nodes[id];
+        return layer.kind !== 'element' || previous?.kind !== 'element' || sameDesignInlineStyles(previous.styles, layer.styles);
+    });
+}
+
 export function designLayerCanContainChildren(layer: DesignLayerV1 | undefined): boolean {
     return layer?.kind === 'element' && (layer.namespace !== 'html' || !designHtmlVoidTags.has(layer.tag));
 }
@@ -353,6 +429,12 @@ export const designRepoMarkup = { repoFrameAttribute, repoTextPrefix, layerIdAtt
 type RepoImport = Readonly<{
     issue: (offset: number, message: string) => void;
     frameStyles: (styles: DesignStylesV1) => void;
+    automaticLayerIds?: 'fresh';
+    authoredText?: (id: string, text: string, source: string) => void;
+    compactFrame?: () => void;
+    resolveTextLayout?: (tree: DesignLayerTreeV1) => (RepoTextLayoutHints & {
+        styles: ReadonlyMap<string, DesignStylesV1>;
+    }) | undefined;
 }>;
 
 /** The importer names an unmarked layer after its place in the file, so after a change in front of it the name means another layer. */
@@ -365,7 +447,50 @@ class DesignRepoTokenizer extends Tokenizer {
     }
 }
 
+// These HTML elements may omit their end tags. Wrapped repository frames use explicit XML structure.
+const optionalHtmlEndTags = new Set(['html', 'head', 'body', 'li', 'dt', 'dd', 'p', 'rt', 'rp',
+    'optgroup', 'option', 'colgroup', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th']);
+
 class DesignRepoParser extends Parser {
+    private closedSourceTag = false;
+    private impliedClose: string | undefined;
+
+    constructor(handler: DomHandler, options: ConstructorParameters<typeof Parser>[1],
+        private readonly html: string, private readonly issue: RepoImport['issue']) {
+        const close = handler.onclosetag.bind(handler);
+        super(Object.assign(handler, {
+            onclosetag: (name: string, implied: boolean) => {
+                if (!implied) this.closedSourceTag = true;
+                else if (options?.xmlMode || !optionalHtmlEndTags.has(name)) this.impliedClose ??= name;
+                close();
+            },
+        }), options);
+    }
+
+    override onclosetag(start: number, end: number): void {
+        this.closedSourceTag = false;
+        this.impliedClose = undefined;
+        super.onclosetag(start, end);
+        if (this.closedSourceTag) {
+            if (this.impliedClose) this.issue(this.html.lastIndexOf('</', start), `Missing closing tag </${this.impliedClose}>.`);
+            return;
+        }
+        const name = this.html.slice(start, end).toLowerCase();
+        if (!designHtmlVoidTags.has(name)) {
+            this.issue(this.html.lastIndexOf('</', start), `Unmatched closing tag ${name}.`);
+        }
+    }
+
+    override onend(): void {
+        this.impliedClose = undefined;
+        super.onend();
+        // Tokenization can consume the whole file even when the parser closes open layers at EOF.
+        if (this.impliedClose) this.issue(this.startIndex, `Missing closing tag </${this.impliedClose}>.`);
+        else if (this.startIndex < this.html.length) this.issue(this.startIndex, 'Unsupported tag markup.');
+    }
+}
+
+class WrappedDesignRepoParser extends DesignRepoParser {
     protected override isVoidElement(name: string): boolean {
         return designHtmlVoidTags.has(name);
     }
@@ -376,11 +501,20 @@ class DesignRepoParser extends Parser {
     }
 }
 
-function parseDesignRepoDocument(html: string) {
-    const options = { xmlMode: true, lowerCaseTags: true, lowerCaseAttributeNames: true, withStartIndices: true,
-        Tokenizer: DesignRepoTokenizer };
+function parseDesignRepoDocument(html: string, wrapped: boolean, issue: RepoImport['issue']) {
+    const options = { withStartIndices: true, withEndIndices: true, ...(wrapped ? {
+        xmlMode: true, lowerCaseTags: true, lowerCaseAttributeNames: true, Tokenizer: DesignRepoTokenizer,
+    } : {}) };
     const handler = new DomHandler(undefined, options);
-    new DesignRepoParser(handler, options).end(html);
+    const attributes = new Set<string>();
+    const parser = new (wrapped ? WrappedDesignRepoParser : DesignRepoParser)(Object.assign(handler, {
+        onopentagname() { attributes.clear(); },
+        onattribute(name: string) {
+            if (attributes.has(name)) issue(parser.startIndex, `Unsupported attribute ${name}.`);
+            attributes.add(name);
+        },
+    }), options, html, issue);
+    parser.end(html);
     return handler.root;
 }
 
@@ -390,13 +524,30 @@ type MarkupImport = Readonly<{
     svgIssue?: (offset: number, message: string) => void;
 }>;
 
+function repoCssKeyword(value: string): string {
+    return (FAST_CSS_IMPORTANT_PATTERN.exec(value)?.[1]?.trim() ?? value).toLowerCase();
+}
+
+export function repoPreservesBreaks(value: string | undefined, inherited: boolean, pre = false): boolean {
+    const whiteSpace = value === undefined ? undefined : repoCssKeyword(value);
+    if (whiteSpace === 'inherit' || whiteSpace === 'unset') return inherited;
+    if (whiteSpace === undefined || whiteSpace === 'revert' || whiteSpace === 'revert-layer') return pre || inherited;
+    return whiteSpace.includes('var(')
+        || /(?:^|\s)(?:pre|pre-wrap|pre-line|break-spaces|preserve|preserve-breaks)(?:\s|$)/u.test(whiteSpace);
+}
+
+function repoDisplayAllowsInline(value: string): boolean {
+    const display = repoCssKeyword(value);
+    return display.includes('var(') || /^inline(?:$|[-\t ])/u.test(display);
+}
+
 export function importDesignHtml(html: string, options?: MarkupImport): DesignLayerTreeV1 {
     const refuse = () => { throw new Error('Paste or import requires safe HTML or SVG.'); };
     const repo = options?.repo;
-    const repoDocument = repo && /^\s*<div\b[^>]*\bdata-design-repo-frame\s*=\s*(?:""|'')(?=\s|>)/iu.test(html);
+    const repoDocument = repo && /^\s*(?:<!--(?:(?!-->)[\s\S])*-->\s*)*<div\b[^>]*\bdata-design-repo-frame\s*=\s*(?:""|'')(?=\s|>)/iu.test(html);
     const svgIssue = options?.svgIssue;
-    const document = repoDocument ? parseDesignRepoDocument(html)
-        : svgIssue ? parseDesignSvgDocument(html) : parseDocument(html, { withStartIndices: repo !== undefined });
+    const document = repoDocument ? parseDesignRepoDocument(html, true, repo.issue)
+        : svgIssue ? parseDesignSvgDocument(html) : repo ? parseDesignRepoDocument(html, false, repo.issue) : parseDocument(html);
     const tree: DesignLayerTreeV1 = { roots: [], nodes: {} };
     const issue = repo?.issue ?? svgIssue;
     const report = (node: { startIndex: number | null }, message: string) => issue?.(node.startIndex ?? 0, message);
@@ -405,26 +556,50 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
         const valid = z.safeParse(designId, requested);
         if (valid.success && !Object.hasOwn(tree.nodes, valid.data)) return valid.data;
         if (requested !== undefined) report(node, 'Invalid or duplicate layer identity.');
+        if (repo.automaticLayerIds === 'fresh') return globalThis.crypto.randomUUID();
         const id = `repo-${computeSha256HexDigest(String(node.startIndex ?? 0))}`;
         let candidate = id;
         for (let suffix = 2; Object.hasOwn(tree.nodes, candidate); suffix++) candidate = `${id}-${suffix}`;
         return candidate;
     };
+    const repoSourceText = (node: { startIndex: number | null; endIndex: number | null }) =>
+        html.slice(node.startIndex!, node.endIndex! + 1);
     let roots = svgIssue ? [readDesignSvgRoot(document)] : document.children;
+    let framePreservesBreaks = false;
+    let compactFrame = false;
     if (repoDocument && repo) {
-        const meaningful = roots.filter(node => node.type !== 'text' || node.data.trim() !== '');
+        const ordinaryComment = (node: (typeof roots)[number]) => node.type === 'comment' && !node.data.startsWith(repoTextPrefix);
+        const meaningful = roots.filter(node => !ordinaryComment(node) && (node.type !== 'text' || node.data.trim() !== ''));
         const wrapper = meaningful[0];
         if (meaningful.length === 1 && wrapper?.type === 'tag' && wrapper.name === 'div' && wrapper.attribs[repoFrameAttribute] === '') {
+            for (const node of roots) if (ordinaryComment(node)) report(node, 'Unsupported comment.');
             for (const name of Object.keys(wrapper.attribs)) {
                 if (name !== repoFrameAttribute && name !== 'style') report(wrapper, `Unsupported frame attribute ${name}.`);
             }
-            repo.frameStyles(readDesignCssDeclarations(wrapper.attribs.style ?? '', () => report(wrapper, 'Unsupported frame styles.')) ?? {});
+            const styles = readDesignCssDeclarations(wrapper.attribs.style ?? '', () => report(wrapper, 'Unsupported frame styles.')) ?? {};
+            repo.frameStyles(styles);
+            framePreservesBreaks = repoPreservesBreaks(styles['white-space'], false);
             roots = wrapper.children;
+            const first = roots[0];
+            compactFrame = first !== undefined && !(first.type === 'text' && /^\r?\n[\t ]*$/u.test(repoSourceText(first)));
+            if (compactFrame) repo.compactFrame?.();
         }
     }
-    const pending = [{ siblings: roots, output: tree.roots, namespace: 'html' as 'html' | 'svg' }];
+    const repoLinePrefix = (offset: number | null) => html.slice(html.lastIndexOf('\n', offset! - 1) + 1, offset!);
+    const recordAuthoredText = (id: string, text: string, source: string) => {
+        if (repo?.authoredText && /[\r\n]/u.test(source)) repo.authoredText(id, text, source);
+    };
+    type RepoGap = { node: Extract<(typeof roots)[number], { type: 'text' }>; source: string }
+        & ({ index: number } | { id: string; layout: number });
+    type Group = { siblings: typeof roots; output: string[]; namespace: 'html' | 'svg';
+        parentId?: string; depth: number; ancestors?: Group; gaps?: RepoGap[]; preservesBreaks?: boolean };
+    const layerIds = repoDocument ? new WeakMap<(typeof roots)[number], string>() : undefined;
+    const groups: Group[] = [];
+    const pending: Group[] = [{ siblings: roots, output: tree.roots, namespace: 'html', depth: 1 }];
     while (pending.length) {
-        const { siblings, output, namespace } = pending.pop()!;
+        const group = pending.pop()!;
+        const { siblings, output, namespace } = group;
+        if (repoDocument) groups.push(group);
         const remaining = [...siblings].reverse();
         while (remaining.length) {
             const node = remaining.pop()!;
@@ -435,8 +610,17 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
                 catch { report(node, 'Invalid text layer identity.'); }
                 const id = reserveId(node, requested);
                 const next = remaining.at(-1);
-                const text = next?.type === 'text' ? next.data.replace(/\r?\n[\t ]*$/u, '') : '';
-                if (next?.type === 'text') remaining.pop();
+                let text = '';
+                if (next?.type === 'text') {
+                    const source = repoSourceText(next);
+                    // The serializer's marker starts on its own indented line.
+                    const layout = /^ +$/u.test(repoLinePrefix(node.startIndex))
+                        ? /\r?\n[\t ]*$/u.exec(source)?.[0].length ?? 0 : 0;
+                    text = next.data;
+                    if (layout) (group.gaps ??= []).push({ node: next, source, id, layout });
+                    else recordAuthoredText(id, text, source);
+                    remaining.pop();
+                }
                 tree.nodes[id] = { kind: 'text', text };
                 output.push(id);
                 continue;
@@ -454,8 +638,13 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
                 continue;
             }
             if (node.type === 'text') {
-                if (repoDocument && node.data.trim() === '' && /\r?\n/u.test(node.data)) continue;
+                const source = repo ? repoSourceText(node) : '';
+                if (repoDocument && /^[\t \r\n\f]+$/u.test(source) && /[\r\n]/u.test(source)) {
+                    (group.gaps ??= []).push({ node, source, index: output.length });
+                    continue;
+                }
                 const id = reserveId(node);
+                recordAuthoredText(id, node.data, source);
                 tree.nodes[id] = { kind: 'text', text: node.data };
                 output.push(id);
             } else {
@@ -490,19 +679,22 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
                         });
                     }
                 }
-                let assetId: string | undefined;
+                const image = childNamespace === 'html' && tag === 'img';
+                // Models often write a supplied asset id as the image's src, where it could never load.
+                const source = repo && image && packagedAssetId.test(node.attribs.src ?? '') ? node.attribs.src : undefined;
+                const binding = repo ? node.attribs[assetBindingAttribute] : undefined;
+                const explicit = image && z.safeParse(designId, binding).success ? binding : undefined;
+                if (binding !== undefined && explicit === undefined) report(node, 'Invalid image asset binding.');
+                if (explicit !== undefined && source !== undefined && explicit !== source) {
+                    report(node, 'Conflicting image asset bindings.');
+                }
+                const assetId = explicit ?? source;
                 for (const [name, value] of Object.entries(node.attribs)) {
                     const key = childNamespace === 'svg' ? svgAttributeNames.get(name.toLowerCase()) ?? name : name;
                     if (name === 'style' || (repo && name === layerIdAttribute)) continue;
                     if (svgIssue && tag === 'svg' && (name === 'xmlns' || name === 'xmlns:xlink')) continue;
                     if (repoDocument && name === layerMetadataAttribute) continue;
-                    // Models often write a supplied asset id as the image's src, where it could never load.
-                    const boundSource = childNamespace === 'html' && tag === 'img' && name === 'src' && packagedAssetId.test(value);
-                    if (repo && (name === assetBindingAttribute || boundSource)) {
-                        if (childNamespace === 'html' && tag === 'img' && z.safeParse(designId, value).success) assetId = value;
-                        else report(node, 'Invalid image asset binding.');
-                        continue;
-                    }
+                    if (repo && (name === assetBindingAttribute || (name === 'src' && source !== undefined))) continue;
                     if (!repo && key === DESIGN_BLOCK_BASE_ATTRIBUTE) continue;
                     if (allowedAttribute(childNamespace, key, value)) attributes[key] = value;
                     else if (options?.rejectUnsafe && (/^(?:on|src|href|xlink:href)/iu.test(name)
@@ -512,8 +704,73 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
                 const children: string[] = [];
                 tree.nodes[id] = { kind: 'element', namespace: childNamespace, tag, attributes, styles, children,
                     ...(assetId === undefined ? {} : { assetId }) };
-                pending.push({ siblings: node.children, output: children, namespace: childNamespace });
+                layerIds?.set(node, id);
+                if (node.children.length) pending.push({ siblings: node.children, output: children, namespace: childNamespace,
+                    parentId: id, ancestors: group, depth: group.depth + 1 });
                 output.push(id);
+            }
+        }
+    }
+    if (groups.some(group => group.gaps)) {
+        // Conditional rules and CSS variables are resolved by the browser. The checkout must retain
+        // authored gaps whenever its static cascade cannot rule out a text layout that needs them.
+        const textLayout = repo?.resolveTextLayout?.(tree);
+        const element = (id: string | undefined) => {
+            const node = id === undefined ? undefined : tree.nodes[id];
+            return node?.kind === 'element' ? node : undefined;
+        };
+        const style = (id: string | undefined, property: string) => id === undefined ? undefined
+            : textLayout?.styles.get(id)?.[property] ?? element(id)?.styles[property];
+        const isLineIndent = (node: (typeof roots)[number] | undefined): boolean =>
+            node?.type === 'text' && /^\r?\n *$/u.test(repoSourceText(node));
+        const isInlineNeighbor = (node: (typeof roots)[number] | null): boolean => {
+            if (node?.type === 'comment' && node.data.startsWith(repoTextPrefix)) node = node.next;
+            if (node?.type === 'text') return /[^\t\n\f\r ]/u.test(node.data);
+            if (node?.type !== 'tag') return false;
+            const display = style(layerIds?.get(node), 'display');
+            return textLayout?.mayDisplayInline === true
+                || (display ? repoDisplayAllowsInline(display) : inlineHtmlTags.has(node.name));
+        };
+        for (const group of groups) {
+            const { parentId, ancestors, siblings, namespace, depth, output, gaps } = group;
+            group.preservesBreaks = parentId === undefined ? framePreservesBreaks
+                : namespace === 'html' && textLayout?.mayPreserveBreaks === true
+                || repoPreservesBreaks(style(parentId, 'white-space'), ancestors?.preservesBreaks ?? false,
+                    namespace === 'html' && element(parentId)?.tag === 'pre');
+            if (!gaps) continue;
+            // A stylesheet edit can change the style of an existing pretty-printed frame. Recognize its
+            // named child lines before interpreting indentation as text under the new style.
+            const formatted = !compactFrame && isLineIndent(siblings[0]) && siblings.every(node => {
+                if (node.type === 'text') return node.prev?.type === 'comment' && node.prev.data.startsWith(repoTextPrefix)
+                    || isLineIndent(node);
+                const prefix = repoLinePrefix(node.startIndex);
+                if (prefix.length !== depth * 2 || !/^ +$/u.test(prefix)) return false;
+                if (node.type !== 'tag') return node.type === 'comment' && node.data.startsWith(repoTextPrefix);
+                return Object.hasOwn(node.attribs, layerIdAttribute)
+                    && (node.children.length === 0 || isLineIndent(node.children[0]));
+            });
+            let cursor = 0;
+            const merged: string[] = [];
+            for (const gap of gaps) {
+                if ('id' in gap) {
+                    const trim = !group.preservesBreaks || formatted ? gap.layout : 0;
+                    const text = trim ? gap.node.data.slice(0, -trim) : gap.node.data;
+                    tree.nodes[gap.id] = { kind: 'text', text };
+                    recordAuthoredText(gap.id, text, trim ? gap.source.slice(0, -trim) : gap.source);
+                    continue;
+                }
+                if (formatted || !group.preservesBreaks && (namespace !== 'html'
+                    || !isInlineNeighbor(gap.node.prev) || !isInlineNeighbor(gap.node.next))) continue;
+                const id = reserveId(gap.node);
+                recordAuthoredText(id, gap.node.data, gap.source);
+                tree.nodes[id] = { kind: 'text', text: gap.node.data };
+                while (cursor < gap.index) merged.push(output[cursor++]!);
+                merged.push(id);
+            }
+            if (merged.length) {
+                while (cursor < output.length) merged.push(output[cursor++]!);
+                output.length = merged.length;
+                for (let index = 0; index < merged.length; index++) output[index] = merged[index]!;
             }
         }
     }

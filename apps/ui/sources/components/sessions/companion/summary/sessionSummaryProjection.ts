@@ -1,7 +1,8 @@
 import type { SessionAwarenessProjectionV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import type { SessionViewerProjectionV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 import type { UiSessionAwarenessContentFacts, UiSessionAwarenessProjection } from '@/sync/domains/session/awareness/sessionAwareness';
-import { selectOldestPendingRequest, type SessionPendingRequest } from '@happier-dev/session-core/pending';
+import { selectFirstSessionPendingRequest } from '@/activity/presentation/rankPendingOccurrences';
+import type { SessionPendingRequest } from '@happier-dev/session-core/pending';
 
 import {
     presentSessionAwarenessNowLineV1,
@@ -278,9 +279,9 @@ function resolveNeedsYou(
     permissions: readonly SessionPendingRequest[],
     userActions: readonly SessionPendingRequest[],
 ): SessionSummaryNeedsYou | null {
-    const pending = [...permissions, ...userActions].map((request) => ({ id: request.id, createdAt: request.createdAt, request }));
-    const oldest = selectOldestPendingRequest(pending);
-    return oldest ? Object.freeze({ request: oldest.request, moreCount: pending.length - 1 }) : null;
+    const pending = [...permissions, ...userActions];
+    const first = selectFirstSessionPendingRequest(pending);
+    return first ? Object.freeze({ request: first, moreCount: pending.length - 1 }) : null;
 }
 
 /** Shows the awareness running total alongside the compact workspace and usage facts. */

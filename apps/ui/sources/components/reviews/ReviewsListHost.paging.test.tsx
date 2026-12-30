@@ -41,7 +41,7 @@ installDisconnectedServerSocketBoundary();
 afterEach(async () => { await homes.reset(); vi.restoreAllMocks(); });
 
 describe('mounted encrypted Review candidate paging', () => {
-    it('keeps sparse loaded title matches explicit and cancels the next candidate page when demand leaves', async () => {
+    it('resumes candidate paging after leaving with a page in flight', async () => {
         vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 900, scale: 1, fontScale: 1 });
         const serverUrl = 'https://encrypted-review-candidates.example';
         const secret = new Uint8Array(32).fill(37);
@@ -54,7 +54,8 @@ describe('mounted encrypted Review candidate paging', () => {
         const rows: ReviewListItemV1[] = [];
         const ciphertexts = new Map<string, string>();
         const candidates = [
-            ['earlier', 'Unrelated cleanup'], ['matching', 'Needle in captured changes'], ['retired', 'Needle from retired demand'],
+            ['earlier', 'Unrelated cleanup'], ['matching', 'Needle in captured changes'],
+            ['retired', 'Needle from retired demand'], ['resumed', 'Needle from resumed paging'],
         ] as const;
         for (const [index, [reviewId, title]] of candidates.entries()) {
             const key = new Uint8Array(32).fill(41 + index);
@@ -82,6 +83,7 @@ describe('mounted encrypted Review candidate paging', () => {
             requests.push(query);
             if (!query.cursor) return { body: page(rows[0]!, 'next') };
             if (query.cursor === 'next') return { body: page(rows[1]!, 'retiring') };
+            if (heldSignal) return { body: page(rows[3]!, null) };
             heldSignal = request.signal;
             return { body: page(rows[2]!, null), respondAfter: held };
         } });
@@ -92,9 +94,12 @@ describe('mounted encrypted Review candidate paging', () => {
             .find(([, stored]) => stored === ciphertext)?.[0]).filter(id => id !== undefined);
         const before = homes.requests.length;
         const restorePopoverGlobals = withPopoverWebGlobals();
-        const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active presentationActive><WorkspaceRouteBody /></PluginSurfaceFocusEligibilityProvider>, {
-            // The phone head's Home line reads the app's sign-in context.
-            wrapper: ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={null}>{children}</InjectedAuthProvider> });
+        const renderReviews = () => renderScreen(
+            <PluginSurfaceFocusEligibilityProvider active presentationActive><WorkspaceRouteBody /></PluginSurfaceFocusEligibilityProvider>, {
+                // The phone head's Home line reads the app's sign-in context.
+                wrapper: ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={null}>{children}</InjectedAuthProvider>,
+            });
+        let screen = await renderReviews();
         try {
             await reportCollectionLayout(screen, 'reviews:list');
             await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Unrelated cleanup'));
@@ -122,18 +127,28 @@ describe('mounted encrypted Review candidate paging', () => {
             await waitForHomeGovernance(() => expect(heldSignal).toBeDefined());
             await screen.unmount();
             expect(heldSignal?.aborted).toBe(true);
+            screen = await renderReviews();
+            await reportCollectionLayout(screen, 'reviews:list');
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Needle in captured changes'));
+            expect(requests.map(query => query.cursor ?? null)).toEqual([null, 'next', 'retiring']);
+            const key = reviewListKey({ serverId, accountId: 'alice' }, { limit: 50, includeRoundEvidence: true });
+            const retained = getReviewListSnapshot(key);
+            expect(retained.items?.map(row => row.reviewId)).toEqual(['earlier', 'matching']);
+            expect(retained.cursor).toBe('retiring');
+            expect(retained.status).toBe('ready');
+            await screen.pressByTestIdAsync('reviews:list:continuation:more');
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Needle from resumed paging'));
             await act(async () => { releaseHeld(); await continuation; });
-            const snapshot = getReviewListSnapshot(reviewListKey({ serverId, accountId: 'alice' }, { limit: 50 }));
-            expect(snapshot.items?.map(row => row.reviewId)).toEqual(['earlier', 'matching']);
-            expect(snapshot.cursor).toBe('retiring');
+            expect(getReviewListSnapshot(key).items?.map(row => row.reviewId)).toEqual(['earlier', 'matching', 'resumed']);
             expect(storage.getState().artifacts.retired).toBeUndefined();
-            expect(openedTitles()).toEqual(['earlier', 'matching']);
+            expect(openedTitles()).not.toContain('retired');
             expect(bodyOpens).not.toHaveBeenCalled();
             const reads = homes.requests.slice(before);
             expect(reads.filter(request => request.path === '/v1/artifacts/read').map(request => ArtifactReadBatchHttpInputV1Schema.parse(request.input)))
-                .toEqual([{ artifactIds: ['earlier'], projection: 'headers' }, { artifactIds: ['matching'], projection: 'headers' }]);
+                .toEqual([{ artifactIds: ['earlier'], projection: 'headers' }, { artifactIds: ['matching'], projection: 'headers' },
+                    { artifactIds: ['resumed'], projection: 'headers' }]);
             expect(reads.filter(request => request.path.startsWith('/v1/reviews/comments'))).toEqual([]);
-            expect(requests.map(query => query.cursor ?? null)).toEqual([null, 'next', 'retiring']);
+            expect(requests.map(query => query.cursor ?? null)).toEqual([null, 'next', 'retiring', 'retiring']);
         } finally {
             releaseHeld();
             await screen.unmount();

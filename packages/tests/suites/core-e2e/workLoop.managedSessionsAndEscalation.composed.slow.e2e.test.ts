@@ -9,7 +9,6 @@ import {
   CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
 } from '@happier-dev/protocol';
 import { ActionExecuteResultSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { SessionStatusResultSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionManagerSetResultV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
@@ -17,9 +16,8 @@ import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions
 import { SessionNeedsYouRaiseOutputV1Schema } from '@happier-dev/protocol/sessions/permissions/questionV1';
 
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
-import { readEncryptedAccountWritePolicy, upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
 import { startActivityWebhookCaptureServer, type CapturedActivityWebhookRequest } from '../../src/testkit/activityWebhookCapture';
-import { buildCanonicalWebhookAccountSettings } from '../../src/testkit/activityWebhookSettings';
+import { saveActivityWebhook } from '../../src/testkit/activityWebhookSettings';
 import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
@@ -29,22 +27,6 @@ import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
 const nativeTurnWaitMs = 60_000;
-
-function buildParentChildWebhookSettings(webhookUrl: string) {
-  const base = buildCanonicalWebhookAccountSettings({ webhookUrl }) as Record<string, any>;
-  return {
-    ...base,
-    notificationChannelsV1: base.notificationChannelsV1.map((channel: Record<string, any>) => ({
-      ...channel,
-      topics: {
-        ...channel.topics,
-        ready: true,
-        permissionRequest: false,
-        userActionRequest: true,
-      },
-    })),
-  };
-}
 
 it('routes Child questions and finishes to a live Parent with zero premature human push, and escalates both when Parent goes offline', async ({ onTestFailed }) => {
   let checkpoint = 'start the disposable Postgres Home';
@@ -64,14 +46,7 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
     fixture = home;
     const account = await home.createAccount('work-loop-parent-child');
     const webhook = alerts = await startActivityWebhookCaptureServer();
-    const accountSettings = { baseUrl: home.server.baseUrl, token: account.auth.token };
-    await upsertEncryptedAccountSettingsV2({
-      ...accountSettings,
-      writePolicy: await readEncryptedAccountWritePolicy(accountSettings),
-      material: { type: 'dataKey', machineKey: account.auth.accountMachineKey,
-        contentRoot: deriveAccountContentRootV2(account.auth.accountSigningSeed) },
-      settings: buildParentChildWebhookSettings(webhook.url),
-    });
+    await saveActivityWebhook(account, webhook.url, true);
 
     const native = await createIsolatedFakeClaudeControlShim({
       testDir: join(testDir, 'native'),
@@ -481,11 +456,11 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
 
     checkpoint = 'Scenario C: human answers escalated Q2 and Child finishes with offline-lead ready escalation';
     const q2AnswerValue = 'keep-snapshot';
-    expect(await executeControl('session.user_action.answer', {
+    expect(await account.executeAsPerson('session.user_action.answer', {
       sessionId: childSessionId,
       requestId: q2RequestId,
       answers: [{ question: 'rollback-snapshot', values: [q2AnswerValue] }],
-    }, childSessionId)).toMatchObject({ ok: true });
+    }, { defaultSessionId: childSessionId })).toMatchObject({ ok: true, result: { ok: true } });
 
     await waitForFakeClaudeUserText(
       vendorLog,

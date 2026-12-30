@@ -8,6 +8,8 @@ import {
 } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
 import { isDedicatedCertificateGatewayList } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 
+import { resolveSavedHomeCertificateTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
+import { readWebBrowserPageOrigin } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 
 import type { HomeSettingDraft } from '../../governance/homeSettingDraft';
@@ -272,9 +274,9 @@ export type HomeCertificateTestAnswer = Readonly<{
 
 /**
  * What a Test found (Plan 2 HC6, lab hc6): one answer per result the Home can give. The Home names only a safe reason,
- * so the words never claim a cause it did not report.
+ * and the browser page origin explains when the Test could not send a certificate.
  */
-export function homeCertificateTestAnswer(result: HomeMtlsTestResultV1, home: string): HomeCertificateTestAnswer {
+export function homeCertificateTestAnswer(result: HomeMtlsTestResultV1, home: string, serverId: string): HomeCertificateTestAnswer {
     if (result.status === 'recognized') {
         const name = result.identity.displayName?.trim() || null;
         switch (result.eligibility) {
@@ -322,8 +324,16 @@ export function homeCertificateTestAnswer(result: HomeMtlsTestResultV1, home: st
             return { tone: 'warning', title: t('homeGovernance.certificate.testRestartTitle'), body: t('homeGovernance.certificate.testRestartBody'), section: null };
         case 'connection_required':
             return { tone: 'warning', title: t('homeGovernance.certificate.testConnectionTitle'), body: t('homeGovernance.certificate.testConnectionBody', { home }), section: 'gateway' };
-        case 'certificate_required':
-            return { tone: 'warning', title: t('homeGovernance.certificate.testNoCertificateTitle'), body: t('homeGovernance.certificate.testNoCertificateBody'), section: 'gateway' };
+        case 'certificate_required': {
+            const title = t('homeGovernance.certificate.testNoCertificateTitle');
+            const page = readWebBrowserPageOrigin();
+            const target = page ? resolveSavedHomeCertificateTarget({ serverId }) : null;
+            const homeOrigin = target ? new URL(target.certificateTarget.applicationUrl).origin : null;
+            if (page && homeOrigin && page.origin !== homeOrigin) {
+                return { tone: 'warning', title, body: t('homeGovernance.certificate.testOtherOriginBody', { home: homeOrigin }), section: null };
+            }
+            return { tone: 'warning', title, body: t('homeGovernance.certificate.testNoCertificateBody'), section: 'gateway' };
+        }
         case 'not_eligible':
             return { tone: 'warning', title: t('homeGovernance.certificate.testNotEligibleTitle'), body: t('homeGovernance.certificate.testNotEligibleBody'), section: 'recognise' };
     }

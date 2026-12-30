@@ -36,6 +36,8 @@ export function stripMarkdown(input: string | readonly (string | Readonly<{ lite
   omitRolePrefixes?: boolean;
   /** Search can match the number itself; previews must retain that searchable text. */
   preserveOrderedListNumbers?: boolean;
+  /** Line-by-line previews retain pipes because they do not have the surrounding table context. */
+  preservePipes?: boolean;
 }>): string {
   const literals: string[] = [];
   const protectLiteral = (literal: string) => {
@@ -59,10 +61,11 @@ export function stripMarkdown(input: string | readonly (string | Readonly<{ lite
   const previewText = options?.omitRolePrefixes
     ? protectedText.replace(/^(?:User|Assistant):[ \t]+/gm, '')
     : protectedText;
-  const withoutMarkdown = previewText
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/^\s*\|?[\s:|-]+\|[\s:|-]*$/gm, '')
-    .replace(/\|/g, ' ')
+  const withoutHeadings = previewText.replace(/^#{1,6}\s+/gm, '');
+  const withoutTables = options?.preservePipes
+    ? withoutHeadings
+    : withoutHeadings.replace(/^\s*\|?[\s:|-]+\|[\s:|-]*$/gm, '').replace(/\|/g, ' ');
+  const withoutMarkdown = withoutTables
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/\*([^*]+)\*/g, '$1')
     // Underscore emphasis never opens or closes inside a word (CommonMark), so PROBE_OK_2 and snake_case stay whole.

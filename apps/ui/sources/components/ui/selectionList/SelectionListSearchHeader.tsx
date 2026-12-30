@@ -176,6 +176,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         color: 'transparent',
         caretColor: theme.colors.input.text,
     } satisfies WebOverlayInputStyle,
+    inputOverlayVisibleText: { color: theme.colors.input.text },
     inputSuffixSlot: {
         marginLeft: theme.space.s8,
         alignItems: 'center',
@@ -368,9 +369,12 @@ export function SelectionListSearchHeader(props: SelectionListSearchHeaderProps)
     // TextInput visible/inline instead of using a transparent overlay or
     // sibling ghost; otherwise soft-keyboard editing and selection can drift
     // from the visible text.
+    const usesPathPresentation = IS_WEB && props.inputValueEllipsizeMode === 'head';
+    const [inputFocused, setInputFocused] = React.useState(false);
+    const paintEditablePath = usesPathPresentation && inputFocused;
     const useLayeredMirror = IS_WEB && hasGhost;
-    const useStartEllipsisValueMirror = IS_WEB
-        && props.inputValueEllipsizeMode === 'head'
+    const useStartEllipsisValueMirror = usesPathPresentation
+        && !paintEditablePath
         && props.value.length > 0
         && !useLayeredMirror;
     const useOverlayInput = useLayeredMirror || useStartEllipsisValueMirror;
@@ -445,7 +449,7 @@ export function SelectionListSearchHeader(props: SelectionListSearchHeaderProps)
     // mirror. Native mobile always uses an opaque standard TextInput.
     let inputStyle: StyleProp<TextStyle>;
     if (useOverlayInput) {
-        inputStyle = [styles.input, styles.inputOverlay as TextStyle];
+        inputStyle = [styles.input, styles.inputOverlay as TextStyle, paintEditablePath && styles.inputOverlayVisibleText];
     } else {
         inputStyle = [styles.input, styles.inputStandardInline];
     }
@@ -495,6 +499,7 @@ export function SelectionListSearchHeader(props: SelectionListSearchHeaderProps)
                             testID={selectionListTestId(props.testID, 'input', 'mirror')}
                             value={props.value}
                             ghostSuffix={ghostSuffix}
+                            hideTypedText={paintEditablePath}
                         />
                     ) : null}
                     {useStartEllipsisValueMirror ? (
@@ -518,8 +523,14 @@ export function SelectionListSearchHeader(props: SelectionListSearchHeaderProps)
                         selectionColor={useOverlayInput ? theme.colors.input.text : undefined}
                         autoCapitalize="none"
                         autoCorrect={false}
-                        onFocus={props.onInputFocus}
-                        onBlur={props.onInputBlur}
+                        onFocus={() => {
+                            if (usesPathPresentation) setInputFocused(true);
+                            props.onInputFocus?.();
+                        }}
+                        onBlur={() => {
+                            if (usesPathPresentation) setInputFocused(false);
+                            props.onInputBlur?.();
+                        }}
                         onKeyPress={nativeKeyPress}
                         // Web commits via the keydown listener (Enter); wiring
                         // onSubmitEditing there too would double-fire. Native has

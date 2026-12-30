@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Prisma } from '@prisma/client';
 import { encodeBase64, sealPluginCollectionPrivatePayloadV1 } from '@happier-dev/protocol';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { prepareVerifiedOtherResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
@@ -49,6 +50,58 @@ describe('Collection sharing database contract', () => {
         await db.$connect();
     }, 120_000);
     afterAll(async () => { if (sqlite) await sqlite.close(); else await db.$disconnect(); });
+
+    it('pages only what the Teams that accept the caller\'s sign-in share', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const member = await db.account.create({ data: { encryptionMode: 'plain', publicKey: randomUUID() } });
+        const signInTeam = await db.team.create({ data: { name: 'Signed in', authenticationPolicy: {
+            v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }] } } });
+        const openTeam = await db.team.create({ data: { name: 'Open' } });
+        const membership = await db.teamMembership.create({ data: { teamId: signInTeam.id, accountId: member.id, role: 'member' } });
+        await db.teamMembership.create({ data: { teamId: openTeam.id, accountId: member.id, role: 'member' } });
+        const group = await db.teamGroup.create({ data: { teamId: signInTeam.id, name: 'Developers' } });
+        await db.teamGroupMembership.create({ data: { teamId: signInTeam.id, teamGroupId: group.id, teamMembershipId: membership.id } });
+        const identity = { pluginId: `example.sharing.signin.${randomUUID()}`, collectionId: 'issues' };
+        const manifest = { schemaVersion: 2, id: identity.pluginId, version: '1.0.0', displayName: 'Shared issues',
+            engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 }, contributes: { accountCollections: [{
+                id: identity.collectionId, schemaVersion: 1, rowIdField: 'id',
+                schema: { type: 'object', properties: { id: { type: 'string', maxLength: 256 }, environment: { type: 'string', maxLength: 256 } },
+                    required: ['id', 'environment'], additionalProperties: false },
+                serverReadable: ['environment'], indexes: [{ id: 'by-environment', fields: [{ field: 'environment', direction: 'asc' }] }],
+            }] } };
+        await createPluginAvailabilityOperations().claimCollectionWriters({ accountId: owner.id, input: { manifest } });
+        const { schemaVersion, contractDigest } = await db.pluginCollectionContract.findFirstOrThrow({
+            where: identity, select: { schemaVersion: true, contractDigest: true } });
+        const authentication = createPresentUserSessionAccessAuthentication();
+        const rowIds = ['by-group', 'by-both', 'by-team'];
+        await mutatePluginCollection({ accountId: owner.id, authentication, request: { ...identity, writerContext: { schemaVersion, contractDigest },
+            operations: rowIds.map((rowId, n) => ({ kind: 'put' as const, rowId, expectedRevision: 'absent' as const, expectedAbsenceEpoch: 0,
+                content: { t: 'plain' as const, v: {} }, projection: { environment: `preview-${n}` } })) } });
+        // Every order reads a withheld row first: by id, by the declared index and by the last change.
+        const dbIds = new Map(rowIds.map((rowId, n) => [rowId, `${n}-${randomUUID().slice(0, 23)}`]));
+        for (const [n, rowId] of rowIds.entries()) await db.pluginCollectionRow.updateMany({ where: { ...identity, accountId: owner.id, rowId },
+            data: { id: dbIds.get(rowId)!, updatedAt: new Date(1_800_000_000_000 - n * 1000) } });
+        const grant = (rowId: string, principal: { principalKind: string; teamId?: string; teamGroupId?: string }) => ({
+            rowDbId: dbIds.get(rowId)!, accessLevel: 'view' as const, createdByAccountId: owner.id, ...principal });
+        const byTeam = (teamId: string) => ({ principalKind: 'team', teamId });
+        await db.pluginCollectionGrant.createMany({ data: [grant('by-group', { principalKind: 'group', teamGroupId: group.id }),
+            grant('by-both', byTeam(signInTeam.id)), grant('by-both', byTeam(openTeam.id)), grant('by-team', byTeam(signInTeam.id))] });
+
+        const request = { ...identity, readerContext: { ...identity, schemaVersion, contractDigest } };
+        const withoutSignIn = { ...authentication, authenticationEvidence: [] };
+        const withSignIn = { ...authentication, authenticationEvidence: [{ kind: 'home_method' as const, methodId: 'key_challenge' }] };
+        type Selection = { limit: number } | { query: { index: string; prefix: []; order: 'asc' | 'desc'; limit: number } };
+        const read = async (selection: Selection, caller: typeof authentication) => {
+            const { resources, nextCursor } = await listSharedCollectionResources(member.id, { ...request, ...selection }, caller);
+            return { rowIds: resources.map(({ rowId }) => rowId), more: nextCursor !== null };
+        };
+        const selections: Selection[] = [{ limit: 1 }, { query: { index: 'by-environment', prefix: [], order: 'asc', limit: 1 } },
+            { query: { index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, prefix: [], order: 'desc', limit: 1 } }];
+        for (const selection of selections) {
+            expect(await read(selection, withoutSignIn), JSON.stringify(selection)).toEqual({ rowIds: ['by-both'], more: false });
+            expect(await read(selection, withSignIn), JSON.stringify(selection)).toEqual({ rowIds: ['by-group'], more: true });
+        }
+    });
 
     it('seeks the grant and declared index keys before reading one page of row bodies', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -402,8 +455,8 @@ describe('Collection sharing database contract', () => {
 
     it.each(['plain', 'e2ee'] as const)('creates, changes and revokes explicit guest grants through stored-content owners (%s)', async mode => {
         const pluginId = `example.sharing.guests.${randomUUID()}`;
-        const account = (): Promise<Readonly<{ id: string }>> => mode === 'e2ee' ? createEnrolledE2eeFixtureAccount()
-            : db.account.create({ data: { encryptionMode: mode } });
+        const account = async () => mode === 'e2ee' ? createEnrolledE2eeFixtureAccount()
+            : { ...await db.account.create({ data: { encryptionMode: mode } }), cliEncryption: null };
         const [owner, teamGuest, groupGuest, directGuest] = await Promise.all(Array.from({ length: 4 }, account));
         const artifactId = randomUUID();
         const keyless = await db.account.create({ data: { encryptionMode: 'e2ee' } });
@@ -450,11 +503,18 @@ describe('Collection sharing database contract', () => {
             let revision = created.results[0]!.revision;
             const resourceContent = mode === 'plain' ? content : { t: 'encrypted' as const, k: 'collection' as const,
                 c: sealPluginCollectionPrivatePayloadV1({ resourceDataKey: dataKey, sealedFor: address, payload: {}, randomBytes }) };
-            const ownerWrap = mode === 'e2ee' ? wrap(owner) : null;
+            const sealOwn = (contentRoot: Uint8Array) => ({
+                recipientAccountId: owner.id,
+                recipientContentPublicKeyFingerprint: recipients.get(owner.id)!.recipient.bindingFingerprint,
+                encryptedDataKey: encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'collection', dataKey, contentRoot, randomBytes })),
+            });
+            const ownerWrap = owner.cliEncryption ? sealOwn(owner.cliEncryption.contentRoot) : null;
+            let ownCopy = ownerWrap?.encryptedDataKey ?? null;
             await setCollectionGrant(owner.id, { ...address, principal: { kind: 'team', teamId: team.id }, accessLevel: 'edit', expectedRevision: revision,
                 ...(ownerWrap ? { promotion: { expectedRevision: revision, content: resourceContent, ownerKeyEnvelope: ownerWrap, recipientKeyEnvelopes: [] } } : {}) }, authentication);
             if (ownerWrap) revision++;
-            const read = (actor: typeof owner) => readSharedCollectionResource(actor.id, { ...address, readerContext: ref });
+            const read = (actor: { id: string }) => readSharedCollectionResource(actor.id, { ...address, readerContext: ref });
+            await expect(read(owner)).resolves.toMatchObject({ encryptedDataKey: ownCopy });
             await expect(read(teamGuest)).rejects.toMatchObject({ code: 'collection_unavailable' });
             const explicit: readonly { principal: PrincipalRefV1; actor: typeof owner }[] = [
                 { principal: { kind: 'group', teamId: team.id, groupId: group.id }, actor: groupGuest },
@@ -504,11 +564,16 @@ describe('Collection sharing database contract', () => {
             expect(census.recipients.map(row => row.recipientAccountId).sort()).toEqual([owner.id, groupGuest.id, directGuest.id, keyless.id].sort());
             expect(census.recipients.find(row => row.recipientAccountId === keyless.id))
                 .toMatchObject({ contentPublicKeyFingerprint: null, encryptedDataKey: null });
-            if (ownerWrap) {
+            if (ownerWrap && owner.cliEncryption) {
                 await expect(read(keyless)).rejects.toMatchObject({ code: 'collection_content_unavailable' });
                 const keys = await commitCollectionRecipientKeys(owner.id, { ...address, expectedDataEncryptionKey: ownerWrap.encryptedDataKey,
                     recipientKeyEnvelopes: [wrap(teamGuest), { ...wrap(directGuest), recipientAccountId: keyless.id }] });
                 expect(keys).toEqual({ appliedRecipientAccountIds: [], skippedRecipientAccountIds: [teamGuest.id, keyless.id] });
+                const refreshed = sealOwn(owner.cliEncryption.contentRoot);
+                await expect(commitCollectionRecipientKeys(owner.id, { ...address, expectedDataEncryptionKey: ownerWrap.encryptedDataKey,
+                    recipientKeyEnvelopes: [refreshed] })).resolves.toEqual({ appliedRecipientAccountIds: [owner.id], skippedRecipientAccountIds: [] });
+                ownCopy = refreshed.encryptedDataKey;
+                await expect(read(owner)).resolves.toMatchObject({ encryptedDataKey: ownCopy });
             } else {
                 expect(await read(keyless)).toMatchObject({ access: 'view', encryptedDataKey: null });
                 expect(census).toMatchObject({ dataEncryptionKey: null, callerDataEncryptionKey: null });
@@ -591,6 +656,7 @@ describe('Collection sharing database contract', () => {
                 revision++;
             }
             for (const { principal } of explicit) await revokeCollectionGrant(owner.id, { ...address, principal });
+            await expect(read(owner)).resolves.toMatchObject({ encryptedDataKey: ownCopy, row: { revision } });
             for (const actor of [teamGuest, groupGuest, directGuest]) await expect(read(actor)).rejects.toMatchObject({ code: 'collection_unavailable' });
             expect((await listSharedCollectionResources(groupGuest.id, { pluginId, collectionId: ref.collectionId, readerContext: ref })).resources).toEqual([]);
             expect(await envelopes()).toEqual(before);

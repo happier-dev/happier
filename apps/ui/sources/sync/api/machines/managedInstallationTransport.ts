@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { uiRequestOrigin } from '@/sync/http/requestOrigin';
 import { dispatchDemoRpc } from '@/sync/runtime/demoDispatchSlots';
 import { callSocketRpc } from '@happier-dev/sync-client';
@@ -51,7 +52,7 @@ export async function withAccountInstallationCapability<T>(input: Readonly<{
     signal?.throwIfAborted();
     const home = await input.resolveHomeTarget();
     assertCurrent();
-    const transport = await resolveServerScopedTransport({ credentials,
+    const transport = await resolveServerScopedTransport({ credentials, signal,
         profile: { serverUrl: home.canonicalAuthUrl, ...(home.descriptor ? { homeConnectionDescriptor: home.descriptor } : {}) } });
     let transferred = false;
     try {
@@ -70,5 +71,5 @@ export async function withAccountInstallationCapability<T>(input: Readonly<{
                 return parseCapabilitiesInvokeResponse(raw);
             });
         } finally { socket.disconnect(); }
-    } finally { if (!transferred) await transport.release(); }
+    } finally { if (!transferred) await releaseCompletedServerRequest(transport); }
 }

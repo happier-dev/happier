@@ -139,6 +139,40 @@ function createClient(): PluginWebhookAdministrationHttpClient {
 }
 
 describe('PluginWebhookAdministrationScreen', () => {
+    it('hides private webhook enrollment without a Broker and keeps existing endpoint controls', async () => {
+        const { PluginWebhookAdministrationScreen } = await import('./PluginWebhookAdministrationScreen');
+        const { createProviderSettingsAccountHarness } = await import('@/dev/testkit/harness/providerSettingsHarness');
+        const harness = createProviderSettingsAccountHarness();
+        const platform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+        try {
+            const features = createRootLayoutFeaturesResponse({ features: { plugins: { enabled: true, webhooks: { enabled: true } } } });
+            const { serverId } = await harness.restore({ serverIdentityId: 'srv_webhook_no_broker',
+                accountId: 'webhook-owner', currentAccount: true, features });
+            harness.home.answer(serverId, 'GET /v1/account/plan', {
+                status: 404, body: { error: 'not_found', offers: { deploymentCredentialCustody: 'home', privateBrokerConfigured: false } },
+            });
+            const client = createClient();
+            const initial = await client.readStatus(PluginWebhookAccountStatusRequestV1Schema.parse({}));
+            const endpoint = initial.endpoints[0]!;
+            const enrolledId = 'wh_ep_AQECAwQFBgcICQoLDA0ODw';
+            vi.mocked(client.readStatus).mockResolvedValue(PluginWebhookAccountStatusResultV1Schema.parse({ ...initial,
+                endpoints: [{ ...endpoint, privateCredential: { status: 'available' } },
+                    { ...endpoint, webhookEndpointId: enrolledId, privateCredential: { status: 'enrolled', resourceRevision: 1 } }],
+            }));
+            const screen = await renderScreen(<PluginWebhookAdministrationScreen client={client} />);
+            await waitForHomeGovernance(() => {
+                expect(screen.findByTestId(`settings.plugins.webhooks.endpoint.${endpoint.webhookEndpointId}.revoke`)).not.toBeNull();
+                expect(screen.findByTestId(`settings.plugins.webhooks.endpoint.${endpoint.webhookEndpointId}.privateCredential`)).toBeNull();
+                expect(screen.findByTestId(`settings.plugins.webhooks.endpoint.${enrolledId}.withdrawPrivateCredential`)).not.toBeNull();
+            });
+            await screen.unmount();
+        } finally {
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
+            await harness.reset();
+        }
+    });
+
     it('reopens and reuses a webhook enrollment for rotation and withdrawal', async () => {
         const { Modal } = await import('@/modal');
         const { PluginWebhookAdministrationScreen } = await import('./PluginWebhookAdministrationScreen');
@@ -378,6 +412,7 @@ describe('PluginWebhookAdministrationScreen', () => {
         ['revoke', null, 'approvals.conflictFailure'],
         ['movePending', 'targetMismatch', 'settingsPlugins.webhookAdministration.targetChanged'],
         ['replay', 'replayLimit', 'settingsPlugins.webhookAdministration.replayLimitReached'],
+        ['replay', 'endpointUnavailable', 'settingsPlugins.webhookAdministration.endpointUnavailable'],
         ['discard', 'unavailable', 'settingsPlugins.webhookAdministration.deliveryUnavailable'],
     ] as const)(
         'shows the owner’s reason and recovery when %s is refused',
@@ -391,7 +426,7 @@ describe('PluginWebhookAdministrationScreen', () => {
             vi.mocked(client.executeAction).mockRejectedValue(failure);
             vi.mocked(client.replayDelivery).mockRejectedValue(failure);
             vi.mocked(client.discardDelivery).mockRejectedValue(failure);
-            if (resultKind === 'replayLimit') vi.mocked(client.replayDelivery).mockResolvedValueOnce({ kind: resultKind });
+            if (resultKind === 'replayLimit' || resultKind === 'endpointUnavailable') vi.mocked(client.replayDelivery).mockResolvedValueOnce({ kind: resultKind });
             if (resultKind === 'unavailable') vi.mocked(client.discardDelivery).mockResolvedValueOnce({ kind: resultKind });
             if (resultKind === 'credentialChanged' || resultKind === 'targetMismatch') {
                 vi.mocked(client.executeAction).mockResolvedValueOnce({ kind: resultKind });
@@ -518,6 +553,41 @@ describe('PluginWebhookAdministrationScreen', () => {
             acknowledgement.resolve();
             earlierRead.resolve();
             revalidation.resolve();
+            await screen.unmount();
+        }
+    });
+
+    it.each(['configure', 'rotate'] as const)('collects an issued signing secret on credential %s without showing it again', async operation => {
+        const { Modal } = await import('@/modal');
+        const secret = 'ff00b52a25a34087a053c20de4ca04fd';
+        vi.mocked(Modal.prompt).mockResolvedValueOnce(secret);
+        vi.mocked(Modal.alertAsync).mockClear();
+        const client = createClient();
+        const status = await client.readStatus({ pageSize: 100, deadLetterPageSize: 100 });
+        const endpoint = { ...status.endpoints[0]!, providerSigningSecretRequired: true as const };
+        vi.mocked(client.readStatus).mockResolvedValue({ ...status, endpoints: [endpoint] });
+        vi.mocked(client.executeAction).mockResolvedValue({
+            kind: operation === 'configure' ? 'configured' : 'rotated',
+            webhookEndpointId: endpoint.webhookEndpointId,
+            revision: 2,
+            credentialVersionId: 'current-credential',
+            ...(operation === 'rotate' ? { previousCredentialVersionId: 'previous-credential', previousAcceptUntilMs: 200 } : {}),
+        });
+        const { PluginWebhookAdministrationScreen } = await import('./PluginWebhookAdministrationScreen');
+        const screen = await renderScreen(<PluginWebhookAdministrationScreen client={client} />);
+        try {
+            screen.pressByTestId(`settings.plugins.webhooks.endpoint.${endpoint.webhookEndpointId}.${operation}Credential`);
+            await vi.waitFor(() => expect(client.executeAction).toHaveBeenCalledWith(
+                `plugin.webhook.endpoint.credential.${operation}`,
+                { webhookEndpointId: endpoint.webhookEndpointId, expectedRevision: 1, providerSigningSecret: secret },
+            ));
+            expect(Modal.prompt).toHaveBeenCalledWith(
+                'settingsPlugins.webhookAdministration.privateCredentialSecret', undefined,
+                expect.objectContaining({ inputType: 'secure-text' }),
+            );
+            expect(Modal.alertAsync).not.toHaveBeenCalled();
+            expect(screen.getTextContent()).not.toContain(secret);
+        } finally {
             await screen.unmount();
         }
     });
@@ -749,6 +819,30 @@ describe('PluginWebhookAdministrationScreen', () => {
             pageSize: 500,
         });
         expect(client.readStatus).toHaveBeenCalledTimes(3);
+    });
+
+    it('offers the delivery move only while its target can take it and keeps the waiting count', async () => {
+        const client = createClient();
+        const fixture = await client.readStatus({ pageSize: 100, deadLetterPageSize: 100 });
+        const waiting = (targetStatus: 'current' | 'unavailable') => ({
+            ...fixture,
+            endpoints: [{ ...fixture.endpoints[0]!, targetStatus, pendingTargetTransfer: { eligibleDeliveryCount: 2 } }],
+        });
+        vi.mocked(client.readStatus).mockResolvedValue(waiting('unavailable'));
+        const { PluginWebhookAdministrationScreen } = await import('./PluginWebhookAdministrationScreen');
+        const screen = await renderScreen(<PluginWebhookAdministrationScreen client={client} />);
+        const move = () => screen.find((node) => (
+            node.props?.testID === 'settings.plugins.webhooks.endpoint.wh_ep_AAECAwQFBgcICQoLDA0ODw.movePending'
+        ));
+        const subtitle = move().props.subtitle;
+        expect(subtitle).toBeTruthy();
+        expect(move().props.disabled).toBe(true);
+
+        vi.mocked(client.readStatus).mockResolvedValue(waiting('current'));
+        await screen.pressByTestIdAsync('settings.plugins.webhooks.refresh');
+        await vi.waitFor(() => expect(move().props.disabled).toBe(false));
+        expect(move().props.subtitle).toBe(subtitle);
+        await screen.unmount();
     });
 
     it('configures a missing account-endpoint credential through the canonical present-user action', async () => {

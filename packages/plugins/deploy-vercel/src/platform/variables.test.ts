@@ -253,8 +253,8 @@ it.each(['set', 'remove'] as const)('preserves a foreign replacement during %s w
   } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
   try {
-    const result = await kit.invokeAction('variables-sync', { ...common, desiredRevision: 2,
-      owned: [{ key: 'TOKEN', providerId: 'deleted-old-row', desiredRevision: 1, providerRevision: '20' }],
+    const owned = [{ key: 'TOKEN', providerId: 'deleted-old-row', desiredRevision: 1, providerRevision: '20' }];
+    const result = await kit.invokeAction('variables-sync', { ...common, desiredRevision: 2, owned,
       set: operation === 'set' ? [createDeploymentVariableBindingV1({ phase: 'runtime', name: 'TOKEN', source: { kind: 'value', value: 'desired' } })] : [],
       remove: operation === 'remove' ? ['TOKEN'] : [], useOurs: [], keepTheirs: [] });
     expect(vendorValue).toBe('vendor-choice');
@@ -262,6 +262,9 @@ it.each(['set', 'remove'] as const)('preserves a foreign replacement during %s w
       variables: expect.arrayContaining([{ key: 'TOKEN', providerId: 'replacement', present: true, secret: false, owned: false,
         drift: 'unknown', providerRevision: '30' }]) });
     if (operation === 'remove') expect(result).toMatchObject({ owned: [] });
+    else expect(await kit.invokeAction('variables-read', { ...common, owned })).toEqual({ v: 1, variables: [
+      { key: 'TOKEN', providerId: 'replacement', present: true, secret: false, owned: false, drift: 'unknown', providerRevision: '30' },
+    ] });
   } finally { await kit.dispose(); }
 });
 
@@ -286,6 +289,7 @@ it('returns only masked metadata in the selected scope, and does not invent drif
   const http = createPluginHttpFixture({ async request() { return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ envs: [
     { id: 'owned', key: 'TOKEN', type: 'sensitive', target: ['production'], value: 'never-public' },
     { id: 'foreign', key: 'OTHER', type: 'plain', target: ['production'], value: 'also-private-at-this-boundary' },
+    { id: 'other-scope', key: 'OTHER', type: 'plain', target: ['production', 'preview'] },
     { id: 'preview', key: 'PREVIEW', type: 'sensitive', target: ['preview'], value: 'never-public' },
   ] })) }; } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
@@ -294,6 +298,7 @@ it('returns only masked metadata in the selected scope, and does not invent drif
     expect(result).toMatchObject({ v: 1, variables: [
       { key: 'TOKEN', providerId: 'owned', present: true, secret: true, owned: true, drift: 'unknown' },
       { key: 'OTHER', providerId: 'foreign', present: true, secret: false, owned: false, drift: 'unknown' },
+      { key: 'OTHER', providerId: 'other-scope', present: true, secret: false, owned: false, drift: 'unknown' },
     ] });
     expect(JSON.stringify(result)).not.toContain('never-public');
     expect(JSON.stringify(result)).not.toContain('also-private-at-this-boundary');
@@ -420,5 +425,172 @@ it.each([
     await expect(kit.invokeAction('variables-read', { ...common, owned: [] })).rejects.toMatchObject({ code: expectedCode });
     await expect(kit.invokeAction('variables-sync', { ...common, desiredRevision: 2, owned: [],
       set: [], remove: [], useOurs: [], keepTheirs: [] })).rejects.toMatchObject({ code: expectedCode });
+  } finally { await kit.dispose(); }
+});
+
+
+
+const managedGitBranch = 'topic/reused';
+const managedPreview = {
+  ...common, managedPreviewEnvironmentId: common.environmentId,
+  providerIdentity: { ...common.providerIdentity, providerEnvironment: 'preview:"topic/reused"' },
+  providerEnvironment: { kind: 'native', selection: { kind: 'preview', gitBranch: managedGitBranch } },
+  owned: [], desiredRevision: 2, remove: [], useOurs: [], keepTheirs: [],
+};
+const previewMarker = 'happierPreviewEnvironmentId:environment';
+
+it.each(['POST', 'PATCH'] as const)('rediscovers the preview variable after a lost %s reply', async lostMethod => {
+  const secret = 'synthetic-preview-secret';
+  const base = { key: 'DATABASE_URL', id: 'preview-variable', type: 'sensitive', target: ['preview'],
+    gitBranch: managedGitBranch, comment: previewMarker, value: 'old-value', updatedAt: 1 };
+  let saved: typeof base | undefined = lostMethod === 'PATCH' ? base : undefined;
+  let lost = false;
+  const mutations: string[] = [];
+  const http = createPluginHttpFixture({ async request(request) {
+    if (request.method === 'GET') return {
+      status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ envs: saved ? [saved] : [] })),
+    };
+    mutations.push(request.method ?? 'GET');
+    const write = JSON.parse(new TextDecoder().decode(request.body));
+    saved = { ...base, ...write, comment: write.comment, updatedAt: 2 };
+    if (request.method === lostMethod && !lost) {
+      lost = true;
+      throw new Error('Vercel applied the write before the reply was lost');
+    }
+    const body = request.method === 'PATCH' ? saved : { created: saved, failed: [] };
+    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(body)) };
+  } });
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http,
+    secrets: { ...unavailableSecretCustody, async readSavedSecret() { return secret; } },
+  } });
+  const request = { ...managedPreview, set: [createDeploymentVariableBindingV1({ phase: 'runtime', name: base.key,
+    source: { kind: 'secret', ref: 'happier:shared-secret:v1:preview', resourceRevision: 1 } })] };
+  try {
+    await expect(kit.invokeAction('variables-sync', request)).resolves.toMatchObject({
+      owned: [], failures: [{ key: base.key, code: 'outcome_unknown' }],
+    });
+    const retry = await kit.invokeAction('variables-sync', request);
+    expect(retry).toMatchObject({ owned: [], failures: [] });
+    expect(saved).toMatchObject({ id: base.id, value: secret, comment: previewMarker });
+    expect(JSON.stringify(retry)).not.toContain(secret);
+    expect(mutations).toEqual([lostMethod, 'PATCH']);
+  } finally { await kit.dispose(); }
+});
+
+it.each(['remove', 'replace', 'keepTheirs'] as const)('clears older preview variables from a reused branch (%s)', async decision => {
+  const replaceValue = decision === 'replace';
+  const source = { kind: 'value', value: 'new-value' } as const;
+  const row = (key: string, id: string, comment?: string, gitBranch = managedGitBranch, target = ['preview']) =>
+    ({ key, id, type: 'sensitive', target, gitBranch, comment, value: 'old-value' });
+  const older = 'happierPreviewEnvironmentId:older-environment';
+  let rows = [row('OBSOLETE', 'stale-absent', older), row('REUSED', 'stale-replaced', older),
+    row('FOREIGN', 'foreign'), row('OTHER', 'other-branch', older, 'topic/other'),
+    row('SHARED', 'shared-scope', older, managedGitBranch, ['production', 'preview'])];
+  if (decision === 'keepTheirs') rows.push(row('REUSED', 'foreign-reused', undefined, managedGitBranch, ['production', 'preview']));
+  const mutations: string[] = [];
+  const http = createPluginHttpFixture({ async request(request) {
+    const url = new URL(request.url);
+    let body: unknown = { envs: rows };
+    if (request.method === 'DELETE') {
+      const id = url.pathname.split('/').at(-1);
+      mutations.push(`delete:${id}`);
+      rows = rows.filter(row => row.id !== id);
+      body = {};
+    } else if (request.method === 'POST') {
+      expect(url.searchParams.has('upsert')).toBe(false);
+      const created = { ...JSON.parse(new TextDecoder().decode(request.body)), id: 'new-row' };
+      mutations.push(`create:${created.id}`);
+      rows.push(created);
+      body = { created, failed: [] };
+    } else {
+      expect(request.method).toBe('GET');
+      expect(url.searchParams.get('gitBranch')).toBe(managedGitBranch);
+    }
+    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(body)) };
+  } });
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
+  try {
+    await expect(kit.invokeAction('variables-sync', { ...managedPreview, useOurs: ['FOREIGN'],
+      set: decision === 'remove' ? [] : [createDeploymentVariableBindingV1({ name: 'REUSED', phase: 'runtime', source })],
+      keepTheirs: decision === 'keepTheirs' ? ['REUSED'] : [],
+    })).resolves.toMatchObject({ owned: [], failures: [] });
+    expect(mutations).toEqual(['delete:stale-absent', 'delete:stale-replaced', ...(replaceValue ? ['create:new-row'] : [])]);
+    expect(rows.map(row => row.id)).toEqual(['foreign', 'other-branch', 'shared-scope',
+      ...(replaceValue ? ['new-row'] : []), ...(decision === 'keepTheirs' ? ['foreign-reused'] : [])]);
+    if (replaceValue) expect(rows.at(-1)).toMatchObject({ key: 'REUSED', value: source.value, comment: previewMarker });
+  } finally { await kit.dispose(); }
+});
+
+it('creates and updates only exact preview-branch variables owned by this environment', async () => {
+  const gitBranch = 'topic/reused';
+  const preview = { ...common, managedPreviewEnvironmentId: common.environmentId,
+    providerIdentity: { ...common.providerIdentity, providerEnvironment: 'preview:"topic/reused"' },
+    providerEnvironment: { kind: 'native', selection: { kind: 'preview', gitBranch } },
+  };
+  const variable = (key: string, id: string, updatedAt: number, branch = gitBranch, comment?: string) => ({
+    key, id, type: 'plain', target: ['preview'], gitBranch: branch, updatedAt, comment,
+  });
+  const requests: HttpRequest[] = [];
+  const http = createPluginHttpFixture({ async request(request) {
+    requests.push(request);
+    const body = request.method === 'GET' ? { envs: [
+      variable('KEEP', 'foreign', 10), variable('UPDATE', 'ours', 20, gitBranch, previewMarker),
+      variable('NEW', 'other-branch', 30, 'another/branch'), variable('REVISED', 'revised', 40),
+      variable('UNCHANGED', 'already-current', 50, gitBranch, previewMarker),
+    ] } : request.method === 'PATCH' ? variable('UPDATE', 'ours', 21, gitBranch, previewMarker)
+      : { created: variable('NEW', 'new', 31, gitBranch, previewMarker), failed: [] };
+    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(body)) };
+  } });
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
+  try {
+    await expect(kit.invokeAction('variables-sync', { ...preview, desiredRevision: 3,
+      owned: [], managedPreviewUnchangedKeys: ['UNCHANGED'],
+      set: ['KEEP', 'UPDATE', 'NEW', 'REVISED', 'UNCHANGED'].map(name =>
+        createDeploymentVariableBindingV1({ name, phase: 'runtime', source: { kind: 'value', value: 'planned' } })),
+      remove: [], useOurs: ['KEEP', 'REVISED'], keepTheirs: [],
+    })).resolves.toMatchObject({ failures: expect.arrayContaining([
+      { key: 'KEEP', code: 'deployment_conflict' }, { key: 'REVISED', code: 'deployment_conflict' },
+    ]), owned: [], variables: expect.arrayContaining([
+      expect.objectContaining({ key: 'UPDATE', providerId: 'ours', owned: true }),
+      expect.objectContaining({ key: 'REVISED', providerId: 'revised', owned: false }),
+      expect.objectContaining({ key: 'NEW', providerId: 'new', owned: true }),
+      expect.objectContaining({ key: 'UNCHANGED', providerId: 'already-current', owned: true }),
+    ]) });
+    await expect(kit.invokeAction('variables-read', { ...preview, owned: [] })).resolves.toMatchObject({
+      variables: expect.arrayContaining([
+        expect.objectContaining({ key: 'REVISED', owned: false }),
+        expect.objectContaining({ key: 'UNCHANGED', owned: true }),
+      ]),
+    });
+    const mutations = requests.filter(request => request.method !== 'GET').map(request => {
+      const url = new URL(request.url);
+      return { method: request.method, path: url.pathname, upsert: url.searchParams.get('upsert'),
+        body: JSON.parse(new TextDecoder().decode(request.body)) };
+    });
+    expect(mutations).toHaveLength(2);
+    expect(mutations).toEqual(expect.arrayContaining([
+      { method: 'PATCH', path: '/v9/projects/prj_exact/env/ours', upsert: null,
+        body: expect.objectContaining({ key: 'UPDATE', target: ['preview'], gitBranch }) },
+      { method: 'POST', path: '/v10/projects/prj_exact/env', upsert: null,
+        body: expect.objectContaining({ key: 'NEW', target: ['preview'], gitBranch }) },
+    ]));
+  } finally { await kit.dispose(); }
+});
+
+
+it('rejects managed variables with no exact branch before reading Vercel', async () => {
+  const requests: HttpRequest[] = [];
+  const http = createPluginHttpFixture({ async request(request) {
+    requests.push(request);
+    return { status: 200, headers: {}, body: new TextEncoder().encode('{"envs":[]}') };
+  } });
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
+  try {
+    await expect(kit.invokeAction('variables-sync', { ...common, managedPreviewEnvironmentId: common.environmentId,
+      providerIdentity: { ...common.providerIdentity, providerEnvironment: 'preview' },
+      providerEnvironment: { kind: 'native', selection: { kind: 'preview' } },
+      desiredRevision: 2, owned: [], set: [], remove: [], useOurs: [], keepTheirs: [],
+    })).rejects.toMatchObject({ code: 'unsupported_action' });
+    expect(requests).toEqual([]);
   } finally { await kit.dispose(); }
 });

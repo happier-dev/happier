@@ -5,7 +5,7 @@ import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin
 import { MachineProvisionerBootstrapCarrierV1Schema, MachineProvisionerCheckResultV1Schema,
   MachineProvisionerObservationV1Schema, MachineProvisionerOptionsResultV1Schema, MachineProvisionerPowerResultV1Schema,
   MachineProvisionerNativeExecResultV1Schema, MachineProvisionerNativeStreamResultV1Schema, MachineProvisionerPutFileResultV1Schema,
-  projectMachineProvisionerActionFailure, type MachineProvisionerAuthorDefinitionV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+  disposeMachineProvisionerProcess, projectMachineProvisionerActionFailure, type MachineProvisionerAuthorDefinitionV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { CODER_CONNECTED_ACCOUNT_RUNTIME, CODER_PORTABLE_ACCOUNT_RUNTIME } from './machine/connection.js';
 import { ACCOUNT_PURPOSE, ACCOUNT_SERVICE, CONTRIBUTION, DEPENDENCY_ID, BILLING, RETENTION,
   ROLE_SCHEMAS, RECONCILIATION, CoderLaunchSchema, CoderOptionsSchema, CoderResourceSchema, CoderOperationSchema } from './machine/schemas.js';
@@ -92,7 +92,7 @@ export const PLUGIN = definePlugin({
       },
     }] } },
   connectedAccountDescriptors: { [ACCOUNT_SERVICE.localId]: {
-    declaration: { title: { key: 'plugins.machineCoder.text.coderAccount', fallback: 'Coder account' }, ui: { category: 'cloud-machines', shortName: 'Coder' }, authentication: {
+    declaration: { title: { key: 'plugins.machineCoder.text.coderAccount', fallback: 'Coder account' }, ui: { category: 'cloud-machines', shortName: 'Coder' }, capabilities: ['keyCheckedAtFirstUse'], authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
       defaultModeId: 'token', modes: [{ id: 'token', title: { key: 'plugins.machineCoder.text.userToken', fallback: 'User token' }, kind: 'manual', apiKey: true,
         outcomeReconciliation: 'none', credentialOrigin: 'authentication',
@@ -170,7 +170,7 @@ export const PLUGIN = definePlugin({
     stream: { ...defaults, title: 'Open a Coder guest channel', dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.streamInput, resultSchema: MachineProvisionerNativeStreamResultV1Schema,
       async run(input, context) {
         const channel = await (await runtime(context)).stream(input);
-        try { return { termination: await channel.waitForExit() }; } finally { await channel.dispose(); }
+        try { return { termination: await channel.waitForExit() }; } finally { await disposeMachineProvisionerProcess(channel); }
       } },
     'put-file': { ...defaults, title: 'Write Coder guest file', dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.putFileInput, resultSchema: MachineProvisionerPutFileResultV1Schema,
       async run(input, context) { return (await runtime(context)).putFile(input); } },

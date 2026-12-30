@@ -1,4 +1,4 @@
-import { REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1, renderReviewFindingsForVerifyV1 } from '../../reviews/reviewFindingsApplyInputV1.js';
+import { renderReviewFindingsForVerifyV1 } from '../../reviews/reviewFindingsApplyInputV1.js';
 import type { WorkspaceAnchorV1 } from '../../workspace/anchors/v1.js';
 import type { ReviewCommentDraftMessageV1, ReviewCommentsV1 } from './reviewCommentsV1.js';
 
@@ -53,6 +53,7 @@ export function filterReviewCommentDraftsIncludedInPrompt(drafts: readonly Revie
   return drafts.filter(isReviewCommentDraftIncludedInPrompt);
 }
 
+/** The person's own comments and quotes. What they want done stands in their words; only an explicit Apply asks for a fix. */
 export function buildReviewCommentsPromptText(params: Readonly<{
   drafts: readonly ReviewCommentDraftMessageV1[]; additionalMessage: string;
 }>): string {
@@ -65,10 +66,10 @@ export function buildReviewCommentsPromptText(params: Readonly<{
     id: draft.id, title: `${draft.filePath} (${formatReviewCommentDraftAnchorLabel(draft.anchor)})`,
     filePath: draft.filePath, summary: draft.body, anchor: draft.anchor, snapshot: draft.snapshot,
     anchorResolution: draft.anchorResolution,
-  })));
+  })), 'Review comments');
   const message = params.additionalMessage.trim();
   const messageBlock = message.length > 0 ? `\n\nAdditional message:\n${message}` : '';
-  return `${REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1}\n\n${rendered}${messageBlock}`.trimEnd() + '\n';
+  return `${rendered}${messageBlock}`.trimEnd() + '\n';
 }
 
 export function buildReviewCommentsDisplayText(params: Readonly<{ drafts: readonly ReviewCommentDraftMessageV1[] }>): string {

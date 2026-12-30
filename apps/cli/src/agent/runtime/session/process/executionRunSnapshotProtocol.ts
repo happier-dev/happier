@@ -1,3 +1,6 @@
+import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { SessionAuthoringCheckoutCreationDraftV1Schema } from '@happier-dev/protocol/sessions/authoring/creationFieldsV1';
+import { NativeSessionDirectoryResultSchema } from '@/rpc/handlers/fileSystem/sessionDirectoryEffect';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
 import { lazyActionSpecArray, memoizeActionSpecValue } from '@happier-dev/protocol/actions/lazyActionSpecValue';
@@ -33,6 +36,13 @@ export const ExecutionRunNativeRequesterIdentitySchema = z.strictObject({
 });
 export type ExecutionRunNativeRequesterIdentity = z.infer<typeof ExecutionRunNativeRequesterIdentitySchema>;
 
+const SharedRunWorkspaceDraftSchema = lazyZodSchema(() => z.strictObject({
+  sessionCreationTag: asHostProtocolZod(SessionCreationTagV1Schema),
+  displayName: asHostProtocolZod(SessionAuthoringCheckoutCreationDraftV1Schema.shape.displayName),
+  baseRef: z.optional(asHostProtocolZod(SessionAuthoringCheckoutCreationDraftV1Schema.shape.baseRef)),
+}));
+export type SharedRunWorkspaceDraft = z.infer<typeof SharedRunWorkspaceDraftSchema>;
+
 const StrictBackendTargetRefV2Schema = lazyZodSchema(() => zMini.pipe(
   zMini.strictObject(BackendTargetRefV2Schema.shape),
   BackendTargetRefV2Schema,
@@ -62,6 +72,9 @@ export const RUNNER_EXECUTION_RUN_SNAPSHOT_OPERATIONS = lazyActionSpecArray(() =
     // The authenticated host runner carries its admitted Agent identity, without
     // Account credentials or person break-glass. Null records withheld custody.
     nativeRequester: z.optional(z.nullable(ExecutionRunNativeRequesterIdentitySchema)),
+    // The authenticated runner carries the SCM shelf owner from Run admission.
+    // Native launch qualification serves a separate purpose and can be withheld.
+    scmRequesterAccountId: z.optional(z.string().check(z.minLength(1))),
     // Names, never values, of the Saved Secrets picked for this Run.
     pickedSecretNames: z.optional(z.array(z.string().check(z.minLength(1)))) }),
   z.strictObject({ kind: z.literal('execution_run.snapshot.release_v1'), snapshotId: z.uuid() }),
@@ -70,6 +83,7 @@ export const RUNNER_EXECUTION_RUN_SNAPSHOT_OPERATIONS = lazyActionSpecArray(() =
     cwd: z.string().check(z.minLength(1)), runtimeDescriptorV1: z.optional(asHostProtocolZod(PortableRuntimeDescriptorV1Schema)),
     connectedServices: z.optional(z.nullable(asHostProtocolZod(ConnectedServiceBindingsV2Schema))),
     secretReferenceOverlay: z.optional(asHostProtocolZod(RunSecretReferenceOverlayV1Schema)) }),
+  z.strictObject({ kind: z.literal('execution_run.shared_workspace.prepare_v1'), draft: SharedRunWorkspaceDraftSchema }),
   z.strictObject({ kind: z.literal('execution_run.review_scm_scope.resolve_v1'),
     cwd: z.string().check(z.minLength(1)), intentInput: z.optional(z.unknown()) }),
   z.strictObject({ kind: z.literal('execution_run.commit_message_context.resolve_v1'),
@@ -78,11 +92,13 @@ export const RUNNER_EXECUTION_RUN_SNAPSHOT_OPERATIONS = lazyActionSpecArray(() =
     maxTotalDiffChars: asHostProtocolZod(zMini.nonoptional(ExecutionRunScmCommitMessageInputV1Schema.shape.maxTotalDiffChars)),
     scope: z.optional(asHostProtocolZod(ExecutionRunScmCommitMessageScopeV1Schema)),
   }),
-  z.strictObject({ kind: z.literal('execution_run.scm_commit_target.capture_v1'), cwd: z.string().check(z.minLength(1)) }),
+  z.strictObject({ kind: z.literal('execution_run.scm_commit_target.capture_v1'), cwd: z.string().check(z.minLength(1)),
+    comparisonRepositoryRoot: z.optional(z.string().check(z.minLength(1))) }),
   // Compatibility acknowledgement for surviving older Session runners; launch
   // authorization belongs exclusively to execution_run.provider.prepare_v1.
   z.strictObject({ kind: z.literal('execution_run.provider.admit_v1'), ...ProviderLaunchRequestShape }),
-  z.strictObject({ kind: z.literal('execution_run.provider.prepare_v1'), ...ProviderLaunchRequestShape }),
+  z.strictObject({ kind: z.literal('execution_run.provider.prepare_v1'), ...ProviderLaunchRequestShape,
+    providerConnectedServices: z.optional(asHostProtocolZod(ConnectedServiceBindingsV2Schema)) }),
   z.strictObject({ kind: z.literal('execution_run.provider.revalidate_v1') }),
   z.strictObject({ kind: z.literal('execution_run.provider.generate_background_task_v1'), prompt: z.string() }),
   z.strictObject({ kind: z.literal('execution_run.provider.release_v1') }),
@@ -110,6 +126,7 @@ export const RUNNER_EXECUTION_RUN_SNAPSHOT_RESULTS = [
   RunnerExecutionRunSnapshotV1Schema,
   z.strictObject({ kind: z.literal('execution_run.snapshot.released') }),
   z.strictObject({ kind: z.literal('execution_run.native_offered_model'), model: z.nullable(asHostProtocolZod(AgentProbeModelSchema)) }),
+  z.strictObject({ kind: z.literal('execution_run.shared_workspace.prepared'), result: NativeSessionDirectoryResultSchema }),
   z.strictObject({ kind: z.literal('execution_run.review_scm_scope'),
     scope: asHostProtocolZod(ReviewScmScopeV1Schema) }),
   z.strictObject({ kind: z.literal('execution_run.commit_message_context'), context: z.discriminatedUnion('ok', [
@@ -133,7 +150,9 @@ export const RUNNER_EXECUTION_RUN_SNAPSHOT_RESULTS = [
     })),
     environmentOverlay: asHostProtocolZod(SessionEnvOverlayV1Schema),
     connectedServices: z.optional(z.nullable(asHostProtocolZod(ConnectedServiceBindingsV2Schema))),
+    retainedConnectedServices: z.optional(asHostProtocolZod(ConnectedServiceBindingsV2Schema)),
     providerBinding: z.optional(asHostProtocolZod(AgentSessionProviderBindingV1Schema)),
+    ordinaryNativeHome: z.optional(z.string().check(z.minLength(1))),
     additionalRedactionValues: z.array(z.string().check(z.minLength(1))),
   }),
   z.strictObject({ kind: z.literal('execution_run.provider.prepared'), ...ProviderLaunchRefusalShape }),

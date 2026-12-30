@@ -134,7 +134,10 @@ export function createRetainedAccountExecutionRuntime(
 ): RetainedAccountExecutionRuntime {
     let runtime: Promise<AccountExecutionRuntime> | undefined;
     return {
-        read: () => runtime ??= Promise.resolve().then(resolveInput).then(resolveAccountExecutionRuntime),
+        read: () => runtime ??= Promise.resolve().then(resolveInput).then(resolveAccountExecutionRuntime).catch(error => {
+            runtime = undefined;
+            throw error;
+        }),
         dispose: async () => { if (runtime) await runtime.then(value => value.registry.dispose(), () => undefined); },
     };
 }

@@ -95,11 +95,11 @@ await import('./BotsPopoverContent');
 
 // No Home here answers a structural Session query: the roster reads the ordinary loaded rows.
 const features = createRootLayoutFeaturesResponse({
-  features: { sessions: { enabled: true } },
+  features: { sessions: { enabled: true }, bots: { enabled: true } },
 });
 // One case opts its Home into structural queries and holds the Bot query open, as a cold load does.
 const queryFeatures = createRootLayoutFeaturesResponse({
-  features: { sessions: { enabled: true, filteredListing: { enabled: true } } },
+  features: { sessions: { enabled: true, filteredListing: { enabled: true } }, bots: { enabled: true } },
 });
 let holdBotQuery = false;
 let queriedBots: ReturnType<typeof createSessionFixture>[] | null = null;
@@ -293,6 +293,7 @@ describe('Bots roster', () => {
       expect(commits).toBe(0);
       await act(async () => {
         storage.getState().applyServerScopedSessionListRows(serverId, [{ ...raw, seq: raw.seq + 1,
+          hasPendingPermissionRequests: true, pendingRequestObservedAt: Date.now(),
           viewer: createSessionViewerFixture({ attention: { needsAttention: true, reasons: ['permission_required'], primary: 'permission_required', presentation: 'full' } }),
         }], { source: 'ordinary', mode: 'replace' });
       });
@@ -433,36 +434,98 @@ describe('Bots roster', () => {
     expect(JSON.stringify(navigate.mock.calls[0]?.[0])).toContain('active-bot');
   });
 
-  it('picks the Bot that wears a pet: Bot rows only, no roster actions, and the chosen Bot takes the pet', async () => {
+  it.each(['collapsed', 'expanded'] as const)('picks a reporting Bot exactly once with its parent %s', async (fold) => {
     const serverId = connection!.home.id;
     const now = Date.now();
+    replaceCollapsedGroupKeys({});
     storage.getState().applyServerScopedSessionListRows(serverId, [
-      createSessionListRenderableSessionFixture({ id: 'wearing-bot', active: true, activeAt: now, updatedAt: now,
-        metadata: { path: '/project', bot: { kind: 'bot' } } }),
+      createSessionListRenderableSessionFixture({ id: 'lead-bot', active: true, activeAt: now, updatedAt: now,
+        metadata: { path: '/project', bot: { kind: 'bot' } },
+        managedSessions: { total: 2, working: 0, stalled: 0, needsYou: 0, finished: 0, attentionPrimary: null } }),
+      createSessionListRenderableSessionFixture({ id: 'wearing-bot',
+        metadata: { path: '/project', bot: { kind: 'bot' } }, manager: { sessionId: 'lead-bot' } }),
+      createSessionListRenderableSessionFixture({ id: 'ordinary-report',
+        metadata: { path: '/project' }, manager: { sessionId: 'lead-bot' } }),
     ], { source: 'ordinary', mode: 'replace' });
     const close = vi.fn();
     const pet = { kind: 'builtIn' as const, petId: 'milo' };
     const { BotsPopoverContent } = await import('./BotsPopoverContent');
     const { useBotFaceWearRequest } = await import('./botFaceWearIntent');
-    const taken: unknown[] = [];
-    function WearingHeader() {
-      useBotFaceWearRequest('wearing-bot', (wear) => { taken.push(wear); });
+    const leadTakesPet = vi.fn();
+    const reportTakesPet = vi.fn();
+    function WearingHeaders() {
+      useBotFaceWearRequest('lead-bot', leadTakesPet);
+      useBotFaceWearRequest('wearing-bot', reportTakesPet);
       return null;
     }
-    const screen = await renderScreen(
+    const roster = await renderScreen(
       <InjectedAuthProvider credentials={null}>
-        <BotsPopoverContent close={close} maxHeight={520} wearPet={{ pet, name: 'Milo' }} />
-        <WearingHeader />
+        <BotsPopoverContent close={close} maxHeight={520} />
       </InjectedAuthProvider>,
     );
     await flushHookEffects({ cycles: 3 });
-    expect(screen.findByTestId('session-list-item-wearing-bot')).not.toBeNull();
+    expect(roster.findByTestId('session-list-item-wearing-bot')).toBeNull();
+    if (fold === 'expanded') {
+      await pressNativeBoundary(roster, 'session-row-reports-disclosure:lead-bot');
+      await flushHookEffects({ cycles: 3 });
+      expect(roster.findByTestId('session-list-item-reports-gutter-wearing-bot')).not.toBeNull();
+      expect(roster.findByTestId('session-list-item-reports-gutter-ordinary-report')).not.toBeNull();
+    }
+    await roster.unmount();
+
+    const screen = await renderScreen(
+      <InjectedAuthProvider credentials={null}>
+        <BotsPopoverContent close={close} maxHeight={520} wearPet={{ pet, name: 'Milo' }} />
+        <WearingHeaders />
+      </InjectedAuthProvider>,
+    );
+    await flushHookEffects({ cycles: 3 });
+    for (const id of ['lead-bot', 'wearing-bot']) {
+      const row = screen.findAllHostsByTestId(`session-list-item-${id}`);
+      expect(row, id).toHaveLength(1);
+    }
+    expect(screen.findByTestId('session-list-item-ordinary-report')).toBeNull();
+    expect(screen.findByTestId('session-list-item-reports-gutter-wearing-bot')).toBeNull();
     expect(screen.findByTestId('bots-roster.new-bot')).toBeNull();
     expect(screen.findByTestId('bots-roster.ask-happier')).toBeNull();
     expect(screen.getTextContent()).toContain('Milo');
     await pressNativeBoundary(screen, 'session-list-item-wearing-bot');
-    expect(close).toHaveBeenCalled();
-    expect(taken).toEqual([pet]);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(reportTakesPet).toHaveBeenCalledTimes(1);
+    expect(reportTakesPet).toHaveBeenCalledWith(pet);
+    expect(leadTakesPet).not.toHaveBeenCalled();
+  });
+
+  it('explains the empty report list when recording privacy withholds the branch', async () => {
+    const { setScreenSharingPrivacyActive } = await import('@/desktop/capture/useNativeRecordingActive');
+    const serverId = connection!.home.id;
+    replaceCollapsedGroupKeys({});
+    storage.getState().applyServerScopedSessionListRows(serverId, [
+      createSessionListRenderableSessionFixture({ id: 'lead-bot', metadata: { path: '/project', bot: { kind: 'bot' } },
+        managedSessions: { total: 1, working: 0, stalled: 0, needsYou: 0, finished: 0, attentionPrimary: null } }),
+      createSessionListRenderableSessionFixture({ id: 'ordinary-report',
+        metadata: { path: '/project' }, manager: { sessionId: 'lead-bot' } }),
+    ], { source: 'ordinary', mode: 'replace' });
+    const { BotsPopoverContent } = await import('./BotsPopoverContent');
+    const screen = await renderScreen(
+      <InjectedAuthProvider credentials={null}>
+        <BotsPopoverContent close={() => {}} maxHeight={520} />
+      </InjectedAuthProvider>,
+    );
+    try {
+      await pressNativeBoundary(screen, 'session-row-reports-disclosure:lead-bot');
+      expect(screen.findByTestId('session-list-item-reports-gutter-ordinary-report')).not.toBeNull();
+      await act(async () => {
+        storage.getState().applySettingsLocal({ sessionListHiddenTagIdsWhileRecording: { [serverId]: ['private'] } });
+        storage.getState().setSessionTagAssignmentsOptimistic(serverId, 'ordinary-report', ['private']);
+        setScreenSharingPrivacyActive(true);
+      });
+      expect(screen.findByTestId('session-list-item-reports-gutter-ordinary-report')).toBeNull();
+      expect(screen.findByTestId('bots-roster.recording-privacy')).not.toBeNull();
+    } finally {
+      await screen.unmount();
+      setScreenSharingPrivacyActive(false);
+    }
   });
 
   it('does not rescan expanded roster membership for hydrated message arrivals or unrelated publications', async () => {
@@ -1031,6 +1094,37 @@ describe('Bots roster', () => {
     expect(screen.findByTestId('bots-roster.from-template')).toBeNull();
   });
 
+  it.each([
+    { state: 'roster', wearPet: undefined, newBot: 'bots-roster.empty.new-bot' },
+    { state: 'pet chooser', wearPet: { pet: { kind: 'builtIn' as const, petId: 'milo' }, name: 'Milo' }, newBot: 'bots-roster.wear.new-bot' },
+  ])('with Bots switched off, the empty $state says so and opens the switch that turns them on', async ({ wearPet, newBot }) => {
+    serveHealthyOrdinarySnapshot = true;
+    const { sync } = await import('@/sync/sync');
+    await sync.refreshSessions({ awaitSessionListHydration: true });
+    const close = vi.fn();
+    const { BotsPopoverContent } = await import('./BotsPopoverContent');
+    const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+      <BotsPopoverContent close={close} maxHeight={520} wearPet={wearPet} />
+    </InjectedAuthProvider>);
+    await vi.waitFor(async () => {
+      await flushHookEffects();
+      expect(screen.findByTestId(newBot), await describeRosterState(screen)).not.toBeNull();
+    });
+    expect(screen.getTextContent()).toContain(t('bots.empty.title'));
+    expect(screen.findByTestId('bots-roster.open-features')).toBeNull();
+
+    await waitForHomeGovernance(() => expect(storage.getState().settingsVersion).toBe(1));
+    await act(async () => { storage.getState().applySettingsLocal({ featureToggles: { bots: false } }); });
+    expect(screen.findByTestId(newBot)).toBeNull();
+    expect(screen.getTextContent()).not.toContain(t('bots.empty.title'));
+    expect(screen.getTextContent()).not.toContain(t('bots.empty.body'));
+    expect(screen.findByTestId('bots-roster.open-features')).not.toBeNull();
+    expect(screen.getTextContent()).toContain(t('bots.off.title'));
+    await pressNativeBoundary(screen, 'bots-roster.open-features');
+    expect(navigate).toHaveBeenCalledWith('/settings/features?setting=features.bots');
+    expect(close).toHaveBeenCalled();
+  });
+
   it('explains unreadable candidates neutrally without offering an ineffective retry', async () => {
     serveHealthyOrdinarySnapshot = true;
     ordinarySessions = [
@@ -1092,6 +1186,48 @@ describe('Bots roster', () => {
     await pressNativeBoundary(screen, 'session-row-reports-disclosure:lead-bot');
     expect(screen.findByTestId('session-list-item-child-session')).toBeNull();
     expect(settingsPublications.mock.calls).toEqual([]);
+  });
+
+  it('announces a folded nested lead and reveals its agent-started report on the first press', async () => {
+    replaceCollapsedGroupKeys({});
+    const serverId = connection!.home.id;
+    const oneReport = { total: 1, working: 0, stalled: 0, needsYou: 0, finished: 0, attentionPrimary: null };
+    storage.getState().applyServerScopedSessionListRows(serverId, [
+      createSessionListRenderableSessionFixture({ id: 'nested-root', metadata: { path: '/project', bot: { kind: 'bot' } }, managedSessions: oneReport }),
+      createSessionListRenderableSessionFixture({ id: 'nested-lead', metadata: { path: '/project' }, manager: { sessionId: 'nested-root' }, managedSessions: oneReport }),
+      createSessionListRenderableSessionFixture({ id: 'nested-report', metadata: { path: '/project' }, manager: { sessionId: 'nested-lead' },
+        origin: { kind: 'session' } }),
+    ], { source: 'ordinary', mode: 'replace' });
+    const { BotsPopoverContent } = await import('./BotsPopoverContent');
+    const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+      <BotsPopoverContent close={() => {}} maxHeight={520} />
+    </InjectedAuthProvider>);
+    await pressNativeBoundary(screen, 'session-row-reports-disclosure:nested-root');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('session-list-item-nested-lead')).not.toBeNull());
+    expect(screen.findByTestId('session-list-item-nested-report')).toBeNull();
+    const disclosure = 'session-row-reports-disclosure:nested-lead';
+    expect(screen.findHostByTestId(disclosure)?.props['aria-expanded']).toBe(false);
+    await pressNativeBoundary(screen, disclosure);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('session-list-item-nested-report')).not.toBeNull());
+    expect(screen.findHostByTestId(disclosure)?.props['aria-expanded']).toBe(true);
+  });
+
+  it('updates the open roster when new Bot work is turned off and keeps its existing Bot', async () => {
+    const serverId = connection!.home.id;
+    storage.getState().applyServerScopedSessionListRows(serverId, [
+      createSessionListRenderableSessionFixture({ id: 'existing-bot', metadata: { path: '/project', bot: { kind: 'bot' } } }),
+    ], { source: 'ordinary', mode: 'replace' });
+    const { BotsPopoverContent } = await import('./BotsPopoverContent');
+    const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+      <BotsPopoverContent close={() => {}} maxHeight={520} />
+    </InjectedAuthProvider>);
+    expect(screen.findByTestId('bots-roster.new-bot')).not.toBeNull();
+    expect(screen.findByTestId('bots-roster.from-template')).not.toBeNull();
+    await waitForHomeGovernance(() => expect(storage.getState().settingsVersion).toBe(1));
+    await act(async () => { storage.getState().applySettingsLocal({ featureToggles: { bots: false } }); });
+    expect(screen.findByTestId('bots-roster.new-bot')).toBeNull();
+    expect(screen.findByTestId('bots-roster.from-template')).toBeNull();
+    expect(screen.findByTestId('session-list-item-existing-bot')).not.toBeNull();
   });
 
   it('offers no sub-session disclosure for a Bot whose only report is archived, and counts the rest otherwise', async () => {
@@ -1322,4 +1458,96 @@ describe('Bots roster', () => {
       Object.defineProperty(window, 'ResizeObserver', { configurable: true, writable: true, value: priorObserver });
     }
   });
+});
+
+async function renderRosterAcrossTwoHomes(conflict: boolean) {
+  const { serveSessionActionHome } = await import('@/dev/testkit/harness/sessionActionHome');
+  const { createSessionListSourceFixture } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
+  const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
+  const { updateEffectiveHomeViewState, loadEffectiveHomeViewState } = await import('@/sync/domains/server/selection/homeViewSelectionState');
+  const context = document.createElement('canvas').getContext('2d')!;
+  vi.stubGlobal('ImageData', context.createImageData(1, 1).constructor);
+  const now = Date.now();
+  const bot = (name: string) => ({ path: '/project', host: 'test', name, bot: { kind: 'bot' as const } });
+  const fixtures = {
+    alpha: [
+      createSessionFixture({ id: 'alpha-needs-you', pendingBlockedCount: 1, activeAt: now, metadata: bot('Alpha blocked') }),
+      createSessionFixture({ id: 'alpha-idle', active: false, activeAt: now - 60_000, metadata: bot('Alpha idle') }),
+    ],
+    beta: [createSessionFixture({ id: 'beta-working', active: true, activeAt: now, latestTurnStatus: 'in_progress',
+      latestTurnStatusObservedAt: now, metadata: bot('Beta working') })],
+  };
+  let failingReads = 0;
+  const homes = await serveSessionActionHome({
+    homes: [
+      { key: 'alpha', serverUrl: 'https://bots-alpha.test', serverIdentityId: 'srv_bots_alpha', accountId: 'alpha' },
+      { key: 'beta', serverUrl: 'https://bots-beta.test', serverIdentityId: 'srv_bots_beta', accountId: 'beta', currentAccount: true },
+    ],
+    route(request) {
+      if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+        return Response.json(createRootLayoutFeaturesResponse({
+          capabilities: { serverIdentity: { serverIdentityId: conflict && request.home === 'alpha' ? 'srv_unexpected' : `srv_bots_${request.home}` } },
+          features: { sessions: { enabled: true, filteredListing: { enabled: true } }, bots: { enabled: true } },
+        }));
+      }
+      if (request.path === '/v2/sessions' || request.path === '/v2/sessions/active' || request.path === '/v2/sessions/query') {
+        if (conflict && request.home === 'beta' && request.path === '/v2/sessions/query') {
+          failingReads++;
+          return Response.json({ error: 'unavailable' }, { status: 503 });
+        }
+        const rows = conflict ? [] : fixtures[request.home === 'alpha' ? 'alpha' : 'beta'];
+        const sessions = (request.path === '/v2/sessions/active' ? rows.filter(row => row.active) : rows)
+          .map(row => ({ ...createPlainSessionByIdResponseFixture(row).session, meaningfulActivityAt: row.meaningfulActivityAt ?? undefined,
+            pendingBlockedCount: row.pendingBlockedCount, viewer: createSessionOwnerViewerFixture(row) }));
+        return Response.json(createSessionListSourceFixture({ sessions, nextCursor: null, hasNext: false,
+          attentionNextCursor: null, attentionHasNext: false }));
+      }
+      return undefined;
+    },
+  });
+  const alpha = homes.homes.alpha!;
+  const beta = homes.homes.beta!;
+  const prior = loadEffectiveHomeViewState();
+  const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+  onTestFinished(async () => {
+    stopConcurrentSessionCacheSync();
+    await updateEffectiveHomeViewState(current => prior ?? { ...current, activeTargetKind: null, activeTargetId: null }, { scope: 'tab' });
+    await homes.dispose();
+    vi.unstubAllGlobals();
+  });
+  await updateEffectiveHomeViewState(current => ({
+    ...current, activeTargetKind: 'group', activeTargetId: 'bots-test-homes',
+    groups: [{ id: 'bots-test-homes', name: 'Both Bot Homes', serverIds: [alpha.id, beta.id], presentation: 'grouped' }],
+  }), { scope: 'tab' });
+  if (conflict) {
+    primeServerFeaturesSnapshot({ serverId: alpha.id, snapshot: { status: 'error', reason: 'identity_conflict' } });
+  }
+  startConcurrentSessionCacheSync();
+  const { BotsPopoverContent } = await import('./BotsPopoverContent');
+  const screen = await renderMountedCurrentUiContext(<BotsPopoverContent close={() => {}} maxHeight={520} />,
+    { withCurrentUiActionPort: false });
+  onTestFinished(() => screen.unmount());
+  return { alpha, screen, getFailingReads: () => failingReads };
+}
+
+it('keeps global attention order when one Home has Bots on both sides of another Home', async () => {
+  const { screen } = await renderRosterAcrossTwoHomes(false);
+  await waitForHomeGovernance(() => {
+    const labels = screen.getTextContent().match(/Alpha blocked|Alpha idle|Beta working/g);
+    expect(labels).toEqual(expect.arrayContaining(['Alpha blocked', 'Beta working', 'Alpha idle']));
+    expect([...new Set(labels ?? [])]).toEqual(['Alpha blocked', 'Beta working', 'Alpha idle']);
+  });
+});
+
+it('keeps Retry for a read failure on another Home beside the identity refusal', async () => {
+  const { alpha, screen, getFailingReads } = await renderRosterAcrossTwoHomes(true);
+  await waitForHomeGovernance(() => {
+    expect(getFailingReads()).toBeGreaterThan(0);
+    expect(screen.findByTestId(`bots-roster.home-identity:${alpha.id}`)).not.toBeNull();
+  });
+  await waitForHomeGovernance(() => expect(screen.findByTestId('bots-roster.partial-action')).not.toBeNull());
+  const before = getFailingReads();
+  await pressNativeBoundary(screen, 'bots-roster.partial-action');
+  await waitForHomeGovernance(() => expect(getFailingReads()).toBeGreaterThan(before));
+  expect(screen.findByTestId(`bots-roster.home-identity:${alpha.id}`)).not.toBeNull();
 });

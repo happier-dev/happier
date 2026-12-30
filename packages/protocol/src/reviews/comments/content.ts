@@ -43,20 +43,9 @@ import {
   type ReviewCommentWorkspaceV1,
 } from './v1.js';
 
-const ReviewCommentAnchorKindV1Schema = lazyZodSchema(() => z.enum([
-  'line',
-  'range',
-  'hunk',
-  'file',
-  'folder',
-  'workspace',
-  'project',
-  'run',
-  'finding',
-  'binary',
-  'submodule',
-  'symlink',
-]));
+const ReviewCommentAnchorKindV1Schema = lazyZodSchema(() => z.union(
+  ReviewCommentAnchorV1Schema._zod.def.options.map(anchor => anchor.shape.kind),
+));
 
 export const ReviewCommentAnchorIndexV1Schema = lazyZodSchema(() => z.strictObject({
   kind: ReviewCommentAnchorKindV1Schema,
@@ -983,6 +972,15 @@ export function reviewCommentMutationInputWithoutEventEnvelopeV1(
   return ReviewCommentEventPayloadV1Schema.parse(projectNativeJsonValueForTransport(logicalInput));
 }
 
+/** The scope a request itself named. A comment can hold more (its Project and folder), which its caller need not know. */
+export function readReviewCommentRequestScopeV1(input: Readonly<Record<string, unknown>>) {
+  return lazyZodSchema(() => ReviewCommentScopeV1Schema.check(z.superRefine(validateReviewCommentScopeV1))).parse({
+    reviewId: input.reviewId,
+    projectId: input.projectId,
+    workspace: input.workspace,
+  });
+}
+
 export function buildReviewCommentMutationEventEnvelopeV1(params: Readonly<{
   accountId: string;
   event?: ReviewCommentEventV1;
@@ -998,14 +996,9 @@ export function buildReviewCommentMutationEventEnvelopeV1(params: Readonly<{
       randomBytes: (length: number) => Uint8Array;
     }>
 )): StoredJsonContentEnvelope {
-  const scope = lazyZodSchema(() => ReviewCommentScopeV1Schema.check(z.superRefine(validateReviewCommentScopeV1))).parse({
-    reviewId: params.input.reviewId,
-    projectId: params.input.projectId,
-    workspace: params.input.workspace,
-  });
   const requestBinding = buildReviewCommentEventRequestBindingV1({
     accountId: params.accountId,
-    ...scope,
+    ...readReviewCommentRequestScopeV1(params.input),
     actor: params.actor,
     actionId: params.actionId,
     input: params.input,

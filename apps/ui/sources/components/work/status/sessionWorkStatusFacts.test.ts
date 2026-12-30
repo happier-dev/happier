@@ -12,6 +12,8 @@ import { buildSessionFromListRenderable } from '@/sync/domains/session/listing/s
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { getSessionStatus, shouldShowAbortButtonForSessionState } from '@/utils/sessions/sessionUtils';
 import { addSessionPersonalAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
+import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, buildUsageLimitIssueFingerprint, type SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import { resolveWorkStatusTone } from './resolveWorkStatusTone';
 import { readSessionWorkStalled, readSessionWorkStatusFacts, sessionWorkStatusFactsFromStatus, withOutstandingReports } from './sessionWorkStatusFacts';
@@ -19,15 +21,19 @@ import { readSessionWorkStalled, readSessionWorkStatusFacts, sessionWorkStatusFa
 const NOW = 1_000_000;
 
 describe('readSessionWorkStatusFacts', () => {
-    it('says when a usage-limited Session can go on, only while that time is ahead', () => {
+    it('carries the same recorded limit wait from a full Session or a compact row, including after the estimated reset', () => {
+        const issue: SessionRuntimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit',
+            code: 'usage_limit', agentId: 'codex', agentTurnId: 'turn-a', occurredAt: NOW,
+            usageLimit: { v: 1, resetAtMs: NOW + 5_000, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' } };
+        const recovery: SessionUsageLimitRecoveryV1 = { v: 1, status: 'waiting', issueFingerprint: buildUsageLimitIssueFingerprint(issue),
+            armedAtMs: NOW, resetAtMs: NOW + 5_000, nextCheckAtMs: NOW + 10_000, lastProbeError: 'account_rate_limited',
+            attemptCount: 1, maxAttempts: 3, resumePromptMode: 'standard', selectedAuth: { kind: 'native' } };
         const session = createSessionFixture({ encryptionMode: 'plain', active: true, presence: 'online', activeAt: NOW,
-            latestTurnStatus: 'failed', metadata: { path: '/work', host: 'local' },
-            lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit', code: 'usage_limit',
-                agentId: 'codex', agentTurnId: 'turn-a', occurredAt: NOW,
-                usageLimit: { v: 1, resetAtMs: NOW + 5_000, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' } } });
+            latestTurnStatus: 'failed', metadata: { path: '/work', host: 'local', [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: recovery },
+            lastRuntimeIssue: issue });
         for (const source of [session, buildSessionListRenderableFromSession(session, undefined, [])]) {
-            expect(readSessionWorkStatusFacts(source, NOW).usageLimitWaitingUntilMs).toBe(NOW + 5_000);
-            expect(readSessionWorkStatusFacts(source, NOW + 5_000)).not.toHaveProperty('usageLimitWaitingUntilMs');
+            expect(readSessionWorkStatusFacts(source, NOW + 5_000).usageLimit).toEqual({ state: 'waiting', interruptedAtMs: NOW,
+                resetAtMs: NOW + 5_000, nextCheckAtMs: NOW + 10_000, lastProbeError: 'account_rate_limited' });
         }
     });
 

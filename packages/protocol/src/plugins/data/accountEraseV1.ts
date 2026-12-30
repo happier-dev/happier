@@ -19,6 +19,8 @@ export const PluginAccountDataEraseSettingsArmResultV1Schema = lazyZodSchema(() 
   z.strictObject({
     status: z.literal('completed'),
     changed: z.boolean(),
+    /** The erase is stored, but a Saved Secret created for the plugin could not be deleted. */
+    cleanup: z.optional(z.literal('incomplete')),
   }),
   z.strictObject({
     status: z.literal('pending'),
@@ -42,7 +44,7 @@ export const PluginAccountDataEraseDataArmResultV1Schema = lazyZodSchema(() => z
   }),
   z.strictObject({
     status: z.literal('pending'),
-    reason: z.enum(['unavailable', 'transition-cleanup', 'outcome-unknown']),
+    reason: z.enum(['unavailable', 'outcome-unknown']),
   }),
   z.strictObject({
     status: z.literal('failed'),
@@ -87,7 +89,6 @@ export const PLUGIN_ACCOUNT_DATA_ERASE_HTTP_PATH_V1 = '/v1/plugins/data/account-
 
 export const PluginAccountDataEraseServerOutputV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('erased'), changed: z.boolean() }),
-  z.strictObject({ status: z.literal('transition-cleanup-pending') }),
   z.strictObject({ status: z.literal('account-not-found') }),
 ]));
 export type PluginAccountDataEraseServerOutputV1 = z.infer<typeof PluginAccountDataEraseServerOutputV1Schema>;

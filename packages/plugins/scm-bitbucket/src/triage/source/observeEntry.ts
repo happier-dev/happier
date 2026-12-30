@@ -3,6 +3,7 @@ import type {
   TriageGetResultV1,
   TriageSourceEntryLocalRefV1,
 } from '@happier-dev/triage-protocol/v1';
+import { projectTriageDisplayTextV1 } from '@happier-dev/triage-protocol/v1';
 
 import type { BitbucketTriageApiClient } from '../apiClient.js';
 import { withExactBitbucketCommits } from '../commitRevision.js';
@@ -30,7 +31,7 @@ import { readViewerReviewVerdict, toBitbucketPresentObservation } from './observ
  * `unresolved`.
  */
 export type BitbucketEntryObservationV1 = Readonly<{
-  observation: TriageGetResultV1;
+  observation: Exclude<TriageGetResultV1, { kind: 'present_content_withheld' }>;
   /**
    * The two provider facts a currentness gate compares, carried out of the SAME read that produced
    * the observation.
@@ -84,9 +85,12 @@ export async function observeBitbucketEntryWithFacts(
   if (outcome.kind === 'unresolved') return unresolved(outcome.failure);
 
   const entry = await withExactBitbucketCommits(input.client, outcome.entry, input.signal);
-  const observation = toBitbucketPresentObservation(entry, {
+  const observed = toBitbucketPresentObservation(entry, {
     viewerAccountUuid: viewer.viewer.accountUuid,
   });
+  const accountName = viewer.viewer.displayName ?? viewer.viewer.nickname;
+  const observation = accountName === null ? observed
+    : { ...observed, viewer: { ...observed.viewer, accountName: projectTriageDisplayTextV1(accountName).value } };
   // The authoritative result addresses exactly the requested ref; a different ref is invalid rather
   // than a redirect the caller should follow.
   if (

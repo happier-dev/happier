@@ -33,7 +33,6 @@ import { readPluginUiAccountExecutableOrigin } from './projectionOrigins';
 import { publishPluginUiProjectionModel } from './projectionPublication';
 import type { PluginUiDeclaredExecution } from '../availability/bundledPluginUiArtifactInventory';
 import {
-    createPluginSessionInfoSectionRendererIdV1,
     isPluginUiSurfaceBindingPotentiallySupportedOnPlatformV1,
     PluginUiResolvedSemanticCommandV1Schema,
     PluginUiDestinationBindingV1Schema,
@@ -54,6 +53,11 @@ import {
 export type { PluginUiDeclaredExecution } from '../availability/bundledPluginUiArtifactInventory';
 
 type UnknownRecord = Readonly<Record<string, unknown>>;
+
+/** Account releases can use the same contribution ID for different executable artifacts. */
+export function accountClientArtifactBundleId(bundleId: string, artifactId: string): string {
+    return `${bundleId}:${artifactId}`;
+}
 
 export { reconcilePluginUiProjectionValue } from './projectionPublication';
 
@@ -391,6 +395,7 @@ export type PluginUiActionProjection = UnknownRecord & PluginProjectedActionV2 &
 
 /** One admitted Resource declaration carried without reinterpretation. */
 export type PluginUiResourceProjection = UnknownRecord & PluginProjectedResourceV2 & Readonly<{
+    releaseContributionId?: string;
     accountResourceDeclaration?: PluginDynamicResourceContributionV2;
 }>;
 
@@ -464,6 +469,7 @@ export type PluginUiComposerAttachmentProjection = Readonly<
 >;
 
 export type PluginUiConnectedAccountDescriptorProjection = Readonly<{
+    releaseContributionId?: string;
     id: string;
     pluginId: string;
     occurrenceId: string;
@@ -473,6 +479,7 @@ export type PluginUiConnectedAccountDescriptorProjection = Readonly<{
 }>;
 
 export type PluginUiAccountProviderParserProjection = Readonly<{
+    releaseContributionId?: string;
     id: string;
     pluginId: string;
     occurrenceId: string;
@@ -974,7 +981,6 @@ function isSessionInfoSection(entry: UnknownRecord): entry is PluginUiSessionInf
     if (!placement || !isSurfacePlacement(placement)) return false;
     const binding = placement.binding;
     const renderer = asRecord(entry.renderer);
-    const expectedRendererId = createPluginSessionInfoSectionRendererIdV1(descriptorId);
     if (
         placement.pluginId !== pluginId
         || placement.descriptorId !== descriptorId
@@ -985,8 +991,8 @@ function isSessionInfoSection(entry: UnknownRecord): entry is PluginUiSessionInf
         || binding.surface.pluginId !== pluginId
         || binding.surface.localId !== descriptorId
         || binding.renderer.pluginId !== pluginId
-        || binding.renderer.localId !== expectedRendererId
-        || readString(renderer?.contributionId) !== expectedRendererId
+        || binding.renderer.localId !== descriptorId
+        || readString(renderer?.contributionId) !== descriptorId
     ) return false;
     const resource = PluginContributionIdentityV1Schema.safeParse(entry.resource);
     if (!resource.success || resource.data.pluginId !== pluginId || !Array.isArray(entry.actions)) return false;
@@ -1123,6 +1129,7 @@ export function normalizePluginUiProjection(
     if (previous && previousInput && projection.installedPackagesById === previousInput.installedPackagesById
         && projection.actionsById === previousInput.actionsById && projection.resourcesById === previousInput.resourcesById
         && projection.familiesById === previousInput.familiesById
+        && projection.contributionIntrospection === previousInput.contributionIntrospection
         && coverage?.resourceDeclarations === coverage?.previousResourceDeclarations) {
         return (projection.generation === null) === (previous.generation === null) && diagnostics === previous.diagnostics ? previous
             : Object.freeze({ ...previous, generation: projection.generation, diagnostics });
@@ -1428,7 +1435,8 @@ export function normalizePluginUiProjection(
                 resource: Object.freeze({ ...entry.resource }),
                 actions: Object.freeze(entry.actions.map((action) => Object.freeze({ ...action }))),
                 renderer: Object.freeze({ ...(asRecord(entry.renderer) ?? {}) }),
-                placement: Object.freeze({ ...entry.placement }),
+                // The host reads the section's document for the admitted plugin occurrence.
+                placement: Object.freeze({ ...entry.placement, occurrenceId: readString(entry.occurrenceId) ?? undefined }),
                 ...(runtime ? { runtime: Object.freeze({ ...runtime }) } : {}),
             });
         } else {

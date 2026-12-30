@@ -19,6 +19,7 @@ import { redactObservationInputPaths } from './observationRedaction.js';
 import { actionInputServerId } from './definition.js';
 import { MachineDoctorSnapshotActionResultV1Schema } from '../../diagnostics/doctorSnapshot.js';
 import { DeploymentActivityQueryV1Schema, DeploymentActivityPageV1Schema } from '../../deployments/deploymentActivityPageV1.js';
+import { WindowsRemoteSessionLaunchModeSchema } from '../../sessions/metadata/windowsRemoteSessionLaunchMode.js';
 export { MachineTerminalOpenInputSchema, MachineTerminalListInputSchema } from './machineTerminal.js';
 
 const id = z.string().check(z.trim(), z.minLength(1));
@@ -51,9 +52,16 @@ export const MachineManagedInstallationRespondInputSchema = lazyZodSchema(() => 
 export const MachineMetadataUpdateInputSchema = lazyZodSchema(() => z.strictObject({
   ...machineTarget,
   expectedVersion: z.optional(z.number().check(z.int(), z.nonnegative())),
+  expectedFields: z.optional(z.strictObject({
+    displayName: z.optional(z.nullable(z.string())),
+    windowsRemoteSession: z.optional(z.strictObject({
+      launchMode: z.nullable(WindowsRemoteSessionLaunchModeSchema),
+      legacyConsole: z.nullable(z.enum(['hidden', 'visible'])),
+    })),
+  })),
   patch: z.strictObject({
     displayName: z.optional(z.nullable(z.string())),
-    windowsRemoteSessionLaunchMode: z.optional(z.nullable(z.enum(['hidden', 'windows_terminal', 'console']))),
+    windowsRemoteSessionLaunchMode: z.optional(z.nullable(WindowsRemoteSessionLaunchModeSchema)),
   }).check(z.refine(value => Object.keys(value).length > 0)),
 }));
 export const MachineHomeClientCertificateSetInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -160,7 +168,6 @@ export const PersonalHomeCreateOutputSchema = lazyZodSchema(() => z.discriminate
 export const HomeConnectInputSchema = lazyZodSchema(() => z.strictObject({
   address: id,
   displayName: z.optional(id),
-  acceptInsecureHttp: z._default(z.boolean(), false),
   acceptCanonicalUrl: z._default(z.boolean(), false),
 }));
 const homeConnectRefusals = () => [
@@ -505,7 +512,6 @@ function createMachineConnectionActionSpecs() {
     bindings: { mcpToolName: 'homes_connect' }, inputSchema: HomeConnectInputSchema, outputSchema: HomeConnectOutputSchema,
     inputHints: { description: 'Check a Home address and save it to your connections.', fields: [{ path: 'address', title: 'Home address', widget: 'text', required: true },
       { path: 'displayName', title: 'Home name', widget: 'text' },
-      { path: 'acceptInsecureHttp', title: 'Accept insecure HTTP', widget: 'boolean' },
       { path: 'acceptCanonicalUrl', title: 'Use the advertised canonical address', widget: 'boolean' }] },
   },
   {

@@ -1,10 +1,12 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { DeploymentTargetRoleInputSchemasV1, DeploymentTargetVariablesReadResultV1Schema,
-    DeploymentTargetVariablesSyncResultV1Schema, type DeploymentTargetVariablesSyncInputV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+    DeploymentTargetVariablesSyncResultV1Schema, projectDeploymentTargetVariableChangesV1, projectDeploymentTargetVariableSettlementV1, type DeploymentTargetVariablesSyncInputV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { DeploymentObservationGetResultV1Schema, DeploymentObservationGetInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { environmentSecretBindingIdentityV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { readDeploymentManagedHostedPreviewCleanupV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
+import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1, usesOwnTelemetryCollectorV1 } from '@happier-dev/deployments/telemetry';
 import { isDeploymentVariableCustodyRefusalV1 } from '@happier-dev/deployment-protocol/v1';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
@@ -68,7 +70,7 @@ export function createPlatformVariablesForHost(host: Host) {
                         bearer = exporterHeader.source;
                     }
                 }
-                const set = request.content.bindings.filter((binding): binding is Extract<(typeof request.content.bindings)[number], { purpose: 'variable' }> => {
+                const desired = request.content.bindings.filter((binding): binding is Extract<(typeof request.content.bindings)[number], { purpose: 'variable' }> => {
                     if (binding.purpose !== 'variable') return false;
                     const isTelemetryExportKey = binding.managedBy === 'telemetry'
                         && TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1.some(name => name === binding.name);
@@ -79,11 +81,25 @@ export function createPlatformVariablesForHost(host: Host) {
                     if (!previousManaged.has(binding.name)) keepTheirs.add(binding.name);
                     return false;
                 });
+                const preview = readDeploymentManagedHostedPreviewCleanupV1(environment.environment, request.targetLink, request.linkContent);
+                const { ownedVariables: previousOwned, ...linkContent } = request.linkContent;
+                const owned = preview ? [] : previousOwned ?? [];
+                const managedPreviewUnchangedKeys = new Set<string>();
+                if (preview) {
+                    const previous = new Map(request.previousContent.bindings.map(binding =>
+                        [environmentSecretBindingIdentityV1(binding), binding]));
+                    const changed = new Set(desired.filter(binding => !sameStrictJsonValue(
+                        previous.get(environmentSecretBindingIdentityV1(binding)), binding)).map(binding => binding.name));
+                    for (const binding of desired) {
+                        if (!changed.has(binding.name)) managedPreviewUnchangedKeys.add(binding.name);
+                    }
+                }
                 const input = DeploymentTargetRoleInputSchemasV1['variables.sync'].parse({ ...scope.common,
-                    owned: request.linkContent.ownedVariables ?? [], desiredRevision: request.input.expectedRevision + 1, set,
-                    remove: (request.linkContent.ownedVariables ?? []).filter(owned => !set.some(binding => binding.name === owned.key)).map(owned => owned.key),
-                    useOurs: 'providerVariables' in request.input ? request.input.providerVariables?.useOurs ?? [] : [],
-                    keepTheirs: [...keepTheirs], ...(telemetryDestination ? { telemetryDestination } : {}) });
+                    ...(preview ? { managedPreviewEnvironmentId: preview.environmentId,
+                        managedPreviewUnchangedKeys: [...managedPreviewUnchangedKeys] } : {}),
+                    ...projectDeploymentTargetVariableChangesV1({ owned, desiredRevision: request.input.expectedRevision + 1, set: desired,
+                        useOurs: 'providerVariables' in request.input ? request.input.providerVariables?.useOurs ?? [] : [],
+                        keepTheirs: [...keepTheirs] }), ...(telemetryDestination ? { telemetryDestination } : {}) });
                 await scope.admit(input, 'preparation');
                 const invoke = async (syncInput: DeploymentTargetVariablesSyncInputV1) => {
                     const invoked = await child.invoke({ action: scope.action, role: 'variables.sync',
@@ -94,7 +110,7 @@ export function createPlatformVariablesForHost(host: Host) {
                 const exporterKeys = ['OTEL_EXPORTER_OTLP_ENDPOINT', 'OTEL_EXPORTER_OTLP_HEADERS'];
                 const sendsVercelExporter = request.targetLink.targetKind === 'vercel' && !ownCollector
                     && exporterKeys.every(key => !keepTheirs.has(key)
-                        && set.some(binding => binding.name === key && binding.managedBy === 'telemetry'));
+                        && desired.some(binding => binding.name === key && binding.managedBy === 'telemetry'));
                 const allocation = input.telemetryDestination;
                 const acknowledgement = sendsVercelExporter || allocation?.decision === 'allocate' ? await acknowledge() : undefined;
                 const result = await invoke(input);
@@ -102,10 +118,10 @@ export function createPlatformVariablesForHost(host: Host) {
                 if (refusal) throw createActionExecuteFailureError({ ok: false, errorCode: refusal.code, error: refusal.code,
                     details: { key: refusal.key }, effectAttempted: false });
                 const destination = result.telemetryDestination;
-                const providerVariables = { v: 1 as const, variables: result.variables, failures: result.failures, persisted: false,
-                    ...(destination ? { telemetryDestination: destination } : {}) };
+                const providerVariables = projectDeploymentTargetVariableSettlementV1(result, false);
                 const vercelExporterAcknowledged = sendsVercelExporter && exporterKeys.every(key =>
-                    result.owned.some(owned => owned.key === key && owned.desiredRevision === input.desiredRevision)
+                    (preview ? result.variables.some(variable => variable.key === key && variable.owned)
+                        : result.owned.some(owned => owned.key === key && owned.desiredRevision === input.desiredRevision))
                     && !result.failures.some(failure => failure.key === key));
                 const afterCommit = allocation?.decision === 'allocate' && bearer && destination?.owned.length
                     ? { collectorUrl: allocation.collectorUrl, bearer, owned: destination.owned }
@@ -113,7 +129,7 @@ export function createPlatformVariablesForHost(host: Host) {
                 // Home stages the Workers digest with the disabled allocation. The
                 // same digest becomes the provider ACK only after both PATCHes succeed.
                 const telemetrySyncAcknowledgement = vercelExporterAcknowledged || afterCommit ? acknowledgement : undefined;
-                return { linkContent: { ...request.linkContent, ownedVariables: result.owned,
+                return { linkContent: { ...linkContent, ...(preview ? {} : { ownedVariables: result.owned }),
                     ...(destination ? { ownedTelemetryDestinations: destination.owned } : {}) }, providerVariables,
                     ...(telemetrySyncAcknowledgement ? { telemetrySyncAcknowledgement } : {}),
                     ...(afterCommit && destination ? { async completeProviderVariables() {
@@ -139,9 +155,11 @@ export function createPlatformVariablesForHost(host: Host) {
         if (row.targetLink.source.kind !== 'plugin') return refuse('unsupported_action');
         return host.withTargetRole({ environmentId: environment.environment.id, targetLinkId: row.targetLink.id,
             context: request.context }, environment, 'variables.read', async scope => {
+                const preview = readDeploymentManagedHostedPreviewCleanupV1(environment.environment, row.targetLink, row.content);
                 const ownedTelemetryDestinations = row.content?.ownedTelemetryDestinations;
                 const input = DeploymentTargetRoleInputSchemasV1['variables.read'].parse({ ...scope.common,
-                    owned: row.content?.ownedVariables ?? [],
+                    ...(preview ? { managedPreviewEnvironmentId: preview.environmentId } : {}),
+                    owned: preview ? [] : row.content?.ownedVariables ?? [],
                     ...(ownedTelemetryDestinations?.length ? { ownedTelemetryDestinations } : {}) });
                 await scope.admit(input, 'execution');
                 return { children: [{ action: scope.action, role: 'variables.read', input: normalizeStrictJsonValue(input) }],

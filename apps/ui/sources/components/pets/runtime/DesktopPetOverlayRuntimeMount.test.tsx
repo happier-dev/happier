@@ -133,7 +133,8 @@ vi.mock('@/hooks/server/useFeatureEnabled', () => ({
     useFeatureEnabled: (featureId: string) => featureId === 'pets.companion' && featureState.companionEnabled,
 }));
 
-vi.mock('@/components/pets/activity', () => ({
+vi.mock('@/components/pets/activity', async importOriginal => ({
+    ...await importOriginal<typeof import('@/components/pets/activity')>(),
     usePetCompanionActivityModel: () => activityState.current,
 }));
 
@@ -277,7 +278,7 @@ describe('DesktopPetOverlayRuntimeMount', () => {
             openSession: expect.any(Function),
         }));
 
-        expect(executePetOverlayMainWindowActionMock).toHaveBeenCalledWith(
+        expect(executePetOverlayMainWindowActionMock).toHaveBeenCalledExactlyOnceWith(
             'session.open',
             { sessionId: 'session-from-tray' },
             {

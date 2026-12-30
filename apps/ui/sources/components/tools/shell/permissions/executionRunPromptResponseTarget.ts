@@ -24,6 +24,7 @@ export type ExecutionRunPromptResponse =
 export type ExecutionRunPromptResponseTarget = Readonly<{
     executionRunId: string;
     respond?: (response: ExecutionRunPromptResponse) => Promise<void>;
+    readRequestOutcome?: (requestId: string) => Promise<'pending' | 'settled'>;
     /**
      * Requests whose answer the caller has sent and not yet seen settle. Their
      * controls stay withdrawn across remounts, so an opposite answer cannot race it.

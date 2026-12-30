@@ -18,15 +18,19 @@ export type RunnerMcpSessionContextAccessors = Readonly<{
   getSessionRoleContext?: () => import('@/session/roles/sessionRoleContext').SessionRoleContext;
   getPluginMcpRuntimeRegistry?: () => import('@/plugins/runtime/resolveExecutablePluginRuntimeRegistry').ResolvedExecutablePluginRuntimeRegistry | null;
   getPluginMcpPort?: () => import('./pluginMcpPort').PluginMcpPort | null;
+  getSecretSources?: () => import('@/plugins/runtime/lifecycle/contributions/targetSecretSources').SavedSecretSourceReaderV1 | null;
   getCurrentSessionSkillItems?: () => readonly SessionSkillReadItemV1[] | null;
   readAdmittedSkill?: HappyMcpSessionClient['readAdmittedSkill'];
   getCurrentResolvedRoles?: () => ResolvedRolesSnapshotV1;
   readRoleSources?: RoleSourceReader;
   getCurrentWorkspaceWrites?: () => 'allow' | 'deny' | undefined;
+  applySessionPlanConfinement?: (modeId: string) => Promise<boolean | (() => void)>;
+  prepareSessionPlanContinuation?: () => (() => void) | undefined;
   prepareWorkspaceWritesPolicy?: WorkspaceWritesPolicyPreparation;
   getPermissionMode?: (() => PermissionMode | null | undefined) | null;
   getActiveTurnPermissionWitness?: (() => RuntimeActiveTurnPermissionWitness | null | undefined) | null;
   getActiveTurnAdmissionWitness?: (() => import('@/plugins/runtime/invocation/services/types').AgentInvocationTurnAdmissionWitness | null) | null;
+  returnedFollowAnswers?: HappyMcpSessionClient['returnedFollowAnswers'];
   getRuntimeLifetimeSignal?: (() => AbortSignal | null | undefined) | null;
   getHostTurnAbortSignal?: (() => AbortSignal | null | undefined) | null;
   getBackendTarget?: (() => PersistedBackendTargetRefV2 | null | undefined) | null;
@@ -45,16 +49,21 @@ export type RunnerMcpSessionWithContext<TSession> = TSession & {
   getSessionRoleContext?: RunnerMcpSessionContextAccessors['getSessionRoleContext'];
   getPluginMcpRuntimeRegistry?: RunnerMcpSessionContextAccessors['getPluginMcpRuntimeRegistry'];
   getPluginMcpPort?: RunnerMcpSessionContextAccessors['getPluginMcpPort'];
+  getSecretSources?: RunnerMcpSessionContextAccessors['getSecretSources'];
   getCurrentSessionSkillItems?: RunnerMcpSessionContextAccessors['getCurrentSessionSkillItems'];
   readAdmittedSkill?: RunnerMcpSessionContextAccessors['readAdmittedSkill'];
   getCurrentResolvedRoles?: () => ResolvedRolesSnapshotV1;
   readRoleSources?: RoleSourceReader;
   getCurrentWorkspaceWrites?: () => 'allow' | 'deny' | undefined;
+  applySessionPlanConfinement?: RunnerMcpSessionContextAccessors['applySessionPlanConfinement'];
+  prepareSessionPlanContinuation?: RunnerMcpSessionContextAccessors['prepareSessionPlanContinuation'];
+
   prepareWorkspaceWritesPolicy?: WorkspaceWritesPolicyPreparation;
   getMetadataSnapshot?: () => Metadata | null;
   getPermissionMode?: () => PermissionMode | null | undefined;
   getActiveTurnPermissionWitness?: () => RuntimeActiveTurnPermissionWitness | null | undefined;
   getActiveTurnAdmissionWitness?: () => import('@/plugins/runtime/invocation/services/types').AgentInvocationTurnAdmissionWitness | null;
+  returnedFollowAnswers?: HappyMcpSessionClient['returnedFollowAnswers'];
   getRuntimeLifetimeSignal?: () => AbortSignal | null | undefined;
   getHostTurnAbortSignal?: () => AbortSignal | null | undefined;
   getBackendTarget?: () => PersistedBackendTargetRefV2 | null | undefined;
@@ -79,9 +88,12 @@ export function applyRunnerMcpSessionContext<TSession extends object>(
   if (accessors.readAdmittedSkill) target.readAdmittedSkill = accessors.readAdmittedSkill;
   if (accessors.getPluginMcpRuntimeRegistry) target.getPluginMcpRuntimeRegistry = accessors.getPluginMcpRuntimeRegistry;
   if (accessors.getPluginMcpPort) target.getPluginMcpPort = accessors.getPluginMcpPort;
+  if (accessors.getSecretSources) target.getSecretSources = accessors.getSecretSources;
   if (accessors.getCurrentResolvedRoles) target.getCurrentResolvedRoles = accessors.getCurrentResolvedRoles;
   if (accessors.readRoleSources) target.readRoleSources = accessors.readRoleSources;
   if (accessors.getCurrentWorkspaceWrites) target.getCurrentWorkspaceWrites = accessors.getCurrentWorkspaceWrites;
+  if (accessors.applySessionPlanConfinement) target.applySessionPlanConfinement = accessors.applySessionPlanConfinement;
+  if (accessors.prepareSessionPlanContinuation) target.prepareSessionPlanContinuation = accessors.prepareSessionPlanContinuation;
   if (accessors.prepareWorkspaceWritesPolicy) target.prepareWorkspaceWritesPolicy = accessors.prepareWorkspaceWritesPolicy;
   if (accessors.getPermissionMode) {
     target.getPermissionMode = accessors.getPermissionMode;
@@ -92,6 +104,7 @@ export function applyRunnerMcpSessionContext<TSession extends object>(
   if (accessors.getActiveTurnAdmissionWitness) {
     target.getActiveTurnAdmissionWitness = accessors.getActiveTurnAdmissionWitness;
   }
+  if (accessors.returnedFollowAnswers) target.returnedFollowAnswers = accessors.returnedFollowAnswers;
   if (accessors.getRuntimeLifetimeSignal) {
     target.getRuntimeLifetimeSignal = accessors.getRuntimeLifetimeSignal;
   }

@@ -17,7 +17,7 @@ import { PLUGIN_MANIFEST } from '../../manifest.js';
 import { encodeGithubTriageConfiguration } from '../../triage/configuration.js';
 import { createStubGithubTransport } from '../../triage/testkit/githubTriage.test-support.js';
 import { GITHUB_PULL_REQUEST_RESPONSE } from '../../triage/__fixtures__/githubResponses.js';
-import { readGithubOverview } from '../../triage/detailOperations.js';
+import { listGithubTimeline, readGithubFeedback, readGithubOverview } from '../../triage/detailOperations.js';
 import { GithubOverviewResultV1Schema } from '../../triage/detail/contracts.js';
 import { TriageDetailSurfaceInputV1Schema } from '@happier-dev/triage-protocol/v1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
@@ -58,7 +58,7 @@ const DEFAULT_MERGE_MESSAGE = {
   commitMessage: 'Move rounding to the pricing service.',
 };
 
-function launchInput(): JsonValue {
+function launchInput(entryKind: 'issue' | 'pull-request' = 'pull-request'): JsonValue {
   return {
     v: 1,
     instance: {
@@ -81,14 +81,14 @@ function launchInput(): JsonValue {
     observation: {
       entryRef: {
         source: SOURCE_CONTRIBUTION,
-        kindId: 'pull-request',
+        kindId: entryKind,
         collisionScope: `github:${REPOSITORY_ID}`,
         entryId: '1284',
       },
       observedAtMs: 1_760_000_700_000,
       locator: {
         v: 1,
-        webUrl: 'https://github.com/octo-org/example-app/pull/1284',
+        webUrl: `https://github.com/octo-org/example-app/${entryKind === 'issue' ? 'issues' : 'pull'}/1284`,
         displayPath: 'octo-org/example-app#1284',
         routingToken: 'octo-org/example-app',
       },
@@ -219,6 +219,7 @@ const EMPTY_FINDINGS_WINDOW = { status: 'loaded', cursor: null, pending: {}, com
 
 async function mountPanel(panel: string | (() => string), options: Readonly<{
   direct?: boolean;
+  entryKind?: 'issue' | 'pull-request';
   admittedReview?: () => Readonly<{ reviewId: string; roundOrdinal: number }> | undefined;
   reviewSkip?: JsonValue;
   openedResources?: unknown[];
@@ -246,6 +247,7 @@ async function mountPanel(panel: string | (() => string), options: Readonly<{
   /** Answers one Action before the defaults (a CI write, a changed-files page); `undefined` falls through. */
   onAction?: (localId: string, input: unknown) => JsonValue | undefined | Promise<JsonValue | undefined>;
   changedFilesReview?: boolean;
+  openedLinks?: string[];
 }> = {}): Promise<PluginUiTestkit> {
   let detail!: PluginUiTestkit;
   const offerPrimaryWrite = (write: TriageDetailPrimaryWriteV1 | null) => { options.primaryWrites?.push(write); };
@@ -288,8 +290,9 @@ async function mountPanel(panel: string | (() => string), options: Readonly<{
       }),
       // With `changedFilesReview`, the host's review as its semantic stand-in: Files opens and reads a file as the host does.
       adapter: createPluginUiRnwSemanticSurfaceAdapter(options.changedFilesReview === true ? { changedFilesReview: true } : {}),
-      launchInput: { ...(launchInput() as Record<string, JsonValue>), ...(options.direct ? {} : { panel: typeof panel === 'string' ? panel : panel() }) } as JsonValue,
+      launchInput: { ...(launchInput(options.entryKind) as Record<string, JsonValue>), ...(options.direct ? {} : { panel: typeof panel === 'string' ? panel : panel() }) } as JsonValue,
       handlers: {
+        openExternalLink: async ({ url }) => { options.openedLinks?.push(url); },
         openResource: ({ resource }) => {
           if (options.rejectOpenResource) throw options.rejectOpenResource;
           options.openedResources?.push(resource);
@@ -492,6 +495,19 @@ describe('the GitHub detail as Triage panels', () => {
     expect(notices).toHaveLength(1);
     expect(notices[0]).toContain('permission_denied');
     expect(notices[0]).toContain('automation-open-42');
+  });
+  it.each([false, true])('keeps the recorded draft skip until GitHub confirms the pull request is ready (direct=%s)', async direct => {
+    const fixture = await mountPanel('overview', { direct, overview: overviewAnswer(),
+      reviewSkip: { headSha: HEAD_REVISION, reason: 'draft', rules: skipRules, occurrence: {}, automationId: 'automation-review-prs' } });
+    if (direct) {
+      // A direct open starts with the recorded skip, before a fresh GitHub read.
+      await expect(fixture.getByText('Review skipped')).resolves.toBeDefined();
+      await expect(fixture.getByRole('button', { name: 'Edit the automation' })).resolves.toBeDefined();
+      await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Re-read this overview from GitHub' })); });
+    }
+    await expect(fixture.getByText('Moves rounding to the pricing service.')).resolves.toBeDefined();
+    await expect(fixture.getByText('Review skipped')).resolves.toBeDefined();
+    await expect(fixture.getByRole('button', { name: 'Edit the automation' })).resolves.toBeDefined();
   });
   it.each([false, true])('drops the recorded draft skip once the exact GitHub read reports ready (direct=%s)', async direct => {
     const fixture = await mountPanel('overview', { direct, overview: { ...(overviewAnswer() as Record<string, JsonValue>), draft: false },
@@ -926,6 +942,40 @@ describe('the GitHub detail as Triage panels', () => {
     await expect(detail.queryByRole('heading', { name: 'Nothing has been said yet' })).resolves.toBeUndefined();
   });
 
+  it('retries both Issue Activity reads after GitHub recovers from a 503', async () => {
+    let failed = true;
+    const activityReads: string[] = [];
+    const { context } = createStubGithubTransport({
+      respond: request => {
+        const path = new URL(request.url).pathname;
+        if (path === '/repos/octo-org/example-app') return { status: 200,
+          body: { id: REPOSITORY_ID, full_name: 'octo-org/example-app' } };
+        if (path.endsWith('/issues/1284/timeline') || path === '/graphql') return { status: 503 };
+        return undefined;
+      },
+    });
+    const detail = await mountPanel('activity', {
+      entryKind: 'issue',
+      onAction: async (localId, input) => {
+        if (localId !== GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback
+          && localId !== GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listTimeline) return undefined;
+        activityReads.push(localId);
+        if (!failed) return localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listTimeline ? undefined
+          : { kind: 'comments', rows: [], omittedRowCount: 0, projectionTruncated: false };
+        return projectNativeJsonValueForTransport(await (localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback
+          ? readGithubFeedback(input, context) : listGithubTimeline(input, context)));
+      },
+    });
+    const retry = await detail.getByRole('button', { name: 'Retry' });
+    activityReads.length = 0;
+    failed = false;
+    await act(async () => { await detail.press(retry); });
+    expect(activityReads.sort()).toEqual([
+      GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback, GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listTimeline,
+    ].sort());
+    expect(document.body.textContent).toContain('Source-only timeline record.');
+  });
+
   it.each([false, true])('keeps Activity dispatch diagnostics and the host retry decision (retryable=%s)', async (retryable) => {
     let failed = true;
     const detail = await mountPanel('activity', {
@@ -939,7 +989,11 @@ describe('the GitHub detail as Triage panels', () => {
     await act(async () => { await detail.press(await detail.getByRole('button', { name: 'Details' })); });
     expect(document.body.textContent).toContain('plugin_surface_action_projection_unavailable');
     expect(document.body.textContent).toContain(`retryable=${retryable}`);
-    expect(document.body.textContent).not.toContain('Request ID');
+    const details = document.body.textContent ?? '';
+    const requestIds = details.match(/plugin-ui-request-[0-9]+-[0-9]+/g) ?? [];
+    expect(requestIds.length).toBeGreaterThan(1);
+    expect(new Set(requestIds).size).toBe(requestIds.length);
+    expect(details.match(/Request ID/g)).toHaveLength(1);
     const retry = await detail.queryByRole('button', { name: 'Retry' });
     expect(retry !== undefined).toBe(retryable);
     if (retry !== undefined) {
@@ -1078,7 +1132,7 @@ describe('the GitHub detail as Triage panels', () => {
 
     await expect(detail.getByText('This normalizer is duplicated.')).resolves.toBeDefined();
     const before = document.body.textContent ?? '';
-    const order = ['Force-pushed the head branch', 'This normalizer is duplicated.', 'Added a label'].map((part) => before.indexOf(part));
+    const order = ['Force-pushed the head branch', 'This normalizer is duplicated.', 'Added the label p1'].map((part) => before.indexOf(part));
     expect(order.every((position) => position >= 0)).toBe(true);
     expect([...order].sort((left, right) => left - right)).toEqual(order);
     // Only the comment read supplies comments, including when the timeline knows about an earlier one.
@@ -1088,7 +1142,7 @@ describe('the GitHub detail as Triage panels', () => {
     await act(async () => { await detail.press(await detail.getByRole('button', { name: 'Load more events' })); });
     expect(timelineCalls).toEqual([undefined, 'timeline-page-2']);
     const after = document.body.textContent ?? '';
-    expect(after.indexOf('Closed')).toBeGreaterThan(after.indexOf('Added a label'));
+    expect(after.indexOf('Closed')).toBeGreaterThan(after.indexOf('Added the label p1'));
   });
   it('renders only the requested panel, with no tab strip of its own', async () => {
     const detail = await mountPanel('checks');
@@ -1229,6 +1283,69 @@ describe('the GitHub detail as Triage panels', () => {
       input: { repository: run.repository, runId: '77', attempt: '1' } }]);
     // The accepted re-run is read back through the checks' own refresh.
     await vi.waitFor(() => expect(overviewReads.length).toBeGreaterThan(before));
+  });
+
+  const workflowCheck = (id: string, runId: string, pending = false) => ({
+    key: `github-check-run:${id}`, resourceKind: 'check-run', name: `check ${id}`,
+    status: pending ? 'in_progress' : 'completed', ...(pending ? {} : { conclusion: 'failure' }),
+    detailsUrl: `https://github.com/octo-org/example-app/actions/runs/${runId}/job/${id}`,
+    actions: { selection: { kind: 'attempt', attempt: {
+      run: { v: 1, repository: { kind: 'github', deployment: 'https://github.com', repository: 'octo-org/example-app' }, runId },
+      attemptId: '1',
+    } }, checkRunId: id, headSha: HEAD_REVISION },
+  });
+
+  it('withholds a rerun while a known sibling in that attempt is pending', async () => {
+    const finishedSibling = { ...workflowCheck('9004', '77'), conclusion: 'success' };
+    const pendingSibling = workflowCheck('9004', '77', true);
+    const unrelated = workflowCheck('9005', '78');
+    const checks = { ...(failingChecksAnswer() as Record<string, JsonValue>), rows: [
+      workflowCheck('9003', '77'), pendingSibling, unrelated,
+    ], passingCount: 0, failingCount: 2, runningCount: 1 };
+    const writes: unknown[] = [];
+    const detail = await mountPanel('checks', { checks: checks as JsonValue, onAction: (id, input) => {
+      if (!id.startsWith('github/actions/run-rerun')) return undefined;
+      writes.push(input);
+      checks.rows[1] = finishedSibling;
+      checks.runningCount = 0;
+      checks.passingCount = 1;
+      const run = unrelated.actions.selection.attempt.run;
+      return { kind: 'accepted', affected: { repository: run.repository, run } };
+    } });
+    const buttons = await detail.getAllByRole('button', { name: 'Re-run failed jobs' });
+    expect(buttons).toHaveLength(1);
+    await act(async () => { await detail.press(buttons[0]!); });
+    expect(writes).toEqual([expect.objectContaining({ runId: '78' })]);
+    expect(await detail.getAllByRole('button', { name: 'Re-run failed jobs' })).toHaveLength(2);
+  });
+
+  it('keeps an unanswered rerun attached to the row that dispatched it', async () => {
+    const first = workflowCheck('9003', '77');
+    const second = workflowCheck('9004', '78');
+    const checks = { ...(failingChecksAnswer() as Record<string, JsonValue>), rows: [first, second], failingCount: 2 } as JsonValue;
+    const writes: unknown[] = [];
+    let finish!: (value: JsonValue) => void;
+    const pending = new Promise<JsonValue>(resolve => { finish = resolve; });
+    const openedLinks: string[] = [];
+    const detail = await mountPanel('checks', { checks, openedLinks, onAction: (id, input) => {
+      if (!id.startsWith('github/actions/run-rerun')) return undefined;
+      writes.push(input);
+      return pending;
+    } });
+    try {
+      const buttons = await detail.getAllByRole('button', { name: 'Re-run failed jobs' });
+      await act(async () => { await detail.press(buttons[0]!); });
+      await act(async () => { await detail.press(buttons[1]!); });
+      const current = await detail.getAllByRole('button', { name: 'Re-run failed jobs' });
+      expect.soft(current[0]?.state?.busy).toBe(true);
+      expect.soft(current[1]?.state?.busy).not.toBe(true);
+      expect(writes).toEqual([expect.objectContaining({ runId: '77' })]);
+    } finally {
+      await act(async () => { finish({ kind: 'outcome_unknown', affected: { repository: first.actions.selection.attempt.run.repository } }); });
+    }
+    await detail.getByText('Result unknown — check on GitHub');
+    await act(async () => { await detail.press(await detail.getByRole('button', { name: 'Open on GitHub' })); });
+    expect(openedLinks).toEqual([first.detailsUrl]);
   });
 
   it('keeps the failing checks read when GitHub has more check pages than were read', async () => {

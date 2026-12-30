@@ -121,27 +121,6 @@ function hasUnexpectedOriginKeys(value: unknown): boolean {
   return !allowedKeys || hasUnexpectedKeys(value, allowedKeys);
 }
 
-/** POSIX normalization of a package-relative path; the sheet must be the package's root spritesheet. */
-function isSafeManifestSpritesheetPath(path: string): boolean {
-  const raw = path.replace(/\\/g, '/').trim();
-  if (!raw || raw.startsWith('/') || raw.includes('\0') || raw.includes(':'))
-    return false;
-  const parts: string[] = [];
-  for (const segment of raw.split('/')) {
-    if (segment === '' || segment === '.') continue;
-    if (segment === '..') {
-      if (parts.length === 0) return false;
-      parts.pop();
-      continue;
-    }
-    parts.push(segment);
-  }
-  return (
-    parts.length === 1 &&
-    (parts[0] === 'spritesheet.webp' || parts[0] === 'spritesheet.png')
-  );
-}
-
 /** Canonical base64, with or without terminal padding; returns the padded spelling. */
 function readCanonicalBase64(
   value: string,
@@ -183,8 +162,6 @@ export async function validateAccountPetCreateRequestV1(
 
   const parsed = AccountPetCreateRequestV1Schema.safeParse(rawRequest);
   if (!parsed.success) return invalid('schema');
-  if (!isSafeManifestSpritesheetPath(parsed.data.manifest.spritesheetPath))
-    return invalid('spritesheet_path');
 
   const manifestBytes = textEncoder.encode(
     JSON.stringify(parsed.data.manifest),

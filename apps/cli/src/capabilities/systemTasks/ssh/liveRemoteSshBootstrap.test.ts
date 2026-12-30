@@ -166,6 +166,7 @@ vi.mock('@/configuration', () => ({
     happyHomeDir: '/mock-home',
     settingsFile: '/mock-home/settings.json',
     serversDir: '/mock-home/servers',
+    readHomeClientCertificateForUrl: () => undefined,
     organizationPolicy: { status: 'absent' },
   },
 }));
@@ -221,13 +222,15 @@ function trustChild() {
 
 describe('createLiveRemoteSshBootstrapTaskKind', () => {
   let payloadFixture: Awaited<ReturnType<typeof createCliPayloadFixture>>;
+  const defaultSshConfig = new Map<string, { hostname: string; port: number }>();
   beforeAll(async () => { payloadFixture = await createCliPayloadFixture(); });
   afterAll(async () => { await payloadFixture?.cleanup(); });
   afterEach(() => { vi.unstubAllEnvs(); vi.mocked(globalThis.fetch).mockRestore(); });
 
   it.each(['scan', 'config'] as const)('keeps unrelated work responsive and cancels only the pending %s child', async phase => {
     const child = trustChild();
-    spawn.mockReturnValueOnce(child);
+    const spawnNormally = spawn.getMockImplementation()!;
+    spawn.mockImplementation((...args) => (phase === 'config' || args[0] === 'ssh-keyscan') ? child : spawnNormally(...args));
     const controller = new AbortController();
     const pending = resolveLiveRemoteHostTrust({
       ssh: { target: 'dev@example.test', auth: 'agent',
@@ -383,14 +386,15 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
     expect(command).not.toContain('$HOME/.happier/cli');
   });
 
-  it('settles a refused SSH key with a typed task failure and no native output', async () => {
+  it.each([['key file', { auth: 'keyfile', identityFile: '/test/identity' }], ['SSH agent', { auth: 'agent' }]] as const)(
+    'settles a refused key of a %s with a typed task failure and no native output', async (_source, signIn) => {
     const previousImplementation = spawnSync.getMockImplementation()!;
     spawnSync.mockImplementation((command: string, args: readonly string[] = []) => command === 'ssh'
       ? { status: 255, stdout: '', stderr: 'private native diagnostic\ntester@example.test: Permission denied (publickey).\n' }
       : previousImplementation(command, args));
     const runner = createSystemTasksRunner({ kinds: { bootstrap: createLiveRemoteSshBootstrapTaskKind() } });
     const task = await runner.start({ taskId: 'refused-key', kind: 'bootstrap', params: {
-      ssh: { target: 'tester@example.test', auth: 'keyfile', identityFile: '/test/identity' },
+      ssh: { target: 'tester@example.test', ...signIn },
       relay: { relayUrl: 'https://relay.example.test' }, knownHostsMode: 'system', serviceMode: 'none',
     } });
     const result = await runner.wait(task);
@@ -460,9 +464,14 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
         ? Response.json({ capabilities: { guestCli: { source: 'home-payload', line: '0.3', channel: 'preview' } } })
         : systemFetch(request, init));
     spawn.mockReset();
+    defaultSshConfig.clear();
     spawn.mockImplementation((command: string, args: readonly string[], options: unknown) => {
       const child = trustChild();
-      const result = spawnSync(command, args, options) as {
+      const target = args.at(-1) ?? '';
+      const config = defaultSshConfig.get(target) ?? { hostname: target.split('@').at(-1), port: 22 };
+      const result = (command === 'ssh' && args.includes('-G') && !args.includes('-F')
+        ? { status: 0, stdout: `hostname ${config.hostname}\nport ${config.port}\n`, stderr: '' }
+        : spawnSync(command, args, options)) as {
         status?: number | null; stdout?: string; stderr?: string; error?: Error;
       };
       queueMicrotask(() => {
@@ -831,6 +840,91 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+
+  it('carries a recovery-required task result across a nonzero guest exit', async () => {
+    const defaultSpawn = spawnSync.getMockImplementation();
+    spawnSync.mockImplementation((command: string, args: readonly string[] = [], options?: unknown) => {
+      const remoteCommand = String(args.at(-1) ?? '');
+      const taskResult = (data: Record<string, unknown>, status = 0) => ({
+        ...jsonResult({
+          kind: 'personal_home_task_result', protocolVersion: 1,
+          result: { protocolVersion: 1, ok: true, taskId: 'remote-home-task', data },
+        }),
+        status,
+      });
+      if (command === 'ssh' && remoteCommand.includes('happier') && remoteCommand.includes('status')) {
+        return taskResult({
+          purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:43123' },
+          identity: { homeServerIdentityId: 'srv_remote_home' },
+          layout: {},
+          running: false,
+          storage: { ownedErasePaths: ['/var/lib/happier-home'], estimatedOwnedBytes: 4096, destinationEmpty: false },
+          restoreRecovery: { status: 'rollback_available', affectedTargets: ['/var/lib/happier-home'] },
+        });
+      }
+      if (command === 'ssh' && remoteCommand.includes('happier') && remoteCommand.includes('recover-restore')) {
+        return taskResult({ outcome: 'recovery_required' }, 1);
+      }
+      return defaultSpawn?.(command, args, options) as ReturnType<typeof spawnSync>;
+    });
+
+    await expect(createLiveRemoteSshManageHostTaskKind().run({
+      params: {
+        action: 'personalHome.recoverRestore',
+        channel: 'preview',
+        relayRuntime: { channel: 'preview', mode: 'system' },
+        ssh: { target: 'example.test', auth: 'agent', trustedHostKey: TRUSTED_HOST_KEY },
+      },
+      emit: () => undefined,
+      prompt: async () => ({ confirmed: true }),
+    })).resolves.toMatchObject({ action: 'personalHome.recoverRestore', personalHome: { outcome: 'recovery_required' } });
+  });
+
+  it.each([
+    { target: 'dev@home-alias', hostname: 'home.example.test', configuredPort: 2244 },
+    { target: 'dev@literal.example.test', hostname: 'literal.example.test', configuredPort: 22 },
+    { target: 'dev@home-alias', hostname: 'home.example.test', configuredPort: 2244, port: 2233 },
+  ])('reaches Home Status using default SSH configuration for $target at $port', async ({ target, hostname, configuredPort, port }) => {
+    defaultSshConfig.set(target, { hostname, port: configuredPort });
+    const defaultSpawn = spawnSync.getMockImplementation();
+    const expectedPort = port ?? configuredPort;
+    const hostToken = expectedPort === 22 ? hostname : `[${hostname}]:${expectedPort}`;
+    const knownHostLine = `${hostToken} ${TRUSTED_HOST_KEY.split(' ').slice(1).join(' ')}`;
+    spawnSync.mockImplementation((command: string, args: readonly string[] = [], options?: unknown) => {
+      if (command === 'ssh-keyscan') {
+        expect(args.at(-1)).toBe(hostname);
+        if (expectedPort !== 22 || args.includes('-p')) expect(args).toEqual(expect.arrayContaining(['-p', String(expectedPort)]));
+        return { status: 0, stdout: `${knownHostLine}\n`, stderr: '' };
+      }
+      const remoteCommand = String(args.at(-1) ?? '');
+      if (command === 'ssh' && remoteCommand.includes('happier') && remoteCommand.includes('status')) {
+        return jsonResult({
+          kind: 'personal_home_task_result', protocolVersion: 1,
+          result: {
+            protocolVersion: 1, ok: true, taskId: 'remote-home-status',
+            data: {
+              purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:43123' },
+              identity: { homeServerIdentityId: 'srv_remote_home' }, layout: {}, running: true,
+              storage: { ownedErasePaths: [], estimatedOwnedBytes: 0, destinationEmpty: true },
+              restoreRecovery: { status: 'none', affectedTargets: [] },
+            },
+          },
+        });
+      }
+      return defaultSpawn?.(command, args, options) as ReturnType<typeof spawnSync>;
+    });
+
+    await expect(createLiveRemoteSshManageHostTaskKind().run({
+      params: {
+        action: 'personalHome.status',
+        channel: 'preview',
+        relayRuntime: { channel: 'preview', mode: 'user' },
+        ssh: { target, ...(port === undefined ? {} : { port }), auth: 'agent', knownHostsPath: '/tmp/p70-known_hosts', trustedHostKey: knownHostLine },
+      },
+      emit: () => undefined,
+      prompt: async () => { throw new Error('Unexpected SSH trust prompt'); },
+    })).resolves.toMatchObject({ personalHome: { identity: { homeServerIdentityId: 'srv_remote_home' } } });
   });
 
   it('renders a strict remote Home invite as a local QR and preserves an expired optional outcome', async () => {
@@ -1567,7 +1661,7 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
           throw new Error('Unexpected prompt');
         },
       }),
-    ).rejects.toMatchObject({ code: 'ssh_command_failed', message: expect.stringMatching(/^The SSH command failed\. \(phase ssh\.command; exitStatus 255;/u) });
+    ).rejects.toMatchObject({ code: 'ssh_command_failed', message: expect.stringMatching(/^The SSH command failed\. \(phase remote\.cli\.install; exitStatus 255;/u) });
   });
 
   it.each([

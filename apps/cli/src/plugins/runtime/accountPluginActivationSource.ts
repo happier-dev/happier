@@ -7,15 +7,16 @@ import { PluginAvailabilityActionHttpPathsV1,
     PluginAvailabilityUiArtifactReadActionInputV1Schema, PluginAvailabilityUiArtifactReadActionOutputV1Schema,
     PluginAvailabilityIntentsListActionOutputV1Schema, PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE,
     PluginAvailabilityIntentSetActionInputV1Schema, PluginAvailabilityIntentSetActionOutputV1Schema,
-    resolvePluginAccountExecutionSelectionV1, createPluginAccountBundledSelectionV1, isPluginUiReleaseSlotCompatibleWithArtifactLinkV1,
+    createPluginAccountBundledSelectionV1, resolvePluginAccountExecutionSelectionV1, isPluginUiReleaseSlotCompatibleWithArtifactLinkV1,
     type PluginAvailabilityIntentReadActionOutputV1, type PluginAccountExecutionSelectionV1 } from '@happier-dev/protocol/plugins/availability';
-import { createPluginUiArtifactArchiveV1, decodePluginUiArtifactArchiveBodyV1, openPluginUiArtifactArchiveV1 } from '@happier-dev/protocol/plugins/ui/artifactArchive';
+import { createPluginUiArtifactArchiveV1, openPluginUiArtifactArchiveV1 } from '@happier-dev/protocol/plugins/ui/artifactArchive';
 import type { PluginUiArtifactsManifestEntryV2 } from '@happier-dev/protocol/plugins/ui/uiArtifactsManifest';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { classifyServerEndpointError } from '../../api/client/classifyServerEndpointError';
 import {
-    assertIntentPage, postAvailability, readCurrentAccountPluginIntent, readNamedAccountPluginIntentReads,
-    type AccountReadBinding, type AccountPluginDeclarationCensus,
+    assertIntentPage, postAvailability, readAvailability, readCurrentAccountPluginEnablementIntents, readCurrentAccountPluginIntent,
+    readNamedAccountPluginIntentReads, type AccountReadBinding,
 } from '@/plugins/availability/accountReads';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { StoredCredentials } from '@/persistence';
@@ -35,7 +36,7 @@ import { PluginDiagnosticError } from './moduleFailure';
 import { projectAccountContributionRegistry } from './accountContributionProjection';
 import { publishAccountPluginArtifactFiles } from './publishAccountPluginArtifactFiles';
 
-import { readCurrentAccountPluginExecutionSelection, type AccountBundledSelection } from './readAccountPluginExecutionSelection';
+import { readCurrentAccountPluginExecutionSelection, resolveLocalAccountPluginExecutionSelection, type AccountBundledSelection } from './readAccountPluginExecutionSelection';
 
 export { readCurrentAccountPluginExecutionSelection, readCurrentMountedAccountPluginExecutionSelection } from './readAccountPluginExecutionSelection';
 
@@ -81,7 +82,7 @@ async function readCurrentAccountPluginIntentCensus(input: AccountReadBinding & 
     const reads = new Map<string, PluginAvailabilityIntentReadActionOutputV1>();
     let cursor: string | undefined;
     do {
-        const page = PluginAvailabilityIntentsListActionOutputV1Schema.parse(await postAvailability(input,
+        const page = PluginAvailabilityIntentsListActionOutputV1Schema.parse(await readAvailability(input,
             PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], {
                 knownPluginIds: knownPluginIds.filter(id => !cursor || id > cursor).slice(0, PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE + 1),
                 ...(cursor ? { cursor } : {}),
@@ -102,22 +103,6 @@ export async function readCurrentAccountPluginEnablements(input: AccountReadBind
 }>): Promise<ReadonlyMap<string, boolean>> {
     const intents = await readCurrentAccountPluginEnablementIntents(input);
     return new Map(input.pluginIds.map(pluginId => [pluginId, intents.get(pluginId)?.enabled ?? true]));
-}
-
-/** Exact admitted intent facts for Machine and Session contribution availability. */
-export async function readCurrentAccountPluginEnablementIntents(input: AccountReadBinding & Readonly<{
-    pluginIds: readonly string[];
-    onDeclarationCensus?: (census: AccountPluginDeclarationCensus) => void;
-    failedPluginIds?: Set<string>;
-}>) {
-    const reads = await readNamedAccountPluginIntentReads({ ...input,
-        includeDeclarationIdentities: input.onDeclarationCensus !== undefined });
-    input.onDeclarationCensus?.({
-        accountScopeKey: resolveAccountSettingsScopeKey(input.credentials),
-        serverUrl: input.serverUrl,
-        reads,
-    });
-    return new Map([...reads].map(([pluginId, read]) => [pluginId, read.intent]));
 }
 
 /** Cold discovery uses Account custody without loading or activating a daemon module. */
@@ -198,8 +183,12 @@ export async function resolveAccountPluginActivationSources(input: AccountPlugin
                 return false;
             }
             const read = await readCurrentAccountPluginIntent({ ...input, pluginId, omitDeclarations: true, ...(signal ? { signal } : {}) });
-            const next = resolvePluginAccountExecutionSelectionV1({ pluginId, intentRead: read,
-                ...(admitted.bundled ? { bundled: admitted.bundled } : {}) });
+            const enablement = resolveBundledPluginEnablement({ pluginIds: [pluginId],
+                accountEnabledById: new Map([[pluginId, read.intent?.enabled ?? true]]),
+                machineEnabledById: input.machineEnabledById,
+            });
+            const next = resolveLocalAccountPluginExecutionSelection({ pluginId, intentRead: read,
+                ...(admitted.bundled ? { bundled: admitted.bundled } : {}) }, enablement[pluginId].enabled);
             if (await input.isCredentialCurrent?.() === false || !isCurrent(pluginId) || next.kind !== 'available'
                 || admitted.selection.kind !== 'available' || next.custodyId !== admitted.selection.custodyId) {
                 retired.add(pluginId);
@@ -213,15 +202,15 @@ export async function resolveAccountPluginActivationSources(input: AccountPlugin
             // or retaining transport content that may contain credentials.
             throw new PluginError({ code: 'plugin_account_execution_unavailable',
                 message: 'Account execution custody is unavailable',
+                retryable: classifyServerEndpointError(error).retryable,
                 failureCause: projectActionFailureCauseV1(error, 'plugin.account_execution.revalidate') });
         }
     };
     const declarations: { declaration: LoadedPlugin; custodyId: string }[] = [];
     for (const [pluginId, read] of reads) {
         const hostDeclaration = bundledDeclarations.find(plugin => plugin.pluginId === pluginId);
-        let accountSelection: PluginAccountExecutionSelectionV1 = pluginEnablementById[pluginId]?.enabled === false
-            ? { kind: 'unavailable', code: 'plugin_disabled' }
-            : resolvePluginAccountExecutionSelectionV1({ pluginId, intentRead: read });
+        const { enabled } = pluginEnablementById[pluginId];
+        let accountSelection = resolveLocalAccountPluginExecutionSelection({ pluginId, intentRead: read }, enabled);
         let hostSource: ReturnType<AccountPluginActivationSourcesInput['resolveBundledActivationSource']> = null;
         let bundledSelection: AccountBundledSelection;
         // An explicit Account override is authoritative independently of the
@@ -236,7 +225,7 @@ export async function resolveAccountPluginActivationSources(input: AccountPlugin
                     packageName: hostDeclaration.sourceSpec.locator,
                     manifest: hostDeclaration.manifest, sourceCustody: hostCustody,
                 });
-                accountSelection = resolvePluginAccountExecutionSelectionV1({ pluginId, intentRead: read, bundled: bundledSelection });
+                accountSelection = resolveLocalAccountPluginExecutionSelection({ pluginId, intentRead: read, bundled: bundledSelection }, enabled);
             }
         }
         // Machine-only sources still supply admitted descriptors and operation
@@ -301,7 +290,7 @@ export async function resolveAccountPluginActivationSources(input: AccountPlugin
                         .openStoredEnvelope(response.artifact, { signal: input.signal, requireAccountAuthorship: true }));
                     if (typeof artifact.body !== 'string') throw new Error('plugin_account_execution_artifact_invalid');
                     const opened = openPluginUiArtifactArchiveV1({ pluginId, expectedArtifactDigest: graph.digest,
-                        header: artifact.header, body: decodePluginUiArtifactArchiveBodyV1(artifact.body) });
+                        header: artifact.header, body: artifact.body });
                     if (!opened || createCanonicalJsonSigningInput(opened.artifactGraph) !== createCanonicalJsonSigningInput(graph)) {
                         throw new Error('plugin_account_execution_artifact_invalid');
                     }

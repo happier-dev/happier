@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import type { AgentMessage, ToolCallMessage } from '@/agent/core';
 import type { TransportHandler } from '@/agent/transport';
 import {
@@ -78,7 +80,12 @@ export class LegacyAcpToolRuntime {
         this.sessionMedia = new LegacyAcpSessionMediaPublisher(options.emit);
     }
 
-    handleRawUpdate(updateValue: unknown, retainedChildTurnId?: string): AcpToolAccumulatorEmission {
+    /** Reports whether this update introduced a new call for the current turn. */
+    handleRawUpdate(
+        updateValue: unknown,
+        retainedChildTurnId?: string,
+        emit = this.options.emit,
+    ): boolean {
         this.assertActive();
         const parsedInput = parseRawAcpToolUpdate(updateValue);
         const { turnId, known } = retainedChildTurnId === undefined
@@ -91,8 +98,8 @@ export class LegacyAcpToolRuntime {
         const needsRawInput = !Object.prototype.hasOwnProperty.call(parsedInput, 'rawInput')
             && extractedInput !== undefined
             && !(known?.rawInput !== undefined && parsedInput.input === undefined);
-        const needsRawOutput = !Object.prototype.hasOwnProperty.call(parsedInput, 'rawOutput')
-            && extractedOutput !== undefined;
+        const needsRawOutput = extractedOutput !== undefined
+            && !Object.is(parsedInput.rawOutput, extractedOutput);
         const needsPendingStatus = waiting && parsedInput.status === 'in_progress';
 
         let update = (needsRawInput || needsRawOutput || needsPendingStatus)
@@ -155,7 +162,7 @@ export class LegacyAcpToolRuntime {
             name: emission.call.toolName,
             input: emission.call.rawInput,
         });
-        this.publish(emission, childObservations, true);
+        this.publish(emission, childObservations, true, emit, known);
         if (emission.kind !== 'ignored'
             && (emission.call.status === 'completed' || emission.call.status === 'failed' || emission.call.status === 'cancelled')) {
             this.permissionWaiting.delete(emission.call.localId);
@@ -164,7 +171,7 @@ export class LegacyAcpToolRuntime {
         const isActive = this.activeCallCount() > 0;
         if (!wasActive && isActive) this.options.onBecameActive();
         if (wasActive && !isActive) this.options.onBecameIdle();
-        return emission;
+        return retainedChildTurnId === undefined && known === null && emission.kind !== 'ignored';
     }
 
     observePermission(params: Readonly<{
@@ -327,16 +334,27 @@ export class LegacyAcpToolRuntime {
         return emission;
     }
 
-    private publish(emission: AcpToolAccumulatorEmission, childObservations?: ToolChildObservations | null, reported = false): void {
+    private publish(
+        emission: AcpToolAccumulatorEmission,
+        childObservations?: ToolChildObservations | null,
+        reported = false,
+        emit = this.options.emit,
+        previousCall?: MergedAcpToolCall | null,
+    ): void {
         if (emission.kind === 'ignored') return;
-        const message = projectLegacyAcpToolCallMessage(emission.call, emission.kind === 'late-enrichment');
-        this.options.emit(childObservations ? { ...message, childObservations } : message);
+        const { message, progress } = projectLegacyAcpToolCallMessage(emission.call, emission.kind === 'late-enrichment');
+        // Command output has its own progress event and can leave the durable call row identical.
+        if (childObservations || !progress || !previousCall
+            || !isDeepStrictEqual(message, projectLegacyAcpToolCallMessage(previousCall, false).message)) {
+            emit(childObservations ? { ...message, childObservations } : message);
+        }
+        if (progress) emit(progress);
         if (emission.kind !== 'progress' && emission.publishResult && emission.result) {
             const value = readLegacyAcpToolResultValue(emission.result);
             const callKind = emission.call.kind ?? null;
             // An Agent may report a tool as done without output; that is its result. A call its turn closed over keeps
             // the undefined output that is no result, so the transcript says it never answered.
-            this.options.emit(projectLegacyAcpToolResultMessage(emission.result, callKind, value, reported && value === undefined));
+            emit(projectLegacyAcpToolResultMessage(emission.result, callKind, value, reported && value === undefined));
             this.sessionMedia.publish(emission.result, value, callKind);
             if (emission.kind === 'terminal') {
                 this.options.onPublishedTerminalResult?.(emission.result);

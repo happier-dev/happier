@@ -4,9 +4,10 @@ import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, type ActionId } from '../ac
 import { ActionInvokeInputSchema } from '../actionInvokeInput.js';
 import { isAnalyticsViewHostedConsentActionV1 } from '../../artifacts/artifactActionIdsV1.js';
 import type { ActionExecuteResult, ActionExecutorContext } from './types.js';
+import { requiresLiveApprovalInput } from '../specs/definition.js';
 import { getActionSpec } from '../actionSpecs.js';
 import type { AccountAuthorityRetirementReceipt } from '../accountAuthorityRetirement.js';
-import type { ApprovalExecutionOriginV1, ApprovalRequest, ApprovalRequestV2 } from '../../approvals/approvalRequestV1.js';
+import { isDiscussionTaskReturnApproval, type ApprovalExecutionOriginV1, type ApprovalRequest, type ApprovalRequestV2 } from '../../approvals/approvalRequestV1.js';
 import type { ApprovalRequestPublicRead } from '../../approvals/approvalRequestPublicRead.js';
 import type { TargetActionApprovalRequestV1 } from '../../approvals/targetActionApprovalRequestV1.js';
 import { isTargetApproval, resolveApprovalExecutor } from '../../approvals/resolveApprovalExecutor.js';
@@ -21,11 +22,13 @@ import { PluginContributionLocalIdSchema } from '../../plugins/contributionIdent
 import type { ApprovalStaleReason, ReportApprovalOriginStale } from '../../approvals/approvalExecutionFailure.js';
 import { normalizeActionExecutorThrownError } from './resultProjection.js';
 import { isHomeAuthorizationRefusalCauseV1 } from '../externalActionAuthorizationRefusalPhase.js';
-import { ActionExecuteResultSchema, isActionOutcomeUnknownErrorCodeV1, withActionAutomationNoticesV1 } from '../actionExecutionResult.js';
+import { ActionExecuteResultSchema, isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1, withActionAutomationNoticesV1 } from '../actionExecutionResult.js';
 import { RpcError } from '../../rpc/errors.js';
 import { originalPersonAwaitsLiveResult } from '../actionApprovalPolicy.js';
 import { rejectUnavailableSessionInputV1, SessionInputAdmissionResultV1Schema, SessionMessageSendResultV1Schema, type SessionInputAdmissionResultV1 } from '../../sessions/messages/sessionInputAdmission.js';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '../../sessions/messages/sessionInputAdmissionRejectionV1.js';
+import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SPAWN_SESSION_ERROR_CODES } from '../../sessions/spawnSession.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 
 /** Deferred requests formed by a Session send their settlement back to that Session. */
 export function hasDeferredApprovalSessionResult(request: ApprovalRequest): request is ApprovalRequestV2 & {
@@ -35,7 +38,8 @@ export function hasDeferredApprovalSessionResult(request: ApprovalRequest): requ
 } {
   return request.v === 2 && request.approval?.flow === 'deferred'
     && (request.executionOriginV1.surface === 'agent' || request.executionOriginV1.surface === 'mcp')
-    && request.executionOriginV1.caller.kind === 'session' && !request.executionOriginV1.discussionReplyReturn;
+    && request.executionOriginV1.caller.kind === 'session' && !request.executionOriginV1.discussionReplyReturn
+    && !isDiscussionTaskReturnApproval(request);
 }
 
 type ApprovalSessionOrigin = ApprovalExecutionOriginV1 & {
@@ -58,6 +62,16 @@ export function buildApprovalSessionResultMessage(artifactId: string, request: A
   return JSON.stringify({ artifactId, actionId: isTargetApproval(request) ? request.qualifiedActionId : request.actionId, ...result });
 }
 
+function readSignedOutDeliveryRefusal(failure: ActionExecuteFailure) {
+  const { AGENT_SIGNED_OUT } = SPAWN_SESSION_ERROR_CODES;
+  const detail = normalizeSpawnSessionErrorDetail(readRecord(failure.details).errorDetail);
+  if (failure.errorCode !== AGENT_SIGNED_OUT && failure.failureCause?.errorCode !== AGENT_SIGNED_OUT
+    && readSpawnSessionRefusalCode(detail) !== AGENT_SIGNED_OUT) return null;
+  const refusal = rejectUnavailableSessionInputV1('approval.result.delivery', failure);
+  return { ...refusal, failureCause: { ...refusal.failureCause, errorCode: AGENT_SIGNED_OUT },
+    ...(failure.effectAttempted === false ? { effectAttempted: false as const } : {}) };
+}
+
 /**
  * Delivery of an approval result to its asking Session is a fact separate from
  * the run. Every outcome of that delivery is the Session sender's own receipt:
@@ -67,17 +81,38 @@ export function buildApprovalSessionResultMessage(artifactId: string, request: A
 export function projectApprovalResultDeliveryV1(response: unknown, localId: string): SessionInputAdmissionResultV1 {
   const receipt = SessionInputAdmissionResultV1Schema.safeParse(response);
   if (receipt.success) return receipt.data;
-  // The Session holds the message although it could not start for it; its own Pending row says why.
-  const waiting = SessionMessageSendResultV1Schema.safeParse(response);
-  if (waiting.success && 'startFailure' in waiting.data) return { status: waiting.data.status, localId: waiting.data.localId };
+  const send = SessionMessageSendResultV1Schema.safeParse(response);
+  if (send.success) {
+    if ('startFailure' in send.data) {
+      // The input is still in Pending. A definite sign-in refusal prevented this send.
+      if (readSpawnSessionRefusalCode(send.data.startFailure) === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT) {
+        const refusal = rejectUnavailableSessionInputV1('approval.result.delivery', send.data.startFailure);
+        return { status: 'held', localId: send.data.localId, code: refusal.code,
+          failureCause: { ...refusal.failureCause, errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT } };
+      }
+      return { status: send.data.status, localId: send.data.localId };
+    }
+    if ('admissionResult' in send.data) {
+      // The sender settled the admitted input after the Session failed to start.
+      const refusal = rejectUnavailableSessionInputV1('approval.result.delivery', send.data.errorDetail);
+      const spawnCode = readSpawnSessionRefusalCode(send.data.errorDetail);
+      const errorCode = spawnCode === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT
+        ? spawnCode
+        : refusal.failureCause.errorCode ?? readActionErrorCodeV1({ code: spawnCode }) ?? send.data.code;
+      return { ...refusal, failureCause: { ...refusal.failureCause, errorCode } };
+    }
+  }
   const failure = ActionExecuteResultSchema.safeParse(response);
   if (!failure.success || failure.data.ok) return { status: 'outcomeUnknown', localId, code: 'invalid_action_output' };
   const code = SessionInputAdmissionRejectionCodeV1Schema.safeParse(failure.data.errorCode);
   if (code.success) {
-    const cause = rejectUnavailableSessionInputV1('approval.result.delivery', failure.data).failureCause;
+    const cause = (readSignedOutDeliveryRefusal(failure.data)
+      ?? rejectUnavailableSessionInputV1('approval.result.delivery', failure.data)).failureCause;
     return { status: 'rejected', code: code.data, failureCause: cause,
       ...(failure.data.effectAttempted === false ? { effectAttempted: false } : {}) };
   }
+  const signedOut = readSignedOutDeliveryRefusal(failure.data);
+  if (signedOut) return signedOut;
   if (isActionOutcomeUnknownErrorCodeV1(failure.data.errorCode)) {
     return { status: 'outcomeUnknown', localId, code: failure.data.errorCode.slice(0, 128) };
   }
@@ -92,7 +127,8 @@ export function projectThrownApprovalResultDeliveryV1(error: unknown, localId: s
   const failure = { ok: false as const, ...normalizeActionExecutorThrownError(error, 'approval.result.delivery') };
   return SessionInputAdmissionRejectionCodeV1Schema.safeParse(failure.errorCode).success
     ? projectApprovalResultDeliveryV1(failure, localId)
-    : { status: 'outcomeUnknown', localId, code: 'session_input_settlement_outcome_unknown' };
+    : readSignedOutDeliveryRefusal(failure)
+      ?? { status: 'outcomeUnknown', localId, code: 'session_input_settlement_outcome_unknown' };
 }
 
 /** The decision answers with its run record; the delivery receipt rides beside it. */
@@ -221,7 +257,7 @@ export function buildApprovalDecisionResult(request: ApprovalRequest | TargetAct
   // Keep ordinary execution receipts and live-only result custody unchanged.
   if (request.v === 2 && request.execution?.effectAttempted === false
     && request.execution.errorCode === 'approval_origin_unavailable'
-    && currentActionId.success && getActionSpec(currentActionId.data).approvalInputCustody === 'live_only') {
+    && currentActionId.success && requiresLiveApprovalInput(getActionSpec(currentActionId.data), isTargetApproval(request) ? undefined : request.actionArgs)) {
     const details = ApprovalStaleFailureDetailsSchema.safeParse(request.execution.details);
     if (details.success && details.data.reason === 'live_invocation_unavailable') {
       return withNotices(buildApprovalOriginFailure(details.data.reason));

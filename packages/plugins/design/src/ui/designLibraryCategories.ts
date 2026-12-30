@@ -17,5 +17,6 @@ export function designLibraryCategories<Block extends Readonly<{ category?: stri
 }
 
 export function designLibraryBlockDetail(revision: number, parameters: number) {
-  return `v${revision} · ${sayCount(parameters, ['plugins.design.ui.1EditableParameter', '1 editable parameter'], ['plugins.design.ui.editableParameters', '{count} editable parameters'])}`;
+  return parameters === 0 ? `v${revision}`
+    : `v${revision} · ${sayCount(parameters, ['plugins.design.ui.1EditableParameter', '1 editable parameter'], ['plugins.design.ui.editableParameters', '{count} editable parameters'])}`;
 }

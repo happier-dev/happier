@@ -5,6 +5,7 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
 import { KeyboardShortcutProvider } from '@/keyboard/KeyboardShortcutProvider';
 import { ESCAPE_LAYER_PRIORITIES, registerEscapeLayer } from '@/keyboard/escape';
+import AnchoredTooltip from '@/components/ui/overlays/AnchoredTooltip';
 import type { InboxItem, InboxItemView } from '@/components/inbox/inboxItems';
 import type { InboxItemFocus } from '@/components/inbox/inboxItemFocus';
 import { useInboxItemNavigation, type InboxItemTriageVerb } from './useInboxItemNavigation';
@@ -81,6 +82,66 @@ describe('Inbox selection through the shared keyboard runtime', () => {
     });
     afterEach(() => { standardCleanup(); vi.unstubAllGlobals(); storage.setState({ settings: initialSettings }); });
 
+    it('moves past a folded child once and keeps identical Session ids on different Homes distinct', async () => {
+        await renderScreen(<KeyboardShortcutProvider handlers={{}}><Probe /></KeyboardShortcutProvider>);
+        const child = initialItems[0]!;
+        await act(async () => state!.setItems([
+            { ...child, key: 'held-workflow', source: { kind: 'workflow_run', serverId: 'home-a', id: 'run' } },
+            child,
+            { ...child, key: 'other-home', source: { ...child.source, serverId: 'home-b' },
+                focus: { kind: 'session', serverId: 'home-b', id: child.focus.id }, pageRoute: '/session/first?serverId=home-b' },
+            initialItems[1]!,
+        ]));
+        await act(async () => key('ArrowDown'));
+        expect(state?.focus).toEqual(child.focus);
+        await act(async () => key('ArrowDown'));
+        expect(state?.focus).toEqual({ kind: 'session', serverId: 'home-b', id: child.focus.id });
+        await act(async () => key('ArrowDown'));
+        expect(state?.focus).toEqual(initialItems[1]!.focus);
+        await act(async () => key('ArrowUp'));
+        await act(async () => key('Enter'));
+        expect(opened).toEqual(['/session/first?serverId=home-b']);
+        await act(async () => key('ArrowUp'));
+        await act(async () => key('u'));
+        expect(triaged).toEqual([{ key: child.key, action: 'read.toggle' }]);
+    });
+
+    it('moves on from the button that takes focus in an opened item, and leaves the keys to a slider', async () => {
+        await renderScreen(<KeyboardShortcutProvider handlers={{}}><Probe /></KeyboardShortcutProvider>);
+        const focused = (role: string) => ({ target: { nodeType: 1, tagName: role === 'button' ? 'BUTTON' : 'DIV',
+            closest: (selector: string) => selector.includes(`[role="${role}"]`) ? {} : null, getAttribute: () => null,
+            checkVisibility: () => true } });
+        await act(async () => key('ArrowDown'));
+        await act(async () => key('ArrowDown', focused('button')));
+        expect(state?.focus?.id).toBe('next');
+        await act(async () => key('ArrowUp', focused('slider')));
+        expect(state?.focus?.id).toBe('next');
+        await act(async () => key('ArrowUp', focused('button')));
+        expect(state?.focus?.id).toBe('first');
+        await act(async () => key('Enter', focused('button')));
+        expect(opened).toEqual([]);
+        await act(async () => key('e', focused('button')));
+        expect(triaged).toEqual([{ key: 'first', action: 'settle' }]);
+    });
+
+    it('keeps moving while the tooltip of the button in focus is open', async () => {
+        const anchorRef = React.createRef<never>();
+        await renderScreen(<KeyboardShortcutProvider handlers={{}}><Probe />
+            <AnchoredTooltip anchorRef={anchorRef} label="Important" /></KeyboardShortcutProvider>);
+        await act(async () => key('ArrowDown'));
+        await act(async () => key('ArrowDown'));
+        expect(state?.focus?.id).toBe('next');
+    });
+
+    it('leaves a letter key to the Session row in focus while an item is open', async () => {
+        const toggled = vi.fn();
+        await renderScreen(<KeyboardShortcutProvider handlers={{ 'sessions.triage.toggleRead': toggled }}><Probe /></KeyboardShortcutProvider>);
+        await act(async () => key('ArrowDown'));
+        await act(async () => key('u'));
+        expect(toggled).toHaveBeenCalledTimes(1);
+        expect(triaged).toEqual([]);
+    });
+
     it('keeps local navigation available and respects the letter-key preference', async () => {
         storage.setState({ settings: { ...initialSettings, keyboardSingleKeyShortcutsEnabled: false } });
         await renderScreen(<KeyboardShortcutProvider handlers={{}}><Probe /></KeyboardShortcutProvider>);
@@ -92,9 +153,11 @@ describe('Inbox selection through the shared keyboard runtime', () => {
         expect(opened).toEqual(['/session/first?serverId=home-a']);
         await act(async () => {
             storage.setState({ settings: { ...storage.getState().settings,
-                keyboardShortcutDisabledCommandIdsV1: ['inbox.item.next'] } });
+                keyboardShortcutDisabledCommandIdsV1: ['inbox.item.next', 'inbox.item.close'] } });
         });
         await act(async () => key('ArrowDown'));
+        expect(state?.focus?.id).toBe('first');
+        await act(async () => key('Escape'));
         expect(state?.focus?.id).toBe('first');
         await act(async () => {
             storage.setState({ settings: { ...storage.getState().settings, keyboardSingleKeyShortcutsEnabled: true,

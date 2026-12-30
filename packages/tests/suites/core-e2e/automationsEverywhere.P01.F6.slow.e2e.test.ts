@@ -13,7 +13,7 @@ import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openPr
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_PROMOTE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { ScmWorktreesEnrichmentResponseSchema } from '@happier-dev/protocol/scm';
 import { buildWorktreeRelativePath } from '@happier-dev/protocol/scm/worktreeName';
-import { SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN, ScmWorktreeCreateResponseSchema } from '@happier-dev/protocol/scm/worktrees';
+import { SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN, ScmWorktreeCreateResponseSchema, ScmWorktreeRemoveResponseSchema } from '@happier-dev/protocol/scm/worktrees';
 import { MachineStorageItemsListResultV1Schema, PileReviewV1Schema, PileApplyResultV1Schema,
   TrashRestoreResultV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { AutomationV3RunListResponseSchema, buildAccountStoredContentCompatibilityHttpHeadersV1,
@@ -149,8 +149,7 @@ it('P01.F6 settled producer fact survives notification fan-out', async () => {
   const removalInput = { cwd: machine.workspaceDir, worktreePath: checkout.worktreePath,
     confirmed: true, authorizationToken: SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN };
   const removalContext = { ...targetContext, presentUserConfirmation: { actionId: 'scm.worktree.remove' } } as const;
-  // Confirmed deletion deliberately removes untracked files. An existing
-  // directory that Git never registered exercises a genuine native refusal.
+  // An existing directory that Git never registered exercises a native refusal.
   const unregisteredPath = join(machine.workspaceDir, 'f6-unregistered-directory');
   await mkdir(unregisteredPath);
   const rejected = await actor.executeReviewed('scm.worktree.remove', { ...removalInput,
@@ -172,10 +171,18 @@ it('P01.F6 settled producer fact survives notification fan-out', async () => {
     if (!opened.ok) throw new Error(`Removal Run read refused (${opened.errorCode})`);
     return WorkflowRunGetResultV1Schema.parse(opened.result).acceptedContext.inputs.payload;
   };
+  // The untracked file keeps the worktree until its loss is accepted by number.
+  const kept = await actor.executeReviewed('scm.worktree.remove', removalInput, removalContext);
+  expect(kept).toMatchObject({ ok: true, result: { success: false, uncommittedChangeCount: 1 } });
+  await expect(access(secretPath)).resolves.toBeUndefined();
   expect(await readRuns()).toEqual([]);
-  const removed = await actor.executeReviewed('scm.worktree.remove', removalInput, removalContext);
-  expect(removed, removed.ok ? undefined : JSON.stringify({ errorCode: removed.errorCode,
-    failureCause: removed.failureCause })).toMatchObject({ ok: true, result: { success: true } });
+  const removed = await actor.executeReviewed('scm.worktree.remove', { ...removalInput,
+    discardUncommittedChanges: 1 }, removalContext);
+  if (!removed.ok) throw new Error(`Worktree removal Action refused (${removed.errorCode})`);
+  const removalResult = ScmWorktreeRemoveResponseSchema.parse(removed.result);
+  expect(removalResult.success, `Worktree removal refused: ${JSON.stringify({
+    errorCode: removalResult.errorCode, uncommittedChangeCount: removalResult.uncommittedChangeCount,
+  })}`).toBe(true);
   await expect(access(checkout.worktreePath)).rejects.toMatchObject({ code: 'ENOENT' });
   try {
     await waitFor(async () => {
@@ -220,6 +227,9 @@ it('P01.F6 settled producer fact survives notification fan-out', async () => {
     const worktree = ScmWorktreeCreateResponseSchema.parse(create.result);
     if (!worktree.success) throw new Error(`Storage fixture creation failed (${worktree.errorCode})`);
     const physicalRoot = await realpath(worktree.worktreePath);
+    // The list shows the last measurement; only an explicit one includes this new checkout.
+    const measured = await actor.executeReviewed('machines.storage.size.refresh', { ...machine.target, categoryId: 'worktrees' });
+    if (!measured.ok) throw new Error(`Storage measurement refused (${measured.errorCode})`);
     const inventory = await actor.execute('machines.storage.worktrees.list', machine.target);
     if (!inventory.ok) throw new Error(`Storage inventory refused (${inventory.errorCode})`);
     const item = MachineStorageItemsListResultV1Schema.parse(inventory.result).items
@@ -348,6 +358,8 @@ it('Storage reviews squash and rewritten worktrees as Safe and restores the exac
     ]),
   });
 
+  const measured = await executeReviewed('machines.storage.size.refresh', { ...machine.target, categoryId: 'worktrees' });
+  if (!measured.ok) throw new Error(`Storage worktree measurement refused (${measured.errorCode})`);
   const listed = await execute('machines.storage.worktrees.list', machine.target);
   if (!listed.ok) throw new Error(`Storage worktree list refused (${listed.errorCode})`);
   const inventory = MachineStorageItemsListResultV1Schema.parse(listed.result).items;

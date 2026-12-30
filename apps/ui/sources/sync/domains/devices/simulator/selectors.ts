@@ -137,15 +137,7 @@ function selectLease(input: Readonly<{
 }>): SimulatorPreviewLeaseState {
     const inputAvailable = isCaptureAvailable(input.resource) && input.resource.capture.inputMode !== 'none';
     if (!inputAvailable) return { state: 'none' };
-    if (!input.activeLease) return { state: inputAvailable ? 'available' : 'none' };
-    if (input.activeLease.expiresAtMs <= input.nowMs) {
-        return {
-            state: 'expired',
-            leaseId: input.activeLease.leaseId,
-            holderLabel: input.activeLease.holderId,
-            expiresAtMs: input.activeLease.expiresAtMs,
-        };
-    }
+    if (!input.activeLease || input.activeLease.expiresAtMs <= input.nowMs) return { state: 'available' };
     if (input.activeLease.holderId === input.viewerId) {
         return {
             state: 'held-by-me',
@@ -224,9 +216,7 @@ function collectDiagnostics(input: Readonly<{
             reasonCode: input.stream.diagnostic.reasonCode,
         });
     }
-    if (input.lease.state === 'expired') {
-        pushDiagnostic({ severity: 'warning', kind: 'lease', reasonCode: 'lease_expired' });
-    } else if (input.lease.state === 'held-by-other') {
+    if (input.lease.state === 'held-by-other') {
         pushDiagnostic({ severity: 'info', kind: 'lease', reasonCode: 'lease_held_by_other' });
     }
     const captureHealth = input.previewState?.sidebandsByKind?.capture_health;

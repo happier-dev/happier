@@ -15,7 +15,8 @@ import { readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails }
 import { sanitizeSessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol/actions';
-import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approvals/approvalStaleReason';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { logger } from '@/ui/logger';
 import type { ActionSpec, ActionSpecSurfaceBindings, ActionSurfaceBindingContext } from '@happier-dev/protocol/actions/actionSpecs';
@@ -153,6 +154,10 @@ export function unwrapActionResultForRpc(actionId: ActionId, result: ActionExecu
         )
         : undefined;
     let details: unknown = projectSessionHandoffFailureDetails(actionId, result) ?? runStartDetails;
+    if (actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && result.errorCode === 'approval_stale') {
+        const stale = ApprovalStaleFailureDetailsSchema.safeParse(result.details);
+        if (stale.success) details = stale.data;
+    }
     if (actionId === 'execution.run.action') {
         const runtimeIssueV1 = sanitizeSessionRuntimeIssueV1(readObjectValue(result.details, 'runtimeIssueV1'));
         const uxDiagnostic = readConnectedServiceUxDiagnosticFromError(result);
@@ -245,9 +250,14 @@ export function unwrapActionResultForRpc(actionId: ActionId, result: ActionExecu
 async function resolveActionExecutor<TActionId extends ActionId>(
     params: Pick<ActionSpecRpcHandlerParams<TActionId>, 'actionExecutor' | 'resolveActionExecutor'>,
     request: Parameters<NonNullable<ActionSpecRpcHandlerParams<TActionId>['resolveActionExecutor']>>[0],
+    usesSessionSelection: boolean,
 ): Promise<RpcActionExecutor<TActionId>> {
-    const requester = readRequesterAccountRpcActionExecutor({ actionId: request.actionId,
+    if (request.actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && request.ingress?.requesterApprovalExecutor) {
+        return request.ingress.requesterApprovalExecutor;
+    }
+    const requester = usesSessionSelection ? undefined : readRequesterAccountRpcActionExecutor({ actionId: request.actionId,
         requesterApprovalDecision: request.ingress?.requesterApprovalDecision,
+        requesterSessionBootstrap: request.ingress?.requesterSessionBootstrap,
         callerInputAuthorization: request.ingress?.callerInputAuthorization,
         rpcSessionAuthorization: request.ingress?.authorization?.kind === 'session.write' ? request.ingress.authorization : undefined });
     if (requester) return requester;
@@ -374,7 +384,13 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
             const spec = params.actionSpecs ? declaration
                 : (await import('@happier-dev/protocol/actions/actionSpecs')).getActionSpec(actionId);
             const typedActionId = actionId;
+            const sharedRunStarter = typedActionId === EXECUTION_RUN_START_ACTION_ID_V1 && context?.machineAdmission
+                && context.actingAccountId && context.authorization?.kind === 'session.write'
+                && context.authorization.authority !== 'sessionOwner' && params.hostSessionId === context.authorization.sessionId
+                ? { sessionId: context.authorization.sessionId, accountId: context.actingAccountId, useSessionSelection: true as const }
+                : undefined;
             if (context?.machineAdmission
+                && !sharedRunStarter
                 && (typedActionId === 'session.spawn_new' || typedActionId === 'execution.run.start'
                     || typedActionId === 'workflow.run.start'
                     // An Account-placed plugin Action runs in the Account that executes it.
@@ -493,7 +509,7 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                 context?.reportSessionEffect?.({ sessionId: effectSessionId, actionId: typedActionId });
             }
             const executor = await resolveActionExecutor<TActionId>(params, { actionId: typedActionId, method, isAlias, input,
-                ...(context ? { ingress: context } : {}) });
+                ...(context ? { ingress: context } : {}) }, sharedRunStarter !== undefined);
             const execute = async (execution: Readonly<{
                 signal?: AbortSignal;
                 runActionOperation?: ActionExecutorContext['runActionOperation'];
@@ -516,6 +532,7 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                     ...(context?.callerAuthority ? { callerAuthority: context.callerAuthority } : {}),
                     ...(transportPluginCaller ? { transportPluginCaller } : {}),
                     ...(context?.sessionActionOrigin ? { sessionActionOrigin: context.sessionActionOrigin } : {}),
+                    ...(context?.actingAccountId ? { actingAccountId: context.actingAccountId } : {}),
                     ...(typedActionId === 'approval.request.decide' && context?.requesterApprovalDecision
                         ? { requesterApprovalDecision: context.requesterApprovalDecision } : {}),
                     ...(context?.authorization?.kind === 'session.write'
@@ -524,6 +541,7 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                     ...(context?.machineAdmission ? { machineAdmission: context.machineAdmission } : {}),
                     ...(context?.verifyMachineAdmissionCurrent ? { verifyMachineAdmissionCurrent: context.verifyMachineAdmissionCurrent } : {}),
                     ...(context?.requesterSessionBootstrap ? { requesterSessionBootstrap: context.requesterSessionBootstrap } : {}),
+                    ...(context?.admittedHostWorkflowRequester ? { admittedHostWorkflowRequester: context.admittedHostWorkflowRequester } : {}),
                     ...(context?.settleHandoffWorkspaceEndpoints ? { settleHandoffWorkspaceEndpoints: context.settleHandoffWorkspaceEndpoints } : {}),
                     ...(context?.admittedStopSessionId ? { admittedStopSessionId: context.admittedStopSessionId } : {}),
                     ...(context?.callerInputAuthorization ? { callerInputAuthorization: context.callerInputAuthorization } : {}),
@@ -531,7 +549,7 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                     ...(context?.workspaceSyncSourceExecution ? { workspaceSyncSourceExecution: context.workspaceSyncSourceExecution } : {}),
                     ...(context?.reviewedChildActionContext ? { reviewedChildActionContext: context.reviewedChildActionContext } : {}),
                     ...(context?.callerInputConstraints ? { callerInputConstraints: context.callerInputConstraints } : {}),
-                    ...(context?.callerInputAuthorization && (deploymentArchiveAdmission || context.callerInputAuthorization.requesterAccountProjection
+                    ...(!sharedRunStarter && context?.callerInputAuthorization && (deploymentArchiveAdmission || context.callerInputAuthorization.requesterAccountProjection
                         || context.sessionActionOrigin && 'authentication' in context.callerInputAuthorization.binding
                           && context.callerInputAuthorization.binding.sessionActionOrigin
                         || (typedActionId === 'action.options.resolve'
@@ -550,10 +568,11 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                           && Boolean(externalActionTarget && sameStrictJsonValue(externalActionTarget, context.callerInputAuthorization.binding.target))))
                         ? { externalActionExecutionAuthorization: context.callerInputAuthorization } : {}),
                     ...(
-                        context?.localActionContext || actionRequestId || execution.runActionOperation
+                        context?.localActionContext || sharedRunStarter || actionRequestId || execution.runActionOperation
                             ? {
                                 localActionContext: {
                                     ...context?.localActionContext,
+                                    ...(sharedRunStarter ? { admittedSessionRunStarter: sharedRunStarter } : {}),
                                     ...(actionRequestId
                                         ? { actionRequestId }
                                         : {}),

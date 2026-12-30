@@ -14,7 +14,7 @@ installCodeViewCommonModuleMocks();
 describe('file content scroll intent', () => {
     it('restores memory once without rebounding after an explicit anchor or Find', async () => {
         const hook = await renderHook<string | undefined, { jump?: string; open: boolean }>((props) =>
-            useFileContentScrollTarget(props.jump, { open: props.open, lineTarget: props.open ? 'f:12' : null }, 'f:8'),
+            useFileContentScrollTarget(props.jump, { open: props.open, lineTarget: props.open ? 'f:12' : null }, 'f:8').lineId,
         { initialProps: { open: false } });
         expect(hook.getCurrent()).toBe('f:8');
         await hook.rerender({ jump: 'f:18', open: false });
@@ -29,7 +29,7 @@ describe('file content scroll intent', () => {
     });
     it('keeps the remembered place under a restored Find bar until a match becomes current, then never rebounds', async () => {
         const hook = await renderHook<string | undefined, { target: string | null }>((props) =>
-            useFileContentScrollTarget(undefined, { open: true, lineTarget: props.target }, 'f:8'),
+            useFileContentScrollTarget(undefined, { open: true, lineTarget: props.target }, 'f:8').lineId,
         { initialProps: { target: null } });
         expect(hook.getCurrent()).toBe('f:8');
         await hook.rerender({ target: 'f:12' });
@@ -38,6 +38,21 @@ describe('file content scroll intent', () => {
         expect(hook.getCurrent()).toBeUndefined();
         await hook.unmount();
     });
+    it('honors a new jump to a previously visited line after a Comments viewport swap', async () => {
+        const hook = await renderHook<string | undefined, { jump: string; inline: boolean }>(
+            ({ jump, inline }) => useFileContentScrollTarget(jump, undefined, undefined, 'file', { inline }).lineId,
+            { initialProps: { jump: 'f:1', inline: false } },
+        );
+        try {
+            await hook.rerender({ jump: 'f:1', inline: true });
+            expect(hook.getCurrent()).toBeUndefined();
+            await hook.rerender({ jump: 'f:4', inline: true });
+            expect(hook.getCurrent()).toBe('f:4');
+            await hook.rerender({ jump: 'f:1', inline: true });
+            expect(hook.getCurrent()).toBe('f:1');
+        } finally { await hook.unmount(); }
+    });
+
     it('does not rebound to an old deep link on invalid query or close, but honors a new target', async () => {
         const text = 'first\nneedle\nlast';
         const lines = buildCodeLinesFromFile({ text });
@@ -48,7 +63,7 @@ describe('file content scroll intent', () => {
             contentRef: { current: {} as View }, offsetRef: { current: 0 } };
         function Content(props: { jumpTarget: string }) {
             const find = React.useSyncExternalStore(model.subscribe, model.getSnapshot, model.getSnapshot);
-            const target = useFileContentScrollTarget(props.jumpTarget, find);
+            const target = useFileContentScrollTarget(props.jumpTarget, find).lineId;
             return <CodeLinesViewCore lines={lines} virtualized={false} scrollToLineId={target}
                 findRangesByLineId={find.lineRanges} externalScrollView={externalScrollView} />;
         }

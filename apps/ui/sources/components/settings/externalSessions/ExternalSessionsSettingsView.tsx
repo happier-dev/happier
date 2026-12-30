@@ -32,6 +32,7 @@ import { useLayoutPresentationSignal } from '@/components/ui/presentation/Plugin
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
 import {
     useMachineAdministrationTargetSelection,
+    type MachineAdministrationTargetSelectionV1,
 } from '@/sync/domains/machines/administration/useTargetSelection';
 import { isMachineAdministrationExecutionTargetCurrent } from '@/sync/domains/machines/administration/operationCurrentness';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
@@ -231,6 +232,7 @@ const ExternalSessionFollowItem = React.memo(function ExternalSessionFollowItem(
 
 export type ExternalSessionsSettingsViewProps = Readonly<{
     integrationInventoryEnabled?: boolean;
+    administrationTargetSelection?: MachineAdministrationTargetSelectionV1;
     integrations?: readonly ExternalSessionsIntegrationDescriptor[] | null;
     autoLinkSources?: readonly ExternalSessionsAutoLinkSourceDescriptor[] | null;
     integrationOperations?: ExternalSessionsIntegrationOperations | null;
@@ -268,9 +270,11 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
         () => buildFollowRows(externalSessionFacts, machinePresenceById, isRecordingVisible),
         [externalSessionFacts, machinePresenceById, isRecordingVisible],
     );
-    const administrationTargetSelection = useMachineAdministrationTargetSelection(
+    const defaultTargetSelection = useMachineAdministrationTargetSelection(
         MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.externalSessions,
+        { enabled: props.administrationTargetSelection === undefined },
     );
+    const administrationTargetSelection = props.administrationTargetSelection ?? defaultTargetSelection;
     const executionTarget = administrationTargetSelection.resolveExecutionTarget();
     const router = useRouter();
     const { theme } = useUnistyles();

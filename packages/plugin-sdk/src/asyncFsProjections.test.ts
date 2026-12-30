@@ -99,6 +99,7 @@ type RetiredTimeoutService = never; /* @sdk-negative-type-case-end */
             'joinNativePath',
             'joinPosixPath',
             'linkDirectoryChildren',
+            'readWorkspacePathSpellingV1',
             'resolveConfiguredPath',
             'resolveHomeDirFromEnvironment',
             'withExclusiveFileLock',

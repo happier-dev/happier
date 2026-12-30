@@ -1,6 +1,7 @@
 import { isValidElement } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { WorkflowDefinitionListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { createWorkflowAutomationLastRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
@@ -11,7 +12,7 @@ vi.mock('@/text', async () => {
 
 const { projectWorkflowLibraryRecords } =
   await import('./workflowLibraryCollection');
-const { buildWorkflowLibraryFields, readWorkflowLibraryRowFacts, readWorkflowLineThree } =
+const { buildWorkflowLibraryFields, readWorkflowLibraryLineTrigger, readWorkflowLibraryRowFacts, readWorkflowLineThree } =
   await import('./workflowLibraryCells');
 
 const NOW = Date.UTC(2026, 10, 20, 12, 0, 0);
@@ -39,6 +40,8 @@ function savedRow(
     triggers: readonly unknown[];
     nextRunAt: number | null;
   }>,
+  group: 'library' | 'sharedWithYou' = 'library',
+  needsYouRunId: string | null = null,
 ) {
   const { definitions } = WorkflowDefinitionListResultV1Schema.parse({
     definitions: [
@@ -56,9 +59,11 @@ function savedRow(
     ],
   });
   const [row] = projectWorkflowLibraryRecords({
-    definitions: { library: definitions, sharedWithYou: [] },
+    definitions: { library: [], sharedWithYou: [], [group]: definitions },
     accountTriggers: [],
-    summaries: null,
+    summaries: needsYouRunId === null ? null : new Map(definitions.map(({ definitionId }) => [definitionId, {
+      sourceArtifactId: definitionId, lastRun: null, recent: [], needsYouCount: 1, needsYouRunId,
+    }])),
     automationSummaries: null,
   });
   return row!;
@@ -78,6 +83,21 @@ it('keeps the standalone trigger clause when its Library row is Off', () => {
   expect(state).toMatchObject({ state: 'off', triggerLine: row!.triggerSummary });
   expect(state.triggerLine).toContain('workflows.triggers.link.beforeAction');
   expect(state.triggerLine).not.toContain('workflows.triggers.row.off');
+});
+
+it.each([
+  { what: 'an unseen failure', run: { state: 'failed', failureUnseen: true, attentionRequired: true }, cell: 'failed', needsYou: false },
+  { what: 'a waiting question', run: { state: 'waiting_for_review', invocationAttentionRequired: true, attentionRequired: true },
+    cell: 'needsYou', needsYou: true },
+] as const)('shows $what of a standalone trigger in its strip', ({ run, cell, needsYou }) => {
+  const accountTrigger = WorkflowTriggerSetV1Schema.parse({ automationId: 'standalone', revision: 1, enabled: true, health: 'available',
+    triggers: [{ ...schedule, id: 'hourly', revision: 1, createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: null, nextRunAt: null }] });
+  const lastRun = createWorkflowAutomationLastRunSummaryFixture({ id: 'last-run', ...run });
+  const [row] = projectWorkflowLibraryRecords({ definitions: { library: [], sharedWithYou: [] }, accountTriggers: [accountTrigger],
+    summaries: null, automationSummaries: new Map([['standalone', { automationId: accountTrigger.automationId, lastRun }]]) });
+  const facts = readWorkflowLibraryRowFacts(row!);
+  expect(facts.strip?.cells.at(-1)).toEqual({ kind: cell, runId: 'last-run' });
+  expect(facts).toMatchObject({ state: needsYou ? 'needsYou' : null, needsYouRunId: needsYou ? 'last-run' : null });
 });
 
 it('keeps the complete missed trigger text and hides trigger copy while queued', () => {
@@ -142,11 +162,49 @@ describe("a Workflow row's Lines 3", () => {
     ).toEqual({ start: null, end: null });
   });
 
-  it('says an Off Workflow has no next run, even when its triggers are on', () => {
-    // An Account workflow whose set is off keeps its triggers enabled; its row facts say Off (live repo-dev 11-20).
-    const row = savedRow({ triggers: [turnEnds], nextRunAt: null });
-    expect(readWorkflowLineThree(row, { ...readWorkflowLibraryRowFacts(row), state: 'off' }, ALL, NOW).start).toBe(
+  it.each(['library', 'sharedWithYou'] as const)('shows Off and no next run for a %s Workflow with disabled triggers and a Run needing you', group => {
+    const row = savedRow({ triggers: [{ ...turnEnds, enabled: false }], nextRunAt: null }, group, 'asking-run');
+    const facts = readWorkflowLibraryRowFacts(row);
+    expect(facts.state).toBe('needsYou');
+    expect(facts.triggerLine).toContain('workflows.triggers.row.off');
+    expect(readWorkflowLineThree(row, facts, ALL, NOW).start).toBe(
       'workflows.examples.stepCount(count=2) · automations.list.noNextRun',
     );
+  });
+
+  it.each([
+    { runState: 'waiting_for_review', pending: false, state: 'needsYou' },
+    { runState: 'running', pending: false, state: 'running' },
+    { runState: 'queued', pending: false, state: 'queued' },
+    { runState: 'succeeded', pending: false, state: 'off' },
+    { runState: 'succeeded', pending: true, state: null },
+  ] as const)('shows the trigger and next run with a $runState Run (switch-off pending: $pending)', ({ runState, pending, state }) => {
+    const accountTrigger = WorkflowTriggerSetV1Schema.parse({
+      automationId: 'standalone', revision: 1, enabled: false, health: 'available', turnOffPending: pending ? true : undefined,
+      triggers: [{ ...turnEnds, id: 'turn-end', revision: 1, createdAt: 1, updatedAt: 1,
+        policy: { kind: 'everyMatch' }, remainingOccurrences: null, status: { state: 'waiting', runId: null },
+        triggerDefinitionEnvelope: 'stored-event' }],
+    });
+    const lastRun = createWorkflowAutomationLastRunSummaryFixture({
+      id: 'last-run', state: runState, invocationAttentionRequired: state === 'needsYou',
+    });
+    const [row] = projectWorkflowLibraryRecords({
+      definitions: { library: [], sharedWithYou: [] },
+      accountTriggers: [accountTrigger],
+      summaries: null,
+      automationSummaries: new Map([['standalone', { automationId: accountTrigger.automationId, lastRun }]]),
+    });
+    const facts = readWorkflowLibraryRowFacts(row!);
+    expect(facts.state).toBe(state);
+    const trigger = readWorkflowLibraryLineTrigger(facts);
+    expect.soft(trigger).not.toBeNull();
+    expect.soft(trigger?.match(/workflows\.triggers\.row\.off/g) ?? []).toHaveLength(pending || state === 'off' ? 0 : 1);
+    expect.soft(trigger ?? '').toContain('workflows.triggers.');
+    expect.soft((trigger ?? '').includes('workflows.triggers.custody.turnOffPending.title')).toBe(pending);
+    expect(readWorkflowLineThree(row!, facts, ALL, NOW).start).toBe(
+      pending ? 'workflows.destination.runsWhenItHappens' : 'automations.list.noNextRun',
+    );
+    const nextRunColumn = buildWorkflowLibraryFields(() => facts, () => {}).find(field => field.key === 'nextRun');
+    expect(nextRunColumn?.render(row!)).toBe(pending ? null : 'automations.list.noNextRun');
   });
 });

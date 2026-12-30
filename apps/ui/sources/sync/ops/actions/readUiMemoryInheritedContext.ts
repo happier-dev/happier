@@ -11,6 +11,7 @@ import { resolveSessionMachineId } from '@/sync/domains/session/external/resolve
 import type { LazyActionAccountContext } from './actionAccountContext';
 import type { PromptStackEntryV1 } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import { projectProjectListV1 } from '@happier-dev/protocol/workspaces';
+import { resolveSessionProjectPromptSourceV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 import { ProjectSourcesReadInputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
@@ -42,9 +43,10 @@ export async function readUiSessionProjectContext(account: LazyActionAccountCont
   if (resolved.kind === 'none') return { entries: [] };
   if (resolved.kind !== 'resolved' || !resolved.ref) return pending('project_association_unavailable');
   const project = resolved.projectKey;
-  if (resolved.ref.source) {
+  const source = resolveSessionProjectPromptSourceV1({ checkout: resolved.ref, workspaceRefs: rows.workspaceRefs });
+  if (source.kind === 'source') {
     const result = await createProjectSourceActionDeps(account).projectSourcesRead({ serverId: account.serverId,
-      sourceId: resolved.ref.source.sourceId }, context);
+      sourceId: source.sourceId }, context);
     account.assertCurrent(); context.signal?.throwIfAborted();
     if (!result.ok) return pending('project_source_unavailable');
     return { ...projectSourceContextV1(result.source, account.serverId), sourceId: result.source.id };
@@ -76,7 +78,7 @@ async function readUiMemoryAccountContext(account: LazyActionAccountContext,
     });
     const record = read.record;
     return { entries: record.value.entries, safety: 'safe',
-      attachMemory: async ref => {
+      attachMemory: async (ref) => {
         account.assertCurrent(); context.signal?.throwIfAborted();
         if (record.value.entries.some(entry => entry.id === 'account.memory')) return false;
         const result = await writePromptLibraryRecordAndPublishInContext(account, { record: { ...record,

@@ -73,14 +73,26 @@ export function TeamBillingControls({ context, actions, disabled, reload }: Read
   const mounted = useMountedRef();
   const { portalAvailable, cancellationAvailable, cancellationPending, cancellationScheduled, paymentOverdue, periodEndsAt } = actions;
   const endsOn = periodEndsAt ? t('planSurface.planEndsLine', { date: formatPlanDate(Date.parse(periodEndsAt)) }) : null;
+  // The payer can be ending while another Team subscription still renews.
+  const teamCancellationScheduled = !cancellationAvailable && cancellationScheduled;
+  const cancellationStatus = cancellationPending
+    ? t('teams.billing.cancellationPending')
+    : teamCancellationScheduled ? t('teams.billing.cancellationScheduled') : null;
+  const cancellationEnd = !cancellationPending && teamCancellationScheduled ? endsOn : null;
+  if (!supportsHostedCheckout()) {
+    return cancellationStatus ? (
+      <ItemGroup surface="none">
+        <Item title={cancellationStatus} titleLines={0} subtitle={cancellationEnd ?? undefined} subtitleLines={0}
+          mode="info" showChevron={false} />
+      </ItemGroup>
+    ) : null;
+  }
   const status = paymentOverdue
     ? t('teams.billing.paymentOverdueBody')
-    : cancellationScheduled
-      ? [t('teams.billing.cancellationScheduled'), endsOn].filter(Boolean).join(' ')
-      : cancellationPending
-        ? t('teams.billing.cancellationPending')
-        : cancelled && !cancellationAvailable ? t('teams.billing.subscriptionCancelled') : null;
-  if (!supportsHostedCheckout() || (!portalAvailable && !cancellationAvailable && !status && !failure)) return null;
+    : cancellationStatus
+      ? [cancellationStatus, cancellationEnd].filter(Boolean).join(' ')
+      : cancelled && !cancellationAvailable ? t('teams.billing.subscriptionCancelled') : null;
+  if (!portalAvailable && !cancellationAvailable && !status && !failure) return null;
 
   const openPortal = async () => {
     setFailure(null);

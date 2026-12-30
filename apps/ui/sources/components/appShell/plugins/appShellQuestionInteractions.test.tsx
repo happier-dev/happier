@@ -190,6 +190,52 @@ describe('app-shell transient interaction presenter', () => {
         expect(onClose).toHaveBeenCalledTimes(1);
     });
 
+    it('submits only a valid answer set after clearing Other', async () => {
+        const onAnswer = vi.fn();
+        const onClose = vi.fn();
+        const questions = [{
+            id: 'features', prompt: 'Choose two', type: 'multipleChoice', required: true,
+            minSelections: 2, maxSelections: 2, allowCustom: true,
+            choices: [{ id: 'voice', label: 'Voice' }, { id: 'video', label: 'Video' }, { id: 'chat', label: 'Chat' }],
+        }, {
+            id: 'optional', prompt: 'Optional', type: 'multipleChoice', required: false,
+            minSelections: 2, allowCustom: false,
+            choices: [{ id: 'first', label: 'First' }, { id: 'second', label: 'Second' }],
+        }] as const satisfies readonly InteractionTransientQuestionV1[];
+        let tree!: renderer.ReactTestRenderer;
+        await act(async () => {
+            tree = renderer.create(<AppShellQuestionDialog
+                onClose={onClose} questions={questions} onAnswer={onAnswer} onCancel={vi.fn()}
+            />);
+        });
+        const press = async (id: string) => {
+            await act(async () => tree.root.findByProps({ testID: `app-shell-question-${id}` }).props.onPress());
+        };
+        const disabled = () => tree.root.findByProps({ testID: 'app-shell-question-submit' }).props.disabled;
+        await press('features-choice-voice');
+        expect(disabled()).toBe(true);
+        await press('features-choice-video');
+        expect(disabled()).toBe(false);
+        await press('features-choice-chat');
+        expect(disabled()).toBe(true);
+        await press('features-choice-chat');
+        await press('optional-choice-first');
+        expect(disabled()).toBe(true);
+        await press('optional-choice-first');
+        const other = () => tree.root.findByProps({ testID: 'app-shell-question-features-custom' });
+        await act(async () => other().props.onChangeText('Live captions '));
+        expect(other().props.value).toBe('Live captions ');
+        await act(async () => other().props.onChangeText(''));
+        expect(disabled()).toBe(false);
+        await press('submit');
+        expect(onAnswer).toHaveBeenCalledWith({
+            features: { kind: 'multipleChoice', answers: [
+                { kind: 'choice', choiceId: 'voice' }, { kind: 'choice', choiceId: 'video' },
+            ] },
+        });
+        expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
     it('shows a visible selected mark in addition to checked semantics for each choice kind', async () => {
         const questions = [
             {
@@ -567,6 +613,16 @@ describe('app-shell transient interaction presenter', () => {
         const untitled = presentConfirmation(confirmationRequest(), { title: null });
         expect(untitled.chrome.title).toBeUndefined();
         expect(untitled.props.description).toBe('Creates an agent.');
+    });
+
+    it('asks a Task’s deletion in the large question head and keeps a bordered Cancel on a phone', async () => {
+        const asked = presentConfirmation(confirmationRequest(), { title: 'Delete Photos?', confirmLabel: 'Delete the phase', question: true });
+        expect(asked.chrome).toMatchObject({ header: 'question', title: 'Delete Photos?' });
+        const { footer } = await renderConfirmation({ question: true });
+        const cancel = footer.root.findAll((node) => node.props.testID === 'app-shell-confirmation-decline' && node.props.display !== undefined)[0]!;
+        expect(cancel.props.display).toBe('secondary');
+        expect(footer.root.findAll((node) => node.props.phoneCancel === true).length).toBeGreaterThan(0);
+        expect(presentConfirmation(confirmationRequest()).chrome.header).toBeUndefined();
     });
 
     it('scrolls a question longer than the window so its answers stay reachable', () => {

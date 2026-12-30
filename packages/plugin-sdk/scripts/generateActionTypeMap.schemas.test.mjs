@@ -66,6 +66,38 @@ test('Action DTOs derive concrete schema rows when a family maps exported id con
   assert.match(result.get('FixtureResults'), /opened: boolean/u);
 });
 
+test('an Action result longer than the compiler prints by default keeps its last field', () => {
+  const repoRoot = process.cwd();
+  const actions = resolve(repoRoot, 'packages/protocol/src/actions');
+  const inputSnapshot = captureActionSchemaInputs(repoRoot);
+  // Long field names pass the compiler's million characters with few fields.
+  const fields = Array.from({ length: 3_000 }, (_, i) => `field${i}_${'x'.repeat(500)}: z.object({ value: z.string() }),`).join('\n');
+  inputSnapshot.set(resolve(actions, 'specs/fixtureIds.ts'), `
+    export const FIXTURE_ACTION_IDS = ['fixture.open'] as const;
+  `);
+  inputSnapshot.set(resolve(actions, 'specs/fixture.ts'), `
+    import { z } from 'zod/mini';
+    import { FIXTURE_ACTION_IDS } from './fixtureIds.js';
+    const inputs = { 'fixture.open': z.object({ target: z.string() }) };
+    const outputs = { 'fixture.open': z.object({ ${fields} last: z.object({ kept: z.boolean() }) }) };
+    export const FIXTURE_ACTION_SPECS = FIXTURE_ACTION_IDS.map(id => ({
+      id, inputSchema: inputs[id], outputSchema: outputs[id],
+    }));
+  `);
+  inputSnapshot.set(resolve(actions, 'actionSpecs.ts'), `
+    import { FIXTURE_ACTION_SPECS } from './specs/fixture.js';
+    export const ACTION_SPECS = [...FIXTURE_ACTION_SPECS];
+  `);
+  const { declarations } = deriveActionDtoBindings({ repoRoot, inputSnapshot, keys: ['fixture.open'], bindings: [
+    ['actions/actionSpecs.ts', 'PluginActionInputById', 'FixtureInputs', true],
+    ['actions/actionSpecs.ts', 'PluginActionResultById', 'FixtureResults', false],
+  ] });
+  const result = new Map(declarations).get('FixtureResults');
+  assert.match(result, /last: \{\s*kept: boolean/u);
+  assert.equal(result.match(/value: string/gu).length, 3_000);
+  assert.doesNotMatch(result, /\bany\b/u);
+});
+
 test('Action DTO support retains every authored public support export and aliased source name', async () => {
   const repoRoot = process.cwd();
   const sdkRoot = resolve(repoRoot, 'packages/plugin-sdk/src');
@@ -1139,6 +1171,26 @@ test('nested imported Action spec owners supply generated DTO schemas', async t 
   const dto = [...derived.outputs.values()].join('\n');
   assert.match(dto, /query\?: string/u);
   assert.match(dto, /count: number/u);
+  // The owner can also be a function that makes its rows when they are first needed.
+  writeFileSync(resolve(actions, 'specs/widgets.ts'), `
+    import { widgetCatalogActionSpecsV1 } from './widgetCatalog.js';
+    export const WIDGET_ACTION_SPECS = widgetCatalogActionSpecsV1();
+  `);
+  writeFileSync(resolve(actions, 'specs/widgetCatalog.ts'), `
+    import { z } from 'zod';
+    const row = <T,>(spec: T): object => spec as object;
+    export function widgetCatalogActionSpecsV1() {
+      return [{ ...row({
+        id: 'widgets.catalog.list',
+        inputSchema: z.object({ query: z.string().optional() }).strict(),
+        outputSchema: z.object({ count: z.number() }).strict(),
+      }) }] as const;
+    }
+  `);
+  const made = await deriveActionDtoSchemas({ repoRoot: root, onlyFamilies: ['widgets'] });
+  const madeDto = [...made.outputs.values()].join('\n');
+  assert.match(madeDto, /query\?: string/u);
+  assert.match(madeDto, /count: number/u);
 });
 
 test('tuple-mapped imported Action spec owners supply generated DTO schemas', async t => {

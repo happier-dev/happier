@@ -11,7 +11,7 @@ let executionRunsEnabledState = false;
 let notifyParentOnCompletionState: boolean | null = null;
 let pluginProjectionByIdState: Record<string, any> = {};
 let routeParamsState: Record<string, string> = {};
-let workDepthLimitState = 4;
+let workDepthLimitState: number | null = 4;
 let approvalReviewerEnabledState = false;
 const setWorkDepthLimit = vi.fn();
 const setApprovalReviewerEnabled = vi.fn();
@@ -229,6 +229,19 @@ describe('SubAgentSettingsView', () => {
         const screen = await renderSettingsView(React.createElement(SubAgentSettingsView));
         await screen.pressByTestIdAsync('settings.subAgent.workDepthLimit:2');
         expect(setWorkDepthLimit).toHaveBeenCalledWith(2);
+    });
+
+    it('lets the person remove the limit and shows no refused hand-off when it is off', async () => {
+        const { SubAgentSettingsView } = await import('./SubAgentSettingsView');
+
+        const limited = await renderSettingsView(React.createElement(SubAgentSettingsView));
+        await limited.pressByTestIdAsync('settings.subAgent.workDepthLimit:unlimited');
+        expect(setWorkDepthLimit).toHaveBeenCalledWith(null);
+
+        workDepthLimitState = null;
+        const unlimited = await renderSettingsView(React.createElement(SubAgentSettingsView));
+        expect(unlimited.findRow('settings.subAgent.workDepthLimit:unlimited')).toBeTruthy();
+        expect(unlimited.findRow('settings.subAgent.ladder-node-refused')).toBeFalsy();
     });
 
     it('keeps a stored limit outside the offered depths visible and selected', async () => {

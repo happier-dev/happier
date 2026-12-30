@@ -12,6 +12,11 @@ import {
   type SessionHandoffStatus,
 } from '@happier-dev/protocol';
 
+export {
+  buildPrepareJobId,
+  buildSourceExportOnlyPrepareJobId,
+} from '../../../session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
+
 export type SessionHandoffPrepareTargetJobStore = ReturnType<typeof createSessionHandoffPrepareTargetJobStore>;
 
 export function buildStartRecoveryStatus(handoffId: string): SessionHandoffStatus {
@@ -37,14 +42,6 @@ export function buildStartPendingStatus(input: Readonly<{
 
 export function invalidRequest() {
   return { ok: false, errorCode: 'invalid_request' } as const;
-}
-
-export function buildPrepareJobId(handoffId: string): string {
-  return `prepare_${handoffId}`;
-}
-
-export function buildSourceExportOnlyPrepareJobId(handoffId: string): string {
-  return `source_${handoffId}`;
 }
 
 export function isTerminalHandoffStatus(status: SessionHandoffStatus): boolean {
@@ -129,22 +126,5 @@ export async function readPersistedPrepareJob(params: Readonly<{
   handoffId: string;
   jobStore: SessionHandoffPrepareTargetJobStore;
 }>): Promise<SessionHandoffPrepareTargetJobRecord | null> {
-  const byHandoffId = await params.jobStore.findByHandoffId(params.handoffId);
-  if (byHandoffId) {
-    return byHandoffId;
-  }
-
-  const prepareJobId = buildPrepareJobId(params.handoffId);
-  const prepareJob = await params.jobStore.read(prepareJobId);
-  if (prepareJob?.handoffId === params.handoffId) {
-    return prepareJob;
-  }
-
-  const sourceJobId = buildSourceExportOnlyPrepareJobId(params.handoffId);
-  const sourceJob = await params.jobStore.read(sourceJobId);
-  if (sourceJob?.handoffId === params.handoffId) {
-    return sourceJob;
-  }
-
-  return null;
+  return await params.jobStore.findByHandoffId(params.handoffId);
 }

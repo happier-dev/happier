@@ -10,10 +10,15 @@ import type { TeamCredentialSourceHint } from '../teamsRoutes';
  * on another Machine incarnation, or one whose security fingerprint rotated, is a different
  * credential and never answers for the hint.
  */
-function candidateMatchesHint(row: TeamCredentialSourceCandidatePresentationV1, hint: TeamCredentialSourceHint): boolean {
+function candidateMatchesHint(
+    row: TeamCredentialSourceCandidatePresentationV1,
+    hint: TeamCredentialSourceHint,
+    accountPurpose: 'ordinary' | 'any' = 'ordinary',
+): boolean {
     const source = row.candidate.source;
     if (source.kind === 'connected_account' && hint.kind === 'connected_account') {
-        return source.target.account.service.pluginId === hint.account.service.pluginId
+        return (accountPurpose === 'any' || source.providerPurpose === undefined)
+            && source.target.account.service.pluginId === hint.account.service.pluginId
             && source.target.account.service.localId === hint.account.service.localId
             && source.target.account.accountId === hint.account.accountId;
     }
@@ -49,11 +54,11 @@ export function teamCredentialSourceLocatorForHint(hint: TeamCredentialSourceHin
             : { v: 1, kind: hint.kind, connectionId: hint.connectionId });
 }
 
-/** The resource through which this Team already offers the hinted credential, if it does. */
+/** A held resource may use the Account under a Provider purpose. */
 export function findTeamCredentialResourceOfferingHint(
     candidates: readonly TeamCredentialSourceCandidatePresentationV1[],
     hint: TeamCredentialSourceHint,
 ): string | null {
-    return candidates.find((row) => row.candidate.offeredByResourceId !== null && candidateMatchesHint(row, hint))
+    return candidates.find((row) => row.candidate.offeredByResourceId !== null && candidateMatchesHint(row, hint, 'any'))
         ?.candidate.offeredByResourceId ?? null;
 }

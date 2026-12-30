@@ -1,3 +1,4 @@
+import type { RegistryItemSummaryV1 } from '@happier-dev/protocol/registries';
 import type {
   MarketplaceCatalogDiscoveryV1,
   MarketplaceCatalogReferenceV1,
@@ -49,6 +50,7 @@ export type StoreDiscoverSection = Readonly<{
   items: readonly StoreDiscoverItem[];
   /** Every member of the category, before this page's dedupe: what its own page lists. */
   total: number;
+  deferred?: true;
 }>;
 
 export type StoreDiscoverPage = Readonly<{
@@ -109,6 +111,13 @@ function place(sourceId: string, item: DiscoveryItem): StoreDiscoverItem {
     title: item.title,
     description: item.description?.trim() || null,
   };
+}
+
+export function storeDiscoverRegistryItem(summary: RegistryItemSummaryV1): StoreDiscoverItem {
+  return place(summary.sourceId, { id: summary.itemId, title: summary.title,
+    ...(summary.description === undefined ? {} : { description: summary.description }),
+    reference: { type: 'registryItem', kind: summary.kind, sourceId: summary.sourceId, itemId: summary.itemId,
+      ...(summary.version === undefined ? {} : { version: summary.version }) } });
 }
 
 function placeSelected(
@@ -249,7 +258,7 @@ export function findStoreDiscoverCategory(
   curation: readonly CurationPage[],
   categoryId: string,
   sourceId?: string | null,
-): StoreDiscoverSection | null {
+): (StoreDiscoverSection & Readonly<{ sourceId: string; categoryId: string }>) | null {
   let matchedPage: CurationPage | null = null;
   let matchedCategory: MarketplaceCatalogDiscoveryV1['categories'][number] | null = null;
   for (let i = 0; i < curation.length; i += 1) {
@@ -277,6 +286,7 @@ export function findStoreDiscoverCategory(
     description: matchedCategory.description?.trim() || null,
     items: members,
     total: members.length,
+    ...(matchedCategory.deferred ? { deferred: matchedCategory.deferred } : {}),
   };
 }
 

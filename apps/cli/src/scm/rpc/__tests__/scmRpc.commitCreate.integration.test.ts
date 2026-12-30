@@ -144,6 +144,28 @@ describe('git RPC handlers', () => {
         expect(response.errorCode).toBe(SCM_OPERATION_ERROR_CODES.INVALID_REQUEST);
     });
 
+    it('commits every staged file and leaves unstaged changes when the scope is omitted', async () => {
+        const workspace = createGitWorkspace();
+        writeFileSync(join(workspace, 'a.txt'), 'base a\n');
+        writeFileSync(join(workspace, 'b.txt'), 'base b\n');
+        writeFileSync(join(workspace, 'c.txt'), 'base c\n');
+        git(workspace, ['add', 'a.txt', 'b.txt', 'c.txt']);
+        git(workspace, ['commit', '-m', 'base']);
+        writeFileSync(join(workspace, 'a.txt'), 'staged a\n');
+        writeFileSync(join(workspace, 'b.txt'), 'staged b\n');
+        git(workspace, ['add', 'a.txt', 'b.txt']);
+        writeFileSync(join(workspace, 'c.txt'), 'unstaged c\n');
+
+        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const response = await call<ScmCommitCreateResponse, ScmCommitCreateRequest>(RPC_METHODS.SCM_COMMIT_CREATE, {
+            cwd: '.', message: 'commit staged files',
+        });
+
+        expect(response.success, JSON.stringify(response)).toBe(true);
+        expect(git(workspace, ['show', '--pretty=', '--name-only', 'HEAD'])).toBe('a.txt\nb.txt');
+        expect(git(workspace, ['diff', '--name-only'])).toBe('c.txt');
+    });
+
     it('creates path-scoped commit without consuming unrelated pre-staged changes', async () => {
         const workspace = createGitWorkspace();
         writeFileSync(join(workspace, 'a.txt'), 'base-a\n');
@@ -235,6 +257,30 @@ describe('git RPC handlers', () => {
         expect(readFileSync(join(workspace, 'a.txt'), 'utf8')).toBe('base\nline-one\nline-two\n');
     });
 
+    it('commits selected SQL comment lines whose markers look like file headers', async () => {
+        const workspace = createGitWorkspace();
+        writeFileSync(join(workspace, 'query.sql'), '-- old comment\nselect 1;\n');
+        writeFileSync(join(workspace, 'b.txt'), 'base-b\n');
+        git(workspace, ['add', 'query.sql', 'b.txt']);
+        git(workspace, ['commit', '-m', 'base']);
+        writeFileSync(join(workspace, 'query.sql'), '++ note\nselect 2;\n');
+        writeFileSync(join(workspace, 'b.txt'), 'base-b\nnext-b\n');
+
+        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const response = await call<ScmCommitCreateResponse, ScmCommitCreateRequest>(RPC_METHODS.SCM_COMMIT_CREATE, {
+            cwd: '.', message: 'replace the comment', patches: [{ path: 'query.sql', patch: [
+                'diff --git a/query.sql b/query.sql', '--- a/query.sql', '+++ b/query.sql',
+                '@@ -1,2 +1,2 @@', '--- old comment', '+++ note', ' select 1;', '',
+            ].join('\n') }],
+        });
+
+        expect(response.success, JSON.stringify(response)).toBe(true);
+        expect(git(workspace, ['show', '--pretty=', '--name-only', 'HEAD'])).toBe('query.sql');
+        expect(git(workspace, ['show', 'HEAD:query.sql'])).toBe('++ note\nselect 1;');
+        expect(git(workspace, ['diff', '--name-only'])).toBe('b.txt\nquery.sql');
+        expect(readFileSync(join(workspace, 'query.sql'), 'utf8')).toBe('++ note\nselect 2;\n');
+    });
+
     it('does not unstage pre-staged changes on the same path during patch-based atomic commits', async () => {
         const workspace = createGitWorkspace();
         writeFileSync(join(workspace, 'a.txt'), 'base\n');
@@ -280,10 +326,12 @@ describe('git RPC handlers', () => {
         const workspace = createGitWorkspace();
         writeFileSync(join(workspace, 'a.txt'), 'base\n');
         writeFileSync(join(workspace, 'b.txt'), 'base-b\n');
-        git(workspace, ['add', 'a.txt', 'b.txt']);
+        writeFileSync(join(workspace, 'c.txt'), 'base-c\n');
+        git(workspace, ['add', 'a.txt', 'b.txt', 'c.txt']);
         git(workspace, ['commit', '-m', 'base']);
         writeFileSync(join(workspace, 'a.txt'), 'base\nline-one\nline-two\n');
         writeFileSync(join(workspace, 'b.txt'), 'base-b\nline-b\n');
+        writeFileSync(join(workspace, 'c.txt'), 'base-c\nline-c\n');
 
         const patch = [
             'diff --git a/a.txt b/a.txt',
@@ -320,7 +368,7 @@ describe('git RPC handlers', () => {
         expect(git(workspace, ['show', '--pretty=', 'HEAD'])).toContain('+line-one');
         expect(git(workspace, ['show', '--pretty=', 'HEAD'])).not.toContain('+line-two');
         expect(git(workspace, ['show', '--pretty=', 'HEAD'])).toContain('+line-b');
-        expect(git(workspace, ['diff', '--name-only'])).toBe('a.txt');
+        expect(git(workspace, ['diff', '--name-only'])).toBe('a.txt\nc.txt');
     });
 
     it('rejects patch-based commit when declared path does not match patch header paths', async () => {

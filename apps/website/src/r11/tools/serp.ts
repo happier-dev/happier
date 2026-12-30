@@ -25,17 +25,22 @@ export function truncateToWidth(text: string, maxWidth: number, measure: Measure
     return { text: `${cut}${ellipsis}`, truncated: true };
 }
 
-export function displayUrl(raw: string): { host: string; crumbs: string[] } {
+function absoluteUrl(raw: string): string {
     const value = raw.trim();
+    return !value || /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `https://${value}`;
+}
+
+export function displayUrl(raw: string): { host: string; crumbs: string[] } {
+    const value = absoluteUrl(raw);
     if (!value) return { host: 'example.com', crumbs: [] };
     try {
-        const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `https://${value}`);
+        const url = new URL(value);
         return {
             host: url.hostname.replace(/^www\./, ''),
             crumbs: url.pathname.split('/').filter(Boolean).map((part) => decodeURIComponent(part)),
         };
     } catch {
-        return { host: value, crumbs: [] };
+        return { host: raw.trim(), crumbs: [] };
     }
 }
 
@@ -47,7 +52,7 @@ const escapeHtml = (value: string) =>
 export function buildMetaTags({ title, description, url, siteName, image }: MetaInput): string {
     const t = title.trim();
     const d = description.trim();
-    const u = url.trim();
+    const u = absoluteUrl(url);
     const s = siteName.trim();
     const i = image.trim();
     const meta = (attr: 'name' | 'property', key: string, value: string) =>

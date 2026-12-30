@@ -57,12 +57,14 @@ export function useHealthNoticeInvestigate(
   const [outcome, setOutcome] =
     React.useState<HealthNoticeInvestigationOutcome | null>(null);
   const controller = React.useRef<AbortController | null>(null);
-  // The record the person pressed; a placement retry continues that same record.
+  // The record the person pressed and how; a placement retry continues exactly that.
   const pressedActionId = React.useRef<string | undefined>(undefined);
+  const pressedDelivery = React.useRef<'compose' | 'send' | undefined>(undefined);
   React.useEffect(() => {
     setPending(false);
     setOutcome(null);
     pressedActionId.current = undefined;
+    pressedDelivery.current = undefined;
     return () => {
       controller.current?.abort();
       controller.current = null;
@@ -91,19 +93,23 @@ export function useHealthNoticeInvestigate(
   }, [investigation]);
   const investigate = React.useCallback(() => {
     pressedActionId.current = undefined;
+    pressedDelivery.current = undefined;
     return performInvestigation();
   }, [performInvestigation]);
   const investigateWithPlacement = React.useCallback((placement: HealthNoticeInvestigationPlacement) =>
-    performInvestigation(placement), [performInvestigation]);
+    performInvestigation(placement, pressedDelivery.current), [performInvestigation]);
+  /** Lets the composer settle an open placement. The person's own choice stays what it was. */
+  const reviewPlacement = React.useCallback(() => performInvestigation(undefined, 'compose'), [performInvestigation]);
   /**
    * `AgentActionButton`'s launch: the record the person pressed (the default when none is named, or the record
    * pressed last for a follow-up launch), in the mode they chose.
    */
   const launch = React.useCallback((mode: 'start' | 'review', configuredActionId?: string) => {
     if (configuredActionId !== undefined) pressedActionId.current = configuredActionId;
-    return performInvestigation(undefined, mode === 'start' ? 'send' : 'compose');
+    pressedDelivery.current = mode === 'start' ? 'send' : 'compose';
+    return performInvestigation(undefined, pressedDelivery.current);
   }, [performInvestigation]);
-  return { investigate, investigateWithPlacement, launch, pending, outcome, reportRefusal: setOutcome };
+  return { investigate, investigateWithPlacement, reviewPlacement, launch, pending, outcome, reportRefusal: setOutcome };
 }
 
 export type InvestigationAgentAction = FailureAgentAction;

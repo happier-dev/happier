@@ -1,5 +1,8 @@
 import { useSyncExternalStore } from 'react';
 import { log } from '@/log';
+import { t } from '@/text';
+import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
+import { readActionApprovalRequestCreatedError } from '@/sync/ops/actions/actionResult';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
@@ -17,9 +20,10 @@ export type PermissionActionFailureKind =
 /**
  * `failed`: the response is known not to have been applied, so answering again is safe.
  * `outcomeUnknown`: the response was dispatched but its result was lost, so it may already be applied.
+ * `awaitingApproval`: the answer is kept as a request of its own and applies once that is approved.
  * `demoUnavailable`: the Demo does not run this; it explains itself with its own notice.
  */
-export type PermissionActionDisposition = 'failed' | 'outcomeUnknown' | 'demoUnavailable';
+export type PermissionActionDisposition = 'failed' | 'outcomeUnknown' | 'awaitingApproval' | 'demoUnavailable';
 
 export type PermissionActionFailureState = Readonly<{
     action: PermissionActionFailureKind;
@@ -38,7 +42,13 @@ function readPermissionAnswerUnconfirmedReason(error: unknown): PermissionAnswer
 
 export function readPermissionActionDisposition(error: unknown): PermissionActionDisposition {
     if (isDemoUnavailable(error)) return 'demoUnavailable';
+    if (readActionApprovalRequestCreatedError(error)) return 'awaitingApproval';
     return readPermissionAnswerUnconfirmedReason(error) ? 'outcomeUnknown' : 'failed';
+}
+
+/** What a given answer waits for: an Embed's visitor waits for the owner. */
+export function describeAnswerAwaitingApproval(): string {
+    return t(isEmbedWindowContext() ? 'status.waitingForOwner' : 'approvals.status.open');
 }
 
 function readErrorRecordValue(error: unknown, key: string): unknown {
@@ -90,8 +100,11 @@ export function permissionAnswerRequestKey(identity: Readonly<{
     serverId?: string | null;
     permissionId: string;
     turnId?: string;
+    accountId?: string;
+    requestCreatedAt?: number | null;
 }>): string {
-    return [identity.originId, identity.serverId ?? '', identity.permissionId, identity.turnId ?? ''].join('\u0000');
+    return [identity.originId, identity.serverId ?? '', identity.permissionId, identity.turnId ?? '',
+        identity.accountId ?? '', identity.requestCreatedAt ?? ''].join('\u0000');
 }
 const unconfirmedListeners = new Set<() => void>();
 

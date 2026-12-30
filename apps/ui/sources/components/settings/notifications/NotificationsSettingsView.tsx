@@ -8,10 +8,11 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Item } from '@/components/ui/lists/Item';
 import { useFeatureDetails } from '@/hooks/server/useFeatureDetails';
 import { useLocalSetting, useSettingsSelector } from '@/sync/domains/state/storage';
+import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 import { schedulePushTokenReconciliation } from '@/sync/engine/account/syncAccount';
-import { isDesktopHost } from '@/utils/platform/desktopHost';
+import { supportsDesktopNotificationPermission } from '@/activity/notifications/channels/tauriNotificationPlugin';
 import { readAccountAttentionDeliveryPolicy } from '@happier-dev/protocol/account/settings/accountSettings';
 import { DEFAULT_LIVE_ACTIVITY_REMOTE_UPDATE_CAPABILITY_DIAGNOSTICS, type LiveActivityRemoteUpdateCapabilityDiagnostics } from '@happier-dev/protocol/activity/live/remoteUpdateCapabilities';
 import { findBuiltinNotificationChannel } from '@happier-dev/protocol/actions/settings/prepareAccountNotificationChannelAction';
@@ -147,7 +148,7 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
     );
     const savedBuiltin = findBuiltinNotificationChannel(channelCatalog.channels);
     const catalogPending = channelCatalog.status === 'loading' && !savedBuiltin;
-    const { builtin, policy: pushPolicy } = React.useMemo(() => {
+    const pushPolicy = React.useMemo(() => {
         let latest: NotificationChannelConfigurationPatch | undefined;
         if (savedBuiltin) {
             for (const { owner, patch } of pendingBuiltinEdits) {
@@ -155,14 +156,9 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
                 latest = { ...latest, ...patch, topics: { ...latest?.topics, ...patch.topics } };
             }
         }
-        if (!latest || !savedBuiltin) return { builtin: savedBuiltin, policy: attentionPolicy };
-        const { topics, ...properties } = latest;
-        return {
-            builtin: { ...savedBuiltin, ...properties, topics: { ...savedBuiltin.topics, ...topics } },
-            policy: updateAccountNotificationPreferencesFromChannelPatch(attentionPolicy, latest),
-        };
+        return latest ? updateAccountNotificationPreferencesFromChannelPatch(attentionPolicy, latest) : attentionPolicy;
     }, [attentionPolicy, getSignal, pendingBuiltinEdits, savedBuiltin]);
-    const pushEnabled = readAccountNotificationPreference(pushPolicy, 'pushEnabled', builtin ?? null) === true;
+    const pushEnabled = savedBuiltin !== undefined && readAccountNotificationPreference(pushPolicy, 'pushEnabled') === true;
     const remoteAlerts = useRemoteAlertRegistrationStatus({
         enabled: followingEnabled,
         serverId: activeServer.serverId,
@@ -197,7 +193,7 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
         schedulePushTokenReconciliation();
         if (!enabled) return;
         // Enabling push here is the user's demonstrated intent, so it is the right moment to ask
-        // the OS — framed in-app first. Registration itself never prompts, so without this the
+        // the OS, with no question of our own before it. Registration itself never prompts, so without this the
         // setting could be on while the OS permission was never requested.
         await executeNotificationAction('notifications.push.permission.request', {});
     }, [updateBuiltin, executeNotificationAction]);
@@ -256,7 +252,7 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
                     message={t('secrets.catalog.approvalPending')}
                     onOpenApproval={() => router.pushRetainingCurrent(`/inbox/approvals/${encodeURIComponent(approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} />
             ) : null}
-            {isDesktopHost() ? (
+            {supportsDesktopNotificationPermission() ? (
                 <NotificationDesktopPermissionSection />
             ) : null}
             <NotificationPushSection
@@ -270,7 +266,7 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
             />
             <NotificationTypesSection
                 policy={pushPolicy}
-                builtin={builtin ?? null}
+                hasBuiltin={savedBuiltin !== undefined}
                 pushEnabled={pushEnabled}
                 pending={catalogPending}
                 setEventEnabled={setExpoPushEventEnabled}
@@ -280,6 +276,8 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
                 setMachinesEnabled={setMachinesEnabled}
             />
             <NotificationSoundsSection
+                key={scope ? serverAccountScopeKeySuffix(scope) : null}
+                accountScope={scope}
                 policy={attentionPolicy}
                 deviceOverrides={attentionDeviceOverrides}
                 setAllSounds={setAllSounds}

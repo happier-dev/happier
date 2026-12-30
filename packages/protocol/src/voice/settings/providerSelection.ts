@@ -154,9 +154,12 @@ export function resolveVoiceConversationsMode(settings: VoiceSettings, registry:
 
 export function applyVoiceConversationsMode(settings: VoiceSettings, registry: VoiceSettingsRegistry, mode: VoiceConversationsMode): VoiceSettings | null {
   if (resolveVoiceConversationsMode(settings, registry) === mode) return settings;
-  const choice = projectVoiceProviderSelectionRows(settings, registry).find(row =>
-    classifyVoiceConversationMode(row.providerId, () => row.modeId) === mode);
-  return choice ? selectVoiceProviderOption(settings, registry, choice.providerId, choice.optionId) : null;
+  for (const choice of projectVoiceProviderSelectionRows(settings, registry)) {
+    if (classifyVoiceConversationMode(choice.providerId, () => choice.modeId) !== mode) continue;
+    const selected = selectVoiceProviderOption(settings, registry, choice.providerId, choice.optionId);
+    if (selected) return selected;
+  }
+  return null;
 }
 
 export function resolveVoiceDictationSttSource(settings: VoiceSettings, registry: VoiceSettingsRegistry): 'hosted' | 'local' | 'explicit' {

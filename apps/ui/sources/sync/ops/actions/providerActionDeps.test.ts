@@ -514,17 +514,17 @@ describe('Provider Account source visibility Action', () => {
         const forwardedEnvelope = { v: 1 as const, requestId: 'remote-refresh-request', target: forwardedTarget, input: refreshInput };
         const automationRefreshContext = { ...receiverContext, authority: 'account_automation',
             originalActionEnvelope: forwardedEnvelope, externalActionTarget: forwardedTarget,
-            externalActionExecutionAuthorization: { v: 1 as const, token: 'requester-root', installationRecipient: installationRecipientAnswerFixture(installation, machine.installationId), binding: {
+            externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({
+                v: 1, token: 'requester-root', installationRecipient: installationRecipientAnswerFixture(installation, machine.installationId), binding: {
                 serverIdentityId, accountId, authentication: { kind: 'account' as const, tokenEpoch: 0 },
                 accountEncryptionMode: 'plain' as const, machineId: machine.id, installationId: machine.installationId,
                 custodianAccountId: 'worker-custodian', actionId: 'providers.models.refresh' as const,
                 requestId: forwardedEnvelope.requestId, target: forwardedTarget,
-                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(forwardedEnvelope) } },
-            signExternalActionApprovalInput: (args: Readonly<{ authorization: Readonly<{ token: string }>; actionId: string;
-                target: unknown; input: unknown }>) => signExternalActionApprovalInputV1({
-                authorizationToken: args.authorization.token, actionId: args.actionId, target: args.target as typeof forwardedTarget,
-                input: args.input, privateKey: installation.secretKey }),
-        } as const;
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(forwardedEnvelope) },
+            }),
+            signExternalActionApprovalInput: ({ authorization, ...approval }) => signExternalActionApprovalInputV1({
+                ...approval, authorizationToken: authorization.token, privateKey: installation.secretKey }),
+        } satisfies Parameters<typeof receiver.execute>[2];
         const pending = await receiver.execute('providers.models.refresh', refreshInput, automationRefreshContext);
         expect(pending).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
         expect(effects).toBe(0);

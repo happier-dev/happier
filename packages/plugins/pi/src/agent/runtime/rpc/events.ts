@@ -2,7 +2,9 @@ import type {
   AgentSessionCompactRequest,
   AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { AgentRuntimeJsonValueSchema, readAgentSessionRuntimeRetryAttempt } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentRuntimeJsonValueSchema, parseMcpToolWireNameV1, readAgentSessionRuntimeRetryAttempt } from '@happier-dev/plugin-sdk/agents/runtime';
+import { addSafeEpochMilliseconds } from '@happier-dev/plugin-sdk/connected-accounts';
+import { MCP_APP_TOOL_ITEM_META_KEY } from '@happier-dev/plugin-sdk/mcp';
 import { redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
 
 type WithoutHostEnvelope<T> = T extends { sequence: number; sessionId: string; emittedAtMs: number }
@@ -202,11 +204,15 @@ function projectToolEndEvent(
       output: toJson({ ...(isRecord(record.result) ? record.result : { content: record.result }), status: 'interrupted' }),
     }];
   }
+  const result = record.result;
+  const details = isRecord(result) ? result.details : undefined;
+  const appResult = !isError && parseMcpToolWireNameV1(toolName) && isRecord(details) && Array.isArray(details.content)
+    && isRecord(details._meta) && Object.hasOwn(details._meta, MCP_APP_TOOL_ITEM_META_KEY);
   return [{
     ...base,
     kind: 'tool-result',
     toolCallId,
-    output: toJson(record.result),
+    output: toJson(appResult ? details : result),
     ...(isError === null ? {} : { isError }),
   }];
 }
@@ -498,7 +504,11 @@ export function createPiRuntimeEventProjector(onUnreadEvent?: (type: string) => 
         const thinkingText = fullThinkingText === null
           ? ''
           : reconcileAuthoritativeText(fullThinkingText, projectedThinkingText);
+        // Pi's retry frame follows the failed message end and has no separate message ID.
+        const failedMessageId = raw.message.stopReason === 'error' && committed.length > 0
+          ? activeAssistantMessageId : null;
         clearAssistantSnapshotState();
+        activeAssistantMessageId = failedMessageId;
         accumulatedThinkingText = '';
         return [
           ...committed,
@@ -511,7 +521,13 @@ export function createPiRuntimeEventProjector(onUnreadEvent?: (type: string) => 
       }
       if (!raw || (type !== 'compaction_start' && type !== 'compaction_end')) {
         const events = projectPiRuntimeEvents(record, context);
-        if (events !== null) return events;
+        if (events !== null) {
+          const base = type === 'auto_retry_start' && events.length > 0 ? turnEventBase(context) : null;
+          if (!base || !activeAssistantMessageId) return events;
+          const messageId = activeAssistantMessageId;
+          clearAssistantSnapshotState();
+          return [{ ...base, kind: 'transcript-message-retracted', messageIds: [messageId] }, ...events];
+        }
         if (type) onUnreadEvent?.(type);
         return [];
       }
@@ -575,7 +591,10 @@ function projectPiRuntimeEvents(
     const base = turnEventBase(context);
     const attempt = readAgentSessionRuntimeRetryAttempt(raw.attempt);
     if (!base || attempt === undefined) return [];
-    return [{ ...base, kind: 'turn-progress', retry: { attempt, reason: 'unknown' } }];
+    const delayMs = readNonNegativeNumber(raw.delayMs);
+    const nextRetryAtMs = delayMs === null ? null : addSafeEpochMilliseconds(base.emittedAtMs, delayMs);
+    return [{ ...base, kind: 'turn-progress',
+      retry: { attempt, reason: 'unknown', ...(nextRetryAtMs === null ? {} : { nextRetryAtMs }) } }];
   }
   if (type === 'message_update') return projectMessageEvent(raw, context);
   if (type === 'tool_execution_start') return projectToolStartEvent(raw, context);

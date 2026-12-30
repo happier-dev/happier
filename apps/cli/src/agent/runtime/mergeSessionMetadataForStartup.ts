@@ -1,3 +1,4 @@
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { applySessionLifecycle } from './identity/metadata/sessionLifecycle';
 import type { Metadata, PermissionMode } from '@/api/types';
 import { SessionIdentityAdditionsV1Schema } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
@@ -475,7 +476,7 @@ export function mergeSessionMetadataForStartup(opts: {
         // Accepted checkout identity belongs to the retained Session. Process
         // defaults cannot replace it; a physical identity replacement must be
         // accepted again by the workspace registration owner.
-        for (const key of ['workspaceId', 'projectId'] as const) {
+        for (const key of ['workspaceId', 'projectId', 'projectSourceId'] as const) {
             const value = opts.current[key];
             if (preserveCurrentCheckout && value !== undefined) {
                 Object.assign(merged, { [key]: value });
@@ -616,7 +617,13 @@ export function mergeSessionMetadataForStartup(opts: {
 
     const acpConfigOptionUpdates = [
         ...readAcpConfigOptionUpdates(opts.current),
-        ...(mode === 'attach' ? [] : readAcpConfigOptionUpdates(opts.next)),
+        ...(mode === 'start' ? readAcpConfigOptionUpdates(opts.next)
+            // An exact Connected Account restart stamps its explicit effort with the admitted model.
+            // Other launch settings on attach are process defaults, so keep the retained Session choices.
+            : capturedModelV2?.ref.source === 'connected_account'
+                ? readAcpConfigOptionUpdates(opts.next).filter(update =>
+                    update.configId === PROVIDER_REASONING_EFFORT_OPTION_ID && update.updatedAt === capturedModelV2.updatedAt)
+                : []),
     ];
     if (acpConfigOptionUpdates.length > 0) {
         merged = replayAcpConfigOptionUpdates(merged, acpConfigOptionUpdates);

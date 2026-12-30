@@ -1,4 +1,4 @@
-import { captureSqliteTransactionModes } from "@/testkit/observeSqliteRequests";
+import { captureSqliteTransactionModes, observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { db } from '@/storage/db';
@@ -35,6 +35,47 @@ describe('Team credential resource usage query', () => {
     });
   }, 120_000);
   afterAll(async () => { await harness?.close(); });
+
+  it('reads an equal-clock population in bounded pages and stops between pages when its reader closes', async () => {
+    const manager = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const team = await db.team.create({ data: { name: randomUUID() } });
+    await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: 'admin' } });
+    const resource = await db.teamCredentialResource.create({ data: {
+      teamId: team.id, custodianAccountId: manager.id, displayName: 'Equal-clock usage',
+      disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed', sourceBindingJson: '{}',
+      allMembersDeliveryMode: 'brokered',
+    } });
+    const observedAt = new Date(Date.UTC(2026, 8, 1));
+    const eventCount = 1001;
+    await db.usageEvent.createMany({ data: Array.from({ length: eventCount }, (_, index) => ({
+      accountId: manager.id, observedAt, createdAt: observedAt, agentId: 'codex', source: 'codex_app_server',
+      scope: 'turn_delta', turnId: `equal-clock-turn-${index}`, totalTokens: 1,
+      teamCredentialResourceId: resource.id, teamCredentialActorAccountId: manager.id, credentialDeliveryMode: 'brokered',
+    })) });
+    const input = { resourceId: resource.id, startMs: observedAt.getTime(), endMs: observedAt.getTime(),
+      granularity: 'day', costMode: 'auto' } as const;
+    const bodyReads: number[] = [];
+    let closed = false;
+    let disconnectAfterFirstPage = false;
+    const stop = observeSqliteRequests({ after: (request, result) => {
+      if (request.model !== 'UsageEvent' || request.action !== 'findMany' || !Array.isArray(result) || !result.length) return;
+      bodyReads.push(result.length);
+      if (disconnectAfterFirstPage) closed = true;
+    } });
+    try {
+      const result = await queryTeamCredentialUsage(manager.id, input, TEST_AUTHENTICATION);
+      if ('ok' in result) throw new Error(`Usage refused: ${result.error}`);
+      expect(result.totals.eventCount).toBe(eventCount);
+      expect(result.totals.tokens.total).toBe(eventCount);
+      expect(Math.max(...bodyReads)).toBeLessThan(eventCount);
+
+      bodyReads.length = 0;
+      disconnectAfterFirstPage = true;
+      await expect(queryTeamCredentialUsage(manager.id, input, TEST_AUTHENTICATION, () => closed))
+        .rejects.toThrow('Usage reader closed');
+      expect(bodyReads).toHaveLength(1);
+    } finally { stop(); }
+  });
 
   it.each(['auto', 'reported', 'estimated', 'api_equivalent'] as const)(
     'publishes an empty recorded population as zero in %s mode without inventing observation coverage', async costMode => {

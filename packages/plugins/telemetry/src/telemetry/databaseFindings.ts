@@ -24,7 +24,11 @@ type BindingSnapshot = {
 
 type FindingTrace = Awaited<ReturnType<ReturnType<typeof createCaptureReader>['trace']>>;
 type FindingEvidence = Pick<FindingTrace, 'summaries' | 'repeatedQueries'> & Partial<Pick<FindingTrace, 'worktreeRepetitions'>>;
-export type AdmitWorktreeFindingSubject = () => Promise<AutomationDatabaseFindingSubjectV1 | undefined>;
+type SelectedFindingSubject = Readonly<{
+    subject: AutomationDatabaseFindingSubjectV1;
+    report?: (finding: CapturedDatabaseFindingV1, normalizedShape: string) => Promise<void>;
+}>;
+export type AdmitWorktreeFindingSubject = () => Promise<SelectedFindingSubject | undefined>;
 export type WorktreeFindingSubjects = ReadonlyMap<string, AdmitWorktreeFindingSubject>;
 
 // Rows written by older collectors establish broker acceptance only.
@@ -89,29 +93,31 @@ export function createDatabaseFindingPublisher(runtime: CaptureRuntime, context:
         partition: string;
         traceIds: readonly string[];
         isCurrent?: () => boolean;
-        selectSubjects(trace: FindingEvidence, endpointKeys?: ReadonlyMap<string, string>): ReadonlyMap<RepeatedQueryEvidence, AutomationDatabaseFindingSubjectV1>
-            | Promise<ReadonlyMap<RepeatedQueryEvidence, AutomationDatabaseFindingSubjectV1>>;
+        selectSubjects(trace: FindingEvidence, endpointKeys?: ReadonlyMap<string, string>): ReadonlyMap<RepeatedQueryEvidence, SelectedFindingSubject>
+            | Promise<ReadonlyMap<RepeatedQueryEvidence, SelectedFindingSubject>>;
     }>): Promise<void> => {
         const { source, sourceScope, partition, isCurrent } = input;
         const observationReceivedAt = Date.now();
         const stillActive = () => !context.signal.aborted && isCurrent?.() !== false;
         const pageSize = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
         async function project(trace: FindingEvidence, traceId: string, endpointKeys?: ReadonlyMap<string, string>) {
-            const result: { finding: CapturedDatabaseFindingV1; evidenceIds: readonly string[] }[] = [];
+            const result: { finding: CapturedDatabaseFindingV1; normalizedShape: string; evidenceIds: readonly string[];
+                report?: SelectedFindingSubject['report'] }[] = [];
             if (!stillActive()) return result;
             const selected = await input.selectSubjects(trace, endpointKeys);
             if (!selected.size) return result;
             projectCaptureFindings({ source, sourceScope, pageSize, coverage: await runtime.ingest.readCoverage(partition) },
                 trace.summaries, [...selected.keys()], (finding, repetition) => {
-                    const subject = selected.get(repetition);
-                    if (!subject) return;
+                    const match = selected.get(repetition);
+                    if (!match) return;
+                    const { subject, report } = match;
                     const { v, sourceRef, observedWindow, coverage, summary } = finding;
                     const evidenceIdentity = source.kind === 'worktree'
                         ? finding.evidenceIdentity
                         : computeCanonicalDomainSeparatedDigest('happier.database.capture-binding-shape.v1', [
                             automationSubjectKeyV1(subject), repetition.shape,
                         ]);
-                    result.push({ evidenceIds: repetition.observationIds,
+                    result.push({ evidenceIds: repetition.observationIds, normalizedShape: repetition.shape, report,
                         finding: { subject, observationReceivedAt, observedDelta: 1,
                             ...(source.kind === 'environment' ? { checkpointSource: { environmentId: source.environmentId, traceId } } : {}),
                             observation: { v, sourceRef, sourceScope, evidenceIdentity, kind: repetition.kind, observedWindow, coverage, summary } } });
@@ -128,7 +134,11 @@ export function createDatabaseFindingPublisher(runtime: CaptureRuntime, context:
                 partition,
                 eligible.map(({ finding }) => terminalFindingKey(finding.observation.evidenceIdentity)),
             );
-            for (const { finding } of eligible) {
+            for (const { finding, normalizedShape, report } of eligible) {
+                if (report) {
+                    await report(finding, normalizedShape);
+                    continue;
+                }
                 if (!seen?.has(terminalFindingKey(finding.observation.evidenceIdentity))) {
                     await context.services.events.plugin.emit(CAPTURED_DATABASE_FINDING_EVENT_REF_V1.localId, finding);
                 }
@@ -158,7 +168,7 @@ export async function selectWorktreeFindingSubjects(trace: FindingEvidence, memb
         const admit = members.get(createCanonicalJsonSigningInput(repetition.databaseTarget));
         return [repetition, await admit?.()] as const;
     }));
-    const selected = new Map<RepeatedQueryEvidence, AutomationDatabaseFindingSubjectV1>();
+    const selected = new Map<RepeatedQueryEvidence, SelectedFindingSubject>();
     for (const [repetition, subject] of candidates) {
         if (subject) selected.set(repetition, subject);
     }
@@ -215,12 +225,12 @@ export function startDatabaseFindingProjection(input: Readonly<{
                 source: { kind: 'environment', environmentId, serverId }, sourceScope: { serverId, machineId },
                 partition, traceIds, isCurrent: () => bindings.get(environmentId) === snapshot,
                 async selectSubjects(trace, endpointKeys) {
-                    const selected = new Map<RepeatedQueryEvidence, AutomationDatabaseFindingSubjectV1>();
+                    const selected = new Map<RepeatedQueryEvidence, SelectedFindingSubject>();
                     if (!endpointKeys) return selected;
                     for (const repetition of trace.repeatedQueries) {
                         const key = readCaptureFindingEndpointKey(repetition, endpointKeys);
                         const subject = key === undefined ? undefined : matches.get(key);
-                        if (subject) selected.set(repetition, subject);
+                        if (subject) selected.set(repetition, { subject });
                     }
                     return selected;
                 },

@@ -1100,7 +1100,8 @@ function ItemRow(props: ItemProps & Readonly<{
     const fieldCardRows = React.useContext(FieldCardRowsContext);
     // A flow sheet's body has one edge, its gutter (the footer's): a field row laid flat on it stands on that edge.
     const flowBodyEdge = useContainedPageGutterPx() !== null;
-    const showDivider = fieldCardRows ? false : showDividerProp ?? !menuSectionRow;
+    // A row that a section draws itself gets no divider prop from its sheet: it takes the sheet's answer from its place.
+    const showDivider = fieldCardRows ? false : showDividerProp ?? (!menuSectionRow && rowPosition?.ruled !== false);
     // Leading media is a sized identity mark: it takes the media box in every row style, and the
     // row's leading column (titles, dividers, stacked controls) follows the box's width.
     const leadingMediaBox = leadingMedia != null ? PAGE_LIST_METRICS.rowLeadingMediaPx : null;
@@ -1420,8 +1421,9 @@ function ItemRow(props: ItemProps & Readonly<{
     const pageRowInsetPx = pageSheet?.rowInsetPx;
     // An independently activated page operation follows the phone rule even when a caller asks
     // for inline placement. Grouped controls retain their explicitly chosen composition. A catalog row's
-    // trailing (count, menu, fix) never leaves its line: its description yields instead (S10 ST-5).
-    const pageOperation = isPageRow && rightElementOutsidePressable && accessoryLayout === 'inline';
+    // trailing (count, menu, fix) never leaves its line: its description yields instead (S10 ST-5). Nor does a tree
+    // row's: the lines meet its mark at the middle of one line.
+    const pageOperation = isPageRow && rightElementOutsidePressable && accessoryLayout === 'inline' && treeGuide === undefined;
     const adaptiveAccessory = accessoryLayout === 'adaptive' || pageOperation;
     const hasAdaptiveDetail = isPageRow && Boolean(detail) && !wrapDetail;
     const measuresRowWidth = adaptiveAccessory || hasAdaptiveDetail;
@@ -2317,7 +2319,9 @@ function ItemRow(props: ItemProps & Readonly<{
 
             </View>
             {/* Right Section */}
-            <View style={[styles.rightSection, disabledPartFade, stackContentAccessory ? [styles.rightSectionStacked, pageOperation ? styles.rightSectionStackedOperation : null, stackedLabelEdgeStyle] : pageRowStyles?.accessoryBleed,
+            <View style={[styles.rightSection, disabledPartFade, stackContentAccessory ? [styles.rightSectionStacked, pageOperation ? styles.rightSectionStackedOperation : null, stackedLabelEdgeStyle]
+                // A wrapped value on its own can grow past the title, and then keeps the row's padding around it.
+                : wrapDetail && rightElement == null && !alignsToFirstLine ? null : pageRowStyles?.accessoryBleed,
                 // An adaptive control that measured inline already fits beside the label's column (the
                 // narrow-row and half-row rules decided that), so the box is not held to half the
                 // content width as well: that second cap clipped a 240px field in a ~490px dialog row
@@ -2507,23 +2511,26 @@ function ItemRow(props: ItemProps & Readonly<{
 
     // `text` starts on the title's edge, also when the row has no glyph of its own but its section reserves the column.
     // A menu row's title edge is its own padding plus the menu glyph box, not the page row's.
+    const rowEdgePx = pageRowInsetPx ?? PAGE_LIST_METRICS.rowPaddingHorizontalPx;
     const menuBottomText = bottomElementInset === 'text' && isMenuRow && (icon != null || leftElement != null);
-    // A list row (a collection rail) with a glyph: the title's edge is the row's own padding, the glyph box and its gap.
-    const listBottomTextStart = bottomElementInset === 'text' && !isPageRow && !isMenuRow && icon != null && leftElement == null
-        ? (bodyEdgeRow ? 0 : paneRow ? PANE_TEXT_INSET_PX : ITEM_ROW_PADDING_HORIZONTAL[resolvedIconDensity]) + (iconBoxSize ?? resolvedIconBoxSize) + resolvedIconMarginRight
+    // A list row (a collection rail) with a glyph: the title's edge is the row's own padding, the glyph box (a catalogue
+    // row's own mark box) and its gap.
+    const listBottomTextStart = bottomElementInset === 'text' && !isPageRow && !isMenuRow && (catalogGeometry ? icon != null || leftElement != null : icon != null && leftElement == null)
+        ? (bodyEdgeRow ? 0 : paneRow ? PANE_TEXT_INSET_PX : ITEM_ROW_PADDING_HORIZONTAL[resolvedIconDensity]) + treeStartPx
+            + (iconBoxSize ?? (catalogGeometry ? HAPPIER_COLLECTION_LIST_METRICS.catalogRow.markBox : resolvedIconBoxSize)) + resolvedIconMarginRight
         : null;
     const bottomTextInset = bottomElementInset === 'text' && isPageRow && (icon != null || leftElement != null || reservesLeadingColumn)
         // The page row's leading column and its gap (`pageLeadingColumnStyle`), the edge its title starts on.
-        ? pageLeadingColumnPx + pageLeadingGapPx
+        ? treeStartPx + (iconBoxSize ?? pageLeadingColumnPx) + pageLeadingGapPx
         : 0;
     const bottomPaddingLeft = menuBottomText
         ? MENU_ROW_SHAPE.paddingHorizontal + MENU_ROW_METRICS.iconBoxSizePx + MENU_ROW_METRICS.iconMarginRightPx
-        : listBottomTextStart ?? PAGE_LIST_METRICS.rowPaddingHorizontalPx + bottomTextInset;
-    const treeBelow = !bottomElement || (!treeGuide && !treeHasChildren) ? null : <View style={[TREE_LINES_STYLE, { left: PAGE_LIST_METRICS.rowPaddingHorizontalPx }]} pointerEvents="none">
+        : listBottomTextStart ?? rowEdgePx + bottomTextInset;
+    const treeBelow = !bottomElement || (!treeGuide && !treeHasChildren) ? null : <View style={[TREE_LINES_STYLE, { left: rowEdgePx }]} pointerEvents="none">
         {[...(treeGuide ? [...treeGuide.continues, !treeGuide.last] : []), treeHasChildren === true].map((runs, index) => runs
             ? <View key={index} style={[treeConnector.line, { top: 0, bottom: 0, width: treeConnector.stroke, left: index * treeStep + resolvedIconBoxSize / 2 }]} /> : null)}
     </View>;
-    const bottom = bottomElement ? <View style={[{ paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx, paddingLeft: bottomPaddingLeft, paddingBottom: PAGE_LIST_METRICS.rowPaddingVerticalPx }, disabledPartFade]}>{treeBelow}{bottomElement}</View> : null;
+    const bottom = bottomElement ? <View style={[{ paddingHorizontal: rowEdgePx, paddingLeft: bottomPaddingLeft, paddingBottom: PAGE_LIST_METRICS.rowPaddingVerticalPx }, disabledPartFade]}>{treeBelow}{bottomElement}</View> : null;
     // The row's own activation covers the row alone; its bottom content and divider follow it as siblings.
     const bottomBelowPressable = Boolean(bottom && bottomElementOutsidePressable && isInteractive);
     const treeIndentNode = React.useMemo(() => {
@@ -2784,6 +2791,7 @@ function ItemRow(props: ItemProps & Readonly<{
                             stackAccessory ? [styles.rightSectionStacked, pageOperation ? styles.rightSectionStackedOperation : null, containerPadding, styles.splitRightSectionStacked] : null,
                             // The same rule as the row's own right section: measured inline, not halved again.
                             !stackAccessory && (adaptiveAccessory || accessoryMaxWidth === 'row') ? styles.rightSectionField : null,
+                            stackAccessory ? null : firstLineBleedTrailingStyle,
                             isMenuRow && !stackAccessory ? MENU_ROW_TRAILING : null,
                             stackedLabelEdgeStyle,
                         ]}

@@ -18,6 +18,12 @@ import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { buildMachineContentRootUpgradePathV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
+import { encodePasswordCredentialFieldV1, PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1, ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
+import { installProductionPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, AccountSignInsListOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import { createPendingMachineContentRootState } from '@/dev/testkit/fixtures/pendingMachineContentRoot';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
@@ -30,18 +36,21 @@ import { authRoutes } from '../../../../server/sources/app/api/routes/auth/authR
 import { featuresRoutes } from '../../../../server/sources/app/api/routes/features/featuresRoutes';
 import { accountRoutes } from '../../../../server/sources/app/api/routes/account/accountRoutes';
 import { machinesRoutes } from '../../../../server/sources/app/api/routes/machines/machinesRoutes';
+import { sessionPendingRoutes } from '../../../../server/sources/app/api/routes/session/pendingRoutes';
+import { sessionRoutes } from '../../../../server/sources/app/api/routes/session/sessionRoutes';
 import { registerTeamRoutes } from '../../../../server/sources/app/teams/registerTeamRoutes';
 import { homeDomainActionPathForMethod } from '../../../../server/sources/app/api/routes/actions/homeDomainActionRoute';
 import { createInferredTailscaleAddress } from '../../../../server/sources/testkit/inferredTailscaleAddress';
 import { createAuthenticatedTestApp } from '../../../../server/sources/app/api/testkit/sqliteFastify';
 import type { Fastify as HomeApp } from '../../../../server/sources/app/api/types';
 import { db as homeDb } from '../../../../server/sources/storage/db';
+import { hashPasswordMaterial } from '../../../../server/sources/app/auth/password/passwordMaterialVerifier';
 import { fetchAccountEncryptionCurrentnessFromServer } from '../../../../cli/src/api/client/accountEncryptionCurrentness';
 import { encodeBase64 as encodeCliBase64, encryptLegacy } from '../../../../cli/src/api/encryption';
 import { configuration as cliConfiguration } from '../../../../cli/src/configuration';
 import { upgradeOwnMachineContentRoot } from '../../../../cli/src/daemon/identity/upgradeMachineContentRoot';
 import { withConfiguredDaemonTestHome } from '../../../../cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
-import { readStoredCredentials, saveHttpHomeIdentityId } from '../../../../cli/src/persistence';
+import { readStoredCredentials, saveHttpHomeIdentityId, writeCredentialsDataKey } from '../../../../cli/src/persistence';
 
 installTokenStorageWebPlatformMocks();
 const { renderScreen } = await import('@/dev/testkit');
@@ -76,6 +85,8 @@ const { fetchAccountEncryptionCurrentness } =
   await import('@/sync/api/account/apiAccountEncryptionMode');
 const { captureLazyActionAccountContext } =
   await import('@/sync/ops/actions/actionAccountContext');
+const { deliverSessionMessageToAccountPending } = await import('@/sync/ops/actions/sessionMessageDelivery');
+const { captureHomeCredentialReadSuccessor } = await import('@/sync/runtime/orchestration/homeAccountChange');
 
 type StoredCredentials = Awaited<
   ReturnType<typeof TokenStorage.getCredentialsForServerUrl>
@@ -127,6 +138,8 @@ beforeAll(async () => {
   accountRoutes(app);
   registerTeamRoutes(app, process.env);
   machinesRoutes(app);
+  sessionRoutes(app);
+  sessionPendingRoutes(app);
   listeningUrl = await app.listen({ host: '127.0.0.1', port: 0 });
   // The exact released 0.2 signer shape: `createToken(accountId)` without a provenance marker.
   releasedTokenGenerator = await privacyKit.createPersistentTokenGenerator({
@@ -367,7 +380,7 @@ async function captureMachineRead(homeId: string, accountId: string, credentials
   return context;
 }
 
-it('renews an unenrolled Account without replacing its sign-in', async () => {
+it.each(['on', 'off'] as const)('renews an unenrolled Account without replacing its sign-in with key sign-in %s', async (keySignIn) => {
   const home = await focusHome();
   const secret = new Uint8Array(32).fill(44);
   const target = { serverId: home.id, serverIdentityId: homeIdentity };
@@ -377,6 +390,8 @@ it('renews an unenrolled Account without replacing its sign-in', async () => {
   const credentials = { token: current.token, secret: encodeBase64(secret, 'base64url') };
   expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, { serverId: home.id }, credentials)).toBe(true);
   const held = await captureMachineRead(home.id, parseToken(current.token), credentials);
+  if (keySignIn === 'off') database.resetEnv({ HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '0' });
+  const readSuccessor = captureHomeCredentialReadSuccessor(home.id);
   requests.length = 0;
   const renewed = await refreshStoredCredentialsForServer({ ...target, serverUrl: homeUrl, credentials, force: true });
   expect(authPaths()).toEqual(classicalExchange);
@@ -389,9 +404,63 @@ it('renews an unenrolled Account without replacing its sign-in', async () => {
   if (!reopened) throw new Error('Expected the renewed sign-in in storage');
   expect(reopened.token === renewed.token).toBe(true);
   expect(await ordinaryHomeStatus(home.id, reopened)).toBe(200);
+  expect(readSuccessor(), 'a renewal keeps the Account signed in').toMatchObject({ credentials: { token: renewed.token }, accountLeft: false });
   expect(held.isCurrent(), 'the real renewal should preserve the admitted Machine read').toBe(true);
   await TokenStorage.removeCredentialsForServerUrl(homeUrl, { serverId: home.id });
   expect(held.isCurrent(), 'sign-out must retire the admitted Machine read').toBe(false);
+}, integrationTimeout);
+
+it('renews an encrypted password sign-in on a Home with key sign-in off', async () => {
+  const home = await focusHome();
+  const { accountId, secret } = await seedReleasedAccount(home.id);
+  const email = 'password-renewal@example.test';
+  const password = 'a fixture password for the Home';
+  const { derivePasswordKeys, sealPasswordEnvelope } = await import('@/auth/password/passwordEnvelope');
+  const { loginEmailPassword } = await import('@/auth/password/loginEmailPassword');
+  await installProductionPasswordKdfWorkerBoundary();
+  try {
+    const kdf = { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: encodePasswordCredentialFieldV1(nacl.randomBytes(16)) };
+    const { authKey, wrapKey } = await derivePasswordKeys(password, kdf);
+    const envelope = await sealPasswordEnvelope({ secret, wrapKey, kdf, nonce: nacl.randomBytes(12) });
+    await homeDb.accountIdentity.create({ data: { accountId, provider: 'email', providerUserId: email, profile: {} } });
+    await homeDb.accountPasswordCredential.create({ data: { accountId, credential: {
+      v: 1, kind: 'e2ee_password_envelope', envelope, authVerifier: { v: 1, hash: await hashPasswordMaterial(authKey) },
+    } } });
+    database.resetEnv({
+      HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: '1',
+      HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '0',
+    });
+    const target = { serverId: home.id, serverIdentityId: homeIdentity, endpointUrl: homeUrl,
+      canonicalServerUrl: homeUrl, addressAnchorUrl: homeUrl };
+    const credentials = await loginEmailPassword({ target, email, password });
+    const before = parseTokenPayload(credentials.token);
+    expect(typeof before.sid).toBe('string');
+    expect(readLegacy(credentials.token)?.provenance).toMatchObject({
+      evidence: [{ kind: 'home_method', methodId: 'email_password' }],
+    });
+    expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, { serverId: home.id }, credentials)).toBe(true);
+    await restoreConnectionToActiveServer(credentials);
+    const renewable = await vi.waitFor(async () => {
+      const current = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id });
+      expect(current?.refreshCredential).toBeDefined();
+      return current!;
+    });
+    const renewed = await refreshStoredCredentialsForServer({
+      serverUrl: homeUrl, serverId: home.id, credentials: renewable, force: true,
+    });
+    expect(renewed).toMatchObject({ secret: encodeBase64(secret, 'base64url') });
+    expect(renewed?.refreshCredential).not.toBe(renewable.refreshCredential);
+    expect(parseTokenPayload(renewed!.token).sid).toBe(before.sid);
+    expect(readLegacy(renewed!.token)?.provenance).toMatchObject({
+      evidence: [{ kind: 'home_method', methodId: 'email_password' }],
+    });
+    expect(await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id })).toEqual(renewed);
+    expect(await ordinaryHomeStatus(home.id, renewed!)).toBe(200);
+    expect(requests).toContainEqual({ path: ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1, status: 200 });
+    expect(requests).toContainEqual({ path: ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1, status: 200 });
+  } finally {
+    vi.unstubAllGlobals();
+  }
 }, integrationTimeout);
 
 describe('one-time exchange of a released 0.2 Home credential (real Home routes)', () => {
@@ -710,8 +779,8 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
       { offersNoChallenge: true },
     ],
     [
-      'a Home that disables key-challenge sign-in',
-      { env: { HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '0' } },
+      'an older Home that disables key-challenge sign-in',
+      { env: { HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '0' }, offersNoChallenge: true },
     ],
     [
       'a Home that requires another sign-in method',
@@ -724,7 +793,8 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
     async (_label, failure) => {
       const home = await focusHome();
       const released = await seedReleasedAccount(home.id);
-      if ('env' in failure)
+      if ('env' in failure && 'offersNoChallenge' in failure) database.resetEnv(failure.env);
+      else if ('env' in failure)
         intercept = (path) => {
           // A login policy change after the Home admitted the App can still refuse the new sign-in.
           if (path === '/v1/auth/challenge') database.resetEnv(failure.env);
@@ -767,6 +837,7 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
         ),
       ).toBe(false);
       expect(await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id })).toEqual(released.credentials);
+      if ('offersNoChallenge' in failure) expect(authPaths()).toEqual([]);
 
       // The retained 0.2 credential still serves ordinary Home routes.
       database.resetEnv();
@@ -854,6 +925,7 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
     async () => {
       const home = await focusHome();
       const released = await seedReleasedAccount(home.id);
+      const movedReleased = await seedReleasedAccount(home.id);
       // Account key mismatch: the stored 0.2 bearer names one Account, the stored key proves another.
       const mismatchedKey = {
         token: released.credentials.token,
@@ -881,7 +953,6 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
       ).toEqual([]);
 
       // Home identity mismatch: this address now answers as another Home than the saved profile names.
-      const movedReleased = await seedReleasedAccount(home.id);
       const moved = await focusHome('srv_legacy_exchange_previous_identity', movedUrl);
       expect(await TokenStorage.setCredentialsForServerUrl(movedUrl, { serverId: moved.id },
         movedReleased.credentials)).toBe(true);
@@ -1156,15 +1227,45 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
     integrationTimeout,
   );
 
+  it.each(['missing', 'expired'] as const)('sends no key challenge or proof with a %s sign-in when key login is disabled', async (signIn) => {
+    const home = await focusHome();
+    const released = await seedReleasedAccount(home.id);
+    const credentials = { ...released.credentials, token: released.currentToken };
+    if (signIn === 'expired') {
+      await TokenStorage.setCredentialsForServerUrl(homeUrl, { serverId: home.id }, credentials);
+      await admitStoredCredential();
+    } else {
+      await TokenStorage.removeCredentialsForServerUrl(homeUrl, { serverId: home.id });
+    }
+    database.resetEnv({ HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '0' });
+    if (signIn === 'expired') {
+      const expiration = parseTokenPayload(credentials.token).exp;
+      if (typeof expiration !== 'number') throw new Error('Expected an expiring sign-in');
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date((expiration + 60) * 1000));
+    }
+    try {
+      await expect(authGetTokenAtEndpoint({
+        endpointUrl: homeUrl, serverId: home.id, serverIdentityId: homeIdentity,
+        expectedAccountId: released.accountId, requireExistingAccount: true, secret: released.secret,
+        ...(signIn === 'expired' ? { replacesBearer: credentials.token } : {}),
+      })).rejects.toMatchObject({ code: 'key-sign-in-unavailable' });
+      expect(authPaths()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  }, integrationTimeout);
+
   describe('a message sent while the App still holds the 0.2 sign-in', () => {
     /** The Home with one ready computer. `held` keeps the exchange open; `sent` names the sign-in each send went out with. */
-    async function prepareFirstMessage(answerChallenge: () => Promise<Response | null>) {
+    async function prepareFirstMessage(answerChallenge: () => Promise<Response | null>, queueOffline = false) {
       const home = await focusHome();
       const released = await seedReleasedAccount(home.id);
+      const installationPublicKey = nacl.sign.keyPair().publicKey;
       const machine = {
-        ...createPlainMachineRowFixture({ id: 'machine-1', accountId: released.accountId }),
+        ...createPlainMachineRowFixture({ id: queueOffline ? randomUUID() : 'machine-1', accountId: released.accountId }),
         installationId: 'installation-1',
-        installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey, 'base64url'),
+        installationPublicKey: encodeBase64(installationPublicKey, 'base64url'),
         access: { custodian: { accountId: released.accountId, displayName: 'Owner' }, role: 'manage' as const,
           resourceMode: 'e2ee' as const, accessState: 'ready' as const },
       };
@@ -1174,19 +1275,44 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
         if (path === '/v1/machines/read-batch') {
           return await createMachineReadBatchResponseFixture(JSON.parse(String(init?.body)), id => id === machine.id ? machine : null);
         }
-        if (path === '/v1/actions/session.message.send/execution-authorization') {
+        if (path === `/v1/actions/${SESSION_MESSAGE_SEND_ACTION_ID_V1}/execution-authorization`) {
           sent.push(new Headers(init?.headers).get('authorization'));
-          return Response.json({ error: 'machine_offline' }, { status: 409 });
+          return Response.json({ error: 'invalid_request', code: 'target_unavailable',
+            diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } }, { status: 409 });
         }
         return null;
       };
+      const sessionId = queueOffline ? randomUUID() : 'session-1';
+      if (queueOffline) {
+        await homeDb.machine.create({ data: {
+          id: machine.id, accountId: released.accountId, active: false, metadata: 'offline',
+          installationId: machine.installationId, installationPublicKey,
+          operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } },
+          operationProtocolCapabilitiesRevision: 1,
+        } });
+        await homeDb.session.create({ data: {
+          id: sessionId, accountId: released.accountId, tag: randomUUID(), active: true,
+          metadata: encodeCliBase64(encryptLegacy({ machineId: machine.id, path: '/project' }, released.secret)),
+          runtimeMachineTarget: { homeId: homeIdentity, accountId: released.accountId, sessionId,
+            machineId: machine.id, installationId: machine.installationId },
+        } });
+        await homeDb.accessKey.create({ data: {
+          accountId: released.accountId, sessionId, machineId: machine.id, data: 'opaque',
+        } });
+      }
       const send = async (signal?: AbortSignal) => {
         const account = await captureLazyActionAccountContext(home.id);
         try {
-          return await executeOriginalAccountMachineAction({
-            account, actionId: 'session.message.send', requestId: 'first-message', machineId: machine.id,
-            sessionTarget: { kind: 'session', sessionId: 'session-1' },
-            input: { sessionId: 'session-1', message: 'hello' }, authority: 'present_user', ...(signal ? { signal } : {}),
+          const execution = await executeOriginalAccountMachineAction({
+            account, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, requestId: 'first-message', machineId: machine.id,
+            sessionTarget: { kind: 'session', sessionId },
+            input: { sessionId, message: 'hello' }, authority: 'present_user', ...(signal ? { signal } : {}),
+          });
+          if (!queueOffline || execution.ok || execution.errorCode !== 'target_unavailable') return execution;
+          return await deliverSessionMessageToAccountPending({
+            sessionId, serverId: home.id, message: 'hello', localId: 'first-message',
+            authoredInput: { sessionId, message: 'hello' }, requestedAction: { v: 1, kind: 'enqueue' },
+            context: { surface: 'ui', authority: 'present_user' }, signal,
           });
         } finally { account.dispose(); }
       };
@@ -1194,14 +1320,14 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
         const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id });
         return stored && { bearer: `Bearer ${stored.token}`, renewed: stored.token !== released.credentials.token };
       };
-      await admitStoredCredential();
-      return { home, released, sent, send, readBearer };
+      return { home, released, sent, send, readBearer, sessionId };
     }
     const waitForSend = () => vi.waitFor(() => expect(requests.map(row => row.path)).toContain('/v1/machines/read-batch'));
 
     it('goes out with the new sign-in once the running exchange finishes', async () => {
       const held = Promise.withResolvers<null>();
       const { home, released, sent, send, readBearer } = await prepareFirstMessage(() => held.promise);
+      await admitStoredCredential();
       const exchange = exchangeLegacyHomeCredentialOnce({ serverUrl: homeUrl, serverId: home.id }, released.credentials);
       const sending = send();
       await waitForSend();
@@ -1213,9 +1339,49 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
       expect(sent, JSON.stringify(result)).toEqual([stored!.bearer]);
     }, integrationTimeout);
 
+    it('sends with the renewed sign-in and delivers the waiting computer its key with key login disabled', async () => {
+      const { home, released, sent, send, readBearer, sessionId } = await prepareFirstMessage(async () => null, true);
+      const machineId = randomUUID();
+      const installation = nacl.sign.keyPair();
+      const identity = { version: 1 as const, installationId: randomUUID(), createdAt: 1,
+        publicKey: encodeBase64(installation.publicKey, 'base64url'), privateKey: encodeBase64(installation.secretKey, 'base64url') };
+      await homeDb.machine.create({ data: { id: machineId, accountId: released.accountId, active: false, metadata: 'predecessor',
+        installationKeyIsPredecessor: true, installationId: identity.installationId, installationPublicKey: installation.publicKey } });
+      await enrollFromAnotherDevice(home.id, released);
+      database.resetEnv({ HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '0' });
+      await withConfiguredDaemonTestHome({ prefix: 'key-login-off-cli-', machineId,
+        env: { HAPPIER_SERVER_URL: listeningUrl, HAPPIER_WEBAPP_URL: listeningUrl } }, async () => {
+        const { activeServerId, installationIdentityFile } = cliConfiguration;
+        const token = await releasedTokenGenerator.new({ user: released.accountId, extras: { session: randomUUID() } });
+        const machineKey = deriveAccountMachineKeyFromRecoverySecret(released.secret);
+        await writeCredentialsDataKey({ token, machineKey, publicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey });
+        await writeFile(installationIdentityFile, JSON.stringify(identity), { mode: 0o600 });
+        const credentials = (await readStoredCredentials())!;
+        const upgrade = () => upgradeOwnMachineContentRoot({ credentials, serverId: activeServerId, serverHttpBaseUrl: listeningUrl,
+          homeId: homeIdentity, installation: { machineId, identity }, signal: new AbortController().signal });
+        const phase = async () => (await homeDb.machine.findUniqueOrThrow({ where: { id: machineId } })).contentRootUpgradeV1;
+        await expect(upgrade()).resolves.toBe(false);
+        expect(await phase()).toMatchObject({ phase: 'pending' });
+        await admitStoredCredential();
+        const result = await send();
+        const stored = await readBearer();
+        expect(stored?.renewed, JSON.stringify({ result, requests })).toBe(true);
+        expect(sent.map(token => token === stored?.bearer)).toEqual([true]);
+        expect(result).toMatchObject({ status: 'accepted', localId: 'first-message' });
+        await expect(homeDb.sessionPendingMessage.findUnique({
+          where: { sessionId_localId: { sessionId, localId: 'first-message' } }, select: { status: true },
+        })).resolves.toEqual({ status: 'queued' });
+        await vi.waitFor(async () => expect(await phase()).toMatchObject({ phase: 'delivered' }), { timeout: integrationTimeout });
+        await upgrade();
+        const upgraded = (await readStoredCredentials())?.encryption;
+        expect(upgraded?.type === 'dataKey' && upgraded.contentRoot).toEqual(deriveAccountContentRootV2(released.secret));
+      });
+    }, integrationTimeout);
+
     it('is refused when the exchange fails, and the next one tries the exchange again', async () => {
       let answer: Response | null = Response.json({ error: 'unavailable' }, { status: 503 });
       const { sent, send, readBearer } = await prepareFirstMessage(async () => answer);
+      await admitStoredCredential();
       // Nothing is sent with the 0.2 sign-in.
       await expect(send()).resolves.toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
       expect(sent).toEqual([]);
@@ -1229,6 +1395,7 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
     it('can send again in the same App after a failed credential save', async () => {
       const held = Promise.withResolvers<null>();
       const { released, sent, send, readBearer } = await prepareFirstMessage(() => held.promise);
+      await admitStoredCredential();
       const deviceStorage = storage;
       if (!deviceStorage) throw new Error('Missing device storage fixture');
       const primary = [...deviceStorage.store].find(([key, value]) =>
@@ -1263,6 +1430,7 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
     it.each(['Cancel', 'signing out'] as const)('stops waiting on %s, whatever the exchange does', async (end) => {
       const held = Promise.withResolvers<null>();
       const { home, sent, send } = await prepareFirstMessage(() => held.promise);
+      await admitStoredCredential();
       const cancel = new AbortController();
       const outcome = send(cancel.signal).then(() => 'answered', () => 'ended');
       try {

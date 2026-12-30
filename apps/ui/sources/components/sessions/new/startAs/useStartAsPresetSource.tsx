@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { getProfileDefaultBackendTarget } from '@happier-dev/protocol/profiles/profileCompatibility';
 
 import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
 import { useProfilesListModel } from '@/components/profiles/useProfilesListModel';
@@ -23,6 +25,11 @@ export type StartAsPresetSourceParams = Readonly<{
   profileEnabledById?: ProfileEnabledById;
   machineId: string | null;
   serverId?: string | null;
+  catalog?: Readonly<{
+    status: 'loading' | 'ready' | 'partial' | 'unavailable';
+    hasCompleteData: boolean;
+    retry: () => void;
+  }>;
   /** The Preset a new Session starts as when nothing is chosen ("Code"): it carries the "Default" tag. */
   defaultPresetId: string;
   /** Why a Preset cannot start here (a missing secret, an Agent this Machine lacks); null when it can. */
@@ -57,6 +64,7 @@ export function useStartAsPresetSource(
   });
   const { describeProfile, describeProfileFacts, groups } = model;
   const { defaultPresetId, describeNote, describeTeam, describeUnavailable, onEditPreset } = params;
+  const { hasCompleteData = true, status, retry } = params.catalog ?? {};
   return React.useMemo((): StartAsPresetSource => {
     const profileById = new Map<string, AIBackendProfile>();
     const profiles = [
@@ -71,18 +79,21 @@ export function useStartAsPresetSource(
       const isDefault = profile.id === defaultPresetId;
       const reason = describeUnavailable?.(profile) ?? null;
       const tag = isDefault ? t('newSession.startAs.default') : describeTeam?.(profile);
+      const target = getProfileDefaultBackendTarget(profile);
+      const targetPermission = target ? profile.defaultPermissionModeByTargetKey?.[buildBackendTargetKeyV2(target)] : undefined;
+      const permission = targetPermission ?? profile.defaultPermissionMode;
       const sets: StartAsFact[] = [
         {
           id: 'agent',
           label: t('newSession.startAs.agent'),
           value: describeProfileFacts(profile),
         },
-        ...(profile.defaultPermissionMode
+        ...(permission
           ? [
               {
                 id: 'permission',
                 label: t('newSession.startAs.permission'),
-                value: getPermissionModeLabel(profile.defaultPermissionMode),
+                value: getPermissionModeLabel(permission),
               },
             ]
           : []),
@@ -114,12 +125,16 @@ export function useStartAsPresetSource(
               ],
           setsFactIds: isDefault ? [] : sets.map((fact) => fact.id),
         },
-        ...(onEditPreset && !profile.isBuiltIn
+        // The variables a Preset sets are read on its own page, for Happier's own Presets too.
+        ...(onEditPreset && (!profile.isBuiltIn || profile.environmentVariables.length > 0)
           ? { onEdit: () => onEditPreset(profile) }
           : {}),
       };
     });
-    return { source: { status: 'ready', rows }, profileById };
+    const source: StartAsSource = !retry || (status === 'ready' && hasCompleteData) ? { status: 'ready', rows }
+      : status === 'loading' ? { status: 'loading', rows }
+      : { status: 'failed', rows, message: t('common.unavailable'), retry };
+    return { source, profileById };
   }, [
     defaultPresetId,
     describeNote,
@@ -128,7 +143,10 @@ export function useStartAsPresetSource(
     describeTeam,
     describeUnavailable,
     groups,
+    hasCompleteData,
     onEditPreset,
+    retry,
+    status,
     theme.colors.text.secondary,
   ]);
 }

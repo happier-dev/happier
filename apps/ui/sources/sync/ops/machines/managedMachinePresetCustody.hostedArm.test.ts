@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AutomationScheduleTriggerInputSchema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { writeAgentConnectedAccountPurposeDefault } from '@happier-dev/protocol/account/settings/connected-services';
@@ -23,6 +25,7 @@ import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/t
 import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { createOwnMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 
 const harness = createHomeGovernanceHarness();
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -81,6 +84,10 @@ describe('Hosted Workflow arming through managed preset custody', () => {
         if (!verified || !currentness.contentKeyFingerprint) throw new Error('Expected the Account recipient fixture');
 
         const sourceKey = new Uint8Array(32).fill(21);
+        const sourceMachineId = 'source-workstation';
+        const sourceRow = await createOwnMachineRowFixture({ homeId, accountId,
+            contentRoot: deriveAccountContentRootV2(recoverySecret), machineId: sourceMachineId, fill: 28 });
+        harness.answer(serverId, `/v1/machines/${sourceMachineId}`, { body: { machine: sourceRow } });
         const resourceId = 'c123456789abcdefghijklmn';
         const resourceRevision = 3;
         const ref = { service: { pluginId: 'happier.machine.e2b', localId: 'e2b-account' }, accountId: 'selected-login' };
@@ -90,6 +97,7 @@ describe('Hosted Workflow arming through managed preset custody', () => {
         // What the preset editor saves with "Allow cloud runs" on.
         const { privateContent: content } = machinePresetEditDraftContent({ name: 'Scoped preset',
             setup: { scripts: [{ body: 'echo ready', affects: 'none' }] },
+            projectFiles: { kind: 'copy_once' },
             creation: { launch: { provider: { pluginId: ref.service.pluginId, localId: 'e2b' }, schemaVersion: 1, name: 'Scoped hosted sandbox', choices: {} } },
             hostedProviderSecretRef: { resourceId, resourceRevision } });
         const contentForBroker = { v: 1 as const, name: 'Broker preset', funding: { kind: 'home' as const, size: 'small' as const } };
@@ -166,7 +174,11 @@ describe('Hosted Workflow arming through managed preset custody', () => {
                                     input: [], result: { kind: 'text' as const } }],
                                 defaults: { agentTarget: { kind: 'agent' as const, identity: agent } },
                             },
-                            workspace: { directory: '/workspace/project' },
+                            workspace: { directory: '/workspace/project', sessionPlacement: {
+                                kind: 'preset' as const, homeId, presetId,
+                                projectFiles: { kind: 'copy_once' as const },
+                                projectFilesSource: { target: { serverId: homeId, machineId: sourceMachineId }, directory: '/source/project' },
+                            } },
                             executionTarget: { kind: 'session' as const },
                         },
                     },
@@ -204,9 +216,9 @@ describe('Hosted Workflow arming through managed preset custody', () => {
                     broker: { brokerId: 'private-broker', keyId: 'test-key', publicKey: binding.xWingDraft11Pk },
                     home: { v: 1 as const, homeServerIdentityId: homeId, canonicalServerUrl: 'https://hosted-preset-arm.example',
                         revision: 1, endpoints: [{ kind: 'https' as const, url: 'https://hosted-preset-arm.example' }] },
-                    triggerId: 'trigger-for-terms',
-                    trigger: { kind: 'schedule' as const, enabled: true, schedule: { kind: 'interval' as const,
-                        everyMs: 900_000, scheduleExpr: null, timezone: null } },
+                    triggerId: AutomationTriggerIdSchema.parse('trigger-for-terms'),
+                    trigger: AutomationScheduleTriggerInputSchema.parse({ kind: 'schedule', enabled: true, schedule: {
+                        kind: 'interval', everyMs: 900_000, scheduleExpr: null, timezone: null } }),
                     withdrawalPublicKey: binding.mlDsa65Pk,
                 } },
             };
@@ -243,12 +255,18 @@ describe('Hosted Workflow arming through managed preset custody', () => {
             const grant = await custody.prepareHostedWorkflowAutomationArmV1(input);
             expect(prepareArm).toHaveBeenCalledOnce();
             if (!grant || grant.issuerMode !== 'hosted_escrow') throw new Error('Expected the hosted Workflow arm');
-            const { scopedPreset, hostedWakeCredential } = ArmedWorkflowRunMaterialV1Schema.parse(grant.hostedMaterial);
+            const { definition, scopedPreset, hostedWakeCredential, launchFacts } = ArmedWorkflowRunMaterialV1Schema.parse(grant.hostedMaterial);
+            expect(definition.workspace?.sessionPlacement).toEqual(input.material.definition.content.workspace?.sessionPlacement);
             expect(scopedPreset).toMatchObject({ homeId, id: presetId, revision: 4, setupRevision: 2, content });
             if (!scopedPreset?.copyDataKey) throw new Error('Expected the scoped preset data key');
             expect(decodeBase64(scopedPreset.copyDataKey)).toHaveLength(32);
             expect(scopedPreset.copyDataKey).not.toBe(encodeBase64(sourceKey));
             expect(hostedWakeCredential).toEqual({ ref, credentialRevision, token });
+            expect(launchFacts.projectFilesCopySourceRecipient).toEqual({
+                machineId: sourceMachineId, installationId: sourceRow.installationId,
+                installationPublicKey: encodeBase64(decodeBase64(sourceRow.installationPublicKey!, 'base64'), 'base64url'),
+                installationXWingPublicKey: sourceRow.installationXWingPublicKey,
+            });
             expect(grant.resources).toEqual([
                 { kind: 'savedSecret', ownerAccountId: accountId, resourceId, resourceRevision },
                 { kind: 'connectedService', ownerAccountId: accountId, ref, credentialRevision },

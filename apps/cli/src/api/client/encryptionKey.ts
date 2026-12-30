@@ -17,6 +17,9 @@ export type EncryptionContext = {
 
 export class AccountEncryptionMaterialUnavailableError extends Error {
   readonly code = 'encryption_material_unavailable' as const;
+  readonly ok = false;
+  readonly errorCode = this.code;
+  get error(): string { return this.message; }
 
   constructor() {
     super('Account encryption material is unavailable');

@@ -39,6 +39,7 @@ export function projectVoiceAttemptPresentation(input: Readonly<{
     control: VoiceAttemptControl;
     attemptId: string | null;
     ended: boolean;
+    runningElsewhere?: boolean;
     errorCode?: string | null;
     errorMessage?: string | null;
     errorProviderMessage?: string;
@@ -47,6 +48,7 @@ export function projectVoiceAttemptPresentation(input: Readonly<{
     errorFailureCause?: VoiceRuntimeFailureCause;
     errorConnectedServiceDiagnostic?: ConnectedServiceUxDiagnosticV1;
     recoveryAction: VoiceMachineRecoveryAction | null;
+    recoveryReason?: string | null;
     recoveryContext: VoiceAttemptRecoveryContext;
     serviceTitle: string;
     agentTitle: string | null;
@@ -56,7 +58,7 @@ export function projectVoiceAttemptPresentation(input: Readonly<{
 }>): VoiceAttemptPresentation {
     const { control, recoveryAction, recoveryContext, agentTitle, agentMachineLabel } = input;
     const microphone = recoveryContext.microphone;
-    const recovery = resolveVoiceSurfaceRecovery(recoveryAction, input.errorMessage);
+    const recovery = resolveVoiceSurfaceRecovery(recoveryAction, input.recoveryReason ?? input.errorMessage);
     const connectedService = resolveConnectedServiceUxDiagnosticPresentation(input.errorConnectedServiceDiagnostic);
     const provider = !microphone && input.errorProviderError ? presentProviderError(input.errorProviderError) : null;
     const providerRecovery = !microphone && input.errorProviderError ? presentProviderRecoveryAction(input.errorProviderError, {
@@ -87,7 +89,8 @@ export function projectVoiceAttemptPresentation(input: Readonly<{
     const turnMessage = presentExecutionRunTurnFailure(sessionCause);
     const providerMessage = turnMessage ? redactVoicePathLikeString(turnMessage) : input.errorProviderMessage;
     const homeUnreachable = isVoiceAttemptHomeUnreachable(input);
-    const failureMessage = microphone
+    const failureMessage = input.runningElsewhere ? t('settingsVoice.local.machineErrors.voice_in_use')
+        : microphone
         ? [t('settingsVoice.local.machineErrors.mic_permission_denied'), t(microphone.detailKey)].join(' ')
         : provider ? t(provider.descriptionKey) : connectedService ? t(connectedService.bodyKey)
         : failureKind && presentationReason === 'machine_offline'
@@ -108,7 +111,8 @@ export function projectVoiceAttemptPresentation(input: Readonly<{
         : actionCause?.phase === 'requester.custody_seal' && actionCause.errorCode
             ? t('errors.errorWithCode', { message: t('errors.voiceSessionFailed'), code: actionCause.errorCode })
         : translateVoiceReadiness(resolveVoiceMachineErrorTranslationKey(failureKind, presentationReason ?? undefined), { service: input.serviceTitle }));
-    const failureTitle = microphone ? t('voiceAssistant.microphoneBlocked')
+    const failureTitle = input.runningElsewhere ? t('voice.readiness.short.voiceInUse')
+        : microphone ? t('voiceAssistant.microphoneBlocked')
         : provider ? t(provider.titleKey)
         : failureKind === 'provider_error' && input.errorMessage?.toLowerCase() === 'usage_limit'
             ? translateVoiceReadiness(resolveVoiceMachineErrorTranslationKey(failureKind, input.errorMessage), { service: input.serviceTitle })
@@ -119,7 +123,7 @@ export function projectVoiceAttemptPresentation(input: Readonly<{
             ? t('voice.readiness.short.audioBlocked')
         : failureKind === 'provider_error' && input.errorMessage === 'too_many_sessions' ? t('voice.readiness.short.voiceInUse')
         : failureKind === 'provider_error' && input.errorMessage === 'voice_tts_provider_payment_required' ? t('voice.readiness.short.outOfCredit')
-        // Its Home ended the call, for instance because the person moved it to another device.
+        // The Home ended the call and no running call elsewhere is visible to this surface.
         : failureKind === 'provider_error' && input.errorMessage === 'voice_lease_expired' ? t('voicePresence.ended')
         : failureKind === 'provider_error' && statusPresentation.labelKey === 'voiceAssistant.connectionError'
             ? t(statusPresentation.labelKey) : null;

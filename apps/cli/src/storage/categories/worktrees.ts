@@ -30,7 +30,7 @@ function adapter(raw: unknown, deps: StorageCategoryCatalogDeps): StorageCategor
     if (!owner) throw new StorageCategoryAdapterError('owner_unavailable');
     return {
         ownerData: data, restorable: data.retentionSupported, requiresIdle: true,
-        async retire({ payloadPath, beforeEffect, removalContext }) {
+        async retire({ payloadPath, beforeEffect, removalContext, completingPreparedMove }) {
             if (!data.retentionSupported) throw new StorageCategoryAdapterError('restore_unsupported');
             const sourceIdentity = await readStoragePathIdentity(data.worktreePath).catch((error: unknown) => {
                 if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
@@ -38,6 +38,7 @@ function adapter(raw: unknown, deps: StorageCategoryCatalogDeps): StorageCategor
             });
             const removal = await owner.retire({ repositoryRoot: data.repositoryRoot, worktreePath: data.worktreePath, removalContext,
                 targetPath: payloadPath, retentionKind: data.retentionKind, entryId: basename(dirname(payloadPath)),
+                ...(completingPreparedMove ? { completingPreparedMove } : {}),
                 beforeEffect: async () => { await beforeEffect?.(); if (data.referenceOwnerData !== undefined) {
                     if (!deps.checkoutReferences) throw new StorageCategoryAdapterError('owner_unavailable');
                     if (sourceIdentity) await deps.checkoutReferences.assertCurrent(data.referenceOwnerData);
@@ -117,6 +118,7 @@ export async function readStorageWorktreeItems(context: WorktreeContext): Promis
         const paths = [...new Set([...registered.keys(), ...(await Promise.all(roots(context)
             .map(root => directoriesAtDepth(root, 1, unavailableDirectory(context, 'worktrees'), context.discoveryPaths)))).flat()])]
             .filter(path => !context.deps.trashRoots?.().some(root => contains(root, path)));
+        const prepareReferences = context.deps.checkoutReferences?.beginPreparation();
         const result: StorageCategoryItem[] = await Promise.all(paths.map(async path => {
             const worktree = await resolveWorktree(path, context);
             const projectIds = [...new Set(context.projects.filter(project => worktree
@@ -136,13 +138,14 @@ export async function readStorageWorktreeItems(context: WorktreeContext): Promis
                 scm: worktree.facts, draft, pullRequest: worktree.pullRequestState === 'open' ? 'open'
                     : worktree.pullRequestState === undefined ? 'unknown' : 'none' });
             const retirementKind = worktree.retentionKind ?? (worktree.isMain ? 'main' as const : undefined);
+            const trashAvailable = worktree.retentionSupported === true && (retirementKind !== undefined || worktree.facts?.hasSubmodules === false);
             const loses = worktree.isMain ? mainLosses(worktree) : undefined;
             let references: Awaited<ReturnType<NonNullable<StorageCategoryCatalogDeps['checkoutReferences']>['prepare']>> | undefined;
-            let limitation: StorageReasonV1 | undefined = worktree.isMain && !context.deps.checkoutReferences
+            let limitation: StorageReasonV1 | undefined = worktree.isMain && !prepareReferences
                 ? { code: 'unsupported', detail: { cause: 'checkout_reference_owner_unavailable', owner: 'scm', path: worktree.repositoryRoot } }
                 : undefined;
-            if (worktree.isMain && loses && context.deps.checkoutReferences) {
-                try { references = await context.deps.checkoutReferences.prepare({ rootPath: worktree.repositoryRoot,
+            if (worktree.isMain && loses && prepareReferences) {
+                try { references = await prepareReferences({ rootPath: worktree.repositoryRoot,
                     dependentWorktreePaths: worktree.facts?.retention?.losses?.dependentWorktrees }); }
                 catch (error) {
                     const code = (error as { code?: unknown } | null)?.code;
@@ -157,6 +160,7 @@ export async function readStorageWorktreeItems(context: WorktreeContext): Promis
                 ...(worktree.facts?.lastActivityAt !== undefined ? { lastUsedAt: worktree.facts.lastActivityAt } : {}),
                 evidence: [retirementKind === 'orphan' ? 'scm_orphan_back_reference' : 'scm_registered_worktree'] }),
                 ...(loses ? { loses } : {}), projectIds, repositoryRoot: worktree.repositoryRoot, fingerprintRequired: true,
+                ...(!trashAvailable ? { trashAvailable } : {}),
                 ...(limitation ? { reason: limitation } : {}),
                 ...(retirementKind ? { retirementKind } : {}), ...(references ? { referenceOwnerData: references.ownerData } : {}),
                 ...(fingerprint ? { fingerprint, ownFingerprint: fingerprint } : {}) };
@@ -172,7 +176,7 @@ export const worktrees: StorageCategoryDefinition = {
         return adapter({ v: 1, repositoryRoot: worktree.repositoryRoot, worktreePath: worktree.path,
             ...(value.retirementKind ? { retentionKind: value.retirementKind } : {}),
             ...(value.referenceOwnerData !== undefined ? { referenceOwnerData: value.referenceOwnerData } : {}),
-            retentionSupported: worktree.retentionSupported === true && (value.retirementKind !== undefined || worktree.facts?.hasSubmodules === false) }, context.deps);
+            retentionSupported: value.trashAvailable !== false }, context.deps);
     },
     async adapterForEntry(data, deps) { return adapter(data, deps); },
 };

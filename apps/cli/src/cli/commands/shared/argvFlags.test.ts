@@ -4,11 +4,13 @@ import {
   argvBeforeOptionTerminator,
   assertCommandArguments,
   hasFlag,
+  hasFlagValue,
   readCommandPositionals,
   readFlagValue,
   readFlagValueUnlessFlagToken,
   readIntFlagValue,
   readRawFlagValue,
+  readRepeatedFlagValues,
 } from './argvFlags';
 
 describe('long option parsing', () => {
@@ -46,6 +48,16 @@ describe('long option parsing', () => {
     expect(readFlagValueUnlessFlagToken(['command', '--ui', '--json'], '--ui')).toBeNull();
   });
 
+  it('does not recognize boolean, valued or repeated flags beyond the first separator', () => {
+    const argv = ['command', '--skill', 'selected', '--', '--help', '--model=x', '--skill', 'literal'];
+
+    expect.soft(hasFlag(argv, '--help')).toBe(false);
+    expect.soft(hasFlagValue(argv, '--model')).toBe(false);
+    expect.soft(readRawFlagValue(argv, '--model')).toBeNull();
+    expect.soft(readRepeatedFlagValues(argv, '--skill')).toEqual(['selected']);
+    expect(readRawFlagValue(['command', '--model', '--', 'literal'], '--model')).toBeNull();
+  });
+
   it('names an unknown inline option without exposing its value', () => {
     const secret = '--synthetic=unsupported-password';
     const argv = ['command', `--password=${secret}`];
@@ -72,6 +84,18 @@ describe('readCommandPositionals', () => {
   it('allows flag-looking positional values after the option terminator', () => {
     expect(readCommandPositionals(['send', 'session-id', '--', '--help'], { startIndex: 1 }))
       .toEqual(['session-id', '--help']);
+  });
+
+  it('leaves the separator and its full tail intact even after a value-taking flag', () => {
+    expect(readCommandPositionals(['send', '--model', '--', '--help', '--'], {
+      startIndex: 1, valueFlags: ['--model'],
+    })).toEqual(['--help', '--']);
+  });
+
+  it('counts later separators as literal positional arguments', () => {
+    expect(() => assertCommandArguments(['send', '--', '--', 'prompt'], {
+      usage: 'send [prompt]', startIndex: 1, maxPositionals: 1,
+    })).toThrow(expect.objectContaining({ code: 'invalid_arguments' }));
   });
 });
 

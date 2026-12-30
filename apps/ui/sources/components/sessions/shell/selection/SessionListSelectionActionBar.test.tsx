@@ -4,8 +4,9 @@ import { act } from 'react-test-renderer';
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { useSessionCockpitBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { PhoneFloatingChromeFixture } from '@/dev/testkit/fixtures/phoneFloatingChromeFixture';
 import { renderScreen } from '@/dev/testkit';
+import { Modal } from '@/modal';
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { AgentInput } from '@/components/sessions/agentInput';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
@@ -19,7 +20,7 @@ import {
     useSessionListSelectionState,
 } from './SessionListSelectionContext';
 import { SessionListSelectionActionBarHost, type SessionListSelectionActionBarHostProps } from './SessionListSelectionActionBar';
-import { SESSION_BULK_ACTION_IDS, type SessionBulkActionTarget, type SessionBulkPinOperation } from '@/components/sessions/actions/sessionBulkActionTypes';
+import { SESSION_BULK_ACTION_IDS, type SessionBulkActionTarget, type SessionBulkPinOperation, type SessionBulkTagAssignmentOperation } from '@/components/sessions/actions/sessionBulkActionTypes';
 
 /** The external per-Home batch boundary, answering every target as applied. */
 function succeeded(targets: readonly SessionBulkActionTarget[]) {
@@ -54,12 +55,6 @@ vi.mock('expo-router', async () => {
     routerBoundary.push = mock.spies.push;
     return mock.module;
 });
-
-vi.mock('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry', () => ({
-    useSessionCockpitBottomChromeHeight: vi.fn(() => 0),
-    // The shared bar's pinned placement reads the page clearance; this list positions its own host.
-    useSessionCockpitPageBottomClearance: vi.fn(() => 0),
-}));
 
 function ActionBarHarness() {
     return (
@@ -180,18 +175,20 @@ describe('SessionListSelectionActionBarHost', () => {
         const first = await compose('select-all-sessions');
         const screen = await renderScreen(body(first));
         try {
-            const selectedIds = () => {
+            // No Home answers here, so To names each chosen Session as one it cannot reach.
+            const chosenIds = () => {
                 const chips: readonly AgentInputExtraActionChip[] = screen.findByType(AgentInput).props.extraActionChips;
-                const selection = chips.find(chip => chip.key === SESSION_RECIPIENT_CHIP_KEY)?.collapsedOptionsPopover?.selection;
-                return selection?.kind === 'multiple' ? [...selection.selectedIds] : [];
+                const to = chips.find(chip => chip.key === SESSION_RECIPIENT_CHIP_KEY)?.collapsedOptionsPopover;
+                return (to?.rootStep?.sections ?? []).flatMap(section => section.kind === 'static'
+                    ? section.options.map(option => option.id.replace(/^skipped:/, '')) : []);
             };
             const a = sessionAddressKey({ serverId: 'server-a', sessionId: 'session-a' });
             const b = sessionAddressKey({ serverId: 'server-a', sessionId: 'session-b' });
-            expect(selectedIds()).toEqual([a, b]);
+            expect(chosenIds()).toEqual([a, b]);
             const second = await compose('select-session-a');
             expect(second).not.toBe(first);
             await screen.update(body(second));
-            expect(selectedIds()).toEqual([a]);
+            expect(chosenIds()).toEqual([a]);
         } finally {
             await screen.unmount();
             await list.unmount();
@@ -201,7 +198,6 @@ describe('SessionListSelectionActionBarHost', () => {
 
     afterEach(() => {
         vi.mocked(useWindowDimensions).mockReturnValue({ width: 390, height: 840, scale: 1, fontScale: 1 });
-        vi.mocked(useSessionCockpitBottomChromeHeight).mockReturnValue(0);
         Platform.OS = 'web';
     });
 
@@ -323,6 +319,50 @@ describe('SessionListSelectionActionBarHost', () => {
         await pressByTestId(screen, 'session-list-selection-select-failed');
         expect(screen.findByProps({ testID: 'session-list-selection-count' }).props['data-selected-count']).toBe(1);
         expect(offersAction(screen, 'session-list.select-failed')).toBe(false);
+    });
+
+    it('dispatches only a confirmed empty replacement, leaving cancel and an empty Add alone', async () => {
+        const prompt = vi.spyOn(Modal, 'prompt')
+            .mockResolvedValueOnce(null)
+            .mockResolvedValueOnce('  ')
+            .mockResolvedValueOnce('  ');
+        const setSessionTagAssignments = vi.fn<SessionBulkTagAssignmentOperation>(async ({ targets }) => succeeded(targets));
+        const screen = await renderScreen(
+            <SessionListSelectionProvider scopeKey="scope-a" visibleOrderedKeys={['session-a']}>
+                <SelectionControls />
+                <SessionListSelectionActionBarHost
+                    tagsEnabled
+                    targetsByKey={new Map([
+                        ['session-a', { key: 'session-a', sessionId: 'session-a', serverId: 'server-a' }],
+                    ])}
+                    bulkActionContext={{ setSessionTagAssignments }}
+                />
+            </SessionListSelectionProvider>,
+        );
+        try {
+            await pressByTestId(screen, 'select-session-a');
+            const choose = async (id: typeof SESSION_BULK_ACTION_IDS.tagsSet | typeof SESSION_BULK_ACTION_IDS.tagsAdd) => {
+                const testID = `session-list-selection-action-${id.slice(3).replaceAll('.', '-')}`;
+                if (screen.findAllByProps({ testID }).length) {
+                    await pressByTestId(screen, testID);
+                } else {
+                    const overflow = screen.findByType(CoreSelectionBarOverflowMenu);
+                    expect(overflow.props.items).toContainEqual(expect.objectContaining({ id }));
+                    await act(async () => { overflow.props.onSelect(id); });
+                }
+            };
+            await choose(SESSION_BULK_ACTION_IDS.tagsSet);
+            await choose(SESSION_BULK_ACTION_IDS.tagsAdd);
+            expect(setSessionTagAssignments).not.toHaveBeenCalled();
+            await choose(SESSION_BULK_ACTION_IDS.tagsSet);
+            expect(prompt).toHaveBeenCalledTimes(3);
+            expect(setSessionTagAssignments).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                change: { mode: 'set', tags: [] },
+            }));
+        } finally {
+            prompt.mockRestore();
+            await screen.unmount();
+        }
     });
 
     it('reports failed folder-picker preparation and preserves selected sessions', async () => {
@@ -469,7 +509,7 @@ describe('SessionListSelectionActionBarHost', () => {
                     bulkActionContext={{
                         stopSession: async () => {
                             await stopPromise;
-                            return { success: true };
+                            return { success: true, stopped: true };
                         },
                     }}
                 />
@@ -501,10 +541,11 @@ describe('SessionListSelectionActionBarHost', () => {
     it('floats above the measured bottom chrome so its actions are not hidden behind the tab bar', async () => {
         Platform.OS = 'ios';
         vi.mocked(useWindowDimensions).mockReturnValue({ width: 390, height: 840, scale: 1, fontScale: 1 });
-        vi.mocked(useSessionCockpitBottomChromeHeight).mockReturnValue(80);
         const screen = await renderScreen(
             <SafeAreaInsetsContext.Provider value={{ top: 0, right: 0, bottom: 34, left: 0 }}>
-                <ActionBarHarness />
+                <PhoneFloatingChromeFixture bar={80} voice={0}>
+                    <ActionBarHarness />
+                </PhoneFloatingChromeFixture>
             </SafeAreaInsetsContext.Provider>,
         );
 
@@ -514,7 +555,7 @@ describe('SessionListSelectionActionBarHost', () => {
         const flattenedStyle = Array.isArray(host.props.style)
             ? Object.assign({}, ...host.props.style.filter(Boolean))
             : host.props.style;
-        expect(flattenedStyle.bottom).toBeGreaterThanOrEqual(80); // clears the mocked 80px tab bar (no overlap)
+        expect(flattenedStyle.bottom).toBeGreaterThanOrEqual(80); // clears the measured 80px tab bar (no overlap)
     });
 
     it('executes actions for selected targets hidden by a collapsed group', async () => {

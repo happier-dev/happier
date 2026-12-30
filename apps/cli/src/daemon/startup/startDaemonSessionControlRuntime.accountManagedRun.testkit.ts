@@ -2,7 +2,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
 import { onTestFailed, vi } from 'vitest';
 import axios from 'axios';
@@ -143,9 +144,13 @@ export type AttachedManagedRunFixture = Readonly<{
  * fabricated by this fixture. */
 export async function createAttachedManagedRunFixture(input: Readonly<{ directory?: string; issuedRequester?: boolean; coldProviderCatalog?: boolean; includeBundledDeclarations?: boolean;
   upstreamUrl?: string;
+  supportsReasoningEffort?: boolean;
+  spawnPrerequisiteMarkerPath?: string;
+  processEnv?: NodeJS.ProcessEnv;
   retainRetiringRunner?: boolean;
   materializationFiles?: NonNullable<Parameters<typeof createManagedRunLaunchFixture>[0]>['materializationFiles'];
   materializeInNativeHome?: true;
+  connectedAccountModels?: NonNullable<Parameters<typeof createManagedRunLaunchFixture>[0]>['connectedAccountModels'];
   resolveRunAuthority?(request: SessionExecutionRunBrokerAuthorityRequestV1, signal?: AbortSignal): SessionExecutionRunBrokerAuthorityResponseV1 | Promise<SessionExecutionRunBrokerAuthorityResponseV1>;
   requesterAccountId?: string;
   onEnsureRequesterSettingsCurrent?(): void;
@@ -158,11 +163,12 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
   requesterSettings?: Partial<ActiveAccountSettingsSnapshot['settings']>;
   requesterSavedSecrets?: SavedSecretResourceMaterialsResponseV1;
   providerConnectionsCatalog?: (fixture: ManagedRunLaunchFixture) => NonNullable<ActiveAccountSettingsSnapshot['providerConnectionsCatalog']>;
+  readRequesterProviderConnectionsCatalog?: (initial: ActiveAccountSettingsSnapshot['providerConnectionsCatalog']) => ActiveAccountSettingsSnapshot['providerConnectionsCatalog'];
   requesterInstallationId?: () => Promise<string>;
   browserStartup?: Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0],
     'browserSidecarControlAdapterFactory' | 'resolveServerFeaturesSnapshot' | 'onBrowserControlRoutesReady'
     | 'resolveCurrentMachineExecutionOriginContext' | 'agentIsolation' | 'getApiMachineForSessions'
-    | 'openTeamCredentialProviderBinding'>>;
+    | 'openTeamCredentialProviderBinding' | 'admissionDrain'>>;
 }> = {}): Promise<AttachedManagedRunFixture> {
   let preparationPhase = 'managed Run fixture';
   onTestFailed(() => { console.info('Attached managed Run fixture phase:', preparationPhase); });
@@ -173,9 +179,12 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
   reloadConfiguration();
   const fixture = await createManagedRunLaunchFixture({ directory, controller: pluginReloadController, physicalGateway: true,
     ...(input.upstreamUrl ? { upstreamUrl: input.upstreamUrl } : {}),
+    supportsReasoningEffort: input.supportsReasoningEffort,
+    spawnPrerequisiteMarkerPath: input.spawnPrerequisiteMarkerPath,
     ...(input.materializationFiles ? { materializationFiles: input.materializationFiles } : {}),
     ...(input.materializeInNativeHome ? { materializeInNativeHome: true } : {}),
     ...(input.includeBundledDeclarations ? { includeBundledDeclarations: true } : {}),
+    ...(input.connectedAccountModels ? { connectedAccountModels: input.connectedAccountModels } : {}),
     ...(input.sessionSkills ? { sessionSkills: input.sessionSkills } : {}) });
   preparationPhase = 'initial Provider authorization';
   const credentials: StoredCredentials = { token: INSTALLED_ACCOUNT_TOKEN, encryption: null };
@@ -255,6 +264,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
       projectProviderModels: models.projectModels,
       projectProviderModelsForAccount: models.projectModelsForAccount,
       resolveManagedPurposeBindingIntent: fixture.gateway.purposeBindingOwner.resolveBindingIntent,
+      ...(input.connectedAccountModels ? { managedProviderOperationAuthority: fixture.gateway.operationAuthority } : {}),
       ...(input.issuedRequester ? { resolveRequesterSessionRuntimeContext: async (sessionId: string) =>
         requester?.bootstrap.getBoundSessionId() === sessionId ? requester : null,
         // This fixture lends its shared requester; cleanup above owns its disposal.
@@ -297,7 +307,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
       trackedSessionsByKey, spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
       getApiMachineForSessions: input.browserStartup?.getApiMachineForSessions ?? (() => null), spawnResourceCleanupByKey, sessionAttachCleanupByKey: new Map(),
       connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: async () => {}, onHappySessionWebhook: async () => {},
-      requestShutdown: () => {}, processEnv: { NODE_ENV: 'test' } });
+      requestShutdown: () => {}, processEnv: input.processEnv ?? { NODE_ENV: 'test' } });
     if (input.issuedRequester) {
       preparationPhase = 'requester bootstrap';
       const requesterAccountId = input.requesterAccountId ?? 'account';
@@ -337,9 +347,12 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
           access: { custodian: { accountId: 'account', displayName: 'Fixture custodian' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
         }) } };
         if (path === '/v1/artifacts') return { status: 200, data: [] };
-        if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
-          status: 'present', revision: 1, content: { t: 'plain', v: catalog?.status === 'ready' ? catalog.catalog : null },
-        } };
+        if (path.startsWith('/v1/account/plugin-settings/')) return { status: 200, data: { status: 'absent' } };
+        if (path === '/v1/account/entity-rows/provider-connections') {
+          const row = input.readRequesterProviderConnectionsCatalog?.(catalog) ?? catalog;
+          return { status: 200, data: { status: 'present', revision: row?.status === 'ready' ? row.revision : 1,
+            content: { t: 'plain', v: row?.status === 'ready' ? row.catalog : null } } };
+        }
         if (path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) return { status: 200, data: {
           status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, servers: [], bindings: [] } },
         } };
@@ -415,7 +428,12 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
     preparationPhase = 'ready';
     if (!service) throw new Error('Expected genuine private service dispatcher');
     const signal = new AbortController().signal;
-    const runner = { pid: process.pid, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64), snapshotIdentity: 'fixture-runner' };
+    const runner = {
+      pid: process.pid,
+      processStartTimeMs: 1,
+      processCommandHash: 'a'.repeat(64),
+      snapshotIdentity: `path:${resolve(fileURLToPath(new URL('../../../', import.meta.url)))}`,
+    };
     const context: Parameters<AgentRuntimeDaemonServiceRoutes['dispatch']>[1] = { sessionId: 'parent-session', runner, retainedAgent,
       invocationContext: tracked.runnerAgentInvocationContext!, trackedSession: tracked,
       isCurrent: async () => trackedSessionsByKey.get(tracked.trackingKey) === tracked, signal };
@@ -462,7 +480,7 @@ export async function createAttachedManagedRunControlTransport(
   const authority = {
     happyHomeDir: fixture.fixture.happyHomeDir, publicReleaseRing: 'stable' as const,
     path: await createAgentRuntimeDaemonServiceAuthorityPath({ happyHomeDir: fixture.fixture.happyHomeDir, publicReleaseRing: 'stable' }),
-    sessionId: 'parent-session', runner: { ...fixture.context.runner, snapshotIdentity: 'fixture-runner' },
+    sessionId: 'parent-session', runner: fixture.context.runner,
     retainedAgent: fixture.context.retainedAgent,
   };
   type Binding = Extract<Extract<AgentRuntimeDaemonServiceResponseV1, { ok: true }>['result'], { kind: 'provider_managed.binding' }>;

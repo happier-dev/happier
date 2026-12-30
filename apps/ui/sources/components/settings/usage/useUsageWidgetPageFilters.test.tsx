@@ -250,7 +250,7 @@ it('R140 folds unnamed Project choices like the ledger and selects their origina
     const query = normalizeUsageQuery({ projects: [unnamed[0]!] });
     const fixture = usageQaAccountingFixture();
     const projects = [...named, ...unnamed];
-    const slices = [{ ...resolveUsagePageAggregation({ queries: [query] }, bundledUsageModelPriceCatalog).results[0]!, accounting: { v: 1 as const,
+    let slices = [{ ...resolveUsagePageAggregation({ queries: [query] }, bundledUsageModelPriceCatalog).results[0]!, accounting: { v: 1 as const,
         totals: fixture.totals, breakdowns: { project: projects.map(key => {
             const fact = titleFacts.get(key);
             return { key, ...fixture.totals, ...(fact ? { label: fact.title } : {}) };
@@ -280,10 +280,21 @@ it('R140 folds unnamed Project choices like the ledger and selects their origina
         expect(hook.getCurrent().filter.selected).toEqual([group.id]);
         await act(async () => { expect(hook.getCurrent().filter.select(named[0]!)).toBe(true); });
         expect(hook.getCurrent().page.scope.projects).toEqual([named[0], unnamed[0]].sort());
+        await act(async () => { expect(hook.getCurrent().page.setScope({ projects: [unnamed[1]!] })).toBe(true); });
+        expect(hook.getCurrent().filter.selected).toEqual([group.id]);
+        await act(async () => { expect(hook.getCurrent().filter.select(named[0]!)).toBe(true); });
+        expect.soft(hook.getCurrent().page.scope.projects).toEqual([named[0], unnamed[1]].sort());
         await act(async () => { expect(hook.getCurrent().filter.select(group.id)).toBe(true); });
         expect(hook.getCurrent().page.scope.projects).toEqual([named[0]]);
+        const arrival = 'b'.repeat(64);
+        const settled = slices[0]!;
+        slices = [{ ...settled, accounting: { ...settled.accounting, breakdowns: {
+            project: [...settled.accounting.breakdowns.project, { key: arrival, ...fixture.totals }],
+        } } }];
+        await hook.rerender();
+        expect(hook.getCurrent().filter.selected).toEqual([named[0]]);
         await act(async () => { expect(hook.getCurrent().filter.select(group.id)).toBe(true); });
-        expect(hook.getCurrent().page.scope.projects).toEqual([named[0]!, ...unnamed].sort());
+        expect(hook.getCurrent().page.scope.projects).toEqual([named[0]!, ...unnamed, arrival].sort());
         expect(hook.getCurrent().filter.selected).toEqual(expect.arrayContaining([named[0], group.id]));
         expect(fetch, 'Grouping Project names does not demand rich accounting rows').not.toHaveBeenCalled();
     } finally { await hook.unmount(); fetch.mockRestore(); storage.setState(previous, true); }

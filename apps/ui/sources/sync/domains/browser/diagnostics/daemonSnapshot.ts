@@ -33,7 +33,7 @@ export type UseBrowserDiagnosticsDaemonSnapshotInput = Readonly<{
     serverId?: string | null;
     snapshotClient?: BrowserDiagnosticsSnapshotClient;
     onEvents: (events: readonly BrowserDiagnosticEventV1[]) => void;
-    onSnapshotState?: (state: BrowserDiagnosticsSnapshotState) => void;
+    onSnapshotState?: (state: BrowserDiagnosticsSnapshotState, reset?: boolean) => void;
 }>;
 
 const defaultSnapshotClient: BrowserDiagnosticsSnapshotClient = (input) => (
@@ -49,6 +49,7 @@ type RequestDetailState = BrowserDiagnosticsRequestDetailV1 | Readonly<{ status:
 export function useBrowserDiagnosticsRequestDetail(input: Readonly<{
     view: BrowserControlViewState | null;
     selectedRequestId: string | null;
+    requestFinished: boolean;
     machineId?: string | null;
     serverId?: string | null;
     enabled?: boolean;
@@ -59,7 +60,7 @@ export function useBrowserDiagnosticsRequestDetail(input: Readonly<{
     const machineId = resolveBrowserDiagnosticsSnapshotMachineId(input.view, input.machineId);
     const serverId = normalizeId(input.serverId);
     const key = input.view && machineId && input.selectedRequestId && presented && viewed && (input.enabled ?? true)
-        ? JSON.stringify([activeViewKey(input.view, machineId), serverId, input.selectedRequestId]) : null;
+        ? JSON.stringify([activeViewKey(input.view, machineId), serverId, input.selectedRequestId, input.requestFinished]) : null;
     const [state, setState] = React.useState<Readonly<{ key: string; value: RequestDetailState }> | null>(null);
     const client = input.detailClient ?? fetchBrowserDiagnosticsRequestDetailViaMachineRpc;
     React.useEffect(() => {
@@ -149,14 +150,15 @@ export function useBrowserDiagnosticsDaemonSnapshot(
         let previousState: BrowserDiagnosticsSnapshotState | undefined;
         const publishState = (connection: BrowserDiagnosticsSnapshotState['connection'], reasonCode?: string,
             evictedEventCount = previousState?.evictedEventCount, omittedEventCount = previousState?.omittedEventCount,
-            actionFailure?: ActionExecuteFailure) => {
-            if (disposed || previousState?.connection === connection && previousState.reasonCode === reasonCode
+            actionFailure?: ActionExecuteFailure, reset = false) => {
+            if (disposed || !reset && previousState?.connection === connection && previousState.reasonCode === reasonCode
                 && previousState.evictedEventCount === evictedEventCount && previousState.omittedEventCount === omittedEventCount && previousState.actionFailure === actionFailure) return;
             previousState = { browserSessionId: view.browserSessionId, viewId: view.viewId,
                 navigationGeneration: view.navigationGeneration, connection, ...(actionFailure ? { actionFailure } : {}),
                 ...(reasonCode ? { reasonCode } : {}), ...(evictedEventCount === undefined ? {} : { evictedEventCount }),
                 ...(omittedEventCount === undefined ? {} : { omittedEventCount }) };
-            onSnapshotStateRef.current?.(previousState);
+            if (reset) onSnapshotStateRef.current?.(previousState, true);
+            else onSnapshotStateRef.current?.(previousState);
         };
         const refresh = async () => {
             abortController?.abort();
@@ -167,12 +169,12 @@ export function useBrowserDiagnosticsDaemonSnapshot(
                 view: { browserSessionId: view.browserSessionId, viewId: view.viewId,
                     navigationGeneration: view.navigationGeneration } };
             try {
+                let sinceRevision: number | undefined;
                 let result = await snapshotClientRef.current(request);
                 while (!disposed && !controller.signal.aborted && result.ok) {
                     const currentView = viewRef.current;
                     if (!currentView || activeViewKey(currentView, machineId) !== viewKey) return;
-                    const events = selectSnapshotEventsForView(result.snapshot.events, currentView);
-                    if (events.length > 0) onEventsRef.current(events);
+                    const reset = sinceRevision !== undefined && sinceRevision > 0 && result.revision === 0;
                     const diagnostics = result.snapshot.diagnostics;
                     const diagnosticCount = (code: string) => {
                         const loss = diagnostics.find(diagnostic => diagnostic.code === code
@@ -182,9 +184,12 @@ export function useBrowserDiagnosticsDaemonSnapshot(
                     };
                     publishState(result.snapshot.refreshState === 'error' ? 'disconnected' : 'connected',
                         result.snapshot.refreshState === 'error' ? 'snapshot_failed' : undefined,
-                        diagnosticCount('events_evicted'), diagnosticCount('snapshot_events_omitted'));
+                        diagnosticCount('events_evicted'), diagnosticCount('snapshot_events_omitted'), undefined, reset);
+                    const events = selectSnapshotEventsForView(result.snapshot.events, currentView);
+                    if (events.length > 0) onEventsRef.current(events);
                     if (result.revision === undefined) return;
-                    result = await snapshotClientRef.current({ ...request, sinceRevision: result.revision });
+                    sinceRevision = result.revision;
+                    result = await snapshotClientRef.current({ ...request, sinceRevision });
                 }
                 if (!disposed && !controller.signal.aborted && !result.ok) {
                     publishState('disconnected', result.reason, undefined, undefined, readActionFailureEnvelope(result) ?? undefined);

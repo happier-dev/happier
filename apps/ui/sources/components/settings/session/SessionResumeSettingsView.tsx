@@ -14,14 +14,11 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { Text } from '@/components/ui/text/Text';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { LlmTaskRunnerPicker } from '@/components/settings/llmTasks/LlmTaskRunnerPicker';
-import { resolvePreferredMachineId } from '@/components/settings/pickers/resolvePreferredMachineId';
-import { useActiveServerAccountScope, useAuthoringMemoryField } from '@/sync/domains/state/storage';
-import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
-import { useActiveMachineFacts } from '@/sync/store/hooks';
+import { usePreferredAuthoringPlacement } from '@/components/sessions/authoring/controls/usePreferredAuthoringPlacement';
+import { useActiveServerAccountScope, useSettingMutable } from '@/sync/domains/state/storage';
 import { Typography } from '@/constants/Typography';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { t } from '@/text';
-import { useSettingMutable } from '@/sync/domains/state/storage';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingAnchor, SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
 import { SESSION_RESUME_SETTINGS } from '@/components/settings/session/sessionResumeSettings';
@@ -43,26 +40,15 @@ function commitReplayMaxSeedCharsDraft(draft: string, stored: unknown, write: (v
     return String(parsed.data);
 }
 
-/** Replay summaries run where the person usually works: the preferred reachable machine of the active Account. */
-function usePreferredMachineTarget(): Readonly<{ machineId: string | null; serverId: string | null }> {
-    const machines = useActiveMachineFacts();
-    const scope = useActiveServerAccountScope();
-    const reachabilityRevision = useMachineReachabilityRevision(scope != null, scope ?? undefined);
-    const recentMachinePaths = useAuthoringMemoryField('recentMachinePaths');
-    const machineId = React.useMemo(() => resolvePreferredMachineId({ machines, scope,
-        recentMachinePaths: Array.isArray(recentMachinePaths) ? recentMachinePaths : [] }) ?? null,
-    [machines, recentMachinePaths, scope, reachabilityRevision]);
-    return React.useMemo(() => ({ machineId, serverId: scope?.serverId ?? null }), [machineId, scope?.serverId]);
-}
-
 export const SessionResumeSettingsView = React.memo(function SessionResumeSettingsView() {
     const router = useRouter();
-    const executionRunsEnabled = useFeatureEnabled('execution.runs');
+    const executionRunsEnabled = useFeatureEnabled(SESSION_RESUME_SETTINGS.sections.sideQuestions.featureId ?? null);
     const [sessionReplayEnabled, setSessionReplayEnabled] = useSettingMutable('sessionReplayEnabled');
     const [sessionReplayStrategy, setSessionReplayStrategy] = useSettingMutable('sessionReplayStrategy');
     const [sessionReplayMaxSeedChars, setSessionReplayMaxSeedChars] = useSettingMutable('sessionReplayMaxSeedChars');
     const [sessionReplaySummaryRunnerV1, setSessionReplaySummaryRunnerV1] = useSettingMutable('sessionReplaySummaryRunnerV1');
-    const summaryMachine = usePreferredMachineTarget();
+    const scope = useActiveServerAccountScope();
+    const { machineId } = usePreferredAuthoringPlacement({ scope, directory: null });
     const [sideQuestionRunnerV1, setSideQuestionRunnerV1] = useSettingMutable('sideQuestionRunnerV1');
     const [sideQuestionReplayStrategy, setSideQuestionReplayStrategy] = useSettingMutable('sideQuestionReplayStrategy');
     const [sideQuestionReplayMaxSeedChars, setSideQuestionReplayMaxSeedChars] = useSettingMutable('sideQuestionReplayMaxSeedChars');
@@ -176,8 +162,8 @@ export const SessionResumeSettingsView = React.memo(function SessionResumeSettin
                             value={sessionReplaySummaryRunnerV1 ?? null}
                             unsetMeansAuto={false}
                             onChange={setSessionReplaySummaryRunnerV1}
-                            machineId={summaryMachine.machineId}
-                            serverId={summaryMachine.serverId}
+                            machineId={machineId}
+                            serverId={scope?.serverId ?? null}
                             engineFieldTitle={null}
                             testIDPrefix="settings-session-replay-summaryRunner"
                         />
@@ -193,8 +179,8 @@ export const SessionResumeSettingsView = React.memo(function SessionResumeSettin
                                 leading="session"
                                 value={sideQuestionRunnerV1}
                                 onChange={setSideQuestionRunnerV1}
-                                machineId={summaryMachine.machineId}
-                                serverId={summaryMachine.serverId}
+                                machineId={machineId}
+                                serverId={scope?.serverId ?? null}
                                 engineFieldTitle={t('sideQuestion.settings.answeredBy')}
                                 engineFieldDescription={sideQuestionRunnerSpecific ? t('sideQuestion.settings.specificRunnerDescription')
                                     : t('sideQuestion.settings.sameAsSessionDescription')}

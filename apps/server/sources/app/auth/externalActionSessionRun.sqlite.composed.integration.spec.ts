@@ -19,6 +19,8 @@ import { auth } from '@/app/auth/auth';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { verifyExternalActionExecutionAuthorizationCurrentness, verifyExternalActionMachineRpcExecution } from './externalActionExecutionAuthorization';
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createFakeSocket, createSocketRoomDiscoveryHarness, triggerSocketHandler } from '@/app/api/testkit/socketHarness';
 import { qualifyCurrentAccountStoredContentSocket } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
@@ -28,6 +30,10 @@ import axios, { AxiosHeaders } from 'axios';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '../../../../cli/src/api/externalActionExecutionAuthorization';
 import { RpcHandlerManager } from '../../../../cli/src/api/rpc/RpcHandlerManager';
 import { createSessionRpcAuthorization } from '../../../../cli/src/api/session/client/sessionRpcAuthorization';
+import { ExecutionRunHostBridge } from '../../../../cli/src/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
+import { resolveExecutionRunPolicy } from '../../../../cli/src/agent/executionRuns/policy/executionRunPolicy';
+import { registerExecutionRunActionRpcHandlers } from '../../../../cli/src/rpc/handlers/executionRuns/actionRpcRegistration';
+import { createExecutionRunRpcActionExecutor } from '../../../../cli/src/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { prepareRequesterAccountActionContext } from '../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createCliActionExecutorFromCredentials } from '../../../../cli/src/session/actions/createCliActionExecutorFromCredentials';
 import { createRequesterCurrentnessSocketHarness } from '../../../../cli/src/testkit/backends/requesterCurrentnessSocketHarness';
@@ -264,6 +270,85 @@ describe('signed Account Session Run RPC admission', () => {
         await triggerSocketHandler(f.caller, SOCKET_RPC_EVENTS.CALL, f.makePacket(otherSession.id), foreignAck);
         expect(foreignAck).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
         expect(f.forwarded).toEqual([]);
+    });
+
+    it('refuses an attached Restricted guest Review sent under the computer custodian’s Session RPC identity', async () => {
+        const f = await fixture('review.start');
+        const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const machine = await db.machine.update({ where: { id: f.machine.id }, data: {
+            accountId: custodian.id, active: true, operationProtocolCapabilitiesRevision: 1,
+            metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }),
+            operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] },
+                sessionInputAdmission: { protocolVersions: [1, 2] } },
+        } });
+        const bearer = await createMachineTerminalTokenForTests({ accountId: custodian.id, machineId: machine.id });
+        const credential = await auth.verifyTokenForRoute(bearer);
+        expect(credential?.signIn?.id).toBeDefined();
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: custodian.id, machineId: machine.id, principal: { kind: 'account', accountId: f.account.id },
+            level: 'view', accessClass: 'restricted',
+        }))).toMatchObject({ kind: 'saved' });
+        const target = await readCurrentSessionInputMachineTargetInTx(db, {
+            accountId: f.account.id, sessionId: f.session.id, machineId: machine.id,
+        }, { admittedWork: true });
+        expect(target).toBeDefined();
+        await db.session.update({ where: { id: f.session.id }, data: { runtimeMachineTarget: target } });
+
+        const homeId = await getOrCreateServerIdentityId();
+        const receiver = new RpcHandlerManager({ scopePrefix: f.session.id, scopeKind: 'session', localMachineId: machine.id,
+            encryptionMode: 'plain', authorizeRequest: createSessionRpcAuthorization({
+                sessionId: f.session.id, localMachineId: machine.id, serverUrl: 'https://requester.test',
+                isClosed: () => false, readHomeServerIdentityId: () => homeId,
+            }),
+        });
+        const context = { sessionId: f.session.id, cwd: '/repository', machineId: machine.id, serverId: homeId,
+            runtimeAccountId: f.account.id, readHomeServerIdentityId: () => homeId };
+        const manager = new ExecutionRunHostBridge({ ...context, parentProvider: 'claude', sendAcp: async () => {} });
+        try {
+            // The real receiver returns a typed refusal before it needs a provider.
+            registerExecutionRunActionRpcHandlers(receiver, { ...context, defaultSessionId: f.session.id,
+                executor: createExecutionRunRpcActionExecutor({ manager, context, policy: resolveExecutionRunPolicy({}),
+                    isExecutionRunsEnabled: () => false }),
+            });
+            const receive = vi.fn((packet: SocketRpcRequestPayload) => receiver.handleRequest(packet, undefined, 'authenticated_home_socket'));
+            const publisher = createFakeSocket({ id: 'restricted-review-publisher', data: { clientType: 'session-scoped',
+                userId: f.account.id, sessionId: f.session.id, machineId: machine.id },
+                timeout: () => ({ emitWithAck: async (_event, packet: SocketRpcRequestPayload) => receive(packet) }),
+            });
+            qualifyCurrentAccountStoredContentSocket(publisher);
+            const presence = createSessionPublisherPresence();
+            expect(await presence.registerPublisher({ socket: publisher,
+                binding: { accountId: f.account.id, sessionId: f.session.id, machineId: machine.id },
+                completeActivitySnapshot: { state: 'active', activeCount: 1 },
+            })).toMatchObject({ status: 'registered' });
+            const { method, params } = f.packet();
+            const rooms = new Map([
+                [`rpc:${f.account.id}:${method}`, [publisher]], [publisher.id, [publisher]],
+                [`session:${f.session.id}:${f.account.id}`, [publisher]],
+            ]);
+            const io = createSocketRoomDiscoveryHarness(async room => rooms.get(room) ?? []);
+            const call = async (accountId: string, tokenEpoch: number, kind: 'account' | 'terminal', signInId?: string) => {
+                const caller = createFakeSocket({ id: `review-caller-${accountId}`, data: { clientType: 'user-scoped', userId: accountId,
+                    authTokenKind: kind, tokenEpoch, authAuthority: kind === 'account' ? 'present_user' : 'account_automation',
+                    authTokenAuthenticationEvidence: [], ...(signInId && { signInId, authMachineId: machine.id }),
+                } });
+                qualifyCurrentAccountStoredContentSocket(caller);
+                registerSocketRpcHandlers({ userId: accountId, socket: caller as unknown as Socket, io, sessionPublisherPresence: presence });
+                const ack = vi.fn();
+                await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, { method, params, requestId: randomUUID() }, ack);
+                return ack.mock.calls[0]?.[0];
+            };
+            expect(await call(custodian.id, custodian.tokenEpoch, 'terminal', credential?.signIn?.id))
+                .toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
+            expect(receive).not.toHaveBeenCalled();
+            expect(await call(f.account.id, f.account.tokenEpoch, 'account')).toMatchObject({ ok: true, result: {
+                ok: false, errorCode: 'execution_run_not_allowed',
+            } });
+            expect(receive).toHaveBeenCalledOnce();
+        } finally {
+            await manager.dispose();
+        }
     });
 
     it('refuses an installation signature substitution', async () => {

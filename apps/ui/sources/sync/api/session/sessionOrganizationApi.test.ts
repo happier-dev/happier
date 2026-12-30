@@ -54,6 +54,9 @@ describe('sessionOrganizationApi', () => {
     it('writes and clears session appearances at the captured Account endpoint and requests them explicitly', async () => {
         const { setSessionAppearance, fetchSessionOrganizationSnapshot } = await import('./sessionOrganizationApi');
         const display = { t: 'plain' as const, v: { color: { kind: 'accent', key: 'green' } } };
+        const sessionAppearances = Array.from({ length: 1_001 }, (_, index) => ({
+            sessionId: `restored-${index}`, display, updatedAt: 8,
+        }));
         const requestAtEndpoint = vi.fn(async (path: string, init?: RequestInit) => {
             if (init?.method === 'PUT') {
                 expect(path).toBe('/v2/session-organization/appearances/session%2Fone');
@@ -61,13 +64,14 @@ describe('sessionOrganizationApi', () => {
                 return jsonResponse({ appearance: body.display ? { sessionId: 'session/one', display: body.display, updatedAt: 8 } : null });
             }
             expect(new URL(path, 'https://home.example').searchParams.get('includeSessionAppearances')).toBe('true');
-            return jsonResponse({ snapshot: { ...organizationSnapshotResponse().snapshot, sessionAppearances: [] } });
+            return jsonResponse({ snapshot: { ...organizationSnapshotResponse().snapshot, sessionAppearances } });
         });
         await expect(setSessionAppearance({ credentials, requestAtEndpoint, sessionId: 'session/one', request: { display } }))
             .resolves.toEqual({ appearance: { sessionId: 'session/one', display, updatedAt: 8 } });
         await expect(setSessionAppearance({ credentials, requestAtEndpoint, sessionId: 'session/one', request: { display: null } }))
             .resolves.toEqual({ appearance: null });
-        await fetchSessionOrganizationSnapshot({ credentials, requestAtEndpoint, request: { includeSessionAppearances: true } });
+        await expect(fetchSessionOrganizationSnapshot({ credentials, requestAtEndpoint, request: { includeSessionAppearances: true } }))
+            .resolves.toEqual({ snapshot: { ...organizationSnapshotResponse().snapshot, sessionAppearances } });
         expect(mocks.serverFetch).not.toHaveBeenCalled();
         expect(mocks.runtimeFetchWithServerReachability).not.toHaveBeenCalled();
     });

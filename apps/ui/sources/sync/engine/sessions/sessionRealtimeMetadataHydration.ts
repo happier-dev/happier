@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -43,9 +44,11 @@ function compareRevisions(incoming: MetadataRevision, stored: MetadataRevision):
 }
 
 function readDemandedSession({ serverId, sessionId }: MetadataHydrationDemand) {
-    if (!resolveSessionLiveConsumption(sessionId, serverId).isFullContentConsumer) return null;
     const session = storage.getState().sessions[sessionId];
-    return session && areServerProfileIdentifiersEquivalent(session.serverId, serverId) ? session : null;
+    if (!session || !areServerProfileIdentifiersEquivalent(session.serverId, serverId)) return null;
+    return isSessionListRowVisible(sessionId, serverId)
+        || resolveSessionLiveConsumption(sessionId, serverId).isFullContentConsumer
+        ? session : null;
 }
 
 function isRequestedRevisionAhead(demand: MetadataHydrationDemand): boolean | undefined {
@@ -95,7 +98,7 @@ export function hydrateSessionMetadataForHome(params: MetadataHydrationDemand): 
                         try {
                             if (currentDemand()) await demand.hydrate(authority, currentDemand,
                                 readDemandedSession(demand) ? 'session' : 'list-projection', fresh);
-                        } finally { await authority.release(); }
+                        } finally { await releaseCompletedServerRequest(authority); }
                     } catch (error) {
                         if (entry.latest === demand || !entry.isCurrent()) throw error;
                     }

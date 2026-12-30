@@ -1,5 +1,5 @@
-import { decodeVoiceAssistantActions, getVoiceActionFunctionTool, type VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
-import { parseVoiceToolResultsFollowUp, VOICE_TOOL_RESULT_INSTRUCTIONS_PREFIX, VOICE_TOOL_RESULTS_JSON_PREFIX } from '@happier-dev/protocol/voice/toolResultsChannel';
+import { decodeVoiceAssistantActions, getVoiceActionFunctionTools, VOICE_ACTION_FUNCTION_NAME, type VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
+import { parseVoiceToolResultsFollowUp, VOICE_TOOL_RESULT_INSTRUCTIONS_PREFIX } from '@happier-dev/protocol/voice/toolResultsChannel';
 
 import type { ExecutionRunVoiceTurnImage } from '@happier-dev/protocol/execution/runs/streaming';
 import type { GenerateBackgroundTaskText } from '@/providers/broker/backgroundTaskRequest';
@@ -8,50 +8,87 @@ import { VoiceAgentError } from './voiceAgentTypes';
 export type DirectVoiceTurn = ((input: Readonly<{
   userText: string;
   prompt: string;
+  firstEffectId?: string;
+  interruptedResults?: Readonly<{ effectId: string; results: unknown }>;
   images?: readonly ExecutionRunVoiceTurnImage[];
   signal: AbortSignal;
   onTextDelta?: (delta: string) => void;
 }>) => Promise<Readonly<{ text: string; actions: VoiceAssistantAction[]; sentPreparedPrompt: boolean }>>) & Readonly<{ imageDestination?: string }>;
+
+type PendingCall = Readonly<{ id: string; action: VoiceAssistantAction }>;
+
+function correlateToolResults(pending: readonly PendingCall[], results: unknown) {
+  if (!Array.isArray(results) || results.length !== pending.length) {
+    throw new VoiceAgentError('VOICE_AGENT_START_FAILED', 'Voice tool results do not match the pending calls.');
+  }
+  return pending.map((call, index) => {
+    const result: unknown = results[index];
+    if (!result || typeof result !== 'object' || !('t' in result) || result.t !== call.action.t || !('result' in result)) {
+      throw new VoiceAgentError('VOICE_AGENT_START_FAILED', 'Voice tool results do not match the pending calls.');
+    }
+    return { id: call.id, output: JSON.stringify(result.result ?? null) };
+  });
+}
 
 /** Correlate client-owned Action outcomes with the provider's original tool call IDs. */
 export function bindDirectVoiceTurn(
   createStreaming: NonNullable<GenerateBackgroundTaskText['createStreaming']>,
   imageDestination?: string,
 ): DirectVoiceTurn {
-  const tool = getVoiceActionFunctionTool();
-  const stream = createStreaming([tool]);
-  let pending: readonly { id: string; action: VoiceAssistantAction }[] = [];
-  const send: DirectVoiceTurn = async ({ userText, prompt, signal, onTextDelta, images }) => {
+  const tools = getVoiceActionFunctionTools();
+  const toolNames = new Set(tools.map(({ name }) => name));
+  const repairInstruction = 'To correct an invalid Voice Action, use the returned input issues to retry that same function with corrected arguments. Do not repeat successful Actions. If you cannot complete the request, explain that plainly.';
+  const stream = createStreaming(tools);
+  let pending: Readonly<{ firstEffectId?: string; calls: readonly PendingCall[] }> | undefined;
+  const send: DirectVoiceTurn = async ({ userText, prompt, firstEffectId, interruptedResults, signal, onTextDelta, images }) => {
     let turn: Parameters<typeof stream>[0] = { text: prompt, signal, onTextDelta, ...(imageDestination ? { images } : {}) };
-    if (userText.trimStart().startsWith(VOICE_TOOL_RESULTS_JSON_PREFIX)) {
-      const payload = parseVoiceToolResultsFollowUp(userText);
-      const results = payload && typeof payload === 'object' && 'toolResults' in payload ? payload.toolResults : undefined;
-      if (!Array.isArray(results) || !pending.length || results.length !== pending.length) {
-        throw new VoiceAgentError('VOICE_AGENT_START_FAILED', 'Voice tool results do not match the pending calls.');
-      }
-      const toolResults = pending.map(({ id, action }, index) => {
-        const result: unknown = results[index];
-        if (!result || typeof result !== 'object' || !('t' in result) || result.t !== action.t || !('result' in result)) {
-          throw new VoiceAgentError('VOICE_AGENT_START_FAILED', 'Voice tool results do not match the pending calls.');
-        }
-        return { id, output: JSON.stringify(result.result ?? null) };
-      });
-      const followUpInstruction = userText.split('\n')
-        .find(line => line.startsWith(VOICE_TOOL_RESULT_INSTRUCTIONS_PREFIX))?.trimEnd();
-      turn = { toolResults, followUpInstruction, signal, onTextDelta };
+    const payload = parseVoiceToolResultsFollowUp(userText);
+    // A new Run never made the call these results answer; it reads them as text.
+    if (payload !== null && pending) {
+      const results = typeof payload === 'object' && 'toolResults' in payload ? payload.toolResults : undefined;
+      const toolResults = correlateToolResults(pending.calls, results);
+      const lines = userText.split('\n');
+      const instructionLine = lines.findIndex(line => line.startsWith(VOICE_TOOL_RESULT_INSTRUCTIONS_PREFIX));
+      const instruction = instructionLine < 0 ? undefined : lines.slice(instructionLine).join('\n').trimEnd();
+      turn = { toolResults, followUpInstruction: instruction, signal, onTextDelta };
     } else {
-      pending = [];
-    }
-    const result = await stream(turn);
-    pending = result.toolCalls.map(call => {
-      const decoded = decodeVoiceAssistantActions([call.args]);
-      const action = decoded.actions[0];
-      if (call.name !== tool.name || !action || decoded.failure) {
-        throw new VoiceAgentError('VOICE_AGENT_START_FAILED', 'The provider requested an invalid Voice Action.');
+      // A receipt can be lost after the broker has taken these results. Only
+      // its still-open call may receive them, using the original call IDs.
+      if (pending && interruptedResults && pending.firstEffectId === interruptedResults.effectId) {
+        turn = { ...turn, priorToolResults: correlateToolResults(pending.calls, interruptedResults.results) };
       }
-      return { id: call.id, action };
-    });
-    return { text: result.text, actions: pending.map(entry => entry.action), sentPreparedPrompt: 'text' in turn };
+      pending = undefined;
+    }
+    const sentPreparedPrompt = 'text' in turn;
+    while (true) {
+      const result = await stream(turn).catch(error => {
+        if (signal.aborted) pending = undefined;
+        throw error;
+      });
+      const decoded = decodeVoiceAssistantActions(result.toolCalls.map(({ name, args }) => {
+        if (!toolNames.has(name)) return undefined;
+        return name === VOICE_ACTION_FUNCTION_NAME ? args : { t: name, args };
+      }));
+      if (!decoded.invalidActionBlock) {
+        pending = decoded.actions.length > 0 ? {
+          firstEffectId,
+          calls: decoded.actions.map((action, index) => ({ id: result.toolCalls[index].id, action })),
+        } : undefined;
+        return { text: result.text, actions: decoded.actions, sentPreparedPrompt };
+      }
+
+      // No Action of a refused answer reaches the App. Reply to every provider
+      // call before allowing the model to send a repaired answer.
+      pending = undefined;
+      const toolResults = result.toolCalls.map(({ id }, index) => ({
+        id,
+        output: JSON.stringify(decoded.callFailures[index] ?? {
+          ok: false,
+          error: 'This call was not run because another call in this answer was invalid. Send it again if still needed.',
+        }),
+      }));
+      turn = { toolResults, followUpInstruction: repairInstruction, repair: true, signal, onTextDelta };
+    }
   };
   return Object.assign(send, { imageDestination });
 }

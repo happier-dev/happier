@@ -1,4 +1,4 @@
-import { execFileWithDeadline } from '@happier-dev/cli-common/process';
+import { execFileWithDeadline, resolveExecutableCommand } from '@happier-dev/cli-common/process';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 export const HERDR_ACTION_TIMEOUT_MS = 5_000;
@@ -23,7 +23,8 @@ export async function resolveHerdrRuntimeBinary(params: Readonly<{
   processEnv?: NodeJS.ProcessEnv;
 }>): Promise<string | null> {
   const processEnv = params.processEnv ?? sessionProcessEnvironment();
-  const binary = processEnv.HERDR_BIN_PATH?.trim() || 'herdr';
+  const binary = resolveExecutableCommand(processEnv.HERDR_BIN_PATH?.trim() || 'herdr', { env: processEnv });
+  if (!binary) return null;
   try {
     const { stdout } = await execFileWithDeadline(binary, ['--version'], {
       timeout: params.actionTimeoutMs,

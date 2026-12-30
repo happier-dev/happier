@@ -17,15 +17,15 @@ import { ComputerActionResultV1Schema } from '@happier-dev/protocol/computer/v1'
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 import { mountVoiceBrowserPicker } from './browserPicker.js';
-import { computerCaptureReceipt, createComputerShareDisclosure, createVoicePictureMarks, executeComputerAnnotation, presentComputerCapture, readComputerPictureConcealment } from './computerSharing.js';
+import { createBrowserPictures } from './browserPictures.js';
+import { computerCaptureReceipt, createComputerShareDisclosure, createVoicePictureMarks, executeComputerAnnotation, presentComputerCapture, readComputerPictureConcealment, shouldReuseComputerPicture } from './computerSharing.js';
 import { showDesktopGuidance } from './desktopGuidance.js';
-import { createVisualHandoff } from './handoff.js';
 import { prepareMountedVoiceVisualTurn } from './multimodalClient.js';
 import { createBrowserWatchSource, createComputerRegionWatchSource, createRunWatchSource, createVoiceWatch } from './watch.js';
 
 export type { VoiceVisualFeatureModule } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 export { connectDesktopGuidancePresenter, presentDesktopGuidance } from './desktopGuidancePresentation.js';
-export { readComputerPictureConcealment, recordComputerPicturePoint } from './computerSharing.js';
+export { readComputerPictureConcealment, recordComputerPicturePoint, shouldReuseComputerPicture } from './computerSharing.js';
 
 const PAGE_DATA = ['page_text', 'page_structure', 'screenshots'] as const;
 
@@ -38,17 +38,20 @@ function requireUse(access: VoiceVisualAccess): VoiceVisualRefusal | undefined {
 }
 
 export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVisualFeatureModule {
+    type ReviewUse = NonNullable<ReturnType<VoiceVisualFeatureModule['reviewUseOfShare']>>;
     type Selection = Readonly<
-        | { kind: 'browser'; binding: VoiceVisualSelection; platform: NonNullable<ReturnType<VoiceVisualBrowserPickerInput['readView']>>['platform']; release(): void }
-        | { kind: 'computer'; binding: VoiceVisualComputerBinding; release(): void }
+        | { kind: 'browser'; binding: VoiceVisualSelection; picture: ReturnType<typeof createBrowserPictures>; platform: NonNullable<ReturnType<VoiceVisualBrowserPickerInput['readView']>>['platform']; reviewUse?(): ReviewUse | null; release(): void }
+        | { kind: 'computer'; binding: VoiceVisualComputerBinding; reviewUse?(): ReviewUse | null; release(): void }
     > | null;
     let selected: Selection = null;
+    let awaitingLook: VoiceVisualSelection | VoiceVisualComputerBinding | null = null;
     /** The Machine refused input against this picture, so only a new one helps, whatever is marked on it. */
     let outdatedPictureId: string | null = null;
     const shareListeners = new Set<() => void>();
     const readComputerShare = () => selected?.kind === 'computer' ? selected.binding : null;
     function setSelected(next: Selection): void {
         if (selected === next) return;
+        awaitingLook = null;
         selected = next;
         for (const listener of shareListeners) listener();
     }
@@ -69,7 +72,8 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
         target: VoiceVisualSelection['target'],
         access: VoiceVisualSelection['access'],
         platform: NonNullable<ReturnType<VoiceVisualBrowserPickerInput['readView']>>['platform'],
-    ): boolean {
+        reviewUse?: (binding: VoiceVisualSelection) => ReviewUse | null,
+    ): VoiceVisualSelection | null {
         const previous = selected;
         const controller = new AbortController();
         const binding: VoiceVisualSelection = {
@@ -81,7 +85,9 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
         setSelected({
             kind: 'browser',
             binding,
+            picture: createBrowserPictures(binding, host.browserPictures),
             platform,
+            ...(reviewUse ? { reviewUse: () => reviewUse(binding) } : {}),
             release: () => {
                 if (selected?.binding === binding) setSelected(null);
                 retirement?.dispose();
@@ -91,7 +97,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
         retirement = input.accountLifetime.onRetire(() => clearVoiceVisualTarget(binding));
         if (controller.signal.aborted) retirement.dispose();
         previous?.release();
-        return !controller.signal.aborted;
+        return controller.signal.aborted ? null : binding;
     }
 
     const feature: VoiceVisualFeatureModule = {
@@ -126,12 +132,33 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                         controller.abort();
                     },
                 };
-                setSelected({ kind: 'computer', binding, release: binding.release });
+                const canUpgrade = () => {
+                    if (selected?.binding !== binding || binding.signal.aborted || !canShare(input)) return false;
+                    const held = binding.marks.read();
+                    return !held || !readComputerPictureConcealment(held.person);
+                };
+                const reviewUse = share.access === 'see' && input.allowUse ? () => canUpgrade() ? {
+                    ...(share.title ? { title: share.title } : {}),
+                    destination: share.processingDestination,
+                    async share() {
+                        if (!canUpgrade()) return null;
+                        const next = await feature.reviewComputerShare({ ...proposal, access: 'use' },
+                            { ...input, signal: binding.signal }).share();
+                        if (!('marks' in next) || next.signal.aborted) return null;
+                        awaitingLook = next;
+                        return next;
+                    },
+                } : null : undefined;
+                setSelected({ kind: 'computer', binding, release: binding.release, ...(reviewUse ? { reviewUse } : {}) });
                 retirement = input.accountLifetime.onRetire(binding.release);
                 if (controller.signal.aborted) retirement.dispose();
                 previous?.release();
+                if (!controller.signal.aborted) input.onShared?.(binding);
                 return controller.signal.aborted ? refuse('tool_cancelled') : binding;
             });
+        },
+        reviewUseOfShare(selection) {
+            return selected?.binding === selection ? selected.reviewUse?.() ?? null : null;
         },
         readComputerShare,
         subscribeShare(listener) {
@@ -143,6 +170,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
             if (actionId === COMPUTER_INPUT_ACTION_ID) {
                 const refusal = requireUse(share.access);
                 if (refusal) return refusal;
+                if (awaitingLook === share) return refuse('observation_required');
             }
             const lifetime = host.mergeSignals([share.signal, signal]);
             try {
@@ -150,15 +178,15 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                 const readHeldResult = (): ActionExecuteResult | undefined => {
                     const held = share.marks.read();
                     if (!held) return;
-                    const concealment = readComputerPictureConcealment(held.person);
-                    if (actionId === COMPUTER_QUERY_ACTION_ID && concealment) return refuse('access_denied');
-                    const needsNewPicture = refreshPicture || held.picture.id === outdatedPictureId;
-                    if (actionId === COMPUTER_CAPTURE_ACTION_ID && (concealment || (!needsNewPicture && (held.person.marks.length || held.voice.marks.length)))) {
-                        if (needsNewPicture) return refuse('access_denied');
-                        return held.picture.geometry
-                            ? { ok: true, result: computerCaptureReceipt(held.picture.id, held.picture.geometry) }
-                            : refuse('target_unavailable');
-                    }
+                    if (actionId === COMPUTER_QUERY_ACTION_ID && readComputerPictureConcealment(held.person)) return refuse('access_denied');
+                    if (actionId !== COMPUTER_CAPTURE_ACTION_ID) return;
+                    const needsNewPicture = refreshPicture === true || held.picture.id === outdatedPictureId;
+                    if (!shouldReuseComputerPicture(held.person, !needsNewPicture && refreshPicture === 'automatic')) return;
+                    if (needsNewPicture) return refuse('access_denied');
+                    if (!held.picture.geometry) return refuse('target_unavailable');
+                    if (refreshPicture === false) share.marks.present({ ...held.picture, chosen: true });
+                    if (awaitingLook === share) awaitingLook = null;
+                    return { ok: true, result: computerCaptureReceipt(held.picture.id, held.picture.geometry) };
                 };
                 const heldResult = readHeldResult();
                 if (heldResult) return heldResult;
@@ -175,7 +203,12 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                     return result;
                 }
                 if (lifetime.signal.aborted) return refuse('tool_cancelled');
-                return readHeldResult() ?? (actionId === COMPUTER_CAPTURE_ACTION_ID ? presentComputerCapture(share, result) : result);
+                if (awaitingLook === share && result.ok) {
+                    const status = readRecord(result.result).status;
+                    if ((actionId === COMPUTER_CAPTURE_ACTION_ID && status === 'captured')
+                        || (actionId === COMPUTER_QUERY_ACTION_ID && status === 'queried')) awaitingLook = null;
+                }
+                return readHeldResult() ?? (actionId === COMPUTER_CAPTURE_ACTION_ID ? presentComputerCapture(share, result, refreshPicture === false) : result);
             } catch (error) {
                 if (lifetime.signal.aborted) return refuse('tool_cancelled');
                 throw error;
@@ -184,12 +217,20 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
             }
         },
         executeComputerAnnotation(request) {
-            const binding = selected?.kind === 'computer' ? selected.binding : null;
-            return executeComputerAnnotation(binding && host.accountScopesEqual(binding.accountScope, request.input.scope)
-                ? binding.marks : undefined, request);
+            const current = selected;
+            const { target } = request.input;
+            const marks = target.kind === 'capture' && current && host.accountScopesEqual(current.binding.accountScope, request.input.scope)
+                ? (current.kind === 'computer' ? current.binding.marks : current.picture.readAnnotationTarget(target.captureRef)) : undefined;
+            if (marks === 'person_marks') return { status: 'unavailable', reason: 'annotation.personMarks' };
+            return executeComputerAnnotation(marks, request);
+        },
+        readBrowserPictures(scope, target) {
+            if (selected?.kind !== 'browser') return null;
+            const binding = selected.binding;
+            return host.accountScopesEqual(binding.accountScope, scope) && binding.target.browserSessionId === target.browserSessionId
+                && binding.target.viewId === target.viewId ? selected.picture.viewer : null;
         },
         presentComputerCapture,
-        createVisualHandoff: (ports, reviewSignal = host.signal) => createVisualHandoff(reviewSignal, ports),
         prepareMountedTurn: (input, ports) => prepareMountedVoiceVisualTurn(host, input, ports),
         createVoiceWatch: createVoiceWatch(host.signal),
         createRunWatchSource,
@@ -224,18 +265,40 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                     const view = views.get(key);
                     if (!view) return null;
                     let shared = false;
+                    const { target } = view;
+                    const readSameTab = () => {
+                        const current = input.readView(key);
+                        return current && current.browserSessionId === target.browserSessionId && current.viewId === target.viewId
+                            ? current : null;
+                    };
+                    const reviewUse = access === 'see' && input.allowUse !== false ? (binding: VoiceVisualSelection) => {
+                        const readReviewableTab = () => selected?.binding === binding && canShare(input)
+                            && !host.hasConcealedBrowserDraft?.(binding) ? readSameTab() : null;
+                        const observed = readReviewableTab();
+                        if (!observed) return null;
+                        const reviewed = { ...binding.target, navigationGeneration: observed.navigationGeneration };
+                        return {
+                            ...(observed.title ? { title: observed.title } : {}),
+                            destination: input.processingDestination,
+                            async share() {
+                                const current = readReviewableTab();
+                                if (!current || current.navigationGeneration !== reviewed.navigationGeneration) return null;
+                                const next = selectVoiceVisualTarget(input, reviewed, 'use', current.platform);
+                                if (next) awaitingLook = next;
+                                return next;
+                            },
+                        };
+                    } : undefined;
                     return {
                         disclosure: { source: view.row, processingDestination: input.processingDestination, data: PAGE_DATA, access },
                         share() {
                             if (shared || !canShare(input)) return false;
 
-                            const current = input.readView(key);
-                            const target = view.target;
-                            if (!current || current.browserSessionId !== target.browserSessionId
-                                || current.viewId !== target.viewId || current.navigationGeneration !== target.navigationGeneration) return false;
+                            const current = readSameTab();
+                            if (!current || current.navigationGeneration !== target.navigationGeneration) return false;
 
                             shared = true;
-                            return selectVoiceVisualTarget(input, target, access, current.platform);
+                            return selectVoiceVisualTarget(input, target, access, current.platform, reviewUse) !== null;
                         },
                     };
                 },
@@ -256,6 +319,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
             if (access === 'use' && kind !== 'cancelActive') {
                 const refusal = requireUse(selection.access);
                 if (refusal) return refusal;
+                if (awaitingLook === selection) return refuse('observation_required');
             }
             if (kind === 'click' && !('reviewedClick' in operands)) return refuse('invalid_tool_call');
             const readIsConcealed = () => access === 'see' && host.hasConcealedBrowserDraft?.(selection);
@@ -315,6 +379,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                     const parsed = BrowserAutomationActionResultV1Schema.safeParse(answer ?? details);
                     return parsed.success ? parsed.data : null;
                 };
+                if (access === 'use' && 'automationRequestId' in request) selected.picture.leaveForLivePage();
                 let result = await dispatch(request, actionRequestId);
                 const page = readPage(result);
                 let observedNavigationGeneration: number | undefined;
@@ -327,6 +392,9 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                 }
                 if (merged.signal.aborted && access === 'see' && result.ok) return refuse('tool_cancelled');
                 if (readIsConcealed()) return refuse('access_denied');
+                if (awaitingLook === selection && result.ok && 'automationRequestId' in request && isBrowserAutomationPageObservationV1(request)) {
+                    awaitingLook = null;
+                }
                 if (observedNavigationGeneration !== undefined) {
                     Object.assign(selection.target, { navigationGeneration: observedNavigationGeneration });
                     call.onPageChanged?.();

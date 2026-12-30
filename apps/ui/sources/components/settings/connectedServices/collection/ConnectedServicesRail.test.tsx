@@ -3,9 +3,18 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { presentCollectionFilterValues, readMountedCollectionFilter } from '@/dev/testkit/harness/collectionFilterDriver';
 import type { QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import type { ConnectedServiceQuotaMeterV1 } from '@happier-dev/protocol';
 import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol';
 
-import { renderScreen } from '@/dev/testkit';
+import 'fake-indexeddb/auto';
+import { renderHook, renderScreen } from '@/dev/testkit';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createQualifiedQuotaTestHarness, quotaTestResponse, quotaTestSnapshot } from '@/hooks/server/connectedServices/qualifiedConnectedAccountQuotaTestHarness';
+import { useQualifiedConnectedAccountQuota } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountQuota';
+import { __resetQualifiedConnectedAccountQuotaSnapshotStore, reloadQualifiedQuotaSnapshotAfterRecovery } from '@/sync/domains/connectedServices/qualifiedConnectedAccountQuotaSnapshotStore';
+import { projectIndexMeters } from '../index/projectIndexMeters';
 import { CollectionList, CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
 import { VirtualizedList } from '@/components/ui/lists/virtualized';
 import { t } from '@/text';
@@ -20,6 +29,8 @@ vi.mock('@legendapp/list/react-native', async (importOriginal) => {
     const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
     return createCapturingLegendListMock({ original: await importOriginal<Record<string, unknown>>() }).module;
 });
+
+vi.mock('socket.io-client', async (importOriginal) => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
 const CLAUDE = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
 const KEYS = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
@@ -81,6 +92,60 @@ function render(overrides: Partial<ConnectedServicesRailViewProps> = {}, wrap: (
 const CLAUDE_KEY = 'happier.agent.claude/claude-subscription';
 
 describe('ConnectedServicesRailView (lab csvc C1 rail)', () => {
+    it('shows comparable cached limits for subscription and API key rows without reading from the rail', async () => {
+        installDisconnectedServerSocketBoundary();
+        await loadSyncSingletonForTests();
+        __resetQualifiedConnectedAccountQuotaSnapshotStore();
+        const subscription = { ...account(KEYS, 'work', 'work@example.test'), accessMode: 'subscription' as const };
+        const key = { ...account(KEYS, 'build', 'build@example.test'), accessMode: 'apiKey' as const };
+        const source = MODEL.sheets.find(sheet => sheet.service.localId === KEYS.localId)!;
+        const model = {
+            connectable: [],
+            sheets: [{ ...source, accounts: [subscription, key].map(profile => ({
+                kind: 'qualified' as const, accountId: profile.ref.accountId, status: profile.status, profile,
+            })) }],
+        };
+        const meter = (meterId: string, utilizationPct: number | null, status: 'ok' | 'unavailable' = 'ok'): ConnectedServiceQuotaMeterV1 => ({
+            meterId, label: meterId, utilizationPct, status, used: null, limit: null, resetsAt: null, unit: 'unknown', details: {},
+        });
+        let observedAt = Date.now();
+        let meters = [meter('daily', 25)];
+        const boundary = await createQualifiedQuotaTestHarness();
+        boundary.read.mockImplementation(async (ref) => Response.json(quotaTestResponse({
+            ...quotaTestSnapshot, ref, meters, fetchedAt: observedAt,
+        })));
+        const wrap = (children: React.ReactElement) => <InjectedAuthProvider credentials={boundary.account.credentials}>{children}</InjectedAuthProvider>;
+        try {
+            const cached = await renderHook(() => [
+                useQualifiedConnectedAccountQuota(subscription.ref, { fetchPolicy: 'once' }),
+                useQualifiedConnectedAccountQuota(key.ref, { fetchPolicy: 'once' }),
+            ], { wrapper: ({ children }) => <InjectedAuthProvider credentials={boundary.account.credentials}>{children}</InjectedAuthProvider> });
+            await vi.waitFor(() => expect(cached.getCurrent().map(entry => entry.snapshot?.meters.length)).toEqual([1, 1]));
+            const screen = await render({ model, renderAccountMeta: undefined }, wrap);
+            const remaining = () => screen.findAllByType(RailAccountMeta).flatMap(({ props }) =>
+                props.meta.kind === 'usage' ? [props.meta.tightestPct] : []);
+            expect(projectIndexMeters(meters).map(window => window.remainingPct)).toEqual([75]);
+            expect(remaining()).toEqual([75, 75]);
+            expect(boundary.read).toHaveBeenCalledTimes(2);
+
+            observedAt += 1;
+            meters = [meter('daily', 25), meter('weekly', 70), meter('offline', 100, 'unavailable'), meter('unknown', null)];
+            await act(async () => {
+                await Promise.all([subscription.ref, key.ref].map(ref => reloadQualifiedQuotaSnapshotAfterRecovery({
+                    ref, serverBasis: boundary.context().serverBasis,
+                })));
+            });
+            expect(projectIndexMeters(meters).find(window => window.meterId === 'weekly')?.remainingPct).toBe(30);
+            expect(remaining()).toEqual([30, 30]);
+            expect(boundary.read).toHaveBeenCalledTimes(4);
+            await screen.unmount();
+            await cached.unmount();
+        } finally {
+            __resetQualifiedConnectedAccountQuotaSnapshotStore();
+            await boundary.dispose();
+        }
+    });
+
     it('preserves recycler rows when toggling privacy or switching accounts in one service', async () => {
         const props: ConnectedServicesRailViewProps = {
             model: MODEL,

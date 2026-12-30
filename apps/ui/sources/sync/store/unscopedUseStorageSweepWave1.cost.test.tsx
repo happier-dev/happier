@@ -175,11 +175,12 @@ describe('Unscoped useStorage sweep Wave 1 cost contracts', () => {
             serverId: serverA,
             active: true,
         });
+        const targetListRowMetadata = { path: '/repo/target', host: 'devbox', name: 'Target Row' };
         const targetListRow = createSessionListRenderableSessionFixture({
             id: TARGET_SESSION,
             active: true,
             activeAt: 100,
-            metadata: { path: '/repo/target', host: 'devbox', name: 'Target Row' },
+            metadata: targetListRowMetadata,
         });
         const otherHomeRow = createSessionListRenderableSessionFixture({
             id: OTHER_SESSION,
@@ -600,7 +601,7 @@ describe('Unscoped useStorage sweep Wave 1 cost contracts', () => {
                         [serverA]: {
                             [TARGET_SESSION]: {
                                 ...targetListRow,
-                                metadata: { ...targetListRow.metadata, name: 'Target Row Renamed' },
+                                metadata: { ...targetListRowMetadata, name: 'Target Row Renamed' },
                             },
                         },
                     },
@@ -723,7 +724,8 @@ describe('Unscoped useStorage sweep Wave 1 cost contracts', () => {
 
         const avatarScreen = await renderScreen(<AvatarProbe />);
 
-        expect(usageHook.getCurrent().projection.pools).toEqual([]);
+        expect(usageHook.getCurrent().projection.pools).toMatchObject([{ groupId: pool.groupId }]);
+        expect(usageHook.getCurrent().projection.pools[0]?.name).not.toBe('Studio');
         expect(avatarScreen.findByTestId('account-avatar-supporter-ring')).toBeNull();
 
         groupsReads = 0;
@@ -794,7 +796,7 @@ describe('Unscoped useStorage sweep Wave 1 cost contracts', () => {
                 supporterRingVisible: true,
             }));
         });
-        expect(usageHook.getCurrent().projection.pools).toHaveLength(1);
+        expect(usageHook.getCurrent().projection.pools).toMatchObject([{ groupId: pool.groupId, name: 'Studio' }]);
         expect(usagePlansRenders - usageBeforeGroup).toBeGreaterThanOrEqual(1);
         expect(machineAuthRenders - machineAuthBeforeGroup).toBeGreaterThanOrEqual(1);
         expect(avatarScreen.findByTestId('account-avatar-supporter-ring')).not.toBeNull();

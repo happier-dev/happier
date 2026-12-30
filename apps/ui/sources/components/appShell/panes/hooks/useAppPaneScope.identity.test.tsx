@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { storage } from '@/sync/domains/state/storage';
 import { paneUiState } from '@/sync/domains/state/filePaneUiState';
 import { replacePersistentUiStateForTest } from '@/dev/testkit/harness/persistentUiState';
@@ -13,6 +13,20 @@ import { createSessionBoardDetailsTab } from '@/components/sessions/panes/detail
 import { registerMountedTabUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
 import { detailsTabNavigationKey } from '../details/workspace/detailsTabLifetime';
 import { selectedPaneDestinationTabKey } from '../model/selectedPaneDestination';
+import { applySessionPaneUrlState, reconcileSessionPaneScopeFromUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
+import { AppWindowRecordContext } from '@/desktop/window/AppWindowRecordContext';
+import type { AppWindowRecord } from '@/desktop/window/appWindowBoot';
+import { registerDesktopAppWindowWorkspace, waitForDesktopAppWindowPresentation } from '@/desktop/window/appWindowRuntime';
+import { createWorkspaceState } from '../../workspace/workspaceState';
+
+const nativeWindows = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
+vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
+    ...await importOriginal<typeof import('@/utils/platform/desktopHost')>(),
+    getDesktopHostWindowLabel: () => 'main',
+    getDesktopHostAvailability: async () => ({ windows: { kind: 'available' } }),
+    invokeDesktopHost: nativeWindows.invoke,
+    listenDesktopHostEvent: nativeWindows.listen,
+}));
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -32,6 +46,69 @@ function PaneWrapper(props: React.PropsWithChildren) {
 }
 
 describe('useAppPaneScope identity', () => {
+    it('replays Session history without requesting release or opening placed panes', async () => {
+        const { act } = await import('react-test-renderer');
+        const ownerScope = { serverId: 'home', accountId: 'account' };
+        const layoutId = 'layout';
+        const records = (['right', 'bottom'] as const).map((slot): AppWindowRecord => ({
+            windowId: slot, layoutId: slot, homeId: ownerScope.serverId, accountId: ownerScope.accountId,
+            selectedAddress: { kind: 'paneTab', layoutId, scopeId: SCOPE_ID, tabKey: selectedPaneDestinationTabKey(slot) },
+        }));
+        const events = new Map<string, (payload: unknown) => void>();
+        nativeWindows.listen.mockImplementation(async (event: string, handler: (payload: unknown) => void) => {
+            events.set(event, handler);
+            return () => events.delete(event);
+        });
+        nativeWindows.invoke.mockImplementation(async (command: string, args: {
+            activeOnly?: boolean; payload?: { windowLabel: string; requestId: string };
+        }) => {
+            if (command === 'desktop_app_window_restore') return args.activeOnly ? records : [];
+            if (command === 'desktop_window_emit_action' && args.payload) {
+                events.get('desktopWindow://action-result')?.({ ...args.payload, phase: 'settled', ok: false,
+                    errorCode: 'cancelled', error: 'cancelled' });
+            }
+        });
+        const workspace = createWorkspaceState({ id: 'tab', target: { kind: 'home', params: {} }, pinned: false, preview: false });
+        const dispose = registerDesktopAppWindowWorkspace({
+            windowId: layoutId, scope: ownerScope, getState: () => workspace, dispatch: () => {},
+            catalog: [], activateTab: () => {}, placementMetrics: { cascadeOffset: 24, screenInset: 8 },
+        });
+        const wrapper = ({ children }: React.PropsWithChildren) => <AppWindowRecordContext.Provider value={records[0]}>
+            <AppPaneProvider>{children}</AppPaneProvider>
+        </AppWindowRecordContext.Provider>;
+        const harness = await renderHook(() => ({ pane: useAppPaneScope(SCOPE_ID), context: useAppPaneContext() }), { wrapper });
+        const windowRequests = () => nativeWindows.invoke.mock.calls.filter(([command]) =>
+            command === 'desktop_window_emit_action' || command === 'desktop_app_window_open');
+        try {
+            await waitForDesktopAppWindowPresentation({ input: {}, ...ownerScope });
+            const previousUrl = { rightTabId: 'files', bottomTabId: 'terminal' } as const;
+            await act(async () => applySessionPaneUrlState(harness.getCurrent().pane, previousUrl));
+            expect(harness.getCurrent().pane.scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'files' });
+            expect(harness.getCurrent().pane.scopeState?.bottom).toMatchObject({ isOpen: true, activeTabId: 'terminal' });
+            await act(async () => {
+                for (const slot of ['right', 'bottom'] as const) {
+                    harness.getCurrent().context.dispatch({ type: 'setSelectedPanePresentation', scopeId: SCOPE_ID,
+                        tabKey: selectedPaneDestinationTabKey(slot), presentation: { windowId: slot } });
+                }
+            });
+            const parked = harness.getCurrent().pane.scopeState;
+            await act(async () => applySessionPaneUrlState(harness.getCurrent().pane, previousUrl));
+            expect(windowRequests()).toEqual([]);
+            await act(async () => reconcileSessionPaneScopeFromUrlState(harness.getCurrent().pane, { ...previousUrl, rightTabId: 'git' }));
+            await act(async () => reconcileSessionPaneScopeFromUrlState(harness.getCurrent().pane, null));
+            expect(windowRequests()).toEqual([]);
+            expect(harness.getCurrent().pane.scopeState?.right).toEqual(parked?.right);
+            expect(harness.getCurrent().pane.scopeState?.bottom).toEqual(parked?.bottom);
+            await act(async () => harness.getCurrent().pane.openRight({ tabId: 'git' }));
+            await vi.waitFor(() => expect(windowRequests().map(([command]) => command)).toEqual(['desktop_window_emit_action']));
+            expect(harness.getCurrent().pane.scopeState?.right.activeTabId).toBe('files');
+        } finally {
+            events.get('desktopAppWindow://records')?.([]);
+            dispose();
+            await harness.unmount();
+        }
+    });
+
     it('retains the dirty Details overlay until its close or replacement is admitted', async () => {
         const harness = await renderHook(() => useAppPaneScope(SCOPE_ID), { wrapper: PaneWrapper });
         const { act } = await import('react-test-renderer');

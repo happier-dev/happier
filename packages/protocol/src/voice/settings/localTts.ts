@@ -2,10 +2,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { KOKORO_DEFAULT_TTS_PACK_ID } from '../../modelPacks/catalog.js';
 import { LocalNeuralExecutionSchema } from '../../daemon/voiceInference.js';
 
-import {
-  migrateLegacyGoogleTtsSettings,
-  normalizeLegacySpeechProviderSelection,
-} from './migrations/speechProviders.js';
+import { normalizeLegacySpeechProviderSelection } from './migrations/speechProviders.js';
 import { VoiceLocalSpeechProviderIdSchema } from './speechProvider.js';
 
 export const VoiceLocalTtsProviderSchema = VoiceLocalSpeechProviderIdSchema;
@@ -68,7 +65,7 @@ function migrateKokoroProviderToLocalNeural(input: Record<string, unknown>): Voi
 
 export const VoiceLocalTtsSchema = (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform((raw) => {
   if (!raw || typeof raw !== 'object') return raw;
-  const obj = migrateLegacyGoogleTtsSettings(raw as Record<string, unknown>);
+  const obj = raw as Record<string, unknown>;
 
   // If the new provider format is present, keep as-is.
   if (obj.provider === 'kokoro' || 'kokoro' in obj) {

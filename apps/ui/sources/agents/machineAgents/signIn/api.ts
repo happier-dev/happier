@@ -1,5 +1,5 @@
 import { AGENT_SIGN_IN_PREPARE_RPC_METHOD, AGENT_SIGN_IN_STATUS_RPC_METHOD, AgentSignInPrepareRequestSchema, AgentSignInPrepareResponseSchema, AgentSignInStatusRequestSchema, AgentSignInStatusResponseSchema, type AgentSignInPrepareRequest } from '@happier-dev/protocol/daemon/agentSignIn';
-import { startMachineAgentSignIn, cancelMachineAgentSignIn, type AgentSignInNativeLaunchReview } from '@happier-dev/protocol/daemon/startAgentSignIn';
+import { startMachineAgentSignIn, restartMachineAgentSignIn, cancelMachineAgentSignIn, type AgentSignInNativeLaunchReview } from '@happier-dev/protocol/daemon/startAgentSignIn';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { runConnectedAccountAuthenticationCommand } from '@/sync/ops/connectedAccounts/connectedAccountDaemon';
 import { machineTerminalEnsure, machineTerminalClose, machineTerminalList } from '@/sync/ops/machineTerminal';
@@ -24,20 +24,21 @@ export async function checkAgentSignInRpc(target: AgentSignInTarget, agentId: st
 
 export async function startAgentSignInRpc(
   target: AgentSignInTarget,
-  input: AgentSignInPrepareRequest,
+  { terminalId, ...input }: AgentSignInPrepareRequest & { terminalId?: string },
   onNativeTerminalChanged?: (terminalId: string | null) => void,
   reviewNativeSignInLaunch?: (review: AgentSignInNativeLaunchReview) => Promise<boolean>,
 ) {
-  const result = await startMachineAgentSignIn({ ...input, machineId: target.machineId }, {
+  const operations: Parameters<typeof restartMachineAgentSignIn>[1] = {
     signal: target.signal,
     ...(reviewNativeSignInLaunch ? { reviewNativeSignInLaunch } : {}),
     prepare: (request) => prepareAgentSignInRpc(target, request),
     beginConnect: (command) => runConnectedAccountAuthenticationCommand({
       serverId: target.serverId ?? null, machineId: target.machineId, command, signal: target.signal,
     }),
+    listTerminals: () => machineTerminalList(target.machineId, target),
     ensureTerminal: async (request) => {
       const ensured = await machineTerminalEnsure(target.machineId, request, { serverId: target.serverId });
-      if (ensured.ok) onNativeTerminalChanged?.(ensured.terminalId);
+      if (ensured.ok && !ensured.reused) onNativeTerminalChanged?.(ensured.terminalId);
       return ensured;
     },
     closeTerminal: async (id) => {
@@ -45,8 +46,12 @@ export async function startAgentSignInRpc(
       if (closed.ok) onNativeTerminalChanged?.(null);
       return closed;
     },
-  });
-  return result;
+  };
+  if (terminalId !== undefined) {
+    const { agentId, definitionId, launchId } = input;
+    return await restartMachineAgentSignIn({ machineId: target.machineId, terminalId, agentId, definitionId, launchId }, operations);
+  }
+  return await startMachineAgentSignIn({ ...input, machineId: target.machineId }, operations);
 }
 
 export async function cancelAgentSignInRpc(target: AgentSignInTarget, agentId: string, terminalId: string, definitionId?: string) {

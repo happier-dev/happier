@@ -14,9 +14,9 @@ import {
     type BrowserAddressNormalizationResult,
 } from '@/sync/domains/browser/shell';
 import { t } from '@/text';
-import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { useClipboardWriteResult } from '@/hooks/ui/useClipboardWrite';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
+import { isClipboardWriteCopied, writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 
 /**
@@ -117,6 +117,26 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingHorizontal: 14,
         pointerEvents: 'none',
     },
+    // The resting address over the field's own (transparent) text, on the same edge and line.
+    addressSlot: {
+        flex: 1,
+        minWidth: 0,
+        justifyContent: 'center',
+    },
+    addressFace: {
+        ...StyleSheet.absoluteFill,
+        flexDirection: 'row',
+        alignItems: 'center',
+        pointerEvents: 'none',
+    },
+    addressHost: {
+        ...Typography.variant('meta'),
+        color: theme.colors.text.primary,
+        flexShrink: 1,
+    },
+    addressPath: {
+        color: theme.colors.text.tertiary,
+    },
     capsuleHost: {
         ...Typography.variant('label', 'semiBold'),
         color: theme.colors.text.primary,
@@ -125,6 +145,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     inputResting: {
         // The field's own text stays laid out (and readable to assistive technology) under the face.
         color: 'transparent',
+    },
+    trailing: {
+        flexDirection: 'row',
+        alignItems: 'center',
     },
     trailingResting: {
         opacity: 0,
@@ -136,6 +160,12 @@ const stylesheet = StyleSheet.create((theme) => ({
         marginTop: theme.space.s4,
     },
 }));
+
+/** The host a page is known by, and the rest of its address, which reads quieter beside it. */
+function splitDisplayAddress(address: string): readonly [string, string] {
+    const host = /^(?:[a-z][a-z0-9+.-]*:\/\/)?[^/?#]*/i.exec(address)?.[0] ?? '';
+    return [host, address.slice(host.length)];
+}
 
 function messageForResult(result: BrowserAddressNormalizationResult): string | null {
     if (result.ok) return null;
@@ -168,6 +198,10 @@ export type BrowserUrlFieldProps = Readonly<{
     placeholder?: string;
     accessibilityLabel?: string;
     trailingAction?: BrowserUrlFieldTrailingAction;
+    /** Opens the page in the person's own browser, beside Copy. Absent where this page has no such way out. */
+    openExternally?: Readonly<{ onPress: () => void; disabledReason?: string | null }>;
+    /** Somebody else is driving the page: the resting address is a line to read, outlined instead of filled. */
+    watched?: boolean;
     /** A private resource can admit a different copy destination than its displayed address. */
     resolveCopyUrl?: () => Promise<string | undefined>;
     clipboardScope?: ServerAccountScope | null;
@@ -212,7 +246,7 @@ export function BrowserUrlField(props: BrowserUrlFieldProps): React.ReactElement
     const densityKey = props.density ?? 'toolbar';
     const density = DENSITY[densityKey];
     const trailingAction = props.trailingAction ?? 'none';
-    const writeClipboard = useClipboardWrite(props.clipboardScope, { enabled: trailingAction === 'copy' });
+    const writeClipboard = useClipboardWriteResult(props.clipboardScope, { enabled: trailingAction === 'copy' });
     const inputRef = React.useRef<RNTextInput | null>(null);
     React.useImperativeHandle(props.focusRef, () => ({
         focus: () => {
@@ -251,6 +285,8 @@ export function BrowserUrlField(props: BrowserUrlFieldProps): React.ReactElement
 
     // The capsule at rest shows its face (host + trust glyph) instead of the field's own text.
     const resting = densityKey === 'capsule' && !focused && props.value.length > 0;
+    // A loaded page's address at rest reads host first: the path stays, in a quieter ink (lab `browser` Q).
+    const readingAddress = !resting && !focused && props.formatWhileBlurred === true && props.value.length > 0;
     const displayValue = focused || props.formatWhileBlurred !== true
         ? rawDraft
         : formatBrowserDisplayUrl(props.value, { hostOnly: densityKey === 'capsule', displayHost: props.displayHost });
@@ -330,10 +366,10 @@ export function BrowserUrlField(props: BrowserUrlFieldProps): React.ReactElement
 
     const handleCopyUrl = React.useCallback(async () => {
         if (!props.value || props.disabled) return;
-        const copied = props.resolveCopyUrl
+        const outcome = props.resolveCopyUrl
             ? await writeResolvedClipboardTextFromUi(props.resolveCopyUrl, writeClipboard)
             : await writeClipboard(props.value);
-        if (copied) {
+        if (isClipboardWriteCopied(outcome)) {
             copyFeedback.markCopied('url');
         }
     }, [copyFeedback, props.disabled, props.resolveCopyUrl, props.value, writeClipboard]);
@@ -350,6 +386,8 @@ export function BrowserUrlField(props: BrowserUrlFieldProps): React.ReactElement
         ...(density.outlined ? {} : { borderColor: 'transparent' }),
     }), [density]);
 
+    const [addressHost, addressRest] = readingAddress ? splitDisplayAddress(displayValue) : ['', ''];
+    const outlined = props.watched === true && !focused;
     const copyRevealed = focused || hovered || trailingFocused || copyFeedback.isCopied('url');
     // The field's fill resolves through the containing material: on a glass panel it is the field-on-glass tint.
     const fieldFill = paintColor(theme.colors.surface.inset);
@@ -363,10 +401,12 @@ export function BrowserUrlField(props: BrowserUrlFieldProps): React.ReactElement
                     stylesheet.fieldRow,
                     fieldRowStyle,
                     message ? stylesheet.fieldRowInvalid : null,
-                    { backgroundColor: fieldFill },
+                    { backgroundColor: outlined ? 'transparent' : fieldFill },
+                    outlined && !message ? { borderColor: theme.colors.border.default } : null,
                 ]}
             >
                 {props.leading && !resting ? <View style={stylesheet.leading}>{props.leading}</View> : null}
+                <View style={stylesheet.addressSlot}>
                 <TextInput
                     ref={inputRef}
                     testID={props.testID}
@@ -385,8 +425,17 @@ export function BrowserUrlField(props: BrowserUrlFieldProps): React.ReactElement
                     autoCorrect={false}
                     inputMode="url"
                     returnKeyType="go"
-                    style={[stylesheet.input, FADE_ON_WEB, resting ? stylesheet.inputResting : null]}
+                    style={[stylesheet.input, FADE_ON_WEB, resting || readingAddress ? stylesheet.inputResting : null]}
                 />
+                {readingAddress ? (
+                    <View testID={`${props.testID}-resting-address`} style={stylesheet.addressFace} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+                        <Text numberOfLines={1} style={stylesheet.addressHost}>
+                            {addressHost}
+                            {addressRest ? <Text style={stylesheet.addressPath}>{addressRest}</Text> : null}
+                        </Text>
+                    </View>
+                ) : null}
+                </View>
                 {resting ? (
                     <View testID={`${props.testID}-capsule-face`} style={stylesheet.capsuleFace} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
                         {props.leading ?? null}
@@ -396,7 +445,7 @@ export function BrowserUrlField(props: BrowserUrlFieldProps): React.ReactElement
                 {trailingAction === 'copy' ? (
                     <View
                         testID={`${props.testID}-trailing`}
-                        style={[FADE_ON_WEB, copyRevealed ? null : stylesheet.trailingResting]}
+                        style={[stylesheet.trailing, FADE_ON_WEB, copyRevealed ? null : stylesheet.trailingResting]}
                         onFocus={() => setTrailingFocused(true)}
                         onBlur={() => setTrailingFocused(false)}
                     >
@@ -412,6 +461,21 @@ export function BrowserUrlField(props: BrowserUrlFieldProps): React.ReactElement
                             disabled={!props.value || props.disabled}
                             onPress={handleCopyUrl}
                         />
+                        {props.openExternally ? (
+                            <IconButton
+                                testID={`${props.testID}-open-externally`}
+                                iconName="arrow-square-out"
+                                accessibilityLabel={t('browserPresence.openInYourBrowser')}
+                                tooltip={t('browserPresence.openInYourBrowser')}
+                                variant="plain"
+                                size={density.button}
+                                iconSize={density.iconSize}
+                                interactiveTargetGapPx={density.paddingRight}
+                                disabled={Boolean(props.openExternally.disabledReason)}
+                                disabledReason={props.openExternally.disabledReason ?? undefined}
+                                onPress={props.openExternally.onPress}
+                            />
+                        ) : null}
                     </View>
                 ) : null}
                 {trailingAction === 'go' ? (

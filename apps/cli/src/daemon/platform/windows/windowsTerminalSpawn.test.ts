@@ -49,6 +49,29 @@ describe('Windows Terminal dispatcher executable identity', () => {
 });
 
 describe('Windows Terminal native invocation', () => {
+  it('passes a named window containing typographic apostrophes through the PowerShell dispatcher', () => {
+    const identity = buildWindowsTerminalWindowIdentity({
+      agentCommand: 'codex',
+      reservedSessionId: 'reserved-session',
+      windowName: 'O’Brien ‘team’ ‚low‛',
+      randomHex: () => 'ab'.repeat(16),
+    });
+    const invocation = buildPowerShellStartWindowsTerminalInvocation({
+      windowId: identity.windowId,
+      title: 'Happier “Session”',
+      workingDirectory: 'C:\\repo',
+      filePath: 'C:\\happier.exe',
+      terminalExecutablePath: 'C:\\wt.exe',
+      args: [],
+    });
+
+    // PowerShell single-quoted strings collapse a pair of single-quote characters to one.
+    // Double-quote characters stay literal inside the single-quoted string.
+    expect(invocation.args[3]).toContain(
+      `$start.Arguments = '-w "O’’Brien ‘‘team’’ ‚‚low‛‛" new-tab --title "Happier “Session”" --startingDirectory C:\\repo C:\\happier.exe';`,
+    );
+  });
+
   it('preserves native argv while escaping Terminal command separators', () => {
     const argumentLine = buildWindowsTerminalArgumentLine({
       windowId: 'happy-window',

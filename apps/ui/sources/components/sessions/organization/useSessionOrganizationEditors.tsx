@@ -20,8 +20,6 @@ import { requireSessionOrganizationMutationScope, writeSessionOrganizationTagLab
 import { requireSingleSessionActionValue, requireSingleSessionOrganizationResult } from '@/sync/ops/sessionOrganization/sessionOrganizationBatch';
 import { sessionTagKey } from '@/components/sessions/shell/sessionTagUtils';
 import type { SessionActionTarget } from '@/components/sessions/actions/sessionActionTypes';
-import { executeSessionAction } from '@/components/sessions/actions/sessionActionExecution';
-import { SESSION_ACTION_EDIT_TAGS_ID } from '@/components/sessions/actions/sessionActionIds';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { SelectionList } from '@/components/ui/selectionList';
@@ -48,35 +46,33 @@ export function useSessionOrganizationEditors({ target, sourceLabel, projection,
     const settingsKey = sessionTagKey(serverId, sessionId);
     const foldersEnabled = useFeatureEnabled('sessions.folders', { scopeKind: 'spawn', serverId });
     const entries = React.useMemo(() => listView.sessionTagsV1[settingsKey] ?? [], [listView.sessionTagsV1, settingsKey]);
-    const labels = React.useMemo(() => entries.flatMap(tag => tag.display.status === 'available' ? [tag.display.value] : []), [entries]);
     const selectedIds = React.useMemo(() => entries.map(tag => tag.tagId), [entries]);
     const labelById = React.useMemo(() => buildSessionOrganizationTagLabelById(projection?.tagsById ?? {}), [projection?.tagsById]);
     const tagsDetail = React.useMemo(() => entries.map(tag => tag.display.status === 'available' ? tag.display.value : t('common.unavailable')).join(', '), [entries]);
     const [tagMenuOpen, setTagMenuOpen] = React.useState(false);
     const [editingTags, setEditingTags] = React.useState(false);
-    const applyLabels = React.useCallback(async (tags: readonly string[]) => {
-        await executeSessionAction({ actionId: SESSION_ACTION_EDIT_TAGS_ID, target, input: { tags }, context: { operations: {
-            setTags: async (_sessionId, nextTags, options) => {
-                const scope = await requireSessionOrganizationMutationScope(options?.serverId ?? serverId);
-                requireSingleSessionOrganizationResult(await writeSessionOrganizationTagLabels({ scope, sessionIds: [sessionId], tags: [...nextTags], executeAction: actions.execute }));
-            },
-        } } });
-    }, [actions.execute, serverId, sessionId, target]);
-    const updateTags = React.useCallback((next: readonly string[]) => {
+    const updateTags = React.useCallback((update: () => Promise<unknown>) => {
         setEditingTags(true);
-        void applyLabels(next).catch(error => {
+        void update().catch(error => {
             Modal.alert(t('common.error'), error instanceof HappyError ? error.message : t('errors.unknownError'));
         }).finally(() => setEditingTags(false));
-    }, [applyLabels]);
+    }, []);
     const tagMenuContent = React.useMemo(() => buildSessionTagsMenuContent({
         tags: Object.entries(labelById).map(([id, label]) => ({ id, label })),
         selectedTagIds: selectedIds, iconColor: theme.colors.text.secondary,
         onToggle: id => {
-            const nextIds = selectedIds.includes(id) ? selectedIds.filter(candidate => candidate !== id) : [...selectedIds, id];
-            updateTags(nextIds.flatMap(id => labelById[id] ?? []));
+            const remove = selectedIds.includes(id);
+            updateTags(async () => requireSingleSessionActionValue(await actions.executeValue('session.tags.set', {
+                sessionIds: [sessionId], addTagIds: remove ? [] : [id], removeTagIds: remove ? [id] : [],
+            })));
         },
-        onCreate: label => updateTags([...labels, label]),
-    }), [labelById, labels, selectedIds, theme.colors.text.secondary, updateTags]);
+        onCreate: label => updateTags(async () => {
+            const scope = await requireSessionOrganizationMutationScope(serverId);
+            requireSingleSessionOrganizationResult(await writeSessionOrganizationTagLabels({
+                scope, sessionIds: [sessionId], tags: [label], mode: 'add', executeAction: actions.execute,
+            }));
+        }),
+    }), [actions.execute, actions.executeValue, labelById, selectedIds, serverId, sessionId, theme.colors.text.secondary, updateTags]);
     const currentFolderId = listView.sessionFolderAssignmentsBySessionKey[settingsKey] ?? null;
     const sectionLabels = readSessionSectionChoiceLabels(listView.sections, serverId, t('common.unavailable'));
     const currentSectionTitle = currentFolderId ? sectionLabels.get(currentFolderId) ?? t('common.unavailable') : null;

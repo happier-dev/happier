@@ -268,8 +268,10 @@ sender at `apps/cli/src/api/pushContentProtection.ts`.
   file while preserving the SecureStore exclusion. The separate token copy is
   encrypted with an Android Keystore key and stored under `noBackupFilesDir`.
 - **Live Activities.** ActivityKit cannot decrypt, so by default remote updates send
-  plaintext state to the Home, as before. With `encryptedContentOnly`, the update uses the
-  background wake. Its `contentState` is the status-only projection, and
+  plaintext state to the Home by default. With `encryptedContentOnly`, the CLI
+  sends remote updates only if the Home advertises background wake as its
+  selected mode. Otherwise the Live Activity updates locally. Wake
+  `contentState` is the status-only projection, and
   `encryptedContentStateV1` (domain `live-activity-content`, bound to
   `serverId`/`sessionId`/`requestId`/`type`) carries the full state, which the app opens
   with the Account-notice purpose key. The Home forwards the sealed state only to
@@ -319,13 +321,15 @@ target. Replay protection is deferred; there are no replay caches or timestamps.
 The 0.2 RPC contract trusts the relay for routing; this binding starts at v0.3.
 
 Unbound, malformed, or mismatched encrypted envelopes fail closed with
-`RPC_UPDATE_REQUIRED`. Before a responder authenticates a request and obtains its
-call id, it can return only a plain typed refusal. Such a refusal conveys no
-authenticated success; a relay can already deny delivery. After authentication,
-handler results and errors use the bound encrypted response. Plain-mode RPC and
-reserved server-origin Session start, Action API, Automation reply-handoff,
-Machine access-loss, and Local Services preview admission methods retain their
-existing plain transport and inner-envelope contracts.
+`RPC_UPDATE_REQUIRED`. A runner can return a plain typed refusal before it
+authenticates the request and obtains its call id. After authentication, runner
+results and errors use the bound encrypted response. For an admitted Session
+`abort` with no registered runner, Home can settle the current usage-limit turn
+itself. The client accepts Home's empty transport acknowledgement as success for
+that Stop. Plain-mode RPC and reserved server-origin Session start, Action API,
+Automation reply-handoff, Machine access-loss, and Local Services preview
+admission methods retain their existing plain transport and inner-envelope
+contracts.
 
 Canonical `PluginError` handler failures carry only the public identity, code,
 redacted message, retryability, and validated code-only `failureCause`. Author

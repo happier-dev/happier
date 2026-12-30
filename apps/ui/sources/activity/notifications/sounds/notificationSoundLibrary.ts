@@ -1,5 +1,6 @@
 import type { PushNotificationBundledSoundId } from '@happier-dev/protocol/push/pushNotificationActions';
 import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { randomUUID } from '@/platform/randomUUID';
 import { decodeNotificationSound } from './notificationSoundAudio';
 import { notificationSoundRecords } from './notificationSoundRecords';
@@ -21,7 +22,7 @@ export const BUNDLED_NOTIFICATION_SOUND_ASSETS = {
     blip: () => require('../../../assets/sounds/happier_blip.wav'),
     tap: () => require('../../../assets/sounds/happier_tap.wav'),
     ping: () => require('../../../assets/sounds/happier_ping.wav'),
-} satisfies Record<PushNotificationBundledSoundId, () => number>;
+} satisfies Record<PushNotificationBundledSoundId, () => number | string>;
 
 function soundLabel(label: string): string {
     const trimmed = label.trim();
@@ -61,19 +62,19 @@ async function readCustomSound(id: string): Promise<NotificationSoundRecord | un
 }
 
 export const notificationSoundLibrary = {
-    async put(label: string, input: ArrayBuffer) {
+    async put(label: string, input: ArrayBuffer, accountScope: ServerAccountScope) {
         const name = soundLabel(label);
         const { bytes, durationSeconds, truncated } = await prepare(input);
         const info = { id: `local/${randomUUID()}`, label: name, durationSeconds, kind: 'user' as const };
-        await notificationSoundRecords.put(info, bytes);
+        await notificationSoundRecords.put({ ...info, accountScope }, bytes);
         return { sound: info, truncated };
     },
     list: notificationSoundRecords.list,
-    async rename(id: string, label: string) {
-        if (id.startsWith('local/')) return notificationSoundRecords.rename(id, soundLabel(label));
+    async rename(id: string, label: string, accountScope: ServerAccountScope) {
+        if (id.startsWith('local/')) return notificationSoundRecords.rename(id, soundLabel(label), accountScope);
     },
-    async remove(id: string) {
-        if (id.startsWith('local/')) await notificationSoundRecords.remove(id);
+    async remove(id: string, accountScope: ServerAccountScope) {
+        if (id.startsWith('local/')) await notificationSoundRecords.remove(id, accountScope);
     },
     get: readCustomSound,
 };

@@ -19,12 +19,10 @@ type RecoveryResult = Readonly<{ status: 'continue'; input: string; prepareResum
     | Readonly<{ status: 'failed' }>;
 
 describe('native Session Run recovery before terminalization', () => {
-    function fixture(prepareRuntimeFailureRecovery: (input: Readonly<{
-        diagnostic: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>['diagnostic'];
-        providerSessionId: string; interruptedOriginId: string; signal: AbortSignal;
-    }>) => Promise<RecoveryResult>, behavior: Readonly<{
+    function fixture(prepareRuntimeFailureRecovery: NonNullable<CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery']>, behavior: Readonly<{
         resumeFailure?: Error;
         holdContinuation?: boolean;
+        observeNativeTurnIds?: boolean;
         failureCount?: number;
         connectedServiceRuntimeTurnCompleted?: () => Promise<void>;
         unknownCustodyOnSend?: number;
@@ -62,7 +60,9 @@ describe('native Session Run recovery before terminalization', () => {
                         return { status: 'admitted' as const };
                     }
                     emit({ kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
-                    emit({ kind: 'turn-start', turnId, startedBy: 'host' });
+                    const agentTurnId = behavior.observeNativeTurnIds ? `native-${sends.length}` : undefined;
+                    emit({ kind: 'turn-start', turnId, startedBy: 'host', ...(agentTurnId ? { agentTurnId } : {}) });
+                    if (agentTurnId) emit({ kind: 'turn-agent-id-observed', turnId, agentTurnId });
                     if (sends.length <= failureCount) {
                         if (behavior.rekeyBeforeFailure) emit({ kind: 'provider-session-id', providerSessionId: behavior.rekeyBeforeFailure });
                         emit({ kind: 'message-delta', turnId, channel: 'assistant', text: 'Partial work. ' });
@@ -76,7 +76,7 @@ describe('native Session Run recovery before terminalization', () => {
                         } });
                     } else {
                         emit({ kind: 'message-delta', turnId, channel: 'assistant', text: 'Continued work.' });
-                        if (!holdContinuation) emit({ kind: 'turn-complete', turnId });
+                        if (!holdContinuation) emit({ kind: 'turn-complete', turnId, ...(agentTurnId ? { agentTurnId } : {}) });
                     }
                     return { status: 'admitted' as const };
                 },
@@ -104,18 +104,19 @@ describe('native Session Run recovery before terminalization', () => {
                 ...(behavior.agentEnvironment ? { agentEnvironment: behavior.agentEnvironment } : {}),
             }),
         };
-        const host = createNativeAgentSessionInteractionHostRuntime({ ...common,
+        const createHost = () => createNativeAgentSessionInteractionHostRuntime({ ...common,
             sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true, configuration: true } });
+        const host = createHost();
         const messages: AgentMessage[] = [];
         host.subscribeMessages(message => messages.push(message));
-        return { host, opens, sends, messages, disposals, nativeListeners };
+        return { host, createHost, opens, sends, messages, disposals, nativeListeners };
     }
 
     it('keeps partial work and resumes the same native conversation with continuation only', async () => {
         let resolve!: (result: RecoveryResult) => void;
         const response = new Promise<RecoveryResult>(r => { resolve = r; });
         const recovery = vi.fn(async () => await response);
-        const f = fixture(recovery);
+        const f = fixture(recovery, { observeNativeTurnIds: true });
         try {
             await f.host.provisionRuntime({ initialPrompt: 'Perform effect once' });
             await vi.waitFor(() => expect(recovery).toHaveBeenCalledOnce());
@@ -185,6 +186,38 @@ describe('native Session Run recovery before terminalization', () => {
         } finally { await f.host.dispose(); }
     });
 
+    it('sends from an explicit Resume after Stop retires the original carrier', async () => {
+        const preparing = Promise.withResolvers<void>();
+        const prepared = Promise.withResolvers<void>();
+        const f = fixture(async () => ({ status: 'continue', input: 'Automatic continuation', async prepareResume() {
+            preparing.resolve();
+            await prepared.promise;
+            return undefined;
+        } }));
+        const resumed = f.createHost();
+        try {
+            const { runtimeId } = await f.host.provisionRuntime({ initialPrompt: 'Start working' });
+            await preparing.promise;
+            const stoppedTurn = f.host.waitForTurnCompletion?.().catch(() => undefined);
+            await f.host.cancel(runtimeId);
+            await stoppedTurn;
+            prepared.resolve();
+            await expect(f.host.canContinueAfterCancellation?.()).resolves.toBe(false);
+            expect(f.opens).toHaveLength(1);
+            await f.host.dispose();
+
+            const explicit = await resumed.provisionRuntime({ resumeRuntimeId: 'vendor-original' });
+            await resumed.deliverInput(explicit.runtimeId, { text: 'Send after Resume' }, { localId: 'after-resume' });
+            await resumed.waitForTurnCompletion?.();
+            expect(f.opens).toMatchObject([{ kind: 'create' }, { kind: 'resume', providerSessionId: 'vendor-original' }]);
+            expect(f.sends.map(send => send.input.text)).toEqual(['Start working', 'Send after Resume']);
+        } finally {
+            prepared.resolve();
+            await f.host.dispose();
+            await resumed.dispose();
+        }
+    });
+
     it('retains ordinary terminal failure when the shared policy refuses recovery', async () => {
         const recovery = vi.fn(async (): Promise<RecoveryResult> => ({ status: 'failed' }));
         const f = fixture(recovery);
@@ -196,13 +229,18 @@ describe('native Session Run recovery before terminalization', () => {
         } finally { await f.host.dispose(); }
     });
 
-    it('preserves a typed native resume refusal instead of masking it with the preceding capacity failure', async () => {
-        const f = fixture(async () => ({ status: 'continue', input: 'Continue', async prepareResume() { return undefined; } }),
-            { resumeFailure: Object.assign(new Error('Native state unavailable'), { code: 'native_resume_state_missing' }) });
+    it.each(['open', 'prepare'] as const)('rejects the next send when recovery fails during %s after retirement', async phase => {
+        const refusal = Object.assign(new Error('Native state unavailable'), { code: 'native_resume_state_missing' });
+        const f = fixture(async () => ({ status: 'continue', input: 'Continue', async prepareResume() {
+            if (phase === 'prepare') throw refusal;
+            return undefined;
+        } }), phase === 'open' ? { resumeFailure: refusal } : {});
         try {
-            await f.host.provisionRuntime({ initialPrompt: 'Perform effect once' });
+            const { runtimeId } = await f.host.provisionRuntime({ initialPrompt: 'Perform effect once' });
             await expect(f.host.waitForTurnCompletion?.()).rejects.toThrow('Native state unavailable');
-            expect(f.sends).toHaveLength(1);
+            expect(f.disposals).toEqual([1]);
+            await expect(f.host.deliverInput(runtimeId, { text: 'Next message' }, { localId: 'next-message' })).rejects.toThrow();
+            expect(f.sends.map(send => send.input.text)).toEqual(['Perform effect once']);
         } finally { await f.host.dispose(); }
     });
 

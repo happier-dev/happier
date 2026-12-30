@@ -14,6 +14,7 @@ import { createDaemonExternalActionTargetResolver } from './daemonExternalAction
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MANAGED_ENROLLMENT_POLICY_CHILD_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 it('correlates only opaque Session input ids and drops all private admission carrier fields', () => {
   const log = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
@@ -72,7 +73,7 @@ it.each(['session.stop', 'session.archive', 'session.unarchive', 'session.status
   const log = vi.spyOn(logger, 'debugLocalFile').mockImplementation(() => {});
   const rootRequestId = '70cc64d3-0386-4914-b7d8-713b7879e99f';
   try {
-    const execution = await executeExternalAction({ actionId,
+    const execution = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId,
       envelope: { v: 1, requestId: rootRequestId, input: { private: 'private-input-marker' } },
       principal: { authority: 'present_user' }, currentMachineId: 'machine-1',
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'private-token-marker', encryption: null } }),

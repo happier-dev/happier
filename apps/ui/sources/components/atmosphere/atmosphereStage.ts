@@ -215,17 +215,24 @@ function subscribeComposer(listener: () => void) {
     composerListeners.delete(listener);
   };
 }
-/** The prompt's emptiness while this composer is mounted; leaving restores the empty default. */
-export function useAtmosphereComposerText(prompt: Readonly<{ getPrompt(): string; subscribe(listener: () => void): () => void }>) {
+export const AtmosphereComposerPresented = React.createContext(true);
+
+/** The visible composer's emptiness, including the text of a folded draft. */
+export function useAtmosphereComposerText(
+  prompt: boolean | Readonly<{ getPrompt(): string; subscribe(listener: () => void): () => void }>,
+  focused = true,
+) {
+  const presented = React.useContext(AtmosphereComposerPresented) && focused;
   React.useEffect(() => {
-    const publish = () => setComposerEmpty(prompt.getPrompt().trim().length === 0);
+    if (!presented) return;
+    const publish = () => setComposerEmpty(typeof prompt === 'boolean' ? !prompt : prompt.getPrompt().trim().length === 0);
     publish();
-    const unsubscribe = prompt.subscribe(publish);
+    const unsubscribe = typeof prompt === 'boolean' ? undefined : prompt.subscribe(publish);
     return () => {
-      unsubscribe();
+      unsubscribe?.();
       setComposerEmpty(true);
     };
-  }, [prompt]);
+  }, [presented, prompt]);
 }
 export function useAtmosphereComposerEmpty(): boolean {
   return React.useSyncExternalStore(subscribeComposer, () => composerEmpty, () => true);

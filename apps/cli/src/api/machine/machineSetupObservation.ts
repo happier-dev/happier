@@ -1,8 +1,10 @@
-import type { MachineSetupObservationV1 } from '@happier-dev/protocol';
+import type { MachineSetupDesiredV1, MachineSetupObservationV1 } from '@happier-dev/protocol';
 import type { MachineMetadata } from '../types';
 import type { MachineSetupEffectPlanV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isMachineSetupRecipeItemV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
+
+import { isMachineSetupRecipeExcludedV1, machineSetupItemKeyV1, selectMachineSetupRecipeItemsV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 
 function projectAttachedPresets(metadata: MachineMetadata): NonNullable<MachineSetupObservationV1['attachedPresets']> {
     const attachedPresets: NonNullable<MachineSetupObservationV1['attachedPresets']> = [];
@@ -22,11 +24,20 @@ export function projectMachineSetupAppliedObservation(
     previous: MachineSetupObservationV1 | undefined,
     metadata: MachineMetadata | null,
     plans: readonly MachineSetupEffectPlanV1[],
+    before?: MachineSetupDesiredV1,
 ): MachineSetupObservationV1 {
     const recipes: MachineSetupObservationV1['recipes'] = [];
+    const retained = before && previous?.desiredRevision === before.revision
+        ? selectMachineSetupRecipeItemsV1(before.sources.map(source => source.setup), before.exclusions) : [];
     for (const source of metadata?.setup?.sources ?? []) for (const item of source.setup.items ?? []) {
         if (!isMachineSetupRecipeItemV1(item) || recipes.some(recipe => sameStrictJsonValue(recipe.ref, item.selection.ref))) continue;
         const plan = plans.find(plan => plan.basis.kind === 'setup' && sameStrictJsonValue(plan.basis.selection, item.selection));
+        if (!plan && !isMachineSetupRecipeExcludedV1(item.selection.ref, metadata?.setup?.exclusions ?? [])) {
+            const old = retained.find(({ item: candidate }) => sameStrictJsonValue(candidate.selection.ref, item.selection.ref));
+            const observation = old && machineSetupItemKeyV1(old.item) === machineSetupItemKeyV1(item)
+                ? previous?.recipes.find(recipe => sameStrictJsonValue(recipe.ref, item.selection.ref)) : undefined;
+            if (observation?.status === 'satisfied') { recipes.push(observation); continue; }
+        }
         // Reboot Apply proves dispatch only; its reconnect owner establishes readiness.
         const status = plan && !plan.steps.some(step => step.kind === 'reboot') ? 'satisfied' : 'unverifiable';
         recipes.push({ ref: item.selection.ref, status,

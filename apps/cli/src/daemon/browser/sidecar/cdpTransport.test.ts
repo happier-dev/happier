@@ -130,7 +130,7 @@ function createWebsiteViewFixture(interrupt?: (method: string, pageNumber: numbe
                 return { success: nativePages.delete(targetId) };
             }
             case 'Page.getFrameTree':
-                return { frameTree: { frame: { id: 'main-frame', url: 'https://website.example.test/' } } };
+                return { frameTree: { frame: { id: 'main-frame', loaderId: 'website-loader', url: 'https://website.example.test/' } } };
             case 'Runtime.evaluate':
                 return { result: { value: 'complete' } };
             default:
@@ -179,16 +179,11 @@ describe('Browser sidecar Website view native page cleanup', () => {
                 expect(await adapter.dispatchCommand(open)).toMatchObject({ status: 'dispatched' });
                 expect(await adapter.dispatchCommand({ ...open, commandId: 'website-cancelled' }, { signal: controller.signal }))
                     .toMatchObject({ status: 'failed', completion: 'unknown', error: { code: 'adapter_unavailable' } });
-                if (method === 'Target.setDiscoverTargets') {
-                    expect(adapter.resolvePageHandle(view)).toBeNull();
-                    expect(nativePages.size).toBe(0);
-                } else {
-                    expect(adapter.resolvePageHandle(view)).toMatchObject({ targetId: 'page-1' });
-                    expect([...nativePages]).toEqual(['page-1']);
-                    expect(await adapter.dispatchCommand({ ...view, kind: 'closeView', commandId: 'website-close' }))
-                        .toMatchObject({ status: 'dispatched' });
-                    expect(nativePages.size).toBe(0);
-                }
+                expect(adapter.resolvePageHandle(view)).toMatchObject({ targetId: 'page-1' });
+                expect([...nativePages]).toEqual(['page-1']);
+                expect(await adapter.dispatchCommand({ ...view, kind: 'closeView', commandId: 'website-close' }))
+                    .toMatchObject({ status: 'dispatched' });
+                expect(nativePages.size).toBe(0);
             } finally {
                 dispose();
             }
@@ -360,7 +355,7 @@ describe('browser sidecar CDP JSON-RPC transport', () => {
         const fake = createFakeJsonClient(command => {
             if (command.method === 'Target.createTarget') return { targetId: 'target_1' };
             if (command.method === 'Target.attachToTarget') return { sessionId: 'session_1' };
-            if (command.method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame_1', url: 'https://example.test' } } };
+            if (command.method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame_1', loaderId: 'loader_1', url: 'https://example.test' } } };
             if (command.method === 'Page.getNavigationHistory') return { currentIndex: 0, entries: [{ id: 1, url: 'https://example.test', title: 'Fixture' }] };
             if (command.method === 'Page.navigate') return undefined;
             if (command.method === 'Browser.getVersion') return { product: 'healthy' };
@@ -386,7 +381,8 @@ describe('browser sidecar CDP JSON-RPC transport', () => {
             await expect(transport.dispatchBrowserCommand({ method: 'Browser.getVersion' })).resolves.toEqual({ product: 'healthy' });
             fake.emit(responseFor(heldNavigation!, {}));
             await cancelled;
-            expect(cancelledResult).toMatchObject({ status: 'canceled', errorCode: 'user_canceled', interruptionCompletion: 'uncertain' });
+            // Chromium confirmed the stop and answered the navigation, so nothing is still under way.
+            expect(cancelledResult).toMatchObject({ status: 'canceled', errorCode: 'user_canceled', interruptionCompletion: 'stopped' });
             let navigationResult: unknown;
             const navigation = Promise.resolve(adapter.dispatchCommand({ kind: 'navigate', commandId: 'navigate', browserSessionId: 'browser_session_1', viewId: 'view_1', url: 'https://example.test/next' }, { deadlineMs: Date.now() + 20 }))
                 .then((result) => { navigationResult = result; });

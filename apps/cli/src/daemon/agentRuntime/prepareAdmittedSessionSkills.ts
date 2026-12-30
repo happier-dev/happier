@@ -17,10 +17,14 @@ import { readAdmittedSessionCapabilitySource, type AdmittedSessionCapabilitySour
 type SelectedSkillsFacts = Extract<RunnerAdmittedFacts, { kind: 'selected_skills' }>;
 
 /** A failed preparation, or a skill a Run was asked for by name and can't have, is refused by its own reason. */
-function admitSkillsFacts(skills: RunnerSkillsResult, { runId, capabilitySelection }: Pick<Parameters<typeof prepareAdmittedSessionSkills>[0], 'runId' | 'capabilitySelection'>): SelectedSkillsFacts | null {
+function admitSkillsFacts(skills: RunnerSkillsResult, { runId, lifecycle, capabilitySelection, reopeningRetainedRun }: Pick<
+  Parameters<typeof prepareAdmittedSessionSkills>[0], 'runId' | 'lifecycle' | 'capabilitySelection' | 'reopeningRetainedRun'
+>): SelectedSkillsFacts | null {
   if (skills.unavailableReason === 'scope-retired' || skills.unavailableReason === 'requester_account_context_unavailable') return null;
-  const failure = skills.unavailable ? skills.unavailableReason ?? 'skill_plan_unavailable'
-    : readRequiredRunSkillFailure(skills, capabilitySelection);
+  // A starting Session opens without its Skills when their folders can't be read; the plan it gets says so.
+  const opensWithout = runId === undefined && lifecycle === 'start' && skills.unavailableReason === 'native_scan_failed';
+  const failure = skills.unavailable && !opensWithout ? skills.unavailableReason ?? 'skill_plan_unavailable'
+    : readRequiredRunSkillFailure(skills, capabilitySelection, reopeningRetainedRun);
   if (failure) throw new PluginError({ code: failure, message: 'Selected skill preparation was refused' });
   return SelectedSkillsFactsSchema.parse({
     kind: 'selected_skills',
@@ -43,9 +47,11 @@ export async function prepareAdmittedSessionSkills(input: Omit<Parameters<typeof
   /** Absent for a start without a sign-in: its person's Account is closed here too. */
   bootstrap?: Parameters<typeof readAdmittedSessionCapabilitySource>[0]['bootstrap'];
   runId?: string;
+  reopeningRetainedRun?: true;
   lifecycle?: 'start' | 'reapply' | 'observe';
   accountChangesCursor?: number;
   contributes?: Parameters<typeof resolveRunnerSkills>[0]['contributes'];
+  skillRuntimeRegistry?: Parameters<typeof resolveRunnerSkills>[0]['skillRuntimeRegistry'];
   /** The attached Run has already captured the Session source and admitted Settings. */
   admittedSource?: AdmittedSessionCapabilitySource;
   isCurrent(): Promise<boolean>;
@@ -88,6 +94,7 @@ export async function prepareAdmittedSessionSkills(input: Omit<Parameters<typeof
     ownerKey: input.runId === undefined ? input.sessionId : `${input.sessionId}/runs/${input.runId}`,
     lifecycle: input.lifecycle,
     contributes: input.contributes,
+    skillRuntimeRegistry: input.skillRuntimeRegistry,
     agentId: input.agentId,
     machineId: input.machineId,
     directory: input.directory,

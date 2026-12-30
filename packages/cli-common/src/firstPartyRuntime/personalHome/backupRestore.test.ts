@@ -189,6 +189,20 @@ describe('Personal Home backup and restore owner', () => {
     }
   });
 
+  it.runIf(process.platform !== 'win32')('protects stored files when their directory cannot be listed', async () => {
+    const { root, layout } = await fixture();
+    try {
+      await rm(layout.databasePath);
+      await rm(layout.masterSecretPath);
+      await rm(layout.publicFilesDir, { recursive: true });
+      await chmod(layout.privateFilesDir, 0o000);
+      await expect(hasMeaningfulPersonalHomeData(layout)).resolves.toBe(true);
+    } finally {
+      await chmod(layout.privateFilesDir, 0o700).catch(() => undefined);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('publishes new archives with the bounded manifest as the first tar entry', async () => {
     const { root, layout } = await fixture();
     try {
@@ -537,6 +551,26 @@ describe('Personal Home backup and restore owner', () => {
       await tar.create({ cwd: staging, file: archivePath, portable: true, noMtime: true }, ['manifest.json', ...manifest.entries.map((entry) => entry.path)]);
       await expect(extractVerifiedPersonalHomeArchiveSnapshot(archivePath, destination, { availableBytes: Number.MAX_SAFE_INTEGER, availableEntries: 100 })).rejects.toMatchObject({ code: 'hash_mismatch' });
       await expect(lstat(destination)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a half-copied backup as incomplete', async () => {
+    const { root, layout } = await fixture();
+    try {
+      await writeFile(layout.databasePath, Buffer.alloc(32 * 1024));
+      const backup = await createPersonalHomeBackup({
+        layout, outputPath: join(layout.backupsDir, 'complete.tar'), stagingDir: join(root, 'staging'),
+        homeServerIdentityId: 'home-identity', schemaVersion: '1', happierVersion: '0', configuration: {}, sqlite: sqliteOk,
+      });
+      const archive = await readFile(backup.path);
+      const truncated = join(root, 'incomplete.tar');
+      await writeFile(truncated, archive.subarray(0, Math.floor(archive.length / 2)));
+      await expect(verifyPersonalHomeArchive(truncated)).rejects.toMatchObject({
+        code: 'resource_limit',
+        message: expect.stringMatching(/backup file is incomplete/i),
+      });
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -1138,21 +1172,30 @@ describe('Personal Home backup and restore owner', () => {
     } finally { await rm(source.root, { recursive: true, force: true }); await rm(destination.root, { recursive: true, force: true }); }
   });
 
-  for (const rollbackTarget of ['database', 'public', 'private', 'secret'] as const) {
-    it(`accounts for existing ${rollbackTarget} bytes retained for rollback on its target filesystem`, async () => {
-      const source = await fixture(); const destination = await fixture();
-      try {
-        const backup = await createPersonalHomeBackup({ layout: source.layout, outputPath: join(source.layout.backupsDir, 'home.tar'), stagingDir: join(source.root, 'staging'), homeServerIdentityId: 'home-identity', schemaVersion: '1', happierVersion: '0', configuration: {}, sqlite: sqliteOk });
-        const targetPath = rollbackTarget === 'database' ? destination.layout.databasePath : rollbackTarget === 'public' ? destination.layout.publicFilesDir : rollbackTarget === 'private' ? destination.layout.privateFilesDir : destination.layout.masterSecretPath;
-        const existingBytes = rollbackTarget === 'database' ? (await stat(targetPath)).size : rollbackTarget === 'secret' ? (await stat(targetPath)).size : rollbackTarget === 'public' ? Buffer.byteLength('public') : Buffer.byteLength('private');
-        const incomingBytes = backup.manifest.entries.filter((entry) => rollbackTarget === 'database' ? entry.path === 'database/home.sqlite' : rollbackTarget === 'secret' ? entry.path === 'secrets/handy-master-secret.txt' : entry.path.startsWith(`files/${rollbackTarget}/`)).reduce((total, entry) => total + entry.size, 0);
-        await expect(restorePersonalHomeBackup({
-          layout: destination.layout, archivePath: backup.path, expectedHomeServerIdentityId: 'home-identity', confirmOverwrite: true, prepareConfiguration,
-          readFilesystemCapacity: async (path) => path === targetPath ? { deviceId: `${rollbackTarget}-device`, availableBytes: incomingBytes + existingBytes - 1 } : { deviceId: 'stage-device', availableBytes: Number.MAX_SAFE_INTEGER },
-        })).rejects.toMatchObject({ code: 'insufficient_space' });
-      } finally { await rm(source.root, { recursive: true, force: true }); await rm(destination.root, { recursive: true, force: true }); }
-    });
-  }
+  it.each(['database', 'public', 'private', 'secret'] as const)('charges only incoming %s bytes on a separate target filesystem', async (target) => {
+    const source = await fixture(); const destination = await fixture();
+    try {
+      const backup = await createPersonalHomeBackup({ layout: source.layout, outputPath: join(source.layout.backupsDir, 'home.tar'), stagingDir: join(source.root, 'staging'), homeServerIdentityId: 'home-identity', schemaVersion: '1', happierVersion: '0', configuration: {}, sqlite: sqliteOk });
+      const paths = {
+        database: [destination.layout.databasePath, 'database/home.sqlite'],
+        public: [destination.layout.publicFilesDir, 'files/public/'],
+        private: [destination.layout.privateFilesDir, 'files/private/'],
+        secret: [destination.layout.masterSecretPath, 'secrets/handy-master-secret.txt'],
+      } as const;
+      const [targetPath, archivePrefix] = paths[target];
+      const incomingBytes = backup.manifest.entries
+        .filter((entry) => entry.path.startsWith(archivePrefix))
+        .reduce((total, entry) => total + entry.size, 0);
+      const restoreWithCapacity = (availableBytes: number) => restorePersonalHomeBackup({
+        layout: destination.layout, archivePath: backup.path, expectedHomeServerIdentityId: 'home-identity', confirmOverwrite: true, prepareConfiguration,
+        readFilesystemCapacity: async (path) => path === targetPath
+          ? { deviceId: 'target-device', availableBytes }
+          : { deviceId: 'stage-device', availableBytes: Number.MAX_SAFE_INTEGER },
+      });
+      await expect(restoreWithCapacity(incomingBytes - 1)).rejects.toMatchObject({ code: 'insufficient_space' });
+      await expect(restoreWithCapacity(incomingBytes + 1)).resolves.toMatchObject({ outcome: 'restored' });
+    } finally { await rm(source.root, { recursive: true, force: true }); await rm(destination.root, { recursive: true, force: true }); }
+  });
 
   it('accounts for the configuration owner temporary and rollback bytes on the config filesystem', async () => {
     const source = await fixture(); const destination = await fixture(); const configTarget = join(destination.layout.configDir, 'server.env');

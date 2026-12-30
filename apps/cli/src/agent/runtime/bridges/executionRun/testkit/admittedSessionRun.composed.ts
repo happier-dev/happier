@@ -1,10 +1,13 @@
+import { SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1, SessionFollowObservePendingResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { afterEach, beforeEach, expect, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, expect, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { isDeepStrictEqual } from 'node:util';
 import { mkdir, readFile } from 'node:fs/promises';
@@ -44,15 +47,17 @@ import { writeSessionMarker, hashProcessCommand, updateSessionMarkerAgentRuntime
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import * as processIdentity from '@/daemon/processIdentity';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import { CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES } from '@/daemon/connectedServices/runs/materializeContract';
 import type { CatalogAgentId } from '@/agent/catalog/types';
 import { isValidConnectedServiceRunMaterializeToken } from '@/daemon/connectedServices/runs/capabilityToken';
 import { readStoredCredentials, writeCredentialsTokenOnly, writeDaemonState } from '@/persistence';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import { prepareActiveMcpServerCatalog } from '@/settings/mcp/hydrateMcpServerCatalog';
@@ -93,7 +98,7 @@ import { createProviderEnforcedPermissionHandler } from '@/agent/permissions/pro
 import { createInitialHostRuntimeActivityMutation } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
 import { ExecutionRunHostBridge } from '../ExecutionRunHostBridge';
 import { acquireExecutionRunRuntimeSnapshot } from '@/rpc/handlers/executionRuns/acquireExecutionRunRuntimeSnapshot';
-import { createRunnerExecutionRunSnapshotResolver } from '@/agent/runtime/session/process/runnerExecutionRunSnapshot';
+import { createRunnerExecutionRunSnapshotResolver, readRunnerExecutionRunModelWithdrawal } from '@/agent/runtime/session/process/runnerExecutionRunSnapshot';
 import { createCommittedExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
 import { randomUUID } from 'node:crypto';
 import { recordTrackedRunnerAgentSessionOpenAttestation } from '@/daemon/agentRuntime/runnerAgentSessionOpenAttestation';
@@ -132,31 +137,48 @@ type AdmittedSessionRunOptions = Readonly<{
       .AgentRuntimeDaemonServiceRequestV1['operation'], { kind: 'action.execute' }>): Promise<import('@happier-dev/protocol').ActionExecuteResult>;
   }>;
   fork?: boolean;
+  readAppliedChildSelection?: NonNullable<import('../runtime/openInputs').ExecutionRunAppliedParentSelectionReader>;
   parentConnectedServices?: import('@happier-dev/protocol').ConnectedServiceBindingsV2;
   /** The model the Session runs on. Without it the Agent's default. */
   parentModel?: Pick<Extract<import('../runtime/openInputs').ExecutionRunAppliedParentSelection, { status: 'applied' }>,
-    'modelId' | 'modelSelection' | 'teamCredentialModel'>;
+    'modelId' | 'modelSelection' | 'teamCredentialModel' | 'reasoningEffort'>;
   profile?: boolean;
+  profilePromptMachineId?: string;
+  machineId?: string;
   profileIntent?: 'memory_hints' | 'review';
   directOwner?: boolean;
+  sharedWorktreeFilesystemEffect?: import('@/rpc/handlers/fileSystem/sessionDirectoryEffect').OpenSessionDirectoryEffect;
+  sharedWorktreeAgentIsolation?: NonNullable<AdmittedSessionRunOptions['machineRunAgentIsolation']>;
   /** The daemon's answer to a `directOwner` Run that names a Provider connection. */
   providerLaunch?: import('../runtime/providerLaunch').ExecutionRunProviderLaunchServices;
+  /** The daemon opens a Run on a directly shared model, and says whose sharing of that model was withdrawn. */
+  readDirectModelWithdrawal?(model: Readonly<{ resourceId: string; teamId: string | null }>): 'team' | 'personal' | null;
   /** Whose computer the protected child runs on, when that is another Account than the Session's own person. */
   computerOwnerAccountId?: string;
+  installedAccountId?: string;
+  mcpCatalog?: (authorization: string | undefined) =>
+    import('@happier-dev/protocol/mcp/servers/serverRowsV1').McpServerCatalogV1 | undefined;
   machineRunOwner?: boolean;
   /** Native launch authority provided by a contracted Machine OS boundary. */
   machineRunAgentIsolation?: (requester: AdmittedSessionRunFixture['requesterWorkAttributionV1']) =>
     import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
+  acceptsHomeRequest?: (request: import('fastify').FastifyRequest) => boolean;
   registerHomeRoutes?: (home: FastifyInstance, owner: Readonly<{ token: string }>) => void;
   /** Account settings returned by the real Home settings boundary. */
   accountSettings?: Readonly<Record<string, unknown>>;
+  sessionSavedSecrets?: Readonly<{
+    resources: (accountId: string) => NonNullable<import('@/settings/accountSettings/activeAccountSettingsSnapshot').ActiveAccountSettingsSnapshot['savedSecretResources']>;
+    sources: NonNullable<ReturnType<typeof createInvocationSavedSecretOperationContextV1>['secretSources']>;
+  }>;
   prepareAccountRoleOverrides?: boolean;
   reviewComments?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['reviewComments'];
   registerArtifactHome?: (home: import('fastify').FastifyInstance, owner: Readonly<{ accountId: string; token: string }>) => void;
   runReportPolicy?: import('@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1').FollowPolicyV1;
-  runReportPreferencesUnavailable?: boolean;
+  runReportPreferencesUnavailable?: boolean | 'present_user_required';
   beforeRunReportPreferencesRead?: () => Promise<void>;
   beforeTranscriptAck?: () => Promise<void>;
+  beforeRunPendingClaimAck?: () => Promise<void>;
+  runInputLookupUnavailable?: (localId: string) => Promise<boolean>;
   observeTranscriptObservation?: (payload: unknown) => void;
   transcriptSaveFault?: (rows: readonly ReturnType<typeof SessionTranscriptObservationInputSchema.parse>[]) => 'reject' | 'lose_before_save' | 'lose_ack' | undefined;
   observePublicRunState?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['onPublicStateUpdated'];
@@ -167,7 +189,7 @@ type AdmittedSessionRunOptions = Readonly<{
     rows: readonly import('@happier-dev/protocol').SessionMessageV1[];
     observeRead(path: string, authorization: string | undefined, rowCount?: number): void;
     /** The guest's Account and the shared Session are encrypted: how Home stores both for them. */
-    guestEncrypted?: Readonly<{ settings: string; row: Readonly<{ metadata: string; dataEncryptionKey: string }> }>;
+    guestEncrypted?: Readonly<{ settings: string; row?: Readonly<{ metadata: string; dataEncryptionKey: string }> }>;
     /** The guest reads through a Team. Home shows that only to a reader that asks for the current access projection. */
     throughTeam?: true;
   }>;
@@ -176,6 +198,13 @@ type AdmittedSessionRunOptions = Readonly<{
   runtimePluginIds?: readonly string[];
   parentCapabilitySelection?: import('@happier-dev/protocol').SessionCapabilitySelectionV1;
   parentMetadata?: Partial<import('@/api/types').Metadata>;
+  parentProject?: Readonly<{
+    projectKey: string;
+    defaults: import('@happier-dev/protocol/projects/projectSessionDefaultsV1').ProjectSessionDefaultsV1;
+    unreadable?: boolean;
+    /** What the lead Session itself reads for its shared Project, Team and Home. */
+    readByLead?: import('@happier-dev/protocol/teams/managedDefaults').ManagedSessionDefaultsContext;
+  }>;
   parentAgentState?: import('@/api/types').AgentState;
   /** The Session's own permission mode, which its Runs never go beyond. */
   parentPermissionMode?: import('@/api/types').PermissionMode;
@@ -186,6 +215,7 @@ type AdmittedSessionRunOptions = Readonly<{
   skillRules?: readonly import('@happier-dev/protocol/reach/reachRuleV1').SkillRuleV1[];
   /** Consume ordinary host startup's captured Account reader and runtime controls. */
   parentRuntime?: boolean;
+  nativeParentTurn?: boolean;
   /** What an earlier host of this Session left behind; runs before `parentRuntime` starts the next host. */
   beforeHostStart?(left: Readonly<{ directory: string; agentIdentity: Readonly<{ pluginId: string; localId: string }>;
     nativeOpen: typeof nativeOpen;
@@ -203,6 +233,8 @@ type AdmittedSessionRunOptions = Readonly<{
   nativeSandboxAvailable?: boolean;
   /** The Agent declares a native home, so the daemon can prepare a separate one for another person's Run. */
   agentNativeHome?: true;
+  sessionHooks?: boolean;
+  toolExecution?: import('@happier-dev/plugin-sdk/agents/runtime').AgentRuntime['toolExecution'];
   /** What the daemon opens the Connected Accounts of this request with, or why it can't. */
   connectedAccounts?(request: import('@/daemon/connectedServices/runs/materializeContract').ConnectedServiceRunMaterializeRequest): Readonly<Record<string, string>>
     | Readonly<{ refused: import('zod/mini').infer<typeof import('@/daemon/connectedServices/runs/materializeContract').ConnectedServiceRunMaterializationFailureResponseSchema> }>;
@@ -246,7 +278,11 @@ export type AdmittedSessionRunFixture = Readonly<{
   activationDisposals: readonly string[];
   admittedRuntime: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>>;
   restartDaemon(): Promise<void>;
+  replaceSessionHost(): Promise<void>;
+  restartRunHost(): Promise<ExecutionRunHostBridge>;
   replaceAgent(options: Readonly<{ profile?: boolean; resume?: boolean }>): Promise<void>;
+  submitLeadPrompt(text: string): Promise<void>;
+  startAttachedFromLead(): Promise<ReturnType<typeof ExecutionRunStartResponseSchema.parse>>;
   start(input?: Partial<ExecutionRunManagerStartParams>): Promise<ReturnType<typeof ExecutionRunStartResponseSchema.parse>>;
 }>;
 
@@ -259,8 +295,12 @@ const agentNativeHomeLaunch = { stateSharingDescriptor: { providerSupportStatus:
 const createTestAgentPlugin = (skills: boolean, options?: Omit<AdmittedSessionRunOptions, 'run'>) => definePlugin({
   id: skills ? 'test.skills.own-set' : 'test.c42.attribution', version: '0.0.0', displayName: 'Attribution test Agent',
   entrypoints: { daemon: './daemon.mjs' },
-  ...(options?.agentNativeHome ? { hostAccess: { required: [{ id: 'native-home', capability: 'environment',
-    reason: 'Select the Agent native home', scope: { keys: [AGENT_HOME_KEY] } }], optional: [] } } as const : {}),
+  hostAccess: { required: [
+    ...(options?.agentNativeHome ? [{ id: 'native-home', capability: 'environment',
+      reason: 'Select the Agent native home', scope: { keys: [AGENT_HOME_KEY] } }] as const : []),
+    ...(options?.sessionHooks ? [{ id: 'session-hooks', capability: 'sessions',
+      reason: 'Receive the simulated vendor session hooks', scope: { access: ['control'] } }] as const : []),
+  ], optional: [] },
   ...(options?.profile ? {
     executionRunProfiles: { memory: { id: 'memory', intent: options.profileIntent ?? 'memory_hints', title: 'Admitted memory policy',
       promptAsset: 'memory-prompt', compatibleAgents: ['agent'],
@@ -268,7 +308,10 @@ const createTestAgentPlugin = (skills: boolean, options?: Omit<AdmittedSessionRu
         properties: { effort: { type: 'string', enum: ['deep', 'fast'] } } } } : {}),
       defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' } } },
     resources: { 'memory-prompt-resource': { kind: 'prompt', path: './resources/memory.md', contentType: 'text/markdown' } },
-    promptAssets: { 'memory-prompt': { kind: 'systemPrompt', resource: 'memory-prompt-resource', target: { kind: 'agent', agent: 'agent' } } },
+    promptAssets: { 'memory-prompt': { kind: 'systemPrompt', resource: 'memory-prompt-resource', target: { kind: 'agent', agent: 'agent' },
+      ...(options.profilePromptMachineId ? {
+        availability: { when: { fact: 'machine.id', operator: 'equals', value: options.profilePromptMachineId } },
+      } : {}) } },
   } as const : {}),
   agents: {
     agent: {
@@ -277,13 +320,17 @@ const createTestAgentPlugin = (skills: boolean, options?: Omit<AdmittedSessionRu
           // This external SDK leaf emits observations only; it has no workspace effects.
           workspaceWrites: 'deny',
           executionRunContext: { versions: [1] } },
-          ...(options?.tools ? { tools: { delivery: 'native_mcp' as const } } : {}),
+          ...(options?.tools ? { tools: { delivery: 'native_mcp' as const } }
+            : options?.nativeParentTurn ? { tools: { delivery: 'native_extension' as const } } : {}),
           ...(options?.nativeSandboxAvailable ? { nativeSandbox: { off: true } } : {}), skills: {
             delivery: skills ? 'session_dir' : 'none', nativeDisable: 'unsupported', liveReload: 'unsupported',
           } },
         ...(options?.connectedAccounts ? { connectedAccounts: [{ purpose: 'upstream', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
           required: false, materializationKinds: ['environment' as const], credentialKinds: ['oauth' as const] }] } : {}) },
-      factory: () => ({ sessions: { open: createFixtureConversationOpener(nativeConversationOpen, nativeOpen) } }),
+      factory: () => ({
+        sessions: { open: createFixtureConversationOpener(nativeConversationOpen, nativeOpen) },
+        ...(options?.toolExecution ? { toolExecution: options.toolExecution } : {}),
+      }),
       sessionRunnerFactory: { module: './agent-runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
       ...(options?.agentNativeHome ? { connectedAccountLaunch: agentNativeHomeLaunch } : {}),
     },
@@ -299,6 +346,7 @@ let home: FastifyInstance | undefined;
 let socketHome: SocketIoServer | undefined;
 let daemon: FastifyInstance | undefined;
 let restoreHttp: (() => void) | undefined;
+let reportRunFailure: (() => Promise<void>) | undefined;
 let pluginChanges: ReturnType<typeof createDaemonPluginChangeService> | undefined;
 let skillStore: ReturnType<typeof createSkillStore> | undefined;
 let runnerSnapshots: ReturnType<typeof createRunnerExecutionRunSnapshots> | undefined;
@@ -309,6 +357,9 @@ beforeEach(() => {
   reloadConfiguration();
 });
 afterEach(async () => {
+  const reportFailure = reportRunFailure;
+  reportRunFailure = undefined;
+  await reportFailure?.().catch(error => console.error('Unable to read Run fixture failure state', error));
   vi.restoreAllMocks();
   nativeOpen.mockReset();
   nativeConversationOpen.mockReset();
@@ -385,8 +436,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   // A released terminal-session credential is what ordinary CLI sign-in stores;
   // sub-only legacy Account bearers are intentionally invalidated by its reader.
   const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, session: 'run-attribution-terminal' })).toString('base64url')}.signature`;
-  const installationId = options?.parentRuntime ? readOrCreateInstallationIdentitySync().installationId : 'admitted-installation';
-  const attribution = { serverId: configuration.activeServerId, accountId, machineId: 'admitted-machine', installationId };
+  const installationId = options?.parentRuntime || options?.installedAccountId
+    ? (await readOrCreateInstallationIdentity()).installationId : 'admitted-installation';
+  const attribution = { serverId: configuration.activeServerId, accountId, machineId: options?.machineId ?? 'admitted-machine', installationId };
   // Custody that names no computer owner doesn't make the computer the child's own: its Run needs a separate Agent home.
   const agentNativeHome = options ? options.agentNativeHome : source === 'protected child' && !skillsScenario;
   const agentPlugin = options ? createTestAgentPlugin(skillsScenario, options) : skillsScenario ? skillsAgentPlugin
@@ -396,7 +448,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   // retaining its real PID and process generation for authority and markers.
   const actualIdentity = await processIdentity.readProcessIdentityByPid(process.pid);
   if (actualIdentity?.processStartTimeMs === undefined) throw new Error('Missing actual fixture process generation');
-  const command = 'node /runtime/.runner-snapshots/requester-attribution/dist/index.mjs';
+  const cliRoot = fileURLToPath(new URL('../../../../../..', import.meta.url)).replace(/[\\/]$/u, '');
+  const command = `"${process.execPath}" "${join(cliRoot, 'src/index.ts')}"`;
   vi.spyOn(processIdentity, 'readProcessIdentityByPid').mockResolvedValue({ ...actualIdentity, command });
   const runDirectory = skillsScenario ? join(directory, 'child-workspace') : directory;
   if (skillsScenario) await mkdir(runDirectory);
@@ -453,7 +506,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       if (options?.parentRuntime) sessionChange = { cursor: (sessionChange?.cursor ?? 0) + 1, runId };
       socketHome?.emit('update', { id: randomUUID(), seq: pendingVersion, createdAt: 1,
         body: { t: 'pending-changed', sid: 'admitted-session', recipient: { kind: 'execution_run', runId },
-          pendingCount: 1, pendingBlockedCount: 0, pendingVersion } });
+          pendingCount: 0, pendingBlockedCount: 0, pendingVersion } });
     },
     commit: input => {
       const message = { localId: input.localId, content: input.content,
@@ -511,6 +564,24 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         socketHome?.disconnectSockets(true);
         return;
       }
+      if (options?.nativeParentTurn && typeof callback === 'function') {
+        if (event === SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1) {
+          callback({ ok: true, answer: null });
+          return;
+        }
+        if (event === SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1) {
+          callback(SessionFollowObservePendingResponseV1Schema.parse({
+            ok: true, v: 1, sessionId: 'admitted-session', publisherGeneration: '1',
+            currentSourceSessionIds: [], observations: [],
+          }));
+          return;
+        }
+      }
+      if (event === SOCKET_RPC_EVENTS.CALL && options?.nativeParentTurn && typeof callback === 'function') {
+        // The Home returns a missing registration immediately instead of leaving a client pending.
+        callback({ ok: false, error: 'RPC method not available' });
+        return;
+      }
       if (event === 'session-turn-mutation') options?.busyParentTurn?.observeMutation(args[0]);
       const observations = event === SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1
         ? SessionTranscriptObservationBatchInputV1Schema.parse(args[0]).observations
@@ -536,6 +607,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         socket.conn.close();
         return;
       }
+      if (event === SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2 && options?.beforeRunPendingClaimAck) {
+        await options.beforeRunPendingClaimAck();
+      }
       if (answer !== null && typeof callback === 'function') callback(answer);
       else if (options?.parentRuntime && typeof callback === 'function' && !unansweredHomeEvents.has(event)) {
         unansweredHomeEvents.add(event);
@@ -544,7 +618,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     });
   });
   home.addHook('preHandler', async (request, reply) => {
-    if (request.url === '/v1/features') return;
+    if (request.url === '/v1/features' || options?.acceptsHomeRequest?.(request)) return;
     // Home checks an installed Machine's signature here, not a sign-in.
     if (options?.replayTranscript && request.url.endsWith('/execution-authorization/verify')) return;
     if (options?.replayTranscript && request.headers.authorization === `Bearer ${options.replayTranscript.guestToken}`) return;
@@ -577,7 +651,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         const { ownerMetadata: _ownerMetadata, ...sharedRow } = parentSessionRow;
         const currentAccess = new URL(request.url, origin).searchParams.get('accessProjectionVersion') === '1';
         if (replay.throughTeam && !currentAccess) return reply.code(404).send({ error: 'Session not found' });
-        return { session: { ...sharedRow, ...(replay.guestEncrypted ? { ...replay.guestEncrypted.row, encryptionMode: 'e2ee' } : {}),
+        return { session: { ...sharedRow, ...(replay.guestEncrypted?.row ? { ...replay.guestEncrypted.row, encryptionMode: 'e2ee' } : {}),
           ...(replay.throughTeam ? { responsibleAccountId: null, responsibleAccount: null, effectiveAccess: { v: 1, level: 'view',
             sources: [{ kind: 'team', teamId: 'team-1', requiredByTeamPolicy: false }], capabilities: projectSessionAccessCapabilitiesV1({ owner: false,
               grants: [{ accessLevel: 'view', canApprovePermissions: false }] }) } } : {}),
@@ -600,21 +674,37 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     });
   }
   if (options?.parentRuntime) {
-    home.get('/v1/machines/admitted-machine', async () => ({ machine: MachinePublishedRowV1Schema.parse({
+    const machine = { active: true, activeAt: Date.now(), revokedAt: null, replacedByMachineId: null, ...MachinePublishedRowV1Schema.parse({
       id: attribution.machineId, installationId: attribution.installationId,
       metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0, storageMode: 'plain',
       kind: 'persistent', keyBasis: { dataEncryptionKey: null, metadataVersion: 0, daemonStateVersion: 0 },
-      access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
-    }) }));
+      access: { custodian: { accountId: options.computerOwnerAccountId ?? accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+    }) };
+    home.get(`/v1/machines/${attribution.machineId}`, async () => ({ machine }));
+    if (options.nativeParentTurn) {
+      home.post('/v1/machines/read-batch', async request => {
+        const { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } =
+          await import('@happier-dev/protocol/machines/machineReadBatchV1');
+        const { machineIds } = MachineReadBatchRequestV1Schema.parse(request.body);
+        return MachineReadBatchResponseV1Schema.parse({ results: [...new Set(machineIds)].map(machineId =>
+          machineId === machine.id ? { machineId, status: 'found', machine } : { machineId, status: 'not_found' }) });
+      });
+      home.post('/v1/home/governance/get', async () => ({ homeDefaults: null }));
+    }
     home.get('/v1/auth/ping', async () => ({}));
     home.post<{ Params: { runId: string } }>('/v2/sessions/admitted-session/execution-runs/:runId/pending', async request =>
       pendingHome.enqueue(request.params.runId, request.body));
+    home.patch<{ Params: { runId: string; localId: string } }>('/v2/sessions/admitted-session/execution-runs/:runId/pending/:localId/action', async (request, reply) =>
+      pendingHome.updateAction(request.params.runId, request.params.localId, request.body) ?? reply.code(404).send({ error: 'not-found' }));
     home.get<{ Params: { runId: string } }>('/v2/sessions/admitted-session/execution-runs/:runId/pending', async request => {
       const runId = request.params.runId;
       // Materialization moves the row to delivery custody before native acceptance.
       return { recipient: { kind: 'execution_run', runId }, pending: pendingHome.readRows(runId) };
     });
     home.get<{ Params: { localId: string } }>('/v2/sessions/admitted-session/messages/by-local-id/:localId', async (request, reply) => {
+      if (await options.runInputLookupUnavailable?.(request.params.localId)) {
+        return reply.code(503).send({ error: 'fixture_home_away' });
+      }
       const message = committedPendingInputs.find(row => row.localId === request.params.localId);
       return message ? { message } : reply.code(404).send({ error: 'Message not found' });
     });
@@ -659,8 +749,12 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     const guest = encryptedGuest(request.headers.authorization);
     return { content: guest ? { t: 'encrypted', c: guest.settings } : { t: 'plain', v: options?.accountSettings ?? {} }, version: 1 };
   });
-  home.get('/v2/account/session-follow-preferences', async (_request, reply) => {
+  home.get('/v2/account/session-follow-preferences', async (request, reply) => {
     await options?.beforeRunReportPreferencesRead?.();
+    if (options?.runReportPreferencesUnavailable === 'present_user_required') {
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+      return reply.code(403).send({ error: 'present_user_required' });
+    }
     return options?.runReportPreferencesUnavailable
       ? reply.code(503).send({ error: 'preferences_unavailable' })
       : { assigned: true, direct: false, team: false, group: false,
@@ -686,7 +780,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   }));
   // The ordinary Account transport connects with its exact local Machine's
   // control binding. This opaque control key is separate from E2EE material.
-  home.get('/v1/access-keys/admitted-session/admitted-machine', async () => ({
+  home.get(`/v1/access-keys/admitted-session/${attribution.machineId}`, async () => ({
     accessKey: { id: 'admitted-session-machine-control' },
   }));
   // Independent executable catalogs are observed through their Account row
@@ -695,20 +789,30 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   home.get(ACP_CATALOG_ROWS_ROUTE_V1, async () => AcpCatalogRowReadResponseV1Schema.parse({
     status: 'present', revision: 1, content: { t: 'plain', v: acpRecord },
   }));
-  home.get(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, async () => McpServerCatalogRowReadResponseV1Schema.parse({
-    status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, servers: [], bindings: [] } },
+  home.get(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, async request => McpServerCatalogRowReadResponseV1Schema.parse({
+    status: 'present', revision: 1, content: { t: 'plain',
+      v: options?.mcpCatalog?.(request.headers.authorization) ?? { v: 1, servers: [], bindings: [] } },
   }));
   // Without checkouts this Account has no Project association. Skills must observe that
   // actual Home response rather than treating an unsupported Project route as empty.
-  for (const route of ['list', 'read']) home.post(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/${route}`, async request =>
-    projectAccountRowsReadHttpResponse((options?.projectWorkspaces?.({ serverId: attribution.serverId,
-      machineId: attribution.machineId, directory }) ?? []).map(ref => createPlainProjectAccountRefRow(ref)), request.url, request.body).data);
+  for (const route of ['list', 'read']) home.post(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/${route}`, async request => {
+    const rows: unknown[] = (options?.projectWorkspaces?.({ serverId: attribution.serverId,
+      machineId: attribution.machineId, directory }) ?? []).map(ref => createPlainProjectAccountRefRow(ref));
+    if (options?.parentProject && request.headers.authorization === `Bearer ${token}`) {
+      const key = { kind: 'project-session-defaults', serverId: attribution.serverId, projectKey: options.parentProject.projectKey };
+      const content = options.parentProject.unreadable
+        ? { t: 'encrypted', c: 'fixture-cannot-open' }
+        : { t: 'plain', v: { key, value: options.parentProject.defaults } };
+      rows.push({ key, revision: 1, content });
+    }
+    return projectAccountRowsReadHttpResponse(rows, request.url, request.body).data;
+  });
   {
     if (options?.registerArtifactHome) options.registerArtifactHome(home, { accountId, token });
     else {
       // Fresh host Agent-start admission reads real Account Role sources before
       // supplying the child context.
-      home.get('/v1/artifacts', async () => skillsScenario ? artifacts : []);
+      home.get('/v1/artifacts', async request => artifactListResponse(request.url, skillsScenario ? artifacts : []));
       if (skillsScenario) home.get<{ Params: { id: string } }>('/v1/artifacts/:id', async request =>
         artifacts.find(artifact => artifact.id === request.params.id));
     }
@@ -736,7 +840,15 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   });
   skillStore = skillsScenario ? createSkillStore({ happyHomeDir: directory }) : undefined;
   const tracked: TrackedSession[] = [];
-  runnerSnapshots = createRunnerExecutionRunSnapshots({ controller: pluginReloadController,
+  const createSnapshots = () => createRunnerExecutionRunSnapshots({ controller: pluginReloadController,
+    custodianAccountId: options?.computerOwnerAccountId ?? accountId,
+    ...(options?.sharedWorktreeFilesystemEffect ? { sessionDirectory: {
+      machineId: attribution.machineId, serverId: attribution.serverId, serverBaseUrl: origin,
+      get credentials() { return credentials; },
+      readOrigin: async () => ({ machineId: attribution.machineId, serverIdentityId: 'srv_admitted_home' }),
+      agentIsolation: options.sharedWorktreeAgentIsolation?.(attribution), releaseRuntime: async () => {},
+      open: options.sharedWorktreeFilesystemEffect,
+    } } : {}),
     withNativeModelAccount: async (_context, read) => read({
       accountSettings: getActiveAccountSettingsSnapshot()?.rawSettings ?? null, promptCredentials: credentials,
     }),
@@ -745,7 +857,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       happyHomeDir: configuration.happyHomeDir, accountSettingsSnapshot: getActiveAccountSettingsSnapshot(),
       readAccountSettingsSnapshot: getActiveAccountSettingsSnapshot, featureEnabled: true, readCurrentnessRefusal: async () => null }) } : {}),
   });
-  const snapshots = runnerSnapshots;
+  let snapshots = runnerSnapshots = createSnapshots();
   runnerServices = createRunnerDaemonPluginServicesHost({ createInvocation: async input => {
     const parent = tracked.find(session => session.happySessionId === input.sessionId);
     const retained = input.executionRunSnapshotId && input.runnerRetainedAgent
@@ -755,18 +867,20 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       || !isDeepStrictEqual(retained.projection.agent?.binding, input.retainedAgent)) {
       throw new Error('Missing retained Run service custody');
     }
-    const authorizeOperation = (witness: Parameters<typeof authorizeTrackedRunnerAgentDaemonServiceOperation>[0]['witness']) =>
+    // The Run snapshot owns its turns. Only its parent generation is relevant here.
+    const authorizeOperation = () =>
       snapshots.read(input.executionRunSnapshotId!, { sessionId: input.sessionId, runner: input.runner,
         retainedAgent: input.runnerRetainedAgent! }) === retained
       && authorizeTrackedRunnerAgentDaemonServiceOperation({ tracked: parent, sessionId: input.sessionId,
-        runner: input.runner, retainedAgent: input.runnerRetainedAgent!, witness, allowIdleCurrentGeneration: true });
+        runner: input.runner, retainedAgent: input.runnerRetainedAgent!, witness: undefined, allowIdleCurrentGeneration: true });
     const registry = retained.snapshot.runtimeRegistry;
     const createServices = registry.createRetainedRunnerAgentInvocationServices;
-    if (!createServices || !authorizeOperation(undefined)) throw new Error('Missing exact Run invocation authority');
+    if (!createServices || !authorizeOperation()) throw new Error('Missing exact Run invocation authority');
     const projection = await createServices({ binding: input.retainedAgent, runnerSnapshotIdentity: input.runner.snapshotIdentity,
       sessionId: input.sessionId, correlationId: input.invocationId, cwd: input.executionRunCwd,
       environment: {}, providerBindingActive: false, signal: input.signal,
-      isOccurrenceCurrent: () => authorizeOperation(undefined) });
+      presetAgentCliEnvironment: input.presetAgentCliEnvironment,
+      isOccurrenceCurrent: authorizeOperation });
     // The real Actions service validates action-specific input at this wire boundary.
     const executeAction = projection.services.actions.execute as (
       action: Parameters<RunnerDaemonCurrentGlobalActionExecutor>[0], value: unknown,
@@ -779,7 +893,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         const prepared = await prepareProjectAgentLaunch({ cwd: input.executionRunCwd!,
           machineId: attribution.machineId, serverId: attribution.serverId, serverHttpBaseUrl: origin,
           account: { credentials, sessionCustody: { serverId: attribution.serverId, accountId,
-            serverHttpBaseUrl: origin, isCurrent: async () => authorizeOperation(undefined) } }, signal,
+            serverHttpBaseUrl: origin, isCurrent: async () => authorizeOperation() } }, signal,
           ...(environment ? { configEnvironment: environment } : {}) });
         expect(prepared).toEqual({ kind: 'notAssociated' });
         return undefined;
@@ -794,10 +908,16 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   const daemonDispatchFailures = new Map<string, { errorCode?: string; schemaIssuePaths: string[] }>();
   const createDaemon = () => createDaemonControlApp({
     ...(skillStore ? { skillStore } : {}),
-    getChildren: () => tracked, machineId: 'admitted-machine', controlToken,
+    getChildren: () => tracked, machineId: attribution.machineId, controlToken,
+    // This runner lives in the test process, so its retained marker stays in memory.
+    ...(options?.nativeParentTurn ? { recordAgentRuntimeDaemonServiceAdmission: async child => tracked.includes(child) } : {}),
     agentRuntimeDaemonServices: { ...(options?.tools ? { authorizeExecutionRunAction: async () => true } : {}), dispatch: async (request, context) => {
       if (request.operation.kind === 'action.execute' && options?.tools) return { ok: true as const, result: { kind: 'action.execution' as const,
         requestId: request.operation.requestId, outcome: await options.tools.executeAccountAction(request.operation) } };
+      if (options?.nativeParentTurn && request.operation.kind === 'turn.admission.authorize') {
+        const { authorizeRunnerAgentTurnAdmission } = await import('@/daemon/agentRuntime/runnerAgentTurnAdmission');
+        return await authorizeRunnerAgentTurnAdmission({ retainedAgent: context.retainedAgent, witness: request.operation.witness });
+      }
       if (request.operation.kind === 'session.open.attest') {
         const tracked = context.trackedSession;
         const attestation = tracked && await recordTrackedRunnerAgentSessionOpenAttestation({ tracked,
@@ -849,9 +969,20 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
           if (!contributions) throw new Error(`Unexpected fixture turn contribution: ${operation.kind}`);
           return { ok: true as const, result: { kind: 'turn_contributions' as const, status: 'resolved' as const,
             contributions: AgentRuntimeDaemonTurnContributionsResultV1Schema.parse(contributions) } };
+        } catch (error) {
+          return { ok: false as const, error: projectRunnerDaemonPluginServicesFailure(error, 'dispatch') };
         } finally {
           if (!retained) await lease.release();
         }
+      }
+      if (options?.readDirectModelWithdrawal) {
+        const { operation } = request;
+        if (operation.kind === 'execution_run.model_withdrawal.read_v1') return { ok: true as const, result: {
+          kind: 'execution_run.model_withdrawal' as const, credentialScope: options.readDirectModelWithdrawal(operation.model) } };
+        if (operation.kind === 'execution_run.provider.prepare_v1') return { ok: true as const, result: {
+          kind: 'execution_run.provider.prepared' as const, ok: true as const, environmentOverlay: [], additionalRedactionValues: [] } };
+        if (operation.kind === 'execution_run.provider.revalidate_v1') return { ok: true as const, result: {
+          kind: 'execution_run.provider.revalidated' as const, result: { ok: true as const } } };
       }
       if (request.operation.kind.startsWith('execution_run.')) {
         try { return await snapshots.dispatch(request, context); }
@@ -898,6 +1029,14 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     spawnSession: async () => { throw new Error('Unexpected child spawn'); },
     requestShutdown: () => undefined, onHappySessionWebhook: () => undefined,
     ...(options?.readBroughtAgents ? { readBroughtAgentsForExecutionRun: options.readBroughtAgents } : {}),
+    ...(options?.nativeParentTurn ? { readAppliedSessionConnectedServices: ({ sessionId, runnerPid, agentId }) => {
+      // The fixture vendor opens without a Connected Account. Keep the host's
+      // applied-selection read on the real authenticated daemon route.
+      const currentParent = agentId === backendId
+        && tracked.some(child => child.happySessionId === sessionId && child.pid === runnerPid);
+      return currentParent ? { status: 'applied', connectedServices: { v: 2, bindingsByServiceId: {} } }
+        : { status: 'unavailable' };
+    } } : {}),
     // The real home preparation; the fixture stands in only for the daemon's identity lookup.
     materializeConnectedServicesForExecutionRun: async input => {
       if (!input.requesterHome && !options?.connectedAccounts) return { ok: false, errorCode: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.unavailable };
@@ -1019,7 +1158,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
           export function configureUnitOpen(session, run) { openSession = session; openRun = run; }
           export function createRuntime() { return { sessions: {
             open(request, context) { return 'runId' in request ? openRun(request, context) : openSession(request, context); }
-          } }; }`,
+          }, ${options?.toolExecution ? `toolExecution: ${JSON.stringify(options.toolExecution)},` : ''} }; }`,
         'daemon.mjs': `import * as leaf from './agent-runtime.mjs'; let onDispose;
           export function activate(api) {
             api.agents.register('agent', leaf.createRuntime, {
@@ -1057,7 +1196,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   const binding = descriptor && admittedFixture.registry.agentRuntimesByAgentId.get(descriptor.agentId)?.sessionRunnerFactoryBinding;
   if (!binding) throw new Error('Missing admitted Session runner factory');
   const runner = { pid: process.pid, processStartTimeMs: actualIdentity.processStartTimeMs,
-    processCommandHash: hashProcessCommand(command), snapshotIdentity: 'snapshot:requester-attribution' };
+    processCommandHash: hashProcessCommand(command), snapshotIdentity: `path:${cliRoot}` };
   const path = await createAgentRuntimeDaemonServiceAuthorityPath(configuration);
   const published = await publishAgentRuntimeDaemonServiceAuthority({ ...configuration, path,
     sessionId: 'admitted-session', runner, retainedAgent: binding, httpPort: daemonPort });
@@ -1140,7 +1279,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     metadata: options?.parentCapabilitySelection
       ? writeSessionCapabilitySelectionToMetadataV1(parentMetadata, options.parentCapabilitySelection, { sessionActive: false })
       : parentMetadata,
-  }), ...parentTurn };
+  }), ...(options?.parentProject ? { projectKey: options.parentProject.projectKey } : {}), ...parentTurn };
   const parentTuple = options?.parentRuntime || options?.replayTranscript ? buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials,
     accountEncryptionMode: 'plain', metadata: initialParentSession.metadata,
     agentState: initialParentSession.agentState, storedContentMode: 'plain' }) : null;
@@ -1149,27 +1288,39 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     metadataLayoutVersion: 1, metadata: parentTuple.sharedMetadata.ciphertext,
     metadataVersion: initialParentSession.metadataVersion, ownerMetadata: parentTuple.ownerMetadata,
     agentState: parentTuple.agentState, agentStateVersion: initialParentSession.agentStateVersion,
-    encryptionMode: 'plain', share: null, ...(options?.parentActive ? { active: true } : {}), ...parentTurn });
-  const session = createTestApiSessionClient(ApiSessionClient, token,
+    encryptionMode: 'plain', share: null, ...(options?.parentActive ? { active: true } : {}),
+    ...(options?.parentProject ? { projectKey: options.parentProject.projectKey } : {}), ...parentTurn });
+  const createParentSessionClient = () => createTestApiSessionClient(ApiSessionClient, token,
     parentTuple ? { ...initialParentSession, metadataLayoutVersion: 1,
       ownerMetadata: parentTuple.ownerMetadataValue, ownerMetadataEnvelope: parentTuple.ownerMetadata } : initialParentSession,
-    { localMachineId: attribution.machineId,
+    { readManagedDefaults: async () => options?.parentProject?.readByLead, localMachineId: attribution.machineId,
     // A Run's own first message goes through this computer's daemon, which hands it to the same Home queue.
     machineAdmissionTransport: async request => {
       if (request.v !== 2) return { status: 'rejected', code: 'session_input_target_unavailable' };
-      pendingHome.admit(request.recipient.runId, request);
+      const startedWork = request.startedWorkReturn;
+      const receipt = SessionInputAdmissionReceiptV1Schema.parse({
+        v: 1, issuer: 'authenticatedMachine',
+        admittedTarget: pendingHome.inputAdmissionReceipt.admittedTarget,
+        ...(startedWork ? { startedWorkReturn: startedWork } : {}),
+      });
+      pendingHome.admit(request.recipient.runId, request, receipt);
       return { status: 'accepted', localId: request.localId };
     },
     initialRegisteredSessionStateFieldMutations: [createInitialHostRuntimeActivityMutation({
       sessionId: 'admitted-session', agentRuntimeApplicability: 'not_applicable' })],
     metadataAuthority: { kind: 'owner', credentials, readCurrentCredentials: async () => credentials } });
+  let session = createParentSessionClient();
   let parentPermissionHandler: import('@/agent/acp/permissions/acpPermissionHandler').AcpPermissionHandler | undefined;
   let sessionOpenAccountOperation: ReturnType<typeof createInvocationSavedSecretOperationContextV1> | undefined;
   // The Session host publishes this reader with its runtime controls. Its Runs
   // read their Account, and the person they run for, through it.
-  const resolveSessionAccountSettingsSnapshot = Object.assign(async () => accountSettings, {
+  const sessionAccountSettings = options?.sessionSavedSecrets ? {
+    ...accountSettings, savedSecretResources: options.sessionSavedSecrets.resources(accountId), savedSecretCatalogState: 'ready' as const,
+  } : accountSettings;
+  const resolveSessionAccountSettingsSnapshot = Object.assign(async () => sessionAccountSettings, {
     readOperationContext: () => sessionOpenAccountOperation ??= createInvocationSavedSecretOperationContextV1({ credentials,
-      snapshot: accountSettings, serverHttpBaseUrl: origin, isCurrent: async () => true }),
+      snapshot: sessionAccountSettings, serverHttpBaseUrl: origin, isCurrent: async () => true,
+      secretSources: options?.sessionSavedSecrets?.sources }),
     readAgentExecutionContext: async () => {
       const identity = selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: 'srv_admitted_home',
         hostAccountAgent: { accountId, custodianAccountId: accountId, machineId: attribution.machineId, installationId } });
@@ -1189,19 +1340,30 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     parentPermissionHandler = permissionHandler;
     session.setSessionRuntimeControls({ readPermissionHandler: () => permissionHandler,
       ...(options?.resume ? { readAppliedChildSelection: async () => ({ status: 'applied' as const,
-        backendTarget: { kind: 'agent' as const, identity: agentIdentity }, modelId: null, ...options.parentModel, connectedServices: options.parentConnectedServices ?? null }) } : {}),
+        backendTarget: { kind: 'agent' as const, identity: agentIdentity }, modelId: null, ...options.parentModel,
+        connectedServices: options.parentConnectedServices ?? null, permissionMode: options.parentPermissionMode ?? 'read-only' }) } : {}),
       resolveAccountSettingsSnapshot: resolveSessionAccountSettingsSnapshot });
   }
-  const rpc = session.rpcHandlerManager;
+  let rpc = session.rpcHandlerManager;
   const inventory = createManagedActivityInventory({ producers: [createExecutionRunLiveWorkProducer()] });
   let runId: string | undefined;
   let stopObservingRun: (() => void) | undefined;
+  let runningParent: Awaited<ReturnType<typeof import('@/agent/runtime/session/loop/runHostSessionRuntime.mcpRequester.composed.testkit').startMcpRequesterParent>> | undefined;
   let stopParentRuntime: (() => Promise<void>) | undefined;
   let phase = 'admission';
   let completed = false;
   let bridge: ExecutionRunHostBridge | undefined;
   const withProviderLaunch = (resolve: ReturnType<typeof createRunnerExecutionRunSnapshotResolver>): typeof resolve =>
     options?.providerLaunch ? async (...args) => ({ ...await resolve(...args), providerLaunch: options.providerLaunch }) : resolve;
+  const resolveMachineAccountSettingsSnapshot = options?.machineRunOwner && options.installedAccountId
+    ? createExecutionRunAccountSettingsSnapshotResolver({
+      machineId: attribution.machineId, serverHttpBaseUrl: origin, readCredentials: async () => ({ ...credentials,
+        token: `header.${Buffer.from(JSON.stringify({ sub: options.installedAccountId })).toString('base64url')}.signature` }),
+      isOwnerCurrent: () => true, onSettings: () => undefined,
+      readHostAgentExecutionContext: async () => ({ isolationEnabled: false, requesterIdentity: { kind: 'isolated',
+        separationRequired: false, requester: { ...attribution, serverId: 'fixture-home',
+          accountId: options.computerOwnerAccountId ?? options.installedAccountId! } } }),
+    }) : undefined;
   const createDirectBridge = () => options?.directOwner && session && parentPermissionHandler ? new ExecutionRunHostBridge({
     onPublicStateUpdated: options.observePublicRunState,
     ...(options.observeLiveTranscript ? { streamedTranscriptSession: {
@@ -1222,13 +1384,14 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     resolveExecutionRunProfileCatalog: options.machineRunOwner
       ? () => acquireExecutionRunRuntimeSnapshot({ sessionId: null, machineId: attribution.machineId })
       : withProviderLaunch(createRunnerExecutionRunSnapshotResolver({ sessionId: session.sessionId, machineId: attribution.machineId })),
+    readModelWithdrawal: input => readRunnerExecutionRunModelWithdrawal({ ...input, sessionId: session!.sessionId }),
     resolveAccountSettings: options.openAccountSettings ?? (() => accountSettings.rawSettings ?? null),
     resolveRunReportPolicy: createSessionRunReportPolicyReader({ serverId: attribution.serverId, serverHttpBaseUrl: origin,
       accountId, readCredentials: async () => credentials, isCurrent: () => true }),
     // A Session's Run host reads its own Account through the Session-open
     // operation (runHostSessionRuntime) and knows that Account's id.
-    runtimeAccountId: accountId,
-    resolveAccountSettingsSnapshot: resolveSessionAccountSettingsSnapshot,
+    runtimeAccountId: options.installedAccountId ?? accountId,
+    resolveAccountSettingsSnapshot: resolveMachineAccountSettingsSnapshot ?? resolveSessionAccountSettingsSnapshot,
     // This authored fixture has no prompt-library or Project entries. Bind
     // the real Voice owner to its genuine parent and Account credentials.
     resolveVoicePromptPreparation: async args => await resolveCliVoicePromptPreparation({ ...args, credentials,
@@ -1236,9 +1399,11 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       directory, accountEntries: [], profileEntries: [], projectEntries: [] }),
     sessionInteractionHost: { session, machineId: attribution.machineId, permissionHandler: parentPermissionHandler,
       readOwnerAccountCredentials: async () => credentials,
-      ...(options.parentModel ? { readAppliedChildSelection: () => ({ status: 'applied' as const,
+      ...(options.readAppliedChildSelection ? { readAppliedChildSelection: options.readAppliedChildSelection }
+        : options.parentModel ? { readAppliedChildSelection: request => options.parentModel?.teamCredentialModel?.deliveryMode === 'direct'
+        && !request?.includeDirectTeamModel ? { status: 'unavailable' as const, reason: 'direct_custody' as const } : ({ status: 'applied' as const,
         backendTarget: { kind: 'agent' as const, identity: agentIdentity }, modelId: null, ...options.parentModel,
-        connectedServices: options.parentConnectedServices ?? null }) } : options.fork ? { readAppliedChildSelection: () => {
+        connectedServices: options.parentConnectedServices ?? null, permissionMode: options.parentPermissionMode ?? 'default' }) } : options.fork ? { readAppliedChildSelection: () => {
         const agentId = readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(
           admittedFixture.registry.contributes.agents), agentIdentity);
         if (!agentId) throw new Error('Missing applied fixture Agent identity');
@@ -1250,7 +1415,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       readParentToolNormalizationSource: () => null,
     }),
   }) : undefined;
-  onTestFinished(async () => {
+  reportRunFailure = async () => {
     if (completed) return;
     let nativeRun: unknown = null;
     try {
@@ -1271,7 +1436,74 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     console.error('Actual requester Run fixture failure phase', JSON.stringify({ source, phase, nativeRun,
       ...(options?.parentRuntime ? { homeBoundary: [...homeBoundary], unansweredHomeEvents: [...unansweredHomeEvents], parentStartup } : {}),
       nativeOpenCount: nativeOpen.mock.calls.length }));
-  });
+  };
+  const startParentRuntime = async () => {
+    if (!options?.parentRuntime) throw new Error('Missing fixture parent runtime options');
+    expect(configuration.apiServerUrl).toBe(origin);
+    expect(session.getServerBinding().serverUrl).toBe(origin);
+    const [{ ApiClient }, { startMcpRequesterParent }] = await Promise.all([
+      import('@/api/api'), import('@/agent/runtime/session/loop/runHostSessionRuntime.mcpRequester.composed.testkit'),
+    ]);
+    const parent = await startMcpRequesterParent({ credentials, session,
+      api: await ApiClient.create(credentials), machineId: attribution.machineId,
+      snapshot: accountSettings, pluginRuntimeRegistryLease: admittedFixture.lease,
+      ...(options.nativeParentTurn ? {
+        nativeParentSelection: true,
+        async authorizeNativeParentTurn(witness, { signal }) {
+          const [{ dispatchCurrentAgentRuntimeDaemonServiceRequest }, { projectAgentRuntimeDaemonServiceTurnWitnessV1 }] = await Promise.all([
+            import('@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient'),
+            import('@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness'),
+          ]);
+          const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({ timeoutMs: null, signal, admitsTurn: true,
+            authority: { ...configuration, path, sessionId: session.sessionId, runner, retainedAgent: binding },
+            createRequest: capability => ({ v: 1, context: { token: capability, sessionId: session.sessionId },
+              operation: { kind: 'turn.admission.authorize', requestId: witness.inputId,
+                witness: projectAgentRuntimeDaemonServiceTurnWitnessV1(witness) } }) });
+          expect(response).toMatchObject({ ok: true, result: { kind: 'turn.admission', status: 'admitted' } });
+          return { status: 'admitted' };
+        },
+        backendTarget: { kind: 'agent' as const, identity: agentIdentity },
+        agentConfig: { flavor: 'fixture-lead', policyAgentId: backendId,
+          backendDisplayName: 'Fixture lead', providerName: 'Fixture lead', uiLogPrefix: '[Fixture lead]',
+          waitingForCommandLabel: 'Fixture lead', agentMessageType: 'fixture-lead' },
+      } : {}),
+      // A guest's Session process asks this computer's daemon which Home it belongs to.
+      ...(options.computerOwnerAccountId ? { daemonTurnContributionsBridge: {
+        readAdmittedFacts: async (demand, signal) => {
+          const { dispatchCurrentAgentRuntimeDaemonServiceRequest } = await import('@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient');
+          const answer = await dispatchCurrentAgentRuntimeDaemonServiceRequest({ timeoutMs: null, signal,
+            authority: { ...configuration, path, sessionId: session.sessionId, runner, retainedAgent: binding },
+            createRequest: capability => ({ v: 1, context: { token: capability, sessionId: session.sessionId },
+              operation: { kind: 'admitted_facts.read', demand } }) });
+          if (!answer.ok || answer.result.kind !== 'admitted_facts') throw new Error(JSON.stringify(answer));
+          return answer.result.facts;
+        },
+        resolvePrompt: async () => ({ kind: 'prompt', promptAssetBlocks: [], toolPromptContributions: [] }),
+        resolveAgentComposition: async () => ({ kind: 'composition', managedPluginIds: [], selectedTools: [], selectedToolBindings: [],
+          promptAssetBlocks: [], toolPromptContributions: [], additionalInstructions: [] }),
+        resolveComposerReference: async () => { throw new Error('Unexpected composer reference'); },
+        resolveComposerAttachment: async () => { throw new Error('Unexpected composer attachment'); },
+        afterComposerAttachmentMessageAccepted: async () => undefined,
+        transformAgentContext: async ({ payload }) => payload,
+        transformSessionInput: async ({ payload }) => payload,
+        transformAgentRequest: async ({ payload }) => payload,
+      } } : {}) });
+    runningParent = parent;
+    stopParentRuntime = async () => {
+      try {
+        if (options.nativeParentTurn && parent.mcpSession.getActiveTurnAdmissionWitness?.()) {
+          parent.completeCurrentTurn();
+          await vi.waitFor(() => expect(parent.mcpSession.getActiveTurnAdmissionWitness?.()).toBeFalsy());
+        }
+      } finally {
+        await parent.stop();
+      }
+    };
+    // Bind the incumbent owner after startup has installed its request store
+    // and response RPC; an earlier handler would publish into a retired store.
+    parentPermissionHandler = parent.readControls()?.readPermissionHandler?.() ?? undefined;
+    if (!parentPermissionHandler) throw new Error('Missing started parent permission owner');
+  };
   try {
     if (options?.parentRuntime) {
       if (!session) throw new Error('Ordinary parent startup requires a real Session');
@@ -1282,45 +1514,15 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
           requestedAction: { v: 1, kind: 'enqueue' }, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text },
             meta: withSessionInputRequestV1({}, { v: 1, producer: 'happierApp', caller: { kind: 'host' }, permission: {} }) } } });
       } });
-      expect(configuration.apiServerUrl).toBe(origin);
-      expect(session.getServerBinding().serverUrl).toBe(origin);
-      const [{ ApiClient }, { startMcpRequesterParent }] = await Promise.all([
-        import('@/api/api'), import('@/agent/runtime/session/loop/runHostSessionRuntime.mcpRequester.composed.testkit'),
-      ]);
-      const parent = await startMcpRequesterParent({ credentials, session,
-        api: await ApiClient.create(credentials), machineId: attribution.machineId,
-        snapshot: accountSettings, pluginRuntimeRegistryLease: admittedFixture.lease,
-        // A guest's Session process asks this computer's daemon which Home it belongs to.
-        ...(options.computerOwnerAccountId ? { daemonTurnContributionsBridge: {
-          readAdmittedFacts: async (demand, signal) => {
-            const { dispatchCurrentAgentRuntimeDaemonServiceRequest } = await import('@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient');
-            const answer = await dispatchCurrentAgentRuntimeDaemonServiceRequest({ timeoutMs: null, signal,
-              authority: { ...configuration, path, sessionId: session.sessionId, runner, retainedAgent: binding },
-              createRequest: capability => ({ v: 1, context: { token: capability, sessionId: session.sessionId },
-                operation: { kind: 'admitted_facts.read', demand } }) });
-            if (!answer.ok || answer.result.kind !== 'admitted_facts') throw new Error(JSON.stringify(answer));
-            return answer.result.facts;
-          },
-          resolvePrompt: async () => ({ kind: 'prompt', promptAssetBlocks: [], toolPromptContributions: [] }),
-          resolveAgentComposition: async () => ({ kind: 'composition', managedPluginIds: [], selectedTools: [], selectedToolBindings: [],
-            promptAssetBlocks: [], toolPromptContributions: [], additionalInstructions: [] }),
-          resolveComposerReference: async () => { throw new Error('Unexpected composer reference'); },
-          resolveComposerAttachment: async () => { throw new Error('Unexpected composer attachment'); },
-          afterComposerAttachmentMessageAccepted: async () => undefined,
-          transformAgentContext: async ({ payload }) => payload,
-          transformSessionInput: async ({ payload }) => payload,
-          transformAgentRequest: async ({ payload }) => payload,
-        } } : {}) });
-      stopParentRuntime = parent.stop;
-      // Bind the incumbent owner after startup has installed its request store
-      // and response RPC; an earlier handler would publish into a retired store.
-      parentPermissionHandler = parent.readControls()?.readPermissionHandler?.() ?? undefined;
-      if (!parentPermissionHandler) throw new Error('Missing started parent permission owner');
+      await startParentRuntime();
     }
     bridge = createDirectBridge();
     if (options) {
       if (!session) throw new Error('The composed Session Run fixture requires a real Session');
-      await options.run({ credentials, serverHttpBaseUrl: origin, requesterWorkAttributionV1: attribution, rpc, session, trackedSessions: tracked, directory, agentIdentity, nativeOpen, nativeDetachedOpen: nativeConversationOpen, daemonObservations, bridge, lifecycleEvents, activationDisposals,
+      await options.run({ credentials, serverHttpBaseUrl: origin, requesterWorkAttributionV1: attribution,
+        get rpc() { return rpc; },
+        get session() { return session; },
+        trackedSessions: tracked, directory, agentIdentity, nativeOpen, nativeDetachedOpen: nativeConversationOpen, daemonObservations, bridge, lifecycleEvents, activationDisposals,
         readHomeBoundary: () => [...homeBoundary].map(([operation, count]) => ({ operation, count })),
         loseHome(when) {
           homeAway = when ?? true;
@@ -1336,15 +1538,72 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
           // The old daemon's process is gone, and with it every answer somebody still waited for.
           daemon?.server.closeAllConnections();
           await daemon?.close();
+          await snapshots.dispose();
+          snapshots = runnerSnapshots = createSnapshots();
           const httpPort = await startDaemon();
           const replacement = await publishAgentRuntimeDaemonServiceAuthority({ ...configuration, path,
             sessionId: session.sessionId, runner, retainedAgent: binding, httpPort });
           tracked[0]!.agentRuntimeDaemonServiceCapabilityHash = replacement.capabilityDigest;
         },
+        async replaceSessionHost() {
+          if (!stopParentRuntime) throw new Error('Missing fixture parent runtime');
+          session.retireUndispatchedProviderInput();
+          await session.disposeExecutionRuns('host_shutdown');
+          const stop = stopParentRuntime;
+          stopParentRuntime = undefined;
+          try { await stop(); }
+          finally { await session.close(); }
+          delete tracked[0]!.plannedRestartAdmission;
+          session = createParentSessionClient();
+          rpc = session.rpcHandlerManager;
+          await startParentRuntime();
+        },
+        async restartRunHost() {
+          await bridge?.dispose();
+          bridge = createDirectBridge();
+          if (!bridge) throw new Error('Missing replacement Run host');
+          return bridge;
+        },
         async replaceAgent(selection) {
           const previous = admittedRuntimeFixture;
           admittedRuntimeFixture = await admitAgent(createTestAgentPlugin(skillsScenario, { ...options, ...selection }), true);
           await previous?.dispose();
+        },
+        async submitLeadPrompt(text) {
+          if (!runningParent) throw new Error('Missing running lead Session');
+          runningParent.submitUserPrompt(text);
+          await vi.waitFor(() => {
+            const witness = runningParent?.mcpSession.getActiveTurnAdmissionWitness?.();
+            expect(witness?.actionRequestAttributionV1?.requester?.accountId,
+              JSON.stringify({ home: session.getServerIdentityId(), providerInputs: runningParent?.readProviderInputs().length,
+                witness: witness?.agentStartCaller })).toBe(accountId);
+          }, { timeout: 15_000 });
+        },
+        async startAttachedFromLead() {
+          phase = 'lead_tool_start';
+          const previousOpens = nativeOpen.mock.calls.length + nativeConversationOpen.mock.calls.length;
+          const { EXECUTION_RUN_START_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+          const result = await rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_AGENT_TOOL_CALL_V1, {
+            toolName: 'action_execute', toolCallId: crypto.randomUUID(),
+            args: { actionId: EXECUTION_RUN_START_ACTION_ID_V1, input: {
+              sessionId: session.sessionId, intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: backendId },
+              childSelection: 'agentDefault',
+              instructions: 'Inspect.', permissionMode: 'read_only',
+              retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+            } },
+          });
+          if (!result || typeof result !== 'object' || !('ok' in result) || result.ok !== true) {
+            throw new Error(`Lead Session tool outcome: ${JSON.stringify({ result, home: [...homeBoundary] })}`);
+          }
+          const started = ExecutionRunStartResponseSchema.parse((result as { result: unknown }).result);
+          runId = started.runId;
+          await vi.waitFor(async () => {
+            const response = await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET,
+              { runId: started.runId }, { verifiedPeerAuthority: 'present_user' });
+            expect(nativeOpen.mock.calls.length + nativeConversationOpen.mock.calls.length,
+              JSON.stringify(response)).toBeGreaterThan(previousOpens);
+          }, { timeout: 10_000 });
+          return started;
         },
         async start(input = {}) {
           phase = 'registry_start';
@@ -1404,7 +1663,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     if (skillsScenario) {
       const opened = nativeOpen.mock.calls[0]?.[0];
       expect(opened?.cwd).toBe(runDirectory);
-      expect(opened?.skills?.pluginRoot).toBe(join(directory, 'skills', 'sessions', 'admitted-session', 'runs', runId!));
+      expect(opened?.skills?.pluginRoot).toBe(join(directory, 'skills', 'scopes', 'default', 'sessions', 'admitted-session', 'runs', runId!));
       expect(opened?.skills?.items).toEqual([expect.objectContaining({ skillId: 'skill-child', name: 'child' })]);
       expect(await readFile(join(opened!.skills!.skillsRoot, 'child', 'references', 'note.md'), 'utf8')).toBe('child supporting file');
     }
@@ -1447,6 +1706,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       inventory.dispose();
       phase = 'cleanup_session';
       try { await stopParentRuntime?.(); }
+      catch (error) {
+        if (!options?.nativeParentTurn || !(error instanceof Error) || error.name !== 'AbortError') throw error;
+      }
       finally { await session?.close(); }
       completed = true;
     }

@@ -13,6 +13,7 @@ describe('one Bot order over loaded and paged rows', () => {
       { serverId: 'home-b', sessionId: 'twin', session: createSessionListRenderableSessionFixture({ id: 'twin', meaningfulActivityAt: 30, activeAt: 1 }) },
       { serverId: 'home-b', sessionId: 'tie', session: createSessionListRenderableSessionFixture({ id: 'tie', meaningfulActivityAt: 30, activeAt: 2 }) },
       { serverId: 'home-a', sessionId: 'ask', session: createSessionListRenderableSessionFixture({ id: 'ask', meaningfulActivityAt: 1,
+        active: true, activeAt: now, hasPendingPermissionRequests: true, pendingRequestObservedAt: now,
         viewer: createSessionViewerFixture({ attention: { needsAttention: true, reasons: ['permission_required'], primary: 'permission_required', presentation: 'full' } }) }) },
       // A queried page need not be in any loaded-Bot map.
       { serverId: 'home-c', sessionId: 'page-only', session: createSessionListRenderableSessionFixture({ id: 'page-only', meaningfulActivityAt: 40 }) },

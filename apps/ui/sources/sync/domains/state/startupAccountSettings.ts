@@ -1,14 +1,26 @@
 import { settingsDefaults, settingsParse, type Settings } from '../settings/settings';
 import type { AccountSettingsScope } from '../settings/scope/accountSettingsScope';
+import { areServerProfileIdentifiersEquivalent, getActiveServerSnapshot } from '../server/serverProfiles';
+import { readWebDestinationServerIdFromLocation } from '../server/url/webServerUrlOverride';
 import { loadAccountSettings, loadActiveAccountSettingsScope } from './accountSettingsPersistence';
 import { migrateNewSessionUiState } from './newSessionTargetUiState';
 import { loadSettings } from './settingsPersistence';
+
+/**
+ * The Account last active on this device. Browser tabs share it but choose their Home themselves,
+ * so for a tab with another Home it is unknown here.
+ */
+function loadStartupAccountScope(): AccountSettingsScope | null {
+    const scope = loadActiveAccountSettingsScope();
+    const homeId = readWebDestinationServerIdFromLocation() ?? getActiveServerSnapshot().serverId;
+    return scope && areServerProfileIdentifiersEquivalent(scope.serverId, homeId) ? scope : null;
+}
 
 /** Display-only startup values. Account activation still owns scope and acknowledged version. */
 export function loadStartupAccountSettings(): Readonly<{ scope: AccountSettingsScope | null; settings: Settings }> {
     let scope: AccountSettingsScope | null = null;
     try {
-        scope = loadActiveAccountSettingsScope();
+        scope = loadStartupAccountScope();
         const raw = scope ? loadAccountSettings(scope).settings : migrateNewSessionUiState(null, loadSettings().settings);
         return { scope, settings: settingsParse(raw) };
     } catch (error) {
@@ -24,7 +36,7 @@ export function loadStartupAccountSettings(): Readonly<{ scope: AccountSettingsS
  */
 export function loadStartupAccountPrivacyChoices(): Readonly<{ analyticsOptOut: boolean; crashReportsOptOut: boolean }> | null {
     try {
-        const scope = loadActiveAccountSettingsScope();
+        const scope = loadStartupAccountScope();
         if (!scope) return null;
         const loaded = loadAccountSettings(scope);
         if (loaded.version === null) return null;

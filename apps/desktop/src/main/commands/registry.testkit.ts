@@ -10,7 +10,7 @@ import { DesktopEventBus } from '../ipc/eventBus';
 import { createLoginItemWriter } from '../loginItem';
 import { DesktopQuitLifecycle } from '../quitLifecycle';
 import { HttpTransportState } from './httpTransport';
-import { createCommandRegistry } from './registry';
+import { createCommandRegistry, type RegistryDependencies } from './registry';
 import type { CommandContext } from './types';
 
 type FakeSender = Readonly<{
@@ -37,6 +37,7 @@ export function createHarness(options: Readonly<{
     rejectLoginItemWrite?: boolean;
     windowChrome?: DesktopWindowChrome;
     appVersion?: string;
+    desktopFiles?: RegistryDependencies['desktopFiles'];
 }> = {}) {
     const eventBus = new DesktopEventBus();
     const userData = mkdtempSync(join(tmpdir(), 'happier-window-chrome-registry-'));
@@ -139,7 +140,7 @@ export function createHarness(options: Readonly<{
                 systemTaskCalls.push(['respond', taskId, answerJson]);
             },
         },
-        desktopFiles: {
+        desktopFiles: options.desktopFiles ?? {
             pickPersonalHomeBackupArchive: async () => {
                 desktopFileCalls.push(['pick']);
                 return '/tmp/input.tar';

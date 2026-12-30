@@ -11,6 +11,7 @@ import {
 } from '@/activity/delivery/deriveDeviceRemoteAlertPolicy';
 import { fetchPushTokenRegistrationProjection, registerPushToken } from '@/sync/api/session/apiPush';
 import { localSettingsParse } from '@/sync/domains/settings/localSettings';
+import { readActivityPersonalQueryHomeServerIds } from '@/activity/source/activityPersonalQueryHomeServerIds';
 import { readLocalAttentionSettingsMutationToken } from '@/sync/domains/state/settingsPersistence';
 import { readAccountSettingsPersistenceMutationToken } from '@/sync/domains/state/accountSettingsPersistence';
 import { createServerRequestForExplicitServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -292,7 +293,12 @@ export async function reconcileHomeRemoteAlertEnrollment(params: HomeTransportFi
         await publishPolicy(null).catch(() => undefined);
         return;
     }
+    const countsOnlyThisHome = () => {
+        const homes = readActivityPersonalQueryHomeServerIds();
+        return homes.length === 1 && homes[0] === serverId;
+    };
     const desired = deriveDeviceRemoteAlertPolicyV1({
+        countsOnlyThisHome: countsOnlyThisHome(),
         accountSettings: params.accountSettings as Readonly<Record<string, unknown>> | null | undefined,
         localSettings: params.localSettings as Readonly<Record<string, unknown>> | null | undefined,
         nativeSupport,
@@ -313,6 +319,7 @@ export async function reconcileHomeRemoteAlertEnrollment(params: HomeTransportFi
         }
         if (!currentInputs) return;
         const currentDesired = deriveDeviceRemoteAlertPolicyV1({
+            countsOnlyThisHome: countsOnlyThisHome(),
             accountSettings: currentInputs.accountSettings as Readonly<Record<string, unknown>> | null | undefined,
             localSettings: currentInputs.localSettings as Readonly<Record<string, unknown>> | null | undefined,
             nativeSupport,

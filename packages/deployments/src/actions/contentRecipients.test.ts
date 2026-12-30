@@ -372,7 +372,7 @@ describe('deployment content recipient delivery', () => {
     expect(base.prepared[0]?.at(-1)).toBe('defaults-content');
   });
 
-  it('[DN4]: collects environment, target-link and serving-receipt artifact IDs directly from environments.list with 0 environments.get and 0 receipts.get', async () => {
+  it('delivers retained database content omitted from inventory, within the listed Environments', async () => {
     const envIds = ['env-1', 'env-2', 'env-3', 'env-4'];
     const prepared: string[][] = [];
     const counts = { environmentsList: 0, environmentsGet: 0, receiptsGet: 0, domainsList: 0 };
@@ -406,6 +406,8 @@ describe('deployment content recipient delivery', () => {
               activeDeploymentId: undefined,
               ...reference(`${id}-data-content`),
             })),
+            coverage: 'complete',
+            liveAddressDomains: [...envIds, 'other-environment'].map(domain),
             servingDeployments: envIds.map(id => createDeploymentReceiptHeaderV1({
               id: `${id}-deploy`,
               environmentId: id,
@@ -425,6 +427,9 @@ describe('deployment content recipient delivery', () => {
               createDeploymentTargetLinkHeaderV1({ id: `${id}-data`, environmentId: id, role: 'data',
                 source: { kind: 'plugin', contribution: { pluginId: 'postgres', localId: 'pg' } }, targetKind: 'postgres',
                 machines: [], members: [], activeDeploymentId: undefined, ...reference(`${id}-data-content`) }),
+              createDeploymentTargetLinkHeaderV1({ id: `${id}-detached`, environmentId: id, role: 'data', state: 'detached', detachedAtMs: 2,
+                source: { kind: 'plugin', contribution: { pluginId: 'postgres', localId: 'pg' } }, targetKind: 'postgres',
+                machines: [], members: [], activeDeploymentId: undefined, ...reference(`${id}-detached-content`) }),
             ],
           };
         }
@@ -462,18 +467,18 @@ describe('deployment content recipient delivery', () => {
 
     await prepareProjectSourceDeploymentRecipientsV1(ports, { serverId: 'home', projectSourceId: 'source' }, context);
 
-    expect(counts).toEqual({
-      environmentsList: 1,
-      environmentsGet: 0,
-      receiptsGet: 0,
-      domainsList: 4,
-    });
     expect(new Set(prepared.flat())).toEqual(new Set([
       ...envIds.flatMap(id => [
-        `${id}-content`, `${id}-runtime-content`, `${id}-data-content`,
+        `${id}-content`, `${id}-runtime-content`, `${id}-data-content`, `${id}-detached-content`,
         `${id}-deploy-receipt-content`, `${id}-domain-content`,
       ]),
       'defaults-content',
     ]));
+    expect(counts).toEqual({
+      environmentsList: 1,
+      environmentsGet: envIds.length,
+      receiptsGet: 0,
+      domainsList: 0,
+    });
   });
 });

@@ -21,6 +21,8 @@ export function RightSidebarPaneHeader(props: Readonly<{
     tabs: readonly RightSidebarTabDefinition[];
     activeTabId: string | null;
     scopeId?: string;
+    /** A main page supplies its route, or null until that route can be addressed. */
+    routeHref?: string | null;
     size?: 'band' | 'large';
     onClose?: () => void;
     /** The pane's own operations (for a session pane: Add to Companion), in the band's one ⋯. */
@@ -36,7 +38,7 @@ export function RightSidebarPaneHeader(props: Readonly<{
 }>): React.ReactElement | null {
     const tab = props.activeTabId ? props.tabs.find((candidate) => candidate.id === props.activeTabId) : undefined;
     const published = usePublishedPaneHeaderContent(tab ? tab.id : null);
-    const openActions = usePaneDestinationWindowActions(props.scopeId, 'right');
+    const openActions = usePaneDestinationWindowActions(props.scopeId, 'right', props.routeHref);
     const menuActions = React.useMemo(() => [...(props.menuActions ?? []), ...openActions.presentationItems.map(item => ({
         id: item.id, title: item.title, icon: item.icon, onPress: () => { openActions.select(item.id); },
     }))], [openActions, props.menuActions]);
@@ -47,6 +49,7 @@ export function RightSidebarPaneHeader(props: Readonly<{
     const tabTitle = getRightSidebarTabLabel(tab);
     // A tab showing one of its own sub-views: the band names it and Back returns to the tab, by the tab's name.
     const subpage = published?.subpage ?? null;
+    const closes = subpage?.closes === true;
     const title = subpage?.title ?? tabTitle;
     const publishedLine = published?.line ?? null;
     const line = props.context
@@ -58,14 +61,15 @@ export function RightSidebarPaneHeader(props: Readonly<{
         <PaneHeader
             testID={props.testID}
             mainRestoreChip={showMainChip}
-            onBack={subpage?.onBack ?? props.onBack}
-            backLabel={subpage ? tabTitle : undefined}
+            onBack={closes ? undefined : subpage?.onBack ?? props.onBack}
+            backLabel={subpage && !closes ? tabTitle : undefined}
+            backGlyphOnly={subpage?.backGlyphOnly}
             leading={props.leading}
             title={title}
             line={line}
-            actions={<PaneHeaderActions published={published} title={title} paneMenuActions={menuActions} testID={props.testID} />}
+            actions={closes ? undefined : <PaneHeaderActions published={published} title={title} paneMenuActions={menuActions} testID={props.testID} />}
             size={props.size}
-            onClose={props.onClose}
+            onClose={closes ? subpage?.onBack : props.onClose}
         />
         </PaneHeaderScrollKey>
     );

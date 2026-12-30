@@ -2,13 +2,12 @@ import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { SavedSecretCatalogAudienceV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { ShareSheet } from '@happier-dev/plugin-ui/components';
-import type { ShareLevelPresentation, ShareSheetAdapter, ShareUiReason } from '../shareSheetTypes';
+import type { ShareLevelPresentation, SharePrincipalPresentation, ShareSheetAdapter, ShareUiReason } from '../shareSheetTypes';
 import type { SavedSecretGrantDraft } from './savedSecretGrantDraft';
 import { useSavedSecretShareController } from './useSavedSecretShareController';
 
@@ -39,7 +38,7 @@ function ScopedSavedSecretShareSheet(props: SavedSecretShareSheetProps): React.R
         draft: props.draft,
         onChange: props.onChange,
         disabled: props.disabled ?? false,
-        ...(props.retainedAudience ? { retainedAudience: props.retainedAudience } : {}),
+        retainedNames: props.retainedNames,
     });
     const { theme } = useUnistyles();
     const adapter = React.useMemo(() => createSavedSecretShareAdapter(controller.notice), [controller.notice]);
@@ -65,8 +64,7 @@ export type SavedSecretShareSheetProps = Readonly<{
     draft: SavedSecretGrantDraft;
     onChange: (draft: SavedSecretGrantDraft) => void;
     disabled?: boolean;
-    /** The audience the Home holds now; it names the people already listed. */
-    retainedAudience?: SavedSecretCatalogAudienceV1;
+    retainedNames?: Readonly<Record<string, SharePrincipalPresentation>>;
     /** A vault link shares the link, never a value: the vault and the item it names (empty until typed). */
     link?: Readonly<{ provider: string; item: string }> | null;
 }>;

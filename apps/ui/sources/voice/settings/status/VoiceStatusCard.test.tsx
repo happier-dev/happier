@@ -2,7 +2,7 @@ import '@/dev/testkit/harness/syncSingletonLoader';
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { HostedVoiceBalance } from '@happier-dev/protocol/voice/hostedVoice';
 import {
@@ -30,13 +30,17 @@ import {
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 
 // The server is the boundary: the balance and the plan arrive over HTTP; everything below runs for real.
+vi.mock('@/modal', async () =>
+  (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module);
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { getStorage } = await import('@/sync/domains/state/storage');
 const { resetAccountPlanResourceForTests } =
   await import('@/sync/domains/plans/accountPlanResource');
 const { t } = await import('@/text');
-const { VoiceStatusCard } = await import('./VoiceStatusCard');
+const { VoiceStatusCard, VoiceStatusCardView } = await import('./VoiceStatusCard');
+const { projectHappierVoiceMinutes } = await import('@/voice/minutes/happierVoiceMinutes');
 
 const registry = createDefaultVoiceProviderRegistry();
 
@@ -166,7 +170,7 @@ describe('VoiceStatusCard', () => {
 
     expect(homes.requestsFor('/v1/account/plan')).toHaveLength(0);
     expect(text(screen, 'voice-status-card.facts')).toContain(
-      t('settingsVoice.pages.minutes.minLeft', { minutes: 78 }),
+      t('settingsVoice.pages.minutes.minLeft', { duration: '78\u00a0min' }),
     );
     expect(
       screen.findAllByTestId('voice-status-card.meter.month'),
@@ -175,7 +179,7 @@ describe('VoiceStatusCard', () => {
       screen.findAllByTestId('voice-status-card.meter.pack'),
     ).not.toHaveLength(0);
     expect(text(screen, 'voice-status-card.meter')).toContain(
-      t('settingsVoice.pages.minutes.monthLegend', { left: 18, total: 30 }),
+      t('settingsVoice.pages.minutes.monthLegend', { left: '18', total: '30\u00a0min' }),
     );
     const actions = screen.root.findAll(
       (node) =>
@@ -185,6 +189,38 @@ describe('VoiceStatusCard', () => {
     expect(actions).toHaveLength(1);
     expect(actions[0]!.props.display).toBe('secondary');
     expect(screen.findAllByTestId('voice-status-card.quiet')).toHaveLength(0);
+  });
+
+  it('uses fixture minutes and checkout for the Voice specimen without changing the Account provider', async () => {
+    vi.stubGlobal('__DEV__', true);
+    homes.answer(serverId, '/v1/voice/balance', { body: balance({ canPurchaseTopUp: false, packOffers: [] }) });
+    homes.answer(serverId, '/v1/account/plan', { body: plan('Plus') });
+    const before = voiceIn('hosted');
+    getStorage().setState(state => ({ settings: { ...state.settings, voice: before } }));
+
+    const { VoiceMinutesSpecimen } = await import('@/components/dev/voice/VoiceMinutesSpecimen');
+    const { ModalProvider } = await import('@/modal');
+    const screen = await renderScreen(<ModalProvider><VoiceMinutesSpecimen /></ModalProvider>);
+    try {
+      await screen.pressByTestIdAsync('card-hosted.add-minutes');
+      const cardHasFixtureOffer = Boolean(screen.findByTestId('voice-minutes-pay'));
+      if (screen.findByTestId('voice-minutes-close')) await screen.pressByTestIdAsync('voice-minutes-close');
+
+      const glanceHasFixtureOffer = Boolean(screen.findByTestId('glance-used-up-add-minutes'));
+      if (glanceHasFixtureOffer) {
+        await screen.pressByTestIdAsync('glance-used-up-add-minutes');
+        await screen.pressByTestIdAsync('voice-minutes-pay');
+        await screen.pressByTestIdAsync('voice-minutes-close');
+      }
+      await screen.pressByTestIdAsync('glance-used-up-switch-own-stack');
+      expect(cardHasFixtureOffer).toBe(true);
+      expect(glanceHasFixtureOffer).toBe(true);
+      expect(homes.requestsFor('/v1/voice/balance').length).toBe(0);
+      expect(homes.requestsFor('/v1/billing/checkout').length).toBe(0);
+      expect(getStorage().getState().settings.voice).toEqual(before);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('only reads the plan when a presented card uses its name', async () => {
@@ -229,7 +265,7 @@ describe('VoiceStatusCard', () => {
     await act(async () => { await Promise.resolve(); });
 
     expect(screen.findAllByTestId('voice-status-card.meter')).toHaveLength(0);
-    expect(screen.getTextContent()).toContain('20 min per conversation');
+    expect(screen.getTextContent()).toContain('20\u00a0min per conversation');
   });
 
   it('shows the monthly reset when a self-hosted session quota prevents starting Voice', async () => {
@@ -241,11 +277,21 @@ describe('VoiceStatusCard', () => {
       depletionCause: 'monthly_session_limit',
     };
     const screen = await render(voiceIn('hosted'), exhausted, null);
-    const resetDate = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' }).format(new Date(resetsAt));
+    const resetDate = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' }).format(new Date(resetsAt)).replace(/ /g, '\u00a0');
 
     expect(text(screen, 'voice-status-card.quiet')).toContain(resetDate);
     expect(text(screen, 'voice-status-card.quiet')).not.toContain(t('settingsVoice.pages.minutes.stoppedAtZero'));
     expect(homes.requestsFor('/v1/account/plan')).toHaveLength(0);
+  });
+
+  it('says after a call how much the month and a pack paid, and nothing when the Home did not say', async () => {
+    const card = (lastCall?: Readonly<{ monthlySeconds: number; packSeconds: number }>) => renderScreen(
+      <VoiceStatusCardView mode="hosted" minutes={projectHappierVoiceMinutes(balance({}), lastCall)} planName="Plus"
+        onAddMinutes={() => {}} testID="card" />,
+    );
+    expect(text(await card({ monthlySeconds: 192, packSeconds: 45 }), 'card.last-call'))
+      .toBe('Last call: 4\u00a0min\u00a0from\u00a0this\u00a0month · 45\u00a0s\u00a0from\u00a0a\u00a0pack');
+    expect((await card()).findAllByTestId('card.last-call')).toHaveLength(0);
   });
 
   it('shows the next pack expiry in the hosted balance meter', async () => {
@@ -329,7 +375,7 @@ describe('VoiceStatusCard', () => {
     expect(text(screen, 'voice-status-card.facts')).toBe('MacBook Pro');
     expect(text(screen, 'voice-status-card.quiet')).toBe(
       t('settingsVoice.pages.minutes.remainingOnPlan', {
-        minutes: 78,
+        duration: '78\u00a0min',
         plan: 'Plus',
       }),
     );

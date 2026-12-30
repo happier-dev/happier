@@ -6,7 +6,7 @@ import { resetPendingQueueState } from '@/sync/engine/pending/pendingQueueV2.tes
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { storage } from '@/sync/domains/state/storage';
 import type { ServerFetch } from '@/sync/http/client';
-import { encodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
+import { decodeBase64StoredJsonContentEnvelope, encodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
 import { decodeTodoStoredContent, type TodoItem } from './todoStoredContent';
 import { reorderTodos, type TodoState } from './todoOps';
 
@@ -34,7 +34,7 @@ function server(ids = ['a', 'b']) {
     let conflict = false;
     const request: ServerFetch = async (path, init) => {
         expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
-        if (path.startsWith('/v1/tasks/')) return Response.json({ statusCode: 404, error: 'Not Found', message: `Route GET:${path} not found` }, { status: 404 });
+        if (path === '/v1/tasks' || path.startsWith('/v1/tasks/')) return Response.json({ statusCode: 404, error: 'Not Found', message: `Route GET:${path} not found` }, { status: 404 });
         if (path === '/v1/account/encryption/currentness') {
             onRead(path);
             return Response.json(createPlainAccountEncryptionCurrentnessFixture());
@@ -44,6 +44,7 @@ function server(ids = ['a', 'b']) {
             const { keys } = JSON.parse(String(init?.body)) as { keys: string[] };
             return Response.json({ values: keys.flatMap(key => rows.has(key) ? [rows.get(key)] : []) });
         }
+        if (path.startsWith('/v1/kv?prefix=')) return Response.json({ items: [...rows.values()] });
         if (path === '/v1/kv' && init?.method === 'POST') {
             const { mutations } = mutationsSchema.parse(JSON.parse(String(init.body)));
             writes.push(mutations);
@@ -112,6 +113,29 @@ describe('anchored todo reorder through real Account storage and KV HTTP', () =>
         expect(http.writes[0]?.map(row => row.key)).toEqual(['todo.index']);
         expect(storage.getState().todoState).toMatchObject({ undoneOrder: ['added', 'b', 'a'],
             todos: { a: { title: 'New title' } }, versions: { 'todo.added': 7, 'todo.index': 2 } });
+    });
+
+    it('keeps newer index fields through the older App reorder', async () => {
+        const http = server();
+        const extension = { groupOrder: ['future-group'] };
+        http.rows.set('todo.index', { key: 'todo.index', version: 1,
+            value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: {
+                undoneOrder: ['a', 'b'], completedOrder: ['completed'], ...extension,
+            } }) });
+        await reorderTodos(credentials, 'a', { anchorId: 'b', placement: 'after' }, { request: http.request });
+        expect(decodeBase64StoredJsonContentEnvelope(http.rows.get('todo.index')!.value))
+            .toMatchObject({ t: 'plain', v: { undoneOrder: ['b', 'a'], completedOrder: ['completed'], ...extension } });
+        expect(storage.getState().todoState).not.toHaveProperty('groupOrder');
+    });
+
+    it('keeps a Task a collaborator reopened where the owner drops it, without losing a finished one', async () => {
+        const http = server(['a', 'b', 'c']);
+        http.rows.set('todo.index', { key: 'todo.index', version: 1,
+            value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: { undoneOrder: ['a', 'b'], completedOrder: ['c', 'completed'] } }) });
+        storage.getState().applyTodos(state(['a', 'b', 'c']));
+        await reorderTodos(credentials, 'c', { anchorId: 'b', placement: 'before' }, { request: http.request });
+        expect(await http.index()).toEqual({ undoneOrder: ['a', 'c', 'b'], completedOrder: ['completed'] });
+        expect(storage.getState().todoState?.undoneOrder).toEqual(['a', 'c', 'b']);
     });
 
     it.each(['deleted', 'completed'] as const)('does not resurrect a source %s locally while its save acknowledgement is pending', async change => {

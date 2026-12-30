@@ -46,7 +46,7 @@ async function startFixture() {
   cleanups.push(home.stop);
   const actor = await home.createAccount('workflow-author');
   await home.claimHomeOwner(actor);
-  const machine = await home.enrollDaemon(actor, { env: featureEnv });
+  const machine = await home.enrollDaemon(actor, { env: featureEnv, recoverMachineContentRoot: true });
   await initGitRepo({ repoDir: machine.workspaceDir });
   return { actor, home, machine };
 }
@@ -77,7 +77,9 @@ async function connectRequester({ actor, home, machine }: Awaited<ReturnType<typ
     daemonState: machine.daemon.state, executeAsPerson: (actionId, input) => actor.execute(actionId, input, { presentUserConfirmation: { actionId } }) });
   cleanups.push(agent.stop);
   const mcp = await connectExternalMcp({ sessionId: agent.sessionId, cliHome: machine.homeDir, serverBaseUrl: home.server.baseUrl,
-    cliLaunch: { command: process.execPath, args: [resolve(repoRootDir(), 'apps/cli/src/index.ts')], env: { NODE_OPTIONS: home.sourceOptions } } });
+    cliLaunch: { command: process.execPath,
+      args: [resolve(repoRootDir(), 'apps/cli/src/index.ts'), '--server', machine.cliServerId],
+      env: { HAPPIER_VARIANT: 'dev', NODE_OPTIONS: home.sourceOptions } } });
   cleanups.push(() => mcp.transport.close(), () => mcp.client.close());
   return { actor, agent, callWorkflow, executeAsPerson, home, initial, machine, mcp, start };
 }

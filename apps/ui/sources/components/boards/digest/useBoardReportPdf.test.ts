@@ -1,12 +1,16 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createWorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { createWidgetSnapshotCaptureSlot, type WidgetSnapshotCapture, type WidgetSnapshotCaptureSlot } from '@/components/widgets/definitions/widgetSnapshotCapture';
-import { standardCleanup } from '@/dev/testkit';
+import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
+import { pressTestInstanceAsync } from '@/dev/testkit/render/renderScreen';
 import { t } from '@/text';
+
+import { BoardSettingsButton } from '../header/BoardSettingsPopover';
 
 const modal = vi.hoisted(() => ({ confirm: vi.fn(async () => true), alert: vi.fn() }));
 vi.mock('@/modal', async () => {
@@ -31,7 +35,7 @@ afterEach(async () => {
     await standardCleanup();
 });
 
-async function mount(accountMode: 'plain' | 'e2ee') {
+async function serveReportHome(accountMode: 'plain' | 'e2ee') {
     const renders: unknown[] = [];
     served = await serveActionHomes({
         homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, accountMode, currentAccount: true }],
@@ -45,6 +49,11 @@ async function mount(accountMode: 'plain' | 'e2ee') {
         },
     });
     const credentials = await TokenStorage.getCredentialsForServerUrl(served.homes.home!.serverUrl);
+    return { credentials, renders };
+}
+
+async function mount(accountMode: 'plain' | 'e2ee') {
+    const { credentials, renders } = await serveReportHome(accountMode);
     const hook = await renderHook(() => useBoardReportPdf(), {
         wrapper: ({ children }) => React.createElement(InjectedAuthProvider, { credentials, children }),
     });
@@ -79,6 +88,27 @@ describe('useBoardReportPdf', () => {
         expect(new TextDecoder().decode(files.saveFileBytes.mock.calls[0]![0].bytes)).toBe('%PDF-');
     });
 
+    it('downloads the stale values on the Board without reading the changed source', async () => {
+        const { renders, press } = await mount('plain');
+        const refreshed = shown({ document: { ...shown().document, root: {
+            kind: 'metric', label: 'Orders', data: { kind: 'value', value: { n: 97 } },
+            value: { path: ['n'], type: 'number' },
+        } } });
+        const slot = createWidgetSnapshotCaptureSlot();
+        let displayed = shown({ current: false, refresh: async () => { displayed = refreshed; } });
+        slot.register({ read: () => displayed, subscribe: () => () => {} });
+
+        await act(async () => { await press(slot); });
+
+        expect(displayed.current).toBe(false);
+        expect(renders).toEqual([{ shownSnapshot: expect.objectContaining({
+            widgets: [expect.objectContaining({ kind: 'snapshot', title: 'Widget 0' })],
+        }) }]);
+        expect(JSON.stringify(renders)).toContain('42');
+        expect(JSON.stringify(renders)).not.toContain('97');
+        expect(files.saveFileBytes).toHaveBeenCalledOnce();
+    });
+
     it('asks nothing more of an encrypted Account: the entry says what the press means', async () => {
         const { renders, download } = await mount('e2ee');
         await download(shown());
@@ -103,7 +133,7 @@ describe('useBoardReportPdf', () => {
         expect(renders).toEqual([{ shownSnapshot: expect.objectContaining({ widgets: [expect.objectContaining({ kind: 'snapshot' }), expect.objectContaining({ kind: 'snapshot' })] }) }]);
     });
 
-    it('goes on without the missing widget when pressed again, and makes nothing when the menu closes', async () => {
+    it('makes nothing when the menu closes while waiting', async () => {
         const { hook, renders, press } = await mount('plain');
         const slots = [card(shown()), card(null)];
         let done: Promise<void> = Promise.resolve();
@@ -111,10 +141,42 @@ describe('useBoardReportPdf', () => {
         await act(async () => { hook.getCurrent().giveUp(); await done; });
         expect(renders).toEqual([]);
         expect(modal.alert).not.toHaveBeenCalled();
+    });
 
-        await act(async () => { done = press(...slots); });
-        await act(async () => { await press(...slots); await done; });
-        expect(renders).toEqual([{ shownSnapshot: expect.objectContaining({ widgets: [expect.objectContaining({ kind: 'snapshot' }), expect.objectContaining({ kind: 'failure', title: 'Widget 1' })] }) }]);
+    it('saves one PDF when the person presses the rendered Download PDF control again while waiting', async () => {
+        const { credentials, renders } = await serveReportHome('plain');
+        const board = createWorkBoardV1({ id: 'b1', name: 'Sales' });
+        const widgets = [card(shown()), card(null)].map((capture, index) => ({
+            ref: { ...ref, instanceId: `w${index}` }, title: `Widget ${index}`, capture,
+        }));
+        const close = vi.fn();
+        const layout = { createNodeMock: () => ({
+            getBoundingClientRect: () => ({ left: 100, top: 50, right: 180, bottom: 82, width: 80, height: 32 }),
+            measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) => done(100, 50, 80, 32),
+        }) };
+        function Settings() {
+            const { download, waitingFor } = useBoardReportPdf();
+            return React.createElement(BoardSettingsButton, {
+                board, homes: { activeServerId: null, mountedServerIds: [], isHomeMounted: () => false },
+                pickedCards: [], canvasAvailable: true, dispatch: async () => ({ status: 'applied' as const, boards: { v: 1 as const, boards: [] } }),
+                onRemoveItem: () => {}, onDeleted: () => {}, open: true, onOpenChange: close, onAddByHand: () => {},
+                pdfWaitingFor: waitingFor,
+                onDownloadPdf: () => download({ name: board.name, boardId: board.id, wait: true,
+                    revision: { headerVersion: 1, bodyVersion: 2 }, widgets }),
+            });
+        }
+        const screen = await renderScreen(React.createElement(InjectedAuthProvider, { credentials, children: React.createElement(Settings) }), layout);
+        const control = () => screen.findHostByTestId('board-settings.download-pdf');
+        await pressTestInstanceAsync(control());
+        expect(screen.getTextContent()).toContain('Widget 1');
+        expect(renders).toEqual([]);
+        expect(control()?.props.disabled).toBe(false);
+        await pressTestInstanceAsync(control());
+        await vi.waitFor(() => expect(close).toHaveBeenCalledWith(false));
+        expect(renders).toEqual([{ shownSnapshot: expect.objectContaining({
+            widgets: [expect.objectContaining({ kind: 'snapshot' }), expect.objectContaining({ kind: 'failure', title: 'Widget 1' })],
+        }) }]);
+        expect(files.saveFileBytes).toHaveBeenCalledOnce();
     });
 
     it('says so and sends nothing when the person may no longer read the source', async () => {

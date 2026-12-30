@@ -3,6 +3,7 @@ import { access, readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type {
   CredentialReadinessState,
@@ -11,12 +12,12 @@ import type {
 import { configuration } from '@/configuration';
 import { resolveCliHomeStoragePaths } from '@/configuration/homeStoragePaths';
 import { resolveDaemonStartupSourceServiceManagedState } from '@/daemon/ownership/daemonOwnershipMetadata';
-import { DaemonLocallyPersistedStateSchema, inspectDaemonLockOwner, readSettings, reclaimDeadDaemonPublication } from '@/persistence';
+import { type DaemonLocallyPersistedState, DaemonLocallyPersistedStateSchema, inspectDaemonLockOwner, readSettings, readStoredCredentialCustodyForServerId, reclaimDeadDaemonPublication, resolveDaemonStateCandidatePathsForCurrentLifecycle } from '@/persistence';
 import { logger } from '@/ui/logger';
 import { readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { resolveDaemonStateCandidatePaths } from '@/daemon/ownership/daemonOwnershipPaths';
 import { buildDaemonControlHttpHeaders, DAEMON_CONTROL_TOKEN_HEADER, resolveDaemonStopAcknowledgementTimeoutMs } from '@/daemon/controlHttp';
-import type { DaemonStopIncompleteError, PublishedDaemonOwnerObservation } from '@/daemon/controlClient';
+import type { DaemonStopIncompleteError } from '@/daemon/controlClient';
 import { inspectPublishedDaemonPresence } from './controlLiveness';
 import { isLoopbackHttpServerUrl } from '@/server/serverUrlClassification';
 import { sanitizeServerIdForFilesystem } from '@/server/serverId';
@@ -26,16 +27,25 @@ type NormalizedDaemonState = Readonly<{
   httpPort: number;
   startedAt: number;
   startedWithCliVersion: string;
+  startedWithPublicReleaseChannel?: PublicReleaseRingLabel;
   controlToken?: string;
   startupSource?: DaemonStartupSource;
   serviceLabel?: string;
   machineId?: string;
   accountId?: string;
+  machineControlReady?: boolean;
+  localSessionControl?: DaemonLocallyPersistedState['localSessionControl'];
 }>;
 
 type StopDaemonOptions = Readonly<{
   stopSessions?: boolean;
+  ring?: PublicReleaseRingLabel;
 }>;
+
+function matchesDaemonStopRing(state: NormalizedDaemonState, ring?: PublicReleaseRingLabel): boolean {
+  const channel = state.startedWithPublicReleaseChannel;
+  return ring === undefined || channel === undefined || channel === ring;
+}
 
 function parseDaemonStateFromJson(value: unknown): NormalizedDaemonState | null {
   const parsed = DaemonLocallyPersistedStateSchema.safeParse(value);
@@ -48,11 +58,14 @@ function parseDaemonStateFromJson(value: unknown): NormalizedDaemonState | null 
       httpPort: data.httpPort,
       startedAt: data.startedAt,
       startedWithCliVersion: data.startedWithCliVersion,
+      startedWithPublicReleaseChannel: data.startedWithPublicReleaseChannel,
       controlToken: typeof data.controlToken === 'string' ? data.controlToken : undefined,
       startupSource: typeof data.startupSource === 'string' ? data.startupSource : undefined,
       serviceLabel: typeof data.serviceLabel === 'string' ? data.serviceLabel : undefined,
       machineId: typeof data.machineId === 'string' ? data.machineId.trim() || undefined : undefined,
       accountId: typeof data.accountId === 'string' ? data.accountId : undefined,
+      machineControlReady: data.machineControlReady,
+      localSessionControl: data.localSessionControl,
     };
   }
   const startedAt = Date.parse(String(data.startTime ?? ''));
@@ -97,16 +110,15 @@ async function readDaemonStateFromPath(path: string): Promise<NormalizedDaemonSt
   return entry.status === 'valid' ? entry.state : null;
 }
 
-async function resolveDaemonStateForServer(serverId: string): Promise<Readonly<{
+async function resolveDaemonStateForServer(serverId: string | null): Promise<Readonly<{
   daemonStatePath: string;
   state: NormalizedDaemonState | null;
   presence: Awaited<ReturnType<typeof inspectPublishedDaemonPresence>> | null;
   invalidPublication?: true;
 }>> {
-  const candidatePaths = resolveDaemonStateCandidatePaths({
-    serverDir: join(configuration.serversDir, serverId),
-    preferredRing: configuration.publicReleaseRing,
-  });
+  const candidatePaths = serverId === null
+    ? resolveDaemonStateCandidatePathsForCurrentLifecycle()
+    : resolveDaemonStateCandidatePaths({ serverDir: join(configuration.serversDir, serverId), preferredRing: configuration.publicReleaseRing });
   const candidateEntries = await Promise.all(
     candidatePaths.map(async (candidatePath) => ({
       candidatePath,
@@ -161,28 +173,40 @@ export async function readDaemonStateForServerId(serverId: string): Promise<Read
 }
 
 /**
- * Resolves one profile-scoped daemon control publication without consulting
- * the process-global lifecycle scope. Long-lived explicit-Home consumers use
- * this target to prevent a stack-scoped ambient override from selecting a
- * different Home's daemon.
+ * Resolves the selected profile's daemon publication. An ordinary invocation
+ * passes null to use the current daemon lifecycle, including any separate scope.
  */
-export async function resolveLiveDaemonControlTargetForServer(serverId: string): Promise<Readonly<{
+export async function resolveLiveDaemonControlTargetForServer(
+  serverId: string | null,
+  options?: Readonly<{ allowLocalSessionControl: true }>,
+): Promise<Readonly<{
   pid: number;
   httpPort: number;
+  startedWithCliVersion?: string;
   controlToken?: string;
   machineId?: string;
   accountId?: string;
+  startupLocalOnly?: true;
 }> | null> {
-  const normalizedServerId = String(serverId ?? '').trim();
-  if (!normalizedServerId) return null;
+  const normalizedServerId = serverId === null ? null : String(serverId ?? '').trim();
+  if (normalizedServerId === '') return null;
   const { state, presence } = await resolveDaemonStateForServer(normalizedServerId);
-  if (!state || state.httpPort === 0 || presence?.status !== 'running') return null;
+  if (!state) return null;
+  const local = options?.allowLocalSessionControl && state.httpPort === 0 ? state.localSessionControl : undefined;
+  const target = local ?? state;
+  if (!target.httpPort) return null;
+  if (local) {
+    const localPresence = await inspectPublishedDaemonPresence({ pid: state.pid, ...local });
+    if (localPresence.status !== 'running' || !localPresence.controlVerified) return null;
+  } else if (presence?.status !== 'running') return null;
   return {
     pid: state.pid,
-    httpPort: state.httpPort,
-    ...(state.controlToken ? { controlToken: state.controlToken } : {}),
+    httpPort: target.httpPort,
+    startedWithCliVersion: state.startedWithCliVersion,
+    ...(target.controlToken ? { controlToken: target.controlToken } : {}),
     ...(state.machineId ? { machineId: state.machineId } : {}),
     ...(state.accountId ? { accountId: state.accountId } : {}),
+    ...(local ? { startupLocalOnly: true as const } : {}),
   };
 }
 
@@ -327,43 +351,6 @@ function resolveComparableKey(rawUrl: string): string | null {
   }
 }
 
-function resolveCredentialPathCandidates(serverId: string): Readonly<{ primaryPath: string; legacyPath: string }> {
-  const primaryPath = join(configuration.serversDir, serverId, 'access.key');
-  const legacyPath = join(configuration.happyHomeDir, 'access.key');
-  return { primaryPath, legacyPath };
-}
-
-async function readAuthTokenFile(path: string): Promise<Readonly<{ present: boolean; token: string | null }>> {
-  let content: string;
-  try {
-    content = await readFile(path, 'utf-8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
-      return { present: false, token: null };
-    }
-    return { present: true, token: null };
-  }
-  try {
-    const raw = JSON.parse(content);
-    const token = typeof raw?.token === 'string' ? raw.token.trim() : '';
-    return { present: true, token: token || null };
-  } catch {
-    return { present: true, token: null };
-  }
-}
-
-async function readAuthTokenForServerId(serverId: string): Promise<string | null> {
-  const { primaryPath, legacyPath } = resolveCredentialPathCandidates(serverId);
-  if (serverId !== 'cloud') {
-    return (await readAuthTokenFile(primaryPath)).token;
-  }
-  const [primary, legacy] = await Promise.all([
-    readAuthTokenFile(primaryPath),
-    readAuthTokenFile(legacyPath),
-  ]);
-  return primary.present ? primary.token : legacy.token;
-}
-
 type ServerServiceInstallation = Readonly<{ installed: boolean; platform?: string; installedPath?: string }>;
 
 /**
@@ -425,7 +412,7 @@ export async function listDaemonStatusesForAllKnownServers(): Promise<DaemonStat
       (serverId === activeServerId ? (configuration.serverUrl ?? '').toString().trim() : '');
     const [{ daemonStatePath, state, presence }, token, { registration, activeReadiness }] = await Promise.all([
       resolveDaemonStateForServer(serverId),
-      readAuthTokenForServerId(serverId),
+      readStoredCredentialCustodyForServerId(serverId).then(credentials => credentials?.token ?? null, () => null),
       serverId === activeServerId
         ? activeReadinessPromise.then(async (readiness) => ({
             registration: await readMachineRegistration(serverId),
@@ -492,19 +479,10 @@ export async function listDaemonStatusesForAllKnownServers(): Promise<DaemonStat
   }));
 }
 
-async function waitForProcessDeath(observation: PublishedDaemonOwnerObservation, timeoutMs: number): Promise<boolean> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (!await observation.isPresent()) return true;
-    await new Promise((r) => setTimeout(r, 75));
-  }
-  return !await observation.isPresent();
-}
-
 async function requestPublishedDaemonStop(state: NormalizedDaemonState, opts: StopDaemonOptions): Promise<DaemonStopIncompleteError | null> {
   const { DaemonStopIncompleteError, isDaemonStopIncompleteError, throwIfDaemonStopRefused } = await import('./controlClientCore');
   try {
-    const timeout = resolveDaemonStopAcknowledgementTimeoutMs();
+    const timeout = resolveDaemonStopAcknowledgementTimeoutMs(opts);
     const headers = buildDaemonControlHttpHeaders(state.controlToken);
 
     const response = await fetchWithCredentialRedirectRefusal(`http://127.0.0.1:${state.httpPort}/stop`, {
@@ -513,7 +491,7 @@ async function requestPublishedDaemonStop(state: NormalizedDaemonState, opts: St
       body: JSON.stringify({
         ...(opts.stopSessions ? { stopSessions: true } : {}),
       }),
-      signal: AbortSignal.timeout(timeout),
+      ...(timeout === null ? {} : { signal: AbortSignal.timeout(timeout) }),
     }, undefined, new Set([DAEMON_CONTROL_TOKEN_HEADER]));
     if (!response.ok) return new DaemonStopIncompleteError({ reason: 'control_client_failure', pid: state.pid });
     await throwIfDaemonStopRefused(await response.json().catch(() => undefined), state.pid);
@@ -526,7 +504,10 @@ async function requestPublishedDaemonStop(state: NormalizedDaemonState, opts: St
   }
 }
 
-async function assertNoLiveDaemonPublicationAfterStop(hiddenPublicationPaths: ReadonlySet<string>): Promise<void> {
+async function assertNoLiveDaemonPublicationAfterStop(
+  hiddenPublicationPaths: ReadonlySet<string>,
+  ring?: PublicReleaseRingLabel,
+): Promise<void> {
   const { DaemonStopIncompleteError, observePublishedDaemonOwner } = await import('@/daemon/controlClient');
   let statePaths: readonly string[];
   try {
@@ -551,6 +532,7 @@ async function assertNoLiveDaemonPublicationAfterStop(hiddenPublicationPaths: Re
       return null;
     }
     const { state } = entry;
+    if (!matchesDaemonStopRing(state, ring)) return null;
     if (await observePublishedDaemonOwner(state, `${statePath}.lock`, { unobservablePidIsUnverified: hiddenPublicationPaths.has(statePath) }).isPresent()) {
       return new DaemonStopIncompleteError({
         reason: 'graceful_stop_unconfirmed',
@@ -568,9 +550,9 @@ async function stopPublishedDaemonAtPath(
   state: NormalizedDaemonState,
   statePath: string,
   opts: StopDaemonOptions,
-  waitForDeathMs: number,
 ): Promise<Readonly<{ incomplete: DaemonStopIncompleteError | null; stopped: boolean; hidden: boolean }>> {
   const { DaemonStopIncompleteError, observePublishedDaemonOwner } = await import('@/daemon/controlClient');
+  const { waitForAcceptedDaemonStop } = await import('./controlClientCore');
   const observation = observePublishedDaemonOwner(state, `${statePath}.lock`);
   if (!await observation.isPresent()) {
     await observation.reclaimIfDead();
@@ -580,15 +562,16 @@ async function stopPublishedDaemonAtPath(
   const refusal = await requestPublishedDaemonStop(state, opts);
   if (refusal) return { incomplete: refusal, stopped: false, hidden: false };
 
-  observation.acknowledgeStop();
-  if (!await waitForProcessDeath(observation, waitForDeathMs)) {
+  try {
+    await waitForAcceptedDaemonStop(state.pid, observation);
+  } catch (error) {
+    if (error instanceof CredentialRequestRedirectError) throw error;
     return {
       incomplete: new DaemonStopIncompleteError({ reason: 'graceful_stop_unconfirmed', pid: state.pid }),
       stopped: false,
       hidden: false,
     };
   }
-  await observation.reclaimIfDead();
   return { incomplete: null, stopped: true, hidden: observation.hasHiddenPid() };
 }
 
@@ -597,15 +580,14 @@ async function stopPublishedDaemonAtPath(
  * Returns whether one was stopped; throws when one that runs can't be stopped.
  */
 export async function stopDaemonForServerId(serverId: string): Promise<boolean> {
-  const { resolveDaemonStopWaitForDeathTimeoutMs } = await import('@/daemon/controlClientCore');
   let stopped = false;
   for (const statePath of resolveDaemonStateCandidatePaths({
     serverDir: join(configuration.serversDir, serverId),
     preferredRing: configuration.publicReleaseRing,
   })) {
     const state = await readDaemonStateFromPath(statePath);
-    if (!state || (await inspectPublishedDaemonPresence(state)).status !== 'running') continue;
-    const outcome = await stopPublishedDaemonAtPath(state, statePath, {}, resolveDaemonStopWaitForDeathTimeoutMs() ?? Infinity);
+    if (!state) continue;
+    const outcome = await stopPublishedDaemonAtPath(state, statePath, {});
     if (outcome.incomplete) throw outcome.incomplete;
     stopped ||= outcome.stopped;
   }
@@ -645,7 +627,8 @@ export async function stopAllDaemonsBestEffort(opts: StopDaemonOptions = {}): Pr
       await reclaimDeadDaemonPublication({ stateFile: statePath });
       return { incomplete: null, stopped: false, hidden: false };
     }
-    return await stopPublishedDaemonAtPath(entry.state, statePath, opts, 2500);
+    if (!matchesDaemonStopRing(entry.state, opts.ring)) return { incomplete: null, stopped: false, hidden: false };
+    return await stopPublishedDaemonAtPath(entry.state, statePath, opts);
   }));
   let incomplete: DaemonStopIncompleteError | null = null;
   let stoppedCount = 0;
@@ -657,6 +640,6 @@ export async function stopAllDaemonsBestEffort(opts: StopDaemonOptions = {}): Pr
     if (outcome.hidden) hiddenPublicationPaths.add(statePaths[index]!);
   }
   if (incomplete) throw incomplete;
-  await assertNoLiveDaemonPublicationAfterStop(hiddenPublicationPaths);
+  await assertNoLiveDaemonPublicationAfterStop(hiddenPublicationPaths, opts.ring);
   return stoppedCount > 0 ? { status: 'stopped', stoppedCount } : { status: 'not_running' };
 }

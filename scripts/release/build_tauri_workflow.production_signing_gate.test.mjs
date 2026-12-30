@@ -563,8 +563,9 @@ test('candidate code is isolated from Tauri and Apple private signing authority'
       expected_source_sha: source, expected_operation_id: operation,
     });
   }
-  assert.equal(resolveInputs({ resume_run_id: '123', environment: 'dev', source_ref: source }).expected_workflow, '.github/workflows/nightly-dev.yml');
-  assert.equal(parsed.on.workflow_dispatch.inputs.resume_workflow.default, 'nightly-dev.yml');
+  assert.equal(resolveInputs({ resume_run_id: '123', environment: 'dev', source_ref: source }).expected_workflow, '.github/workflows/release.yml');
+  assert.equal(parsed.on.workflow_dispatch.inputs.resume_workflow.default, 'release.yml');
+  assert.equal(parsed.on.workflow_call.inputs.resume_workflow.default, 'release.yml');
   assert.deepEqual(parsed.on.workflow_dispatch.inputs.resume_workflow.options, ['nightly-dev.yml', 'release.yml']);
   const download = finalize.steps.find((step) => step.name === 'Download and verify admitted desktop candidate');
   assert.equal(download.if, "${{ matrix.artifact_id != '' }}");

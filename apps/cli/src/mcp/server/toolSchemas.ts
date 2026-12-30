@@ -38,6 +38,7 @@ export function toMcpToolInputSchema(params: Readonly<{
     actionId: string | null | undefined;
     inputSchema: unknown;
     sessionId?: string;
+    sessionServerId?: string | null;
     sessionMachineId?: string | null;
     sessionRootPath?: string | null;
     sessionWorkspace?: WorkspaceAddressV1 | null;
@@ -45,6 +46,7 @@ export function toMcpToolInputSchema(params: Readonly<{
 }>): z.ZodType {
     const context = {
         defaultSessionId: params.sessionId,
+        defaultSessionServerId: params.sessionServerId,
         defaultSessionMachineId: params.sessionMachineId,
         defaultSessionRootPath: params.sessionRootPath,
         defaultSessionWorkspace: params.sessionWorkspace,

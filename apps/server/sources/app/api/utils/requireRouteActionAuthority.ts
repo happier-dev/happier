@@ -12,6 +12,7 @@ type RouteActionAuthorityRequest = Pick<FastifyRequest,
     | "externalActionExecutionAuthorized"
     | "externalActionExecutionAuthorizationBinding"
     | "externalActionEffectActionId"
+    | "externalActionReviewedChildAdmission"
     | "externalActionExecutionTarget"
     | "params"
 > & Readonly<{ body?: unknown }>;
@@ -28,9 +29,13 @@ export function requireRouteActionAuthority(actionId: ActionId | Readonly<{ cont
         return async (request: RouteActionAuthorityRequest, reply: FastifyReply): Promise<unknown> => {
             const binding = request.externalActionExecutionAuthorizationBinding;
             if (scope === 'account' && request.externalActionExecutionAuthorized === true
-                && request.externalActionEffectActionId === ACTION_INVOKE_ACTION_ID_V1
-                && binding?.actionId === ACTION_INVOKE_ACTION_ID_V1
-                && binding.contributedActionId === actionId.contributedActionId) return undefined;
+                && binding?.actionId === ACTION_INVOKE_ACTION_ID_V1) {
+                const effect = request.externalActionEffectActionId;
+                const directAction = effect === binding.actionId && binding.contributedActionId === actionId.contributedActionId;
+                const reviewedChild = effect === actionId.contributedActionId
+                    && request.externalActionReviewedChildAdmission?.actionId === actionId.contributedActionId;
+                if (directAction || reviewedChild) return undefined;
+            }
             return requirePresentUser(request, reply);
         };
     }

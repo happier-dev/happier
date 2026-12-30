@@ -31,7 +31,7 @@ function readProposal(tool: ToolCall) {
         if (!content || !('kind' in content) || content.kind !== 'canvas_edit_proposal') continue;
         const { target } = content.proposal;
         return { ref: message.messageRef, name: parsed.data.designName, count: parsed.data.changeCount,
-            artifactId: target.ref.artifactId, baseVersion: target.baseRevision.bodyVersion };
+            artifactId: target.ref.artifactId, baseVersion: target.baseRevision.bodyVersion, round: parsed.data.round };
     }
     return null;
 }
@@ -70,7 +70,7 @@ function DesignProposalRow({ proposal, contentDemand }: Readonly<{ proposal: Pro
         // The page owner opens the design on this proposal, or says why it can't. Naming the Home the press was made
         // on lets it refuse once that Home is no longer the active one.
         fireAndForget(Promise.resolve(openSurface({ destination: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_STUDIO_ID },
-            subPath, input: { proposal: proposal.ref } }, activeHome.scope)).then((opened) => {
+            subPath, input: { proposal: proposal.ref, ...(proposal.round ? { round: proposal.round } : {}) } }, activeHome.scope)).then((opened) => {
             if (!opened.ok) setRefusal(resolveActionExecutionFailureMessage({ ok: false, errorCode: opened.code,
                 failureCause: projectPluginUiOpenSurfaceFailureCauseV1(opened.reason) },
             t('pluginSurfaces.openRefusal.plugin_surface_open_unavailable')));

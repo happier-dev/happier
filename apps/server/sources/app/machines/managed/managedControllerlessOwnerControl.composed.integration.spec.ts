@@ -4,9 +4,11 @@ import tweetnacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
 import {
   API_TOKEN_FULL_GRANT_V1,
+  type ApiTokenGrantV1,
   MACHINE_PLAIN_DATA_KEY_MARKER,
   MachineOperationProtocolCapabilitiesV1Schema,
   encodePlainMachineStoredContent,
+  signAccountContentKeyBindingV1,
 } from '@happier-dev/protocol';
 import {
   MachineProvisionerContributionV1Schema,
@@ -33,6 +35,12 @@ import {
   encodeExternalActionResolvedTargetV1,
   signExternalActionMachineRequestV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountServerActionDeps } from '../../../../../cli/src/api/accountServerActionDeps';
+import { installAxiosFastifyAdapter } from '../../../../../cli/src/testkit/http/axiosAdapter';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { auth } from '@/app/auth/auth';
@@ -41,6 +49,8 @@ import {
   type LightSqliteHarness,
 } from '@/testkit/lightSqliteHarness';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
+import { installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
 import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -183,10 +193,22 @@ describe('controllerless managed row owner control through real signed issuance'
     externalActionExecutionAuthorization: { protocolVersions: [1] },
   });
 
-  async function account() {
-    const created = await db.account.create({
-      data: { encryptionMode: 'plain' },
+  async function account(encryptionMode: 'plain' | 'e2ee' = 'plain') {
+    const recoverySecret = encryptionMode === 'e2ee' ? tweetnacl.randomBytes(32) : null;
+    const signing = recoverySecret ? tweetnacl.sign.keyPair.fromSeed(recoverySecret) : null;
+    const content = signing ? tweetnacl.box.keyPair() : null;
+    let created = await db.account.create({
+      data: { encryptionMode, ...(signing && content ? {
+        publicKey: Buffer.from(signing.publicKey).toString('hex'),
+        contentPublicKey: new Uint8Array(content.publicKey),
+        contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey,
+          contentPublicKey: content.publicKey }),
+      } : {}) },
     });
+    if (recoverySecret) {
+      await enrollE2eeFixtureAccount(created.id, recoverySecret);
+      created = await db.account.update({ where: { id: created.id }, data: { accountScopedWriteV2At: null } });
+    }
     await db.accountPluginIntent.create({
       data: {
         accountId: created.id,
@@ -199,7 +221,7 @@ describe('controllerless managed row owner control through real signed issuance'
     return created;
   }
   /** An installed Account daemon: the executor the live CLI identity used. */
-  async function daemon(accountId: string) {
+  async function daemon(accountId: string, mode: 'plain' | 'e2ee' = 'plain') {
     const keys = tweetnacl.sign.keyPair();
     const machine = await db.machine.create({
       data: {
@@ -207,19 +229,20 @@ describe('controllerless managed row owner control through real signed issuance'
         accountId,
         installationId: randomUUID(),
         installationPublicKey: new Uint8Array(keys.publicKey),
+        ...(mode === 'e2ee' ? { installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey) } : {}),
         active: true,
         lastActiveAt: new Date(),
         pluginMaterializationRevision: BigInt(1),
         operationProtocolCapabilitiesRevision: 1,
         operationProtocolCapabilities: capabilities,
-        metadata: encodePlainMachineStoredContent({
+        metadata: mode === 'e2ee' ? 'retained-machine-ciphertext' : encodePlainMachineStoredContent({
           host: 'daemon',
           platform: 'linux',
           happyCliVersion: 'test',
           homeDir: '/home/daemon',
           happyHomeDir: '/home/daemon/.happier',
         }),
-        dataEncryptionKey: decodeBase64(
+        dataEncryptionKey: mode === 'e2ee' ? null : decodeBase64(
           MACHINE_PLAIN_DATA_KEY_MARKER,
           'base64',
         ),
@@ -398,6 +421,77 @@ describe('controllerless managed row owner control through real signed issuance'
   const readRow = (id: string) =>
     db.managedMachine.findUniqueOrThrow({ where: { id } });
 
+  it.each(['plain', 'e2ee'] as const)('uses the owner Account bearer for controllerless Check on a %s Home', async (mode) => {
+    const owner = await account(mode);
+    const foreign = await account(mode);
+    const host = await daemon(owner.id, mode);
+    const row = await managedRow(owner.id);
+    await db.managedMachine.update({ where: { id: row.id }, data: { allocation: 'confirmed-absent' } });
+    const app = await server();
+    const origin = 'http://controllerless-check.test';
+    const restore = installAxiosFastifyAdapter({ app, origin });
+    const input = { homeId, managedId: row.id };
+    const executor = (bearer: string) => {
+      const deps = createAccountServerActionDeps({ token: bearer, serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: origin });
+      return createActionExecutor({ managedMachineAction: deps.managedMachineAction });
+    };
+    const context = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: homeId } as const;
+    try {
+      const check = (bearer: string) => executor(bearer).execute('machines.managed.inspect', input, context);
+      const ownerCheck = await check(await auth.createToken(owner.id, undefined, {
+        signIn: 'new', kind: 'account', authority: 'present_user',
+      }));
+      expect(ownerCheck, JSON.stringify(ownerCheck)).toMatchObject({
+        ok: true, result: { machine: { id: row.id, allocation: 'confirmed-absent' } },
+      });
+      const terminal = await createMachineTerminalTokenForTests({ accountId: owner.id, machineId: host.machine.id });
+      expect(await executor(terminal).execute('machines.managed.get', input, context))
+        .toMatchObject({ ok: true, result: { id: row.id } });
+      expect(await check(terminal)).toMatchObject({ ok: false, errorCode: 'permission_denied' });
+      const actionId = 'machines.managed.inspect';
+      const target = { kind: 'machine', machineId: host.machine.id } as const;
+      const issueCheck = () => mode === 'plain' ? issue(app, terminal, actionId, host, input)
+        : app.inject({
+          method: 'POST',
+          url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+          headers: { authorization: `Bearer ${terminal}` },
+          payload: { v: 1, machineId: target.machineId, envelope: sealExternalActionRequestV2({
+            writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+            projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            binding: { serverIdentityId: homeId, accountId: owner.id,
+              authentication: { kind: 'terminal', tokenEpoch: owner.tokenEpoch }, actionId, requestId: randomUUID(), target },
+            input, material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) }, randomBytes: tweetnacl.randomBytes,
+          }) },
+        });
+      const deps = createAccountServerActionDeps({ token: terminal, serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: origin,
+        externalActionMachineInstallationId: host.machine.installationId!,
+        externalActionMachineRequestPrivateKey: host.keys.secretKey });
+      const signedCheck = async () => {
+        const issued = await issueCheck();
+        expect(issued.statusCode, issued.body).toBe(200);
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+        return createActionExecutor({ managedMachineAction: deps.managedMachineAction }).execute(actionId, input, {
+          ...context, externalActionContinuation: true, externalActionTarget: authorization.binding.target,
+          externalActionExecutionAuthorization: authorization,
+        });
+      };
+      const signed = await signedCheck();
+      expect(signed, JSON.stringify(signed)).toMatchObject({ ok: true, result: { machine: { id: row.id } } });
+      await share(owner.id, host.machine.id, foreign.id, 'admin');
+      const shared = await signedCheck();
+      expect(shared, JSON.stringify(shared)).toMatchObject({ ok: false, errorCode: 'controller_unavailable',
+        error: expect.stringContaining('retry') });
+      const foreignBearer = await auth.createToken(foreign.id, undefined, {
+        signIn: 'new', kind: 'account', authority: 'present_user',
+      });
+      const foreignCheck = await check(foreignBearer);
+      expect(foreignCheck).toMatchObject({ ok: false, errorCode: expect.stringMatching(/^(permission_denied|managed_not_found)$/) });
+    } finally {
+      restore();
+      await app.close();
+    }
+  });
+
   // The live identity's daemon is shared with another Account, so only the
   // owner proof (not the unshared-daemon fallback) can admit it.
   it.each(['terminal', 'account'] as const)(
@@ -533,7 +627,7 @@ describe('controllerless managed row owner control through real signed issuance'
     const row = await managedRow(owner.id);
     const action = 'machines.managed.delete';
     const input = deleteInput(row.id);
-    const createApiToken = async (accountId: string, actionId: typeof action | 'machines.managed.power.set') =>
+    const createApiToken = async (accountId: string, actionId: typeof action | 'machines.managed.power.set', targets: ApiTokenGrantV1['targets'] = null) =>
       (await auth.createApiToken({
         accountId,
         tokenId: randomUUID(),
@@ -541,7 +635,7 @@ describe('controllerless managed row owner control through real signed issuance'
         grant: {
           ...API_TOKEN_FULL_GRANT_V1,
           actions: { families: [], ids: [actionId] },
-          targets: { sessions: [], machines: [executor.machine.id], environments: [] },
+          targets,
         },
       })).token;
     const app = await server();
@@ -550,6 +644,11 @@ describe('controllerless managed row owner control through real signed issuance'
       const refused = await issue(app, ungranted, action, executor, input);
       expect(refused.statusCode, refused.body).toBe(403);
       expect(refused.json()).toMatchObject({ error: 'credential_scope_denied' });
+
+      // The computer that carries out the Delete is chosen; the managed computer isn't its own.
+      const limited = await issue(app, await createApiToken(owner.id, action, { sessions: [], machines: [executor.machine.id] }), action, executor, input);
+      expect(limited.statusCode, limited.body).toBe(403);
+      expect(await readRow(row.id)).toEqual(row);
 
       const foreignToken = await createApiToken(foreign.id, action);
       const foreignRoot = await issue(app, foreignToken, action, executor, input);

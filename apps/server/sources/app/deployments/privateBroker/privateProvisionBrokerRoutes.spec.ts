@@ -52,6 +52,7 @@ import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
 import { computeProviderSettings, createSignedArm } from './privateProvisionBroker.testFixture';
+import { closeBrokerAccount } from './privateBrokerAccountStore';
 import { connectPrivateProvisionBrokerStore } from './privateProvisionBrokerStore';
 import { registerPrivateProvisionBrokerRoutes } from './privateProvisionBrokerRoutes';
 
@@ -344,7 +345,7 @@ describe('private provision broker arm route', () => {
             expect((await cleanup()).json()).toEqual({ state: 'cleaned' });
             await expect(consume('second')).resolves.toBeNull();
 
-            await store.closeAccountForms(homeId, accountId);
+            await closeBrokerAccount(pool, { homeId, accountId }, client => store.eraseAccountForms(client, homeId, accountId));
 
             for (let attempt = 0; attempt < 2; attempt += 1) {
                 const answered = await cleanup(accountId);
@@ -524,6 +525,11 @@ describe('private provision broker arm route', () => {
                 target: { ref: savedRef, metadata: { title: 'Nightly' }, ...version([{ kind: 'workflow', id: 'inside', workflowRef: insideRef, input: {} }]) },
                 children: { [insideRef]: version([{ kind: 'wait', id: 'inner', document: { text: 'Wait', references: [], attachments: [] } }]) },
             };
+            if (scenario === 'success') {
+                workflowCopy.target.definition = WorkflowDefinitionV1Schema.parse({ ...workflowCopy.target.definition,
+                    observationFingerprint: { kind: 'literal', value: 'A' },
+                });
+            }
             const { arm, reference, scheduledFor, runId, operationId, managedId } = await createSignedArm({ workflowCopy,
                 brokerId, homeId, accountId, keyId: 'private-provision-key', publicKey: brokerKey.publicKey,
                 privateKey: brokerKey.secretKey, recoverySecret, scheduledAt: Date.now() - 1_000,
@@ -535,9 +541,8 @@ describe('private provision broker arm route', () => {
             });
             const post = (payload: object) => app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1,
                 headers: { 'x-private-home': homeId }, payload });
-            const beforeArm = sql.mock.calls.length;
             expect((await post({ arm })).statusCode).toBe(200);
-            expect.soft(sql.mock.calls.length - beforeArm, 'one statement pins a form').toBe(1);
+            expect.soft((await post({ arm })).statusCode, 'retrying the signed form succeeds').toBe(200);
             const signWithdrawal = () => signPrivateProvisionBrokerArmWithdrawalV1(reference, Date.now(), random);
             if (armWithdrawnBeforeAdmission) expect((await post({ withdrawal: await signWithdrawal() })).statusCode).toBe(200);
             const request = {
@@ -654,7 +659,7 @@ describe('private provision broker arm route', () => {
                         const close = JSON.parse(String(init?.body));
                         expect(close).toEqual({ operation: 'account.close', homeId, accountId });
                         if (!brokerAvailable) return Response.json({}, { status: 503 });
-                        await store.closeAccountForms(close.homeId, close.accountId);
+                        await closeBrokerAccount(pool, { homeId, accountId }, client => store.eraseAccountForms(client, homeId, accountId));
                         return Response.json({ ok: true });
                     }
                     if (eraseDuringBrokerOutage && address.hostname.endsWith('polar.sh') && address.pathname === '/v1/subscriptions/') {
@@ -968,15 +973,19 @@ describe('private provision broker arm route', () => {
                             return;
                         }
                         if (removeBrokerAfterErasure) {
+                            // Both settings are missing for one sweep, then the same Broker is back.
+                            const origin = process.env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN;
+                            const submitToken = process.env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN;
                             vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
                             vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', undefined);
-                            billingAvailable = true;
                             outsideAttempts.length = 0;
                             await finishPendingAccountErasures();
                             expect(outsideAttempts).toEqual(['billing']);
-                            await expect(db.simpleCache.findUnique({ where: marker })).resolves.toBeNull();
+                            const retained = await db.simpleCache.findUniqueOrThrow({ where: marker });
+                            expect(JSON.parse(retained.value)).toEqual(JSON.parse(pending.value));
                             expect(sandboxAbsent).toBe(false);
-                            return;
+                            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', origin);
+                            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', submitToken);
                         }
                         const otherAccount = await createRotatedE2eeAccount({ seed: 93 });
                                         const otherSecret = new Uint8Array(32).fill(105);
@@ -1009,6 +1018,7 @@ describe('private provision broker arm route', () => {
                         const nativeCalls = requests.length;
                         await finishPendingAccountErasures();
                         expect(homeRequests).toHaveLength(2);
+                        expect(accountCloses).toEqual([false, true]);
                         const erasureCleanup = { ...lifecycle, intent: 'cleanup', erasureAccountId: accountId };
                         expect(homeRequests).toEqual([erasureCleanup, erasureCleanup]);
                         const foreignCleanup = await app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
@@ -1059,8 +1069,10 @@ describe('private provision broker arm route', () => {
                 }
                 return;
             }
+            const beforeSubmission = Date.now();
             const provisioned = await app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
                 headers: { 'x-private-home': homeId }, payload: request });
+            const afterSubmission = Date.now();
             if (missingAllocation) {
                 expect(provisioned.statusCode).not.toBe(200);
                 const persisted = await store.readOperation(operationId);
@@ -1095,7 +1107,18 @@ describe('private provision broker arm route', () => {
                 expect(requests.some(candidate => candidate.method === 'GET'
                     && new URL(candidate.url).pathname === '/v2/sandboxes')).toBe(true);
                 expect(sandboxAbsent).toBe(true);
-                expect(requests.filter(candidate => candidate.method === 'POST' && new URL(candidate.url).pathname === '/v2/sandboxes')).toHaveLength(1);
+                const creates = requests.filter(candidate => candidate.method === 'POST' && new URL(candidate.url).pathname === '/v2/sandboxes');
+                expect(creates).toHaveLength(1);
+                if (scenario === 'lost create response') {
+                    const body = await creates[0].json();
+                    if (!body || typeof body !== 'object' || !('timeout' in body) || typeof body.timeout !== 'number' || !('autoPause' in body)) {
+                        throw new Error('Expected a sandbox create body with timeout and autoPause');
+                    }
+                    const { timeout, autoPause } = body;
+                    expect(autoPause).toBe(false);
+                    expect(timeout).toBeLessThan(3600);
+                    expect(cleaned.json()).toMatchObject({ providerResource: { sandboxId: native.sandboxID } });
+                }
                 return;
             }
             expect(provisioned.statusCode, requests.map(request => `${request.method} ${new URL(request.url).pathname}`).join(', '))
@@ -1112,12 +1135,20 @@ describe('private provision broker arm route', () => {
             expect(opened && readRestrictedWorkflowRunClaimPlaintext(opened, delivery)).toMatchObject({
                 accountId, runId, automationRunId: runId, definition: { inlineDefinition: { blocks: [{ id: 'wait' }] } }, workflowCopy,
                 recipientKeyEnvelopes: [{ recipientAccountId: accountId }],
+                observationReservation: { triggerId: arm.triggerId, key: expect.any(String) },
             });
             expect(receipt.expiresAt).toBeLessThan(request.leaseExpiresAt);
             const create = requests.find(candidate => candidate.method === 'POST' && new URL(candidate.url).pathname === '/v2/sandboxes');
             expect(create).toBeDefined();
             const createBody = await create!.json() as Record<string, unknown>;
-            expect(createBody).toMatchObject({ templateID: expect.stringMatching(/^happier-base-/) });
+            expect(createBody).toMatchObject({
+                templateID: expect.stringMatching(/^happier-base-/),
+                autoPause: false,
+                timeout: expect.any(Number),
+            });
+            expect(createBody.timeout).toBeGreaterThanOrEqual(Math.ceil((receipt.expiresAt - afterSubmission) / 1000));
+            expect(createBody.timeout).toBeLessThanOrEqual(Math.ceil((receipt.expiresAt - beforeSubmission) / 1000));
+            expect(createBody).not.toHaveProperty('autoPauseMemory');
             expect(create!.headers.get('x-api-key')).toBe('key-of-first');
             expect(JSON.stringify(receipt)).not.toContain('key-of-first');
             const replay = await app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
@@ -1126,14 +1157,17 @@ describe('private provision broker arm route', () => {
             expect(replay.json()).toEqual(receipt);
 
             sandboxState = 'paused';
-            const woken = await app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
-                headers: { 'x-private-home': homeId }, payload: { ...lifecycle, intent: 'start' } });
-            expect(woken.statusCode).toBe(200);
-            expect(woken.json()).toEqual({ state: 'started' });
-            const connect = requests.find(candidate => candidate.method === 'POST'
-                && new URL(candidate.url).pathname === `/v2/sandboxes/${native.sandboxID}/connect`);
-            expect(connect).toBeDefined();
-            expect(await connect!.json()).toEqual({ timeout: expect.any(Number) });
+            const wakeClock = vi.spyOn(Date, 'now').mockReturnValue(receipt.expiresAt - 22_500);
+            try {
+                const woken = await app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
+                    headers: { 'x-private-home': homeId }, payload: { ...lifecycle, intent: 'start' } });
+                expect(woken.statusCode).toBe(200);
+                expect(woken.json()).toEqual({ state: 'started' });
+                const connect = requests.find(candidate => candidate.method === 'POST'
+                    && new URL(candidate.url).pathname === `/v2/sandboxes/${native.sandboxID}/connect`);
+                expect(connect).toBeDefined();
+                expect(await connect!.json()).toEqual({ timeout: 23 });
+            } finally { wakeClock.mockRestore(); }
 
             const completed = await app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
                 headers: { 'x-private-home': homeId }, payload: {

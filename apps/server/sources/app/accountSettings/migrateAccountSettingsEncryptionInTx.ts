@@ -1,10 +1,10 @@
+import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { isDeepStrictEqual } from "node:util";
 
 import type { Prisma } from '@prisma/client';
 import { resolveAccountRemoteAlertPolicyCurrentness } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import {
-    ACCOUNT_ENCRYPTION_MIGRATE_REQUEST_MAX_UTF8_BYTES,
     ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS,
     type AccountEncryptionMigrateSettingsHistoryDirective,
     type AccountEncryptionMigrateSettingsHistoryInventoryPage,
@@ -59,7 +59,7 @@ export async function readAccountSettingsEncryptionMigrationInventoryInTx(params
         const item: AccountEncryptionMigrateSettingsHistoryInventoryPage['items'][number] = { version: row.version, createdAt: row.createdAt.toISOString(),
             encryptionMode: account.encryptionMode, content };
         const itemBytes = Buffer.byteLength(JSON.stringify(item), 'utf8') + (items.length ? 1 : 0);
-        if (bytes + itemBytes > ACCOUNT_ENCRYPTION_MIGRATE_REQUEST_MAX_UTF8_BYTES) {
+        if (bytes + itemBytes > SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1) {
             if (items.length === 0) return { status: 'migration_too_large' };
             break;
         }

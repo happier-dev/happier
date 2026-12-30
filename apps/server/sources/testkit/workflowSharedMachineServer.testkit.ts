@@ -1,12 +1,13 @@
 import { installationXWingSeedFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol';
+import { decodeBase64, type WorkflowDefinitionV1 } from '@happier-dev/protocol';
 import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { setMachineAccessGrantInTx, removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { makeShareEligibleForTest } from './shareEligibility.testkit';
-import { createEnrolledE2eeFixtureAccount } from './accountEncryption';
+import { createEnrolledE2eeFixtureAccount, sealResourceRecipientEnvelopeFixture } from './accountEncryption';
+import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from '@/app/automations/automationAccountCurrentness';
 import { claimAutomationRun } from '@/app/automations/automationClaimService';
 import { materializeWorkflowAcceptedSnapshotFixture } from './workflowAcceptedSnapshot';
@@ -14,8 +15,17 @@ import { fetchOtherComputerSignIn } from './otherComputerSignIn.testkit';
 import { startWorkflowApprovedOperationServer } from './workflowApprovedOperationServer.testkit';
 
 /** Existing real HTTP/auth/storage fixture, with the grant owned by Machine access. */
-export async function startWorkflowSharedMachineServer(input: Readonly<{ encryptedGuest?: true }> = {}) {
-    const server = await startWorkflowApprovedOperationServer({ workflowSessions: true });
+export type WorkflowSharedMachineServerInput = Readonly<{
+    encryptedGuest?: true;
+    /** One computer belongs to another plain Account. */
+    splitPlainOwners?: true;
+    splitEncryptedOwners?: NonNullable<Parameters<typeof startWorkflowApprovedOperationServer>[0]>['e2ee'];
+}>;
+
+export async function startWorkflowSharedMachineServer(input: WorkflowSharedMachineServerInput = {}) {
+    const server = await startWorkflowApprovedOperationServer({ workflowSessions: true,
+        ...(input.splitEncryptedOwners ? { e2ee: input.splitEncryptedOwners, secondMachineOwner: 'e2ee' } : {}),
+        ...(input.splitPlainOwners ? { secondMachineOwner: 'plain' } : {}) });
     try {
         const encryptedGuest = input.encryptedGuest ? await createEnrolledE2eeFixtureAccount() : null;
         const guest = encryptedGuest ?? await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -28,11 +38,25 @@ export async function startWorkflowSharedMachineServer(input: Readonly<{ encrypt
             installationXWingSeeds.set(machine.id, installationXWingSeedFixture(machine.keys.publicKey));
         }
         const foreign = await server.createForeignAccount();
-        await makeShareEligibleForTest(server.accountId, guest.id);
-        for (const machine of server.machines) {
-            const result = await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: server.accountId,
-                machineId: machine.id, principal: { kind: 'account', accountId: guest.id }, level: 'view' }));
+        const shareMachine = async (machine: (typeof server.machines)[number], accountId: string, level: 'view' | 'admin') => {
+            const result = await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: machine.accountId,
+                machineId: machine.id, principal: { kind: 'account', accountId }, level }));
             if (result.kind !== 'saved') throw new Error('shared_workflow_fixture_grant_unavailable');
+            if (input.splitEncryptedOwners && machine.contentKey) {
+                const envelope = await sealResourceRecipientEnvelopeFixture(accountId, 'machine', machine.contentKey);
+                const stored = await db.machine.findUniqueOrThrow({ where: { id: machine.id }, select: { dataEncryptionKey: true } });
+                if (!stored.dataEncryptionKey) throw new Error('shared_workflow_fixture_machine_key_unavailable');
+                await db.machineKeyEnvelope.create({ data: { machineId: machine.id, recipientAccountId: accountId,
+                    encryptedDataKey: Uint8Array.from(decodeBase64(envelope.encryptedDataKey)),
+                    machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(stored.dataEncryptionKey),
+                    recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } });
+            }
+        };
+        for (const ownerId of new Set(server.machines.map(machine => machine.accountId))) {
+            await makeShareEligibleForTest(ownerId, guest.id);
+        }
+        for (const machine of server.machines) {
+            await shareMachine(machine, guest.id, input.splitEncryptedOwners ? 'admin' : 'view');
         }
         const currentness = deriveAutomationAccountCurrentnessWitness(await db.account.findUniqueOrThrow({
             where: { id: guest.id }, select: automationAccountCurrentnessSelect }));
@@ -59,11 +83,18 @@ export async function startWorkflowSharedMachineServer(input: Readonly<{ encrypt
                 const machine = server.machines.find(item => item.id === machineId);
                 if (!machine) throw new Error('unknown_shared_workflow_machine');
                 const result = await claimAutomationRun({ accountId: guest.id, machineId, scope: 'workflow',
-                    leaseDurationMs: 30_000, recipeFeaturePolicy: { workflowsEnabled: true },
+                    leaseDurationMs: 30_000,
                     claimRequest: { machineInstallationId: machine.installationId, nonce: randomUUID(),
                         expiresAt: new Date(Date.now() + 60_000) } });
                 if (!result.run) throw new Error('shared_workflow_fixture_claim_unavailable');
                 return { runId: result.run.id, attempt: result.run.attempt, revision: result.run.revision };
+            },
+            /** A computer's owner shares it with one more person. */
+            shareMachine: async (machineId: string, accountId: string, level: 'view' | 'admin') => {
+                const machine = server.machines.find(item => item.id === machineId);
+                if (!machine) throw new Error('unknown_shared_workflow_machine');
+                await makeShareEligibleForTest(machine.accountId, accountId);
+                await shareMachine(machine, accountId, level);
             },
             /** The computer's owner shares one of their Sessions there with the guest. */
             shareSession: async (machineId: string, accessLevel: 'view' | 'edit') => {

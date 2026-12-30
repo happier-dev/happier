@@ -52,7 +52,7 @@ export type CliSessionAttachEligibility =
       agentId: CatalogAgentId;
       attachStrategy: 'managed_provider_attach';
       attachScope: 'local';
-      terminal: NonNullable<Metadata['terminal']>;
+      terminal?: NonNullable<Metadata['terminal']>;
       metadata: Record<string, unknown>;
     }>
   | Readonly<{
@@ -287,10 +287,19 @@ export async function evaluateCliSessionAttachEligibility(
     : null;
   if (terminalEligibility?.eligible) return terminalEligibility;
 
-  if (params.admittedForegroundMachineId && sameMachineIdentity && metadata.startedBy === 'daemon'
-    && (selectedHost === undefined || selectedHost === 'plain')) {
-    // The Session's Agent-terminal RPC supplies the live provider presentation
-    // decision for this signed handoff, including Sessions without a published Machine yet.
+  if (agentId && sameMachineIdentity && metadata.startedBy === 'terminal'
+    && (selectedHost === undefined || selectedHost === 'plain')
+    && localControl?.supported === true && localControl.attachStrategy === 'provider_attach') {
+    // The running Session restores the provider in its original foreground terminal.
+    return { eligible: true, agentId, attachStrategy: 'managed_provider_attach', attachScope: 'local', metadata };
+  }
+
+  if (sameMachineIdentity && metadata.startedBy === 'daemon'
+    && (selectedHost === undefined || selectedHost === 'plain')
+    && (params.admittedForegroundMachineId
+      || (localControl?.supported === true && localControl.attachStrategy === 'provider_attach'))) {
+    // The Session's Agent-terminal RPC decides live presentation availability.
+    // Signed foreground handoffs can arrive before the Session publishes its capability.
     return { eligible: true, agentId, attachStrategy: 'agent_terminal', attachScope: 'local', metadata };
   }
 

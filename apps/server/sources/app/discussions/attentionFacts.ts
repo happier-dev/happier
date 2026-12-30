@@ -1,5 +1,4 @@
 import type { AccountStatus, Prisma } from "@prisma/client";
-import { selectCurrentDocEditProposalsV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import type { DiscussionAttentionFactsV1 } from '@happier-dev/protocol/discussions/models';
 import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
@@ -13,7 +12,7 @@ import { TASK_DISCUSSION_ID_PREFIX, taskRowIdForDiscussion } from './taskDiscuss
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { DISCUSSION_DEFAULT_PAGE_SIZE_V1, DISCUSSION_MAX_PAGE_SIZE_V1, type DiscussionAttentionQueryV1,
     type DiscussionAttentionResponseV1 } from '@happier-dev/protocol/discussions/api';
-import { resolveDiscussionDocSourcesBatchInTx, type DiscussionArtifactSource } from './docPassages';
+import { isDiscussionDocSource, readCurrentDiscussionDocProposalsInTx } from './docPassages';
 import { discussionCandidateIdsSql, readDiscussionAttentionAccessInTx } from './access';
 import { countDiscussionAttentionUnreadForAccountsInTx, DISCUSSION_MESSAGE_SELECT, discussionAttentionSenderSql, discussionUnreadMessageAuthorSql, isDiscussionCursorBehind, isDiscussionDeliveryMuted, type AdmittedDiscussionMessageRow, type DiscussionCursorRow, type DiscussionMessageActors, type DiscussionMessageRow } from './projection';
 import { projectDiscussionsForViewerInTx, projectReadableMessageGroupsInTx } from './queries';
@@ -161,11 +160,6 @@ async function tryReadEmptyDiscussionAttentionPostgres(params: Readonly<{
     return discussionSuccess({ discussions: [], nextCursor: null, incomplete: false });
 }
 
-/** Suggestions on one Doc passage replace each other; proposals for Canvas nodes stand side by side. */
-function isDocSource(source: DiscussionArtifactSource | null | undefined): boolean {
-    return source != null && source.kind !== 'canvas';
-}
-
 /**
  * One Home/Account attention page over original messages, private read cursors and
  * C5's live proposal authority. Reading is never a proposal disposition.
@@ -208,10 +202,12 @@ export async function readDiscussionAttention(input: Readonly<{
         const sender = scopes?.some(scope => scope.kind === 'sender_session') ? discussionAttentionSenderSql() : sql.sql`NULL`;
         const fields = sql.sql`m.${name('id')} AS id, m.${name('discussionId')} AS ${name('discussionId')},
             m.${name('createdAt')} AS ${name('createdAt')}, c.${name('lastReadSeq')} AS ${name('lastReadSeq')},
-            ${sender} AS ${name('senderSessionId')}`;
+            ${sender} AS ${name('senderSessionId')}, ${discussionUnreadMessageAuthorSql(input.actorAccountId)} AS ${name('byOther')}`;
         type Candidate = { id: string; discussionId: string; createdAt: Date | bigint | number;
-            lastReadSeq: number | bigint | null; senderSessionId: string | null; openProposal: boolean | number | bigint };
-        const mutedOpenProposals = new Set<string>();
+            lastReadSeq: number | bigint | null; senderSessionId: string | null;
+            byOther: boolean | number | bigint; openProposal: boolean | number | bigint };
+        // Open proposals that may ask for a decision but are no news: muted ones, and the viewer's own.
+        const decisionOnlyProposals = new Set<string>();
         const rows: Candidate[] = [];
         const discussionOrder = new Set<string>();
         let frontier = cursor;
@@ -254,9 +250,10 @@ export async function readDiscussionAttention(input: Readonly<{
                 ${matching} ${order}`);
             if (!candidates.length) break;
             const unmutedOrOpen = candidates.filter(row => {
-                if (!isDiscussionDeliveryMuted(scopes, row.discussionId, row.senderSessionId)) return true;
+                const muted = isDiscussionDeliveryMuted(scopes, row.discussionId, row.senderSessionId);
+                if (!muted && row.byOther) return true;
                 if (!row.openProposal) return false;
-                mutedOpenProposals.add(row.id);
+                decisionOnlyProposals.add(row.id);
                 return true;
             });
             const ids = new Set(unmutedOrOpen.map(row => row.discussionId));
@@ -302,22 +299,12 @@ export async function readDiscussionAttention(input: Readonly<{
         const openDocProposalDiscussionIds = summaries.value.map(discussion => discussion.id).filter(id => {
             const group = readableGroups.value.get(id)!;
             return group.messages.some(message => message.docEditProposalDispositionV1?.state === 'open'
-                && isDocSource(group.docSources.get(message.id)));
+                && isDiscussionDocSource(group.docSources.get(message.id)));
         });
-        const proposalRows = openDocProposalDiscussionIds.length ? await tx.discussionMessage.findMany({
-            where: { discussionId: { in: openDocProposalDiscussionIds },
-                docEditProposalDispositionV1: { not: getActivePrismaRuntime().DbNull } },
-            select: { id: true, discussionId: true, seq: true, replyTargetV1: true } }) : [];
-        const proposalSources = await resolveDiscussionDocSourcesBatchInTx(tx, openDocProposalDiscussionIds.map(discussionId => ({
-            discussionId, messages: proposalRows.filter(row => row.discussionId === discussionId) })));
-        if (!proposalSources.ok) return proposalSources;
-        const currentDocProposalIds = new Set(openDocProposalDiscussionIds.flatMap(discussionId => {
-            const proposals = proposalRows.flatMap(row => {
-                const source = row.discussionId === discussionId ? proposalSources.value.get(discussionId)?.get(row.id) : null;
-                return source && isDocSource(source) ? [{ id: row.id, seq: row.seq, docArtifactId: source.ref.artifactId }] : [];
-            });
-            return [...selectCurrentDocEditProposalsV1(proposals, proposal => proposal.docArtifactId).values()].map(proposal => proposal.id);
-        }));
+        const currentDocProposals = await readCurrentDiscussionDocProposalsInTx(tx, openDocProposalDiscussionIds);
+        if (!currentDocProposals.ok) return currentDocProposals;
+        const currentDocProposalIds = new Set([...currentDocProposals.value.values()]
+            .flatMap(proposals => [...proposals.values()].map(proposal => proposal.id)));
         for (const discussion of summaries.value) {
             const sourceRows = selectedByDiscussion.get(discussion.id)!;
             const readable = readableGroups.value.get(discussion.id)!;
@@ -328,7 +315,7 @@ export async function readDiscussionAttention(input: Readonly<{
                 const disposition = message.docEditProposalDispositionV1;
                 const source = readable.docSources.get(message.id);
                 let decision = false;
-                const replaced = isDocSource(source) && !currentDocProposalIds.has(message.id);
+                const replaced = isDiscussionDocSource(source) && !currentDocProposalIds.has(message.id);
                 if (disposition?.state === 'open' && source && !replaced) {
                     let admitted = decisions.get(source.ref.artifactId);
                     if (!admitted) {
@@ -338,7 +325,7 @@ export async function readDiscussionAttention(input: Readonly<{
                     decision = await admitted;
                 }
                 const lastRead = discussion.lastReadSeq;
-                if (!decision && (mutedOpenProposals.has(message.id) || lastRead === null || message.seq <= lastRead)) continue;
+                if (!decision && (decisionOnlyProposals.has(message.id) || lastRead === null || message.seq <= lastRead)) continue;
                 occurrences.push({ message, type: decision ? 'decision' : message.mentionedAccountIds.includes(input.actorAccountId) ? 'mention' : 'update' });
             }
             if (occurrences.length) entries.push({ discussion, occurrences });

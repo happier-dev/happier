@@ -58,14 +58,15 @@ export function DocumentSignedInLinkDetails(props: Readonly<{
 export function DocumentSignedInLinkSection(props: Readonly<{
     value: boolean; onChange(value: boolean): void | Promise<void>; disabled?: boolean; shareUrl: string | null;
     scope: ServerAccountScope; idPrefix: string; onReplace?: () => Promise<void>;
-    audience?: 'anonymous' | 'signed_in';
+    audience?: 'anonymous' | 'signed_in'; subject?: 'session';
     presentFailure?: (error: unknown) => Readonly<{ message: string; code?: string; diagnosticDetail?: string }>;
 }>) {
     const operation = useSignedInLinkOperation(props.disabled);
     const signedIn = props.audience !== 'anonymous';
     return <View>
         <Item title={t(signedIn ? 'botTemplates.signedInLink' : 'session.sharing.publicLink')}
-            subtitle={t(signedIn ? 'botTemplates.signedInLinkDescription' : 'shareSheet.publicLink.description')}
+            subtitle={t(signedIn ? 'botTemplates.signedInLinkDescription'
+                : props.subject === 'session' ? 'session.sharing.publicLinkDescription' : 'shareSheet.publicLink.description')} subtitleLines={0}
             rightElement={signedIn ? <Switch testID={`${props.idPrefix}document-share-signed-in-link`} value={props.value}
                 disabled={props.disabled || operation.pending} onValueChange={value => { void operation.perform(() => props.onChange(value)); }} /> : undefined} />
         {signedIn ? <Text variant="meta">{t('botTemplates.signedInLinkKeepsAccess')}</Text> : null}

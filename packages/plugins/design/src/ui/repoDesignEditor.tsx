@@ -8,10 +8,10 @@ import {
   resolveDesignRepoActionMedia, type DesignRepoMarkupDiagnostic, type DesignRepoRef, type DesignRepoSaveBasis,
 } from '../actions/designRepoContracts.js';
 import type { DesignBreakpointProjection, DesignTokenModeV1 } from '../artifacts/designSystemV1.js';
-import { isDesignRepoPlaceId, type DesignLayerTreeV1 } from '../artifacts/designMarkup.js';
+import { isDesignRepoPlaceId, sameDesignInlineStyles, sameDesignLayer, sameDesignLayerTree, type DesignLayerTreeV1 } from '../artifacts/designMarkup.js';
 import { DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { DesignForm } from './DesignForm.js';
-import { readableDesignMessage } from './designMessages.js';
+import { designCheckoutOfflineMessage, isDesignCheckoutOffline, readableDesignMessage } from './designMessages.js';
 import type { DesignEditorMountInput } from './mountDesignEditor.js';
 import { say } from './designText.js';
 import { sayNodes } from './designTextNodes.js';
@@ -63,35 +63,82 @@ function checkoutDraftOverlap(): never {
     message: say('plugins.design.ui.theDraftOverlapsChangesIn', 'The draft overlaps changes in the checkout. Save a copy to keep it.') });
 }
 
-function applyDraftChanges(previous: unknown, draft: unknown, refreshed: unknown): unknown {
-  if (previous === draft || pluginJsonValuesEqual(previous, draft)) return refreshed;
+function mergeDeclarationOrder(
+  previous: Record<string, unknown>, draft: Record<string, unknown>, refreshed: Record<string, unknown>,
+  merged: ReadonlyMap<string, unknown>,
+): string[] {
+  const relevantKeys = (styles: Record<string, unknown>) => Object.keys(styles).filter(key => merged.has(key));
+  const before = relevantKeys(previous);
+  const local = relevantKeys(draft);
+  const checkout = relevantKeys(refreshed);
+  const includeBoth = (first: string[], second: string[]) => [...new Set([...first, ...second])];
+  if (pluginJsonValuesEqual(before, local)) return includeBoth(checkout, local);
+  if (pluginJsonValuesEqual(before, checkout)) return includeBoth(local, checkout);
+  // Both writers changed the sequence. Combine them only when we can keep both orders.
+  for (const [first, second] of [[local, checkout], [checkout, local]] as const) {
+    const order = includeBoth(first, second);
+    const present = new Set(second);
+    if (pluginJsonValuesEqual(order.filter(key => present.has(key)), second)) return order;
+  }
+  return checkoutDraftOverlap();
+}
+
+function applyDraftChanges(previous: unknown, draft: unknown, refreshed: unknown, path: readonly string[] = []): unknown {
+  if (previous === draft) return refreshed;
+  if (isRecord(previous) && isRecord(draft)) {
+    if (!isRecord(refreshed)) {
+      const changed = applyDraftChanges(previous, draft, previous, path);
+      if (changed === previous) return refreshed;
+      if (Array.isArray(refreshed)) checkoutDraftOverlap();
+      return changed;
+    }
+    const styles = path[0] === 'frames' && (
+      (path.length === 3 && path[2] === 'styles')
+      || (path.length === 6 && path[2] === 'layerTree' && path[3] === 'nodes' && path[5] === 'styles')
+    );
+    if (styles && sameDesignInlineStyles(previous, draft)) return refreshed;
+    const keys = new Set([...Object.keys(refreshed), ...Object.keys(draft), ...Object.keys(previous)]);
+    const merged = new Map<string, unknown>();
+    let changed = false;
+    for (const key of keys) {
+      const current = Object.hasOwn(refreshed, key) ? refreshed[key] : undefined;
+      const before = Object.hasOwn(previous, key) ? previous[key] : undefined;
+      const after = Object.hasOwn(draft, key) ? draft[key] : undefined;
+      const value = applyDraftChanges(before, after, current, [...path, key]);
+      if (value !== undefined) merged.set(key, value);
+      changed ||= value !== current;
+    }
+    if (styles) {
+      const order = mergeDeclarationOrder(previous, draft, refreshed, merged);
+      if (!changed && pluginJsonValuesEqual(order, Object.keys(refreshed))) return refreshed;
+      return Object.fromEntries(order.map(key => [key, merged.get(key)]));
+    }
+    return changed ? Object.fromEntries(merged) : refreshed;
+  }
+  if (pluginJsonValuesEqual(previous, draft)) return refreshed;
+  // A removal takes everything inside with it, so it may only remove what the draft had seen.
+  if (draft === undefined && isRecord(previous) && refreshed !== undefined && !pluginJsonValuesEqual(previous, refreshed)) checkoutDraftOverlap();
   if ((Array.isArray(previous) || Array.isArray(draft) || Array.isArray(refreshed))
     && !pluginJsonValuesEqual(previous, refreshed) && !pluginJsonValuesEqual(draft, refreshed)) checkoutDraftOverlap();
-  if (!isRecord(previous) || !isRecord(draft) || !isRecord(refreshed)) return draft;
-  const keys = new Set([...Object.keys(previous), ...Object.keys(draft), ...Object.keys(refreshed)]);
-  return Object.fromEntries([...keys].flatMap(key => {
-    const current = Object.hasOwn(refreshed, key) ? refreshed[key] : undefined;
-    const before = Object.hasOwn(previous, key) ? previous[key] : undefined;
-    const after = Object.hasOwn(draft, key) ? draft[key] : undefined;
-    const value = applyDraftChanges(before, after, current);
-    return value === undefined ? [] : [[key, value]];
-  }));
+  return draft;
 }
 
 /**
  * True while each layer named after its place in the file is still the one the draft was written for: it is unchanged, or
  * it changed where it stands, with no layer added or removed around it and its old content not found in another place.
+ * The layer around it must still be there too: another one at the same spot holds somebody else's content.
  */
 function placesHold(previous: DesignLayerTreeV1, refreshed: DesignLayerTreeV1): boolean {
   const samePlaces = (before: readonly string[], after: readonly string[]) =>
     pluginJsonValuesEqual(before.filter(isDesignRepoPlaceId), after.filter(isDesignRepoPlaceId));
   return Object.entries(previous.nodes).every(([id, node]) => {
     const current = refreshed.nodes[id];
-    if (node.kind === 'element' && current?.kind === 'element' && !samePlaces(node.children, current.children)) return false;
-    if (!isDesignRepoPlaceId(id) || pluginJsonValuesEqual(node, current)) return true;
+    if (node.kind === 'element'
+      && !samePlaces(node.children, current?.kind === 'element' ? current.children : [])) return false;
+    if (!isDesignRepoPlaceId(id) || sameDesignLayer(node, current)) return true;
     return current?.kind === node.kind && samePlaces(previous.roots, refreshed.roots)
       && !Object.entries(refreshed.nodes).some(([place, other]) => isDesignRepoPlaceId(place)
-        && pluginJsonValuesEqual(other, node) && !pluginJsonValuesEqual(previous.nodes[place], node));
+        && sameDesignLayer(other, node) && !sameDesignLayer(previous.nodes[place], node));
   });
 }
 
@@ -99,7 +146,7 @@ function placesHold(previous: DesignLayerTreeV1, refreshed: DesignLayerTreeV1): 
 export function mergeCheckoutDraft(previous: DesignWorkV1, draft: DesignWorkV1, refreshed: DesignWorkV1, editedFrameId?: string): DesignWorkV1 {
   for (const [id, { layerTree }] of Object.entries(previous.frames)) {
     const current = refreshed.frames[id]?.layerTree;
-    if (current && (id === editedFrameId || !pluginJsonValuesEqual(layerTree, draft.frames[id]?.layerTree))
+    if (current && (id === editedFrameId || !sameDesignLayerTree(layerTree, draft.frames[id]?.layerTree))
       && !placesHold(layerTree, current)) checkoutDraftOverlap();
   }
   const merged = DesignWorkV1Schema.safeParse(applyDraftChanges(previous, draft, refreshed));
@@ -116,6 +163,7 @@ export type DesignRepoEditorFailure = Readonly<{
 export function RepoDesignEditorNotice(props: Readonly<{
   diagnostics?: readonly DesignRepoMarkupDiagnostic[];
   failure?: DesignRepoEditorFailure;
+  machineName?: string;
   hasDraft: boolean;
   refreshing?: boolean;
   copying?: boolean;
@@ -124,7 +172,8 @@ export function RepoDesignEditorNotice(props: Readonly<{
   onCopy?(): void;
 }>) {
   const presentation = props.failure?.presentation;
-  const reason = readableDesignMessage(presentation?.reason) ?? props.failure?.message;
+  const reason = isDesignCheckoutOffline(props.failure?.cause) ? designCheckoutOfflineMessage(props.machineName)
+    : readableDesignMessage(presentation?.reason) ?? props.failure?.message;
   const nextStep = readableDesignMessage(presentation?.nextStep ?? undefined);
   if (props.failure) return <aside className="dce-repo-notice">
     <div role="alert">
@@ -175,10 +224,11 @@ export type CopyRepoCheckout = Readonly<Pick<DesignRepoRef, 'workspaceId' | 'mac
 /** The folder a design's name suggests; the person can type another. */
 const repoFolderName = (title: string) => title.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-|-$/gu, '');
 
-export function CopyToRepoForm({ checkout, title, pending, onCancel, onCopy }: Readonly<{
+export function CopyToRepoForm({ checkout, title, pending, error, onCancel, onCopy }: Readonly<{
   checkout: CopyRepoCheckout;
   title: string;
   pending: boolean;
+  error?: string | undefined;
   onCancel(): void;
   onCopy(target: DesignRepoRef): void;
 }>) {
@@ -201,6 +251,7 @@ export function CopyToRepoForm({ checkout, title, pending, onCancel, onCopy }: R
       <p>{sayNodes('plugins.design.ui.theCopyIsSavedUnder', 'The copy is saved under {folder}.', { folder: <code>{DESIGN_REPO_DIRECTORY}/</code> })}</p>
       <input id="design-copy-repo-folder" name="folder" type="text" required autoFocus defaultValue={repoFolderName(title)} disabled={pending}
         onChange={event => event.currentTarget.setCustomValidity('')} />
+      {error ? <p role="alert">{error}</p> : null}
     </div>
     <div className="dce-repo-notice-actions">
       <button className="dce-btn ghost" type="button" disabled={pending} onClick={onCancel}>{say('plugins.design.ui.cancel', 'Cancel')}</button>

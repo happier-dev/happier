@@ -1,11 +1,15 @@
-import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
+import { encodePasswordCredentialFieldV1, PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import Fastify from "fastify";
 import { type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { HomeAccountListResultV1Schema, HomeGovernanceProjectionV1Schema } from "@happier-dev/protocol/home/governance";
+import { HomeAccountListResultV1Schema, HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schema, HomeSessionDefaultsProjectionV1Schema } from "@happier-dev/protocol/home/governance";
+import { LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1, ManagedSessionDefaultsV1Schema } from "@happier-dev/protocol/teams";
+import { z } from "zod/mini";
 
+import { registerNativeEmailPasswordRoutes } from "@/app/api/routes/auth/registerNativeEmailPasswordRoutes";
 import { auth } from "@/app/auth/auth";
+import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
 import { HOME_GOVERNANCE_POLICY_ID } from "@/app/home/governance/governancePolicy";
 import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -70,11 +74,12 @@ async function post(
     url: string,
     token: string,
     payload?: unknown,
+    accept?: string,
 ) {
     return await app.inject({
         method: "POST",
         url,
-        headers: { authorization: `Bearer ${token}` },
+        headers: { authorization: `Bearer ${token}`, ...(accept === undefined ? {} : { accept }) },
         ...(payload === undefined ? {} : { payload }),
     });
 }
@@ -106,7 +111,7 @@ afterAll(async () => await harness.close());
 afterEach(async () => {
     await closeTrackedApps();
     await db.homeGovernancePolicy.deleteMany({});
-    await db.account.deleteMany({});
+    await db.$transaction([db.artifact.deleteMany(), db.account.deleteMany()]);
 });
 
 describe("Home governance routes", () => {
@@ -149,6 +154,62 @@ describe("Home governance routes", () => {
         const adminRead = await post(app, "/v1/home/governance/get", member.token, {});
         expect(adminRead.statusCode).toBe(403);
         expect(adminRead.json()).toEqual({ error: "home_governance_forbidden" });
+    });
+
+    it("lets a predecessor read and save Home defaults while a current reader still sees its newer choice", async () => {
+        // The predecessor at 3e54fdd70e8b uses a strict Session defaults object
+        // in each of these three envelopes. Its known keys predate settings.
+        const { settings: _settings, ...predecessorDefaultsShape } = ManagedSessionDefaultsV1Schema.shape;
+        const predecessorDefaults = z.strictObject(predecessorDefaultsShape);
+        const predecessorPolicy = z.extend(HomeGovernancePolicyProjectionV1Schema, {
+            sessionDefaults: z.optional(z.nullable(predecessorDefaults)),
+        });
+        const predecessorAdmin = z.extend(HomeGovernanceProjectionV1Schema, { policy: predecessorPolicy });
+        const predecessorMember = z.extend(HomeSessionDefaultsProjectionV1Schema, { homeDefaults: z.nullable(predecessorDefaults) });
+        const accept = LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1;
+        const app = createTestApp();
+        const owner = await createAccount("owner");
+        const member = await createAccount("member");
+        const adminPath = "/v1/home/governance/get";
+        const savePath = "/v1/home/policy/set";
+        const defaults = { permissionModeByAgentTargetKey: { "agent:example.agent/example": "read-only" } };
+        const settings = { coordinationHelperQuietReport: { afterMinutes: 25 } };
+
+        const written = await post(app, savePath, owner.token, {
+            expectedRevision: 0, sessionDefaults: { ...defaults, settings },
+        }, accept);
+        expect(written.statusCode, written.body).toBe(200);
+        const currentPolicy = HomeGovernancePolicyProjectionV1Schema.parse(written.json());
+        expect(currentPolicy.sessionDefaults).toEqual({ ...defaults, settings });
+
+        const oldAdminRead = await post(app, adminPath, owner.token, {});
+        expect(oldAdminRead.statusCode, oldAdminRead.body).toBe(200);
+        const oldPolicy = predecessorAdmin.parse(oldAdminRead.json()).policy;
+        expect(oldPolicy.sessionDefaults).toEqual(defaults);
+        expect(oldPolicy.revision).toBe(currentPolicy.revision);
+
+        const oldMemberRead = await post(app, adminPath, member.token, { projection: "session_defaults" });
+        expect(oldMemberRead.statusCode, oldMemberRead.body).toBe(200);
+        expect(predecessorMember.parse(oldMemberRead.json()).homeDefaults).toEqual(defaults);
+
+        const editedDefaults = { permissionModeByAgentTargetKey: { "agent:example.agent/example": "default" } };
+        const oldSave = await post(app, savePath, owner.token, {
+            expectedRevision: oldPolicy.revision, sessionDefaults: editedDefaults,
+        });
+        expect(oldSave.statusCode, oldSave.body).toBe(200);
+        const saved = predecessorPolicy.parse(oldSave.json());
+        expect(saved.sessionDefaults).toEqual(editedDefaults);
+        expect(saved.revision).toBe(oldPolicy.revision + 1);
+
+        const currentAdminRead = await post(app, adminPath, owner.token, {}, accept);
+        expect(currentAdminRead.statusCode, currentAdminRead.body).toBe(200);
+        const currentAdmin = HomeGovernanceProjectionV1Schema.parse(currentAdminRead.json());
+        expect(currentAdmin.policy.sessionDefaults).toEqual({ ...editedDefaults, settings });
+        expect(currentAdmin.policy.revision).toBe(saved.revision);
+
+        const currentMemberRead = await post(app, adminPath, member.token, { projection: "session_defaults" }, accept);
+        expect(currentMemberRead.statusCode, currentMemberRead.body).toBe(200);
+        expect(HomeSessionDefaultsProjectionV1Schema.parse(currentMemberRead.json()).homeDefaults).toEqual({ ...editedDefaults, settings });
     });
 
     it("refuses the Session defaults projection when the authenticated principal is missing or suspended", async () => {
@@ -792,6 +853,35 @@ describe("Home governance routes", () => {
         }
     });
 
+    it("reads sign-in rules when the deployment permits no new Account modes and refuses saving an empty policy", async () => {
+        const app = createTestApp();
+        const owner = await createAccount("owner");
+        const storage = "HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY";
+        const keyless = "HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED";
+        const previousStorage = process.env[storage];
+        const previousKeyless = process.env[keyless];
+        process.env[storage] = "plaintext_only";
+        process.env[keyless] = "0";
+        try {
+            const response = await post(app, "/v1/home/governance/get", owner.token, {});
+            expect(response.statusCode).toBe(200);
+            const projection = HomeGovernanceProjectionV1Schema.parse(response.json());
+            expect(projection.authenticationOptions.permittedAccountModes).toEqual([]);
+
+            const denied = await post(app, "/v1/home/policy/set", owner.token, {
+                expectedRevision: 0,
+                authenticationPolicy: { v: 1, permittedAccountModes: [] },
+            });
+            expect(denied.statusCode).toBe(400);
+            await expect(db.homeGovernancePolicy.count()).resolves.toBe(0);
+        } finally {
+            if (previousStorage === undefined) delete process.env[storage];
+            else process.env[storage] = previousStorage;
+            if (previousKeyless === undefined) delete process.env[keyless];
+            else process.env[keyless] = previousKeyless;
+        }
+    });
+
     it("projects persisted Home method availability from the canonical effective decision", async () => {
         const app = createTestApp();
         const owner = await createAccount("owner");
@@ -985,6 +1075,143 @@ describe("Home governance routes", () => {
             else process.env.HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED = previous.keyless;
             if (previous.storage === undefined) delete process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY;
             else process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY = previous.storage;
+        }
+    });
+
+    it.each([false, true])("protects the last Team sign-in when Home disables GitHub (password fallback: %s)", async (fallback) => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_PROVIDERS: "github",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
+            GITHUB_CLIENT_ID: "github-fixture-client",
+            GITHUB_CLIENT_SECRET: "github-fixture-secret",
+            GITHUB_REDIRECT_URL: "https://home.example.test/v1/oauth/github/callback",
+        });
+        const app = createTestApp();
+        registerNativeEmailPasswordRoutes(app);
+        const owner = await createAccount("owner");
+        const email = "team-owner@example.test";
+        const authKey = new Uint8Array(32).fill(17);
+        await db.accountIdentity.create({ data: { accountId: owner.accountId, provider: "email", providerUserId: email } });
+        await db.accountPasswordCredential.create({ data: {
+            accountId: owner.accountId,
+            credential: {
+                v: 1, kind: "password_verifier",
+                kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: encodePasswordCredentialFieldV1(new Uint8Array(16).fill(17)) },
+                authVerifier: { v: 1, hash: await hashPasswordMaterial(authKey) },
+            },
+        } });
+        const team = await db.team.create({ data: {
+            name: "Team with GitHub sign-in",
+            authenticationPolicy: {
+                v: 1, mode: "restricted",
+                accepted: [
+                    { kind: "home_method", methodId: "github" },
+                    ...(fallback ? [{ kind: "home_method", methodId: "email_password" }] : []),
+                ],
+            },
+            memberships: { create: { accountId: owner.accountId, role: "owner", status: "active" } },
+        } });
+        const save = (expectedRevision: number, enabledMethodIds: string[]) =>
+            post(app, "/v1/home/policy/set", owner.token, {
+                expectedRevision, authenticationPolicy: { v: 1, enabledMethodIds },
+            });
+        try {
+            const initial = await save(0, ["key_challenge", "email_password", "github"]);
+            expect(initial.statusCode, initial.body).toBe(200);
+            const view = await post(app, "/v1/home/governance/get", owner.token, {});
+            expect(view.statusCode, view.body).toBe(200);
+            expect(view.json().authenticationOptions.methods).toEqual(expect.arrayContaining([
+                expect.objectContaining({ id: "github", actions: expect.arrayContaining([
+                    expect.objectContaining({ id: "login", enabled: true }),
+                ]) }),
+            ]));
+
+            const retainedMethods = ["key_challenge", "email_password"];
+            const narrowed = await save(1, retainedMethods);
+            if (!fallback) {
+                expect(narrowed.statusCode, narrowed.body).toBe(409);
+                expect(narrowed.json()).toEqual({ error: "home_policy_certificate_required_by_team" });
+                await expect(db.homeGovernancePolicy.findUniqueOrThrow({ where: { id: HOME_GOVERNANCE_POLICY_ID } }))
+                    .resolves.toMatchObject({ revision: 1, authenticationPolicy: { enabledMethodIds: expect.arrayContaining(["github"]) } });
+                return;
+            }
+
+            expect(narrowed.statusCode, narrowed.body).toBe(200);
+            expect(narrowed.json()).toMatchObject({ revision: 2, authentication: { enabledMethodIds: retainedMethods } });
+            const savedAgain = await save(2, retainedMethods);
+            expect(savedAgain.statusCode, savedAgain.body).toBe(200);
+            const signedIn = await app.inject({
+                method: "POST", url: "/v1/auth/email/login",
+                payload: { v: 1, email, authKey: encodePasswordCredentialFieldV1(authKey) },
+            });
+            expect(signedIn.statusCode).toBe(200);
+            expect(await auth.verifyToken(signedIn.json().token)).toMatchObject({
+                userId: owner.accountId,
+                authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }],
+            });
+        } finally {
+            await db.team.delete({ where: { id: team.id } });
+            harness.resetEnv();
+        }
+    });
+
+    it.each(["github", "key_challenge"])("guards GitHub withdrawal when keyless OAuth is off and the Team requires %s", async (teamMethod) => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_ENABLED: undefined,
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_PROVIDERS: undefined,
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_AUTO_PROVISION: undefined,
+            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
+            GITHUB_CLIENT_ID: "github-fixture-client",
+            GITHUB_CLIENT_SECRET: "github-fixture-secret",
+            GITHUB_REDIRECT_URL: "https://home.example.test/v1/oauth/github/callback",
+        });
+        const app = createTestApp();
+        const owner = await createAccount("owner");
+        await db.accountIdentity.create({ data: {
+            accountId: owner.accountId, provider: "github", providerUserId: "team-owner-github",
+        } });
+        const team = await db.team.create({ data: {
+            name: "Team with a required sign-in method",
+            authenticationPolicy: {
+                v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: teamMethod }],
+            },
+            memberships: { create: { accountId: owner.accountId, role: "owner", status: "active" } },
+        } });
+        const save = (expectedRevision: number, enabledMethodIds: string[]) =>
+            post(app, "/v1/home/policy/set", owner.token, {
+                expectedRevision, authenticationPolicy: { v: 1, enabledMethodIds },
+            });
+        try {
+            const initial = await save(0, ["key_challenge", "github"]);
+            expect(initial.statusCode, initial.body).toBe(200);
+            const view = await post(app, "/v1/home/governance/get", owner.token, {});
+            expect(view.statusCode, view.body).toBe(200);
+            expect(view.json().authenticationOptions.methods).toEqual(expect.arrayContaining([
+                expect.objectContaining({ id: "github", actions: expect.arrayContaining([
+                    expect.objectContaining({ id: "connect", enabled: true }),
+                    expect.objectContaining({ id: "login", enabled: false }),
+                ]) }),
+            ]));
+
+            const narrowed = await save(1, ["key_challenge"]);
+            if (teamMethod === "github") {
+                expect(narrowed.statusCode, narrowed.body).toBe(409);
+                expect(narrowed.json()).toEqual({ error: "home_policy_certificate_required_by_team" });
+                await expect(db.homeGovernancePolicy.findUniqueOrThrow({ where: { id: HOME_GOVERNANCE_POLICY_ID } }))
+                    .resolves.toMatchObject({ revision: 1, authenticationPolicy: { enabledMethodIds: expect.arrayContaining(["github"]) } });
+            } else {
+                expect(narrowed.statusCode, narrowed.body).toBe(200);
+                expect(narrowed.json()).toMatchObject({ revision: 2, authentication: { enabledMethodIds: ["key_challenge"] } });
+            }
+        } finally {
+            await db.team.delete({ where: { id: team.id } });
+            harness.resetEnv();
         }
     });
 

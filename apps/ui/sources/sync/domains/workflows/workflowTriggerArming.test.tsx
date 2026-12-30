@@ -29,7 +29,7 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc/errorIdentity';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { encryptDataKeyForRecipientV0 } from '@/sync/encryption/directShareEncryption';
+import { sealLegacySessionDataKeyEnvelopeFixtureV1 as encryptDataKeyForRecipientV0 } from '@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { sealManagedMachinePresetContentV1, type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
@@ -40,6 +40,7 @@ import {
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
@@ -49,6 +50,7 @@ import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/t
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -92,9 +94,9 @@ const { Modal } = await import('@/modal');
 const { HAPPIER_CLOUD_ORIGIN } = await import('@happier-dev/cli-common/happierCloud');
 const { resetServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
 const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
-const { adoptHomeProfile, resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
-const { AccountTriggersSection } = await import('@/components/workflows/triggers/AccountTriggersSection');
+const { AccountTriggersSection, NewAccountTriggerPopover } = await import('@/components/workflows/triggers/AccountTriggersSection');
 const { WorkflowTriggerSection } = await import('@/components/workflows/triggers/WorkflowTriggerSection');
 const { EMPTY_WORKFLOW_TRIGGER_DRAFT } = await import('@/components/workflows/triggers/workflowTriggerDraft');
 const { WorkflowSentenceView } = await import('@/components/workflows/sentence/WorkflowSentenceView');
@@ -165,6 +167,10 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
     const signedXWingRecipient = { binding, possessionSignature: encodeBase64(await signAccountMlDsa65(
         createAccountRecoveryRotationPossessionSigningInputV1(binding), signingSeed, getRandomBytes,
     ), 'base64url') };
+    // Saving a kept schedule reads the person's Projects; this encrypted Account has none.
+    if (accountEncryptionMode === 'e2ee') harness.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, {
+        body: ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', coverage: 'complete', rows: [] }),
+    });
     if (accountEncryptionMode === 'e2ee') harness.answer(serverId, '/v1/account/encryption/currentness', {
         body: { ...currentness, signedXWingRecipient, recipientEd25519Pk: binding.ed25519Pk },
     });
@@ -412,6 +418,33 @@ describe('letting this Home read and keep encrypted Workflows', () => {
         }
     });
 
+    it('names the Copy once folder and source computer at the existing switch-on grant', async () => {
+        const home = await createArmingHome();
+        storeHostedEscrow(home.serverId, false);
+        home.settings.writeElsewhere({});
+        await act(async () => {
+            storage.getState().applyMachines([createMachineFixture({ id: 'm1' })], true,
+                { sourceServerId: home.serverId, sourceAccountId: accountId });
+            storage.getState().markMachineListSettled(home.serverId);
+        });
+        const copyOnceProject = {
+            ...project,
+            sessionPlacement: {
+                ...project.sessionPlacement,
+                projectFiles: { kind: 'copy_once' as const },
+                projectFilesSource: { target: { serverId: homeId, machineId: 'm1' }, directory: '/source/repo' },
+            },
+        };
+        try {
+            const row = await renderScreen(<TriggerPresetCustodyRow testID="custody" target={copyOnceProject} />);
+            await vi.waitFor(() => expect(row.getTextContent()).toContain(
+                t('workflows.triggers.custody.copyOnceConsent', { folder: '/source/repo', computer: 'tester.local' })));
+            await vi.waitFor(() => expect(row.findByTestId('custody-allow')).not.toBeNull());
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
     it('says before the save which step cannot run in what this Home holds, and turns nothing on there', async () => {
         const home = await createArmingHome();
         storeHostedEscrow(home.serverId, true);
@@ -508,24 +541,27 @@ describe('letting this Home read and keep encrypted Workflows', () => {
         const claude = { pluginId: 'happier.agent.claude', localId: 'claude' };
         const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
         const subscription = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
-        const revision = `csr_${'a'.repeat(22)}`;
+        let revision = `csr_${'a'.repeat(22)}`;
         const profileRow = (ref: { service: typeof service; accountId: string }, kind: 'token' | 'oauth', displayName: string) => ({ ref, kind, displayName,
             revisionSemantics: 'revisioned', credentialRevision: revision, status: 'connected', authenticationModeId: null,
             configurationReady: true, configurationRevision: null, providerIdentity: {}, expiresAt: null });
-        storage.setState({ profile: AccountProfileSchema.parse({ id: accountId, connectedAccountsV4: [
-            profileRow({ service, accountId: 'usual' }, 'token', 'Studio key'), profileRow({ service: subscription, accountId: 'plan' }, 'oauth', 'My plan')] }) });
+        const publishProfile = () => storage.getState().applyProfile(AccountProfileSchema.parse({ id: accountId, connectedAccountsV4: [
+            profileRow({ service, accountId: 'usual' }, 'token', 'Studio key'), profileRow({ service: subscription, accountId: 'plan' }, 'oauth', 'My plan')] }));
+        publishProfile();
         home.defaults.replace(writeAgentConnectedAccountPurposeDefault({ consumer: claude, purpose: 'model_upstream_api_key',
             target: { kind: 'account', account: { service, accountId: 'usual' } } }).connectedAccountPurposeBindingsV1);
         const account = await captureLazyActionAccountContext(home.serverId);
         const content = await createUiConnectedAccountContent(account).seal('credential', 'e2ee', { v: 1, values: { token: 'the-key' } });
         account.dispose();
-        harness.answer(home.serverId, '/v4/connect/qualified/credential', { body: { ref: { service, accountId: 'usual' }, credentialRevision: revision,
-            revisionSemantics: 'revisioned', configurationRevision: null, authenticationModeId: 'api-key', content, metadata: { kind: 'token', scopes: [] } } });
+        harness.answer(home.serverId, '/v4/connect/qualified/credential', { select: () => ({ body: { ref: { service, accountId: 'usual' }, credentialRevision: revision,
+            revisionSemantics: 'revisioned', configurationRevision: null, authenticationModeId: 'api-key', content, metadata: { kind: 'token', scopes: [] } } }) });
         const allowed: unknown[] = [];
+        let allowedRevision: string | undefined;
         harness.answer(home.serverId, SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.hostedCredentials.list'], { select: () => ({
-            body: { resources: [], ...(allowed.length > 0 ? { cloudSelection: 'ready' } : {}) } }) });
+            body: { resources: [], ...(allowedRevision === revision ? { cloudSelection: 'ready' } : {}) } }) });
         harness.answer(home.serverId, `POST ${SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create']}`, { select: input => {
             allowed.push(input);
+            allowedRevision = revision;
             return { body: { resourceId: (input as { resourceId: string }).resourceId, revision: 1 } };
         } });
         type Section = React.ComponentProps<typeof WorkflowTriggerSection>;
@@ -549,6 +585,14 @@ describe('letting this Home read and keep encrypted Workflows', () => {
                 hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_session' }],
                 cloudSessionCredential: { credentialRevision: revision, values: { token: 'the-key' } } } } }]);
             expect(asking.getTextContent()).toContain(t('workflows.triggers.custody.optIn.allowed'));
+            revision = `csr_${'b'.repeat(22)}`;
+            await act(async () => { publishProfile(); });
+            await vi.waitFor(() => expect(asking.findByTestId(allow)).not.toBeNull());
+            await asking.pressByTestIdAsync(allow);
+            await vi.waitFor(() => expect(asking.findByTestId(allow)).toBeNull());
+            expect(allowed[1]).toMatchObject({ storedContent: { t: 'plain', v: {
+                cloudSessionCredential: { credentialRevision: revision } } } });
+
             // The Home can't hold a subscription, nor an account of a Team.
             for (const step of [using({ source: 'connected', selection: 'profile', profileId: 'plan' }, 'claude-subscription'),
                 using({ source: 'team_resource', resourceId: 'team-key', deliveryMode: 'brokered' })]) {
@@ -752,7 +796,7 @@ describe('letting this Home read and keep encrypted Workflows', () => {
         }
     });
 
-    it('saves a schedule again from its changed-Role notice, with nothing else changed', async () => {
+    it.each([['armedRolesOutdated', 'roleChanged'], ['armedWorkflowOutdated', 'olderVersion']] as const)('saves a schedule again from its %s notice, with nothing else changed', async (fact, notice) => {
         const home = await createArmingHome();
         serveSavedWorkflows(home.serverId);
         const definitionId = randomUUID();
@@ -762,10 +806,10 @@ describe('letting this Home read and keep encrypted Workflows', () => {
             readHeld(home)(definitionId);
             home.rows.set(definitionId, { ...home.rows.get(definitionId)!, arming: { kind: 'hosted', scope: 'own' } });
             const [set] = await listWorkflowTriggerSets({ workflow: definitionId });
-            const page = await renderScreen(triggerSection({ ...set!, armedRolesOutdated: true }));
-            await vi.waitFor(() => expect(page.getTextContent()).toContain(t('workflows.triggers.custody.roleChanged')));
+            const page = await renderScreen(triggerSection({ ...set!, [fact]: true }));
+            await vi.waitFor(() => expect(page.getTextContent()).toContain(t(`workflows.triggers.custody.${notice}`)));
             const writes = home.writes.length;
-            await page.pressByTestIdAsync('editor-trigger-role-changed-action');
+            await page.pressByTestIdAsync('editor-trigger-saved-older-action');
             await vi.waitFor(() => expect(home.writes).toHaveLength(writes + 1));
             expect(home.writes[writes]).toMatchObject({ method: 'PUT', input: { restrictedArmingGrant: expect.anything() } });
             expect(home.rows.get(definitionId)).toMatchObject({ enabled: true, triggers: [{ enabled: true }] });
@@ -914,7 +958,7 @@ describe('letting this Home read and keep encrypted Workflows', () => {
         const home = await createArmingHome();
         const readBrokerArms = () => home.writes.flatMap(({ input }) => {
             const grant = input.restrictedArmingGrant === undefined ? undefined : AutomationArmingGrantV1Schema.parse(input.restrictedArmingGrant);
-            return grant?.issuerMode === 'private_provision_broker' ? [grant.brokerArm] : [];
+            return grant?.issuerMode === 'private_provision_broker' && grant.brokerArm ? [grant.brokerArm] : [];
         });
         const stored = storeHostedEscrow(home.serverId, false);
         home.settings.writeElsewhere({});
@@ -944,8 +988,14 @@ describe('letting this Home read and keep encrypted Workflows', () => {
         await act(async () => { toggle()!.props.onValueChange(true); });
         await vi.waitFor(() => expect(toggle()?.props.value).toBe(true));
         const url = 'https://hosted-trigger-arm.example';
-        await adoptHomeProfile({ source: 'account-directory', descriptorAuthority: 'current_connection_observation', descriptor: {
-            v: 1, homeServerIdentityId: homeId, canonicalServerUrl: url, revision: 1, endpoints: [{ kind: 'https', url }] } });
+        harness.answer(home.serverId, 'GET /v1/features/authenticated', { body: {
+            ...createRootLayoutFeaturesResponse({
+                features: { workflows: { enabled: true, hostedEscrow: { enabled: true } } },
+                capabilities: { serverIdentity: { serverIdentityId: homeId }, server: { canonicalServerUrl: url } },
+            }),
+            homeConnectionDescriptor: { v: 1, homeServerIdentityId: homeId, canonicalServerUrl: url,
+                revision: 1, endpoints: [{ kind: 'https', url }] },
+        } });
         const ids: string[] = [];
         for (let index = 0; index < count; index += 1) {
             const added = await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
@@ -1527,9 +1577,12 @@ describe('saving an unattended trigger held by Happier', () => {
 
             // A newer version that isn't surely the owner's: the start keeps the old one, and the trigger says so.
             home.rows.set(automationId, armedWithFirst);
-            const dataKey = await home.encryption.decryptEncryptionKey(second.dataEncryptionKey!, { dataKeyPurpose: 'artifact' });
+            const dataKey = await home.encryption.decryptEncryptionKey(second.dataEncryptionKey!, {
+                dataKeyPurpose: 'library-item', artifactId: childId,
+            });
+            if (!dataKey) throw new Error('The saved child Workflow did not contain a readable data key');
             // The same key and content, in an envelope the Home could have made too.
-            const foreignKey = await encryptDataKeyForRecipientV0(dataKey!, encodeBase64(home.encryption.contentDataKey, 'base64'));
+            const foreignKey = await encryptDataKeyForRecipientV0(dataKey, encodeBase64(home.encryption.contentDataKey, 'base64'));
             // The last one says the owner saved it, under their own key, but an editor may have written it: the Home names nobody.
             for (const row of [{ ...second, provenance: null, provenanceDataEncryptionKey: null }, { ...second, dataEncryptionKey: foreignKey },
                 { ...second, bodyWrittenBy: undefined }]) {
@@ -1787,6 +1840,75 @@ describe('saving an unattended trigger held by Happier', () => {
         }
     });
 
+    it.each(['unconfigured', 'configured', 'removed while editing'] as const)(
+        'uses the Home Broker offer when saving a preset schedule: %s', async (broker) => {
+        const { FieldSelect } = await import('@/components/workflows/triggers/TriggerPopover');
+        const { refreshAccountPlan } = await import('@/sync/domains/plans/accountPlanResource');
+        const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } =
+            await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const home = await createArmingHome();
+        await harness.addHome({ name: 'Focused Home', serverUrl: 'https://other-trigger-home.example' });
+        const resolution = await resolveServerCredentialAccountScope(home.serverId);
+        if (resolution.kind !== 'bound') throw new Error('Expected the schedule Home Account');
+        const accountLifetime = captureServerCredentialAccountScopeLifetime(resolution);
+        const answerPlan = (configured: boolean) => harness.answer(home.serverId, 'GET /v1/account/plan', {
+            status: 404, body: { error: 'not_found', offers: { deploymentCredentialCustody: 'home', privateBrokerConfigured: configured } },
+        });
+        answerPlan(broker !== 'unconfigured');
+        const brokerKey = await createXWingDraft11Recipient(getRandomBytes(32));
+        harness.answer(home.serverId, `GET ${PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1}`, {
+            body: { brokerId: 'broker-test', keyId: 'wrap-test', publicKey: encodeBase64(brokerKey.publicKey, 'base64url') },
+        });
+        harness.answer(home.serverId, 'GET /v1/account/legal/terms-acceptance', { body: { accepted: true } });
+        const url = 'https://hosted-trigger-arm.example';
+        harness.answer(home.serverId, 'GET /v1/features/authenticated', { body: {
+            ...createRootLayoutFeaturesResponse({
+                features: { workflows: { enabled: true, hostedEscrow: { enabled: true } } },
+                capabilities: { serverIdentity: { serverIdentityId: homeId }, server: { canonicalServerUrl: url } },
+            }),
+            homeConnectionDescriptor: { v: 1, homeServerIdentityId: homeId, canonicalServerUrl: url,
+                revision: 1, endpoints: [{ kind: 'https', url }] },
+        } });
+        try {
+            if (broker === 'unconfigured') await refreshAccountPlan({ serverId: home.serverId });
+            const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
+            const definition = createWorkflowDefinitionFixture({
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            });
+            const onRequestClose = vi.fn();
+            const screen = await renderScreen(<InjectedAuthProvider credentials={home.credentials}>
+                <NewAccountTriggerPopover initialProject={project} accountLifetime={accountLifetime}
+                    initialActionTargets={[{ kind: 'inline', definition }]} anchorRef={React.createRef()} onRequestClose={onRequestClose} />
+            </InjectedAuthProvider>);
+            const fundedChoice = () => screen.findAllByType(FieldSelect)
+                .find(field => field.props.testID === 'workflows-column-new-trigger-funded-provisioning');
+            if (broker === 'unconfigured') {
+                expect(Boolean(fundedChoice())).toBe(false);
+            } else {
+                await vi.waitFor(() => expect(fundedChoice()?.props.items).toContainEqual(expect.objectContaining({ id: 'funded' })));
+                await act(async () => fundedChoice()?.props.onSelect('funded'));
+                if (broker === 'removed while editing') {
+                    answerPlan(false);
+                    await act(async () => refreshAccountPlan({ serverId: home.serverId }));
+                }
+            }
+            await screen.pressByTestIdAsync('workflows-column-new-trigger-popover-submit');
+            await vi.waitFor(() => {
+                expect(screen.findByTestId('workflows-column-new-trigger-popover-failure'), screen.getTextContent()).toBeNull();
+                expect(onRequestClose).toHaveBeenCalledOnce();
+            });
+            expect(home.rows.size).toBe(1);
+            expect(home.writes).toHaveLength(1);
+            expect(home.writes[0]?.input.restrictedArmingGrant).toMatchObject({
+                issuerMode: broker === 'configured' ? 'private_provision_broker' : 'hosted_escrow',
+            });
+            if (broker !== 'configured') expect(Boolean(fundedChoice())).toBe(false);
+        } finally {
+            brokerKey.secretKey.fill(0);
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
     it('keeps one-time triggers on ordinary Home escrow without selecting the private Broker', async () => {
         const home = await createArmingHome();
         try {
@@ -1837,10 +1959,21 @@ describe('saving an unattended trigger held by Happier', () => {
             await row.pressByTestIdAsync('custody-allow');
             await vi.waitFor(() => expect(home.settings.readAllow()).toBe(true));
 
-            await expect(addWorkflowTrigger(request(once)), 'the Home publishes no address').rejects.toMatchObject({ rawCode: 'home_not_guest_reachable' });
+            const missing = await addWorkflowTrigger(request(once)).then(() => null, (error: unknown) => error);
+            expect(resolveWorkflowProblemPresentation(missing)).toMatchObject({
+                code: 'home_sign_in_address_missing', message: t('managedMachines.creation.homeSignInAddressAdministrator'),
+            });
             const url = 'https://hosted-trigger-arm.example';
-            await adoptHomeProfile({ source: 'account-directory', descriptorAuthority: 'current_connection_observation', descriptor: {
-                v: 1, homeServerIdentityId: homeId, canonicalServerUrl: url, revision: 1, endpoints: [{ kind: 'https', url }] } });
+            const features = createRootLayoutFeaturesResponse({
+                features: { workflows: { enabled: true, hostedEscrow: { enabled: true } } },
+                capabilities: { serverIdentity: { serverIdentityId: homeId }, server: { canonicalServerUrl: url } },
+            });
+            harness.answer(home.serverId, 'GET /v1/features/authenticated', { body: features });
+            // A Home that names a fixed address but does not publish an endpoint has given no reachability result.
+            await expect(addWorkflowTrigger(request(once))).rejects.toMatchObject({ rawCode: 'admission_unavailable' });
+            const descriptor = { v: 1 as const, homeServerIdentityId: homeId, canonicalServerUrl: url,
+                revision: 1, endpoints: [{ kind: 'https' as const, url }] };
+            harness.answer(home.serverId, 'GET /v1/features/authenticated', { body: { ...features, homeConnectionDescriptor: descriptor } });
             // Its Broker doesn't take the Workflow. The Home then saves nothing, and the person reads which service it was.
             const refusal = { status: 409, body: { ok: false, errorCode: 'automation_broker_unavailable', error: 'automation_broker_unavailable' } };
             const expectBrokerRefusal = (error: unknown) => expect(resolveWorkflowProblemPresentation(error)).toMatchObject({
@@ -1856,11 +1989,11 @@ describe('saving an unattended trigger held by Happier', () => {
             expect(home.writes).toHaveLength(2);
             const [first, second] = home.writes.map(({ input }) => {
                 const grant = AutomationArmingGrantV1Schema.parse(input.restrictedArmingGrant);
-                if (grant.issuerMode !== 'private_provision_broker') throw new Error('Expected the broker-signed Run authority');
+                if (grant.issuerMode !== 'private_provision_broker' || !grant.brokerArm) throw new Error('Expected the broker-signed Run authority');
                 return grant.brokerArm;
             });
             expect(first).toMatchObject({ homeId, accountId, presetId, trigger: once, automationId: added.set.automationId, templateVersion: 1,
-                accountSigningPublicKey: home.accountSigningPublicKey, home: { homeServerIdentityId: homeId },
+                accountSigningPublicKey: home.accountSigningPublicKey, home: descriptor,
                 // What the person signs: whose computer and how large. Its name and setup stay sealed.
                 funding: home.content.funding });
             expect(second).toMatchObject({ trigger: schedule });
@@ -1975,6 +2108,66 @@ describe('saving an unattended trigger held by Happier', () => {
             }) }, project: { machineId: 'm1', directory: '/repo' }, trigger: schedule });
             expect(home.writes.map(write => write.method)).toEqual(['POST']);
             expect(home.writes[0]?.input).not.toHaveProperty('restrictedArmingGrant');
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    function answerOfflineRestrictedMachine(serverId: string) {
+        const machineId = 'restricted-computer';
+        const installationId = 'restricted-installation';
+        const signer = deriveEd25519KeyPair(new Uint8Array(32).fill(49));
+        const machine = createPlainMachineRowFixture({ id: machineId, accountId: 'machine-owner', machine: createMachineFixture({
+            id: machineId, active: false, accessClass: 'restricted', installationId, installationPublicKey: encodeBase64(signer.publicKey),
+            access: { custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+                role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' },
+        }) });
+        harness.answer(serverId, 'POST /v1/machines/read-batch', { body: MachineReadBatchResponseV1Schema.parse({
+            results: [{ machineId, status: 'found', machine }],
+        }) });
+        return { machineId, installationId };
+    }
+
+    it.each(['plain', 'e2ee'] as const)('saves a %s Account schedule on an offline Restricted Machine with a kept arm', async mode => {
+        const home = await createArmingHome('e2ee', undefined, mode);
+        const { machineId, installationId } = answerOfflineRestrictedMachine(home.serverId);
+        if (mode === 'plain') harness.answer(home.serverId, 'POST /v3/automations/runs/workflow-storage', { status: 500, body: {} });
+
+        try {
+            await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            }) }, project: { machineId, directory: '/repo' }, trigger: schedule });
+            expect(home.writes).toEqual([{ method: 'POST', input: expect.objectContaining({ restrictedArmingGrant: expect.objectContaining({
+                issuerMode: 'kept_start', machineId, installationId, keptMaterial: expect.objectContaining({ mode }),
+            }) }) }]);
+            expect(home.writes[0]?.input.restrictedArmingGrant).not.toHaveProperty('triggerId');
+            const grant = home.writes[0]?.input.restrictedArmingGrant;
+            if (mode === 'e2ee') expect(grant).toHaveProperty('conversationRecipient', expect.any(String));
+            else expect(grant).not.toHaveProperty('conversationRecipient');
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it('saves an encrypted conversation Workflow on an offline Restricted Machine with a kept recipient', async () => {
+        const home = await createArmingHome();
+        const { machineId, installationId } = answerOfflineRestrictedMachine(home.serverId);
+        serveSavedWorkflows(home.serverId);
+        const definitionId = randomUUID();
+        try {
+            await createWorkflowDefinition({ definitionId, definition: createWorkflowDefinitionFixture({
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            }), metadata: { title: 'Help desk' }, schedule: { project: { machineId, directory: '/repo' }, triggers: [] } });
+            const [set] = await listWorkflowTriggerSets({ workflow: definitionId });
+            expect(set).toMatchObject({ automationId: definitionId, enabled: false, triggers: [] });
+
+            await updateWorkflowTrigger({ automationId: definitionId, expectedRevision: set!.revision, patch: { enabled: true } });
+            expect(home.writes.at(-1)).toMatchObject({ method: 'PUT', input: {
+                enabled: true, triggers: [], restrictedArmingGrant: {
+                    issuerMode: 'kept_start', automationId: definitionId, machineId, installationId,
+                    keptMaterial: { mode: 'e2ee' }, conversationRecipient: expect.any(String),
+                },
+            } });
         } finally {
             home.encryption.retireAccountMaterial();
         }

@@ -16,6 +16,15 @@ import {
 } from '@/sync/domains/account/accountActorPresentation';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
+import { isNativeHelperStopUnconfirmedResult } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
+import type { OfferedPlanAnswer } from '@/components/sessions/plans/offeredPlanAnswer';
+import { t } from '@/text';
+
+export function resolveStoppedToolCallLabel(tool: ToolCall): string {
+    return isNativeHelperStopUnconfirmedResult(tool.result)
+        ? t('toolView.outcome.nativeHelperStopUnconfirmed')
+        : t('machineGuard.session.stopped');
+}
 
 /**
  * The one terminal-outcome mark of a tool call: a glyph and a word, in the failure rose or, for a
@@ -25,15 +34,17 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 export const ToolOutcomeStatus = React.memo(function ToolOutcomeStatus(props: Readonly<{
     testID: string;
     label: string;
-    /** A request sent for approval or still in progress reads with its own quiet glyph; one answered in the composer points down to it. */
-    glyph: 'warning-circle' | 'minus-circle' | 'paper-plane-tilt' | 'clock' | 'check' | 'arrow-down';
+    /** A request sent for approval or still in progress reads with its own quiet glyph. */
+    glyph: 'warning-circle' | 'minus-circle' | 'paper-plane-tilt' | 'clock' | 'check' | 'pencil-simple';
     /** `quiet` for a refusal, an approval wait or unsettled work: the product saying no is not a break. */
     tone: 'danger' | 'quiet';
+    /** The label is a call's own reason: it takes the room its row gives it instead of a short word's width. */
+    reason?: boolean;
 }>) {
     const { theme } = useUnistyles();
     const quiet = props.tone === 'quiet';
     return (
-        <View testID={props.testID} accessible={true} accessibilityLabel={props.label} style={styles.container}>
+        <View testID={props.testID} accessible={true} accessibilityLabel={props.label} style={[styles.container, props.reason ? styles.containerReason : null]}>
             <Icon
                 name={props.glyph}
                 size={ICON_SIZE.sm}
@@ -46,14 +57,13 @@ export const ToolOutcomeStatus = React.memo(function ToolOutcomeStatus(props: Re
 
 const NO_SCOPE = Object.freeze({ serverId: '', accountId: '' });
 
-/**
- * A native decision collapsed to one line: the exact offered label that was applied, then who answered and
- * when (lab mb B `mbBoards:out`). Only rows with such an answer mount it, so only they read the viewer scope.
- */
-export const PermissionAnswerOutcomeStatus = React.memo(function PermissionAnswerOutcomeStatus(props: Readonly<{
+type PermissionAnswerProps = Readonly<{
     permission: NonNullable<ToolCall['permission']>;
     serverId?: string;
-}>) {
+}>;
+
+/** Who gave a native answer and when, as far as this viewer may know it. */
+function usePermissionAnswerByline(props: PermissionAnswerProps) {
     const { resolution, binding } = useServerCredentialAccountScopeBinding(props.serverId);
     const viewerScope = resolution.kind === 'bound' ? resolution.scope : null;
     const actor = props.permission.decisionActor;
@@ -64,8 +74,6 @@ export const PermissionAnswerOutcomeStatus = React.memo(function PermissionAnswe
     const people = useDiscussionParticipantProfiles({
         scope: viewerScope ?? NO_SCOPE, roster: null, accountIds, enabled: binding !== null, accountLifetime: binding,
     });
-    const answer = resolveNativePermissionAnswer(props.permission);
-    if (!answer) return null;
     const person = accountId !== null ? people.accounts.get(accountId) : undefined;
     const who = isViewer ? resolveAccountActorName({ accessibility: 'current', profile: null }, true)
         : person?.profile ? resolveAccountActorPresentation(person, viewerScope).name
@@ -73,12 +81,33 @@ export const PermissionAnswerOutcomeStatus = React.memo(function PermissionAnswe
             : accountId !== null && (people.status === 'loading' || resolution.kind === 'resolving') ? null
                 : accountId !== null || actor?.kind === 'externalHuman' ? resolveUnknownAccountActorName('value') : null;
     const when = typeof props.permission.date === 'number' ? formatAsOfTime(props.permission.date) : null;
-    const byline = [who, when].filter((part): part is string => part !== null).join(', ');
+    return { isViewer, byline: [who, when].filter((part): part is string => part !== null).join(', ') };
+}
+
+/** An answered plan's folded card says in words what became of the plan; the card draws the mark. */
+export function PlanAnswerWords({ planAnswer, ...props }: PermissionAnswerProps & Readonly<{ planAnswer: OfferedPlanAnswer }>) {
+    const { isViewer, byline } = usePermissionAnswerByline(props);
+    const { label, own } = planAnswer;
+    return <Text testID="plan-card-answer" style={styles.planAnswer} numberOfLines={1}>{isViewer && own ? own : byline ? `${label} · ${byline}` : label}</Text>;
+}
+
+/**
+ * A native decision collapsed to one line: the exact offered label that was applied, then who answered and
+ * when (lab mb B `mbBoards:out`). Only rows with such an answer mount it, so only they read the viewer scope.
+ */
+export const PermissionAnswerOutcomeStatus = React.memo(function PermissionAnswerOutcomeStatus(props: PermissionAnswerProps & Readonly<{
+    /** What the answer did to an offered plan, which the pressed choice's own words don't say. */
+    planAnswer?: OfferedPlanAnswer | null;
+}>) {
+    const { byline } = usePermissionAnswerByline(props);
+    const answer = resolveNativePermissionAnswer(props.permission);
+    if (!answer) return null;
+    const label = props.planAnswer?.label ?? answer.label;
     return (
         <ToolOutcomeStatus
             testID="tool-timeline-row-native-answer"
-            label={byline ? `${answer.label} · ${byline}` : answer.label}
-            glyph={answer.refused ? 'minus-circle' : 'check'}
+            label={byline ? `${label} · ${byline}` : label}
+            glyph={props.planAnswer?.glyph ?? (answer.refused ? 'minus-circle' : 'check')}
             tone="quiet"
         />
     );
@@ -93,6 +122,9 @@ const styles = StyleSheet.create((theme) => ({
         minWidth: 0,
         maxWidth: 220,
     },
+    containerReason: {
+        maxWidth: '100%',
+    },
     text: {
         color: theme.colors.state.danger.textForeground,
         ...Typography.variant('meta', 'semiBold'),
@@ -101,4 +133,5 @@ const styles = StyleSheet.create((theme) => ({
     textQuiet: {
         color: theme.colors.text.secondary,
     },
+    planAnswer: { color: theme.colors.text.secondary, ...Typography.variant('body') },
 }));

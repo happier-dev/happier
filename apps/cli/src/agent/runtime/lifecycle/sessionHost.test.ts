@@ -30,6 +30,7 @@ import { logger } from '@/ui/logger';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import { endSessionCommand } from './runnerTerminationHandlers';
+import { createSessionClientRecoveryRuntime } from '@/api/session/client/lifecycle/createSessionClientRecoveryRuntime';
 
 import { bindHostedSessionActiveRuns, bindHostedSessionLiveWork, onHostedSessionHandover, readHostedSessionScope } from './hostedSessionScope';
 import { bindHostedSessionStop, registerRunnerTerminationHandlers } from './runnerTerminationHandlers';
@@ -909,6 +910,71 @@ describe('session host', () => {
     }
   });
 
+  it.each(['admitted', 'different-bearer', 'legacy', 'withdrawn'] as const)(
+    'starts Account Changes under the installed sign-in (%s)', async scenario => {
+      const account = { accountId: 'admitted-account', credentialEpoch: 1, machineId: 'machine-1' };
+      const token = 'admitted-bearer';
+      const requestToken = scenario === 'different-bearer' ? 'other-bearer' : token;
+      const observed: Array<{ path: string; after: string | null; bearer: string | undefined }> = [];
+      const home = createServer((request, response) => {
+        const url = new URL(request.url ?? '/', 'http://home.test');
+        response.setHeader('content-type', 'application/json');
+        if (url.pathname === '/v1/features') {
+          response.end(JSON.stringify({ features: {} }));
+          return;
+        }
+        observed.push({ path: url.pathname, after: url.searchParams.get('after'), bearer: request.headers.authorization });
+        if (scenario === 'withdrawn') {
+          response.statusCode = 401;
+          response.end(JSON.stringify({ error: 'account_access_revoked' }));
+        } else if (url.pathname === '/v1/account/profile') {
+          response.end(JSON.stringify({ id: requestToken === token ? account.accountId : 'other-account' }));
+        } else {
+          response.end(JSON.stringify({ changes: [], nextCursor: 341 }));
+        }
+      });
+      home.listen(0, '127.0.0.1');
+      await once(home, 'listening');
+      const address = home.address();
+      if (!address || typeof address === 'string') throw new Error('Missing fixture Home');
+      const origin = `http://127.0.0.1:${address.port}`;
+      const sessionId = `changes-${scenario}`;
+      const refused = vi.fn();
+      try {
+        const host = await startHost(async (_argv, _launch, bindInstalledAccountContact) => {
+          await runWithServerHttpBaseUrl(origin, async () => {
+            if (scenario !== 'legacy' && !bindInstalledAccountContact(token)) throw new Error('Contact refused');
+            const runtime = createSessionClientRecoveryRuntime({
+              mode: 'plain', ctx: null, token: requestToken, sessionId,
+              getClosed: () => false, getSessionConnectionSupervisor: () => null,
+              getLastObservedMessageSeq: () => 0, handleUpdate: () => {},
+              syncSessionSnapshotFromServer: async () => true, applyPendingQueueState: () => {},
+            });
+            await runtime.syncChangesOnConnect({ reason: 'connect' }).catch(refused);
+          });
+        });
+        await expect(host.addSession({
+          trackingKey: sessionId, argv: [], cwd: testHome, env: { HAPPY_ENABLE_V2_CHANGES: '1' },
+          ...(scenario === 'legacy' ? {} : { launch: { account } }),
+          accountChangesCheckpoint: { accountId: account.accountId, sessionId, serverHttpBaseUrl: origin, after: 340 },
+        })).resolves.toMatchObject({ exitCode: 0 });
+        const bearer = `Bearer ${requestToken}`;
+        if (scenario === 'withdrawn') {
+          expect(refused).toHaveBeenCalledWith(expect.objectContaining({ response: { status: 401 }, code: 'not_authenticated' }));
+        } else {
+          expect(refused).not.toHaveBeenCalled();
+        }
+        expect(observed).toEqual([
+          ...(scenario === 'different-bearer' || scenario === 'legacy' ? [{ path: '/v1/account/profile', after: null, bearer }] : []),
+          { path: '/v2/changes', after: scenario === 'different-bearer' ? '0' : '340', bearer },
+        ]);
+      } finally {
+        home.closeAllConnections();
+        await new Promise<void>((resolve, reject) => home.close(error => error ? reject(error) : resolve()));
+      }
+    },
+  );
+
   it('passes a pre-birth Account checkpoint only into the admitted local Session scope', async () => {
     const received = new Map<string, unknown>();
     await startHost(async argv => {
@@ -1004,17 +1070,19 @@ describe('session host', () => {
   };
   const settleTicks = async () => { for (let tick = 0; tick < 20; tick += 1) await new Promise(resolve => setImmediate(resolve)); };
 
-  it('lets a running answer finish before a planned hand-over, and hands every Session over once all are settled', { timeout: 30_000 }, async () => {
+  it('closes the idle Session while letting a running answer finish during a planned handover', { timeout: 30_000 }, async () => {
     const turns = { busy: deferred(), idle: deferred() };
     const busy = sessionWithWork(turns.busy, answering);
     const idle = sessionWithWork(turns.idle, settledWork);
     await startHost(argv => (argv[0] === 'busy' ? busy : idle).command());
-    void add('busy'); void add('idle');
+    const busyEnded = add('busy');
+    const idleEnded = add('idle');
     await settleTicks();
 
     expect(host!.handOver()).toBe(true);
     // A daemon that restarts again while the host waits asks again.
     expect(host!.handOver()).toBe(true);
+    await expect(idleEnded).resolves.toMatchObject({ exitCode: 0 });
     await settleTicks();
     expectHostGoesOn();
 
@@ -1023,6 +1091,7 @@ describe('session host', () => {
     expectHostGoesOn();
 
     busy.become(settledWork);
+    await expect(busyEnded).resolves.toMatchObject({ exitCode: 0 });
     await vi.waitFor(() => expect(hostExit).toHaveBeenCalledExactlyOnceWith(75));
     // One Session's change makes the host read them all; each answers in its own scope.
     expect(new Set(busy.state.readScopes)).toEqual(new Set([busy.state.scope]));
@@ -1048,10 +1117,10 @@ describe('session host', () => {
     } });
     let changed: () => void = () => {};
     await startHost(async () => {
-      changed = bindHostedSessionLiveWork(() => consumer.readLiveWork()).changed;
+      changed = bindHostedSessionLiveWork(opts => consumer.readLiveWork(opts)).changed;
       await sessionInTurn(turn)();
     });
-    void add('stuck');
+    const ended = add('stuck');
     await settleTicks();
     host!.handOver();
     await settleTicks();
@@ -1060,21 +1129,48 @@ describe('session host', () => {
     queue.reset();
     blocked = 1;
     changed();
+    await expect(ended).resolves.toMatchObject({ exitCode: 0 });
     await vi.waitFor(() => expect(hostExit).toHaveBeenCalledExactlyOnceWith(75));
     turn.resolve();
   });
 
-  it('asks each Session what a hand-over must wait for, not what it still has to do', { timeout: 30_000 }, async () => {
+  it.each(['undispatched Pending input', 'due native wake'] as const)('hands over a settled Session with %s', { timeout: 30_000 }, async (work) => {
     const turn = deferred();
+    const retry = deferred();
+    const pending = { known: true as const, pendingCount: work === 'undispatched Pending input' ? 1 : 0,
+      pendingBlockedCount: 0, pendingVersion: 1 };
+    const consumer = createSessionProviderInputConsumer({ messageQueue: new MessageQueue2<string>(() => 'mode'), session: {
+      waitForMetadataUpdate: async () => false, getMetadataSnapshot: () => ({}), getAgentStateSnapshot: () => ({}),
+      readSubagentLiveWork: () => ({ state: 'settled', activeCount: 0 }),
+      readRuntimeActivitySnapshotTail: () => ({ sequence: 1, custody: null, settlement: {
+        identity: { mutationKey: 'runtime-activity:s1', admissionOrder: 1 }, desiredValue: { state: 'idle', activeCount: 0 }, result: 'applied',
+        committedProjection: { state: 'idle', activeCount: 0, observedAt: 1, revision: 2 }, committedRevision: 2 } }),
+      readNativeRuntimeActivitySnapshot: () => ({ state: 'idle', activeCount: 0,
+        ...(work === 'due native wake' ? { scheduledWake: { pendingUntil: Date.now() - 1 } } : {}) }),
+      holdsOnlyUndispatchedProviderInput: ids => ids.length === 1 && ids[0] === 'pending-input',
+      getPendingQueueState: () => pending, readPendingQueueStateForLiveWork: async () => pending,
+      materializeNextPendingMessageSafely: async () => ({ type: 'no_pending' as const }),
+    } });
+    const preparation = work === 'undispatched Pending input'
+      ? consumer.waitForPreparationRetry(['pending-input'], () => retry.promise)
+      : undefined;
+    const saved = vi.fn(async () => {});
     await startHost(async () => {
-      bindHostedSessionLiveWork(async opts => opts?.forHandover ? settledWork : answering);
+      onHostedSessionHandover(saved);
+      bindHostedSessionLiveWork(opts => consumer.readLiveWork(opts));
       await sessionInTurn(turn)();
     });
-    void add('waits-for-preparation');
-    await settleTicks();
-    host!.handOver();
-    await vi.waitFor(() => expect(hostExit).toHaveBeenCalledExactlyOnceWith(75));
-    turn.resolve();
+    const ended = add('waits-for-work');
+    try {
+      await settleTicks();
+      host!.handOver();
+      await vi.waitFor(() => expect(hostExit).toHaveBeenCalledExactlyOnceWith(75));
+      expect(saved).toHaveBeenCalledOnce();
+    } finally {
+      retry.resolve();
+      turn.resolve();
+      await Promise.all([preparation, ended]);
+    }
   });
 
   it('keeps serving Stop while a planned hand-over waits, and hands over once the busy Session ended', { timeout: 30_000 }, async () => {
@@ -1119,7 +1215,7 @@ describe('session host', () => {
     await startHost(async argv => {
       if (argv[0] === 'first') return await first.command();
       bindHostedSessionLiveWork(async () => { secondReading.resolve(); await secondRead.promise; return settledWork; });
-      await turns.second.promise;
+      await sessionInTurn(turns.second)();
     });
     void add('first'); void add('second');
     await settleTicks();
@@ -1144,7 +1240,7 @@ describe('session host', () => {
     const order: string[] = [];
     const session = (key: 'a' | 'b') => async () => {
       onHostedSessionHandover(async () => { await new Promise(resolve => setImmediate(resolve)); saved.push(key); order.push(`save ${key}`); });
-      bindHostedSessionLiveWork(async () => settledWork);
+      bindHostedSessionLiveWork(async () => ({ ...settledWork, needsHandover: true }));
       await turns[key].promise;
     };
     await startHost((argv) => session(argv[0] as 'a' | 'b')());
@@ -1168,7 +1264,7 @@ describe('session host', () => {
         const key = argv[0] as 'hung' | 'saved';
         // A transcript write that never answers.
         onHostedSessionHandover(key === 'hung' ? () => new Promise<void>(() => {}) : async () => { saves.push(key); });
-        bindHostedSessionLiveWork(async () => settledWork);
+        bindHostedSessionLiveWork(async () => ({ ...settledWork, needsHandover: true }));
         await turns[key].promise;
       });
       void add('hung'); void add('saved');

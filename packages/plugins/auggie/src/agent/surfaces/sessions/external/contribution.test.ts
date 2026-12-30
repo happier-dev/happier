@@ -39,7 +39,10 @@ describe('Auggie 0.36.0 native snapshot reader', () => {
     expect(listed).toMatchObject({ ok: true, value: { contentCoverage: 'complete', candidates: [{ match: { snippet: expect.stringContaining('quartz 東京 café') } }] } });
     const page = await c.pageTranscript({ ...i, source, remoteSessionId: 'native-session', direction: 'older', maxItems: 100 });
     if (!page.ok || !listed.ok) throw new Error('Expected readable fixture');
-    expect(page.value.items).toHaveLength(2);
+    expect(page.value.items).toHaveLength(3);
+    expect(page.value.items[2]?.raw).toMatchObject({ content: { data: {
+      type: 'tool-call', callId: 'tool-1', name: 'read-file', input: { path: 'tool-metadata-only phrase' },
+    } } });
     expect(page.value.items[listed.value.candidates[0]!.match!.messageIndex]!.id).toBe(listed.value.candidates[0]!.match!.sourceItemId);
     for (const item of page.value.items) expect(AgentExternalSessionTranscriptRawRecordSchema.safeParse(item.raw).success).toBe(true);
     expect(await c.listCandidates({ ...i, source, maxItems: 10, searchTarget: 'content', searchTerm: 'tool-metadata-only phrase' })).toMatchObject({ ok: true, value: { candidates: [], contentCoverage: 'complete' } });

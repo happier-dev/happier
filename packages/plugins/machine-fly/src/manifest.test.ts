@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { describeManagedSize } from '@happier-dev/protocol/machines/managed/configurationPresentation';
-import { definePlugin, type PluginAccountApi } from '@happier-dev/plugin-sdk';
+import { definePlugin, PluginError, type PluginAccountApi } from '@happier-dev/plugin-sdk';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import type { ConnectedAccountMaterializationRequest, ConnectedAccountReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
 import { resolveEffectiveInputFields, writeInputPath, type PluginAccountActionHandler, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
@@ -21,8 +21,9 @@ import { deliverManagedNativeFile } from '../../../../apps/cli/src/machines/mana
 import { MACHINE_PROVISIONER_PUT_FILE_BASE64_MAX_LENGTH_V1, MachineProvisionerPowerResultV1Schema, MachineProvisionerPutFileResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { FlyExecRequestSchema, FLY_DEFAULT_IMAGE } from './machine/schemas.js';
 import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
-import { executeManagedMachineAcquire } from '@happier-dev/cli-common/machines/managed';
-import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { executeManagedMachineAcquire, settleManagedMachineDeleteIntent } from '@happier-dev/cli-common/machines/managed';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { ManagedMachineFullV1Schema, ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { connectedAccountRuntime } from './account.js';
 
@@ -104,7 +105,7 @@ describe('public fly machine provisioner', () => {
     if (selected.kind !== 'ready' || !selected.nativeFacts.size) throw new Error('Expected selected size');
     const size = selected.nativeFacts.size;
     const title = typeof size.title === 'string' ? size.title : size.title.fallback;
-    expect(describeManagedSize(title, size)).toBe('Custom size · 1\u00a0cores · 1\u00a0GiB');
+    expect(describeManagedSize(title, size)).toBe('Custom size · 1\u00a0vCPU · 1\u00a0GiB');
     expect([...new Set(runtime.requests.map(request => new URL(request.url).origin))].sort())
       .toEqual(['https://api.fly.io', 'https://api.machines.dev']);
     expect(runtime.materializations.filter(request => request.kind === 'environment')).toHaveLength(1);
@@ -174,6 +175,53 @@ describe('public fly machine provisioner', () => {
       .toEqual([`/v1/apps/${app.name}`]);
     expect(appPresent).toBe(false);
   });
+  it('continues deletion of a Machine found after a lost create reply across Account activation', async () => {
+    const ownedLaunch = { ...launch, volume: { kind: 'create', sizeGb: 1 } };
+    let machine: unknown;
+    let machinePresent = true, volumePresent = true;
+    const vendorDeletes: string[] = [];
+    const vendor = (request: HttpRequest) => {
+      const url = new URL(request.url);
+      if (request.method === 'DELETE') {
+        vendorDeletes.push(url.pathname + url.search);
+        if (url.pathname.endsWith('/vol-created')) {
+          expect(machinePresent).toBe(false);
+          volumePresent = false;
+        }
+        return { ok: true };
+      }
+      if (url.pathname.endsWith('/volumes') || url.pathname.endsWith('/vol-created')) {
+        return { id: 'vol-created', region: 'ams', state: 'created', attached_machine_id: null };
+      }
+      if (url.pathname.endsWith('/machines') && request.method === 'POST') {
+        machine = { id: 'machine-created', state: 'started', region: 'ams', config: JSON.parse(new TextDecoder().decode(request.body)).config };
+        throw new PluginError({ code: 'plugin_fetch_interceptor_failed' });
+      }
+      if (url.pathname.endsWith('/machines')) return machinePresent ? [machine] : [];
+      if (url.pathname.endsWith('/machine-created')) return machine;
+      return {};
+    };
+    const status = (request: HttpRequest) => request.method !== 'DELETE'
+      && (!machinePresent && request.url.endsWith('/machine-created') || !volumePresent && request.url.endsWith('/vol-created')) ? 404 : 200;
+    const original = await activated(vendor, status);
+    const acquired = MachineProvisionerAcquireResultV1Schema.parse(await original.handlers.get('acquire')!(
+      { launch: ownedLaunch, managedId: 'managed-lost-delete' }, original.context));
+    if (acquired.kind !== 'pending') throw new Error('Expected the lost create to retain its operation');
+    const destroy = async (runtime: Awaited<ReturnType<typeof activated>>, nativeOperation: unknown) =>
+      MachineProvisionerDestroyResultV1Schema.parse(await runtime.handlers.get('destroy')!({ nativeOperation }, runtime.context));
+    const first = await destroy(original, acquired.nativeOperationRef.value);
+    if (first.kind !== 'accepted') throw new Error('Expected pending deletion while the Machine is visible');
+    const restarted = await activated(vendor, status);
+    const retained = JSON.parse(JSON.stringify(first.nativeOperationRef.value));
+    const machineDelete = '/v1/apps/managed/machines/machine-created?force=true';
+    expect(vendorDeletes).toEqual([machineDelete]);
+    const second = await destroy(restarted, retained);
+    expect(vendorDeletes).toEqual([machineDelete]);
+    if (second.kind !== 'accepted') throw new Error('Expected the visible Machine to remain pending');
+    machinePresent = false;
+    expect(await destroy(restarted, second.nativeOperationRef.value)).toEqual({ kind: 'confirmed' });
+    expect(vendorDeletes).toEqual([machineDelete, '/v1/apps/managed/volumes/vol-created']);
+  });
   it('continues delayed paid attachment cleanup without replaying the Machine DELETE', async () => {
     let machinePresent = true;
     let volumePresent = true;
@@ -232,6 +280,98 @@ describe('public fly machine provisioner', () => {
       .toMatchObject({ kind: 'accepted', nativeOperationRef: { value: resource } });
     expect(runtime.requests.map(request => request.method)).toEqual(['DELETE', 'GET']);
   });
+  it.each([
+    { deleteStatus: 200, confirmation: 503 },
+    { deleteStatus: 200, confirmation: 429 },
+    { deleteStatus: 200, confirmation: 'transport' },
+    { deleteStatus: 404, confirmation: 503 },
+  ])('settles managed Delete after HTTP $deleteStatus and a $confirmation confirmation failure', async ({ deleteStatus, confirmation }) => {
+    const owned = { ...resource, app: { ...resource.app, id: 'app-1', ownership: 'created' },
+      volume: { ...resource.volume, ownership: 'created' } };
+    const provider = { pluginId: exports.PLUGIN_MANIFEST.id, localId: 'fly' };
+    const machine = ManagedMachineFullV1Schema.parse({
+      id: 'managed-fly', homeId: 'home', custodianAccountId: 'owner',
+      launch: { provider, schemaVersion: 1, name: 'Fly', choices: launch },
+      resource: { contributionRef: provider, schemaVersion: 1, value: owned },
+      allocation: 'bound', creationState: 'active', desired: 'delete', desiredWhen: 'now', intentRevision: 1,
+      retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+    });
+    const appPath = '/v1/apps/managed';
+    const machinePath = `${appPath}/machines/machine-1`;
+    const volumePath = `${appPath}/volumes/vol-1`;
+    const reports: string[] = [];
+    let sawAbsence = false;
+    let volumePresent = true;
+    let appPresent = true;
+    const runtime = await activated(request => {
+      const { pathname, search } = new URL(request.url);
+      if (pathname === machinePath) {
+        if (request.method === 'DELETE') {
+          expect(search).toBe('?force=true');
+          return {};
+        }
+        if (reports.length === 0 && confirmation === 'transport') throw new TypeError('HTTP double disconnected');
+        if (reports.length >= 2) sawAbsence = true;
+        return { id: resource.machineId, state: 'started', region: 'ams', config: {
+          mounts: [{ volume: resource.volume.id, path: '/home/happier' }], services: [],
+        } };
+      }
+      if (request.method !== 'GET') expect(sawAbsence).toBe(true);
+      if (pathname === volumePath) {
+        if (request.method === 'DELETE') volumePresent = false;
+        return { id: 'vol-1', state: 'created', attached_machine_id: sawAbsence ? null : 'machine-1' };
+      }
+      if (pathname === appPath) {
+        if (request.method === 'DELETE') appPresent = false;
+        return { id: 'app-1', name: 'managed' };
+      }
+      if (pathname === `${appPath}/machines` || pathname === `${appPath}/volumes`) return [];
+      if (pathname === '/graphql') return { data: { app: { name: 'managed', certificates: { totalCount: 0 },
+        ipAddresses: { totalCount: 0 }, egressIpAddresses: { totalCount: 0 }, addOns: { totalCount: 0 }, secrets: [],
+        services: [], allocations: [], hasDeploymentSource: false } } };
+      throw new Error(`Unexpected Fly request ${request.method} ${pathname}`);
+    }, request => {
+      const { pathname } = new URL(request.url);
+      if (pathname === machinePath) {
+        if (request.method === 'DELETE') return deleteStatus;
+        return reports.length === 0 && typeof confirmation === 'number' ? confirmation : reports.length >= 2 ? 404 : 200;
+      }
+      if (request.method === 'DELETE') return 200;
+      if (pathname === volumePath) return volumePresent ? 200 : 404;
+      if (pathname === appPath) return appPresent ? 200 : 404;
+      return 200;
+    });
+    const mutations = () => runtime.requests.filter(request => request.method !== 'GET')
+      .map(request => `${request.method} ${new URL(request.url).pathname}`);
+    const final = await settleManagedMachineDeleteIntent({
+      machine,
+      invoke: async (role, body) => StrictJsonValueSchema.parse(await runtime.handlers.get(role)!(body, runtime.context)),
+      report: async ({ result, observation }) => {
+        if (reports.length < 2) expect(mutations()).toEqual([`DELETE ${machinePath}`]);
+        if (reports.length === 1) expect(observation).toMatchObject({ availability: 'present', power: 'running' });
+        if (reports.length === 2) expect(observation).toMatchObject({ availability: 'absent' });
+        reports.push(result.kind);
+        return ManagedMachineFullV1Schema.parse({
+          ...machine,
+          ...(result.kind === 'confirmed' ? { allocation: 'confirmed-absent', resource: undefined } : {}),
+          nativeOperationRef: result.kind === 'accepted' ? result.nativeOperationRef : undefined,
+        });
+      },
+      onNativeFailureReportError(error) { throw error; },
+    });
+    expect(reports).toEqual(['accepted', 'accepted', 'confirmed']);
+    expect(final).toMatchObject({ allocation: 'confirmed-absent' });
+    expect(mutations()).toEqual([`DELETE ${machinePath}`, `DELETE ${volumePath}`, 'POST /graphql', `DELETE ${appPath}`]);
+  });
+  it.each([
+    { status: 503, kind: 'unknown', httpStatusClass: '5xx' },
+    { status: 429, kind: 'refused', httpStatusClass: '4xx' },
+  ])('keeps an unaccepted Fly DELETE HTTP $status distinct from a confirmation failure', async ({ status, kind, httpStatusClass }) => {
+    const runtime = await activated({}, status);
+    const result = MachineProvisionerDestroyResultV1Schema.parse(await runtime.handlers.get('destroy')!({ resource }, runtime.context));
+    expect(result).toMatchObject({ kind, nativeCause: { httpStatusClass } });
+    expect(runtime.requests.map(request => request.method)).toEqual(['DELETE']);
+  });
   it.each(['created', 'starting'])('defers bootstrap while the exact Fly Machine is %s', async state => {
     const runtime = await activated({ id: resource.machineId, state, region: 'ams', config: {
       mounts: [{ volume: resource.volume.id, path: '/home/happier' }], services: [],
@@ -262,10 +402,10 @@ describe('public fly machine provisioner', () => {
     expect(h.requests).toHaveLength(2);
     expect(h.requests.every(request => request.method === 'GET')).toBe(true);
   });
-  it.each([403, 503])('preserves native effect refusal versus uncertain delivery for HTTP %i', async status => {
+  it.each([401, 403, 503])('preserves native effect refusal versus uncertain delivery for HTTP %i', async status => {
     const runtime = await activated({ status: 'insufficient_capacity', error: 'private native message', details: { token: 'private credential' } }, status);
-    const expected = { kind: status === 403 ? 'refused' : 'unknown',
-      nativeCause: { httpStatusClass: status === 403 ? '4xx' : '5xx', code: 'insufficient_capacity' } };
+    const expected = { kind: status === 503 ? 'unknown' : 'refused',
+      nativeCause: { httpStatusClass: status === 503 ? '5xx' : '4xx', code: 'insufficient_capacity' } };
     const power = MachineProvisionerPowerResultV1Schema.parse(await runtime.handlers.get('power')!({ resource, intent: 'stop' }, runtime.context));
     const destroy = MachineProvisionerPowerResultV1Schema.parse(await runtime.handlers.get('destroy')!({ resource }, runtime.context));
     const write = MachineProvisionerPutFileResultV1Schema.parse(await runtime.handlers.get('put-file')!({ resource, guestPath: '/data/setup', bytesBase64: 'AA==' }, runtime.context));
@@ -273,8 +413,9 @@ describe('public fly machine provisioner', () => {
       expect(result).toMatchObject(expected);
       expect(JSON.stringify(result)).not.toContain('private');
     }
+    if (status !== 503) expect(destroy).toMatchObject({ code: 'credential_unavailable' });
   });
-  it.each([403, 503])('preserves owned-volume DELETE failure after confirmed Machine absence (HTTP %i)', async status => {
+  it.each([401, 403, 503])('preserves owned-volume DELETE failure after confirmed Machine absence (HTTP %i)', async status => {
     const runtime = await activated(request => request.url.endsWith('/volumes/vol-owned') && request.method === 'GET'
       ? { id: 'vol-owned', state: 'created', attached_machine_id: null }
       : { status: 'volume_placement_capacity', error: 'private reflected input' },
@@ -283,20 +424,24 @@ describe('public fly machine provisioner', () => {
     const result = MachineProvisionerPowerResultV1Schema.parse(await runtime.handlers.get('destroy')!({ resource: {
       ...resource, volume: { id: 'vol-owned', ownership: 'created' },
     } }, runtime.context));
-    expect(result).toMatchObject({ kind: status === 403 ? 'refused' : 'unknown',
-      nativeCause: { httpStatusClass: status === 403 ? '4xx' : '5xx', code: 'volume_placement_capacity' } });
+    expect(result).toMatchObject({ kind: status === 503 ? 'unknown' : 'refused',
+      ...(status === 503 ? {} : { code: 'credential_unavailable' }),
+      nativeCause: { httpStatusClass: status === 503 ? '5xx' : '4xx', code: 'volume_placement_capacity' } });
     expect(runtime.requests.some(request => request.url.endsWith('/volumes/vol-owned') && request.method === 'DELETE')).toBe(true);
     expect(JSON.stringify(result)).not.toContain('private');
   });
-  it('keeps an accepted effect unknown when only its confirmation read is refused', async () => {
-    const runtime = await activated({ status: 'unknown', error: 'private native message' }, request => request.method === 'GET' ? 403 : 200);
+  it.each([401, 403])('keeps an accepted effect unknown when its confirmation read returns HTTP %i', async status => {
+    const runtime = await activated({ status: 'unknown', error: 'private native message' }, request => request.method === 'GET' ? status : 200);
     for (const [role, input] of [['power', { resource, intent: 'stop' }], ['destroy', { resource }]] as const) {
       expect(MachineProvisionerPowerResultV1Schema.parse(await runtime.handlers.get(role)!(input, runtime.context)))
-        .toMatchObject({ kind: 'unknown', nativeCause: { httpStatusClass: '4xx', code: 'unknown' } });
+        .toMatchObject({ kind: 'unknown', ...(role === 'destroy' ? { code: 'credential_unavailable' } : {}),
+          nativeCause: { httpStatusClass: '4xx', code: 'unknown' } });
     }
   });
-  it.each(['volume-read', 'volume-confirmation', 'app-machines', 'app-volumes', 'app-identity', 'app-inventory', 'app-delete', 'app-confirmation'] as const)
-    ('retains native uncertainty through the %s attachment cleanup boundary', async phase => {
+  it.each([
+    ['volume-read', 503], ['volume-confirmation', 503], ['app-machines', 503], ['app-volumes', 503], ['app-identity', 503],
+    ['app-inventory', 503], ['app-delete', 503], ['app-confirmation', 503], ['app-delete', 401], ['app-delete', 403], ['app-confirmation', 403],
+  ] as const)('preserves the %s cleanup result for HTTP %i', async (phase, status) => {
       let volumeDeleted = false;
       let appDeleted = false;
       const fails = (request: { url: string; method?: string }) => {
@@ -321,13 +466,17 @@ describe('public fly machine provisioner', () => {
           addOns: { totalCount: 0 }, secrets: [], services: [], allocations: [], hasDeploymentSource: false } } };
         if (request.url.endsWith('/apps/managed') && request.method === 'DELETE') appDeleted = true;
         return { id: 'owned-app', name: 'managed' };
-      }, request => fails(request) ? 503
+      }, request => fails(request) ? status
         : request.method === 'GET' && (request.url.endsWith('/machines/machine-1')
           || request.url.endsWith('/volumes/vol-owned') && volumeDeleted || request.url.endsWith('/apps/managed') && appDeleted) ? 404 : 200);
       const result = MachineProvisionerPowerResultV1Schema.parse(await runtime.handlers.get('destroy')!({ resource: {
         ...resource, app: { name: 'managed', ownership: 'created', id: 'owned-app' }, volume: { id: 'vol-owned', ownership: 'created' },
       } }, runtime.context));
-      expect(result).toMatchObject({ kind: 'unknown', nativeCause: { httpStatusClass: '5xx', code: 'unknown' } });
+      expect(result).toMatchObject({ kind: phase === 'app-delete' && status !== 503 ? 'refused' : 'unknown',
+        ...(status === 503 ? {} : { code: 'credential_unavailable' }),
+        nativeCause: { httpStatusClass: status === 503 ? '5xx' : '4xx', code: 'unknown' } });
+      const failedRequest = runtime.requests.find(fails);
+      expect(failedRequest?.credentialBinding).toMatchObject({ kind: 'connectedAccountPurpose', purpose: 'cloud-api' });
       expect(JSON.stringify(result)).not.toContain('private');
     });
   it.each(['bootstrap', 'exec', 'process-config'] as const)('carries native failure through the public PluginError for %s', async role => {
@@ -351,6 +500,24 @@ describe('public fly machine provisioner', () => {
     expect(MachineProvisionerAcquireResultV1Schema.parse(await runtime.handlers.get('acquire')!(input, runtime.context)))
       .toMatchObject({ kind: 'bound', resource: { value: { machineId: 'machine-offered' } } });
     expect(runtime.requests.some(request => request.url.endsWith('/machines') && request.method === 'POST')).toBe(true);
+  });
+  it('offers and creates a fresh disk without loading existing Fly volume inventory', async () => {
+    const choice = { ...launch, volume: { kind: 'create', sizeGb: 1 } };
+    const runtime = await activated(request => request.url.endsWith('/volumes')
+      ? { id: 'vol-new', region: 'ams', state: 'created', attached_machine_id: null }
+      : { id: 'machine-new' }, request => request.method === 'GET' && request.url.endsWith('/volumes') ? 503 : 200);
+    expect(projectOptions(await runtime.handlers.get('options')!(choice, runtime.context))).toMatchObject({ kind: 'ready', launch: choice });
+    expect(await runtime.handlers.get('acquire')!({ launch: choice, managedId: 'new-disk' }, runtime.context))
+      .toMatchObject({ kind: 'bound', resource: { value: { machineId: 'machine-new' } } });
+    expect(runtime.requests.filter(request => request.method === 'GET' && request.url.endsWith('/volumes'))).toHaveLength(0);
+    expect(runtime.requests.filter(request => request.method === 'POST' && request.url.endsWith('/volumes'))).toHaveLength(1);
+  });
+  it('still refuses an attached Fly volume that already belongs to a Machine', async () => {
+    const runtime = await activated(request => request.url.endsWith('/volumes')
+      ? [{ id: 'vol-1', region: 'ams', state: 'created', attached_machine_id: 'busy-machine' }] : {});
+    expect(await runtime.handlers.get('acquire')!({ launch, managedId: 'attach-busy' }, runtime.context)).toMatchObject({ kind: 'rejected' });
+    expect(runtime.requests.filter(request => request.method === 'GET' && request.url.endsWith('/volumes'))).toHaveLength(1);
+    expect(runtime.requests.some(request => request.method === 'POST' && request.url.endsWith('/machines'))).toBe(false);
   });
   it('creates the offered Amsterdam shared 1 CPU, 256 MB launch with a new 1 GB disk', async () => {
     const choice = { app: { name: 'managed', ownership: 'created', organizationSlug: 'selected-org' }, region: 'ams',
@@ -388,14 +555,58 @@ describe('public fly machine provisioner', () => {
     expect(await handlers.get('acquire')!({ launch, managedId: 'managed-retained' }, context))
       .toEqual({ kind: 'rejected', code: refusal.code, nativeCause });
   });
-  it('keeps the native acquisition failure beside its exact retained recovery reference', async () => {
-    const { handlers, context } = await activated(request => request.url.endsWith('/volumes')
+  it('retains the paid Fly app and volume when the Machine reply is lost and the first recovery read returns 429', async () => {
+    const ownedLaunch = { ...launch, app: { ...launch.app, ownership: 'created', organizationSlug: 'selected-org' }, volume: { kind: 'create', sizeGb: 1 } };
+    let machine: unknown;
+    let rateLimitedRead = true;
+    const runtime = await activated(request => {
+      if (request.url.includes('/apps?')) return { total_apps: 0, apps: [] };
+      if (request.url.endsWith('/apps')) return { id: 'app-created' };
+      if (request.url.endsWith('/volumes')) return { id: 'vol-created', region: 'ams', state: 'created', attached_machine_id: null };
+      if (request.url.endsWith('/machines') && request.method === 'POST') {
+        machine = { id: 'machine-created', state: 'started', region: 'ams', config: JSON.parse(new TextDecoder().decode(request.body)).config };
+        throw new PluginError({ code: 'plugin_fetch_interceptor_failed' });
+      }
+      return [machine];
+    }, request => {
+      if (rateLimitedRead && request.method === 'GET' && request.url.includes('/machines?')) {
+        rateLimitedRead = false;
+        return 429;
+      }
+      return 200;
+    });
+    const retained = { app: { name: 'managed', id: 'app-created', ownership: 'created' }, volume: { id: 'vol-created', ownership: 'created' } };
+    const acquired = MachineProvisionerAcquireResultV1Schema.parse(await runtime.handlers.get('acquire')!(
+      { launch: ownedLaunch, managedId: 'managed-retained' }, runtime.context));
+    expect(acquired).toMatchObject({ kind: 'pending', nativeOperationRef: { value: { operation: retained } } });
+    if (acquired.kind !== 'pending') throw new Error('Expected paid Fly attachments to survive');
+    const input = { nativeOperation: acquired.nativeOperationRef.value };
+    expect(await runtime.handlers.get('reconcile')!(input, runtime.context))
+      .toMatchObject({ kind: 'pending', nativeOperationRef: { value: { operation: retained } } });
+    expect(await runtime.handlers.get('reconcile')!(input, runtime.context))
+      .toMatchObject({ kind: 'bound', resource: { value: { ...retained, machineId: 'machine-created' } } });
+    expect(runtime.requests.filter(request => request.method === 'POST' && !request.url.endsWith('/graphql'))
+      .map(request => new URL(request.url).pathname)).toEqual(['/v1/apps', '/v1/apps/managed/volumes', '/v1/apps/managed/machines']);
+  });
+  it.each([403, 429])('classifies a first Fly create response of %i without an earlier paid stage', async status => {
+    const runtime = await activated(request => request.url.endsWith('/volumes')
       ? [{ id: 'vol-1', region: 'ams', state: 'created', attached_machine_id: null }]
+      : { status: 'unknown' },
+    request => request.url.endsWith('/machines') && request.method === 'POST' ? status : 200);
+    expect(await runtime.handlers.get('acquire')!({ launch, managedId: 'managed-retained' }, runtime.context))
+      .toMatchObject(status === 403 ? { kind: 'rejected', code: 'credential_unavailable' } : { kind: 'pending' });
+    expect(runtime.requests.filter(request => request.method === 'POST' && request.url.endsWith('/machines'))).toHaveLength(1);
+  });
+  it('keeps the native acquisition failure beside its exact retained recovery reference', async () => {
+    const ownedLaunch = { ...launch, volume: { kind: 'create', sizeGb: 1 } };
+    const { handlers, context } = await activated(request => request.url.endsWith('/volumes') && request.method === 'POST'
+      ? { id: 'vol-created', region: 'ams', state: 'created', attached_machine_id: null }
       : { status: 'insufficient_capacity', error: 'private reflected input' },
     request => request.url.endsWith('/machines') && request.method === 'POST' ? 422 : 200);
-    const result = MachineProvisionerAcquireResultV1Schema.parse(await handlers.get('acquire')!({ launch, managedId: 'managed-retained' }, context));
+    const result = MachineProvisionerAcquireResultV1Schema.parse(await handlers.get('acquire')!({ launch: ownedLaunch, managedId: 'managed-retained' }, context));
     expect(result).toMatchObject({ kind: 'pending', nativeCause: { httpStatusClass: '4xx', code: 'insufficient_capacity' },
-      nativeOperationRef: { value: { operation: { requestId: 'managed-retained', phase: 'machine' } } } });
+      nativeOperationRef: { value: { operation: { requestId: 'managed-retained', phase: 'machine',
+        volume: { id: 'vol-created', ownership: 'created' } } } } });
     expect(JSON.stringify(result)).not.toContain('private');
   });
   it.skipIf(process.platform === 'win32')('writes an exact maximum host-produced fragment through the activated file Action and native client', async () => {
@@ -544,7 +755,7 @@ describe('public fly machine provisioner', () => {
     const failure = await cleanup!({ nativeOperation: { launch,
       operation: { app: launch.app, volume: { id: 'vol-owned', ownership: 'created' }, requestId: 'managed-1', phase: 'volume' },
     } }, runtime.context).catch((error: unknown) => error);
-    expect(failure).toMatchObject({ name: 'PluginError', code: 'volume-observation-unavailable',
+    expect(failure).toMatchObject({ name: 'PluginError', code: status === 403 ? 'credential_unavailable' : 'volume-observation-unavailable',
       details: { nativeCause: { httpStatusClass: status === 403 ? '4xx' : '5xx', code: 'unknown' } } });
     expect(JSON.stringify(failure)).not.toContain('private');
     expect(runtime.requests.every(request => request.method === 'GET')).toBe(true);
@@ -602,6 +813,38 @@ describe('public fly machine provisioner', () => {
       ...launch, app: { name: 'new-app', ownership: 'created', organizationSlug: 'another-org' }, volume: { kind: 'create', sizeGb: 1 },
     } }, runtime.context)).toMatchObject({ kind: 'rejected', code: 'invalid_request' });
     expect(runtime.requests).toEqual([]);
+  });
+  it('fills region and guest from the catalog without filling app or volume or replacing custom memory', async () => {
+    const runtime = await activated(request => request.url.includes('/graphql') ? {
+      data: { platform: { regions: [{ code: 'ams', name: 'Amsterdam', deprecated: false, requiresPaidPlan: false }],
+        vmSizes: [
+          { name: 'shared-cpu-1x', cpuCores: 1, memoryMb: 256, maxMemoryMb: 2048, memoryIncrementsMb: [256] },
+          { name: 'performance-2x', cpuCores: 2, memoryMb: 4096, maxMemoryMb: 8192, memoryIncrementsMb: [256] },
+        ] } },
+    } : { total_apps: 0, apps: [] });
+    const read = async (query: Record<string, unknown>) => MachineProvisionerOptionsResultV1Schema.parse(
+      await runtime.handlers.get('options')!(query, runtime.context));
+    const choose = (query: Record<string, unknown>, row: { assignments: readonly { path: string; value: unknown }[] }) =>
+      row.assignments.reduce((draft, { path, value }) => writeInputPath(draft, path, value), query);
+    const catalog = await read({});
+    const region = choose({}, catalog.dimensions.location[0]!);
+    const sized = choose(region, (await read(region)).dimensions.size[0]!);
+    expect(sized).toEqual({ region: 'ams', guest: { cpuKind: 'shared', cpus: 1, memoryMb: 256 } });
+    const custom = writeInputPath(sized, 'guest.memoryMb', 1536);
+    const refreshed = await read(custom);
+    expect(choose(custom, refreshed.dimensions.size[1]!)).toEqual({
+      region: 'ams', guest: { cpuKind: 'performance', cpus: 2, memoryMb: 4096 },
+    });
+    const large = writeInputPath(sized, 'guest.memoryMb', 6144);
+    expect(choose(large, (await read(large)).dimensions.size[1]!)).toEqual({
+      region: 'ams', guest: { cpuKind: 'performance', cpus: 2, memoryMb: 6144 },
+    });
+    const complete = { ...choose(custom, refreshed.dimensions.size[0]!),
+      app: { name: 'new-app', ownership: 'created', organizationSlug: 'selected-org' },
+      volume: { kind: 'create', sizeGb: 2 },
+    };
+    expect(complete).toMatchObject({ guest: { cpuKind: 'shared', cpus: 1, memoryMb: 1536 } });
+    expect(projectOptions(await read(complete))).toMatchObject({ kind: 'ready', launch: complete });
   });
   it.each(['create', 'attach'] as const)('lets the shared Action form enter a root-aligned complete reviewed launch with %s volume ownership', async kind => {
     const selected = { ...launch, app: kind === 'create'

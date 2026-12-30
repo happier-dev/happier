@@ -197,7 +197,10 @@ describe('OpenAI Realtime protocol adapter', () => {
           { detail: 'x'.repeat(64 * 1024 + 1) },
         ],
       },
-    })).toEqual([]);
+    })).toEqual([
+      { type: 'provider_error', code: 'voice_response_incomplete', terminal: false },
+      { type: 'response_finished', responseId: 'response-1' },
+    ]);
   });
 
   it.each([
@@ -237,6 +240,11 @@ describe('OpenAI Realtime protocol adapter', () => {
       expect.objectContaining({ event: expect.objectContaining({ itemId: 'text-message', role: 'assistant', text: 'Settings are open.' }) }),
     ]);
     expect(events).not.toContainEqual(expect.objectContaining({ type: 'assistant_output_started' }));
+    expect(events.at(-1)).toEqual({ type: 'response_finished', responseId: 'text-response', textOnly: true });
+    expect(adapter.decodeControl({ type: 'response.done', event_id: 'spoken-response-done', response: {
+      id: 'spoken-response', status: 'completed', output: [{ type: 'message', id: 'spoken-message', role: 'assistant',
+        content: [{ type: 'output_audio', transcript: 'Settings are open.' }] }],
+    } }).at(-1)).toEqual({ type: 'response_finished', responseId: 'spoken-response' });
   });
 
   it('advertises the canonical Voice hot path and discovery in the documented Realtime session tool shape', () => {
@@ -557,7 +565,7 @@ describe('OpenAI Realtime protocol adapter', () => {
     })).toEqual([{ type: 'assistant_output_started', responseId: 'response-2' }]);
     expect(adapter.decodeControl({
       type: 'output_audio_buffer.cleared', event_id: 'audio-buffer-4', response_id: 'response-2',
-    })).toEqual([{ type: 'assistant_output_stopped', responseId: 'response-2' }]);
+    })).toEqual([{ type: 'assistant_output_stopped', responseId: 'response-2', interrupted: true }]);
   });
 
   it('resets decoder state on a session boundary and ignores unattributable events', () => {

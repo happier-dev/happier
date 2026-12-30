@@ -37,11 +37,11 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { storage } from '@/sync/domains/state/storageStore';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
-const accounting: UsageAnalyticsQueryResponse = { v: 1, totals: { eventCount: 1,
+const accounting = { v: 1, totals: { eventCount: 1,
   tokens: { input: 10, output: 2, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 },
   cost: { reportedUsd: 3, estimatedUsd: 0, currency: 'USD' } }, breakdowns: { agent: [{ key: 'claude', eventCount: 1,
   tokens: { input: 10, output: 2, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 },
-  cost: { reportedUsd: 3, estimatedUsd: 0, currency: 'USD' } }] } };
+  cost: { reportedUsd: 3, estimatedUsd: 0, currency: 'USD' } }] } } satisfies UsageAnalyticsQueryResponse;
 const shownQuery = normalizeUsageQuery({ period: { startMs: 100, endMs: 900 }, agents: ['claude'],
   machines: ['pinned-machine'], projects: ['opaque-project'], sources: ['native'], session: ['s1'],
   workspaceIds: ['workspace'], modelIds: ['model'], backendModes: ['remote'], timeZoneOffsetMinutes: 120,
@@ -62,7 +62,7 @@ afterEach(async () => { standardCleanup(); retireActiveServerAccountScopeLifetim
   portal?.restore(); restoreFrames?.(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 async function mount(denied = false, queryResponse?: () => Response | Promise<Response>, hasAccounting = true, requestedQuery = shownQuery,
-  accountingStatus: 'available' | 'pending' | 'error' = 'available', shownAccounting = accounting, storySlice?: UsageQueryResultSlice,
+  accountingStatus: 'available' | 'pending' | 'error' = 'available', shownAccounting: UsageAnalyticsQueryResponse = accounting, storySlice?: UsageQueryResultSlice,
   lendCaption?: (caption: string | null) => void) {
   // Load the real lazy Action entry before a short assertion wait; no internal owner is mocked.
   await import('@/sync/ops/actions/defaultActionExecutor');
@@ -190,6 +190,41 @@ it('plays measured agent mix, linked Work, and recorded night activity from the 
   expect(home!.requests.filter(request => request.path === '/v2/usage/query')).toEqual([]);
 });
 
+it.each([true, false])('keeps legacy tokens in Recap totals without naming or counting them as an Agent (attributed usage: %s)', async (hasAttributed) => {
+  const agent = { ...accounting.breakdowns.agent[0]!, key: 'codex' };
+  const legacy = { ...agent, key: 'legacy', tokens: { ...agent.tokens, input: 100, total: 102 } };
+  const tokens = hasAttributed ? 114 : 102;
+  const value: UsageAnalyticsQueryResponse = { ...accounting,
+    totals: { ...accounting.totals, eventCount: hasAttributed ? 2 : 1,
+      tokens: { ...legacy.tokens, input: hasAttributed ? 110 : 100, output: hasAttributed ? 4 : 2, total: tokens } },
+    breakdowns: { agent: hasAttributed ? [legacy, agent] : [legacy] },
+  };
+  const query = normalizeUsageQuery({ ...shownQuery, agents: [], metric: 'tokens' });
+  const slice = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, value, status: 'available' }] },
+    bundledUsageModelPriceCatalog).results[0]!;
+  const screen = await mount(false, undefined, true, query, 'available', value, slice);
+  const headline = screen.findByTestId('recap.headline')?.children.join('');
+  expect(headline).toContain(String(tokens));
+  expect(headline).not.toContain(t('usage.board.page.agentNotReported'));
+  await screen.pressByTestIdAsync('recap.play');
+  const facts = () => String(screen.findByTestId('usage-recap-story-facts')?.props.accessibilityLabel);
+  expect(facts()).toContain(String(tokens));
+  expect(facts()).not.toContain(t('usage.board.page.agentNotReported'));
+  for (const id of ['streak', 'model', 'rhythm']) {
+    await screen.pressByTestIdAsync('usage-recap-story-forward');
+    expect(screen.findByTestId(`usage-recap-story-slide-${id}`)).toBeTruthy();
+  }
+  await screen.pressByTestIdAsync('usage-recap-story-forward');
+  if (hasAttributed) {
+    expect(screen.findByTestId('usage-recap-story-slide-agentMix')).toBeTruthy();
+    expect(facts()).toContain(t('usage.board.recap.story.agents', { count: 1 }));
+    expect(facts()).toContain('Codex');
+    expect(facts()).not.toContain(t('usage.board.page.agentNotReported'));
+  } else {
+    expect(screen.findByTestId('usage-recap-story-slide-agentMix')).toBeFalsy();
+  }
+});
+
 it('plays a compact aggregate Recap from the shown slice without a Usage read', async () => {
   const query = normalizeUsageQuery({ ...shownQuery, session: null, includeCoach: true, includeSessionEvidence: true,
     includeWorkEvidence: false, deferUnconvertedTranscripts: true });
@@ -293,13 +328,13 @@ describe('Recap table/text controls through the admitted export Action', () => {
       props: expect.objectContaining({ query: shownQuery }) }));
   });
   // Seen live 12-25: a Recap showing 30 days opened a card of the last 90.
-  it('opens Share on the period the Recap shows', async () => {
+  it.each(['today', '7days', '30days'] as const)('opens Share on the displayed %s period', async relative => {
     const opened = vi.spyOn(Modal, 'show').mockReturnValue('recap-composer');
-    const month = normalizeUsageQuery({ period: { relative: '30days' } });
-    const screen = await mount(false, undefined, true, month, 'available', accounting, { key: getUsageQueryKey(month),
-      requestedQuery: month, shownQuery: month, accounting, pending: false, sources: [{ source: 'accounting', status: 'available' }] });
+    const query = normalizeUsageQuery({ period: { relative } });
+    const screen = await mount(false, undefined, true, query, 'available', accounting, { key: getUsageQueryKey(query),
+      requestedQuery: query, shownQuery: query, accounting, pending: false, sources: [{ source: 'accounting', status: 'available' }] });
     await screen.pressByTestIdAsync('recap.share');
-    expect(opened).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({ initialPeriod: '30days' }) }));
+    expect(opened).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({ query, initialPeriod: relative }) }));
   });
   it('keeps the admitted single-session autopsy visible when summary accounting is unavailable', async () => {
     const screen = await mount(false, undefined, false);

@@ -1,6 +1,7 @@
 // Load the Account fixture before modules that depend on its platform boundaries.
 import { accountChangeWake, changesResponse, domainHttp, jsonResponse, prepareAccountChangeWakeSchedulingHarness } from './accountChangeCatchUpTestFixture';
 import { describe, expect, it } from 'vitest';
+import { DISCUSSION_HTTP_PATHS_V1, DiscussionExactMessagesRequestV1Schema } from '@happier-dev/protocol/discussions/api';
 import { act } from 'react-test-renderer';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
@@ -17,8 +18,23 @@ describe('sync AccountChange catch-up projection · Discussions', () => {
         const discussionId = 'discussion-arrival';
         let head = 1;
         const reads: string[] = [];
-        domainHttp.mockImplementation(async ({ url }) => {
+        const messageRows = () => Array.from({ length: head }, (_, index) => {
+            const { messageRef: _ref, content, ...row } = message(index + 1, null, discussionId);
+            return { ...row, content: { t: 'plain' as const, v: content } };
+        });
+        domainHttp.mockImplementation(async ({ url, init }) => {
             const request = new URL(url);
+            if (request.pathname === DISCUSSION_HTTP_PATHS_V1.exactMessages) {
+                const exact = DiscussionExactMessagesRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                const { title, encryptionMode, keyReadiness, dataEncryptionKey } = summary(discussionId, null, head);
+                return jsonResponse({ discussions: [{
+                    discussionId,
+                    titleContent: { t: 'plain', v: { v: 1, title } },
+                    keyContext: { encryptionMode, keyReadiness, dataEncryptionKey },
+                    messages: messageRows().filter(row => exact.messages.some(ref =>
+                        ref.discussionId === discussionId && ref.messageId === row.id)),
+                }] });
+            }
             if (!request.pathname.startsWith(`/v1/discussions/${discussionId}`)) return Response.json({}, { status: 404 });
             reads.push(request.pathname + request.search);
             if (!request.pathname.endsWith('/messages')) {
@@ -26,9 +42,7 @@ describe('sync AccountChange catch-up projection · Discussions', () => {
                 return jsonResponse({ discussion: { ...row, titleContent: { t: 'plain', v: { v: 1, title } } } });
             }
             const after = Number(request.searchParams.get('afterSeq') ?? 0);
-            return jsonResponse({ messages: Array.from({ length: head }, (_, index) => message(index + 1, null, discussionId))
-                .filter(row => row.seq > after).map(({ messageRef: _ref, content, ...row }) => ({ ...row,
-                    content: { t: 'plain', v: content } })), hasMoreOlder: false, messageSeq: head });
+            return jsonResponse({ messages: messageRows().filter(row => row.seq > after), hasMoreOlder: false, messageSeq: head });
         });
         const repository = getDiscussionRepository({ scope, address: { serverId: scope.serverId },
             client: createDiscussionClient({ scope, availability: 'available' }) });

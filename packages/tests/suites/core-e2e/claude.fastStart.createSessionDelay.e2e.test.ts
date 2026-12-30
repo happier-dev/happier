@@ -1,18 +1,33 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createTestAuth } from '../../src/testkit/auth';
-import { fetchSessionsV2 } from '../../src/testkit/sessions';
+import { currentSessionContentHeaders, fetchMessagesSince, fetchSessionV2, fetchSessionsV2 } from '../../src/testkit/sessions';
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { spawnLoggedProcess, type SpawnedProcess } from '../../src/testkit/process/spawnProcess';
-import { fakeClaudeFixturePath, waitForFakeClaudeInvocation } from '../../src/testkit/fakeClaude';
+import {
+  createIsolatedFakeClaudeControlShim,
+  fakeClaudeEchoResponseText,
+  fakeClaudeFixturePath,
+  waitForFakeClaudeInvocation,
+} from '../../src/testkit/fakeClaude';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { writeTestManifestForServer } from '../../src/testkit/manifestForServer';
-import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
+import { readDaemonDiagnostics, startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
+import { startHttpRequestRecordingProxy } from '../../src/testkit/httpRequestRecordingProxy';
+import { startInterruptibleTcpProxy } from '../../src/testkit/network/interruptibleTcpProxy';
+import { fetchJson } from '../../src/testkit/http';
+import { sendUserMessage } from '../../src/testkit/sessionUserMessage';
+import { waitFor, waitForApi } from '../../src/testkit/timing';
+import {
+  openSessionForRead,
+  openSessionMessageContent,
+} from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
 
 const run = createRunDirs({ runLabel: 'core' });
 
@@ -112,4 +127,246 @@ describe('core e2e: foreground Claude attachment', () => {
     const result = await fetchSessionsV2(server.baseUrl, auth.token, { limit: 2 });
     expect(result.sessions).toHaveLength(1);
   }, 240_000);
+
+  it.each([
+    { mode: 'e2ee', recovery: 'lost-receipt' },
+    { mode: 'plain', recovery: 'second-outage' },
+    { mode: 'e2ee', recovery: 'end' },
+    { mode: 'e2ee', recovery: 'first-start-online' },
+    { mode: 'e2ee', recovery: 'acp' },
+  ] as const)('starts a Session from the terminal ($mode, $recovery)', async ({ mode, recovery }) => {
+    const testDir = run.testDir(`claude-offline-before-first-connection-${mode}-${recovery}`);
+    const workspaceDir = join(testDir, 'workspace');
+    const cliHome = join(testDir, 'cli-home');
+    await mkdir(workspaceDir);
+    await mkdir(cliHome);
+    const acp = recovery === 'acp';
+    const gemini = join(testDir, 'gemini');
+    if (acp) {
+      const fixture = fileURLToPath(new URL('../../fixtures/acp-stub-provider/acp-stub-provider.mjs', import.meta.url));
+      await writeFile(gemini, [
+        '#!/bin/sh',
+        'if [ "$1" = "--help" ]; then echo "  --acp  Start the ACP service"; exit 0; fi',
+        'if [ "$1" = "--version" ]; then echo "0.33.0"; exit 0; fi',
+        `exec "${process.execPath}" "${fixture}" --session-commands "${join(testDir, 'acp.jsonl')}" 10 5`,
+        '',
+      ].join('\n'), { mode: 0o700 });
+    }
+    const agent = await createIsolatedFakeClaudeControlShim({
+      testDir: join(testDir, 'agent'),
+      captureEnvironmentKeys: [],
+      logFullStdin: false,
+      scenario: 'terminal-resume',
+      keepLaunchConfigDir: true,
+    });
+    server = await startServerLight({
+      testDir,
+      dbProvider: 'sqlite',
+      ...(mode === 'plain' ? { extraEnv: {
+        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+        HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
+        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
+      } } : {}),
+    });
+    const home = server.baseUrl;
+    const isSessionCreate = (request: { method: string; path: string }) =>
+      request.method === 'POST' && request.path === '/v1/sessions';
+    let interrupt: (() => void) | undefined;
+    let lostReceipt = false;
+    const recorder = await startHttpRequestRecordingProxy({
+      targetBaseUrl: home,
+      captureRequestBody: isSessionCreate,
+      beforeForwardResponse(request) {
+        if (recovery === 'lost-receipt' && !lostReceipt && isSessionCreate(request)
+          && request.statusCode !== null && request.statusCode >= 200 && request.statusCode < 300) {
+          lostReceipt = true;
+          interrupt?.();
+        }
+      },
+    });
+    onTestFinished(() => recorder.stop());
+    const proxy = await startInterruptibleTcpProxy(recorder.baseUrl);
+    onTestFinished(() => proxy.close());
+    interrupt = () => {
+      proxy.interrupt();
+      proxy.resume();
+    };
+    const account = mode === 'plain'
+      ? { auth: await createTestAuth(home, { allowPlain: true }), mode: 'tokenOnly' as const }
+      : { auth: await createTestAuth(home), mode: 'legacy' as const };
+    const { auth } = account;
+    await seedCliAuthForTestAccount({ cliHome, serverUrl: proxy.baseUrl, ...account });
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CI: '1',
+      HAPPIER_VARIANT: 'dev',
+      HAPPIER_HOME_DIR: cliHome,
+      HAPPIER_SERVER_URL: proxy.baseUrl,
+      HAPPIER_WEBAPP_URL: proxy.baseUrl,
+      HAPPIER_CLAUDE_PATH: agent.executablePath,
+      CLAUDE_CONFIG_DIR: agent.configDir,
+      ...(acp ? { HAPPIER_GEMINI_PATH: gemini, GEMINI_CLI_HOME: join(testDir, 'gemini-home'),
+        GEMINI_API_KEY: 'test-acp-agent-key' } : {}),
+      HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
+      HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
+    };
+    const cli = await resolveCliTestLaunchSpec(
+      { testDir, env },
+      { snapshotDir: join(testDir, 'cli-dist'), preferSourceEntrypoint: true },
+    );
+    onTestFinished(() => cli.cleanup?.());
+    const firstStartOnline = recovery === 'first-start-online';
+    daemon = await startTestDaemon({
+      testDir, happyHomeDir: cliHome, env, cliLaunchSpec: cli,
+      requireMachineControlReady: !firstStartOnline,
+    });
+    if (!firstStartOnline) proxy.interrupt();
+    const { spawn } = await import('@homebridge/node-pty-prebuilt-multiarch');
+    const terminal = spawn(cli.command, [...cli.args, acp ? 'gemini' : 'claude', ...(firstStartOnline ? [] : ['--auth', 'native'])], {
+      cwd: workspaceDir,
+      name: 'xterm-256color',
+      cols: 110,
+      rows: 35,
+      env: Object.fromEntries(Object.entries({ ...env, ...cli.env }).filter((entry): entry is [string, string] => entry[1] !== undefined)),
+    });
+    let screen = '';
+    let exitCode: number | undefined;
+    terminal.onData(chunk => { screen += chunk; });
+    terminal.onExit(event => { exitCode = event.exitCode; });
+    onTestFinished(() => { if (exitCode === undefined) terminal.kill(); });
+    const terminalReady = acp ? 'Logs only: this terminal cannot send prompts.' : 'Try "refactor <filepath>"';
+    await waitFor(() => exitCode !== undefined || screen.includes(terminalReady), {
+      timeoutMs: 90_000,
+      context: 'the first native terminal prompt opens',
+    });
+    if (exitCode !== undefined) {
+      const diagnostics = await readDaemonDiagnostics(daemon);
+      throw new Error(`The terminal exited before local input (exit ${exitCode}): ${screen}
+${diagnostics.internal ?? diagnostics.stderr ?? ''}`);
+    }
+    const first = `offline one ${randomUUID()}`;
+    const second = `offline two ${randomUUID()}`;
+    for (const prompt of acp ? [] : [first, second]) {
+      terminal.write(`${prompt}\r`);
+      await waitFor(() => screen.includes(fakeClaudeEchoResponseText(prompt)), {
+        timeoutMs: 30_000,
+        context: 'stand-in Agent replies while Home is unreachable',
+      });
+    }
+    if (firstStartOnline) {
+      expect(screen).not.toContain('Connect to your Home once before starting a Session offline.');
+      expect(screen).not.toContain('Your Home is away');
+      await waitFor(async () => (await fetchSessionsV2(home, auth.token, { limit: 2 })).sessions.length === 1,
+        { timeoutMs: 30_000, context: 'one Session was published on a cold online daemon' });
+      return;
+    }
+    expect((await fetchSessionsV2(home, auth.token)).sessions).toHaveLength(0);
+
+    if (recovery === 'end') {
+      terminal.write('\x03');
+      await waitFor(() => exitCode !== undefined, { timeoutMs: 30_000, context: 'the terminal closes before birth' });
+      expect(screen.match(/Session ended before its Home confirmed the start/g)).toHaveLength(1);
+      const journals = await readdir(join(cliHome, 'servers'), { recursive: true });
+      expect(journals.some(path => path.includes('session-mutations') && path.endsWith('.json'))).toBe(true);
+      const upgraded = () => recorder.entries().filter(request => request.upgraded && request.upgradedResponseWireBytes > 0).length;
+      const before = upgraded();
+      proxy.resume();
+      await waitFor(() => upgraded() > before, { timeoutMs: 60_000, context: 'the daemon returns after the terminal ends' });
+      expect((await fetchSessionsV2(home, auth.token, { limit: 2 })).sessions).toHaveLength(0);
+      expect(recorder.entries().filter(isSessionCreate)).toHaveLength(0);
+      return;
+    }
+    proxy.resume();
+    let sessionId: string | undefined;
+    await waitForApi(async () => {
+      const { sessions } = await fetchSessionsV2(home, auth.token, { limit: 2 });
+      if (sessions.length !== 1) return false;
+      sessionId = sessions[0].id;
+      return true;
+    }, { timeoutMs: 60_000, context: 'the first connection creates one Session' });
+    if (!sessionId) throw new Error('Expected the Home Session ID');
+    if (recovery === 'second-outage') {
+      const firstReturn = recorder.entries().filter(request => request.upgraded && request.upgradedResponseWireBytes > 0).length;
+      proxy.interrupt();
+      const outage = `during second outage ${randomUUID()}`;
+      terminal.write(`${outage}\r`);
+      await waitFor(() => screen.includes(fakeClaudeEchoResponseText(outage)), {
+        timeoutMs: 30_000, context: 'the same Agent continues during a second outage',
+      });
+      proxy.resume();
+      await waitFor(() => recorder.entries().filter(request => request.upgraded && request.upgradedResponseWireBytes > 0).length > firstReturn, {
+        timeoutMs: 60_000, context: 'the daemon reconnects after the second outage',
+      });
+    }
+
+    const credentials = {
+      token: auth.token,
+      encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret: auth.accountSigningSeed },
+    };
+    const transcript = async (id: string) => {
+      const { crypto } = await openSessionForRead({
+        rawSession: await fetchSessionV2(home, auth.token, id),
+        accountEncryptionMode: mode,
+        credentials,
+      });
+      if (!crypto) throw new Error('Expected the Session transcript to be readable');
+      return (await fetchMessagesSince({ baseUrl: home, token: auth.token, sessionId: id, afterSeq: 0 }))
+        .map(row => JSON.stringify(openSessionMessageContent({ ...crypto, content: row.content })) ?? '');
+    };
+    if (acp) {
+      await sendUserMessage({
+        fixture: { serverBaseUrl: home, auth, accountSecret: auth.accountSigningSeed },
+        sessionId,
+        text: 'Send a reply after reconnect',
+      });
+      await waitForApi(async () => (await transcript(sessionId!)).some(row => row.includes('ACP_STUB_COMMAND_DONE')), {
+        timeoutMs: 60_000,
+        context: 'the already admitted ACP Session answers after Home returns',
+      });
+      expect((await fetchSessionsV2(home, auth.token, { limit: 2 })).sessions.map(row => row.id)).toEqual([sessionId]);
+      expect(exitCode).toBeUndefined();
+      return;
+    }
+    const firstReply = fakeClaudeEchoResponseText(first);
+    const secondReply = fakeClaudeEchoResponseText(second);
+    await waitForApi(async () => (await transcript(sessionId!)).some(row => row.includes(secondReply)), {
+      timeoutMs: 60_000,
+      context: 'the pre-birth transcript arrives',
+    });
+    const third = `from App ${randomUUID()}`;
+    const thirdReply = fakeClaudeEchoResponseText(third);
+    if (mode === 'plain') {
+      const queued = await fetchJson(`${home}/v2/sessions/${sessionId}/pending`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json', ...currentSessionContentHeaders },
+        body: JSON.stringify({
+          localId: randomUUID(), messageRole: 'user',
+          content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: third } } },
+          requestedAction: { v: 1, kind: 'send_now' },
+        }),
+      });
+      expect(queued.status).toBe(200);
+    } else {
+      await sendUserMessage({
+        fixture: { serverBaseUrl: home, auth, accountSecret: auth.accountSigningSeed },
+        sessionId,
+        text: third,
+      });
+    }
+    await waitForApi(async () => (await transcript(sessionId!)).some(row => row.includes(thirdReply)), {
+      timeoutMs: 60_000,
+      context: 'the App prompt reaches the already-running Agent',
+    });
+    const replies = [firstReply, secondReply, thirdReply];
+    expect((await transcript(sessionId)).flatMap(row => replies.filter(reply => row.includes(reply)))).toEqual(replies);
+    expect((await fetchSessionsV2(home, auth.token, { limit: 2 })).sessions.map(row => row.id)).toEqual([sessionId]);
+    if (recovery === 'lost-receipt') {
+      expect(lostReceipt).toBe(true);
+      const creates = recorder.entries().filter(isSessionCreate);
+      expect(creates.length).toBeGreaterThanOrEqual(2);
+      expect(creates.every(request => request.body !== null && request.body.complete && !request.body.truncated)).toBe(true);
+      expect(new Set(creates.map(request => request.body?.text)).size).toBe(1);
+    }
+    expect(exitCode).toBeUndefined();
+  }, 360_000);
 });

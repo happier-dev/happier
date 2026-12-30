@@ -25,6 +25,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         sharing: ({ item }: { item: string }) => `S’està compartint ${item}…`,
         hidden: ({ item }: { item: string }) => `${item} està amagat a la teva pàgina pública.`,
         shared: ({ item }: { item: string }) => `${item} es comparteix a la teva pàgina pública.`,
+        enabledWithoutContent: ({ item }: { item: string }) => `S’ha activat l’opció de compartir ${item}. Afegeix contingut a Detalls i aplica els canvis perquè es mostri.`,
         failedHide: ({ item }: { item: string }) => `No s’ha pogut amagar ${item}. La teva pàgina pública no ha canviat.`,
         failedShare: ({ item }: { item: string }) => `No s’ha pogut compartir ${item}. La teva pàgina pública no ha canviat.`,
         uncertain: ({ item }: { item: string }) => `No és segur que s’hagi desat el canvi de ${item}. Comprova la pàgina abans de tornar-ho a provar.`,
@@ -79,7 +80,6 @@ export const publicIdentity: PublicIdentityTranslations = {
       removeRepository: ({ name }: { name: string }) => `Treu ${name}`,
       addRepository: "Afegeix un repositori",
       repositoryPlaceholder: "propietari/repositori o la seva adreça",
-      repositoryPrivate: "Aquest repositori no és públic, així que no pot ser a la teva pàgina.",
       add: "Afegeix",
       pageTitle: "La teva pàgina",
       periodDescription: "Totes les xifres, el calendari, les insígnies i la targeta cobreixen els mateixos dies.",
@@ -230,12 +230,12 @@ export const publicIdentity: PublicIdentityTranslations = {
       loadFailedBody: 'No ha canviat res. Torna-ho a provar d’aquí a un moment.',
       retry: 'Torna-ho a provar',
       actionFailed: 'No s’ha completat. No ha canviat res.',
-      actionUncertain: 'El servei no ha respost. La teva pàgina de sota és el que mostra ara.',
+      actionUncertain: 'No s’ha pogut confirmar el canvi. Comprova el teu perfil abans de tornar-ho a provar.',
       reasons: {
         feature_disabled: 'Els perfils públics estan desactivats en aquest servei.',
         username_required: 'Tria primer un nom d’usuari.',
         report_contact_unconfigured:
-          'Aquest servei encara no ha definit un contacte per a denúncies, així que no es poden publicar pàgines. Consulta-ho amb el seu operador.',
+          'Aquest servei encara no ha definit un contacte per a denúncies, així que no es poden publicar pàgines. Un propietari el pot afegir a Configuració del Home: cerca «report».',
         public_ingress_unconfigured:
           'Aquest servei encara no ha definit una adreça pública, així que no es poden publicar pàgines. Consulta-ho amb el seu operador.',
         not_published: 'La teva pàgina no està publicada.',
@@ -250,7 +250,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         invalid_snapshot: 'No s’ha pogut preparar el teu ús per compartir-lo. Torna-ho a provar.',
         usage_query_result_invalid: 'El teu ús ha arribat incomplet. Torna-ho a provar.',
         project_visibility_unavailable:
-          'No s’ha pogut confirmar que un projecte és públic. Es queda fora de la teva pàgina.',
+          'No s’ha pogut confirmar que un projecte és públic. Ho comprova una de les teves màquines: connecta’n una amb la sessió iniciada al servei Git del projecte (per exemple, GitHub) i torna-ho a provar, o desactiva Projectes a Dades públiques.',
         preparation_unavailable: 'Aquest dispositiu no pot preparar la teva pàgina ara mateix.',
       },
     },

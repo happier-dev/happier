@@ -137,11 +137,7 @@ function createScmBackendRuntimeServices(
         }));
     };
     return { readEnvironment: sessionProcessEnvironment, runCommand, runCommandStreaming: runCommand,
-        get runGitPatchId() {
-            return currentWorkspaceSource().kind === 'local'
-                ? (input: BackendCommandRunInput) => runCommand({ ...input, command: 'git' }, ['patch-id', '--stable'])
-                : undefined;
-        },
+        runGitPatchId: (input) => runCommand({ ...input, command: 'git' }, ['patch-id', '--verbatim']),
         get projectFilesSource() {
             const project = scmRpcOperationContextStorage.getStore()?.managedProject;
             if (!project) return readHostedSessionScope()?.projectFilesSource;
@@ -494,9 +490,9 @@ export function createRegisteredScmBackendAdapter(input: Readonly<{
         async blameFile(operationInput) {
             return useHandler(runtimeServices, hostingProviderRuntimeServices, input.registration.handlers.read?.blameFile, operationInput);
         },
-        async fileAtRevision({ context, request }) {
+        async fileAtRevision(operationInput) {
             if (!input.registration.handlers.read?.fileAtRevision) return { success: false, errorCode: 'unsupported' };
-            return useHandler(runtimeServices, hostingProviderRuntimeServices, input.registration.handlers.read.fileAtRevision, { context, request });
+            return useHandler(runtimeServices, hostingProviderRuntimeServices, input.registration.handlers.read.fileAtRevision, operationInput);
         },
         async diffCommit({ context, request }) {
             return useHandler(runtimeServices, hostingProviderRuntimeServices, input.registration.handlers.read?.diffCommit, { context, request });

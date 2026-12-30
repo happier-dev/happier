@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { describe, expect, it } from 'vitest';
-import { act, renderHook } from '@/dev/testkit';
+import { act, renderHook, renderScreen } from '@/dev/testkit';
 import type { BrowserEditableTargetV1 } from '@happier-dev/protocol';
 import type { TextInput } from 'react-native';
 
@@ -38,7 +38,7 @@ describe('browser viewer geometry and soft keyboard', () => {
             blur: () => { nativeFocused = false; keyboard.sentinelProps.onBlur?.({} as Parameters<NonNullable<typeof keyboard.sentinelProps.onBlur>>[0]); },
             setNativeProps: () => {},
         };
-        Object.assign(keyboard.inputRef, { current: focusTarget as unknown as TextInput });
+        keyboard.inputRef(focusTarget as unknown as TextInput);
         const executor = createDefaultActionExecutor();
         const caller = { serverId: server.id, surface: 'agent' as const, authority: 'account_automation' as const };
         async function inventory() {
@@ -71,9 +71,9 @@ describe('browser viewer geometry and soft keyboard', () => {
         const hook = await renderHook(({ enabled }) => useBrowserSoftKeyboard({ enabled, target: null, manual: true,
             sendText: text => calls.push(text), sendKey: key => calls.push(key) }), { initialProps: { enabled: false } });
         try {
-            Object.assign(hook.getCurrent().inputRef, { current: {
+            hook.getCurrent().inputRef({
                 focus: () => calls.push('focus'), blur: () => calls.push('blur'), setNativeProps: () => {},
-            } as unknown as TextInput });
+            } as unknown as TextInput);
             await hook.rerender({ enabled: true });
             expect(hook.getCurrent().available).toBe(true);
             expect(calls).not.toContain('focus');
@@ -100,7 +100,7 @@ describe('browser viewer geometry and soft keyboard', () => {
         } finally { await hook.unmount(); }
     });
 
-    it('relays committed Unicode text and deletion while withholding IME candidates and disabled input', async () => {
+    it('relays Unicode text and deletion while withholding disabled input', async () => {
         const sent: Array<{ text: string } | { key: string }> = [];
         const target: BrowserEditableTargetV1 = { editable: true, inputMode: 'text', secret: true, multiline: false };
         const hook = await renderHook(({ enabled }) => useBrowserSoftKeyboard({ enabled, target,
@@ -111,23 +111,44 @@ describe('browser viewer geometry and soft keyboard', () => {
             act(() => {
                 keyboard.sentinelProps.onChangeText?.('\u200bHello 👩🏽‍💻');
                 keyboard.sentinelProps.onChangeText?.('');
-                keyboard.beginComposition();
-                keyboard.sentinelProps.onChangeText?.('\u200bに');
-                keyboard.sentinelProps.onChangeText?.('\u200b日本');
             });
             expect(sent).toEqual([{ text: 'Hello 👩🏽‍💻' }, { key: 'Backspace' }]);
-            act(() => {
-                keyboard.endComposition();
-                // Browsers deliver the committed input event after compositionend.
-                keyboard.sentinelProps.onChangeText?.('\u200b日本');
-            });
-            expect(sent).toHaveLength(3);
-            expect(sent.at(-1)).toEqual({ text: '日本' });
             await hook.rerender({ enabled: false });
             act(() => hook.getCurrent().sentinelProps.onChangeText?.('\u200bignored'));
-            expect(sent).toHaveLength(3);
+            expect(sent).toHaveLength(2);
             expect(hook.getCurrent().available).toBe(false);
         } finally { await hook.unmount(); }
+    });
+
+    it('withholds web IME candidates and sends the committed value once through the input ref', async () => {
+        const sent: string[] = [];
+        const host = Object.assign(new EventTarget(), { value: '\u200b', focus() {}, blur() {} });
+        const composition = (type: string, data = '') => host.dispatchEvent(Object.assign(new Event(type), { data }));
+        function Sentinel() {
+            const keyboard = useBrowserSoftKeyboard({ enabled: true, manual: true, target: null,
+                sendText: text => sent.push(text), sendKey: key => sent.push(key) });
+            return React.createElement('input', { ref: (element: HTMLInputElement | null) => keyboard.inputRef(element as unknown as TextInput | null),
+                ...keyboard.sentinelProps, 'data-testid': 'ime-sentinel' });
+        }
+        const screen = await renderScreen(<Sentinel />, { createNodeMock: () => host });
+        try {
+            const input = screen.root.findByType('input');
+            const change = (value: string) => input.props.onChangeText(value);
+            await act(async () => {
+                composition('compositionstart');
+                change('\u200bに');
+            });
+            expect(sent).toEqual([]);
+            await act(async () => {
+                composition('compositionend', '日本');
+                change('\u200b日本');
+                composition('compositionstart');
+                change('\u200b候補');
+                composition('compositionend');
+            });
+            expect(sent).toEqual(['日本']);
+            expect(host.value).toBe('\u200b');
+        } finally { await screen.unmount(); }
     });
 
     it('resets a React Native Web host (a DOM input without native props) back to the sentinel', async () => {
@@ -138,7 +159,7 @@ describe('browser viewer geometry and soft keyboard', () => {
         try {
             // The web host is the DOM input itself: focus/blur and a value, no setNativeProps.
             const host = { value: '', focus: () => {}, blur: () => {} };
-            Object.assign(hook.getCurrent().inputRef, { current: host as unknown as TextInput });
+            hook.getCurrent().inputRef(host as unknown as TextInput);
             await hook.rerender({ enabled: true });
             act(() => { hook.getCurrent().sentinelProps.onChangeText?.('\u200ba'); });
             expect(sent).toEqual(['a']);
@@ -153,9 +174,9 @@ describe('browser viewer geometry and soft keyboard', () => {
             sendText: () => {}, sendKey: () => {} }), { initialProps: { enabled: false, target } });
         try {
             // Native TextInput is the system boundary; keyboard behavior remains real.
-            Object.assign(hook.getCurrent().inputRef, { current: {
+            hook.getCurrent().inputRef({
                 focus: () => { calls.push('focus'); }, blur: () => { calls.push('blur'); }, setNativeProps: () => {},
-            } as unknown as TextInput });
+            } as unknown as TextInput);
             await hook.rerender({ enabled: true, target });
             calls.length = 0;
             for (let i = 0; i < 10; i++) await hook.rerender({ enabled: true, target: { ...target } });

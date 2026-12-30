@@ -1,4 +1,5 @@
 import type { ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import type { TeamCredentialProviderApplicationV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import type { DaemonProviderModelProjectionRowV1 } from '@happier-dev/protocol/rpc/providers';
 import { isProviderSourceModelCatalogConfidenceUsable } from '@happier-dev/protocol/rpc/providers';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
@@ -30,14 +31,16 @@ export function createProviderSourceCatalogRevision(input: Readonly<{
 }
 
 /** Source membership precedes any Agent compatibility or recipient selection. */
-export type ProviderSourceModelCatalog = Readonly<{
-  application: ProviderBrokerSourceApplicationBindingV1;
+export type ProviderSourceModelCatalog<
+  Application extends ProviderBrokerSourceApplicationBindingV1 | TeamCredentialProviderApplicationV1 = ProviderBrokerSourceApplicationBindingV1,
+> = Readonly<{
+  application: Application;
   sourceRevision: string;
   borrowedEndpointUrl?: string;
   sourceMember?: Extract<TeamCredentialSourceMemberV1, { kind: 'connected_account' }>;
   rows: readonly (Omit<DaemonProviderModelProjectionRowV1, 'ref' | 'application' | 'nativeSource' | 'descriptor'> & Readonly<{
     descriptor: ProviderModelDescriptorV1;
-    application: ProviderBrokerSourceApplicationBindingV1;
+    application: Application;
   }>)[];
 }>;
 

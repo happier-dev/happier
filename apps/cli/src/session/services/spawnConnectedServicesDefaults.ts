@@ -7,20 +7,21 @@ import { resolveTeamResourceConnectedServiceSelectionV1, type TeamCredentialProv
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings, resolveAgentConnectedAccountPurposeDefaults } from '@happier-dev/protocol/account/settings/connected-services';
 import type { ActionExecutorDeps, AgentConnectedAccountPurposeDefault, QualifiedConnectedAccountPurposeV1, ConnectedServiceBindingSelectionV1, ConnectedServiceBindingSelectionV2, ConnectedServiceBindingsV2, ProviderBrokerApplicationBindingV1, TeamCredentialResourceCatalogEntryV1, TeamResourceConnectedServiceSelectionV2 } from '@happier-dev/protocol';
-import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { readTeamCredentialProviderModelSelection, SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import type { SessionTeamCredentialBindingIntentListV1, SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams';
 
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { runWithAccountEncryptionCurrentnessAttempt } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
-import { readConnectedAccountCatalogUnavailableReason, refreshConnectedAccountCatalogForAdmission } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
+import { readActiveConnectedAccountCatalogForStart, readConnectedAccountCatalogUnavailableReason, refreshConnectedAccountCatalogForAdmission } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { readAccountIdFromToken, sameAccountSignIn } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import { readDeclaredCatalogConnectedAccountServiceIds, resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
-import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
+import { readCurrentContributionRegistry, readCurrentLaunchPurposeContributions } from '@/agent/catalog/snapshot';
 import type { AgentSpawnPurposeContributions } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { withoutNamedConnectedAccountAlternatives } from '@happier-dev/protocol/connect/connected-account-purposes';
@@ -180,18 +181,21 @@ export class ConnectedServicesDefaultUnavailableError extends Error {
   }
 }
 
+function requireReadyPurposeCatalog(catalog: ConnectedAccountCatalogSnapshotV1) {
+  if (catalog.status !== 'ready' || catalog.record.key !== 'purposes') {
+    throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable', 'purpose_binding',
+      catalog.status === 'unavailable' ? catalog.reason : undefined);
+  }
+  return catalog;
+}
+
 /** Admit the authoritative purpose row for any Session or Run launch. */
 export async function requireSessionSpawnConnectedServicesPurposeCatalog(params: Readonly<{
   credentials: StoredCredentials;
   operationContext: SavedSecretOperationContextV1;
   signal?: AbortSignal;
 }>) {
-  const catalog = await refreshConnectedAccountCatalogForAdmission({ ...params, key: 'purposes' });
-  if (catalog.status !== 'ready' || catalog.record.key !== 'purposes') {
-    throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable', 'purpose_binding',
-      catalog.status === 'unavailable' ? catalog.reason : undefined);
-  }
-  return catalog;
+  return requireReadyPurposeCatalog(await refreshConnectedAccountCatalogForAdmission({ ...params, key: 'purposes' }));
 }
 
 type SessionSpawnConnectedServicesDefaultAccount = Readonly<{
@@ -268,6 +272,7 @@ type SessionSpawnConnectedServicesDefaultTarget = Readonly<{
   contributions?: AgentSpawnPurposeContributions;
   catalogEntry?: AgentCatalogEntry | null;
   explicitBindings?: ConnectedServiceBindingsV2;
+  defaultServiceIds?: ReadonlySet<string>;
   teamCredentialModel?: TeamCredentialProviderModelSelectionV1 | null;
   onConnectedServicesDefaultWarning?: (warning: ConnectedServicesDefaultUnavailableDetailsV1) => void;
   resolveTeamCredentialResourceCatalog?: ResolveSpawnConnectedServicesTeamResourceCatalog;
@@ -300,12 +305,14 @@ async function applyAdmittedSpawnConnectedServicesDefaults(
   }
   return await materializeSessionSpawnConnectedServicesDefaults({
     agentId: target.agentId,
+    contributions: target.contributions,
     catalogEntry: target.catalogEntry,
     purposeDefaults: withoutNamedConnectedAccountAlternatives(purposeDefaults, entry => {
       const named = target.explicitBindings?.bindingsByServiceId[buildQualifiedPluginContributionKey(entry.service)];
       return named !== undefined && named.source !== 'native';
     }).filter(entry =>
       !target.optionalAgentPurposeKeys?.has(qualifiedPurposeKey(entry.purpose))
+      && (target.defaultServiceIds?.has(buildQualifiedPluginContributionKey(entry.service)) ?? true)
       && !Object.hasOwn(target.explicitBindings?.bindingsByServiceId ?? {}, buildQualifiedPluginContributionKey(entry.service))),
     explicitBindings: target.explicitBindings,
     ...(target.resolveTeamCredentialResourceCatalog ? { resolveTeamCredentialResourceCatalog: target.resolveTeamCredentialResourceCatalog } : {}),
@@ -355,6 +362,31 @@ export async function resolveSessionSpawnConnectedServicesDefaultsPayload(
     params.onConnectedServicesDefaultWarning?.(warning);
     return await applyAdmittedSpawnConnectedServicesDefaults(target, undefined, params.signal);
   });
+}
+
+/** Apply saved defaults to a launch from the active CLI Account. */
+export async function resolveActiveSessionSpawnConnectedServicesDefaultsPayload(params: Readonly<{
+  agentId: string;
+  credentials: StoredCredentials;
+  modelSelection?: SessionModelSelection;
+  signal?: AbortSignal;
+}>) {
+  const agentId = params.agentId.trim();
+  const contributions = readCurrentLaunchPurposeContributions(agentId);
+  const target = prepareDefaultingTarget({
+    agentId,
+    contributions,
+    catalogEntry: contributions.catalogEntriesById[agentId] ?? null,
+    teamCredentialModel: readTeamCredentialProviderModelSelection({ modelSelection: params.modelSelection }),
+  });
+  if (!target) return null;
+  const purposeCatalog = requireReadyPurposeCatalog(await readActiveConnectedAccountCatalogForStart({
+    credentials: params.credentials, key: 'purposes', signal: params.signal,
+  }));
+  return await applyAdmittedSpawnConnectedServicesDefaults({
+    ...target,
+    resolveTeamCredentialResourceCatalog: createCredentialsSpawnConnectedServicesTeamResourceCatalogResolver(params.credentials),
+  }, purposeCatalog, params.signal);
 }
 
 /** Compare alternate launch targets against one current Account Settings and purpose read. */
@@ -407,6 +439,7 @@ export function readAgentPurposeDefaults(params: Readonly<{
 /** Materialize already resolved purposes through the same Team readiness and slot owners. */
 export async function materializeSessionSpawnConnectedServicesDefaults(params: Readonly<{
   agentId: string;
+  contributions?: AgentSpawnPurposeContributions;
   catalogEntry?: AgentCatalogEntry | null;
   purposeDefaults: readonly AgentConnectedAccountPurposeDefault[];
   explicitBindings?: ConnectedServiceBindingsV2;
@@ -431,7 +464,7 @@ export async function materializeSessionSpawnConnectedServicesDefaults(params: R
   }
   const disposition = resolveSpawnConnectedServicesDefaultDisposition({
     agentId: params.agentId, accountSettings: {}, purposeDefaults: params.purposeDefaults,
-    catalogEntry: params.catalogEntry,
+    contributions: params.contributions, catalogEntry: params.catalogEntry,
     explicitBindings: params.explicitBindings,
     ...(teamCredentialResourceCatalog ? { teamCredentialResourceCatalog } : {}),
   });
@@ -469,7 +502,7 @@ function normalizeBindingForSpawn(
  */
 function resolveCurrentTeamResourceDefault(params: Readonly<{
   serviceId: string | readonly string[];
-  teamId: string;
+  teamId: string | null;
   selection: TeamResourceConnectedServiceSelectionV2;
   catalog: Pick<SpawnConnectedServicesTeamResourceCatalog, 'resources'> | undefined;
 }>): Readonly<{
@@ -495,7 +528,7 @@ function resolveCurrentTeamResourceDefault(params: Readonly<{
  */
 export type PurposeTeamResourceSelectionForSession = Readonly<{
   purpose: QualifiedConnectedAccountPurposeV1;
-  teamId: string;
+  teamId: string | null;
   selection: TeamResourceConnectedServiceSelectionV2;
   services: readonly Readonly<{ pluginId: string; localId: string }>[];
 }>;
@@ -576,7 +609,7 @@ export async function resolveTeamConnectedAccountGroupMemberForSession(input: Re
 }
 
 export async function resolvePurposeTeamCredentialBindingIntentsFromHome(params: Readonly<{
-  teamResourceSelections: readonly PurposeTeamResourceSelectionForSession[];
+  teamResourceSelections: readonly (PurposeTeamResourceSelectionForSession & { teamId: string })[];
   resolveTeamCredentialResourceCatalog: ResolveSpawnConnectedServicesTeamResourceCatalog | undefined;
   signal?: AbortSignal;
 }>): Promise<SessionTeamCredentialBindingIntentListV1> {

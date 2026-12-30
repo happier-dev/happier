@@ -73,6 +73,7 @@ export function buildCollapsedExtraControlActions(params: Readonly<{
                     ? {}
                     : { accessibilityLabel: chip.collapsedContentPopover.accessibilityLabel }),
                 icon: chip.collapsedContentPopover.icon?.(params.tint) ?? null,
+                openOnHover: chip.collapsedContentPopover.openOnHover,
                 ...(disabled ? { disabled: true } : { opensPicker: true }),
                 onPress: () => {
                     if (isDisabled()) return;

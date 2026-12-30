@@ -102,6 +102,39 @@ index 8f55121..a669192 100644
  
    // A zero-length selection range can cause the caret position to change on iOS,
    // and we have already updated the caret position, so we can safely ignore caret changing in this place.
+diff --git a/React/Fabric/Mounting/ComponentViews/View/RCTViewComponentView.mm b/React/Fabric/Mounting/ComponentViews/View/RCTViewComponentView.mm
+index fa7ec86..2133951 100644
+--- a/React/Fabric/Mounting/ComponentViews/View/RCTViewComponentView.mm
++++ b/React/Fabric/Mounting/ComponentViews/View/RCTViewComponentView.mm
+@@ -778,6 +778,12 @@ static BOOL RCTLayerTransformCollapsesAxis(CALayer *layer)
+   _filterLayer = nil;
+   [self clearExistingBackgroundImageLayers];
+ 
++  // HAPPIER PATCH(recycled-container-child-order): drop the clipping container of the previous owner, as React
++  // Native main does. Fabric mounts a view's children before it applies that view's props, so a container that
++  // was kept would receive the next owner's children.
++  _useCustomContainerView = NO;
++  [self currentContainerView];
++
+   _propKeysManagedByAnimated_DO_NOT_USE_THIS_IS_BROKEN = nil;
+   _eventEmitter.reset();
+   _isJSResponder = NO;
+@@ -1035,8 +1041,13 @@ static RCTBorderStyle RCTBorderStyleFromOutlineStyle(OutlineStyle outlineStyle)
+     effectiveContentView = _containerView;
+   } else {
+     if (_containerView) {
+-      for (UIView *subview in _containerView.subviews) {
+-        [effectiveContentView addSubview:subview];
++      // HAPPIER PATCH(recycled-container-child-order): put the children back below the layers this view draws
++      // itself (background, border, outline), as React Native main does. `insertSubview:atIndex:` counts
++      // sublayers, so children appended after those layers would shift every later mount, and the next unmount
++      // throws "Attempt to unmount a view which has a different index".
++      NSArray<UIView *> *subviews = _containerView.subviews;
++      for (NSUInteger index = 0; index < subviews.count; index++) {
++        [effectiveContentView insertSubview:subviews[index] atIndex:index];
+       }
+       effectiveContentView.clipsToBounds = _containerView.clipsToBounds;
+       effectiveContentView.layer.mask = _containerView.layer.mask;
 diff --git a/ReactAndroid/src/main/java/com/facebook/react/animated/NativeAnimatedModule.kt b/ReactAndroid/src/main/java/com/facebook/react/animated/NativeAnimatedModule.kt
 index 67474ab..86fa091 100644
 --- a/ReactAndroid/src/main/java/com/facebook/react/animated/NativeAnimatedModule.kt

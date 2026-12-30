@@ -1,9 +1,10 @@
+import { confirmAccountKeyRemoval } from '@/components/account/confirmAccountKeyDiscard';
+import { describeRemovedAccountKey, readRemovedAccountKey } from '@/components/account/removedAccountKey';
 import { homeAccountCredentialScope, TokenStorage } from '@/auth/storage/tokenStorage';
 import type { AuthCredentialLifecycleResult } from '@/auth/context/AuthContext';
 import { guardAccountEncryptionFirstKeyCredentialMutation } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
 import {
     getServerProfileById,
-    listServerProfiles,
     removeServerProfile,
     resolveHomeCarrierDescriptor,
     resolveServerProfileScopeId,
@@ -11,10 +12,8 @@ import {
 } from '@/sync/domains/server/serverProfiles';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { removeRunnerCreatorCustodyForAccount } from '@/sync/domains/ephemeralRunner/runnerCreatorDraftRemoval';
-import { resolveRetainedHomeAddresses } from '@/sync/domains/server/homeAddressSelection';
-import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
-import { forgetUnusedHomeClientCertificate } from '@/sync/runtime/homeClientCertificates/runtime';
-import { forgetSavedHomeCertificateSelection } from '@/hooks/home/useHomeClientCertificate';
+import { readSavedHomeClientCertificateBindingId } from '@/sync/runtime/homeClientCertificates/runtime';
+import { resolveSavedHomeCertificateOrigins, retireUnusedSavedHomeCertificates } from '@/sync/ops/home/retireUnusedSavedHomeCertificates';
 import { forgetStoredAccounts, storedHomeIds } from '@/sync/domains/state/forgetStoredAccounts';
 import { forgetLastSignInMethod } from '@/sync/domains/state/onboardingUiState';
 import { offerStoredAccountsRemovalAgain } from '@/components/settings/account/offerStoredAccountsRemovalAgain';
@@ -22,7 +21,6 @@ import { loadExpoPushTokensToUnregister } from '@/sync/domains/state/pushTokenRe
 import { unregisterPushTokenForHomeBestEffort } from '@/sync/engine/account/syncAccount';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
-import { Modal } from '@/modal';
 import { t } from '@/text';
 
 import { disconnectThisComputerBeforeForgettingHome } from './disconnectThisComputerFromHome';
@@ -30,12 +28,18 @@ import { disconnectThisComputerBeforeForgettingHome } from './disconnectThisComp
 /** `kept`: the Home was not forgotten because the person kept it while this computer may still serve it (R15 c). */
 export type ServerProfileRemovalResult = AuthCredentialLifecycleResult | Readonly<{ kind: 'kept' }>;
 
-export function confirmForgetServerProfile(profile: ServerProfile): Promise<boolean> {
-    return Modal.confirm(
-        t('server.removeServer'),
-        t('server.removeServerConfirm', { name: resolveHomeDisplayLabel(profile, profile.id) }),
-        { confirmText: t('common.remove'), destructive: true },
-    );
+export async function confirmForgetServerProfile(profile: ServerProfile): Promise<boolean> {
+    const credentials = await TokenStorage.getCredentialsForServerUrl(profile.serverUrl, {
+        serverId: resolveServerProfileScopeId(profile),
+    });
+    const keyLoss = describeRemovedAccountKey(readRemovedAccountKey([credentials]));
+    const message = t('server.removeServerConfirm', { name: resolveHomeDisplayLabel(profile, profile.id) });
+    return confirmAccountKeyRemoval({
+        credentials,
+        title: t('server.removeServer'),
+        message: keyLoss ? `${message}\n\n${keyLoss}` : message,
+        options: { confirmText: t('common.remove'), destructive: true },
+    });
 }
 
 type ServerProfileRemovalInput = Readonly<{
@@ -114,6 +118,8 @@ async function removeStoppedServerProfile(
     homeIds: readonly string[],
 ): Promise<ServerProfileRemovalResult> {
 
+    const origins = resolveSavedHomeCertificateOrigins(profile, serverUrl);
+    let bindingIds: (string | null)[] | undefined;
     const pushCleanupTargets: Array<Parameters<typeof unregisterPushTokenForHomeBestEffort>[0]> = [];
     if (serverUrl) {
         const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId: profileScopeId });
@@ -130,6 +136,7 @@ async function removeStoppedServerProfile(
                 });
             }
         }
+        if (pushCleanupTargets.length > 0) bindingIds = await Promise.all(origins.map(readSavedHomeClientCertificateBindingId));
         const removed =
             await TokenStorage.removeCredentialsForServerUrl(
                 serverUrl,
@@ -157,20 +164,16 @@ async function removeStoppedServerProfile(
         return false;
     });
     forgetLastSignInMethod();
-    const addresses = profile ? resolveRetainedHomeAddresses(profile) : [serverUrl];
-    const origins = new Set(addresses.map(address => resolveHomeClientCertificateOrigin(address)).filter(origin => origin !== null));
-    if (origins.size > 0) {
-        const remainingOrigins = new Set(listServerProfiles().flatMap(remaining =>
-            resolveRetainedHomeAddresses(remaining).map(address => resolveHomeClientCertificateOrigin(address))));
-        await Promise.all([...origins].filter(origin => !remainingOrigins.has(origin)).map(origin => {
-            forgetSavedHomeCertificateSelection(origin);
-            return forgetUnusedHomeClientCertificate(origin);
-        }));
+    if (pushCleanupTargets.length > 0) {
+        // Push unregister can still need the forgotten Home's certificate. Recheck references
+        // after those requests settle because a Home may have been saved again in the meantime.
+        fireAndForget(
+            Promise.allSettled(pushCleanupTargets.map(unregisterPushTokenForHomeBestEffort)).then(() => retireUnusedSavedHomeCertificates(origins, bindingIds)),
+            { tag: 'removeServerProfileUiAction.unregisterPushToken' },
+        );
+    } else {
+        await retireUnusedSavedHomeCertificates(origins);
     }
-    fireAndForget(Promise.allSettled(
-        pushCleanupTargets.map(async (target) =>
-            await unregisterPushTokenForHomeBestEffort(target)),
-    ), { tag: 'removeServerProfileUiAction.unregisterPushToken' });
     if (!removed) fireAndForget(offerStoredAccountsRemovalAgain({ homeIds }), { tag: 'removeServerProfileUiAction.removeStoredAgain' });
     return { kind: 'completed' };
 }

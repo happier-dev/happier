@@ -35,6 +35,7 @@ export type PageHeaderMenuAction = Readonly<{
     loading?: boolean;
     /** A policy the menu toggles ("Link new sessions automatically"): shows its current state as a check. */
     checked?: boolean;
+    keepMenuOpen?: boolean;
     /** `altKey`: the row was chosen with Alt / Option held (desktop), for rows whose alternate does more. */
     onSelect: (intent?: PageHeaderMenuIntent) => void | Promise<void>;
     /** The row's title while Alt / Option is held on desktop ("Copy absolute path"): the alternate is visible, not hidden. */
@@ -71,6 +72,8 @@ export const PageHeaderMenu = React.memo(function PageHeaderMenu(props: Readonly
     openRequested?: boolean;
     /** Observes the menu lifetime, for operations that demand resources only while it is open. */
     onOpenChange?: (open: boolean) => void;
+    /** A phone page whose operations are its one control: a button with these words opens the menu instead of the ⋯. */
+    triggerLabel?: string;
     /** The gap to the neighbouring header action, when one sits beside it: their finger frames split it. */
     interactiveTargetGapPx?: number;
 }>) {
@@ -103,6 +106,7 @@ export const PageHeaderMenu = React.memo(function PageHeaderMenu(props: Readonly
             ? { rightElement: <ActivitySpinner size="small" color={theme.colors.text.secondary} /> }
             : {}),
         ...(action.opensChooser ? { opensMore: true } : {}),
+        ...(action.keepMenuOpen ? { keepMenuOpen: true } : {}),
         ...(action.children && action.children.length > 0
             ? { submenu: { items: action.children.map((child) => toItem(child)), showCategoryTitles: false } }
             : {}),
@@ -120,7 +124,6 @@ export const PageHeaderMenu = React.memo(function PageHeaderMenu(props: Readonly
             header={content ? <View style={stylesheet.menuContent}>{content}</View> : undefined}
             emptyLabel={content ? null : undefined}
             onSelect={(id, selection) => {
-                setOpen(false);
                 return props.actions.flatMap((action) => [action, ...(action.children ?? [])])
                     .find((action) => action.id === id)?.onSelect({ ...(altHeld ? { altKey: true } : {}), ...(selection ? { anchor: selection.anchor } : {}) });
             }}
@@ -134,7 +137,10 @@ export const PageHeaderMenu = React.memo(function PageHeaderMenu(props: Readonly
             // Grouped operations read as groups: a hairline between categories, never a heading.
             separateCategories={new Set(props.actions.map((action) => action.category)).size > 1}
             popoverPortalWebTarget="body"
-            trigger={({ toggle }) => (
+            trigger={({ toggle }) => props.triggerLabel !== undefined ? (
+                <RoundButton testID={props.triggerTestID ?? (props.testID ? `${props.testID}.trigger` : undefined)} display="secondary" title={props.triggerLabel}
+                    expanded={open} onPress={toggle} />
+            ) : (
                 <IconButton
                     testID={props.triggerTestID ?? (props.testID ? `${props.testID}.trigger` : undefined)}
                     onPress={toggle}
@@ -240,10 +246,9 @@ export const PageHeaderStateSwitch = React.memo(function PageHeaderStateSwitch(p
 
 const stylesheet = StyleSheet.create((theme) => ({
     countActionLabel: {
-        // Two ems accommodate an em dash and short tabular counts in the shared action sizes.
-        // Larger counts can still grow rather than clipping the exact value.
-        minWidth: HAPPIER_TYPE_SCALE.label.fontSize * 2,
-        textAlign: 'center',
+        // One em holds the em dash and a digit, so the usual count takes the dash's place without moving the row.
+        // It starts at its icon, and a larger count grows.
+        minWidth: HAPPIER_TYPE_SCALE.label.fontSize,
         color: theme.colors.text.secondary,
         fontVariant: ['tabular-nums'],
     },

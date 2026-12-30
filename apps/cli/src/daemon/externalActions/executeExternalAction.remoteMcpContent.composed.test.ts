@@ -65,6 +65,7 @@ import { executeExternalAction } from './executeExternalAction';
 import { projectInstalledAccountEncryption } from './installedAccountEncryption';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -252,7 +253,7 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
       const selectedExecutor = signedFolderAction ? keylessPatExecutor : patExecutor;
       const result = await runWithServerHttpBaseUrl(address, () => executeExternalAction({
         ...request, currentMachineId: machineId, currentAccountId: authenticatedOwnAccountId, currentInstallationId: installationId,
-        readInstalledAccountKeys: async () => mode === 'e2ee' ? installed : undefined,
+        receivingCustody: { ...testAccountActionCustody, readInstalledAccountKeys: async () => mode === 'e2ee' ? installed : undefined },
         machineAdmission: SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: request.principal.accountId,
           custodianAccountId: accountId, machineId, installationId, role: 'manage', encryptionMode: mode }),
         currentServerId: serverIdentityId, currentServerHttpBaseUrl: address,
@@ -266,7 +267,7 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
           return own && { ...own, serverIdentityId, resolveAuthenticatedOwnAccountId: async () => authenticatedOwnAccountId };
         },
         resolveTarget: async () => ({ kind: 'machine', machineId }),
-        executor: selectedExecutor, resolvePatExecutor: () => selectedExecutor,
+        executor: selectedExecutor,
       }));
       if (request.actionId === folderActionId && signedFolderAction && request.executionAuthorization) {
         const authorization = request.executionAuthorization;

@@ -1,7 +1,7 @@
 import * as React from 'react';
 
-import { useWorkflowsAvailability } from '@/components/workflows/gating/workflowsAvailability';
-import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
+import { useWorkflowsDestinationAccess } from '@/components/workflows/gating/workflowsDestinationAccess';
+import { useWorkflowRunWindow, type WorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { storage, useStorage } from '@/sync/domains/state/storageStore';
 import { useInboxSourceReadsAdmitted } from './useInboxArtifactSource';
@@ -22,14 +22,18 @@ import type { WorkflowRunListWindowId } from '@/sync/store/domains/workflowRuns'
 export type WorkflowAttentionSource = Readonly<{
     /** Home qualification of the window's rows, supplied by its canonical reader. */
     serverId: string | null;
-    /** Workflows are offered on this Home; when false the source is empty and never read. */
+    /** The Home provides this attention window. */
     available: boolean;
+    /** A switched-off Home only surfaces work that a person can still answer. */
+    holdsOnly?: boolean;
     phase: 'idle' | 'loading' | 'loaded' | 'failed';
     /** The attention window's membership for the current Account, in server order. */
     runIds: readonly string[];
     /** Those of `runIds` that only report an unseen failure: an update to read, nothing to answer. */
     failureNewsRunIds?: readonly string[];
     refreshFailed: boolean;
+    /** Why the last read failed, in the window reader's own words. */
+    failure?: WorkflowRunWindow['failure'];
     /** Epoch ms of the last successful read, for "Showing what was known at …". */
     knownAt: number | null;
     hasMore: boolean;
@@ -57,15 +61,25 @@ export const EMPTY_WORKFLOW_ATTENTION_SOURCE: WorkflowAttentionSource = Object.f
     loadMore: NOOP,
 });
 
-function useAttentionSource(windowId: WorkflowRunListWindowId, available: boolean, projection?: 'membership', demanded = true): WorkflowAttentionSource {
+function useAttentionSource(windowId: WorkflowRunListWindowId, available: boolean, options: Readonly<{
+    projection?: 'membership'; demanded: boolean; holdsOnly?: boolean;
+}>): WorkflowAttentionSource {
+    const { projection, demanded, holdsOnly = false } = options;
     const window = useWorkflowRunWindow(windowId, { enabled: available, demanded, projection });
     const phase = !available ? 'idle' : window.knownAt !== null ? 'loaded' : window.status;
-    return React.useMemo(() => available ? {
-        serverId: window.serverId, available, phase, runIds: window.runIds, failureNewsRunIds: window.failureNewsRunIds,
-        refreshFailed: window.status === 'failed', knownAt: window.knownAt,
-        hasMore: window.hasMore, loadingMore: window.loadingMore, loadMoreFailed: window.loadMoreFailed,
-        retry: window.retry, loadMore: window.loadMore,
-    } : EMPTY_WORKFLOW_ATTENTION_SOURCE, [available, phase, window.serverId, window.runIds, window.failureNewsRunIds, window.status, window.knownAt,
+    return React.useMemo(() => {
+        if (!available) return EMPTY_WORKFLOW_ATTENTION_SOURCE;
+        const failureNewsRunIds = window.failureNewsRunIds;
+        const failureNews = holdsOnly && failureNewsRunIds?.length ? new Set(failureNewsRunIds) : null;
+        return {
+            serverId: window.serverId, available, holdsOnly, phase,
+            runIds: failureNews ? window.runIds.filter(id => !failureNews.has(id)) : window.runIds,
+            failureNewsRunIds: holdsOnly ? undefined : failureNewsRunIds,
+            refreshFailed: window.status === 'failed', failure: window.failure, knownAt: window.knownAt,
+            hasMore: window.hasMore, loadingMore: window.loadingMore, loadMoreFailed: window.loadMoreFailed,
+            retry: window.retry, loadMore: window.loadMore,
+        };
+    }, [available, holdsOnly, phase, window.serverId, window.runIds, window.failureNewsRunIds, window.status, window.failure, window.knownAt,
         window.hasMore, window.loadingMore, window.loadMoreFailed, window.retry, window.loadMore]);
 }
 
@@ -140,11 +154,13 @@ function useWorkflowAttentionWithoutOccurrences(window: WorkflowAttentionSource,
 
 /** Mounted once by the app shell's Inbox summary owner. */
 export function WorkflowAttentionSourceProvider(props: Readonly<{ children: React.ReactNode }>) {
-    const workflows = useWorkflowsAvailability();
+    const access = useWorkflowsDestinationAccess();
+    const enabled = access.kind === 'workflows';
+    const holdsOnly = access.kind === 'serverDisabled';
     // The rail badge is waiting for neither window at launch; an open Inbox or a presented summary demands them.
     const readsAdmitted = useInboxSourceReadsAdmitted();
-    const workflowWindow = useAttentionSource('attention', workflows.available, 'membership', readsAdmitted);
-    const automation = useAttentionSource('automationAttention', workflows.available, undefined, readsAdmitted);
+    const workflowWindow = useAttentionSource('attention', enabled || holdsOnly, { projection: 'membership', demanded: readsAdmitted, holdsOnly });
+    const automation = useAttentionSource('automationAttention', enabled, { demanded: readsAdmitted });
     const occurrenceRunIds = React.useMemo(() => automation.runIds.length > 0 && automation.serverId && workflowWindow.serverId
         && areServerProfileIdentifiersEquivalent(automation.serverId, workflowWindow.serverId)
         ? new Set(automation.runIds) : EMPTY_OCCURRENCES, [automation.runIds, automation.serverId, workflowWindow.serverId]);
@@ -174,7 +190,7 @@ export function useWorkflowAttentionSource(): WorkflowAttentionSource {
 /** An open Inbox needs private rows; demand promotes the shell's same canonical window. */
 export function useFullWorkflowAttentionSource(active: boolean) {
     const source = useWorkflowAttentionSource();
-    const full = useAttentionSource('attention', source.available, undefined, active);
+    const full = useAttentionSource('attention', source.available, { demanded: active, holdsOnly: source.holdsOnly });
     return useWorkflowAttentionWithoutOccurrences(active ? full : source, useInboxWorkflowOccurrenceRunIds());
 }
 

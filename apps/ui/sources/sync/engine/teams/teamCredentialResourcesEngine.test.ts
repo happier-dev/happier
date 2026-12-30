@@ -29,6 +29,7 @@ const {
     resetTeamsSnapshotsForTests,
 } = await import('@/sync/store/teams/teamsSnapshots');
 const {
+    loadMoreTeamCredentialResources,
     observeTeamCredentialResourceCatalog,
     observeTeamCredentialResource,
     observeTeamCredentialResources,
@@ -94,6 +95,38 @@ afterEach(async () => {
 });
 
 describe('Team credential resource observations', () => {
+    it('keeps the loaded resource range and follows the new cursor sequence after a Home wake', async () => {
+        const first = credentialResource('first');
+        const second = credentialResource('second');
+        const updated = { ...second, displayName: teamCredentialDisplayNameFixture('Updated resource'), revision: 2 };
+        home.answer(scope.serverId, LIST, { select: input => ({
+            body: typeof input === 'object' && input !== null && 'cursor' in input
+                ? { resources: [second], nextCursor: 'old-third', viewer }
+                : { resources: [first], nextCursor: 'old-second', viewer },
+        }) });
+        const read = () => getTeamCredentialResourcesSnapshot(scope, address);
+        const release = observeTeamCredentialResources(scope, address);
+        try {
+            await waitForHomeGovernance(() => expect(read()?.nextCursor).toBe('old-second'));
+            await loadMoreTeamCredentialResources(scope, address);
+            expect(read()?.data).toEqual([first, second]);
+
+            home.answer(scope.serverId, LIST, { select: input => ({
+                body: typeof input === 'object' && input !== null && 'cursor' in input
+                    ? { resources: [updated], nextCursor: 'new-third', viewer }
+                    : { resources: [first], nextCursor: 'new-second', viewer },
+            }) });
+            publishHomeAccountChange(scope.serverId, [TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1]);
+            await waitForHomeGovernance(() => expect(read()?.nextCursor).toBe('new-third'));
+            expect(read()?.data).toEqual([first, updated]);
+            expect(home.requestsFor(LIST).map(({ input }) =>
+                typeof input === 'object' && input !== null && 'cursor' in input ? input.cursor : null,
+            )).toEqual([null, 'old-second', null, 'new-second']);
+        } finally {
+            release();
+        }
+    });
+
     it.each(['list', 'detail', 'catalog'] as const)('refreshes demanded credential %s when material changes on another client', async kind => {
         const resource = credentialResource('material-resource');
         const path = kind === 'list' ? LIST : kind === 'detail' ? GET : DISCOVER;

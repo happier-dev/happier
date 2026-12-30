@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
+import http from 'node:http';
+import https from 'node:https';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+
+import { renderSystemdServiceUnit } from '@happier-dev/cli-common/service';
 
 import { reloadConfiguration } from '@/configuration';
 import { writeCredentialsTokenOnlyForServerId } from '@/persistence';
@@ -187,6 +193,70 @@ describe('happier server --json', () => {
     } finally {
       output.restore();
       process.exitCode = prevExitCode;
+    }
+  });
+
+  it.skipIf(process.platform !== 'linux')('reports background service follow-up when the default Home changes', async () => {
+    const overrides = {
+      HOME: home,
+      HAPPIER_ACTIVE_SERVER_ID: undefined,
+      HAPPIER_SERVER_URL: undefined,
+      HAPPIER_LOCAL_SERVER_URL: undefined,
+      HAPPIER_PUBLIC_SERVER_URL: undefined,
+      HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
+      HAPPIER_DAEMON_SERVICE_CHANNEL: 'stable',
+      HAPPIER_DAEMON_SERVICE_PLATFORM: 'linux',
+      HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: home,
+      HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: home,
+      HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following',
+    };
+    const env = createEnvKeyScope(Object.keys(overrides));
+    const output = captureConsoleLogAndMuteStdout();
+    const previousExitCode = process.exitCode;
+    try {
+      env.patch(overrides);
+      reloadConfiguration();
+      const cloud = await addServerProfile({ name: 'Cloud', serverUrl: 'https://api.happier.dev', webappUrl: 'https://app.happier.dev', use: true });
+      expect(cloud.id).toBe('cloud');
+      const other = await addServerProfile({ name: 'Other', serverUrl: 'https://other.example.test', webappUrl: 'https://other.example.test', use: false });
+      reloadConfiguration();
+      const { resolveDaemonServiceCliRuntimeFromEnv, resolveDaemonServicePaths } = await import('@/daemon/service/cli');
+      const runtime = resolveDaemonServiceCliRuntimeFromEnv({ processEnv: process.env });
+      const { installedPath } = resolveDaemonServicePaths(runtime);
+      await mkdir(dirname(installedPath), { recursive: true });
+      await writeFile(installedPath, renderSystemdServiceUnit({
+        description: 'Happier daemon',
+        execStart: ['/usr/local/bin/happier', 'daemon', 'start-sync'],
+        env: {
+          HAPPIER_HOME_DIR: home,
+          HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: home,
+          HAPPIER_DAEMON_STARTUP_SOURCE: 'background-service',
+          HAPPIER_SERVER_URL: runtime.serverUrl,
+          HAPPIER_PUBLIC_SERVER_URL: runtime.publicServerUrl,
+          HAPPIER_ACTIVE_SERVER_ID: cloud.id,
+          HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
+          HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following',
+        },
+        wantedBy: 'default.target',
+      }));
+      const run = async (...args: string[]) => {
+        output.logs.length = 0;
+        await handleServerCommand([...args, '--json', '--yes']);
+        return JSON.parse(output.logs.join('\n').trim());
+      };
+
+      expect(await run('use', other.id)).toMatchObject({ data: { backgroundService: { commands: [expect.any(String)] } } });
+      expect((await run('use', other.id)).data).not.toHaveProperty('backgroundService');
+      expect(await run('remove', other.id)).toMatchObject({ data: { active: { id: cloud.id }, backgroundService: { commands: [expect.any(String)] } } });
+      const added = await run('add', '--name', 'Added', '--server-url', 'https://added.example.test', '--use');
+      expect(added).toMatchObject({ data: { used: true, backgroundService: { commands: [expect.any(String)] } } });
+      const inactive = await addServerProfile({ name: 'Inactive', serverUrl: 'https://inactive.example.test', webappUrl: 'https://inactive.example.test', use: false });
+      expect((await run('remove', inactive.id)).data).not.toHaveProperty('backgroundService');
+    } finally {
+      output.restore();
+      env.restore();
+      reloadConfiguration();
+      process.exitCode = previousExitCode;
     }
   });
 
@@ -390,6 +460,42 @@ describe('happier server --json', () => {
         await new Promise<void>((resolve, reject) => server!.close((e) => (e ? reject(e) : resolve())));
       }
       process.exitCode = prevExitCode;
+    }
+  });
+
+  it('reports an interrupted response body in server test JSON', async () => {
+    const output = captureConsoleLogAndMuteStdout();
+    const previousExitCode = process.exitCode;
+    const fixture = createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json', 'content-length': 100 });
+      response.write('{"status":', () => response.destroy());
+    });
+    const transport = vi.spyOn(https, 'request').mockImplementation((options, callback) => {
+      const address = fixture.address();
+      if (!address || typeof address === 'string') throw new Error('Expected a TCP fixture');
+      const onResponse: unknown = callback;
+      if (typeof onResponse !== 'function' || typeof options !== 'object') throw new Error('Expected HTTP request options');
+      // Use a real Node HTTP response stream for the HTTPS request boundary.
+      const path = 'path' in options && typeof options.path === 'string' ? options.path : undefined;
+      return http.request({ hostname: '127.0.0.1', port: address.port, path }, response => onResponse(response));
+    });
+    try {
+      await new Promise<void>((resolve) => fixture.listen(0, '127.0.0.1', resolve));
+      const url = 'https://relay.example.test';
+      await addServerProfile({ name: 'Local', serverUrl: url, webappUrl: url, use: true });
+
+      await handleServerCommand(['test', '--json']);
+
+      expect(JSON.parse(output.logs.join('\n').trim())).toMatchObject({
+        kind: 'server_test',
+        data: { ok: false, status: null, url: `${url}/health` },
+      });
+      expect(process.exitCode).toBe(1);
+    } finally {
+      transport.mockRestore();
+      output.restore();
+      process.exitCode = previousExitCode;
+      await new Promise<void>((resolve, reject) => fixture.close(error => error ? reject(error) : resolve()));
     }
   });
 

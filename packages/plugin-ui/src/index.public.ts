@@ -14,3 +14,4 @@ export {
 export * from './surfaceEntry.js';
 export { THEME_SURFACE_REGISTRY, themeSurfaceDataSet, isThemeSurfaceAddress, getThemeSurfacePaintMap, getThemeSurfaceReference } from '@happier-dev/plugin-sdk/ui';
 export type { SurfaceId, SurfacePart, ThemeSurfaceState, SurfaceAddress, ThemeSurfacePaintSource, ThemeSurfacePaintRole, ThemeSurfacePaintDescriptor, ThemeSurfaceReference } from '@happier-dev/plugin-sdk/ui';
+export { usePresentationNoticeRetirement } from './components/usePresentationNoticeRetirement.js';

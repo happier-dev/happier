@@ -68,6 +68,22 @@ describe('private service export authoring availability', () => {
 });
 
 describe('private service export authoring', () => {
+  it.each(['stored', 'repository'] as const)('preserves a saved publication when another name has incompatible reach (%s)', kind => {
+    const base = privatePublicationDetail().content;
+    const initial = kind === 'stored' ? base : { ...base, definition: { kind, ref: 'main' } };
+    const first = { key: 'database', service: 'postgres', containerPort: 5432,
+      scheme: 'postgres', reach: { kind: 'happierNetwork' as const } };
+    const afterward = { ...initial, ownServer: { rollout: 'recreate' as const, autoRestorePreviousRelease: true,
+      serviceExports: buildPrivateServiceExportAuthoring(initial, first).patch.ownServer?.serviceExports } };
+    const second = { ...first, key: 'reporting', hostPort: 5432,
+      reach: { kind: 'privateNetwork' as const, privateNetwork: 'office', hostAddress: '100.81.1.12' } };
+    expect(() => buildPrivateServiceExportAuthoring(afterward, second)).toThrow(expect.objectContaining({ code: 'invalid_parameters' }));
+    expect(buildPrivateServiceExportAuthoring(afterward, { ...first, key: 'reporting' }).patch.ownServer?.serviceExports
+      ?.map(entry => entry.key)).toEqual(['database', 'reporting']);
+    expect(buildPrivateServiceExportAuthoring(afterward, { ...second, key: first.key }).patch.ownServer?.serviceExports
+      ?.map(entry => entry.exposure)).toEqual(['privateNetwork']);
+  });
+
   it('stops only the saved private publication and preserves other ports in the Environment update', () => {
     const base = privatePublicationDetail().content;
     if (base.definition.kind !== 'stored') throw new Error('Expected stored Compose');

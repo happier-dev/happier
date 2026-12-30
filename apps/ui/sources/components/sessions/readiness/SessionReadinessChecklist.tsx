@@ -17,7 +17,7 @@ import {
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
-import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { useHomeAccountDisplayName } from '@/components/account/useHomeAccountProfiles';
 import { useMachineDisplayNamesById, useSessionSelector } from '@/sync/store/hooks';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
@@ -110,22 +110,22 @@ export const SessionReadinessChecklist = React.memo(function SessionReadinessChe
     ? props.readiness.machine.machineId
     : null;
   const machineIds = React.useMemo(() => (machineId ? [machineId] : []), [machineId]);
-  const machineNames = useMachineDisplayNamesById(machineIds);
+  const machineNames = useMachineDisplayNamesById(machineIds, { serverId: props.scope.serverId });
   const checks = presentSessionReadinessChecklist(props.readiness, {
     machineName: machineId ? (machineNames[machineId] ?? null) : null,
   });
-  const owner = useSessionSelector(props.sessionId, props.scope.serverId, useShallow((session) => {
-    const profile = session?.ownerProfile;
-    const name = profile ? formatAccountDisplayName({
-      name: [profile.firstName, profile.lastName].filter(Boolean).join(' ') || null,
-      username: profile.username,
-    }) : null;
-    return { accountId: profile?.id ?? null, name, botName: session ? getSessionName(session, props.scope.serverId) : null };
-  }));
+  const owner = useSessionSelector(props.sessionId, props.scope.serverId, useShallow((session) => ({
+    accountId: session?.ownerAccountId ?? session?.owner ?? null,
+    botName: session ? getSessionName(session, props.scope.serverId) : null,
+  })));
   const openRepair = useOpenSessionReadinessRepair(props.scope);
   const { repair, guidance, cause } = props.presentation;
   // Someone else's Bot: name who can fix it, and offer to ask them in a Discussion about this Bot.
-  const ownerName = owner.accountId && owner.accountId !== props.scope.accountId ? owner.name : null;
+  const ownerName = useHomeAccountDisplayName(
+    props.scope.serverId,
+    guidance && owner.accountId !== props.scope.accountId ? owner.accountId : null,
+    props.scope.accountId,
+  );
   const fixLine = guidance && ownerName
     ? t('session.collaboration.readiness.ownerNamed', { name: ownerName })
     : guidance;

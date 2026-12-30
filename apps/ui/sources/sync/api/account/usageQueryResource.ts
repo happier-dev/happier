@@ -1,3 +1,6 @@
+import { createServerAccountReadContext } from './serverAccountReadContext';
+export { resolveServerAccountReadContext as resolveUiUsageQueryAccountContext } from './serverAccountReadContext';
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import { hasUsageSharedQuotaSessionScope, withoutUsageCoach } from '@happier-dev/protocol/usage/projectUsageQueryDelivery';
@@ -39,16 +42,14 @@ import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plu
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { subscribeHomeCredentialMutations } from '@/auth/storage/tokenStorage';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { captureServerCredentialAccountScopeLifetime, readBoundServerCredentials, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
-import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { getServerProfileById, areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
 import { getStorage } from '@/sync/domains/state/storage';
 import { machineInventoryPresentation } from '@/sync/store/machineInventoryPresentation';
 import type { Profile } from '@/sync/domains/profiles/profile';
-import { createServerFetchAtEndpoint, ServerFetchReadTimeoutError, type ServerFetch } from '@/sync/http/client';
-import { bindCurrentAccountEncryptionObservation, captureAccountEncryptionObservationForHome } from '@/sync/http/accountEncryptionObservationBinding';
-import { resolveServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
+import { ServerFetchReadTimeoutError, type ServerFetch } from '@/sync/http/client';
 import { subscribeHomeAccountChange, type HomeAccountChangeEvent } from '@/sync/runtime/orchestration/homeAccountChange';
 import { parseToken } from '@/utils/auth/parseToken';
 import { queryUsageAnalytics } from './apiUsage';
@@ -100,7 +101,7 @@ import type { ProviderAccountUsageRecordId } from '@happier-dev/protocol/connect
 import { createLazyJsonResourceContent, createUsageQueryResourceContent } from './usageQueryResourceEncoding';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { buildHttpConditionalCacheKey, readConditionalHttpCache, resolveHttpConditionalScope, writeConditionalHttpCache } from '@/sync/api/httpConditionalCache';
-import { createCapturedServerReadTransport, type CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
+import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 import { createTaskLimiter, runTasksWithLimit } from '@/sync/runtime/orchestration/runTasksWithLimit';
 import { loadSyncTuning } from '@/sync/runtime/syncTuning';
@@ -346,6 +347,15 @@ function withoutUsageSharedQuota(slice: UsageQueryResultSlice): UsageQueryResult
                 ...(aggregate.asOfMs === undefined ? {} : { asOfMs: aggregate.asOfMs }) }]
                 : [state]);
     return { ...owned, sources, pending: owned.pending || aggregate.status === 'pending' };
+}
+
+function readRetainedOwnedQuota(slice: UsageQueryResultSlice | undefined): UsageQuotaSourceSnapshot | undefined {
+    if (!slice) return undefined;
+    const owned = withoutUsageSharedQuota(slice);
+    const aggregate = owned.sources.find(state => state.source === 'quota');
+    if (!aggregate) return undefined;
+    const { source: _source, ...state } = aggregate;
+    return { ...state, value: owned.quota, sources: owned.sources.filter(state => state.source.startsWith('quota:')) };
 }
 
 function readRetainedSharedQuota(previous: UsageQueryBatchResult | undefined): ReadonlyMap<string, readonly UsageSharedQuotaRead[]> {
@@ -700,7 +710,9 @@ function readOpenedQuotaHistoryScope(context: UsageQueryAccountContext) {
     return scope?.sources.length && readQuotaFeatureDecision(context, scope.state.settings)?.state === 'enabled' ? scope : null;
 }
 
-async function readQualifiedQuotaHistoryScope(context: UsageQueryAccountContext, profileRead: Promise<Profile | null>, signal?: AbortSignal) {
+async function readQualifiedQuotaHistoryScope(context: UsageQueryAccountContext, profileRead: Promise<Profile | null>, signal?: AbortSignal):
+    Promise<Readonly<{ result: OpenedQuotaRead }> | Readonly<{ sources: readonly Readonly<{
+        source: NonNullable<ReturnType<typeof readOpenedQuotaScope>>['sources'][number]['source']; key: string | null }>[] }> | null> {
     const profile = await profileRead;
     if (!profile) return null;
     const quota = readUsageQuotaAccountProjection(profile.connectedAccountsV4);
@@ -712,7 +724,7 @@ async function readQualifiedQuotaHistoryScope(context: UsageQueryAccountContext,
     const snapshot = await getServerFeaturesSnapshot({ serverId: scope.serverId, signal });
     requireCurrent(context, signal);
     const decision = readQuotaFeatureDecision(context, settings, snapshot);
-    if (decision.state !== 'enabled') return { result: { status: decision.state === 'unknown' ? 'unknown' : 'unsupported' } as const };
+    if (decision?.state !== 'enabled') return { result: { status: !decision || decision.state === 'unknown' ? 'unknown' : 'unsupported' } };
     return { sources: quota.accounts.map(account => ({ source: { bindingKind: 'account' as const, ref: account.ref }, key: null })) };
 }
 
@@ -1364,7 +1376,7 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
             return { ids: sessionIds, inputs: extended };
         } finally {
             // A rejected capture already supplies the primary error.
-            await authority?.then(opened => opened.release(), () => undefined);
+            await authority?.then(releaseCompletedServerRequest, () => undefined);
         }
     };
     const discovered = new Map<string, SelectionInputs>();
@@ -1625,7 +1637,7 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
         const coverage = populationObserved
             ? projectSelectedUsageSessionCoverage(query, selectedIds.length, sessions, selected) : undefined;
         history?.coverage(selectedIdSet,
-            readTranscriptOnOpen ? 0 : [...selected.values()].filter(value => value
+            readTranscriptOnOpen && !saveHistory ? 0 : [...selected.values()].filter(value => value
                 && canReadUnconvertedSessionHistory(value, readUsageSessionInputAvailability(value.session) === 'ready')).length);
         return { query, asOfMs: Date.now(), sessions, detail, opened, ...coverage,
             ...(updateRequired ? { errorCode: 'update_required', updateRequired }
@@ -1920,7 +1932,7 @@ function createUsageWorkTargetReader(context: UsageQueryAccountContext, signal?:
                         authority, sessionIds: missing, includeTurns: false, ownerMetadataOnly: true, includeMetadataTupleMutationSnapshot: false,
                         signal, isCurrent: context.accountLifetime.isCurrent,
                     });
-                } finally { await authority.release(); }
+                } finally { await releaseCompletedServerRequest(authority); }
             })();
             for (const id of missing) {
                 const observedMetadataVersion = readObservedWorkMetadataVersion(scope, id);
@@ -1976,42 +1988,7 @@ function readRetainedActivityAfterRefusal(context: UsageQueryAccountContext, sli
 export function captureUiUsageQueryAccountContext(credentials: AuthCredentials): UsageQueryAccountContext | null {
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     if (!accountLifetime?.isCurrent() || parseToken(credentials.token) !== accountLifetime.scope.accountId) return null;
-    return createUsageQueryAccountContext(credentials, accountLifetime);
-}
-
-/** A cross-Home Session reader can only capture its row's already admitted Account. */
-export async function resolveUiUsageQueryAccountContext(scope: ServerAccountScope): Promise<UsageQueryAccountContext | null> {
-    const binding = await resolveServerCredentialAccountScope(scope.serverId);
-    if (binding.kind !== 'bound' || !areServerAccountScopesEqual(binding.scope, scope)) return null;
-    const credentials = readBoundServerCredentials(binding);
-    const lifetime = captureServerCredentialAccountScopeLifetime(binding);
-    return credentials && lifetime?.isCurrent() ? createUsageQueryAccountContext(credentials, lifetime) : null;
-}
-
-function createUsageQueryAccountContext(credentials: AuthCredentials, accountLifetime: ServerAccountScopeLifetime): UsageQueryAccountContext | null {
-    const profile = getServerProfileById(accountLifetime.scope.serverId);
-    if (!profile) return null;
-    const request: ServerFetch = async (path, init, options) => {
-        if (!accountLifetime.isCurrent()) throw Object.assign(new Error('Usage Account authority retired'), { code: 'stale_surface' });
-        const transport = await resolveServerScopedTransport({ profile, credentials });
-        try {
-            const response = await createServerFetchAtEndpoint({
-                endpointUrl: transport.canonicalServerUrl, runtimeOrigin: transport.runtimeOrigin,
-                serverId: accountLifetime.scope.serverId, credentials,
-                isCurrent: accountLifetime.isCurrent,
-                ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
-                ...(transport.certificateEndpoint ? { certificateEndpoint: transport.certificateEndpoint } : {}),
-            })(path, init, options);
-            if (!accountLifetime.isCurrent()) throw Object.assign(new Error('Usage Account authority retired'), { code: 'stale_surface' });
-            return response;
-        } finally { await transport.release(); }
-    };
-    return { credentials, accountLifetime,
-        request: bindCurrentAccountEncryptionObservation(request, () => captureAccountEncryptionObservationForHome({
-            serverId: accountLifetime.scope.serverId, endpointUrl: profile.canonicalServerUrl ?? profile.serverUrl,
-            credentials, isCurrent: accountLifetime.isCurrent,
-        }) ?? null),
-        readTransport: createCapturedServerReadTransport({ serverId: accountLifetime.scope.serverId, profile, credentials }) };
+    return createServerAccountReadContext(credentials, accountLifetime);
 }
 
 /** Capture Project membership from the current opened census for this accounting demand. */
@@ -2023,9 +2000,11 @@ function usageProjectScopeKeys(serverId: string, projectKeys: readonly string[])
 function resolveUsageAccountingDemand(query: UsageQuery, period: ReturnType<typeof resolveUsageQueryPeriod>,
     projectScopeKeys: ReturnType<typeof usageProjectScopeKeys>) {
     const includeContributions = usageQueryNeedsContributionRows(query);
-    const includeSessionIds = !includeContributions && (query.includeSessionEvidence || query.includeWorkEvidence);
-    const projection: UsageContributionProjection | undefined = includeContributions && !query.includeContributions
-        ? usageQueryNeedsCoachAccounting(query) ? 'evidence' : 'work' : undefined;
+    const coach = usageQueryNeedsCoachAccounting(query);
+    const work = query.includeWorkEvidence && query.workProjection !== 'summary';
+    const projection: UsageContributionProjection | undefined = includeContributions && !query.includeContributions && !(coach && work)
+        ? coach ? 'evidence' : 'work' : undefined;
+    const includeSessionIds = (!includeContributions || projection === 'evidence') && (query.includeSessionEvidence || query.includeWorkEvidence);
     const request = usageQueryToAnalyticsRequest({ ...query, period }, undefined, projectScopeKeys);
     return { request, includeContributions, includeSessionIds, projection };
 }
@@ -2079,8 +2058,11 @@ export async function readUiUsageQueryBatch(
         ? new Map<string, UsageCompactInputBatchCandidate>() : undefined;
     requireCurrent(context, signal);
     const { queries } = normalizeUsageQueryBatchInput(input);
+    const quotaQueries = queries.filter(query => query.includeQuota !== false);
+    const readsAllowance = quotaQueries.length > 0 && !readOptions?.retainAllowance;
+    const retainedProjection = readsAllowance ? readOptions?.retainedProjection : undefined;
     const readsAccounting = queries.some(query => query.includeAccounting);
-    const sync = readsAccounting && !readOptions?.retainedProjection ? (await import('@/sync/sync')).sync : undefined;
+    const sync = readsAccounting && !retainedProjection ? (await import('@/sync/sync')).sync : undefined;
     requireCurrent(context, signal);
     // The initial Changes cursor covers all earlier writes. Accounting anchors
     // its range after that cut; allowance and Coach reads don't wait for it.
@@ -2100,12 +2082,14 @@ export async function readUiUsageQueryBatch(
                 ...reads.map(read => [getUsageQueryKey(read.query), read.period] as const)]) };
     };
     let { accountingInstants, accountingNowMs, requests, periods } = readAccountingWindow();
-    const quotaQueries = queries.filter(query => query.includeQuota !== false);
     const quotaDemands = quotaQueries.map(query => ({ query, period: periods.get(getUsageQueryKey(query))! }));
     const sharedQuotaAllowed = isMountedUsageQuotaCaller(context.callerContext);
-    // Session pages on another Home read that Home's roster. On the focused Home, the Profile may still be opening.
-    const needsQualifiedProfile = sharedQuotaAllowed && quotaQueries.some(query => query.session?.length)
+    // Mounted quota on another Home reads that Home's roster. The focused Home uses its live Profile.
+    const qualifiedQuota = sharedQuotaAllowed && quotaQueries.length > 0
         && !areServerProfileIdentifiersEquivalent(getActiveServerSnapshot().serverId, context.accountLifetime.scope.serverId);
+    const needsQualifiedProfile = qualifiedQuota && readsAllowance;
+    const retainsQualifiedAllowance = qualifiedQuota && !readsAllowance;
+    const readsPools = quotaQueries.length > 0 && !retainsQualifiedAllowance;
     let qualifiedProfileRead: Promise<Profile | null> | undefined;
     const readQualifiedProfile = () => needsQualifiedProfile
         ? qualifiedProfileRead ??= import('@/sync/engine/account/syncAccount').then(async ({ readAccountProfileForAdmission }) => {
@@ -2148,8 +2132,7 @@ export async function readUiUsageQueryBatch(
         }
         return joined();
     };
-    if (readOptions?.retainedProjection) {
-        const retainedProjection = readOptions.retainedProjection;
+    if (readOptions && retainedProjection) {
         const ownedQuota = readOpenedQuota(context, quotaQueries, previous);
         let quota = joinOpenedSharedQuota(ownedQuota, quotaQueries, retainedSharedQuota, readsSharedQuota);
         let pools: readonly UsagePoolSourceSnapshot[] | undefined;
@@ -2257,7 +2240,7 @@ export async function readUiUsageQueryBatch(
         return sessionCurrentness ??= import('@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope')
             .then(({ createOperationAccountCurrentnessSource }) => {
                 const source = createOperationAccountCurrentnessSource({
-                    credentials: context.credentials, request: context.request,
+                    credentials: context.credentials, request: context.request, readTransport: context.readTransport,
                     serverId: context.accountLifetime.scope.serverId,
                 });
                 if (sessionCurrentnessClosed) source.dispose();
@@ -2272,10 +2255,22 @@ export async function readUiUsageQueryBatch(
         retained?: ReturnType<typeof readRetainedActivityAfterRefusal>; nowMs?: number }>> | undefined;
     let mcpCatalog: McpServerCatalogSnapshotV1 | undefined;
     let mcpCatalogRead: Promise<McpServerCatalogSnapshotV1> | undefined;
-    let ownedQuota: OpenedQuotaRead = quotaQueries.length ? readOpenedQuota(context, quotaQueries, previous) : { status: 'not_loaded' };
-    let quota = joinOpenedSharedQuota(ownedQuota, quotaQueries, retainedSharedQuota, readsSharedQuota);
-    let pools: readonly UsagePoolSourceSnapshot[] = quotaQueries.length ? readOpenedUsagePools(context, quotaQueries) : [];
     const priorSlices = new Map(previous?.results.map(slice => [slice.key, slice]));
+    let ownedQuota: OpenedQuotaRead = quotaQueries.length ? readOpenedQuota(context, quotaQueries, previous) : { status: 'not_loaded' };
+    // A background Home has no live Profile projection to seed the allowance.
+    // On an independent wake, the already admitted slice owns its Account facts.
+    if (retainsQualifiedAllowance) {
+        ownedQuota = { ...ownedQuota, quotaByQuery: new Map(quotaQueries.map(query => {
+            const key = getUsageQueryKey(query);
+            return [key, readRetainedOwnedQuota(priorSlices.get(key)) ?? ownedQuota];
+        })) };
+    }
+    let quota = joinOpenedSharedQuota(ownedQuota, quotaQueries, retainedSharedQuota, readsSharedQuota);
+    let pools: readonly UsagePoolSourceSnapshot[] = readsPools ? readOpenedUsagePools(context, quotaQueries)
+        : quotaQueries.flatMap(query => {
+            const value = priorSlices.get(getUsageQueryKey(query))?.pools;
+            return value === undefined ? [] : [{ query, value }];
+        });
     const coachQueries = evidenceQueries.filter(query => query.includeCoach !== false)
         .map(query => ({ query, key: getUsageQueryKey(query) }));
     const priorCoachPhases = new Map(coachQueries.flatMap(({ key }) => {
@@ -2428,13 +2423,23 @@ export async function readUiUsageQueryBatch(
         const accountingAdmissions: Promise<void>[] = [];
         const pending = requests.filter(query => !skippedAccounting.has(getUsageQueryKey(query)));
         const projectScopeKeys = usageProjectScopeKeys(context.accountLifetime.scope.serverId, pending.flatMap(query => query.projects));
-        for (const query of pending) {
+        const demands = pending.map(query => {
             const key = getUsageQueryKey(query);
-            const { request, includeContributions: needsRows, includeSessionIds: needsMembership, projection }
-                = resolveUsageAccountingDemand(query, periods.get(key)!, projectScopeKeys);
+            return { query, key, ...resolveUsageAccountingDemand(query, periods.get(key)!, projectScopeKeys) };
+        });
+        const summaryKeys = new Set(demands.filter(demand => !demand.includeContributions)
+            .map(demand => getUsageAccountingReadKey(demand.request, false)));
+        for (const { query, key, request, includeContributions: needsRows, includeSessionIds: needsMembership, projection } of demands) {
             let issued!: () => void;
             const admission = new Promise<void>(resolve => { issued = resolve; });
-            const read = accountOwner.readAccounting(request, query, signal, needsRows, needsMembership, projection, issued);
+            const read = accountOwner.readAccounting(request, query, signal, needsRows, needsMembership, projection, issued,
+                // A summary-only borrower already publishes these exact totals on the page.
+                projection === 'evidence' && readOptions?.onProgress && !summaryKeys.has(getUsageAccountingReadKey(request, false)) ? summary => {
+                    requireCurrent(context, signal);
+                    if (accounting.get(key)?.status !== 'pending') return;
+                    accounting.set(key, { ...snapshotForAnswer(query, summary), status: 'pending' });
+                    publish();
+                } : undefined);
             if (read instanceof Promise) {
                 accountingAdmissions.push(admission);
                 // A pre-dispatch refusal also settles acquisition; its typed failure
@@ -2656,21 +2661,18 @@ export async function readUiUsageQueryBatch(
         ]);
         };
         const readAllowance = async () => {
+        // Acquisition follows the changed input, independently of whether
+        // its retained observation is complete, stale, unavailable or failed.
         await Promise.all([
-        (async () => {
-            // Acquisition follows the changed input, independently of whether
-            // its retained observation is complete, stale, unavailable or failed.
-            if (quotaQueries.length && !readOptions?.retainAllowance) {
-                const settled = await readAllowanceEvidence(ownedQuota, value => { quota = value; publish(); }, recoveryQuotaSources);
+            readsAllowance ? readAllowanceEvidence(ownedQuota, value => { quota = value; publish(); }, recoveryQuotaSources).then(settled => {
                 if (settled !== quota) { quota = settled; publish(); }
-            }
-        })(),
-        (async () => {
-            const profile = await readQualifiedProfile();
-            const opened = profile ? readOpenedUsagePools(context, quotaQueries, undefined, previous, profile) : pools;
-            const settled = await readUiUsagePools(context, opened, signal, value => { pools = value; publish(); });
-            if (settled !== pools) { pools = settled; publish(); }
-        })(),
+            }) : undefined,
+            readsPools ? (async () => {
+                const profile = await readQualifiedProfile();
+                const opened = profile ? readOpenedUsagePools(context, quotaQueries, undefined, previous, profile) : pools;
+                const settled = await readUiUsagePools(context, opened, signal, value => { pools = value; publish(); });
+                if (settled !== pools) { pools = settled; publish(); }
+            })() : undefined,
         ]);
         readOptions?.onAllowanceSettled?.(!accountingIssued && quotaQueries.length ? shown => {
             const pricedQuota = projectUsageEnteredPrices(quota, context.accountLifetime.scope, quotaQueries);
@@ -2801,7 +2803,7 @@ type UsageEntryAcquisition = Readonly<{
 export type UsageQueryResourceEntry = Omit<PluginUiResourceEntry, 'refresh'> & Readonly<{
     refresh(options?: Readonly<{ supersede?: boolean; callerContext?: ActionExecutorContext; failedOnly?: boolean }>): ReturnType<PluginUiResourceEntry['refresh']>;
     /** Only the canonical Usage Action port calls this after admission. */
-    acquire(callerContext: ActionExecutorContext): UsageEntryAcquisition;
+    acquire(callerContext: ActionExecutorContext, freshness?: 'fresh'): UsageEntryAcquisition;
     isAllowanceReadPending(): boolean;
     /** Cold presentations wait for admission; revisits immediately retain their last-known facts. */
     isPresentationReady(): boolean;
@@ -2879,12 +2881,29 @@ function withExplicitAllowanceRefresh(store: ReturnType<typeof createPluginUiRes
                     return entry.refresh({ supersede: true });
                 });
             };
+            const acquireCompletion = (completion: ReturnType<UsageQueryResourceEntry['refresh']>): UsageEntryAcquisition => {
+                let settled: ResourceContent | undefined;
+                const evidence = completion.then(({ value, error }) => {
+                    if (error || !value) throw new HappyError(error?.message ?? 'Usage Resource unavailable', false,
+                        { code: error?.code ?? 'plugin_surface_retired', details: error?.details });
+                    return settled = value;
+                });
+                return { accounting: evidence.then(value => ({ ok: true as const, value }),
+                    (error: unknown) => ({ ok: false as const, error })),
+                    evidenceCompletion: evidence, getEvidenceContent: () => settled };
+            };
             return Object.freeze<UsageQueryResourceEntry>({
                 ...entry,
                 subscribe,
                 refresh,
-                acquire(context) {
+                acquire(context, freshness) {
                     initialCaller = undefined;
+                    if (freshness === 'fresh') {
+                        return acquireCompletion(withCaller(context, 'refresh', () => {
+                            requestFresh(reference, false);
+                            return entry.refresh({ supersede: false });
+                        }));
+                    }
                     const admitted = readAdmission(reference);
                     const snapshot = admitted.currentSnapshot;
                     let read = getRead(reference);
@@ -2899,15 +2918,7 @@ function withExplicitAllowanceRefresh(store: ReturnType<typeof createPluginUiRes
                         if (!read) {
                             // The store runs this read after one that is just ending. Its settled
                             // answer is the caller's answer; only a retired Resource has none.
-                            let settled: ResourceContent | undefined;
-                            const evidence = completion.then(({ value, error }) => {
-                                if (error || !value) throw new HappyError(error?.message ?? 'Usage Resource unavailable', false,
-                                    { code: error?.code ?? 'plugin_surface_retired', details: error?.details });
-                                return settled = value;
-                            });
-                            return { accounting: evidence.then(value => ({ ok: true as const, value }),
-                                (error: unknown) => ({ ok: false as const, error })),
-                                evidenceCompletion: evidence, getEvidenceContent: () => settled };
+                            return acquireCompletion(completion);
                         }
                     }
                     const joined = read;
@@ -2967,7 +2978,8 @@ type AccountResourceOwner = Readonly<{ store: UsageQueryResourceStore; invalidat
     /** The instant this read resolves its accounting windows at. */
     readAccountingInstant(query: UsageQuery): number;
     readAccounting(request: Parameters<typeof queryUsageAnalytics>[1], query: UsageQuery, signal?: AbortSignal,
-        includeContributions?: boolean, includeSessionIds?: boolean, projection?: UsageContributionProjection, onIssued?: () => void): UsageAccountingAnswer | Promise<UsageAccountingAnswer>;
+        includeContributions?: boolean, includeSessionIds?: boolean, projection?: UsageContributionProjection,
+        onIssued?: () => void, onSummary?: (answer: UsageAccountingAnswer) => void): UsageAccountingAnswer | Promise<UsageAccountingAnswer>;
     projectionDocuments: ProviderAccountUsageProjectionDocuments }>;
 
 type WithdrawUsageQuery = (query: UsageQuery) => boolean;
@@ -3043,7 +3055,11 @@ export async function readUiUsageHistory(context: UsageQueryAccountContext, inpu
             await readUiUsageQueryBatch(context, { queries: [input.query] }, signal, undefined,
                 { readUnconvertedHistory: true, retainAllowance: true });
         },
-        onReadSettled: () => invalidateUsageQueryResources(resolveUsageOwnerLifetime(context)),
+        onReadSettled: () => {
+            // A refused read with no conversions has no new facts to publish. Keep its typed outcome for the view.
+            if (entry.state.progress.completed === 0 && readUsageAuthorityRefusalCode(entry.state.errorCode)) return;
+            invalidateUsageQueryResources(resolveUsageOwnerLifetime(context));
+        },
         errorCode: error => readUsageHistoryFailure(error).errorCode,
     });
 }
@@ -3084,7 +3100,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
     requireCurrent(context);
     const lifetime = resolveUsageOwnerLifetime(context);
     // Retained Account work never borrows a finished Action's request/signal closure.
-    const ownerContext = lifetime === context.accountLifetime ? context : createUsageQueryAccountContext(context.credentials, lifetime);
+    const ownerContext: UsageQueryAccountContext | null = lifetime === context.accountLifetime ? context : createServerAccountReadContext(context.credentials, lifetime);
     if (!ownerContext) throw Object.assign(new Error('Usage Account authority retired'), { code: 'stale_surface' });
     const { callerContext: _callerContext, ...sharedContext } = ownerContext;
     const existing = accountStores.get(lifetime);
@@ -3471,7 +3487,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
             }
             return input.nowMs ??= admittedAccounting!.nowMs;
         },
-        readAccounting(request, query, signal, includeContributions = true, includeSessionIds = false, projection, onIssued) {
+        readAccounting(request, query, signal, includeContributions = true, includeSessionIds = false, projection, onIssued, onSummary) {
             requireCurrent(sharedContext, signal);
             owner.readAccountingInstant(query);
             const inputKey = accountingInputKey(query);
@@ -3490,7 +3506,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                 // Missing membership and different detail still need their own read.
                 const [queryKey, detail, sessions, previousProjection] = JSON.parse(candidateKey) as [string, boolean, boolean, UsageContributionProjection?];
                 if (detail !== includeContributions || includeSessionIds && !sessions
-                    || previousProjection && projection !== 'work' && previousProjection !== projection) continue;
+                    || previousProjection && previousProjection !== projection) continue;
                 const projected = projectUsageAnalyticsResponseDemand(answer.value, JSON.parse(queryKey) as UsageAnalyticsQueryRequest, request);
                 if (!projected) continue;
                 let selected = projected;
@@ -3514,7 +3530,8 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                         readCatalog: (_modelIds, signal) => readUiUsageModelPrices(sharedContext, false, signal),
                         readOverrides: () => readUsageAppCallsPriceOverrides(sharedContext.accountLifetime.scope),
                         signal: cancellation.signal,
-                    })) : await accountingReads.read(request, cancellation.signal, includeContributions, includeSessionIds, projection, onIssued);
+                    })) : await accountingReads.read(request, cancellation.signal, includeContributions, includeSessionIds, projection, onIssued,
+                        onSummary && (summary => onSummary({ value: summary, readAtMs: Date.now() })));
                     requireCurrent(sharedContext, cancellation.signal);
                     // Borrowers of the same pending acquisition share its one admitted
                     // answer, including preparation completed by an earlier borrower.
@@ -3525,13 +3542,13 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                     if (value.contributions !== undefined && (value.summary || includeContributions || includeSessionIds)) {
                         const { contributions: _rows, sessionIds: _members, sessionMembership: _turns, ...summary } = value;
                         const { summary: _basis, sessionIds: _sessionIds, ...detail } = value;
-                        const membership = { sessionIds: [...new Set(value.contributions.flatMap(row => row.sessionId === null ? [] : [row.sessionId]))],
+                        const membership = { sessionIds: value.sessionIds ?? [...new Set(value.contributions.flatMap(row => row.sessionId === null ? [] : [row.sessionId]))],
                             sessionMembership: value.sessionMembership ?? projectUsageAccountingSessionMembership(value.contributions) };
                         // Rich evidence still needs its distinct historical membership
                         // after final delivery removes the rows. Keep it on this same
                         // admitted answer, including replies from older rich Homes.
                         if (value.summary) {
-                            result = includeContributions ? { ...detail, ...membership }
+                            result = includeContributions ? { ...(projection === 'evidence' ? value : detail), ...membership }
                                 : includeSessionIds ? { ...summary, ...membership } : summary;
                             if (isAdmitted()) {
                                 admitted!.answers.set(getUsageAccountingReadKey(request, false), { value: summary, readAtMs });
@@ -3698,7 +3715,11 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                 options?.signal?.addEventListener('abort', cancel, { once: true });
                 const publishContent = (content: ResourceContent) => {
                     entryRead.projected = content;
-                    options?.onProgress?.(content);
+                    if (!options?.onProgress) return;
+                    const hasCurrentAccounting = decodeUsageQueryResource(content).results.every(slice =>
+                        !slice.requestedQuery.includeAccounting
+                        || slice.sources.some(source => source.source === 'accounting' && source.status === 'available'));
+                    options.onProgress(content, hasCurrentAccounting ? 'fresh' : 'unknown');
                 };
                 const acquire = async () => {
                 const queries = normalizeUsageQueryBatchInput(reference.input).queries;
@@ -4163,7 +4184,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                                         // the accounting reader and consume its issued projection.
                                         const content = createUsageQueryResourceContent(value);
                                         decodedValues.set(content, { value });
-                                        options.onProgress(content);
+                                        options.onProgress(content, 'unknown');
                                         return;
                                     }
                                 }
@@ -4728,7 +4749,10 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         observedFeatures = features;
         if (changed) { syncQualifiedSubscriptions(); owner.invalidate('quota-inputs'); }
     };
-    const unwatchFeatures = whileDemanded(() => { reconcileFeatures(); return subscribeServerFeaturesSnapshot(reconcileFeatures); }, true);
+    const unwatchFeatures = whileDemanded(() => {
+        reconcileFeatures();
+        return subscribeServerFeaturesSnapshot(reconcileFeatures, [lifetime.scope.serverId]);
+    }, true);
     const unwatchState = subscribeUsageQueryStateInvalidation((input, changedKeys) => {
         syncQualifiedSubscriptions();
         owner.invalidate(input, undefined, changedKeys);

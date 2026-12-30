@@ -6,6 +6,7 @@ import {
   createConnectedServiceSwitchDeferralQueue,
 } from '../connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
 import type { TrackedSession } from '../types';
+import { commitConnectedServiceAccountSwitchSessionEvent } from '../connectedServices/runtimeAuth/commitConnectedServiceAccountSwitchSessionEvent';
 import { requestPlannedRunnerRestart, type RequestPlannedRunnerRestartParams } from './requestPlannedRunnerRestart';
 import type { RestartSessionRunnerCompletion } from './restartSessionRunnerOnCurrentRuntime';
 import { createVersionRuntimeRefreshAttemptHandoff } from './versionRuntimeRefreshAttemptHandoff';
@@ -15,9 +16,15 @@ import { requestConnectedServiceSessionRestartSignal } from '../connectedService
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createSessionRunnerRestartAdmission, prepareSessionRunnerRestartAdmission } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { resolveRespawnSessionOptionsWithRuntimeSnapshot } from '../sessions/runtimeSnapshot/respawn';
+import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
+import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { adoptTrackedSessionRunnerIdentity } from '../sessions/sessionReportCorrelation';
 import { isPidSafeHappySessionProcess } from '../pidSafety';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { applyTrackedSessionTurnLifecycle } from '../sessions/applyTrackedSessionTurnLifecycle';
+import { resolveTrackedSessionRunnerActivity } from '../sessionRunnerRuntime/resolveRuntimeState';
+import { waitForSessionRunnerChildTurns } from './waitForSessionRunnerChildTurns';
 
 function makeTracked(overrides: Partial<TrackedSession> = {}): TrackedSession {
   return {
@@ -32,6 +39,29 @@ function makeTracked(overrides: Partial<TrackedSession> = {}): TrackedSession {
 }
 
 describe('requestPlannedRunnerRestart', () => {
+  it.each([
+    { source: 'automatic', hasRecovery: false },
+    { source: 'manual', hasRecovery: true },
+  ] as const)('signals a $source switch when recovery is $hasRecovery', async ({ source, hasRecovery }) => {
+    const sessionId = 'sess-1';
+    const tracked = makeTracked();
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    try {
+      await expect(requestPlannedRunnerRestart({
+        sessionId, tracked, reason: 'soft_threshold',
+        deferral: { kind: 'connected_service_switch', source, policy: 'defer_until_turn_boundary',
+          target: { serviceId: 'svc', profileId: 'profile', groupId: 'pool', generation: 1 },
+          turnDeferralQueue: createConnectedServiceSwitchDeferralQueue({ disableDeferral: false }) },
+        restartRequestedSessions: new Set(), trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+        isProcessSafeToSignal: async () => true,
+        hasKnownRuntimeAuthRecovery: () => hasRecovery,
+        requestSignal: input => requestConnectedServiceSessionRestartSignal({ pid: tracked.pid, delayMs: 0,
+          shouldSignal: input.shouldSignal, onSignalFailure: input.onSignalFailure }),
+      })).resolves.toEqual({ signaled: true });
+      expect(kill).toHaveBeenCalledExactlyOnceWith(tracked.pid, 'SIGTERM');
+    } finally { kill.mockRestore(); }
+  });
+
   it.each([
     { field: 'activeTurnId', boundary: 'activity' },
     { field: 'reattachedInterruptedTurnId', boundary: 'process_identity' },
@@ -103,6 +133,61 @@ describe('requestPlannedRunnerRestart', () => {
       ]);
     },
   );
+
+  it('publishes each turn’s switch deferral and completion once across transcript replay', async () => {
+    const sessionId = 'sess-1';
+    const rows = new Map<string, Readonly<Record<string, unknown>> | null>();
+    const events: unknown[] = [];
+    const publish = (event: unknown) => commitConnectedServiceAccountSwitchSessionEvent({
+      sessionId, event, mutationCustody: {
+        async stageTranscriptEvent({ eventId, data }) {
+          if (!rows.has(eventId)) rows.set(eventId, data);
+          return { persisted: true, delivered: true };
+        },
+      },
+    });
+    const queue = createConnectedServiceSwitchDeferralQueue({
+      disableDeferral: false,
+      emitSessionEvent: (_, event) => {
+        events.push(event);
+        return publish(event);
+      },
+    });
+    const target = { serviceId: 'svc', groupId: '', profileId: 'selected', generation: 0 };
+    const wait = 'connected-service-account-switch-deferral';
+    const completed = 'connected-service-account-switch-deferral-completed';
+    const visibleNotices = () => [...rows.values()].map(row => row?.type);
+    let signalCount = 0;
+
+    for (const [index, turnId] of ['first-turn', 'second-turn'].entries()) {
+      const tracked = makeTracked({ activeTurnId: turnId });
+      queue.recordTurnLifecycleEvent({ sessionId, event: 'task_started' });
+      const restart = requestPlannedRunnerRestart({
+        sessionId, tracked, reason: 'manual',
+        deferral: { kind: 'connected_service_switch', source: 'manual', policy: 'defer_until_turn_boundary',
+          target, turnDeferralQueue: queue },
+        restartRequestedSessions: new Set(), trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+        isProcessSafeToSignal: async () => true,
+        requestSignal: async input => {
+          expect(await input.shouldSignal()).toBe(true);
+          signalCount++;
+          return { status: 'requested' };
+        },
+      });
+      if (index === 0) expect(visibleNotices()).toEqual([wait]);
+      expect(signalCount).toBe(index);
+
+      delete tracked.activeTurnId;
+      await queue.recordTurnLifecycleEvent({ sessionId, event: 'assistant_message_end' });
+      await expect(restart).resolves.toEqual({ signaled: true });
+      if (index === 0) expect(visibleNotices()).toEqual([wait, completed]);
+    }
+    expect(signalCount).toBe(2);
+
+    expect(visibleNotices()).toEqual([wait, completed, wait, completed]);
+    for (const event of events.slice(0, 2)) await publish(event);
+    expect(visibleNotices()).toEqual([wait, completed, wait, completed]);
+  });
 
   it('retains the connected-service signal policy when deferral is disabled with tracked foreground custody', async () => {
     const tracked = makeTracked({ activeTurnId: 'switching-turn' });
@@ -271,6 +356,56 @@ describe('requestPlannedRunnerRestart', () => {
       expect(restartRequestedSessions.size).toBe(0);
       expect(handoff.hasPending()).toBe(false);
     } finally { kill.mockRestore(); await queue.cancelAll('daemon_shutdown'); }
+  });
+
+  it('runs the newer choice once a cancelled choice gives back the restart reservation', async () => {
+    const tracked = makeTracked();
+    const sessionId = 'sess-1';
+    const restartRequestedSessions = new Set<SessionTrackingKey>();
+    const trackedSessionsByKey = new Map([[tracked.trackingKey, tracked]]);
+    const cancelled = { ok: false, status: 'partial_failure' } as const;
+    const handoff = createVersionRuntimeRefreshAttemptHandoff<RestartSessionRunnerCompletion, string>({
+      timeoutMs: null, timeoutCompletion: cancelled, supersededCompletion: cancelled, cancelledCompletion: cancelled,
+    });
+    const target = { sessionId, previousPid: tracked.pid, tracked };
+    const successor = { ok: true, next: { pid: 4343 } } as const;
+    const captureStarted = Promise.withResolvers<void>();
+    const finishCapture = Promise.withResolvers<void>();
+    const firstChoice = new AbortController();
+    const nextChoice = new AbortController();
+    const signaled: string[] = [];
+    const choose = (name: string, beforeSignal: AbortSignal) => requestPlannedRunnerRestart({
+      sessionId, tracked, trackedSessionsByKey, restartRequestedSessions, beforeSignal, deferral: { kind: 'none' },
+      completion: {
+        hasPending: () => handoff.has(sessionId, tracked.pid),
+        join: () => handoff.join({ ...target, preparedProviderRestart: name }),
+        create: () => handoff.create({ ...target, preparedProviderRestart: name }),
+      },
+      isProcessSafeToSignal: async () => true,
+      captureRunnerRemainder: async () => {
+        if (name === 'first') {
+          captureStarted.resolve();
+          await finishCapture.promise;
+        }
+        return { scope: 'subtree', roots: [], ownership: [] };
+      },
+      requestSignal: async request => {
+        if (!await request.shouldSignal()) return { status: 'skipped_stale_owner' };
+        signaled.push(name);
+        return { status: 'requested' };
+      },
+      onSignaled: () => handoff.settle(sessionId, tracked.pid, successor),
+    });
+
+    const first = choose('first', firstChoice.signal);
+    await captureStarted.promise;
+    firstChoice.abort();
+    const latest = choose('latest', nextChoice.signal);
+    finishCapture.resolve();
+
+    await expect(first).resolves.toEqual({ signaled: false, notSignaledReason: 'activity_in_progress' });
+    await expect(latest).resolves.toEqual({ signaled: true, completion: successor });
+    expect(signaled).toEqual(['latest']);
   });
 
   it('reserves the tracked pid before signaling and leaves respawn reservation for requested signal', async () => {
@@ -667,6 +802,117 @@ describe('requestPlannedRunnerRestart', () => {
     },
   );
 
+
+  it.each([
+    { queued: 0, terminal: 'assistant_message_end' },
+    { queued: 2, terminal: 'assistant_message_end' },
+    { queued: 2, terminal: 'turn_cancelled' },
+  ] as const)('waits for a late manual switch boundary ($terminal, $queued waiting messages)', async ({ queued, terminal }) => {
+    const sessionId = 'sess-1';
+    const turnId = 'late-turn';
+    const tracked = makeTracked({ pid: process.pid });
+    const turnDeferralQueue = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false });
+    const messageQueue = new MessageQueue2<string, string>(mode => mode);
+    const pending = ['resumed message'];
+    const waiting = Array.from({ length: queued }, (_, i) => `waiting ${i + 1}`);
+    const consumer = createSessionProviderInputConsumer({
+      messageQueue,
+      session: {
+        waitForMetadataUpdate: () => new Promise<boolean>(() => {}),
+        hasPendingProviderInput: () => pending.length > 0,
+        materializeNextPendingMessageSafely: async () => {
+          const message = pending.shift();
+          if (!message) return { type: 'no_pending' };
+          messageQueue.pushImmediate(message, 'original account');
+          return { type: 'materialized', localId: message, seq: 1, content: null };
+        },
+      },
+    });
+    const rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain', logger: () => {} });
+    const receiveAdmission = createSessionRunnerRestartAdmission(() => rpc, {
+      observeForegroundInputBoundary: consumer.observeForegroundInputBoundary,
+    });
+    const session = new AbortController();
+    const marker = Promise.withResolvers<boolean>();
+    const receivingBusy = Promise.withResolvers<'waiting'>();
+    const readForegroundActivity = (foregroundInputHeld?: boolean) =>
+      resolveTrackedSessionRunnerActivity(tracked, [], undefined, foregroundInputHeld)?.reasonCode ?? null;
+    const signalProcess = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    let begin: Promise<void> | undefined;
+    const startTurn = async () => {
+      await expect(consumer.waitForNextInput({ abortSignal: session.signal }))
+        .resolves.toMatchObject({ message: 'resumed message' });
+      pending.push(...waiting);
+      begin = applyTrackedSessionTurnLifecycle({
+        trackedSessions: [tracked], sessionId, turnId, event: 'task_started',
+        updateSessionMarkerActiveTurn: () => marker.promise,
+      }).then(result => {
+        if (result.status === 'recorded') return turnDeferralQueue.recordTurnLifecycleEvent({ sessionId, event: 'task_started' });
+      });
+    };
+    const restart = requestPlannedRunnerRestart({
+      sessionId, tracked,
+      deferral: {
+        kind: 'connected_service_switch', source: 'manual', policy: 'defer_until_turn_boundary',
+        target: { serviceId: 'happier.agent.claude/anthropic', profileId: 'backup', groupId: '', generation: 0 },
+        signal: session.signal, turnDeferralQueue,
+      },
+      restartRequestedSessions: new Set(), trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+      isProcessSafeToSignal: async () => true,
+      canSignal: (_signal, _acknowledgeBoundary, foregroundInputHeld) => readForegroundActivity(foregroundInputHeld) ?? true,
+      waitForChildTurns: (signal, admission, acknowledgeBoundary) => waitForSessionRunnerChildTurns({
+        signal, admission, acknowledgeBoundary,
+        readForegroundActivity: () => readForegroundActivity(admission.holdsForegroundInput()),
+        readRuns: async () => ({ runs: [] }), assertSessionProcessCurrent: async () => {},
+      }),
+      prepareSignal: (signal, acknowledgeForegroundWait) => prepareSessionRunnerRestartAdmission({
+        expectedPid: tracked.pid, signal, acknowledgeForegroundWait,
+        callRpc: async (request, requestSignal) => {
+          const transportSignal = requestSignal ? AbortSignal.any([requestSignal, session.signal]) : session.signal;
+          if (request.action === 'restart_prepare_at_boundary') receivingBusy.resolve('waiting');
+          return await receiveAdmission(request, transportSignal);
+        },
+      }),
+      requestSignal: async request => {
+        if (!begin) await startTurn();
+        return await requestConnectedServiceSessionRestartSignal({ pid: tracked.pid, delayMs: 0,
+          shouldSignal: request.shouldSignal, onSignalFailure: request.onSignalFailure });
+      },
+    });
+    try {
+      expect(await Promise.race([receivingBusy.promise, restart])).toBe('waiting');
+      expect(turnDeferralQueue.isTurnInFlight(sessionId)).toBe(false);
+      expect(signalProcess).not.toHaveBeenCalled();
+      if (terminal === 'turn_cancelled') turnDeferralQueue.recordForegroundStop(sessionId);
+      consumer.releaseInputBatch();
+
+      await expect(restart).resolves.toEqual({ signaled: true });
+      // The runner reached the boundary while the daemon was still writing the begin marker.
+      expect(tracked.activeTurnId).toBe(turnId);
+      expect(signalProcess).toHaveBeenCalledExactlyOnceWith(tracked.pid, 'SIGTERM');
+      expect(pending).toEqual(waiting);
+    } finally {
+      marker.resolve(true);
+      consumer.releaseInputBatch();
+      session.abort();
+      try {
+        await begin;
+        if (begin) {
+          const ended = await applyTrackedSessionTurnLifecycle({
+            trackedSessions: [tracked], sessionId, turnId, event: terminal,
+            updateSessionMarkerActiveTurn: async () => true,
+          });
+          if (ended.status === 'recorded') {
+            await turnDeferralQueue.recordTurnLifecycleEvent({ sessionId, event: terminal });
+          }
+        }
+        await restart;
+      } finally {
+        signalProcess.mockRestore();
+      }
+    }
+  });
+
   it('returns no signal for superseded deferred switches', async () => {
     const tracked = makeTracked();
     const restartRequestedSessions = new Set<SessionTrackingKey>();
@@ -1009,6 +1255,125 @@ describe('requestPlannedRunnerRestart shared refresh completion', () => {
 
 
 describe('requestPlannedRunnerRestart selected deferral outcome', () => {
+  it.each([
+    { order: 'account then model', source: 'manual', modelFirst: false, terminal: 'assistant_message_end', accountOutcome: 'restart', nextAccount: 'new-account' },
+    { order: 'model then account', source: 'manual', modelFirst: true, terminal: 'assistant_message_end', accountOutcome: 'restart', nextAccount: 'new-account' },
+    { order: 'automatic account then model', source: 'automatic', modelFirst: false, terminal: 'assistant_message_end', accountOutcome: 'restart', nextAccount: 'new-account' },
+    { order: 'account then model then Stop', source: 'manual', modelFirst: false, terminal: 'turn_cancelled', accountOutcome: 'restart', nextAccount: 'new-account' },
+    { order: 'account applied in place then model', source: 'manual', modelFirst: false, terminal: 'assistant_message_end', accountOutcome: 'hot_apply', nextAccount: 'new-account' },
+    { order: 'account refused then model', source: 'automatic', modelFirst: false, terminal: 'assistant_message_end', accountOutcome: 'refused', nextAccount: 'old-account' },
+  ] as const)('delivers the next input after $order', async ({
+    source, modelFirst, terminal, accountOutcome, nextAccount,
+  }) => {
+    const sessionId = 'sess-1';
+    const queue = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false });
+    const backendTarget = { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' } as const;
+    const agentTargetKey = 'agent:happier.agent.claude/claude';
+    const nativeModel = { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: null, modelId: 'native-model' } } as const;
+    const gatewayModel = { v: 2, updatedAt: 1, ref: {
+      source: 'connected_account', agentTargetKey, modelId: 'gateway-model', endpointTemplateId: 'api',
+      purpose: { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'upstream' },
+    } } as const;
+    const oldModel = modelFirst ? gatewayModel : nativeModel;
+    const newModel = { ...(modelFirst ? nativeModel : gatewayModel), updatedAt: 2 };
+    const oldBinding = { source: 'connected', selection: 'profile', profileId: 'old-account' } as const;
+    const newBinding = { ...oldBinding, profileId: 'new-account' } as const;
+    const accountBindings = (binding: typeof oldBinding | typeof newBinding) => ({
+      v: 2 as const, bindingsByServiceId: { 'happier.agent.claude/claude-subscription': binding },
+    });
+    const modelIntent = (selection: typeof oldModel | typeof newModel) => selection.v === 2
+      ? { modelSelectionIntentV2: selection, modelSelectionIntentV1: undefined }
+      : { modelSelectionIntentV2: undefined,
+        modelSelectionIntentV1: { v: 1, selection: selection.ref, updatedAt: selection.updatedAt } };
+    let metadata = { agent: 'claude', ...modelIntent(oldModel),
+      connectedServices: accountBindings(oldBinding), connectedServicesUpdatedAt: 1 };
+    const tracked = makeTracked({ spawnOptions: {
+      directory: '/repo', existingSessionId: sessionId, backendTarget, modelSelection: oldModel,
+      connectedServices: metadata.connectedServices, connectedServicesUpdatedAt: 1,
+    } });
+    const messages = new MessageQueue2<{ id: string }, string>(() => 'mode');
+    const session = { waitForMetadataUpdate: () => new Promise<boolean>(() => {}) };
+    const input = createSessionProviderInputConsumer({ messageQueue: messages, session });
+    const lifetime = new AbortController();
+    const boundary = Promise.withResolvers<void>();
+    const restarts: Array<'account' | 'model'> = [];
+    let replacement: Awaited<ReturnType<typeof resolveRespawnSessionOptionsWithRuntimeSnapshot>> | undefined;
+    const applyAccount = () => {
+      metadata = { ...metadata, connectedServices: accountBindings(newBinding), connectedServicesUpdatedAt: 2 };
+    };
+    const restart = async (choice: 'account' | 'model', acknowledgeBoundary?: () => void) => {
+      acknowledgeBoundary?.();
+      await boundary.promise;
+      restarts.push(choice);
+      replacement = await resolveRespawnSessionOptionsWithRuntimeSnapshot({
+        sessionId, vendorResumeId: 'vendor-1', spawnOptions: tracked.spawnOptions!,
+        defaultOptions: { ...tracked.spawnOptions! }, readPersistedSessionMetadata: async () => metadata,
+      });
+    };
+    const accountTarget = { serviceId: 'happier.agent.claude/claude-subscription', profileId: 'new-account', groupId: 'pool', generation: 2 };
+    const account = () => (accountOutcome === 'restart' ? requestPlannedRunnerRestart({
+      sessionId, tracked, restartRequestedSessions: new Set(), trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+      isProcessSafeToSignal: async () => true,
+      deferral: { kind: 'connected_service_switch', source, policy: 'defer_until_turn_boundary',
+        target: accountTarget, turnDeferralQueue: queue },
+      requestSignal: async ({ shouldSignal }) => {
+        if (!await shouldSignal()) return { status: 'skipped_stale_owner' };
+        applyAccount();
+        await restart('account');
+        return { status: 'requested' };
+      },
+    }) : queue.requestSwitch({
+      sessionId, source, policy: 'defer_until_turn_boundary', requestIdentity: 'account', target: accountTarget,
+      runSwitch: async () => {
+        if (accountOutcome === 'refused') throw new Error('account_refused');
+        applyAccount();
+      },
+    })).catch((error: unknown) => error);
+    const model = () => {
+      metadata = { ...metadata, ...modelIntent(newModel) };
+      return queue.requestSwitch({
+        sessionId, source: 'manual', policy: 'defer_until_turn_boundary', requestIdentity: 'model',
+        target: { kind: 'model', ref: newModel.ref },
+        runSwitch: (_signal, acknowledgeBoundary) => restart('model', acknowledgeBoundary),
+      }).catch((error: unknown) => error);
+    };
+
+    messages.pushImmediate('first message', { id: 'mode' });
+    await expect(input.waitForNextInput({ abortSignal: lifetime.signal })).resolves.toMatchObject({ message: 'first message' });
+    queue.recordTurnLifecycleEvent({ sessionId, event: 'task_started' });
+    let accountSettled = false;
+    const chooseAccount = () => account().finally(() => { accountSettled = true; });
+    const choices = modelFirst ? [model(), chooseAccount()] : [chooseAccount(), model()];
+    messages.pushImmediate('next message', { id: 'mode' });
+
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const accountHeldUntilBoundary = !accountSettled;
+      if (terminal === 'turn_cancelled') queue.recordForegroundStop(sessionId);
+      await queue.recordTurnLifecycleEvent({ sessionId, event: terminal });
+      expect(restarts).toEqual([]);
+      input.releaseInputBatch();
+      boundary.resolve();
+      const outcomes = await Promise.all(choices);
+      expect(outcomes[modelFirst ? 0 : 1]).toBeUndefined();
+      if (accountOutcome === 'restart') {
+        expect(outcomes[modelFirst ? 1 : 0]).toEqual({ signaled: true });
+      }
+
+      const next = createSessionProviderInputConsumer({ messageQueue: messages, session });
+      await expect(next.waitForNextInput({ abortSignal: lifetime.signal })).resolves.toMatchObject({ message: 'next message' });
+      expect(replacement?.connectedServices).toMatchObject({ bindingsByServiceId: { 'happier.agent.claude/claude-subscription': { profileId: nextAccount } } });
+      expect(replacement?.modelSelection).toEqual(newModel);
+      expect(restarts).toEqual([accountOutcome === 'restart' ? 'account' : 'model']);
+      expect(accountHeldUntilBoundary).toBe(true);
+    } finally {
+      input.releaseInputBatch();
+      boundary.resolve();
+      lifetime.abort();
+      await queue.cancelSession(sessionId, 'session_terminated');
+    }
+  });
+
   it('reports the selected signal to same-target callers even when retirement precedes their continuation', async () => {
     const tracked = makeTracked();
     const restartRequestedSessions = new Set<SessionTrackingKey>();

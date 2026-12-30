@@ -10,3 +10,13 @@ export function readForeignMachineRole(machine: Pick<Machine, 'access'> | null |
     const access = machine?.access;
     return accountId && access && access.custodian.accountId !== accountId ? access.role : undefined;
 }
+
+/** Another Account's machine this person can't open: only its lock is said, never how to repair or update it. */
+export function isForeignMachineLocked(machine: Pick<Machine, 'isShared' | 'availability'> | null | undefined): boolean {
+    return machine?.isShared === true && machine.availability?.kind === 'locked';
+}
+
+/** Another Account's machine that gets nothing of this person's Account, whatever their role there. */
+export function isForeignMachineRestricted(machine: Pick<Machine, 'access' | 'accessClass'> | null | undefined, accountId: string | undefined): boolean {
+    return readForeignMachineRole(machine, accountId) !== undefined && machine?.accessClass === 'restricted';
+}

@@ -6,9 +6,11 @@ import {
     getCachedAssetIndexRaw,
     setCachedAssetIndexRaw,
 } from './storage';
+import { usesBundledReleaseNotesAssets } from './manifestRuntime';
 import bundledAssetIndexRaw from './asset-index.generated.json';
 import type { ReleaseNotesAssetIndex, ReleaseNotesAssetIndexEntry } from './types';
 
+const bundledAssetIndex = parseReleaseNotesAssetIndex(bundledAssetIndexRaw);
 let cachedIndex: ReleaseNotesAssetIndex | null | undefined = undefined;
 
 function parseRawAssetIndex(rawJsonText: string): ReleaseNotesAssetIndex | null {
@@ -25,7 +27,7 @@ function loadInitialAssetIndex(): ReleaseNotesAssetIndex | null {
         const parsed = parseRawAssetIndex(cachedRaw);
         if (parsed) return parsed;
     }
-    return parseReleaseNotesAssetIndex(bundledAssetIndexRaw);
+    return bundledAssetIndex;
 }
 
 export function setAssetIndex(raw: unknown): ReleaseNotesAssetIndex | null {
@@ -38,20 +40,21 @@ export function setAssetIndex(raw: unknown): ReleaseNotesAssetIndex | null {
 }
 
 export function getAssetIndex(): ReleaseNotesAssetIndex | null {
+    if (usesBundledReleaseNotesAssets()) return bundledAssetIndex;
     if (cachedIndex === undefined) {
         cachedIndex = loadInitialAssetIndex();
     }
     return cachedIndex;
 }
 
-export function commitRemoteAssetIndex(rawJsonText: string): ReleaseNotesAssetIndex | null {
+export function commitRemoteAssetIndex(rawJsonText: string, publish = true): ReleaseNotesAssetIndex | null {
     const parsed = parseRawAssetIndex(rawJsonText);
     if (!parsed) {
         return null;
     }
-    setCachedAssetIndexRaw(rawJsonText);
     cachedIndex = parsed;
-    emitReleaseNotesRuntimeChanged();
+    setCachedAssetIndexRaw(rawJsonText, publish);
+    if (publish) emitReleaseNotesRuntimeChanged();
     return parsed;
 }
 

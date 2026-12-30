@@ -1,5 +1,6 @@
 import tweetnacl from 'tweetnacl';
 import { computeRunnerAuthoringCommitmentV1, type RunnerPreparedAuthoringV1 } from '@happier-dev/protocol/ephemeralRunner/launchManifest';
+import type { RunnerEndpointFactsRecipientV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
 import { RunnerActivationProjectionV1Schema } from '@happier-dev/protocol/ephemeralRunner/projection';
 import { encodeBase64 } from '@/encryption/base64';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -14,6 +15,7 @@ export function createMaterializedRunnerProjectionFixture(input: Readonly<{
     sessionId: string;
     machineId: string;
     preparedAuthoring: RunnerPreparedAuthoringV1;
+    endpointFactsRecipient?: RunnerEndpointFactsRecipientV1;
 }>) {
     const activationKey = tweetnacl.sign.keyPair();
     const installationKey = tweetnacl.sign.keyPair();
@@ -26,7 +28,7 @@ export function createMaterializedRunnerProjectionFixture(input: Readonly<{
         activationSigningPublicKey: encodeBase64(activationKey.publicKey, 'base64url'),
         authoringCommitment: computeRunnerAuthoringCommitmentV1(input.preparedAuthoring),
         artifact: { product: 'happier-runner' as const, version: '0.3.0', target: 'linux-x64' as const, sha256: 'a'.repeat(64) },
-        endpointFactsRecipient: { mode: 'plain' as const, creatorAccountId: input.scope.accountId },
+        endpointFactsRecipient: input.endpointFactsRecipient ?? { mode: 'plain' as const, creatorAccountId: input.scope.accountId },
     };
     const claimPayload = {
         v: 1 as const, purpose: 'happier.ephemeral-session-runner.claim' as const, binding,
@@ -45,7 +47,7 @@ export function createMaterializedRunnerProjectionFixture(input: Readonly<{
         endpointFactsProof: { activationSignature: signature, installationSignature: signature },
         agentTargetKey: 'agent:happier.codex/codex', machineContentKeyBinding: null, credentialSelectionBinding,
         displayFacts: { v: 1 as const, homeId: input.scope.serverId, homeName: 'Runner Home',
-            requesterId: input.scope.accountId, requesterName: 'Creator', teamId: 'team-a', teamName: 'Team' },
+            requesterId: input.scope.accountId, requesterName: 'Creator', credentialScope: { kind: 'team' as const, teamId: 'team-a', teamName: 'Team' } },
     };
     const brokerReadinessRequest = {
         v: 1 as const, kind: 'provider_broker_readiness' as const, homeServerIdentityId: input.scope.serverId,

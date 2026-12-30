@@ -1,4 +1,5 @@
 import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
+import { readCompleteActionSpecV1 } from './actionSpecSections.js';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -22,8 +23,8 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V
 import { MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1 } from '../identity/githubAppsActionIdsV1.js';
 import { readHomeDomainActionErrorV1 } from './homeDomainActionFamily.js';
 import { isCurrentUiContextActionId } from './actionIds.js';
-import { resolveVoiceActionRoute, VOICE_ACTION_EXECUTE_TOOL_NAME } from '../voice/actions.js';
-import { findVoiceExecutionActionSpec, listActionSpecMcpToolBindings, listVoicePromptHotPathSpecs, PublicActionIdSchema } from './actionSpecs.js';
+import { decodeVoiceActionRequest, resolveVoiceActionRoute, VOICE_ACTION_EXECUTE_TOOL_NAME } from '../voice/actions.js';
+import { findVoiceExecutionActionSpec, listActionSpecMcpToolBindings, listVoicePromptHotPathSpecs, projectVoiceActionToolParameters, PublicActionIdSchema } from './actionSpecs.js';
 import { zodSchemaToJsonSchemaObject } from './actionInputJsonSchema.js';
 import { prepareExternalActionResponseEnvelopeV1 } from './externalActionApi.js';
 import { compileProtocolJsonSchema } from '../plugins/actions/jsonSchemaCompiler.js';
@@ -108,7 +109,7 @@ describe('actionCatalog action-definition adapter', () => {
       expect(route('named_only').ok).toBe(false);
     });
 
-  it('lets a call name the Session for every Git Action it offers, and nobody else', () => {
+  it('lets Git tools name a Session through their Voice bindings', () => {
     const offered = listActionSpecs().filter(spec => spec.surfaces.voice && spec.bindings?.voiceActionById && spec.bindings.rpcMethod?.startsWith('scm.'));
     expect(offered.length).toBeGreaterThan(20);
     const names = (schema: unknown) => 'sessionId' in (schema as { shape: object }).shape;
@@ -116,17 +117,49 @@ describe('actionCatalog action-definition adapter', () => {
     expect(names(getActionSpec('scm.commit.create').inputSchema)).toBe(false);
   });
 
+  it('declares one named Voice discard selector and looks up exact entries', async () => {
+    const spec = getActionSpec('scm.change.discard');
+    const parameters = projectVoiceActionToolParameters(spec);
+    expect(Object.keys(parameters.properties ?? {}).sort()).toEqual(['file', 'sessionId']);
+    expect(parameters.required).toEqual(['file']);
+    expect(decodeVoiceActionRequest({ t: 'discardChanges', args: { scope: { kind: 'all-pending' } } })).toMatchObject({ ok: false });
+    const args = { file: 'readme', sessionId: 'other', cwd: '/other', scope: { kind: 'all-pending' } };
+    const named = decodeVoiceActionRequest({ t: 'discardChanges', args });
+    expect('input' in named && named.input).toEqual({ file: 'readme', sessionId: 'other' });
+    const wrapped = decodeVoiceActionRequest({ t: VOICE_ACTION_EXECUTE_TOOL_NAME, args: { actionId: spec.id, input: args } });
+    expect('input' in wrapped && wrapped.input).toEqual({ file: 'readme', sessionId: 'other' });
+    const entries = [{ path: 'README.md', kind: 'modified' }, { path: 'src/new.ts', kind: 'untracked' }];
+    const lookup = await createActionExecutor({}).execute('action.spec.get', { id: spec.id }, {
+      surface: 'voice', authority: 'present_user', voiceActionTransport: 'mounted_client',
+    });
+    expect(lookup).toMatchObject({ ok: true, result: { actionSpec: { inputSchema: { properties: {
+      entries: expect.any(Object),
+    } } } } });
+    expect(decodeVoiceActionRequest({ t: VOICE_ACTION_EXECUTE_TOOL_NAME, args: { actionId: spec.id, input: { entries } } }))
+      .toMatchObject({ actionId: spec.id, input: { entries } });
+    expect(decodeVoiceActionRequest({ t: VOICE_ACTION_EXECUTE_TOOL_NAME,
+      args: { actionId: spec.id, input: { file: '*', entries } } })).toMatchObject({ ok: false });
+    expect(spec.inputSchema.safeParse({ scope: { kind: 'all-pending' } }).success).toBe(true);
+    expect(spec.inputSchema.safeParse({ entries: [{ path: 'README.md', kind: 'modified' }] }).success).toBe(true);
+  });
+
   it('publishes the implicit Notify destination and explains it to Workflow authors', async () => {
-    const id = NOTIFICATION_NOTIFY_ME_ACTION_ID;
-    const result = await createActionExecutor({}).execute('action.spec.get', { id, includeOutputSchema: false },
-      { surface: 'agent', authority: 'present_user' });
-    expect(result).toMatchObject({ ok: true, result: { actionSpec: {
-      id,
+    const executor = createActionExecutor({});
+    const actionSpec = await readCompleteActionSpecV1({
+      actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID, includeOutputSchema: false,
+      read: async input => {
+        const response = await executor.execute('action.spec.get', input, { surface: 'agent', authority: 'present_user' });
+        if (!response.ok) throw new Error(response.errorCode);
+        return response.result;
+      },
+    });
+    expect(actionSpec).toMatchObject({
+      id: NOTIFICATION_NOTIFY_ME_ACTION_ID,
       description: expect.stringMatching(/omit.*channels.*Account.*delivery default/i),
       inputHints: { fields: expect.arrayContaining([
         expect.objectContaining({ path: 'channels', unsetLabel: 'Your delivery default' }),
       ]) },
-    } } });
+    });
   });
 
   it.each([
@@ -191,6 +224,13 @@ describe('actionCatalog action-definition adapter', () => {
     ));
     expect(spawn.inputHints?.fields.filter(field => field.path === 'modelSelection' || field.path.startsWith('modelSelection.')))
       .toMatchObject([{ path: 'modelSelection', optionsSourceId: 'agents.models.available' }]);
+  });
+
+  it('lets Voice look up the fields its short tool declarations leave out', () => {
+    const lookUp = (id: 'session.spawn_new' | 'session.message.send') => JSON.stringify(
+      getActionDefinitionForCatalogSurface({ surface: 'voice', id })?.inputSchema);
+    for (const field of ['checkoutCreationDraft', 'agentTarget']) expect(lookUp('session.spawn_new')).toContain(`"${field}"`);
+    expect(lookUp('session.message.send')).toContain('"recipient"');
   });
 
   it('describes the managed repository, branch, and credential selectors to MCP callers creating a Session', () => {
@@ -262,7 +302,7 @@ describe('actionCatalog action-definition adapter', () => {
     ['pause bot', 'session.bot.set'],
     ['resume bot', 'session.bot.set'],
     ['make my own bot', 'template.instantiate'],
-    ['look around weekly upkeep', 'workflow.trigger.add'],
+    ['memory upkeep', 'workflow.trigger.add'],
     ['ask @Bot in a room', 'discussion.post'],
     ['cancel queued ask', 'session.pending.withdraw'],
   ] as const)('finds the existing Bot Action for "%s" on Agent and MCP', (query, actionId) => {

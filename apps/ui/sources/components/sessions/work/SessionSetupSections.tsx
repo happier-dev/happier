@@ -19,6 +19,7 @@ import {
   type ResourceAutomationsSectionRead,
 } from '@/components/workflows/triggers/useResourceAutomationsSection';
 import { isSessionContentReadable, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
+import { SessionWaitingDates } from '@/components/workflows/run/SessionWaitingDates';
 import { parseExactTurnAutomationPrefillRoute } from '@/components/automations/sessionLifecycle/exactTurnAutomationPrefill';
 import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
@@ -26,7 +27,9 @@ import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
 import { projectScheduledWorkflowRows } from '@/components/workflows/triggers/scheduledWorkflowRows';
 import type { AccountTriggerRow } from '@/components/workflows/triggers/accountTriggerRows';
-import { buildReviewHabitTriggerRequest, findReviewHabitRow, readReviewHabitReviewers } from '@/components/reviews/habit/reviewHabit';
+import { buildReviewHabitTriggerRequest, findReviewHabitRow, readReviewHabitReviewers, REVIEW_HABIT_WHEN_KIND,
+  setReviewHabitWhenKind, type ReviewHabitCadence } from '@/components/reviews/habit/reviewHabit';
+import { isSessionLifecycleWhen } from '@/components/workflows/triggers/sessionTriggerForm';
 import { ReviewHabitControl, ReviewHabitReviewerSetup, alertReviewHabitWriteFailed } from '@/components/reviews/habit/ReviewHabitSetup';
 import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -46,6 +49,7 @@ import { SessionContextLayersScope } from './context/SessionContextLayersScope';
 import { SessionInstructionsSection } from './instructions/SessionInstructionsSection';
 import { SessionMemorySection } from './memory/SessionMemorySection';
 import { SessionNotesSection } from './roles/SessionNotesSection';
+import { SessionBotSettingsSection } from './SessionBotSettingsSection';
 import { SessionCrewSetupRow } from './SessionCrewSetupRow';
 import { SessionVoiceSection } from './voice/SessionVoiceSection';
 import {
@@ -82,8 +86,8 @@ export const SESSION_SETUP_TRIGGERS_ANCHOR_ID = 'session-setup-triggers';
 
 /**
  * How this agent is set up (calm-shell lab csinfo I2, P2 R06): the Session's Info answers it in the
- * order you'd ask — Role · Crew · Instructions · Memory · Context · Voice · Notes. Automations (what
- * starts from this session and what writes into it) is its own section, {@link SessionHabitsSection}.
+ * order you'd ask — Role · Crew · Instructions · Memory · Context · Voice · Notes, and Automations last: the
+ * row that opens what starts from this session and what writes into it ({@link SessionHabitsSection}).
  * The Work pane keeps only what's happening.
  *
  * The sections are the same components the Work pane used to host, moved with their owners; on this
@@ -93,6 +97,8 @@ export const SessionSetupSections = React.memo(function SessionSetupSections(
   props: Readonly<{
     session: Session;
     serverId: string;
+    /** Opens the Session's automations; left out where this surface offers none. */
+    onOpenAutomations?: () => void;
   }>,
 ) {
   const { session, serverId } = props;
@@ -131,10 +137,14 @@ export const SessionSetupSections = React.memo(function SessionSetupSections(
       <SessionVoiceSection session={session} serverId={serverId} />
       {isBot ? context : null}
       <SessionNotesSection sessionId={session.id} serverId={serverId} />
+      {props.onOpenAutomations
+        ? <SessionAutomationsRow sessionId={session.id} serverId={serverId} onPress={props.onOpenAutomations} />
+        : null}
     </ItemGroup>
     </WorkSectionSetupDisclosureProvider>
     </WorkSectionPlacementProvider>
     </SessionContextLayersScope>
+    {isBot ? <SessionBotSettingsSection session={session} serverId={serverId} /> : null}
     {/* Template follows Setup as its own section (r2 Info Template row). */}
     <SessionTemplateSection session={session} serverId={serverId} />
     </>
@@ -150,7 +160,6 @@ type SessionHabitsSectionProps = Readonly<{
     serverId: string;
     onOpenAllAutomations?: () => void;
     offlineStatedAbove?: boolean;
-    onOpenEditor?: () => void;
     frame?: React.ComponentType<SessionHabitsFrameProps>;
 }>;
 
@@ -163,27 +172,34 @@ export type SessionHabitsFrameProps = Readonly<{
     children: React.ReactNode;
 }>;
 
+/** One Session of one Home: the canonical subject names that Home's portable identity, once its Account is admitted. */
+function useSessionAutomationsHomeId(serverId: string): string | null {
+  const scope = useActiveServerAccountScope(serverId);
+  const homeId = resolvePortableServerIdentityForRoutingId(serverId);
+  return scope && homeId && areServerProfileIdentifiersEquivalent(scope.serverId, serverId) ? homeId : null;
+}
+
 export const SessionHabitsSection = React.memo(function SessionHabitsSection(props: SessionHabitsSectionProps) {
-  const scope = useActiveServerAccountScope(props.serverId);
-  // The section reads one Session of one Home: its canonical subject names that Home's portable identity.
-  const homeId = resolvePortableServerIdentityForRoutingId(props.serverId);
-  return scope && homeId && areServerProfileIdentifiersEquivalent(scope.serverId, props.serverId)
-    ? props.onOpenEditor
-      ? <SessionAutomationsSummary sessionId={props.sessionId} homeId={homeId} onPress={props.onOpenEditor} />
-      : <SessionHabitsContent {...props} homeId={homeId} />
-    : null;
+  const homeId = useSessionAutomationsHomeId(props.serverId);
+  return homeId ? <SessionHabitsContent {...props} homeId={homeId} /> : null;
 });
+
+/** Setup's last row: how many automations the Session has, and the way to them. */
+export function SessionAutomationsRow(props: Readonly<{ sessionId: string; serverId: string; onPress: () => void }>) {
+  const homeId = useSessionAutomationsHomeId(props.serverId);
+  return homeId ? <SessionAutomationsSummary sessionId={props.sessionId} homeId={homeId} onPress={props.onPress} /> : null;
+}
 
 function SessionAutomationsSummary(props: Readonly<{ sessionId: string; homeId: string; onPress: () => void }>) {
   const subject = React.useMemo(() => ({ kind: 'session' as const, serverId: props.homeId, sessionId: props.sessionId }), [props.homeId, props.sessionId]);
-  const { selectedRows, status } = useResourceAutomationPreview(subject, false);
+  const { selectedRows, status, isComplete } = useResourceAutomationPreview(subject, { readTitles: false, readAllPages: true });
   const { enabledCount, failedCount } = React.useMemo(() => projectComingUp(selectedRows), [selectedRows]);
-  // A row of its own section, so it takes the section's row inset (in a side pane, the pane's text edge).
-  return <ItemGroup><Item testID="session-info-automations-summary" icon={<Icon name="calendar" />}
+  const none = selectedRows.length === 0;
+  return <><Item testID="session-info-automations-summary" icon={<Icon name="calendar" />}
     title={t('sessionWork.comingUp.automations')}
-    detail={status === 'ready' ? joinHappierFacts(t('sessionWork.comingUp.enabledCount', { count: enabledCount }),
+    detail={status === 'ready' && isComplete ? none ? t('sessionPages.info.automationsNone') : joinHappierFacts(t('sessionWork.comingUp.enabledCount', { count: enabledCount }),
       failedCount > 0 ? t('sessionWork.comingUp.failedCount', { count: failedCount }) : null) : undefined}
-    onPress={props.onPress} /></ItemGroup>;
+    onPress={props.onPress} /><SessionWaitingDates sessionId={props.sessionId} /></>;
 }
 
 const NO_SETS: readonly never[] = [];
@@ -310,8 +326,8 @@ function SessionHabitsContent(props: SessionHabitsSectionProps & Readonly<{ home
 }
 
 /**
- * The Session's review habit (lab `session-habit`): its one trigger switches through the section's trigger editor;
- * the first Each turn opens who reviews, then writes the trigger through the same editor's writer.
+ * The Session's review habit switches through the trigger editor. Choosing a cadence for the first time opens
+ * who reviews, then writes the trigger through the same editor's writer.
  */
 function useSessionReviewHabit(params: Readonly<{
   sessionId: string;
@@ -324,22 +340,33 @@ function useSessionReviewHabit(params: Readonly<{
 }>): React.ReactNode {
   const { sessionId, homeId, habitRow } = params;
   const { editor, accountLifetime } = params.automations;
-  const [setupLifetime, setSetupLifetime] = React.useState<ServerAccountScopeLifetime | null>(null);
+  const [setup, setSetup] = React.useState<Readonly<{ lifetime: ServerAccountScopeLifetime; cadence: ReviewHabitCadence }> | null>(null);
   const [saving, setSaving] = React.useState(false);
-  const toggle = React.useCallback((row: AccountTriggerRow, next: boolean) => { void editor.toggle(row, next); }, [editor]);
+  const change = React.useCallback((row: AccountTriggerRow, next: 'off' | ReviewHabitCadence) => {
+    if (next === 'off') {
+      void editor.toggle(row, false);
+      return;
+    }
+    const kind = REVIEW_HABIT_WHEN_KIND[next];
+    void editor.toggle(row, true, when => {
+      if (!isSessionLifecycleWhen(when)) return null;
+      return when.kind === kind ? when : setReviewHabitWhenKind(when, kind);
+    });
+  }, [editor]);
   const openReviewers = React.useCallback((row: AccountTriggerRow, anchor: React.RefObject<View | null>) => {
     void editor.open(row, anchor);
   }, [editor]);
-  const setUp = React.useCallback(() => {
+  const setUp = React.useCallback((cadence: ReviewHabitCadence) => {
     const lifetime = accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : accountLifetime;
-    if (lifetime?.isCurrent()) setSetupLifetime(lifetime);
+    if (lifetime?.isCurrent()) setSetup({ lifetime, cadence });
   }, [accountLifetime]);
-  const cancel = React.useCallback(() => setSetupLifetime(null), []);
+  const cancel = React.useCallback(() => setSetup(null), []);
   const choose = React.useCallback(async (reviewer: ReviewReviewerSelectionV1) => {
-    const lifetime = setupLifetime;
-    setSetupLifetime(null);
-    const request = buildReviewHabitTriggerRequest({ kind: 'session', homeId, sessionId }, [reviewer]);
-    if (!request || !lifetime?.isCurrent()) return;
+    setSetup(null);
+    if (!setup?.lifetime.isCurrent()) return;
+    const { cadence, lifetime } = setup;
+    const request = buildReviewHabitTriggerRequest({ kind: 'session', homeId, sessionId }, [reviewer], cadence);
+    if (!request) return;
     setSaving(true);
     try {
       await editor.add(request, lifetime);
@@ -348,13 +375,13 @@ function useSessionReviewHabit(params: Readonly<{
     } finally {
       setSaving(false);
     }
-  }, [editor, homeId, sessionId, setupLifetime]);
+  }, [editor, homeId, sessionId, setup]);
   return (
     <ReviewHabitControl status={params.ready ? 'ready' : 'loading'} row={habitRow}
       reviewers={params.reviewers} serverId={params.serverId}
       pending={saving || (habitRow !== null && editor.pending.has(habitRow.automationId))}
-      onToggle={toggle} onSetUp={setUp} onOpenReviewers={openReviewers}
-      setup={setupLifetime ? <ReviewHabitReviewerSetup accountLifetime={setupLifetime} consumerSessionId={sessionId}
+      onChange={change} onSetUp={setUp} onOpenReviewers={openReviewers}
+      setup={setup ? <ReviewHabitReviewerSetup accountLifetime={setup.lifetime} consumerSessionId={sessionId}
         onChoose={(reviewer) => { void choose(reviewer); }} onCancel={cancel} /> : null} />
   );
 }

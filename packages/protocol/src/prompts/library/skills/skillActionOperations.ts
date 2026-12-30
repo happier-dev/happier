@@ -8,10 +8,10 @@ import { readArtifactFolderCatalogV1 } from '../promptFolderActionsV1.js';
 import { readPromptLibraryCatalogRecordV1 } from '../promptLibraryCatalogV1.js';
 import { computePromptBundleDigestV1 } from '../promptLibraryDigests.js';
 import { createPromptBundleInLibrary, updatePromptBundleInLibrary, type PromptLibraryArtifactStore, type PromptLibraryStoredArtifact } from '../promptLibraryActionOperations.js';
-import { readSkillBundleContentV1, readReadOnlySkillContentV1, validatePromptBundleBodyV1AgainstSchemaId, projectPromptBundleActionEntriesV1 } from '../promptBundleSchemas.js';
+import { readSkillBundleContentV1, readSkillBundleMarkdownV1, readReadOnlySkillContentV1, validatePromptBundleBodyV1AgainstSchemaId, projectPromptBundleActionEntriesV1 } from '../promptBundleSchemas.js';
 import { mutateSkillRulesV1, removeSkillRulesV1, type SkillRulesActionPortV1 } from '../skillRulesActionsV1.js';
 import { isMigratedReachRuleIdV1, reachRulesToDraftsV1, resolveCreateReachV1 } from '../../../reach/reachRulesChangeV1.js';
-import type { ReachRuleV1 } from '../../../reach/reachRuleV1.js';
+import { type ReachRuleV1 } from '../../../reach/reachRuleV1.js';
 import type { RegistryItemPointerV1, RegistryItemV1, RegistrySkillContentRefV1 } from '../../../registries/registryItemsV1.js';
 import { RegistrySkillMachineFallbackV1 } from '../../../registries/registryListV1.js';
 import type { RegistryFormatV1, RegistrySourceDescriptorV1 } from '../../../registries/registrySourcesV1.js';
@@ -23,12 +23,12 @@ import { deriveSkillTrustV1 } from './skillTrustV1.js';
 import { estimateSkillCostV1 } from './skillCostV1.js';
 import { readSiblingSkillPathsV1, readSkillOutsideReferencesV1 } from './skillReferencesV1.js';
 import { deriveSkillAccountStatusesV1 } from './skillStatusV1.js';
-import { readSkillUsageRowV1, skillUsageObservedSinceV1, type SkillUsageRowV1 } from './skillUsageV1.js';
+import { skillUsageObservedSinceV1, type SkillUsageRowV1 } from './skillUsageV1.js';
 import { exportSkillBundlesAsZipV1, skillFileFromBytesV1 } from './skillZipV1.js';
 import { FoundSkillBundleV1Schema, type FoundSkillBundleV1 } from './foundSkillTransferV1.js';
 import { FIRST_PARTY_SKILLS_V1, type ReadOnlySkillV1 } from './firstPartySkillsV1.js';
 import { readAvailablePluginSkillItemsV1 } from './readSkillLibraryCatalog.js';
-import { buildSkillListSummaryV1, readSkillListSummaryV1, type SkillListSummaryV1 } from './skillListSummaryV1.js';
+import { buildSkillListSummaryV1, readRevisionedSkillListSummaryV1, type SkillListSummaryV1 } from './skillListSummaryV1.js';
 import { compareSkillUpdateFilesV1, resolveSkillUpdateFilesV1 } from './skillUpdateFilesV1.js';
 import type { ArtifactSavedByV1 } from '../../../artifacts/artifactBinaryV1.js';
 import type { SessionCapabilitiesSetOutputV1 } from '../../../actions/specs/sessionCapabilities.js';
@@ -78,8 +78,7 @@ export async function readSkillUsageCatalogV1(port: Pick<SkillRulesActionPortV1,
     signal?.throwIfAborted(); port.assertCurrent();
     const read = readPromptLibraryCatalogRecordV1({ ...projection, key: 'skill-usage' });
     if (read.status !== 'ready' || read.record.key !== 'skill-usage') return null;
-    const row = readSkillUsageRowV1(read.record.value);
-    return row ? { row, revision: read.revision } : null;
+    return { row: read.record.value, revision: read.revision };
   } catch {
     signal?.throwIfAborted(); port.assertCurrent();
     return null;
@@ -87,8 +86,7 @@ export async function readSkillUsageCatalogV1(port: Pick<SkillRulesActionPortV1,
 }
 const text = (file: SkillFileInputV1) => new TextDecoder().decode(decodeBase64(file.contentBase64, 'base64'));
 function skillMarkdown(files: readonly SkillFileInputV1[]): string {
-  const file = files.find(file => file.path === 'SKILL.md' && file.contentKind === 'utf8');
-  return file ? text(file) : fail('missing_required_entry');
+  return readSkillBundleMarkdownV1(files) ?? fail('missing_required_entry');
 }
 function validateFiles(files: readonly SkillFileInputV1[], now: number): void {
   const result = validatePromptBundleBodyV1AgainstSchemaId({ bundleSchemaId: 'skills.skill_md_v1',
@@ -177,7 +175,7 @@ async function readSkillCatalogContentV1(store: PromptLibraryArtifactStore, sign
   skillIds?: readonly string[], include?: (header: Readonly<Record<string, unknown>>) => boolean) {
   const pages = [];
   for await (const headers of skillHeaderPages(store, signal, skillIds)) pages.push((async () => {
-    const classified = headers.filter(header => !include || include(header.header)).map(header => ({ header, summary: header.revision ? readSkillListSummaryV1(header.header) : null }));
+    const classified = headers.filter(header => !include || include(header.header)).map(header => ({ header, summary: readRevisionedSkillListSummaryV1(header.header, header.revision?.bodyVersion) }));
     const legacy = classified.filter(item => !item.summary);
     const batch = legacy.length && store.readMany ? await store.readMany(legacy.map(item => item.header.id), { signal }) : null;
     if (batch && batch.length !== legacy.length) return fail('library_unavailable');
@@ -549,8 +547,8 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
       costDelta: { mine: estimateSkillCostV1(opened.content.skillMd), theirs: next.cost } };
   }
   function candidatePreview(opened: Awaited<ReturnType<typeof read>>, candidate: NonNullable<SkillLibraryActionInputByIdV1['skills.updates.diff']['candidate']>) {
-    validateFiles(candidate.baseFiles, nowMs());
-    // An absent release skill is reviewable; actual skill writes still require a valid SKILL.md.
+    // The Skill can be absent from either release. Actual writes still require a valid SKILL.md.
+    if (candidate.baseFiles.length) validateFiles(candidate.baseFiles, nowMs());
     if (candidate.files.length) validateFiles(candidate.files, nowMs());
     return diffPreview(opened, { files: candidate.files, cost: estimateSkillCostV1(candidate.files.length ? skillMarkdown(candidate.files) : ''), provenance: opened.lock.provenance }, candidate.baseFiles);
   }
@@ -743,7 +741,8 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
             })), input.selectPaths, signal, input.source.refs === undefined); }
           const held = await heldSkills(input.source.kind === 'upload', signal);
           const heldNames = new Set(held.map(item => item.name));
-          const selected = withSiblingSkills(previews.filter(item => !input.selectPaths || input.selectPaths.includes(item.path))).map((item): SkillInstallPreviewV1 => {
+          const pathOrder = input.selectPaths && new Map([...new Set(input.selectPaths)].map((path, index) => [path, index]));
+          const selected = withSiblingSkills(previews.filter(item => !pathOrder || pathOrder.has(item.path))).map((item): SkillInstallPreviewV1 => {
             const existing = findHeldSkillV1(held, { ...item, digest: computePromptBundleDigestV1({ v: 1, entries: item.files, createdAtMs: 0, updatedAtMs: 0 }) });
             return { ...item, ...(existing ? { inLibrary: existing.skillId }
               : heldNames.has(item.name) ? { sameNameInLibrary: true as const } : {}) };
@@ -755,12 +754,22 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
               return offered?.length ? { ...item, siblingSkills: offered } : item;
             }) }; break;
           }
-          result = await createMany(selected.map(item => {
+          // The first explicit selection is the primary skill the caller opens from the receipt.
+          const ordered = pathOrder ? [...selected].sort((a, b) => pathOrder.get(a.path)! - pathOrder.get(b.path)!) : selected;
+          result = await createMany(ordered.map(item => {
             // A multi-skill upload or a repository has source-relative identity beyond its declared name.
             const sourceFolderName = input.source.kind !== 'upload' || previews.length > 1 ? item.path.split('/').at(-1) : undefined;
             return { ...item, ...(sourceFolderName ? { sourceFolderName } : {}) };
           }), caller, input.where, signal, held); break; }
-        case 'skills.export': { const input = inputs[actionId].parse(raw); const items = await Promise.all(input.skillIds.map(async id => { const opened = await read(id, signal); return { name: opened.content.frontmatter.name, files: projectPromptBundleActionEntriesV1(opened.content.body.entries) }; })); result = await exportSkillBundlesAsZipV1(items); break; }
+        case 'skills.export': {
+          const input = inputs[actionId].parse(raw);
+          const items = await Promise.all(input.skillIds.map(async id => {
+            const opened = await read(id, signal);
+            return { name: opened.content.frontmatter.name, sourceFolderName: opened.lock.sourceFolderName,
+              files: projectPromptBundleActionEntriesV1(opened.content.body.entries) };
+          }));
+          result = await exportSkillBundlesAsZipV1(items); break;
+        }
         case 'skills.updates.diff': { const input = inputs[actionId].parse(raw);
           const opened = input.candidate ? await read(input.skillId, signal, []) : await current(input.skillId, signal);
           const diff = input.candidate ? candidatePreview(opened, input.candidate) : await upstream(opened);
@@ -778,9 +787,9 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
             result = { revision: opened.revision, provenance: opened.lock.provenance }; break;
           }
           const files = resolved.files;
-          const keepMine = changed.some(file => input.choices?.[file.path] === 'mine' || input.choices?.[file.path] === 'both');
+          // The baseline is what the source offers now, so a file kept here still counts as changed at the next automatic update.
           const lock = input.candidate ? opened.lock : { ...opened.lock, provenance: diff.next.provenance, upstream: { state: 'current' as const },
-            ...(!keepMine ? { importedDigest: computePromptBundleDigestV1({ v: 1, entries: files, createdAtMs: 0, updatedAtMs: 0 }) } : {}) };
+            importedDigest: computePromptBundleDigestV1({ v: 1, entries: diff.next.files, createdAtMs: 0, updatedAtMs: 0 }) };
           result = { ...await update(opened, files, lock, signal), provenance: lock.provenance }; break; }
       }
       if (result && typeof result === 'object' && 'ok' in result && result.ok === false) return result;

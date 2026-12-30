@@ -51,8 +51,47 @@ it.each(['http_bad_request', 'server_certificate_untrusted'] as const)('shows th
     }
 });
 
+it('shows a failed Add alongside the existing managed certificate and its retry', async () => {
+    const control = afterChoosingExpiredFile('available');
+    if (!control.binding) throw new Error('Expected a saved binding in the fixture');
+    const failure = { code: 'client_certificate_import_invalid' } as const;
+    const screen = await renderScreen(<HomeAddressCertificatePanel certificate={{
+        ...control,
+        binding: { ...control.binding, label: 'Managed certificate', managed: true },
+        failure,
+        remedy: resolveHomeCertificateRemedy(failure, 'native'),
+    }} onChoose={() => {}} testID="certificate" />);
+    try {
+        expect(screen.getTextContent()).toContain('Managed certificate');
+        expect(screen.findHostByTestId('certificate.failure')).not.toBeNull();
+        expect(screen.findHostByTestId('certificate.choose-another')).not.toBeNull();
+    } finally {
+        await screen.unmount();
+    }
+});
+
 it('promises no certificate in use when the saved one has expired too', async () => {
     const text = await renderFailure('expired');
     expect(text).toContain('Your certificate has expired');
     expect(text).not.toContain('stays in use');
+});
+
+it('shows device certificate states on the certificate development page', async () => {
+    const { default: CertificateDevScreen } = await import('@/app/(app)/dev/certificate');
+    const page = await renderScreen(<CertificateDevScreen />);
+    try {
+        expect(page.findHostByTestId('device-certificate.none.choose')).not.toBeNull();
+        expect(page.findHostByTestId('device-certificate.checking.card.cancel')).not.toBeNull();
+        expect(page.findHostByTestId('device-certificate.saved.card.options')).not.toBeNull();
+        expect(page.findHostByTestId('device-certificate.expired.card')).not.toBeNull();
+        expect(page.findHostByTestId('device-certificate.refused.failure')).not.toBeNull();
+        expect(page.findHostByTestId('device-certificate.invalid-file.choose-another')).not.toBeNull();
+        expect(page.findHostByTestId('device-certificate.wrong-password.password')).not.toBeNull();
+        expect(page.findHostByTestId('device-certificate.shared.card')).not.toBeNull();
+        expect(page.getTextContent()).toContain('Research Home');
+        expect(page.findHostByTestId('device-certificate.managed.card')).not.toBeNull();
+        expect(page.findHostByTestId('device-certificate.managed.card.options')).toBeNull();
+    } finally {
+        await page.unmount();
+    }
 });

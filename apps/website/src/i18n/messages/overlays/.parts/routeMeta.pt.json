@@ -116,14 +116,14 @@
     "description": "Bata num limite do Claude Code ou do Codex e a sessão espera pela reposição e continua — automaticamente, se quiser. Ou junte contas numa pool.",
     "ogTitle": "Um limite de utilização não devia acabar com a sua sessão.",
     "ogDescription": "A sessão guarda o seu lugar durante um limite de utilização, espera pela reposição e retoma o trabalho — numa conta, ou nas contas que juntou numa pool.",
-    "ogImageAlt": "A marca nominativa do Happier sobre as palavras: Um cliente para todos os agentes de programação com IA."
+    "ogImageAlt": "Run anywhere: agentes a trabalhar num portátil, num servidor, numa sandbox na nuvem e num servidor de equipa."
   },
   "/features/terminal": {
     "title": "Claude Code e Codex no seu terminal, e na aplicação",
-    "description": "Corra o Claude Code, o Codex ou o OpenCode na TUI deles e siga a mesma sessão do telemóvel. Faça attach por tmux, ou devolva o controlo à aplicação.",
+    "description": "Use Claude Code, Codex ou OpenCode no terminal e acompanhe a mesma sessão no telemóvel. Veja como se ligar a cada agente.",
     "ogTitle": "Mantenha os seus terminais do Claude Code, do Codex e do OpenCode, ou trabalhe a partir da aplicação",
     "ogDescription": "Uma sessão, duas frentes: a TUI do próprio fornecedor na sua shell e o Happier no telemóvel. O mesmo id de sessão, a mesma transcrição, a mesma fila dos dois lados da mudança.",
-    "ogImageAlt": "A marca nominativa do Happier sobre as palavras: Um cliente para todos os agentes de programação com IA."
+    "ogImageAlt": "Hands on: um telemóvel no bolso de umas calças de ganga pergunta se um agente pode continuar, com os botões Deny e Allow once."
   },
   "/security": {
     "title": "Encriptação ponta a ponta no Happier — o que o relay vê",
@@ -143,7 +143,7 @@
     "title": "Planos e preços — Happier",
     "description": "Todo o software do Happier é gratuito sob licença MIT. Pague só pelo que o Happier Cloud opera por você: Plus, Pro · Always-On, Team e Supporter Pack.",
     "ogTitle": "Planos do Happier — Todo o software, grátis",
-    "ogDescription": "Hospede no seu servidor com seus limites ou use o Happier Cloud grátis. Planos mensais para histórico longo, Always-On, servidores e Happier Voice.",
+    "ogDescription": "Hospede no seu servidor com seus limites ou use o Happier Cloud grátis. Planos mensais para histórico longo, Always-On e servidores.",
     "ogImageAlt": "Logotipo tipográfico do Happier com o slogan em inglês sobre um único cliente para cada agente de código com IA."
   },
   "/open": {

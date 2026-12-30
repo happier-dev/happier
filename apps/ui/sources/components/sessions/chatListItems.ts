@@ -6,6 +6,7 @@ import { resolveTranscriptMessageItemId } from '@/components/sessions/transcript
 import { filterVisibleTranscriptMessageIds } from '@/components/sessions/transcript/events/runtimeIssueRepeatProjection';
 import type { TranscriptWorkflowRunStarts } from '@/sync/store/latestWorkerUpdates';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
+import type { AnswerResult } from '@/components/sessions/transcript/markers/answerResults';
 import { projectPendingTranscriptItems } from '@/components/sessions/transcript/items/projectPendingTranscriptItems';
 import type { PendingMessagesPresentationByRecipient } from '@/components/sessions/pending/pendingMessageVisualState';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -28,10 +29,12 @@ export type TranscriptMarker =
     /** The person asked from another screen than before, read from the agent's own screen reads. */
     | Readonly<{ type: 'screen-changed'; from: string; to: string }>
     | Readonly<{ type: 'machine-ready'; operationId: string; firstTurnLocalId: string; machineName: string; durationMs: number }>
-    /** `joinsChanges`: the line sits directly above its turn's changes card, as one turn-end block. */
-    | Readonly<{ type: 'turn-end'; outcome: 'worked' | 'stopped'; durationMs: number; joinsChanges: boolean }>
+    /** `limited`: the turn ended at a usage limit, which its own row says. `joinsChanges`: the line sits directly above its turn's changes card, as one turn-end block. */
+    | Readonly<{ type: 'turn-end'; outcome: 'worked' | 'stopped' | 'failed' | 'limited'; durationMs: number; joinsChanges: boolean }>
     /** The turn's host died mid-answer and could write nothing itself. */
-    | Readonly<{ type: 'turn-cut-off'; issue: SessionRuntimeIssueV1 }>;
+    | Readonly<{ type: 'turn-cut-off'; issue: SessionRuntimeIssueV1 }>
+    /** What this answer made, placed by `placeAnswerResults`. */
+    | Readonly<{ type: 'results'; results: readonly AnswerResult[]; newest?: boolean }>;
 
 export type ChatListItem =
     | {

@@ -1,7 +1,7 @@
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/connected-accounts';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { SOCIAL_PLUGIN_ID } from './actionIds.js';
-import { campaignFields, closed, jsonValue, parts, publicationFields, sha256, text, timestamp } from './postRecords.js';
+import { campaignFields, closed, jsonValue, parts, postRefs, publicationFields, sha256, text, timestamp } from './postRecords.js';
 import { refusal } from './providers/contract.js';
 
 const account = QualifiedConnectedAccountRefSchema;
@@ -38,6 +38,13 @@ export const previewPublicationInput = defineProtocolUnion([
 ]);
 
 const retainReceipt = { policy: 'additive-open/preserve' } as const;
+const publishedOutcome = defineProtocolObject({
+    status: defineProtocolLiteral('published'),
+    posts: postRefs.optional(),
+    historyError: defineProtocolObject({ code: text }, closed).optional(),
+}, retainReceipt);
+export type ComposePublishedOutcome = ReturnType<typeof publishedOutcome.parse>;
+
 const cause = defineProtocolObject({ code: text, details: jsonValue.optional() }, closed);
 export const scheduleComposeResult = defineProtocolObject({
     targets: defineProtocolArray(defineProtocolObject({
@@ -53,7 +60,7 @@ export const publishComposeResult = defineProtocolObject({
     targets: defineProtocolArray(defineProtocolObject({
         account: QualifiedConnectedAccountRefSchema,
         outcome: defineProtocolUnion([
-            defineProtocolObject({ status: defineProtocolLiteral('published') }, retainReceipt),
+            publishedOutcome,
             defineProtocolObject({ status: defineProtocolLiteral('partial'), cause }, retainReceipt),
             defineProtocolObject({ status: defineProtocolLiteral('outcome_unknown') }, retainReceipt),
             defineProtocolObject({ status: defineProtocolLiteral('failed'), cause }, closed),

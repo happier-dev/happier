@@ -42,11 +42,24 @@ describe('hosted-web build and serving metadata', () => {
   });
 
   it('builds session and machine scoped static asset preview ids', () => {
-    expect(buildPluginHostedWebStaticAssetPreviewId({
-      pluginId: 'acme docs',
-      contributionId: 'panel/main',
-      sessionId: 'session 1',
-      machineId: 'machine 1',
-    })).toBe('plugin-static:acme-docs:panel-main:session-1:machine-1');
+    const input = {
+      pluginId: 'acme.docs',
+      contributionId: 'panel-main',
+      sessionId: 'session-1',
+      machineId: 'machine-1',
+    };
+    expect(buildPluginHostedWebStaticAssetPreviewId(input)).toBe('plugin-static:acme.docs:panel-main:session-1:machine-1');
+    expect(buildPluginHostedWebStaticAssetPreviewId({ ...input, contributionId: 'panel/main' }))
+      .toBe('plugin-static:acme.docs:panel%2Fmain:session-1:machine-1');
+    expect(buildPluginHostedWebStaticAssetPreviewId({ ...input, sessionId: 'session:1' }))
+      .not.toBe(buildPluginHostedWebStaticAssetPreviewId({ ...input, sessionId: 'session', machineId: '1:machine-1' }));
+  });
+
+  it('fits long component identities into the preview wire budget without aliasing them', () => {
+    const input = { pluginId: 'acme.docs', contributionId: 'a'.repeat(256), sessionId: 'session-1', machineId: 'machine-1' };
+    const preview = buildPluginHostedWebStaticAssetPreviewId(input);
+    expect(preview.length).toBeLessThanOrEqual(256);
+    expect(preview).toBe(buildPluginHostedWebStaticAssetPreviewId({ ...input }));
+    expect(preview).not.toBe(buildPluginHostedWebStaticAssetPreviewId({ ...input, contributionId: 'b' + input.contributionId.slice(1) }));
   });
 });

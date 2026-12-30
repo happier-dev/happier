@@ -67,9 +67,8 @@ export function formatServerRetentionRows(policy: ServerRetentionPolicy | null |
 export function formatServerRetentionDisclosure(policy: ServerRetentionPolicy | null | undefined): string | null {
     if (!policy) return null;
     const view = normalizeServerRetentionPolicy(policy);
-    if (!view.enabled) return null;
     const rowsById = new Map(formatServerRetentionRows(view).map((row) => [row.key, row]));
-    const policies = view.domains.flatMap((domain) => {
+    const policies = readRetentionDomainsInForce(view).flatMap((domain) => {
         if (domain.policy.mode === 'keep_forever') return [];
         if (domain.id === 'sessions' && domain.policy.mode === 'delete_inactive') {
             return [t('server.retention.relayCleanupInactiveSessionsAfterDays', {

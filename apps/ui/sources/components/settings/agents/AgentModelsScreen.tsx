@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
-import { useIsFocused, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useIsFocused, useIsPresented, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ModelVisibilityRefV1 } from '@happier-dev/protocol/providers/model-selection';
 import type { ProviderModelPickerSourceKind } from '@happier-dev/protocol/providers/catalog/modelPickerVisibility';
@@ -19,6 +19,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
+import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useAgentModelsProjection } from './useAgentModelsProjection';
 import { useProviderModelLoadAction } from '@/providers/hooks/useProviderModelLoadAction';
@@ -41,6 +42,7 @@ import {
 import { useProviderCatalogForServer } from '@/sync/store/useProviderCatalog';
 import { refreshProviderCatalog } from '@/sync/engine/settings/providerCatalogEngine';
 import { useAgentAdministrationCatalog, type AgentAdministrationCatalog } from './collection/useAgentAdministrationCatalog';
+import { areAgentAccountSettingsAvailable } from './AgentContributedSettingsSection';
 import { presentMachineAdministrationTargetState } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -102,7 +104,8 @@ type AgentModelsScreenProps = Readonly<{
 
 export const AgentModelsScreen = React.memo(function AgentModelsScreen(props: AgentModelsScreenProps) {
     const focused = useIsFocused();
-    const administration = useAgentAdministrationCatalog({ loadProjection: focused });
+    const presented = useIsPresented();
+    const administration = useAgentAdministrationCatalog({ loadProjection: presented });
     if (administration.unavailableTarget) {
         const { title, detail } = presentMachineAdministrationTargetState(administration.unavailableTarget);
         return (
@@ -114,15 +117,16 @@ export const AgentModelsScreen = React.memo(function AgentModelsScreen(props: Ag
             </ItemList>
         );
     }
-    return <AgentModelsContent {...props} administration={administration} focused={focused} />;
+    return <AgentModelsContent {...props} administration={administration} focused={focused} presented={presented} />;
 });
 
 function AgentModelsContent(props: AgentModelsScreenProps & Readonly<{
     administration: AgentAdministrationCatalog;
     focused: boolean;
+    presented: boolean;
 }>) {
     const router = useRouter();
-    const { administration, focused } = props;
+    const { administration, focused, presented } = props;
     const enabled = useFeatureEnabled('providers');
     const declarationProjection = administration.declarationProjection ?? null;
     const administrationTargetSelection = administration.targetSelection;
@@ -137,7 +141,7 @@ function AgentModelsContent(props: AgentModelsScreenProps & Readonly<{
     const serverId = administration.projectionScope?.serverId
         ?? (administrationTargetSelection.selectedTarget === null ? accountScope?.serverId ?? null : null);
     const { mutateProviderModelSettings, setProviderDefaultModelSelection } = useProviderActionClient(serverId);
-    const providerCatalog = useProviderCatalogForServer(serverId, undefined, { enabled: focused && enabled });
+    const providerCatalog = useProviderCatalogForServer(serverId, undefined, { enabled: presented && enabled });
     const modelConnectionIds = React.useMemo(() => providerCatalog?.data?.connections.map(connection => connection.id) ?? [],
         [providerCatalog?.data?.connections]);
     const resolveCurrentExecutionTarget = React.useCallback(() => {
@@ -153,7 +157,7 @@ function AgentModelsContent(props: AgentModelsScreenProps & Readonly<{
         };
     }, [administrationTargetSelection, executionTarget]);
     const projection = useAgentModelsProjection({
-        active: focused,
+        active: presented,
         enabled, machineId, serverId, agentTargetKey: props.agentTargetKey, connectionIds: modelConnectionIds,
     });
     const settingsAccess = React.useMemo(
@@ -270,13 +274,9 @@ function AgentModelsContent(props: AgentModelsScreenProps & Readonly<{
             });
             if (accountLifetime.isCurrent()) setOperationError(null);
         } catch (caught) {
-            if (!accountLifetime.isCurrent()) return;
-            const error = providerErrorFromRpcFailure(caught);
-            showError(error, error.code === 'provider_rpc_mutation_outcome_unknown'
-                ? { reviewCurrentState }
-                : providerRetryRecoveryForError(error, () => setDefault(ref)));
+            if (accountLifetime.isCurrent()) presentSettingWriteFailure(caught, 'providers.defaults.set');
         }
-    }, [accountLifetime, props.agentTargetKey, reviewCurrentState, serverId, setProviderDefaultModelSelection, settingsAccess.writable, showError]);
+    }, [accountLifetime, props.agentTargetKey, serverId, setProviderDefaultModelSelection, settingsAccess.writable]);
     // One sheet per source, in picker order; hidden models stay in their source, switched off.
     const grouping = React.useMemo((): ProviderModelManagerSourceGrouping => ({
         nativeTitle: agentTitle ?? t('settingsAgents.detailPage.modelsNativeFallbackTitle'),
@@ -475,6 +475,10 @@ function AgentModelsContent(props: AgentModelsScreenProps & Readonly<{
         </ItemList>
     );
 
+    if (!enabled || !areAgentAccountSettingsAvailable(administrationTargetSelection)) {
+        return statePage(<Item mode="info" title={t('settingsProviders.unavailable')} subtitle={t('settingsProviders.unavailableDescription')} subtitleLines={0} />);
+    }
+
     if (!settingsAccess.readable) {
         // No snapshot yet (or still loading) is not a failure: say loading until the catalog owner settles.
         if (providerCatalog === null || providerCatalog.status === 'loading') {
@@ -490,9 +494,6 @@ function AgentModelsContent(props: AgentModelsScreenProps & Readonly<{
         );
     }
 
-    if (!enabled) {
-        return statePage(<Item mode="info" title={t('settingsProviders.unavailable')} subtitle={t('settingsProviders.unavailableDescription')} subtitleLines={0} />);
-    }
     if (projection.loading && !projection.data) {
         return statePage(<Item mode="info" loading title={t('common.loading')} />);
     }

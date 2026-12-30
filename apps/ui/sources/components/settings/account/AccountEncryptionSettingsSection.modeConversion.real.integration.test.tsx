@@ -1,4 +1,6 @@
 import 'fake-indexeddb/auto';
+import { AccountEncryptionMigrateBlockersResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
+import { CHANNEL_DELIVERIES_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
 import { readAccountEncryptionOffAtMsV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
 import React from 'react';
 import { act } from 'react-test-renderer';
@@ -8,6 +10,7 @@ import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowRead
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { buildItemSharesKvKeyV1, emptyItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectVerifiedOtherResourceRecipientV1, readResourceBirthRecipientStateV1, resolveResourceBirthEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -26,6 +29,11 @@ import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authori
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import {
+    ACCOUNT_RECOVERY_ROTATION_PATH_V1,
+    AccountRecoveryRotationResponseV1Schema,
+} from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { KeyChallengeV2IssueResponseSchema } from '@happier-dev/protocol/auth/keyChallenge';
 import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { withPasswordRecoveryEnvelope } from '@/auth/password/recoverPasswordEnvelopeSecret';
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
@@ -42,7 +50,8 @@ import { createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphe
 import { sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1,
     serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { createActionExecutor, RPC_METHODS } from '@happier-dev/protocol';
 import * as cryptoRandom from '@/platform/cryptoRandom';
 import { parseTokenPayload } from '@/utils/auth/parseToken';
@@ -50,12 +59,21 @@ import type { Encryption } from '@/sync/encryption/encryption';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { getAccountSettingsRouteRouterMockRef, installAccountSettingsRouteModuleMocks } from '@/__tests__/routes/(app)/settings/accountSettingsRouteTestHelpers';
+import { normalizePluginAccountCollectionContractV1,
+    type PluginAccountCollectionContributionV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { createAccountPluginDataStorageHost } from '../../../../../cli/src/plugins/runtime/context/accountPluginDataStorage';
+import { decodeStoredCredentials } from '../../../../../cli/src/persistence';
+import { pluginDataRoutes } from '../../../../../server/sources/app/api/routes/plugins/data/pluginDataRoutes';
+import { materializePluginCollectionContractsFromManifestTx } from '../../../../../server/sources/app/plugins/data/collections/contracts';
 import { createResourceDataKey } from '../../../../../cli/src/api/encryption/resourceDataKey';
 import { createClientActionReverseDispatcher } from '../../../../../cli/src/session/actions/clientActionReverseDispatch';
 import { buildSessionMetadataEnvelopeCreateFields } from '../../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields';
-import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../../server/sources/testkit/lightSqliteHarness';
+import { type LightSqliteHarness } from '../../../../../server/sources/testkit/lightSqliteHarness';
+import { createDatabaseIntegrationHarness } from '../../../../../server/sources/testkit/databaseIntegrationHarness';
 import { authRoutes } from '../../../../../server/sources/app/api/routes/auth/authRoutes';
 import { accountRoutes } from '../../../../../server/sources/app/api/routes/account/accountRoutes';
 import { automationRoutes } from '../../../../../server/sources/app/api/routes/automations/automationRoutes';
@@ -70,7 +88,11 @@ import { createAuthenticatedTestApp } from '../../../../../server/sources/app/ap
 import { auth as serverAuth } from '../../../../../server/sources/app/auth/auth';
 import { upsertVerifiedMailboxEvidenceInTx } from '../../../../../server/sources/app/auth/verifiedMailboxEvidence';
 import { inTx } from '../../../../../server/sources/storage/inTx';
+import { portableQueryChunks } from '../../../../../server/sources/storage/portableQueryChunks';
+import { captureSqlTelemetry } from '../../../../../server/sources/utils/sqlTelemetry';
+import { mutatePluginAccountStorage } from '../../../../../server/sources/app/kv/pluginAccountStorage';
 import { admitAutomationRunTx } from '../../../../../server/sources/app/automations/automationRunAdmissionService';
+import { createHostedChannelsDeliveryCollection } from '../../../../../server/sources/app/automations/hostedChannelsDeliveryStorage';
 import { createAutomationWorkflowRecipeFixture } from '../../../../../server/sources/testkit/automationWorkflowRecipe';
 import { materializeWorkflowAcceptedSnapshotFixture } from '../../../../../server/sources/testkit/workflowAcceptedSnapshot';
 import { encodeAutomationRunCause } from '../../../../../server/sources/app/automations/automationRunCauseCodec';
@@ -78,14 +100,41 @@ import { claimAutomationRun } from '../../../../../server/sources/app/automation
 import { runAutomationScheduleWorkerPass } from '../../../../../server/sources/app/automations/automationScheduleWorker';
 import { issueHostedPresetControllerJobCapabilityInTx } from '../../../../../server/sources/app/machines/managed/hostedPresetController';
 import { runAutomationNow } from '../../../../../server/sources/app/automations/automationCrudService';
+import { createSessionMessage } from '../../../../../server/sources/app/session/sessionWriteService';
 import { encodeStoredText } from '../../../../../server/sources/storage/storedContent';
+import { artifactBlobConversionUploadPrefix } from '../../../../../server/sources/storage/privateFiles/accountPrivateFileCustody';
 import { encryptLegacy } from '../../../../../cli/src/api/encryption';
 import { db } from '../../../../../server/sources/storage/db';
+import { readDatabaseTransactionTimeoutsFromEnv } from '../../../../../server/sources/config/databaseTransactions';
+import { SERVER_IDENTITY_CACHE_KEY } from '../../../../../server/sources/app/serverIdentity/serverIdentity';
 import { createSignedAccountContentBinding } from '../../../../../server/sources/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '../../../../../server/sources/testkit/rotatedAccount';
+import { setEligibleMachineAccessGrantInTx } from '../../../../../server/sources/testkit/machineAccessGrant.testkit';
+import { scopedPluginSettingsStorageAdapterForTests } from '@/sync/domains/plugins/settings/scopedPluginSettingsRuntime';
+import { CLAUDE_AGENT_SETTINGS_CONTRIBUTION } from '../../../../../../packages/plugins/claude/src/agentSettings/definition';
+import { CODEX_AGENT_SETTINGS_CONTRIBUTION } from '../../../../../../packages/plugins/codex/src/agentSettings/definition';
+import { OPENCODE_AGENT_SETTINGS_CONTRIBUTION } from '../../../../../../packages/plugins/opencode/src/agentSettings/definition';
 
 installTokenStorageWebPlatformMocks();
 installAccountSettingsRouteModuleMocks();
+/** The rented computer's own answer to a download: the transport to its daemon, which this file has none of. */
+const guestDownloads = vi.hoisted(() => [] as Array<Readonly<{ machineId: string; rootPath: string; path: string; asZip: boolean;
+    signal: AbortSignal | null | undefined; settle: (failure?: Readonly<{ error: string; errorCode?: string }>) => void }>>);
+vi.mock('@/sync/domains/transfers/runtime/transferRuntime', async importOriginal => ({
+    ...await importOriginal<typeof import('@/sync/domains/transfers/runtime/transferRuntime')>(),
+    downloadDaemonWorkspaceFileToDestination: (async params => {
+        const answer = createDeferred<Readonly<{ error: string; errorCode?: string }> | undefined>();
+        params.signal?.addEventListener('abort', () => answer.resolve({ error: 'aborted' }), { once: true });
+        guestDownloads.push({ machineId: params.machineId, rootPath: params.rootPath, ...params.request, signal: params.signal, settle: answer.resolve });
+        const failure = await answer.promise;
+        if (failure) return { ok: false, ...failure };
+        const file = { name: 'field-guide.zip', sizeBytes: 3 };
+        await params.onInit?.(file);
+        await params.destination.writeBytes(new Uint8Array([1, 2, 3]));
+        await params.destination.close?.();
+        return { ok: true, ...file };
+    }) satisfies typeof import('@/sync/domains/transfers/runtime/transferRuntime').downloadDaemonWorkspaceFileToDestination,
+}));
 const browser = await (await import('@/dev/testkit/harness/browserRuntimeHarness')).installBrowserRuntimeForTests({
     url: 'https://encryption-settings.test', onNavigate: () => {},
 });
@@ -115,8 +164,13 @@ const { writeNotificationChannelCatalogInContext } = await import('@/sync/api/ac
 const { readSavedSecretReferenceInContext } = await import('@/sync/api/account/apiSavedSecretCatalog');
 const { executeSessionFollowAction } = await import('@/sync/api/session/sessionFollowApi');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { useAccountSecurityProjection } = await import('./useAccountSecurityProjection');
+const { readEncryptionOffSignInWarning } = await import('./accountSecurityProjectionStore');
 const { AccountEncryptionSettingsSection } = await import('./AccountEncryptionSettingsSection');
-const { renderSettingsView } = await import('@/dev/testkit');
+const { renderScreen, renderSettingsView } = await import('@/dev/testkit');
+const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+const { getActiveServerAccountScope: readActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
 const { Modal, ModalProvider } = await import('@/modal');
 const { storage } = await import('@/sync/domains/state/storage');
@@ -126,8 +180,10 @@ const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/
 const { finishLaunchCurtain } = await import('@/boot/launchCurtain');
 const { resolveAccountScopedStorageContext } = await import('@/sync/encryption/accountStorageContext');
 const { convertAccountEncryptionMode } = await import('@/sync/ops/account/convertAccountEncryptionMode');
+const { fetchAccountEncryptionMigrationSessionInventory } = await import('@/sync/ops/account/fetchAccountEncryptionMigrationSessionInventory');
 const { enrollAccountPassword, prepareE2eeAccountPasswordEnroll, preparePlainAccountPasswordEnroll } = await import('@/sync/api/auth/accountSecurity');
 const { resolveHomeKeyChallengeExpectedAudience } = await import('@/auth/flows/resolveHomeAuthenticationTarget');
+const { createActivePluginCollectionClient } = await import('@/sync/api/plugins/data/activePluginCollectionClient');
 const { loginEmailPassword } = await import('@/auth/password/loginEmailPassword');
 const { createAutomationDefinition, getAutomationDefinition } = await import('@/sync/api/automations/apiAutomations');
 const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
@@ -150,14 +206,22 @@ const { createVoiceToolHandlers } = await import('@/voice/tools/handlers');
 const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
 const { t } = await import('@/text');
 const { createSavedSecretResource } = await import('@/sync/ops/settings/savedSecretResourceOperations');
+const { deleteSavedSecretResource } = await import('@/sync/ops/settings/savedSecretDeletion');
+const { encodeQualifiedConnectedAccountV4StructuredQueryValue } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec');
+const { QualifiedConnectedAccountRefSchema } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence');
 const { readHostedWorkerSecretChoices } = await import('@/sync/api/account/apiSavedSecretCatalog');
 const { parseSavedSecretRefV1 } = await import('@happier-dev/protocol/account/settings/savedSecretReferenceV1');
 const { resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
 
 const homeUrl = 'https://encryption-settings.test';
 const homeId = 'srv_encryption_settings_conversion';
-let database: LightSqliteHarness;
+let database: Pick<LightSqliteHarness, 'close' | 'resetEnv'>;
+const measure = process.env.HAPPIER_MEASURE_WORKFLOW_SWITCH === '1';
+const measureOnPostgres = measure && process.env.HAPPIER_DB_PROVIDER === 'postgres' && !!process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID;
+let observeHome: ((event: { method: string; path: string; requestBytes: number; responseBytes: number; ms: number; status: number; sqlCount?: number; replay?: { ms: number; status: number; sqlCount?: number } }) => void) | undefined;
+
 let app: ReturnType<typeof createAuthenticatedTestApp>;
+let terminalHomeUrl: string | undefined;
 let restoreExecutor: (() => void) | undefined;
 const migrations: number[] = [];
 const homeRequests: string[] = [];
@@ -169,12 +233,15 @@ let refusedPath: string | undefined;
 beforeAll(async () => {
     restoreExecutor = await installRealActionExecutorModuleLoader();
     finishLaunchCurtain();
-    database = await createLightSqliteHarness({ tempDirPrefix: 'happier-encryption-settings-', initAuth: true, initEncrypt: true, initFiles: true,
-        env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '',
+    const env = { AUTH_REQUIRED_LOGIN_PROVIDERS: '',
             HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1',
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
-            HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee', HAPPIER_PUBLIC_SERVER_URL: homeUrl, HAPPIER_SERVER_IDENTITY_ID: homeId } });
-    app = createAuthenticatedTestApp({ authentication: 'real' });
+            HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee', HAPPIER_PUBLIC_SERVER_URL: homeUrl, HAPPIER_SERVER_IDENTITY_ID: homeId };
+    database = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-encryption-settings-', initAuth: true, initEncrypt: true, initFiles: true, env });
+    if (measureOnPostgres) {
+        await db.simpleCache.create({ data: { key: SERVER_IDENTITY_CACHE_KEY, value: homeId } });
+    }
+    app = createAuthenticatedTestApp({ authentication: 'real', bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 });
     authRoutes(app);
     featuresRoutes(app);
     accountRoutes(app);
@@ -183,6 +250,7 @@ beforeAll(async () => {
     artifactsRoutes(app);
     changesRoutes(app);
     kvRoutes(app);
+    pluginDataRoutes(app);
     machinesRoutes(app);
     sessionRoutes(app);
     await app.ready();
@@ -192,9 +260,27 @@ afterAll(async () => { restoreExecutor?.(); await app?.close(); await database?.
 async function homeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
     const url = new URL(String(input));
     const method = (init?.method ?? 'GET') as 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
-    if (url.pathname === refusedPath) return new Response(JSON.stringify({ code: 'credential_unavailable' }), { status: 409, headers: { 'Content-Type': 'application/json' } });
-    const result = await app.inject({ method, url: url.pathname + url.search, headers: Object.fromEntries(new Headers(init?.headers)),
-        ...(init?.body ? { payload: String(init.body) } : {}) });
+    if (url.pathname === refusedPath) {
+        homeRequests.push(`${method} ${url.pathname} 409`);
+        return new Response(JSON.stringify({ code: 'credential_unavailable' }), { status: 409, headers: { 'Content-Type': 'application/json' } });
+    }
+    const start = observeHome ? performance.now() : 0;
+    const payload = init?.body instanceof Blob ? Buffer.from(await init.body.arrayBuffer()) : init?.body?.toString();
+    const send = () => app.inject({ method, url: url.pathname + url.search, headers: Object.fromEntries(new Headers(init?.headers)),
+        ...(payload === undefined ? {} : { payload }) });
+    const measured = observeHome && method === 'POST' && url.pathname === '/v1/account/encryption/migrate'
+        ? await captureSqlTelemetry(send)
+        : undefined;
+    const result = measured ? measured.result : await send();
+    const ms = performance.now() - start;
+    let replay: { ms: number; status: number; sqlCount?: number } | undefined;
+    if (measured && result.statusCode === 200) {
+        const startedAt = performance.now();
+        const retry = await captureSqlTelemetry(send);
+        replay = { ms: performance.now() - startedAt, status: retry.result.statusCode, sqlCount: retry.summary?.sqlCount };
+    }
+    observeHome?.({ method, path: url.pathname, requestBytes: Buffer.byteLength(String(init?.body ?? '')),
+        responseBytes: result.rawPayload.byteLength, ms, status: result.statusCode, sqlCount: measured?.summary?.sqlCount, replay });
     homeRequests.push(`${method} ${url.pathname} ${result.statusCode}`);
     if (method === 'POST' && url.pathname === '/v1/account/encryption/migrate') {
         migrations.push(result.statusCode);
@@ -215,9 +301,9 @@ async function withCurrentAccount(run: (fixture: Readonly<{
     credentials: AuthCredentials;
     request: ReturnType<typeof createServerFetchAtEndpoint>;
 }>, recoveryBackup?: string) => Promise<void>,
-    signIn: 'recovery' | 'unenrolled-recovery' | 'rotated' | 'rotated-linked-device' | 'data-key' | 'linked-device' | 'plain-created' = 'recovery',
+    signIn: 'recovery' | 'reopened-recovery' | 'unenrolled-recovery' | 'rotated' | 'rotated-linked-device' | 'data-key' | 'linked-device' | 'plain-created' = 'recovery',
     beforeRotation?: (fixture: CurrentAccount) => Promise<void | { email: string; password: string }>,
-    secret = nacl.randomBytes(32)) {
+    secret = nacl.randomBytes(32), accountHomeUrl = homeUrl) {
     browser.activate();
     setRuntimeFetch(homeFetch);
     migrations.length = 0;
@@ -241,15 +327,20 @@ async function withCurrentAccount(run: (fixture: Readonly<{
     let credentials: AuthCredentials = signIn === 'plain-created'
         ? { token, secret: encodeBase64(secret, 'base64url'), custody: 'historical' }
         : { token, secret: encodeBase64(secret, 'base64url') };
-    const restore = (credentials: AuthCredentials) => restoreServerAccountForTest({ serverUrl: homeUrl, serverIdentityId: homeId,
+    const restore = (credentials: AuthCredentials) => restoreServerAccountForTest({ serverUrl: accountHomeUrl, serverIdentityId: homeId,
         accountId, credentials, request: homeFetch, configureSocket: configureConnectedServerSocketBoundaryWithoutInitialCurrentness });
     let account = await restore(credentials);
-    const requestFor = (credentials: AuthCredentials) => createServerFetchAtEndpoint({ endpointUrl: homeUrl, serverId: account.serverId, credentials });
+    const requestFor = (credentials: AuthCredentials) => createServerFetchAtEndpoint({ endpointUrl: accountHomeUrl, serverId: account.serverId, credentials });
     try {
         storage.setState({ isDataReady: true });
         if (signIn !== 'plain-created' && signIn !== 'unenrolled-recovery') {
-            expect(await enrollCreatedAccountPq({ endpointUrl: homeUrl, canonicalServerUrl: homeUrl,
+            expect(await enrollCreatedAccountPq({ endpointUrl: accountHomeUrl, canonicalServerUrl: accountHomeUrl,
                 serverId: account.serverId, serverIdentityId: homeId }, token)).toBe(true);
+        }
+        if (signIn === 'reopened-recovery') {
+            // This fixture suppresses socket updates. Restore to read the completed enrollment.
+            await account.dispose();
+            account = await restore(credentials);
         }
         if (signIn === 'data-key' || signIn === 'linked-device') {
             const scope = { serverId: account.serverId, accountId };
@@ -269,18 +360,19 @@ async function withCurrentAccount(run: (fixture: Readonly<{
                 scope: { serverId: account.serverId, accountId }, credentials, request,
             });
             const prepare = (currentBackup: string, password: Parameters<typeof prepareAccountRecoveryKeyRotation>[0]['password']) =>
-                prepareAccountRecoveryKeyRotation({ request, accountId, homeId, homeOrigin: homeUrl, currentBackup, password });
+                prepareAccountRecoveryKeyRotation({ request, accountId, homeId, homeOrigin: accountHomeUrl, currentBackup, password });
             const prepared = passwordSignIn
                 ? await withPasswordRecoveryEnvelope({
-                    ...passwordSignIn, request, readAddress: () => ({ serverUrl: homeUrl, runtimeOrigin: homeUrl, serverIdentityId: homeId }),
+                    ...passwordSignIn, request, readAddress: () => ({ serverUrl: accountHomeUrl, runtimeOrigin: accountHomeUrl, serverIdentityId: homeId }),
                 }, unlocked => prepare(formatRecoveryKey(unlocked.secret, unlocked.locator), unlocked))
                 : await prepare(formatRecoveryKey(secret), null);
             expect(await prepared.commit()).toBe(true);
+            recoveryBackup = prepared.backup;
             const recovery = parseRecoveryKey(prepared.backup);
             if (!recovery.ok || !recovery.locator) throw new Error('Expected tagged recovery key');
             const { bytes, locator } = recovery;
             try {
-                const bearer = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
+                const bearer = await authGetTokenAtEndpoint({ endpointUrl: accountHomeUrl, serverId: homeId, serverIdentityId: homeId,
                     secret: bytes, locator, expectedAccountId: accountId, requireExistingAccount: true });
                 if (signIn === 'rotated-linked-device') {
                     const contentRoot = deriveAccountContentRootV2(bytes);
@@ -288,7 +380,6 @@ async function withCurrentAccount(run: (fixture: Readonly<{
                         credentials = { token: bearer.token, rotatedContent: {
                             contentRoot: encodeBase64(contentRoot), recoveryLocator: encodeBase64(locator),
                         } };
-                        recoveryBackup = prepared.backup;
                     } finally { contentRoot.fill(0); }
                 } else {
                     const legacyContentKey = await readOriginalRecoveryContentKey({ request: requestFor(bearer), homeId, accountId,
@@ -417,17 +508,22 @@ it.each([false, true])('converts an enrolled Account with a purposes row present
 
 type CurrentAccount = Parameters<Parameters<typeof withCurrentAccount>[0]>[0];
 
+function ReadAccountSecurityForEncryptionReview() {
+    useAccountSecurityProjection();
+    return null;
+}
+
 async function withEncryptionSettings({ scope, credentials }: CurrentAccount,
-    run: (toggle: (enable: boolean, options?: Readonly<{ approve?: boolean; inspectReview?: (summary: string | undefined, confirmLabel: unknown) => void; closeRecovery?: () => void; enterRecovery?: Uint8Array; recoveryLocator?: Uint8Array;
+    run: (toggle: (enable: boolean, options?: Readonly<{ approve?: boolean; inspectReview?: (summary: string | undefined, confirmLabel: unknown) => void | Promise<void>; closeRecovery?: () => void; enterRecovery?: Uint8Array; recoveryLocator?: Uint8Array;
         /** The switch refuses before it asks anything. */ refusesFirst?: true;
         /** Takes the switch's own work and goes on while it runs. */ running?: (work: Promise<void>) => void }>) => Promise<void>,
-        alert: MockInstance<typeof Modal.alertAsync>, screen: Awaited<ReturnType<typeof renderSettingsView>>) => Promise<void>) {
+        alert: MockInstance<typeof Modal.alertAsync>, screen: Awaited<ReturnType<typeof renderSettingsView>>) => Promise<void>, readAccountSecurity = false) {
     storage.getState().applySettingsLocal({ experiments: true, featureToggles: { 'encryption.accountOptOut': true },
         clientEncryptionRequirementV1: 'follow_account', clientEncryptionRequirementLocalV1: 'follow_account' });
     await updateEffectiveHomeViewState(current => ({ ...current, activeTargetKind: 'server', activeTargetId: scope.serverId }), { scope: 'tab' });
     const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
     const alert = vi.spyOn(Modal, 'alertAsync').mockResolvedValue();
-    const screen = await renderSettingsView(<AuthProvider initialCredentials={credentials}><ModalProvider><AccountEncryptionSettingsSection /></ModalProvider></AuthProvider>);
+    const screen = await renderSettingsView(<AuthProvider initialCredentials={credentials}><ModalProvider>{readAccountSecurity && <ReadAccountSecurityForEncryptionReview />}<AccountEncryptionSettingsSection /></ModalProvider></AuthProvider>);
     try {
         const switchControl = () => screen.findAllByTestId('settings-account-encryption-mode-switch')
             .find(node => typeof node.props.onValueChange === 'function');
@@ -476,12 +572,14 @@ async function withEncryptionSettings({ scope, credentials }: CurrentAccount,
                 const subtitle = chrome?.kind === 'card' ? chrome.subtitle : undefined;
                 if (options?.inspectReview) {
                     if (subtitle !== undefined && typeof subtitle !== 'string') throw new Error('Expected a text review subtitle');
-                    options.inspectReview(subtitle, (review?.[0].props as { confirmLabel?: unknown } | undefined)?.confirmLabel);
+                    await options.inspectReview(subtitle, (review?.[0].props as { confirmLabel?: unknown } | undefined)?.confirmLabel);
                 }
             } finally {
                 await act(async () => { approval.settle(options?.approve ?? true); if (options?.running && action) options.running(action); else await action; });
             }
             expect(approval.presented).toEqual(options?.refusesFirst ? [] : ['review']);
+            // A refused switch asked nothing. Take its unused answer, or it would answer the next review.
+            if (options?.refusesFirst) await Modal.confirm('');
         }, alert, screen);
     } finally {
         await screen.unmount();
@@ -491,6 +589,244 @@ async function withEncryptionSettings({ scope, credentials }: CurrentAccount,
     }
 }
 
+it.each(['last company sign-in', 'another sign-in remains', 'unreadable', 'pending'] as const)(
+    'reviews turning encryption off with %s', async accountSecurity => {
+        await withCurrentAccount(async fixture => {
+            let securityReadCompleted = false;
+            let securityReadStarted = false;
+            let release = () => {};
+            const pending = new Promise<void>(resolve => { release = resolve; });
+            setRuntimeFetch(async (input, init) => {
+                if (new URL(String(input)).pathname !== '/v1/account/security' || securityReadStarted) return homeFetch(input, init);
+                securityReadStarted = true;
+                if (accountSecurity === 'pending') await pending;
+                if (accountSecurity === 'unreadable' || accountSecurity === 'pending') {
+                    securityReadCompleted = true;
+                    return new Response(null, { status: 503 });
+                }
+                const response = await homeFetch(input, init);
+                const body = await response.json() as object;
+                securityReadCompleted = true;
+                return Response.json({
+                    ...body,
+                    ...(accountSecurity === 'last company sign-in' ? { encryptionOffSignInWarning: 'Company sign-in' } : {}),
+                }, { status: response.status });
+            });
+            try {
+                await withEncryptionSettings(fixture, async toggle => {
+                    await vi.waitFor(() => expect(securityReadStarted).toBe(true));
+                    if (accountSecurity !== 'pending') await vi.waitFor(() => expect(securityReadCompleted).toBe(true));
+                    await toggle(false, { inspectReview: summary => {
+                        if (accountSecurity === 'last company sign-in') {
+                            expect(summary).toContain('settingsAccount.encryptionOffSignInWarning(provider=Company sign-in)');
+                        } else {
+                            expect(summary).not.toContain('settingsAccount.encryptionOffSignInWarning');
+                        }
+                    } });
+                    expect(migrations).toEqual([200]);
+                }, true);
+            } finally {
+                release();
+                setRuntimeFetch(homeFetch);
+            }
+        });
+    },
+);
+
+const alternateHomeUrl = 'https://encryption-settings-alternate.test';
+
+it.each(['same Home', 'another Home'] as const)('handles a Recovery Key replacement challenge at another address from the %s', async issuer => {
+    await withCurrentAccount(async ({ scope, credentials, request }, recoveryBackup) => {
+        if (!recoveryBackup) throw new Error('Expected the signed-in Recovery Key');
+        database.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: alternateHomeUrl });
+        try {
+            const operations: string[] = [];
+            const candidate = await prepareAccountRecoveryKeyRotation({
+                async request(path, init, options) {
+                    const response = await request(path, init, options);
+                    if (path !== ACCOUNT_RECOVERY_ROTATION_PATH_V1) return response;
+                    const { operation } = JSON.parse(String(init?.body)) as { operation: string };
+                    operations.push(operation);
+                    if (operation !== 'challenge' || !response.ok) return response;
+                    const issued = AccountRecoveryRotationResponseV1Schema.parse(await response.json());
+                    if (issued.status !== 'challenge') throw new Error('Expected a replacement challenge');
+                    expect(issued.challenge.audience).toEqual({ origin: alternateHomeUrl, serverIdentityId: homeId });
+                    const audience = issuer === 'same Home' ? issued.challenge.audience
+                        : { ...issued.challenge.audience, serverIdentityId: 'srv_other_encryption_home' };
+                    return Response.json({ ...issued, challenge: { ...issued.challenge, audience } });
+                },
+                accountId: scope.accountId, homeId, homeOrigin: homeUrl, currentBackup: recoveryBackup, password: null,
+            });
+            if (issuer === 'same Home') {
+                await expect(candidate.commit()).resolves.toBe(true);
+                expect(operations).toEqual(['read', 'challenge', 'commit']);
+                expect(await serverAuth.verifyToken(credentials.token)).toBeNull();
+            } else {
+                await expect(candidate.commit()).rejects.toMatchObject({ code: 'home-identity-mismatch' });
+                expect(operations).toEqual(['read', 'challenge']);
+                expect((await serverAuth.verifyToken(credentials.token))?.userId).toBe(scope.accountId);
+            }
+        } finally {
+            database.resetEnv();
+        }
+    }, 'rotated');
+});
+
+it.each(['same Home', 'another Home'] as const)('handles an encryption-on challenge at another address from the %s', async issuer => {
+    await withCurrentAccount(async fixture => {
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            await toggle(false);
+            expect(migrations).toEqual([200]);
+            database.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: alternateHomeUrl });
+            let challenges = 0;
+            setRuntimeFetch(async (input, init) => {
+                const response = await homeFetch(input, init);
+                const path = new URL(String(input)).pathname;
+                if (path !== '/v1/auth/challenge' || init?.method !== 'POST' || !response.ok) return response;
+                const issued = KeyChallengeV2IssueResponseSchema.parse(await response.json());
+                expect(issued.audience).toEqual({ origin: alternateHomeUrl, serverIdentityId: homeId });
+                challenges += 1;
+                const audience = issuer === 'same Home' ? issued.audience
+                    : { ...issued.audience, serverIdentityId: 'srv_other_encryption_home' };
+                return Response.json({ ...issued, audience });
+            });
+            try {
+                await toggle(true, { closeRecovery() {} });
+                expect(challenges).toBe(1);
+                const stored = await db.account.findUniqueOrThrow({
+                    where: { id: fixture.scope.accountId }, select: { encryptionMode: true },
+                });
+                if (issuer === 'same Home') {
+                    expect(migrations).toEqual([200, 200]);
+                    expect(stored.encryptionMode).toBe('e2ee');
+                    expect(alert).not.toHaveBeenCalled();
+                } else {
+                    expect(migrations).toEqual([200]);
+                    expect(stored.encryptionMode).toBe('plain');
+                    expect(alert).toHaveBeenCalledOnce();
+                }
+            } finally {
+                setRuntimeFetch(homeFetch);
+                database.resetEnv();
+            }
+        });
+    }, 'rotated');
+});
+
+it('explains an unreachable Home when turning encryption off cannot read Account currentness', async () => {
+    await withCurrentAccount(async fixture => {
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            setRuntimeFetch(async (input, init) => {
+                if (new URL(String(input)).pathname === '/v1/account/encryption/currentness') {
+                    throw new TypeError('Failed to fetch');
+                }
+                return homeFetch(input, init);
+            });
+            try {
+                await toggle(false, { refusesFirst: true });
+            } finally {
+                setRuntimeFetch(homeFetch);
+            }
+            expect(alert).toHaveBeenCalledWith(t('common.error'), t('settingsPlugins.targetSelection.unreachableThisHome'));
+            expect(migrations).toEqual([]);
+            await expect(fetchAccountEncryptionCurrentness(fixture.credentials, { request: fixture.request }))
+                .resolves.toMatchObject({ mode: 'e2ee' });
+        });
+    });
+});
+
+it.each([
+    ['Task inventory', 'todos', 403, 'present_user_required', 'settingsActions.reasons.presentUserRequired'],
+    ['Discussion inventory', 'discussions', 403, 'present_user_required', 'settingsActions.reasons.presentUserRequired'],
+    ['managed Preset inventory', 'managed-machine-presets', 403, 'present_user_required', 'settingsActions.reasons.presentUserRequired'],
+    ['Review Comment inventory', 'review-comments', 500, 'internal', 'settingsAccount.encryptionUpdateFailed'],
+    ['plugin storage inventory', 'plugin-records', 403, 'present_user_required', 'settingsActions.reasons.presentUserRequired'],
+] as const)('shows the Home refusal for %s when turning encryption off', async (_label, inventory, status, code, messageKey) => {
+    await withCurrentAccount(async fixture => {
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            const path = `/v1/account/encryption/migrate/${inventory}/inventory`;
+            const requestId = `conversion-${inventory}`;
+            setRuntimeFetch(async (input, init) => {
+                if (new URL(String(input)).pathname !== path) return homeFetch(input, init);
+                return Response.json({ error: code }, { status, headers: { 'x-request-id': requestId } });
+            });
+            try {
+                await toggle(false);
+            } finally {
+                setRuntimeFetch(homeFetch);
+            }
+            expect(alert).toHaveBeenCalledWith(t('common.error'),
+                `${t(messageKey)}\n\n${t('browserDiagnostics.host.devtools.fields.requestId')}: ${requestId}`);
+            expect(migrations).toEqual([]);
+            await expect(fetchAccountEncryptionCurrentness(fixture.credentials, { request: fixture.request }))
+                .resolves.toMatchObject({ mode: 'e2ee' });
+        });
+    });
+});
+
+it('shows the Project census refusal and request ID without writing the conversion', async () => {
+    await withCurrentAccount(async fixture => {
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            const requestId = 'conversion-project-census';
+            setRuntimeFetch(async (input, init) => {
+                if (new URL(String(input)).pathname !== `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return homeFetch(input, init);
+                return Response.json({ error: 'invalid-params' }, { status: 400, headers: { 'x-request-id': requestId } });
+            });
+            try {
+                await toggle(false);
+            } finally {
+                setRuntimeFetch(homeFetch);
+            }
+            expect(alert).toHaveBeenCalledWith(t('common.error'),
+                `Project Account row census refused (invalid-params)\n\n${t('browserDiagnostics.host.devtools.fields.requestId')}: ${requestId}`);
+            expect(migrations).toEqual([]);
+            await expect(fetchAccountEncryptionCurrentness(fixture.credentials, { request: fixture.request }))
+                .resolves.toMatchObject({ mode: 'e2ee' });
+        });
+    });
+});
+
+it('turns encryption off from Settings while a Session receives an Agent message', async () => {
+    await withCurrentAccount(async fixture => {
+        const { scope, credentials, request } = fixture;
+        const session = await db.session.create({
+            data: { accountId: scope.accountId, tag: randomUUID(), encryptionMode: 'plain',
+                metadataLayoutVersion: 0, metadata: '{}' },
+        });
+        const readCursor = async () => (await db.account.findUniqueOrThrow({
+            where: { id: scope.accountId }, select: { seq: true },
+        })).seq;
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            const localId = 'agent-result-during-switch';
+            setRuntimeFetch(async (input, init) => {
+                if (new URL(String(input)).pathname !== '/v1/account/encryption/migrate' || init?.method !== 'POST') {
+                    return homeFetch(input, init);
+                }
+                const { expectedAccountVersion } = JSON.parse(String(init.body));
+                const beforeMessage = await readCursor();
+                expect(beforeMessage).toBeGreaterThanOrEqual(expectedAccountVersion);
+                expect(await createSessionMessage({
+                    actorUserId: scope.accountId, sessionId: session.id, localId, inputAdmission: 'transcriptOnly',
+                    content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Still working' } } },
+                })).toMatchObject({ ok: true, didWrite: true });
+                expect(await readCursor()).toBeGreaterThan(beforeMessage);
+                return homeFetch(input, init);
+            });
+            try {
+                await toggle(false);
+            } finally {
+                setRuntimeFetch(homeFetch);
+            }
+            expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
+            const downgraded = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: scope.serverId });
+            if (!downgraded) throw new Error('Conversion did not retain the device credential');
+            expect(downgraded.token).toBe(credentials.token);
+            await expect(fetchAccountEncryptionCurrentness(downgraded, { request })).resolves.toMatchObject({ mode: 'plain' });
+            await expect(db.sessionMessage.findFirst({ where: { sessionId: session.id, localId } })).resolves.not.toBeNull();
+        });
+    });
+});
+
 it('turns encryption off from Settings for an enrolled Account with purposes', async () => {
     await withCurrentAccount(async fixture => {
         const { scope, request, credentials } = fixture;
@@ -498,7 +834,6 @@ it('turns encryption off from Settings for an enrolled Account with purposes', a
         await withEncryptionSettings(fixture, async (toggle, alert) => {
             const catalogPaths = new Set([
                 AUTHORING_MEMORY_ROUTE_V1,
-                SESSION_FOLLOW_RULES_ROUTE_V1,
                 `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`,
                 WORKSPACE_EXECUTION_CONFIG_ROUTE_V1,
             ]);
@@ -529,6 +864,38 @@ it('turns encryption off from Settings for an enrolled Account with purposes', a
             await expect(fetchAccountEncryptionCurrentness(downgraded, { request })).resolves.toMatchObject({ mode: 'plain' });
             expect(observedPaths).toEqual(catalogPaths);
             expect(peakInFlight, 'the independent migration reads overlap at the Home transport').toBe(catalogPaths.size);
+        });
+    });
+});
+
+it.each([
+    { status: 403, body: { error: 'present_user_required' }, message: 'settingsActions.reasons.presentUserRequired' },
+    { status: 500, body: { error: 'internal' }, message: 'settingsAccount.encryptionUpdateFailed' },
+    { status: 400, body: { error: 'invalid-params', reason: 'migration_inventory_changed' }, message: 'settingsAccount.encryptionInventoryChanged' },
+    { status: 400, body: { error: 'migration_too_large' }, message: 'settingsAccount.encryptionRequestTooLarge' },
+    { status: 400, body: { error: 'invalid-params', reason: 'broker_operation_unavailable' },
+        title: 'settingsAccount.encryptionStaysOnTitle', message: 'settingsAccount.encryptionCloudItemsBlock' },
+] as const)('shows the Settings history inventory refusal ($status, $message) without switching Account mode', async ({ status, body, message, ...row }) => {
+    await withCurrentAccount(async fixture => {
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            const inventoryReads = vi.fn();
+            setRuntimeFetch(async (input, init) => {
+                if (new URL(String(input)).pathname !== '/v1/account/encryption/migrate/settings-history/inventory') {
+                    return homeFetch(input, init);
+                }
+                inventoryReads();
+                return Response.json(body, { status });
+            });
+            try {
+                await toggle(false);
+            } finally {
+                setRuntimeFetch(homeFetch);
+            }
+            expect(inventoryReads).toHaveBeenCalledOnce();
+            expect(alert).toHaveBeenCalledWith('title' in row ? row.title : 'common.error', message);
+            expect(migrations).toEqual([]);
+            await expect(fetchAccountEncryptionCurrentness(fixture.credentials, { request: fixture.request }))
+                .resolves.toMatchObject({ mode: 'e2ee' });
         });
     });
 });
@@ -943,18 +1310,104 @@ it.each(['1', '0'])('round trips every Account-owned draft with draft sync set t
     }
 });
 
-it('preserves all six current catalogs and Settings secrets through a Settings round trip', async () => {
+it('censuses every active Session once when an older pinned Session is on a later page', async () => {
+    await withCurrentAccount(async ({ scope, credentials, request }) => {
+        const sessionRows = Array.from({ length: 201 }, (_, index) => {
+            const activity = new Date(1_000 + index);
+            return { id: randomUUID(), accountId: scope.accountId, tag: randomUUID(), metadata: '{"v":1}',
+                encryptionMode: 'plain', metadataLayoutVersion: 0, createdAt: activity, meaningfulActivityAt: activity };
+        });
+        await db.session.createMany({ data: sessionRows });
+        await db.sessionPin.create({ data: { accountId: scope.accountId, sessionId: sessionRows[0]!.id, sortKey: '0001' } });
+        const observed: string[] = [];
+        await fetchAccountEncryptionMigrationSessionInventory({
+            request, token: credentials.token, scope: { scope, isCurrent: () => true },
+            onSession: session => { observed.push(session.sessionId); },
+        });
+        expect(observed).toEqual([...sessionRows].reverse().map(row => row.id));
+    }, 'plain-created');
+});
+
+it('preserves all six current catalogs and Settings secrets through a Settings round trip with Following disabled', async () => {
     await withCurrentAccount(async fixture => {
         const rows = await writeMigrationFixtures(fixture);
         await rows.expectEncrypted('in Settings');
         await withEncryptionSettings(fixture, async (toggle, alert) => {
-            await toggle(false);
-            expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
+            const followingEnabled = process.env.HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED;
+            process.env.HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED = '0';
+            try {
+                const ordinary = await fixture.request(SESSION_FOLLOW_RULES_ROUTE_V1);
+                expect(ordinary.status).toBe(404);
+                expect(await ordinary.json()).toEqual({ error: 'feature_unavailable' });
+                await toggle(false);
+                expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
+                expect((await fixture.request(SESSION_FOLLOW_RULES_ROUTE_V1)).status).toBe(404);
+            } finally {
+                if (followingEnabled === undefined) delete process.env.HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED;
+                else process.env.HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED = followingEnabled;
+            }
             await rows.expectPlain();
             await toggle(true);
             expect(migrations, JSON.stringify({ alerts: alert.mock.calls, requests: homeRequests.slice(-20) })).toEqual([200, 200]);
             await rows.expectEncrypted('moved');
             expect(migrationRootExposure).toEqual([false, false]);
+        });
+    });
+});
+
+it('preserves editable Claude, Codex and OpenCode Settings in both directions', async () => {
+    await withCurrentAccount(async fixture => {
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            const adapter = scopedPluginSettingsStorageAdapterForTests;
+            const cases = [
+                { agent: 'claude', declaration: CLAUDE_AGENT_SETTINGS_CONTRIBUTION, fieldId: 'claudeDynamicModelProbeEnabled', first: false, next: true },
+                { agent: 'codex', declaration: CODEX_AGENT_SETTINGS_CONTRIBUTION, fieldId: 'codexBackendMode', first: 'acp', next: 'mcp' },
+                { agent: 'opencode', declaration: OPENCODE_AGENT_SETTINGS_CONTRIBUTION, fieldId: 'opencodeCliGeneration', first: 'stable', next: 'v2' },
+            ] as const;
+            const inputs = cases.map(({ agent, declaration, fieldId, first, next }) => {
+                const field = declaration.fields.find(candidate => candidate.id === fieldId);
+                expect(field).toBeDefined();
+                expect(field?.default).not.toEqual(first);
+                return {
+                    fieldId, first, next,
+                    record: {
+                        pluginId: `happier.agent.${agent}`,
+                        target: { kind: 'account', serverIdentityId: homeId } as const,
+                        scope: { kind: 'account' } as const,
+                        fields: [{ key: fieldId, redacted: false }],
+                    },
+                };
+            });
+            async function read(record: typeof inputs[number]['record'], fieldId: string, value: unknown) {
+                const result = await adapter.read(record);
+                expect(result).toMatchObject({ status: 'ready', snapshot: { values: { [fieldId]: value } } });
+                if (result.status !== 'ready') throw new Error('Expected the Settings row');
+                return result.snapshot.revision;
+            }
+            const before = [];
+            for (const { record, fieldId, first } of inputs) {
+                const written = await adapter.write({ ...record, fieldId, mutation: { kind: 'set', value: first },
+                    expectedRevision: { kind: 'account', value: 'absent' } });
+                expect(written.status).toBe('ready');
+                before.push(await read(record, fieldId, first));
+            }
+            await toggle(false);
+            expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
+            for (const [index, { record, fieldId, first, next }] of inputs.entries()) {
+                const revision = await read(record, fieldId, first);
+                expect(revision).not.toEqual(before[index]);
+                const edit = { ...record, fieldId, mutation: { kind: 'set', value: next } as const };
+                expect((await adapter.write({ ...edit, expectedRevision: before[index]! })).status).toBe('conflict');
+                expect((await adapter.write({ ...edit, expectedRevision: revision })).status).toBe('ready');
+            }
+            await toggle(true);
+            expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200, 200]);
+            for (const { record, fieldId, first, next } of inputs) {
+                const revision = await read(record, fieldId, next);
+                expect((await adapter.write({ ...record, fieldId, mutation: { kind: 'set', value: first },
+                    expectedRevision: revision })).status).toBe('ready');
+                await read(record, fieldId, first);
+            }
         });
     });
 });
@@ -1024,7 +1477,7 @@ it('re-enables E2EE after recovery entry on a QR-linked data-key device', async 
     }, 'linked-device', undefined, secret);
 });
 
-it('cancels and changes encryption mode with a password on a linked device after recovery key replacement', async () => {
+it('changes encryption mode with a password on a linked device after recovery key replacement', async () => {
     const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(accountPassword);
     try {
         await withCurrentAccount(async (fixture, backup) => {
@@ -1041,47 +1494,79 @@ it('cancels and changes encryption mode with a password on a linked device after
                         }
                         return stored;
                     };
-                    const recoveryOpened = vi.fn();
-                    await toggle(false, { closeRecovery: recoveryOpened });
-                    expect(recoveryOpened).toHaveBeenCalledOnce();
-                    expect(alert).not.toHaveBeenCalled();
-                    expect(migrations).toEqual([]);
-
-                    await toggle(false, enterRecovery);
+                    await toggle(false);
                     expect(migrations).toEqual([200]);
                     expect(await fetchAccountEncryptionCurrentness(await readStoredSignIn(), { request: fixture.request }))
                         .toMatchObject({ mode: 'plain' });
 
-                    recoveryOpened.mockClear();
+                    const saved = await createAutomationDefinition(await readStoredSignIn(), {
+                        automationId: randomUUID(), name: 'Retained Automation', enabled: false, triggers: [],
+                        executionRecipe: { v: 1, templateVersion: 1, template: { t: 'plain', v: {
+                            v: 1, prompt: '', actionInput: { kind: 'literal', value: { marker: 'retained-automation' } },
+                        } }, triggerEvidence: null, target: { kind: 'contributedAction',
+                            action: { pluginId: 'example.automations', localId: 'retained-action' } } },
+                    }, { request: fixture.request, serverId: fixture.scope.serverId });
+
+                    const recoveryOpened = vi.fn();
                     await toggle(true, { closeRecovery: recoveryOpened });
                     expect(recoveryOpened).toHaveBeenCalledOnce();
                     expect(alert).not.toHaveBeenCalled();
                     expect(migrations).toEqual([200]);
 
                     await toggle(true, enterRecovery);
-                    expect(migrations).toEqual([200, 200]);
+                    expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200, 200]);
                     expect(alert).not.toHaveBeenCalled();
-                    expect(await fetchAccountEncryptionCurrentness(await readStoredSignIn(), { request: fixture.request }))
-                        .toMatchObject({ mode: 'e2ee' });
+                    const current = await readStoredSignIn();
+                    expect(await fetchAccountEncryptionCurrentness(current, { request: fixture.request })).toMatchObject({ mode: 'e2ee' });
+                    expect(await getAutomationDefinition(current, saved.id, { request: fixture.request, serverId: fixture.scope.serverId }))
+                        .toMatchObject({ executionRecipe: { templateVersion: 2, template: { t: 'encrypted' } } });
                 });
             } finally { bytes.fill(0); }
         }, 'rotated-linked-device', async fixture => ({ email: await enrollPassword(fixture), password: accountPassword }));
     } finally { prompt.mockRestore(); }
 });
 
-it('refuses a wrong recovery key before turning encryption off with a password on a linked device', async () => {
+it.each(['sign-in disabled', 'no native email'] as const)('uses a confirmed password and the recovery key when password unlock is unavailable: %s', async reason => {
     const secret = nacl.randomBytes(32);
     const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(accountPassword);
     try {
         await withCurrentAccount(async fixture => {
-            await enrollPassword({ ...fixture, credentials: { token: fixture.credentials.token, secret: encodeBase64(secret, 'base64url') } });
+            const email = await enrollPassword({ ...fixture, credentials: { token: fixture.credentials.token, secret: encodeBase64(secret, 'base64url') } });
+            if (reason === 'sign-in disabled') {
+                database.resetEnv({ HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: 'false' });
+            } else {
+                // An enrolled credential can outlive its sign-in address.
+                await db.accountIdentity.delete({ where: { accountId_provider: { accountId: fixture.scope.accountId, provider: 'email' } } });
+            }
             await withEncryptionSettings(fixture, async (toggle, alert) => {
+                prompt.mockImplementation(async title => title === t('settingsAccount.nativePassword.confirmPassword')
+                    ? 'correct horse battery stapel' : accountPassword);
+                await toggle(false, { enterRecovery: secret });
+                expect(migrations).toEqual([]);
+                expect(alert).toHaveBeenCalledWith(expect.anything(), t('settingsAccount.nativePassword.passwordMismatch'));
+
+                prompt.mockResolvedValue(accountPassword);
                 await toggle(false, { enterRecovery: nacl.randomBytes(32) });
                 expect(migrations).toEqual([]);
                 expect(alert).toHaveBeenCalledWith(expect.anything(), 'The existing Account key must be restored before changing encryption mode');
+
+                await toggle(false, { enterRecovery: secret });
+                expect(migrations).toEqual([200]);
+                const downgraded = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: fixture.scope.serverId });
+                if (!downgraded) throw new Error('Conversion did not retain the device credential');
+                await expect(fetchAccountEncryptionCurrentness(downgraded, { request: fixture.request })).resolves.toMatchObject({ mode: 'plain' });
             });
+            if (reason === 'sign-in disabled') {
+                expect(homeRequests).toContain('POST /v1/auth/email/prelogin 403');
+                database.resetEnv();
+                const signedIn = await loginEmailPassword({ email, password: accountPassword, target: { endpointUrl: homeUrl,
+                    canonicalServerUrl: homeUrl, addressAnchorUrl: homeUrl, serverId: fixture.scope.serverId, serverIdentityId: homeId } });
+                expect(await serverAuth.verifyToken(signedIn.token)).toMatchObject({ userId: fixture.scope.accountId });
+            } else {
+                expect(homeRequests.some(line => line.includes('/v1/auth/email/prelogin'))).toBe(false);
+            }
         }, 'linked-device', undefined, secret);
-    } finally { prompt.mockRestore(); }
+    } finally { prompt.mockRestore(); database.resetEnv(); }
 });
 
 it.each(['token only', 'data key without a content root'] as const)('offers Restore before prompting on a %s sign-in', async signIn => {
@@ -1121,8 +1606,10 @@ async function createLayoutOneSession({ credentials, request }: CurrentAccount, 
         credentials: writerCredentials, mode: 'e2ee', suite: birth.kind, purpose: 'session',
     });
     if (key.mode !== 'e2ee') throw new Error('Expected the Session data key');
+    const preparedFinalSessionId = randomUUID();
     try {
         const fields = buildSessionMetadataEnvelopeCreateFields({
+            preparedFinalSessionId,
             credentials: writerCredentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee', writePolicy,
             metadata: { name, path: `/workspace/${name}`, ...(sharedWith ? {
                 summary: { text: name, updatedAt: 0 }, teamShareStatementV1: { v: 1, teamIds: [], accountIds: sharedWith },
@@ -1130,7 +1617,7 @@ async function createLayoutOneSession({ credentials, request }: CurrentAccount, 
         });
         const response = await request('/v1/sessions', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ tag: name, encryptionMode: 'e2ee', dataEncryptionKey: key.dataEncryptionKey, ...fields }),
+            body: JSON.stringify({ tag: name, encryptionMode: 'e2ee', dataEncryptionKey: key.dataEncryptionKey, preparedFinalSessionId, ...fields }),
         });
         const body = await response.json();
         expect(response.status, JSON.stringify({ error: body.error, code: body.code })).toBe(200);
@@ -1347,6 +1834,64 @@ async function createPreRotationCredential({ credentials, request, scope }: Curr
     } finally { context.dispose(); }
 }
 
+it.each(['Saved Secret', 'Connected Account'] as const)(
+    'refuses to turn encryption off on Happier Cloud before review for a %s, and reviews it once that is removed', async item => {
+        const cloudHome = 'https://api.happier.dev';
+        browser.activate();
+        const { getServerProfileById, removeServerProfile } = await import('@/sync/domains/server/serverProfiles');
+        // This fixture reuses the Home identity across cases, while the App binds it to one saved address.
+        const previousProfile = getServerProfileById(homeId);
+        if (previousProfile && previousProfile.serverUrl !== cloudHome) await removeServerProfile(previousProfile.id);
+        try {
+            // Provision through the fixture's normal signup, then attach the App to the Cloud address.
+            // The existing HTTP boundary serves that address with the same Home and authenticated Account.
+            await withCurrentAccount(async fixture => {
+                const { credentials, request, scope } = fixture;
+                await withEncryptionSettings(fixture, async (toggle, alert) => {
+                    // The same Cloud Account can review the switch before it has any affected items.
+                    await toggle(false, { approve: false });
+                    let remove: () => Promise<void>;
+                    if (item === 'Saved Secret') {
+                        const created = await createSavedSecretResource({
+                            scope, name: 'Cloud test token', kind: 'token', value: 'synthetic-cloud-test-token',
+                            accountGrants: [], teamGrants: [], groupGrants: [],
+                        });
+                        expect(created.ok).toBe(true);
+                        if (!created.ok) return;
+                        const saved = parseSavedSecretRefV1(created.resourceRef);
+                        if (saved?.kind !== 'shared_resource') throw new Error('Expected a Saved Secret resource');
+                        remove = async () => {
+                            expect(await deleteSavedSecretResource({ scope, resourceId: saved.resourceId,
+                                expectedRevision: created.revision, confirmedByPresentUser: true })).toMatchObject({ ok: true });
+                        };
+                    } else {
+                        const { ref, revision } = await createPreRotationCredential(fixture);
+                        remove = async () => {
+                            const query = new URLSearchParams({ ref: encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema, ref),
+                                expectedCredentialRevision: revision ?? '', cleanupGroupReferences: 'false' });
+                            const response = await request(`/v4/connect/qualified/credential?${query}`, { method: 'DELETE' });
+                            expect(response.status, await response.text()).toBe(200);
+                            await fetchAndApplyProfile({ credentials, request, applyProfile: storage.getState().applyProfile });
+                        };
+                        await fetchAndApplyProfile({ credentials, request, applyProfile: storage.getState().applyProfile });
+                        expect(storage.getState().profile.connectedAccountsV4).toContainEqual(expect.objectContaining({ ref }));
+                    }
+                    await toggle(false, { refusesFirst: true, approve: false });
+                    expect(alert).toHaveBeenLastCalledWith('settingsAccount.encryptionStaysOnTitle', 'settingsAccount.encryptionCloudItemsBlock');
+                    expect(migrations).toEqual([]);
+                    await expect(fetchAccountEncryptionCurrentness(credentials, { request })).resolves.toMatchObject({ mode: 'e2ee' });
+                    // The sentence tells the person to remove these items first, so removing them must open the review.
+                    await remove();
+                    await toggle(false, { approve: false });
+                });
+            }, 'recovery', undefined, undefined, cloudHome);
+        } finally {
+            const cloudProfile = getServerProfileById(homeId);
+            if (cloudProfile?.serverUrl === cloudHome) await removeServerProfile(cloudProfile.id);
+        }
+    },
+);
+
 it.each(['Automation', 'Connected Account', 'both'] as const)('preserves catalogs, Sessions, and retained content when switching a rotated Account to Plain (%s)', async retained => {
     let predecessor: Awaited<ReturnType<typeof createLayoutOneSession>> | undefined;
     let automation: Awaited<ReturnType<typeof createPreRotationAutomation>> | undefined;
@@ -1449,12 +1994,25 @@ it('turns encryption off with one Settings review when the action has waived app
 });
 
 it.each([
-    ['agent', 'default'], ['agent', 'waived'], ['cli', 'default'], ['cli', 'waived'],
-] as const)('shows the same Account encryption review when requested from %s with %s approval', async (surface, preference) => {
+    ['agent', 'default', false], ['agent', 'waived', true], ['cli', 'default', false], ['cli', 'waived', true],
+] as const)('shows the same Account encryption review when requested from %s with %s approval', async (surface, preference, projectionLoaded) => {
     await withCurrentAccount(async fixture => {
         await setEncryptionReviewPreference(fixture, preference);
+        let securityReads = 0;
+        setRuntimeFetch(async (input, init) => {
+            if (new URL(String(input)).pathname !== '/v1/account/security') return homeFetch(input, init);
+            securityReads += 1;
+            const response = await homeFetch(input, init);
+            return Response.json({
+                ...(await response.json() as object), encryptionOffSignInWarning: 'GitHub',
+            }, { status: response.status });
+        });
         await withEncryptionSettings(fixture, async () => {
             const { scope } = fixture;
+            if (projectionLoaded) {
+                await vi.waitFor(() => expect(readEncryptionOffSignInWarning(scope)).toBe('GitHub'));
+            }
+            const previousReads = securityReads;
             const signal = new AbortController().signal;
             const receive = createUiClientActionReverseHandler({ ...scope, isCurrent: () => !signal.aborted });
             const reverse = createClientActionReverseDispatcher(() => ({
@@ -1477,14 +2035,21 @@ it.each([
                     vi.waitFor(() => {
                         const review = vi.mocked(Modal.show).mock.calls.filter(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal').at(-1);
                         const chrome = review?.[0].chrome;
-                        expect(chrome?.kind === 'card' ? chrome.subtitle : undefined).toContain('settingsAccount.turnOffEncryptionSummary');
+                        const summary = chrome?.kind === 'card' ? chrome.subtitle : undefined;
+                        expect(summary).toContain('settingsAccount.turnOffEncryptionSummary');
+                        if (projectionLoaded) {
+                            expect(summary).toContain('settingsAccount.encryptionOffSignInWarning(provider=GitHub)');
+                        } else {
+                            expect(summary).not.toContain('settingsAccount.encryptionOffSignInWarning');
+                        }
                         return 'reviewed';
                     }, { timeout: 5000 }),
                 ])).resolves.toBe('reviewed');
             } finally { approval.settle(false); }
             await expect(result).resolves.toMatchObject({ ok: false });
             expect(migrations).toEqual([]);
-        });
+            expect(securityReads).toBe(previousReads);
+        }, projectionLoaded);
     }, 'rotated');
 });
 
@@ -1635,6 +2200,444 @@ it('turns encryption on from Settings for an Account created Plain on a Home tha
     }, 'plain-created');
 });
 
+it.each([
+    { finishedRuns: false, changeWhileReviewing: false, scenario: 'without a first share record' },
+    { finishedRuns: false, changeWhileReviewing: true, scenario: 'when a Session is created during review' },
+    { finishedRuns: true, changeWhileReviewing: false, scenario: 'with a finished Run and no first share record' },
+])('converts a shared Document with one approval $scenario', async ({ finishedRuns, changeWhileReviewing }) => {
+    await withCurrentAccount(async fixture => {
+        const { accountId } = fixture.scope;
+        const artifactId = randomUUID();
+        const created = await fixture.request('/v1/artifacts', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: artifactId, header: encodePlainArtifactStoredContent({ kind: 'prompt_doc.v2', title: 'Field guide' }),
+                body: encodePlainArtifactStoredContent({ body: 'Field notes' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }) });
+        expect(created.status, await created.clone().text()).toBe(200);
+        const reader = await createRotatedE2eeAccount();
+        await db.account.update({ where: { id: reader.accountId }, data: { name: 'Anna' } });
+        await db.team.create({ data: { name: 'Colleagues', memberships: { create: [
+            { accountId, role: 'owner' }, { accountId: reader.accountId, role: 'member' },
+        ] } } });
+        await db.artifactGrant.create({ data: {
+            artifactId, principalKind: 'account', accountId: reader.accountId, accessLevel: 'view', createdByAccountId: accountId,
+        } });
+        expect(await db.userKVStore.findUnique({ where: { accountId_key: {
+            accountId, key: buildItemSharesKvKeyV1('artifact'),
+        } } })).toBeNull();
+
+        if (finishedRuns) await createReleasedSessionSchedule(fixture, 'plain', ['manual']);
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            await toggle(true, { inspectReview: async summary => {
+                expect(summary).toContain('Anna');
+                if (changeWhileReviewing) {
+                    const before = await fetchAccountEncryptionCurrentness(fixture.credentials, { request: fixture.request });
+                    await createPlainSession(fixture, 'created-during-review');
+                    const after = await fetchAccountEncryptionCurrentness(fixture.credentials, { request: fixture.request });
+                    expect(after.version).not.toBe(before.version);
+                }
+            } });
+            expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
+        });
+    }, 'plain-created');
+});
+
+it('preserves direct and Team Saved Secret shares when switching Account encryption', async () => {
+    await withCurrentAccount(async fixture => {
+        const { scope } = fixture;
+        const { accountId } = scope;
+        const reader = await createRotatedE2eeAccount();
+        const teamReader = await createRotatedE2eeAccount();
+        const newMember = await createRotatedE2eeAccount();
+        await db.account.update({ where: { id: reader.accountId }, data: { name: 'Secret reader' } });
+        await db.account.update({ where: { id: teamReader.accountId }, data: { name: 'Team-only reader' } });
+        await db.account.update({ where: { id: newMember.accountId }, data: { name: 'New Team reader' } });
+        await db.userRelationship.create({ data: { fromUserId: accountId, toUserId: reader.accountId, status: 'friend' } });
+        const team = await db.team.create({ data: { name: 'Secret Team', memberships: { create: [
+            { accountId, role: 'owner' }, { accountId: teamReader.accountId, role: 'member' },
+        ] } } });
+        const secrets: Array<{ name: string; resourceRef: string; resourceId: string }> = [];
+        for (const [name, accountGrants, teamGrants] of [
+            ['Direct token', [reader.accountId], []],
+            ['Team token', [], [team.id]],
+        ] as const) {
+            const secret = await createSavedSecretResource({ scope, name, kind: 'token', value: name,
+                accountGrants, teamGrants, groupGrants: [] });
+            const ref = secret.ok ? parseSavedSecretRefV1(secret.resourceRef) : null;
+            if (!secret.ok || ref?.kind !== 'shared_resource') throw new Error('Expected the Saved Secret to be created');
+            secrets.push({ name, resourceRef: secret.resourceRef, resourceId: ref.resourceId });
+        }
+        const readOwnerSecrets = async () => {
+            const context = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+            try {
+                for (const { resourceRef, name } of secrets) {
+                    expect(await readSavedSecretReferenceInContext(context, resourceRef)).toMatchObject({ ok: true, value: name });
+                }
+            } finally { context.dispose(); }
+        };
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            setRuntimeFetch((input, init) => new URL(String(input)).pathname === '/v1/account/saved-secrets/resources/envelope-census'
+                ? Promise.resolve(Response.json({ error: 'internal' }, { status: 503 }))
+                : homeFetch(input, init));
+            try {
+                await toggle(true, { refusesFirst: true });
+                expect(migrations).toEqual([]);
+                expect(alert).toHaveBeenLastCalledWith('common.error', expect.stringContaining('settingsAccount.encryptionUpdateFailed'));
+            } finally {
+                setRuntimeFetch(homeFetch);
+            }
+
+            await toggle(true, { inspectReview: async summary => {
+                expect(summary).toContain('Secret reader');
+                expect(summary).toContain('Secret Team');
+                expect(summary).toContain('Team-only reader');
+                expect(summary).not.toContain('New Team reader');
+                await db.teamMembership.create({ data: { teamId: team.id, accountId: newMember.accountId, role: 'member' } });
+            } });
+            expect(migrations).toEqual([400]);
+            expect(alert).toHaveBeenCalledWith('common.error', expect.stringContaining('settingsAccount.encryptionInventoryChanged'));
+
+            expect(await db.savedSecretResourceKeyEnvelope.count({
+                where: { resourceId: { in: secrets.map(secret => secret.resourceId) } },
+            })).toBe(0);
+            await toggle(true, { inspectReview: async summary => {
+                expect(summary).toContain('New Team reader');
+            } });
+            expect(migrations).toEqual([400, 200]);
+            const [direct, forTeam] = secrets;
+            for (const [secret, recipients] of [
+                [direct!, [accountId, reader.accountId]], [forTeam!, [accountId, teamReader.accountId, newMember.accountId]],
+            ] as const) {
+                const resource = await db.savedSecretResource.findUniqueOrThrow({ where: { id: secret.resourceId },
+                    select: { encryptionMode: true, keyEnvelopes: { select: { recipientAccountId: true } } } });
+                expect(resource.encryptionMode).toBe('e2ee');
+                expect(resource.keyEnvelopes.map(envelope => envelope.recipientAccountId).sort()).toEqual([...recipients].sort());
+            }
+            await readOwnerSecrets();
+            await toggle(false);
+            expect(migrations).toEqual([400, 200, 200]);
+            await readOwnerSecrets();
+            expect(await db.savedSecretResourceKeyEnvelope.count({
+                where: { resourceId: { in: secrets.map(secret => secret.resourceId) } },
+            })).toBe(0);
+        });
+    }, 'plain-created');
+}, 45_000);
+
+it('names the Document audience before preparation, cancels cleanly, and asks again with the changed audience on retry', async () => {
+    await withCurrentAccount(async fixture => {
+        const { accountId } = fixture.scope;
+        const artifactId = randomUUID();
+        const blobId = randomUUID();
+        const bytes = Buffer.from('Field notes');
+        const { uploadArtifactContent } = await import('@/sync/api/artifacts/apiArtifacts');
+        const created = await uploadArtifactContent(fixture.credentials, {
+            kind: 'create', artifactId, blobId, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            header: encodePlainArtifactStoredContent({ kind: 'prompt_doc.v2', title: 'Field guide' }),
+            body: encodePlainArtifactStoredContent({ body: { blobId, mime: 'text/plain', sizeBytes: bytes.length,
+                sha256: createHash('sha256').update(bytes).digest('hex') } }),
+        }, { t: 'plain', v: bytes.toString('base64') }, { request: fixture.request });
+        expect(created.status, await created.clone().text()).toBe(200);
+
+        const createNamedReader = async (name: string) => {
+            const reader = await createRotatedE2eeAccount();
+            await db.account.update({ where: { id: reader.accountId }, data: { name } });
+            return reader.accountId;
+        };
+        const laterArtifactId = randomUUID();
+        const laterArtifact = await fixture.request('/v1/artifacts', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: laterArtifactId,
+                header: encodePlainArtifactStoredContent({ kind: 'prompt_doc.v2', title: 'Field guide appendix' }),
+                body: encodePlainArtifactStoredContent({ body: 'More field notes' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }) });
+        expect(laterArtifact.status, await laterArtifact.clone().text()).toBe(200);
+        const pending = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(), name: 'Gail', encryptionMode: 'e2ee',
+        } });
+        const anna = await createNamedReader('Anna');
+        const ben = await createNamedReader('Ben');
+        const member = await createNamedReader('Cam');
+        await db.team.create({ data: { name: 'Colleagues', memberships: { create: [
+            { accountId, role: 'owner' }, { accountId: anna, role: 'member' }, { accountId: ben, role: 'member' },
+            { accountId: pending.id, role: 'member' },
+        ] } } });
+        const design = await db.team.create({ data: { name: 'Design', memberships: { create: [
+            { accountId, role: 'owner' }, { accountId: member, role: 'member' },
+        ] } } });
+        const shareWith = (reader: string) => db.artifactGrant.create({ data: {
+            artifactId, principalKind: 'account', accountId: reader, accessLevel: 'view', createdByAccountId: accountId,
+        } });
+        await shareWith(anna);
+        await db.artifactGrant.create({ data: {
+            artifactId: laterArtifactId, principalKind: 'account', accountId: pending.id, accessLevel: 'view', createdByAccountId: accountId,
+        } });
+        await db.artifactGrant.create({ data: {
+            artifactId, principalKind: 'team', teamId: design.id, accessLevel: 'view', createdByAccountId: accountId,
+        } });
+        const readShareRecord = () => db.userKVStore.findUnique({ where: {
+            accountId_key: { accountId, key: buildItemSharesKvKeyV1('artifact') },
+        } });
+        const recipients = () => db.artifactKeyEnvelope.findMany({ where: { artifactId }, select: { recipientAccountId: true } });
+        const inspectAudience = (summary: string | undefined) => {
+            expect(summary).toContain('Anna');
+            expect(summary).toContain('Design');
+            expect(summary).toContain('Cam');
+            expect(summary).toContain('Gail');
+        };
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            const countStagedUploads = () => db.uploadedFile.count({ where: {
+                accountId, reuseKey: { startsWith: artifactBlobConversionUploadPrefix },
+            } });
+            await toggle(true, { approve: false, inspectReview: async summary => {
+                inspectAudience(summary);
+                expect(await countStagedUploads()).toBe(0);
+            } });
+            expect(migrations).toEqual([]);
+            expect(await countStagedUploads()).toBe(0);
+            expect(await readShareRecord()).toBeNull();
+            expect(await recipients()).toEqual([]);
+
+            await toggle(true, { inspectReview: async summary => {
+                inspectAudience(summary);
+                expect(summary).not.toContain('Ben');
+                await shareWith(ben);
+            } });
+            expect(migrations).toEqual([400]);
+            expect(alert).toHaveBeenCalledWith('common.error', expect.stringContaining('settingsAccount.encryptionInventoryChanged'));
+            expect(await recipients()).toEqual([]);
+            const { decodeAccountStoredJsonContent } = await import('@/sync/encryption/accountStoredJsonContent');
+            const placeholder = await readShareRecord();
+            expect(placeholder?.value && await decodeAccountStoredJsonContent({
+                encoded: encodeBase64(placeholder.value, 'base64'), expectedMode: 'plain', encryption: null,
+            })).toEqual(emptyItemSharesV1('artifact'));
+
+            const more = ['Devi', 'Eli', 'Fran'];
+            const moreReaderIds = await Promise.all(more.map(createNamedReader));
+            await db.teamMembership.createMany({ data: moreReaderIds.map(accountId => ({ teamId: design.id, accountId, role: 'member' })) });
+            for (const id of moreReaderIds) await shareWith(id);
+
+            await toggle(true, { inspectReview: async summary => {
+                expect(summary).toContain('encryptionKeepAccessPeople(count=7)');
+                expect(summary).toContain('encryptionKeepAccessTeams(count=1)');
+                const card = await openQuestion();
+                try {
+                    expect(card.getTextContent()).not.toContain('Ben');
+                    await card.pressByTestIdAsync('settings-account-encryption-keep-access-names');
+                    const names = card.getTextContent();
+                    for (const name of ['Anna', 'Ben', 'Cam', 'Design', 'Gail', ...more]) expect(names).toContain(name);
+                } finally { await card.unmount(); }
+            } });
+            expect(migrations).toEqual([400, 200]);
+            expect((await recipients()).map(({ recipientAccountId }) => recipientAccountId).sort())
+                .toEqual([anna, ben, member, ...moreReaderIds].sort());
+            expect(await db.artifactKeyEnvelope.count({ where: { artifactId: laterArtifactId, recipientAccountId: pending.id } })).toBe(0);
+        });
+    }, 'plain-created');
+});
+
+it('keeps returned editions through repeated Account encryption switches', async () => {
+    const { mkdtemp, rm, unlink, writeFile } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { createCredentialedAccountArtifactStore } = await import('../../../../../cli/src/api/artifacts/accountArtifactStore');
+    const { runWithServerHttpBaseUrl } = await import('../../../../../cli/src/api/client/serverHttpBaseUrl');
+    const { publishArtifactFromWorkspaceFile } = await import('../../../../../cli/src/session/actions/publishArtifactFromWorkspaceFile');
+    const { keepReportFiles } = await import('../../../../../cli/src/session/services/keepReportFiles');
+    const { openArtifactStoredContentBytes } = await import('../../../../../server/sources/app/artifacts/artifactStoredContent');
+    const { openArtifactBlobBytes } = await import('../../../../../server/sources/app/artifacts/artifactBlobService');
+    const { isPlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
+    const { readArtifactViewThroughAction } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const { readArtifactPicture } = await import('@/components/artifacts/readArtifactPicture');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    type Deliverable = import('@happier-dev/protocol/sessions/relations/workerUpdateV1').WorkerDeliverableReferenceV1;
+    const directory = await mkdtemp(join(tmpdir(), 'happier-returned-editions-'));
+    const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+    terminalHomeUrl ??= await app.listen({ host: '127.0.0.1', port: 0 });
+    try {
+        await runWithServerHttpBaseUrl(terminalHomeUrl, () => withCurrentAccount(async fixture => {
+            const { scope } = fixture;
+            const { serverId, accountId } = scope;
+            const savedCredentials = async () => {
+                const credentials = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId });
+                if (!credentials || !isLegacyAuthCredentials(credentials)) throw new Error('Expected device recovery custody');
+                return credentials;
+            };
+            const stored = (credentials: AuthCredentials, mode: 'plain' | 'e2ee') => {
+                if (mode === 'plain') return { token: credentials.token, encryption: null };
+                if (!isLegacyAuthCredentials(credentials)) throw new Error('Expected a recovery sign-in');
+                return { token: credentials.token, encryption: { type: 'legacy' as const,
+                    secret: decodeBase64(credentials.secret, 'base64url'),
+                    ...(credentials.recoveryLocator ? { recoveryLocator: decodeBase64(credentials.recoveryLocator, 'base64url') } : {}),
+                    ...(credentials.legacyContentKey ? { legacyContentKey: decodeBase64(credentials.legacyContentKey, 'base64url') } : {}) } };
+            };
+            const terminal = (credentials: AuthCredentials, mode: 'plain' | 'e2ee') =>
+                createCredentialedAccountArtifactStore(stored(credentials, mode), { serverIdentityId: homeId });
+            type Store = ReturnType<typeof terminal>;
+            const builders = [
+                { extension: 'html', bytes: (marker: string) => Buffer.from('<!doctype html><h1>' + marker + '</h1>') },
+                { extension: 'png', bytes: (marker: string) => {
+                    // A fixture PNG with an ancillary text chunk so the versions differ in their stored bytes.
+                    const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0bsAAAAASUVORK5CYII=', 'base64');
+                    const chunk = Buffer.from('tEXtComment\0' + marker);
+                    let crc = 0xffffffff;
+                    for (const byte of chunk) {
+                        crc ^= byte;
+                        for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+                    }
+                    const length = Buffer.alloc(4);
+                    length.writeUInt32BE(chunk.length - 4);
+                    const checksum = Buffer.alloc(4);
+                    checksum.writeUInt32BE((~crc) >>> 0);
+                    return Buffer.concat([image.subarray(0, -12), length, chunk, checksum, image.subarray(-12)]);
+                } },
+                { extension: 'md', bytes: (marker: string) => Buffer.from('# ' + marker) },
+            ];
+            const keep = async (store: Store, identity: { sessionId: string; machineId: string; runId?: string },
+                by: { kind: 'session' | 'execution_run'; id: string }, eventId: string, deliverables: Deliverable[]) => {
+                const kept = await keepReportFiles({
+                    report: { deliverables }, by, forSessionId: identity.sessionId, eventId, recordReturn: store.recordReturn,
+                    publish: (input, returnPublication, signal) => publishArtifactFromWorkspaceFile({
+                        caller: { ...identity, directory }, store, input, returnPublication, signal,
+                    }),
+                });
+                return kept.report.deliverables;
+            };
+            const publish = async (store: Store, phase: string) => {
+                const output = [];
+                for (const kind of ['session', 'execution_run'] as const) {
+                    const identity = { sessionId: randomUUID(), machineId: randomUUID(), ...(kind === 'execution_run' ? { runId: randomUUID() } : {}) };
+                    const by = { kind, id: identity.runId ?? identity.sessionId };
+                    const eventId = randomUUID();
+                    const files = builders.map(({ extension, bytes }) => {
+                        const name = `private-file-${phase}-${kind}.${extension}`;
+                        const title = `private title ${phase} ${kind} ${extension}`;
+                        const markers = [1, 2].map(edition => `private-content-${phase}-${kind}-${extension}-${edition}`);
+                        return { name, title, markers, extension, editions: markers.map(bytes) };
+                    });
+                    const deliverables = files.map(({ name, title }) => ({ kind: 'workspace_file' as const, sessionId: identity.sessionId, path: name, title }));
+                    for (const file of files) await writeFile(join(directory, file.name), file.editions[0]!);
+                    const returned = await keep(store, identity, by, eventId, deliverables);
+                    const artifactIds: string[] = [];
+                    for (const [index, file] of files.entries()) {
+                        const result = returned[index];
+                        if (result?.kind !== 'artifact') throw new Error(`Could not keep ${phase} ${kind} ${file.extension}: ${result?.kind === 'workspace_file' ? result.notKept?.code : result?.kind}`);
+                        expect(result.bodyVersion).toBe(1);
+                        const head = await store.read(result.artifactId);
+                        if (!head) throw new Error('Kept Artifact is unavailable');
+                        const bytes = file.editions[1]!;
+                        const update = await store.update({ artifactId: result.artifactId, expectedRevision: head.revision, header: head.header,
+                            ...(file.extension === 'png' ? { binary: { bytes, mime: 'image/png' } } : { body: bytes.toString() }) });
+                        expect(update).toMatchObject({ ok: true, revision: { bodyVersion: 2 } });
+                        await unlink(join(directory, file.name));
+                        artifactIds.push(result.artifactId);
+                    }
+                    const updated = await keep(store, identity, by, randomUUID(), artifactIds.map(artifactId => ({ kind: 'artifact', artifactId, bodyVersion: 2 })));
+                    expect(updated).toMatchObject(artifactIds.map(artifactId => ({ kind: 'artifact', artifactId, bodyVersion: 2 })));
+                    const recordedReturns = await Promise.all(artifactIds.map(async id => (await store.read(id))?.header.returned));
+                    expect(recordedReturns).toMatchObject(artifactIds.map(() => ({
+                        v: 1, at: expect.any(Number), by, forSessionId: identity.sessionId, bodyVersion: 2,
+                    })));
+                    output.push({ identity, eventId, by, files, deliverables, artifactIds, recordedReturns });
+                }
+                return output;
+            };
+            type Reports = Awaited<ReturnType<typeof publish>>;
+            const reopen = async (store: Store, reports: Reports, stage: string) => {
+                const signal = new AbortController().signal;
+                const lifetime = captureActiveServerAccountScopeLifetime();
+                if (!lifetime) throw new Error('Expected an active App Account');
+                for (const { identity, files, artifactIds, recordedReturns } of reports) {
+                    for (const [index, file] of files.entries()) {
+                        const artifactId = artifactIds[index]!;
+                        for (const bodyVersion of [1, 2]) {
+                            const label = `${stage} ${file.name} v${bodyVersion}`;
+                            const bytes = file.editions[bodyVersion - 1]!;
+                            const returned = recordedReturns[index];
+                            const source = { ...identity, path: file.name };
+                            const cli = await store.readRevisionContent(artifactId, { bodyVersion }).catch(error => ({ refusal: error.code ?? error.name }));
+                            expect.soft(cli && 'artifact' in cli ? cli.artifact : cli, `CLI ${label}`).toMatchObject({ header: { title: file.title, returned }, revision: { bodyVersion },
+                                provenance: { source }, ...(file.extension === 'png' ? {} : { body: bytes.toString() }) });
+                            if (file.extension === 'png') {
+                                expect.soft(cli && 'bytes' in cli && cli.bytes ? digest(cli.bytes) : null,
+                                    `CLI PNG bytes ${label}`).toBe(digest(bytes));
+                            }
+                            const appView = await readArtifactViewThroughAction(artifactId, scope, signal, { bodyVersion })
+                                .catch(error => ({ refusal: error.code ?? error.name }));
+                            expect.soft(appView, `App ${label}`).toMatchObject({ artifact: { isDecrypted: true, bodyVersion,
+                                rawHeader: { title: file.title, returned }, provenance: { source },
+                                ...(file.extension === 'png' ? {} : { body: bytes.toString() }) } });
+                            if (file.extension === 'png') {
+                                expect.soft(appView && 'binaryBytes' in appView && appView.binaryBytes ? digest(appView.binaryBytes) : null,
+                                    `App PNG bytes ${label}`).toBe(digest(bytes));
+                                const picture = await readArtifactPicture({ artifactId, bodyVersion }, lifetime, false, signal)
+                                    .catch(error => ({ refusal: error.code ?? error.name }));
+                                expect.soft(picture, `App picture reader ${label}`).toMatchObject({ mimeType: 'image/png' });
+                            }
+                        }
+                    }
+                }
+            };
+            const homeStorage = async (reports: Reports) => {
+                const ids = reports.flatMap(report => report.artifactIds);
+                const [heads, revisions, changes, blobs] = await Promise.all([
+                    db.artifact.findMany({ where: { id: { in: ids } }, select: { id: true, dataEncryptionKey: true, header: true, body: true, provenance: true } }),
+                    db.artifactRevision.findMany({ where: { artifactId: { in: ids } }, select: { artifactId: true, body: true, provenance: true } }),
+                    db.accountChange.findMany({ where: { accountId }, select: { hint: true } }),
+                    db.artifactBlob.findMany({ where: { artifactId: { in: ids } } }),
+                ]);
+                expect(heads).toHaveLength(ids.length);
+                expect(revisions.length).toBeGreaterThanOrEqual(ids.length);
+                expect(changes.length).toBeGreaterThan(0);
+                expect(blobs).toHaveLength(reports.length * 2);
+                return { heads, revisions, changes, blobs };
+            };
+            const assertSealed = async (reports: Reports, oldBlobs: Awaited<ReturnType<typeof homeStorage>>['blobs'] = []) => {
+                const { heads, revisions, changes, blobs } = await homeStorage(reports);
+                const markers = reports.flatMap(({ files }) => files.flatMap(file => [file.title, file.name, join(directory, file.name), ...file.markers]));
+                const fields = [heads.flatMap(row => [row.header, row.body, row.provenance]),
+                    revisions.flatMap(row => [row.body, row.provenance]), changes.map(row => Buffer.from(JSON.stringify(row.hint)))];
+                expect(fields.slice(0, 2).flat().filter(bytes => bytes && isPlainArtifactStoredContent(bytes))).toEqual([]);
+                const currentBytes = await Promise.all(blobs.map(blob => openArtifactBlobBytes(accountId, blob)));
+                const displacedBytes = await Promise.all(oldBlobs
+                    .filter(old => !blobs.some(blob => blob.storageKey === old.storageKey))
+                    .map(blob => openArtifactBlobBytes(accountId, blob).catch(error => {
+                        if (error.code === 'ENOENT') return null;
+                        throw error;
+                    })));
+                for (const [index, buffers] of [...fields, currentBytes, displacedBytes].entries()) {
+                    for (const marker of markers) {
+                        expect.soft(buffers.some(bytes => bytes && Buffer.from(bytes).includes(marker)),
+                            `cleartext marker in ${['head', 'revision', 'change', 'active blob', 'displaced blob'][index]}`).toBe(false);
+                    }
+                }
+                expect(blobs.every(blob => blob.encryptionMode === 'e2ee')).toBe(true);
+            };
+            const plain = terminal(fixture.credentials, 'plain');
+            const before = await publish(plain, 'before-switch');
+            const plainStorage = await homeStorage(before);
+            const plainBlobs = plainStorage.blobs;
+            const sample = before[0]!.files[0]!;
+            const plainHead = plainStorage.heads.find(row => row.id === before[0]!.artifactIds[0])!;
+            const plainRevision = plainStorage.revisions.find(row => row.artifactId === plainHead.id)!;
+            const plainContent = { accountId, artifactId: plainHead.id, mode: 'plain' as const, dataEncryptionKey: plainHead.dataEncryptionKey };
+            const plainHeader = openArtifactStoredContentBytes({ ...plainContent, field: 'header', content: plainHead.header });
+            const plainBody = openArtifactStoredContentBytes({ ...plainContent, field: 'body', content: plainRevision.body });
+            expect(plainHeader && Buffer.from(plainHeader).includes(sample.title)).toBe(true);
+            expect(plainBody && Buffer.from(plainBody).includes(sample.markers[0]!)).toBe(true);
+            const plainBlobBytes = await Promise.all(plainBlobs.map(blob => openArtifactBlobBytes(accountId, blob)));
+            expect(plainBlobBytes.some(bytes => Buffer.from(bytes).includes(before[0]!.files[1]!.markers[0]!))).toBe(true);
+            await reopen(plain, before, 'Plain baseline');
+            await withEncryptionSettings(fixture, async (toggle) => {
+                for (const [index, enabled] of [true, false, true, false].entries()) {
+                    await toggle(enabled);
+                    expect(migrations).toEqual(Array(index + 1).fill(200));
+                    const mode = enabled ? 'e2ee' : 'plain';
+                    await reopen(terminal(await savedCredentials(), mode), before, `after switch ${index + 1} to ${mode}`);
+                    if (enabled) await assertSealed(before, index === 0 ? plainBlobs : []);
+                    else expect((await homeStorage(before)).blobs.every(blob => blob.encryptionMode === 'plain')).toBe(true);
+                }
+            });
+        }, 'plain-created'));
+    } finally { await rm(directory, { recursive: true, force: true }); }
+}, 90_000);
+
 it('turns encryption on, off and on again for an unencrypted Account with a saved Workflow of its own', async () => {
     await withCurrentAccount(async fixture => {
         const artifactId = randomUUID();
@@ -1702,18 +2705,34 @@ it('lets a Plain Account turn encryption on where turning it off is not allowed,
     }
 });
 
+async function createEnrolledComputerFixture(accountId: string) {
+    return db.machine.create({ data: {
+        id: randomUUID(), installationId: randomUUID(), accountId, metadataVersion: 1,
+        metadata: encodePlainMachineStoredContent({ host: 'build', platform: 'linux', happyCliVersion: 'test',
+            homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+        dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)),
+    } });
+}
+
 /** A readable Account and one computer its Home provides, with the page open. The Home's worker, which deletes it at the provider, is `settle`. */
 async function withHomeComputer(run: (view: Readonly<{
-    press: (question?: Readonly<{ approve?: boolean; inspectReview?: (summary: string | undefined, confirmLabel: unknown) => void }>) => Promise<{ work: Promise<void> }>;
-    add: (name: string) => Promise<string>; turnOff: () => Promise<void>; screen: Awaited<ReturnType<typeof renderSettingsView>>;
+    press: (question?: Readonly<{ approve?: boolean; inspectReview?: (summary: string | undefined, confirmLabel: unknown) => void | Promise<void> }>) => Promise<{ work: Promise<void> }>;
+    add: (name: string) => Promise<string>; addWorkingSessions: (name: string, id?: string, path?: string) => Promise<void>;
+    turnOff: () => Promise<void>; screen: Awaited<ReturnType<typeof renderSettingsView>>;
     alert: MockInstance<typeof Modal.alertAsync>; confirm: MockInstance<typeof Modal.confirm>;
     row: (id?: string) => Promise<{ desired: string; allocation: string }>; settle: (ids?: readonly string[]) => Promise<void>; mode: () => Promise<string>;
-}>) => Promise<void>) {
+    first: string; accountId: string; teamId?: string; request: CurrentAccount['request'];
+}>) => Promise<void>, teamPays = false, lifecycle?: Readonly<{
+    beforeOpen?: (fixture: CurrentAccount) => Promise<void>;
+    afterClose?: (fixture: CurrentAccount) => Promise<void>;
+}>) {
     await withCurrentAccount(async fixture => {
+        await lifecycle?.beforeOpen?.(fixture);
         const { accountId, serverId } = fixture.scope;
         const presetId = randomUUID();
         const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
-        const chosen = { v: 1, name: 'Build box', funding: { kind: 'home', size: 'small' } };
+        const team = teamPays ? await db.team.create({ data: { name: 'Build Team', memberships: { create: { accountId, role: 'member' } } } }) : null;
+        const chosen = { v: 1, name: 'Build box', funding: { kind: 'home', size: 'small', ...(team ? { teamId: team.id } : {}) } };
         const stored = (v: object) => ({ contentEncryptionMode: 'plain', recipients: [], content: { t: 'plain', v } });
         // What the Home keeps of a computer it made: the provider it chose and the computer there.
         const launch = (name: string) => stored({ ...chosen, launch: { provider, schemaVersion: 1, name, choices: {} },
@@ -1723,8 +2742,24 @@ async function withHomeComputer(run: (view: Readonly<{
             admittedActionRequestId: randomUUID(), admittedInput: { enrollmentAccountId: accountId }, allocation: 'bound', desired: 'start', desiredWhen: 'now',
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } })).id;
         const first = await add('Build box');
+        const addWorkingSessions = async (name: string, id = first, path = '/home/test') => {
+            const machine = await createEnrolledComputerFixture(accountId);
+            await db.managedMachine.update({ where: { id }, data: { enrolledMachineId: machine.id } });
+            const sessions = [{ name, status: 'in_progress' }, { name: 'Finished work', status: 'completed' }] as const;
+            await act(async () => storage.setState(state => ({
+                sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [serverId]: {
+                    ...state.sessionListRowsByServerId[serverId],
+                    ...Object.fromEntries(sessions.map(session => {
+                        const sessionId = randomUUID();
+                        return [sessionId, createSessionListRenderableSessionFixture({ id: sessionId, active: true,
+                            metadata: { path, machineId: machine.id, name: session.name }, latestTurnStatus: session.status })];
+                    })),
+                } },
+            })));
+        };
         const row = (id = first) => db.managedMachine.findUniqueOrThrow({ where: { id }, select: { desired: true, allocation: true } });
-        await withEncryptionSettings(fixture, (toggle, alert, screen) => run({ screen, alert, add,
+        await withEncryptionSettings(fixture, (toggle, alert, screen) => run({ screen, alert, add, addWorkingSessions, first, accountId, teamId: team?.id,
+            request: fixture.request,
             press: async question => {
                 let work: Promise<void> | undefined;
                 await toggle(true, { ...question, running: started => { work = started; } });
@@ -1735,6 +2770,7 @@ async function withHomeComputer(run: (view: Readonly<{
                 await act(async () => { publishHomeAccountChange(serverId, ids.map(id => `managed-machine:${id}`)); });
             },
             mode: async () => (await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { encryptionMode: true } })).encryptionMode }));
+        await lifecycle?.afterClose?.(fixture);
     }, 'plain-created');
 }
 
@@ -1743,9 +2779,10 @@ const askedAgain = (confirm: MockInstance<typeof Modal.confirm>) => confirm.mock
 
 it('says in the one question which cloud computers go, and one yes deletes them and turns encryption on', async () => {
     await withHomeComputer(async ({ press, turnOff, screen, alert, confirm, row, settle, mode }) => {
-        const { work } = await press({ inspectReview: (summary, confirmLabel) => {
-            expect(summary).toContain('Build box');
+        const { work } = await press({ inspectReview: async (summary, confirmLabel) => {
+            expect(await readQuestionBody()).toContain('Build box');
             expect(summary).toContain('settingsAccount.encryptionCloudDeleteMessage');
+            expect(summary).not.toContain('managedMachines.dependencies.busySessions');
             expect(confirmLabel).toBe('settingsAccount.encryptionCloudDeleteConfirm');
             expect(migrations).toEqual([]);
         } });
@@ -1763,6 +2800,94 @@ it('says in the one question which cloud computers go, and one yes deletes them 
         await turnOff();
         expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([400, 200, 200]);
         expect(await mode()).toBe('plain');
+    });
+});
+
+it.each(['cancelled', 'refused'] as const)('shows the Plain Account on reopen when the switch is %s after deletion', async outcome => {
+    const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(accountPassword);
+    try {
+        await withHomeComputer(async ({ press, alert, confirm, row, settle, mode }) => {
+            const { work } = await press({ inspectReview: async () => expect(await readQuestionBody()).toContain('Build box') });
+            await vi.waitFor(async () => expect(await row()).toMatchObject({ desired: 'delete' }), { timeout: 15_000 });
+            expect(migrations).toEqual([400]);
+
+            if (outcome === 'cancelled') {
+                prompt.mockResolvedValueOnce(null);
+            } else {
+                setRuntimeFetch((input, init) => {
+                    if (init?.method === 'POST' && new URL(String(input)).pathname === '/v1/account/encryption/migrate') {
+                        return Promise.resolve(Response.json({ error: 'migration_too_large' }, { status: 413 }));
+                    }
+                    return homeFetch(input, init);
+                });
+            }
+            try {
+                await settle();
+                await act(async () => { await work; });
+            } finally {
+                setRuntimeFetch(homeFetch);
+            }
+
+            expect(await row()).toMatchObject({ desired: 'delete', allocation: 'confirmed-absent' });
+            expect(await mode()).toBe('plain');
+            expect(migrations).toEqual([400]);
+            expect(askedAgain(confirm)).toEqual([]);
+            if (outcome === 'cancelled') {
+                expect(prompt).toHaveBeenCalledTimes(2);
+                expect(alert).not.toHaveBeenCalled();
+            } else {
+                expect(alert).toHaveBeenCalledWith('common.error', 'settingsAccount.encryptionRequestTooLarge');
+            }
+        }, false, {
+            beforeOpen: async ({ scope: { accountId }, request }) => {
+                if (outcome !== 'cancelled') return;
+                const email = normalizeVerifiedEmail(`${accountId}@example.test`);
+                if (!email) throw new Error('Expected the fixture email');
+                await inTx(tx => upsertVerifiedMailboxEvidenceInTx(tx, { accountId, email }));
+                installPasswordKdfWorkerBoundary();
+                await db.accountIdentity.create({ data: { accountId, provider: 'email', providerUserId: email.normalizedEmail } });
+                await db.accountPasswordCredential.create({ data: { accountId, credential: await preparePlainAccountPasswordEnroll(request, {
+                    normalizedNativeEmail: email.normalizedEmail, newPassword: accountPassword,
+                }) } });
+            },
+            afterClose: async fixture => {
+                await withEncryptionSettings(fixture, async (toggle, alert, screen) => {
+                    const control = () => screen.findAllByTestId('settings-account-encryption-mode-switch')
+                        .find(node => typeof node.props.onValueChange === 'function');
+                    await vi.waitFor(() => expect(control()?.props).toMatchObject({ disabled: false, value: false }));
+                    expect(screen.getTextContent()).not.toContain('Build box');
+                    await toggle(true, { inspectReview: async (_summary, confirmLabel) => {
+                        expect(await readQuestionBody()).not.toContain('Build box');
+                        expect(confirmLabel).toBe('settingsAccount.enableEncryptionConfirmTitle');
+                    } });
+                    expect(askedAgain(vi.mocked(Modal.confirm))).toEqual([]);
+                    expect(alert).not.toHaveBeenCalled();
+                    expect(migrations).toEqual([400, 200]);
+                    expect(control()?.props.value).toBe(true);
+                });
+            },
+        });
+    } finally { prompt.mockRestore(); }
+});
+
+it('lists working Sessions from both cloud computers together', async () => {
+    await withHomeComputer(async ({ press, add, addWorkingSessions, row }) => {
+        const id = await add('Docs box');
+        await addWorkingSessions('Build work');
+        await addWorkingSessions('Docs work', id);
+        const { work } = await press({ approve: false, inspectReview: async summary => {
+            const body = await readQuestionBody();
+            expect(body).toContain('Build box');
+            expect(body).toContain('Docs box');
+            const parts = summary?.split('\n\n') ?? [];
+            const warnings = parts.filter(part => part.startsWith('managedMachines.dependencies.busySessions'));
+            expect(warnings).toHaveLength(1);
+            expect(warnings[0]).toContain('Build work');
+            expect(warnings[0]).toContain('Docs work');
+            expect(warnings[0]).not.toContain('Finished work');
+        } });
+        await act(async () => { await work; });
+        expect(await row()).toMatchObject({ desired: 'start' });
     });
 });
 
@@ -1922,7 +3047,7 @@ it('says nothing about cloud runs when no preset allows them now', async () => {
     await withCurrentAccount(async fixture => {
         await addCloudPreset(fixture.scope.accountId, 'Forgotten box', randomUUID());
         await withEncryptionSettings(fixture, async (toggle, alert) => {
-            await toggle(true, { inspectReview: summary => { expect(summary).not.toContain('encryptionCloudRunsStop'); } });
+            await toggle(true, { inspectReview: summary => { expect(summary).toBe('settingsAccount.enableEncryptionConfirmSummary'); } });
             expect(migrations).toEqual([200]);
             expect(alert).not.toHaveBeenCalled();
         });
@@ -1940,16 +3065,83 @@ it('leaves everything as it is when the person keeps their cloud computers', asy
     });
 });
 
+it('deletes a Team-funded personal rental after approval while preserving the Team’s own computer', async () => {
+    await withHomeComputer(async ({ press, first, accountId, teamId, row, settle, mode, request }) => {
+        const controller = await createEnrolledComputerFixture(accountId);
+        const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
+        const launch = { provider, schemaVersion: 1, name: 'Team box', choices: {} };
+        const content = { v: 1, name: launch.name, launch };
+        const stored = (v: object) => ({ contentEncryptionMode: 'plain', recipients: [], content: { t: 'plain', v } });
+        const target = { controllerMachineId: controller.id, controllerInstallationId: controller.installationId };
+        const preset = await db.managedMachinePreset.create({ data: { homeId, name: '', teamId: teamId!, ...target, launch: stored(content) } });
+        const teamComputer = await db.managedMachine.create({ data: { homeId, ...target, custodianAccountId: accountId,
+            presetId: preset.id, presetRevision: 0, admittedActionRequestId: randomUUID(), admittedInput: { enrollmentAccountId: accountId },
+            launch: stored({ ...content, nativeResult: { kind: 'bound', resource: {
+                contributionRef: provider, schemaVersion: 1, value: { sandboxId: 'team-box' },
+            } } }), allocation: 'bound', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
+        const visible = await request('/v1/machines/managed/actions/list', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ homeId }),
+        });
+        expect(visible.status).toBe(200);
+        expect(await visible.json()).toMatchObject({ machines: expect.arrayContaining([
+            expect.objectContaining({ machine: expect.objectContaining({ id: first, custodianAccountId: accountId }) }),
+            expect.objectContaining({ machine: expect.objectContaining({ id: teamComputer.id, custodianAccountId: accountId }) }),
+        ]) });
+        const inspectReview = async () => {
+            const body = await readQuestionBody();
+            expect(body).toContain('Build box');
+            expect(body).not.toContain('Team box');
+        };
+        const cancelled = await press({ approve: false, inspectReview });
+        await act(async () => { await cancelled.work; });
+        expect(await row(first)).toMatchObject({ desired: 'start', allocation: 'bound' });
+        expect(await row(teamComputer.id)).toMatchObject({ desired: 'start', allocation: 'bound' });
+        expect(migrations).toEqual([]);
+
+        const accepted = await press({ inspectReview });
+        await vi.waitFor(async () => expect(await row(first)).toMatchObject({ desired: 'delete' }));
+        expect(await mode()).toBe('plain');
+        await settle();
+        await act(async () => { await accepted.work; });
+        expect(await row(first)).toMatchObject({ desired: 'delete', allocation: 'confirmed-absent' });
+        expect(await row(teamComputer.id)).toMatchObject({ desired: 'start', allocation: 'bound' });
+        expect(migrations).toEqual([400, 200]);
+        expect(await mode()).toBe('e2ee');
+    }, true);
+});
+
+it('releases the encryption switch when the final cloud computer read fails', async () => {
+    await withHomeComputer(async ({ press, screen, row, settle, mode }) => {
+        const { work } = await press();
+        await vi.waitFor(async () => expect(await row()).toMatchObject({ desired: 'delete' }));
+        refusedPath = '/v1/machines/managed/actions/list';
+        await settle();
+        await vi.waitFor(() => expect(homeRequests).toContain('POST /v1/machines/managed/actions/list 409'));
+        await vi.waitFor(() => expect(screen.findByTestId('settings-account-encryption-cloud-problem')).not.toBeNull());
+        await act(async () => { await work; });
+        expect(screen.findAllByTestId('settings-account-encryption-mode-switch')
+            .find(node => typeof node.props.onValueChange === 'function')?.props).toMatchObject({ disabled: false, value: false });
+        expect(screen.getTextContent()).toContain('Build box');
+        expect(screen.getTextContent()).toContain(t('session.startFailure.cause.credential_unavailable'));
+        expect(migrations).toEqual([400]);
+        expect(await mode()).toBe('plain');
+    });
+});
+
 it('asks about a cloud computer that only appeared after the yes, and about no other', async () => {
-    await withHomeComputer(async ({ press, add, confirm, row, settle, mode }) => {
-        let late: Promise<string> | undefined;
-        const { work } = await press({ inspectReview: () => { late = add('Docs box'); } });
-        const id = await late!;
+    await withHomeComputer(async ({ press, add, addWorkingSessions, confirm, row, settle, mode }) => {
+        let id = '';
+        const { work } = await press({ inspectReview: async () => {
+            id = await add('Docs box');
+            await addWorkingSessions('Docs work', id);
+        } });
         await vi.waitFor(async () => expect(await row(id)).toMatchObject({ desired: 'delete' }), { timeout: 15_000 });
         await vi.waitFor(async () => expect(await row()).toMatchObject({ desired: 'delete' }));
         expect(askedAgain(confirm)).toHaveLength(1);
-        expect(JSON.stringify(askedAgain(confirm))).toContain('Docs box');
-        expect(JSON.stringify(askedAgain(confirm))).not.toContain('Build box');
+        const body = await readQuestionBody();
+        expect(body).toContain('Docs box');
+        expect(body).not.toContain('Build box');
+        expect(askedAgain(confirm)[0]?.[1]).toContain(t('managedMachines.dependencies.busySessions', { sessions: 'Docs work' }));
         await settle();
         await settle([id]);
         await act(async () => { await work; });
@@ -1973,14 +3165,14 @@ it('asks as before, and then about the cloud computers, when they could not be r
     });
 });
 
-it('names the cloud computer that could not be deleted and leaves the Account readable', async () => {
-    await withHomeComputer(async ({ press, screen, row, mode }) => {
+it('names the cloud computer that could not be deleted, keeps the Account readable, and encrypts it after retry', async () => {
+    await withHomeComputer(async ({ press, screen, row, settle, mode }) => {
         refusedPath = '/v1/machines/managed/controller/admit-control';
         const { work } = await press();
         await act(async () => { await work; });
         expect(screen.findByTestId('settings-account-encryption-cloud-problem')).toBeTruthy();
         expect(screen.getTextContent()).toContain('Build box');
-        expect(await row()).toMatchObject({ desired: 'start' });
+        expect(await row()).toMatchObject({ desired: 'start', allocation: 'bound' });
         expect(migrations).toEqual([400]);
         expect(await mode()).toBe('plain');
         // Pressing the switch again starts over with what is left.
@@ -1989,9 +3181,399 @@ it('names the cloud computer that could not be deleted and leaves the Account re
         await vi.waitFor(async () => expect(await row()).toMatchObject({ desired: 'delete' }), { timeout: 15_000 });
         expect(screen.findByTestId('settings-account-encryption-cloud-problem')).toBeNull();
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Build box'));
-        await screen.unmount();
-        await again.work;
+        expect(await mode()).toBe('plain');
+        await settle();
+        await act(async () => { await again.work; });
+        expect(await row()).toMatchObject({ desired: 'delete', allocation: 'confirmed-absent' });
+        expect(migrations).toEqual([400, 400, 200]);
+        expect(await mode()).toBe('e2ee');
     });
+});
+
+/** The question as the person sees it: its body and its footer, which `Modal.show` was given. */
+async function openQuestion() {
+    const config = vi.mocked(Modal.show).mock.calls.filter(([shown]) => shown.chrome?.testID === 'actions.confirmation-review.modal').at(-1)?.[0];
+    if (!config) throw new Error('Expected the question');
+    function Card() {
+        const [open, setOpen] = React.useState(true);
+        const [footer, setFooter] = React.useState<React.ReactNode>(null);
+        const setChrome = React.useCallback((chrome: Readonly<{ kind: string; footer?: React.ReactNode }> | null) => setFooter(chrome?.footer ?? null), []);
+        const close = React.useCallback(() => setOpen(false), []);
+        const content = React.useMemo(() => React.createElement(config!.component, { ...config!.props, onClose: close, setChrome }), [close, setChrome]);
+        return open ? <>{content}{footer}</> : null;
+    }
+    return renderScreen(<Card />);
+}
+
+async function readQuestionBody() {
+    const card = await openQuestion();
+    const text = card.getTextContent();
+    await card.unmount();
+    return text;
+}
+
+const DOWNLOAD = 'cloud-computer-files.download:/home/test/field-guide';
+const DELETE = 'actions.confirmation-review.decision-approve';
+
+function clearGuestDownloads() {
+    guestDownloads.length = 0;
+    const url = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:field-guide');
+    onTestFinished(() => { url.mockRestore(); });
+}
+
+it('downloads a workspace from the question, and deletes only once its file is there', async () => {
+    clearGuestDownloads();
+    await withHomeComputer(async ({ press, addWorkingSessions, row, settle, mode }) => {
+        await addWorkingSessions('Build work', undefined, '/home/test/field-guide');
+        const { work } = await press({ inspectReview: async () => {
+            const card = await openQuestion();
+            expect(card.getTextContent()).toContain('Build box');
+            expect(card.getTextContent()).toContain('field-guide');
+            await card.pressByTestIdAsync(DOWNLOAD);
+            expect(guestDownloads).toMatchObject([{ rootPath: '/home/test/field-guide', path: '/home/test/field-guide', asZip: true }]);
+            expect(card.findByTestId(DELETE)?.props['aria-disabled']).toBe(true);
+            expect(card.getTextContent()).toContain('settingsAccount.encryptionCloudDownloadRunning');
+            await act(async () => { guestDownloads[0]!.settle(); });
+            // A browser takes the file and never says whether it was saved, so the row asks the person to look.
+            await vi.waitFor(() => expect(card.getTextContent()).toContain('settingsAccount.encryptionCloudDownloadCheck'));
+            expect(card.getTextContent()).not.toContain('settingsAccount.encryptionCloudDownloaded');
+            expect(card.root.findAllByType((await import('@/components/ui/status/StatusDot')).StatusDot)).toHaveLength(0);
+            expect(card.findByTestId(DELETE)?.props['aria-disabled']).toBeUndefined();
+            expect(await row()).toMatchObject({ desired: 'start' });
+            await card.pressByTestIdAsync(DELETE);
+            await card.unmount();
+        } });
+        await vi.waitFor(async () => expect(await row()).toMatchObject({ desired: 'delete' }), { timeout: 15_000 });
+        await settle();
+        await act(async () => { await work; });
+        expect(await mode()).toBe('e2ee');
+    });
+});
+
+it('says why a download failed and holds Delete until it is there or skipped', async () => {
+    clearGuestDownloads();
+    await withHomeComputer(async ({ press, addWorkingSessions, row, mode }) => {
+        await addWorkingSessions('Build work', undefined, '/home/test/field-guide');
+        const { work } = await press({ approve: false, inspectReview: async () => {
+            const card = await openQuestion();
+            await card.pressByTestIdAsync(DOWNLOAD);
+            await act(async () => { guestDownloads[0]!.settle({ error: 'Zip exceeds total input size limit', errorCode: 'download_too_large' }); });
+            await vi.waitFor(() => expect(card.getTextContent()).toContain('files.transfers.failureReasons.tooLargeToDownload'));
+            expect(card.getTextContent()).not.toContain('Zip exceeds');
+            expect(card.findByTestId(DELETE)?.props['aria-disabled']).toBe(true);
+            await card.pressByTestIdAsync('cloud-computer-files.retry:/home/test/field-guide');
+            expect(guestDownloads).toHaveLength(2);
+            await act(async () => { guestDownloads[1]!.settle({ error: 'gone', errorCode: 'machine_carrier_unavailable' }); });
+            await vi.waitFor(() => expect(card.getTextContent()).toContain('files.transfers.failureReasons.carrierUnavailable'));
+            await card.pressByTestIdAsync('cloud-computer-files.skip:/home/test/field-guide');
+            expect(card.findByTestId(DELETE)?.props['aria-disabled']).toBeUndefined();
+            await card.unmount();
+        } });
+        await act(async () => { await work; });
+        expect(await row()).toMatchObject({ desired: 'start', allocation: 'bound' });
+        expect(migrations).toEqual([]);
+        expect(await mode()).toBe('plain');
+    });
+});
+
+it('saves with one press on Android and calls only a confirmed save downloaded', async () => {
+    clearGuestDownloads();
+    const { Platform } = await import('react-native');
+    const native = { saveFile: vi.fn(async () => ({ canceled: true })), shareFile: vi.fn(async () => {}) };
+    const files = (await import('@/dev/testkit/mocks/expoFileSystem')).createExpoFileSystemFileMock();
+    vi.doMock('expo-file-system', () => files.module);
+    vi.doMock('expo-modules-core', async importOriginal => ({ ...await importOriginal<typeof import('expo-modules-core')>(), requireOptionalNativeModule: () => native }));
+    onTestFinished(() => { vi.doUnmock('expo-file-system'); vi.doUnmock('expo-modules-core'); });
+    await withHomeComputer(async ({ press, addWorkingSessions }) => {
+        await addWorkingSessions('Build work', undefined, '/home/test/field-guide');
+        const { work } = await press({ approve: false, inspectReview: async () => {
+            const previous = Platform.OS;
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: 'android' });
+            try {
+                const card = await openQuestion();
+                await card.pressByTestIdAsync(DOWNLOAD);
+                expect(guestDownloads).toHaveLength(1);
+                await act(async () => { guestDownloads[0]!.settle(); });
+                await vi.waitFor(() => expect(native.saveFile).toHaveBeenCalledTimes(1));
+                await vi.waitFor(() => expect(card.findByTestId(DELETE)?.props['aria-disabled']).toBeUndefined());
+                expect(card.getTextContent()).not.toContain('settingsAccount.encryptionCloudDownload');
+                native.saveFile.mockResolvedValue({ canceled: false });
+                await card.pressByTestIdAsync(DOWNLOAD);
+                await act(async () => { guestDownloads[1]!.settle(); });
+                await vi.waitFor(() => expect(card.getTextContent()).toContain('settingsAccount.encryptionCloudDownloaded'));
+                expect(native.shareFile).not.toHaveBeenCalled();
+                await card.unmount();
+            } finally { Object.defineProperty(Platform, 'OS', { configurable: true, value: previous }); }
+        } });
+        await act(async () => { await work; });
+    });
+});
+
+it('keeps a started download listed and holding Delete when a workspace that covers its folder arrives', async () => {
+    clearGuestDownloads();
+    await withHomeComputer(async ({ press, addWorkingSessions, first }) => {
+        await addWorkingSessions('Build work', undefined, '/home/test/field-guide');
+        const { enrolledMachineId } = await db.managedMachine.findUniqueOrThrow({ where: { id: first }, select: { enrolledMachineId: true } });
+        const scope = readActiveServerAccountScope()!;
+        const { work } = await press({ approve: false, inspectReview: async () => {
+            const card = await openQuestion();
+            await card.pressByTestIdAsync(DOWNLOAD);
+            await act(async () => {
+                storage.getState().activateProjectAccountRowsScope(scope);
+                storage.getState().applyProjectAccountRowsForScope(scope, { scope, status: 'ready', coverage: 'complete',
+                    workspaceRefs: [{ id: 'covering', serverId: scope.serverId, machineId: enrolledMachineId!, rootPath: '/home/test', projectKey: 'home', createdAtMs: 1 }],
+                    relationships: [], organizations: [], revisionsByPhysicalKey: {} });
+            });
+            expect(card.findByTestId('cloud-computer-files.download:/home/test')).toBeTruthy();
+            expect(card.findByTestId('cloud-computer-files.cancel:/home/test/field-guide')).toBeTruthy();
+            expect(card.findByTestId(DELETE)?.props['aria-disabled']).toBe(true);
+            expect(guestDownloads[0]!.signal?.aborted).toBe(false);
+            await act(async () => { guestDownloads[0]!.settle({ error: 'gone', errorCode: 'machine_carrier_unavailable' }); });
+            await vi.waitFor(() => expect(card.getTextContent()).toContain('files.transfers.failureReasons.carrierUnavailable'));
+            expect(card.findByTestId(DELETE)?.props['aria-disabled']).toBe(true);
+            await card.pressByTestIdAsync('cloud-computer-files.skip:/home/test/field-guide');
+            expect(card.findByTestId('cloud-computer-files:/home/test/field-guide')).toBeNull();
+            expect(card.findByTestId(DELETE)?.props['aria-disabled']).toBeUndefined();
+            await card.unmount();
+        } });
+        await act(async () => { await work; });
+    });
+});
+
+it('stops the download and changes nothing when the person cancels the question meanwhile', async () => {
+    clearGuestDownloads();
+    await withHomeComputer(async ({ press, addWorkingSessions, row, mode }) => {
+        await addWorkingSessions('Build work', undefined, '/home/test/field-guide');
+        const { work } = await press({ approve: false, inspectReview: async () => {
+            const card = await openQuestion();
+            await card.pressByTestIdAsync(DOWNLOAD);
+            await card.pressByTestIdAsync('actions.confirmation-review.decision-reject');
+            expect(guestDownloads[0]!.signal?.aborted).toBe(true);
+            await card.unmount();
+        } });
+        await act(async () => { await work; });
+        expect(URL.createObjectURL).not.toHaveBeenCalled();
+        expect(await row()).toMatchObject({ desired: 'start', allocation: 'bound' });
+        expect(migrations).toEqual([]);
+        expect(await mode()).toBe('plain');
+    });
+});
+
+it('offers no download for a computer without a workspace and deletes it with one press', async () => {
+    clearGuestDownloads();
+    await withHomeComputer(async ({ press, row, settle, mode }) => {
+        const { work } = await press({ inspectReview: async () => {
+            const card = await openQuestion();
+            expect(card.getTextContent()).toContain('Build box');
+            expect(card.getTextContent()).toContain('settingsAccount.encryptionCloudNoWorkspace');
+            expect(card.getTextContent()).not.toContain('settingsAccount.encryptionCloudFilesHint');
+            await card.pressByTestIdAsync(DELETE);
+            await card.unmount();
+        } });
+        await vi.waitFor(async () => expect(await row()).toMatchObject({ desired: 'delete' }), { timeout: 15_000 });
+        await settle();
+        await act(async () => { await work; });
+        expect(guestDownloads).toEqual([]);
+        expect(await mode()).toBe('e2ee');
+    });
+});
+
+it('offers no download from a computer that is off, says so, and still deletes it with one press', async () => {
+    clearGuestDownloads();
+    await withHomeComputer(async ({ press, addWorkingSessions, first, row, settle, mode }) => {
+        await addWorkingSessions('Build work', undefined, '/home/test/field-guide');
+        const { enrolledMachineId } = await db.managedMachine.findUniqueOrThrow({ where: { id: first }, select: { enrolledMachineId: true } });
+        await act(async () => { await publishMachineInventoryForTest(readActiveServerAccountScope()!, [createMachineFixture({ id: enrolledMachineId!, active: false, activeAt: 0 })]); });
+        const { work } = await press({ inspectReview: async () => {
+            const card = await openQuestion();
+            await vi.waitFor(() => expect(card.getTextContent()).toContain('settingsAccount.encryptionCloudFilesOff'));
+            expect(card.findByTestId(DOWNLOAD)).toBeNull();
+            await card.pressByTestIdAsync(DELETE);
+            await card.unmount();
+        } });
+        await vi.waitFor(async () => expect(await row()).toMatchObject({ desired: 'delete' }), { timeout: 15_000 });
+        await settle();
+        await act(async () => { await work; });
+        expect(guestDownloads).toEqual([]);
+        expect(await mode()).toBe('e2ee');
+    });
+});
+
+it('offers the same downloads when it asks about a computer the first question could not name', async () => {
+    clearGuestDownloads();
+    await withHomeComputer(async ({ press, addWorkingSessions, row, settle, mode }) => {
+        await addWorkingSessions('Build work', undefined, '/home/test/field-guide');
+        refusedPath = '/v1/machines/managed/actions/list';
+        const { work } = await press({ inspectReview: () => { refusedPath = undefined; } });
+        await vi.waitFor(async () => expect(await row()).toMatchObject({ desired: 'delete' }), { timeout: 15_000 });
+        const card = await openQuestion();
+        expect(card.getTextContent()).toContain('Build box');
+        await card.pressByTestIdAsync(DOWNLOAD);
+        expect(guestDownloads).toMatchObject([{ rootPath: '/home/test/field-guide', asZip: true }]);
+        await card.unmount();
+        await settle();
+        await act(async () => { await work; });
+        expect(await mode()).toBe('e2ee');
+    });
+});
+
+it('names the one of two cloud computers that could not be deleted and keeps the Account readable', async () => {
+    await withHomeComputer(async ({ press, add, screen, first, row, settle, mode }) => {
+        const second = await add('Docs box');
+        setRuntimeFetch((input, init) => new URL(String(input)).pathname === '/v1/machines/managed/controller/admit-control'
+            && String(init?.body).includes(second)
+            ? Promise.resolve(Response.json({ code: 'credential_unavailable' }, { status: 409 })) : homeFetch(input, init));
+        try {
+            const { work } = await press();
+            await vi.waitFor(async () => expect(await row(first)).toMatchObject({ desired: 'delete' }), { timeout: 15_000 });
+            await settle([first]);
+            await act(async () => { await work; });
+        } finally { setRuntimeFetch(homeFetch); }
+        expect(screen.findByTestId('settings-account-encryption-cloud-problem')).toBeTruthy();
+        expect(screen.findByTestId(`settings-account-encryption-cloud-computer:${second}`)).toBeTruthy();
+        expect(screen.findByTestId(`settings-account-encryption-cloud-computer:${first}`)).toBeNull();
+        expect(await row(first)).toMatchObject({ desired: 'delete', allocation: 'confirmed-absent' });
+        expect(await row(second)).toMatchObject({ desired: 'start', allocation: 'bound' });
+        expect(migrations).toEqual([400]);
+        expect(await mode()).toBe('plain');
+    });
+});
+
+it('encrypts the Account without naming or deleting visible computers kept by another Account or started from a Team preset', async () => {
+    await withCurrentAccount(async fixture => {
+        const { accountId } = fixture.scope;
+        const other = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Build Team', memberships: { create: [
+            { accountId, role: 'member' }, { accountId: other.id, role: 'member' },
+        ] } } });
+        const controller = await createEnrolledComputerFixture(other.id);
+        const add = async (name: string, teamId?: string) => {
+            const machine = await createEnrolledComputerFixture(other.id);
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: other.id, machineId: machine.id,
+                principal: { kind: 'account', accountId }, level: 'view' }))).toMatchObject({ kind: 'saved' });
+            const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
+            const target = teamId ? { controllerMachineId: controller.id, controllerInstallationId: controller.installationId } : {};
+            const content = { v: 1, name, ...(teamId
+                ? { launch: { provider, schemaVersion: 1, name, choices: {} } }
+                : { funding: { kind: 'home', size: 'small' } }) };
+            const stored = (v: object) => ({ contentEncryptionMode: 'plain', recipients: [], content: { t: 'plain', v } });
+            const preset = await db.managedMachinePreset.create({ data: { homeId, name: '', ...target,
+                ...(teamId ? { teamId } : { custodianAccountId: other.id }), launch: stored(content) } });
+            return db.managedMachine.create({ data: { homeId, ...target, custodianAccountId: other.id, presetId: preset.id, presetRevision: 0,
+                enrolledMachineId: machine.id, admittedActionRequestId: randomUUID(), admittedInput: { enrollmentAccountId: other.id },
+                launch: stored({ ...content, launch: { provider, schemaVersion: 1, name, choices: {} },
+                    nativeResult: { kind: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: { sandboxId: name } } } }),
+                allocation: 'bound', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
+        };
+        const otherComputer = await add('Other Account box');
+        const teamComputer = await add('Team box', team.id);
+        const visible = await fixture.request('/v1/machines/managed/actions/list', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ homeId }),
+        });
+        expect(visible.status).toBe(200);
+        expect(await visible.json()).toMatchObject({ machines: expect.arrayContaining([
+            expect.objectContaining({ machine: expect.objectContaining({ id: otherComputer.id, custodianAccountId: other.id }) }),
+            expect.objectContaining({ machine: expect.objectContaining({ id: teamComputer.id, custodianAccountId: other.id }) }),
+        ]) });
+        await withEncryptionSettings(fixture, async (toggle, alert, screen) => {
+            await toggle(true, { inspectReview: (summary, confirmLabel) => {
+                expect(confirmLabel).toBe('settingsAccount.enableEncryptionConfirmTitle');
+                expect(summary).not.toContain('Other Account box');
+                expect(summary).not.toContain('Team box');
+            } });
+            expect(askedAgain(vi.mocked(Modal.confirm))).toEqual([]);
+            expect(screen.getTextContent()).not.toContain('Other Account box');
+            expect(screen.getTextContent()).not.toContain('Team box');
+            expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
+            expect(await db.account.findUniqueOrThrow({ where: { id: accountId } })).toMatchObject({ encryptionMode: 'e2ee' });
+            for (const { id } of [otherComputer, teamComputer]) {
+                expect(await db.managedMachine.findUniqueOrThrow({ where: { id } })).toMatchObject({ desired: 'start', allocation: 'bound' });
+            }
+        });
+    }, 'plain-created');
+});
+
+it.each(['no computer', 'deleted computer', 'live computer'] as const)('switches on encryption for a borrowed-controller preset with %s', async snapshot => {
+    await withCurrentAccount(async fixture => {
+        const { accountId } = fixture.scope;
+        const controllerOwner = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'plain' } });
+        const machine = await createEnrolledComputerFixture(controllerOwner.id);
+        const controller = { machineId: machine.id, installationId: machine.installationId! };
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: controllerOwner.id, machineId: machine.id,
+            principal: { kind: 'account', accountId }, level: 'admin',
+        }))).toMatchObject({ kind: 'saved' });
+        const post = (path: string, input: object) => fixture.request(path, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+        });
+        const target = { homeId, owner: { kind: 'account', accountId }, controller };
+        const { machinePresetActionEndpointPathV1 } = await import('@happier-dev/protocol/machines/managed/machinePresetActionsV1');
+        const id = randomUUID();
+        const name = 'Build on the borrowed controller';
+        const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
+        const launch = { provider, schemaVersion: 1, name, choices: {} };
+        const content = { t: 'plain', v: { v: 1, name, launch, controllerDisplayName: 'Borrowed workbench' } };
+        const saved = await post(machinePresetActionEndpointPathV1('machines.presets.create'), {
+            ...target, id, contentEncryptionMode: 'plain', content, recipients: [],
+        });
+        expect(await saved.json()).toMatchObject({ kind: 'saved', preset: { ...target, id, content } });
+        const presetRow = () => db.managedMachinePreset.findUniqueOrThrow({ where: { id } });
+        const originalPreset = await presetRow();
+        const snapshotRow = snapshot === 'no computer' ? null : await db.managedMachine.create({ data: {
+            homeId, presetId: id, presetRevision: 0, custodianAccountId: controllerOwner.id,
+            controllerMachineId: machine.id, controllerInstallationId: controller.installationId,
+            admittedActionRequestId: randomUUID(), admittedInput: { enrollmentAccountId: controllerOwner.id },
+            launch: { contentEncryptionMode: 'plain', recipients: [], content: { t: 'plain', v: {
+                v: 1, name, launch, ...(snapshot === 'live computer' ? { nativeResult: {
+                    kind: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: { sandboxId: 'borrowed-box' } },
+                } } : {}),
+            } } },
+            ...(snapshot === 'live computer' ? { allocation: 'bound', desired: 'start' } : { allocation: 'confirmed-absent', desired: 'delete' }),
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+        } });
+        const accountMode = async () => (await db.account.findUniqueOrThrow({ where: { id: accountId } })).encryptionMode;
+        const readForeignGrants = () => db.machineGrant.findMany({ where: { machineId: machine.id }, orderBy: { id: 'asc' } });
+        const foreignGrants = await readForeignGrants();
+        const { resolveMachinePresetForAcquireInTx } = await import('../../../../../server/sources/app/machines/managed/machinePresetService');
+        const readLaunchAdmission = () => inTx(tx => resolveMachinePresetForAcquireInTx(tx, { accountId, homeId, id }));
+        expect(await readLaunchAdmission()).toMatchObject({ kind: 'ready', custodianAccountId: controllerOwner.id, preset: { id, controller } });
+
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            await toggle(true);
+            expect(await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).toEqual(machine);
+            expect(await readForeignGrants()).toEqual(foreignGrants);
+            if (snapshot === 'live computer' && snapshotRow) {
+                expect(migrations).toEqual([400]);
+                expect(await accountMode()).toBe('plain');
+                expect(await presetRow()).toEqual(originalPreset);
+                expect(await db.managedMachine.findUniqueOrThrow({ where: { id: snapshotRow.id } })).toEqual(snapshotRow);
+                expect(alert.mock.calls.flat().join(' ')).toContain(`encryptionPresetComputerBlocks(name=${name})`);
+                return;
+            }
+
+            expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
+            expect(await accountMode()).toBe('e2ee');
+            const { createMachinePresetCollectionClient } = await import('@/sync/ops/machines/machinePresetCollectionClient');
+            const reopened = await createMachinePresetCollectionClient(fixture.scope, homeId).read('machines.presets.get', { homeId, id });
+            expect(reopened).toMatchObject({ kind: 'succeeded', value: { kind: 'found', preset: {
+                id, name, contentEncryptionMode: 'e2ee', launch,
+            } } });
+            if (reopened.kind !== 'succeeded' || reopened.value.kind !== 'found') throw new Error('Expected to reopen the converted preset');
+            expect(reopened.value.preset.controller).toBeUndefined();
+            expect(reopened.value.preset.controllerPoolId).toBeUndefined();
+            expect(reopened.value.preset.controllerDisplayName).toBeUndefined();
+            expect(await presetRow()).toMatchObject({ controllerMachineId: null, controllerInstallationId: null });
+            expect(await readLaunchAdmission()).toMatchObject({ kind: 'ready', custodianAccountId: accountId, preset: { id } });
+            if (snapshotRow) {
+                const converted = await db.managedMachine.findUniqueOrThrow({ where: { id: snapshotRow.id } });
+                expect(converted).toMatchObject({
+                    custodianAccountId: controllerOwner.id, desired: 'delete', allocation: 'confirmed-absent',
+                    launch: { contentEncryptionMode: 'e2ee', content: { t: 'encrypted' } },
+                });
+                expect(converted.launch).toHaveProperty('recipients', [expect.objectContaining({ accountId })]);
+            }
+        });
+    }, 'plain-created');
 });
 
 it('does not turn encryption on for a person who left the page before the cloud computers were gone', async () => {
@@ -2004,6 +3586,35 @@ it('does not turn encryption on for a person who left the page before the cloud 
         await settle();
         expect(migrations).toEqual([400]);
         expect(await mode()).toBe('plain');
+    });
+});
+
+it('deletes no cloud computer for a person who left the page before the Home answered the switch', async () => {
+    await withHomeComputer(async ({ press, screen, row, mode }) => {
+        const held = createDeferred<void>();
+        let asked = false;
+        setRuntimeFetch(async (input, init) => {
+            const response = await homeFetch(input, init);
+            if (init?.method === 'POST' && new URL(String(input)).pathname === '/v1/account/encryption/migrate') {
+                asked = true;
+                await held.promise;
+            }
+            return response;
+        });
+        try {
+            const { work } = await press();
+            await vi.waitFor(() => expect(asked).toBe(true), { timeout: 15_000 });
+            await screen.unmount();
+            held.resolve();
+            // Without the stop the work never ends: it deletes the computer and waits for it to be gone.
+            await Promise.race([work, vi.waitFor(async () => expect(await row()).toMatchObject({ desired: 'delete' }), { timeout: 30_000 })]);
+            expect(await row()).toMatchObject({ desired: 'start', allocation: 'bound' });
+            expect(migrations).toEqual([400]);
+            expect(await mode()).toBe('plain');
+        } finally {
+            held.resolve();
+            setRuntimeFetch(homeFetch);
+        }
     });
 });
 
@@ -2103,6 +3714,198 @@ it.each([true, false])('reopens a Session from before recovery key replacement a
     } finally { prompt.mockRestore(); }
 });
 
+it.each(['rotated', 'rotated-linked-device'] as const)(
+    'finds Collection rows written before Recovery Key replacement through an off/on switch (%s)',
+    async signIn => {
+        terminalHomeUrl ??= await app.listen({ host: '127.0.0.1', port: 0 });
+        const pluginId = 'example.replaced-recovery-collection';
+        const contribution = {
+            id: 'notes', schemaVersion: 1, rowIdField: 'id',
+            schema: {
+                type: 'object',
+                properties: {
+                    id: { type: 'string', maxLength: 43 }, note: { type: 'string', maxLength: 256 },
+                    reference: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
+                },
+                required: ['id', 'note'], additionalProperties: false,
+            },
+            serverReadable: ['id'], identityFields: ['id'], indexes: [], uiQueries: [], relations: [], migrations: [],
+        } satisfies PluginAccountCollectionContributionV1;
+        const contract = normalizePluginAccountCollectionContractV1({ pluginId, contribution });
+        const appCollection = createActivePluginCollectionClient({ contract });
+        const notes = ['original first note', 'original second note'];
+        const tagInput = (note: string, parent?: string) => ({ field: 'id', components: parent ? [note, parent] : [note] });
+        const appTag = async (note: string, parent?: string) => {
+            const result = await appCollection.identityTag(tagInput(note, parent));
+            expect(result).toMatchObject({ status: 'ready' });
+            if (result.status !== 'ready') throw new Error('App could not derive the Collection row id');
+            return result.tag;
+        };
+        const terminal = (credentials: AuthCredentials) => {
+            const stored = decodeStoredCredentials(isLegacyAuthCredentials(credentials) ? {
+                ...credentials, secret: encodeBase64(decodeBase64(credentials.secret, 'base64url')),
+                ...(credentials.recoveryLocator ? { recoveryLocator: encodeBase64(decodeBase64(credentials.recoveryLocator, 'base64url')) } : {}),
+                ...(credentials.legacyContentKey ? { legacyContentKey: encodeBase64(decodeBase64(credentials.legacyContentKey, 'base64url')) } : {}),
+            } : credentials);
+            if (!stored) throw new Error('Expected credentials usable by the terminal');
+            const host = createAccountPluginDataStorageHost({
+                contracts: [contract], resolveBaseUrl: () => terminalHomeUrl!,
+                readCredentials: async () => stored, isCurrentAccount: current => current === stored,
+                resolveAccountScopeKey: () => pluginId,
+            });
+            const bound = host.bind({ pluginId, occurrenceId: 'read-collection', signal: new AbortController().signal,
+                isOccurrenceCurrent: () => true });
+            if (!bound) throw new Error('Expected the terminal Collection host');
+            return bound.collection(contribution);
+        };
+        let originalIds: string[] = [];
+        let email: string | undefined;
+        const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(accountPassword);
+        try {
+            await withCurrentAccount(async (fixture, backup) => {
+                const { scope } = fixture;
+                const currentKey = backup && parseRecoveryKey(backup);
+                if (!currentKey || !currentKey.ok || !currentKey.locator) throw new Error('Expected the replacement Recovery Key');
+                const { bytes, locator } = currentKey;
+                const checkEncryptedRows = async (credentials: AuthCredentials) => {
+                    const cliCollection = terminal(credentials);
+                    for (const [index, note] of notes.entries()) {
+                        const parent = index === 1 ? originalIds[0] : undefined;
+                        const request = tagInput(note, parent);
+                        const id = originalIds[index]!;
+                        await expect.soft(appCollection.identityTag(request)).resolves.toEqual({ status: 'ready', tag: id });
+                        await expect.soft(cliCollection.identityTag(request)).resolves.toBe(id);
+                        await expect(appCollection.get(id, undefined, true)).resolves.toMatchObject({
+                            status: 'ready', row: { rowId: id, value: { id, note, ...(parent ? { reference: { id: parent } } : {}) } },
+                        });
+                    }
+                };
+                try {
+                    await checkEncryptedRows(fixture.credentials);
+                    await withEncryptionSettings(fixture, async (toggle, alert) => {
+                        const enterRecovery = { enterRecovery: bytes, recoveryLocator: locator };
+                        await toggle(false, enterRecovery);
+                        expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
+                        const plainParent = await appTag(notes[0]!);
+                        for (const [index, note] of notes.entries()) {
+                            const parent = index === 1 ? plainParent : undefined;
+                            const id = await appTag(note, parent);
+                            expect(id).not.toBe(originalIds[index]);
+                            await expect(appCollection.get(id, undefined, true)).resolves.toMatchObject({
+                                status: 'ready', row: { rowId: id, value: { id, note, ...(parent ? { reference: { id: parent } } : {}) } },
+                            });
+                        }
+                        await toggle(true, enterRecovery);
+                        expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200, 200]);
+                        expect(alert).not.toHaveBeenCalled();
+                        const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: scope.serverId });
+                        if (!stored) throw new Error('Expected credentials after turning encryption back on');
+                        await checkEncryptedRows(stored);
+                    });
+
+                    const secondDevice = email
+                        ? await loginEmailPassword({ email, password: accountPassword, target: { endpointUrl: homeUrl,
+                            canonicalServerUrl: homeUrl, addressAnchorUrl: homeUrl, serverId: scope.serverId, serverIdentityId: homeId } })
+                        : await (async () => {
+                            const bearer = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
+                                secret: bytes, locator, expectedAccountId: scope.accountId, requireExistingAccount: true });
+                            const request = createServerFetchAtEndpoint({ endpointUrl: homeUrl, serverId: scope.serverId, credentials: bearer });
+                            const legacyContentKey = await readOriginalRecoveryContentKey({
+                                request, homeId, accountId: scope.accountId, locator, secret: bytes, assertCurrent: () => {},
+                            });
+                            return withAccountE2eeCustody({ ...bearer, secret: encodeBase64(bytes, 'base64url'),
+                                recoveryLocator: encodeBase64(locator, 'base64url'), legacyContentKey }, 'active');
+                        })();
+                    expect(await serverAuth.verifyToken(secondDevice.token)).toMatchObject({ userId: scope.accountId });
+                    const restored = await restoreServerAccountForTest({ serverUrl: homeUrl, serverIdentityId: homeId, accountId: scope.accountId,
+                        credentials: secondDevice, request: homeFetch, configureSocket: configureConnectedServerSocketBoundaryWithoutInitialCurrentness });
+                    try { await checkEncryptedRows(secondDevice); } finally { await restored.dispose(); }
+                } finally { bytes.fill(0); }
+            }, signIn, async fixture => {
+                await inTx(async tx => {
+                    const refs = await materializePluginCollectionContractsFromManifestTx({ tx, manifest: {
+                        schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Recovery Collection fixture',
+                        engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 }, contributes: { accountCollections: [contribution] },
+                    } });
+                    await tx.accountPluginIntent.create({ data: {
+                        accountId: fixture.scope.accountId, pluginId, desiredVersion: null, enabled: true,
+                        offlineUiHosting: 'disabled', writableCollections: refs.map(ref => ({ ...ref })),
+                    } });
+                });
+                const parent = await appTag(notes[0]!);
+                originalIds = [parent, await appTag(notes[1]!, parent)];
+                await expect(appCollection.mutate(notes.map((note, index) => ({
+                    kind: 'put', expectedRevision: 'absent', value: { id: originalIds[index]!, note, ...(index === 1 ? { reference: { id: parent } } : {}) },
+                })))).resolves.toMatchObject({ status: 'updated' });
+                if (signIn === 'rotated-linked-device') {
+                    email = await enrollPassword(fixture);
+                    return { email, password: accountPassword };
+                }
+            });
+        } finally { prompt.mockRestore(); }
+    },
+);
+
+it.each(['rotated', 'reopened-recovery'] as const)('reads a hosted delivery alongside an ordinary row when Settings turns encryption off and on (%s)', async signIn => {
+    await withCurrentAccount(async (fixture, backup) => {
+        const recovery = backup ? parseRecoveryKey(backup) : undefined;
+        if (signIn === 'rotated' && (!recovery || !recovery.ok || !recovery.locator)) throw new Error('Expected the rotated Recovery Key');
+        const enterRecovery = recovery?.ok ? { enterRecovery: recovery.bytes, recoveryLocator: recovery.locator } : undefined;
+        const { preparePluginCollectionWritableContractsTx } = await import('../../../../../server/sources/app/plugins/data/collections/contracts');
+        const pluginId = CONVERSATION_CORE_PLUGIN_ID_V1;
+        const contribution = {
+            id: CHANNEL_DELIVERIES_COLLECTION_ID, schemaVersion: 1, rowIdField: 'id', identityFields: [],
+            schema: {
+                type: 'object', properties: { id: { type: 'string' }, note: { type: 'string' } },
+                required: ['id', 'note'], additionalProperties: false,
+            },
+            serverReadable: ['id'], indexes: [{ id: 'by-id', fields: [{ field: 'id', direction: 'asc' }] }],
+            uiQueries: [], relations: [], migrations: [],
+        } satisfies PluginAccountCollectionContributionV1;
+        const { accountId } = fixture.scope;
+        await inTx(async tx => {
+            const refs = await materializePluginCollectionContractsFromManifestTx({ tx, manifest: {
+                schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Hosted deliveries fixture',
+                engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 }, contributes: { accountCollections: [contribution] },
+            } });
+            const { contracts } = await preparePluginCollectionWritableContractsTx({ tx, accountId, pluginId, contracts: refs });
+            await tx.accountPluginIntent.create({ data: {
+                accountId, pluginId, desiredVersion: null, enabled: true,
+                offlineUiHosting: 'disabled', writableCollections: contracts.map(ref => ({ ...ref })),
+            } });
+        });
+        const contract = normalizePluginAccountCollectionContractV1({ pluginId, contribution });
+        const collection = createActivePluginCollectionClient({ contract });
+        const hosted = { id: 'hosted', note: 'Rendered by the Home' };
+        const ordinary = { id: 'ordinary', note: 'Written by the App' };
+        const delivery = createHostedChannelsDeliveryCollection({ accountId, collectionId: contract.collectionId,
+            useCurrentScope: operation => inTx(tx => operation(tx, {
+                connectionId: 'hosted-connection', connectionRevision: 1, rowId: hosted.id, resourceDataKey: nacl.randomBytes(32),
+            })),
+        });
+        // The Home adapter validates against the reduced fixture contract installed above.
+        await delivery.put(hosted as Parameters<typeof delivery.put>[0], { expectedRevision: 'absent' });
+        await expect(collection.mutate([{ kind: 'put', expectedRevision: 'absent', value: ordinary }])).resolves.toMatchObject({ status: 'updated' });
+        const expectBothRows = async () => {
+            const page = await collection.query({ indexId: 'by-id', order: 'asc' });
+            expect(page, JSON.stringify({ page, routes: homeRequests.slice(-8) })).toMatchObject({
+                status: 'ready', rows: [{ value: hosted }, { value: ordinary }],
+            });
+        };
+        try {
+            await expectBothRows();
+            await withEncryptionSettings(fixture, async (toggle, alert) => {
+                await toggle(false, enterRecovery);
+                expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
+                await expectBothRows();
+                await toggle(true, enterRecovery);
+                expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200, 200]);
+                await expectBothRows();
+            });
+        } finally { enterRecovery?.enterRecovery.fill(0); }
+    }, signIn);
+});
+
 it('leaves encryption off when the prepared recovery binding cannot be verified', async () => {
     await withCurrentAccount(async fixture => {
         await withEncryptionSettings(fixture, async (toggle, alert) => {
@@ -2150,6 +3953,159 @@ async function enrollPassword({ scope, credentials, request }: CurrentAccount): 
     }));
     return email.normalizedEmail;
 }
+
+it('names the pet and linked Doc, even with saved plugin data, before requesting the password', async () => {
+    const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(accountPassword);
+    try {
+        await withCurrentAccount(async fixture => {
+            const { accountId } = fixture.scope;
+            const email = normalizeVerifiedEmail(`${accountId}@example.test`);
+            if (!email) throw new Error('Expected the fixture email');
+            await inTx(tx => upsertVerifiedMailboxEvidenceInTx(tx, { accountId, email }));
+            installPasswordKdfWorkerBoundary();
+            await db.accountIdentity.create({ data: { accountId, provider: 'email', providerUserId: email.normalizedEmail } });
+            await db.accountPasswordCredential.create({ data: { accountId, credential: await preparePlainAccountPasswordEnroll(fixture.request,
+                { normalizedNativeEmail: email.normalizedEmail, newPassword: accountPassword }) } });
+
+            const id = randomUUID();
+            const created = await fixture.request('/v1/artifacts', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id, header: encodePlainArtifactStoredContent({ title: 'Release checklist' }),
+                    body: encodePlainArtifactStoredContent({ body: 'Check the release' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }) });
+            expect(created.status, await created.clone().text()).toBe(200);
+            await db.artifactSignedInLink.create({ data: { artifactId: id, createdByUserId: accountId, tokenHash: Buffer.from(id) } });
+            await db.accountPetPackage.create({ data: {
+                id: `pet-${accountId}`, accountId, packageFormat: 'codexAtlasV1', contentMode: 'plain', manifest: { id: 'pet' },
+                digest: 'sha256:pet', sizeBytes: 1, origin: { kind: 'manualImport' },
+            } });
+            await expect(mutatePluginAccountStorage({ accountId, pluginId: 'example.preflight',
+                expectedRevision: 'absent', envelope: { t: 'plain', v: { v: 1, values: { sample: { version: 1, value: 'saved' } } } },
+            })).resolves.toMatchObject({ status: 'updated' });
+            const blockers = await fixture.request('/v1/account/encryption/migrate/blockers');
+            expect(blockers.status).toBe(200);
+            expect(AccountEncryptionMigrateBlockersResponseSchema.parse(await blockers.json())).toEqual({
+                pets: true, pluginWebhooks: false, linkedArtifactIds: [id],
+            });
+            await withEncryptionSettings(fixture, async (toggle, alert) => {
+                await toggle(true, { refusesFirst: true });
+                expect(prompt).not.toHaveBeenCalled();
+                expect(alert).toHaveBeenCalledWith('settingsAccount.encryptionSwitchBlockedTitle',
+                    expect.stringContaining('encryptionPetBlocks'));
+                expect(alert).toHaveBeenCalledWith('settingsAccount.encryptionSwitchBlockedTitle',
+                    expect.stringContaining('encryptionNamedLinksBlock(names=Release checklist)'));
+                expect(migrations).toEqual([]);
+            });
+        }, 'plain-created');
+    } finally { prompt.mockRestore(); }
+});
+
+it.each(['acknowledged', 'lost reply', 'pending storage failure'] as const)(
+    'finishes a password-authorized first key (%s)', async settlement => {
+        browser.activate();
+        setRuntimeFetch(homeFetch);
+        migrations.length = 0;
+        homeRequests.length = 0;
+        refusedPath = undefined;
+        installPasswordKdfWorkerBoundary();
+        const { id: accountId } = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const email = normalizeVerifiedEmail(`${accountId}@example.test`);
+        if (!email) throw new Error('Expected the fixture email');
+        const enrollmentToken = await serverAuth.createToken(accountId, undefined, {
+            kind: 'account', authority: 'present_user', signIn: 'new',
+        });
+        const request = createServerFetchAtEndpoint({ endpointUrl: homeUrl, serverId: homeId, credentials: { token: enrollmentToken } });
+        await inTx(tx => upsertVerifiedMailboxEvidenceInTx(tx, { accountId, email }));
+        await db.accountIdentity.create({ data: { accountId, provider: 'email', providerUserId: email.normalizedEmail } });
+        await db.accountPasswordCredential.create({ data: { accountId, credential: await preparePlainAccountPasswordEnroll(request, {
+            normalizedNativeEmail: email.normalizedEmail, newPassword: accountPassword,
+        }) } });
+        const credentials = await loginEmailPassword({ email: email.normalizedEmail, password: accountPassword,
+            target: { endpointUrl: homeUrl, canonicalServerUrl: homeUrl, addressAnchorUrl: homeUrl, serverId: homeId, serverIdentityId: homeId } });
+        expect(isLegacyAuthCredentials(credentials)).toBe(false);
+
+        let loseReply = settlement === 'lost reply';
+        const account = await restoreServerAccountForTest({ serverUrl: homeUrl, serverIdentityId: homeId, accountId,
+            credentials, configureSocket: configureConnectedServerSocketBoundaryWithoutInitialCurrentness,
+            request: async (input, init) => {
+                const response = await homeFetch(input, init);
+                if (loseReply && response.ok && init?.method === 'POST' && new URL(String(input)).pathname === '/v1/account/encryption/migrate') {
+                    loseReply = false;
+                    throw new TypeError('Connection lost after the Home committed');
+                }
+                return response;
+            },
+        });
+        const scope = { serverId: account.serverId, accountId };
+        const target = { serverUrl: homeUrl, serverId: scope.serverId };
+        const readPending = async () => (await TokenStorage.readPendingExternalAuthStateForServerUrl(homeUrl, target)).value;
+        const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(accountPassword);
+        const storagePrototype: Storage = Object.getPrototypeOf(browser.storage);
+        const removeItem = storagePrototype.removeItem;
+        let failRemoval = settlement === 'pending storage failure';
+        const remove = vi.spyOn(storagePrototype, 'removeItem').mockImplementation(function (this: Storage, key) {
+            if (failRemoval && key.includes('pending_external_auth')) throw new Error('Device storage could not remove the pending record');
+            removeItem.call(this, key);
+        });
+        try {
+            storage.setState({ isDataReady: true });
+            await withEncryptionSettings({ scope, credentials, request }, async (toggle, alert, screen) => {
+                const convertWithMountedSignIn = async () => {
+                    const auth = getCurrentAuth();
+                    if (!auth) throw new Error('Expected the mounted sign-in');
+                    await act(async () => {
+                        await expect(convertAccountEncryptionMode({ credentials, profile: storage.getState().profile,
+                            settingsScope: scope, accountEncryptionMode: 'plain', toMode: 'e2ee', admitSettings: async () => {},
+                            persistCredentials: auth.loginWithCredentials })).resolves.toMatchObject({ mode: 'e2ee' });
+                    });
+                };
+                if (settlement === 'acknowledged') await convertWithMountedSignIn();
+                else await toggle(true);
+                expect(migrations, JSON.stringify({ alerts: alert.mock.calls, requests: homeRequests.slice(-25) })).toContain(200);
+                const committed = await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { encryptionMode: true, publicKey: true } });
+                expect(committed).toEqual({ encryptionMode: 'e2ee', publicKey: expect.any(String) });
+                if (settlement === 'lost reply') {
+                    expect((await readPending())?.accountEncryptionFirstKey?.migrationSubmissionAttempted).toBe(true);
+                    const beforeReplay = await TokenStorage.getCredentialsForServerUrl(homeUrl, target);
+                    expect(Boolean(beforeReplay && isLegacyAuthCredentials(beforeReplay))).toBe(false);
+                    await convertWithMountedSignIn();
+                    expect(prompt).toHaveBeenCalledTimes(1);
+                } else if (settlement === 'pending storage failure') {
+                    expect(alert).not.toHaveBeenCalled();
+                    const control = screen.findAllByTestId('settings-account-encryption-mode-switch')
+                        .find(node => typeof node.props.onValueChange === 'function');
+                    expect(control?.props.value).toBe(true);
+                }
+                const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, target);
+                expect(Boolean(stored && isLegacyAuthCredentials(stored))).toBe(true);
+                if (settlement === 'pending storage failure') {
+                    expect((await readPending())?.accountEncryptionFirstKey?.migrationSubmissionAttempted).toBe(true);
+                    const auth = getCurrentAuth();
+                    if (!stored || !auth) throw new Error('Expected the committed device credential');
+                    const { retryPendingAccountEncryptionFirstKeyExternalAuth } = await import('@/sync/ops/account/accountEncryptionFirstKeyExternalAuth');
+                    const retry = () => retryPendingAccountEncryptionFirstKeyExternalAuth({
+                        currentCredentials: stored, target, persistCredentials: auth.loginWithCredentials,
+                    });
+                    const requestsBeforeRetry = migrations.length;
+                    await expect(retry()).resolves.toMatchObject({ mode: 'e2ee' });
+                    expect((await readPending())?.accountEncryptionFirstKey?.migrationSubmissionAttempted).toBe(true);
+                    failRemoval = false;
+                    await expect(retry()).resolves.toMatchObject({ mode: 'e2ee' });
+                    expect(migrations).toHaveLength(requestsBeforeRetry);
+                }
+                expect(await readPending()).toBeNull();
+                expect(await db.account.findUniqueOrThrow({ where: { id: accountId },
+                    select: { encryptionMode: true, publicKey: true } })).toEqual(committed);
+            });
+        } finally {
+            remove.mockRestore();
+            prompt.mockRestore();
+            await account.dispose();
+            const saved = await TokenStorage.getCredentialsForServerUrl(homeUrl, target);
+            if (saved?.token === credentials.token) {
+                await TokenStorage.removeCredentialsForServerUrl(homeUrl, { ...target, expectedCredentials: saved });
+            }
+        }
+    },
+);
 
 // 0.2 created such Accounts until February 2026: the Home knows the signing key, and no content key was ever stored.
 it.each([false, true])('turns encryption on for a Plain Account whose content key was never stored, password %s', async password => {
@@ -2211,6 +4167,41 @@ it.each([
     } finally { prompt.mockRestore(); database.resetEnv(); }
 });
 
+it.each(['recovery', 'rotated-linked-device'] as const)('checks the current password before turning encryption off: %s', async signIn => {
+    database.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: homeUrl });
+    const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue('correct horse battery stapel');
+    let email: string;
+    const enroll = async (fixture: CurrentAccount) => {
+        email = await enrollPassword(fixture);
+        return { email, password: accountPassword };
+    };
+    try {
+        await withCurrentAccount(async fixture => {
+            const { scope, request, credentials } = fixture;
+            if (signIn === 'recovery') await enroll(fixture);
+            const signInWithPassword = () => loginEmailPassword({ email, password: accountPassword, target: { endpointUrl: homeUrl,
+                canonicalServerUrl: homeUrl, addressAnchorUrl: homeUrl, serverId: scope.serverId, serverIdentityId: homeId } });
+            await withEncryptionSettings(fixture, async (toggle, alert) => {
+                const recoveryOpened = vi.fn();
+                await toggle(false, { closeRecovery: recoveryOpened });
+                expect(migrations).toEqual([]);
+                expect(alert).toHaveBeenCalledWith(expect.anything(), t('settingsAccount.nativePassword.signInFailed'));
+                await expect(fetchAccountEncryptionCurrentness(credentials, { request })).resolves.toMatchObject({ mode: 'e2ee' });
+                expect(await serverAuth.verifyToken((await signInWithPassword()).token)).toMatchObject({ userId: scope.accountId });
+
+                prompt.mockResolvedValue(accountPassword);
+                await toggle(false, { closeRecovery: recoveryOpened });
+                expect(recoveryOpened).not.toHaveBeenCalled();
+                expect(migrations).toEqual([200]);
+            });
+            const downgraded = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: scope.serverId });
+            if (!downgraded) throw new Error('Conversion did not retain the device credential');
+            await expect(fetchAccountEncryptionCurrentness(downgraded, { request })).resolves.toMatchObject({ mode: 'plain' });
+            expect(await serverAuth.verifyToken((await signInWithPassword()).token)).toMatchObject({ userId: scope.accountId });
+        }, signIn, enroll);
+    } finally { prompt.mockRestore(); database.resetEnv(); }
+});
+
 async function createPlainSession({ credentials, request }: CurrentAccount, name: string) {
     const fields = buildSessionMetadataEnvelopeCreateFields({ credentials: { token: credentials.token, encryption: null },
         accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null, metadata: { name, path: `/workspace/${name}` },
@@ -2223,7 +4214,7 @@ async function createPlainSession({ credentials, request }: CurrentAccount, name
 }
 
 /** A 0.2 schedule that writes to a Session, stored in the Account's own mode, with the Runs it already had on this version. */
-async function createReleasedSessionSchedule(fixture: CurrentAccount, mode: 'plain' | 'e2ee', ranAs: readonly ('trigger' | 'manual')[]) {
+async function createReleasedSessionSchedule(fixture: CurrentAccount, mode: 'plain' | 'e2ee', ranAs: readonly ('trigger' | 'manual')[], measuredRunCount?: number) {
     const { credentials, request, scope: { accountId } } = fixture;
     if (!isLegacyAuthCredentials(credentials)) throw new Error('The released schedule requires the fixture Recovery Key');
     const session = await (mode === 'e2ee' ? createLayoutOneSession : createPlainSession)(fixture, 'scheduled');
@@ -2258,7 +4249,12 @@ async function createReleasedSessionSchedule(fixture: CurrentAccount, mode: 'pla
             occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: at } }) },
         { kind: 'manual' as const, invokedAt: at },
     ];
-    for (const cause of causes.filter(cause => ranAs.includes(cause.kind))) {
+    const retainedCauses = measuredRunCount === undefined
+        ? causes.filter(cause => ranAs.includes(cause.kind))
+        : Array.from({ length: measuredRunCount }, () => causes[1]!);
+    const measuredRuns: Extract<NonNullable<Parameters<typeof db.automationRun.createMany>[0]>['data'], unknown[]> = [];
+    const measuredInvocations: Extract<NonNullable<Parameters<typeof db.workflowRunInvocation.createMany>[0]>['data'], unknown[]> = [];
+    for (const cause of retainedCauses) {
         const runId = randomUUID();
         const [rootId, stepId] = [randomUUID(), randomUUID()];
         const key = mode === 'plain' ? null : await createResourceDataKey({ credentials: {
@@ -2275,39 +4271,129 @@ async function createReleasedSessionSchedule(fixture: CurrentAccount, mode: 'pla
                 binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: id, sequence: String(sequence), parentRecordId, memberOrdinal: '0', attempt: '0' },
                 progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: parentRecordId ? 'message' : '$root', scope: [] },
                     blockKind: parentRecordId ? 'step' : 'root', attempt: '0', logicalInvocationRecordId: id } })) });
-        await db.automationRun.create({ data: { id: runId, accountId, linkedAccountId: accountId, automationId: automation.id, state: 'succeeded',
-            scheduledAt: new Date(at), dueAt: new Date(at), finishedAt: new Date(), workflowCustodyState: 'settled', revision: 6,
+        const data = { id: runId, accountId, linkedAccountId: accountId, automationId: automation.id, state: 'succeeded' as const,
+            scheduledAt: new Date(at), dueAt: new Date(at), finishedAt: new Date(), workflowCustodyState: 'settled' as const, revision: 6,
             ...encodeAutomationRunCause(cause), claimedByMachineId: machineId,
             executionInputEnvelope: JSON.stringify({ kind: 'happier_automation_run_execution_input_v1', targetType: 'existing_session',
                 templateVersion: 1, templateCiphertext: template,
                 origin: cause.kind === 'manual' ? { kind: 'manual', invokedAt: at } : { kind: 'scheduled', scheduledFor: at } }),
             workflowAcceptedSnapshotEnvelope: accepted.acceptedEnvelope, workflowDisplaySummaryEnvelope: accepted.displayEnvelope,
             workflowHasCleanup: accepted.hasCleanup,
-            workflowCheckpointEnvelope: checkpoint.value, workflowCheckpointEnvelopeBytes: checkpoint.bytes,
-            workflowInvocations: { create: [invocation(rootId, 0, null), invocation(stepId, 1, rootId)] } } });
+            workflowCheckpointEnvelope: checkpoint.value, workflowCheckpointEnvelopeBytes: checkpoint.bytes };
+        const invocations = [invocation(rootId, 0, null), invocation(stepId, 1, rootId)];
+        if (measuredRunCount !== undefined && mode === 'plain') {
+            measuredRuns.push(data);
+            measuredInvocations.push(...invocations.map(row => ({ ...row, runId })));
+        } else {
+            await db.automationRun.create({ data: { ...data, workflowInvocations: { create: invocations } } });
+        }
         if (key?.mode === 'e2ee' && signedXWingRecipient) await db.workflowRunDataKeyEnvelope.create({ data: { runId, recipientAccountId: accountId,
             recipientContentPublicKeyFingerprint: projectVerifiedOtherResourceRecipientV1(signedXWingRecipient.binding).bindingFingerprint,
             encryptedDataKey: new Uint8Array(decodeBase64(key.dataEncryptionKey)) } });
         runs.push(runId);
     }
+    for (const rows of portableQueryChunks({ values: measuredRuns, bindingsPerValue: row => Object.keys(row).length })) {
+        await db.automationRun.createMany({ data: [...rows] });
+    }
+    for (const rows of portableQueryChunks({ values: measuredInvocations, bindingsPerValue: row => Object.keys(row).length })) {
+        await db.workflowRunInvocation.createMany({ data: [...rows] });
+    }
     const readContent = async () => ({
         template: (await db.automation.findUniqueOrThrow({ where: { id: automation.id } })).templateCiphertext,
-        snapshots: (await db.automationRun.findMany({ where: { id: { in: runs } } }))
+        snapshots: (await db.automationRun.findMany({ where: measuredRunCount === undefined ? { id: { in: runs } } : { automationId: automation.id },
+            select: { workflowAcceptedSnapshotEnvelope: true } }))
             .map(run => JSON.parse(run.workflowAcceptedSnapshotEnvelope ?? 'null')?.t),
-        runKeys: await db.workflowRunDataKeyEnvelope.count({ where: { runId: { in: runs } } }),
+        runKeys: await db.workflowRunDataKeyEnvelope.count({ where: measuredRunCount === undefined ? { runId: { in: runs } } : { run: { automationId: automation.id } } }),
     });
     /** The next Run as the assigned computer gets it from the Home. */
     const startNextRun = async () => {
         const run = await runAutomationNow({ accountId, automationId: automation.id });
         if (!run) throw new Error('The schedule did not start a Run');
-        const claimed = await claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000, scope: 'workflow',
-            recipeFeaturePolicy: { workflowsEnabled: true } });
+        const claimed = await claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000, scope: 'workflow' });
         const { state, errorCode } = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
         if (claimed.run) await db.automationRun.update({ where: { id: claimed.run.id }, data: { state: 'succeeded', finishedAt: new Date() } });
         return { started: claimed.run?.id === run.id, state, errorCode };
     };
-    return { sessionId: session.id, template, readContent, startNextRun };
+    return { sessionId: session.id, automationId: automation.id, template, readContent, startNextRun };
 }
+
+it.skipIf(measureOnPostgres)('asks again in the switch review after the SQLite Home rolls back on its deadline', async () => {
+    await withCurrentAccount(async fixture => {
+        const schedule = await createReleasedSessionSchedule(fixture, 'plain', ['trigger', 'manual']);
+        const previousTimeout = process.env.HAPPIER_DB_TX_TIMEOUT_MS;
+        const previousMaxRetries = process.env.HAPPIER_DB_TX_MAX_RETRIES;
+        let submissions = 0;
+        let refusal: unknown;
+        // Hold the real SQLite write in the transaction until it exceeds the operation's DB budget.
+        await db.$executeRawUnsafe(`CREATE TRIGGER "slow_run_history_migration"
+            AFTER UPDATE OF "workflowAcceptedSnapshotEnvelope" ON "AutomationRun"
+            BEGIN
+                SELECT SUM(length(randomblob(1048576))) FROM (
+                    WITH RECURSIVE ticks(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM ticks WHERE i < 768)
+                    SELECT i FROM ticks
+                );
+            END`);
+        setRuntimeFetch(async (input, init) => {
+            if (init?.method !== 'POST' || new URL(String(input)).pathname !== '/v1/account/encryption/migrate') {
+                return homeFetch(input, init);
+            }
+            submissions++;
+            process.env.HAPPIER_DB_TX_TIMEOUT_MS = '1000';
+            process.env.HAPPIER_DB_TX_MAX_RETRIES = '0';
+            try {
+                const response = await homeFetch(input, init);
+                expect(response.status).toBe(413);
+                refusal = await response.clone().json();
+                return response;
+            } finally {
+                if (previousTimeout === undefined) delete process.env.HAPPIER_DB_TX_TIMEOUT_MS;
+                else process.env.HAPPIER_DB_TX_TIMEOUT_MS = previousTimeout;
+                if (previousMaxRetries === undefined) delete process.env.HAPPIER_DB_TX_MAX_RETRIES;
+                else process.env.HAPPIER_DB_TX_MAX_RETRIES = previousMaxRetries;
+            }
+        });
+        try {
+            await withEncryptionSettings(fixture, async (toggle, alert) => {
+                let again: ReturnType<typeof holdNativeConfirmation> | undefined;
+                let work: Promise<void> | undefined;
+                await toggle(true, {
+                    inspectReview: summary => {
+                        expect(summary).not.toContain('settingsAccount.encryptionRetainedFinishedRunsPlain');
+                        expect(submissions).toBe(0);
+                        again = holdNativeConfirmation();
+                    },
+                    running: started => { work = started; },
+                });
+                try {
+                    const outcome = await Promise.race([
+                        work?.then(() => 'settled'),
+                        vi.waitFor(() => {
+                            expect(again?.presented).toEqual(['review']);
+                            return 'reviewed';
+                        }, { timeout: 30_000 }),
+                    ]);
+                    expect(outcome).toBe('reviewed');
+                    const review = vi.mocked(Modal.show).mock.calls
+                        .filter(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal').at(-1)?.[0];
+                    expect(review?.chrome).toMatchObject({
+                        subtitle: expect.stringContaining('settingsAccount.encryptionRetainedFinishedRunsPlain'),
+                    });
+                    expect(submissions).toBe(1);
+                } finally {
+                    await act(async () => { again?.settle(false); await work; });
+                }
+                expect(alert).not.toHaveBeenCalled();
+                expect(submissions).toBe(1);
+                expect(refusal).toEqual({ error: 'migration_too_large', reason: 'transaction_deadline' });
+            });
+        } finally {
+            setRuntimeFetch(homeFetch);
+            await db.$executeRawUnsafe('DROP TRIGGER "slow_run_history_migration"');
+        }
+        expect((await schedule.readContent()).snapshots).toEqual(['plain', 'plain']);
+        expect((await db.account.findUniqueOrThrow({ where: { id: fixture.scope.accountId } })).encryptionMode).toBe('plain');
+    }, 'plain-created');
+});
 
 it.each([
     { from: 'e2ee', ranAs: [], session: 'kept', password: false },
@@ -2350,6 +4436,109 @@ it.each([
     } finally { prompt.mockRestore(); database.resetEnv(); }
 });
 
+it.each([
+    { count: 2, decision: 'accept', attempts: [2, 1], expectedMode: 'plain' },
+    { count: 2, decision: 'cancel', attempts: [2], expectedMode: 'e2ee' },
+    { count: 2, decision: 'agent has no App confirmation', attempts: [2], expectedMode: 'e2ee' },
+    { count: 4, decision: 'deadline at every size', attempts: [4, 2, 1, 0], expectedMode: 'e2ee' },
+    { count: 1, decision: 'accept no finished Run conversion', attempts: [1, 0], expectedMode: 'plain' },
+    { count: 0, decision: 'nothing to reduce', attempts: [0], expectedMode: 'e2ee' },
+    { count: 2, decision: 'ordinary size refusal', attempts: [2], expectedMode: 'e2ee' },
+] as const)('reduces converted Run history after a rolled-back deadline: $decision', async ({ count, decision, attempts, expectedMode }) => {
+    await withCurrentAccount(async fixture => {
+        const { credentials, scope, request } = fixture;
+        await createReleasedSessionSchedule(fixture, 'e2ee', [], count);
+        const counts: number[] = [];
+        const confirmFinishedRunHistory = vi.fn(async ({ reason }: { reason: 'initial' | 'transaction_deadline' }) => {
+            if (reason === 'initial') expect(counts).toEqual([]);
+            else expect(counts.at(-1)).toBeGreaterThan(0);
+            await expect(fetchAccountEncryptionCurrentness(credentials, { request })).resolves.toMatchObject({ mode: 'e2ee' });
+            return reason === 'initial' || decision !== 'cancel';
+        });
+        setRuntimeFetch((input, init) => {
+            if (init?.method !== 'POST' || new URL(String(input)).pathname !== '/v1/account/encryption/migrate') {
+                return homeFetch(input, init);
+            }
+            const posted = JSON.parse(String(init.body));
+            counts.push(posted.automations.runs.length);
+            if (counts.length === 1 || decision === 'deadline at every size') {
+                return Promise.resolve(Response.json({ error: 'migration_too_large',
+                    ...(decision === 'ordinary size refusal' ? {} : { reason: 'transaction_deadline' }) }, { status: 413 }));
+            }
+            return homeFetch(input, init);
+        });
+        try {
+            const options = { credentials, settingsScope: scope,
+                profile: { connectedServicesV2: [], connectedAccountsV4: [], linkedProviders: [] },
+                accountEncryptionMode: 'e2ee' as const, toMode: 'plain' as const,
+                admitSettings: async () => {},
+                ...(decision === 'agent has no App confirmation' ? {} : { confirmFinishedRunHistory }),
+                persistCredentials: async (next: AuthCredentials) => {
+                    const written = await TokenStorage.setCredentialsForServerUrlWithRollback(homeUrl, { serverId: scope.serverId }, next);
+                    if (!written) throw new Error('Could not persist the fixture credentials');
+                    return { kind: 'completed' as const };
+                },
+            };
+            const result = convertAccountEncryptionMode(options);
+            if (expectedMode === 'plain') await expect(result).resolves.toEqual({ mode: 'plain' });
+            else if (decision === 'cancel') await expect(result).resolves.toBeNull();
+            else if (decision === 'agent has no App confirmation') {
+                await expect(result).rejects.toMatchObject({ code: 'confirmation_required' });
+            } else await expect(result).rejects.toMatchObject({ status: 413 });
+            expect(counts).toEqual(attempts);
+            if (decision === 'agent has no App confirmation') {
+                expect(confirmFinishedRunHistory).not.toHaveBeenCalled();
+            } else if (count > 0 && decision !== 'ordinary size refusal') {
+                const retainedCounts = decision === 'deadline at every size' ? [2, 3, 4] : [1];
+                expect(confirmFinishedRunHistory.mock.calls).toEqual([
+                    [{ retained: 0, reason: 'initial' }],
+                    ...retainedCounts.map(retained => [{ retained, reason: 'transaction_deadline' }]),
+                ]);
+            } else {
+                expect(confirmFinishedRunHistory.mock.calls).toEqual([[{ retained: 0, reason: 'initial' }]]);
+            }
+            await expect(db.account.findUniqueOrThrow({ where: { id: scope.accountId } })).resolves.toMatchObject({ encryptionMode: expectedMode });
+            const rows = await db.automationRun.findMany({ where: { accountId: scope.accountId } });
+            expect(rows).toHaveLength(count);
+            expect(rows.filter(row => JSON.parse(row.workflowAcceptedSnapshotEnvelope!).t === 'plain'))
+                .toHaveLength(decision === 'accept' ? 1 : 0);
+            if (decision === 'accept') {
+                const { confirmFinishedRunHistory: _confirm, ...unattended } = options;
+                const currentCredentials = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: scope.serverId });
+                if (!currentCredentials) throw new Error('Missing fixture credentials after switch');
+                expect(isLegacyAuthCredentials(credentials)).toBe(true);
+                if (!isLegacyAuthCredentials(credentials)) throw new Error('Missing fixture recovery key');
+                setRuntimeFetch(homeFetch);
+                const reopened = await restoreServerAccountForTest({ serverUrl: homeUrl, serverIdentityId: homeId,
+                    accountId: scope.accountId, credentials: currentCredentials, request: homeFetch,
+                    configureSocket: configureConnectedServerSocketBoundaryWithoutInitialCurrentness });
+                storage.setState({ isDataReady: true });
+                const show = vi.mocked(Modal.show);
+                const originalShow = show.getMockImplementation();
+                show.mockImplementation(config => {
+                    const props = config.props;
+                    if (props && typeof props === 'object' && 'onEntered' in props && typeof props.onEntered === 'function') {
+                        const enter = props.onEntered;
+                        queueMicrotask(() => enter({ secret: decodeBase64(credentials.secret, 'base64url') }));
+                    }
+                    return 'recovery-entered';
+                });
+                try {
+                    await expect(convertAccountEncryptionMode({ ...unattended, credentials: currentCredentials,
+                        settingsScope: { ...scope, serverId: reopened.serverId }, accountEncryptionMode: 'plain', toMode: 'e2ee',
+                    })).resolves.toEqual({ mode: 'e2ee' });
+                } finally {
+                    if (originalShow) show.mockImplementation(originalShow);
+                    else show.mockReset();
+                    reopened.dispose();
+                }
+                await expect(db.account.findUniqueOrThrow({ where: { id: scope.accountId } }))
+                    .resolves.toMatchObject({ encryptionMode: 'e2ee' });
+            }
+        } finally { setRuntimeFetch(homeFetch); }
+    });
+});
+
 it('presents the restore step and leaves storage encrypted when a data-key device has no content root', async () => {
     await withCurrentAccount(async fixture => {
         const { scope, credentials, request } = fixture;
@@ -2359,10 +4548,69 @@ it('presents the restore step and leaves storage encrypted when a data-key devic
             persistCredentials: async () => { throw new Error('A refused transition cannot persist credentials'); },
         })).rejects.toMatchObject({ code: 're_link_required' });
         await withEncryptionSettings(fixture, async (toggle, alert) => {
-            await toggle(false);
-            expect(alert).toHaveBeenCalledWith('common.error', 'settingsAccount.secretKeyMissing');
+            await toggle(false, { refusesFirst: true });
+            expect(alert).toHaveBeenCalledWith('common.error', 'machineSignIn.needsRecoveryKeyDevice');
             expect(migrations).toEqual([]);
             await expect(fetchAccountEncryptionCurrentness(credentials, { request })).resolves.toMatchObject({ mode: 'e2ee' });
         });
     }, 'data-key');
 });
+
+
+it.runIf(measure).each([501, 2_000, 5_000])('measures a populated Home switching %i Workflow Runs', async runCount => {
+    database.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: '' });
+    const automate = await import('@/sync/ops/account/buildAccountEncryptionMigrationAutomations');
+    const build = automate.buildAccountEncryptionMigrationAutomations;
+    let clientMs = 0;
+    const sealing = vi.spyOn(automate, 'buildAccountEncryptionMigrationAutomations').mockImplementation(async input => {
+        const startedAt = performance.now();
+        try { return await build(input); }
+        finally { clientMs += performance.now() - startedAt; }
+    });
+    const events: Array<Parameters<NonNullable<typeof observeHome>>[0]> = [];
+    observeHome = event => {
+        if (event.path === '/v1/account/encryption/migrate/automations/inventory'
+            || event.path === '/v1/account/encryption/migrate') events.push(event);
+    };
+    try {
+        await withCurrentAccount(async fixture => {
+            const schedule = await createReleasedSessionSchedule(fixture, 'plain', [], runCount);
+            const where = { id: fixture.scope.accountId };
+            const provider = measureOnPostgres ? 'postgres' : 'sqlite';
+            const { timeoutMs } = readDatabaseTransactionTimeoutsFromEnv(process.env, provider);
+            const mayReachDeadline = measureOnPostgres && runCount === 5_000;
+            const readRetainedRows = () => db.automationRun.findMany({
+                where: { automationId: schedule.automationId },
+                orderBy: { id: 'asc' },
+                include: { workflowInvocations: { orderBy: { id: 'asc' } } },
+            });
+            await withEncryptionSettings(fixture, async (toggle, alert) => {
+                for (const enable of [true, false]) {
+                    events.length = 0;
+                    clientMs = 0;
+                    const before = mayReachDeadline ? await readRetainedRows() : undefined;
+                    const source = mayReachDeadline ? await schedule.readContent() : undefined;
+                    await toggle(enable);
+                    const mode = enable ? 'e2ee' : 'plain';
+                    const post = events.find(event => event.method === 'POST');
+                    console.info(JSON.stringify({ db: provider, runCount, mode, timeoutMs, clientMs, events }));
+                    expect(events.find(event => event.method === 'GET')?.status).toBe(200);
+                    const account = await db.account.findUniqueOrThrow({ where, select: { encryptionMode: true } });
+                    const content = await schedule.readContent();
+                    if (mayReachDeadline && post?.status === 413) {
+                        expect(alert).toHaveBeenCalledWith('common.error', 'settingsAccount.encryptionRequestTooLarge');
+                        expect(account.encryptionMode).toBe(enable ? 'plain' : 'e2ee');
+                        expect(content).toEqual(source);
+                        expect(await readRetainedRows()).toEqual(before);
+                        return;
+                    }
+                    expect(post?.status, JSON.stringify(alert.mock.calls)).toBe(200);
+                    expect(post?.replay?.status).toBe(200);
+                    expect(account.encryptionMode).toBe(mode);
+                    expect(content.snapshots).toEqual(Array(runCount).fill(enable ? 'encrypted' : 'plain'));
+                    expect(content.runKeys).toBe(enable ? runCount : 0);
+                }
+            });
+        }, 'plain-created');
+    } finally { observeHome = undefined; sealing.mockRestore(); database.resetEnv(); }
+}, 300_000);

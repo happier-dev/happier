@@ -14,7 +14,7 @@ import {
   normalizeServerIdentityIdCapability,
   SERVER_IDENTITY_ID_PATTERN,
 } from '../features/payload/capabilities/serverIdentityCapabilities.js';
-import { ACCOUNT_DIRECTORY_MAX_URL_UTF8_BYTES, HomeApplicationOriginV1Schema } from './homeApplicationOriginV1.js';
+import { ACCOUNT_DIRECTORY_MAX_URL_UTF8_BYTES, HomeApplicationOriginV1Schema, HttpsOrLoopbackApplicationOriginV1Schema } from './homeApplicationOriginV1.js';
 import {
   IrohEndpointDescriptorV1Schema,
   IrohEndpointIdV1Schema,
@@ -298,10 +298,20 @@ export const HomeLoginCredentialPayloadV1Schema = lazyZodSchema(() => z.strictOb
 })));
 export type HomeLoginCredentialPayloadV1 = z.infer<typeof HomeLoginCredentialPayloadV1Schema>;
 
-const AccountDirectoryHomeIdentityFieldsSchema = lazyZodSchema(() => z.strictObject({
-  homeServerIdentityId: ServerIdentityIdSchema,
-  canonicalServerUrl: HomeApplicationOriginV1Schema,
-}));
+/** Directory-supplied locations retain the existing transport policy. */
+export const AccountDirectoryHomeConnectionDescriptorV1Schema = lazyZodSchema(() =>
+  HomeConnectionDescriptorV1Schema.check(z.superRefine((descriptor, context) => {
+    const report = (url: string, path: (string | number)[]) => {
+      if (!HttpsOrLoopbackApplicationOriginV1Schema.safeParse(url).success) {
+        context.addIssue({ code: 'custom', path, message: 'Use HTTPS or loopback HTTP' });
+      }
+    };
+    report(descriptor.canonicalServerUrl, ['canonicalServerUrl']);
+    descriptor.endpoints.forEach((endpoint, index) => {
+      if (endpoint.kind === 'https') report(endpoint.url, ['endpoints', index, 'url']);
+    });
+  })),
+);
 
 function validateDescriptorIdentityAndUrl(
   value: Readonly<{ homeServerIdentityId: string; canonicalServerUrl: string; connectionDescriptor?: HomeConnectionDescriptorV1 }>,
@@ -319,9 +329,9 @@ function validateDescriptorIdentityAndUrl(
 export const AccountDirectoryHomeEntryV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   homeServerIdentityId: ServerIdentityIdSchema,
-  canonicalServerUrl: HomeApplicationOriginV1Schema,
+  canonicalServerUrl: HttpsOrLoopbackApplicationOriginV1Schema,
   label: z.nullable(PrivateLabelReadV1Schema),
-  connectionDescriptor: HomeConnectionDescriptorV1Schema,
+  connectionDescriptor: AccountDirectoryHomeConnectionDescriptorV1Schema,
   createdAtMs: TimestampMsSchema,
   updatedAtMs: TimestampMsSchema,
   preferred: z.boolean(),
@@ -334,7 +344,7 @@ export const AccountDirectoryHomeLabelV1Schema = LabelSchema;
 export const AccountDirectoryHomePutRequestV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   label: PrivateLabelStoredV1Schema,
-  connectionDescriptor: HomeConnectionDescriptorV1Schema,
+  connectionDescriptor: AccountDirectoryHomeConnectionDescriptorV1Schema,
 }));
 export type AccountDirectoryHomePutRequestV1 = z.infer<typeof AccountDirectoryHomePutRequestV1Schema>;
 
@@ -401,7 +411,8 @@ export const AccountDirectoryMeResponseV1Schema = lazyZodSchema(() => z.strictOb
   accountId: BoundedIdentifierSchema,
   /** Persisted Account mode is the authority for private-label sealing. */
   encryptionMode: z.enum(['plain', 'e2ee']),
-  displayName: z.nullable(LabelSchema),
+  /** The person's own name in full. Settings gives it no length limit, unlike a Home or device label. */
+  displayName: z.nullable(z.string().check(z.trim(), z.minLength(1))),
   avatar: z.nullable(z.string().check(z.trim(), z.maxLength(ACCOUNT_DIRECTORY_MAX_URL_UTF8_BYTES), z.url())),
   linkedAuthenticationMethods: z.array(AccountDirectoryLinkedAuthenticationMethodV1Schema).check(z.maxLength(32)),
   /**

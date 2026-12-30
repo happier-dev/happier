@@ -3,11 +3,25 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
-import { SecretReferenceOverlayV1Schema } from '../../profiles/secretReferenceOverlayV1.js';
+import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1Reference,
+  type SavedSecretReferenceV1, SecretReferenceOverlayV1Schema } from '../../profiles/secretReferenceOverlayV1.js';
 import { MachineRecipeSelectionV1Schema, MachineRecipeImpactV1Schema, MachineSetupScriptCheckV1Schema,
   type MachineRecipeReferenceV1, type MachineRecipeSelectionV1 } from '../setup/machineRecipeV1.js';
 import { StoredAppPresetInputV1Schema, type DeploymentTemplateRefV1, type StoredAppPresetInputV1 } from '../../deployments/storedAppInputV1.js';
 import { AgentIdV1Schema } from '../../agents/agentIdV1.js';
+import { normalizeBundledAgentRoutingIdV1 } from '../../plugins/contributionIdentity.js';
+
+/** Retain the first authored coordinate for each executable Agent identity. */
+export function selectMachineSetupAgentItemsV1(setups: readonly MachineSetupV1[]) {
+  const agents = new Set<string>();
+  return setups.flatMap((setup, sourceIndex) => (setup.items ?? []).flatMap((item, itemIndex) => {
+    if (item.kind !== 'agent') return [];
+    const agentId = normalizeBundledAgentRoutingIdV1(item.agentId);
+    if (agents.has(agentId)) return [];
+    agents.add(agentId);
+    return [{ sourceIndex, itemIndex, agentId }];
+  }));
+}
 
 export type MachinePresetItemV1 =
   | Readonly<{ kind: 'setupRecipe'; selection: MachineRecipeSelectionV1 }>
@@ -66,6 +80,23 @@ export type MachineSetupV1 = Readonly<{
   scripts?: MachineSetupScriptV1[];
   secretRefs?: z.infer<typeof SecretReferenceOverlayV1Schema>;
 }>;
+
+export function readMachineSetupScriptSavedSecretReferencesV1(sources: readonly MachineSetupV1[]): readonly SavedSecretReferenceV1[] {
+  return sources.flatMap(({ scripts, secretRefs }) => scripts?.some(script => script.body) && secretRefs
+    ? listSecretReferenceOverlayV1BindingNames(secretRefs).flatMap(name => {
+      const reference = readSecretReferenceOverlayV1Reference(secretRefs, name);
+      return reference ? [reference] : [];
+    }) : []);
+}
+
+export function hasUnsupportedMachineSetupScriptCheckV1(sources: readonly MachineSetupV1[]): boolean {
+  return sources.some(setup => setup.scripts?.some(script => script.body && script.check?.requiredFacts?.length));
+}
+
+/** Private setup executes on the new computer; an App needs a deployment at its Home. */
+export function readPrivateCreationSetupRefusalV1(setup: MachineSetupV1 | undefined): 'machine_setup_app_preparation_unavailable' | null {
+  return setup?.items?.some(item => item.kind === 'app') ? 'machine_setup_app_preparation_unavailable' : null;
+}
 
 /** Partition the whole-item prefix already selected by the preparation owner. */
 export function splitMachineSetupForPreparationV1(setup: MachineSetupV1, bakedItemCount: number): Readonly<{
@@ -128,8 +159,9 @@ export function mergeMachineSetupsV1(setups: readonly MachineSetupV1[]):
         if (apps.has(key)) return conflict;
         apps.add(key);
       } else if (item.kind === 'agent') {
-        if (agents.has(item.agentId)) continue;
-        agents.add(item.agentId);
+        const agentId = normalizeBundledAgentRoutingIdV1(item.agentId);
+        if (agents.has(agentId)) continue;
+        agents.add(agentId);
       } else {
         const key = readMachineSetupRecipeIdentityV1(item.selection.ref);
         const previous = byRecipe.get(key);

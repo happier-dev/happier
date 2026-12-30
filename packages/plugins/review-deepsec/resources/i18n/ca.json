@@ -1,0 +1,20 @@
+{
+  "deepSec.options.limit.title": "Primers N fitxers",
+  "deepSec.options.limit.description": "Revisa com a màxim aquest nombre de fitxers detectats.",
+  "deepSec.options.limit.unset": "Tots els fitxers",
+  "deepSec.options.folder.unset": "Tot el repositori",
+  "deepSec.options.concurrency.description": "Defineix quants lots pot investigar DeepSec alhora.",
+  "deepSec.options.concurrency.unset": "5 lots",
+  "deepSec.options.thinkingLevel.description": "Defineix quant raonament fa servir el model durant la revisió.",
+  "deepSec.options.thinkingLevel.unset": "xhigh (per defecte de DeepSec)",
+  "deepSec.options.count.title": "Compta els fitxers",
+  "deepSec.options.count.description": "Compta els fitxers abans d’aplicar el límit o iniciar una investigació de pagament.",
+  "deepSec.options.changedOnly.title": "Només els fitxers canviats des de l’última auditoria",
+  "deepSec.options.changedOnly.description": "Reutilitza els fitxers completats a l’última auditoria amb aquest executor i model. DeepSec revisa els fitxers nous i els que no va poder acabar.",
+  "deepSec.options.openAiAccess.title": "Accés de seguretat d’OpenAI",
+  "deepSec.options.openAiAccess.description": "Tria un programa només si OpenAI hi ha inscrit el teu compte de ChatGPT. No funciona amb una clau d’API.",
+  "deepSec.options.openAiAccess.unset": "Valor per defecte de Codex",
+  "deepSec.options.openAiAccess.standard": "Estàndard",
+  "deepSec.options.openAiAccess.daybreakBlue": "Daybreak Blue",
+  "deepSec.options.openAiAccess.daybreakRed": "Daybreak Red"
+}

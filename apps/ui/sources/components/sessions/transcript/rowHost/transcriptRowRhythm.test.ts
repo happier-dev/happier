@@ -4,7 +4,7 @@ import type { Message } from '@happier-dev/session-core/messages';
 import { createToolCallMessageFixture } from '@/dev/testkit';
 import type { ChatTranscriptListItem } from '@/components/sessions/transcript/chatListTypes';
 
-import { buildTranscriptFoldBodyRowIds, buildTranscriptRunRowTrailingGaps, createThinkingFoldedPredicate } from './transcriptRowRhythm';
+import { buildTranscriptFoldBodyHeaders, buildTranscriptRunRowTrailingGaps, createThinkingFoldedPredicate } from './transcriptRowRhythm';
 
 const SPACE = { s4: 4, s12: 12, s16: 16 };
 
@@ -106,7 +106,7 @@ describe('buildTranscriptRunRowTrailingGaps', () => {
     });
 });
 
-describe('buildTranscriptFoldBodyRowIds', () => {
+describe('buildTranscriptFoldBodyHeaders', () => {
     const step = (id: string, expanded: boolean, memberMessageIds: string[]) =>
         ({ id, kind: 'transcript-plan-step', stepId: id, expanded, memberMessageIds });
 
@@ -122,11 +122,11 @@ describe('buildTranscriptFoldBodyRowIds', () => {
             messageRow('reply'),
             messageRow('after'),
         ];
-        expect([...buildTranscriptFoldBodyRowIds(items as never)].sort())
-            .toEqual(['g1#footer', 'g1#header', 'msg:a', 'msg:reply', 'msg:thinking']);
+        expect([...buildTranscriptFoldBodyHeaders(items as never)].map(([rowId, header]) => [rowId, header.id]).sort())
+            .toEqual(['g1#footer', 'g1#header', 'msg:a', 'msg:reply', 'msg:thinking'].map(rowId => [rowId, 's2']));
     });
 
     it('has no body rows without an open step', () => {
-        expect(buildTranscriptFoldBodyRowIds([messageRow('reply'), step('s1', false, ['reply'])] as never).size).toBe(0);
+        expect(buildTranscriptFoldBodyHeaders([messageRow('reply'), step('s1', false, ['reply'])] as never).size).toBe(0);
     });
 });

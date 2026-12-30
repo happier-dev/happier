@@ -1,9 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import tweetnacl from 'tweetnacl';
+import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { createExternalOAuthFinalizeContinuationV1, ExternalOAuthFinalizeAuthRequestSchema } from '@happier-dev/protocol/auth/externalOAuth';
-import { createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
+import { createKeyChallengeProofSigningInputV3, createMtlsAccountEnrollmentContinuationV1 } from '@happier-dev/protocol/auth/keyChallenge';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { describe, expect, it, vi } from 'vitest';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -65,6 +66,14 @@ function directoryAccount(accountId = 'directory-e2ee', encryptionMode: 'plain' 
   return { v: 1, accountId, encryptionMode, displayName: null, avatar: null, linkedAuthenticationMethods: [] };
 }
 
+function keyChallenge(challengeId: string) {
+  return {
+    challengeId, nonce: 'bm9uY2U',
+    audience: { origin: selection.canonicalServerUrl, serverIdentityId: selection.serverIdentityId },
+    issuedAt: new Date(0).toISOString(), expiresAt: new Date(60_000).toISOString(),
+  };
+}
+
 describe('CLI Account Service recovery-key representation', () => {
   it('accepts canonical display and raw forms without lossy cleanup', () => {
     const bytes = Uint8Array.from({ length: 32 }, (_, index) => index);
@@ -81,7 +90,99 @@ describe('CLI Account Service recovery-key representation', () => {
 });
 
 describe('CLI Account Service authentication', () => {
-  it('uses explicit tagged recovery through ordinary Home authority to open unchanged Directory labels', async () => {
+  it('requests a Directory-only certificate credential at the selected service without an unlock', async () => {
+    const observed: unknown[] = [];
+    const result = await authenticateCliAccountService({
+      service: { ...selection, endpoint: selection.endpoint + '/directory' },
+      method: { kind: 'certificate', action: 'login', mode: 'keyed' },
+    }, {
+      request: async (route, init) => {
+        observed.push([route, JSON.parse(String(init?.body))]);
+        return Response.json({ success: true, token: 'directory-credential' });
+      },
+    });
+    expect(result).toEqual({ kind: 'authenticated', credential: { token: 'directory-credential' } });
+    expect(observed).toEqual([['/v1/auth/mtls', { credentialKind: 'account_directory' }]]);
+  });
+
+  it.each([false, true])('sends explicit Plain provisioning only after consent (%s)', async accepted => {
+    const bodies: unknown[] = [];
+    const result = await authenticateCliAccountService({
+      service: selection, method: { kind: 'certificate', action: 'provision', mode: 'keyless' },
+    }, {
+      prompt: async () => accepted ? 'yes' : '',
+      request: async (_, init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return Response.json({ success: true, token: 'directory-credential' });
+      },
+    });
+    expect(result.kind).toBe(accepted ? 'authenticated' : 'cancelled');
+    expect(bodies).toEqual(accepted ? [{ credentialKind: 'account_directory', provisionPlain: true }] : []);
+  });
+
+  it('enrolls a new encrypted Directory Account with a Directory-bound claim', async () => {
+    const code = 'directory-only-enrollment-claim';
+    const challenge = keyChallenge('directory_certificate_challenge');
+    const continuation = createMtlsAccountEnrollmentContinuationV1(code);
+    const paths: string[] = [];
+    let acceptedProof = false;
+    const result = await authenticateCliAccountService({
+      service: selection, method: { kind: 'certificate', action: 'provision', mode: 'keyed' },
+    }, {
+      prompt: async () => 'yes',
+      request: async (route, init) => {
+        paths.push(route);
+        const body = JSON.parse(String(init?.body));
+        if (route === '/v1/auth/mtls') {
+          if (body.credentialKind !== 'account_directory' || body.provisionE2ee !== true || !body.proofHash) {
+            return Response.json({ error: 'not-eligible' }, { status: 403 });
+          }
+          return Response.json({ success: true, pending: code });
+        }
+        if (route === '/v1/auth/challenge') {
+          if (JSON.stringify(body.continuation) !== JSON.stringify(continuation)) return new Response(null, { status: 400 });
+          return Response.json(challenge);
+        }
+        if (route !== '/v1/auth/mtls/claim' || body.purpose !== 'account_directory' || body.code !== code
+          || body.provisionE2ee !== true || !body.proof || body.challengeId !== challenge.challengeId) {
+          return new Response(null, { status: 400 });
+        }
+        const locator = decodeBase64(body.publicKey);
+        acceptedProof = tweetnacl.sign.detached.verify(createKeyChallengeProofSigningInputV3({
+          proofSuite: 'ed25519', purpose: continuation.kind, credentialKind: 'account_directory',
+          continuation: continuation.digest, challenge, locator,
+        }), decodeBase64(body.signature), locator);
+        return acceptedProof
+          ? Response.json({ success: true, token: 'new-directory-credential' })
+          : Response.json({ error: 'invalid-code' }, { status: 401 });
+      },
+    });
+    expect(paths).toEqual(['/v1/auth/mtls', '/v1/auth/challenge', '/v1/auth/mtls/claim']);
+    expect(acceptedProof).toBe(true);
+    expect(result).toMatchObject({
+      kind: 'authenticated', credential: { token: 'new-directory-credential' },
+    });
+    if (result.kind === 'authenticated') {
+      expect(result.credential.accountContentRoot?.length).toBe(32);
+      expect(result.recoveryKey?.length).toBe(32);
+    }
+  });
+
+  it('keeps the Directory purpose when an older service refuses certificate sign-in', async () => {
+    const calls: unknown[] = [];
+    const result = await authenticateCliAccountService({
+      service: selection, method: { kind: 'certificate', action: 'login', mode: 'keyless' },
+    }, {
+      request: async (route, init) => {
+        calls.push([route, JSON.parse(String(init?.body))]);
+        return Response.json({ error: 'invalid-step-up-request' }, { status: 400 });
+      },
+    });
+    expect(result).toEqual({ kind: 'update_required' });
+    expect(calls).toEqual([['/v1/auth/mtls', { credentialKind: 'account_directory' }]]);
+  });
+
+  it.each([200, 503])('opens existing Directory labels and ends the temporary sign-in (logout status %s)', async (logoutStatus) => {
     const accountId = 'account-directory-1';
     const oldSecret = new Uint8Array(32).fill(17);
     const winningSecret = new Uint8Array(32).fill(18);
@@ -103,6 +204,8 @@ describe('CLI Account Service authentication', () => {
     const jwt = (kind: string) => `e30.${Buffer.from(JSON.stringify({ sub: accountId, extras: { kind } })).toString('base64url')}.signature`;
     const directoryToken = jwt('account_directory');
     const ordinaryToken = jwt('terminal');
+    let temporarySignInActive = false;
+    let logoutAttempts = 0;
     const issue = (directory: boolean) => ({
       challengeId: directory ? 'directory_challenge_rotated' : 'ordinary_challenge_rotated', nonce: 'bm9uY2U',
       audience: { origin: selection.canonicalServerUrl, serverIdentityId: selection.serverIdentityId },
@@ -112,6 +215,14 @@ describe('CLI Account Service authentication', () => {
       if (path === ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1) {
         expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${directoryToken}`);
         return Response.json(directoryAccount(accountId));
+      }
+      if (path === ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1) {
+        expect(init?.method).toBe('POST');
+        expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${ordinaryToken}`);
+        logoutAttempts += 1;
+        if (logoutStatus !== 200) return Response.json({}, { status: logoutStatus });
+        temporarySignInActive = false;
+        return Response.json({ status: 'signed_out' });
       }
       const directory = path.includes('account-directory');
       const body = JSON.parse(String(init?.body));
@@ -126,6 +237,7 @@ describe('CLI Account Service authentication', () => {
           credentialKind: directory ? 'account_directory' : 'terminal', locator,
           challenge: { ...issue(directory), requireExistingAccount: true, ...(directory ? {} : { expectedAccountId: accountId }) },
         }), decodeBase64(body.signature), publicKey)).toBe(true);
+        if (!directory) temporarySignInActive = true;
         return Response.json({ token: directory ? directoryToken : ordinaryToken });
       }
       expect(path).toBe(ACCOUNT_RECOVERY_HISTORY_PATH_V1);
@@ -152,6 +264,8 @@ describe('CLI Account Service authentication', () => {
       accountKey: recovered.credential.accountContentPrivateKey,
       readPolicy: { kind: 'account-owned', contentEncryptionMode: 'e2ee' } })).toBe('Existing Home');
     expect(recovered.credential).toHaveProperty('accountContentRoot', winningRoot);
+    expect(logoutAttempts).toBe(1);
+    expect(temporarySignInActive).toBe(logoutStatus !== 200);
   });
 
   it.each([
@@ -341,6 +455,7 @@ describe('CLI Account Service authentication', () => {
       },
       recoveryKey: generatedRecoveryKey,
     });
+    expect(proof).not.toHaveProperty('requireExistingAccount');
     // The Home makes an encrypted Account only with the content key the new key itself vouches for.
     const contentPublicKey = decodeBase64(proof.contentPublicKey ?? '');
     expect(contentPublicKey).toEqual(tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(generatedRecoveryKey)).publicKey);
@@ -382,6 +497,42 @@ describe('CLI Account Service authentication', () => {
 
     expect(result).toEqual({ kind: 'authenticated', credential: { token: 'oauth-directory-token' } });
     expect(request.mock.calls.some(([path]) => path.endsWith('/finalize-keyless'))).toBe(true);
+  });
+
+  it.each([
+    { action: 'login', refused: false },
+    { action: 'provision', refused: false },
+    { action: 'provision', refused: true },
+  ] as const)('keeps Directory provisioning separate from Home consent ($action, refused=$refused)', async ({ action, refused }) => {
+    const finalizations: unknown[] = [];
+    const result = await authenticateCliAccountService({
+      service: selection,
+      method: { kind: 'provider', providerId: 'github', action, mode: 'keyless' },
+    }, {
+      runBrowserCallback: async ({ expected }) => ({
+        ...expected, pending: 'directory-newcomer', provisioning: 'required', provisioningModes: 'plain',
+      }),
+      request: async (path, init) => {
+        if (!path.endsWith('/finalize-keyless')) throw new Error('Unexpected authentication route');
+        const body = JSON.parse(String(init?.body));
+        finalizations.push(body);
+        if (refused) return Response.json({ error: 'not-eligible' }, { status: 403 });
+        return body.provisionPlain === true
+          ? Response.json({ success: true, token: 'new-directory-token', accountCreated: true })
+          : Response.json({ error: 'keyed-authentication-required' }, { status: 403 });
+      },
+    });
+
+    expect(finalizations).toEqual([expect.objectContaining({ pending: 'directory-newcomer' })]);
+    if (action === 'provision') {
+      expect(finalizations[0]).toHaveProperty('provisionPlain', true);
+      expect(result).toEqual(refused
+        ? { kind: 'signup-disabled' }
+        : { kind: 'authenticated', credential: { token: 'new-directory-token' } });
+    } else {
+      expect(finalizations[0]).not.toHaveProperty('provisionPlain');
+      expect(result).not.toHaveProperty('credential');
+    }
   });
 
   it('executes an admitted keyed provisioning tuple and returns its recovery key', async () => {
@@ -427,7 +578,7 @@ describe('CLI Account Service authentication', () => {
         locator, challenge, continuation: operation.digest,
       });
       expect(tweetnacl.sign.detached.verify(transcript, decodeBase64(proof.signature), locator)).toBe(true);
-      return new Response(JSON.stringify({ success: true, token: 'keyed-directory-token' }), { status: 200 });
+      return new Response(JSON.stringify({ success: true, token: 'keyed-directory-token', accountCreated: true }), { status: 200 });
     });
     const recoveryKey = new Uint8Array(32).fill(11);
 
@@ -459,6 +610,238 @@ describe('CLI Account Service authentication', () => {
       },
       recoveryKey,
     });
+  });
+
+  async function continueWithGitHub(input: Readonly<{
+    action: 'login' | 'provision';
+    encryptionMode: 'plain' | 'e2ee';
+    finalize: () => Response;
+  }>) {
+    const paths: string[] = [];
+    const outcome = await authenticateCliAccountService({
+      service: selection,
+      method: { kind: 'provider', providerId: 'github', action: input.action, mode: 'keyed' },
+    }, {
+      randomBytes: () => new Uint8Array(32).fill(11),
+      request: async (path) => {
+        paths.push(path);
+        if (path === ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1) return Response.json(directoryAccount('directory-github', input.encryptionMode));
+        if (path === '/v1/auth/challenge') return Response.json(keyChallenge('github-challenge'));
+        return input.finalize();
+      },
+      runBrowserCallback: async ({ expected }) => ({ pending: 'pending_github', ...expected }),
+    });
+    return { outcome, paths };
+  }
+
+  it.each(['login', 'provision'] as const)('keeps the new key away from an Account that already exists (%s)', async (action) => {
+    const finalize = () => Response.json({ success: true, token: 'existing-directory-token' });
+
+    expect((await continueWithGitHub({ action, encryptionMode: 'plain', finalize })).outcome)
+      .toEqual({ kind: 'authenticated', credential: { token: 'existing-directory-token' } });
+    expect((await continueWithGitHub({ action, encryptionMode: 'e2ee', finalize })).outcome)
+      .toEqual({ kind: 'key_required' });
+  });
+
+  it('does not give a person a recovery key for a new Plain Account', async () => {
+    const { outcome } = await continueWithGitHub({ action: 'provision', encryptionMode: 'plain',
+      finalize: () => Response.json({ success: true, token: 'new-directory-token', accountCreated: true }) });
+
+    expect(outcome.kind).toBe('authenticated');
+    expect('recoveryKey' in outcome).toBe(false);
+  });
+
+  it.each(['account key', 'provider'] as const)('still hands over the key of an Account it just made when the service stops answering (%s)', async (way) => {
+    const key = new Uint8Array(32).fill(11);
+    const outcome = await authenticateCliAccountService({
+      service: selection,
+      method: way === 'provider'
+        ? { kind: 'provider', providerId: 'github', action: 'provision', mode: 'keyed' }
+        : { kind: 'key', action: 'provision', mode: 'keyed' },
+    }, {
+      randomBytes: () => key,
+      request: async (path) => {
+        if (path === ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1) throw new TypeError('fetch failed');
+        if (path === '/v1/auth/challenge' || path === '/v1/auth/account-directory/challenge') return Response.json(keyChallenge('new-account'));
+        return Response.json({ success: true, token: 'new-directory-token', accountCreated: true });
+      },
+      runBrowserCallback: async ({ expected }) => ({ pending: 'pending_github', ...expected }),
+    });
+
+    expect(outcome).toEqual({
+      kind: 'authenticated',
+      credential: {
+        token: 'new-directory-token',
+        accountContentPrivateKey: deriveAccountMachineKeyFromRecoverySecret(key),
+        accountContentRoot: deriveAccountContentRootV2(key),
+      },
+      recoveryKey: key,
+    });
+  });
+
+  describe('when the answer to a sign-up is lost', () => {
+    const key = new Uint8Array(32).fill(11);
+    const shownKey = formatRecoveryKey(key);
+    async function signUp(way: 'account key' | 'provider', service: Readonly<{
+      /** The service stores the Account before its answer goes missing. */
+      creates: boolean;
+      answer: () => Response;
+      /** How many questions with the key fail before the service can be reached again. */
+      unreachable?: number;
+      answers?: readonly string[];
+      signal?: AbortSignal;
+    }>) {
+      let storedLocator: string | null = null;
+      let unreachable = service.unreachable ?? 0;
+      const signUps: string[] = [];
+      const keySignIns: Array<Record<string, unknown>> = [];
+      const events: string[] = [];
+      const answers = [...service.answers ?? []];
+      const outcome = await authenticateCliAccountService({
+        service: selection,
+        method: way === 'provider'
+          ? { kind: 'provider', providerId: 'github', action: 'provision', mode: 'keyed' }
+          : { kind: 'key', action: 'provision', mode: 'keyed' },
+        signal: service.signal,
+      }, {
+        randomBytes: () => key.slice(),
+        request: async (path, init) => {
+          if (path === ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1) return Response.json(directoryAccount());
+          if (path.endsWith('/challenge')) return Response.json(keyChallenge('sign-up'));
+          const body: Record<string, unknown> = JSON.parse(String(init?.body));
+          if (path === '/v1/auth/account-directory' && body.requireExistingAccount) {
+            keySignIns.push(body);
+            if (unreachable-- > 0) throw new TypeError('fetch failed');
+            if (body.proofSuite !== 'ed25519') return Response.json({ error: 'Invalid signature' }, { status: 401 });
+            return body.publicKey === storedLocator
+              ? Response.json({ token: 'directory-token' })
+              : Response.json({ error: 'account-not-found' }, { status: 401 });
+          }
+          signUps.push(path);
+          if (service.creates) storedLocator = String(body.publicKey);
+          return service.answer();
+        },
+        runBrowserCallback: async ({ expected }) => ({ pending: 'pending_github', ...expected }),
+        write: (line) => { events.push(line.includes(shownKey) ? 'key shown' : 'text'); },
+        prompt: async (_question, options) => {
+          events.push('question');
+          options?.signal?.throwIfAborted();
+          const answer = answers.shift();
+          if (answer === undefined) throw new Error('Unexpected terminal question');
+          return answer;
+        },
+      });
+      expect(signUps).toHaveLength(1);
+      return { outcome, events, keySignIns };
+    }
+    const lost = () => { throw new TypeError('fetch failed'); };
+    const signedIn = {
+      kind: 'authenticated',
+      credential: {
+        token: 'directory-token',
+        accountContentPrivateKey: deriveAccountMachineKeyFromRecoverySecret(key),
+        accountContentRoot: deriveAccountContentRootV2(key),
+      },
+      recoveryKey: key,
+    };
+
+    it.each([
+      { way: 'provider', name: 'connection breaks', answer: lost },
+      { way: 'provider', name: 'answer is cut off', answer: () => new Response('{"success":tr') },
+      { way: 'provider', name: 'server error', answer: () => new Response('Bad gateway', { status: 502 }) },
+      { way: 'provider', name: 'request arrived twice', answer: () => Response.json({ error: 'invalid-pending' }, { status: 400 }) },
+      { way: 'account key', name: 'connection breaks', answer: lost },
+      { way: 'account key', name: 'server error', answer: () => Response.json({ error: 'internal' }, { status: 500 }) },
+    ] as const)('signs in to the new Account and returns its key ($way, $name)', async ({ way, answer }) => {
+      const { outcome, events, keySignIns } = await signUp(way, { creates: true, answer });
+
+      expect(outcome).toEqual(signedIn);
+      expect(events).toEqual([]);
+      expect(keySignIns.every((request) => request.requireExistingAccount === true)).toBe(true);
+    });
+
+    it.each(['provider', 'account key'] as const)('shows the key once before it asks to check again (%s)', async (way) => {
+      const { outcome, events } = await signUp(way, { creates: true, answer: lost, unreachable: 2, answers: ['', 'y'] });
+
+      expect(outcome).toEqual({ ...signedIn, recoveryKeyShown: true });
+      expect(events.filter((event) => event !== 'text')).toEqual(['key shown', 'question', 'question']);
+    });
+
+    it('leaves the person with the key when they stop checking', async () => {
+      const { outcome, events } = await signUp('provider', { creates: true, answer: lost, unreachable: 1, answers: ['n'] });
+
+      expect(outcome).toEqual({ kind: 'account_service_unavailable' });
+      expect(events.filter((event) => event !== 'text')).toEqual(['key shown', 'question']);
+    });
+
+    // Also the case of a person whose Account existed before: the new key opens nothing and is never shown.
+    it.each(['provider', 'account key'] as const)('shows no key when no Account has it (%s)', async (way) => {
+      const { outcome, events } = await signUp(way, { creates: false, answer: lost });
+
+      expect(outcome).toEqual({ kind: 'account_service_unavailable' });
+      expect(events).toEqual([]);
+    });
+
+    it('still shows the key when the person cancels after the request was sent', async () => {
+      const controller = new AbortController();
+      const { outcome, events } = await signUp('provider', { creates: true, signal: controller.signal, answer: () => {
+        controller.abort();
+        throw controller.signal.reason;
+      } });
+
+      expect(outcome).toEqual({ kind: 'cancelled' });
+      expect(events.filter((event) => event !== 'text')).toEqual(['key shown', 'question']);
+    });
+  });
+
+  // Services from before `accountCreated` also can't check this proof: they refuse before they create an Account.
+  it('shows no key when an older Account Service refuses the proof of a new Account', async () => {
+    const { outcome, paths } = await continueWithGitHub({ action: 'provision', encryptionMode: 'e2ee',
+      finalize: () => Response.json({ error: 'invalid-signature' }, { status: 400 }) });
+
+    expect(outcome).toEqual({ kind: 'account_service_unavailable' });
+    expect(paths).not.toContain(ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1);
+  });
+
+  it('asks only for an existing Account with an entered key and says when there is none', async () => {
+    const key = new Uint8Array(32).fill(7);
+    const locator = tweetnacl.sign.keyPair.fromSeed(key).publicKey;
+    const proofs: Array<Record<string, unknown>> = [];
+    const paths: string[] = [];
+    const outcome = await authenticateCliAccountService({ service: selection, method: { kind: 'key', action: 'login', mode: 'keyed' }, key }, {
+      request: async (path, init) => {
+        paths.push(path);
+        if (path.endsWith('/challenge')) return Response.json(keyChallenge('entered-key-challenge'));
+        const proof: Record<string, unknown> = JSON.parse(String(init?.body));
+        proofs.push(proof);
+        // The service has no newer signing key for an unknown Account, so only the older proof verifies.
+        return Response.json({ error: proof.proofSuite === 'ed25519' ? 'account-not-found' : 'Invalid signature' }, { status: 401 });
+      },
+    });
+
+    expect(outcome).toEqual({ kind: 'account-not-found' });
+    expect(proofs).toMatchObject([
+      { proofSuite: 'ml-dsa-65', requireExistingAccount: true },
+      { proofSuite: 'ed25519', requireExistingAccount: true },
+    ]);
+    // The wish is signed too, or the service would refuse the proof.
+    const transcript = createKeyChallengeProofSigningInputV3({ proofSuite: 'ed25519', purpose: 'account_directory',
+      credentialKind: 'account_directory', locator, challenge: { ...keyChallenge('entered-key-challenge'), requireExistingAccount: true } });
+    expect(tweetnacl.sign.detached.verify(transcript, decodeBase64(String(proofs[1]?.signature)), locator)).toBe(true);
+    expect(paths).not.toContain(ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1);
+  });
+
+  it.each([
+    [400, { error: 'Bad Request' }],
+    [401, { error: 'Invalid signature' }],
+  ] as const)('does not sign in with an entered key when an older Account Service answers %s', async (status, body) => {
+    await expect(authenticateCliAccountService({
+      service: selection, method: { kind: 'key', action: 'login', mode: 'keyed' }, key: new Uint8Array(32).fill(7),
+    }, {
+      request: async (path) => path.endsWith('/challenge')
+        ? Response.json(keyChallenge('older-service-challenge'))
+        : Response.json(body, { status }),
+    })).resolves.toEqual({ kind: 'account_service_unavailable' });
   });
 
   it('does not finalize a provider callback whose exact destination binding changed', async () => {
@@ -514,6 +897,46 @@ describe('CLI Account Service authentication', () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { error: 'access_denied', page: 'Authentication cancelled', kind: 'cancelled' },
+    { error: 'server_error', page: 'Authentication failed', kind: 'account_service_unavailable' },
+  ] as const)('says on the page and in the outcome that a provider answered $error, without finalizing', async ({ error, page, kind }) => {
+    const loopback = await vi.importActual<typeof import('@/cloud/loopbackOauthPkce')>('@/cloud/loopbackOauthPkce');
+    const { captureLoopbackOauthRedirect } = await import('@/cloud/loopbackOauthPkce');
+    vi.mocked(captureLoopbackOauthRedirect).mockImplementationOnce(loopback.captureLoopbackOauthRedirect);
+    let callbackOrigin = '';
+    let shownPage: Promise<string> | null = null;
+    const binding = {
+      purpose: 'account_directory',
+      credentialTarget: 'account_directory',
+      endpointUrl: selection.endpoint,
+      endpointServerIdentityId: selection.serverIdentityId,
+      canonicalServerUrl: selection.canonicalServerUrl,
+    };
+    const request = vi.fn(async (_path: string, init?: RequestInit) => {
+      callbackOrigin = new Headers(init?.headers).get('Origin') ?? '';
+      return Response.json({
+        url: 'https://github.example.test/authorize', ...binding,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      });
+    });
+    // The person's browser: the provider's answer comes back through the service to this computer.
+    openBrowserMock.mockImplementationOnce(async () => {
+      shownPage = fetch(`${callbackOrigin}/oauth/github?${new URLSearchParams({ ...binding, error })}`).then(response => response.text());
+      return true;
+    });
+
+    const result = await authenticateCliAccountService({
+      service: selection,
+      method: { kind: 'provider', providerId: 'github', action: 'login', mode: 'keyless' },
+    }, { request });
+
+    expect(await shownPage).toContain(page);
+    expect(await shownPage).not.toContain('Successful');
+    expect(result).toEqual({ kind });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   it('prints the authorization link and keeps waiting when no browser can be opened', async () => {
     openBrowserMock.mockResolvedValue(false);
     const request = vi.fn(async (path: string) => {
@@ -537,6 +960,8 @@ describe('CLI Account Service authentication', () => {
 
     expect(result).toEqual({ kind: 'authenticated', credential: { token: 'headless-directory-token' } });
     expect(written).toContain('https://github.example.test/authorize?state=abc');
-    expect(written.some((line) => line.includes('Copy this link'))).toBe(true);
+    // The answer comes back to a port on this computer, so a browser elsewhere needs that port.
+    expect(written.join('\n')).toContain('34567');
+    expect(written.join('\n')).not.toContain('any browser');
   });
 });

@@ -50,12 +50,11 @@ export function DiscussionInlineCreateComposer(
     ...(props.anchor ? { anchor: props.anchor } : {}),
     onCreated: props.onCreated,
   });
-  const { text, mentions } = useDiscussionDraftComposerValue({
+  const value = useDiscussionDraftComposerValue({
     scope: binding.scope,
     address: create.draftAddress,
     accountLifetime: binding,
   });
-  const value = React.useMemo(() => ({ text, mentions }), [mentions, text]);
   const { mutation } = create;
   const failedCode =
     mutation?.status === 'failed' ? mutation.errorCode : undefined;
@@ -96,6 +95,14 @@ export function DiscussionInlineCreateComposer(
               testID={`${props.testID}.open`}
               onPress={props.onOpenDiscussion}
             />
+          ) : mutation.status === 'outcome_unknown' ? (
+            <RoundButton
+              size="small"
+              display="inverted"
+              title={t('common.retry')}
+              testID={`${props.testID}.retry`}
+              onPress={create.retry}
+            />
           ) : mutation.status === 'failed' ? (
             <RoundButton
               size="small"
@@ -115,6 +122,7 @@ export function DiscussionInlineCreateComposer(
           availability="available"
           disabled={create.composerDisabled}
           isSendDisabled={create.createDisabled}
+          expressionMediaDelivery={create.expressionMediaDelivery}
           isSending={
             mutation?.status === 'sending' || mutation?.status === 'checking'
           }

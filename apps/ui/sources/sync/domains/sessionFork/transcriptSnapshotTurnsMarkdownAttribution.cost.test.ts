@@ -6,7 +6,7 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionMessages } from '@/sync/store/domains/messages';
 import { getForkedTranscriptSnapshotCached } from './forkedTranscriptSnapshot';
 import { buildTranscriptTurns, buildTranscriptTurnsCached } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
-import { parseMarkdownSyntax } from '@/components/markdown/streaming/splitMarkdownIntoBlockSources';
+import { parseMarkdownSyntax } from '@/components/markdown/markdownSyntax';
 import {
     readMarkdownCodeBlock,
     readMarkdownContainerBlock,
@@ -305,6 +305,7 @@ describe('readMarkdownContainerBlock lazy sourceOffsets & exact coordinate parit
                     expect(ch === orig || (ch === ' ' && orig === '\t')).toBe(true);
                 }
             } else {
+                if (!('content' in leaf.block)) throw new Error('Expected a Markdown block with content');
                 expect(offsets).toHaveLength(leaf.block.content.length);
                 for (let i = 0; i < leaf.block.content.length; i += 1) {
                     expect(markdown[offsets[i]!]).toBe(leaf.block.content[i]);

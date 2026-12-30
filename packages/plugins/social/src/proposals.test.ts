@@ -5,7 +5,7 @@ import { SOCIAL_SCHEDULED_POST_ACTION_V1, type ActionExecutionOptions } from '@h
 import type { ProtocolJsonValue as JsonValue } from '@happier-dev/plugin-sdk/protocol';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { evaluateWorkflowCondition, materializeWorkflowStepInput } from '../../../../apps/cli/src/daemon/workflows/input.js';
-import { normalizePluginWorkflowContributionV1 } from '../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
+import { normalizePluginWorkflowContributionV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceV1';
 import { SOCIAL_ACTIONS } from './actionIds.js';
 import { socialDrafts } from './drafts.js';
 import * as social from './manifest.js';
@@ -66,7 +66,7 @@ async function fixture(seoInstalled = true, learning?: { placement: 'machine' | 
     }, { expectedRevision: 'absent' });
     const run = (id: string, input: JsonValue) => host.invokeAction(id, input);
     const saved = async () => (await drafts.query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc' })).rows.map(row => row.value);
-    return { publish, run, saved, drafts, effects };
+    return { publish, run, saved, drafts, posts, effects };
 }
 type Context = { posts: number; targets: JsonValue; campaigns: JsonValue; takeaways: string; drafts: JsonValue };
 
@@ -102,15 +102,36 @@ it('stores next week’s proposals as drafts marked Proposed, and schedules, pub
     expect(account.effects).toEqual([]);
 });
 
+it('builds proposal history from confirmed parts and their destinations', async () => {
+    const account = await fixture();
+    const publishedAt = now - 5 * day;
+    await account.posts.put({
+        id: 'partial', account: alice, campaign: 'release', scheduledAt: publishedAt, automationId: null,
+        parts: [{ text: 'Confirmed opening' }, { text: 'Unsent thread tail' }],
+        outcome: { status: 'partial', publishedAt, posts: [{ id: 'first', url: 'https://social.example/first' }], failedIndex: 1 },
+    }, { expectedRevision: 'absent' });
+    await account.posts.put({
+        id: 'failed', account: bob, campaign: 'unconfirmed', scheduledAt: publishedAt, automationId: null,
+        parts: [{ text: 'Unconfirmed post' }], outcome: { status: 'failed', publishedAt, posts: [] },
+    }, { expectedRevision: 'absent' });
+
+    const context = await account.run(SOCIAL_ACTIONS.proposalsRead, {}) as Context;
+    expect(context).toMatchObject({
+        posts: 1,
+        campaigns: [{ campaign: 'release', networks: ['bluesky'], keywords: [], posts: ['Confirmed opening'] }],
+        targets: [{ campaign: 'release', accounts: [alice], keywordListIds: [] }],
+    });
+});
+
 it.each(['machine', 'cloud'] as const)('uses the current revision of the Artifacts from multiple learning schedules, starting with a %s run', async placement => {
     const learning: { placement: 'machine' | 'cloud'; body?: string; otherBody: string } = { placement,
         otherBody: 'An editor added: show a concrete example.' };
     const account = await fixture(true, learning);
     await account.publish('launch', 2.5, 'Lumen 1.43 is out.', alice, 'lumen');
     if (placement === 'machine') {
-        await expect(account.run(SOCIAL_ACTIONS.weeklyLearning, {})).resolves.toMatchObject({ artifactId: 'learning-artifact' });
+        await expect(account.run(SOCIAL_ACTIONS.weeklyLearning, { campaign: 'lumen' })).resolves.toMatchObject({ artifactId: 'learning-artifact' });
     } else {
-        learning.body = '# Weekly Social takeaways';
+        learning.body = '# Weekly Social takeaways: lumen';
     }
     learning.body += '\nThe readers asked for a short migration walkthrough.';
     const { definition } = normalizePluginWorkflowContributionV1(
@@ -134,6 +155,7 @@ it.each(['machine', 'cloud'] as const)('uses the current revision of the Artifac
     const prompt = await materializeWorkflowStepInput({ document: write.document, references: write.input, runtime });
     const { takeaways } = input as { takeaways: string };
     expect(takeaways).toContain(learning.body);
+    expect(takeaways).toContain('# Weekly Social takeaways: lumen\n');
     expect(takeaways).toContain(learning.otherBody);
     expect(prompt.values).toContain(takeaways);
     // Today's numbers stay beside the saved text.

@@ -14,8 +14,6 @@ import { SelectionListFilterChip } from '@/components/ui/selectionList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 /** One machine sentence in the secondary ink with its one small control; it wraps, never cut (lab PD3). */
 function MachineScopedLine(props: Readonly<{ testID: string; title: string; control: React.ReactNode }>) {
@@ -51,8 +49,7 @@ export const MachineChoiceLine = React.memo(function MachineChoiceLine(props: Re
 }>) {
     const router = useRouter();
     const setUpComputer = React.useCallback(() => {
-        const result = runGuardedNavigation(() => router.push('/(app)/settings/machines' as never));
-        if (result !== true) fireAndForget(result, { tag: 'MachineChoiceLine.setUpComputer' });
+        router.push('/(app)/settings/machines' as never);
     }, [router]);
     const filter = useMachineAdministrationTargetFilter({
         selection: props.selection,

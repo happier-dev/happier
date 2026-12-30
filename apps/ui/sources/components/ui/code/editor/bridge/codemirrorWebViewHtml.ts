@@ -1,4 +1,4 @@
-import { CODE_GUTTER_METRICS, resolveCodeEditorFontMetrics } from '../codeEditorFontMetrics';
+import { CODE_EDITOR_TAB_SIZE, CODE_GUTTER_METRICS, resolveCodeEditorFontMetrics } from '../codeEditorFontMetrics';
 import { formatCodeEditorBlameMarkCss, formatCodeEditorChangeMarkCss, formatCodeEditorDiagnosticCss, formatCodeEditorNextEditCss, type CodeEditorTheme } from '../editorTheme';
 import { CODEMIRROR_DOCUMENT_HELPERS_JS, CODEMIRROR_INLINE_SUGGESTIONS_FACTORY_JS, CODEMIRROR_WEBVIEW_BUNDLE_JS } from './codemirrorWebViewBundle.generated';
 
@@ -28,6 +28,7 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
         uiFontScale: typeof params.uiFontScale === 'number' && Number.isFinite(params.uiFontScale) ? params.uiFontScale : 1,
         osFontScale: typeof params.osFontScale === 'number' && Number.isFinite(params.osFontScale) ? params.osFontScale : 1,
     });
+    const fontFamily = params.fontFamily ? `${params.fontFamily}, ui-monospace, monospace` : 'ui-monospace, monospace';
     const fontSizePx = fontMetrics.fontSize;
     const lineHeightPx = fontMetrics.lineHeight;
     const numberFontSizePx = fontMetrics.lineNumberFontSize;
@@ -82,7 +83,7 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
       }
       .cm-editor {
         height: 100%;
-        font-family: ${params.fontFamily ?? 'monospace'};
+        font-family: ${fontFamily};
         font-size: ${fontSizePx}px;
         line-height: ${lineHeightPx}px;
       }
@@ -244,13 +245,20 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
         return tryFinalizePending(messageId, pending);
       }
 
+      function sameLanguageSpec(left, right) {
+        return left === right || (
+          left && right && typeof left === 'object' && typeof right === 'object'
+          && left.id === right.id && left.typescript === right.typescript && left.jsx === right.jsx
+        );
+      }
+
       function resolveLanguageExtension(lang, mod) {
         if (!lang) return null;
 
         if (typeof lang === 'string') {
           const v = (lang || '').toLowerCase();
-          if (v === 'typescript' || v === 'ts' || v === 'tsx') return mod.javascript({ typescript: true });
-          if (v === 'javascript' || v === 'js' || v === 'jsx') return mod.javascript({ typescript: false });
+          if (v === 'typescript' || v === 'ts' || v === 'tsx') return mod.javascript({ typescript: true, jsx: v === 'tsx' });
+          if (v === 'javascript' || v === 'js' || v === 'jsx') return mod.javascript({ typescript: false, jsx: v === 'jsx' });
           if (v === 'json' || v === 'jsonc' || v === 'json5') return mod.json ? mod.json() : null;
           if (v === 'markdown' || v === 'md' || v === 'mdx') return mod.markdown ? mod.markdown() : null;
           if (v === 'python' || v === 'py') return mod.python ? mod.python() : null;
@@ -260,8 +268,7 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
         if (typeof lang === 'object') {
           const id = String(lang.id || '').toLowerCase();
           if (id === 'javascript') {
-            const ts = lang.typescript === true;
-            return mod.javascript ? mod.javascript({ typescript: ts }) : null;
+            return mod.javascript ? mod.javascript({ typescript: lang.typescript === true, jsx: lang.jsx === true }) : null;
           }
           const fn = mod[id];
           return typeof fn === 'function' ? fn() : null;
@@ -565,8 +572,6 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
             { key: 'Mod-z', run: editor => { if (!sharedHistory || editor.state.readOnly || editor.composing) return false; runCommand('undo'); return true; } },
             { key: 'Mod-Shift-z', run: editor => { if (!sharedHistory || editor.state.readOnly || editor.composing) return false; runCommand('redo'); return true; } },
             { key: 'Mod-y', run: editor => { if (!sharedHistory || editor.state.readOnly || editor.composing) return false; runCommand('redo'); return true; } },
-            { key: 'Alt-F5', run: () => { runCommand('nextChange'); return true; } },
-            { key: 'Alt-Shift-F5', run: () => { runCommand('prevChange'); return true; } },
             // The web editor's pattern: Tab indents while editing, Escape releases the editor, and the next Tab moves on to the
             // next control. A read-only editor keeps Tab for the focus order.
             { key: 'Tab', run: editor => !editor.state.readOnly && !editor.composing && indentMore(editor) },
@@ -598,7 +603,7 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
           },
           '.cm-scroller': {
             backgroundColor: theme.backgroundColor,
-            fontFamily: ${JSON.stringify(params.fontFamily ?? 'monospace')},
+            fontFamily: ${JSON.stringify(fontFamily)},
           },
           '.cm-content': {
             color: syntax.defaultColor,
@@ -675,7 +680,7 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
             php: langPhp && (langPhp.php ?? langPhp),
           });
 
-          const extensions = baseExtensions.slice();
+          const extensions = [...baseExtensions, EditorState.tabSize.of(${CODE_EDITOR_TAB_SIZE})];
           extensions.push(themeExt);
           extensions.push(EditorView.domEventHandlers({
             mousemove(event, editor) {
@@ -1039,9 +1044,17 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
             const doc = typeof payload.doc === 'string' ? payload.doc : '';
             const language = payload.language ?? null;
             const readOnly = payload.readOnly === true;
-            if (view && previousSharedHistory === sharedHistory && currentLanguage === language && currentReadOnly === readOnly) {
+            const reuseView = view && previousSharedHistory === sharedHistory
+              && sameLanguageSpec(currentLanguage, language) && currentReadOnly === readOnly;
+            if (reuseView) {
               setDoc(doc);
-            } else { recreateView(doc, language, readOnly); configureIntelligence(intelligenceConfig); }
+            } else {
+              // Keep the text that setDoc would preserve before replacing the view.
+              const nextDoc = changeTimer ? serializeDoc(view.state.doc) : doc;
+              if (changeTimer) setDoc(doc);
+              recreateView(nextDoc, language, readOnly);
+              configureIntelligence(intelligenceConfig);
+            }
             applyGutterDigits(view);
             if (payload.reveal) reveal(payload.reveal.line, payload.reveal);
             scheduleGeometry();
@@ -1083,6 +1096,20 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
             onEnvelope(decoded);
           }
         }
+
+        let viewportHeight = window.innerHeight;
+        window.addEventListener('resize', () => {
+          const previousHeight = viewportHeight;
+          viewportHeight = window.innerHeight;
+          if (!view || currentReadOnly || !view.hasFocus || viewportHeight <= 0 || viewportHeight >= previousHeight) return;
+          const caret = view.state.selection.main;
+          if (!caret.empty) return;
+          // Use the visual caret even on a logical line that wraps below the old viewport.
+          const coords = view.coordsAtPos(caret.head, caret.assoc || 1);
+          if (coords && coords.bottom > viewportHeight && coords.bottom <= previousHeight) {
+            view.dispatch({ effects: EditorView.scrollIntoView(caret, { y: 'nearest' }) });
+          }
+        });
 
         document.addEventListener('message', onMessage);
         window.addEventListener('message', onMessage);

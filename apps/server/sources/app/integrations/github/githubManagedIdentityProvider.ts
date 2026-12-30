@@ -26,9 +26,12 @@ import {
     parseManagedGitHubUserProfile,
 } from "./githubManagedUserOAuth";
 import {
+    readGitHubAppAccess,
+    readGitHubAppUserSignIn,
     readGitHubTeamMembershipObservation,
     verifyGitHubOrganizationMember,
-} from "./githubAppInstallationClient";
+    type GitHubAppAccess,
+} from "./githubAppHomeClient";
 import {
     decryptGitHubAppRegistrationSecretsV1,
     parseGitHubAppRegistrationConfigV1,
@@ -53,15 +56,13 @@ export type ManagedGitHubIdentityProviderModuleInput = Readonly<{
     githubHost: string;
     githubAppId: bigint;
     githubClientId: string;
-    clientSecret: string;
-    privateKey: string;
     githubInstallationId: bigint;
     githubAppInstallationRecordId: string;
     githubOrganizationId: bigint;
     githubOrganizationLogin: string;
     redirectUrl: string;
     networkPolicy: OutboundIdentityNetworkPolicy;
-}>;
+}> & GitHubAppAccess & NonNullable<ReturnType<typeof readGitHubAppUserSignIn>>;
 
 export type ResolveManagedGitHubIdentityProviderModuleResult = Readonly<{
     module: ProviderModule;
@@ -572,7 +573,12 @@ export async function resolveManagedGitHubIdentityProviderRuntimeFactsInTx(
         }
         registrationSecretHealthByKey.set(candidate.key, admitted.fact);
         const { secrets } = admitted;
-        if (!secrets?.clientSecret || !secrets.privateKey) continue;
+        const access = secrets && readGitHubAppAccess(secrets);
+        const redirectUrl = managedGitHubAppUserAuthorizationCallbackUrl(candidate.publicServerUrl);
+        const signIn = secrets && readGitHubAppUserSignIn(secrets, {
+            purpose: "managed-identity", githubHost: registration.githubHost, returnUrl: redirectUrl,
+        });
+        if (!access || !signIn) continue;
         results.set(candidate.key, {
             module: createManagedGitHubIdentityProviderModule({
                 providerId: candidate.provider.id,
@@ -583,13 +589,13 @@ export async function resolveManagedGitHubIdentityProviderRuntimeFactsInTx(
                 githubHost: registration.githubHost,
                 githubAppId: registration.githubAppId,
                 githubClientId: registration.githubClientId,
-                clientSecret: secrets.clientSecret,
-                privateKey: secrets.privateKey,
+                ...signIn,
+                ...access,
                 githubInstallationId: installation.githubInstallationId,
                 githubAppInstallationRecordId: installation.id,
                 githubOrganizationId: installation.githubOrganizationId,
                 githubOrganizationLogin: installation.githubOrganizationLogin,
-                redirectUrl: managedGitHubAppUserAuthorizationCallbackUrl(candidate.publicServerUrl),
+                redirectUrl,
                 networkPolicy: metadata.networkPolicy,
             }),
             runtimeFingerprint: metadata.runtimeFingerprint,
@@ -618,7 +624,7 @@ export function createManagedGitHubIdentityProviderModule(
                 callbackProviderId: input.callbackProviderId,
                 githubHost: input.githubHost,
                 clientId: input.githubClientId,
-                clientSecret: input.clientSecret,
+                ...(input.brokerSignIn ? { brokerSignIn: input.brokerSignIn } : { clientSecret: input.clientSecret }),
                 redirectUrl: input.redirectUrl,
                 networkPolicy: input.networkPolicy,
             }),
@@ -642,11 +648,12 @@ function createManagedGitHubIdentityProvider(
     input: ManagedGitHubIdentityProviderModuleInput,
     getDirectoryIdentityMatch: (profile: unknown) => DirectoryProvisionedIdentityMatch | null,
 ): IdentityProvider {
+    const access: GitHubAppAccess = input.broker ? { broker: input.broker } : { privateKey: input.privateKey };
     const organizationMembership = (profile: ReturnType<typeof parseManagedGitHubUserProfile>) =>
         verifyGitHubOrganizationMember({
             githubHost: input.githubHost,
             githubAppId: input.githubAppId,
-            privateKey: input.privateKey,
+            ...access,
             githubInstallationId: input.githubInstallationId,
             githubOrganizationLogin: input.githubOrganizationLogin,
             githubUserId: BigInt(profile.id),
@@ -670,7 +677,7 @@ function createManagedGitHubIdentityProvider(
                     const observation = await readGitHubTeamMembershipObservation({
                         githubHost: input.githubHost,
                         githubAppId: input.githubAppId,
-                        privateKey: input.privateKey,
+                        ...access,
                         githubInstallationId: input.githubInstallationId,
                         githubOrganizationId: input.githubOrganizationId,
                         githubUserLogin: profile.login,

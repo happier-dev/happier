@@ -1,7 +1,7 @@
 import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
-import { ManagedAcquireInputV1Schema, ManagedControllerReportV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedAcquireInputV1Schema, ManagedControllerReportV1Schema, ManagedMachineReadV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { applyMachineSetupEffectPlans, checkMachineSetupEffectPlan, type MachineSetupBackend } from '@happier-dev/cli-common/machineSetup';
 import { MachineEffectInternalRequestSchema } from '@happier-dev/cli-common/machineSetup/effectInternalProtocol';
@@ -95,12 +95,15 @@ afterEach(async () => {
     vi.restoreAllMocks();
 });
 
-it.each(['pinned', 'dedicated-server', 'dedicated-preset', 'dedicated-encrypted-preset', 'substituted', 'browser', 'retained', 'registered'] as const)('Account SSH %s preserves credential custody through shared enrollment', async scenario => {
-    const retainedGuest = scenario === 'retained' || scenario === 'registered';
+it.each(['pinned', 'dedicated-server', 'dedicated-preset', 'dedicated-encrypted-preset', 'dedicated-preset-home-unavailable', 'dedicated-finished-policy-changed', 'substituted', 'browser', 'retained', 'registered', 'stable-to-alpha', 'alpha-to-stable'] as const)('Account SSH %s preserves credential custody through shared enrollment', async scenario => {
+    const crossFolderUpdate = scenario === 'stable-to-alpha' ? { installed: 'stable', home: 'alpha' } as const
+        : scenario === 'alpha-to-stable' ? { installed: 'alpha', home: 'stable' } as const : undefined;
+    const retainedGuest = scenario === 'retained' || scenario === 'registered' || crossFolderUpdate !== undefined;
     const encryptedPreset = scenario === 'dedicated-encrypted-preset';
-    const preset = scenario === 'dedicated-preset' || encryptedPreset;
+    const preset = scenario === 'dedicated-preset' || scenario === 'dedicated-preset-home-unavailable' || encryptedPreset;
     const presetMode = encryptedPreset ? 'e2ee' : 'plain';
-    const dedicated = scenario === 'dedicated-server' || preset;
+    const finishedCreation = scenario === 'dedicated-finished-policy-changed';
+    const dedicated = scenario === 'dedicated-server' || preset || finishedCreation;
     native.trustPrompts = 0;
     native.hostKeyListeners.clear();
     native.stdoutListeners.clear();
@@ -175,7 +178,7 @@ it.each(['pinned', 'dedicated-server', 'dedicated-preset', 'dedicated-encrypted-
             recipientEnvelope: envelope ? { encryptedDataKey: envelope.encryptedDataKey,
                 recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } : null,
             entry: { ref: `happier:shared-secret:v1:${created.resourceId}`, source: 'shared_resource',
-                relationship: 'owner', ownerAccountId: accountId, name: created.displayName, kind: created.kind, revision: 1,
+                relationship: 'owner', ownerAccountId: accountId, name: created.displayName ?? null, kind: created.kind, revision: 1,
                 materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
         }] }).resources[0]!;
         secretMaterials.set(created.resourceId, material);
@@ -197,7 +200,8 @@ it.each(['pinned', 'dedicated-server', 'dedicated-preset', 'dedicated-encrypted-
     const guestPolicies: string[] = [];
     let adminPolicy: unknown;
     let isolationEnabled = false;
-    let interruptPolicy = preset;
+    let interruptPolicy = dedicated && !finishedCreation;
+    const refusal = scenario === 'dedicated-preset-home-unavailable' ? 'project_requester_home_unavailable' : 'target_unavailable';
     const bootstrapEffects: string[] = [];
     const guestSetup: MachineSetupBackend = {
         observe: async step => ({ stepId: step.id, status: 'satisfied', facts: {} }),
@@ -208,7 +212,7 @@ it.each(['pinned', 'dedicated-server', 'dedicated-preset', 'dedicated-encrypted-
         await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId: homeId, accountId,
             machineId: 'joined', actionId, tokenEpoch: 0, ...(encryption ? { encryption } : {}), requesterInvocation: 'optional',
             failure: result => result === null
-                ? { errorCode: 'project_requester_home_unavailable', error: 'project_requester_home_unavailable' } : null,
+                ? { errorCode: refusal, error: refusal } : null,
             execute: (policy, context) => {
                 expect(context.requestId).toBe('native-managed-create');
                 expect(policy).toMatchObject({ serverId: homeId, machineId: 'joined' });
@@ -347,7 +351,8 @@ it.each(['pinned', 'dedicated-server', 'dedicated-preset', 'dedicated-encrypted-
             if (path.endsWith('/controller/current') || path.endsWith('/controller/enrollment-context')) return Response.json({ machine: managed });
             if (path.endsWith('/controller/context')) return Response.json({ machine: managed, requestId: 'native-managed-create',
                 ...(presetContent ? { presetContent } : {}),
-                enrollmentInstallation: { machineId: 'joined', ...installationRecipientAnswerFixture(installationKeys, guest.installationId!) } });
+                ...(crossFolderUpdate ? { guestCli: { source: 'public-release', line: '0.3', channel: crossFolderUpdate.home } }
+                    : { enrollmentInstallation: { machineId: 'joined', ...installationRecipientAnswerFixture(installationKeys, guest.installationId!) } }) });
             if (path === '/v1/auth/response') {
                 approvals++;
                 managed = ManagedMachineV1Schema.parse({ ...managed, enrolledMachineId: 'joined' });
@@ -521,6 +526,8 @@ it.each(['pinned', 'dedicated-server', 'dedicated-preset', 'dedicated-encrypted-
             serverId, serverIdentityId: homeId, runtimeAccountId: accountId, actionRequestId: 'native-managed-create',
             actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }) };
         let result;
+        const fetchCount = native.fetch.mock.calls.length;
+        const execCount = native.exec.mock.calls.length;
         if (retainedGuest) {
             const { generateKeyPairSync } = await import('node:crypto');
             retainedLoginKey = generateKeyPairSync('rsa', { modulusLength: 2048,
@@ -540,6 +547,8 @@ it.each(['pinned', 'dedicated-server', 'dedicated-preset', 'dedicated-encrypted-
                 desired: 'start', desiredWhen: 'now', intentRevision: 0, wakeOnAcceptedMessage: false,
                 resource: { contributionRef: { pluginId: PLUGIN_MANIFEST.id, localId: provisioner.id }, schemaVersion: 1, value: { id: 'guest-1' } },
                 bootstrapCredentialRef: { kind: 'shared_resource', resourceId },
+                ...(crossFolderUpdate ? { enrolledMachineId: 'joined',
+                    guestCli: { source: 'public-release', line: '0.3', channel: crossFolderUpdate.installed } } : {}),
                 ...(scenario === 'registered' ? { enrolledMachineId: 'joined', observation: { observedAt: 1,
                     availability: 'unavailable', reason: 'bootstrap.ssh_command_failed' } } : {}),
             });
@@ -550,7 +559,12 @@ it.each(['pinned', 'dedicated-server', 'dedicated-preset', 'dedicated-encrypted-
             result = await executor.execute('machines.managed.acquire', input,
                 bindPresentUserActionConfirmation('machines.managed.acquire', input, context));
         }
-        if (scenario === 'browser') {
+        if (crossFolderUpdate) {
+            expect(result).toMatchObject({ ok: false, errorCode: 'guest_update_not_supported', error: expect.stringMatching(/Rebuild/) });
+            expect(native.fetch.mock.calls.slice(fetchCount).filter(([url]) => new URL(String(url)).origin === 'https://cloud-ssh.test')).toEqual([]);
+            expect(native.exec.mock.calls.slice(execCount)).toEqual([]);
+            expect({ admissions, allocations, approvals, machineRpcs }).toEqual({ admissions: 0, allocations: 0, approvals: 0, machineRpcs: 0 });
+        } else if (scenario === 'browser') {
             expect(result).toMatchObject({ ok: false, errorCode: 'provider_unavailable' });
             expect({ admissions, allocations, approvals, machineRpcs }).toEqual({ admissions: 0, allocations: 0, approvals: 0, machineRpcs: 0 });
             expect(verifications).toEqual([]);
@@ -574,26 +588,46 @@ it.each(['pinned', 'dedicated-server', 'dedicated-preset', 'dedicated-encrypted-
                 expect(managed?.controller).toBeUndefined();
                 expect(bootstrapEffects).toEqual(['check', 'apply']);
                 expect(adminPolicy).toEqual({ version: 1, mode: 'preauthorized' });
-                if (preset) {
-                    expect(managed?.observation).toMatchObject({ availability: 'unavailable' });
-                    expect(isolationEnabled).toBe(false);
-                } else expect(isolationEnabled).toBe(true);
+                expect(managed?.observation).toMatchObject({ availability: finishedCreation ? 'present' : 'unavailable' });
+                expect(isolationEnabled).toBe(finishedCreation);
             } else {
                 expect(guestPolicies).toEqual([]);
             }
-            if (preset) {
+            if (dedicated) {
+                const { openManagedMachineReadSnapshots } = await import('@/sync/ops/machines/machinePresetCollectionClientImpl');
+                const readObservation = async () => {
+                    const read = ManagedMachineReadV1Schema.parse(presetContent ? { machine: managed,
+                        presetContent: projectManagedMachinePresetForRecipientV1({ ...presetContent, recipientAccountId: accountId }) } : managed);
+                    const [snapshot] = await openManagedMachineReadSnapshots({ serverId, accountId }, [read]);
+                    return snapshot?.observation;
+                };
+                const warning = finishedCreation ? undefined : `bootstrap.policy.${refusal}`;
+                if (finishedCreation) {
+                    adminPolicy = { version: 1, mode: 'none' };
+                    isolationEnabled = false;
+                }
+                expect((await readObservation())?.reason).toBe(warning);
+                const inspected = await executor.execute('machines.managed.inspect', { homeId, managedId: 'managed-1' },
+                    { ...context, actionRequestId: 'native-managed-inspect' });
+                expect(inspected).toMatchObject({ ok: true });
+                expect.soft((await readObservation())?.reason).toBe(warning);
+                expect(isolationEnabled).toBe(false);
                 const retry = { homeId, managedId: 'managed-1', expectedIntentRevision: 0 };
                 const retried = await executor.execute('machines.managed.bootstrap.retry', retry,
                     bindPresentUserActionConfirmation('machines.managed.bootstrap.retry', retry, {
                         ...context, actionRequestId: 'native-managed-retry',
                     }));
-                expect(retried, JSON.stringify(retried)).toMatchObject({ ok: true, result: { managedId: 'managed-1' } });
+                if (finishedCreation) {
+                    expect(retried).toMatchObject({ ok: false });
+                } else {
+                    expect(retried, JSON.stringify(retried)).toMatchObject({ ok: true, result: { managedId: 'managed-1' } });
+                }
                 expect({ allocations, approvals }).toEqual({ allocations: 1, approvals: 1 });
                 expect(managed?.observation).toMatchObject({ availability: 'present' });
-                expect(isolationEnabled).toBe(true);
-            }
-            if (dedicated) {
-                expect(guestPolicies).toEqual(preset ? [...policies, ...policies] : policies);
+                expect((await readObservation())?.reason).toBeUndefined();
+                expect(isolationEnabled).toBe(!finishedCreation);
+                expect(adminPolicy).toEqual({ version: 1, mode: finishedCreation ? 'none' : 'preauthorized' });
+                expect(guestPolicies).toEqual(finishedCreation ? policies : [...policies, ...policies]);
             }
             expect(verifications.length).toBeGreaterThan(0);
             if (retainedGuest) expect(native.trustPrompts).toBeGreaterThan(0);

@@ -71,6 +71,8 @@ it("signs the Google Wallet Save JWT and defines a generic object and its class"
     const prefix = "https://pay.google.com/gp/v/save/";
     expect(saveUrl.startsWith(prefix)).toBe(true);
     const [header, claims, signature] = saveUrl.slice(prefix.length).split(".") as [string, string, string];
+    // A compact JWT has three base64url parts without padding.
+    for (const segment of [header, claims, signature]) expect(segment).toMatch(/^[\w-]+$/);
     const decode = (segment: string) => JSON.parse(Buffer.from(segment, "base64url").toString());
     expect(decode(header)).toEqual({ alg: "RS256", typ: "JWT" });
     expect(verify("RSA-SHA256", Buffer.from(`${header}.${claims}`), publicKey, Buffer.from(signature, "base64url"))).toBe(true);

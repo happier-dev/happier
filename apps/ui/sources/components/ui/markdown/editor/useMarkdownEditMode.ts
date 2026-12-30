@@ -3,7 +3,7 @@ import * as React from 'react';
 
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useSetting } from '@/sync/store/settingsReadHooks';
-import type { TextEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
+import type { CodeEditorDocumentChange, TextEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { useRichEligibility } from '@/components/ui/markdown/editor/core/eligibility/richEligibility';
 import type { MarkdownRichIneligibleReason } from '@/components/ui/markdown/editor/core/eligibility/markdownRichEligibility';
 import type { MarkdownEditMode } from '@/components/ui/markdown/editor/markdownEditorTypes';
@@ -34,8 +34,10 @@ export type MarkdownEditModeState = Readonly<{
     showToggle: boolean;
     /** Flush the outgoing surface, then switch to `next` (R-A6). */
     onToggle: (next: MarkdownEditMode) => Promise<void>;
-    /** Native fallback: seed raw from the freshest markdown and drop to raw mode (R-A17). */
-    onUnavailable: (latest: string) => void;
+    /** Record that the mounted Rich editor accepted its seed. */
+    onRichSeedAccepted: () => void;
+    /** Seed Raw from the exact document handed off by Rich. */
+    onUnavailable: (latest: string, change?: CodeEditorDocumentChange) => void;
 }>;
 
 export function useMarkdownEditMode(input: Readonly<{
@@ -48,7 +50,7 @@ export function useMarkdownEditMode(input: Readonly<{
     /** Imperative handle of the active surface (rich or raw); methods optional-chained. */
     editorHandleRef: Readonly<React.MutableRefObject<TextEditorHandle | null>>;
     /** Keeps the host's `value` current (forwarded on the native fallback). */
-    onValueChange: (next: string) => void;
+    onValueChange: (next: string, change?: CodeEditorDocumentChange) => void;
     liveValue?: MarkdownLiveValueStore;
     active?: boolean;
 }>): MarkdownEditModeState {
@@ -72,27 +74,28 @@ export function useMarkdownEditMode(input: Readonly<{
     // `.mdx` (and any non-`markdown`) language fails this gate so it stays raw.
     const showToggle = markdownRichEditorEnabled && input.language === 'markdown';
 
-    // Eligibility is decided on the freshest authoritative `value` the rich surface
-    // would receive. Rich is offered only for clean, in-budget `.md` (flag on).
-    const eligibilityText = useMarkdownLiveValue(seedText, input.liveValue, input.active);
-    const eligibility = useRichEligibility(eligibilityText, {
+    const [wantedMode, setMarkdownEditMode] = React.useState<MarkdownEditMode>(markdownDefaultEditMode);
+    const richResetKey = `${input.baseResetKey}:rich:${markdownModeResetNonce}`;
+    const acceptedRichSeedKey = React.useRef<string | null>(null);
+    const onRichSeedAccepted = React.useCallback(() => { acceptedRichSeedKey.current = richResetKey; }, [richResetKey]);
+    // The seeded surface checks external inputs itself and owns its unflushed typing.
+    const ownsMountedBuffer = input.language === 'markdown' && wantedMode === 'rich'
+        && acceptedRichSeedKey.current === richResetKey;
+    // Raw's menu follows its published draft. Rich admission checks the exact seed it will mount.
+    const rawText = useMarkdownLiveValue(seedText, showToggle && wantedMode === 'raw' ? input.liveValue : undefined, input.active);
+    const eligibility = useRichEligibility(showToggle && !ownsMountedBuffer ? rawText : null, {
         language: markdownRichEditorEnabled ? input.language : null,
         maxBytes: RICH_MARKDOWN_MAX_BYTES,
         htmlRoundTripMaxBytes: RICH_MARKDOWN_HTML_ROUND_TRIP_MAX_BYTES,
     });
-
-    const richEligible = eligibility.eligible;
-    const [markdownEditMode, setMarkdownEditMode] = React.useState<MarkdownEditMode>(
-        markdownDefaultEditMode === 'raw' || (!richEligible && !eligibility.pending) ? 'raw' : 'rich',
-    );
-    // Once admitted, the mounted rich surface owns its buffer until an explicit
-    // switch. Eligibility changes must neither evict it nor auto-promote raw.
-    const committedRich = React.useRef({ baseResetKey: input.baseResetKey, visible: false });
-    const showRich = markdownEditMode === 'rich' && (richEligible || (committedRich.current.baseResetKey === input.baseResetKey && committedRich.current.visible));
-    React.useEffect(() => {
-        committedRich.current = { baseResetKey: input.baseResetKey, visible: showRich };
-        if (markdownEditMode === 'rich' && !showRich && !eligibility.pending) setMarkdownEditMode('raw');
-    }, [eligibility.pending, input.baseResetKey, markdownEditMode, showRich]);
+    const richEligible = ownsMountedBuffer || eligibility?.eligible === true;
+    const showRich = ownsMountedBuffer || (showToggle && wantedMode === 'rich' && eligibility?.eligible === true);
+    const richEligibilityPending = eligibility?.pending === true;
+    const markdownEditMode = showRich || richEligibilityPending ? wantedMode : 'raw';
+    if (markdownEditMode !== wantedMode) {
+        // Keep this draft in Raw until a user explicitly switches it back to Rich.
+        setMarkdownEditMode(markdownEditMode);
+    }
 
     const onToggle = React.useCallback(async (next: MarkdownEditMode): Promise<void> => {
         if (next === markdownEditMode) return;
@@ -121,11 +124,12 @@ export function useMarkdownEditMode(input: Readonly<{
         }
     }, [markdownEditMode]);
 
-    const onUnavailable = React.useCallback((latest: string): void => {
+    const onUnavailable = React.useCallback((latest: string, change?: CodeEditorDocumentChange): void => {
         // Synchronous handoff (R-A17): push the freshest markdown into the host's
         // `value` and drop to raw mode in the same handler.
         const current = inputRef.current;
-        current.onValueChange(latest);
+        if (change) current.onValueChange(latest, change);
+        else current.onValueChange(latest);
         setHandoff({ baseResetKey: current.baseResetKey, hostValue: current.value, text: latest });
         setMarkdownModeResetNonce((nonce) => nonce + 1);
         setMarkdownEditMode('raw');
@@ -139,11 +143,12 @@ export function useMarkdownEditMode(input: Readonly<{
         showRich,
         markdownEditMode,
         richEligible,
-        richEligibilityPending: eligibility.pending === true,
-        richDisabledReason: richEligible || !markdownRichEditorEnabled ? undefined : eligibility.reason,
+        richEligibilityPending,
+        richDisabledReason: richEligible || !markdownRichEditorEnabled ? undefined : input.language === 'mdx' ? 'mdx' : eligibility?.reason,
         resetKey,
         showToggle,
         onToggle,
+        onRichSeedAccepted,
         onUnavailable,
     };
 }

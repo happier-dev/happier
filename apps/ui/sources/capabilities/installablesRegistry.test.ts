@@ -3,6 +3,7 @@ import {
     AZ_INSTALLABLE_DESCRIPTOR,
     COMPUTER_AGENT_DESKTOP_INSTALLABLE_DESCRIPTOR,
     COMPUTER_CUA_DRIVER_INSTALLABLE_DESCRIPTOR,
+    GH_DEP_ID,
     INSTALLABLES_CATALOG,
     LOCAL_VOICE_RUNTIME_INSTALLABLE_DESCRIPTOR,
     projectInstallableContribution,
@@ -30,6 +31,20 @@ describe('getInstallablesRegistryEntries', () => {
         expect(entry.buildLatestVersionDetectRequest()).toEqual({ requests: [{
             id: 'dep.selected-runtime', params: { includeLatestVersion: true, onlyIfInstalled: true },
         }] });
+    });
+
+    it('gives a projected tool keyed like an object member its generic presentation', () => {
+        const [entry] = getInstallablesRegistryEntries({ projectedInstallables: [{
+            id: 'constructor',
+            key: 'constructor',
+            capabilityId: 'dep.constructor',
+            sourceKind: 'github_release_binary',
+            display: { name: 'Constructor tool' },
+            defaultPolicy: { autoInstallWhenNeeded: false, autoUpdateMode: 'notify' },
+            experimental: false,
+        }] });
+        expect(entry?.title).toBe('Constructor tool');
+        expect(entry?.buildLatestVersionDetectRequest().requests).toHaveLength(1);
     });
 
     it.each([
@@ -60,7 +75,7 @@ describe('getInstallablesRegistryEntries', () => {
         const now = new Date('2026-02-08T00:00:00.000Z').getTime();
         const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
         try {
-            const entry = getInstallablesRegistryEntries().find(candidate => candidate.key === AZ_INSTALLABLE_DESCRIPTOR.key);
+            const entry = getInstallablesRegistryEntries().find(candidate => candidate.capabilityId === GH_DEP_ID);
             if (!entry) throw new Error('Missing declared installable');
             expect(entry.shouldPrefetchLatestVersion({
                 requireExistingResult: true,
@@ -68,7 +83,7 @@ describe('getInstallablesRegistryEntries', () => {
                 data: {
                     installed: true,
                     installedVersion: '1.0.0',
-                    sourceKind: 'manual_only',
+                    sourceKind: 'system',
                     lastInstallLogPath: null,
                     lastBackgroundUpdateCheckAtMs: null,
                     latestVersionCheck: {
@@ -147,7 +162,7 @@ describe('getInstallablesRegistryEntries', () => {
         });
     });
 
-    it('projects Azure CLI as a manual system dependency without managed override install', () => {
+    it('uses inventory-only detection for Azure CLI', () => {
         const entries = getInstallablesRegistryEntries();
         const az = entries.find((entry) => entry.key === 'az');
 
@@ -159,10 +174,7 @@ describe('getInstallablesRegistryEntries', () => {
             experimental: false,
         }));
         expect(az?.buildLatestVersionDetectRequest()).toEqual({
-            requests: [{
-                id: 'dep.az',
-                params: { includeLatestVersion: true, onlyIfInstalled: true },
-            }],
+            requests: [{ id: 'dep.az' }],
         });
     });
 

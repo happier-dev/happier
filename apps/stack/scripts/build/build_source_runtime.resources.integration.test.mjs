@@ -59,6 +59,7 @@ test('source daemon serves every bundled packaged Resource through admitted acti
     export { createDaemonPluginDevelopmentRootsOwner } from './plugins/daemon/developmentRoots';
     export { createStableRetainedPluginResourcesOwner } from './plugins/runtime/invocation/services/resources';
     export { readCanonicalPluginManifest } from './plugins/manifest/normalize';
+    export { readBundledPluginManifestInput } from './plugins/projection/registry/builtIn/manifestFile';
     export { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS, BUNDLED_FIRST_PARTY_PLUGIN_METADATA,
       BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES } from './plugins/projection/registry/sources/generatedBundledPluginManifests';
   `);
@@ -91,9 +92,8 @@ test('source daemon serves every bundled packaged Resource through admitted acti
     try {
       for (const locator of host.BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS) {
         const metadata = host.BUNDLED_FIRST_PARTY_PLUGIN_METADATA.find(item => item.pluginId === locator.pluginId);
-        const raw = JSON.parse(await readFile(join(cliDir, locator.manifestRelativePath), 'utf8'));
-        const manifest = host.readCanonicalPluginManifest(raw);
-        assert.ok(manifest, 'The emitted producer manifest must pass its exact strict consumer');
+        const manifest = host.readCanonicalPluginManifest(host.readBundledPluginManifestInput(locator, cliDir));
+        assert.equal(manifest?.id, locator.pluginId, 'The emitted bundled declaration must pass its strict consumer');
         const declarations = manifest.contributes.resources.filter(resource => resource.path !== undefined);
         const rootPath = join(runtimeRoot, 'packages/plugins', metadata.pluginPackageId);
         // Executable plugins use the real activation resolver. Declaration-only
@@ -160,6 +160,13 @@ test('source server retains executable migration wrappers and the complete emitt
     import { marker } from '../sources/shared';
     if (marker !== 'retained-code') throw new Error('missing shared migration code');
   `);
+  // The PGlite script runs only as the process entry, so the bundle must keep it one.
+  const pgliteWitness = fixture.path('pglite-migrated');
+  await writeFile(join(serverDir, 'scripts/migrate.light.deploy.ts'), `
+    import { writeFileSync } from 'node:fs';
+    import { pathToFileURL } from 'node:url';
+    if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) writeFileSync(${JSON.stringify(pgliteWitness)}, 'yes');
+  `);
   await writeFile(join(serverDir, 'scripts/migrate.sqlite.deploy.ts'), `
     import { marker } from '../sources/shared';
     export async function runSqliteMigrationDeploy() {
@@ -168,7 +175,7 @@ test('source server retains executable migration wrappers and the complete emitt
   `);
   await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')),
     join(serverDir, 'node_modules/esbuild'), process.platform === 'win32' ? 'junction' : 'dir');
-  for (const [dbProvider, serverComponent] of [['sqlite', 'happier-server-light'], ['postgres', 'happier-server']]) {
+  for (const [dbProvider, serverComponent] of [['sqlite', 'happier-server-light'], ['postgres', 'happier-server'], ['pglite', 'happier-server']]) {
     const outputDir = fixture.path(dbProvider);
     const runtime = await buildSourceRuntimeBundle({ repoDir, outputDir, component: 'server', serverComponent, dbProvider });
     await assertEmittedCodeClosure(t, outputDir, runtime);
@@ -179,6 +186,7 @@ test('source server retains executable migration wrappers and the complete emitt
     assert.equal((await loaded.load()).lazy, 'retained-lazy');
     const serverLaunchSpec = resolveServerRuntimeLaunchSpec({ sourceRuntimeLaunch: runtime });
     await runServerRuntimeMigration({ serverLaunchSpec, env: process.env, children: [] });
+    if (dbProvider === 'pglite') assert.equal(await readFile(pgliteWitness, 'utf8'), 'yes');
     // Falsify the specific EH failure at the real consumer without changing
     // shared source or touching a retained user/Stack bundle.
     const wrapper = await readFile(runtime.migration.command);

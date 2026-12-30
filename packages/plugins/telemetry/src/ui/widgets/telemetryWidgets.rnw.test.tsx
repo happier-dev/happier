@@ -74,19 +74,22 @@ function metricsAnswer(
   input: Record<string, unknown>,
   measured: Record<string, unknown>,
   selectedServiceName: string | null = 'billing-api/Production',
+  withGap = false,
 ): JsonValue {
   const since = input.since as number;
   const until = input.until as number;
   const trend = [];
   for (let at = since; at < until; at += HOUR) {
+    if (withGap && (at === until - HOUR || at === since + HOUR)) continue;
+    const latestMeasured = withGap && at === until - 2 * HOUR;
     trend.push({
       since: at,
       until: Math.min(at + HOUR, until),
       unit: 'ms',
-      value: 400,
-      p95: 400,
+      value: latestMeasured ? 460 : 400,
+      p95: latestMeasured ? 460 : 400,
       count: 3600,
-      errorRate: 0.02,
+      errorRate: latestMeasured ? 0 : 0.02,
     });
   }
   return {
@@ -204,13 +207,22 @@ describe('App vitals widget', () => {
     expect((metrics.until as number) - (metrics.since as number)).toBe(day);
   });
 
-  it('leads with the share of requests that worked over the day (Home widgets r5)', async () => {
+  it.each([
+    { errorRate: 0, expected: '100%' },
+    { errorRate: 1 / 3_000_000, expected: '99.9%' },
+    { errorRate: 0.07, expected: '93%' },
+    { errorRate: undefined, expected: null },
+  ])('shows $expected requests worked for error rate $errorRate', async ({ errorRate, expected }) => {
     const { page } = await mount(renderAppVitals, { environment: ENVIRONMENT },
-      okAnswer({ p95Ms: 412, errorRate: 0.024, requestCount: 1000 }));
+      okAnswer({ p95Ms: 412, requestCount: 3_000_000, ...(errorRate === undefined ? {} : { errorRate }) }));
     await vi.waitFor(async () => { await expect(page.getByText('412 ms')).resolves.toBeDefined(); });
     const summary = document.querySelector<HTMLElement>('[data-testid="telemetry.app-vitals.summary"]');
-    expect(summary?.textContent).toContain('97.6%');
-    expect(summary?.textContent).toContain('of requests worked');
+    if (expected === null) {
+      expect(summary).toBeNull();
+    } else {
+      expect(summary?.textContent).toContain(expected);
+      expect(summary?.textContent).toContain('of requests worked');
+    }
   });
 
   it('reads one metrics Action per widget and shares the Environment caption demand', async () => {
@@ -226,6 +238,18 @@ describe('App vitals widget', () => {
       expect(calls.filter(call => call.localId === 'capture/endpoints/list')).toHaveLength(0);
       expect(resourceReads).toHaveLength(1);
     });
+  });
+
+  it('shows the last measured p95 and error rate when a gap leaves no window figures', async () => {
+    const { page, calls } = await mount(renderAppVitals, { environment: ENVIRONMENT }, (action, input) => {
+      expect(action).toBe('capture/metrics/read');
+      return metricsAnswer(input, { completeness: 'unknown', reasons: ['gap'] }, undefined, true);
+    });
+    await vi.waitFor(() => page.getByText('460 ms'));
+    await expect(page.getByText('0%')).resolves.toBeDefined();
+    const card = document.querySelector('[data-testid="telemetry.app-vitals"]');
+    expect(card?.textContent?.match(/Latest measured interval/g)).toHaveLength(2);
+    expect(calls.map(call => call.localId)).toEqual(['capture/metrics/read']);
   });
 
   it('keeps a missing value a dash and a zero a zero', async () => {
@@ -254,6 +278,70 @@ describe('App vitals widget', () => {
       ).resolves.toBeDefined();
     });
     expect(calls.map(call => call.localId)).toEqual(['capture/metrics/read']);
+  });
+
+  it.each(['vitals', 'heap'] as const)('shows the Metrics settings guidance for disabled %s', async widget => {
+    const { page } = await mount(widget === 'vitals' ? renderAppVitals : renderMetric,
+      { environment: ENVIRONMENT, metric: 'heap' },
+      () => ({ result: { status: 'unknown', cause: { reason: 'metrics_disabled' } }, routes: [], trend: [] }));
+    await vi.waitFor(async () => {
+      await expect(page.getByText('Turn on Metrics in the Environment’s Telemetry settings.')).resolves.toBeDefined();
+    });
+  });
+
+  it('updates App vitals when Metrics are disabled and its collector is cleared', async () => {
+    const reference = {
+      hostRead: 'deployments.environments.list' as const,
+      input: { serverId: ENVIRONMENT.serverId, environmentIds: [ENVIRONMENT.environmentId] },
+    };
+    function snapshot(metricsEnabled: boolean) {
+      const [item] = ENVIRONMENT_CAPTION.items;
+      return jsonContent({ items: [{ ...item, metricsEnabled,
+        environment: { ...item!.environment, telemetryMachineId: metricsEnabled ? 'collector' : null } }] });
+    }
+    let current = snapshot(true);
+    let collectorAvailable = true;
+    const { page, calls } = await mount(renderAppVitals, { environment: ENVIRONMENT }, (action, input) => {
+      if (!collectorAvailable) throw new PluginError({ code: 'machine_unavailable' });
+      return okAnswer({ p95Ms: 412 })(action, input);
+    }, {
+      async readResource() { return current; },
+      async watchResource() { return { digest: current.digest }; },
+    });
+    await vi.waitFor(async () => { await expect(page.getByText('412 ms')).resolves.toBeDefined(); });
+    await act(async () => {
+      collectorAvailable = false;
+      current = snapshot(false);
+      page.invalidateResource(reference, current.digest);
+    });
+    await vi.waitFor(async () => {
+      await expect(page.getByText('Turn on Metrics in the Environment’s Telemetry settings.')).resolves.toBeDefined();
+    });
+    expect(calls.map(call => call.localId)).toEqual(['capture/metrics/read']);
+    await act(async () => {
+      collectorAvailable = true;
+      current = snapshot(true);
+      page.invalidateResource(reference, current.digest);
+    });
+    await vi.waitFor(async () => {
+      expect(calls.map(call => call.localId)).toEqual(['capture/metrics/read', 'capture/metrics/read']);
+      await expect(page.getByText('412 ms')).resolves.toBeDefined();
+    });
+  });
+
+  it('reports an unavailable collector when Metrics are enabled', async () => {
+    const [item] = ENVIRONMENT_CAPTION.items;
+    const { page } = await mount(renderAppVitals, { environment: ENVIRONMENT }, () => {
+      throw new PluginError({ code: 'machine_unavailable' });
+    }, {
+      async readResource() {
+        return jsonContent({ items: [{ ...item, metricsEnabled: true,
+          environment: { ...item!.environment, telemetryMachineId: 'collector' } }] });
+      },
+    });
+    await vi.waitFor(async () => {
+      await expect(page.getByText('The telemetry collector is unavailable.')).resolves.toBeDefined();
+    });
   });
 
   it("shows the collector's typed refusal as the error block, with Retry", async () => {
@@ -353,6 +441,19 @@ describe('Metric widget', () => {
     });
     await expect(page.findByRole('button', { name: 'Retry' })).resolves.toBeDefined();
     expect(calls).toEqual([]);
+  });
+
+  it.each([
+    { metric: 'p95', number: '460 ms', label: 'p95 request time' },
+    { metric: 'errorRate', number: '0%', label: 'Error rate' },
+  ])('shows the last measured $metric after a series gap', async ({ metric, number, label }) => {
+    const { page, calls } = await mount(renderMetric, { environment: ENVIRONMENT, metric, show: 'number' },
+      (action, input) => {
+        expect(action).toBe('capture/metrics/read');
+        return metricsAnswer(input, { completeness: 'unknown', reasons: ['gap'] }, undefined, true);
+      });
+    await expect(page.findByRole('group', { name: `${label}: ${number}, Latest measured interval` })).resolves.toBeDefined();
+    expect(calls.map(call => call.localId)).toEqual(['capture/metrics/read']);
   });
 
   it('reads the chosen metric over the chosen range', async () => {
@@ -515,6 +616,9 @@ describe('Metric widget: route, comparison and Show', () => {
         name: 'p95 request time: 412 ms, was 188 ms before the last deploy',
       })).resolves.toBeDefined();
     });
+    expect(await page.queryAllByRole('group')).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: expect.stringMatching(/^p95 request time.*400 ms/s) }),
+    ]));
     const routeMeasure = { kind: 'route', routes: [CHECKOUT], statistic: 'p95' };
     const reads = calls.filter((call) => call.localId === 'capture/metrics/read');
     expect(reads).toHaveLength(1);
@@ -558,7 +662,16 @@ describe('Metric widget: route, comparison and Show', () => {
     await expect(page.queryByText('POST /checkout')).resolves.toBeUndefined();
   });
 
-  it('draws only the line when Show is Chart', async () => {
+  it('says heap use is missing instead of waiting for requests', async () => {
+    const { page } = await mount(renderMetric, { environment: ENVIRONMENT, metric: 'heap' },
+      (localId, input) => localId === 'capture/metrics/read' ? metricsAnswer(input, {}, null) : okAnswer({})(localId, input));
+    await vi.waitFor(async () => {
+      await expect(page.getByText('No heap use yet')).resolves.toBeDefined();
+    });
+    await expect(page.queryByText('Waiting for traffic')).resolves.toBeUndefined();
+  });
+
+  it('exposes the chart reading when Show is Chart', async () => {
     const { page, calls } = await mount(renderMetric,
       { environment: ENVIRONMENT, metric: 'p95', show: 'chart' }, comparing({ status: 'inconclusive', reasons: [] }));
     await vi.waitFor(() => {
@@ -567,7 +680,41 @@ describe('Metric widget: route, comparison and Show', () => {
     await vi.waitFor(async () => {
       await expect(page.queryByText('Waiting for traffic')).resolves.toBeUndefined();
     });
+    await vi.waitFor(async () => {
+      expect(await page.queryAllByRole('group')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: expect.stringMatching(/^p95 request time.*400 ms/s) }),
+      ]));
+    });
     await expect(page.queryByRole('group', { name: 'p95 request time: 412 ms' })).resolves.toBeUndefined();
+  });
+});
+
+describe('Metric widget: Chart with a window figure only', () => {
+  it.each(['sampled_spans', 'metric_points'] as const)('announces the figure once for %s without a drawable trend', async basis => {
+    const { page } = await mount(renderMetric,
+      { environment: ENVIRONMENT, metric: 'p95', show: 'chart' },
+      (_localId, input) => {
+        const since = input.since as number;
+        const until = input.until as number;
+        return {
+          selectedServiceName: 'billing-api/Production',
+          result: { status: 'up', observedAt: until, evidence: { kind: 'none' },
+            measurements: { measure: 'p95', unit: 'ms', basis, value: 412, p95Ms: 412, requestCount: 1,
+              window: { since, until }, completeness: 'complete', reasons: [],
+              producers: [{ serviceName: 'billing-api/Production' }] },
+          },
+          routes: [],
+          trend: [{ since, until: basis === 'sampled_spans' ? since + 412 : until, unit: 'ms', value: 412, count: 1 }],
+        };
+      },
+    );
+    await vi.waitFor(async () => {
+      expect(await page.queryAllByRole('group')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: 'p95 request time: 412 ms' }),
+      ]));
+    });
+    expect((await page.queryAllByRole('group')).filter(group => group.name?.includes('412 ms'))).toHaveLength(1);
+    expect(document.querySelector('[data-testid="telemetry.metric.line"] svg')).toBeNull();
   });
 });
 

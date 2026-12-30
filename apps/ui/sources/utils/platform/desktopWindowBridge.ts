@@ -11,6 +11,7 @@ export const DESKTOP_WINDOW_START_DRAGGING_COMMAND = 'desktop_start_window_dragg
 
 export const DESKTOP_WINDOW_EVENTS = {
     state: 'desktopWindow://state',
+    chromePolicy: 'desktopWindow://chromePolicy',
 } as const;
 
 export type DesktopWindowChromeStrategy =
@@ -21,6 +22,7 @@ export type DesktopWindowChromeStrategy =
 
 export interface DesktopWindowChromePolicy {
     strategy: DesktopWindowChromeStrategy;
+    readFailed?: true;
     canSetNativeTitleBar?: boolean;
     nativeTitleBarPersistenceError?: boolean;
     /** Saved choice when a host can apply the frame only on next window creation. */
@@ -69,6 +71,13 @@ function normalizeDesktopWindowChromePolicy(value: unknown): DesktopWindowChrome
 const chromePolicyListeners = new Set<(policy: DesktopWindowChromePolicy) => void>();
 let retainedChromePolicy: DesktopWindowChromePolicy | null = null;
 let chromePolicyInFlight: Promise<DesktopWindowChromePolicy> | null = null;
+let chromePolicyEventSubscription: Promise<(() => void) | null> | null = null;
+
+function publishDesktopWindowChromePolicy(policy: DesktopWindowChromePolicy): void {
+    if (chromePolicyListeners.size === 0) return;
+    retainedChromePolicy = policy;
+    for (const listener of chromePolicyListeners) listener(policy);
+}
 
 export function getCachedDesktopWindowChromePolicy(): DesktopWindowChromePolicy | null {
     if (!isDesktopHost()) {
@@ -79,10 +88,21 @@ export function getCachedDesktopWindowChromePolicy(): DesktopWindowChromePolicy 
 
 export function subscribeDesktopWindowChromePolicy(listener: (policy: DesktopWindowChromePolicy) => void): () => void {
     chromePolicyListeners.add(listener);
+    if (chromePolicyEventSubscription === null && isDesktopHost()) {
+        const subscription = listenDesktopHostEvent<unknown>(DESKTOP_WINDOW_EVENTS.chromePolicy, (payload) => {
+            if (chromePolicyEventSubscription === subscription) {
+                publishDesktopWindowChromePolicy(normalizeDesktopWindowChromePolicy(payload));
+            }
+        }).catch(() => null);
+        chromePolicyEventSubscription = subscription;
+    }
     return () => {
         chromePolicyListeners.delete(listener);
         if (chromePolicyListeners.size === 0) {
             retainedChromePolicy = null;
+            const subscription = chromePolicyEventSubscription;
+            chromePolicyEventSubscription = null;
+            void subscription?.then((unlisten) => unlisten?.()).catch(() => {});
         }
     };
 }
@@ -98,12 +118,8 @@ export async function setDesktopNativeTitleBar(useNativeTitleBar: boolean): Prom
     if (policy.canSetNativeTitleBar !== true) {
         throw new Error('Native title bar preference is unavailable');
     }
-    if (chromePolicyListeners.size > 0) {
-        retainedChromePolicy = policy;
-    }
-    // The main webview is the only writer. Publish the native owner's effective policy,
-    // including a failed save, so settings, controls and drag regions agree immediately.
-    for (const listener of chromePolicyListeners) listener(policy);
+    // The caller gets the same effective policy that native sends to its peers.
+    publishDesktopWindowChromePolicy(policy);
     return policy;
 }
 
@@ -130,15 +146,18 @@ async function resolveDesktopWindowChromePolicy(): Promise<DesktopWindowChromePo
 
     const request = (async () => {
         try {
+            // Listen before reading so a change from a peer is visible during the first read.
+            if (chromePolicyEventSubscription) await chromePolicyEventSubscription;
+            if (retainedChromePolicy !== null) return retainedChromePolicy;
             const resolved = normalizeDesktopWindowChromePolicy(
                 await invokeDesktopHost<DesktopWindowChromePolicy>(DESKTOP_WINDOW_CHROME_POLICY_COMMAND),
             );
-            if (chromePolicyListeners.size > 0) {
-                retainedChromePolicy = resolved;
+            if (retainedChromePolicy === null) {
+                publishDesktopWindowChromePolicy(resolved);
             }
-            return resolved;
+            return retainedChromePolicy ?? resolved;
         } catch {
-            return DISABLED_DESKTOP_WINDOW_CHROME_POLICY;
+            return retainedChromePolicy ?? { strategy: 'none', readFailed: true };
         } finally {
             // Only one read is ever under way: a second caller joins it above.
             chromePolicyInFlight = null;

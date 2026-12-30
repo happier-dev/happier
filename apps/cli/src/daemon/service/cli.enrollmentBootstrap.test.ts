@@ -100,7 +100,7 @@ it('enrollment installs then starts only after bootstrap succeeds while the old 
                 if (starting) {
                     // A service can still be loaded after its daemon exits before
                     // the separate enrollment Start. Rebootstrap must not trust it.
-                    clearDaemonStateForTestTeardown();
+                    await clearDaemonStateForTestTeardown();
                     published = false;
                 }
                 const output = captureStdoutJsonOutput();

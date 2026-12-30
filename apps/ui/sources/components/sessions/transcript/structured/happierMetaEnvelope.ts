@@ -1,4 +1,4 @@
-import { parseSessionMediaMessageMeta, type ParsedSessionMediaMessageMeta, type SessionMediaInlineMediaSummary } from '@/sync/domains/session/media/sessionMediaMessageMeta';
+import { readStoredSessionMediaMessageMeta as readTranscriptSessionMediaMeta, type ParsedSessionMediaMessageMeta, type SessionMediaInlineMediaSummary } from '@/sync/domains/session/media/sessionMediaMessageMeta';
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { isSessionMediaInlineRenderableImageMimeType } from '@/components/sessions/media/presentation';
 import { readStoredHappierMetaEnvelope, type HappierMetaEnvelope } from '@happier-dev/protocol/messages/structured/HappierMetaEnvelope';
@@ -27,11 +27,7 @@ export function readTranscriptAttachmentsMeta(meta: unknown): AttachmentsMessage
     return parsed.success && parsed.data.attachments.length > 0 ? parsed.data : null;
 }
 
-export function readTranscriptSessionMediaMeta(meta: unknown): ParsedSessionMediaMessageMeta | null {
-    const primary = parseHappierMetaEnvelope(meta);
-    const envelope = primary?.kind === 'session_media.v1' ? primary : parseHappierMetaEnvelope(meta, 'happierMedia');
-    return parseSessionMediaMessageMeta(envelope);
-}
+export { readTranscriptSessionMediaMeta };
 
 /** Display native picture bytes through the Session viewer without presenting them as workspace files. */
 export function readTranscriptDisplaySessionMediaMeta(meta: unknown, role: 'user' | 'agent'): ParsedSessionMediaMessageMeta | null {

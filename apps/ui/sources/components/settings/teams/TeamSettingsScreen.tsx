@@ -39,6 +39,7 @@ import {
     type BrowserUserBrowserExtensionPolicyV1,
 } from '@happier-dev/protocol/browser/policy/v1';
 import { t } from '@/text';
+import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 
 import { useTeamManagerNames } from '@/hooks/teams/useTeamManagerNames';
@@ -46,7 +47,7 @@ import { useTeamManagerNames } from '@/hooks/teams/useTeamManagerNames';
 import { askTeamManagersText } from './collection/teamsCreateGuidanceText';
 import { MemberDefaultsSummaryRow } from './defaults/MemberDefaultsSummaryRow';
 import { readMemberDefaults } from './defaults/memberDefaults';
-import { teamMembersPath, teamNewMembersPath } from './teamsRoutes';
+import { teamDetailPath, teamMembersPath, teamNewMembersPath } from './teamsRoutes';
 import { TeamSection } from './TeamSection';
 import { TeamLogoPicker } from './TeamLogoPicker';
 import type { TeamSectionContext } from './teamSectionContext';
@@ -615,7 +616,7 @@ const TeamLifecycleSection = React.memo(function TeamLifecycleSection(props: Rea
         setBusy(false);
         lifecycleInFlightRef.current = false;
         if (outcome.kind === 'failed') { setFailure(outcome.failure); return; }
-        router.back();
+        safeRouterBack({ router, fallbackHref: teamDetailPath(context.address) });
     }, [context, router]);
 
     const restore = React.useCallback(async () => {

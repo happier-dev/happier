@@ -175,6 +175,12 @@ function describeNotice(
               'inbox.actionOperations.isolationRecovery.applyingHint',
             ),
           };
+    case 'accepted_unavailable':
+      return {
+        tone: 'warning',
+        title: t('inbox.actionOperations.isolationReview.unavailable'),
+        description: describeAgentIsolationUnavailable(outcome.status),
+      };
     case 'review_changed':
       return {
         tone: 'warning',

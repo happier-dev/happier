@@ -240,6 +240,21 @@ describe('buildAgentInputActionMenuActions', () => {
         expect(actions.map((item) => item.id)).toEqual(['attach', 'link', 'second', 'resume', 'first']);
     });
 
+    it.each(['Machine Work', 'Work', 'Mac'])('uses the entire machine name %s in the overflow', (machineName) => {
+        const [machine] = buildAgentInputActionMenuActions({
+            ...base,
+            resolvedControls: {
+                ...resolved(['machine']),
+                controls: buildAgentInputPlacementDescriptors({
+                    coreControls: [{ id: 'machine', title: 'Machine' }],
+                }),
+            },
+            onMachineClick: () => {},
+            machineName,
+        });
+        expect(machine).toMatchObject({ label: 'Machine', value: machineName });
+    });
+
     it('keeps machine and folder labels and removal on their existing menu path', () => {
         const remove = vi.fn();
         const actions = buildAgentInputActionMenuActions({

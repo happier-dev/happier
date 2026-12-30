@@ -6,9 +6,12 @@ import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { AuthEntryProjectionV1Schema } from '@happier-dev/protocol/auth/entry';
+import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import type { EmailPasswordLoginTarget } from '@/auth/password/loginEmailPassword';
 import { renderScreen } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { createPlainAccountEncryptionCurrentnessHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { Platform } from 'react-native';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
@@ -31,6 +34,8 @@ import { UNAUTH_BACK_TEST_ID } from '@/components/onboarding/unauthShell/stepBac
 import { WizardModalShell } from '@/components/onboarding/ui/WizardModalShell';
 import { AuthenticatedAccountEntryRouteSurface } from './AuthenticatedAccountEntryRouteSurface';
 import { HomeRecoveryAuthenticationFlow } from '@/components/account/auth/HomeRecoveryAuthenticationFlow';
+import { TeamJoinScreen } from '@/components/teams/join/TeamJoinScreen';
+import { teamInvitationPreviewFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import TeamSignInRoute from '@/app/(app)/teams/[teamId]/sign-in';
 import { SecretKeyLoginForm, type SecretKeyLoginTarget } from '@/components/account/restore/SecretKeyLoginForm';
 import { EmailPasswordAuthPanel } from '@/components/account/auth/emailPassword/EmailPasswordAuthPanel';
@@ -123,14 +128,18 @@ function answerCommonEndpointRequest(fixture: ReturnType<typeof createDirectoryH
     // A Home names the same sign-in methods to a signed-in reader.
     if (path === '/v1/features' || path === '/v1/features/authenticated') {
         const directory = endpoint === fixture.service.endpointUrl;
-        return json({ ...createRootLayoutFeaturesResponse({ capabilities: {
+        const features = createRootLayoutFeaturesResponse({ capabilities: {
             auth: { keyChallenge: { v2: true }, methods: [{ id: 'key_challenge', actions: [{ id: 'login', enabled: true, mode: 'keyed' }] }] },
             accountStoredContentCompatibility: { v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
                 currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1' },
             ...(directory ? { accountDirectory: fixture.service.capability } : {}),
             serverIdentity: { serverIdentityId: directory ? fixture.service.serverIdentityId : endpoint === homeAIdentity.serverUrl ? 'srv_home_a' : fixture.home.homeServerIdentityId },
             server: { canonicalServerUrl: endpoint },
-        } }), ...(endpoint === homeBUrl ? { homeConnectionDescriptor: fixture.home.connectionDescriptor } : {}) });
+        } });
+        if (endpoint === homeBUrl) {
+            expect(tryWriteServerEnabledBitInPlace(features, 'teams', true)).toBe(true);
+        }
+        return json({ ...features, ...(endpoint === homeBUrl ? { homeConnectionDescriptor: fixture.home.connectionDescriptor } : {}) });
     }
     if (path.endsWith('/challenge')) return json({ challengeId: 'challenge', nonce: 'nonce',
         issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
@@ -184,7 +193,11 @@ it.each([...( ['directory', 'home'] as const).flatMap(journey => (['success', 'c
             return id;
         }
         if (command === 'plugin:event|unlisten') { listeners.get(String(args?.event))?.delete(Number(args?.eventId)); return; }
-        if (command === 'desktop_show_main_window') { order.push('main-focused'); return; }
+        if (command === 'desktop_show_main_window') {
+            expect(args?.userInitiated).toBeUndefined();
+            order.push('main-focused');
+            return;
+        }
         if (command === 'desktop_app_windows_teardown') {
             expect(args).toEqual({ scopes: [{ serverId: resolveServerProfileScopeId(homeB), accountId: 'outgoing-account' }] });
             // Observe the native storage boundary without re-entering the
@@ -380,6 +393,9 @@ it.each(serviceEntryRefusals)('reports the selected sign-in service refusal %s o
     await vi.waitFor(() => expect(screen?.findByTestId('authenticated-account-entry-unavailable')).not.toBeNull());
     const visible = screen.getTextContent();
     expect(visible.split(t(title))).toHaveLength(2);
+    if (reason === 'not_account_service') {
+        expect(visible).toContain('Choose another sign-in service or sign in directly if this is your Home.');
+    }
     expect(visible).not.toContain(t('common.retry'));
     await act(async () => screen!.findByType(WizardModalShell as never).props.onBack());
     expect(onExit).toHaveBeenCalledExactlyOnceWith('/settings/account');
@@ -398,14 +414,21 @@ it.each(serviceEntryRefusals)('reports the selected sign-in service refusal %s o
     screen = await renderScreen(<AuthProvider initialCredentials={null}><WelcomeWithSelectedService /></AuthProvider>);
     await vi.waitFor(() => expect(screen?.findByTestId('welcome-account-service-recovery')).not.toBeNull());
     expect(screen.getTextContent().split(t(title))).toHaveLength(2);
+    if (reason === 'not_account_service') {
+        expect(screen.getTextContent()).toContain('Choose another sign-in service or sign in directly if this is your Home.');
+    }
     expect(screen.findByTestId('welcome-account-service-retry')).toBeNull();
     await screen.pressByTestIdAsync('welcome-account-service-choose-another');
     expect(chooseAnotherService).toHaveBeenCalledOnce();
 });
 
-it.each(['route', 'wizard', 'cancel'])('%s retains service-key continuation until exact Home authentication and material are ready', async (surface) => {
+it.each(['route', 'wizard', 'cancel', 'invitation', 'invitation-elsewhere', 'invitation-cancel', 'invitation-switch-account'])('%s retains service-key continuation until exact Home authentication and material are ready', async (surface) => {
     await installStorageGlobals();
-    const materialCompletion = vi.spyOn(await import('@/sync/ops/accountDirectory/completeAccountServicePostAuth'), 'supplyAccountServiceHomeMaterial');
+    const invitation = surface.startsWith('invitation');
+    const cancelInvitation = surface === 'invitation-cancel';
+    const switchInvitationAccount = surface === 'invitation-switch-account';
+    const reopenNotice = "If you don't come back here, open the invitation again.";
+    const invitationToken = 'I'.repeat(43);
     const fixture = createDirectoryHttpFixture();
     if (surface !== 'wizard') {
         fixture.state.homes = [];
@@ -416,10 +439,79 @@ it.each(['route', 'wizard', 'cancel'])('%s retains service-key continuation unti
     }
     const { homeA, homeB } = await adoptHomes(fixture);
     const originalFocus = getActiveServerId();
+    const previousCredentials = surface === 'invitation-elsewhere'
+        ? { token: createAccountTokenForTests('home-a-invitee', { currentAccount: true }) }
+        : null;
+    if (previousCredentials) {
+        expect(await TokenStorage.setCredentialsForServerUrl(homeA.serverUrl, { serverId: 'srv_home_a' }, previousCredentials)).toBe(true);
+    }
+    const oldHomeAccount = switchInvitationAccount
+        ? { token: createAccountTokenForTests('old-home-b-invitee', { currentAccount: true }) }
+        : null;
+    if (oldHomeAccount) {
+        expect(await TokenStorage.setCredentialsForServerUrl(homeB.serverUrl,
+            { serverId: fixture.home.homeServerIdentityId }, oldHomeAccount)).toBe(true);
+    }
+    const preview = teamInvitationPreviewFixture({
+        home: { serverId: fixture.home.homeServerIdentityId, displayName: 'Home B', storageMode: 'plain' },
+    });
+    const invitationProjection = AuthEntryProjectionV1Schema.parse({
+        v: 1,
+        state: 'admission_required',
+        scope: { kind: 'invitation' },
+        home: preview.home,
+        team: { teamId: preview.team.teamId, name: preview.team.name, logo: null },
+        invitationEmailVerificationRequired: false,
+        signInService: { v: 1, mode: 'external', endpoint: fixture.service.endpointUrl,
+            expectedServerIdentityId: fixture.service.serverIdentityId },
+        actions: [],
+        autoRedirect: null,
+    });
+    const admitted = vi.fn();
     const prematureFocus: string[] = [];
     unsubscribeFocus = subscribeActiveServer((snapshot) => { if (snapshot.serverId !== originalFocus) prematureFocus.push(snapshot.serverId); });
     let releaseHomeAuthentication: (() => void) | undefined;
     boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (invitation && path === '/v1/team-invitations/preview') {
+            expect(endpoint).toBe(homeB.serverUrl);
+            expect(JSON.parse(String(init?.body))).toEqual({ v: 1, token: invitationToken });
+            return json({ outcome: 'ok', preview });
+        }
+        const entryScope = invitation && path === '/v1/auth/entry' && typeof init?.body === 'string'
+            ? JSON.parse(init.body).scope
+            : null;
+        if (entryScope?.kind === 'invitation') {
+            expect(endpoint).toBe(homeB.serverUrl);
+            expect(entryScope).toEqual({ kind: 'invitation', token: invitationToken });
+            const credentials = new Headers(init?.headers).get('authorization');
+            if (oldHomeAccount && credentials === `Bearer ${oldHomeAccount.token}`) {
+                return json({ ...invitationProjection, actions: [{ kind: 'switch_account' }] });
+            }
+            expect([null, `Bearer ${fixture.token}`]).toContain(credentials);
+            return json(invitationProjection);
+        }
+        if (invitation && path === '/v1/team-invitations/accept') {
+            admitted(endpoint, JSON.parse(String(init?.body)), new Headers(init?.headers).get('authorization'));
+            return json({ outcome: 'joined', teamId: preview.team.teamId });
+        }
+        if (path === '/v1/auth/entry' && (
+            (cancelInvitation && endpoint === fixture.service.endpointUrl)
+            || (switchInvitationAccount && endpoint === homeB.serverUrl && entryScope?.kind === 'home')
+        )) {
+            return json(AuthEntryProjectionV1Schema.parse({
+                v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
+                actions: [
+                    { kind: 'authenticate', methodId: 'key_challenge', action: 'login', mode: 'keyed',
+                        origin: 'home', presentation: { displayName: 'Account key' } },
+                    { kind: 'authenticate', methodId: 'github', action: 'login', mode: 'keyless',
+                        origin: 'home', presentation: { displayName: 'GitHub' } },
+                ],
+            }));
+        }
+        if (oldHomeAccount && endpoint === homeB.serverUrl && path === '/v1/account/profile'
+            && new Headers(init?.headers).get('authorization') === `Bearer ${oldHomeAccount.token}`) {
+            return json(AccountProfileSchema.parse({ id: 'old-home-b-invitee' }));
+        }
         const common = answerCommonEndpointRequest(fixture, homeA, homeB.serverUrl, endpoint, path);
         if (common) return common;
         if (path === '/v1/auth') {
@@ -442,11 +534,39 @@ it.each(['route', 'wizard', 'cancel'])('%s retains service-key continuation unti
         });
         return <>{controller.body}</>;
     }
-    screen = await renderScreen(<AuthProvider initialCredentials={null}>{surface === 'wizard' ? <WizardBody /> : <AuthenticatedAccountEntryRouteSurface
-        request={{ service: fixture.service, intent: { kind: 'enter', target: { kind: 'explicit', homeServerIdentityId: fixture.home.homeServerIdentityId } }, returnTo: '/' }}
-        routeParams={{}} onExit={onExit} />}</AuthProvider>);
+    screen = await renderScreen(<AuthProvider initialCredentials={previousCredentials}>
+        {invitation
+            ? <TeamJoinScreen token={invitationToken} homeTarget={fixture.home.homeServerIdentityId} />
+            : surface === 'wizard' ? <WizardBody /> : <AuthenticatedAccountEntryRouteSurface
+                request={{ service: fixture.service, intent: { kind: 'enter', target: { kind: 'explicit', homeServerIdentityId: fixture.home.homeServerIdentityId } }, returnTo: '/' }}
+                routeParams={{}} onExit={onExit} />}
+    </AuthProvider>);
+    if (switchInvitationAccount) {
+        await vi.waitFor(() => expect(screen?.findByTestId('team-auth-entry-use-another-account'), screen?.getTextContent()).not.toBeNull());
+        await screen.pressByTestIdAsync('team-auth-entry-use-another-account');
+        expect(admitted).not.toHaveBeenCalled();
+    }
+    if (invitation) {
+        await vi.waitFor(() => expect(screen?.findByTestId('team-auth-entry-account-service'), screen?.getTextContent()).not.toBeNull());
+        await screen.pressByTestIdAsync('team-auth-entry-account-service');
+        expect(navigation.push).not.toHaveBeenCalled();
+    }
     const serviceKeyAction = surface === 'wizard' ? 'welcome-account-service-key' : 'account-service-auth-key_challenge-login-keyed';
     await vi.waitFor(() => expect(screen?.findByTestId(serviceKeyAction)).not.toBeNull());
+    if (invitation) {
+        if (cancelInvitation) {
+            expect(screen.findByTestId('account-service-auth-github-login-keyless')).not.toBeNull();
+            expect(screen.getTextContent()).toContain(reopenNotice);
+            await screen.pressByTestIdAsync('account-service-auth-back');
+            await vi.waitFor(() => expect(screen?.findByTestId('team-auth-entry-account-service')).not.toBeNull());
+            expect(screen.getTextContent()).toContain(preview.team.name);
+            expect(admitted).not.toHaveBeenCalled();
+            expect(navigation.push).not.toHaveBeenCalled();
+            expect(getActiveServerId()).toBe(originalFocus);
+            return;
+        }
+        expect(screen.getTextContent()).not.toContain(reopenNotice);
+    }
     await screen.pressByTestIdAsync(serviceKeyAction);
     const submitKey = submitServiceKey;
     await submitKey();
@@ -462,6 +582,12 @@ it.each(['route', 'wizard', 'cancel'])('%s retains service-key continuation unti
         await vi.waitFor(() => expect(screen?.findByTestId('account-service-continuation-explicit_target_not_linked-action')).not.toBeNull());
         await screen.pressByTestIdAsync('account-service-continuation-explicit_target_not_linked-action');
         await vi.waitFor(() => expect(screen?.findByTestId('home-auth-key_challenge-login-keyed'), screen?.getTextContent()).not.toBeNull());
+        if (switchInvitationAccount) {
+            expect(screen.findByTestId('home-auth-github-login-keyless')).not.toBeNull();
+            expect(screen.getTextContent()).toContain(reopenNotice);
+        } else {
+            expect(screen.getTextContent()).not.toContain(reopenNotice);
+        }
         await screen.pressByTestIdAsync('home-auth-key_challenge-login-keyed');
     }
     if (surface === 'cancel') {
@@ -480,12 +606,13 @@ it.each(['route', 'wizard', 'cancel'])('%s retains service-key continuation unti
         return;
     }
     if (surface === 'wizard') {
-        await act(async () => screen!.findByTestId('restore-manual-secret-input')!.props.onChangeText(encodeBase64(fixture.homeRecoverySecret, 'base64url')));
+        await act(async () => { screen!.changeTextByTestId('restore-manual-secret-input', formatRecoveryKey(fixture.homeRecoverySecret)); });
+        expect(screen.findHostByTestId('restore-manual-submit')?.props.disabled === true).toBe(false);
         await screen.pressByTestIdAsync('restore-manual-submit');
-        expect(materialCompletion).toHaveBeenCalledOnce();
-        const completion = materialCompletion.mock.results[0];
-        if (completion?.type !== 'return') throw new Error('Expected material completion to return its real operation');
-        await act(async () => { await completion.value; });
+        await vi.waitFor(() => {
+            expect(screen?.findByTestId('restore-manual-secret-error')?.props.children ?? null).toBeNull();
+            expect(onPostAuth.mock.calls.map(([result]) => result.kind)).toContain('home_entered');
+        });
     } else {
         await submitKey();
     }
@@ -494,9 +621,18 @@ it.each(['route', 'wizard', 'cancel'])('%s retains service-key continuation unti
         // The key typed for an unencrypted Account is kept as an earlier key: it still opens what 0.2 encrypted.
         ...(surface === 'wizard' ? { secret: encodeBase64(fixture.homeRecoverySecret, 'base64url'), encryptionOffAtMs: expect.any(Number) } : { secret: 'A'.repeat(43), custody: 'historical' }),
     }));
-    await vi.waitFor(() => expect(onExit).toHaveBeenCalledWith('/', ...(surface === 'wizard' ? [] : [{
-        kind: 'home_entered', homeServerIdentityId: fixture.home.homeServerIdentityId, selection: 'explicit',
-    }])));
+    if (invitation) {
+        await vi.waitFor(() => expect(screen?.findByTestId('team-auth-entry-join'), screen?.getTextContent()).not.toBeNull());
+        await screen.pressByTestIdAsync('team-auth-entry-join');
+        await vi.waitFor(() => expect(admitted).toHaveBeenCalledExactlyOnceWith(
+            homeB.serverUrl, { v: 1, token: invitationToken }, `Bearer ${fixture.token}`,
+        ));
+        await vi.waitFor(() => expect(screen?.findByTestId('team-auth-entry-admission-complete')).not.toBeNull());
+    } else {
+        await vi.waitFor(() => expect(onExit).toHaveBeenCalledWith('/', ...(surface === 'wizard' ? [] : [{
+            kind: 'home_entered', homeServerIdentityId: fixture.home.homeServerIdentityId, selection: 'explicit',
+        }])));
+    }
     expect(getActiveServerSnapshot().serverId).toBe(resolveServerProfileScopeId(homeB));
-    expect(fixture.state.calls.filter(({ path }) => path.includes('/login-assertion'))).toHaveLength(surface === 'route' ? 0 : 1);
+    expect(fixture.state.calls.filter(({ path }) => path.includes('/login-assertion'))).toHaveLength(surface === 'wizard' ? 1 : 0);
 });

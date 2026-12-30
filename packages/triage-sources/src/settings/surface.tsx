@@ -92,6 +92,7 @@ import {
   advanceTriageSourceSettingsRowLifecycle,
   describeTriageSourceConfiguredRead,
   describeTriageSourceFailure,
+  instanceKey,
   projectTriageSourceSettingsRows,
   readTriageSourceConfiguration,
   readTriageSourceConfiguredInstances,
@@ -160,6 +161,7 @@ export type TriageSourceSettingsSurfaceIdentityV1 = Readonly<{
 
 export type TriageSourceSettingsDraftEditorPropsV1 = Readonly<{
   draft: TriageSourceInstanceDraftV1;
+  control: Exclude<TriageSourceSettingsRowControlV1['id'], 'remove'>;
   busy: boolean;
   onSubmit: (draft: TriageSourceInstanceDraftV1) => Promise<void>;
   onCancel: () => void;
@@ -169,7 +171,7 @@ type ConfigurationOutcomes = Readonly<Record<string, TriageSourceSettingsConfigu
 type RowLifecycles = Readonly<Record<string, TriageSourceSettingsRowLifecycleV1>>;
 type DraftEdit = Readonly<{
   row: TriageSourceSettingsRowV1;
-  control: Exclude<TriageSourceSettingsRowControlV1['id'], 'remove'>;
+  control: TriageSourceSettingsDraftEditorPropsV1['control'];
 }>;
 
 function isSettledConfigurationSuccess(outcome: TriageSourceSettingsConfigurationV1): boolean {
@@ -326,16 +328,27 @@ export function createTriageSourceSettingsSurface(
       const settled = await administerExecute(input);
       setSubmitting(null);
       const outcome = readTriageSourceConfiguration(settled);
-      setOutcomes((previous) => ({ ...previous, [key]: outcome }));
+      // A saved draft may name another scope: the target then retired this row and answered with the row of
+      // that scope, so the answer belongs to the committed draft's row and never to the one that was edited.
+      const committedKey = 'draft' in input && isSettledConfigurationSuccess(outcome)
+        ? instanceKey(input.draft.binding, input.draft.localInstanceKey) : key;
+      setOutcomes(({ [key]: _answered, ...others }) => ({ ...others, [committedKey]: outcome }));
       setLearned((previous) => {
-        const current = previous[key] ?? UNKNOWN_TRIAGE_SOURCE_SETTINGS_ROW_LIFECYCLE_V1;
+        const current = previous[committedKey] ?? UNKNOWN_TRIAGE_SOURCE_SETTINGS_ROW_LIFECYCLE_V1;
         const next = advanceTriageSourceSettingsRowLifecycle(current, outcome, input);
+        if (committedKey !== key && input.kind === 'reconfigure') {
+          return { ...previous, [committedKey]: next, [key]: { kind: 'retired', sourceInstanceId: input.sourceInstanceId } };
+        }
         // A refused, unreadable or unknown arm teaches nothing, and recording
         // it here would shadow what the target's own read says about this row.
-        return next === current ? previous : { ...previous, [key]: next };
+        return next === current ? previous : { ...previous, [committedKey]: next };
+      });
+      // The listing may not show the committed scope yet; the target's own read does.
+      if (committedKey !== key) void runConfiguredRead({
+        v: 1, source: { pluginId: identity.pluginId, localId: identity.sourceLocalId },
       });
       return outcome;
-    }, [administerExecute]);
+    }, [administerExecute, identity.pluginId, identity.sourceLocalId, runConfiguredRead]);
 
     const submitDraft = React.useCallback(async (
       edit: DraftEdit,
@@ -583,6 +596,7 @@ export function createTriageSourceSettingsSurface(
                         draft={draftEdit.row.configuredConfiguration === null
                           ? draftEdit.row.draft
                           : { ...draftEdit.row.draft, configuration: draftEdit.row.configuredConfiguration }}
+                        control={draftEdit.control}
                         busy={submitting === draftEdit.row.key}
                         onSubmit={async (draft) => {
                           await submitDraft(draftEdit, draft);

@@ -170,6 +170,54 @@ describe("sessionRoutes v2 patch with the real metadata owner", () => {
         expect(emitUpdate.mock.calls.some(([event]) => event.userId === f.viewer.id && event.payload.body.t === "update-session")).toBe(false);
     });
 
+    it("keeps a legacy PATCH frame paired with its commit when a later row is visible", async () => {
+        const f = await fixture(0);
+        const request = f.route.createRequest({ body: {
+            metadata: { ciphertext: "first-write", expectedVersion: 4 },
+        } });
+        const reply = f.route.createReply();
+        const send = reply.send.getMockImplementation()!;
+        let laterWrite: Promise<unknown> | undefined;
+        reply.send.mockImplementation((body: unknown) => {
+            laterWrite = Promise.resolve(db.session.update({
+                where: { id: f.session.id },
+                data: { metadata: "later-write", metadataVersion: 6 },
+            }));
+            return send(body);
+        });
+        const findUnique = db.session.findUnique.bind(db.session);
+        let postCommitReads = 0;
+        vi.spyOn(db.session, "findUnique").mockImplementation(args => {
+            if (!laterWrite) return findUnique(args);
+            postCommitReads += 1;
+            return laterWrite.then(() => findUnique(args)) as ReturnType<typeof findUnique>;
+        });
+
+        await f.route.handler(request, reply);
+        await laterWrite;
+        expect((await db.session.findUniqueOrThrow({ where: { id: f.session.id } })).metadataVersion).toBe(6);
+        const cursor = (await db.account.findUniqueOrThrow({ where: { id: f.owner.id } })).seq;
+        expect(reply.send).toHaveBeenCalledWith({ success: true, metadata: { version: 5 } });
+        expect(emitUpdate.mock.calls.map(([event]) => event)).toContainEqual(expect.objectContaining({
+            userId: f.owner.id, payload: expect.objectContaining({
+                seq: cursor, body: expect.objectContaining({ t: "update-session", id: f.session.id,
+                    metadata: { value: "first-write", version: 5 }, agentState: undefined }),
+            }),
+        }));
+        expect(postCommitReads).toBe(0);
+    });
+
+    it("does not reload or publish a legacy PATCH that changes nothing", async () => {
+        const f = await fixture(0);
+        const read = vi.spyOn(db.session, "findUnique");
+        const result = await f.route.invoke({ body: {
+            metadata: { ciphertext: "legacy-metadata", expectedVersion: 4 },
+        } });
+        expect(result.response).toEqual({ success: true, metadata: { version: 4 } });
+        expect(emitUpdate).not.toHaveBeenCalled();
+        expect(read).not.toHaveBeenCalled();
+    });
+
     it.each([0, 1] as const)("refuses an active conditioned mutation in layout %s without writing or publishing", async layout => {
         const f = await fixture(layout, true);
         const body = layout === 0 ? {

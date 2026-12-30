@@ -5,14 +5,16 @@ import { definePlugin, HEALTH_CHECK_KINDS_V1, HealthCheckTcpConfigV1ProtocolSche
 import { PluginWebhookHeartbeatManageInputV1ProtocolSchema, PluginWebhookHeartbeatManageResultV1ProtocolSchema } from '@happier-dev/plugin-sdk';
 import { httpRequestActions } from './httpRequest.js';
 import { systemdRuntime } from './systemd.js';
-import { savedBuiltinHealthCheckActionId } from './actionIds.js';
+import { MACHINE_SERVICES_ROLE_ID, savedBuiltinHealthCheckActionId } from './actionIds.js';
 import { healthCatalogActions } from './healthCatalog.js';
 import { savedHealthRemovalActions } from './healthRemoval.js';
 import { environmentHealthActions, retainedHealthActions } from './healthResults.js';
 import { monitorActions } from './monitorWebhooks.js';
 import { monitorCapabilityContributions, monitorDefinitions, monitorKinds, monitorObserved } from './monitorDefinitions.js';
 import { composeRuntime } from './compose.js';
+import { composeAdapterLocalId, listenerAdapter } from '@happier-dev/deployment-protocol/v1/machineServiceAdapters';
 import { dockerRuntime } from './docker.js';
+import { listenerRuntime } from './listener.js';
 import { HealthCheckSourceConfigV1ProtocolSchema, HealthCheckSetupInputV1ProtocolSchema,
     HealthCheckSetupPreviewInputV1ProtocolSchema, HealthCheckSetupPreviewResultV1ProtocolSchema,
     HealthCheckHttpConfigV1ProtocolSchema } from '@happier-dev/plugin-sdk';
@@ -25,7 +27,7 @@ import { deploymentEvents, deploymentEventActions, deploymentEventBackgroundServ
 import { managedSetupEvents, managedSetupEventActions, managedSetupEventBackgroundServices } from './managedSetupEvents.js';
 import { mcpUpdateEvents, mcpUpdateEventActions, mcpUpdateEventBackgroundServices } from './mcpUpdateEvents.js';
 import { machinePresenceEvents, machinePresenceEventActions } from './machinePresenceEvents.js';
-import { folderArrivalEvents, folderArrivalEventActions, folderArrivalEventBackgroundServices } from './folderArrivalEvents.js';
+import { folderArrivalEvents, folderArrivalEventActions, folderArrivalEventBackgroundServices, folderArrivalEventResources } from './folderArrivalEvents.js';
 import { createHealthCheckSourceInstanceIdV1, HEALTH_SETUP_OPEN_ACTION_ID, MACHINE_SERVICES_PLUGIN_ID,
     MachineServiceHealthSetupOpenInputV1Schema } from './healthSetup.js';
 
@@ -41,8 +43,11 @@ const locales = ['en', 'de', 'ru', 'pl', 'es', 'fr', 'it', 'pt', 'ca', 'zh-Hans'
 export const plugin = definePlugin({
     id: MACHINE_SERVICES_PLUGIN_ID, version: '0.0.0', displayName: { key: 'plugin.machineServices.name', fallback: 'Machine services' },
     description: { key: 'plugin.machineServices.description', fallback: 'Observe and control existing native services on the selected Machine.' },
-    resources: Object.fromEntries(locales.map(locale => [`i18n-${locale.toLowerCase()}`,
-        { kind: 'asset' as const, path: `assets/i18n/${locale}.json`, contentType: 'application/json' }])),
+    resources: {
+        ...Object.fromEntries(locales.map(locale => [`i18n-${locale.toLowerCase()}`,
+            { kind: 'asset' as const, path: `assets/i18n/${locale}.json`, contentType: 'application/json' }])),
+        ...folderArrivalEventResources,
+    },
     ui: { renderers: [{ id: 'health-setup', kind: 'reactNative', artifact: 'health-setup',
         requiredHostMethods: ['settleEphemeralInput', 'executeAction', 'writeClipboard'] }],
         translations: locales.map(locale => ({ locale, resourceId: `i18n-${locale.toLowerCase()}` })) },
@@ -137,7 +142,7 @@ export const plugin = definePlugin({
             ...(id === HEALTH_STATUS_EVENT ? { setupSurface: { renderer: 'health-setup' } } : {}) } },
     } }])) },
     // Machine roles (OWNER-RULINGS 2026-11-12): local service health and events belong to the Deployments role.
-    machineRoles: { services: { title: { key: 'plugins.machineServices.text.machineServices', fallback: 'Machine services' }, description: { key: 'plugins.machineServices.text.savedHealthChecksAndServiceEventsOn', fallback: 'Saved health checks and service events on this Machine.' }, partOf: 'deployments',
+    machineRoles: { services: { title: { key: 'plugins.machineServices.text.machineServices', fallback: 'Machine services' }, description: { key: 'plugins.machineServices.text.savedHealthChecksAndServiceEventsOn', fallback: 'Saved health checks and service events on this Machine.' }, partOf: MACHINE_SERVICES_ROLE_ID,
         backgroundServices: ['health-observer', ...[...deploymentEventBackgroundServices, ...managedSetupEventBackgroundServices,
             ...mcpUpdateEventBackgroundServices, ...machineOutcomeEventBackgroundServices, ...folderArrivalEventBackgroundServices].map(service => service.declaration.id)] } },
     backgroundServices: [{ declaration: { id: 'health-observer', title: 'Saved health checks', placement: 'daemon' }, runner: runHealthCheckObserver },
@@ -161,10 +166,14 @@ export const plugin = definePlugin({
         docker: { title: 'Docker', executableNames: ['docker'] } },
     projectNativeAdapters: {
         systemd: { declaration: { files: [], roles: ['nativeServiceLifecycle'] }, runtime: systemdRuntime },
-        compose: { declaration: { files: [], roles: ['nativeServiceLifecycle'] }, runtime: composeRuntime },
+        [composeAdapterLocalId]: { declaration: { files: [], roles: ['nativeServiceLifecycle'] }, runtime: composeRuntime },
         'docker-container': { declaration: { files: [], roles: ['nativeServiceLifecycle'] }, runtime: dockerRuntime },
+        [listenerAdapter.localId]: { declaration: { files: [], roles: ['nativeServiceLifecycle'] }, runtime: listenerRuntime },
     },
 });
 
 export const PLUGIN_MANIFEST = plugin.manifest;
 export const manifest = PLUGIN_MANIFEST;
+export { composeAdapterLocalId, isListenerAdapter, listenerAdapter, listenerResourceId, readDockerPortBindings,
+    type ListenerDiscoveryEvidence, type ListenerInventory, type ListenerSocket, type ListenerSocketSnapshot } from '@happier-dev/deployment-protocol/v1/machineServiceAdapters';
+export { observeListener } from './listener.js';

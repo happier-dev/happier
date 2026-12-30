@@ -25,6 +25,9 @@ const EMBEDDED_ENCODED_WEB_URL_PATTERN = /(?:https?|wss?)%3A%2F%2F[^\s"'<>()[\]{
 // in its body (data/blob payloads, javascript source, mailto/tel identities, filesystem paths).
 const SCHEME_ONLY_VALUE_PATTERN = /^(?:data|javascript|vbscript|blob|filesystem|file|ftp|mailto|tel|sms|intent|chrome|chrome-extension|about):/iu;
 
+// `#billing\/card` names an element ID: every slash is a CSS escape after the `#`, none separates a path.
+const ESCAPED_SLASH_ID_SELECTOR_PATTERN = /^[^/#]*#(?:[^/\\]|\\.)*$/u;
+
 function isTokenShapedChunk(chunk: string): boolean {
   if (chunk.length >= 20 && /^[0-9a-f]+$/i.test(chunk)) return true;
   if (chunk.length >= 16 && /^[0-9]+$/.test(chunk)) return true;
@@ -148,7 +151,7 @@ export function stripUrlValuesInString(value: string): string {
     if (trimmed.startsWith('/')) {
       return stripBrowserDiagnosticUrlValues(trimmed);
     }
-    if (trimmed.includes('/')) {
+    if (trimmed.includes('/') && !ESCAPED_SLASH_ID_SELECTOR_PATTERN.test(trimmed)) {
       return stripBrowserDiagnosticUrlValues(trimmed);
     }
   }

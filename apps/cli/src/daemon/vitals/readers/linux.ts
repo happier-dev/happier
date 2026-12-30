@@ -240,7 +240,8 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
         entries.sort((a, b) => a.id.localeCompare(b.id));
         const counted = entries.filter(entry => entry.included);
         const counters = (interfaces: typeof entries) => Object.fromEntries(interfaces.flatMap(entry => [[`${entry.id}:rx`, entry.rx], [`${entry.id}:tx`, entry.tx]]));
-        const delta = networkRates({ monotonicMs: input.monotonicMs, counters: counters(counted) }, input.intervalMs);
+        const countedCounters = counters(counted);
+        const delta = networkRates({ monotonicMs: input.monotonicMs, counters: countedCounters }, input.intervalMs);
         // Excluded traffic stays inspectable without participating in machine-counter continuity.
         const excludedDelta = excludedNetworkRates({ monotonicMs: input.monotonicMs, counters: counters(entries.filter(entry => !entry.included)) }, input.intervalMs);
         let rxBps = 0, txBps = 0, label: string | undefined, busiest = -1;
@@ -255,7 +256,7 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
             return { id: entry.id, label: entry.id, included: entry.included, rxBps: rx, txBps: tx };
         });
         return { sample: { reported: true as const, rxBps: delta ? rxBps : null, txBps: delta ? txBps : null, label, interfaces },
-            counters: { interfaceIds: counted.map((entry) => entry.id), rxBytes: counted.reduce((sum, entry) => sum + entry.rx, 0), txBytes: counted.reduce((sum, entry) => sum + entry.tx, 0) } };
+            counters: countedCounters };
     }
 
     async function limits(group: Cgroup | undefined, includeInotify: boolean): Promise<MachineVitalsSampleV1['limits']> {

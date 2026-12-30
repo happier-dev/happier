@@ -8,6 +8,7 @@ import { accountSettingsParse, FeaturesResponseSchema, QualifiedConnectedAccount
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountConfigurationSnapshotV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { createManagedMachineAcquisitionDriver, ManagedMachineControllerError } from '@/machines/managed/acquire';
 import { createManagedProviderOperationAuthority } from '@/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority';
@@ -21,7 +22,7 @@ import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secret
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { registerAuthoredAccountActionRelease } from './accountPluginActions.testkit';
 import { resolveExecutablePluginRuntimeRegistry, type ResolvedExecutablePluginRuntimeRegistry } from './resolveExecutablePluginRuntimeRegistry';
-import { resolveAccountExecutionRuntime } from './accountExecutionRuntime';
+import { createRetainedAccountExecutionRuntime, resolveAccountExecutionRuntime } from './accountExecutionRuntime';
 import { PLUGIN_MANIFEST as boatManifest } from '../../../../../packages/plugins/machine-boat/src/manifest';
 import { PLUGIN_MANIFEST as agent37Manifest } from '../../../../../packages/plugins/machine-agent37/src/manifest';
 import { PLUGIN_MANIFEST as vercelMachineManifest } from '../../../../../packages/plugins/machine-vercel/src/manifest';
@@ -51,6 +52,57 @@ vi.mock('undici/index.js', async importOriginal => {
     return { ...native, default: { ...native.default, fetch }, fetch };
 });
 afterEach(() => { vi.restoreAllMocks(); });
+
+it('shares a failed Home census and reuses the retained runtime after Home recovers', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'retained-account-runtime-'));
+    const app = fastify();
+    const accountId = 'retained-account-owner';
+    const serverId = 'retained-account-home';
+    const serverHttpBaseUrl = 'http://retained-account-runtime.test';
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null, credentialProvenance: 'stored_session' } as const;
+    const host = { credentials, happyHomeDir, serverId, serverHttpBaseUrl };
+    let censusReads = 0;
+    let homeAvailable = false;
+    app.addHook('onRequest', async (request, reply) => {
+        if (request.url !== PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) return;
+        censusReads++;
+        if (!homeAvailable) return reply.code(503).send({ error: 'unavailable' });
+    });
+    registerAccountHomeHttp(app, { accountId, serverId });
+    const { pluginId } = await registerAuthoredAccountActionRelease(app, accountId);
+    await app.ready();
+    const restore = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
+    const retained = createRetainedAccountExecutionRuntime(() => ({ happyHomeDir,
+        accountExecution: { credentials, serverUrl: serverHttpBaseUrl, serverId, isCurrent: () => true } }));
+    const deps = createUnavailableActionTransportDeps();
+    const invoke = (key: string) => executeAccountPluginAction({ host, deps, accountRuntime: retained,
+        actionId: 'action.invoke', input: { action: { pluginId, localId: 'echo' }, input: { key } },
+        context: { surface: 'cli' } });
+    try {
+        const first = invoke('first');
+        const concurrent = invoke('concurrent');
+        for (const result of await Promise.allSettled([first, concurrent])) {
+            expect(result).toMatchObject({ status: 'rejected', reason: { response: { status: 503 } } });
+        }
+        expect(censusReads).toBe(1);
+
+        homeAvailable = true;
+        await expect(invoke('recovered')).resolves.toEqual({
+            matched: true, result: { ok: true, result: { key: 'recovered', surface: 'cli' } },
+        });
+        expect(censusReads).toBe(2);
+        await expect(invoke('reused')).resolves.toEqual({
+            matched: true, result: { ok: true, result: { key: 'reused', surface: 'cli' } },
+        });
+        expect(censusReads).toBe(2);
+    } finally {
+        await retained.dispose();
+        restore();
+        await app.close();
+        await rm(happyHomeDir, { recursive: true, force: true });
+    }
+});
 
 it.each([
     { name: 'Boat credentials on the held Machine registry', borrowNativeRegistry: true, manifest: boatManifest, directory: 'machine-boat', serviceId: 'boat-account', provisionerId: 'boat', origin: 'https://boat.dev' },

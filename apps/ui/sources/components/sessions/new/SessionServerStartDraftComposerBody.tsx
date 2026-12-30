@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { ScrollView, View } from 'react-native';
+import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import { StyleSheet } from 'react-native-unistyles';
 import { SessionAuthoringControls } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
 import type { SessionAuthoringFieldId } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
@@ -17,7 +18,7 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
 import { resolveMachineAvailabilityReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { Typography } from '@/constants/Typography';
-import { SESSION_FOLDER_SELECTION_ROOT_ID, buildSessionFolderSelectionListOption, groupSessionFolderSelectionTargets, resolveSessionFolderSelectionLabel } from '@/components/sessions/organization/sessionFolderSelectionOptions';
+import { SESSION_FOLDER_SELECTION_ROOT_ID, buildSessionFolderSelectionSections, resolveSessionFolderSelectionLabel } from '@/components/sessions/organization/sessionFolderSelectionOptions';
 import type { SessionServerStartDraftSeed } from './serverStartDraftComposer';
 import type { SessionServerStartDraftRecipe } from './useSessionServerStartDraftRecipe';
 import { SessionPlacementChips } from './placement/SessionPlacementChips';
@@ -35,6 +36,8 @@ const TOOL_FIELDS: readonly SessionAuthoringFieldId[] = [
 ];
 
 const CHIP_FIELDS = SESSION_COMPOSER_CHIP_FIELDS;
+/** The Custom agent editor also sets the agent's tools, as a Crew row's does. */
+const CUSTOM_AGENT_CHIP_FIELDS: readonly SessionAuthoringFieldId[] = [...CHIP_FIELDS, 'capabilitySelection'];
 
 /**
  * The same Session-owned fields inside an inline editor or its returning sheet. `chips` shows them as
@@ -47,11 +50,13 @@ export function SessionServerStartDraftComposerBody(props: Readonly<{
     model: SessionServerStartDraftRecipe;
     presentation?: 'fields' | 'chips';
     showPlacement?: boolean;
-    onMoveMachine?: (machineId: string, directory: string) => void;
+    /** The chips stand in the Custom agent editor's frame: its inset is theirs, and they set the agent's tools too. */
+    customAgent?: boolean;
+    onMoveMachine?: (machineId: string, directoryIntent: SessionDirectoryIntentV1 | undefined) => void;
 }>) {
     const machineCatalogReason = resolveRecipeCatalogMachineReason(props.model.facts.agentCatalog.failureReason);
     const showPlacementWarning = !props.model.machineReady && !machineCatalogReason;
-    if (props.presentation === 'chips') return <ComposerChips model={props.model} onMoveMachine={props.onMoveMachine}
+    if (props.presentation === 'chips') return <ComposerChips model={props.model} onMoveMachine={props.onMoveMachine} customAgent={props.customAgent}
         showPlacement={props.showPlacement !== false} machineCatalogReason={machineCatalogReason} showPlacementWarning={showPlacementWarning} />;
     return <ComposerFields seed={props.seed} model={props.model}
         machineCatalogReason={machineCatalogReason} showPlacementWarning={showPlacementWarning} />;
@@ -59,13 +64,11 @@ export function SessionServerStartDraftComposerBody(props: Readonly<{
 
 /** The recipe's folder through the shared folder chip: a typed or picked path, no folder, or a saved project. */
 function useRecipeFolderChoice(model: SessionServerStartDraftRecipe) {
-    const { setDirectory, setDirectoryEdited, setError, setSelectedCandidateIndex, placementRows } = model;
-    const changeDirectory = React.useCallback((next: string) => {
-        setError(false);
-        setDirectory(next);
-        setDirectoryEdited(true);
-    }, [setDirectory, setDirectoryEdited, setError]);
-    const clearDirectory = React.useCallback(() => changeDirectory(''), [changeDirectory]);
+    const { changeDirectoryIntent, setSelectedCandidateIndex, placementRows } = model;
+    const changeDirectory = React.useCallback((path: string) => {
+        changeDirectoryIntent({ kind: 'path', path: path.trim() });
+    }, [changeDirectoryIntent]);
+    const clearDirectory = React.useCallback(() => changeDirectoryIntent({ kind: 'managed' }), [changeDirectoryIntent]);
     const placementCandidates = React.useMemo(() => placementRows.length === 0 ? undefined : {
         rows: placementRows,
         onSelect: (candidate: (typeof placementRows)[number]['candidate']) => {
@@ -130,28 +133,29 @@ function resolveRecipeProjectionFailureTitle(reason: RecipeCatalogFailure): stri
 function ComposerChips(props: Readonly<{
     model: SessionServerStartDraftRecipe;
     showPlacement: boolean;
+    customAgent?: boolean;
     machineCatalogReason: string | null;
     showPlacementWarning: boolean;
-    onMoveMachine?: (machineId: string, directory: string) => void;
+    onMoveMachine?: (machineId: string, directoryIntent: SessionDirectoryIntentV1 | undefined) => void;
 }>) {
-    const { selectedTarget, machine, directory, error, facts,
+    const { selectedTarget, machine, directory, directoryIntent, error, facts,
         agentTargets, selection, changeFields, changeField } = props.model;
     const agentsReady = facts.agentCatalog.phase === 'ready' && agentTargets.length > 0;
     const { showPlacementWarning } = props;
     const { onMoveMachine } = props;
     // Another Machine restarts the recipe there (it belongs to a Machine), keeping its folder.
     const moveMachine = React.useCallback((next: Machine) => {
-        if (next.id !== selectedTarget.machineId) onMoveMachine?.(next.id, directory.trim());
-    }, [directory, onMoveMachine, selectedTarget.machineId]);
+        if (next.id !== selectedTarget.machineId) onMoveMachine?.(next.id, directoryIntent);
+    }, [directoryIntent, onMoveMachine, selectedTarget.machineId]);
     const { changeDirectory, clearDirectory, placementCandidates } = useRecipeFolderChoice(props.model);
     return (
-        <View testID="server-start-draft-chips" style={styles.chips}>
+        <View testID="server-start-draft-chips" style={[styles.chips, props.customAgent ? styles.chipsFlush : null]}>
             {agentsReady ? (
                 // The authoring chips wrap inside this row's width instead of running past its edge (dpRev at 390).
                 <View style={styles.authoringChips}>
                     <SessionAuthoringControls
                         presentation="chips"
-                        fields={CHIP_FIELDS}
+                        fields={props.customAgent ? CUSTOM_AGENT_CHIP_FIELDS : CHIP_FIELDS}
                         approvalProfileMode="draft"
                         values={selection}
                         facts={facts}
@@ -160,7 +164,12 @@ function ComposerChips(props: Readonly<{
                         testIDPrefix="server-start-draft-control"
                     />
                 </View>
-            ) : <RecipeAgentChoiceState model={props.model} machineCatalogReason={props.machineCatalogReason} loadingRows={1} />}
+            ) : (
+                // Its reason wraps inside the row too, instead of running past the sheet's edge.
+                <View style={styles.agentState}>
+                    <RecipeAgentChoiceState model={props.model} machineCatalogReason={props.machineCatalogReason} loadingRows={1} />
+                </View>
+            )}
             {/* Machine and folder are New Session's two chips and pickers (owner 2026-11-12). */}
             {props.showPlacement ? <SessionPlacementChips
                 serverId={selectedTarget.serverId}
@@ -262,10 +271,8 @@ function ComposerFields(props: Readonly<{
                             id: 'server-start-draft-folder',
                             title: t('settingsSession.sessionPlacement.title'),
                             inputPlaceholder: t('sessionsList.moveSheetSearchPlaceholder'),
-                            sections: groupSessionFolderSelectionTargets(folderOptions).map(({ group, targets }) => ({
-                                kind: 'static', id: group?.key ?? 'root', ...(group ? { title: group.title } : {}),
-                                options: targets.map(option => buildSessionFolderSelectionListOption({ id: option.id, label: option.label }, option.depth)),
-                            })),
+                            searchAcrossSections: true,
+                            sections: buildSessionFolderSelectionSections(folderOptions, option => ({ id: option.id, label: option.label })),
                         }}
                         onSelect={id => {
                             const choice = folderOptions.find(option => option.id === id);
@@ -326,7 +333,9 @@ const styles = StyleSheet.create((theme) => ({
     content: { paddingBottom: theme.space.s16 },
     form: { gap: theme.space.s12 },
     chips: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s6, paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s8 },
+    chipsFlush: { paddingHorizontal: 0, paddingVertical: 0 },
     authoringChips: { maxWidth: '100%' },
+    agentState: { width: '100%' },
     note: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
     chipError: { ...Typography.variant('meta'), color: theme.colors.state.danger.textForeground },
     toolsGroup: { paddingTop: 0 },

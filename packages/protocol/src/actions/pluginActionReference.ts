@@ -2,6 +2,7 @@ import {
   listActionSpecsForSurface,
   type ActionSpec,
 } from './actionSpecs.js';
+import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 } from './actionIds.js';
 import { canRequestPresentUserApprovalForActionInputV1, DECISION_ACTION_IDS,
   resolveCredentialActionAdmissionV1, TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS } from './decisionAuthority.js';
 
@@ -53,7 +54,10 @@ function renderRequestAdmission(spec: ActionSpec): string {
     const policy = spec.surfaces.agent && spec.surfaces.mcp && !spec.approvalPolicy?.deciderRequirementForInput
       ? 'default to Ask, which the user can waive'
       : 'follow this Action’s approval policy';
-    return `\`human_approval\` — host ${renderAutomationCallers(spec)} callers ${policy}; API-token callers receive \`present_user_required\``;
+    const apiTokenPolicy = spec.id === EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1
+      ? 'an API token needs `approve` scope and a grant with no limits'
+      : 'API-token callers receive `present_user_required`';
+    return `\`human_approval\` — host ${renderAutomationCallers(spec)} callers ${policy}; ${apiTokenPolicy}`;
   }
   const admission = resolveCredentialActionAdmissionV1({
     spec, authority: 'account_automation', grant: null, surface: 'plugin',
@@ -74,7 +78,10 @@ function renderDecisionEffectAuthority(spec: ActionSpec): string {
     const hostPolicy = spec.surfaces.agent && spec.surfaces.mcp && !spec.approvalPolicy?.deciderRequirementForInput
       ? '; host automation defaults to Ask, which the user can waive'
       : '';
-    return `\`present_user\` — API tokens never run or approve it${hostPolicy}`;
+    const apiTokenPolicy = spec.id === EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1
+      ? 'an API token with `approve` scope and a grant with no limits may answer permission requests for its own Account’s background Runs'
+      : 'API tokens never run or approve it';
+    return `\`present_user\` — ${apiTokenPolicy}${hostPolicy}`;
   }
   return '`account_automation` — subject to applicable approval and target decision authority';
 }

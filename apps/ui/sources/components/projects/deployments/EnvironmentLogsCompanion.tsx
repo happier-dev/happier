@@ -5,6 +5,7 @@ import type { DeploymentReadControllerV1, DeploymentReadDemandV1 } from '@happie
 import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
 
 import { DetailCompanionPane } from '@/components/appShell/panes/details/DetailsPaneSlot';
+import { MachineServicesListFailure, readMachineServicesListFailure } from '@/components/machines/services/MachineServicesListFailure';
 import { MachineServiceLogs } from '@/components/machines/services/MachineServiceLogs';
 import { useMachineServicesList } from '@/components/machines/services/useMachineServicesList';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -130,6 +131,12 @@ export function EnvironmentLogsCompanion(
             fileStem={`deploy-${value.deployment.id}`}
           />
         </ItemList>
+      ) : value ? (
+        <SurfaceStateCard
+          testID="environment-logs.removed"
+          kind="empty"
+          title={t('projects.deployments.receipt.detailsRemoved')}
+        />
       ) : props.deploymentId ? (
         receipt.snapshot.status === 'unavailable' ? (
           <SurfaceStateCard
@@ -163,7 +170,11 @@ function EnvironmentRuntimeLogs(
     environmentId: props.environmentId, active: true });
   const row = list.rows?.find((candidate) => candidate.deployment?.service.composeService === props.service) ?? null;
   if (!row) {
-    return list.pending ? <PageLoadingRows testID="environment-logs.loading" /> : (
+    if (list.pending) return <PageLoadingRows testID="environment-logs.loading" />;
+    const failure = readMachineServicesListFailure(list, null);
+    if (failure) return <MachineServicesListFailure state={failure} machineName={props.machineName}
+      testIDPrefix="environment-logs" onRetry={() => { void list.refresh(); }} />;
+    return (
       <SurfaceStateCard
         testID="environment-logs.empty"
         kind="empty"

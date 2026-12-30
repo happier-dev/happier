@@ -8,7 +8,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { useOptionalAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
 import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -37,6 +37,12 @@ const stylesheet = StyleSheet.create(() => ({
     },
 }));
 
+export type BrowserPluginPanelToggle = Readonly<{
+    placement: ReturnType<typeof selectRenderablePluginSurfacePlacementsForBinding>[number];
+    isOpen: boolean;
+    toggle: () => void;
+}>;
+
 type BrowserPluginSurfacePlacementsProps = Readonly<{
     browserSessionId: string;
     focusedTarget?: BrowserViewTargetV1 | null;
@@ -61,6 +67,7 @@ type BrowserPluginSurfacePlacementsProps = Readonly<{
     isFeatureEnabled?: (featureId: string) => boolean;
     nowMs?: () => number;
     testID?: string;
+    render?: (panels: React.ReactNode, toggles: readonly BrowserPluginPanelToggle[]) => React.ReactElement;
 }>;
 
 export function BrowserPluginSurfacePlacements(props: BrowserPluginSurfacePlacementsProps): React.ReactElement | null {
@@ -79,11 +86,10 @@ export function BrowserPluginSurfacePlacements(props: BrowserPluginSurfacePlacem
         [channel, props.focusedTarget, props.isFeatureEnabled, props.platform, props.pluginUiProjection],
     );
 
-    if (browserPanelPlacements.length === 0) return null;
     return <BrowserPanelPlacements {...props} placements={browserPanelPlacements} />;
 }
 
-const EMPTY_OPEN_PLACEMENTS: ReturnType<typeof selectRenderablePluginSurfacePlacementsForBinding> = Object.freeze([]);
+const EMPTY_PANEL_TOGGLES: readonly BrowserPluginPanelToggle[] = Object.freeze([]);
 
 function BrowserPanelPlacements(props: BrowserPluginSurfacePlacementsProps & Readonly<{
     placements: ReturnType<typeof selectRenderablePluginSurfacePlacementsForBinding>;
@@ -91,7 +97,7 @@ function BrowserPanelPlacements(props: BrowserPluginSurfacePlacementsProps & Rea
     const channel = props.channel ?? 'internal';
     const selectOpenPlacementKey = React.useCallback((scope: PaneScopeState | null): string => {
         const tabState = scope?.right.tabState;
-        if (!tabState) return '';
+        if (props.placements.length === 0 || !tabState) return '';
         let key = '';
         for (const placement of props.placements) {
             const state = tabState[placement.id];
@@ -101,12 +107,24 @@ function BrowserPanelPlacements(props: BrowserPluginSurfacePlacementsProps & Rea
         }
         return key;
     }, [props.placements]);
-    const pane = useAppPaneScope(`browser-panels:${props.browserSessionId}`, selectOpenPlacementKey);
-    const openPlacements = React.useMemo(() => {
-        if (!pane.scopeState) return EMPTY_OPEN_PLACEMENTS;
-        const openIds = new Set(pane.scopeState.split('\0'));
-        return props.placements.filter((placement) => openIds.has(placement.id));
-    }, [pane.scopeState, props.placements]);
+    const scopeId = `browser-panels:${props.browserSessionId}`;
+    const pane = useOptionalAppPaneContext(value => props.placements.length === 0 ? null : ({
+        openKey: selectOpenPlacementKey(value.state.scopes[scopeId] ?? null),
+        dispatch: value.dispatch,
+    }));
+    const toggles = React.useMemo(() => {
+        if (!pane) return EMPTY_PANEL_TOGGLES;
+        const openIds = new Set(pane.openKey ? pane.openKey.split('\0') : []);
+        return props.placements.map(placement => {
+            const isOpen = openIds.has(placement.id);
+            return {
+                placement,
+                isOpen,
+                toggle: () => pane.dispatch({ type: 'setRightTabState', scopeId, tabId: placement.id, nextState: { isOpen: !isOpen } }),
+            };
+        });
+    }, [pane, props.placements, scopeId]);
+    const openPanels = toggles.filter(panel => panel.isOpen);
     const policyContext = React.useMemo(
         () => createPluginUiPolicyEvaluationContext({
             platform: props.platform,
@@ -125,13 +143,9 @@ function BrowserPanelPlacements(props: BrowserPluginSurfacePlacementsProps & Rea
         [props.executeAction],
     );
 
-    if (openPlacements.length === 0) {
-        return null;
-    }
-
-    return (
+    const panels = openPanels.length > 0 ? (
         <PluginSurfaceFocusEligibilityProvider active>
-            {openPlacements.map((placement) => (
+            {openPanels.map(({ placement }) => (
                 <View
                     key={placement.id}
                     style={stylesheet.region}
@@ -155,5 +169,6 @@ function BrowserPanelPlacements(props: BrowserPluginSurfacePlacementsProps & Rea
                 </View>
             ))}
         </PluginSurfaceFocusEligibilityProvider>
-    );
+    ) : null;
+    return props.render?.(panels, toggles) ?? panels;
 }

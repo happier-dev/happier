@@ -1,3 +1,5 @@
+import { selectDeploymentBackupConfigureMachineV1 } from '@happier-dev/deployments';
+import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ExternalActionBindingAuthorityV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -15,6 +17,8 @@ import {
   isDeploymentDomainChildActionIdV1,
 } from '@happier-dev/protocol';
 import {
+  DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1,
+  DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1,
   isDeploymentBackupReadActionIdV1,
   DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1,
@@ -42,7 +46,7 @@ import {
   projectDeploymentControllerPlacementFailure,
   projectDeploymentRuntimeInstallationReplacedFailure,
 } from './deploymentAdmission';
-import { readDeploymentRuntimeReinstallMembersInTx, readDeploymentTargetRuntimeInstallations } from './deploymentTargetLinkService';
+import { readDeploymentRuntimeReinstallMembersInTx, readDeploymentTargetRuntimeInstallations, projectDeploymentTargetHeader } from './deploymentTargetLinkService';
 import {
   readDeploymentReadAuthorizationInTx,
   readDeploymentTargetAuthorizationInTx,
@@ -51,7 +55,8 @@ import {
 import { readDeploymentPreparationAuthorizationInTx, readDeploymentLinkAdmissionInTx, type DeploymentPreparationAuthorization } from './deploymentPreparationAuthorization';
 
 export type DeploymentRootEnvironmentAdmission =
-  | Readonly<{ ok: true; source?: Readonly<{ id: string; revision: number }>; environmentOwnerAccountId?: string }>
+  | Readonly<{ ok: true; source?: Readonly<{ id: string; revision: number }>; environmentOwnerAccountId?: string;
+      backupHistoryAudience?: ExternalActionExecutionAuthorizationBindingV1['deploymentBackupHistoryAudience'] }>
   | Readonly<{ ok: false; code?: 'source_changed' | 'source_access_denied' | 'deployment_content_unavailable'; placement?: ActionExecuteFailure;
       /** Private refusing branch for the mint's server diagnostic; never a public code. */
       phase?: string }>;
@@ -81,6 +86,7 @@ export async function admitDeploymentNativeRootEnvironmentInTx(
     isDeploymentEnvironmentUpdateNativeAdmissionV1(nativeAdmission);
   const configureRoot =
     root.actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1;
+  const serviceCopiesRoot = root.actionId === DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1;
   const telemetryRoot = root.actionId === DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1;
   const nativeMemberRoot =
     root.actionId === 'deployments.restart' ||
@@ -171,16 +177,19 @@ export async function admitDeploymentNativeRootEnvironmentInTx(
     );
     if (!sourceRead?.ok) return { ok: false, phase: 'restore_source' };
   }
+  const backupHistory = root.actionId === DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1;
   const receiptlessBackup = 'kind' in nativeAdmission
     && (nativeAdmission.kind === 'backup' || nativeAdmission.kind === 'restore')
     && nativeAdmission.deploymentId === undefined;
-  if (receiptlessBackup && !environment.admission.canManage) return { ok: false, phase: 'environment_capability' };
+  const canOperateBackup = backupHistory
+    && (environment.admission.canManage || !receiptlessBackup && canDeployDeploymentEnvironment(environment.admission, environment.row));
+  if (receiptlessBackup && !backupHistory && !environment.admission.canManage) return { ok: false, phase: 'environment_capability' };
   if (
     root.actionId !== 'action.operations.get' &&
     !isDeploymentBackupReadActionIdV1(root.actionId) && !receiptlessBackup
   ) {
     if (
-      !promoting && !(ingressUpdateRoot || configureRoot || telemetryRoot
+      !promoting && !(ingressUpdateRoot || configureRoot || telemetryRoot || serviceCopiesRoot
         ? !changeRefusal
         : root.actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1
         ? canTeardownDeploymentEnvironment(environment.admission, environment.row)
@@ -191,7 +200,7 @@ export async function admitDeploymentNativeRootEnvironmentInTx(
     )
       return capabilityRefusal;
     if (
-      !nativeMemberRoot &&
+      !nativeMemberRoot && !configureRoot &&
       !isHostedDeploymentByOwner(environment.row, environment.admission.owner, root.accountId, root.actionId) &&
       environment.row.controllerMachineId !== root.machineId
     ) {
@@ -203,6 +212,16 @@ export async function admitDeploymentNativeRootEnvironmentInTx(
         ),
       };
     }
+  }
+  if (serviceCopiesRoot) {
+    if (!('kind' in nativeAdmission) || nativeAdmission.kind !== 'serviceCopies' || nativeAdmission.expectedRevision !== environment.row.revision) {
+      return { ok: false, phase: 'service_copies_revision' };
+    }
+    const link = environment.row.runtimeTargetLinkId ? await tx.deploymentTargetLink.findFirst({ where: {
+      id: environment.row.runtimeTargetLinkId, environmentId: environment.row.id, targetKind: 'ownServer',
+      role: 'runtime', deletedAt: null, detachedAt: null, activeDeploymentId: { not: null },
+    }, select: { id: true } }) : null;
+    if (!link) return { ok: false, phase: 'service_copies_serving_target' };
   }
   // Deploy, Rollback and Promote place work on the runtime Link: a reinstalled member
   // is refused here, once, with its reinstall Actions instead of failing later per member.
@@ -239,6 +258,26 @@ export async function admitDeploymentNativeRootEnvironmentInTx(
   if (configureRoot) {
     if (!isDeploymentBackupConfigureNativeAdmissionV1(nativeAdmission) ||
       environment.row.revision !== nativeAdmission.expectedRevision) return { ok: false, phase: 'configure_revision' };
+    const link = environment.row.runtimeTargetLinkId ? await tx.deploymentTargetLink.findFirst({
+      where: { id: environment.row.runtimeTargetLinkId, environmentId: environment.row.id,
+        role: 'runtime', detachedAt: null, deletedAt: null },
+      include: { machines: true },
+    }) : null;
+    const savedManagedTargetLinkId = nativeAdmission.intent === 'rekeyAndSave'
+      ? readDeploymentBindingSavedSecretRevisionsV1(environment.row.referencedSavedSecretRevisions)
+        ?.flatMap(capture => capture.requiredBindings ?? [])
+        .find(binding => binding.purpose === 'backupDestination' && binding.managedTargetLinkId)
+      : undefined;
+    const selected = selectDeploymentBackupConfigureMachineV1({
+      environment: environment.row, runtimeTargetLink: link ? projectDeploymentTargetHeader(link) : null,
+    }, { intent: nativeAdmission.intent, managedTargetLinkId: nativeAdmission.managedTargetLinkId
+      ?? (savedManagedTargetLinkId?.purpose === 'backupDestination' ? savedManagedTargetLinkId.managedTargetLinkId : undefined) });
+    if (!selected || selected.machineId !== root.machineId) return { ok: false, phase: 'configure_placement' };
+    if (selected.installationId !== null && selected.installationId !== root.installationId) {
+      return { ok: false, phase: 'runtime_installation_replaced', placement: projectDeploymentRuntimeInstallationReplacedFailure({
+        machineId: selected.machineId, retiredInstallationId: selected.installationId,
+      }) };
+    }
     if (nativeAdmission.receiverMachineId !== undefined) {
       const receivers = await resolveMachineAdmissionsInTx(tx, {
         actorAccountId: root.accountId, machineIds: [nativeAdmission.receiverMachineId],
@@ -281,7 +320,10 @@ export async function admitDeploymentNativeRootEnvironmentInTx(
           : undefined,
         root,
       );
-    if (!selected) return { ok: false, phase: 'member_target' };
+    if (!selected || (backupHistory && nativeAdmission.kind === 'backup'
+      && (nativeAdmission.machineId !== root.machineId || nativeAdmission.installationId !== root.installationId))) {
+      return { ok: false, phase: 'member_target' };
+    }
     if (!selected.ok) return { ...selected, phase: 'member_target_authorization' };
   }
   const environmentOwnerAccountId = environment.admission.owner.kind === 'account'
@@ -296,6 +338,7 @@ export async function admitDeploymentNativeRootEnvironmentInTx(
           revision: environment.admission.source.revision,
         },
         ...(environmentOwnerAccountId ? { environmentOwnerAccountId } : {}),
+        ...(backupHistory ? { backupHistoryAudience: canOperateBackup ? 'operator' as const : 'reader' as const } : {}),
       }
     : { ok: true, ...(environmentOwnerAccountId ? { environmentOwnerAccountId } : {}) };
 }
@@ -393,6 +436,10 @@ export async function readCurrentDeploymentRootEnvironmentAdmissionInTx(
   if (nativeAdmission) {
     const environment = await admitDeploymentNativeRootEnvironmentInTx(tx, root, nativeAdmission, authenticationEvidence);
     if (!environment.ok) return environment;
+    if (root.deploymentBackupHistoryAudience !== undefined
+        && root.deploymentBackupHistoryAudience !== environment.backupHistoryAudience) {
+      return { ok: false, phase: 'backup_history_audience_changed' };
+    }
   }
   const recordedLink = root.deploymentLinkAdmission;
   const admitted = await admitDeploymentRootBindingInTx(tx, root, {

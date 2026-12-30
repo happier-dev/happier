@@ -66,7 +66,8 @@ export async function deliverTeamInvitationEmail(
 
         const result = await deps.delivery.deliver({
             kind: "invitation",
-            to: input.recipient,
+            // Accepting proves this normalized mailbox, so its link goes nowhere else.
+            to: { address: input.recipient.normalizedEmail, normalizedEmail: input.recipient.normalizedEmail },
             joinUrl: input.joinUrl,
             homeName: input.homeName,
             teamName: input.teamName,

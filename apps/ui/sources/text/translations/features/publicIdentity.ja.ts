@@ -25,6 +25,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         sharing: ({ item }: { item: string }) => `${item} を公開しています…`,
         hidden: ({ item }: { item: string }) => `${item} は公開ページで非公開です。`,
         shared: ({ item }: { item: string }) => `${item} は公開ページで公開されています。`,
+        enabledWithoutContent: ({ item }: { item: string }) => `${item} の共有はオンです。「詳細」で内容を追加して適用すると、公開ページに表示されます。`,
         failedHide: ({ item }: { item: string }) => `${item} を非公開にできませんでした。公開ページは変わっていません。`,
         failedShare: ({ item }: { item: string }) => `${item} を公開できませんでした。公開ページは変わっていません。`,
         uncertain: ({ item }: { item: string }) => `${item} の変更が保存されたか不明です。もう一度試す前にページを確認してください。`,
@@ -79,7 +80,6 @@ export const publicIdentity: PublicIdentityTranslations = {
       removeRepository: ({ name }: { name: string }) => `${name}を削除`,
       addRepository: "リポジトリを追加",
       repositoryPlaceholder: "owner/repository またはそのアドレス",
-      repositoryPrivate: "このリポジトリは公開されていないため、ページに載せられません。",
       add: "追加",
       pageTitle: "あなたのページ",
       periodDescription: "すべての数値、カレンダー、バッジ、カードは同じ期間を対象にします。",
@@ -230,12 +230,12 @@ export const publicIdentity: PublicIdentityTranslations = {
       loadFailedBody: '何も変更されていません。少し待ってからもう一度お試しください。',
       retry: 'もう一度試す',
       actionFailed: '完了しませんでした。何も変更されていません。',
-      actionUncertain: 'サービスから応答がありませんでした。以下のページが現在表示されている内容です。',
+      actionUncertain: '変更を確認できませんでした。もう一度試す前にプロフィールを確認してください。',
       reasons: {
         feature_disabled: 'このサービスでは公開プロフィールがオフになっています。',
         username_required: '先にユーザー名を選んでください。',
         report_contact_unconfigured:
-          'このサービスには通報の連絡先がまだ設定されていないため、ページを公開できません。運営者にお問い合わせください。',
+          'このサービスには通報の連絡先がまだ設定されていないため、ページを公開できません。所有者は「Home設定」で「report」を検索して追加できます。',
         public_ingress_unconfigured:
           'このサービスには公開アドレスがまだ設定されていないため、ページを公開できません。運営者にお問い合わせください。',
         not_published: 'ページは公開されていません。',
@@ -250,7 +250,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         invalid_snapshot: '共有用の利用状況を準備できませんでした。もう一度お試しください。',
         usage_query_result_invalid: '利用状況が不完全な状態で返されました。もう一度お試しください。',
         project_visibility_unavailable:
-          'プロジェクトが公開であることを確認できませんでした。ページには載せません。',
+          'プロジェクトが公開であることを確認できませんでした。確認はあなたのマシンが行います。プロジェクトの Git サービス（GitHub など）にサインイン済みのマシンを接続してもう一度試すか、「公開データ」で「プロジェクト」をオフにしてください。',
         preparation_unavailable: '現在、このデバイスではページを準備できません。',
       },
     },

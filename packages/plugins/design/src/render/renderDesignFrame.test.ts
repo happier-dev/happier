@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { createElement, type CSSProperties } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 
@@ -6,7 +8,7 @@ import { createDesignPackageAssetV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackage
 import { exportDesignCode } from '../artifacts/designExport.js';
 import { createDesignMediaSourceAsset } from '../artifacts/designMediaImport.js';
 import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, writeDesignUnsplashPhoto } from '../artifacts/designUnsplashPhoto.js';
-import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { DesignWorkV1Schema, editLayers } from '../artifacts/designWorkV1.js';
 import { compileDesignRenderDocument, compileDesignRenderSvg } from './compileDesignRenderDocument.js';
 import designPreviewBrowser from './designPreviewBrowser.js';
 
@@ -177,6 +179,93 @@ function layer(host: HTMLElement, id: string): HTMLElement {
   return found;
 }
 
+it('opens each shared frame in its own saved mode until the guest picks an appearance', () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const root = document.createElement('main');
+  document.body.append(root);
+  const saved = (frameId: string, modeId?: string) => ({ ...frame(DesignLayerTreeV1Schema.parse({ roots: ['root'], nodes: { root: el('p', []) } })), frameId, ...(modeId ? { modeId } : {}) });
+  const work = DesignWorkV1Schema.parse({ v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, assets: [],
+    nodes: { day: { kind: 'frame', title: 'Day', children: [] }, night: { kind: 'frame', title: 'Night', children: [] },
+      plain: { kind: 'frame', title: 'Plain', children: [] } },
+    roots: ['day', 'night', 'plain'],
+    frames: { day: saved('day', 'light'), night: saved('night', 'dark'), plain: saved('plain') },
+    viewports: [{ id: 'desktop', name: 'Desktop', width: 640, height: 480 }],
+    themeModes: [{ id: 'light', name: 'Light', kind: 'light', tokens: {} }, { id: 'dark', name: 'Dark', kind: 'dark', tokens: {} }],
+  });
+  const dispose = designPreviewBrowser.mount(root, {
+    title: 'Two moods', header: { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1 },
+    body: { kind: 'binary', bytes: encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [], fontFaces: [] }), mime: DESIGN_PACKAGE_MIME_V1 },
+    signal: new AbortController().signal,
+  });
+  try {
+    // jsdom has no scrolling.
+    Object.assign(root.querySelector('.design-preview__stage')!, { scrollTo: () => {} });
+    const shown = () => root.querySelector('[aria-label="Appearance"] [aria-pressed="true"]')?.getAttribute('aria-label');
+    const open = (frameId: string) => {
+      const picker = root.querySelector<HTMLSelectElement>('select[aria-label="Frame"]')!;
+      picker.value = frameId;
+      picker.dispatchEvent(new Event('change'));
+    };
+    expect(shown()).toBe('Light');
+    open('night');
+    expect(shown()).toBe('Dark');
+    open('plain');
+    expect(shown()).toBe('Light');
+    root.querySelectorAll<HTMLButtonElement>('[aria-label="Appearance"] button')[1]!.click();
+    open('day');
+    expect(shown()).toBe('Dark');
+  } finally {
+    dispose?.();
+    root.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('opens a review pin on a mouse press and leaves background drag available', () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const host = mountHost();
+  const work = DesignWorkV1Schema.parse({ v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, assets: ['photo'], viewports: [], themeModes: [],
+    roots: ['desktop'], nodes: { desktop: { kind: 'frame', title: 'Board', children: [] } }, frames: { desktop: frame() },
+  });
+  const selectPin = vi.fn();
+  const dispose = designPreviewBrowser.mount(host, {
+    title: 'Board', header: { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1 },
+    body: { kind: 'text', text: JSON.stringify(work) }, networkOff: true, signal: new AbortController().signal,
+    review: {
+      observePins(listener) {
+        listener([{ id: 'discussion', label: '1', selected: false,
+          anchor: { frameId: 'desktop', nodeId: 'hero', x: 0.5, y: 0.5 } }]);
+        return () => {};
+      },
+      connect() {}, pick() {}, selectPin,
+    },
+  });
+  try {
+    const stage = host.querySelector<HTMLElement>('.design-preview__stage')!;
+    const pin = host.querySelector<HTMLButtonElement>('.design-preview__pin')!;
+    // jsdom provides bubbling but does not implement pointer capture or scrolling.
+    const capture = vi.fn();
+    const scrollTo = vi.fn();
+    Object.assign(stage, { setPointerCapture: capture, scrollTo });
+    const pointer = (kind: string, target: HTMLElement, clientX: number) => {
+      const event = new MouseEvent(kind, { bubbles: true, composed: true, button: 0, clientX });
+      Object.assign(event, { pointerId: 1, pointerType: 'mouse' });
+      target.dispatchEvent(event);
+    };
+    pointer('pointerdown', pin, 20);
+    expect(capture).not.toHaveBeenCalled();
+    pointer('pointerup', pin, 20);
+    pin.click();
+    expect(selectPin).toHaveBeenCalledWith('discussion');
+    pointer('pointerdown', stage, 20);
+    pointer('pointermove', stage, 10);
+    expect(capture).toHaveBeenCalledWith(1);
+    expect(scrollTo).toHaveBeenCalledWith(10, 0);
+  } finally { if (typeof dispose === 'function') dispose(); vi.unstubAllGlobals(); }
+});
+
 describe('attachDesignFrameRenderer', () => {
   it('credits a copied image while its source bytes are selected, including after Undo', () => {
     const host = mountHost();
@@ -294,6 +383,36 @@ describe('attachDesignFrameRenderer', () => {
     expect(renderer.layerElement('team')).toBe(layer(host, 'team'));
   });
 
+  it.each([
+    [{ padding: '8px', 'padding-left': '24px' }, ['24px', '24px', '24px', '24px']],
+    [{ 'padding-left': '24px', padding: '8px' }, ['8px', '16px', '8px', '16px']],
+  ] as const)('keeps declaration order on a live frame and layer across edit, undo and redo', (styles, expected) => {
+    const host = mountHost();
+    const live = attachDesignFrameRenderer(host);
+    const design = frame(DesignLayerTreeV1Schema.parse({ roots: ['box'], nodes: { box: el('div', [], { attributes: { class: 'box' }, styles }) } }),
+      { styles, stylesheet: '.box { padding-left: 32px }' });
+    const updated = editLayers(design, [
+      { op: 'set_frame_styles', styles: { padding: '16px' } },
+      { op: 'set_styles', nodeId: 'box', styles: { padding: '16px' } },
+    ], 2);
+    const undone = editLayers(updated.frame, updated.inverse, 3);
+    const redone = editLayers(undone.frame, undone.inverse, 4);
+    try {
+      [design, updated.frame, undone.frame, redone.frame].forEach((current, index) => {
+        live.render(input(current));
+        // Recreate the CSSOM from the saved scene at each step.
+        const reopened = attachDesignFrameRenderer(mountHost());
+        try {
+          reopened.render(input(current));
+          expect.soft(live.frameRoot().style.paddingLeft).toBe(reopened.frameRoot().style.paddingLeft);
+          expect.soft(layer(host, 'box').style.paddingLeft).toBe(reopened.layerElement('box')?.style.paddingLeft);
+          expect.soft(live.frameRoot().style.paddingLeft).toBe(expected[index]);
+          expect.soft(layer(host, 'box').style.paddingLeft).toBe(expected[index]);
+        } finally { reopened.dispose(); }
+      });
+    } finally { live.dispose(); }
+  });
+
   it('patches only the layers whose content changed, even when the reducer returns every node as a fresh object', () => {
     const host = mountHost();
     const renderer = attachDesignFrameRenderer(host);
@@ -326,6 +445,37 @@ describe('attachDesignFrameRenderer', () => {
     expect(records.map((record) => record.target)).toEqual([headlineText]);
     for (const [id, node] of before) expect(layer(host, id)).toBe(node);
     expect(layer(host, 'headline').textContent).toBe('Plans for every team');
+  });
+
+  it('keeps size ranges relative to the frame in canvas and capture stylesheets', () => {
+    const tree = DesignLayerTreeV1Schema.parse({
+      roots: ['tiers'], nodes: { tiers: el('div', [], { attributes: { class: 'tiers' } }) },
+    });
+    const work = DesignWorkV1Schema.parse({
+      v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, assets: [], viewports: [], themeModes: [],
+      roots: ['desktop'], nodes: { desktop: { kind: 'frame', title: 'Board', children: [] } },
+      frames: { desktop: frame(tree, {
+        stylesheet: '@media screen and (400px < width < 800px) and (height <= 900px) { .tiers { display: grid } }\n'
+          + '@media (200px <= height) { .tiers { padding: 8px } }\n'
+          + '@media print { .tiers { display: block } }\n'
+          + '@media (prefers-color-scheme: dark) { .tiers { color: white } }',
+      }) },
+    });
+    const scene = work.frames.desktop!;
+    const host = mountHost();
+    const renderer = attachDesignFrameRenderer(host);
+    try {
+      renderer.render(input(scene, { width: 600, height: 400 }));
+      const link = host.shadowRoot?.querySelector<HTMLLinkElement>('link[data-sc-frame-css]');
+      const liveCss = decodeURIComponent(link!.href.split(',')[1]!);
+      const capture = compileDesignRenderDocument({ frame: scene, viewport: { width: 600, height: 400 }, tokens: {} });
+      for (const css of [liveCss, capture.replaceAll('&lt;', '<')]) {
+        expect.soft(css).toContain('@container (400px < width < 800px) and (height <= 900px)');
+        expect.soft(css).toContain('@container (200px <= height)');
+        expect(css).toContain('@media print');
+        expect(css).toContain('@media (prefers-color-scheme: dark)');
+      }
+    } finally { renderer.dispose(); }
   });
 
   it('moves reordered layers without recreating them, re-parents moved layers and forgets removed ones', () => {
@@ -485,6 +635,29 @@ describe('attachDesignFrameRenderer', () => {
     expect(headline.style.fontSize).toBe('30px');
   });
 
+  it('keeps a promoted layer indexed when its former parent moves beneath it', () => {
+    const host = mountHost();
+    const renderer = attachDesignFrameRenderer(host);
+    const tree = DesignLayerTreeV1Schema.parse({ roots: ['parent'], nodes: {
+      parent: el('div', ['child']), child: el('div', []),
+    } });
+    const scene = frame(tree);
+    renderer.render(input(scene), { skipLayerId: 'parent' });
+    const moved = editLayers(scene, [
+      { op: 'move', nodeId: 'child', parentId: null },
+      { op: 'move', nodeId: 'parent', parentId: 'child' },
+    ], scene.frameRevision + 1).frame;
+    renderer.render(input(moved));
+
+    const promoted = layer(host, 'child');
+    expect(layer(host, 'parent').parentElement).toBe(promoted);
+    expect(renderer.layerElement('child')).toBe(promoted);
+    let hit: string | null = null;
+    host.addEventListener('pointerdown', event => { hit = renderer.layerIdAt(event); });
+    promoted.dispatchEvent(new Event('pointerdown', { bubbles: true, composed: true }));
+    expect(hit).toBe('child');
+  });
+
   it('finds the innermost drawn layer on an event path through the shadow root', () => {
     const host = mountHost();
     const renderer = attachDesignFrameRenderer(host);
@@ -603,6 +776,26 @@ it.each(['ISC', 'MIT', 'CC0', 'Not stated'])('retains %s icon attribution withou
   expect(code).toContain('data-design-credit="Icon Author"');
   expect(code).not.toContain('<figcaption');
 });
+describe.each(['react-inline', 'react-tailwind'] as const)('%s export', format => {
+  it.each([
+    ['source order', '.card { padding-left: 4px; padding: 8px; padding-left: 24px; }'],
+    ['selector specificity', '#hero { padding-left: 24px; } .card { padding: 8px; }'],
+  ])('renders the winning left inset by %s', (_reason, stylesheet) => {
+    const tree = DesignLayerTreeV1Schema.parse({ roots: ['card'], nodes: {
+      card: el('section', [], { attributes: { class: 'card', id: 'hero' } }),
+    } });
+    const { code } = exportDesignCode(format, {
+      frame: frame(tree, { stylesheet }), viewport: { width: 120, height: 80 }, tokens: {},
+    });
+    const style = /<section[^>]*\bstyle=\{(\{[^}]*\}) as CSSProperties\}/u.exec(code)?.[1];
+    if (!style) throw new Error('Expected the exported section styles');
+    const container = document.createElement('div');
+    container.innerHTML = renderToStaticMarkup(createElement('section', { style: JSON.parse(style) as CSSProperties }));
+    expect(container.querySelector('section')?.style.paddingLeft).toBe('24px');
+    expect(container.querySelector('section')?.style.paddingRight).toBe('8px');
+  });
+});
+
 it('includes required vector credits in SVG-only exports through the HTML branch', () => {
   const tree = DesignLayerTreeV1Schema.parse({ roots: ['icon'], nodes: {
     icon: el('svg', [], { namespace: 'svg', attributes: { 'data-design-credit': 'Icon Author', 'data-design-rights': 'CC-BY 4.0' } }),

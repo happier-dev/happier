@@ -1,3 +1,4 @@
+import { projectPackageManagerRefusal } from './projectPackageManagerCopy';
 import * as React from 'react';
 import { useLatestProjectScriptActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
 import type { ProjectDefinitionInspectRead } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
@@ -45,6 +46,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useLayoutMaxWidth, useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { renderPageHeaderText } from '@/components/ui/layout/PageHeader';
+import { isProjectSetupResultUnconfirmed } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { projectSetupReadinessLine } from './projectSetupReadinessLine';
 import { describeScriptToolchainRefusal, nativeToolchainNameFor } from './projectToolchainPresentation';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -57,7 +59,7 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Modal } from '@/modal';
 import { useProjectSourceName } from '@/components/projects/sources/useProjectSources';
-import { readProjectEffectiveDefinition } from './projectEffectiveDefinition';
+import { readProjectEffectiveDefinition, readProjectManifestInEffect } from './projectEffectiveDefinition';
 import { readProjectSetupLayers } from './projectSetupLayers';
 import { openProjectSharedSetupUpdate } from './ProjectSharedSetupUpdateSheet';
 import { PendingSharedSetupRow } from './PendingSharedSetupRow';
@@ -96,9 +98,9 @@ import {
 } from './projectScriptRuns';
 import { ProjectScriptRow } from './ProjectScriptRow';
 import { ProjectEnvironmentBindings } from './ProjectEnvironmentBindings';
-import { DetectedRow, FoundScriptReferenceRow } from './ProjectDetectedScriptRow';
+import { DetectedRow, FoundScriptReferenceRow, FoundShowMore, useFoundRowPage } from './ProjectDetectedScriptRow';
 import { ProjectSetupReview } from './ProjectSetupReview';
-import { ProjectSetupReviewPage, ProjectSetupReviewRefusal, useProjectSetupReviewDecision } from './ProjectSetupReviewPage';
+import { ProjectSetupReviewPage, ProjectSetupReviewNotice, useProjectSetupReviewDecision } from './ProjectSetupReviewPage';
 import { useRestoreFocusToTrigger, type FocusReturnTarget } from '@/keyboard/focusReturn';
 import { ProjectSetupAuthoredLine } from './ProjectSetupReturn';
 import { InlineCode } from '@/components/ui/text/InlineCode';
@@ -185,25 +187,23 @@ export function ProjectScriptsBody({
   const page = presentation === 'page';
   const currentReadValue = read && read.key === key && 'value' in read ? read.value : null;
   const inspectedEffective = currentReadValue ? readProjectEffectiveDefinition(currentReadValue) : null;
-  const inspectedManifest = currentReadValue
-    ? (inspectedEffective?.kind === 'available' ? inspectedEffective.value.effectiveManifest : null)
-      ?? (currentReadValue.definition.document?.status === 'valid' ? currentReadValue.definition.document.manifest : null)
-    : null;
-  const hasPortableScripts = Boolean(inspectedManifest && Object.values(inspectedManifest.scripts ?? {})
-    .some(declaration => declaration.execution === 'portable'));
+  const inspectedManifest = currentReadValue ? readProjectManifestInEffect(currentReadValue) : null;
+  const inspectedScripts = React.useMemo(
+    () => Object.entries(inspectedManifest?.scripts ?? {}),
+    [inspectedManifest],
+  );
+  const hasPortableScripts = inspectedScripts.some(([, declaration]) => declaration.execution === 'portable');
   // Start worker preference in parallel with projects.inspect on the Scripts page instead of waiting for DeclaredScripts.
   const workers = useWorkspaceWorkerPreference(workspace, { enabled: page || hasPortableScripts });
   const definition = read && 'value' in read ? read.value.definition : null;
   // Refresh retains its old definition; do not replay those pre-save bytes into the editor.
   const editorDefinition = React.useMemo(() => definition && editor?.key === key
     ? ProjectManifestFileSnapshotSchema.parse(definition) : null, [definition, editor?.key, key]);
-  const runChoiceKeys = React.useMemo(() => {
-    if (!read || !('value' in read)) return undefined;
-    const document = read.value.definition.document;
-    return document?.status === 'valid' ? Object.entries(document.manifest.scripts ?? {})
-      .filter(([, declaration]) => declaration.execution === 'portable')
-      .map(([name]) => projectScriptRowKey(workspace, name)) : [];
-  }, [read, workspace]);
+  const hasInspected = currentReadValue !== null;
+  const runChoiceKeys = React.useMemo(() => hasInspected
+    ? inspectedScripts.filter(([, declaration]) => declaration.execution === 'portable')
+      .map(([name]) => projectScriptRowKey(workspace, name))
+    : undefined, [hasInspected, inspectedScripts, workspace]);
   const controller = useProjectScriptsController(workspace, retry, binding, { runChoiceKeys, environmentBindingsEnabled: presentation !== 'widget', sessionId });
   const lastScript = useLatestProjectScriptActionOperation(runLastScript && accountId ? { accountId, workspace } : null);
   const rerunConsumed = React.useRef(false);
@@ -230,7 +230,7 @@ export function ProjectScriptsBody({
   const reviewFocusPending = React.useRef(false);
   const restoreReviewEntryFocus = useRestoreFocusToTrigger(reviewEntryTarget);
   const setupRun = useProjectSetupRun(workspace, controller.accountId, undefined, sessionId);
-  const setupReview = useProjectSetupReviewDecision(workspace, controller, setupRun);
+  const setupReview = useProjectSetupReviewDecision(workspace, controller, setupRun, currentReadValue?.setupReadiness);
   const { setScope: setReviewScope } = setupReview;
   React.useLayoutEffect(() => {
     if (reviewPageOpen || !reviewFocusPending.current) return;
@@ -285,27 +285,29 @@ export function ProjectScriptsBody({
     );
   } else if (!('value' in read)) {
     content = inspectionFailure;
-  } else if (page && phone && reviewPageOpen && setupReview.reviewing && read.value.definition.document?.status === 'valid') {
+  } else if (page && phone && reviewPageOpen && setupReview.reviewing && inspectedManifest) {
     ownsScroll = true;
     content = (
       <PhoneSetupReviewPage
         testID={`${testID}.setup.reviewPage`}
-        inspection={read.value}
+        manifest={inspectedManifest}
+        definition={inspectedEffective?.kind === 'available' ? inspectedEffective.value : null}
         binding={binding}
         review={setupReview}
         onBack={closeReviewPage}
-        onViewFile={() => { closeReviewPage(); setEditor({ key, seed: false, mode: 'raw' }); }}
+        onViewFile={read.value.definition.document?.status === 'valid'
+          ? () => { closeReviewPage(); setEditor({ key, seed: false, mode: 'raw' }); }
+          : null}
         viewFileContextKey={key}
       />
     );
   } else if (page && workersKey === key) {
-    const document = read.value.definition.document;
-    const manifestScripts = document?.status === 'valid' ? Object.entries(document.manifest.scripts ?? {}) : [];
     content = (
       <WorkspaceWorkerSettings
         testID={`${testID}.workers`}
         workspace={workspace}
-        scripts={manifestScripts.map(([name, declaration]) => ({ name, portable: declaration.execution === 'portable' }))}
+        preference={workers}
+        scripts={inspectedScripts.map(([name, declaration]) => ({ name, portable: declaration.execution === 'portable' }))}
         onBack={() => setWorkersKey(null)}
       />
     );
@@ -338,6 +340,7 @@ export function ProjectScriptsBody({
         workspace={workspace}
         initialManagedConfiguration={initialManagedConfiguration}
         inspection={read.value}
+        inspecting={read.refreshing && !read.error && !waiting}
         binding={binding}
         controller={controller}
         sessionId={sessionId}
@@ -424,6 +427,7 @@ export function ProjectScriptsContent(
     initialManagedConfiguration?: ManagedMachineConfigurationContinuation;
     workspace: WorkspaceAddressV1;
     inspection: ProjectDefinitionInspection;
+    inspecting?: boolean;
     /** The Account reading this checkout; names a shared setup's Source. Absent in the dev specimen. */
     binding?: ServerCredentialAccountScopeBinding | null;
     controller: ScriptsController;
@@ -597,14 +601,16 @@ function DeclaredScripts(
   });
   const workers = props.workers ?? localWorkers;
   const preference = workers.state.kind === 'ready' ? workers.state.value.preference : null;
-  const hasSetup =
-    (props.manifest.workspace?.setup?.length ?? 0) > 0 ||
-    (props.manifest.toolchain !== undefined &&
-      props.manifest.toolchain.kind !== 'host');
+  const managed = props.manifest.toolchain !== undefined && props.manifest.toolchain.kind !== 'host';
   const setupRun = useProjectSetupRun(props.workspace, props.controller.accountId, undefined, props.sessionId);
   const setupPresentation = presentProjectRun(setupRun, machineName, '');
-  const setupReadiness = setupPresentation.live || props.controller.consent || props.controller.pendingKeys.setup
-    ? undefined : props.inspection.setupReadiness;
+  const setupActive = setupPresentation.live || Boolean(props.controller.consent || props.controller.pendingKeys.setup);
+  const readinessKind = props.inspection.setupReadiness?.kind;
+  const hasSetup = setupActive || (readinessKind !== 'notRequired' && (
+    readinessKind === 'unprepared' || readinessKind === 'current' || readinessKind === 'needsReview'
+    || (props.manifest.workspace?.setup?.length ?? 0) > 0 || managed
+  ));
+  const setupReadiness = setupActive ? undefined : props.inspection.setupReadiness;
   const setupReady = !hasSetup || setupReadiness?.kind === 'current' || setupReadiness?.kind === 'notRequired';
   const project =
     props.workspace.rootPath.split(/[\\/]/).filter(Boolean).pop() ??
@@ -612,7 +618,6 @@ function DeclaredScripts(
   const { theme } = useUnistyles();
   const columnMaxWidth = useLayoutMaxWidth();
   const toolchain = describeProjectToolchain(props.manifest.toolchain ?? { kind: 'host' });
-  const managed = props.manifest.toolchain !== undefined && props.manifest.toolchain.kind !== 'host';
   // Installed versions are inspection facts; without them the configuration file names the source.
   const versions = describeProjectToolVersions(props.inspection.tools).join(' · ');
   const sharedSourceId = props.layersDefinition?.sharedBasis?.sourceId ?? null;
@@ -647,7 +652,7 @@ function DeclaredScripts(
   const binding = props.binding ?? null;
   const decideSharedSetupUpdate = props.controller.decideSharedSetupUpdate;
   const router = useRouter();
-  const openSource = React.useCallback((sourceId: string) => router.push(projectSourceRoute(sourceId)), [router]);
+  const openSource = React.useCallback((sourceId: string) => router.push(projectSourceRoute(sourceId, props.workspace.serverId)), [router, props.workspace.serverId]);
   const useSharedLink = React.useCallback(() => {
     fireAndForget((async () => {
       const raw = await Modal.prompt(t('projects.scripts.sharedUpdate.titlePending'), undefined, {
@@ -713,6 +718,7 @@ function DeclaredScripts(
               controller={props.controller}
               operation={setupRun}
               readiness={setupReadiness}
+              inspectedReadiness={props.inspection.setupReadiness}
               compact
               phoneReview={null}
               testID={`${props.testID}.setup`}
@@ -752,6 +758,7 @@ function DeclaredScripts(
           controller={props.controller}
           operation={setupRun}
           readiness={setupReadiness}
+          inspectedReadiness={props.inspection.setupReadiness}
           compact={!props.page}
           phoneReview={props.phoneReview ?? null}
           testID={`${props.testID}.setup`}
@@ -816,13 +823,13 @@ function DeclaredScripts(
           testID={`${props.testID}.agents.adHoc`}
           preference={preference}
           disabled={workers.state.kind !== 'ready' || workers.busy}
-          onSave={(next) => { void workers.save(next); }}
+          onSave={workers.save}
         />
         <ProjectAgentGuidanceDisclosure
           testID={`${props.testID}.agents.guide`}
           workspace={props.workspace}
-          // Regenerated when the project file or this checkout's worker preferences change.
-          factsKey={JSON.stringify([props.inspection.definition.basis,
+          // Regenerated when the inspected setup or this checkout's worker preferences change.
+          factsKey={JSON.stringify([props.inspection.definition.basis, props.inspection.revision,
             workers.state.kind === 'ready' ? workers.state.value.revision : workers.state.kind])}
         />
       </ItemGroup>
@@ -911,6 +918,7 @@ function DeclaredScriptRow(
       idleText={props.idleText}
       pending={props.controller.pendingKeys[rowKey] === true}
       failureCode={failure}
+      packageManagerVersion={props.controller.failure?.key === rowKey ? props.controller.failure.packageManagerVersion : undefined}
       failureText={failure === 'project_environment_binding_unavailable' ? t('projects.scripts.environment.refused')
         : describeScriptToolchainRefusal(failure, props.manifest, props.declaration.source)}
       toolchainName={nativeToolchainNameFor(props.manifest)}
@@ -954,6 +962,7 @@ function SetupRow(
     controller: ScriptsController;
     operation: ReturnType<typeof useProjectSetupRun>;
     readiness: ProjectDefinitionInspection['setupReadiness'];
+    inspectedReadiness: ProjectDefinitionInspection['setupReadiness'];
     compact: boolean;
     phoneReview: PhoneSetupReview | null;
     onViewFile: (() => void) | null;
@@ -966,7 +975,7 @@ function SetupRow(
   const phone = useDeviceType() === 'phone';
   const steps = props.manifest.workspace?.setup?.length ?? 0;
   const [open, setOpen] = React.useState(false);
-  const review = useProjectSetupReviewDecision(props.workspace, props.controller, props.operation,
+  const review = useProjectSetupReviewDecision(props.workspace, props.controller, props.operation, props.inspectedReadiness,
     props.compact ? props.controller.setupReviewOpen : !props.operation && (props.controller.setupReviewOpen || open));
   const reviewMachine = review.machine;
   const stop = props.controller.setupStop;
@@ -980,23 +989,23 @@ function SetupRow(
   );
   const reviewing = review.reviewing;
   const failed = props.operation?.snapshot.state === 'failed';
+  const unconfirmed = props.operation && isProjectSetupResultUnconfirmed(props.operation.snapshot);
   const stopping = stop.pending || stop.stopRequested;
   const stepCount = t('projects.scripts.setup.steps', { count: steps });
   // The review is the approval prompt: while it is on screen, held or opened by the person, Setup waits for them.
-  const expanded = props.compact
-    ? props.controller.setupReviewOpen
-    : props.controller.setupReviewOpen || reviewing || open;
+  const expanded = props.controller.setupReviewOpen || (!props.compact && open);
   const showsOutput = !reviewing && Boolean(props.operation) && !props.compact;
   // While the review is on screen it owns Run: the row keeps only its disclosure caret, never a second Run.
   const inReview = reviewing || (expanded && !showsOutput && !presentation.live);
-  const subtitle = inReview
+  const packageManagerVersion = presentation.live ? undefined : review.packageManagerVersion;
+  const subtitle = packageManagerVersion ? projectPackageManagerRefusal(packageManagerVersion) : inReview
     ? toolchainName
       ? t('projects.scripts.toolchain.pending')
       : t('projects.scripts.setup.pending')
     : stopping
       ? t('projects.scripts.run.stopping')
       : failed
-        ? t('projects.scripts.setup.failed')
+        ? unconfirmed ? presentation.text : t('projects.scripts.setup.failed')
         : props.readiness?.kind === 'current'
           ? `${projectSetupReadinessLine(props.readiness)} · ${stepCount}`
           // Setup states once what the script rows below wait for; the rows themselves stay quiet.
@@ -1022,7 +1031,7 @@ function SetupRow(
       title={stopping ? t('projects.scripts.run.stopping') : t('projects.scripts.setup.stop')}
       onPress={stop.requestStop}
     />
-  ) : (
+  ) : review.packageManagerBlocksRun ? null : (
     <RoundButton
       size="small"
       display="secondary"
@@ -1061,7 +1070,7 @@ function SetupRow(
       subtitle={subtitle}
       subtitleStyle={failed && !stopping ? { color: theme.colors.status.error } : undefined}
       // The approval line names the environment and must not be cut on a phone.
-      subtitleLines={inReview ? 2 : 1}
+      subtitleLines={packageManagerVersion ? 4 : inReview ? 2 : 1}
       showChevron={false}
       rightElementOutsidePressable
       accessoryLayout="inline"
@@ -1086,13 +1095,11 @@ function SetupRow(
       }
     />
   );
-  const refusal = review.failureCode ? (
-    <ProjectSetupReviewRefusal testID={`${props.testID}.refused`} code={review.failureCode} />
-  ) : null;
+  const notice = packageManagerVersion ? null : <ProjectSetupReviewNotice testID={`${props.testID}.refused`} code={review.noticeCode} />;
   if (phoneReview) return (
     <>
       {header({ onPress: phoneReview.open })}
-      {refusal}
+      {notice}
     </>
   );
   return (
@@ -1101,8 +1108,8 @@ function SetupRow(
         testID={`${props.testID}.disclosure`}
         expanded={expanded}
         onExpandedChange={(next) => {
-          setOpen(next);
-          if (next && props.compact) props.controller.openSetupReview();
+          setOpen(next && !reviewing);
+          if (next && (props.compact || reviewing)) props.controller.openSetupReview();
           if (!next) props.controller.dismissConsent();
         }}
         header={({ headerProps }) =>
@@ -1140,7 +1147,7 @@ function SetupRow(
             sharedSetupName={props.sharedSetupName ?? null}
             scope={review.scope}
             onScopeChange={review.setScope}
-            onRun={review.run}
+            onRun={review.packageManagerBlocksRun ? null : review.run}
             onNotNow={() => {
               setOpen(false);
               review.dismiss();
@@ -1150,8 +1157,8 @@ function SetupRow(
           />
         )}
       </ExpandableItem>
-      {refusal}
-      {failed && !reviewing && props.operation ? (
+      {notice}
+      {failed && !reviewing && !packageManagerVersion && props.operation ? (
         <View style={styles.setupBanner}>
           <ProjectSetupFailedBanner operation={props.operation} machineName={reviewMachine.machineName} testID={props.testID} />
         </View>
@@ -1284,6 +1291,7 @@ function ServicesFound(
 function FirstRun(
   props: Readonly<{
     workspace: WorkspaceAddressV1;
+    inspecting?: boolean;
     inspection: ProjectDefinitionInspection;
     controller: ScriptsController;
     page: boolean;
@@ -1440,6 +1448,7 @@ function groupToolLabel(source: ProjectNativeRefV1, file: string): string | null
 function DetectedGroups(
   props: Readonly<{
     workspace: WorkspaceAddressV1;
+    inspecting?: boolean;
     inspection: ProjectDefinitionInspection;
     detection: ProjectDefinitionDetectionV1;
     controller: ScriptsController;
@@ -1448,7 +1457,8 @@ function DetectedGroups(
     onOpenServices?: () => void;
   }>,
 ) {
-  const groups = React.useMemo(() => {
+  const { groups, scriptCount } = React.useMemo(() => {
+    let scriptCount = 0;
     const byFile = new Map<
       string,
       ProjectDefinitionDetectionV1['entries'][number][]
@@ -1456,18 +1466,20 @@ function DetectedGroups(
     for (const entry of props.detection.entries) {
       if (entry.usage === 'setup')
         continue;
+      if (entry.usage === 'script') scriptCount++;
       const group = byFile.get(entry.source.file);
       if (group) group.push(entry);
       else byFile.set(entry.source.file, [entry]);
     }
     let index = 0;
-    return [...byFile.entries()].map(([file, entries]) => [file, entries.map(entry => ({
+    const groups = [...byFile.entries()].map(([file, entries]) => [file, entries.map(entry => ({
       entry,
       service: entry.usage === 'service',
       id: JSON.stringify(entry.source),
       index: index++,
       rowKey: projectScriptRowKey(props.workspace, `native:${JSON.stringify(entry.source)}`),
     }))] as const);
+    return { groups, scriptCount };
   }, [props.detection.entries, props.workspace]);
   const listed = React.useMemo(() => groups.reduce((sum, [, entries]) => sum + entries.length, 0), [groups]);
   const { theme } = useUnistyles();
@@ -1477,6 +1489,7 @@ function DetectedGroups(
   const page = useFoundRowPage();
   const rowBudget = props.page ? page.rows : Math.max(WIDGET_SCRIPT_ROWS, frameRows ?? 0);
   const summary = props.inspection.detectionSummary;
+  const loadingPreview = props.page && props.inspecting && scriptCount < (summary?.scripts ?? scriptCount);
   const fileTotals = React.useMemo(
     () => new Map((summary?.files ?? []).map(group => [group.file, group.total] as const)),
     [summary],
@@ -1534,6 +1547,7 @@ function DetectedGroups(
             operationLifetime={props.controller.operationLifetime}
             pending={props.controller.pendingKeys[row.rowKey] === true}
             failureCode={props.controller.failure?.key === row.rowKey ? props.controller.failure.code : null}
+            packageManagerVersion={props.controller.failure?.key === row.rowKey ? props.controller.failure.packageManagerVersion : undefined}
             run={props.controller.run}
             compact={!props.page}
             onOpenServices={row.service ? props.onOpenServices : undefined}
@@ -1566,39 +1580,16 @@ function DetectedGroups(
           {t('projects.scripts.foundMore', { count: hiddenCount })}
         </Text>
       ) : null}
+      {loadingPreview ? (
+        <SurfaceStateCard kind="loading" size="line" title={t('projects.scripts.definition.inspecting')}
+          testID={`${props.testID}.detected.loading`} />
+      ) : null}
     </>
   );
 }
 
 /** The fewest rows a Scripts widget shows (lab p-overview HOME: three scripts), more when its frame has room. */
 const WIDGET_SCRIPT_ROWS = 3;
-
-/**
- * Found references mount a page at a time: a checkout can declare thousands (happier-dev: 6,230), and mounting
- * them all froze the tab. A page is a few screens of rows; every reference stays one Show more away.
- */
-const FOUND_PAGE_ROWS = 120;
-
-function useFoundRowPage() {
-  const [rows, setRows] = React.useState(FOUND_PAGE_ROWS);
-  const more = React.useCallback(() => setRows((current) => current + FOUND_PAGE_ROWS), []);
-  return { rows, more };
-}
-
-/** The way to the next page of found references, under the rows it continues. */
-function FoundShowMore(props: Readonly<{ testID: string; hidden: number; onPress: () => void }>) {
-  return (
-    <View style={styles.showMore}>
-      <RoundButton
-        testID={props.testID}
-        size="small"
-        display="secondary"
-        title={t('projects.scripts.showMore', { count: Math.min(props.hidden, FOUND_PAGE_ROWS) })}
-        onPress={props.onPress}
-      />
-    </View>
-  );
-}
 
 /** One pending opening per checkout; its outcome stays with the checkout that asked. */
 function useSetupOpening(
@@ -1661,7 +1652,8 @@ function useSetupOpening(
 function PhoneSetupReviewPage(
   props: Readonly<{
     testID: string;
-    inspection: ProjectDefinitionInspection;
+    manifest: ProjectManifestV1;
+    definition: ProjectEffectiveDefinitionV1 | null;
     binding: ServerCredentialAccountScopeBinding | null;
     review: React.ComponentProps<typeof ProjectSetupReviewPage>['review'];
     onBack: () => void;
@@ -1669,17 +1661,13 @@ function PhoneSetupReviewPage(
     viewFileContextKey: string;
   }>,
 ) {
-  const effective = readProjectEffectiveDefinition(props.inspection);
-  const definition = effective.kind === 'available' ? effective.value : null;
+  const { definition } = props;
   const sharedName = useProjectSourceName(props.binding, definition?.sharedBasis?.sourceId ?? null);
   const layers = React.useMemo(() => readProjectSetupLayers(definition, sharedName), [definition, sharedName]);
-  const document = props.inspection.definition.document;
-  const manifest = definition?.effectiveManifest ?? (document?.status === 'valid' ? document.manifest : null);
-  if (!manifest) return null;
   return (
     <ProjectSetupReviewPage
       testID={props.testID}
-      manifest={manifest}
+      manifest={props.manifest}
       review={props.review}
       onBack={props.onBack}
       onViewFile={props.onViewFile}
@@ -1776,7 +1764,6 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.space.s8,
   },
   mono: { ...Typography.mono() },
-  showMore: { flexDirection: 'row', paddingHorizontal: PAGE_LIST_METRICS.pageTextInsetPx, paddingTop: theme.space.s8 },
   groupMeta: {
     ...Typography.default(),
     ...happierPageTextMetrics('meta'),

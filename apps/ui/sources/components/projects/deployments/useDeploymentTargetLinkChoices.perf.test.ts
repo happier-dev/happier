@@ -12,14 +12,19 @@ afterEach(() => {
 
 describe('useDeploymentTargetLinkChoices performance (D5)', () => {
     it('does not re-fetch unchanged targetLinks when targets array identity rebuilds across detail refreshes', async () => {
-        const readTargetLinks = vi.fn(async (_scope: unknown, links: readonly any[]) => ({
-            ok: true as const,
-            value: links.map(link => ({
-                targetLink: link,
-                title: `DB ${link.id}`,
-                content: { v: 1, provider: { kind: 'neon' } },
-            })),
-        }));
+        const readTargetLinks = vi.fn(async (_scope: unknown, links: readonly any[]) => {
+            if (links.some(link => link.contentArtifactId === null)) {
+                return { ok: false as const, failure: { code: 'deployment_content_unavailable' } };
+            }
+            return {
+                ok: true as const,
+                value: links.map(link => ({
+                    targetLink: link,
+                    title: `DB ${link.id}`,
+                    content: { v: 1, provider: { kind: 'neon' } },
+                })),
+            };
+        });
         vi.spyOn(readTransport, 'createDeploymentReadTransport').mockReturnValue({
             readTargetLinks,
         } as any);
@@ -40,7 +45,9 @@ describe('useDeploymentTargetLinkChoices performance (D5)', () => {
         const lastResult: { current: ReturnType<typeof useDeploymentTargetLinkChoices> | null } = { current: null };
         function Harness(props: Readonly<{ bodyVersion: number; tick: number }>) {
             // Fresh targets array & fresh link object on every parent re-render (mimics detail refresh)
-            const targets = [{ targetLink: makeLink(props.bodyVersion) }];
+            const targets = [{ targetLink: makeLink(props.bodyVersion) }, { targetLink: createDeploymentTargetLinkHeaderV1({
+                id: 'retired-db', environmentId: 'env-1', contentArtifactId: null, deletedAtMs: 1,
+            }) }];
             lastResult.current = useDeploymentTargetLinkChoices({
                 lifetime,
                 environmentId: 'env-1',
@@ -56,6 +63,8 @@ describe('useDeploymentTargetLinkChoices performance (D5)', () => {
                 expect(readTargetLinks).toHaveBeenCalledTimes(1);
                 expect(lastResult.current?.choices.kind).toBe('ready');
             });
+
+            expect(lastResult.current?.choices.rows.map(row => row.title)).toEqual(['DB tl-1']);
 
             // 3 unrelated parent re-renders with identical targetLink versions -> 0 extra E2EE fetches!
             for (const tick of [1, 2, 3]) {

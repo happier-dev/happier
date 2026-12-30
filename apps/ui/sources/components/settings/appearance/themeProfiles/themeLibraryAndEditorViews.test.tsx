@@ -113,14 +113,20 @@ describe('theme library and editor views', () => {
     expect(rowText).toContain(t('themeSurfaceLabels.sessionRow'));
     const basis = reference.findByType<typeof ThemeProfileEditorView>(ThemeProfileEditorView).props;
     await reference.unmount();
-    vi.stubGlobal('window', { innerWidth: 1440 });
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { innerWidth: 1440 }));
     const onInsertSelector = vi.fn();
     const onReady = vi.fn();
     const interactive = await renderSettingsView(<ThemeProfileEditorView {...basis} css={{ ...basis.css, onInsertSelector, onReady }} />);
     const interactiveRow = interactive.findHostByTestId('settings-theme-surface-session-row');
     expect(interactiveRow?.props.role).toBe('button');
     await act(async () => { interactiveRow!.props.onPress(); });
-    expect(onInsertSelector).toHaveBeenCalledExactlyOnceWith('session-row');
+    expect(onInsertSelector).not.toHaveBeenCalled();
+    const rootOption = 'settings-theme-surface-session-row-root-base';
+    await vi.waitFor(() => expect(interactive.findByTestId(rootOption)).not.toBeNull());
+    await interactive.pressByTestIdAsync(rootOption);
+    await vi.waitFor(() => expect(onInsertSelector).toHaveBeenCalledExactlyOnceWith(
+      'session-row', '[data-surface="session-row"][data-part="root"]',
+    ));
     expect(onReady).toHaveBeenCalledOnce();
     await interactive.unmount();
     vi.stubGlobal('window', { innerWidth: 1440 });

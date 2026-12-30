@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import {
   TokenStorage,
   type AuthCredentials,
@@ -187,9 +188,7 @@ async function settleScopedContext(
     if (onAbort) options.signal?.removeEventListener('abort', onAbort);
     if (abandoned) {
       pending.then(
-        (context) => { void context.release?.().catch(() => {
-          console.warn('Failed to release an abandoned Home request carrier');
-        }); },
+        (context) => { void releaseCompletedServerRequest(context); },
         () => undefined,
       );
     }

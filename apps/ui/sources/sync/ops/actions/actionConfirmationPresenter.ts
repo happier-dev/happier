@@ -1,9 +1,13 @@
 import type { ActionExecuteFailure, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { createAccountRoleActionExecutorV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
+import { InternalTaskDeleteInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { INTERNAL_TASK_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { readTaskDeletionQuestion } from '@/components/approvals/taskDeletionReview';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { confirmRemoveSavedHomeCertificate } from '@/sync/ops/home/confirmRemoveSavedHomeCertificate';
 import { presentActionApproval, readActionApprovalSubject, readActionApprovalRoleId, readGatewayApprovalMachine, readTeamSeatApprovalWithheld } from '@/components/approvals/actionApprovalPresentation';
+import { isMachineAccessApproval, readMachineAccessApprovalPrincipal } from '@/components/approvals/machineAccessApproval';
 import { readApprovalReferenceForConfirmation } from '@/components/approvals/approvalReferenceReading';
 import { accountSecurityProjectionScopeKey, getLastKnownAccountSecurityProjection } from '@/components/settings/account/accountSecurityProjectionStore';
 import { accountErasureFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
@@ -14,16 +18,19 @@ import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToH
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
-import { holdsAccountE2eeMaterial, isLegacyAuthCredentials, TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { readRemovedAccountKey } from '@/components/account/removedAccountKey';
 import { listServerProfiles, resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
 import { resolvePluginConfirmationText } from '@/components/approvals/approvalFieldValues';
-import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACCOUNT_SIGN_OUT_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectAuthenticationMethodCapabilities } from '@/auth/capabilities/authMethodCapabilities';
 import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { PROVIDER_CONNECTION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { TEAM_MEMBER_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { TEAM_CREDENTIAL_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
 import { TeamCredentialResourceDeleteInputV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { getTeamMembersSnapshot, mayProviderHoldTeamCredential, readTeamCredentialResourceApprovalProjection, teamMembersQueryKey } from '@/sync/store/teams/teamsSnapshots';
+import { readProviderCatalogSourceProjectionInput } from '@/sync/store/settings/providerCatalogSnapshot';
 import { readAccountCertificateIdentityReview } from './accountCertificateIdentityPort';
 import type { LazyActionAccountContext } from './actionAccountContext';
 import type { UiActionExecutorContext } from './defaultActionExecutor';
@@ -34,12 +41,6 @@ function presentReviewFailure(failure: ActionExecuteFailure) {
   return accountErasureFailureNotice(new HappyError(failure.error, false, {
     code: failure.errorCode, details: failure.details, failureCause: failure.failureCause,
   }));
-}
-
-/** The key that leaves this device with these sign-ins. One recovery key among them is what a person must have saved. */
-function readRemovedAccountKey(signIns: readonly (AuthCredentials | null)[]): 'recovery' | 'device' | null {
-  const keys = signIns.filter(signIn => signIn !== null && holdsAccountE2eeMaterial(signIn));
-  return keys.length === 0 ? null : keys.some(isLegacyAuthCredentials) ? 'recovery' : 'device';
 }
 
 /**
@@ -120,10 +121,30 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
     const reference = readActionApprovalSubject(presentationInput)
       ?? (actionId === 'scm.diffSummary.result.clear' && context.externalActionTarget?.kind === 'machine'
         ? { kind: 'machine' as const, id: context.externalActionTarget.machineId } : undefined);
+    const taskDeletion = actionId === INTERNAL_TASK_DELETE_ACTION_ID_V1 ? InternalTaskDeleteInputSchema.safeParse(input).data?.expected : undefined;
+    if (taskDeletion) {
+      const reading = await readApprovalReferenceForConfirmation(reference, accountContext, context.signal);
+      throwIfAborted(context.signal);
+      accountContext.assertCurrent();
+      const question = readTaskDeletionQuestion(taskDeletion, reading);
+      const message = context.contentFromAnotherPerson
+        ? [t('actionConfirmations.buttonFromAnotherPerson'), question.message].join('\n\n') : question.message;
+      const { askAppShellQuestion } = await import('@/components/appShell/plugins/appShellQuestionInteractions');
+      const confirmed = await askAppShellQuestion({ ...question, message, ...(context.signal ? { signal: context.signal } : {}) });
+      if (context.signal?.aborted) return false;
+      accountContext.assertCurrent();
+      return confirmed;
+    }
     const destination = readGatewayApprovalMachine(presentationInput);
-    const [reading, machine] = await Promise.all([
+    const shareRecipient = readMachineAccessApprovalPrincipal(presentationInput);
+    const workflowRemoval = actionId === WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1
+      ? getActionSpec(actionId).inputSchema.safeParse(input) : null;
+    const [reading, machine, recipient, removedWorkflow] = await Promise.all([
       readApprovalReferenceForConfirmation(reference, accountContext, context.signal),
       destination ? readApprovalReferenceForConfirmation(destination, accountContext, context.signal) : null,
+      shareRecipient ? readApprovalReferenceForConfirmation(shareRecipient, accountContext, context.signal) : null,
+      workflowRemoval?.success
+        ? accountContext.readArtifactHeader(workflowRemoval.data.definitionId, { signal: context.signal, fresh: true }).catch(() => null) : null,
     ]);
     const withheld = reading.withholdsApproval ? reading.text : readTeamSeatApprovalWithheld(presentationInput);
     if (withheld) {
@@ -142,12 +163,16 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
     const homeDir = targetMachineId
       ? resolveServerScopedMachine(storage.getState(), accountContext.serverId, targetMachineId)?.metadata?.homeDir?.trim() || null : null;
     const formatPath = homeDir ? (path: string) => formatPathRelativeToHome(path, homeDir) : null;
-    const removedAccountKey = actionId === 'account.signOut' ? readKeyRemovedHere(accountContext)
+    const removedAccountKey = actionId === ACCOUNT_SIGN_OUT_ACTION_ID_V1 ? readKeyRemovedHere(accountContext)
       : actionId === 'account.credentials.forgetAll' ? readRemovedAccountKey(await Promise.all(listServerProfiles().map(profile =>
         TokenStorage.getCredentialsForServerUrl(profile.serverUrl, { serverId: resolveServerProfileScopeId(profile) }).catch(() => null)))) : null;
     const heldByProvider = actionId === TEAM_CREDENTIAL_DELETE_ACTION_ID_V1
       && mayProviderHoldTeamCredential(readTeamCredentialResourceApprovalProjection(accountContext.accountLifetime.scope,
         TeamCredentialResourceDeleteInputV1Schema.safeParse(input).data?.resourceId ?? ''));
+    const removedProvider = actionId === PROVIDER_CONNECTION_DELETE_ACTION_ID_V1 ? getActionSpec(actionId).inputSchema.safeParse(input) : null;
+    const providerKeys = removedProvider?.success
+      ? readProviderCatalogSourceProjectionInput(accountContext.accountLifetime.scope, removedProvider.data.connectionId)?.secrets : undefined;
+    const providerKeyStays = [providerKeys?.account, ...Object.values(providerKeys?.byMachineId ?? {})].some(slots => Object.keys(slots ?? {}).length > 0);
     const removedMember = actionId === TEAM_MEMBER_REMOVE_ACTION_ID_V1 ? getActionSpec(actionId).inputSchema.safeParse(input) : null;
     // The review's Details name a person without a name by the whole Account ID; the title does not say it again.
     const idInDetails = preview !== undefined && removedMember?.success === true
@@ -155,9 +180,11 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
         teamMembersQueryKey('all'))?.data?.some(member => member.id === removedMember.data.membershipId && member.accountId === reading.text) === true;
     const present = (reviewPreview: unknown) => presentActionApproval({ ...presentationInput,
       gatewayDestination: machine?.text || null,
-      preview: reviewPreview, kind: 'confirmation', removedAccountKey, heldByProvider, subject: reading.named && !idInDetails ? reading.text : null, role, formatPath });
+      ...(isMachineAccessApproval(actionId) ? { machineAccessNames: { machine: reading.named ? reading.text : null,
+        principal: recipient?.named ? recipient.text : null } } : {}),
+      preview: reviewPreview, kind: 'confirmation', accountScope: accountContext, removedAccountKey, heldByProvider, providerKeyStays, subject: reading.named && !idInDetails ? reading.text : null, role, formatPath });
     const presentation = present(preview);
-    const removalNotices: (string | null)[] = [];
+    const removalNotices: (string | null)[] = [removedWorkflow?.hasOpenLinkedPublication ? t('approvals.deletePublicLinkConsequence') : null];
     if (removedMember?.success) {
       const [{ readTeamSeatRemovalNotice }, { readTeamMemberRejoinNotice }] = await Promise.all([
         import('@/components/settings/teams/plan/teamSeatRemovalNotice'), import('@/components/settings/teams/members/teamMemberRejoin')]);
@@ -177,6 +204,11 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
     // effect, its included steps) reads through the approval family presenters, not as a bare sentence.
     const reviewFacts = preview !== undefined || reviewRecovery
       ? await import('@/components/approvals/ActionConfirmationReview') : null;
+    const confirmationOptions = {
+      ...(confirmLabel ? { confirmText: confirmLabel } : {}),
+      ...(presentation.destructive ? { destructive: true } : {}),
+      ...(context.signal ? { signal: context.signal } : {}),
+    };
     const confirmed = reviewFacts
       ? await reviewFacts.confirmActionReview({ actionId, actionArgs: input, preview,
         summaryPlacement: 'host',
@@ -206,10 +238,12 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
         [t('homeGovernance.erasureTeamOwnershipConsequence'), t('settingsAccount.deleteAccountConfirmBody')].join('\n\n'), {
           placeholder: 'DELETE', confirmText: t('settingsAccount.deleteAccount'),
         }) === 'DELETE'
-      : await Modal.confirm(title ?? t('approvals.untitled'), confirmationSummary,
-        { ...(confirmLabel ? { confirmText: confirmLabel } : {}),
-          ...(presentation.destructive ? { destructive: true } : {}),
-          ...(context.signal ? { signal: context.signal } : {}), });
+      : actionId === ACCOUNT_SIGN_OUT_ACTION_ID_V1
+      ? await (await import('@/components/account/confirmAccountKeyDiscard')).confirmAccountKeyRemoval({
+        credentials: accountContext.credentials, title: title ?? t('approvals.untitled'), message: confirmationSummary,
+        options: confirmationOptions, isCurrent: accountContext.accountLifetime.isCurrent,
+      })
+      : await Modal.confirm(title ?? t('approvals.untitled'), confirmationSummary, confirmationOptions);
     // Let the Action owner project invocation cancellation before checking
     // Account currentness, which also throws for an aborted invocation.
     if (context.signal?.aborted) return false;

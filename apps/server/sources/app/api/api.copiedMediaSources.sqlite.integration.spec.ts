@@ -82,7 +82,7 @@ it('filters Pixabay vectors and copies authorized SVG bytes with credit after se
     const vectorUrl = 'https://pixabay.com/get/compass.svg';
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M0 0L24 24"/></svg>';
     const hit = { id: 741, type: 'vector', pageURL: sourceUrl, tags: 'compass, studio', user: 'Sample Artist',
-        webformatURL: previewUrl, largeImageURL: previewUrl, vectorURL: vectorUrl };
+        previewURL: previewUrl, largeImageURL: 'https://pixabay.com/get/compass_1280.png', vectorURL: vectorUrl };
     vi.stubEnv(feature, '1');
     vi.stubEnv('HAPPIER_PIXABAY_ACCESS_KEY', 'fixture-pixabay-key');
     const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {

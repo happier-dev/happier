@@ -2,7 +2,7 @@ import { actionTargetUnavailable } from '@happier-dev/protocol/actions/actionExe
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storage';
 import { resolveMachineForActiveServerFromState, resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
-import { readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
+import { isForeignMachineRestricted, readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
 import { isOwnMachine, readOwnMachines } from '@/sync/store/domains/machines/ownMachines';
 import type { ActionAccountContext, LazyActionAccountContext } from './actionAccountContext';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
@@ -57,6 +57,10 @@ function readReceiverAccountAction(projection: PluginProjectionV2 | null | undef
 export function readUiAccountActionForeignMachineRole(account: Pick<ActionAccountContext, 'serverId' | 'accountId'>, machineId: string) {
     const machine = resolveMachineForActiveServerFromState(storage.getState(), machineId, account);
     return readForeignMachineRole(machine, account.accountId);
+}
+
+export function isUiAccountActionForeignMachineRestricted(account: Pick<ActionAccountContext, 'serverId' | 'accountId'>, machineId: string): boolean {
+    return isForeignMachineRestricted(resolveMachineForActiveServerFromState(storage.getState(), machineId, account), account.accountId);
 }
 
 export function isUiAccountActionForeignMachine(account: Pick<ActionAccountContext, 'serverId' | 'accountId'>, machineId: string): boolean {
@@ -179,8 +183,10 @@ export function createUiAccountAction(params: Readonly<{
                 machineId: input.machineId, machineTarget: input.target, requestId: input.requestId, input: input.payload, invocation: input.invocation,
                 authority: input.invocation.authority,
                 ...(input.workflowRequesterDisclosure ? { workflowRequesterDisclosure: input.workflowRequesterDisclosure } : {}),
+                ...(input.acquiredWorkflowComputer ? { acquiredWorkflowComputer: input.acquiredWorkflowComputer } : {}),
                 ...(input.agreedWorkflowFiles ? { agreedWorkflowFiles: input.agreedWorkflowFiles } : {}),
                 ...(input.reviewDiscussionId ? { reviewDiscussionId: input.reviewDiscussionId } : {}),
+                ...(input.nativeServiceStartApproval ? { nativeServiceStartApproval: input.nativeServiceStartApproval } : {}),
                 ...(input.onTransportIssued ? { onTransportIssued: input.onTransportIssued } : {}),
                 ...(input.signal ? { signal: input.signal } : {}) });
             return execution.ok ? execution.result : execution;

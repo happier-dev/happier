@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { Server } from 'socket.io';
 import { expect, it } from 'vitest';
 
-import { openDiscordGatewaySocket } from './discordGatewaySocket';
+import { openServerPluginWebSocket as openDiscordGatewaySocket } from '@/app/net/openServerPluginWebSocket';
 
 it('ends a pending receive and closes the native socket on worker shutdown', async () => {
     const server = createServer();

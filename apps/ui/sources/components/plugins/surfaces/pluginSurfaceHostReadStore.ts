@@ -66,7 +66,7 @@ export function createPluginSurfaceHostReadStore(input: Readonly<{
                 permissionSnapshot = UNADMITTED;
                 abortAdmission();
             };
-            const ensureAdmission = (): Promise<PluginUiResourceEntry | null> => {
+            const ensureAdmission = (beforeSubscribe?: (entry: PluginUiResourceEntry) => void): Promise<PluginUiResourceEntry | null> => {
                 if (admission) return admission.result;
                 if (!current()) { refuse('plugin_surface_retired'); return Promise.resolve(null); }
                 if (retainedAdmission) return Promise.resolve(source);
@@ -92,6 +92,7 @@ export function createPluginSurfaceHostReadStore(input: Readonly<{
                     if (!current()) { refuse('plugin_surface_retired'); return null; }
                     source = entry;
                     retainedAdmission = retainAdmission;
+                    beforeSubscribe?.(entry);
                     for (const subscription of subscriptions) {
                         subscription.release ??= watchSource(entry, subscription);
                     }
@@ -168,9 +169,13 @@ export function createPluginSurfaceHostReadStore(input: Readonly<{
                 async refresh(options) {
                     refreshDemand += 1;
                     try {
-                        const authorizedSource = await ensureAdmission();
+                        let refresh: ReturnType<PluginUiResourceEntry['refresh']> | undefined;
+                        // Start an explicit fresh read before static demand can start a baseline read.
+                        const authorizedSource = await ensureAdmission(options?.fresh ? entry => {
+                            refresh = entry.refresh(options);
+                        } : undefined);
                         if (authorizedSource && current()) {
-                            const refreshed = await authorizedSource.refresh(options);
+                            const refreshed = await (refresh ?? authorizedSource.refresh(options));
                             if (admission) await admission.result;
                             else if (source === authorizedSource && subscriptions.size === 0) {
                                 if (retainedAdmission) return refreshed;

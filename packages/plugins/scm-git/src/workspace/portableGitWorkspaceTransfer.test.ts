@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { assertPortableGitWorkspaceEntries } from '../workspaceIntegration.js';
 
 import {
@@ -282,6 +282,73 @@ describe('portable Git workspace transfer', () => {
             }, 20_000);
         }
     }
+
+    it.each([
+        { checkout: 'branch', objectFormat: 'sha1' },
+        { checkout: 'detached', objectFormat: 'sha1' },
+        { checkout: 'linked', objectFormat: 'sha1' },
+        { checkout: 'branch', objectFormat: 'sha256' },
+    ] as const)('copies local branch tips from a $objectFormat $checkout checkout', async ({ checkout, objectFormat }) => {
+        const fixture = await mkdtemp(join(tmpdir(), 'portable-git-branches-'));
+        const repositoryRoot = join(fixture, 'source');
+        const targetPath = join(fixture, 'destination');
+        vi.stubEnv('GIT_DEFAULT_HASH', 'sha1');
+        try {
+            await mkdir(repositoryRoot);
+            await runGit(repositoryRoot, ['init', '-b', 'main', `--object-format=${objectFormat}`]);
+            await runGit(repositoryRoot, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'base']);
+            const behind = await runGit(repositoryRoot, ['rev-parse', 'HEAD']);
+            await runGit(repositoryRoot, ['branch', 'topic/behind']);
+            await runGit(repositoryRoot, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'later']);
+            const head = await runGit(repositoryRoot, ['rev-parse', 'HEAD']);
+            const linkedPath = join(fixture, 'linked');
+            const sourcePath = checkout === 'linked' ? linkedPath : repositoryRoot;
+            if (checkout === 'detached') await runGit(repositoryRoot, ['update-ref', '--no-deref', 'HEAD', head]);
+            if (checkout === 'linked') {
+                await runGit(repositoryRoot, ['worktree', 'add', linkedPath, 'topic/behind']);
+                await runGit(linkedPath, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'diverge']);
+            }
+            const topicTip = await runGit(repositoryRoot, ['rev-parse', 'refs/heads/topic/behind']);
+            const openedRevision = await runGit(sourcePath, ['rev-parse', 'HEAD']);
+            await runGit(repositoryRoot, ['update-ref', 'refs/remotes/origin/other', behind]);
+            await runGit(repositoryRoot, ['update-ref', 'refs/stash', behind]);
+            await runGit(repositoryRoot, ['tag', 'local-tag', behind]);
+            await runGit(repositoryRoot, ['remote', 'add', 'origin', 'https://example.invalid/source.git']);
+            await writeFile(join(sourcePath, 'working.txt'), 'copy me\n');
+
+            const prepared = await runWithRealGitScmRuntime(() => preparePortableGitWorkspaceTransfer({
+                context: { cwd: sourcePath, projectKey: `test:${sourcePath}`,
+                    detection: { isRepo: true, rootPath: sourcePath, mode: '.git' } },
+                workspaceTransfer: { strategy: 'transfer_snapshot', includeIgnoredMode: 'exclude', ignoredIncludeGlobs: [] },
+                artifactDirectory: join(fixture, 'artifacts'),
+            }));
+            const bundle = prepared.entries.find(entry => entry.relativePath === '.happier-scm/git.bundle')!;
+            const refs = await runGit(sourcePath, ['bundle', 'list-heads', bundle.sourcePath]);
+            expect(refs.split('\n').sort()).toEqual([
+                `${openedRevision} HEAD`, `${head} refs/heads/main`, `${topicTip} refs/heads/topic/behind`,
+            ].sort());
+
+            await copyTransferEntries(prepared.entries, targetPath);
+            await runWithRealGitScmRuntime(() => materializePortableGitWorkspaceBundle({
+                targetPath, workspaceIntegrationMetadata: prepared.metadata,
+            }));
+            await expect(runGit(targetPath, ['for-each-ref', '--format=%(objectname) %(refname)'])).resolves.toBe(
+                `${head} refs/heads/main\n${topicTip} refs/heads/topic/behind`,
+            );
+            await expect(runGit(targetPath, ['rev-parse', '--show-object-format'])).resolves.toBe(objectFormat);
+            await expect(runGit(targetPath, ['rev-parse', 'HEAD'])).resolves.toBe(openedRevision);
+            await expect(runGit(targetPath, ['rev-list', 'HEAD'])).resolves.toBe(await runGit(sourcePath, ['rev-list', 'HEAD']));
+            await expect(runGit(targetPath, ['rev-parse', '--abbrev-ref', 'HEAD'])).resolves.toBe(
+                checkout === 'linked' ? 'topic/behind' : checkout === 'detached' ? 'HEAD' : 'main',
+            );
+            await expect(runGit(targetPath, ['remote'])).resolves.toBe('');
+            await expect(runGit(targetPath, ['diff', '--cached', '--quiet'])).resolves.toBe('');
+            await expect(readFile(join(targetPath, 'working.txt'), 'utf8')).resolves.toBe('copy me\n');
+        } finally {
+            vi.unstubAllEnvs();
+            await rm(fixture, { recursive: true, force: true });
+        }
+    });
 
     it('fails closed when the session cwd escapes the selected repository through a symlink', async () => {
         const repositoryRoot = await createRepositoryFixture();

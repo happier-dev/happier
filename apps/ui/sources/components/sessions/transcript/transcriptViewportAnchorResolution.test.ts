@@ -150,6 +150,20 @@ describe('transcriptViewportAnchorResolution', () => {
             });
         });
 
+        it('returns to the same cap after a reload renamed its group', () => {
+            const items = [
+                { kind: 'message', id: 'msg:m0', messageId: 'm0', seq: 1 },
+                headerUnit, expandUnit, { ...toolUnit('tool-1'), seq: 7 }, footerUnit,
+            ] as const;
+            const restore = (cap: string, messageId: string, seq: number | null) => resolveTranscriptViewportAnchorIndex({
+                anchor: { messageId, itemId: `toolCalls:turn:previous:tool-1#${cap}`, seq }, items,
+            });
+
+            expect(['header', 'expand', 'footer'].map((cap) => restore(cap, 'tool-1', null))).toEqual([1, 2, 4]);
+            expect(restore('header', 'renamed-message', 7)).toBe(1);
+            expect(restore('tool:tool-1', 'tool-1', 7)).toBe(3);
+        });
+
         it('prefers the exact message-owning tool unit over header containment', () => {
             const items = [headerUnit, expandUnit, toolUnit('tool-2'), toolUnit('tool-3'), footerUnit] as const;
 

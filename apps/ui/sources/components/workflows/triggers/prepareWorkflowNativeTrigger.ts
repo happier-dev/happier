@@ -4,6 +4,7 @@ import { getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machin
 
 import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { configurePluginEventAutomationSetup } from '@/components/automations/editor/pluginEventAutomationSetup';
+import { resolveUniquePluginEventAutomationEligibleEvent } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
 import { resolveFreshMachineAdministrationExecutionTarget } from '@/sync/domains/machines/administration/executionTarget';
 import { PLUGIN_EVENT_AUTOMATION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -13,6 +14,11 @@ import type { WorkflowTriggerDraftSeedIntent, WorkflowTriggerIncomplete } from '
 import { editWorkflowTriggerDraft, type WorkflowTriggerDraft } from './workflowTriggerDraft';
 import { subjectStarterEventSeed } from './subjectTriggerStarters';
 import { readWorkflowEventDraftSeed } from '../events/workflowEventFacts';
+
+/** An observed source can finish setup during Save once the draft has a Machine. */
+export function isPendingWorkflowNativeTrigger(row: WorkflowTriggerDraftSeedIntent): boolean {
+    return row.nativeEvent !== undefined || row.deploymentEvent !== undefined;
+}
 
 async function prepareWorkflowNativeTrigger(
     source: WorkflowTriggerDraftSeedIntent,
@@ -43,8 +49,7 @@ async function prepareWorkflowNativeTrigger(
         kind: 'environment' as const, serverId: environment.serverId, environmentId: environment.environmentId,
     };
     if (!eventSeed || !subject) return null;
-    const eligible = eligibleEvents.find(({ event }) => event.identity.pluginId === eventSeed.eventRef.pluginId
-        && event.identity.localId === eventSeed.eventRef.localId);
+    const eligible = resolveUniquePluginEventAutomationEligibleEvent(eligibleEvents, eventSeed.eventRef);
     const origin = eligible?.observationBinding?.executionOrigin;
     // Where strangers can write, the person says at the trigger how its runs start.
     if (!eligible || !origin || eligible.setupSurface || eligible.event.automation.source.strangersCanWrite === true || getPluginMachineExecutionOriginRef(origin).machineId !== machineId) return null;
@@ -58,7 +63,6 @@ async function prepareWorkflowNativeTrigger(
     const setup = await configurePluginEventAutomationSetup({
         eligibleEvent: eligible,
         initialSetupSeed: { ...eventSeed, monitoringMachineId: machineId },
-        observationTransport: 'checkpointedPull',
         filter: source.deploymentEvent?.filter ?? null,
         maximumObservationAgeMs: null,
         accountLifetime,

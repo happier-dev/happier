@@ -45,6 +45,29 @@ func withGhosttyInputKey<Result>(
   }
 }
 
+func makeGhosttyArrowInput(direction: String, ctrl: Bool, alt: Bool) -> ghostty_input_key_s? {
+  let usage: UIKeyboardHIDUsage
+  switch direction {
+  case "up": usage = .keyboardUpArrow
+  case "down": usage = .keyboardDownArrow
+  case "left": usage = .keyboardLeftArrow
+  case "right": usage = .keyboardRightArrow
+  default: return nil
+  }
+  var flags: UIKeyModifierFlags = []
+  if ctrl { flags.insert(.control) }
+  if alt { flags.insert(.alternate) }
+  return ghostty_input_key_s(
+    action: GHOSTTY_ACTION_PRESS,
+    mods: ghosttyInputMods(from: flags),
+    consumed_mods: GHOSTTY_MODS_NONE,
+    keycode: ghosttyAppKitKeyCode(forHIDUsage: Int(usage.rawValue)),
+    text: nil,
+    unshifted_codepoint: 0,
+    composing: false
+  )
+}
+
 private func ghosttyInputMods(from flags: UIKeyModifierFlags) -> ghostty_input_mods_e {
   var rawValue = GHOSTTY_MODS_NONE.rawValue
   if flags.contains(.shift) { rawValue |= GHOSTTY_MODS_SHIFT.rawValue }

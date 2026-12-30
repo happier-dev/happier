@@ -6,6 +6,7 @@ import { parseCloudflareAccountCatalog } from '../../../../../../../packages/plu
 import { mergeProviderCatalogV1 } from '@happier-dev/protocol/providers';
 import { projectProviderModelGenerationSettings } from '@happier-dev/protocol/models/descriptor';
 import { DEEPSEEK_PROVIDER_CONTRIBUTION } from '../../../../../../../packages/plugins/deepseek/src/provider/contribution';
+import { OLLAMA_PROVIDER_CONTRIBUTION } from '../../../../../../../packages/plugins/ollama/src/provider/contribution';
 import { parseDeepSeekModels } from '../../../../../../../packages/plugins/deepseek/src/provider/models';
 import type { ProviderManualModelV1 } from '@happier-dev/protocol/providers/settings/v1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
@@ -625,6 +626,27 @@ describe('ProviderConnectionModelsSection', () => {
         expect(sectionState(screen).manualEffortLevels).toEqual([]);
     });
 
+    it.each(['openai-realtime', 'openai-chat'] as const)('saves and clears a hand-added %s model’s image input choice', async protocol => {
+        const saved = ProviderConnectionV1Schema.parse({ v: 1, id: connectionId, source: { kind: 'custom', template: buildCustomProviderTemplate({
+            ...createCustomProviderDraft(protocol), name: 'Acme Models', baseUrl: 'https://acme.test/v1', catalog: 'manual',
+        }) }, role: 'named', displayName: 'Acme Models', displayNameMode: 'custom', revision: state.connectionRevision, createdAt: 1, updatedAt: 1 });
+        await restoreAccount('account-a', undefined, [], saved);
+        const screen = await renderScreen(<ModelsSectionHost connectionId={connectionId} />);
+        await openManualEditor(screen);
+        await act(async () => { screen.findByTestId('provider-manual-model-ids')!.props.onChangeText?.('visual-model'); });
+        await screen.pressByTestIdAsync('provider-manual-model-image-input:supported');
+        await act(async () => { await screen.findByType(InlineAddExpander).props.onSave?.(); });
+        expect(stored.catalog.manualModelsByConnectionId[connectionId]).toEqual([
+            expect.objectContaining({ id: 'visual-model', imageInput: 'supported' }),
+        ]);
+        await act(async () => { screen.findByType(ProviderModelManager).props.onEditManualModel?.(connectionId, 'visual-model'); });
+        await screen.pressByTestIdAsync('provider-manual-model-image-input:unknown');
+        await act(async () => { await screen.findByType(InlineAddExpander).props.onSave?.(); });
+        expect(stored.catalog.manualModelsByConnectionId[connectionId]).toEqual([
+            { id: 'visual-model', addedAt: expect.any(Number) },
+        ]);
+    });
+
     it('says an unreadable context window once, at its own field, and keeps the models draft', async () => {
         const screen = await renderScreen(<ModelsSectionHost connectionId="pc_a" />);
         await act(async () => {
@@ -738,6 +760,30 @@ describe('ProviderConnectionModelsSection', () => {
             await openAllowanceEditor(screen);
             expect(screen.findByType(FieldTextInput).props.value).toBe('');
             expect(screen.findByTestId('provider-model-generation-clear')).toBeNull();
+        });
+
+        it('checks and reopens the allowance for the contributed next-edit model', async () => {
+            const descriptor = OLLAMA_PROVIDER_CONTRIBUTION.catalog.staticModels.find(model => 'nextEdit' in model);
+            if (!descriptor) throw new Error('Expected the contributed next-edit model');
+            const screen = await renderWithEditorModel({
+                ...editorModel, id: descriptor.id, name: descriptor.name, descriptor,
+            });
+            await openAllowanceEditor(screen, descriptor.id);
+            await typeAllowance(screen, String(descriptor.contextWindowTokens + 1));
+            await act(async () => { await screen.findByType(InlineAddExpander).props.onSave?.(); });
+            expect(sectionState(screen).editorError).toEqual(expect.any(String));
+            expect(stored.writes).toBe(0);
+
+            await typeAllowance(screen, '512');
+            await act(async () => { await screen.findByType(InlineAddExpander).props.onSave?.(); });
+            expect(stored.catalog.connections[0].modelSettings?.[descriptor.id]).toEqual({ maxTokens: 512 });
+
+            await screen.unmount();
+            const reopened = await renderWithEditorModel({
+                ...editorModel, id: descriptor.id, name: descriptor.name, descriptor,
+            });
+            await openAllowanceEditor(reopened, descriptor.id);
+            expect(reopened.findByType(FieldTextInput).props.value).toBe('512');
         });
 
         it('shows a reported DeepSeek reply ceiling without treating it as an editor allowance', async () => {

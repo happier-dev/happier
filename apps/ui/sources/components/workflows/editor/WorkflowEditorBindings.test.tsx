@@ -1,29 +1,51 @@
 import * as React from 'react';
 import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
+import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import type { WorkflowResultContract } from '@happier-dev/protocol/workflows/workflowV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
 import { normalizePluginActionInputHintsV2, overlayPluginActionAuthoredInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
-import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectedActionV2Schema, PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { REVIEW_START_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_STOP_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
+import { databaseActionMetadata } from '@happier-dev/plugin-sdk/actions';
 import { encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
+import { formatQualifiedPluginActionId, pluginActionDeclarationRequiresConfirmationForInput } from '@happier-dev/protocol/plugins/actions/invocation';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
+import { WorkflowDefinitionArtifactBodyV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows';
+import { readWorkflowActionOutputRefusalV1 } from '@happier-dev/protocol/workflows/workflowActionOutputRefusalV1';
+import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { useWorkflowDeviceDraft } from '../screens/useWorkflowDeviceDraft';
+import { resolveWorkflowActionFieldBinding } from '../../../../../cli/src/daemon/workflows/input';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture, createWorkflowRunRecentSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
-import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
+import { buildWorkflowEditorDraftFromDefinition, validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
+import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings } from '@/text/i18n';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { resolveWorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { getWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { useWorkflowEditorHistory } from './useWorkflowEditorHistory';
+import { completeWorkflowActionInputs } from './completeWorkflowActionInputs';
 import { createWorkflowEditorReadable, useControlledWorkflowEditorDraftStore } from './workflowEditorDraftStore';
 
 // Only native RPC, HTTP, credentials and platform rendering leave the process.
@@ -35,10 +57,22 @@ vi.mock('socket.io-client', async (importOriginal) => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
 ).createSocketIoClientBoundary(importOriginal));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
-vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
-    // The How-and-where sentence shows which Agent clause it was given; every other key reads as itself.
-    translate: (key: string, params?: Record<string, unknown>) => key.startsWith('workflows.page.sections.howWhere')
-        ? `${key}|agent=${params?.agent === null ? 'none' : String(params?.agent)}` : key }));
+vi.mock('@/text', async (importOriginal) => {
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    const actual = await importOriginal<typeof import('@/text')>();
+    return {
+        ...createTextModuleMock({
+            // Keep the How-and-where Agent clause readable in the binding tests.
+            translate: (key: string, params?: Record<string, unknown>) => actual.getPreferredLanguage() === 'de'
+                ? Reflect.apply(actual.t, undefined, [key, params])
+                : key.startsWith('workflows.page.sections.howWhere') ? `${key}|agent=${params?.agent === null ? 'none' : String(params?.agent)}`
+                    : key === 'workflows.issue.fieldInvalid' ? `${key}|${params?.field}` : key,
+        }),
+        getTranslationValue: actual.getTranslationValue,
+        preloadTranslations: actual.preloadTranslations,
+        usePreferredLanguage: actual.usePreferredLanguage,
+    };
+});
 vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 // Native/web portals are a platform boundary; retain the real menu and selection logic.
 vi.mock('@/components/ui/popover', async (importOriginal) => {
@@ -190,6 +224,25 @@ describe('workflow editor declared bindings', () => {
         expect(home.requests.filter(request => new URL(request.path, request.serverUrl).pathname === '/v1/artifacts')).toHaveLength(0);
         expect(machineRpc).not.toHaveBeenCalled();
     });
+    it('uses the German built-in input title on a nested workflow binding', async () => {
+        await preloadTranslations('de');
+        const priorLanguage = getPreferredLanguage();
+        setPreferredLanguageFromSettings('de');
+        try {
+            const block = { kind: 'workflow' as const, id: 'review', workflowRef: 'builtin:review-and-converge', input: {} };
+            const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'review', name: 'Parent',
+                definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+            const screen = await renderScreen(<harness.WorkflowNestedWorkflowBlockEditor block={block} draft={draft}
+                ordinal={1} total={1} actions={[]} onSelect={() => {}} onChangeBlock={() => {}} testIDPrefix="editor" />);
+            try {
+                expect(screen.getTextContent()).toContain('Prüfende Agenten');
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            setPreferredLanguageFromSettings(priorLanguage);
+        }
+    });
     it('names a missing Action catalog entry without blaming private content', async () => {
         const block = { kind: 'action' as const, id: 'missing', actionId: 'example.tools/actions/missing', input: {} };
         const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'missing', name: 'Missing Action',
@@ -219,6 +272,120 @@ describe('workflow editor declared bindings', () => {
             delivery: { kind: 'literal', value: { kind: 'session_commands', variable: 'API_TOKEN' } } });
         expect(screen.findByTestId('editor-action-secret-field-value')).toBeNull();
     });
+    it('folds what the trigger already answers and leaves what the person decides in view', async () => {
+        const event = { pluginId: 'happier.host', localId: 'question' };
+        const block: WorkflowActionLeafV1 = { kind: 'action', id: 'answer', actionId: 'session.user_action.answer', input: {
+            sessionId: { kind: 'origin_session_id' }, requestId: { kind: 'trigger_event', event, path: ['requestId'] },
+            reason: { kind: 'trigger_event', event, path: ['reason'] }, decision: { kind: 'literal', value: 'approve' } } };
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'answer', name: 'Answer',
+            definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+        const props = { block, draft, selected: true, ordinal: 1, total: 1, actions: [], onSelect: () => {}, onChangeBlock: () => {}, testIDPrefix: 'editor' };
+        const screen = await renderScreen(<harness.WorkflowActionBlockEditor {...props} />);
+        const row = (key: string) => screen.findByTestId(`editor-action-answer-field-${key}`);
+        expect([row('sessionId'), row('requestId')]).toEqual([null, null]);
+        expect(row('reason')).not.toBeNull();
+        expect(row('decision')).not.toBeNull();
+        await screen.pressByTestIdAsync('editor-action-answer-more-settings');
+        expect(row('requestId')).not.toBeNull();
+        // One that no longer fits is never hidden.
+        const refused = await renderScreen(<harness.WorkflowActionBlockEditor {...props} fieldIssues={{ requestId: 'No longer available' }} />);
+        expect(refused.findByTestId('editor-action-answer-field-requestId')).not.toBeNull();
+        expect(refused.findByTestId('editor-action-answer-field-sessionId')).toBeNull();
+    });
+    it('removes a previously bound optional Side Question flag from a Stop a run step', async () => {
+        const { chooseDropdownMenuItem } = await import('@/dev/testkit/harness/dropdownMenuHarness');
+        const run = { sessionId: { kind: 'literal', value: 'session-a' }, runId: { kind: 'literal', value: 'run-a' } } as const;
+        const initial: WorkflowActionLeafV1 = { kind: 'action', id: 'stop', actionId: EXECUTION_RUN_STOP_ACTION_ID_V1,
+            input: { ...run, sideQuestion: { kind: 'literal', value: true } } };
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'stop', name: 'Stop a run',
+            definition: createWorkflowDefinitionFixture({ blocks: [initial] }) });
+        const changed = vi.fn<(block: WorkflowActionLeafV1) => void>();
+        function Editor() {
+            const [block, setBlock] = React.useState(initial);
+            return <harness.WorkflowActionBlockEditor block={block} draft={draft} selected ordinal={1} total={1}
+                actions={[]} onSelect={() => {}} onChangeBlock={next => { setBlock(next); changed(next); }} testIDPrefix="editor" />;
+        }
+        const screen = await renderScreen(<Editor />);
+        const row = 'editor-action-stop-field-sideQuestion';
+        expect(screen.findByTestId(row)).not.toBeNull();
+        await chooseDropdownMenuItem(screen, `${row}-input-0-actions`, 'remove');
+        expect(changed.mock.lastCall?.[0].input).toEqual(run);
+    });
+    it('sets an ordinary switch to off, the value it shows', async () => {
+        const block: WorkflowActionLeafV1 = { kind: 'action', id: 'connect', actionId: 'providers.connections.create_contribution', input: {} };
+        const changed = vi.fn<(block: WorkflowActionLeafV1) => void>();
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'connect', name: 'Connect',
+            definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+        const screen = await renderScreen(<harness.WorkflowActionBlockEditor block={block} draft={draft} selected ordinal={1} total={1}
+            actions={[]} onSelect={() => {}} onChangeBlock={changed} testIDPrefix="editor" />);
+        await screen.pressByTestIdAsync('editor-action-connect-more-settings');
+        await screen.pressByTestIdAsync('editor-action-connect-field-enable-set');
+        expect(changed.mock.lastCall?.[0].input.enable).toEqual({ kind: 'literal', value: false });
+    });
+
+    it('offers a switch that can only be on, and leaves it out again when it is switched off', async () => {
+        const { HappierToggle } = await import('@happier-dev/plugin-ui/presentation');
+        const initial: WorkflowActionLeafV1 = { kind: 'action', id: 'teardown', actionId: 'deployments.teardown',
+            input: { reason: { kind: 'literal', value: 'manual' } } };
+        const changed = vi.fn<(block: WorkflowActionLeafV1) => void>();
+        function Editor() {
+            const [block, setBlock] = React.useState(initial);
+            const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'teardown', name: 'Take down',
+                definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+            return <harness.WorkflowActionBlockEditor block={block} draft={draft} selected ordinal={1} total={1}
+                actions={[]} onSelect={() => {}} onChangeBlock={next => { setBlock(next); changed(next); }} testIDPrefix="editor" />;
+        }
+        const screen = await renderScreen(<Editor />);
+        const row = 'editor-action-teardown-field-removeEnvironment';
+        await screen.pressByTestIdAsync('editor-action-teardown-more-settings');
+        await screen.pressByTestIdAsync(`${row}-set`);
+        expect(changed.mock.lastCall?.[0].input.removeEnvironment).toEqual({ kind: 'literal', value: true });
+        const toggle = screen.findAllByType(HappierToggle).find(node => node.props.value === true);
+        await act(async () => toggle?.props.onChange(false));
+        expect(changed.mock.lastCall?.[0].input).toEqual(initial.input);
+        expect(screen.findByTestId(`${row}-set`)).not.toBeNull();
+    });
+    it('runs a reopened conflict-list step with a numeric limit and no cursor', async () => {
+        const initial: WorkflowActionLeafV1 = { kind: 'action', id: 'conflicts', actionId: 'workspace.sync.conflicts.list',
+            input: {
+                controllerMachineId: { kind: 'literal', value: 'machine-a' },
+                relationshipId: { kind: 'literal', value: 'linked-folders' },
+            } };
+        let saved = initial;
+        function Editor({ block: initialBlock }: { block: WorkflowActionLeafV1 }) {
+            const [block, setBlock] = React.useState(initialBlock);
+            const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'conflicts', name: 'List conflicts',
+                definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+            return <harness.WorkflowActionBlockEditor block={block} draft={draft} selected ordinal={1} total={1}
+                actions={[]} onSelect={() => {}} onChangeBlock={next => { saved = next; setBlock(next); }} testIDPrefix="editor" />;
+        }
+        const field = 'editor-action-conflicts-field-limit';
+        const first = await renderScreen(<Editor block={initial} />);
+        if (!first.findByTestId(`${field}-set`)) {
+            await first.pressByTestIdAsync('editor-action-conflicts-more-settings');
+        }
+        await first.pressByTestIdAsync(`${field}-set`);
+        const inputTestId = first.findByTestId(`${field}-literal`) ? `${field}-literal` : `${field}-text`;
+        await act(async () => first.changeTextByTestId(inputTestId, '25'));
+        await first.unmount();
+
+        const stored = JSON.stringify({ kind: 'workflow-definition.v1', definition: createWorkflowDefinitionFixture({ blocks: [saved] }) });
+        const reopened = WorkflowDefinitionArtifactBodyV1Schema.parse(JSON.parse(stored)).definition.blocks[0];
+        if (reopened?.kind !== 'action') throw new Error('Expected the saved Action block');
+        const screen = await renderScreen(<Editor block={reopened} />);
+        expect((screen.findByTestId(`${field}-literal`) ?? screen.findByTestId(`${field}-text`))?.props.value).toBe('25');
+
+        const unexpectedReference = async () => { throw new Error('This step uses literal inputs'); };
+        const spec = getActionSpec('workspace.sync.conflicts.list');
+        const entries = await Promise.all(Object.entries(reopened.input).map(async ([name, binding]) => [
+            name, await resolveWorkflowActionFieldBinding(binding, {
+                inputs: {}, resolveResult: unexpectedReference, resolveWorkspace: unexpectedReference,
+            }),
+        ] as const));
+        expect(spec.inputSchema.parse(Object.fromEntries(entries))).toEqual({
+            controllerMachineId: 'machine-a', relationshipId: 'linked-folders', limit: 25,
+        });
+    });
     it('reads input-bound fields as their own rows, with no summary line repeating them', async () => {
         const block = { kind: 'action' as const, id: 'verify', actionId: 'machines.command.run', input: {
             command: { kind: 'literal' as const, value: 'echo hi' },
@@ -238,6 +405,38 @@ describe('workflow editor declared bindings', () => {
         const selected = await renderScreen(<harness.WorkflowActionBlockEditor {...props} selected />);
         expect(selected.findByTestId('editor-action-verify-asks')).toBeNull();
         expect(selected.findByTestId('editor-action-verify-field-env')).not.toBeNull();
+    });
+
+    it.each(['title', 'message'] as const)('warns when Notify me %s gets a whole object or list', async field => {
+        const whole: Extract<WorkflowActionLeafV1['input'][string], { kind: 'result' }> = {
+            kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: [],
+        };
+        const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, '0');
+        const token = formatInlineReferenceTokenV1({ label: 'Check', ref });
+        const prefixed = { kind: 'text' as const, document: {
+            text: `Done: ${token}`, references: [{ kind: MENTION_KIND_V1.workflowInput, ref, label: 'Check', token }],
+        }, input: [whole] };
+        const render = async (output: WorkflowResultContract | undefined, value: typeof whole | typeof prefixed = whole) => {
+            const block = { kind: 'action' as const, id: 'tell', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID, input: {
+                message: { kind: 'literal' as const, value: 'Done' }, [field]: value,
+            } };
+            const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'tell', name: 'Tell me',
+                definition: createWorkflowDefinitionFixture({ blocks: [
+                    { kind: 'code', id: 'check', name: 'Check', input: [], code: 'return {};', ...(output === undefined ? {} : { output }) }, block,
+                ] }) });
+            const screen = await renderScreen(<harness.WorkflowActionBlockEditor block={block} draft={draft} selected ordinal={1} total={2}
+                actions={[]} onSelect={() => {}} onChangeBlock={() => {}} testIDPrefix="editor" />);
+            return screen.findByTestId(`editor-action-tell-field-${field}-issue`);
+        };
+        const named: WorkflowResultContract = { kind: 'json', schema: { type: 'object',
+            properties: { folder: { type: 'string' }, files: { type: 'array', items: { type: 'string' } } } } };
+        const issue = await render(named);
+        expect(issue?.props.children).toBe('workflows.page.blocks.oneValueOnly');
+        expect(await render({ kind: 'json', schema: { type: 'array', items: { type: 'string' } } })).not.toBeNull();
+        expect(await render(named, { ...whole, path: ['files'] })).not.toBeNull();
+        expect(await render(named, { ...whole, path: ['folder'] })).toBeNull();
+        expect(await render(named, prefixed)).toBeNull();
+        expect(await render(undefined)).toBeNull();
     });
 
     it('keeps unset optional fields behind one more-settings control until asked for', async () => {
@@ -261,6 +460,415 @@ describe('workflow editor declared bindings', () => {
         const resting = await renderScreen(<harness.WorkflowActionBlockEditor {...props} />);
         expect(resting.findByTestId('editor-action-quiet-more-settings')).toBeNull();
         expect(resting.findByTestId('editor-action-quiet-field-command')).not.toBeNull();
+    });
+
+    it('admits SQL typed into a manually added step on demand and on a schedule, including a bound write', async () => {
+        const { addWorkflowEditorBlock } = await import('./WorkflowBlockListEditor');
+        const { HappierChoiceField } = await import('@happier-dev/plugin-ui/presentation');
+        const { chooseDropdownMenuItem } = await import('@/dev/testkit/harness/dropdownMenuHarness');
+        const { findTestInstanceByTypeContainingText, pressTestInstanceAsync } = await import('@/dev/testkit/render/renderScreen');
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+        const { resolvePluginProjectedActionPresentation } = await import('@/sync/domains/plugins/ui/actionPresentation');
+        const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+        const { teamSummaryFixture } = await import('@/dev/testkit/fixtures/teamFixtures');
+        const machineId = 'machine-a';
+        const serverIdentityId = 'srv_sql_workflow';
+        serverId = await home.addHome({ name: 'SQL Workflow', serverUrl: 'https://sql-workflow.test', serverIdentityId,
+            accountId: 'account-a', currentAccount: true, active: true, teamsEnabled: true });
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        getStorage().setState({ profileScope: { serverId, accountId: 'account-a' } });
+        await publishMachineInventoryForTest({ serverId, accountId: 'account-a' }, [createMachineFixture({ id: machineId, activeAt: Date.now(),
+            access: createPlainMachineRowFixture({ id: machineId, accountId: 'account-a' }).access })]);
+        const teamId = 'platform-team';
+        home.answer(serverId, '/v1/teams/list', { select: raw => {
+            const more = (raw as { cursor?: string }).cursor === 'next-teams';
+            const ids = more ? ['app-team', 'ops-team'] : [teamId, 'data-team'];
+            return { body: { items: ids.map(id => teamSummaryFixture({ id })), nextCursor: more ? null : 'next-teams' } };
+        } });
+        const personal = { kind: 'connection', ownerAccountId: 'account-a', connectionId: 'fixture' } as const;
+        const target = { kind: 'connection', ownerAccountId: 'account-b', connectionId: 'fixture' } as const;
+        const connections = [
+            { ...createDatabaseDescriptorV1Fixture(), target: personal, label: 'Personal reporting' },
+            { ...createDatabaseDescriptorV1Fixture(), target, label: 'Shared warehouse' },
+        ];
+        const readId = databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1);
+        const readMetadata = databaseActionMetadata[DATABASE_TARGETS_LIST_ACTION_ID_V1];
+        const executionOrigin = { serverIdentityId, materializationRef: { machineId,
+            pluginId: DATABASE_PLUGIN_ID_V1, materializationId: 'workflow-database' } };
+        const catalogueAction = PluginProjectedActionV2Schema.parse({
+            id: readId, pluginId: DATABASE_PLUGIN_ID_V1, occurrenceId: 'workflow-database-list',
+            title: readMetadata.title, dangerLevel: readMetadata.dangerLevel, readOnly: readMetadata.readOnly,
+            placementBindings: readMetadata.placementBindings, scopes: ['global', 'machine'], surfaces: ['ui'],
+            execution: { target: 'daemon' }, available: true,
+        });
+        const withdraw = publishCommittedAppShellPluginUiProjection(() => ({ ...EMPTY_PLUGIN_UI_PROJECTION,
+            actionsById: { [`${DATABASE_PLUGIN_ID_V1}/${readId}`]: { ...catalogueAction,
+                executionOrigin, hostOrigin: { serverId, machineId, interactionEnabled: true, phase: 'current', executionOrigin } } },
+        }));
+        onTestFinished(withdraw);
+        const slowTeam = createDeferred<void>();
+        const unlistedTeam = createDeferred<void>();
+        let operationsStarted = false;
+        onTestFinished(() => {
+            slowTeam.resolve();
+            unlistedTeam.resolve();
+        });
+        const catalogueScopes: string[] = [];
+        let shared = true;
+        let ownsConnection = true;
+        let teamCatalogueUnavailable = false;
+        await answerExternalActionAccountForHome(home, serverId, { actionId: 'action.invoke', tokenEpoch: 0, machineId,
+            installationId: 'installation', execute: async request => {
+                const { input } = request as { input: { scope: { kind: string; teamId?: string; ownerAccountId?: string } } };
+                const { scope } = input;
+                if (scope.kind === 'catalog') {
+                    catalogueScopes.push(scope.teamId ?? 'personal');
+                    if (scope.teamId === teamId) await slowTeam.promise;
+                    if (scope.teamId === 'data-team' && teamCatalogueUnavailable) {
+                        return { targets: [], completeness: { complete: false, reason: 'transport_unproven' } };
+                    }
+                    if (scope.teamId === 'ops-team' && shared) {
+                        const first = !operationsStarted;
+                        operationsStarted = true;
+                        if (first) await unlistedTeam.promise;
+                        return { targets: [{ ...connections[1], target: { ...target, connectionId: 'ops' },
+                            label: first ? 'Old operations' : 'Operations' }],
+                            completeness: { complete: true } };
+                    }
+                }
+                const targets = scope.kind === 'connection' ? connections.filter(({ target }) => target.kind === 'connection'
+                    && target.ownerAccountId === scope.ownerAccountId && (shared || target.ownerAccountId === personal.ownerAccountId))
+                    : scope.teamId === undefined && ownsConnection ? connections.slice(0, 1)
+                        : scope.teamId === teamId && shared ? connections.slice(1) : [];
+                return { targets, completeness: { complete: true } };
+            } });
+        const actionId = DATABASE_STATEMENT_RUN_ACTION_ID_V1;
+        const localId = databaseActionLocalIdV1(actionId);
+        const manifest = PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(
+            new URL('../../../../../cli/assets/bundled-plugin-manifests/database-workbench.json', import.meta.url)));
+        const explainId = databaseActionLocalIdV1(DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1);
+        const readDeclaration = (id: typeof localId | typeof explainId) => {
+            const declaration = manifest.contributes.actions.find(candidate => candidate.id === id);
+            if (!declaration?.inputSchema || !declaration.resultSchema) throw new Error('Expected the bundled SQL contract');
+            const { inputSchema, resultSchema } = declaration;
+            const derivedHints = normalizePluginActionInputHintsV2(declaration.inputHints, inputSchema);
+            if (!derivedHints) throw new Error('Expected SQL editor fields');
+            return { declaration, inputSchema, resultSchema, projection: { id, pluginId: manifest.id, occurrenceId: `occurrence-${id}`,
+                title: declaration.title, scopes: declaration.scopes, surfaces: declaration.surfaces, execution: { target: 'daemon' },
+                dangerLevel: declaration.dangerLevel, confirmation: declaration.confirmation, confirmationWhen: declaration.confirmationWhen,
+                available: true, inputHints: overlayPluginActionAuthoredInputHintsV2(derivedHints, declaration.inputHints) } };
+        };
+        const run = readDeclaration(localId);
+        const explain = readDeclaration(explainId);
+        const { declaration: action, inputSchema, resultSchema } = run;
+        const { inputHints } = resolvePluginProjectedActionPresentation({
+            pluginId: manifest.id, presentation: run.projection, projection: undefined,
+        });
+        machineRpc.mockResolvedValue({ protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+            familiesById: {}, installedPackagesById: { [manifest.id]: { id: manifest.id, displayName: 'Database',
+                version: manifest.version, enabled: true, source: { kind: 'path', locator: '/plugins/database-workbench' } } },
+            actionsById: { [`${manifest.id}/${localId}`]: run.projection, [`${manifest.id}/${explainId}`]: explain.projection,
+                [`${manifest.id}/${readId}`]: catalogueAction } }) });
+        const complete = (next: ReturnType<typeof buildWorkflowEditorDraftFromDefinition>) =>
+            completeWorkflowActionInputs(next, id => id === actionId ? inputHints ?? undefined : undefined);
+        let draft: ReturnType<typeof createWorkflowEditorDraft> = {
+            ...createWorkflowEditorDraft({ draftId: 'sql', name: 'SQL', blocks: [] }),
+            inputs: [
+                { name: 'Mode', valueType: 'string', required: false },
+                { name: 'Database', valueType: 'json', required: false },
+            ],
+        };
+        addWorkflowEditorBlock({ draft, list: { kind: 'root' }, request: { kind: 'action', actionId },
+            onChange: next => { draft = complete(next); }, onSelect: () => {} });
+        const added = draft.blocks[0];
+        if (added?.kind !== 'action') throw new Error('Expected Run SQL');
+        const block = added;
+        function Editor({ start = block as WorkflowActionLeafV1 }: Readonly<{ start?: WorkflowActionLeafV1 }>) {
+            const [current, update] = React.useState(start);
+            return <harness.WorkflowActionBlockEditor block={current} draft={draft}
+                composerScope={{ kind: 'machine', machineId: 'machine-a' }} selected ordinal={1} total={1} actions={[]}
+                onSelect={() => {}} testIDPrefix="sql" onChangeBlock={next => {
+                    draft = complete({ ...draft, blocks: [next] });
+                    update(draft.blocks[0] as WorkflowActionLeafV1);
+                }} />;
+        }
+        const screen = await renderScreen(<Editor />);
+        const field = (name: string) => `sql-action-${block.id}-field-${name}`;
+        await vi.waitFor(() => expect(screen.findByTestId(`${field('mode')}-set`)).not.toBeNull());
+        expect(screen.findByTestId(`${field('savedQuery')}-literal`)).not.toBeNull();
+        const targetMenu = () => screen.tree.root.findAllByType(DropdownMenu)
+            .find(menu => menu.props.testID === `${field('target')}-connection`);
+        const hasConnection = (label: string) => targetMenu()!.props.items.some((item: { title: string }) => item.title === label);
+        await act(async () => targetMenu()!.props.onOpenChange(true));
+        await vi.waitFor(() => expect(catalogueScopes).toContain(teamId));
+        const personalBeforeTeam = await vi.waitFor(() => {
+            expect(hasConnection('Personal reporting')).toBe(true);
+            return true;
+        }).catch(() => false);
+        expect.soft(personalBeforeTeam, 'Personal rows appear while a Team response is pending').toBe(true);
+        const searchConnections = async (value: string) => {
+            const search = screen.tree.root.findAll(node => node.props.placeholder === 'common.search'
+                && typeof node.props.onChangeText === 'function').at(-1);
+            if (!search) throw new Error('Expected the connection menu search');
+            await act(async () => search.props.onChangeText(value));
+        };
+        await searchConnections('Shared warehouse');
+        expect(screen.getTextContent()).toContain('common.loading');
+        expect(screen.getTextContent()).not.toContain('common.noMatches');
+        expect(screen.getTextContent()).not.toContain('workflows.bi.resultIncomplete');
+        expect(catalogueScopes.slice().sort()).toEqual(['data-team', 'personal', teamId]);
+
+        await act(async () => slowTeam.resolve());
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Shared warehouse'));
+        expect(screen.getTextContent()).not.toContain('common.loading');
+        expect(catalogueScopes.slice().sort()).toEqual(['data-team', 'personal', teamId]);
+
+        teamCatalogueUnavailable = true;
+        await act(async () => targetMenu()!.props.onOpenChange(false));
+        await act(async () => targetMenu()!.props.onOpenChange(true));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('workflows.bi.resultIncomplete'));
+        await searchConnections('unknown database');
+        expect(screen.getTextContent()).toContain('common.noMatches');
+        expect(screen.getTextContent()).not.toContain('common.loading');
+        await searchConnections('');
+        catalogueScopes.splice(0, 3);
+        await act(async () => targetMenu()!.props.onSelect('more'));
+        const allScopes = ['app-team', 'data-team', 'ops-team', 'personal', teamId];
+        await vi.waitFor(() => expect(catalogueScopes).toEqual(expect.arrayContaining(allScopes)));
+        expect.soft(catalogueScopes.slice().sort(), 'Show more reads only the two newly admitted Teams').toEqual(allScopes);
+        expect(hasConnection('Personal reporting')).toBe(true);
+        expect(hasConnection('Shared warehouse')).toBe(true);
+        teamCatalogueUnavailable = false;
+        await act(async () => targetMenu()!.props.onOpenChange(false));
+        await act(async () => targetMenu()!.props.onOpenChange(true));
+        await vi.waitFor(() => expect(hasConnection('Operations')).toBe(true));
+        expect(screen.getTextContent()).not.toContain('workflows.bi.resultIncomplete');
+        expect(catalogueScopes.slice(allScopes.length).sort()).toEqual(allScopes);
+        await searchConnections('unknown database');
+        expect(screen.getTextContent()).toContain('common.noMatches');
+        expect(screen.getTextContent()).not.toContain('common.loading');
+        await searchConnections('');
+        await act(async () => unlistedTeam.resolve());
+        expect(hasConnection('Old operations')).toBe(false);
+        const chooseConnection = async (label: string, menu = targetMenu) => {
+            expect(menu(), 'Runs in offers a dropdown').toBeDefined();
+            await act(async () => menu()!.props.onOpenChange(true));
+            await vi.waitFor(() => expect(menu()!.props.items).toContainEqual(expect.objectContaining({ title: label })));
+            const option = menu()!.props.items.find((item: { title: string }) => item.title === label);
+            if (!option) throw new Error(`Missing connection: ${label}`);
+            await act(async () => menu()!.props.onSelect(option.id));
+        };
+        await chooseConnection('Personal reporting');
+        expect((draft.blocks[0] as WorkflowActionLeafV1).input.target).toEqual({ kind: 'literal', value: personal });
+        await chooseConnection('Shared warehouse');
+        const reopen = async (sourceDraft = draft, editable = false) => {
+            const saved = validateWorkflowEditorDraft(sourceDraft).normalizedDefinition;
+            if (!saved) throw new Error('Expected to save the selected connection');
+            const reopened = buildWorkflowEditorDraftFromDefinition({ draftId: 'sql-reopened', name: 'SQL', definition: saved });
+            const savedBlock = reopened.blocks[0];
+            if (savedBlock?.kind !== 'action') throw new Error('Expected a saved Run SQL step');
+            return renderScreen(<harness.WorkflowActionBlockEditor block={savedBlock} draft={reopened}
+                composerScope={{ kind: 'machine', machineId }} editable={editable} selected={editable} ordinal={1} total={1} actions={[]}
+                onSelect={() => {}} onChangeBlock={() => {}} testIDPrefix="reopened" />);
+        };
+        const typeSql = async (sql: string) => {
+            const set = `${field('statement')}-set`;
+            if (screen.findByTestId(set)) await screen.pressByTestIdAsync(set);
+            await act(async () => screen.changeTextByTestId(`${field('statement')}-literal:statement.sql`, sql));
+        };
+        await screen.pressByTestIdAsync(`${field('mode')}-set`);
+        await pressTestInstanceAsync(findTestInstanceByTypeContainingText(screen.tree, 'Pressable', 'Read'), 'Read');
+        await typeSql('SELECT 1');
+        const reopened = await reopen();
+        await vi.waitFor(() => expect(reopened.getTextContent()).toContain('Shared warehouse'));
+        expect(reopened.getTextContent()).not.toContain('account-b');
+        await reopened.unmount();
+        expect(screen.findByTestId(`sql-action-${block.id}-more-settings`)).toBeNull();
+        expect((draft.blocks[0] as WorkflowActionLeafV1).input.target).toEqual({ kind: 'literal', value: target });
+        const project = { machineId: 'machine-a', directory: '/project', checkoutRootPath: '/project' };
+        type RunInputs = Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['context']['inputs'];
+        const admit = async (scheduled: boolean, inputs: RunInputs = {}, sourceDraft = draft) => {
+            const saved = validateWorkflowEditorDraft(sourceDraft).normalizedDefinition;
+            if (saved === null) throw new Error('Expected a savable Workflow');
+            const stored = JSON.stringify({ kind: 'workflow-definition.v1', definition: saved });
+            const { definition } = WorkflowDefinitionArtifactBodyV1Schema.parse(JSON.parse(stored));
+            return materializeWorkflowAcceptedSnapshotV1({
+                definition, context: { source: scheduled ? { kind: 'automation', automationId: 'schedule' } : { kind: 'inline' },
+                    inputs, machineId: project.machineId, executionTarget: { kind: 'session' }, workspaceTarget: { project },
+                    origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+                admission: scheduled ? { kind: 'trigger', workDepth: 0, admitLeaf: async () => { throw new Error('SQL has no Agent start'); } } : { kind: 'user' },
+                effects: { resolveTargetAvailability: async () => true,
+                    readActionContract: async id => id === actionId ? { inputSchema, outputSchema: resultSchema } : null },
+            });
+        };
+        const missingTable = 'SELECT value FROM walk4_missing';
+        for (const sql of ['SELECT value FROM walk4_workflow', missingTable]) {
+            await typeSql(sql);
+            for (const scheduled of [false, true]) {
+                const admission = await admit(scheduled);
+                expect.soft(admission, JSON.stringify(admission.ok ? null : admission.error)).toMatchObject({
+                    ok: true, snapshot: { startedBy: scheduled ? 'trigger' : 'user', materializedLeaves: [{
+                        actionInput: { target, operation: 'statement.run', mode: 'read', statement: { sql } },
+                    }] },
+                });
+                if (admission.ok && sql === missingTable) {
+                    // This is the response from PostgreSQL through the bundled Action's result contract.
+                    const message = 'relation "walk4_missing" does not exist';
+                    const output = { ok: false, status: 'failed', code: 'database_engine_error',
+                        cause: { source: 'engine', code: '42P01', message } };
+                    expect(validateExecutionRunProfileResult(output, { kind: 'json', schema: resultSchema }).ok).toBe(true);
+                    expect(readWorkflowActionOutputRefusalV1(actionId, output, admission.snapshot.materializedLeaves[0]?.actionInput))
+                        .toEqual({ code: 'database_engine_error', message });
+                }
+            }
+        }
+        const sql = 'UPDATE walk4_workflow\nSET value = 43';
+        await typeSql(sql);
+        const sqlControl = screen.findByTestId(`${field('statement')}-literal:statement.sql`);
+        expect(sqlControl?.props.multiline).toBe(true);
+        await pressTestInstanceAsync(findTestInstanceByTypeContainingText(screen.tree, 'Pressable', 'Write'), 'Write');
+        expect(await admit(false)).toMatchObject({
+            ok: true, snapshot: { materializedLeaves: [{ actionInput: { target, mode: 'write', statement: { sql } } }] },
+        });
+        await chooseDropdownMenuItem(screen, `${field('mode')}-input-0-value-trigger`, JSON.stringify({ kind: 'input', name: 'Mode' }));
+        expect(draft.blocks[0]).toMatchObject({ input: { mode: { kind: 'input', name: 'Mode' } } });
+        for (const scheduled of [false, true]) {
+            const written = await admit(scheduled, { Mode: 'write' });
+            expect.soft(written, JSON.stringify(written.ok ? null : written.error)).toMatchObject({
+                ok: true, snapshot: { materializedLeaves: [{ actionInput: { target, mode: 'write', statement: { sql } } }] },
+            });
+            if (written.ok) expect(pluginActionDeclarationRequiresConfirmationForInput(
+                action, 'workflow', written.snapshot.materializedLeaves[0]?.actionInput)).toBe(true);
+        }
+
+        const current = draft.blocks[0] as WorkflowActionLeafV1;
+        const refused = await admit(false, { Mode: 'read' }, { ...draft, blocks: [{ ...current,
+            input: { ...current.input, target: { kind: 'literal', value: { ...target, connectionId: 123 } } } }] });
+        if (refused.ok) throw new Error('Expected to refuse a malformed connection');
+        const failure = WorkflowActionFailureV1Schema.parse({
+            ok: false, errorCode: refused.error.code, error: refused.error.code, details: refused.error,
+        });
+        expect(resolveWorkflowProblemPresentation(new WorkflowActionError({
+            message: failure.error, rawCode: failure.errorCode, failure,
+        }), 'start').message).toContain('workflows.page.fields.target');
+        shared = false;
+        const missing = await reopen();
+        await vi.waitFor(() => expect(missing.getTextContent()).toContain('common.unavailable'));
+        expect(missing.getTextContent()).not.toContain('account-b');
+        await missing.unmount();
+        await chooseConnection('Personal reporting');
+        expect((draft.blocks[0] as WorkflowActionLeafV1).input.target).toEqual({ kind: 'literal', value: personal });
+        await chooseDropdownMenuItem(screen, `${field('target')}-input-0-value-trigger`, JSON.stringify({ kind: 'input', name: 'Database' }));
+        expect(draft.blocks[0]).toMatchObject({ input: { target: { kind: 'input', name: 'Database' } } });
+        expect(await admit(false, { Mode: 'write', Database: personal })).toMatchObject({
+            ok: true, snapshot: { materializedLeaves: [{ actionInput: { target: personal } }] },
+        });
+        await screen.unmount();
+
+        const worktree = createDatabaseDescriptorV1Fixture().target;
+        const worktreeDraft = { ...draft, blocks: [{ ...current,
+            input: { ...current.input, target: { kind: 'literal' as const, value: worktree } } }] };
+        expect(await admit(false, { Mode: 'write' }, worktreeDraft)).toMatchObject({
+            ok: true, snapshot: { materializedLeaves: [{ actionInput: { target: worktree } }] },
+        });
+        const worktreeEditor = await reopen(worktreeDraft);
+        expect(worktreeEditor.getTextContent()).toContain('DATABASE_URL');
+        await worktreeEditor.unmount();
+
+        ownsConnection = false;
+        const explainBlock: WorkflowActionLeafV1 = { ...block, actionId: DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1, input: {} };
+        const explainEditor = await renderScreen(<harness.WorkflowActionBlockEditor block={explainBlock} draft={draft}
+            composerScope={{ kind: 'machine', machineId }} selected ordinal={1} total={1} actions={[]}
+            onSelect={() => {}} onChangeBlock={() => {}} testIDPrefix="sql" />);
+        const explainMenu = () => explainEditor.findAllByType(DropdownMenu)
+            .find(menu => menu.props.testID === `${field('target')}-connection`);
+        await vi.waitFor(() => expect(explainMenu()).toBeDefined());
+        await act(async () => explainMenu()!.props.onOpenChange(true));
+        await vi.waitFor(() => expect(explainMenu()!.props.emptyLabel).toBe('plugins.database.catalogue.empty'));
+        expect(explainMenu()!.props.items).toEqual([]);
+        await explainEditor.unmount();
+
+        const ref = { ownerAccountId: 'account-a', rowId: 'orders:2', revision: 2 };
+        await answerExternalActionAccountForHome(home, serverId, {
+            actionId: 'action.options.resolve', tokenEpoch: 0, machineId, installationId: 'installation',
+            execute: () => ({ actionId, fieldPath: 'savedQuery', optionsSourceId: null,
+                options: [{ value: ref, label: 'Recent orders', description: '#2' }] }),
+        });
+        // Most people choose the database first; the saved query then brings its own.
+        const savedEditor = await renderScreen(<Editor start={{ ...block, input: { ...block.input,
+            target: { kind: 'literal', value: personal } } } as WorkflowActionLeafV1} />);
+        const queryPicker = () => savedEditor.findAllByType(HappierChoiceField)
+            .find(choice => choice.props.triggerTestID === `${field('savedQuery')}-literal`);
+        await vi.waitFor(() => expect(queryPicker()?.props.options).toEqual([{ value: ref, label: 'Recent orders', description: '#2' }]));
+        await savedEditor.pressByTestIdAsync(`${field('savedQuery')}-literal`);
+        await pressTestInstanceAsync(findTestInstanceByTypeContainingText(savedEditor.tree, 'Pressable', 'Recent orders'), 'Recent orders');
+        expect(draft.blocks[0]).toMatchObject({ input: {
+            savedQuery: { kind: 'literal', value: ref }, mode: { kind: 'literal', value: 'read' },
+            parameters: { kind: 'literal', value: [] },
+        } });
+        expect(savedEditor.findByTestId(`${field('target')}-connection`)).toBeNull();
+        expect(savedEditor.findByTestId(`${field('statement')}-set`)).toBeNull();
+        expect(await admit(false)).toMatchObject({ ok: true, snapshot: { materializedLeaves: [
+            { actionInput: { operation: 'statement.run', mode: 'read', savedQuery: ref, parameters: [] } },
+        ] } });
+        await savedEditor.unmount();
+        const reopenedSaved = await reopen(draft, true);
+        await vi.waitFor(() => expect(reopenedSaved.getTextContent()).toContain('Recent orders'));
+        await reopenedSaved.unmount();
+    });
+    it.each([
+        { actionId: 'paths.list_recent', initialValues: {}, fields: { limit: 25 }, expected: { limit: 25 } },
+        { actionId: 'projects.list', initialValues: { includeHidden: true, includeUnlisted: false },
+            fields: { limit: 25 }, expected: { limit: 25 } },
+        { actionId: 'prompts.invocations.list', initialValues: {}, fields: { limit: 25 }, expected: { limit: 25 } },
+        { actionId: 'prompt_doc.update', initialValues: { artifactId: 'doc', title: 'Doc', markdown: 'body' },
+            fields: { 'expectedRevision.headerVersion': 4, 'expectedRevision.bodyVersion': 8 },
+            expected: { expectedRevision: { headerVersion: 4, bodyVersion: 8 } } },
+        { actionId: 'prompt_bundle.update', initialValues: { artifactId: 'bundle', title: 'Bundle', skillMarkdown: '# Bundle' },
+            fields: { 'expectedRevision.headerVersion': 4, 'expectedRevision.bodyVersion': 8 },
+            expected: { expectedRevision: { headerVersion: 4, bodyVersion: 8 } } },
+        { actionId: 'providers.connections.update', initialValues: { action: 'update', connectionId: 'pc_custom', displayName: 'Models' },
+            fields: { expectedRevision: 4 }, expected: { expectedRevision: 4 } },
+    ] as const)('saves numeric Workflow literals for $actionId', async ({ actionId, initialValues, fields, expected }) => {
+        const { getActionSpec: readActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+        const { WorkflowDefinitionArtifactBodyV1Schema: artifactSchema } = await import('@happier-dev/protocol/workflows/workflowDefinitionV1');
+        const { resolveWorkflowActionFieldBinding: resolveBinding } = await import('../../../../../cli/src/daemon/workflows/input');
+        const initial: WorkflowActionLeafV1 = { kind: 'action', id: 'numeric', actionId,
+            input: Object.fromEntries(Object.entries(initialValues).map(([field, value]) => [field, { kind: 'literal', value }])) };
+        let saved = initial;
+        function Editor() {
+            const [block, setBlock] = React.useState(initial);
+            const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'numeric', name: 'Edit numbers',
+                definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+            return <harness.WorkflowActionBlockEditor block={block} draft={draft} selected ordinal={1} total={1}
+                actions={[]} onSelect={() => {}} onChangeBlock={next => { saved = next; setBlock(next); }} testIDPrefix="editor" />;
+        }
+        const screen = await renderScreen(<Editor />);
+        const revealed = new Set<string>();
+        for (const [path, number] of Object.entries(fields)) {
+            const [field, child] = path.split('.');
+            const row = `editor-action-numeric-field-${field}`;
+            if (!revealed.has(row)) {
+                if (!screen.findByTestId(`${row}-set`)) {
+                    await screen.pressByTestIdAsync('editor-action-numeric-more-settings');
+                }
+                await screen.pressByTestIdAsync(`${row}-set`);
+                revealed.add(row);
+            }
+            const control = child ? `${row}-literal:${path}`
+                : screen.findByTestId(`${row}-literal`) ? `${row}-literal` : `${row}-text`;
+            await act(async () => screen.changeTextByTestId(control, String(number)));
+        }
+
+        const stored = JSON.stringify({ kind: 'workflow-definition.v1', definition: createWorkflowDefinitionFixture({ blocks: [saved] }) });
+        const reopened = artifactSchema.parse(JSON.parse(stored)).definition.blocks[0];
+        if (reopened?.kind !== 'action') throw new Error('Expected the saved Action block');
+        const unexpectedReference = async () => { throw new Error('This step uses literal inputs'); };
+        const entries = await Promise.all(Object.entries(reopened.input).map(async ([name, binding]) => [
+            name, await resolveBinding(binding, { inputs: {}, resolveResult: unexpectedReference, resolveWorkspace: unexpectedReference }),
+        ] as const));
+        expect(readActionSpec(actionId).inputSchema.parse(Object.fromEntries(entries))).toMatchObject({ ...initialValues, ...expected });
     });
 
     it('reads a declared default as the field\'s value and edits it with the same field a chosen value gets (FIN-DESIGN-ACCEPT-10 M4)', async () => {
@@ -420,6 +1028,30 @@ describe('workflow editor declared bindings', () => {
         expect(text).toContain('Custom key');
         expect(text).not.toContain('customKey');
     });
+    it('reads Review workflow input titles in German in read-only settings', async () => {
+        const previousLanguage = getPreferredLanguage();
+        onTestFinished(() => setPreferredLanguageFromSettings(previousLanguage));
+        await preloadTranslations('de');
+        setPreferredLanguageFromSettings('de');
+
+        const { resolveBuiltinWorkflowDefinitionV1 } = await import('@happier-dev/protocol/workflows/builtins/catalog');
+        const { localizeWorkflowBuiltinDefinition } = await import('../presentation/workflowBuiltinInputPresentation');
+        const builtin = resolveBuiltinWorkflowDefinitionV1('review-and-converge')!;
+        const definition = localizeWorkflowBuiltinDefinition('builtin:review-and-converge', builtin.definition);
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'review', name: 'Review', definition });
+        const screen = await renderScreen(<WorkflowHowAndWhereCard draftStore={createWorkflowEditorReadable(draft)} onChange={() => {}}
+            documentEditable={false} showsWorkflowAgent={false} accountLifetime={null} whereRef={React.createRef()}
+            projectTarget={null} machineName={null} projectMachines={undefined} onChangeProjectTarget={undefined}
+            executionTarget={undefined} runAsTargets={undefined} onChangeExecutionTarget={undefined} authoringFacts={undefined}
+            expanded onExpandedChange={() => {}} testIDPrefix="review" />);
+        try {
+            expect(screen.getTextContent()).toContain('Prüfende Agenten');
+            expect(screen.getTextContent()).toContain('Schritte');
+            expect(screen.getTextContent()).not.toContain('Steps');
+        } finally {
+            await screen.unmount();
+        }
+    });
     it('reads a builtin Action with human execution values, not its wire fields', async () => {
         const block = { kind: 'action' as const, id: 'panel', actionId: 'subagents.plan.start', input: {
             target: { kind: 'literal' as const, value: { kind: 'detached' } },
@@ -460,6 +1092,58 @@ describe('workflow editor declared bindings', () => {
         await act(async () => target().props.onBlur());
         expect(target().props.value).toBe('workflows.page.sections.aBackgroundRun');
         expect(onChangeBlock).not.toHaveBeenCalled();
+    });
+
+    it('edits the selected Review profile option in the literal reviewer binding', async () => {
+        const profileId = 'example.review/scan';
+        const custody = { kind: 'managed', immutableGenerationId: 'generation', installSource: 'archive' };
+        const inventory = ReviewEngineInventorySchema.parse({
+            items: [{ engineId: 'reviewer', value: 'reviewer', label: 'Reviewer', enabled: true,
+                capabilities: { structuredNarration: false }, profileId, profileSourceCustody: custody }],
+            executionRunProfiles: [{ id: profileId, intent: 'review', title: 'Review', promptAsset: 'scan',
+                compatibleAgents: ['reviewer'], sourceCustody: custody, available: true,
+                defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' },
+                optionsInputHints: { fields: [{ path: 'level', widget: 'text', title: 'Level of detail' }] } }],
+        });
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        serverId = await home.addHome({ name: 'Review Workflow', serverUrl: 'https://review-workflow.test',
+            serverIdentityId: 'srv_review_workflow', accountId: 'account-a', currentAccount: true });
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        getStorage().setState({ profileScope: { serverId, accountId: 'account-a' } });
+        const read = vi.fn();
+        await answerExternalActionAccountForHome(home, serverId, {
+            actionId: 'review.engines.list', tokenEpoch: 0, machineId: 'machine-a', installationId: 'installation',
+            requesterInvocation: 'none', execute: async input => {
+                read(getActionSpec('review.engines.list').inputSchema.parse(input));
+                return inventory;
+            },
+        });
+        const block: WorkflowActionLeafV1 = { kind: 'action', id: 'review', actionId: REVIEW_START_ACTION_ID_V1, input: {
+            reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'reviewer' },
+                { kind: 'engine', engineId: 'reviewer', options: { level: 'sibling' } }] },
+            engines: { kind: 'literal', value: { reviewer: { level: 'summary', focus: 'storage' } } },
+            instructions: { kind: 'input', name: 'instructions' },
+        } };
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'review', name: 'Review',
+            definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+        const onChangeBlock = vi.fn();
+        const screen = await renderScreen(<harness.WorkflowActionBlockEditor block={block} draft={draft}
+            composerScope={{ kind: 'machine', serverId, machineId: 'machine-a' }} editable selected ordinal={1} total={1}
+            actions={[]} onSelect={() => {}} onChangeBlock={onChangeBlock} testIDPrefix="editor" />);
+        await waitForHomeGovernance(() => expect(read)
+            .toHaveBeenCalledWith(expect.objectContaining({ machineId: 'machine-a', includeExecutionRunProfiles: true })));
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('workflow-review-options:0:0:header')).not.toBeNull());
+        expect(screen.getTextContent()).not.toContain('Level of detail');
+        await screen.pressByTestIdAsync('workflow-review-options:0:0:header');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Level of detail'));
+        const field = screen.tree.root.findAll(node => node.props.field?.path === 'level'
+            && typeof node.props.onChange === 'function')[0]!;
+        expect(field.props.value).toBe('summary');
+        await act(async () => field.props.onChange('full'));
+        expect(onChangeBlock).toHaveBeenCalledWith({ ...block, input: { ...block.input,
+            reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'reviewer', options: { level: 'full', focus: 'storage' } },
+                { kind: 'engine', engineId: 'reviewer', options: { level: 'sibling' } }] },
+        } });
     });
 
     it('edits workflow-local role pins through the same undo history without changing Settings', async () => {
@@ -618,6 +1302,65 @@ describe('workflow editor declared bindings', () => {
         expect(changed).not.toHaveBeenCalled();
     });
 
+    it('creates a Design MD registry using the Workflow kind choice', async () => {
+        const { WorkflowDefinitionArtifactBodyV1Schema: artifactSchema } = await import('@happier-dev/protocol/workflows/workflowDefinitionV1');
+        const { resolveWorkflowActionFieldBinding: resolveBinding } = await import('../../../../../cli/src/daemon/workflows/input');
+        const { createRegistryHostV1 } = await import('@happier-dev/protocol/registries/registryHostV1');
+        const repository = 'https://github.com/example/designs';
+        const api = 'https://api.github.com/repos/example/designs';
+        const commit = '1'.repeat(40);
+        const url = `${repository}/blob/main/systems/base/DESIGN.md`;
+        const initial: WorkflowActionLeafV1 = { kind: 'action', id: 'design', actionId: 'registries.sources.create',
+            input: { url: { kind: 'literal', value: url }, kinds: { kind: 'literal', value: [] } } };
+        let saved = initial;
+        function Editor() {
+            const [block, setBlock] = React.useState(initial);
+            const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'design', name: 'Add a design registry',
+                definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+            return <harness.WorkflowActionBlockEditor block={block} draft={draft} selected ordinal={1} total={1}
+                actions={[]} onSelect={() => {}} onChangeBlock={next => { saved = next; setBlock(next); }} testIDPrefix="editor" />;
+        }
+        const screen = await renderScreen(<Editor />);
+        await screen.pressByTestIdAsync('editor-action-design-field-kinds-literal');
+        const choice = screen.findAll(node => node.props.accessibilityLabel === 'Design systems' && typeof node.props.onPress === 'function')[0];
+        expect(choice).toBeDefined();
+        await act(async () => choice!.props.onPress());
+
+        const stored = JSON.stringify({ kind: 'workflow-definition.v1', definition: createWorkflowDefinitionFixture({ blocks: [saved] }) });
+        const reopened = artifactSchema.parse(JSON.parse(stored)).definition.blocks[0];
+        if (reopened?.kind !== 'action') throw new Error('Expected the saved Action block');
+        const unexpectedReference = async () => { throw new Error('This step uses literal inputs'); };
+        const entries = await Promise.all(Object.entries(reopened.input).map(async ([name, binding]) => [
+            name, await resolveBinding(binding, { inputs: {}, resolveResult: unexpectedReference, resolveWorkspace: unexpectedReference }),
+        ] as const));
+        const success = <T,>(value: T) => ({ ok: true as const, value, fetchedAt: 1 });
+        const missing = { ok: false as const, status: { state: 'unreachable' as const } };
+        const savedSources: unknown[] = [];
+        const host = createRegistryHostV1({ host: 'node', readSources: async () => [], http: {
+            async getJson(request) {
+                if (request === `${api}/commits/main`) return success({ sha: commit });
+                if (request === `${api}/git/trees/${commit}?recursive=1`) return success({ sha: 'c'.repeat(40), tree: [
+                    { path: 'systems/base', type: 'tree', mode: '040000', sha: 'a'.repeat(40) },
+                    { path: 'systems/base/DESIGN.md', type: 'blob', mode: '100644', sha: 'b'.repeat(40) },
+                ] });
+                if (request === api) return success({ name: 'designs' });
+                return missing;
+            },
+            async getText(request) {
+                return request === `https://raw.githubusercontent.com/example/designs/${commit}/systems/base/DESIGN.md`
+                    ? success('# Base\n\nUse a neutral surface.') : missing;
+            },
+            async getBytes() { throw new Error('Unexpected byte read'); },
+        }, mutateSources: async mutation => {
+            if (mutation.kind !== 'create') throw new Error('Expected a new registry source');
+            savedSources.push(mutation.source);
+            return { status: 'updated', revision: 1 };
+        } });
+        const source = { format: 'design-md', kinds: ['designSystem'], url };
+        await expect(host.execute('registries.sources.create', Object.fromEntries(entries))).resolves.toMatchObject({ source });
+        expect(savedSources).toMatchObject([source]);
+    });
+
     it('edits a plugin Action field on the selected machine without discarding unknown bindings', async () => {
         // Daemon-shaped: the Action keeps its local id under its qualified key, beside its installed package.
         const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {},
@@ -649,6 +1392,59 @@ describe('workflow editor declared bindings', () => {
         expect(screen.findByTestId('editor-action-plugin-field-topic')).not.toBeNull();
         expect(screen.findByTestId('editor-action-plugin-field-oldField')).not.toBeNull();
         expect(changed).toHaveBeenCalledTimes(1);
+    });
+    it('binds two saved Data Views to separate Read Data View steps in reverse creation order', async () => {
+        const { chooseDropdownMenuItem } = await import('@/dev/testkit/harness/dropdownMenuHarness');
+        const { ANALYTICS_VIEW_ACTION_IDS } = await import('@happier-dev/protocol/artifacts/artifactActionIdsV1');
+        const manifest = PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(
+            new URL('../../../../../cli/assets/bundled-plugin-manifests/analytics-views.json', import.meta.url)));
+        const action = manifest.contributes.actions.find(candidate => candidate.id === ANALYTICS_VIEW_ACTION_IDS.read)!;
+        machineRpc.mockResolvedValue({ protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {},
+            installedPackagesById: { [manifest.id]: { id: manifest.id, displayName: 'Data Views', version: manifest.version,
+                enabled: true, source: { kind: 'path', locator: '/plugins/analytics-views' } } },
+            actionsById: { [`${manifest.id}/${action.id}`]: { id: action.id, pluginId: manifest.id, occurrenceId: 'occurrence-a',
+                title: 'Read Data View', scopes: action.scopes, surfaces: action.surfaces, execution: { target: 'daemon' },
+                dangerLevel: action.dangerLevel, available: true,
+                inputHints: normalizePluginActionInputHintsV2(action.inputHints, action.inputSchema) } } }) });
+        const alpha = { id: '07699560-e1e2-48bd-9798-2104dde643a9', title: 'Alpha orders' };
+        const beta = { id: '07d9c4a0-6326-4001-988d-08c7a5010659', title: 'Beta orders' };
+        for (const { id, title } of [alpha, beta]) {
+            const { header, body } = encodeAnalyticsViewArtifact({ title,
+                source: { kind: 'database-query', savedQuery: { ownerAccountId: 'account-a', rowId: 'query-orders', revision: 1 } },
+                presentation: { kind: 'table' } });
+            await home.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ id,
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, kind: deriveArtifactStoredKindV1(header),
+                header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body }) }) });
+        }
+        const actionId = formatQualifiedPluginActionId({ pluginId: manifest.id, localId: action.id });
+        const initial: WorkflowActionLeafV1[] = [
+            { kind: 'action', id: 'read-0', actionId, input: {} },
+            { kind: 'action', id: 'read-1', actionId, input: { artifactId: { kind: 'literal', value: `${alpha.id}41` } } },
+        ];
+        let saved = initial;
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'orders', name: 'Read orders',
+            definition: createWorkflowDefinitionFixture({ blocks: initial }) });
+        function Editor() {
+            const [selected, setSelected] = React.useState(saved);
+            return <>{selected.map((block, index) => <harness.WorkflowActionBlockEditor key={block.id} block={block} draft={draft}
+                composerScope={{ kind: 'machine', machineId: 'machine-a' }} selected ordinal={index + 1} total={selected.length}
+                actions={[]} onSelect={() => {}} testIDPrefix="editor"
+                onChangeBlock={next => { saved = saved.map(current => current.id === next.id ? next : current); setSelected(saved); }} />)}</>;
+        }
+        const screen = await renderScreen(<Editor />);
+        for (const [index, view] of [beta, alpha].entries()) {
+            const field = `editor-action-read-${index}-field-artifactId-literal`;
+            const choice = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === field);
+            await vi.waitFor(() => expect(choice()).toBeDefined());
+            await act(async () => choice()!.props.onOpenChange(true));
+            await waitForHomeGovernance(() => expect(choice()?.props.items.map((item: { title: string }) => item.title))
+                .toEqual(expect.arrayContaining([alpha.title, beta.title])));
+            await chooseDropdownMenuItem(screen, field, `view:${view.id}`);
+        }
+        expect(saved.map(block => block.input.artifactId)).toEqual([
+            { kind: 'literal', value: beta.id }, { kind: 'literal', value: alpha.id },
+        ]);
+        await screen.unmount();
     });
     it('chooses the Data View of a series step by name and fills in what the step reads', async () => {
         const { chooseDropdownMenuItem } = await import('@/dev/testkit/harness/dropdownMenuHarness');
@@ -707,6 +1503,39 @@ describe('workflow editor declared bindings', () => {
         }));
         expect(screen.getTextContent()).not.toContain('workflows.bi.seriesViewNoPeriod');
         await screen.unmount();
+
+        const validateRunInput = async (block: WorkflowActionLeafV1) => {
+            const unexpectedReference = async (): Promise<never> => { throw new Error('Unexpected reference'); };
+            const input = Object.fromEntries(await Promise.all(Object.entries(block.input).map(async ([name, binding]) => [
+                name, await resolveWorkflowActionFieldBinding(binding, { inputs: {}, metricSeriesAnchorMs: Date.UTC(2026, 11, 28),
+                    resolveResult: unexpectedReference, resolveWorkspace: unexpectedReference }),
+            ])));
+            return validateExecutionRunProfileResult(input, { kind: 'json', schema: action.inputSchema! });
+        };
+        expect(await validateRunInput(saved)).toMatchObject({ ok: true });
+        const legacyDraft = { ...draft, blocks: [{ ...saved, input: { range: saved.input.range! } }] };
+        expect(await validateRunInput(legacyDraft.blocks[0]!)).toMatchObject({ ok: false, issues: [{ pointer: '/viewRef' }] });
+        expect.soft(validateWorkflowEditorDraft(legacyDraft).issues).toContainEqual(
+            expect.objectContaining({ code: 'missing_required_input', blockId: saved.id, path: '/input/viewRef', severity: 'error' }),
+        );
+
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        expect(lifetime).not.toBeNull();
+        const openDraft = () => renderHook(() => useWorkflowDeviceDraft(lifetime, 'new:series'));
+        const device = await openDraft();
+        device.getCurrent().write({ baseRevision: null, snapshot: {
+            draft: { ...draft, blocks: [saved] }, description: '', projectTarget: null, executionTarget: 'session',
+            triggers: { rows: [], project: null, inputs: {} }, incompleteTriggers: { pending: [], edits: {} },
+        } });
+        await device.unmount();
+        const recovery = await openDraft();
+        const stored = recovery.getCurrent().recovered;
+        recovery.getCurrent().write(null);
+        await recovery.unmount();
+        const block = stored?.snapshot.draft.blocks[0];
+        if (block?.kind !== 'action') throw new Error('The saved step did not recover');
+        expect(await validateRunInput(block)).toMatchObject({ ok: true });
+        saved = block;
 
         // Reopened, the step names the View from the Account's opened documents; a View bound to an earlier result keeps its own fields.
         await act(async () => getStorage().getState().applyArtifacts([{ id: 'view-revenue', title: 'Revenue per day',
@@ -930,7 +1759,7 @@ describe('workflow and step settings (round 1116b)', () => {
             const step = draft.blocks.find((block) => block.kind === 'step');
             if (step?.kind !== 'step') throw new Error('fixture has no step');
             return renderScreen(<WorkflowStepOptionChips editable step={step} effective={resolveEffectiveWorkflowStepExecution(draft, step)}
-                changes={[]} onOpenOptions={() => {}} authoringFacts={facts()} inheritedWorkspaceLabel="Same as the workflow"
+                workflowSettings={draft.defaults.settings} changes={[]} onOpenOptions={() => {}} authoringFacts={facts()} inheritedWorkspaceLabel="Same as the workflow"
                 blockLabel="Analyze" testIDPrefix="foot" />);
         };
         // A step that changes nothing still shows who runs it and where it works.

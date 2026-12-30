@@ -19,11 +19,13 @@ import { ensureProtectedLocalStateDirectorySync, ensureProtectedLocalStateFileSy
     readProtectedLocalStateFileSync } from '@/utils/fs/protectedLocalState';
 import { writeJsonAtomicSync } from '@/utils/fs/writeJsonAtomicSync';
 import { logger } from '@/ui/logger';
+import { DeploymentTokenOperationOriginSchema } from './actionOperationTypes';
 
 const ReceiptSchema = z.strictObject({
     version: z.literal(1), snapshot: ActionOperationSnapshotV1Schema, inputIdentity: z.string(),
     preparedInput: z.optional(z.string()),
     deploymentChildIdentity: z.optional(z.string()),
+    deploymentTokenOrigin: z.optional(DeploymentTokenOperationOriginSchema),
     requesterWorkAttributionV1: z.optional(RequesterWorkAttributionV1Schema),
     setupRestartResult: z.optional(MachineSetupApplyResultV1Schema),
     setupRestartRuntimeId: z.optional(z.string()),

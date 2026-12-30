@@ -1,3 +1,8 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import { findTranslationProblems } from './validateTranslationMap';
@@ -43,4 +48,54 @@ describe('findTranslationProblems', () => {
         });
         expect(problems.map((p) => p.kind)).toContain('interpolation-renamed');
     });
+});
+
+it('validates full namespace keys through the translation verifier', () => {
+    const root = mkdtempSync(join(tmpdir(), 'happier-translation-map-'));
+    try {
+        const source = join(root, 'en.ts');
+        const alpha = join(root, 'alpha.ts');
+        const map = join(root, 'translations.json');
+        writeFileSync(source, 'export const en = { title: "Main ${MAIN}", a: alpha.en, b: { ...beta.en } };');
+        writeFileSync(alpha, 'const en = { title: "Alpha ${ALPHA}", count: "Count", omitted: "English fallback" }; export const alpha = { en };');
+        writeFileSync(join(root, 'beta.ts'), 'const en = { title: "Beta ${BETA}" }; export const beta = { en };');
+
+        function verify(entries: Record<string, unknown>, sourceFile = source) {
+            writeFileSync(map, JSON.stringify(entries));
+            const result = spawnSync(process.execPath, [
+                '--import', 'tsx', join(__dirname, 'validateTranslationMap.ts'), '--source', sourceFile, '--translations', map,
+            ], { encoding: 'utf8' });
+            if (result.error) throw result.error;
+            return result;
+        }
+
+        const translations = {
+            'alpha::@en.title#0': 'Premier ${ALPHA}',
+            'beta::@en.title#0': 'Second ${BETA}',
+        };
+        const valid = verify(translations);
+        const invalid = verify({
+            ...translations,
+            'alpha::@en.removed#0': 'Removed',
+            'beta::@en.count#0': 'Wrong module',
+            'unknown::@en.title#0': 'Wrong namespace ${MAIN}',
+            'alpha::@en.count#0': 3,
+        });
+
+        expect(valid.status, valid.stderr + valid.stdout).toBe(0);
+        expect.soft(valid.stdout).toContain('untranslated: 3 (these will render as English)');
+        expect.soft(invalid.status, invalid.stderr + invalid.stdout).toBe(1);
+        expect(invalid.stdout.match(/^  \[.*$/gm)?.sort()).toEqual([
+            '  [not-a-string] alpha::@en.count#0',
+            '  [unknown-key] alpha::@en.removed#0',
+            '  [unknown-key] beta::@en.count#0',
+            '  [unknown-key] unknown::@en.title#0',
+        ]);
+
+        const standalone = verify({ 'alpha::@en.title#0': translations['alpha::@en.title#0'] }, alpha);
+        expect(standalone.status, standalone.stderr + standalone.stdout).toBe(0);
+        expect(standalone.stdout).toContain('untranslated: 2 (these will render as English)');
+    } finally {
+        rmSync(root, { force: true, recursive: true });
+    }
 });

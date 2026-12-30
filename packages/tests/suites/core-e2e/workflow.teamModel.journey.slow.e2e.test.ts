@@ -1,17 +1,14 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { connectUiPersonActionClient, mountUiWorkflowEnginePicker, readUiBundledClaudeDeclaration } from '@happier-tests/ui-action-client';
-import tweetnacl from 'tweetnacl';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountCredentialMutationV4';
-import { sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
-import { sealSavedSecretResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamCredentialSourceCandidateListOutputV1Schema } from '@happier-dev/protocol/teams/credentials/sourceCandidatesV1';
 import { TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceSummaryV1Schema,
@@ -20,9 +17,12 @@ import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/prot
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { WorkflowDefinitionCreateResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { decrypt } from '../../../../apps/cli/src/api/encryption';
+import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
+import { prepareCliPrivateLabel } from '../../../../apps/cli/src/api/privateLabels';
 import { readCurrentContributionRegistry } from '../../../../apps/cli/src/agent/catalog/snapshot';
 import { projectAgentProviderBrokerApplications, resolveManagedProviderBrokerPurpose } from '../../../../apps/cli/src/providers/broker/applicationProjection';
 import { MUSE_MSP_PLAYBACK_SCRIPT, readMuseLoginRecording } from '../../../plugins/muse/src/agent/testkit/mspProcess';
+import { readEncryptedAccountWritePolicy } from '../../src/testkit/accountSettings';
 import { startFinJourneyFixture, type FinJourneyFixture } from '../../src/testkit/finJourney';
 import { fakeClaudeFixturePath, FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
@@ -96,11 +96,13 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
   });
   beforeEach(async () => {
     if (!fixture) throw new Error('Team Home did not start');
-    hub = await fixture.enrollDaemon(owner, { env: nativeEnv });
+    // The owner's computer opens the shared credential, so it needs the Account's confirmed key too.
+    hub = await fixture.enrollDaemon(owner, { env: nativeEnv, recoverMachineContentRoot: true });
   });
   beforeEach(async () => {
     if (!fixture) throw new Error('Team Home did not start');
-    worker = await fixture.enrollDaemon(member, { env: nativeEnv });
+    // Only a paired computer has a confirmed key, and the Home starts an encrypted Session on no other.
+    worker = await fixture.enrollDaemon(member, { env: nativeEnv, recoverMachineContentRoot: true });
   });
   afterEach(async () => {
     try { await picker?.close(); }
@@ -117,19 +119,19 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
       const result = await account.execute(actionId, input, { presentUserConfirmation: { actionId },
         externalActionTarget: { kind: 'machine', machineId: worker.target.machineId,
           project: { machineId: worker.target.machineId, directory: worker.workspaceDir } } });
-      expect(result.ok, `${actionId}: ${JSON.stringify(result)}`).toBe(true);
-      if (!result.ok) throw new Error(`${actionId}: ${result.errorCode}`);
+      if (!result.ok) throw new Error(`${actionId}: ${result.errorCode} ${result.error ?? ""} ${JSON.stringify(result.failureCause ?? null)}`);
       return result.result;
     }
     const ref = { service, accountId: randomUUID() };
     const metadata = { displayName: 'FIN synthetic Muse', providerIdentity: { accountId: ref.accountId } };
     const payload = projectQualifiedConnectedAccountCredentialPlaintextV1({ ref, authenticationModeId: 'api-key',
       payload: { v: 1, values: { credentialMode: 'manual', inferenceKey: 'fin-synthetic-muse-key' } }, metadata, now: Date.now() });
+    const writePolicy = await readEncryptedAccountWritePolicy({ baseUrl: home.server.baseUrl, token: owner.credentials.token });
     const imported = await fetchJson<unknown>(`${home.server.baseUrl}/v4/connect/qualified/credential`, {
       method: 'POST', headers: { Authorization: `Bearer ${owner.credentials.token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(QualifiedConnectedAccountCredentialMutationV4Schema.parse({ ref, authenticationModeId: 'api-key',
-        content: sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee',
-          material: { type: 'dataKey', machineKey: owner.auth.accountMachineKey }, payload, randomBytes }),
+        content: sealQualifiedConnectedAccountContentEnvelope({ writePolicy, kind: 'credential', accountMode: 'e2ee',
+          material: owner.credentials.encryption, payload, randomBytes }),
         metadata, expectedCredentialRevision: null })),
     });
     expect(imported.status).toBe(200);
@@ -143,12 +145,13 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
       .candidates.find(candidate => candidate.source.kind === 'connected_account' && candidate.source.target.account.accountId === ref.accountId);
     if (!source) throw new Error('Public source discovery omitted the imported credential');
     const resourceId = randomUUID();
-    const labelKey = Uint8Array.from(randomBytes(32));
-    const displayName = sealPrivateLabelV1({ mode: 'e2ee', binding: teamCredentialDisplayNamePrivateLabelBindingV1(resourceId),
-      value: 'FIN Team Muse', dataKey: labelKey, randomBytes,
-      recipients: [{ accountId: ownerId, account: owner }, { accountId: memberId, account: member }].map(({ accountId, account }) => ({ accountId,
-        envelope: sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey: labelKey,
-          recipientContentPublicKey: tweetnacl.box.keyPair.fromSecretKey(account.auth.accountMachineKey).publicKey, randomBytes }) })) });
+    const displayName = await prepareCliPrivateLabel({
+      endpoint: home.actionServerApiUrl, token: owner.credentials.token, accountId: ownerId,
+      accountMode: 'e2ee', homeId: home.serverId,
+      readXWingPublicKey: () => readOwnAccountXWingPublicKey(owner.credentials),
+      recipientCensusPath: PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, owner: { kind: 'team', teamId },
+      binding: teamCredentialDisplayNamePrivateLabelBindingV1(resourceId), value: 'FIN Team Muse',
+    });
     const resource = TeamCredentialResourceSummaryV1Schema.parse(await act(owner, 'teams.credentials.create', {
       teamId, resourceId, displayName, source: source.source, deliveryPolicy: { preferredAllowedModes: ['brokered'] },
       sessionUsePolicy: 'personal_allowed', brokerPlacement: { kind: 'machine', machineId: hub.target.machineId },
@@ -212,7 +215,7 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
     // A launch audit alone cannot distinguish a usable native Session from a
     // child that exits before replying. Observe the persisted assistant turn.
     const sessionCrypto = await readDecryptedSessionMetadataV2({ baseUrl: home.server.baseUrl,
-      token: member.credentials.token, sessionId: started.sessionId, machineKeys: [member.auth.accountMachineKey] });
+      token: member.credentials.token, sessionId: started.sessionId, credentials: member.credentials });
     const sessionSecret = sessionCrypto.selectedSecret;
     if (!sessionSecret) throw new Error('Expected the fixture Session content key');
     await waitFor(async () => {
@@ -235,8 +238,7 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
         actionCaller: { kind: 'host' }, serverId: ui.serverId, serverIdentityId: homeServerId,
         actionRequestId: randomUUID(), externalActionTarget: { kind: 'machine', machineId: worker.target.machineId,
           project: { machineId: worker.target.machineId, directory: worker.workspaceDir } } });
-      expect(result.ok, `${actionId}: ${JSON.stringify(result)}`).toBe(true);
-      if (!result.ok) throw new Error(`${actionId}: ${result.errorCode}`);
+      if (!result.ok) throw new Error(`${actionId}: ${result.errorCode} ${result.error ?? ""} ${JSON.stringify(result.failureCause ?? null)}`);
       return result.result;
     }
     const workflow = WorkflowRunStartResultV1Schema.parse(await workflowAct('workflow.run.start', {

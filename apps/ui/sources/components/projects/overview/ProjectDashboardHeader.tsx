@@ -1,19 +1,26 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildWidgetSurfaceArtifactIdV1, type WidgetAreaLayoutSummaryV1 } from '@happier-dev/protocol/widgets';
 
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
 import type { ShareSheetAnchor } from '@/components/sharing/presentShareSheet';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Modal } from '@/modal';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { t } from '@/text';
 
 import { useProjectSources } from '../sources/useProjectSources';
+import { presentProjectSourceIssue } from '../sources/projectSourceIssue';
 import { formatProjectSourceAddress } from '../sources/projectSourceAddress';
 import { readSourceTeamId } from '../sources/ProjectSourcesRail';
+import { projectDashboardDisplayName } from '../navigation/projectPageDisplay';
 import {
   WidgetAreaLayoutBar,
   type WidgetAreaLayoutActions,
@@ -40,10 +47,6 @@ const DASHBOARD_LABELS: WidgetAreaLayoutLabels = {
   get delete() { return t('projects.dashboard.delete'); },
   get deleteLabel() { return t('projects.dashboard.deleteLabel'); },
 };
-
-function dashboardDisplayName(entry: WidgetAreaLayoutSummaryV1, stockName: string): string {
-  return entry.isDefault && entry.revision === null ? stockName : entry.name;
-}
 
 /** The route's dashboard id for a summary: omitted for the default Overview (its stable identity). */
 export function projectDashboardRouteId(
@@ -104,8 +107,8 @@ export const ProjectDashboardHeader = React.memo(function ProjectDashboardHeader
       Readonly<{ name: string; destination: object }> | null
     >(null);
     // A refused create, rename, move or delete changed nothing: the one notice owner (the dashboards
-    // hook) says why and offers Retry, which repeats the exact request (a rename re-asks with the
-    // name that was typed). Only a delete that got no answer is reported here, as possibly done.
+    // hook) says why and offers Retry on the same dashboard. A rename re-asks with the name that
+    // was typed. Only a delete that got no answer is reported here, as possibly done.
     const [sourcesDemanded, setSourcesDemanded] = React.useState(false);
     const sources = useProjectSources(
       scope ?? { serverId: serverId, accountId: '' },
@@ -121,19 +124,19 @@ export const ProjectDashboardHeader = React.memo(function ProjectDashboardHeader
       ...scope, owner: { kind: 'project', projectId: projectKey, layoutId: props.layoutId },
     }) : null;
 
-    const stockName = t('projects.pages.overview');
+    const stockName = projectDashboardDisplayName();
     // The default Overview is always an entry, even before the inventory answers: nothing jumps on arrival.
   // A preset this viewer has made their own carries the quiet dot (lab wgsaved R).
   const options = React.useMemo((): readonly WidgetAreaLayoutOption[] => [
     ...(list.length > 0
-      ? list.map((entry) => ({ id: entry.artifactId, name: dashboardDisplayName(entry, stockName), isDefault: entry.isDefault, ...(entry.isEdited ? { edited: true } : {}) }))
+      ? list.map((entry) => ({ id: entry.artifactId, name: projectDashboardDisplayName(entry), isDefault: entry.isDefault, ...(entry.isEdited ? { edited: true } : {}) }))
       : [{ id: 'default', name: stockName, isDefault: true }]),
     // Until the inventory answers, the routed dashboard is unknown, not unavailable: it keeps its tab, pending.
     ...(!selected && unavailableId ? [dashboards.state.status === 'loading'
       ? { id: unavailableId, name: t('common.loading') }
       : { id: unavailableId, name: t('projects.dashboard.unavailable'), unavailable: true }] : []),
     ...(props.attachedDashboard && !list.some(entry => entry.artifactId === props.attachedDashboard?.artifactId)
-      ? [{ id: props.attachedDashboard.artifactId, name: props.sharedDashboard?.name ?? t('projects.dashboard.unavailable'),
+      ? [{ id: props.attachedDashboard.artifactId, name: props.sharedDashboard ? projectDashboardDisplayName(props.sharedDashboard) : t('projects.dashboard.unavailable'),
           ...(props.sharedDashboard ? {} : { unavailable: true }) }] : []),
   ], [list, selected, unavailableId, dashboards.state.status, props.attachedDashboard?.artifactId, props.sharedDashboard, stockName]);
 
@@ -170,6 +173,8 @@ export const ProjectDashboardHeader = React.memo(function ProjectDashboardHeader
 
     const shared = props.attachedDashboard && props.sharedDashboard?.artifactId === props.attachedDashboard.artifactId
       ? props.sharedDashboard : null;
+    const readDashboard = useEventCallback((artifactId: string) => list.find(entry => entry.artifactId === artifactId));
+    const readSharedDashboard = useEventCallback(() => shared);
     const actions = React.useMemo((): WidgetAreaLayoutActions | null => {
       if (!scope) return null;
       // An attached shared dashboard offers only what this viewer's own access to that document admits:
@@ -179,26 +184,33 @@ export const ProjectDashboardHeader = React.memo(function ProjectDashboardHeader
         const canEdit = shared.access !== 'view';
         const canShare = shared.access === 'owner' || shared.access === 'admin';
         if (!canEdit) return null;
-        const renameShared = async (draft?: string): Promise<void> => {
+        const displayName = projectDashboardDisplayName(shared);
+        const renameShared = async (dashboard: ProjectAttachedDashboardRead, draft?: string): Promise<void> => {
           const captured = captureDestination();
           if (!captured) return;
+          const currentName = projectDashboardDisplayName(dashboard);
           const name = (await Modal.prompt(t('projects.dashboard.renameTitle'), undefined, {
-            defaultValue: draft ?? shared.name, placeholder: t('projects.dashboard.namePlaceholder'), confirmText: t('common.rename'),
+            defaultValue: draft ?? currentName, placeholder: t('projects.dashboard.namePlaceholder'), confirmText: t('common.rename'),
           }))?.trim();
-          if (!name || name === shared.name || !captured.isCurrent()) return;
-          await dashboards.rename(shared, name, () => { void renameShared(name); });
+          if (!name || name === currentName || name === dashboard.name || !captured.isCurrent()) return;
+          await dashboards.rename(dashboard, name, () => {
+            const current = readSharedDashboard();
+            if (current?.artifactId === dashboard.artifactId && current.access !== 'view'
+                && areServerAccountScopesEqual(current.viewerScope, dashboard.viewerScope)) void renameShared(current, name);
+          });
         };
         return {
           ...(canShare ? { share: (anchor?: ShareSheetAnchor) => {
             if (!captureDestination()) return;
-            showDocumentShareSheet({ kind: 'widget-area-layout.v1', artifactId: shared.artifactId, name: shared.name,
+            showDocumentShareSheet({ kind: 'widget-area-layout.v1', artifactId: shared.artifactId, scope: shared.viewerScope, name: displayName,
               ...(shared.access === 'owner' && projectKey ? { projectKey } : {}),
               subtitle: `${t('projects.dashboard.label')} · ${props.projectName}`, ...(anchor ? { anchor } : {}) });
           } } : {}),
-          rename: () => renameShared(),
+          rename: () => renameShared(shared),
         };
       }
       if (!selected) return null;
+      const displayName = projectDashboardDisplayName(selected);
       const at = list.indexOf(selected);
       const previous = at > 0 ? list[at - 1] : null;
       const next = at >= 0 && at < list.length - 1 ? list[at + 1] : null;
@@ -210,14 +222,15 @@ export const ProjectDashboardHeader = React.memo(function ProjectDashboardHeader
         share: async (anchor?: ShareSheetAnchor) => {
           const captured = captureDestination();
           if (!captured) return;
-          const outcome = await dashboards.prepareToShare(selected);
+          const outcome = await dashboards.materializePreset(selected);
           if (!captured.isCurrent()) return;
           if (!outcome.ok) return;
           if (outcome.approvalPending || !outcome.dashboard) return;
           showDocumentShareSheet({
             kind: 'widget-area-layout.v1',
             artifactId: outcome.dashboard.artifactId,
-            name: outcome.dashboard.name,
+            scope,
+            name: projectDashboardDisplayName(outcome.dashboard),
             ...(projectKey ? { projectKey } : {}),
             subtitle: `${t('projects.dashboard.label')} · ${props.projectName}`,
             ...(anchor ? { anchor } : {}),
@@ -235,8 +248,9 @@ export const ProjectDashboardHeader = React.memo(function ProjectDashboardHeader
                 attachment.ref.artifactId === selected.artifactId,
             ),
           })),
-          onToggle: (sourceId) => {
-            if (!captureDestination()) return;
+          onToggle: async (sourceId) => {
+            const captured = captureDestination();
+            if (!captured) return;
             const source = teamSources.find(
               (candidate) => candidate.id === sourceId,
             );
@@ -246,95 +260,89 @@ export const ProjectDashboardHeader = React.memo(function ProjectDashboardHeader
                 attachment.purpose === 'dashboard' &&
                 attachment.ref.artifactId === selected.artifactId,
             );
-            const ref = {
-              kind: 'doc' as const,
-              artifactId: selected.artifactId,
-            };
-            void sources.controller.updateSource({
-                attachment: attached
-                  ? { kind: 'detach', purpose: 'dashboard', ref }
-                  : {
-                      kind: 'attach',
-                      attachment: { purpose: 'dashboard', ref },
-                    },
-              }, source);
+            let artifactId = selected.artifactId;
+            if (!attached) {
+              const outcome = await dashboards.materializePreset(selected);
+              if (!outcome.ok || !outcome.dashboard || !captured.isCurrent()) return;
+              artifactId = outcome.dashboard.artifactId;
+            }
+            const ref = { kind: 'doc' as const, artifactId };
+            const outcome = await sources.controller.updateSource({
+              attachment: attached ? { kind: 'detach', purpose: 'dashboard', ref }
+                : { kind: 'attach', attachment: { purpose: 'dashboard', ref } },
+            }, source);
+            if (!outcome || outcome.ok || !captured.isCurrent() || isActionApprovalDeclinedErrorCode(outcome.error)) return;
+            const issue = presentProjectSourceIssue(outcome.error, getServerProfileById(scope.serverId)?.name ?? scope.serverId);
+            publishPresentationNotice({ key: 'widget-area-layout:attachment', severity: 'error',
+              message: issue?.title ?? t('projects.sources.saveFailed') });
           },
           onDemand: () => setSourcesDemanded(true),
         },
         rename: () => {
-          const rename = async (draft?: string): Promise<void> => {
+          const rename = async (dashboard: WidgetAreaLayoutSummaryV1, draft?: string): Promise<void> => {
             const captured = captureDestination();
             if (!captured) return;
+            const currentName = projectDashboardDisplayName(dashboard);
             const name = (
               await Modal.prompt(t('projects.dashboard.renameTitle'), undefined, {
-                defaultValue: draft ?? dashboardDisplayName(selected, stockName),
+                defaultValue: draft ?? currentName,
                 placeholder: t('projects.dashboard.namePlaceholder'),
                 confirmText: t('common.rename'),
               })
             )?.trim();
-            if (!name || name === selected.name || !captured.isCurrent()) return;
-            await dashboards.rename(selected, name, () => { void rename(name); });
+            if (!name || name === currentName || name === dashboard.name || !captured.isCurrent()) return;
+            await dashboards.rename(dashboard, name, () => {
+              const current = readDashboard(dashboard.artifactId);
+              if (current) void rename(current, name);
+            });
           };
-          return rename();
+          return rename(selected);
         },
         ...(previous
           ? {
               moveBefore: {
-                name: dashboardDisplayName(previous, stockName),
-                onPress: () => {
-                  const move = async (): Promise<void> => {
-                    const captured = captureDestination();
-                    if (!captured) return;
-                    if (!captured.isCurrent()) return;
-                    await dashboards.reorder(selected, { anchorId: previous.artifactId, placement: 'before' }, () => { void move(); });
-                  };
-                  void move();
-                },
+                name: projectDashboardDisplayName(previous),
+                onPress: () => { void move(selected, previous.artifactId, 'before'); },
               },
             }
           : {}),
         ...(next
           ? {
               moveAfter: {
-                name: dashboardDisplayName(next, stockName),
-                onPress: () => {
-                  const move = async (): Promise<void> => {
-                    const captured = captureDestination();
-                    if (!captured) return;
-                    if (!captured.isCurrent()) return;
-                    await dashboards.reorder(selected, { anchorId: next.artifactId, placement: 'after' }, () => { void move(); });
-                  };
-                  void move();
-                },
+                name: projectDashboardDisplayName(next),
+                onPress: () => { void move(selected, next.artifactId, 'after'); },
               },
             }
           : {}),
         delete: selected.isDefault
           ? { disabledReason: t('projects.dashboard.defaultProtected') }
           : {
-              onPress: async () => {
-                const captured = captureDestination();
-                if (!captured) return;
-                await deleteSelected();
-              },
+              onPress: () => deleteSelected(selected),
             },
       };
-      async function deleteSelected(): Promise<void> {
-                if (!selected) return;
-                const captured = captureDestination();
-                if (!captured) return;
-                // The person confirms this dashboard by name, for the original request and for Retry.
-                if (!await confirmDashboardDelete(selected.name) || !captured.isCurrent()) return;
-                const outcome = await dashboards.remove(selected, () => { void deleteSelected(); }, true);
-                if (!captured.isCurrent()) return;
-                if (outcome.ok && outcome.approvalPending) return;
-                if (!outcome.ok) {
-                  // A refusal the Home answered changed nothing and was already said, with Retry; only a
-                  // request that got no answer may have deleted it.
-                  if (isWidgetAreaLayoutOutcomeUnknown(outcome.errorCode)) setUnconfirmedDelete({ name: selected.name, destination });
-                  return;
-                }
-                setUnconfirmedDelete(null);
+      async function move(dashboard: WidgetAreaLayoutSummaryV1, anchorId: string, placement: 'before' | 'after'): Promise<void> {
+        if (!captureDestination()) return;
+        await dashboards.reorder(dashboard, { anchorId, placement }, () => {
+          const current = readDashboard(dashboard.artifactId);
+          if (current && readDashboard(anchorId)) void move(current, anchorId, placement);
+        });
+      }
+      async function deleteSelected(dashboard: WidgetAreaLayoutSummaryV1): Promise<void> {
+        const captured = captureDestination();
+        if (!captured) return;
+        const name = projectDashboardDisplayName(dashboard);
+        if (!await confirmDashboardDelete(name) || !captured.isCurrent()) return;
+        const outcome = await dashboards.remove(dashboard, () => {
+          const current = readDashboard(dashboard.artifactId);
+          if (current) void deleteSelected(current);
+        }, true);
+        if (!captured.isCurrent()) return;
+        if (outcome.ok && outcome.approvalPending) return;
+        if (!outcome.ok) {
+          if (isWidgetAreaLayoutOutcomeUnknown(outcome.errorCode)) setUnconfirmedDelete({ name, destination });
+          return;
+        }
+        setUnconfirmedDelete(null);
       }
     }, [
       captureDestination,
@@ -342,6 +350,8 @@ export const ProjectDashboardHeader = React.memo(function ProjectDashboardHeader
       dashboards,
       list,
       props,
+      readDashboard,
+      readSharedDashboard,
       scope,
       selected,
       sources.controller,

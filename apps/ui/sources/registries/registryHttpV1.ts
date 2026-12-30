@@ -1,6 +1,6 @@
-import type { RegistryHttpV1, RegistryHttpResultV1 } from '@happier-dev/protocol/registries';
+import type { RegistryHttpV1, RegistryHttpResultV1, RegistryHttpReadOptionsV1 } from '@happier-dev/protocol/registries';
 import type { RegistrySourceV1 } from '@happier-dev/protocol/registries';
-import { isCommunityIndexExactReadUrlV1, isGitHubRegistryRepositoryRequestV1, readCommunityIndexCatalogFailureV1, readCommunityIndexHttpRefusalV1, readCommunityIndexUpdatePostRefusalV1, readGitHubRepositoryV1, readRegistryHttpRateLimitV1, registryTokenHeaderV1 } from '@happier-dev/protocol/registries';
+import { isCommunityIndexExactReadUrlV1, isGitHubRegistryRepositoryRequestV1, readCommunityIndexCatalogFailureV1, readCommunityIndexHttpRefusalV1, readCommunityIndexUpdatePostRefusalV1, readGitHubRepositoryV1, readRegistryGitHubRepositoryV1, readRegistryHttpRateLimitV1, registryTokenHeaderV1 } from '@happier-dev/protocol/registries';
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/release-runtime/httpRedirects';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 
@@ -25,7 +25,7 @@ export function createUiRegistryHttpV1(fetch: RegistryFetch, signal?: AbortSigna
         return token;
     };
     const repo = configuredGitHubUrl ? readGitHubRepositoryV1(configuredGitHubUrl) : null;
-    const read = async <T>(url: string, opts: { source?: RegistrySourceV1 } | undefined,
+    const read = async <T>(url: string, opts: RegistryHttpReadOptionsV1 | undefined,
         decode: (response: Response) => Promise<T>, request: Readonly<{
             signal?: AbortSignal; init?: RequestInit; communityExact?: boolean; jsonPost?: boolean;
         }> = {}): Promise<RegistryHttpResultV1<T>> => {
@@ -34,15 +34,18 @@ export function createUiRegistryHttpV1(fetch: RegistryFetch, signal?: AbortSigna
         const target = new URL(url);
         const { origin } = target;
         const source = opts?.source;
-        const tokenRepo = source?.token ? readGitHubRepositoryV1(source.url) : null;
-        const githubRepo = tokenRepo ?? repo;
+        const sourceRepo = source ? readRegistryGitHubRepositoryV1(source) : null;
+        const tokenRepo = source?.token ? sourceRepo : null;
+        const githubRepo = opts?.marketplaceChild ? sourceRepo : tokenRepo ?? repo;
         const githubTarget = githubRepo !== null && isGitHubRegistryRepositoryRequestV1(target, githubRepo);
         let tokenHeader: ReturnType<typeof registryTokenHeaderV1> | null = null;
         if (source?.token && (!tokenRepo || githubTarget)) {
             const token = await tokenFor(source, requestSignal);
             requestSignal?.throwIfAborted();
             if (!token) return { ok: false, status: { state: 'auth_failed' } };
-            if (tokenRepo || new URL(source.url).origin === origin) {
+            const credentialTarget = tokenRepo ? githubTarget : source.format === 'claude-marketplace'
+                ? target.href === new URL(source.url).href : new URL(source.url).origin === origin;
+            if (credentialTarget) {
                 try { tokenHeader = registryTokenHeaderV1(source, token); }
                 catch { return { ok: false, status: { state: 'auth_failed' } }; }
             }
@@ -80,7 +83,9 @@ export function createUiRegistryHttpV1(fetch: RegistryFetch, signal?: AbortSigna
                 return { ok: false, status: rateLimit };
             }
             if (githubTarget && (response.status === 401 || response.status === 403 || response.status === 404)) {
-                if (!source?.token) return { ok: false, status: { state: 'github_account_required' } };
+                if (!source?.token && (!opts?.marketplaceChild || origin === 'https://api.github.com')) {
+                    return { ok: false, status: { state: 'github_account_required' } };
+                }
                 // The repository API also masks denied access as 404. Raw content can genuinely be missing.
                 if (tokenHeader && origin === 'https://api.github.com') return { ok: false, status: { state: 'auth_failed' } };
             }
@@ -113,7 +118,7 @@ export function createUiRegistryHttpV1(fetch: RegistryFetch, signal?: AbortSigna
         getJson: (url, opts) => {
             const communityExact = isCommunityIndexExactReadUrlV1(url, opts?.source);
             if (!jsonReadScope || communityExact) return read(url, opts, decodeJson, { communityExact });
-            return pendingJsonReads.run(JSON.stringify([url, opts?.source, configuredGitHubUrl]),
+            return pendingJsonReads.run(JSON.stringify([url, opts, configuredGitHubUrl]),
                 signal => read(url, opts, decodeJson, { signal, communityExact }), { scope: jsonReadScope, signal });
         },
         getText: (url, opts) => read(url, opts, response => response.text()),

@@ -9,7 +9,7 @@ import { SessionMessageProvenanceV1Schema } from '../messages/sessionInputAdmiss
 import { SessionTranscriptObservationAckV1Schema } from '../messages/transcriptObservationV1.js';
 import { SessionFollowFrontierV1Schema } from './sessionFollowFrontierV1.js';
 import { InteractionTransientQuestionV1Schema, MAX_INTERACTION_TRANSIENT_QUESTIONS_V1 } from '../../plugins/interactions/transientV1.js';
-import { SessionQuestionHandlerV1Schema, SessionQuestionContextV1Schema } from '../permissions/questionV1.js';
+import { isSessionQuestionManagerHandlerV1, SessionQuestionHandlerV1Schema, SessionQuestionContextV1Schema } from '../permissions/questionV1.js';
 import { SessionPermissionRequestIdV1Schema } from '../permissions/v1.js';
 
 export const SessionFollowMessageSummaryV1Schema = lazyZodSchema(() => z.strictObject({
@@ -55,7 +55,7 @@ export const SessionFollowUpdateEnvelopeV1Schema = lazyZodSchema(() => z.strictO
     context.addIssue({ code: 'custom', path: ['awareness', 'sessionId'], message: 'Awareness must describe the source Session' });
   }
   for (const [index, offer] of (update.questionOffers ?? []).entries()) {
-    if (offer.currentHandler.kind !== 'session' || offer.currentHandler.sessionId !== update.edge.destinationSessionId) {
+    if (!isSessionQuestionManagerHandlerV1(offer.currentHandler) || offer.currentHandler.sessionId !== update.edge.destinationSessionId) {
       context.addIssue({ code: 'custom', path: ['questionOffers', index, 'currentHandler'], message: 'Question offers describe this destination handler' });
     }
   }

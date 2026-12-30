@@ -22,6 +22,7 @@ import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable,
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readCollectionRailWidths, writeCollectionRailWidth } from '@/sync/domains/state/paneGeometryUiState';
 import { t } from '@/text';
+import { PageHeader } from '@/components/ui/layout/PageHeader';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -36,7 +37,9 @@ const shared = vi.hoisted(() => ({
   routes: { params: {} as Record<string, string> },
   navigation: [] as unknown[],
   createOutcomes: [] as Array<'unknown'>,
+  createGate: null as null | Promise<void>,
   moveRefusal: null as 'recipient_encryption_incompatible' | 'source_move_documents_unavailable' | 'deployment_conflict' | 'deployment_content_unavailable' | null,
+  moveAwaitingSignIn: false,
   /** The Machine cannot answer address checks while set. */
   addressUnavailable: false,
   artifacts: {} as Record<string, unknown>,
@@ -88,6 +91,7 @@ async function installSourceHostPorts() {
       };
     }
     if (actionId === 'projects.sources.create') {
+      await shared.createGate;
       // The real create answers the canonical Source row, never the request's idempotency key.
       const { serverId: _serverId, requestKey: _requestKey, ...fields } = input;
       const source = {
@@ -101,6 +105,14 @@ async function installSourceHostPorts() {
       shared.sources = [...shared.sources, source];
       return { ok: true, source, canManage: true };
     }
+    if (actionId === 'projects.sources.update') {
+      const current = shared.sources.find((row: any) => row.id === input.sourceId) as any;
+      if (!current) return { ok: false, error: 'source_unavailable' };
+      if (current.revision !== input.expectedRevision) return { ok: false, error: 'source_conflict', current };
+      const source = { ...current, ...input.patch, revision: current.revision + 1 };
+      shared.sources = shared.sources.map((row: any) => row.id === input.sourceId ? source : row);
+      return { ok: true, source, canManage: true };
+    }
     if (actionId === 'projects.sources.delete') {
       shared.sources = shared.sources.filter((row: any) => row.id !== input.sourceId);
       return { ok: true, sourceId: input.sourceId, revision: input.expectedRevision + 1 };
@@ -109,10 +121,16 @@ async function installSourceHostPorts() {
       const current = shared.sources.find((row: any) => row.id === input.sourceId) as any;
       if (!current) return { ok: false, error: 'source_unavailable' };
       if (shared.moveRefusal) return { kind: 'partial', source: current, childOperations: [],
-        failure: { ok: false, errorCode: shared.moveRefusal, error: shared.moveRefusal } };
+        failure: { ok: false, errorCode: shared.moveRefusal, error: shared.moveRefusal,
+          ...(shared.moveRefusal === 'source_move_documents_unavailable' ? { details: { documentRecipientsAwaitingSignIn: [
+            { accountId: 'recipient-1', displayName: 'Alex' }, { accountId: 'recipient-2', displayName: 'Jamie' },
+          ] } } : {}) } };
       const moved = { ...current, revision: current.revision + 1, owner: { kind: 'team', teamId: input.teamId } };
       shared.sources = shared.sources.map((row: any) => (row.id === input.sourceId ? moved : row));
-      return { kind: 'completed', source: moved, childOperations: [] };
+      return { kind: 'completed', source: moved, childOperations: [],
+        ...(shared.moveAwaitingSignIn ? { documentRecipientsAwaitingSignIn: [
+          { accountId: 'recipient-1', displayName: 'Alex' }, { accountId: 'recipient-2', displayName: 'Jamie' },
+        ] } : {}) };
     }
     throw new Error(`Unexpected Source host request: ${actionId}`);
   };
@@ -131,19 +149,20 @@ async function installSourceHostPorts() {
       shared.calls.push({ actionId: 'link-checkout', input: checkout });
       return { status: 'linked', workspaceId: checkout.workspaceId };
     },
+    projectSourcesUpdate: async input => schemas.ProjectSourcesUpdateOutputV1Schema.parse(await respond('projects.sources.update', input)),
     projectSourcesDelete: async input => schemas.ProjectSourcesDeleteOutputV1Schema.parse(await respond('projects.sources.delete', input)),
     projectSourcesMoveToTeam: async input => schemas.ProjectSourcesMoveToTeamOutputV1Schema.parse(await respond('projects.sources.moveToTeam', input)),
     scmActionExecute: ({ actionId, input }) => respond(actionId, input),
   }));
-  const directSourceWrites = (['projects.sources.create', 'projects.sources.delete', 'projects.sources.moveToTeam'] as const)
-    .reduce((settings, actionId) => setActionApprovalOverride({
+  const sourceWrites = ['projects.sources.create', 'projects.sources.update', 'projects.sources.delete', 'projects.sources.moveToTeam'] as const;
+  const directSourceWrites = sourceWrites.reduce((settings, actionId) => setActionApprovalOverride({
       settings, actionId, surface: 'ui', approvalRequired: false,
     }), normalizeActionsSettingsV1({ v: 1 }));
   // The fixture host represents the signed-in person whose Account allows these Source writes on this surface.
   const hostExecutor = {
     ...executor,
     execute: (...[actionId, input, context, ...rest]: Parameters<typeof executor.execute>) =>
-      executor.execute(actionId, input, actionId === 'projects.sources.create' || actionId === 'projects.sources.delete' || actionId === 'projects.sources.moveToTeam' ? {
+      executor.execute(actionId, input, sourceWrites.some(sourceWrite => sourceWrite === actionId) ? {
         ...context, authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: 'account-1',
         actionsSettings: directSourceWrites,
       } : context, ...rest),
@@ -155,7 +174,11 @@ async function installSourceHostPorts() {
     .mockImplementation((_injected, scope) => createFrontDoorUiActionExecutor(hostExecutor, scope));
 }
 
-const routerSpies = vi.hoisted(() => ({ back: undefined as undefined | { mockClear(): void; mock: { calls: unknown[][] } } }));
+const routerSpies = vi.hoisted(() => ({
+  back: undefined as undefined | { mockClear(): void; mock: { calls: unknown[][] } },
+  resetParams: () => {},
+  setParams: vi.fn(),
+}));
 vi.mock('expo-router', async () => {
   const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
   const mock = createExpoRouterMock({
@@ -167,9 +190,11 @@ vi.mock('expo-router', async () => {
       replace: (value: unknown) => {
         shared.navigation.push(value);
       },
+      setParams: routerSpies.setParams,
     },
   });
   routerSpies.back = mock.spies.back;
+  routerSpies.resetParams = mock.resetParams;
   return mock.module;
 });
 
@@ -180,7 +205,8 @@ vi.mock('@/modal', async () => {
 
 vi.mock('@/text', async () => {
   const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-  return createTextModuleMock({ translate: (key: string) => key });
+  return createTextModuleMock({ translate: (key, params) => key === 'projects.sources.moveDocumentsAwaitingSignIn'
+    ? `${key} ${String(params?.names)}` : key });
 });
 
 // Window size is an environment adapter; the page, its header and its Back are production code.
@@ -211,8 +237,12 @@ afterEach(() => {
   shared.listedSources = null;
   shared.navigation = [];
   shared.routes.params = {};
+  routerSpies.resetParams();
+  routerSpies.setParams.mockClear();
   shared.createOutcomes = [];
+  shared.createGate = null;
   shared.moveRefusal = null;
+  shared.moveAwaitingSignIn = false;
   shared.addressUnavailable = false;
   shared.readGate = null;
   shared.confirm.mockClear();
@@ -235,6 +265,31 @@ function signIn() {
 function publishAddressMachine() {
   return publishMachineInventoryForTest({ serverId: 'server-1', accountId: 'account-1' },
     [createMachineFixture({ id: 'm1', activeAt: Date.now() })]);
+}
+
+type SourceScreen = Awaited<ReturnType<typeof renderScreen>>;
+type SourceTitleEditor = NonNullable<React.ComponentProps<typeof PageHeader>['titleEditor']>;
+const saveSourceId = 'projects.sources.detail.save';
+
+function sourceTitle(screen: SourceScreen): SourceTitleEditor {
+  return screen.findAllByType(PageHeader).find(header => header.props.testID === 'projects.sources.detail.header')!
+    .props.titleEditor;
+}
+
+async function typeSourceAddress(screen: SourceScreen) {
+  const field = await vi.waitFor(() => {
+    const input = screen.findByTestId('projects.sources.detail.address.field');
+    expect(input).not.toBeNull();
+    return input!;
+  });
+  await act(async () => { field.props.onChangeText('github.com/acme/billing'); });
+  await act(async () => { field.props.onBlur(); });
+  await vi.waitFor(() => expect(screen.findByTestId(saveSourceId)?.props.accessibilityState?.disabled).toBe(false));
+}
+
+async function typeSourceTitle(screen: SourceScreen, title: string) {
+  await act(async () => { sourceTitle(screen).onChangeText(title); });
+  await act(async () => { sourceTitle(screen).onCommit?.(title); });
 }
 
 describe('Projects › Sources', () => {
@@ -297,6 +352,41 @@ describe('Projects › Sources', () => {
           { serverId: homes.homes.linked!.id, sourceId: 'linked-source' },
         ]);
       } finally { await screen.unmount(); }
+    } finally { await homes.dispose(); }
+  });
+
+  it('demands an unfocused Source Home only while its name is visible', async () => {
+    const homes = await serveAccountHomes({ homes: [
+      { key: 'source', serverUrl: 'https://script-source-name.test', accountId: 'account-1', serverIdentityId: 'srv_script_source_name' },
+    ], route: request => { throw new Error(`Unexpected Home request: ${request.path}`); } });
+    try {
+      signIn();
+      const serverId = homes.homes.source!.id;
+      const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+      const resolution = await resolveServerCredentialAccountScope(serverId);
+      if (resolution.kind !== 'bound') throw new Error('Source Home credentials did not bind');
+      const lifetime = captureServerCredentialAccountScopeLifetime(resolution);
+      const { getHomeAccountChangeDemandedServerIds } = await import('@/sync/runtime/orchestration/homeAccountChange');
+      const { useProjectSourceName } = await import('./useProjectSources');
+      const source = { id: 'script-source', revision: 1, name: 'Original setup',
+        audience: [], owner: { kind: 'account', accountId: 'account-1' }, createdByAccountId: 'account-1' };
+      shared.sources = [source];
+      const reader = await renderHook(() => useProjectSourceName(lifetime, source.id));
+      try {
+        await vi.waitFor(() => expect(reader.getCurrent()).toBe('Original setup'));
+        expect(getHomeAccountChangeDemandedServerIds()).toContain(serverId);
+        const second = await renderHook(() => useProjectSourceName(lifetime, source.id));
+        try {
+          await vi.waitFor(() => expect(second.getCurrent()).toBe('Original setup'));
+        } finally { await second.unmount(); }
+        expect(getHomeAccountChangeDemandedServerIds()).toContain(serverId);
+      } finally { await reader.unmount(); }
+      expect(getHomeAccountChangeDemandedServerIds()).not.toContain(serverId);
+      shared.sources = [{ ...source, revision: 2, name: 'Renamed setup' }];
+      const reopened = await renderHook(() => useProjectSourceName(lifetime, source.id));
+      try {
+        await vi.waitFor(() => expect(reopened.getCurrent()).toBe('Renamed setup'));
+      } finally { await reopened.unmount(); }
     } finally { await homes.dispose(); }
   });
 
@@ -733,9 +823,7 @@ describe('Projects › Sources', () => {
         protocol: 'https',
       },
     });
-    expect(shared.navigation).toContainEqual(
-      '/projects/sources?source=created',
-    );
+    expect(routerSpies.setParams).toHaveBeenCalledWith({ source: 'created' });
   });
 
   // A refused check says what happened and offers to ask again: the field commits changed text only, so typing the
@@ -790,6 +878,103 @@ describe('Projects › Sources', () => {
     }
   });
 
+  it('opens the acknowledged Source and saves newer typing against its ID', async () => {
+    signIn();
+    await publishAddressMachine();
+    shared.routes.params = { source: 'new' };
+    const screen = await renderScreen(<ProjectSourcesScreen />);
+    await typeSourceAddress(screen);
+    const gate = createDeferred<void>();
+    shared.createGate = gate.promise;
+    try {
+      await act(async () => screen.pressByTestId(saveSourceId));
+      await vi.waitFor(() => expect(shared.calls.filter(({ actionId }) => actionId === 'projects.sources.create')).toHaveLength(1));
+      await typeSourceTitle(screen, 'Renamed during create');
+    } finally {
+      await act(async () => gate.resolve());
+    }
+    await vi.waitFor(() => expect(sourceTitle(screen).value).toBe('Renamed during create'));
+    expect(routerSpies.setParams).toHaveBeenCalledWith({ source: 'created' });
+    await act(async () => screen.pressByTestId(saveSourceId));
+    await vi.waitFor(() => expect(shared.calls.filter(({ actionId }) => actionId === 'projects.sources.update')).toEqual([
+      { actionId: 'projects.sources.update', input: expect.objectContaining({
+        sourceId: 'created', expectedRevision: 1, patch: { name: 'Renamed during create' },
+      }) },
+    ]));
+    expect(shared.calls.filter(({ actionId }) => actionId === 'projects.sources.create')).toHaveLength(1);
+    expect(screen.findByTestId(saveSourceId)).toBeNull();
+  });
+
+  it('keeps the Save as Source sheet open with newer typing after linking the checkout once', async () => {
+    signIn();
+    await publishAddressMachine();
+    const { Modal } = await import('@/modal');
+    const { useProjectsSourcesComposition } = await import('../useProjectsSourcesComposition');
+    const { useProjectSaveAsSource } = await import('../ProjectSaveAsSourceSheet');
+    vi.mocked(Modal.show).mockClear();
+    const host = await renderHook(() => useProjectSaveAsSource(useProjectsSourcesComposition()));
+    const onClose = vi.fn();
+    try {
+      await act(async () => {
+        await host.getCurrent()({ id: 'guest-checkout', serverId: 'server-1', machineId: 'm1',
+          rootPath: '/repo', createdAtMs: 1 });
+      });
+      const { component: Sheet, props } = vi.mocked(Modal.show).mock.lastCall![0];
+      const screen = await renderScreen(<Sheet {...props} onClose={onClose} />);
+      try {
+        await typeSourceAddress(screen);
+        const gate = createDeferred<void>();
+        shared.createGate = gate.promise;
+        try {
+          await act(async () => screen.pressByTestId(saveSourceId));
+          await vi.waitFor(() => expect(shared.calls.filter(({ actionId }) => actionId === 'projects.sources.create')).toHaveLength(1));
+          await typeSourceTitle(screen, 'Retained checkout name');
+        } finally {
+          await act(async () => gate.resolve());
+        }
+        expect(onClose).not.toHaveBeenCalled();
+        expect(shared.calls.filter(({ actionId }) => actionId === 'link-checkout')).toHaveLength(1);
+        await vi.waitFor(() => expect(sourceTitle(screen).value).toBe('Retained checkout name'));
+        await act(async () => screen.pressByTestId(saveSourceId));
+        await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+        expect(shared.calls.filter(({ actionId }) => actionId === 'projects.sources.update')[0]?.input)
+          .toMatchObject({ sourceId: 'created', expectedRevision: 1, patch: { name: 'Retained checkout name' } });
+        expect(shared.calls.filter(({ actionId }) => actionId === 'link-checkout')).toHaveLength(1);
+        expect(shared.calls.filter(({ actionId }) => actionId === 'projects.sources.create')).toHaveLength(1);
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      await host.unmount();
+    }
+  });
+
+  it('discards the local edit and shows the newer Source revision supplied by a conflict', async () => {
+    signIn();
+    const initial = { id: 'source-1', revision: 1, name: 'First revision', audience: [],
+      owner: { kind: 'account', accountId: 'account-1' }, createdByAccountId: 'account-1' };
+    shared.sources = [initial];
+    shared.routes.params = { source: initial.id };
+    const screen = await renderScreen(<ProjectSourcesScreen />);
+    await vi.waitFor(() => expect(sourceTitle(screen)?.value).toBe('First revision'));
+    await typeSourceTitle(screen, 'My conflicting edit');
+    shared.sources = [{ ...initial, revision: 2, name: 'Changed on another device' }];
+    await act(async () => screen.pressByTestId(saveSourceId));
+    const conflictId = 'projects.sources.detail.conflict';
+    await vi.waitFor(() => expect(screen.findByTestId(conflictId)).not.toBeNull());
+    await act(async () => screen.pressByTestId('projects.sources.detail.discard'));
+    expect(screen.findByTestId(conflictId)).toBeNull();
+    expect(screen.findByTestId(saveSourceId)).toBeNull();
+    expect(sourceTitle(screen).value).toBe('Changed on another device');
+    await typeSourceTitle(screen, 'Saved on revision two');
+    await act(async () => screen.pressByTestId(saveSourceId));
+    expect(shared.calls.filter(({ actionId }) => actionId === 'projects.sources.update').map(({ input }) => input))
+      .toEqual([expect.objectContaining({ expectedRevision: 1 }),
+        expect.objectContaining({ sourceId: initial.id, expectedRevision: 2, patch: { name: 'Saved on revision two' } })]);
+    expect(sourceTitle(screen).value).toBe('Saved on revision two');
+    expect(screen.findByTestId(saveSourceId)).toBeNull();
+  });
+
   it('recovers an unconfirmed create only after a complete inspection, retrying the same request', async () => {
     signIn();
     await publishAddressMachine();
@@ -819,6 +1004,7 @@ describe('Projects › Sources', () => {
     await vi.waitFor(() =>
       expect(screen.findByTestId('projects.sources.detail.outcomeUnknown')).toBeTruthy(),
     );
+    await typeSourceTitle(screen, 'Renamed while verifying');
     // Save cannot repeat it yet; the banner's only way forward is to check every Source.
     const inspections = shared.calls.filter((call) => call.actionId === 'projects.sources.list').length;
     await act(async () => {
@@ -833,8 +1019,12 @@ describe('Projects › Sources', () => {
     });
     await vi.waitFor(() => expect(shared.calls.filter((call) => call.actionId === 'projects.sources.create')).toHaveLength(2));
     const [first, second] = shared.calls.filter((call) => call.actionId === 'projects.sources.create');
-    expect(second!.input.requestKey).toBe(first!.input.requestKey);
-    expect(shared.navigation).toContainEqual('/projects/sources?source=created');
+    expect(second!.input).toEqual(first!.input);
+    await vi.waitFor(() => expect(sourceTitle(screen).value).toBe('Renamed while verifying'));
+    await act(async () => screen.pressByTestId(saveSourceId));
+    await vi.waitFor(() => expect(shared.calls.find(({ actionId }) => actionId === 'projects.sources.update')?.input)
+      .toMatchObject({ sourceId: 'created', expectedRevision: 1, patch: { name: 'Renamed while verifying' } }));
+    expect(shared.calls.filter(({ actionId }) => actionId === 'projects.sources.create')).toHaveLength(2);
   });
 
   it('never shows a same-id local document for a dashboard attached on another Home', async () => {
@@ -1115,9 +1305,10 @@ describe('Projects › Sources', () => {
     } finally { releaseFirstRead.resolve(); await homes.dispose(); }
   });
 
-  it.each(['completed', 'recipient_encryption_incompatible', 'source_move_documents_unavailable', 'deployment_conflict', 'deployment_content_unavailable'] as const)('shows the outcome of the registered Move Action from the detail menu (%s)', async (outcome) => {
+  it.each(['completed', 'awaiting_sign_in', 'recipient_encryption_incompatible', 'source_move_documents_unavailable', 'deployment_conflict', 'deployment_content_unavailable'] as const)('shows the outcome of the registered Move Action from the detail menu (%s)', async (outcome) => {
     signIn();
-    shared.moveRefusal = outcome === 'completed' ? null : outcome;
+    shared.moveAwaitingSignIn = outcome === 'awaiting_sign_in';
+    shared.moveRefusal = outcome === 'completed' || outcome === 'awaiting_sign_in' ? null : outcome;
     shared.sources = [{
       id: 'personal-source', revision: 2, name: 'Billing API',
       owner: { kind: 'account', accountId: 'account-1' },
@@ -1174,11 +1365,15 @@ describe('Projects › Sources', () => {
         },
       },
     ]);
-    if (outcome !== 'completed') {
+    if (outcome !== 'completed' && outcome !== 'awaiting_sign_in') {
       expect(controller.getSnapshot().current).toMatchObject({ owner: { kind: 'account', accountId: 'account-1' } });
       await screen.update(renderDetail());
       expect(screen.getTextContent()).toContain(t(outcome === 'recipient_encryption_incompatible'
         ? 'projects.sources.moveReview.encryptedComputers' : 'projects.sources.moveDocumentsUnavailable'));
+      if (outcome === 'source_move_documents_unavailable') {
+        expect(screen.getTextContent()).toContain(t('projects.sources.moveIncomplete'));
+        expect(screen.getTextContent()).toMatch(/projects\.sources\.moveDocumentsAwaitingSignIn.*Alex.*Jamie/);
+      }
       await screen.unmount();
       controller.dispose();
       return;
@@ -1190,6 +1385,9 @@ describe('Projects › Sources', () => {
     });
     // The Team has it now: running the move again finishes what was left, it doesn't move it a second time.
     await screen.update(renderDetail());
+    if (outcome === 'awaiting_sign_in') {
+      expect(screen.getTextContent()).toMatch(/projects\.sources\.moveDocumentsAwaitingSignIn.*Alex.*Jamie/);
+    }
     const settled = screen.findAllByType(PageHeaderMenu as never).find(node => node.props.testID === 'projects.sources.detail.menu');
     expect(settled!.props.actions.find((action: { id: string }) => action.id === 'moveToTeam')).toMatchObject({
       title: t('projects.sources.finishMove'), subtitle: 'Platform',

@@ -13,8 +13,7 @@ import { SidechainIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { ExternalSessionRefSchema, ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { isCanonicalAbsoluteObservationFilePath } from '@happier-dev/protocol/sessions/external/externalAgentObservationV1';
 import { AgentExternalSessionAccountingSourceSchema, AgentExternalSessionAccountingChangedNativeSessionIdsSchema, AgentExternalSessionsReadAccountingResultSchema } from '@happier-dev/protocol/sessions/external/accounting';
-import { MAX_EXTERNAL_SESSIONS_SOURCE_KIND_CODE_UNITS } from '@happier-dev/protocol/sessions/external/sourceCatalog';
-import { MAX_PLUGIN_AGENT_EXTERNAL_SESSION_LINK_DATA_BYTES, PluginAgentExternalSessionLinkDataSchema } from '@happier-dev/protocol/plugins/contributions/agentExternalSessions';
+import { PluginAgentExternalSessionLinkDataSchema } from '@happier-dev/protocol/plugins/contributions/agentExternalSessions';
 import { resolveTranscriptBodySemanticEvent, SessionMessageRoleSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import type { AgentExternalSessionTranscriptRawRecord, PluginAgentExternalSessionLinkData, PluginSourceCustodyV1, SessionMessageRole } from '@happier-dev/protocol';
 import type {
@@ -29,7 +28,7 @@ import type {
     AgentLocalHistoryContribution,
     AgentLocalHistoryManagedEndpointDelete,
 } from '@happier-dev/plugin-sdk/sessions/external';
-import { DEFAULT_EXTERNAL_SESSIONS_PAGE_BYTES, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsFailureCode, runWithSessionInputPromptUserTextReader } from '@happier-dev/plugin-sdk/sessions/external';
+import { getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsFailureCode, runWithSessionInputPromptUserTextReader } from '@happier-dev/plugin-sdk/sessions/external';
 import { createCodingSessionInputPromptUserTextReader } from '@/agent/prompting/coding/providerPromptBehaviorRegistry';
 import type { SessionMediaService } from '@happier-dev/plugin-sdk/sessions';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
@@ -64,15 +63,9 @@ import {
     normalizeFilesystemPathForPolicy,
 } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 
-export const EXTERNAL_SESSIONS_INVOCATION_POLICY = Object.freeze({
-    listCandidates: Object.freeze({ maxItems: EXTERNAL_SESSIONS_CANDIDATE_PAGE_MAX_ITEMS, maxSerializedBytes: 1_048_576 }),
-    pageTranscript: Object.freeze({ maxItems: 200, maxSerializedBytes: DEFAULT_EXTERNAL_SESSIONS_PAGE_BYTES }),
-    readAfterTranscript: Object.freeze({ maxItems: 200, maxSerializedBytes: DEFAULT_EXTERNAL_SESSIONS_PAGE_BYTES }),
-    sourceKindMaxCodeUnits: MAX_EXTERNAL_SESSIONS_SOURCE_KIND_CODE_UNITS,
-    titleMaxCodeUnits: MAX_EXTERNAL_SESSION_CANDIDATE_TITLE_CODE_UNITS,
-    titleShownCodeUnits: 120,
-    sourceMaxSerializedBytes: MAX_PLUGIN_AGENT_EXTERNAL_SESSION_LINK_DATA_BYTES,
-});
+import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from './invocationPolicy';
+
+export { EXTERNAL_SESSIONS_INVOCATION_POLICY } from './invocationPolicy';
 
 type ContributionIdentity = Readonly<{
     pluginId: string;
@@ -201,7 +194,7 @@ type WithoutHostStampedInvocationServices<T> = T extends unknown
  * generation-bound owner stamps the capability into the plugin leaf request.
  */
 export type BoundedAgentExternalSessionsContribution = Readonly<{
-    [Method in keyof AgentExternalSessionsContribution as Method extends 'localHistory' | 'nativeImport' ? never : Method]:
+    [Method in keyof AgentExternalSessionsContribution as Method extends 'hydrateCandidates' | 'localHistory' | 'nativeImport' ? never : Method]:
         NonNullable<AgentExternalSessionsContribution[Method]> extends (
             request: infer Request,
         ) => infer Result
@@ -210,7 +203,8 @@ export type BoundedAgentExternalSessionsContribution = Readonly<{
 }> & Readonly<{
     localHistory?: BoundedAgentLocalHistoryContribution;
     supportsCandidateHydration: boolean;
-    hydrateCandidates(request: WithoutHostStampedInvocationServices<AgentExternalSessionsHydrateCandidatesRequest>): Promise<AgentExternalSessionsResult<AgentExternalSessionsHydrateCandidatesResult>>;
+    hydrateCandidates(request: WithoutHostStampedInvocationServices<AgentExternalSessionsHydrateCandidatesRequest>
+        & Readonly<{ localHistory?: true }>): Promise<AgentExternalSessionsResult<AgentExternalSessionsHydrateCandidatesResult>>;
     supportsAccounting: boolean;
     supportsTranscriptMedia: boolean;
     readAccounting(request: WithoutHostStampedInvocationServices<AgentExternalSessionsReadAccountingRequest>): Promise<AgentExternalSessionsResult<AgentExternalSessionsReadAccountingResult>>;
@@ -1735,7 +1729,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
             const source = parseSource(request.source);
             const maxSerializedBytes = readMaxSerializedBytes(request.maxSerializedBytes);
             if (!source || maxSerializedBytes === null || !Array.isArray(request.candidates)
-                || request.candidates.length > EXTERNAL_SESSIONS_CANDIDATE_PAGE_MAX_ITEMS) return invalidRequest();
+                || (!request.localHistory && request.candidates.length > EXTERNAL_SESSIONS_CANDIDATE_PAGE_MAX_ITEMS)) return invalidRequest();
             const candidates: AgentExternalSessionCandidate[] = [];
             for (const value of request.candidates) {
                 const candidate = parseCandidate(value, source);

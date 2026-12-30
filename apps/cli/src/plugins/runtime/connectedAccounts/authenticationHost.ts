@@ -7,11 +7,12 @@ import type { PluginConnectedAccountDescriptorContributionV2 } from '@happier-de
 import { resolveConnectedAccountStatusConsentContext, type ConnectedAccountStatusConsentContext } from '@/daemon/connectedServices/consent/connectedAccountStatusConsent';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
-import type { ConnectedAccountEstablishedRuntimeRegistry, ConnectedAccountRuntimeEstablishedOperation, ConnectedAccountRuntimeEstablishedInvocation,
+import type { ConnectedAccountMaterialization, ConnectedAccountEstablishedRuntimeRegistry, ConnectedAccountRuntimeEstablishedOperation, ConnectedAccountRuntimeEstablishedInvocation,
     QualifiedConnectedAccountEstablishedInvocationBasis } from '@happier-dev/cli-common/connectedAccounts';
 import { resolveConnectedAccountAuthenticationModeMachineRequirement } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
 import { ConnectedAccountAuthenticationModeUnavailableError, createConnectedAccountAuthenticationAttemptOwner, createConnectedAccountConfigurationOwner,
-    executeConnectedAccountAuthenticationCommand, projectConnectedAccountFailure, type ConnectedAccountAttemptTransactionRecord } from '@happier-dev/cli-common/connectedAccounts';
+    createConnectedAccountPurposeMaterializer, executeConnectedAccountAuthenticationCommand, projectConnectedAccountFailure,
+    type ConnectedAccountAttemptTransactionRecord, type ConnectedAccountPurposeMaterializationInput } from '@happier-dev/cli-common/connectedAccounts';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId, ConnectedAccountDaemonCommand,
     ConnectedAccountAttemptResponse, ConnectedAccountDaemonControlCommand, ConnectedAccountDaemonControlResponse,
     PluginConnectedAccountAuthenticationV2 } from '@happier-dev/protocol';
@@ -21,10 +22,10 @@ import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugin
 import { createConnectedServiceCredentialApi } from '@/api/client/connectedServiceCredentialApi';
 import { createConnectedAccountAttemptTransactionApi } from '@/api/client/connectedAccountAttemptTransactionApi';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import axios from '@/api/client/credentialAxios';
 import { createAccountSettingsConnectedAccountSecrets, createQualifiedConnectedAccountDaemonPersistence, readHomePublicOAuthClient,
     readHomeWebappUrl } from '@/daemon/connectedServices/qualifiedConnectedAccountDaemonPersistence';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { readSelectedConnectedAccountSecrets } from '@/daemon/connectedServices/readSelectedConnectedAccountSecrets';
 import { createQualifiedConnectedAccountAttemptTransactionAdapters } from '@/daemon/connectedServices/qualifiedConnectedAccountAttemptTransactionAdapters';
 import type { StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -58,6 +59,7 @@ export type CredentialedConnectedAccountAuthenticationHost = Readonly<{
         executeLocal: ExecuteLocal): Promise<CurrentProcessPluginActionExecutionAttempt>;
     authenticationCommand(machineId: string | undefined, command: ConnectedAccountDaemonCommand,
         options: AuthenticationOptions): Promise<ConnectedAccountAttemptResponse>;
+    materialize(input: ConnectedAccountPurposeMaterializationInput): Promise<ConnectedAccountMaterialization>;
     observeQuota(ref: QualifiedConnectedAccountRef, readConsent: (context: ConnectedAccountStatusConsentContext) => Promise<boolean>,
         signal?: AbortSignal): Promise<AccountQuotaReceipt | ActionExecuteFailure>;
     controlCommand(machineId: string | undefined, command: ConnectedAccountDaemonControlCommand,
@@ -117,24 +119,6 @@ export function createCredentialedConnectedAccountAuthenticationHost(input: Read
     const readHomeFeatures = input.readHomeFeatures;
     const createRuntime = (selected: ConnectedAccountPortableRuntimeLease): CredentialedConnectedAccountAuthenticationRuntime => {
         const configuration = createConnectedAccountConfigurationOwner({ ...persistence.configuration,
-            async exchangeConfidentialOAuth(request, options) {
-                const response = await axios.post(`${input.serverHttpBaseUrl}/v1/connect/qualified/oauth/token`, {
-                    service: selected.ref, modeId: request.target.modeId,
-                    clientId: request.clientId, grant: request.grant,
-                }, { headers: { authorization: `Bearer ${input.credentials.token}` }, signal: options?.signal,
-                    maxRedirects: 0, validateStatus: () => true });
-                const data: unknown = response.data;
-                if (response.status !== 200 || !data || typeof data !== 'object'
-                    || !('accessToken' in data) || typeof data.accessToken !== 'string'
-                    || !('refreshToken' in data) || typeof data.refreshToken !== 'string'
-                    || !('expiresAtMs' in data) || typeof data.expiresAtMs !== 'number') {
-                    const code = data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
-                        ? data.error : 'connected_account_configuration_unavailable';
-                    throw Object.assign(new Error(code), { code });
-                }
-                return { accessToken: data.accessToken, refreshToken: data.refreshToken,
-                    expiresAtMs: data.expiresAtMs };
-            },
             ...(readHomeFeatures ? { async readPublicOAuthClient(request: Parameters<typeof readHomePublicOAuthClient>[1], options?: { signal?: AbortSignal }) {
                 const features = await readHomeFeatures();
                 options?.signal?.throwIfAborted();
@@ -145,18 +129,12 @@ export function createCredentialedConnectedAccountAuthenticationHost(input: Read
                 && connectedAccountSourceCustodyV1Equal(identity.sourceCustody, selected.sourceCustody),
         });
         const attempts = createConnectedAccountAuthenticationAttemptOwner({
-            createAttemptId: randomUUID, createAccountId: randomUUID, createSavedSecretResourceId: randomUUID,
+            createAttemptId: randomUUID, createAccountId: randomUUID,
+            createSavedSecretResourceId: persistence.attempts.createSavedSecretResourceId,
             now: Date.now, accounts: persistence.attempts.accounts, configuration,
             ...(readHomeFeatures ? { readHomeWebappUrl: async () => readHomeWebappUrl(await readHomeFeatures()) } : {}),
-            async readSelectedSecrets(selections, signal) {
-                const secrets = persistence.configuration.secrets;
-                await secrets.admit?.(Object.values(selections).map(selection => selection.ref), { signal });
-                return Object.fromEntries(await Promise.all(Object.entries(selections).map(async ([fieldId, selection]) => {
-                    const value = await secrets.read(selection.ref, { signal });
-                    if (value === null) throw new Error('connected_account_credential_secret_unavailable');
-                    return [fieldId, value];
-                })));
-            },
+            readSelectedSecrets: (selections, signal) =>
+                readSelectedConnectedAccountSecrets(persistence.configuration.secrets, selections, signal),
             runtime: {
                 async admit(request) {
                     const descriptor = selected.descriptor.authentication.modes.find(mode => mode.id === request.modeId);
@@ -230,6 +208,12 @@ export function createCredentialedConnectedAccountAuthenticationHost(input: Read
     };
     const host: CredentialedConnectedAccountAuthenticationHost = Object.freeze({
         ...(input.operationContext ? { savedSecretOperationContext: input.operationContext } : {}),
+        async materialize(request) {
+            return withHome(async () => {
+                const selected = await select(request.account.service);
+                return createConnectedAccountPurposeMaterializer(establishedOwner(selected))(request);
+            });
+        },
         async observeQuota(ref, readConsent, signal) {
             const failure = (code: string): ActionExecuteFailure => ({ ok: false, errorCode: code, error: code });
             return withHome(async () => {
@@ -324,9 +308,8 @@ export function createCredentialedConnectedAccountAuthenticationHost(input: Read
                 if (command.operation === 'testConnection') {
                     try {
                         const declared = input.contributions.describe(command.account.service);
-                        const credential = await persistence.attempts.accounts.readExact(command.account);
                         const placement = resolveCredentialedConnectedAccountAuthenticationPlacement(
-                            declared?.descriptor.authentication, machineId, credential?.authenticationModeId, 'testConnection');
+                            declared?.descriptor.authentication, machineId, undefined, 'testConnection');
                         if (placement.kind !== 'account') return machineId
                             ? options.native(machineId, command) : unavailable('connected_account_authentication_mode_unavailable');
                         const selected = await select(command.account.service);

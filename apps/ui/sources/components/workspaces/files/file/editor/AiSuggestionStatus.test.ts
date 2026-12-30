@@ -9,6 +9,11 @@ describe('the AI suggestion footer reason', () => {
         expect(resolveAiSuggestionFooterState({ status: 'off', reason: 'off' }, { enabled: false })).toBe('off');
     });
 
+    it('leaves suggestion-model settings alone after a failed request that can recover', () => {
+        expect(resolveAiSuggestionFooterState({ status: 'unavailable', reason: 'transport_failed' }, { enabled: true })).toBeNull();
+        expect(resolveAiSuggestionFooterState({ status: 'ready' }, { enabled: true })).toBeNull();
+    });
+
     it('keeps saying why when this file is excluded or the model cannot answer', () => {
         expect(resolveAiSuggestionFooterState({ status: 'unavailable', reason: 'excluded' }, { enabled: true })).toBe('off');
         expect(resolveAiSuggestionFooterState({ status: 'unavailable', reason: 'rate_limited' }, { enabled: true })).toBe('rate_limited');

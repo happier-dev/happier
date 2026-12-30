@@ -44,6 +44,13 @@ describe('resolveFileDetailsDisplayMode', () => {
     });
 });
 
+it('requests Changes for a diff anchor before either the patch or SCM arrives', () => {
+    const linked = { persistedEditing: false, deepLinkSource: 'diff', hasRenderableDiff: false,
+        hasFileContent: true, previewAvailable: false } as const;
+    expect(resolveFileDetailsDisplayMode(linked)).toBe('diff');
+    expect(resolveFileDetailsDisplayMode({ ...linked, requestedMode: 'file' })).toBe('file');
+});
+
 it('preserves an explicit file request as deferred content arrives', () => {
     for (const hasFileContent of [false, true]) {
         expect(resolveFileDetailsDisplayMode({ requestedMode: 'file', persistedEditing: false, deepLinkSource: null,

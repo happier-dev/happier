@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
+import { isHappierCloudHomeOrigin, isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { getOrganizationPolicySignInMethodPreference } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { readOrganizationTeamSignIn } from '@/components/teams/entry/organizationTeamSignIn';
@@ -46,6 +46,8 @@ export type WelcomeDecisionPanelProps = Readonly<{
     restoreApprovalVisible?: boolean;
     /** The pairing step already presents certificate repair for this Home. */
     pairingCertificateRepairProfileId?: string;
+    /** The Home whose code stands above these ways and says there that its address is not encrypted. */
+    pairingPlainHttpProfileId?: string;
     onLeaveRestore?: () => void;
     onOpenTerminalLink?: () => void;
     /** Marks Approve puts first on the ways row (Back on a computer, the recovery key). */
@@ -151,7 +153,7 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
     const serviceAuthority = discovery ? createVerifiedAccountServiceAuthority(discovery) : null;
     const serviceMethods: WelcomeAuthenticationMethod[] = discovery && serviceAuthority
         ? discovery.authenticationActions.filter(({ execution }) => (
-            execution.kind === 'oauth'
+            execution.kind === 'oauth' || execution.kind === 'mtls'
                 ? props.onContinueWithAccountServiceProvider != null
                 : props.onContinueWithAccountServiceKey != null
         )).map(({ method, action, execution }) => ({ method, action, execution, authority: { purpose: 'account_service' as const, service: serviceAuthority }, intendedHome: requestedHomeTarget ?? null }))
@@ -233,7 +235,7 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
     });
     const homeCertificate = useHomeAuthenticationCertificate(homeTarget, composedModel?.actions.some(({ action }) => (
         action.kind === 'authenticate' && action.request.authority.purpose === 'home' && action.request.execution.kind === 'mtls'
-    )) === true);
+    )) === true, { transport: options.homeTransport, verifiedServerFeatures: options.verifiedServerFeatures });
     const returningGreeting = useReturningGreeting({ besideLogin: composedModel?.hasLoginDoor ?? false });
     const policyField = homePolicy.lock ? 'home' : servicePolicy.lock ? 'accountService' : 'personalHome';
     const policyLock = homePolicy.lock ?? servicePolicy.lock ?? getOrganizationPolicyFieldLock('personalHome');
@@ -260,7 +262,9 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
         returningGreeting,
         homeCertificate,
         homeCertificateProblem,
+        plainHttpSaid: certificateProfile != null && certificateProfile.id === props.pairingPlainHttpProfileId,
         hasHome,
+        isHappierCloud: isHappierCloudHomeOrigin(options.serverUrlForCopy),
         serviceName,
         serviceRefusal: accountServiceEntry?.refusal,
         canRetryService: accountServiceEntry != null,
@@ -301,6 +305,7 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
             case 'open_organization_team':
                 if (organizationTeam) router.push(organizationTeam.href);
                 return;
+            case 'run_own_home': return props.onChangeRelay();
             case 'create_personal_home': return props.onCreatePersonalHome?.();
             case 'use_service_as_home':
                 presentUseServiceAsHomeSheet({ serviceName: action.name, serviceUrl: action.url });
@@ -312,7 +317,7 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
                 if (request.authority.purpose === 'home') return 'emailProvision' in action && action.emailProvision
                     ? props.onContinueWithHomeAuthentication?.(request, action.emailProvision)
                     : props.onContinueWithHomeAuthentication?.(request);
-                return request.execution.kind === 'oauth'
+                return request.execution.kind === 'oauth' || request.execution.kind === 'mtls'
                     ? props.onContinueWithAccountServiceProvider?.(request)
                     : props.onContinueWithAccountServiceKey?.(request);
             }

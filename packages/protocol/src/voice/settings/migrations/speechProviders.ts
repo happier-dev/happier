@@ -1,8 +1,3 @@
-import {
-  VoiceProviderSettingsEnvelopeV1Schema,
-  type VoiceProviderSettingsJsonValueV1,
-} from '../../realtime/providerSettings.js';
-
 const GOOGLE_GEMINI_STT_ID = 'happier.voice.google/gemini-stt';
 const GOOGLE_CLOUD_TTS_ID = 'happier.voice.google/google-cloud-tts';
 const OPENAI_COMPAT_STT_ID = 'happier.voice.openai-compat/stt';
@@ -44,50 +39,6 @@ function asRecord(value: unknown): Readonly<Record<string, unknown>> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? value as Readonly<Record<string, unknown>>
     : null;
-}
-
-type LegacyGoogleSpeechMapping = Readonly<{
-  field: 'googleGemini' | 'googleCloud';
-  providerId: 'google_gemini' | 'google_cloud';
-}>;
-
-function migrateLegacyGoogleSpeechSettings(
-  input: Record<string, unknown>,
-  mapping: LegacyGoogleSpeechMapping,
-): Record<string, unknown> {
-  const { [mapping.field]: legacyConfig, ...withoutLegacyField } = input;
-  const existingProviders = asRecord(input.providers);
-  const providers: Record<string, unknown> = existingProviders ? { ...existingProviders } : {};
-  const candidate = providers[mapping.providerId];
-  const hasCanonicalEnvelope = candidate != null
-    && VoiceProviderSettingsEnvelopeV1Schema.safeParse(candidate).success;
-  const selectedLegacyProvider = input.provider === mapping.providerId;
-
-  if (!hasCanonicalEnvelope && (legacyConfig !== undefined || selectedLegacyProvider)) {
-    const config = asRecord(legacyConfig) ?? {};
-    providers[mapping.providerId] = {
-      schemaVersion: 1,
-      config: config as VoiceProviderSettingsJsonValueV1,
-    };
-  }
-
-  return Object.keys(providers).length > 0
-    ? { ...withoutLegacyField, providers }
-    : withoutLegacyField;
-}
-
-export function migrateLegacyGoogleSttSettings(input: Record<string, unknown>): Record<string, unknown> {
-  return migrateLegacyGoogleSpeechSettings(input, {
-    field: 'googleGemini',
-    providerId: 'google_gemini',
-  });
-}
-
-export function migrateLegacyGoogleTtsSettings(input: Record<string, unknown>): Record<string, unknown> {
-  return migrateLegacyGoogleSpeechSettings(input, {
-    field: 'googleCloud',
-    providerId: 'google_cloud',
-  });
 }
 
 function copyString(

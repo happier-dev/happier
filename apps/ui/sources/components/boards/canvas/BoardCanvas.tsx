@@ -28,7 +28,7 @@ import { t } from '@/text';
 import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
 import { BoardCardView } from '../cards/BoardCardView';
 import type { BoardCard } from '../model/boardCards';
-import type { BoardCardAction } from '../model/boardCardOpenTarget';
+import type { BoardCardActionHandler } from '../model/boardCardOpenTarget';
 import { BOARD_CANVAS_METRICS, ceilToBoardCanvasGrid, moveBoardCardByKeyboard, resolveBoardCanvasColumnCount, resolveBoardCanvasPositions, type BoardCanvasDirection, type BoardCanvasPoint, type BoardCanvasRect } from '../model/boardCanvasGeometry';
 import { readWorkBoardCanvasKeys, workBoardCanvasKey, workBoardDragItem, workBoardEnclosingEntityItem, workBoardWidgetDragItem } from '../model/workBoardEntityDrop';
 import type { WorkBoardEntityBinding } from '../model/workBoardEntityBinding';
@@ -77,7 +77,7 @@ export type BoardCanvasProps = Readonly<{
     placingKey?: string | null;
     onPlaced?: () => void;
     onOpen: (card: BoardCard) => void;
-    onAction?: (card: BoardCard, action: BoardCardAction) => void;
+    onAction?: BoardCardActionHandler;
 }>;
 
 const NO_WIDGETS: readonly BoardCanvasWidget[] = Object.freeze([]);
@@ -98,7 +98,7 @@ export const BoardCanvas = React.memo(function BoardCanvas(props: BoardCanvasPro
     const [previousSettled] = React.useState<{ current: ReadonlySet<string> }>(() => ({ current: new Set() }));
     const previousMembers = React.useRef<readonly CanvasMember[]>([]);
     const previousFootprints = React.useRef<readonly Pick<CanvasMember, 'key' | 'span' | 'kind'>[]>([]);
-    const canvas = useBoardCanvasEntityDrop(props.binding, measured, props.snap);
+    const canvas = useBoardCanvasEntityDrop(props.binding, measured, props.snap, props.readOnly);
     // The existing Canvas grid is the quantization boundary; Home's owner supplies demand overscan.
     const [verticalDemand] = React.useState(() => createNearViewportTracker({
         quantum: gridStepPx, initialViewportHeight: viewportHeight || Dimensions.get('window').height,
@@ -213,8 +213,8 @@ export const BoardCanvas = React.memo(function BoardCanvas(props: BoardCanvasPro
     latest.current = props;
     const onOpen = React.useCallback((card: BoardCard) => latest.current.onOpen(card), []);
     const hasAction = props.onAction !== undefined;
-    const onAction = React.useMemo(() => hasAction
-        ? (card: BoardCard, action: BoardCardAction) => latest.current.onAction?.(card, action) : undefined, [hasAction]);
+    const onAction = React.useMemo((): BoardCardActionHandler | undefined => hasAction
+        ? (...args) => latest.current.onAction?.(...args) : undefined, [hasAction]);
     const onPlaced = React.useCallback(() => latest.current.onPlaced?.(), []);
     // A card being carried stays built when it travels outside the window.
     const [heldKey, setHeldKey] = React.useState<string | null>(null);
@@ -278,7 +278,7 @@ const CanvasCard = React.memo(function CanvasCard(props: Readonly<{
     positioned: boolean; saved: boolean; placing: boolean; restoreFocus: boolean;
     binding: WorkBoardEntityBinding; readOnly: boolean; canvas: ReturnType<typeof useBoardCanvasEntityDrop>;
     onOpen: (card: BoardCard) => void; onPlaced?: () => void;
-    onAction?: (card: BoardCard, action: BoardCardAction) => void;
+    onAction?: BoardCardActionHandler;
     renderWidget?: BoardCanvasWidgetRender;
     verticalDemand: NearViewportTracker; horizontalDemand: NearViewportTracker;
     onReportRect: (key: string, rect: CardRect | null) => void;
@@ -306,7 +306,7 @@ const CanvasCard = React.memo(function CanvasCard(props: Readonly<{
     const destinations = chooser.destinations;
     const sections = React.useMemo(() => !chooserOpen ? EMPTY_CHOOSER_SECTIONS : resolveHappierDropChooserSections({
         options: destinations.map((destination, index) => ({
-            id: String(index), label: destination.label ?? t('entityDragDrop.organize.title'), group: destination.group,
+            id: String(index), label: destination.label ?? t('entityDragDrop.organize.title'), group: destination.group, detail: destination.place,
             refusedReason: destination.admission.status === 'refused' ? destination.admission.reason.message : null,
         })),
         unavailableTitle: t('entityDragDrop.chooser.unavailable'),
@@ -442,7 +442,7 @@ const CanvasCard = React.memo(function CanvasCard(props: Readonly<{
         .onEnd((event, success) => { void adapter.current?.end(success, { x: event.absoluteX, y: event.absoluteY }); })
         .onFinalize(() => adapter.current?.finalize()), [runtime, sourceId, canvas, member.key]);
     const move = (direction: BoardCanvasDirection, stage: boolean) => {
-        const current = latest.current.binding.getContext().board.positionsByItemRef[member.key] ?? origin.current;
+        const current = latest.current.position ?? latest.current.binding.getContext().board.positionsByItemRef[member.key] ?? origin.current;
         const next = moveBoardCardByKeyboard(staged.current ?? current, direction);
         if (stage) { staged.current = next; carry.current?.choose(canvas.targetId, next); }
         else void runtime.perform(sourceId, canvas.targetId, next, 'action').then(outcome => {
@@ -515,7 +515,7 @@ const CanvasCard = React.memo(function CanvasCard(props: Readonly<{
             onFocusChange={focused => { setFocused(focused); if (focused) props.onFocused(member.key); }}
             // A widget's body has its own controls, so no card-wide button: its grip takes focus, the grid moves and the drag.
             {...(member.kind === 'widget' ? { controlRef: ref, accessibilityActions: moveActions, onAccessibilityAction: onMoveAction } : {})}
-            onPress={toggle} onKeyDown={onKeyDown} expanded={chooserOpen} active={state.active}
+            onPress={toggle} onKeyDown={onKeyDown} expanded={chooserOpen && sections.some(section => section.options.length > 0)} active={state.active}
                 revealed={member.kind === 'widget' || !hoverCapablePrimaryPointer || hovered || focused || chooserOpen}
             /></GestureDetector>} />;
     const width = memberWidthPx(member.span);
@@ -585,7 +585,7 @@ function CanvasSnapFeedback(props: Readonly<{
     if (!snapping || !selected?.item || selected.phase !== 'carrying' || props.binding.runtime.getPointer() === null
         || selected.admission?.status !== 'allowed') return null;
     const parsed = WorkBoardActionInputSchemasV1['boards.apply'].safeParse(selected.admission.effect.input);
-    const key = workBoardCanvasKey(selected.item, props.binding.getContext().board);
+    const key = workBoardCanvasKey(selected.item, props.binding.getContext());
     const member = props.members.find(member => member.key === key);
     const point = key && parsed.success && parsed.data.intent.kind === 'set_positions' ? parsed.data.intent.positionsByItemRef[key] : null;
     if (!point || !member) return null;

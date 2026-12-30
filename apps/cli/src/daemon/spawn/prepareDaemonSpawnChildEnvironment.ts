@@ -29,6 +29,7 @@ import type { resolveConnectedServiceAuthForSpawn } from '../connectedServices/r
 import { withConnectedServiceMaterializationIdentityEnv } from '../connectedServices/materialization/identity';
 import { buildTrackedSessionRespawnEnvironmentVariables } from '../processSupervision/sessionRunnerRespawnDescriptor';
 import { resolveSpawnChildEnvironment, type AdmittedSpawnAgentCliLaunch } from './resolveSpawnChildEnvironment';
+import type { AdmittedPresetEnvironment } from './resolveSpawnLaunchProfileDefaults';
 import { allowsNativeAccountCredentials } from './scopedSessionLaunch';
 import { projectChildEnvironmentFailure } from './projectChildEnvironmentFailure';
 import {
@@ -49,6 +50,7 @@ import type { AgentLaunchMaterialization } from '../agentIsolation/agentLaunchMa
 type ConnectedServiceAuth = Awaited<ReturnType<typeof resolveConnectedServiceAuthForSpawn>>;
 export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     admittedAgentCliLaunch?: AdmittedSpawnAgentCliLaunch;
+    signal?: AbortSignal;
     providerToolPrerequisitesAdmitted?: import('./resolveSpawnChildEnvironment').AdmittedProviderToolPrerequisites;
     memberAgentCliLaunch?: import('@/plugins/runtime/exec/system/tools/agentCliBinding').MemberAgentCliLaunchContext;
     savedSecretOperationContext?: import('@/settings/secrets/hydrateSavedSecretCatalog').SavedSecretOperationContextV1;
@@ -61,8 +63,10 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     terminal: SpawnSessionOptions['terminal'];
     admittedTerminalRequest?: ResolvedTerminalRequest;
     profileEnvironmentVariables: Readonly<Record<string, string>>;
+    admittedPresetEnvironment?: AdmittedPresetEnvironment;
     transientProfileEnvironmentNames?: readonly string[];
     savedSecretEnvironmentNames?: readonly string[];
+    grantedLiteralEnvironmentNames?: readonly string[];
     daemonSpawnHooks: DaemonSpawnHooks | null;
     pluginRuntimeRegistry: ResolvedExecutablePluginRuntimeRegistry;
     processEnv: NodeJS.ProcessEnv;
@@ -123,6 +127,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     const retainedConnectedServices = input.retainedConnectedServices ?? input.managedPurpose?.connectedServices;
     const spawnEnvironment = await resolveSpawnChildEnvironment({
         memberAgentCliLaunch: input.memberAgentCliLaunch,
+        signal: input.signal,
         admittedAgentCliLaunch: input.admittedAgentCliLaunch,
         providerToolPrerequisitesAdmitted: input.providerToolPrerequisitesAdmitted,
         savedSecretOperationContext: input.savedSecretOperationContext,
@@ -134,12 +139,15 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         acceptedTeamCredentialBinding: input.sessionAttachPayload?.snapshot?.acceptedTeamCredentialBinding,
         resolvedAgentId: input.resolvedAgentId,
         profileEnvironmentVariables: input.profileEnvironmentVariables,
+        admittedPresetEnvironment: input.admittedPresetEnvironment,
         savedSecretEnvironmentNames: input.savedSecretEnvironmentNames,
+        grantedLiteralEnvironmentNames: input.grantedLiteralEnvironmentNames,
         daemonSpawnHooks: input.daemonSpawnHooks,
         processEnv: input.processEnv,
         // The guest launch owner delivers its own environment and materialized paths.
         nativeAccountSettings: input.managedTarget ? undefined : input.nativeAccountSettings,
         ...(input.managedTarget ? { readsSignInAtStart: false } : {}),
+        separateNativeHome: Boolean(input.managedTarget || input.connectedServiceAuth?.agentLaunchMaterials),
         logDebug: (message) => logger.debug(message),
         logInfo: (message) => logger.info(message),
         logWarn: (message) => logger.warn(message),
@@ -319,6 +327,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     } = omitLaunchScopedSpawnOptions(input.options);
     const trackedSpawnOptions: SpawnSessionOptions = {
         ...trackedSpawnOptionsBase,
+        sessionEncryptionMode: input.sessionAttachPayload?.encryptionMode,
         // A respawn needs the model's account too, not only those the Agent signs in with.
         ...(retainedConnectedServices ? { connectedServices: retainedConnectedServices } : {}),
         // The protected attach is the accepted source, not the caller's old

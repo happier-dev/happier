@@ -7,7 +7,7 @@ import { decodeBitbucketPullRequestRow } from '../entries.js';
 import { createBitbucketFailure, isBitbucketTerminatingScanFailure, type BitbucketTriageFailure } from '../failures.js';
 import { readBitbucketBracedUuid } from '../identity.js';
 import { BITBUCKET_MAX_PULL_REQUEST_PAGE_LENGTH, decodeBitbucketPageEnvelope, resolveBitbucketNextPageUrl, resolveBitbucketPageGeometry, withBitbucketPageLength } from '../pagination.js';
-import { BITBUCKET_TRIAGE_LANE_IDS, buildBitbucketAuthoredLaneUrl, buildBitbucketRepositoryReviewLaneUrl, readBitbucketLaneAvailability } from '../pullRequests.js';
+import { buildBitbucketAuthoredLaneUrl, buildBitbucketRepositoryReviewLaneUrl } from '../pullRequests.js';
 import { createBitbucketRepositoryEnumerator } from '../repositoryFrontier.js';
 import { BITBUCKET_WALK_HEALTH_REASONS, type BitbucketWalkHealthReason } from '../scanContinuation.js';
 import { toTriageSourceFailure } from './failures.js';
@@ -108,14 +108,14 @@ export async function scanSortedBitbucketSource(input: Readonly<{
     client: BitbucketTriageApiClient;
     scan: TriageScanInputV1;
     sort: BitbucketFieldSort;
-    continuationScope: string;
+    scope: string;
     workspaceUuid: string;
     accountUuid: string;
     signal?: AbortSignal;
-}>): Promise<TriageScanResultV1> {
+}>): Promise<TriageScanResultV1 | { kind: 'useOrdinaryOrder'; limit: number }> {
     const failed = (failure: BitbucketTriageFailure): TriageScanResultV1 => ({ kind: 'failed', failure: toTriageSourceFailure(failure) });
     const invalid = () => failed(createBitbucketFailure('unsupportedContract', 'continuation-not-issued'));
-    const scope = JSON.stringify([input.continuationScope, input.sort.field, input.sort.direction]);
+    const { scope } = input;
     const seed = (repositoryUuid: string | null, limit: number) => sortedUrl(repositoryUuid === null
         ? buildBitbucketAuthoredLaneUrl({ workspaceUuid: input.workspaceUuid, accountUuid: input.accountUuid })
         : buildBitbucketRepositoryReviewLaneUrl({ workspaceUuid: input.workspaceUuid, repositoryUuid }), input.sort, Math.min(limit, BITBUCKET_MAX_PULL_REQUEST_PAGE_LENGTH));
@@ -124,7 +124,7 @@ export async function scanSortedBitbucketSource(input: Readonly<{
         const geometry = resolveBitbucketPageGeometry(input.scan.page.limit);
         if (!geometry.ok)
             return failed(geometry.failure);
-        frontier = { v: 1, scope, limit: geometry.geometry.scanLimit, health: BITBUCKET_TRIAGE_LANE_IDS.some((laneId) => readBitbucketLaneAvailability(laneId).kind === 'unavailable') ? ['lane-unavailable'] : [], lanes: [] };
+        frontier = { v: 1, scope, limit: geometry.geometry.scanLimit, health: [], lanes: [] };
         const seenRepositoryUuids = new Set<string | null>();
         const addLane = (repositoryUuid: string | null) => {
             if (seenRepositoryUuids.has(repositoryUuid))
@@ -141,15 +141,13 @@ export async function scanSortedBitbucketSource(input: Readonly<{
         const repositories = createBitbucketRepositoryEnumerator({ client: input.client, workspaceUuid: input.workspaceUuid, resumeUrl: null, enteredRepositoryUuid: null, initial: true,
             ...(input.signal === undefined ? {} : { signal: input.signal }) });
         for (;;) {
-            const next = await repositories.advance();
+            const next = await repositories.advance(() => { frontier.health = ['repository-enumeration-incomplete']; });
             if (next.kind === 'failed')
                 return failed(next.failure);
             if (next.kind === 'repository') {
                 addLane(next.repositoryUuid);
                 continue;
             }
-            if (next.kind === 'incomplete')
-                frontier.health.push('repository-enumeration-incomplete');
             break;
         }
     }
@@ -342,7 +340,11 @@ export async function scanSortedBitbucketSource(input: Readonly<{
         })),
     } : null;
     const token = serializableFrontier !== null ? encodeTriagePagingTokenV1(serializableFrontier) : null;
-    const reason = open && token === null ? 'continuation-unavailable' : BITBUCKET_WALK_HEALTH_REASONS.find((candidate) => health.has(candidate));
+    // The ordinary walk starts over, also after rows were shown. The App joins repeated entries by identity;
+    // a paging caller can get them again.
+    if (open && token === null)
+        return { kind: 'useOrdinaryOrder', limit: frontier.limit };
+    const reason = BITBUCKET_WALK_HEALTH_REASONS.find((candidate) => health.has(candidate));
     const evidence = reason !== undefined ? { kind: 'partial' as const, reason } : open ? { kind: 'partial' as const, reason: 'projection-budget' } : { kind: 'walkFinished' as const };
     return token === null ? { kind: 'complete', observations, evidence } : { kind: 'page', observations, evidence, continuation: { v: 1, token } };
 }

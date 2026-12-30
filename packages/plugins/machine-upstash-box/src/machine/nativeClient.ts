@@ -64,7 +64,7 @@ export function createUpstashBoxNativeClient(request: typeof fetch, signal?: Abo
         labels: [MANAGED_LABEL], keep_alive: false }), operation);
       return { kind: 'bound', resource: { ...reference(resource(native, managedId)), origin: 'created' as const } };
     } catch (error) { return projectMachineProvisionerActionFailure(error, () => {
-      if (error instanceof NativeError && isMachineProvisionerCreateRefusal(error.status, [409])) return { kind: 'rejected', code: error.code === 'credential_unavailable' ? 'credential_unavailable' : 'provider_unavailable' };
+      if (error instanceof NativeError && isMachineProvisionerCreateRefusal(error.status, [409, 429])) return { kind: 'rejected', code: error.code === 'credential_unavailable' ? 'credential_unavailable' : 'provider_unavailable' };
       // Create can allocate before the response is lost. Reconcile only the captured name, never POST again.
       return pending(operation);
     }); }

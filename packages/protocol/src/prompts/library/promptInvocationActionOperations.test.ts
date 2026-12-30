@@ -22,7 +22,9 @@ describe('prompt invocation Action resolution', () => {
     const create = (token: string) => createPromptInvocationInLibrary({ port, request: { token, title: 'New',
       target: { kind: 'doc', artifactId: 'new', serverId: 'home' } }, invocationId: 'new', actionTokens: ['/next'] });
     expect(await create('EXISTING')).toEqual({ status: 'invalid', reason: 'duplicate' });
-    expect(await create('clear')).toEqual({ status: 'invalid', reason: 'reserved' });
+    for (const token of ['clear', '/Goal', '/happier-diagnose']) {
+      expect(await create(token)).toEqual({ status: 'invalid', reason: 'reserved' });
+    }
     expect(await create('Next')).toEqual({ status: 'invalid', reason: 'actionCollision' });
     expect(await create('new')).toEqual({ status: 'updated', invocationId: 'new', token: '/new', revision: 5 });
     expect(record.value).toMatchObject({ extension: 'kept', entries: [
@@ -45,7 +47,7 @@ describe('prompt invocation Action resolution', () => {
       revision: { headerVersion: 1, bodyVersion: 1 }, header: { v: 1, kind: 'prompt_doc.v2', title: 'Prompt' },
       body: JSON.stringify({ v: 1, markdown, createdAtMs: 1, updatedAtMs: 1 }) });
     const invocations = { v: 1, entries: ['alpha', 'bravo'].map(serverId => ({ id: serverId,
-      token: `/${serverId}`, title: serverId, target: { kind: 'doc', artifactId: 'same-id', serverId } })) };
+      token: serverId === 'bravo' ? '/happier-diagnose' : `/${serverId}`, title: serverId, target: { kind: 'doc', artifactId: 'same-id', serverId } })) };
     const store = { read: async () => document('Alpha current'), update: async () => {} };
     const readArtifact = async (ref: PromptDocArtifactRefV1) => ref.serverId === 'alpha'
       ? document('Alpha current') : ref.serverId === 'bravo' ? document('Bravo current') : null;
@@ -56,6 +58,19 @@ describe('prompt invocation Action resolution', () => {
     expect(await resolvePromptInvocationInLibrary({ invocations, store, request: { invocationId: 'bravo' }, sessionId: null }))
       .toEqual({ status: 'unavailable', invocationId: 'bravo' });
   });
+  it('keeps argument text literal when a shortcut mixes named and positional placeholders', async () => {
+    const invocationId = 'literal';
+    const invocations = { v: 1, entries: [{ id: invocationId, token: '/literal', title: 'Literal arguments', allowArgs: true,
+      target: { kind: 'doc', artifactId: 'doc' } }] };
+    const store = { read: async () => ({ id: 'doc', revision: { headerVersion: 1, bodyVersion: 1 },
+      header: { v: 1, kind: 'prompt_doc.v2', title: 'Prompt' },
+      body: JSON.stringify({ v: 1, markdown: 'All: $ARGUMENTS First: $1', createdAtMs: 1, updatedAtMs: 1 }) }),
+      update: async () => {} };
+    expect(await resolvePromptInvocationInLibrary({ invocations, store, sessionId: null,
+      request: { invocationId, argsText: '$$ $& $1' } }))
+      .toMatchObject({ status: 'resolved', text: 'All: $$ $& $1 First: $$' });
+  });
+
   it('enforces session-only admission before reading, then renders through the canonical document reader', async () => {
     const invocations = { v: 1, entries: [{ id: 'local', token: '/local', title: 'Local', availableIn: 'session_only', allowArgs: true, target: { kind: 'doc', artifactId: 'doc' } }] };
     const read = vi.fn(async () => ({ id: 'doc', revision: { headerVersion: 1, bodyVersion: 1 },

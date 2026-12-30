@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -178,13 +179,57 @@ describe('AppRailMachines', () => {
             expect.soft(label()).toContain(guard.id);
             expect.soft(machinesRailSeenState.read(railScopeKey())?.guardSeenAt).toBe(0);
             const button = screen.root.findByType(SidebarFooterPopoverButton);
-            await act(async () => button.props.onOpenIntent());
+            await act(async () => button.props.onOpenIntent!());
             expect(machinesRailSeenState.read(railScopeKey())!.guardSeenAt).toBeGreaterThan(at);
             expect(screen.findByTestId('app-rail-machines-badge')).toBeNull();
         } finally { storage.setState(previous); }
     });
 
-    it('forgets a seen look reason on closed recovery so the same reason badges on recurrence', async () => {
+    it.each(['web', 'ios'])('keeps the Guard dot on %s until the notice is on the page a press opens', async platform => {
+        const previous = storage.getState();
+        const previousPlatform = Platform.OS;
+        const at = Date.now() - 1000;
+        const guard = machine('guard-machine', { daemonState: { resources: { ...published('calm', []),
+            lastAutomaticAction: { kind: 'stopped_session', at, entryId: 'idle-session', undoable: true, facts: { rule: 'idle_sessions' } },
+        } } });
+        try {
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
+            await setHomeMachines([guard]);
+            const { AppRailMachines } = await import('./AppRailMachines');
+            const { AllMachinesIndex } = await import('@/components/machines/index/AllMachinesIndex');
+            const { MachinesDoorProvider } = await import('@/components/machines/page/machinesDoor');
+            const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+            const draw = (page: 'closed' | 'behind' | 'shown') => <>
+                <AppRailMachines destination={destination} />
+                {page === 'closed' ? null : <PluginSurfaceFocusEligibilityProvider active={page === 'shown'}>
+                    <MachinesDoorProvider door="rail"><AllMachinesIndex /></MachinesDoorProvider>
+                </PluginSurfaceFocusEligibilityProvider>}
+            </>;
+            const notice = `sidebar-machines-guard.${servedHome!.homes.rail!.id}.${guard.id}`;
+            const screen = await renderScreen(draw('closed'));
+            await screen.pressByTestIdAsync('app-rail-machines');
+            // Only the press depends on the platform; the harness saved the sign-in where the web reads it.
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: previousPlatform });
+            expect(screen.findByTestId('app-rail-machines-badge')).not.toBeNull();
+            // A page kept behind another one has shown nobody anything.
+            await screen.update(draw('behind'));
+            expect(screen.findByTestId('app-rail-machines-badge')).not.toBeNull();
+            await screen.update(draw('shown'));
+            expect(screen.findByTestId(notice)).not.toBeNull();
+            expect(screen.findByTestId(`${notice}.undo`)).not.toBeNull();
+            expect(screen.findByTestId('app-rail-machines-badge')).toBeNull();
+            expect(machinesRailSeenState.read(railScopeKey())!.guardSeenAt).toBe(at);
+            // Coming back to the page, it has been said.
+            await screen.update(draw('behind'));
+            await screen.update(draw('shown'));
+            expect(screen.findByTestId(notice)).toBeNull();
+        } finally {
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: previousPlatform });
+            storage.setState(previous);
+        }
+    });
+
+    it('keeps a seen look episode and badges when the Machine publishes a new episode', async () => {
         const previousState = storage.getState();
         const reason = { key: 'disk:data', kind: 'disk_nearly_full', level: 'look', metric: 'disk', since: 1,
             volumeId: 'data', volumeLabel: 'Data' };
@@ -192,21 +237,18 @@ describe('AppRailMachines', () => {
         try {
             await setHomeMachines([look]);
             const key = railScopeKey();
-            machinesRailSeenState.set(key, { look: { '["another-home","other"]': ['memory'] }, guardSeenAt: 0 });
             const { AppRailMachines } = await import('./AppRailMachines');
             const { SidebarFooterPopoverButton } = await import('../sidebarFooter/SidebarFooterPopoverButton');
             const screen = await renderScreen(<AppRailMachines destination={destination} />);
             expect(screen.findByTestId('app-rail-machines-badge')).not.toBeNull();
             await act(async () => screen.root.findByType(SidebarFooterPopoverButton).props.onOpenIntent?.());
             expect(screen.findByTestId('app-rail-machines-badge')).toBeNull();
-            const acknowledgedAt = machinesRailSeenState.read(key)!.guardSeenAt;
-            await act(async () => machinesRailSeenState.set(key, {
-                ...machinesRailSeenState.read(key)!,
-                look: { ...machinesRailSeenState.read(key)!.look, '["another-home","other"]': ['memory'] },
-            }));
+            const seen = machinesRailSeenState.read(key);
             await act(async () => setHomeMachines([machine('edge-1', { daemonState: { resources: published('calm', []) } as never })]));
-            expect(machinesRailSeenState.read(key)).toEqual({ look: { '["another-home","other"]': ['memory'] }, guardSeenAt: acknowledgedAt });
-            await act(async () => setHomeMachines([look]));
+            expect(screen.findByTestId('app-rail-machines-badge')).toBeNull();
+            expect(machinesRailSeenState.read(key)).toBe(seen);
+            const recurrence = machine('edge-1', { daemonState: { resources: published('look', [{ ...reason, since: 2 }]) } as never });
+            await act(async () => setHomeMachines([recurrence]));
             expect(screen.findByTestId('app-rail-machines-badge')).not.toBeNull();
             expect(screen.findByTestId('sidebar-machines-popover-content')).toBeNull();
         } finally {

@@ -15,8 +15,9 @@ import type { PluginSurfaceHostActionExecute } from '@/components/plugins/surfac
 import {
     PluginSurfacePaneLaunchScope,
     usePluginSurfaceDestinationNavigationBinding,
-    usePluginSurfacePaneLaunch,
+    useAppPluginSurfacePaneLaunchScope,
     usePluginSurfacePaneLaunchScope,
+    useRightSidebarTabPaneLaunch,
 } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -79,11 +80,6 @@ export type AppScopeRightSidebarProps = Readonly<{
 function isPluginTab(tab: RightSidebarTabDefinition): tab is RightSidebarPluginTabDefinition {
     return tab.owner === 'plugin';
 }
-
-const EMPTY_PLUGIN_DESTINATION: PluginUiDestinationReferenceV1 = Object.freeze({
-    pluginId: '',
-    localId: '',
-});
 
 const EMPTY_TAB_STATE: Readonly<Record<string, unknown>> = Object.freeze({});
 const EMPTY_DETAILS_TABS: readonly never[] = Object.freeze([]);
@@ -186,9 +182,8 @@ function useAppScopeRightSidebarModel(props: AppScopeRightSidebarProps) {
     const selectedTabId = selection.kind === 'available' ? selection.tab.id : null;
     const activeInstanceKey = rightState?.selectedDestination?.kind === 'plugin'
         ? rightState.selectedDestination.instanceKey : undefined;
-    const activePaneLaunch = usePluginSurfacePaneLaunch({
-        store, placement: activePlacement, targetKind: 'app', container: 'rightSidebarTab', accountLifetime,
-        destination: activePlacement?.binding.destination ?? EMPTY_PLUGIN_DESTINATION,
+    const activePaneLaunch = useRightSidebarTabPaneLaunch({
+        store, placement: activePlacement, targetKind: 'app', accountLifetime,
         ...(activeInstanceKey === undefined ? {} : { instanceKey: activeInstanceKey }),
     });
     const selectTab = useAppRightSidebarTabChooser(rawPane.selectRightDestination, rawPane.openRight, tabs);
@@ -244,8 +239,8 @@ function AppScopeRightSidebarContent(props: AppScopeRightSidebarProps): React.Re
     const activeInstanceKey = resolvedActiveTabId === model.selectedTabId ? model.activeInstanceKey : undefined;
     const activePaneLaunch = resolvedActiveTabId === model.selectedTabId ? model.activePaneLaunch : null;
     React.useEffect(() => {
-        const requested = props.requestedDestination;
-        if (!requested || !projection) return;
+        const requested = pendingRequestedDestination;
+        if (!requested) return;
         const exactTab = tabs.find((candidate) => (
             candidate.owner === 'plugin'
             && candidate.placement.binding.destination.pluginId === requested.pluginId
@@ -263,7 +258,7 @@ function AppScopeRightSidebarContent(props: AppScopeRightSidebarProps): React.Re
             return;
         }
         pane.selectRightDestination({ kind: 'plugin', destination: requested });
-    }, [pane, projection, props.requestedDestination, requestedDestinationKey, scopeState?.right.selectedDestination, tabs]);
+    }, [pane, pendingRequestedDestination, requestedDestinationKey, scopeState?.right.selectedDestination, tabs]);
     // The app shell owns every app-target navigation registration, including
     // this container's, so a plugin's first `openSurface` can reach the sidebar
     // before its route is entered. This leaf is presentation-only.
@@ -372,7 +367,7 @@ function useAppRightSidebarTabChooser(
     openRight: AppPaneScopeApi['openRight'],
     tabs: readonly RightSidebarTabDefinition[],
 ): (tabId: string) => void {
-    const paneLaunchStore = usePluginSurfacePaneLaunchScope()?.store;
+    const paneLaunchStore = useAppPluginSurfacePaneLaunchScope()?.store;
     return React.useCallback((tabId: string) => {
         const tab = tabs.find((candidate) => candidate.id === tabId) ?? null;
         if (!tab || tab.disabledReason) {

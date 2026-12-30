@@ -1,5 +1,6 @@
 import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import * as React from 'react';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import type { AppShellPluginUiProjectionValue } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import {
@@ -22,7 +23,7 @@ const selectInstalledPackagesById = (value: AppShellPluginUiProjectionValue) =>
  * The sounds the pickers offer beyond Happier's own: the committed plugin contributions and the ones
  * people added on this device. `reloadPersonal` re-reads the device store after an add.
  */
-export function useNotificationSoundSources(): NotificationSoundSources &
+export function useNotificationSoundSources(accountScope: ServerAccountScope | null): NotificationSoundSources &
   Readonly<{ reloadPersonal: () => Promise<void> }> {
   const soundsById = useAppShellPluginUiProjection(selectSoundsById);
   const packagesById = useAppShellPluginUiProjection(
@@ -42,13 +43,12 @@ export function useNotificationSoundSources(): NotificationSoundSources &
 
   const [personal, setPersonal] =
     React.useState<readonly NotificationSoundInfo[]>(NO_PERSONAL_SOUNDS);
+  const { serverId, accountId } = accountScope ?? {};
   const reloadPersonal = React.useCallback(async () => {
-    // The device store also caches downloaded plugin sounds; only people's own are listed as theirs.
-    const next = (
-      await notificationSoundLibrary.list().catch(() => NO_PERSONAL_SOUNDS)
-    ).filter((sound) => sound.kind === 'user');
+    if (!serverId || !accountId) return;
+    const next = await notificationSoundLibrary.list({ serverId, accountId }).catch(() => NO_PERSONAL_SOUNDS);
     setPersonal(next.length === 0 ? NO_PERSONAL_SOUNDS : next);
-  }, []);
+  }, [serverId, accountId]);
   React.useEffect(() => {
     void reloadPersonal();
   }, [reloadPersonal]);

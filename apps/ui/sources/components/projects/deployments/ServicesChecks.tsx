@@ -89,22 +89,21 @@ export function ServicesWatchedView(
     >
       {(state) => {
         const family = state.families.find((candidate) => candidate.kind === 'watchedService');
-        return state.rows.length === 0 ? (
-          (servicesFamilyCoverage(family, false, 'services.watched') ?? (
-            <EmptyState
-              testID="services.watched.empty"
-              layout="page"
-              scene="nothingListening"
-              title={t('projects.deployments.services.noWatched')}
-              subtitle={t('projects.deployments.services.noWatchedBody')}
-            />
-          ))
-        ) : (
+        const listed = state.rows.length > 0;
+        return (
           <>
-            {servicesFamilyCoverage(family, true, 'services.watched')}
+            {servicesFamilyCoverage(family, listed, 'services.watched') ?? (listed ? null : (
+              <EmptyState
+                testID="services.watched.empty"
+                layout="page"
+                scene="nothingListening"
+                title={t('projects.deployments.services.noWatched')}
+                subtitle={t('projects.deployments.services.noWatchedBody')}
+              />
+            ))}
             <WatchedList state={state} serverId={props.scope?.serverId ?? null} scope={props.scope} presented={props.presented}
-              onCount={props.onCount} />
-            <ServicesPaging testID="services.watched.paging" more={servicesFamilyMore(family)} />
+              onCount={props.onCount} settled={family?.result.coverage !== 'loading'} />
+            {listed ? <ServicesPaging testID="services.watched.paging" more={servicesFamilyMore(family)} /> : null}
           </>
         );
       }}
@@ -123,6 +122,7 @@ function WatchedList(props: Readonly<{
   scope: ServerAccountScope | null;
   presented: boolean;
   onCount: (count: ServicesViewCount) => void;
+  settled: boolean;
 }>) {
   const { theme } = useUnistyles();
   const router = useRouter();
@@ -190,12 +190,14 @@ function WatchedList(props: Readonly<{
     testID: (item) => `services.watched.row.${item.key}`,
     columnTitles: { title: t('machineServices.columns.service') },
   }), [names, theme.colors.text.secondary]);
-  const count = React.useMemo(() => [t('projects.deployments.services.countWatched',
-    { services: items.length, machines: machineIds.length })], [items.length, machineIds.length]);
+  const count = items.length > 0
+    ? [t('projects.deployments.services.countWatched', { services: items.length, machines: machineIds.length })]
+    : props.settled ? [] : null;
   // The Watched tab's needs-you count: services whose own state needs the person (the Machine list's rule).
   const watchedNeedYou = items.filter((item) => item.service && machineServiceExpectedStop(item.service) === null
     && machineServiceStateSpeaks(item.service.state)).length;
   useReportViewCount('watched', count, props.onCount, watchedNeedYou);
+  if (items.length === 0) return null;
   return (
     <>
       {props.serverId ? machineIds.map((machineId) => (

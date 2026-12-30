@@ -302,7 +302,8 @@ it('shows registry source, pinned version and checksum and offers checking then 
     }} />));
     await screen.pressByTestIdAsync('agent-source:update');
     expect(update).toHaveBeenCalledWith('2.0');
-    expect(screen.findByTestId('agent-source:checkNow')).toBeNull();
+    await screen.pressByTestIdAsync('agent-source:checkNow');
+    expect(checkNow).toHaveBeenCalledTimes(2);
 });
 
 it('says what the check on the page found, and calls a version the latest only when the check said so', async () => {

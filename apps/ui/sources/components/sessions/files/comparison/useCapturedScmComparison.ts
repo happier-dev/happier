@@ -6,11 +6,10 @@ import { isMetadataOccurrence } from '@happier-dev/protocol/scm/comparisonOccurr
 import { projectScmViewedFiles } from '@happier-dev/protocol/scm/reviewedMarks';
 import { createRpcCallError, RpcError } from '@happier-dev/protocol/rpcErrors';
 import type { SessionScmReviewComparison } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
-import type { ScmDiffSummaryHost } from '@/sync/ops/scmDiffSummary/results';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { scmComparisonSourceOf, scmReviewComparisonMatchesSource } from '@/sync/domains/scm/diffSummary/selection';
 import { captureScmComparisonForSession, readCapturedScmFileForSession, getScmDiffSummaryState,
-    subscribeScmDiffSummaryHostState, retainCapturedScmRead } from '@/sync/ops/scmDiffSummary/generate';
+    subscribeScmDiffSummaryHostState, retainCapturedScmRead, capturedScmWorkspaceKey, type ScmComparisonReadHost } from '@/sync/ops/scmDiffSummary/generate';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import type { CapturedScmRead } from '@/sync/domains/scm/diffSummary/state';
 import type { ScmFileViewedProgress } from '@/sync/domains/scm/fileViewed';
@@ -57,7 +56,7 @@ function readCapturedComparisonError(error: unknown): NonNullable<CapturedScmRea
 
 /** Active Files reads evidence from the machine owner; a pinned identity is never recaptured. */
 export function useCapturedScmComparison(params: Readonly<{
-    host: ScmDiffSummaryHost;
+    host: ScmComparisonReadHost;
     comparisonSessionId?: string;
     machine: Readonly<{ machineId: string; basePath: string }> | null;
     identity: Readonly<{ machineId: string | null; basePath: string | null }>;
@@ -65,6 +64,7 @@ export function useCapturedScmComparison(params: Readonly<{
     comparison: SessionScmReviewComparison;
     active?: boolean;
     knownComparison?: ScmComparison | null;
+    knownComparisonCwd?: string | null;
     /** Absolute Machine path, so nested Session roots select the same captured file. */
     filePath?: string;
     /** Measured presented viewport demand. Null waits for the first layout. */
@@ -81,7 +81,7 @@ export function useCapturedScmComparison(params: Readonly<{
     const sourceAvailable = Boolean(sessionId) || (params.comparison.kind !== 'session' && params.comparison.kind !== 'turnCheckpoint');
     const { comparisonId, ...unpinnedComparison } = params.comparison;
     const known = params.knownComparison && (!comparisonId || params.knownComparison.id === comparisonId)
-        && params.knownComparison.repository.rootPath === basePath
+        && (params.knownComparisonCwd ?? params.knownComparison.repository.rootPath) === basePath
         && scmReviewComparisonMatchesSource(params.comparison, params.knownComparison.source, params.knownComparison) ? params.knownComparison : null;
     const knownFileByPath = useCapturedFileByPath(params.filePath ? known : null);
     const knownPath = known && params.filePath ? resolvePathRelativeToRoot({ path: params.filePath,
@@ -92,12 +92,13 @@ export function useCapturedScmComparison(params: Readonly<{
     const readyKnown = knownFileNeedsHydration ? null : known;
     const pinnedComparisonId = comparisonId ?? known?.id;
     const selectorKey = scmComparisonKey(pinnedComparisonId ? { ...params.comparison, comparisonId: pinnedComparisonId } : params.comparison);
-    const selectedKey = JSON.stringify([scope?.serverId, scope?.accountId, sessionId, identity.machineId, basePath, selectorKey, params.filePath]);
+    const workspaceKey = capturedScmWorkspaceKey(params.host);
+    const selectedKey = JSON.stringify([scope?.serverId, scope?.accountId, sessionId, identity.machineId, basePath, selectorKey, params.filePath, workspaceKey]);
     const requestLifetime = React.useRef<AbortController | null>(null);
     // Navigation pins the identity returned by this capture before changing views.
     // That exact evidence is already loaded for this Account, host and source.
     const unpinnedKey = JSON.stringify([scope?.serverId, scope?.accountId, sessionId, identity.machineId, basePath,
-        scmComparisonKey(unpinnedComparison), params.filePath]);
+        scmComparisonKey(unpinnedComparison), params.filePath, workspaceKey]);
     const getSnapshot = React.useCallback(() => {
         const reads = getScmDiffSummaryState().capturedReadsByKey;
         const unpinned = reads?.[unpinnedKey]?.value;
@@ -116,7 +117,7 @@ export function useCapturedScmComparison(params: Readonly<{
         if (binding) retainCapturedScmRead(binding, { ...params.host, cwd: basePath ?? '' }, key,
             previous => typeof update === 'function' ? update(previous) : update);
     }, [binding, key, sessionId, params.host.machineId, basePath]);
-    const [retryToken, retry] = React.useReducer((value: number) => value + 1, 0);
+    const [retryToken, retryFirstPage] = React.useReducer((value: number) => value + 1, 0);
     const indexPageSize = params.filePath ? 1 : params.indexPageSize;
     const pageSizeRef = React.useRef(indexPageSize);
     pageSizeRef.current = indexPageSize;
@@ -197,13 +198,14 @@ export function useCapturedScmComparison(params: Readonly<{
         const current = () => !abort.signal.aborted && binding.isCurrent();
         const previous = visible.comparison;
         const cursor = visible.page.nextCursor;
+        const limit = visible.error?.failedPageLimit ?? pageSizeRef.current!;
         setState(state => state?.key === key ? { ...state, loading: true, error: null } : state);
         try {
             const result = await captureScmComparisonForSession({ ...params.host, serverId: scope.serverId, scope,
                 comparisonSessionId: params.comparisonSessionId,
                 signal: abort.signal, shouldContinue: current,
                 input: { cwd: previous.repository.rootPath, source: previous.source, comparisonId: previous.id,
-                    projection: { kind: 'index', cursor, limit: pageSizeRef.current! } } });
+                    projection: { kind: 'index', cursor, limit } } });
             if (!current()) return;
             if (!result.success) {
                 const refusal = readUiScmActionFailure(result);
@@ -215,9 +217,14 @@ export function useCapturedScmComparison(params: Readonly<{
                     files: [...previous.inventory.files, ...result.comparison.inventory.files] } } } : state);
         } catch (error) {
             if (current()) setState(state => state?.key === key ? { ...state, loading: false,
-                error: readCapturedComparisonError(error) } : state);
+                error: { ...readCapturedComparisonError(error), failedPageLimit: limit } } : state);
         }
     }, [scope, binding, visible, key, params.host, params.comparisonSessionId, params.active, demandReady]);
+    const failedPageLimit = visible?.error?.failedPageLimit;
+    const retry = React.useCallback(() => {
+        if (failedPageLimit !== undefined) void loadMore();
+        else retryFirstPage();
+    }, [failedPageLimit, loadMore]);
     return { comparison: scope && sourceAvailable ? knownOnly ?? visible?.comparison ?? null : null,
         page: knownOnly ? null : visible?.page ?? null, loadMore,
         error: !sourceAvailable ? t('scmComparison.unsupportedReason') : knownOnly ? null : visible?.error?.message ?? null,

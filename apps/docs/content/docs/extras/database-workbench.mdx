@@ -28,6 +28,8 @@ operations. Check the operations shown for your selected database and login.
   Workbench asks for a read login, an Environment manager can set it up where
   supported. See [deployment database setup](/extras/deploy-an-app#4-add-postgresql-and-configure-backups)
   and [Railway connection requirements](/extras/deploy-an-app#link-a-railway-managed-database).
+  When PostgreSQL setup skips a schema because the setup login cannot pass on all
+  its read privileges, Workbench names that schema after setup.
 
 Open a `.sqlite`, `.db`, or `.sqlite3` file from a worktree’s **Files** list
 to browse its tables and run read-only SQL in Database Workbench. You can
@@ -62,8 +64,8 @@ Workbench uses the MySQL connection type and detects MariaDB when it connects.
 
 ### Read from ClickHouse
 
-In 0.3 development, enable the optional ClickHouse engine plugin on the Machine
-that will run the query. Enter a read login using
+In 0.3 development, the ClickHouse engine is included and enabled by default.
+You can turn it off in **Settings → Plugins**. Enter a read login using
 `clickhouse://USERNAME:PASSWORD@HOST:PORT/DATABASE`. Workbench uses HTTPS with
 port 8443 by default. For a server using plain HTTP, add `?transport=http`
 and use its HTTP port, which defaults to 8123.
@@ -74,8 +76,8 @@ connection.
 
 ### Run a BigQuery read
 
-In 0.3 development, enable the optional BigQuery engine plugin on the Machine
-that will run the query. Use a confidential connection address in the form
+In 0.3 development, the BigQuery engine is included and enabled by default.
+You can turn it off in **Settings → Plugins**. Use a confidential connection address in the form
 `bigquery://ACCESS_TOKEN@PROJECT_ID?location=LOCATION`. Run GoogleSQL reads in
 **Console**. Use **Estimate** to preview query cost. Google can return an
 upper-bound estimate for clustered tables. A successful run shows billed bytes
@@ -99,7 +101,8 @@ For a Data View series, use GoogleSQL positional `?` parameters with saved
 
 In 0.3 development, enable the optional DuckDB engine plugin on the Machine
 that holds the file. Enter an absolute file address such as `duckdb:///data/report.duckdb`
-or `duckdb:///C:/data/report.duckdb` on Windows. Run and page read-only queries in **Console**.
+or `duckdb:///C:/data/report.duckdb` on Windows. Browse schemas and tables, open a table
+to inspect its columns and rows, or run read-only queries in **Console**.
 
 ### Connect once
 
@@ -118,6 +121,7 @@ what the Team gets:
 
 - **A read-only login**: the database creates a new login that can only read,
   also from tables your login creates later. Your own login stays private.
+  For PostgreSQL, Workbench names any schemas the new login skips.
 - **My own login**: the Team can only look in Workbench, but it holds your login
   and can do everything that login can do in the database outside Workbench.
   The Team keeps this login after you stop sharing. To end that, change its
@@ -138,22 +142,29 @@ it in Saved Secrets.
 
 Saved query revisions can be shared for viewing. An agent can request approval
 to share a revision you own.
+Open **More → Stop sharing with all Teams** on a saved query you own to withdraw
+Team access to every revision of that query.
 The owner and people with edit access to the saved query can deprecate a revision.
 To verify a revision, they also need editor access to its database. Saving edits to
-SQL or parameters creates a new Draft revision. Each saved revision keeps its own
-Draft, Verified, or Deprecated status. Database access still controls who can
-run it.
+SQL or parameters creates a new Draft revision. Renaming a query updates the
+selected revision and preserves its status. The **Saved queries** list shows
+each query at its latest revision, with its Draft, Verified, or Deprecated status.
+Beside a newer draft it also shows the latest Verified revision.
+Database access still controls who can run it.
 
 To remove a query of yours, choose **Delete query** in its **More** menu. All its
 revisions go, people you shared it with lose it, and Data Views that use it stop
 working. The SQL stays in the Console until you clear it.
 
 To change the defaults for a query you own, open it in the Console and choose
-**More → Edit parameter defaults**. The saved defaults apply when a run leaves
-those parameters unset.
+**More → Edit parameter defaults**. If a newer revision exists, the Console opens
+it first. If that revision has parameters, choose **Edit parameter defaults** again.
+The saved defaults apply when a run leaves those parameters unset. To let a chart fill in its period, name two **integer**
+parameters `from` and `to` there and give each a value; they receive Unix time in
+milliseconds.
 
-Open the saved query’s **More** menu and choose **Create Data View**. To chart
-the results, choose **Chart**, then **Read columns**. Select a date or timestamp
+Open the revision you want to use, then choose **More → Create Data View**.
+To chart the results, choose **Chart**, then **Read columns**. Select a date or timestamp
 (or text such as `2026-12-27`) as the **Period column**, a numeric **Measure column**, and a **Granularity**.
 Choose **Preview**, then **Save Data View**. The new Data View opens; add it to a
 Board to keep it in sight. The chart
@@ -162,8 +173,10 @@ run the saved query and use its connection.
 
 To change a saved chart, choose **Open Data View** on its Board widget. If you
 own the Data View or have edit access, select **Edit chart**, then **Read columns**.
-Adjust the mapping, choose **Preview**, then **Save changes**. The View keeps its
-saved query revision and parameter values.
+The editor uses the newest Verified revision you can access if it’s newer than
+the chart’s current revision. Adjust the mapping, choose **Preview**, then
+**Save changes** to apply that revision to this View. People who use the View
+still need access to the saved query revision it now uses.
 
 ## Read data and stage edits
 
@@ -246,11 +259,13 @@ approval policy. A deployed database also needs a working write login for edits.
 ## Investigate queries
 
 In **Insights**, use **Statements** and **Activity** where the selected target
-and login expose them. **Findings** lists
-only what is worth changing, each with its reason and a next step: repeated
-statements that take 100 ms or more on average, tables vacuum is behind on, large
-tables most scans read whole, indexes no read has used, and connections waiting for
-another one.
+and login expose them. **Findings** explains why each item is listed. For statements
+that account for a large share of the listed time, it shows the call count, total
+time, and share. For repeated statements that take 100 ms or more on average, it
+shows the average. Open a finding to see the same explanation with its details.
+Findings also shows tables vacuum is behind on, large tables most scans read whole,
+ordinary indexes with no recorded scans, and connections waiting for another one.
+Unique, primary, and constraint-backed indexes are excluded from unused-index advice.
 Use **Ask for investigation** to open an editable Session draft with the
 selected finding and its available baseline. For a statement, the brief keeps
 the numbers you were viewing alongside the latest available detail. The draft
@@ -261,6 +276,10 @@ On PostgreSQL, **Statements** can show the rows your login can read. **Last look
 needs full statement statistics visibility to compare observations. If the
 comparison reports restricted visibility, ask your database administrator about
 a login with `pg_read_all_stats`.
+
+When you open a statement from **Statements** or **Findings** in the Console,
+replace any masked values shown as `?` before choosing **Explain**. Leave SQL
+operators intact.
 
 For PostgreSQL on your own server with Compose stored in Happier, a manager of
 the database Machine can choose **Enable statistics** in **Insights** even

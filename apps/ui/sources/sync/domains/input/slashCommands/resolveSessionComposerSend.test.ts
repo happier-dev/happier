@@ -49,6 +49,15 @@ describe('resolveSessionComposerSend', () => {
         });
     });
 
+    it.each(['\n', '\t'])('routes a side question separated by %j away from the main conversation', (separator) => {
+        const input = `/btw${separator}What is still running?`;
+        const resolve = (text: string) => resolveSessionComposerSend({ input: text, executionRunsEnabled: true });
+        const question = resolve(input);
+        expect(question).toMatchObject({ kind: 'action', rest: 'What is still running?' });
+        expect(sendsSessionComposerMessage(question)).toBe(false);
+        expect(resolve(`/${input}`)).toEqual({ kind: 'send', text: input });
+    });
+
     it('treats // as an escape hatch that sends a slash command through unchanged', () => {
         expect(resolveSessionComposerSend({ input: '//h.review do it', executionRunsEnabled: true })).toEqual({
             kind: 'send',
@@ -77,6 +86,15 @@ describe('resolveSessionComposerSend', () => {
             kind: 'goal',
             command: 'complete',
         });
+    });
+
+    it('keeps an addressed /goal set out of the conversation when Goal controls are unavailable', () => {
+        expect(resolveSessionComposerSend({
+            input: '/goal set Verify the checkout',
+            sessionId: 'session',
+            executionRunsEnabled: true,
+            goalControlsAvailable: false,
+        })).toEqual({ kind: 'goal', command: 'set', objective: 'Verify the checkout' });
     });
 
     it('passes /goal through to the Agent when local goal controls are unavailable', () => {

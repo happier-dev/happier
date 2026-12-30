@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useSetting } from '@/sync/domains/state/storage';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
@@ -12,13 +13,13 @@ import {
     type VoiceAttemptIdleTarget,
 } from '@/components/voice/attempt/useVoiceAttemptControl';
 
-import { createVoiceSurfaceActionHandlers } from './createVoiceSurfaceActionHandlers';
+import { openVoiceSurfaceSession } from './createVoiceSurfaceActionHandlers';
 import { useVoiceSurfaceSessionFacts } from './useVoiceSurfaceStoreState';
-import { useVoiceSurfaceTargetState } from './useVoiceSurfaceTargetState';
+import { useVoiceSurfaceTargetLabel, useVoiceSurfaceTargetState } from './useVoiceSurfaceTargetState';
 import type { VoiceSurfaceTranscriptEntry } from './mergeVoiceSurfaceTranscriptEntries';
 import type { VoiceSurfaceProps } from './voiceSurfaceTypes';
 import { resolveVoicePresentedProviderId } from '@/voice/settings/resolveVoiceProviderId';
-import { getVoiceSessionAttemptId } from '@/voice/session/voiceSessionStore';
+import { getLocalVoiceVisualSessionAddress, getVoiceSessionAttemptId } from '@/voice/session/voiceSessionStore';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import {
     areVoiceTurnsShown,
@@ -126,6 +127,8 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
     const { expanded } = useVoiceActivityFeedExpansion();
     const attemptId = getVoiceSessionAttemptId();
     const activityFeedEnabled = areVoiceTurnsShown(canonicalVoice, attemptId);
+    const layoutPresented = useLayoutPresentationActive();
+    const transcriptEnabled = activityFeedEnabled && expanded && props.isPresented !== false;
     const {
         currentSessionHidden,
         controlledSessionId,
@@ -137,18 +140,15 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
         activeControlSessionId: snap.sessionId ?? null,
         providerId,
         surfaceSessionId: props.sessionAddress?.sessionId ?? props.sessionId ?? null,
-        transcriptEnabled: activityFeedEnabled && expanded,
+        transcriptEnabled,
+        directTranscriptAddress: transcriptEnabled && layoutPresented ? getLocalVoiceVisualSessionAddress() : null,
         voiceSettings: voice,
         voicePrivacy,
     });
     const {
-        bargeInEnabled,
         bindingScope,
-        cancelResponseSupported,
         daemonLocalVoiceUnavailable,
         startSessionAddress,
-        startSessionId,
-        targetLabel,
     } = useVoiceSurfaceTargetState({
         providerId,
         sessionAddress: props.sessionAddress,
@@ -164,6 +164,9 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
         [bindingScope, startSessionAddress],
     );
     const baseAttemptControl = useVoiceAttemptControl(idleTarget);
+    const targetLabel = useVoiceSurfaceTargetLabel(
+        baseAttemptControl.live ? baseAttemptControl.targetSessionAddress ?? null : startSessionAddress,
+    );
     const providerLabel = baseAttemptControl.serviceTitle ?? null;
     const autoExpand = canonicalVoice.ui.activityFeedAutoExpandOnStart || readVoiceSpokenReplies(canonicalVoice) === 'off';
     React.useEffect(() => {
@@ -177,8 +180,6 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
         fireAndForget(executePresentationAction('ui.voice_global.transcript.set_visible', { visible: !expanded }),
             { tag: 'VoiceSurface.transcript' });
     }, [expanded]);
-
-    const isConnected = snap.status === 'connected';
 
     const showSurface =
         providerId !== 'off'
@@ -195,13 +196,12 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
         }
         previousSurfaceStateRef.current = surfaceState;
     }, [surfaceState]);
-    const isSpeaking = surfaceState === 'speaking';
     const controlsLoading = snap.status === 'connecting' && !canStop;
     const controlsDisabled = !canStop && !canStart;
     const errorSubtitle = baseAttemptControl.failureMessage ?? null;
     // Target/error channel only. Agent-authored `display_status` text now travels on
     // `delegatedWork` so it stops competing with the target label in one flattened string.
-    const subtitle = errorSubtitle
+    const subtitle = baseAttemptControl.runningElsewhere ? baseAttemptControl.captionLabel : errorSubtitle
         ?? (
             controlsDisabled
                 ? (
@@ -240,30 +240,6 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
         ),
         [delegatedServerId, delegatedSessionId, delegatedStatusText, delegatedThinking],
     );
-    const canBargeIn =
-        bargeInEnabled
-        && isSpeaking
-        && !isMuted
-        && typeof snap.sessionId === 'string'
-        && snap.sessionId.trim().length > 0;
-    const canCancelTurn =
-        isConnected
-        && cancelResponseSupported
-        && typeof snap.sessionId === 'string'
-        && snap.sessionId.trim().length > 0
-        && (snap.mode === 'thinking' || snap.mode === 'speaking');
-    const controlAttemptId = getVoiceSessionAttemptId();
-    const handlers = React.useMemo(
-        () => createVoiceSurfaceActionHandlers({
-            snapSessionId: snap.sessionId ?? null,
-            expectedAttempt: controlAttemptId,
-        }),
-        [
-            snap.sessionId,
-            controlAttemptId,
-        ],
-    );
-
     /*
      * One recovery owner, three surfaces. The exact Connected Account, Agent runtime and
      * native-settings routes are derived inside the placement-neutral attempt projection, so
@@ -271,12 +247,11 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
      */
     const attemptControl = baseAttemptControl;
 
-
     const model = React.useMemo<VoiceSurfaceViewModel>(() => ({
         attemptControl,
         activityFeedEnabled,
-        canBargeIn,
-        canCancelTurn,
+        canBargeIn: baseAttemptControl.canBargeIn,
+        canCancelTurn: baseAttemptControl.canCancelTurn,
         canOpenConversation: baseAttemptControl.canOpenConversation,
         controlsDisabled,
         controlsLoading,
@@ -296,18 +271,16 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
         transcriptEntries,
         variant: props.variant,
         visibleTranscriptEntries,
-        onBargeIn: handlers.onBargeIn,
-        onCancelTurn: handlers.onCancelTurn,
+        onBargeIn: baseAttemptControl.onBargeIn,
+        onCancelTurn: baseAttemptControl.onCancelTurn,
         onOpenConversation: baseAttemptControl.onOpenConversation,
-        onOpenDelegatedSession: handlers.onOpenSession,
+        onOpenDelegatedSession: openVoiceSurfaceSession,
         onToggleExpanded,
         hostedLeaseWarningMinutes: snap.hostedLeaseWarningMinutes,
     }), [
         snap.hostedLeaseWarningMinutes,
         attemptControl,
         activityFeedEnabled,
-        canBargeIn,
-        canCancelTurn,
         snap.status,
         snap.mode,
         providerId,
@@ -325,7 +298,6 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
         props.variant,
         props.sessionId,
         visibleTranscriptEntries,
-        handlers,
         onToggleExpanded,
     ]);
 

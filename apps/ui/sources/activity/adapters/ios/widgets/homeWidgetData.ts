@@ -76,7 +76,7 @@ export type HomeWidgetTemplateData =
     | Readonly<{ template: 'status'; status: RowState; detail: string; since: number;
         history?: readonly Readonly<{ t: number; state: 'ok' | 'failed' | 'running' | 'none' }>[] }>
     | Readonly<{ template: 'list'; count: Readonly<{ exact: number }> | Readonly<{ atLeast: number; coverage: string }>;
-        rows: readonly ListRow[] }>;
+        reachable?: number; rows: readonly ListRow[] }>;
 
 /** Facts from admitted app readers, with the source's preview ceiling already applied. */
 export type HomeWidgetSubject = Readonly<{
@@ -165,6 +165,7 @@ function projectTemplate(data: HomeWidgetTemplateData, showTitles: boolean, show
             return {
                 template, count: 'exact' in data.count ? { exact: numberOrZero(data.count.exact) }
                     : { atLeast: numberOrZero(data.count.atLeast), coverage: clip(data.count.coverage, 40) },
+                ...(data.reachable === undefined ? {} : { reachable: numberOrZero(data.reachable) }),
                 rows: data.rows.slice(0, homeWidgetListRowLimit).map(({ state, title, whisper, since, needsYou, share }) => ({
                     state, title: showTitles ? clip(title, 40) : '',
                     whisper: showPreview && whisper !== undefined ? clip(whisper, 40) : undefined,

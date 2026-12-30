@@ -3,7 +3,7 @@ import type { ExecutionRunStopResponse } from '@happier-dev/protocol/execution/r
 import type { ExecutionRunState } from './executionRunTypes';
 import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import type { FinishExecutionRun } from './executionRunFinishRun';
-import { isExecutionRunControllerCurrent, releaseExecutionRunSessionInput, requestExecutionRunOwnedProcessStop, settleExecutionRunController } from './settleExecutionRunController';
+import { cancelExecutionRunController, isExecutionRunControllerCurrent, releaseExecutionRunSessionInput, requestExecutionRunOwnedProcessStop, settleExecutionRunController } from './settleExecutionRunController';
 import { projectInterruptedExecutionRun } from './retainedState';
 import { logger } from '@/ui/logger';
 import { readUnfinishedExecutionRunTurnResult } from './turnResult';
@@ -35,20 +35,23 @@ async function verifyStoppedRunProcesses(result: ExecutionRunStopResult, attempt
 }
 
 /**
- * Lets a finished turn publish its answer before its Run ends. The answer waits for Home to confirm
- * the turn's message; without that confirmation there is no answer to join, and Home may never reply.
- * Being stored on this computer is enough here: the outbox sends the answer to Home later.
+ * Lets a finished turn publish its answer before its Run ends. A one-task Run ends
+ * its wait for Home when it stops, so its queued output can use local acceptance.
+ * The outbox sends the answer to Home later.
  */
 export async function joinFinishedTurnPublication(controller: ExecutionRunBackendController): Promise<void> {
   endExecutionRunHomeDeliveryWait(controller);
-  // The race reads whether the confirmation is already there; it does not wait for it.
-  if (await Promise.race([controller.pendingInputAcceptance, 'unknown']) === 'unknown') return;
+  // The bounded input owner settles its anchors at Stop. Other Runs only join when
+  // their confirmation has already arrived.
+  if (!controller.boundedInput?.attachment?.endHomeAdmissionWait
+    && await Promise.race([controller.pendingInputAcceptance, 'unknown']) === 'unknown') return;
   await readExecutionRunControllerHostBarrier(controller);
 }
 
 export async function stopExecutionRun(args: Readonly<{
   runId: string;
   intent?: 'explicit_stop' | 'dispose';
+  reportStopRun?: ExecutionRunState;
   runs: Map<string, ExecutionRunState>;
   controllers: Map<string, ExecutionRunController>;
   terminalMarkerWritePromises?: ReadonlyMap<string, Promise<void>>;
@@ -64,24 +67,29 @@ export async function stopExecutionRun(args: Readonly<{
     : undefined;
   if (ctrl?.kind === 'backend') {
     endExecutionRunHomeDeliveryWait(ctrl);
-    if (ctrl.finishedAnswer) {
-      // The Agent is done: the Run ends with its answer, not as cancelled.
-      ctrl.heldChildJobs?.close();
-      await ctrl.finishedAnswer.settled.promise;
-    }
+    ctrl.boundedInput?.attachment?.endHomeAdmissionWait?.();
   }
   const waitingForHost = args.runs.get(args.runId)?.status === 'running'
     && ctrl?.kind === 'backend' && ctrl.hostWorkPending && !ctrl.turnInFlight && ctrl.lastInputTurn !== undefined;
-  if (waitingForHost) {
+  if (waitingForHost && !ctrl.finishedAnswer) {
     // Publication of an ended turn, its answer or the reason it failed, still owns the transcript until its host barrier drains.
     await joinFinishedTurnPublication(ctrl).catch(() => undefined);
+  }
+  if (ctrl?.kind === 'backend' && ctrl.finishedAnswer) {
+    ctrl.heldChildJobs?.close();
+    await ctrl.finishedAnswer.settled.promise;
   }
   // Finalization can start while the completed input's host work drains.
   const finalization = args.terminalMarkerWritePromises?.get(args.runId);
   if (finalization) await finalization;
   const run = args.runs.get(args.runId);
   if (!run) return readStoppedRunResult(run);
-  if (run.status !== 'running' || ((waitingForHost || finalization) && ctrl
+  // A bounded provider can retire after yielding its unwritten report to Stop.
+  // Stop still owns that Run if its terminal occurrence is unchanged and no controller took over.
+  const retiredReportController = args.reportStopRun !== undefined
+    && run.terminalOccurrenceId === args.reportStopRun.terminalOccurrenceId
+    && !args.controllers.has(args.runId);
+  if (run.status !== 'running' || ((waitingForHost || finalization) && ctrl && !retiredReportController
     && !isExecutionRunControllerCurrent({ runId: args.runId, controller: ctrl, controllers: args.controllers }))) {
     return await verifyStoppedRunProcesses(readStoppedRunResult(run, 'already_finished'),
       args.controllers.get(args.runId) === ctrl ? stopOwnedProcesses(ctrl) : undefined);
@@ -100,7 +108,7 @@ export async function stopExecutionRun(args: Readonly<{
       // The canonical reader is a pure projection over this same controller map.
       reader: createExecutionRunOccurrenceWitnessRegistry(args.controllers).reader,
     })?.occurrenceId;
-    ctrl.cancelled = true;
+    cancelExecutionRunController(ctrl);
     if (ctrl.kind === 'backend') ctrl.heldChildJobs?.close();
     if (ctrl.kind === 'backend' && stoppingTurn) {
       ctrl.lastInputTurn = { ...stoppingTurn, state: turnState, ...(interrupted ? { error: interrupted.error } : {}) };
@@ -165,6 +173,12 @@ export async function stopExecutionRun(args: Readonly<{
       if (pendingWorkflowFacts) await pendingWorkflowFacts.catch(() => undefined);
       if (stoppingTurn && ctrl.lastInputTurn?.turnId === stoppingTurn.turnId) {
         ctrl.lastInputTurn = { ...ctrl.lastInputTurn, ...readUnfinishedExecutionRunTurnResult(report?.output.read() ?? ctrl.buffer) };
+        const stopped = args.runs.get(args.runId);
+        if (stopped?.inputTurns) {
+          args.runs.set(args.runId, { ...stopped, inputTurns: {
+            ...stopped.inputTurns, last: projectExecutionRunInputTurn(ctrl.lastInputTurn),
+          } });
+        }
       }
       try {
         await ctrl.streamWriter?.flushAll({ reason: 'abort', interruptedReason: 'cancel' });

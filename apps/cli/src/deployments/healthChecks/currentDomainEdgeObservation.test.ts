@@ -22,7 +22,7 @@ describe('current saved Domain observations', () => {
             const check = HealthCheckDefinitionV1Schema.parse({ checkId: 'edge', kind: { pluginId: 'happier.machine.services', localId: 'http' },
                 binding: { kind: 'environmentHealth', domainId: domain.id, targetLinkId: targetLink.id },
                 config: {}, periodMs: 1000, consecutiveFailuresBeforeAlerting: 1 });
-            current.publish({ sourceInstanceId: 'saved', sourceRevision: '1', checkId: check.checkId, kind: 'http',
+            current.publish({ sourceInstanceId: 'saved', checkId: check.checkId, kind: 'http',
                 caller: { pluginId: 'happier.machine.services', machineId: observer.machineId, materializationId: 'loaded' },
                 occurrenceId: 'observer', check, environment, targetLink, domain, observer,
                 result: finiteHealthCheckResult({ observer, vantage: 'outside' }, 'http', observedAt, observedAt, status,
@@ -86,7 +86,7 @@ describe('current saved Domain observations', () => {
         const defaults = HealthCheckDefinitionV1Schema.parse({ ...manual, checkId: 'edge-coverage',
             binding: { kind: 'environmentHealth', ...domainRef }, config: {} });
         const publish = (check: typeof manual, status: 'up' | 'down') => current.publish({
-            sourceInstanceId: 'saved', sourceRevision: '1', checkId: check.checkId, kind: 'http',
+            sourceInstanceId: 'saved', checkId: check.checkId, kind: 'http',
             caller: { pluginId: 'happier.machine.services', machineId: observer.machineId, materializationId: 'loaded' },
             occurrenceId: 'observer', check, environment, targetLink, domain, observer,
             result: finiteHealthCheckResult({ observer, vantage: 'outside' }, 'http', 1, 1, status, { httpStatus: 200 }),
@@ -114,7 +114,7 @@ describe('current saved Domain observations', () => {
             config: {}, periodMs: 1000, consecutiveFailuresBeforeAlerting: 1 });
         for (const sourceInstanceId of ['selected', 'other']) {
             const observer = { machineId: 'outside-observer', installationId: 'outside-installation' };
-            current.publish({ sourceInstanceId, sourceRevision: '1', checkId: check.checkId, kind: 'http',
+            current.publish({ sourceInstanceId, checkId: check.checkId, kind: 'http',
                 caller: { pluginId: 'happier.machine.services', machineId: observer.machineId, materializationId: 'installed' },
                 occurrenceId: 'occurrence', check, environment, targetLink, domain, observer,
                 result: finiteHealthCheckResult({ observer, vantage: 'outside' }, 'http', 123, 123, 'up', { httpStatus: 200 }) });
@@ -149,7 +149,7 @@ describe('current saved Domain observations', () => {
                 kind: { pluginId: 'happier.machine.services', localId: kind },
                 binding: { kind: 'domain', domainId: domain.id, targetLinkId: targetLink.id, condition: 'domain_probe_failed' },
                 config: {}, periodMs: 1000, consecutiveFailuresBeforeAlerting: 1 });
-            current.publish({ sourceInstanceId: 'saved', sourceRevision: '1', checkId: kind, kind,
+            current.publish({ sourceInstanceId: 'saved', checkId: kind, kind,
                 caller: { pluginId: 'happier.machine.services', machineId: observer.machineId, materializationId: 'installed' },
                 occurrenceId: 'occurrence', check, environment, targetLink, domain, observer,
                 result: finiteHealthCheckResult({ observer, vantage: 'sameMachine' }, kind, observedAt, observedAt,

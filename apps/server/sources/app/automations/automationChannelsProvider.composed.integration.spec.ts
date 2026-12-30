@@ -1,4 +1,6 @@
 import { createDeferred } from '@/testkit/createDeferred';
+import { createActionExecuteFailureError, isActionExecuteFailure } from "@happier-dev/protocol/actions/actionExecutionResult";
+import { AutomationV3RunListResponseSchema } from "@happier-dev/protocol/automations/automationApiV3";
 import { createFetchPluginHttpRuntime } from "@happier-dev/cli-common/plugins/http";
 import type { PluginAccountApi, PluginInvocationContext } from "@happier-dev/plugin-sdk";
 import type { BackgroundServiceContext } from "@happier-dev/plugin-sdk/background-services";
@@ -29,6 +31,8 @@ import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from "@happier-dev/protocol/workflows/
 import { SavedSecretResourceStoredContentV1Schema } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
 import { registerPluginWebhookDaemonRoutes } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookDaemonRoutes";
 import { registerPluginWebhookEndpointRoutes } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookEndpointRoutes";
+import { slackProviderInstallationIdV1 } from "@/app/plugins/webhooks/routingKind";
+import { createInitialPluginWebhookCredentialV1 } from "@/app/plugins/webhooks/credentialStore";
 import { registerPluginWebhookIngressRoute } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookIngressRoute";
 import { encodeSensitiveContentForAtRestStorage } from "@/app/encryption/sensitiveContentAtRestStorage";
 import { readManagedWakeTargets } from "@/app/machines/managed/managedWake";
@@ -38,7 +42,7 @@ import { emitHostedPresetWake } from "@/app/automations/automationScheduleWake";
 import { ManagedMachineNativeRefusal } from "@happier-dev/cli-common/machines/managed/controllerErrors";
 import { registerManagedMachineRoutes } from "@/app/machines/managed/managedRoutes";
 import { createCurrentConversationConnectionFixture } from "../../../../../packages/plugins/channels/src/testkit/currentConnectionFixture";
-import { readConversationProviderConnectionForInvocation } from "../../../../../packages/plugins/channels/src/reconciliation";
+import { listConversationProviderConnectionsForInvocation, readConversationProviderConnectionForInvocation } from "../../../../../packages/plugins/channels/src/reconciliation";
 import {
     createConversationProviderObservationIngestHandler,
     runConversationIngressDueWorkForInvocation,
@@ -49,6 +53,7 @@ import { CHANNEL_DELIVERIES_COLLECTION, CHANNEL_STATE_INDEX_ID } from "../../../
 import { runConversationOutwardDeliveryCycle } from "../../../../../packages/plugins/channels/src/outwardDeliverySupervisor";
 import { deliverTelegramMessage, readTelegramWebhookObservation } from "../../../../../packages/plugins/channel-telegram/src/channelActions";
 import { TELEGRAM_CHANNEL_ACTION_IDS, TELEGRAM_UPDATES_WEBHOOK_ID } from "../../../../../packages/plugins/channel-telegram/src/constants";
+import { buildTelegramChatEventSourceSetupResult } from "../../../../../packages/plugins/channel-telegram/src/automationEvents";
 import { readTelegramUpdate } from "../../../../../packages/plugins/channel-telegram/src/telegramBotApi";
 import { receiveTelegramWebhook } from "../../../../../packages/plugins/channel-telegram/src/telegramWebhook";
 import { activateAccount as activateHetznerAccount, HETZNER_PLUGIN_ID, HETZNER_PROVISIONER_ID } from "../../../../../packages/plugins/machine-hetzner/src/index";
@@ -56,7 +61,7 @@ import { createAutomationReplyHandoffDaemonDispatcher } from "@/app/api/socket/a
 import { readWorkflowRunRecipientCensusInTx } from "@/app/workflows/workflowRunAccess";
 import { inTx } from "@/storage/inTx";
 import { sealWorkflowFinalResultStoredEnvelopeV1 } from "@happier-dev/protocol/workflows/workflowStoredContentV1";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { Server, type Socket } from "socket.io";
@@ -102,6 +107,7 @@ import {
 
 import { registerAutomationConversationRoutes } from "@/app/api/routes/automations/registerAutomationConversationRoutes";
 import { registerAutomationEventRoutes } from "@/app/api/routes/automations/registerAutomationEventRoutes";
+import { registerAutomationV3Routes } from "@/app/api/routes/automations/registerAutomationV3Routes";
 import { registerWorkflowRunStorageRoutes } from "@/app/api/routes/automations/registerWorkflowRunStorageRoutes";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { claimAutomationRun } from "@/app/automations/automationClaimService";
@@ -644,7 +650,7 @@ async function loadScenario(
     };
 }
 
-function providerContributionProjection(scenario: ProviderScenario) {
+function providerContributionProjection(scenario: Pick<ProviderScenario, "manifest" | "pluginId" | "contributionId">) {
     const declarations = isRecord(scenario.manifest.contributes)
         ? scenario.manifest.contributes.targetedPluginContributions
         : null;
@@ -1314,7 +1320,7 @@ describe("Channels first-party provider Automation Event composition", () => {
     }
 
     async function seedComposedProviderFixture(
-        scenario: ProviderScenario,
+        scenario: Pick<ProviderScenario, "manifest" | "pluginId">,
     ): Promise<tweetnacl.SignKeyPair> {
         const release = pluginReleaseFacts(scenario);
         const keyPair = tweetnacl.sign.keyPair();
@@ -1873,18 +1879,276 @@ describe("Channels first-party provider Automation Event composition", () => {
         await expect(db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).resolves.toBe(5);
     }, 120_000);
 
+    it("starts one saved Slack webhook Workflow for a signed message and its redelivery", async () => {
+        const [slack, automation, webhook, ids, worker, event, definitions] = await Promise.all([
+            import("../../../../../packages/plugins/channel-slack/src/manifest"),
+            import("../../../../../packages/plugins/channel-slack/src/automationEvents"),
+            import("../../../../../packages/plugins/channel-slack/src/slackWebhook"),
+            import("../../../../../packages/plugins/channel-slack/src/slackPluginConstants"),
+            import(/* @vite-ignore */ new URL("../../../../cli/src/plugins/runtime/webhooks/webhookDeliveryWorker.ts", import.meta.url).href) as Promise<typeof import("../../../../cli/src/plugins/runtime/webhooks/webhookDeliveryWorker")>,
+            import(/* @vite-ignore */ new URL("../../../../cli/src/plugins/runtime/automations/automationEventActionExecutor.ts", import.meta.url).href) as Promise<typeof import("../../../../cli/src/plugins/runtime/automations/automationEventActionExecutor")>,
+            import(/* @vite-ignore */ new URL("../../../../cli/src/plugins/runtime/automations/automationEventAdoptedDefinitionSetHost.ts", import.meta.url).href) as Promise<typeof import("../../../../cli/src/plugins/runtime/automations/automationEventAdoptedDefinitionSetHost")>,
+        ]);
+        const pluginId = ids.SLACK_PLUGIN_ID;
+        const publisher = await seedComposedProviderFixture({ pluginId, manifest: slack.PLUGIN_MANIFEST });
+        await seedChannelsCoreReleaseFixture();
+        await db.machine.update({ where: { id: MACHINE_ID }, data: {
+            operationProtocolCapabilities: { pluginWebhookClaim: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        const app = createAuthenticatedTestApp();
+        onTestFinished(async () => { await app.close(); });
+        const features = { HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" };
+        registerPluginWebhookIngressRoute(app, {
+            env: features, distributedAdmission: { acquire: async () => ({ ok: true, release: async () => {} }) },
+        });
+        registerPluginWebhookDaemonRoutes(app, undefined, features);
+        registerAutomationEventRoutes(app as never);
+        registerAutomationV3Routes(app);
+        const headers = { "x-test-user-id": ACCOUNT_ID };
+        const post = async (path: string, payload: unknown) => {
+            const response = await app.inject({ method: "POST", url: path, payload, headers: {
+                ...headers, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPublisherHeader({
+                    body: payload, keyPair: publisher, path,
+                }),
+            } });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json();
+        };
+        const signal = new AbortController().signal;
+        const materialization = { pluginId, machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID };
+        const executionOrigin = { serverIdentityId: SERVER_IDENTITY_ID, materializationRef: materialization };
+        const webhookContribution = { pluginId, localId: ids.SLACK_EVENTS_WEBHOOK_ID };
+        const webhookAction = ids.SLACK_EVENTS_WEBHOOK_ACTION_ID;
+        const connectionId = "connection-slack";
+        const sourceInstanceId = conversationConnectionWebhookSourceInstanceIdV1(connectionId);
+        const identity = { teamId: "T1", appId: "A1", botUserId: "UBOT", botId: "B1", label: "Happier" };
+        const channelId = "C1";
+        const allowedUserId = "UADA";
+        const credentialRef = { service: { pluginId, localId: ids.SLACK_CONNECTED_ACCOUNT_ID }, accountId: "slack-bot" };
+        const providerConnectionKey = ids.createSlackConnectionKey(identity);
+        // The shared Home app has already been installed by this Account.
+        const route = await db.pluginWebhookRoute.create({ data: {
+            id: "route-composed-slack", opaqueRouteId: "wh_route_composed_slack",
+            routingKind: "providerInstallation", verifierKind: ids.SLACK_EVENTS_WEBHOOK_VERIFIER,
+            operatorPluginId: pluginId, operatorWebhookContributionId: webhookContribution.localId,
+        } });
+        const signingSecret = "composed-slack-signing-secret";
+        await createInitialPluginWebhookCredentialV1({
+            routeId: route.id, credentialVersionId: "composed-slack-secret", secret: signingSecret,
+        });
+        const endpoint = await db.pluginWebhookEndpoint.create({ data: {
+            id: "wh_ep_AAECAwQFBgcICQoLDA0ODw", accountId: ACCOUNT_ID, pluginId, routeId: route.id,
+            webhookContributionId: webhookContribution.localId, handlerActionId: webhookAction, sourceInstanceId,
+            routingKind: "providerInstallation", setupKind: "slackSharedInstallationV1",
+            providerInstallationId: slackProviderInstallationIdV1(identity.teamId, identity.appId),
+            routingPolicy: { kind: "slackSenderAllowListV1", allowedSenderIds: [allowedUserId] },
+            ensureIdempotencyKey: "composed-slack-connection", ensureRequestFingerprint: "a".repeat(64),
+            targetMachineId: MACHINE_ID, targetMachineInstallationId: MACHINE_INSTALLATION_ID,
+            targetMaterializationId: MATERIALIZATION_ID, targetPluginVersion: VERSION,
+        } });
+        const connection = createCurrentConversationConnectionFixture({
+            connectionId,
+            authority: {
+                providerPluginId: pluginId,
+                providerContributionSelection: { contributionId: ids.SLACK_CHANNEL_PROVIDER_CONTRIBUTION_ID, immutableGenerationId: PROVIDER_GENERATION },
+                providerSetupInput: {}, credentialRef, transportOrigin: executionOrigin,
+                providerConnectionKey, providerConfig: identity, routingIdentityKey: "r".repeat(43),
+                integrationPrincipal: { id: ids.createSlackPrincipalId(identity.teamId, identity.botUserId), label: identity.label },
+                authorityEpoch: 1,
+            },
+            transport: { kind: "durablePush", webhookContributionRef: webhookContribution,
+                webhookEndpointId: endpoint.id, webhookSourceInstanceId: sourceInstanceId },
+            overlapSafety: "safe", replayContinuity: "none", outboundTextLimit: { maximum: 4096, unit: "utf8Bytes" },
+        });
+        const state = createChannelsCollection(connection);
+        const deliveries = createChannelsCollection();
+        const pairing = createConversationPairingManager({ generationId: CHANNELS_GENERATION, now: Date.now, randomBytes, createId: randomUUID });
+        const ingestObservation = createConversationProviderObservationIngestHandler(pairing);
+        const logger = { info() {}, warn() {}, error() {}, debug() {} };
+        const channelServices = {
+            ...createIngressNoticeFixture(), logger, sessions: { get: async () => null },
+            targetedContributions: { observeForSelf: () => ({ dispose() {}, readCurrent: async () => ({
+                generation: CHANNELS_GENERATION, contributions: [providerContributionProjection({
+                    pluginId, manifest: slack.PLUGIN_MANIFEST, contributionId: ids.SLACK_CHANNEL_PROVIDER_CONTRIBUTION_ID,
+                })],
+            }) }) },
+            storage: { account: { collection: (definition: { id: string }) =>
+                definition.id === CHANNEL_DELIVERIES_COLLECTION.id ? deliveries.collection : state.collection } },
+        };
+        const http = createFetchPluginHttpRuntime(async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : input);
+            expect(url.host).toBe("slack.com");
+            if (url.pathname === "/api/auth.test") return Response.json({ ok: true, team_id: identity.teamId, user_id: identity.botUserId, bot_id: identity.botId });
+            if (url.pathname === "/api/bots.info") return Response.json({ ok: true, bot: { id: identity.botId, user_id: identity.botUserId, app_id: identity.appId } });
+            expect(url.pathname).toBe("/api/conversations.info");
+            expect(new Headers(init?.headers).get("authorization")).toBe("Bearer xoxb-composed");
+            expect(url.searchParams.get("channel")).toBe(channelId);
+            return Response.json({ ok: true, channel: { id: channelId, name: "deploys", is_im: false, is_mpim: false, is_private: false, is_archived: false } });
+        });
+        const connectedAccounts = { materialize: async () => ({ kind: "environment", env: { SLACK_BOT_TOKEN: "xoxb-composed" } }) };
+        const channelContext = (localId: string, callerId: string, actions?: unknown) => ({
+            invokedAtMs: Date.now(), plugin: { id: CHANNELS_PLUGIN_ID, version: VERSION }, surface: "plugin", signal,
+            contribution: { id: localId, qualifiedId: `${CHANNELS_PLUGIN_ID}/actions/${localId}` },
+            caller: { kind: "plugin", pluginId, materialization, executionOrigin,
+                contribution: { id: callerId, qualifiedId: `${pluginId}/actions/${callerId}` } },
+            services: { ...channelServices, actions },
+        } as unknown as PluginInvocationContext);
+        const source = await automation.setupSlackAutomationMessageSource({ credentialRef, channelId }, {
+            plugin: { id: pluginId, version: VERSION }, signal, services: {
+                connectedAccounts, http, actions: { execute: async ({ localId }: { localId: string }) => {
+                    expect(localId).toBe(CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList);
+                    return await listConversationProviderConnectionsForInvocation({}, channelContext(
+                        localId, ids.SLACK_AUTOMATION_MESSAGE_SETUP_ACTION_ID,
+                        { executeAdmittedTargetedOperationWithExecutionOrigin: async () => ({ result: { providerConnectionKeys: [] }, executionOrigin }) },
+                    ), pairing);
+                } },
+            },
+        } as unknown as PluginInvocationContext);
+        expect(source).toMatchObject({ webhookDelivery: "required", webhookEndpoint: { webhookEndpointId: endpoint.id } });
+        const eventRef = { pluginId, localId: ids.SLACK_AUTOMATION_MESSAGE_EVENT_ID };
+        await db.automation.create({ data: {
+            id: AUTOMATION_ID, accountId: ACCOUNT_ID, name: "Watch Slack #deploys",
+            enabled: true, targetType: "existing_session", templateVersion: 1, templateCiphertext: strictRecipe(),
+            assignments: { create: { machineId: MACHINE_ID, enabled: true } },
+            triggers: { create: {
+                id: TRIGGER_ID, kind: "pluginEvent", enabled: true, revision: 1,
+                eventPluginId: pluginId, eventLocalId: eventRef.localId, sourceSelectorId: SOURCE_SELECTOR_ID,
+                sourceContractVersion: source.sourceContractVersion, observationTransport: "durablePush",
+                webhookEndpointId: endpoint.id, observationStartsAt: new Date(),
+                definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                    mode: "plain", writePolicy: admitAccountWritePolicy({ mode: "plain", accountScopedWriteV2At: null }),
+                    material: null, randomBytes,
+                    binding: { v: 1, automationId: AUTOMATION_ID, triggerId: TRIGGER_ID, triggerRevision: 1,
+                        triggerKind: "pluginEvent", eventRef, sourceSelectorId: SOURCE_SELECTOR_ID },
+                    definition: { v: 1, sourceInstanceId: source.sourceInstanceId, sourceConfig: source.sourceConfig,
+                        displayLabel: source.displayLabel, webhookRoutingSourceInstanceId: sourceInstanceId,
+                        filter: null, maximumObservationAgeMs: null },
+                })),
+            } },
+        } });
+        const timestamp = Math.floor(Date.now() / 1000);
+        const payload = JSON.stringify({ type: "event_callback", event_id: "EVSLACKWORKFLOW",
+            team_id: identity.teamId, api_app_id: identity.appId, event_time: timestamp,
+            event: { type: "message", channel: channelId, ts: `${timestamp + 1}.000001`, user: allowedUserId, text: "Deploy the website" },
+        });
+        const deliver = () => app.inject({ method: "POST", url: `/v1/plugins/webhooks/${route.opaqueRouteId}`, payload, headers: {
+            "content-type": "application/json", "x-slack-request-timestamp": String(timestamp),
+            "x-slack-signature": `v0=${createHmac("sha256", signingSecret).update(`v0:${timestamp}:${payload}`).digest("hex")}`,
+        } });
+        expect((await deliver()).statusCode).toBe(202);
+        const claim = PluginWebhookClaimResultV1Schema.parse(await post("/v1/daemon/plugins/webhooks/claim", {
+            v: 1, policyVersion: 1, machine: { machineId: MACHINE_ID, machineInstallationId: MACHINE_INSTALLATION_ID },
+        }));
+        if (claim.kind !== "delivery") throw new Error("Missing claimed Slack delivery");
+
+        const credentials = { token: "composed-daemon", encryption: null };
+        const crypto = { resolveAccountEncryptionCurrentness: readComposedAccountCurrentness, resolveAccountEncryptionMaterial: async () => null };
+        const adoptedEvents = definitions.createAutomationEventAdoptedDefinitionSetHostV1({
+            ...crypto, credentials, caller: materialization, occurrenceId: PROVIDER_OCCURRENCE_ID,
+            sourceCustody: PROVIDER_SOURCE_CUSTODY, transport: { kind: "durablePush" }, occurrenceSignal: signal,
+            isOccurrenceCurrent: () => true, revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
+            readStoredDefinitions: async ({ input, caller, webhookInvocationReference }) => await post(
+                AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, { v: 1, input, caller, webhookInvocationReference },
+            ),
+        });
+        const executeEvent = event.createAutomationEventActionExecutor({
+            ...crypto, credentials, resolveAccountId: async () => ACCOUNT_ID,
+            revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
+            resolveAdoptedDefinitionSet: (_caller, _occurrence, transport) => transport.kind === "durablePush" ? adoptedEvents : null,
+            transport: { execute: async (actionId, request) => await post(AutomationEventActionHttpPathsV1[actionId], request) },
+        });
+        const handlerErrors: unknown[] = [];
+        const settled = await worker.processClaimedPluginWebhookDeliveryV1({ claim, credentials, transport: {
+            renew: async ({ deliveryId, target, lease, transition }) => PluginWebhookRenewResultV1Schema.parse(
+                await post(`/v1/daemon/plugins/webhooks/${deliveryId}/renew`, { v: 1, target, lease, transition })),
+            complete: async ({ deliveryId, target, lease, result }) => PluginWebhookSettleResultV1Schema.parse(
+                await post(`/v1/daemon/plugins/webhooks/${deliveryId}/complete`, { v: 1, target, lease, result })),
+            fail: async ({ deliveryId, target, lease, result, automationAdmissionUnresolved }) => PluginWebhookSettleResultV1Schema.parse(
+                await post(`/v1/daemon/plugins/webhooks/${deliveryId}/fail`, { v: 1, target, lease, result, automationAdmissionUnresolved })),
+        }, execute: async (actionId, input, options) => {
+            await options?.beforeHandlerInvocation();
+            expect(actionId).toBe(`${pluginId}/${webhookAction}`);
+            const execute = async (action: { localId: string } | string, value: unknown, callerId: string): Promise<unknown> => {
+                if (typeof action === "string") {
+                    const result = await executeEvent({ actionId: action, input: value, caller: {
+                        kind: "plugin", pluginId, contributionLocalId: callerId,
+                        occurrenceId: PROVIDER_OCCURRENCE_ID, sourceCustody: PROVIDER_SOURCE_CUSTODY, materialization,
+                    }, ...(options?.signal ? { signal: options.signal } : {}) });
+                    if (isActionExecuteFailure(result)) throw createActionExecuteFailureError(result);
+                    return result;
+                }
+                const localId = action.localId;
+                const context = channelContext(localId, callerId, {
+                    executeAdmittedTargetedOperationWithExecutionOrigin: async (operation: { localId: string }, value: unknown) => {
+                        expect(operation.localId).toBe(ids.SLACK_AUTOMATION_MESSAGE_ADMIT_ACTION_ID);
+                        return { executionOrigin, result: await automation.admitSlackAutomationEvent(value, {
+                            plugin: { id: pluginId, version: VERSION }, surface: "plugin", signal: options?.signal ?? signal,
+                            caller: { kind: "plugin", pluginId: CHANNELS_PLUGIN_ID },
+                            services: { logger, actions: {
+                                execute: (next: string, body: unknown) => execute(next, body, operation.localId),
+                            } },
+                        } as unknown as PluginInvocationContext) };
+                    },
+                });
+                if (localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead) {
+                    return await readConversationProviderConnectionForInvocation(ConversationProviderConnectionReadInputV1Schema.parse(value), context, pairing);
+                }
+                if (localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest) {
+                    return await ingestObservation(ConversationProviderObservationIngestInputV1Schema.parse(value), context);
+                }
+                expect(localId).toBe(ids.SLACK_EVENTS_OBSERVE_ACTION_ID);
+                return await webhook.observeSlackWebhook(webhook.slackWebhookObservationInput.parse(value), {
+                    plugin: { id: pluginId, version: VERSION }, surface: "plugin", signal: options?.signal ?? signal,
+                    caller: { kind: "plugin", pluginId, contribution: { id: webhookAction, qualifiedId: `${pluginId}/actions/${webhookAction}` } },
+                    services: { logger, connectedAccounts, http, actions: {
+                        execute: (next: { localId: string } | string, body: unknown) => execute(next, body, localId),
+                    } },
+                } as unknown as PluginInvocationContext);
+            };
+            return await webhook.receiveSlackWebhook(input, {
+                plugin: { id: pluginId, version: VERSION }, surface: "plugin", signal: options?.signal ?? signal,
+                caller: { kind: "host", domain: "ingress", originSurface: "webhook",
+                    contribution: { id: webhookContribution.localId, qualifiedId: `${pluginId}/${webhookContribution.localId}` } },
+                services: { actions: { execute: (action: { localId: string } | string, body: unknown) => execute(action, body, webhookAction) } },
+            } as unknown as PluginInvocationContext).catch(error => {
+                handlerErrors.push(error);
+                throw error;
+            });
+        } });
+        if (handlerErrors.length) throw handlerErrors[0];
+        const readRuns = async () => {
+            const response = await app.inject({ method: "GET", url: `/v3/automations/${AUTOMATION_ID}/runs`, headers });
+            expect(response.statusCode, response.body).toBe(200);
+            return AutomationV3RunListResponseSchema.parse(response.json()).runs;
+        };
+        const firstRuns = await readRuns();
+        expect(firstRuns, JSON.stringify(settled)).toEqual([expect.objectContaining({ id: expect.any(String), triggerId: TRIGGER_ID, state: "queued" })]);
+        expect(settled).toEqual({ kind: "settled", state: "succeeded" });
+        expect((await deliver()).statusCode).toBe(202);
+        expect(await db.pluginWebhookDelivery.count({ where: { endpointId: endpoint.id } })).toBe(1);
+        expect(await readRuns()).toEqual(firstRuns);
+    }, 120_000);
+
     it.each([
         { outcome: "confirmed reply after worker loss" },
         { outcome: "provider timeout" },
         { outcome: "cancelled before dispatch" },
         { outcome: "cloud 503 followed by a successful retry" },
         { outcome: "cloud 503 and lost Telegram acknowledgement followed by a successful retry" },
+        { outcome: "Webhook Workflow" },
+        { outcome: "Webhook Workflow after an interrupted admission request" },
+        { outcome: "Webhook Workflow after a lost admission response" },
         { outcome: "Home start succeeds" },
         { outcome: "Home start refused twice for the same delivery" },
     ] as const)("carries a stopped Machine's Telegram update through encrypted custody: $outcome", async ({ outcome }) => {
         const providerTimesOut = outcome === "provider timeout";
         const cloudFails = outcome.startsWith("cloud 503");
         const homeStarts = outcome.startsWith("Home start");
+        const watchesWebhook = outcome.startsWith("Webhook Workflow");
+        const admissionFailure = outcome === "Webhook Workflow after an interrupted admission request" ? "beforeWrite"
+            : outcome === "Webhook Workflow after a lost admission response" ? "afterWrite" : null;
+        let interruptedAdmission = false;
         const scenario = await loadScenario("telegram");
         const publisher = await seedComposedProviderFixture(scenario);
         await seedChannelsCoreReleaseFixture();
@@ -1994,6 +2258,7 @@ describe("Channels first-party provider Automation Event composition", () => {
         registerAutomationConversationRoutes(app as never);
         registerAutomationEventRoutes(app as never);
         registerWorkflowRunStorageRoutes(app);
+        if (watchesWebhook) registerAutomationV3Routes(app);
         const address = await app.listen({ host: "127.0.0.1", port: 0 });
         const post = async (path: string, payload: unknown, signed = true): Promise<unknown> => {
             const response = await app.inject({ method: "POST", url: path, payload, headers: {
@@ -2019,6 +2284,32 @@ describe("Channels first-party provider Automation Event composition", () => {
             }, false,
         ));
         if (!endpoint.oneTimeGeneratedSecret) throw new Error("Missing Telegram verification secret");
+        const webhookWorkflowId = "telegram-webhook-workflow";
+        if (watchesWebhook) {
+            const source = await buildTelegramChatEventSourceSetupResult({ botId: "123", chatId: "789", label: "Ada" });
+            const eventRef = { pluginId: scenario.pluginId, localId: scenario.eventLocalId };
+            await db.automation.create({ data: {
+                id: webhookWorkflowId, accountId: ACCOUNT_ID, name: "Watch Ada's Telegram chat",
+                enabled: true, targetType: "existing_session", templateVersion: 1, templateCiphertext: definition.serialized,
+                assignments: { create: { machineId: MACHINE_ID, enabled: true } },
+                triggers: { create: {
+                    id: TRIGGER_ID, kind: "pluginEvent", enabled: true, revision: 1,
+                    eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId,
+                    sourceSelectorId: SOURCE_SELECTOR_ID, sourceContractVersion: source.sourceContractVersion,
+                    observationTransport: "durablePush", webhookEndpointId: endpoint.webhookEndpointId,
+                    observationStartsAt: new Date(),
+                    definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                        mode: "e2ee", writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }),
+                        material: snapshot.material, randomBytes,
+                        binding: { v: 1, automationId: webhookWorkflowId, triggerId: TRIGGER_ID, triggerRevision: 1,
+                            triggerKind: "pluginEvent", eventRef, sourceSelectorId: SOURCE_SELECTOR_ID },
+                        definition: { v: 1, sourceInstanceId: source.sourceInstanceId, sourceConfig: source.sourceConfig,
+                            displayLabel: source.displayLabel, webhookRoutingSourceInstanceId: sourceInstanceId,
+                            filter: null, maximumObservationAgeMs: null },
+                    })),
+                } },
+            } });
+        }
         const update = { update_id: 800, message: {
             message_id: 9, date: Math.floor(Date.now() / 1_000), chat: { id: 789, type: "private" },
             from: { id: 789, first_name: "Ada", is_bot: false }, text: "Wake and check the deployment",
@@ -2047,6 +2338,22 @@ describe("Channels first-party provider Automation Event composition", () => {
         const read = async () => PluginWebhookDeliveryWakeReadResultV1Schema.parse(await post(
             "/v1/plugins/webhooks/delivery/wake/read", { deliveryId: delivery.id }, false,
         ));
+        const statusPath = "/v1/plugins/webhooks/status/read";
+        const selectedStatusPath = `${statusPath}?wakeSourceInstanceId=${encodeURIComponent(sourceInstanceId)}`;
+        const connectionWakePath = "/v1/plugins/webhooks/delivery/wake/read?connectionWake=1";
+        const readConnectionWake = () => post(connectionWakePath, { deliveryId: delivery.id }, false);
+        expect(await post(selectedStatusPath, { deadLetterPageSize: 0 }, false)).toMatchObject({
+            endpoints: [{ sourceInstanceId, latestDeliveryId: delivery.id }],
+        });
+        expect((await post(statusPath, { deadLetterPageSize: 0 }, false) as {
+            endpoints: Array<Record<string, unknown>>;
+        }).endpoints[0]).not.toHaveProperty("latestDeliveryId");
+        expect(await readConnectionWake()).toMatchObject({
+            connectionWake: { receivedAt: delivery.receivedAt.getTime(), agentStartedAt: null, wakeFailed: false },
+        });
+        const crossAccount = await app.inject({ method: "POST", url: connectionWakePath,
+            payload: { deliveryId: delivery.id }, headers: { "x-test-user-id": "different-account" } });
+        expect(crossAccount.statusCode).toBe(404);
         const wakeStages = providerTimesOut ? ["received", "wakingMachine"] : ["received", "statusNoteSent", "wakingMachine"];
         await vi.waitFor(async () => expect(await read()).toMatchObject({
             stages: wakeStages,
@@ -2075,6 +2382,15 @@ describe("Channels first-party provider Automation Event composition", () => {
                 if (!refused) {
                     expect(await read()).toMatchObject({ machine: { power: "running" } });
                     expect(providerSends).toHaveLength(1);
+                    expect((await deliverUpdate({ update_id: 801, message: { ...update.message, message_id: 10 } })).status).toBe(202);
+                    const status = await post(selectedStatusPath, { deadLetterPageSize: 0 }, false) as {
+                        endpoints: Array<{ latestDeliveryId: string }>;
+                    };
+                    const latestDeliveryId = status.endpoints[0]!.latestDeliveryId;
+                    expect(latestDeliveryId).not.toBe(delivery.id);
+                    const ordinary = await app.inject({ method: "POST", url: connectionWakePath,
+                        payload: { deliveryId: latestDeliveryId }, headers: { "x-test-user-id": ACCOUNT_ID } });
+                    expect(ordinary.statusCode).toBe(404);
                     return;
                 }
                 const readMachine = async () => projectManagedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } }));
@@ -2090,6 +2406,7 @@ describe("Channels first-party provider Automation Event composition", () => {
                 expect(await read()).toMatchObject({
                     statusNotice: { outcome: "delivered", text: "Your machine could not be started. Open Happier to retry." },
                 });
+                expect(await readConnectionWake()).toMatchObject({ connectionWake: { wakeFailed: true } });
             } finally {
                 await worker.stop();
             }
@@ -2187,11 +2504,15 @@ describe("Channels first-party provider Automation Event composition", () => {
         } else {
             await db.managedMachine.update({ where: { id: managed.id }, data: { observation: { ...stopped, power: "running" } } });
         }
-        const claim = PluginWebhookClaimResultV1Schema.parse(await post("/v1/daemon/plugins/webhooks/claim", {
-            v: 1, policyVersion: 1, machine: { machineId: MACHINE_ID, machineInstallationId: MACHINE_INSTALLATION_ID },
-        }));
-        expect(claim).toMatchObject({ kind: "delivery", deliveryId: delivery.id, envelope: { t: "encrypted" } });
-        if (claim.kind !== "delivery") throw new Error("Missing claimed Telegram delivery");
+        async function claimWebhook() {
+            const claim = PluginWebhookClaimResultV1Schema.parse(await post("/v1/daemon/plugins/webhooks/claim", {
+                v: 1, policyVersion: 1, machine: { machineId: MACHINE_ID, machineInstallationId: MACHINE_INSTALLATION_ID },
+            }));
+            expect(claim).toMatchObject({ kind: "delivery", deliveryId: delivery.id, envelope: { t: "encrypted" } });
+            if (claim.kind !== "delivery") throw new Error("Missing claimed Telegram delivery");
+            return claim;
+        }
+        const claim = await claimWebhook();
         const [{ processClaimedPluginWebhookDeliveryV1 }, { createAutomationConversationActionExecutor }, handoff, event, definitions] = await Promise.all([
             import(/* @vite-ignore */ new URL("../../../../cli/src/plugins/runtime/webhooks/webhookDeliveryWorker.ts", import.meta.url).href) as Promise<typeof import("../../../../cli/src/plugins/runtime/webhooks/webhookDeliveryWorker")>,
             import(/* @vite-ignore */ new URL("../../../../cli/src/plugins/runtime/automations/automationConversationActionExecutor.ts", import.meta.url).href) as Promise<typeof import("../../../../cli/src/plugins/runtime/automations/automationConversationActionExecutor")>,
@@ -2203,20 +2524,35 @@ describe("Channels first-party provider Automation Event composition", () => {
             kind: "plugin" as const, pluginId: scenario.pluginId, contributionLocalId: scenario.admitActionLocalId,
             occurrenceId: PROVIDER_OCCURRENCE_ID, sourceCustody: PROVIDER_SOURCE_CUSTODY, materialization,
         };
-        const adoptedEvents = definitions.createAutomationEventAdoptedDefinitionSetHostV1({
+        const webhookEventCaller = { ...providerEventCaller, contributionLocalId: TELEGRAM_CHANNEL_ACTION_IDS.webhookReceive };
+        const createAdoptedEvents = (transport: { kind: "checkpointedPull" | "durablePush" }) => definitions.createAutomationEventAdoptedDefinitionSetHostV1({
             ...crypto, credentials, caller: materialization, occurrenceId: PROVIDER_OCCURRENCE_ID,
-            sourceCustody: PROVIDER_SOURCE_CUSTODY, transport: { kind: "checkpointedPull" }, occurrenceSignal: signal,
+            sourceCustody: PROVIDER_SOURCE_CUSTODY, transport, occurrenceSignal: signal,
             isOccurrenceCurrent: () => true, revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
-            readStoredDefinitions: async ({ input, caller }) => await post(
-                AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, { v: 1, input, caller },
+            readStoredDefinitions: async ({ input, caller, webhookInvocationReference }) => await post(
+                AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, {
+                    v: 1, input, caller,
+                    ...(webhookInvocationReference === undefined ? {} : { webhookInvocationReference }),
+                },
             ) as never,
         });
+        const adoptedEvents = createAdoptedEvents({ kind: "checkpointedPull" });
         await requireAdoptedDefinitionSet(adoptedEvents);
+        const adoptedWebhookEvents = createAdoptedEvents({ kind: "durablePush" });
         const executeEvent = event.createAutomationEventActionExecutor({
             ...crypto, credentials, resolveAccountId: async () => ACCOUNT_ID,
             revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
-            resolveAdoptedDefinitionSet: (_caller, _occurrence, transport) => transport.kind === "checkpointedPull" ? adoptedEvents : null,
-            transport: { execute: async (actionId, request) => await post(AutomationEventActionHttpPathsV1[actionId], request) },
+            resolveAdoptedDefinitionSet: (_caller, _occurrence, transport) =>
+                transport.kind === "checkpointedPull" ? adoptedEvents : transport.kind === "durablePush" ? adoptedWebhookEvents : null,
+            transport: { execute: async (actionId, request) => {
+                const path = AutomationEventActionHttpPathsV1[actionId];
+                if (path === AutomationEventActionHttpPathsV1["automation.event.admit"] && admissionFailure && !interruptedAdmission) {
+                    interruptedAdmission = true;
+                    if (admissionFailure === "afterWrite") await post(path, request);
+                    throw new Error("Webhook admission connection interrupted");
+                }
+                return await post(path, request);
+            } },
         });
         const executeConversation = createAutomationConversationActionExecutor({
             ...crypto, credentials, resolveAccountId: async () => ACCOUNT_ID,
@@ -2299,7 +2635,7 @@ describe("Channels first-party provider Automation Event composition", () => {
         const pairing = createConversationPairingManager({ generationId: CHANNELS_GENERATION, now: Date.now, randomBytes, createId: randomUUID });
         const ingestObservation = createConversationProviderObservationIngestHandler(pairing);
         const handlerErrors: unknown[] = [];
-        const settledDelivery = await processClaimedPluginWebhookDeliveryV1({ claim, credentials, transport: {
+        const processWebhook = (currentClaim: typeof claim) => processClaimedPluginWebhookDeliveryV1({ claim: currentClaim, credentials, transport: {
             renew: async ({ deliveryId, target, lease, transition }) => PluginWebhookRenewResultV1Schema.parse(
                 await post(`/v1/daemon/plugins/webhooks/${deliveryId}/renew`, { v: 1, target, lease, transition })),
             complete: async ({ deliveryId, target, lease, result }) => PluginWebhookSettleResultV1Schema.parse(
@@ -2312,10 +2648,19 @@ describe("Channels first-party provider Automation Event composition", () => {
         }, execute: async (_actionId, input, options) => {
             await options?.beforeHandlerInvocation();
             return await receiveTelegramWebhook(input, {
-                plugin: { id: scenario.pluginId, version: VERSION }, surface: "plugin", signal,
+                plugin: { id: scenario.pluginId, version: VERSION }, surface: "plugin", signal: options?.signal ?? signal,
                 caller: { kind: "host", domain: "ingress", originSurface: "webhook",
                     contribution: { id: TELEGRAM_UPDATES_WEBHOOK_ID, qualifiedId: `${scenario.pluginId}/${TELEGRAM_UPDATES_WEBHOOK_ID}` } },
-                services: { actions: { execute: async ({ localId }: { localId: string }, value: unknown) => {
+                services: { actions: { execute: async (action: { localId: string } | string, value: unknown) => {
+                    if (typeof action === "string") {
+                        const result = await executeEvent({
+                            actionId: action, input: value, caller: webhookEventCaller,
+                            ...(options?.signal ? { signal: options.signal } : {}),
+                        });
+                        if (isActionExecuteFailure(result)) throw createActionExecuteFailureError(result);
+                        return result;
+                    }
+                    const { localId } = action;
                     const context = {
                         invokedAtMs: Date.now(), plugin: { id: CHANNELS_PLUGIN_ID, version: VERSION },
                         contribution: { id: localId, qualifiedId: `${CHANNELS_PLUGIN_ID}/actions/${localId}` },
@@ -2332,7 +2677,42 @@ describe("Channels first-party provider Automation Event composition", () => {
                 throw error;
             });
         } });
+        const settledDelivery = await processWebhook(claim);
         if (handlerErrors.length) throw handlerErrors[0];
+        if (watchesWebhook) {
+            const readRuns = async () => {
+                const response = await app.inject({
+                    method: "GET", url: `/v3/automations/${webhookWorkflowId}/runs`, headers: { "x-test-user-id": ACCOUNT_ID },
+                });
+                expect(response.statusCode).toBe(200);
+                return AutomationV3RunListResponseSchema.parse(response.json()).runs;
+            };
+            const matchingRun = expect.objectContaining({ id: expect.any(String), triggerId: TRIGGER_ID, state: "queued" });
+            const firstRuns = await readRuns();
+            expect(firstRuns).toEqual(admissionFailure === "beforeWrite" ? [] : [matchingRun]);
+            expect((await deliverUpdate()).status).toBe(202);
+            expect(await db.pluginWebhookDelivery.count({ where: { endpointId: endpoint.webhookEndpointId } })).toBe(1);
+            if (admissionFailure !== null) {
+                expect(interruptedAdmission).toBe(true);
+                expect(settledDelivery).toEqual({ kind: "settled", state: "queued" });
+                const pending = await db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: delivery.id } });
+                vi.useFakeTimers({ toFake: ["Date"] });
+                vi.setSystemTime(pending.nextAttemptAt);
+                try {
+                    const retry = await claimWebhook();
+                    expect(retry.attempt).toBe(2);
+                    await expect(processWebhook(retry)).resolves.toEqual({ kind: "settled", state: "succeeded" });
+                } finally {
+                    vi.useRealTimers();
+                }
+            } else {
+                expect(settledDelivery).toEqual({ kind: "settled", state: "succeeded" });
+            }
+            const finalRuns = await readRuns();
+            expect(finalRuns).toEqual([matchingRun]);
+            if (firstRuns.length > 0) expect(finalRuns[0]?.id).toBe(firstRuns[0]?.id);
+            return;
+        }
         const settledRow = await db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: delivery.id },
             select: { lastErrorCode: true, terminalDisposition: true },
         });

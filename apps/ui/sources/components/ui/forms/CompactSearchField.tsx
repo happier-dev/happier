@@ -108,7 +108,7 @@ type CompactSearchFieldInputOptions = Readonly<{
     inputRef?: React.Ref<React.ElementRef<typeof TextInput>>;
     onKeyPress?: React.ComponentProps<typeof TextInput>['onKeyPress'];
     onFocus?: () => void;
-    onBlur?: () => void;
+    onBlur?: React.ComponentProps<typeof TextInput>['onBlur'];
     /** Web composite-list relationships, owned by the searchable collection. */
     role?: 'combobox';
     'aria-autocomplete'?: 'list';

@@ -18,6 +18,8 @@
  * finite-transfer carrier. QR and Account Service still consume nothing here.
  */
 
+import { resolveWebDeploymentBaseUrl } from '@/utils/web/resolveWebDeploymentBaseUrl';
+
 import { BROWSER_IROH_WORKER_ASSET, browserIrohAssetUrl } from './assets';
 import {
     attachBrowserIrohPageLifecycleRelease,
@@ -136,26 +138,6 @@ export function connectPackagedBrowserIrohWorker(base: string): BrowserIrohWorke
     };
 }
 
-/**
- * The deployment base URL the packaged assets resolve from: the app origin
- * plus the web output's configured base path. Expo inlines its supported
- * subpath setting (`experiments.baseUrl`) as `EXPO_BASE_URL` at build time —
- * the same base the router itself uses — so a deployment hosted under a
- * subpath resolves its own packaged assets too.
- *
- * The current navigation URL is deliberately not consulted (Lane 06 amendment
- * A9): a nested route, a deep reload, or any pushState navigation is location
- * state, not deployment state, and must never move the packaged worker's URL.
- */
-function deploymentBaseUrl(): string {
-    const origin = (globalThis as { location?: { origin?: unknown } }).location?.origin;
-    if (typeof origin !== 'string' || origin.length === 0) {
-        return '';
-    }
-    const basePath = String(process.env.EXPO_BASE_URL ?? '').trim().replace(/^\/+|\/+$/u, '');
-    return basePath === '' ? origin : `${origin}/${basePath}`;
-}
-
 /** The tab's one packaged client; `null` until a caller first asks for it. */
 let packagedTabClient: BrowserIrohEndpointClient | null = null;
 
@@ -173,7 +155,7 @@ let packagedTabClient: BrowserIrohEndpointClient | null = null;
  */
 export function resolvePackagedBrowserIrohEndpointClient(): BrowserIrohEndpointClient {
     packagedTabClient ??= createBrowserIrohEndpointClient(
-        () => connectPackagedBrowserIrohWorker(deploymentBaseUrl()),
+        () => connectPackagedBrowserIrohWorker(resolveWebDeploymentBaseUrl()),
     );
     return packagedTabClient;
 }

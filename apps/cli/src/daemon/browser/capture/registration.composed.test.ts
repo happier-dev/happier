@@ -1,3 +1,4 @@
+import { createBrowserRecordingStreamFrameCaptureAdapter } from '../../recording/stream';
 import { RecordingSaveError } from '../../recording/service';
 import { createSnapshotCaptureTestRoutes, snapshotReadBoundaryFixture } from '../context/cdp/snapshotMasking.testkit';
 import { describe, expect, it, vi } from 'vitest';
@@ -5,6 +6,7 @@ import type { MachineLiveStreamFrameV1, MachineLiveStreamRelayEnvelopeV1 } from 
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import { BrowserEventBatchV1Schema, type BrowserEventBatchV1 } from '@happier-dev/protocol/browser/events/v1';
 import { MachineLiveStreamDecodedEnvelopeV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { MachineLiveStreamStartRequestV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { MachineLiveStreamReceiptV1Schema, type MachineLiveStreamReceiptV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/receipts';
 import { createBrowserSidecarCdpControlAdapter, type BrowserSidecarCdpEventSubscriber } from '../sidecar/controlAdapter';
@@ -37,12 +39,13 @@ import { applyBrowserControlEvent, createBrowserControlState } from '../../../..
 
 describe('browser live capture', () => {
     it.each([
-        { mode: 'plain', maxFrameBytes: 1024, admitted: true },
-        { mode: 'legacy', maxFrameBytes: 1024, admitted: false },
-        { mode: 'dataKey', maxFrameBytes: 1024, admitted: false },
-        { mode: 'legacy', maxFrameBytes: 2048, admitted: true },
-        { mode: 'dataKey', maxFrameBytes: 2048, admitted: true },
-    ] as const)('pages binary downloads or explicitly rejects inadequate metadata capacity ($mode, $maxFrameBytes)', async ({ mode, maxFrameBytes, admitted }) => {
+        { mode: 'plain', maxFrameBytes: 1024, admitted: true, viewOnly: false },
+        { mode: 'legacy', maxFrameBytes: 1024, admitted: false, viewOnly: false },
+        { mode: 'dataKey', maxFrameBytes: 1024, admitted: false, viewOnly: false },
+        { mode: 'legacy', maxFrameBytes: 2048, admitted: true, viewOnly: false },
+        { mode: 'dataKey', maxFrameBytes: 2048, admitted: true, viewOnly: false },
+        { mode: 'plain', maxFrameBytes: 2048, admitted: true, viewOnly: true },
+    ] as const)('delivers binary downloads subject to frame capacity and viewer scope ($mode, $maxFrameBytes, view only: $viewOnly)', async ({ mode, maxFrameBytes, admitted, viewOnly }) => {
         const codec = createMachineContentCodec(mode === 'plain' ? { encryptionMode: 'plain' }
             : { encryptionKey: new Uint8Array(32).fill(7), encryptionVariant: mode });
         const content = { mode: codec.mode, ...(codec.mode === 'e2ee' ? { cipher: { encryptRaw: codec.encodeRpc, decryptRaw: codec.decodeRpc } } : {}) };
@@ -89,14 +92,36 @@ describe('browser live capture', () => {
             const source = registry.resolve({ sourceId, streamFamily: 'browser.streamed' });
             if (!source.ok) throw new Error('capture source missing');
             const streamId = 'download-viewer';
-            const startRequest = MachineLiveStreamStartRequestV1Schema.parse({ v: 1, streamId, sourceId, streamFamily: 'browser.streamed',
-                sourceMachineId: 'machine', targetMachineId: 'viewer', routeKind: 'loopback_direct', maxFrameBytes });
+            const streamFamily = 'browser.streamed';
+            const sourceMachineId = 'machine';
+            const targetMachineId = viewOnly ? sourceMachineId : 'viewer';
+            const routeKind = viewOnly ? 'server_relay' : 'loopback_direct';
+            const startRequest = MachineLiveStreamStartRequestV1Schema.parse({
+                v: 1, streamId, sourceId, streamFamily, sourceMachineId, targetMachineId, routeKind, maxFrameBytes,
+                ...(viewOnly ? { viewerSocketId: 'watcher', authorization: {
+                    payload: {
+                        v: 2, grantId: 'grant', flowKind: 'live_stream', routeKind, streamId, streamFamily, sourceId,
+                        sourceMachineId, targetMachineId, accountId: 'owner', viewerAccountId: 'guest',
+                        sourceMachineInstallationId: 'installation', viewerSocketId: 'watcher', maxFrameBytes,
+                        aud: 'happier-live-stream-relay-authorization', iat: Date.now(), exp: Date.now() + 60_000,
+                        personalSourceAdmission: { homeServerIdentityId: 'home', actorAccountId: 'guest', streamFamily,
+                            sourceId, sourceOccurrenceId: 'occurrence', sessionBrowserSessionId: view.browserSessionId },
+                        sessionBrowserAccess: {
+                            kind: 'session.browser', sessionId: view.browserSessionId, actorAccountId: 'guest', custodianAccountId: 'owner',
+                            machineId: sourceMachineId, installationId: 'installation',
+                            effectiveAccess: { v: 1, level: 'view', sources: [{ kind: 'direct', shareId: 'share' }],
+                                capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel: 'view', canApprovePermissions: false }] }) },
+                        },
+                    },
+                    signature: { keyId: 'key', alg: 'Ed25519', valueBase64Url: 'AQID' },
+                } } : {}),
+            });
             const results: BrowserEventBatchV1[] = [];
             const frameSizes: Array<{ bytes: number; facts: string[] }> = [];
             const receipts: MachineLiveStreamReceiptV1[] = [];
             const sealedFrames: Promise<void>[] = [];
             const envelope = (frame: MachineLiveStreamFrameV1): MachineLiveStreamRelayEnvelopeV1 => ({
-                v: 1, sourceMachineId: 'machine', targetMachineId: 'viewer', message: { kind: 'frame', frame },
+                v: 1, sourceMachineId, targetMachineId, message: { kind: 'frame', frame },
             });
             const pump = startMachineLiveStreamFramePump({ streamId, caps: { maxFrameBytes }, startedAtMs: Date.now(), nowMs: Date.now,
                 emitReceipt: receipt => { receipts.push(receipt); }, emitFrame: frame => {
@@ -114,7 +139,7 @@ describe('browser live capture', () => {
                 } });
             const listenersBeforeStart = listeners.size;
             const started = await source.source.adapter.start({ streamId, callerAuthority: 'present_user', startRequest,
-                streamFamily: 'browser.streamed', sourceMachineId: 'machine', targetMachineId: 'viewer', caps: { maxFrameBytes },
+                streamFamily, sourceMachineId, targetMachineId, caps: { maxFrameBytes },
                 startedAtMs: Date.now(), expiresAtMs: Date.now() + 60_000, nowMs: Date.now, applyControl: pump.applyControl,
                 emitReceipt: receipt => { receipts.push(receipt); }, offerFrame: pump.offerFrame,
                 getFramePayloadByteLimit: frame => resolveMachineLiveStreamFramePayloadByteLimit({ envelope: envelope(frame), maxFrameBytes, codec }) });
@@ -129,6 +154,19 @@ describe('browser live capture', () => {
             }
             if (!started.ok) throw new Error('capture did not start');
             stop = started.session.stop;
+            if (viewOnly) {
+                expect(started.session.applySidebandControl?.({ v: 1, kind: 'browser_input', sourceId, streamId,
+                    eventId: 'readonly-save', controlEpoch: automation.getStatus(view).controlEpoch,
+                    event: { kind: 'download', target: 'page', sequence: 0, downloadId: 'dl', offset: 0, byteLength: 3 } }))
+                    .toEqual({ ok: false, reasonCode: 'capture_source_denied' });
+                await vi.waitFor(() => expect(results.find(batch => batch.inputResult)?.inputResult).toMatchObject({
+                    automationRequestId: 'readonly-save', status: 'failed', errorCode: 'policy_denied',
+                    diagnostics: { reasonCode: 'capture_source_denied' },
+                }));
+                expect(results.some(batch => batch.inputResult?.interactionResult?.kind === 'download')).toBe(false);
+                await Promise.all(sealedFrames);
+                return;
+            }
             const chunks: Buffer[] = [];
             let offset = 0;
             for (let sequence = 0; ; sequence++) {
@@ -174,6 +212,9 @@ describe('browser live capture', () => {
             openPage: async () => ({ targetId: 'page', sessionId: 'cdp-page' }),
             dispatchPageCommand: async (command: { method: string; params?: Record<string, unknown> }) => {
                 if (command.method === 'Input.dispatchDragEvent') dragEvents.push(command.params ?? {});
+                if (command.method === 'Page.getFrameTree') return {
+                    frameTree: { frame: { id: 'main', loaderId: 'initial-document', url: 'https://example.test/' } },
+                };
                 return {};
             },
             dispatchBrowserCommand: async () => ({ success: true }),
@@ -305,6 +346,82 @@ describe('browser live capture', () => {
             }
         } finally {
             await stop?.(); await stopObserver?.(); registration.dispose(); await producer.dispose(); automation.dispose(); adapter.dispose(); await interactions.dispose();
+        }
+    });
+
+    it('records the first Browser picture and subsequent changes over loopback', async () => {
+        const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
+        let now = Date.now();
+        const pictures = ['first-picture', 'second-picture', 'third-picture'];
+        const publishPicture = () => {
+            const picture = pictures.shift();
+            if (!picture) throw new Error('No fixture picture available');
+            now += 1000;
+            for (const listener of listeners) listener({ method: 'Page.screencastFrame', sessionId: 'cdp-page',
+                params: { sessionId: now, data: Buffer.from(picture).toString('base64') } });
+        };
+        const transport = {
+            openPage: async () => ({ targetId: 'page', sessionId: 'cdp-page' }),
+            dispatchPageCommand: async ({ method }: { method: string }) => {
+                if (method === 'Page.startScreencast') publishPicture();
+                return {};
+            },
+            dispatchBrowserCommand: async () => ({ success: true }),
+            subscribeCdpEvents: (listener: BrowserSidecarCdpEventSubscriber) => {
+                listeners.add(listener); return () => { listeners.delete(listener); };
+            },
+        };
+        const view = { browserSessionId: 'browser', viewId: 'view' };
+        const sourceId = browserViewKey(view);
+        const adapter = createBrowserSidecarCdpControlAdapter({ browserSessionId: 'browser', sidecarId: 'sidecar', transport });
+        const contextCapture = { transport, resolvePageHandle: adapter.resolvePageHandle, subscribeCdpEvents: transport.subscribeCdpEvents,
+            subscribeViewLifecycle: adapter.subscribeViewLifecycle };
+        const registry = createMachineLiveStreamCaptureRegistry();
+        const producer = createBrowserCdpScreencastProducer({ contextCapture, nowMs: () => now });
+        const registration = registerBrowserLiveCapture({ registry, contextCapture, producer, automation: () => null });
+        const encoded: string[] = [];
+        const recording = createBrowserRecordingDaemonService({
+            now: () => now,
+            mediaWriter: {
+                persistRecording: async ({ artifact }) => ({ refKind: 'sessionMedia', mediaId: 'fixture-media',
+                    mediaKind: 'video', mimeType: artifact.mimeType, sizeBytes: artifact.byteSize }),
+                discardRecording: async () => {},
+            },
+            captureAdapters: [createBrowserRecordingStreamFrameCaptureAdapter({
+                captureRegistry: registry,
+                nowMs: () => now,
+                encoderFactory: async () => ({
+                    appendFrame: frame => { encoded.push(frame.payload.toString()); },
+                    finish: async () => ({ byteSize: 64, source: { kind: 'local-file', path: '/synthetic/recording.mp4' } }),
+                    discard: async () => {},
+                }),
+            })],
+        });
+        try {
+            await adapter.dispatchCommand({ kind: 'openView', commandId: 'open', focus: true, ...view, platform: 'web',
+                target: { kind: 'externalUrl', targetId: 'external', url: 'https://example.test/' } });
+            const started = await recording.startRecording({ ...view,
+                browserRecordingEnabled: true,
+                recordingCapabilities: { enabled: true, attachmentsEnabled: true, available: true, supportedCaptureKinds: ['streamFrameCapture'],
+                    supportedMimeTypes: ['video/mp4'], supportedAdapterKinds: ['streamedBrowserSurface'], maxFps: 12, audioSupported: false,
+                    cursorOverlaySupported: true, actionTimelineChaptersSupported: true, supportedRetentionClasses: ['preSend'],
+                    disabledReasons: [], policyDeniedReasons: [] },
+                profileId: 'profile', targetKind: 'streamedBrowser', adapterKind: 'streamedBrowserSurface', renderEngineKind: 'streamedSurface',
+                captureKind: 'streamFrameCapture', fidelity: 'streamFrame', navigationGeneration: 0, mimeType: 'video/mp4',
+                retentionClass: 'preSend', recordingId: 'loopback-recording',
+                captureSource: { kind: 'machineLiveStream', streamFamily: 'browser.streamed', sourceId },
+            });
+            expect(started).toMatchObject({ status: 'started' });
+            await new Promise<void>(ready => setImmediate(ready));
+            publishPicture();
+            await new Promise<void>(ready => setImmediate(ready));
+            publishPicture();
+            const stopped = await recording.stopRecording({ recordingId: 'loopback-recording', navigationGenerationEnd: 0 });
+            expect(stopped).toMatchObject({ status: 'finalized', recording: { frameCount: 3 } });
+            expect(encoded).toEqual(['first-picture', 'second-picture', 'third-picture']);
+        } finally {
+            await recording.cancelRecording({ recordingId: 'loopback-recording', reason: 'user_canceled' });
+            registration.dispose(); await producer.dispose(); adapter.dispose();
         }
     });
 
@@ -493,6 +610,34 @@ describe('browser live capture', () => {
                 expect(metadata.filter(frame => frame.batch.viewerInput?.controlling).every(frame => frame.batch.events.some(event =>
                     event.kind === 'controllerChanged' && event.state.controller === 'human'))).toBe(true);
             });
+            const reportHoveredLink = (url: string | null, sessionId = 'cdp-page') => {
+                for (const listener of listeners) listener({ method: 'Runtime.bindingCalled', sessionId,
+                    params: { name: '__happierHoveredLink', payload: JSON.stringify(url), executionContextId: 7 } });
+            };
+            reportHoveredLink('https://unrelated.test/', 'unrelated-page');
+            reportHoveredLink('https://example.test/first');
+            reportHoveredLink('https://example.test/first');
+            reportHoveredLink('https://example.test/second');
+            reportHoveredLink(null);
+            await vi.waitFor(() => {
+                const destinations = frames.filter(frame => frame.payloadKind === 'metadata').flatMap(frame => {
+                    const batch = BrowserEventBatchV1Schema.parse(JSON.parse(Buffer.from(frame.payloadBase64, 'base64').toString('utf8')));
+                    return 'hoveredLink' in batch ? [{ streamId: frame.streamId, url: batch.hoveredLink }] : [];
+                });
+                expect(destinations).toEqual([
+                    { streamId: 'controller', url: 'https://example.test/first' },
+                    { streamId: 'controller', url: 'https://example.test/second' },
+                    { streamId: 'controller', url: null },
+                ]);
+            });
+            // The person's own pointer move is reported around its effect; leaving the link still clears the address.
+            const readHovered = () => frames.filter(frame => frame.payloadKind === 'metadata' && frame.streamId === 'controller')
+                .map(frame => BrowserEventBatchV1Schema.parse(JSON.parse(Buffer.from(frame.payloadBase64, 'base64').toString('utf8'))).hoveredLink)
+                .filter(link => link !== undefined);
+            reportHoveredLink('https://example.test/third');
+            await automation.recordHumanInput({ ...view, authority: 'present_user' });
+            reportHoveredLink(null);
+            await vi.waitFor(() => expect(readHovered().slice(3)).toEqual(['https://example.test/third', null]));
             const broker = createBrowserDaemonControlBroker();
             broker.registerAdapter(adapter);
             const routes = createBrowserDaemonControlRoutes({ broker, automation: () => automation });
@@ -724,6 +869,9 @@ describe('browser live capture', () => {
             dispatchPageCommand: async (command: (typeof commands)[number]) => {
                 commands.push(command);
                 if (failInput && command.method === 'Input.insertText') throw new Error('native input failed');
+                if (command.method === 'Page.getFrameTree') return {
+                    frameTree: { frame: { id: 'main', loaderId: 'initial-document', url: 'https://example.test/' } },
+                };
                 return {};
             },
             dispatchBrowserCommand: async () => ({ success: true }),

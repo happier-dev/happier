@@ -20,6 +20,15 @@ describe('controller push deployment filters', () => {
     expect(shouldDeployPushRange({ ...evidence(['app/main.ts']), paths: ['!docs/**'] })).toBe(true);
   });
 
+  it.each(['settings.yml', '.settings.yml', 'app/.settings.yml', 'app/.config/settings.yml'])(
+    'matches tracked configuration files through ordered globs: %s', path => {
+      const input = evidence([path]);
+      expect(shouldDeployPushRange({ ...input, paths: ['**/*.{json,yml}'] })).toBe(true);
+      expect(shouldDeployPushRange({ ...input, paths: ['**/*.yml', '!**/*.yml'] })).toBe(false);
+      expect(shouldDeployPushRange({ ...input, paths: ['!**/*.yml'] })).toBe(false);
+    },
+  );
+
   it('suppresses only a complete exact range whose every commit carries a skip marker', () => {
     expect(shouldDeployPushRange(evidence(['app/main.ts'], ['one [skip ci]', 'two [skip cd]']))).toBe(false);
     expect(shouldDeployPushRange(evidence(['app/main.ts'], ['one [skip ci]', 'ordinary change']))).toBe(true);
@@ -41,9 +50,9 @@ describe('controller push deployment filters', () => {
     ]) expect(shouldDeployPushRange({ ...altered, paths: ['app/**'] })).toBe(true);
   });
 
-  it('includes both sides of a rename when deciding affected paths', () => {
+  it.each(['app/old.ts', 'app/.old.ts'])('includes both sides of a rename from %s', previousPath => {
     const input = evidence(['docs/new.md']);
-    const file = { ...input.comparison!.inventory.files[0]!, previousPath: 'app/old.ts', changeKind: 'renamed' };
+    const file = { ...input.comparison!.inventory.files[0]!, previousPath, changeKind: 'renamed' };
     expect(shouldDeployPushRange({ ...input, comparison: { ...input.comparison!, inventory: {
       ...input.comparison!.inventory, files: [file] } }, paths: ['app/**'] })).toBe(true);
   });

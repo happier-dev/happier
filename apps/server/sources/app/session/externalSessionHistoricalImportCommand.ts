@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { ExternalSessionOperationSocketCommandV1Schema, makeExternalSessionHistoricalImportBatchIdV1, validateExternalSessionOperationSocketBatchV1, type ExternalSessionOperationClaimV1, type ExternalSessionOperationSocketBatchLimitsV1, type ExternalSessionOperationSocketCommandV1, type ExternalSessionOperationSocketResponseV1 } from '@happier-dev/protocol/sessions/external/operationActionsV1';
 import { ExternalSessionMaterializationPublicationV1Schema, type ExternalSessionMaterializationPublicationV1, type ExternalSessionPriorStableStorageV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 
+import { createSessionMachineAccessKeyInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { prepareSessionAccountCursorLocks } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
@@ -21,7 +22,6 @@ import {
     writeExternalSessionHistoricalImportRecordInTx,
     type ExactHostSessionSystemRecordLookup,
 } from "@/app/session/systemRecords/sessionSystemRecordService";
-import { activityCache } from "@/app/presence/sessionCache";
 import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { deleteMessageReactionsForMessageIdsInTx } from "@/app/expressions/deleteMessageReactions";
@@ -1275,7 +1275,7 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
         if (
             isNewBegin
             && session.currentStorageState !== "snapshot_complete"
-            && (session.active || activityCache.isSessionObservedActive(session.id))
+            && session.active
         ) {
             return errorResponse("session_active", "Stop the Session before importing its conversation.");
         }
@@ -1760,6 +1760,15 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
             });
             if (transitioned.count !== 1) {
                 throw new HistoricalImportStorageStateTransitionConflictError();
+            }
+            if (job.priorStorageState === "machine_only") {
+                // Publication is the first point where the source Machine has a Home transcript to continue.
+                await createSessionMachineAccessKeyInTx(tx, {
+                    accountId: params.actorUserId,
+                    machineId: job.machineId,
+                    sessionId: session.id,
+                    data: randomUUID(),
+                });
             }
             // People it was shared with before can open it from now on. Their keys come from
             // the owner's computer, which counts only people who can see the Session.

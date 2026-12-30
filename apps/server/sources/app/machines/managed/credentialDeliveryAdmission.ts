@@ -23,7 +23,7 @@ import { ManagedMachineActionInputSchemasV1 } from '@happier-dev/protocol/machin
 
 import { hasBoundManagedLifecycle, ManagedMachineError, readManagedController, readManagedEnrollmentAccountId, readManagedLaunchReadableByHome,
     readManagedProjectionFactsInTx, requireManagedControllerFromFacts,
-    type ManagedProjectionController, type ManagedProjectionFacts, type StoredManagedMachine } from './managedRows';
+    type ManagedControllerFacts, type ManagedProjectionFacts, type StoredManagedMachine } from './managedRows';
 
 const MANAGED_NATIVE_TARGET_CONTROLLER_SELECT = {
     id: true, accountId: true, kind: true, installationId: true, installationPublicKey: true, active: true,
@@ -174,7 +174,7 @@ export async function readManagedNativeCredentialTargetsInTx(
     if (sameHomeCandidates.length === 0) return resolved;
 
     // Validate controller custody/availability before reading launch snapshots or plugin projections.
-    const controllersById = new Map<string, ManagedProjectionController>();
+    const controllersById = new Map<string, ManagedControllerFacts>();
     const controllerMachineIds = [...new Set(sameHomeCandidates.map(candidate => candidate.controller.machineId))];
     for (const chunk of portableQueryChunks({ values: controllerMachineIds, bindingsPerValue: 1, fixedBindings: 2 })) {
         const rows = await tx.machine.findMany({
@@ -312,7 +312,7 @@ async function readManagedCredentialDeliveryAuthority(tx: Tx, input: ManagedCred
         input.continuingRequestId ? { sessionId: request.sessionId, requestId: input.continuingRequestId, operation } : undefined)) return null;
     const eligible = await validateSessionTeamCredentialNativeCensusInTx(tx, {
         accountId: input.actorAccountId, request, censusBindings: census.bindings, authentication: input.authentication,
-    });
+    }, target);
     if (!eligible.ok) return null;
     // Exact installed lifetime cleanup reduces authority. Revoked consumption,
     // an ended Session or a disabled source must not prevent removing its rule.

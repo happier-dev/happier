@@ -39,7 +39,7 @@ type StatsRow<Group> = Extract<DatabaseStatsObservationV1, { status: 'available'
 
 /** No read has used it since statistics started, and it enforces nothing. */
 export function isDatabaseIndexUnused(index: StatsRow<'indexes'>[number]): boolean {
-    return index.scans === '0' && !index.primary && !index.constraint;
+    return index.scans === '0' && !index.unique && !index.primary && !index.constraint;
 }
 
 /** Above this a person waiting for one call notices it. */
@@ -54,15 +54,18 @@ const HIGH_TOTAL_SHARE = 0.25;
 const BIG_SCAN_BYTES = 8n * 1024n * 1024n;
 
 /** A repeated statement: one slow call, such as a person's own query, is not worth changing. */
-export function readStatementFindingReason({ calls, totalTimeMs }: StatsRow<'statements'>[number], listTimeMs: number): DatabaseFindingReason | undefined {
-    if (totalTimeMs >= HIGH_TOTAL_MS && totalTimeMs >= listTimeMs * HIGH_TOTAL_SHARE) return 'slow';
+export function readStatementFindingReason({ calls, totalTimeMs }: StatsRow<'statements'>[number], listTimeMs?: number): DatabaseFindingReason | undefined {
     const count = BigInt(calls);
-    return count > 1n && (databaseMeanTimeMs(count, totalTimeMs) ?? 0) >= NOTICEABLE_MS ? 'slow' : undefined;
+    if (count > 1n && (databaseMeanTimeMs(count, totalTimeMs) ?? 0) >= NOTICEABLE_MS) return 'slow';
+    if (listTimeMs !== undefined && totalTimeMs >= HIGH_TOTAL_MS && totalTimeMs >= listTimeMs * HIGH_TOTAL_SHARE) {
+        return 'high_total_time';
+    }
+    return undefined;
 }
 
 export function readTableFindingReason(table: StatsRow<'tables'>[number]): DatabaseFindingReason | undefined {
     const { deadRows, liveRows, sequentialScans, indexScans, size } = table;
-    // PostgreSQL vacuums a table by itself past 50 rows plus a fifth of it; more than that means vacuum is behind.
+    // Flag a high dead-row count from the reported statistics.
     if (deadRows !== undefined && liveRows !== undefined && BigInt(deadRows) > 50n + BigInt(liveRows) / 5n) return 'dead_rows';
     if (size !== undefined && BigInt(size.bytes) >= BIG_SCAN_BYTES && sequentialScans !== undefined && indexScans !== undefined
         && BigInt(sequentialScans) > BigInt(indexScans)) return 'full_scans';

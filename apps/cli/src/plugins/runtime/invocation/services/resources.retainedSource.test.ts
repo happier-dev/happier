@@ -8,7 +8,7 @@ import { PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/custom-ac
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { attestRetainedPluginSource } from '@/plugins/runtime/retainedPluginSourceAttestation';
 
-import { createStableRetainedPluginResourcesOwner } from './resources';
+import { createRetainedRunnerPluginResources, createStableRetainedPluginResourcesOwner } from './resources';
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -60,6 +60,31 @@ describe('retained Custom ACP source → strict Resource admission', () => {
             signal: new AbortController().signal, isOccurrenceCurrent: () => true }).read('brand-icon');
         expect(resource).toMatchObject({ kind: 'asset', contentType: 'image/png' });
         expect(resource.bytes).toEqual(new Uint8Array(bytes));
+    });
+
+    it.each(['missing', 'invalid'] as const)('starts a retained runner with a %s brand icon', async (state) => {
+        const { source } = await retainedCustomAcpSource();
+        const iconPath = join(source.rootPath, 'assets', 'brand.png');
+        if (state === 'missing') await rm(iconPath);
+        else await writeFile(iconPath, 'invalid PNG');
+        const params = {
+            sourceIdentity: source.cacheIdentity,
+            pluginId: source.manifest.id,
+            rootPath: source.rootPath,
+            declarations: source.manifest.contributes.resources,
+            brandIconResourceId: source.manifest.brand?.iconResourceId,
+        };
+        const retained = await createRetainedRunnerPluginResources(params);
+        if (!retained) throw new Error('Expected retained Resource owner');
+        const service = retained.owner.bind({
+            pluginId: params.pluginId, signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+        });
+        expect(retained.owner.getPluginBrandAsset(params.pluginId)).toEqual({ state });
+        expect(retained.describe(service)).toEqual({});
+        await expect(createRetainedRunnerPluginResources({ ...params, declarations: [
+            ...params.declarations,
+            { id: 'required', kind: 'asset', path: './assets/required.png', contentType: 'image/png' },
+        ] })).rejects.toMatchObject({ code: 'plugin_resource_missing' });
     });
 
     it('identifies the invalid identity field without disclosing its value', async () => {

@@ -330,3 +330,14 @@ describe("AgentInputOverlayLayer presentation:'list' close routing (R16c Major 7
         expect(capture.descriptorOnSelectCalls).toEqual([]);
     });
 });
+
+describe('AgentInputOverlayLayer agent picker footer', () => {
+    it('lets the footer close the picker before it opens a window of its own', async () => {
+        const onAgentPickerRequestClose = vi.fn();
+        const screen = await renderScreen(<AgentInputOverlayLayer {...baseOverlayProps} showAgentPicker hasAgentPickerOptions
+            onAgentPickerRequestClose={onAgentPickerRequestClose} agentPickerFooter={closePicker => React.createElement('Footer', { onHandOver: closePicker })} />);
+        const picker = screen.tree.root.findByType('AgentInputChipPickerPopover' as never);
+        picker.props.footer.props.onHandOver();
+        expect(onAgentPickerRequestClose).toHaveBeenCalledOnce();
+    });
+});

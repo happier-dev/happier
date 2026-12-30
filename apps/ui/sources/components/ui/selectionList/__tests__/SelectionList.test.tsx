@@ -429,6 +429,7 @@ describe('SelectionList (orchestrator)', () => {
 
         for (const id of ['sl:transition', 'sl:transition-current-layer']) {
             const frame = screen.findByTestId(id);
+            if (!frame) throw new Error(`Expected selection list frame ${id}`);
             expect(flattenStyle(frame.props.style)).toMatchObject({
                 flexBasis: 'auto',
                 flexShrink: 1,

@@ -13,6 +13,8 @@ import type { ResourceSpaceMembershipV1 } from '@happier-dev/protocol/collection
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { isRecord } from '@happier-dev/protocol/common/records';
+import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import {
   MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS,
   Popover,
@@ -56,7 +58,7 @@ const SPACE_MEMBERSHIP_FOR: SpaceMembershipFor = {
 type CollectionSpaceKindMembershipKeys = Readonly<{ smart: TranslationKeyNoParams; manual: TranslationKeyNoParams }>;
 
 type SpaceForm = Readonly<{
-  error: string | null;
+  error: Readonly<{ message: string; retrySave: boolean }> | null;
   busy: boolean;
 }> & (
   | Readonly<{ mode: 'create' }>
@@ -111,22 +113,28 @@ export function useCollectionSpaceEditing<K extends CollectionEntityKindV1>(
   const editSummary = React.useMemo(() => savedFilter === undefined
     ? NO_SUMMARY : summarizeSavedFilter?.(savedFilter) ?? NO_SUMMARY, [savedFilter, summarizeSavedFilter]);
 
-  const invoke = React.useCallback(
-    async (mutation: CollectionSpaceMutationV1<K>, operation?: UiActionOperation): Promise<boolean> => {
+  const write = React.useCallback(
+    async (mutation: CollectionSpaceMutationV1<K>, operation?: UiActionOperation): Promise<string | null> => {
+      const fallback = t(mutation.op === 'delete' || mutation.op === 'resetDefault'
+        ? 'errors.operationFailed' : 'sessionsList.spacesSaveFailed');
       try {
         const result = await execute('settings.invoke', {
           anchor: refs.spaces.anchor,
           input: { kind: 'collection_space', entityKind, mutation },
         }, operation);
-        const status = result.ok
-          ? (result.result as { status?: unknown } | null)?.status
-          : undefined;
-        return status === 'completed';
-      } catch {
-        return false;
+        if (!result.ok) return resolveActionExecutionFailureMessage(result, fallback) ?? fallback;
+        const outcome = isRecord(result.result) ? result.result : null;
+        if (outcome?.status === 'completed') return null;
+        return resolveActionExecutionErrorMessage({ code: outcome?.reason }, fallback, { closedCodesOnly: true });
+      } catch (error) {
+        return resolveActionExecutionErrorMessage(error, fallback);
       }
     },
     [execute, entityKind, refs.spaces.anchor],
+  );
+  const invoke = React.useCallback(
+    async (mutation: CollectionSpaceMutationV1<K>, operation?: UiActionOperation) => (await write(mutation, operation)) === null,
+    [write],
   );
 
   const selectSpace = React.useCallback(
@@ -159,14 +167,15 @@ export function useCollectionSpaceEditing<K extends CollectionEntityKindV1>(
     });
   }, [membershipKind, onWillOpenForm, selectedSpace, spaces]);
   const closeForm = React.useCallback(() => setForm(null), []);
-  const saveChanges = React.useCallback(() => {
+  const saveChanges = React.useCallback(async () => {
     if (!selectedSpace) return;
-    void invoke({
+    const refusal = await write({
       op: 'edit',
       spaceId: selectedSpace.id,
       changes: { filter: currentFilter },
     });
-  }, [currentFilter, invoke, selectedSpace]);
+    if (refusal !== null) Modal.alert(t('errors.operationFailed'), refusal);
+  }, [currentFilter, write, selectedSpace]);
   const submitForm = React.useCallback(
     async (value: CollectionSpaceFormValue) => {
       if (!form || (form.mode === 'edit' && !editTarget)) return;
@@ -202,37 +211,41 @@ export function useCollectionSpaceEditing<K extends CollectionEntityKindV1>(
       }
       const pending = { ...form, busy: true, error: null };
       setForm(pending);
-      const accepted = await invoke(mutation);
+      const refusal = await write(mutation);
       setForm((current) =>
         current !== pending
           ? current
-          : accepted
+          : refusal === null
             ? null
             : {
                 ...current,
                 busy: false,
-                error: t('sessionsList.spacesSaveFailed'),
+                error: { message: refusal, retrySave: true },
               },
       );
     },
-    [currentFilter, editTarget, entityKind, form, invoke],
+    [currentFilter, editTarget, entityKind, form, write],
   );
   const deleteTarget = React.useCallback(async () => {
     if (!editTarget) return;
-    const closeIfCurrent = () => setForm(current => current === form ? null : current);
-    if (editTarget.id === defaultSpaceId) {
-      if (await invoke({ op: 'resetDefault' })) closeIfCurrent();
-      return;
+    const reset = editTarget.id === defaultSpaceId;
+    if (!reset) {
+      // Removing a definition keeps one confirmation; the sessions it held stay where they are.
+      const confirmed = await Modal.confirm(
+        t('sessionsList.spacesDeleteTitle', { name: editTarget.name }),
+        t('sessionsList.spacesDeleteBody'),
+        { confirmText: t('sessionsList.spacesDelete'), destructive: true },
+      );
+      if (!confirmed) return;
     }
-    // Removing a definition keeps one confirmation (P6 §7.1); the sessions it held stay where they are.
-    const confirmed = await Modal.confirm(
-      t('sessionsList.spacesDeleteTitle', { name: editTarget.name }),
-      t('sessionsList.spacesDeleteBody'),
-      { confirmText: t('sessionsList.spacesDelete'), destructive: true },
-    );
-    if (!confirmed) return;
-    if (await invoke({ op: 'delete', spaceId: editTarget.id }, { confirmed: true })) closeIfCurrent();
-  }, [defaultSpaceId, editTarget, form, invoke]);
+    const refusal = reset
+      ? await write({ op: 'resetDefault' })
+      : await write({ op: 'delete', spaceId: editTarget.id }, { confirmed: true });
+    setForm(current => {
+      if (current === null || current !== form) return current;
+      return refusal === null ? null : { ...current, error: { message: refusal, retrySave: false } };
+    });
+  }, [defaultSpaceId, editTarget, form, write]);
   /** Moves a space before another (null: to the end); the strip, menu, swipes and digits follow the order. */
   const reorder = React.useCallback(
     (spaceId: string, beforeSpaceId: string | null) =>
@@ -266,7 +279,8 @@ export function useCollectionSpaceEditing<K extends CollectionEntityKindV1>(
         {...(membershipKeys ? { membershipDescriptions: {
           smart: t(membershipKeys.smart), manual: t(membershipKeys.manual) } } : {})}
         busy={form.busy}
-        error={form.error}
+        error={form.error?.message}
+        retrySave={form.error?.retrySave}
         // Definitions live in an Account's settings: without one there is nowhere to save (P6 §7.2).
         disabledReason={serverId && accountId ? null : t('sessionsList.spacesNeedsAccount')}
         deletion={

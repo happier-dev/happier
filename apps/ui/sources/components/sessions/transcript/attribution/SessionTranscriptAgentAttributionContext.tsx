@@ -5,18 +5,24 @@ import type { Message } from "@happier-dev/session-core/messages";
 
 import {
     buildSessionTranscriptAgentAttributionIndex,
-    createSessionTranscriptAgentAttributionBoundarySignature,
     EMPTY_SESSION_TRANSCRIPT_AGENT_ATTRIBUTION_INDEX,
     resolveHistoricalAgentIdAtSeq,
     type SessionTranscriptAgentAttributionIndex,
 } from "@happier-dev/session-core/messages";
+
+import type { TranscriptForkMessageMetadataById } from '../chatListTypes';
+import { useOptionalSessionTranscriptSource } from '../source/SessionTranscriptSourceContext';
+
+type TranscriptAttribution =
+    | SessionTranscriptAgentAttributionIndex
+    | Readonly<{ byOrigin: ReadonlyMap<string, SessionTranscriptAgentAttributionIndex> }>;
 
 /**
  * Transcript-scoped: the divider boundary index, built once at the transcript
  * root. Rows never rebuild it.
  */
 const SessionTranscriptAgentAttributionIndexContext =
-    React.createContext<SessionTranscriptAgentAttributionIndex>(
+    React.createContext<TranscriptAttribution>(
         EMPTY_SESSION_TRANSCRIPT_AGENT_ATTRIBUTION_INDEX,
     );
 
@@ -46,26 +52,53 @@ export function useTranscriptRowSeq(): number | null {
 export function useSessionTranscriptAgentAttributionIndexForMessages(
     messagesById: Readonly<Record<string, Message>>,
     messageIdsOldestFirst: readonly string[],
-): SessionTranscriptAgentAttributionIndex {
-    const messages = React.useMemo(
-        () => messageIdsOldestFirst.map((id) => messagesById[id]),
-        [messageIdsOldestFirst, messagesById],
-    );
-    const boundarySignature = React.useMemo(
-        () => createSessionTranscriptAgentAttributionBoundarySignature(messages),
-        [messages],
-    );
-    // `boundarySignature` contains every output-relevant part of `messages`.
-    // Rebuilding for a fresh message-map identity would republish the Context.
+    forkMessageMetadataById?: TranscriptForkMessageMetadataById | null,
+): TranscriptAttribution {
+    const [index, boundarySignature] = React.useMemo((): [TranscriptAttribution, string] => {
+        if (!forkMessageMetadataById) {
+            const index = buildSessionTranscriptAgentAttributionIndex(messageIdsOldestFirst.map(id => messagesById[id]));
+            return [index, JSON.stringify(index)];
+        }
+
+        // A replay combines independent Session sequences. Only the dividers
+        // from the row's own Session can interpret its sequence.
+        const messagesByOrigin = new Map<string, Message[]>();
+        for (const id of messageIdsOldestFirst) {
+            const message = messagesById[id];
+            if (message?.kind !== 'agent-event') continue;
+            const origin = forkMessageMetadataById[id]?.originSessionId;
+            if (origin === undefined) continue;
+            const messages = messagesByOrigin.get(origin);
+            if (messages) messages.push(message);
+            else messagesByOrigin.set(origin, [message]);
+        }
+        const byOrigin = new Map<string, SessionTranscriptAgentAttributionIndex>();
+        for (const origin of [...messagesByOrigin.keys()].sort()) {
+            const index = buildSessionTranscriptAgentAttributionIndex(messagesByOrigin.get(origin));
+            if (index.boundaries.length > 0) byOrigin.set(origin, index);
+        }
+        return [{ byOrigin }, JSON.stringify([...byOrigin])];
+    }, [forkMessageMetadataById, messageIdsOldestFirst, messagesById]);
+
+    // The signature includes every boundary and its origin, so a streamed row
+    // with no attribution change can keep the previously published index.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    return React.useMemo(
-        () => buildSessionTranscriptAgentAttributionIndex(messages),
-        [boundarySignature],
-    );
+    return React.useMemo(() => index, [boundarySignature]);
 }
 
-export function useSessionTranscriptAgentAttributionIndex(): SessionTranscriptAgentAttributionIndex {
+export function useSessionTranscriptAgentAttributionIndex(): TranscriptAttribution {
     return React.useContext(SessionTranscriptAgentAttributionIndexContext);
+}
+
+export function resolveHistoricalTranscriptAgentId(
+    index: TranscriptAttribution,
+    seq: number | null | undefined,
+    originSessionId: string | undefined,
+): AgentId | null {
+    if ('byOrigin' in index) {
+        return resolveHistoricalAgentIdAtSeq(originSessionId === undefined ? undefined : index.byOrigin.get(originSessionId), seq);
+    }
+    return resolveHistoricalAgentIdAtSeq(index, seq);
 }
 
 /**
@@ -80,11 +113,12 @@ export function useSessionTranscriptAgentAttributionIndex(): SessionTranscriptAg
  * sit under a {@link TranscriptRowSeqProvider}.
  */
 export function useHistoricalTranscriptAgentId(seq?: number | null): AgentId | null {
-    const index = React.useContext(SessionTranscriptAgentAttributionIndexContext);
+    const index = useSessionTranscriptAgentAttributionIndex();
+    const originSessionId = useOptionalSessionTranscriptSource()?.sessionId;
     const rowSeq = React.useContext(TranscriptRowSeqContext);
     const effectiveSeq = seq === undefined ? rowSeq : seq;
     return React.useMemo(
-        () => resolveHistoricalAgentIdAtSeq(index, effectiveSeq),
-        [index, effectiveSeq],
+        () => resolveHistoricalTranscriptAgentId(index, effectiveSeq, originSessionId),
+        [index, effectiveSeq, originSessionId],
     );
 }

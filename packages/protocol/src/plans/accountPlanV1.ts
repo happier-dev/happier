@@ -47,20 +47,63 @@ export const PLAN_INTERVALS_V1 = ['month', 'year'] as const;
 export const PlanIntervalV1Schema = lazyZodSchema(() => z.enum(PLAN_INTERVALS_V1));
 export type PlanIntervalV1 = z.infer<typeof PlanIntervalV1Schema>;
 
+export const AccountPlanRenewalTargetV1Schema = lazyZodSchema(() => z.object({
+  planId: z.string(),
+  interval: PlanIntervalV1Schema,
+}));
+export type AccountPlanRenewalTargetV1 = z.infer<typeof AccountPlanRenewalTargetV1Schema>;
+
 export const BILLING_PLAN_CHANGE_PATH_V1 = '/v1/billing/plan-switch';
+
+/** The payer and paid term presented when a plan change was confirmed. */
+export const BillingPlanChangeSourceV1Schema = lazyZodSchema(() => z.strictObject({
+  subscriptionId: z.string().check(z.trim(), z.minLength(1)),
+  planId: z.string().check(z.trim(), z.minLength(1)),
+  interval: PlanIntervalV1Schema,
+  endsAt: z.nullable(z.int()),
+  renews: z.boolean(),
+}));
+export type BillingPlanChangeSourceV1 = z.infer<typeof BillingPlanChangeSourceV1Schema>;
+
+export function billingPlanChangeSourceV1(
+  source: Omit<BillingPlanChangeSourceV1, 'subscriptionId' | 'interval'> & Readonly<{
+    subscriptionId?: string;
+    interval?: PlanIntervalV1;
+  }>,
+): BillingPlanChangeSourceV1 | undefined {
+  const { subscriptionId, planId, interval = 'month', endsAt, renews } = source;
+  return subscriptionId ? { subscriptionId, planId, interval, endsAt, renews } : undefined;
+}
 
 export const BillingPlanChangeInputV1Schema = lazyZodSchema(() => z.strictObject({
   offerId: z.string().check(z.trim(), z.minLength(1)),
   interval: z.optional(PlanIntervalV1Schema),
+  /** Keep clears a pending interval change. Reviewed confirms the price of changing periods. */
+  intervalChange: z.optional(z.enum(['keep', 'reviewed'])),
+  reviewedSource: z.optional(BillingPlanChangeSourceV1Schema),
+  vaultSubscriptionId: z.optional(z.string().check(z.minLength(1))),
+  /** The confirmation explicitly said the ending plan would renew again. */
+  renewalShown: z.optional(z.boolean()),
 }));
 export type BillingPlanChangeInputV1 = z.infer<typeof BillingPlanChangeInputV1Schema>;
 
 export const BillingPlanChangeResultV1Schema = lazyZodSchema(() => z.strictObject({
   status: z.enum(['changed', 'unchanged']),
+  vaultChange: z.optional(z.enum(['resumed', 'scheduled'])),
+}));
+
+export const SupporterGitHubCompletionV1Schema = lazyZodSchema(() => z.object({
+  linked: z.enum(['sponsor', 'supporter', 'contributor', 'none']),
 }));
 
 /** Ends the signed-in Account's own web plan at the end of its paid period. */
 export const BILLING_PLAN_CANCEL_PATH_V1 = '/v1/billing/plan-cancel';
+
+/** Names the subscription the person was shown, so a confirmation never ends a different one. */
+export const BillingPlanCancelInputV1Schema = lazyZodSchema(() => z.strictObject({
+  subscriptionId: z.string().check(z.trim(), z.minLength(1)),
+}));
+export type BillingPlanCancelInputV1 = z.infer<typeof BillingPlanCancelInputV1Schema>;
 
 export const BillingPlanCancelResultV1Schema = lazyZodSchema(() => z.strictObject({
   status: z.literal('scheduled'),
@@ -147,6 +190,8 @@ export type BillingRefreshInputV1 = z.infer<typeof BillingRefreshInputV1Schema>;
 export const BillingRefreshResultV1Schema = lazyZodSchema(() => z.object({
   ok: z.literal(true),
   checkoutReceipt: z.optional(BillingCheckoutReceiptV1Schema),
+  /** Full refund of the named Team checkout. Team subscription status is read separately. */
+  checkoutRefunded: z.optional(z.literal(true)),
 }));
 /** What the refresh Action answers: the Home's refresh, with what the app then learned. */
 export const BillingRefreshActionResultV1Schema = lazyZodSchema(() => z.strictObject({
@@ -180,7 +225,7 @@ export const AccountLimitsV1Schema = lazyZodSchema(() => z.object({
   concurrentInteractiveRuns: z.optional(z.nullable(z.int().check(z.minimum(0)))),
   voiceMinutesPerMonth: z.optional(z.nullable(z.int().check(z.minimum(0)))),
   voiceConcurrentSessions: z.optional(z.nullable(z.int().check(z.minimum(0)))),
-  /** Standard hours (4 vCPU, 8 GB) of cloud computers the Home pays for. */
+  /** Standard hours (4 vCPU, 8 GiB) of cloud computers the Home pays for. */
   cloudComputerHoursPerMonth: z.optional(z.nullable(z.int().check(z.minimum(0)))),
   includedManagedServers: z.optional(z.nullable(z.int().check(z.minimum(0)))),
   includedServerMonitors: z.optional(z.nullable(z.int().check(z.minimum(0)))),
@@ -508,6 +553,8 @@ export const AccountPlanQuotaV1Schema = lazyZodSchema(() => z.object({
     limit: z.nullable(z.int().check(z.minimum(0))),
     remaining: z.nullable(z.int().check(z.minimum(0))),
     packNextExpiry: z.optional(voicePackExpirySchema),
+    /** Whose allowance this meter draws from. Older Homes omit it. */
+    ownerKind: z.optional(AccountPlanViaV1Schema),
   })),
 }));
 export type AccountPlanQuotaV1 = z.infer<typeof AccountPlanQuotaV1Schema>;
@@ -553,6 +600,9 @@ export const TeamUsageResponseV1Schema = lazyZodSchema(() => z.object({
   quota: AccountPlanQuotaV1Schema,
   members: z.array(z.object({
     accountId: z.string(),
+    teamProviderStandardHoursThisMonth: z.optional(z.number().check(z.minimum(0))),
+    /** Estimate from the Team's configured USD rates. Absent when a rate is unavailable for any of the member's Team provider hours. */
+    teamProviderEstimatedCostUsdThisMonth: z.optional(z.number().check(z.minimum(0))),
     meters: z.array(z.object({
       metric: z.string(),
       reserved: z.int().check(z.minimum(0)),
@@ -567,7 +617,10 @@ export type DeploymentCredentialCustodyV1 = z.infer<typeof DeploymentCredentialC
 
 export const AccountPlanUnavailableV1Schema = lazyZodSchema(() => z.object({
   error: z.literal('not_found'),
-  offers: z.optional(z.object({ deploymentCredentialCustody: DeploymentCredentialCustodyV1Schema })),
+  offers: z.optional(z.object({
+    deploymentCredentialCustody: DeploymentCredentialCustodyV1Schema,
+    privateBrokerConfigured: z.optional(z.boolean()),
+  })),
 }));
 
 /** `GET /v1/account/plan`. Open objects: an old client drops what it does not know. */
@@ -579,6 +632,8 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
     source: z.nullable(z.string()),
     interval: z.optional(PlanIntervalV1Schema),
     nextInterval: z.optional(PlanIntervalV1Schema),
+    /** A different plan that takes effect at this subscription's next renewal. */
+    nextPlan: z.optional(AccountPlanRenewalTargetV1Schema),
     /** Epoch ms of the paid period end; null = no end (manual grant). */
     endsAt: z.nullable(z.int()),
     renews: z.boolean(),
@@ -586,12 +641,21 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
     graceEndsAt: z.nullable(z.int()),
     /** The plan renews but its last payment failed (`endsAt` ahead) or is unconfirmed (`endsAt` passed, as after a lost webhook). */
     overdue: z.boolean(),
+    /** The Account's own web subscription behind this plan. */
+    subscriptionId: z.optional(z.string()),
   })),
-  /** Live personal Store subscriptions, even when a Team or another grant supplies the effective plan. */
-  personalStorePlans: z.optional(z.array(z.object({
+  /** Personal Store subscriptions and web subscriptions outside the effective plan. */
+  personalSubscriptions: z.optional(z.array(z.object({
     id: z.string(),
-    source: z.enum(['app_store', 'play']),
+    name: z.string(),
+    source: z.enum(['app_store', 'play', 'polar']),
+    interval: z.optional(PlanIntervalV1Schema),
+    nextPlan: z.optional(AccountPlanRenewalTargetV1Schema),
     endsAt: z.nullable(z.int()),
+    renews: z.boolean(),
+    overdue: z.boolean(),
+    /** Set for web subscriptions. */
+    subscriptionId: z.optional(z.string()),
   }))),
   limits: AccountLimitsV1Schema,
   usage: z.object({
@@ -629,6 +693,13 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
   discordAvailable: z.optional(z.boolean()),
   /** Configuration of each Wallet issuer on this server. */
   walletAvailable: z.optional(z.object({ apple: z.boolean(), google: z.boolean() })),
+  /** The Account's verified Polar Backup Vault subscription, independent of its effective plan and available offers. */
+  backupVaultSubscription: z.optional(z.object({
+    subscriptionId: z.optional(z.string().check(z.minLength(1))),
+    storageBytes: z.int().check(z.positive()),
+    renews: z.optional(z.boolean()),
+    endsAt: z.optional(z.nullable(z.int())),
+  })),
   /** A previous repository was retired at the start of irreversible Vault deletion. */
   backupVaultReplacement: z.optional(z.object({
     previousDeletedAt: z.iso.datetime(),
@@ -656,6 +727,8 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
     alwaysOn: z.optional(AlwaysOnOfferV1Schema),
     /** Deployment credential custody on this Home. Older Homes omit this offer fact. */
     deploymentCredentialCustody: z.optional(DeploymentCredentialCustodyV1Schema),
+    /** Private Broker configuration on this Home. Older Homes omit this offer fact. */
+    privateBrokerConfigured: z.optional(z.boolean()),
     /** Purchasable Packs for this Account. An empty list means no offer; older Homes omit it. */
     voicePacks: z.optional(z.array(hostedVoicePackOfferSchema)),
     backupVault: z.optional(z.array(z.object({
@@ -725,6 +798,9 @@ export function withoutHostedVoiceAllowance(plan: AccountPlanResponseV1): Accoun
         ...(plan.offers.voicePacks !== undefined && { voicePacks: [] }),
         baseLimits: plan.offers.baseLimits ? withoutVoice(plan.offers.baseLimits) : null,
         plans: plan.offers.plans.map((offer) => ({ ...offer, limits: withoutVoice(offer.limits) })),
+        teams: plan.offers.teams?.paidSeatLimits
+          ? { ...plan.offers.teams, paidSeatLimits: withoutVoice(plan.offers.teams.paidSeatLimits) }
+          : plan.offers.teams,
       },
     } : {}),
   };

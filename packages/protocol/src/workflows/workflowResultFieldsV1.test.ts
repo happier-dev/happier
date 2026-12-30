@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { validateExecutionRunProfileResult } from '../execution/runs/resultContract.js';
+import { decodeExecutionRunProfileResult, validateExecutionRunProfileResult } from '../execution/runs/resultContract.js';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from './builtins/examples.js';
 import {
   applyWorkflowDefinitionEditsV1,
@@ -302,7 +302,7 @@ describe('result field consumers and rename-with-consumers', () => {
         }], finalOutput: reference, observationFingerprint: reference,
       };
       expect(validateDraft(draft).valid).toBe(true);
-      expect(listWorkflowResultFieldConsumers(draft, 'check', 'fixed')).toEqual([{ blockId: 'reader' }, { finalOutput: true }]);
+      expect(listWorkflowResultFieldConsumers(draft, 'check', 'fixed')).toEqual([{ blockId: 'reader' }, { finalOutput: true }, { observationFingerprint: true }]);
       const applied = applyWorkflowDefinitionEditsV1(draft, [WorkflowDefinitionEditOpV1Schema.parse({
         kind: 'rename_result_field', blockId: 'check', from: 'fixed', to: 'passed',
       })]);
@@ -314,7 +314,7 @@ describe('result field consumers and rename-with-consumers', () => {
       expect(readWorkflowValuePathV1(output, repairedPath)).toBe(true);
       expect(validateDraft(applied.draft).valid).toBe(true);
       expect(listWorkflowResultFieldConsumers(applied.draft, 'check', 'fixed')).toEqual([]);
-      expect(listWorkflowResultFieldConsumers(applied.draft, 'check', 'passed')).toHaveLength(2);
+      expect(listWorkflowResultFieldConsumers(applied.draft, 'check', 'passed')).toEqual([{ blockId: 'reader' }, { finalOutput: true }, { observationFingerprint: true }]);
       const withoutField = renameWorkflowResultField(applied.draft, 'check', 'passed', 'gone');
       // The old path now refers to a removed field, so the same location projection must diagnose it.
       expect(validateDraft({ ...withoutField, finalOutput: { ...reference, path: repairedPath } }).issues)
@@ -513,6 +513,16 @@ describe('result field consumers and rename-with-consumers', () => {
     expect(listWorkflowResultFieldConsumers(applied.draft, 'check', 'passed')).toHaveLength(3);
   });
 
+  it('lists Skip when unchanged as a consumer and keeps it bound through a field rename', () => {
+    const draft: WorkflowDefinitionDraftV1 = { ...releaseDraft(), observationFingerprint: {
+      kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: ['confidence'],
+    } };
+    expect(listWorkflowResultFieldConsumers(draft, 'check', 'confidence')).toContainEqual({ observationFingerprint: true });
+    const renamed = renameWorkflowResultField(draft, 'check', 'confidence', 'certainty');
+    expect(renamed.observationFingerprint).toMatchObject({ path: ['certainty'] });
+    expect(listWorkflowResultFieldConsumers(renamed, 'check', 'certainty')).toContainEqual({ observationFingerprint: true });
+  });
+
   it('refuses a rename onto an existing field or of an absent one', () => {
     const draft = releaseDraft();
     expect(renameWorkflowResultField(draft, 'check', 'fixed', 'notes')).toBe(
@@ -531,6 +541,74 @@ describe('result field consumers and rename-with-consumers', () => {
         },
       ]),
     ).toEqual({ ok: false, issue: { opIndex: 0, code: 'invalid_target' } });
+  });
+
+  it('keeps a saved Report path for a Session Agent with no image inputs', () => {
+    const draft = { ...releaseDraft(), defaults: { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } };
+    const [agent] = draft.blocks;
+    if (agent?.kind !== 'step') throw new Error('Expected an Agent');
+    expect(validateDraft({ ...draft, blocks: [{ ...agent, imageInputs: [] }] }).issues).toEqual([]);
+  });
+
+  it('validates and renames a Report field inside an Agent image result', () => {
+    const draft = { ...releaseDraft(), defaults: { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } };
+    const [agent, gate] = draft.blocks;
+    if (agent?.kind !== 'step' || gate?.kind !== 'if' || !draft.finalOutput) throw new Error('Expected an Agent and branch');
+    const report = { ...draft.finalOutput, path: ['value', 'fixed'] };
+    const optionalPicture = { kind: 'result' as const, producer: { blockId: 'picture', scope: { kind: 'current' as const } }, path: [], optional: true };
+    const testDraft = {
+      ...draft,
+      blocks: [{ kind: 'wait' as const, id: 'picture', document: { text: 'Picture', references: [], attachments: [] } },
+        { ...agent, imageInputs: [optionalPicture] }, { ...gate, then: [{ ...agent, id: 'follow-up' }], when: {
+        kind: 'compare' as const, operator: 'eq' as const, left: report, right: { kind: 'literal' as const, value: true },
+      } }],
+      finalOutput: report,
+    };
+    expect(validateDraft(testDraft).issues).toEqual([]);
+    expect(validateDraft({ ...testDraft, finalOutput: { ...report, path: ['fixed'] } }).valid).toBe(false);
+    expect(validateDraft({ ...testDraft, finalOutput: { ...report, path: ['value', 'missing'] } }).valid).toBe(false);
+    expect(validateDraft({ ...testDraft, finalOutput: { ...report, path: ['consumedImageCount'] } }).valid).toBe(true);
+    const renamed = renameWorkflowResultField(testDraft, agent.id, 'fixed', 'passed');
+    expect(renamed.finalOutput.path).toEqual(['value', 'passed']);
+    expect(renamed.blocks[2]).toMatchObject({ when: { left: { path: ['value', 'passed'] } } });
+    expect(validateDraft(renamed).issues).toEqual([]);
+  });
+
+  it('rejects a stale Report field on Agent text and still accepts the whole answer', () => {
+    const draft = { ...releaseDraft(), defaults: { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } };
+    const [agent] = draft.blocks;
+    if (agent?.kind !== 'step' || !draft.finalOutput) throw new Error('Expected an Agent Report');
+    const textAgent = { ...agent, result: { kind: 'text' as const } };
+    const stale = { ...draft, blocks: [textAgent] };
+    const answer = '{"fixed":true}';
+    const decoded = decodeExecutionRunProfileResult(answer, textAgent.result);
+    if (!decoded.ok) throw new Error('Expected a decoded reply');
+    expect(readWorkflowValuePathV1(decoded.value, draft.finalOutput.path)).toBeUndefined();
+    expect(readWorkflowValuePathV1(decoded.value, [])).toBe(answer);
+    expect(validateDraft(stale).issues).toContainEqual(expect.objectContaining({
+      code: 'missing_reference', path: '/finalOutput/path/0',
+    }));
+    expect(validateDraft({ ...stale, finalOutput: { ...draft.finalOutput, path: [] } }).valid).toBe(true);
+  });
+
+  it('keeps Report fields for decision answers and Code without an output contract', () => {
+    const draft = { ...releaseDraft(), defaults: { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } };
+    const [agent] = draft.blocks;
+    if (agent?.kind !== 'step' || !draft.finalOutput) throw new Error('Expected an Agent Report');
+    const cases = [
+      { block: { ...agent, result: { kind: 'decision' as const, decisions: ['yes', 'no'] } }, path: ['decision'], value: { decision: 'yes' } },
+      { block: { ...agent, result: { kind: 'text' as const }, decisionMode: { kind: 'yesno' as const } }, path: ['value'], value: { value: true } },
+      { block: { kind: 'code' as const, id: agent.id, input: [], code: 'return { fixed: true };' }, path: ['fixed'], value: { fixed: true } },
+      // A step that takes images records its text beside the number it used.
+      { block: { ...agent, result: { kind: 'text' as const }, imageInputs: [{ kind: 'result' as const,
+        producer: { blockId: 'picture', scope: { kind: 'current' as const } }, path: [], optional: true }] },
+        path: ['value'], value: { value: 'text', consumedImageCount: 0 } },
+    ];
+    for (const { block, path, value } of cases) {
+      expect(readWorkflowValuePathV1(value, path)).toBeDefined();
+      const picture = { kind: 'wait' as const, id: 'picture', document: { text: 'Picture', references: [], attachments: [] } };
+      expect(validateDraft({ ...draft, blocks: [picture, block], finalOutput: { ...draft.finalOutput, path } }).valid).toBe(true);
+    }
   });
 
   it('flags a reference to a field a closed result no longer declares, so removal is repairable', () => {

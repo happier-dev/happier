@@ -10,6 +10,8 @@ import { MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS, Popover } from '@/componen
 import { SELECTION_LIST_LARGE_POPOVER_SIZE } from '@/components/ui/selectionList/_constants';
 import type { SelectionListKeyboardHint, SelectionListPagination } from '@/components/ui/selectionList';
 import { Text } from '@/components/ui/text/Text';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
+import type { SessionRecordingVisibility } from '@/sync/domains/session/listing/recordingPrivacy';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
 
@@ -20,6 +22,7 @@ import type { SessionChooserPage } from './sessionChooserSource';
 /** One request's worth of rows; the list asks for the next page as it scrolls, so this is no ceiling. */
 const CHOOSER_PAGE_ROWS = 40;
 const CHOOSER_WIDTH = 400;
+const EMPTY_PAGE: SessionChooserPage = { rows: [], total: 0 };
 
 export type SessionChooserPageReader = (request: SessionChooserPageRequest) => Promise<SessionChooserPage> | SessionChooserPage;
 
@@ -33,6 +36,8 @@ export function SessionChooser(props: Readonly<{
     anchorRef: React.RefObject<unknown>;
     /** The surface it must stay inside (the Capture window's paper); the window otherwise. */
     boundaryRef?: React.RefObject<unknown>;
+    /** Capture pages are admitted by the main renderer, which owns the privacy settings. */
+    readPageAcrossWindow?: true;
     readPage: SessionChooserPageReader;
     selected: SessionAddress | null;
     /** Names the sheet on a phone and the listbox everywhere. */
@@ -73,6 +78,7 @@ export function SessionChooser(props: Readonly<{
 }
 
 function ChooserList(props: Readonly<{
+    readPageAcrossWindow?: true;
     readPage: SessionChooserPageReader;
     selected: SessionAddress | null;
     title: string;
@@ -85,34 +91,50 @@ function ChooserList(props: Readonly<{
     maxHeight: number;
 }>) {
     const [query, setQuery] = React.useState('');
-    const [page, setPage] = React.useState<SessionChooserPage>({ rows: [], total: 0 });
-    const [loadingMore, setLoadingMore] = React.useState(false);
-    const latest = React.useRef(0);
+    const visibility = useSessionRecordingVisibility(!props.readPageAcrossWindow);
     const { readPage } = props;
+    const context = React.useMemo(() => ({ query, readPage, visibility }), [query, readPage, visibility]);
+    const [loaded, setLoaded] = React.useState<Readonly<{ page: SessionChooserPage; context: typeof context }> | null>(null);
+    const page = loaded?.context.visibility === visibility ? loaded.page : EMPTY_PAGE;
+    const [requestState, setRequestState] = React.useState<Readonly<{
+        context: typeof context; offset: number; status: 'pending' | 'failed';
+    }> | null>(null);
+    const currentRequest = requestState?.context === context ? requestState : null;
+    const latest = React.useRef(0);
     const read = React.useCallback(async (offset: number, keep: SessionChooserPage['rows']) => {
         const request = ++latest.current;
-        const next = await readPage({ query, offset, limit: CHOOSER_PAGE_ROWS });
-        if (request === latest.current) setPage({ rows: [...keep, ...next.rows], total: next.total });
-    }, [query, readPage]);
-    React.useEffect(() => { void read(0, []); }, [read]);
+        setRequestState({ context, offset, status: 'pending' });
+        try {
+            const next = await context.readPage({ query: context.query, offset, limit: CHOOSER_PAGE_ROWS });
+            if (request !== latest.current) return;
+            setLoaded({ page: { rows: [...keep, ...next.rows], total: next.total }, context });
+            setRequestState(null);
+        } catch {
+            if (request === latest.current) setRequestState({ context, offset, status: 'failed' });
+        }
+    }, [context]);
+    React.useEffect(() => {
+        void read(0, []);
+        return () => { latest.current++; };
+    }, [read]);
     const hints = React.useMemo<readonly SelectionListKeyboardHint[]>(() => [
         { id: 'move', label: '↑↓', description: t('screenCapture.chooser.moveHint') },
         { id: 'choose', label: '↩', description: props.enterHint },
         { id: 'close', label: 'esc', description: t('common.close') },
     ], [props.enterHint]);
+    const readNext = React.useCallback(() => { void read(page.rows.length, page.rows); }, [page, read]);
+    const continuation = currentRequest?.offset ? currentRequest.status : null;
     const pagination = React.useMemo<SelectionListPagination>(() => ({
-        hasMore: page.rows.length < page.total,
-        loadingMore,
+        hasMore: loaded?.context === context && page.rows.length < page.total,
+        loadingMore: continuation === 'pending',
         requestKey: `${query}:${page.rows.length}`,
-        onEndReached: () => {
-            setLoadingMore(true);
-            void read(page.rows.length, page.rows).finally(() => setLoadingMore(false));
-        },
+        onEndReached: readNext,
+        ...(continuation === 'failed' ? { error: t('sessionsList.library.loadFailed'), onRetry: readNext } : {}),
         loadingLabel: t('common.loading'),
         moreLabel: t('common.more'),
         retryLabel: t('common.retry'),
         endReachedLabel: '',
-    }), [loadingMore, page, query, read]);
+    }), [context, continuation, loaded, page, query, readNext]);
     return (
         <SessionSelectionList
             rows={page.rows}
@@ -128,6 +150,11 @@ function ChooserList(props: Readonly<{
             inputValue={query}
             onChangeInputValue={setQuery}
             pagination={pagination}
+            queryStatus={currentRequest?.status === 'failed' && currentRequest.offset === 0 ? {
+                label: t('sessionsList.library.loadFailed'),
+                testID: 'session-chooser-read-error',
+                onRetry: () => { void read(0, []); },
+            } : undefined}
             footerHints={hints}
             inputSuffix={props.searchKey ? <KeyCombinationHint label={props.searchKey} /> : undefined}
             pinnedRow={props.onNewSession ? (

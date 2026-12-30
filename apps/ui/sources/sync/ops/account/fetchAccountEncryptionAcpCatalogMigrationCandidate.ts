@@ -1,4 +1,5 @@
 import { openAccountScopedStoredContentWithHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { rethrowHomeDomainReadRefusal } from '@/sync/api/home/homeDomainHttpFailure';
 import type { AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { readAcpCatalogRow } from '@/sync/api/account/apiAcpCatalog';
 import type { ServerFetch } from '@/sync/http/client';
@@ -9,7 +10,7 @@ import type { AccountEncryptionAcpCatalogMigrationCandidate } from './buildAccou
 export async function fetchAccountEncryptionAcpCatalogMigrationCandidate(params: Readonly<{
   storage: AccountScopedStorageContext; request: ServerFetch; assertCurrent(): void;
 }>): Promise<AccountEncryptionAcpCatalogMigrationCandidate | undefined> {
-  const row = await readAcpCatalogRow(params);
+  const row = await readAcpCatalogRow(params).catch(rethrowHomeDomainReadRefusal);
   if (row.status === 'absent') return undefined;
   if (row.status === 'deleted') return { revision: row.revision, record: null };
   if (row.status !== 'present') throw new Error('ACP catalog migration census is unavailable');

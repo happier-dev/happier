@@ -13,6 +13,8 @@
  * none, conservatively blocking HTML-containing markdown (R16).
  */
 
+import { parseMarkdownSyntax } from '@/components/markdown/markdownSyntax';
+
 import { createBoundedFifoCache, hashContent } from './_shared';
 import { extractFrontMatter } from './markdownFrontmatter';
 import { stripMarkdownCode } from './stripMarkdownCode';
@@ -22,6 +24,9 @@ export type MarkdownRichIneligibleReason =
     | 'too-large'
     | 'reference-links'
     | 'footnotes'
+    | 'pipe-tables'
+    | 'images'
+    | 'unsupported-formatting'
     | 'html-or-jsx';
 
 export type MarkdownRichEligibility = Readonly<{
@@ -46,8 +51,6 @@ export type EvaluateMarkdownRichEligibilityOptions = Readonly<{
     htmlRoundTrip?: (body: string) => string | null;
 }>;
 
-// Reference-link definitions: `[label]: target` at the start of a line.
-const REFERENCE_LINK_PATTERN = /^\[[^\]]+\]:\s+\S+/m;
 // Footnote definitions: `[^id]: text` at the start of a line.
 const FOOTNOTE_PATTERN = /^\[\^[^\]]+\]:\s+/m;
 // Any HTML/JSX tag or HTML comment.
@@ -107,6 +110,104 @@ function rememberResult(key: string, result: MarkdownRichEligibility): MarkdownR
     return eligibilityCache.set(key, result);
 }
 
+const UNSUPPORTED_SYNTAX = new Map<string, MarkdownRichIneligibleReason>([
+    ['Table', 'pipe-tables'],
+    ['Image', 'images'],
+]);
+
+type MarkdownNode = ReturnType<typeof parseMarkdownSyntax>['topNode'];
+
+function hasSoftWrap(body: string, node: MarkdownNode): boolean {
+    let lineEnd = body.indexOf('\n', node.from);
+    while (lineEnd !== -1 && lineEnd < node.to) {
+        const inline = node.resolve(lineEnd, 1);
+        if (inline.name !== 'HardBreak' && inline.name !== 'InlineCode') return true;
+        lineEnd = body.indexOf('\n', inline.to);
+    }
+    return false;
+}
+
+function hasLooseListSpacing(body: string, node: MarkdownNode): boolean {
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+        if (child.name === 'ListMark' || child.name === 'QuoteMark') continue;
+        let next = child.nextSibling;
+        while (next?.name === 'QuoteMark') next = next.nextSibling;
+        if (!next) break;
+        let last = child;
+        if (child.name === 'ListItem') {
+            last = child.lastChild ?? child;
+            while (last.name === 'QuoteMark' && last.prevSibling) last = last.prevSibling;
+        }
+        if (/\n[\t >]*\r?\n/.test(body.slice(last.to, next.from))) return true;
+    }
+    return false;
+}
+
+// The Markdown tree has no math nodes. Only look for matched delimiters in
+// prose, and use the tree to exclude code, links' destinations and tags.
+function hasDollarMath(body: string, node: MarkdownNode): boolean {
+    const source = body.slice(node.from, node.to);
+    let inlineStart = -1;
+    let displayStart = -1;
+    for (const match of source.matchAll(/\$+/g)) {
+        const dollar = match.index;
+        const width = match[0].length;
+        if (width > 2) continue;
+        let escape = dollar;
+        while (source[escape - 1] === '\\') escape--;
+        if ((dollar - escape) % 2 !== 0) {
+            // Keep a price followed by prose from pairing with the end of a
+            // later literal dollar expression in the same paragraph.
+            if (inlineStart !== -1 && /^\d+(?:[.,]\d+)*[ \t]+\p{L}/u.test(source.slice(inlineStart, dollar))) {
+                inlineStart = -1;
+            }
+            continue;
+        }
+        const to = dollar + width;
+        const syntax = node.resolve(node.from + dollar, 1);
+        if (syntax.name === 'InlineCode' || syntax.name === 'URL' || syntax.name === 'LinkTitle' || syntax.name === 'Autolink' || syntax.name === 'HTMLTag') continue;
+
+        const after = source[to] ?? ' ';
+        const canClose = !/[\p{L}\p{N}]/u.test(after);
+        if (width === 2) {
+            if (canClose && displayStart !== -1 && source.slice(displayStart, dollar).trim()) return true;
+            displayStart = to;
+            continue;
+        }
+
+        const before = source[dollar - 1] ?? ' ';
+        if (
+            inlineStart !== -1 && !/\s/.test(before) && canClose
+            && !source.slice(inlineStart, dollar).includes('\n')
+        ) return true;
+        inlineStart = /\s/.test(after) ? -1 : to;
+    }
+    return false;
+}
+
+const RICH_NAMED_ENTITIES = new Set(['&amp;', '&lt;', '&gt;', '&quot;']);
+const GITHUB_ALERT = /^>[\t ]*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][\t ]*(?:\r?\n|$)/i;
+
+function needsTextForStructure(body: string, node: MarkdownNode, hasDollar: boolean): boolean {
+    switch (node.name) {
+        case 'Task':
+            if (node.parent?.parent?.parent?.name === 'ListItem') return true;
+            return hasSoftWrap(body, node) || (hasDollar && hasDollarMath(body, node));
+        case 'Paragraph':
+            return hasSoftWrap(body, node) || (hasDollar && hasDollarMath(body, node));
+        case 'Blockquote':
+            return GITHUB_ALERT.test(body.slice(node.from, node.to));
+        case 'BulletList':
+        case 'OrderedList':
+        case 'ListItem':
+            return hasLooseListSpacing(body, node);
+        case 'Entity':
+            return body[node.from + 1] !== '#' && !RICH_NAMED_ENTITIES.has(body.slice(node.from, node.to));
+        default:
+            return hasDollar && (node.name.startsWith('ATXHeading') || node.name.startsWith('SetextHeading')) && hasDollarMath(body, node);
+    }
+}
+
 const ELIGIBLE: MarkdownRichEligibility = { eligible: true };
 
 /**
@@ -142,20 +243,35 @@ export function evaluateMarkdownRichEligibility(
         return rememberResult(key, { eligible: false, reason: 'too-large' });
     }
 
+    let needsText = false;
+    let hasLinkDefinition = false;
+    const hasDollar = body.includes('$');
+    if (body.includes('|') || body.includes('![') || body.includes('\n') || body.includes(']:') || body.includes('&') || hasDollar) {
+        const cursor = parseMarkdownSyntax(body).cursor();
+        do {
+            const reason = UNSUPPORTED_SYNTAX.get(cursor.name);
+            if (reason) return rememberResult(key, { eligible: false, reason });
+            hasLinkDefinition ||= cursor.name === 'LinkReference';
+            needsText ||= needsTextForStructure(body, cursor.node, hasDollar);
+        } while (cursor.next());
+    }
+
     // 4) Remove code regions so examples inside code don't trip the blockers.
     const probe = stripMarkdownCode(body);
 
     // 5) Footnote definitions FIRST — a footnote def `[^id]:` also matches the
-    //    broad reference-link pattern (`[^\]]+` accepts `^id`), so the more
+    //    link definition syntax, so the more
     //    specific footnote check must run before the reference-link check.
     if (FOOTNOTE_PATTERN.test(probe)) {
         return rememberResult(key, { eligible: false, reason: 'footnotes' });
     }
 
     // 6) Reference-link definitions.
-    if (REFERENCE_LINK_PATTERN.test(probe)) {
+    if (hasLinkDefinition) {
         return rememberResult(key, { eligible: false, reason: 'reference-links' });
     }
+
+    if (needsText) return rememberResult(key, { eligible: false, reason: 'unsupported-formatting' });
 
     // 7) HTML/JSX/MDX.
     const hasHtml = HTML_PATTERN.test(probe);

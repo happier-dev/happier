@@ -5,7 +5,8 @@ import { renderScreen } from '@/dev/testkit';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
-import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { PENDING_ACCOUNT_DIRECTORY_AUTH_STORAGE_KEY, TokenStorage } from '@/auth/storage/tokenStorage';
+import * as deviceStorage from '@/auth/storage/deviceLocalStorage';
 import { setAccountServiceEndpoint } from '@/sync/domains/server/serverProfiles';
 import { AccountDirectorySession } from '@/sync/domains/accountDirectory/accountDirectorySession';
 import { completeAccountServicePostAuth, type AccountPostAuthResult } from '@/sync/ops/accountDirectory/completeAccountServicePostAuth';
@@ -59,6 +60,56 @@ describe('Account Directory callback route contraction', () => {
         expect(fixture.state.calls.map(({ path }) => path)).toEqual(['/v1/features', '/v1/auth/external/github/finalize-keyless']);
         expect(await TokenStorage.accountDirectoryAuthCredentials.get({ endpoint: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId })).toEqual({ token: fixture.directoryToken });
         expect(getPendingDirectoryHomeEnrollment()).toBeNull();
+    });
+
+    it.each(['finish', 'cancel'] as const)('can %s keyed signup after a username conflict', async (action) => {
+        const { endpointUrl, serverIdentityId, canonicalServerUrl } = fixture.service;
+        const target = { endpoint: endpointUrl, serverIdentityId };
+        const attempt = (await TokenStorage.getPendingAccountDirectoryAuth(target))!;
+        expect(await TokenStorage.setPendingAccountDirectoryAuth({
+            ...attempt, proof: undefined, mode: 'keyed', secret: Buffer.alloc(32, 7).toString('base64url'),
+        })).toBe(true);
+        navigation.params = { ...navigation.params, status: 'username_required', login: 'taken-name', reason: 'login_taken', mode: 'keyed' };
+        const submitted: Array<{ pending: string; username?: string }> = [];
+        boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+            if (path === '/v1/auth/challenge') {
+                return Response.json({
+                    challengeId: `challenge-${submitted.length}`, nonce: 'nonce',
+                    audience: { origin: canonicalServerUrl, serverIdentityId },
+                    issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                });
+            }
+            if (path.endsWith('/github/finalize')) {
+                const body = JSON.parse(String(init?.body));
+                submitted.push(body);
+                if (!body.username) return Response.json({ error: 'username-required' }, { status: 400 });
+                if (body.username === 'also-taken') return Response.json({ error: 'username-taken' }, { status: 409 });
+                return Response.json({ token: fixture.directoryToken });
+            }
+            return fixture.request(endpoint, path, init);
+        });
+        screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthReturn /></AuthProvider>);
+        await vi.waitFor(() => expect(screen!.findByTestId('oauth-username-input')?.props.value).toBe('taken-name'));
+        await act(async () => screen!.findByTestId('oauth-username-input')!.props.onChangeText('also-taken'));
+        await screen.pressByTestIdAsync('oauth-username-save');
+        await vi.waitFor(() => expect(submitted).toMatchObject([{ pending: 'server-pending', username: 'also-taken' }]));
+        await vi.waitFor(() => expect(screen!.getTextContent()).toContain(t('friends.username.taken')));
+        expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toMatchObject({ createdAt: attempt.createdAt, mode: 'keyed' });
+        if (action === 'cancel') {
+            await screen.pressByTestIdAsync('oauth-username-cancel');
+            await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledWith('/setup/wizard'));
+            expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toBeNull();
+            expect(await TokenStorage.accountDirectoryAuthCredentials.get(target)).toBeNull();
+            return;
+        }
+        await act(async () => screen!.findByTestId('oauth-username-input')!.props.onChangeText('available-name'));
+        await screen.pressByTestIdAsync('oauth-username-save');
+        await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/setup/wizard' })));
+        expect(submitted).toMatchObject([
+            { pending: 'server-pending', username: 'also-taken' },
+            { pending: 'server-pending', username: 'available-name' },
+        ]);
+        expect(await TokenStorage.accountDirectoryAuthCredentials.get(target)).toEqual({ token: fixture.directoryToken });
     });
 
     it('selects exact callback custody when the same provider has another pending service journey', async () => {
@@ -134,6 +185,25 @@ describe('Account Directory callback route contraction', () => {
             leading: expect.objectContaining({ props: expect.objectContaining({ name: 'github-logo' }) }),
         });
         expect(fixture.state.calls).toEqual([]);
+    });
+
+    it.each(['exact', 'provider'] as const)('shows the storage error when the pending record of the %s return cannot be read', async (address) => {
+        if (address === 'provider') {
+            delete navigation.params.endpointUrl;
+            delete navigation.params.endpointServerIdentityId;
+        }
+        const read = deviceStorage.readDeviceLocalStorageString;
+        const refused = vi.spyOn(deviceStorage, 'readDeviceLocalStorageString').mockImplementation(async (key) => {
+            if (key.includes(PENDING_ACCOUNT_DIRECTORY_AUTH_STORAGE_KEY)) throw new Error('device storage refused');
+            return await read(key);
+        });
+        try {
+            screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthReturn /></AuthProvider>);
+
+            await vi.waitFor(() => expect(screen!.findByTestId('oauth-account-directory-failure')).toBeTruthy());
+            expect(screen.getTextContent()).toContain(t('settingsAccount.accountServiceOAuth.errors.storage.title'));
+            expect(fixture.state.calls).toEqual([]);
+        } finally { refused.mockRestore(); }
     });
 
     it('rejects callback identity tampering without issuing a restricted credential', async () => {

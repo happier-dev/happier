@@ -3,13 +3,15 @@ import { Text } from '@/components/ui/text/Text';
 import { useTranscriptFindRow } from '@/components/sessions/transcript/find/TranscriptFindContext';
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
 
+const noRanges = () => undefined;
+
 export function useToolFindState(messageId?: string) {
     const row = useTranscriptFindRow(messageId);
     return {
         active: row !== null,
         reveal: row?.reveal,
         blocks: row?.blocks,
-        ranges: (blockId: string) => row?.blocks.find((block) => block.id === blockId)?.sourceRanges,
+        ranges: row?.ranges ?? noRanges,
     };
 }
 

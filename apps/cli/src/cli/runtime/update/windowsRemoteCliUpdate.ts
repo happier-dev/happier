@@ -6,7 +6,8 @@ import { FIRST_PARTY_INSTALL_HOME_ENV_KEY } from '@happier-dev/cli-common/firstP
 import {
   buildApplyWindowsScheduledTaskServicePolicyPowerShellCommand,
   buildRegisterWindowsUserScheduledTaskPowerShellCommand,
-  renderWindowsScheduledTaskWrapperPs1,
+  formatWindowsPowerShellScriptFile,
+  renderWindowsScheduledTaskWrapperPs1Body,
   runWindowsScheduledTaskQuery,
 } from '@happier-dev/cli-common/service';
 import { resolveSpawnDetachedNodeInvocation, type DetachedSpawnResult } from '@happier-dev/cli-common/update';
@@ -21,7 +22,7 @@ export function renderWindowsRemoteUpdateRunner(params: Readonly<{
   logPath: string;
   env: NodeJS.ProcessEnv;
 }>): string {
-  const wrapper = renderWindowsScheduledTaskWrapperPs1({
+  const wrapper = renderWindowsScheduledTaskWrapperPs1Body({
     programArgs: params.programArgs,
     workingDirectory: params.cwd,
     stdoutPath: params.logPath,
@@ -114,17 +115,16 @@ export function spawnWindowsRemoteCliUpdate(params: Readonly<{
     const resolved = resolveSpawnDetachedNodeInvocation({ execPath: process.execPath, script: params.script, args: params.args });
     mkdirSync(dirname(params.logPath), { recursive: true });
     rmSync(admissionPath, { force: true });
-    // Windows PowerShell 5.1 needs a BOM to read Unicode script literals.
-    writeFileSync(runnerPath, '\uFEFF' + renderWindowsRemoteUpdateRunner({
+    writeFileSync(runnerPath, formatWindowsPowerShellScriptFile(renderWindowsRemoteUpdateRunner({
       programArgs: [resolved.file, ...resolved.args],
       cwd: resolved.isRuntime ? params.cwd : process.cwd(),
       logPath: params.logPath,
       env: params.env,
-    }), 'utf8');
-    writeFileSync(registrationPath, '\uFEFF' + renderWindowsRemoteUpdateRegistration({
+    })), 'utf8');
+    writeFileSync(registrationPath, formatWindowsPowerShellScriptFile(renderWindowsRemoteUpdateRegistration({
       qualifiedTaskName: WINDOWS_REMOTE_CLI_UPDATE_TASK,
       runnerPath,
-    }), 'utf8');
+    })), 'utf8');
     const result = runRegistration('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', registrationPath]);
     // A very short run can already have reported as the scheduler returns.
     if (result.status !== 0 && !existsSync(admissionPath)) {

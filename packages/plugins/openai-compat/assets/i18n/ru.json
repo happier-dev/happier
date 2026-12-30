@@ -1,8 +1,8 @@
 {
-  "settingsVoice.realtimeProviders.speechProcessing.openAiCompatStt": "Аудио для распознавания речи отправляется с выбранной машины выполнения на настроенную вами OpenAI-совместимую конечную точку. Оператор конечной точки может хранить полученные данные в соответствии со своими условиями.",
-  "settingsVoice.realtimeProviders.speechProcessing.openAiCompatTts": "Текст ответа для синтеза речи отправляется с выбранной машины выполнения на настроенную вами OpenAI-совместимую конечную точку. Оператор конечной точки может хранить полученные данные в соответствии со своими условиями.",
+  "settingsVoice.realtimeProviders.speechProcessing.openAiCompatStt": "Аудио для распознавания речи отправляется на настроенную вами OpenAI-совместимую конечную точку. Оператор конечной точки может хранить полученные данные в соответствии со своими условиями.",
+  "settingsVoice.realtimeProviders.speechProcessing.openAiCompatTts": "Текст ответа для синтеза речи отправляется на настроенную вами OpenAI-совместимую конечную точку. Оператор конечной точки может хранить полученные данные в соответствии со своими условиями.",
   "plugin.openaiCompat.name": "Речь, совместимая с OpenAI",
-  "plugin.openaiCompat.description": "Распознавание и синтез речи через адрес, совместимый с OpenAI, на выбранной машине.",
+  "plugin.openaiCompat.description": "Распознавание и синтез речи через адрес, совместимый с OpenAI.",
   "plugins.openaiCompat.text.openaiCompatibleSpeechToText": "Распознавание речи, совместимое с OpenAI",
   "plugins.openaiCompat.text.openaiCompatibleSttApiKey": "Ключ API STT, совместимого с OpenAI",
   "plugins.openaiCompat.text.transcriptionEndpoint": "Адрес транскрибации",

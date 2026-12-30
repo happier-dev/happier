@@ -17,6 +17,7 @@ import { createInstalledPluginUiReactNativeRuntimeProjectionSource, type PluginU
 type AddressedAccount = Readonly<{
     lifetime: ServerAccountScopeLifetime;
     host: PluginUiExecutableModuleHost;
+    requestedClientPluginIds: Set<string>;
     /** Declares this Account's Artifacts to the shared byte cache, as AppShell does for the focused one. */
     artifacts: PluginUiReactNativeRuntimeProjectionSource;
 }>;
@@ -29,7 +30,9 @@ function openAddressedAccount(lifetime: ServerAccountScopeLifetime): AddressedAc
     if (existing?.lifetime.isCurrent()) return existing;
     const host = createPluginUiExecutableModuleHost();
     const composition = getPluginUiClientExecutableComposition(host);
-    const opened: AddressedAccount = { lifetime, host, artifacts: createInstalledPluginUiReactNativeRuntimeProjectionSource() };
+    const opened: AddressedAccount = {
+        lifetime, host, requestedClientPluginIds: new Set(), artifacts: createInstalledPluginUiReactNativeRuntimeProjectionSource(),
+    };
     addressedAccounts.set(key, opened);
     const withdraw = publishAddressedAccountExecutables(lifetime.scope, composition);
     lifetime.onRetire(() => {
@@ -44,7 +47,8 @@ function openAddressedAccount(lifetime: ServerAccountScopeLifetime): AddressedAc
 /**
  * AppShell activates the Account code of the focused Home only. An Action addressed to a Home open beside it
  * (a GIF search in a Discussion of another Home) registers that Account's code here on its first use, and keeps
- * it until the Account's lifetime ends. For the focused Home, borrow AppShell's publication and activation.
+ * it until the Account's lifetime ends. Client code is registered for plugins requested on that Home.
+ * For the focused Home, borrow AppShell's publication and activation.
  */
 export async function ensureAccountActionExecutable(input: Readonly<{
     identity: PluginContributionIdentityV1;
@@ -71,13 +75,15 @@ export async function ensureAccountActionExecutable(input: Readonly<{
     const projection = reader.readAccountUiProjection();
     if (!projection) return;
     const account = openAddressedAccount(accountLifetime);
+    if (input.action.execution.target === 'client') account.requestedClientPluginIds.add(input.action.pluginId);
     account.artifacts.update({ projection, accountLifetime: account.lifetime, isCurrent: () => account.lifetime.isCurrent() });
     await reconcileProjectedPluginUiClientExecutables({
-        // Only Account code: it loads its bytes on first use, and no page of that Home mounts its client code here.
+        // This projection contains only code from the admitted Account's packages.
         actionProjection: { projection: {
             ...projection,
             actionsById: Object.fromEntries(Object.entries(projection.actionsById)
-                .filter(([, action]) => action.execution.target === 'account')),
+                .filter(([, action]) => action.execution.target === 'account'
+                    || (action.execution.target === 'client' && account.requestedClientPluginIds.has(action.pluginId)))),
         } },
         platform: input.platform,
         executableHost: account.host,

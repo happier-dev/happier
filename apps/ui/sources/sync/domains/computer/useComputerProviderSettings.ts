@@ -18,6 +18,10 @@ export type ComputerProviderSettingsMutation =
     /** `provider` names the provider whose installation failed; a failed save names none. */
     | Readonly<{ phase: 'failed'; failure: ActionExecuteFailure; provider?: ComputerProviderIdV1 }>;
 
+export function isComputerProviderSettingsMutationBusy(mutation: ComputerProviderSettingsMutation): boolean {
+    return mutation.phase === 'installing' || mutation.phase === 'saving';
+}
+
 const request = { requests: Object.values(COMPUTER_PROVIDER_INSTALLABLE_KEYS).map(key => ({
     id: BUILT_IN_INSTALLABLES_REGISTRY.descriptorsByKey[key].descriptor.capabilityId,
 })) };
@@ -46,24 +50,28 @@ export function useComputerProviderSettings(args: ComputerProviderRowsArgs) {
     const { preferences } = args;
     const target = React.useMemo(() => ({ machineId: args.machineId, serverId: args.serverId, lifetime: args.accountLifetime }),
         [args.machineId, args.serverId, args.accountLifetime]);
-    const currentTarget = React.useRef(target);
-    currentTarget.current = target;
     const [mutationState, setMutationState] = React.useState<{ target: typeof target; mutation: ComputerProviderSettingsMutation }>(
         () => ({ target, mutation: { phase: 'idle' } }));
-    const mutation = mutationState.target === target ? mutationState.mutation : { phase: 'idle' as const };
-    const run = React.useCallback(async (operation: (publish: (value: ComputerProviderSettingsMutation) => void) => Promise<ActionExecuteResult>): Promise<ActionExecuteResult> => {
+    const current = React.useRef(mutationState);
+    if (current.current.target !== target) current.current = { target, mutation: { phase: 'idle' } };
+    const mutation = mutationState.target === target ? mutationState.mutation : current.current.mutation;
+    const run = React.useCallback(async (operation: (publish: (value: ComputerProviderSettingsMutation) => void) => Promise<ActionExecuteResult>): Promise<ActionExecuteResult | null> => {
+        if (current.current.target !== target || isComputerProviderSettingsMutationBusy(current.current.mutation)) return null;
         if (!target.lifetime) return { ok: false, errorCode: 'setting_value_unavailable', error: 'Machine preferences are unavailable' };
         let installing: ComputerProviderIdV1 | undefined;
         const publish = (value: ComputerProviderSettingsMutation) => {
             installing = value.phase === 'installing' ? value.provider : undefined;
-            if (currentTarget.current === target) setMutationState({ target, mutation: value });
+            if (current.current.target === target) {
+                current.current = { target, mutation: value };
+                setMutationState(current.current);
+            }
         };
         const failed = (failure: ActionExecuteFailure): ComputerProviderSettingsMutation =>
             ({ phase: 'failed', failure, ...(installing ? { provider: installing } : {}) });
         try {
             const result = await operation(publish);
             publish(result.ok ? { phase: 'idle' } : failed(result));
-            if (result.ok && currentTarget.current === target) refresh({ bypassCache: true });
+            if (result.ok && current.current.target === target) refresh({ bypassCache: true });
             return result;
         } catch (error) {
             const result = readActionFailureEnvelope(error) ?? { ok: false as const, errorCode: 'action_outcome_unknown',
@@ -72,7 +80,7 @@ export function useComputerProviderSettings(args: ComputerProviderRowsArgs) {
             return result;
         }
     }, [refresh, target]);
-    const change = React.useCallback((next: ComputerUseSettingsV1 | null): Promise<ActionExecuteResult> => {
+    const change = React.useCallback((next: ComputerUseSettingsV1 | null): Promise<ActionExecuteResult | null> => {
         if (!preferences || !next) return Promise.resolve({ ok: false, errorCode: 'setting_value_unavailable', error: 'Machine preferences are unavailable' });
         return run(publish => changeComputerUseSettings({ execute, machineId: target.machineId, serverId: target.serverId,
             current: preferences, next, onPhase: publish }));

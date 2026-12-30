@@ -16,12 +16,15 @@ import {
   computeTeamCredentialSourceMemberKeyV1,
   materializeTeamCredentialDirectMaterialV1,
 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { addOrUpdateProviderManualModelV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ResolvedProviderContribution } from '@/plugins/projection/registry/types';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import {
+  commitActiveProviderConnectionsCatalog,
   getActiveAccountSettingsSnapshot,
+  getActiveAccountSettingsSnapshotLifetimeToken,
   resetActiveAccountSettingsSnapshotForTests,
   setActiveAccountSettingsSnapshot,
   subscribeActiveAccountSettingsSnapshot,
@@ -29,6 +32,7 @@ import {
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { hydrateSavedSecretCatalog } from "@/settings/secrets/savedSecretCatalogRead";
 import { readProviderSettingsForCli } from '@/providers/settings/read';
+import { sameProviderConnectionsDirectMaterial } from '@/providers/lifecycle/currentAccountSettingsSnapshot';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 import { resolveProviderModelCompatibility } from '@/providers/catalog/compatibility';
@@ -153,6 +157,7 @@ function sourceSettings(custom = false) {
     : { kind: 'contribution', contributionKey };
   const initial = ProviderSettingsV1Schema.parse({
     ...DEFAULT_PROVIDER_SETTINGS_V1,
+    ...(custom ? { manualModelsByConnectionId: { [connectionId]: [{ id: 'listed', addedAt: 1 }] } } : {}),
     connections: [{
       v: 1, id: connectionId, source: connectionSource,
       role: custom ? 'named' : 'default', displayName: 'Gateway', displayNameMode: custom ? 'custom' : 'automatic',
@@ -297,13 +302,23 @@ describe('Provider direct source admits its shared Saved Secret before preparati
     }
   });
 
-  it.each(['contribution', 'custom', 'custom without Machine grant'] as const)('publishes the prepared %s static key only with current consent for a distinct E2EE recipient', async kind => {
-    const observed = sourceSettings(kind !== 'contribution');
+  it.each([
+    { kind: 'contribution' },
+    { kind: 'custom' },
+    { kind: 'custom without Machine grant', next: 'missing_machine_grant', retained: true },
+    { kind: 'custom with a stale Machine grant', next: 'stale_machine_grant', retained: true },
+    { kind: 'custom with an unavailable catalog', next: 'catalog_unavailable', retained: true },
+    { kind: 'contribution turned off for the Account', next: 'account_off', retained: false },
+    { kind: 'contribution with a changed connection', next: 'changed', retained: false },
+    { kind: 'contribution with a removed connection', next: 'removed', retained: false },
+  ] as const)('keeps recipient publication scoped to current consent for $kind', async scenario => {
+    const { kind } = scenario;
+    const custom = kind.startsWith('custom');
+    const observed = sourceSettings(custom);
     const snapshot = getActiveAccountSettingsSnapshot()!;
     const catalog = observed.providerConnectionsCatalog.catalog;
     setActiveAccountSettingsSnapshot({ ...snapshot, settings: observed.settings, settingsVersion: 2,
-      providerConnectionsCatalog: { status: 'ready', revision: 2,
-        catalog: kind === 'custom without Machine grant' ? { ...catalog, machineGrants: [] } : catalog } });
+      providerConnectionsCatalog: { status: 'ready', revision: 2, catalog } });
     const custodianAccountId = 'custodian';
     const recipientAccountId = 'recipient';
     const homeServerIdentityId = 'srv_team_provider';
@@ -322,29 +337,31 @@ describe('Provider direct source admits its shared Saved Secret before preparati
       results: items.map(item => ({ status: 'stored', recipientAccountId: item.recipientAccountId,
         sourceMemberKey: item.sourceMemberKey, sourceVersion: item.sourceVersion })),
     }));
-    const result = await reconcileTeamCredentialDirectMaterial({
-      shareAdmission: plainShareAdmission(), teamId: page.teamId, resourceId: page.resourceId, sourceMemberKey, fetchPreparation: async () => page,
+    let publication: string | null = null;
+    const readCurrentness: Array<() => Promise<boolean>> = [];
+    const withdrawPublication = vi.fn(async () => { publication = null; return { ok: true }; });
+    const onMachine = (machineId: string) => reconcileTeamCredentialDirectMaterial({
+      shareAdmission: plainShareAdmission(), teamId: page.teamId, resourceId: page.resourceId, sourceMemberKey,
+      fetchPreparation: async () => ({ ...page, publishedSourceVersion: publication }),
       resolveSourceSnapshot: async ({ source: { binding: preparedSource } }) => {
         if (preparedSource.kind !== 'provider_connection') throw new Error('Expected Provider source');
         const admitted = await resolveAdmittedProviderConnectionDirectSourceSnapshot({
-          ...facts, source: preparedSource, machineId: 'machine-a', expectedScopeKey: scopeKey,
+          ...facts, source: preparedSource, machineId, expectedScopeKey: scopeKey,
         });
         if (!admitted.ok) throw admitted.error;
         const materialized = await materializeProviderConnectionDirectCredential({ ...facts, expected: admitted.snapshot });
         if (!materialized.ok) throw materialized.error;
-        return createProviderConnectionTeamCredentialSourceSnapshot({
+        const captured = createProviderConnectionTeamCredentialSourceSnapshot({
           sourceAccountId: custodianAccountId, expected: admitted.snapshot, resolvedCredential: materialized.credential,
           isPersistedSourceCurrent: () => true,
           isProviderSourceCurrent: expected => isProviderConnectionDirectSourceCurrent({ ...facts, expected }),
         });
+        if (captured) readCurrentness.push(captured.currentness.isCurrent);
+        return captured;
       },
-      upsert, withdrawPublication: async () => ({ ok: true }),
+      upsert, withdrawPublication,
     });
-    if (kind === 'custom without Machine grant') {
-      expect(result).toEqual({ ok: false, reason: 'shared_connection_off', prepared: 0 });
-      expect(upsert).not.toHaveBeenCalled();
-      return;
-    }
+    const result = await onMachine('machine-a');
     expect(result, JSON.stringify(result)).toEqual({ ok: true, prepared: 1 });
     expect(upsert).toHaveBeenCalledTimes(1);
     const [item] = upsert.mock.calls[0]![0].items;
@@ -356,10 +373,59 @@ describe('Provider direct source admits its shared Saved Secret before preparati
     expect(materializeTeamCredentialDirectMaterialV1({ stored: item!.stored, recipientMode: 'e2ee',
       other, expected })).toMatchObject({
       material: { kind: 'provider_api_key', value: 'shared-provider-value',
-        runtimeBinding: { provider: kind === 'custom' ? null : { identity: contribution.identity, definitionRevision: 1 } } },
+        runtimeBinding: custom ? {
+          provider: null,
+          custom: { template: { name: 'Custom gateway' }, manualModels: [{ id: 'listed', addedAt: 1 }] },
+        } : { provider: { identity: contribution.identity, definitionRevision: 1 } } },
     });
     expect(materializeTeamCredentialDirectMaterialV1({ stored: item!.stored, recipientMode: 'e2ee',
       other, expected: { ...expected, recipientAccountId: custodianAccountId } })).toBeNull();
+    publication = item!.sourceVersion;
+    const current = getActiveAccountSettingsSnapshot()!;
+    if (kind === 'custom') {
+      const updatedSettings = addOrUpdateProviderManualModelV1(readProviderSettingsForCli(current).settings, {
+        connectionId, model: { id: 'listed', name: 'Renamed by the owner' }, addedAt: 2,
+      });
+      const { catalog: updatedCatalog } = splitProviderSettingsV1(updatedSettings);
+      const next = { status: 'ready' as const, revision: 3, catalog: updatedCatalog };
+      expect(sameProviderConnectionsDirectMaterial(current.providerConnectionsCatalog, next)).toBe(false);
+      expect(commitActiveProviderConnectionsCatalog({
+        scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(), catalog: next,
+      })).toBe(true);
+      await expect(readCurrentness[0]!()).resolves.toBe(false);
+
+      await expect(onMachine('machine-a')).resolves.toEqual({ ok: true, prepared: 1 });
+      const [updated] = upsert.mock.calls[1]![0].items;
+      expect(updated!.sourceVersion).not.toBe(item!.sourceVersion);
+      expect(materializeTeamCredentialDirectMaterialV1({ stored: updated!.stored, recipientMode: 'e2ee', other,
+        expected: { ...expected, sourceVersion: updated!.sourceVersion } })).toMatchObject({
+        material: { kind: 'provider_api_key', runtimeBinding: {
+          custom: { manualModels: [{ id: 'listed', name: 'Renamed by the owner', addedAt: 1 }] },
+        } },
+      });
+    }
+    if (!('next' in scenario)) return;
+
+    const changedCatalog = {
+      ...catalog,
+      ...(scenario.next === 'stale_machine_grant' && { machineGrants: catalog.machineGrants.map(grant => ({
+        ...grant, machineId: 'machine-b', endpointSetFingerprint: 'endpoint-set:v1:previous',
+      })) }),
+      ...(scenario.next === 'account_off' && { accountGrants: [] }),
+      ...(scenario.next === 'changed' && { connections: catalog.connections.map(connection => ({
+        ...connection, endpointOverrides: [{ endpointTemplateId: 'responses', baseUrl: 'https://other.example/v1' }],
+      })) }),
+      ...(scenario.next === 'removed' && { connections: [] }),
+    };
+    setActiveAccountSettingsSnapshot({ ...current, settingsVersion: 3,
+      providerConnectionsCatalog: scenario.next === 'catalog_unavailable'
+        ? { status: 'unavailable', reason: 'unreachable' }
+        : { status: 'ready', revision: 3, catalog: changedCatalog },
+    });
+
+    await expect(onMachine('machine-b')).resolves.toMatchObject({ ok: false, prepared: 0 });
+    expect(upsert).toHaveBeenCalledTimes(1);
+    expect(publication).toBe(scenario.retained ? item!.sourceVersion : null);
   });
 
   it.each(['direct', 'native'] as const)('admits the selected shared key from a cold catalog for %s preparation', async (mode) => {

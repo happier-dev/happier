@@ -4,6 +4,8 @@ import tweetnacl from 'tweetnacl';
 import { randomBytes } from 'node:crypto';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@/api/encryption';
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -44,8 +46,8 @@ it.each(['new', 'retained'] as const)('uses detached Account defaults only for a
   if (mode === 'retained') {
     expect(resolved).toBeNull();
   } else {
-    expect(resolved?.modelSelection).toMatchObject({
-      agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'runner-model',
+    expect(resolved).toMatchObject({
+      modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'runner-model' },
     });
   }
 });
@@ -137,6 +139,65 @@ it.each(['owner', 'hosted member'] as const)('resolves the %s’s saved Muse pro
   }
 });
 
+it.each([true, false])('opens only the named saved sign-in for a detached Codex Run (saved=%s)', async (saved) => {
+  const serverHttpBaseUrl = 'https://requester.example';
+  const serverId = 'fixture-home';
+  const credentials = bindRequesterSessionCredentialScope({
+    token: `header.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`,
+    encryption: null,
+  }, { serverId, serverHttpBaseUrl, requesterSession: {
+    sessionId: 'requester-session',
+    attribution: { accountId: 'requester', serverId, machineId: 'fixture-machine', installationId: 'fixture-installation' },
+    machineAdmission: { custodianAccountId: 'machine-owner', role: 'use' },
+  } });
+  const contributions = getResolvedContributionRegistry();
+  const authorized = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({ agentId: 'codex', contributions })?.authorizedPurposes;
+  const subscription = authorized?.find(purpose => purpose.serviceRefs[0]?.localId === 'openai-codex');
+  const apiKey = authorized?.find(purpose => purpose.serviceRefs[0]?.localId === 'openai');
+  if (!subscription?.serviceRefs[0] || !apiKey?.serviceRefs[0]) throw new Error('Missing bundled Codex account choices');
+  const serviceId = `${subscription.serviceRefs[0].pluginId}/${subscription.serviceRefs[0].localId}`;
+  const selectedIds = [serviceId];
+  const home = vi.spyOn(axios, 'get').mockImplementation(async (input, config) => {
+    const url = new URL(String(input));
+    expect(url.origin).toBe(serverHttpBaseUrl);
+    expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+    if (url.pathname === '/v2/account/settings') return { status: 200,
+      data: { content: { t: 'plain', v: {} }, version: 9 } };
+    if (url.pathname === '/v1/account/encryption/currentness') return { status: 200,
+      data: createAccountEncryptionCurrentnessFixture({ settingsVersion: 9 }) };
+    if (url.pathname === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`) {
+      return { status: 200, data: { status: 'present', revision: 3,
+        content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [
+          ...(saved ? [{ purpose: subscription.purpose, target: { kind: 'account', account: { service: subscription.serviceRefs[0], accountId: 'saved-subscription' } } }] : []),
+          { purpose: apiKey.purpose, target: { kind: 'account', account: { service: apiKey.serviceRefs[0], accountId: 'saved-api-key' } } },
+        ] } } } } };
+    }
+    return { status: 404, data: { error: 'unsupported' } };
+  });
+  onTestFinished(() => { home.mockRestore(); });
+
+  const defaults = await resolveDetachedRunManagedDefaults({
+    sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+    connectedServicesDefaultServiceIds: selectedIds, permissionMode: 'read_only',
+    retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', promptCredentials: credentials,
+  }, { machineId: 'fixture-machine', agentSandbox: {
+    machineIsolation: null, machineIsolationPolicy: null, nativeSandboxAvailable: false,
+  } });
+  const selected = resolveExecutionRunConnectedServicesSelection({
+    launchAuthority: 'requester', backendId: 'codex', backendSourceKind: 'built_in',
+    agentCatalogEntry: findCatalogEntry('codex'), contributions,
+    connectedServices: defaults?.connectedServices, connectedServicesDefaultServiceIds: selectedIds,
+  });
+  if (!saved) {
+    await expect(selected).rejects.toMatchObject({ code: 'execution_run_connected_services_failed' });
+    return;
+  }
+  const result = await selected;
+  expect(Object.fromEntries(Object.entries(result?.bindings.bindingsByServiceId ?? {}).filter(([, binding]) => binding.source !== 'native'))).toEqual({
+    [serviceId]: { source: 'connected', selection: 'profile', profileId: 'saved-subscription' },
+  });
+});
+
 it('reads a local child Run’s defaults from its admitted requester Home, not the installed Home', async () => {
   onTestFinished(() => { vi.restoreAllMocks(); });
   const requesterHome = 'https://requester-home.test';
@@ -163,7 +224,22 @@ it('reads a local child Run’s defaults from its admitted requester Home, not t
     installationId: f.installation.installationId, actionId: 'execution.run.start', admittedMachineRole: 'use',
     requestId: 'local-child-defaults', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' } } });
   const purpose = { kind: 'external_action' } as const;
-  vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
+  const targetKey = buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.muse', localId: 'muse' } });
+  const projectReads: string[] = [];
+  vi.spyOn(axios, 'post').mockImplementation(async (input, body, config) => {
+    const url = new URL(input);
+    if (url.pathname !== '/v1/account/project-rows/read') return { status: 200, data: { ok: true } };
+    projectReads.push(url.origin);
+    expect(config?.headers?.Authorization).toBe(`Bearer ${f.bootstrap.credentials.token}`);
+    const key = { kind: 'project-session-defaults' as const, serverId: 'requester-home', projectKey: 'lead-project' };
+    expect(body).toEqual({ key });
+    const cipher = createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes });
+    return { status: 200, data: { status: 'present', row: { key, revision: 1, content: cipher.seal({ key, value: {
+      modelByAgentTargetKey: { [targetKey]: { v: 1, updatedAt: 1, ref: {
+        agentTargetKey: targetKey, providerConnectionId: null, modelId: 'requester-project-model',
+      } } },
+    } }) } } };
+  });
   const prepared = await prepareRequesterAccountActionContext({
     authorization: sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
       credentials: { token: f.bootstrap.credentials.token },
@@ -197,6 +273,20 @@ it('reads a local child Run’s defaults from its admitted requester Home, not t
     [`${service.pluginId}/${service.localId}`]: { source: 'connected', selection: 'profile', profileId: 'requester-muse' },
   } } });
   expect(new Set(purposeReads)).toEqual(new Set([requesterHome]));
+
+  await expect(resolveDetachedRunManagedDefaults({
+    sessionId: 'lead-session', intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'muse' },
+    childSelection: 'agentDefault', permissionMode: 'read_only',
+    retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+    requesterExecutionAuthorization: prepared.authorization,
+    promptCredentials: bindRequesterSessionCredentialScope({ ...f.bootstrap.credentials }, {
+      serverId: 'requester-home', serverHttpBaseUrl: requesterHome,
+    }),
+    signal: f.signal,
+  }, { machineId: 'machine', sessionProjectKey: 'lead-project' })).resolves.toMatchObject({
+    modelSelection: { agentTargetKey: targetKey, modelId: 'requester-project-model' },
+  });
+  expect(projectReads).toEqual([requesterHome]);
 
   const stopBeforeOpeningAccount = new Error('Stopped at connected-account materialization');
   const onConnectedServicesSelection = vi.fn(() => { throw stopBeforeOpeningAccount; });
@@ -307,8 +397,9 @@ it('launches the locked organization model instead of the requester’s exact Te
     }, { machineId: 'fixture-machine', agentSandbox: {
       machineIsolation: null, machineIsolationPolicy: null, nativeSandboxAvailable: false,
     } });
-    expect(defaults?.modelSelection).toEqual({ agentTargetKey, providerConnectionId: null, modelId: 'org-model' });
-    expect(defaults?.teamCredentialModel).toBeUndefined();
+    if (!defaults || !('modelSelection' in defaults)) throw new Error('Expected organization model defaults');
+    expect(defaults.modelSelection).toEqual({ agentTargetKey, providerConnectionId: null, modelId: 'org-model' });
+    expect(defaults.teamCredentialModel).toBeUndefined();
   } finally {
     Object.defineProperty(configuration, 'organizationPolicy', descriptor);
   }

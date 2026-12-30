@@ -2,14 +2,21 @@ import { DEFAULT_HAPPIER_CLOUD_SERVER_URL } from '../../happierCloud.js';
 import { FIRST_PARTY_INSTALL_HOME_ENV_KEY } from '../../firstPartyRuntime/installLayoutContract.js';
 import { quoteRemotePathWithHomeExpansion, safeBashSingleQuote } from '../../ssh/shellQuote.js';
 import { resolveFirstPartyComponentPublicReleaseVariant } from '../../firstPartyRuntime/componentCatalog.js';
-import { resolveRemoteFirstPartyInstallHomeFromBinaryPath, resolveRemoteInstalledFirstPartyBinaryPath } from './remoteFirstPartyInstallPath.js';
-import { normalizePublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
+import { normalizeRemoteFirstPartyHomeDir, resolveRemoteFirstPartyInstallHomeFromBinaryPath, resolveRemoteInstalledFirstPartyBinaryPath } from './remoteFirstPartyInstallPath.js';
+import { normalizePublicReleaseRingId, normalizePublicReleaseRingLabel, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import type { ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 
 export const DEDICATED_DAEMON_INSTALL_HOME = '/opt/happier';
 
+function dedicatedDaemonStatePath(channel: string | undefined): string {
+  const ring = normalizePublicReleaseRingId(channel) === 'alpha' ? 'alpha' : 'stable';
+  return normalizeRemoteFirstPartyHomeDir(undefined, ring).replace('$HOME', '$happier_home');
+}
+
 /** The bootstrap principal supplies privilege only; every ordinary CLI call runs as the dedicated user. */
-export function buildDedicatedDaemonInvocationCommand(command: string): string {
+export function buildDedicatedDaemonInvocationCommand(command: string, channel?: string): string {
+  const ringEnvironment = normalizePublicReleaseRingId(channel) === 'alpha'
+    ? ' HAPPIER_PUBLIC_RELEASE_CHANNEL=alpha HAPPIER_RELEASE_RING=alpha' : '';
   const identity = [
     'set -eu',
     'happier_uid="$(id -u happier)"',
@@ -19,7 +26,7 @@ export function buildDedicatedDaemonInvocationCommand(command: string): string {
   ].join('; ');
   // runuser preserves the carrier's working directory, which the daemon user may not be able to traverse.
   const commandFromHome = `cd "$HOME" || exit $?; ${command}`;
-  const invocation = `env -i HOME="$happier_home" USER=happier LOGNAME=happier SHELL=/bin/bash PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HAPPIER_HOME_DIR="$happier_home/.happier" HAPPIER_FIRST_PARTY_INSTALL_HOME=${DEDICATED_DAEMON_INSTALL_HOME} XDG_RUNTIME_DIR="/run/user/$happier_uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$happier_uid/bus" sh -c ${safeBashSingleQuote(commandFromHome)}`;
+  const invocation = `env -i HOME="$happier_home" USER=happier LOGNAME=happier SHELL=/bin/bash PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HAPPIER_HOME_DIR="${dedicatedDaemonStatePath(channel)}"${ringEnvironment} HAPPIER_FIRST_PARTY_INSTALL_HOME=${DEDICATED_DAEMON_INSTALL_HOME} XDG_RUNTIME_DIR="/run/user/$happier_uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$happier_uid/bus" sh -c ${safeBashSingleQuote(commandFromHome)}`;
   const switchUser = buildBootstrapRootCommand(`${identity}; exec runuser -u happier -- ${invocation}`);
   return `if [ "$(id -u)" = "$(id -u happier)" ]; then ${identity}; exec ${invocation}; else ${switchUser}; fi`;
 }
@@ -41,7 +48,8 @@ export function buildLinuxGuestCliLibrarySetupCommand(): string {
 }
 
 /** Account/home creation is the only pre-installer effect; later effects use the installed typed interpreter. */
-export function buildDedicatedDaemonAccountCommand(): string {
+export function buildDedicatedDaemonAccountCommand(channel?: string): string {
+  const stateDir = `"${dedicatedDaemonStatePath(channel)}"`;
   // Check OS before attempting privilege escalation so non-Linux hosts refuse
   // deterministically in the same exec RTT without invoking sudo.
   return `if [ "$(uname -s)" != Linux ]; then printf "%s\\n" dedicated_identity_unsupported; exit 1; fi; ${buildBootstrapRootCommand([
@@ -56,8 +64,8 @@ export function buildDedicatedDaemonAccountCommand(): string {
     'happier_home="$(getent passwd happier | cut -d: -f6)"',
     'test -n "$happier_home" && test "$happier_home" != / && test -d "$happier_home" && test ! -L "$happier_home"',
     'test "$(stat -c %u "$happier_home")" = "$happier_uid"',
-    'test ! -L "$happier_home/.happier"',
-    'if [ -e "$happier_home/.happier" ]; then test "$(stat -c %u "$happier_home/.happier")" = "$happier_uid"; fi',
+    `test ! -L ${stateDir}`,
+    `if [ -e ${stateDir} ]; then test "$(stat -c %u ${stateDir})" = "$happier_uid"; fi`,
     `test ! -L ${DEDICATED_DAEMON_INSTALL_HOME}`,
     // Image preparation installs the payload as root before enrollment.
     `if [ -e ${DEDICATED_DAEMON_INSTALL_HOME} ]; then
@@ -69,7 +77,7 @@ export function buildDedicatedDaemonAccountCommand(): string {
         *) exit 1 ;;
       esac
     fi`,
-    'install -d -o happier -g happier -m 0700 "$happier_home" "$happier_home/.happier"',
+    `install -d -o happier -g happier -m 0700 "$happier_home" ${stateDir}`,
     `install -d -o happier -g happier -m 0755 ${DEDICATED_DAEMON_INSTALL_HOME}`,
     // The dedicated daemon promotes its payload as an unprivileged user.
     buildLinuxGuestCliLibrarySetupCommand(),
@@ -99,15 +107,24 @@ export function buildRemoteHappierInvocationCommand(params: Readonly<{
   return envAssignments.length > 0 ? `${envAssignments.join(' ')} ${argvCommand}` : argvCommand;
 }
 
-/** Every install leaves this command in its home; it runs the release the machine really has. Alpha keeps its own name. */
-const INSTALLED_CLI_COMMANDS = (['stable', 'alpha'] as const)
-  .flatMap(channel => resolveFirstPartyComponentPublicReleaseVariant({ componentId: 'happier-cli', channel }).installShims);
-
-/** Run the Happier a guest already has: its own install, else the one its prepared image came with. */
-export function buildInstalledHappierInvocationCommand(params: Readonly<{ args: readonly string[]; envAssignments?: readonly string[] }>): string {
-  const candidates = ['$HOME/.happier', DEDICATED_DAEMON_INSTALL_HOME].flatMap(home => INSTALLED_CLI_COMMANDS.map(name => ({ home, path: `${home}/bin/${name}` })));
-  const run = ({ home, path }: (typeof candidates)[number]) => ['exec env', ...params.envAssignments ?? [],
-    `${FIRST_PARTY_INSTALL_HOME_ENV_KEY}=${quoteRemotePathWithHomeExpansion(home)}`, quoteRemotePathWithHomeExpansion(path), ...params.args.map(safeBashSingleQuote)].join(' ');
+/** Resolve a guest's CLI shim in its user or system-wide installation. */
+export function buildInstalledHappierInvocationCommand(params: Readonly<{
+  args: readonly string[];
+  envAssignments?: readonly string[];
+  channel?: string;
+}>): string {
+  const selected = normalizePublicReleaseRingId(params.channel);
+  const rings: readonly PublicReleaseRingId[] = selected ? [selected] : ['stable', 'alpha'];
+  const candidates = rings.flatMap(ring => {
+    const variant = resolveFirstPartyComponentPublicReleaseVariant({ componentId: 'happier-cli', channel: ring });
+    return [normalizeRemoteFirstPartyHomeDir(undefined, ring), DEDICATED_DAEMON_INSTALL_HOME]
+      .flatMap(home => variant.installShims.map(name => ({ home, path: `${home}/bin/${name}`, ring })));
+  });
+  const run = ({ home, path, ring }: (typeof candidates)[number]) => [
+    'exec env', ...params.envAssignments ?? [],
+    ...(ring === 'alpha' ? [`HAPPIER_HOME_DIR=${quoteRemotePathWithHomeExpansion(normalizeRemoteFirstPartyHomeDir(undefined, ring))}`] : []),
+    buildRemoteHappierInvocationCommand({ binaryPath: path, args: params.args, channel: ring, firstPartyInstallHome: home }),
+  ].join(' ');
   return `if ${candidates.map(candidate => `[ -x ${quoteRemotePathWithHomeExpansion(candidate.path)} ]; then ${run(candidate)}`).join('; elif ')}; `
     + "else printf '%s\\n' 'Happier was not found in this guest.' >&2; exit 127; fi";
 }
@@ -225,7 +242,7 @@ export function buildRemoteBootstrapCommand(params: Readonly<{
   if (params.enrollmentIdentity?.kind === 'dedicatedDaemonUser') {
     return buildDedicatedDaemonInvocationCommand(buildRemoteBootstrapCommand({
       ...params, enrollmentIdentity: undefined, daemonServiceMode: 'user', remoteHomeDir: DEDICATED_DAEMON_INSTALL_HOME,
-    }));
+    }), params.channel);
   }
   const rawBinaryPath = params.installedBinaryPath ?? resolveRemoteInstalledFirstPartyBinaryPath({
     componentId: 'happier-cli',
@@ -286,9 +303,9 @@ export function buildRemoteBootstrapCommand(params: Readonly<{
   }
   if (params.label === 'daemon.service.restart') {
     if (params.daemonServiceMode === 'system') {
-      return withSudoInstallHome(`sudo -E ${happier} service restart --mode=system --json`);
+      return withSudoInstallHome(`sudo -E ${happier} service restart --mode=system${serviceWaitArgs} --json`);
     }
-    return withInstallHome(`${happier} service restart --mode=user --json`);
+    return withInstallHome(`${happier} service restart --mode=user${serviceWaitArgs} --json`);
   }
   if (params.label === 'relay.host.uninstall') {
     const relayRuntimeMode = params.data?.relayRuntimeMode === 'system' ? 'system' : 'user';

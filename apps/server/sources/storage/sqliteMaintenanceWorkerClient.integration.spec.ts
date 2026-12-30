@@ -3,13 +3,17 @@ import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
 
 import { applySqliteRuntimePragmas, createDbSqliteMaintenanceClient, db } from "@/storage/db";
+import { createSqliteMaintenanceWorkerClient } from "@/storage/sqliteMaintenanceWorkerClient";
 import { checkpointSqliteWal, maintainSqliteWal, reclaimSqliteFreePages } from "@/storage/sqliteWalCheckpoint";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+
+const registerSourceRuntime = fileURLToPath(new URL("../../../../packages/cli-common/registerSourceRuntime.mjs", import.meta.url));
 
 const workerClientModuleUrl = pathToFileURL(
     resolve(dirname(fileURLToPath(import.meta.url)), "./sqliteMaintenanceWorkerClient.ts"),
@@ -79,7 +83,11 @@ describe("storage/sqliteMaintenanceWorkerClient (integration)", () => {
                 "utf8",
             );
 
-            const result = spawnSync(process.execPath, [entryPath], {
+            const result = spawnSync(process.execPath, [
+                "--conditions=happier-source",
+                "--import", registerSourceRuntime,
+                entryPath,
+            ], {
                 encoding: "utf8",
                 stdio: ["ignore", "pipe", "pipe"],
                 timeout: 15_000,
@@ -87,7 +95,7 @@ describe("storage/sqliteMaintenanceWorkerClient (integration)", () => {
 
             expect(result.error).toBeUndefined();
             expect(result.signal).toBeNull();
-            expect(result.status).toBe(0);
+            expect(result.status, result.stderr).toBe(0);
 
             const stdout = (result.stdout ?? "").trim();
             expect(
@@ -112,6 +120,34 @@ describe("storage/sqliteMaintenanceWorkerClient (integration)", () => {
             expect(parsed.concurrentUserVersion).toEqual([{ user_version: 0 }]);
             expect(parsed.concurrentForeignKeys).toEqual([{ foreign_keys: 1 }]);
         } finally {
+            rmSync(tempDir, { recursive: true, force: true });
+        }
+    });
+
+    it("waits the configured time for a reader before it reports a checkpoint as busy", async () => {
+        const tempDir = mkdtempSync(join(tmpdir(), "happier-sqlite-worker-reader-"));
+        const dbPath = join(tempDir, "reader.sqlite");
+        const writer = new DatabaseSync(dbPath, { timeout: 1_000 });
+        const reader = new DatabaseSync(dbPath);
+        writer.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE probe (id INTEGER); INSERT INTO probe VALUES (1);");
+        const pin = () => { reader.exec("BEGIN"); reader.prepare("SELECT count(*) FROM probe").get(); };
+        pin();
+        writer.exec("INSERT INTO probe VALUES (2);");
+        const [impatient, patient] = await Promise.all([0, 10_000].map(busyTimeoutMs =>
+            createSqliteMaintenanceWorkerClient({ path: dbPath, busyTimeoutMs })));
+        try {
+            expect((await checkpointSqliteWal(impatient!)).busy).toBe(1);
+            const waiting = checkpointSqliteWal(patient!);
+            await new Promise((resolve) => setTimeout(resolve, 150));
+            // Waiting for the reader doesn't hold up a write.
+            writer.exec("INSERT INTO probe VALUES (3);");
+            reader.exec("COMMIT");
+            expect((await waiting).busy).toBe(0);
+            expect(walSizeBytes(dbPath)).toBe(0);
+        } finally {
+            await Promise.all([impatient!.$disconnect(), patient!.$disconnect()]);
+            reader.close();
+            writer.close();
             rmSync(tempDir, { recursive: true, force: true });
         }
     });

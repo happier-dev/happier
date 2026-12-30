@@ -9,8 +9,9 @@ import type {
 
 import { PlanSupporterBody } from '@/components/settings/plans/PlanSupporterScreen';
 import type { AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
+import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 
-export const PLANS_SPECIMEN_STATES = ['plus', 'ended', 'free', 'selfhosted', 'lowering-one', 'lowering-several', 'yearly-offer', 'yearly-monthly', 'yearly', 'yearly-ending', 'yearly-no-estimate', 'full'] as const;
+export const PLANS_SPECIMEN_STATES = ['plus', 'ended', 'free', 'selfhosted', 'lowering-one', 'lowering-several', 'yearly-offer', 'yearly-monthly', 'yearly', 'yearly-ending', 'yearly-no-estimate', 'yearly-only', 'yearly-granted', 'full'] as const;
 export type PlansSpecimenState = (typeof PLANS_SPECIMEN_STATES)[number];
 
 const DAY_MS = 86_400_000;
@@ -89,23 +90,27 @@ function plusMonth(plan: AccountLimitsV1, nowMs: number): NonNullable<AccountPla
     };
 }
 
-/** Plus sold by the month and the year: to a Free person, a monthly one, a yearly one, and one going back to monthly. */
+/**
+ * Plus sold by the month and the year: to a Free person, a monthly one, a yearly one, and one going back to monthly.
+ * Also Plus sold by the year alone, and a person whose Home gave them Plus.
+ */
 function yearly(state: PlansSpecimenState, nowMs: number): AccountPlanResponseV1 {
-    const base = response(state === 'yearly-offer' ? 'free' : 'plus', nowMs);
+    const base = response(state === 'yearly-offer' || state === 'yearly-only' ? 'free' : 'plus', nowMs);
     const { planId, ...price } = HAPPIER_CLOUD_YEARLY_PLUS_PRICE_V1;
     const pays = state === 'yearly' || state === 'yearly-ending' ? 'year' : 'month';
     return {
         ...base,
         plan: base.plan && {
             ...base.plan,
-            interval: pays,
+            ...(state === 'yearly-granted' ? { source: 'manual', endsAt: null, renews: false } : { interval: pays }),
             ...(pays === 'year' ? { endsAt: nowMs + 212 * DAY_MS } : {}),
             ...(state === 'yearly-ending' ? { nextInterval: 'month' as const } : {}),
         },
         offers: base.offers && {
             ...base.offers,
             billingReference: 'account',
-            plans: base.offers.plans.map((plan) => plan.id === planId ? { ...plan, prices: [...plan.prices, price] } : plan),
+            plans: base.offers.plans.map((plan) => plan.id === planId
+                ? { ...plan, prices: state === 'yearly-only' ? [price] : [...plan.prices, price] } : plan),
         },
     };
 }
@@ -119,6 +124,10 @@ function estimate(state: PlansSpecimenState, data: AccountPlanResponseV1) {
         return data.plan?.interval === 'year' ? { amountMinor: 0, currency: 'usd', creditMinor: 2_108 } : { amountMinor: 1_201, currency: 'usd' };
     };
 }
+
+const SAMPLE_COSTS_COVERED = { month: '2026-10', percent: 8 } as const;
+
+const refuse = async () => ({ ok: false, errorCode: 'checkout_unavailable', error: 'checkout_unavailable' } as const);
 
 /** A Free person on a Home whose Plus and Team seats take no new subscriptions (plan B "Beta full"). */
 function full(nowMs: number): AccountPlanResponseV1 {
@@ -212,10 +221,15 @@ export function PlansSpecimen(props: Readonly<{ state: PlansSpecimenState }>) {
     const { state } = props;
     const { entry, loadSwitchEstimate } = React.useMemo(() => {
         const nowMs = Date.now();
-        const data = response(state, nowMs);
+        const fixture = response(state, nowMs);
+        const data = fixture.plan?.source === 'polar'
+            ? { ...fixture, plan: { ...fixture.plan, subscriptionId: 'sample-subscription' } }
+            : fixture;
         return { entry: { data, status: 'ready', readAtMs: nowMs } satisfies AccountPlanEntry, loadSwitchEstimate: estimate(state, data) };
     }, [state]);
+    // Sample prices must not start a change of the signed-in Account's own plan.
+    const actions = React.useMemo(() => ({ ...createDefaultActionExecutor(), execute: refuse, executeConfirmed: refuse }), []);
     const paidPlans = state !== 'selfhosted';
-    return <PlanSupporterBody plans={paidPlans} supporter entry={entry} loadSwitchEstimate={loadSwitchEstimate}
-        paidPlans={paidPlans} isOfficialCloud={paidPlans} supporterRingVisible={entry.data.supporterRing} />;
+    return <PlanSupporterBody plans={paidPlans} supporter entry={entry} loadSwitchEstimate={loadSwitchEstimate} actions={actions}
+        paidPlans={paidPlans} isOfficialCloud={paidPlans} supporterRingVisible={entry.data.supporterRing} costsCovered={SAMPLE_COSTS_COVERED} />;
 }

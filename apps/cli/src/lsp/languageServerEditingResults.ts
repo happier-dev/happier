@@ -4,7 +4,7 @@ import {
     type LanguageIntelligenceCompletionItem, type LanguageIntelligenceCallHierarchyItem, type LanguageIntelligencePosition,
 } from '@happier-dev/protocol/machines/languageIntelligence';
 import { readLspList, readLspObject, readLspRange } from './languageServerResults';
-import { workspaceUriToPath } from './workspaceUris';
+import { workspaceUriToPath, type WorkspacePathContext } from './workspaceUris';
 
 /** Plain text is escaped before the one untrusted Markdown renderer consumes it. */
 function documentation(value: unknown): string | undefined {
@@ -83,7 +83,7 @@ export function normalizeSemanticTokens(serverId: string, value: unknown) {
     return LanguageIntelligenceSemanticTokensSchema.parse({ serverId, legend: tokens.legend,
         ...Object.fromEntries(['data', 'edits', 'resultId'].filter(key => tokens[key] !== undefined).map(key => [key, tokens[key]])) });
 }
-export function normalizeCallHierarchyItem(context: Readonly<{ rootPath: string; platform: NodeJS.Platform }>, serverId: string, value: unknown): LanguageIntelligenceCallHierarchyItem {
+export function normalizeCallHierarchyItem(context: WorkspacePathContext, serverId: string, value: unknown): LanguageIntelligenceCallHierarchyItem {
     const item = readLspObject(value);
     if (!item || typeof item.uri !== 'string') throw new Error('Invalid call hierarchy item');
     return LanguageIntelligenceCallHierarchyItemSchema.parse({ serverId, itemId: item.itemId, name: item.name, kind: item.kind,

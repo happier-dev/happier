@@ -85,10 +85,13 @@ export async function runTerminalPromptSubmission(params: Readonly<{
     params.signal || stagingWasProvenAtDeadline ? undefined : params.remainingTimeoutMs?.()
   );
   let submitMayHaveReachedPane = false;
-  const settledResult = (): TerminalPromptSubmissionResult | null => {
+  const settledResult = (waitingForStagedPaste = false): TerminalPromptSubmissionResult | null => {
     const deliveryState = params.resolveDeliveryState?.();
     if (deliveryState === 'accepted') return { success: true };
-    if (!params.signal?.aborted && deliveryState !== 'retired') return null;
+    // Archive forbids a new Enter, while a submitted prompt can still have acceptance evidence.
+    // Neither archive nor retirement takes unread bytes out of the terminal.
+    const retired = deliveryState === 'retired' || (deliveryState === 'archived' && !submitMayHaveReachedPane);
+    if (!params.signal?.aborted && (!retired || (waitingForStagedPaste && params.signal))) return null;
     return {
       success: false,
       reason: 'verification_failed',
@@ -120,7 +123,7 @@ export async function runTerminalPromptSubmission(params: Readonly<{
       Math.trunc(params.stagingPollIntervalMs ?? DEFAULT_PRE_SUBMIT_POLL_MS),
     );
     while (true) {
-      const settled = settledResult();
+      const settled = settledResult(true);
       if (settled) return settled;
       const remainingTimeoutMs = remainingOperationTimeoutMs();
       try {
@@ -145,7 +148,7 @@ export async function runTerminalPromptSubmission(params: Readonly<{
           submitMayHaveReachedPane: false,
         };
       }
-      const settledAfterCapture = settledResult();
+      const settledAfterCapture = settledResult(true);
       if (settledAfterCapture) return settledAfterCapture;
       if (remainingTimeoutMs === 0) {
         return {

@@ -16,12 +16,12 @@ import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityCollectionWritersClaimActionInputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { serveAccountHomes, createServedHomeAccountToken, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { createAccountScopedCryptoMaterialSnapshotV1, deriveAccountMachineKeyFromRecoverySecret, derivePluginCollectionIdentityTagV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountScopedCryptoMaterialSnapshotV1, derivePluginCollectionIdentityTagV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { encodePluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { openPluginCollectionPrivatePayloadV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
-import tweetnacl from 'tweetnacl';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createDeferred, createPlainAccountEncryptionCurrentnessFixture, createPlainProjectAccountRowListFixture, renderHook } from '@/dev/testkit';
 import { createPluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
@@ -228,8 +228,8 @@ describe('Collection acquisition cursor publication', () => {
             isValidLogicalValue: candidate => typeof candidate.id === 'string', value,
             encryptionMode: 'e2ee', material, resourceDataKey, ownerAccountId: 'alice', randomBytes: length => new Uint8Array(length).fill(31) });
         if (encoded.status !== 'encoded') throw new Error('Expected resource fixture to seal');
-        const encryptedDataKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'collection', suite: 'legacy', dataKey: resourceDataKey,
-            recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey,
+        const encryptedDataKey = Buffer.from(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'collection', dataKey: resourceDataKey,
+            contentRoot: deriveAccountContentRootV2(secret),
             randomBytes: length => new Uint8Array(length).fill(37) })).toString('base64');
         const row = { rowId: 'link', revision: 1, content: encoded.content, projection: encoded.projection, encryptedDataKey };
         await withRowReadClient(request => {
@@ -1550,8 +1550,68 @@ it('delivers a real hinted Task KV publication using the existing normalized cha
         publishActivePluginCollectionChanges(task, planSyncActionsFromChanges(task).kv);
         expect(listener).toHaveBeenCalledTimes(1);
         expect(boundary.mock.calls.length).toBe(before);
-        watch.dispose();
-        boundary.mockRestore();
+
+        listener.mockClear();
+        const { buildTaskResourceChangeEntityIdV1 } = await import('@happier-dev/protocol/actions/internalTaskActions');
+        const mixed = [
+            { kind: 'kv' as const, entityId: 'self', cursor: 102, changedAt: 1, hint: { keys: ['todo.own-task', 'todo.index'] } },
+            { kind: 'kv' as const, entityId: buildTaskResourceChangeEntityIdV1({ ownerAccountId: 'other-owner', taskId: 'shared-task' }),
+                cursor: 103, changedAt: 1 },
+        ];
+        const { acquireTriageListWindow, readTriageListWindowSnapshot, refreshTriageListWindow } =
+            await import('../../../../../../../packages/plugins/triage/src/ui/window/mountedWindow');
+        const { createTriageEphemeralSharedScopeFixture } =
+            await import('../../../../../../../packages/plugins/triage/src/ui/window/ephemeralSharedScope.test-support');
+        const { testkitLocator, testkitSnapshot, testkitViewer } =
+            await import('../../../../../../../packages/plugins/triage/src/corpus/testkit/observations.test-support');
+        const { TriageListEntriesResultV1Schema } = await import('../../../../../../../packages/plugins/triage/src/actions/listEntriesProtocol');
+        const { INTERNAL_TASK_SOURCE_V1 } = await import('../../../../../../../packages/plugins/triage/src/internalTasks/identity');
+        const scope = createTriageEphemeralSharedScopeFixture();
+        const source = INTERNAL_TASK_SOURCE_V1;
+        const sourceInstanceId = '11111111-1111-4111-8111-111111111111';
+        const watching = createDeferred<void>();
+        const host = { executeAction: vi.fn(async (action: string) => {
+            if (action === 'entries/reobserve-v1') throw new Error('No exact read can recover both changes');
+            return TriageListEntriesResultV1Schema.parse({
+                v: 1, configuredSourcesStatus: 'complete',
+                configuredSources: [{ sourceInstanceId, configurationRowId: sourceInstanceId, source, available: true }],
+                window: { v: 1, coverage: 'complete', assembledAtMs: changed ? 2 : 1,
+                    rows: ['own-task', 'shared-task'].map((entryId, index) => ({
+                        entryRef: { source, kindId: 'task', collisionScope: index === 0 ? 'personal' : 'account:other-owner', entryId },
+                        lane: '1-open', sortAtMs: 1, presence: { kind: 'present', observedAtMs: changed ? 2 : 1 },
+                        selected: { kind: 'selected', sourceInstanceId, reason: 'onlyPresent' },
+                        observation: { sourceInstanceId, observedAtMs: changed ? 2 : 1, outcome: { kind: 'present',
+                            locator: testkitLocator(), snapshot: testkitSnapshot({ title: `${entryId} ${changed ? 'changed' : 'initial'}` }), viewer: testkitViewer() } },
+                        otherObservations: [], observedByCount: 1,
+                    })),
+                    lanes: [{ sourceInstanceId, source, health: { kind: 'walkFinished' }, exhausted: true }],
+                },
+            });
+        }) };
+        let changed = false;
+        const lease = acquireTriageListWindow(host, scope, undefined, { async watchAccountData(selection, next, options) {
+            const subscription = await client.watchAccountData(selection, next, options);
+            if (selection.kind === 'internalTasks') watching.resolve();
+            return subscription;
+        } });
+        const titles = () => readTriageListWindowSnapshot(host, scope).window?.rows
+            .map(row => row.content?.outcome.snapshot.title).sort();
+        try {
+            await watching.promise;
+            await refreshTriageListWindow('view', host, scope);
+            expect(titles()).toEqual(['own-task initial', 'shared-task initial']);
+            host.executeAction.mockClear();
+            changed = true;
+            publishActivePluginCollectionChanges(mixed, planSyncActionsFromChanges(mixed).kv);
+            expect(listener.mock.calls).toEqual([[undefined]]);
+            await vi.waitFor(() => expect(titles()).toEqual(['own-task changed', 'shared-task changed']));
+            expect(host.executeAction).toHaveBeenCalledTimes(1);
+            expect(boundary.mock.calls.length).toBe(before);
+        } finally {
+            lease.release();
+            watch.dispose();
+            boundary.mockRestore();
+        }
     });
 });
 
@@ -1583,5 +1643,35 @@ it('observes external core Task changes through AccountChange without fetching',
         publishActivePluginCollectionChanges([{ kind: 'kv', entityId: 'todo.own-task', cursor: 1102, changedAt: 1 }]);
         expect(listener).toHaveBeenCalledTimes(1);
         boundary.mockRestore();
+    });
+});
+
+it.each([
+    { kind: 'internalTasks' },
+    { kind: 'kv', key: 'saved-views' },
+] as const)('wakes the existing hosted $kind watch when its own Home connects with no data change', async selection => {
+    await withRowReadClient(() => undefined, async () => {
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected Account lifetime');
+        const client = createPluginUiDataClient({ pluginId, accountLifetime: lifetime,
+            readAvailability: () => createPluginAccountAvailabilityReader({ scope: lifetime.scope,
+                snapshot: { availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [] } }) });
+        const { createHostedWebAccountDataBridge } = await import('./hostedWebAccountDataBridge');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const publish = vi.fn();
+        const bridge = createHostedWebAccountDataBridge({ dataClient: client, publish });
+        try {
+            const opened = await bridge.handle({ kind: 'data', operation: 'accountData.watch', arguments: [selection] });
+            expect(opened).toMatchObject({ kind: 'data', value: expect.any(String) });
+            const connected = { source: 'connected', changesCatchUp: true, firstConnect: true } as const;
+            publishHomeAccountChange('another-home', undefined, connected);
+            expect(publish).not.toHaveBeenCalled();
+            publishHomeAccountChange(lifetime.scope.serverId, undefined, connected);
+            expect(publish.mock.calls).toEqual([[{ kind: 'change', queryId: expect.any(String) }]]);
+        } finally {
+            bridge.dispose();
+        }
+        publishHomeAccountChange(lifetime.scope.serverId, undefined, { source: 'connected', changesCatchUp: true });
+        expect(publish).toHaveBeenCalledTimes(1);
     });
 });

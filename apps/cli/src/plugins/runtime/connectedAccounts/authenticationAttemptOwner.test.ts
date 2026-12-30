@@ -736,7 +736,7 @@ describe('addressed manual attempts', () => {
                         intent: 'reconnect', accountId: accountA.accountId, authenticationModeId: 'native-import',
                         expectedCredentialRevision: credentialRevision, expectedCredentialConfigurationRevision: null,
                         expectedConfigurationRevision: 'configuration-1', stagedCredentials: { accessToken: 'replacement-native-token' },
-                    }));
+                    }), expect.objectContaining({ status: 'ready' }));
                     expect(h.admitConfiguration).toHaveBeenLastCalledWith(expect.objectContaining({ intent: 'reconnect', account: accountA }));
                 }
                 expect(h.invoke).toHaveBeenCalledOnce();
@@ -1478,7 +1478,7 @@ it('settles typed authentication facts from a trusted runtime with computed fiel
     await expect(h.owner.submitManual({
         attemptId: 'attempt-1', fields: { token: 'candidate' },
     })).resolves.toMatchObject({ status: 'connected', account: accountA });
-    expect(h.settle).toHaveBeenCalledWith(expect.objectContaining({ displayName: 'Computed account name' }));
+    expect(h.settle).toHaveBeenCalledWith(expect.objectContaining({ displayName: 'Computed account name' }), expect.objectContaining({ status: 'ready' }));
     h.owner.dispose();
 });
 
@@ -1788,14 +1788,14 @@ describe('ConnectedAccountAuthenticationAttemptOwner', () => {
         await expect(h.owner.submitManual({ attemptId: 'attempt-2', fields: { token: 'sk-ant-verified' }, savedSecretName: 'Build server' })).resolves.toMatchObject({ status: 'connected' });
         expect(h.settle).toHaveBeenCalledWith(expect.objectContaining({ stagedCredentials: { token: 'sk-ant-verified' },
             credentialSecretResources: { token: { resourceId: expect.any(String), displayName: 'Build server' } },
-        }));
+        }), expect.objectContaining({ status: 'ready' }));
         await h.owner.beginConnect({ service, modeId: 'manual' });
         const selectedSecrets = { token: { ref: 'happier:shared-secret:v1:selected-key', resourceRevision: 1 } };
         await expect(h.owner.submitManual({ attemptId: 'attempt-3', fields: {}, selectedSecrets }))
             .resolves.toMatchObject({ status: 'connected' });
         expect(h.settle).toHaveBeenLastCalledWith(expect.objectContaining({
             stagedCredentials: { token: 'sk-ant-selected' }, credentialSecretRefs: selectedSecrets,
-        }));
+        }), expect.objectContaining({ status: 'ready' }));
         expect(h.settle.mock.calls.at(-1)?.[0]).not.toHaveProperty('credentialSecretResources');
     });
 
@@ -2620,7 +2620,7 @@ describe('ConnectedAccountAuthenticationAttemptOwner', () => {
             }),
             stagedCredentials: { accessToken: 'provider-token' },
             providerIdentity: { accountId: 'provider-user-1', email: 'work@example.test', organizationId: 'org-b' },
-        }));
+        }), expect.objectContaining({ status: 'ready' }));
     });
 
     it('mints a canonical first-connect account id without reusing operation identity', async () => {
@@ -2715,7 +2715,7 @@ describe('ConnectedAccountAuthenticationAttemptOwner', () => {
                 accountId: 'mutable-provider-subject',
                 email: 'mutable@example.test',
             },
-        }));
+        }), expect.objectContaining({ status: 'ready' }));
         expect(createAccountId).toHaveBeenCalledOnce();
         expect(rereadPreparedSettlement).toHaveBeenCalledTimes(2);
         expect(rereadPreparedSettlement.mock.calls[0]?.[0]).toBe(
@@ -2996,7 +2996,7 @@ describe('ConnectedAccountAuthenticationAttemptOwner', () => {
             accountId: 'account-a',
             expectedCredentialRevision: 'credential-7',
             expectedCredentialConfigurationRevision: 'account-configuration-7',
-        }));
+        }), expect.objectContaining({ status: 'ready' }));
     });
 
     it('keeps the admitted account-configuration CAS basis when the account changes before reconnect settlement', async () => {
@@ -3111,7 +3111,7 @@ describe('ConnectedAccountAuthenticationAttemptOwner', () => {
         const outcome = await h.owner.submitManual({ attemptId: 'attempt-1', fields: { token: 'replacement' } });
         if (reconnects) {
             expect(outcome).toMatchObject({ status: 'connected', account: accountA });
-            expect(settle).toHaveBeenCalledWith(expect.objectContaining({ providerIdentity }));
+            expect(settle).toHaveBeenCalledWith(expect.objectContaining({ providerIdentity }), expect.objectContaining({ status: 'ready' }));
         } else {
             expect(outcome).toMatchObject({ status: 'rejected', code: 'connected_account_reconnect_identity_mismatch' });
             expect(settle).not.toHaveBeenCalled();
@@ -3595,7 +3595,7 @@ describe('ConnectedAccountAuthenticationAttemptOwner', () => {
             expectedCredentialRevision: null,
             expectedConfigurationRevision: 'configuration-2',
             stagedAccountConfigurationContent,
-        }));
+        }), expect.objectContaining({ status: 'ready' }));
     });
 
     it('does not expose a configuration target after cancellation wins its runtime check', async () => {
@@ -4051,7 +4051,7 @@ describe('ConnectedAccountAuthenticationAttemptOwner', () => {
         });
         expect(replacement.settle).toHaveBeenCalledWith(expect.objectContaining({
             stagedCredentials: { accessToken: 'access-1' },
-        }));
+        }), expect.objectContaining({ status: 'ready' }));
         replacement.owner.dispose();
     });
 
@@ -4946,7 +4946,7 @@ describe('ConnectedAccountAuthenticationAttemptOwner', () => {
         expect(replacement.settle).toHaveBeenCalledWith(expect.objectContaining({
             accountId: 'host-account-1',
             authenticationProvenance: { authenticatedAt: 6_000, machine: executionMachine },
-        }));
+        }), expect.objectContaining({ status: 'ready' }));
         expect(firstCreateAccountId).toHaveBeenCalledOnce();
     });
 
@@ -5570,6 +5570,27 @@ describe('ConnectedAccountAuthenticationAttemptOwner', () => {
     });
 
 
+    it('names two secrets entered together by the chosen name and their field', async () => {
+        const descriptor = PluginConnectedAccountAuthenticationModeV2Schema.parse({
+            id: 'manual', kind: 'manual', outcomeReconciliation: 'none',
+            credentialFieldKeys: { token: 'token', signing: 'signingSecret' },
+            fields: [{ id: 'token', title: 'API token', secret: true, schema: { type: 'string' } },
+                { id: 'signing', title: 'Signing secret', secret: true, schema: { type: 'string' } }],
+        });
+        const h = harness({ admittedMode: { ...manualMode(), descriptor }, invoke: async ({ context }) => {
+            await context.attemptCredentials.set('token', 'one');
+            await context.attemptCredentials.set('signingSecret', 'two');
+            return { status: 'connected', displayName: 'Account A', scopes: [] };
+        } });
+        await h.owner.beginConnect({ service, modeId: 'manual' });
+        await expect(h.owner.submitManual({ attemptId: 'attempt-1', fields: { token: 'one', signing: 'two' }, savedSecretName: 'Build server' }))
+            .resolves.toMatchObject({ status: 'connected' });
+        expect(h.settle).toHaveBeenCalledWith(expect.objectContaining({ credentialSecretResources: {
+            token: { resourceId: expect.any(String), displayName: 'Build server · API token' },
+            signingSecret: { resourceId: expect.any(String), displayName: 'Build server · Signing secret' },
+        } }), expect.objectContaining({ status: 'ready' }));
+    });
+
     it('preserves typed credential values above the invented 64KiB staging cap', async () => {
         const h = harness({
             invoke: async ({ context }) => {
@@ -5589,7 +5610,7 @@ describe('ConnectedAccountAuthenticationAttemptOwner', () => {
         })).resolves.toMatchObject({ status: 'connected' });
         expect(h.settle).toHaveBeenCalledWith(expect.objectContaining({
             stagedCredentials: { token: 'x'.repeat(64 * 1024 + 1) },
-        }));
+        }), expect.objectContaining({ status: 'ready' }));
     });
 
     it('retains refused manual configuration until cancel and destroys cancelled configuration', async () => {

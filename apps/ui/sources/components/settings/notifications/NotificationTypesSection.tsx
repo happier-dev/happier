@@ -5,7 +5,6 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { t } from '@/text';
 import type { AttentionDeliveryPolicyV1 } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { RemoteAlertAttentionDeliveryEventId } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
-import type { NotificationChannelRecordV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { SettingRow } from '@/components/settings/shell/SettingRow';
 import { NOTIFICATIONS_SETTINGS } from '@/components/settings/notifications/notificationsSettings';
 import { readAccountNotificationPreference } from './notificationPreferences';
@@ -14,7 +13,7 @@ export type NotificationTypeEventId = RemoteAlertAttentionDeliveryEventId;
 
 type NotificationTypesSectionProps = Readonly<{
     policy: AttentionDeliveryPolicyV1;
-    builtin?: Extract<NotificationChannelRecordV1, { kind: 'expo_push' }> | null;
+    hasBuiltin: boolean;
     pushEnabled: boolean;
     /** The channel catalog has not answered yet, so its switches' values are unknown: draw none rather than wrong ones. */
     pending?: boolean;
@@ -27,7 +26,7 @@ type NotificationTypesSectionProps = Readonly<{
 
 export function NotificationTypesSection({
     policy,
-    builtin,
+    hasBuiltin,
     pushEnabled,
     pending = false,
     setEventEnabled,
@@ -36,11 +35,11 @@ export function NotificationTypesSection({
     setMessageContentEnabled,
     setMachinesEnabled,
 }: NotificationTypesSectionProps): React.ReactElement {
-    const readyEnabled = readAccountNotificationPreference(policy, 'ready', builtin) === true;
-    const readyPreviewEnabled = readAccountNotificationPreference(policy, 'readyPreview', builtin) === true;
-    const requestPreviewEnabled = readAccountNotificationPreference(policy, 'requestPreview', builtin) === true;
-    const permissionRequestsEnabled = readAccountNotificationPreference(policy, 'permission_request', builtin) === true;
-    const userActionsEnabled = readAccountNotificationPreference(policy, 'user_action_request', builtin) === true;
+    const readyEnabled = readAccountNotificationPreference(policy, 'ready') === true;
+    const readyPreviewEnabled = readAccountNotificationPreference(policy, 'readyPreview') === true;
+    const requestPreviewEnabled = readAccountNotificationPreference(policy, 'requestPreview') === true;
+    const permissionRequestsEnabled = readAccountNotificationPreference(policy, 'permission_request') === true;
+    const userActionsEnabled = readAccountNotificationPreference(policy, 'user_action_request') === true;
     const followUpdatesEnabled = readAccountNotificationPreference(policy, 'follow_update') === true;
 
     return (
@@ -135,8 +134,8 @@ export function NotificationTypesSection({
             <SettingRow
                 testID="settings-notifications-type-machines"
                 setting={NOTIFICATIONS_SETTINGS.settings.typesMachines}
-                rightElement={builtin || pending ? (
-                    <Switch pending={pending} value={builtin?.topics.machines} disabled={!pushEnabled} onValueChange={setMachinesEnabled} />
+                rightElement={hasBuiltin || pending ? (
+                    <Switch pending={pending} value={readAccountNotificationPreference(policy, 'service_health') === true} disabled={!pushEnabled} onValueChange={setMachinesEnabled} />
                 ) : undefined}
                 showChevron={false}
             />

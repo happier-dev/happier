@@ -279,3 +279,48 @@ describe("WorkOS administration adapter", () => {
         expect(deleteConnection).not.toHaveBeenCalled();
     });
 });
+
+describe("signed WorkOS organization creation", () => {
+    const owner = { homeServerIdentityId: "srv_home", teamId: "team_acme", teamName: "Acme" };
+    const externalId = "happier:srv_home:team:team_acme";
+
+    it("refuses an existing unlinked organization before any change, including after a conflict", async () => {
+        const getOrganizationByExternalId = vi.fn().mockResolvedValue({ id: "org_other", name: "Other", externalId });
+        const createOrganization = vi.fn().mockRejectedValue({ status: 409 });
+        const adapter = createWorkosAdministrationAdapter({ organizations: { getOrganizationByExternalId, createOrganization } } as never);
+        const first = "private-witness-for-first-press";
+        await expect(adapter.createOrganizationForSignedPress(owner, first)).resolves.toEqual({
+            ok: false, code: "workos_organization_link_required",
+        });
+        expect(createOrganization).not.toHaveBeenCalled();
+
+        getOrganizationByExternalId.mockRejectedValueOnce({ status: 404 });
+        await expect(adapter.createOrganizationForSignedPress(owner, first)).resolves.toEqual({
+            ok: false, code: "workos_organization_link_required",
+        });
+        expect(createOrganization).toHaveBeenCalledOnce();
+    });
+
+    it("recovers only the organization created by the same signed first press after losing the provider response", async () => {
+        const getOrganizationByExternalId = vi.fn().mockRejectedValueOnce({ status: 404 });
+        const createOrganization = vi.fn().mockImplementation(async (request) => {
+            getOrganizationByExternalId.mockResolvedValue({
+                id: "org_created", name: "Acme", externalId, metadata: request.metadata,
+            });
+            throw { status: 503 };
+        });
+        const adapter = createWorkosAdministrationAdapter({ organizations: { getOrganizationByExternalId, createOrganization } } as never);
+        const receipt = "private-witness-for-first-press";
+        await expect(adapter.createOrganizationForSignedPress(owner, receipt))
+            .rejects.toEqual({ status: 503 });
+        expect(receipt).toEqual(expect.any(String));
+
+        await expect(adapter.createOrganizationForSignedPress(owner, "private-witness-for-a-distinct-press")).resolves.toEqual({
+            ok: false, code: "workos_organization_link_required",
+        });
+        await expect(adapter.createOrganizationForSignedPress(owner, receipt)).resolves.toEqual({
+            ok: true, organization: { id: "org_created", name: "Acme" },
+        });
+        expect(createOrganization).toHaveBeenCalledOnce();
+    });
+});

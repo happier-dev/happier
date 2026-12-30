@@ -5,7 +5,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import type { SessionTerminalActionId } from '@happier-dev/protocol/actions/sessionTerminalActionFamily';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionScreenTestIdsProvider } from '../../shell/sessionScreenTestIds';
-import { createSessionFixture, renderScreen } from '@/dev/testkit';
+import { createMachineFixture, createSessionFixture, renderScreen } from '@/dev/testkit';
 import { installSessionDetailsPanelCommonModuleMocks } from '../sessionDetailsPanelTestHelpers';
 import { appPaneReduce, createAppPaneState } from '@/components/appShell/panes/model/appPaneReducer';
 import { registerSessionTerminalWorkspaceOwner } from '@/components/sessions/terminal/sessionTerminalWorkspaceRuntime';
@@ -78,6 +78,8 @@ vi.mock('@/components/appShell/panes/AppPaneProvider', () => ({
     useOptionalAppPaneContext: (select = (value: unknown) => value) => select({ state: { scopes: { 'session:s1': scopeState(), 'session:address:home-1:s1': scopeState() } }, dispatch: vi.fn() }),
 }));
 
+import { UniversalSearchRuntimeProvider } from '@/components/appShell/search/UniversalSearchRuntimeContext';
+
 const shell = (id: string, title?: string) => ({ id, target: { kind: 'workspace_shell' }, ...(title ? { title } : {}) });
 
 describe('SessionBottomPanel', () => {
@@ -91,8 +93,30 @@ describe('SessionBottomPanel', () => {
         machineRpc.mockReset();
     });
 
+    it('opens Jump for the detached terminal workspace', async () => {
+        const { SessionBottomPanel } = await import('./SessionBottomPanel');
+        const scopeId = 'session:address:home-1:s1:detached';
+        const open = vi.fn();
+        const screen = await renderScreen(<UniversalSearchRuntimeProvider value={{ open, buildCommands: () => [] }}>
+            <SessionBottomPanel sessionId="s1" scopeId={scopeId} />
+        </UniversalSearchRuntimeProvider>);
+        try {
+            const menu = screen.root.findAll(node => Array.isArray(node.props.items)
+                && node.props.items.some((item: { id: string }) => item.id === 'jump'))[0];
+            expect(menu).toBeDefined();
+            await act(async () => menu.props.onSelect('jump'));
+            expect(open).toHaveBeenCalledWith(undefined, undefined, { terminals: { scopeId } });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('offers a terminal the session’s Agent opened under its own name in +, and shows it as a tab', async () => {
-        machineTargetMock = { machineId: 'machine-1', basePath: '/repo/happier' };
+        const { storage } = await import('@/sync/domains/state/storage');
+        const previous = storage.getState();
+        const machine = createMachineFixture({ id: 'machine-1', active: true });
+        storage.setState({ machineListByServerId: { ...previous.machineListByServerId, 'home-1': [machine] } });
+        machineTargetMock = { machineId: machine.id, basePath: '/repo/happier' };
         const entry = { terminalId: 'pty-1', terminalKey: 'dev-server', cwd: '/repo/happier', sessionId: 's1', ended: false, exit: null };
         machineRpc.mockImplementation(async ({ method }: { method: string }) => {
             if (method !== RPC_METHODS.DAEMON_TERMINAL_LIST) throw new Error(`unexpected ${method}`);
@@ -112,6 +136,7 @@ describe('SessionBottomPanel', () => {
             expect(listReads()).toBe(1);
             const rows = newMenu().props.items as readonly { id: string; title: string; category: string }[];
             expect(rows.find((item) => item.id === 'running:pty-1')).toMatchObject({ title: 'dev-server', category: rows[0]!.category });
+            expect(rows.some((item) => item.id === 'shell')).toBe(true);
             expect(rows.some((item) => item.id === 'running:pty-2')).toBe(false);
 
             await act(async () => { newMenu().props.onSelect('running:pty-1'); });
@@ -119,7 +144,11 @@ describe('SessionBottomPanel', () => {
                 title: 'dev-server',
                 target: { kind: 'terminal_view', machineId: 'machine-1', terminalId: 'pty-1', terminalKey: 'dev-server', sessionId: 's1', interactive: true },
             }] }] }));
-        } finally { retire(); }
+        } finally {
+            await screen.unmount();
+            retire();
+            storage.setState(previous);
+        }
     });
 
     it.each([

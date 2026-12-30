@@ -36,7 +36,7 @@ export const SessionToolsCallInputV1Schema = lazyZodSchema(() => z.strictObject(
 }));
 export const SessionToolsCallOutputV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({ ok: z.literal(true), result: StrictJsonValueSchema }),
-  z.strictObject({ ok: z.literal(false), errorCode: identity, refusalCause: z.optional(ActionFailureCauseV1Schema) }),
+  z.strictObject({ ok: z.literal(false), errorCode: identity, refusalCause: z.optional(ActionFailureCauseV1Schema), signInMessage: z.optional(identity) }),
 ]));
 
 const common = {

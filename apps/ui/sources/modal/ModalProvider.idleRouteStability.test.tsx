@@ -31,11 +31,17 @@ vi.mock('@/utils/platform/responsive', async (importOriginal) => {
     };
 });
 
-vi.mock('./components/CustomModal', () => {
-    const React = require('react');
+vi.mock('./components/CustomModal', async () => {
+    const React = await import('react');
     return {
-        CustomModal: ({ config, onClose, visible }: any) =>
-            React.createElement(config.component, { ...(config.props ?? {}), onClose, visible }),
+        CustomModal: ({ config, onClose, visible, onExited }: React.ComponentProps<
+            typeof import('./components/CustomModal').CustomModal
+        >) => {
+            React.useEffect(() => {
+                if (!visible) onExited?.();
+            }, [visible, onExited]);
+            return React.createElement(config.component, { ...(config.props ?? {}), onClose });
+        },
     };
 });
 
@@ -55,7 +61,7 @@ describe('ModalProvider idle route stability cost contract', () => {
 
         let setRoute!: (next: CurrentRouteLocation) => void;
         let triggerWillNavigate: ((href: string) => void) | null = null;
-        const observedSuspended: boolean[] = [];
+        const observedSuspended: Array<boolean | undefined> = [];
 
         function DepartingModal() {
             const presentation = React.useContext(ModalRoutePresentationContext)!;
@@ -96,8 +102,9 @@ describe('ModalProvider idle route stability cost contract', () => {
             expect(deviceTypeReads).toBe(0);
 
             // Open a modal, verify departure suspension still reacts accurately to route changes.
+            let firstModalId = '';
             await act(async () => {
-                Modal.show({ component: DepartingModal });
+                firstModalId = Modal.show({ component: DepartingModal });
             });
             expect(observedSuspended.at(-1)).toBe(false);
             expect(triggerWillNavigate).toBeTypeOf('function');
@@ -129,6 +136,16 @@ describe('ModalProvider idle route stability cost contract', () => {
             await act(async () => {
                 setRoute({ pathname: '/session/s20', params: {} });
             });
+            expect(observedSuspended.at(-1)).toBe(false);
+
+            await act(async () => Modal.hide(firstModalId));
+            await act(async () => setRoute({ pathname: '/session/other', params: {} }));
+            await act(async () => { Modal.show({ component: DepartingModal }); });
+            expect(observedSuspended.at(-1)).toBe(false);
+            await act(async () => triggerWillNavigate!('/friends?tab=requests'));
+            await act(async () => setRoute({ pathname: '/friends', params: { tab: 'requests' } }));
+            expect(observedSuspended.at(-1)).toBe(true);
+            await act(async () => setRoute({ pathname: '/session/other', params: {} }));
             expect(observedSuspended.at(-1)).toBe(false);
         } finally {
             await screen.unmount();

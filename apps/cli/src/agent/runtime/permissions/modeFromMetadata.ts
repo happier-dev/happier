@@ -3,6 +3,8 @@ import { isPermissionMode } from '@/api/types';
 import { readAcpSessionModeIntentFromMetadata, resolveModelSelectionIntentFromSessionMetadata, resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import type { SessionModelSelectionIntentV1, SessionOwnerModeCatalogV2 } from '@happier-dev/protocol';
 import { readSessionModesMetadata } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { admitSessionPermissionMode } from './modeCanonical';
 
 export type AdmittedPermissionModeMetadata = Readonly<{ intent: PermissionMode; updatedAt: number }>;
@@ -16,8 +18,14 @@ export function resolveSessionModeOverrideValue(
     ? '' : modeId ?? '';
 }
 
+/** These native modes select how to plan. The provider also needs a workspace policy that confines the turn. */
+export function requiresReadOnlyPlanWorkspace(agentId: string, metadata: Metadata | null | undefined): boolean {
+  return (areSameAgentRoutingIdentity(agentId, 'codex') || areSameAgentRoutingIdentity(agentId, 'opencode'))
+    && resolveSessionModeKind(metadata) === 'plan';
+}
+
 export function readPermissionModeAdmissionFromMetadataSnapshot(opts: {
-  metadata: Metadata | null | undefined;
+  metadata: unknown;
   afterUpdatedAt?: number;
 }) {
   const resolved = resolvePermissionIntentFromSessionMetadata(opts.metadata ?? null);

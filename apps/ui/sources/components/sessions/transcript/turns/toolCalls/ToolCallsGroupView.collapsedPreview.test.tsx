@@ -20,6 +20,7 @@ const loadActivitySpinner = async () => (await import('@/components/ui/feedback/
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 let collapsedPreviewCount: number | null = 1;
+let pinActionEnabled = true;
 const stableMessagesById = {};
 const stableReducerState = createReducer();
 const storageHookCalls = vi.hoisted(() => [] as string[]);
@@ -61,6 +62,7 @@ installToolCallsGroupViewCommonModuleMocks({
             overrides: {
                 useSetting: createUseSettingMock({ fallback: (key) => {
                     storageHookCalls.push(`useSetting:${key}`);
+                    if (key === 'transcriptMessagePinActionEnabled') return pinActionEnabled;
                     if (key === 'toolViewTimelineChromeMode') return 'activity_feed';
                     if (key === 'transcriptToolCallsCollapsedPreviewCount') return collapsedPreviewCount;
                     return null;
@@ -94,7 +96,8 @@ vi.mock('@/components/tools/shell/views/ToolView', () => ({
 }));
 
 vi.mock('@/components/tools/shell/views/ToolTimelineRow', () => ({
-    ToolTimelineRow: (props: any) => React.createElement('ToolTimelineRow', props),
+    ToolTimelineRow: (props: React.ComponentProps<typeof import('@/components/tools/shell/views/ToolTimelineRow').ToolTimelineRow>) =>
+        React.createElement('ToolTimelineRow', props, props.headerAction?.node),
 }));
 
 vi.mock('@/components/tools/shell/views/timeline/ToolTimelinePreviewRow', () => ({
@@ -128,6 +131,27 @@ describe('ToolCallsGroupView (collapsed preview)', () => {
     });
 
     afterEach(standardCleanup);
+
+    it('honors the Pin setting for a tool in a collapsed whole group', async () => {
+        collapsedPreviewCount = 1;
+        const tool = createToolCallMessageFixture({ id: 'pin-candidate', seq: 9 });
+        const mount = () => renderToolCallsGroupView({
+            toolMessages: [tool],
+            expanded: false,
+            onToggleToolPin: vi.fn(),
+        });
+        const enabled = await mount();
+        expect(enabled.findByTestId('transcript-tool-call-pin:pin-candidate')).toBeTruthy();
+        await enabled.unmount();
+        pinActionEnabled = false;
+        try {
+            const disabled = await mount();
+            expect(disabled.findByTestId('transcript-tool-call-pin:pin-candidate')).toBeNull();
+            await disabled.unmount();
+        } finally {
+            pinActionEnabled = true;
+        }
+    });
 
     it('does not allocate hidden body rows for large collapsed tool groups', async () => {
         collapsedPreviewCount = 3;
@@ -495,6 +519,26 @@ describe('ToolCallsGroupView (collapsed preview)', () => {
 
         await screen.pressByTestIdAsync('transcript-tool-calls-header');
         expect(setExpanded).toHaveBeenCalledWith(true);
+    });
+
+    it('drops the held running line when the Machine goes offline', async () => {
+        const { ToolCallsGroupView } = await import('./ToolCallsGroupView');
+        collapsedPreviewCount = 0;
+        const running = createToolCallMessageFixture({ id: 'm1', tool: { ...createToolCallMessageFixture().tool, state: 'running' } });
+        const props = {
+            id: 'toolCalls:1', metadata: null, sessionId: 's1', expanded: false, setExpanded: vi.fn(),
+            interaction: { canSendMessages: true, canApprovePermissions: true },
+        };
+        const screen = await renderToolCallsGroupView({ ...props, status: 'running', toolMessages: [running] });
+        expect(screen.findByTestId('transcript-tool-calls-running')).not.toBeNull();
+        await screen.update(<ToolCallsGroupView {...props} status="completed"
+            toolMessages={[{ ...running, tool: { ...running.tool, state: 'completed' } }]} />);
+        expect(screen.findByTestId('transcript-tool-calls-running')).not.toBeNull();
+        await screen.update(<ToolCallsGroupView {...props} status="machine_offline" toolMessages={[running]}
+            interaction={{ ...props.interaction, machineOffline: true }} />);
+        expect(screen.findByTestId('tool-calls-group-status:machine_offline')).not.toBeNull();
+        expect(screen.findByTestId('transcript-tool-calls-running')).toBeNull();
+        expect(screen.findByTestId('transcript-tool-calls-header')?.props.accessibilityLabel).toBe('session.toolCalls: 1');
     });
 
     it('preserves nested route identities while the source withholds navigation', async () => {

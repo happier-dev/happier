@@ -30,10 +30,12 @@ import {
 } from '@/sync/domains/plugins/availability/daemonCandidateCollectionPreparation';
 import {
     selectCandidateCollectionRelease,
+    selectionResultForSettledIntent,
     type CandidateCollectionReleaseSelectionResult,
     type CandidateCollectionReleaseSelectionTarget,
 } from '@/sync/domains/plugins/availability/candidateCollectionReleaseSelection';
 import type { PluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
+import { readBundledPluginName } from '@/sync/domains/plugins/ui/installedPluginText';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     classifyPluginAccountHostedArtifactStatus,
@@ -196,6 +198,24 @@ export function createPluginAccountReleaseAdministration(
                 release: { pluginId: input.pluginId, version: input.version },
             });
             if (!actionIsCurrent()) return Object.freeze({ kind: 'cancelled' as const });
+            if (targetRelease.kind === 'notFound' && readBundledPluginName(input.pluginId) !== null) {
+                // A plugin that ships with Happier has no published release. The Home brings its saved lists itself,
+                // so enabling it keeps whatever the Account already chose and asks for no Machine.
+                const intent = input.reader?.readCurrentAccountIntent(input.pluginId);
+                if (intent === undefined) {
+                    return Object.freeze({ kind: 'unavailable' as const, code: 'target_release_unavailable' as const });
+                }
+                const settled = selectionResultForSettledIntent(await dependencies.setIntent({
+                    pluginId: input.pluginId,
+                    desiredVersion: intent?.desiredVersion ?? null,
+                    enabled: true,
+                    offlineUiHosting: intent?.offlineUiHosting ?? 'disabled',
+                    writableCollections: intent?.writableCollections ?? [],
+                    expectedRevision: intent?.revision ?? null,
+                }));
+                if (!actionIsCurrent()) return Object.freeze({ kind: 'cancelled' as const });
+                return settled ?? Object.freeze({ kind: 'unavailable' as const, code: 'intent_set_unavailable' as const });
+            }
             if (targetRelease.kind !== 'available') {
                 return Object.freeze({ kind: 'unavailable' as const, code: 'target_release_unavailable' as const });
             }

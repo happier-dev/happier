@@ -12,7 +12,7 @@ import {
 import { settleAtMostOnceProviderWrite } from '@happier-dev/triage-sources/runtime';
 import { JiraFailure, invalidJira, jiraFailure, numericId, object, string, type JiraClient } from '../api.js';
 import { JIRA_PLUGIN_ID, JIRA_SOURCE_ID } from '../contracts.js';
-import { jiraAdfText, projectJiraIssue, type JiraConfiguration, type JiraIssue } from './model.js';
+import { isPlainJiraDescription, jiraAdfText, jiraDescriptionText, jiraIssueUpdatedAtMs, projectJiraIssue, type JiraConfiguration, type JiraIssue } from './model.js';
 import { openJiraInstance, readExactJiraIssue, jiraViewer } from './operations.js';
 import { parseJiraCreationPlaceId } from './creationPlaceId.js';
 import { JIRA_FIELD_IDS, readJiraCreateDirectory, readJiraTransitions, jiraTransitionRequiredFields,
@@ -79,9 +79,10 @@ function matches(issue: JiraIssue, fields: TriageTaskFieldsV1): boolean {
     // Omission is unavailable evidence; null/[] explicitly represent a clear.
     // https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issues/#api-rest-api-3-issue-issueidorkey-get
     if (Object.entries(JIRA_FIELD_IDS).some(([field, key]) => Object.hasOwn(fields, field) && !Object.hasOwn(native, key))) return false;
+    const body = fields.body === undefined ? undefined : jiraDescriptionText(native.description);
     const sorted = (value: unknown) => Array.isArray(value) ? [...new Set(value.map(String))].sort().join('\u0000') : '';
     return (fields.title === undefined || native.summary === fields.title)
-        && (fields.body === undefined || normalizeJiraBody(jiraAdfText(native.description)).trimEnd() === normalizeJiraBody(fields.body).trimEnd())
+        && (fields.body === undefined || (body !== undefined && normalizeJiraBody(body).trimEnd() === normalizeJiraBody(fields.body).trimEnd()))
         && (fields.labelIds === undefined || (Array.isArray(native.labels) && sorted(native.labels) === sorted(fields.labelIds)))
         && (fields.assigneeIds === undefined || (native.assignee === null ? null : object(native.assignee).accountId) === (fields.assigneeIds[0] ?? null))
         && (fields.priority === undefined || (native.priority === null ? null : object(native.priority).id) === (fields.priority === null ? null : String(fields.priority)))
@@ -154,8 +155,7 @@ export async function editJiraIssue(raw: unknown, context: JiraSourceContext): P
     const input = TriageTaskEditInputV1Schema.parse(raw);
     try {
         const { client, configuration } = await openJiraInstance(input.instance, context, input.localRef);
-        const fields = nativeFields(input.fields, client.origin);
-        if (Object.keys(fields).length === 0) refusal('jira/noChanges');
+        if (Object.keys(input.fields).length === 0) refusal('jira/noChanges');
         context.signal.throwIfAborted();
         const [beforeResult, metadataResult] = await Promise.allSettled([
             readExactJiraIssue(client, configuration, input.localRef.entryId),
@@ -164,16 +164,26 @@ export async function editJiraIssue(raw: unknown, context: JiraSourceContext): P
         if (beforeResult.status === 'rejected') throw beforeResult.reason;
         if (metadataResult.status === 'rejected') throw metadataResult.reason;
         const before = beforeResult.value;
-        const metadata = object(metadataResult.value);
-        validateMetadata(fields, object(metadata.fields), false);
-        if (matches(before, input.fields)) return { kind: 'applied', observation: projectJiraIssue(before, client.origin, await jiraViewer(client)) };
+        const { body, ...otherFields } = input.fields;
+        const changesNotes = body !== undefined && !matches(before, { body });
+        if (input.expectedVersion !== undefined && input.expectedVersion !== jiraIssueUpdatedAtMs(before)) {
+            refusal('task_version_conflict');
+        }
+        if (changesNotes) {
+            if (!isPlainJiraDescription(before.fields.description)) refusal('jira/descriptionRequiresJira');
+            if (input.expectedVersion === undefined) refusal('task_version_conflict');
+        }
+        const requested = changesNotes ? { ...otherFields, body } : otherFields;
+        const fields = nativeFields(requested, client.origin);
+        validateMetadata(fields, object(object(metadataResult.value).fields), false);
+        if (matches(before, requested)) return { kind: 'applied', observation: projectJiraIssue(before, client.origin, await jiraViewer(client)) };
         return settledResult(await settleJiraWrite({
             dispatch: () => dispatch(() => client.request(`/rest/api/3/issue/${input.localRef.entryId}`, 'PUT', { fields })), mayHaveChanged,
             confirm: async () => {
                 try {
                     context.signal.throwIfAborted();
                     const { issue, observation } = await confirmedObservation(client, configuration, input.localRef.entryId);
-                    return { kind: matches(issue, input.fields) ? 'applied' as const : 'uncertain' as const, observation };
+                    return { kind: matches(issue, requested) ? 'applied' as const : 'uncertain' as const, observation };
                 } catch (error) { return { kind: 'uncertain' as const, failure: jiraFailure(error) }; }
             },
         }));
@@ -192,6 +202,7 @@ function transitionNativeFields(transition: Record<string, unknown>, issue: Jira
         const schema = object(object(metadata[fieldId]).schema);
         if (field.kind === 'text') {
             if (typeof value !== 'string') refusal('jira/fieldValueInvalid');
+            if (fieldId === 'description' && !isPlainJiraDescription(issue.fields.description)) refusal('jira/descriptionRequiresJira');
             const adf = fieldId === 'description' || fieldId === 'environment'
                 || schema.custom === 'com.atlassian.jira.plugin.system.customfieldtypes:textarea';
             fields[fieldId] = adf ? jiraAdfBody(value) : value;

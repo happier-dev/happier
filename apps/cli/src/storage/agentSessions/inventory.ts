@@ -7,6 +7,7 @@ import type {
 
 import { ExternalSessionProviderFailureError, isExternalSessionProviderFailureError, type ExternalSessionLocalHistoryOperations, type IndexedExternalSessionCandidate } from '@/session/external/providerOps';
 import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExternalSessionsInvocation';
+import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import type { StoredCredentials } from '@/persistence';
 import { annotateExternalSessionCandidateGroups, type CandidateAnnotationGroup } from '@/session/actions/externalSessions/candidateAnnotations';
 import { resolveExternalSessionCandidateIdentityKey } from '@/session/actions/externalSessions/candidateQuery';
@@ -43,6 +44,7 @@ type ReadLeavesAt = (activityMs: number, record: KeptSession | undefined) => num
 type SourceFailure = Readonly<{ source: LocalHistorySource; failure: ExternalSessionProviderFailureError }>;
 type SourceRead<T> = Readonly<{ source: LocalHistorySource; value: T }> | SourceFailure;
 type InventorySnapshot = readonly SourceRead<readonly InventoryEntry[]>[];
+type InventoryDetails = Pick<IndexedExternalSessionCandidate, 'title' | 'cwd' | 'updatedAtMs'>;
 type UnavailableSource = NonNullable<LocalHistorySessionsListResultV1['unavailableSources']>[number];
 
 export async function readLocalHistorySource<T>(
@@ -59,6 +61,7 @@ export async function readLocalHistorySource<T>(
 
 export type AgentSessionInventoryItem = Readonly<{
     paths: readonly string[] | null;
+    storage?: LocalHistorySource['storage'];
     agentId: string;
     sourceKey: string;
     remoteSessionId: string;
@@ -159,28 +162,41 @@ export function createAgentSessionsInventory(deps: Readonly<{
     noticeMs?: number;
 }>) {
     let viewCount = 0;
+    let handedOffViews = 0;
+    const hasView = () => viewCount + handedOffViews > 0;
     let snapshot: { task: Promise<InventorySnapshot>; abort: AbortController; pendingReads: number } | undefined;
-    /** The title and project of a census row, read once when a search needs them; they end with their census. */
-    const searchDetails = new WeakMap<IndexedExternalSessionCandidate, Pick<IndexedExternalSessionCandidate, 'title' | 'cwd'>>();
+    /** Display and search share the details of a row for the lifetime of its census. */
+    const censusDetails = new WeakMap<IndexedExternalSessionCandidate, InventoryDetails>();
 
     function invalidate() {
         snapshot?.abort.abort();
         snapshot = undefined;
     }
 
-    function retainView(): () => void {
+    function retainView(opening = false): (handoff?: boolean) => void {
+        if (opening && hasView()) {
+            // A cursorless opening starts a fresh census. Outstanding readers
+            // can finish against the old one.
+            handedOffViews = 0;
+            if (snapshot?.pendingReads) snapshot = undefined;
+            else invalidate();
+        } else if (handedOffViews > 0) {
+            handedOffViews--;
+        }
         viewCount++;
         let active = true;
-        return () => {
+        return (handoff = false) => {
             if (!active) return;
             active = false;
-            // The Storage watch re-arms on every change. A census a caller still
-            // waits for ends with its last reader in readSnapshot.
-            if (--viewCount === 0 && !snapshot?.pendingReads) invalidate();
+            viewCount--;
+            // A changed reply retains this view until the next cursor-bearing
+            // watch. A close between calls can only be observed at the next opening.
+            if (handoff) handedOffViews++;
+            if (!hasView() && !snapshot?.pendingReads) invalidate();
         };
     }
 
-    function walk(sources: readonly LocalHistorySource[], signal: AbortSignal): Promise<InventorySnapshot> {
+    function walk(sources: readonly LocalHistorySource[], signal?: AbortSignal): Promise<InventorySnapshot> {
         return Promise.all(sources.map(source => readLocalHistorySource(source, async () =>
             (await source.listMetadata(signal)).map(candidate => ({ source, candidate })), signal)));
     }
@@ -201,9 +217,12 @@ export function createAgentSessionsInventory(deps: Readonly<{
         const observed = snapshot;
         observed.pendingReads++;
         try {
-            return await raceWithAbort(observed.task, signal);
+            return await timeWebLatencyPhase('storage.history.census', () => raceWithAbort(observed.task, signal));
         } finally {
-            if (--observed.pendingReads === 0 && viewCount === 0 && snapshot === observed) invalidate();
+            if (--observed.pendingReads === 0) {
+                if (snapshot !== observed) observed.abort.abort();
+                else if (!hasView()) invalidate();
+            }
         }
     }
 
@@ -227,16 +246,19 @@ export function createAgentSessionsInventory(deps: Readonly<{
     async function enrich(
         selected: readonly InventoryEntry[],
         options: Readonly<{
-            hydrate: boolean; signal?: AbortSignal; records?: readonly KeptSession[];
+            /** hydrate: a page's rows, releasing stale Keeps. annotate: only the links and titles a move to Trash needs. */
+            hydrate: boolean; annotate?: boolean; signal?: AbortSignal; records?: readonly KeptSession[];
             dates?: ReadonlyMap<LocalHistorySource, ReadLeavesAt>;
             onSourceFailure?: (outcome: SourceFailure) => void;
+            useCensusDetails?: true;
         }>,
     ): Promise<readonly AgentSessionInventoryItem[]> {
         if (!selected.length) return [];
         const records = keptIndex(options.records ?? await deps.readKept());
         const groups = bySource(selected);
-        // Generic Storage classification has no use for Account link facts.
-        const annotations = options.hydrate ? await annotateInventoryRows(groups, options.signal) : new Map<string, Annotation>();
+        const annotations = options.hydrate || options.annotate
+            ? await timeWebLatencyPhase('storage.history.page-links', () => annotateInventoryRows(groups, options.signal))
+            : new Map<string, Annotation>();
         const items = new Map<string, AgentSessionInventoryItem>();
         const stale: KeptSession[] = [];
         for (const [source, sourceRows] of groups) {
@@ -245,8 +267,10 @@ export function createAgentSessionsInventory(deps: Readonly<{
                 const rows = sourceRows.slice(offset, offset + pageLimit);
                 const original = rows.map(row => row.candidate);
                 const outcome = await readLocalHistorySource(source, () => Promise.all([
-                    source.describe(original.map(candidateLocator), options.signal),
-                    options.hydrate ? source.hydrate?.(original, options.signal) ?? original : original,
+                    timeWebLatencyPhase('storage.history.page-log-details', () => source.describe(original.map(candidateLocator), options.signal)),
+                    options.useCensusDetails
+                        ? timeWebLatencyPhase('storage.history.page-titles', () => readCensusDetails(source, original, options.signal))
+                        : (options.hydrate || options.annotate) ? source.hydrate?.(original, options.signal) ?? original : original,
                 ]), options.signal);
                 if ('failure' in outcome) {
                     if (!options.onSourceFailure) throw outcome.failure;
@@ -258,7 +282,8 @@ export function createAgentSessionsInventory(deps: Readonly<{
                 for (const [index, entry] of rows.entries()) {
                     const key = localHistoryEntryKey(entry);
                     const candidate = hydrated[index] ?? entry.candidate;
-                    const log = descriptions.get(candidate.remoteSessionId);
+                    const remoteSessionId = entry.candidate.remoteSessionId;
+                    const log = descriptions.get(remoteSessionId);
                     const retained = records.get(key);
                     if (!log?.exists) {
                         if (retained) stale.push(retained);
@@ -270,8 +295,8 @@ export function createAgentSessionsInventory(deps: Readonly<{
                     const activeRecord = keptActivity === null ? undefined : retained;
                     if (retained && !activeRecord) stale.push(retained);
                     items.set(key, {
-                        ...source.key,
-                        paths: log.paths, remoteSessionId: candidate.remoteSessionId,
+                        ...source.key, storage: source.storage,
+                        paths: log.paths, remoteSessionId,
                         title: candidate.title ?? null, project: candidate.cwd ?? null,
                         updatedAtMs: Math.floor(keptActivity ?? currentActivity),
                         sizeBytes: log.sizeBytes ?? entry.candidate.logFacts?.sizeBytes ?? null,
@@ -284,50 +309,65 @@ export function createAgentSessionsInventory(deps: Readonly<{
                 }
             }
         }
-        if (options.hydrate && stale.length > 0) await deps.releaseStaleKeeps?.(stale, options.signal);
+        if (options.hydrate && stale.length > 0) {
+            await timeWebLatencyPhase('storage.history.release-stale-keeps', () => deps.releaseStaleKeeps?.(stale, options.signal));
+        }
         return selected.flatMap(entry => {
             const item = items.get(localHistoryEntryKey(entry));
             return item ? [item] : [];
         });
     }
 
+    async function readCensusDetails(
+        source: LocalHistorySource, candidates: readonly IndexedExternalSessionCandidate[], signal?: AbortSignal,
+    ): Promise<readonly InventoryDetails[]> {
+        if (!source.hydrate) return candidates;
+        const unread = candidates.filter(candidate => !censusDetails.has(candidate));
+        if (unread.length) {
+            const hydrated = await source.hydrate(unread, signal);
+            signal?.throwIfAborted();
+            for (const [index, candidate] of unread.entries()) {
+                const { title, cwd, updatedAtMs } = hydrated[index] ?? candidate;
+                censusDetails.set(candidate, { title, cwd, updatedAtMs });
+            }
+        }
+        return candidates.map(candidate => censusDetails.get(candidate) ?? candidate);
+    }
+
     /** The census names files only. A search also looks in the title and project that the page shows. */
     async function readSearchDetails(
         entries: readonly InventoryEntry[], onSourceFailure: (outcome: SourceFailure) => void, signal?: AbortSignal,
     ): Promise<void> {
-        const unread = entries.filter(({ source, candidate }) => source.hydrate && !searchDetails.has(candidate));
+        const unread = entries.filter(({ source, candidate }) => source.hydrate && !censusDetails.has(candidate));
         await Promise.all([...bySource(unread)].map(async ([source, rows]) => {
-            for (let offset = 0; offset < rows.length; offset += pageLimit) {
-                signal?.throwIfAborted();
-                const candidates = rows.slice(offset, offset + pageLimit).map(row => row.candidate);
-                const outcome = await readLocalHistorySource(source, () => source.hydrate!(candidates, signal), signal);
-                if ('failure' in outcome) return onSourceFailure(outcome);
-                for (const [index, candidate] of candidates.entries()) searchDetails.set(candidate, outcome.value[index] ?? candidate);
-            }
+            signal?.throwIfAborted();
+            const candidates = rows.map(row => row.candidate);
+            const outcome = await readLocalHistorySource(source, () => readCensusDetails(source, candidates, signal), signal);
+            if ('failure' in outcome) onSourceFailure(outcome);
         }));
     }
 
     async function findWithin(
-        paths: readonly string[], rows: readonly InventoryEntry[],
+        paths: readonly string[], rows: readonly InventoryEntry[], annotate = false,
     ): Promise<readonly AgentSessionInventoryItem[]> {
         if (paths.length === 0) return [];
         // The same primary-path projection is used for a table row and Storage's
         // path identity. A containing path can match several owned sessions.
         const pathIndex = createStoragePathIndex(paths, path => path);
         const known = rows.filter(entry => candidatePaths(entry).some(path => pathIndex.overlaps(path)));
-        return (await enrich(known, { hydrate: false })).filter(row => row.paths?.some(path => pathIndex.overlaps(path)));
+        return (await enrich(known, { hydrate: false, annotate })).filter(row => row.paths?.some(path => pathIndex.overlaps(path)));
     }
 
-    async function find(paths: readonly string[]): Promise<readonly AgentSessionInventoryItem[]> {
+    async function find(paths: readonly string[], management = false): Promise<readonly AgentSessionInventoryItem[]> {
         if (!paths.length) return [];
-        const watchedSnapshot = viewCount > 0 ? snapshot?.task : undefined;
+        const watchedSnapshot = hasView() && snapshot ? readSnapshot() : undefined;
         const watchedEntries = watchedSnapshot ? (await watchedSnapshot).flatMap(outcome => {
             if ('value' in outcome) return outcome.value;
             // A partial file census cannot prove custody of a persisted path.
             if (outcome.source.storage === 'files') throw outcome.failure;
             return [];
         }) : [];
-        const known = await findWithin(paths, watchedEntries);
+        const known = await findWithin(paths, watchedEntries, management);
         const knownPaths = createStoragePathIndex(known.flatMap(row => row.paths ?? []), path => path);
         const remaining = paths.filter(path => !knownPaths.hasAncestor(path));
         if (!remaining.length) return known;
@@ -337,6 +377,9 @@ export function createAgentSessionsInventory(deps: Readonly<{
             const roots = await source.resolveRoots?.() ?? [];
             const related = remaining.filter(path => roots.some(root =>
                 storagePathContains(root, path) || storagePathContains(path, root)));
+            if (management && !source.findCandidates && (related.length || roots.length === 0) && !watchedSnapshot) {
+                return (await source.listMetadata()).map(candidate => ({ source, candidate }));
+            }
             if (!related.length) return [];
             const exactPaths = related.filter(path => !roots.some(root => storagePathContains(path, root)));
             const exact = exactPaths.length
@@ -353,7 +396,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
             if (!directories.some(Boolean)) return exact;
             return (await source.listMetadata()).map(candidate => ({ source, candidate }));
         }));
-        const supplemental = await findWithin(remaining, scoped.flat());
+        const supplemental = await findWithin(remaining, scoped.flat(), management);
         return [...new Map([...known, ...supplemental].map(row => [keptSessionKey(row), row])).values()];
     }
 
@@ -362,7 +405,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
         signal?: AbortSignal,
     ): Promise<Omit<LocalHistorySessionsListResultV1, 'rows'> & Readonly<{ rows: readonly AgentSessionInventoryItem[] }>> {
         const census = await readSnapshot(signal);
-        const kept = await deps.readKept();
+        const kept = await timeWebLatencyPhase('storage.history.read-keeps', deps.readKept);
         const records = keptIndex(kept);
         const selected = input.source ? localHistorySourceKey(input.source) : null;
         const search = input.search?.trim().toLowerCase();
@@ -373,7 +416,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
         });
         const dates = new Map<LocalHistorySource, ReadLeavesAt>();
         const prepareDates = deps.prepareDates;
-        const prepared = await Promise.all(census.map(async outcome => {
+        const prepared = await timeWebLatencyPhase('storage.history.retention', () => Promise.all(census.map(async outcome => {
             const { source } = outcome;
             if (selected && localHistorySourceKey(source.key) !== selected) return [];
             if ('failure' in outcome) {
@@ -389,10 +432,10 @@ export function createAgentSessionsInventory(deps: Readonly<{
                 dates.set(source, result.value);
             }
             return outcome.value;
-        }));
+        })));
         const now = (deps.now ?? Date.now)();
         const matches = ({ candidate }: InventoryEntry) => {
-            const { title = candidate.title, cwd = candidate.cwd } = searchDetails.get(candidate) ?? {};
+            const { title = candidate.title, cwd = candidate.cwd } = censusDetails.get(candidate) ?? {};
             return (!project || cwd?.toLowerCase().includes(project) === true)
                 && (!search || [candidate.remoteSessionId, cwd, title, candidate.logFacts?.primaryPath]
                     .some(value => value?.toLowerCase().includes(search)));
@@ -403,7 +446,8 @@ export function createAgentSessionsInventory(deps: Readonly<{
             return input.leavingSoon && !soon ? [] : [{ entry, ...facts }];
         });
         if (search || project) {
-            await readSearchDetails(inventoried.flatMap(({ entry }) => matches(entry) ? [] : [entry]), noteFailure, signal);
+            await timeWebLatencyPhase('storage.history.search-titles', () =>
+                readSearchDetails(inventoried.flatMap(({ entry }) => matches(entry) ? [] : [entry]), noteFailure, signal));
         }
         const rows = inventoried.filter(({ entry }) => matches(entry));
         rows.sort((a, b) => {
@@ -422,7 +466,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
         }
         const end = offset + Math.min(input.pageSize ?? pageLimit, pageLimit);
         const page = await enrich(rows.slice(offset, end).map(row => row.entry), {
-            hydrate: true, records: kept, signal, dates, onSourceFailure: noteFailure,
+            hydrate: true, records: kept, signal, dates, onSourceFailure: noteFailure, useCensusDetails: true,
         });
         return {
             rows: page, nextCursor: end < rows.length ? String(end) : null, totalCount: rows.length,
@@ -433,7 +477,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
         };
     }
 
-    return { retainView, invalidate, readSnapshot, enrich, roots, find, list };
+    return { retainView, invalidate, readSnapshot, walk, enrich, roots, find, findWithin, list };
 }
 
 export type AgentSessionsInventory = ReturnType<typeof createAgentSessionsInventory>;

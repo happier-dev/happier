@@ -1,6 +1,5 @@
 import { seedInputByFieldHints } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-protocol/v1';
-import type { InstalledVercelGrant } from '@/sync/api/deployments/installedVercelGrant';
 import { readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
 import type { DeploymentRuntimeTargetV1, DeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
@@ -14,7 +13,7 @@ import {
 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { resolveDeploymentTargetPlansTextV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
-import type { ConnectedAccountActionFormSelectionV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import type { ConnectedAccountActionFormOwnOrTeamSelectionV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import type { AgentConnectedAccountPurposeTeamResourceDefault } from '@happier-dev/protocol/account/settings/connected-services';
 import type { DeploymentTargetCredentialPrincipalV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import type { DeploymentTargetHostedCheckInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -27,7 +26,8 @@ import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugin
 
 import { t } from '@/text';
 import type { InputFieldOptionsState } from '@/components/sessions/actions/inputFieldOptionsStore';
-import { readDeploymentRefusal, type DeploymentActionOutcome } from './deploymentActionOutcome';
+import { readDeploymentActionError, readDeploymentRefusal, type DeploymentActionOutcome } from './deploymentActionOutcome';
+import type { createDeploymentActions } from './deploymentActions';
 
 /**
  * One runtime platform a person can link (Vercel, Cloudflare Workers, Cloudflare Pages), read from the plugin's
@@ -62,6 +62,7 @@ export type DeploymentPlatformTarget = Readonly<{
     pluginId: string;
     definitions: NonNullable<PluginPortableReleaseManifestV1['contributes']['inputTypes']>;
   }>;
+  sources?: DeploymentRuntimeTargetV1['sources'];
   accepts?: DeploySuggestionCatalogV1['targets'][number]['accepts'];
   needs?: DeploySuggestionCatalogV1['targets'][number]['needs'];
   /** The plugin's dated plan facts, printed as declared (Protocol DeploymentTargetPlanV1). */
@@ -88,6 +89,28 @@ export type DeploymentPlatformTarget = Readonly<{
 
 type Declaration = Readonly<{ manifest: PluginPortableReleaseManifestV1 }>;
 type UnknownRecord = Record<string, unknown>;
+
+/**
+ * The variables an Environment saved before this link go to the platform by the same bindings Save as the editor's, with
+ * nothing changed: that Save sends every applicable one. Its new revisions feed any Deploy from this same press.
+ */
+export async function sendSavedPlatformVariables(
+  setBindings: ReturnType<typeof createDeploymentActions>['setBindings'],
+  linked: Readonly<{ environmentId: string; revision: number }>,
+  onApproval: (artifactId: string) => void,
+): Promise<Readonly<{ allSent: boolean; revision?: number; targetLinkRevision?: number }>> {
+  try {
+    const result = await setBindings({ environmentId: linked.environmentId, expectedRevision: linked.revision, set: [], remove: [] },
+      { confirmed: true });
+    return result.ok ? { allSent: !result.providerVariables?.failures.length, revision: result.revision,
+      targetLinkRevision: result.targetLinkRevision } : { allSent: false };
+  } catch (error) {
+    const outcome = readDeploymentActionError(error);
+    if (outcome.kind !== 'approval') return { allSent: false };
+    onApproval(outcome.artifactId);
+    return { allSent: true };
+  }
+}
 const record = (value: unknown): value is UnknownRecord =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown): value is string =>
@@ -193,6 +216,7 @@ export function readDeploymentPlatformTargets(
             const promoteAction = promoteRole?.kind === 'plugin' ? parseQualifiedPluginActionId(promoteRole.actionId) : null;
             return normalized?.role === 'runtime' ? {
               ...(normalized.accepts === undefined ? {} : { accepts: normalized.accepts }),
+              ...(normalized.sources === undefined ? {} : { sources: normalized.sources }),
               ...(normalized.needs === undefined ? {} : { needs: normalized.needs }),
               ...(target.plans?.length ? { plans: resolveDeploymentTargetPlansTextV1(target.plans, words) } : {}),
               ...(promoteAction ? { promote: { consequence: readPlatformActionConsequence(actions, promoteAction.localId) } } : {}),
@@ -228,7 +252,7 @@ export function seedPlatformTargetDraftValues(
 export function platformTargetCredentialRef(
   account: QualifiedConnectedAccountRef | null,
   teamResource: AgentConnectedAccountPurposeTeamResourceDefault | null,
-): ConnectedAccountActionFormSelectionV1 | null {
+): ConnectedAccountActionFormOwnOrTeamSelectionV1 | null {
   if (account) return account;
   if (!teamResource) return null;
   return teamResource.selection.deliveryMode === 'direct'
@@ -300,7 +324,7 @@ export function buildPlatformTargetDraft(
  * or a reviewed create intent with its own retry key. The draft links it once Create has made the Environment.
  */
 export type PreparedPlatformTargetLink =
-  | Readonly<{ kind: 'existing'; provider: DeploymentTargetLinkProviderContentV1; reviewNotice: string | null; grant?: InstalledVercelGrant }>
+  | Readonly<{ kind: 'existing'; provider: DeploymentTargetLinkProviderContentV1; reviewNotice: string | null }>
   | Readonly<{ kind: 'create'; requestKey: string; providerCreate: PlatformTargetProviderCreate; reviewNotice: string | null;
       reviewRuntime?: PlatformTargetReviewRuntime & Readonly<{ machineName: string }> }>;
 

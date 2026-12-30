@@ -1,9 +1,13 @@
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { dirname, join } from 'node:path';
 
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { resolveConnectedServiceGroupHomeDir } from '@/daemon/connectedServices/homes/resolveConnectedServiceHomeDir';
+import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 
 type ShutdownSource = 'happier-app' | 'happier-cli' | 'os-signal' | 'exception';
 type BuildHappyCliSubprocessLaunchSpec = typeof import('@/utils/spawnHappyCLI').buildHappyCliSubprocessLaunchSpec;
@@ -119,8 +123,8 @@ vi.mock('@/api/api', async importOriginal => {
   return {
     ...actual,
     ApiClient: {
-      create: vi.fn(async () => {
-        const api = await actual.ApiClient.create(harness.credentials);
+      create: vi.fn(async (credentials: Parameters<typeof actual.ApiClient.create>[0]) => {
+        const api = await actual.ApiClient.create(credentials);
         const createMachine = api.machineSyncClient.bind(api);
         return Object.assign(api, {
           machineSyncClient: vi.fn((...args: Parameters<typeof createMachine>) =>
@@ -729,6 +733,129 @@ describe('startDaemon startup wiring (integration)', () => {
       release();
       Object.assign(configuration, { apiServerUrl: originalApiServerUrl });
       await new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); });
+    }
+  }, 180_000);
+
+  it('preserves stopped Pool conversation history after a different Account signs into the same Home', async () => {
+    const activeServerDir = await createTempDir('happier-stopped-pool-home-');
+    const { configuration } = await import('@/configuration');
+    const originalConfiguration = {
+      activeServerDir: configuration.activeServerDir,
+      apiServerUrl: configuration.apiServerUrl,
+      serverUrl: configuration.serverUrl,
+      daemonLockFile: configuration.daemonLockFile,
+      daemonStateFile: configuration.daemonStateFile,
+      deviceLocalSecretKeyFile: configuration.deviceLocalSecretKeyFile,
+      happyHomeDir: configuration.happyHomeDir,
+      privateKeyFile: configuration.privateKeyFile,
+      serversDir: configuration.serversDir,
+      settingsFile: configuration.settingsFile,
+    };
+    const previousCredentials = { encryption: null, token: 'token-pool-owner' };
+    const nextCredentials = { encryption: null, token: 'token-next-account' };
+    const home = resolveConnectedServiceGroupHomeDir({
+      activeServerDir, serviceId: 'openai-codex', groupId: 'other-account-pool', agentId: 'codex',
+    });
+    const historyPath = join(home, 'codex-home', 'sessions', 'conversation.jsonl');
+    const history = '{"type":"session_meta","payload":{"id":"retained-conversation"}}\n';
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    vi.stubEnv('HAPPIER_DAEMON_STARTUP_SOURCE', 'background-service');
+    vi.stubEnv('HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED', 'false');
+    let advertisedToSignedInAccount = false;
+    let stoppedPoolReads = 0;
+    const server = createServer((request, response) => {
+      response.setHeader('content-type', 'application/json');
+      const path = request.url?.split('?')[0];
+      if (path === '/v1/features' || path === '/v1/features/authenticated') {
+        if (request.headers.authorization === `Bearer ${nextCredentials.token}`) advertisedToSignedInAccount = true;
+        response.end(JSON.stringify({
+          features: {},
+          capabilities: {
+            serverIdentity: { serverIdentityId: 'srv_pool_history' },
+            connectedServices: { qualifiedAccounts: { protocolVersion: 4 } },
+          },
+        }));
+        return;
+      }
+      if (path === '/v4/connect/qualified/group') stoppedPoolReads += 1;
+      response.writeHead(404);
+      response.end(JSON.stringify({ error: 'connect_group_not_found' }));
+    });
+    let run: Promise<void> | null = null;
+    try {
+      await mkdir(dirname(historyPath), { recursive: true });
+      await writeFile(historyPath, history);
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected loopback listener');
+      const serverUrl = `http://127.0.0.1:${address.port}`;
+      Object.assign(configuration, {
+        activeServerDir, apiServerUrl: serverUrl, serverUrl, happyHomeDir: activeServerDir,
+        daemonLockFile: join(activeServerDir, 'daemon.state.json.lock'),
+        daemonStateFile: join(activeServerDir, 'daemon.state.json'),
+        deviceLocalSecretKeyFile: join(activeServerDir, 'device-local-secret-key.json'),
+        privateKeyFile: join(activeServerDir, 'servers', configuration.activeServerId, 'access.key'),
+        serversDir: join(activeServerDir, 'servers'), settingsFile: join(activeServerDir, 'settings.json'),
+      });
+      const { writeStoredCredentialsForServerId, readStoredCredentialsForServerId, readStoredCredentials, readCredentials, clearDeliberateHomeSignOut } = await import('@/persistence');
+      const { signOutActiveHome } = await import('@/cli/commands/auth/retireActiveHomeSignIn');
+      const { stopDaemon } = await import('./controlClient');
+      const { authAndPrepareDaemonMachineIfNeeded } = await import('@/ui/auth');
+      const homeId = configuration.activeServerId;
+      await writeStoredCredentialsForServerId(homeId, previousCredentials);
+      await expect(readStoredCredentialsForServerId(homeId)).resolves.toMatchObject({ token: previousCredentials.token });
+      vi.mocked(stopDaemon).mockResolvedValueOnce({ status: 'stopped', method: 'graceful' });
+      await signOutActiveHome(previousCredentials);
+      await expect(readStoredCredentialsForServerId(homeId)).resolves.toBeNull();
+      await clearDeliberateHomeSignOut(homeId);
+      await writeStoredCredentialsForServerId(homeId, nextCredentials);
+      const signedIn = await readStoredCredentialsForServerId(homeId);
+      if (!signedIn) throw new Error('Expected the new Home sign-in');
+      vi.mocked(readStoredCredentials).mockResolvedValue(signedIn);
+      vi.mocked(readCredentials).mockResolvedValue(null);
+      vi.mocked(authAndPrepareDaemonMachineIfNeeded).mockResolvedValue({
+        credentials: nextCredentials, machineId: 'machine-1',
+      });
+      await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
+      const { ApiClient } = await import('@/api/api');
+      reattachTrackedSessionsFromMarkersMock.mockImplementationOnce(async () => {
+        const createdApi = vi.mocked(ApiClient.create).mock.results.at(-1)?.value;
+        if (!createdApi) throw new Error('Expected the signed-in API client');
+        const snapshot = await (await createdApi).getServerFeaturesSnapshot({ refresh: true });
+        expect(snapshot?.status).toBe('ready');
+        return { inventoryReliable: true, orphanedDeadDaemonSessions: [], connectedServiceRestartIntents: [] };
+      });
+      const { startDaemon } = await import('./startDaemon');
+
+      run = startDaemon();
+      await Promise.race([
+        vi.waitFor(() => expect(harness.getSpawnSession()).not.toBeNull(), { timeout: 45_000 }),
+        run.then(() => {
+          const diagnostics = [...loggerWarn.mock.calls, ...loggerDebug.mock.calls]
+            .slice(-12).map(([message, details]) => ({ message, error: details instanceof Error ? details.message : undefined }));
+          throw new Error(`The daemon exited before registering Session ingress: ${JSON.stringify(diagnostics)}`);
+        }),
+      ]);
+      expect(advertisedToSignedInAccount).toBe(true);
+      await expect(readFile(historyPath, 'utf8')).resolves.toBe(history);
+      expect(stoppedPoolReads).toBe(0);
+    } finally {
+      if (run) {
+        harness.requestShutdown('happier-cli');
+        await run;
+      }
+      const { readStoredCredentials, readCredentials } = await import('@/persistence');
+      const { authAndPrepareDaemonMachineIfNeeded } = await import('@/ui/auth');
+      vi.mocked(readStoredCredentials).mockResolvedValue(harness.credentials);
+      vi.mocked(readCredentials).mockResolvedValue(harness.credentials);
+      vi.mocked(authAndPrepareDaemonMachineIfNeeded).mockResolvedValue({
+        credentials: harness.credentials, machineId: 'machine-1',
+      });
+      Object.assign(configuration, originalConfiguration);
+      exitSpy.mockRestore();
+      vi.unstubAllEnvs();
+      await new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); });
+      await removeTempDir(activeServerDir);
     }
   }, 180_000);
 

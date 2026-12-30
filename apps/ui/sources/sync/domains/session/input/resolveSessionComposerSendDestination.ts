@@ -77,6 +77,8 @@ export function resolveSessionComposerSendDestination(params: Readonly<{
      * until the original transition's custody is resolved.
      */
     armedContinuationLocalId: string | null;
+    /** The submitted input of a committed switch whose admission is still unconfirmed. */
+    committedSubmission?: Readonly<{ intent: ComposerAgentContinuationIntentV1; localId: string; sameDraft: boolean }>;
     /**
      * Non-null exactly when a route or model change for the SAME Agent waits for
      * the next message (the Session's pending model selection). `modelOnly` is
@@ -95,7 +97,8 @@ export function resolveSessionComposerSendDestination(params: Readonly<{
      */
     pendingTransitionOutcome: SessionComposerPendingTransitionOutcome;
 }>): SessionComposerSendDestination {
-    const { armedContinuation, armedContinuationLocalId, machineId, route } = params;
+    const { committedSubmission, machineId, route } = params;
+    let { armedContinuation, armedContinuationLocalId } = params;
 
     // First, and for every route. An unestablished outcome may already have
     // admitted the reader's input; the retained localId dedupes a repeat of the
@@ -105,6 +108,13 @@ export function resolveSessionComposerSendDestination(params: Readonly<{
     // duplicate what the reader already sent.
     if (params.pendingTransitionOutcome === 'unreconciled') {
         return { kind: 'refused', reason: 'unreconciledTransitionOutcome' };
+    }
+
+    if (committedSubmission && (armedContinuation === null || armedContinuationLocalId === committedSubmission.localId)) {
+        // The Agent choice has already taken effect. Resend the original input
+        // with its original identity, or let a new draft take the ordinary route.
+        armedContinuation = committedSubmission.sameDraft ? committedSubmission.intent : null;
+        armedContinuationLocalId = committedSubmission.sameDraft ? committedSubmission.localId : null;
     }
 
     if (armedContinuation === null) {

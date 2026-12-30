@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionFixture, createSessionOwnerViewerFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
 import { buildActivityOverviewFromCandidates, buildActivityOverviewSnapshot } from '@/activity/attention/buildActivityOverviewSnapshot';
 import { buildInboxSessionPresentation } from '@/activity/presentation/buildInboxSessionPresentation';
@@ -159,6 +159,60 @@ describe('Voice brief from the mounted Inbox', () => {
         expect(brief.items.filter(item => item.category === 'needs_you').map(item => item.destination)).toEqual(
             shelfItems.flatMap(item => item.type === 'session' ? [{ kind: 'session', address: { serverId: item.serverId, sessionId: item.sessionId } }] : []));
     });
+    it('speaks the counted Run and its nested approval, then drops the cleared approval while keeping its step', () => {
+        const base = source();
+        const summary = createWorkflowRunSummaryFixture({ id: 'release', ownerAccountId: 'owner', startedBy: 'user',
+            state: 'running', attentionRequired: true, invocationAttentionRequired: true });
+        const run = { ...workflowRunRowFromSummary(summary),
+            metadata: WorkflowRunPrivateMetadataV1Schema.parse({ kind: 'available', value: { title: 'Release Run' } }) };
+        const brief = (pending: boolean) => {
+            const step = createSessionFixture({ id: 'step', serverId: 'home-a', active: true,
+                origin: { kind: 'run_step', runId: summary.id },
+                metadata: { path: '/Users/tester/project', host: 'tester.local', summary: { text: 'Verify Release', updatedAt: 1 } },
+                agentState: { requests: pending ? { check: { tool: 'Bash', kind: 'permission', arguments: { command: 'verify-release' } } } : {} },
+                viewer: createSessionViewerFixture({ attention: pending
+                    ? { needsAttention: true, reasons: ['permission_required'], primary: 'permission_required', presentation: 'full' }
+                    : { needsAttention: false, reasons: [], primary: null, presentation: 'full' } }),
+            });
+            const index = computeVisibleSessionListIndex({
+                source: [{ type: 'session', serverId: 'home-a', sessionId: step.id }],
+                resolveSessionRow: () => buildSessionListRenderableFromSession(step),
+                hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
+                presentation: { enabled: false, presentation: 'grouped' }, nowMs: 1_000,
+                sessionListAttentionPlacementV1: 'top', attentionPlacement: { mode: 'global' },
+                workFilter: normalizeSessionListFilterV1({ show: ['sessions', 'runs'], homeServerIds: ['home-a'] }),
+                workflowRuns: [{ serverId: 'home-a', summary }], viewerAccountIdByServerId: new Map([['home-a', 'owner']]),
+            });
+            expect(index?.filter(item => item.type === 'session')).toEqual([
+                expect.objectContaining({ sessionId: step.id, groupKind: 'attention', reportsDepth: 1 }),
+            ]);
+            const shelf = projectSessionListNeedsYou({ visibleSessionListIndex: index, showLoading: false,
+                filterResult: { matchedCount: 2, coverage: 'complete' } });
+            expect(shelf?.count).toBe(pending ? 2 : 1);
+            const candidate = buildSessionActivityAttention({ session: step, nowMs: 1_000 });
+            const sessionPresentation = buildInboxSessionPresentation({ overview: buildActivityOverviewFromCandidates([candidate]) });
+            const workGroups = buildInboxWorkGroups({ sessionEntries: sessionPresentation.sessionsNeedingAttention,
+                workflowRuns: [run], automationRuns: [], automationServerId: null, openApprovals: [], stalledSessions: [], landings: [], snoozed: [],
+                resolveSession: () => candidate.session, resolveOriginRunId: () => step.origin?.runId ?? null });
+            return buildBrief({ inbox: { ...base, sessionPresentation, workGroups, needsYouShelf: shelf,
+                workflowAttention: { ...base.workflowAttention, serverId: 'home-a', runIds: [summary.id] } },
+                settings: { voice: { privacy: { shareSessionSummary: true, sharePermissionRequests: true, shareToolArgs: true } } } });
+        };
+        const held = JSON.parse(brief(true).context);
+        expect(held).toMatchObject({ incomplete: false, counts: { needs_you: 2 }, remaining: { needs_you: 0 } });
+        const heldItems = held.items.filter((item: { category: string }) => item.category === 'needs_you');
+        expect(heldItems).toHaveLength(2);
+        expect(heldItems).toEqual(expect.arrayContaining([
+            expect.objectContaining({ title: 'Release Run', count: 1 }),
+            expect.objectContaining({ title: 'Verify Release', count: 1, requests: [expect.stringContaining('needs permission')] }),
+        ]));
+        const cleared = JSON.parse(brief(false).context);
+        expect(cleared).toMatchObject({ incomplete: false, counts: { needs_you: 1 }, remaining: { needs_you: 0 } });
+        expect(cleared.items.filter((item: { category: string }) => item.category === 'needs_you')).toEqual([
+            expect.objectContaining({ title: 'Release Run', count: 1 }),
+        ]);
+    });
+
     it('names Account Inbox blocked deliveries even when the Home shelf excludes them', () => {
         const base = source();
         const ready = base.sessionPresentation.readySessions[0]!;
@@ -191,7 +245,7 @@ describe('Voice brief from the mounted Inbox', () => {
             remaining: { needs_you: 0, failed: 0, ready: 0 },
             items: expect.arrayContaining([expect.objectContaining({
                 category: 'needs_you', title: 'Queued follow-up 1',
-                reason: t('session.pendingMessages.deliveryBlockedReasons.unknown'),
+                reason: t('inbox.messageMaybeNotArrived'),
             })]),
         });
         const homeBrief = buildBrief({ inbox: { ...inbox, needsYouShelf: { count: 0, items: [], incomplete: false } }, settings });
@@ -283,8 +337,10 @@ describe('Voice brief from the mounted Inbox', () => {
         expect(context.counts).toEqual({ needs_you: 11, failed: 31, ready: 45 });
         expect(brief.items).toHaveLength(11 + 31 + 45);
         expect(brief.items.filter(item => item.category === 'needs_you')).toHaveLength(11);
-        expect(context.items.filter((item: { category: string }) => item.category === 'needs_you')).toEqual([]);
-        expect(context.remaining.needs_you).toBe(11);
+        // The person asked for the Brief and never turned summaries off, so it names the work, without file paths.
+        expect(context.items.filter((item: { category: string }) => item.category === 'needs_you'))
+            .toEqual([{ category: 'needs_you', title: 'ready <path_redacted>', count: 11 }]);
+        expect(context.remaining.needs_you).toBe(0);
         expect(context.incomplete).toBe(false);
         expect(brief.items.filter(item => item.destination.kind === 'session'
             && item.destination.address.sessionId.startsWith('pending_blocked-'))).toHaveLength(11);
@@ -503,16 +559,16 @@ describe('Voice brief from the mounted Inbox', () => {
         const messages = [{ id: 'dictated', kind: 'user-text' as const, localId: null, createdAt: 1, text: dictated }];
         const settings = { voice: { privacy: { shareSessionSummary: true, sharePermissionRequests: true } } };
         const permissionSpeech = (title?: string) => {
-            const session = createSessionFixture({ ...entry.candidate.session, metadata: {
-                host: 'test-host', path: '/project', ...(title ? { summary: { text: title, updatedAt: 2 } } : {}),
-            } });
+            const running = createSessionFixture({ ...readSessionPresentationControl(entry.candidate.session), viewer: undefined,
+                active: true, pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0, pendingRequestObservedAt: 1,
+                agentState: { requests: { r1: { tool: 'Bash', kind: 'permission', arguments: {}, createdAt: 1 } } },
+                metadata: { host: 'test-host', path: '/project', ...(title ? { summary: { text: title, updatedAt: 2 } } : {}) },
+            });
+            const session = { ...running, viewer: createSessionOwnerViewerFixture(running) };
             const row = buildSessionListRenderableFromSession(session, undefined, messages);
             const candidate = buildSessionActivityAttention({ session, presentationSource: createSessionListPresentationSource(row, { baseSession: session }), nowMs: 1_000 });
-            const brief = buildBriefFromInboxFixture({ inbox: { ...inbox, sessionPresentation: { ...inbox.sessionPresentation,
-                sessionsNeedingAttention: [{ ...entry, candidate, requestDetails: undefined,
-                    pendingPermissions: [{ id: 'r1', kind: 'permission', tool: 'Bash', arguments: {}, createdAt: 1 }] }],
-                readySessions: [],
-            } }, settings });
+            const sessionPresentation = buildInboxSessionPresentation({ overview: buildActivityOverviewFromCandidates([candidate]) });
+            const brief = buildBriefFromInboxFixture({ inbox: { ...inbox, sessionPresentation }, settings });
             expect(brief.items[0]?.title).toBe(title ?? dictated);
             expect(JSON.parse(brief.context).items[0]?.title).toBe(candidate.title);
             return JSON.parse(brief.context);
@@ -531,20 +587,27 @@ describe('Voice brief from the mounted Inbox', () => {
     it('retains a readable inactive question without offering request controls', () => {
         const inbox = source();
         const original = readSessionPresentationControl(inbox.sessionPresentation.sessionsNeedingAttention.find(entry => entry.candidate.sessionId === 'needs')!.candidate.session);
-        const candidate = buildSessionActivityAttention({ session: createSessionFixture({ ...original, active: false,
-            viewer: { ...original.viewer!, attention: { ...original.viewer!.attention, reasons: ['permission_required', 'user_action_required'], primary: 'user_action_required' } },
+        const running = createSessionFixture({ ...original, viewer: undefined, active: true,
+            pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 1, pendingRequestObservedAt: 1,
             agentState: { requests: {
                 stale: { tool: 'Bash', kind: 'permission', arguments: { command: 'do not revive stale permission' } },
                 resume: { tool: 'AskUserQuestion', kind: 'user_action', arguments: { questions: [{ question: 'Resume from the summary?' }] } },
             } },
-        }), nowMs: 1_000 });
+        });
+        // The Session detached before the viewer refreshed. Inbox still holds its readable question ledger.
+        const inactive = { ...running, active: false, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
+            pendingRequestObservedAt: 2, viewer: createSessionOwnerViewerFixture(running) };
+        const candidate = buildSessionActivityAttention({ session: inactive, nowMs: 1_000 });
         const sessionPresentation = buildInboxSessionPresentation({ overview: buildActivityOverviewFromCandidates([candidate]) });
-        const brief = buildBriefFromInboxFixture({ inbox: { ...inbox, sessionPresentation }, settings: { voice: { privacy: { shareSessionSummary: true, sharePermissionRequests: true, shareToolArgs: true } } } });
+        const settings = { voice: { privacy: { shareSessionSummary: true, sharePermissionRequests: true, shareToolArgs: true } } };
+        const brief = buildBriefFromInboxFixture({ inbox: { ...inbox, sessionPresentation, needsYouShelf: undefined }, settings });
         expect(brief.items[0]).toMatchObject({ subtitle: 'Resume from the summary?', hasRequestControls: false });
         expect(brief.context).toContain('Resume from the summary?');
         expect(brief.context).not.toContain('do not revive stale permission');
         expect(sessionPresentation.sessionsNeedingAttention[0]?.requestDetails?.permissions).toEqual([]);
         expect(sessionPresentation.sessionsNeedingAttention[0]?.pendingUserActions).toEqual([]);
+        const sidebarBrief = buildBriefFromInboxFixture({ inbox: { ...inbox, sessionPresentation }, settings });
+        expect(JSON.parse(sidebarBrief.context).counts.needs_you).toBe(0);
     });
 
     it.each([true, false])('uses the actual authored or typed failure reason before an unavailable label (authored=%s)', authored => {
@@ -570,7 +633,7 @@ describe('Voice brief from the mounted Inbox', () => {
         }), nowMs: 1_000 });
         const sessionPresentation = buildInboxSessionPresentation({ overview: buildActivityOverviewFromCandidates([candidate]) });
         const brief = buildBriefFromInboxFixture({ inbox: { ...inbox, sessionPresentation }, settings: {} });
-        expect(brief.items[0]?.subtitle).toBe(t('session.pendingMessages.deliveryBlockedReasons.unknown'));
+        expect(brief.items[0]?.subtitle).toBe(t('inbox.messageMaybeNotArrived'));
         expect(brief.items[0]?.hasRequestControls).toBe(false);
     });
 

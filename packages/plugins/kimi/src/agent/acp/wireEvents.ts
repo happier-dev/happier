@@ -11,6 +11,7 @@ export type KimiWireEvent =
   | Readonly<{ kind: 'metadata'; version: string }>
   | Readonly<{ kind: 'turn-start'; turnId: string; originKind: string; taskId?: string }>
   | Readonly<{ kind: 'task'; taskId: string; parentToolCallId: string }>
+  | Readonly<{ kind: 'manual-compaction-start' | 'compaction-end' }>
   | Readonly<{ kind: 'child-spawned'; childId: string; parentToolCallId: string }>
   | Readonly<{
     kind: 'update'; turnId?: string; updates: SessionUpdate[];
@@ -135,6 +136,14 @@ export function decodeKimiWireRecord(value: unknown, agentId = 'main'): KimiWire
       : null;
   }
   if (record.agentId !== agentId) return null;
+  if (agentId === 'main') {
+    if (record.type === 'full_compaction.begin' && record.source === 'manual') {
+      return { kind: 'manual-compaction-start' };
+    }
+    if (record.type === 'full_compaction.complete' || record.type === 'full_compaction.cancel') {
+      return { kind: 'compaction-end' };
+    }
+  }
   if (record.type === 'turn.prompt') {
     const parsed = turnStartSchema.safeParse(record);
     if (!parsed.success) return null;

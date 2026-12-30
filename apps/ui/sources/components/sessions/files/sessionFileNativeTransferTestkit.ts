@@ -35,7 +35,11 @@ vi.mock('@happier-dev/iroh-native', async (importOriginal) => {
     return { ...actual, getOptionalHappierIrohNativeModule: () => native };
 });
 
-export function createSessionFileNativeTransferBoundary(input: Readonly<{ bytes?: Uint8Array; name?: string }> = {}) {
+export function createSessionFileNativeTransferBoundary(input: Readonly<{
+    bytes?: Uint8Array;
+    name?: string;
+    owner?: Readonly<{ homeId: string; accountId: string }>;
+}> = {}) {
     let bytes = input.bytes ?? new Uint8Array([97, 98, 99]);
     let name = input.name ?? 'file.png';
     let nextGate: ReturnType<typeof createDeferred<void>> | null = null;
@@ -101,11 +105,11 @@ export function createSessionFileNativeTransferBoundary(input: Readonly<{ bytes?
             const { startFiniteTransfer } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/finiteTransferCrypto');
             const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
             const { resolvePortableServerIdentityForRoutingId } = await import('@/sync/domains/server/resolvePortableServerIdentityForRoutingId');
-            const homeId = resolvePortableServerIdentityForRoutingId(getActiveServerSnapshot().serverId);
+            const homeId = input.owner?.homeId ?? resolvePortableServerIdentityForRoutingId(getActiveServerSnapshot().serverId);
             // The native tunnel is admitted by its handshake grant; the Home RPC carrier by the operation it carries.
             const admitted = carrier === 'native' ? lastGrant : await (async () => {
                 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-                const accountId = captureActiveServerAccountScopeLifetime()?.scope.accountId;
+                const accountId = input.owner?.accountId ?? captureActiveServerAccountScopeLifetime()?.scope.accountId;
                 return accountId ? { accountId, grantId: exported.transferId } : null;
             })();
             if (!homeId || !admitted) return Response.json({ error: 'Fixture carrier admission unavailable' }, { status: 503 });
@@ -189,7 +193,7 @@ export function createSessionFileNativeTransferBoundary(input: Readonly<{ bytes?
             if (parsed.pathname === '/v1/machines/peer/mediation/route-grants') {
                 const request = DirectRouteGrantRequestV2Schema.parse(JSON.parse(String(init?.body)));
                 grantRequests.push(request);
-                const payload = { v: 2 as const, grantId: `preview-grant-${grantRequests.length}`, accountId: 'alice', machineId: request.machineId,
+                const payload = { v: 2 as const, grantId: `preview-grant-${grantRequests.length}`, accountId: input.owner?.accountId ?? 'alice', machineId: request.machineId,
                     flowKind: request.flowKind, routeKind: request.routeKind, scope: request.scope, iat: Date.now(), exp: Date.now() + request.ttlMs,
                     aud: 'happier-daemon-route-grant' as const, endpointFingerprint: request.endpointFingerprint,
                     proofKind: 'ephemeral_ed25519' as const, ephemeralPublicKeyBase64Url: request.ephemeralPublicKeyBase64Url, iroh: request.iroh };

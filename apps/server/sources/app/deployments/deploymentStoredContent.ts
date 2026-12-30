@@ -6,14 +6,15 @@ import * as privacyKit from 'privacy-kit';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { deploymentArtifactReadFailureV1,
     hasDeploymentArtifactContentV1, type DeploymentArtifactReadFailureV1, type RetainedDeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
-import { readArtifactForCallerInTx, readArtifactHeadersForCallerInTx, readArtifactsForCallerInTx, type ArtifactForCaller } from '@/app/artifacts/artifactAccessService';
-import { resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
+import { readArtifactHeadersForCallerInTx, readArtifactsForCallerInTx, type ArtifactForCaller, type ArtifactListItemForCaller as AdmittedArtifact } from '@/app/artifacts/artifactAccessService';
+import { readProjectSourceOwnerInTx, resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
 import { createArtifactTx, updateArtifactTx } from '@/app/artifacts/artifactWriteService';
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ArtifactHeaderMetadataV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentSourceLabelV1';
 import { readDeploymentTargetLinkArtifactV1, readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
 import { readDeploymentEnvironmentArtifactV1, type DeploymentArtifactReadResultV1, type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
 import { eventRouter, buildUpdateArtifactUpdate } from '@/app/events/eventRouter';
@@ -24,43 +25,18 @@ import { deploymentFailure, type DeploymentFailure, type DeploymentSourceAdmissi
 import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
 export type DeploymentContentReference = Pick<DeploymentEnvironmentCreateInputV1, 'contentArtifactId' | 'contentHeaderVersion' | 'contentBodyVersion'>;
-type AdmittedArtifact = Extract<Awaited<ReturnType<typeof readArtifactForCallerInTx>>, { ok: true }>['artifact'];
-
-async function contentAuthorityFailure(tx: Tx, artifact: AdmittedArtifact, owner: ProjectSourceOwnerV1, expectedStoredKind: string,
-    access: 'read' | 'write',
-): Promise<DeploymentFailure | null> {
-    // A deployer may author a receipt for an Account-owned Environment. Its
-    // owning Account retains admin, just as an owning Team does; definitions
-    // still require the incumbent owning Account's Artifact.
-    const ownsContent = owner.kind === 'account' ? artifact.ownerAccountId === owner.accountId
-        || expectedStoredKind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1
-            && (await tx.artifactGrant.findFirst({ where: { principalKind: 'account', artifactId: artifact.id,
-                accountId: owner.accountId, accessLevel: 'admin' }, select: { artifactId: true } }) !== null)
-        : await tx.artifactGrant.findFirst({ where: { principalKind: 'team', artifactId: artifact.id, teamId: owner.teamId,
-            accessLevel: 'admin', team: { archivedAt: null } }, select: { artifactId: true } }) !== null;
-    return projectDeploymentStoredContentAuthority(artifact, owner, expectedStoredKind, access, ownsContent);
-}
 
 /** Captured readers use the same custody, visibility, access and kind decision as ordinary reads. */
 function projectDeploymentStoredContentAuthority(artifact: AdmittedArtifact, owner: ProjectSourceOwnerV1,
     expectedStoredKind: string, access: 'read' | 'write', ownerControlsContent: boolean,
 ): DeploymentFailure | null {
-    const ownsContent = owner.kind === 'account' ? artifact.ownerAccountId === owner.accountId
-        || expectedStoredKind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 && ownerControlsContent : ownerControlsContent;
+    const ownsContent = ownerControlsContent || (owner.kind === 'account' ? artifact.ownerAccountId === owner.accountId
+        : (artifact.owner.kind === 'team' && artifact.owner.teamId === owner.teamId));
     if (!ownsContent || artifact.publicAudience !== 'none'
         || (access === 'write' && !hasResourceAccessLevelV1(artifact.access, 'edit'))) return deploymentFailure('deployment_content_unavailable');
     const expected = decodeArtifactKindV1(expectedStoredKind);
     return artifact.kind !== expected.kind || artifact.kindHint !== expected.kindHint
         ? deploymentFailure('deployment_content_unavailable') : null;
-}
-
-/** Before receipt admission, review reads one exact candidate's current header without opening its body. */
-export async function admitDeploymentCandidateContentInTx(tx: Tx, actorAccountId: string, owner: ProjectSourceOwnerV1,
-    artifactId: string, expectedStoredKind: string,
-): Promise<DeploymentFailure | null> {
-    const read = await readArtifactForCallerInTx(tx, { actorAccountId, artifactId, projection: 'headers' });
-    return read.ok ? contentAuthorityFailure(tx, read.artifact, owner, expectedStoredKind, 'read')
-        : deploymentFailure('deployment_content_unavailable');
 }
 
 /** Bind the existing Artifact head atomically without opening a private body or writing another content store. */
@@ -73,7 +49,7 @@ export async function admitDeploymentStoredContentInTx(tx: Tx, actorAccountId: s
         [{ reference, expectedStoredKind, access, pendingDeploy, preserveOwnerMode }]))[0]!;
 }
 
-type DeploymentStoredContentInput = Readonly<{ reference: RetainedDeploymentArtifactContentReferenceV1; expectedStoredKind: string;
+type DeploymentStoredContentInput = Readonly<{ sourceControlsContent?: true; reference: RetainedDeploymentArtifactContentReferenceV1; expectedStoredKind: string;
     access?: 'read' | 'write'; pendingDeploy?: DeploymentPendingDeployV1; preserveOwnerMode?: true }>;
 
 /** One finite parent read admits its exact Artifact heads together, retaining each reference's failure. */
@@ -94,13 +70,15 @@ export async function admitDeploymentStoredContentReadsInTx(tx: Tx,
     const ownershipKey = (artifactId: string, kind: 'team' | 'account', principalId: string) => JSON.stringify([artifactId, kind, principalId]);
     const teamGrants = new Map<string, { artifactId: string; teamId: string }>();
     const accountGrants = new Map<string, { artifactId: string; accountId: string }>();
-    for (const { reference, owner, expectedStoredKind } of inputs) {
-        if (!hasDeploymentArtifactContentV1(reference)) continue;
+    for (const { reference, owner, expectedStoredKind, sourceControlsContent } of inputs) {
+        if (sourceControlsContent || !hasDeploymentArtifactContentV1(reference)) continue;
         const artifactId = reference.contentArtifactId;
         const read = reads.get(artifactId);
         if (!read?.ok) continue;
         if (owner.kind === 'team') {
-            teamGrants.set(ownershipKey(artifactId, owner.kind, owner.teamId), { artifactId, teamId: owner.teamId });
+            if (read.artifact.owner.kind !== 'team' || read.artifact.owner.teamId !== owner.teamId) {
+                teamGrants.set(ownershipKey(artifactId, owner.kind, owner.teamId), { artifactId, teamId: owner.teamId });
+            }
         } else if (expectedStoredKind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 && read.artifact.ownerAccountId !== owner.accountId) {
             accountGrants.set(ownershipKey(artifactId, owner.kind, owner.accountId), { artifactId, accountId: owner.accountId });
         }
@@ -122,15 +100,16 @@ export async function admitDeploymentStoredContentReadsInTx(tx: Tx,
             if (grant.accountId) ownerControlled.add(ownershipKey(grant.artifactId, 'account', grant.accountId));
         }
     }
-    return inputs.map(({ reference, owner, expectedStoredKind, access = 'write', pendingDeploy, preserveOwnerMode }) => {
+    return inputs.map(({ reference, owner, expectedStoredKind, access = 'write', pendingDeploy, preserveOwnerMode, sourceControlsContent }) => {
         if (!hasDeploymentArtifactContentV1(reference)) return deploymentFailure('deployment_content_unavailable');
         const read = reads.get(reference.contentArtifactId);
         if (!read?.ok) return deploymentFailure('deployment_content_unavailable');
         const authorityFailure = projectDeploymentStoredContentAuthority(read.artifact, owner, expectedStoredKind, access,
-            ownerControlled.has(ownershipKey(read.artifact.id, owner.kind, owner.kind === 'team' ? owner.teamId : owner.accountId)));
+            sourceControlsContent === true || ownerControlled.has(ownershipKey(read.artifact.id, owner.kind, owner.kind === 'team' ? owner.teamId : owner.accountId)));
         if (authorityFailure) return authorityFailure;
         // A Home Artifact from an encrypted Account cannot be supplied as prepared Machine content.
-        if (preserveOwnerMode && read.artifact.encryptionMode === 'plain' && read.artifact.ownerEncryptionMode !== 'plain') {
+        if (preserveOwnerMode && read.artifact.owner.kind === 'account'
+            && read.artifact.encryptionMode === 'plain' && read.artifact.ownerEncryptionMode !== 'plain') {
             return deploymentFailure('deployment_content_unavailable');
         }
         if (pendingDeploy && (read.artifact.encryptionMode === 'plain') !== (pendingDeploy.t === 'plain')) {
@@ -178,7 +157,9 @@ export type PlainDeploymentContentReadInput<T = unknown> = Readonly<{
     open: (reference: DeploymentContentReference, artifact: DeploymentArtifactDocumentV1) => DeploymentArtifactReadResultV1<T>;
 }>;
 
-export type PlainDeploymentContentReadResult<T> = Readonly<{ ok: true; content: T | null }> | DeploymentFailure;
+export type PlainDeploymentContentReadResult<T> = Readonly<{
+    ok: true; content: T | null; artifactOwner: ArtifactForCaller['owner'];
+}> | DeploymentFailure;
 
 /** Batched plain content reads share the canonical Artifact batch reader, custody admission and projection. */
 export async function readPlainDeploymentContentsInTx<const TInputs extends readonly PlainDeploymentContentReadInput<any>[]>(
@@ -203,7 +184,8 @@ export async function readPlainDeploymentContentsInTx<const TInputs extends read
         if (!hasDeploymentArtifactContentV1(input.reference)) return deploymentFailure('deployment_content_unavailable');
         const read = reads.get(input.reference.contentArtifactId);
         if (!read?.ok) return deploymentFailure('deployment_content_unavailable');
-        return projectPlainDeploymentStoredContent(read.artifact, input.reference, input.open);
+        const projected = projectPlainDeploymentStoredContent(read.artifact, input.reference, input.open);
+        return projected.ok ? { ...projected, artifactOwner: read.artifact.owner } : projected;
     }) as never;
 }
 
@@ -212,7 +194,7 @@ async function readPlainDeploymentContentInTx<T>(tx: Tx, actorAccountId: string,
     reference: RetainedDeploymentArtifactContentReferenceV1, expectedStoredKind: string,
     open: (reference: DeploymentContentReference, artifact: DeploymentArtifactDocumentV1) => DeploymentArtifactReadResultV1<T>,
     preserveOwnerMode?: true,
-): Promise<Readonly<{ ok: true; content: T | null }> | DeploymentFailure> {
+): Promise<PlainDeploymentContentReadResult<T>> {
     return (await readPlainDeploymentContentsInTx(tx, actorAccountId, [
         { owner, reference, expectedStoredKind, access: 'write', open, preserveOwnerMode },
     ]))[0]!;
@@ -336,4 +318,22 @@ export async function updateDeploymentStoredContentInTx(tx: Tx, actorAccountId: 
 export function readPlainDeploymentReceiptContentInTx(tx: Tx, actorAccountId: string, owner: ProjectSourceOwnerV1, reference: DeploymentContentReference) {
     return readPlainDeploymentContentInTx(tx, actorAccountId, owner, reference,
         DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, readDeploymentReceiptArtifactV1);
+}
+
+/** Resolve the built commit of an admitted deployment only when Home can open its receipt. */
+export async function readPlainDeploymentReceiptCommitInTx(tx: Tx, actorAccountId: string, deploymentId: string): Promise<string | null> {
+    const reference = await tx.deployment.findUnique({
+        where: { id: deploymentId },
+        select: { contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true,
+            environment: { select: { projectSourceId: true } } },
+    });
+    if (!reference || !hasDeploymentArtifactContentV1(reference)) return null;
+    const owner = await readProjectSourceOwnerInTx(tx, reference.environment.projectSourceId);
+    if (!owner) return null;
+    const [receipt] = await readPlainDeploymentContentsInTx(tx, actorAccountId, [{
+        owner, reference, expectedStoredKind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
+        access: 'read', open: readDeploymentReceiptArtifactV1,
+    }]);
+    const built = receipt.ok && receipt.content ? projectDeploymentReviewRevisionV1(receipt.content) : null;
+    return built?.kind === 'repository' ? built.sha : null;
 }

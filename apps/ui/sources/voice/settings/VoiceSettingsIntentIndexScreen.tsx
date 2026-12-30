@@ -105,9 +105,10 @@ export function VoiceSettingsIntentIndexScreen() {
   }, [legacyIntent, routeParams.focus, router]);
 
   const open = (route: string) => navigateWithFocusReturn(() => router.push(route as never));
-  const machine = { machineId: executionMachine.selectedMachineId, machineLabel: executionMachine.machineLabel };
+  const machine = { machineId: executionMachine.selectedMachineId, machineLabel: executionMachine.machineLabel, reachableMachineId: executionMachine.machineId };
   const serviceTitle = conversations.serviceTiles.find((tile) => tile.selected)?.title ?? null;
   const conversationsPipeline = buildVoiceConversationsPipeline({
+    credentialSourceKind: conversations.selectedProviderRow?.credentialSourceKind,
     voice,
     serviceTitle,
     readiness: conversations.selectedProviderReadiness ?? null,

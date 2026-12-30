@@ -14,25 +14,35 @@ import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHome
 import { readApprovalArtifactTitleInput, useApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
 import { readResourceProposalApproval } from '@/components/approvals/resourceProposal/readResourceProposalApproval';
 import { describeResourceProposalInboxFacts } from '@/components/approvals/resourceProposal/resourceProposalLabels';
-import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { readAdmittedApprovalArtifactBody } from '@/sync/domains/artifacts/approvalArtifactAdmission';
 import {
   describeUnnamedApprovalRequester,
+  describeUnnamedApprovalSession,
   isHappierGuardApproval,
+  isSessionStartForOwnAnswer,
   readApprovalRequestViewerDecision,
   readDirectApprovalRequesterAccountId,
   readApprovalRequesterSurface,
-  resolveApprovalHomeName,
   resolveApprovalHomeSentenceName,
 } from '@/components/approvals/approvalRequesterLabels';
 import { readApprovalSessionName, useApprovalSessionReading } from '@/components/approvals/useApprovalSessionReading';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useApprovalRequesterWorkflowRun } from '@/components/approvals/useApprovalWorkflowRunRow';
-import { readDiscussionDraftApproval, type DiscussionDraftApproval } from '@/components/approvals/discussionDraftApproval';
+import { useApprovalPrincipalName } from '@/components/approvals/approvalPrincipalReading';
+import { readMachineAccessApprovalPrincipal } from '@/components/approvals/machineAccessApproval';
+import { useDiscussionDraftApproval, type DiscussionDraftApproval } from '@/components/approvals/discussionDraftApproval';
 import { readApprovalLead, readWorkspaceSyncConflictReview } from '@/components/approvals/actionApprovalPresentation';
+import { resolveHomeListDisplayLabel, resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { readApprovalOriginMachineId } from '@/components/approvals/approvalEndpointLabels';
 import { InboxWorkRow } from '../InboxWorkRow';
 import { InboxRelativeTime } from '../InboxRelativeTime';
+import { InboxDismissRowMenu } from '../InboxRowMenu';
+import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
+import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
+import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
+import { readFailedApprovalReason } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { canShowApprovalQuickActions } from '@/components/approvals/approvalQuickActions';
 import { readActionApprovalReview, type ActionApprovalReview } from '@/components/approvals/actionApprovalReview';
@@ -118,10 +128,12 @@ export const ApprovalInboxCard = React.memo(
     props: Readonly<{
       artifact: DecryptedArtifact;
       onPress: () => void;
+      /** Puts away a step that failed after its yes. Only the Inbox's Updates draw one of those. */
+      onDismissFailure?: () => void;
       /** Testable awareness-projection time. */
       nowMs?: number;
       showDivider?: boolean;
-      /** The Inbox spans several Homes, so a row names the Home its session lives on. */
+      /** The Inbox spans several Homes, so a row names the Home the request belongs to. */
       showHome?: boolean;
       /** The request whose detail is open beside the list. */
       selected?: boolean;
@@ -143,14 +155,14 @@ export const ApprovalInboxCard = React.memo(
   ): React.ReactElement => {
     const { theme } = useUnistyles();
     // The list knows this row from its header; the mounted row reads its own body for its decision facts.
-    useOpenApprovalArtifactBodyDemand(props.artifact);
+    useOpenApprovalArtifactBodyDemand(props.artifact, props.artifact.sourceServerId);
 
     const sessionId =
       typeof props.artifact.header?.sessionId === 'string'
         ? props.artifact.header.sessionId.trim()
         : '';
     // This device's profile for the Home that asked (the request may record another device's id).
-    const serverId = resolveApprovalHomeServerId(props.artifact.header);
+    const serverId = resolveApprovalHomeServerId(props.artifact.header, props.artifact.sourceServerId);
     // The requester Session is demanded like a visible list row while this card shows, so it is named, not "locked".
     const requesterSessions = React.useMemo(() => {
       const address = normalizeSessionAddress(serverId || null, sessionId || null);
@@ -172,16 +184,7 @@ export const ApprovalInboxCard = React.memo(
       () => props.nowMs ?? Date.now(),
       [props.nowMs, scopedReading.session],
     );
-    const parsedApproval = React.useMemo(
-      () =>
-        approvalArtifactBodyMatchesHeaderV1(
-          props.artifact.header ?? {},
-          'body' in props.artifact && typeof props.artifact.body === 'string'
-            ? props.artifact.body
-            : null,
-        ),
-      [props.artifact],
-    );
+    const parsedApproval = readAdmittedApprovalArtifactBody(props.artifact)?.parsed ?? null;
     const executorRequest = parsedApproval?.family === 'built_in' || parsedApproval?.family === 'target_action'
       ? parsedApproval.request : null;
     const computerNotice = useApprovalExecutorComputer(executorRequest, props.artifact.id);
@@ -203,11 +206,13 @@ export const ApprovalInboxCard = React.memo(
     );
     const viewerScope = binding?.isCurrent() ? binding.scope : null;
     const requesterMayDecide = isApprovalRequesterViewer(requesterConfirmation, viewerScope);
-    const viewerDecision = readApprovalRequestViewerDecision(requesterAccountId, viewerScope?.accountId);
+    const viewerDecision = readApprovalRequestViewerDecision(requesterAccountId, viewerScope?.accountId,
+      parsedApproval?.family === 'built_in' && isSessionStartForOwnAnswer(parsedApproval.request));
     // The card names the Machine; it subscribes to that name, not to the record its presence heartbeats replace.
     const originMachineLabel = useServerScopedMachineLabel(
       serverId || null,
-      readApprovalOriginMachineId(parsedApproval, sessionId),
+      // The row names an asking Session, never its computer in its place while the name is still being read.
+      sessionId ? '' : readApprovalOriginMachineId(parsedApproval, sessionId),
     );
 
     const workflowRun = useApprovalRequesterWorkflowRun(parsedApproval, serverId || null);
@@ -223,12 +228,14 @@ export const ApprovalInboxCard = React.memo(
       : legacySessionTitle;
     // What tells this request from its siblings, on one line like every other Inbox row: where it comes
     // from, the Action's name when the title does not already say it, the session that asked (by name,
-    // or by where it lives when this device does not have it; never its id, its Home's address or its folder path),
+    // or by where it lives when this device does not have it; never its id or its folder path),
     // the Home only when the Inbox spans several, and when it was asked. The viewer's approval
     // status is the fallback line and is always part of the accessible name.
     const isFact = (value: string | null | undefined): value is string =>
       typeof value === 'string' && value.trim().length > 0;
-    const homeName = resolveApprovalHomeName(serverId);
+    const showHome = props.showHome && Boolean(serverId);
+    const homeProfile = showHome ? getServerProfileById(serverId) : null;
+    const homeName = showHome ? resolveHomeListDisplayLabel(homeProfile, serverId) : null;
     // While the Home's list is still being read, no claim is made about where the session lives.
     const askingSession = isHappierGuardApproval(parsedApproval?.request ?? null, builtIn)
       ? t('detailPages.approval.requesterGuard')
@@ -236,7 +243,7 @@ export const ApprovalInboxCard = React.memo(
       (sessionId && !(serverId && scopedReading.status === 'resolving')
         ? describeUnnamedApprovalRequester(
             requesterSurface,
-            resolveApprovalHomeSentenceName(serverId),
+            showHome ? resolveHomeSentenceLabel(homeProfile, serverId) : resolveApprovalHomeSentenceName(serverId),
           )
         : null);
     // An agent's cleanup or stop proposal says what it holds (lab `ra` A5): "7 items, all safe · …".
@@ -250,20 +257,21 @@ export const ApprovalInboxCard = React.memo(
     // Where it comes from follows what it is about on the line under the title: the Workflow or session that asked, or its Machine, unless
     // the title already names it as the request's own subject.
     const requester = workflowRun?.name ?? askingSession ?? originMachineLabel;
-    const draft = React.useMemo(
-      () => parsedApproval?.family === 'built_in' ? readDiscussionDraftApproval(parsedApproval.request) : null,
-      [parsedApproval],
-    );
+    const draft = useDiscussionDraftApproval(parsedApproval?.family === 'built_in' ? parsedApproval.request : null, serverId || null);
     const lead = React.useMemo(
       () => parsedApproval?.family === 'built_in' ? readApprovalLead(parsedApproval.request) : null,
       [parsedApproval],
     );
+    // Who a machine is shared with: its title names the machine, the line beneath says whose access changes and to what.
+    const shareRecipient = React.useMemo(() => parsedApproval?.family === 'built_in' ? readMachineAccessApprovalPrincipal(parsedApproval.request) : undefined, [parsedApproval]);
+    const { name: shareRecipientName } = useApprovalPrincipalName(shareRecipient, serverId || null);
     const syncConflict = parsedApproval?.family === 'built_in' ? readWorkspaceSyncConflictReview(parsedApproval.request) : null;
     const source = requester && !title.includes(requester) ? requester : null;
     // An agent's request to remember a Project's setup says so on its row; the page spells out the consequence.
     const projectCommand = parsedApproval?.family === 'built_in' ? readProjectCommandApproval(parsedApproval.request) : null;
     const asksToRemember = projectCommand?.kind === 'setup' && projectCommand.remembersConsent
       ? t('projects.scripts.setup.agentAsksRememberedRow') : null;
+    const homeFact = homeName && requester !== describeUnnamedApprovalSession(homeName) ? homeName : null;
     const distinguishingFacts = [
       computerNotice?.text,
       // The row has no room under its buttons: it says once, calmly, what its destructive verb means.
@@ -275,6 +283,7 @@ export const ApprovalInboxCard = React.memo(
       draft?.firstLine,
       syncConflict?.consequence,
       // One Session can wait on several requests with the same title and source: what each is about comes first.
+      shareRecipientName,
       lead !== title ? lead : null,
       source,
       proposalFacts,
@@ -282,7 +291,7 @@ export const ApprovalInboxCard = React.memo(
       actionTitle && actionTitle !== title && !proposalFacts && !draft?.firstLine
         ? actionTitle
         : null,
-      props.showHome === true && sessionTitle ? homeName : null,
+      homeFact,
     ].filter(isFact);
     const quickActions = React.useMemo(
       () =>
@@ -307,11 +316,19 @@ export const ApprovalInboxCard = React.memo(
           serverId={serverId}
         />
       ) : null;
+    const failed = props.artifact.header?.approvalStatus === 'failed';
+    const failureReason = React.useMemo(() => failed && parsedApproval ? readFailedApprovalReason(parsedApproval) : undefined,
+      [failed, parsedApproval]);
     const waitingForApp = executorRequest && readApprovedRequestContinuation(executorRequest) === 'app';
-    const statusLabel = waitingForApp ? t('approvals.approvedNotStarted') : viewerDecision.statusLabel;
-    const facts = waitingForApp ? [statusLabel, ...distinguishingFacts] : distinguishingFacts;
+    const statusLabel = waitingForApp ? t('approvals.approvedNotStarted')
+      : failed ? formatApprovalStatusLabel('failed') : viewerDecision.statusLabel;
+    // A failed step says why (or that it failed, when no reason was recorded), what it was about and who asked.
+    // What helps a decision (which kind of step, whether it can be undone) is over.
+    const failedAbout = [shareRecipientName, lead !== title ? lead : null, source, homeFact].filter(isFact);
+    const facts = waitingForApp ? [statusLabel, ...distinguishingFacts]
+      : failed ? [(failureReason ?? statusLabel).replace(/\.\s*$/u, ''), ...failedAbout] : distinguishingFacts;
     const accessibilityLabel = joinHappierFacts(
-      ...[title, statusLabel, ...distinguishingFacts].filter(isFact),
+      ...[title, statusLabel, ...(failed ? [failureReason, ...failedAbout] : distinguishingFacts)].filter(isFact),
     );
 
     return (
@@ -322,24 +339,31 @@ export const ApprovalInboxCard = React.memo(
         time={
           props.artifact.createdAt > 0 ? (
             <InboxRelativeTime
-              timestamp={props.artifact.createdAt}
+              // A failed step is news from when it failed, not from when it was asked.
+              timestamp={failed ? props.artifact.updatedAt : props.artifact.createdAt}
               nowMs={props.nowMs}
             />
           ) : null
         }
         // The same leading column as the session and run rows it sits between.
-        mark={
-          <Icon
+        mark={failed ? (
+            <WorkStatusRowMark status={resolveWorkStatusTone({ kind: 'action_operation', facts: { state: 'failed', observation: 'available', word: statusLabel } })}
+              testIDSuffix={`inbox.approval.${props.artifact.id}`} />
+          ) : <Icon
             name="shield-check"
             size={18}
             color={theme.colors.text.secondary}
           />
         }
+        phase={failed ? 'finished' : undefined}
+        wrapNoticeCopy={failed ? true : undefined}
         accessibilityLabel={accessibilityLabel}
         onPress={props.onPress}
         belowAccessory={quickDecision && props.decideBelow ? quickDecision : undefined}
         trailingAccessory={
-          quickDecision && !props.decideBelow ? (
+          props.onDismissFailure ? (
+            <InboxDismissRowMenu testID={`inbox.approval.${props.artifact.id}.dismiss`} onDismiss={props.onDismissFailure} />
+          ) : quickDecision && !props.decideBelow ? (
             quickDecision
           ) : props.inlineActionLabel ? (
             <RoundButton

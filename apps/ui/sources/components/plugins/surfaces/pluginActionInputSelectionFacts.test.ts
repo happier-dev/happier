@@ -97,6 +97,9 @@ describe('mounted Action selection fact publication', () => {
         const publication = createPluginActionInputSelectionFactsPublication();
         const initial = publication.publish(raw.input);
         expect(publication.publish(rawFacts().input)).toBe(initial);
+        expect(publication.publish({ ...raw.input, pluginProjectionById: {
+            [raw.plugin.pluginId]: { ...raw.plugin, generation: 2, generationLabel: '2' },
+        } })).toBe(initial);
         raw.bundles.en.title = 'Changed raw text';
         expect(initial.selected[0]?.bundles).toEqual({ en: { title: 'Configure' } });
         const changedText = publication.publish(raw.input);

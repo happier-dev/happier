@@ -260,11 +260,16 @@ describe('Account plugin Settings HTTP issue admission', () => {
         const { PluginMediaSourceContributionV1Schema, pluginMediaSourcePresentationId } = await import('@happier-dev/protocol/plugins/contributions/media-source');
         const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
-        const { buildPluginDomainAccountChangeEntityId } = await import('@happier-dev/protocol/changes/pluginDomain');
+        const { applyAccountSettingsSavedSecretMutation } = await import('@happier-dev/protocol/account/settings/savedSecretMutationOwner');
+        const { formatSharedSavedSecretRefV1 } = await import('@happier-dev/protocol/account/settings/savedSecretReferenceV1');
         const writerUrl = 'https://linked-gif-writer.test';
         const reads: { origin: string; writerCredential: boolean }[] = [];
         let revision = 1;
-        let writerValue = 'discussion-account-fixture';
+        const boundSettings = applyAccountSettingsSavedSecretMutation({}, {
+            kind: 'bindPluginSecret', target: { pluginId: KLIPY_PLUGIN_ID, localId: 'app-key' },
+            secretId: formatSharedSavedSecretRefV1('discussion-account-fixture'), expectedSecretId: null, expectedSecretUpdatedAt: null,
+        }).settings;
+        let writerSettings = boundSettings;
         const readMode = (pathname: string) => {
             if (pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
@@ -288,13 +293,12 @@ describe('Account plugin Settings HTTP issue admission', () => {
             additionalRequestOrigins: [writerUrl],
             request: async (url, init) => {
                 const { origin, pathname } = new URL(String(url));
-                if (pathname !== `/v1/account/plugin-settings/${KLIPY_PLUGIN_ID}`) return readMode(pathname);
+                if (pathname !== '/v2/account/settings') return readMode(pathname);
+                if (origin !== writerUrl) return Response.json({ version: 1, content: { t: 'plain', v: boundSettings } });
                 const writerCredential = new Headers(init?.headers).get('authorization') === `Bearer ${original.credentials.token}`;
                 reads.push({ origin, writerCredential });
-                if (origin === writerUrl && !writerCredential) return new Response(null, { status: 401 });
-                return Response.json({ status: 'present', revision, content: { t: 'plain', v: { v: 1,
-                    values: { 'app-key': origin === writerUrl ? writerValue : '' },
-                } } });
+                if (!writerCredential) return new Response(null, { status: 401 });
+                return Response.json({ version: revision, content: { t: 'plain', v: writerSettings } });
             },
         });
         onTestFinished(async () => {
@@ -312,17 +316,17 @@ describe('Account plugin Settings HTTP issue admission', () => {
         const sources = { [id]: { id, pluginId: KLIPY_PLUGIN_ID, contributionKind: 'mediaSource',
             mediaSource: PluginMediaSourceContributionV1Schema.parse({ id: 'media', kinds: ['gif'], search: 'search', acquire: 'acquire' }) } } as const;
         const host = { accountLifetime, readProjection: () => null };
+        reads.length = 0;
         const hook = await renderHook(() => usePluginMediaSourceReadiness(host, sources));
         try {
             await expect.poll(() => hook.getCurrent().readKlipyConfigured?.()).toBe(true);
             expect(reads).toEqual([{ origin: writerUrl, writerCredential: true }]);
-            writerValue = '';
+            writerSettings = {};
             revision++;
-            const changeId = buildPluginDomainAccountChangeEntityId({ pluginDomain: 'settings', pluginId: KLIPY_PLUGIN_ID, scope: 'account', revision });
-            publishHomeAccountChange(focused.serverId, [changeId], { changeKinds: ['pluginDomain'] });
+            publishHomeAccountChange(focused.serverId, undefined, { changeKinds: ['account'], accountSettingsAffects: true });
             await flushHookEffects();
             expect(reads).toHaveLength(1);
-            publishHomeAccountChange(serverId, [changeId], { changeKinds: ['pluginDomain'] });
+            publishHomeAccountChange(serverId, undefined, { changeKinds: ['account'], accountSettingsAffects: true });
             await expect.poll(() => hook.getCurrent().readKlipyConfigured?.()).toBe(false);
             expect(reads).toEqual(Array.from({ length: 2 }, () => ({ origin: writerUrl, writerCredential: true })));
         } finally {

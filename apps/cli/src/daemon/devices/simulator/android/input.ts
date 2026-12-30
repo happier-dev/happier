@@ -25,7 +25,7 @@ import {
 } from './process';
 import { parseAndroidSerialFromSimulatorSourceId } from './source';
 import {
-    resolveAndroidAdbTooling,
+    locateAndroidAdb,
     type AndroidAdbToolingResolution,
 } from './tooling';
 
@@ -228,9 +228,7 @@ export async function resolveAndroidSimulatorInputDisplaySize(input: Readonly<{
         };
     }
 
-    const resolveAdb = input.resolveAdbTooling ?? (() => resolveAndroidAdbTooling({
-        ...(input.signal ? { signal: input.signal } : {}),
-    }));
+    const resolveAdb = input.resolveAdbTooling ?? (() => locateAndroidAdb());
     const adb = await resolveAdb();
     if (!adb.ok) {
         return {
@@ -436,9 +434,7 @@ export async function dispatchAndroidSimulatorInput(
         );
     }
 
-    const resolveAdb = input.resolveAdbTooling ?? (() => resolveAndroidAdbTooling({
-        ...(input.signal ? { signal: input.signal } : {}),
-    }));
+    const resolveAdb = input.resolveAdbTooling ?? (() => locateAndroidAdb());
     const adb = await resolveAdb();
     if (!adb.ok) {
         return unavailableSimulatorInputResult(input.event, adb.reasonCode, adb.diagnostics);

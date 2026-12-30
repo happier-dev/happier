@@ -2,9 +2,11 @@
 import './daemonControl';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
 
 import type { DaemonRunningInspection } from '@/daemon/controlClient';
+import type { RestartDaemonAndWaitFailure } from '@/daemon/restartDaemonAndWait';
 import type { DaemonLocallyPersistedState } from '@/persistence';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { writeTextFile } from '@/testkit/fs/fileHelpers';
@@ -13,12 +15,13 @@ import { captureConsoleText, captureStdoutJsonOutput } from '@/testkit/logger/ca
 import { waitForDaemonRunningWithinBudget } from '@/daemon/waitForDaemonRunningWithinBudget';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
 import { configuration, reloadConfiguration } from '@/configuration';
+import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { handleDaemonCliCommand } from './daemon';
 
 const { inspectDaemonRunningStateMock, getLatestDaemonLogMock, restartDaemonAndWaitMock } = vi.hoisted(() => ({
   inspectDaemonRunningStateMock: vi.fn<() => Promise<DaemonRunningInspection>>(async () => ({ status: 'not-running' })),
   getLatestDaemonLogMock: vi.fn(async () => null as null | { path: string }),
-  restartDaemonAndWaitMock: vi.fn(async () => true),
+  restartDaemonAndWaitMock: vi.fn<() => Promise<boolean | RestartDaemonAndWaitFailure>>(async () => true),
 }));
 
 async function runDaemonStartAndCapture(expectedExitCode: number): Promise<string> {
@@ -92,6 +95,12 @@ vi.mock('@/daemon/controlClient', async (importOriginal) => {
     inspectDaemonRunningStateAndCleanupStaleState: () => inspectDaemonRunningStateMock(),
   };
 });
+
+// What is installed on this computer. The checkout's own native build must not decide the case.
+vi.mock('@/packagedRuntime/installables/optionalRuntimes', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/packagedRuntime/installables/optionalRuntimes')>(),
+  resolveInstalledOptionalRuntime: async () => null,
+}));
 
 vi.mock('@/ui/logger', () => ({
   getLatestDaemonLog: () => getLatestDaemonLogMock(),
@@ -286,6 +295,75 @@ describe('happier daemon start output', () => {
     }
   }, 60_000);
 
+  it.each([
+    { route: 'only over Iroh', endpoints: [{ kind: 'iroh', endpointId: 'c'.repeat(64) }], reason: 'native_unavailable' },
+    { route: 'over HTTPS too', endpoints: [{ kind: 'iroh', endpointId: 'c'.repeat(64) }, { kind: 'https', url: 'https://home.example' }], reason: 'not_authenticated' },
+  ] as const)('says why the first start failed when Iroh is not installed and the Home is reached $route', async ({ endpoints, reason }) => {
+    vi.useRealTimers();
+    const tmp = await createTempDir('happier-daemon-start-iroh-');
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'HAPPIER_ACTIVE_SERVER_ID']);
+    const output = captureConsoleText();
+    const json = captureStdoutJsonOutput<Record<string, unknown>>();
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((code) => { throw new Error(`exit:${code ?? ''}`); });
+    try {
+      env.patch({ HAPPIER_HOME_DIR: tmp, HAPPIER_SERVER_URL: 'https://home.example', HAPPIER_LOCAL_SERVER_URL: undefined,
+        HAPPIER_WEBAPP_URL: 'https://home.example', HAPPIER_ACTIVE_SERVER_ID: 'first-home' });
+      reloadConfiguration();
+      await seedTestServerProfile({ id: 'first-home', homeId: 'srv_first', serverUrl: 'https://home.example', endpoints: [...endpoints] });
+      spawnDetachedDaemonStartSyncMock.mockResolvedValue({ pid: 12345, exitCode: 1, unref: () => {} });
+      await expect(handleDaemonCliCommand({ args: ['daemon', 'start'], rawArgv: [], terminalRuntime: null })).rejects.toThrow('exit:1');
+      expect(output.text()).toContain('Failed to start daemon');
+      expect(output.text().includes('Iroh component isn’t installed')).toBe(reason === 'native_unavailable');
+      json.chunks.length = 0;
+      await expect(handleDaemonCliCommand({ args: ['daemon', 'start', '--json'], rawArgv: [], terminalRuntime: null })).rejects.toThrow('exit:1');
+      expect(json.json()).toMatchObject({ ok: false, error: 'start_failed' });
+      expect(json.json().reason).toBe(reason);
+    } finally {
+      exitSpy.mockRestore();
+      json.restore();
+      output.restore();
+      env.restore();
+      await removeTempDir(tmp);
+    }
+  }, 60_000);
+
+  it('says the sign-in ended when the start process ended and the Home refuses the saved sign-in', async () => {
+    vi.useRealTimers();
+    const tmp = await createTempDir('happier-daemon-start-refused-');
+    const home = createServer((_request, response) => {
+      response.writeHead(401, { 'content-type': 'application/json' }).end('{"error":"unauthorized"}');
+    });
+    await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
+    const address = home.address();
+    if (!address || typeof address === 'string') throw new Error('no port');
+    const url = `http://127.0.0.1:${address.port}`;
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'HAPPIER_ACTIVE_SERVER_ID']);
+    const output = captureConsoleText();
+    const json = captureStdoutJsonOutput<Record<string, unknown>>();
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((code) => { throw new Error(`exit:${code ?? ''}`); });
+    try {
+      env.patch({ HAPPIER_HOME_DIR: tmp, HAPPIER_SERVER_URL: url, HAPPIER_LOCAL_SERVER_URL: undefined,
+        HAPPIER_WEBAPP_URL: url, HAPPIER_ACTIVE_SERVER_ID: 'refusing-home' });
+      reloadConfiguration();
+      await writeTextFile(join(tmp, 'servers', 'refusing-home', 'access.key'), JSON.stringify({
+        token: buildJwtWithSub('refused-account'), secret: Buffer.alloc(32, 7).toString('base64'),
+      }));
+      spawnDetachedDaemonStartSyncMock.mockResolvedValue({ pid: 12345, exitCode: 1, unref: () => {} });
+      await expect(handleDaemonCliCommand({ args: ['daemon', 'start'], rawArgv: [], terminalRuntime: null })).rejects.toThrow('exit:1');
+      expect(output.text()).toContain('happier auth login --force');
+      json.chunks.length = 0;
+      await expect(handleDaemonCliCommand({ args: ['daemon', 'start', '--json'], rawArgv: [], terminalRuntime: null })).rejects.toThrow('exit:1');
+      expect(json.json()).toMatchObject({ ok: false, error: 'start_failed', reason: 'not_authenticated' });
+    } finally {
+      exitSpy.mockRestore();
+      json.restore();
+      output.restore();
+      env.restore();
+      await new Promise(resolve => home.close(resolve));
+      await removeTempDir(tmp);
+    }
+  }, 60_000);
+
   it('reports starting instead of failed when the daemon is still within startup grace after the wait budget', async () => {
     vi.useRealTimers();
     const startingState = {
@@ -428,6 +506,63 @@ describe('happier daemon start output', () => {
       }
     } finally {
       envScope.restore();
+      await removeTempDir(tmp);
+    }
+  }, 60_000);
+
+  it.each([
+    ['stop', 'running', 'status', 'saved'],
+    ['start', 'starting', 'status', 'saved'],
+    ['start', 'not-running', 'start', 'saved'],
+    ['start', 'not-running', 'start', 'url'],
+  ] as const)('points terminal and JSON recovery at the selected Home after %s (%s, %s, %s)', async (failedPhase, daemonStatusAfterFailure, command, selection) => {
+    const tmp = await createTempDir('happier-daemon-restart-home-');
+    const env = createEnvKeyScope([
+      'HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_WEBAPP_URL',
+      'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_DAEMON_STARTUP_SOURCE', 'HAPPIER_CLI_INVOKER_NAME',
+      'HAPPIER_PUBLIC_SERVER_URL',
+    ]);
+    const defaultHome = {
+      HAPPIER_HOME_DIR: tmp,
+      HAPPIER_SERVER_URL: 'https://default-home.example',
+      HAPPIER_LOCAL_SERVER_URL: undefined,
+      HAPPIER_PUBLIC_SERVER_URL: undefined,
+      HAPPIER_WEBAPP_URL: 'https://default-home.example',
+      HAPPIER_ACTIVE_SERVER_ID: 'default-home',
+      HAPPIER_DAEMON_STARTUP_SOURCE: 'background-service',
+      HAPPIER_CLI_INVOKER_NAME: 'happier',
+    };
+    const serverUrl = 'https://selected-home.example';
+    const localServerUrl = 'http://localhost:20435';
+    const webappUrl = 'https://selected-app.example';
+    try {
+      env.patch(defaultHome);
+      reloadConfiguration();
+      await seedTestServerProfile({ id: 'selected-home', homeId: 'srv_selected', serverUrl, localServerUrl, webappUrl });
+      const { dispatchCli } = await import('@/cli/dispatch');
+      const selector = selection === 'saved' ? ['--server', 'selected-home']
+        : ['--server-url', serverUrl, '--local-server-url', localServerUrl, '--webapp-url', webappUrl];
+      const recoveryCommand = ['happier', ...selector, 'daemon', command].join(' ');
+      restartDaemonAndWaitMock.mockResolvedValue({ ok: false, failedPhase, daemonStatusAfterFailure });
+      for (const json of [false, true]) {
+        env.patch(defaultHome);
+        reloadConfiguration();
+        const consoleOutput = captureConsoleText();
+        const output = json ? captureStdoutJsonOutput<unknown>() : null;
+        const exit = vi.spyOn(process, 'exit').mockImplementation(code => { throw new Error(`exit:${code}`); });
+        const args = [...selector, 'daemon', 'restart', ...(json ? ['--json'] : [])];
+        try {
+          await expect(dispatchCli({ args, rawArgv: args, terminalRuntime: null })).rejects.toThrow('exit:1');
+          if (output) expect(output.json()).toMatchObject({ ok: false, relay: serverUrl, recoveryCommand });
+          else expect(consoleOutput.text()).toContain(recoveryCommand);
+        } finally {
+          exit.mockRestore();
+          output?.restore();
+          consoleOutput.restore();
+        }
+      }
+    } finally {
+      env.restore();
       await removeTempDir(tmp);
     }
   }, 60_000);

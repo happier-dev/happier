@@ -1,4 +1,4 @@
-import { isBackgroundRunRequestV1 } from '../../actions/actionIds.js';
+import { isBackgroundRunRequestV1, isScopedDetachedRunActionIdV1 } from '../../actions/actionIds.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { WorkspaceSyncSourceExecutionV1Schema, SocketRpcMachineAdmissionContextV1Schema } from '../../rpc/socket.js';
@@ -7,9 +7,10 @@ import { MachineInstallationProofV1Schema } from '../../machines/identity/instal
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
 import { decodeBase64, decodeCanonicalPaddedBase64, encodeBase64 } from '../../crypto/base64.js';
-import type { ExternalActionExecutionAuthorizationBindingV1, ExternalActionExecutionAuthorizationV1 } from '../../actions/externalActionApi.js';
+import type { ExternalActionExecutionAuthorizationBindingV1, ExternalActionExecutionAuthorizationV1, RequesterRunTeamCredentialSelectionV1 } from '../../actions/externalActionApi.js';
+import { SESSION_MODEL_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { isSessionActionChildCreationRootV1 } from './sessionCreationActionIdsV1.js';
-import { deriveActionChildRequestIdV1 } from '../../workflows/workflowInvocationIdentityV1.js';
+import { deriveActionChildRequestIdV1, requiresWorkflowRunBirthV1 } from '../../workflows/workflowInvocationIdentityV1.js';
 import { deriveSessionCreationTagV1, deriveWorkflowSessionCreationTag } from './sessionCreationIdentityV1.js';
 import { parseSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1Reference, SecretReferenceOverlayV1Schema, type SecretReferenceOverlayV1 } from '../../profiles/secretReferenceOverlayV1.js';
@@ -17,24 +18,26 @@ import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../../crypto/encryptedDataKeyEnv
 import { decodeCanonicalBase64UrlFixedLength } from '../../machines/peer/mediation/strictBase64Url.js';
 import { MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema,
   type MachineInstallationBindingPayloadV1 } from '../../machines/identity/installationKeySchemas.js';
+import { verifyMachineInstallationXWingKeyV1 } from '../../machines/identity/installationXWingKeySignatureV1.js';
 import { ED25519_PUBLIC_KEY_BYTES, isValidEd25519PublicKey } from '../../crypto/ed25519.js';
 import type { InstallationRecipientV1 } from './sessionRequesterBootstrapV1.js';
 import type { SessionDataKeyCipher } from '../../crypto/sessionDataKeyBundleV0.js';
 import type { MachineSessionSecretGrantContentV1, SessionSecretGrantRequestV1 } from '../../deployments/machineSessionSecretGrantV1.js';
 import type { MachineSessionSecretGrantSubjectV1 } from '../../deployments/machineSecretGrantV1.js';
-import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
+import { ConnectedServiceBindingsV2IngressSchema, type ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../../connect/connectedServiceUxDiagnostics.js';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '../../connect/qualifiedConnectedAccountPersistence.js';
-import { readTeamCredentialProviderModelSelection, type SessionTeamCredentialBindingIntentListV1, type SessionTeamCredentialBindingIntentV1 } from '../../teams/credentials/sessionBindingIntentV1.js';
+import { findAssignedProviderModelCredentialBinding, readTeamCredentialProviderModelSelection, SessionTeamCredentialBindingIntentsV1Schema, type SessionTeamCredentialBindingIntentListV1, type SessionTeamCredentialBindingIntentV1 } from '../../teams/credentials/sessionBindingIntentV1.js';
 import type { SessionModelSelection } from '../../providers/selection/v2.js';
 import type { ConnectedServiceCredentialRevisionV1 } from '../../connect/connectedServiceSchemas.js';
 import type { QualifiedConnectedAccountCredentialPayloadV1 } from '../../connect/qualifiedConnectedAccountContentEnvelope.js';
-import { projectConnectedAccountLendableMaterialV1, type ConnectedAccountExportDeclarationV1, type ConnectedAccountLendableMaterialV1 } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
+import { projectConnectedAccountLendableMaterialV1, readPersonalConnectedAccountSessionRefusalV1, type ConnectedAccountExportDeclarationV1, type ConnectedAccountLendableMaterialV1 } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
 import { parseQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import type { JsonValue } from '../../json/strictJsonValue.js';
 import { TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1, teamCredentialRefusalCodeV1 } from '../../teams/credentials/sessionBindingRejectionV1.js';
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
+import { SessionRuntimeTeamCredentialDenialDetailsV1Schema } from '../control/runtimeIssueV1.js';
 import type { SessionSentSecretsV1 } from '../metadata/sessionMetadataSchemasV1.js';
 import { startsWithoutRequesterAccountKeyV1 } from './enrolledWorkflowRunStepV1.js';
 
@@ -66,6 +69,7 @@ export const RESTRICTED_SESSION_RUNTIME_CALLS_V1 = [
   { method: 'GET', route: '/v1/sessions/:sessionId/turns' },
   { method: 'GET', route: '/v2/sessions/:sessionId/pending' },
   { method: 'GET', route: '/v2/sessions/:sessionId/draft-presence' },
+  { method: 'POST', route: '/v2/sessions/:sessionId/follows/source-projection' },
   { method: 'GET', route: '/v2/sessions/:sessionId/execution-runs/:runId/pending' },
   { method: 'GET', route: '/v2/sessions/:sessionId/messages/reply-capability' },
   { method: 'GET', route: '/v2/sessions/:sessionId/messages/by-local-id/:localId/reply', enrolledStepInput: true },
@@ -80,6 +84,7 @@ export const RESTRICTED_SESSION_RUNTIME_CALLS_V1 = [
   { method: 'POST', route: '/v2/sessions/:sessionId/pending/:localId/delivery/handled' },
   { method: 'POST', route: '/v2/sessions/:sessionId/pending/materialize-next' },
   { method: 'POST', route: '/v2/sessions/:sessionId/pending/activation/fail' },
+  { method: 'POST', route: '/v2/sessions/:sessionId/agent-transition/cutover/route-model' },
   { method: 'POST', route: '/v1/sessions/:sessionId/turns/mutations' },
   // A Session whose Agent never started there is put away, as on the person's own computer.
   { method: 'POST', route: '/v2/sessions/:sessionId/archive' },
@@ -205,10 +210,43 @@ export async function readAuthorizationRecipientV1({ binding, installationRecipi
   return verified ? await loadInstallationRecipientV1(verified) : null;
 }
 
+/** Background content from a plain guest requires the computer owner's proof. */
+export async function readProvenAuthorizationRecipientV1({ binding, installationRecipient }:
+  Pick<ExternalActionExecutionAuthorizationV1, 'binding' | 'installationRecipient'>): Promise<
+    { kind: 'verified'; recipient: InstallationRecipientV1 } | { kind: 'missing' } | { kind: 'invalid' }
+  > {
+  if (!installationRecipient) return { kind: 'missing' };
+  const installationPublicKey = decodeBase64(installationRecipient.installationPublicKey, 'base64url');
+  const signature = installationRecipient.installationXWingKeySignature;
+  if (installationRecipient.installationId !== binding.installationId || !isValidEd25519PublicKey(installationPublicKey)
+    || (signature !== undefined && !verifyMachineInstallationXWingKeyV1({
+      ...installationRecipient, installationPublicKey, signature,
+    }))) return { kind: 'invalid' };
+  if (!installationRecipient.installationBinding) return { kind: 'missing' };
+  if (!installationRecipient.custodianRecipient) return { kind: 'invalid' };
+  const verified = await verifyInstallationRecipientV1({ binding, installation: installationRecipient });
+  return verified ? { kind: 'verified', recipient: await loadInstallationRecipientV1(verified) } : { kind: 'invalid' };
+}
+
+type GuestSessionInstallationRecipientInput = Readonly<{
+  binding: InstallationRecipientInput['binding'] & Pick<ExternalActionExecutionAuthorizationBindingV1, 'accountId'>;
+  installation: InstallationRecipientInput['installation'];
+  managedId?: string;
+}>;
+
+/** Verifies the exact foreign installation for Session birth and later Session key delivery. */
+export async function verifyGuestSessionInstallationRecipientV1(input: GuestSessionInstallationRecipientInput) {
+  const { binding, installation } = input;
+  if (binding.accountId === binding.custodianAccountId
+    || installation.accessClass !== 'full' && (!installation.custodianRecipient || !installation.installationBinding)) return null;
+  return verifyInstallationRecipientV1(input);
+}
+
 type RestrictedSpawnRecipientInput = Readonly<{
   binding: Pick<ExternalActionExecutionAuthorizationBindingV1,
     'actionId' | 'accountEncryptionMode' | 'accountId' | 'custodianAccountId' | 'serverIdentityId' | 'machineId' | 'installationId'
-    | 'enrolledWorkflowRunStep'>;
+    | 'fullRequesterStart' | 'workflowRequesterConfirmation' | 'enrolledWorkflowRunStep' | 'restrictedWorkflowStart'
+    | 'restrictedTarget' | 'restrictedReviewStartCodec'>;
   installation: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
   /** The allocation a cold computer's sign-in was enrolled with; its binding is signed for exactly this one. */
   managedId?: string;
@@ -216,21 +254,30 @@ type RestrictedSpawnRecipientInput = Readonly<{
 
 /**
  * The invocation, the Session or Workflow Run key and a background Run's accounts and Review key all use the same direct installation recipient.
- * A Restricted Machine needs its custodian's signature over these keys. A Full Machine may
- * have none; one the custodian's current key can check must still match.
+ * A Restricted Machine or a scoped Run needs its custodian's signature over these keys.
+ * Full placement may have none; one the custodian's current key can check must still match.
  * The requester's own computer gets one only when it is Restricted or starts a step of its enrolled Run, and always with that signature.
  */
 export async function verifyRestrictedSpawnSessionRecipientV1({ binding, installation, managedId }: RestrictedSpawnRecipientInput) {
   const sameAccount = binding.accountId === binding.custodianAccountId;
   const step = binding.enrolledWorkflowRunStep;
-  const { custodianRecipient, installationBinding } = installation;
+  // A signed Run birth already identifies the exact start. Check the recipient of its handover.
+  const fullGuestRunBirth = !sameAccount && installation.accessClass === 'full' && requiresWorkflowRunBirthV1(binding);
+  const scopedRun = binding.restrictedTarget === true && isScopedDetachedRunActionIdV1(binding.actionId);
+  const scopedReview = binding.restrictedTarget === true && binding.restrictedReviewStartCodec === true;
   if ((binding.actionId !== 'session.spawn_new' && binding.actionId !== 'review.start' && binding.actionId !== 'workflow.run.start'
-    && !isBackgroundRunRequestV1(binding.actionId))
+    && !isBackgroundRunRequestV1(binding.actionId) && !fullGuestRunBirth
+    && !scopedRun)
     || binding.accountEncryptionMode !== 'e2ee'
-    || step && (!sameAccount || binding.actionId !== 'session.spawn_new') || sameAccount && !step && installation.accessClass !== 'restricted'
-    || installation.installationId !== binding.installationId
-    || (sameAccount || installation.accessClass !== 'full') && (!custodianRecipient || !installationBinding)) return null;
-  return verifyInstallationRecipientV1({ binding, installation, ...(managedId ? { managedId } : {}) });
+    || step && (binding.actionId !== 'session.spawn_new' || !sameAccount && !step.pressed)) return null;
+  const recipient = { binding, installation, ...(managedId ? { managedId } : {}) };
+  if (binding.restrictedWorkflowStart || step?.pressed || scopedRun || scopedReview) {
+    if (!installation.custodianRecipient || !installation.installationBinding) return null;
+    return verifyInstallationRecipientV1(recipient);
+  }
+  if (!sameAccount) return verifyGuestSessionInstallationRecipientV1(recipient);
+  if (!step && installation.accessClass !== 'restricted' || !installation.custodianRecipient || !installation.installationBinding) return null;
+  return verifyInstallationRecipientV1(recipient);
 }
 
 export async function sealRestrictedSpawnSessionDataKeyV1(input: RestrictedSpawnRecipientInput & Readonly<{
@@ -268,8 +315,12 @@ export function readRestrictedSpawnSavedSecretSelectionV1(overlay: SecretReferen
   return selected;
 }
 
-/** What the person's own devices keep about the secrets a start sends to that computer. */
-export function projectSessionSentSecretsV1(target: Readonly<{ machineId: string; installationId: string }>,
+/** What the person's own devices keep about the computer a start sends account material to. */
+export function projectSessionSentSecretsV1(target: Readonly<{
+  machineId: string;
+  installationId: string;
+  installationXWingPublicKey: string;
+}>,
   overlay: SecretReferenceOverlayV1 | undefined, providerGrants: readonly Readonly<{ name: string }>[] = []): SessionSentSecretsV1 | undefined {
   const sent = overlay ? readRestrictedSpawnSavedSecretSelectionV1(overlay) : [];
   if (!sent) return undefined;
@@ -340,11 +391,33 @@ export function readRestrictedSpawnTeamSelectionV1(input: Readonly<{
   if (model && model.deliveryMode !== 'vendor-native') {
     const { teamId, resourceId, expectedResourceRevision, deliveryMode, agentTargetKey, modelId } = model;
     const slot = { kind: 'provider_model' as const };
+    const authored = findAssignedProviderModelCredentialBinding(input.teamCredentialBindings);
+    const exactSelection = deliveryMode === 'direct' && authored?.deliveryMode === 'direct'
+      && authored.teamId === teamId && authored.resourceId === resourceId
+      && authored.expectedResourceRevision === expectedResourceRevision
+      && authored.providerModelSelection?.agentTargetKey === agentTargetKey && authored.providerModelSelection.modelId === modelId
+      ? authored.providerModelSelection : undefined;
     selected.push({ pick: { v: 1, slot, teamId, resourceId, expectedResourceRevision, deliveryMode,
-      providerModelSelection: { agentTargetKey, modelId } },
+      providerModelSelection: exactSelection ?? { agentTargetKey, modelId } },
       ...(deliveryMode === 'direct' ? { direct: { use: { slot }, credential: { kind: 'teamCredential', teamId, resourceId, resourceRevision: expectedResourceRevision } } } : {}) });
   }
   return selected;
+}
+
+/** An explicit direct Team account in a Run start uses the Session selection. */
+export function readRequesterRunTeamCredentialSelectionV1(input: unknown, parentSessionId?: string): RequesterRunTeamCredentialSelectionV1 | null {
+  const raw = readRecord(input);
+  const connectedServices = ConnectedServiceBindingsV2IngressSchema.safeParse(raw.connectedServices);
+  const bindings = SessionTeamCredentialBindingIntentsV1Schema.safeParse(raw.teamCredentialBindings);
+  if (!connectedServices.success || !bindings.success) return null;
+  const picks = readRestrictedSpawnTeamSelectionV1({
+    connectedServices: connectedServices.data, teamCredentialBindings: bindings.data, modelSelection: undefined,
+  });
+  if (picks?.length !== 1) return null;
+  const selected = picks[0]?.direct;
+  if (!selected || !('disclosedMember' in selected.use)) return null;
+  const { teamId, resourceRevision, resourceId } = selected.credential;
+  return { teamId, resourceRevision, use: { resourceId, ...selected.use }, ...(parentSessionId ? { parentSessionId } : {}) };
 }
 
 /**
@@ -358,8 +431,13 @@ export function projectConnectedServiceSessionGrantContentV1(input: ConnectedAcc
   /** The account's own settings, or null where it has none. They travel sealed like the credential, secret ones only with a whole key. */
   configuration: Readonly<{ values: Readonly<Record<string, JsonValue>>; secretValues?: Readonly<Record<string, string>> }> | null;
   nowMs: number;
+  /** Whether the requester is also the destination Machine’s custodian. */
+  ownMachine?: boolean;
 }>): Readonly<{ ok: true; content: Extract<MachineSessionSecretGrantContentV1, { kind: 'connectedService' }> }>
-  | Extract<ConnectedAccountLendableMaterialV1, { ok: false }> {
+  | Extract<ConnectedAccountLendableMaterialV1, { ok: false }>
+  | Readonly<{ ok: false; code: NonNullable<ReturnType<typeof readPersonalConnectedAccountSessionRefusalV1>> }> {
+  const refusal = readPersonalConnectedAccountSessionRefusalV1(input, input.ownMachine === true);
+  if (refusal) return { ok: false, code: refusal };
   const lendable = projectConnectedAccountLendableMaterialV1(input);
   if (!lendable.ok) return lendable;
   if (lendable.credential.secretRefs !== undefined) return { ok: false, code: 'connected_account_not_lendable' };
@@ -372,9 +450,10 @@ export function projectConnectedServiceSessionGrantContentV1(input: ConnectedAcc
 export type RestrictedSpawnSelectedGrantV1 = Readonly<{
   credential: SessionGrantCredentialV1;
   open(): Promise<MachineSessionSecretGrantContentV1 | null>;
+  optional?: true;
 }>;
 
-/** Seal each picked credential to the admitted installation for this one Session; one unavailable credential refuses them all. */
+/** Seal each available credential to the admitted installation for this one Session. */
 export async function sealRestrictedSpawnSelectedGrantsV1(input: Readonly<{
   binding: ExternalActionExecutionAuthorizationBindingV1;
   installation: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
@@ -386,8 +465,14 @@ export async function sealRestrictedSpawnSelectedGrantsV1(input: Readonly<{
 }>): Promise<Extract<SessionSecretGrantRequestV1, { operation: 'set' }> | null> {
   const { binding, installation, sessionId, sessionCipher } = input;
   if ((binding.accountEncryptionMode === 'e2ee') !== (sessionCipher !== null)) return null;
-  if (binding.actionId !== 'session.spawn_new' || !startsWithoutRequesterAccountKeyV1(binding)
-    || binding.installationId !== installation.installationId) return null;
+  const selection = binding.sessionDirectTeamModel;
+  const isStart = binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && startsWithoutRequesterAccountKeyV1(binding);
+  const isModelChange = binding.actionId === SESSION_MODEL_SET_ACTION_ID_V1 && binding.sessionDirectTeamModelNeedsGrant === true
+    && binding.target.kind === 'session'
+    && binding.target.sessionId === sessionId && selection?.deliveryMode === 'direct' && input.selected.length === 1
+    && input.selected.every(({ credential }) => credential.kind === 'teamCredential' && credential.teamId === selection.teamId
+      && credential.resourceId === selection.resourceId && credential.resourceRevision === selection.expectedResourceRevision);
+  if ((!isStart && !isModelChange) || binding.installationId !== installation.installationId) return null;
   const installationXWingPublicKey = decodeCanonicalBase64UrlFixedLength(installation.installationXWingPublicKey,
     XWING_DRAFT11_PUBLIC_KEY_BYTES);
   if (!installationXWingPublicKey) return null;
@@ -396,19 +481,27 @@ export async function sealRestrictedSpawnSelectedGrantsV1(input: Readonly<{
   const { machineSecretGrantSubjectKey } = await import('../../deployments/machineSecretGrantV1.js');
   const grants = [];
   const sealed = new Set<string>();
-  for (const { credential, open } of input.selected) {
+  const optionalConnectedAccounts: QualifiedConnectedAccountRef[] = [];
+  for (const { credential, open, optional } of input.selected) {
     const subject = { v: 1 as const, kind: 'session' as const, ...target, credential };
     const key = machineSecretGrantSubjectKey(subject);
     if (sealed.has(key)) continue;
+    if (optional && (!isStart || !sessionCipher || credential.kind !== 'connectedService')) return null;
     const content = await open();
-    if (content === null) return null;
+    if (content === null) {
+      if (optional) continue;
+      return null;
+    }
+    if (optional && credential.kind === 'connectedService') {
+      optionalConnectedAccounts.push({ service: credential.service, accountId: credential.accountId });
+    }
     grants.push(await sealMachineSessionSecretGrantV1({
       issuer: { homeId: binding.serverIdentityId, accountId: binding.accountId },
       subject, content, installationXWingPublicKey, sessionCipher, randomBytes: input.randomBytes,
     }));
     sealed.add(key);
   }
-  return { operation: 'set', ...target, grants };
+  return { operation: 'set', ...target, grants, ...(optionalConnectedAccounts.length ? { optionalConnectedAccounts } : {}) };
 }
 
 type RestrictedSpawnKeyPublicationInput = Readonly<{
@@ -495,7 +588,11 @@ export function projectRestrictedSpawnPublicationFailureV1(error: unknown, sessi
   const errorCode = 'kind' in failureCause ? null : failureCause.errorCode;
   if (errorCode && (errorCode.startsWith(TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1)
     || errorCode === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired)) {
-    return { ok: false, errorCode, error: errorCode, effectAttempted: true, details: { sessionId }, failureCause };
+    const teamCredential = SessionRuntimeTeamCredentialDenialDetailsV1Schema.safeParse(
+      readRecord(readRecord(error).details).teamCredential,
+    ).data;
+    return { ok: false, errorCode, error: errorCode, effectAttempted: true,
+      details: { sessionId, ...(teamCredential?.reasonCode === errorCode ? { teamCredential } : {}) }, failureCause };
   }
   return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown', failureCause };
 }

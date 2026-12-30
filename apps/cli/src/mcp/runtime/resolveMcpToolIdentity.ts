@@ -47,7 +47,7 @@ export function isOwnMcpToolCall(input: Readonly<{ accountId: string | null | un
     actionRequestAttributionV1: turn?.actionRequestAttributionV1 });
 }
 
-function readCatalogApprovalSettings(snapshot: McpServerCatalogSnapshotV1 | null, bound: McpServerIdentity) {
+export function readCatalogApprovalSettings(snapshot: McpServerCatalogSnapshotV1 | null, bound: McpServerIdentity) {
   if (snapshot?.status !== 'ready' || snapshot.authority !== 'active') return null;
   const server = snapshot.catalog.servers.find(server => server.id === bound.serverId);
   if (!server && !bound.plugin) return null;
@@ -117,10 +117,12 @@ export function resolveMcpToolIdentity(input: Readonly<{ toolName: string; permi
     : readCatalogApprovalSettings(input.context.catalog, bound);
   if (!settings) return null;
   const tool = settings.tools.find(tool => tool.name === identity.tool);
+  // Once the running server has listed the tool, what it says now counts, also when it says nothing.
+  const annotations = selected ? selected.annotations : tool?.annotations;
   return { ...identity, item: { serverId: bound.serverId, ...(bound.plugin ? { plugin: bound.plugin } : {}) },
     serverTitle: settings.serverTitle,
-    ...(tool?.title ? { toolTitle: tool.title } : {}), ...(tool?.annotations ? { annotations: tool.annotations } : {}),
-    decision: resolveMcpToolDecisionV1({ policy: settings.policy, toolName: identity.tool, annotations: selected?.annotations ?? tool?.annotations,
+    ...(tool?.title ? { toolTitle: tool.title } : {}), ...(annotations ? { annotations } : {}),
+    decision: resolveMcpToolDecisionV1({ policy: settings.policy, toolName: identity.tool, annotations,
       permissionMode: input.permissionMode, appVisibility: selected?.appVisibility, ownWork: input.ownWork }),
   };
 }

@@ -24,6 +24,7 @@ export type EmbeddedTerminalPaneFrameProps = Readonly<{
     title: string;
     controller: EmbeddedTerminalPaneController;
     surface: React.ReactNode;
+    rendererFailure?: Readonly<{ code: string; retry: () => void }>;
     footer?: React.ReactNode;
     keyboardBottomInset?: number;
     onRequestClose?: (() => void) | null;
@@ -64,7 +65,7 @@ type TerminalFrameState =
  * that never started. Connecting, an exited process and an offline machine are one quiet line over the
  * retained output with one recovery; only a start failure covers the body, with its cause.
  */
-function resolveTerminalFrameState(props: EmbeddedTerminalPaneFrameProps): TerminalFrameState {
+function resolveTerminalFrameState(props: EmbeddedTerminalPaneFrameProps, retry: () => void): TerminalFrameState {
     const { controller } = props;
     if (controller.inputRecoveryAvailable && !controller.readOnly) return {
         kind: 'line', tone: 'warning', reason: t('terminalEmbedded.inputRecovery'),
@@ -93,6 +94,14 @@ function resolveTerminalFrameState(props: EmbeddedTerminalPaneFrameProps): Termi
         return { kind: 'line', reason: t('approvals.waitingForYou'),
             ...(controller.onOpenApproval ? { action: { label: t('approvals.title'), onPress: controller.onOpenApproval } } : {}) };
     }
+    if (props.rendererFailure && controller.status !== 'error' && controller.status !== 'exited') {
+        return {
+            kind: 'failed',
+            title: t('terminalWorkspace.states.failedTitle', { title: props.title }),
+            reason: t('terminalEmbedded.errors.disabledUnavailable'),
+            code: props.rendererFailure.code,
+        };
+    }
     switch (controller.status) {
         case 'connected': return { kind: 'live' };
         case 'not-open': return { kind: 'not-open' };
@@ -101,7 +110,7 @@ function resolveTerminalFrameState(props: EmbeddedTerminalPaneFrameProps): Termi
             kind: 'line', reason: controller.startingMachine ? t('managedWake.starting', { machine: props.machineName ?? t('common.machine') })
                 : t('terminalWorkspace.states.connecting'), busy: true,
             ...(!controller.startingMachine && controller.connectionRetryAvailable !== false
-                ? { action: { label: t('common.retry'), onPress: controller.retryConnect } } : {}),
+                ? { action: { label: t('common.retry'), onPress: retry } } : {}),
         };
         case 'exited': {
             // A native step may exit before its operation settles, including a Stop
@@ -114,6 +123,11 @@ function resolveTerminalFrameState(props: EmbeddedTerminalPaneFrameProps): Termi
                 kind: 'line',
                 reason: describeActionOperationStatusLabel({ kind: 'host', value: controller.operationState }),
             };
+            if (controller.exitDetached) return {
+                kind: 'line', reason: t('terminalWorkspace.states.detached'),
+                ...(canOfferTerminalRestart(controller)
+                    ? { action: { label: t('terminalWorkspace.states.emptyAction'), onPress: () => controller.requestRestart() } } : {}),
+            };
             return {
                 kind: 'line',
                 // Native PTYs may pair a signal with a placeholder zero exit code. A signal
@@ -122,8 +136,8 @@ function resolveTerminalFrameState(props: EmbeddedTerminalPaneFrameProps): Termi
                     ? joinHappierFacts(props.title, t('localServices.rowStatus.stopped'))
                     : joinHappierFacts(t('terminalWorkspace.states.exited', { title: props.title }),
                         controller.exitCode == null ? null : `${t('tools.structuredResult.exit')}: ${controller.exitCode}`),
-                // A borrowed view cannot restart a process it does not own.
-                ...(controller.readOnly ? {} : { action: { label: t('terminalWorkspace.states.restart'), onPress: () => controller.requestRestart() } }),
+                ...(canOfferTerminalRestart(controller)
+                    ? { action: { label: t('terminalWorkspace.states.restart'), onPress: () => controller.requestRestart() } } : {}),
             };
         }
         case 'error': {
@@ -136,7 +150,7 @@ function resolveTerminalFrameState(props: EmbeddedTerminalPaneFrameProps): Termi
                     reason: props.machineOutageAnnounced ? nothingRuns
                         : joinHappierFacts(props.machineName, t('managedPower.asleep'), nothingRuns),
                     // Reading a borrowed output never wakes its machine.
-                    ...(controller.readOnly ? {} : { action: { label: t('common.open'), onPress: controller.retryConnect } }),
+                    ...(controller.readOnly ? {} : { action: { label: t('common.open'), onPress: retry } }),
                 };
             }
             if (failure === 'machine-unreachable') {
@@ -144,7 +158,7 @@ function resolveTerminalFrameState(props: EmbeddedTerminalPaneFrameProps): Termi
                     kind: 'line',
                     tone: 'warning',
                     reason: t('terminalWorkspace.states.offlineRunning'),
-                    machineUnreachable: { name: props.machineName, announced: props.machineOutageAnnounced, retry: controller.retryConnect },
+                    machineUnreachable: { name: props.machineName, announced: props.machineOutageAnnounced, retry },
                 };
             }
             const copy = resolveTerminalErrorCopy(controller.error);
@@ -156,7 +170,7 @@ function resolveTerminalFrameState(props: EmbeddedTerminalPaneFrameProps): Termi
                     tone: 'warning',
                     reason: copy ? t(copy.bodyKey) : controller.readOnly ? t('machines.terminals.unavailable')
                         : t('terminalWorkspace.states.connectionLost', { title: props.title }),
-                    action: { label: t('terminalWorkspace.states.reconnect'), onPress: controller.retryConnect },
+                    action: { label: t('terminalWorkspace.states.reconnect'), onPress: retry },
                 };
             }
             return {
@@ -170,6 +184,10 @@ function resolveTerminalFrameState(props: EmbeddedTerminalPaneFrameProps): Termi
 }
 
 /** A writable Shell retains its input route across disconnection; its session queue holds keys until reattach. */
+function canOfferTerminalRestart(controller: EmbeddedTerminalPaneController): boolean {
+    return !controller.readOnly && controller.canRestart !== false;
+}
+
 export function terminalAcceptsKeys(controller: Pick<EmbeddedTerminalPaneController, 'status' | 'readOnly' | 'inputRecoveryAvailable' | 'connectionLost'>): boolean {
     if (controller.readOnly || controller.inputRecoveryAvailable) return false;
     return controller.status === 'idle' || controller.status === 'connecting' || controller.status === 'connected'
@@ -213,7 +231,8 @@ export const EmbeddedTerminalPaneFrame = React.memo(function EmbeddedTerminalPan
         else void openExternalUrl(url);
     }, [props.controller.detectedUrl, props.controller.onOpenUrl]);
 
-    const frameState = resolveTerminalFrameState(props);
+    const retry = props.rendererFailure?.retry ?? props.controller.retryConnect;
+    const frameState = resolveTerminalFrameState(props, retry);
     const approvalAction = frameState.kind === 'line' && frameState.action?.onPress === props.controller.onOpenApproval
         ? frameState.action : undefined;
     useCurrentUiContextLocalCommands(approvalAction ? [{
@@ -278,7 +297,7 @@ export const EmbeddedTerminalPaneFrame = React.memo(function EmbeddedTerminalPan
                                     iconSize={18}
                                     onPress={props.controller.clearTerminal}
                                 />
-                                <IconButton
+                                {canOfferTerminalRestart(props.controller) ? <IconButton
                                     testID={testId('restart')}
                                     iconName="arrow-clockwise"
                                     accessibilityLabel={t('common.refresh')}
@@ -287,7 +306,7 @@ export const EmbeddedTerminalPaneFrame = React.memo(function EmbeddedTerminalPan
                                     size={28}
                                     iconSize={18}
                                     onPress={() => props.controller.requestRestart()}
-                                />
+                                /> : null}
                             </>
                         )}
                         {props.onRequestClose ? (
@@ -373,7 +392,7 @@ export const EmbeddedTerminalPaneFrame = React.memo(function EmbeddedTerminalPan
                             title={frameState.kind === 'not-open' ? t('terminalWorkspace.states.notOpen') : frameState.title}
                             reason={frameState.kind === 'failed' ? frameState.reason : undefined}
                             diagnosticCode={frameState.kind === 'failed' ? frameState.code : undefined}
-                            action={{ label: t(frameState.kind === 'not-open' ? 'common.open' : 'terminalWorkspace.states.tryAgain'), onPress: props.controller.retryConnect, testID: testId('retry') }}
+                            action={{ label: t(frameState.kind === 'not-open' ? 'common.open' : 'terminalWorkspace.states.tryAgain'), onPress: retry, testID: testId('retry') }}
                         />
                     </View>
                 ) : null}

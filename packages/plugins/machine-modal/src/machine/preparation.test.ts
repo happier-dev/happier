@@ -27,16 +27,21 @@ function boundary() {
   return { client, sandbox, roles: createModalPreparationRoles(client), setExit(value: number | null) { exit = value; } };
 }
 describe('Modal native preparation', () => {
-  it('preserves the credential refusal and source operation through preparation, inspection, and destruction', async () => {
+  it('refuses a credential failure before creating a build and preserves uncertainty during inspection and destruction', async () => {
     const { roles, client } = boundary();
     const nativeOperation = { operationId: input.operationId, launch };
     const refusal = Object.assign(new Error('private credential'), { '@@nice-grpc:ClientError': true, code: 16 });
     vi.mocked(client.apps.fromName).mockRejectedValue(refusal);
     const expected = { kind: 'unknown', code: 'credential_unavailable', nativeOperationRef: { value: nativeOperation } };
-    expect(MODAL_PREPARATION_SCHEMAS.buildResult.parse(await roles.prepareBuild(input))).toMatchObject(expected);
+    expect(MODAL_PREPARATION_SCHEMAS.buildResult.parse(await roles.prepareBuild(input)))
+      .toEqual({ kind: 'refused', code: 'credential_unavailable', nativeCause: { grpcStatusCode: 16 } });
+    expect(client.sandboxes.create).not.toHaveBeenCalled();
     expect(MODAL_PREPARATION_SCHEMAS.inspectResult.parse(await roles.prepareInspect(nativeOperation))).toMatchObject(expected);
     expect(MODAL_PREPARATION_SCHEMAS.destroyResult.parse(await roles.prepareDestroy({ nativeOperation: { contributionRef: input.input.launch.provider,
       schemaVersion: 1, value: nativeOperation } }))).toMatchObject(expected);
+    vi.mocked(client.apps.fromName).mockResolvedValue({ appId: 'ap-selected' } as App);
+    expect(await roles.prepareBuild({ ...input, operationId: 'fresh-prepare' })).toMatchObject({ kind: 'ready' });
+    expect(client.sandboxes.create).toHaveBeenCalledOnce();
   });
   it('recovers finished sandboxes through the pinned native list boundary with App and operation scope', async () => {
     const { client, sandbox } = boundary();

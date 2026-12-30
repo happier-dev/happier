@@ -123,6 +123,54 @@ describe('Services inventory admission', () => {
         } finally { await runtime.stop(); }
     });
 
+    it.each(['scanner order', 'retained row first'])('keeps a replacement forgotten when its predecessor is retained (%s)', async (order) => {
+        const machineId = 'machine-replaced-listener';
+        let pid = 401;
+        let observedAt = 1_000;
+        const runtime = createLocalServicesDaemonRuntime({
+            machineId, accountId: 'owner', inventoryEnabled: () => true, startLoop: false, now: () => observedAt,
+            runTargets: () => ({ targets: [], worktreePortDefinitions: [] }),
+            scan: async () => ({
+                listeners: [{ address: '127.0.0.1', port: 5173, pid, protocol: 'tcp' }],
+                processes: new Map([[pid, { pid, processStartTimeMs: pid, command: 'node vite' }]]),
+                workspaces: [], diagnostics: [],
+            }),
+        });
+        try {
+            const initial = await runtime.refreshInventoryNow();
+            const predecessor = initial.entries[0]!;
+            pid++;
+            observedAt++;
+            const replaced = await runtime.refreshInventoryNow();
+            const replacement = replaced.entries.find(entry => entry.state === 'listening')!;
+            expect(replacement.id).not.toBe(predecessor.id);
+            expect(replaced.entries).toContainEqual(expect.objectContaining({ id: predecessor.id, state: 'stale' }));
+
+            await expect(runtime.actionRoutes.execute({
+                requestId: 'forget-replacement', action: 'forget', force: false,
+                target: { kind: 'inventory_entry', inventoryEntryId: replacement.id, machineId },
+            })).resolves.toMatchObject({ status: 'succeeded' });
+            expect(runtime.inventoryRegistry.getSnapshot().entries.map(entry => entry.id)).not.toContain(replacement.id);
+
+            observedAt++;
+            if (order === 'retained row first') {
+                runtime.inventoryRegistry.replaceSnapshot({ ...replaced, generatedAt: observedAt, entries: [...replaced.entries].reverse() });
+            } else {
+                await runtime.refreshInventoryNow();
+            }
+            expect(runtime.inventoryRegistry.getSnapshot().entries.filter(entry => entry.state === 'listening')).toEqual([]);
+            observedAt++;
+            const refreshed = await runtime.refreshInventoryNow();
+            expect(refreshed.entries.filter(entry => entry.state === 'listening')).toEqual([]);
+
+            pid++;
+            observedAt++;
+            const next = await runtime.refreshInventoryNow();
+            expect(next.entries.filter(entry => entry.state === 'listening').map(entry => entry.provenance?.process?.pid))
+                .toEqual([pid]);
+        } finally { await runtime.stop(); }
+    });
+
     it('returns the endpoint owner reason when a detected web server cannot be opened', async () => {
         const runtime = createLocalServicesDaemonRuntime({
             machineId: 'machine-a', accountId: 'owner', inventoryEnabled: () => true, startLoop: false,
@@ -210,16 +258,18 @@ describe('Services inventory admission', () => {
             const fact = { pid, ppid, processStartTimeMs, command, cwd: workspacePath };
             facts.set(pid, { ...fact, censusRow: { ...processFactToCensusRow(fact), principal: { kind: 'uid', value: 'test-user' } } });
         }
+        let clock = 1_000_000;
+        const scan = vi.fn(async () => ({
+            listeners: [], processes: new Map(), workspaces: [], diagnostics: [],
+            readProcessFacts: async (seeds: readonly number[]) => {
+                expect(seeds).toEqual([root.pid]);
+                return facts;
+            },
+        }));
         const runtime = createLocalServicesDaemonRuntime({
-            machineId, terminalRegistry, inventoryEnabled: () => true, startLoop: false,
+            machineId, terminalRegistry, inventoryEnabled: () => true, startLoop: false, now: () => clock,
             activeSessionProcessPids: () => [root.pid],
-            scan: async () => ({
-                listeners: [], processes: new Map(), workspaces: [], diagnostics: [],
-                readProcessFacts: async (seeds) => {
-                    expect(seeds).toEqual([root.pid]);
-                    return facts;
-                },
-            }),
+            scan,
             processOwnershipRuntime: createProcessOwnershipRuntime({ daemonScopeKey: scope, platform: 'linux', listRoots: () => [root] }),
             stopBackgroundProgramTree: async ({ targets }) => {
                 expect(targets).toEqual([{ pid: 1002, start: { startTimeMs: 150 } }]);
@@ -227,7 +277,32 @@ describe('Services inventory admission', () => {
                 return { status: 'complete', outcomes: [{ pid: 1002, outcome: 'ended' }] };
             },
         });
+        const listPids = async () => {
+            const listed = await runtime.inventoryRoutes.watchSessionProgramSummary({ sessionId, includePrograms: true });
+            if (!listed.changed) throw new Error('missing program list');
+            return listed.snapshot.programs?.map(program => program.pid);
+        };
         try {
+            // Showing the count never scans; asking for the programs reads what runs now.
+            await expect(runtime.inventoryRoutes.watchSessionProgramSummary({ sessionId }))
+                .resolves.toEqual({ changed: true, snapshot: { runningCount: 0, ports: [] } });
+            expect(scan).not.toHaveBeenCalled();
+            expect(await listPids()).toEqual([1002]);
+            expect(await listPids()).toEqual([1002]);
+            expect(scan).toHaveBeenCalledTimes(1);
+            const lateWorker = { pid: 1004, ppid: 1001, processStartTimeMs: 300, command: 'python late.py', cwd: workspacePath };
+            facts.set(1004, { ...lateWorker, censusRow: { ...processFactToCensusRow(lateWorker), principal: { kind: 'uid', value: 'test-user' } } });
+            clock += 60_000;
+            const abort = new AbortController();
+            const held = runtime.inventoryRoutes.watchSessionProgramSummary({
+                sessionId, includePrograms: true, held: { runningCount: 0, ports: [], programs: [] }, signal: abort.signal,
+            });
+            await expect(held).resolves.toMatchObject({ changed: true, snapshot: { runningCount: 1 } });
+            expect(scan).toHaveBeenCalledTimes(1);
+            expect((await listPids())?.sort()).toEqual([1002, 1004]);
+            expect(scan).toHaveBeenCalledTimes(2);
+            facts.delete(1004);
+            clock += 60_000;
             const inventory = LocalServiceInventorySnapshotV1Schema.parse(
                 projectLocalServiceInventorySnapshotV1(await runtime.refreshInventoryNow()),
             );

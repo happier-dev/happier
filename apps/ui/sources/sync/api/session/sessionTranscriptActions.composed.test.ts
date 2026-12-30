@@ -4,13 +4,18 @@ import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessi
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createDeferred, standardCleanup } from '@/dev/testkit';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+import { buildTrustedHostSessionInputAdmissionV1, settleSessionInputRequestV1, settleSessionMessageProvenanceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 
 const homes = createHomeGovernanceHarness();
 const httpBoundary = { ...homes, request: createSessionReadBatchFetchBoundary(homes.request) };
 installHomeGovernanceBoundaries(httpBoundary);
 installDisconnectedServerSocketBoundary();
-const { readSessionTranscriptForAction } = await import('./sessionTranscriptActions');
+const { readOwnSessionCaptureRequestsForAuthority, readSessionTranscriptForAction } = await import('./sessionTranscriptActions');
+const { runWithServerRequestAuthorityForServerAccountScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope');
+const { readSessionSnapshotForAuthority } = await import('@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority');
 const { getStorage } = await import('@/sync/domains/state/storage');
 const initial = getStorage().getState();
 beforeEach(async () => { await homes.reset(); installHomeGovernanceBoundaries(httpBoundary); });
@@ -19,7 +24,7 @@ afterEach(() => { getStorage().setState(initial, true); standardCleanup(); });
 const sourceText = 'The complete committed source answer. '.repeat(1000).trim();
 type ResponseMode = 'current' | 'wrong-id' | 'multiple' | 'more' | 'before-cursor' | 'after-cursor' | 'missing' | 'encrypted-mismatch';
 
-async function fixture(options: Readonly<{ sidechainId?: string }> = {}) {
+async function fixture(options: Readonly<{ sidechainId?: string; rowCount?: number }> = {}) {
     const serverId = await homes.addHome({ name: 'Source', serverUrl: 'https://transcript-source.test', accountId: 'alice', currentAccount: true });
     await homes.addHome({ name: 'Focused', serverUrl: 'https://transcript-focused.test', accountId: 'bob', currentAccount: true });
     const session = createSessionFixture({ id: 'source-session', encryptionMode: 'plain', access: createSessionAccessFixture('view') });
@@ -27,7 +32,7 @@ async function fixture(options: Readonly<{ sidechainId?: string }> = {}) {
     homes.answer(serverId, `/v2/sessions/${session.id}`, { select: () => denied
         ? { status: 403, body: { error: 'forbidden' } }
         : { body: createPlainSessionByIdResponseFixture(session) } });
-    const rows = Array.from({ length: 1000 }, (_, index) => SessionMessageV1Schema.parse({
+    const rows = Array.from({ length: options.rowCount ?? 1000 }, (_, index) => SessionMessageV1Schema.parse({
         id: `message-${index + 1}`, seq: index + 1, localId: null, messageRole: 'agent', sidechainId: options.sidechainId ?? null,
         content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: index === 24 ? sourceText : `Unrelated answer ${index + 1}` } } },
         createdAt: index + 1,
@@ -45,16 +50,25 @@ async function fixture(options: Readonly<{ sidechainId?: string }> = {}) {
         const scope = url.searchParams.get('scope') ?? 'main';
         const scoped = rows.filter(row => scope === 'all' || (scope === 'sidechain'
             ? row.sidechainId === url.searchParams.get('sidechainId') : row.sidechainId === null));
+        const limit = Number(url.searchParams.get('limit') ?? 200);
+        if (url.searchParams.has('afterSeq')) {
+            // Only a forward read gets a forward position; without one, Home answers with the newest rows.
+            const later = scoped.filter(row => row.seq > Number(url.searchParams.get('afterSeq')));
+            const page = later.slice(0, limit);
+            acquiredRows += page.length;
+            const hasMore = later.length > page.length;
+            return { body: { messages: page, hasMore, nextBeforeSeq: null, nextAfterSeq: hasMore ? page.at(-1)!.seq : null } };
+        }
         const selected = messageId ? scoped.filter(row => row.id === messageId)
             : scoped.filter(row => !url.searchParams.has('beforeSeq') || row.seq < Number(url.searchParams.get('beforeSeq')))
-                .slice(-Number(url.searchParams.get('limit') ?? 200));
+                .slice(-limit).reverse(); // Home answers a backward read newest first.
         const messages = responseMode === 'encrypted-mismatch' ? [{ ...source, content: { t: 'encrypted', c: 'opaque-ciphertext' } }]
             : responseMode === 'missing' ? [] : responseMode === 'wrong-id' ? [rows[0]!]
             : responseMode === 'multiple' ? [source, rows[0]!] : selected;
         acquiredRows += messages.length;
         entered.resolve();
-        return { body: { messages, hasMore: responseMode === 'more' || (!messageId && (messages[0]?.seq ?? 1) > 1),
-            nextBeforeSeq: responseMode === 'before-cursor' ? 10 : messageId ? null : messages[0]?.seq ?? null,
+        return { body: { messages, hasMore: responseMode === 'more' || (!messageId && (messages.at(-1)?.seq ?? 1) > 1),
+            nextBeforeSeq: responseMode === 'before-cursor' ? 10 : messageId ? null : messages.at(-1)?.seq ?? null,
             nextAfterSeq: responseMode === 'after-cursor' ? 10 : null }, ...(held ? { respondAfter: held } : {}) };
     } });
     return { scope: { serverId, accountId: 'alice' }, session, source, messageRequests,
@@ -68,7 +82,6 @@ it('reads one old committed message through the exact Home semantic reader witho
     const input = { context: { surface: 'ui' as const }, sessionId: state.session.id, messageId: state.source.id,
         roles: ['assistant'] as const, scope: 'main' as const };
     const result = await readSessionTranscriptForAction(input, state.scope);
-    console.info('Exact semantic transcript read cost', state.costs(), result.ok ? result.diagnostics : result);
     expect(result.ok).toBe(true);
     expect(state.costs()).toEqual({ messageRequests: 1, acquiredRows: 1 });
     expect(result).toMatchObject({ ok: true, items: [{ id: state.source.id, seq: 25, semanticRole: 'assistant', text: sourceText }],
@@ -79,6 +92,51 @@ it('reads one old committed message through the exact Home semantic reader witho
     expect(query.has('limit')).toBe(false);
     expect(homes.requests.filter(request => new URL(request.path, request.serverUrl).pathname.endsWith('/messages'))
         .map(request => request.serverId)).toEqual([state.scope.serverId]);
+});
+
+it.each([
+    { visibility: 'shared', agentId: 'codex', actor: { kind: 'agent', agentTarget: { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex } } },
+    { visibility: 'absent', agentId: undefined, actor: undefined },
+])('captures a guest’s own request when Session Agent metadata is $visibility', async ({ agentId, actor }) => {
+    const requesterAccountId = 'guest';
+    const ownerAccountId = 'owner';
+    const serverId = await homes.addHome({ name: 'Source', serverUrl: 'https://transcript-source.test', accountId: requesterAccountId, currentAccount: true });
+    await homes.addHome({ name: 'Focused', serverUrl: 'https://transcript-focused.test', accountId: 'bob', currentAccount: true });
+    const sessionId = 'source-session';
+    const session = createSessionFixture({ id: sessionId, access: createSessionAccessFixture('edit'),
+        metadata: { path: '/project', host: 'tester.local', ...(agentId ? { flavor: agentId } : {}) } });
+    const response = createPlainSessionByIdResponseFixture(session);
+    homes.answer(serverId, `/v2/sessions/${sessionId}`, { body: { session: { ...response.session, ownerAccountId } } });
+
+    const admission = buildTrustedHostSessionInputAdmissionV1('cli');
+    const messages = [requesterAccountId, ownerAccountId].map((accountId, index) => {
+        const receipt = {
+            v: 1 as const, issuer: 'authenticatedAccount' as const, actorAccountId: accountId,
+            sessionRelationship: accountId === ownerAccountId ? 'owner' as const : 'sharedEditor' as const,
+        };
+        return SessionMessageV1Schema.parse({
+            id: accountId, seq: index + 1, localId: null, sidechainId: null, messageRole: 'user', createdAt: index + 1,
+            inputAdmissionReceipt: receipt,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: `Request by ${accountId}` }, meta: {
+                happierInputAuthorityV1: settleSessionInputRequestV1({ request: admission.request, currentSessionPermissionCeiling: 'default', inputAdmissionReceipt: receipt }),
+                happierProvenanceV1: settleSessionMessageProvenanceV1({ request: admission.request, requestedProvenance: admission.provenance, inputAdmissionReceipt: receipt }),
+            } } },
+        });
+    });
+    homes.answer(serverId, `/v1/sessions/${sessionId}/messages`, {
+        body: { messages, hasMore: false, nextBeforeSeq: null, nextAfterSeq: null },
+    });
+
+    const result = await runWithServerRequestAuthorityForServerAccountScope({
+        scope: { serverId, accountId: requesterAccountId },
+        activeRequest: async () => { throw new Error('Capture requires the source Home authority'); },
+    }, async authority => {
+        const { session } = await readSessionSnapshotForAuthority({ authority, sessionId, includeTurns: false,
+            includeMetadataTupleMutationSnapshot: false, claimUnopenedStepSession: false });
+        return await readOwnSessionCaptureRequestsForAuthority({ authority, session, requesterAccountId, assertCurrent: () => {} });
+    });
+    expect(result).toEqual({ kind: 'session_sources', items: [{ id: 'request:guest', kind: 'request', title: 'Request',
+        requestText: 'Request by guest', outcome: 'submitted', order: 1, dependsOnIds: [], ...(actor ? { actor } : {}) }] });
 });
 
 it('retains ordinary transcript pagination when no exact message is requested', async () => {
@@ -93,6 +151,31 @@ it('retains ordinary transcript pagination when no exact message is requested', 
     if (!next.ok) throw new Error(next.errorCode);
     expect(next.items.map(row => row.seq)).toEqual([987, 988, 989, 990, 991, 992, 993]);
     expect(state.costs()).toEqual({ messageRequests: 2, acquiredRows: 14 });
+});
+
+it.each([101, 3])('gives a Review the whole source Session of %i messages once, oldest first', async rowCount => {
+    const state = await fixture({ rowCount });
+    const starts: unknown[] = [];
+    const executor = createActionExecutor({
+        sessionTranscriptGet: input => readSessionTranscriptForAction(input, state.scope),
+        // The engine inventory and the reviewer's start cross the Machine transport.
+        reviewEnginesList: async () => ({ items: [{ value: 'codex', engineId: 'codex', label: 'Codex', enabled: true,
+            capabilities: { structuredNarration: true, sessionTranscript: true } }] }),
+        executionRunStart: async (_sessionId, input) => {
+            starts.push(input);
+            return { runId: 'run', callId: 'call', sidechainId: 'call' };
+        },
+    });
+    expect(await executor.execute('review.start', { sessionId: 'review-session', instructions: 'Review.',
+        reviewRound: { reviewId: 'long-review', roundOrdinal: 1 },
+        reviewers: [{ kind: 'engine', engineId: 'codex', includeSessionTranscript: true }],
+        sourceSession: { serverId: state.scope.serverId, sessionId: state.session.id } },
+    { surface: 'ui', serverId: state.scope.serverId })).toMatchObject({ ok: true });
+    expect(starts).toHaveLength(1);
+    const { instructions } = starts[0] as { instructions: string };
+    expect([...instructions.matchAll(/"id":"message-(\d+)"/g)].map(match => Number(match[1])))
+        .toEqual(Array.from({ length: rowCount }, (_, index) => index + 1));
+    expect(state.messageRequests.map(url => url.searchParams.get('afterSeq'))).toEqual(rowCount > 100 ? ['0', '100'] : ['0']);
 });
 
 it.each(['wrong-id', 'multiple', 'more', 'before-cursor', 'after-cursor'] as const)('refuses an exact read whose response is %s instead of falling back to history', async mode => {

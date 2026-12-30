@@ -9,6 +9,10 @@ export type RecipientMultiSelectTarget<T> = Readonly<{
     subtitle?: string;
     /** The recipient's mark in the row's leading slot (an agent mark). */
     icon?: React.ReactNode;
+    /** An agent: listed under who answers when the model carries `answers`. */
+    agent?: true;
+    /** Shown in its place but not to be chosen now; `subtitle` says why. */
+    disabled?: true;
 }>;
 /** A recipient the composer cannot reach, listed after the others with why (bulk compose skips). */
 export type RecipientMultiSelectSkipped = Readonly<{ id: string; label: string; reason: string; icon?: React.ReactNode }>;
@@ -17,9 +21,19 @@ export type RecipientMultiSelectModel<T> = Readonly<{
     skipped?: readonly RecipientMultiSelectSkipped[];
     /** Replaces the names on the chip when a count reads better ("To: 6 sessions · 1 skipped"). */
     summaryLabel?: string;
+    /** Who is named, without the chip's "To:", for other lines that name them. */
+    summaryNames?: string;
+    /** Who else reads it, after the summary ("now or added later"). */
+    summaryAudience?: string;
     /** A quiet fact after the summary ("1 skipped"), read in tertiary ink beside the count. */
     summaryDetail?: string;
+    /** The detail is a sentence the person has to read before sending: it wraps instead of being cut off. */
+    summaryWraps?: true;
     selectedIds: readonly string[];
+    /** What the open list ticks, when that is more than the explicit choice (an inherited default, Nobody). */
+    checkedIds?: readonly string[];
+    /** Present where agents can be asked or left out: they get their own group, ending in Nobody. */
+    answers?: Readonly<{ onNobody(): void }>;
     selectedRecipients: readonly T[];
     removedRecipients: readonly T[];
     toggle(id: string): void;
@@ -71,7 +85,7 @@ export function buildRecipientMultiSelectModel<T>(input: Readonly<{
         removedRecipients,
         toggle(id) {
             const entry = targetById.get(id);
-            if (!entry) return;
+            if (!entry || entry.target.disabled) return;
             const targetKey = entry.key;
             if (selected.has(targetKey)) {
                 const next: T[] = [];

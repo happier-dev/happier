@@ -9,6 +9,7 @@ import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/server
 import { resolveExactServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
+import { describeSessionManagedEnds, readSessionManagedEnds } from './sessionManagedEndPresentation';
 import { resolveSessionDeleteWarning } from './sessionActionPresentation';
 import type { SessionActionTarget } from './sessionActionTypes';
 
@@ -18,30 +19,34 @@ type SessionDeleteWarningOptions = Readonly<{
     machineLabel?: string | null;
 }>;
 
-async function readTargetWarningOptions(target: SessionActionTarget): Promise<SessionDeleteWarningOptions> {
+async function readTargetWarningOptions(target: SessionActionTarget) {
     const metadata = 'agentState' in target.session
         ? readSessionOwnerMetadataView(target.session)
         : readSessionListRenderableOwnerMetadataView(target.session);
     const machineId = resolveSessionMachineId(metadata);
-    if (!target.serverId || !machineId) return { metadata, machineLabel: metadata?.host };
+    if (!target.serverId) return { metadata, machineLabel: metadata?.host, ends: [] };
     // This is a click-time read of incumbent identity and presence, never a new
     // Machine request or a subscription for every closed row menu.
     const binding = await resolveServerCredentialAccountScope(target.serverId);
     const state = getStorage().getState();
-    const heldMachine = state.machines[machineId];
-    const machine = resolveExactServerScopedMachine({
+    const heldMachine = machineId ? state.machines[machineId] : undefined;
+    const machine = machineId ? resolveExactServerScopedMachine({
         machineId, serverId: target.serverId, activeServerId: getActiveServerSnapshot().serverId,
         activeMachines: heldMachine ? [heldMachine] : [],
         machineListByServerId: state.machineListByServerId,
         machineListStatusByServerId: state.machineListStatusByServerId,
-    });
+    }) : undefined;
     const reachability = machine
         ? resolveMachineReachability(binding.kind === 'bound' ? binding.scope : null, machine)
         : 'unknown';
+    const ends = target.isArchived ? [] : await readSessionManagedEnds(target.serverId, [target.sessionId], {
+        binding, lead: target.session,
+    });
     return {
         metadata,
         machineOnline: reachability === 'unknown' ? null : reachability === 'reachable',
         machineLabel: machine ? getMachineDisplayName(machine) : metadata?.host,
+        ends,
     };
 }
 
@@ -53,20 +58,20 @@ export async function confirmSessionDelete(
         detachedHistory?: boolean;
     }> = {},
 ): Promise<boolean> {
-    const warning = options.target ? { ...await readTargetWarningOptions(options.target), ...options } : options;
+    const warning = { ...(options.target ? await readTargetWarningOptions(options.target) : { ends: [] }), ...options };
     const stopAndDelete = options.target?.canStopAndDelete === true;
     const confirmText = t(stopAndDelete ? 'sessionInfo.stopAndDeleteSession' : 'sessionInfo.deleteSession');
     return await Modal.confirm(
         t('sessionInfo.deleteSession'),
-        resolveSessionDeleteWarning({
+        [resolveSessionDeleteWarning({
             metadata: warning.metadata,
             machineOnline: warning.machineOnline ?? null,
             defaultWarning: t(options.detachedHistory ? 'sessionInfo.deleteDetachedHistoryWarning'
                 : stopAndDelete ? 'sessionInfo.stopAndDeleteSessionWarning' : 'sessionInfo.deleteSessionWarning'),
-            offlineManagedWarning: t('sessionDirectoryRecovery.offlineDelete', {
+            offlineManagedWarning: warning.ends.some(end => end.effect === 'delete' || end.effect === 'unknown') ? undefined : t('sessionDirectoryRecovery.offlineDelete', {
                 machine: warning.machineLabel ?? t('status.unknown'),
             }),
-        }),
+        }), ...describeSessionManagedEnds(warning.ends)].join('\n\n'),
         { cancelText: t('common.cancel'), confirmText, destructive: true },
     );
 }

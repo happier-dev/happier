@@ -14,6 +14,8 @@ import {
     type LatestTurnStatusSnapshot,
 } from '../../sessionTurnStatusSnapshot';
 
+type LocalTerminalIdentity = Readonly<{ mutationId: string; turnId?: string }>;
+
 type SessionTurnMutationActionInput = Parameters<typeof latestTurnStatusForSessionTurnMutationAction>[0];
 
 export type SessionClientMaterializationRuntime = Readonly<{
@@ -35,7 +37,12 @@ export type SessionClientMaterializationRuntime = Readonly<{
     observeSessionTurnMutationAction: (
         action: SessionTurnMutationActionInput,
         observedAt?: number,
+        identity?: LocalTerminalIdentity,
     ) => Readonly<{ isTerminal: boolean }>;
+    observeAppliedLocalTerminal: (mutationId: string, isCurrentReceipt: () => boolean) => void;
+    invalidateLocalTerminal: () => void;
+    observeHomeTurnStatus: (status: LatestTurnStatusSnapshot, observedAt?: number | null, turnId?: string | null) => void;
+    hasCurrentAppliedLocalTerminal: () => boolean;
     hasActiveLocalTurn: () => boolean;
     shouldForceRefreshStaleBlockedTurnStatus: () => boolean;
     hasMaterializedLocalId: (localId: string) => boolean;
@@ -72,6 +79,8 @@ export function createSessionClientMaterializationRuntime(
     let latestTurnStatusObservedAt = deps.initialLatestTurnStatusObservedAt ?? null;
     let lastTurnStatusRefreshPendingVersion: number | null = null;
     let hasActiveLocalTurn = false;
+    // Provenance of the current projected status, only for the last local mutation.
+    let localTerminal: (LocalTerminalIdentity & { isCurrentReceipt?: () => boolean }) | undefined;
     let lastStaleBlockedTurnStatusRefreshAt = 0;
 
     const hasMaterializedLocalId = (localId: string): boolean =>
@@ -86,21 +95,35 @@ export function createSessionClientMaterializationRuntime(
     const applyLatestTurnStatusProjection = (
         status: LatestTurnStatusSnapshot,
         observedAt?: number | null,
-    ): void => {
+    ): boolean => {
         const observedAtMs = typeof observedAt === 'number' && Number.isFinite(observedAt) && observedAt >= 0
             ? Math.trunc(observedAt)
             : null;
         if (observedAtMs === null) {
-            if (latestTurnStatusObservedAt !== null) return;
+            if (latestTurnStatusObservedAt !== null) return false;
         } else if (
             latestTurnStatusObservedAt !== null
             && observedAtMs < latestTurnStatusObservedAt
         ) {
-            return;
+            return false;
         }
 
         latestTurnStatus = status;
         latestTurnStatusObservedAt = observedAtMs;
+        return true;
+    };
+
+    const observeHomeTurnStatus = (
+        status: LatestTurnStatusSnapshot,
+        observedAt?: number | null,
+        turnId?: string | null,
+    ): void => {
+        if (!localTerminal) return;
+        if (observedAt != null && latestTurnStatusObservedAt != null && observedAt < latestTurnStatusObservedAt) return;
+        if (observedAt == null || observedAt !== latestTurnStatusObservedAt || status !== latestTurnStatus
+            || (turnId !== undefined && turnId !== (localTerminal.turnId ?? null))) {
+            localTerminal = undefined;
+        }
     };
 
     return {
@@ -173,20 +196,39 @@ export function createSessionClientMaterializationRuntime(
         },
 
         applyLatestTurnStatus(status, observedAt) {
+            observeHomeTurnStatus(status, observedAt);
             applyLatestTurnStatusProjection(status, observedAt);
         },
 
-        observeSessionTurnMutationAction(action, observedAt) {
+        observeSessionTurnMutationAction(action, observedAt, identity) {
+            localTerminal = undefined;
+            const isTerminal = isTerminalSessionTurnMutationAction(action);
             const mapped = latestTurnStatusForSessionTurnMutationAction(action);
-            if (mapped !== undefined) {
-                applyLatestTurnStatusProjection(mapped, observedAt);
+            if (mapped !== undefined && applyLatestTurnStatusProjection(mapped, observedAt) && isTerminal && identity) {
+                localTerminal = identity;
             }
             if (action === 'begin') {
                 hasActiveLocalTurn = true;
-            } else if (isTerminalSessionTurnMutationAction(action)) {
+            } else if (isTerminal) {
                 hasActiveLocalTurn = false;
             }
-            return { isTerminal: isTerminalSessionTurnMutationAction(action) };
+            return { isTerminal };
+        },
+
+        observeAppliedLocalTerminal(mutationId, isCurrentReceipt) {
+            if (localTerminal?.mutationId === mutationId && isCurrentReceipt()) {
+                localTerminal = { ...localTerminal, isCurrentReceipt };
+            }
+        },
+
+        invalidateLocalTerminal() {
+            localTerminal = undefined;
+        },
+
+        observeHomeTurnStatus,
+
+        hasCurrentAppliedLocalTerminal() {
+            return localTerminal?.isCurrentReceipt?.() === true;
         },
 
         hasActiveLocalTurn() {

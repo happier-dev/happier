@@ -1,8 +1,11 @@
+import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type {
     TranscriptJumpResult,
     TranscriptJumpScope,
     TranscriptJumpTarget,
 } from '../viewport/jump/transcriptJumpTargetTypes';
+import type { ForkAwareMessageMetadata } from '../forkContext/buildForkAwareMessageDescriptors';
 import type { TranscriptTurnEndFact } from '../markers/transcriptMarkers';
 
 export type TranscriptNavigationRole = 'user' | 'assistant' | 'tool' | 'system' | 'unknown';
@@ -50,9 +53,12 @@ export type TranscriptNavigationToolFacts = Readonly<{
 export type TranscriptNavigationFallbackLabelKind = 'pinned-assistant' | 'pinned-tool' | 'pinned-message';
 export type TranscriptNavigationPreviewSource = Readonly<{ messageId: string | null; preview: string | null }>;
 
+export type TranscriptNavigationContextSegment = Pick<ForkAwareMessageMetadata, 'originSessionId' | 'segmentIndex'>;
+
 export type TranscriptNavigationEntry = Readonly<{
     id: string;
     sessionId: string;
+    contextSegment?: TranscriptNavigationContextSegment;
     seq: number | null;
     routeMessageId: string | null;
     transcriptBlockIndex: number | null;
@@ -93,7 +99,15 @@ export type TranscriptNavigationLoadedMessage = Readonly<{
     createdAtMs: number | null;
     loaded?: boolean;
     /** Ancestor context has its own sequence space. */
-    isForeignContext?: boolean;
+    contextSegment?: TranscriptNavigationContextSegment;
+    /** AgentState permission projections use their transcript time without a stored sequence. */
+    unsequencedPermissionProjection?: true;
+    /** A followed update: its text is the Agent's, so the row is named by its source and outcome instead. */
+    followInput?: SessionFollowInputV1;
+    /** The report card a followed update belongs to, whose head names the update. */
+    followCard?: Readonly<{ inputLocalId: string; update: WorkerUpdateV1 }>;
+    /** Joins a loaded followed update to its report card. */
+    localId?: string;
     /** Present on loaded tool rows only. */
     tool?: TranscriptNavigationToolFacts | null;
     /**

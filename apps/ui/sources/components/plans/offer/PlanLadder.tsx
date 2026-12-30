@@ -18,6 +18,7 @@ import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlForm
 
 import {
   formatCompactMonthlyAllowance,
+  FREE_COLUMN_ID,
   nextPlanUp,
   planAudienceLine,
   planColumnInterval,
@@ -46,7 +47,7 @@ export type PlanLadderProps = Readonly<{
   showSupporter: boolean;
   /** Phone composition: the plans stack, each with its action under its facts. */
   compact: boolean;
-  /** The prices on show; a plan without a yearly price keeps its monthly one. */
+  /** The preferred period. Columns with one offer keep that period. */
   interval?: PlanInterval;
   /** How the person's own plan bills, and the change already waiting for its next date ("12 Dec 2027"). */
   billing?: Readonly<{ interval: PlanInterval; next?: Readonly<{ interval: PlanInterval; date: string }> }>;
@@ -57,11 +58,11 @@ export type PlanLadderProps = Readonly<{
   canChoosePlan?: (planId: string, interval: PlanInterval) => boolean;
   busyPlanId: string | null;
   /** A plan above the person's: opens its upgrade sheet. */
-  onChoosePlan: (planId: string) => void;
+  onChoosePlan: (planId: string, interval: PlanInterval) => void;
   /** A plan below a paid one: the billing portal owns cancelling and downgrades. */
   onMovePlan: (() => void) | null;
   /** The person's own plan that ended: its column opens that plan's checkout again. */
-  resubscribe?: Readonly<{ planId: string; onPress: () => void }> | null;
+  resubscribe?: Readonly<{ planId: string; onPress: (interval: PlanInterval) => void }> | null;
   onSetUpTeam: (() => void) | null;
 }>;
 
@@ -96,6 +97,9 @@ export const PlanLadder = React.memo(function PlanLadder(
   const currentIndex = props.columns.findIndex((column) => column.current);
   const current = currentIndex >= 0 ? props.columns[currentIndex]! : null;
   const upgrade = nextPlanUp(props.columns);
+  // One filled button in the ladder: a plan that ended offers itself again, otherwise the next plan up leads.
+  const resubscribing = props.columns.some((column) => column.id === props.resubscribe?.planId && !column.full);
+  const seat = props.team?.seat ?? null;
   const interval = props.interval ?? 'month';
   const yearlyOffered = props.columns.some((column) => column.yearlyPrice);
   const currentTint = deriveChoiceSelectionInk(theme.colors.surface.selected);
@@ -103,24 +107,26 @@ export const PlanLadder = React.memo(function PlanLadder(
   const actionFor = (
     column: PlanLadderColumn,
     index: number,
+    shown: PlanInterval,
+    price: PlanPriceV1 | null,
   ): React.ReactNode => {
-    const canChoose = () => props.canChoosePlan?.(column.id, planColumnInterval(column, interval)) ?? true;
+    const canChoose = () => props.canChoosePlan?.(column.id, shown) ?? true;
     if (column.id === props.resubscribe?.planId && props.purchasable && !column.full && canChoose()) {
+      const { onPress } = props.resubscribe;
       return (
         <RoundButton
           testID={`plan-ladder-resubscribe-${column.id}`}
-          size="normal"
+          size="small"
           display="default"
           style={styles.actionFull}
           title={t('planSurface.resubscribe')}
           loading={props.busyPlanId === column.id}
           disabled={props.busyPlanId !== null && props.busyPlanId !== column.id}
-          onPress={props.resubscribe.onPress}
+          onPress={() => onPress(shown)}
         />
       );
     }
-    if (column.current && props.billing && props.onSwitchInterval) {
-      const shown = planColumnInterval(column, interval);
+    if (column.current && price && props.billing && props.onSwitchInterval) {
       const { interval: billed, next } = props.billing;
       const onSwitchInterval = props.onSwitchInterval;
       if (shown !== billed && next?.interval === shown) {
@@ -135,7 +141,7 @@ export const PlanLadder = React.memo(function PlanLadder(
         return (
           <RoundButton
             testID="plan-ladder-switch-interval"
-            size="normal"
+            size="small"
             display="secondary"
             style={styles.actionFull}
             title={shown === billed ? t('planInterval.keepYearly')
@@ -161,7 +167,7 @@ export const PlanLadder = React.memo(function PlanLadder(
     if (!props.purchasable) return null;
     if (currentIndex >= 0 && index < currentIndex) {
       // Below a paid plan: moving down happens where billing lives.
-      return current?.price && props.onMovePlan ? (
+      return current && (current.price || current.yearlyPrice) && props.onMovePlan ? (
         <View style={styles.centerAction}>
           <TextLinkButton
             testID={`plan-ladder-move-${column.id}`}
@@ -172,7 +178,7 @@ export const PlanLadder = React.memo(function PlanLadder(
         </View>
       ) : null;
     }
-    if (!column.price) return null;
+    if (!price) return null;
     if (column.full) {
       // A full plan takes no new subscriptions: it says so where its purchase would be (plan B "Beta full").
       return (
@@ -185,13 +191,13 @@ export const PlanLadder = React.memo(function PlanLadder(
     return (
       <RoundButton
         testID={`plan-ladder-cta-${column.id}`}
-        size="normal"
-        display={column === upgrade ? 'default' : 'secondary'}
+        size="small"
+        display={column === upgrade && !resubscribing ? 'default' : 'secondary'}
         style={styles.actionFull}
-        title={t('planSurface.upgradeToPlan', { plan: planShortName(column.name) })}
+        title={t(column === upgrade ? 'planSurface.upgradeToPlan' : 'planSurface.choosePlan', { plan: planShortName(column.name) })}
         loading={props.busyPlanId === column.id}
         disabled={props.busyPlanId !== null && props.busyPlanId !== column.id}
-        onPress={() => props.onChoosePlan(column.id)}
+        onPress={() => props.onChoosePlan(column.id, shown)}
       />
     );
   };
@@ -210,32 +216,36 @@ export const PlanLadder = React.memo(function PlanLadder(
   return (
     <View testID="plan-ladder" style={bleedStyle}>
       <View style={[styles.print, props.compact ? null : styles.printSide]}>
-        {props.columns.map((column, index) => (
-          <View
-            key={column.id}
-            style={cellStyle(index, column.current)}
-            testID={`plan-ladder-column-${column.id}`}
-          >
-            <View style={styles.cellHead}>
-              <PlanName name={column.name} />
-              <PlanPrice column={column} interval={interval} />
-              {yearlyOffered ? <PlanBilling column={column} interval={interval} side={!props.compact} /> : null}
-              <PlanAudience id={column.id} side={!props.compact} />
+        {props.columns.map((column, index) => {
+          const shown = planColumnInterval(column, interval);
+          const price = planColumnPrice(column, shown);
+          return (
+            <View
+              key={column.id}
+              style={cellStyle(index, column.current)}
+              testID={`plan-ladder-column-${column.id}`}
+            >
+              <View style={styles.cellHead}>
+                <PlanName name={column.name} />
+                {price || column.id === FREE_COLUMN_ID ? <PlanPrice price={price} /> : null}
+                {yearlyOffered ? <PlanBilling column={column} interval={shown} price={price} side={!props.compact} /> : null}
+                <PlanAudience id={column.id} side={!props.compact} />
+              </View>
+              <HappierMetadata
+                presentation="leaders"
+                theme={pluginTheme}
+                title={column.name}
+                entries={facts.map((fact) => ({
+                  label: fact.key,
+                  value: fact.value(column.limits),
+                  ...(planFactLeftToYou(fact, column.limits) ? { tone: 'muted' as const } : {}),
+                  testID: `plan-ladder-fact-${column.id}-${fact.id}`,
+                }))}
+              />
+              <View style={styles.actionSlot}>{actionFor(column, index, shown, price)}</View>
             </View>
-            <HappierMetadata
-              presentation="leaders"
-              theme={pluginTheme}
-              title={column.name}
-              entries={facts.map((fact) => ({
-                label: fact.key,
-                value: fact.value(column.limits),
-                ...(planFactLeftToYou(fact, column.limits) ? { tone: 'muted' as const } : {}),
-                testID: `plan-ladder-fact-${column.id}-${fact.id}`,
-              }))}
-            />
-            <View style={styles.actionSlot}>{actionFor(column, index)}</View>
-          </View>
-        ))}
+          );
+        })}
         {props.team ? (
           <View
             style={cellStyle(props.columns.length, false)}
@@ -270,23 +280,26 @@ export const PlanLadder = React.memo(function PlanLadder(
                 theme={pluginTheme}
                 title={t('planSurface.teamTitle')}
                 entries={[
+                  // A seat's own limits under the keys every plan prints, so the eye runs across to the Team as well.
+                  ...(seat ? facts.map((fact) => ({
+                    label: fact.key,
+                    // A seat brings its own hours, beside those of the member's own plan.
+                    value: fact.id === 'cloudComputers' && seat.limits.cloudComputerHoursPerMonth
+                      ? t('cloudComputers.factPerMember', { hours: formatWithCachedNumberFormatter(seat.limits.cloudComputerHoursPerMonth) })
+                      : fact.value(seat.limits),
+                    ...(planFactLeftToYou(fact, seat.limits) ? { tone: 'muted' as const } : {}),
+                    testID: `plan-ladder-fact-team-${fact.id}`,
+                  })) : []),
+                  ...(seat?.limits.hostedAnalyticsEventsPerMonth ? [{
+                    label: t('planSurface.factAnalytics'),
+                    value: formatCompactMonthlyAllowance(seat.limits.hostedAnalyticsEventsPerMonth),
+                  }] : []),
                   {
                     label: t('planSurface.teamFreeTier'),
                     value: t('planSurface.teamFreeTierValue', {
                       count: props.team.freeSeats,
                     }),
                   },
-                  ...(props.team.seat ? [
-                    // A seat brings its own hours, beside those of the member's own plan.
-                    ...(props.team.seat.limits.cloudComputerHoursPerMonth ? [{
-                      label: t('cloudComputers.factKey'),
-                      value: t('cloudComputers.factPerMember', { hours: formatWithCachedNumberFormatter(props.team.seat.limits.cloudComputerHoursPerMonth) }),
-                    }] : []),
-                    ...(props.team.seat.limits.hostedAnalyticsEventsPerMonth ? [{
-                      label: t('planSurface.factAnalytics'),
-                      value: formatCompactMonthlyAllowance(props.team.seat.limits.hostedAnalyticsEventsPerMonth),
-                    }] : []),
-                  ] : []),
                 ]}
               />
             ) : null}
@@ -294,7 +307,7 @@ export const PlanLadder = React.memo(function PlanLadder(
               {props.onSetUpTeam ? (
                 <RoundButton
                   testID="plan-ladder-team"
-                  size="normal"
+                  size="small"
                   display="secondary"
                   style={styles.actionFull}
                   title={t('planSurface.setUpTeam')}
@@ -367,8 +380,7 @@ function PlanAudience(props: Readonly<{ id: string; side: boolean }>) {
 }
 
 /** A plan's price in the period on show. A yearly price reads as its monthly share, so the plans still compare. */
-function PlanPrice(props: Readonly<{ column: PlanLadderColumn; interval: PlanInterval }>) {
-  const price = planColumnPrice(props.column, props.interval);
+function PlanPrice({ price }: Readonly<{ price: PlanPriceV1 | null }>) {
   return (
     <Price
       price={price?.interval === 'year' ? yearlyPricePerMonth(price) : price}
@@ -381,14 +393,14 @@ function PlanPrice(props: Readonly<{ column: PlanLadderColumn; interval: PlanInt
  * How a plan bills, right under its price, once the Home offers one by the year: the yearly price beside the monthly
  * one, and what is really billed beside the monthly share. The line stands in both views, so switching moves nothing.
  */
-function PlanBilling(props: Readonly<{ column: PlanLadderColumn; interval: PlanInterval; side: boolean }>) {
+function PlanBilling(props: Readonly<{ column: PlanLadderColumn; interval: PlanInterval; price: PlanPriceV1 | null; side: boolean }>) {
   const { column } = props;
   const year = column.yearlyPrice ? shownPlanPrice(column.yearlyPrice)?.amount : undefined;
   // Free bills nothing; side by side its line stays, empty, so the facts below still start on one line.
-  if (!column.price && !props.side) return null;
+  if (!props.price && !props.side) return null;
   return (
     <Text style={styles.cellLine} testID={`plan-ladder-billing-${column.id}`}>
-      {!column.price ? ' '
+      {!props.price ? ' '
         : year === undefined ? t('planInterval.billedMonthly')
           : props.interval === 'year' ? t('planInterval.billedYearly', { price: year })
             : t('planInterval.orYearly', { price: year })}
@@ -427,14 +439,17 @@ function CompareTable(
     showSupporter: boolean;
   }>,
 ) {
-  const compared = props.teamSeat ? [...props.personalColumns, props.teamSeat] : props.personalColumns;
+  const personal = props.personalColumns.map((column) => ({ ...column, id: `personal:${column.id}` }));
+  const compared = props.teamSeat
+    ? [...personal, { ...props.teamSeat, id: `team:${props.teamSeat.id}` }]
+    : personal;
   const rows = planCompareRows(compared);
   const columns = compared.map((column) => ({
     id: column.id,
     name: planShortName(column.name),
   }));
   const limits = new Map(compared.map((column) => [column.id, column.limits]));
-  const paid = new Set(props.personalColumns.filter((column) => column.price).map((column) => column.id));
+  const paid = new Set(personal.filter((column) => column.price || column.yearlyPrice).map((column) => column.id));
   return (
     <View style={styles.table} testID="plan-ladder-compare">
       <PlanLimitMatrixHead columns={columns} labels={props.labels} />

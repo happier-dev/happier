@@ -88,39 +88,51 @@ function createInMemoryWorkerChannel(runtime: VoiceInferenceRuntime): VoiceInfer
 }
 
 describe('forked voice inference runtime loader', () => {
-  it('self-spawns separate speech slots and preserves recognition through barge-in, crash, and release', async () => {
+  it('reuses warmed recognition and isolates overlapping batch and live speech in real children', async () => {
     const home = homes.at(-1)!;
     const runtimeFile = join(home, 'speech-engine.mjs');
     const synthesisStarted = join(home, 'synthesis-started');
     const recognitionStarted = join(home, 'recognition-started');
+    const streamStarted = join(home, 'stream-started');
     // Substitute the native inference engine only. The CLI entry, child processes,
     // framing, request lifetimes, and supervised termination all run unmodified.
     await fsPromises.writeFile(runtimeFile, `
       import { writeFileSync } from 'node:fs';
       function blockAt(marker) {
-        writeFileSync(marker, '');
+        writeFileSync(marker, String(process.pid));
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
       }
+      let warmed = false;
+      let primed = false;
       export default {
-        async warmModel() {},
+        async warmModel({ manifest }) { if (manifest.kind === 'stt_sherpa') warmed = true; },
+        async primeModel({ manifest }) { if (manifest.kind === 'stt_sherpa') primed = true; },
         async releaseModel() {},
-        async synthesizeTts({ text, output }) {
-          if (text === 'block') blockAt(${JSON.stringify(synthesisStarted)});
+        async synthesizeTts({ text, output, signal }) {
+          if (text === 'block') {
+            await new Promise(resolve => {
+              signal.addEventListener('abort', resolve, { once: true });
+              writeFileSync(${JSON.stringify(synthesisStarted)}, String(process.pid));
+            });
+          }
           return { bytes: Buffer.from('spoken'), output, name: 'spoken.wav' };
         },
         async transcribeAudio({ requestId }) {
           if (requestId === 'crash') blockAt(${JSON.stringify(recognitionStarted)});
           return { text: 'brief me', language: 'en' };
         },
-        async createStreamingTranscriptionSession() { return {
-          async appendPcm16({ pcm16Bytes }) {
-            if (Buffer.from(pcm16Bytes).readInt16LE(0) !== 1) throw new Error('wrong PCM payload');
-            return { events: [] };
-          },
-          async finish() { return { text: 'brief me', language: 'en', events: [] }; },
-          async cancel() {},
-          async close() {},
-        }; },
+        async createStreamingTranscriptionSession() {
+          writeFileSync(${JSON.stringify(streamStarted)}, JSON.stringify({ pid: process.pid, warmed, primed }));
+          return {
+            async appendPcm16({ pcm16Bytes }) {
+              if (Buffer.from(pcm16Bytes).readInt16LE(0) !== 1) throw new Error('wrong PCM payload');
+              return { events: [] };
+            },
+            async finish() { return { text: 'brief me', language: 'en', events: [] }; },
+            async cancel() {},
+            async close() {},
+          };
+        },
       };
     `);
     const subprocessEnv = createSpawnHappyCliEnvScope();
@@ -142,15 +154,22 @@ describe('forked voice inference runtime loader', () => {
       const stt = { packId: 'stt', packDir: home, manifest: { ...manifest, packId: 'stt', kind: 'stt_sherpa' } } as const;
       const tts = { packId: manifest.packId, packDir: home, manifest } as const;
       await engine.warmModel?.(stt);
-      const recognition = await engine.createStreamingTranscriptionSession({
+      await engine.primeModel?.(stt);
+      const [recognizer] = children;
+      if (!recognizer?.pid) throw new Error('expected warmed recognition child');
+      const streamInput = {
         ...stt, requestId: 'listening', language: 'en',
         format: { sampleRateHz: 16_000, channelCount: 1, bitsPerSample: 16, ffmpegCodec: 'pcm_s16le' },
+      } as const;
+      const recognition = await engine.createStreamingTranscriptionSession(streamInput);
+      expect.soft(children.map(child => child.pid)).toEqual([recognizer.pid]);
+      expect.soft(JSON.parse(await fsPromises.readFile(streamStarted, 'utf8'))).toEqual({
+        pid: recognizer.pid, warmed: true, primed: true,
       });
       await engine.warmModel?.(tts);
-      const [recognizer, synthesizer] = children;
-      expect(recognizer?.pid).toBeGreaterThan(0);
+      const synthesizer = children.at(-1);
       expect(synthesizer?.pid).toBeGreaterThan(0);
-      expect(synthesizer?.pid).not.toBe(recognizer?.pid);
+      expect(synthesizer?.pid).not.toBe(recognizer.pid);
       const abort = new AbortController();
       const request = {
         ...tts, requestId: 'readout', text: 'block', voiceId: null, speed: null,
@@ -161,34 +180,82 @@ describe('forked voice inference runtime loader', () => {
       await vi.waitFor(() => fsPromises.access(synthesisStarted));
       abort.abort();
       await cancelled;
-      await synthesizer!.waitForTermination();
+      await expect(engine.synthesizeTts({ ...request, requestId: 'after-interruption', text: 'next' }))
+        .resolves.toMatchObject({ bytes: Buffer.from('spoken') });
+      expect(children.at(-1)?.pid).toBe(synthesizer?.pid);
 
-      await expect(recognition.appendPcm16({ seq: 0, pcm16Bytes: new Uint8Array([1, 0]) })).resolves.toEqual({ events: [] });
-      await expect(recognition.finish({ finalSeq: 0 })).resolves.toMatchObject({ text: 'brief me' });
-      await recognition.close();
-
-      if (!recognizer?.pid) throw new Error('expected recognizer pid');
       const transcription = {
         ...stt, requestId: 'crash', filePath: join(home, 'unused.wav'), inputMimeType: 'audio/wav',
         language: 'en', normalization: { inputTransport: 'upload_transfer', strategy: 'daemon_decode', systemFfmpegAllowed: false },
       } as const;
-      const crashed = expect(engine.transcribeAudio(transcription)).rejects.toMatchObject({ code: 'runtime_unavailable' });
-      await vi.waitFor(() => fsPromises.access(recognitionStarted));
-      process.kill(recognizer.pid, 'SIGKILL');
-      await crashed;
-      await recognizer.waitForTermination();
+      const pcm16Bytes = new Uint8Array([1, 0]);
+      const startBatch = async () => {
+        await fsPromises.rm(recognitionStarted, { force: true });
+        const controller = new AbortController();
+        const result = engine.transcribeAudio({ ...transcription, signal: controller.signal })
+          .catch((error: unknown) => error);
+        const owner = await Promise.race([
+          vi.waitFor(async () => {
+            const pid = Number(await fsPromises.readFile(recognitionStarted, 'utf8'));
+            const child = children.find(candidate => candidate.pid === pid);
+            if (!child) throw new Error('expected owned recognition child');
+            return child;
+          }, { timeout: 25_000 }),
+          result.then(outcome => { throw new Error('recognition ended before it blocked', { cause: outcome }); }),
+        ]);
+        return { controller, result, owner };
+      };
+
+      await expect(recognition.appendPcm16({ seq: 0, pcm16Bytes })).resolves.toEqual({ events: [] });
+      const overlapBatch = await startBatch();
+      expect.soft(overlapBatch.owner.pid).not.toBe(recognizer.pid);
+      overlapBatch.controller.abort();
+      await expect(overlapBatch.result).resolves.toMatchObject({ code: 'cancelled' });
+      await overlapBatch.owner.waitForTermination();
+      await expect(recognition.appendPcm16({ seq: 1, pcm16Bytes })).resolves.toEqual({ events: [] });
+      await expect(recognition.finish({ finalSeq: 1 })).resolves.toMatchObject({ text: 'brief me' });
+      await recognition.close();
+
+      const batch = await startBatch();
+      try {
+        expect.soft(batch.owner.pid).toBe(recognizer.pid);
+        const overlapStream = await engine.createStreamingTranscriptionSession({
+          ...streamInput, requestId: 'listening-during-batch',
+        });
+        const streamOwner = children.at(-1);
+        expect(streamOwner?.pid).not.toBe(batch.owner.pid);
+        expect(JSON.parse(await fsPromises.readFile(streamStarted, 'utf8'))).toEqual({
+          pid: streamOwner?.pid, warmed: false, primed: false,
+        });
+        batch.controller.abort();
+        await expect(batch.result).resolves.toMatchObject({ code: 'cancelled' });
+        await batch.owner.waitForTermination();
+        await expect(overlapStream.appendPcm16({ seq: 0, pcm16Bytes })).resolves.toEqual({ events: [] });
+        await expect(overlapStream.finish({ finalSeq: 0 })).resolves.toMatchObject({ text: 'brief me' });
+        expect(handle.readProcessRoots().some(root => root.pid === streamOwner?.pid)).toBe(false);
+        await streamOwner!.waitForTermination();
+        await overlapStream.close();
+      } finally {
+        batch.controller.abort();
+      }
+
       await engine.warmModel?.(stt);
+      const crashed = await startBatch();
+      if (!crashed.owner.pid) throw new Error('expected recognizer pid');
+      process.kill(crashed.owner.pid, 'SIGKILL');
+      await expect(crashed.result).resolves.toMatchObject({ code: 'runtime_unavailable' });
+      await crashed.owner.waitForTermination();
       await expect(engine.transcribeAudio({ ...transcription, requestId: 'after-crash' }))
         .resolves.toEqual({ text: 'brief me', language: 'en' });
       const replacement = children.at(-1)!;
       expect(replacement.pid).toBeGreaterThan(0);
-      expect(replacement.pid).not.toBe(recognizer.pid);
+      expect(replacement.pid).not.toBe(crashed.owner.pid);
       await engine.releaseModel?.(stt);
       await handle.retire('stt_sherpa');
       await replacement.waitForTermination();
       expect(handle.readProcessRoots().some(root => root.pid === replacement.pid)).toBe(false);
-      // The cancelled synthesis slot can have a supervised replacement by now.
       await handle.retire('tts_sherpa');
+      await synthesizer!.waitForTermination();
       expect(handle.readProcessRoots()).toEqual([]);
     } finally {
       await handle.dispose();

@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+import { RESTIC_RUNTIME_V1 } from '@happier-dev/deployments';
 import { expect, it, vi } from 'vitest';
 import { plugin } from '../../../../../../packages/plugins/backup-destinations/src/manifest';
 import { DeploymentBackupConfigurationV1Schema } from '@happier-dev/deployments/contracts/v1';
@@ -9,8 +12,11 @@ import { openDeploymentBackupDestinationForHost } from './backupDestination';
 import { createDeploymentBackupActionForHost } from '../../actions/backups';
 import { createVaultRepositoryPasswordCustody } from '../../backups/vaultRepositoryPassword';
 import { configuration as cliConfiguration, reloadConfiguration } from '@/configuration';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { nativeRestic0191 } from '@/daemon/local/services/launch/nativeResticRegistry.testkit';
+import { installRestoreBoundary } from './nativeRestore.testkit';
+import { createOwnServerDockerBoundary } from './ownServerDeployment.testkit';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 
@@ -61,13 +67,22 @@ it('opens a saved path-addressed S3 destination from a cold admitted runtime', a
         const accountId = 'c12345678901234567890';
         const requestedBytes: number[] = [];
         let entitled = true;
+        let repositoryPrefix: string | null = null;
+        const termsAcceptance = { version: '2026-01-01', previewProof: 'A'.repeat(43) };
         vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (_url, init) => {
-            requestedBytes.push(JSON.parse(String(init?.body)).requestedBytes);
+            const body = JSON.parse(String(init?.body));
+            requestedBytes.push(body.requestedBytes);
+            const recovering = body.operation === 'recover';
             if (!entitled) return Response.json({ error: 'vault_entitlement_required' }, { status: 403 });
+            // New terms are accepted by the same request that sets a destination up.
+            if (repositoryPrefix && body.termsAcceptance?.version !== termsAcceptance.version) {
+                return Response.json({ error: 'terms_acceptance_required' }, { status: 403 });
+            }
             return Response.json({
                 endpoint: 'https://s3.us-east-005.backblazeb2.com', region: 'us-east-005', bucket: 'vault-fixture',
                 prefix: 'accounts/c12345678901234567890/vault', accessKeyId: 'scoped-id', secretAccessKey: 'scoped-secret',
-                expiresAt: new Date(Date.now() + 3_600_000).toISOString(), usageBytes: 0, storageBytes: 100,
+                expiresAt: new Date(Date.now() + 3_600_000).toISOString(), usageBytes: 7, storageBytes: 100,
+                ...(recovering ? { repositoryPrefix } : {}),
             });
         }));
         try {
@@ -78,11 +93,17 @@ it('opens a saved path-addressed S3 destination from a cold admitted runtime', a
                 .resolves.toMatchObject({ repository: 's3:https://s3.us-east-005.backblazeb2.com/vault-fixture/accounts/c12345678901234567890/vault/restore',
                     credentialBindings: [] });
             await withTempDir('backup-vault-admission-', async homeDir => {
-                const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+                const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'PATH']);
+                const toolDirectory = join(homeDir, 'tools');
+                const otherMachinePassword = Buffer.alloc(32, 4).toString('base64url');
+                const docker = await createOwnServerDockerBoundary(toolDirectory);
+                await docker.registerRecordedImage('restic', RESTIC_RUNTIME_V1.image, nativeRestic0191);
+                await installRestoreBoundary(homeDir, 'normal', { toolDirectory, environmentId: 'other',
+                    repositoryPasswordDigest: createHash('sha256').update(otherMachinePassword).digest('hex') });
                 try {
-                    env.patch({ HAPPIER_HOME_DIR: homeDir });
+                    env.patch({ HAPPIER_HOME_DIR: homeDir, PATH: `${toolDirectory}:${process.env.PATH ?? ''}` });
                     reloadConfiguration();
-                    const installationId = readOrCreateInstallationIdentitySync().installationId;
+                    const installationId = (await readOrCreateInstallationIdentity()).installationId;
                     const backupRequest = { ...request, configuration: vault, vaultOperation: 'backup' as const,
                         vaultHost: { credentials: { token, encryption: null, credentialProvenance: 'api_token' as const },
                             serverHttpBaseUrl: 'https://home.example.test' } };
@@ -99,7 +120,7 @@ it('opens a saved path-addressed S3 destination from a cold admitted runtime', a
                         environmentId: 'environment', targetLinkId: 'runtime', deploymentId: 'deployment',
                         configRevision: 1, expectedRevision: 1 }, context);
                     requestedBytes.length = 0;
-                    // The first backup opens at once with a key of its own; its phrase is still unsaved.
+                    // An interrupted setup left bytes but no repository: the first backup opens with a key of its own, its phrase unsaved.
                     const opened = await openDeploymentBackupDestinationForHost({ ...backupRequest, context });
                     expect(opened.repository).toContain('/vault/restore');
                     expect(requestedBytes).toEqual([0, 1]);
@@ -109,6 +130,14 @@ it('opens a saved path-addressed S3 destination from a cold admitted runtime', a
                     const next = await openDeploymentBackupDestinationForHost({ ...backupRequest, context });
                     expect(next.backupVaultCredentials?.repositoryPassword).toBe(opened.backupVaultCredentials?.repositoryPassword);
                     expect(opened.backupVaultCredentials?.repositoryPassword).toBe(await custody.read(accountId));
+
+                    // Another Machine filled the Vault meanwhile: this key may not start a second repository with another phrase.
+                    const initialize = () => openDeploymentBackupDestinationForHost({ ...backupRequest, vaultInitializes: true, termsAcceptance, context });
+                    expect((await initialize()).backupVaultCredentials?.repositoryPassword).toBe(opened.backupVaultCredentials?.repositoryPassword);
+                    repositoryPrefix = 'other';
+                    await expect(initialize()).rejects.toMatchObject({ code: 'backup_vault_recovery_required' });
+                    await custody.importRecovery(accountId, `happier-vault-v1:${otherMachinePassword}`, async () => 'verified');
+                    expect((await initialize()).backupVaultCredentials?.repositoryPassword).toBe(otherMachinePassword);
 
                     entitled = false;
                     await expect(run()).resolves.toMatchObject({ ok: false, errorCode: 'vault_entitlement_required' });

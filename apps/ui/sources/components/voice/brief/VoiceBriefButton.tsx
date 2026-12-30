@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { VoiceConversationActionResultSchema } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -26,20 +27,27 @@ export const VoiceBriefButton = React.memo(function VoiceBriefButton(props: Read
 });
 
 function EnabledVoiceBriefButton({ block }: Readonly<{ block?: boolean }>) {
-    const { execute, ready } = useMountedActionExecution(getActiveServerAccountScope());
+    const { execute, executeForPresentation, ready } = useMountedActionExecution(getActiveServerAccountScope());
     const request = React.useCallback(() => {
         const expectedAttemptId = getVoiceSessionPresentedAttemptId();
         return execute('ui.voice_global.brief.request', expectedAttemptId ? { expectedAttemptId } : {});
     }, [execute]);
-    const openSetup = React.useCallback(() => {
-        void execute('ui.voice_global.setup.open', {});
-    }, [execute]);
     const voice = useVoiceAttemptControl(VOICE_ATTEMPT_IDLE_TARGET_GLOBAL);
+    const { onPrimaryAction } = voice;
+    const openSetup = React.useCallback(async () => {
+        const result = await executeForPresentation('ui.voice_global.setup.open', {});
+        if (!result?.ok) return;
+        const presentation = VoiceConversationActionResultSchema.safeParse(result.result);
+        if (presentation.success && presentation.data.status === 'unavailable'
+            && presentation.data.code === 'voice_presentation_unavailable') {
+            await onPrimaryAction();
+        }
+    }, [executeForPresentation, onPrimaryAction]);
     // Setup's own open Action: in place where a host presents it (Home's Get set up), else Settings → Voice open.
     const setup = voice.primaryAction === 'setup' && voice.primaryActionLabel
         ? { label: voice.primaryActionLabel, onPress: openSetup }
         : voice.primaryAction === 'recover' && voice.primaryActionLabel
-            ? { label: voice.live ? voice.primaryActionLabel : t('voicePresence.setUp'), onPress: () => { void voice.onPrimaryAction(); } }
+            ? { label: voice.live || voice.runningElsewhere ? voice.primaryActionLabel : t('voicePresence.setUp'), onPress: () => { void voice.onPrimaryAction(); } }
         : undefined;
     return <VoiceBriefButtonView onOpen={request} block={block} disabled={!setup && !ready} setup={setup} />;
 }

@@ -288,6 +288,59 @@ describe('Work admitted Profile context', () => {
         } finally { pendingRead?.resolve(Response.json({ ok: false, error: 'source_access_denied' })); }
     });
 
+    it('keeps Project memory usable after an ordinary attachment disappears from Home', async () => {
+        let offline = true;
+        fixture = await createPlainArtifactHomeFixture('https://work-deleted-attachment.example', {
+            handleRequest: async (path, init) => path === '/v1/artifacts/read' && offline
+                && typeof init?.body === 'string' && JSON.parse(init.body).projection === 'headers'
+                ? Response.json({ error: 'unavailable' }, { status: 503 }) : null,
+        });
+        const scope = { serverId: fixture.home.id, accountId: 'artifact-account' };
+        storage.getState().applySettingsForScope(scope, settingsDefaults, 1);
+        replacePersistentUiStateForTest(sessionInfoDisclosuresState, { memory: true, context: true });
+        applyProjectAccountRowsFixture(storage, {
+            workspaceRefs: [{ id: 'checkout', serverId: scope.serverId, machineId: 'machine', rootPath: '/repo',
+                projectKey: 'project', createdAtMs: 1 }],
+            organizations: [{ key: { kind: 'project-organization', serverId: scope.serverId, projectKey: 'project' }, revision: 0,
+                value: { promptStack: [
+                    { id: 'project.notes', ref: { kind: 'doc', artifactId: 'project-notes' }, enabled: true, placement: 'system_append' },
+                    { id: 'project.memory', ref: { kind: 'doc', artifactId: 'project-memory' }, enabled: true, placement: 'system_append' },
+                ] } }],
+        });
+        const memory = { id: 'project-memory', title: 'Project memory',
+            header: { v: 1, kind: 'memory_doc.v1', title: 'Project memory' },
+            ownerAccountId: scope.accountId, access: 'owner' as const, isDecrypted: true as const,
+            body: JSON.stringify({ v: 1, index: [{ id: 'fact', text: 'Keep release notes current', createdAtMs: 1,
+                sourceSessionRef: null }], topics: [] }),
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+        fixture.boundary.replaceStoredRow(createPlainArtifactHttpFixture(memory, scope.accountId));
+        fixture.boundary.replaceStoredRow(createPlainArtifactHttpFixture({
+            ...memory, id: 'project-notes', title: 'Notes', header: { v: 1, kind: 'prompt_doc.v1', title: 'Notes' }, body: 'Notes',
+        }, scope.accountId));
+        storage.getState().applyArtifacts([memory]);
+        const { SessionSetupSections } = await import('../SessionSetupSections');
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const session = createSessionFixture({ id: 'work', serverId: scope.serverId, metadataVersion: 1,
+            metadata: { path: '/repo', host: 'localhost', machineId: 'machine', work: { memoryEnabled: true } } });
+        function Setup() { return <SessionSetupSections session={session} serverId={scope.serverId} />; }
+        const screen = await renderScreen(await createRealAppRouteElement(Setup,
+            await TokenStorage.getCredentialsForServerUrl(fixture.home.serverUrl, { serverId: scope.serverId })));
+        const source = () => screen.root.find(node => node.props?.testID === 'session-work-memory.doc' && node.props.source).props.source;
+        const notesSwitch = () => screen.findByTestId('session-work-context.entry.project.project.notes.enabled');
+        await waitForHomeGovernance(() => {
+            expect(source()).toMatchObject({ status: 'unavailable', view: null, target: null });
+            expect(screen.findByTestId('session-work-memory.remember')).toBeNull();
+        });
+        expect((await fixture.boundary.handle('/v1/artifacts/project-notes', { method: 'DELETE' }))?.ok).toBe(true);
+        offline = false;
+        await React.act(async () => publishHomeAccountChange(scope.serverId, ['project-notes'], { changeKinds: ['artifact'] }));
+        await waitForHomeGovernance(() => {
+            expect(notesSwitch()?.props.disabled).toBe(true);
+            expect(source().view).toMatchObject({ artifactId: memory.id, facts: [{ text: 'Keep release notes current' }] });
+            expect(screen.findByTestId('session-work-memory.remember')).not.toBeNull();
+        });
+    });
+
     it.each(['path', 'unregistered', 'unknown'] as const)('uses admitted Project association for Work Context and Memory (%s)', async association => {
         let projectRows: Pick<ProjectAccountRowsSnapshot, 'workspaceRefs' | 'organizations'> = { workspaceRefs: [], organizations: [] };
         fixture = await createPlainArtifactHomeFixture(`https://work-project-${association}.example`, {

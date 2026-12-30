@@ -4,6 +4,7 @@ import { composeProviderSettingsV1, providerSettingsForDescribeProjectionV1, spl
 import { resolveProviderSecretBindingIdV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { readOwnRecordValue } from '@happier-dev/protocol/providers/ownRecordValue';
 import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import type { DaemonProviderConnectionsDescribeRequestV1, DaemonProviderConnectionsDescribeResponseV1 } from '@happier-dev/protocol/rpc/providers';
 import type { ProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliAccountProviderActionExecuteV1 } from './accountActions';
@@ -44,8 +45,12 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecr
 import type { RuntimeRequesterProviderDescribe } from '@/providers/runtimeServices';
 
 export type RuntimeProviderConnectionServices = Readonly<
-  { service: ReturnType<typeof createProviderConnectionService>; describeForRequester: RuntimeRequesterProviderDescribe }
-  & ReturnType<typeof createProviderConnectionRpcAdapter>
+  {
+    service: ReturnType<typeof createProviderConnectionService>;
+    describeConnections(request: DaemonProviderConnectionsDescribeRequestV1, signal?: AbortSignal,
+      onConnection?: (view: ProviderConnectionView) => void): Promise<DaemonProviderConnectionsDescribeResponseV1>;
+    describeForRequester: RuntimeRequesterProviderDescribe;
+  } & Pick<ReturnType<typeof createProviderConnectionRpcAdapter>, 'mutateConnection'>
 >;
 
 /**
@@ -279,8 +284,10 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
         }
         throw error;
       }
-      await refreshActiveProviderConnectionsCatalog({ credentials: input.credentials,
-        ...(input.operationContext ? { operationContext: input.operationContext } : {}) }, { afterChange: true });
+      try {
+        await refreshActiveProviderConnectionsCatalog({ credentials: input.credentials,
+          ...(input.operationContext ? { operationContext: input.operationContext } : {}) }, { afterChange: true });
+      } catch { /* The acknowledged catalog mutation supplies its own result. */ }
       return next;
     },
     collectDnsEvidence: ({ providerSettings, connectionId, machineId, registry, lifetime }) =>
@@ -347,6 +354,8 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
     now: input.now ?? Date.now,
   });
   const rpc = createProviderConnectionRpcAdapter(service);
+  const describeConnections: RuntimeProviderConnectionServices['describeConnections'] = (request, signal, onConnection) =>
+    rpc.describeConnections(request, signal, undefined, onConnection);
   const describeForRequester: RuntimeRequesterProviderDescribe = (machineId, projection, signal) =>
     rpc.describeConnections({ machineId, connectionId: projection.connectionId }, signal, async () => ({
       providerSettings: providerSettingsForDescribeProjectionV1(projection),
@@ -361,5 +370,5 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
       .find(grant => grant.connectionId === result.connection.connectionId && grant.machineId === input.machineId);
     return machineGrant ? { ...result, machineGrant } : result;
   };
-  return Object.freeze({ service, ...rpc, mutateConnection, describeForRequester });
+  return Object.freeze({ service, describeConnections, mutateConnection, describeForRequester });
 }

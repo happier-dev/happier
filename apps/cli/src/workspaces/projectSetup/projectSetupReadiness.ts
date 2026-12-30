@@ -113,7 +113,7 @@ export async function readProjectEffectiveDefinitionFromRuntime(input: Readonly<
                 acceptedSetup: definition.acceptedSetup, publication, comparison });
             if (change.kind === 'changed') {
                 const after = await inspectSelectedProjectSetup({ ...input, reviewSetupConsent: true }, {
-                    association, manifest: change.after.effectiveManifest,
+                    association, manifest: change.after.effectiveManifest, snapshot: definition.snapshot,
                     acceptedSetup: { ...definition.acceptedSetup, acceptedSharedSetup: publication },
                 });
                 sharedSetupChange = { ...change, setupReadiness: after.setupReadiness,
@@ -130,9 +130,13 @@ export async function readProjectEffectiveDefinitionFromRuntime(input: Readonly<
     return { ...definition, association, ...(sharedSetupChange ? { sharedSetupChange } : {}) };
 }
 
+export type ProjectSetupDefinitionObservation = Awaited<ReturnType<typeof readProjectEffectiveDefinitionFromRuntime>>;
+
 type ProjectSetupRuntimeInspection = Readonly<{
     runtime: ProjectFiniteActionRuntime; ingress: RpcHandlerContext; workspace: ProjectDefinitionWorkspace; context: ActionExecutorContext;
     reviewSetupConsent?: true;
+    repositorySnapshot?: ProjectManifestInspectionSnapshot;
+    observation?: Pick<ProjectSetupDefinitionObservation, 'association' | 'effectiveDefinition' | 'acceptedSetup' | 'snapshot'>;
 }>;
 
 /** Passive review uses the same captured requester, current target, and native owner as execution. */
@@ -142,6 +146,7 @@ export function inspectProjectSetupFromRuntime(input: ProjectSetupRuntimeInspect
 
 async function inspectSelectedProjectSetup(input: ProjectSetupRuntimeInspection, selected?: Readonly<{
     association: ProjectSetupAcceptedAssociation; manifest: ProjectManifestV1 | null; acceptedSetup: ProjectSetupReadV1;
+    snapshot: ProjectManifestInspectionSnapshot;
 }>): Promise<ProjectSetupInspection> {
     const { runtime: authorityRuntime, ingress } = input;
     const runtime = { ...authorityRuntime, serverId: input.workspace.serverId };
@@ -160,25 +165,26 @@ async function inspectSelectedProjectSetup(input: ProjectSetupRuntimeInspection,
         if (!selected) {
             if (!await isServerProfileHomeIdentity(authorityRuntime.serverId, input.workspace.serverId) || input.workspace.machineId !== runtime.machineId
                 || ingress.machineAdmission && ingress.machineAdmission.machineId !== runtime.machineId) return unknown('target_mismatch');
-            const refused = await phase('requester', () => readProjectRuntimeAdmissionRefusal(authorityRuntime, { ...ingress, signal }));
-            if (refused) return unknown(refused.errorCode);
+            if (!input.observation) {
+                const refused = await phase('requester', () => readProjectRuntimeAdmissionRefusal(authorityRuntime, { ...ingress, signal }));
+                if (refused) return unknown(refused.errorCode);
+            }
         }
         releaseRequester = readRequesterAccountActionContext(runtime.accountAuthorization)?.retain();
-        const association = selected?.association ?? await phase('workspace', () => resolveProjectSetupAcceptedWorkspace({ address: input.workspace,
+        const observed = selected ?? input.observation;
+        const association = observed?.association ?? await phase('workspace', () => resolveProjectSetupAcceptedWorkspace({ address: input.workspace,
             ...projectRuntimeAccountRowsInput(runtime), serverId: runtime.serverId,
             serverHttpBaseUrl: runtime.serverHttpBaseUrl, signal }));
-        const { manifest, acceptedSetup } = selected ?? await phase('manifest', async () => {
-            const definition = await readProjectEffectiveDefinition({ root: association.workspace.rootPath,
-                account: projectRuntimeAccountRowsInput(runtime), project: association.project,
-                serverHttpBaseUrl: runtime.serverHttpBaseUrl, signal });
-            return { manifest: definition.effectiveDefinition.effectiveManifest, acceptedSetup: definition.acceptedSetup };
-        });
+        const definition = observed ?? await phase('manifest', () => readProjectEffectiveDefinition({ root: association.workspace.rootPath,
+            account: projectRuntimeAccountRowsInput(runtime), project: association.project,
+            serverHttpBaseUrl: runtime.serverHttpBaseUrl, signal, repositorySnapshot: input.repositorySnapshot }));
+        const manifest = 'manifest' in definition ? definition.manifest : definition.effectiveDefinition.effectiveManifest;
         const { environmentBindings, secretEnvironment } = await phase('requester_environment', () => resolveProjectRequesterSecretInputs(runtime, {
             project: association.project, requirements: manifest?.environmentVariables ?? [],
         }, signal));
         signal.throwIfAborted();
         const inspection = await phase('review', () => inspectProjectSetup({ workspace: association.workspace, projectAssociation: association,
-            acceptedSetup,
+            acceptedSetup: definition.acceptedSetup, repositorySnapshot: definition.snapshot,
             requesterIdentity: runtime.requesterIdentity,
             requester: { ...projectRuntimeAccountRowsInput(runtime), serverHttpBaseUrl: runtime.serverHttpBaseUrl },
             purpose: 'setup', approvalContext: input.context,

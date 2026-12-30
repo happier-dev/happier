@@ -335,15 +335,13 @@ describe('searchDaemonMemory', () => {
             .toMatchObject({ corpora: ['sessions', 'documents'] });
     });
 
-    it.each(['read', 'write'] as const)('keeps memory settings %s retryable until the method is affirmed missing', async operation => {
-        const { fetchDaemonMemorySettings, writeDaemonMemorySettings } = await import('./fetchDaemonMemorySettings');
+    it('keeps memory settings reads retryable until the method is affirmed missing', async () => {
+        const { fetchDaemonMemorySettings } = await import('./fetchDaemonMemorySettings');
         const { DEFAULT_MEMORY_SETTINGS } = await import('@happier-dev/protocol/memory/memorySettings');
-        const invoke = () => operation === 'read' ? fetchDaemonMemorySettings(query)
-            : writeDaemonMemorySettings({ ...query, settings: DEFAULT_MEMORY_SETTINGS });
         reply.mockRejectedValue(Object.assign(new Error('Discovery failed'), { rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE }));
-        await expect(invoke()).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+        await expect(fetchDaemonMemorySettings(query)).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
         reply.mockRejectedValue(Object.assign(new Error('Method not found'), { rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND }));
-        await expect(invoke()).resolves.toEqual({ supported: false, settings: DEFAULT_MEMORY_SETTINGS });
+        await expect(fetchDaemonMemorySettings(query)).resolves.toEqual({ supported: false, settings: DEFAULT_MEMORY_SETTINGS });
     });
 
     it('preserves machine-target unavailability as a transport/reachability outcome', async () => {

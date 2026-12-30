@@ -1,5 +1,5 @@
 import type { InstallableDependencyDescriptor } from '@happier-dev/protocol/installables';
-import type { ManagedDependencyStatus } from '@happier-dev/plugin-sdk/managed-services';
+import type { HostManagedDependencyStatus } from '@/plugins/runtime/invocation/services/managedDependencies';
 
 import { CapabilityError } from '../errors';
 import type { CapabilitiesDetectContext, Capability } from '../service';
@@ -22,7 +22,7 @@ function readStatusParams(params: Record<string, unknown> | undefined): RuntimeI
   };
 }
 
-function mapInstallResult(result: RuntimeInstallableInstallResult): CapabilitiesInvokeResponse {
+export function mapInstallResult(result: RuntimeInstallableInstallResult): CapabilitiesInvokeResponse {
   if (result.ok) {
     return { ok: true, result: { logPath: result.logPath } };
   }
@@ -37,7 +37,7 @@ function mapInstallResult(result: RuntimeInstallableInstallResult): Capabilities
 export function createInstallableCapability(
   descriptor: InstallableDependencyDescriptor,
   adapter: RuntimeInstallableAdapter,
-  readManagedDependencyStatus?: (context: CapabilitiesDetectContext) => Promise<ManagedDependencyStatus> | undefined,
+  readManagedDependencyStatus?: (context: CapabilitiesDetectContext, includeLatestVersion: boolean) => Promise<HostManagedDependencyStatus> | undefined,
 ): Capability {
   return {
     effects: { detect: ['private_read', 'process'], invoke: {
@@ -51,7 +51,8 @@ export function createInstallableCapability(
       methods: INSTALLABLE_CAPABILITY_METHODS,
     },
     detect: async ({ request, context }) => {
-      const status = await readManagedDependencyStatus?.(context);
+      const statusParams = readStatusParams(request.params);
+      const status = await readManagedDependencyStatus?.(context, statusParams.includeLatestVersion === true);
       if (status) {
         const ready = status.state === 'ready' || status.state === 'updateAvailable';
         const executablePresent = ready ? status.executable !== undefined : status.state === 'missing' ? false : null;
@@ -61,9 +62,9 @@ export function createInstallableCapability(
           ...(ready ? { version: status.version, installedVersion: status.version, sourceId: status.sourceId } : {}),
           ...(status.state === 'updateAvailable' ? { availableVersion: status.availableVersion } : {}),
           ...('code' in status ? { code: status.code } : {}),
+          ...(status.latestVersionCheck ? { latestVersionCheck: status.latestVersionCheck } : {}),
         };
       }
-      const statusParams = readStatusParams(request.params);
       if (adapter.detectCapabilityStatus) {
         return adapter.detectCapabilityStatus(statusParams);
       }

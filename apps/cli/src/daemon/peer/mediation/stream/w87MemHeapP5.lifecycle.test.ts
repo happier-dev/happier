@@ -127,6 +127,7 @@ describe("w87 CLI daemon lifecycle memory leak closure pass #5", () => {
         const endHandler = createRequesterSessionAccessLossEnd({
             serverId: "srv-1",
             happyHomeDir: join(tmpdir(), "happier-w87-nothing-stored"),
+            readHomeServerIdentityId: async () => "home-identity",
             activeServerDir: join(tmpdir(), "happier-w87-nothing-stored"),
             readSessions: () => [session],
             readLiveWorkItems: async () => [

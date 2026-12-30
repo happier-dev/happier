@@ -10,6 +10,7 @@ import { resolveMachineVitalsNextStepsV1, type MachineVitalsNavigationStepV1 } f
 import { machineVitalsStepTab } from '@/components/machines/page/machinePageHref';
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
 import { machineDiskName, readMachineDiskLabel } from '@/components/machines/storage/storageViewModel';
+import type { MachineResourceAvailability } from '@/sync/domains/machines/resources/useMachineResourceSummary';
 import { t } from '@/text';
 import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
@@ -223,11 +224,11 @@ function readFleetLook(source: FleetLookSource): Readonly<{ count: number; subje
 
 /**
  * The fleet in one title (All machines, the popover, the phone Settings row): "2 machines need a look",
- * "edge-1 is short on memory", "eadc has 8 failing services", "All calm". `null` while no machine reports
- * resources, so the surface keeps its plain title.
+ * "edge-1 is short on memory", "eadc has 8 failing services", "All calm". With no coverage or issue, the surface keeps its plain title.
  */
 export function describeFleetTitle(input: FleetLookSource & Readonly<{ reportingCount: number }>): string | null {
-    return input.reportingCount === 0 ? null : describeFleetLookTitle(readFleetLook(input));
+    const look = readFleetLook(input);
+    return input.reportingCount === 0 && look.count === 0 ? null : describeFleetLookTitle(look);
 }
 
 function describeFleetLookTitle({ count, subject }: ReturnType<typeof readFleetLook>): string {
@@ -299,6 +300,8 @@ export function describeMachineSentence(input: Readonly<{
     /** "71 GB free of 128", when the held summary knows it. */
     memoryFact?: string | null;
     online?: boolean;
+    /** A change on it waits for the administrator password; said while nothing about the machine itself needs a look. */
+    waitsForPassword?: boolean;
     /** The existing presence owner supplies the offline/last-seen line. */
     offlineLine?: string;
     /** A known last sighting means the presence row already carries the offline fact. */
@@ -315,6 +318,7 @@ export function describeMachineSentence(input: Readonly<{
     const reason = selectHeadlineReason(input.attention);
     if (!reason || input.attention.level === 'calm') {
         const rest = input.memoryFact ? t('machineAttention.machine.calmWithMemory', { work, memory: input.memoryFact }) : work;
+        if (input.waitsForPassword) return { lead: t('machineAttention.machine.waitsForPassword'), rest: work, tone: 'needs_you', nextRefreshAtMs: null };
         return { lead: t('machineAttention.machine.calmLead'), rest, tone: 'calm', nextRefreshAtMs: null };
     }
     const detail = projectMachineReasonDetail(reason, input.nowMs);
@@ -324,4 +328,13 @@ export function describeMachineSentence(input: Readonly<{
         tone: input.attention.level === 'needs_you' ? 'needs_you' : 'look',
         nextRefreshAtMs: detail.nextRefreshAtMs,
     };
+}
+
+/** The quiet word where a Machine's readings would otherwise stand. */
+export function describeMissingMachineReadings(availability: MachineResourceAvailability | null, compact = true): string | null {
+    if (availability?.kind === 'unavailable') return t('common.unavailable');
+    if (availability?.kind !== 'not_reported') return null;
+    return availability.reason === 'older_happier'
+        ? t(compact ? 'machineSummary.olderHappierShort' : 'machineSummary.olderHappier')
+        : t('machineSummary.unsupported');
 }

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConnectedAccountManualForm } from './ConnectedAccountManualForm';
 
 import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
+import { hitAreaOverlap, readHitArea } from '@/dev/testkit/harness/hitFrameReach';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Item } from '@/components/ui/lists/Item';
 import { PluginConfigurationSettingFieldV2Schema, PluginSettingFieldV2Schema } from '@happier-dev/protocol/plugins/contributions/settings';
@@ -92,6 +93,36 @@ describe('ConnectedAccountManualForm', () => {
         expect(onSubmit).toHaveBeenCalledWith({ fields: { credentials: secret } });
         await screen.pressByTestIdAsync('connected-account-manual:credentials.clear');
         expect(screen.findHostByTestId('connected-account-manual:credentials')!.props.value).toBe('');
+    });
+
+    it('keeps adjacent credential action targets from overlapping at the touch floor', async () => {
+        vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)' }));
+        try {
+            const screen = await renderScreen(<ConnectedAccountManualForm embedded title="API key" submitting={false}
+                fields={[fields[1]]} guided={{ consoleUrl: 'https://provider.example/keys', steps: ['Create a key'] }}
+                onSubmit={vi.fn()} />);
+            try {
+                const reveal = () => screen.findHostByTestId('connected-account-manual:token.reveal')!;
+                const clear = () => screen.findHostByTestId('connected-account-manual:token.clear')!;
+                const loneReveal = readHitArea(reveal());
+                await act(async () => { screen.changeTextByTestId('connected-account-manual:token', 'synthetic-key'); });
+                const revealArea = readHitArea(reveal());
+                const clearArea = readHitArea(clear());
+                expect(hitAreaOverlap(revealArea, clearArea, { axis: 'horizontal' })).toBe(0);
+                expect(revealArea.drawn).toEqual({ width: 18, height: 18 });
+                expect(clearArea.drawn).toEqual(revealArea.drawn);
+                expect(revealArea.height).toBe(44);
+                expect(clearArea.height).toBe(44);
+                expect(revealArea.insets.left).toBe(loneReveal.insets.left);
+                expect(clearArea.insets.right).toBe(loneReveal.insets.right);
+                expect(reveal().props).toMatchObject({ role: 'button', accessibilityLabel: 'connectedServicesSettings.keyReveal' });
+                expect(clear().props).toMatchObject({ role: 'button', accessibilityLabel: 'connectedServicesSettings.keyClear' });
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
     it('offers clear only for a filled secret and removes it after clearing', async () => {

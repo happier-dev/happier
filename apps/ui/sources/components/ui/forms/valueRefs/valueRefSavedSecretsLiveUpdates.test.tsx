@@ -173,6 +173,8 @@ describe('value ref saved secrets live updates', () => {
             onClose: vi.fn(), kind: 'header', initialKey: 'Authorization',
             initialValueRef, secrets: [], onSubmit, scope: home!.scope,
         }));
+        expect(screen.findByTestId('mcp.valueRefEditor.secret')).toBeNull();
+        expect(screen.getTextContent()).toContain(initialValueRef.template);
         await screen.pressByTestIdAsync('mcp.valueRefEditor.save');
         expect(onSubmit).toHaveBeenCalledWith({ key: 'Authorization', valueRef: initialValueRef });
     });
@@ -184,6 +186,8 @@ describe('value ref saved secrets live updates', () => {
             onClose: vi.fn(), kind: 'header', initialKey: 'X-Wilson-On-Behalf-Of',
             initialValueRef, secrets: [], onSubmit, scope: home!.scope,
         }));
+        expect(screen.findByTestId('mcp.valueRefEditor.secret')).toBeNull();
+        expect(screen.getTextContent()).toContain(initialValueRef.field);
         await screen.pressByTestIdAsync('mcp.valueRefEditor.save');
         expect(onSubmit).toHaveBeenCalledWith({ key: 'X-Wilson-On-Behalf-Of', valueRef: initialValueRef });
     });

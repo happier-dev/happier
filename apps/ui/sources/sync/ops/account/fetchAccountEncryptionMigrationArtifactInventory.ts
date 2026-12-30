@@ -2,6 +2,7 @@ import { ArtifactAccountEncryptionMigrationInventoryV1Schema } from '@happier-de
 import { isPlainArtifactDataKeyMarker, isPlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import type { ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { accountEncryptionMigrationResponseError } from '@/sync/api/account/apiAccountEncryptionMigrate';
 import type { ServerFetch } from '@/sync/http/client';
 import { assertAccountEncryptionMigrationScopeCurrent, type AccountEncryptionMigrationScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import type { AccountEncryptionMigrationArtifactRow } from './buildAccountEncryptionMigrationStorageDirectives';
@@ -30,7 +31,11 @@ export async function fetchAccountEncryptionMigrationArtifactInventory(params: R
             method: 'GET', headers: { Authorization: `Bearer ${params.credentials.token}` },
         });
         assertAccountEncryptionMigrationScopeCurrent(params.scope);
-        if (!response.ok) throw new Error('Account Artifact migration inventory is unavailable');
+        if (!response.ok) {
+            throw accountEncryptionMigrationResponseError(
+                response.status, await response.json().catch(() => null), response.headers?.get?.('x-request-id') ?? undefined,
+            );
+        }
         const page = ArtifactAccountEncryptionMigrationInventoryV1Schema.parse(await response.json());
         assertAccountEncryptionMigrationScopeCurrent(params.scope);
         if (page.ownerAccountId !== params.scope.scope.accountId || page.encryptionMode !== params.encryptionMode) {

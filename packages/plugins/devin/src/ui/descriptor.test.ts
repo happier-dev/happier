@@ -12,7 +12,6 @@ describe('Devin UI projection source', () => {
       nameKey: 'agentInput.agent.devin',
       subtitleKey: 'profiles.aiBackend.devinSubtitleExperimental',
       permissions: { promptProtocol: 'codexDecision' },
-      localControl: true,
       picker: { iconName: 'cpu', cliGlyph: 'DV' },
     });
     expect(DEVIN_UI_DESCRIPTOR.assets.svgIcon).toMatchObject({

@@ -166,7 +166,6 @@ async function resolveCanonicalCurrentComponentSource({
 
   return {
     artifactFingerprint: artifactManifest.artifactFingerprint,
-    stalePackages: artifactManifest.stalePackages ?? [],
     sourceDir: canonicalPayloadDir,
     entrypoint: resolveComponentArtifactEntrypoint(component, artifactManifest.entrypoint),
     reusedSnapshotId: null,
@@ -186,7 +185,6 @@ async function resolveComponentSource({ stackBaseDir, component, artifact, curre
     }
     return {
       artifactFingerprint: manifest.artifactFingerprint,
-      stalePackages: manifest.stalePackages ?? [],
       sourceDir: artifactPayloadDir(artifact.artifactDir),
       entrypoint: resolveComponentArtifactEntrypoint(component, manifest.entrypoint),
       reusedSnapshotId: null,
@@ -222,7 +220,6 @@ async function resolveComponentSource({ stackBaseDir, component, artifact, curre
 
   return {
     artifactFingerprint: String(currentSnapshot.manifest.components[component].artifactFingerprint ?? '').trim(),
-    stalePackages: currentSnapshot.manifest.components[component].stalePackages ?? [],
     sourceDir: join(currentSnapshot.snapshotPath, componentDirName),
     entrypoint: String(currentSnapshot.manifest.components[component].entrypoint ?? '').trim(),
     reusedSnapshotId: currentSnapshot.snapshotId,
@@ -350,7 +347,6 @@ export async function publishRuntimeSnapshot({
         reusedSnapshotIds,
         components: Object.fromEntries(Object.entries(sources).map(([component, source]) => [component, {
           artifactFingerprint: source.artifactFingerprint,
-          ...(source.stalePackages?.length ? { stalePackages: source.stalePackages } : {}),
           entrypoint: source.entrypoint,
         }])),
       },

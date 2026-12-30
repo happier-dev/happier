@@ -11,10 +11,11 @@ import { createProviderModelProjectionFixture, createProviderModelProjectionGrou
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 
-const transport = vi.hoisted(() => ({ call: vi.fn<(request: { method: string; payload: unknown }) => Promise<unknown>>() }));
+type MachineRead = { method: string; payload: unknown; onContinuation?: (value: unknown) => Promise<unknown> };
+const transport = vi.hoisted(() => ({ call: vi.fn<(request: MachineRead) => Promise<unknown>>() }));
 // The real inventory Action, discovery/cache, projection and picker run below this machine RPC boundary.
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
-  machineRpcWithServerScope: (request: { method: string; payload: unknown }) => transport.call(request),
+  machineRpcWithServerScope: (request: MachineRead) => transport.call(request),
 }));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module);
 const account = createProviderSettingsAccountHarness();
@@ -64,6 +65,61 @@ beforeEach(async () => {
 afterEach(async () => { await act(async () => { Modal.hideAll(); }); await standardCleanup(); await account.reset(); });
 
 describe('exact model choice uses machine catalogs and preserves failures', () => {
+  it('keeps a warm Provider model selectable while another source waits on reopen and Refresh', async () => {
+    enabled = true;
+    const ref = { agentTargetKey, providerConnectionId: 'pc_a', modelId: 'gateway-model' };
+    const option = `model-picker-overlay-option:${JSON.stringify([agentTargetKey, ref.providerConnectionId, ref.modelId])}`;
+    const result = (modelName: string) => createProviderModelProjectionFixture({ agentTargetKey,
+      groups: [createProviderModelProjectionGroupFixture({ connectionId: ref.providerConnectionId,
+        rows: [{ ref, descriptor: { id: ref.modelId, name: modelName },
+          sources: { probe: true, manual: false, static: false }, confidence: 'probe',
+          compatibility: { result: { status: 'verified', selectedProtocol: 'openai-responses',
+            evidence: { sourceUrls: ['https://example.test'], verifiedAt: '2026-10-22' } },
+            compatibilityFingerprint: 'compatibility:v1:gateway-model', confirmed: true },
+          endpointHealth: 'available', catalog: { stale: false }, loadState: 'loaded', visibility: 'visible' }],
+      })],
+    });
+    const finishReopen = createDeferred<void>();
+    const finishRefresh = createDeferred<void>();
+    let warm = false;
+    const original = transport.call.getMockImplementation()!;
+    transport.call.mockImplementation(async request => {
+      if (request.method !== RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION) return original(request);
+      if (!warm) return result('Cached A');
+      const refreshing = (request.payload as { forceRefresh?: boolean }).forceRefresh;
+      const observed = result(refreshing ? 'A during Refresh' : 'A on reopen');
+      if (!request.onContinuation) throw new Error('Expected the picker to observe this Machine read');
+      await request.onContinuation(observed);
+      await (refreshing ? finishRefresh : finishReopen).promise;
+      return observed;
+    });
+    const screen = await renderScreen(<ModalProvider><Host /></ModalProvider>);
+    const select = vi.fn();
+    try {
+      await act(async () => { open(select); });
+      await waitForHomeGovernance(() => expect(screen.findByTestId(option)).not.toBeNull());
+      await screen.pressByTestIdAsync(option);
+      expect(select).toHaveBeenLastCalledWith(ref);
+      await act(async () => { Modal.hideAll(); });
+
+      warm = true;
+      await act(async () => { open(select); });
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('A on reopen'));
+      expect(screen.findByTestId(option)).not.toBeNull();
+      expect(screen.findByTestId(option)?.props.disabled).not.toBe(true);
+      await act(async () => finishReopen.resolve());
+      await waitForHomeGovernance(() => expect(screen.findByTestId('model-picker-overlay-refresh')?.props.disabled).not.toBe(true));
+      await screen.pressByTestIdAsync('model-picker-overlay-refresh');
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('A during Refresh'));
+      await screen.pressByTestIdAsync(option);
+      expect(select).toHaveBeenCalledTimes(2);
+      expect(select).toHaveBeenLastCalledWith(ref);
+    } finally {
+      finishReopen.resolve();
+      finishRefresh.resolve();
+    }
+  });
+
   it('shows a Team read failure alongside selectable native models and refreshes the opened picker', async () => {
     enabled = true;
     const refreshTeam = vi.fn(() => {

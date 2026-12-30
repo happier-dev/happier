@@ -1,3 +1,4 @@
+import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { readConnectedServiceMaterializationIdentityV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
 
 import type { StoredCredentials } from '@/persistence';
@@ -14,6 +15,8 @@ type SessionRowWithMetadata = Readonly<{
   archivedAt?: unknown;
   metadata?: unknown;
   metadataLayoutVersion?: unknown;
+  effectiveAccess?: unknown;
+  share?: unknown;
   ownerMetadata?: unknown;
   dataEncryptionKey?: unknown;
   encryptionMode?: unknown;
@@ -83,15 +86,16 @@ export async function readRetainedConnectedServiceMaterializationKeys(params: Re
           limit: pageLimit,
         });
         if (page.metadataUpgradeRequiredCount) throw retentionUnavailable();
-        const opened = page.sessions.map(row => decryptMetadata({
+        const ownerCandidates = page.sessions.filter(row => readSessionAccessProjectionRoleV1(row) !== 'recipient');
+        const opened = ownerCandidates.map(row => decryptMetadata({
           credentials: params.credentials,
           rawSession: row,
           accountEncryptionMode,
         }));
-        const unopened = page.sessions.filter((_row, index) => !opened[index]);
+        const unopened = ownerCandidates.filter((_row, index) => !opened[index]);
         const predecessorHistory = unopened.length === 0 ? undefined : await readSessionRowsPredecessorHistory({
           credentials: params.credentials, accountEncryptionMode, rows: unopened, history });
-        for (const [index, row] of page.sessions.entries()) {
+        for (const [index, row] of ownerCandidates.entries()) {
           const metadata = opened[index] ?? (predecessorHistory ? decryptMetadata({
             credentials: params.credentials,
             rawSession: row,

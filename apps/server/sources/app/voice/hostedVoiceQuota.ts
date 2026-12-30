@@ -34,6 +34,15 @@ function dailyUnsettledVoiceLeasesSql(since: Date | number, now: Date, accountId
               WHERE completed.${id('leaseId')} = lease.${id('id')})`;
 }
 
+/**
+ * A settled call counts on the day it ended. `createdAt` is the settlement time, never
+ * earlier than the end, so it bounds the indexed read; old rows carry only that time.
+ */
+function settledVoiceSinceSql(since: Date | number) {
+    const { sql, identifier: id } = storageSql();
+    return sql.sql`${id('createdAt')} >= ${since} AND (${id('endedAt')} IS NULL OR ${id('endedAt')} >= ${since})`;
+}
+
 export async function readDailyHostedVoiceUsage(tx: Tx, now: Date, accountId?: string): Promise<number> {
     const { dayStart } = resolveVoiceQuotaWindow(now);
     const { sql, identifier: id } = storageSql();
@@ -43,7 +52,7 @@ export async function readDailyHostedVoiceUsage(tx: Tx, now: Date, accountId?: s
     // The operator's spend cap measures raw provider time, independent of the customer bucket.
     const [row] = await tx.$queryRaw<Array<{ used: number | bigint }>>(sql.sql`
         SELECT (SELECT COALESCE(SUM(${id('durationSeconds')}), 0)
-            FROM ${id('VoiceConversation')} WHERE ${id('createdAt')} >= ${since} ${account})
+            FROM ${id('VoiceConversation')} WHERE ${settledVoiceSinceSql(since)} ${account})
           + (SELECT COALESCE(SUM(${unsettledVoiceDurationSql(now)}), 0)
             ${dailyUnsettledVoiceLeasesSql(since, now, accountId)}) AS ${id('used')}`);
     return Number(row?.used ?? 0);
@@ -66,7 +75,7 @@ export async function readDailyHostedVoiceUsagePair(
                 COALESCE(SUM(CASE WHEN ${id('accountId')} = ${accountId} THEN ${id('durationSeconds')} ELSE 0 END), 0) AS ${id('accountUsed')},
                 COALESCE(SUM(${id('durationSeconds')}), 0) AS ${id('globalUsed')}
             FROM ${id('VoiceConversation')}
-            WHERE ${id('createdAt')} >= ${since}
+            WHERE ${settledVoiceSinceSql(since)}
         ) conv,
         (
             SELECT

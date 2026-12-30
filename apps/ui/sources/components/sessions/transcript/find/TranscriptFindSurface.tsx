@@ -1,9 +1,9 @@
 import * as React from 'react';
 import { Platform, TextInput, View, type LayoutChangeEvent } from 'react-native';
 import type { FindController } from '@happier-dev/plugin-ui/presentation';
-import { resolveHistoricalAgentIdAtSeq, type Message } from '@happier-dev/session-core/messages';
+import type { Message } from '@happier-dev/session-core/messages';
 
-import { FindBar } from '@/components/ui/find/FindBar';
+import { FindBar, type FindBarProps } from '@/components/ui/find/FindBar';
 import { FindBarPlacement, useFindBarPresence, useFindBarPresentation, findBarBandFromLayout } from '@/components/ui/find/FindBarPlacement';
 import { useFindSurfaceFocusReturn } from '@/components/ui/find/useFindSurfaceFocusReturn';
 import { useFindComposerSlotReplacing } from '@/components/ui/find/FindComposerSlot';
@@ -13,19 +13,29 @@ import { useSessionScreenFocusSignal } from '@/components/sessions/shell/useSess
 import { useFindSurfaceRegistration } from '@/keyboard/KeyboardShortcutProvider';
 import { isFindSurfaceTarget } from '@/keyboard/findSurfaceTarget';
 import { t } from '@/text';
-import { useSetting } from '@/sync/domains/state/storage';
+import { storage, useSetting } from '@/sync/domains/state/storage';
+import { refreshWorkflowRunSummaries } from '@/sync/engine/workflows/refreshWorkflowRun';
+import { useActiveServerAccountScopeLifetime, useWorkflowRunRows } from '@/sync/store/hooks';
+import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { useSessionDebugInformationEnabled } from '@/sync/runtime/useSessionDebugInformationEnabled';
 import { useReviewRunsComments } from '@/components/sessions/reviews/findings/useReviewRunComments';
 import { collectStructuredMessageReviewRunTargets, structuredMessageFindUsesSessionMessages } from '../structured/StructuredMessageBlock';
-import { useWorkflowRunForToolUseId, resolveWorkflowRunHeadlineForToolUseId } from '@/components/sessions/workState/useSessionWorkflowActivity';
+import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
+import { useWorkflowRunForToolUseId, useWorkflowRunHeadlineLookup } from '@/components/sessions/workState/useSessionWorkflowActivity';
+import type { WorkflowRunHeadlineLookup } from '@/components/sessions/workState/useSessionWorkflowActivity';
 import type { WorkflowRunDetailState } from '@/components/sessions/workState/sessionWorkflowActivityTypes';
 import type { SessionTranscriptSource } from '../source/types';
-import type { ChatTranscriptListItem } from '../chatListTypes';
+import { useTranscriptWorkflowRunCardsAvailable } from '../source/useTranscriptWorkflowRuns';
+import { readTranscriptToolResultCardKind } from '../references/transcriptToolResultCardModel';
+import { formatWorkflowRunRowTitle } from '@/components/workflows/presentation/workflowRunDisplayName';
+import { resolveTranscriptWorkflowRunReference } from '../references/transcriptWorkflowRunReference';
+import type { ChatTranscriptListItem, TranscriptForkMessageMetadataById } from '../chatListTypes';
 import { collectTranscriptNavigationMessageIdsForItem } from '../viewport/lifecycle/transcriptRowClassification';
-import { useSessionTranscriptAgentAttributionIndex } from '../attribution/SessionTranscriptAgentAttributionContext';
+import { resolveHistoricalTranscriptAgentId, useSessionTranscriptAgentAttributionIndex } from '../attribution/SessionTranscriptAgentAttributionContext';
 import type { TranscriptFindCorpus, TranscriptFindModel } from './useTranscriptFind';
 import { TranscriptFindProvider } from './TranscriptFindContext';
 import { TranscriptFindRuler, type TranscriptFindMessageLayout } from './TranscriptFindRuler';
+import { readLoadedToolOutput, useLoadedToolOutputSnapshot } from '@/components/tools/shell/views/useDetachedToolOutput';
 import type { TranscriptFindTextContext } from './transcriptFindText';
 import { TRANSCRIPT_TOP_GUTTER_PX } from '../_constants';
 
@@ -38,6 +48,7 @@ type Props = Readonly<{
     /** Canonical list items before viewport windowing, including collapsed groups. */
     items: readonly ChatTranscriptListItem[];
     loadedMessages?: readonly Message[];
+    forkMessageMetadataById?: TranscriptForkMessageMetadataById | null;
     readLoadedMessages?: () => readonly Message[];
     publishCorpus(corpus: TranscriptFindCorpus): void;
     /** Where a message's row sits in the list content (the list's own layout; no row is mounted). */
@@ -143,13 +154,51 @@ function TranscriptFindSeed(props: Readonly<{
 
 function WorkflowFindObservation(props: Readonly<{
     source: SessionTranscriptSource; message: Extract<Message, { kind: 'tool-call' }>;
-    metadata: ReturnType<SessionTranscriptSource['useMetadata']>;
+    headlineLookup: WorkflowRunHeadlineLookup;
     publish(messageId: string, detail: WorkflowRunDetailState | null): void;
 }>) {
     const { detail } = useWorkflowRunForToolUseId({ sessionId: props.source.sessionId,
-        serverId: props.source.serverId ?? undefined, metadata: props.metadata, toolUseId: props.message.tool.id });
+        serverId: props.source.serverId ?? undefined, headlineLookup: props.headlineLookup, toolUseId: props.message.tool.id });
     React.useEffect(() => { props.publish(props.message.id, detail); }, [detail, props.message.id, props.publish]);
     return null;
+}
+
+function useWorkflowRunCardFindText(messages: readonly Message[], serverId: string | null, visible: boolean) {
+    const available = useTranscriptWorkflowRunCardsAvailable(serverId);
+    const references = React.useMemo(() => {
+        const byMessageId = new Map<string, string>();
+        if (!available || !visible) return byMessageId;
+        for (const message of messages) {
+            if (message.kind !== 'tool-call') continue;
+            const { name, state, input, result } = message.tool;
+            const reference = resolveTranscriptWorkflowRunReference({ toolName: name, state, input, result });
+            if (reference && readTranscriptToolResultCardKind(message.tool) === 'workflow-run') {
+                byMessageId.set(message.id, reference.runId);
+            }
+        }
+        return byMessageId;
+    }, [available, messages, visible]);
+    const runIdsKey = React.useMemo(() => [...new Set(references.values())].sort().join('\u0000'), [references]);
+    const runIds = React.useMemo(() => runIdsKey ? runIdsKey.split('\u0000') : [], [runIdsKey]);
+    const lifetime = useActiveServerAccountScopeLifetime(runIds.length > 0);
+    const rows = useWorkflowRunRows(runIds, { scope: lifetime?.scope ?? null, retainDemand: true });
+    const titlesByRunId = React.useMemo(() => new Map(rows.flatMap(row => row.summary
+        ? [[row.id, formatWorkflowRunRowTitle(row)] as const] : [])), [rows]);
+    const selection = React.useMemo(() => ({ lifetime, runIds }), [lifetime, runIds]);
+    const [settled, setSettled] = React.useState<typeof selection>();
+    React.useEffect(() => {
+        if (!lifetime || runIds.length === 0) return;
+        let current = true;
+        const { workflowRunsById } = storage.getState();
+        const unknown = runIds.filter(id => !workflowRunsById[workflowRunStoreKey(id, lifetime.scope)]?.summary);
+        const finish = () => { if (current) setSettled(selection); };
+        void refreshWorkflowRunSummaries(unknown.map(runId => ({ runId }))).then(finish, finish);
+        return () => { current = false; };
+    }, [lifetime, runIds, selection]);
+    const titlesByMessageId = React.useMemo(() => new Map([...references].map(([messageId, runId]) =>
+        [messageId, titlesByRunId.get(runId)])), [references, titlesByRunId]);
+    const missing = titlesByRunId.size < runIds.length;
+    return { titlesByMessageId, pending: missing && settled !== selection, unreadable: missing && settled === selection };
 }
 
 function TranscriptFindActive(props: Props & Readonly<{
@@ -195,7 +244,9 @@ function TranscriptFindActive(props: Props & Readonly<{
     }, [byId, ids, props.items, loadedMessages]);
     const workflowMessages = React.useMemo(() => messages.filter((message): message is Extract<Message, {kind:'tool-call'}> =>
         props.source.kind === 'app' && message.kind === 'tool-call'
-        && resolveWorkflowRunHeadlineForToolUseId(metadata, message.tool.id) !== null), [messages, metadata, props.source.kind]);
+        && normalizeToolNameForView(message.tool.name) === 'Workflow'), [messages, props.source.kind]);
+    const workflowRunHeadlineLookup = useWorkflowRunHeadlineLookup(metadata, props.visible && workflowMessages.length > 0);
+    const workflowCards = useWorkflowRunCardFindText(messages, props.serverId, props.visible);
     const reviewRunTargets = React.useMemo(() => collectStructuredMessageReviewRunTargets(messages, {
         canNavigate: props.source.navigate !== null, debugInformationEnabled,
     }), [messages, props.source.navigate, debugInformationEnabled]);
@@ -208,6 +259,8 @@ function TranscriptFindActive(props: Props & Readonly<{
     const reviewComments = React.useMemo(() => new Map(reviewRunIds.map((id, index) => [id, reviewSnapshots[index]])),
         [reviewRunIds, reviewSnapshots]);
     const readReviewComments = React.useCallback((runId: string) => reviewComments.get(runId), [reviewComments]);
+    const outputScope = connection === 'live' && props.visible ? accountScope : null;
+    const loadedOutputSnapshot = useLoadedToolOutputSnapshot(outputScope, props.sessionId, props.visible);
     const displayContexts = React.useMemo(() => {
         const next = new Map<string, TranscriptFindTextContext>();
         for (const message of messages) {
@@ -224,24 +277,27 @@ function TranscriptFindActive(props: Props & Readonly<{
                 ...(usesSessionMessages && props.source.navigate === null ? { readReviewComments } : {}),
                 ...(message.kind === 'tool-call' ? { metadata, accountScope, permissionDisabledReason,
                     toolViewTimelineChromeMode,
-                    historicalAgentId: resolveHistoricalAgentIdAtSeq(attribution, message.seq),
+                    loadedToolOutput: readLoadedToolOutput(outputScope, props.sessionId, message.tool),
+                    historicalAgentId: resolveHistoricalTranscriptAgentId(attribution, message.seq,
+                        props.forkMessageMetadataById?.[message.id]?.originSessionId ?? props.sessionId),
                     messages: message.children,
-                    workflowRun: detail?.state === 'loaded' ? detail.snapshot : null } : {}),
+                    workflowRun: detail?.state === 'loaded' ? detail.snapshot : null,
+                    workflowRunCardTitle: workflowCards.titlesByMessageId.get(message.id) } : {}),
             };
             next.set(message.id, context);
         }
         return next;
     }, [messages, thinkingDisplayMode, debugInformationEnabled, sessionRestart, props.sessionId, props.serverId, props.source.navigate,
         canSendMessages, canOpenFiles, workspacePath, readReviewComments, workflowDetails, metadata, accountScope,
-        permissionDisabledReason, attribution, toolViewTimelineChromeMode]);
+        permissionDisabledReason, attribution, props.forkMessageMetadataById, toolViewTimelineChromeMode, workflowCards.titlesByMessageId, outputScope, loadedOutputSnapshot]);
     const corpus = React.useMemo<TranscriptFindCorpus>(() => ({
         messages, history, displayContexts,
-        hasPendingText: workflowMessages.some((message) => !workflowDetails.get(message.id) || workflowDetails.get(message.id)?.state === 'loading')
+        hasPendingText: workflowCards.pending || workflowMessages.some((message) => !workflowDetails.get(message.id) || workflowDetails.get(message.id)?.state === 'loading')
             || reviewRunIds.some((id) => !reviewComments.get(id) || ['idle', 'loading'].includes(reviewComments.get(id)!.status)
                 || reviewComments.get(id)?.cursor != null),
-        hasUnreadableText: workflowMessages.some((message) => workflowDetails.get(message.id)?.state === 'missing')
+        hasUnreadableText: workflowCards.unreadable || workflowMessages.some((message) => workflowDetails.get(message.id)?.state === 'missing')
             || reviewRunIds.some((id) => reviewComments.get(id)?.status === 'failed' || reviewComments.get(id)?.loadMoreFailed === true),
-    }), [messages, history, displayContexts, workflowDetails, workflowMessages, reviewRunIds, reviewComments]);
+    }), [messages, history, displayContexts, workflowDetails, workflowMessages, workflowCards.pending, workflowCards.unreadable, reviewRunIds, reviewComments]);
     const visible = props.visible;
     React.useLayoutEffect(() => {
         if (!visible) return;
@@ -258,6 +314,22 @@ function TranscriptFindActive(props: Props & Readonly<{
     }, [onClearance]);
     React.useEffect(() => { if (phone) onClearance(0); }, [onClearance, phone]);
     React.useEffect(() => () => onClearance(0), [onClearance]);
+    // One quiet note under the bar (Find lab ST): what is being searched, why the count is not
+    // everything, and its one way forward; Stop takes the action's place while pages load.
+    const note: FindBarProps['note'] = snapshot.status.kind === 'searching' ? { icon: 'history', text: t(newer ? 'transcriptFind.searchingNewer' : 'find.note.searchingOlder') }
+        : coverage === 'partialErrors' ? { icon: 'info', text: t('transcriptFind.partialErrors'),
+            ...(pageDirection && connection !== 'offline' ? {
+                action: { label: t('common.retry'), onPress: props.model.searchHistory, testID: 'transcript-find-retry' },
+            } : {}) }
+        : connection === 'offline' ? { icon: 'offline', text: t(newer ? 'find.offline' : 'find.note.offlineOlder') }
+        : props.olderLoadFailed && props.onRetryOlderLoad ? { icon: 'info', text: t('session.transcript.olderLoadFailedTitle'),
+            action: { label: t('common.retry'), onPress: props.onRetryOlderLoad, testID: 'transcript-find-older-load-retry' } }
+        : pageDirection && snapshot.status.kind === 'results' ? {
+            icon: 'history',
+            text: t(newer ? 'transcriptFind.newerRemaining' : 'transcriptFind.olderRemaining'),
+            action: { label: t(newer ? 'transcriptFind.searchNewer' : 'transcriptFind.searchOlder'),
+                onPress: props.model.searchHistory, testID: `transcript-find-search-${pageDirection}` },
+        } : undefined;
     const bar = <FindBarPlacement visible={visible} onLayout={phone ? undefined : measureClearance}>{(presentation) =>
         <FindBar query={snapshot.query} options={snapshot.options} status={snapshot.status}
             capabilities={props.controller.capabilities} surfaceLabel={t('find.surface.chat')}
@@ -266,26 +338,11 @@ function TranscriptFindActive(props: Props & Readonly<{
             onQueryChange={props.controller.setQuery} onOptionsChange={props.controller.setOptions}
             onStep={props.controller.step} onStop={props.controller.stop} onClose={props.controller.close}
             testID="transcript-find"
-            // One quiet note under the bar (Find lab ST): what is being searched, why the count is not
-            // everything, and its one way forward; Stop takes the action's place while pages load.
-            note={snapshot.status.kind === 'searching' ? { icon: 'history', text: t(newer ? 'transcriptFind.searchingNewer' : 'find.note.searchingOlder') }
-                : coverage === 'partialErrors' ? { icon: 'info', text: t('transcriptFind.partialErrors'),
-                    ...(pageDirection && connection !== 'offline' ? {
-                        action: { label: t('common.retry'), onPress: props.model.searchHistory, testID: 'transcript-find-retry' },
-                    } : {}) }
-                : connection === 'offline' ? { icon: 'offline', text: t(newer ? 'find.offline' : 'find.note.offlineOlder') }
-                : props.olderLoadFailed && props.onRetryOlderLoad ? { icon: 'info', text: t('session.transcript.olderLoadFailedTitle'),
-                    action: { label: t('common.retry'), onPress: props.onRetryOlderLoad, testID: 'transcript-find-older-load-retry' } }
-                : pageDirection && snapshot.status.kind === 'results' ? {
-                    icon: 'history',
-                    text: t(newer ? 'transcriptFind.newerRemaining' : 'transcriptFind.olderRemaining'),
-                    action: { label: t(newer ? 'transcriptFind.searchNewer' : 'transcriptFind.searchOlder'),
-                        onPress: props.model.searchHistory, testID: `transcript-find-search-${pageDirection}` },
-                } : undefined} />
+            note={snapshot.seedUnavailable ? { ...note, icon: 'info', text: t('transcriptFind.seedUnavailable') } : note} />
     }</FindBarPlacement>;
     return <>
         {visible ? workflowMessages.map((message) => <WorkflowFindObservation key={message.id} message={message}
-            source={props.source} metadata={metadata} publish={publishWorkflow} />) : null}
+            source={props.source} headlineLookup={workflowRunHeadlineLookup} publish={publishWorkflow} />) : null}
         {/* The phone bar sits on the keyboard and has no ruler (lab F1p); wide surfaces mark the scroll edge. */}
         {phone || !visible ? null : <TranscriptFindRuler model={props.model} measureMessage={props.measureMessage}
             contentHeight={props.contentHeight}

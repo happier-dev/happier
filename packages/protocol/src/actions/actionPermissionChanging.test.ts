@@ -53,6 +53,7 @@ describe('declaration-owned permission-changing disclosure', () => {
     ['home.policy.set', { expectedRevision: 1, sessionDefaults: null }],
     ['home.policy.set', { expectedRevision: 1, sessionDefaults: { modelByAgentTargetKey: {} } }],
     ['teams.policy.set', { v: 1, teamId: 'team', managedDefaults: null }],
+    ['teams.policy.set', { v: 1, teamId: 'team', managedTeamDefaults: {} }],
     ['teams.policy.set', { v: 1, teamId: 'team', managedDefaults: { team: { modelByAgentTargetKey: {} }, groups: { group: {} } } }],
     ['teams.policy.set', { v: 1, teamId: 'team', managedGroupDefaults: { teamGroupId: 'group', defaults: null } }],
     ['teams.policy.set', { v: 1, teamId: 'team', managedGroupDefaults: { teamGroupId: 'group', defaults: { modelByAgentTargetKey: {} } } }],

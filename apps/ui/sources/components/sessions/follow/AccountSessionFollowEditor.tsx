@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { PersonalFollowOnceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import type { FollowPolicyEditorEditV1 } from '@happier-dev/protocol/sessions/follow/followPolicyEditorV1';
+import type { FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 
 import { HappierDivider, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { View } from 'react-native';
@@ -18,6 +19,7 @@ import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { t } from '@/text';
 
 import { FollowPolicyEditorBinding, FollowPolicySection } from './FollowPolicyEditorBinding';
@@ -35,6 +37,7 @@ export type AccountSessionFollowEditorParts = Readonly<{
 
 export type AccountSessionFollowEditorProps = Readonly<{
     state: AccountSessionFollowEditorSnapshot;
+    matchedPolicies?: readonly FollowPolicyV1[];
     /** One policy edit, applied by the controller's existing writer. */
     onEditPolicy(edit: FollowPolicyEditorEditV1): void;
     voiceReadiness: AccountVoiceFollowReadiness;
@@ -80,7 +83,8 @@ export function AccountSessionFollowEditor(props: AccountSessionFollowEditorProp
     const { state } = props;
     const isSessionOwner = state.projection?.isSessionOwner === true;
     // The same canonical projection the controller hook exposes, read from this editor's snapshot.
-    const editorState = React.useMemo(() => projectAccountSessionFollowPolicyEditor(state), [state]);
+    const editorState = React.useMemo(() => projectAccountSessionFollowPolicyEditor(state, undefined, props.matchedPolicies),
+        [state, props.matchedPolicies]);
     const policyModel = editorState.model;
     const deliveryEnabled = editorState.deliveryEnabled;
     // Voice is read from the canonical editor projection and written as a policy edit.
@@ -105,15 +109,17 @@ export function AccountSessionFollowEditor(props: AccountSessionFollowEditorProp
                     : voiceReadiness === 'pending'
                         ? t('session.follow.voice.initialSnapshotPending')
                         : null;
-    const error = state.error === 'session_not_found'
-        ? t('session.follow.accessLost')
-        : state.error === 'credential_scope_denied'
-            ? t('errors.permissionDenied')
-            : state.error === 'session_archived'
-                ? t('session.follow.archived')
-                : state.error === 'feature_unavailable' || state.error === 'account_inactive'
-                    ? t('common.unavailable')
-                    : t('errors.unknownError');
+    const error = state.error === SERVER_UNREACHABLE_ERROR_CODE
+        ? t('sidebarFooter.homeStartupUnreachableTitle')
+        : state.error === 'session_not_found'
+            ? t('session.follow.accessLost')
+            : state.error === 'credential_scope_denied'
+                ? t('errors.permissionDenied')
+                : state.error === 'session_archived'
+                    ? t('session.follow.archived')
+                    : state.error === 'feature_unavailable' || state.error === 'account_inactive'
+                        ? t('common.unavailable')
+                        : t('errors.unknownError');
 
     const onceRow = props.notifyOnce && state.projection && !props.archived
         ? <NotifyOnceRow once={state.projection.follow?.once ?? null} disabled={disabled} {...props.notifyOnce} />
@@ -137,7 +143,7 @@ export function AccountSessionFollowEditor(props: AccountSessionFollowEditorProp
                 accessibilityLiveRegion="polite"
                 showChevron={false}
             />
-            {state.online ? <Item testID="session-follow-retry" title={t('common.retry')} onPress={props.onRetry} showChevron={false} /> : null}
+            {state.online && state.error !== 'session_not_found' ? <Item testID="session-follow-retry" title={t('common.retry')} onPress={props.onRetry} showChevron={false} /> : null}
         </ItemGroup> : null}
         {props.archived && !pending ? <ItemGroup surface="none">
             <Item testID="session-follow-archived" title={t('session.follow.archived')} mode="info" titleLines={0} showChevron={false} />
@@ -215,7 +221,7 @@ export function AccountSessionFollowEditor(props: AccountSessionFollowEditorProp
     // Leaving is a choice about the whole follow, so it stands at the footer's start as quiet danger text, apart
     // from the Done that closes the panel. An owner stays tracked, so what it can do is turn delivery off.
     const footer = pending ? null : <SectionButtonRow
-        trailing={!deliveryEnabled ? <RoundButton
+        trailing={!deliveryEnabled && !editorState.hasDraft ? <RoundButton
             testID="session-follow-follow"
             title={t('session.follow.follow')}
             disabled={!state.online || state.saving || !state.projection || !canManage || props.archived}

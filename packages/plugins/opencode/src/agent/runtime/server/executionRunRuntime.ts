@@ -1,6 +1,7 @@
 import type {
   AgentExecutionRunConversationEventV1,
   AgentExecutionRunConversationRuntimeV1,
+  AgentModelImageInput,
   AgentSessionInputFilesService,
   AgentSessionSendRequest,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -12,7 +13,7 @@ import {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import type { OpenCodeRuntimeTurnOperations } from './operations.js';
-import { createOpenCodeRuntimeDiagnostic as diagnostic, mapOpenCodeRuntimeEvent } from './openCodeRuntimeEvents.js';
+import { createOpenCodeRuntimeDiagnostic as diagnostic, mapOpenCodeRuntimeEvent, projectOpenCodeRuntimeIssueDiagnostic } from './openCodeRuntimeEvents.js';
 import type { OpenCodeRuntimeEvent } from './runtimeEvents.js';
 import { buildOpenCodePromptParts, OpenCodePromptProjectionError } from './promptParts.js';
 import { OpenCodePromptIdentityUnresolvedError } from './promptSubmissionError.js';
@@ -23,6 +24,7 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
   operations: OpenCodeRuntimeTurnOperations;
   executionRunId: string;
   inputFiles?: AgentSessionInputFilesService;
+  modelImageInput?: AgentModelImageInput;
   disposeOperations(): Promise<void>;
 }>): AgentExecutionRunConversationRuntimeV1 {
   const listeners = new Set<(event: AgentExecutionRunConversationEventV1) => void>();
@@ -69,8 +71,9 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
       if (event.issue.code === 'opencode_prompt_rejected') return;
       // The Run host retires the active input on its first terminal fact.
       if (event.unresolvedInputIds) {
+        const issue = diagnostic('opencode_input_custody_unknown', event.issue.sanitizedPreview, event.issue);
         publish({ kind: 'input-custody-unknown', inputIds: event.unresolvedInputIds, emittedAtMs: event.emittedAtMs,
-          issue: diagnostic('opencode_input_custody_unknown', event.issue.sanitizedPreview, event.issue) });
+          issue: { ...issue, details: { ...projectOpenCodeRuntimeIssueDiagnostic(event.issue).details, ...issue.details } } });
       }
     }
     const mapped = mapOpenCodeRuntimeEvent(event);
@@ -107,6 +110,7 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
         const promptProjection = buildOpenCodePromptParts({
           text: request.input.text,
           structuredInput: request.input.structuredInput,
+          modelImageInput: params.modelImageInput,
           ...(params.inputFiles ? { inputFiles: params.inputFiles } : {}),
           ...(options?.signal ? { signal: options.signal } : {}),
         });
@@ -168,7 +172,7 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
     async cancel(request) {
       if (!activeTurnId || activeTurnId !== request.turnId) return { status: 'notRunning' };
       try {
-        await params.operations.cancelTurn();
+        await params.operations.cancelTurn(request.reason);
         return { status: 'requested', turnId: request.turnId };
       } catch (error) {
         return {
@@ -184,6 +188,9 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
     watch(listener) {
       if (!disposed) {
         if (providerIdentity) listener(providerIdentity);
+        for (const result of params.operations.readRecoveredBackgroundShellResults?.() ?? []) {
+          listener({ ...result, emittedAtMs: Date.now() });
+        }
         listeners.add(listener);
       }
       return { dispose: () => { listeners.delete(listener); } };

@@ -5,6 +5,7 @@ import {
     PluginWebhookEndpointCredentialConfigureInputV1Schema,
     PluginWebhookEndpointConvergeTargetInputV1Schema,
     PluginWebhookEndpointEnsureInputV1Schema,
+    PluginWebhookEndpointRetargetInputV1Schema,
     type PluginWebhookEndpointEnsureInputV1,
 } from "@happier-dev/protocol";
 import { db } from "@/storage/db";
@@ -28,6 +29,7 @@ import { createPluginWebhookEndpointActionsV1 } from "./endpointActions";
 import { createInitialPluginWebhookCredentialV1 } from "./credentialStore";
 import { ingestPluginWebhookV1, preparePluginWebhookSignatureVerifierV1 } from "./ingest";
 import { createHmac } from "node:crypto";
+import { readPluginWebhookAccountStatusV1 } from "./statusStore";
 import { readProviderInstallationBindingIdV1 } from "./routingKind";
 import { authorizeSharedInstallationV1, issueSharedInstallationAuthorizationV1 } from "./sharedInstallationAuthorization";
 
@@ -384,6 +386,63 @@ describe("plugin webhook endpoint lifecycle store", () => {
             credentialVersionId: configured.credentialVersionId,
             providerDeliveryId: expect.any(String),
         });
+    });
+
+    it("configures and rotates a Sentry webhook with the integration client secret", async () => {
+        await seedAccount();
+        const endpoint = await ensurePluginWebhookEndpointV1({
+            accountId: ACCOUNT_ID, input: ensureInput(), target: TARGET,
+            contribution: { ...CONTRIBUTION, verifierKind: "sentry_hmac_sha256_v1" },
+            publicBaseUrl: "https://happier.example",
+        });
+        expect(endpoint).not.toHaveProperty("oneTimeGeneratedSecret");
+        const credentials = { webhookEndpointId: endpoint.webhookEndpointId, expectedRevision: endpoint.revision };
+        const secret = "ff00b52a25a34087a053c20de4ca04fd";
+        await expect(configurePluginWebhookEndpointCredentialV1({ accountId: ACCOUNT_ID, input: credentials }))
+            .rejects.toMatchObject({ code: "endpoint_unavailable" });
+        const configured = await configurePluginWebhookEndpointCredentialV1({
+            accountId: ACCOUNT_ID, input: { ...credentials, providerSigningSecret: secret },
+        });
+        expect(configured.kind).toBe("configured");
+        expect(configured).not.toHaveProperty("oneTimeGeneratedSecret");
+        const status = await readPluginWebhookAccountStatusV1({
+            accountId: ACCOUNT_ID, projection: "safe", input: { pageSize: 10, deadLetterPageSize: 10 },
+        });
+        expect(status.endpoints).toContainEqual(expect.objectContaining({
+            webhookEndpointId: endpoint.webhookEndpointId, providerSigningSecretRequired: true,
+        }));
+        expect(JSON.stringify(status)).not.toContain(secret);
+        const rawBody = Buffer.from('{"action":"created","data":{"issue":{"id":"123"}}}');
+        const verify = async (signingSecret: string) => {
+            const prepared = await preparePluginWebhookSignatureVerifierV1({
+                opaqueRouteId: new URL(endpoint.publicUrl).pathname.split("/").at(-1)!,
+                headers: {
+                    "sentry-hook-signature": createHmac("sha256", signingSecret).update(rawBody).digest("hex"),
+                    "sentry-hook-resource": "issue",
+                    "request-id": "sentry-fixture-request",
+                },
+            });
+            if (prepared.kind !== "ready") throw new Error("Missing Sentry verifier");
+            prepared.verifier.update(rawBody);
+            return await prepared.verifier.verify(rawBody);
+        };
+        await expect(verify(secret)).resolves.toMatchObject({ credentialVersionId: configured.credentialVersionId });
+        await expect(verify("wrong-client-secret")).resolves.toBeNull();
+
+        const replacement = "46e31cc960d04c91af6cb8669bfb25ab";
+        const rotated = await rotatePluginWebhookEndpointCredentialV1({
+            accountId: ACCOUNT_ID,
+            input: { ...credentials, expectedRevision: configured.revision, providerSigningSecret: replacement },
+        });
+        expect(rotated).not.toHaveProperty("oneTimeGeneratedSecret");
+        await expect(verify(replacement)).resolves.toMatchObject({ credentialVersionId: rotated.credentialVersionId });
+        await expect(verify(secret)).resolves.toMatchObject({ credentialVersionId: configured.credentialVersionId });
+        await finishPluginWebhookEndpointCredentialRotationV1({
+            accountId: ACCOUNT_ID,
+            input: { ...credentials, expectedRevision: rotated.revision,
+                expectedPreviousCredentialVersionId: rotated.previousCredentialVersionId },
+        });
+        await expect(verify(secret)).resolves.toBeNull();
     });
 
     it("releases a GitHub installation on a verified uninstall and permits a fresh binding", async () => {
@@ -783,6 +842,22 @@ describe("plugin webhook endpoint lifecycle store", () => {
             archiveDigestSha256: releaseFacts.archiveDigestSha256,
             uiArtifacts: [], enabled: true, trustState: "trusted", observedAt: new Date(),
         } });
+        const moveEndpoint = await actions.ensure({
+            accountId: ACCOUNT_ID,
+            input: ensureInput({ sourceInstanceId: "source-retarget", idempotencyKey: "ensure-retarget-endpoint-0001" }),
+        });
+        const move = PluginWebhookEndpointRetargetInputV1Schema.parse({
+            webhookEndpointId: moveEndpoint.webhookEndpointId,
+            expectedRevision: moveEndpoint.revision,
+            targetMaterialization: nextTarget,
+            idempotencyKey: "retarget-endpoint-facade-0001",
+        });
+        await expect(actions.retarget({
+            accountId: ACCOUNT_ID,
+            input: { ...move, targetMaterialization: { ...nextTarget, machineId: "machine-foreign", materializationId: "materialization-foreign" } },
+        })).rejects.toMatchObject({ code: "endpoint_unavailable" });
+        await expect(actions.read({ accountId: ACCOUNT_ID, input: { webhookEndpointId: move.webhookEndpointId } }))
+            .resolves.toMatchObject({ revision: move.expectedRevision, targetMaterialization: TARGET.materialization });
         for (const desiredTargetRouting of [
             { serverIdentityId: "srv_otherHome", machineId: nextTarget.machineId },
             { serverIdentityId: "srv_endpointStoreCurrent1", machineId: "missing-machine" },

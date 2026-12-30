@@ -325,7 +325,11 @@ describe('present-user UI approval origin at the Action host', () => {
             } });
         // R19-D6: what goes is the card's lead sentence, above the reviewed facts and their Technical details.
         expect(shownReviews[0]?.chrome).toMatchObject({ subtitle:
-            [t('settingsAccount.deleteAccountConsequence'), t('homeGovernance.erasureTeamOwnershipConsequence')].join('\n\n') });
+            [
+                t('settingsAccount.deleteAccountConsequence'),
+                t('homeGovernance.erasureTeamOwnershipConsequence'),
+                t('homeGovernance.erasureSharedDetailsUnavailable'),
+            ].join('\n\n') });
         expect(harness.requestsFor(ACCOUNT_ERASURE_HTTP_PATH_V1)).toEqual([]);
         expect(harness.artifacts(serverId).list()).toEqual([]);
     });
@@ -400,7 +404,8 @@ describe('present-user UI approval origin at the Action host', () => {
             const reader = await captureLazyActionAccountContext(serverId);
             try {
                 const row = await reader.fetchArtifact(artifactId, { fresh: true, prepareRecipientKeys: false });
-                return ApprovalRequestSchema.parse(JSON.parse(row?.body ?? 'null'));
+                if (typeof row?.body !== 'string') throw new Error('Expected a plain approval artifact');
+                return ApprovalRequestSchema.parse(JSON.parse(row.body));
             } finally { reader.dispose(); }
         };
         try {

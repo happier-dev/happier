@@ -12,6 +12,9 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { resolveAccountProviderBearer } from '@/providers/connection/resolveAccountProviderBearer';
 import { useProviderSettings } from '@/providers/hooks/useProviderSettings';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -43,6 +46,44 @@ afterEach(async () => {
     resetRuntimeFetch();
 });
 describe('Provider catalog captured Account HTTP', () => {
+    it('publishes the shared Provider row when Voice cancels during its read', async () => {
+        const started = createDeferred<void>();
+        const release = createDeferred<void>();
+        const caller = new AbortController();
+        let gets = 0;
+        const accountId = 'voice-provider-row-account';
+        const fixture = await createPlainArtifactHomeFixture('https://voice-provider-row.example.test', {
+            accountId,
+            handleRequest: async (path, init) => {
+                if (path !== PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) return null;
+                gets++;
+                const pending = createDeferred<void>(init?.signal);
+                void release.promise.then(() => pending.resolve());
+                started.resolve();
+                await pending.promise;
+                return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } });
+            },
+        });
+        const scope = { serverId: fixture.home.id, accountId };
+        const voice = resolveAccountProviderBearer({ scope, connectionId: 'pc_voice', protocol: 'openai', signal: caller.signal });
+        void voice.catch(() => undefined);
+        let providers: Promise<void> | undefined;
+        try {
+            expect(await Promise.race([started.promise.then(() => 'reading'), voice])).toBe('reading');
+            providers = refreshProviderCatalog(scope);
+            await act(async () => {});
+            caller.abort();
+            release.resolve();
+            await Promise.allSettled([voice, providers]);
+            expect(getProviderCatalogSnapshot(scope)?.catalog).toMatchObject({ status: 'ready', revision: 1 });
+            expect(gets).toBe(1);
+        } finally {
+            release.resolve();
+            await Promise.allSettled([voice, providers]);
+            await fixture.dispose();
+        }
+    });
+
     it('consumes an explicit connection import through the same captured row HTTP owner without writing a Settings mirror', async () => {
         const accountId = 'account-provider-explicit-import';
         const candidate = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
@@ -291,6 +332,20 @@ describe('Provider catalog captured Account HTTP', () => {
         expect(getProviderCatalogSnapshot(scope)).toMatchObject({ status: 'ready', revision: 1 });
         expect(getStorage().getState().settingsVersion).toBe(7);
         expect(settingsWrites).toBe(0);
+        const writeAccount = await captureLazyActionAccountContext(home.id);
+        const previousEndpointStatus = getStorage().getState().endpointStatus;
+        try {
+            await expect(writeProviderCatalogInContext({ ...writeAccount, request: (path, init, options) => {
+                if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 && init?.method === 'POST') {
+                    getStorage().setState({ endpointStatus: 'offline' });
+                }
+                return writeAccount.request(path, init, options);
+            } }, { catalog, expectedRevision: 1 })).rejects.toMatchObject({ code: 'endpoint_offline', message: 'server_unreachable' });
+            expect(rowWrites).toBe(1);
+        } finally {
+            getStorage().setState({ endpointStatus: previousEndpointStatus });
+            writeAccount.dispose();
+        }
         unknownOutcome = true;
         await expect(writeProviderCatalog(scope, { catalog, expectedRevision: 1 })).rejects.toMatchObject({ code: 'outcome_unknown' });
         expect(rowWrites).toBe(2);

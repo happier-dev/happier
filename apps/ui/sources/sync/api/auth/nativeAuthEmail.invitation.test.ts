@@ -16,11 +16,6 @@ afterEach(() => {
     clearNativeEmailVerificationContinuation({
         homeServerIdentityId: 'home-a',
         normalizedEmail: 'person@example.test',
-        admission,
-    });
-    clearNativeEmailVerificationContinuation({
-        homeServerIdentityId: 'home-a',
-        normalizedEmail: 'person@example.test',
     });
 });
 
@@ -46,11 +41,10 @@ it('sends the exact invitation admission through the neutral native verification
     );
 });
 
-it('releases the exact process-local invitation continuation only to its matching Home mailbox landing', () => {
+it('uses the remembered address for its matching Home and mailbox', () => {
     rememberNativeEmailVerificationContinuation({
         homeServerIdentityId: 'home-a',
         normalizedEmail: 'person@example.test',
-        admission,
     });
 
     expect(readNativeEmailVerificationContinuation({
@@ -67,24 +61,20 @@ it('releases the exact process-local invitation continuation only to its matchin
     })).toEqual({
         homeServerIdentityId: 'home-a',
         normalizedEmail: 'person@example.test',
-        admission,
     });
 });
 
-
-it('retains a self-service verified mailbox with no invitation bearer', () => {
+it('remembers where to continue after verifying a mailbox', () => {
     rememberNativeEmailVerificationContinuation({
         homeServerIdentityId: 'home-a',
         normalizedEmail: 'person@example.test',
+        returnTo: '/settings/account',
     });
 
     expect(readNativeEmailVerificationContinuation({
         homeServerIdentityId: 'home-a',
         maskedDestination: 'p•••••@example.test',
-    })).toEqual({
-        homeServerIdentityId: 'home-a',
-        normalizedEmail: 'person@example.test',
-    });
+    })?.returnTo).toBe('/settings/account');
 });
 
 it.each([404, 405, 501])('reports an unsupported native-auth operation as update-required without retrying (%s)', async (status) => {

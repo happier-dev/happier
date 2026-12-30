@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { glassContentFill } from '@/components/ui/glass/glassSurfacePaint';
 import type { ToolViewProps } from '../core/_registry';
 import { ToolSectionView } from '../../shell/presentation/ToolSectionView';
+import { readAcpToolResultText, readResultTextFields } from '../../shell/presentation/toolResultDisplayText';
 import { CodeView } from '@/components/ui/media/CodeView';
 import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
 import { Text } from '@/components/ui/text/Text';
@@ -37,26 +38,25 @@ function truncate(text: string, maxChars: number): string {
 }
 
 function getResultText(result: unknown): string | null {
-    const parsed = maybeParseJson(result);
-    const obj = asRecord(parsed);
-    if (!obj) return typeof parsed === 'string' ? parsed : null;
+    const obj = asRecord(result);
+    if (!obj) return typeof result === 'string' ? result : null;
+    const text = readResultTextFields(obj);
+    if (text) return text;
     const content = typeof obj.content === 'string' ? obj.content : Array.isArray(obj.content)
         ? obj.content.map((block) => asRecord(block)?.text).filter((text): text is string => typeof text === 'string').join('\n')
         : null;
-    const candidates = [obj.text, obj.message, obj.result, obj.output, content, obj.stdout];
-    for (const c of candidates) {
-        if (typeof c === 'string' && c.trim()) return c;
-    }
-    return null;
+    return [content, obj.stdout].find((value): value is string => typeof value === 'string' && Boolean(value.trim())) ?? null;
 }
 
 function getMCPDisplay(tool: ToolViewProps['tool']) {
+    const result = tool.result;
+    const plainOutput = typeof result === 'string' ? result : readAcpToolResultText(result);
     return {
         title: formatMCPTitle(tool.name, undefined, tool.input),
         subtitle: formatMCPToolSubtitle(tool.name, tool.input),
         input: JSON.stringify(maybeParseJson(tool.input), null, 2) ?? '',
-        output: JSON.stringify(maybeParseJson(tool.result), null, 2) ?? '',
-        resultText: getResultText(tool.result),
+        output: plainOutput ?? JSON.stringify(result, null, 2) ?? '',
+        resultText: plainOutput === null ? getResultText(result) : null,
     };
 }
 
@@ -95,7 +95,7 @@ function ActionFailureDetail({ failure }: Readonly<{ failure: ToolActionFailureP
 
 function renderMCPToolSummary(tool: ToolViewProps['tool']) {
     const failure = resolveToolActionFailure(tool);
-    const resultText = tool.state === 'completed' ? getResultText(tool.result) : null;
+    const resultText = tool.state === 'completed' ? readAcpToolResultText(tool.result) ?? getResultText(tool.result) : null;
     const outcome = failure ? <ActionFailureDetail failure={failure} />
         : resultText ? <CodeView code={truncate(resultText, 800)} /> : null;
     return outcome ? (
@@ -115,7 +115,7 @@ export const MCPToolView = React.memo<ToolViewProps>(({ tool, detailLevel, messa
     if (showSummary) {
         // An acknowledged section move reads as what happened, with its Undo on the header (lab `clsections:agent`).
         const sectionMove = readSessionSectionMoveFact(tool);
-        if (sectionMove) return <SessionSectionMoveResult fact={sectionMove} serverId={serverId} />;
+        if (sectionMove) return <SessionSectionMoveResult fact={sectionMove} transcriptSessionId={sessionId ?? null} serverId={serverId} />;
         if (theme) return theme.visible ? <ThemeActionResult presentation={theme} fallback={summary} /> : null;
         const projectCommandCall = readTranscriptProjectCommandCall(tool);
         const machineResourcesCall = projectCommandCall ? null : readTranscriptMachineResourcesCall(tool);

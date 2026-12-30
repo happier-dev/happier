@@ -1,3 +1,15 @@
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+import type { ManagedServiceNativeLogResultV1 } from '@happier-dev/protocol';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions';
+import { parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readAuthorizationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { setScopedActionApprovalPreference } from '@happier-dev/protocol/actions/actionSettings';
+import { MACHINE_SERVICE_LOGS_READ_ACTION_ID } from '@happier-dev/protocol/local/services/actionIdsV1';
+import { createMachineServicesRuntime } from '@/daemon/local/services/launch/machineServices';
+import { createDeploymentSourceMaterializationPort } from '@/deployments/targets/ownServer/exactCommitRelease';
+import { createScmBackendRegistry } from '@/scm/registry';
 import { installationXWingFixture, installationXWingPublicKeyFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { definePlugin } from '@happier-dev/plugin-sdk';
@@ -30,7 +42,7 @@ import {
 } from '@happier-dev/protocol';
 import { DeploymentOwnServerContentV1Schema, OwnServerDeploymentInputBasisV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
-import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema,
+import { ExternalActionDaemonDispatchRequestSchema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema,
     type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
@@ -56,6 +68,7 @@ import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentAction
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { io } from 'socket.io-client';
 import { callSocketRpc } from '@happier-dev/sync-client';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
 import { DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -67,7 +80,8 @@ import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev
 import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { createEnrolledE2eeFixtureAccount } from '../../../server/sources/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount, sealResourceRecipientEnvelopeFixture } from '../../../server/sources/testkit/accountEncryption';
+import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { createS0DeploymentDaemonIngress, installationBoundary, readS0ControllerCredentials, readS0Installation } from './deploymentDaemonIngress.composed.testkit';
 import { openOwnServerDeploymentStageLog } from './targets/ownServer/stageLog';
 import { resolveOwnServerDeploymentIdentityForHost } from './targets/ownServer/paths';
@@ -82,6 +96,15 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+import { installVitestRnShim } from '../../../ui/sources/dev/vitestRnShim';
+
+installVitestRnShim();
+vi.mock('expo-updates', async () => (await import('../../../ui/sources/dev/testkit/mocks/expoUpdates')).createExpoUpdatesMock());
+vi.mock('react-native-unistyles', async () => (await import('../../../ui/sources/dev/testkit/runtime/unistylesRuntime')).createUnistylesRuntime());
+vi.mock('@shopify/react-native-skia', async () => (await import('../../../ui/sources/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaMock());
+vi.mock('expo-file-system', async () => (await import('../../../ui/sources/dev/testkit/mocks/expoFileSystem')).createExpoFileSystemFileMock().module);
+vi.mock('react-native-typography', async () => (await import('../../../ui/sources/dev/testkit/mocks/reactNativeTypography')).createReactNativeTypographyMock());
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -1375,7 +1398,7 @@ describe('R14: Session-originated cross-Machine deployments.logs.read build log 
 });
 
 describe('Team deployment build log custody', () => {
-    it('serves a chosen deployer the running and failed step logs of their own encrypted deploy', async () => withConfiguredDaemonTestHome({
+    it('ends a running build log follow when access through the current Link is withdrawn', async () => withConfiguredDaemonTestHome({
         prefix: 'happier-chosen-deployer-logs-',
         env: { HAPPIER_ACTIVE_SERVER_ID: serverId },
     }, async () => {
@@ -1398,15 +1421,19 @@ describe('Team deployment build log custody', () => {
                 installationBoundary.getStore() ?? readS0Installation(home));
             vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             const chosen = await createEnrolledE2eeFixtureAccount();
+            const other = await createEnrolledE2eeFixtureAccount();
             const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
             const team = await db.team.create({ data: { name: 'Team with a chosen deployer' } });
             const teamOwner = { kind: 'team' as const, teamId: team.id };
             await db.teamMembership.createMany({ data: [
                 { teamId: team.id, accountId: home.accountId, role: 'owner' },
                 { teamId: team.id, accountId: chosen.id, role: 'member' },
+                { teamId: team.id, accountId: other.id, role: 'member' },
             ] });
+            const projectAudience = [chosen.id, other.id].map(accountId =>
+                ({ principal: { kind: 'account' as const, accountId }, level: 'view' as const }));
             const source = await inTx(tx => createProjectSourceInTx(tx, home.accountId, {
-                serverId, requestKey: randomUUID(), name: 'Team App', owner: teamOwner, audience: [],
+                serverId, requestKey: randomUUID(), name: 'Team App', owner: teamOwner, audience: projectAudience,
             }));
             if (!source.ok) throw new Error(source.error);
             const artifacts = createCredentialedAccountArtifactStore(installed);
@@ -1434,15 +1461,40 @@ describe('Team deployment build log custody', () => {
                 ...await publishContent('deployment-target-link.v1'),
                 machines: { create: { machineId: home.machineId, installationId: home.installationId, position: 0, state: 'active' } },
             } });
-            await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
-            await db.machine.update({ where: { id: home.machineId }, data: { accessClass: 'restricted' } });
-            await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: link.contentArtifactId!,
+            const currentLink = await db.deploymentTargetLink.create({ data: {
+                environmentId: environment.id, createdByAccountId: home.accountId, role: 'runtime',
+                sourceKind: 'host', hostTargetId: 'own-server', targetKind: 'ownServer', state: 'deployed',
+                predecessorTargetLinkId: link.id,
+                ...await publishContent('deployment-target-link.v1'),
+            } });
+            await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: currentLink.id } });
+            const restrictedMachine = await db.machine.update({
+                where: { id: home.machineId }, data: { accessClass: 'restricted' },
+            });
+            if (!home.machineEncryptionKey || !restrictedMachine.dataEncryptionKey) throw new Error('Expected the Machine key');
+            const recipientKey = await sealResourceRecipientEnvelopeFixture(other.id, 'machine', home.machineEncryptionKey);
+            await db.machineGrant.create({ data: { machineId: home.machineId, accountId: other.id,
+                principalKind: 'account', accessLevel: 'view', createdByAccountId: home.accountId } });
+            await db.machineKeyEnvelope.create({ data: { machineId: home.machineId, recipientAccountId: other.id,
+                encryptedDataKey: privacyKit.decodeBase64(recipientKey.encryptedDataKey),
+                machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(restrictedMachine.dataEncryptionKey),
+                recipientContentPublicKeyFingerprint: recipientKey.recipientContentPublicKeyFingerprint,
+            } });
+            await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: currentLink.contentArtifactId!,
                 accountId: chosen.id, accessLevel: 'view', createdByAccountId: home.accountId } });
+            const unrelated = await publishContent('deployment-environment.v1');
+            await db.artifactGrant.createMany({ data: [
+                { principalKind: 'account', artifactId: link.contentArtifactId!, accountId: other.id,
+                    accessLevel: 'view', createdByAccountId: home.accountId },
+                { principalKind: 'account', artifactId: unrelated.contentArtifactId, accountId: chosen.id,
+                    accessLevel: 'view', createdByAccountId: home.accountId },
+            ] });
             const readOnlyCredentials = async (accountId: string) => ({
                 token: await auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' }),
                 encryption: null,
             });
             const chosenCredentials = await readOnlyCredentials(chosen.id);
+            const otherCredentials = await readOnlyCredentials(other.id);
             const receipts = createCredentialedAccountArtifactStore(chosenCredentials, { serverIdentityId: serverId,
                 deploymentReceipts: { accountId: home.accountId, encryption: installed.encryption, environmentId: environment.id } });
             const deploymentId = randomUUID();
@@ -1485,7 +1537,14 @@ describe('Team deployment build log custody', () => {
                     contentBodyVersion: artifact.revision.bodyVersion,
                 } });
                 runtime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir, controller: pluginReloadController });
+                const settledFollows: string[] = [];
                 daemon = await createS0DeploymentDaemonIngress({ home, hostResourceFollow: true,
+                    observeCompletedRequest(request) {
+                        if (request.method.endsWith(RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW)) {
+                            const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(request.params);
+                            settledFollows.push(dispatch.principal.accountId);
+                        }
+                    },
                     createDeploymentActionDeps: () => createRequesterBoundDeploymentActionDeps({
                         credentials: installed, installedCredentials: installed, serverId, serverHttpBaseUrl: home.baseUrl,
                         machineId: home.machineId, readOperation: async () => null,
@@ -1549,21 +1608,26 @@ describe('Team deployment build log custody', () => {
 
                 const logs = running?.ok && DeploymentActionOutputSchemasV1[actionId].parse(running.result);
                 if (!logs || !logs.ok || logs.logs.kind !== 'page') throw new Error('Expected a running build log page');
-                const watch = await admit(chosen.id, chosenCredentials.token, logs.logs.page.sourceRevision);
-                if (!watch) throw new Error('Expected the Home to admit the chosen deployer’s watch');
-                const socket = io(home.baseUrl, { path: '/v1/updates', transports: ['websocket'], reconnection: false,
-                    auth: { token: chosenCredentials.token, clientType: 'user-scoped',
-                        ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) } });
-                try {
+                const sourceRevision = logs.logs.page.sourceRevision;
+                const sockets: ReturnType<typeof io>[] = [];
+                const open = async (accountId: string, token: string) => {
+                    const watch = await admit(accountId, token, sourceRevision);
+                    if (!watch) throw new Error('Expected the Home to admit the watch');
+                    const socket = io(home.baseUrl, { path: '/v1/updates', transports: ['websocket'], reconnection: false,
+                        auth: { token, clientType: 'user-scoped',
+                            ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) } });
+                    sockets.push(socket);
                     await new Promise<void>((resolve, reject) => {
                         socket.once('connect', resolve);
                         socket.once('connect_error', reject);
                     });
                     const opened = Promise.withResolvers<void>();
                     const frames: unknown[] = [];
+                    let acknowledgement: unknown;
                     const closed = callSocketRpc({ socket,
                         target: { kind: 'machine', id: home.machineId }, method: RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW,
                         params: watch.request, content: { mode: 'plain' }, timeoutMs: null,
+                        onResponse: response => { acknowledgement = response; },
                         onContinuation: async raw => {
                             const frame = watch.decode(raw);
                             frames.push(frame);
@@ -1571,29 +1635,328 @@ describe('Team deployment build log custody', () => {
                             return null;
                         },
                     });
-                    await Promise.race([opened.promise, closed.then(result => { throw new Error(JSON.stringify(watch.decode(result))); })]);
+                    let ended = false;
+                    void closed.then(() => { ended = true; }, () => { ended = true; });
+                    await Promise.race([opened.promise, closed.then(result => { throw new Error(JSON.stringify(result)); })]);
+                    return { frames, ended: () => ended, acknowledgement: () => acknowledgement };
+                };
+                const invalidation = expect.objectContaining({ ok: true, result: expect.objectContaining({
+                    ok: true, status: 'event', event: expect.objectContaining({ kind: 'invalidated' }),
+                }) });
+                const withdrawArtifact = async (artifactId: string, accountId: string) => {
+                    const response = await fetch(home.baseUrl + `/v1/artifacts/${artifactId}/access/grants`, {
+                        method: 'DELETE', headers: { Authorization: `Bearer ${installed.token}`, 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ artifactId, principal: { kind: 'account', accountId } }),
+                    });
+                    expect(response.status, await response.text()).toBe(200);
+                };
+                const { allowRealServerSocketBoundary, restoreServerAccountForTest } = await import(
+                    '../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness');
+                const { renderHook } = await import('../../../ui/sources/dev/testkit/hooks/renderHook');
+                const { useDeploymentStepLog } = await import('../../../ui/sources/components/projects/deployments/useDeploymentStepLog');
+                const { createDeploymentActions } = await import('../../../ui/sources/components/projects/deployments/deploymentActions');
+                const { createNativeLogView } = await import('../../../ui/sources/components/machines/services/MachineServiceLogs');
+                const { useServerCredentialAccountScopeBinding } = await import(
+                    '../../../ui/sources/sync/domains/scope/useServerCredentialAccountScopes');
+                const { useMemo } = await import('react');
+                const { installLocalStorageMock } = await import('../../../ui/sources/auth/storage/tokenStorage.web.testHelpers');
+                const browserStorage = installLocalStorageMock();
+                const realSocket = allowRealServerSocketBoundary(home.baseUrl);
+                let app: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
+                const view = createNativeLogView();
+                const reference = { environmentId: environment.id, deploymentId, targetLinkId: link.id, machineId: home.machineId,
+                    installationId: home.installationId, kind: 'build', ref: 'build' } as const;
+                const useLog = (appServerId: string) => {
+                    const { binding: lifetime } = useServerCredentialAccountScopeBinding(appServerId);
+                    const actions = useMemo(() => lifetime ? createDeploymentActions(lifetime) : null, [lifetime]);
+                    return useDeploymentStepLog({ view, lifetime, serverId: appServerId, reference, readLogs: actions?.readLogs ?? null,
+                        active: true, ended: false, followable: true, surfaceId: 'build-log', fileName: 'build.log',
+                        containsFocus: () => true, isInputFocused: () => false });
+                };
+                let hook: Awaited<ReturnType<typeof renderHook<ReturnType<typeof useLog>>>> | undefined;
+                let appAuthorizationRequests = 0;
+                try {
+                    const credentials = other.cliEncryption;
+                    app = await restoreServerAccountForTest({ serverUrl: home.baseUrl, serverIdentityId: serverId,
+                        retainFailedColdRestore: true, accountId: other.id, credentials: { token: otherCredentials.token, encryption: {
+                            publicKey: encodeBase64(credentials.publicKey), machineKey: encodeBase64(credentials.machineKey),
+                            contentRoot: encodeBase64(credentials.contentRoot),
+                        } },
+                        request: async (url, init) => {
+                            const target = new URL(String(url));
+                            if (target.pathname === bindExternalActionExecutionAuthorizationHttpPathV1(actionId)) appAuthorizationRequests++;
+                            return fetch(url, init);
+                        },
+                    });
+                    const appServerId = app.serverId;
+                    hook = await renderHook(() => useLog(appServerId));
+                    const viewer = hook;
+                    const appLines = () => viewer.getCurrent().viewer?.lines.map(line => line.plainText);
+                    await expect.poll(() => ({ lines: appLines(), failure: viewer.getCurrent().followed?.error?.code }), { timeout: 10_000 })
+                        .toMatchObject({ lines: expect.arrayContaining(['Building images [REDACTED]']) });
+                    await expect.poll(() => viewer.getCurrent().followed?.subscription, { timeout: 8_000 }).toBe('live');
+                    let reader = await open(chosen.id, chosenCredentials.token);
+                    let otherReader = await open(other.id, otherCredentials.token);
+                    const custodian = await open(home.accountId, installed.token);
+                    for (const watch of [reader, otherReader, custodian]) watch.frames.length = 0;
+                    await withdrawArtifact(unrelated.contentArtifactId, chosen.id);
                     sink.appendRedacted('stderr', Buffer.from('Build failed: base image unavailable\n'));
-                    await expect.poll(() => frames).toContainEqual(expect.objectContaining({ ok: true, result: expect.objectContaining({
-                        ok: true, status: 'event', event: expect.objectContaining({ kind: 'invalidated' }),
-                    }) }));
+                    for (const watch of [reader, otherReader, custodian]) {
+                        await expect.poll(() => watch.frames).toContainEqual(invalidation);
+                        expect(watch.ended()).toBe(false);
+                        watch.frames.length = 0;
+                    }
+                    const authorizationsBeforeMachineWithdrawal = appAuthorizationRequests;
+                    const machineWithdrawal = await fetch(home.baseUrl + `/v1/machines/${home.machineId}/access`, {
+                        method: 'DELETE', headers: { Authorization: `Bearer ${installed.token}`, 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ principal: { kind: 'account', accountId: other.id } }),
+                    });
+                    expect(machineWithdrawal.status).toBe(200);
+                    expect(await machineWithdrawal.json()).toMatchObject({ kind: 'removed', effectiveAccess: 'none' });
+                    await expect.poll(otherReader.ended, { timeout: 2_000 }).toBe(true);
+                    otherReader = await open(other.id, otherCredentials.token);
+                    await expect.poll(() => appAuthorizationRequests, { timeout: 8_000 }).toBeGreaterThan(authorizationsBeforeMachineWithdrawal);
+                    await expect.poll(() => viewer.getCurrent().followed?.subscription, { timeout: 8_000 }).toBe('live');
+                    expect(appLines()).toContain('Building images [REDACTED]');
+                    const projectChange = await fetch(home.baseUrl + `/v1/projects/sources/${source.source.id}`, {
+                        method: 'PATCH', headers: { Authorization: `Bearer ${installed.token}`, 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ serverId, sourceId: source.source.id, expectedRevision: source.source.revision,
+                            patch: { audience: projectAudience.slice(1) } }),
+                    });
+                    expect(projectChange.status, await projectChange.text()).toBe(200);
+                    await expect.poll(reader.ended, { timeout: 2_000 }).toBe(true);
+                    reader = await open(chosen.id, chosenCredentials.token);
+                    if (otherReader.ended()) otherReader = await open(other.id, otherCredentials.token);
                     const updated = await read(chosenCredentials.token);
                     expect(updated).toMatchObject({ ok: true, result: { ok: true, logs: {
                         kind: 'page', page: { text: 'Building images [REDACTED]\nBuild failed: base image unavailable\n' },
                     } } });
+                    const authorizationsBeforeChange = appAuthorizationRequests;
+                    await withdrawArtifact(currentLink.contentArtifactId!, chosen.id);
+                    await expect.poll(reader.ended, { timeout: 2_000 }).toBe(true);
+                    expect(reader.acknowledgement()).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN });
+                    await expect.poll(() => settledFollows.filter(accountId => accountId === chosen.id)).toHaveLength(2);
+                    expect(settledFollows).not.toContain(home.accountId);
+                    // An already-sent invalidation is content-free. Check the next append after closure.
+                    reader.frames.length = 0;
+                    await expect.poll(otherReader.ended, { timeout: 2_000 }).toBe(true);
+                    const reopened = await open(other.id, otherCredentials.token);
+                    await expect.poll(() => appAuthorizationRequests, { timeout: 8_000 }).toBeGreaterThan(authorizationsBeforeChange);
+                    await expect.poll(() => viewer.getCurrent().followed?.subscription, { timeout: 8_000 }).toBe('live');
+                    expect(appLines()).toContain('Building images [REDACTED]');
+                    sink.appendRedacted('stdout', Buffer.from('After share change\n'));
+                    await expect.poll(appLines, { timeout: 5_000 }).toContain('After share change');
+                    for (const watch of [reopened, custodian]) {
+                        await expect.poll(() => watch.frames).toContainEqual(invalidation);
+                        expect(watch.ended()).toBe(false);
+                    }
+                    expect(await read(otherCredentials.token, other.id)).toMatchObject({ ok: true, result: { ok: true, logs: {
+                        kind: 'page', page: { text: expect.stringContaining('After share change\n') },
+                    } } });
+                    expect(reader.frames).toEqual([]);
+                    await expect(admit(chosen.id, chosenCredentials.token, sourceRevision))
+                        .rejects.toThrow('target_unavailable');
+                    await withdrawArtifact(link.contentArtifactId!, other.id);
+                    await expect.poll(reopened.ended, { timeout: 2_000 }).toBe(true);
+                    await expect(admit(other.id, otherCredentials.token, sourceRevision)).rejects.toThrow('target_unavailable');
+                    expect(custodian.ended()).toBe(false);
+                    await expect.poll(() => viewer.getCurrent().followed?.error?.code, { timeout: 8_000 }).toBe('target_unavailable');
+                    const authorizationsAfterRefusal = appAuthorizationRequests;
+                    await new Promise(resolve => setTimeout(resolve, 1_100));
+                    expect(appAuthorizationRequests).toBe(authorizationsAfterRefusal);
+                    expect(appLines()).toContain('After share change');
                 } finally {
-                    socket.disconnect();
+                    await hook?.unmount();
+                    await app?.dispose();
+                    realSocket.dispose();
+                    browserStorage.restore();
+                    for (const socket of sockets) socket.disconnect();
                 }
                 await sink.close();
                 await db.deployment.update({ where: { id: deploymentId }, data: { state: 'failed' } });
-                const failed = await read(chosenCredentials.token);
+                const failed = await read(installed.token, home.accountId);
                 expect(failed, JSON.stringify(failed)).toMatchObject({ ok: true, result: { ok: true, logs: {
-                    kind: 'page', page: { text: 'Building images [REDACTED]\nBuild failed: base image unavailable\n' },
+                    kind: 'page', page: { text: 'Building images [REDACTED]\nBuild failed: base image unavailable\nAfter share change\n' },
                 } } });
-                const ownerRead = await read(installed.token, home.accountId);
-                expect(ownerRead, JSON.stringify(ownerRead)).toMatchObject(failed);
             } finally {
                 await sink.close();
             }
+        } finally {
+            try { await daemon?.close(); } finally {
+                try { await runtime?.dispose(); } finally { await home.close(); }
+            }
+        }
+    }), 150_000);
+});
+
+describe('Environment service log follow', () => {
+    it('releases the service log follow when Project access is withdrawn', async () => withConfiguredDaemonTestHome({
+        prefix: 'happier-service-logs-', env: { HAPPIER_ACTIVE_SERVER_ID: serverId },
+    }, async () => {
+        const home = await createDeploymentSocketHome({ serverId, encryptionMode: 'plain' });
+        let daemon: Awaited<ReturnType<typeof createS0DeploymentDaemonIngress>> | undefined;
+        let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
+        try {
+            const ownerAccountId = home.accountId;
+            const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const principal = { kind: 'account' as const, accountId: requester.id };
+            await db.userRelationship.createMany({ data: [
+                { fromUserId: ownerAccountId, toUserId: requester.id, status: 'friend' },
+                { fromUserId: requester.id, toUserId: ownerAccountId, status: 'friend' },
+            ] });
+            const target = { serverId, machineId: home.machineId };
+            const authentication = { kind: 'account' as const, authority: 'present_user' as const, signIn: 'new' as const };
+            const ownerToken = await auth.createToken(ownerAccountId, undefined, authentication);
+            const requesterToken = await auth.createToken(requester.id, undefined, authentication);
+            const call = (path: string, method: string, body: unknown, token = ownerToken) => fetch(home.baseUrl + path, { method,
+                headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            const machineAccess = `/v1/machines/${home.machineId}/access`;
+            const granted = await call(machineAccess, 'PUT', { principal, level: 'view' });
+            expect(granted.status, await granted.text()).toBe(200);
+            const source = await inTx(tx => createProjectSourceInTx(tx, ownerAccountId, {
+                serverId, requestKey: randomUUID(), name: 'Project', audience: [{ principal, level: 'view' }],
+            }));
+            if (!source.ok) throw new Error(source.error);
+            const env = await db.deploymentEnvironment.create({ data: {
+                projectSourceId: source.source.id, createdByAccountId: ownerAccountId, controllerMachineId: home.machineId,
+                purpose: 'standard', protection: 'nonProduction', deployerMode: 'managers', contentHeaderVersion: 1, contentBodyVersion: 1,
+            } });
+            const actionId = MACHINE_SERVICE_LOGS_READ_ACTION_ID;
+            for (const accountId of [ownerAccountId, requester.id]) {
+                const actionsSettingsV1 = setScopedActionApprovalPreference({
+                    actionId, scope: { kind: 'environment', environmentId: env.id }, surface: 'ui',
+                    mode: 'waived', settings: normalizeActionsSettingsV1(undefined),
+                });
+                await db.account.update({ where: { id: accountId }, data: { settingsVersion: 1,
+                    settings: storePlainAccountSettingsDbValue({ accountId, content: { t: 'plain', v: { actionsSettingsV1 } } }),
+                } });
+            }
+            await adoptServerProfileHomeConnectionDescriptor({
+                observation: 'exact', createIfMissing: true, expectedProfileId: configuration.activeServerId,
+                descriptor: { v: 1, homeServerIdentityId: home.serverId, canonicalServerUrl: home.baseUrl,
+                    revision: 1, endpoints: [{ kind: 'https', url: home.baseUrl }] },
+            });
+            vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(() =>
+                installationBoundary.getStore() ?? readS0Installation(home));
+            vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+            runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
+            const document = 'services:\n  web:\n    image: example/web\n';
+            const deploymentId = randomUUID();
+            const installationId = home.installationId;
+            const deploymentRoot = join(runtime.happyHomeDir, 'deployments');
+            const artifactDirectory = join(runtime.happyHomeDir, 'artifacts');
+            const materializer = createDeploymentSourceMaterializationPort({ registry: createScmBackendRegistry([]), async admit() {
+                return { environmentId: env.id, environmentInstanceId: env.id, deploymentId, ...target,
+                    installationId, deploymentRoot, artifactDirectory, definition: { kind: 'stored' as const,
+                        contentRevision: 1, document, composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`,
+                        profiles: [], services: ['web'] }, async assertCurrent() {} };
+            } });
+            const release = await materializer.materialize({ environmentId: env.id, deploymentId });
+            await release.commit();
+            const serviceId = `${env.id}/web`;
+            const sourceRevision = 'web';
+            let text = 'initial output\n';
+            const native = () => ({ kind: 'page' as const, page: { sourceRevision, text,
+                nextCursor: { sourceRevision, token: String(text.length) }, truncated: false } });
+            let watcher: ((event: ManagedServiceNativeLogResultV1) => void) | undefined;
+            let disposals = 0;
+            const handle = await runtime.registry.projectManagedServices.superviseProject({ kind: 'environment', ...target,
+                environmentId: env.id, environmentInstanceId: env.id, deploymentId, release, composeService: 'web', serviceId,
+                specIdentity: serviceId, isCurrent: () => true, releaseObservation: async () => {}, nativeEffects: { keys: [] },
+                processSpec: { mode: { kind: 'native', builtinLifecycle: {
+                    async inspect() { return { phase: 'running', readiness: 'not_reported', endpoint: null }; },
+                    async stop() { return { status: 'stopped' }; },
+                    async logs(request) {
+                        if (request.kind !== 'watch') return native();
+                        watcher = request.emit;
+                        return { async dispose() { disposals++; watcher = undefined; } };
+                    },
+                } } } });
+            const metadata = { status: 'ready' as const, metadataVersion: 1, metadata: { serviceWatchesV1: { v: 1 as const, watches: [] } } };
+            const services = createMachineServicesRuntime({ target, readMetadata: () => metadata,
+                captureMetadataPort: () => ({ read: async () => metadata, compareAndSwap: async () => ({ status: 'unavailable' }) }) });
+            daemon = await createS0DeploymentDaemonIngress({ home, hostResourceFollow: true, machineServiceAction: services.execute });
+            const mint = async (accountId: string, token: string, observe: boolean) => {
+                const input = { ...target, serviceId };
+                const binding = { serverIdentityId: home.serverId, accountId, actionId, requestId: randomUUID(),
+                    target: { kind: 'machine' as const, machineId: home.machineId },
+                    authentication: { kind: 'account' as const, tokenEpoch: 0 } };
+                const envelope = { v: 1, requestId: binding.requestId, target: binding.target, input,
+                    ...(observe ? { resourceContinuation: { method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN,
+                        params: { machineId: home.machineId, subscriptionId: randomUUID(),
+                            resource: { hostRead: 'machines.services.logs', input, expectedGeneration: handle.instanceId, sourceRevision } } } } : {}),
+                };
+                const request = { v: 1, machineId: home.machineId, envelope };
+                const response = await call(bindExternalActionExecutionAuthorizationHttpPathV1(actionId), 'POST', request, token);
+                const body = await response.json();
+                expect(response.status, JSON.stringify(body)).toBe(200);
+                const signed = ExternalActionExecutionAuthorizationV1Schema.parse(body);
+                const { installationRecipient: _mintOnly, ...authorization } = signed;
+                let executionAuthorization = authorization;
+                if (accountId !== ownerAccountId) {
+                    const portable = await call('/v1/account/sign-ins/other-computer', 'POST', { machineId: home.machineId }, token);
+                    const credentials = await portable.json();
+                    expect(portable.status).toBe(200);
+                    const recipient = await readAuthorizationRecipientV1(signed);
+                    if (!recipient) throw new Error('Missing admitted recipient');
+                    executionAuthorization = sealExternalActionRequesterAccountContextV1({ ...recipient, authorization,
+                        credentials: { token: credentials.token }, purpose: { kind: 'external_action' },
+                        randomBytes: nacl.randomBytes });
+                }
+                return { request: { ...request, executionAuthorization }, decode: (payload: unknown) => {
+                    const response = parseExternalActionResponseEnvelopeV1(payload);
+                    if (!response) throw new Error('Expected a service log response');
+                    return readExternalActionResponseExecutionV1(response);
+                } };
+            };
+            const read = async (accountId: string, token: string) => {
+                const invocation = await mint(accountId, token, false);
+                const response = await call(`/v1/actions/${actionId}`, 'POST', invocation.request, token);
+                const body = await response.json();
+                expect(response.status, JSON.stringify(body)).toBe(200);
+                return invocation.decode(body);
+            };
+            const initial = await read(requester.id, requesterToken);
+            expect(initial, JSON.stringify(initial)).toMatchObject({ ok: true, result: { kind: 'page', page: { text } } });
+            const request = await mint(requester.id, requesterToken, true);
+            const socket = io(home.baseUrl, { path: '/v1/updates', transports: ['websocket'], reconnection: false,
+                auth: { token: requesterToken, clientType: 'user-scoped',
+                    ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) } });
+            try {
+                await new Promise<void>((resolve, reject) => {
+                    socket.once('connect', resolve);
+                    socket.once('connect_error', reject);
+                });
+                const opened = Promise.withResolvers<void>();
+                const frames: unknown[] = [];
+                const active = callSocketRpc({ socket, target: { kind: 'machine', id: home.machineId },
+                    method: RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW, params: request.request, content: { mode: 'plain' }, timeoutMs: null,
+                    onContinuation: async raw => {
+                        const frame = request.decode(raw);
+                        frames.push(frame);
+                        if (frame?.ok && frame.result && typeof frame.result === 'object' && 'digest' in frame.result) opened.resolve();
+                        return null;
+                    },
+                });
+                let ended = false;
+                void active.then(() => { ended = true; }, () => { ended = true; });
+                await Promise.race([opened.promise, active.then(result => { throw new Error(JSON.stringify(request.decode(result))); })]);
+                text = 'before withdrawal\n';
+                watcher?.(native());
+                await expect.poll(() => JSON.stringify(frames)).toContain('invalidated');
+                const before = await read(requester.id, requesterToken);
+                expect(before, JSON.stringify(before)).toMatchObject({ ok: true, result: { kind: 'page', page: { text } } });
+                const revoked = await call(`/v1/projects/sources/${source.source.id}`, 'PATCH', {
+                    serverId, sourceId: source.source.id, expectedRevision: source.source.revision, patch: { audience: [] },
+                });
+                expect(revoked.status, await revoked.text()).toBe(200);
+                await expect.poll(() => ({ ended, disposals }), { timeout: 2_000 }).toEqual({ ended: true, disposals: 1 });
+                expect(watcher).toBeUndefined();
+                frames.length = 0;
+                text = 'after follow ended\n';
+                expect(await read(ownerAccountId, ownerToken)).toMatchObject({ ok: true, result: { kind: 'page', page: { text } } });
+                expect(frames).toEqual([]);
+            } finally { socket.disconnect(); }
         } finally {
             try { await daemon?.close(); } finally {
                 try { await runtime?.dispose(); } finally { await home.close(); }

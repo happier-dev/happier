@@ -72,13 +72,18 @@ export function useNewSessionRepoScmSnapshot(input: Readonly<{
         source: ScmWorkingSnapshot;
         snapshot: ScmWorkingSnapshot;
     } | null>(null);
-    const [snapshot, setSnapshot] = React.useState<ScmWorkingSnapshot | null>(() => {
+    type Target = NonNullable<typeof target>;
+    const [published, setPublished] = React.useState<{ target: Target; snapshot: ScmWorkingSnapshot } | null>(() => {
         if (!target) return null;
         const light = scmRepositoryService.readCachedSnapshotForMachinePath({ ...target, detail: 'facts' });
         if (!light) return null;
         const enrichment = scmRepositoryService.readCachedWorktreesEnrichment(target);
-        return enrichment ? mergeWorktreesEnrichmentIntoSnapshot(light, enrichment) : light;
+        return { target, snapshot: enrichment ? mergeWorktreesEnrichmentIntoSnapshot(light, enrichment) : light };
     });
+    const isSelectedMachine = React.useCallback((previous: Target | undefined) =>
+        previous !== undefined && target !== null && previous.serverId === target.serverId && previous.machineId === target.machineId,
+    [target]);
+    const snapshot = isSelectedMachine(published?.target) ? published?.snapshot ?? null : null;
 
     const refreshCurrentTarget = React.useRef<(() => void) | null>(null);
     const refreshSnapshot = React.useCallback(() => {
@@ -87,11 +92,15 @@ export function useNewSessionRepoScmSnapshot(input: Readonly<{
 
     React.useEffect(() => {
         if (!target) {
-            setSnapshot(null);
+            setPublished(null);
             return;
         }
 
         let cancelled = false;
+        const forTarget = (previous: typeof published, next: ScmWorkingSnapshot) => {
+            const snapshot = retainSnapshot(previous?.target === target ? previous.snapshot : null, next);
+            return previous?.target === target && previous.snapshot === snapshot ? previous : { target, snapshot };
+        };
         const cachedLight = scmRepositoryService.readCachedSnapshotForMachinePath({ ...target, detail: 'facts' });
         const cachedEnrichment = scmRepositoryService.readCachedWorktreesEnrichment(target);
         const seededFromCache = cachedLight && cachedEnrichment
@@ -105,12 +114,12 @@ export function useNewSessionRepoScmSnapshot(input: Readonly<{
         // a reset would only flash the chip's worktree list empty for one
         // round-trip until the new path's light fetch lands. (Honors the UI rule
         // against flashing empty states for already-hydrated lists.)
-        setSnapshot((previous) => {
-            if (seededFromCache) return retainSnapshot(previous, seededFromCache);
-            if (previous && pathBelongsToRepo({
+        setPublished((previous) => {
+            if (seededFromCache) return forTarget(previous, seededFromCache);
+            if (previous && isSelectedMachine(previous.target) && pathBelongsToRepo({
                 candidatePath: target.path,
-                repoRootPath: previous.repo.rootPath,
-                worktreePaths: (previous.repo.worktrees ?? []).map((worktree) => worktree.path),
+                repoRootPath: previous.snapshot.repo.rootPath,
+                worktreePaths: (previous.snapshot.repo.worktrees ?? []).map((worktree) => worktree.path),
                 machineHomeDir: input.machineHomeDir ?? null,
                 machinePlatform: input.machinePlatform ?? null,
             })) {
@@ -129,7 +138,7 @@ export function useNewSessionRepoScmSnapshot(input: Readonly<{
                 const visibleSnapshot = currentEnrichment
                     ? mergeWorktreesEnrichmentIntoSnapshot(lightSnapshot, currentEnrichment)
                     : lightSnapshot;
-                setSnapshot(previous => retainSnapshot(previous, visibleSnapshot));
+                setPublished(previous => forTarget(previous, visibleSnapshot));
                 setEnrichmentSource(previous => {
                     const retained = retainSnapshot(previous?.snapshot ?? null, visibleSnapshot);
                     return previous?.target === target && previous.snapshot === retained ? previous : { target, snapshot: retained };
@@ -150,7 +159,7 @@ export function useNewSessionRepoScmSnapshot(input: Readonly<{
             cancelInitialRead();
             refreshCurrentTarget.current = null;
         };
-    }, [fetchEnabled, input.machineHomeDir, input.machinePlatform, target]);
+    }, [fetchEnabled, input.machineHomeDir, input.machinePlatform, isSelectedMachine, target]);
 
     React.useEffect(() => {
         if (!fetchEnabled || input.enrichWorktrees === false || !enrichmentSource || enrichmentSource.target !== target) return;

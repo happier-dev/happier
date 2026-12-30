@@ -45,7 +45,7 @@ export type SessionMediaGalleryViewProps = Readonly<{
 export function SessionMediaGalleryView(props: SessionMediaGalleryViewProps) {
   const { theme } = useUnistyles();
   const paneInset = usePaneContentInsetPx();
-  const target = useSessionWorkspaceTarget(props.sessionId, props.serverId);
+  const target = useSessionWorkspaceTarget(props.sessionId, props.serverId, { includeOffline: true });
   const scope = React.useMemo(
     () =>
       target
@@ -119,7 +119,7 @@ export function SessionMediaGalleryView(props: SessionMediaGalleryViewProps) {
               },
             }
           : {}),
-        ...(onOpenFile && entry.origin !== 'captures'
+        ...(onOpenFile && entry.origin !== 'captures' && !entry.attachment
           ? { openFile: () => onOpenFile(entry.path) }
           : {}),
         ...(address.serverId ? { targetSession: address } : {}),

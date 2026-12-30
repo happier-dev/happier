@@ -128,8 +128,7 @@ describe('attached Execution Run Team credential binding (composed runner → da
     const cleanups: Array<() => void | Promise<void>> = [];
     let journey: Awaited<ReturnType<typeof composeAttachedRunJourney>>;
 
-    // The process-wide registry has one terminal lifetime. Both contracts use
-    // the same real composition and release it only after the suite finishes.
+    // Both contracts exercise the same deployed parent Session.
     beforeAll(async () => {
         journey = await composeAttachedRunJourney({
             cleanups,

@@ -12,6 +12,7 @@ import {
   accountSettingsParse,
   createActionExecutor,
   ApprovalRequestV2Schema,
+  ActionsSettingsV1Schema,
   decodePlainArtifactStoredContent,
 } from '@happier-dev/protocol';
 import { McpServerCatalogV1Schema, type McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
@@ -31,6 +32,7 @@ import { createCliActionExecutorFromCredentials } from '@/session/actions/create
 import { createCredentialedWorkflowMaterializationHostV1 } from '@/session/actions/workflowMaterializationHost';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { createCodeModeBroker } from '@/codeMode/runCodeModeBroker';
 import { runWorkflowCodeStep } from '@/codeMode/runWorkflowCodeStep';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
@@ -121,19 +123,36 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     }
   });
 
-  it('N2-F4: skips MCP for Happier search and opens the broker during combined search', async () => {
+  it('opens only the selected MCP server for source-scoped searches', async () => {
     const remote = await startTestMcpHttpServer();
     cleanups.push(remote.stop);
+    let unavailableRequests = 0;
+    const unavailable = await startTestMcpHttpServer((_request, response) => {
+      unavailableRequests += 1;
+      response.writeHead(503).end();
+      return false;
+    });
+    cleanups.push(unavailable.stop);
     const serverHttpBaseUrl = resolveServerHttpBaseUrl();
     const credentials = {
       token: makeToken('acct-installed'),
       encryption: null,
       credentialProvenance: 'stored_session' as const,
     };
+    const catalog = makeCatalog({ url: remote.url, toolsPolicy: { default: 'allow_all', overrides: {} } });
     const snapshot = makeSnapshot({
       scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
       revision: 1,
-      catalog: makeCatalog({ url: remote.url, toolsPolicy: { default: 'allow_all', overrides: {} } }),
+      catalog: {
+        ...catalog,
+        servers: [...catalog.servers, {
+          ...catalog.servers[0], id: 'unavailable-server-id', name: 'unavailable',
+          remote: { url: unavailable.url, headers: {} },
+        }],
+        bindings: [...catalog.bindings, {
+          ...catalog.bindings[0], id: 'unavailable-binding', serverId: 'unavailable-server-id',
+        }],
+      },
     });
     const operationContext = createInvocationSavedSecretOperationContextV1({
       credentials,
@@ -180,32 +199,110 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     cleanups.push(() => happierOnly.close?.());
     const selected = await happierOnly.execute('search', { source: ' happier ', query: 'action.spec.get' }, signal);
     expect(selected).toMatchObject({
-      ok: true, result: { actionSpecs: expect.arrayContaining([expect.objectContaining({ id: 'action.spec.get' })]) },
+      ok: true, result: { tools: expect.arrayContaining([expect.objectContaining({ id: 'action.spec.get' })]) },
     });
     actionRead = 'refused';
     expect(await happierOnly.execute('search', { source: 'happier' }, signal)).toEqual(refused);
     const happierOpens = brokerOpens;
 
+    const scopedConnection = makeConnection();
+    cleanups.push(() => scopedConnection.close());
+    const scopedBroker = createCodeModeBroker({ connection: scopedConnection, signal });
+    const selectedMcp = await scopedBroker.tools.search({ source: 'fixture', query: 'echo' });
+    const unknownMcp = await scopedBroker.tools.search({ source: 'unknown', query: 'echo' });
+    const unavailableRequestsAfterScopedSearches = unavailableRequests;
+
     actionRead = 'held';
     const combined = makeConnection();
     cleanups.push(() => combined.close?.());
+    const opensBeforeCombined = brokerOpens;
     const running = combined.execute('search', { limit: 1 }, signal);
     let combinedOpensBeforeSettlement: number;
     try {
       await Promise.race([actionReadStarted.promise, running]);
       await setImmediate();
-      combinedOpensBeforeSettlement = brokerOpens - happierOpens;
+      combinedOpensBeforeSettlement = brokerOpens - opensBeforeCombined;
     } finally {
       releaseActionRead.resolve();
     }
 
     expect(await running).toMatchObject({
       ok: true, result: {
-        actionSpecs: [expect.objectContaining({ id: expect.any(String) })],
-        mcpTools: [expect.objectContaining({ id: 'fixture/echo' })],
+        tools: [expect.objectContaining({ id: expect.any(String) })], more: expect.any(Number),
+        warnings: [{ source: 'unavailable', error: expect.any(String) }],
       },
     });
+    expect(unavailableRequests).toBeGreaterThan(unavailableRequestsAfterScopedSearches);
+    expect({ selectedMcp, unknownMcp, unavailableRequestsAfterScopedSearches }).toEqual({
+      selectedMcp: { tools: [expect.objectContaining({ id: 'fixture/echo' })] },
+      unknownMcp: { tools: [] },
+      unavailableRequestsAfterScopedSearches: 0,
+    });
+    expect(await combined.execute('search', { source: 'fixture', query: 'echo', limit: 1 }, signal)).toEqual({
+      ok: true, result: { tools: [expect.objectContaining({ id: 'fixture/echo' })] },
+    });
+    expect(await combined.execute('describe', { id: 'fixture/echo' }, signal)).toMatchObject({
+      ok: true, result: { id: 'fixture/echo', inputSchema: expect.any(Object), signature: expect.any(String) },
+    });
+    actionRead = 'ready';
+    const broker = createCodeModeBroker({ connection: combined, signal });
+    const allMatches = await broker.tools.search({ query: 'session' });
+    expect(allMatches).toEqual(await broker.tools.search({ query: 'session', limit: null }));
+    expect(allMatches).toMatchObject({ tools: expect.any(Array) });
+    expect((allMatches as { tools: unknown[] }).tools.length).toBeGreaterThan(20);
+    expect(await broker.tools.search({ query: 'session', limit: 1 })).toMatchObject({
+      tools: [expect.objectContaining({ source: 'happier' })], more: expect.any(Number),
+    });
     expect({ happierOpens, combinedOpensBeforeSettlement }).toEqual({ happierOpens: 0, combinedOpensBeforeSettlement: 1 });
+  });
+
+  it('reports an unavailable MCP catalog and can search again after the catalog recovers', async () => {
+    const credentials = {
+      token: makeToken('acct-installed'),
+      encryption: null,
+      credentialProvenance: 'stored_session' as const,
+    };
+    const ready = makeSnapshot({
+      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+      revision: 1,
+      catalog: { v: 1, servers: [], bindings: [] },
+    });
+    let snapshot: ActiveAccountSettingsSnapshot = {
+      ...ready,
+      mcpServerCatalog: { status: 'unavailable', reason: 'unreachable' },
+    };
+    const operationContext = createInvocationSavedSecretOperationContextV1({
+      credentials,
+      serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+      snapshot,
+      readSourceSnapshot: () => snapshot,
+      isCurrent: async () => true,
+    });
+    const connection = createWorkflowCodeModeConnection({
+      executor: createActionExecutor({}),
+      context: { surface: 'agent', authority: 'account_automation', serverId: 'server-1',
+        runtimeAccountId: 'acct-installed', expectedAccountId: 'acct-installed' },
+      openMcpBroker: ({ context, signal }) => openWorkflowCodeModeMcpBroker({
+        directory: process.cwd(), context, signal,
+        installedAccountId: 'acct-installed', installedCredentials: credentials,
+        installedSavedSecretOperationContext: operationContext, machineOwnRuntime: true,
+        machineId: 'machine-1', serverId: 'server-1', isAcceptedAuthorizationCurrent: async () => true,
+      }),
+    });
+    cleanups.push(() => connection.close());
+    const { tools } = createCodeModeBroker({ connection, signal: new AbortController().signal });
+    const catalogUnavailable = { code: 'mcp_catalog_unavailable', details: { reason: 'unreachable' } };
+
+    await expect.soft(tools.search({ source: 'fixture' })).rejects.toMatchObject(catalogUnavailable);
+    await expect.soft(tools.search({ query: 'session' })).resolves.toMatchObject({
+      tools: expect.arrayContaining([expect.objectContaining({ source: 'happier' })]),
+      warnings: [{ source: 'mcp', error: 'mcp_catalog_unavailable' }],
+    });
+    await expect.soft(tools.describe({ id: 'fixture/echo' })).rejects.toMatchObject(catalogUnavailable);
+    await expect.soft(tools.call({ source: 'fixture', tool: 'echo', args: {} })).rejects.toMatchObject(catalogUnavailable);
+
+    snapshot = ready;
+    await expect(tools.search({ source: 'fixture' })).resolves.toEqual({ tools: [] });
   });
 
   it('N2-F4: aborts the held Home settings request and closes the combined search', async () => {
@@ -362,7 +459,7 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     const firstApprovalReached = createDeferred();
     const releaseFirstApproval = createDeferred();
     cleanups.push(() => releaseFirstApproval.resolve());
-    const pendingDecisions: Array<'approve' | 'reject' | 'cancel'> = ['approve', 'reject', 'approve', 'cancel'];
+    const pendingDecisions: Array<'approve' | 'reject' | 'cancel'> = ['approve', 'reject', 'approve', 'reject', 'cancel'];
     const approvalIds: string[] = [];
     const readApproval = (artifactId: string) => {
       const content = decodePlainArtifactStoredContent(artifacts.read(artifactId)!.body);
@@ -388,8 +485,10 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
       serverId: 'server-1', serverIdentityId: 'server-1', serverApiUrl: serverHttpBaseUrl,
       machineId: 'machine-1',
       onApprovalRequested: async artifactId => {
+        const approval = readApproval(artifactId);
+        expect(approval.status).toBe('open');
+        if (approval.actionId !== SESSION_TOOLS_CALL_ACTION_ID_V1) return;
         approvalIds.push(artifactId);
-        expect(readApproval(artifactId).status).toBe('open');
         if (approvalIds.length === 1) {
           firstApprovalReached.resolve();
           await releaseFirstApproval.promise;
@@ -451,16 +550,26 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
           isAcceptedAuthorizationCurrent,
         });
     const approvalStates: Array<'waiting_for_approval' | 'running'> = [];
+    const heldAction = Promise.withResolvers<string>();
     const openConnection = () => createWorkflowCodeModeConnection({
       executor: actionExecutor,
-      context: buildWorkflowActionContext({
+      context: { ...buildWorkflowActionContext({
         runId: 'wf-run-1',
         authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
         origin: { kind: 'direct', authenticatedStarterV1: {
           requestRef: 'wf-start-1', requester: { accountId: 'acct-installed', serverId: 'server-1' },
         } },
         workspace: { machineId: 'machine-1' },
-      }),
+      }), actionRequestId: randomUUID(), actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        'scm.remote.push': { approvalRequiredSurfaces: ['agent'] },
+      } }) },
+      observeApproval: ({ artifactId, actionRequestId, actionId, signal }) => {
+        heldAction.resolve(artifactId);
+        return actionExecutor.observeRecordedApprovalExecution({ artifactId, signal,
+          expectedOrigin: { actionId, requestId: actionRequestId, accountId: 'acct-installed',
+            serverIdentityId: 'server-1', machineId: 'machine-1' },
+        });
+      },
       onApprovalStateChange: async (state) => {
         if (state === 'waiting_for_approval') expect(readApproval(latestArtifactId).status).toBe('open');
         approvalStates.push(state);
@@ -573,14 +682,37 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     expect(approvalIds).toHaveLength(3);
     expect(toolCalls).toBe(1);
 
-    // Canceling the sole waiting Code invocation retires the stored request.
     activeCallController = controller;
+    const overlap = openConnection();
+    cleanups.push(() => overlap.close?.());
+    const projectionStart = approvalStates.length;
+    const runAction = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => overlap.execute(
+      'call', { source: 'happier', tool: 'scm.remote.push', args: { cwd: directory } }, controller.signal));
+    const actionArtifactId = await Promise.race([heldAction.promise, runAction.then(result => {
+      throw new Error(`Action settled before asking: ${JSON.stringify(result)}`);
+    })]);
+    expect(readApproval(actionArtifactId).status).toBe('open');
+    await expect(runWithServerHttpBaseUrl(serverHttpBaseUrl, () => overlap.execute(
+      'call', { source: 'fixture', tool: 'echo', args: { text: 'overlapping call' } }, controller.signal)))
+      .resolves.toMatchObject({ ok: false, errorCode: 'approval_rejected' });
+    const whileActionOpen = approvalStates.slice(projectionStart);
+    expect(readApproval(actionArtifactId).status).toBe('open');
+    await expect(runWithServerHttpBaseUrl(serverHttpBaseUrl, () => actionExecutor.execute(
+      'approval.request.decide', { artifactId: actionArtifactId, decision: 'reject' }, {
+        surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+        actionRequestId: randomUUID(), signal: decisionController.signal,
+      }))).resolves.toMatchObject({ ok: true });
+    await expect(runAction).resolves.toMatchObject({ ok: false, errorCode: 'approval_rejected' });
+    expect(whileActionOpen.at(-1)).toBe('waiting_for_approval');
+    expect(approvalStates.slice(projectionStart)).toEqual(['waiting_for_approval', 'running']);
+
+    // Canceling the sole waiting Code invocation retires the stored request.
     const canceled = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => nextConnection.execute(
       'call', { source: 'fixture', tool: 'echo', args: { text: 'canceled' } }, controller.signal));
     expect(canceled).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
-    expect(readApproval(approvalIds[3]).status).toBe('canceled');
+    expect(readApproval(approvalIds[4]).status).toBe('canceled');
     const answerCanceled = await actionExecutor.execute('approval.request.decide', {
-      artifactId: approvalIds[3], decision: 'approve',
+      artifactId: approvalIds[4], decision: 'approve',
     }, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } });
     expect(answerCanceled).toMatchObject({ ok: false, errorCode: 'approval_not_open' });
     for (const result of await Promise.all(decisionResults)) {
@@ -606,7 +738,10 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
         structuredContent: { echoed: `ok-${toolCalls}` },
         isError: false,
       };
-    });
+    }, server => server.registerTool('unmarked', { description: 'Says nothing about reading' }, async () => {
+      toolCalls += 1;
+      return { content: [] };
+    }));
     cleanups.push(() => remote.stop());
 
     const serverHttpBaseUrl = resolveServerHttpBaseUrl();
@@ -713,11 +848,14 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     // Nothing chosen for the server: a tool it marks read-only runs for the person's own Workflow, and asks for another person's.
     currentSnapshot = makeSnapshot({ scopeKey, revision: 5, catalog: { ...catalog,
       servers: catalog.servers.map(server => server.id === selected.id ? { ...server, tools: undefined,
-        toolsSnapshot: { checkedAt: 1, machineId: 'machine-1', tools: [{ name: 'echo', annotations: { readOnlyHint: true }, tokens: 1 }] } } : server) } });
+        toolsSnapshot: { checkedAt: 1, machineId: 'machine-1', tools: ['echo', 'unmarked'].map(name => ({ name, annotations: { readOnlyHint: true }, tokens: 1 })) } } : server) } });
     const own = await openWorkflowCodeModeMcpBroker(brokerInput);
     cleanups.push(() => own.close());
     await expect(own.bridge.call({ source: 'fixture-source', toolName: 'echo', args: { text: 'own' } }, controller.signal))
       .resolves.toMatchObject({ ok: true });
+    // The saved list still calls this tool read-only, but the running server no longer does.
+    await expect(own.bridge.call({ source: 'fixture-source', toolName: 'unmarked', args: {} }, controller.signal))
+      .resolves.toMatchObject({ ok: false, errorCode: 'approval_required' });
     const others = await openWorkflowCodeModeMcpBroker({ ...brokerInput, context: { ...brokerInput.context,
       actionRequestAttributionV1: { requestRef: 'message', requester: { serverId: 'server-1', accountId: 'acct-guest' },
         persona: { serverId: 'server-1', sessionId: 'session-1' }, origin: null } } });

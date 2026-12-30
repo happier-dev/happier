@@ -1,6 +1,7 @@
 import { withTeamSessionAccessEffectsInTx } from "../memberships/sessionAccessEffects";
 import { createHash } from "node:crypto";
 
+import { computeCanonicalDomainSeparatedHexDigest } from "@happier-dev/protocol/crypto/canonicalDigest";
 import type { PrivateLabelStoredV1 } from "@happier-dev/protocol/crypto/privateLabelV1";
 
 import type {
@@ -208,24 +209,19 @@ async function readGroupRowInTx(
     return row && row.teamId === input.teamId ? row : null;
 }
 
-/** Managed defaults use Group management, independently of directory-owned metadata. */
-export async function authorizeTeamGroupDefaultsInTx(
+/** Group management is membership authority, including for changes to Group defaults. */
+export function canManageTeamGroups(context: TeamActorContext): boolean {
+    return context.teamCapabilities.manageGroups;
+}
+
+/** Resolve the target of an admitted defaults edit independently of directory-owned metadata. */
+export async function validateTeamGroupDefaultsTargetInTx(
     tx: Tx,
-    input: Readonly<{ context: TeamActorContext; teamGroupId: string }>,
-): Promise<"group_not_found" | "team_archived" | "team_forbidden" | "group_archived" | null> {
-    const row = await readGroupRowInTx(tx, { teamId: input.context.team.id, groupId: input.teamGroupId });
+    input: Readonly<{ teamId: string; groupId: string }>,
+): Promise<"group_not_found" | "group_archived" | null> {
+    const row = await readGroupRowInTx(tx, input);
     if (!row) return "group_not_found";
-    if (input.context.team.archivedAt !== null) return "team_archived";
-    if (!input.context.teamCapabilities.manageGroups) return "team_forbidden";
-    if (row.archivedAt !== null) return "group_archived";
-    const bindings = await readTeamGroupBindingsInTx(tx, { teamGroupId: row.id });
-    const capabilities = resolveTeamGroupCapabilitiesV1({
-        manageGroups: input.context.teamCapabilities.manageGroups,
-        teamArchivedAt: input.context.team.archivedAt,
-        group: row,
-        management: projectTeamGroupManagementV1(bindings),
-    });
-    return capabilities.manageNativeMembers ? null : "team_forbidden";
+    return row.archivedAt !== null ? "group_archived" : null;
 }
 
 /** Commit-time Group grantability through the canonical member Team directory. */
@@ -705,10 +701,6 @@ export async function getTeamGroupForActorInTx(
     return { ok: true, value: await projectGroupInTx(tx, { context: qualified.value, row }) };
 }
 
-function groupCreateRequestKey(actorAccountId: string, teamId: string, requestKey: string): string {
-    return `teams.groups.create:${actorAccountId}:${teamId}:${requestKey}`;
-}
-
 function groupCreatePayloadDigest(input: Readonly<{
     groupId: string;
     name: PrivateLabelStoredV1;
@@ -750,7 +742,8 @@ export async function createTeamGroupForActorInTx(
     const qualified = await qualifyTeamViewerInTx(tx, { context, authentication: input.authentication });
     if (!qualified.ok) return qualified;
 
-    const dedupeKey = groupCreateRequestKey(context.actorAccountId, input.teamId, input.requestKey);
+    const scope = "teams.groups.create.v1";
+    const dedupeKey = `${scope}:${computeCanonicalDomainSeparatedHexDigest(scope, [context.actorAccountId, input.teamId, input.requestKey])}`;
     const digest = groupCreatePayloadDigest({
         groupId: input.groupId,
         name: input.name,
@@ -758,10 +751,10 @@ export async function createTeamGroupForActorInTx(
     });
     const now = await readTransactionDatabaseTime(tx);
     const recorded = await fetchRepeatKey(tx, dedupeKey, now);
+    const result = `${digest}:${input.groupId}`;
     if (recorded !== null) {
-        const [recordedDigest, recordedGroupId] = recorded.split(":");
-        if (recordedDigest !== digest || !recordedGroupId) return denied("team_conflict");
-        const replayed = await readGroupRowInTx(tx, { teamId: input.teamId, groupId: recordedGroupId });
+        if (recorded !== result) return denied("team_conflict");
+        const replayed = await readGroupRowInTx(tx, input);
         if (!replayed) return denied("team_conflict");
         return { ok: true, value: await projectGroupInTx(tx, { context, row: replayed }) };
     }
@@ -791,7 +784,7 @@ export async function createTeamGroupForActorInTx(
         select: TEAM_GROUP_ROW_SELECT,
     });
 
-    await saveRepeatKey(tx, dedupeKey, `${digest}:${created.id}`, defaultRepeatKeyExpiresAt(now));
+    await saveRepeatKey(tx, dedupeKey, result, defaultRepeatKeyExpiresAt(now));
     await publishTeamChangedInTx(tx, { teamId: input.teamId });
     return { ok: true, value: await projectGroupInTx(tx, { context, row: created }) };
 }
@@ -1020,9 +1013,9 @@ export async function listTeamGroupMembersForActorInTx(
 function authorizeGroupRosterInTx(input: Readonly<{
     context: TeamActorContext;
     row: TeamGroupRow;
-}>): TeamGroupServiceError | null {
+}>): "team_archived" | "team_forbidden" | "group_archived" | null {
     if (input.context.team.archivedAt !== null) return "team_archived";
-    if (!input.context.teamCapabilities.manageGroups) return "team_forbidden";
+    if (!canManageTeamGroups(input.context)) return "team_forbidden";
     if (input.row.archivedAt !== null) return "group_archived";
     return null;
 }

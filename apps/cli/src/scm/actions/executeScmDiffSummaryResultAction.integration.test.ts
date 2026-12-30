@@ -14,6 +14,8 @@ import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/proto
 import { readMessageDisplayText } from '@happier-dev/session-core/messages';
 import { SessionMessageMetaSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
 import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import type { ExecutionRunProfilePrepareStartParams } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
+import { ScmDiffSummaryProfile } from '@/agent/runtime/bridges/executionRun/kinds/scmDiffSummary/ScmDiffSummaryProfile';
 import { publishSavedScmDiffSummaryTurn } from '@/agent/runtime/bridges/executionRun/kinds/scmDiffSummary/publishSavedScmDiffSummaryTurn';
 
 const cwd = '/saved/repository';
@@ -221,10 +223,13 @@ describe('saved SCM result Action boundary', () => {
   it.each([
     ['scm.diffSummary.refine', 'failed'], ['scm.diffSummary.refine', 'cancelled'],
     ['scm.diffSummary.discuss', 'failed'], ['scm.diffSummary.discuss', 'cancelled'],
-    ['scm.diffSummary.addOutputs', 'running'],
+    ['scm.diffSummary.addOutputs', 'running'], ['scm.diffSummary.addOutputs', 'failed'],
   ] as const)(
     'admits %s to its %s original only after explicit recovery when required', async (actionId, status) => {
-      const saved = await scmDiffSummaryResultStore.create({ cwd, sessionId: 'session', output });
+      const initialOutput = actionId === 'scm.diffSummary.addOutputs'
+        ? ScmDiffSummaryGenerateOutputSchema.parse({ ...output, requestedOutputs: ['walkthrough'],
+          outputs: { walkthrough: output.outputs?.walkthrough } }) : output;
+      const saved = await scmDiffSummaryResultStore.create({ cwd, sessionId: 'session', output: initialOutput });
       const admissions: string[] = [];
       let recoveryAccepted = status === 'running';
       const executor = createScmResultActionExecutor(({ actionId, input, context, executeCanonicalAction }) =>
@@ -254,9 +259,26 @@ describe('saved SCM result Action boundary', () => {
       expect(response).toMatchObject({ ok: true, result: { success: true, runId: run.runId } });
       expect(admissions).toHaveLength(1);
       expect(await scmDiffSummaryResultStore.readInput({ cwd, resultId: saved.resultId, inputIds: admissions })).not.toBeNull();
+      if (actionId === 'scm.diffSummary.addOutputs') {
+        const complete = await publishSavedScmDiffSummaryTurn({ start: { ...run, sessionId: 'session', backendId: 'codex',
+          instructions: '', intentInput: { cwd, comparison: output.comparison, resultId: saved.resultId } },
+          turnId: 'add-summary', inputIds: admissions,
+          previousStructuredMeta: { kind: 'scm_diff_summary.v1', payload: saved.output },
+          rawText: JSON.stringify({ summaryMarkdown: 'Added summary' }), finishedAtMs: 10,
+        }, () => null);
+        expect(complete?.toolResultMeta).toMatchObject({ scmResultUpdate: { status: 'published',
+          outputs: [{ kind: 'summary', change: 'created' }] } });
+        expect(complete?.toolResultOutput).toMatchObject({ outputs: { summary: { value: { summaryMarkdown: 'Added summary' } },
+          walkthrough: initialOutput.outputs?.walkthrough } });
+      }
     });
 
-  it.each(['refused', 'transportFailure', 'typedTransportFailure'] as const)('preserves %s explicit recovery failure without admitting Refine input', async outcome => {
+  it.each([
+    ['scm.diffSummary.refine', 'refused'],
+    ['scm.diffSummary.refine', 'transportFailure'],
+    ['scm.diffSummary.refine', 'typedTransportFailure'],
+    ['scm.diffSummary.addOutputs', 'refused'],
+  ] as const)('preserves the typed recovery outcome for %s on %s without admitting input', async (actionId, outcome) => {
     const saved = await scmDiffSummaryResultStore.create({ cwd, sessionId: 'session', output });
     const send = vi.fn<NonNullable<ActionExecutorDeps['sessionSendMessage']>>(async request => ({ status: 'accepted', localId: request.localId }));
     const executor = createScmResultActionExecutor(({ actionId, input, context, executeCanonicalAction }) =>
@@ -270,8 +292,9 @@ describe('saved SCM result Action boundary', () => {
       },
       sessionSendMessage: send,
     });
-    expect(await executor.execute('scm.diffSummary.refine', { cwd, resultId: saved.resultId, expectedRevision: 0,
-      output: 'walkthrough', instructions: 'Shorten it.' }, { surface: 'cli', bypassApprovals: true }))
+    expect(await executor.execute(actionId, { cwd, resultId: saved.resultId, expectedRevision: 0,
+      ...(actionId === 'scm.diffSummary.addOutputs' ? { outputs: ['summary'] } : { output: 'walkthrough', instructions: 'Shorten it.' }),
+    }, { surface: 'cli', bypassApprovals: true }))
       .toMatchObject(outcome === 'refused'
         ? { ok: false, errorCode: 'execution_run_not_allowed', error: 'Explicit recovery refused' }
         : outcome === 'typedTransportFailure'
@@ -438,7 +461,9 @@ describe('saved SCM result Action boundary', () => {
       .toMatchObject({ ok: true, result: { success: false, errorCode: 'source_not_pending' } });
   });
   it.each(['discuss', 'refine', 'explain', 'seedExplain'] as const)('materializes selected current stop evidence and preserves the separate %s output contract', async (operation) => {
-    const selected = ScmDiffSummaryGenerateOutputSchema.parse({ ...output, comparison: { ...output.comparison,
+    const comparisonId = 'c'.repeat(64);
+    const selected = ScmDiffSummaryGenerateOutputSchema.parse({ ...output, sourceKey: comparisonId,
+      metadata: { ...output.metadata, sourceKey: comparisonId }, comparison: { ...output.comparison, id: comparisonId,
       inventory: { state: 'complete', reasons: [], files: [{ path: 'code.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
         evidence: { state: 'available', unifiedDiff: '@@ -2 +2 @@\n-old\n+saved code\n' },
         occurrences: [{ id: 'HOST-OCCURRENCE-SELECTED', alias: 'c1', path: 'code.ts', before: { startLine: 2, lineCount: 1 },
@@ -458,11 +483,11 @@ describe('saved SCM result Action boundary', () => {
         return { status: 'accepted', localId: request.localId! };
       },
     });
-    let seededInput: Record<string, unknown> | undefined;
+    let seededRequest: ExecutionRunProfilePrepareStartParams['request'] | undefined;
     const executeCanonicalAction: Parameters<ScmActionExecute>[0]['executeCanonicalAction'] = async (id, input) => {
       if (id === 'execution.run.get') return operation === 'seedExplain' ? { ok: false, errorCode: 'execution_run_not_found', error: 'Unavailable' } : { ok: true, result: { run } };
       if (id === 'execution.run.start') {
-        seededInput = (input as { intentInput: Record<string, unknown> }).intentInput;
+        seededRequest = input as ExecutionRunProfilePrepareStartParams['request'];
         return { ok: true, result: { runId: 'seeded', callId: 'call', sidechainId: 'side', status: 'running' } };
       }
       if (id !== 'session.message.send') throw new Error('Discussion must target saved generator');
@@ -477,12 +502,30 @@ describe('saved SCM result Action boundary', () => {
     }, workingDirectory: cwd, executeCanonicalAction, actionContext: { surface: 'rpc', authority: 'present_user' } }))
       .toMatchObject({ success: true, runId: operation === 'seedExplain' ? 'seeded' : run.runId });
     if (operation === 'seedExplain') {
-      expect(seededInput?.instructions).toBe('Explain finding');
-      expect(seededInput?.reviewExplanation).toBeUndefined();
-      expect(seededInput?.reviewExplanationInputId).toEqual(expect.any(String));
-      const pending = await scmDiffSummaryResultStore.readInput({ cwd, resultId: created.resultId,
-        inputIds: [String(seededInput?.reviewExplanationInputId)] });
+      if (!seededRequest?.localInputId) throw new Error('Expected the replacement Start request');
+      const seededInput = seededRequest.intentInput as Record<string, unknown>;
+      expect(seededInput.instructions).toBe('Explain finding');
+      expect(seededInput.reviewExplanation).toBeUndefined();
+      expect(seededInput.reviewExplanationInputId).toEqual(expect.any(String));
+      const scope = { cwd, sessionId: 'session', resultId: created.resultId };
+      const seedId = String(seededInput.reviewExplanationInputId);
+      const pending = await scmDiffSummaryResultStore.readInput({ ...scope, inputIds: [seedId] });
       expect(pending?.reviewExplanation).toMatchObject({ targets, requestedBy: { kind: 'user' } });
+      if (!selected.comparison || !selected.metadata) throw new Error('Expected captured evidence');
+      const prepared = await ScmDiffSummaryProfile.prepareStartParams?.({ cwd, sessionId: 'session', request: seededRequest,
+        capturedScmComparison: { comparison: selected.comparison, metadata: selected.metadata, files: [] } });
+      if (typeof prepared?.instructions !== 'string') throw new Error('Expected prepared replacement instructions');
+      const start = { ...run, runId: 'seeded', sessionId: 'session', backendId: 'codex',
+        instructions: prepared.instructions, intentInput: prepared?.intentInput };
+      const initial = await ScmDiffSummaryProfile.onStarted?.({ start, rawText: '', finishedAtMs: 1 });
+      const complete = await ScmDiffSummaryProfile.onTurnComplete?.({ start, finishedAtMs: 2, turnId: 'explanation-turn',
+        previousStructuredMeta: initial?.structuredMeta, inputIds: [seededRequest.localInputId],
+        rawText: JSON.stringify({ reviewExplanations: [{ stopId: 'stop', markdown: 'Replacement explanation' }] }) });
+      expect(complete?.toolResultOutput).toMatchObject({ outputs: { walkthrough: { value: { stops: [{
+        explanationMarkdown: 'Current manual reasoning', reviewExplanations: [{ markdown: 'Replacement explanation' }],
+      }] } } } });
+      expect(seedId).not.toBe(seededRequest.localInputId);
+      expect(await scmDiffSummaryResultStore.readInput({ ...scope, inputIds: [seedId, seededRequest.localInputId] })).toBeNull();
       return;
     }
     expect(sent?.message).toContain('Current manual reasoning');

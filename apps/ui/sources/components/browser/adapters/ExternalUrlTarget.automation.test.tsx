@@ -40,6 +40,10 @@ vi.mock('react-native-webview', () => ({
             const source = props.source as { uri: string };
             const guest = new JSDOM('<button id="go">Go</button><output>Idle</output>', { url: source.uri, runScripts: 'outside-only' });
             vi.spyOn(guest.window.HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+            // JSDOM supplies the guest DOM. Supply the visible button's native layout fragment.
+            const rect = new guest.window.DOMRect(10, 10, 100, 25);
+            vi.spyOn(guest.window.document.querySelector('#go')!, 'getClientRects')
+                .mockReturnValue(Object.assign([rect], { item: (index: number) => index === 0 ? rect : null }));
             guest.window.document.querySelector('#go')?.addEventListener('click', () => {
                 guest.window.document.querySelector('output')!.textContent = 'Clicked';
             });
@@ -129,6 +133,10 @@ describe('ExternalUrlTarget automation composition', () => {
     it('executes through the host-selected desktop target in its native child guest and retires its owner on unmount', async () => {
         const page = new JSDOM('<button id="go">Go</button><output>Idle</output>', { url: 'https://example.com/', runScripts: 'outside-only' });
         vi.spyOn(page.window.HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+        // JSDOM supplies the guest DOM. Supply the visible button's native layout fragment.
+        const rect = new page.window.DOMRect(10, 10, 100, 25);
+        vi.spyOn(page.window.document.querySelector('#go')!, 'getClientRects')
+            .mockReturnValue(Object.assign([rect], { item: (index: number) => index === 0 ? rect : null }));
         const messages: string[] = [];
         Object.defineProperty(page.window, 'ipc', { value: { postMessage: (raw: string) => {
             messages.push(raw);

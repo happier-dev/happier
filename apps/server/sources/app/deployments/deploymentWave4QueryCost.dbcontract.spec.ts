@@ -466,8 +466,8 @@ describe('O-DEPLOY Wave 4 Server hot-path optimizations ([S1]-[S7])', () => {
         });
         await db.deploymentEnvironment.update({ where: { id: env.id }, data: { runtimeTargetLinkId: runtimeLink.id } });
 
-        // 3a: unlinkDeploymentTargetInTx (non-runtime data link with buildMachineId) -> 1 DeploymentTargetLink read, 0 Machine.findUnique
-        await withQueryCounter(async (tx, { countReads, countAction }) => {
+        // 3a: record-only unlink reads the links once and the builder once to retain its grants.
+        await withQueryCounter(async (tx, { countReads }) => {
             const unlinked = await unlinkDeploymentTargetInTx(tx, owner.id, {
                 serverId,
                 environmentId: env.id,
@@ -478,7 +478,7 @@ describe('O-DEPLOY Wave 4 Server hot-path optimizations ([S1]-[S7])', () => {
             });
             expect(unlinked).toMatchObject({ ok: true, targetLinkId: dataLink.id });
             expect(countReads('DeploymentTargetLink')).toBe(1);
-            expect(countAction('Machine', 'findUnique')).toBe(0);
+            expect(countReads('Machine')).toBe(1);
         });
 
         // 3b: linkDeploymentTargetInTx with replacesLinkId -> 1 DeploymentTargetLink read

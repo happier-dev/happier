@@ -11,7 +11,9 @@ import { readBuiltInSettingDeclarationV1 } from '@happier-dev/protocol/actions/s
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
-import type { SettingRef, SettingValue } from './settingDeclarations';
+import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
+import { hasReadScopedAccountSettings } from '@/sync/ops/account/scopedAccountSettings';
+import { readBuiltInSettingUiStorage, type SettingRef, type SettingValue } from './settingDeclarations';
 
 export type SettingActionAddress = Pick<SettingRef, 'anchor'> & Readonly<{ key?: string; target?: SettingsDeclarationTargetV1 }>;
 
@@ -84,6 +86,24 @@ export function useSettingActionWriter(options: Readonly<{
                 ? 'setting_not_bound' : 'action_account_scope_changed';
             return { ok: false, errorCode, error: errorCode };
         }
+        if (value !== null && typeof value === 'object' && setting.target?.kind !== 'public_profile_draft'
+            && !isDemoRuntimeInstalled()) {
+            const declared = readBuiltInSettingDeclarationV1(setting.anchor)?.storage;
+            if (declared?.scope === 'account' && declared.kind !== 'automationSettings') {
+                const binding = readBuiltInSettingUiStorage(setting.anchor);
+                const entryMutation = binding?.scope === 'account' && 'kind' in binding && binding.kind === 'owner'
+                    ? binding.entryMutation : undefined;
+                // Known keyed owners update their target only. Other keyed requests are refused by the Action owner.
+                const isEntry = setting.key !== undefined || entryMutation === true
+                    || (typeof entryMutation === 'function' && entryMutation(value));
+                if (!isEntry) {
+                    const state = getStorage().getState();
+                    const hasRead = areAccountSettingsScopesEqual(lifetime.scope, state.settingsScope)
+                        ? state.settingsVersion !== null : hasReadScopedAccountSettings(lifetime);
+                    if (!hasRead) return { ok: false, errorCode: 'setting_not_bound', error: 'setting_not_bound' };
+                }
+            }
+        }
         const input = { anchor: setting.anchor, ...revision, ...(setting.key !== undefined ? { key: setting.key } : {}),
             ...(setting.target ? { target: setting.target } : {}), value };
         const mountedOperation = {
@@ -98,6 +118,7 @@ export function useSettingActionWriter(options: Readonly<{
             ? operation.invocation.execute(mounted, 'settings.set', input, mountedOperation)
             : mounted.execute('settings.set', input, mountedOperation));
     }, [isAccountCurrent, lifetime, localFrontDoor, localLifetime, mounted.isCurrent, mounted.execute, mounted.executeForCaller, mounted.binding, scope]);
-    return React.useMemo(() => Object.assign(write, { isCurrent, isAccountCurrent,
-        ready: mounted.ready, approval: mounted.approval }), [isCurrent, isAccountCurrent, write, mounted.ready, mounted.approval]);
+    const accountServerId = scope?.serverId;
+    return React.useMemo(() => Object.assign(write, { isCurrent, isAccountCurrent, accountServerId,
+        ready: mounted.ready, approval: mounted.approval }), [isCurrent, isAccountCurrent, accountServerId, write, mounted.ready, mounted.approval]);
 }

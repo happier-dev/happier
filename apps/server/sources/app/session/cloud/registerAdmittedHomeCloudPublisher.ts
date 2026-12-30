@@ -15,23 +15,30 @@ import { openAdmittedHomeCloudPublisher } from './openAdmittedHomeCloudPublisher
 type Presence = Pick<ReturnType<typeof createSessionPublisherPresence>, 'registerHomePublisher' | 'closeHomePublisher'>;
 
 type RegisteredOpenInput = Parameters<typeof openAdmittedHomeCloudPublisher>[0];
-export type OpenHomeCloudPublisher = (params: Pick<RegisteredOpenInput, 'prepared' | 'requester' | 'openSignal' | 'resumedStopRequestId'>
+export type OpenHomeCloudPublisher = (params: Pick<RegisteredOpenInput, 'prepared' | 'requester' | 'resumedStopRequestId'>
     & Readonly<{
+        openSignal?: AbortSignal;
         placement: HomeSessionRuntimePlacement;
         expectedPublisherGeneration: bigint;
         metadata?: Awaited<ReturnType<typeof readAdmittedHomeCloudOwnerMetadata>>;
+        beforeOpen?(authority: HomeSessionPublisherAuthority): Promise<void>;
         /** The retained vendor turn this requester is admitted to take up. */
-        runningTurn?: Readonly<{ turnId: string; agentTurnId: string }>;
+        runningTurn?: Readonly<{
+            turnId: string; agentTurnId: string;
+            /** Opened by a Stop, which also closes it. What waits stays where it is until somebody resumes the Session. */
+            onlyToStop?: true;
+        }>;
     }>) => Promise<void>;
 
 /** Adopt the registered generation before the admitted Open reaches the vendor. */
 export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters<typeof openAdmittedHomeCloudPublisher>[0], 'authority'> & Readonly<{
     presence: Presence;
+    beforeOpen?: Parameters<OpenHomeCloudPublisher>[0]['beforeOpen'];
     placement: HomeSessionRuntimePlacement;
     expectedPublisherGeneration: bigint;
     runningTurn?: Parameters<OpenHomeCloudPublisher>[0]['runningTurn'];
 }>) {
-    const { presence, placement, expectedPublisherGeneration, runningTurn, ...open } = params;
+    const { presence, placement, expectedPublisherGeneration, runningTurn, beforeOpen, ...open } = params;
     const { sessionId, accountId: publisherAccountId } = placement;
     const { signal: hostSignal, openSignal, requester, reportCleanupFailure } = open;
     const lifetime = new AbortController();
@@ -50,6 +57,7 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
         });
         if (registered.status === 'rejected') throw new PluginError({ code: registered.reason, effectAttempted: false });
         authority = { ...placement, publisherGeneration: registered.publisherGeneration };
+        if (beforeOpen) await beforeOpen(authority);
         void publishSessionAfterCommit(sessionId, 'Runtime registered', () => publishSessionPublisherReachability({
             sessionId, publisherAccountId, result: registered,
         }));
@@ -58,24 +66,51 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
         const opened = await openAdmittedHomeCloudPublisher({ ...open, authority, signal });
         const publisher = authority;
         let closing: Promise<Awaited<ReturnType<Presence['closeHomePublisher']>>> | undefined;
-        function close(reason: Parameters<typeof opened.runtime.resetOrDisposeRuntime>[0], mutationId: string) {
+        function close(
+            reason: Parameters<typeof opened.runtime.resetOrDisposeRuntime>[0], mutationId: string, publisherDisconnected?: true,
+            finishCancellation?: Promise<void>,
+        ) {
             closing ??= Promise.resolve().then(async () => {
-                lifetime.abort();
+                if (!finishCancellation) lifetime.abort();
                 try {
-                    return await presence.closeHomePublisher(publisher, mutationId);
+                    return await presence.closeHomePublisher(publisher, mutationId, publisherDisconnected);
                 } finally {
                     await Promise.resolve().then(() => opened.publication.dispose()).catch(reportCleanupFailure);
                     await Promise.resolve().then(() => opened.publications.dispose()).catch(reportCleanupFailure);
-                    await opened.runtime.resetOrDisposeRuntime(reason).catch(reportCleanupFailure);
+                    const dispose = async () => {
+                        lifetime.abort();
+                        await opened.runtime.resetOrDisposeRuntime(reason).catch(reportCleanupFailure);
+                    };
+                    // Retire publication now. An already dispatched Stop may finish under the Home's lifetime.
+                    if (finishCancellation) void finishCancellation.finally(dispose).catch(reportCleanupFailure);
+                    else await dispose();
                 }
             });
             return closing;
         }
-        let turnToTakeUp = runningTurn;
+        // A recovered Broker turn reaches this publisher through the observation stream.
+        // Stop shares that observation before asking the native runtime to cancel its turn.
+        const retainedTurnReady = runningTurn && open.prepared.brokerStartOperationId
+            ? Promise.withResolvers<void>() : undefined;
+        if (retainedTurnReady) {
+            const unsubscribe = opened.runtime.subscribeRuntimeEvents(event => {
+                if (event.kind === 'runtime-ended'
+                    || (event.kind === 'turn-start' && event.turnId === runningTurn?.turnId)) retainedTurnReady.resolve();
+            });
+            const onAbort = () => retainedTurnReady.resolve();
+            signal.addEventListener('abort', onAbort, { once: true });
+            if (signal.aborted) onAbort();
+            void retainedTurnReady.promise.then(() => {
+                unsubscribe();
+                signal.removeEventListener('abort', onAbort);
+            });
+        }
+        // Only the turn itself goes to the runtime; `onlyToStop` stays in this Home.
+        let turnToTakeUp = runningTurn && { turnId: runningTurn.turnId, agentTurnId: runningTurn.agentTurnId };
         let pendingWake = false;
         let drainingPending = false;
         function wakePending() {
-            if (signal.aborted) return;
+            if (closing || signal.aborted) return;
             pendingWake = true;
             if (drainingPending) return;
             drainingPending = true;
@@ -86,8 +121,8 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
                     turnToTakeUp = undefined;
                     if (takesUp) await opened.takeUpTurn(takesUp).catch(error => {
                         if (!signal.aborted) reportCleanupFailure(error);
-                    });
-                    while (pendingWake && !signal.aborted) {
+                    }).finally(() => retainedTurnReady?.resolve());
+                    while (pendingWake && !runningTurn?.onlyToStop && !closing && !signal.aborted) {
                         pendingWake = false;
                         await drainHomeCloudPendingInputs({
                             publisher, signal,
@@ -96,6 +131,7 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
                                 reportPublicationFailure: reportCleanupFailure,
                             }),
                             readPermissionCeiling: () => opened.permissionCeiling,
+                            readDispatchSelection: opened.readDispatchSelection,
                             reportPublicationFailure: reportCleanupFailure,
                         }).then(async () => {
                             if (!pendingWake && !signal.aborted) await opened.publication.announceReady();
@@ -110,7 +146,7 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
         }
         // Open reconciles accepted input even when its wake happened while stopped.
         wakePending();
-        return { authority, opened, signal, close, wakePending };
+        return { authority, opened, signal, close, wakePending, retainedTurnReady: retainedTurnReady?.promise };
     } catch (error) {
         lifetime.abort();
         if (authority) await presence.closeHomePublisher(authority, requester.requestId).catch(reportCleanupFailure);

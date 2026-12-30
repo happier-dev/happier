@@ -48,6 +48,14 @@ export const ProjectStarterCreateInputV1Schema = lazyZodSchema(() => z.strictObj
 })));
 export type ProjectStarterCreateInputV1 = z.infer<typeof ProjectStarterCreateInputV1Schema>;
 
+/** A visible retry names the receipt on the original Machine. That Machine holds the reviewed operands. */
+export const ProjectStarterReceiptRetryV1Schema = lazyZodSchema(() => z.strictObject({
+  serverId: text(), machineId: text(), resumeOperationId: text(),
+}));
+export type ProjectStarterReceiptRetryV1 = z.infer<typeof ProjectStarterReceiptRetryV1Schema>;
+export const ProjectStarterCreateInvocationV1Schema = lazyZodSchema(() =>
+  z.union([ProjectStarterCreateInputV1Schema, ProjectStarterReceiptRetryV1Schema]));
+
 /** Preserve the selected Machine's path spelling instead of using this host's OS. */
 export function projectStarterDestinationPathV1(parentPath: string, name: string): string {
   const separator = !parentPath.startsWith('/') && parentPath.includes('\\') ? '\\' : '/';

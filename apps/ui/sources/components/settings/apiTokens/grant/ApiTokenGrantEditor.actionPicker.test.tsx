@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { MANAGED_SESSION_HOOKS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 
 import { resolveActionSettingsPlacement } from '@/components/settings/actions/actionSettingsFamily';
@@ -41,7 +42,7 @@ vi.mock('@/components/ui/lists/Item', async (importOriginal) => {
     }) };
 });
 
-const { ApiTokenGrantEditor } = await import('./ApiTokenGrantEditor');
+const { ApiTokenGrantApproveRow, ApiTokenGrantEditor, ApiTokenGrantPickerBody } = await import('./ApiTokenGrantEditor');
 
 afterEach(() => { standardCleanup(); });
 
@@ -72,7 +73,83 @@ async function mountGrant(initialGrant: ApiTokenGrantV1) {
     };
 }
 
+it('removes one missing Session without clearing the other saved target', async () => {
+    const saved: ApiTokenGrantV1 = {
+        ...API_TOKEN_FULL_GRANT_V1,
+        targets: { sessions: ['deleted-session', 'other-session'], machines: [] },
+    };
+    let grant = saved;
+    function Host() {
+        const [value, setValue] = React.useState(saved);
+        return <ApiTokenGrantPickerBody picker="targets" name="Zed" value={value}
+            onChange={(next) => { grant = next; setValue(next); }} onPickerChange={() => {}} />;
+    }
+    const screen = await renderScreen(<Host />);
+    expect(screen.getTextContent()).toContain(t('settings.session'));
+    await screen.pressByTestIdAsync('api-token-grant-session:deleted-session');
+    expect(screen.findByTestId('api-token-grant-session:deleted-session')).toBeNull();
+    expect(screen.findByTestId('api-token-grant-session:other-session')).toBeTruthy();
+    expect(grant.targets?.sessions).toEqual(['other-session']);
+});
+
 describe('choosing a token’s Actions', () => {
+    const custom: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [] } };
+    const oauth = { resource: 'https://home.example.test/mcp', scope: 'mcp' };
+
+    it('offers an unselected MCP-only Action in consent and saved assistant access, with API keys excluded', async () => {
+        const id = MANAGED_SESSION_HOOKS_ACTION_ID_V1;
+        const consent = await renderScreen(<ApiTokenGrantPickerBody picker="actionList" name="Zed" audience="mcp"
+            value={custom} onChange={() => {}} onPickerChange={() => {}} />);
+        await act(async () => { consent.findByTestId(`${PICKER}.search`)!.props.onChangeText(id); });
+        expect(consent.findByTestId(row(id))).toBeTruthy();
+        await consent.unmount();
+
+        const key = await mountGrant(custom);
+        await key.search(id);
+        expect(key.screen.findByTestId(row(id))).toBeNull();
+        await key.screen.unmount();
+
+        const assistant = await mountGrant({ ...custom, oauth });
+        await assistant.search(id);
+        expect(assistant.screen.findByTestId(row(id))).toBeTruthy();
+        await assistant.screen.pressByTestIdAsync(row(id));
+        expect(assistant.actions().ids).toEqual([id]);
+    });
+
+    it('shows MCP Account Off on a saved assistant when the same Action is available to an API key', async () => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const before = storage.getState().settings;
+        const result = 'api-token-grant-action-result:session.list';
+        try {
+            await act(async () => { storage.setState({ settings: { ...before, actionsSettingsV1: normalizeActionsSettingsV1({
+                v: 1, actions: { 'session.list': { disabledSurfaces: ['mcp'] } },
+            }) } }); });
+            const key = await mountGrant(custom);
+            expect(key.screen.findByTestId(row('session.list'))).toBeTruthy();
+            expect(key.screen.findByTestId(result)).toBeNull();
+            await key.screen.unmount();
+
+            const assistant = await mountGrant({ ...custom, oauth });
+            expect(assistant.screen.findByTestId(result)?.props.children).toBe(t('actionPicker.accountOff'));
+        } finally {
+            await act(async () => { storage.setState({ settings: before }); });
+        }
+    });
+
+    it.each([['API key', {}], ['assistant', { oauth }]] as const)('says which Actions don’t work with the computers chosen for an %s', async (_name, connection) => {
+        const chosen = await mountGrant({ ...custom, ...connection, targets: { sessions: [], machines: ['computer-1'] } });
+        const fact = async (picker: typeof chosen, id: string) => {
+            await picker.search(id);
+            expect(picker.screen.findByTestId(row(id)), id).toBeTruthy();
+            return picker.screen.findByTestId(`api-token-grant-action-result:${id}`)?.props.children;
+        };
+        for (const id of ['workflow.trigger.remove', 'artifact.list']) expect(await fact(chosen, id), id).toBe(t('actionPicker.outsideLimit'));
+        for (const id of ['session.status.get', 'workflow.run.start']) expect(await fact(chosen, id), id).not.toBe(t('actionPicker.outsideLimit'));
+        await chosen.screen.unmount();
+        const everywhere = await mountGrant({ ...custom, ...connection });
+        for (const id of ['workflow.trigger.remove', 'artifact.list']) expect(await fact(everywhere, id), id).not.toBe(t('actionPicker.outsideLimit'));
+    });
+
     it('replaces stopped Profile rules with only the Action picked by hand', async () => {
         const picker = await mountPicker({ families: [], ids: ['artifact.list'] }, {
             approvalProfile: { profileId: 'profile-1', profileRevision: { headerVersion: 1, bodyVersion: 1 } },
@@ -148,6 +225,10 @@ describe('choosing a token’s Actions', () => {
             .toBe('Clear, Source control');
         await picker.screen.pressByTestIdAsync(sectionAction);
         expect(picker.actions()).toEqual({ families: [], ids: ['session.list'] });
+        expect(picker.screen.findByTestId(`${PICKER}.summary.undo`)).toBeTruthy();
+        await picker.screen.pressByTestIdAsync(row('scm.worktree.remove'));
+        expect(picker.actions().ids).toContain('scm.worktree.remove');
+        expect(picker.screen.findByTestId(`${PICKER}.summary.undo`)).toBeNull();
     });
 
     it('keeps a stored whole group: its Actions stay with it, and only removing the group takes them away', async () => {
@@ -373,6 +454,19 @@ describe('an Action’s details and the Show only filter', () => {
         await showOnly(picker, 'off');
         expect(picker.screen.findAll((node) => /^action-picker\.action:/.test(String(node.props?.testID ?? '')))).toHaveLength(0);
     });
+});
+
+it.each([
+    [true, null, 'onWithBackgroundRuns'],
+    [true, ['default'], 'on'],
+    [false, null, 'off'],
+] as const)('explains where a connected assistant can approve (%s, %j)', async (approve, permissionModes, message) => {
+    await preloadTranslations('en');
+    const grant: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1, approve,
+        permissionModes: permissionModes ? [...permissionModes] : null,
+        oauth: { resource: 'https://home.example.test/mcp', scope: 'mcp:tools' } };
+    const screen = await renderScreen(<ApiTokenGrantApproveRow value={grant} onChange={() => {}} />);
+    expect(screen.getTextContent()).toContain(t(`settingsApiTokens.grant.approve.${message}`));
 });
 
 describe('choosing what a limited token may do', () => {

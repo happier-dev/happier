@@ -109,6 +109,13 @@ export type ConnectedAccountRequestAuthPurposeUse = Readonly<{
 export type ConnectedAccountRequestAuthResolvedBinding = Readonly<{
     account: QualifiedConnectedAccountRef;
     credentialRevision: string;
+    /** One Home open admitted for this lookup. Only the binding owner can materialize it. */
+    directBearer?: (input: Readonly<{
+        subjectId: string;
+        binding: QualifiedConnectedAccountPurposeBindingV1;
+        materialization: QualifiedConnectedAccountRequestAuthUseV1['materialization'];
+        signal: AbortSignal;
+    }>) => Promise<HeadersMaterial>;
     modelId?: string;
     /** The account was selected for this use without moving the pool. */
     modelSelectedAlternate?: true;
@@ -809,7 +816,8 @@ export function createConnectedAccountRequestAuthService(
                 }),
             );
             if (!subject.isCurrent()) return null;
-            if (!current || !resolvedMatchesBinding(currentUse.binding, current)) continue;
+            // A borrower cannot refresh or update the lender's credential. Home decides on the next lookup.
+            if (!current || current.directBearer || !resolvedMatchesBinding(currentUse.binding, current)) continue;
             const resolved = (allowMovedPool ? readBindingBeforePoolMoved(context, current) : null) ?? current;
             if (!contextMatchesResolved(context, resolved, allowReplacedCredential)) continue;
             const cacheKey = leaseKey(resolved, currentUse.use.materialization, subject, resolveAuthorityScopeId(subject));

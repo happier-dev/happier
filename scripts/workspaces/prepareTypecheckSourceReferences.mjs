@@ -94,7 +94,6 @@ export async function prepareReferencedTypecheckDeclarations(projects, cwd, inve
     const prior = foreignProjects.get(foreign.configPath);
     foreignProjects.set(foreign.configPath, prior ? { ...foreign,
       workspaceImports: new Set([...prior.workspaceImports, ...foreign.workspaceImports]),
-      observedDistImports: new Set([...(prior.observedDistImports ?? []), ...(foreign.observedDistImports ?? [])]),
       files: [...new Set([...prior.files, ...foreign.files])],
       references: [...prior.references, ...foreign.references],
       ambientInputs: [...new Set([...prior.ambientInputs, ...foreign.ambientInputs])],
@@ -145,7 +144,7 @@ export async function prepareReferencedTypecheckDeclarations(projects, cwd, inve
     });
     const args = ['--singleThreaded', '--project', project];
     producers.push({ project, authoredProject: foreign.configPath, args, authoredArgs: args,
-      workspaceImports: foreign.workspaceImports, observedDistImports: foreign.observedDistImports });
+      workspaceImports: foreign.workspaceImports });
     redirects.set(foreign.configPath, project);
     if (foreign.files.some(file => file.endsWith('.tsx'))) jsxProjects.add(project);
     memberships.set(foreign.configPath, new Map(foreign.files.map(file => [file, project])));

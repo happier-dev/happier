@@ -1,4 +1,4 @@
-import { access, readFile } from 'node:fs/promises';
+import { access, appendFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
@@ -7,6 +7,11 @@ import { SessionToolsSearchOutputV1Schema } from '@happier-dev/protocol/actions/
 import { readMcpAppToolResultV1 } from '@happier-dev/protocol/mcp/apps/mcpAppSessionV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc/errors';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { normalizeRawMessage } from '@happier-dev/session-core/raw';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import type { AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { projectRuntimeTranscriptEvent, type RuntimeTranscriptProjectionSession } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
+import { createPiMcpToolPolicyContractFixture } from '../../../../../packages/plugins/pi/src/agent/tools/mcpToolPolicy.test-support';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { callSessionMcpToolByTarget } from '@/cli/commands/toolsSessionMcp';
@@ -79,6 +84,77 @@ describe.runIf(process.platform === 'linux')('Managed Session MCP Apps', () => {
     } finally { await agent.close(); await fixture.close(); await permission.reset(); }
   }));
 
+  it('opens and reopens the App from the stored result of an installed Pi tool call', () => withTempDir('happier-pi-mcp-app-', async cwd => {
+    vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
+    const sessionId = 'code-mode-session';
+    const rpc = new RpcHandlerManager({ scopeKind: 'session', scopePrefix: sessionId, encryptionMode: 'plain' });
+    const native = createPiMcpToolPolicyContractFixture();
+    await native.fixtureServer.prepare({ cwd });
+    const { permission } = createCodeModePermissionFixture();
+    const fixture = await openCodeModeMcpFixture({
+      featureEnabled: true,
+      servers: [{ ...codeModeStdioServer('records', [
+        'ordinary',
+        { name: 'dashboard', _meta: { ui: { resourceUri: 'ui://records/dashboard' } } },
+      ]), tools: { default: 'allow_all', overrides: {}, loading: 'every_turn' } }],
+      profile: { includeHappierMcpServer: false, agentAcceptsUserMcp: true, mcpPermissionHandler: permission },
+      session: { rpcHandlerManager: rpc },
+    });
+    let runtime: AgentSessionRuntime | undefined;
+    try {
+      runtime = await native.openSession({ kind: 'create', sessionId, cwd, mcpServers: fixture.profile.mcpServers });
+      const arguments_ = { namespace: 'main', key: 'first' };
+      for (const tool of ['ordinary', 'dashboard']) {
+        await expect(native.invokeTool(runtime, { server: 'records', tool, arguments: arguments_, approvalScope: 'once' }))
+          .resolves.toMatchObject({ outcome: 'completed' });
+      }
+
+      const rowsPath = join(cwd, 'committed-transcript.jsonl');
+      let sequence = 0;
+      const transcript: RuntimeTranscriptProjectionSession = {
+        sessionId,
+        async enqueueAgentMessageCommitted(provider, body, options) {
+          await appendFile(rowsPath, JSON.stringify({ provider, body, options }) + '\n');
+          return { persisted: true, delivered: true, committedSequence: ++sequence };
+        },
+      };
+      for (const event of native.observeLaunch().runtimeEvents as readonly AgentSessionRuntimeEvent[]) {
+        if (event.kind === 'tool-call' || event.kind === 'tool-result') {
+          await expect(projectRuntimeTranscriptEvent({ session: transcript, provider: 'pi', event }))
+            .resolves.toMatchObject({ projected: true });
+        }
+      }
+
+      for (const expectedHtml of ['<!doctype html><p>ordinary:1</p>', '<!doctype html><p>ordinary:2</p>']) {
+        const rows = (await readFile(rowsPath, 'utf8')).trimEnd().split('\n').flatMap((line, index) => {
+          const { provider, body, options } = JSON.parse(line);
+          const normalized = normalizeRawMessage(options.localId, options.localId, index + 1,
+            { role: 'agent', content: { type: 'acp', agentId: provider, data: body }, meta: options.meta }, { seq: index + 1 });
+          return normalized ? [normalized] : [];
+        });
+        const tools = reducer(createReducer(), rows, null).messages.flatMap(message => message.kind === 'tool-call' ? [message.tool] : []);
+        const ordinary = tools.find(tool => tool.name === 'mcp__records__ordinary');
+        expect(ordinary?.result).toEqual({ content: [{ type: 'text', text: '1' }], details: { structuredContent: { received: arguments_ } } });
+        expect(ordinary?.mcpApp).toBeUndefined();
+        const app = tools.find(tool => tool.name === 'mcp__records__dashboard')?.mcpApp;
+        expect(app).toMatchObject({ appRef: expect.any(String), result: {
+          content: [{ type: 'text', text: '2' }], structuredContent: { received: arguments_ },
+        } });
+        await expect(rpc.handleRequest({
+          method: `${sessionId}:${SESSION_RPC_METHODS.SESSION_MCP_APP_RESOURCE_READ_V1}`,
+          params: { sessionId, appRef: app?.appRef },
+          authorization: { kind: 'session.mcpApp', sessionId, accountId: 'contributor' },
+          callerAuthority: 'present_user',
+        }, undefined, 'authenticated_home_socket')).resolves.toMatchObject({ ok: true, result: { html: expectedHtml } });
+      }
+    } finally {
+      await runtime?.dispose();
+      await fixture.close();
+      await permission.reset();
+      await native.fixtureServer.dispose();
+    }
+  }));
+
   it('parks a single Ask at the eager managed call after native transport delegation', async () => {
     vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
     let mcpContext: McpToolPolicyContext | null = null;
@@ -141,7 +217,7 @@ describe.runIf(process.platform === 'linux')('Managed Session MCP Apps', () => {
         content: [{ type: 'text', text: '1' }], structuredContent: { received: arguments_ },
       });
       await expect(agent.callTool({ name: 'other', arguments: arguments_ })).resolves.toMatchObject({
-        isError: true, structuredContent: { errorCode: 'permission_denied' },
+        isError: true, structuredContent: { errorCode: 'unlisted_tool_denied' },
       });
     } finally { await agent.close(); await fixture.close(); await permission.reset(); }
   });

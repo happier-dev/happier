@@ -1,4 +1,12 @@
-/** Exact official installer retrieved 2026-11-04 from https://cdn.coollabs.io/coolify/install.sh. */
+// Docker lists running containers by default. Keep the exact name match
+// because Docker's name filter also matches names containing "coolify".
+export const COOLIFY_CONTAINER_READY = `coolify_container_ready() {
+    containers=$(docker container ls --filter name=coolify --filter health=healthy --format '{{.Names}}') || return 2
+    printf '%s\\n' "$containers" | grep -Fxq coolify
+}
+`;
+
+/** Adapted from the installer at https://cdn.coollabs.io/coolify/install.sh (2026-11-04). */
 export const COOLIFY_INSTALL_SCRIPT = `#!/bin/bash
 ## Do not modify this file. You will lose the ability to install and auto-update!
 
@@ -529,16 +537,6 @@ if [ "$OS_TYPE" = 'amzn' ]; then
     dnf install -y findutils >/dev/null
 fi
 
-# Fetch versions.json once and parse all values from it
-VERSIONS_JSON=$(curl -L --silent https://cdn.coollabs.io/coolify/versions.json)
-CHANNEL_VERSIONS=$(echo "$VERSIONS_JSON" | sed -n "/^    \\"$CHANNEL\\": {/,/^    }/p")
-LATEST_VERSION=$(echo "$CHANNEL_VERSIONS" | sed -n '/"coolify"/,/}/s/.*"version": *"\\([^"]*\\)".*/\\1/p' | head -n 1)
-LATEST_HELPER_VERSION=$(echo "$CHANNEL_VERSIONS" | sed -n '/"helper"/,/}/s/.*"version": *"\\([^"]*\\)".*/\\1/p' | head -n 1)
-
-if [ -z "$LATEST_HELPER_VERSION" ]; then
-    LATEST_HELPER_VERSION=latest
-fi
-
 case "$OS_TYPE" in
 arch | ubuntu | debian | raspbian | centos | fedora | rhel | ol | rocky | sles | opensuse-leap | opensuse-tumbleweed | almalinux | amzn | alpine | postmarketos | tencentos) ;;
 *)
@@ -546,22 +544,6 @@ arch | ubuntu | debian | raspbian | centos | fedora | rhel | ol | rocky | sles |
     exit 1
     ;;
 esac
-
-# Overwrite LATEST_VERSION if user pass a version number
-if [ "$1" != "" ]; then
-    LATEST_VERSION=$1
-    LATEST_VERSION="\${LATEST_VERSION,,}"
-    LATEST_VERSION="\${LATEST_VERSION#v}"
-fi
-
-echo "---------------------------------------------"
-echo "| Operating System  | $OS_TYPE $OS_VERSION"
-echo "| Docker            | $DOCKER_VERSION"
-echo "| Coolify           | $LATEST_VERSION"
-echo "| Helper            | $LATEST_HELPER_VERSION"
-echo "| Docker Pool       | $DOCKER_ADDRESS_POOL_BASE (size $DOCKER_ADDRESS_POOL_SIZE)"
-echo "| Registry URL      | $REGISTRY_URL"
-echo "---------------------------------------------"
 
 ui_flush_warnings
 step_start "Installing required packages" "curl wget git jq openssl"
@@ -613,6 +595,32 @@ else
     log "Required packages installed successfully"
 fi
 step_done
+
+# Fetch versions.json once and parse all values from it
+VERSIONS_JSON=$(curl -L --silent https://cdn.coollabs.io/coolify/versions.json)
+CHANNEL_VERSIONS=$(echo "$VERSIONS_JSON" | sed -n "/^    \\"$CHANNEL\\": {/,/^    }/p")
+LATEST_VERSION=$(echo "$CHANNEL_VERSIONS" | sed -n '/"coolify"/,/}/s/.*"version": *"\\([^"]*\\)".*/\\1/p' | head -n 1)
+LATEST_HELPER_VERSION=$(echo "$CHANNEL_VERSIONS" | sed -n '/"helper"/,/}/s/.*"version": *"\\([^"]*\\)".*/\\1/p' | head -n 1)
+
+if [ -z "$LATEST_HELPER_VERSION" ]; then
+    LATEST_HELPER_VERSION=latest
+fi
+
+# Overwrite LATEST_VERSION if user pass a version number
+if [ "$1" != "" ]; then
+    LATEST_VERSION=$1
+    LATEST_VERSION="\${LATEST_VERSION,,}"
+    LATEST_VERSION="\${LATEST_VERSION#v}"
+fi
+
+echo "---------------------------------------------"
+echo "| Operating System  | $OS_TYPE $OS_VERSION"
+echo "| Docker            | $DOCKER_VERSION"
+echo "| Coolify           | $LATEST_VERSION"
+echo "| Helper            | $LATEST_HELPER_VERSION"
+echo "| Docker Pool       | $DOCKER_ADDRESS_POOL_BASE (size $DOCKER_ADDRESS_POOL_SIZE)"
+echo "| Registry URL      | $REGISTRY_URL"
+echo "---------------------------------------------"
 
 step_start "Checking OpenSSH server configuration"
 
@@ -1124,9 +1132,9 @@ fi
 echo " - Verifying Coolify is healthy..."
 HEALTH_WAIT=60
 HEALTH_WAITED=0
+${COOLIFY_CONTAINER_READY}
 while [ $HEALTH_WAITED -lt $HEALTH_WAIT ]; do
-    HEALTH=$(docker inspect --format='{{.State.Health.Status}}' coolify 2>/dev/null || echo "unknown")
-    if [ "$HEALTH" = "healthy" ]; then
+    if coolify_container_ready; then
         log "Coolify container is healthy"
         echo " - Coolify is ready!"
         break
@@ -1135,8 +1143,8 @@ while [ $HEALTH_WAITED -lt $HEALTH_WAIT ]; do
     HEALTH_WAITED=$((HEALTH_WAITED + 2))
 done
 
-if [ "$HEALTH" != "healthy" ]; then
-    echo " - ERROR: Coolify container is not healthy after \${HEALTH_WAIT}s. Status: $HEALTH"
+if [ $HEALTH_WAITED -ge $HEALTH_WAIT ]; then
+    echo " - ERROR: Coolify container is not healthy after \${HEALTH_WAIT}s."
     echo " - Please check: docker logs coolify"
     exit 1
 fi

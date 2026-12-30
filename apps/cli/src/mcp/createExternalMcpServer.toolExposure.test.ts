@@ -35,8 +35,8 @@ async function listTools(actions: Record<string, unknown>) {
 // search, describe and execute reach all others.
 const defaultToolNames = [
   'action_execute', 'action_spec_get', 'action_spec_search', 'approval_request_decide', 'approval_request_list',
-  'change_title', 'session_activity_get', 'session_list', 'session_message_send', 'session_needs_you_raise',
-  'session_tasks_set', 'watch',
+  'change_title', 'machines_list', 'projects_list', 'session_activity_get', 'session_list', 'session_message_send',
+  'session_needs_you_raise', 'session_status_get', 'session_tasks_set', 'session_transcript_get', 'session_wait_idle', 'watch',
 ].sort();
 
 describe('standalone MCP Action exposure', () => {
@@ -49,8 +49,8 @@ describe('standalone MCP Action exposure', () => {
   });
 
   it('adds exactly one Action for an Account direct override', async () => {
-    expect((await listTools({ 'session.status.get': { toolExposureModes: { mcp: 'direct' } } })).listed)
-      .toEqual([...defaultToolNames, 'session_status_get'].sort());
+    expect((await listTools({ 'session.folders.list': { toolExposureModes: { mcp: 'direct' } } })).listed)
+      .toEqual([...defaultToolNames, 'session_folders_list'].sort());
   });
 
   it('removes an allow-listed direct Action for an Account discoverable-only override', async () => {

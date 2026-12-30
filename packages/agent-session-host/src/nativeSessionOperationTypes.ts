@@ -7,13 +7,13 @@ import type { AgentSessionModelsSource, AgentSessionModesSource, AgentSessionRea
 import type {
     HostProviderInputOutcomeEvidence,
 } from './providerInputOutcome.js';
-import type { AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { SessionRollbackRpcParams, SessionRollbackRpcResult } from '@happier-dev/protocol';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionSchemaV1';
 import type { ManagedSessionHookRequestV1, ManagedSessionHookResultV1 } from '@happier-dev/protocol/sessions/external/hookManagementV1';
 import type { SessionCloudTranscriptObservationResultV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import type { SessionUsageLimitRecoveryResumePromptModeV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
-import type { NativeRealtimeInputAdmissionV1 } from './runtimeTurnAdmissionWitness.js';
+import type { NativeRealtimeInputAdmissionV1, RuntimeTurnAdmissionInput } from './runtimeTurnAdmissionWitness.js';
 
 export type PluginRuntimePromptAcceptedHandler = (info: Readonly<{
     localIds?: readonly string[];
@@ -53,13 +53,23 @@ export type SelfStartedTurnLimit = (startedBy: ActionRequestAttributionV1 | unde
 /** Whose a turn is that no message started, and what it may start. Without a `person` it is the Session's own Account. */
 type TurnWithoutMessage = Readonly<{
     person?: ActionRequestAttributionV1;
-    agentStartCaller?: import('@happier-dev/protocol').AgentStartSessionCallerV1;
-    causalPermissionAuthority?: import('@happier-dev/protocol').SessionInputCausalPermissionAuthorityV1;
-}>;
+}> & Pick<RuntimeTurnAdmissionInput, 'agentStartCaller' | 'causalPermissionAuthority' | 'callerPermissionMode'>;
 /** Somebody typed it in the Agent's own terminal. */
 export type TurnTypedInTerminal = (turnId: string) => TurnWithoutMessage;
 /** The Agent began it without a cause the host knows. `null` can't be told, and such a turn gets nobody's rights. */
-export type TurnWithoutCause = (turnId: string) => Promise<TurnWithoutMessage | null>;
+export type TurnWithoutCause = (
+    turnId: string,
+    event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-start' }>,
+) => TurnWithoutMessage | null | Promise<TurnWithoutMessage | null>;
+
+type CommittedSessionGoalEditV1 =
+    import('@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge').CommittedSessionGoalEditV1;
+
+export type NativeSessionGoalEdit = Readonly<{
+    edit: import('@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc').AdmittedSessionGoalEditV1;
+    onCommitted: (result: CommittedSessionGoalEditV1) => void;
+    readCommitted: () => CommittedSessionGoalEditV1 | undefined;
+}>;
 
 export type NativeSessionGoalOptions = Readonly<{
     status?: string;
@@ -67,6 +77,11 @@ export type NativeSessionGoalOptions = Readonly<{
     setter?: Readonly<{ accountId: string; objective?: string }>;
     /** The control is accepted and applies when the running turn ends. The Agent may be calling from inside that turn. */
     onWaitsForTurn?: () => void;
+    /** Return a typed refusal at the write boundary after any incumbent turn settles. */
+    checkCurrentGoal?: () => string | undefined;
+    goalEdit?: NativeSessionGoalEdit;
+    /** A person finished this Goal: the Agent ends its own, and Happier's finished Goal stays. */
+    keepsFinishedGoal?: boolean;
 }>;
 
 export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{
@@ -90,7 +105,11 @@ export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{
     isTurnInFlight?: () => boolean;
     readActiveTurnId: () => string | null;
     /** Call onRequest after matching the target. A false result skips a duplicate request. */
-    cancelTurnById: (turnId: string, onRequest?: () => boolean) => Promise<false | 'requested' | 'cancelled_before_start'>;
+    cancelTurnById: (
+        turnId: string,
+        onRequest?: () => boolean,
+        options?: Readonly<{ preserveWaitingWork?: boolean }>,
+    ) => Promise<false | 'requested' | 'cancelled_before_start'>;
     /** Declared new-turn delivery and canonical live/idle admission state. */
     canStartNewTurn?: () => boolean;
     /** Whether the running turn takes steering now; with a message, whether it takes that one. */
@@ -115,7 +134,7 @@ export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{
     refreshGoal?: () => unknown;
     refreshSkills?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionRuntime['refreshSkills'];
     setGoal?: (objective: string | undefined, options?: NativeSessionGoalOptions) => unknown;
-    clearGoal?: (options?: Pick<NativeSessionGoalOptions, 'onWaitsForTurn'>) => unknown;
+    clearGoal?: (options?: Pick<NativeSessionGoalOptions, 'onWaitsForTurn' | 'keepsFinishedGoal'>) => unknown;
     listVendorPlugins?: (options?: Readonly<{ cwd?: string }>) => Promise<unknown>;
     listSkills?: (options?: Readonly<{ cwd?: string }>) => Promise<unknown>;
     checkUsageLimitRecoveryNow?: (request: Readonly<{ sessionId: string; agentId?: string; resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1 }>) => Promise<unknown> | unknown;

@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { copyFile, cp, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
@@ -267,6 +268,10 @@ async function publicNativeFixture(actor: Actor, agentId: 'custom-acp' | 'claude
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control,
     agentId === 'managed-server' ? undefined : agentId, true, agentId === 'managed-server' ? managedAgent : undefined, undefined, {
     externalActionAccountId: custodian, homeServerIdentityId: home, ordinaryAccountSession: true,
+    ...(agentId === 'claude' ? {
+      runnerIdentity: () => ({ pid: process.pid, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64),
+        snapshotIdentity: `path:${fileURLToPath(new URL('../../../', import.meta.url))}` }),
+    } : {}),
     machineRpcMethods,
     machineAccess: { custodianAccountId: custodian, role },
     resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: home, machineId: 'machine' }),

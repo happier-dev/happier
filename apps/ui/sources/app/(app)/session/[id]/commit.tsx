@@ -69,14 +69,22 @@ export function CommitScreen() {
 
     React.useEffect(() => {
         if (!shouldRedirect) return;
-        openDetailsTab({
-            key: `commit:${sha}`,
-            kind: 'commit',
-            title: sha.slice(0, 7),
-            resource: { kind: 'commit', commitHash: sha },
-        }, { intent: 'preview' });
-        router.redirect({ pathname: '/session/[id]', params: routeScope.withParams({ id: sessionId }) } as any);
-    }, [openDetailsTab, routeScope, router, sessionId, sha, shouldRedirect]);
+        if (shouldUseDetailsScreen) {
+            openDetailsTab({
+                key: `commit:${sha}`,
+                kind: 'commit',
+                title: sha.slice(0, 7),
+                resource: { kind: 'commit', commitHash: sha },
+            }, { intent: 'preview' });
+        }
+        router.redirect({
+            pathname: '/session/[id]',
+            params: routeScope.withParams({
+                id: sessionId,
+                ...(!shouldUseDetailsScreen ? serializeSessionPaneUrlState({ details: { kind: 'commit', sha } }) : {}),
+            }),
+        });
+    }, [openDetailsTab, routeScope, router, sessionId, sha, shouldRedirect, shouldUseDetailsScreen]);
 
     React.useEffect(() => {
         if (shouldRedirect) return;

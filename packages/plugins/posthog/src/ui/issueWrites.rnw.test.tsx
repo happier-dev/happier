@@ -118,7 +118,7 @@ function detailInput(presentation: 'active' | 'resolved' | 'suppressed', panel: 
   });
 }
 
-function providerBoundary(responses: unknown[]) {
+function providerBoundary(responses: unknown[] | ((request: URL) => unknown)) {
   const methods: string[] = [];
   const context = {
     signal: new AbortController().signal,
@@ -145,9 +145,11 @@ function providerBoundary(responses: unknown[]) {
       http: {
         request: async (input: Readonly<{ url: string; method?: string }>) => {
           methods.push(input.method ?? 'GET');
-          if (responses.length === 0)
+          if (Array.isArray(responses) && responses.length === 0)
             throw new Error(`unexpected request ${input.url}`);
-          const response = responses.shift();
+          const response = typeof responses === 'function'
+            ? await responses(new URL(input.url))
+            : responses.shift();
           if (response instanceof Error) throw response;
           return {
             status: 200,
@@ -199,10 +201,10 @@ async function mountOverview(
       launchInput: input as unknown as JsonValue,
       handlers: {
         // Panel reads are not under test; an unavailable read keeps the observation's state.
-        executeAction: async ({ action, input: actionInput }) => {
+        executeAction: async ({ action, input: actionInput, signal }) => {
           const localId = typeof action === 'string' ? action : action.localId;
           if (readAssignment && (localId === POSTHOG_ACTION_IDS.nativeOverview || localId === POSTHOG_ACTION_IDS.assign)) {
-            return await plugin.invokeAction(localId, actionInput) as JsonValue;
+            return await plugin.invokeAction(localId, actionInput, { surface: 'ui', signal }) as JsonValue;
           }
           throw Object.assign(new Error('unavailable'), {
             code: 'unavailable',
@@ -215,7 +217,7 @@ async function mountOverview(
               publish,
               presentation: request.presentation,
             });
-            return;
+            return { dispose() { controls.delete(request.subscriptionId); } };
           }
           if (request.kind === 'update') {
             controls.get(request.subscriptionId)!.presentation =
@@ -286,16 +288,23 @@ describe('PostHog issue writes in the detail panel', () => {
     expect(boundary.methods.filter(method => method === 'PATCH')).toHaveLength(0);
   });
 
-  it('does not call an unknown current assignee Unassigned or expose its id as a name', async () => {
+  it('replaces an unknown current assignee with a named choice', async () => {
+    const unknown = { ...crudIssueRead, assignee: { type: 'user', id: 999 } };
+    const assigned = { ...crudIssueRead, assignee: { type: 'user', id: 42 } };
+    const members = { results: [{ user: { id: 42, first_name: 'Ada' } }], next: null };
+    const roles = { results: [], next: null };
     const boundary = providerBoundary([
-      { ...crudIssueRead, assignee: { type: 'user', id: 999 } }, queryIssueDetail,
-      { results: [{ user: { id: 42, first_name: 'Ada' } }], next: null }, { results: [], next: null },
+      unknown, queryIssueDetail, members, roles,
+      unknown, { success: true }, assigned,
+      assigned, queryIssueDetail, members, roles,
     ]);
     const page = await mountOverview('active', boundary, 'actions', true);
-    await expect.poll(() => page.fixture.queryByText('Current assignee is unavailable')).toBeDefined();
     expect(await page.fixture.queryByRole('button', { name: 'Assignee, Unassigned' })).toBeUndefined();
     expect(await page.fixture.queryByText('999')).toBeUndefined();
-    expect(boundary.methods.filter(method => method === 'PATCH')).toHaveLength(0);
+    await act(async () => { await page.fixture.press(await page.fixture.findByRole('button', { name: 'Assignee, Current assignee is unavailable' })); });
+    await act(async () => { await page.fixture.press(await page.fixture.getByRole('menuitemradio', { name: 'Ada · User' })); });
+    await expect(page.fixture.findByRole('button', { name: 'Assignee, Ada' })).resolves.toBeDefined();
+    expect(boundary.methods.filter(method => method === 'PATCH')).toHaveLength(1);
   });
 
   it('holds assignment and status writes after an unconfirmed assignment without replay', async () => {
@@ -344,6 +353,54 @@ describe('PostHog issue writes in the detail panel', () => {
       );
     },
   );
+
+  it.each(['overview', 'actions'] as const)('refreshes native status in the mounted %s panel when the applied state changes', async (panel) => {
+    const active = { ...crudIssueRead, assignee: null };
+    const resolved = { ...active, status: 'resolved' };
+    const suppressed = { ...active, status: 'suppressed' };
+    const oldRead = Promise.withResolvers<unknown>();
+    const issueReads = [active, oldRead.promise, resolved, suppressed];
+    const boundary = providerBoundary(({ pathname }) => {
+      if (pathname.endsWith(`/issues/${crudIssueRead.id}/`)) return issueReads.shift();
+      if (pathname.endsWith('/query/issue/')) return queryIssueDetail;
+      if (pathname.endsWith('/members/') || pathname.endsWith('/roles/')) return { results: [], next: null };
+      throw new Error(`Unexpected request ${pathname}`);
+    });
+    const page = await mountOverview('active', boundary, panel, true);
+    const update = async (presentation: 'active' | 'resolved', nativeLabel: string = presentation) => {
+      const input = detailInput(presentation, panel);
+      await act(async () => { await page.fixture.updateLaunchInput({
+        ...input, observation: { ...input.observation, snapshot: {
+          ...input.observation.snapshot, state: { presentation, nativeLabel },
+        } },
+      } as unknown as JsonValue); });
+    };
+    const expectStatus = async (status: 'active' | 'resolved' | 'suppressed') => {
+      if (panel === 'actions') {
+        const titles = { active: ['Resolve', 'Suppress'], resolved: ['Suppress'], suppressed: ['Unsuppress'] };
+        await expect.poll(() => [...page.controls.values()].map(({ presentation }) => presentation.title)).toEqual(titles[status]);
+      } else if (status === 'suppressed') {
+        await expect.poll(() => page.fixture.queryByText('PostHog reports a different status')).toBeDefined();
+        await expect.poll(() => page.fixture.queryByText('suppressed')).toBeDefined();
+      } else {
+        expect(await page.fixture.queryByText('PostHog reports a different status')).toBeUndefined();
+      }
+    };
+    await expectStatus('active');
+    await expect.poll(() => issueReads).toHaveLength(3);
+    await update('active', 'open');
+    await expect.poll(() => issueReads).toHaveLength(2);
+    await update('resolved');
+    await expect.poll(() => issueReads).toHaveLength(1);
+    await expectStatus('resolved');
+
+    await act(async () => { oldRead.resolve(active); });
+    await expectStatus('resolved');
+
+    await update('resolved', 'fixed');
+    await expect.poll(() => issueReads).toHaveLength(0);
+    await expectStatus('suppressed');
+  });
 
   it('suppresses through the registered writer once and reports the confirmed state', async () => {
     const boundary = providerBoundary([

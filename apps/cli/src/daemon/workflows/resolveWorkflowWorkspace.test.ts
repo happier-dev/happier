@@ -1,11 +1,15 @@
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
+import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { convertLegacyAutomationRecipeToInlineWorkflowV1 } from '@happier-dev/protocol/automations/automationLegacyWorkflowV1';
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, realpath, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { WorkflowBlock, WorkflowDefinitionV1, WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { WorkflowProjectTargetV1Schema, WorkflowAcceptedWorkspaceTargetV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
 import {  WorkflowRuntimeInterruption, workflowInvocationKey } from './coordinator';
@@ -198,6 +202,105 @@ describe('resolveWorkflowWorkspace', () => {
       .toEqual({ ok: false, code: 'workspace_conflict' });
   });
 
+  it('refuses a selected base revision absent from the Git checkout before creating a worktree', async () => {
+    const fixture = await createTemporaryGitProject();
+    try {
+      const scm = createGitWorkflowWorkspaceTestDependencies();
+      const namesBefore = (await readdir(fixture.root)).sort();
+      const worktreesBefore = (await execFileAsync('git', ['worktree', 'list', '--porcelain'], { cwd: fixture.root })).stdout;
+      const unavailableRevision = 'e'.repeat(fixture.revision.length);
+
+      await expect(resolveWorkflowWorkspace({
+        selection: {
+          kind: 'new_worktree',
+          source: { kind: 'original' },
+          baseRevision: {
+            kind: 'result',
+            producer: { blockId: 'selected-version', scope: { kind: 'current' } },
+            path: ['revision'],
+          },
+        },
+        defaultSelection: { kind: 'project_checkout' },
+        projectWorkspace: { machineId: 'machine-1', directory: fixture.projectDirectory, checkoutRootPath: fixture.root },
+        originalCommittedRevision: fixture.revision,
+        runId: 'confirmed-workspace',
+        logicalInvocationRecordId: 'confirmation',
+        deps: { ...scm, resolveBaseRevision: async () => unavailableRevision },
+      })).resolves.toEqual({ ok: false, code: 'committed_revision_unavailable' });
+      expect((await readdir(fixture.root)).sort()).toEqual(namesBefore);
+      expect((await execFileAsync('git', ['worktree', 'list', '--porcelain'], { cwd: fixture.root })).stdout)
+        .toBe(worktreesBefore);
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  it('starts a saved named worktree in two scheduled occurrences with separate Git checkouts', async () => {
+    const fixture = await createTemporaryGitProject();
+    const scm = createGitWorkflowWorkspaceTestDependencies();
+    const machineId = 'machine-1';
+    const automationId = 'daily-automation';
+    const triggerId = 'daily-trigger';
+    try {
+      const converted = convertLegacyAutomationRecipeToInlineWorkflowV1({ machineId, legacyTemplate: {
+        targetType: 'new_session',
+        template: { directory: fixture.projectDirectory, agent: 'claude', prompt: 'Check the project',
+          checkoutCreationDraft: { kind: 'git_worktree', displayName: 'daily-check', baseRef: 'main' } },
+      } });
+      if (converted.kind !== 'available') throw new Error(converted.reason);
+      const { definition, executionTarget } = converted;
+      const prepared = await prepareWorkflowAcceptedWorkspaceTarget({ definition,
+        projectTarget: { machineId, directory: converted.project.directory }, inspectLocation: scm.inspectLocation });
+      if (!prepared.ok) throw new Error(prepared.code);
+      const start = async (runId: string, scheduledFor: number) => {
+        const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 1,
+          occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } }),
+          occurredAt: scheduledFor, evidence: { scheduledFor } });
+        const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition,
+          context: { source: { kind: 'automation', automationId }, actionCaller: { kind: 'automationRun', runId, automationId, cause },
+            inputs: {}, machineId, executionTarget, workspaceTarget: prepared.workspaceTarget,
+            origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+          admission: { kind: 'trigger', workDepth: 0, admitLeaf: async () => ({ ok: true, stamped: { workDepth: 1 } }) },
+          effects: { resolveTargetAvailability: async () => true } });
+        if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+        expect(accepted.snapshot.startedBy).toBe('trigger');
+        const { workspaceTarget } = accepted.snapshot;
+        const store = createInMemoryWorkflowCoordinatorStore();
+        // This is the root row supplied by the Home's accepted-Run response.
+        const root = { blockId: '$root', scope: [] };
+        const rootKey = workflowInvocationKey({ runId, ...root, attempt: 0 });
+        const rootId = `${runId}-root`;
+        await store.ensureIntent({ key: rootKey, recordId: rootId, runId,
+          blockId: root.blockId, blockKind: 'root', path: root,
+          attempt: 0, acceptedAtMs: scheduledFor, lifecycle: 'running' });
+        let checkout: WorkflowWorkspaceDescriptor | undefined;
+        const coordinator = createWorkflowCoordinator({ store, rootInvocationRecordId: rootId, resolveWorkspace: createCoordinatorWorkspaceResolver({
+          store, projectWorkspace: workspaceTarget.project, originalCommittedRevision: workspaceTarget.originalCommittedRevision, scm,
+        }), executeStep: async params => {
+          checkout = params.workspace;
+          await params.beforeInputAdmission();
+          await params.onInputAccepted({ kind: 'session', sessionId: runId, localInputId: 'schedule-input' });
+          return { kind: 'completed', result: 'done' };
+        } });
+        await expect(coordinator.run({ ...accepted.snapshot, runId, automationCause: cause })).resolves.toEqual({ state: 'succeeded' });
+        if (!checkout?.checkout) throw new Error('Scheduled Run had no Git checkout');
+        return { branchName: checkout.checkout.branchName, path: checkout.checkoutRootPath };
+      };
+      const first = await start('daily-first', 1_714_000_000_000);
+      expect(first).toEqual({ branchName: 'daily-check', path: join(fixture.root, '.dev', 'worktree', 'daily-check') });
+      const edits = join(first.path, 'daily-edits.txt');
+      await writeFile(edits, 'first occurrence edits');
+      const next = await start('daily-second', 1_714_000_060_000);
+      expect(next.branchName).toMatch(/^daily-check-[a-f0-9]{8}$/);
+      expect(next.path).toBe(join(fixture.root, '.dev', 'worktree', next.branchName));
+      expect(await scm.inspectCommittedRevision(next.path)).toBe(fixture.revision);
+      await expect(readFile(join(next.path, 'daily-edits.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await readFile(edits, 'utf8')).toBe('first occurrence edits');
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
   it('keeps the chosen name and base ref, and gives every Run its own worktree that a Retry finds again', async () => {
     const fixture = await createTemporaryGitProject();
     try {
@@ -216,12 +319,19 @@ describe('resolveWorkflowWorkspace', () => {
       if (!result.ok) throw new Error(result.code);
       const unsaved = join(result.workspace.checkoutRootPath, 'monday.txt');
       await writeFile(unsaved, 'not committed');
-      const tuesday = await resolveWorkflowWorkspace({ ...request, runId: 'tuesday', deps: git });
+      expect(result.workspace.checkout?.branchName).toBe('daily-check');
+      const mondayIntent = intent!;
+      const tuesday = await resolveWorkflowWorkspace({
+        ...request, runId: 'tuesday', deps: { ...git, persistCreationIntent: async value => { intent = value; } },
+      });
       if (!tuesday.ok) throw new Error(tuesday.code);
       expect(tuesday.workspace.checkoutRootPath).not.toBe(result.workspace.checkoutRootPath);
       await expect(readFile(join(tuesday.workspace.checkoutRootPath, 'monday.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
-      const retry = await resolveWorkflowWorkspace({ ...request, runId: 'monday', recorded: { creationIntent: intent! }, deps: git });
+      const retry = await resolveWorkflowWorkspace({ ...request, runId: 'monday',
+        recorded: { creationIntent: mondayIntent, workspace: result.workspace }, deps: git });
       expect(retry).toMatchObject({ ok: true, workspace: { checkoutRootPath: result.workspace.checkoutRootPath } });
+      const fallbackRetry = await resolveWorkflowWorkspace({ ...request, runId: 'tuesday', recorded: { creationIntent: intent! }, deps: git });
+      expect(fallbackRetry).toEqual(tuesday);
       expect(await readFile(unsaved, 'utf8')).toBe('not committed');
       expect(intent).toMatchObject({ displayName: expect.stringMatching(/^daily-check-[a-z0-9]+$/u), baseRef: 'main' });
       expect((await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: result.workspace.checkoutRootPath })).stdout.trim())
@@ -611,6 +721,29 @@ describe('resolveWorkflowWorkspace', () => {
     expect(resolveWorkspaceRef).toHaveBeenCalledWith('workspace-1');
   });
 
+  it('admits a repository start by the Machine and absolute checkout directory', async () => {
+    const workspaceRef = { id: 'workspace-1', serverId: 'server-1', machineId: 'machine-1', rootPath: '/repo', createdAtMs: 1 };
+    const input = {
+      projectTarget: { machineId: 'machine-1', directory: '/repo/packages/app' },
+      currentServerId: 'server-1',
+      pathIsDirectory: async () => true,
+      inspectLocation: async () => ({ inspection: { rootPath: '/repo' } }),
+      readRepositoryWorkspaceRefs: async () => [
+        { ...workspaceRef, id: 'different-machine', machineId: 'machine-2' },
+        workspaceRef,
+      ],
+      definition: { version: 1 as const, inputs: [], defaults: {}, blocks: [] },
+    };
+
+    await expect(prepareWorkflowAcceptedWorkspaceTarget(input)).resolves.toEqual({
+      ok: true,
+      workspaceTarget: { project: { ...input.projectTarget, checkoutRootPath: '/repo', workspaceRefId: 'workspace-1' } },
+    });
+    await expect(prepareWorkflowAcceptedWorkspaceTarget({ ...input,
+      readRepositoryWorkspaceRefs: async () => [],
+    })).resolves.toEqual({ ok: false, code: 'workspace_unavailable' });
+  });
+
   it('rejects an Account workspace identity whose canonical root differs from the inspected checkout', async () => {
     await expect(prepareWorkflowAcceptedWorkspaceTarget({
       projectTarget: { machineId: 'machine-1', directory: '/repo/packages/app', workspaceRefId: 'workspace-1' },
@@ -976,6 +1109,54 @@ describe('resolveWorkflowWorkspace', () => {
       await mkdir(created.workspace.directory, { recursive: true });
       await execFileAsync('git', ['init', '--initial-branch=main'], { cwd: created.workspace.checkoutRootPath });
       expect(await rejoin({ ...params, invocation: recorded })).toEqual({ ok: false, code: 'workspace_conflict' });
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  it('uses the parent admission commit for a saved child that opens an original worktree', async () => {
+    const fixture = await createTemporaryGitProject();
+    const scm = createGitWorkflowWorkspaceTestDependencies();
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const machineId = 'machine-1';
+    const childRef = '00000000-0000-4000-8000-000000000001';
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {},
+      blocks: [{ kind: 'workflow', id: 'child', workflowRef: childRef, input: {} }] };
+    const child: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
+      workspace: { kind: 'new_worktree', source: { kind: 'original' } },
+    }, blocks: [{ kind: 'step', id: 'work', document: { text: 'Work', references: [], attachments: [] },
+      input: [], result: { kind: 'text' } }] };
+    try {
+      const prepared = await prepareWorkflowAcceptedWorkspaceTarget({ definition,
+        projectTarget: { machineId, directory: fixture.projectDirectory }, inspectLocation: scm.inspectLocation });
+      if (!prepared.ok) throw new Error(prepared.code);
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition,
+        context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+          workspaceTarget: prepared.workspaceTarget, origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+        admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
+          readWorkflowDefinition: async () => ({ sourceKey: childRef, definition: child }) } });
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+
+      await execFileAsync('git', ['-c', 'user.name=Workflow Test', '-c', 'user.email=workflow-test@example.invalid',
+        'commit', '-m', 'test: advance source HEAD'], { cwd: fixture.root });
+      expect(await scm.inspectCommittedRevision(fixture.root)).not.toBe(fixture.revision);
+
+      const { snapshot } = accepted;
+      let worktree: string | undefined;
+      const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: createCoordinatorWorkspaceResolver({
+        store, projectWorkspace: snapshot.workspaceTarget.project,
+        originalCommittedRevision: snapshot.workspaceTarget.originalCommittedRevision, scm,
+      }), executeStep: async (params) => {
+        worktree = params.workspace.checkoutRootPath;
+        await params.beforeInputAdmission();
+        await params.onInputAccepted({ kind: 'session', sessionId: 'child-session', localInputId: 'child-input' });
+        return { kind: 'completed', result: 'done' };
+      } });
+      await expect(coordinator.run({ ...snapshot, runId: 'run-child-original' })).resolves.toEqual({ state: 'succeeded' });
+      expect(worktree).toBeDefined();
+      expect(worktree).not.toBe(fixture.root);
+      expect(await scm.inspectCommittedRevision(worktree!)).toBe(fixture.revision);
     } finally {
       await rm(fixture.root, { recursive: true, force: true });
     }

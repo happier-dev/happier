@@ -1,3 +1,5 @@
+import { resolveTimestampedFieldUpdate } from './resolveTimestampedFieldUpdate.js';
+
 export type MonotonicUpdatedAtPolicy = 'ignore_older' | 'force_update';
 
 /**
@@ -17,16 +19,12 @@ export function computeMonotonicUpdatedAt(params: Readonly<{
   desiredValue: string;
   policy: MonotonicUpdatedAtPolicy;
 }>): number | null {
-  const prevAt = Number.isFinite(params.previousUpdatedAt) ? params.previousUpdatedAt : 0;
-  const desiredAt = Number.isFinite(params.desiredUpdatedAt) ? params.desiredUpdatedAt : 0;
-
-  const prevValue = typeof params.previousValue === 'string' ? params.previousValue : '';
+  const previousValue = typeof params.previousValue === 'string' ? params.previousValue : '';
   const desiredValue = typeof params.desiredValue === 'string' ? params.desiredValue : '';
-
-  if (desiredAt > prevAt) return desiredAt;
-
-  if (params.policy === 'ignore_older') return null;
-  if (desiredValue === prevValue) return null;
-
-  return prevAt + 1;
+  const update = resolveTimestampedFieldUpdate({
+    current: { value: previousValue, updatedAt: params.previousUpdatedAt },
+    candidate: { value: desiredValue, updatedAt: params.desiredUpdatedAt },
+    staleBehavior: params.policy === 'ignore_older' ? 'drop' : 'bump-if-value-changed',
+  });
+  return update.accepted ? update.updatedAt : null;
 }

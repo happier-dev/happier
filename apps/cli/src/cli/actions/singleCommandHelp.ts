@@ -42,7 +42,7 @@ function buildCliOptionRows(command: CompiledActionCliCommand, wholeInputAllowed
           description: `Use credentials and endpoint for an exact saved Home${command.requiresServerId ? ' [required]' : ''}`,
         }]
       : []),
-    ...(command.spec.irreversible === true && takesYesFlag(command)
+    ...(takesYesFlag(command)
       ? [{ label: ACTION_CLI_YES_FLAG, description: 'Answer the question with yes; needed when no terminal can ask' }]
       : []),
     ...(wholeInputAllowed

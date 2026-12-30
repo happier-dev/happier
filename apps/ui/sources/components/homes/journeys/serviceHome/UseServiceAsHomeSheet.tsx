@@ -5,7 +5,6 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { AccountServiceMark } from '@/components/settings/account/AccountServiceMark';
 import { useAccountEntryFlow } from '@/components/navigation/accountEntry/useAccountEntryFlow';
-import type { CompletedAccountPostAuthResult } from '@/sync/ops/accountDirectory/completeAccountServicePostAuth';
 import type { AuthenticatedAccountEntryRequest } from '@/components/navigation/accountEntry/authenticatedAccountEntryRoute';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -21,14 +20,6 @@ import { shouldFocusConnectedHome } from '../../add/addHomeFlowModel';
 
 import type { ServiceHomeStorage } from '../homesJourneyModel';
 import { useJourneyAccountService, useJourneySignInRequest, type JourneyAccountService } from '../useJourneyAccountService';
-import { EmptyPersonalHomeOption, useEmptyPersonalHomeChoice } from '../reconcile/EmptyPersonalHomeOption';
-import {
-    areServerProfileIdentifiersEquivalent,
-    findPersonalHomeBootstrapCompletedProfile,
-    getActiveServerSnapshot,
-    listServerProfiles,
-    resolveServerProfileScopeId,
-} from '@/sync/domains/server/serverProfiles';
 
 /**
  * "Use <service> as your Home" (J3): chosen lightly, never a first-run question. Three outcome facts
@@ -64,20 +55,6 @@ export function UseServiceAsHomeBody(props: Readonly<{
         props.shouldFocusNewHome ?? shouldFocusConnectedHome(usableHomesAtEntry),
         'use_service_as_home',
     );
-    const personal = React.useMemo(() => findPersonalHomeBootstrapCompletedProfile(listServerProfiles()), []);
-    const emptyChoice = useEmptyPersonalHomeChoice(personal);
-    // The flow also exits when the person goes back. Only a completed entry or
-    // enrollment for this service Home may commit the chosen Personal Home removal.
-    const done = React.useCallback((completion?: CompletedAccountPostAuthResult) => {
-        onClose();
-        const completedServiceHome = (completion?.kind === 'home_entered' || completion?.kind === 'home_enrolled')
-            && completion.homeServerIdentityId === request?.service.serverIdentityId;
-        const leftPersonalHome = completedServiceHome && personal !== null && !areServerProfileIdentifiersEquivalent(
-            getActiveServerSnapshot().serverId,
-            resolveServerProfileScopeId(personal),
-        );
-        if (leftPersonalHome) void emptyChoice.commit();
-    }, [emptyChoice, onClose, personal, request?.service.serverIdentityId]);
     return (
         <View style={styles.body} testID="use-service-as-home">
             <View style={styles.facts}>
@@ -85,10 +62,9 @@ export function UseServiceAsHomeBody(props: Readonly<{
                 <Fact icon="laptop" title={t(phone ? 'homesJourneys.phone.factAgents' : 'homesJourneys.factAgents')} detail={t(phone ? 'homesJourneys.phone.factAgentsDetail' : 'homesJourneys.factAgentsDetail')} />
                 {service.storage ? <StorageFact storage={service.storage} service={service.name} /> : null}
             </View>
-            <EmptyPersonalHomeOption choice={emptyChoice} detail={t('homesJourneys.removeEmptyOfferedDetail')} />
             <Text style={styles.label}>{t('homesJourneys.signInOrCreate', { account: service.accountNoun })}</Text>
             {request ? (
-                <ServiceSignIn request={request} onDone={done} />
+                <ServiceSignIn request={request} onDone={onClose} />
             ) : service.entry.status === 'loading' ? (
                 <SurfaceStateCard testID="use-service-as-home.loading" kind="loading"
                     title={t('homesJourneys.serviceAsHomeTitle', { service: service.name })} accessibilitySemantics="status" />
@@ -104,8 +80,8 @@ export function UseServiceAsHomeBody(props: Readonly<{
     );
 }
 
-function ServiceSignIn(props: Readonly<{ request: AuthenticatedAccountEntryRequest; onDone: (completion?: CompletedAccountPostAuthResult) => void }>) {
-    const flow = useAccountEntryFlow({ request: props.request, onExit: (_returnTo, completion) => props.onDone(completion) });
+function ServiceSignIn(props: Readonly<{ request: AuthenticatedAccountEntryRequest; onDone: () => void }>) {
+    const flow = useAccountEntryFlow({ request: props.request, onExit: props.onDone });
     return <View testID={`use-service-as-home.sign-in.${flow.stage}`}>{flow.content}</View>;
 }
 

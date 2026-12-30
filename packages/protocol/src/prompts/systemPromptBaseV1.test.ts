@@ -2,12 +2,19 @@ import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
-import { buildHappierBaseSystemPromptV1, buildHappierSessionTitleGuidanceV1, HAPPIER_BASE_SYSTEM_PROMPT_V1, isHappierSessionTitleInstructionEchoV1, readSessionInputPromptUserTextV1 } from './systemPromptBaseV1.js';
+import { buildHappierBaseSystemPromptV1, buildHappierSessionTitleGuidanceV1, HAPPIER_BASE_SYSTEM_PROMPT_V1, isHappierSessionTitleInstructionEchoV1, readSentSessionInputUserTextV1, readSessionInputPromptUserTextV1 } from './systemPromptBaseV1.js';
 import { buildPromptPlanV1, renderSessionInputPromptPlanV1 } from './promptPlanV1.js';
 import { buildExecutionRunResultContractPrompt, decodeExecutionRunProfileResult } from '../execution/runs/resultContract.js';
 import { buildCodingSessionPromptPlanBaseV1 } from './buildAppendSystemPromptBaseV1.js';
 
 describe('native prompt echo display text', () => {
+  it('removes native question and tracked decision guidance from displayed input', () => {
+    const prefix = buildHappierBaseSystemPromptV1({ nativeQuestionTool: 'AskUserQuestion' });
+    expect(prefix).toContain('# Asking the user');
+    expect(readSessionInputPromptUserTextV1(`${prefix}\n\nCheck the build.`)).toBe('Check the build.');
+    expect(readSessionInputPromptUserTextV1(`${prefix}\n\nCheck the build.`.replace(/\s+/g, ' '))).toBe('Check the build.');
+  });
+
   it('recognizes a wrapped excerpt of generated Bot title guidance', () => {
     const guidance = buildHappierSessionTitleGuidanceV1({ createdAsBot: true });
     const excerpt = guidance.split(' to choose a short persona name')[0] ?? '';
@@ -122,6 +129,16 @@ Call the title tool again if the task changes significantly.`;
     expect(readSessionInputPromptUserTextV1(`${renderSessionInputPromptPlanV1(plan)}\n\nReview the release branch`)).toBe('Review the release branch');
   });
 
+  it('removes delivered helper guidance from both prompt echo readers', () => {
+    const plan = buildCodingSessionPromptPlanBaseV1({ settings: {} });
+    const helper = plan.blocks.find(block => block.id === 'coding.working_with_helpers');
+    expect(helper).toBeDefined();
+    const framed = `${renderSessionInputPromptPlanV1(plan)}\n\nReview the release branch`;
+    expect(readSessionInputPromptUserTextV1(framed)).toBe('Review the release branch');
+    expect(readSentSessionInputUserTextV1(framed)).toBe('Review the release branch');
+    expect(readSessionInputPromptUserTextV1(`${helper?.text}\n\nReview the release branch`)).toBe('Review the release branch');
+  });
+
   it('reads the options prefix emitted by the 0.2 predecessor', () => {
     // Verbatim producer vector: ../0.2 e992e049ff, systemPromptBaseV1.ts.
     const prefix = `# Options
@@ -153,7 +170,7 @@ describe('HAPPIER_BASE_SYSTEM_PROMPT_V1', () => {
       properties: { verdict: { enum: ['continue', 'converged'] }, reason: { type: 'string' as const } },
       required: ['verdict'], additionalProperties: false } };
     const input = `${renderSessionInputPromptPlanV1(buildCodingSessionPromptPlanBaseV1({
-      settings: {}, executionRunsFeatureEnabled: true,
+      settings: {},
     }))}\n\nCheck convergence.\n\n${buildExecutionRunResultContractPrompt(contract)}`;
 
     // This is the model-facing policy, not a decoder exception for the incident's XML suffix.
@@ -217,7 +234,13 @@ describe('HAPPIER_BASE_SYSTEM_PROMPT_V1', () => {
       { sessionTaskGuidance: 'happier_tasks' as const, sessionMetadata: { mcpSelectionV1: { happierToolsEnabled: false } } },
     ]) expect(buildHappierBaseSystemPromptV1(omitted)).not.toContain('## Plan steps');
 
-    for (const prompt of [native, happier]) {
+    const nativeWithToolsOff = buildHappierBaseSystemPromptV1({
+      sessionTaskGuidance: 'native_plan', sessionMetadata: { mcpSelectionV1: { happierToolsEnabled: false } },
+    });
+    expect(nativeWithToolsOff).toContain('keep your own plan or todo list current');
+    expect(nativeWithToolsOff).not.toContain('session_tasks_set');
+
+    for (const prompt of [native, happier, nativeWithToolsOff]) {
       for (const input of [`${prompt}\n\nShip it`, `${prompt}\n\nShip it`.replace(/\s+/g, ' ')]) {
         expect(readSessionInputPromptUserTextV1(input)).toBe('Ship it');
       }

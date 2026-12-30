@@ -1,4 +1,8 @@
 import * as React from 'react';
+import {
+  readMachineProvisionerSessionPlacementV1,
+  type MachineProvisionerContributionV1,
+} from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { ManagedControllerV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -307,6 +311,7 @@ export function MachineIsolationAddSandboxModal(
               serverId={props.serverId}
               controller={props.controller}
               provisioner={selection.provisioner}
+              descriptor={catalog.catalog.provisionersByKey.get(selection.provisioner)?.descriptor}
               accountScope={catalog.catalog.binding?.scope ?? null}
               providerTitle={pickedTitle}
               chosenId={presetId}
@@ -472,10 +477,11 @@ function MachineIsolationPresetStep(
     serverId: string;
     controller: ManagedControllerV1 | undefined;
     provisioner: string;
+    descriptor: MachineProvisionerContributionV1 | undefined;
     accountScope: Parameters<typeof ManagedPresetMark>[0]['accountScope'];
     providerTitle: string;
     chosenId: string | null;
-    onChoose: (presetId: string) => void;
+    onChoose: (presetId: string | null) => void;
     onNewPreset: () => void;
   }>,
 ) {
@@ -492,13 +498,18 @@ function MachineIsolationPresetStep(
         preset.archivedAt === undefined &&
         buildQualifiedPluginContributionKey(preset.launch.provider) === props.provisioner &&
         (!preset.controller || !props.controller || preset.controller.machineId === props.controller.machineId),
-    );
-  // The first preset of this type starts chosen, as the kind did, so the primary is ready.
-  const firstId = matching[0]?.id ?? null;
+    )
+    .map(preset => ({
+      preset,
+      runsHere: !!props.descriptor
+        && readMachineProvisionerSessionPlacementV1(props.descriptor, preset.launch.choices)?.kind === 'controller-local',
+    }));
+  const firstId = matching.find(({ runsHere }) => runsHere)?.preset.id ?? null;
   const { chosenId, onChoose } = props;
+  const chosenUnavailable = matching.some(({ preset, runsHere }) => preset.id === chosenId && !runsHere);
   React.useEffect(() => {
-    if (chosenId === null && firstId !== null) onChoose(firstId);
-  }, [chosenId, firstId, onChoose]);
+    if ((chosenId === null || chosenUnavailable) && chosenId !== firstId) onChoose(firstId);
+  }, [chosenId, chosenUnavailable, firstId, onChoose]);
   return (
     <>
       <LeadSentence
@@ -524,8 +535,8 @@ function MachineIsolationPresetStep(
             {t('machineDetailPage.isolation.add.noPresets', { provider: props.providerTitle })}
           </Text>
         ) : null}
-        {matching.map((preset) => {
-          const chosen = preset.id === props.chosenId;
+        {matching.map(({ preset, runsHere }) => {
+          const chosen = runsHere && preset.id === chosenId;
           return (
             <Item
               key={preset.id}
@@ -539,13 +550,15 @@ function MachineIsolationPresetStep(
                   size={MANAGED_PROVISIONER_MARK_SIZE.row}
                 />
               }
-              subtitle={<ManagedPresetOfferLine serverId={props.serverId} accountScope={props.accountScope} preset={preset} />}
+              subtitle={runsHere ? <ManagedPresetOfferLine serverId={props.serverId} accountScope={props.accountScope} preset={preset} />
+                : t('machineDetailPage.isolation.add.notHere')}
+              disabled={!runsHere}
               selected={chosen}
               showChevron={false}
               accessibilityRole="radio"
               accessibilityChecked={chosen}
               rightElement={chosen ? <PickedMark /> : undefined}
-              onPress={() => props.onChoose(preset.id)}
+              onPress={runsHere ? () => onChoose(preset.id) : undefined}
             />
           );
         })}

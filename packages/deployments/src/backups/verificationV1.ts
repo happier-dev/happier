@@ -1,16 +1,18 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { DeploymentBackupManifestV1Schema, DeploymentBackupSnapshotV1Schema, DeploymentBackupNativeFailureV1Schema, readDeploymentBackupMaintenanceFailureEvidenceV1, type DeploymentBackupMaintenanceFailureEvidenceV1, type DeploymentBackupManifest } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentBackupManifestV1Schema, DeploymentBackupSnapshotV1Schema, DeploymentBackupNativeFailureV1Schema, readDeploymentBackupMaintenanceFailureEvidenceV1, type DeploymentBackupMaintenanceFailureEvidenceV1, type DeploymentBackupConfigurationV1, type DeploymentBackupManifest } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentBackupNativeResultV1, DeploymentBackupRunInputV1 } from '../actions/backups.js';
 import { isResticSnapshotBoundToManifestV1, readResticNativeJsonV1, readResticNativeRecordV1,
-    readResticRepositoryConfigV1, readResticSnapshotsV1, resticExitFailureCodeV1 } from './manifestV1.js';
+    readResticRepositoryConfigV1, readResticSnapshotsV1, resticExitFailureCodeV1, isResticVaultCredentialFailureV1 } from './manifestV1.js';
 import { buildResticRequestV1, RESTIC_VOLUME_SOURCE_PATH_V1, type ResticCommandV1 } from './resticExecutor.js';
 
-export type DeploymentBackupReadInputV1 = Pick<DeploymentBackupRunInputV1, 'environmentId' | 'access' | 'signal' | 'execute'>;
+export type DeploymentBackupReadInputV1 = Pick<DeploymentBackupRunInputV1, 'environmentId' | 'access' | 'signal' | 'execute'>
+    & Readonly<{ destinationRef?: DeploymentBackupConfigurationV1['destinationRef'] }>;
 export type DeploymentBackupVerificationV1 = Readonly<{
     kind: 'verified'; level: 'manifestReadBack' | 'repositoryCheck'; manifest: DeploymentBackupManifest;
 }>;
 export type DeploymentBackupVerifyInputV1 = DeploymentBackupReadInputV1 & Readonly<{
-    configRevision: number; manifest: DeploymentBackupManifest; level: DeploymentBackupVerificationV1['level'];
+    configRevision: number; manifest: DeploymentBackupManifest;
+    level: DeploymentBackupVerificationV1['level'];
 }>;
 
 export function backupOperationFailureV1(code: string, step: string, evidence?: DeploymentBackupMaintenanceFailureEvidenceV1): never {
@@ -43,7 +45,11 @@ export async function executeBackupOperationStepV1(input: DeploymentBackupReadIn
         if (input.signal.aborted) return backupOperationFailureV1('cancelled', step);
         const result = await input.execute(buildResticRequestV1({ environmentId: input.environmentId, access: input.access, command }));
         if (result.kind === 'outcome_unknown') return backupOperationFailureV1('outcome_unknown', step);
-        if (result.exitCode !== 0) return backupOperationStepV1(step, () => backupOperationFailureV1(resticExitFailureCodeV1(result.exitCode), step), result);
+        if (result.exitCode !== 0) {
+            const code = isResticVaultCredentialFailureV1(result.exitCode, input.destinationRef)
+                ? 'backup_vault_recovery_required' : resticExitFailureCodeV1(result.exitCode);
+            return backupOperationStepV1(step, () => backupOperationFailureV1(code, step), result);
+        }
         return result;
     });
 }

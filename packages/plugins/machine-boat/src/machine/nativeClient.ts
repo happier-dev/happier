@@ -3,7 +3,7 @@ import { HOSTED_COMPUTE_SIZES, MANAGED_NATIVE_NO_MATCH_V1, projectMachineProvisi
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import * as mini from 'zod/mini';
-import type { MachineProvisionerNativeCauseV1, MachineProvisionerNativeExecResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import type { MachineProvisionerInventoryDeleteResultV1, MachineProvisionerNativeCauseV1, MachineProvisionerNativeExecResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import {
   BoatAcquireOperationV1Schema,
   BoatDeleteOperationV1Schema,
@@ -25,6 +25,7 @@ const sandboxId = mini.string().check(mini.regex(/^bx_[23456789abcdefghjkmnpqrst
 const base = { ok: mini.literal(true), type: text() } as const;
 const nativeDate = () => mini.optional(mini.nullable(mini.iso.datetime({ offset: true })));
 const sandbox = mini.object({ id: sandboxId, name: mini.optional(text()), state: text(),
+  labels: mini.optional(mini.nullable(mini.record(mini.string(), mini.unknown()))),
   health: mini.optional(mini.enum(['ok', 'degraded'])),
   ttlSeconds: mini.optional(mini.nullable(mini.number().check(mini.int(), mini.positive()))),
   archiveAfter: nativeDate(), dataExpiredAt: nativeDate(), stoppedAt: nativeDate() });
@@ -84,11 +85,22 @@ const AUTO_STOP_TTL_SECONDS = 2 * 60 * 60;
 const COMMAND_TIMEOUT_MAX_SECONDS = 600;
 // ExecRequest.stdin: 5 MB, enforced as this many bytes; whole base64 groups, so every piece decodes alone.
 const COMMAND_STDIN_MAX_BYTES = 5_242_880;
-function endpoint(launch: BoatLaunchV1, managedId: string): { path: string; body: Readonly<Record<string, unknown>> } {
+type BoatHomeComputeOwnership = Readonly<{ homeId: string; connectionId: string }>;
+const inventoryLabels = (scope: BoatHomeComputeOwnership) => ({
+  'happier-home-id': scope.homeId, 'happier-compute-connection-id': scope.connectionId,
+});
+function readInventoryItem(entry: ReturnType<typeof sandbox.parse>, scope: BoatHomeComputeOwnership) {
+  const { id, labels } = entry;
+  const managedId = labels?.['happier-managed-id'];
+  if (typeof managedId !== 'string' || managedId.trim().length === 0 || !labels
+      || labels['happier-home-id'] !== scope.homeId || labels['happier-compute-connection-id'] !== scope.connectionId) return null;
+  return { nativeId: id, managedId };
+}
+function endpoint(launch: BoatLaunchV1, managedId: string, homeCompute?: BoatHomeComputeOwnership): { path: string; body: Readonly<Record<string, unknown>> } {
   // CreateSandboxRequest.labels and fork labels: https://docs.boat.dev/openapi/boat-v1.yaml
   // failFast: without it Boat keeps a create waiting until it has built a machine, and the person with it.
   const common = { type: launch.size, snapshots: true, noEnv: true, failFast: true, ttlSeconds: AUTO_STOP_TTL_SECONDS,
-    labels: { 'happier-managed-id': managedId } } as const;
+    labels: { 'happier-managed-id': managedId, ...(homeCompute ? inventoryLabels(homeCompute) : {}) } } as const;
   if (launch.source.kind === 'blank') return { path: '/sandboxes', body: common };
   if (launch.source.kind === 'named-snapshot') return { path: '/sandboxes', body: { ...common, from: launch.source.name } };
   return { path: `/sandboxes/${encodeURIComponent(launch.source.sandboxId)}/fork`, body: common };
@@ -149,7 +161,32 @@ export function createBoatNativeRequest(options: BoatNativeClientOptions = {}) {
 
 export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
   const request = createBoatNativeRequest(options);
-  return {
+  async function destroy(input: Readonly<{ resource: BoatResourceV1 }>) {
+    const resource = BoatResourceV1Schema.parse(input.resource);
+    const response = parseBoatValue(deletionResponse, await request(`/sandboxes/${encodeURIComponent(resource.sandboxId)}`, {
+      method: 'DELETE', headers: { 'X-Ascii-Confirm-Delete': resource.sandboxId },
+    }));
+    if (response.operation.targetId !== resource.sandboxId) throw new BoatNativeError('native_identity_mismatch');
+    return { kind: 'pending' as const, operation: BoatDeleteOperationV1Schema.parse({
+      kind: 'delete', operationId: response.operation.id, sandboxId: resource.sandboxId,
+    }) };
+  }
+  async function* pages<T extends { sandboxes: unknown[]; pageInfo?: { hasMore: boolean; nextCursor: string | null } }>(
+    schema: { safeParse(value: unknown): { success: true; data: T } | { success: false } },
+    query = new URLSearchParams(), firstPage?: unknown,
+  ): AsyncGenerator<T['sandboxes']> {
+    let value = firstPage;
+    for (;;) {
+      const suffix = query.size ? '?' + query.toString() : '';
+      const response = parseBoatValue(schema, value === undefined ? await request('/sandboxes' + suffix) : value);
+      yield response.sandboxes;
+      if (!response.pageInfo?.hasMore) return;
+      if (!response.pageInfo.nextCursor) throw new BoatNativeError('native_response_invalid');
+      query.set('cursor', response.pageInfo.nextCursor);
+      value = undefined;
+    }
+  }
+  const client = {
     async check() {
       parseBoatValue(BoatLimitsResponseSchema, await request('/limits'));
       return { available: true as const };
@@ -163,21 +200,14 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
         .filter((value): value is typeof value & { status: 'ready' } => value.status === 'ready')
         .map(({ name, status }) => ({ name, status }));
       const sandboxes: BoatOptions['sandboxes'][number][] = [];
-      let sandboxesValue = firstSandboxesValue;
-      for (;;) {
-        const response = parseBoatValue(sandboxesResponse, sandboxesValue);
-        sandboxes.push(...response.sandboxes
-          .filter(value => ['ready', 'idle', 'running', 'archived'].includes(value.state))
+      for await (const page of pages(sandboxesResponse, undefined, firstSandboxesValue)) {
+        sandboxes.push(...page.filter(value => ['ready', 'idle', 'running', 'archived'].includes(value.state))
           .map(value => ({ id: value.id, ...(value.name ? { name: value.name } : {}), state: value.state })));
-        if (!response.pageInfo?.hasMore) break;
-        if (!response.pageInfo.nextCursor) throw new BoatNativeError('native_response_invalid');
-        const query = new URLSearchParams({ cursor: response.pageInfo.nextCursor });
-        sandboxesValue = await request(`/sandboxes?${query}`);
       }
       return { ...(limits.sandboxPlanKey ? { sandboxPlanKey: limits.sandboxPlanKey } : {}),
         sizes: limits.sandboxPlanDollars !== undefined && limits.sandboxPlanDollars >= 100 ? [...BASE_SIZES, XLARGE] : BASE_SIZES, snapshots, sandboxes };
     },
-    async acquire(input: Readonly<{ launch: BoatLaunchV1; idempotencyKey: string }>): Promise<BoatAcquireResult> {
+    async acquire(input: Readonly<{ launch: BoatLaunchV1; idempotencyKey: string; homeCompute?: BoatHomeComputeOwnership }>): Promise<BoatAcquireResult> {
       const launch = BoatLaunchV1Schema.parse(input.launch);
       if (!input.idempotencyKey.trim() || input.idempotencyKey.length > 255) return { kind: 'refused', code: 'invalid_request' };
       if (launch.source.kind === 'named-snapshot') {
@@ -189,7 +219,7 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
           return { kind: 'refused', code: 'native_snapshot_not_ready', nativeCause: { localCause: 'native_options_changed' } };
         }
       }
-      const selected = endpoint(launch, input.idempotencyKey);
+      const selected = endpoint(launch, input.idempotencyKey, input.homeCompute);
       const operation = BoatAcquireOperationV1Schema.parse({
         kind: 'acquire', idempotencyKey: input.idempotencyKey,
       });
@@ -217,7 +247,7 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
       if (operation.sandboxId) {
         const observed = await this.inspect({ sandboxId: operation.sandboxId });
         if (observed.kind === 'present' && observed.power === 'running') return { kind: 'bound', resource: { sandboxId: operation.sandboxId }, ready: true };
-        if (observed.kind === 'failed') return { kind: 'refused', code: 'native_acquire_failed' };
+        if (observed.kind === 'failed') return { kind: 'bound', resource: { sandboxId: operation.sandboxId }, ready: false };
         return observed.kind === 'pending' ? { kind: 'pending', operation }
           : { kind: 'unknown', code: 'native_resource_unavailable' };
       }
@@ -227,15 +257,11 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
       // sandbox instead of a second one. Several matches cannot establish identity.
       const query = new URLSearchParams({ label: `happier-managed-id=${operation.idempotencyKey}` });
       let found: string | undefined;
-      for (;;) {
-        const response = parseBoatValue(recoveryResponse, await request(`/sandboxes?${query}`));
-        for (const candidate of response.sandboxes) {
+      for await (const page of pages(recoveryResponse, query)) {
+        for (const candidate of page) {
           if (found !== undefined && found !== candidate.id) return { kind: 'unknown', code: 'native_identity_ambiguous' };
           found = candidate.id;
         }
-        if (!response.pageInfo?.hasMore) break;
-        if (!response.pageInfo.nextCursor) throw new BoatNativeError('native_response_invalid');
-        query.set('cursor', response.pageInfo.nextCursor);
       }
       return found ? { kind: 'bound', resource: { sandboxId: found }, ready: false }
         : { kind: 'unknown', code: MANAGED_NATIVE_NO_MATCH_V1 };
@@ -255,9 +281,8 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
               ? { at: Date.parse(response.sandbox.stoppedAt) + BOAT_STOPPED_STORAGE_NOTICE.rule.afterMs } : {}),
           }] : [],
         };
-        // Sandbox.health (same OpenAPI): a live but unreachable VM is not ready
-        // for bootstrap or confirmed resume. Keep the existing observation reason.
-        if (response.sandbox.health === 'degraded') return { kind: 'unknown' as const, power: 'unknown' as const,
+        // Boat confirmed the sandbox ID. Degraded guest health still prevents bootstrap and confirmed resume.
+        if (response.sandbox.health === 'degraded') return { kind: 'degraded' as const, power: 'unknown' as const,
           reason: 'native_resource_degraded', ...facts };
         if (isRunningState(state)) return { kind: 'present' as const, power: 'running' as const, ...facts };
         if (state === 'archived') return { kind: 'present' as const, power: 'stopped' as const, ...facts };
@@ -352,26 +377,53 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
         await wait();
       }
     },
-    async destroy(input: Readonly<{ resource: BoatResourceV1 }>) {
-      const resource = BoatResourceV1Schema.parse(input.resource);
-      const response = parseBoatValue(deletionResponse, await request(`/sandboxes/${encodeURIComponent(resource.sandboxId)}`, {
-        method: 'DELETE', headers: { 'X-Ascii-Confirm-Delete': resource.sandboxId },
-      }));
-      if (response.operation.targetId !== resource.sandboxId) throw new BoatNativeError('native_identity_mismatch');
-      return { kind: 'pending' as const, operation: BoatDeleteOperationV1Schema.parse({
-        kind: 'delete', operationId: response.operation.id, sandboxId: resource.sandboxId,
-      }) };
+    inventory: {
+      async *pages(scope: BoatHomeComputeOwnership) {
+        for await (const page of pages(sandboxesResponse)) {
+          yield page.flatMap(entry => {
+            const item = readInventoryItem(entry, scope);
+            return item ? [item] : [];
+          });
+        }
+      },
+      async inspect(scope: BoatHomeComputeOwnership, item: Readonly<{ nativeId: string; managedId: string }>) {
+        if (!sandboxId.safeParse(item.nativeId).success) return { kind: 'mismatch' as const };
+        try {
+          const response = parseBoatValue(sandboxResponse, await request(`/sandboxes/${encodeURIComponent(item.nativeId)}`));
+          const current = readInventoryItem(response.sandbox, scope);
+          if (current?.nativeId !== item.nativeId || current.managedId !== item.managedId) return { kind: 'mismatch' as const };
+          return { kind: 'matched' as const, async remove(): Promise<MachineProvisionerInventoryDeleteResultV1> {
+            try {
+              return await destroy({ resource: { sandboxId: item.nativeId } });
+            } catch (error) {
+              if (error instanceof BoatNativeError && error.code === 'native_not_found') return { kind: 'gone' };
+              throw error;
+            }
+          } };
+        } catch (error) {
+          if (error instanceof BoatNativeError && error.code === 'native_not_found') return { kind: 'missing' as const };
+          throw error;
+        }
+      },
+      async reconcileDestroy(raw: unknown): Promise<MachineProvisionerInventoryDeleteResultV1> {
+        const operation = BoatDeleteOperationV1Schema.parse(raw);
+        const result = await client.reconcileDestroy(operation);
+        if (result.kind === 'confirmed') return { kind: 'gone' };
+        if (result.kind === 'failed') return { kind: 'blocked', code: result.code };
+        return { kind: 'pending', operation };
+      },
     },
+    destroy,
     async reconcileDestroy(raw: BoatDeleteOperationV1) {
       const operation = BoatDeleteOperationV1Schema.parse(raw);
       try {
         const response = parseBoatValue(deletionResponse, await request(`/deletion-operations/${encodeURIComponent(operation.operationId)}`));
         if (response.operation.id !== operation.operationId || response.operation.targetId !== operation.sandboxId) throw new BoatNativeError('native_identity_mismatch');
         if (response.operation.status === 'completed') return { kind: 'confirmed' as const };
-        if (response.operation.status === 'blocked') return { kind: 'failed' as const, code: 'native_delete_blocked' };
+        if (response.operation.status === 'blocked') return { kind: 'failed', code: 'native_delete_blocked' } as const;
         return { kind: 'pending' as const };
       } catch (error) {
-        if (error instanceof BoatNativeError && error.httpStatus === 403 && error.code === 'native_api_key_org_forbidden') {
+        if (error instanceof BoatNativeError && (error.code === 'native_api_key_org_forbidden' || error.code === 'native_not_found')) {
           const observed = await this.inspect({ sandboxId: operation.sandboxId });
           return observed.kind === 'absent' ? { kind: 'confirmed' as const } : { kind: 'pending' as const };
         }
@@ -379,4 +431,5 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
       }
     },
   };
+  return client;
 }

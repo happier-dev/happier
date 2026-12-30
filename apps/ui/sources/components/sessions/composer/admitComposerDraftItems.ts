@@ -11,7 +11,7 @@ import type { ComposerAttachmentInsertionItem } from './composerAttachmentAppend
 export type ComposerDraftAppendItem = Readonly<{ kind: 'image'; source: Exclude<AttachmentsUploadFileSource, { kind: 'web' }>; note?: string;
     /** Internal producer already admitted this occurrence through this owner. */
     draft?: AttachmentDraft }>
-    | Readonly<{ kind: 'video' | 'file'; source: AttachmentsUploadFileSource; note?: string }>
+    | Readonly<{ kind: 'video' | 'file'; source: AttachmentsUploadFileSource; note?: string; draft?: AttachmentDraft }>
     | Readonly<{ kind: 'text'; text: string }>;
 export type ComposerDraftAppendContent = Readonly<{
     items: readonly ComposerDraftAppendItem[];
@@ -24,13 +24,13 @@ export type AdmittedComposerDraftItems = Readonly<{
     items: readonly ComposerAttachmentInsertionItem[];
 }>;
 
-/** Pictures share paste intake; a prepared browser occurrence retains its issued upload checkpoint. */
+/** Pictures share paste intake; a prepared attachment retains its issued upload checkpoint. */
 export function admitComposerDraftItems(input: ComposerDraftAppendContent):
     | Extract<ComposerTransactionResultV1, { status: 'invalidOperation' }>
     | AdmittedComposerDraftItems {
     const sources = input.items.flatMap(item => {
         if (item.kind === 'text') return [];
-        if (item.kind === 'image' && item.draft) return [];
+        if (item.draft) return [];
         const source = item.source;
         return [item.kind === 'image' && source.kind === 'memory' && !source.previewUri
             ? { ...source, previewUri: `data:${source.mimeType || 'image/png'};base64,${encodeBase64(source.bytes)}` } : source];
@@ -43,7 +43,7 @@ export function admitComposerDraftItems(input: ComposerDraftAppendContent):
     if (admission.skippedOversizeCount > 0) return { status: 'invalidOperation', operationIndex: 0, reason: 'attachment_too_large' };
     let admittedIndex = 0;
     const drafts = input.items.flatMap(item => item.kind === 'text' ? []
-        : [item.kind === 'image' && item.draft ? item.draft : admission.drafts[admittedIndex++]!]);
+        : [item.draft ? item.draft : admission.drafts[admittedIndex++]!]);
     if (input.windowText) drafts.push(admission.drafts[admittedIndex]!);
     let draftIndex = 0;
     const items: ComposerAttachmentInsertionItem[] = input.items.map(item => item.kind === 'text'

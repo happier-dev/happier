@@ -2,6 +2,7 @@ import type { AccountProviderDeclarationV1 } from '@happier-dev/protocol/provide
 import type { ProviderContributionV1 } from '@happier-dev/protocol/providers/contributions';
 import { resolveProviderBindingDeclarationCompatibilityV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { readProviderAdditionalCredentialSlotsV1 } from '@happier-dev/protocol/providers/connections/sourceFactsV1';
+import { readProviderGatewayContributionPurposesV1 } from '@happier-dev/protocol/providers/gatewayContributionsV1';
 
 import type { AccountAgentProviderDeclaration } from './accountProviderDeclarations';
 
@@ -31,10 +32,11 @@ export type ProviderDeclarationDetail = Readonly<{
 
 export type ProviderDeclarationNeed = 'apiKey' | 'apiKeyOptional' | 'connectedAccount' | 'localServer' | 'nothing';
 
-function projectProviderDeclarationNeeds(definition: AccountProviderDeclarationV1['definition']): readonly ProviderDeclarationNeed[] {
+function projectProviderDeclarationNeeds(declaration: AccountProviderDeclarationV1): readonly ProviderDeclarationNeed[] {
+    const { definition } = declaration;
     const needs: ProviderDeclarationNeed[] = [];
     if (definition.credential) needs.push(definition.credential.required ? 'apiKey' : 'apiKeyOptional');
-    if (definition.connectedAccounts && definition.connectedAccounts.length > 0) needs.push('connectedAccount');
+    if (readProviderGatewayContributionPurposesV1(declaration.contributionKey, [declaration])?.length) needs.push('connectedAccount');
     if (definition.kind === 'local') needs.push('localServer');
     return needs.length > 0 ? needs : ['nothing'];
 }
@@ -71,7 +73,7 @@ export function projectProviderDeclarationDetail(
         source: { contributionKey: declaration.contributionKey, provenance: declaration.provenance,
             ...(definition.websiteUrl ? { websiteUrl: definition.websiteUrl } : {}) },
         ...(definition.credential?.required ? { nextStep: { kind: 'apiKey' } } : {}),
-        needs: projectProviderDeclarationNeeds(definition),
+        needs: projectProviderDeclarationNeeds(declaration),
     };
 }
 

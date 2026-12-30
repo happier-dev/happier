@@ -21,12 +21,15 @@ export function createProfileActionChip(params: Readonly<{
     onPress: () => void;
 }>): React.ReactNode {
     const testID = 'agent-input-profile-chip';
+    const label = params.profileLabel ?? t('profiles.noProfile');
+    const accessibilityLabel = params.accessibilityLabel
+        ?? (params.showLabel ? undefined : `${t('newSession.wizardSection.startAs')}: ${label}`);
     return (
         <AgentInputRailChip
             ref={params.anchorRef}
             testID={testID}
             key="profile"
-            accessibilityLabel={params.accessibilityLabel}
+            accessibilityLabel={accessibilityLabel}
             onPress={params.onPress}
             style={params.chipStyle}
         >
@@ -35,7 +38,7 @@ export function createProfileActionChip(params: Readonly<{
                 : <Icon name={params.profileIcon} size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={params.profileIconColor ?? params.tint} style={AGENT_INPUT_CHIP_ICON_STYLE} />}
             {params.showLabel ? (
                 <Text style={params.textStyle}>
-                    {params.profileLabel ?? t('profiles.noProfile')}
+                    {label}
                 </Text>
             ) : null}
         </AgentInputRailChip>

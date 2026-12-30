@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { MetadataSchema } from '@happier-dev/session-core/state';
-import { applyModelIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { applyModelIntentSessionMetadata, buildCommittedLaunchMetadata, createModelIntentV2MetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
 import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents';
 import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/model-selection';
@@ -9,6 +9,8 @@ import { readSessionProviderBindingMetadataStateV1 } from '@happier-dev/protocol
 import { createProviderBindingSecurityFingerprintV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
 import { presentSessionRouteChip, resolveSessionRoutePresentation } from '@/providers/session/resolveSessionRoutePresentation';
 import { t } from '@/text';
+import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 import { resolveSessionModelSelectionDisposition } from './resolveSessionModelSelectionDisposition';
 import { resolveSessionComposerSendDestination } from '@/sync/domains/session/input/resolveSessionComposerSendDestination';
@@ -40,6 +42,29 @@ function appliedConnectedClaudeMetadata() {
 }
 
 describe('resolveSessionModelSelectionDisposition', () => {
+    it('shows the signed Session model as the running native route without granting transition authority', () => {
+        const native = { label: 'OpenCode · Work B', authSource: 'connected' as const, connectedCount: 1 };
+        const shared = { v: 1 as const, agentPresentation: { agentId: 'opencode', modelId: 'vendor/actual' } };
+        const metadata = MetadataSchema.parse(projectSessionOwnerCompatibilityViewV1({ sharedMetadata: shared, ownerMetadata: { v: 1 } }));
+        const params = {
+            metadata, agentId: 'opencode', agentTargetKey: 'agent:happier.agent.opencode/opencode',
+            sessionActive: true, currentRunnerProcessIdentity: { pid: 44, processStartTimeMs: 100 },
+        };
+        const disposition = resolveSessionModelSelectionDisposition(params);
+        expect(disposition).toMatchObject({ activeRouteSelection: null, contextRouteSelection: null,
+            reportedSelection: { providerConnectionId: null, modelId: 'vendor/actual' } });
+        const route = resolveSessionRoutePresentation({ phase: 'running', native, selection: null,
+            appliedSelection: disposition.activeRouteSelection, reportedSelection: disposition.reportedSelection });
+        expect(presentSessionRouteChip(route, native)?.label).toBe(t('connectedServices.authChip.runsThrough', { source: native.label }));
+        expect(resolveSessionModelSelectionDisposition({ ...params, agentId: 'codex' }).reportedSelection).toBeNull();
+        const owner = MetadataSchema.parse({ ...metadata, modelSelectionIntentV2: { v: 2, updatedAt: 50, ref: {
+            source: 'native', agentTargetKey: params.agentTargetKey, modelId: 'another-model',
+        } } });
+        expect(resolveSessionModelSelectionDisposition({ ...params, metadata: owner })).toMatchObject({
+            selectionTransitionPending: false, activeRouteSelection: null, contextRouteSelection: null,
+        });
+    });
+
     it('keeps a Connected Account selection qualified in a retained Session', () => {
         const ref = {
             source: 'connected_account', purpose: { consumer: { pluginId: 'provider.test', localId: 'gateway' }, purpose: 'inference' },
@@ -178,7 +203,7 @@ describe('resolveSessionModelSelectionDisposition', () => {
         expect(presentation.applied).toMatchObject({ kind: 'team', resourceId: 'opened' });
         expect(presentation.pending).toMatchObject({ kind: 'team', resourceId: 'pending' });
         expect(read(null)).toMatchObject({ activeRouteSelection: null,
-            lastAppliedRouteSelection: { source: 'team_resource', resourceId: 'opened' } });
+            lastAppliedRouteSelection: { source: 'team_resource', resourceId: 'opened' }, selectionTransitionPending: true });
         const nativeIntent = MetadataSchema.parse({ ...metadata, modelSelectionIntentV2: { v: 2, updatedAt: 30,
             ref: { source: 'native', agentTargetKey: 'backend:codex', modelId: 'shared' } },
             modelSelectionIntentV1: { v: 1, updatedAt: 30,
@@ -344,28 +369,81 @@ describe('resolveSessionModelSelectionDisposition', () => {
         });
     });
 
-    it('keeps a durable V2 Team proposal pending for an active Session after UI remount', () => {
+    it.each([
+        { wanted: 'team-model', updatedAt: 11, pending: false },
+        { wanted: 'team-model', updatedAt: 13, pending: true },
+        { wanted: 'other-model', updatedAt: 11, pending: true },
+    ])('compares a Team choice of $wanted saved at $updatedAt with an unqualified catalog', ({ wanted, updatedAt, pending }) => {
+        const agentTargetKey = 'agent:happier.agent.claude/claude';
         const metadata = MetadataSchema.parse({
             path: '/tmp/project', host: 'localhost',
-            modelSelectionIntentV2: {
-                v: 2, updatedAt: 11,
-                ref: {
-                    source: 'team_resource', resourceId: 'resource-1', teamId: 'team-1',
-                    expectedResourceRevision: 7, deliveryMode: 'brokered', agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'team-model',
-                },
-            },
+            modelSelectionIntentV2: { v: 2, updatedAt, ref: {
+                source: 'team_resource', resourceId: 'resource-1', teamId: 'team-1',
+                expectedResourceRevision: 7, deliveryMode: 'brokered', agentTargetKey, modelId: wanted,
+            } },
+            sessionModelsV1: { v: 1, agentId: 'claude', updatedAt: 12, currentModelId: 'team-model', availableModels: [] },
         });
-
         expect(resolveSessionModelSelectionDisposition({
-            agentId: 'claude', agentTargetKey: 'agent:happier.agent.claude/claude', metadata,
-            sessionActive: true, currentRunnerProcessIdentity: null,
-        })).toMatchObject({
-            proposedSelectionV2: {
-                ref: { source: 'team_resource', modelId: 'team-model' },
+            agentId: 'claude', agentTargetKey, metadata, sessionActive: true, currentRunnerProcessIdentity: null,
+        })).toMatchObject({ selectionTransitionPending: pending, activeRouteSelection: null, contextRouteSelection: null });
+    });
+
+    it('keeps a Team launch on ordinary Send before the opened source is reported', () => {
+        const updatedAt = 11;
+        const ref = {
+            source: 'team_resource' as const, resourceId: 'resource-1', teamId: 'team-1',
+            expectedResourceRevision: 7, deliveryMode: 'brokered' as const,
+            agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'team-model',
+        };
+        const modelSelection = { v: 2 as const, updatedAt, ref };
+        const directory = { kind: 'path' as const, path: '/tmp/project' };
+        const sessionCreationCorrespondence = buildSessionCreationCorrespondence({
+            identity: { callerCreationNamespace: 'account', creationKey: 'launch' },
+            recipe: {
+                execution: { machineId: 'machine-1', directory }, organization: { folderId: null, tagIds: [] },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+                modelSelection,
             },
-            activeSelection: null,
-            selectionTransitionPending: true,
         });
+        const metadata = MetadataSchema.parse(buildCommittedLaunchMetadata({
+            options: { modelSelection, sessionCreationCorrespondence }, directory: directory.path, host: 'localhost',
+        }));
+        const params = {
+            agentId: 'claude', agentTargetKey: ref.agentTargetKey,
+            sessionActive: true, currentRunnerProcessIdentity: null,
+        };
+        // A catalog can name a model before runtime readback can name its source.
+        for (const observed of [metadata, { ...metadata, sessionModelsV1: {
+            v: 1 as const, agentId: 'claude' as const, updatedAt: 12, currentModelId: ref.modelId, availableModels: [],
+        } }]) {
+            const disposition = resolveSessionModelSelectionDisposition({ ...params, metadata: observed });
+            expect(disposition).toMatchObject({
+                selectedTeamCredentialModel: { resourceId: ref.resourceId },
+                activeRouteSelection: null, contextRouteSelection: null,
+                selectionTransitionPending: false,
+            });
+            const presentation = resolveSessionRoutePresentation({
+                phase: 'running', selection: disposition.proposedSelectionV2?.ref ?? null,
+                appliedSelection: disposition.activeRouteSelection,
+                transitionPending: disposition.selectionTransitionPending,
+                native: { label: 'Claude', authSource: 'unknown', connectedCount: 0 },
+                teamSources: [{ teamId: ref.teamId, resourceId: ref.resourceId, displayName: 'Shared credential' }],
+            });
+            expect(presentation.pending).toBeNull();
+            expect(resolveSessionComposerSendDestination({
+                route: 'sessionAgent', armedContinuation: null, armedContinuationLocalId: null,
+                armedRoute: disposition.selectionTransitionPending ? { turnActive: false } : null,
+                machineId: 'machine-1', pendingTransitionOutcome: 'settled',
+            })).toEqual({ kind: 'sessionAgent' });
+        }
+        const sameModel = createModelIntentV2MetadataCasCandidate({ selection: modelSelection, nowMs: () => 13 }).update(metadata);
+        const changed = (next: typeof ref) => createModelIntentV2MetadataCasCandidate({
+            selection: { ...modelSelection, ref: next }, nowMs: () => 13,
+        }).update(metadata);
+        const pending = (next: typeof metadata) => resolveSessionModelSelectionDisposition({ ...params, metadata: next }).selectionTransitionPending;
+        expect(pending(changed({ ...ref, modelId: 'alternate-model' }))).toBe(true);
+        expect(pending(changed({ ...ref, resourceId: 'resource-2' }))).toBe(true);
+        expect(pending(sameModel)).toBe(false);
     });
 
     it.each([7, 9])('settles a durable Team proposal when the runner publishes its accepted source at revision %s', expectedResourceRevision => {
@@ -385,7 +463,6 @@ describe('resolveSessionModelSelectionDisposition', () => {
             sessionActive: true,
             currentRunnerProcessIdentity: { pid: 42, processStartTimeMs: 12 },
         };
-        expect(resolveSessionModelSelectionDisposition(params).selectionTransitionPending).toBe(true);
         const selection = readSessionModelSelectionV2FromMetadata(metadata)?.ref;
         if (selection?.source !== 'team_resource') throw new Error('Expected Team intent fixture');
         const { source: _source, ...team } = selection;

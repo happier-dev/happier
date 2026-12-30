@@ -56,7 +56,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { GITHUB_CONNECTED_SERVICE_ROUTE } from '@/sync/domains/connectedServices/githubConnectedServiceRoute';
 import { t } from '@/text';
 import { EMPTY_WORKSPACE_REFS, isProjectAccountRowsCensusComplete } from '@/sync/store/domains/projectAccountRows';
-import { useAddressedProjectCheckoutCensus } from '../detail/useAddressedProjectCheckoutCensus';
+import { useAddressedProjectCheckoutCensus } from '@/sync/domains/workspaces/useAddressedProjectCheckoutCensus';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 import {
   getMachineDisplayName,
@@ -395,7 +395,15 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
     await open.submit();
     setSettledPress({});
   };
-  const submitDisabled = !effectiveDraft || (!(open.result && 'kind' in open.result && open.result.kind === 'opened')
+  const result = open.result;
+  const copyMaterialization = choiceBase.materialization?.kind === 'sync' ? choiceBase.materialization : null;
+  const destinationOccupied = effectiveUse === 'copy' && copyMaterialization
+    && copyMaterialization.workspaceAction.kind === 'copy_once'
+    && result && 'kind' in result && result.kind === 'refused' && result.effectAttempted === false
+    && result.code === 'approval_stale' && result.failureCause?.phase === 'workspace_sync.target_bootstrap.approval'
+    && result.failureCause.nativeErrorReason === 'approval_absent';
+  const destinationError = destinationOccupied ? t('projects.open.copyDestinationOccupied') : undefined;
+  const submitDisabled = !effectiveDraft || (!(result && 'kind' in result && result.kind === 'opened')
       && !buildProjectOpenInput(effectiveDraft, checkouts, machineHomeDir)) || open.pending
     || (open.result && 'kind' in open.result && open.result.kind === 'outcomeUnknown') === true;
   const actionsRef = React.useRef({ cancel, submit });
@@ -585,7 +593,7 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
               value: repositoryAddress.resolution.kind === 'idle' ? linkedAddress ?? '' : repositoryAddress.resolution.address,
               reading: presentProjectSourceAddressReading(repositoryAddress.resolution, sentenceMachineName),
               refusal: repositoryAddress.refusal && repositoryAddress.refusal !== 'projects.sources.loading'
-                ? { resolution: repositoryAddress.resolution, reason: repositoryAddress.refusal, machineName: sentenceMachineName } : null,
+                ? { scope: props.scope, resolution: repositoryAddress.resolution, reason: repositoryAddress.refusal, machineName: sentenceMachineName } : null,
               onCommit: (text) => { void repositoryAddress.resolve(text, machineId); },
               onDraftChange: (draft) => {
                 if (repositoryAddress.resolution.kind === 'idle' || draft !== repositoryAddress.resolution.address) repositoryAddress.withdrawRefusal();
@@ -617,12 +625,14 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
             compact={!twoPanes}
             onSelect={setMachineId}
             managedPlace={managedPlace}
+            description={machine?.isShared ? t('machines.sharing.recipientTrustLead', { machine: sentenceMachineName(machine.id) }) : undefined}
           />
           <ProjectOpenUseSection
             rows={useRows}
             selected={effectiveUse}
             destination={effectiveDestination}
             destinationPlaceholder={suggestProjectOpenDestination(choiceBase)}
+            destinationError={destinationError}
             branch={branch}
             onSelect={setUse}
             onChangeDestination={setDestination}
@@ -638,7 +648,7 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
             /> : null}
           />
           <ProjectOpenSubfolderRow subject={subject} subdir={choiceBase.subdir ?? ''} onChangeSubdir={setSubdir} />
-          <ProjectOpenOutcome open={open} settledPress={settledPress} gitRef={ref} repository={refusalRepository} subfolder={choiceBase.subdir ?? null}
+          {destinationError === undefined && <ProjectOpenOutcome open={open} settledPress={settledPress} gitRef={ref} repository={refusalRepository} sshUrl={refusalRepositorySelector?.repository.sshUrl} repositoryProvider={refusalRepositorySelector?.provider} subfolder={choiceBase.subdir ?? null}
             place={{ serverId: props.scope.serverId, machineId, machineHomeDir }}
             destination={effectiveDestination}
             onUseDestination={setDestination}
@@ -651,7 +661,7 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
             open.setDraft({ ...open.draft, source: open.draft.source?.kind === 'source'
                 ? open.draft.source : { kind: 'workspace', workspaceId: checkout.workspaceId },
               editing: { ...open.draft.editing, checkout } });
-          }} />
+          }} />}
         </ItemList>
         </PopoverBoundaryProvider>
         </View>
@@ -725,7 +735,7 @@ function ProjectOpenFooter(
     );
   }
   return (
-    <View style={[styles.footer, { borderTopColor: theme.colors.border.subtle }]}>
+    <PagePinnedBar appearance="embedded" style={[styles.footer, { borderTopColor: theme.colors.border.subtle }]}>
       {note}
       <RoundButton
         testID="projects.open.cancel"
@@ -735,7 +745,7 @@ function ProjectOpenFooter(
         onPress={props.onCancel}
       />
       {submit}
-    </View>
+    </PagePinnedBar>
   );
 }
 
@@ -756,7 +766,7 @@ function ProjectOpenSubjectSection(
       value: string;
       /** The Machine reading the address, said while it has not answered (the refusal row stands only once it has). */
       reading: string | null;
-      refusal: Readonly<{ resolution: ProjectSourceAddressResolution; reason: ProjectSourceSaveDisabledReason; machineName: (machineId: string) => string }> | null;
+      refusal: Readonly<{ scope: ServerAccountScope; resolution: ProjectSourceAddressResolution; reason: ProjectSourceSaveDisabledReason; machineName: (machineId: string) => string }> | null;
       onCommit: (text: string) => void;
       onDraftChange: (draft: string) => void;
     }> | null;
@@ -969,6 +979,8 @@ function ProjectOpenOutcome(props: ProjectOpenOutcomeProps & Readonly<{
 type ProjectOpenOutcomeProps = Readonly<{ open: ReturnType<typeof useProjectOpen>; gitRef: string | null;
     /** The repository being opened, as the Source row shows it, so a refusal can name it. */
     repository: string | null;
+    sshUrl?: string;
+    repositoryProvider?: NonNullable<ProjectSourceV1['repository']>['provider'];
     /** The subfolder this Open asked for, so a refusal can name it. */
     subfolder: string | null;
     machineName(machineId: string): string;
@@ -1040,12 +1052,21 @@ function renderProjectOpenOutcome(props: ProjectOpenOutcomeProps): React.ReactEl
                     disabled: props.open.checking, loading: props.open.checking } : undefined} />;
         }
         case 'refused':
-            if (result.code === 'REMOTE_RATE_LIMITED') return <AttentionBanner testID="projects.open.refused" tone="danger" announce="alert"
-                title={result.retryNotBeforeMs !== undefined
-                    ? t('projects.open.githubRateLimitedUntil', { time: formatResetAtTime(result.retryNotBeforeMs) })
-                    : t('projects.open.githubRateLimited')}
-                description={result.remediation?.action === 'connect_github' ? t('projects.open.githubConnectHint') : undefined}
-                details={[result.code]} action={connectGitHubAction(result.remediation, props.onConnectGitHub)} />;
+            if (result.code === 'REMOTE_RATE_LIMITED') {
+                const time = result.retryNotBeforeMs === undefined ? undefined : formatResetAtTime(result.retryNotBeforeMs);
+                const provider = props.repositoryProvider;
+                if (provider && provider.kind !== 'github') {
+                    const title = `${provider.displayName} · ${t('session.usageLimitRecovery.rateLimitedTitle')}`;
+                    return <AttentionBanner testID="projects.open.refused" tone="danger" announce="alert"
+                        title={time === undefined ? title : t('connectedServices.errors.quotaRefreshRetryAt', { error: `${title}.`, time })}
+                        description={time === undefined ? t('session.providerEndpointFailure.rateLimited') : undefined}
+                        details={[result.code]} />;
+                }
+                return <AttentionBanner testID="projects.open.refused" tone="danger" announce="alert"
+                    title={time === undefined ? t('projects.open.githubRateLimited') : t('projects.open.githubRateLimitedUntil', { time })}
+                    description={result.remediation?.action === 'connect_github' ? t('projects.open.githubConnectHint') : undefined}
+                    details={[result.code]} action={connectGitHubAction(result.remediation, props.onConnectGitHub)} />;
+            }
             {
                 // A Machine that keeps each person's work separate proposes the member's own folder: a review, not an error.
                 const review = readProjectOpenPrivateDestinationReview(result, props.place);
@@ -1057,7 +1078,7 @@ function renderProjectOpenOutcome(props: ProjectOpenOutcomeProps): React.ReactEl
             return <AttentionBanner testID="projects.open.refused" tone="danger" announce="alert"
                 {...projectOpenRefusalPresentation(result.code, props.gitRef, result.remediation, props.repository, result.failureCause, props.subfolder,
                     result.unavailableMachine && { reason: result.unavailableMachine.diagnostic.reason,
-                        name: props.sentenceMachineName(result.unavailableMachine.machineId) })}
+                        name: props.sentenceMachineName(result.unavailableMachine.machineId) }, result.message, props.sshUrl)}
                 action={connectGitHubAction(result.remediation, props.onConnectGitHub)} />;
     }
 }

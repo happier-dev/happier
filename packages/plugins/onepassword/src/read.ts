@@ -98,7 +98,7 @@ export async function listOnePasswordFields(input: PluginSecretSourceListRequest
     if (signal.aborted) return { ok: false, code: 'cancelled' };
     try {
         const vaultListPromise = runOnePassword(['vault', 'list', '--account', input.account, '--format', 'json'], native, signal);
-        const itemListPromise = input.itemId
+        const itemListPromise = input.vaultsOnly || input.itemId
             ? undefined
             : runOnePassword(['item', 'list', '--account', input.account,
                 ...(input.vaultId ? ['--vault', input.vaultId] : []), '--format', 'json'], native, signal);
@@ -111,6 +111,7 @@ export async function listOnePasswordFields(input: PluginSecretSourceListRequest
             const id = identifier(vault.id);
             return { id, name: label(vault.name, id) };
         }).filter(vault => !input.vaultId || vault.id === input.vaultId);
+        if (input.vaultsOnly) return { ok: true, vaults, fields: [] };
         let items: readonly unknown[];
         if (input.itemId) {
             items = [{ id: input.itemId }];

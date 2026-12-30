@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakeSocket, getSocketHandler } from "../testkit/socketHarness";
-import { createDbTransactionMock, inTxPostgresControlStatementMock } from '../testkit/dbMocks';
+import { createDbTransactionMock, createPrismaRuntimeMock, inTxPostgresControlStatementMock } from '../testkit/dbMocks';
 
 const createSessionMessage = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({ ok: false, error: "invalid-params" }));
 const enqueuePendingMessage = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({ ok: false, error: "invalid-params" }));
@@ -35,8 +35,6 @@ const sessionFindUnique = vi.fn();
 const sessionUpdate = vi.fn();
 const emitEphemeral = vi.fn();
 const emitUpdate = vi.fn();
-const activityCacheIsSessionValid = vi.fn(async () => true);
-const activityCacheMarkSessionInactive = vi.fn();
 const publishSessionTurnMutationUpdate = vi.fn(async () => {});
 const buildPendingChangedUpdate = vi.fn();
 const buildPendingResolvedMessageUpdate = vi.fn(() => ({
@@ -80,12 +78,6 @@ vi.mock("@/app/session/sessionWriteService", () => ({
     applySessionTurnMutation,
     clearSessionRuntimeActivityProjectionInTx,
 }));
-vi.mock("@/app/presence/sessionCache", () => ({
-    activityCache: {
-        isSessionValid: activityCacheIsSessionValid,
-        markSessionInactive: activityCacheMarkSessionInactive,
-    },
-}));
 vi.mock("@/app/session/turns/publishSessionTurnMutationUpdate", async () => ({
     publishSessionTurnMutationUpdate,
     // The real per-Session post-commit order owner runs the substituted fan-out.
@@ -120,7 +112,10 @@ vi.mock("@/storage/db", async () => {
         // No queued Execution Run targets in these publication fixtures.
         sessionPendingMessage: { findMany: vi.fn(async () => []) },
     };
-    return { db: createDbTransactionMock(() => tables).wrapDb(tables) };
+    return {
+        ...await createPrismaRuntimeMock(),
+        db: createDbTransactionMock(() => tables).wrapDb(tables),
+    };
 });
 // Substitute SQLite's separate persistent reader while keeping inReadSnapshot real.
 vi.mock("@/storage/prisma", async importOriginal => {
@@ -153,10 +148,6 @@ vi.mock("@/app/session/changeTracking/markSessionProjectionRecipientsChanged", (
 vi.mock("@/app/changes/markAccountChanged", async (importOriginal) => ({
     ...await importOriginal<typeof import("@/app/changes/markAccountChanged")>(),
     markAccountChanged,
-}));
-const scheduleTrackedSessionBadgeRefresh = vi.fn(async () => {});
-vi.mock("@/app/activity/refreshAccountActivityBadgePushes", () => ({
-    scheduleTrackedSessionBadgeRefresh,
 }));
 const logInfo = vi.fn();
 const logDebug = vi.fn();
@@ -220,8 +211,6 @@ describe("sessionUpdateHandler", () => {
         sessionUpdate.mockReset();
         emitEphemeral.mockClear();
         emitUpdate.mockClear();
-        activityCacheIsSessionValid.mockClear();
-        activityCacheMarkSessionInactive.mockClear();
         buildUpdateSessionUpdate.mockClear();
         buildPendingChangedUpdate.mockClear();
         buildPendingResolvedMessageUpdate.mockClear();
@@ -230,7 +219,6 @@ describe("sessionUpdateHandler", () => {
         markSessionProjectionRecipientsChanged.mockResolvedValue([{ accountId: "user-1", cursor: 101 }]);
         markAccountChanged.mockReset();
         markAccountChanged.mockResolvedValue(101);
-        scheduleTrackedSessionBadgeRefresh.mockClear();
         logInfo.mockClear();
         logDebug.mockClear();
         logError.mockClear();
@@ -248,7 +236,6 @@ describe("sessionUpdateHandler", () => {
             recipientCursors: [],
             recipientCursorsPending: [],
             recipientCursorsMessage: [],
-            badgeAttentionChanged: false,
             message: {
                 id: "message-1",
                 seq: 43,
@@ -315,7 +302,6 @@ describe("sessionUpdateHandler", () => {
             recipientCursors: [],
             recipientCursorsPending: [],
             recipientCursorsMessage: [{ accountId: "user-2", cursor: 101 }],
-            badgeAttentionChanged: false,
             message: {
                 id: "message-1",
                 seq: 43,
@@ -374,7 +360,6 @@ describe("sessionUpdateHandler", () => {
             recipientCursors: [],
             recipientCursorsPending: [],
             recipientCursorsMessage: [],
-            badgeAttentionChanged: false,
             message: {
                 id: "message-1",
                 seq: 43,
@@ -719,7 +704,6 @@ describe("sessionUpdateHandler", () => {
                 { accountId: "owner", cursor: 10 },
                 { accountId: "shared-recipient", cursor: 11 },
             ],
-            badgeAttentionChanged: false,
         });
         const socket = createAuthenticatedSessionScopedSocket();
         registerSessionUpdateHandler(
@@ -803,7 +787,6 @@ describe("sessionUpdateHandler", () => {
         expect(updateSessionMetadata).not.toHaveBeenCalled();
         expect(updateSessionAgentState).not.toHaveBeenCalled();
         expect(createSessionMessage).not.toHaveBeenCalled();
-        expect(activityCacheIsSessionValid).not.toHaveBeenCalled();
     });
 
 
@@ -898,7 +881,6 @@ describe("sessionUpdateHandler", () => {
                 committedFence: new Date(observedAt + 4_001),
                 activeAt: new Date(observedAt + 4_001),
                 recipientCursors: [],
-                badgeAttentionChanged: false,
             });
             now.mockReturnValue(observedAt + 4_001);
             await alive({ sid: "s-1", time: observedAt + 4_001, thinking: true });
@@ -932,7 +914,6 @@ describe("sessionUpdateHandler", () => {
             committedFence: new Date(observedAt),
             activeAt: new Date(observedAt),
             recipientCursors: [],
-            badgeAttentionChanged: false,
         });
         const alive = getSocketHandler(socket, "session-alive");
 
@@ -964,37 +945,6 @@ describe("sessionUpdateHandler", () => {
         } finally {
             now.mockRestore();
         }
-    });
-
-    it("refreshes participant badges once after a registration changes reachability contribution", async () => {
-        const observedAt = Date.now();
-        const socket = createFakeSocket();
-        registerSessionUpdateHandler(
-            "user-1",
-            socket as any,
-            { connectionType: "session-scoped", socket: socket as any, userId: "user-1", sessionId: "s-1" } as any,
-            trustedPublisher,
-        );
-        touchPublisher.mockResolvedValueOnce({ status: "unregistered" });
-        registerPublisher.mockResolvedValueOnce({
-            status: "registered",
-            committedFence: new Date(observedAt),
-            activeAt: new Date(observedAt),
-            activity: { status: "unchanged", projection: {} },
-            recipientCursors: [
-                { accountId: "user-1", cursor: 101 },
-                { accountId: "user-2", cursor: 102 },
-            ],
-            badgeAttentionChanged: true,
-        });
-
-        await getSocketHandler(socket, "session-alive")({ sid: "s-1", time: observedAt });
-
-        expect(scheduleTrackedSessionBadgeRefresh).toHaveBeenCalledTimes(1);
-        expect(scheduleTrackedSessionBadgeRefresh).toHaveBeenCalledWith({
-            badgeAttentionChanged: true,
-            sessionId: "s-1",
-        });
     });
 
     it("does not register system-record writes as a session socket mutation", () => {
@@ -1206,7 +1156,6 @@ describe("sessionUpdateHandler", () => {
                 { accountId: "user-1", cursor: 10 },
                 { accountId: "shared-recipient", cursor: 11 },
             ],
-            badgeAttentionChanged: false,
         });
         const socket = createAuthenticatedSessionScopedSocket();
 
@@ -1618,84 +1567,12 @@ describe("sessionUpdateHandler", () => {
         expect(callback).toHaveBeenCalledWith({ ok: false, v: 1, error: "internal" });
     });
 
-    it("does not hold the per-socket message lock on slow badge refresh work", async () => {
-        let resolveFirstRefresh: (() => void) | undefined;
-        const firstRefresh = new Promise<void>((resolve) => {
-            resolveFirstRefresh = () => resolve();
-        });
-        scheduleTrackedSessionBadgeRefresh
-            .mockImplementationOnce(() => firstRefresh)
-            .mockResolvedValueOnce(undefined);
-        createSessionMessage
-            .mockResolvedValueOnce({
-                ok: true,
-                didWrite: true,
-                didUpdate: false,
-                badgeAttentionChanged: true,
-                message: {
-                    id: "m-1",
-                    seq: 1,
-                    localId: "l-1",
-                    sidechainId: null,
-                    content: { t: "encrypted", c: "enc-1" },
-                    createdAt: new Date(1),
-                    updatedAt: new Date(1),
-                },
-                recipientCursors: [{ accountId: "user-1", cursor: 1 }],
-            })
-            .mockResolvedValueOnce({
-                ok: true,
-                didWrite: true,
-                didUpdate: false,
-                badgeAttentionChanged: true,
-                message: {
-                    id: "m-2",
-                    seq: 2,
-                    localId: "l-2",
-                    sidechainId: null,
-                    content: { t: "encrypted", c: "enc-2" },
-                    createdAt: new Date(2),
-                    updatedAt: new Date(2),
-                },
-                recipientCursors: [{ accountId: "user-1", cursor: 2 }],
-            });
-
-        const socket = createFakeSocket();
-
-        registerSessionUpdateHandler(
-            "user-1",
-            socket as any,
-            { connectionType: "session-scoped", socket: socket as any, userId: "user-1", sessionId: "s-1" } as any,
-        );
-
-        const handler = getSocketHandler(socket, "message");
-
-        const firstCallback = vi.fn();
-        const secondCallback = vi.fn();
-        const firstPromise = Promise.resolve(handler({ sid: "s-1", message: "enc-1", localId: "l-1" }, firstCallback));
-        await Promise.resolve();
-        const secondPromise = Promise.resolve(handler({ sid: "s-1", message: "enc-2", localId: "l-2" }, secondCallback));
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        await new Promise((resolve) => setTimeout(resolve, 0));
-
-        expect(createSessionMessage).toHaveBeenCalledTimes(2);
-        expect(firstCallback).toHaveBeenCalledWith(expect.objectContaining({ ok: true, id: "m-1", seq: 1, localId: "l-1" }));
-        expect(secondCallback).toHaveBeenCalledWith(expect.objectContaining({ ok: true, id: "m-2", seq: 2, localId: "l-2" }));
-
-        if (!resolveFirstRefresh) {
-            throw new Error("expected first refresh resolver");
-        }
-        resolveFirstRefresh();
-        await Promise.all([firstPromise, secondPromise]);
-    });
-
     it("ignores public ready hints after creating a message from a socket", async () => {
         const createdAt = new Date(1_000);
         createSessionMessage.mockResolvedValueOnce({
             ok: true,
             didWrite: true,
             didUpdate: false,
-            badgeAttentionChanged: true,
             message: {
                 id: "m-ready",
                 seq: 7,
@@ -1745,7 +1622,6 @@ describe("sessionUpdateHandler", () => {
             ok: true,
             didWrite: false,
             didUpdate: false,
-            badgeAttentionChanged: false,
             message: {
                 id: "m-1",
                 seq: 1,
@@ -1810,7 +1686,6 @@ describe("sessionUpdateHandler", () => {
                 { accountId: "user-1", cursor: 10 },
                 { accountId: "user-2", cursor: 11 },
             ],
-            badgeAttentionChanged: false,
         });
         const socket = createAuthenticatedSessionScopedSocket();
 
@@ -1873,7 +1748,7 @@ describe("sessionUpdateHandler", () => {
             ok: true, didApply: true,
             receipt: { v: 1, sessionId: "s-1", mutationId, turnId: "turn-1", action: "complete", decision: "applied", observedAt: 123, appliedAt: 124 },
             latestTurnId: "turn-1", latestTurnStatus: "completed", latestTurnStatusObservedAt: 123, lastRuntimeIssue: null,
-            recipientCursors: [{ accountId: "user-1", cursor: 10 }], badgeAttentionChanged: false,
+            recipientCursors: [{ accountId: "user-1", cursor: 10 }],
         });
         applySessionTurnMutation.mockResolvedValueOnce(applied("mutation-1")).mockResolvedValueOnce(applied("mutation-2"));
         const order: string[] = [];
@@ -1920,7 +1795,6 @@ describe("sessionUpdateHandler", () => {
             version: 2,
             agentState: "encrypted-state",
             recipientCursors: [{ accountId: "user-1", cursor: 10 }],
-            badgeAttentionChanged: false,
         });
         applySessionTurnMutation.mockResolvedValueOnce({
             ok: true,
@@ -1940,7 +1814,6 @@ describe("sessionUpdateHandler", () => {
             latestTurnStatusObservedAt: 124,
             lastRuntimeIssue: null,
             recipientCursors: [{ accountId: "user-1", cursor: 11 }],
-            badgeAttentionChanged: false,
         });
         const socket = createAuthenticatedSessionScopedSocket();
         registerSessionUpdateHandler(
@@ -2007,7 +1880,6 @@ describe("sessionUpdateHandler", () => {
             latestTurnStatusObservedAt: 123,
             lastRuntimeIssue: null,
             recipientCursors: [{ accountId: "user-1", cursor: 10 }],
-            badgeAttentionChanged: false,
         });
         const socket = createAuthenticatedUserScopedSocket();
         const connection = { connectionType: "user-scoped", socket: socket as any, userId: "user-1" } as any;
@@ -2082,7 +1954,6 @@ describe("sessionUpdateHandler", () => {
             pendingVersion: 8,
             pendingStateChanged: true,
             recipientCursorsPending: [{ accountId: "user-1", cursor: 30 }],
-            badgeAttentionChanged: false,
             deliveryState: { mode: "provider", unresolved: false },
         });
         const socket = createFakeSocket();
@@ -2376,7 +2247,6 @@ describe("sessionUpdateHandler", () => {
             status: "closed",
             activeAt: new Date(now),
             recipientCursors: [{ accountId: "user-1", cursor: 101 }],
-            badgeAttentionChanged: true,
             projection: {
                 runtimeActivityState: "unknown",
                 runtimeActivityActiveCount: 0,
@@ -2410,11 +2280,6 @@ describe("sessionUpdateHandler", () => {
             latestTurnStatusObservedAt: now + 2,
             lastRuntimeIssue: null,
         });
-        expect(scheduleTrackedSessionBadgeRefresh).toHaveBeenCalledTimes(1);
-        expect(scheduleTrackedSessionBadgeRefresh).toHaveBeenCalledWith({
-            badgeAttentionChanged: true,
-            sessionId: "s-1",
-        });
         expect(callback).toHaveBeenCalledWith({
             ok: true,
             applied: true,
@@ -2424,7 +2289,7 @@ describe("sessionUpdateHandler", () => {
         });
     });
 
-    it("confirms a committed close replay without duplicate cursors, fanout, or badge refresh", async () => {
+    it("confirms a committed close replay without duplicate cursors or fanout", async () => {
         const now = Date.now();
         const socket = createFakeSocket();
         registerSessionUpdateHandler(
@@ -2438,7 +2303,6 @@ describe("sessionUpdateHandler", () => {
                 status: "closed",
                 activeAt: new Date(now),
                 recipientCursors: [{ accountId: "user-1", cursor: 101 }],
-                badgeAttentionChanged: true,
             })
             .mockResolvedValueOnce({ status: "closed_replay", activeAt: new Date(now) });
 
@@ -2449,7 +2313,6 @@ describe("sessionUpdateHandler", () => {
         await handler({ sid: "s-1", time: now }, replayCallback);
 
         expect(emitUpdate).toHaveBeenCalledTimes(1);
-        expect(scheduleTrackedSessionBadgeRefresh).toHaveBeenCalledTimes(1);
         expect(firstCallback).toHaveBeenCalledWith(expect.objectContaining({ ok: true, applied: true, active: false, activeAt: now }));
         expect(replayCallback).toHaveBeenCalledWith({
             ok: true,

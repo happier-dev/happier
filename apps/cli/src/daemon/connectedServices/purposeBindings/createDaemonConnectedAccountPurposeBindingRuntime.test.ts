@@ -19,6 +19,7 @@ import {
 } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { ConnectedAccountBindingEvent } from '@happier-dev/plugin-sdk/connected-accounts';
+import { ConnectedAccountUiProjectionEntryV1Schema } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type {
@@ -812,6 +813,30 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
       .toEqual(accountIds.map(accountId => ({ accountId, generation: 7 })));
   });
 
+  it('lists coordinator accounts without parsing projected entries a second time', async () => {
+    const { runtime, qualifiedApi } = await coordinatorFixture(false, openAiService, ['happier.agent.codex']);
+    const profile = testQualifiedProfile();
+    qualifiedApi.listAccounts.mockResolvedValue({ service: openAiService, accounts: [profile] });
+    const parser = ConnectedAccountUiProjectionEntryV1Schema._zod;
+    const run = parser.run.bind(parser);
+    const parsedEntries = new Set<unknown>();
+    let duplicateParses = 0;
+    // Observe actual Zod work on both the projection and inventory paths.
+    const parseProbe = vi.spyOn(parser, 'run').mockImplementation((payload, context) => {
+      if (parsedEntries.has(payload.value)) duplicateParses++;
+      const result = run(payload, context);
+      if (!(result instanceof Promise) && result.issues.length === 0) parsedEntries.add(result.value);
+      return result;
+    });
+    try {
+      expect(await runtime.listCoordinatorAccounts()).toEqual([profile]);
+      expect(parsedEntries.size).toBeGreaterThan(0);
+      expect(duplicateParses).toBe(0);
+    } finally {
+      parseProbe.mockRestore();
+    }
+  });
+
   it.each([false, true])('lists the declared coordinator services in one HTTP request and preserves scoped demand (observed=%s)', async observed => {
     const profile = testQualifiedProfile();
     const reads = vi.spyOn(axios, 'get').mockImplementation(async value => {
@@ -1055,12 +1080,12 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
     qualifiedApi.listAccounts.mockResolvedValue({ service, accounts: [profile] });
     const request = { purpose: { consumer: { pluginId: service.pluginId, localId: 'channel/setup-v1' }, purpose: 'email-mailbox' },
       serviceRefs: [service], signal: new AbortController().signal };
-    expect(await runtime.listActionFormConnectedAccountOptions(request)).toEqual([{
+    expect(await runtime.listActionFormConnectedAccountOptions({ ...request, selectOption: option => option })).toEqual([{
       value: profile.ref, label: 'wilson@test.local',
     }]);
     // A permanent reconnect requirement must still withdraw the same choice.
     qualifiedApi.listAccounts.mockResolvedValue({ service, accounts: [{ ...profile, status: 'needs_reauth' }] });
-    expect(await runtime.listActionFormConnectedAccountOptions(request)).toEqual([]);
+    expect(await runtime.listActionFormConnectedAccountOptions({ ...request, selectOption: option => option })).toEqual([]);
   });
 
   it('shares the observed coordinator inventory until an owner invalidation, including empty inventories', async () => {
@@ -1382,7 +1407,8 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
     },
   );
 
-  it('preserves a typed Team direct failure from the materialization currentness check', async () => {
+  it.each([false, true])('uses one Direct Team admission and honors local cancel (%s)', async cancelled => {
+    const controller = new AbortController();
     let openCount = 0;
     const recordOperationCredentialUse = vi.fn();
     const { runtime } = createInventoryRuntime({
@@ -1416,7 +1442,9 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
       },
       invokeDirectMaterial: async (input) => {
         await input.isCurrent();
-        return { kind: 'environment', env: { OPENAI_API_KEY: 'should-not-return' } };
+        if (cancelled) controller.abort(new Error('local cancellation'));
+        await input.isCurrent();
+        return { kind: 'environment', env: { OPENAI_API_KEY: 'direct-token' } };
       },
     });
     const sessionLease = runtime.activatePurposeBindings({
@@ -1437,20 +1465,24 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
       }],
     });
 
-    await expect(runtime.owner.materialize({
+    const materialize = (signal: AbortSignal) => runtime.owner.materialize({
       purpose,
       serviceRefs: [openAiService],
       exactPurposeBindingSubjectId: sessionLease.subjectId,
       request: { kind: 'environment', keys: ['OPENAI_API_KEY'] },
-      signal: new AbortController().signal,
-    })).rejects.toMatchObject({
-      code: 'plugin_connected_account_direct_material_source_changed',
-      retryable: true,
-      remediation: { kind: 'retry' },
-    } satisfies Partial<PluginError>);
-    expect(openCount).toBe(2);
-    expect(recordOperationCredentialUse).not.toHaveBeenCalled();
-    sessionLease.dispose();
+      signal,
+    });
+    try {
+      if (cancelled) await expect(materialize(controller.signal)).rejects.toThrow('local cancellation');
+      else await expect(materialize(controller.signal)).resolves.toMatchObject({
+        env: { OPENAI_API_KEY: 'direct-token' },
+      });
+      expect(openCount).toBe(1);
+      await expect(materialize(new AbortController().signal)).rejects.toMatchObject({
+        code: 'plugin_connected_account_direct_material_source_changed',
+      });
+      expect(openCount).toBe(2);
+    } finally { sessionLease.dispose(); }
   });
 
   it.each([true, false])('materializes a Session direct Team selection only through its materialization origin and the Session Team-binding admission (Team identity available: %s)', async hasTeamIdentity => {
@@ -1616,10 +1648,10 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
       }),
     };
     const runtime = createActionFormRuntime({ allowNativeAccountCredentials, runtimeRegistry, qualifiedApi: testQualifiedApi({ resultService: service, accounts: [] }) });
-    await expect(runtime.listActionFormConnectedAccountOptions({ purpose, serviceRefs: [service],
+    await expect(runtime.listActionFormConnectedAccountOptions({ purpose, selectOption: option => option, serviceRefs: [service],
       nativeServicePath: 'nativeService', signal: new AbortController().signal,
     })).resolves.toEqual(allowNativeAccountCredentials ? [{ value: service, label: 'acme-login', nativeServicePath: 'nativeService' }] : []);
-    await expect(runtime.listActionFormConnectedAccountOptions({ purpose, serviceRefs: [service],
+    await expect(runtime.listActionFormConnectedAccountOptions({ purpose, selectOption: option => option, serviceRefs: [service],
       signal: new AbortController().signal,
     })).resolves.toEqual([]);
   });
@@ -1628,7 +1660,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
     const service = githubService;
     const { runtime, qualifiedApi } = await coordinatorFixture(true, service);
     qualifiedApi.listAccounts.mockResolvedValue({ service, accounts: [] });
-    const options = await runtime.listActionFormConnectedAccountOptions({ purpose,
+    const options = await runtime.listActionFormConnectedAccountOptions({ purpose, selectOption: option => option,
       serviceRefs: [service], nativeServicePath: 'nativeService', signal: new AbortController().signal });
     expect(DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema.parse({ ok: true, options }))
       .toEqual({ ok: true, options: [{ value: service, label: 'gh', nativeServicePath: 'nativeService' }] });
@@ -1637,7 +1669,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
   it('lists only safe exact refs for an Action form purpose scope', async () => {
     const runtimeOwner = createSelectionRuntime(emptyStore());
 
-    await expect(runtimeOwner.listActionFormConnectedAccountOptions({
+    await expect(runtimeOwner.listActionFormConnectedAccountOptions({ selectOption: option => option,
       purpose,
       serviceRefs: [openAiService],
       signal: new AbortController().signal,
@@ -1660,7 +1692,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
       }),
     });
 
-    await expect(runtimeOwner.listActionFormConnectedAccountOptions({
+    await expect(runtimeOwner.listActionFormConnectedAccountOptions({ selectOption: option => option,
       purpose,
       serviceRefs: [openAiService],
       signal: new AbortController().signal,
@@ -1677,7 +1709,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
       qualifiedApi: testQualifiedApi({ accounts: [legacyUnfenced] }),
     });
 
-    await expect(runtimeOwner.listActionFormConnectedAccountOptions({
+    await expect(runtimeOwner.listActionFormConnectedAccountOptions({ selectOption: option => option,
       purpose,
       serviceRefs: [openAiService],
       signal: new AbortController().signal,
@@ -1688,7 +1720,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
     const qualifiedApi = testQualifiedApi();
     const runtimeOwner = createActionFormRuntime({ qualifiedApi });
 
-    await expect(runtimeOwner.listActionFormConnectedAccountOptions({
+    await expect(runtimeOwner.listActionFormConnectedAccountOptions({ selectOption: option => option,
       purpose,
       serviceRefs: [openAiService, openAiService],
       signal: new AbortController().signal,
@@ -1709,7 +1741,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
       }),
     });
 
-    await expect(runtimeOwner.listActionFormConnectedAccountOptions({
+    await expect(runtimeOwner.listActionFormConnectedAccountOptions({ selectOption: option => option,
       purpose,
       serviceRefs: [openAiService],
       signal: new AbortController().signal,
@@ -1744,7 +1776,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
     });
     const runtimeOwner = createActionFormRuntime({ runtimeRegistry, qualifiedApi });
 
-    await expect(runtimeOwner.listActionFormConnectedAccountOptions({
+    await expect(runtimeOwner.listActionFormConnectedAccountOptions({ selectOption: option => option,
       purpose,
       serviceRefs: [openAiService],
       signal: new AbortController().signal,
@@ -1756,7 +1788,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
       qualifiedApi: testQualifiedApi({ resultService: githubService }),
     });
 
-    await expect(runtimeOwner.listActionFormConnectedAccountOptions({
+    await expect(runtimeOwner.listActionFormConnectedAccountOptions({ selectOption: option => option,
       purpose,
       serviceRefs: [openAiService],
       signal: new AbortController().signal,

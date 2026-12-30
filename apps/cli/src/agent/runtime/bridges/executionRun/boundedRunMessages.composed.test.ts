@@ -11,11 +11,17 @@ vi.mock('node:fs', async importOriginal => {
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { AgentSessionProviderBindingV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SessionTranscriptObservationInputSchema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { ExecutionRunGetResponseSchema, isExecutionRunActive, resolveExecutionRunInteractionAffordances, type ExecutionRunPublicState, type ExecutionRunResultContractV1 } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveSessionClientDurableMutationOutboxPath } from '@/api/session/client/transport/mutations/sessionClientDurableMutationPersistence';
 import { configuration } from '@/configuration';
+import { createRpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
+import { registerExecutionRunActionRpcHandlers } from '@/rpc/handlers/executionRuns/actionRpcRegistration';
+import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { OTHER_DEVICE_HEADER, withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
@@ -37,7 +43,7 @@ async function withHandedOffTask(
         first?: Readonly<{ intent: 'agent'; instructions: string; intentInput: unknown }>;
         ioMode?: 'request_response' | 'streaming';
         /** The Provider connection and model the Run is started with, as the daemon prepares them. */
-        provider?: Readonly<{ connectionId: string; modelId: string }>;
+        provider?: Readonly<{ connectionId: string; modelId: string; endpointUrl: string }>;
         beforeNativeOpen?: () => Promise<void>;
         scheduleAcceptance?: Parameters<typeof createNativeSessionBoundary>[1]; onSteerRefused?: () => void;
         transcriptSaveFault?: NonNullable<Parameters<typeof withAdmittedSessionRun>[0]>['transcriptSaveFault'];
@@ -63,6 +69,8 @@ async function withHandedOffTask(
         sent(text: string): readonly string[];
         readRun(): ReturnType<NonNullable<AdmittedSessionRunFixture['bridge']>['getPublic']>;
         waitForEnd(): Promise<void>;
+        reopen(): Promise<void>;
+        stopTurn(): Promise<void>;
     }>) => Promise<void>,
 ): Promise<void> {
     const published: ExecutionRunPublicState[] = [];
@@ -70,7 +78,7 @@ async function withHandedOffTask(
     const live: unknown[] = [];
     const providerBinding = options.provider && AgentSessionProviderBindingV1Schema.parse({ connectionId: options.provider.connectionId,
         model: { id: options.provider.modelId, name: options.provider.modelId },
-        upstream: { protocol: 'openai-chat', normalizedUrl: null, credential: 'apiKey' }, materialization: { v: 1, kind: 'spawnEnv' } });
+        upstream: { protocol: 'openai-chat', normalizedUrl: options.provider.endpointUrl, credential: 'apiKey' }, materialization: { v: 1, kind: 'spawnEnv' } });
     await withAdmittedSessionRun({ parentRuntime: true, directOwner: true,
         ...(providerBinding ? { providerLaunch: { prepareLaunch: async () => ({ environment: {}, unsetEnvKeys: [], providerBinding, additionalRedactionValues: [],
             sanitizeDiagnosticText: (value: string) => value, revalidateBeforeCommit: async () => ({ ok: true as const }), cleanupOnExit: null }) } } : {}),
@@ -80,8 +88,9 @@ async function withHandedOffTask(
         ...(options.steer ? { steer: true } : {}), ...(options.kept ? { resume: true } : {}), observeLiveTranscript: body => live.push(body),
         observeTranscriptObservation: row => transcript.push(row),
         transcriptSaveFault: options.transcriptSaveFault, run: async fixture => {
-            const bridge = fixture.bridge;
-            if (!bridge) throw new Error('Expected the attached Session Run owner');
+            const initialBridge = fixture.bridge;
+            if (!initialBridge) throw new Error('Expected the attached Session Run owner');
+            let bridge = initialBridge;
             const native = createNativeSessionBoundary(undefined, options.scheduleAcceptance);
             fixture.nativeOpen.mockImplementation(async request => {
                 if (options.beforeNativeOpen) await options.beforeNativeOpen();
@@ -129,6 +138,16 @@ async function withHandedOffTask(
                     sent: text => [...live, ...transcript].map(row => JSON.stringify(row)).filter(row => row.includes(text)),
                     readRun: () => bridge.getPublic(runId),
                     waitForEnd: async () => { await bridge.waitForTerminal(runId); },
+                    async reopen() {
+                        await bridge.stop(runId);
+                        await bridge.waitForTerminal(runId);
+                        bridge = await fixture.restartRunHost();
+                        await expect(bridge.ensure(runId, { resume: true })).resolves.toEqual({ ok: true });
+                    },
+                    async stopTurn() {
+                        const { occurrenceId, current } = bridge.getPublic(runId)!.inputTurns!;
+                        await bridge.cancelCurrentTurn(runId, { occurrenceId: occurrenceId!, turnId: current!.turnId });
+                    },
                 };
                 if (!options.beforeNativeOpen) {
                     if (options.kept && !options.first) await task.send('Tidy the release notes.');
@@ -317,19 +336,69 @@ it.each([
     });
 });
 
+it('applies editor controls to the admitted Session Run only', { timeout: 90_000 }, async () => {
+    await withHandedOffTask({ kept: true, first: { intent: 'agent', instructions: 'Inspect the notes.', intentInput: {} } }, async task => {
+        await task.accepted(task.native.inputs[0]!.inputIds[0]!);
+        const { fixture, runId } = task;
+        const { sessionId } = fixture.session;
+        const bridge = fixture.bridge!;
+        const active = bridge.get(runId)!;
+        const { occurrenceId, current } = task.readRun()!.inputTurns!;
+        const turn = { occurrenceId: occurrenceId!, turnId: current!.turnId };
+        const { serverId, accountId: runtimeAccountId } = fixture.requesterWorkAttributionV1;
+        const rpc = createRpcHandlerManager({ scopeKind: 'session', scopePrefix: sessionId, encryptionMode: 'plain' });
+        registerExecutionRunActionRpcHandlers(rpc, {
+            executor: createExecutionRunRpcActionExecutor({
+                manager: bridge, policy: resolveExecutionRunPolicy(), isExecutionRunsEnabled: () => true,
+                context: { sessionId, cwd: fixture.directory, serverId, runtimeAccountId },
+            }),
+            defaultSessionId: sessionId, serverId, runtimeAccountId,
+        });
+        const call = (method: string, params: Record<string, unknown>) => rpc.handleRequest({
+            method: `${sessionId}:${method}`, params, callerAuthority: 'present_user',
+            // This is the owner-less Session write context forwarded by Home for a different Account with edit access.
+            authorization: { kind: 'session.write', sessionId },
+        }, undefined, 'authenticated_home_socket');
+        for (const foreign of [
+            { runId: 'other-session-run', sessionId: 'other-session' },
+            { runId: 'detached-owner-run', sessionId: null },
+            { runId: 'workflow-owner-run', sessionId: null, originWorkflowRunId: 'owner-workflow' },
+        ]) {
+            await retainExecutionRunState({ ...active, ...foreign, callId: foreign.runId, sidechainId: foreign.runId,
+                status: 'succeeded', finishedAtMs: active.startedAtMs + 1,
+                requesterWorkAttributionV1: fixture.requesterWorkAttributionV1 });
+            expect(await bridge.getForRequest(foreign.runId, foreign.sessionId, fixture.requesterWorkAttributionV1, { scopedWorkProof: undefined }), foreign.runId).not.toBeNull();
+            expect(await call(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId: foreign.runId })).toMatchObject({
+                ok: false, errorCode: 'execution_run_not_found',
+            });
+            expect(await call(SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1, { runId: foreign.runId, ...turn })).toMatchObject({
+                ok: false, errorCode: 'execution_run_not_found',
+            });
+        }
+        const cancelled = await call(SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1, { runId, ...turn });
+        expect(cancelled, JSON.stringify(cancelled)).toMatchObject({ ok: true });
+        await vi.waitFor(() => expect(task.readRun()).toMatchObject({ status: 'running', inputTurns: { last: { state: 'cancelled' } } }));
+        expect(await call(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId })).toMatchObject({ ok: true, status: 'cancelled' });
+        expect(task.readRun()?.status).toBe('cancelled');
+    });
+});
+
 it('stores an interrupted answer of a kept Run once when the Agent names it afterwards', { timeout: 90_000 }, async () => {
     await withHandedOffTask({ kept: true, first: { intent: 'agent', instructions: 'Tell a long story.', intentInput: {} } }, async task => {
         await task.accepted(task.native.inputs[0]!.inputIds[0]!);
-        const record = readOwnRecord(task);
-        task.native.emit({ kind: 'message-delta', text: 'Once there was' });
+        const streamMessageId = 'claude-stream-m1';
+        task.native.emit({ kind: 'message-delta', text: 'Once there was', streamMessageId });
         await vi.waitFor(() => expect(task.stored('Once there was')).toBe(1), { timeout: 5_000 });
+        const { localId } = SessionTranscriptObservationInputSchema.parse(JSON.parse(task.sent('Once there was').at(-1)!));
         const { occurrenceId, current } = task.readRun()!.inputTurns!;
         await expect(task.fixture.bridge!.cancelCurrentTurn(task.runId, { occurrenceId: occurrenceId!, turnId: current!.turnId })).resolves.toMatchObject({ ok: true });
         await vi.waitFor(() => expect(task.readRun()?.inputTurns?.last).toMatchObject({ state: 'cancelled' }), { timeout: 10_000 });
-        await record('m1', 'Once there was');
-        await record('m1', 'Once there was');
+        const record = { kind: 'transcript-message-committed', role: 'assistant', messageId: 'm1', text: 'Once there was', streamMessageId } as const;
+        task.native.emit(record);
+        task.native.emit(record);
         // The row has the Agent's name for it now, so a later start finds the answer already told.
         await vi.waitFor(() => expect(task.sent('Once there was').at(-1)).toContain('"sourceMessageId":"m1"'), { timeout: 5_000 });
+        expect(SessionTranscriptObservationInputSchema.parse(JSON.parse(task.sent('Once there was').at(-1)!)).localId).toBe(localId);
         expect(task.stored('Once there was')).toBe(1);
     });
 });
@@ -560,19 +629,21 @@ it('refuses an explicit steer when the working turn belongs to somebody else', {
     });
 });
 
-it.each([false, true])('says after the Provider\'s own reason that its loaded list lacks the model of a Session\'s Run (kept: %s)', { timeout: 90_000 }, async kept => {
-    const provider = { connectionId: 'pc_router', modelId: 'nope/nope-model' };
+it.each([false, true])('preserves the provider refusal when the catalog scope is unavailable (kept: %s)', { timeout: 90_000 }, async kept => {
+    const provider = { connectionId: 'pc_router', modelId: 'nope/nope-model', endpointUrl: 'https://router.example/v1' };
     await withHandedOffTask({ kept, provider }, async task => {
         const machineId = task.fixture.requesterWorkAttributionV1.machineId;
         await createProviderRuntimeStateStore({ happyHomeDir: configuration.happyHomeDir, machineId }).update(state => ({ ...state, catalogs: [{
             key: { machineId, connectionId: ProviderConnectionIdSchema.parse(provider.connectionId), catalogFingerprint: 'catalog:v1:a',
                 observationAuthorizationFingerprint: 'observation-authorization:v1:a' },
+            sourceEndpointUrl: provider.endpointUrl,
             state: { catalogObservationId: 'a', snapshot: { models: [{ id: 'real/model', name: 'Real' }], observedAt: 10, stale: false }, staleProbeModels: [] },
             lastAccessedAt: 11 }] }));
         task.native.fail({ code: 'fixture_provider_failed', severity: 'error', details: { failureCause: { phase: 'turn',
             failureReason: 'unclassified_provider_error', httpStatus: 400, providerErrorMessage: 'nope/nope-model is not a valid model ID' } } });
         await vi.waitFor(() => expect(kept ? task.readRun()?.inputTurns?.last?.error : task.readRun()?.error).toMatchObject({
-            message: expect.stringContaining('nope/nope-model is not a valid model ID. This Provider has no model "nope/nope-model" in its model list.') }),
+            runtimeIssueV1: { failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus: 400,
+                providerErrorMessage: 'nope/nope-model is not a valid model ID' } } }),
         { timeout: 10_000 });
     });
 });
@@ -712,6 +783,73 @@ it('keeps a kept Run open when its turn ends while the Agent refuses "Steer now"
         await vi.waitFor(() => expect(task.native.inputs).toHaveLength(2), { timeout: 10_000 });
         await task.accepted('then the changelog');
         expect(task.readRun()).toMatchObject({ status: 'running' });
+    });
+});
+
+it.each([
+    { kept: false, end: 'answer', restart: false },
+    { kept: true, end: 'answer', restart: false },
+    { kept: true, end: 'failure', restart: false },
+    { kept: true, end: 'stop', restart: false },
+    { kept: true, end: 'answer', restart: true },
+] as const)('settles the working turn ($end) after an unconfirmed added message (kept: $kept, restart: $restart)', { timeout: 90_000 }, async ({ kept, end, restart }) => {
+    const added = 'Also check the links.';
+    await withHandedOffTask({ steer: true, kept, ioMode: 'streaming', scheduleAcceptance: (input, accept, _reject, uncertain) => {
+        if (input.delivery.kind === 'steer') uncertain({ code: 'input_delivery_unconfirmed', severity: 'error' });
+        else accept();
+    } }, async task => {
+        if (restart) {
+            task.native.complete('First draft.');
+            await vi.waitFor(() => expect(task.readRun()).toMatchObject({ status: 'running', turnInFlight: false }));
+            await task.reopen();
+            await task.send('Review the first draft.');
+            await task.accepted('Review the first draft.');
+            expect(task.native.opens).toHaveLength(2);
+            expect(task.native.opens[1]).toMatchObject({ kind: 'resume' });
+        }
+        task.native.emit({ kind: 'message-delta', text: kept ? 'Original answer' : '{"summary":"Original answer' });
+        await task.send(added, 'steer_now');
+        const uncertainRow = { localId: added, deliveryStatus: { status: 'blocked', reason: 'delivery_outcome_uncertain' } };
+        await vi.waitFor(async () => expect(await task.rows()).toContainEqual(expect.objectContaining({
+            ...uncertainRow, deliveryStatus: expect.objectContaining(uncertainRow.deliveryStatus),
+        })), { timeout: 10_000 });
+        if (end === 'answer') task.native.complete(kept ? '.' : '","deliverables":[]}');
+        else if (end === 'failure') task.native.fail({ code: 'fixture_provider_failed', severity: 'error', message: 'The stream ended early.' });
+        else await task.stopTurn();
+        await vi.waitFor(() => {
+            expect(task.readRun()).toMatchObject(kept ? { status: 'running', turnInFlight: false } : { status: 'succeeded' });
+            expect(task.storedAnswers()).toContainEqual(expect.stringContaining('Original answer'));
+            if (end !== 'answer') expect(task.stored(end === 'failure' ? 'turn_failed' : 'turn_cancelled')).toBe(1);
+        }, { timeout: 10_000 });
+        if (!kept) await task.waitForEnd();
+        expect(await task.rows()).toMatchObject([uncertainRow]);
+        expect(task.native.inputs).toHaveLength(restart ? 3 : 2);
+    });
+});
+
+it('stores a provider report after a resting Run refuses a message', { timeout: 90_000 }, async () => {
+    const refused = 'Try this model.';
+    await withHandedOffTask({ kept: true, ioMode: 'streaming', scheduleAcceptance: (input, accept, reject) => {
+        if (input.inputIds.includes(refused)) reject({ code: 'provider_request_rejected', severity: 'error',
+            message: 'This model is not enabled for you.' });
+        else accept();
+    } }, async task => {
+        task.native.complete('Initial answer.');
+        await vi.waitFor(() => {
+            expect(task.readRun()).toMatchObject({ status: 'running', turnInFlight: false });
+            expect(task.stored('Initial answer.')).toBe(1);
+        });
+        await task.send(refused);
+        await vi.waitFor(async () => expect(await task.rows()).toMatchObject([{
+            localId: refused, deliveryStatus: { status: 'blocked', reason: 'provider_unavailable_before_acceptance' },
+        }]));
+        task.native.report('Background report.');
+        await vi.waitFor(() => expect(task.stored('Background report.')).toBe(1), { timeout: 10_000 });
+        await task.send('Continue with the current model.', 'send_now');
+        await vi.waitFor(() => expect(task.native.inputs).toHaveLength(3), { timeout: 10_000 });
+        await task.accepted('Continue with the current model.');
+        task.native.complete('Continued.');
+        await vi.waitFor(() => expect(task.stored('Continued.')).toBe(1));
     });
 });
 

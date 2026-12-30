@@ -4,6 +4,7 @@ import {
   resolvePartialDownloadRemoveRow,
 } from '@/voice/settings/panels/modelPack/modelPackTransferRows';
 import * as React from 'react';
+import { resolveLocalVoiceDaemonSttPackId, resolveLocalVoiceSttRequestedPackId } from '@/voice/local/localVoiceSettings';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { useVoiceSttPurpose, useVoiceSttSettingRefs } from '@/voice/settings/useVoiceSttSettingRefs';
 
@@ -18,7 +19,7 @@ import { t } from '@/text';
 import { useLocalNeuralModelPackState } from '@/voice/settings/panels/localTts/useLocalNeuralModelPackState.native';
 import { formatModelPackBuildLabel } from '@/voice/modelPacks/formatBuildLabel';
 import { resolveLocalNeuralExecutionPolicy } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
-import { getSherpaSttPackOptions } from '@/voice/sherpa/stt/sherpaStreamingSttPacks';
+import { getConversationSttPackOptions, getSherpaSttPackOptions } from '@/voice/sherpa/stt/sherpaStreamingSttPacks';
 import { DaemonVoiceInferenceExecutionChoice } from '@/voice/settings/panels/daemonInference/DaemonVoiceInferenceExecutionChoice';
 import { SelectedDaemonModelPackRow } from '@/voice/settings/panels/modelCatalog/DaemonModelPackRow';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -31,6 +32,8 @@ export function LocalNeuralSttSettings(props: {
   popoverBoundaryRef?: React.RefObject<any> | null;
   daemonRouteDiagnosticReason?: VoiceDaemonRouteDiagnosticReason | null;
   hideLanguage?: boolean;
+  recognitionLanguage?: string | null;
+  onInstalledChange?: (packId: string, installed: boolean | null) => void;
 }) {
   const settings = useVoiceSttSettingRefs();
   const purpose = useVoiceSttPurpose();
@@ -41,8 +44,14 @@ export function LocalNeuralSttSettings(props: {
   }), [props.cfg.localNeural.execution]);
 
   const usesDaemonExecution = executionPolicy.preferredExecution === 'daemon';
-  const packOptions = getSherpaSttPackOptions({ streamingOnly: purpose !== 'dictation' || !usesDaemonExecution });
-  const effectivePackId = props.cfg.localNeural.assetId ?? packOptions[0]?.id ?? null;
+  const packOptions = purpose === 'dictation' ? getSherpaSttPackOptions({ streamingOnly: !usesDaemonExecution })
+    : getConversationSttPackOptions(executionPolicy.preferredExecution);
+  const effectivePackId = usesDaemonExecution
+    ? resolveLocalVoiceSttRequestedPackId(props.cfg.localNeural.assetId)
+    : props.cfg.localNeural.assetId ?? packOptions[0]?.id ?? null;
+  const daemonPackId = usesDaemonExecution
+    ? resolveLocalVoiceDaemonSttPackId(effectivePackId, props.recognitionLanguage ?? null)
+    : null;
 
   const setLocalNeural = (patch: Partial<VoiceLocalSttSettings['localNeural']>) => {
     props.setCfg({
@@ -53,17 +62,18 @@ export function LocalNeuralSttSettings(props: {
   };
 
   React.useEffect(() => {
-    if (props.cfg.provider !== 'local_neural') return;
+    if (usesDaemonExecution || props.cfg.provider !== 'local_neural') return;
     if (props.cfg.localNeural.assetId) return;
     if (!effectivePackId) return;
     setLocalNeural({ assetId: effectivePackId });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effectivePackId, props.cfg.localNeural.assetId, props.cfg.provider]);
+  }, [effectivePackId, props.cfg.localNeural.assetId, props.cfg.provider, usesDaemonExecution]);
 
   const { modelStatus, downloadProgress: progress, installed, installSummary, updateCheckedRemote,
     prepareModel, cancelPrepare, clearAssets, checkForUpdates } = useLocalNeuralModelPackState({
     packId: effectivePackId ?? '',
     role: 'stt_sherpa',
+    onInstalledChange: props.onInstalledChange,
     enabled: !usesDaemonExecution && props.cfg.provider === 'local_neural' && Boolean(effectivePackId),
   });
 
@@ -114,13 +124,13 @@ export function LocalNeuralSttSettings(props: {
       />
       </SettingAnchor>
 
-      {usesDaemonExecution ? (
+      {usesDaemonExecution ? (daemonPackId && (
         <SelectedDaemonModelPackRow
-          packId={effectivePackId}
+          packId={daemonPackId}
           kind="stt_sherpa"
           setting={settings.sttPrepareModel}
         />
-      ) : (
+      )) : (
         <>
           <SettingAnchor setting={settings.sttPrepareModel}>
           <Item

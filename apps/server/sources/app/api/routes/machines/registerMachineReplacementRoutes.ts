@@ -41,6 +41,7 @@ const DELETE_MACHINE_REPLACEMENT_RESPONSE_SCHEMA = {
     200: MachineReplacementSuccessResponseSchema,
     403: PresentUserRequiredResponseSchema,
     404: MachineReplacementNotFoundResponseSchema,
+    409: z.object({ error: z.literal("machine_storage_mode_mismatch") }),
 };
 
 export function registerMachineReplacementRoutes(app: Fastify): void {
@@ -147,21 +148,10 @@ export function registerMachineReplacementRoutes(app: Fastify): void {
             io: app.machineDaemonPresence });
 
         const result = await inTx(async (tx) => {
-            const machine = await tx.machine.findFirst({
-                where: { accountId: userId, id: oldMachineId },
-                select: { dataEncryptionKey: true },
+            const kind = await clearMachineReplacement({
+                tx, accountId: userId, oldMachineId, presetPoolSelections, supportsCurrentStoredContentProtocol,
             });
-            if (!machine) {
-                return { kind: "not_found" as const };
-            }
-            if (
-                isPlainMachineDataKeyMarker(machine.dataEncryptionKey)
-                && !supportsCurrentStoredContentProtocol
-            ) {
-                return { kind: "upgrade_required" as const };
-            }
-
-            await clearMachineReplacement({ tx, accountId: userId, oldMachineId, presetPoolSelections });
+            if (kind !== "cleared") return { kind };
 
             const updatedMachine = await tx.machine.findFirst({
                 where: { accountId: userId, id: oldMachineId },
@@ -176,7 +166,10 @@ export function registerMachineReplacementRoutes(app: Fastify): void {
             await enforceCurrentAccountStoredContentCompatibilityForHttpRequest(request, reply);
             return;
         }
-        if (result.kind === "not_found" || !result.machine) {
+        if (result.kind === "machine_storage_mode_mismatch") {
+            return reply.code(409).send({ error: result.kind });
+        }
+        if (result.kind !== "ok" || !result.machine) {
             return reply.code(404).send({ error: "machine_not_found" });
         }
 

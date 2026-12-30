@@ -1,9 +1,13 @@
+import { DESIGN_MIX_ATTACHMENT_ID, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
+import type { AutomaticFixRoundsDecision } from '@/api/session/sessionClient';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { RunnerDaemonPluginServicesPreparationCauseV1Schema, type RunnerDaemonPluginServicesPreparationCauseV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { projectSessionInputReferencesV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
+import type { SessionAttachmentDescriptorV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { formatFileReviewNoteV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
 import type { ComposerAttachmentValueV1, ComposerAttachmentResolveRequestV1, ComposerAttachmentResolveResultV1, PluginContributionIdentityV1, ProviderBoundModelRef } from '@happier-dev/protocol';
 import { randomUUID } from 'node:crypto';
@@ -12,6 +16,7 @@ import { createPromptCompositionScope, type PromptCompositionScope } from '@/age
 import { logger } from '@/ui/logger';
 import { projectNativeAgentSessionHostServiceError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import { renderRunFollowNotice } from '@/agent/runtime/session/follow/sessionFollowNotice';
+import { claimedPendingInputOriginal } from '@/api/types';
 import { normalizePermissionModeQueuedPromptLocalIds, type PermissionModeQueuedPrompt } from '@/agent/runtime/permissions/queuedPrompt';
 import { SessionInputDispatchAdmissionError } from '@/api/session/sessionInputDispatchAdmissionError';
 import type { SessionClientInteractionApi } from '@/api/session/client/transport/sessionClientInteractionApi';
@@ -62,6 +67,53 @@ export function projectSessionComposerAttachmentDispatchInput(
   });
 }
 
+export function bindSessionComposerAttachmentDispatchResolver(
+  attachmentResolver: ComposerAttachmentDispatchResolver,
+  sessionId: string,
+): StructuredInputComposerAttachmentResolver['resolve'] {
+  return async (request: Parameters<StructuredInputComposerAttachmentResolver['resolve']>[0]) => {
+    try {
+      return await attachmentResolver(projectSessionComposerAttachmentDispatchInput(request, sessionId));
+    } catch (cause) {
+      const error = projectNativeAgentSessionHostServiceError(cause);
+      if (isAbortLikeError(error) || error instanceof StructuredInputComposerAttachmentResolutionError) throw error;
+      throw new StructuredInputComposerAttachmentResolutionError(
+        'composer_attachment_resolution_failed',
+        isPluginError(error) && error.retryable,
+        'Composer attachment resolver failed before provider dispatch',
+        readComposerPreparationCause(error),
+      );
+    }
+  };
+}
+
+export function isStructuredInputPreparationPending(error: unknown): boolean {
+  return error !== null && typeof error === 'object' && 'status' in error && error.status === 'preparation_pending';
+}
+
+const designMixAttachmentKey = buildQualifiedPluginContributionKey({
+  pluginId: DESIGN_PLUGIN_ID,
+  localId: DESIGN_MIX_ATTACHMENT_ID,
+});
+
+async function attachAutomaticFixRounds(
+  input: Parameters<ComposerAttachmentDispatchResolver>[0],
+  result: ComposerAttachmentResolveResultV1,
+  readDecision: SessionInputDispatchServices['readAutomaticFixRounds'],
+): Promise<ComposerAttachmentResolveResultV1> {
+  if (buildQualifiedPluginContributionKey(input.attachment) !== designMixAttachmentKey) return result;
+  if (!result.attachments.some(attachment => attachment.status === 'ready' && attachment.instruction)) return result;
+
+  const decision = await readDecision?.();
+  const limit = decision?.status === 'available' ? decision.value.maxRounds ?? 'no limit' : "couldn't be read";
+  return {
+    attachments: result.attachments.map(attachment =>
+      attachment.status === 'ready' && attachment.instruction
+        ? { ...attachment, instruction: `${attachment.instruction}\n\nautomaticFixRounds: ${limit}` }
+        : attachment),
+  };
+}
+
 export type SessionInputDispatchServices = Readonly<{
   sessionId?: string;
   /** The Session's transform for Happier-authored prompt text (slash commands kept inert); never applied to the user's text. */
@@ -72,6 +124,7 @@ export type SessionInputDispatchServices = Readonly<{
   catalogs?: StructuredInputCatalogReaders;
   resolveComposerReference?: StructuredInputComposerReferenceResolver['resolve'];
   resolveComposerAttachmentForDispatch?: ComposerAttachmentDispatchResolver;
+  readAutomaticFixRounds?: () => Promise<AutomaticFixRoundsDecision>;
   /** Only exact host-plan fragments actually injected into this dispatch. */
   injectedPromptComponents?: readonly UsagePromptCompositionComponent[];
   retainPromptComposition?: (composition: UsagePromptComposition) => Promise<void>;
@@ -104,7 +157,7 @@ export async function resolveSessionInputForProviderDispatch(input: Readonly<{
   const sessionId = services?.sessionId;
   const attachmentResolver = services?.resolveComposerAttachmentForDispatch;
   let structuredInput = input.prompt.structuredInput;
-  let attachments = input.prompt.attachments;
+  let discussionAttachments: readonly SessionAttachmentDescriptorV1[] | undefined;
   if (input.prompt.discussionAddressing) {
     const materialize = services?.materializeDiscussionAttachmentsForDispatch;
     if (!materialize || !input.localId || sessionId !== input.prompt.discussionAddressing.participantSessionId) {
@@ -114,7 +167,7 @@ export async function resolveSessionInputForProviderDispatch(input: Readonly<{
       const materialized = await materialize({ addressing: input.prompt.discussionAddressing,
         localId: input.localId, signal: input.signal });
       if (materialized) {
-        attachments = [...attachments ?? [], ...materialized.attachments];
+        discussionAttachments = materialized.attachments;
         const images = materialized.structuredInput?.imageInputs;
         if (images?.length) structuredInput = { ...structuredInput, v: 1,
           imageInputs: [...structuredInput?.imageInputs ?? [], ...images] };
@@ -127,7 +180,8 @@ export async function resolveSessionInputForProviderDispatch(input: Readonly<{
   }
   return await resolveStructuredInputProviderDispatchContext({
     structuredInput,
-    attachments,
+    attachments: input.prompt.attachments,
+    discussionAttachments,
     uploadWorkspace: services?.uploadWorkspace,
     sessionMedia: input.prompt.sessionMedia,
     catalogs: services?.catalogs,
@@ -150,21 +204,8 @@ export async function resolveSessionInputForProviderDispatch(input: Readonly<{
       scope: { kind: 'session' as const, sessionId },
       localId: input.localId,
       signal: input.signal,
-      resolve: async (request: Parameters<StructuredInputComposerAttachmentResolver['resolve']>[0]) => {
-        try {
-          return await attachmentResolver(projectSessionComposerAttachmentDispatchInput(request, sessionId));
-        } catch (cause) {
-          const error = projectNativeAgentSessionHostServiceError(cause);
-          if (isAbortLikeError(error) || error instanceof StructuredInputComposerAttachmentResolutionError) throw error;
-          const pluginError = isPluginError(error);
-          throw new StructuredInputComposerAttachmentResolutionError(
-            'composer_attachment_resolution_failed',
-            pluginError ? error.retryable : true,
-            'Composer attachment resolver failed before provider dispatch',
-            readComposerPreparationCause(error),
-          );
-        }
-      },
+      resolve: bindSessionComposerAttachmentDispatchResolver(async dispatchInput =>
+        attachAutomaticFixRounds(dispatchInput, await attachmentResolver(dispatchInput), services?.readAutomaticFixRounds), sessionId),
     } } : {}),
   });
 }
@@ -184,10 +225,13 @@ export function renderSessionInputProviderPrompt(input: SessionInputProviderProm
   } = {}): string {
   const context = input.resolvedContext;
   const rendered = renderSessionInputContextPromptV1({
-    ...(input.prompt.inputContextBlock ? { provenanceBlock: input.prompt.inputContextBlock } : {}),
-    inputProvenance: input.prompt.inputProvenance,
+    ...(input.providerNativeCommand ? {} : {
+      provenanceBlock: input.prompt.inputContextBlock,
+      inputProvenance: input.prompt.inputProvenance,
+    }),
     returnedAnswer: input.prompt.returnedAnswer,
     ...context.promptContext,
+    ...(input.prompt.forgeEvidence ? { forgeEvidence: input.prompt.forgeEvidence } : {}),
     ...optionalContext,
     returnedAnswers: [...input.prompt.returnedAnswerContext ?? [],
       ...(input.prompt.returnedAnswer ? [{ reply: input.prompt.returnedAnswer,
@@ -204,7 +248,11 @@ export function renderSessionInputProviderPrompt(input: SessionInputProviderProm
     : (input.prompt.fileReviewNoteContext ?? []).map(({ note }) =>
       `<happier_review_note>${JSON.stringify({ text: formatFileReviewNoteV1(note, 'agent') })
         .replaceAll('<', '\\u003c').replaceAll('>', '\\u003e')}</happier_review_note>`).join('\n\n');
-  return [[rendered, reviewNoteText].filter(Boolean).join('\n\n'), ...runFollowNotices].filter(Boolean).join('\n');
+  const skillInstructions = context.indexedSkillInstructions?.length
+    ? ['The user selected these Happier skill instructions for this request.', ...context.indexedSkillInstructions].join('\n\n')
+    : '';
+  return [[rendered, input.inertHappierText?.(skillInstructions) ?? skillInstructions, reviewNoteText]
+    .filter(Boolean).join('\n\n'), ...runFollowNotices].filter(Boolean).join('\n');
 }
 
 /** The shared final host preparation boundary for normal input and in-flight steer. */
@@ -273,8 +321,13 @@ export async function prepareSessionInputForProviderDispatch(input: Readonly<{
       for (const localId of localIds) {
         let status: Awaited<ReturnType<typeof reconcile>>;
         try {
-          status = await reconcile({ localId, ...(input.prompt.discussionAddressing
-            ? { discussionAddressing: input.prompt.discussionAddressing } : {}), signal: input.signal });
+          const claimedOriginal = input.prompt[claimedPendingInputOriginal]?.find(original => original.localId === localId);
+          status = await reconcile({
+            localId,
+            ...(claimedOriginal ? { claimedOriginal } : {}),
+            ...(input.prompt.discussionAddressing ? { discussionAddressing: input.prompt.discussionAddressing } : {}),
+            signal: input.signal,
+          });
         } catch (error) {
           if (error instanceof SessionInputDispatchAdmissionError || isAbortLikeError(error)) throw error;
           throw new SessionInputDispatchAdmissionError('outcomeUnknown', { cause: error });

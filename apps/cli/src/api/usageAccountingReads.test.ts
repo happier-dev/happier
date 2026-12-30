@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { collectUsageAnalyticsBatchDelivery, encodeUsageAnalyticsBatchDelivery,
-    projectUsageAnalyticsBatchDelivery, USAGE_PRICE_CATALOG_VERSION_QUERY } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
+    projectUsageAnalyticsBatchDelivery, readUsageContributionProjection, USAGE_PRICE_CATALOG_VERSION_QUERY } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryResponseSchema,
     type UsageAnalyticsQueryBatchResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
@@ -39,6 +39,23 @@ const ndjson = (chunks: UsageAnalyticsQueryBatchResponse[]) => chunks.map(chunk 
     JSON.stringify(encodeUsageAnalyticsBatchDelivery(chunk, 'dictionary-v2'))).join('\n');
 
 describe('CLI Accounting batch delivery', () => {
+    it('asks Home for turn evidence for a Coach page without projecting explicit detail', async () => {
+        const coach = normalizeUsageQuery({ ...summary, includeSessionEvidence: true, includeCoach: true });
+        const projections: unknown[] = [];
+        const post = async (_path: string, body: unknown, accept?: string) => {
+            const request = UsageAnalyticsQueryBatchRequestSchema.parse(body);
+            expect(request.contributionQueries).toEqual(request.queries);
+            projections.push(readUsageContributionProjection(accept));
+            const batch: UsageAnalyticsQueryBatchResponse = { v: 1, results: request.queries.map(query => ({ query, value })) };
+            return { response: { status: 200, data: ndjson([...projectUsageAnalyticsBatchDelivery(batch, request, true)]) } };
+        };
+        for (const query of [coach, detail]) {
+            const result = await readUsageAccountingSnapshots({ reads: resolveUsagePageAccountingReads([query], 200), nowMs: 200, post });
+            expect(result).toMatchObject([{ status: 'available', value: { contributions: [{ id: 'turn-cost' }] } }]);
+        }
+        expect(projections).toEqual(['evidence', undefined]);
+    });
+
     it('receives no catalogue bytes when Home confirms the bundled generation and preserves the admitted rates', async () => {
         const catalog = bundledUsageModelPriceCatalog;
         const version = getUsageModelPriceCatalogVersion(catalog);

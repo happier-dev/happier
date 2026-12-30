@@ -3,6 +3,8 @@ import { randomBytes } from 'node:crypto';
 import axios from '@/api/client/credentialAxios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
+import { readAccountEncryptionOffAtMsV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1, verifyAccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
@@ -78,7 +80,6 @@ describe('CLI recovery-key login PQ enrollment', () => {
 
     vi.spyOn(recoveryKeySignInAllowed, 'assertRecoveryKeySignInAllowed').mockResolvedValue();
     vi.spyOn(uiAuth, 'registerMachineWithAuthenticatedHomeRuntime').mockResolvedValue({ machineId: 'machine-pq-1' } as never);
-    const writeDataKey = vi.spyOn(persistence, 'writeCredentialsDataKey').mockResolvedValue();
     const chunks: string[] = [];
     const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(((chunk, encodingOrCb, cb) => {
       chunks.push(String(chunk));
@@ -167,6 +168,7 @@ describe('CLI recovery-key login PQ enrollment', () => {
           possessionSignature: body.possessionSignature!,
         };
         expect(await verifyAccountPqEnrollmentV1(enrollment, facts)).not.toBeNull();
+        expect(await persistence.readStoredCredentialCustodyForServerId(profileId)).toBeNull();
         enrolled = true;
         return reply(200, { status: 'enrolled', enrollment });
       }
@@ -175,6 +177,7 @@ describe('CLI recovery-key login PQ enrollment', () => {
 
     await handleAuthEmailNativeCommand(['recovery-key', 'login', '--key', formatRecoveryKey(secret), '--json']);
 
+    const saved = await persistence.readStoredCredentialCustodyForServerId(profileId);
     expect(await persistence.hasDeliberateHomeSignOut(profileId)).toBe(refusesEnrollment);
     expect(cliSignInActive).toBe(!refusesEnrollment);
     expect(temporarySignInActive).toBe(refusesLogout);
@@ -199,14 +202,14 @@ describe('CLI recovery-key login PQ enrollment', () => {
         } });
         expect(patchOps).toEqual(existingVerifier ? ['prepare_pq_enrollment', 'enroll_pq'] : ['prepare_pq_enrollment']);
       }
-      expect(writeDataKey).not.toHaveBeenCalled();
+      expect(saved).toBeNull();
       return;
     }
     expect(process.exitCode ?? 0, chunks.join('')).toBe(0);
     expect(enrolled).toBe(true);
     expect(patchOps).toEqual(['prepare_pq_enrollment', 'enroll_pq']);
-    expect(writeDataKey).toHaveBeenCalledOnce();
-    expect(writeDataKey).toHaveBeenCalledWith(expect.objectContaining({ token }));
+    expect(saved?.token === token).toBe(true);
+    expect(saved?.encryption?.type).toBe('dataKey');
     expect(await resolveServerProfileHomeIdentityId(profileId)).toBe(homeId);
     expect(stdout).toHaveBeenCalled();
   });
@@ -217,7 +220,9 @@ describe('CLI recovery-key login PQ enrollment', () => {
     { mode: 'plain', custody: 'absent' },
     { mode: 'plain', custody: 'active' },
     { mode: 'plain', custody: 'historical' },
-  ] as const)('uses $mode with $custody custody (recipient matches: $recipientMatches)', async ({ mode, custody, ...variant }) => {
+    { mode: 'plain', custody: 'absent', choice: 'accepted' },
+    { mode: 'plain', custody: 'absent', choice: 'save unavailable' },
+  ] as const)('uses $mode with $custody custody (recipient matches: $recipientMatches, choice: $choice)', async ({ mode, custody, ...variant }) => {
     const secret = randomBytes(32);
     const accountId = `acc-recovery-${mode}`;
     const homeId = `srv_recovery_${mode}`;
@@ -249,6 +254,8 @@ describe('CLI recovery-key login PQ enrollment', () => {
       return true;
     }) as typeof process.stdout.write);
 
+    const choice = 'choice' in variant ? variant.choice : undefined;
+    let statement: string | undefined;
     const patchCalls: string[] = [];
     axios.defaults.adapter = async config => {
       const path = new URL(axios.getUri(config)).pathname;
@@ -272,9 +279,21 @@ describe('CLI recovery-key login PQ enrollment', () => {
       if (method === 'GET' && path === '/v1/account/encryption/currentness') {
         return reply(200, createAccountEncryptionCurrentnessFixture({
           mode,
+          ...(statement ? { encryptionOffStatement: statement } : {}),
           ...(enrollment ? { pqEnrollmentAvailable: true as const, signedXWingRecipient: enrollment,
             recipientEd25519Pk: enrollment.binding.ed25519Pk } : {}),
         }));
+      }
+      if (method === 'PUT' && path === '/v1/account/encryption/currentness') {
+        expect(config.headers.get('Authorization')).toBe(`Bearer ${token}`);
+        const { encryptionOffStatement } = JSON.parse(String(config.data)) as { encryptionOffStatement: string };
+        expect(readAccountEncryptionOffAtMsV1({
+          ciphertext: encryptionOffStatement, accountId, homeId,
+          material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) },
+        })).toEqual(expect.any(Number));
+        if (choice === 'save unavailable') return reply(503, { error: 'unavailable' });
+        statement = encryptionOffStatement;
+        return reply(204, undefined);
       }
       if (method === 'PATCH' && path === '/v1/account/encryption') {
         patchCalls.push(path);
@@ -283,7 +302,24 @@ describe('CLI recovery-key login PQ enrollment', () => {
       throw new Error(`Unexpected request: ${method} ${path}`);
     };
 
-    await handleAuthEmailNativeCommand(['recovery-key', 'login', '--key', formatRecoveryKey(secret), '--json']);
+    const login = (...flags: string[]) => handleAuthEmailNativeCommand(['recovery-key', 'login', '--key', formatRecoveryKey(secret), '--json', ...flags]);
+    if (choice) {
+      await login('--keep-encryption-keys');
+      expect(JSON.parse(modeChunks.join(''))).toMatchObject({ ok: true });
+      expect(statement).toEqual(choice === 'accepted' ? expect.any(String) : undefined);
+      if (choice === 'accepted') {
+        // A new local profile, with the same recovery key and no previous answer.
+        await persistence.clearCredentials({ serverId: configuration.activeServerId });
+        expect(await persistence.readStoredCredentialCustodyForServerId(configuration.activeServerId)).toBeNull();
+        modeChunks.length = 0;
+        await login();
+        expect(JSON.parse(modeChunks.join(''))).toMatchObject({ ok: true });
+      }
+      expect(await persistence.readStoredCredentialCustodyForServerId(configuration.activeServerId))
+        .toMatchObject({ token, accountE2eeCustody: 'historical' });
+      return;
+    }
+    await login();
 
     expect(patchCalls).toEqual([]);
     const stored = await persistence.readStoredCredentialCustodyForServerId(configuration.activeServerId);

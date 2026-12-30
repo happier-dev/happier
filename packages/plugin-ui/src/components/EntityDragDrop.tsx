@@ -55,7 +55,10 @@ function HostedDragSource(props: DragSourceProps): ReactElement {
   const [destinations, setDestinations] = useState<readonly PluginUiEntityDropDestinationV1[]>([]);
   const destinationsRef = useRef(destinations);
   destinationsRef.current = destinations;
-  const [chosen, setChosen] = useState<PluginUiEntityDropDestinationV1 | null>(null);
+  const [chosen, setChosen] = useState<Readonly<{
+    phase: 'carrying' | 'pending';
+    admission: PluginUiEntityDropDestinationV1['admission'];
+  }> | null>(null);
   const [chooser, setChooser] = useState(false);
   const theme = usePluginTheme();
   const translate = usePluginTranslation();
@@ -82,7 +85,12 @@ function HostedDragSource(props: DragSourceProps): ReactElement {
           pendingPickup.current?.abort(); pendingPickup.current = null;
           staged.current = false; setChosen(null); setChooser(false);
         } else if (state.admission === null) setChosen(null);
-        else { const admission = state.admission; setChosen(previous => previous ? { ...previous, admission } : previous); }
+        else {
+          const { phase, admission } = state;
+          if (phase === 'carrying' || phase === 'pending') {
+            setChosen(previous => previous ? { phase, admission } : previous);
+          }
+        }
       },
       onError: () => { element.current?.setAttribute('draggable', 'false'); } });
     mount.current = binding;
@@ -105,20 +113,20 @@ function HostedDragSource(props: DragSourceProps): ReactElement {
       if (pickup.signal.aborted || mount.current !== binding || !started.accepted) return;
       staged.current = true; chosenIndex.current = 0;
       const first = values[0];
-      if (first) { await binding.choose(first); if (!pickup.signal.aborted && mount.current === binding) setChosen(first); }
+      if (first) { await binding.choose(first); if (!pickup.signal.aborted && mount.current === binding) setChosen({ phase: 'carrying', admission: first.admission }); }
     } finally {
       if (pendingPickup.current === pickup) pendingPickup.current = null;
     }
   };
-  const selected = chosen?.admission;
   const vocabulary = useMemo(() => chosen ? hostedDropVocabulary(translate) : null, [chosen, translate]);
-  const outcome = chosen && vocabulary ? describeHappierDropOutcome({ phase: 'carrying', admission: selected ?? null }, vocabulary)
+  const outcome = chosen && vocabulary ? describeHappierDropOutcome(chosen, vocabulary)
     ?? { tone: 'refused' as const, title: vocabulary.refusedTitle } : null;
   const announcement = outcome ? describeHappierDropAnnouncement(outcome) : null;
-  const hints = useMemo(() => outcome ? resolveHappierStagedMoveHints({ rtl: element.current?.ownerDocument.dir === 'rtl', labels: {
+  const carrying = chosen?.phase === 'carrying';
+  const hints = useMemo(() => carrying ? resolveHappierStagedMoveHints({ rtl: element.current?.ownerDocument.dir === 'rtl', labels: {
     choose: translate('entityDrag.choose', 'Choose'), drop: translate('entityDrag.drop', 'Drop'),
     cancel: translate('entityDrag.cancel', 'Cancel'), escapeKey: translate('entityDrag.escapeKey', 'esc'),
-  } }) : null, [outcome, translate]);
+  } }) : [], [carrying, translate]);
   const sections = useMemo(() => chooser ? resolveHappierDropChooserSections({ unavailableTitle: translate('entityDrag.unavailable', 'Unavailable'), options: destinations.map(destination => ({
     id: destinationKey(destination), label: destination.label ?? (destination.admission.status === 'allowed' ? destination.admission.effect.preview.target : destination.admission.reason.message), group: destination.group,
     ...(destination.admission.status === 'refused' ? { refusedReason: destination.admission.reason.message } : {}),
@@ -134,12 +142,13 @@ function HostedDragSource(props: DragSourceProps): ReactElement {
     if (!intent || !mount.current) return false;
     if (intent === 'pickUp') { void pickUp(); return true; }
     if (intent === 'cancel') { void mount.current.cancel(); reset(); return true; }
+    if (chosen?.phase === 'pending') return true;
     if (intent === 'drop') { const binding = mount.current; void binding.commit().then(() => { if (mount.current === binding) reset(); }); return true; }
     const values = destinationsRef.current;
     const direction = intent === 'previous' || intent === 'out' ? -1 : 1;
     chosenIndex.current = Math.min(Math.max(0, chosenIndex.current + direction), Math.max(0, values.length - 1));
     const destination = values[chosenIndex.current];
-    if (destination) { setChosen(destination); void mount.current.choose(destination); }
+    if (destination) { setChosen({ phase: 'carrying', admission: destination.admission }); void mount.current.choose(destination); }
     return true;
   };
   const rowOpHandlers = useRef({ pickUp, handleKeyDown, disabled: props.disabled === true });
@@ -171,7 +180,7 @@ function HostedDragSource(props: DragSourceProps): ReactElement {
       if (!binding || staged.current) return;
       void binding.destinations().then(result => { if (mount.current === binding && result.accepted) { setDestinations(result.destinations ?? []); setChooser(true); } });
     }} /> : null}
-    {outcome && hints ? <HappierStagedMoveDock outcome={outcome} hints={hints} colors={{ surface: theme.colors.surface, border: theme.colors.border, divider: theme.colors.divider, text: theme.colors.text, textSecondary: theme.colors.secondaryText, accent: theme.colors.accent, allowedFill: theme.colors.control, refusedFill: theme.colors.controlDisabled, keycapFill: theme.colors.control, shadow: theme.colors.overlay }} host={HOSTED_PREVIEW_HOST} /> : null}
+    {outcome ? <HappierStagedMoveDock outcome={outcome} hints={hints} colors={{ surface: theme.colors.surface, border: theme.colors.border, divider: theme.colors.divider, text: theme.colors.text, textSecondary: theme.colors.secondaryText, accent: theme.colors.accent, allowedFill: theme.colors.control, refusedFill: theme.colors.controlDisabled, keycapFill: theme.colors.control, shadow: theme.colors.overlay }} host={HOSTED_PREVIEW_HOST} /> : null}
     {chooser ? <HostedAnchoredMenu anchorRef={grip} onOpenChange={setChooser} accessibilityLabel={translate('entityDrag.choose', 'Choose destination')}
       items={sections.filter(section => section.title === undefined).flatMap(section => section.options.map(option => ({ id: option.id, label: option.label, subtitle: option.detail, disabled: option.disabled })))}
       groups={sections.filter(section => section.title !== undefined).map(section => ({ id: section.id, accessibilityLabel: section.title!, items: section.options.map(option => ({ id: option.id, label: option.label, subtitle: option.detail, disabled: option.disabled })) }))}

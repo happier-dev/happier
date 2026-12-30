@@ -1,14 +1,16 @@
 import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID, type BuiltInLegacyConnectedAccountOperation } from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
-import { ConnectedServiceAuthGroupPolicyV2Schema, type ConnectedServiceAuthGroupMemberStateV1, type ConnectedServiceAuthGroupPolicyV2 } from '@happier-dev/protocol/connect/connected-service-schemas';
-import { CONNECTED_SERVICE_POOL_MEMBER_PRIORITY_STEP, type ConnectedServiceConfigurationActionIdV1 } from '@happier-dev/protocol/connect/configurationActionsV1';
-import { QualifiedConnectedAccountGroupResponseV4Schema, sameQualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupV4, type QualifiedConnectedAccountGroupMemberSelectorV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { type ConnectedServiceAuthGroupMemberStateV1, type ConnectedServiceAuthGroupPolicyPatchV2, type ConnectedServiceAuthGroupPolicyV2 } from '@happier-dev/protocol/connect/connected-service-schemas';
+import { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1, CONNECTED_SERVICE_POOL_MEMBER_PRIORITY_STEP, type ConnectedServiceConfigurationActionIdV1 } from '@happier-dev/protocol/connect/configurationActionsV1';
+import { QualifiedConnectedAccountGroupResponseV4Schema, sameQualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupV4, type QualifiedConnectedAccountGroupMemberV4, type QualifiedConnectedAccountGroupMemberSelectorV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import type { TeamCredentialResourceRefV1 } from '@happier-dev/protocol/teams/credentials/resourceRefV1';
 
 export type QualifiedConnectedAccountUiSource = Readonly<{ protocol: 'v4' }>;
+
+const switchNowOutput = CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1['connectedServices.pools.switchNow'];
+type QualifiedConnectedAccountGroupSwitchReceipt = ReturnType<typeof switchNowOutput.parse>;
 
 export type QualifiedConnectedAccountUiLegacyPeerClass =
     | 'exact-v0.2.1'
@@ -40,15 +42,18 @@ export type QualifiedConnectedAccountUiGroupRevision = Readonly<{
     runtimeStateRevision: number;
 }>;
 
+export type QualifiedConnectedAccountPoolCredentialRef =
+    Extract<QualifiedConnectedAccountGroupMemberV4, { teamCredential: unknown }>['teamCredential'];
+
 export type QualifiedConnectedAccountUiGroupMember = Readonly<{
     priority: number;
     enabled: boolean;
     state: ConnectedServiceAuthGroupMemberStateV1;
-} & ({ ref: QualifiedConnectedAccountRef } | { teamCredential: TeamCredentialResourceRefV1; memberKey: string })>;
+} & ({ ref: QualifiedConnectedAccountRef } | { teamCredential: QualifiedConnectedAccountPoolCredentialRef; memberKey: string })>;
 
 export type QualifiedConnectedAccountUiPoolMemberAdd =
     | Readonly<{ account: QualifiedConnectedAccountRef }>
-    | Readonly<{ teamCredential: TeamCredentialResourceRefV1 }>;
+    | Readonly<{ teamCredential: QualifiedConnectedAccountPoolCredentialRef }>;
 
 export type QualifiedConnectedAccountUiPoolMemberTarget =
     | Readonly<{ account: QualifiedConnectedAccountRef }>
@@ -149,19 +154,6 @@ export function fromQualifiedGroup(
     };
 }
 
-function mergePolicy(
-    current: ConnectedServiceAuthGroupPolicyV2,
-    patch: Partial<ConnectedServiceAuthGroupPolicyV2>,
-): ConnectedServiceAuthGroupPolicyV2 {
-    return ConnectedServiceAuthGroupPolicyV2Schema.parse({
-        ...current,
-        ...patch,
-        ...(patch.switchOn
-            ? { switchOn: { ...current.switchOn, ...patch.switchOn } }
-            : {}),
-    });
-}
-
 function readV4Revision(
     group: QualifiedConnectedAccountUiGroup,
 ): QualifiedConnectedAccountUiGroupRevision {
@@ -208,7 +200,7 @@ export type QualifiedConnectedAccountGroupsClient = Readonly<{
     patch(params: Readonly<{
         group: QualifiedConnectedAccountUiGroup;
         displayName?: string | null;
-        policy?: Partial<ConnectedServiceAuthGroupPolicyV2>;
+        policy?: ConnectedServiceAuthGroupPolicyPatchV2;
     }>): Promise<QualifiedConnectedAccountUiGroup>;
     addMember(params: Readonly<{ group: QualifiedConnectedAccountUiGroup }> & QualifiedConnectedAccountUiPoolMemberAdd): Promise<QualifiedConnectedAccountUiGroup>;
     patchMember(params: Readonly<{
@@ -220,7 +212,7 @@ export type QualifiedConnectedAccountGroupsClient = Readonly<{
     setActiveAccount(params: Readonly<{
         group: QualifiedConnectedAccountUiGroup;
         overrideRuntimeCooldown?: boolean;
-    }> & QualifiedConnectedAccountUiPoolMemberTarget): Promise<QualifiedConnectedAccountUiGroup>;
+    }> & QualifiedConnectedAccountUiPoolMemberTarget): Promise<QualifiedConnectedAccountGroupSwitchReceipt>;
 }>;
 
 export function createQualifiedConnectedAccountGroupsClient(params: Readonly<{
@@ -296,9 +288,6 @@ export function createQualifiedConnectedAccountGroupsClient(params: Readonly<{
         },
         async patch(input) {
             assertGroup(input.group);
-            const policy = input.policy
-                ? mergePolicy(input.group.policy, input.policy)
-                : undefined;
             const revision = readV4Revision(input.group);
             return normalizeExpected(await mutateGroup('connectedServices.pools.patch',
                 {
@@ -307,7 +296,7 @@ export function createQualifiedConnectedAccountGroupsClient(params: Readonly<{
                     ...(input.displayName !== undefined
                         ? { displayName: input.displayName }
                         : {}),
-                    ...(policy ? { policy } : {}),
+                    ...(input.policy !== undefined ? { policy: input.policy } : {}),
                     expectedGeneration: revision.generation,
                     expectedIncarnation: revision.incarnation,
                     expectedRuntimeStateRevision:
@@ -371,7 +360,7 @@ export function createQualifiedConnectedAccountGroupsClient(params: Readonly<{
             assertGroup(input.group);
             const revision = readV4Revision(input.group);
             const admitted = mutation();
-            await admitted.execute('connectedServices.pools.switchNow',
+            return switchNowOutput.parse(await admitted.execute('connectedServices.pools.switchNow',
                 {
                     group: input.group.ref,
                     ...toMemberSelector(input),
@@ -383,8 +372,7 @@ export function createQualifiedConnectedAccountGroupsClient(params: Readonly<{
                         ? { overrideRuntimeCooldown: true }
                         : {}),
                 },
-            );
-            return normalizeExpected(await get(input.group.ref), input.group.ref);
+            ));
         },
     };
 }

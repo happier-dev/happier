@@ -333,21 +333,19 @@ describe('W30-H server SQL batching & TX reduction cost contracts (SQLite)', () 
     it('short-circuits readSessionComputerBindingsInTx when shared sessions have no runtime targets', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const viewer = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
-        const sessions: Array<{ id: string; ownerAccountId: string; metadataLayoutVersion: 1 }> = [];
+        const sessions: Parameters<typeof readSessionComputerBindingsInTx>[1]['sessions'][number][] = [];
         for (let i = 0; i < 12; i++) {
-            const s = await db.session.create({
+            sessions.push(await db.session.create({
                 data: { accountId: owner.id, tag: `shared-${i}-${randomUUID()}`, metadata: '{}', encryptionMode: 'plain' },
-            });
-            sessions.push({ id: s.id, ownerAccountId: owner.id, metadataLayoutVersion: 1 as const });
+            }));
         }
 
-        // Warm serverIdentity cache / read once if needed; check that with no runtimeMachineTarget
-        // we only query Session once (and do NOT invoke resolveEffectiveMachineAccessForMachinesInTx).
+        // The caller already read these Sessions. Without a runtime target nothing else is read.
         const measured = await captureSqlTelemetry(() => inReadSnapshot((tx) =>
             readSessionComputerBindingsInTx(tx, { accountId: viewer.id, sessions }),
         ));
         expect(measured.result.size).toBe(0);
-        expect(measured.summary?.ormCount).toBe(1);
+        expect(measured.summary?.ormCount ?? 0).toBe(0);
     });
 
     it('skips unchanged SessionPin UPDATEs in reorderSessionPinsInTx', async () => {

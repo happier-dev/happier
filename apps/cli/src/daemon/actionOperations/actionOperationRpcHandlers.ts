@@ -170,22 +170,16 @@ export function createActionOperationRpcHandlers(deps: Readonly<{
       if (inspected?.domainRef?.kind === 'projectCommand') deps.onInspection?.(inspected);
       const domainOwner = projected && owner && deps.owner?.() === owner ? owner : null;
       const refreshSetupReview = domainOwner?.refreshSetupReview?.bind(domainOwner) ?? deps.runner.refreshSetupReview?.bind(deps.runner);
-      if (version === 2 && inspected?.setupReview && refreshSetupReview) {
-        const refresh = refreshSetupReview(scope, request.operationId).then(async () => {
-          if (!domainOwner) return;
+      if (version === 2 && (request.refreshSetupReview || request.includeSetupReview)
+        && inspected?.setupReview && refreshSetupReview) {
+        // Human consent needs freshly measured effect facts before its decision.
+        await refreshSetupReview(scope, request.operationId, request.refreshSetupReview);
+        if (domainOwner) {
           const fresh = await domainOwner.get(scope, request.operationId);
           assertReadActive(context);
           if (deps.owner?.() === domainOwner && fresh) deps.store.project(fresh);
-        });
-        if ((request.refreshSetupReview) || request.includeSetupReview) {
-          // Human consent needs freshly measured effect facts before its decision.
-          await refresh;
-          assertReadActive(context);
         } else {
-          // Snapshot reconciliation must not inherit the producer's Home/Sync
-          // wait and expire its own read admission. The retained runner owns
-          // refresh failure, resume and cancellation; concurrent reads join it.
-          void refresh.catch(() => undefined);
+          assertReadActive(context);
         }
       }
       const waitForTerminal = domainOwner?.waitForTerminal?.bind(domainOwner) ?? deps.runner.waitForTerminal?.bind(deps.runner);

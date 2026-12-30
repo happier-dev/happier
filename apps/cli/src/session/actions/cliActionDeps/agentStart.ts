@@ -1,3 +1,4 @@
+import { readSessionBotSettingsV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import type { CliActionDepsParams } from './types';
 import type { readCurrentRunnerAgentStartPolicyV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
 import { actionStartTargetUnavailableV1, agentStartTeamCredentialUnavailableV1, measureActionStartPhaseV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
@@ -95,7 +96,7 @@ export function createCliAgentStartContext(
     const heldWorkflow = workflowStepRoleDefaultEngine ? params.credentials?.heldWorkflowRun : undefined;
     const { executionRunChildSelectionNeedsAppliedParent } = await import('@/agent/runtime/bridges/executionRun/runtime/openInputs');
     const needsAppliedParent = executionRunChildSelectionNeedsAppliedParent({
-      lifecycle: 'attached', childSelection: options?.executionRunChildSelection,
+      ...options?.executionRunChildSelection, lifecycle: 'attached',
     });
     // Whatever a background Run's Agent starts inherits from that Run; its Session may use another Agent, model or account.
     const callingRun = runCaller && 'hostSessionId' in runCaller ? runCaller : null;
@@ -106,7 +107,8 @@ export function createCliAgentStartContext(
         ? params.getCurrentAppliedChildSelection ?? sessionRoleContext?.readAppliedChildSelection : session.readAppliedChildSelection;
       if (!scopeOnly && needsAppliedParent && readAppliedSelection) {
         // A Session that was only just opened still has to confirm its model; its owner decides when that is settled.
-        try { appliedChildSelection = await readAppliedSelection({ waitForReady: true, ...(context.signal ? { signal: context.signal } : {}) }); }
+        try { appliedChildSelection = await readAppliedSelection({ waitForReady: true, ...(context.signal ? { signal: context.signal } : {}),
+          ...(options?.purpose === 'attached_execution_run' ? { includeDirectTeamModel: true as const } : {}) }); }
         catch { context.signal?.throwIfAborted(); appliedChildSelection = { status: 'unavailable' }; }
       }
       if (!scopeOnly && !session.backendTarget) return { refusalReason: 'caller_agent_unavailable' } as const;
@@ -227,7 +229,9 @@ export function createCliAgentStartContext(
       }
     }
     return { ...resolved, ...(settings?.machineDriveReach ? { machineDriveReach: settings.machineDriveReach } : {}),
-      botPausedAt: session.botPausedAt, ...(scopeOnly ? { baseline: {
+      botPausedAt: session.botPausedAt,
+      ...(admittedCaller?.success && !runCaller ? { botSettings: readSessionBotSettingsV1(session.metadata) } : {}),
+      ...(scopeOnly ? { baseline: {
       machineId: resolved.baseline.machineId, directory: resolved.baseline.directory,
     } } : {}) };
   };

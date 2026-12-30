@@ -5,6 +5,7 @@ import { matchSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFil
 import {
   buildCollectionConditionEditorLabels,
   buildCollectionConditionMenu,
+  collectionConditionValueLabels,
   resolveCollectionConditionMenuSelection,
 } from '@happier-dev/plugin-ui/components';
 import { getStorage } from '@/sync/domains/state/storageStore';
@@ -119,6 +120,13 @@ describe('Sessions binding of the shared condition editor', () => {
     expect(buildSessionListConditionModel(createSessionListViewFilterDefaults(stored), true, bindings).rows)
       .toContainEqual(expect.objectContaining({ fieldId: 'tagIds', operator: 'is_not', values: [tag] }));
   });
+  it('uses the generic Home label for a retained condition with no device profile', () => {
+    const { bindings, formatValue } = choices();
+    const model = buildSessionListConditionModel({ ...base, homeServerIds: ['missing-home-profile'] }, true, bindings);
+    const home = model.rows.find(row => row.fieldId === 'homeServerIds')!;
+    expect(collectionConditionValueLabels(home.field, home.values, formatValue)).toEqual(['Home']);
+  });
+
   it('names a machine condition by the machine, not its id, and falls back to the id only when no name is known', () => {
     const named = buildSessionListConditionBindings({
       ...choicesInput(),
@@ -313,7 +321,7 @@ describe('Sessions binding of the shared condition editor', () => {
       coordinator: 'coordinator' as const,
     };
     const write = writers();
-    restoreSessionListConditionToBase('attention', {
+    restoreSessionListConditionToBase({ fieldId: 'attention', operator: 'is' }, {
       filters,
       base: space,
       baseIncludeInactive: true,

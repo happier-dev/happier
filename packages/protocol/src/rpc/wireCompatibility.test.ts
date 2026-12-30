@@ -48,6 +48,7 @@ describe('rpc wire compatibility', () => {
       MACHINE_KEY_UNCONFIRMED: 'machine_key_unconfirmed',
       MACHINE_ROLE_INACTIVE: 'machine_role_inactive',
       SESSION_MACHINE_CONTROL_UNAVAILABLE: 'RPC_SESSION_MACHINE_CONTROL_UNAVAILABLE',
+      SESSION_RUNNER_ACCESS_REVOKED: 'session_runner_access_revoked',
       TEAM_AUTHENTICATION_REQUIRED: 'RPC_TEAM_AUTHENTICATION_REQUIRED',
       TEAM_AUTHENTICATION_UNAVAILABLE: 'RPC_TEAM_AUTHENTICATION_UNAVAILABLE',
     });
@@ -56,6 +57,7 @@ describe('rpc wire compatibility', () => {
       METHOD_NOT_FOUND: 'Method not found',
       FORBIDDEN: 'Forbidden',
       SESSION_MACHINE_CONTROL_UNAVAILABLE: 'Session machine control unavailable',
+      SESSION_RUNNER_ACCESS_REVOKED: 'Access to the temporary computer was withdrawn, and we couldn’t confirm whether the program ended.',
       TEAM_AUTHENTICATION_REQUIRED: 'Team authentication required',
       TEAM_AUTHENTICATION_UNAVAILABLE: 'Team authentication unavailable',
     });

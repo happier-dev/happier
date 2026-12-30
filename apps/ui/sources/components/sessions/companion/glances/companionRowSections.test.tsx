@@ -206,6 +206,17 @@ describe('Companion Links section', () => {
     );
   });
 
+  it('opens the repository from the push URL when the fetch remote is local', async () => {
+    publishSnapshot(snapshotFixture({ repo: { ...snapshotFixture().repo, remotes: [
+      { name: 'origin', fetchUrl: '/srv/repositories/app.git', pushUrl: 'git@github.com:acme/app.git' },
+    ] } }));
+    const screen = await renderLinks();
+    await screen.pressByTestIdAsync('links.repository');
+    await vi.waitFor(() => expect(externalOpen).toHaveBeenCalledWith(
+      'https://github.com/acme/app', expect.anything(), expect.anything(),
+    ));
+  });
+
   it('draws no pull request row when none is open', async () => {
     publishSnapshot(snapshotFixture());
     const screen = await renderLinks();

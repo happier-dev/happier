@@ -1,7 +1,10 @@
 import type { ToolCall } from "../../../messages/messageTypes.js";
 import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
+import { resolveToolEnvelopeMeta } from '@happier-dev/protocol/tools/v2/meta';
 import { normalizeToolInputForRendering } from "../normalize/inputNormalization.js";
 import { canonicalizeToolNameForRendering } from "../normalize/nameInference.js";
+import { isNativeCommandDeclined } from "../../toolStatusIndicatorKind.js";
+import { asRecord } from "../normalize/_shared.js";
 import { normalizeToolResultForRendering } from "../normalize/resultNormalization.js";
 import { projectHappierToolsRunForRendering } from "../parse/happierToolsShellBridge.js";
 
@@ -20,14 +23,31 @@ export function normalizeToolCallForRendering(tool: ToolCall): ToolCall {
         typeof tool.description === 'string' && tool.description.trim().length > 0
             ? tool.description
             : inferDescriptionFromInput(parsedInput);
-    const script = nextName === 'Bash' ? projectHappierToolsRunForRendering(parsedInput, tool.result) : null;
+    // A declined command never ran, so it stays the command the person declined.
+    const script = nextName === 'Bash' && !isNativeCommandDeclined(parsedResult)
+        ? projectHappierToolsRunForRendering(parsedInput, tool.result, tool.state === 'error')
+        : null;
     if (script) return { ...tool, name: 'Script', description: nextDescription, ...script };
     const nextInput = normalizeToolInputForRendering({
         toolName: tool.name,
         canonicalToolName: nextName,
         input: parsedInput,
     });
-    const nextResult = normalizeToolResultForRendering({ canonicalToolName: nextName, result: parsedResult });
+    const terminalResult = tool.state === 'error' || tool.state === 'completed' ? asRecord(parsedResult) : null;
+    const value = terminalResult?.value;
+    let wrappedText: string | null = null;
+    if (terminalResult && typeof value === 'string' && value.trim()) {
+        const keys = Object.keys(terminalResult);
+        if (tool.state === 'error' && keys.every((key) => key === 'value' || key.startsWith('_'))) {
+            wrappedText = value;
+        } else if (tool.state === 'completed'
+            // The MCP normalizer cannot distinguish a native { value } result from a wrapped string.
+            && keys.every((key) => key === 'value' || key === '_acp' || key === '_happier' || key === '_happy' || key === '_raw')
+            && (asRecord(terminalResult._acp) || resolveToolEnvelopeMeta(terminalResult))) {
+            wrappedText = value;
+        }
+    }
+    const nextResult = wrappedText ?? normalizeToolResultForRendering({ canonicalToolName: nextName, result: parsedResult });
 
     const nameChanged = nextName !== tool.name;
     const descriptionChanged = nextDescription !== tool.description;

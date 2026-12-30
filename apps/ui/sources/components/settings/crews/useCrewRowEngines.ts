@@ -5,13 +5,14 @@ import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtif
 import { buildCrewRosterMarkV1, type CrewRowV1 } from '@happier-dev/protocol/sessions';
 
 import { resolveRoleEngineTargetKey, useDefaultRoleEngineEntry, useRoleEngineCatalog, useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
+import type { CrewReferences } from '@/hooks/projects/useProjectCrewReferences';
 import type { RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles';
 import { t } from '@/text';
 
 import { useCrewMarkIds } from './crewMarks';
-import { findCrewRowPreset, readCrewRowStartEngine } from './crewRowPresentation';
+import { findCrewRowPreset, readCrewRowStartAutomations, readCrewRowStartEngine } from './crewRowPresentation';
 
 /** Why a row can't start with its setup: a preset or crew this person can't open, or an Agent that can't keep to its read-only Role. */
 export type CrewRowSetupProblem = Readonly<{ kind: 'gone'; name: string } | { kind: 'agentChangesFiles' }>;
@@ -23,17 +24,19 @@ const NO_PRESETS: readonly AiLaunchProfile[] = [];
  * crew is not open here has no words. In a list without a lead, a row that names no Agent runs on the one of the
  * Session that uses the list (`startedBySession`).
  */
-export function useCrewRowEngines({ scope, roleEntries, unsavedPresets = NO_PRESETS }: Readonly<{
+export function useCrewRowEngines({ scope, roleEntries, unsavedPresets = NO_PRESETS, enabled = true }: Readonly<{
     scope: ServerAccountScope | null;
     roleEntries: readonly RoleCatalogEntry[];
     /** The presets a copied crew brings, until they are saved with it. */
     unsavedPresets?: readonly AiLaunchProfile[];
+    /** Off while the rows are not on screen: reads nothing. A missing `scope` still names the active Home's Agents. */
+    enabled?: boolean;
 }>) {
-    const { profiles, hasCompleteData } = useHomeAiLaunchProfileCatalog(scope);
-    const presentEngine = useRoleEnginePresentation(scope?.serverId);
-    const catalog = useRoleEngineCatalog(scope?.serverId);
+    const { profiles, hasCompleteData } = useHomeAiLaunchProfileCatalog(enabled ? scope : null);
+    const presentEngine = useRoleEnginePresentation(enabled ? scope?.serverId : null);
+    const catalog = useRoleEngineCatalog(enabled ? scope?.serverId : null);
     const { entries } = catalog;
-    const defaultEntry = useDefaultRoleEngineEntry(catalog);
+    const defaultEntry = useDefaultRoleEngineEntry({ ...catalog, enabled });
     const presets = React.useMemo(() => [...profiles, ...unsavedPresets], [profiles, unsavedPresets]);
     const roles = React.useMemo(() => new Map(roleEntries.map(entry => [entry.roleId, entry.role])), [roleEntries]);
     const markId = useCrewMarkIds(roleEntries, presets);
@@ -50,17 +53,37 @@ export function useCrewRowEngines({ scope, roleEntries, unsavedPresets = NO_PRES
         }
         return undefined;
     }, [presets, roles]);
+    const startEntryForRow = React.useCallback((row: CrewRowV1) => {
+        const engine = startEngineForRow(row);
+        return engine === undefined ? defaultEntry : engine === null ? null
+            : entries.find(candidate => candidate.backendTargetKey === resolveRoleEngineTargetKey(engine.agentTargetKey));
+    }, [defaultEntry, entries, startEngineForRow]);
     return {
+        startEntryForRow,
         agentIdForRow: React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[] = [], startedBySession = false) =>
             markId(buildCrewRosterMarkV1(row), starters.map(buildCrewRosterMarkV1), startedBySession), [markId]),
         startEngineForRow,
-        /** A missing preset is said only once this person's presets are read, an Agent's limits only when it declares them. */
-        setupProblemForRow: React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[] = [], startedBySession = false): CrewRowSetupProblem | null => {
+        presetForRow: React.useCallback((row: CrewRowV1) => findCrewRowPreset(row, presets), [presets]),
+        startIdentityForRow: React.useCallback((row: CrewRowV1) =>
+            startEntryForRow(row)?.agentCatalogEntry.identity ?? null, [startEntryForRow]),
+        automationsForRow: React.useCallback((row: CrewRowV1) =>
+            readCrewRowStartAutomations(row, row.roleId ? roles.get(row.roleId) : undefined, presets), [presets, roles]),
+        /** Reports withdrawn setups once the Home has answered, and Agent limits when the Agent declares them. */
+        setupProblemForRow: React.useCallback((
+            row: CrewRowV1,
+            starters: readonly CrewRowV1[] = [],
+            sessionAgentTargetKey?: string | null,
+            crewReferences?: CrewReferences,
+        ): CrewRowSetupProblem | null => {
+            if (row.setup?.kind === 'crew') {
+                return crewReferences?.get(row.setup.crewId)?.kind === 'notShared' ? { kind: 'gone', name: row.setup.crewName } : null;
+            }
             if (hasCompleteData && row.setup?.kind === 'preset' && !findCrewRowPreset(row, presets)) return { kind: 'gone', name: row.setup.presetName };
             if (!row.roleId || roles.get(row.roleId)?.workspaceWrites !== 'deny') return null;
             const engine = startEngineForRow(row, starters);
-            const targetKey = engine ? resolveRoleEngineTargetKey(engine.agentTargetKey) : null;
-            const entry = engine === undefined ? startedBySession ? undefined : defaultEntry : entries.find(entry => entry.backendTargetKey === targetKey);
+            const targetKey = engine === undefined ? sessionAgentTargetKey
+                : engine === null ? null : resolveRoleEngineTargetKey(engine.agentTargetKey);
+            const entry = targetKey === undefined ? defaultEntry : entries.find(entry => entry.backendTargetKey === targetKey);
             const capabilities = entry?.agentCatalogEntry.capabilities;
             return capabilities && !supportsAgentWorkspaceWriteDenial(capabilities.sessions) ? { kind: 'agentChangesFiles' } : null;
         }, [defaultEntry, entries, hasCompleteData, presets, roles, startEngineForRow]),

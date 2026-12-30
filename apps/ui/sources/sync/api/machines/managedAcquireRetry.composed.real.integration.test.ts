@@ -1,6 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import nacl from 'tweetnacl';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { PLUGIN_MANIFEST as e2bManifest } from '../../../../../../packages/plugins/machine-e2b/src/manifest';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { executeOriginalAccountActionTransport, readOriginalAccountActionAuthentication } from '@/sync/api/externalActionAccountTransport';
 import { MachineOperationProtocolCapabilitiesV1Schema } from '@happier-dev/protocol';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { ExternalActionDaemonDispatchRequestSchema, createExternalActionDaemonDispatchResponse } from '@happier-dev/protocol/actions/externalActionApi';
@@ -175,6 +183,121 @@ describe('asking an encrypted Account\'s Home again for a computer whose first S
             expect(received[2]!.managedId).not.toBe(managedId);
         } finally {
             await homes.dispose();
+            await app.close();
+        }
+    }, 240_000);
+
+    it('admits the first sealed Session from the App after a Home-controlled guest enrolls', async () => {
+        const secret = new Uint8Array(32).fill(59);
+        const contentKey = deriveAccountMachineKeyFromRecoverySecret(secret);
+        const account = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(nacl.box.keyPair.fromSecretKey(contentKey).publicKey), encryptionMode: 'e2ee',
+        } });
+        const token = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const guestToken = await createAccountTokenForTests(account.id, { kind: 'terminal', authority: 'account_automation', signIn: 'new' });
+        const keys = nacl.sign.keyPair();
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        const managedId = randomUUID();
+        const creationRequestId = randomUUID();
+        const provisioner = e2bManifest.contributes!.machineProvisioners![0]!;
+        const provider = { pluginId: e2bManifest.id, localId: provisioner.id };
+        const launch = { provider, schemaVersion: 1, name: 'Cloud guest', choices: { templateId: 'test-template' } };
+        const resource = { contributionRef: provider, schemaVersion: 1, value: { sandboxId: 'test-sandbox', managedId } };
+        const retention = { kind: 'until-delete' as const };
+        const requestEnvelopeDigest = encodeBase64(new Uint8Array(32).fill(61), 'base64url');
+        // Start after the provider reports its allocation. Enrollment and Session admission go through Home's routes.
+        await db.managedMachine.create({ data: {
+            id: managedId, homeId, custodianAccountId: account.id, admittedActionRequestId: creationRequestId,
+            launch, resource, retention, wakeOnAcceptedMessage: false, allocation: 'bound',
+            admittedInput: { enrollmentAccountId: account.id, requestEnvelopeDigest, continuation: { requestEnvelopeDigest },
+                acquireProvisioner: { provisioner, accountAcquire: true },
+                computeInput: { selection: { kind: 'one-off', homeId, launch, retention, wakeOnAcceptedMessage: false },
+                    enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' } } },
+        } });
+
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        const actionId = SESSION_SPAWN_NEW_ACTION_ID_V1;
+        const target = { kind: 'machine' as const, machineId };
+        const executionTarget = { serverId: homeId, machineId };
+        const requestId = randomUUID();
+        const sessionId = randomUUID();
+        const firstInput = 'Run the private first request';
+        const authentication = readOriginalAccountActionAuthentication(token);
+        if (!authentication) throw new Error('Expected the App Account sign-in');
+        const binding: ExternalActionEncryptionBindingV2 = { serverIdentityId: homeId, accountId: account.id,
+            authentication, actionId, requestId, target };
+        const delivered: unknown[] = [];
+        registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({ io: {} as never, forwardRpc: async call => {
+            const { envelope, executionAuthorization } = ExternalActionDaemonDispatchRequestSchema.parse(call.callParams);
+            if (envelope.v !== 2 || !executionAuthorization) throw new Error('Expected a sealed Session with Home authorization');
+            const material = { type: 'dataKey' as const, machineKey: contentKey };
+            const opened = openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                binding, envelope, material });
+            // The computer refuses a start whose readable part differs from its sealed one.
+            expect(envelope.sessionSpawnAdmission).toEqual(projectApiTokenSessionSpawnAdmissionV1(
+                admitSessionSpawnNewTargetedAuthoringInputV2(SessionSpawnNewMachineActionInputV2Schema.parse(opened?.input))));
+            delivered.push({ input: opened?.input, continuation: executionAuthorization.binding.managedContinuation });
+            const prepared = prepareExternalActionResponseV2({ binding, request: envelope, material, randomBytes: nacl.randomBytes,
+                executedMachineId: machineId, execution: { ok: true, result: projectSessionSpawnNewActionResultV1({
+                    type: 'success', disposition: 'created', sessionId, executionTarget,
+                    organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
+                }) } });
+            return { ok: true, result: createExternalActionDaemonDispatchResponse(prepared) };
+        } }) });
+        machinesRoutes(app);
+        await app.ready();
+        let homes: Awaited<ReturnType<typeof serveActionHomes>> | undefined;
+        let captured: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | undefined;
+        try {
+            const installationPublicKey = encodeBase64(keys.publicKey, 'base64url');
+            const registration = await app.inject({ method: 'POST', url: '/v1/machines', headers: { authorization: `Bearer ${guestToken}` },
+                payload: { id: machineId, installationId, installationPublicKey,
+                    metadata: encodeBase64(encryptLegacy({ host: 'guest', platform: 'linux', installationPublicKey }, secret)),
+                    installationProof: signMachineInstallationProof({ payload: { version: 1, machineId, installationId, accountId: account.id },
+                        privateKey: keys.secretKey }),
+                    managedEnrollment: { homeId, managedId, requestId: creationRequestId, expectedIntentRevision: 0, resource } } });
+            expect(registration.statusCode, registration.body).toBe(200);
+            expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } }))
+                .toMatchObject({ enrolledMachineId: machineId, controllerMachineId: null });
+            // The guest socket's presence and the daemon's Session response are the simulated process boundaries.
+            await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date(),
+                operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({
+                    externalActionExecutionAuthorization: { protocolVersions: [1] },
+                }) } });
+
+            const mints: Array<{ status: number; code: unknown; envelope: unknown }> = [];
+            homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://first-cloud-session.test',
+                serverIdentityId: homeId, accountId: account.id, accountMode: 'e2ee', currentAccount: true,
+                credentials: { token, secret: encodeBase64(secret, 'base64url') },
+                encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret }) }],
+                route: async request => {
+                    const response = await app.inject({ method: request.method as 'GET', url: request.url.pathname + request.url.search,
+                        headers: Object.fromEntries(request.headers), ...(request.body === undefined ? {} : { payload: request.body as object }) });
+                    if (request.path === `/v1/actions/${actionId}/execution-authorization`) {
+                        mints.push({ status: response.statusCode, code: response.json().code,
+                            envelope: (request.body as { envelope: unknown }).envelope });
+                    }
+                    return new Response(response.body, { status: response.statusCode, headers: { 'Content-Type': 'application/json' } });
+                } });
+            captured = await captureLazyActionAccountContext(homes.homes.home!.id);
+            if (!captured) throw new Error('Expected the captured App Account');
+            const managedContinuation = { managedId, creationRequestId, expectedIntentRevision: 0 };
+            const result = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee', binding,
+                authority: 'present_user', machineCustody: { accountMode: 'e2ee', installationId,
+                    installationPublicKey: keys.publicKey, custodian: { accountId: account.id } }, managedContinuation,
+                input: { executionTarget, managedCreation: { homeId, managedId }, directory: { kind: 'managed' },
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                    creationKey: 'manual:first-cloud-session', initialInput: { text: firstInput } } });
+            expect(mints.map(({ status, code }) => ({ status, code })), JSON.stringify(result)).toEqual([{ status: 200, code: undefined }]);
+            expect(mints[0]!.envelope).toMatchObject({ v: 2, sessionSpawnAdmission: { executionTarget } });
+            expect(JSON.stringify(mints[0]!.envelope)).not.toContain(firstInput);
+            expect(result).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
+            expect(delivered).toMatchObject([{ input: { executionTarget, initialInput: { text: firstInput } },
+                continuation: { ...managedContinuation, acquireRequestEnvelopeDigest: requestEnvelopeDigest } }]);
+        } finally {
+            captured?.dispose();
+            await homes?.dispose();
             await app.close();
         }
     }, 240_000);

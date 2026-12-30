@@ -1,3 +1,4 @@
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { decodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -101,12 +102,12 @@ it('preserves the real reviewed KLIPY child purpose through Home media HTTP with
     let vendorRequests = 0;
     const kits: Awaited<ReturnType<typeof createPluginTestkit>>[] = [];
     const invoke = async (binding: PluginInvocationServicesSeed) => {
-        const unused = (): never => { throw new Error('Unexpected plugin Settings operation'); };
+        const unused = (): never => { throw new Error('Unexpected plugin secret operation'); };
         const kit = await createPluginTestkit({ manifest, module: klipy, services: {
             homeMedia: bindHomeMedia(binding),
             http: createPluginHttpFixture({ request: async () => { vendorRequests++; throw new Error('Unexpected personal vendor HTTP'); } }),
-            settings: { forScope: () => ({ get: async <T>(): Promise<T | null> => null, snapshot: unused, describe: unused,
-                set: unused, reset: unused, watch: unused }) },
+            secrets: { async get() { throw new PluginError({ code: 'plugin_secret_missing' }); },
+                status: unused, set: unused, delete: unused, saveShared: unused, readSavedSecret: unused },
         } });
         kits.push(kit);
         return kit.invokeAction(source.search, input, { surface: 'agent', accountScope: { serverId: 'requester-home', accountId } });

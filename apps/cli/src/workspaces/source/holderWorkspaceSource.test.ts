@@ -1,13 +1,15 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { chmod, mkdir, mkdtemp, open, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, join, win32 } from 'node:path';
 import { Duplex } from 'node:stream';
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
-import { WORKSPACE_SYNC_FILE_PREVIEW_MAX_BYTES } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/types';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
@@ -16,8 +18,12 @@ import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision
 import { attachSessionHolderWorkspaceClient, openSessionHolderWorkspaceChannel, openSessionHolderWorkspaceClient, spawnSessionHolderChild, type SessionHolderChild, type SessionHolderTarget } from '@/subprocess/supervision/sessionHolder';
 
 import { createHolderWorkspaceSource } from './holderWorkspaceSource';
+import { CONFINED_WORKER_MAX_BODY_BYTES } from './confinedWorkerClient';
 import { runWithWorkspaceSource, workspaceTargetUnavailable, type WorkspaceSourcePlacement } from './workspaceSource';
 import { createScmBackendRegistry } from '@/scm/registry';
+import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
+import { startScmWorkspaceWatch } from '@/scm/watch/startScmWorkspaceWatch';
+import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/plugins/scm-git/src/backend';
 import { createWorkspaceSyncSeedExport } from '@/workspaces/sync/workspaceSyncSeedTransfer';
 import { readTransferPayloadChunk } from '@/machines/transfer/transferPayloadSource';
 import { runWithScmAccountScope } from '@/scm/accountScope';
@@ -25,6 +31,10 @@ import { applyManagedWorkspaceReturn, prepareManagedWorkspaceReturnFromStage } f
 import { scanWorkspaceManifest } from '@/scm/workspace/workspaceExportPackaging/scanWorkspaceManifest';
 import { prepareEnrolledWorkspaceReturn, prepareEnrolledWorkspaceReturnChildren } from '@/workspaces/sync/enrolledWorkspaceReturn';
 import { runManagedWorkspaceReturnTarget } from '@/workspaces/sync/managedWorkspaceReturnTarget';
+import { installWorkspaceTree } from './copyWorkspaceTree';
+import { localWorkspaceSource } from './localWorkspaceSource';
+import { createWorkspaceEntryExportSource } from '@/machines/transfer/prepareWorkspaceFileExport';
+import { stageWorkspaceSyncEntryExport } from '@/workspaces/sync/workspaceSyncEntryTransfer';
 
 /**
  * The target workspace source runs every operation through the Session's
@@ -35,7 +45,7 @@ import { runManagedWorkspaceReturnTarget } from '@/workspaces/sync/managedWorksp
  */
 
 const holderExecutable = resolveSessionHolderExecutablePath();
-const helperExecutable = resolveProcessCustodySupportExecutable('linux');
+const helperExecutable = process.env.HAPPIER_TEST_WORKSPACE_HELPER ?? resolveProcessCustodySupportExecutable('linux');
 
 function collect(child: { stdout: NodeJS.ReadableStream; once(event: 'close', listener: (code: number | null) => void): unknown }) {
     return new Promise<{ code: number | null; stdout: string }>((resolve) => {
@@ -211,13 +221,16 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
         expect(result).toMatchObject({ ok: false, errorCode: 'code_step_process_exited', exitCode: 7 });
     }, 60_000);
 
-    it('addresses the target workspace by the Session\'s own path when the guest keeps it elsewhere', async () => {
+    it.each([
+        { sessionPath: '/host/sessions/ws', joinPath: join },
+        { sessionPath: 'C:\\work', joinPath: win32.join },
+    ])('addresses a guest workspace by the Session path $sessionPath', async ({ sessionPath, joinPath }) => {
         // The Session's path on this Machine (what the app addresses) vs the same workspace inside the target.
-        const sessionPath = '/host/sessions/ws';
         const source = createHolderWorkspaceSource({ id: 'target:mapped', rootPath: sessionPath, guestRootPath: root, holder, helperPath: helperExecutable! });
-        await expect(source.readFile(`${sessionPath}/a.txt`)).resolves.toEqual(Buffer.from('changed needle\n'));
+        const addressedFile = joinPath(sessionPath, 'a.txt');
+        await expect(source.readFile(addressedFile)).resolves.toEqual(Buffer.from('changed needle\n'));
         expect((await source.readdir(sessionPath)).map(entry => entry.name)).toContain('a.txt');
-        await expect(source.realpath(`${sessionPath}/a.txt`)).resolves.toBe(`${sessionPath}/a.txt`);
+        await expect(source.realpath(addressedFile)).resolves.toBe(addressedFile);
         await expect(source.readFile(`${root}/a.txt`)).rejects.toMatchObject({ code: 'workspace_root_unsafe' });
     }, 60_000);
 
@@ -349,6 +362,30 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
             await expect(apply()).rejects.toMatchObject({ code: 'conflict_changed', details: { appliedPaths: [], path: file } });
             await expect(readFile(join(guest, file), 'utf8')).resolves.toBe('later guest edit\n');
             await writeFile(join(guest, file), before);
+            const disconnectedChannel = target.openChannel([holderExecutable!, 'workspace', '--root', guest]);
+            const disconnectedHolder = openSessionHolderWorkspaceChannel(disconnectedChannel);
+            const disconnectedSource = createHolderWorkspaceSource({
+                id: 'target:return-disconnected', rootPath: original, guestRootPath: guest,
+                holder: disconnectedHolder, helperPath: helperExecutable!,
+            });
+            try {
+                await expect(runWithScmAccountScope(accountId, () => applyManagedWorkspaceReturn({
+                    ...applyInput,
+                    withManagedTarget: async (selected, apply) => await runManagedWorkspaceReturnTarget({
+                        source: disconnectedSource, rootPath: selected.rootPath, signal: new AbortController().signal,
+                        assertCurrentAuthority: async () => {
+                            const disconnected = new Promise<void>(resolve => disconnectedHolder.once('holderDisconnected', resolve));
+                            disconnectedChannel.destroy();
+                            await disconnected;
+                        },
+                        apply,
+                    }),
+                }))).rejects.toMatchObject({ code: 'agent_cli_target_unavailable', details: { appliedPaths: [], path: file } });
+                await expect(readFile(join(guest, file), 'utf8')).resolves.toBe(before);
+                await expect(readFile(join(original, file), 'utf8')).resolves.toBe(before);
+            } finally {
+                disconnectedChannel.destroy();
+            }
             await expect(apply()).resolves.toEqual({ appliedPaths: [file], conflicts: [] });
             await expect(readFile(join(original, file), 'utf8')).resolves.toBe(before);
             await expect(source.readFile(join(original, file))).resolves.toEqual(Buffer.from(after));
@@ -360,18 +397,25 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
         }
     });
 
-    it('opens transfer files larger than a file preview without truncating their bytes', async () => {
+    it('reads transfer ranges past the worker frame bound without truncating their bytes', async () => {
         const source = createHolderWorkspaceSource({ id: 'target:transfer', rootPath: root, holder, helperPath: helperExecutable! });
-        const bytes = Buffer.alloc(WORKSPACE_SYNC_FILE_PREVIEW_MAX_BYTES + 1, 0x81);
         const filePath = join(root, 'large-transfer.bin');
-        await writeFile(filePath, bytes);
+        const end = CONFINED_WORKER_MAX_BODY_BYTES + 1;
+        const fixture = await open(filePath, 'w');
+        try {
+            await fixture.write(Buffer.from([0x81, 0x82]), 0, 2, 0);
+            await fixture.write(Buffer.from([0xfe]), 0, 1, end);
+        } finally { await fixture.close(); }
         const file = await source.open(filePath, { noFollow: true });
         try {
-            const tail = Buffer.alloc(2);
-            const read = await file.read(tail, 0, 2, bytes.length - 2);
-            expect(read.bytesRead).toBe(2);
-            expect(tail).toEqual(bytes.subarray(-2));
+            const chunk = Buffer.alloc(3);
+            expect((await file.read(chunk, 1, 2, 0)).bytesRead).toBe(2);
+            expect(chunk).toEqual(Buffer.from([0, 0x81, 0x82]));
+            expect((await file.read(chunk, 0, 3, end)).bytesRead).toBe(1);
+            expect(chunk[0]).toBe(0xfe);
+            expect((await file.read(chunk, 0, 3, end + 1)).bytesRead).toBe(0);
         } finally { await file.close(); }
+        await expect(source.readFile(filePath)).rejects.toMatchObject({ code: 'too_large' });
     });
 
     it('serves handoff seed blobs from the target instead of opening the same path on the host', async () => {
@@ -412,6 +456,116 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
             env: { GIT_INDEX_FILE: join(directory, 'outside') } })).toThrow(expect.objectContaining({ code: 'workspace_root_unsafe' }));
     }, 60_000);
 
+    describe.each(['framed', 'one-shot'] as const)('%s workspace helper', (transport) => {
+        it.each([
+            { operation: 'delete', race: 'source' },
+            { operation: 'move', race: 'source' },
+            { operation: 'move', race: 'destination' },
+            { operation: 'delete', race: null },
+            { operation: 'move', race: null },
+        ] as const)('handles guarded $operation with $race edit before publication', async ({ operation, race }) => {
+            const folder = await mkdtemp(join(root, 'guarded-'));
+            const from = join(folder, 'before');
+            const to = join(folder, 'destination', 'after');
+            await mkdir(join(folder, 'destination'));
+            const original = race ? 'checked' : '';
+            const newer = 'saved by editor';
+            await writeFile(from, original, { mode: 0o755 });
+            const expectedHash = createHash('sha256').update(original).digest('hex');
+            const workspaceHolder = await attachSessionHolderWorkspaceClient(join(directory, 'h.sock'), target);
+            const spawnStream = workspaceHolder.spawnStream.bind(workspaceHolder);
+            let saved = false;
+            vi.spyOn(workspaceHolder, 'spawnStream').mockImplementation(request => {
+                const command = 'argv' in request ? request.argv?.[1] : undefined;
+                if (transport === 'one-shot' && command === 'workspace-confined-serve') {
+                    // Emulate the exit status of a helper without the framed command.
+                    return spawnStream({ argv: ['/bin/sh', '-c', 'exit 2'] });
+                }
+                const child = spawnStream(request);
+                const write = child.stdin.write.bind(child.stdin);
+                vi.spyOn(child.stdin, 'write').mockImplementation((...args) => {
+                    if (race && !saved) {
+                        const [line] = String(args[0]).split('\n', 1);
+                        const { op } = JSON.parse(line) as { op?: string };
+                        const publishes = operation === 'delete'
+                            ? op === 'observe' || op === 'delete' || command === 'workspace-confined-observe' || command === 'workspace-confined-delete'
+                            : op === 'put' || op === 'rename' || op === 'rename-guarded';
+                        if (publishes) {
+                            writeFileSync(race === 'source' ? from : to, newer);
+                            saved = true;
+                        }
+                    }
+                    return write(...args);
+                });
+                return child;
+            });
+            try {
+                const source = createHolderWorkspaceSource({ id: 'target:test', rootPath: root, holder: workspaceHolder, helperPath: helperExecutable! });
+                const result = await source.replaceFile(operation === 'delete'
+                    ? { destPath: from, expectation: expectedHash, source: { kind: 'absent' } }
+                    : { destPath: to, expectation: null, source: { kind: 'move', path: from, expectedHash } });
+                if (race) expect(saved).toBe(true);
+                if (race === 'source') {
+                    const preserved = await readFile(from, 'utf8').catch(error => error.code);
+                    const destination = await readFile(to, 'utf8').catch(error => error.code);
+                    expect({ result, preserved, destination }).toEqual({
+                        result: expect.objectContaining({ success: false, errorCode: 'hash_mismatch' }),
+                        preserved: newer,
+                        destination: 'ENOENT',
+                    });
+                } else if (race === 'destination') {
+                    expect(result).toMatchObject({ success: false, errorCode: 'expected_file_absent' });
+                    await expect(readFile(from, 'utf8')).resolves.toBe(original);
+                    await expect(readFile(to, 'utf8')).resolves.toBe(newer);
+                } else {
+                    expect(result).toEqual({ success: true, hash: operation === 'move' ? expectedHash : null });
+                    await expect(stat(from)).rejects.toMatchObject({ code: 'ENOENT' });
+                    if (operation === 'move') {
+                        await expect(readFile(to, 'utf8')).resolves.toBe(original);
+                        expect((await stat(to)).mode & 0o111).toBe(0o111);
+                    }
+                }
+            } finally {
+                workspaceHolder.detach();
+                await rm(folder, { recursive: true, force: true });
+            }
+        });
+    });
+
+    it('renames directories and links and removes them without following the link', async () => {
+        const source = createHolderWorkspaceSource({ id: 'target:test', rootPath: root, holder, helperPath: helperExecutable! });
+        const folder = await mkdtemp(join(root, 'plain-'));
+        const moved = folder + '-moved';
+        try {
+            await symlink('../a.txt', join(folder, 'link'));
+            await source.rename(folder, moved);
+            await source.rename(join(moved, 'link'), join(moved, 'renamed'));
+            await expect(source.readlink(join(moved, 'renamed'))).resolves.toBe('../a.txt');
+            await source.rm(join(moved, 'renamed'));
+            await source.rm(moved, { recursive: true });
+            await expect(source.lstat(moved)).rejects.toMatchObject({ code: 'ENOENT' });
+            await expect(readFile(join(root, 'a.txt'), 'utf8')).resolves.toBe('changed needle\n');
+        } finally {
+            await rm(folder, { recursive: true, force: true });
+            await rm(moved, { recursive: true, force: true });
+        }
+    });
+
+    it('creates a guarded file below a missing parent through the helper and holder', async () => {
+        const source = createHolderWorkspaceSource({ id: 'target:test', rootPath: root, holder, helperPath: helperExecutable! });
+        const directory = await mkdtemp(join(root, 'first-save-'));
+        const destPath = join(directory, '.happier/workflows/first.yaml');
+        try {
+            const write = (value: string) => source.replaceFile({ destPath, expectation: null,
+                source: { kind: 'bytes', bytes: Buffer.from(value) } });
+            await expect(write('first')).resolves.toMatchObject({ success: true });
+            await expect(write('second')).resolves.toMatchObject({ success: false, errorCode: 'expected_file_absent' });
+            await expect(source.readFile(destPath)).resolves.toEqual(Buffer.from('first'));
+        } finally {
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
     it('lists, stats, writes with expectations, renames, deletes and watches through the helper and holder', async () => {
         const source = createHolderWorkspaceSource({ id: 'target:test', rootPath: root, holder, helperPath: helperExecutable! });
         const names = (await source.readdir(root)).map(entry => `${entry.name}:${entry.isDirectory() ? 'd' : entry.isSymbolicLink() ? 'l' : 'f'}`).sort();
@@ -445,20 +599,153 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
         await expect(source.writeFile(join(root, 'escape/x'), Buffer.from('x'))).rejects.toBeTruthy();
     }, 60_000);
 
+    it.each(['copy', 'overwrite-local', 'save', 'export'] as const)('preserves executable and ordinary files on managed %s', async operation => {
+        const source = createHolderWorkspaceSource({ id: 'target:test', rootPath: root, holder, helperPath: helperExecutable! });
+        const input = join(root, `modes-${operation}`);
+        await mkdir(input);
+        const files = [['run.sh', 0o750], ['notes.txt', 0o640], ['tools.sh', 0o700]] as const;
+        for (const [file, mode] of files) {
+            await writeFile(join(input, file), file);
+            await chmod(join(input, file), mode);
+        }
+
+        let output = input;
+        if (operation === 'copy') {
+            const lstat = vi.fn(source.lstat);
+            output = join(root, 'modes-installed');
+            await expect(installWorkspaceTree({ from: { source: { ...source, lstat }, path: input }, to: { source, path: output }, overwrite: false }))
+                .resolves.toEqual({ status: 'installed' });
+            expect(lstat.mock.calls.filter(([path]) => files.some(([file]) => path === join(input, file)))).toEqual([]);
+        } else if (operation === 'overwrite-local') {
+            output = join(directory, 'mode-local-overwrite');
+            await mkdir(output);
+            for (const [file, mode] of files) {
+                const destination = join(output, file);
+                await writeFile(destination, 'old');
+                await chmod(destination, mode & 0o111 ? 0o600 : 0o700);
+                await expect(installWorkspaceTree({
+                    from: { source, path: join(input, file) },
+                    to: { source: localWorkspaceSource, path: destination },
+                    overwrite: true,
+                })).resolves.toEqual({ status: 'installed' });
+            }
+        } else if (operation === 'save') {
+            for (const [file] of files) {
+                await expect(source.replaceFile({ destPath: join(input, file), source: { kind: 'bytes', bytes: Buffer.from(`edited ${file}`) } }))
+                    .resolves.toMatchObject({ success: true });
+                await expect(readFile(join(input, file), 'utf8')).resolves.toBe(`edited ${file}`);
+            }
+        } else {
+            const exported = await runWithWorkspaceSource(source, () => createWorkspaceEntryExportSource({
+                rootPath: root, path: input, operationId: 'managed-mode-export',
+                accessPolicy: { kind: 'restrictedRoots', roots: [root] }, assertCurrentAuthority: async () => {},
+            }));
+            try {
+                output = (await stageWorkspaceSyncEntryExport({
+                    operationId: exported.entryTree.operationId,
+                    stagingDirectory: join(directory, 'mode-export-received'),
+                    expectation: exported.entryTree.expectation,
+                    requestPayload: async ({ transferId, destinationPath }) => {
+                        const size = transferId === exported.entryTree.operationId ? exported.sizeBytes
+                            : exported.entryTree.blobs.find(blob => blob.transferId === transferId)!.sizeBytes;
+                        const payload = transferId === exported.entryTree.operationId ? exported.payloadSource
+                            : await exported.onDemandScope.resolvePayloadSourceOnOpen({ transferId, requestBody: {} });
+                        const bytes = await readTransferPayloadChunk({ source: payload, offset: 0, length: size });
+                        await writeFile(destinationPath, bytes);
+                    },
+                }))!;
+            } finally {
+                await exported.payloadSource.dispose?.();
+            }
+        }
+        for (const [file, mode] of files) {
+            const actual = (await stat(join(output, file))).mode;
+            expect(Boolean(actual & 0o111)).toBe(Boolean(mode & 0o111));
+            if (operation === 'save') expect(actual & 0o777).toBe(mode);
+            else await expect(readFile(join(output, file), 'utf8')).resolves.toBe(file);
+        }
+    });
+
+    it('observes worktree edits and Git ignore metadata created after attachment', async () => {
+        const source = createHolderWorkspaceSource({ id: 'target:test', rootPath: root, holder, helperPath: helperExecutable! });
+        const registration = createGitScmBackendRuntimeRegistration();
+        const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({
+            definition: { id: registration.id }, qualifiedId: 'scm-git/git',
+            executableDefinition: registration.runtime!, registration,
+        })]);
+        const info = join(root, '.git/info');
+        const excludes = join(info, 'exclude');
+        const worktreeFile = join(root, 'a.txt');
+        const worktreeContents = await source.readFile(worktreeFile);
+        await source.rm(info, { recursive: true });
+
+        const changed = vi.fn();
+        const unavailable = vi.fn();
+        const attached = Promise.withResolvers<void>();
+        const stop = startScmWorkspaceWatch({
+            source, directory: root, registry, onChange: changed, onReady: attached.resolve,
+            onUnavailable: reason => {
+                unavailable(reason);
+                attached.reject(new Error(reason.message));
+            },
+        });
+        try {
+            await attached.promise;
+            await source.writeFile(worktreeFile, Buffer.from('edited worktree content'));
+            await vi.waitFor(() => expect(changed).toHaveBeenCalled(), { timeout: 10_000 });
+            changed.mockClear();
+            await source.mkdir(info, { recursive: true });
+            await source.writeFile(excludes, Buffer.from('ignored-first\n'));
+            await vi.waitFor(() => expect(changed).toHaveBeenCalled(), { timeout: 10_000 });
+            changed.mockClear();
+            await source.writeFile(excludes, Buffer.from('ignored-next\n'));
+            await vi.waitFor(() => expect(changed).toHaveBeenCalled(), { timeout: 10_000 });
+            expect(unavailable).not.toHaveBeenCalled();
+        } finally {
+            stop();
+            await source.writeFile(worktreeFile, worktreeContents);
+        }
+    }, 40_000);
+
+    it('answers a watch in its own context when an earlier caller opened the shared channel', async () => {
+        const caller = new AsyncLocalStorage<string>();
+        let channel: Duplex | undefined;
+        const workspaceHolder = await caller.run('earlier caller', async () => {
+            channel = target.openChannel([holderExecutable!, 'workspace', '--root', root]);
+            return openSessionHolderWorkspaceChannel(channel);
+        });
+        const source = createHolderWorkspaceSource({ id: 'target:shared-channel', rootPath: root,
+            holder: workspaceHolder, helperPath: helperExecutable! });
+        const attached = Promise.withResolvers<string | undefined>();
+        const changed = Promise.withResolvers<string | undefined>();
+        const answer = () => changed.resolve(caller.getStore());
+        const dispose = caller.run('watcher', () => source.watchTree([{ directory: root, onStructuralChange: answer, onFileChange: answer }],
+            { onReady: () => attached.resolve(caller.getStore()) }));
+        try {
+            expect(await attached.promise).toBe('watcher');
+            await writeFile(join(root, 'shared-channel.txt'), 'changed');
+            expect(await changed.promise).toBe('watcher');
+        } finally {
+            dispose();
+            channel?.destroy();
+            await rm(join(root, 'shared-channel.txt'), { force: true });
+        }
+    });
+
     it('settles the workspace observation when its provider channel drops after readiness', async () => {
         const channel = target.openChannel([holderExecutable!, 'workspace', '--root', root]);
         const workspaceHolder = openSessionHolderWorkspaceChannel(channel);
         const source = createHolderWorkspaceSource({ id: 'target:dropped', rootPath: root,
             holder: workspaceHolder, helperPath: helperExecutable! });
         const attached = Promise.withResolvers<void>();
-        let failure: unknown;
+        const failure = Promise.withResolvers<Error>();
         const dispose = source.watchTree([{ directory: root, onStructuralChange() {} }],
-            { onReady: attached.resolve, onUnavailable: error => { failure = error; } });
+            { onReady: attached.resolve, onUnavailable: failure.resolve });
         try {
             await attached.promise;
             channel.destroy();
-            await expect.poll(() => workspaceHolder.holderConnectionFailed).toBe(true);
-            await expect.poll(() => failure).toMatchObject({ code: 'holder_disconnected' });
+            expect(await failure.promise).toMatchObject({ code: 'agent_cli_target_unavailable' });
+            expect(workspaceHolder.holderConnectionFailed).toBe(true);
         } finally {
             dispose();
             channel.destroy();

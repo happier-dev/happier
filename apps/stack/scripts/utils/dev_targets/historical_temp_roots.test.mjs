@@ -1,4 +1,3 @@
-// @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
@@ -565,6 +564,37 @@ test('historical sweep retains old roots when live process observation is unavai
   await access(dir);
   await rm(join(proc, '42'), { recursive: true });
   assert.equal((await reapHistoricalTempRoots(temp, proc)).reclaimedRoots, 1);
+});
+
+test('a process on a network folder that is gone does not stop the cleaning', { skip: process.platform === 'win32' }, async t => {
+  const { root } = await createTempFixture(t, { prefix: 'hstack-historical-gone-mount-' });
+  const temp = join(root, 'tmp'), proc = join(root, 'proc'), mount = join(root, 'mount');
+  const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
+  for (const name of ['happier-old', 'happier-held']) {
+    await mkdir(join(temp, name), { recursive: true });
+    await utimes(join(temp, name), old, old);
+  }
+  await mkdir(join(proc, '42', 'fd'), { recursive: true });
+  await writeFile(join(proc, '42', 'status'), 'State:\tS (sleeping)\n');
+  await writeFile(join(proc, '42', 'environ'), `HAPPIER_STACK_REPO_DIR=${mount}\0`);
+  await writeFile(join(proc, '42', 'cmdline'), '');
+  await writeFile(join(proc, '42', 'maps'), `1-2 r-xp 0 00:00 1 ${mount}/program\n`);
+  await symlink(mount, join(proc, '42', 'cwd'));
+  await symlink(join(temp, 'happier-held'), join(proc, '42', 'fd', '9'));
+  // Every look at a file of a dead FUSE mount fails like this.
+  for (const name of ['statSync', 'realpathSync']) {
+    const original = fs[name];
+    t.mock.method(fs, name, (path, ...args) => {
+      if (String(path).startsWith(mount) || String(path) === join(proc, '42', 'cwd')) {
+        throw Object.assign(new Error('Transport endpoint is not connected'), { code: 'ENOTCONN' });
+      }
+      return original(path, ...args);
+    });
+  }
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  assert.deepEqual((await reapHistoricalTempRoots(temp, proc)).reclaimedNames, ['happier-old']);
+  await access(join(temp, 'happier-held'));
 });
 
 test('unavailable fresh process observation settles the sweep and reports retained remaining roots', async t => {

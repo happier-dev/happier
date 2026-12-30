@@ -17,7 +17,6 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
     params: () => route.params, router: { back: route.back, push: vi.fn(), replace: vi.fn(), setParams: vi.fn() },
 }).module);
 installSessionFilesViewBoundaries({ platformOS: 'web', confirmResult: true, emitViewability: false });
-let scmWriteEnabled = true;
 let searchParams = { id: 'session-1', sha: 'abc123' };
 const routerBack = route.back;
 vi.doMock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
@@ -44,7 +43,6 @@ const { SessionCommitDetailsView } = await import('@/components/sessions/files/v
 describe('CommitScreen', () => {
     beforeEach(async () => {
         browser = await installBrowserRuntimeForTests({ url: 'http://localhost/' });
-        scmWriteEnabled = true;
         searchParams = { id: 'session-1', sha: 'abc123' };
         routerBack.mockClear();
         hydrateReady = true;
@@ -52,7 +50,10 @@ describe('CommitScreen', () => {
         backoutResponse.mockReset().mockResolvedValue({ success: true });
         vi.mocked(operations.sessionScmDiffCommit).mockClear();
         vi.mocked(operations.sessionScmCommitBackout).mockClear();
+    });
+    async function prepareFixture(scmWriteEnabled = true) {
         fixture = await createSessionFilesViewFixture({ credentials: { token: createAccountTokenForTests("alice", { currentAccount: true }) }, sessionId: 'session-1', rootPath: '/repo',
+            settings: { experiments: true, featureToggles: { 'scm.writeOperations': scmWriteEnabled } },
             request: createSessionReadBatchFetchBoundary(async (input, init) => {
                 const path = new URL(String(input)).pathname;
                 if (path !== '/v2/sessions/' + 'session-1') {
@@ -76,7 +77,7 @@ describe('CommitScreen', () => {
         });
         fixture.setSnapshot(fileViewSnapshot({ rootPath: '/repo', capabilities: { writeBackout: true } }));
         fixture.storage.setState({ isDataReady: true });
-    });
+    }
     afterEach(async () => {
         standardCleanup();
         hydrateReady = true;
@@ -84,11 +85,10 @@ describe('CommitScreen', () => {
         await fixture?.dispose();
         browser?.restore();
     });
-    async function renderCommitScreen(Screen: React.ComponentType) {
+    async function renderCommitScreen(Screen: React.ComponentType, options: { scmWriteEnabled?: boolean; prepare?: () => void } = {}) {
+        await prepareFixture(options.scmWriteEnabled);
+        options.prepare?.();
         route.params = { ...searchParams, serverId: fixture.scope.serverId };
-        fixture.storage.getState().applySettingsLocal({ experiments: true, featureToggles: {
-            ...fixture.storage.getState().settings.featureToggles, 'scm.writeOperations': scmWriteEnabled,
-        } });
         fixture.storage.setState({ localSettings: { ...fixture.storage.getState().localSettings, uiMultiPanePanelsEnabled: false } });
         const screen = await fixture.render(<Screen />);
         if (hydrateReady && searchParams.id) {
@@ -134,13 +134,13 @@ describe('CommitScreen', () => {
 
     it('loads commit diff after session path becomes available (deep-link hydration)', async () => {
         // Simulate a deep-link where storage isn't ready yet, then becomes ready with session metadata.
-        hydrateReady = false;
-        fixture.storage.setState({ isDataReady: false, sessions: {} });
-
         const { sessionScmDiffCommit } = await import('@/sync/ops');
         const Screen = (await import('@/app/(app)/session/[id]/commit')).default;
 
-        const screen = await renderCommitScreen(Screen);
+        const screen = await renderCommitScreen(Screen, { prepare: () => {
+            hydrateReady = false;
+            fixture.storage.setState({ isDataReady: false, sessions: {} });
+        } });
 
         // Still loading; no diff call yet.
         expect(screen.findAllByType(ActivitySpinner)).toHaveLength(1);
@@ -162,10 +162,11 @@ describe('CommitScreen', () => {
     });
 
     it('shows missing context error when storage is ready but session is unknown', async () => {
-        fixture.storage.setState({ isDataReady: true, sessions: {} });
-        searchParams = { id: 'session-unknown', sha: 'abc123' } as any;
+        searchParams = { id: 'session-unknown', sha: 'abc123' };
         const Screen = (await import('@/app/(app)/session/[id]/commit')).default;
-        const screen = await renderCommitScreen(Screen);
+        const screen = await renderCommitScreen(Screen, { prepare: () => {
+            fixture.storage.setState({ isDataReady: true, sessions: {} });
+        } });
         expect(screen.findByTestId('session-invalid-link')).toBeTruthy();
     });
 
@@ -192,14 +193,12 @@ describe('CommitScreen', () => {
     });
 
     it('hides revert action when git write operations are disabled', async () => {
-        scmWriteEnabled = false;
         const Screen = (await import('@/app/(app)/session/[id]/commit')).default;
-        const screen = await renderCommitScreen(Screen);
+        const screen = await renderCommitScreen(Screen, { scmWriteEnabled: false });
         expect(screen.findAllByTestId('scm-commit-details-revert')).toHaveLength(0);
     });
 
     it('shows revert action when git write operations are enabled', async () => {
-        scmWriteEnabled = true;
         const Screen = (await import('@/app/(app)/session/[id]/commit')).default;
         const screen = await renderCommitScreen(Screen);
         expect(screen.findByTestId('scm-commit-details-revert')).toBeTruthy();

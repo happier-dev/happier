@@ -1,10 +1,9 @@
-import { readCurrentBackendRuntimeServices, readUntrackedFileStats } from '@happier-dev/plugin-sdk/scm/backend';
+import { readCurrentBackendRuntimeServices, readUntrackedFileStats, type BackendRuntimeWorktreesEnrichmentResponse } from '@happier-dev/plugin-sdk/scm/backend';
 import type { ScmRepoDetection, ScmBackendContext } from './types.js';
 import type {
   ScmStatusSnapshotRequest,
   ScmStatusSnapshotResponse,
   ScmWorktreesEnrichmentRequest,
-  ScmWorktreesEnrichmentResponse,
 } from '@happier-dev/plugin-sdk/scm';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
 
@@ -19,6 +18,7 @@ import {
   readGitBranchOperationStateFromResolvedPaths,
   resolveGitBranchOperationStatePaths,
 } from './operations/branchOperationState.js';
+import { parseGitRemoteVerbose } from './remoteListParser.js';
 import { parseGitStatusPorcelainV2Z } from './statusParser.js';
 import { parseGitWorktreeListPorcelain, parseGitWorktreeListRecords } from './worktreeListParser.js';
 import { readGitPathOutput } from './readGitPathOutput.js';
@@ -126,6 +126,16 @@ export async function detectGitRepo(input: { cwd: string; includeRetainedWorktre
 
 function hasMeaningfulTrackedChange(statusChar: string): boolean {
     return statusChar !== ' ' && statusChar !== '.' && statusChar !== '?';
+}
+
+/** Only a remote name with a slash makes `<remote>/<branch>` ambiguous; every other repository needs no extra read. */
+async function readAmbiguousUpstreamTarget(context: ScmBackendContext, status: ScmExecResult, remotes: ScmExecResult) {
+    const { head, upstream } = parseGitStatusPorcelainV2Z(status.stdout ?? '').branch;
+    if (!head || !upstream || !remotes.success || !parseGitRemoteVerbose(remotes.stdout ?? '').some(({ name }) => name.includes('/'))) return undefined;
+    const configured = await runScmCommand({ bin: 'git', cwd: context.cwd, timeoutMs: 10_000,
+        args: ['for-each-ref', '--format=%(upstream:remotename)%00%(upstream:remoteref)', `refs/heads/${head}`] });
+    const [remote, ref] = configured.success ? configured.stdout.trim().split('\0') : [];
+    return remote && ref?.startsWith('refs/heads/') ? { remote, branch: ref.slice('refs/heads/'.length) } : undefined;
 }
 
 export async function getGitSnapshot(input: {
@@ -300,15 +310,16 @@ export async function getGitSnapshot(input: {
     }
 
     const commandPaths = readCurrentBackendRuntimeServices()?.repositoryFileSystem?.commandPaths;
+    const upstreamTarget = await readAmbiguousUpstreamTarget(context, statusResult, remotesResult);
 
     const baseSnapshot = buildGitSnapshot({
         projectKey: context.projectKey,
         fetchedAt,
         rootPath: context.detection.rootPath,
-        currentWorktreePath: context.cwd,
         mainWorktreePath,
         statusOutput: statusResult.stdout ?? '',
         ...(upstreamOidResult?.success ? { upstreamOid: upstreamOidResult.stdout.trim() } : {}),
+        ...(upstreamTarget ? { upstreamTarget } : {}),
         includedNumStatOutput: includedResult.success ? (includedResult.stdout ?? '') : '',
         pendingNumStatOutput: pendingResult.success ? (pendingResult.stdout ?? '') : '',
         includedNumStatSuccess: includedResult.success,
@@ -426,7 +437,7 @@ export async function getGitWorktreesEnrichment(input: {
     request: Pick<ScmWorktreesEnrichmentRequest, 'worktreePaths'>;
     /** Statuses the host already read with `GIT_WORKTREE_CHANGES_STATUS_ARGS`, by requested path. */
     gitWorktreeChangeStatuses?: ReadonlyMap<string, string>;
-}): Promise<ScmWorktreesEnrichmentResponse> {
+}): Promise<BackendRuntimeWorktreesEnrichmentResponse> {
     const paths = input.request.worktreePaths ?? [];
     if (paths.length === 0) {
         return { success: true, worktrees: [] };
@@ -449,7 +460,7 @@ export async function getGitWorktreesEnrichment(input: {
 
     const knownWorktrees = parseGitWorktreeListPorcelain({
         worktreesOutput: worktreesList.stdout ?? '',
-        currentWorktreePath: input.context.cwd,
+        currentWorktreePath: repoRoot,
         mainWorktreePath: repoRoot,
         fromCommandPath: readCurrentBackendRuntimeServices()?.repositoryFileSystem?.commandPaths?.fromCommandPath,
     });
@@ -506,17 +517,22 @@ export async function getGitWorktreesEnrichment(input: {
     const integrations: GitBranchIntegrationObservations = new Map();
     const entries = await readWorktreeStatusEnrichmentForPaths({ worktreePaths: allowedPaths, readIdentities, completeStatuses, integrations,
         listedStatuses, readBranchConfig: readGitWorktreeBranchConfigForOperation(input.context) });
-    await Promise.all(entries.map(async entry => {
+    const missingByEntry = await Promise.all(entries.map(async entry => {
         const retention = await readGitRetentionFacts(entry.path, repoRoot, {
             repository: repositoryIdentity,
             orphanBackReference: orphanBackRefByPath.get(entry.path) ?? null,
             integrations,
             completeStatuses,
         });
-        if (retention) entry.retention = retention;
+        if (!retention) return undefined;
+        const { gitMissingWorktreePaths, ...retentionFacts } = retention;
+        entry.retention = retentionFacts;
+        return gitMissingWorktreePaths;
     }));
+    const gitMissingWorktreePaths = input.gitWorktreeChangeStatuses && missingByEntry.find(paths => paths !== undefined);
     return {
         success: true,
         worktrees: entries,
+        ...(gitMissingWorktreePaths ? { gitMissingWorktreePaths } : {}),
     };
 }

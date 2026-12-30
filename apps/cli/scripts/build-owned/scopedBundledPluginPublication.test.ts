@@ -1,6 +1,7 @@
 import { cpSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
+import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { createSourceFile, isIdentifier, isObjectLiteralExpression, isPropertyAssignment, isVariableStatement, ModuleKind, ScriptTarget, transpileModule } from 'typescript';
@@ -44,16 +45,37 @@ function browserActionReference(pluginId: string) {
   };
 }
 
-function readVoiceManifest(source: string, name: string): unknown {
-  const parsed = createSourceFile('generatedVoice.ts', source, ScriptTarget.Latest);
-  const statement = parsed.statements.find(statement => isVariableStatement(statement)
-    && statement.declarationList.declarations.some(declaration => isIdentifier(declaration.name) && declaration.name.text === name));
-  if (!statement) throw new Error(`Missing Voice manifest ${name}`);
-  const exports: Record<string, unknown> = {};
-  runInNewContext(transpileModule(statement.getText(parsed), {
-    compilerOptions: { module: ModuleKind.CommonJS },
-  }).outputText, { exports });
-  return exports[name];
+async function readPublishedVoiceRegistry(repoRoot: string, voicePath: string, optionsPath: string): Promise<{
+  registry: Record<string, string>;
+  runtimeProviderIds: string[];
+}> {
+  const uiRoot = fileURLToPath(new URL('../../../ui/sources/', import.meta.url));
+  const output = join(repoRoot, 'voice-registry.cjs');
+  await build({
+    stdin: { contents: `
+      import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
+      import { BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES } from './generatedBundledVoiceRuntimeEntries';
+      const registry = createDefaultVoiceProviderRegistry();
+      process.stdout.write(JSON.stringify({
+        registry: Object.fromEntries(registry.list().map(entry => [entry.providerId, entry.declaration?.title])),
+        runtimeProviderIds: BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES.map(entry => entry.providerId),
+      }));
+    `, resolveDir: dirname(voicePath) },
+    alias: { '@': uiRoot, '@happier-dev/protocol/voice/settings/generatedBundledVoiceSelectionOptions': optionsPath },
+    plugins: [{ name: 'voice-fixture-projection', setup(builder) {
+      builder.onResolve({ filter: /^\.\/generatedBundledVoiceEntries$/ }, () => ({ path: voicePath }));
+      builder.onResolve({ filter: /^\.\/generatedBundledVoiceDirectSpeech$/ }, () => ({
+        path: join(dirname(voicePath), 'generatedBundledVoiceDirectSpeech.ts'),
+      }));
+      builder.onResolve({ filter: /^\.\/(bundledConversationRuntimeEntries|bundledVoiceManifestProjection|voiceProviderPresentation)$/ }, ({ path }) => ({
+        path: join(uiRoot, 'voice/registry', path + '.ts'),
+      }));
+    } }],
+    bundle: true, outfile: output, platform: 'node', format: 'cjs', conditions: ['happier-source'],
+    external: ['@happier-dev/plugins-*'],
+    absWorkingDir: repoRoot, nodePaths: [join(uiRoot, '../node_modules'), join(uiRoot, '../../../node_modules')],
+  });
+  return JSON.parse(execFileSync(process.execPath, [output], { encoding: 'utf8' }));
 }
 
 describe('scoped bundled publication', () => {
@@ -208,7 +230,7 @@ for (const name of ['index.js', 'index.d.ts']) {
     }
   }, 240_000);
 
-  it('projection check rejects an Account Collection missing from the bundled manifest', async () => {
+  it('projection check rejects a missing Account Collection before publishing it to the CLI manifest', async () => {
     const fixture = await createScopedPublicationFixture();
     try {
       // Exercise CLI declaration publication without a retained UI registry.
@@ -231,7 +253,9 @@ for (const name of ['index.js', 'index.d.ts']) {
       const collection = projectPluginAccountCollectionDeclaration(definition.id, definition);
       writeFileSync(sourcePath, source.replace('"contributes":{',
         `"contributes":{"accountCollections":[${JSON.stringify(collection)}],`));
-      await expect(check()).rejects.toThrow(`generated output differs: ${manifestPath}`);
+      const homeDeclarationsPath = join(fixture.repoRoot,
+        'apps/server/sources/app/plugins/availability/generatedHomeCollectionDeclarations.ts');
+      await expect(check()).rejects.toThrow(`generated output differs: ${homeDeclarationsPath}`);
 
       await withWorkspaceBundleLock(lease => publishBundledPluginEntries(
         parseGeneratorCliArgs([...selector, '--mode', 'write']), lease,
@@ -487,7 +511,7 @@ for (const name of ['index.js', 'index.d.ts']) {
     } finally { fixture.cleanup(); }
   });
 
-  it.each(['published', 'new'] as const)('scoped write refreshes admitted Voice manifests while retaining published peer presentations (%s target)', async targetMembership => {
+  it.each(['published', 'new', 'additional'] as const)('scoped Voice publication keeps the default registry coherent (%s provider)', async targetMembership => {
     const fixture = await createScopedPublicationFixture();
     try {
       const sources: BundledFirstPartyVoiceProjectionSource[] = [];
@@ -519,7 +543,7 @@ for (const name of ['index.js', 'index.d.ts']) {
         });
       }
       writeCliBundledHostPackage({ happyCliDir: fixture.happyCliDir,
-        bundledDependencies: ['inspector', 'neighbor', 'fixture-acp', ...(targetMembership === 'published' ? ['openai'] : []), 'xai']
+        bundledDependencies: ['inspector', 'neighbor', 'fixture-acp', ...(targetMembership !== 'new' ? ['openai'] : []), 'xai']
           .map(id => `@happier-dev/plugins-${id}`) });
       await withWorkspaceBundleLock(lease => publishBundledPluginSemanticProjection(
         parseGeneratorCliArgs(['--root', fixture.repoRoot, '--mode', 'write', '--aggregate']),
@@ -529,7 +553,7 @@ for (const name of ['index.js', 'index.d.ts']) {
       const optionsPath = join(fixture.repoRoot, 'packages/protocol/src/voice/settings/generatedBundledVoiceSelectionOptions.ts');
       mkdirSync(dirname(voicePath), { recursive: true });
       mkdirSync(dirname(optionsPath), { recursive: true });
-      const publishedSources = targetMembership === 'published' ? sources : sources.filter(source => source.pluginPackageId !== 'openai');
+      const publishedSources = targetMembership === 'new' ? sources.filter(source => source.pluginPackageId !== 'openai') : sources;
       const publishedVoice = renderBundledVoiceEntriesTs(publishedSources);
       const publishedOptions = renderBundledVoiceSelectionOptionsTs(publishedSources);
       writeFileSync(voicePath, publishedVoice);
@@ -538,10 +562,11 @@ for (const name of ['index.js', 'index.d.ts']) {
       const publishedPeerAsset = readFileSync(peerAssetPath, 'utf8');
       writeFileSync(join(fixture.repoRoot, 'packages/plugins/xai/src/manifest.ts'), 'throw new Error("Foreign Voice manifest is mid-edit");');
       const target = sources[0]!;
+      const provider = { ...target.manifest.contributes.voiceProviders[0]!, title: 'Current OpenAI',
+        capabilities: { turn: { cancelResponse: true, bargeIn: false } } };
+      const addedProvider = { ...provider, id: 'alternate', title: 'Alternate OpenAI' };
       const updated = ingestPluginManifestV2({ ...target.manifest, contributes: { ...target.manifest.contributes,
-        voiceProviders: target.manifest.contributes.voiceProviders.map(provider => ({ ...provider, title: 'Current OpenAI',
-          capabilities: { turn: { cancelResponse: true, bargeIn: false } },
-        })),
+        voiceProviders: targetMembership === 'additional' ? [provider, addedProvider] : [provider],
       } });
       if (!updated.ok) throw new Error(JSON.stringify(updated.diagnostics));
       writeFileSync(join(fixture.repoRoot, 'packages/plugins/openai/src/manifest.ts'),
@@ -555,10 +580,17 @@ for (const name of ['index.js', 'index.d.ts']) {
       ), { lockPath: join(fixture.repoRoot, 'publication.lock') });
 
       const currentVoice = readFileSync(voicePath, 'utf8');
-      expect(readVoiceManifest(currentVoice, 'OPENAI_BUNDLED_VOICE_MANIFEST')).toEqual({ id: updated.manifest.id,
-        contributes: { voiceProviders: updated.manifest.contributes.voiceProviders } });
-      expect(readVoiceManifest(currentVoice, 'XAI_BUNDLED_VOICE_MANIFEST'))
-        .toEqual(readVoiceManifest(publishedVoice, 'XAI_BUNDLED_VOICE_MANIFEST'));
+      const { registry, runtimeProviderIds } = await readPublishedVoiceRegistry(fixture.repoRoot, voicePath, optionsPath);
+      expect(runtimeProviderIds).toEqual([
+        ...(targetMembership === 'new' ? [] : ['happier.voice.openai/realtime-openai']),
+        'happier.voice.xai/realtime-xai',
+      ]);
+      expect(registry['happier.voice.xai/realtime-xai']).toBe('Published xai');
+      expect(registry['happier.voice.openai/realtime-openai'])
+        .toBe(targetMembership === 'new' ? undefined : 'Current OpenAI');
+      expect(registry['happier.voice.openai/alternate']).toBeUndefined();
+      const indexedTarget = readIndexedBundledDeclarationManifest(join(fixture.happyCliDir, 'assets/bundled-plugin-manifests/openai.json'));
+      expect(indexedTarget).toMatchObject({ contributes: { voiceProviders: updated.manifest.contributes.voiceProviders } });
       const presentationStart = 'export const BUNDLED_FIRST_PARTY_VOICE_PRESENTATIONS';
       expect(currentVoice.slice(currentVoice.indexOf(presentationStart)))
         .toBe(publishedVoice.slice(publishedVoice.indexOf(presentationStart)));

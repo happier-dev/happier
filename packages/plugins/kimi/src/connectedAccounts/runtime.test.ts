@@ -26,10 +26,13 @@ describe('Kimi connected service', () => {
     const ctx = { ...context(store({ accessToken: 'fake-unknown', apiKind: 'code' })), services: {} } as Parameters<ConnectedAccountRuntime['materialize']>[1];
     expect(await runtime.materialize({ kind: 'environment', keys: ['KIMI_API_KEY'] }, ctx)).toEqual({ kind: 'environment', env: { KIMI_API_KEY: 'fake-unknown' } });
   });
-  it('uses one install id through device begin, pending, slow-down, success and headers', async () => {
+  it.each([
+    { region: 'cn', authBase: 'https://auth.kimi.com' },
+    { region: 'global', authBase: 'https://auth.kimi.ai' },
+  ])('uses one install id and the $region endpoint throughout device sign-in', async ({ region, authBase }) => {
     const runtime = createKimiConnectedAccountRuntime();
     const credentials = store();
-    const calls: string[] = [];
+    const calls: { deviceId: string; url: string }[] = [];
     const responses = [
       { device_code: 'fake-device', user_code: 'FAKE-CODE', verification_uri: 'https://vendor.example/activate', expires_in: 600, interval: 2 },
       { error: 'authorization_pending' }, { error: 'slow_down' },
@@ -39,8 +42,11 @@ describe('Kimi connected service', () => {
     expect(mode).toBeDefined();
     if (mode.kind !== 'oauthDeviceCode') throw new Error('device mode missing');
     const daemon = store();
-    const ctx = { ...context(credentials), service: { pluginId: 'happier.agent.kimi', localId: 'kimi-code' }, attemptCredentials: credentials, attempt: { kind: 'connect', attemptId: 'fake' }, services: { storage: { daemon: { async transaction<T>(work: (scope: ReturnType<typeof store>) => Promise<T>) { return work(daemon); } } }, http: { async request(input: { headers?: Record<string, string>; url: string }) {
-      calls.push(input.headers?.['X-Msh-Device-Id'] ?? '');
+    const readContext = context(credentials);
+    const ctx = { ...readContext, configuration: { ...readContext.configuration, values: { region } },
+      service: { pluginId: 'happier.agent.kimi', localId: 'kimi-code' }, attemptCredentials: credentials,
+      attempt: { kind: 'connect', attemptId: 'fake' }, services: { storage: { daemon: { async transaction<T>(work: (scope: ReturnType<typeof store>) => Promise<T>) { return work(daemon); } } }, http: { async request(input: { headers?: Record<string, string>; url: string }) {
+      calls.push({ deviceId: input.headers?.['X-Msh-Device-Id'] ?? '', url: input.url });
       const body = responses.shift();
       return { status: body && 'error' in body ? 400 : 200, headers: {}, finalUrl: input.url, body: new TextEncoder().encode(JSON.stringify(body)) };
     } } } } as Parameters<typeof mode.begin>[0];
@@ -52,14 +58,19 @@ describe('Kimi connected service', () => {
     if (connected.status !== 'connected') throw new Error('Kimi grant was not connected');
     const purpose = PLUGIN_MANIFEST.contributes.agents?.find(agent => agent.id === 'kimi')?.connectedAccounts?.[0];
     expect(purpose?.credentialKinds).toContain(connected.credentialKind);
-    expect(new Set(calls).size).toBe(1);
-    expect(calls[0]).not.toBe('');
-    expect(credentials.values.get('deviceId')).toBe(calls[0]);
+    const deviceId = calls[0]?.deviceId;
+    expect(deviceId).toBeTruthy();
+    expect(calls.map(call => call.deviceId)).toEqual([deviceId, deviceId, deviceId, deviceId]);
+    expect(calls.map(call => call.url)).toEqual([
+      `${authBase}/api/oauth/device_authorization`,
+      `${authBase}/api/oauth/token`, `${authBase}/api/oauth/token`, `${authBase}/api/oauth/token`,
+    ]);
+    expect(credentials.values.get('deviceId')).toBe(deviceId);
     expect(credentials.values.has('deviceCode')).toBe(false);
-    expect(daemon.values.get('kimi-device-id')).toBe(calls[0]);
+    expect(daemon.values.get('kimi-device-id')).toBe(deviceId);
     expect(credentials.values.get('scope')).toBe('coding offline_access');
     expect(credentials.values.get('tokenType')).toBe('Bearer');
-    expect(credentials.values.get('oauthHost')).toBe('https://auth.kimi.com');
+    expect(credentials.values.get('oauthHost')).toBe(authBase);
   });
   it('reports manual credential kind and never exchanges or refreshes a key', async () => {
     const runtime = createKimiConnectedAccountRuntime();

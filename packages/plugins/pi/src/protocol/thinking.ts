@@ -2,7 +2,7 @@ export const PI_NEW_SESSION_OPTION_THINKING_LEVEL = 'piThinkingLevel' as const;
 
 export const PI_THINKING_LEVEL_ENV = 'HAPPIER_PI_THINKING_LEVEL' as const;
 
-export const PI_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const;
+export const PI_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 
 export type PiThinkingLevel = (typeof PI_THINKING_LEVELS)[number];
 
@@ -11,7 +11,8 @@ const PI_THINKING_LEVELS_SET: ReadonlySet<string> = new Set(PI_THINKING_LEVELS);
 export function normalizePiThinkingLevel(value: unknown): PiThinkingLevel | null {
   if (typeof value !== 'string') return null;
   const normalized = value.trim().toLowerCase();
-  if (!normalized) return null;
+  // Provider effort options can call the disabled level "none"; Pi calls it "off".
+  if (normalized === 'none') return 'off';
   return PI_THINKING_LEVELS_SET.has(normalized) ? (normalized as PiThinkingLevel) : null;
 }
 

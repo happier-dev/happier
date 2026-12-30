@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentCreateStorageInputV1Schema,
+    DeploymentTargetLinkResultV1Schema, DeploymentTargetUnlinkResultV1Schema,
     encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { DeploymentEnvironmentContentV1Schema, DeploymentTargetLinkContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { encodeEnvironmentMachineSecretGrantEnvelope, MachineSecretGrantV1Schema } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
@@ -144,6 +145,55 @@ describe('Duplicate through the Environment create HTTP/storage boundary', () =>
             expect((await post(f.input)).json()).toEqual({ ok: false, error: 'deployment_unavailable' });
             // A source revocation affects the next request, not the independent acknowledged destination.
             expect(await db.deploymentEnvironment.count({ where: { id: created.environmentId, deletedAt: null } })).toBe(1);
+        });
+    });
+
+    it.each([
+        ['happier.deploy.vercel', 'runtime', 'vercel'],
+        ['happier.deploy.railway', 'runtime', 'railway'],
+        ['happier.deploy.cloudflare', 'workers', 'cloudflare-workers'],
+    ] as const)('links a distinct %s target after Duplicate and unlinks only that copy', async (pluginId, localId, targetKind) => {
+        const f = await fixture('plain');
+        const originalArtifact = await f.artifactFor(f.sourceOwner.id, 'Original platform link', 'deployment-target-link.v1');
+        const copyArtifact = await f.artifactFor(f.actor.id, 'Independent platform link', 'deployment-target-link.v1');
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const post = (url: string, accountId: string, payload: Record<string, unknown>) =>
+                app.inject({ method: 'POST', url, headers: { 'x-test-user-id': accountId }, payload });
+            const link = async (environmentId: string, revision: number, accountId: string, content: typeof originalArtifact) => {
+                const response = await post(`/v1/deployments/environments/${environmentId}/targets`, accountId, {
+                    serverId, environmentId, expectedRevision: revision, requestKey: crypto.randomUUID(), role: 'runtime',
+                    targetId: `${pluginId}:${localId}`, targetKind, source: { kind: 'plugin', contribution: { pluginId, localId } },
+                    machines: [], ...content,
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                const result = DeploymentTargetLinkResultV1Schema.parse(response.json());
+                if (!result.ok) throw new Error(result.error);
+                return result;
+            };
+            const original = await link(f.original.environmentId, f.original.revision, f.sourceOwner.id, originalArtifact);
+            const duplicated = await post('/v1/deployments/environments', f.actor.id, { ...f.input,
+                copyFrom: { environmentId: original.environmentId, expectedRevision: original.revision } });
+            expect(duplicated.statusCode, duplicated.body).toBe(200);
+            const copy = DeploymentEnvironmentCreateResultV1Schema.parse(duplicated.json());
+            if (!copy.ok) throw new Error(copy.error);
+            expect(await db.deploymentTargetLink.count({ where: { environmentId: copy.environmentId } })).toBe(0);
+            const linkedCopy = await link(copy.environmentId, copy.revision, f.actor.id, copyArtifact);
+            expect(linkedCopy.targetLinkId).not.toBe(original.targetLinkId);
+            const unlink = await post(`/v1/deployments/environments/${copy.environmentId}/targets/${linkedCopy.targetLinkId}/unlink`, f.actor.id, {
+                serverId, environmentId: copy.environmentId, expectedRevision: linkedCopy.revision,
+                targetLinkId: linkedCopy.targetLinkId, expectedTargetLinkRevision: linkedCopy.targetLinkRevision,
+                requestKey: crypto.randomUUID(), detachKeepRunning: true,
+            });
+            expect(unlink.statusCode, unlink.body).toBe(200);
+            expect(DeploymentTargetUnlinkResultV1Schema.parse(unlink.json())).toMatchObject({ ok: true, detached: true });
+            expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: copy.environmentId } }))
+                .toMatchObject({ projectSourceId: f.destination.source.id, runtimeTargetLinkId: null, deletedAt: null });
+            expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: linkedCopy.targetLinkId } }))
+                .toMatchObject({ targetKind, contentArtifactId: copyArtifact.contentArtifactId, detachedAt: expect.any(Date) });
+            expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: original.environmentId } }))
+                .toMatchObject({ projectSourceId: f.source.source.id, runtimeTargetLinkId: original.targetLinkId, revision: original.revision });
+            expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: original.targetLinkId } }))
+                .toMatchObject({ targetKind, contentArtifactId: originalArtifact.contentArtifactId, detachedAt: null });
         });
     });
 

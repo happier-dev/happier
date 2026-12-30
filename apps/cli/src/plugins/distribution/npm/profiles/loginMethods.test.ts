@@ -89,6 +89,56 @@ describe('npm registry sign-in methods', () => {
     expect(JSON.stringify([start, completed])).not.toMatch(/browser-private-token|private-session/);
   });
 
+  it.each([
+    { action: 'retry', failure: 'registry 500', statusCode: 500 },
+    { action: 'cancel', failure: 'registry 500', statusCode: 500 },
+    { action: 'retry', failure: 'registry 503', statusCode: 503 },
+    { action: 'cancel', failure: 'registry 503', statusCode: 503 },
+    { action: 'retry', failure: 'dropped connection', statusCode: undefined },
+    { action: 'cancel', failure: 'dropped connection', statusCode: undefined },
+  ] as const)('can $action browser completion after a $failure', async ({ action, statusCode }) => {
+    const responses = [
+      npmHttpResponse({ loginUrl: 'https://www.npmjs.com/login', doneUrl: 'https://registry.example.test/-/v1/done/session' }),
+      statusCode !== undefined
+        ? npmHttpResponse({}, { statusCode })
+        : Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }),
+    ];
+    if (action === 'retry') responses.push(npmHttpResponse({ token: 'browser-private-token' }), npmHttpResponse({}));
+    const h = await fixture(responses);
+    const start = await h.service.mutate({ ...h.login, credential: { kind: 'browser', step: 'start' } });
+    if (start.status !== 'browser_login_required') throw new Error('Expected browser login');
+    const complete = { kind: 'browser', step: 'complete', loginId: start.loginId } as const;
+    await expect(h.service.mutate({ ...h.login, mutationId: 'complete', credential: complete }))
+      .resolves.toEqual({ status: 'error', code: 'unavailable', retryable: true });
+    if (action === 'cancel') {
+      await expect(h.service.mutate({ ...h.login, mutationId: 'cancel',
+        credential: { kind: 'browser', step: 'cancel', loginId: start.loginId } })).resolves.toEqual({ status: 'cancelled' });
+      await expect(h.service.mutate({ ...h.login, mutationId: 'retry', credential: complete }))
+        .resolves.toMatchObject({ status: 'error', code: 'not_found' });
+      expect((await h.service.snapshot()).profiles[0]?.hasCredentials).toBe(false);
+      return;
+    }
+    await expect(h.service.mutate({ ...h.login, mutationId: 'retry', credential: complete }))
+      .resolves.toMatchObject({ status: 'success', snapshot: { profiles: [{ hasCredentials: true }] } });
+  });
+
+  it('ends the browser attempt when the registry check fails after acquiring the token', async () => {
+    const h = await fixture([
+      npmHttpResponse({ loginUrl: 'https://www.npmjs.com/login', doneUrl: 'https://registry.example.test/-/v1/done/session' }),
+      npmHttpResponse({ token: 'browser-private-token' }),
+      Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }),
+    ]);
+    const start = await h.service.mutate({ ...h.login, credential: { kind: 'browser', step: 'start' } });
+    if (start.status !== 'browser_login_required') throw new Error('Expected browser login');
+    const complete = { kind: 'browser', step: 'complete', loginId: start.loginId } as const;
+    await expect(h.service.mutate({ ...h.login, mutationId: 'complete', credential: complete }))
+      .resolves.toMatchObject({ status: 'error', code: 'offline', retryable: true });
+    const snapshot = await h.service.snapshot();
+    expect(snapshot.profiles[0]).toMatchObject({ hasCredentials: true, availability: 'offline' });
+    await expect(h.service.mutate({ ...h.login, expectedRevision: snapshot.revision, mutationId: 'retry', credential: complete }))
+      .resolves.toMatchObject({ status: 'error', code: 'not_found' });
+  });
+
   it('cancels an in-flight browser completion without creating credentials', async () => {
     let reached!: () => void;
     const polling = new Promise<void>((resolve) => { reached = resolve; });

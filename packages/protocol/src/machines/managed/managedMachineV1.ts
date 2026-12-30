@@ -10,7 +10,7 @@ import { PluginContributionIdentityV1Schema } from '../../plugins/contributionId
 import { PluginJsonValueV2Schema } from '../../plugins/contributions/jsonSchema.js';
 import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../../connect/connectedAccountPurposeIdentity.js';
-import { QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema, type ConnectedAccountActionFormSelectionV1 } from '../../connect/connectedAccountPurposeBindings.js';
+import { QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema, type ConnectedAccountActionFormOwnOrTeamSelectionV1 } from '../../connect/connectedAccountPurposeBindings.js';
 import { ManagedControllerV1Schema, managedResourceLifecycleFieldsV1 } from './managedResourceDependencyV1.js';
 export { ManagedControllerV1Schema } from './managedResourceDependencyV1.js';
 import { createManagedConfigurationFactsV1Schema } from './managedConfigurationV1.js';
@@ -98,10 +98,10 @@ export const ManagedCredentialSelectionV1Schema = lazyDefinition(() => z.union([
   ManagedAccountCredentialSelectionV1Schema, QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema,
 ]));
 export type ManagedCredentialSelectionV1 = z.infer<typeof ManagedCredentialSelectionV1Schema>;
-export function readManagedCredentialSelectionValueV1(credential: ManagedCredentialSelectionV1): ConnectedAccountActionFormSelectionV1 {
+export function readManagedCredentialSelectionValueV1(credential: ManagedCredentialSelectionV1): ConnectedAccountActionFormOwnOrTeamSelectionV1 {
   return 'account' in credential ? credential.account : { teamId: credential.teamId, selection: credential.selection };
 }
-export function createManagedCredentialSelectionV1(purpose: ManagedCredentialSelectionV1['purpose'], value: ConnectedAccountActionFormSelectionV1): ManagedCredentialSelectionV1 {
+export function createManagedCredentialSelectionV1(purpose: ManagedCredentialSelectionV1['purpose'], value: ConnectedAccountActionFormOwnOrTeamSelectionV1): ManagedCredentialSelectionV1 {
   return 'accountId' in value ? { purpose, account: value } : { purpose, ...value };
 }
 function credentialSelections<T extends z.core.$ZodType<z.infer<typeof ManagedCredentialSelectionV1Schema>>>(schema: T) {
@@ -181,6 +181,8 @@ export function createManagedMachineV1BaseShape<Launch extends z.core.$ZodType, 
   return {
     ...managedResourceLifecycleFieldsV1(),
     enrollmentAccountId: z.optional(id()),
+    /** Direct Workflow birth, including when its ordinary retention is kept. */
+    workflowRunId: z.optional(id()),
     /** Home-issued original enrollment pin; Update uses its own recovery admission. */
     guestCli: z.optional(GuestCliIdentityV1Schema),
     /** Installed-controller admission provenance for a local Session sandbox. */
@@ -206,7 +208,7 @@ export function createManagedMachineV1BaseShape<Launch extends z.core.$ZodType, 
     resource: z.optional(z.strictObject({ ...ManagedResourceV1Schema.shape, value: native })),
     devcontainerChild: z.optional(DevcontainerChildProjectionV1Schema),
     enrolledMachineId: z.optional(id()), desired: SupportedNativeIntentSchema,
-    desiredWhen: z.enum(['now', 'after-idle']), desiredAfterMs: z.optional(z.number().check(z.gt(0))),
+    desiredWhen: z.enum(['now', 'after-idle']), desiredAfterMs: z.optional(RetentionV1Schema.def.options[1].def.shape.afterMs),
     archivedAt: z.optional(z.number().check(z.gte(0))),
     hostedLifecycle: z.optional(ManagedHostedLifecycleV1Schema),
     submittedNativeEffect: z.optional(SubmittedNativeEffectV1Schema),
@@ -248,7 +250,7 @@ export function createManagedMachineV1Schema<Launch extends z.core.$ZodType, Nat
     }
     if (value.enrolledMachineId && value.creationState !== 'active') context.addIssue({ code: 'custom', path: ['enrolledMachineId'], message: 'Retired enrollment cannot bind a Machine.' });
     // Omission retains the category-default selection accepted by plan 52.
-    // An explicitly resolved duration remains a positive persisted snapshot.
+    // An explicitly resolved duration remains a persisted snapshot.
     if (value.desiredWhen !== 'after-idle' && value.desiredAfterMs !== undefined) context.addIssue({ code: 'custom', path: ['desiredAfterMs'], message: 'An idle duration cannot accompany an immediate intent.' });
     if (value.allocation === 'confirmed-absent' && value.observation?.availability === 'unavailable') context.addIssue({ code: 'custom', path: ['allocation'], message: 'Unavailability is not confirmed absence.' });
   }));
@@ -268,6 +270,8 @@ export const ManagedMachinePublicFullV1Schema = lazyDefinition(() => createManag
 export type ManagedMachinePublicFullV1 = z.infer<typeof ManagedMachinePublicFullV1Schema>;
 
 /** Opaque preset setup keeps lifecycle progress without retaining private setup content. */
+export const HOSTED_BOOTSTRAP_LOGIN_RETIREMENT = 'hosted-bootstrap-login-retirement';
+
 export const ManagedOpaqueMachineSetupStateV1Schema = lazyDefinition(() => z.strictObject({
   state: z.enum(['pending', 'running', 'succeeded', 'failed', 'skipped']),
   operation: z.optional(z.strictObject({ operationId: id() })),
@@ -301,6 +305,8 @@ export const ManagedOpaquePresetMachineV1Schema = lazyDefinition(() => {
   } = base;
   return z.strictObject({
     ...structural,
+    /** The originating Account can finish sealed Broker enrollment from another App. */
+    brokerRentalPending: z.optional(z.literal(true)),
     // Keep the union's absent private leaves readable as `undefined` for
     // structural consumers while rejecting every supplied wire value.
     launch: z.optional(z.never()),
@@ -353,13 +359,31 @@ export const ManagedMachineReadSnapshotV1Schema = lazyDefinition(() => z.union([
 ]));
 export type ManagedMachineReadSnapshotV1 = z.infer<typeof ManagedMachineReadSnapshotV1Schema>;
 
+const BOOTSTRAP_REASON_PREFIX = 'bootstrap.';
+const BOOTSTRAP_POLICY_REASON_PREFIX = `${BOOTSTRAP_REASON_PREFIX}policy.` as const;
+
+export function readManagedBootstrapReasonV1(reason?: string): { step: 'bootstrap' | 'policy'; code: string } | undefined {
+  if (reason?.startsWith(BOOTSTRAP_POLICY_REASON_PREFIX)) {
+    return { step: 'policy', code: reason.slice(BOOTSTRAP_POLICY_REASON_PREFIX.length) };
+  }
+  if (reason?.startsWith(BOOTSTRAP_REASON_PREFIX)) {
+    return { step: 'bootstrap', code: reason.slice(BOOTSTRAP_REASON_PREFIX.length) };
+  }
+  return undefined;
+}
+
+export function formatManagedBootstrapReasonV1(code: string, step: 'bootstrap' | 'policy' = 'bootstrap'): string {
+  return `${step === 'policy' ? BOOTSTRAP_POLICY_REASON_PREFIX : BOOTSTRAP_REASON_PREFIX}${code}`;
+}
+
 export const VERCEL_RESOURCE_STOPPED_CODE = 'vercel_resource_stopped';
-export const VERCEL_BOOTSTRAP_STOPPED_REASON = `bootstrap.${VERCEL_RESOURCE_STOPPED_CODE}` as const;
+export const VERCEL_BOOTSTRAP_STOPPED_REASON = `${BOOTSTRAP_REASON_PREFIX}${VERCEL_RESOURCE_STOPPED_CODE}` as const;
 
 /** Recovery uses the retained setup failure until a later observation establishes running or absence. */
 export function readManagedBootstrapRetryRefusalV1(observation: ManagedMachineReadSnapshotV1['observation']) {
-  return observation && 'reason' in observation && observation.reason === VERCEL_BOOTSTRAP_STOPPED_REASON
-    && observation.availability !== 'absent' && observation.power !== 'running' ? VERCEL_RESOURCE_STOPPED_CODE : undefined;
+  const reason = readManagedBootstrapReasonV1(observation && 'reason' in observation ? observation.reason : undefined);
+  return reason?.step === 'bootstrap' && reason.code === VERCEL_RESOURCE_STOPPED_CODE
+    && observation?.availability !== 'absent' && observation?.power !== 'running' ? VERCEL_RESOURCE_STOPPED_CODE : undefined;
 }
 
 export function isManagedOpaquePresetMachineV1(machine: ManagedMachineReadSnapshotV1): machine is ManagedOpaquePresetMachineV1 {

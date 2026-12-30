@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { AutomationTriggerRevisionSchema } from '../automations/automationTriggerIdentity.js';
-import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from '../crypto/accountMlDsa65.js';
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from '../crypto/accountMlDsa65WireSizes.js';
 import { PrivateBrokerCredentialBindingV1Schema } from '../deployments/deploymentBrokerScopeV1.js';
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';

@@ -81,17 +81,17 @@ describe('mounted app-shell Next navigation', () => {
             const answered = { serverId, sessionId: 'answered' };
             await act(async () => { markSessionPendingAnswer(answered, 'write'); });
             await act(async () => { await vi.dynamicImportSettled(); });
-            expect(modals.some(modal => modal.visible)).toBe(false);
+            expect(modals.some(modal => 'visible' in modal && modal.visible === true)).toBe(false);
             // Deciding something else leads back to the list; the failure keeps its row until the person opens it.
             let moved!: ReturnType<typeof invokeNextPendingRequest>;
             await act(async () => { moved = invokeNextPendingRequest({ excluding: answered, afterAnswer: true }); });
             await act(async () => { await moved; });
             await act(async () => { await vi.dynamicImportSettled(); });
-            expect(modals.some(modal => modal.visible)).toBe(false);
+            expect(modals.some(modal => 'visible' in modal && modal.visible === true)).toBe(false);
             expect(actionOperationStore.getSnapshot().seenAtByOperationKey.has(JSON.stringify([serverId, 'failed-create']))).toBe(false);
             expect(navigation.routes.at(-1)).toBe('/inbox');
             await act(async () => { void invokeNextPendingRequest({ excluding: answered }); });
-            await waitForHomeGovernance(() => expect(modals.some(modal => modal.visible)).toBe(true));
+            await waitForHomeGovernance(() => expect(modals.some(modal => 'visible' in modal && modal.visible === true)).toBe(true));
             await act(async () => { await vi.dynamicImportSettled(); });
             expect(modals).toMatchObject([{ type: 'custom', props: { serverId, operationId: 'failed-create' } }]);
             expect(actionOperationStore.getSnapshot().seenAtByOperationKey.has(JSON.stringify([serverId, 'failed-create']))).toBe(true);
@@ -99,7 +99,7 @@ describe('mounted app-shell Next navigation', () => {
             await act(async () => { next = invokeNextPendingRequest(); });
             await act(async () => { expect(await next).toEqual({ status: 'none' }); });
             expect(navigation.routes.at(-1)).toBe('/inbox');
-            expect(modals.some(modal => modal.visible)).toBe(true);
+            expect(modals.some(modal => 'visible' in modal && modal.visible === true)).toBe(true);
         } finally {
             actionOperationStore.reset();
             actionOperationPresentationCoordinator.reset();
@@ -222,11 +222,27 @@ describe('mounted app-shell Next navigation', () => {
         });
         const address = { serverId, sessionId: session.id };
         // Both replies still appear pending in the list and the detail response during the walk.
-        await act(async () => { markSessionPendingAnswer(address, 'question', 'needs_you'); });
+        const questionCreatedAt = session.agentState!.requests!.question!.createdAt!;
+        await act(async () => { markSessionPendingAnswer(address, 'question', 'needs_you', { requestCreatedAt: questionCreatedAt }); });
         await waitForHomeGovernance(() => expect(navigation.routes).toHaveLength(3));
         expect(navigation.routes.at(-1)).toBe(`/session/needs-answer?serverId=${encodeURIComponent(serverId)}`);
         expect(landing).toMatchObject({ requestId: 'sibling' });
+        const replacementCreatedAt = questionCreatedAt + 1;
+        const replacementWire = { ...wireSession, agentState: JSON.stringify({ requests: {
+            ...session.agentState!.requests,
+            question: { ...session.agentState!.requests!.question, createdAt: replacementCreatedAt },
+        } }), agentStateVersion: 2 };
+        homes.answer(serverId, 'POST /v2/sessions/read-batch', { select: input => {
+            const { sessionIds } = SessionReadBatchRequestV1Schema.parse(input);
+            return { body: { results: [replacementWire, otherWireSession].filter(record => sessionIds.includes(record.id)).map(record => ({
+                sessionId: record.id, detail: { status: 200, body: { session: record } }, turns: { status: 404, body: { error: 'not_found' } },
+            })) } };
+        } });
         await act(async () => { markSessionPendingAnswer(address, 'sibling', 'needs_you'); });
+        await waitForHomeGovernance(() => expect(navigation.routes).toHaveLength(4));
+        expect(navigation.routes.at(-1)).toBe(`/session/needs-answer?serverId=${encodeURIComponent(serverId)}`);
+        expect(landing).toMatchObject({ requestId: 'question', occurrence: { requestCreatedAt: replacementCreatedAt } });
+        await act(async () => { markSessionPendingAnswer(address, 'question', 'needs_you', { requestCreatedAt: replacementCreatedAt }); });
         await waitForHomeGovernance(() => expect(navigation.routes.at(-1)).toBe(`/session/also-waiting?serverId=${encodeURIComponent(serverId)}`));
 
         homes.answer(serverId, 'POST /v2/sessions/read-batch', { status: 503, body: { error: 'unavailable' } });
@@ -235,7 +251,7 @@ describe('mounted app-shell Next navigation', () => {
             await expect(execution).resolves.toEqual({ ok: true,
                 result: { status: 'unavailable', reason: 'details_unavailable' } });
         });
-        expect(navigation.routes).toHaveLength(4);
+        expect(navigation.routes).toHaveLength(5);
         await expect(invokeNextPendingRequest({ expectedServerId: 'another-home' })).resolves.toEqual({ status: 'unavailable', reason: 'scope_changed' });
         const cancel = new AbortController();
         cancel.abort();
@@ -244,7 +260,7 @@ describe('mounted app-shell Next navigation', () => {
         // Removing the production host binding must make the public Action unavailable.
         await expect(executor.execute('session.pending.next', {}, context))
             .resolves.toEqual({ ok: true, result: { status: 'unavailable', reason: 'no_navigation_host' } });
-        expect(navigation.routes).toHaveLength(4);
+        expect(navigation.routes).toHaveLength(5);
         let otherHome = '';
         await act(async () => {
             otherHome = await homes.addHome({ name: 'Other Home', serverUrl: 'https://other-next-home.test', accountId: 'other-owner' });
@@ -329,6 +345,77 @@ describe('mounted app-shell Next navigation', () => {
         expect(notices).toEqual([null, expect.objectContaining({ severity: 'warning' })]);
         expect(navigation.routes).toEqual([]);
         retirePresentationNotice();
+    });
+
+    it('waits past the focused row for a later approval while Inbox is still loading', async () => {
+        const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+        const { InboxModelProvider, useInboxModel } = await import('@/hooks/inbox/useInboxModel');
+        const { setFocusedSessionId, clearFocusedSessionId } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+        const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
+        const { buildApprovalRequestArtifactHeaderV1 } = await import('@happier-dev/protocol/approvals/approvalArtifactHeaderV1');
+        const serverUrl = 'https://partial-next-home.test';
+        const serverId = await homes.addHome({ name: 'Partial Inbox Home', serverUrl, accountId: 'next-owner' });
+        await homes.selectHomes([serverId]);
+        connection = await restoreServerAccountForTest({ serverUrl, accountId: 'next-owner', request: homes.request });
+        const held = createDeferred<void>();
+        homes.answer(serverId, 'GET /v1/artifacts', { select: async (_body, request) => {
+            await held.promise;
+            const url = new URL(request.url);
+            const response = await homes.artifacts(serverId).handle(`${url.pathname}${url.search}`, { method: 'GET' });
+            if (!response) throw new Error('Expected the Home artifact inventory');
+            return { body: await response.json() };
+        } });
+        const now = Date.now();
+        const focused = createSessionFixture({ id: 'focused', serverId, active: true, activeAt: now, updatedAt: now,
+            pendingRequestObservedAt: now, pendingUserActionRequestCount: 1,
+            agentState: { requests: { question: { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: now - 1 } } },
+        });
+        focused.viewer = SessionViewerProjectionV1Schema.parse({
+            latestFailureSeq: null, readState: { state: 'not_started' }, relevance: { relevant: true, reasons: ['owned_by_me'] },
+            follow: { follows: false, notificationLevel: null }, notification: { level: 'important', source: 'owner' },
+            attention: { needsAttention: true, reasons: ['user_action_required'], primary: 'user_action_required', presentation: 'full' },
+        });
+        getStorage().setState({
+            isDataReady: true, profileScope: { serverId, accountId: 'next-owner' },
+            sessions: { [focused.id]: focused },
+            sessionListRowsByServerId: { [serverId]: { [focused.id]: buildSessionListRenderableFromSession(focused) } },
+            ordinarySessionListMembershipByServerId: { [serverId]: [focused.id] },
+            artifactsLoaded: false, artifactInboxLoaded: false, artifactInventoryKindsLoaded: [],
+        });
+        let model: ReturnType<typeof useInboxModel> | undefined;
+        function Probe() { model = useInboxModel(); return null; }
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}>
+            <InboxModelProvider hydratePendingRequests={false}><NextPendingNavigationHost /><Probe /></InboxModelProvider>
+        </KeyboardShortcutProvider>);
+        const approvalId = 'later-approval';
+        const approval = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: now, updatedAtMs: now,
+            createdBy: { surface: 'cli' }, actionId: 'account.name.set', actionArgs: { name: 'Captain' }, summary: 'Change name',
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
+                serverId, actionId: 'account.name.set', requestId: approvalId },
+        });
+        const opened: unknown[] = [];
+        let result: Awaited<ReturnType<typeof invokeNextPendingRequest>> | undefined;
+        setFocusedSessionId(focused.id, serverId);
+        try {
+            await waitForHomeGovernance(() => {
+                expect(model?.isLoading).toBe(true);
+                expect(model?.items.filter(item => item.view === 'needs_you').map(item => item.focus))
+                    .toEqual([expect.objectContaining({ kind: 'session', id: focused.id, serverId })]);
+            });
+            await act(async () => { void invokeNextPendingRequest({ openItem: item => opened.push(item) }).then(next => { result = next; }); });
+            await act(async () => getStorage().getState().applyArtifacts([{
+                id: approvalId, sourceServerId: serverId, title: approval.summary,
+                header: buildApprovalRequestArtifactHeaderV1(approval), body: JSON.stringify(approval),
+                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: now, updatedAt: now, isDecrypted: true,
+            }]));
+            await waitForHomeGovernance(() => expect(result).toEqual({ status: 'opened' }));
+            expect(opened).toEqual([expect.objectContaining({ kind: 'approval', id: approvalId, serverId })]);
+            expect(model?.isLoading).toBe(true);
+        } finally {
+            clearFocusedSessionId(focused.id, serverId);
+            await screen.unmount();
+            held.resolve();
+        }
     });
 
     it('says once, quietly, that nothing waits when the key finds no request (lab fnext ST), and stays silent for Actions', async () => {

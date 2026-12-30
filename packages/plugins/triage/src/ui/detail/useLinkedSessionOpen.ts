@@ -25,7 +25,7 @@ export function useLinkedSessionOpen() {
       execute: (actionId, input, options) => host.executeAction(actionId, input, options),
       sessionId, ...(serverId === undefined ? {} : { serverId }),
     });
-    if (!mounted.current) return;
+    if (!mounted.current) return result;
     setBusySessionId(null);
     setFailedSessionId(result.status === 'failed' ? sessionId : null);
     if (result.status === 'failed' && result.failure !== undefined) {

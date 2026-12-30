@@ -4,6 +4,7 @@ import { vi } from 'vitest';
 export function installImageAnnotationCanvasBoundary(options?: Readonly<{ width: number; height: number; pixels: Uint8ClampedArray; decodeFailed?: boolean; canvasUnavailable?: boolean }>) {
     let encodes = 0;
     const events: string[] = [];
+    const textDraws: string[] = [];
     const outputs: Uint8ClampedArray[] = [];
     const draws: Array<Readonly<{ kind: 'fill' | 'stroke'; d: string; opacity: number; blendMode: string }>> = [];
     type Pixels = Readonly<{ width: number; height: number; pixels: Uint8ClampedArray }>;
@@ -44,7 +45,7 @@ export function installImageAnnotationCanvasBoundary(options?: Readonly<{ width:
                 fill(shape: Readonly<{ d: string }>) { events.push('vectorFill'); draws.push({ kind: 'fill', d: shape.d, opacity: this.globalAlpha, blendMode: this.globalCompositeOperation }); },
                 stroke(shape: Readonly<{ d: string }>) { events.push('vectorStroke'); draws.push({ kind: 'stroke', d: shape.d, opacity: this.globalAlpha, blendMode: this.globalCompositeOperation }); },
                 fillRect() { events.push('opaqueFill'); },
-                fillText() { events.push('text'); }, measureText: () => ({ width: 10 }),
+                fillText(text: string) { events.push('text'); textDraws.push(text); }, measureText: () => ({ width: 10 }),
             };
         }
         async convertToBlob() {
@@ -53,5 +54,5 @@ export function installImageAnnotationCanvasBoundary(options?: Readonly<{ width:
             return new Blob([new Uint8Array([9, 8, 7])], { type: 'image/png' });
         }
     });
-    return { encodeCount: () => encodes, events, outputs, draws };
+    return { encodeCount: () => encodes, events, outputs, draws, textDraws };
 }

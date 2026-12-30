@@ -11,7 +11,7 @@ import { CodeProblemsList } from './CodeProblemsList';
 
 afterEach(() => { standardCleanup(); });
 
-async function footPadding(covered: number, asked: boolean) {
+async function bottomRoom(covered: number, state: 'ask' | 'asked' | 'list') {
   const screen = await renderScreen(
     <SessionCockpitBottomChromeHeightContext.Provider value={covered}>
       <CodeProblemsList
@@ -21,18 +21,17 @@ async function footPadding(covered: number, asked: boolean) {
         progress={null}
         onOpen={() => {}}
         onCheck={() => {}}
-        ask={{ label: 'Ask', busy: false, onPress: () => {} }}
-        asked={asked}
+        ask={state === 'list' ? null : { label: 'Ask', busy: false, onPress: () => {} }}
+        asked={state === 'asked'}
       />
     </SessionCockpitBottomChromeHeightContext.Provider>,
   );
-  const foot = screen.findByTestId(asked ? 'code-problems-asked' : 'code-problems-foot');
-  const style = StyleSheet.flatten(foot!.props.style);
-  return (style.paddingBottom ?? style.paddingVertical) as number;
+  const pane = StyleSheet.flatten(screen.findByTestId('code-problems')!.props.style);
+  const foot = screen.findByTestId(state === 'asked' ? 'code-problems-asked' : 'code-problems-foot');
+  const style = StyleSheet.flatten(foot?.props.style);
+  return (pane.paddingBottom ?? 0) + (style?.paddingBottom ?? style?.paddingVertical ?? 0);
 }
 
-it('keeps the Ask at its foot, and its answer, above what floats over the pane', async () => {
-  for (const asked of [false, true]) {
-    expect(await footPadding(56, asked) - await footPadding(0, asked)).toBe(56);
-  }
+it.each(['ask', 'asked', 'list'] as const)('clears the pane foot once in the %s state', async (state) => {
+  expect(await bottomRoom(56, state) - await bottomRoom(0, state)).toBe(56);
 });

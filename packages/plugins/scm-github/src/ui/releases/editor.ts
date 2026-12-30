@@ -158,6 +158,8 @@ export function createReleaseEditorV1(options: Readonly<{
         }
         const release = reconcileReleaseV1(state.saved, incoming);
         if (release === state.saved) return;
+        // Only its files moved on; typed fields and a real conflict stay.
+        if (state.saved && sameReleaseReviewFieldsV1(state.saved, release)) { publish({ saved: release, review: null }); return; }
         if (state.dirty) { publish({ conflict: release, review: null }); return; }
         const fields = fieldsMatch(state.fields, release) ? state.fields
             : { ...state.fields, ...fromRelease(release), previousTagName: state.fields.previousTagName, configurationFilePath: state.fields.configurationFilePath };

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { API_TOKEN_FULL_GRANT_V1, isApiTokenGrantActionAllowedV1, readApiTokenDeployChoiceV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import {
     apiTokenGrantOffersAutomations,
@@ -10,6 +10,7 @@ import {
     resolveApiTokenGrantDraftIssues,
     setApiTokenGrantAllActions,
     setApiTokenGrantAnyAutomation,
+    setApiTokenGrantProfile,
     setApiTokenGrantDeployApproval,
     setApiTokenGrantSelection,
     readApiTokenGrantSelection,
@@ -75,6 +76,30 @@ describe('the Automatic or Ask of a key that can deploy', () => {
         targets: { sessions: [], machines: [], environments: ['staging'] }, deployApproval: 'automatic' };
     const pick = (grant: ApiTokenGrantV1, ids: string[], modes = readApiTokenGrantSelection(grant).modes) =>
         setApiTokenGrantSelection(grant, { families: [], ids, modes });
+
+    it.each([
+        ['allowed', {}, 'automatic'],
+        ['Ask first', { approvalRequiredSurfaces: ['api'] }, 'ask'],
+        ['Off', { enabled: false }, null],
+    ] satisfies [string, NonNullable<ApiTokenGrantV1['actionPolicy']>[string], ReturnType<typeof readApiTokenDeployChoiceV1>][])('keeps the deployment choice consistent with a profile that sets deploy to %s', (_mode, deploy, choice) => {
+        const changed = setApiTokenGrantProfile(automatic, {
+            id: 'profile-1', access: 'owner',
+            revision: { headerVersion: 1, bodyVersion: 1 },
+            profile: { id: 'profile-1', name: 'Deployments', unlistedDefault: 'off',
+                actions: { 'deployments.deploy': deploy, 'session.list': {} } },
+        });
+        expect(readApiTokenDeployChoiceV1(changed)).toBe(choice);
+        expect(isApiTokenGrantActionAllowedV1(changed, 'deployments.deploy')).toBe(choice !== null);
+        expect(isApiTokenGrantDraftSendable(changed)).toBe(true);
+    });
+
+    it('recognizes a saved Automatic grant after Ask and back to Automatic', () => {
+        const saved = { deployApproval: 'automatic' as const, ...API_TOKEN_FULL_GRANT_V1,
+            actions: automatic.actions, targets: automatic.targets };
+        const ask = setApiTokenGrantDeployApproval(saved, 'ask');
+        expect(areApiTokenGrantsEqual(saved, ask)).toBe(false);
+        expect(areApiTokenGrantsEqual(saved, setApiTokenGrantDeployApproval(ask, 'automatic'))).toBe(true);
+    });
 
     it('stays when the key gets more Actions, and ends with the deploy itself', () => {
         const ask = setApiTokenGrantDeployApproval(automatic, 'ask');

@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { MCP_SERVER_CATALOG_ACCOUNT_KEY_V1, MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { SESSION_TOOLS_CALL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol';
 import { WorkflowAcceptedAuthorizationV1Schema, WorkflowAcceptedOriginV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { configuration } from '@/configuration';
@@ -13,7 +15,7 @@ import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecyc
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
-import { createWorkflowActionContextResolver } from './workflowActionContext';
+import { buildWorkflowActionContext, createWorkflowActionContextResolver } from './workflowActionContext';
 import { createWorkflowCodeModeConnection } from './createWorkflowCodeModeConnection';
 import { createWorkflowRunMachineTransport } from './workflowMachineTransport';
 import { openWorkflowCodeModeMcpBroker } from './daemonRuntime';
@@ -46,6 +48,9 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
 it.each([
   { run: 'the Machine owner', accountId: 'owner', role: 'manage', signed: false },
   { run: 'the Machine owner with a signed authorization', accountId: 'owner', role: 'manage', signed: true },
+  { run: 'the owner’s saved Automation', accountId: 'owner', role: 'manage', signed: false, savedAutomation: true },
+  { run: 'caller-authored Code without the tool grant', accountId: 'owner', role: 'manage', signed: true, codeToolGrant: 'denied' },
+  { run: 'caller-authored Code with the tool grant', accountId: 'owner', role: 'manage', signed: true, codeToolGrant: 'allowed' },
   { run: 'the Machine owner through the cached Machine runtime', accountId: 'owner', role: 'manage', signed: false, cachedMachineRuntime: true },
   { run: 'the signed Machine owner through the cached Machine runtime', accountId: 'owner', role: 'manage', signed: true, cachedMachineRuntime: true },
   // A Use guest's own work is not placed on the daemon unless isolation is off (unread here), so it refuses at custody.
@@ -64,9 +69,10 @@ it.each([
     signer: 'guest', originSessionId: 'guest-agent-session', refusal: 'requester_account_context_unavailable',
     cachedMachineRuntime: true, throughCodeMode: true },
 ] as Array<{ run: string; accountId: string; role: 'manage' | 'use'; signed: boolean; signer?: string; refusal?: string;
-  cachedMachineRuntime?: boolean; throughCodeMode?: boolean; originSessionId?: string }>)(
+  savedAutomation?: boolean;
+  cachedMachineRuntime?: boolean; throughCodeMode?: boolean; originSessionId?: string; codeToolGrant?: 'allowed' | 'denied' }>)(
   'opens a claimed Workflow’s MCP servers only for the Machine’s own Account ($run)', async ({
-    accountId, role, signed, signer, refusal, cachedMachineRuntime, throughCodeMode, originSessionId,
+    accountId, role, signed, signer, refusal, cachedMachineRuntime, throughCodeMode, originSessionId, codeToolGrant, savedAutomation,
   }) => {
   vi.stubEnv(MACHINE_ONLY, MACHINE_VALUE);
   await withConfiguredDaemonTestHome({ prefix: 'workflow-mcp-claimed-run-' }, async ({ homeDir }) => {
@@ -120,24 +126,42 @@ it.each([
     const outcome = await runWithServerHttpBaseUrl(endpoint, async () => {
       const operationContext = await transport.resolveSavedSecretOperationContext();
       if (!operationContext) throw new Error('The claim did not prepare its requester');
+      const pat = { accountId, principalId: accountId, credentialId: 'workflow-pat' };
       const externalActionExecutionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-start', binding: {
         accountId: signer ?? accountId, custodianAccountId: 'owner', serverIdentityId: homeId, machineId, installationId,
-        authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain', actionId: 'workflow.run.start',
+        ...(codeToolGrant ? { ...pat, grant: { ...API_TOKEN_FULL_GRANT_V1,
+          actions: { families: [], ids: [WORKFLOW_RUN_START_ACTION_ID_V1, ...(codeToolGrant === 'allowed' ? [SESSION_TOOLS_CALL_ACTION_ID_V1] : [])] } } }
+          : { authentication: { kind: 'account', tokenEpoch: 1 } }), accountEncryptionMode: 'plain', actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
         requestId: 'signed-start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId }, admittedMachineRole: role } });
       // A stored Run keeps only the signed root: no Account material and no live readers.
-      const principal = originSessionId ? { kind: 'session', sessionId: originSessionId } : { kind: 'host' };
+      const principal = codeToolGrant ? { kind: 'api', ...pat }
+        : originSessionId ? { kind: 'session', sessionId: originSessionId } : { kind: 'host' };
       const origin = originSessionId ? WorkflowAcceptedOriginV1Schema.parse({ kind: 'direct', originSessionId,
-        authenticatedStarterV1: { requestRef: 'signed-start', requester: { accountId: signer ?? accountId, serverId: homeId } } }) : undefined;
+        authenticatedStarterV1: { requestRef: 'signed-start', requester: { accountId: signer ?? accountId, serverId: homeId } } })
+        : savedAutomation ? WorkflowAcceptedOriginV1Schema.parse({ kind: 'direct', invokedByOwner: true }) : undefined;
       const authorization = WorkflowAcceptedAuthorizationV1Schema.parse(JSON.parse(JSON.stringify({ principal,
         admittedPermissionCeiling: 'default', ...(signed ? { externalActionExecutionAuthorization } : {}) })));
       const resolveContext = createWorkflowActionContextResolver(async () => ({ agentStartPolicySnapshot: {
         policy: {}, workDepthLimit: 1, allowLists: {} } }) as never, attribution, transport.resolveActionRequesterContext);
-      const context = await resolveContext({ runId, authorization, origin, originSessionId,
-        workDepth: 0, workspace: { machineId, directory: homeDir }, signal: controller.signal });
+      const step = { runId, authorization, origin, originSessionId,
+        ...(savedAutomation ? { source: { kind: 'automation' as const, automationId: 'owner-saved' },
+          automationCause: { kind: 'manual' as const, invokedAt: 1 } } : {}),
+        workDepth: 0, workspace: { machineId, directory: homeDir }, signal: controller.signal };
+      // Exercise Code admission with Machine-owned placement and an accepted, caller-authored root.
+      const context = codeToolGrant ? await transport.resolveActionRequesterContext().then(placement => ({
+        ...buildWorkflowActionContext(step),
+        machineAdmission: placement?.machineAdmission,
+        verifyMachineAdmissionCurrent: placement?.verifyMachineAdmissionCurrent,
+      })) : await resolveContext(step);
       const open = ({ context, signal }: { context: ActionExecutorContext; signal: AbortSignal }) => openWorkflowCodeModeMcpBroker({
         directory: homeDir, signal, context, installedAccountId: accountId, installedCredentials: credentials,
         installedSavedSecretOperationContext: operationContext, machineOwnRuntime: cachedMachineRuntime,
         homeServerIdentityId: homeId, machineId, serverId, isAcceptedAuthorizationCurrent: async () => true });
+      if (codeToolGrant || savedAutomation) {
+        const connection = createWorkflowCodeModeConnection({ executor: createActionExecutor({}), context, openMcpBroker: open });
+        cleanups.push(connection.close);
+        return await connection.execute('call', { source: 'child', tool: 'echo', args: {} }, controller.signal);
+      }
       if (throughCodeMode) {
         const connection = createWorkflowCodeModeConnection({ executor: createActionExecutor({}), context, openMcpBroker: open });
         cleanups.push(connection.close);
@@ -168,7 +192,10 @@ it.each([
       const afterPolicyChange = await handle.bridge.call(request, controller.signal);
       return { firstCall, unchangedCall, unchangedCallReads, afterPolicyChange, changedCallReads: catalogReads - readsBeforeOff };
     }).catch((error: unknown) => ({ refused: error }));
-    if (!refusal) {
+    if (codeToolGrant === 'denied') {
+      expect.soft(outcome, JSON.stringify(outcome)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied', details: { reason: 'action_not_granted' } });
+      await expect(readFile(receipt + '.calls', 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    } else if (!refusal) {
       if (signed && cachedMachineRuntime) {
         expect(outcome).toMatchObject({
           firstCall: { ok: true },
@@ -179,7 +206,8 @@ it.each([
         });
         expect(await readFile(receipt + '.calls', 'utf8')).toBe('echo\necho\n');
       } else {
-        expect(outcome).toMatchObject({ ok: true });
+        expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true });
+        if (codeToolGrant || savedAutomation) expect(await readFile(receipt + '.calls', 'utf8')).toBe('echo\n');
       }
       expect(JSON.parse(await readFile(receipt, 'utf8'))).toMatchObject({ COPIED: MACHINE_VALUE, [MACHINE_ONLY]: MACHINE_VALUE });
     } else {
@@ -190,8 +218,8 @@ it.each([
           : { ok: false, errorCode: refusal, error: 'requester_account_context_retired' };
         expect(outcome).toMatchObject({
           targeted: [expected, expected, expected],
-          builtInSearch: { ok: true, result: { actionSpecs: expect.any(Array), mcpTools: [] } },
-          aggregateSearch: { ok: true, result: { actionSpecs: expect.any(Array), mcpTools: [],
+          builtInSearch: { ok: true, result: { tools: expect.arrayContaining([expect.objectContaining({ source: 'happier' })]) } },
+          aggregateSearch: { ok: true, result: { tools: expect.arrayContaining([expect.objectContaining({ source: 'happier' })]),
             warnings: [{ source: 'mcp', error: expected.errorCode }] } },
         });
         expect(outcome).not.toHaveProperty('builtInSearch.result.warnings');

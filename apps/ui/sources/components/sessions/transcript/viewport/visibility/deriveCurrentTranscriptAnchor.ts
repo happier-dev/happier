@@ -19,6 +19,7 @@ export type TranscriptNavigationAnchorCandidate = Readonly<{
 export type TranscriptVisibleSourceRange = Readonly<{
     firstSourceIndex: number;
     lastSourceIndex: number;
+    newestFirst?: boolean;
 }>;
 
 export type DeriveCurrentTranscriptAnchorInput = Readonly<{
@@ -48,7 +49,13 @@ function isValidRange(range: TranscriptVisibleSourceRange | null | undefined): r
     );
 }
 
+/** An ordering key for visibility comparisons across both source index directions. */
+export function toTranscriptVisibilityPosition(sourceIndex: number, newestFirst: boolean): number {
+    return newestFirst ? -sourceIndex : sourceIndex;
+}
+
 type NormalizedAnchorsIndex = Readonly<{
+    newestFirst: boolean;
     sorted: readonly TranscriptNavigationAnchorCandidate[];
     userTurns: readonly TranscriptNavigationAnchorCandidate[];
     idSet: ReadonlySet<string>;
@@ -61,13 +68,14 @@ const normalizedAnchorsCache = new WeakMap<
 
 function getNormalizedAnchorsIndex(
     anchors: readonly TranscriptNavigationAnchorCandidate[],
+    newestFirst: boolean,
 ): NormalizedAnchorsIndex {
     const cached = normalizedAnchorsCache.get(anchors);
-    if (cached) return cached;
+    if (cached?.newestFirst === newestFirst) return cached;
 
     const valid: TranscriptNavigationAnchorCandidate[] = [];
     let alreadySorted = true;
-    let prevSourceIndex = -1;
+    let prevPosition = 0;
     let prevId = '';
     for (let i = 0; i < anchors.length; i += 1) {
         const anchor = anchors[i]!;
@@ -78,22 +86,25 @@ function getNormalizedAnchorsIndex(
         ) {
             continue;
         }
+        const position = toTranscriptVisibilityPosition(anchor.sourceIndex, newestFirst);
         if (alreadySorted && valid.length > 0) {
             if (
-                anchor.sourceIndex < prevSourceIndex
-                || (anchor.sourceIndex === prevSourceIndex && prevId.localeCompare(anchor.id) > 0)
+                position < prevPosition
+                || (position === prevPosition && prevId.localeCompare(anchor.id) > 0)
             ) {
                 alreadySorted = false;
             }
         }
-        prevSourceIndex = anchor.sourceIndex;
+        prevPosition = position;
         prevId = anchor.id;
         valid.push(anchor);
     }
 
     if (!alreadySorted) {
         valid.sort((left, right) => {
-            if (left.sourceIndex !== right.sourceIndex) return left.sourceIndex - right.sourceIndex;
+            const leftPosition = toTranscriptVisibilityPosition(left.sourceIndex, newestFirst);
+            const rightPosition = toTranscriptVisibilityPosition(right.sourceIndex, newestFirst);
+            if (leftPosition !== rightPosition) return leftPosition - rightPosition;
             return left.id.localeCompare(right.id);
         });
     }
@@ -106,16 +117,16 @@ function getNormalizedAnchorsIndex(
         if (anchor.kind === 'user-turn') userTurns.push(anchor);
     }
 
-    const index: NormalizedAnchorsIndex = { sorted: valid, userTurns, idSet };
+    const index: NormalizedAnchorsIndex = { newestFirst, sorted: valid, userTurns, idSet };
     normalizedAnchorsCache.set(anchors, index);
     return index;
 }
 
 /**
- * Scrollspy containment in renderer index space: the current anchor is the
+ * Scrollspy containment in chronological order: the current anchor is the
  * GREATEST anchor whose row starts at or above the leading visible row.
  *
- * Partial-visibility tie-break. An anchor sitting exactly at `firstSourceIndex`
+ * Partial-visibility tie-break. An anchor sitting exactly at the first visible position
  * is the leading row: it counts as landed whether its top has already scrolled a
  * little above the viewport edge or a freshly aligned jump placed it just below
  * it. An anchor BELOW the leading row is only peeking in from the bottom and
@@ -125,14 +136,15 @@ function getNormalizedAnchorsIndex(
  */
 function resolveContainingAnchorIdBinary(
     sortedAnchors: readonly TranscriptNavigationAnchorCandidate[],
-    firstSourceIndex: number,
+    firstPosition: number,
+    newestFirst: boolean,
 ): string | null {
     let low = 0;
     let high = sortedAnchors.length - 1;
     let best = -1;
     while (low <= high) {
         const mid = (low + high) >>> 1;
-        if (sortedAnchors[mid]!.sourceIndex <= firstSourceIndex) {
+        if (toTranscriptVisibilityPosition(sortedAnchors[mid]!.sourceIndex, newestFirst) <= firstPosition) {
             best = mid;
             low = mid + 1;
         } else {
@@ -144,13 +156,14 @@ function resolveContainingAnchorIdBinary(
 
 function findFirstAnchorAtOrAfter(
     sortedAnchors: readonly TranscriptNavigationAnchorCandidate[],
-    minSourceIndex: number,
+    minPosition: number,
+    newestFirst: boolean,
 ): number {
     let low = 0;
     let high = sortedAnchors.length;
     while (low < high) {
         const mid = (low + high) >>> 1;
-        if (sortedAnchors[mid]!.sourceIndex < minSourceIndex) {
+        if (toTranscriptVisibilityPosition(sortedAnchors[mid]!.sourceIndex, newestFirst) < minPosition) {
             low = mid + 1;
         } else {
             high = mid;
@@ -167,16 +180,21 @@ export function deriveCurrentTranscriptAnchor(
         return EMPTY_TRANSCRIPT_NAVIGATION_VISIBILITY_SNAPSHOT;
     }
 
-    const index = getNormalizedAnchorsIndex(input.anchors);
+    const newestFirst = range.newestFirst === true;
+    const start = toTranscriptVisibilityPosition(range.firstSourceIndex, newestFirst);
+    const end = toTranscriptVisibilityPosition(range.lastSourceIndex, newestFirst);
+    const firstPosition = Math.min(start, end);
+    const lastPosition = Math.max(start, end);
+    const index = getNormalizedAnchorsIndex(input.anchors, newestFirst);
     const { sorted, userTurns, idSet } = index;
     if (sorted.length === 0) {
         return EMPTY_TRANSCRIPT_NAVIGATION_VISIBILITY_SNAPSHOT;
     }
 
     const visibleAnchorIds: string[] = [];
-    for (let i = findFirstAnchorAtOrAfter(sorted, range.firstSourceIndex); i < sorted.length; i += 1) {
+    for (let i = findFirstAnchorAtOrAfter(sorted, firstPosition, newestFirst); i < sorted.length; i += 1) {
         const anchor = sorted[i]!;
-        if (anchor.sourceIndex > range.lastSourceIndex) break;
+        if (toTranscriptVisibilityPosition(anchor.sourceIndex, newestFirst) > lastPosition) break;
         visibleAnchorIds.push(anchor.id);
     }
 
@@ -189,9 +207,9 @@ export function deriveCurrentTranscriptAnchor(
             ? landedAnchorId
             : null)
         ?? (input.preferUserTurnAnchor === true
-            ? resolveContainingAnchorIdBinary(userTurns, range.firstSourceIndex)
+            ? resolveContainingAnchorIdBinary(userTurns, firstPosition, newestFirst)
             : null)
-        ?? resolveContainingAnchorIdBinary(sorted, range.firstSourceIndex)
+        ?? resolveContainingAnchorIdBinary(sorted, firstPosition, newestFirst)
         ?? visibleAnchorIds[0]
         ?? null
     );

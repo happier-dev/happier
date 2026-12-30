@@ -10,6 +10,7 @@ import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@
 import { isPrivateLabelOfTeamV1, projectPrivateLabelForRecipientV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 
+import { bindStoredCredentialRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
 import { openResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createCliPrivateLabelActionOpener, openCliMachinePoolPrivateViews, openCliMachinePoolPrivateView, openCliPrivateLabel, prepareCliPrivateLabel } from './privateLabels';
@@ -52,8 +53,7 @@ describe('CLI private label Account boundary', () => {
     const read = projectPrivateLabelForRecipientV1({ stored: label, recipientAccountId: accountId });
     expect(openCliPrivateLabel({ label: read, binding, accountKey,
       readPolicy: { kind: 'account-owned', contentEncryptionMode: 'e2ee' } })).toBe('Production deploy');
-    const actionOpen = createCliPrivateLabelActionOpener({ type: 'dataKey', machineKey: accountKey,
-      publicKey });
+    const actionOpen = createCliPrivateLabelActionOpener({ encryption: { type: 'dataKey', machineKey: accountKey, publicKey } });
     await expect(actionOpen({ binding, label: read, readPolicy: { kind: 'team-resource' } }, { surface: 'cli' }))
       .resolves.toBe('Production deploy');
     // Retiring the opener's independent key copy must not corrupt retained Account credentials.
@@ -106,10 +106,28 @@ describe('CLI private label Account boundary', () => {
     const label = projectPrivateLabelForRecipientV1({ stored, recipientAccountId: accountId });
     expect(readEncryptedDataKeyEnvelopeV1Tag(decodeBase64(label.recipientEnvelope?.encryptedDataKey ?? '')))
       .toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
-    const actionOpen = createCliPrivateLabelActionOpener({ type: 'rotatedContent',
-      contentRoot: deriveAccountContentRootV2(recoverySecret), recoveryLocator: new Uint8Array(32).fill(20) });
+    const actionOpen = createCliPrivateLabelActionOpener({ encryption: { type: 'rotatedContent',
+      contentRoot: deriveAccountContentRootV2(recoverySecret), recoveryLocator: new Uint8Array(32).fill(20) } });
     await expect(actionOpen({ binding, label, readPolicy: { kind: 'team-resource' } }, { surface: 'cli' }))
       .resolves.toBe(input.value);
+    const replacement = {
+      token: 'replacement-credential',
+      encryption: {
+        type: 'rotatedContent' as const,
+        contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(23)),
+        recoveryLocator: new Uint8Array(32).fill(20),
+      },
+    };
+    bindStoredCredentialRecoveryHistory(replacement, async () => input.endpoint, async () => ({
+      legacyContentKey: accountKey.slice(),
+      predecessorContentRoots: [deriveAccountContentRootV2(recoverySecret)],
+    }));
+    const openAfterReplacement = createCliPrivateLabelActionOpener(replacement);
+    await expect(openAfterReplacement({ binding, label, readPolicy: { kind: 'team-resource' } }, { surface: 'cli' }))
+      .resolves.toBe(input.value);
+    await expect(createCliPrivateLabelActionOpener({ ...replacement })(
+      { binding, label, readPolicy: { kind: 'team-resource' } }, { surface: 'cli' },
+    )).resolves.toBeNull();
     await expect(prepareCliPrivateLabel({ ...input, homeId: 'srv_00000000000000000000000000000000' }))
       .rejects.toMatchObject({ code: 'recipient_key_unavailable', reason: 'encryption_inconsistent' });
 

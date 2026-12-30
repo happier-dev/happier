@@ -87,4 +87,18 @@ describe('assertManifestPathsSafe', () => {
       files: [{ path: 'models' }, { path: 'MODELS/encoder.onnx' }],
     })).toThrow('model_pack_path_file_directory_conflict');
   });
+
+  it('finds a file that is also a folder when another name sorts between them', () => {
+    for (const paths of [['a', 'a-b', 'a/b'], ['a/b', 'a.txt', 'a']]) {
+      expect(() => assertManifestPathsSafe({ files: paths.map(path => ({ path })) }))
+        .toThrow('model_pack_path_file_directory_conflict');
+    }
+  });
+
+  it('rejects a folder named like a file the installer writes', () => {
+    for (const path of ['pack.json/model.onnx', '.Resume-Plan.json/part']) {
+      expect(() => assertManifestPathsSafe({ files: [{ path }] })).toThrow('model_pack_reserved_path');
+    }
+    expect(() => assertManifestPathsSafe({ files: [{ path: 'models/pack.json' }] })).not.toThrow();
+  });
 });

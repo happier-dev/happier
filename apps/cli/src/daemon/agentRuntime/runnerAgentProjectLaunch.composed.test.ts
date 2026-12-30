@@ -18,6 +18,7 @@ import type { ProjectSetupAnswers } from '@/workspaces/projectSetup/projectAgent
 import { createProjectWorkerAdmission } from '@/workspaces/execution/projectWorkerAdmission';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { prepareProjectAgentLaunch } from '@/workspaces/projectSetup/projectAgentLaunch';
+import { rememberAdmittedProjectSetupConsentV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectSetupConsent';
 import { createProjectSetupTrustClient } from '@/workspaces/projectSetup/projectSetupTrust';
 import { createProjectSetupSuccessStore } from '@/workspaces/projectSetup/projectSetupSuccess';
 import { projectRuntimeAccountRowsInput } from '@/workspaces/projectAccountRows';
@@ -33,7 +34,7 @@ import { authorizeRunnerAgentTurnAdmission } from './runnerAgentTurnAdmission';
 import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import { writeGitTurnIdentity } from '@/scm/gitTurnIdentity';
 import { decodeBase64, getRandomBytes } from '@/api/encryption';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { deriveSessionGitIdentityKeyV1, sealSessionGitIdentityV1 } from '@happier-dev/protocol/scm/sessionGitIdentityV1';
 import { readStoredCredentialsForServerId, writeStoredCredentialsForServerId } from '@/persistence';
 import { type AgentExecutionRunRuntimeContextV1,
@@ -115,8 +116,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean; trusted?: boolean; boundRequester?: boolean; hostToolchain?: boolean;
+async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean; autostartInitiallyDisabled?: boolean; trusted?: boolean; boundRequester?: boolean; hostToolchain?: boolean;
   projectSecret?: 'saved' | 'missing' | 'stale' | 'overlay' | 'profile'; publishUnrelatedPreference?: boolean;
+  profileCatalogState?: 'deleted' | 'unavailable';
   machineAccess?: NonNullable<Parameters<typeof createProjectSessionRuntimeFixture>[0]>['machineAccess'];
   accountSettings?: NonNullable<Parameters<typeof createProjectSessionRuntimeFixture>[0]>['accountSettings'] }> = {}) {
   const refs = { project: formatSharedSavedSecretRefV1('native-project-secret'), invocation: formatSharedSavedSecretRefV1('native-invocation-secret') };
@@ -139,7 +141,7 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
   await mkdir(join(cwd, '.happier'), { recursive: true });
   const manifest = { version: 1, toolchain: options.hostToolchain ? { kind: 'host' }
     : { kind: 'toolchain', tool: 'mise', configPath: 'mise.toml' },
-    ...(options.autostart ? { services: { web: { source: { kind: 'command', command: 'printf web' }, runtime: { autostart: true } } } } : {}),
+    ...(options.autostart ? { services: { web: { source: { kind: 'command', command: 'printf web' }, runtime: { autostart: !options.autostartInitiallyDisabled } } } } : {}),
     ...(options.projectSecret ? { environmentVariables: [{ name: 'TOKEN', kind: 'secret', required: true }] } : {}),
     ...(options.setup ? { workspace: { setup: [{ kind: 'command', command: 'printf setup' }] } } : {}) };
   await writeFile(join(cwd, '.happier/project.json'), JSON.stringify(manifest));
@@ -163,9 +165,14 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
         if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(args[0]), []) };
         if (path === '/v1/account/entity-rows/profiles/reference-guard') return { status: 200, data: { status: 'ready', revision: 1 } };
         if (path === '/v1/account/entity-rows/profiles/transfer') return { status: 200, data: { status: 'absent' } };
-        if (path === '/v1/account/entity-rows/profiles') return { status: 200, data: { status: 'listed',
-          rows: [{ id: profile.id, revision: 1, content: sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record: profile }) }],
-          nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } } };
+        if (path === '/v1/account/entity-rows/profiles') {
+          if (options.profileCatalogState === 'unavailable') throw new Error('Home profile rows unavailable');
+          const deleted = options.profileCatalogState === 'deleted';
+          return { status: 200, data: { status: 'listed',
+            rows: [{ id: profile.id, revision: deleted ? 2 : 1, content: deleted ? null
+              : sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record: profile }) }],
+            nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } } };
+        }
         if (path === '/v1/account/authoring-memory/lastUsedProfile') return { status: 200, data: { status: 'absent' } };
       }
       return path === '/v1/account/saved-secrets/resources/materials'
@@ -207,7 +214,7 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
       return { status: 200, data: ProjectAccountRowReadResponseV1Schema.parse(present
         ? { status: 'present', row: { key, revision: 1, content: { t: 'plain', v: { key,
           value: { environmentBindings: { v: 1, bindings: {
-            TOKEN: { ref: refs.project, revision: options.projectSecret === 'saved' ? 1 : 2 },
+            TOKEN: { ref: refs.project, revision: options.projectSecret === 'saved' || options.profileCatalogState === 'deleted' ? 1 : 2 },
             REMOVED: { ref: formatSharedSavedSecretRefV1('removed-secret'), revision: 1 },
           } } } } } } } : { status: 'absent' }) };
     }
@@ -271,7 +278,8 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
   if (!runtime) throw new Error('Missing installed Session Project runtime');
   const reviewed = await prepareProjectAgentLaunch({ cwd, machineId: 'machine', serverId: 'session-home', serverHttpBaseUrl: 'https://session-home.test',
     ...(options.projectSecret ? { environmentBindings: { v: 1, bindings: { TOKEN: {
-      ref: options.projectSecret === 'overlay' || options.projectSecret === 'profile' ? refs.invocation : refs.project, revision: 1 } } },
+      ref: options.projectSecret === 'overlay' || options.projectSecret === 'profile' && options.profileCatalogState !== 'deleted'
+        ? refs.invocation : refs.project, revision: 1 } } },
       secretEnvironment: { accountSettings: {}, settingsSecretsReadKeys: [], savedSecretMaterializer: createSavedSecretMaterializerV1({
         accountSettings: {}, settingsSecretsReadKeys: [], resources, resourceCatalogState: 'ready' }) } } : {}),
     account: projectRuntimeAccountRowsInput(runtime), nativeIo: runtime.nativeIo, successHomeDir: runtime.successHomeDir,
@@ -308,10 +316,13 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
     requester: { bootstrap: f.bootstrap, isCurrent: requesterIsCurrent }, isCurrent: () => runnerCurrent,
     resolveRuntime: context => factory({ operationRuntime, terminalSessions }, context) });
   onTestFinished(() => invocation.disposeProjectAgentLaunch());
+  let projectPreparation: Awaited<ReturnType<typeof invocation.prepareAgentNativeLaunch>>;
+  const observePreparation = (prepare: typeof invocation.prepareAgentNativeLaunch): typeof invocation.prepareAgentNativeLaunch =>
+    async (...args) => projectPreparation = await prepare(...args);
   const executable = { kind: 'systemTool' as const, id: 'fixture.agent' };
   const service = createStablePluginExecService({ signal, isOccurrenceCurrent: () => true,
     resolveExecutable: async () => ({ command: '/installed/agent', args: ['installed-agent'] }), resolvePath: async () => cwd,
-    prepareAgentNativeLaunch: invocation.prepareAgentNativeLaunch });
+    prepareAgentNativeLaunch: observePreparation(invocation.prepareAgentNativeLaunch) });
   const launch = (childCwd = cwd, agentIsolation: HostAgentIsolationLaunchContext | null = null) =>
     authorizePluginExecLaunchForHost(service, { executable, cwd: childCwd, args: ['--resume'], env: { ORIGINAL: 'host' } },
       { agentIsolation, nativeLaunch: issueAgentNativeLaunchQualifierForHost(service, () => agentIsolation
@@ -373,6 +384,7 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
       { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
   };
   return { launch, launchReopened, launchWithOperation, spawned, autostarts, cwd, admission, scope, invocation,
+    projectPreparation: () => projectPreparation,
     mayReadTerminal: (terminalId: string, accountId: string) => {
       const custody = terminalSessions.getCustody(terminalId);
       return custody !== null && matchesTerminalRequesterCustody(custody, { serverId: 'session-home', accountId, machineId: 'machine',
@@ -474,6 +486,29 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
       return await authorizePluginExecLaunchForHost(exec, { executable, cwd },
         { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
     },
+    async launchGuestDetachedRun(mode: 'plain' | 'e2ee') {
+      const authorization = await projectExternalActionRequesterHttpAuthorization({ serverId: 'session-home',
+        serverIdentityId: 'session-home-identity', serverHttpBaseUrl: 'https://session-home.test',
+        target: { kind: 'machine', machineId: 'machine' }, rootAdmitted: true,
+        installationId: f.installation.installationId, privateKey: f.installation.privateKey,
+        authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'guest-run-token',
+          binding: { accountId: 'guest', authentication: { kind: 'account', tokenEpoch: 1 },
+            serverIdentityId: 'session-home-identity', machineId: 'machine', custodianAccountId: 'custodian',
+            installationId: f.installation.installationId, actionId: 'execution.run.start', requestId: 'guest-run',
+            requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+            accountEncryptionMode: mode } }) });
+      if (!authorization) throw new Error('Missing admitted Run requester');
+      const run = createRunnerAgentProjectLaunchInvocation({ cwd, signal, isCurrent: () => true,
+        ingress: { signal, localActionContext: { externalActionExecutionAuthorization: authorization } },
+        resolveRuntime: context => factory({ operationRuntime, terminalSessions }, context),
+        resolveInstalledAccountRuntime: () => factory({ operationRuntime, terminalSessions }, { signal }) });
+      onTestFinished(() => run.disposeProjectAgentLaunch());
+      const exec = createStablePluginExecService({ signal, isOccurrenceCurrent: () => true,
+        resolveExecutable: async () => ({ command: '/installed/agent' }), resolvePath: async () => cwd,
+        prepareAgentNativeLaunch: run.prepareAgentNativeLaunch });
+      return await authorizePluginExecLaunchForHost(exec, { executable, cwd, env: { TOKEN: 'from-guest-run' } },
+        { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
+    },
     async launchWithheldAccountRun() {
       const bootstrap = { ...f.bootstrap, settingsWithheld: true as const };
       const run = createRunnerAgentProjectLaunchInvocation({ cwd, signal, isCurrent: () => true,
@@ -487,13 +522,19 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
         { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
     },
     async launchScopedSession(gitIdentity?: Readonly<{ name: string; email: string }>, brought?: Readonly<{
-      project: StartProjectV1; startNames?: readonly string[]; env?: Readonly<Record<string, string>>; withoutSignIn?: true; reopensUnasked?: true; asRun?: true }>, operation?: ProjectSetupOperationContext) {
+      project: StartProjectV1; startNames?: readonly string[]; env?: Readonly<Record<string, string>>; withoutSignIn?: true; reopensUnasked?: true; asRun?: true; followsSessionTurns?: true; onSetupLeftOut?(message: string): void; openedGrantAccountMode?: 'plain' | 'e2ee' }>, operation?: ProjectSetupOperationContext) {
       const admitted = createRunnerAgentProjectLaunchInvocation({ cwd, signal, isCurrent: () => true, ...(operation ? { operation } : {}), reopensUnasked: () => Boolean(brought?.reopensUnasked),
+        onSetupLeftOut: brought?.onSetupLeftOut,
+        ...(brought?.followsSessionTurns ? { sessionId: 'guest-session', followsSessionTurns: true } : {}),
         ...(brought?.asRun ? { sessionId: 'guest-session', executionRun: { runId: 'guest-run',
           read: async () => { throw new Error('This Run asks nobody'); }, stop: async () => ({ ok: true }) } } : {}), scopedSession: { accountId: 'guest', gitIdentity,
         ...(brought ? { startNames: brought.startNames, readProject: async () => {
           // What the Home and the sealed grant gave this computer for the guest's Session, and the computer's own runtime facts.
           const host = await factory({ operationRuntime, terminalSessions }, { signal });
+          if (host && brought.openedGrantAccountMode) {
+            const grant = { accountId: 'guest', accountMode: brought.openedGrantAccountMode };
+            return { host, project: brought.project, ...grant };
+          }
           if (!host) throw new Error('Missing installed runtime');
           const authorization = await projectExternalActionRequesterHttpAuthorization({ serverId: 'session-home', serverIdentityId: 'session-home-identity',
             serverHttpBaseUrl: 'https://session-home.test', target: { kind: 'machine', machineId: 'machine' }, rootAdmitted: true,
@@ -513,7 +554,7 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
       onTestFinished(() => admitted.disposeProjectAgentLaunch());
       const exec = createStablePluginExecService({ signal, isOccurrenceCurrent: () => true,
         resolveExecutable: async () => ({ command: '/installed/agent' }), resolvePath: async () => cwd,
-        prepareAgentNativeLaunch: admitted.prepareAgentNativeLaunch });
+        prepareAgentNativeLaunch: observePreparation(admitted.prepareAgentNativeLaunch) });
       return await authorizePluginExecLaunchForHost(exec, { executable, cwd, ...(brought?.env ? { env: brought.env } : {}) },
         { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
     },
@@ -545,6 +586,8 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
       { serverId: 'session-home', machineId: 'machine', workspaceId: 'workspace', rootPath: cwd }, 'setup',
       { reviewedEffectDigest: digest, skipForInvocation }),
     cancel: () => operationRuntime.runner.cancel(scope, coldOperationId!),
+    initialReviewedEffect: plan.reviewedEffect,
+    initialReviewedEffectDigest: plan.reviewedEffectDigest,
     trustWrites: () => trustWrites,
     operations: () => operationRuntime.store.list(scope).items,
     completion: () => createProjectSetupSuccessStore({ homeDir: runtime.successHomeDir! }).read({
@@ -556,8 +599,28 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
       await operationRuntime.handlers.getV2({ operationId: operationId!, refreshSetupReview: true }, ingress);
     },
     clearTrust: () => { trust = null; },
-    async changeSetup() { await writeFile(join(cwd, '.happier/project.json'), JSON.stringify({ ...manifest,
-      workspace: { setup: [{ kind: 'command', command: 'printf changed' }] } })); },
+    refreshReview: () => operationRuntime.handlers.getV2({ operationId: coldOperationId!, refreshSetupReview: true }, ingress),
+    async requestRemember(operation: NonNullable<ReturnType<typeof operationRuntime.store.get>>, digest: string) {
+      const source = operation.domainRef?.kind === 'projectCommand' ? operation.domainRef.sourceWorkspace : undefined;
+      if (!source) throw new Error('Expected the held setup Source');
+      const client = createProjectSetupTrustClient({ credentials: f.bootstrap.credentials, serverHttpBaseUrl: 'https://session-home.test' });
+      return rememberAdmittedProjectSetupConsentV1({ scope: { serverId: plan.project.serverId, accountId: scope.accountId },
+        workspace: source, reviewedEffectDigest: digest, operation, project: plan.project,
+        refreshOperation: async () => {
+          const response = await this.refreshReview();
+          return response.kind === 'found' ? response.operation : null;
+        },
+        readTrust: () => client.read(plan.project),
+        rememberEffect: value => client.approveReviewedEffect({ ...value, authority: 'present_user' }),
+      });
+    },
+    async changeSetup(command = 'printf changed') { await writeFile(join(cwd, '.happier/project.json'), JSON.stringify({ ...manifest,
+      workspace: { setup: [{ kind: 'command', command }] } })); },
+    async changeAutostart(change: 'enable' | 'remove') {
+      const services = change === 'enable' && manifest.services
+        ? { web: { ...manifest.services.web, runtime: { autostart: true } } } : {};
+      await writeFile(join(cwd, '.happier/project.json'), JSON.stringify({ ...manifest, services }));
+    },
     removeWorkspaceAssociation() { workspaceAssociated = false; },
     reassignProject() { projectKey = 'replacement-project'; rowRevision++; },
     retireRunner: () => { runnerCurrent = false; },
@@ -670,10 +733,16 @@ it.each(['before_launch', 'after_dispatch'] as const)('preserves native input cu
   const outcomes: SessionProviderInputOutcome[] = [];
   const unsubscribe = host.subscribeProviderInputOutcomes?.(outcome => outcomes.push(outcome));
   onTestFinished(() => unsubscribe?.());
-  const result = await host.deliverInput('run', { text: 'Start' }, { localId: 'input' });
-  expect(result, nativeMethods.join(', ')).toMatchObject(phase === 'before_launch'
-    ? { status: 'rejected', diagnostic: { code: 'project_requester_credentials_unavailable' } }
-    : { status: 'unavailable', diagnostic: { code: 'codex_send_outcome_unknown' } });
+  const delivery = host.deliverInput('run', { text: 'Start' }, { localId: 'input' });
+  if (phase === 'before_launch') {
+    await expect(delivery, nativeMethods.join(', ')).resolves.toMatchObject({
+      status: 'rejected', diagnostic: { code: 'project_requester_credentials_unavailable' },
+    });
+  } else {
+    await expect(delivery, nativeMethods.join(', ')).rejects.toMatchObject({
+      executionRunErrorCode: 'codex_send_outcome_unknown',
+    });
+  }
   expect(turnDispatched, nativeMethods.join(', ')).toBe(phase === 'after_dispatch');
   expect(events.some(event => event.kind === 'input-custody-unknown')).toBe(phase === 'after_dispatch');
   expect(events.some(event => event.kind === 'input-accepted')).toBe(false);
@@ -912,7 +981,7 @@ it('names the person whose turn it is in the Git commands of a running Session A
   // The daemon admits turns of kept Sessions before it has read its computer's isolation record.
   const unread: HostAgentIsolationLaunchContext = { read: () => ({ enabled: true, status: { kind: 'unavailable', code: 'metadata_unavailable' }, workspaceRoots: [] }) };
   const sessionOnThisComputer = { homeId: 'home-identity', sessionId: 'session',
-    installationPrivateKey: decodeBase64(readOrCreateInstallationIdentitySync().privateKey, 'base64url') };
+    installationPrivateKey: decodeBase64((await readOrCreateInstallationIdentity()).privateKey, 'base64url') };
   const sealName = (messageId: string) => sealSessionGitIdentityV1({ key: deriveSessionGitIdentityKeyV1(sessionOnThisComputer), sessionId: 'session',
     accountId: 'guest', messageId, identity: { name: 'Guest "G" Person', email: 'guest@example.test' }, randomBytes: getRandomBytes })!;
   const startTurn = async (accountId: string, sealedGitIdentityV1?: string) => expect(await authorizeRunnerAgentTurnAdmission({ retainedAgent,
@@ -981,10 +1050,59 @@ it.each(['saved', 'overlay', 'profile'] as const)('launches with the %s Project 
   } finally { await launch.release(); }
 });
 
-it.each(['missing', 'stale'] as const)('refuses a %s required Project secret before native effects', async projectSecret => {
-  const h = await harness({ projectSecret });
+it('reopens the native Agent after Preset deletion with the Project’s own Saved Secret', async () => {
+  const h = await harness({ projectSecret: 'profile', profileCatalogState: 'deleted', hostToolchain: true });
+  const launch = await h.launch();
+  try {
+    expect(launch.env.TOKEN).toBe('private-project-value');
+  } finally { await launch.release(); }
+});
+
+it('reports a retryable launch failure when the Preset catalog cannot be read', async () => {
+  const h = await harness({ projectSecret: 'profile', profileCatalogState: 'unavailable', hostToolchain: true });
+  await expect(h.launch()).rejects.toMatchObject({
+    code: 'profile_catalog_unavailable', retryable: true, execLaunch: 'notStarted',
+  });
+});
+
+it.each([['without setup steps', false], ['with setup steps', true]] as const)(
+  'starts the Session with a missing Project secret %s', async (_label, setup) => {
+    const h = await harness({ projectSecret: 'missing', setup });
+    const launch = await h.launch();
+    try {
+      expect(launch.command).toBe('/installed/agent');
+      expect(launch.env).not.toHaveProperty('TOKEN');
+      const preparation = h.projectPreparation();
+      expect(preparation?.setupHold).toMatchObject({
+        code: 'project_environment_binding_unavailable', requirementNames: ['TOKEN'],
+      });
+      expect(preparation?.setupLeftOut).toBe(setup ? true : undefined);
+      expect(h.nativeEffects()).toBe(0);
+      expect(h.spawned).toHaveLength(0);
+    } finally { await launch.release(); }
+  },
+);
+
+it('refuses a stale required Project secret before native effects', async () => {
+  const h = await harness({ projectSecret: 'stale' });
   await expect(h.launch()).rejects.toMatchObject({ code: 'project_environment_binding_unavailable' });
   expect(h.nativeEffects()).toBe(0);
+});
+
+it("gives the Agent the Project's .env.local value before an exported one, and the start's own choice before both", async () => {
+  const h = await harness({ hostToolchain: true });
+  vi.stubEnv('DATABASE_URL', 'exported');
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  await writeFile(join(h.cwd, '.happier/project.json'), JSON.stringify({ version: 1, toolchain: { kind: 'host' },
+    environmentVariables: [{ name: 'DATABASE_URL', kind: 'config', required: true }] }));
+  await writeFile(join(h.cwd, '.env.local'), 'DATABASE_URL=project-file\n');
+  // A person's own Session hands over everything they exported.
+  const exported = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+  const read = async (environment: Record<string, string>) => (await h.invocation.prepareAgentNativeLaunch(
+    new AbortController().signal, h.cwd, environment))?.projectLaunch?.launchEnvironment?.DATABASE_URL;
+
+  expect(await read(exported)).toBe('project-file');
+  expect(await read({ ...exported, DATABASE_URL: 'chosen' })).toBe('chosen');
 });
 
 it('prepares a detached Run through its production invocation services and issued native launch qualifier', async () => {
@@ -1085,6 +1203,73 @@ it('executes trusted cold setup inside the original startup reservation before a
   finally { await launch.release(); }
 });
 
+it.each(['command', 'toolchain file'] as const)('asks again before a Session starts when Remember predates a changed %s', async change => {
+  const h = await harness({ setup: true });
+  if (change === 'command') await h.changeSetup();
+  else await writeFile(join(h.cwd, 'mise.toml'), '[env]\nNATIVE = "updated"\n');
+
+  const launching = h.launchWithOperation();
+  void launching.catch(() => {});
+  onTestFinished(() => { h.cancel(); });
+  await expect.poll(() => h.operation()?.setupReview?.reviewedEffectDigest).toEqual(expect.any(String));
+  const retained = h.operation()!;
+  const review = retained.setupReview!;
+  expect(review.reviewedEffectDigest).not.toBe(h.initialReviewedEffectDigest);
+  if (change === 'command') {
+    expect(review.reviewedEffect).toMatchObject({ commands: [{ command: 'printf changed' }] });
+  } else {
+    const original = h.initialReviewedEffect.files.find(file => file.file === 'mise.toml');
+    expect(original?.digest).toEqual(expect.any(String));
+    expect(review.reviewedEffect).toMatchObject({
+      files: expect.arrayContaining([{ file: 'mise.toml', digest: expect.not.stringMatching(original!.digest) }]),
+    });
+  }
+  expect(h.spawned).toEqual([]);
+  expect(h.nativeEffects()).toBe(0);
+
+  if (change === 'command') await h.decide(review.reviewedEffectDigest);
+  else expect(await h.requestRemember(retained, review.reviewedEffectDigest)).toMatchObject({ kind: 'remembered' });
+  await expect.poll(() => h.spawned.length).toBe(1);
+  expect(h.spawned[0]!.launch.args).toContain(change === 'command' ? 'printf changed' : 'printf setup');
+  h.spawned[0]!.exit(0);
+  const launch = await launching;
+  try {
+    expect(h.spawned).toHaveLength(1);
+    expect(h.trustWrites()).toBe(change === 'command' ? 1 : 2);
+  } finally { await launch.release(); }
+});
+
+it.each(['This time', 'Remember'] as const)('refuses a stale %s answer when Session setup reverts to previously remembered bytes', async consent => {
+  const h = await harness({ setup: true });
+  await h.changeSetup();
+  const launching = h.launchWithOperation();
+  void launching.catch(() => {});
+  onTestFinished(() => { h.cancel(); });
+  await expect.poll(() => h.operation()?.setupReview?.reviewedEffectDigest).toEqual(expect.any(String));
+  const retained = h.operation()!;
+  const unanswered = retained.setupReview!;
+  expect(unanswered.reviewedEffectDigest).not.toBe(h.initialReviewedEffectDigest);
+
+  await h.changeSetup('printf setup');
+  if (consent === 'This time') {
+    expect(await h.decide(unanswered.reviewedEffectDigest)).toMatchObject({
+      state: 'failed', error: { errorCode: 'project_setup_effect_changed' },
+    });
+  } else {
+    expect(await h.requestRemember(retained, unanswered.reviewedEffectDigest)).toEqual({
+      kind: 'unavailable', code: 'project_setup_effect_changed',
+    });
+  }
+
+  expect(await h.refreshReview()).toMatchObject({
+    kind: 'found', operation: { state: 'failed', error: { errorCode: 'project_setup_effect_changed' } },
+  });
+  await expect(launching).rejects.toMatchObject({ code: 'project_setup_effect_changed' });
+  expect(h.spawned).toEqual([]);
+  expect(h.nativeEffects()).toBe(0);
+  expect(h.trustWrites()).toBe(1);
+});
+
 it("lets the person whose start it is, and nobody else, read the setup's output", async () => {
   const h = await harness({ setup: true });
   const launching = h.launchWithOperation();
@@ -1116,6 +1301,39 @@ it('autostarts after successful cold setup releases its only worker slot and doe
     const adopted = await h.launch();
     try { expect(h.autostarts).toHaveLength(1); expect(h.spawned).toHaveLength(1); }
     finally { await adopted.release(); }
+  } finally { await launch.release(); }
+});
+
+it.each([
+  { change: 'enable', skip: false, expectedStarts: 1 },
+  { change: 'remove', skip: false, expectedStarts: 0 },
+  { change: 'enable', skip: true, expectedStarts: 0 },
+] as const)('uses the refreshed setup review after $change (skip: $skip)', async ({ change, skip, expectedStarts }) => {
+  const h = await harness({ setup: true, autostart: true, autostartInitiallyDisabled: change === 'enable', trusted: false });
+  const launching = h.launchWithOperation();
+  void launching.catch(() => {});
+  await expect.poll(() => h.operation()?.setupReview?.reviewedEffectDigest).toEqual(expect.any(String));
+  const original = h.operation()!.setupReview!.reviewedEffectDigest;
+
+  await h.changeAutostart(change);
+  const updated = await h.decide(original);
+  expect(updated?.setupReview).toMatchObject({ code: 'project_setup_effect_changed' });
+  const refreshed = updated!.setupReview!.reviewedEffectDigest;
+  expect(refreshed).not.toBe(original);
+  await h.decide(refreshed, skip);
+  if (!skip) {
+    await expect.poll(() => h.spawned.length).toBe(1);
+    expect(h.autostarts).toEqual([]);
+    h.spawned[0]!.exit(0);
+  }
+
+  const launch = await launching;
+  try {
+    expect(h.spawned).toHaveLength(skip ? 0 : 1);
+    expect(h.autostarts).toHaveLength(expectedStarts);
+    if (expectedStarts) expect(h.autostarts[0]).toMatchObject({
+      input: { declaration: { selection: { kind: 'manifest', name: 'web' } } }, activeWork: [],
+    });
   } finally { await launch.release(); }
 });
 
@@ -1266,7 +1484,9 @@ it("brings another person's Session back after a crash, and starts its Runs, wit
   const back = await h.launchScopedSession(undefined, { project, reopensUnasked: true });
   await back.release();
   // A Run in that Session can't ask them either.
-  const run = await h.launchScopedSession(undefined, { project, asRun: true });
+  const notices: string[] = [];
+  const run = await h.launchScopedSession(undefined, { project, asRun: true, onSetupLeftOut: notice => notices.push(notice) });
+  expect(notices).toEqual(["This Session started without the project's setup steps. You can run them in Scripts."]);
   await run.release();
   expect(h.spawned).toHaveLength(0);
 });
@@ -1301,6 +1521,16 @@ it("launches another person's scoped Session without the Machine owner's Project
   expect(h.nativeEffects()).toBe(0);
 });
 
+it.each(['plain', 'e2ee'] as const)('starts a %s guest Run using its own selected value', async mode => {
+  const h = await harness({ projectSecret: 'saved' });
+  const readsBefore = h.accountReadTokens().length;
+  const launched = await h.launchGuestDetachedRun(mode);
+  onTestFinished(() => launched.release());
+  expect(launched.env).toMatchObject({ TOKEN: 'from-guest-run' });
+  expect(launched.env).not.toHaveProperty('NATIVE');
+  expect(h.accountReadTokens().slice(readsBefore)).toEqual([]);
+});
+
 it("starts a background Run of a person whose Account stays closed here without looking up a Project", async () => {
   const h = await harness();
   const readsBefore = h.accountReadTokens().length;
@@ -1329,6 +1559,14 @@ it("gives another person's scoped Session their own Project of the folder, and n
   onTestFinished(() => guest.release());
   expect(guest.env).toMatchObject({ TOKEN: 'guest-value', NATIVE: 'active', GIT_AUTHOR_NAME: 'Guest Person', GIT_AUTHOR_EMAIL: 'guest@example.test' });
 
+  for (const openedGrantAccountMode of ['plain', 'e2ee'] as const) {
+    const leaf = await h.launchScopedSession(undefined, {
+      project: guestProject({ TOKEN: 'workflow-guest-value' }), asRun: true, openedGrantAccountMode,
+    });
+    onTestFinished(() => leaf.release());
+    expect(leaf.env).toMatchObject({ TOKEN: 'workflow-guest-value' });
+  }
+
   // What this start sets for a variable wins over the Project's secret, also when that one didn't come along.
   const chosen = await h.launchScopedSession(undefined, { project: guestProject({ TOKEN: 'guest-value' }), startNames: ['TOKEN'], env: { TOKEN: 'start-value' } });
   onTestFinished(() => chosen.release());
@@ -1345,6 +1583,34 @@ it("gives another person's scoped Session their own Project of the folder, and n
   const elsewhere = await h.launchScopedSession(undefined, { project: { rows: { workspaceRefs: [{ ...guestProject().rows.workspaceRefs[0]!, rootPath: '/elsewhere' }] } } });
   onTestFinished(() => elsewhere.release());
   expect(elsewhere.env).not.toHaveProperty('TOKEN');
+});
+
+it("starts a guest's Session with the missing name and without the computer owner's secret", async () => {
+  const h = await harness({ projectSecret: 'saved' });
+  const ownerLaunch = await h.launch();
+  const ownerValue = ownerLaunch.env.TOKEN;
+  await ownerLaunch.release();
+  expect(ownerValue).toBe('private-project-value');
+  const readsBefore = h.accountReadTokens().length;
+  const effectsBefore = h.nativeEffects();
+  await writeFile(join(h.cwd, '.env.local'), 'TOKEN=project-file-value\n');
+  const launch = await h.launchScopedSession(undefined, {
+    project: { rows: { workspaceRefs: [{ id: 'guest-folder', serverId: 'session-home', machineId: 'machine',
+      rootPath: h.cwd, createdAtMs: 1, projectKey: 'guest-project' }] } },
+    env: { TOKEN: ownerValue! },
+    followsSessionTurns: true,
+  });
+  try {
+    expect(launch.command).toBe('/installed/agent');
+    expect(launch.env).not.toHaveProperty('TOKEN');
+    expect(h.projectPreparation()).toMatchObject({
+      setupHold: { code: 'project_environment_binding_unavailable', requirementNames: ['TOKEN'] },
+    });
+    expect(h.projectPreparation()?.setupLeftOut).toBeUndefined();
+    expect(h.accountReadTokens().slice(readsBefore)).toEqual([]);
+    expect(h.nativeEffects()).toBe(effectsBefore);
+    expect(h.spawned).toHaveLength(0);
+  } finally { await launch.release(); }
 });
 
 it("runs a scoped Session's setup steps only after an earlier yes when its person can't be asked there", async () => {

@@ -28,6 +28,7 @@ import {
   UsageShowAllRows,
   useUsagePluginTheme,
   useUsagePageLayoutId,
+  useUsageSessionPageHost,
   type UsageBodyProps,
 } from './usageBodyKit';
 import { adviseUsageBankedReset, type UsagePlanAccount, type UsagePlanEvent } from './plans/usagePlansModel';
@@ -52,6 +53,7 @@ import {
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 import { summarizeConnectedServiceQuotaRecoveryCredits } from '@/sync/domains/connectedServices/connectedServiceQuotaGauge';
+import { readFreshRecoveryCreditObservationTime } from '@/sync/domains/connectedServices/connectedServiceQuotaRecoveryCreditReceiptPresentation';
 import { formatWithCachedDateTimeFormatter, getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 
 // Resets are real future events. Advance through the reader's calendar as on the
@@ -97,6 +99,7 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
   const { projection, nameOf, nowMs } = plans;
   const presentation = useWidgetPresentation();
   const layoutId = useUsagePageLayoutId();
+  const openedSessionId = useUsageSessionPageHost() ?? undefined;
   const useCalendarSizes = layoutId !== 'overview' && layoutId !== 'coach';
   // A tile keeps to the shared timeline, whose own rows are the exact list at that size.
   const tile = presentation?.size === 'small';
@@ -158,8 +161,8 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
     return [];
   });
   const walletRows = withCredits.length > 0 ? (
-    <WalletRows accounts={withCredits} nameOf={nameOf} nowMs={nowMs} onApplied={settle}
-      retainWallet={retainWallet} testID={props.testID} />
+    <WalletRows accounts={withCredits} serverId={props.serverId} openedSessionId={openedSessionId}
+      nameOf={nameOf} nowMs={nowMs} onApplied={settle} retainWallet={retainWallet} testID={props.testID} />
   ) : null;
   const nextReset = useCalendarSizes ? projection.events.find(event => event.kind === 'reset') : undefined;
   const dayStartMs = resetLocalDayStart(nowMs);
@@ -291,8 +294,10 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
   );
 }
 
-function WalletRows({ accounts, nameOf, nowMs, onApplied, retainWallet, testID }: Readonly<{
+function WalletRows({ accounts, serverId, openedSessionId, nameOf, nowMs, onApplied, retainWallet, testID }: Readonly<{
   accounts: readonly UsagePlanAccount[];
+  serverId: string;
+  openedSessionId?: string;
   nameOf: (account: UsagePlanAccount) => UsagePlanAccountName;
   nowMs: number;
   onApplied: () => void;
@@ -310,10 +315,16 @@ function WalletRows({ accounts, nameOf, nowMs, onApplied, retainWallet, testID }
           recoveryCredits={account.recoveryCredits}
           serviceId={buildQualifiedPluginContributionKey(account.service)}
           accountId={account.accountId}
+          serverId={serverId}
+          openedSessionId={openedSessionId}
           snapshotFetchedAtMs={account.observedAtMs}
           now={nowMs}
           onApplied={onApplied}
-          recoveryCreditsObservedAtMs={account.stale || !account.recoveryCredits ? null : account.observedAtMs}
+          recoveryCreditsObservedAtMs={readFreshRecoveryCreditObservationTime({
+            recoveryCredits: account.recoveryCredits,
+            fetchedAt: account.observedAtMs,
+            staleSince: account.stale ? account.observedAtMs : null,
+          })}
           onRetainRow={retain => retainWallet(account.key, retain)}
         />
         {advice ? (

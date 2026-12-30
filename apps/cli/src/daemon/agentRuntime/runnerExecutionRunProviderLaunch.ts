@@ -8,6 +8,7 @@ import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/contro
 import type { ProviderLaunchCleanup } from '@/providers/lifecycle/resourceScope';
 import type { DirectManagedProviderEndpointPreparer } from '@/providers/lifecycle/prepareDirectLaunch';
 import type { RunnerExecutionRunSnapshotV1 } from '@/agent/runtime/session/process/executionRunSnapshotProtocol';
+import { resolveOrdinaryNativeHome } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
 import { logger } from '@/ui/logger';
 import { readExecutionRunFactoryBinding } from '@/plugins/runtime/lifecycle/contributions/targetAgents';
 import {
@@ -19,8 +20,9 @@ import {
 } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 
 export type RunnerExecutionRunProviderPreparation = Omit<ExecutionRunProviderSelectionInput,
-    'selection' | 'sessionConfigOptionOverrides' | 'backendTarget' | 'agentId' | 'runId' | 'connectedServices' | 'runtimeRegistryLease'> & Readonly<{
+    'selection' | 'sessionConfigOptionOverrides' | 'backendTarget' | 'agentId' | 'runId' | 'connectedServices' | 'providerConnectedServices' | 'runtimeRegistryLease'> & Readonly<{
     providerAccountId: string;
+    daemonNativeHomeEnvironment?: NodeJS.ProcessEnv;
     prepareManagedEndpoint?: DirectManagedProviderEndpointPreparer;
     prepareTeamCredentialProviderBinding?: ExecutionRunTeamCredentialProviderBindingPreparer;
     readCurrentnessRefusal(): Promise<RunProviderAuthorizationRefusal | null>;
@@ -40,18 +42,21 @@ export type RunProviderAuthorizationRefusal =
     | 'run_runner_missing' | 'run_snapshot_retired' | 'run_snapshot_replaced' | 'runner_service_no_longer_current'
     | 'retained_agent_missing' | 'retained_agent_mismatch' | 'retained_backend_mismatch' | 'run_backend_mismatch'
     | 'agent_registration_missing' | 'agent_factory_binding_mismatch' | 'agent_registration_retired'
-    | 'run_preparation_missing';
+    | 'run_preparation_missing' | 'run_authority_unavailable';
 
 export function reportRunProviderAuthorizationRefusal(
     reason: RunProviderAuthorizationRefusal,
     scopeKind: 'requester_account' | 'daemon_account' | 'runner_snapshot',
-    code: 'provider_authorization_changed' | 'provider_endpoint_unavailable' = 'provider_authorization_changed',
+    defaultCode: 'provider_authorization_changed' | 'provider_endpoint_unavailable' = 'provider_authorization_changed',
 ) {
+    const unavailable = reason === 'daemon_work_aborted' || reason === 'daemon_publication_quiescing' || reason === 'run_authority_unavailable';
+    const code = unavailable ? 'provider_endpoint_unavailable' : defaultCode;
     try {
         logger.infoFile('[PROVIDER] Run authorization refused', JSON.stringify({ code, reason, scopeKind }));
     } catch { /* A diagnostic sink cannot replace the refusal. */ }
     return createProviderErrorV1(code, { failureCause: {
-        phase: 'execution_run.provider_authorization', errorClass: 'Error', errorCode: code,
+        phase: 'execution_run.provider_authorization', errorClass: 'Error',
+        errorCode: unavailable ? 'execution_run_authority_unavailable' : code,
         httpStatus: null, nativeErrorReason: reason,
     } });
 }
@@ -96,9 +101,22 @@ export function createRunnerExecutionRunProviderLaunchServices(input: Readonly<{
                 signal: signal ?? preparation.signal,
                 runtimeRegistryLease: input.runtimeRegistryLease, retainCleanup: input.retainCleanup });
             const readRefusal = async () => readSourceRefusal(request) ?? await preparation.readCurrentnessRefusal();
-            const preparationRefusal = await readRefusal();
-            if (preparationRefusal) { await prepared.cleanupOnExit?.(); throw changed(preparationRefusal); }
+            let ordinaryNativeHome: string | undefined;
+            try {
+                const material = prepared.providerBinding?.materialization;
+                if (preparation.daemonNativeHomeEnvironment && material?.kind === 'spawnEnv' && material.nativeSignInStandInEnvKeys?.length) {
+                    const catalog = await input.runtimeRegistryLease.registry.acquireAgentCatalogEntry?.(request.agentId);
+                    const descriptor = await catalog?.getConnectedServiceStateSharingDescriptor?.();
+                    ordinaryNativeHome = resolveOrdinaryNativeHome(descriptor?.nativeHome, preparation.daemonNativeHomeEnvironment);
+                }
+                const preparationRefusal = await readRefusal();
+                if (preparationRefusal) throw changed(preparationRefusal);
+            } catch (error) {
+                await prepared.cleanupOnExit?.();
+                throw error;
+            }
             return Object.freeze({ ...prepared,
+                ...(ordinaryNativeHome ? { ordinaryNativeHome } : {}),
                 providerAccountId: preparation.providerAccountId,
                 revalidateBeforeCommit: async (signal?: AbortSignal) => {
                     let reason = await readRefusal();
@@ -124,7 +142,9 @@ export function projectRunnerExecutionRunProviderLaunch(prepared: PreparedExecut
         ...prepared.unsetEnvKeys.map(name => ({ name, value: null, source: 'provider' as const })),
     ];
     return { ok: true as const, environmentOverlay,
+        ...(prepared.ordinaryNativeHome ? { ordinaryNativeHome: prepared.ordinaryNativeHome } : {}),
         ...(prepared.providerBinding ? { providerBinding: AgentSessionProviderBindingV1Schema.parse(prepared.providerBinding) } : {}),
         ...(prepared.connectedServices !== undefined ? { connectedServices: prepared.connectedServices } : {}),
+        ...(prepared.retainedConnectedServices ? { retainedConnectedServices: prepared.retainedConnectedServices } : {}),
         additionalRedactionValues: [...prepared.additionalRedactionValues] };
 }

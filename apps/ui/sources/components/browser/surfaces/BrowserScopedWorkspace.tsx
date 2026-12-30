@@ -4,7 +4,7 @@ import { useAppPaneScope, type AppPaneScopeApi } from '@/components/appShell/pan
 import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
 import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
 import { DetailsSplitWorkspace } from '@/components/appShell/panes/details/workspace/DetailsSplitWorkspace';
-import type { DetailsTabState } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
+import type { DetailsTab, DetailsTabState } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
 import {
     DetailsSurfaceHost,
     createDetailsSurfacePaneCallbacks,
@@ -49,6 +49,7 @@ const selectBrowserWorkspaceDetailsState = (scope: PaneScopeState | null) => sco
 
 export function BrowserScopedWorkspace(props: Readonly<{
     scopeId: string;
+    destinationTab?: DetailsTab | null;
     scope: DetailsSurfaceScopeV1;
     openScope: OpenBrowserTargetScope;
     platform: BrowserPlatformV1;
@@ -92,6 +93,11 @@ export function BrowserScopedWorkspace(props: Readonly<{
     testID?: string;
 }>): React.ReactElement {
     const pane = useAppPaneScope(props.scopeId, selectBrowserWorkspaceDetailsState);
+    const { destinationTab } = props;
+    const { openDetailsTab } = pane;
+    React.useEffect(() => {
+        if (destinationTab) openDetailsTab(destinationTab, { present: false });
+    }, [destinationTab, openDetailsTab]);
     const retainedSlotVisible = useRetainedPresentationSlotVisible();
     const visible = props.visible !== false && retainedSlotVisible;
     const sourceServerId = props.presentation === 'viewer' && props.scope.kind === 'session'
@@ -125,7 +131,6 @@ export function BrowserScopedWorkspace(props: Readonly<{
         scope: props.openScope,
         platform: props.platform,
         browserProfile: props.productModels?.browserProfile?.profile,
-        localServicePreviewState: props.localServicePreviewState,
         localServiceTargets: props.localServiceTargets,
         launchpadRows: props.launchpadRows,
         localServiceAddressScope: props.scope.kind !== 'global' && props.scope.machineId ? {
@@ -188,6 +193,7 @@ export function BrowserScopedWorkspace(props: Readonly<{
     const callbacks = React.useMemo(() => createDetailsSurfacePaneCallbacks({
         openTab: pane.openDetailsTab,
         closeTab: pane.closeDetailsTab,
+        focusTab: pane.setActiveDetailsTab,
         pinTab: pane.pinDetailsTab,
         unpinTab: pane.unpinDetailsTab,
         replaceTab: (tabKey, tab, options) => pane.replaceDetailsTab(tabKey, tab, {
@@ -199,11 +205,12 @@ export function BrowserScopedWorkspace(props: Readonly<{
         pane.openDetailsTab,
         pane.pinDetailsTab,
         pane.replaceDetailsTab,
+        pane.setActiveDetailsTab,
         pane.unpinDetailsTab,
     ]);
 
-    const renderSurface = React.useCallback((tab: DetailsTabState, emptyState: boolean) => (
-        <DetailsSurfaceHost paneScopeId={props.scopeId} emptyState={emptyState}
+    const renderSurface = React.useCallback((tab: DetailsTabState, emptyState: boolean, active: boolean) => (
+        <DetailsSurfaceHost paneScopeId={props.scopeId} emptyState={emptyState} active={active}
             tab={tab}
             scope={props.scope}
             region="details"
@@ -211,13 +218,16 @@ export function BrowserScopedWorkspace(props: Readonly<{
             callbacks={callbacks}
         />
     ), [callbacks, props.scope, props.scopeId, renderers]);
-    const renderTabContent = React.useCallback((tab: DetailsTabState) => renderSurface(tab, false), [renderSurface]);
+    const renderTabContent = React.useCallback<React.ComponentProps<typeof DetailsSplitWorkspace>['renderTabContent']>(
+        (tab, presentation) => renderSurface(tab, false, presentation.active),
+        [renderSurface],
+    );
 
     const renderEmptyState = React.useCallback(() => renderSurface({
         ...createBrowserLaunchpadDetailsTab(),
         isPreview: false,
         isPinned: true,
-    } as DetailsTabState, true), [renderSurface]);
+    } as DetailsTabState, true, visible), [renderSurface, visible]);
 
     // The canonical icon-only button, not a bare `Pressable` with `hitSlop`. Q2 finding A3-C9:
     // react-native-web 0.21 never reads `hitSlop` on `Pressable`/`View` and the desktop app IS the
@@ -272,7 +282,7 @@ export function BrowserScopedWorkspace(props: Readonly<{
                 ...createBrowserLaunchpadDetailsTab(),
                 isPreview: false,
                 isPinned: true,
-            }, selectedTab === null)}
+            }, selectedTab === null, visible)}
         </>;
     }
 

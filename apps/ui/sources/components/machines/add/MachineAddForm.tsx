@@ -11,7 +11,6 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { OsCommandBlock } from '@/components/ui/code/blocks/OsCommandBlock';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
-import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { homeAdministrationReachPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { ThisComputerServiceNotice } from '@/components/settings/machines/localControl/ThisComputerServiceNotice';
 import { Item } from '@/components/ui/lists/Item';
@@ -27,6 +26,7 @@ import { t } from '@/text';
 import { resolveMachineAddInitialPath, type MachineAddPathId, type MachineAddRoutePath } from './machineAddPaths';
 import { readMachineAddDevice } from './useMachineAddPaths';
 import {
+    MachineAddApprovalNotice,
     MachineAddFailureNotice,
     MachineAddPaneHeader,
     MachineAddPageLeadProvider,
@@ -43,15 +43,14 @@ import { updateMachineAddFlowDraft, useMachineAddFlowDraftSelector } from './mac
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { ThisComputerAgentsPane } from '@/components/machines/agents/ThisComputerAgentsPane';
 import { machineCollectionHref } from '@/components/settings/machines/collection/machineCollectionModel';
-import { useMachine } from '@/sync/domains/state/storage';
-import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { ManagedOneOffMachineFlow, type ManagedMachineFlowRequest } from '@/components/settings/machines/managed/ManagedOneOffMachineFlow';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import type { ManagedMachineUse } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 import type { ManagedControllerChoice } from '@/components/settings/machines/managed/useManagedControllerScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
-import { useServerScopedMachineLabel } from '@/sync/store/hooks';
+import { useServerScopedMachine, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
@@ -157,6 +156,7 @@ type MachineAddFormProps = Readonly<{
     canCreate?: boolean;
     /** An addressed Create entry can use another Home without retargeting a retained connection task. */
     creationServerId?: string;
+    accountBinding?: ServerAccountScopeLifetime | null;
     /** Once, when a machine joins (first-run onboarding advances on it). */
     onArrived?: (machine: Readonly<{ machineId: string; serverId: string }>) => void;
     onUseManagedMachine?: ManagedMachineUse;
@@ -275,7 +275,7 @@ export function MachineAddFormWithFlow(props: MachineAddFormProps & Readonly<{ f
                         />
                     ))}
                 </ItemGroup>
-                <MachineDataDisclosureSection testID={`${props.testID}.disclosure`} />
+                <MachineDataDisclosureSection testID={`${props.testID}.disclosure`} binding={props.accountBinding ?? null} />
             </View>
         );
     }
@@ -307,8 +307,10 @@ function MachineAddPane(props: Readonly<{
     const commandReadyToWatch = commandShown && Boolean(flow.commands?.[flow.os]);
     const pairingShown = pathId === 'anotherComputer' && (!flow.remoteHomeUnavailable || flow.commandUnavailableLinkJoins);
     React.useEffect(() => {
-        if ((commandReadyToWatch || pairingShown) && flow.watch.status === 'idle') startWatching();
-    }, [flow.watch.status, commandReadyToWatch, pairingShown, startWatching]);
+        if ((commandReadyToWatch || pairingShown) && flow.watch.status === 'idle') startWatching(pathId === 'ssh');
+    }, [flow.watch.status, commandReadyToWatch, pairingShown, pathId, startWatching]);
+    const approvalNotice = flow.approval.approvalPending && flow.approval.approvalId
+        ? <MachineAddApprovalNotice testID={`${testID}.approval`} openApproval={flow.approval.openApproval} /> : null;
     // A server's host key is asked in the trust sheet (lab af-ssh Kp), not inline; the answer goes back through the flow.
     const sshPrompt = pathId === 'ssh' && flow.run?.kind === 'ssh' ? flow.run.prompt as RemoteSshBootstrapPrompt | null : null;
     const hostKeyPrompt = sshPrompt && (sshPrompt.kind === 'ssh.trustHost' || sshPrompt.kind === 'ssh.replaceHostKey') ? sshPrompt : null;
@@ -326,6 +328,7 @@ function MachineAddPane(props: Readonly<{
                 name={arrived.name}
                 facts={[arrived.facts, t('addFlows.machineConnectedJustNow')].filter(Boolean).join(' · ')}
                 next={arrived.next}
+                remoteHostSaveFailure={arrived.remoteHostSaveFailure}
                 onStartSession={() => props.onStartSession({ machineId: arrived.machineId, serverId: flow.serverId })}
                 onAddAnother={flow.addAnother}
             /></PaneSection>
@@ -337,13 +340,13 @@ function MachineAddPane(props: Readonly<{
     // The notice pairs with its remedy (patterns: prerequisites lead there): the Home's address, and pairing
     // as Another machine wherever pairing still works.
     const needsAddress = flow.commandUnavailableNeedsHomeAddress;
-    const commandUnavailable = <AttentionBanner testID={`${testID}.homeUnavailable`} tone="warning"
-        title={flow.commandUnavailableMessage ?? t('managedMachines.creation.homeNotGuestReachable')}
+    const commandUnavailable = flow.commandUnavailableMessage ? <AttentionBanner testID={`${testID}.homeUnavailable`} tone="warning"
+        title={flow.commandUnavailableMessage}
         details={flow.commandUnavailableDetails}
         action={needsAddress ? { label: t('homeGovernance.reach.setAddress'), testID: `${testID}.homeUnavailable.setAddress`,
             onPress: () => router.push(homeAdministrationReachPath(flow.serverId) as never) } : null}
         secondaryAction={pairingCarries && pathId !== 'anotherComputer' ? { label: t('addFlows.useAnotherMachine'),
-            testID: `${testID}.homeUnavailable.anotherMachine`, onPress: () => flow.choosePath('anotherComputer') } : null} />;
+            testID: `${testID}.homeUnavailable.anotherMachine`, onPress: () => flow.choosePath('anotherComputer') } : null} /> : null;
     if (flow.remoteHomeUnavailable && !flow.run && !pairingShown) {
         return <PaneSection onPage={onPage}>
             {commandUnavailable}
@@ -412,6 +415,7 @@ function MachineAddPane(props: Readonly<{
                             ? t('addFlows.thisComputerRunningLead', { machine: state.kind === 'ready' ? state.machineName : t('addFlows.subjectThisComputer') })
                             : t('addFlows.thisComputerTaskLead', { machine: state.kind === 'ready' ? state.machineName : t('addFlows.pathThisComputerTitle'), home: flow.homeName })}
                     />
+                    {approvalNotice}
                     {run?.failure ? <MachineAddFailureNotice testID={`${testID}.failure`} failure={run.failure} onRetry={flow.retry} /> : null}
                     {state.kind === 'onAnotherHome' && !run ? (
                         <AttentionBanner
@@ -461,8 +465,6 @@ function MachineAddPane(props: Readonly<{
         case 'ssh': {
             const host = flow.ssh.draft.host.trim();
             const username = flow.ssh.draft.username.trim();
-            const approvalNotice = flow.approval.approvalId ? <MachineAddApprovalNotice testID={`${testID}.approval`}
-                approvalId={flow.approval.approvalId} serverId={flow.serverId} /> : null;
             if (run) {
                 const onPhone = readMachineAddDevice() === 'phone';
                 return (
@@ -712,14 +714,6 @@ const styles = StyleSheet.create((theme) => ({
     },
 }));
 
-function MachineAddApprovalNotice(props: Readonly<{ testID: string; approvalId: string; serverId: string }>) {
-    const router = useRouter();
-    const openApproval = () => router.push(`/inbox/approvals/${encodeURIComponent(props.approvalId)}?serverId=${encodeURIComponent(props.serverId)}` as never);
-    useCurrentUiContextLocalCommands([{ key: props.testID, title: t('approvals.details'), invoke: openApproval }]);
-    return <AttentionBanner testID={props.testID} title={t('approvals.title')} description={t('approvals.status.open')}
-        action={{ label: t('approvals.details'), onPress: openApproval }} />;
-}
-
 /** One part of a pane. On a page it owns the page edge, as a page section does; in a panel it is the pane's own column. */
 function PaneSection(props: Readonly<{
     onPage: boolean;
@@ -738,10 +732,10 @@ function ConnectedThisComputerPane(props: Readonly<{
     onStartSession: (machine: Readonly<{ machineId: string; serverId: string }>) => void;
 }>) {
     const router = useRouter();
-    const machine = useMachine(props.machineId);
-    // This computer's machine belongs to the Home the form adds to: the active one.
-    const serverId = useActiveServerSnapshot().serverId;
+    const { serverId } = props.flow;
     const label = useServerScopedMachineLabel(serverId, props.machineId);
+    const machineName = useServerScopedMachine(serverId, props.machineId, machine =>
+        machine ? getMachineSentenceName(machine, label ?? undefined, []) : t('addFlows.subjectThisComputer'));
     const openMachine = React.useCallback(() => {
         router.push(machineCollectionHref({ machineId: props.machineId, serverId }) as never);
     }, [props.machineId, router, serverId]);
@@ -750,7 +744,7 @@ function ConnectedThisComputerPane(props: Readonly<{
             testID={props.testID}
             serverId={serverId}
             machineId={props.machineId}
-            machineName={machine ? getMachineSentenceName(machine, label ?? undefined, []) : t('addFlows.subjectThisComputer')}
+            machineName={machineName}
             homeName={props.flow.homeName}
             onOpenMachine={openMachine}
             onStartSession={() => props.onStartSession({ machineId: props.machineId, serverId })}

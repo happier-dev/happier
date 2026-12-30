@@ -123,6 +123,50 @@ describe('fetchTranscriptSemanticPage', () => {
     expect(page.hasMore).toBe(true);
   });
 
+  it('keeps the cursor for the next event when a truncated event fills the page', async () => {
+    const row = (seq: number, type: 'text' | 'tool-call') => ({
+      id: `m${seq}`, seq, createdAt: seq,
+      content: { t: 'plain' as const, v: { role: 'agent', content: { type: 'codex',
+        data: type === 'tool-call' ? { type, name: 'Bash', input: { command: 'pwd' } } : { type, text: 'skip' },
+      } } },
+    });
+    const fetchPage = vi.fn<FetchTranscriptRawPage>()
+      .mockResolvedValueOnce({ messages: [row(12, 'text')], hasMore: true, nextBeforeSeq: 12, nextAfterSeq: null })
+      .mockResolvedValueOnce({ messages: [row(11, 'tool-call'), row(10, 'tool-call')], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null })
+      .mockResolvedValueOnce({ messages: [row(10, 'tool-call')], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null });
+    const options = { token: 'token', sessionId: 'session-1', contentContext, limit: 1, rawPageLimit: 2, maxRawRowsToScan: 10,
+      direction: 'before', scope: 'all', mode: 'events', eventKinds: ['tool_call'],
+      includeRaw: true, maxTotalPayloadBytes: 1, fetchPage } as const;
+    const page = await fetchTranscriptSemanticPage(options);
+    expect(page).toMatchObject({ items: [{ id: 'm11', rawTruncated: true }], nextCursor: '11', hasMore: true });
+    const next = await fetchTranscriptSemanticPage({ ...options, cursor: page.nextCursor });
+    expect(next).toMatchObject({ items: [{ id: 'm10' }], hasMore: false });
+  });
+
+  it.each(['a', '界', '🙂'])('charges only complete UTF-8 characters in the raw page budget for %s', async character => {
+    const stem = { role: 'agent', content: { type: 'acp', data: { type: 'tool-call', name: 'shell', input: { command: '' } } } };
+    const prefix = JSON.stringify(stem).split('""')[0] + '"';
+    const completeCharacters = character.repeat(Math.floor(5 / Buffer.byteLength(character)));
+    const preview = prefix + completeCharacters;
+    const value = { ...stem, content: { ...stem.content, data: { ...stem.content.data, input: { command: character.repeat(12) } } } };
+    const fetchPage = vi.fn<FetchTranscriptRawPage>().mockResolvedValue({
+      messages: [2, 1].map(seq => ({ id: `m${seq}`, seq, createdAt: seq, content: { t: 'plain', v: value } })),
+      hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+    });
+    const options = { token: 'token', sessionId: 'session-1', contentContext, limit: 2, rawPageLimit: 2, maxRawRowsToScan: 2,
+      direction: 'before', scope: 'all', mode: 'events', includeRaw: true, fetchPage } as const;
+    const page = await fetchTranscriptSemanticPage({ ...options,
+      maxPayloadChars: Buffer.byteLength(prefix) + 5,
+      maxTotalPayloadBytes: 2 * Buffer.byteLength(preview),
+    });
+    expect(page.items.map(({ raw, rawTruncated }) => ({ raw, rawTruncated }))).toEqual([
+      { raw: preview, rawTruncated: true }, { raw: preview, rawTruncated: true },
+    ]);
+
+    const complete = await fetchTranscriptSemanticPage({ ...options, maxPayloadChars: null });
+    expect(complete.items.map(item => item.raw)).toEqual([value, value]);
+  });
+
   it('logs safe scan budget telemetry without transcript content', async () => {
     const fetchPage = vi.fn<FetchTranscriptRawPage>()
       .mockResolvedValueOnce({

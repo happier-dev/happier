@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto';
+import { computeSessionKeyDigestV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -214,7 +215,7 @@ async function guestHome(name: string, forge: Readonly<{
             await readStepSessionOwnerFactsForPlain({ scope: authority.scope, credentials: authority.context.credentials!, encryption: authority.context.encryption!,
                 request: authority.request, check: guard.check, signal: guard.signal, sessionId: STEP, row }));
     };
-    return { open, factsForPlain, row, shown, original: { ...row }, serverId, serverUrl, homeId, credentials,
+    return { open, factsForPlain, sessionKey, row, shown, original: { ...row }, serverId, serverUrl, homeId, credentials,
         writes: () => homes.requests.filter(request => request.method === 'PATCH'
             && new URL(request.path, serverUrl).pathname === `/v2/sessions/${STEP}`).length };
 }
@@ -237,7 +238,8 @@ describe('a step Session another person’s computer started', () => {
                     routeRequests.push(`${init?.method ?? 'GET'} ${path}`);
                 }
                 if (path === '/v2/sessions' || path === '/v2/sessions/active') {
-                    return Response.json({ sessions: path === '/v2/sessions' ? [fixture.row] : [], nextCursor: null, hasNext: false });
+                    // The connection's own list reads must not name the step: they would fetch its row at any later moment.
+                    return Response.json({ sessions: [], nextCursor: null, hasNext: false });
                 }
                 const response = await boundary.request(url, init);
                 return response?.status === 404 ? createEmptyAccountBootstrapHttpResponse(path, init) ?? response : response;
@@ -267,6 +269,7 @@ describe('a step Session another person’s computer started', () => {
                 applySessions: rows => storage.getState().applySessions(rows),
                 log: { log: () => {} },
             }));
+            await sync.refreshSessions();
             await refreshList('list-projection');
             expect(readSession()).toBeUndefined();
             expect(runReads).toBe(0);
@@ -365,8 +368,9 @@ describe('a step Session another person’s computer started', () => {
     });
 
     it.each(['schedule', 'manual'] as const)('opens and reopens the guest’s step Session from a %s Run', async keptStart => {
-        const { open, row, original, writes, shown, factsForPlain } = await guestHome(keptStart, { keptStart });
-        expect(await factsForPlain()).toEqual(ownerMetadata);
+        const { open, row, original, writes, shown, factsForPlain, sessionKey, credentials } = await guestHome(keptStart, { keptStart });
+        const boundOwner = { ...ownerMetadata, sessionId: STEP, sessionKeyDigest: computeSessionKeyDigestV1(STEP, sessionKey) };
+        expect(await factsForPlain()).toEqual(boundOwner);
         const opened = { metadata: { summary: { text: 'Check the site' } },
             ownerMetadataView: { path: '/work/site', machineId: 'friend-computer' } };
         expect(await open()).toMatchObject(opened);
@@ -374,6 +378,14 @@ describe('a step Session another person’s computer started', () => {
         expect(await open()).toMatchObject(opened);
         expect(writes()).toBe(1);
         expect(shown).toEqual(['ready', 'ready']);
+        const { openOwnSessionOwnerMetadata } = await import('./refreshOwnSessionDataKey');
+        expect(await openOwnSessionOwnerMetadata({
+            envelope: row.ownerMetadata,
+            credentials,
+            encryption: {
+                copyCurrentAccountContentRoot: async () => deriveAccountContentRootV2(decodeBase64(credentials.secret, 'base64url')),
+            },
+        })).toEqual(boundOwner);
         expect(row.dataEncryptionKey).toBe(original.dataEncryptionKey);
         expect(readEncryptedDataKeyEnvelopeV1Base64Tag(row.dataEncryptionKey)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
     });

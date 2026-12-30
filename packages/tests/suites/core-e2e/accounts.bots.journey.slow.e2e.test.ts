@@ -9,6 +9,7 @@ import { PluginConnectedAccountAuthenticationV2Schema } from '@happier-dev/proto
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
 import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles/profileActionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { readSessionOrganizationBatchResponseV1 } from '@happier-dev/protocol/sessions/organization/batch';
 import { SetSessionPinResponseSchema } from '@happier-dev/protocol/sessions/organization/mutations';
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 import { SessionOrganizationMoveOutputSchema } from '@happier-dev/protocol/actions/sessionOrganizationMoveAction';
@@ -136,8 +137,9 @@ describe('Account and Bot uninterrupted journeys through signed-in UI Actions', 
       expect(MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1['mcp.servers.update'].parse(await invoke('mcp.servers.update', {
         entry: { ...mcp, title: 'Saved MCP' }, expectedRevision: mcpCreated.revision,
       }))).toMatchObject({ status: 'updated' });
-      // The terminal proposes the mutation; only the signed-in person decides it.
-      const proposed = await account.execute('account.name.set', { name: 'Approved without a Machine' });
+      // An automation of the Account proposes the mutation; only the signed-in person decides it.
+      const proposed = await account.execute('account.name.set', { name: 'Approved without a Machine' },
+        { authority: 'account_automation' });
       if (!proposed.ok) throw new Error(`Name proposal refused (${proposed.errorCode})`);
       const approval = ActionApprovalRequestCreatedResultSchema.parse(proposed.result);
       expect(await invoke('approval.request.decide', { artifactId: approval.artifactId, decision: 'approve' }))
@@ -222,20 +224,21 @@ describe('Account and Bot uninterrupted journeys through signed-in UI Actions', 
     };
     const { treeRowId } = await import(rowSource) as { treeRowId: { session(serverId: string, sessionId: string): string } };
     const { PINNED_GROUP_KEY_V1 } = await import(orderSource) as { PINNED_GROUP_KEY_V1: string };
+    const setPin = async (sessionId: string, surface: 'rail' | 'list', pinned: boolean) => {
+      const saved = readSessionOrganizationBatchResponseV1([sessionId],
+        await invoke('session.organization.pin.set', { sessionIds: [sessionId], surface, pinned }))?.results[0];
+      if (!saved?.ok) throw new Error(`The ${surface} pin was not saved: ${JSON.stringify(saved)}`);
+      return SetSessionPinResponseSchema.parse(saved.result).pin;
+    };
     let mounted: Awaited<ReturnType<typeof renderHook>> | undefined;
     try {
       await waitFor(() => ui.isAccountReady(), { context: 'Bot Account sign-in' });
       for (const session of sessions) {
         await invoke('session.bot.set', { sessionId: session.sessionId, bot: { kind: 'bot' } });
         expect(await account.readSessionMetadata(session.sessionId)).toMatchObject({ bot: { kind: 'bot' } });
-        const pinned = SetSessionPinResponseSchema.parse(await invoke('session.organization.pin.set', {
-          sessionId: session.sessionId, surface: 'rail', pinned: true,
-        }));
-        expect(pinned.pin).toMatchObject({ sessionId: session.sessionId, railPinned: true, listPinned: false });
+        expect(await setPin(session.sessionId, 'rail', true)).toMatchObject({ sessionId: session.sessionId, railPinned: true, listPinned: false });
       }
-      expect(SetSessionPinResponseSchema.parse(await invoke('session.organization.pin.set', {
-        sessionId: first.sessionId, surface: 'list', pinned: true,
-      })).pin).toMatchObject({ railPinned: true, listPinned: true });
+      expect(await setPin(first.sessionId, 'list', true)).toMatchObject({ railPinned: true, listPinned: true });
       mounted = await renderHook(() => useSessionListRailOrganizationAction([ui.serverId]));
       const moved = SessionOrganizationMoveOutputSchema.parse(await invoke('session.organization.move', {
         scope: { serverId: ui.serverId, accountId: readAccountIdFromToken(account.auth.token) }, projection: 'rail',
@@ -252,9 +255,7 @@ describe('Account and Bot uninterrupted journeys through signed-in UI Actions', 
       await waitFor(() => ui.isAccountReady(), { context: 'Bot Account reopen' });
       expect((await snapshot()).pins.map(pin => pin.sessionId)).toEqual(expectedOrder);
       for (const session of sessions) expect(await account.readSessionMetadata(session.sessionId)).toMatchObject({ bot: { kind: 'bot' } });
-      expect(SetSessionPinResponseSchema.parse(await invoke('session.organization.pin.set', {
-        sessionId: first.sessionId, surface: 'rail', pinned: false,
-      })).pin).toMatchObject({ listPinned: true, railPinned: false });
+      expect(await setPin(first.sessionId, 'rail', false)).toMatchObject({ listPinned: true, railPinned: false });
       expect((await snapshot()).pins).toContainEqual(expect.objectContaining({ sessionId: first.sessionId, listPinned: true, railPinned: false }));
     } finally { try { await mounted?.unmount(); } finally { await ui.close(); } }
   });

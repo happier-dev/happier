@@ -27,10 +27,17 @@ export async function routeDeploymentProviderHttp({ proxyUrl, caPath, hosts }) {
       forwarding = false;
     }
   };
-  return async () => {
-    if (original) Object.defineProperty(agent, 'dispatch', original);
-    else delete agent.dispatch;
-    await dispatcher.close();
+  return {
+    fetch(input, init) {
+      const url = new URL(String(input));
+      if (!providerHosts.has(url.hostname)) throw new Error(`Unexpected deployment provider host: ${url.hostname}`);
+      return undici.fetch(url, { ...init, dispatcher });
+    },
+    async stop() {
+      if (original) Object.defineProperty(agent, 'dispatch', original);
+      else delete agent.dispatch;
+      await dispatcher.close();
+    },
   };
 }
 

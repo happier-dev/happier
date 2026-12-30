@@ -5,10 +5,12 @@ import type { HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/h
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
+import { readHomeConfigEnv } from '@/app/home/settings/homeSettings';
 import { cancelManagedCreation } from '@/app/machines/managed/managedRead';
 import { admitManagedControl } from '@/app/machines/managed/managedMutations';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
-import { readHomeCompute } from '@/app/sandboxes/homeComputeAdministration';
+import { deleteAccountForErasure, finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
+import { connectHomeComputeProvider, readHomeCompute, removeHomeComputeProvider } from '@/app/sandboxes/homeComputeAdministration';
 import { loadHomeCompute, moveToNextHomeProviderInTx } from '@/app/sandboxes/homeComputeProviders';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -28,13 +30,15 @@ beforeEach(async () => {
         env: { ...homeGuestCliEnv(), HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_CANONICAL_SERVER_URL: 'https://home.example.test',
             HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
 }, 120_000);
-afterEach(async () => { try { await worker?.stop(); await harness?.close(); } finally { worker = undefined; restoreEnv(initialEnv); } });
+afterEach(async () => { try { await worker?.stop(); await harness?.close(); } finally { vi.unstubAllGlobals(); worker = undefined; restoreEnv(initialEnv); } });
 
 /** A Home whose operator set Boat, and a person without a Boat account who asks for a computer. Only Boat's web address is a stand-in. */
 async function openHome(size: HomeComputeSizeV1 = 'small', ids: readonly string[] = ['boat']) {
-    process.env.HAPPIER_COMPUTE_PROVIDERS = JSON.stringify(ids.map(id => ({ id, state: 'active',
-        provider: { pluginId: 'happier.machine.boat', localId: 'boat' } })));
-    process.env.HAPPIER_COMPUTE_PROVIDER_KEYS = JSON.stringify(Object.fromEntries(ids.map(id => [id, `key-of-${id}`])));
+    if (ids.length > 0) {
+        process.env.HAPPIER_COMPUTE_PROVIDERS = JSON.stringify(ids.map(id => ({ id, state: 'active',
+            provider: { pluginId: 'happier.machine.boat', localId: 'boat' } })));
+        process.env.HAPPIER_COMPUTE_PROVIDER_KEYS = JSON.stringify(Object.fromEntries(ids.map(id => [id, `key-of-${id}`])));
+    }
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const token = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
     const post = async (url: string, payload: object) => {
@@ -88,10 +92,10 @@ async function openHome(size: HomeComputeSizeV1 = 'small', ids: readonly string[
         if (!read.ok) throw new Error(read.error);
         return Object.fromEntries(read.result.providers.map(({ entry, lastStart }) => [entry.id, lastStart]));
     };
-    return { web, press, row, lease, signedIn, control, remove, cancel, charged, online, errors, lastStarts };
+    return { accountId: account.id, web, press, row, lease, signedIn, control, remove, cancel, charged, online, errors, lastStarts };
 }
 
-it('makes a Boat computer, stops it, starts the same one with Happier back on it, and deletes it', async () => {
+it('makes a Boat computer, stops it, starts the same one, and deletes it when its guest is degraded', async () => {
     const { web, press, row, lease, signedIn, control, online, errors } = await openHome();
     const id = await press();
     await signedIn(id);
@@ -117,9 +121,56 @@ it('makes a Boat computer, stops it, starts the same one with Happier back on it
     expect([...web.sandboxes.keys()]).toEqual([sandboxId]);
     expect(web.state.created).toBe(1);
 
+    sandbox.health = 'degraded';
     await control(id, 'delete', { intent: 'delete', reviewedDependencies: true });
-    await vi.waitFor(() => { expect(web.sandboxes.size, errors()).toBe(0); }, { timeout: 30_000 });
+    await vi.waitFor(async () => { expect(await lease(id), errors()).toMatchObject({ status: 'settled' }); }, { timeout: 30_000 });
+    expect(web.calls).toContain(`DELETE /api/v1/sandboxes/${sandboxId}`);
+    expect(web.sandboxes.size).toBe(0);
 }, 120_000);
+
+it('lets the Home remove Boat after an Account erasure whose delete confirms later', async () => {
+    const { accountId, web, press, lease, signedIn } = await openHome('small', []);
+    const { id: actorAccountId } = await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'owner' } });
+    vi.stubGlobal('fetch', web.request);
+    const connected = await connectHomeComputeProvider({
+        actorAccountId, env: process.env, revision: 0, expectedRevision: 0, now: new Date(),
+        provider: { pluginId: 'happier.machine.boat', localId: 'boat' }, key: 'key-of-boat',
+        signal: new AbortController().signal, fetch: web.request,
+    });
+    if (!connected.ok) throw new Error(connected.error);
+    const { revision, providers } = connected.result;
+    const providerId = providers[0]!.entry.id;
+    const read = async () => readHomeCompute({ env: await readHomeConfigEnv(), revision, actorAccountId, now: new Date() });
+    const removeBoat = async () => removeHomeComputeProvider({
+        actorAccountId, env: await readHomeConfigEnv(), revision, expectedRevision: revision, providerId, now: new Date(),
+    });
+    const id = await press();
+    await signedIn(id);
+    await worker!.stop();
+    const { providerResourceId } = await lease(id);
+    web.state.deferDeletion = true;
+
+    expect(await deleteAccountForErasure({ accountId, actor: { kind: 'home_administration', actorAccountId } }))
+        .toMatchObject({ status: 'disabled_pending_completion', unconfirmedMachines: [{ managedId: id }] });
+    expect(web.calls).toContain(`DELETE /api/v1/sandboxes/${providerResourceId}`);
+    expect(await lease(id)).toMatchObject({ status: 'running' });
+    expect(await removeBoat()).toMatchObject({ ok: false, error: 'home_compute_provider_has_machines' });
+
+    await finishPendingAccountErasures();
+    expect(await db.account.findUnique({ where: { id: accountId } })).toMatchObject({ status: 'disabled' });
+    expect(await lease(id)).toMatchObject({ status: 'running' });
+
+    web.sandboxes.delete(providerResourceId!);
+    expect(await read()).toMatchObject({ ok: true, result: { providers: [{ running: 1 }] } });
+    await finishPendingAccountErasures();
+    const operationReads = web.calls.filter(call => call.startsWith('GET /api/v1/deletion-operations/'));
+    expect(operationReads).toHaveLength(2);
+    expect(new Set(operationReads).size).toBe(1);
+    expect(web.calls.filter(call => call === `DELETE /api/v1/sandboxes/${providerResourceId}`)).toHaveLength(1);
+    expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
+    expect(await read()).toMatchObject({ ok: true, result: { providers: [{ running: 0, stopped: 0 }] } });
+    expect(await removeBoat()).toMatchObject({ ok: true, result: { providers: [] } });
+}, 90_000);
 
 it.each([
     { why: 'the account is out of credit', status: 402, code: 'billing_required' },
@@ -213,12 +264,16 @@ it('closes the hold of a computer that the person removed first, once and like t
     expect(onError).not.toHaveBeenCalled();
 }, 120_000);
 
-it('never asks the next provider for a computer that the person removed after the first refused it', async () => {
-    const { web, press, row, lease, remove, errors } = await openHome('small', ['first', 'second']);
+it.each(['retire', 'delete'] as const)('never asks the next provider after the person requests %s following the first refusal', async (action) => {
+    const { web, press, row, lease, control, remove, errors } = await openHome('small', ['first', 'second']);
     await worker!.stop();
     const id = await press();
     await db.managedMachine.update({ where: { id }, data: { allocation: 'confirmed-absent' } });
-    await remove(id);
+    if (action === 'delete') {
+        await control(id, 'delete', { intent: 'delete', reviewedDependencies: true });
+    } else {
+        await remove(id);
+    }
     expect(await inTx(async tx => await moveToNextHomeProviderInTx(tx, await loadHomeCompute(), { managedMachineId: id, refusal: 'native_billing_required', now: new Date() }))).toBeNull();
     worker = startHostedPresetWorker({ redisEnabled: false, fetch: web.request, onError: vi.fn() });
     await vi.waitFor(async () => { expect(await lease(id), errors()).toMatchObject({ status: 'settled', provider: 'first', settledCredits: 0 }); }, { timeout: 30_000 });

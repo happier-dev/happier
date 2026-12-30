@@ -38,7 +38,7 @@ import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plu
 import { PLUGIN_MEDIA_SOURCE_ACTION_ROLES_V1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { preparePluginContributionPointDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/targeted';
 import { forwardPrecomputedDeclarationFields } from '@happier-dev/protocol/plugins/contributions/deferredDeclarationFields';
-import { normalizePluginInstalledUiDeclarations, projectPluginUiInstalledPackage, type PluginUiActionProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { accountClientArtifactBundleId, normalizePluginInstalledUiDeclarations, projectPluginUiInstalledPackage, type PluginUiActionProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { readPluginMachineMaterializations } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { preparePluginUiProjectionOrigins } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { prepareProjectionPluginIndex, publishProjectionWithInstalledPackages, type PublishedProjectionPluginIndex } from '@/sync/domains/plugins/ui/projectionUnionIndex';
@@ -2960,6 +2960,11 @@ function deriveAccountUiProjection(input: Readonly<{
         const graphs = !selected.release
             ? (candidatesByPluginId.get(manifest.id)?.accountActionArtifactGraphs ?? [])
             : accountActionArtifactGraphs(selected, candidates);
+        const releaseContributionIds = selected.release
+            ? new Map(derivePluginAccountExecutionArtifactSlots(manifest.contributes)
+                .filter(slot => slot.releaseContributionId !== slot.contributionId)
+                .map(slot => [slot.contributionId, slot.releaseContributionId]))
+            : undefined;
         let reactNativeGraphsBySlot: Map<string, Extract<PluginUiArtifactsManifestEntryV2, { tier: 'reactNative' }>[]> | undefined;
         const projectAccountArtifact = (contributionId: string, executable: Readonly<{ artifactId: string; exportName: string }>) => {
             reactNativeGraphsBySlot ??= indexReactNativeArtifactGraphsByArtifactAndExport(graphs);
@@ -2976,7 +2981,8 @@ function deriveAccountUiProjection(input: Readonly<{
                         ...(compatible ? { cacheKey: derivePluginReactNativeBundleCacheKey({ artifactDigest: graph.digest }),
                             cacheIdentity: { artifactDigest: graph.digest }, loadPolicy: { source: 'installedArtifact' } } : {}) }),
                 });
-                entries[entry.id] = Object.freeze({ ...entry, occurrenceId: custodyId, hostAccountOrigin });
+                const id = entries[entry.id] ? accountClientArtifactBundleId(entry.id, graph.artifactId) : entry.id;
+                entries[id] = Object.freeze({ ...entry, id, occurrenceId: custodyId, hostAccountOrigin });
             }
             return compatible;
         };
@@ -2985,19 +2991,25 @@ function deriveAccountUiProjection(input: Readonly<{
         Object.assign(dragSources, entities.dragSourcesById);
         Object.assign(dropTargets, entities.dropTargetsById);
         for (const definition of manifest.contributes.connectedAccountDescriptors ?? []) {
+            const contributionId = `connectedAccountDescriptors/${definition.id}`;
+            const releaseContributionId = releaseContributionIds?.get(contributionId);
             if (definition.authentication.account) {
-                projectAccountArtifact(`connectedAccountDescriptors/${definition.id}`, definition.authentication.account);
+                projectAccountArtifact(releaseContributionId ?? contributionId, definition.authentication.account);
             }
             connectedAccountDescriptors[buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: definition.id })] = Object.freeze({
                 id: definition.id, pluginId: manifest.id, occurrenceId: custodyId, definition, hostAccountOrigin,
+                ...(releaseContributionId ? { releaseContributionId } : {}),
                 nativeLoginRequiredBy: resolveConnectedAccountNativeLoginConstraintsV1({ pluginId: manifest.id, localId: definition.id }, readAccountAgents()),
             });
         }
         for (const definition of manifest.contributes.providers ?? []) {
             if (!definition.accountParsers) continue;
-            projectAccountArtifact(`providers/${definition.id}`, definition.accountParsers);
+            const contributionId = `providers/${definition.id}`;
+            const releaseContributionId = releaseContributionIds?.get(contributionId);
+            projectAccountArtifact(releaseContributionId ?? contributionId, definition.accountParsers);
             accountProviderParsers[buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: definition.id })] = Object.freeze({
                 id: definition.id, pluginId: manifest.id, occurrenceId: custodyId, definition, hostAccountOrigin,
+                ...(releaseContributionId ? { releaseContributionId } : {}),
             });
         }
         const packageAssetsById = new Map(selected.release?.packageAssetArchive?.resources.map(resource => [resource.resourceId, resource]));
@@ -3017,10 +3029,13 @@ function deriveAccountUiProjection(input: Readonly<{
                 resourceIds.add(resource.id);
                 continue;
             }
-            projectAccountArtifact(`resources/${resource.id}`, resource.execution.account);
+            const contributionId = `resources/${resource.id}`;
+            const releaseContributionId = releaseContributionIds?.get(contributionId);
+            projectAccountArtifact(releaseContributionId ?? contributionId, resource.execution.account);
             resources[buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: resource.id })] = Object.freeze({
                 id: resource.id, pluginId: manifest.id, occurrenceId: custodyId, resourceKind: resource.kind,
                 scope: resource.scope, contentType: resource.contentType, execution: resource.execution,
+                ...(releaseContributionId ? { releaseContributionId } : {}),
                 hostAccountOrigin, accountResourceDeclaration: resource,
             });
         }
@@ -3045,6 +3060,7 @@ function deriveAccountUiProjection(input: Readonly<{
                 scopes: action.scopes, surfaces: action.surfaces, execution,
                 ...(action.sessionTarget ? { sessionTarget: action.sessionTarget } : {}),
                 ...(action.widgetMetric ? { widgetMetric: action.widgetMetric } : {}),
+                ...(action.slash ? { slash: action.slash } : {}),
                 placementBindings: action.placementBindings, dangerLevel: action.dangerLevel,
                 ...(action.personOnly ? { personOnly: action.personOnly } : {}),
                 ...(action.approvalScope === undefined ? {} : { approvalScope: action.approvalScope }),
@@ -3120,6 +3136,12 @@ function deriveAccountUiProjection(input: Readonly<{
         }))),
         surfacePlacementsById: Object.freeze(Object.fromEntries(Object.entries(projection.surfacePlacementsById)
             .map(([key, entry]) => [key, withAccountSurfaceOrigin(entry)]))),
+        openableContentViewersById: Object.freeze(Object.fromEntries(Object.entries(projection.openableContentViewersById)
+            .map(([key, entry]) => {
+                const placement = projection.surfacePlacementsById[`surfacePlacement:${entry.pluginId}:${entry.destination.localId}`];
+                const hostAccountOrigin = placement?.binding.targetKind === 'app' ? accountUiOrigins.get(entry.pluginId) : undefined;
+                return [key, hostAccountOrigin ? Object.freeze({ ...entry, hostAccountOrigin }) : entry];
+            }))),
         settingsPagesById: Object.freeze(Object.fromEntries(Object.entries(projection.settingsPagesById)
             .map(([key, entry]) => [key, withAccountSurfaceOrigin(entry)]))),
         installedPackagesById: Object.freeze({ ...Object.fromEntries(bundles.map(bundle => [bundle.pluginId, {

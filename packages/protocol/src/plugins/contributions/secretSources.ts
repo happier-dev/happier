@@ -35,6 +35,7 @@ export type PluginSecretSourceFieldV1 = z.infer<typeof PluginSecretSourceFieldV1
 export const PluginSecretSourceListRequestV1Schema = lazyZodSchema(() => z.strictObject({
     account: z.string().check(z.minLength(1)), vaultId: z.optional(z.string().check(z.minLength(1))),
     itemId: z.optional(z.string().check(z.minLength(1))),
+    vaultsOnly: z.optional(z.literal(true)),
 }));
 export type PluginSecretSourceListRequestV1 = z.infer<typeof PluginSecretSourceListRequestV1Schema>;
 export const PluginSecretSourceListResultV1Schema = lazyZodSchema(() => z.union([

@@ -95,7 +95,6 @@ for (const pinServerPort of [true, false]) test(`background start waits for read
   const fixture = await createStartableRuntimeSnapshotFixture(t, {
     stackName: 'runtime-detached-owner',
     serverReadyDelayMs: 4_000,
-    listenerDiscoveryMode: 'delayed-group-proof',
   });
   if (!pinServerPort) {
     const envPath = join(fixture.stackDir, 'env');
@@ -120,7 +119,6 @@ for (const pinServerPort of [true, false]) test(`background start waits for read
     HAPPIER_STACK_STACK: fixture.stackName,
     HAPPIER_STACK_ENV_FILE: join(fixture.stackDir, 'env'),
     HAPPIER_TEST_BACKGROUND_START_ARGS: JSON.stringify(startArgs),
-    ...fixture.listenerDiscoveryEnv,
   };
   await writeFile(executorPath, `
 import { spawnSync } from 'node:child_process';
@@ -575,7 +573,7 @@ test('hstack stack start --runtime --restart restarts the daemon in service mode
   }
 });
 
-test('hstack stack start --runtime --restart restores a running named identity daemon with stale runtime intent', async (t) => {
+test('hstack stack start --runtime --restart preserves a running named identity daemon with stale runtime intent', async (t) => {
   const rootDir = stackRootDirFromMeta(import.meta.url);
   const fixture = await createStartableRuntimeSnapshotFixture(t, { stackName: 'runtime-daemon-identity-reload' });
   const identity = 'account-a';
@@ -628,14 +626,13 @@ test('hstack stack start --runtime --restart restores a running named identity d
     const restartRes = await runNode(restartArgs, { cwd: rootDir, env: baseEnv });
     assert.equal(restartRes.code, 0, `stdout:\n${restartRes.stdout}\nstderr:\n${restartRes.stderr}`);
     await waitForHealth(fixture.baseUrl, { timeoutMs: 30_000 });
-    await waitFor(async () => {
-      const after = await checkDaemonStatePingAware(identityHome, { serverUrl: fixture.baseUrl, env: baseEnv });
-      return /running/i.test(String(after?.status ?? '')) && Number(after?.pid) !== Number(before?.pid);
-    }, { timeoutMs: 30_000, label: 'named identity daemon after stack reload' });
+    const after = await checkDaemonStatePingAware(identityHome, { serverUrl: fixture.baseUrl, env: baseEnv });
+    assert.match(String(after?.status ?? ''), /running/i);
+    assert.equal(after.pid, before.pid, 'a Stack restart must preserve the named daemon process');
 
     const identityLog = await readFile(join(identityHome, 'runtime-daemon.log'), 'utf8');
-    assert.equal(identityLog.split(/\r?\n/).filter(line => line.startsWith('start:')).length, 2,
-      'one initial launch and one replacement launch');
+    assert.equal(identityLog.split(/\r?\n/).filter(line => line.startsWith('start:')).length, 1,
+      'the named daemon launches only when explicitly started');
   } finally {
     await runNode([join(rootDir, 'bin', 'hstack.mjs'), 'stack', 'stop', fixture.stackName, '--yes'], {
       cwd: rootDir,

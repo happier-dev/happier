@@ -207,6 +207,9 @@ func (t *leaseRoundTripper) roundTrip(request *http.Request, allowAuthRetry bool
 	for name, value := range lease.Headers {
 		outbound.Header.Set(name, value)
 	}
+	if t.entry.Provider == ProviderMeta && outbound.URL.Path == "/v1/responses" {
+		normalizeMetaResponsesInput(outbound)
+	}
 	response, err := t.base.RoundTrip(outbound)
 	if err != nil || response == nil {
 		return response, err

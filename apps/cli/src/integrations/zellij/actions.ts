@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder';
 import { spawn } from 'node:child_process';
 
 import {
@@ -50,7 +51,9 @@ export type ZellijActions = Readonly<{
     sessionName: string;
     cwd?: string;
     defaultShell?: string;
+    layoutPath?: string;
   }> & ZellijTimeoutParams): Promise<ZellijCommandResult>;
+  isSessionListed(params: ZellijActionParams & Readonly<{ sessionName: string }> & ZellijTimeoutParams): Promise<boolean>;
   runCommand(params: ZellijActionParams & Readonly<{
     sessionName: string;
     cwd?: string;
@@ -154,6 +157,8 @@ function runZellijUnbounded(
       windowsHide: true,
     });
 
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
     let stdout = '';
     let stderr = '';
     let settled = false;
@@ -181,11 +186,11 @@ function runZellijUnbounded(
       : undefined;
     timeoutHandle?.unref?.();
 
-    child.stdout?.on('data', (chunk) => {
-      stdout += chunk.toString();
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdout += stdoutDecoder.write(chunk);
     });
-    child.stderr?.on('data', (chunk) => {
-      stderr += chunk.toString();
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderr += stderrDecoder.write(chunk);
     });
     child.on('error', (error) => {
       if (!timedOut) finish(() => reject(error));
@@ -193,7 +198,11 @@ function runZellijUnbounded(
     child.on('close', (code) => {
       if (timedOut) return;
       finish(() => {
-        resolve({ exitCode: code ?? 1, stdout, stderr });
+        resolve({
+          exitCode: code ?? 1,
+          stdout: stdout + stdoutDecoder.end(),
+          stderr: stderr + stderrDecoder.end(),
+        });
       });
     });
   });
@@ -245,13 +254,14 @@ function splitUtf8CodePointChunks(text: string, chunkSize: number): Buffer[] {
 }
 
 export async function attachCreateBackground(
-  params: ZellijActionParams & Readonly<{ sessionName: string; cwd?: string; defaultShell?: string }> & ZellijTimeoutParams,
+  params: ZellijActionParams & Readonly<{ sessionName: string; cwd?: string; defaultShell?: string; layoutPath?: string }> & ZellijTimeoutParams,
 ): Promise<ZellijCommandResult> {
-  const args = ['attach', '--create-background', params.sessionName];
-  if (params.cwd || params.defaultShell) {
+  const args = ['attach', '--create-background', ...(params.layoutPath ? ['--forget'] : []), params.sessionName];
+  if (params.cwd || params.defaultShell || params.layoutPath) {
     args.push('options');
     if (params.cwd) args.push('--default-cwd', params.cwd);
     if (params.defaultShell) args.push('--default-shell', params.defaultShell);
+    if (params.layoutPath) args.push('--default-layout', params.layoutPath);
   }
   return runZellij(params, args, { cwd: params.cwd, timeoutMs: params.timeoutMs, action: 'attach' });
 }
@@ -260,6 +270,15 @@ export async function attachForeground(
   params: ZellijActionParams & Readonly<{ sessionName: string }>,
 ): Promise<ZellijCommandResult> {
   return await runZellijForeground(params, ['attach', params.sessionName]);
+}
+
+export async function isSessionListed(
+  params: ZellijActionParams & Readonly<{ sessionName: string }> & ZellijTimeoutParams,
+): Promise<boolean> {
+  const result = await runZellij(params, ['list-sessions', '--short'], {
+    timeoutMs: params.timeoutMs, action: 'list-sessions',
+  });
+  return result.exitCode === 0 && result.stdout.split(/\r?\n/).includes(params.sessionName);
 }
 
 export async function runCommand(
@@ -382,6 +401,7 @@ export async function killSession(
 
 export const defaultZellijActions: ZellijActions = {
   attachCreateBackground,
+  isSessionListed,
   runCommand,
   writeBytesChunked,
   pasteText,

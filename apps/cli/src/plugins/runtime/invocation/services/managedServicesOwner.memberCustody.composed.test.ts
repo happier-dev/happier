@@ -46,6 +46,7 @@ import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/run
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -226,7 +227,7 @@ describe('Machine custody over a member Service', () => {
                 : boxed;
             if (!projected) throw new Error('Expected authenticated requester HTTP projection');
             const { kind: _admittedKind, ...machineAdmission } = admission;
-            const result = await executeExternalAction({ actionId, envelope,
+            const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope,
                 principal: { accountId: actor, authentication: { kind: 'account', tokenEpoch: 0 }, authority: 'present_user' },
                 executionAuthorization: projected, currentMachineId: machine.id, currentAccountId: custodian.id,
                 currentInstallationId: installation.installationId, currentServerId: homeId,

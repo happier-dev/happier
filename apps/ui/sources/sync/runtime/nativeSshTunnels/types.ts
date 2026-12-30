@@ -43,6 +43,8 @@ export type NativeSshTunnelSupervisor = Readonly<{
     ensureTunnel: (request: NativeSshTunnelRequest) => Promise<NativeSshTunnelLease>;
     listTunnels: () => NativeSshTunnelSnapshot;
     releaseTunnel: (leaseId: string) => Promise<void>;
+    /** Stops the addressed endpoint for all holders. */
+    retireTunnel: (leaseId: string) => Promise<void>;
     markSuspended: () => void;
     markForeground: () => Promise<void>;
     dispose: () => Promise<void>;

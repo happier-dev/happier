@@ -69,7 +69,7 @@ function decide(capture: TerminalScreenCapture, prompt: string | undefined): Rec
     modeCycleSafe: isSafeWindowForModeCycle(state),
     steerVeto: resolveClaudeScreenInFlightSteerVeto(state),
     ownDraft: classifyClaudeOwnComposerDraft({ screen: state, rawText: parserInput,
-      ownComposerTexts: { matches: draft => own.length > 0
+      ownComposerTexts: { matches: draft => typeof draft === 'string' && own.length > 0
         && isClaudeUnifiedComposerTextMatch({ promptText: own, composerText: draft, allowShortVisibleWindow: true }) } }),
     styleEvidence: state.composerContent ? hasComposerLineStyleEvidence(parserInput, state.composerContent) : null,
     beforeSubmit,

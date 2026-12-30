@@ -11,7 +11,11 @@ import {
   parseLocalVoiceSttSettings,
   resolveLocalVoiceAdapterSettings,
   resolveLocalVoiceRecognitionLanguage,
+  resolveLocalVoiceSttRequestedPackId,
 } from '@/voice/local/localVoiceSettings';
+import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
+import type { FeatureLocalPolicySettings } from '@/sync/domains/features/featureLocalPolicy';
+import { DaemonVoiceInferenceClient } from '@/voice/runtime/daemonInference/DaemonVoiceInferenceClient';
 import { DaemonSttController } from '@/voice/runtime/daemonInference/DaemonSttController';
 import { resolveDaemonVoiceInferenceExecution } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
 import { createBundledSpeechRuntime } from '@/voice/runtime/bundledSpeech/bundledSpeechRuntime';
@@ -34,6 +38,7 @@ const RECORDED_AUDIO_STT_FAILURE_CODES: ReadonlySet<string> = new Set([
   ...DAEMON_VOICE_INFERENCE_CLIENT_ERROR_CODES,
   'invalid_response',
   'transfer_failed',
+  'speech_endpoint_unreachable',
   RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE,
   MACHINE_RPC_UNREACHABLE_ERROR_CODE,
 ]);
@@ -48,6 +53,7 @@ export function resolveRecordedAudioTranscriptionFailureReason(error: unknown): 
   const machineCode = readMachineRequestReachabilityFailureCodeV1(error);
   if (machineCode) return `stt_${machineCode}`;
   const code = readSafeVoiceRuntimeFailureCode(error);
+  if (code === 'stt_language_unavailable') return code;
   if (code && RECORDED_AUDIO_STT_FAILURE_CODES.has(code)) return `stt_${code.toLowerCase()}`;
   if (isVoiceHomeUnreachableFailure(error)) return SERVER_UNREACHABLE_ERROR_CODE;
   return 'stt_failed';
@@ -59,6 +65,7 @@ export type RecordedAudioTranscriptionRequest = Readonly<{
   webBlob?: Blob | null;
   executionMachineId?: string | null;
   settings: any;
+  featureSettings?: FeatureLocalPolicySettings;
   capturePurpose?: 'dictation' | 'conversation';
   signal?: AbortSignal | null;
 }>;
@@ -82,12 +89,13 @@ async function transcribeWithLocalNeuralRecordedAudio(params: RecordedAudioTrans
     requestedExecution: localNeural?.execution ?? 'auto',
     sessionId: params.sessionId ?? null,
     surface: 'stt',
+    featureSettings: params.featureSettings,
   });
   if (execution !== 'daemon') {
     return null;
   }
 
-  const packId = typeof localNeural?.assetId === 'string' && localNeural.assetId.trim() ? localNeural.assetId.trim() : null;
+  const packId = resolveLocalVoiceSttRequestedPackId(localNeural.assetId);
   const language = resolveLocalVoiceRecognitionLanguage(params.settings, params.capturePurpose);
   const preparedSource = await prepareDaemonVoiceInferenceSttSource({
     uri: params.uri,
@@ -95,7 +103,10 @@ async function transcribeWithLocalNeuralRecordedAudio(params: RecordedAudioTrans
   });
   if (params.signal?.aborted) return null;
 
-  const transcription = await new DaemonSttController().transcribeRecordedAudio({
+  const client = params.featureSettings ? new DaemonVoiceInferenceClient({
+    isRuntimeFeatureEnabled: input => isRuntimeFeatureEnabled({ ...input, settings: params.featureSettings }),
+  }) : undefined;
+  const transcription = await new DaemonSttController({ client }).transcribeRecordedAudio({
     sessionId: params.sessionId ?? null,
     machineTarget: params.executionMachineId
       ? { machineId: params.executionMachineId }
@@ -139,6 +150,7 @@ async function transcribeWithRegisteredSpeechProvider(input: Readonly<{
   try {
     return await input.runtime.transcribeRecordedAudio(input.providerId, {
       uri: input.params.uri,
+      webBlob: input.params.webBlob,
       providerConfig,
       ...(input.params.capturePurpose ? { capturePurpose: input.params.capturePurpose } : {}),
       // The attempt already captured its daemon; the registered speech upload

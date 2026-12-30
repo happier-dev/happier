@@ -2,12 +2,21 @@ import { expect, it } from 'vitest';
 import { DATABASE_CAPTURE_RESOURCE_REF_V1 } from '@happier-dev/plugin-sdk/database';
 import { PLUGIN_MANIFEST } from './manifest.js';
 import { telemetryCaptureRequestDataActions } from './captureRequestData.js';
+import { TELEMETRY_EXCEPTION_SOURCE_ACTION_IDS } from './exceptions/sourceActions.js';
+import { TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1 } from './exceptions/issueRecord.js';
 import { capturePreferenceKey } from './configuration.js';
 
 const action = telemetryCaptureRequestDataActions['capture/request-data'];
 const project = { serverId: 'home', machineId: 'theirs', projectId: 'shop' };
 const other = { ...project, projectId: 'blog' };
 const names = async (input: unknown, resourceId?: string) => (await action.run(action.inputSchema.parse({ input, ...(resourceId ? { resourceId } : {}) }))).kv;
+
+it('names the Exceptions collection for the installed scanner', async () => {
+  const actionId = TELEMETRY_EXCEPTION_SOURCE_ACTION_IDS.scan;
+  expect(action.execution.requestDataFor.actions).toContain(actionId);
+  await expect(action.run(action.inputSchema.parse({ actionId, input: {} })))
+    .resolves.toEqual({ queries: [TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1.id] });
+});
 
 it('names the Capture choice of the Project each request works in', async () => {
   const worktree = { kind: 'worktree', ...project, workspaceId: 'checkout' };

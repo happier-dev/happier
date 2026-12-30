@@ -23,24 +23,29 @@ import type { BaseModalConfig, CustomModalInjectedProps } from '@/modal/types';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { getStorage, useStorage, useLocalSetting } from '@/sync/domains/state/storage';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
-import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureTitle } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
 import { createArtifactActionsClient, type ArtifactActionFailure, type ArtifactActionsClient } from './artifactActionsClient';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { readArtifactHistoryAuthorV1, type ArtifactHistoryWriterV1, type ArtifactBodySavedByV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
 import type { ArtifactBodyV1, ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { MemoryChangeV1 } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
 import { MemoryDocBodyV1StoredSchema } from '@happier-dev/protocol/prompts/library/memoryDocV1';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
-import { ArtifactBinaryBody } from './ArtifactBinaryBody';
-import { ArtifactProseBody } from './ArtifactProseBody';
+import { ArtifactVersionBody } from './ArtifactVersionBody';
+import { artifactViewRoute } from './artifactViewRoute';
+import { opensInArtifactView } from './artifactBrowserModel';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { presentArtifactActionFailure } from './artifactActionFailure';
+import { artifactRevisionFacts } from './artifactRevisionFacts';
 import { showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 
-type Revision = Readonly<{ bodyVersion: number; body: ArtifactBodyV1 | null; createdAt: number; sizeBytes: number; provenance?: ArtifactRevisionProvenanceV1 }>;
+type Revision = Readonly<{ bodyVersion: number; body: ArtifactBodyV1 | null; createdAt: number; sizeBytes: number; provenance?: ArtifactRevisionProvenanceV1; bodySavedBy?: ArtifactBodySavedByV1 }>;
 type MemoryReceipt = Readonly<{ bodyVersion: number; previousBodyVersion?: number; changes: readonly MemoryChangeV1[] }>;
 
 function retainedMemoryFacts(body: ArtifactBodyV1 | null | undefined): ReadonlyMap<string, string> {
@@ -73,23 +78,12 @@ const RetainedMemoryChanges = React.memo(function RetainedMemoryChanges({ receip
     </ScrollView>;
 });
 
-function revisionSubtitle(createdAt: number, provenance: ArtifactRevisionProvenanceV1 | undefined, ownAccountId: string | null,
-    acceptedSuggestion: boolean): string {
-    const labels = [formatRelativeTimeShort(createdAt, Date.now())];
-    // A version an accepted suggestion made says so; who saved it is the decision's, already on its thread.
-    if (acceptedSuggestion) labels.push(t('artifacts.browser.history.acceptedSuggestion'));
-    else if (provenance) {
-        labels.push(provenance.savedBy.kind === 'agent' ? t('artifacts.browser.history.savedByAgentSession')
-            // The reader's own saves say so; another person's save stays the neutral fact.
-            : provenance.savedBy.accountId === ownAccountId ? t('artifacts.browser.provenance.savedByYou')
-                : t('artifacts.browser.history.savedByUser'));
-        if (provenance.restoredFromBodyVersion !== undefined)
-            labels.push(t('artifacts.browser.history.restoredVersion', { n: provenance.restoredFromBodyVersion }));
-    }
-    return labels.join(' · ');
-}
-
-type HistoryData = Readonly<{ revisions: readonly Revision[]; retentionCount: number }>;
+type HistoryData = Readonly<{
+    revisions: readonly Revision[];
+    retentionCount: number;
+    historyWriters?: readonly ArtifactHistoryWriterV1[];
+    currentRevision?: Readonly<{ bodyVersion: number; body: string }>;
+}>;
 type HistoryState = Readonly<{
     client: ArtifactActionsClient;
     artifactId: string;
@@ -98,7 +92,7 @@ type HistoryState = Readonly<{
     failure: ArtifactActionFailure | null;
 }>;
 type HistorySelection = Readonly<{ client: ArtifactActionsClient; artifactId: string; bodyVersion: number }>;
-type HistoryArtifact = Pick<DecryptedArtifact, 'id' | 'title' | 'headerVersion' | 'bodyVersion' | 'body' | 'updatedAt' | 'provenance' | 'seq' | 'access'>;
+type HistoryArtifact = Pick<DecryptedArtifact, 'id' | 'title' | 'headerVersion' | 'bodyVersion' | 'body' | 'updatedAt' | 'provenance' | 'bodySavedBy' | 'seq' | 'access' | 'header' | 'rawHeader'>;
 type CurrentDoc = Extract<Awaited<ReturnType<ArtifactActionsClient['readDoc']>>, { ok: true }>['value']['artifact'];
 type HistorySubject = Readonly<{
     artifactId: string;
@@ -175,11 +169,8 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
         ? activeArtifact : retainedArtifact.current;
     React.useEffect(() => { retainedArtifact.current = artifact; }, [artifact]);
     const readBinary = React.useCallback<typeof sync.fetchArtifactBinary>(async (artifactId, reference, signal) => {
-        // This byte reader is active-Home-only. Admission here binds its existing scope guard to the
-        // captured subject; Sync rechecks the same Account before/after every await, including release.
-        if (!areServerAccountScopesEqual(getActiveServerAccountScope(), scope))
-            throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
-        return sync.fetchArtifactBinary(artifactId, reference, signal);
+        const { readArtifactBinaryForAccount } = await import('@/sync/ops/actions/actionAccountContext');
+        return readArtifactBinaryForAccount(scope, artifactId, reference, signal);
     }, [scope]);
     const rowDensity = useItemDensityInputs().resolved;
     const listColors = React.useMemo(() => ({ secondary: theme.colors.text.secondary, tertiary: theme.colors.text.tertiary, divider: theme.colors.border.subtle }),
@@ -199,14 +190,17 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
     const [state, setState] = React.useState<HistoryState | null>(null);
     const [selection, setSelection] = React.useState<HistorySelection | null>(null);
     const [restoring, setRestoring] = React.useState(false);
+    /** Comparing pages and files: which of the two is on screen, in the same place. */
+    const [comparedSide, setComparedSide] = React.useState<'version' | 'now'>('version');
     const [restoreFailure, setRestoreFailure] = React.useState<ArtifactActionFailure | null>(null);
     // A version whose bytes can no longer be read (the document is gone) has nothing to restore.
     const [unreadableBodyVersion, setUnreadableBodyVersion] = React.useState<number | null>(null);
     const [refreshIntent, requestRefresh] = React.useReducer((intent: number) => intent + 1, 0);
     const artifactId = props.artifactId;
-    const current = artifact?.bodyVersion;
+    const cachedBodyVersion = artifact?.bodyVersion;
     const compareFrom = props.compareFromBodyVersion;
     const history = state?.client === client && state.artifactId === artifactId ? state : null;
+    const current = history?.data?.currentRevision?.bodyVersion ?? cachedBodyVersion;
     const historyFailure = history?.failure ?? null;
     const selected = selection?.client === client && selection.artifactId === artifactId ? selection.bodyVersion : null;
     const historyRevisions = history?.data?.revisions;
@@ -234,12 +228,17 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
         invoke: () => setSelection({ client, artifactId, bodyVersion: revision.bodyVersion }),
     })), [artifactId, client, derivedHistory.earlier]);
     const revisionCommands = useCurrentUiContextLocalCommands(localCommandEntries, { foregroundOverlay: true, contextKey: artifactId, unbound: 'local' });
+    const historyWriters = history?.data?.historyWriters;
+    const writersByVersion = React.useMemo(() =>
+        new Map(historyWriters?.map(writer => [writer.bodyVersion, writer])), [historyWriters]);
     const listedRevisions = React.useMemo(() => derivedHistory.earlier.map(revision => ({
         bodyVersion: revision.bodyVersion,
         title: t('artifacts.browser.history.version', { n: revision.bodyVersion }),
-        subtitle: revisionSubtitle(revision.createdAt, revision.provenance, scope?.accountId ?? null, props.acceptedVersions?.has(revision.bodyVersion) === true),
-        detail: formatAppDataBytes(revision.sizeBytes, { kind: 'storage' }),
-    })), [derivedHistory.earlier, props.acceptedVersions, scope?.accountId]);
+        subtitle: artifactRevisionFacts(revision.createdAt, readArtifactHistoryAuthorV1(writersByVersion.get(revision.bodyVersion), revision),
+            revision.provenance?.restoredFromBodyVersion, props.acceptedVersions?.has(revision.bodyVersion) === true),
+        // A file's row holds only a reference to it; the reference states the file's own size.
+        detail: formatAppDataBytes(revision.body && typeof revision.body === 'object' ? revision.body.sizeBytes : revision.sizeBytes, { kind: 'storage' }),
+    })), [derivedHistory.earlier, props.acceptedVersions, writersByVersion]);
     const handleSelectVersion = React.useCallback((bodyVersion: number) => {
         void revisionCommands.invoke(`version:${bodyVersion}`);
     }, [revisionCommands]);
@@ -258,8 +257,9 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
             const revisions: Revision[] = outcome.value.revisions
                 .map((row): Revision => ('body' in row ? row : { ...row, body: null }))
                 .sort((a, b) => b.bodyVersion - a.bodyVersion);
-            setState({ client, artifactId, data: { revisions, retentionCount: outcome.value.retentionCount }, loading: false, failure: null });
-            const earlier = revisions.filter(revision => revision.bodyVersion !== current);
+            const { currentRevision, retentionCount, historyWriters } = outcome.value;
+            setState({ client, artifactId, data: { revisions, retentionCount, currentRevision, historyWriters }, loading: false, failure: null });
+            const earlier = revisions.filter(revision => revision.bodyVersion !== (currentRevision?.bodyVersion ?? cachedBodyVersion));
             setSelection(previous => {
                 if (previous?.client === client && previous.artifactId === artifactId
                     && earlier.some(revision => revision.bodyVersion === previous.bodyVersion)) return previous;
@@ -270,17 +270,21 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
             });
         });
         return () => { active = false; };
-    }, [client, artifactId, compareFrom, current, refreshIntent]);
+    }, [client, artifactId, compareFrom, cachedBodyVersion, refreshIntent]);
 
     const restore = React.useCallback(async (bodyVersion: number) => {
         if (!artifact || artifact.bodyVersion === undefined) return;
         setRestoring(true);
         setRestoreFailure(null);
-        const outcome = await client.restoreRevision({
+        const restoreInput = {
             artifactId: props.artifactId,
             bodyVersion,
             expectedRevision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion },
-        });
+        };
+        const kind = (artifact.rawHeader ?? artifact.header)?.kind;
+        const outcome = kind === DESIGN_WORK_ARTIFACT_KIND_V1
+            ? await client.restoreDesignRevision(restoreInput)
+            : await client.restoreRevision(restoreInput);
         if ('approvalId' in outcome) {
             props.onClose();
             if (scope) router.push(`/inbox/approvals/${encodeURIComponent(outcome.approvalId)}?serverId=${encodeURIComponent(scope.serverId)}` as never);
@@ -321,22 +325,36 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
         </View>;
     }
 
-    const currentProvenance = derivedHistory.currentRevision?.provenance ?? artifact?.provenance;
+    const cachedCurrent = artifact?.bodyVersion === current ? artifact : undefined;
+    const currentProvenance = derivedHistory.currentRevision?.provenance ?? cachedCurrent?.provenance;
+    const currentAuthor = readArtifactHistoryAuthorV1(current === undefined ? undefined : writersByVersion.get(current), {
+        provenance: currentProvenance,
+        bodySavedBy: derivedHistory.currentRevision?.bodySavedBy ?? cachedCurrent?.bodySavedBy,
+    });
     const earlier = derivedHistory.earlier;
     const chosen = earlier.find((revision) => revision.bodyVersion === selected) ?? (sideBySide ? earlier[0] ?? null : null);
     const versionNumber = (revision: Revision) => revision.bodyVersion;
-    const currentBody = derivedHistory.currentRevision?.body ?? artifact?.body ?? null;
+    const currentBody = history.data.currentRevision?.body ?? derivedHistory.currentRevision?.body ?? artifact?.body ?? null;
     const compareUnavailableReason = compareFrom === undefined ? null
         : currentBody === null ? 'artifacts.browser.history.compareCurrentUnavailable'
             : !derivedHistory.hasCompareFrom
                 ? 'artifacts.browser.history.compareReviewedUnavailable' : null;
 
+    // Words are compared as words; a page, a picture or a file is looked at in turn, in the same place.
+    const compares = compareFrom !== undefined && !compareUnavailableReason && chosen !== null && chosen.body !== null && currentBody !== null;
+    const comparesText = compares && typeof chosen.body === 'string' && typeof currentBody === 'string'
+        && !isArtifactHtmlHeaderV1(artifact?.rawHeader ?? artifact?.header);
+    // Only a document has a page for one version; a memory or a prompt is read where it lives.
+    const opensElsewhere = !artifact || !opensInArtifactView(artifact);
+    const comparesBySide = compares && !comparesText && current !== undefined;
+    const showsNow = comparesBySide && comparedSide === 'now';
+    const shownBody = showsNow ? currentBody : chosen?.body ?? null;
     const list = (
         <HappierArtifactRevisionList
             sideBySide={sideBySide}
             title={t('artifacts.browser.history.versionsLabel')}
             currentTitle={t('artifacts.browser.history.current')}
-            currentSubtitle={artifact ? revisionSubtitle(artifact.updatedAt, currentProvenance, scope?.accountId ?? null, current !== undefined && props.acceptedVersions?.has(current) === true) : undefined}
+            currentSubtitle={artifact ? artifactRevisionFacts(artifact.updatedAt, currentAuthor, currentProvenance?.restoredFromBodyVersion, current !== undefined && props.acceptedVersions?.has(current) === true) : undefined}
             currentLabel={t('artifacts.browser.history.now')}
             retentionLabel={earlier.length === 0 ? t('artifacts.browser.history.empty') : t('artifacts.browser.history.keeps', { count: history.data.retentionCount })}
             revisions={listedRevisions}
@@ -362,17 +380,39 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
                     onPress={() => setSelection(null)}
                 />
             ) : null}
-            <Text style={styles.caption}>
-                {`${t('artifacts.browser.history.version', { n: versionNumber(chosen) })} · ${formatRelativeTimeShort(chosen.createdAt, Date.now())}`}
-            </Text>
-            <ScrollView style={styles.previewScroll}>
-                {compareFrom !== undefined && !compareUnavailableReason && typeof chosen.body === 'string' && typeof currentBody === 'string'
-                    ? <ProseDiffViewer mode="text" testID="artifact-history:changes" oldText={chosen.body} newText={currentBody}
+            <View style={styles.previewHead}>
+                {comparesBySide ? <SegmentedTabBar
+                    testIDPrefix="artifact-history:compare"
+                    accessibilityLabel={t('artifacts.browser.history.compareLatest')}
+                    tabs={[{ id: 'version', label: t('artifacts.browser.history.version', { n: versionNumber(chosen) }) },
+                        { id: 'now', label: t('artifacts.browser.history.now') }]}
+                    activeTabId={comparedSide}
+                    onSelectTab={setComparedSide}
+                /> : <Text style={[styles.caption, styles.previewCaption]}>
+                    {`${t('artifacts.browser.history.version', { n: versionNumber(chosen) })} · ${formatRelativeTimeShort(chosen.createdAt, Date.now())}`}
+                </Text>}
+                {/* Its own page: a link to exactly this version, with its Download. */}
+                {scope && chosen.bodyVersion !== compareFrom && !opensElsewhere ? <RoundButton
+                    testID="artifact-history:open"
+                    size="small"
+                    display="inverted"
+                    title={t('artifacts.browser.history.openVersion')}
+                    textStyle={{ color: theme.colors.text.secondary }}
+                    onPress={() => {
+                        props.onClose();
+                        router.push(artifactViewRoute(artifactId, { serverId: scope.serverId, bodyVersion: chosen.bodyVersion }) as never);
+                    }}
+                /> : null}
+            </View>
+            <ScrollView style={styles.previewScroll} contentContainerStyle={styles.previewScrollContent}>
+                {comparesText
+                    ? <ProseDiffViewer mode="text" testID="artifact-history:changes" oldText={chosen.body as string} newText={currentBody as string}
                         prose={{ oldLabel: t('artifacts.browser.history.version', { n: versionNumber(chosen) }), newLabel: t('artifacts.browser.history.now') }} />
-                    : typeof chosen.body === 'string' ? <ArtifactProseBody markdown={chosen.body} />
-                    : chosen.body ? <ArtifactBinaryBody artifactId={props.artifactId} reference={chosen.body} name={artifact?.title || t('artifacts.untitled')} readBytes={readBinary} scope={client.scope}
-                        onReadFailedForGood={() => setUnreadableBodyVersion(chosen.bodyVersion)} />
-                        : <Text style={styles.caption}>{t('artifacts.noContent')}</Text>}
+                    : shownBody === null ? <Text style={styles.caption}>{t('artifacts.noContent')}</Text>
+                        : <ArtifactVersionBody artifact={{ id: artifactId, title: artifact?.title ?? null, headerVersion: artifact?.headerVersion ?? 0,
+                            header: artifact?.header, rawHeader: artifact?.rawHeader }}
+                            bodyVersion={showsNow ? current : chosen.bodyVersion} body={shownBody} readBytes={readBinary} scope={client.scope}
+                            onReadFailedForGood={showsNow ? undefined : () => setUnreadableBodyVersion(chosen.bodyVersion)} />}
             </ScrollView>
         </View>
     ) : null;
@@ -404,7 +444,12 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
             ) : null}
             {props.memoryReceipt ? <RetainedMemoryChanges receipt={props.memoryReceipt} revisions={history.data.revisions} /> : null}
             <View style={sideBySide ? styles.columns : styles.stack}>
-                {sideBySide || chosen === null ? list : null}
+                {sideBySide || chosen === null ? (
+                    <ScrollView style={sideBySide ? styles.listPane : styles.previewScroll}
+                        contentContainerStyle={sideBySide ? styles.listPaneContent : undefined}>
+                        {list}
+                    </ScrollView>
+                ) : null}
                 {preview}
             </View>
             {chosen && ((canRestore && unreadableBodyVersion !== chosen.bodyVersion) || restoreFailure) ? (
@@ -468,9 +513,9 @@ export function showArtifactHistorySheet(params: Readonly<{
     if (!client) return;
     const doc = params.currentDoc?.artifactId === params.artifactId ? params.currentDoc : undefined;
     const currentArtifact: HistoryArtifact | undefined = doc ? {
-        id: doc.artifactId, title: typeof doc.header.title === 'string' ? doc.header.title : null,
+        id: doc.artifactId, title: typeof doc.header.title === 'string' ? doc.header.title : null, header: undefined, rawHeader: doc.header,
         headerVersion: doc.revision.headerVersion, bodyVersion: doc.revision.bodyVersion, body: doc.body,
-        updatedAt: doc.updatedAt, provenance: doc.provenance, seq: doc.seq, access: doc.access,
+        updatedAt: doc.updatedAt, provenance: doc.provenance, bodySavedBy: doc.displaySavedBy, seq: doc.seq, access: doc.access,
     } : params.currentArtifact?.id === params.artifactId ? params.currentArtifact
         : areServerAccountScopesEqual(state.profileScope, client.scope) ? state.artifacts[params.artifactId] : undefined;
     Modal.show({
@@ -530,6 +575,19 @@ const stylesheet = StyleSheet.create((theme) => ({
     previewScroll: {
         flex: 1,
     },
+    // A drawn version (a Design, a Workflow) fills the preview; longer text still scrolls.
+    previewScrollContent: {
+        flexGrow: 1,
+    },
+    // The list keeps its own width and hairline; the pane only scrolls it, at least as tall as the preview.
+    listPane: {
+        flexGrow: 0,
+        flexShrink: 0,
+    },
+    listPaneContent: {
+        flexGrow: 1,
+        flexDirection: 'row',
+    },
     memoryChanges: {
         flexGrow: 0,
         maxHeight: '40%',
@@ -538,6 +596,16 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingHorizontal: theme.space.s16,
         paddingVertical: theme.space.s10,
         gap: theme.space.s10,
+    },
+    previewHead: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: theme.space.s6,
+    },
+    previewCaption: {
+        flexShrink: 1,
     },
     caption: {
         fontSize: 12.5,

@@ -1,6 +1,7 @@
 import { basename } from 'node:path';
 import { ReviewCommentsMessageMetaV1Schema } from '@happier-dev/protocol/messages/structured/reviewCommentsV1';
 import { SessionAttachmentsMessageMetaV1Schema } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
+import { isUnsafeSessionMediaMetadataString } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 
 import { createTransferPathAllowanceRegistry } from '@/transfers/targets/createTransferPathAllowanceRegistry';
 import {
@@ -15,10 +16,7 @@ import {
     inferSessionMediaMimeTypeFromName,
     normalizeSessionMediaMimeType,
 } from '@/session/media/mime';
-import {
-    isUnsafeSessionMediaMetadataString,
-    sanitizeSessionMediaIdentifier,
-} from '@/session/media/names';
+import { sanitizeSessionMediaIdentifier } from '@/session/media/names';
 import type { FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import type { SessionMediaFailureV1 } from '@happier-dev/protocol';
 import type { ACPProvider } from '../../sessionMessageTypes';
@@ -32,6 +30,7 @@ import type {
 
 export type SessionMediaBridgeInput = Readonly<{
     source: SessionMediaIngestionSource;
+    mediaId?: string;
     origin: SessionMediaOrigin;
     suggestedName?: string;
     createdAtMs?: number;
@@ -346,6 +345,7 @@ export async function persistSessionMediaForTranscript(
                     role: deps.request.role,
                     category: deps.request.category,
                     source: entry.source,
+                    ...(entry.mediaId === undefined ? {} : { mediaId: entry.mediaId }),
                     origin: entry.origin,
                     ...(entry.suggestedName ? { suggestedName: entry.suggestedName } : {}),
                     ...(typeof entry.createdAtMs === 'number' ? { createdAtMs: entry.createdAtMs } : {}),

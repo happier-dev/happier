@@ -31,6 +31,9 @@ import { SessionViewerSourceAccountScopeProvider } from '@/components/sessions/v
 import { ComputerScreenViewer } from '@/components/computer/ComputerScreenViewer';
 import { AgentInput } from '@/components/sessions/agentInput';
 import { LegendList, type LegendListRef } from '@legendapp/list/react-native';
+import { SessionOpenDestinationSchema } from '@happier-dev/protocol/actions/sessionOpenDestination';
+import { resolveSessionOpenDestinationRoute } from '@/sync/ops/actions/sessionOpenDestinationRoute';
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { DEFAULT_HOME_ATMOSPHERE } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AtmosphereLayer } from '@/components/atmosphere/AtmosphereLayer';
 import { atmosphereStageStore } from '@/components/atmosphere/atmosphereStage';
@@ -40,7 +43,7 @@ import { GlassRuntimeEnvironmentProvider, GlassAtmosphereBehindSetterProvider } 
 import type { GlassMaterialEnvironment } from '@/components/ui/glass/glassMaterial';
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { hrefForDestinationRef, resolveCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { hrefForDestinationRef, resolveCompactAppDestinations, resolveDestinationRefFromHref } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { createWorkspaceNavigationAdapter } from '@/components/appShell/workspace/workspaceNavigationAdapter';
 import { createWorkspaceEmptyTab, createWorkspaceState, reduceWorkspaceState } from '@/components/appShell/workspace/workspaceState';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
@@ -48,6 +51,8 @@ import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPan
 import { detailsTabPanelNativeId } from '@/components/appShell/panes/details/workspace/DetailsTabStrip';
 import { createWorkspaceFileDetailsTab } from '@/components/appShell/panes/details/fileDetailsTab';
 import { t } from '@/text';
+
+const pictureAccountScope = { serverId: 'home-a', accountId: 'account-a' };
 
 // Platform drawing/storage adapters, as in AtmosphereLayer's composed tests.
 vi.mock('@/components/atmosphere/BackdropCanvas', async () => import('@/components/atmosphere/BackdropCanvas.web'));
@@ -241,6 +246,42 @@ describe('SessionDestinationBody launch', () => {
     });
 });
 
+describe('Session Work destination', () => {
+    it.each(['classic', 'cockpit'] as const)('opens the existing Work surface in %s', async experience => {
+        await withSessionFixture(async serverId => {
+            viewport.width = experience === 'cockpit' ? 390 : 1440;
+            viewport.followNavigation = true;
+            storage.setState({
+                isDataReady: true,
+                settings: { ...storage.getState().settings, mobileWorkspaceExperienceV1: experience },
+            });
+            const destination = SessionOpenDestinationSchema.parse({ kind: 'work' });
+            const route = resolveSessionOpenDestinationRoute(destination);
+            if (!route) throw new Error('Expected a Session route for Work');
+            const href = buildScopedSessionRouteHref({ sessionId: 'focused', serverId, ...route });
+            const location = new URL(href, 'https://shell.test');
+            expect(location.pathname).toBe('/session/focused');
+            const catalog = resolveCompactAppDestinations({
+                builtins: { externalSessions: false, inbox: false, workflows: false, friends: false },
+                pages: [],
+            });
+            const ref = resolveDestinationRefFromHref(catalog, href);
+            if (!ref) throw new Error('Expected the existing Session destination');
+            const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><AppPaneProvider>
+                <DestinationInstanceHost tabId="focused" ref={ref} pathname={location.pathname} focused visible phone={experience === 'cockpit'}
+                    navigation={{ push: () => {}, replace: () => {}, back: () => {} }}>
+                    <SessionDestinationBody />
+                </DestinationInstanceHost>
+            </AppPaneProvider></InjectedAuthProvider>);
+            try {
+                await vi.waitFor(() => expect(screen.findAllHostsByTestId('session-work-scroll')).toHaveLength(1));
+            } finally {
+                await screen.unmount();
+            }
+        });
+    });
+});
+
 describe('bare Session Details address', () => {
     it('docks Details when the first cold document after sign-in hydrates an unqualified Session', async () => {
         viewport.width = 1440;
@@ -269,18 +310,15 @@ describe('bare Session Details address', () => {
         vi.stubGlobal('window', Object.assign(new EventTarget(), { history, location,
             sessionStorage: { getItem: () => 'details-sign-in' } }));
 
-        const requestRouteReplacement = vi.fn();
         function ActiveWorkspace() {
             const workspace = useOptionalWorkspaceNavigation();
             if (!workspace?.active) return null;
             const group = workspace.state.groups[workspace.state.focusedGroupId];
             const tab = workspace.state.tabs[group.activeTabId];
             if (tab.target.kind !== 'session') return null;
-            // Hold the navigation acknowledgement. The export displayed the
-            // admitted bare destination after the exact Session read had settled.
             return <DestinationInstanceHost tabId={tab.id} ref={tab.target}
                 pathname={tab.target.params.workspacePathname ?? parentPath} focused visible
-                navigation={{ ...workspace.navigationForTab(tab.id), replace: requestRouteReplacement }}>
+                navigation={workspace.navigationForTab(tab.id)}>
                 <SessionDestinationBody />
             </DestinationInstanceHost>;
         }
@@ -295,6 +333,10 @@ describe('bare Session Details address', () => {
             await withSessionFixture(async serverId => {
                 // Sign-in saved credentials. The next document starts at Details with an
                 // empty ordinary list; the exact route read supplies the first Session.
+                // The build's preconfigured Home goes: only a sole saved Home answers a bare address.
+                const { listServerProfiles, removeServerProfile } = await import('@/sync/domains/server/serverProfiles');
+                for (const home of listServerProfiles()) if (home.id !== serverId) await removeServerProfile(home.id);
+                expect(listServerProfiles().map(home => home.id)).toEqual([serverId]);
                 storage.setState({ isDataReady: false });
                 const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
                     <AppPaneProvider><WorkspaceAppShellProvider>
@@ -317,10 +359,11 @@ describe('bare Session Details address', () => {
                     await vi.waitFor(() => {
                         const view = screen.findAllByType(SessionView)[0];
                         expect(view?.props.routeHydrationState).toMatchObject({ kind: 'available', serverId });
-                        expect(view?.props.routeServerId).toBeUndefined();
+                        expect(view?.props.routeServerId).toBe(serverId);
                     });
                     const details = screen.findHostByTestId('multi-pane-details-docked');
-                    expect({ pathname: location.pathname, docked: details !== null }).toEqual({ pathname: href, docked: true });
+                    expect({ pathname: location.pathname, serverId: location.searchParams.get('serverId'), docked: details !== null })
+                        .toEqual({ pathname: href, serverId, docked: true });
                     const selected = details!.findAll(node => typeof node.type === 'string'
                         && node.props.accessibilityRole === 'tab' && node.props.accessibilityState?.selected);
                     expect(selected.map(tab => tab.props.accessibilityLabel))
@@ -467,7 +510,7 @@ describe('SessionDestinationBody workspace activation', () => {
             constructor(public data: Uint8ClampedArray, public width: number, public height: number) {}
         });
         try {
-            await pictureStore.put({ localId, kind: 'user', data: new Blob(['cached prepared picture']) });
+            await pictureStore.put({ localId, kind: 'user', accountScope: pictureAccountScope, data: new Blob(['cached prepared picture']) });
             await withSessionFixture(async serverId => {
                 storage.setState({ isDataReady: true, settings: { ...storage.getState().settings,
                     homeAtmosphere: { ...DEFAULT_HOME_ATMOSPHERE, source: 'picture', showOn: ['sessions'],
@@ -516,7 +559,7 @@ describe('SessionDestinationBody workspace activation', () => {
             });
         } finally {
             release?.();
-            await pictureStore.remove(localId);
+            await pictureStore.remove(localId, pictureAccountScope);
             vi.unstubAllGlobals();
         }
     });

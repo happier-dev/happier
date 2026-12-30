@@ -5,6 +5,8 @@ import { z } from '../zodRuntimePolicy.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { AutomationActionOutcomeV1Schema, AutomationTriggerActionIdV1Schema, type AutomationActionOutcomeV1, type AutomationTriggerActionIdV1 } from './automationActionIdentityV1.js';
 
+import { InputPathSchema } from '../inputs/inputPredicates.js';
+import { AutomationJsonPointerV1Schema } from './automationEventFilterV1.js';
 import { AutomationEventPositiveSafeIntegerV1Schema } from './automationColumnBoundsV1.js';
 import {
   AutomationSourceSelectorIdV1Schema,
@@ -55,6 +57,16 @@ export type AutomationObservationTransportKindV1 = z.infer<
   typeof AutomationObservationTransportKindV1Schema
 >;
 
+const AutomationAssignmentViewerV1Schema = lazyZodSchema(() =>
+  z.enum(['displayName', 'lowercaseDisplayName', 'providerAccountId']));
+const AutomationAssignmentSetupV1Schema = lazyZodSchema(() => z.strictObject({
+  connectedAccountInputPath: InputPathSchema,
+  assignee: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('setupInput'), path: InputPathSchema, viewer: AutomationAssignmentViewerV1Schema }),
+    z.strictObject({ kind: z.literal('filter'), field: AutomationJsonPointerV1Schema, viewer: AutomationAssignmentViewerV1Schema }),
+  ]),
+}));
+
 /** Descriptor-only eligibility on the canonical Event contribution. */
 const completionActionIdSchema: z.ZodMiniType<AutomationTriggerActionIdV1> =
   lazyZodSchema(() => AutomationTriggerActionIdV1Schema) as unknown as z.ZodMiniType<AutomationTriggerActionIdV1>;
@@ -76,6 +88,8 @@ return z.strictObject({
       kind: z.literal('machinePresence'),
       transition: MachinePresenceTransitionKindV1Schema,
     })),
+    /** The setup binding for work assigned to the exact connected viewer. */
+    assignment: z.optional(AutomationAssignmentSetupV1Schema),
     /** Neutral lifecycle role consumed by deployment preview enrollment. */
     scmPullRequestLifecycle: z.optional(z.strictObject({
       providerKind: ScmHostingProviderKindSchema,
@@ -134,11 +148,12 @@ return z.strictObject({
   if (purposeBindings.some(binding => binding.manyPath !== undefined) || !hasValidPluginConnectedAccountPurposeBindingsV2(
     value.source.sourceConfigSchema,
     purposeBindings,
+    { teamSharesOnly: true },
   )) {
     context.addIssue({
       code: "custom",
       path: ['source', 'connectedAccountPurposeBindings'],
-      message: 'Connected Account source bindings must target one exact credential selection in the source config in every declared input arm.',
+      message: 'Connected Account source bindings must target one exact owned account or own-or-Team selection in the source config in every declared input arm.',
     });
   }
 }));
@@ -156,6 +171,7 @@ export type PluginEventAutomationDeclarationV1 = {
       kind: 'machinePresence';
       transition: MachinePresenceTransitionKindV1;
     };
+    assignment?: z.infer<typeof AutomationAssignmentSetupV1Schema>;
     scmPullRequestLifecycle?: {
       providerKind: ScmHostingProviderKind;
       previewStatusActionRef?: AutomationQualifiedPluginContributionRefV1;

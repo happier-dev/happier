@@ -6,6 +6,7 @@ import { NonBlankOpaqueIdentifierSchema } from '../../strings/opaqueIdentifier.j
 import { maxCodeUnits } from '../../strings/maxCodeUnits.js';
 import { AgentExternalSessionTranscriptRawRecordSchema } from '../messages/agentExternalSessionTranscriptRawRecord.js';
 import { LinkedExternalSessionQualifiedIdentityV1Schema } from './linkedSessionMetadata.js';
+import { ExternalSessionsRpcErrorCodeSchema } from './rpcErrorCodes.js';
 import {
   createExternalSessionTranscriptSourceItemV1Schema,
   ExternalSessionTranscriptItemIdV1Schema,
@@ -171,6 +172,10 @@ const ExternalSessionTranscriptSourceUnavailableV1Schema = lazyZodSchema(() => z
 const ExternalSessionTranscriptReadFailedV1Schema = lazyZodSchema(() => z.strictObject({
   outcome: z.literal('read_failed'),
   diagnostics: z.optional(ExternalSessionRefreshReadDiagnosticsV1Schema),
+  cause: z.optional(z.strictObject({
+    errorCode: ExternalSessionsRpcErrorCodeSchema,
+    retryable: z.boolean(),
+  })),
 }));
 
 export const ExternalSessionTranscriptRefreshReadAfterResultV1Schema = lazyZodSchema(() => z.discriminatedUnion(
@@ -216,9 +221,14 @@ export type ExternalSessionTranscriptRefreshApplicationDecisionV1 =
       | 'already_current'
       | 'resync_required'
       | 'source_replaced'
-      | 'source_unavailable'
-      | 'read_failed';
+      | 'source_unavailable';
     items: readonly [];
+  }>
+  | Readonly<{
+    kind: 'no_apply';
+    reason: 'read_failed';
+    items: readonly [];
+    cause?: z.infer<typeof ExternalSessionTranscriptReadFailedV1Schema>['cause'];
   }>;
 
 const EMPTY_REFRESH_ITEMS = Object.freeze([]) as readonly [];
@@ -279,11 +289,10 @@ export function externalSessionTranscriptRefreshBindingsEqualV1(
 export function decideExternalSessionTranscriptRefreshApplicationV1(
   expectedBindingInput: ExternalSessionTranscriptRefreshBindingV1,
   requestCursorInput: ExternalSessionRefreshCursorV1,
-  responseInput: ExternalSessionTranscriptRefreshReadAfterResponseV1,
+  response: ExternalSessionTranscriptRefreshReadAfterResponseV1,
 ): ExternalSessionTranscriptRefreshApplicationDecisionV1 {
   const expectedBinding = ExternalSessionTranscriptRefreshBindingV1Schema.parse(expectedBindingInput);
   const requestCursor = ExternalSessionRefreshCursorV1Schema.parse(requestCursorInput);
-  const response = ExternalSessionTranscriptRefreshReadAfterResponseV1Schema.parse(responseInput);
 
   if (!externalSessionTranscriptRefreshBindingsEqualV1(expectedBinding, response.binding)) {
     return Object.freeze({
@@ -344,6 +353,7 @@ export function decideExternalSessionTranscriptRefreshApplicationV1(
         kind: 'no_apply',
         reason: 'read_failed',
         items: EMPTY_REFRESH_ITEMS,
+        ...(response.result.cause ? { cause: response.result.cause } : {}),
       });
   }
 }

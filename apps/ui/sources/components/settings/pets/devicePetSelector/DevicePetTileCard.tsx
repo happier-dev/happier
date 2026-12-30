@@ -10,9 +10,11 @@ import { resolvePetAnimationFrame } from '@/components/pets/contract/resolvePetA
 import { PetSprite } from '@/components/pets/render/PetSprite';
 import { usePetSpritesheetSourceResult } from '@/components/pets/render/usePetSpritesheetSource';
 import type { SelectedPetPackageSource } from '@/components/pets/source/resolveSelectedPetPackage';
+import { SessionMediaTileState } from '@/components/sessions/media/SessionMediaTileState';
 import { Text } from '@/components/ui/text/Text';
 import { normalizePetCompanionSizeScale } from '@/sync/domains/pets/companionSizeScale';
 import type { LocalPetPackageSource, LocalPetPreviewAsset } from '@/sync/domains/pets/localPetSourceTypes';
+import { t } from '@/text';
 
 import {
     DEVICE_PET_PREVIEW_HEIGHT,
@@ -181,23 +183,32 @@ function DaemonPetPreview(props: Readonly<{
         fallbackOnError: false,
         fallbackWhileLoading: false,
     });
+    const [undrawableSource, setUndrawableSource] = React.useState<typeof spritesheet.source>(null);
 
     return (
         <View testID={props.testID} style={styles.preview}>
-            {spritesheet.source ? (
+            {spritesheet.source && spritesheet.source !== undrawableSource ? (
                 <PetSprite
                     frame={previewFrame}
                     spritesheetSource={spritesheet.source}
+                    onSpritesheetError={() => setUndrawableSource(spritesheet.source)}
                     spriteVersionNumber={spritesheet.spriteVersionNumber}
                     scale={props.previewScale}
                 />
-            ) : (
+            ) : spritesheet.status === 'loading' ? (
                 <View
                     testID={`${props.testID}-skeleton`}
                     style={[
                         styles.previewSkeleton,
                         { backgroundColor: theme.colors.surface.pressed },
                     ]}
+                />
+            ) : (
+                <SessionMediaTileState
+                    icon="warning-circle"
+                    iconSize={20}
+                    label={t('files.sessionMedia.noPreview')}
+                    testID={`${props.testID}-unavailable`}
                 />
             )}
         </View>

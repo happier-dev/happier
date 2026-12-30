@@ -13,7 +13,7 @@ import type { ScmBackendRegistry } from '@/scm/registry';
 import { runWithScmBackendRegistryLease } from '@/scm/scmBackendCatalog';
 import { materializeWorkspaceExportArtifactsWithScmWorkspace } from '@/scm/workspace/workspaceExportMaterialization';
 import { resolveWorkspaceReplicationSourceInputsWithScmWorkspace } from '@/scm/workspace/workspaceTransferResolution';
-import { readWorkspaceTransferUnsupportedPath } from '@/scm/workspace/workspaceTransferErrors';
+import { readWorkspaceTransferUnsupportedPath, WorkspaceTransferUnsupportedPathError } from '@/scm/workspace/workspaceTransferErrors';
 import { isAdministrativeWorkspacePathWithScmWorkspace } from '@/scm/workspace/workspacePortability';
 import { scanWorkspaceManifest } from '@/scm/workspace/workspaceExportPackaging/scanWorkspaceManifest';
 import { compareWorkspaceManifests } from '@/scm/workspace/workspaceExportPackaging/compareWorkspaceManifests';
@@ -69,7 +69,8 @@ export function projectManagedWorkspaceReturnFailure(error: unknown,
     return error.failureCause ? error : { ...error, failureCause: projectActionFailureCauseV1(error, phase) };
   }
   const errorCode = readRpcErrorCode(error) ?? readActionErrorCodeV1(error) ?? 'action_failed';
-  return { ok: false, errorCode, error: errorCode, details: readManagedWorkspaceReturnErrorDetails(error),
+  const message = error instanceof WorkspaceTransferUnsupportedPathError ? error.message : errorCode;
+  return { ok: false, errorCode, error: message, details: readManagedWorkspaceReturnErrorDetails(error),
     failureCause: projectActionFailureCauseV1(error, phase, { allowUnknownErrorCode: true }) };
 }
 
@@ -396,11 +397,14 @@ export async function prepareManagedWorkspaceReturnFromStage(input: Readonly<{
     try {
       const beforeRoot = join(directory, 'before'); const afterRoot = join(directory, 'after');
       const excludedPaths = new Set(input.excludedPaths);
+      // A capture can exclude a whole directory without walking its children.
+      const isExcluded = (path: string) => excludedPaths.size > 0
+        && ancestors(path).some(ancestor => excludedPaths.has(ancestor));
       let lazySelectedHostPaths: Promise<ReadonlySet<string>> | undefined;
       const readSelectedHostPaths = (): Promise<ReadonlySet<string>> => lazySelectedHostPaths ??= (async () => {
         const hostSelection = await runWithWorkspaceSource(hostSource, () => resolveWorkspaceReplicationSourceInputsWithScmWorkspace({
           sourcePath: input.hostRoot, workspaceTransfer: { includeIgnoredMode: 'exclude', ignoredIncludeGlobs: [], contentOnly: true }, registry }));
-        const selected = new Set(hostSelection.entries.filter(entry => !excludedPaths.has(entry.relativePath))
+        const selected = new Set(hostSelection.entries.filter(entry => !isExcluded(entry.relativePath))
           .flatMap(entry => ancestors(entry.relativePath)));
         for (const entry of hostSelection.entries) await entry.disposeSource?.();
         return selected;
@@ -421,7 +425,7 @@ export async function prepareManagedWorkspaceReturnFromStage(input: Readonly<{
         // O(K) baseline-scoped capture: only inspect host paths touched by target changes (plus ancestors).
         // Fall back to full host selection lazily only when a host directory is removed or replaced structurally.
         targetChanged = changes(baselineClean, after);
-        for (const path of excludedPaths) targetChanged.delete(path);
+        for (const path of targetChanged) if (isExcluded(path)) targetChanged.delete(path);
         const capturedScope = new Set([...targetChanged].flatMap(ancestors));
         rawBeforeEntries = await snapshotSelectedHostRoot(input.hostRoot, beforeRoot, capturedScope, hostSource, registry, input.signal);
         const structuralHostDirs = [...rawBeforeEntries.entries()]
@@ -474,7 +478,9 @@ export async function prepareManagedWorkspaceReturnFromStage(input: Readonly<{
         hostChanged = new Set<string>();
       }
       const beforeEntries = new Map(before.entries.map(entry => [entry.relativePath, entry]));
-      for (const path of excludedPaths) { different.delete(path); targetChanged.delete(path); hostChanged.delete(path); }
+      for (const paths of [different, targetChanged, hostChanged]) {
+        for (const path of paths) if (isExcluded(path)) paths.delete(path);
+      }
       const hostChangedAncestors = new Set([...hostChanged].flatMap(ancestors));
       const conflictAncestors = new Set([...hostChanged].filter(path => different.has(path)).flatMap(ancestors));
       const metadataAncestors = (manifest: WorkspaceManifest) => {

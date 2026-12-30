@@ -60,7 +60,8 @@ export function createBrowserAutomationOwnerRegistry(options: Readonly<{ now?: (
       const sessionEntries = [...entries.values()].filter(entry => entry.browserSessionId === browserSessionId);
       const idle = sessionEntries.every(({ control }) => {
         const status = control.getStatus();
-        return status.controller === 'idle' && !status.stopping && !status.uncertain && !control.isObservationHeld();
+        return status.controller === 'idle' && !status.stopping && !status.uncertain
+          && !control.isObservationHeld() && !control.hasPendingObservations();
       });
       return { idle, ...(sessionEntries.length ? { settledAt: Math.max(...sessionEntries.map(entry => entry.lastUsedAt)) } : {}) };
     },

@@ -1,4 +1,5 @@
 import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { isSessionRunHostAbsentFailure } from '@/sync/ops/sessionExecutionRuns';
 
 import type {
     ExecutionRunDaemonFallback,
@@ -10,6 +11,7 @@ export type ExecutionRunDetailsLoadedFallbackState = Readonly<{
     run: ExecutionRunPublicState;
     latestToolResult?: unknown;
     source: 'transcript_fallback' | 'daemon_fallback';
+    daemonProcessLine?: string | null;
 }>;
 
 type ExecutionRunGetErrorLike = Readonly<{
@@ -29,47 +31,36 @@ function readExecutionRunGetErrorLike(input: unknown): ExecutionRunGetErrorLike 
     };
 }
 
-function isRunHostUnavailableError(input: unknown): boolean {
-    const errorLike = readExecutionRunGetErrorLike(input);
-    if (String(errorLike.errorCode ?? '') === 'RPC_METHOD_NOT_AVAILABLE') return true;
-    if (errorLike.errorCode === 'target_unavailable') return true;
-    return /rpc method not available/i.test(String(errorLike.error ?? ''));
-}
-
-export function resolveExecutionRunGetFailureLoadedState(params: Readonly<{
+export async function resolveExecutionRunGetFailureLoadedState(params: Readonly<{
     result: unknown;
-    transcriptFallback?: ExecutionRunTranscriptFallback | null;
-    daemonFallback?: ExecutionRunDaemonFallback | null;
-}>): ExecutionRunDetailsLoadedFallbackState | null {
-    if (isRunHostUnavailableError(params.result)) {
-        if (params.daemonFallback) {
+    readTranscriptFallback: () => ExecutionRunTranscriptFallback | null;
+    loadDaemonFallback: (transcript: ExecutionRunTranscriptFallback) => Promise<ExecutionRunDaemonFallback | null>;
+}>): Promise<ExecutionRunDetailsLoadedFallbackState | null> {
+    const { errorCode, error } = readExecutionRunGetErrorLike(params.result);
+    const hostAbsent = isSessionRunHostAbsentFailure(errorCode)
+        || (errorCode === undefined && /rpc method not available/i.test(error ?? ''));
+    if (!hostAbsent && errorCode !== 'execution_run_not_found') return null;
+
+    let transcript = params.readTranscriptFallback();
+    if (hostAbsent && transcript) {
+        const daemonFallback = await params.loadDaemonFallback(transcript).catch(() => null);
+        transcript = params.readTranscriptFallback();
+        if (daemonFallback) {
             return {
                 status: 'loaded',
-                run: params.daemonFallback.run,
-                latestToolResult: params.transcriptFallback?.latestToolResult,
+                run: daemonFallback.run,
+                latestToolResult: transcript?.latestToolResult,
                 source: 'daemon_fallback',
+                daemonProcessLine: daemonFallback.daemonProcessLine,
             };
         }
-        if (params.transcriptFallback) {
-            return {
-                status: 'loaded',
-                run: params.transcriptFallback.run,
-                latestToolResult: params.transcriptFallback.latestToolResult,
-                source: 'transcript_fallback',
-            };
-        }
-        return null;
     }
 
-    const errorLike = readExecutionRunGetErrorLike(params.result);
-    if (String(errorLike.errorCode ?? '') === 'execution_run_not_found' && params.transcriptFallback) {
-        return {
-            status: 'loaded',
-            run: params.transcriptFallback.run,
-            latestToolResult: params.transcriptFallback.latestToolResult,
-            source: 'transcript_fallback',
-        };
-    }
-
-    return null;
+    if (!transcript) return null;
+    return {
+        status: 'loaded',
+        run: transcript.run,
+        latestToolResult: transcript.latestToolResult,
+        source: 'transcript_fallback',
+    };
 }

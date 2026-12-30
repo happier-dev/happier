@@ -3,6 +3,7 @@ import { Platform, ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 
 import {
     useTranscriptNavigationCurrentAnchorId,
@@ -115,19 +116,6 @@ function readScrollTop(event: unknown): number {
     const nativeEvent = (event as { nativeEvent?: { contentOffset?: { y?: unknown } } }).nativeEvent;
     const y = nativeEvent?.contentOffset?.y;
     return typeof y === 'number' && Number.isFinite(y) && y >= 0 ? y : 0;
-}
-
-type DocumentKeydownHost = Readonly<{
-    addEventListener?: (type: string, listener: (event: unknown) => void) => void;
-    removeEventListener?: (type: string, listener: (event: unknown) => void) => void;
-}>;
-
-function resolveDocumentKeydownHost(): DocumentKeydownHost | null {
-    const doc = (globalThis as { document?: DocumentKeydownHost }).document;
-    if (!doc || typeof doc.addEventListener !== 'function' || typeof doc.removeEventListener !== 'function') {
-        return null;
-    }
-    return doc;
 }
 
 export function TranscriptNavigationRail(props: TranscriptNavigationRailProps) {
@@ -401,19 +389,13 @@ export function TranscriptNavigationRail(props: TranscriptNavigationRailProps) {
     React.useEffect(() => {
         if (focusedEntryId !== null) lastFocusedEntryIdRef.current = focusedEntryId;
     }, [focusedEntryId]);
-    React.useEffect(() => {
-        if (!previewOpen) return;
-        const doc = resolveDocumentKeydownHost();
-        if (!doc) return;
-        const handleDocumentKeyDown = (event: unknown) => {
-            const key = (event as { key?: unknown } | null | undefined)?.key;
-            if (key === 'Escape') dismissPreview();
-        };
-        doc.addEventListener?.('keydown', handleDocumentKeyDown);
-        return () => {
-            doc.removeEventListener?.('keydown', handleDocumentKeyDown);
-        };
-    }, [dismissPreview, previewOpen]);
+    useEscapeLayer({
+        enabled: resolvePlatformOS(props.platformOS) === 'web' && previewOpen,
+        priority: ESCAPE_LAYER_PRIORITIES.popover,
+        passive: true,
+        allowEditableTarget: true,
+        onEscape: dismissPreview,
+    });
 
     const handleKeyDown: WebRovingViewProps['onKeyDown'] = (event) => {
         const key = String(event?.key ?? '');
@@ -435,11 +417,6 @@ export function TranscriptNavigationRail(props: TranscriptNavigationRailProps) {
         if (key === 'End') {
             event?.preventDefault?.();
             focusMarkerAtIndex(Math.max(0, props.entries.length - 1));
-            return;
-        }
-        if (key === 'Escape') {
-            event?.preventDefault?.();
-            dismissPreview();
             return;
         }
         if (key === 'Enter' || key === ' ') {
@@ -580,7 +557,6 @@ export function TranscriptNavigationRail(props: TranscriptNavigationRailProps) {
     return (
         <WebRailView
             testID="transcript-navigation-rail"
-            onKeyDown={handleKeyDown}
             onPointerEnter={handleRailPointerEnter}
             onPointerLeave={handleRailPointerLeave}
             style={[

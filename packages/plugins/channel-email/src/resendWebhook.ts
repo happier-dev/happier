@@ -8,15 +8,15 @@ import {
   parseConversationConnectionWebhookSourceInstanceIdV1, type ConversationProviderFailureV1,
 } from '@happier-dev/channels-protocol/v1';
 
-import { fetchMail, inboundEmailContentOptions, parseProviderEmail, readEmailConnectionConfig } from './channelActions.js';
+import { fetchMail, inboundEmailContentOptions, parseInboundEmail, readEmailConnectionConfig } from './channelActions.js';
 import { EMAIL_CHANNEL_ACTION_IDS, EMAIL_CHANNEL_PLUGIN_ID, EMAIL_RESEND_WEBHOOK_ID } from './constants.js';
 import { normalizeEmailAddress } from './email/address.js';
+import { emptyParsedEmail } from './email/parse.js';
 import { projectEmailObservation } from './email/observation.js';
 import { evaluateEmailTrust } from './email/trust.js';
 import { readEmailTransport } from './transportInvocation.js';
-import { RESEND_RECEIPT_READ_RESULT, SignedResendReceipt } from './transports/resend/client.js';
-
-const RESEND_WEBHOOK_UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+import { RESEND_RECEIPT_READ_RESULT } from './transports/resend/client.js';
+import { readSignedResendReceipt } from './transports/resend/receipt.js';
 
 function providerFailure(failure: ConversationProviderFailureV1): PluginWebhookActionResult {
   const code = `email_resend_${failure.reason.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`)}`;
@@ -45,13 +45,8 @@ export async function receiveResendEmail(
   if (webhookEndpointId === undefined) return { kind: 'deadLetter', code: 'email_resend_payload_invalid' };
   const connectionId = parseConversationConnectionWebhookSourceInstanceIdV1(sourceInstanceId);
   if (connectionId === null) return { kind: 'deadLetter', code: 'email_resend_source_invalid' };
-  let receipt: ReturnType<typeof SignedResendReceipt.safeParse>;
-  try {
-    receipt = SignedResendReceipt.safeParse(JSON.parse(RESEND_WEBHOOK_UTF8_FATAL_DECODER.decode(decodePluginWebhookActionRawBody(input))));
-  } catch {
-    return { kind: 'deadLetter', code: 'email_resend_payload_invalid' };
-  }
-  if (!receipt.success) return { kind: 'deadLetter', code: 'email_resend_payload_invalid' };
+  const receipt = readSignedResendReceipt(decodePluginWebhookActionRawBody(input));
+  if (receipt === null) return { kind: 'deadLetter', code: 'email_resend_payload_invalid' };
 
   const snapshot = ConversationProviderConnectionsSnapshotV1Schema.parse(await context.services.actions.execute(
     { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead },
@@ -63,7 +58,7 @@ export async function receiveResendEmail(
   if (!config.resendInbound) return { kind: 'settled', disposition: 'ignored' };
 
   if (connection.credentialRef === null) return providerFailure({ kind: 'notReady', reason: 'credentialInvalid' });
-  const { email_id: emailId, message_id: messageId } = receipt.data.data;
+  const { email_id: emailId, message_id: messageId } = receipt.data;
   const verified = RESEND_RECEIPT_READ_RESULT.parse(await context.services.actions.execute(
     { pluginId: EMAIL_CHANNEL_PLUGIN_ID, localId: EMAIL_CHANNEL_ACTION_IDS.resendReceiptRead },
     { kind: 'verify', credentialRef: connection.credentialRef, emailId, messageId, recipient: config.resendReceivingAddress ?? config.mailbox },
@@ -75,11 +70,14 @@ export async function receiveResendEmail(
   // The receiving mailbox retains the same original that reply and attachment Actions address.
   const raw = await fetchMail(messageId, config, connection, transport, context);
   if (raw.kind !== 'raw') return providerFailure(raw);
-  const mail = await parseProviderEmail(Buffer.from(raw.mimeBase64, 'base64'), inboundEmailContentOptions(config, connection.bindings), context);
-  if (isPluginError(mail)) return { kind: mail.retryable ? 'retry' : 'deadLetter', code: mail.code };
-  if (mail.messageId !== messageId || mail.from === null || normalizeEmailAddress(mail.from) !== verified.from) {
+  const parsedMail = await parseInboundEmail(Buffer.from(raw.mimeBase64, 'base64'), inboundEmailContentOptions(config, connection.bindings), context);
+  if (isPluginError(parsedMail)) return { kind: parsedMail.retryable ? 'retry' : 'deadLetter', code: parsedMail.code };
+  if (parsedMail.messageId !== null
+    && (parsedMail.messageId !== messageId || parsedMail.from === null || normalizeEmailAddress(parsedMail.from) !== verified.from)) {
     return { kind: 'settled', disposition: 'ignored' };
   }
+  // With no Message-ID, mailbox headers cannot be correlated to the verified receipt.
+  const mail = parsedMail.messageId === null ? emptyParsedEmail() : parsedMail;
   // Resend attests its own copy. A matching Message-ID does not confer that trust on independently fetched mailbox bytes.
   const trust = evaluateEmailTrust({ ...mail, strategy: config.trustStrategy });
   const { entry, actor, endpointId } = projectEmailObservation({

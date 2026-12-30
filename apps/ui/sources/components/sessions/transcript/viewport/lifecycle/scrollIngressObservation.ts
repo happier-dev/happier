@@ -51,6 +51,7 @@ export type TranscriptScrollIngressInput = Readonly<{
     pinThresholdPx: number;
     platform: TranscriptScrollIngressPlatform;
     sessionEntry: TranscriptScrollIngressSessionEntryFacts;
+    targetWindowHasMoreNewer?: boolean;
     sessionId: string;
     userIntentRecentMs: number;
     wantsPinned: boolean;
@@ -158,6 +159,17 @@ export type TranscriptScrollIngressCallbacks = Readonly<{
     lifecycleHost: TranscriptLifecycleHost;
     verifyWebEntryRestoreTransaction(): void;
 }>;
+
+/** A physical window edge cannot satisfy the live-tail pin band while newer pages remain. */
+export function resolveTranscriptFollowDistance(
+    distanceFromWindowEndPx: number,
+    pinThresholdPx: number,
+    targetWindowHasMoreNewer: boolean | undefined,
+): number {
+    return targetWindowHasMoreNewer
+        ? Math.max(distanceFromWindowEndPx, pinThresholdPx + 1)
+        : distanceFromWindowEndPx;
+}
 
 export function observeTranscriptScrollIngress(
     input: TranscriptScrollIngressInput,
@@ -350,9 +362,13 @@ export function observeTranscriptScrollIngress(
         input.bottomFollowModeState.dragSession?.trusted === true &&
         input.bottomFollowModeState.dragSession.sawAwayMovement === true;
 
+    const distanceFromLiveTailPx = resolveTranscriptFollowDistance(
+        observation.distanceFromLiveTailPx, input.pinThresholdPx, input.targetWindowHasMoreNewer,
+    );
+    const wantsPinned = !input.targetWindowHasMoreNewer && input.wantsPinned;
     const scrollObservationPlan = observation.platform === 'web'
         ? callbacks.lifecycleHost.observeScroll({
-            distanceFromLiveTailPx: observation.distanceFromLiveTailPx,
+            distanceFromLiveTailPx,
             hasLiveWebMetrics: observation.hasLiveWebMetrics,
             isTrusted: observation.isTrusted,
             movedAwayFromLiveTail,
@@ -365,7 +381,7 @@ export function observeTranscriptScrollIngress(
             recentUserIntent: recentUserIntentBeforeObservation,
             scrollOffsetPx: observation.scrollOffsetPx,
             sessionId: input.sessionId,
-            wantsPinned: input.wantsPinned,
+            wantsPinned,
             webMovedSinceLastObservation: webMovement.webMovedSinceLastObservation ?? undefined,
             webObservedUserScrollMovement: webMovement.webObservedUserScrollMovement,
         })
@@ -374,7 +390,7 @@ export function observeTranscriptScrollIngress(
             configuredBottomDistanceNoiseFloorPx: input.configuredBottomDistanceNoiseFloorPx,
             contentHeightPx: observation.contentHeightPx,
             distanceFromLiveTailForReleasePx: observation.distanceFromLiveTailForReleasePx,
-            distanceFromLiveTailPx: observation.distanceFromLiveTailPx,
+            distanceFromLiveTailPx,
             entryRestoreConfirmedByObservation: entryRestoreConfirmedByThisObservation,
             hasNativeContentMeasurement: input.hasNativeContentMeasurement,
             hasNativeInitialViewportApplied: input.hasNativeInitialViewportApplied,
@@ -403,15 +419,11 @@ export function observeTranscriptScrollIngress(
             sessionEntryShouldFollowBottom: input.sessionEntry.shouldFollowBottom,
             sessionId: input.sessionId,
             userIntentRecentMs: input.userIntentRecentMs,
-            wantsPinned: input.wantsPinned,
+            wantsPinned,
         });
 
     const consumed = callbacks.applyScrollObservationPlan(scrollObservationPlan, {
         continueAfterEarlyEffects() {
-            callbacks.lifecycleHost.sampleMountSettle({
-                sessionId: input.sessionId,
-                nowMs: input.nowMs,
-            });
             callbacks.observeMountSettleMetrics({
                 nowMs: input.nowMs,
                 distanceFromBottom: observation.distanceFromLiveTailPx,
@@ -424,8 +436,8 @@ export function observeTranscriptScrollIngress(
     if (observation.platform === 'web') {
         const plannedWantsPinned = scrollObservationPlan.state.bottomFollowState.mode === 'following';
         callbacks.drainDeferredNewerMessages({
-            distanceFromBottom: observation.distanceFromLiveTailPx,
-            pinned: plannedWantsPinned && observation.distanceFromLiveTailPx <= input.pinThresholdPx,
+            distanceFromBottom: distanceFromLiveTailPx,
+            pinned: plannedWantsPinned && distanceFromLiveTailPx <= input.pinThresholdPx,
         });
         return { consumed: true, observation };
     }

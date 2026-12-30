@@ -133,14 +133,17 @@ function conversationReach(input: PrivacyInput) {
  */
 export type VoiceStackPrivacy =
   | Readonly<{ kind: 'hybrid'; audioPlace: string }>
-  | Readonly<{ kind: 'device_speech' }>
+  | Readonly<{ kind: 'device_speech'; cloudService?: string }>
   | Readonly<{ kind: 'cloud'; cloudStages: number }>;
 
 export function projectVoiceStackPrivacy(steps: readonly VoiceSettingsPipelineStep[]): VoiceStackPrivacy | null {
   const hear = steps.find((step) => step.roles.includes('hear'));
   const speak = steps.find((step) => step.roles.includes('speak'));
   if (!hear?.processing || !speak?.processing) return null;
-  if (hear.processing === 'device_speech' || speak.processing === 'device_speech') return { kind: 'device_speech' };
+  if (hear.processing === 'device_speech' || speak.processing === 'device_speech') {
+    const cloudStage = hear.processing === 'cloud' ? hear : speak.processing === 'cloud' ? speak : null;
+    return cloudStage ? { kind: 'device_speech', cloudService: cloudStage.engine.title } : { kind: 'device_speech' };
+  }
   if (hear.processing === 'local' && speak.processing === 'local') {
     const audioPlace = hear.placement.kind === 'machine'
       ? hear.placement.machineName ?? t('settingsVoice.pages.privacy.pathVoiceComputer')

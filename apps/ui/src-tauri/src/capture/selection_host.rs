@@ -1,14 +1,14 @@
 //! One native selection host for every desktop backend that supplies targets.
-use super::{CaptureSnapshot, CaptureState};
+use super::{CaptureSnapshot, CaptureState, CAPTURE_EVENT};
 use happier_desktop_native::capture::recording::Phase;
 use happier_desktop_native::capture::{CaptureError, CaptureTarget, Inventory};
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 #[cfg(target_os = "linux")]
 use tauri::LogicalSize;
 #[cfg(not(target_os = "macos"))]
 use tauri::PhysicalPosition;
 
-pub(super) fn release(app: &AppHandle) {
+pub(super) fn release<R: Runtime>(app: &AppHandle<R>) {
     for (label, window) in app.webview_windows() {
         if label.starts_with("capture_selection_") { let _ = window.destroy(); }
     }
@@ -30,22 +30,33 @@ pub(super) fn settle_after_commit(app: &AppHandle, operation_ref: u64, snapshot:
     }
 }
 
-pub(super) fn recording_marks_changed(app: &AppHandle, phase: Phase) {
-    match phase {
-        Phase::Recording => {
-            for (label, window) in app.webview_windows() {
-                if label.starts_with("capture_selection_") && !window.is_visible().unwrap_or(true) {
-                    let _ = crate::desktop_panel::show_without_activation(&window);
-                }
+pub(super) fn publish_snapshot<R: Runtime>(app: &AppHandle<R>, snapshot: &CaptureSnapshot) {
+    match snapshot {
+        CaptureSnapshot::Selecting { .. } => {
+            for label in app.webview_windows().keys().filter(|label| label.starts_with("capture_selection_")) {
+                let _ = app.emit_to(label, CAPTURE_EVENT, snapshot);
             }
         },
-        Phase::Finalizing | Phase::Failed | Phase::Ready => release_recording_marks(app),
-        Phase::Preparing | Phase::Paused => {},
+        CaptureSnapshot::Recording { operation_ref, recording, origin } => match recording.phase {
+            Phase::Recording => {
+                let Some(origin) = origin else { return; };
+                let Some(window) = app.get_webview_window(&label(*operation_ref, origin.display_id)) else { return; };
+                let _ = app.emit_to(window.label(), CAPTURE_EVENT, snapshot);
+                if !window.is_visible().unwrap_or(true) {
+                    let _ = crate::desktop_panel::show_without_activation(&window);
+                }
+            },
+            Phase::Finalizing | Phase::Failed | Phase::Ready => release_recording_marks(app),
+            Phase::Preparing | Phase::Paused => {},
+        },
+        CaptureSnapshot::Completed { .. } | CaptureSnapshot::Idle | CaptureSnapshot::Cancelled
+        | CaptureSnapshot::Failed { .. } | CaptureSnapshot::Unavailable { .. } => release_recording_marks(app),
+        _ => {},
     }
 }
 
 /// Publishing can hold the operation lock, and destruction reads it back: settle off this stack.
-pub(super) fn release_recording_marks(app: &AppHandle) {
+fn release_recording_marks<R: Runtime>(app: &AppHandle<R>) {
     if !app.webview_windows().keys().any(|label| label.starts_with("capture_selection_")) { return; }
     let app = app.clone();
     tauri::async_runtime::spawn(async move { release(&app) });

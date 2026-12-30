@@ -81,11 +81,12 @@ function ExceptionSummaryContent({ snapshot, refresh, retainedLastSeen, projecti
   const entry = typeof entrySegment === 'string' ? readTriageEntryRouteSegmentV1(entrySegment) : null;
   const lastSeen = retainedLastSeen == null ? savedLastSeen
     : typeof savedLastSeen === 'number' ? Math.max(savedLastSeen, retainedLastSeen) : retainedLastSeen;
-  // Getting ready owns the empty state until either source has seen an exception.
-  if (typeof lastSeen !== 'number') return null;
+  const readFailed = !!snapshot?.error || snapshot?.freshness === 'stale'
+    || (snapshot?.value != null && typeof count !== 'number' && typeof savedLastSeen !== 'number');
+  if (typeof lastSeen !== 'number' && !readFailed) return null;
   return <SectionRowBleedContext.Provider value={PAGE_LIST_METRICS.rowPaddingHorizontalPx}>
     <View style={styles.edge}>
-      <Item testID="project-deployments.telemetry.exceptions.summary"
+      {typeof lastSeen === 'number' ? <Item testID="project-deployments.telemetry.exceptions.summary"
         title={typeof count === 'number' ? t('deploymentTelemetry.exceptionSummary.openCount', { count }) : t('deploymentTelemetry.sheet.exceptions')}
         subtitle={t('deploymentTelemetry.exceptionSummary.lastSeen', {
           time: formatWithCachedDateTimeFormatter(lastSeen, undefined, { dateStyle: 'medium', timeStyle: 'short' }),
@@ -99,9 +100,9 @@ function ExceptionSummaryContent({ snapshot, refresh, retainedLastSeen, projecti
         rightElement={entry ? <TextLinkButton testID="project-deployments.telemetry.exceptions.open-triage"
           label={t('deploymentTelemetry.exceptionSummary.openTriage')}
           onPress={() => router.push(buildPluginAppPageRoutePath(buildTriageEntryPageV1(entry)) as never)} /> : undefined}
-      />
-      {snapshot?.error || snapshot?.freshness === 'stale' ? <SurfaceFreshnessLine
-        {...serviceFactsFailure(projection, RESOURCE.pluginId, snapshot.error)}
+      /> : null}
+      {readFailed ? <SurfaceFreshnessLine
+        {...serviceFactsFailure(projection, RESOURCE.pluginId, snapshot?.error)}
         action={refresh ? { label: t('common.retry'), onPress: refresh } : undefined}
       /> : null}
     </View>

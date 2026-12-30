@@ -43,7 +43,8 @@ describe('Pi model catalog projection', () => {
           { value: 'low', name: 'Low' },
           { value: 'medium', name: 'Medium' },
           { value: 'high', name: 'High' },
-          { value: 'xhigh', name: 'Max' },
+          { value: 'xhigh', name: 'XHigh' },
+          { value: 'max', name: 'Max' },
         ],
       }],
     });

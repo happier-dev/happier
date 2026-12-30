@@ -41,6 +41,16 @@ export function mapRuntimeMessageToTerminalLifecycleObservation(params: Readonly
     };
   }
 
+  if (event.kind === 'turn-failed') {
+    return {
+      type: 'turn_failed',
+      agentId: params.agentId,
+      turnId: event.turnId,
+      reason: 'other',
+      source: 'lifecycle_event',
+    };
+  }
+
   if (event.kind === 'turn-cancelled') {
     const detail = readCancellationDetail(event);
     return {

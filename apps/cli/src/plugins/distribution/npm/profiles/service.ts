@@ -487,7 +487,7 @@ export function createNpmRegistryProfileService(params: Readonly<{
     if (file.revision !== request.expectedRevision) return rpcError('revision_conflict', { currentRevision: file.revision });
     const profile = file.profiles.find((entry) => entry.profileId === request.profileId);
     if (!profile) return rpcError('not_found');
-    let signIn: SignIn;
+    let signIn: SignIn | undefined;
     let active: typeof pending;
     try {
       if (credential.kind === 'machine') {
@@ -516,9 +516,14 @@ export function createNpmRegistryProfileService(params: Readonly<{
       });
     } catch (error) {
       if (active?.controller.signal.aborted) return { status: 'cancelled' };
-      if (credential.kind === 'browser' && error instanceof NpmRegistryHttpError
-          && (error.statusCode >= 400 && error.statusCode < 500 || error.statusCode === 500)) return rpcError('web_login_unsupported');
-      return rpcError('unavailable', { retryable: true });
+      const response = credential.kind === 'browser' && error instanceof NpmRegistryHttpError
+          && (error.statusCode >= 400 && error.statusCode < 500
+            || credential.step === 'start' && error.statusCode === 500)
+        ? rpcError('web_login_unsupported')
+        : rpcError('unavailable', { retryable: true });
+      // Only a failed completion still owns an unfinished browser attempt.
+      if (active && !signIn && response.retryable) active = undefined;
+      return response;
     } finally {
       if (active && browserLogins.get(request.profileId) === active) browserLogins.delete(request.profileId);
     }

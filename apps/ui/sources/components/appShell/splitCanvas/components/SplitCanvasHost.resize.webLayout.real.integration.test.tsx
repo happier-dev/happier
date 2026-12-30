@@ -68,6 +68,43 @@ function Canvas(props: Readonly<{ widthPx: number }>) {
   );
 }
 
+it('puts a nested resize handle in the gap between its visible panes', async () => {
+  const leaf = (id: string): SplitCanvasLeafNode<null> => ({ kind: 'leaf', id, leafKind: 'tabs', payload: null });
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => {
+    root!.render(
+      <View style={{ width: 1200, height: 800 }}>
+        <SplitCanvasHost
+          state={{
+            root: { kind: 'split', id: 'outer', axis: 'row', ratio: 0.5,
+              first: { kind: 'split', id: 'left', axis: 'column', ratio: 0.65, first: leaf('top'), second: leaf('bottom') },
+              second: { kind: 'split', id: 'right', axis: 'column', ratio: 0.35, first: leaf('right-top'), second: leaf('right-bottom') },
+            },
+            focusedLeafId: 'top',
+            maximizedLeafId: null,
+          }}
+          dispatch={() => {}}
+          keyboardEnabled={false}
+          getLeafMinimumSizePx={() => ({ width: 320, height: 100 })}
+          renderLeaf={() => null}
+        />
+      </View>,
+    );
+  });
+  const result = await measureWebLayout(host, {
+    viewport: { width: 1260, height: 850 },
+    settle: (replay) => act(replay),
+  });
+  const top = result.rect('split-canvas-leaf-frame-top');
+  const bottom = result.rect('split-canvas-leaf-frame-bottom');
+  const handle = result.rect('split-canvas-divider-handle-left');
+  expect(top.height).toBeGreaterThan(bottom.height);
+  expect((handle.top + handle.bottom) / 2).toBeCloseTo((top.bottom + bottom.top) / 2, 0);
+  expect(handle.receivesPointer).toBe(true);
+});
+
 describe('a workspace leaf, as a browser lays it out across a window resize', () => {
   it('follows the window to a phone width before the host is measured again', async () => {
     host = document.createElement('div');

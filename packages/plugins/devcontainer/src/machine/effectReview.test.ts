@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, symlink, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -96,6 +96,8 @@ async function reviewBoundary() {
           volumes: { data: { name: `${namespace}_data` } }, services: { app: { ...compose.services.app,
             volumes: [{ type: 'volume', source: 'data', target: '/data' }] } } });
       }
+      // Simulate a lost reply so acquisition returns its actual retry carrier.
+      if (request.args?.[0] === 'up') throw new Error('Native reply lost');
       if (request.args?.[0] === 'features') return result({ canonicalId: pinnedFeature,
         manifest: { annotations: { 'dev.containers.metadata': JSON.stringify(featureMetadata) } } });
       throw new Error(`Unexpected native effect: ${request.args?.join(' ')}`);
@@ -107,7 +109,106 @@ async function reviewBoundary() {
 }
 
 describe('Devcontainer public passive effect review', () => {
-  it.each(['configuration', 'mergedConfiguration', 'compose', 'runArgs'] as const)('refuses host data binds from native %s before acquiring a placed container', async origin => {
+  it('reviews and acquires the same file with a workspace-relative or absolute path', async () => {
+    const boundary = await reviewBoundary();
+    const options = boundary.handlers.get('options')!;
+    const query = { workspaceFolder: boundary.workspaceFolder, configuration: { kind: 'file' } };
+    const authoredPath = join('.devcontainer', 'devcontainer.json');
+    const nativePath = await realpath(boundary.configPath);
+    const relative = MachineProvisionerOptionsResultV1Schema.parse(await options({
+      ...query, configPath: authoredPath,
+    }, boundary.context));
+    const absolute = MachineProvisionerOptionsResultV1Schema.parse(await options({
+      ...query, configPath: boundary.configPath,
+    }, boundary.context));
+    expect(relative.base).toMatchObject({ available: true, launch: { configPath: authoredPath },
+      effectReview: { reviewedEffectDigest: absolute.base?.effectReview?.reviewedEffectDigest } });
+    const selection = projectMachineProvisionerSelectionV1({
+      options: relative, selection: {}, launchSchema: DevcontainerReviewQuerySchema.jsonSchema,
+    });
+    expect(selection.kind).toBe('ready');
+    if (selection.kind !== 'ready') throw new Error('Reviewed Devcontainer launch must be executable');
+    const acquired = await boundary.handlers.get('acquire')!({
+      launch: selection.launch, reviewedEffectDigest: selection.effectReview?.reviewedEffectDigest, managedId: 'relative-config-review',
+    }, boundary.context);
+    expect(acquired).toMatchObject({ kind: 'pending', nativeOperationRef: { value: { launch: { configPath: nativePath } } } });
+    const nativeReads = boundary.requests.filter(request => request.args?.[0] === 'read-configuration' || request.args?.[0] === 'up');
+    expect(nativeReads.map(({ args = [] }) => [args[0], args[args.indexOf('--config') + 1]])).toEqual([
+      ['read-configuration', nativePath], ['read-configuration', nativePath],
+      ['read-configuration', nativePath], ['up', nativePath],
+    ]);
+  });
+
+  it.each(['string', 'object'] as const)('names the refused inline host bind from a native %s mount', async shape => {
+    const boundary = await reviewBoundary();
+    const mount = { type: 'bind', source: boundary.workspaceFolder, target: '/walk28-fixture' };
+    const authoredMount = `type=bind,source=${mount.source},target=${mount.target},readonly`;
+    const config = { image: 'alpine:3.22', mounts: [authoredMount] };
+    const nativeConfig = { ...config, mounts: [shape === 'string' ? authoredMount : mount] };
+    boundary.nativeConfiguration.configuration = nativeConfig;
+    boundary.nativeConfiguration.mergedConfiguration = nativeConfig;
+    const options = MachineProvisionerOptionsResultV1Schema.parse(await boundary.handlers.get('options')!({
+      workspaceFolder: boundary.workspaceFolder, configuration: { kind: 'inline', config: JSON.stringify(config) },
+    }, boundary.context));
+    expect(options.base).toMatchObject({
+      available: false, unavailableReason: { code: 'invalid_request', status: expect.stringMatching(/mounts a folder from the computer/u) },
+    });
+    expect(options.base?.unavailableReason?.status).not.toContain(boundary.workspaceFolder);
+    expect(projectMachineProvisionerSelectionV1({
+      options, selection: {}, launchSchema: DevcontainerReviewQuerySchema.jsonSchema,
+    })).toMatchObject({ unavailableReason: { code: 'invalid_request', status: expect.stringMatching(/mounts, entry 1/u) } });
+  });
+
+  it('names the configuration folder field when it requires an absolute path', async () => {
+    const boundary = await reviewBoundary();
+    const options = MachineProvisionerOptionsResultV1Schema.parse(await boundary.handlers.get('options')!({
+      workspaceFolder: 'relative-folder', configPath: '.devcontainer/devcontainer.json',
+    }, boundary.context));
+    expect(options.base).toMatchObject({
+      available: false, unavailableReason: { code: 'invalid_request', fieldPath: 'workspaceFolder', status: expect.stringMatching(/absolute path/iu) },
+    });
+    expect(boundary.requests).toHaveLength(0);
+  });
+
+  it('keeps home shorthand unavailable in the file path', async () => {
+    const boundary = await reviewBoundary();
+    await mkdir(join(boundary.workspaceFolder, '~'));
+    await writeFile(join(boundary.workspaceFolder, '~', 'devcontainer.json'), '{"image":"example:latest"}');
+    const options = MachineProvisionerOptionsResultV1Schema.parse(await boundary.handlers.get('options')!({
+      workspaceFolder: boundary.workspaceFolder, configPath: '~/devcontainer.json',
+    }, boundary.context));
+    expect(options.base).toMatchObject({
+      available: false, unavailableReason: { code: 'invalid_request', fieldPath: 'configPath' },
+    });
+    expect(boundary.requests).toHaveLength(0);
+  });
+
+  it('names the unreadable configuration and its parser location during review', async () => {
+    const boundary = await reviewBoundary();
+    await writeFile(boundary.configPath, '{\n  image: @secret-value\n}');
+    const query = { workspaceFolder: boundary.workspaceFolder, configPath: boundary.configPath };
+    const options = MachineProvisionerOptionsResultV1Schema.parse(await boundary.handlers.get('options')!(query, boundary.context));
+    expect(options.base?.unavailableReason).toMatchObject({
+      code: 'devcontainer_config_unreadable', status: expect.stringMatching(/devcontainer\.json.*2:10/u),
+    });
+    expect(JSON.stringify(options)).not.toContain('secret-value');
+  });
+
+  it('refuses Start with the unreadable configuration and its location if it changes after review', async () => {
+    const boundary = await reviewBoundary();
+    const query = { workspaceFolder: boundary.workspaceFolder, configPath: boundary.configPath };
+    const options = MachineProvisionerOptionsResultV1Schema.parse(await boundary.handlers.get('options')!(query, boundary.context));
+    expect(options.base?.available).toBe(true);
+    await writeFile(boundary.configPath, '{\n  image: @secret-value\n}');
+    const result = await boundary.handlers.get('acquire')!({
+      launch: options.base?.launch, reviewedEffectDigest: options.base?.effectReview?.reviewedEffectDigest, managedId: 'managed-review',
+    }, boundary.context);
+    expect(result).toEqual({ kind: 'rejected', code: 'devcontainer_config_unreadable',
+      nativeCause: { localCause: 'devcontainer_config_unreadable', location: { line: 2, column: 10 } } });
+    expect(boundary.requests.some(request => request.args?.[0] === 'up')).toBe(false);
+  });
+
+  it.each(['configuration', 'mergedConfiguration', 'compose', 'runArgs', 'opaque'] as const)('refuses native %s mounts that cannot establish child-only storage', async origin => {
     const boundary = await reviewBoundary();
     boundary.nativeConfiguration.configuration.mounts = [];
     boundary.nativeConfiguration.workspace.workspaceMount = 'type=volume,source=happierreview-workspace,target=/work/project';
@@ -117,10 +218,15 @@ describe('Devcontainer public passive effect review', () => {
       boundary.nativeConfiguration.configuration.service = 'app';
       boundary.compose.services.app.volumes = [{ type: 'bind', source: '/host/data', target: '/data' }];
     } else if (origin === 'runArgs') boundary.nativeConfiguration.configuration.runArgs = ['--volume', '/host/data:/data'];
+    else if (origin === 'opaque') boundary.nativeConfiguration.configuration.mounts = ['source=/host/data,target=/data'];
     else boundary.nativeConfiguration[origin].mounts = ['type=bind,source=/host/data,target=/data'];
-    await expect(boundary.handlers.get('options')!({
-      workspaceFolder: boundary.workspaceFolder, configPath: boundary.configPath,
-    }, boundary.context)).rejects.toMatchObject({ code: origin === 'compose' ? 'invalid_request' : 'native_observation_unavailable' });
+    const query = { workspaceFolder: boundary.workspaceFolder, configPath: boundary.configPath };
+    const options = boundary.handlers.get('options')!;
+    if (origin === 'runArgs' || origin === 'opaque') {
+      await expect(options(query, boundary.context)).rejects.toMatchObject({ code: 'native_observation_unavailable' });
+    } else expect(MachineProvisionerOptionsResultV1Schema.parse(await options(query, boundary.context)).base).toMatchObject({
+      available: false, unavailableReason: { code: 'invalid_request', status: expect.stringMatching(/mounts a folder from the computer/u) },
+    });
     expect(boundary.requests.some(request => request.args?.[0] === 'up')).toBe(false);
   });
   it('reviews inline relative Dockerfiles through the native CLI', async () => {
@@ -432,7 +538,7 @@ describe('Devcontainer public passive effect review', () => {
     boundary.nativeConfiguration.mergedConfiguration.postCreateCommands = ['echo unidentified-base-secret', 'echo inherited-build-secret'];
     await expect(boundary.handlers.get('options')!(query, boundary.context)).rejects.toMatchObject({ code: 'native_observation_unavailable' });
     const acquired = await boundary.handlers.get('acquire')!({ launch: known.base?.launch, reviewedEffectDigest: known.base?.effectReview?.reviewedEffectDigest, managedId: 'unavailable-origin-review' }, boundary.context);
-    expect(acquired).toMatchObject({ kind: 'rejected', code: 'provider_unavailable' });
+    expect(acquired).toMatchObject({ kind: 'rejected', code: 'native_observation_unavailable' });
     expect(boundary.requests.some(request => request.args?.[0] === 'up')).toBe(false);
   });
 
@@ -461,10 +567,14 @@ describe('Devcontainer public passive effect review', () => {
     expect(JSON.stringify(options)).not.toContain('private-image-value');
   });
 
-  it('refuses an uncontained config without invoking native reads', async () => {
+  it('names the containment requirement for a config outside the workspace without invoking native reads', async () => {
     const boundary = await reviewBoundary();
-    await expect(boundary.handlers.get('options')!({ workspaceFolder: boundary.workspaceFolder,
-      configPath: join(boundary.workspaceFolder, '..', 'other-config.json') }, boundary.context)).rejects.toMatchObject({ code: 'invalid_request' });
+    const options = MachineProvisionerOptionsResultV1Schema.parse(await boundary.handlers.get('options')!({
+      workspaceFolder: boundary.workspaceFolder, configPath: join('..', 'other-config.json'),
+    }, boundary.context));
+    expect(options.base).toMatchObject({
+      available: false, unavailableReason: { code: 'invalid_request', fieldPath: 'configPath', status: expect.stringMatching(/inside/iu) },
+    });
     expect(boundary.requests).toHaveLength(0);
   });
 
@@ -512,8 +622,12 @@ describe('Devcontainer public passive effect review', () => {
     await writeFile(outsideConfig, JSON.stringify({ image: 'unreviewed-image' }));
     const linkedConfig = join(boundary.workspaceFolder, '.devcontainer', 'linked.json');
     await symlink(outsideConfig, linkedConfig);
-    await expect(boundary.handlers.get('options')!({ workspaceFolder: boundary.workspaceFolder,
-      configPath: linkedConfig }, boundary.context)).rejects.toMatchObject({ code: 'invalid_request' });
+    const options = MachineProvisionerOptionsResultV1Schema.parse(await boundary.handlers.get('options')!({
+      workspaceFolder: boundary.workspaceFolder, configPath: join('.devcontainer', 'linked.json'),
+    }, boundary.context));
+    expect(options.base).toMatchObject({
+      available: false, unavailableReason: { code: 'invalid_request', fieldPath: 'configPath' },
+    });
     expect(boundary.requests).toHaveLength(0);
   });
 });

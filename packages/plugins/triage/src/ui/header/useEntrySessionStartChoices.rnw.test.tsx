@@ -22,7 +22,7 @@ it('keeps a named profile Agent within the Account that read it', async () => {
     const labels: Array<string | undefined> = [];
     function AccountEntry() {
         const choices = useTriageEntrySessionStartChoices({
-            action: { ...ACTION, profileId: 'shared-profile-id' },
+            action: { profileId: 'shared-profile-id' },
         });
         labels.push(choices.defaultTarget.status === 'ready' ? choices.defaultTarget.agent?.label : choices.settlingAgentLabel);
         return null;
@@ -73,8 +73,7 @@ it('preserves the named profile Agent when the same Account opens another reposi
     let release!: () => void;
     let holdReads = false;
     function Entry({ repository }: Readonly<{ repository: string }>) {
-        const choices = useTriageEntrySessionStartChoices({ action: { ...ACTION, profileId: 'profile-a' },
-            repository: { kind: 'github', deployment: 'github.com', repository } });
+        const choices = useTriageEntrySessionStartChoices({ action: { profileId: 'profile-a' } });
         const label = choices.defaultTarget.status === 'ready' ? choices.defaultTarget.agent?.label : choices.settlingAgentLabel;
         const paintedLabel = React.useRef(label);
         React.useLayoutEffect(() => { paintedLabel.current = label; }, [label]);
@@ -117,4 +116,53 @@ it('preserves the named profile Agent when the same Account opens another reposi
     expect(labels.every((label) => label === 'Claude Code'), JSON.stringify(labels)).toBe(true);
     holdReads = false;
     await act(async () => { release(); await new Promise<void>((resolve) => setTimeout(resolve, 0)); });
+});
+
+it('keeps the settled Agent when only the repository or workspace mode changes', async () => {
+    let update!: React.Dispatch<React.SetStateAction<{
+        repository: string;
+        workspaceMode: TriageActionV1['workspaceMode'];
+    }>>;
+    let profileReads = 0;
+    let agentLabel: string | undefined;
+    function Entry() {
+        const [selection, setSelection] = React.useState<{ repository: string; workspaceMode: TriageActionV1['workspaceMode'] }>({
+            repository: 'org/one', workspaceMode: 'reference_only',
+        });
+        update = setSelection;
+        const input = {
+            action: { ...ACTION, profileId: 'profile-a', workspaceMode: selection.workspaceMode },
+            repository: { kind: 'github' as const, deployment: 'github.com', repository: selection.repository },
+        };
+        const { defaultTarget } = useTriageEntrySessionStartChoices(input);
+        agentLabel = defaultTarget.status === 'ready' ? defaultTarget.agent?.label : undefined;
+        return null;
+    }
+    fixture = await createPluginUiTestkit({
+        identity: { instanceId: 'fixture-entry', mountNonce: 'fixture-entry-mount' },
+        authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+        surface: defineUiSurface(Entry), surfaceContext: createSurfaceContextFixture(),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({
+            ephemeralSharedScope: createTriageEphemeralSharedScopeFixture(),
+        }),
+        handlers: { executeAction: async ({ action }) => {
+            if (action === 'sessions.spawn.profiles.list') {
+                profileReads += 1;
+                return { items: [{ id: 'profile-a', name: 'Profile A', preferredAgentTargetKey: 'backend:claude' }] } as never;
+            }
+            if (action === 'agents.backends.list') return { defaultTargetKey: 'backend:claude', items: [{
+                targetKey: 'backend:claude', label: 'Claude Code', enabled: true,
+                identity: { pluginId: 'happier.claude', localId: 'claude' },
+            }] } as never;
+            throw new Error(`Unexpected Action ${String(action)}`);
+        } },
+    });
+    await act(async () => {});
+    expect(agentLabel).toBe('Claude Code');
+    expect(profileReads).toBe(1);
+
+    await act(async () => { update({ repository: 'org/two', workspaceMode: 'reference_only' }); });
+    await act(async () => { update({ repository: 'org/two', workspaceMode: 'repository' }); });
+    expect(agentLabel).toBe('Claude Code');
+    expect(profileReads).toBe(1);
 });

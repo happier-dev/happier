@@ -56,10 +56,11 @@ describe('destination route Stack declarations', () => {
         const options = { headerTitle: 'Collection' };
         const initialParams = { scope: 'home-a' };
         const getId = () => 'detail';
+        const detailProps = { initialParams, getId };
         const screenOptions = { headerShown: false };
         const declarations = [
             <Stack.Screen key="list-key" name="index" options={options} />,
-            [null, <Stack.Screen key="detail-key" name="[id]" initialParams={initialParams} getId={getId} />],
+            [null, <Stack.Screen key="detail-key" name="[id]" {...detailProps} />],
         ] as const;
         const screen = await renderScreen(<Stack screenOptions={screenOptions}>{declarations}</Stack>);
         const navigator = screen.root.findByType('SdkNavigator');

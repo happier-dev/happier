@@ -13,6 +13,7 @@ import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol
 import { useProjectedConnectedServicesRegistry } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
 import { useConnectedServiceQuotaBadgeState } from '@/hooks/server/connectedServices/useConnectedServiceQuotaBadges';
+import { readUsagePaceReading } from '@/sync/domains/connectedServices/accountUsage/projectUsageMeterPace';
 import type { ConnectedServiceQuotaProfileRefInput } from '@/sync/domains/connectedServices/connectedServiceQuotaProfileRefs';
 import { normalizeNodeForView } from '@/components/ui/rendering/normalizeNodeForView';
 import { SelectionList, resolvePopoverSelectionListHeightBehavior, type SelectionListHeightBehavior } from '@/components/ui/selectionList';
@@ -60,7 +61,7 @@ export type NewSessionConnectedServicesSelectionContentProps = Readonly<{
     setBindingForService: (serviceId: string, binding: ConnectedServicesServiceBinding) => void;
     defaultProfileIdByServiceId?: Readonly<Record<string, string | undefined>>;
     includeNativeAuthOption?: boolean;
-    accountChoice?: 'session_setup';
+    accountChoice?: 'session_setup' | 'guest_session';
     unavailableNativeSignInServiceIds?: readonly string[];
     allowDefaultProfileFallback?: boolean;
     resolveOptionAvailability?: (params: Readonly<{
@@ -157,7 +158,12 @@ export function NewSessionConnectedServicesSelectionContent(props: NewSessionCon
         return next;
     }, [profileOptionsByServiceId, props.supportedServiceIds]);
 
-    const { snapshotsByKey: quotaSnapshotsByKey, errorsByKey: quotaErrorsByKey } = useConnectedServiceQuotaBadgeState(requestedProfiles, { fetchPolicy: 'cache_only' });
+    const { snapshotsByKey: quotaSnapshotsByKey, errorsByKey: quotaErrorsByKey, usageRecordIdsByKey } =
+        useConnectedServiceQuotaBadgeState(requestedProfiles, { fetchPolicy: 'once' });
+    const quotaPaceReadingsByKey = React.useMemo(() => Object.fromEntries(
+        Object.entries(usageRecordIdsByKey).map(([key, recordId]) =>
+            [key, readUsagePaceReading(quotaSnapshotsByKey[key], recordId, Boolean(quotaErrorsByKey[key]))]),
+    ), [usageRecordIdsByKey, quotaSnapshotsByKey, quotaErrorsByKey]);
 
     // The row handlers are BEHAVIOUR, not data, so they are held in a ref and
     // invoked through stable wrappers instead of being memo dependencies.
@@ -245,6 +251,7 @@ export function NewSessionConnectedServicesSelectionContent(props: NewSessionCon
             appliedTeamRoute,
             allowDefaultProfileFallback: props.allowDefaultProfileFallback,
             quotaSnapshotsByKey,
+            quotaPaceReadingsByKey,
             quotaErrorsByKey,
             renderPoolFreshness: (freshness, subtitle, serviceTitle) => <View>
                 <Text style={styles.poolSubtitle}>{subtitle}</Text>
@@ -288,6 +295,7 @@ export function NewSessionConnectedServicesSelectionContent(props: NewSessionCon
         props.resolveOptionAvailability,
         props.supportedServiceIds,
         quotaSnapshotsByKey,
+        quotaPaceReadingsByKey,
         quotaErrorsByKey,
         reconnectProfile,
         recoverTeamCredentialResource,

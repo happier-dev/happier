@@ -170,7 +170,7 @@ describe('SCM diff summary operations', () => {
         expect(response).toMatchObject({ ok: true, runId: null, viewModel: { status: 'unknown', admission: 'outcomeUnknown',
             resultId: pending.resultId, revision: 0, canRetry: false, executionRunId: null } });
         const reopened = createScmDiffSummaryOperations();
-        const key = reopened.loadSavedResult({ sessionId: params.sessionId, scope: { serverId: 'home', accountId: 'account' }, result: {
+        const key = reopened.loadSavedResult({ cwd: '/repo', sessionId: params.sessionId, scope: { serverId: 'home', accountId: 'account' }, result: {
             resultId: pending.resultId, revision: 0, canUndo: false, output,
         } });
         expect(key && getScmDiffSummaryOperationState(reopened.getState(), key)).toMatchObject({ status: 'unknown', admission: 'outcomeUnknown', canRetry: false });
@@ -185,7 +185,7 @@ describe('SCM diff summary operations', () => {
         const ops = createScmDiffSummaryOperations({ generateSummary: async () => failure });
         const scope = { serverId: 'home', accountId: 'account' };
         const admitted = await ops.generateFromUserAction({ ...params, scope });
-        const key = ops.loadSavedResult({ sessionId: params.sessionId, scope,
+        const key = ops.loadSavedResult({ cwd: '/repo', sessionId: params.sessionId, scope,
             result: { resultId: failure.resultId, revision: failure.revision, canUndo: false, output: failure } });
         expect(key).toBe(admitted.key);
         expect(Object.keys(ops.getState().entriesByKey)).toEqual([admitted.key]);
@@ -211,7 +211,7 @@ describe('SCM diff summary operations', () => {
             ...createUiExecutionRunActionDeps(scope),
         } satisfies Partial<ActionExecutorDeps> as unknown as ActionExecutorDeps));
         const ops = createScmDiffSummaryOperations({ actionExecutor });
-        const key = ops.loadSavedResult({ machineId: 'native-machine', scope,
+        const key = ops.loadSavedResult({ cwd: '/repo', machineId: 'native-machine', scope,
             result: { resultId: 'result_1', revision: 0, canUndo: false, output: pending } })!;
         const controller = new AbortController();
         const waitForOutput = { kind: 'review_walkthrough' as const, comparisonId: comparison.id, resultId: 'result_1', afterRevision: 0 };
@@ -259,10 +259,10 @@ describe('SCM diff summary operations', () => {
         const scope = { serverId: 'home', accountId: 'account' };
         const result = { resultId: 'result_1', revision: 3, canUndo: true, output: { ...complete, revision: 3,
             comparison: { ...comparison, source: { kind: 'workingTree' as const } } } };
-        const workspace = ops.loadSavedResult({ machineId: 'machine', scope, result });
-        const otherMachine = ops.loadSavedResult({ machineId: 'other-machine', scope, result });
-        const otherHome = ops.loadSavedResult({ machineId: 'machine', scope: { ...scope, serverId: 'other-home' }, result });
-        const session = ops.loadSavedResult({ sessionId: 'machine', scope, result });
+        const workspace = ops.loadSavedResult({ cwd: '/repo', machineId: 'machine', scope, result });
+        const otherMachine = ops.loadSavedResult({ cwd: '/repo', machineId: 'other-machine', scope, result });
+        const otherHome = ops.loadSavedResult({ cwd: '/repo', machineId: 'machine', scope: { ...scope, serverId: 'other-home' }, result });
+        const session = ops.loadSavedResult({ cwd: '/repo', sessionId: 'machine', scope, result });
         expect(new Set([workspace, otherMachine, otherHome, session]).size).toBe(4);
         expect(ops.getState().entriesByKey[workspace!]).toMatchObject({ sessionId: null, machineId: 'machine' });
         ops.applySavedResult(workspace!, { ...result, revision: 4, output: { ...result.output, revision: 4 } });
@@ -281,7 +281,7 @@ describe('SCM diff summary operations', () => {
         const ops = createScmDiffSummaryOperations({ generateSummary: () => receipt.promise, nowMs: () => 10 });
         const generation = ops.generateFromUserAction({ sessionId: 'session_1', scope,
             input: { cwd: '/repo', source, outputs: ['commitPlan'] } });
-        const load = (output: ScmDiffSummaryGenerateSuccess) => ops.loadSavedResult({ sessionId: 'session_1', scope, savedAtMs: 20,
+        const load = (output: ScmDiffSummaryGenerateSuccess) => ops.loadSavedResult({ cwd: '/repo', sessionId: 'session_1', scope, savedAtMs: 20,
             result: { resultId: output.resultId!, revision: output.revision!, canUndo: false, output } });
         load(terminalBeforeStart ? finished : initial);
         receipt.resolve(initial);
@@ -294,6 +294,30 @@ describe('SCM diff summary operations', () => {
         expect(Object.keys(state.entriesByKey)).toEqual([generated.key]);
         expect(getScmDiffSummaryOperationState(state, selected!, 'commitPlan')).toMatchObject({
             resultId: initial.resultId, revision: 2, status: 'succeeded', outputs: { commitPlan: { state: 'complete' } },
+        });
+    });
+    it('keeps a saved result separate when another comparison returns no result ID', async () => {
+        const scope = { serverId: 'home', accountId: 'account' };
+        const { resultId, revision, ...receipt } = complete;
+        const captured = { ...comparison, id: 'comparison_2' };
+        const generatedOutput: ScmDiffSummaryGenerateSuccess = { ...receipt, comparison: captured,
+            sourceKey: captured.id, metadata: { ...receipt.metadata, sourceKey: captured.id },
+            outputs: { summary: { state: 'complete', value: { summaryMarkdown: 'New comparison summary' } } } };
+        const ops = createScmDiffSummaryOperations({ generateSummary: async () => generatedOutput });
+        const savedKey = ops.loadSavedResult({ cwd: '/repo', sessionId: params.sessionId, scope,
+            result: { resultId, revision, canUndo: false, output: complete } });
+        if (!savedKey) throw new Error('The saved result was not loaded');
+        const saved = getScmDiffSummaryOperationState(ops.getState(), savedKey);
+
+        const generated = await ops.generateFromUserAction({ ...params, scope });
+
+        expect(generated).toMatchObject({ ok: true, key: expect.any(String) });
+        expect(generated.key).not.toBe(savedKey);
+        const state = ops.getState();
+        expect(getScmDiffSummaryOperationState(state, savedKey)).toEqual(saved);
+        expect(generated.resultId).toBeUndefined();
+        expect(getScmDiffSummaryOperationState(state, generated.key)).toMatchObject({
+            comparison: captured, resultId: null, savedResult: null, outputs: generatedOutput.outputs,
         });
     });
     it('passes the explicitly chosen text model on to generation', async () => {
@@ -320,6 +344,11 @@ describe('SCM diff summary operations', () => {
         await ops.generateFromUserAction({ ...params, settings });
         expect(generate.mock.calls[0]?.[1]?.modelSelector).toMatchObject({ backendTargetKey: modelSelection.agentTargetKey,
             modelId: 'catalog-model', modelSelection, connectedServices: null });
+
+        const runnerChoice = { v: 1, mode: 'auto' } as const;
+        await ops.generateFromUserAction({ ...params, settings, intent: 'regenerate', input: { ...params.input, runnerChoice } });
+        expect(generate.mock.calls[1]?.[1]).toMatchObject({ runnerChoice });
+        expect(generate.mock.calls[1]?.[1]).not.toHaveProperty('modelSelector');
     });
     it('leaves an unset Account preference to executable host defaults without pinning the displayed catalog candidate', async () => {
         const generate = vi.fn<ScmDiffSummaryGenerateRpc>(async () => pending);
@@ -337,13 +366,13 @@ describe('SCM diff summary operations', () => {
         const scope = { serverId: 'home', accountId: 'account' };
         const result = { resultId: 'result_1', revision: 3, canUndo: true, output };
         const key = refusedAdmission ? (await ops.generateFromUserAction({ ...params, scope })).key
-            : ops.loadSavedResult({ sessionId: 'session_1', scope, result });
+            : ops.loadSavedResult({ cwd: '/repo', sessionId: 'session_1', scope, result });
         expect(key).not.toBeNull();
         expect(getScmDiffSummaryOperationState(ops.getState(), key!)).toMatchObject({ resultId: 'result_1', revision: 3,
             savedResult: refusedAdmission ? null : result });
         expect(generate).toHaveBeenCalledTimes(refusedAdmission ? 1 : 0);
         const otherScope = { serverId: 'home', accountId: 'other-account' };
-        const otherKey = ops.loadSavedResult({ sessionId: 'session_1', scope: otherScope, result });
+        const otherKey = ops.loadSavedResult({ cwd: '/repo', sessionId: 'session_1', scope: otherScope, result });
         ops.deleteSavedResults(scope, ['result_1']);
         expect(ops.getState().entriesByKey[key!]).toBeUndefined();
         expect(ops.getState().entriesByKey[otherKey!]).toBeDefined();
@@ -357,7 +386,7 @@ describe('SCM diff summary operations', () => {
             error: 'Start was refused', outputs: { summary: { state: 'failed' as const, reason: 'Start was refused' } } }
             : { ...complete, revision: 3 };
         const result = { resultId: 'result_1', revision: 3, canUndo: true, output };
-        const key = ops.loadSavedResult({ sessionId: 'session_1', scope, result })!;
+        const key = ops.loadSavedResult({ cwd: '/repo', sessionId: 'session_1', scope, result })!;
         const original = ops.getState();
         const notifications = vi.fn();
         const unsubscribe = ops.subscribe(notifications);
@@ -380,11 +409,11 @@ describe('SCM diff summary operations', () => {
         const scope = { serverId: 'home', accountId: 'account' };
         const otherScope = { serverId: 'home', accountId: 'other-account' };
         const result = { resultId: complete.resultId, revision: 0, canUndo: false, output: complete };
-        const firstKey = ops.loadSavedResult({ machineId: 'machine', scope, result })!;
+        const firstKey = ops.loadSavedResult({ cwd: '/repo', machineId: 'machine', scope, result })!;
         const secondResult = { ...result, resultId: 'other-checkout', output: { ...complete, resultId: 'other-checkout',
             comparison: { ...comparison, repository: { rootPath: '/other-repo' } } } };
-        const secondKey = ops.loadSavedResult({ machineId: 'machine', scope, result: secondResult })!;
-        const otherKey = ops.loadSavedResult({ machineId: 'machine', scope: otherScope, result })!;
+        const secondKey = ops.loadSavedResult({ cwd: '/other-repo', machineId: 'machine', scope, result: secondResult })!;
+        const otherKey = ops.loadSavedResult({ cwd: '/repo', machineId: 'machine', scope: otherScope, result })!;
         const first = vi.fn();
         const second = vi.fn();
         const other = vi.fn();
@@ -423,7 +452,7 @@ describe('SCM diff summary operations', () => {
         let snapshot = ExecutionRunGetResponseSchema.parse({ run, structuredMeta: { kind: 'scm_diff_summary.v1', payload: output } });
         const get = vi.fn(async () => structuredClone(snapshot));
         const ops = createScmDiffSummaryOperations({ generateSummary: async () => regenerating, getExecutionRun: get, nowMs: () => ++clock });
-        const key = ops.loadSavedResult({ sessionId: 'session_1', scope: { serverId: 'home', accountId: 'account' },
+        const key = ops.loadSavedResult({ cwd: '/repo', sessionId: 'session_1', scope: { serverId: 'home', accountId: 'account' },
             result: { resultId: output.resultId, revision: output.revision, canUndo: false, output } })!;
         const refresh = () => ops.refreshRun({ key, sessionId: 'session_1', runId: run.runId });
         await refresh();

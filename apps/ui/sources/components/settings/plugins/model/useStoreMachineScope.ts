@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useMachineAdministrationSelectedTarget, useMachineAdministrationTargetSelection, type MachineAdministrationTargetSelectionV1 } from '@/sync/domains/machines/administration/useTargetSelection';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
-import { useDestinationGlobalParamsSelector } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { useDestinationGlobalParamsSelector, useDestinationParamsSelector } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { readStoreBrowserProfileRoute, readStoreMachineRoute } from './pluginsSurfaceRoutes';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -44,16 +44,22 @@ export function StoreMachineSelectionProvider(props: Readonly<{ presented: boole
 
 /** Store routes and embedded installs override the existing Plugins Machine choice; admission stays with Actions. */
 export function useStoreMachineScope(includeSelected = true) {
+    const routeMachine = useDestinationParamsSelector(selectMachineParam);
+    return useStoreMachineBinding(routeMachine, includeSelected).machine;
+}
+
+function useStoreMachineBinding(routeMachine: unknown, includeSelected: boolean) {
     const inherited = React.useContext(StoreMachineScopeContext);
     const storeSelected = React.useContext(StoreSelectedMachineScopeContext);
-    const machine = useDestinationGlobalParamsSelector(selectMachineParam);
-    const routed = React.useMemo(() => readStoreMachineRoute({ machine }), [machine]);
+    const routed = React.useMemo(() => readStoreMachineRoute({ machine: routeMachine }), [routeMachine]);
     const selected = useMachineAdministrationSelectedTarget(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins);
     const chosen = React.useMemo(() => selected ? { serverId: selected.serverIdentityId, machineId: selected.machineId } : null,
         [selected?.serverIdentityId, selected?.machineId]);
-    if (inherited !== undefined) return inherited;
-    if (includeSelected && storeSelected !== undefined) return storeSelected;
-    return routed ?? (includeSelected ? chosen : null);
+    const named = inherited === undefined ? routed : inherited;
+    const machine = inherited !== undefined ? inherited
+        : includeSelected && storeSelected !== undefined ? storeSelected
+        : routed ?? (includeSelected ? chosen : null);
+    return { machine, named };
 }
 
 /**
@@ -62,8 +68,18 @@ export function useStoreMachineScope(includeSelected = true) {
  * `useStoreMachineScope`, where it only labels the page.
  */
 export function useStoreChosenMachine(includeSelected = true) {
-    const machine = useStoreMachineScope(includeSelected);
-    const named = useStoreMachineScope(false);
+    const routeMachine = useDestinationParamsSelector(selectMachineParam);
+    return useStoreChosenMachineForRoute(routeMachine, includeSelected);
+}
+
+/** The Store's navigation column belongs to the shell and follows its focused destination. */
+export function useStoreColumnChosenMachine() {
+    const routeMachine = useDestinationGlobalParamsSelector(selectMachineParam);
+    return useStoreChosenMachineForRoute(routeMachine, true);
+}
+
+function useStoreChosenMachineForRoute(routeMachine: unknown, includeSelected: boolean) {
+    const { machine, named } = useStoreMachineBinding(routeMachine, includeSelected);
     const picked = useMachineAdministrationTargetPreferenceFromDevice(useAccountSettingsScope(), MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins);
     const account = useServerCredentialAccountScopeBinding(machine?.serverId).binding?.scope;
     const own = useServerScopedMachine(machine?.serverId, machine?.machineId,
@@ -87,5 +103,5 @@ export function useStoreActionTarget(installMachineId?: string | null, includeSe
 
 /** The browser profile a profile's Extensions section opened the Store for: the install form's seed, never authority. */
 export function useStoreBrowserProfileScope(): string | null {
-    return useDestinationGlobalParamsSelector(selectBrowserProfileParam);
+    return useDestinationParamsSelector(selectBrowserProfileParam);
 }

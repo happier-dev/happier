@@ -1,4 +1,5 @@
 import { createApprovalProfileConnectionsTranslations } from '../approvalProfileConnectionsTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const approvalProfileConnections = createApprovalProfileConnectionsTranslations({
     usedByTitle: "Utilitzat per",
     usedByDescription: "Quan en canvies les regles, Happier els actualitza tots. De les teves sessions, només hi surten les carregades en aquest dispositiu.",
@@ -25,10 +26,14 @@ export const approvalProfileConnections = createApprovalProfileConnectionsTransl
     updatingConnections: "S’estan actualitzant les connexions que fan servir aquest perfil",
     allUpdated: "Desat. Connexions actualitzades: {count}",
     usedByNone: "Cap token d’API, assistent ni sessió carregada en aquest dispositiu fa servir aquest perfil.",
-    nothing: "No pot executar res",
+    nothing: "Res",
+    doesNothing: "No fa res",
     sharedProfileTitle: "Aquest perfil es va compartir per editar-lo",
     sharedProfileBody: "No poden executar res fins que triïs un perfil per a cadascuna: {names}.",
-    sessions: "Sessions: {count}",
+    sessions: fillCount('ca', { one: "{count} sessió", other: "{count} sessions" }),
+    connections: fillCount('ca', { one: "{count} connexió", other: "{count} connexions" }),
+    usedByFact: "El fan servir {users}",
+    yours: "Teu",
     failure: {
         offline: "Aquest dispositiu no arriba al teu Home ara mateix.",
         profileChanged: "Mentrestant el perfil s’ha tornat a desar. Torna-ho a provar per fer servir l’última versió.",

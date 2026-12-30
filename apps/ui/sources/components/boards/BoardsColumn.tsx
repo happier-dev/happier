@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import type { WorkBoardArtifactSummaryV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 
+import { useDestinationGlobalParamsSelector } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { CollectionList, CollectionNavigationRow, CollectionRows, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
@@ -12,11 +13,12 @@ import { t } from '@/text';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 import { BoardsInboxBoundary } from './BoardsInboxBoundary';
-import { BOARDS_ROUTE, createBoardRoute, readOpenBoardId } from './boardsRoutes';
+import { BOARDS_ROUTE, createBoardRoute, isFilteredBoardRoute, readOpenBoardId } from './boardsRoutes';
 import { describeBoardSummaryCounts, describeBoardSummaryLine, hasWorkBoardContent } from './model/boardCards';
 import { useBoardLiveSummary } from './model/useBoardContent';
 import { useDispatchWorkBoardIntent, useWorkBoardReadState, useWorkBoardSaveState, useWorkBoardSummaries, useWorkBoards } from './model/useWorkBoards';
 import { resolveCollectionSaveFailure } from './model/boardSaveFailure';
+import { workBoardIntentBoardId } from './model/workBoardSaveQueue';
 import { BoardSaveFailureLine } from './BoardSaveFailureLine';
 import { BoardReadState } from './BoardReadState';
 
@@ -47,10 +49,22 @@ const LiveBoardRow = React.memo(function LiveBoardRow(props: Readonly<{ board: W
     );
 });
 
-const BoardRow = React.memo(function BoardRow(props: Readonly<{ summary: WorkBoardArtifactSummaryV1; board: WorkBoardV1 | null; selected: boolean }>) {
+/** Opens a Board from the collection; a collection that is the page itself stays behind it. */
+function useOpenBoard(retainList: boolean): (boardId: string) => void {
     const router = useRouter();
+    const push = retainList ? router.pushRetainingCurrent : router.push;
+    return React.useCallback((boardId: string) => push(createBoardRoute(boardId) as never), [push]);
+}
+
+const BoardRow = React.memo(function BoardRow(props: Readonly<{
+    summary: WorkBoardArtifactSummaryV1;
+    board: WorkBoardV1 | null;
+    selected: boolean;
+    retainList: boolean;
+}>) {
     const { board, summary } = props;
-    const onPress = React.useCallback(() => router.push(createBoardRoute(summary.id) as never), [summary.id, router]);
+    const openBoard = useOpenBoard(props.retainList);
+    const onPress = React.useCallback(() => openBoard(summary.id), [summary.id, openBoard]);
     const commands = useCurrentUiContextLocalCommands([{ key: 'open', title: summary.name, invoke: onPress }], { contextKey: summary.id, unbound: 'local' });
     const open = React.useCallback(() => { void commands.invoke('open'); }, [commands.invoke]);
     if (board && hasWorkBoardContent(board)) return <LiveBoardRow board={board} selected={props.selected} onPress={open} />;
@@ -115,11 +129,15 @@ export const BoardsColumn = React.memo(function BoardsColumn(props: Readonly<{
     );
     const createBoard = useCreateBoard();
     // Beside a page, /boards shows the first board, so its row is selected; as the page itself (a phone main
-    // screen) nothing is open yet, so nothing is selected.
-    const openId = readOpenBoardId(pathname) ?? (pathname === BOARDS_ROUTE && props.surface !== 'page' ? boards[0]?.id ?? null : null);
+    // screen) nothing is open yet, and a filtered view is no saved board, so nothing is selected.
+    const filtered = useDestinationGlobalParamsSelector(isFilteredBoardRoute);
+    const openId = readOpenBoardId(pathname) ?? (pathname === BOARDS_ROUTE && props.surface !== 'page' && !filtered ? boards[0]?.id ?? null : null);
     // A refused save for a board that is not open (a delete the person was sent back from) is said here;
     // the open board says its own.
     const failure = resolveCollectionSaveFailure(useWorkBoardSaveState(), openId);
+    const openBoard = useOpenBoard(props.surface === 'page');
+    const failedBoardId = failure ? workBoardIntentBoardId(failure.intent) : null;
+    const failedBoardName = failure?.intent.kind === 'create' ? failure.intent.board.name : boards.find((board) => board.id === failedBoardId)?.name;
     const create = React.useMemo(() => ({ label: t('boards.newBoard'), testID: 'boards-column:new', onPress: createBoard }), [createBoard]);
     const search = React.useMemo(
         () => ({ value: query, onChangeText: setQuery, placeholder: t('common.search'), testID: 'boards-column:search', collapsible: true as const }),
@@ -130,7 +148,10 @@ export const BoardsColumn = React.memo(function BoardsColumn(props: Readonly<{
         <View testID="boards-column" style={styles.column}>
             {failure ? (
                 <View style={styles.failure}>
-                    <BoardSaveFailureLine testID="boards-column:save-failed" failure={failure} />
+                    <BoardSaveFailureLine testID="boards-column:save-failed" failure={failure} openBoard={failedBoardId ? {
+                        label: failedBoardName ? t('session.detailsPanel.openTabA11y', { title: failedBoardName }) : t('common.open'),
+                        onPress: () => openBoard(failedBoardId),
+                    } : undefined} />
                 </View>
             ) : null}
             <CollectionList
@@ -146,7 +167,8 @@ export const BoardsColumn = React.memo(function BoardsColumn(props: Readonly<{
                 <BoardsInboxBoundary boards={matchingBoards}>
                     {matchingBoards.length > 0 ? <CollectionRows>
                         {matchingBoards.map((summary) => <BoardRow key={summary.id} summary={summary}
-                            board={bodiesById.get(summary.id) ?? null} selected={openId === summary.id} />)}
+                            board={bodiesById.get(summary.id) ?? null} selected={openId === summary.id}
+                            retainList={props.surface === 'page'} />)}
                     </CollectionRows> : null}
                 </BoardsInboxBoundary>
                 {/* Beside the page, the page says it (BoardsIndex); as the page itself, the column does. */}

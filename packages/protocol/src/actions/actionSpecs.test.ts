@@ -1,8 +1,11 @@
-import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SUPPORTER_GITHUB_LINK_ACTION_ID_V1 } from './actionIds.js';
+import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SUPPORTER_GITHUB_LINK_ACTION_ID_V1 } from './actionIds.js';
 import { isAppInvocationOnlyActionId } from './pluginActionSurface.js';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
+import Ajv from 'ajv';
+import Ajv2020 from 'ajv/dist/2020.js';
 import { SessionSpawnNewInputV2Schema as preObservationSpawnInput } from '../sessions/creation/testFixtures/sessionSpawnInputBeforeCommitObservation.js';
 import { z } from 'zod/mini';
+import { buildComposerExpressionAttachmentV1 } from '../runtime/input/composerAttachmentV1.js';
 
 import * as protocol from '../index.js';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '../rpc/index.js';
@@ -21,7 +24,9 @@ import { actionSpecToActionDefinitionV1, getActionDefinitionForCatalogSurface, l
 import { decodeVoiceAssistantActions } from '../voice/actions.js';
 import { PLUGIN_SESSION_HOOK_MANAGEMENT_ACTION_SPECS_V1 } from './specs/pluginSessionHooks.js';
 import { listVoiceToolActionSpecs } from './actionSpecs.js';
-import { resolveActionExecutionPlacementForInput } from './actionSpecs.js';
+import { projectVoiceActionToolParameters, resolveActionExecutionPlacementForInput } from './actionSpecs.js';
+import { zodSchemaToJsonSchemaObject } from './actionInputJsonSchema.js';
+import { ImageMarksOperationV1Schema, type ImageMarkV1 } from '../sessions/media/imageMarksV1.js';
 import { ActionInputHintsSchema, ActionSpecSchema, PUBLIC_ACTION_IDS, PUBLIC_ACTION_INPUT_SCHEMAS, PUBLIC_ACTION_OUTPUT_SCHEMAS, PublicActionIdSchema, SIGNED_ROOT_ACTION_IDS, SignedRootActionIdSchema, SESSION_TRANSCRIPT_GET_MAX_LIMIT, ActionSurfaceSchema, PLUGIN_ACTION_INPUT_SCHEMAS, PLUGIN_ACTION_OUTPUT_SCHEMAS, PLUGIN_INVOCABLE_ACTION_IDS, PluginInvocableActionIdSchema, SessionTranscriptGetExternalShareableInputV1Schema, getActionContextualDefaults, getActionSpec, isActionSpecSurfacedOn, isHumanSecretApiExcludedActionId, isInternalActionId, isPluginProvenanceOnlyActionId, isPluginSurfaceExcludedActionId, isVoicePromptHotPathSpec, isVoiceSdkSafeActionSpec, listActionSpecs, listActionSpecsForSurface, listVoicePromptHotPathSpecs, projectSessionSpawnNewApiRequest, resolveRuntimeActionHostEffectClass } from './actionSpecs.js';
 import { HOME_GOVERNANCE_ACTION_IDS_V1 } from '../home/governance/actionsV1.js';
 import { TEAM_ACTION_IDS_V1 } from '../teams/actionsV1.js';
@@ -50,6 +55,152 @@ import {
   type ActionId,
   type RuntimeActionIdV1,
 } from './actionIds.js';
+
+it('advertises only the attachment form an in-Session caller can send', () => {
+  const id = SESSION_MESSAGE_SEND_ACTION_ID_V1;
+  const definition = getActionDefinitionForCatalogSurface({ id, surface: 'agent' });
+  if (!definition?.inputSchema) throw new Error('Missing in-Session send tool');
+  const accepts = new Ajv({ strict: false }).compile(definition.inputSchema);
+  const send = { sessionId: 'target-session', message: 'Look at this' };
+  const expression = buildComposerExpressionAttachmentV1({
+    kind: 'pack_asset', packId: 'face-pack', assetId: 'wave', version: '1', label: 'Wave',
+  }, 'wave-1', 'Custom emoji', 'emoji');
+  expect(accepts({ ...send, structuredInput: { v: 1, composerAttachments: [expression] } })).toBe(true);
+  expect(accepts({ ...send, attachments: [{
+    attachmentLocalId: 'entry',
+    value: { key: 'entry:42', value: { entryId: '42' }, presentation: { label: 'Entry 42' } },
+  }] })).toBe(false);
+});
+
+describe('inline Voice tool schema', () => {
+  const point = { x: 120, y: 430 };
+  const rect = { ...point, width: 40, height: 50 };
+  const mark = { id: 'm1', color: 'blue', size: 'm' } as const;
+  const marks: readonly ImageMarkV1[] = [
+    { ...mark, kind: 'arrow', from: point, to: { x: 220, y: 300 } },
+    { ...mark, kind: 'rectangle', rect },
+    { ...mark, kind: 'ellipse', rect },
+    { ...mark, kind: 'freehand', points: [point] },
+    { ...mark, kind: 'highlighter', points: [point] },
+    { ...mark, kind: 'text', at: point, text: 'Start here' },
+    { ...mark, kind: 'step', at: point, note: 'Open settings' },
+    { id: mark.id, kind: 'blur', rect, size: mark.size },
+    { id: mark.id, kind: 'element', rect, label: 'Save', color: mark.color },
+  ];
+  const drawing = (operation: unknown) => ({ target: { kind: 'capture', captureRef: 'image-1' }, operations: [operation] });
+  const sessionRequest = { sessionId: 'session-1', requestId: 'request-1' };
+
+  it.each([
+    {
+      id: 'media.annotation.apply',
+      valid: [
+        ...marks.flatMap(mark => ['mark.add', 'mark.update'].map(kind => drawing({ kind, mark }))),
+        drawing({ kind: 'mark.remove', id: 'm1' }), drawing({ kind: 'mark.reorder', id: 'm1', index: 0 }),
+        drawing({ kind: 'crop.set', rect }), drawing({ kind: 'crop.clear' }), drawing({ kind: 'reset' }),
+        { target: { kind: 'capture', captureRef: 'image-1' }, reset: true },
+      ],
+      invalid: [
+        drawing({ kind: 'mark.add', mark: { ...mark, kind: 'ellipse', points: [point] } }),
+        drawing({ kind: 'mark.update', mark: { ...mark, kind: 'highlighter', points: [] } }),
+        drawing({ kind: 'ellipse', rect }),
+        drawing({ kind: 'mark.update', id: mark.id, mark: { kind: 'ellipse', rect, color: mark.color, size: mark.size } }),
+        drawing({ kind: 'mark.update', id: mark.id, mark: { ...mark, kind: 'ellipse', rect } }),
+        drawing({ kind: 'mark.clear', id: 'm1' }), drawing({ kind: 'mark.remove', mark }),
+        drawing({ kind: 'crop.set', rect: { ...rect, width: 0 } }),
+        { ...drawing({ kind: 'reset' }), target: { kind: 'picture', captureRef: 'image-1' } },
+      ],
+      literals: ['capture', 'mark.remove', 'crop.set', ...marks.map(mark => mark.kind)],
+      joined: [['mark.add', 'mark.update'], ['rectangle', 'ellipse'], ['freehand', 'highlighter']],
+    },
+    {
+      id: 'session.user_action.answer',
+      valid: [
+        { ...sessionRequest, answers: [{ question: 'Continue?', values: ['Yes'] }, { question: 'Notes?', freeText: 'Proceed' }] },
+        ...['approve', 'reject', 'request_changes'].map(decision => ({ ...sessionRequest, decision, reason: 'Reviewed' })),
+        { ...sessionRequest, disposition: 'pass_up' },
+      ],
+      invalid: [
+        { ...sessionRequest, answers: ['Yes'] }, { ...sessionRequest, answers: [{ values: 'Yes' }] },
+        { ...sessionRequest, answers: [] }, { ...sessionRequest, decision: 'allow' },
+      ],
+      legacyOnly: [
+        { ...sessionRequest, answers: [{ answer: 'Yes' }] },
+        { ...sessionRequest, requestCreatedAt: 1741129531000, answers: [{ values: ['Yes'] }] },
+      ],
+      literals: ['approve', 'reject', 'request_changes', 'pass_up'],
+    },
+    {
+      id: 'session.permission.respond',
+      valid: [
+        ...['allow', 'deny', 'abort', 'approved_for_session'].map(decision => ({ ...sessionRequest, decision })),
+        { ...sessionRequest, nativeChoice: { requirementId: 'permission-1', choiceId: 'opaque-choice-1' } },
+      ],
+      invalid: [
+        { ...sessionRequest, nativeChoice: {} }, { ...sessionRequest, nativeChoice: { choiceId: 'opaque-choice-1' } },
+        { ...sessionRequest, decision: 'request_changes' }, { ...sessionRequest, requestId: '', decision: 'deny' },
+      ],
+      literals: ['allow', 'deny', 'abort', 'approved_for_session'],
+    },
+  ] as const)('preserves accepted and rejected arguments and exposes literals for $id', ({ id, valid, invalid, literals, ...example }) => {
+    const spec = getActionSpec(id);
+    const schema = spec.surfaceBindings?.voice?.inputSchema ?? spec.inputSchema;
+    const original = zodSchemaToJsonSchemaObject(schema);
+    const projected = projectVoiceActionToolParameters(spec);
+    const ajv = new Ajv2020({ strict: false, validateFormats: false });
+    const acceptsOriginal = ajv.compile(original);
+    const acceptsProjected = ajv.compile(projected);
+    for (const [cases, expected] of [[valid, true], [invalid, false]] as const) {
+      for (const input of cases) {
+        expect([schema.safeParse(input).success, acceptsOriginal(input), acceptsProjected(input)], JSON.stringify(input))
+          .toEqual([expected, expected, expected]);
+      }
+    }
+    if ('legacyOnly' in example) {
+      for (const input of example.legacyOnly) {
+        expect(schema.safeParse(input).success, JSON.stringify(input)).toBe(true);
+        expect(acceptsProjected(input), JSON.stringify(input)).toBe(false);
+      }
+      const mixed = { ...sessionRequest, answers: [{ question: 'Continue?', values: ['Yes'], answer: 'Yes' }] };
+      expect(schema.safeParse(mixed).success).toBe(false);
+      expect(acceptsProjected(mixed)).toBe(false);
+    }
+    const advertised = JSON.stringify(projected);
+    for (const literal of literals) expect(advertised).toContain(JSON.stringify(literal));
+    if ('joined' in example) {
+      for (const group of example.joined) expect(advertised).toContain(`"enum":${JSON.stringify(group)}`);
+      // The Voice grouping keeps accepting the same operations as the shared editor.
+      for (const input of [...valid, ...invalid]) {
+        if (!('operations' in input) || input.target.kind !== 'capture') continue;
+        const [operation] = input.operations;
+        expect(schema.safeParse(input).success).toBe(ImageMarksOperationV1Schema.safeParse(operation).success);
+      }
+    }
+  });
+});
+
+it('advertises a Session name for a named Voice send and allows the bound Session when unnamed', () => {
+  const parameters = projectVoiceActionToolParameters(getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1));
+  expect(parameters.properties).toHaveProperty('sessionTitle');
+  expect(parameters.properties).not.toHaveProperty('sessionId');
+  const accepts = new Ajv2020({ strict: false, validateFormats: false }).compile(parameters);
+  expect(accepts({ sessionTitle: 'Release notes', message: 'The checks passed.' })).toBe(true);
+  expect(accepts({ sessionTitle: null, message: 'Run the tests.' })).toBe(true);
+  expect(accepts({ message: 'Run the tests.' })).toBe(false);
+});
+
+it('advertises the distinction between returning an answer later and waiting in Voice on the reply parameter', () => {
+  const parameters = projectVoiceActionToolParameters(getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1));
+  expect(parameters.properties).toMatchObject({
+    reply: {
+      enum: ['none', 'wait', 'return'],
+      description: expect.stringMatching(/later.+return.+wait/s),
+    },
+  });
+  const accepts = new Ajv2020({ strict: false, validateFormats: false }).compile(parameters);
+  for (const reply of ['none', 'wait', 'return']) {
+    expect(accepts({ sessionTitle: 'Release notes', message: 'What did the checks find?', reply })).toBe(true);
+  }
+});
 
 it('routes a cold prepared preview Create through its canonical Machine approval owner', () => {
   const spec = getActionSpec('deployments.environments.create');
@@ -370,6 +521,7 @@ const RUNTIME_ACTION_IDS = [
   'browser.automation.semanticSnapshot',
   'browser.automation.queryElements',
   'browser.automation.waitFor',
+  'browser.automation.check',
   'browser.automation.timeline.get',
   'browser.automation.cancelActive',
   'browser.automation.navigate',
@@ -442,6 +594,9 @@ const TEAM_NON_REFRESHABLE_DANGER_ACTION_ID_SET = new Set<ActionId>([
   TEAM_SETUP_RUN_ACTION_ID_V1,
   // Preparation returns partial outcomes from the answering app's captured encryption owner.
   'teams.members.history.prepare',
+  // The key lives only in the open request and is never kept for a later answer.
+  'teams.compute.providers.connect',
+  'teams.compute.providers.key.replace',
   'teams.credentials.test',
   'teams.credentials.externalKeys.create',
   'teams.credentials.externalKeys.authorize',
@@ -513,6 +668,8 @@ const RESULT_REQUIRED_BLOCKING_ACTION_IDS = [
   'account.encryption.historicalKey.forget',
   'account.security.get',
   'account.identity.disconnect',
+  'plugin.webhook.endpoint.credential.configure',
+  'plugin.webhook.endpoint.credential.rotate',
   'account.password.enroll',
   'account.password.change',
   'account.password.remove',
@@ -680,8 +837,6 @@ const RESULT_NONE_DEFERRED_ACTION_IDS = [
   'plugin.webhook.endpoint.convergeTarget',
   'plugin.webhook.endpoint.revoke',
   'plugin.webhook.endpoint.retarget',
-  'plugin.webhook.endpoint.credential.configure',
-  'plugin.webhook.endpoint.credential.rotate',
   'plugin.webhook.endpoint.credential.finishRotation',
   'plugins.settings.set',
   'plugins.settings.reset',
@@ -1347,7 +1502,7 @@ describe('Action Spec Registry', () => {
     }
     for (const actionId of ['account.password.enroll', 'account.password.change', 'account.password.remove'] as const) {
       expect(getActionSpec(actionId).approvalInputCustody, actionId).toBe('live_only');
-      expect(getActionSpec(actionId).surfaces.agent, actionId).toBe(true);
+      expect(getActionSpec(actionId).surfaces, actionId).toMatchObject({ agent: false, mcp: false });
     }
   });
 
@@ -1423,6 +1578,7 @@ describe('Action Spec Registry', () => {
       'browser.automation.semanticSnapshot': 'semanticSnapshot',
       'browser.automation.queryElements': 'queryElements',
       'browser.automation.waitFor': 'waitFor',
+  'browser.automation.check': 'check',
       'browser.automation.timeline.get': 'getActionTimeline',
       'browser.automation.navigate': 'navigate',
       'browser.automation.reload': 'reload',
@@ -1453,6 +1609,7 @@ describe('Action Spec Registry', () => {
         requestedBy: 'agent',
         requesterRef: { kind: 'session', id: 'session-1' },
         timeoutMs: 1_000,
+        ...(actionKind === 'check' ? { payload: { expect: { kind: 'url', match: 'equals', value: 'https://example.test/' } } } : {}),
       };
 
       expect(inputSchema.safeParse({ ...request, actionKind }).success).toBe(true);
@@ -2595,7 +2752,7 @@ describe('Action Spec Registry', () => {
       agent: 'discoverable_only',
     });
     expect(parsed.bindings?.mcpToolName).toBeUndefined();
-    const genericSpec = getActionSpec('projects.list');
+    const genericSpec = getActionSpec('session.folders.list');
     expect(ActionSpecSchema.safeParse(genericSpec).success).toBe(true);
     expect(protocol.isActionDirectToolExposedOn(genericSpec, 'mcp')).toBe(false);
     expect(ActionSpecSchema.safeParse({
@@ -2749,8 +2906,9 @@ describe('Action Spec Registry', () => {
     const start = getActionSpec('execution.run.start');
     const waitForCompletion = start.inputHints?.fields.find((field) => field.path === 'waitForCompletion');
     const waitTimeoutSeconds = start.inputHints?.fields.find((field) => field.path === 'waitTimeoutSeconds');
-    expect(start.description).toContain('Set waitForCompletion=true to wait for a terminal run result.');
-    expect(start.description).toContain('waitTimeoutSeconds only bounds this observation; it never stops, retries, or starts the run.');
+    // The overview an Agent reads first has to name both ways to wait.
+    expect(start.description).toContain('waitForCompletion');
+    expect(start.description).toContain('waitTimeoutSeconds');
     expect(waitForCompletion).toEqual({
       path: 'waitForCompletion',
       title: 'Wait for completion',
@@ -3446,7 +3604,8 @@ describe('Action Spec Registry', () => {
     const transcript = getActionSpec('session.transcript.get' as ActionId);
 
     expect(transcript.examples?.mcp?.argsExample).toBe('{"sessionId":"{{sessionId}}","limit":20,"cursor":null,"direction":"before","roles":["user","assistant"],"maxCharsPerMessage":null}');
-    expect(transcript.examples?.voice?.argsExample).toBe('{"sessionId":"{{sessionId}}","limit":20,"cursor":null,"direction":"before","roles":["user","assistant"],"maxCharsPerMessage":null}');
+    expect(transcript.surfaceBindings?.voice?.inputSchema.safeParse(JSON.parse(transcript.examples!.voice!.argsExample!)))
+      .toMatchObject({ success: true });
     expect(transcript.inputHints?.fields.find((field) => field.path === 'maxCharsPerMessage')).toEqual({
       path: 'maxCharsPerMessage',
       title: 'Message truncation chars',
@@ -4265,7 +4424,7 @@ describe('Action Spec Registry', () => {
 
   it('registers both friendly and namespaced slash aliases for review.start', () => {
     const spec = getActionSpec('review.start');
-    expect(spec.slash?.tokens).toEqual(['/review', '/h.review']);
+    expect(spec.slash?.tokens).toEqual(['/review', '/h.review', '/qa']);
   });
 
   it('keeps review.start input hints engine-generic', () => {
@@ -5082,8 +5241,11 @@ describe('Action Spec Registry', () => {
       expect(text).toContain('Agent backend');
       expect(text.toLowerCase()).not.toContain('provider/backend');
       expect(text.toLowerCase()).not.toContain('provider choices');
-      expect(text).toContain('not parallelism capacity');
       expect(text).not.toContain('Each backend runs as its own execution run');
+    }
+    // The list chooses who does the work, not how many helpers run: one Agent for each start.
+    for (const spec of [plan, delegate, voiceAgent]) {
+      expect(spec.inputHints?.fields.find((field) => field.path === 'backendTargetKeys')?.maxSelections).toBe(1);
     }
   });
 

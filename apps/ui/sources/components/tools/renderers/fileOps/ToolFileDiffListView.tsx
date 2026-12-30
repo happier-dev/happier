@@ -71,7 +71,7 @@ export const ToolFileDiffListView = React.memo<ToolFileDiffListViewProps>(({
             });
         });
         return states;
-    }, [files, findBlockPrefix, find.active, find.blocks]);
+    }, [files, findBlockPrefix, find.active, find.ranges]);
     const currentFileIndex = files.findIndex((file) => {
         const state = findStates.get(file.key);
         return state?.scrollToLineId !== undefined || [state?.pathRanges, state?.statsRanges, state?.kindRanges].some((ranges) => ranges?.some((range) => range.current));

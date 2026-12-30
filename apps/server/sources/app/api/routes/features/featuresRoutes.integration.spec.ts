@@ -11,6 +11,7 @@ import {
     type HomeConnectionDescriptorContinuityStore,
 } from '@/app/features/homeConnectionDescriptorContinuity';
 import { resetHomeConnectionDescriptorRevisionOwnerForTests } from '@/app/features/homeConnectionDescriptorPublication';
+import { BROKER_OPERATOR_APPS_PATH } from '@/app/deployments/privateBroker/privateBrokerOperatorAppFacts';
 import { featuresSchema } from '@/app/features/types';
 
 import { applyEnvValues, createEnvReset } from "../../testkit/env";
@@ -241,6 +242,54 @@ describe("featuresRoutes", () => {
             expect(accountResponse.statusCode, accountResponse.body).toBe(200);
             expect(accountResponse.json().homeHostFact).toEqual(known);
         });
+    });
+
+    it('serves authenticated discovery while the Broker is silent and publishes its later response', async () => {
+        const { featuresRoutes } = await import('./featuresRoutes');
+        resetEnv({
+            HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: 'https://broker.example.test',
+            HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: 'configured-test-token',
+        });
+        const upstream = Promise.withResolvers<Response>();
+        const fetchBroker = vi.spyOn(globalThis, 'fetch')
+            .mockRejectedValueOnce(new Error('Broker offline at startup'))
+            .mockImplementation(async (target, init) => {
+                expect(new URL(String(target)).pathname).toBe(BROKER_OPERATOR_APPS_PATH);
+                expect(new Headers(init?.headers).get('authorization')).toBe('Bearer configured-test-token');
+                return upstream.promise;
+            });
+        try {
+            await withAuthenticatedTestApp(app => featuresRoutes(app), async app => {
+                const publicResponse = await app.inject({ method: 'GET', url: '/v1/features' });
+                expect(publicResponse.json().capabilities.plugins.brokerOperatorChannelApps).toBeUndefined();
+                expect(fetchBroker).toHaveBeenCalledTimes(1);
+
+                const discover = async () => app.inject({
+                    method: 'GET', url: '/v1/features/authenticated', headers: { 'x-test-user-id': 'account_1' },
+                });
+                const pending = Promise.all([discover(), discover()]);
+                const deadline = AbortSignal.timeout(1_000);
+                const tooSlow = new Promise<never>((_, reject) => {
+                    deadline.addEventListener('abort', () => reject(new Error('Features waited for the silent Broker')), { once: true });
+                });
+                try {
+                    for (const response of await Promise.race([pending, tooSlow])) {
+                        expect(response.statusCode).toBe(200);
+                        expect(response.json().capabilities.plugins.brokerOperatorChannelApps).toBeUndefined();
+                    }
+                    expect(fetchBroker).toHaveBeenCalledTimes(2);
+                } finally {
+                    upstream.resolve(Response.json({ operatorApps: [{ pluginId: 'example.operator-app', localId: 'listener' }] }));
+                    await pending;
+                }
+                await vi.waitFor(async () => {
+                    expect((await discover()).json().capabilities.plugins.brokerOperatorChannelApps).toEqual(['example.operator-app']);
+                });
+                expect(fetchBroker).toHaveBeenCalledTimes(2);
+            });
+        } finally {
+            fetchBroker.mockRestore();
+        }
     });
 
     it('serves unknown immediately while host detection is pending or fails', async () => {
@@ -518,6 +567,15 @@ describe("featuresRoutes", () => {
 
         expect(payload.capabilities.session.externalImport).toEqual({
             publicationFenceVersion: 3,
+        });
+    });
+
+    it("publishes Session Project Source metadata support from the public Home feature route", async () => {
+        const { featuresRoutes } = await import("./featuresRoutes");
+        await withAuthenticatedTestApp((app) => featuresRoutes(app), async (app) => {
+            const response = await app.inject({ method: "GET", url: "/v1/features" });
+            expect(response.statusCode).toBe(200);
+            expect(featuresSchema.parse(response.json()).capabilities.session.projectSourceId).toBe(true);
         });
     });
 
@@ -1344,7 +1402,7 @@ describe("featuresRoutes", () => {
                         "fi",
                         'if [[ "${1:-}" == "funnel" && "${2:-}" == "status" ]]; then',
                         "  cat <<'TXT'",
-                        "https://my-machine.tailnet.ts.net",
+                        "https://my-machine.tailnet.ts.net (Funnel on)",
                         "|-- / proxy http://127.0.0.1:3005",
                         "TXT",
                         "  exit 0",

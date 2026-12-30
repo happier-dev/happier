@@ -1,14 +1,7 @@
 import * as React from 'react';
-import { z } from 'zod/mini';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { AgentsAcpBackendsInstallFromRegistryOutputV1Schema } from '@happier-dev/protocol/acp/catalog/registry/registryInstallActionV1';
-import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type {
-  AcpRegistryAgentV1,
-  RegistryItemPointerV1,
-  RegistryItemSummaryV1,
-} from '@happier-dev/protocol/registries';
+import type { RegistryItemPointerV1, RegistryItemSummaryV1 } from '@happier-dev/protocol/registries';
 
 import type { ResolvedAgentCatalogEntry } from '@/agents/backendCatalog/agentCatalogProjection';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -37,6 +30,9 @@ import { t } from '@/text';
 import { useAuthoringDraftExitGuard } from '@/utils/navigation/useAuthoringDraftExitGuard';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
+import { addRegistryAgent, type AgentAddState } from './addRegistryAgent';
+export { addRegistryAgent, type AgentAddState } from './addRegistryAgent';
+
 import { useAcpBackendEditor } from '@/components/settings/acpCatalog/AcpBackendEditorScreen';
 import { useAgentAdministrationCatalog } from '../collection/useAgentAdministrationCatalog';
 import { buildPluginListingRoute } from '../../plugins/model/pluginsSurfaceRoutes';
@@ -44,7 +40,6 @@ import {
   AgentRegistryDetail,
   AgentBuiltInDetail,
   type AgentAddDraft,
-  type AgentInstallChoice,
 } from './AgentRegistryDetail';
 import {
   agentAddRowKey,
@@ -101,15 +96,6 @@ export function openAgentAddModal(
   );
 }
 
-/** What the add owns per row, after the primary resolved. */
-export type AgentAddState = Readonly<{
-  status: 'added';
-  definitionId: string;
-  installOn: readonly string[];
-  jobs?: readonly Readonly<{ machineId: string; jobId: string }>[];
-  failures?: readonly Readonly<{ machineId: string; errorCode: string }>[];
-}>;
-
 /** Machines as the add details judge them: published OS/CPU facts, name, presence. */
 export function useAgentAddMachines(): readonly AgentAddMachine[] {
   const { machines } = useReachMachines();
@@ -124,81 +110,6 @@ export function useAgentAddMachines(): readonly AgentAddMachine[] {
       })),
     [machines],
   );
-}
-
-type Execute = ReturnType<typeof useMountedActionExecution>['execute'];
-
-/**
- * Add agent: the details name the agent, its download and the machines installing now or on first use, so pressing Add
- * is the yes. The one Action writes the definition and starts each machine's job. A saved Ask still asks; `null` when
- * the person declines it (nothing changes).
- */
-export async function addRegistryAgent(
-  input: Readonly<{
-    row: Pick<RegistryItemSummaryV1, 'sourceId' | 'itemId'>;
-    agent: AcpRegistryAgentV1;
-    machines: readonly AgentAddMachine[];
-    choice: AgentInstallChoice;
-    /** Explicit recovery targets this machine even while its presence is stale. */
-    retryMachineId?: string;
-    execute: Execute;
-    /** The caller's original Account and admitted source/pin must still be current. */
-    isCurrent?: () => boolean;
-  }>,
-): Promise<Omit<AgentAddState, 'status'> | null> {
-  if (input.isCurrent?.() === false) return null;
-  const fits = resolveAgentMachineFits(
-    input.agent.distributions,
-    input.retryMachineId ? input.machines.filter(machine => machine.machineId === input.retryMachineId) : input.machines,
-  );
-  const runnable = fits
-    .filter(({ fit }) => fit.kind === 'can_run')
-    .map(({ machine }) => machine);
-  const now =
-    input.choice === 'now'
-      ? runnable.filter((machine) => input.retryMachineId === machine.machineId || !machine.offline)
-      : [];
-  const installOn = now.map((machine) => machine.machineId);
-  const result = await input.execute(
-    'agents.acp.backends.installFromRegistry',
-    {
-      fromRegistry: {
-        sourceId: input.row.sourceId,
-        itemId: input.row.itemId,
-        version: input.agent.version,
-      },
-      ...(installOn.length > 0 ? { installOn } : {}),
-    },
-    // Answers only the default question of this Action; an Ask the person saved still wins.
-    { presentUserConfirmation: { actionId: 'agents.acp.backends.installFromRegistry' } },
-  );
-  if (!result.ok && isActionApprovalDeclinedErrorCode(result.errorCode)) return null;
-  if (!result.ok && result.errorCode === 'agent_install_partial') {
-    const details = z.object({
-      definition: z.unknown(),
-      jobs: z.unknown(),
-      failures: z.array(z.strictObject({
-        machineId: z.string().check(z.minLength(1)),
-        errorCode: z.string().check(z.minLength(1)),
-      })),
-    }).parse(result.details);
-    const output = AgentsAcpBackendsInstallFromRegistryOutputV1Schema.parse({
-      definition: details.definition,
-      jobs: details.jobs,
-    });
-    return { definitionId: output.definition.id, installOn, jobs: output.jobs, failures: details.failures };
-  }
-  if (!result.ok)
-    throw new Error(result.error || t('capabilities.add.addFailed'));
-  const output = AgentsAcpBackendsInstallFromRegistryOutputV1Schema.parse(
-    result.result,
-  );
-  return {
-    definitionId: output.definition.id,
-    installOn: output.jobs.map((job) => job.machineId),
-    jobs: output.jobs,
-    failures: [],
-  };
 }
 
 type AgentAddModalProps = CustomModalInjectedProps & Readonly<{
@@ -221,6 +132,7 @@ export function AgentAddModal(props: AgentAddModalProps & Readonly<{
     isDirty: command.dirty,
     isDirtyRef: command.dirtyRef,
     onDiscard: command.discard,
+    canSave: command.canSave,
     onSave: saveDraft,
     onContinue: onClose,
   });
@@ -603,8 +515,11 @@ export function AgentAddController(props: AgentAddModalProps & Readonly<{
               ...(row.summary.problem ? { disabledReason: t('capabilities.agentAdd.detail.unsupportedEntry') } : {}),
               onPress: async () => {
                 if (row.summary.problem || currentDraft(row) !== draft) return null;
+                const target = targetSelection.selectedTarget;
                 openPluginReview(buildPluginListingRoute('settings', { sourceId: row.summary.sourceId,
-                  itemId: row.summary.itemId, ...plugin }));
+                  itemId: row.summary.itemId, ...plugin }, null, target
+                  ? { serverId: target.serverIdentityId, machineId: target.machineId }
+                  : null));
                 return null;
               },
             },
@@ -807,8 +722,6 @@ function distributionLabel(kind: 'npm' | 'uv' | 'archive' | undefined): string |
   if (kind === 'archive') return t('capabilities.agentAdd.distribution.archive');
   return null;
 }
-
-
 
 const styles = StyleSheet.create((theme) => ({
   where: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },

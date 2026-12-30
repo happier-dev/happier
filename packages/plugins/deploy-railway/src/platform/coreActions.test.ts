@@ -1,4 +1,5 @@
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { DeploymentTargetLinkProviderContentV1ProtocolSchema, DeploymentTargetRoleResultV1ProtocolSchema } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { expect, it } from 'vitest';
 import * as plugin from '../index.js';
@@ -49,20 +50,78 @@ it.each([true, false])('inspects the selected service and reports Railway GitHub
       expect(requests[0]?.variables).toMatchObject({ environmentId: coordinates.environmentId, serviceId: coordinates.serviceId });
     }));
 
-it('uses retained repository readiness and triggers the exact reviewed SHA once', () => withVendor(() => ({ data:
-  { serviceInstanceDeployV2: nativeDeploymentId } }),
-async (kit, requests) => {
-  await expect(kit.invokeAction('deploy', deploy)).resolves.toMatchObject({ state: 'queued', providerDeploymentId: nativeDeploymentId });
-  expect(requests).toHaveLength(1);
-  expect(requests[0]?.query).toContain('serviceInstanceDeployV2');
-  expect(requests[0]?.variables).toEqual({ environmentId: coordinates.environmentId, serviceId: coordinates.serviceId, commitSha: reviewedSha });
-}));
+it('deploys an exact reviewed commit through the inspected Railway link and observes the returned deployment', () => {
+  const inspectedCoordinates = { projectId: 'other-project', environmentId: 'other-environment', serviceId: 'other-service' };
+  const inspectedService = { ...railwayServiceInstance, ...inspectedCoordinates,
+    service: { projectId: inspectedCoordinates.projectId }, serviceName: 'Renamed backend' };
+  const providerAttemptId = 'new-provider-attempt';
+  const deployed = { ...providerObservation, ...inspectedCoordinates, id: providerAttemptId };
+  return withVendor(({ query }) => {
+    if (query.includes('InspectRepository')) return { data: {
+      serviceInstance: inspectedService, gitHubRepoAccessAvailable: { hasAccess: true, isPublic: false },
+    } };
+    if (query.includes('DeployReviewedCommit')) return { data: { serviceInstanceDeployV2: providerAttemptId } };
+    if (query.includes('ObserveDeployment')) return { data: {
+      deployment: deployed, serviceInstance: { ...inspectedService, latestDeployment: { id: providerAttemptId },
+        activeDeployments: [{ id: providerAttemptId }],
+        domains: { serviceDomains: [{ domain: 'renamed-backend.up.railway.app', syncStatus: 'ACTIVE' }] } },
+    } };
+    throw new Error('Unexpected Railway query');
+  }, async (kit, requests) => {
+    const selection = {
+      v: base.v, serverId: base.serverId, environmentId: base.environmentId, expectedRevision: base.expectedRevision,
+      credentialRef: base.credentialRef, credentialPrincipal: base.credentialPrincipal,
+      providerAccountId: inspectedCoordinates.projectId,
+      providerEnvironment: { kind: 'native', selection: inspectedCoordinates },
+    };
+    const inspected = DeploymentTargetLinkProviderContentV1ProtocolSchema.parse(await kit.invokeAction('targets-inspect-v1', {
+      ...selection, repository,
+    }));
+    const link = DeploymentTargetLinkProviderContentV1ProtocolSchema.parse(await kit.invokeAction('service-link', {
+      ...selection, ...inspected,
+    }));
+    expect(link).toMatchObject({ providerIdentity: { providerAccountId: 'other-project', providerResourceId: 'other-service' },
+      sourceMethod: 'gitIntegration', preparedNative: { projectName: 'Renamed backend' },
+      repositoryAccess: { status: 'ready', repository } });
+    const { sourceMethod, ...linked } = link;
+    if (!sourceMethod) throw new Error('Expected a source method');
+    const observation = {
+      v: base.v, serverId: base.serverId, environmentId: base.environmentId, expectedRevision: base.expectedRevision,
+      credentialRef: base.credentialRef, targetLinkId: lifecycle.targetLinkId, expectedTargetLinkRevision: lifecycle.expectedTargetLinkRevision,
+      deploymentId: lifecycle.deploymentId, expectedDeploymentRevision: lifecycle.expectedDeploymentRevision,
+      actionOperationId: lifecycle.actionOperationId, ...linked,
+    };
+    const accepted = DeploymentTargetRoleResultV1ProtocolSchema.parse(await kit.invokeAction('deploy', {
+      ...observation, sourceMethod, sourceIntent: deploy.sourceIntent,
+    }));
+    expect(accepted).toMatchObject({ state: 'queued', providerDeploymentId: providerAttemptId });
+    if (!accepted.providerDeploymentId) throw new Error('Expected a provider deployment');
+    await expect(kit.invokeAction('observe', { ...observation, operation: 'deploy', providerDeploymentId: accepted.providerDeploymentId }))
+      .resolves.toMatchObject({ state: 'succeeded', builtSha: reviewedSha, providerDeploymentId: providerAttemptId,
+        urls: ['https://renamed-backend.up.railway.app'] });
+    expect(requests.map(({ variables }) => variables)).toEqual([
+      { environmentId: 'other-environment', serviceId: 'other-service', repo: repository.repository },
+      { environmentId: 'other-environment', serviceId: 'other-service', commitSha: reviewedSha },
+      { environmentId: 'other-environment', serviceId: 'other-service', id: providerAttemptId },
+    ]);
+  });
+});
 
-it.each(['restored', 'refused', 'another deployment', 'nothing new'] as const)('names the deployment a Railway rollback created only when Railway proves it (%s)', async outcome => {
+it.each([
+  'restored', 'empty baseline', 'missing service', 'missing latest deployment', 'malformed latest deployment',
+  'failed confirmation', 'refused', 'another deployment', 'nothing new',
+] as const)('names the deployment a Railway rollback created only when Railway proves it (%s)', async outcome => {
   const requests: GraphqlRequest[] = [];
+  const restored = { ...providerObservation, id: 'restored', status: 'DEPLOYING', snapshotId: 'snapshot',
+    meta: { commitHash: reviewedSha, reason: 'rollback' } };
   const latest = {
     refused: null,
-    restored: { ...providerObservation, id: 'restored', status: 'DEPLOYING', snapshotId: 'snapshot', meta: { commitHash: reviewedSha, reason: 'rollback' } },
+    restored,
+    'empty baseline': restored,
+    'missing service': restored,
+    'missing latest deployment': restored,
+    'malformed latest deployment': restored,
+    'failed confirmation': restored,
     'another deployment': { ...providerObservation, id: 'pushed', status: 'BUILDING', snapshotId: 'other', meta: { commitHash: 'b'.repeat(40), reason: 'deploy' } },
     // An earlier rollback to the same version was already the latest one.
     'nothing new': { ...providerObservation, id: 'current', snapshotId: 'snapshot', meta: { commitHash: reviewedSha, reason: 'rollback' } },
@@ -71,10 +130,17 @@ it.each(['restored', 'refused', 'another deployment', 'nothing new'] as const)('
     expect(request.credentialBinding).toMatchObject({ purpose: 'cloud-api' });
     const payload = JSON.parse(new TextDecoder().decode(request.body)) as GraphqlRequest;
     requests.push(payload);
+    if (outcome === 'failed confirmation' && payload.query.includes('ReadLatestDeployment')) throw new Error('Connection lost');
+    const before = outcome === 'missing service' ? null
+      : outcome === 'missing latest deployment' ? railwayServiceInstance
+      : { ...railwayServiceInstance, latestDeployment: outcome === 'empty baseline' || outcome === 'failed confirmation' ? null
+        : outcome === 'malformed latest deployment' ? {} : { id: 'current' } };
     const data = payload.query.includes('deploymentRollback') ? { deploymentRollback: outcome !== 'refused' }
       : payload.query.includes('ReadDeployment') ? { deployment: { ...providerObservation, snapshotId: 'snapshot' },
-          serviceInstance: { ...railwayServiceInstance, latestDeployment: { id: 'current' } } }
-        : { serviceInstance: { ...railwayServiceInstance, latestDeployment: latest } };
+          serviceInstance: before }
+        : payload.query.includes('ObserveDeployment') ? { deployment: restored,
+          serviceInstance: { ...railwayServiceInstance, latestDeployment: { id: restored.id }, activeDeployments: [{ id: restored.id }] } }
+          : { serviceInstance: { ...railwayServiceInstance, latestDeployment: latest } };
     return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ data })) };
   } });
   const input = { ...lifecycle, priorDeployment: { environmentId: 'environment', deploymentId: 'prior',
@@ -82,9 +148,18 @@ it.each(['restored', 'refused', 'another deployment', 'nothing new'] as const)('
   const io = { http, signal: new AbortController().signal, now: () => 42 };
   const result = runRailwayHostedDeployment('rollback', input, io);
   if (outcome === 'refused') await expect(result).rejects.toMatchObject({ code: 'provider_request_failed', retryable: false });
-  else if (outcome === 'restored') await expect(result).resolves.toEqual({ v: 1, state: 'running', providerDeploymentId: 'restored',
-    builtSha: reviewedSha, observedAtMs: 42 });
+  else if (outcome === 'restored' || outcome === 'empty baseline') {
+    const rollback = await result;
+    expect(rollback).toEqual({ v: 1, state: 'running', providerDeploymentId: 'restored', builtSha: reviewedSha, observedAtMs: 42 });
+    const { providerDeploymentId } = DeploymentTargetRoleResultV1ProtocolSchema.parse(rollback);
+    if (!providerDeploymentId) throw new Error('Expected the rolled-back provider deployment ID');
+    await expect(runRailwayHostedDeployment('observe', { ...lifecycle, operation: 'rollback',
+      providerDeploymentId }, io)).resolves.toMatchObject({ state: 'running', providerDeploymentId: 'restored' });
+  }
   else await expect(result).resolves.toEqual({ v: 1, state: 'outcome_unknown', observedAtMs: 42 });
+  expect(requests.filter(({ query }) => query.includes('ReadLatestDeployment'))).toHaveLength(
+    ['missing service', 'missing latest deployment', 'malformed latest deployment', 'refused'].includes(outcome) ? 0 : 1,
+  );
   expect(requests.filter(({ query }) => query.startsWith('mutation'))).toEqual([
     { query: expect.stringContaining('deploymentRollback(id: $id)'), variables: { id: nativeDeploymentId } }]);
 });

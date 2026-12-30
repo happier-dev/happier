@@ -1,3 +1,6 @@
+import { createExecutionRunReportArtifacts } from '@/api/session/client/executionRuns/createExecutionRunReportArtifacts';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readDetachedWorkProof } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import type { ReviewCommentActionExecutor } from '@/agent/reviews/comments/executor';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
@@ -88,6 +91,7 @@ export type ExecutionRunRpcHandlerContext = Readonly<{
   resolveAgentStartContext?: (context: RpcActionExecutorContext,
     options?: Parameters<NonNullable<ActionExecutorDeps['resolveAgentStartContext']>>[1],
     startInput?: Readonly<Record<string, unknown>>) => ReturnType<NonNullable<ActionExecutorDeps['resolveAgentStartContext']>>;
+  reportArtifactSession?: Parameters<typeof createExecutionRunReportArtifacts>[0]['sessionActionParams'];
   readPromptCredentials?: () => Promise<import('@/persistence').StoredCredentials | null>;
   /** This Session's own Account Action executor, for work already admitted to that Account's sign-in. */
   resolveOwnAccountActionExecutor?: (signal?: AbortSignal) => Promise<Pick<RpcActionExecutor, 'execute'> | null>;
@@ -160,6 +164,7 @@ export type ExecutionRunRpcHandlerContext = Readonly<{
   onExecutionRunPublicStateUpdated?: (run: ExecutionRunPublicState) => void;
   onExecutionRunVoiceAgentWelcomed?: (run: ExecutionRunPublicState, welcomedEpoch: number) => void | Promise<void>;
   resolveAccountSettings?: (actionId?: ActionId, demand?: Readonly<{ allowCacheFallback?: boolean | 'stored' }>) => Promise<Record<string, unknown> | null> | Record<string, unknown> | null;
+  readRetainedCrewRunStarts?: (signal?: AbortSignal) => Promise<import('@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1').RetainedCrewRunStartsV1 | null | undefined>;
   readProtectedRunSettings?: (context?: RpcActionExecutorContext) => Promise<import('@/agent/runtime/lifecycle/sessionHostRequesterSettings').ProtectedSessionRunSettings>;
   resolveProtectedVoicePromptPreparation?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['resolveProtectedVoicePromptPreparation'];
   /** Settings snapshot bound to the runtime owner's Account/Home, never ambient active state. */
@@ -173,6 +178,7 @@ export type ExecutionRunRpcHandlerContext = Readonly<{
   /** Same invocation holder initialized by the Session owner's Settings admission. */
   savedSecretOperationContext?: SavedSecretOperationContextV1;
   executionRunProfileCatalog?: ExecutionRunProfileContributionCatalog;
+  readModelWithdrawal?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['readModelWithdrawal'];
   resolveExecutionRunProfileCatalog?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['resolveExecutionRunProfileCatalog'];
   /** Captures actual admitted ingress for this start; never selects ambient daemon credentials. */
   resolveProjectLaunchContext?: (context: RpcActionExecutorContext) => Promise<ExecutionRunProjectLaunchContext | null>;
@@ -229,6 +235,8 @@ export function registerExecutionRunRpcHandlers(
     : undefined;
   const budgetRegistry = ctx.budgetRegistry ?? createExecutionBudgetRegistry();
   const host = new ExecutionRunHostBridge({
+    reportArtifacts: createExecutionRunReportArtifacts({ sessionActionParams: ctx.reportArtifactSession,
+      runtimeAccountId: ctx.runtimeAccountId, readOwnerAccountCredentials: ctx.readPromptCredentials }),
     readMachineMetadataSnapshot: ctx.readMachineMetadataSnapshot,
     resolveProtectedVoicePromptPreparation: ctx.resolveProtectedVoicePromptPreparation,
     resolveVoicePromptPreparation: async ({ sessionId, signal, workingDirectory }) => {
@@ -285,6 +293,7 @@ export function registerExecutionRunRpcHandlers(
       // Only a change that was read stops a message; without an answer the Agent decides itself.
       return { current: result.ok !== true || result.current !== false };
     },
+    ...(ctx.readModelWithdrawal ? { readModelWithdrawal: ctx.readModelWithdrawal } : {}),
     ...profileCatalogOptions,
   });
   ctx.onManagerCreated?.(host);
@@ -312,11 +321,30 @@ export function registerExecutionRunRpcHandlers(
     },
   };
 
+  const openRunForRequest = async (runId: string, context: Parameters<RpcHandler>[1]) => {
+    try {
+      return await manager.getForRequest(runId, ctx.sessionId, projectRpcRequesterWorkAttribution(context, ctx.serverId), {
+        refreshRetained: true, scopedWorkProof: readDetachedWorkProof(ctx.sessionId, context, runId),
+      });
+    } catch (error) {
+      const refusal = parseActionExecuteFailure(error);
+      if (refusal) return refusal;
+      throw error;
+    }
+  };
+
   if (ctx.sessionId === null) rpc.registerHandler(SESSION_RPC_METHODS.SESSION_DELETE,
     async (request: unknown, rpcContext) => {
       const parsed = getActionSpec('session.delete').inputSchema.safeParse(request);
       if (parsed.success && 'runId' in parsed.data) {
-        return manager.deleteForRequest(parsed.data.runId, projectRpcRequesterWorkAttribution(rpcContext, ctx.serverId));
+        try {
+          return await manager.deleteForRequest(parsed.data.runId, projectRpcRequesterWorkAttribution(rpcContext, ctx.serverId),
+            readDetachedWorkProof(null, rpcContext, parsed.data.runId));
+        } catch (error) {
+          const refusal = parseActionExecuteFailure(error);
+          if (refusal) return refusal;
+          throw error;
+        }
       }
       if (ctx.sessionDelete) return ctx.sessionDelete(request, rpcContext);
       return { ok: false, errorCode: 'invalid_parameters', error: 'Invalid params' };
@@ -379,8 +407,8 @@ export function registerExecutionRunRpcHandlers(
       }
       const parsed = ExecutionRunTurnStreamStartV2RequestSchema.safeParse(request);
       if (!parsed.success) return invalidParams();
-      const run = await manager.getForRequest(parsed.data.runId, ctx.sessionId,
-        projectRpcRequesterWorkAttribution(rpcContext, ctx.serverId), { refreshRetained: true });
+      const run = await openRunForRequest(parsed.data.runId, rpcContext);
+      if (run && 'ok' in run) return run;
       if (!run) {
         return { ok: false, error: 'Execution run not found', errorCode: 'execution_run_not_found' };
       }
@@ -412,8 +440,8 @@ export function registerExecutionRunRpcHandlers(
       }
       const parsed = ExecutionRunUserTranscriptCommitRequestSchema.safeParse(request);
       if (!parsed.success) return invalidParams();
-      const run = await manager.getForRequest(parsed.data.runId, ctx.sessionId,
-        projectRpcRequesterWorkAttribution(rpcContext, ctx.serverId), { refreshRetained: true });
+      const run = await openRunForRequest(parsed.data.runId, rpcContext);
+      if (run && 'ok' in run) return run;
       if (!run) {
         return { ok: false, error: 'Execution run not found', errorCode: 'execution_run_not_found' };
       }

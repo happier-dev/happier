@@ -7,7 +7,7 @@ import { isPersistentMachine } from '@happier-dev/protocol/machines/machineKind'
 import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
 import { useMachineRemoval } from '@/components/machines/details/useMachineRemoval';
 import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
-import { useMachineReplacementActions } from '@/components/machines/page/MachinePageHeader';
+import { useMachineAdministrationActions } from '@/components/machines/page/MachinePageHeader';
 import { formatPinLimit } from '@/components/plans/planSurfaceCopy';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -48,20 +48,22 @@ const ConnectedMachineRow = React.memo(function ConnectedMachineRow({ row, scope
     const { machine, serverId } = row;
     const thisComputerId = useThisComputerMachineId();
     const target = React.useMemo(() => ({ machine, machineId: machine.id, serverId }), [machine, serverId]);
-    const replacement = useMachineReplacementActions(target, scope);
+    const { replacement } = useMachineAdministrationActions(target, scope);
     const removal = useMachineRemoval({ machine, serverId, stay: true });
     return (
         <Item
             testID={`machines-limit-sheet.machine:${machine.id}`}
             mode="info"
             showChevron={false}
+            accessoryLayout="adaptive"
+            accessoryMaxWidth="row"
             icon={<Icon name={resolveMachineKindGlyph({ isThisComputer: thisComputerId === machine.id, platform: machine.metadata?.platform })} size={20} color={theme.colors.text.primary} />}
             title={row.name}
             subtitle={row.online ? t('machineDetailPage.online')
                 : row.online === false ? t('machineDetailPage.offlineFact', { lastSeen: formatLastSeen(machine.activeAt) }) : undefined}
             rightElement={(
                 <View style={styles.actions}>
-                    {replacement.menuActions.map(action => (
+                    {replacement.map(action => (
                         <RoundButton key={action.id} testID={`machines-limit-sheet.${action.id}:${machine.id}`} size="small" display="ghost"
                             title={action.title} loading={action.loading} onPress={() => { void action.onSelect(); }} />
                     ))}

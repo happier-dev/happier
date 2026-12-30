@@ -19,6 +19,7 @@ import { Text } from '@/components/ui/text/Text';
 import { randomUUID } from '@/platform/randomUUID';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
@@ -79,6 +80,8 @@ export function ReviewFollowUpComposer(props: Readonly<{
     draftRunId: string | null;
     placeholder: string;
     recipient: ReviewFollowUpRecipient;
+    /** Its host draws the card around it and names the one who answers in the placeholder. */
+    embedded?: boolean;
     onSend: (messageMarkdown: string) => Promise<boolean>;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
@@ -103,15 +106,10 @@ export function ReviewFollowUpComposer(props: Readonly<{
         isCurrent: () => accountLifetime === null || accountLifetime.isCurrent(),
     });
     const document = owner.read().document;
-    // The repository owner is canonical, but its write notification can arrive after the
-    // controlled input's event. Keep the just-typed projection visible until that owner reflects it.
-    const [editedText, setEditedText] = React.useState<string | null>(null);
-    const displayedText = editedText ?? document.text;
     const [sending, setSending] = React.useState(false);
     const sendingRef = React.useRef(false);
 
     const onChangeText = React.useCallback((text: string) => {
-        setEditedText(text);
         owner.replaceDocument({ ...owner.read().document, text });
     }, [owner]);
     const onMentionsChange = React.useCallback((structuredInputMentions: Parameters<NonNullable<React.ComponentProps<typeof AgentInput>['onStructuredInputMentionsChange']>>[0]) => {
@@ -120,40 +118,38 @@ export function ReviewFollowUpComposer(props: Readonly<{
 
     const onSendProp = props.onSend;
     const send = React.useCallback((options?: AgentInputSendOptions) => {
-        const text = (options?.inputTextOverride ?? editedText ?? owner.read().document.text).trim();
+        const text = (options?.inputTextOverride ?? owner.read().document.text).trim();
         if (text.length === 0 || sendingRef.current) return;
         const accepted = owner.captureCurrentness();
         sendingRef.current = true;
         setSending(true);
         fireAndForget(onSendProp(text).then((sent) => {
             // Text typed while the question was on its way stays.
-            if (sent) {
-                owner.clearAccepted(accepted);
-                setEditedText('');
-            }
+            if (sent) owner.clearAccepted(accepted);
         }).finally(() => {
             sendingRef.current = false;
             setSending(false);
         }), { tag: 'ReviewFollowUpComposer.send' });
     }, [onSendProp, owner]);
 
-    const suggestFiles = React.useCallback(async (query: string, signal: AbortSignal) => sessionId === null ? [] : resolveSessionComposerSuggestions(sessionId, query, {
-        kinds: REVIEW_FOLLOW_UP_SUGGESTION_KINDS,
-        signal,
-    }), [sessionId]);
+    const suggestFiles = React.useCallback(async (query: string, signal: AbortSignal) => sessionId === null ? [] :
+        resolveSessionComposerSuggestions(normalizeSessionAddress(serverId, sessionId) ?? sessionId, query, {
+            kinds: REVIEW_FOLLOW_UP_SUGGESTION_KINDS,
+            signal,
+        }), [serverId, sessionId]);
 
     const renderMark = React.useCallback((backendId: string) => (
         hasAgentIconMark(backendId, theme) ? <AgentIcon agentId={backendId} size={AGENT_INPUT_CHIP_ICON_SIZE_PX} /> : null
     ), [theme]);
     const recipientChips = React.useMemo(
-        () => [createRecipientChip(props.recipient, `${props.testID}:recipient`, renderMark)],
-        [props.recipient, props.testID, renderMark],
+        () => props.embedded && props.recipient.backendIds.length < 2 ? [] : [createRecipientChip(props.recipient, `${props.testID}:recipient`, renderMark)],
+        [props.embedded, props.recipient, props.testID, renderMark],
     );
 
     return (
         <View testID={props.testID}>
             <AgentInput
-                value={displayedText}
+                value={document.text}
                 placeholder={props.placeholder}
                 inputAccessibilityLabel={props.placeholder}
                 submitAccessibilityLabel={t('common.send')}
@@ -167,6 +163,7 @@ export function ReviewFollowUpComposer(props: Readonly<{
                 extraActionChips={recipientChips}
                 engineControls="none"
                 messageHistory="none"
+                {...(props.embedded ? { panelPresentation: 'embedded', controlPreset: 'compact' } : {})}
             />
         </View>
     );

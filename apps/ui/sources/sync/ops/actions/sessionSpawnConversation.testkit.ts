@@ -1,7 +1,15 @@
 import { readFile } from 'node:fs/promises';
-import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
+import { PluginManifestV2Schema, type ParsedPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/v2';
 import { createFirstConversationAgentFixture } from '../../../../../cli/src/daemon/testkit/firstConversationAgent.testkit';
 import { createHiddenCarrierAgentFixture } from '../../../../../cli/src/agent/voice/agent/hiddenCarrier.testkit';
+
+type SessionSpawnConversationFixture = Readonly<{
+    pluginId: string;
+    localId: string;
+    manifest: ParsedPluginManifestV2;
+    files: Readonly<Record<string, string>>;
+    firstInput: string;
+}>;
 
 const firstInput = 'packed daemon-child bridge';
 
@@ -13,12 +21,13 @@ export async function createSessionSpawnConversationFixture(input: Readonly<{
     disconnectAgentRegistration?: boolean;
     voiceNativeStorePath?: string;
     fixedDefaultPermission?: true;
-}>) {
+}>): Promise<SessionSpawnConversationFixture> {
     if (input.ownAccount) {
         const fixture = input.voiceNativeStorePath
             ? createHiddenCarrierAgentFixture(firstInput, { nativeStorePath: input.voiceNativeStorePath })
             : createFirstConversationAgentFixture(firstInput, { fixedDefaultPermission: input.fixedDefaultPermission });
-        if (input.voiceNativeStorePath) return { pluginId: fixture.manifest.id, localId: 'agent', ...fixture, firstInput };
+        const manifest = PluginManifestV2Schema.parse(fixture.manifest);
+        if (input.voiceNativeStorePath) return { pluginId: manifest.id, localId: 'agent', ...fixture, manifest, firstInput };
         const assistantEvent = "emit({ kind: 'message-delta', turnId: input.delivery.turnId, channel: 'assistant', text });";
         if (fixture.files['agent.mjs'].split(assistantEvent).length !== 2) {
             throw new Error('First-conversation native reply event changed');
@@ -26,7 +35,7 @@ export async function createSessionSpawnConversationFixture(input: Readonly<{
         const source = fixture.files['agent.mjs'].replace(assistantEvent, input.disconnectNativeReplyEvents
                 ? '/* Native assistant event deliberately disconnected. */'
                 : "emit({ kind: 'transcript-message-committed', messageId: `${input.inputIds[0]}:assistant`, turnId: input.delivery.turnId, role: 'assistant', text });");
-        return { pluginId: fixture.manifest.id, localId: 'agent', manifest: fixture.manifest,
+        return { pluginId: manifest.id, localId: 'agent', manifest,
             files: { ...fixture.files, 'agent.mjs': source,
                 ...(input.disconnectAgentRegistration ? {
                     // A valid external module with its one registration removed:

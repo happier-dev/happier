@@ -113,6 +113,8 @@ export async function acquireEnrollmentJourneyGuest<T extends Home>(controller: 
     requester?: Pick<Home, 'accountId' | 'token' | 'encryption'>;
     runRequesterAction?(id: 'action.operations.get' | 'machines.managed.bootstrap.respond', input: Record<string, unknown>): Promise<unknown>;
     acquireInput?: ReturnType<typeof ManagedAcquireInputV1Schema.parse>;
+    invokeAcquire?(requestId: string): Promise<ActionExecuteResult>;
+    beforeSignInAnswer?(): Promise<void>;
     /** The provisioner and guest OS are the external boundary, never Home admission. */
     native?: Readonly<{
         manifest?: NativeFixtureOptions['fixtureManifest'];
@@ -123,6 +125,7 @@ export async function acquireEnrollmentJourneyGuest<T extends Home>(controller: 
             input: JsonValue | undefined, context: Parameters<NativeRoleExecution>[2],
             next: () => Promise<void>): Promise<JsonValue | void>;
     }>;
+    onAcquisitionRefusal?(failure: Extract<ActionExecuteResult, { ok: false }>, retry: () => Promise<ActionExecuteResult>): Promise<void>;
     onSettled?(operation: ActionOperationSnapshotV1): void;
     /** Runs with the enrolled restricted guest and answers what the person's press for full access names. */
     giveFullAccess?(restricted: T): Promise<ManagedMachineActionInputV1<'machines.managed.bootstrap.retry'>>;
@@ -289,9 +292,11 @@ lines.close(); process.stdin.destroy();\n`);
                 const frame = MachineEffectInternalRequestSchema.parse(JSON.parse(stdin.trim()));
                 if (frame.mode === 'check' && !('steps' in frame)) throw new Error('Unexpected firewall check frame');
                 if ('preparation' in frame) throw new Error('Unexpected preparation frame');
+                if ('repairAccess' in frame) throw new Error('Unexpected SSH repair access frame');
                 const result = frame.mode === 'check'
                     ? { status: 'checked', plan: await machineSetup.checkMachineSetupEffectPlan({ basis: frame.basis, steps: frame.steps, backend }) }
-                    : await machineSetup.applyMachineSetupEffectPlans({ ...frame, daemonUsername: frame.daemonUsername ?? undefined, backend });
+                    : await machineSetup.applyMachineSetupEffectPlans({ ...('intent' in frame ? { intent: frame.intent } : { plans: frame.plans }),
+                        daemonUsername: 'daemonUsername' in frame ? frame.daemonUsername ?? undefined : undefined, backend });
                 stdout = JSON.stringify({ type: 'result', result }) + '\n';
             }
             else if (ports.native?.publicAuthor && (command.includes('managed_guest_cli_absent') || command.includes('mkdir -p')
@@ -454,10 +459,13 @@ lines.close(); process.stdin.destroy();\n`);
                 presentUserConfirmation: { actionId, requestId,
                     inputDigest: computeActionInputApprovalDigestV1(actionId, input), accountId: requester.accountId,
                     serverId: controller.serverId, target: actionTarget } }, signal: lifetime.signal });
-        let result: ActionExecuteResult = ports.confirmWholeOperation
+        let result: ActionExecuteResult = ports.invokeAcquire
+            ? await ports.invokeAcquire(actionRequestId)
+            : ports.confirmWholeOperation
             ? await press(actionId, actionInput, actionRequestId)
             : await author.execute(actionId, actionInput, { surface: 'cli', authority: 'present_user',
                 serverId: controller.serverId, actionRequestId, presentUserConfirmation: { actionId }, signal: lifetime.signal });
+        if (!result.ok) await ports.onAcquisitionRefusal?.(result, () => press(actionId, actionInput));
         expect(result.ok, result.ok ? undefined : result.errorCode).toBe(true);
         const approval = result.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(result.result) : null;
         if (approval?.success) {
@@ -520,6 +528,7 @@ lines.close(); process.stdin.destroy();\n`);
                             expect(inspection).toMatchObject({ ok: true, result: { kind: 'found', operation: {
                                 operationId, domainRef: { bootstrapTask: { id: ref.bootstrapTask.id, prompt: ref.bootstrapTask.prompt } },
                             } } });
+                            await ports.beforeSignInAnswer?.();
                             const answer = {
                                 serverId: controller.serverId, homeId: controller.serverId, managedId: ref.id, operationId,
                                 taskId: ref.bootstrapTask.id, purpose: 'approve', approved: true, prompt: ref.bootstrapTask.prompt, ...(fullAccess ? { fullAccess: true } : {}),

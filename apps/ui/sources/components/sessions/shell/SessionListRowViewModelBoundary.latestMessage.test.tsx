@@ -214,6 +214,11 @@ describe('SessionListRowViewModelBoundary latestMessage gating (L5)', () => {
             expect(capturedRowItems.get(ids[i]!)?.latestMessage).toBe(`Latest preview ${i}`);
         }
 
+        // One Session advances before cover, while its preview still shows the previous message.
+        await act(async () => {
+            seedRows({ s2: { seq: 11, updatedAt: 11_000 } });
+        });
+
         const totalRowRenders = () => ids.reduce((sum, id) => sum + (capturedRowItems.get(id)?.renderCount ?? 0), 0);
         const rendersBeforeCover = totalRowRenders();
 
@@ -230,11 +235,6 @@ describe('SessionListRowViewModelBoundary latestMessage gating (L5)', () => {
         for (let i = 0; i < ids.length; i += 1) {
             expect(capturedRowItems.get(ids[i]!)?.latestMessage).toBe(`Latest preview ${i}`);
         }
-
-        // Simulate 1 session advancing while covered (s2), while s1/s3/s4 remain unchanged.
-        await act(async () => {
-            seedRows({ s2: { seq: 11, updatedAt: 11_000 } });
-        });
 
         const unchangedIds = ['s1', 's3', 's4'];
         const unchangedRowRenders = () => unchangedIds.reduce((sum, id) => sum + (capturedRowItems.get(id)?.renderCount ?? 0), 0);

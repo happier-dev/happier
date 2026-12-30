@@ -150,11 +150,12 @@ describe('native SSH tunnel supervisor', () => {
      * chain — supervisor limitation → snapshot → projection diagnostics → access channel — has to
      * carry it without an endpoint. Only the native adapter (a real system boundary) is faked.
      */
-    it('surfaces an authentication failure all the way to an access channel with no lease', async () => {
+    it.each([false, true])('surfaces an authentication failure separately with a healthy peer lease: %s', async (hasHealthyLease) => {
         const authError = Object.assign(new Error('native_ssh_auth'), { code: 'authentication-failed' });
         const adapter: NativeSshTunnelAdapter = {
-            startLoopbackTunnel: vi.fn(async () => {
-                throw authError;
+            startLoopbackTunnel: vi.fn(async (request) => {
+                if (request.remoteHostId === 'beta') throw authError;
+                return { nativeTunnelId: 'native-alpha', localPort: 49152 };
             }),
             stopLoopbackTunnel: vi.fn(async () => undefined),
         };
@@ -163,16 +164,20 @@ describe('native SSH tunnel supervisor', () => {
             probe: vi.fn(async () => ({ ok: true as const })),
         });
 
-        await expect(supervisor.ensureTunnel(createRequest())).rejects.toBe(authError);
+        if (hasHealthyLease) {
+            await supervisor.ensureTunnel({ ...createRequest(), remoteHostId: 'alpha' });
+        }
+        await expect(supervisor.ensureTunnel({ ...createRequest(), remoteHostId: 'beta' })).rejects.toBe(authError);
 
         const snapshot = supervisor.listTunnels();
-        expect(snapshot.leases).toEqual([]);
+        expect(snapshot.leases.map(({ remoteHostId, status }) => ({ remoteHostId, status })))
+            .toEqual(hasHealthyLease ? [{ remoteHostId: 'alpha', status: 'ready' }] : []);
 
         const projection = buildAccessEndpointProjection({
             clientContext: 'native',
+            remoteHosts: [{ id: 'alpha', name: 'Alpha', ssh: { target: 'dev@10.0.0.5', authMode: 'agent' } }],
             nativeSshTunnelSnapshot: snapshot,
         });
-        expect(projection.endpoints).toEqual([]);
         expect(projection.diagnostics.map((diagnostic) => diagnostic.id))
             .toContain('native-ssh.authentication-failed');
 
@@ -180,8 +185,14 @@ describe('native SSH tunnel supervisor', () => {
             endpoints: projection.endpoints,
             diagnostics: projection.diagnostics,
         });
-        expect(channels.map((channel) => channel.kind)).toEqual(['ssh-tunnel-native']);
-        expect(channels[0]?.limitations).toContainEqual(expect.objectContaining({
+        expect(channels).toHaveLength(hasHealthyLease ? 2 : 1);
+        if (hasHealthyLease) {
+            expect(channels[0]?.label).toBe('Alpha');
+            expect(channels[0]?.limitations.map(({ reason }) => reason)).not.toContain('authentication-failed');
+        }
+        const failure = channels.at(-1);
+        expect(failure).toMatchObject({ kind: 'ssh-tunnel-native', endpointIds: [] });
+        expect(failure?.limitations).toContainEqual(expect.objectContaining({
             reason: 'authentication-failed',
             severity: 'error',
         }));

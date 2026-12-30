@@ -3,9 +3,16 @@ import * as React from 'react';
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { COMPUTER_RECORDING_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { act, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
+import { createServedMachineActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { createHydratedPlainMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 
 const probe = vi.hoisted(() => ({ rpc: vi.fn(), push: vi.fn(), query: {} as Record<string, string>, width: 1440 }));
@@ -29,6 +36,7 @@ await import('@/sync/ops/actions/defaultActionExecutor');
 const { MachineSubPageScreen } = await import('./MachineSubPageScreen');
 const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
 const { MachineTabSubHead } = await import('./MachineTabSubHead');
+const { PageHeader } = await import('@/components/ui/layout/PageHeader');
 const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { AuthProvider } = await import('@/auth/context/AuthContext');
@@ -83,20 +91,71 @@ it.each(['owner', 'manage', 'use'] as const)('opens Computer from the Machine pa
         machineListByServerId: { [serverId]: [machine] }, machineListStatusByServerId: { [serverId]: 'idle' } });
     probe.rpc.mockImplementation(async request => {
         if (request.method === RPC_METHODS.DAEMON_COMPUTER_ACTION_EXECUTE || request.method === RPC_METHODS.DAEMON_COMPUTER_PERSONAL_ACTION_EXECUTE) {
+            if (request.payload.actionId === COMPUTER_RECORDING_ACTION_IDS_V1.list) return { protocolVersion: 1, result: { recordings: [] } };
             return { protocolVersion: 1, result: { consentGranted: false, approvalDisplay: { machineDisplayName: 'Studio', requiresTargetSelection: true } } };
         }
         return new Promise(() => {});
     });
     const screen = await renderScreen(<AuthProvider initialCredentials={connection.credentials}><MachineSubPageScreen /></AuthProvider>);
     onTestFinished(() => screen.unmount());
-    await vi.waitFor(() => expect(probe.rpc.mock.calls.some(([request]) => request.payload?.actionId === 'computer.target.get')).toBe(true));
-    const computer = probe.rpc.mock.calls.map(([request]) => request).filter(request => request.payload?.actionId?.startsWith('computer.'));
-    expect(computer).toHaveLength(1);
-    expect(computer[0]).toMatchObject({ machineId: machine.id, serverId, method: role === 'use'
-        ? RPC_METHODS.DAEMON_COMPUTER_PERSONAL_ACTION_EXECUTE : RPC_METHODS.DAEMON_COMPUTER_ACTION_EXECUTE,
-        payload: { actionId: 'computer.target.get', input: { machineId: machine.id } } });
-    expect(computer[0].payload.sessionId).toBeUndefined();
+    await vi.waitFor(() => {
+        const computer = probe.rpc.mock.calls.map(([request]) => request).filter(request => request.payload?.actionId?.startsWith('computer.'));
+        const target = computer.find(request => request.payload.actionId === 'computer.target.get');
+        const recordings = computer.find(request => request.payload.actionId === COMPUTER_RECORDING_ACTION_IDS_V1.list);
+        expect(target).toMatchObject({ machineId: machine.id, serverId, method: role === 'use'
+            ? RPC_METHODS.DAEMON_COMPUTER_PERSONAL_ACTION_EXECUTE : RPC_METHODS.DAEMON_COMPUTER_ACTION_EXECUTE,
+            payload: { input: { machineId: machine.id } } });
+        expect(recordings).toMatchObject({ machineId: machine.id, serverId, payload: { input: { machineId: machine.id } } });
+        expect(computer.map(request => request.payload.sessionId)).toEqual(computer.map(() => undefined));
+    });
     expect(screen.findByTestId('machine-computer-screen')).not.toBeNull();
+});
+
+it('connects the person’s browser from the Machine page without a Session, on that Machine', async () => {
+    probe.query = { page: 'browser' };
+    const [serverId, serverUrl, accountId] = ['srv_machine_navigation', 'https://machine-navigation.example.test', 'owner'];
+    await prepareSessionDraftPersistenceStorage();
+    const machine = createHydratedPlainMachineFixture({ id: 'navigation-machine', accountId, machine: { active: true, activeAt: Date.now(),
+        installationPublicKey: await servedMachineActionRelayInstallationPublicKey() } });
+    const http = createHomeHubArtifactHttpBoundary(accountId, undefined, {
+        machines: [createPlainMachineRowFixture({ id: machine.id, accountId, machine })],
+    });
+    const asked: Readonly<{ actionId: string; machineId: string; input: unknown }>[] = [];
+    let installed = false;
+    const relay = await createServedMachineActionRelay({
+        homes: [{ serverId, serverUrl, serverIdentityId: serverId, accountId }], machineIds: [machine.id],
+        actionIds: ['browser.bridge.status', 'browser.bridge.installHost'], requesterInvocation: 'none',
+        execute: (actionId, input, target) => {
+            asked.push({ actionId, machineId: target.machineId, input });
+            if (actionId === 'browser.bridge.status') return { status: installed ? 'disconnected' : 'not_installed', attachedTabCount: 0 };
+            installed = true;
+            return { status: 'installed', writtenPaths: ['/home/ada/host.json'] };
+        },
+    });
+    const connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: serverId, accountId,
+        credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) },
+        request: async (input, init) => {
+            const url = new URL(String(input));
+            if (['/v1/features', '/v1/features/authenticated'].includes(url.pathname)) {
+                return Response.json(createRootLayoutFeaturesResponse({ features: { browser: { enabled: true } } }));
+            }
+            if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+            return await relay.handle({ url, method: init?.method ?? 'GET', headers: new Headers(init?.headers), body })
+                ?? http.request(input, init);
+        } });
+    onTestFinished(() => connection.dispose());
+    storage.setState({ isDataReady: true, isSessionDraftsReady: true });
+    await publishMachineInventoryForTest({ serverId: connection.serverId, accountId }, [machine]);
+    probe.rpc.mockImplementation(() => new Promise(() => {}));
+    const screen = await renderScreen(<AuthProvider initialCredentials={connection.credentials}><MachineSubPageScreen /></AuthProvider>);
+    onTestFinished(() => screen.unmount());
+    await vi.waitFor(() => expect(screen.findByTestId('browser-tab-groups-connect')).not.toBeNull());
+    expect(screen.root.findAllByType(PageHeader)).toHaveLength(0);
+    await screen.pressByTestIdAsync('browser-tab-groups-connect');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('browserPresence.tabGroups.offlineBody'));
+    const install = asked.filter(request => request.actionId === 'browser.bridge.installHost');
+    expect(install).toEqual([{ actionId: 'browser.bridge.installHost', machineId: machine.id, input: { machineId: machine.id } }]);
 });
 
 it.each([

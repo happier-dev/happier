@@ -17,6 +17,7 @@ import {
   projectSocialPublished,
   projectSocialQueue,
   shiftSocialCalendarAnchor,
+  socialCalendarDate,
   socialCalendarRange,
   socialConditionRowId,
   socialDraftTargets,
@@ -111,6 +112,14 @@ describe('the Social queue', () => {
     ]);
   });
 
+  it('counts weeks as the calendar does, Monday to Sunday', () => {
+    const at = (day: number) => Date.UTC(2026, 11, day, 9, 0);
+    const posts = [6, 7, 8, 13, 14].map((day) => ({ ...SCHEDULED[0]!, id: `dec-${day}`, scheduledAt: at(day),
+      outcome: null, occurrence: undefined, automationEnabled: true }));
+    expect(projectSocialQueue({ posts, accounts: ACCOUNTS, now: NOW, timeZone: ZONE }).map((post) => [post.id, post.group]))
+      .toEqual([['dec-6', 'thisWeek'], ['dec-7', 'nextWeek'], ['dec-8', 'nextWeek'], ['dec-13', 'nextWeek'], ['dec-14', 'later']]);
+  });
+
   it('names each recovery from its owner\u2019s typed fact, never re-deciding it', () => {
     const byId = new Map(queue.map((post) => [post.id, post.attention]));
     expect(byId.get('missed-dark-mode')).toEqual({
@@ -174,26 +183,26 @@ describe('the Social queue', () => {
 });
 
 describe('the one filter pattern', () => {
-  const unanswered: SocialCondition = {
-    fieldId: 'replies',
+  const account: SocialCondition = {
+    fieldId: 'account',
     operator: 'is',
-    values: ['unanswered'],
+    values: [PUBLISHED[0]!.account.id],
   };
 
   it('adds, changes and removes conditions by their field and operator', () => {
     const added = applySocialConditionEdit([], {
       type: 'add',
-      condition: unanswered,
+      condition: account,
     });
-    expect(added).toEqual([unanswered]);
-    const rowId = socialConditionRowId(unanswered);
+    expect(added).toEqual([account]);
+    const rowId = socialConditionRowId(account);
     expect(
       applySocialConditionEdit(added, {
         type: 'change',
         rowId,
-        condition: { ...unanswered, values: ['answered'] },
+        condition: { ...account, values: [PUBLISHED[1]!.account.id] },
       }),
-    ).toEqual([{ ...unanswered, values: ['answered'] }]);
+    ).toEqual([{ ...account, values: [PUBLISHED[1]!.account.id] }]);
     expect(applySocialConditionEdit(added, { type: 'remove', rowId })).toEqual(
       [],
     );
@@ -202,15 +211,15 @@ describe('the one filter pattern', () => {
   it('narrows posts and replies by what the person filtered and searched', () => {
     expect(
       PUBLISHED.filter((post) =>
-        socialPublishedMatches(post, '', [unanswered]),
+        socialPublishedMatches(post, '', [account]),
       ).map((post) => post.id),
     ).toEqual(['pricing-thread']);
     const thread = PUBLISHED[0]!;
     expect(
       thread.replies
-        .filter((reply) => socialReplyMatches(reply, thread, '', [unanswered]))
+        .filter((reply) => socialReplyMatches(reply, thread, thread.replies[0]!.author.handle, [account]))
         .map((reply) => reply.id),
-    ).toEqual(['r1', 'r2']);
+    ).toEqual(['r1']);
     expect(
       queue
         .filter((post) => socialQueueMatches(post, '40,000', []))
@@ -272,6 +281,16 @@ describe('the Social calendar', () => {
     const range = socialCalendarRange('week', NOW, ZONE);
     const days = projectSocialCalendar({ queue: [post], published: [published], range, networks: null, timeZone: ZONE });
     expect([...days.values()].flat().map(({ postId, kind }) => [postId, kind])).toEqual([[post.id, 'published']]);
+  });
+
+  it.each([
+    ['week', '2026-10-18T22:30:00Z', '2026-10-26', 'Europe/Amsterdam'],
+    ['month', '2026-10-19T22:30:00Z', '2026-11-01', 'Europe/Amsterdam'],
+    ['week', '2026-10-18T10:30:00Z', '2026-10-26', 'Pacific/Kiritimati'],
+  ] as const)('advances the %s from %s in the selected zone', (view, from, date, timeZone) => {
+    const next = shiftSocialCalendarAnchor(view, Date.parse(from), 1, timeZone);
+    expect(socialCalendarDate(next, timeZone)).toBe(date);
+    expect(socialCalendarRange(view, next, timeZone).days.find(day => day.inPeriod)?.date).toBe(date);
   });
 
   it('steps a month or a week from the anchor and keeps today reachable', () => {
@@ -385,9 +404,9 @@ describe('a draft tailored per network', () => {
     expect(plain.map((target) => [target.account.network, target.state, target.requirement])).toEqual([
       ['x', 'over', null], ['devto', 'ok', 'article_title_required'],
     ]);
-    const tailored = socialDraftTargets({ text: 'x'.repeat(290), accounts, selected, overrides: {
-      x: { text: 'Lumen 1.43 ships today.' },
-      devto: { article: { title: 'What shipped in Lumen 1.43' } },
+    const tailored = socialDraftTargets({ text: 'x'.repeat(290), accounts, selected, overridesByNetwork: {
+      x: [{ text: 'Lumen 1.43 ships today.' }],
+      devto: [{ article: { title: 'What shipped in Lumen 1.43' } }],
     } });
     expect(tailored.map((target) => [target.account.network, target.state, target.requirement, target.count])).toEqual([
       ['x', 'ok', null, 23], ['devto', 'ok', null, 290],

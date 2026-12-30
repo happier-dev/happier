@@ -32,7 +32,8 @@ export function isValidIpv6Address(value: string): boolean {
     // Embedded IPv4 tail (`::ffff:192.0.2.1`) encodes the final two groups.
     if (lastColonIndex < 0 || !isValidIpv4Address(possibleTail)) return false;
     tailGroups = 2;
-    body = value.slice(0, lastColonIndex);
+    const tailFollowsCompression = value[lastColonIndex - 1] === ':';
+    body = value.slice(0, tailFollowsCompression ? lastColonIndex + 1 : lastColonIndex);
   }
   const sections = body.split('::');
   if (sections.length > 2) return false;

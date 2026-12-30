@@ -59,6 +59,37 @@ it('opens its reviewable draft directly without a second host input form', async
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 it.each([
+  { detailsTarget: 'app', destination: 'discussion-task-details' },
+  { detailsTarget: 'session', destination: 'resource-details' },
+  { detailsTarget: undefined, destination: 'tasks' },
+] as const)('opens a Discussion task draft at the invoking $detailsTarget host', async ({ detailsTarget, destination }) => {
+  const { handler, declaration } = await registeredDraftAction();
+  const originDiscussion = { serverId: 'home-a', discussionId: 'discussion-a',
+    quotes: [{ messageId: 'message-a', author: 'Nora', text: 'Follow up' }] };
+  const shared = createTriageEphemeralSharedScopeOriginFixture();
+  const opened: unknown[] = [];
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'discussion-task', mountNonce: 'launch' },
+    authorPlugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
+    surface: defineUiSurface(() => null), surfaceContext: createSurfaceContextFixture(),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: { openSurface: ({ view, input }) => { opened.push({ view, input }); } },
+  });
+  try {
+    expect(await handler({ originDiscussion, ...(detailsTarget === undefined ? {} : { detailsTarget }) }, {
+      plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
+      contribution: { id: declaration.id, qualifiedId: `${PLUGIN_MANIFEST.id}/actions/${declaration.id}` },
+      invocationSurface: 'ui', signal: new AbortController().signal,
+      ui: fixture.context.hostApi, ephemeralSharedScope: shared.forExecutionOrigin('discussion'),
+    })).toEqual({ status: 'applied' });
+    expect(opened).toEqual([{ view: { pluginId: PLUGIN_MANIFEST.id, localId: destination },
+      input: expect.objectContaining({ kind: 'createTask' }) }]);
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+it.each([
   { name: 'explicit draft', fromMessage: false, input: { title: 'Fix reconnect handling', body: 'Explicit body' }, expected: { title: 'Fix reconnect handling', body: 'Explicit body' } },
   { name: 'selected Review findings', fromMessage: false,
     input: { originReview: { reviewId: 'review-selected', findingIds: ['saved-root-first', 'saved-root-second'] } },
@@ -72,6 +103,8 @@ it.each([
     expected: { title: 'Can the Session reconnect?' } },
   { name: 'non-Latin sentence boundary', fromMessage: true, input: {},
     selectedText: '接続を修正する。元の説明を保持する。', expected: { title: '接続を修正する。' } },
+  { name: 'formatted message', fromMessage: true, input: {},
+    selectedText: '## It is the **delivery price**. It was `4 pounds` lower.', expected: { title: 'It is the delivery price.' } },
   { name: 'blank message', fromMessage: true, input: {}, selectedText: '\n  \r\n', noProposedTitle: true, expected: {} },
   { name: 'explicit draft with a selected message', fromMessage: true, input: { title: 'Keep title', body: 'Explicit body' }, expected: { title: 'Keep title', body: 'Explicit body' } },
   { name: 'explicit empty title', fromMessage: true, input: { title: '' }, expected: { title: '' } },
@@ -290,7 +323,7 @@ it.each([
   } finally { await fixture.dispose(); shared.retire(); }
 });
 
-it('discards a refused navigation and never resolves a draft in a different Account/generation', async () => {
+it('discards a refused navigation and never resolves a draft in a different Account', async () => {
   const { declaration, handler } = await registeredDraftAction();
   const shared = createTriageEphemeralSharedScopeOriginFixture();
   const other = createTriageEphemeralSharedScopeOriginFixture();

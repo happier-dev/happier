@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 
+import { RunnerAgentDaemonFacetResultV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonFacetProtocol';
 import {
   createAgentSessionRunnerFactoryBinding,
 } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
@@ -14,12 +14,12 @@ import type {
   HostExternalTranscriptFollowEvent,
 } from '@/session/external/privateContract';
 import {
-  attestRetainedAgentForVoice,
+  resolveRetainedAgentVoiceAuthority,
   createRunnerAgentDaemonFacetService,
 } from './runnerAgentDaemonFacetService';
 import { readRetainedFirstPartyDevelopmentManifest, resolveRetainedFirstPartyDevelopmentRoot } from '@/plugins/runtime/retainedPluginSourceAttestation';
 import { readRetainedBundledAgentFactory } from '@/plugins/runtime/retainedBundledAgentFactory';
-import { resolvePluginStorePaths } from '@/plugins/store/paths';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 
 const sessionId = 'session-1';
 const retainedAgentGeneration = 'generation-1';
@@ -165,6 +165,7 @@ async function setup(options: SetupOptions = {}) {
       bind: bindPrivateExternalSession,
       install: privateOwner.install,
       canFollowNow: privateOwner.canFollowNow,
+      waitForInstallation: privateOwner.waitForInstallation,
       retire: privateOwner.retire,
     },
     machineId: 'machine-1',
@@ -221,18 +222,23 @@ describe('runner Agent daemon-owned facet service', () => {
       sourceCustody: { kind: 'development', registeredRootId: sourceRoot },
       locator: factory.locator, normalizedModulePath: factory.normalizedModulePath, loadMode: factory.loadMode,
     });
-    const input = {
-      paths: resolvePluginStorePaths({ happyHomeDir: join(tmpdir(), 'happier-voice-source-attestation') }),
-      retainedAgent: binding,
-      runner: { ...runner, snapshotIdentity: `path:${cliRoot}` },
-    };
-    await expect(attestRetainedAgentForVoice(input)).resolves.toMatchObject({
-      sourceKind: 'development', manifestAuthority: 'bundled_first_party',
-      binding, declaredAgent: { id: 'codex' },
-    });
-    await expect(attestRetainedAgentForVoice({
-      ...input, runner: { ...runner, snapshotIdentity: 'path:/not-the-admitted-runner/apps/cli' },
-    })).resolves.toBeNull();
+    const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [pluginId] } });
+    try {
+      const input = {
+        registry: fixture.registry,
+        retainedAgent: binding,
+        runner: { ...runner, snapshotIdentity: `path:${cliRoot}` },
+      };
+      await expect(resolveRetainedAgentVoiceAuthority(input)).resolves.toMatchObject({
+        sourceCustody: binding.sourceCustody,
+        authority: { policyAgentRef: { pluginId, localId: 'codex' } },
+      });
+      await expect(resolveRetainedAgentVoiceAuthority({
+        ...input, runner: { ...runner, snapshotIdentity: 'path:/not-the-admitted-runner/apps/cli' },
+      })).resolves.toBeNull();
+    } finally {
+      await fixture.dispose();
+    }
   });
 
   it('rebinds an unchanged retained Agent after the host-operation generation is replaced', async () => {
@@ -871,6 +877,33 @@ describe('runner Agent daemon-owned facet service', () => {
       kind: 'external_session.follow.open',
       followId: 'abort-follow',
     });
+  });
+
+  it.each([
+    { kind: 'pageTranscript', limit: {}, maxItems: 200 },
+    { kind: 'readAfterTranscript', limit: {}, maxItems: 200 },
+    { kind: 'pageTranscript', limit: { maxItems: 1 }, maxItems: 1 },
+  ] as const)('asks the Agent for $maxItems items in $kind when the reader names $limit', async ({ kind, limit, maxItems }) => {
+    const fixture = await setup();
+    fixture.executeFollow.mockImplementation(async (request) => {
+      const read = {
+        source: request.source, remoteSessionId: request.ref.remoteSessionId, maxBytes: 524_288,
+        signal: request.options.signal, ...limit,
+      };
+      if (kind === 'pageTranscript') await request.providerOps?.pageTranscript({ ...read, direction: 'older' });
+      else await request.providerOps?.readAfterTranscript({ ...read, cursor: 'known-position' });
+      return { status: 'following', startingCursor: null, subscription: { dispose: async () => undefined } };
+    });
+    const controller = new AbortController();
+    const pending = await fixture.service.dispatch({
+      ...direct, signal: controller.signal,
+      operation: {
+        kind: 'external_session.follow.open', requestId: 'limit-open', followId: 'limit-follow',
+        target: { kind: 'externalSession', ref, source },
+      },
+    });
+    expect(RunnerAgentDaemonFacetResultV1Schema.parse(pending)).toMatchObject({ request: { kind, maxItems } });
+    controller.abort();
   });
 
   it('retains the exact follow after source disposal rejects so the same close id can retry', async () => {

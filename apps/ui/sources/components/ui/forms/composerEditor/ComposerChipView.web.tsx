@@ -21,7 +21,7 @@ export const ComposerChipView = React.memo(function ComposerChipView({
   onOpen,
 }: ComposerChipViewProps) {
   const icon = reference.thumbnail ? null : resolveReferenceChipIconName({ ref: reference.ref });
-  const readIconSvgCssUrl = useIconSvgCssUrlReader(icon !== null);
+  const readIconSvgCssUrl = useIconSvgCssUrlReader(icon === null ? [] : [icon]);
   const glyph = icon ? readIconSvgCssUrl(icon) : null;
   return (
     <span

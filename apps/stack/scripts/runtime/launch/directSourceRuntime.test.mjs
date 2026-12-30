@@ -1,15 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { writeFileSync } from 'node:fs';
-import fs, { mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
+import fs, { mkdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { delimiter, join, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { directSourceEditsReach, isDirectSourceRuntimeMode, prepareDirectSourceServerDatabase, resolveDirectSourceRuntimeLaunch } from './directSourceRuntime.mjs';
+import {
+  directSourceEditsReach, isDirectSourceRuntimeMode, prepareDirectSourceServerDatabase, resolveDirectSourceRuntimeLaunch,
+} from './directSourceRuntime.mjs';
 import { resolveCliRuntimeLaunchSpec } from './resolveCliRuntimeLaunchSpec.mjs';
 import { resolveServerRuntimeLaunchSpec } from './resolveServerRuntimeLaunchSpec.mjs';
 import { resolveStackRuntimeLaunchContext } from './resolveStackRuntimeLaunchContext.mjs';
@@ -120,6 +122,54 @@ test('direct mode prepares a Home restart from the checkout without building a s
       serverEnv: { ...serverEnv }, sourceRuntimeOptions: { repoDir: fixture.root, stackBaseDir: fixture.path('stack'),
         logger: { log() {} } } })).sourceRuntimeLaunchSpec.identity,
     'each preparation is a new generation, so the reload owner never skips a changed checkout');
+});
+
+test('a direct daemon gets plugin manifests of its own while the stored ones do not fit the source, and a Home does not wait', async t => {
+  const fixture = await createCheckout(t, 'hstack-direct-manifests-');
+  const stackBaseDir = fixture.path('stack');
+  const tools = 'apps/cli/scripts/build-owned';
+  await mkdir(fixture.path(tools, 'bundledPlugins'), { recursive: true });
+  const write = (path, text) => writeFile(fixture.path(path), text);
+  await write(`${tools}/bundledPlugins/actionSurfaceParity.ts`, `import { readFileSync } from 'node:fs';
+    export const readBundledManifestFindings = root => JSON.parse(readFileSync(root + '/findings', 'utf8'));`);
+  const generator = after => write(`${tools}/generateBundledPluginEntries.ts`, `import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+    appendFileSync(${JSON.stringify(fixture.path('made'))}, 'x');
+    const root = process.argv[process.argv.indexOf('--daemon-output-root') + 1] + '/apps/cli';
+    mkdirSync(root, { recursive: true });
+    writeFileSync(root + '/findings', '[]');
+    ${after}`);
+  await generator('');
+  const env = { HAPPIER_STACK_RUNTIME_MODE: 'direct', HAPPIER_DB_PROVIDER: 'sqlite', RUN_MIGRATIONS: '0' };
+  const said = [];
+  const logger = { log: line => said.push(line), warn: line => said.push(line) };
+  const root = async options => (await prepareDevDaemonSourceRuntime({ sourceRuntimeOptions: { repoDir: fixture.root, stackBaseDir, ...options }, env }, { logger }))
+    .launch.env.HAPPIER_SOURCE_RUNTIME_PLUGIN_MANIFEST_ROOT;
+  const made = () => readFile(fixture.path('made'), 'utf8').catch(() => '');
+  const checkout = fixture.path('apps/cli');
+  const own = join(stackBaseDir, 'cache/direct-plugin-manifests/apps/cli');
+
+  await write('apps/cli/findings', '[]');
+  assert.equal(await root(), checkout);
+  await write('apps/cli/findings', '["deploy target: missing field"]');
+  await preflightDevServerRestart({ serverDir: fixture.path('apps/server'), serverComponentName: 'happier-server-light', serverEnv: { ...env },
+    sourceRuntimeOptions: { repoDir: fixture.root, stackBaseDir, logger } });
+  assert.equal(await made(), '');
+  assert.equal(await root(), own);
+  assert.match(said.join('\n'), /deploy target: missing field\); writing this Stack's own/u);
+  assert.equal(await root(), own);
+  assert.equal(await made(), 'x', 'those of the last start still fit');
+
+  await writeFile(join(own, 'findings'), '["another field"]');
+  assert.equal(await root(), own);
+  assert.equal(await made(), 'xx');
+
+  await writeFile(join(own, 'findings'), '["another field"]');
+  await generator("throw new Error('cannot generate');");
+  assert.equal(await root(), checkout, 'a daemon with some refused plugins is better than none');
+  assert.match(said.at(-1), /could not prepare plugin manifests/u);
+  await generator('setInterval(() => {}, 1000);');
+  await assert.rejects(root({ signal: AbortSignal.timeout(3_000) }));
+  assert.deepEqual((await fs.readdir(join(stackBaseDir, 'cache'))).filter(name => name.startsWith('direct-plugin')), ['direct-plugin-manifests']);
 });
 
 test('an exporting direct Home serves while its guest package failure is logged', { timeout: 15_000 }, async t => {
@@ -258,12 +308,17 @@ test('direct daemon launch publishes screens, admits screen-only refreshes and s
       }
       return next(url, context);
     } });
-    const { resolveStackRuntimeLaunchContext } = await import(${JSON.stringify(new URL('./resolveStackRuntimeLaunchContext.mjs', import.meta.url).href)});
-    await resolveStackRuntimeLaunchContext({ env: ${JSON.stringify(env)}, purpose: 'daemon-start' });
+    const { prepareSourceCliPluginUiArtifacts } = await import(${JSON.stringify(new URL('../../../../cli/scripts/prepareSourcePluginUiArtifacts.mjs', import.meta.url).href)});
+    await prepareSourceCliPluginUiArtifacts({ repoRoot: ${JSON.stringify(fixture.root)}, changedOnly: true });
   `], { encoding: 'utf8' });
   assert.doesNotMatch(freshProcessStart(), /apps[/]ui[/]scripts[/].*PluginUiArtifacts/, 'an unchanged process loads neither compiler nor publisher');
   assert.equal((await stat(fixture.path(output))).ino, firstInode);
 
+  // The work of that process, called here so that its files and lines can be watched.
+  const { prepareSourceCliPluginUiArtifacts } = await import('../../../../cli/scripts/prepareSourcePluginUiArtifacts.mjs');
+  const { sourceRevisionTreesRoot, withSourcePluginUiInputCache } = await import('../../build/source_revision_install.mjs');
+  const prepare = () => withSourcePluginUiInputCache(sourceRevisionTreesRoot(stackBaseDir), inputCacheDir =>
+    prepareSourceCliPluginUiArtifacts({ repoRoot: fixture.root, inputCacheDir, changedOnly: true }));
   const visits = [];
   let duringCheck;
   const diagnostics = t.mock.method(console, 'error', (...args) => {
@@ -281,14 +336,14 @@ test('direct daemon launch publishes screens, admits screen-only refreshes and s
   };
 
   await touchSource();
-  await start();
+  await prepare();
   assert.deepEqual(visits.splice(0), [[1, 0, 1]], 'unchanged bytes with a newer ctime are checked once');
-  await start();
+  await prepare();
   assert.deepEqual(visits.splice(0), [], 'an accepted date-only change is remembered');
 
   await touchSource();
   duringCheck = () => writeFileSync(fixture.path(neighbor), 'export const label = "screen-second";');
-  await start();
+  await prepare();
   duringCheck = undefined;
   assert.deepEqual(visits.splice(0), [[1, 0, 1]]);
   const readPublishedFile = fs.readFile;
@@ -298,7 +353,7 @@ test('direct daemon launch publishes screens, admits screen-only refreshes and s
   });
   syncBuiltinESMExports();
   try {
-    await start();
+    await prepare();
   } finally {
     guard.mock.restore();
     syncBuiltinESMExports();
@@ -312,13 +367,32 @@ test('direct daemon launch publishes screens, admits screen-only refreshes and s
   assert.equal((await stat(fixture.path(otherOutput))).ino, otherInode);
   assert.match(await readFile(fixture.path(otherOutput), 'utf8'), /other-screen/);
 
+  // The Stack's supervisor runs for days. What it once loaded of Protocol must not judge today's manifests.
+  await write(neighbor, 'export const label = "screen-third";');
+  const oldSupervisor = spawnSync(process.execPath, [
+    '--conditions=happier-source', '--import', sourceLoader.href, '--input-type=module', '-e', `
+    import { registerHooks } from 'node:module';
+    registerHooks({ load(url, context, next) {
+      if (!/packages[/]protocol[/]src[/]plugins[/]manifest[/]v2[.]ts$/.test(url)) return next(url, context);
+      return { format: 'module', shortCircuit: true, source: 'export * from ' + JSON.stringify(url + '?current') + ';'
+        + 'const refuse = () => { throw new Error("refused by an old generation"); };'
+        + 'export const PluginManifestV2Schema = { parse: refuse, safeParse: refuse };' };
+    } });
+    const { resolveStackRuntimeLaunchContext } = await import(${JSON.stringify(new URL('./resolveStackRuntimeLaunchContext.mjs', import.meta.url).href)});
+    await resolveStackRuntimeLaunchContext({ env: ${JSON.stringify(env)}, purpose: 'daemon-start' });
+  `], { encoding: 'utf8' });
+  assert.equal(oldSupervisor.status, 0, oldSupervisor.stderr);
+  assert.doesNotMatch(oldSupervisor.stderr, /plugin_ui_artifact_invalid|old generation/);
+  assert.match(await readFile(fixture.path(output), 'utf8'), /screen-third/);
+
   await write(current, 'export function renderSurface() {');
   const beforeFailure = (await stat(record)).mtimeMs;
+  await prepare();
   const broken = await start();
   assert.equal(broken.cliLaunchSpec.entrypoint, fixture.path('apps/cli/src/index.ts'));
   assert.ok(diagnostics.mock.calls.some(call => call.arguments.join(' ').includes('happier.example')));
   assert.equal((await stat(record)).mtimeMs, beforeFailure, 'a failed plugin retains its previous check time');
-  assert.match(await readFile(fixture.path(output), 'utf8'), /screen-second/);
+  assert.match(await readFile(fixture.path(output), 'utf8'), /screen-third/);
 });
 
 test('a direct daemon prepares missing and stale native custody before launch', { skip: process.platform !== 'linux' }, async t => {

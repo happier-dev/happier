@@ -1,11 +1,14 @@
 import { useLayoutEffect } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { CREW_GET_ACTION_ID_V1, CREW_LIST_ACTION_ID_V1, CrewActionInputSchemasV1 } from '@happier-dev/protocol/sessions';
+import { CREW_GET_ACTION_ID_V1, CREW_LIST_ACTION_ID_V1, CREW_UPDATE_ACTION_ID_V1, CrewActionInputSchemasV1 } from '@happier-dev/protocol/sessions';
 import { act, createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
 
 import { createCrewEditorActions } from './crewEditorActions';
 import { useCrewCollection, useCrewDetail } from './useCrewCollection';
+import { useCrewEditor } from './useCrewEditor';
+import { CREW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
@@ -84,4 +87,48 @@ it('keeps the Crews on screen when reading them again fails, and shows the failu
     await act(async () => hook.getCurrent().refresh());
     expect(hook.getCurrent()).toMatchObject({ items: [{ name: 'Delivery' }], pending: false });
     expect(hook.getCurrent().failure).toBeUndefined();
+});
+
+it('adopts a Crew revision delivered from its Home before saving another edit', async () => {
+    const crewId = 'delivery';
+    const binding = { scope: { serverId: 'crew-detail-home', accountId: 'owner' }, isCurrent: () => true };
+    let revision = { headerVersion: 1, bodyVersion: 1 };
+    let name = 'Original';
+    const api = createCrewEditorActions(async (action, input) => {
+        if (action === CREW_GET_ACTION_ID_V1) {
+            return { ok: true, result: { crewId, access: 'owner', crew: { name, members: [] }, revision } };
+        }
+        if (action === CREW_UPDATE_ACTION_ID_V1) {
+            const update = CrewActionInputSchemasV1[CREW_UPDATE_ACTION_ID_V1].parse(input);
+            if (update.expectedRevision.bodyVersion !== revision.bodyVersion) {
+                return { ok: false, errorCode: 'version_mismatch', error: 'Crew revision changed' };
+            }
+            name = update.crew.name;
+            revision = { headerVersion: 3, bodyVersion: 3 };
+            return { ok: true, result: { crewId, revision } };
+        }
+        throw new Error('Unexpected Action');
+    });
+    const detailHook = await renderHook(() => useCrewDetail(api, crewId, true, binding));
+    const first = detailHook.getCurrent().result;
+    if (!first?.ok) throw new Error('Crew did not load');
+    const editor = await renderHook(() => {
+        const result = detailHook.getCurrent().result;
+        const value = result?.ok ? result.value : first.value;
+        return useCrewEditor({ crew: value.crew, saved: value }, api, () => {}, () => {});
+    });
+    expect(editor.getCurrent().current.crew.name).toBe('Original');
+
+    name = 'Changed elsewhere';
+    revision = { headerVersion: 2, bodyVersion: 2 };
+    await act(async () => publishHomeAccountChange(binding.scope.serverId, [crewId], {
+        source: 'snapshot', changeKinds: ['artifact'], artifactKinds: [CREW_ARTIFACT_KIND_V1],
+    }));
+    await editor.rerender();
+    expect(editor.getCurrent().current.crew.name).toBe('Changed elsewhere');
+
+    await act(async () => {
+        expect(await editor.getCurrent().commit('identity', crew => ({ ...crew, name: 'Saved here' }))).toBeNull();
+    });
+    expect({ name, revision }).toEqual({ name: 'Saved here', revision: { headerVersion: 3, bodyVersion: 3 } });
 });

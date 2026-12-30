@@ -372,13 +372,34 @@ describe('Claude provider-binding adapter V1', () => {
     expect(output.env.map(row => row.name)).toEqual([...new Set(output.env.map(row => row.name))]);
     expect(applyOverlay(ambient, output.env)).toEqual({
       ANTHROPIC_BASE_URL: 'https://gateway.example.test/anthropic',
-      // Claude asks for a sign-in without any credential, even when the endpoint needs none.
       ANTHROPIC_AUTH_TOKEN: 'no-key-required',
       UNRELATED_SESSION_VALUE: 'preserved',
     });
     // The adapter is declarative: a following native spawn still inherits the untouched source env.
     expect(ambient.ANTHROPIC_API_KEY).toBe('ambient-api-key');
     expect(ambient.CLAUDE_CODE_OAUTH_TOKEN).toBe('ambient-claude-oauth');
+  });
+
+  it('returns the stand-in and identifies it for a custom address-only connection', async () => {
+    const { binding } = materializeInput();
+    const output = await CLAUDE_PROVIDER_BINDING_ADAPTER_V1.materialize(
+      materializeInput({ binding: { ...binding, contributionKey: null } }),
+    );
+    expect(applyOverlay({}, output.env).ANTHROPIC_AUTH_TOKEN).toBe('no-key-required');
+    expect(output).toHaveProperty('nativeSignInStandInEnvKeys', ['ANTHROPIC_AUTH_TOKEN']);
+  });
+
+  it('uses the keyless token for an unnamed route and for a custom connection with endpoint headers', async () => {
+    const { binding } = materializeInput();
+    const outputs = await Promise.all([
+      materializeInput({ binding: { ...binding, contributionKey: null,
+        selection: { bindingKey: 'fixture-route', model: binding.selection.model } } }),
+      materializeInput({ binding: { ...binding, contributionKey: null,
+        endpoint: { ...binding.endpoint, publicHeaders: { 'x-route': 'fixture' } } } }),
+    ].map(input => CLAUDE_PROVIDER_BINDING_ADAPTER_V1.materialize(input)));
+    for (const output of outputs) {
+      expect(applyOverlay({}, output.env).ANTHROPIC_AUTH_TOKEN).toBe('no-key-required');
+    }
   });
 
   it('renders validated public headers deterministically and isolates them from ambient/native launches', async () => {

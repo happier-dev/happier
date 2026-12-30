@@ -5,6 +5,7 @@ import { ReviewCommentPublicationVerdictV1Schema } from './comments/actions.js';
 import type { ReviewCommentSnapshotV1, ReviewCommentV1 } from './comments/v1.js';
 import { ReviewFindingSeveritySchema } from './reviewFindingClassification.js';
 import { ReviewQualityAggregationV1Schema } from './reviewQualityAggregationV1.js';
+import { projectReviewHeadCurrentnessV1 } from './reviewPublicationEvidence.js';
 
 const roundOrdinal = z.number().check(z.int(), z.positive());
 const identifier = z.string().check(z.minLength(1));
@@ -52,7 +53,8 @@ export function selectReviewPublicationRoundV1<T extends Readonly<{ ordinal: num
 ): T | undefined {
   let selected: T | undefined;
   for (const round of rounds) {
-    if (round.ordinal >= firstOrdinal && round.reviewedHead !== undefined && (reviewedHead === undefined || round.reviewedHead === reviewedHead)
+    if (round.ordinal >= firstOrdinal && round.reviewedHead !== undefined
+      && (reviewedHead === undefined || projectReviewHeadCurrentnessV1(round.reviewedHead, reviewedHead) === 'current')
       && (selected === undefined || round.ordinal > selected.ordinal)) selected = round;
   }
   return selected;

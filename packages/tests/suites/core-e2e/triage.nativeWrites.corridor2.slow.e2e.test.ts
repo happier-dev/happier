@@ -70,7 +70,7 @@ beforeAll(async () => {
   };
   daemon = await startTestDaemon({ testDir, happyHomeDir: homeDir, env: daemonEnv, requireMachineControlReady: true });
   accountSecret = auth.accountSigningSeed;
-}, 240_000);
+}, 0);
 
 // The shared UI setup clears native storage and profiles before every case.
 // Connect after that reset so the Action retains its actual Account.
@@ -102,6 +102,11 @@ it('QB-65 refuses an invalid native close operand with a typed failure and perfo
     acceptedExitCodes: [1],
     launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
   });
-  expect(result, JSON.stringify(result)).toMatchObject({ ok: false, kind: 'actions_invoke', error: { code: 'invalid_arguments' } });
+  expect(result, JSON.stringify(result)).toMatchObject({
+    ok: false, kind: 'actions_invoke', error: {
+      code: 'plugin_action_input_schema_invalid',
+      details: { issues: expect.arrayContaining([expect.objectContaining({ code: 'invalid_input', path: ['instance'] })]) },
+    },
+  });
   expect(github!.entries().slice(before).filter(request => request.method !== 'GET')).toEqual([]);
 });

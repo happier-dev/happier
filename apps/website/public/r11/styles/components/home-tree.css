@@ -1,7 +1,6 @@
 /* The home tree (engines/home-tree-html.js, home-tree.js). The words carry the weight: names in full ink, colour in the icons,
    structure as a hairline drawn on .tr__bg from where these boxes stand. Below 1160px the tree stands up: one stem, a branch
    per verb, then what it works with. */
-.s.index > .page { padding-block: clamp(40px, 4vw, 64px); }
 .tr { position: relative; width: min(100%, 1240px); margin-inline: auto; }
 .tr, .tr * { --hc: var(--h, var(--fg-3)); }
 :root[data-theme="light"] .tr, :root[data-theme="light"] .tr * { --hc: var(--hl, var(--fg-3)); }
@@ -34,17 +33,11 @@
 .tr-nd--lead .tr-nd__n, .tr-verb.is-lit .tr-nd__n { opacity: 1; }
 .tr-nd:hover .tr-nd__n, .tr-nd:focus-visible .tr-nd__n { color: var(--hc); }
 
-/* The way on: every feature on one page, and how much of this one you want */
-.tr-foot { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 24px 48px; width: min(100%, 1240px); margin: clamp(32px, 3.4vw, 48px) auto 0; }
-.tr-foot p { margin: 0; }
-.tr-foot__say { max-width: 40ch; font-size: 15px; line-height: 1.5; color: var(--fg-2); text-wrap: pretty; }
-.tr-foot .go { margin-top: 8px; }
-.tr-foot .depthbox { flex: 0 1 440px; }
 
 @media (min-width: 1160px) {
   .tr { display: grid; grid-template-columns: 350px minmax(0, 1fr); align-items: center; min-height: 920px; }
   /* The names need the room more than the page's gutter does. */
-  @media (max-width: 1439.98px) { .tr, .tr-foot { width: calc(100% + 2 * (var(--gut) - 16px)); margin-inline: calc(16px - var(--gut)); } }
+  @media (max-width: 1439.98px) { .tr, .map .sc__more.map__more { width: calc(100% + 2 * (var(--gut) - 16px)); margin-inline: calc(16px - var(--gut)); } }
   .tr__say { grid-area: 1 / 1; }
   .tr__say .h2 { max-width: 8em; font-size: clamp(34px, 2.95vw, 44px); margin-bottom: 28px; }
   .tr__rd { height: 98px; max-width: 326px; }
@@ -76,5 +69,4 @@
   .tr-row__m { gap: 10px 11px; }
   .tr-mk, .tr-mk svg, .tr-mk i { width: 18px; height: 18px; }
 }
-@media (max-width: 679.98px) { .tr-foot .depthbox { flex-basis: 100%; } }
 @media (prefers-reduced-motion: reduce) { .tr *, .tr { transition: none; } }

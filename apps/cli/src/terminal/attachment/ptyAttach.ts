@@ -8,6 +8,7 @@ import type { SessionAgentTerminalOpenResponse, TerminalInputEvent, TerminalStre
 
 import { daemonPost } from '@/daemon/controlHttp';
 import { SESSION_AGENT_TERMINAL_PATH, type SessionAgentTerminalRouteRequest } from '@/daemon/sessionAgentTerminalRoute';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 /** Ctrl-] detaches (telnet's escape key): Claude's TUI binds no action to it. */
 export const PTY_ATTACH_DETACH_BYTE = 0x1d;
@@ -29,7 +30,10 @@ export type PtyAttachDeps = Readonly<{
 
 function viaDaemon(sessionId: string) {
   return async (op: Op, request: unknown, signal?: AbortSignal): Promise<unknown> => {
-    const result = await daemonPost(SESSION_AGENT_TERMINAL_PATH, { sessionId, op, request }, op === 'detach' ? {} : { timeoutMs: null, signal });
+    const result = await daemonPost(SESSION_AGENT_TERMINAL_PATH, { sessionId, op, request }, {
+      allowLocalSessionControl: true,
+      ...(op === 'detach' ? {} : { timeoutMs: null, signal }),
+    });
     if (result && typeof result === 'object' && 'error' in result && !('ok' in result)) {
       const { error, errorCode } = result as { error: unknown; errorCode?: unknown };
       return { ok: false, code: typeof errorCode === 'string' ? errorCode : 'daemon_unavailable', message: String(error) } satisfies Refusal;
@@ -69,8 +73,9 @@ export async function runPtyAttach(params: Readonly<{ sessionId: string }>, deps
     settle(outcome);
     lifetime.abort();
   };
-  const fail = (message: string) => {
+  const fail = (reason: Refusal | string) => {
     if (signal.aborted) return;
+    const message = typeof reason === 'string' ? reason : refusalMessage(reason);
     stderr.write(terminalId ? `\r\nAgent terminal unavailable: ${message}\r\n` : `Cannot attach: ${message}\r\n`);
     finish(1);
   };
@@ -82,7 +87,7 @@ export async function runPtyAttach(params: Readonly<{ sessionId: string }>, deps
     pendingInput = pendingInput.then(async () => {
       if (signal.aborted) return;
       const result = await call('input', { terminalId, viewerId, event }, signal) as TerminalStreamInputResponse;
-      if (!result.ok) fail(refusalMessage(result));
+      if (!result.ok) fail(result);
     }).catch(error => fail(String(error)));
     return pendingInput;
   };
@@ -116,6 +121,7 @@ export async function runPtyAttach(params: Readonly<{ sessionId: string }>, deps
   const readLoop = async (terminalId: string, byteOffset: number) => {
     let offset = byteOffset;
     let pendingControl = '';
+    let displayedOutput = false;
     const viewerBytes = (encoded: string): Buffer => {
       const bytes = Buffer.from(encoded, 'base64');
       if (!pendingControl && !bytes.includes(0x1b)) return bytes;
@@ -133,13 +139,13 @@ export async function runPtyAttach(params: Readonly<{ sessionId: string }>, deps
       const read = await call('read', { terminalId, byteOffset: offset, holdForOutput: true }, signal) as TerminalStreamReadResponse;
       if (signal.aborted) return;
       if (!read.ok) {
-        fail(refusalMessage(read));
+        fail(read);
         return;
       }
       let wrote = false;
       for (const frame of read.frames) {
         if (frame.t === 'gap') {
-          fail('Some output could not be displayed. Run happier attach again to redraw the terminal.');
+          fail(`Some output could not be displayed. Run ${readCliToolName()} attach again to redraw the terminal.`);
           return;
         }
         if (frame.t === 'legacyOnly') {
@@ -153,11 +159,23 @@ export async function runPtyAttach(params: Readonly<{ sessionId: string }>, deps
           wrote = true;
         }
       }
-      if (wrote) { onRedraw?.(); onRedraw = null; }
+      if (wrote) {
+        displayedOutput = true;
+        onRedraw?.();
+        onRedraw = null;
+      }
       offset = read.nextByteOffset;
       if (read.done) {
-        if (pendingControl && !stdout.write(Buffer.from(pendingControl, 'latin1'))) await once(stdout, 'drain', { signal });
-        finish(0);
+        if (pendingControl) {
+          if (!stdout.write(Buffer.from(pendingControl, 'latin1'))) await once(stdout, 'drain', { signal });
+          displayedOutput = true;
+        }
+        if (displayedOutput) finish(0);
+        else fail({
+          ok: false,
+          code: 'agent_terminal_ended',
+          message: 'The Agent terminal ended before displaying any output.',
+        });
         return;
       }
     }
@@ -176,7 +194,7 @@ export async function runPtyAttach(params: Readonly<{ sessionId: string }>, deps
     const opened = await call('open', { viewerId }, signal) as SessionAgentTerminalOpenResponse;
     if (signal.aborted) return;
     if (!opened.ok) {
-      fail(refusalMessage(opened));
+      fail(opened);
       return;
     }
     terminalId = opened.terminalId;

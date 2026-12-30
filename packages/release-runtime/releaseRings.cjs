@@ -293,6 +293,12 @@ function resolvePublicReleaseRingIdForCliInvokerName(raw) {
   return '';
 }
 
+function resolveNpmDistTagForChannel(channel) {
+  if (channel === 'stable') return 'latest';
+  if (channel === 'preview') return 'next';
+  return getReleaseRingPublicLabel(channel);
+}
+
 module.exports = {
   RELEASE_RING_IDS,
   PUBLIC_RELEASE_RING_IDS,
@@ -311,4 +317,5 @@ module.exports = {
   normalizePublicReleaseRingLabel,
   resolveCliInvokerNameForPublicRing,
   resolvePublicReleaseRingIdForCliInvokerName,
+  resolveNpmDistTagForChannel,
 };

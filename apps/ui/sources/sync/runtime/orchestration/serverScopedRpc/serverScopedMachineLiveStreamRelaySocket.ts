@@ -65,7 +65,7 @@ export async function resolveServerScopedMachineLiveStreamRelaySocket(params: Re
         createScopedTransport: (scopedSocket, context) => {
             const listeners = new Set<(envelope: MachineLiveStreamRelayEnvelopeV1) => void>();
             let current = true;
-            let contentRead: Promise<ResolvedMachineLiveStreamContent> | null = null;
+            let contentRead: { socketId: string; result: Promise<ResolvedMachineLiveStreamContent> } | undefined;
             const transport = createMachineLiveStreamSocketTransport({
                 emit: (wire) => scopedSocket.emit(MACHINE_LIVE_STREAM_SOCKET_EVENT, wire),
                 deliver: (decoded) => { for (const listener of listeners) listener(decoded); },
@@ -74,8 +74,15 @@ export async function resolveServerScopedMachineLiveStreamRelaySocket(params: Re
                 onError: (error) => console.warn('[Live stream] Scoped payload rejected', { code: error.code }),
                 resolveContent: async (machineId) => {
                     if (machineId !== context.machineId) throw new MachineLiveStreamPayloadErrorV1('stream_payload_binding_mismatch');
-                    contentRead ??= resolveMachineLiveStreamContent(context, params.sessionId);
-                    return await contentRead;
+                    const socketId = scopedSocket.getSocketId();
+                    const readContent = () => resolveMachineLiveStreamContent(context, params.sessionId);
+                    if (!contentRead) {
+                        contentRead = { socketId, result: readContent() };
+                    } else if (socketId && contentRead.socketId !== socketId) {
+                        // Only a replacement connection can discard a refused read.
+                        contentRead = { socketId, result: contentRead.result.catch(readContent) };
+                    }
+                    return await contentRead.result;
                 },
             });
             scopedSocket.on(MACHINE_LIVE_STREAM_SOCKET_EVENT, transport.receive);

@@ -17,6 +17,11 @@ vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock();
 });
+vi.unmock('@/modal');
+vi.mock('@/utils/web/radixCjs', async () => {
+    const { createRadixCjsModuleMock } = await import('@/dev/testkit/mocks/radixCjs');
+    return createRadixCjsModuleMock();
+});
 vi.mock('@/modal/components/card/ModalCardFrame', () => ({
     ModalCardFrame: ({ children, footer }: { children?: React.ReactNode; footer?: React.ReactNode }) =>
         React.createElement('ModalCardFrame', null, children, footer),
@@ -59,6 +64,31 @@ describe('KeyboardShortcutCapturePromptModal', () => {
             dom.window.close();
         }
     });
+    it.each(['normal', 'host removal'] as const)('resumes desktop capture after %s', async mode => {
+        const { Modal, ModalProvider } = await import('@/modal');
+        const { showKeyboardShortcutCapturePrompt } = await import('./showKeyboardShortcutCapturePrompt');
+        const { recordDesktopCaptureShortcut } = await import('../desktop/desktopCapturePreferenceBinding');
+        const phases: unknown[] = [];
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string, args: Record<string, unknown>) => {
+            if (command === 'desktop_capture_shortcut_editing') phases.push(args.editing);
+        } });
+        const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
+        try {
+            let result: Promise<string | null> | undefined;
+            await act(async () => {
+                result = recordDesktopCaptureShortcut(() => showKeyboardShortcutCapturePrompt({ title: 'Set shortcut', platform: 'macos' }));
+            });
+            await vi.waitFor(() => expect(screen.findByTestId('keyboard-shortcut-capture-cancel')).toBeTruthy());
+            if (mode === 'host removal') await act(async () => { Modal.hideAll(); });
+            else await screen.pressByTestIdAsync('keyboard-shortcut-capture-cancel');
+            await vi.waitFor(() => expect(phases).toEqual([true, false]));
+            await expect(result).resolves.toBeNull();
+        } finally {
+            await screen.unmount();
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('names the current shortcut the way the list does and still saves the binding', async () => {
         const { KeyboardShortcutCapturePromptModal } = await import('./KeyboardShortcutCapturePromptModal');
         const onResolve = vi.fn();
@@ -132,6 +162,27 @@ describe('KeyboardShortcutCapturePromptModal', () => {
         // The field names the keys as the list does; the binding behind it is what Confirm saves.
         expect(screen.findByTestId('keyboard-shortcut-capture-input')?.props.value).toBe('Cmd+H');
         expect(onResolve).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('keyboard-shortcut-capture-confirm');
+        expect(onResolve).toHaveBeenCalledWith('Mod+H');
+    });
+
+    it('leaves bare Tab available for focus navigation and keeps the recorded shortcut', async () => {
+        const { KeyboardShortcutCapturePromptModal } = await import('./KeyboardShortcutCapturePromptModal');
+        const onResolve = vi.fn();
+        const screen = await renderScreen(<KeyboardShortcutCapturePromptModal title="Set shortcut" platform="macos"
+            onResolve={onResolve} onClose={vi.fn()} />);
+        const input = () => screen.findByTestId('keyboard-shortcut-capture-input');
+        act(() => input()?.props.onKeyDown({ key: 'h', code: 'KeyH', metaKey: true }));
+        expect(input()?.props.value).toBe('Cmd+H');
+
+        const preventDefault = vi.fn();
+        const stopPropagation = vi.fn();
+        act(() => {
+            input()?.props.onKeyPress({ nativeEvent: { key: 'Tab', code: 'Tab' }, preventDefault, stopPropagation });
+            input()?.props.onKeyDown({ key: 'Tab', code: 'Tab', preventDefault, stopPropagation });
+        });
+        expect(preventDefault).not.toHaveBeenCalled();
+        expect(stopPropagation).not.toHaveBeenCalled();
         await screen.pressByTestIdAsync('keyboard-shortcut-capture-confirm');
         expect(onResolve).toHaveBeenCalledWith('Mod+H');
     });

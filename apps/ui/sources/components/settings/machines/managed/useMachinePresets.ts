@@ -6,7 +6,7 @@ type PresetMutationResultV1 = OpenedMachinePresetActionOutputV1<'machines.preset
 import { hasOpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1, type OpenedMachinePresetActionOutputV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1, type MachinePresetActionInputV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import type { ActionOperationProgressStepV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { ActionOperationAcceptedResultSchema, type ActionOperationAcceptedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionOperationAcceptedResultSchema, type ActionOperationAcceptedResult, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveManagedConfigurationCost } from '@happier-dev/protocol/machines/managed/configurationPresentation';
@@ -59,7 +59,7 @@ export function useMachinePresetPreparation(input: Readonly<{
     callbacks.current = input;
     const request = React.useRef<AbortController | null>(null);
     const [pendingScope, setPendingScope] = React.useState<string | null>(null);
-    const [failure, setFailure] = React.useState<Readonly<{ scopeKey: string; code: string }> | null>(null);
+    const [failure, setFailure] = React.useState<Readonly<{ scopeKey: string; value: ActionExecuteFailure }> | null>(null);
     const [accepted, setAccepted] = React.useState<Readonly<{
         scopeKey: string; presetRevision: number; value: ActionOperationAcceptedResult;
     }> | null>(null);
@@ -87,13 +87,15 @@ export function useMachinePresetPreparation(input: Readonly<{
                 signal: controller.signal, onApprovalPending: approval.requestApproval,
             });
             if (controller.signal.aborted || !binding.isCurrent()) return null;
-            if (!result.ok) { setFailure({ scopeKey, code: result.errorCode }); return null; }
+            if (!result.ok) { setFailure({ scopeKey, value: result }); return null; }
             const value = ActionOperationAcceptedResultSchema.parse(result.result);
             setAccepted({ scopeKey, presetRevision: preset.revision, value });
             callbacks.current.onChanged();
             return value;
         } catch {
-            if (!controller.signal.aborted && binding.isCurrent()) setFailure({ scopeKey, code: 'request_failed' });
+            if (!controller.signal.aborted && binding.isCurrent()) {
+                setFailure({ scopeKey, value: { ok: false, errorCode: 'request_failed', error: 'request_failed' } });
+            }
             return null;
         } finally {
             retirement.dispose();
@@ -126,7 +128,8 @@ export function useMachinePresetPreparation(input: Readonly<{
     const preparing = prepared?.status === 'building' || currentAccepted !== null;
     const awaitingOperation = preparing && owner !== undefined && operation === null && !operationUnavailable;
     const interrupted = preparing && (operationUnavailable || operation === null && !awaitingOperation
-        || prepared?.status === 'building' && operation !== null && isActionOperationTerminal(operation.snapshot.state));
+        || prepared?.status === 'building' && operation !== null
+            && operation.snapshot.state !== 'failed' && isActionOperationTerminal(operation.snapshot.state));
     const previous = React.useRef({ scopeKey, operationId, state: operation?.snapshot.state });
     React.useEffect(() => {
         const state = operation?.snapshot.state;
@@ -149,7 +152,7 @@ export function useMachinePresetPreparation(input: Readonly<{
     const readySummary = React.useMemo(() => readPresetPreparedSummary(preset, prepared), [prepared, preset]);
     return { prepared, estimates, steps, readySummary, reportedStatus: prepared?.status ?? null, mayPrepare, prepare, retry: prepare,
         pending: pendingScope === scopeKey && !approval.approvalPending,
-        error: failure?.scopeKey === scopeKey ? failure.code : null,
+        error: failure?.scopeKey === scopeKey ? failure.value : null,
         approval, operation, openOperation, canCancel, stopControl, interrupted, awaitingOperation };
 }
 
@@ -182,25 +185,59 @@ export function useMachinePresetQuery<T extends MachinePresetQueryValue>(input: 
     const [revision, refresh] = React.useReducer(value => value + 1, 0);
     const callbacks = React.useRef(input);
     callbacks.current = input;
-    const pendingRead = React.useRef<AbortController | null>(null);
+    type ReadResult = MachinePresetCollectionSettledResult<T> | null;
+    const pendingRead = React.useRef<{ queryKey: string; controller: AbortController } | null>(null);
+    const readers = React.useRef(new Set<(result: ReadResult) => void>());
+    const settleReaders = React.useCallback((result: ReadResult) => {
+        pendingRead.current = null;
+        for (const receive of readers.current) receive(result);
+    }, []);
+    const joinPendingRead = React.useCallback((signal: AbortSignal) => {
+        if (pendingRead.current?.queryKey !== queryKey || signal.aborted) return;
+        return new Promise<ReadResult>(resolve => {
+            const receive = (result: ReadResult) => {
+                readers.current.delete(receive);
+                signal.removeEventListener('abort', cancel);
+                resolve(result);
+            };
+            const cancel = () => receive(null);
+            readers.current.add(receive);
+            signal.addEventListener('abort', cancel, { once: true });
+        });
+    }, [queryKey]);
+    // A Home wake replaces a request inside this scope. Only retiring the query cancels its readers.
+    React.useEffect(() => {
+        const retirement = binding?.onRetire(() => settleReaders(null));
+        return () => { retirement?.dispose(); settleReaders(null); };
+    }, [presented, binding, read, presetId, queryKey, settleReaders]);
+    const pendingRefreshResult = React.useRef<{ queryKey: string; binding: typeof binding; receive: (value: T) => void } | null>(null);
+    const refreshWithResult = (receive: (value: T) => void) => {
+        pendingRefreshResult.current = { queryKey, binding, receive };
+        refresh();
+    };
     const approvalRead = React.useRef<{ controller: AbortController; pending: number } | null>(null);
-    const withdraw = React.useCallback((code: string) => {
-        pendingRead.current?.abort();
+    const withdraw = React.useCallback((code: string, settledRead?: AbortController) => {
+        const read = pendingRead.current;
+        if (read && read.controller !== settledRead) {
+            read.controller.abort();
+            settleReaders({ kind: 'failed', code });
+        }
         setState(current => retainQueryReceipt(current, { queryKey, value: null, loading: false, error: code }));
         callbacks.current.onAccessLost?.(code);
-    }, [queryKey]);
+    }, [queryKey, settleReaders]);
     React.useEffect(() => {
         if (state.queryKey === queryKey) return;
         // Only a retained row or failure can be left behind by another scope; a read that has shown nothing yet
         // (the Account or Home was still resolving) simply starts again under the resolved scope.
         if (state.value || state.error) { withdraw('action_account_scope_changed'); return; }
-        pendingRead.current?.abort();
+        pendingRead.current?.controller.abort();
         setState({ queryKey, value: null, loading: !!presetId, error: null });
     }, [queryKey, state.queryKey, state.value, state.error, presetId, withdraw]);
     React.useEffect(() => {
+        const refreshResult = pendingRefreshResult.current;
+        pendingRefreshResult.current = null;
         if (!presented || !binding?.isCurrent() || !read || !presetId) return;
         const controller = new AbortController();
-        pendingRead.current = controller;
         const retirement = binding.onRetire(() => controller.abort());
         setState(current => current.queryKey === queryKey ? current
             : { queryKey, value: null, loading: true, error: null });
@@ -216,16 +253,27 @@ export function useMachinePresetQuery<T extends MachinePresetQueryValue>(input: 
             if (current.pending === 0) approvalRead.current = null;
         } }).then(result => {
             if (controller.signal.aborted || !binding.isCurrent()) return;
-            if (result.kind === 'failed' && isMachinePresetAccessLost(result.code)) { withdraw(result.code); return; }
+            if (result.kind === 'failed' && isMachinePresetAccessLost(result.code)) {
+                withdraw(result.code, controller);
+                settleReaders(result);
+                return;
+            }
+            if (result.kind === 'succeeded' && refreshResult?.queryKey === queryKey && refreshResult.binding === binding) {
+                refreshResult.receive(result.value);
+            }
             setState(current => retainQueryReceipt(current, { queryKey, loading: false, error: result.kind === 'failed' ? result.code : null,
                 value: result.kind === 'succeeded' ? result.value : current.queryKey === queryKey ? current.value : null }));
+            settleReaders(result);
         }).catch(() => {
-            if (!controller.signal.aborted && binding.isCurrent()) setState(current => retainQueryReceipt(current, { ...current, loading: false, error: 'request_failed' }));
+            if (controller.signal.aborted || !binding.isCurrent()) return;
+            setState(current => retainQueryReceipt(current, { ...current, loading: false, error: 'request_failed' }));
+            settleReaders({ kind: 'failed', code: 'request_failed' });
         }).finally(() => {
             if (approvalRead.current?.controller === controller) approvalRead.current = null;
         });
+        pendingRead.current = { queryKey, controller };
         return () => { controller.abort(); retirement.dispose(); if (approvalRead.current?.controller === controller) approvalRead.current = null; };
-    }, [presented, binding, read, presetId, queryKey, withdraw, revision, refreshRevision]);
+    }, [presented, binding, read, presetId, queryKey, withdraw, revision, refreshRevision, settleReaders]);
     const retainedValue: MachinePresetQueryValue | null = state.queryKey === queryKey ? state.value : null;
     const selectedPreset = retainedValue && ('preset' in retainedValue ? retainedValue.preset : retainedValue);
     React.useEffect(() => presented ? subscribeHomeAccountChange(event => {
@@ -238,8 +286,8 @@ export function useMachinePresetQuery<T extends MachinePresetQueryValue>(input: 
             && event.changeKinds.every(kind => kind === 'machine') && event.entityIds?.length
             && (!selectedPreset.controller || !event.entityIds.includes(selectedPreset.controller.machineId))) return;
         // This read has not executed yet: its post-decision result satisfies preceding wakes.
-        if (approvalRead.current?.controller === pendingRead.current && approvalRead.current && !approvalRead.current.controller.signal.aborted) return;
-        pendingRead.current?.abort();
+        if (approvalRead.current?.controller === pendingRead.current?.controller && approvalRead.current && !approvalRead.current.controller.signal.aborted) return;
+        pendingRead.current?.controller.abort();
         callbacks.current.onInvalidated?.();
         refresh();
     }, { reconnect: 'refresh' }) : undefined, [presented, serverId, presetId, selectedPreset, includeManagedHistory]);
@@ -249,7 +297,7 @@ export function useMachinePresetQuery<T extends MachinePresetQueryValue>(input: 
         : sameScope
         ? binding?.isCurrent() ? state : { ...state, loading: !!presetId }
         : { queryKey, value: null, loading: !!presetId && (resolution.kind === 'bound' || resolution.kind === 'resolving'),
-            error: resolution.kind === 'bound' || resolution.kind === 'resolving' ? null : resolution.kind }, setState, queryKey, refresh, refreshRevision: revision, withdraw };
+            error: resolution.kind === 'bound' || resolution.kind === 'resolving' ? null : resolution.kind }, setState, queryKey, refresh, refreshWithResult, refreshRevision: revision, withdraw, joinPendingRead };
 }
 
 /** Current future-launch facts use the same native selection and policy model as its editor. */
@@ -530,8 +578,8 @@ export function useMachinePreset(serverId: string, presetId: string,
             return result.value.kind === 'refused' ? { kind: 'failed', code: result.value.code }
                 : { kind: 'succeeded', value: result.value.preset };
         } : null, [client, homeId, presetId]);
-    const { state, refresh } = useMachinePresetQuery({ serverId, homeId, presetId, binding, resolution, read, onApprovalPending });
-    return { state, refresh };
+    const { state, refresh, joinPendingRead } = useMachinePresetQuery({ serverId, homeId, presetId, binding, resolution, read, onApprovalPending });
+    return { state, refresh, joinPendingRead };
 }
 
 /** Mounted detail reads the one preset and actual admitted rows; archive never rewrites those rows. */
@@ -594,6 +642,6 @@ export function useMachinePresetDetail(serverId: string, presetId: string,
         actionId: 'machines.presets.update', input: { homeId: home, id: preset.id, expectedRevision: preset.revision, patch } })), [mutate]);
     const history = React.useMemo(() => state.value && homeId ? buildManagedPresetHistory({ serverId, homeId, presetId,
         machines: state.value.machines }) : [], [state.value?.machines, homeId, presetId, serverId]);
-    return { state, history, refresh, refreshRevision, archiveOrRestore, update, accountId, scope: binding?.scope ?? null,
+    return { state, history, refresh, refreshRevision, archiveOrRestore, update, accountId, binding, scope: binding?.scope ?? null,
         mutationResult: mutationResult?.queryKey === queryKey ? mutationResult.value : null };
 }

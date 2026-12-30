@@ -3,7 +3,7 @@
  * the site's attached lists with this site's target pages, and Search & add keywords with AI, whose result can be
  * undone exactly. Typed props only; the surfaces read and write through `seo/keywords/list|save`.
  */
-import { SECTION_INSET } from './parts.js';
+import { SECTION_AIR, SECTION_INSET } from './parts.js';
 import { useSeoWords } from './useSeoWords.js';
 import * as React from 'react';
 import {
@@ -18,6 +18,7 @@ import {
   Stack,
   Text,
   TextField,
+  useExecutePluginAction,
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
@@ -32,6 +33,7 @@ import {
 } from './keywordModel.js';
 import { DataForSeoAccountPicker } from './DataForSeoAccountPicker.js';
 import type { SeoFailure } from './useSeoRead.js';
+import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 
 /** Paid research is the person's own DataForSEO account; its cost is said before anything runs. */
 export type SeoPaidResearch =
@@ -46,9 +48,8 @@ export type SeoAiAddProps = Readonly<{
   onPromptChange: (value: string) => void;
   onSearch: () => void;
   /** What the last add inserted; null before an add finishes. */
-  added: readonly SeoKeywordTerm[] | null;
-  onUndo: () => void;
-  undoing: boolean;
+  addition: Readonly<{ id: string; terms: readonly SeoKeywordTerm[] }> | null;
+  onUndoSettled: (id: string, succeeded: boolean) => void;
   onResearchConnected: () => void;
 }>;
 
@@ -63,7 +64,7 @@ export function SeoKeywordAiAdd(props: SeoAiAddProps) {
       testID="seo-keywords-ai"
     >
       <ContentInset>
-        <Stack gap="medium">
+        <Stack gap="medium" style={SECTION_AIR}>
           <TextField
             label={text('plugins.seo.ui.whatToLookFor', 'What to look for')}
             value={props.prompt}
@@ -86,7 +87,7 @@ export function SeoKeywordAiAdd(props: SeoAiAddProps) {
           />
           <Row gap="small" align="center">
             {research.kind === 'missing' ? (
-              <DataForSeoAccountPicker accountId={null} disabled={false} onSelect={props.onResearchConnected} onFailure={setFailure} />
+              <DataForSeoAccountPicker accountId="" disabled={false} onSelect={props.onResearchConnected} onFailure={setFailure} />
             ) : null}
             <Stack grow />
             <Button
@@ -97,29 +98,49 @@ export function SeoKeywordAiAdd(props: SeoAiAddProps) {
             />
           </Row>
           {failure ? <Action.Failure layout="centered" execution={failure} /> : null}
-          {props.added ? (
-            <Row gap="medium" align="center" testID="seo-keywords-ai-result">
-              <Stack grow gap="none">
-                <Text variant="label" value={aiAdditionLine(props.added)} />
-                <Text
-                  variant="meta"
-                  tone="secondary"
-                  value={text('plugins.seo.ui.savedToAsAgentSourced', 'Saved to {name} as Agent-sourced. Undo removes exactly these.', { name: props.list.name })}
-                />
-              </Stack>
-              <Button
-                title={text('plugins.seo.ui.undo', 'Undo')}
-                variant="secondary"
-                size="small"
-                busy={props.undoing}
-                disabled={props.added.length === 0}
-                onPress={props.onUndo}
-              />
-            </Row>
+          {props.addition ? (
+            <KeywordAddition key={props.addition.id} addition={props.addition} list={props.list} onSettled={props.onUndoSettled} />
           ) : null}
         </Stack>
       </ContentInset>
     </ItemGroup>
+  );
+}
+
+function KeywordAddition(props: Readonly<{
+  addition: NonNullable<SeoAiAddProps['addition']>;
+  list: SeoKeywordList;
+  onSettled: SeoAiAddProps['onUndoSettled'];
+}>) {
+  const text = usePluginTranslation();
+  const undo = useExecutePluginAction({ pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.keywordsSave });
+  const { id, terms } = props.addition;
+  const failure = undo.execution.status === 'error' || undo.execution.status === 'outcomeUnknown' ? undo.execution : null;
+  return (
+    <>
+      <Row gap="medium" align="center" testID="seo-keywords-ai-result">
+        <Stack grow gap="none">
+          <Text variant="label" value={aiAdditionLine(terms)} />
+          <Text
+            variant="meta"
+            tone="secondary"
+            value={text('plugins.seo.ui.savedToAsAgentSourced', 'Saved to {name} as Agent-sourced. Undo removes exactly these.', { name: props.list.name })}
+          />
+        </Stack>
+        <Button
+          title={text('plugins.seo.ui.undo', 'Undo')}
+          variant="secondary"
+          size="small"
+          busy={undo.execution.status === 'pending'}
+          disabled={terms.length === 0}
+          onPress={async () => {
+            const result = await undo.execute({ listId: props.list.id, operation: { kind: 'undo', id } });
+            if (result.status !== 'pending') props.onSettled(id, result.status === 'success');
+          }}
+        />
+      </Row>
+      {failure ? <Action.Failure execution={failure} /> : null}
+    </>
   );
 }
 
@@ -286,10 +307,12 @@ export function SeoSiteKeywords(props: SeoSiteKeywordsProps) {
             <Item
               key={`${row.list}:${row.term.id}`}
               title={row.term.keyword}
-              subtitle={
-                row.target.kind === 'page' ? row.target.path : text('plugins.seo.ui.unassigned2', 'Unassigned')
-              }
-              detail={text('plugins.seo.ui.googleBing', 'Google {google} · Bing {bing}', { google: position?.google ?? '—', bing: position?.bing ?? '—' })}
+              subtitle={[
+                row.target.kind === 'page' ? row.target.path : text('plugins.seo.ui.unassigned2', 'Unassigned'),
+                position?.google ? `Google: ${position.google}` : null,
+                position?.bing ? `Bing: ${position.bing}` : null,
+              ].filter(Boolean).join('\n')}
+              subtitleNumberOfLines={0}
               {...(props.cannibalized.get(row.term.keyword)
                 ? {
                     accessory: (

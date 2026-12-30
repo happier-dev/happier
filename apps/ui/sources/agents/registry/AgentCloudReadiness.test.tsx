@@ -11,6 +11,7 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import { createHydratedPlainMachineFixture, createPlainMachineRowFixture, createReadyMachineAgentInventoryFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { renderScreen } from '@/dev/testkit';
 import { t } from '@/text';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 
 import { AgentCloudReadiness } from './AgentCloudReadiness';
 import { translateAgentCloudLabel } from './agentCloudDeclarationPresentation';
@@ -97,13 +98,16 @@ it.each([
     { kind: 'native', source: 'resource', selected: true, expected: 'API credential ready' },
     { kind: 'credential', source: 'agent', selected: true, expected: 'API credential ready' },
     { kind: 'native', source: 'agent', selected: true, expected: 'API credential ready' },
+    { kind: 'native', source: 'agent', selected: true, signedOut: true, expected: 'Sign in natively' },
     { kind: 'native', source: 'agent', selected: true, updateNeeded: true, expected: 'Update the Agent' },
     { kind: 'native', source: 'agent', selected: false, expected: 'Native ready' },
+    { kind: 'credential', source: 'agent', selected: false, expected: t('connectedServices.purposeTargets.requiredPrompt') },
     { kind: 'native', source: 'missing', selected: false, expected: 'Credential unavailable' },
     { kind: 'native', source: 'ambiguous', selected: true, expected: 'Credential unavailable' },
 ] as const)('reads $source Cloud purpose for $kind Where (selected=$selected)', async (scenario) => {
     const { kind, source, selected, expected } = scenario;
     const updateNeeded = 'updateNeeded' in scenario && scenario.updateNeeded;
+    const signedOut = 'signedOut' in scenario && scenario.signedOut;
     const home = createHomeGovernanceHarness();
     installHomeGovernanceBoundaries(home);
     const accountId = 'api-cloud-requester';
@@ -130,12 +134,15 @@ it.each([
     home.answer(serverId, ACP_CATALOG_ROWS_ROUTE_V1, {
         body: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } } },
     });
-    network.respond(RPC_METHODS.CAPABILITIES_DETECT, { ...capabilities, results: { 'cli.codex': {
+    const respond = (loggedIn: boolean) => network.respond(RPC_METHODS.CAPABILITIES_DETECT, { ...capabilities, results: { 'cli.codex': {
         ...cli, data: { ...cli.data, cloudSupport: updateNeeded ? 'agent_cli_update_required' : 'supported',
-            // This branch exercises the Agent Setup action. Manual update is covered above.
             update: { ...cli.data.update, supported: true },
+            signIn: { ...cli.data.signIn, status: loggedIn ? 'signedIn' : 'signedOut', loginSupport: 'login_terminal' },
+            isLoggedIn: loggedIn,
+            authStatus: { state: loggedIn ? 'logged_in' : 'logged_out', checkedAt: 1 },
         },
     } } });
+    respond(!signedOut);
     network.respond(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, {
         protocolVersion: 1, projection: { ...projection,
             installedPackagesById: { [service.pluginId]: { id: service.pluginId, enabled: true, displayName: 'API Cloud',
@@ -172,8 +179,9 @@ it.each([
         payer: { labelKey: 'Your connected account' },
     };
     const translate = (key: string) => key;
+    const openAgentSetup = vi.fn();
     const controllerProps = { scope: { serverId, accountId }, targetKey: buildAgentUniverseBackendTargetKey('codex'), machineId,
-        awaitingPreparation: false, awaitingWake: false, controller: 'ready' as const, openAgentSetup: () => {} };
+        awaitingPreparation: false, awaitingWake: false, controller: 'ready' as const, openAgentSetup };
     const nativeProbeCount = () => network.requests.filter(request => request.targetId === machineId
         && request.method === RPC_METHODS.CAPABILITIES_DETECT).length;
     const previousNativeProbes = nativeProbeCount();
@@ -187,6 +195,19 @@ it.each([
         expect(nativeProbeCount() - previousNativeProbes).toBe(
             kind === 'native' && (source === 'agent' || source === 'resource') ? 1 : 0,
         );
+        if (signedOut) {
+            expect(mounted.getTextContent()).not.toContain('API credential ready');
+            const setup = mounted.findAllByType(RoundButton).find(button => button.props.title === t('newSession.cloudWhere.openAgentSetup'));
+            expect(setup).toBeDefined();
+            await React.act(async () => setup?.props.onPress());
+            expect(openAgentSetup).toHaveBeenCalledOnce();
+            respond(true);
+            await mounted.update(<AgentCloudReadiness key="after-setup" declaration={declaration}
+                translate={translate} controllerProps={controllerProps} />);
+            await vi.waitFor(() => expect(mounted.getTextContent()).toContain('API credential ready'));
+            expect(mounted.getTextContent()).not.toContain('Sign in natively');
+            return;
+        }
         if (kind === 'native') {
             expect(mounted.getTextContent()).not.toContain('Sign in natively');
             if (updateNeeded) expect(mounted.getTextContent()).not.toContain('API credential ready');

@@ -28,12 +28,14 @@ describe('resolveConnectedServiceAuthGroupPreTurnQuotaProbeProfileIds', () => {
     expect(resolveConnectedServiceAuthGroupPreTurnQuotaProbeProfileIds({ ...input, nowMs: resetAtMs + elapsed })).toEqual([]);
   });
 
-  // Tries of a waiting Session come about 1 s, 31 s and 62 s after the reset; each needs a new answer.
+  // A retry at the next-look boundary takes a new reading; nearby waiters reuse it.
   it.each([
     { readAfterReset: 900, askedAfterReset: 1_000, asks: false },
-    { readAfterReset: 900, askedAfterReset: 30_700, asks: true },
+    { readAfterReset: 900, askedAfterReset: 1_900, asks: true },
     { readAfterReset: 31_000, askedAfterReset: 32_000, asks: false },
-    { readAfterReset: 31_000, askedAfterReset: 61_500, asks: true },
+    { readAfterReset: 31_000, askedAfterReset: 61_500, asks: false },
+    { readAfterReset: 31_000, askedAfterReset: 62_000, asks: true },
+    { readAfterReset: 600_000, askedAfterReset: 660_000, asks: true },
   ])('asks again about an account still used up $readAfterReset ms after its reset at $askedAfterReset ms: $asks', ({ readAfterReset, askedAfterReset, asks }) => {
     const resetAtMs = 1_000_000;
     expect(resolveConnectedServiceAuthGroupPreTurnQuotaProbeProfileIds({

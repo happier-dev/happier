@@ -16,6 +16,7 @@ export type {
   MachineProvisionerContributionV1,
   MachineProvisionerDeletionNoticeV1,
   MachineProvisionerDestroyResultV1,
+  MachineProvisionerInventoryDeleteResultV1,
   MachineProvisionerNativeExecResultV1,
   MachineProvisionerNativeStreamResultV1,
   MachineProvisionerNativeIntentV1,
@@ -105,6 +106,6 @@ export { createMachineProvisionerFetch, createMachineProvisionerMaterializedFetc
 export {
   assertMachineProvisionerGuestCommandSucceeded, buildMachineProvisionerShellCommand, buildMachineProvisionerDaemonStartScript,
   buildMachineProvisionerPosixLifetimeArgv, buildMachineProvisionerPreparationInstallScript,
-  projectMachineProvisionerGuestCommandFailure, quoteMachineProvisionerShellArgument,
+  disposeMachineProvisionerProcess, projectMachineProvisionerGuestCommandFailure, quoteMachineProvisionerShellArgument,
   runMachineProvisionerCommandWithUploadedInput, runMachineProvisionerPosixCommandWithEofLifetime, type RunMachineProvisionerPosixCommandWithEofLifetimeInput,
 } from './guestShell.js';

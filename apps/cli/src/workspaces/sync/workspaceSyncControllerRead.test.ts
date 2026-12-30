@@ -9,6 +9,7 @@ import { computeWorkspaceSyncPolicyDigest } from './workspaceSyncTypes';
 import { WorkspaceSyncController } from './workspaceSyncController';
 import { createMutagenChangeWaitBoundary } from './transport/workspaceSyncBrokerClient.testkit';
 import { createWorkspaceRootOwnershipManager } from './workspaceSyncRootOwnership';
+import { observeWorkspaceSyncEntryAtRoot } from './workspaceSyncFileRead';
 
 const LINUX_ONLY = process.platform !== 'linux';
 
@@ -377,6 +378,40 @@ describe('WorkspaceSyncController selected-path inspection', () => {
       const result = await controller.inspectConflict({ workspaceRefId: 'workspace-a', path: 'src/run.sh' });
       expect(result.coverage).toEqual({ complete: true });
       // Same bytes with different executable semantics are not the same version.
+      expect(result.versions).toHaveLength(2);
+    } finally {
+      await controller.shutdown();
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(LINUX_ONLY)('keeps both conflict versions when one endpoint deletes the parent', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-controller-inspect-deleted-parent-'));
+    const rootA = join(fixture, 'a');
+    const rootB = join(fixture, 'b');
+    const path = 'src/index.ts';
+    await mkdir(join(rootA, 'src'), { recursive: true });
+    await mkdir(join(rootB, 'src'), { recursive: true });
+    await writeFile(join(rootA, path), 'alpha bytes');
+    await writeFile(join(rootB, path), 'beta bytes');
+    const controller = new WorkspaceSyncController({
+      adapter: completeAdapter(), lifecycle: lifecycle(),
+      rootOwnershipManager: createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'locks') }),
+      localMachineId: 'machine-a',
+      observeEntryAtTarget: async ({ path }) => await observeWorkspaceSyncEntryAtRoot({ rootPath: rootB, relativePath: path }),
+      resolveWorkspaceRef: (id) => id === 'workspace-a'
+        ? { machineId: 'machine-a', rootPath: rootA }
+        : { machineId: 'machine-b', rootPath: rootB },
+    });
+    try {
+      await controller.ensure(definitionAB);
+      await rm(join(rootA, 'src'), { recursive: true });
+      const result = await controller.inspectConflict({ workspaceRefId: 'workspace-a', path });
+      expect(result.coverage).toEqual({ complete: true });
+      expect(result.endpoints).toEqual(expect.arrayContaining([
+        expect.objectContaining({ workspaceRefId: 'workspace-a', outcome: 'observed', observation: { kind: 'missing' } }),
+        expect.objectContaining({ workspaceRefId: 'workspace-b', outcome: 'observed', observation: expect.objectContaining({ kind: 'file' }) }),
+      ]));
       expect(result.versions).toHaveLength(2);
     } finally {
       await controller.shutdown();

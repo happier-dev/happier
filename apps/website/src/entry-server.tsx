@@ -1,7 +1,8 @@
 import { renderToString } from 'react-dom/server';
 import { App } from './App';
-import { routeManifest as routeTable, type RouteManifestEntry } from './routes';
+import { fileForRoute, findRoute, headTagsFor, localesFor, routeManifest as routeTable, type RouteManifestEntry } from './routes';
 import { entryModuleFor } from './entries/_names';
+import { localeFromPathname, LOCALE_META } from './i18n/locales';
 import { registerAllOverlays } from './i18n/overlays.server';
 
 // The build-time renderer walks every route in every locale in one process, so
@@ -28,7 +29,7 @@ export type { RouteManifestEntry } from './routes';
 export { registerOverlay, __recordNamespaceReads } from './i18n/siteData';
 
 /**
- * Server entry used only at build time by scripts/prerender.mjs.
+ * Server entry used by scripts/prerender.mjs and Vite's development server.
  *
  * It deliberately does NOT import ./styles/globals.css — the client build owns
  * the stylesheet and emits the hashed <link> into dist/index.html. Importing it
@@ -58,6 +59,20 @@ export { registerOverlay, __recordNamespaceReads } from './i18n/siteData';
  */
 export function render(path: string): string {
     return renderToString(<App path={path} />);
+}
+
+/** Render the requested page with the same route data used by the build. */
+export function renderDevPage(pathname: string) {
+    const route = findRoute(pathname);
+    const locale = localeFromPathname(pathname);
+    if (!route || !localesFor(route).includes(locale)) return;
+
+    return {
+        head: headTagsFor(route, locale),
+        htmlLang: LOCALE_META[locale].htmlLang,
+        file: fileForRoute(pathname),
+        body: render(pathname),
+    };
 }
 
 /** A route manifest entry, plus the client entry that hydrates that file. */

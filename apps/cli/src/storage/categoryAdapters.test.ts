@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readFile, rename, rm, rmdir, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { managedAcpInstallId } from '@happier-dev/cli-common/agents';
 import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
 import { createProcessCustodyFixture } from '@/testkit/processCustodyFixture';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
@@ -211,6 +212,46 @@ it('binds generic cleanup only from a catalog item and round-trips its bytes thr
     expect(await readFile(join(cache, 'bytes'), 'utf8')).toBe('cache-data');
     await restarted.discard({});
     await expect(readFile(join(cache, 'bytes'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+it('discards the selected managed ACP archive while keeping its same-version sibling', async () => {
+    const f = await fixture();
+    const accountId = 'owner';
+    const definitionId = 'archive-agent';
+    const version = '1.0.0';
+    const archiveSha256 = 'a'.repeat(64);
+    async function installArchive(checksum?: string) {
+        const installId = `dep.${managedAcpInstallId({ accountId, definitionId, version, archiveSha256: checksum })}`;
+        const root = join(f.happyHomeDir, 'tools', installId);
+        const current = join(root, 'current');
+        await mkdir(current, { recursive: true });
+        await writeFile(join(current, '.happier-managed-version'), JSON.stringify({ definitionId,
+            title: 'Archive Agent', kind: 'archive', version, sha256: checksum }));
+        await writeFile(join(current, 'agent'), checksum ? 'current executable' : 'legacy executable');
+        return { root, current, installId };
+    }
+    const legacy = await installArchive();
+    const current = await installArchive(archiveSha256);
+    const deps = { ...f, acpAccountId: accountId, readAcpCatalog: () => ({
+        status: 'ready' as const, revision: 1, record: { v: 1 as const, definitions: [] },
+    }), isAcpDefinitionInUse: () => false };
+    const catalog = createStorageCategoryCatalog(deps);
+    const items = await catalog.discover();
+    const selected = items.find(item => item.path === legacy.root);
+    expect(items.some(item => item.path === current.root)).toBe(true);
+    if (!selected) throw new Error('Expected the legacy ACP archive in Storage');
+    const bound = await catalog.resolveAdapter(selected);
+    const reopened = await createStorageCategoryCatalog(deps).adapterForEntry('caches', bound.ownerData);
+    await reopened.discard({});
+    await expect(readFile(join(legacy.current, 'agent'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(readFile(join(current.current, 'agent'), 'utf8')).resolves.toBe('current executable');
+    expect(bound.ownerData).toEqual({ kind: 'managed_acp', accountNamespace: expect.any(String), definitionId, installId: legacy.installId });
+});
+it('refuses older managed ACP owner data that cannot identify the folder', async () => {
+    const catalog = createStorageCategoryCatalog(await fixture());
+    await expect(catalog.adapterForEntry('caches', {
+        kind: 'managed_acp', accountNamespace: 'a'.repeat(64), definitionId: 'archive-agent',
+        version: '1.0.0', installKind: 'archive',
+    })).rejects.toMatchObject({ code: 'owner_data_invalid' });
 });
 it('finishes an interrupted allocation Empty and allows receipt retry without granting restoration authority', async () => {
     const f = await fixture();

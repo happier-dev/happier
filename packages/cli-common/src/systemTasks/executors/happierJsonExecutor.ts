@@ -16,7 +16,7 @@ import {
 import type { FirstPartyComponentId } from '../../firstPartyRuntime/componentCatalog.js';
 import { readDesktopInstallationContext, recordDesktopInstallation } from '../../firstPartyRuntime/desktopInstallations.js';
 import { recordDesktopResourceUse } from '../../firstPartyRuntime/desktopResourceOwnership.js';
-import { resolveTerminalHappierCli } from '../../firstPartyRuntime/ensureHappierCliPathExposure.js';
+import { resolveLocalHappierCliEnv, resolveTerminalHappierCli } from '../../firstPartyRuntime/ensureHappierCliPathExposure.js';
 import { readHappierCliChoiceSync } from '../../firstPartyRuntime/happierCliChoice.js';
 import { resolveFirstPartyInstallLayout } from '../../firstPartyRuntime/installLayout.js';
 import { installVersionedPayload } from '../../firstPartyRuntime/installVersionedPayload.js';
@@ -24,6 +24,7 @@ import {
   prepareFirstPartyComponentPayloadFromGitHubRelease,
   resolveFirstPartyComponentRelease,
   type PreparedFirstPartyComponentPayload,
+  type ResolvedFirstPartyComponentRelease,
 } from '../../firstPartyRuntime/prepareFirstPartyComponentPayloadFromGitHubRelease.js';
 import { resolveInstalledFirstPartyComponentPaths } from '../../firstPartyRuntime/resolveInstalledComponentPaths.js';
 import {
@@ -243,8 +244,7 @@ export type LocalFirstPartyCommandProvenance = 'managed' | 'override';
 
 export type ResolvedLocalFirstPartyCommand = Readonly<{
   command: string;
-  provenance: LocalFirstPartyCommandProvenance;
-}>;
+} & ({ provenance: 'managed'; versionId: string } | { provenance: 'override' })>;
 
 export function resolveExplicitOrInstalledLocalFirstPartyCommand(params: Readonly<{
   componentId: FirstPartyComponentId;
@@ -271,7 +271,8 @@ export function resolveExplicitOrInstalledLocalFirstPartyCommand(params: Readonl
   // copy still on disk. A kept CLI that disappeared is still this computer's answer (R13 b): using a
   // leftover managed copy, or acquiring one, would switch CLIs behind the person's back, so the
   // question setup asks first decides what happens next.
-  const choice = params.componentId === 'happier-cli' ? readHappierCliChoiceSync({ processEnv: params.processEnv }) : null;
+  const usesSharedTerminalCli = params.componentId === 'happier-cli' && params.releaseRing !== 'alpha';
+  const choice = usesSharedTerminalCli ? readHappierCliChoiceSync({ processEnv: params.processEnv }) : null;
   if (choice?.mode === 'own') {
     if (existsSync(choice.command)) {
       return { command: choice.command, provenance: 'override' };
@@ -293,7 +294,7 @@ export function resolveExplicitOrInstalledLocalFirstPartyCommand(params: Readonl
   // runs first is the CLI here: acquiring a managed one beside it — which any read would otherwise
   // do — is exactly the second CLI the question exists to prevent. "Let Happier manage it" is what
   // lets acquisition run.
-  if (params.componentId === 'happier-cli' && choice?.mode !== 'managed') {
+  if (usesSharedTerminalCli && choice?.mode !== 'managed') {
     const terminal = resolveTerminalHappierCli({
       binDir: resolveFirstPartyInstallLayout({ componentId: 'happier-cli', processEnv: params.processEnv }).shimDir,
       processEnv: params.processEnv,
@@ -331,7 +332,7 @@ export function resolveInstalledLocalFirstPartyCommand(params: Readonly<{
   });
   const { currentVersionId } = readInstalledVersionMarkersSync(layout);
   if (currentVersionId && paths.resolvedBinaryPath && existsSync(paths.resolvedBinaryPath)) {
-    return { command: paths.binaryPath, provenance: 'managed' };
+    return { command: paths.binaryPath, provenance: 'managed', versionId: currentVersionId };
   }
   if (existsSync(paths.binaryPath)) {
     return { command: paths.binaryPath, provenance: 'override' };
@@ -342,11 +343,7 @@ export function resolveInstalledLocalFirstPartyCommand(params: Readonly<{
 type PreparedPayload = Pick<PreparedFirstPartyComponentPayload, 'versionId' | 'payloadRoot' | 'cleanup'>;
 
 type EnsureLocalFirstPartyCommandDeps = Readonly<{
-  preparePayload: (params: FirstPartyAcquisitionOptions & Readonly<{
-    componentId: FirstPartyComponentId;
-    channel: PublicReleaseRingId;
-    minimumVersion?: string;
-  }>) => Promise<PreparedPayload>;
+  preparePayload: (params: Parameters<typeof prepareFirstPartyComponentPayloadFromGitHubRelease>[0]) => Promise<PreparedPayload>;
   installPayload: typeof installVersionedPayload;
 }>;
 
@@ -354,7 +351,7 @@ async function recordResolvedDesktopCommand(params: Readonly<{
   componentId: FirstPartyComponentId; processEnv: NodeJS.ProcessEnv; releaseRing?: PublicReleaseRingId;
 }>, resolved: ResolvedLocalFirstPartyCommand): Promise<void> {
   if (params.componentId !== 'happier-cli') return;
-  const desktop = await recordDesktopInstallation(params.processEnv, resolved.command);
+  const desktop = await recordDesktopInstallation(params.processEnv, resolved.command, params.releaseRing);
   if (desktop && resolved.provenance === 'managed') {
     await recordDesktopResourceUse({ resourcePath: resolveFirstPartyInstallLayout(params).installRoot, bundleId: desktop.bundleId, created: false });
   }
@@ -375,38 +372,61 @@ export async function ensureLocalFirstPartyComponentCommand(params: LocalFirstPa
     await recordResolvedDesktopCommand(params, resolved);
     return resolved.command;
   }
-  await acquireFirstPartyComponentRelease(params, overrides);
-  const command = resolveAcquiredCommand(params);
-  if (params.componentId === 'happier-cli') await recordDesktopInstallation(params.processEnv, command);
+  const { command } = await acquireLocalFirstPartyComponentCommand(params, overrides);
+  if (params.componentId === 'happier-cli') await recordDesktopInstallation(params.processEnv, command, params.releaseRing);
   return command;
+}
+
+type LocalFirstPartyAcquisitionOptions = LocalFirstPartyCommandOptions & Readonly<{
+  resolvedRelease?: ResolvedFirstPartyComponentRelease;
+}>;
+
+async function acquireLocalFirstPartyComponentCommand(
+  params: LocalFirstPartyAcquisitionOptions,
+  overrides: Partial<EnsureLocalFirstPartyCommandDeps> = {},
+): Promise<ResolvedLocalFirstPartyCommand> {
+  await acquireFirstPartyComponentRelease(params, overrides);
+  return resolveAcquiredCommand(params);
 }
 
 /** The server an install or update runs: the channel's newest release, or the one here when none can be looked up. */
 export async function ensureLocalRelayServerInstallCommand(params: Omit<LocalFirstPartyCommandOptions, 'componentId' | 'minimumVersion'> & Readonly<{
   mode: 'user' | 'system';
   installedVersion?: string | null;
-}>): Promise<string> {
+}>): Promise<Readonly<{ command: string; versionId: string | null }>> {
+  params.signal?.throwIfAborted();
   const component = { ...params, componentId: 'happier-server' as const };
   const channel = params.releaseRing ?? 'stable';
   // Identity-aware setup arrived in 0.3, including its prereleases.
   const firstIdentityAwareVersion = '0.3.0-0';
-  let minimumVersion = params.installedVersion
+  const minimumVersion = params.installedVersion
     && (compareSemVer(params.installedVersion, firstIdentityAwareVersion) ?? 0) < 0 ? firstIdentityAwareVersion : undefined;
-  if (!minimumVersion && resolveExplicitOrInstalledLocalFirstPartyCommand(component)?.provenance === 'managed') {
-    const { currentVersionId } = readInstalledVersionMarkersSync(resolveFirstPartyInstallLayout(component));
+  const incumbent = minimumVersion ? null : resolveExplicitOrInstalledLocalFirstPartyCommand(component);
+  let resolvedRelease: ResolvedFirstPartyComponentRelease | undefined;
+  if (incumbent?.provenance === 'managed') {
     const newest = await resolveFirstPartyComponentRelease({ componentId: 'happier-server', channel, signal: params.signal })
-      .then((release) => release.versionId, () => null);
+      .catch(() => null);
     params.signal?.throwIfAborted();
-    if (newest && currentVersionId && (compareSemVer(newest, currentVersionId) ?? 0) > 0) minimumVersion = newest;
+    if (newest && (compareSemVer(newest.versionId, incumbent.versionId) ?? 0) > 0) resolvedRelease = newest;
   }
   try {
-    return await ensureLocalFirstPartyComponentCommand({ ...component, ...(minimumVersion ? { minimumVersion } : {}) });
+    const selected = incumbent && !resolvedRelease
+      ? incumbent
+      : await acquireLocalFirstPartyComponentCommand({
+        ...component,
+        minimumVersion: resolvedRelease?.versionId ?? minimumVersion,
+        resolvedRelease,
+      });
+    return { command: selected.command, versionId: selected.provenance === 'managed' ? selected.versionId : null };
   } catch (error) {
     if (!(error instanceof SystemTaskExecutionError) || error.code !== 'cli_acquisition_resolvingRelease_failed') throw error;
     const { readUnfinishedPersonalHomeUpdatePayload } = await import('../../firstPartyRuntime/relayRuntimeInstall.js');
     const unfinished = await readUnfinishedPersonalHomeUpdatePayload({ channel, mode: params.mode });
     if (!unfinished) throw error;
-    return join(unfinished.payloadRoot, 'bin', process.platform === 'win32' ? 'happier-server.exe' : 'happier-server');
+    return {
+      command: join(unfinished.payloadRoot, 'bin', process.platform === 'win32' ? 'happier-server.exe' : 'happier-server'),
+      versionId: unfinished.versionId,
+    };
   }
 }
 
@@ -414,7 +434,7 @@ export async function ensureLocalRelayServerInstallCommand(params: Omit<LocalFir
  * Reads the version a staged or installed executable reports (`<command> --version`) within the
  * owner's process budget (`runCommandCapture` default). `null` when it did not run.
  */
-async function readCommandVersion(command: string, processEnv: NodeJS.ProcessEnv): Promise<string | null> {
+export async function readCommandVersion(command: string, processEnv: NodeJS.ProcessEnv): Promise<string | null> {
   const result = await runCommandCapture({ command, args: ['--version'], env: processEnv }).catch(() => null);
   if (!result || result.status !== 0) return null;
   return result.stdout.trim().split(/\r?\n/u)[0]?.trim() || null;
@@ -498,7 +518,7 @@ export async function updateManagedLocalFirstPartyComponent(params: FirstPartyAc
   return {
     previousVersion,
     version: result.targetVersion,
-    command: resolveAcquiredCommand(params),
+    command: resolveAcquiredCommand(params).command,
     restarted: result.restarted,
   };
 }
@@ -509,7 +529,7 @@ export async function updateManagedLocalFirstPartyComponent(params: FirstPartyAc
  * Returns the release version. Updates go through `runManagedCliUpdate` instead.
  */
 async function acquireFirstPartyComponentRelease(
-  params: LocalFirstPartyCommandOptions,
+  params: LocalFirstPartyAcquisitionOptions,
   overrides: Partial<EnsureLocalFirstPartyCommandDeps>,
 ): Promise<string> {
   const releaseRing = params.releaseRing ?? 'stable';
@@ -526,15 +546,16 @@ async function acquireFirstPartyComponentRelease(
     if (!params.signal?.aborted) params.onProgress?.(progress);
   };
   try {
-    const desktop = params.componentId === 'happier-cli' ? await recordDesktopInstallation(params.processEnv) : null;
     prepared = await deps.preparePayload({
       componentId: params.componentId,
       channel: releaseRing,
       ...(params.minimumVersion ? { minimumVersion: params.minimumVersion } : {}),
+      ...(params.resolvedRelease ? { resolvedRelease: params.resolvedRelease } : {}),
       signal: params.signal,
       onProgress,
     });
 
+    const desktop = params.componentId === 'happier-cli' ? await recordDesktopInstallation(params.processEnv, undefined, releaseRing) : null;
     await deps.installPayload({
       ...(desktop ? { desktopBundleId: desktop.bundleId } : {}),
       componentId: params.componentId,
@@ -563,13 +584,13 @@ async function acquireFirstPartyComponentRelease(
   }
 }
 
-function resolveAcquiredCommand(params: LocalFirstPartyCommandOptions): string {
+function resolveAcquiredCommand(params: LocalFirstPartyCommandOptions): ResolvedLocalFirstPartyCommand {
   params.signal?.throwIfAborted();
   const installed = params.minimumVersion
     ? resolveInstalledLocalFirstPartyCommand(params)
     : resolveExplicitOrInstalledLocalFirstPartyCommand({ ...params, releaseRing: params.releaseRing ?? 'stable' });
   if (installed) {
-    return installed.command;
+    return installed;
   }
 
   params.onProgress?.({ phase: 'finalizing', failure: { cause: 'managed_command_unavailable' } });
@@ -641,7 +662,7 @@ export function createLocalHappierJsonExecutor(params: FirstPartyAcquisitionOpti
       const command = await ensureCommand(processEnv, signal);
       signal?.throwIfAborted();
       params.onCommandReady?.();
-      const scopedEnv = { ...applyPublicReleaseRingScopeToEnv(processEnv, releaseRing ?? null) };
+      const scopedEnv = { ...applyPublicReleaseRingScopeToEnv(resolveLocalHappierCliEnv(processEnv), releaseRing ?? null) };
       // Attribution is an install request, never an inherited daemon/session identity. The CLI's
       // service owner validates the bundle identifier and preserves installed attribution.
       delete scopedEnv.HAPPIER_DAEMON_SERVICE_BUNDLE_ID;

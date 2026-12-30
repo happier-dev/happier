@@ -874,10 +874,12 @@ export async function materializeWorkspaceExportArtifactsWithScmWorkspace(params
     const [
         { stageWorkspaceEntries },
         { promoteStagedWorkspace },
+        { verifyStagedWorkspace },
         { assertWorkspaceMaterializationSymlinkTarget, resolveContainedWorkspaceMaterializationPath },
     ] = await Promise.all([
         import('./workspaceExportStaging/stageWorkspaceEntries'),
         import('./workspaceExportStaging/promoteStagedWorkspace'),
+        import('./workspaceExportStaging/verifyStagedWorkspace'),
         import('./workspaceMaterializationSafety'),
     ]);
     const stagingRoot = await createWorkspaceStagingRoot({
@@ -905,12 +907,8 @@ export async function materializeWorkspaceExportArtifactsWithScmWorkspace(params
             stagingRoot,
             expectedManifest: params.workspaceExportArtifacts.manifest,
             blobProvider: params.blobProvider,
-            scmRegistry: params.registry,
             assertCanContinue,
         });
-        if (!staged.verification.isVerified) {
-            throw new Error(`Workspace transfer integrity check failed for ${targetPath}`);
-        }
         for (const entry of staged.stagedSymlinks) {
             assertWorkspaceMaterializationSymlinkTarget({
                 workspaceRoot: stagingRoot.workspaceDirectory,
@@ -918,6 +916,17 @@ export async function materializeWorkspaceExportArtifactsWithScmWorkspace(params
                 target: entry.target,
                 installed: true,
             });
+        }
+
+        const verification = await verifyStagedWorkspace({
+            workspaceDirectory: stagingRoot.workspaceDirectory,
+            blobsDirectory: stagingRoot.blobsDirectory,
+            expectedManifest: params.workspaceExportArtifacts.manifest,
+            expectedBlobDigests: staged.stagedBlobs.map(({ digest }) => digest),
+            scmRegistry: params.registry,
+        });
+        if (!verification.isVerified) {
+            throw new Error(`Workspace transfer integrity check failed for ${targetPath}`);
         }
 
         await assertCanContinue?.();
@@ -939,7 +948,6 @@ export async function materializeWorkspaceExportArtifactsWithScmWorkspace(params
             stagingRoot,
             targetWorkspaceDirectory: targetPath,
             expectedManifest: params.workspaceExportArtifacts.manifest,
-            scmRegistry: params.registry,
             prepareEntryAccess: params.prepareEntryAccess,
             pinnedRoot,
             ...(retainedMaterialization ? { existingTarget: retainedMaterialization.existingTarget } : {}),

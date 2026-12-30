@@ -32,9 +32,7 @@ export function decodeGrokRecord(value: unknown, offset: number, endOffsetBytes 
     item: createExternalSessionUnsupportedTranscriptItem({ agentId: 'grok', id, createdAtMs }),
   });
   if (!record(value) || (value.type !== 'user' && value.type !== 'assistant')) return unsupported();
-  for (const key in value) {
-    if (key !== 'type' && key !== 'content' && key !== 'timestamp') return unsupported();
-  }
+  if (value.type === 'user' && value.synthetic_reason != null && value.synthetic_reason !== 'human') return null;
   let text: string;
   if (typeof value.content === 'string') text = value.content;
   else if (Array.isArray(value.content)) {

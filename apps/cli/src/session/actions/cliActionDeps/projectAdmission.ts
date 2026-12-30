@@ -2,7 +2,7 @@ import type { CliActionDepsParams } from './types';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { createActionExecuteFailureError, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import type { readProjectAccountRows, ProjectAccountRowsInput, ProjectAccountRowsSelection } from '@/workspaces/projectAccountRows';
+import type { readProjectAccountRows, ProjectLiveAccountRowsInput, ProjectAccountRowsSelection } from '@/workspaces/projectAccountRows';
 import { createCliMachineActionServerScopeCurrent } from './machineTransport';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -13,7 +13,7 @@ import { isManagedControllerCodecActionV1 } from '@happier-dev/protocol/sessions
 import { logger } from '@/ui/logger';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 export type CliProjectAdmissionFailure = Readonly<{ ok: false; errorCode: string; error: string; details?: unknown; failureCause?: ActionFailureCauseV1 }>;
-type CliProjectRowsAdmission = CliProjectAdmissionFailure | Readonly<{ ok: true; input: ProjectAccountRowsInput; assertCurrent: () => Promise<void> }>;
+type CliProjectRowsAdmission = CliProjectAdmissionFailure | Readonly<{ ok: true; input: ProjectLiveAccountRowsInput; assertCurrent: () => Promise<void> }>;
 type RequesterArtifactReadOptions = Omit<NonNullable<Parameters<NonNullable<ExternalActionExecutionAuthorizationV1['requesterAccountProjection']>['readArtifact']>[1]>, 'authorization'>;
 export type CliProjectAdmission = Readonly<{
   resolveProjectHomeIdentity: () => Promise<string>;
@@ -21,7 +21,7 @@ export type CliProjectAdmission = Readonly<{
   projectAccountAdmission: (serverId?: string, context?: ActionExecutorContext) => Promise<CliProjectAdmissionFailure | null>;
   admitProjectRows: (serverId: string, context: ActionExecutorContext | undefined, effectActionId: string, signal?: AbortSignal) => Promise<CliProjectRowsAdmission>;
   withProjectHome: <T>(operation: () => Promise<T>) => Promise<T>;
-  projectRowsAuthority: (context?: ActionExecutorContext, effectActionId?: string, signal?: AbortSignal) => ProjectAccountRowsInput;
+  projectRowsAuthority: (context?: ActionExecutorContext, effectActionId?: string, signal?: AbortSignal) => ProjectLiveAccountRowsInput;
   assertProjectRequesterCustodyCurrent: (context?: ActionExecutorContext) => Promise<void>;
   assertProjectRequesterCurrent: (context?: ActionExecutorContext) => Promise<void>;
   readProjectRows: (selection: ProjectAccountRowsSelection, signal?: AbortSignal, context?: ActionExecutorContext, effectActionId?: string) => ReturnType<typeof readProjectAccountRows>;
@@ -96,7 +96,7 @@ export function createCliProjectAdmission(
   const withProjectHome = <T>(operation: () => Promise<T>): Promise<T> => runWithServerHttpBaseUrl(
     params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(), operation,
   );
-  const projectRowsAuthority = (context?: ActionExecutorContext, effectActionId?: string, signal?: AbortSignal): ProjectAccountRowsInput => {
+  const projectRowsAuthority = (context?: ActionExecutorContext, effectActionId?: string, signal?: AbortSignal): ProjectLiveAccountRowsInput => {
     const authorization = context?.externalActionExecutionAuthorization;
     if (authorization) return { authorization, effectActionId: effectActionId ?? authorization.binding.actionId,
       serverId: projectHomeId, ...(signal ? { signal } : {}) };

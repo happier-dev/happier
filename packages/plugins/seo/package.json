@@ -6,7 +6,17 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "happier": {
+    "hostedBroker": {
+      "pluginId": "happier.seo",
+      "entry": "./hosted-broker",
+      "actions": { "gsc/sync": { "effect": "read", "authenticationModeIds": { "gsc": ["oauth"] } } },
+      "oauth": { "gsc": ["oauth"] },
+      "operatorApp": "gsc"
+    }
+  },
   "exports": {
+    "./hosted-broker": { "happier-source": "./src/hostedBroker.ts", "default": "./dist/hostedBroker.js" },
     "./happier-plugin-ui/connected-account-authentication": {
       "happier-source": "./src/bing.ts",
       "default": "./dist/bing.js"
@@ -17,12 +27,7 @@
     "./hosted": { "happier-source": "./src/hosted.ts", "types": "./dist/hosted.d.ts", "default": "./dist/hosted.js" },
     "./identity": { "happier-source": "./src/seoActionIds.ts", "types": "./dist/seoActionIds.d.ts", "default": "./dist/seoActionIds.js" },
     "./happier-plugin-ui/seo-site-page-native": "./src/ui/SeoSurface.tsx",
-    "./happier-plugin-ui/seo-growth-column-native": "./src/ui/GrowthColumnSurface.tsx",
-    "./environment-search-card": {
-      "happier-source": "./src/ui/EnvironmentSearchCard.tsx",
-      "types": "./dist/ui/EnvironmentSearchCard.d.ts",
-      "default": "./dist/ui/EnvironmentSearchCard.js"
-    }
+    "./happier-plugin-ui/seo-growth-column-native": "./src/ui/GrowthColumnSurface.tsx"
   },
   "files": ["src", "dist", ".happier-plugin", ".happier-plugin-build", "skills", "package.json"],
   "scripts": {

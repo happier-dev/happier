@@ -25,6 +25,7 @@ import { createCliActionExecutor } from '@/session/actions/createCliActionExecut
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
 import { executeExternalAction } from './executeExternalAction';
 import { projectInstalledAccountEncryption } from './installedAccountEncryption';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 function createJwt(sub: string): string {
   return `fixture.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`;
@@ -294,6 +295,7 @@ describe('SDK / API-token machine reads (machines.guard.get & machines.processes
         });
 
         const response = await executeExternalAction({
+          receivingCustody: testAccountActionCustody,
           actionId: args.actionId,
           envelope,
           principal: {
@@ -425,6 +427,7 @@ describe('SDK / API-token machine reads (machines.guard.get & machines.processes
 
       // 1) Cross-person machineAdmission mismatch fails closed at ingress.
       const mismatched = await executeExternalAction({
+        receivingCustody: testAccountActionCustody,
         actionId,
         envelope,
         principal: {
@@ -461,6 +464,7 @@ describe('SDK / API-token machine reads (machines.guard.get & machines.processes
 
       // 2) Unauthorized / revoked API token (verifyExecutionAuthorization = false) fails closed.
       const unverified = await executeExternalAction({
+        receivingCustody: testAccountActionCustody,
         actionId,
         envelope,
         principal: {

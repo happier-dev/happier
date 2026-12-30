@@ -1,3 +1,5 @@
+import type { AgentCliSessionCommandPluginSettingsV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+
 import {
   codexRuntimeDescriptorDeclaresLegacyMcp,
   isLegacyMcpBackendMode,
@@ -85,6 +87,7 @@ export function resolveCodexBackendModeForRun(opts: Readonly<{
 
 export function resolveCodexSessionBackendMode(params: Readonly<{
   accountSettings?: Readonly<Record<string, unknown>> | null;
+  pluginSettings?: AgentCliSessionCommandPluginSettingsV1 | null;
   runtimeDescriptorV1?: unknown;
   runtimeKindOverride?: string;
 }>): CodexBackendMode | null {
@@ -92,6 +95,8 @@ export function resolveCodexSessionBackendMode(params: Readonly<{
   if (runtimeMode) return runtimeMode;
   const predecessorMode = resolveCanonicalCodexBackendMode({ backendMode: params.runtimeKindOverride });
   if (predecessorMode) return predecessorMode;
+  const scopedMode = normalizeCodexBackendMode(params.pluginSettings?.account?.codexBackendMode);
+  if (scopedMode) return scopedMode;
   const settings = params.accountSettings ?? {};
   return resolveCodexBackendModeForRun({
     codexBackendMode: settings.codexBackendMode,

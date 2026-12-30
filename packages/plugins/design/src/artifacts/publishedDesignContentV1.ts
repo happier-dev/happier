@@ -14,6 +14,7 @@ import { freezeDesignPreview } from './freezeDesignPreview.js';
 import { openDesignSystemSnapshot } from './projectDesignPrompt.js';
 import { compileDesignRenderDocument } from '../render/compileDesignRenderDocument.js';
 import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
+import { readDeclaredDesignTokens } from '../sources/extractDesignEvidence.js';
 import { frameIdsUnder } from '../ui/editor/designWorkProjection.js';
 
 export { DesignPreviewV1Schema } from './designWorkV1.js';
@@ -90,6 +91,16 @@ export function openPublishedDesignPreviewV1(kind: 'designTemplate' | 'designSys
         snapshot,
         preview: media ? { header, body: { mime: DESIGN_PACKAGE_MIME_V1 }, bytes } : { header, body: snapshot, bytes: undefined },
     };
+}
+
+/** Project the files of a pinned Git System into the shared read-only viewer's input. */
+export function openGitDesignSystemPreviewV1(files: Readonly<{ designMarkdown: string; tokensCss?: string }>) {
+    const { modes } = readDeclaredDesignTokens(files);
+    const system: DesignSystemV1 = {
+        v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: files.designMarkdown,
+        tokenModes: modes, provenance: [], specimens: [], assets: [],
+    };
+    return { header: { kind: system.kind }, body: JSON.stringify(system) };
 }
 
 export function freezePublishedDesignTemplateV1(work: DesignWorkV1, media: DesignParameterMedia | undefined): Uint8Array {

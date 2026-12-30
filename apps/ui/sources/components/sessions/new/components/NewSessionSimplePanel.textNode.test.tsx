@@ -191,10 +191,10 @@ vi.mock('@/sync/domains/models/describeEffectiveModelMode', () => ({
     describeEffectiveModelMode: () => ({ selectedModelId: 'default', appliedModelId: null, effectiveModelId: 'default' }),
 }));
 
-vi.mock('@/sync/domains/permissions/permissionModeOptions', () => ({
+vi.mock('@/sync/domains/permissions/permissionModeOptions', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/domains/permissions/permissionModeOptions')>(),
     getPermissionModeBadgeLabelForAgentType: () => 'Default',
     getPermissionModeLabelForAgentType: () => 'Default',
-    getPermissionModeOptionsForSession: () => [{ value: 'default', label: 'Default' }],
     getPermissionModeTitleForAgentType: () => 'Permissions',
 }));
 

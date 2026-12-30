@@ -1,3 +1,4 @@
+import type { UsageLimitRecoverySettingsV1 } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { ConnectedAccountServiceKey, SessionRuntimeIssueV1, SessionUsageLimitRecoveryResumePromptModeV1, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
@@ -14,6 +15,12 @@ type RecoveryIntentOptions = Readonly<{
   resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
 }>;
 
+export function shouldAutomaticallyWaitForUsageLimit(
+  issue: SessionRuntimeIssueV1, settings: UsageLimitRecoverySettingsV1 | undefined,
+): boolean {
+  return settings?.mode === 'auto_wait' && issue.source === 'usage_limit' && issue.usageLimit?.recoverability === 'wait';
+}
+
 export function buildRecoveryIntentFromLatestUsageLimitIssue(params: RecoveryIntentOptions & Readonly<{
   rawSession: RawSessionRecord;
 }>): SessionUsageLimitRecoveryV1 | null {
@@ -29,6 +36,8 @@ export function buildRecoveryIntentFromUsageLimitIssue(params: RecoveryIntentOpt
   const selectedAuth = resolveUsageLimitRecoverySelectedAuthFromIssue({ issue,
     defaultNativeServiceId: params.defaultNativeServiceId,
     connectedServices: params.connectedServices ?? null }) ?? { kind: 'native' as const };
+  // Pool waits come from the daemon's runtime-auth attempt, which tracks every member's availability.
+  if (selectedAuth.kind === 'group') return null;
   const timing = deriveUsageLimitRecoveryTiming({ occurredAtMs: issue.occurredAt,
     resetAtMs: issue.usageLimit.resetAtMs, retryAfterMs: issue.usageLimit.retryAfterMs,
     allWindows: issue.usageLimit.allWindows });

@@ -27,7 +27,7 @@ import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/creat
 import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
 import { refreshActiveProfileCatalog } from './hydrateProfileCatalog';
 
-it('opens one addressed Profile after a real source cutover without reading siblings', async () => {
+it.each(['active', 'native'] as const)('opens one addressed %s Profile without reading siblings', async kind => {
   const database = await createLightSqliteHarness({ tempDirPrefix: 'happier-addressed-profile-', initAuth: true, initEncrypt: true });
   const server = createAuthenticatedTestApp({ authentication: 'real' }) as Fastify;
   try {
@@ -52,11 +52,13 @@ it('opens one addressed Profile after a real source cutover without reading sibl
       expect(response.statusCode, response.body).toBe(200);
       return response.json();
     };
-    const prepared = await write(PROFILE_TRANSFER_ROUTE_V1, prepare);
-    expect(prepared).toMatchObject({ status: 'updated' });
-    const activate = ProfileTransferMutationV1Schema.parse({ operation: 'activate', expectedRevision: prepared.revision,
-      sourceSettingsVersion: 7, inventory: [], content: { t: 'plain', v: { ...transfer, phase: 'active' } } });
-    expect(await write(PROFILE_TRANSFER_ROUTE_V1, activate)).toMatchObject({ status: 'updated' });
+    if (kind === 'active') {
+      const prepared = await write(PROFILE_TRANSFER_ROUTE_V1, prepare);
+      expect(prepared).toMatchObject({ status: 'updated' });
+      const activate = ProfileTransferMutationV1Schema.parse({ operation: 'activate', expectedRevision: prepared.revision,
+        sourceSettingsVersion: 7, inventory: [], content: { t: 'plain', v: { ...transfer, phase: 'active' } } });
+      expect(await write(PROFILE_TRANSFER_ROUTE_V1, activate)).toMatchObject({ status: 'updated' });
+    }
     for (const id of ['wanted', 'other']) {
       const record = ProfileRecordV1Schema.parse({ v: 1, id, enabled: true, secretBindings: {}, promptStack: [],
         definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id, name: id, createdAt: 1, updatedAt: 1,
@@ -184,8 +186,10 @@ it('refuses an unknown launch Profile through real admission and MCP without rea
       const text = response.content.find(block => block.type === 'text');
       if (text?.type !== 'text') throw new Error('Missing MCP result text');
       expect({ isError: response.isError, result: JSON.parse(text.text) }).toEqual({ isError: true,
-        result: { errorCode: 'target_unavailable', error: 'target_unavailable', requestId: expect.any(String),
-          details: { code: 'target_unavailable', reason: 'profile_unavailable' } } });
+        result: { errorCode: 'target_unavailable', error: 'This Preset is no longer available. Choose another Preset.',
+          requestId: expect.any(String), details: { code: 'target_unavailable', reason: 'profile_unavailable' },
+          failureCause: { phase: 'agent_start.preset', errorClass: 'Error', errorCode: 'target_unavailable',
+            httpStatus: null, diagnostic: { reason: 'profile_unavailable' } } } });
       expect(ActionExecuteFailureSchema.safeParse({ ok: false, ...JSON.parse(text.text) }).success).toBe(true);
       expect(reads.some(path => path.includes('/entity-rows/profiles'))).toBe(true);
       expect(reads.filter(path => path.includes('authoring-memory'))).toEqual([]);
@@ -296,6 +300,36 @@ it('saves a retained 0.2-shaped Profile and deletes it through the real Action b
       expect(await executor.execute('launch_profiles.save', { id: record.id, expectedRevision: 3,
         profile: opened.profile }, context)).toMatchObject({ ok: true, result: { status: 'conflict' } });
       expect((await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: account.id, key } } })).value).toBeNull();
+    });
+  } finally {
+    resetActiveAccountSettingsSnapshotForTests();
+    await server.close(); await database.close();
+  }
+}, 120_000);
+
+it('explains how to create a Preset without storing a literal secret', async () => {
+  const database = await createLightSqliteHarness({ tempDirPrefix: 'happier-preset-secret-', initAuth: true, initEncrypt: true });
+  const server = createAuthenticatedTestApp({ authentication: 'real' }) as Fastify;
+  try {
+    const account = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 7 } });
+    const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user',
+      signIn: { none: 'readiness' } }), encryption: null };
+    accountRoutes(server);
+    artifactsRoutes(server);
+    const origin = await server.listen({ port: 0, host: '127.0.0.1' });
+    await runWithServerHttpBaseUrl(origin, async () => {
+      setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
+        settingsVersion: 7, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+        profileActionExecute: createCliProfileActionExecuteV1({ credentials, serverId: 'profile-home', serverHttpBaseUrl: origin,
+          callMachineAction: async () => { throw new Error('Unexpected Machine boundary'); } }),
+      });
+      const result = await executor.execute('launch_profiles.create', { expectedRevision: 'absent',
+        profile: { v: SESSION_PRESET_BODY_VERSION, id: 'secret-preset', name: 'Release setup', createdAt: 1, updatedAt: 1,
+          extraEnvironmentVariables: [{ name: 'DEPLOY_TOKEN', value: 'sample-only', isSecret: true }] },
+      }, { surface: 'ui', authority: 'present_user', serverId: 'profile-home' });
+      expect(result).toMatchObject({ ok: false, errorCode: 'profile-secret-promotion-required',
+        error: expect.stringMatching(/Saved Secret.*secret requirement/i) });
     });
   } finally {
     resetActiveAccountSettingsSnapshotForTests();

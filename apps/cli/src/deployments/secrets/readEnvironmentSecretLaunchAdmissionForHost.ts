@@ -28,6 +28,7 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import type { OwnServerSecretLaunchAdmission, OwnServerSecretLaunchAdmissionRequest } from '@/deployments/targets/ownServer/ownServerDeploymentHostRuntime';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { matchesConnectorCredential, type ConnectorCredentialExpectation } from './connectorCredentialExpectation';
 import { openMachineSecretGrant, sealMachineSecretGrant } from './machineSecretGrant';
 import { requireSecretsSavedForEnvironment } from './environmentSecretAnchor';
 import { createSecretRecipientProof, type SecretDeliveryContext } from './proveSecretRecipient';
@@ -167,8 +168,9 @@ function createInstalledSecretTransportForHost(input: InstalledSecretHostInput,
             ? child.actionId : undefined;
         // A child signs only its own effect; an app template or a new Environment keeps its root Action beside it.
         const reviewEffect = preparedChild?.actionId ?? requester?.binding.actionId;
+        const deploymentEffect = preparedChild?.kind === 'serviceCopies' ? preparedChild.actionId : effectActionId;
         const requesterEffect = 'materialization' in body && (body.materialization.kind === 'review' || body.materialization.kind === 'deployment')
-            ? recoveryEffect ?? (body.materialization.kind === 'review' ? reviewEffect : projection ? effectActionId : undefined)
+            ? recoveryEffect ?? (body.materialization.kind === 'review' ? reviewEffect : projection ? deploymentEffect : undefined)
             : projection ? effectActionId : undefined;
         const data = 'kind' in body ? body : { ...body, proof: signMachineInstallationProof({ payload: { version: 1, machineId: input.machineId,
             installationId: identity.installationId, accountId: (requesterEffect ? requester?.binding.accountId : undefined) ?? accountId,
@@ -276,12 +278,16 @@ async function readEnvironmentSecretAdmissionForHost(input: HostSecretAdmissionR
     };
     const admitted = await read();
     // Saving seals again what it can't keep; every other use needs secrets saved for this Environment.
+    const environment = 'environment' in input ? input.environment : null;
     if ('environment' in input) {
         if (!input.environment) return { ...admitted, grants: [], assertCurrent: custody.assertCurrent, release: custody.release };
         try { requireSecretsSavedForEnvironment({ environment: input.environment, targetLinkId: input.targetLinkId, grants: admitted.grants }); }
         catch (error) { custody.release(); throw error; }
     }
-    return { ...admitted, assertCurrent: custody.assertCurrent, release: custody.release };
+    const requiredGrantAnchor = input.materialization.kind !== 'bindings'
+        && !environment?.plainContent ? environment?.content?.secretAnchor : undefined;
+    return { ...admitted, ...(requiredGrantAnchor ? { requiredGrantAnchor } : {}),
+        assertCurrent: custody.assertCurrent, release: custody.release };
 }
 
 export type MachineConnectorSecretGrantHostRequest = Omit<InstalledSecretHostInput, 'machineId' | 'installationId'> & Readonly<{
@@ -453,8 +459,12 @@ export async function readMachineConnectorSecretGrantForHost(input: MachineConne
     return { grant, assertCurrent: custody.assertCurrent, release: custody.release };
 }
 
+export type MachineConnectorSecretMaterializationRequest = MachineConnectorSecretGrantHostRequest & Readonly<{
+    expectedCredential: ConnectorCredentialExpectation;
+}>;
+
 /** Host-private P20 protected-file boundary. Installed seeds never leave this owner. */
-export async function materializeMachineConnectorSecretGrantForHost(input: MachineConnectorSecretGrantHostRequest & Readonly<{ grantRef: string }>) {
+export async function materializeMachineConnectorSecretGrantForHost(input: MachineConnectorSecretMaterializationRequest & Readonly<{ grantRef: string }>) {
     const { grant, custody } = await acquireMachineConnectorSecretGrantForHost(input);
     let key: Uint8Array | undefined;
     let bytes: Uint8Array | undefined;
@@ -464,6 +474,7 @@ export async function materializeMachineConnectorSecretGrantForHost(input: Machi
             installationId: input.subject.installationId, installationXWingSeed: key });
         if (content?.kind !== 'connectorToken') return refuse('secret_missing');
         bytes = new TextEncoder().encode(content.token);
+        if (!matchesConnectorCredential(input.expectedCredential, content.token, bytes)) return refuse('secret_missing');
         await custody.assertCurrent();
         const material = bytes;
         return { bytes: material, assertCurrent: custody.assertCurrent,

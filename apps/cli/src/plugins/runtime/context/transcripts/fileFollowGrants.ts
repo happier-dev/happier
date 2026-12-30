@@ -117,6 +117,18 @@ function reportMemberJournalCleanupFailure(stage: string, error: unknown): void 
     });
 }
 
+function matchesTranscriptCompanionPath(
+    grant: StoredTranscriptFileFollowPathGrant,
+    realPath: string,
+): boolean {
+    if (grant.reason !== 'providerTranscriptSource'
+        || (grant.evidence.kind !== 'sessionStartTranscriptPath'
+            && grant.evidence.kind !== 'authenticatedStatuslineTranscriptPath')) return false;
+    const providerSessionId = grant.evidence.providerSessionId;
+    return Boolean(providerSessionId && basename(grant.realPath) === `${providerSessionId}.jsonl`
+        && isTranscriptFileFollowPathInsideRoot(realPath, join(dirname(grant.realPath), providerSessionId)));
+}
+
 export function createTranscriptFileFollowPathGrantRegistry(): TranscriptFileFollowPathGrantRegistry {
     const grantsById = new Map<string, StoredTranscriptFileFollowPathGrant | (ScopedGrant & Readonly<{ close(): Promise<void> }>)>();
 
@@ -134,7 +146,8 @@ export function createTranscriptFileFollowPathGrantRegistry(): TranscriptFileFol
         }
         const realPath = await resolveTranscriptFileFollowRealPath(normalizedPath);
         const pendingPath = realPath ? null : await resolvePendingTranscriptPath(normalizedPath);
-        if (!realPath && !pendingPath) return null;
+        const admittedPath = realPath ?? pendingPath;
+        if (!admittedPath) return null;
         const now = Date.now();
         for (const grant of grantsById.values()) {
             if ('close' in grant) continue;
@@ -142,15 +155,17 @@ export function createTranscriptFileFollowPathGrantRegistry(): TranscriptFileFol
                 grantsById.delete(grant.id);
                 continue;
             }
-            if (
-                grant.pluginId === scope.pluginId
-                && grant.runtimeId === scope.runtimeId
-                && grant.scopeKey === scope.scopeKey
-                && (grant.realPath === realPath
-                    || (grant.pendingPath === normalizedPath && grant.realPath === pendingPath))
-            ) {
+            if (grant.pluginId !== scope.pluginId
+                || grant.runtimeId !== scope.runtimeId
+                || grant.scopeKey !== scope.scopeKey) continue;
+
+            const matchesTranscript = grant.realPath === realPath
+                || (grant.pendingPath === normalizedPath && grant.realPath === pendingPath);
+            const matchesCompanion = request.scope?.kind === 'session' && realPath !== null
+                && matchesTranscriptCompanionPath(grant, realPath);
+            if (matchesTranscript || matchesCompanion) {
                 return Object.freeze({
-                    path: grant.realPath,
+                    path: admittedPath,
                     ...(grant.expiresAtMs !== null ? { expiresAtMs: grant.expiresAtMs } : {}),
                 });
             }

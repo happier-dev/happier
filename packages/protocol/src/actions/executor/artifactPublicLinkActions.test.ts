@@ -3,7 +3,7 @@ import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '../../crypto/
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '../../crypto/xWingDraft11.js';
 import { projectVerifiedOtherResourceRecipientV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { describe, expect, it } from 'vitest';
-import { createArtifactPublicLinkActionsV1, createArtifactSignedInLinkJoinActionV1, type ArtifactPublicLinkActionIdV1, type ArtifactPublicLinkIssuedV1, type ArtifactPublicLinkKeyholdingResourceV1 } from './artifactPublicLinkActions.js';
+import { createArtifactPublicLinkActionsV1, createArtifactSignedInLinkJoinActionV1, readArtifactPublicLinkHttpFailureV1, type ArtifactPublicLinkActionIdV1, type ArtifactPublicLinkIssuedV1, type ArtifactPublicLinkKeyholdingResourceV1 } from './artifactPublicLinkActions.js';
 import { sealPublicShareDataKeyV1 } from '../../crypto/publicShareEncryptedDataKeyEnvelopeV0.js';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
 import { signAccountContentKeyBindingV1 } from '../../crypto/accountContentKeyBindingV1.js';
@@ -18,7 +18,7 @@ import { openPublicShareDataKeyV1 } from '../../crypto/publicShareEncryptedDataK
 import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '../../crypto/sessionDataKeyBundleWebCrypto.js';
 import { deriveMessageReactionEqualityTokenV1 } from '../../expressions/reactionEqualityV1.js';
 import { MessageReactionV1Schema, type ReactionFactV1 } from '../../expressions/reactionsV1.js';
-import { StoredContentPublicShareCreateRequestV1Schema, StoredContentPublicShareV1Schema } from '../../sharing/storedContentPublicShareV1.js';
+import { PublicShareReviewOwnerReplyV1Schema, type PublicShareReviewCommentV1, StoredContentPublicShareCreateRequestV1Schema, StoredContentPublicShareV1Schema } from '../../sharing/storedContentPublicShareV1.js';
 import { artifactHtmlBundleFromBodyV1, ARTIFACT_HTML_BUNDLE_MIME_V1 } from '../../artifacts/artifactHtmlV1.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { ArtifactActionInputSchemasV1, ArtifactSignedInLinkJoinReadV1Schema } from '../../artifacts/artifactActionsV1.js';
@@ -109,8 +109,9 @@ describe('keyholding Artifact public-link Actions', () => {
       },
       request: async request => {
         if (request.method === 'GET') {
-          const artifactId = new URL(request.path, 'https://home.example.test').searchParams.get('subjectId');
-          return { publicShares: active?.subject.id === artifactId ? [active] : [] };
+          const subjectId = new URL(request.path, 'https://home.example.test').searchParams.get('subjectId');
+          if (subjectId === artifactId) throw Object.assign(new Error('public_share_forbidden'), { code: 'public_share_forbidden' });
+          return { publicShares: active?.subject.id === subjectId ? [active] : [] };
         }
         if (request.method === 'DELETE') {
           expect(active?.id).toBe('share-1');
@@ -180,108 +181,27 @@ describe('keyholding Artifact public-link Actions', () => {
     expect(issued).toHaveLength(2);
   });
 
-  it('keeps a legacy Workflow link visible and revocable after the owner loses its fragment', async () => {
+  it('opens the Workflow link from its portable copy when the live Workflow cannot be listed', async () => {
     const artifactId = 'private-workflow';
-    const resource = {
-      artifactId, ownerAccountId: 'owner', access: 'owner' as const, encryptionMode: 'e2ee' as const,
-      dataKey: new Uint8Array(32).fill(7),
-      header: { kind: 'workflow-definition.v1', definitionId: artifactId },
-    };
-    const legacy = { ...publicShare, subject: { kind: 'artifact' as const, id: artifactId } };
-    const requests: string[] = [];
+    const source = { artifactId, ownerAccountId: 'owner', access: 'owner' as const, encryptionMode: 'plain' as const,
+      dataKey: null, header: { kind: 'workflow-definition.v1', definitionId: artifactId } };
+    const copyId = workflowPublicLinkCopyIdentityV1(source).artifactId;
+    const copy = { ...source, artifactId: copyId, revision: { headerVersion: 1, bodyVersion: 1 },
+      header: { kind: 'workflow-definition.v1', publication: true, definitionId: copyId } };
+    const active = { ...publicShare, subject: { kind: 'artifact' as const, id: copyId } };
     const execute = createArtifactPublicLinkActionsV1({
-      read: async id => id === artifactId ? resource : null,
-      randomBytes: length => new Uint8Array(length).fill(1),
-      resolveReviewLinkMaterial: async () => null,
-      request: async request => {
-        requests.push(request.method);
-        if (request.method === 'GET') return { publicShares: [legacy] };
-        expect(request.path).toBe('/v1/public-shares/share-1');
-        return { ok: true };
-      },
-    });
-    await expect(execute({ actionId: 'artifact.public_link.list', input: { artifactId } })).resolves.toEqual({
-      publicShares: [legacy], legacyWorkflowLink: { shareId: legacy.id, canConvert: false },
-    });
-    await expect(execute({ actionId: 'artifact.public_link.revoke', input: { artifactId, shareId: legacy.id } }))
-      .resolves.toMatchObject({ shareId: legacy.id, revoked: true });
-    expect(requests).toEqual(['GET', 'GET', 'DELETE']);
-  });
-
-  it('converts an older Workflow link with the same bearer and a separate content key', async () => {
-    const artifactId = 'private-workflow';
-    const revision = { headerVersion: 1, bodyVersion: 1 };
-    const sourceKey = new Uint8Array(32).fill(7);
-    const copyKey = new Uint8Array(32).fill(17);
-    const resource = {
-      artifactId, revision, ownerAccountId: 'owner', access: 'owner' as const, encryptionMode: 'e2ee' as const, dataKey: sourceKey,
-      header: { kind: 'workflow-definition.v1', definitionId: artifactId, revision, metadata: { title: 'Workflow' } },
-      body: JSON.stringify({ kind: 'workflow-definition.v1', definition: {
-        version: 1, defaults: {}, inputs: [],
-        blocks: [{ kind: 'step', id: 'step-1', document: { text: 'Portable step', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
-      } }),
-    };
-    const legacy = { ...publicShare, subject: { kind: 'artifact' as const, id: artifactId } };
-    const material = { lookupId: 'old-lookup', secret: 'a'.repeat(43) };
-    let copy: ArtifactPublicLinkKeyholdingResourceV1 | null = null;
-    let target = legacy;
-    const links: ArtifactPublicLinkIssuedV1[] = [];
-    const execute = createArtifactPublicLinkActionsV1({
-      read: async id => id === artifactId ? resource : copy?.artifactId === id ? copy : null,
-      randomBytes: length => new Uint8Array(length).fill(1),
-      resolveReviewLinkMaterial: async input => input.artifactId === artifactId && input.shareId === legacy.id ? material : null,
-      onPublicLinkIssued: value => { links.push(value); },
-      writeWorkflowPublicCopy: async write => { copy = { ...resource, ...write, dataKey: copyKey }; },
-      request: async request => {
-        if (request.method === 'GET') return { publicShares: new URL(request.path, 'https://home.example.test').searchParams.get('subjectId')
-          === target.subject.id ? [target] : [] };
-        expect(request.method).toBe('POST');
-        const body = StoredContentPublicShareCreateRequestV1Schema.parse(request.body);
-        expect(body).toMatchObject({ lookupId: material.lookupId, previousWorkflowLink: { artifactId, shareId: legacy.id, preserveBearer: true } });
-        expect(openPublicShareDataKeyV1({ encryptedDataKey: body.encryptedDataKey!, secret: material.secret })).toEqual(copyKey);
-        target = { ...target, subject: { kind: 'artifact', id: copy!.artifactId } };
-        return { publicShare: target, viewerOrigin: 'https://share.example.test' };
-      },
-    });
-    const list = { actionId: 'artifact.public_link.list', input: { artifactId } } as const;
-    await expect(execute(list)).resolves.toMatchObject({ publicShares: [legacy], legacyWorkflowLink: { canConvert: true } });
-    await expect(execute({ actionId: 'artifact.public_link.update', input: { artifactId, shareId: legacy.id, convertLegacyWorkflow: true } }))
-      .resolves.toMatchObject({ publicShare: { id: legacy.id } });
-    expect(target.subject.id).not.toBe(artifactId);
-    expect(links).toEqual([{ ...material, shareId: legacy.id, audience: 'anonymous', url: `https://share.example.test/s/${material.lookupId}#k=${material.secret}` }]);
-    await expect(execute(list)).resolves.toEqual({ publicShares: [target] });
-  });
-
-  it('lists and revokes an older Workflow link alongside its frozen copy', async () => {
-    const artifactId = 'private-workflow';
-    const resource = {
-      artifactId, ownerAccountId: 'owner', access: 'owner' as const, encryptionMode: 'e2ee' as const,
-      dataKey: new Uint8Array(32).fill(7), header: { kind: 'workflow-definition.v1', definitionId: artifactId },
-    };
-    const copyId = workflowPublicLinkCopyIdentityV1(resource).artifactId;
-    const copy = { ...resource, artifactId: copyId, dataKey: new Uint8Array(32).fill(17),
-      revision: { headerVersion: 1, bodyVersion: 1 }, header: { kind: 'workflow-definition.v1', publication: true, definitionId: copyId } };
-    const legacy = { ...publicShare, id: 'legacy', subject: { kind: 'artifact' as const, id: artifactId } };
-    const frozen = { ...publicShare, id: 'frozen', subject: { kind: 'artifact' as const, id: copyId } };
-    const links = new Map([[artifactId, legacy], [copyId, frozen]]);
-    const execute = createArtifactPublicLinkActionsV1({
-      read: async id => id === artifactId ? resource : id === copyId ? copy : null,
+      read: async id => id === artifactId ? source : id === copyId ? copy : null,
       randomBytes: length => new Uint8Array(length).fill(1),
       request: async request => {
-        if (request.method === 'GET') {
-          const item = links.get(new URL(request.path, 'https://home.example.test').searchParams.get('subjectId') ?? '');
-          return { publicShares: item ? [item] : [] };
-        }
-        expect(request).toMatchObject({ method: 'DELETE', path: '/v1/public-shares/legacy' });
-        links.delete(artifactId);
-        return { ok: true };
+        expect(request.method).toBe('GET');
+        const subjectId = new URL(request.path, 'https://home.example.test').searchParams.get('subjectId');
+        if (subjectId === artifactId) throw Object.assign(new Error('public_share_forbidden'), { code: 'public_share_forbidden' });
+        expect(subjectId).toBe(copyId);
+        return { publicShares: [active] };
       },
     });
-    const list = { actionId: 'artifact.public_link.list', input: { artifactId } } as const;
-    await expect(execute(list)).resolves.toEqual({ publicShares: [frozen, legacy],
-      legacyWorkflowLink: { shareId: legacy.id, canConvert: false } });
-    await execute({ actionId: 'artifact.public_link.revoke', input: { artifactId, shareId: legacy.id } });
-    await expect(execute(list)).resolves.toEqual({ publicShares: [frozen] });
+    await expect(execute({ actionId: 'artifact.public_link.list', input: { artifactId } }))
+      .resolves.toEqual({ publicShares: [active] });
   });
 
   it('rejects Workflow refresh on another Artifact kind with a typed cause', async () => {
@@ -389,12 +309,11 @@ describe('keyholding Artifact public-link Actions', () => {
     { kind: undefined, commentMode: undefined },
     { kind: 'design_preview.v1', commentMode: 'off' },
     { kind: 'design_preview.v1', commentMode: undefined },
-  ] as const)('creates and rotates inert encrypted links without owner key lookup (%j)', async ({ kind, commentMode }) => {
+  ] as const)('creates encrypted links when the host has no review recipient (%j)', async ({ kind, commentMode }) => {
     const execute = createArtifactPublicLinkActionsV1({
       read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: { kind },
         encryptionMode: 'e2ee', dataKey: new Uint8Array(32).fill(43) }),
       randomBytes: length => new Uint8Array(length).fill(5),
-      resolveOwnerContentPublicKey: async () => { throw new Error('inert review must not request a recipient key'); },
       request: async request => {
         expect(request.body).not.toHaveProperty('reviewKeys');
         return { publicShare: { ...publicShare, commentMode: 'off' }, viewerOrigin: 'https://share.example.test' };
@@ -411,7 +330,6 @@ describe('keyholding Artifact public-link Actions', () => {
       read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: { kind: 'design_preview.v1' },
         encryptionMode: 'e2ee', dataKey: new Uint8Array(32).fill(43) }),
       randomBytes: length => new Uint8Array(length).fill(5),
-      resolveOwnerContentPublicKey: async () => x25519.getPublicKey(new Uint8Array(32).fill(11)),
       resolveOwnerSealRecipient: async () => ({ kind: 'other', recipient: (await enrolledRecipient('owner', new Uint8Array(32).fill(11))).recipient }),
       resolveReviewLinkMaterial: async ({ artifactId, shareId }) => {
         expect({ artifactId, shareId }).toEqual({ artifactId: 'artifact-1', shareId: 'share-1' });
@@ -433,7 +351,6 @@ describe('keyholding Artifact public-link Actions', () => {
 
   it.each(['open', 'off'] as const)('gives an E2EE link created with comments %s a separate Discussion key held by the owner and the link fragment', async commentMode => {
     const ownerSecret = new Uint8Array(32).fill(11);
-    const ownerPublic = x25519.getPublicKey(ownerSecret);
     const enrolled = await enrolledRecipient('owner', ownerSecret);
     const requests: unknown[] = [];
     let issued: ArtifactPublicLinkIssuedV1 | undefined;
@@ -442,7 +359,6 @@ describe('keyholding Artifact public-link Actions', () => {
       read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: { kind: 'design_preview.v1', title: 'Winter plan' },
         encryptionMode: 'e2ee', dataKey: new Uint8Array(32).fill(43) }),
       randomBytes: length => new Uint8Array(length).fill(++seed),
-      resolveOwnerContentPublicKey: async () => ownerPublic,
       ...(enrolled ? { resolveOwnerSealRecipient: async () => ({ kind: 'other' as const, recipient: enrolled.recipient }) } : {}),
       onPublicLinkIssued: value => { issued = value; },
       request: async request => { requests.push(request.body); return { publicShare, viewerOrigin: 'https://share.example.test' }; },
@@ -498,7 +414,7 @@ describe('keyholding Artifact public-link Actions', () => {
       { id: 'c2', content: { t: 'encrypted', c: encodeBase64(new Uint8Array(40).fill(1)) }, mine: false, createdAt: 20, hidden: true, author: 'guest' },
       { id: 'c1', content: await sealed(guest), mine: false, createdAt: 10, hidden: false, author: 'guest', guestActorId: guestFact.actorId,
         email: { t: 'encrypted', c: 'Ym94' }, reactions: [
-          { ...guestFact, equalityToken: guestToken, encryptedPayload, mine: false },
+          { ...guestFact, equalityToken: guestToken, encryptedPayload, mine: false, guest: true },
           { ...ownerFact, equalityToken: ownerToken, encryptedPayload, mine: true },
           { ...guestFact, targetId: 'another-comment', equalityToken: guestToken, encryptedPayload, mine: false },
         ] },
@@ -536,7 +452,7 @@ describe('keyholding Artifact public-link Actions', () => {
         { id: 'c3', replyTo: 'c1', createdAt: 30, hidden: false, author: 'owner', content: reply },
         { id: 'c2', createdAt: 20, hidden: true, author: 'guest', content: null },
         { id: 'c1', createdAt: 10, hidden: false, author: 'guest', guestActorId: guestFact.actorId, content: guest, email: 'jules@example.test', reactions: [
-          { actorId: guestFact.actorId, equalityToken: guestToken, reaction, mine: false },
+          { actorId: guestFact.actorId, equalityToken: guestToken, reaction, mine: false, guest: true },
           { actorId: ownerFact.actorId, equalityToken: ownerToken, reaction, mine: true },
         ] },
       ],
@@ -569,6 +485,103 @@ describe('keyholding Artifact public-link Actions', () => {
     expect(posted.comment.content.t).toBe('encrypted');
     await expect(openSessionDataKeyBundleV0(decodeBase64(posted.comment.content.c, 'base64'), discussionKey))
       .resolves.toMatchObject({ status: 'authenticated', value: v });
+  });
+
+  it('settles an encrypted owner reply after losing the response and preserves conflicts for a changed reply', async () => {
+    const discussionKey = new Uint8Array(32).fill(9);
+    const localId = 'local-1';
+    const discussionId = 'discussion-1';
+    const posts: PublicShareReviewCommentV1['content'][] = [];
+    let stored: PublicShareReviewCommentV1 | undefined;
+    let lookupAvailable = true;
+    const makeExecutor = () => createArtifactPublicLinkActionsV1({
+      read: async artifactId => ({ artifactId, access: 'owner', header: {}, encryptionMode: 'e2ee', dataKey: null }),
+      randomBytes: length => new Uint8Array(length),
+      openReviewDiscussion: async id => id === discussionId ? {
+        open: async content => {
+          if (content.t !== 'encrypted') return null;
+          const opened = await openSessionDataKeyBundleV0(decodeBase64(content.c, 'base64'), discussionKey);
+          return opened.status === 'authenticated' ? opened.value : null;
+        },
+        seal: async value => ({ t: 'encrypted', c: encodeBase64(await sealSessionDataKeyBundleV0(value, discussionKey)) }),
+      } : null,
+      request: async ({ method, path, body }) => {
+        if (method === 'GET') {
+          const query = new URLSearchParams(path.split('?')[1]);
+          const page = { discussionId, nextBeforeSeq: null, comments: [] };
+          expect(query.get('artifactId')).toBe('artifact-1');
+          if (query.get('localId') === null) {
+            expect(query.get('limit')).toBe('1');
+            return page;
+          }
+          expect(path.split('?')[0]).toBe('/v1/public-shares/share-1/review-comments');
+          expect(query.get('localId')).toBe(localId);
+          const comment = { ...stored!, hidden: false, author: 'owner' };
+          return lookupAvailable
+            ? { ...page, matchedLocalId: localId, comments: [comment] }
+            : { ...page, comments: [comment] }; // An older Home ignored the exact selector.
+        }
+        const { comment } = PublicShareReviewOwnerReplyV1Schema.parse(body);
+        expect(comment.content.t).toBe('encrypted');
+        posts.push(comment.content);
+        if (!stored) {
+          stored = { id: 'owner-1', replyTo: comment.replyTo, createdAt: 2, mine: false, content: comment.content };
+          throw new TypeError('Response lost after storing reply');
+        }
+        if (stored.replyTo === comment.replyTo && JSON.stringify(stored.content) === JSON.stringify(comment.content)) {
+          return { comment: stored };
+        }
+        throw Object.assign(new Error('Different message under this identity'), readArtifactPublicLinkHttpFailureV1({
+          path, status: 409, payload: { error: 'discussion_idempotency_conflict' },
+        }));
+      },
+    });
+    const send = (text: string, replyTo = 'guest-1') => makeExecutor()({
+      actionId: 'artifact.public_link.comments.reply',
+      input: { artifactId: 'artifact-1', shareId: 'share-1', comment: {
+        localId, replyTo, content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text }], publicReview: { name: 'Owner' } } },
+      } },
+    });
+
+    await expect(send('Thanks')).rejects.toThrow('Response lost after storing reply');
+    await expect(send('Thanks')).resolves.toEqual({ comment: stored });
+    expect(posts[1]).not.toEqual(posts[0]);
+    await expect(send('Changed')).rejects.toMatchObject({ code: 'discussion_idempotency_conflict' });
+    await expect(send('Thanks', 'guest-2')).rejects.toMatchObject({ code: 'discussion_idempotency_conflict' });
+    lookupAvailable = false;
+    await expect(send('Thanks')).rejects.toMatchObject({ code: 'discussion_idempotency_conflict' });
+  });
+
+  it.each(['encrypted', 'plain'] as const)('uses the review page for a %s reply without a Discussion opener', async type => {
+    const value = { v: 1, parts: [{ t: 'text', text: 'Thanks' }], publicReview: { name: 'Owner' } };
+    const content = { t: 'plain' as const, v: value };
+    const posted: unknown[] = [];
+    const execute = createArtifactPublicLinkActionsV1({
+      read: async () => ({ artifactId: 'artifact-1', access: 'owner', header: {},
+        encryptionMode: type === 'plain' ? 'plain' : 'e2ee', dataKey: null }),
+      randomBytes: length => new Uint8Array(length),
+      request: async request => {
+        if (request.method === 'GET') {
+          expect(request.path).toBe('/v1/public-shares/share-1/review-comments?artifactId=artifact-1&limit=1');
+          return { discussionId: 'discussion-1', nextBeforeSeq: null, comments: [{
+            id: 'guest-1', createdAt: 1, mine: false, hidden: false, author: 'guest',
+            content: type === 'plain' ? content : { t: 'encrypted', c: 'Ym94' },
+          }] };
+        }
+        posted.push(request.body);
+        return { comment: { id: 'owner-1', replyTo: 'guest-1', createdAt: 2, mine: true, content } };
+      },
+    });
+    const comment = { localId: 'local-1', replyTo: 'guest-1', content };
+    const result = execute({ actionId: 'artifact.public_link.comments.reply',
+      input: { artifactId: 'artifact-1', shareId: 'share-1', comment } });
+    if (type === 'encrypted') {
+      await expect(result).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
+      expect(posted).toEqual([]);
+    } else {
+      await expect(result).resolves.toMatchObject({ comment: { content } });
+      expect(posted).toEqual([{ artifactId: 'artifact-1', comment }]);
+    }
   });
 
   it('returns a complete signed-in link to a person in a callback-free CLI host', async () => {

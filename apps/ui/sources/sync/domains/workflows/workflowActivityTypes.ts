@@ -1,6 +1,6 @@
 import type { AutomationRunCause } from '@happier-dev/protocol/automations/automationRunCause';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
-import type { WorkflowRunStateV1, WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowActivityListRequestV1, WorkflowRunListResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { AutomationRunLifecycleOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationRunLifecycle';
 import { AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
@@ -33,7 +33,7 @@ export type WorkflowActivityLiveFact = Readonly<{
     | Readonly<{ kind: 'deployment'; event: 'failed'; homeServerIdentityId: string | null;
         projectSourceId: string; environmentId: string; deploymentId: string; sourceRevision: number }>
     | Readonly<{ kind: 'machine'; machineId: string; event: 'online' | 'offline'; sourceRevision: number }>
-    | Readonly<{ kind: 'run'; runId: string; event: 'terminal' | 'needs_attention'; sourceRevision: number; state: WorkflowRunStateV1 }>
+    | Readonly<{ kind: 'run'; runId: string; event: 'terminal' | 'needs_attention'; sourceRevision: number } & Pick<WorkflowRunSummaryV1, 'state' | 'hasFailedSteps'>>
 );
 
 export type WorkflowActivityLiveBatch = readonly WorkflowActivityLiveFact[];
@@ -82,6 +82,7 @@ export function projectWorkflowActivityRunFact(
         : run.attentionRequired ? run.updatedAt : null;
     if (!at) return null;
     return { kind: 'run', runId: run.id, event, state: run.state, sourceRevision: run.revision,
+        ...(run.hasFailedSteps ? { hasFailedSteps: run.hasFailedSteps } : {}),
         occurredAt: Date.parse(at), coverage,
         key: workflowActivityRunEventKey({ kind: 'workflow_run', runId: run.id }, event, run.revision) };
 }

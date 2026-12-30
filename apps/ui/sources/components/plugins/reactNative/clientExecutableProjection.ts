@@ -19,6 +19,7 @@ import {
     type PluginUiClientExecutableTarget,
 } from './clientExecutableContributions';
 import {
+    accountClientArtifactBundleId,
     isPluginProjectedActionExecutable,
     type PluginUiProjectionModel,
 } from '@/sync/domains/plugins/ui/projection';
@@ -510,7 +511,7 @@ export function isProjectedPluginUiClientActionTarget(input: Readonly<{
 /** The same artifact/currentness admission serves every client callback family. */
 function readClientContributionCandidate(input: Readonly<{
     family: 'actions' | 'resources' | 'connectedAccountDescriptors' | 'providers' | 'dragSources' | 'dropTargets' | 'workItems';
-    entry: UnknownRecord & Readonly<{ pluginId: string; occurrenceId?: string }>;
+    entry: UnknownRecord & Readonly<{ pluginId: string; occurrenceId?: string; releaseContributionId?: string }>;
     localId: string;
     contributionId: string;
     client: Readonly<{ artifactId: string; exportName: string }>;
@@ -522,7 +523,8 @@ function readClientContributionCandidate(input: Readonly<{
     accountProviderParser?: NonNullable<PluginUiProjectionModel['accountProviderParsersById']>[string];
     entityDeclaration?: PluginProjectedDragSourceEntryV1['definition'] | PluginProjectedDropTargetEntryV1['definition'] | PluginProjectedWorkItemsEntryV1['definition'];
 }>): ResolvedProjectedClientExecutableContribution | null {
-    const { entry, localId, contributionId, client } = input;
+    const { entry, localId, client } = input;
+    const contributionId = entry.releaseContributionId ?? input.contributionId;
     if (!entry.occurrenceId) return null;
     const origin = readCurrentProjectedExecutableOrigin({ entry, source: input.source });
     if (!origin || !originServesPlugin(origin, entry.pluginId)) return null;
@@ -530,9 +532,9 @@ function readClientContributionCandidate(input: Readonly<{
         || input.connectedAccountDescriptor !== undefined || input.accountProviderParser !== undefined;
     if ((accountRealm && !('kind' in origin.authority))
         || ('kind' in origin.authority && entry.occurrenceId !== origin.authority.custodyId)) return null;
-    const bundle = input.source.projection.reactNativeBundlesById[
-        `reactNativeBundle:${entry.pluginId}:${contributionId}`
-    ];
+    const { reactNativeBundlesById } = input.source.projection;
+    const bundleId = `reactNativeBundle:${entry.pluginId}:${contributionId}`;
+    const bundle = reactNativeBundlesById[accountClientArtifactBundleId(bundleId, client.artifactId)] ?? reactNativeBundlesById[bundleId];
     if (
         !bundle
         || bundle.pluginId !== entry.pluginId

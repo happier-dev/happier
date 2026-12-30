@@ -5,6 +5,7 @@ import type { DatabaseCaptureCostsReadResultV1 } from '@happier-dev/database-pro
 import {
   CaptureAppLlmCalls,
   type CaptureAppLlmCallV1,
+  type CapturePageMore,
 } from '@happier-dev/plugins-telemetry/capture-views';
 import type { PluginUiResourceProjection } from '@happier-dev/plugin-ui/hostApi';
 import {
@@ -37,7 +38,6 @@ import { TelemetryCard } from './TelemetryCard';
 import { usageSeriesTitle } from '@/components/settings/usage/widgets/usageChartLabels';
 import {
   readTelemetryCaptureCostsSnapshot,
-  readTelemetryCaptureListSnapshot,
   telemetryCaptureFailure,
   telemetryCostsGranularity,
   TelemetryCaptureTransportContext,
@@ -49,12 +49,6 @@ import {
 type Totals = Extract<DatabaseCaptureCostsReadResultV1, { ok: true }>;
 const COSTS_PROJECTION: PluginUiResourceProjection<Totals> = {
   decode: content => readTelemetryCaptureCostsSnapshot(content.bytes),
-};
-const CALLS_PROJECTION: PluginUiResourceProjection<readonly CaptureAppLlmCallV1[]> = {
-  decode: content => {
-    const { page } = readTelemetryCaptureListSnapshot('traces', content.bytes);
-    return page.list === 'traces' ? page.items : [];
-  },
 };
 const NO_INPUT = Object.freeze({});
 const providerDeclarations = readAccountProviderDeclarations({ kind: 'account' });
@@ -123,6 +117,12 @@ export function TelemetryAppLlmCalls(
     selection: TelemetryAppLlmCallSelection;
     onSelect: (selection: TelemetryAppLlmCallSelection) => void;
     onOpenCall: (call: CaptureAppLlmCallV1) => void;
+    calls: Readonly<{
+      items: readonly CaptureAppLlmCallV1[] | undefined;
+      more: CapturePageMore | null;
+      failure: ReturnType<typeof telemetryCaptureFailure> | null;
+      refresh: (() => void | Promise<void>) | undefined;
+    }>;
     /** Opens the add-telemetry brief, where the person may change the Environment's bindings. */
     onAddWithAgent?: () => void;
   }>,
@@ -131,11 +131,12 @@ export function TelemetryAppLlmCalls(
   const formatCallCost = React.useCallback((amount: number, currency: string) => formatUsageCost(amount, currency, locale), [locale]);
   const router = useRouter();
   const { createResourceClient } = React.useContext(TelemetryCaptureTransportContext);
-  const costsReference = React.useMemo(() => reads.costsReference(selection, windowMs), [reads, selection, windowMs]);
-  const callsReference = React.useMemo(() => reads.listReference('traces', windowMs, { appLlmCalls: selection }), [reads, selection, windowMs]);
+  const timeZoneOffsetMinutes = -new Date().getTimezoneOffset();
+  const costsReference = React.useMemo(() => reads.costsReference(selection, windowMs, timeZoneOffsetMinutes),
+    [reads, selection, windowMs, timeZoneOffsetMinutes]);
   const demand = { accountLifetime: lifetime, targetMachineId: reads.targetMachineId, active, follow: true, createClient: createResourceClient };
   const costs = useMachineServiceResource({ ...demand, reference: costsReference, projection: COSTS_PROJECTION });
-  const calls = useMachineServiceResource({ ...demand, reference: callsReference, projection: CALLS_PROJECTION });
+  const { items, more, failure: callsFailure, refresh: refreshCalls } = props.calls;
   const scope = lifetime?.scope ?? null;
   const totals = costs?.value ?? null;
   const { pricing, failure: pricingFailure, retry: retryPricing } = useAppCallsPricing(active ? scope : null, totals, props.readPrices);
@@ -143,21 +144,22 @@ export function TelemetryAppLlmCalls(
 
   const priced = React.useMemo(() => {
     if (!totals || !pricing) return null;
-    const usage = projectAppCallsUsageV1(totals, pricing.catalog, pricing.viewerOverrides, { granularity, costMode: 'api_equivalent' });
+    const usage = projectAppCallsUsageV1(totals, pricing.catalog, pricing.viewerOverrides,
+      { granularity, timeZoneOffsetMinutes, costMode: 'api_equivalent' });
     const facts = usage.accounting.costFacts ?? [];
     const hasApiPrice = facts.some(fact => fact.kind === 'api_equivalent' && isMonetaryUsageFact(fact) && fact.amountUsd !== null);
     const hasReportedCost = facts.some(fact => fact.kind === 'reported' && fact.amountUsd !== null);
     const query: UsageQuery = normalizeUsageQuery({
       period: { startMs: totals.since, endMs: totals.until }, metric: 'cost',
-      costBasis: !hasApiPrice && hasReportedCost ? 'reported' : 'api_equivalent', granularity,
+      costBasis: !hasApiPrice && hasReportedCost ? 'reported' : 'api_equivalent', granularity, timeZoneOffsetMinutes,
       breakdown: ['model'], sources: [usageAppCallsSourceId(environmentId)], includeComparison: false,
     });
     return { query, routes: usage.routeBreakdown, slice: appCallsUsageSlice({ key: `environment-llm:${environmentId}`, query, usage,
       catalog: pricing.catalog, viewerOverrides: pricing.viewerOverrides, readAtMs: totals.until }) };
-  }, [environmentId, granularity, pricing, totals]);
+  }, [environmentId, granularity, pricing, timeZoneOffsetMinutes, totals]);
   const refreshAll = React.useCallback(async () => {
-    await Promise.all([costs?.refresh(), calls?.refresh(), retryPricing()]);
-  }, [calls, costs, retryPricing]);
+    await Promise.all([costs?.refresh(), refreshCalls?.(), retryPricing()]);
+  }, [costs, refreshCalls, retryPricing]);
   const facts = React.useMemo((): UsageWidgetSuppliedFacts | null => scope && priced ? {
     authority: scope, query: priced.query, slice: priced.slice, pending: false, error: null, refresh: refreshAll,
   } : null, [priced, refreshAll, scope]);
@@ -169,11 +171,11 @@ export function TelemetryAppLlmCalls(
 
   // What the window shows, as the page's filter chips (lab p7Flows-metrics chips): the services and versions the
   // retained calls report. A choice applies at once; the chosen one stays offered while it narrows the calls.
-  const services = React.useMemo(() => [...new Set([...(calls?.value ?? []).flatMap(call => call.serviceName ? [call.serviceName] : []),
-    ...(selection.serviceName ? [selection.serviceName] : [])])].sort(), [calls?.value, selection.serviceName]);
-  const versions = React.useMemo(() => [...new Set([...(calls?.value ?? []).flatMap(call =>
+  const services = React.useMemo(() => [...new Set([...(items ?? []).flatMap(call => call.serviceName ? [call.serviceName] : []),
+    ...(selection.serviceName ? [selection.serviceName] : [])])].sort(), [items, selection.serviceName]);
+  const versions = React.useMemo(() => [...new Set([...(items ?? []).flatMap(call =>
     call.serviceVersion && (!selection.serviceName || call.serviceName === selection.serviceName) ? [call.serviceVersion] : []),
-  ...(selection.serviceVersion ? [selection.serviceVersion] : [])])].sort(), [calls?.value, selection.serviceName, selection.serviceVersion]);
+  ...(selection.serviceVersion ? [selection.serviceVersion] : [])])].sort(), [items, selection.serviceName, selection.serviceVersion]);
   const allServices = t('deploymentTelemetry.llm.allServices');
   const allVersions = t('deploymentTelemetry.metrics.allVersions');
   const filters = (
@@ -196,7 +198,7 @@ export function TelemetryAppLlmCalls(
     </View>
   );
 
-  const failure = costs?.error ?? calls?.error;
+  const failure = costs?.error ?? callsFailure;
   if (failure) {
     return (
       <View style={styles.body} testID="project-deployments.telemetry.llm">
@@ -214,7 +216,7 @@ export function TelemetryAppLlmCalls(
   }
   // Nothing recorded in the window and nothing narrowed: one state says so, instead of each card saying "nothing"
   // (lab p7Cost-empty). A filter that narrows to nothing keeps the cards, so the filter stays in reach.
-  if (!pricingFailure && facts && !routeFacts && calls?.value?.length === 0 && !selection.serviceName && !selection.serviceVersion) {
+  if (!pricingFailure && facts && !routeFacts && items?.length === 0 && !selection.serviceName && !selection.serviceVersion) {
     return (
       <View style={styles.body} testID="project-deployments.telemetry.llm">
         <SurfaceStateCard
@@ -262,8 +264,9 @@ export function TelemetryAppLlmCalls(
       {/* The retained calls are a card of their own, titled like the cards above them (design review D5). */}
       <TelemetryCard testID="project-deployments.telemetry.llm.calls.frame" title={t('deploymentTelemetry.llm.calls')}>
         <CaptureAppLlmCalls
-          items={calls?.value ?? []}
-          loading={!calls?.value}
+          items={items ?? []}
+          loading={items === undefined}
+          more={more}
           locale={locale}
           modelLabel={appCallModelLabel}
           providerLabel={appCallProviderLabel}

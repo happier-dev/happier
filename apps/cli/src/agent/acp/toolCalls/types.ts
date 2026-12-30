@@ -61,6 +61,7 @@ export type MergedAcpToolCall = Readonly<{
     status: AcpToolLifecycleStatus;
     rawInput?: unknown;
     content?: readonly unknown[];
+    contentReportedWhilePending?: true;
     locations?: readonly unknown[];
     observedAtMs: number;
 }>;
@@ -75,6 +76,8 @@ export type MergedAcpToolResult = Readonly<{
     toolName: string;
     status: Extract<AcpToolLifecycleStatus, 'completed' | 'failed' | 'cancelled'>;
     rawOutput?: unknown;
+    /** ACP command output blocks can carry text absent from rawOutput. */
+    commandContent?: readonly unknown[];
     error?: unknown;
     isError: boolean;
     observedAtMs: number;

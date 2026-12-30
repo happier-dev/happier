@@ -84,10 +84,11 @@ function buildFixture(environmentId: string, idx: number, withHistory: boolean) 
     return { environmentId, automationId, triggerId, sourceInstanceId, checkId, source: boundSource, projection, history };
 }
 
-it('batches multi-environment saved-check definition reads into 1 sourceInstanceIds RPC in refresh and stopDefinitionChanges (W3-1)', async () => {
+it('batches multi-environment saved-check definition reads into one Environment inventory request in refresh and stopDefinitionChanges (W3-1)', async () => {
     const envs = ['env-a', 'env-b', 'env-c'] as const;
     // Available history on a different Check cannot stand in for the primary's missing history.
     const fixtures = envs.map((envId, idx) => buildFixture(envId, idx + 1, envId !== 'env-c'));
+    const paused = { ...fixtures[0]!.source, automationId: 'auto-paused', triggerId: 'trigger-paused', enabled: false };
     const lifetime = { scope: { serverId: 'srv-batch', accountId: 'acct-1' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
 
     readHealthResultProjectionsForSourcesMock.mockImplementation(async (_kv: unknown, sourceIds: readonly string[]) => {
@@ -98,8 +99,13 @@ it('batches multi-environment saved-check definition reads into 1 sourceInstance
         return map;
     });
 
-    listWorkflowTriggerPageMock.mockImplementation(async (request: { healthSource?: { environmentId?: string; sourceInstanceIds?: readonly string[] } }) => {
+    listWorkflowTriggerPageMock.mockImplementation(async (request: { healthSource?: { environmentId?: string; environmentIds?: readonly string[]; sourceInstanceIds?: readonly string[] } }) => {
         const hs = request.healthSource;
+        const environmentIds = hs?.environmentIds;
+        if (environmentIds) {
+            return { healthSources: [...fixtures.map(f => f.source), paused].filter(({ source: { subject } }) =>
+                subject.kind === 'environment' && environmentIds.includes(subject.environmentId)) };
+        }
         if (hs?.sourceInstanceIds) {
             return { healthSources: fixtures.filter(f => hs.sourceInstanceIds!.includes(f.sourceInstanceId)).map(f => f.source) };
         }
@@ -117,7 +123,8 @@ it('batches multi-environment saved-check definition reads into 1 sourceInstance
                 expect(snapshots.get(envId)?.pending).toBe(false);
                 expect(snapshots.get(envId)?.observations).toHaveLength(2);
                 expect(snapshots.get(envId)?.observations[0]?.environmentId).toBe(envId);
-                expect(snapshots.get(envId)?.definitions.sources).toHaveLength(1);
+                expect(snapshots.get(envId)?.definitions.sources.map(source => source.automationId))
+                    .toEqual(envId === 'env-a' ? ['auto-env-a', 'auto-paused'] : [`auto-${envId}`]);
                 expect(snapshots.get(envId)?.definitions.sources[0]?.automationId).toBe(`auto-${envId}`);
             }
         });
@@ -125,11 +132,11 @@ it('batches multi-environment saved-check definition reads into 1 sourceInstance
             expect(snapshots.get(environmentId)?.primaryHistory).toEqual({ name: `Primary for ${environmentId}`, history });
         }
 
-        // N=3 environments must fan in to 1 batched listWorkflowTriggerPage call using sourceInstanceIds.
+        // N=3 environments must fan in to 1 batched listWorkflowTriggerPage inventory request.
         expect(listWorkflowTriggerPageMock).toHaveBeenCalledTimes(1);
         expect(listWorkflowTriggerPageMock).toHaveBeenNthCalledWith(
             1,
-            { healthSource: { sourceInstanceIds: fixtures.map(f => f.sourceInstanceId) } },
+            { healthSource: { environmentIds: envs } },
             expect.objectContaining({ accountLifetime: lifetime }),
         );
 
@@ -151,7 +158,7 @@ it('batches multi-environment saved-check definition reads into 1 sourceInstance
             }
             if (label === 'gap') {
                 expect(listWorkflowTriggerPageMock).toHaveBeenCalledWith(
-                    { healthSource: { sourceInstanceIds: fixtures.map(f => f.sourceInstanceId) } },
+                    { healthSource: { environmentIds: envs } },
                     expect.objectContaining({ accountLifetime: lifetime }));
             }
         }

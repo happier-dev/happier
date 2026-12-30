@@ -66,6 +66,7 @@ import {
     readAccountSecurityProjection,
 } from './accountSecurityProjectionStore';
 import { presentAccountRecoveryKeyEntry } from './presentAccountRecoveryKeyEntry';
+import { usePresentedAccountSecurityProjectionRefresh } from './useAccountSecurityProjection';
 
 type SectionState =
     | Readonly<{ kind: 'loading' }>
@@ -154,6 +155,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
     /** Exact credential-bound Account when a routed Security screen already resolved it. */
     accountId?: string;
     verificationToken?: string | null;
+    onEnrollmentCompleted?: (verificationToken: string) => void;
     connectIntent?: boolean;
     prefilledEmail?: string;
     /** A request from another row in the same Security page. */
@@ -321,8 +323,8 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
     }, [accountId, activeServer.serverId, activeServer.serverUrl, openForm]);
 
     /**
-     * Reads the projection through the shared owner. The mount read joins a read already in flight
-     * for this scope (the Account overview's); every later read (retry, after a mutation) is fresh.
+     * Presentation and Home changes share reads with the Account overview. Explicit retry and
+     * post-mutation reads start fresh.
      */
     const reload = React.useCallback(async (options?: Readonly<{ joinInFlight?: boolean }>) => {
         if (!auth.credentials || !scopeKey) return;
@@ -340,12 +342,16 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         } catch (cause) {
             if (!mountedRef.current || !accountLifetime.isCurrent()
                 || scopeKeyRef.current !== requestedScopeKey) return;
-            setState({ kind: 'unavailable', scopeKey: requestedScopeKey, problem: describeEmailPasswordFailure(cause) });
-            onProjectionRef.current?.(null);
+            const known = options?.joinInFlight ? getLastKnownAccountSecurityProjection(requestedScopeKey) : null;
+            setState(known
+                ? { kind: 'ready', scopeKey: requestedScopeKey, projection: known }
+                : { kind: 'unavailable', scopeKey: requestedScopeKey, problem: describeEmailPasswordFailure(cause) });
+            onProjectionRef.current?.(known);
         }
     }, [auth.credentials, client, scopeKey]);
 
-    React.useEffect(() => { void reload({ joinInFlight: true }); }, [reload]);
+    const refresh = React.useCallback(() => { void reload({ joinInFlight: true }); }, [reload]);
+    usePresentedAccountSecurityProjectionRefresh(scopeKey, refresh);
 
     const closeForm = React.useCallback(() => {
         setPendingPlainPasswordOAuth(null);
@@ -374,14 +380,16 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         closeForm();
     }, [closeForm]);
 
-    const completePlainPasswordEnrollment = React.useCallback(async () => {
+    const { onEnrollmentCompleted } = props;
+    const completePlainPasswordEnrollment = React.useCallback(async (verificationToken: string | undefined) => {
         const requestedScopeKey = scopeKey;
         if (!requestedScopeKey || !mountedRef.current || scopeKeyRef.current !== requestedScopeKey) return;
         setProblem(null);
         closeForm();
         setOutcome('set_up');
+        if (verificationToken) onEnrollmentCompleted?.(verificationToken);
         await reload();
-    }, [closeForm, reload, scopeKey]);
+    }, [closeForm, onEnrollmentCompleted, reload, scopeKey]);
 
     const reportPlainPasswordEnrollmentApprovalFailure = React.useCallback((code: string) => {
         if (!mountedRef.current || scopeKeyRef.current !== scopeKey) return;
@@ -436,7 +444,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                     actionId: 'account.password.enroll',
                     scope: { serverId: activeServer.serverId, accountId },
                     expectedInput: actionInput,
-                    onSucceeded: completePlainPasswordEnrollment,
+                    onSucceeded: () => completePlainPasswordEnrollment(actionInput.verificationToken),
                     onFailed: reportPlainPasswordEnrollmentApprovalFailure,
                 }));
                 setProblem(describeEmailPasswordFailure(
@@ -646,7 +654,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                 signal,
             );
             if (submission === 'approval_pending' || !mountedRef.current || signal.aborted) return;
-            await completePlainPasswordEnrollment();
+            await completePlainPasswordEnrollment(verificationToken);
         });
     }, [
         activeServer.serverId,
@@ -833,7 +841,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                 signal,
             );
             if (!completed || !mountedRef.current || signal.aborted) return;
-            await completePlainPasswordEnrollment();
+            await completePlainPasswordEnrollment(enrollmentVerificationToken);
         }, { credentialField: 'password' });
     };
 
@@ -877,7 +885,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                             signal,
                         });
                         const submission = await submitPreparedPlainPasswordEnrollment(enrollment, signal);
-                        if (submission === 'completed') await completePlainPasswordEnrollment();
+                        if (submission === 'completed') await completePlainPasswordEnrollment(enrollmentVerificationToken);
                     } finally {
                         key.secret.fill(0);
                         key.locator?.fill(0);
@@ -928,7 +936,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                             signal,
                         );
                         if (!completed || !mountedRef.current || signal.aborted) return;
-                        await completePlainPasswordEnrollment();
+                        await completePlainPasswordEnrollment(enrollmentVerificationToken);
                         return;
                     } else {
                         reauthentication = {
@@ -945,7 +953,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                     signal,
                 );
                 if (submission === 'approval_pending') return;
-                await completePlainPasswordEnrollment();
+                await completePlainPasswordEnrollment(enrollmentVerificationToken);
                 return;
             } else if (e2ee) {
                 const enrollmentToken = props.verificationToken ?? null;
@@ -1048,6 +1056,9 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         setOutcome(openForm === 'remove_password'
             ? 'removed'
             : enrolled ? 'changed' : 'set_up');
+        if (openForm === 'change_password' && !enrolled && enrollmentVerificationToken) {
+            onEnrollmentCompleted?.(enrollmentVerificationToken);
+        }
         if (props.passwordApproval) {
             props.passwordApproval.onComplete(openForm === 'remove_password' ? 'removed' : enrolled ? 'updated' : 'enrolled');
         } else {
@@ -1326,9 +1337,9 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         if (requestedEnrollment === enrolled) {
             return (
                 <View style={styles.body}>
-                    <FormError message={resolveEmailPasswordProblemMessage(describeEmailPasswordFailure(
-                        new HappyError('credential_revision_conflict', false, { code: 'credential_revision_conflict' }),
-                    ))} />
+                    <FormError message={requestedEnrollment
+                        ? t('settingsAccount.nativePassword.approvalPasswordAlreadySet')
+                        : t('settingsAccount.nativePassword.approvalPasswordNotSet')} />
                     <RoundButton
                         size="small"
                         display="inverted"

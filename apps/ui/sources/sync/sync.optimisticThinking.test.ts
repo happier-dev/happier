@@ -659,6 +659,25 @@ describe('sync.sendMessage optimistic thinking', () => {
         expect(storage.getState().sessions[sessionId].optimisticThinkingAt ?? null).not.toBeNull();
     });
 
+    it.each(['sendMessage', 'submitMessage'] as const)('hydrates the named Home instead of using another Home\'s Session with the same id (%s)', async method => {
+        const sessionId = `s_same_id_two_homes_${method}`;
+        const other = await upsertServerProfile({ serverUrl: 'https://send-other.example.test', name: 'Send other' });
+        const named = await upsertServerProfile({ serverUrl: 'https://send-named.example.test', name: 'Send named' });
+        const { sync } = await import('./sync');
+        sync.encryption = await Encryption.create(new Uint8Array(32).fill(9));
+        const emitWithAck = vi.fn(async () => ({ ok: true, id: 'm1', seq: 1, localId: null, didWrite: true })) as any;
+        sync.setMessageTransport({ emitWithAck, send: vi.fn() });
+        storage.getState().applySessions([{ ...createSession({ sessionId }), encryptionMode: 'plain', serverId: other.id }]);
+        const hydrate = vi.spyOn(sync, 'ensureSessionVisibleForMessageRoute')
+            .mockResolvedValue({ kind: 'missing', sessionId, serverId: named.id, cause: 'not_found' });
+
+        await expect(sync[method](sessionId, 'for the named Home', undefined, undefined, { serverId: named.id }))
+            .rejects.toThrow();
+
+        expect(hydrate).toHaveBeenCalledWith(sessionId, { forceRefresh: true, serverId: named.id });
+        expect(emitWithAck).not.toHaveBeenCalled();
+    });
+
     it('prefers session runtime RPC for active sessions so steering-capable agents receive the user message directly', async () => {
         const sessionId = 's_active_runtime_rpc';
         storage.getState().applySessions([createSession({ sessionId })]);
@@ -992,7 +1011,7 @@ describe('sync.sendMessage optimistic thinking', () => {
         await sync.fetchPendingMessages(sessionId);
 
         expect(requestSpy.mock.calls.map(([path, init]) => [path, init])).toContainEqual([
-            `/v2/sessions/${sessionId}/pending?includeDiscarded=1`,
+            `/v2/sessions/${sessionId}/pending?includeDiscarded=1&includeNativeAnswers=1`,
             { method: 'GET', cache: 'no-store' },
         ]);
         expect(storage.getState().sessionPending[sessionId]?.messages).toEqual([
@@ -1189,7 +1208,7 @@ describe('sync.sendMessage optimistic thinking', () => {
 
             await vi.waitFor(() => {
                 expect(requestSpy.mock.calls.map(([path, init]) => [path, init?.method])).toContainEqual([
-                    `/v2/sessions/${sessionId}/pending?includeDiscarded=1`,
+                    `/v2/sessions/${sessionId}/pending?includeDiscarded=1&includeNativeAnswers=1`,
                     'GET',
                 ]);
                 expect(storage.getState().sessionPending[sessionId]?.messages).toEqual([]);
@@ -1268,7 +1287,7 @@ describe('sync.sendMessage optimistic thinking', () => {
                 (sync as any).applyMessages(sessionId, committed);
                 await vi.waitFor(() => {
                     expect(requestSpy.mock.calls.map(([path, init]) => [path, init?.method]).sort()).toEqual([
-                        [`/v2/sessions/${sessionId}/pending?includeDiscarded=1`, 'GET'],
+                        [`/v2/sessions/${sessionId}/pending?includeDiscarded=1&includeNativeAnswers=1`, 'GET'],
                         [`/v2/sessions/${sessionId}/execution-runs/run-a/pending?includeDiscarded=1`, 'GET'],
                         [`/v2/sessions/${sessionId}/execution-runs/run-b/pending?includeDiscarded=1`, 'GET'],
                     ].sort());
@@ -2057,6 +2076,53 @@ describe('sync.sendMessage optimistic thinking', () => {
             });
         } finally {
             sync.setActiveEndpointSupervisor(null);
+        }
+    });
+
+    it('surfaces a fresh sign-in refusal before retrying a disconnected send', async () => {
+        const answerProbe = async () => {
+            await new Promise(resolve => setTimeout(resolve, 10));
+            return Response.json({ error: 'invalid_token' }, { status: 401 });
+        };
+        const sessionId = 'retry-after-disconnect';
+        const snapshot = getActiveServerSnapshot();
+        const token = 'session-token';
+        storage.getState().applySessions([createSession({ sessionId })]);
+        const encryption = await Encryption.create(new Uint8Array(32).fill(9));
+        await encryption.initializeSessions(new Map([[sessionId, null]]));
+        const { sync } = await import('./sync');
+        Object.assign(sync, { credentials: { token }, encryption });
+        vi.spyOn(apiSocket, 'sessionRPC').mockRejectedValue(createRpcMethodNotAvailableError());
+
+        const { acquireEndpointSupervisorForServer } = await import('@/sync/runtime/connectivity/endpointSupervisorPool');
+        const { resetRuntimeFetch, setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        let disconnected = false;
+        setRuntimeFetch(async (input) => {
+            if (disconnected && new URL(String(input)).pathname === '/v1/auth/ping') {
+                return await answerProbe();
+            }
+            return new Response(null, { status: 200 });
+        });
+        const lease = await acquireEndpointSupervisorForServer({
+            serverId: snapshot.serverId, serverUrl: snapshot.serverUrl, tokenOverride: token,
+        });
+        const send = vi.fn();
+        sync.setMessageTransport({
+            emitWithAck: vi.fn(async () => {
+                disconnected = true;
+                throw new Error('transport disconnected');
+            }),
+            send,
+        });
+        try {
+            expect(lease.supervisor.getState().phase).toBe('online');
+            await expect(sync.sendMessage(sessionId, 'retry after disconnect')).rejects.toMatchObject({
+                code: 'not_authenticated',
+            });
+            expect(send).not.toHaveBeenCalled();
+        } finally {
+            await lease.release({ immediate: true });
+            resetRuntimeFetch();
         }
     });
 
@@ -2896,7 +2962,7 @@ describe('sync.sendMessage optimistic thinking', () => {
 
         expect(requests).toEqual([
             { path: `/v2/sessions/${sessionId}/pending/${localId}/action`, method: 'PATCH' },
-            { path: `/v2/sessions/${sessionId}/pending?includeDiscarded=1`, method: 'GET' },
+            { path: `/v2/sessions/${sessionId}/pending?includeDiscarded=1&includeNativeAnswers=1`, method: 'GET' },
         ]);
     });
 
@@ -3207,7 +3273,9 @@ describe('sync.sendMessage optimistic thinking', () => {
         await vi.runAllTimersAsync();
 
         expect(emitWithAck).not.toHaveBeenCalled();
-        expect(storage.getState().sessionPending[sessionId]?.messages ?? []).toEqual([]);
+        expect(storage.getState().sessionPending[sessionId]?.messages).toEqual([
+            expect.objectContaining({ localId: 'p-retry-blocked', text: 'do not retry', sendState: 'failed' }),
+        ]);
         expect((sync as any).pendingMessageCommitRetryTimers.has(`${sessionId}:p-retry-blocked`)).toBe(false);
         vi.useRealTimers();
     });

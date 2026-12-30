@@ -1,5 +1,6 @@
+import * as React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, createDeferred, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -39,8 +40,11 @@ it('retains finite list loading, profile-qualified entries, typed unavailable an
     return { body: { v: 1, actionId: 'browser.extensions.list', requestId: envelope.requestId, execution: { ok: true, result: value } } };
   } });
   let presented = false;
+  let reachable = true;
+  let held = true;
+  const offline = [{ machineId, reason: { kind: 'action', code: 'target_unavailable' } }] as const;
   const hook = await renderHook(() => useBrowserExtensionsInventory({ scope: account.accountLifetime.scope,
-    machineIds: [machineId], presented }));
+    machineIds: held && reachable ? [machineId] : [], offline: held && !reachable ? offline : [], presented }));
   try {
     await flushHookEffects();
     expect(homes.requestsFor(path)).toHaveLength(0);
@@ -81,9 +85,22 @@ it('retains finite list loading, profile-qualified entries, typed unavailable an
     await vi.waitFor(() => expect(hook.getCurrent().coverage).toMatchObject({ unavailable: [{
       machineId, reason: { kind: 'browser', value: { status: 'unavailable', code: 'managed_browser_required' } },
     }] }));
-    expect(hook.getCurrent().rows).toEqual([]);
+    expect(hook.getCurrent().rows).toHaveLength(2);
+    expect(hook.getCurrent().rows[1]).toBe(unchangedProfile);
+    expect(hook.getCurrent().rows[0]).toMatchObject({ native: { extension: { version: '2.0' } } });
     const { inventoryFamilyDiagnosticCode } = await import('@/components/store/inventory/inventoryCoverage');
     expect(inventoryFamilyDiagnosticCode(hook.getCurrent().coverage as never)).toBe('managed_browser_required');
+    const lastKnownRows = hook.getCurrent().rows;
+    reachable = false;
+    await hook.rerender();
+    await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ rows: lastKnownRows, coverage: { unavailable: offline } }));
+    expect(homes.requestsFor(path)).toHaveLength(3);
+    held = false;
+    await hook.rerender();
+    await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ rows: [], coverage: 'available' }));
+    expect(homes.requestsFor(path)).toHaveLength(3);
+
+    held = reachable = true;
     value = { status: 'ready', entries: [] };
     await act(async () => hook.getCurrent().refresh());
     await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ rows: [], coverage: 'available' }));
@@ -170,50 +187,62 @@ it('lists each held Machine once per open as Machines leave and rejoin, and keep
   } finally { await hook.unmount(); account.dispose(); }
 });
 
-it('reads only Machines presence reports reachable; offline ones settle from presence without a read, and one coming online is read', async () => {
+it('explains sleeping Machines without Retry, and keeps Retry for a read failure after a presence push', async () => {
   const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
-  const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+  const { createHydratedPlainMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
   const { useInstalledScope } = await import('./storeAccountAdmission');
   const { useInstalledBrowserExtensions } = await import('./storeBrowserExtensions');
+  const { ManagedInventoryCoverage } = await import('../inventory/ManagedInventoryCoverage');
+  const { t } = await import('@/text');
   const serverId = await homes.addHome({ name: 'Browser presence', serverUrl: 'https://browser-extensions-presence.test',
     serverIdentityId: 'srv_browser_extensions_presence', accountId: 'alice', currentAccount: true });
   const account = await captureLazyActionAccountContext(serverId);
   const scope = account.accountLifetime.scope;
-  const online = { ...createMachineFixture({ id: 'machine-online', activeAt: Date.now() }), installationId: 'installation-online' };
-  const offline = ['machine-off-1', 'machine-off-2', 'machine-off-3'].map(id => ({ ...createMachineFixture({ id, active: false, activeAt: 1 }),
-    installationId: `installation-${id}` }));
-  const all = [online, ...offline];
-  for (const machine of all) homes.answer(serverId, `/v1/machines/${machine.id}`, { body: { machine } });
+  let machines = ['Work laptop', 'Travel laptop'].map((displayName, index) => {
+    const id = `machine-off-${index}`;
+    return createHydratedPlainMachineFixture({ id, accountId: 'alice', machine: {
+      active: false, activeAt: 1, metadata: createMachineMetadataFixture({ displayName }), installationId: `installation-${id}`,
+    } });
+  });
+  const readMachine = (id: string) => {
+    const machine = machines.find(candidate => candidate.id === id);
+    return machine ? createPlainMachineRowFixture({ id, accountId: 'alice', machine }) : null;
+  };
+  for (const { id } of machines) homes.answer(serverId, `/v1/machines/${id}`, { select: () => ({ body: { machine: readMachine(id) } }) });
   homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async input => ({
-    body: await createMachineReadBatchResponseFixture(input, id => all.find(machine => machine.id === id) ?? null).json(),
+    body: await createMachineReadBatchResponseFixture(input, readMachine).json(),
   }) });
   const path = '/v1/actions/browser.extensions.list';
-  const extensionId = 'd'.repeat(32);
-  homes.answer(serverId, path, { select: async body => {
-    const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
-    return { body: { v: 1, actionId: 'browser.extensions.list', requestId: envelope.requestId, execution: { ok: true, result: {
-      status: 'ready', entries: [{ profileId: 'work', restartRequired: false, extension: { id: extensionId, name: 'Reader', version: '1.0',
-        enabled: true, source: { kind: 'webStore', extensionId }, directory: '/browser/extensions/reader', permissions: [], hostPermissions: [] } }] } } } };
+  homes.answer(serverId, path, { select: body => {
+    const request = ExternalActionRequestEnvelopeV1Schema.parse(body);
+    expect(request.input).toMatchObject({ machineId: machines[0]!.id });
+    return { body: { v: 1, actionId: 'browser.extensions.list', requestId: request.requestId,
+      execution: { ok: true, result: { status: 'unavailable', code: 'managed_browser_required' } } } };
   } });
-  await publishMachineInventoryForTest(scope, all);
+  await publishMachineInventoryForTest(scope, machines);
   const input = { scope, machine: null, projectKey: null } as const;
-  const hook = await renderHook(() => useInstalledBrowserExtensions(input, { presented: true }, useInstalledScope(input)));
-  // A Machine settled from presence carries the Home's own refusal; a Machine that was read carries its read's outcome.
-  // (Machines published to local inventory route this harness's read off HTTP, so the read count itself is measured live.)
-  const reasons = () => {
-    const coverage = hook.getCurrent().coverage;
-    const failures = typeof coverage === 'object' ? 'partial' in coverage ? coverage.partial : 'unavailable' in coverage ? coverage.unavailable : [] : [];
-    return Object.fromEntries((failures as readonly { machineId: string; reason: { code?: string } }[])
-      .map(entry => [entry.machineId, entry.reason.code === 'target_unavailable' ? 'presence' : 'read']));
-  };
+  function Coverage() {
+    const result = useInstalledBrowserExtensions(input, { presented: true }, useInstalledScope(input));
+    return <ManagedInventoryCoverage families={[{ kind: 'browserExtension', result }]} testIDPrefix="store.installed" sectionsPage />;
+  }
+  const screen = await renderScreen(<Coverage />);
+  const workOffline = t('errors.machineNotAnsweringNamed', { machine: 'Work laptop' });
+  const travelOffline = t('errors.machineNotAnsweringNamed', { machine: 'Travel laptop' });
+  const unavailable = t('storeInstalled.sectionUnavailable');
   try {
-    await vi.waitFor(() => expect(reasons()).toEqual({ 'machine-online': 'read', 'machine-off-1': 'presence',
-      'machine-off-2': 'presence', 'machine-off-3': 'presence' }), { timeout: 20000 });
-    // A Machine coming online through the existing presence path is read; the others are still not.
-    await act(async () => { await publishMachineInventoryForTest(scope, [online, { ...offline[0]!, active: true, activeAt: Date.now() }, offline[1]!, offline[2]!]); });
-    await vi.waitFor(() => expect(reasons()).toEqual({ 'machine-online': 'read', 'machine-off-1': 'read',
-      'machine-off-2': 'presence', 'machine-off-3': 'presence' }), { timeout: 20000 });
-  } finally { await hook.unmount(); account.dispose(); }
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(workOffline));
+    expect(screen.getTextContent()).toContain(travelOffline);
+    expect(screen.getTextContent()).not.toContain(t('capabilities.store.retry'));
+    expect(homes.requestsFor(path)).toHaveLength(0);
+    machines = [{ ...machines[0]!, active: true, activeAt: Date.now() }, machines[1]!];
+    await act(async () => { await publishMachineInventoryForTest(scope, machines); });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(unavailable));
+    expect(homes.requestsFor(path)).toHaveLength(1);
+    expect(screen.findByTestId('store.installed.coverage.unavailable.retry')).not.toBeNull();
+    expect(screen.getTextContent()).not.toContain(workOffline);
+    expect(screen.getTextContent().split(travelOffline)).toHaveLength(2);
+    expect(screen.getTextContent().split(unavailable)).toHaveLength(2);
+  } finally { await screen.unmount(); account.dispose(); }
 });
 
 it('lists a saved profile with no extensions as its own row, so its page is reachable from Installed', async () => {

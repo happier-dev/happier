@@ -1,4 +1,6 @@
+import type { ServerAccountReadContext } from './serverAccountReadContext';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolveLocalServicePreviewPlatform } from '@/sync/domains/local/services/preview/platform';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import {
     isTokenOnlyAuthCredentials,
@@ -28,7 +30,7 @@ import { doesMachineAdministrationTargetMatchActiveAccount, resolveFreshMachineA
 import { storage } from '@/sync/domains/state/storageStore';
 import { parseToken } from '@/utils/auth/parseToken';
 import { fetchAccountEncryptionMode } from './apiAccountEncryptionMode';
-import { createProviderAccountDaySummaryBatch, getAddressedProviderAccountUsageRecord, openAddressedProviderAccountUsageRecord, resolveActiveProviderAccountUsageStorage } from './apiProviderAccountUsage';
+import { createProviderAccountDaySummaryBatch, getAddressedProviderAccountUsageRecord, openAddressedProviderAccountUsageRecord, resolveActiveProviderAccountUsageStorage, resolveAddressedProviderAccountUsageStorage } from './apiProviderAccountUsage';
 import { projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { resolveConnectedServicePlanLabel } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 
@@ -36,6 +38,7 @@ export type QualifiedConnectedAccountQuotaTransportContext = Readonly<{
     credentials: AuthCredentials;
     ref: QualifiedConnectedAccountRef;
     serverBasis: ExpectedActiveServerFetchBasis;
+    accountRead?: ServerAccountReadContext;
     /** Null disables Machine execution. Omission uses the Administration choice for Machine-scoped refresh. */
     refreshMachineId?: string | null;
 }>;
@@ -48,8 +51,8 @@ type QueuedQuotaRead = Readonly<{
 const quotaReadWaves = new Map<string, QueuedQuotaRead[]>();
 
 function readQualifiedQuotaInWave(context: QualifiedConnectedAccountQuotaTransportContext): Promise<QuotaResponse> {
-    const { credentials, ref, serverBasis } = context;
-    const key = JSON.stringify([serverBasis.serverId, serverBasis.generation, resolveAuthCredentialsScopeKey(credentials)]);
+    const { credentials, ref, serverBasis, accountRead } = context;
+    const key = accountRead?.readTransport.key ?? JSON.stringify([serverBasis.serverId, serverBasis.generation, resolveAuthCredentialsScopeKey(credentials)]);
     let wave = quotaReadWaves.get(key);
     if (!wave) {
         const queued: QueuedQuotaRead[] = [];
@@ -64,7 +67,7 @@ function readQualifiedQuotaInWave(context: QualifiedConnectedAccountQuotaTranspo
             const requests = queued.map(({ ref }) => ({ source: { ref, bindingKind: 'account' as const }, query: { quota: { ref } } }));
             const readBatch = createProviderAccountDaySummaryBatch(requests);
             for (const [index, item] of queued.entries()) {
-                item.settle(readBatch(requests[index]!.source, credentials, { expectedActiveServer: serverBasis })!.quota!);
+                item.settle(readBatch(requests[index]!.source, credentials, accountRead ? { readTransport: accountRead.readTransport } : { expectedActiveServer: serverBasis })!.quota!);
             }
         });
     }
@@ -76,7 +79,7 @@ export async function readQualifiedConnectedAccountQuotaCredentialContext(
     context: QualifiedConnectedAccountQuotaTransportContext,
 ): Promise<ProviderAccountUsageOrganizationContext> {
     const credential = await getQualifiedConnectedAccountCredentialV4(context.credentials, context.ref, {
-        request: createServerFetchForActiveServer(context.serverBasis),
+        request: context.accountRead?.request ?? createServerFetchForActiveServer(context.serverBasis),
     });
     if (!sameQualifiedConnectedAccountRef(credential.ref, context.ref)) {
         throw Object.assign(new Error('qualified_connected_account_credential_invalid'), {
@@ -100,16 +103,18 @@ export async function readQualifiedConnectedAccountQuota(
     refreshRequestedAt?: number;
 }> | null> {
     const hasContentCredential = !isTokenOnlyAuthCredentials(context.credentials);
-    const readStorage = () => resolveActiveProviderAccountUsageStorage(context.credentials, context.serverBasis);
+    const readStorage = () => context.accountRead
+        ? resolveAddressedProviderAccountUsageStorage(context.accountRead)
+        : resolveActiveProviderAccountUsageStorage(context.credentials, context.serverBasis);
     let accountStorageRead: ReturnType<typeof readStorage> | undefined;
     if (recordId) {
         const storagePromise = hasContentCredential ? (accountStorageRead = readStorage()) : fetchAccountEncryptionMode(context.credentials, {
-            usage: 'identity', request: createServerFetchForActiveServer(context.serverBasis, { credentials: context.credentials }),
+            usage: 'identity', request: context.accountRead?.request ?? createServerFetchForActiveServer(context.serverBasis, { credentials: context.credentials }),
         }).then(({ mode }) => mode);
         // Prevent an unhandled rejection if the addressed record falls through to the qualified route.
         void storagePromise.catch(() => undefined);
         const record = await getAddressedProviderAccountUsageRecord(context.credentials, recordId, {
-            expectedActiveServer: context.serverBasis,
+            ...(context.accountRead ? { readTransport: context.accountRead.readTransport } : { expectedActiveServer: context.serverBasis }),
         });
         // Source withdrawal and storage recovery still require the original
         // qualified read, which carries the server's typed refusal.
@@ -124,7 +129,7 @@ export async function readQualifiedConnectedAccountQuota(
     const response = batched !== undefined ? batched : await getQualifiedConnectedAccountQuotaV4(
         context.credentials,
         context.ref,
-        { expectedActiveServer: context.serverBasis },
+        context.accountRead ? { request: context.accountRead.request } : { expectedActiveServer: context.serverBasis },
     );
     if (!response) {
         // A connected account can have no provider usage record until its first
@@ -178,8 +183,10 @@ export function offersQualifiedAccountQuotaRefresh(
     availability: Pick<ReturnType<typeof readPluginAccountAvailability>, 'readAccountUiProjection'> | null,
     service: QualifiedConnectedAccountRef['service'],
 ): boolean {
-    return availability?.readAccountUiProjection()?.connectedAccountDescriptorsById?.[
-        buildQualifiedPluginContributionKey(service)]?.definition.accountQuota === true;
+    const descriptor = availability?.readAccountUiProjection()?.connectedAccountDescriptorsById?.[
+        buildQualifiedPluginContributionKey(service)]?.definition;
+    return descriptor?.accountQuota === true
+        && (descriptor.requiresMachineInBrowser !== true || resolveLocalServicePreviewPlatform() !== 'web');
 }
 
 export async function refreshQualifiedConnectedAccountQuota(

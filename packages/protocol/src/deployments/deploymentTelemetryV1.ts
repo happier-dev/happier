@@ -4,6 +4,13 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { DeploymentArtifactContentReferenceV1Schema } from './deploymentArtifactContentReferenceV1.js';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
 
+/** Authored service coordinates stay inside the Account-mode Machine content envelope. */
+export const DeploymentAppMachineBindingV1Schema = lazyZodSchema(() => z.strictObject({
+  serviceName: z.string().check(z.minLength(1)),
+  port: z.number().check(z.int(), z.minimum(1), z.maximum(65535)),
+}));
+export type DeploymentAppMachineBindingV1 = z.infer<typeof DeploymentAppMachineBindingV1Schema>;
+
 /** Deliberate enrichment choices. Older bindings omit these and remain off. */
 export const DeploymentTelemetryCapabilitiesV1Schema = lazyZodSchema(() => z.strictObject({
     metrics: z.optional(z.boolean()), appLlmCost: z.optional(z.boolean()), exceptions: z.optional(z.boolean()), events: z.optional(z.boolean()),
@@ -69,10 +76,14 @@ export const DeploymentTelemetryCollectorPinV1Schema = lazyZodSchema(() => z.str
 }));
 export type DeploymentTelemetryCollectorPinV1 = z.infer<typeof DeploymentTelemetryCollectorPinV1Schema>;
 
-/** A saved observer is bound to the installation recorded on its trigger. */
-export const DeploymentSavedHealthWatcherPinV1Schema = lazyZodSchema(() => z.extend(
+export const TELEMETRY_COLLECTOR_OWNER_OPEN_REQUIRED_V1 = 'telemetry_collector_owner_open_required';
+
+/** An exact installation pin, used by runtime Links and saved health observers. */
+export const DeploymentTelemetryInstallationPinV1Schema = lazyZodSchema(() => z.extend(
     DeploymentTelemetryCollectorPinV1Schema, { installationId: DeploymentIdentifierV1Schema },
 ));
+export const DeploymentSavedHealthWatcherPinV1Schema = DeploymentTelemetryInstallationPinV1Schema;
+export type DeploymentTelemetryInstallationPinV1 = z.infer<typeof DeploymentTelemetryInstallationPinV1Schema>;
 export type DeploymentSavedHealthWatcherPinV1 = z.infer<typeof DeploymentSavedHealthWatcherPinV1Schema>;
 
 /** An events-only credential that can be included in an app's client code. */

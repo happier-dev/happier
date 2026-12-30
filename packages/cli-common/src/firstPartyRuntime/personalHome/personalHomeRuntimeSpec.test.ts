@@ -19,6 +19,15 @@ describe('Personal Home runtime purpose', () => {
     const spec = createPersonalHomeRuntimeSpec({ canonicalServerUrl: 'http://127.0.0.1:43123' });
     expect(renderPersonalHomeRuntimeEnv({ spec, port: 43123 })).not.toHaveProperty('HAPPIER_AUTH_SIGN_IN_SERVICE_URL');
   });
+  it('names no Happier Cloud sign-in service in the alpha, whatever the build was given', () => {
+    vi.stubEnv('HAPPIER_BUILD_DEFAULT_PROFILE_JSON', JSON.stringify({ accountService: { url: 'https://api.happier.dev' } }));
+    const spec = createPersonalHomeRuntimeSpec({ canonicalServerUrl: 'http://127.0.0.1:43123' });
+    const alpha = renderPersonalHomeRuntimeEnv({ spec, port: 43123, releaseChannel: 'alpha' });
+    expect(alpha.HAPPIER_AUTH_SIGN_IN_SERVICE_MODE).toBe('self');
+    expect(alpha).not.toHaveProperty('HAPPIER_AUTH_SIGN_IN_SERVICE_URL');
+    expect(renderPersonalHomeRuntimeEnv({ spec, port: 43123, releaseChannel: 'preview' }).HAPPIER_AUTH_SIGN_IN_SERVICE_URL)
+      .toBe('https://api.happier.dev');
+  });
   it('preserves an existing self sign-in service when a later build supplies an Account service', () => {
     vi.stubEnv('HAPPIER_BUILD_DEFAULT_PROFILE_JSON', JSON.stringify({ accountService: { url: 'https://accounts.example.test' } }));
     const spec = createPersonalHomeRuntimeSpec({ canonicalServerUrl: 'http://127.0.0.1:43123' });
@@ -241,7 +250,7 @@ describe('Personal Home runtime purpose', () => {
           DATABASE_URL: 'file:/tmp/authoritative%20home.sqlite?socket_timeout=30&connection_limit=4',
         },
       });
-      expect(layout.databasePath).toBe('/tmp/authoritative home.sqlite');
+      expect(layout.databasePath).toBe('/tmp/authoritative%20home.sqlite');
     });
 
     it.each([
@@ -256,12 +265,12 @@ describe('Personal Home runtime purpose', () => {
       expect(() => resolvePersonalHomeRuntimeLayout(params)).toThrow('Personal Home requires a local SQLite DATABASE_URL');
     });
 
-    it('matches Prisma Windows file URL path semantics with query parameters', () => {
+    it('preserves the literal Windows database filename used by the server', () => {
       const layout = resolvePersonalHomeRuntimeLayout({
         homeDir: 'C:\\Users\\me',
         platform: 'win32',
         env: { DATABASE_URL: 'file:C:/Users/me/Happier%20QA/home.sqlite?socket_timeout=30' },
       });
-      expect(layout.databasePath).toBe('C:\\Users\\me\\Happier QA\\home.sqlite');
+      expect(layout.databasePath).toBe('C:\\Users\\me\\Happier%20QA\\home.sqlite');
     });
 });

@@ -45,6 +45,8 @@ export type MachinePresenceSummary = Readonly<{
     /** Selected recipient-safe lifecycle and heartbeat facts; UI presentation never reclassifies native power. */
     nativeState?: import('@happier-dev/protocol/machines/managed/managedMachineV1').ManagedMachineInputRuntimeV1['state'];
     nativeReady?: boolean | null;
+    /** The Home's word on what accepted input does to this computer while it sleeps; null when it says none. */
+    asleepWake?: import('@happier-dev/protocol/machines/managed/managedMachineV1').ManagedAsleepWakeV1 | null;
     presenceOnline?: boolean | null;
     name: string | null;
     /** The name as a sentence uses it ("Reading it from {machine}"): "this machine" while its details load or are locked. */
@@ -66,6 +68,7 @@ const EMPTY_MACHINE_PRESENCE_SUMMARY: MachinePresenceSummary = Object.freeze({
     machineIsKnown: false,
     nativeState: null,
     nativeReady: null,
+    asleepWake: null,
     presenceOnline: null,
 });
 
@@ -88,14 +91,15 @@ function projectMachinePresenceSummaryRow(
     const activeAt = machine ? readMachineActivity(machine).activeAt : null;
     const nativeState = machine?.managedInputRuntime?.state ?? null;
     const nativeReady = machine?.managedInputRuntime?.nativeReady ?? null;
+    const asleepWake = machine?.managedInputRuntime?.asleepWake ?? null;
     const presenceOnline = machine ? isMachineOnline(machine, nowMs) : null;
     const lastSeenAt = reachability === 'unreachable' && machine && presenceOnline === false
         && typeof activeAt === 'number' && activeAt > 0
         ? activeAt : null;
     return previous && previous.name === name && previous.sentenceName === sentenceName && previous.homeDir === homeDir
         && previous.reachability === reachability && previous.lastSeenAt === lastSeenAt && previous.machineIsKnown === machineIsKnown
-        && previous.nativeState === nativeState && previous.nativeReady === nativeReady && previous.presenceOnline === presenceOnline
-        ? previous : { name, sentenceName, homeDir, reachability, lastSeenAt, machineIsKnown, nativeState, nativeReady, presenceOnline };
+        && previous.nativeState === nativeState && previous.nativeReady === nativeReady && previous.asleepWake === asleepWake && previous.presenceOnline === presenceOnline
+        ? previous : { name, sentenceName, homeDir, reachability, lastSeenAt, machineIsKnown, nativeState, nativeReady, asleepWake, presenceOnline };
 }
 
 export function createMachinePresenceSummarySource(

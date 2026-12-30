@@ -11,6 +11,7 @@ import {
     withCurrentApiTokenDeployChoiceV1,
     type ApiTokenGrantV1,
 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 
 import type { ActionPickerSelection } from '@/components/settings/actions/picker/actionPickerSelection';
@@ -102,7 +103,7 @@ export function setApiTokenGrantAllActions(grant: ApiTokenGrantV1, all: boolean)
 
 /** The person's own profile decides the Actions, at the revision they see here; the key's other limits stay. */
 export function setApiTokenGrantProfile(grant: ApiTokenGrantV1, row: ReadableApprovalProfileV1): ApiTokenGrantV1 {
-    return materializeApiTokenApprovalProfileGrantV1(setApiTokenGrantAllActions(grant, true), row);
+    return materializeApiTokenApprovalProfileGrantV1(grant, row);
 }
 
 /** What a key's own Actions are called through: Ask first set in the picker covers both. */
@@ -249,7 +250,7 @@ export function removeApiTokenGrantOrigin(grant: ApiTokenGrantV1, origin: string
 
 /** Structural equality over the fields a person can change, so Save knows whether anything did. */
 export function areApiTokenGrantsEqual(left: ApiTokenGrantV1, right: ApiTokenGrantV1): boolean {
-    return JSON.stringify(canonicalGrant(left)) === JSON.stringify(canonicalGrant(right));
+    return sameStrictJsonValue(canonicalGrant(left), canonicalGrant(right), { omitUndefinedObjectMembers: true });
 }
 
 function canonicalGrant(grant: ApiTokenGrantV1) {

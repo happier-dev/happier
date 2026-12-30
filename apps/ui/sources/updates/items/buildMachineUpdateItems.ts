@@ -26,8 +26,8 @@ export type UpdateRunObservation = Readonly<{
     errorMessage: string | null;
     /** The failed run's log file on its machine, when the executor reported one. */
     logPath?: string | null;
-    /** The last run found the tool already current (nothing to install). */
-    alreadyCurrent?: boolean;
+    /** The installed and offered versions of the row the last run found already current. */
+    alreadyCurrent?: Pick<UpdateItem, 'currentVersion' | 'latestVersion'>;
 }>;
 
 /** The command that updates a Happier CLI whose daemon predates K5 facts (0.2 `self update` is POSIX-only). */
@@ -62,6 +62,11 @@ function versionState(current: string | null, latest: string | null): UpdateItem
     return isNewerVersion(current, latest) ? 'available' : 'upToDate';
 }
 
+/** The state of a newest version that an earlier check stored: it can establish a known upgrade, but cannot prove nothing newer exists. */
+export function cachedVersionState(current: string | null, latest: string | null): 'available' | 'unknown' {
+    return versionState(current, latest) === 'available' ? 'available' : 'unknown';
+}
+
 /**
  * The shared shape of every executor-backed row: offline freezes the row, a run in flight is
  * `running`, a failure offers Retry, a newer version offers Update, and a row the app may not
@@ -75,12 +80,10 @@ function resolveRow(item: UpdateItem, params: Readonly<{
     /** A row whose owner has its own "newer?" predicate passes that answer instead. */
     state?: UpdateItemState;
 }>): UpdateItem {
-    const version = params.state ?? versionState(item.currentVersion, item.latestVersion);
-    // A cached answer can establish a known upgrade, but cannot prove nothing newer exists.
-    const state = item.cachedRelease && version === 'upToDate' ? 'unknown' : version;
-    if (params.online === null) return { ...item, state: 'unknown', action: { kind: 'none' } };
-    if (!params.online) {
-        return { ...item, state: 'offline', action: { kind: 'none' } };
+    const state = params.state
+        ?? (item.cachedRelease ? cachedVersionState : versionState)(item.currentVersion, item.latestVersion);
+    if (params.online !== true) {
+        return { ...item, state: params.online === null ? 'unknown' : 'offline', lastKnownState: state, action: { kind: 'none' } };
     }
     if (params.task.running) {
         return { ...item, state: 'running', step: params.task.step, action: { kind: 'none' } };
@@ -94,8 +97,8 @@ function resolveRow(item: UpdateItem, params: Readonly<{
             logPath: params.task.logPath ?? null,
         };
     }
-    if (params.task.alreadyCurrent) {
-        // The machine itself just said so; a cached latest version cannot override it.
+    const alreadyCurrent = params.task.alreadyCurrent;
+    if (alreadyCurrent && alreadyCurrent.currentVersion === item.currentVersion && alreadyCurrent.latestVersion === item.latestVersion) {
         return { ...item, state: 'upToDate', alreadyCurrent: true };
     }
     if (params.manual) {
@@ -230,7 +233,7 @@ export function buildRemoteCliUpdateItem(params: Readonly<{
 export function buildAgentCliUpdateItem(params: Readonly<{
     machineId: string;
     online: boolean | null;
-    agent: (Pick<MachineAgent, 'agentId' | 'title' | 'installed' | 'version' | 'latestVersion' | 'update' | 'stale'>
+    agent: (Pick<MachineAgent, 'agentId' | 'title' | 'installed' | 'version' | 'latestVersion' | 'updateAvailable' | 'update' | 'stale'>
         & Readonly<{ platform: Pick<MachineAgent['platform'], 'supported'> }>) | null;
     task: UpdateRunObservation;
 }>): UpdateItem | null {
@@ -251,6 +254,7 @@ export function buildAgentCliUpdateItem(params: Readonly<{
     return resolveRow(item, {
         online: params.online && !agent.stale,
         task: params.task,
+        state: !agent.version || !agent.latestVersion ? 'unknown' : agent.updateAvailable ? 'available' : 'upToDate',
         canRun: updateSupported,
         manual: userManaged ? { kind: 'manual', command } : null,
     });

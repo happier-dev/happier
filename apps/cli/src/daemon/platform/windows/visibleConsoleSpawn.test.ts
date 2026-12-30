@@ -30,14 +30,14 @@ describe('visibleConsoleSpawn', () => {
   it('escapes single quotes in PowerShell literals', () => {
     const inv = buildPowerShellStartProcessInvocation({
       filePath: "C:\\repo\\it's-node.exe",
-      args: ["--name", "O'Brien"],
-      workingDirectory: "C:\\repo\\team's-worktree",
+      args: ["--name", "O’Brien"],
+      workingDirectory: "C:\\repo\\team‘s-worktree",
     });
     const commandIndex = inv.args.indexOf('-Command');
     const script = inv.args[commandIndex + 1] ?? '';
     expect(script).toContain("it''s-node.exe");
-    expect(script).toContain("O''Brien");
-    expect(script).toContain("team''s-worktree");
+    expect(script).toContain("O’’Brien");
+    expect(script).toContain("team‘‘s-worktree");
   });
 
   it('parses a pid from powershell output', () => {

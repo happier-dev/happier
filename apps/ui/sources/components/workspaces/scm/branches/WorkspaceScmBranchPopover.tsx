@@ -69,6 +69,9 @@ export function WorkspaceScmBranchPopover(props: WorkspaceScmBranchPopoverProps)
                 void allowCreateBranch(query);
             }
             : null,
+        shouldShowCreateItem: (query) => query !== props.currentBranch && !props.branchItems.some(
+            (item) => item.id === `branch:${query}` && item.category !== t('sessionGitBranches.category.remote'),
+        ),
         createItemFactory: allowCreateBranch
             ? (query) => ({
                 title: t('files.branchMenu.create.title'),

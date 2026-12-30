@@ -31,6 +31,7 @@ afterEach(async () => {
 
 it.each([{ destination: 'absent', providerKind: 'github' }, { destination: 'absent', providerKind: 'bitbucket' },
   { destination: 'absent', providerKind: 'azure-devops' },
+  { destination: 'inside Git', providerKind: 'github' },
   { destination: 'occupied', providerKind: 'github' }, { destination: 'file', providerKind: 'github' }] as const)(
   'creates scratch through the real filesystem, SCM, $providerKind Forge and Project owners at an $destination destination', async ({ destination, providerKind }) => {
   const root = await mkdtemp(join(tmpdir(), 'scratch-project-'));
@@ -42,6 +43,11 @@ it.each([{ destination: 'absent', providerKind: 'github' }, { destination: 'abse
     await writeFile(join(directory, 'personal.txt'), 'keep');
   }
   if (destination === 'file') await writeFile(directory, 'keep');
+  const existingOrigin = 'https://github.com/alice/existing.git';
+  if (destination === 'inside Git') {
+    runScmExecutable(root, 'git', ['init', '-b', 'main']);
+    runScmExecutable(root, 'git', ['remote', 'add', 'origin', existingOrigin]);
+  }
   const cloneUrl = providerKind === 'azure-devops' ? 'https://dev.azure.com/team-b/apps/_git/bakery'
     : `https://${providerKind === 'github' ? 'github.com' : 'bitbucket.org'}/alice/bakery.git`;
   const forge = providerKind === 'github'
@@ -98,6 +104,20 @@ it.each([{ destination: 'absent', providerKind: 'github' }, { destination: 'abse
       serverId: request.serverId, runtimeAccountId: 'alice', actionRequestId: request.requestKey,
       actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }),
     }));
+  if (destination === 'inside Git') {
+    expect({
+      origin: runScmExecutable(root, 'git', ['remote', 'get-url', 'origin']),
+      repositoryCreated: forge.repositoryCreated(),
+      rows,
+      result,
+    }).toMatchObject({
+      origin: existingOrigin,
+      repositoryCreated: false,
+      rows: [],
+      result: { ok: true, result: { phase: 'checkout', code: SCM_OPERATION_ERROR_CODES.INVALID_PATH } },
+    });
+    return;
+  }
   if (destination !== 'absent') {
     expect(result).toMatchObject({ ok: true, result: { kind: 'failed', phase: 'checkout',
       code: destination === 'file' ? 'ENOTDIR' : SCM_OPERATION_ERROR_CODES.INVALID_PATH } });

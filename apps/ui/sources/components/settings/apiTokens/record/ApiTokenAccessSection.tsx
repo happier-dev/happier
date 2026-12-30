@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { hasApiTokenGrantLimitsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { actionIdFamilyTitleKey } from '@/components/settings/actions/actionSettingsFamily';
@@ -16,12 +16,14 @@ import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServe
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { applyApprovalProfileToApiToken } from '@/sync/engine/settings/approvalProfileConnections';
 import { useAutomations, useServerScopedMachineRecordSelection } from '@/sync/store/hooks';
+import type { StorageState } from '@/sync/store/types';
 import { t } from '@/text';
 import { getMachineDisplayName, getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 
 import type { ApiTokenSettingsToken } from '../apiTokenSettingsController';
 import { opensOnlyOwnSessions } from '../apiTokenSettingsPresentation';
 import { useApiTokenSettingsScopeController } from '../collection/ApiTokenSettingsScope';
+import { resolveApiTokenGrantAudience } from '../grant/apiTokenGrantComputerReach';
 import { readApiTokenGrantActionCatalog, readApiTokenGrantSelectedActions } from '../grant/apiTokenGrantCatalog';
 import { apiTokenGrantModelKey, apiTokenGrantOffersAutomations } from '../grant/apiTokenGrantDraft';
 import { summarizeApiTokenGrantPermissionModes, useApiTokenGrantModeAgentType } from '../grant/apiTokenGrantPermissionModes';
@@ -42,7 +44,12 @@ function nameFacts(entries: readonly Readonly<{ key: string; label: string; icon
  * doesn't have say nothing, except the ones whose absence is the answer (everywhere, full access). A fact that reads the
  * store or a catalog is its own component, mounted only when the key has that limit, so an unrestricted key reads none.
  */
-export const ApiTokenAccessSection = React.memo(function ApiTokenAccessSection(props: Readonly<{ token: ApiTokenSettingsToken; home: string }>) {
+export const ApiTokenAccessSection = React.memo(function ApiTokenAccessSection(props: Readonly<{
+    token: ApiTokenSettingsToken;
+    home: string;
+    /** A connection's own switch, part of what it can do (r5b `m-encrypted`). */
+    children?: React.ReactNode;
+}>) {
     const { token } = props;
     const { grant } = token;
     const also = (value: string) => grant.approve ? `${value} · ${t('apiTokenRecord.canAnswer')}` : value;
@@ -60,17 +67,18 @@ export const ApiTokenAccessSection = React.memo(function ApiTokenAccessSection(p
             testID: 'settings-api-token-detail-approve',
             label: t('apiTokenRecord.requests'),
             value: grant.approve ? t('apiTokenRecord.itAnswers', { label: token.label }) : t('apiTokenRecord.youAnswer'),
-            // Only a token without limits answers background Runs (`resolveCredentialActionAdmissionV1`).
-            detail: t(!grant.approve ? 'apiTokenRecord.youAnswerDetail' : isApiTokenGrantRestrictedV1(grant)
+            detail: t(!grant.approve ? 'apiTokenRecord.youAnswerDetail' : hasApiTokenGrantLimitsV1(grant)
                 ? 'apiTokenRecord.itAnswersDetail' : 'apiTokenRecord.itAnswersDetailWithBackgroundRuns', { label: token.label }),
         },
         // An assistant's own switch beneath says this for a connection; a key carries the content key itself.
         ...(grant.oauth ? [] : [{
             key: 'content',
             label: t('settingsApiTokens.detail.content'),
-            value: t(token.hasEncryptionAccess ? 'settingsApiTokens.encryption.enabled' : 'settingsApiTokens.encryption.bearerOnly'),
-            detail: t(!token.hasEncryptionAccess ? 'settingsApiTokens.detail.contentOff'
-                : opensOnlyOwnSessions(token) ? 'settingsApiTokens.detail.contentOwnSessions' : 'settingsApiTokens.detail.contentOn'),
+            // "Encryption access" is the Account's own key, which a limited key never carries.
+            ...(token.hasEncryptionAccess && opensOnlyOwnSessions(token) ? { value: t('settingsApiTokens.detail.contentOwnSessions') } : {
+                value: t(token.hasEncryptionAccess ? 'settingsApiTokens.encryption.enabled' : 'settingsApiTokens.encryption.bearerOnly'),
+                detail: t(token.hasEncryptionAccess ? 'settingsApiTokens.detail.contentOn' : 'settingsApiTokens.detail.contentOff'),
+            }),
         }]),
         ...(token.hasUnattendedTeamAccess ? [{
             key: 'team', label: t('settingsApiTokens.unattended.choice'), value: t('settingsApiTokens.unattended.authorized'),
@@ -79,6 +87,7 @@ export const ApiTokenAccessSection = React.memo(function ApiTokenAccessSection(p
     return (
         <ItemGroup surface="none" title={t('apiTokenRecord.access')} description={t('apiTokenRecord.accessDescription', { home: props.home })}>
             <RecordFacts testID="settings-api-token-detail-access" facts={items} />
+            {props.children}
         </ItemGroup>
     );
 });
@@ -102,7 +111,8 @@ function ProfileCanDoFact(props: Readonly<{ token: ApiTokenSettingsToken }>) {
         onPress: () => router.push(buildApprovalProfileSettingsRoute(profileId)) };
     const builtInTitle = builtInApprovalProfileTitle(profileId);
     if (builtInTitle) {
-        return <RecordFactColumn fact={{ ...base, value: also(builtInTitle), detail: t('approvalProfilePage.readOnlyDescription'), link }} />;
+        return <RecordFactColumn fact={{ ...base, value: also(builtInTitle), link,
+            detail: [t('approvalProfilePage.readOnlyDescription'), token.grant.approve ? t('apiTokenRecord.readOnlyCanAnswer') : null].filter(Boolean).join(' ') }} />;
     }
     return <RecordFactColumn fact={{ ...base, value: also(name ? t('apiTokenRecord.profileNamed', { name }) : t('settingsApiTokens.create.accessLimited')), link }} />;
 }
@@ -112,7 +122,7 @@ function CustomCanDoFact(props: Readonly<{ token: ApiTokenSettingsToken }>) {
     const { token } = props;
     const actions = token.grant.actions!;
     const saveAsProfile = useSaveAsProfile(token);
-    const catalog = readApiTokenGrantActionCatalog();
+    const catalog = readApiTokenGrantActionCatalog(resolveApiTokenGrantAudience(token.grant));
     const value = t('apiTokenRecord.custom', { count: actions.families.length + actions.ids.length });
     return <RecordFactColumn fact={{
         ...fact(CAN_DO),
@@ -134,7 +144,7 @@ function useSaveAsProfile(token: ApiTokenSettingsToken): () => void {
     return useEventCallback(() => showNewApprovalProfile({
         profileRows: [],
         write,
-        selection: readApiTokenGrantSelectedActions(token.grant, readApiTokenGrantActionCatalog()),
+        selection: readApiTokenGrantSelectedActions(token.grant, readApiTokenGrantActionCatalog(resolveApiTokenGrantAudience(token.grant))),
         ...(token.activeChildCount > 0 ? { note: t('approvalProfilePage.stopsEmbeds', { names: token.label, count: token.activeChildCount }) } : {}),
         onCreated: async (_profile, created) => {
             if (!scope) return;
@@ -147,6 +157,11 @@ function useSaveAsProfile(token: ApiTokenSettingsToken): () => void {
             }
         },
     }));
+}
+
+/** Whether the Home has said which Machines this Account has: only then is an unknown one gone. */
+function isMachineListAnswered(state: Pick<StorageState, 'machineListStatusByServerId'>, serverId: string | null | undefined): boolean {
+    return serverId != null && state.machineListStatusByServerId[serverId] === 'idle';
 }
 
 /** Mounted only for a key that names targets: live publications never redraw another key's page. */
@@ -166,10 +181,13 @@ function WhereFact(props: Readonly<{ token: ApiTokenSettingsToken }>) {
     }
     const machineTargets = Array.from(namedMachineIds, (machineId) => ({ serverId: scope?.serverId, machineId }));
     const machineNames = useServerScopedMachineRecordSelection(machineTargets, (state) => {
-        const names: Record<string, string> = {};
+        // `null`: gone from an answered list. A list that hasn't answered yet names nobody.
+        const answered = isMachineListAnswered(state, scope?.serverId);
+        const names: Record<string, string | null> = {};
         for (const { serverId, machineId } of machineTargets) {
             const machine = resolveServerScopedMachine(state, serverId, machineId);
             if (machine && isMachineVisibleForSelection(machine)) names[machineId] = getMachineDisplayName(machine);
+            else if (answered) names[machineId] = null;
         }
         return names;
     }, true);
@@ -184,11 +202,12 @@ function WhereFact(props: Readonly<{ token: ApiTokenSettingsToken }>) {
             environmentIds.length > 0 ? environment.name ?? t('settingsApiTokens.summary.environments', { count: environmentIds.length }) : null,
         ].filter(Boolean).join(' · '),
         names: nameFacts([
-            ...machineIds.map((id) => ({ key: `machine:${id}`, icon: 'desktop' as const, label: machineNames[id] ?? t('settingsApiTokens.detail.unknownComputer') })),
+            ...machineIds.filter((id) => machineNames[id] !== undefined)
+                .map((id) => ({ key: `machine:${id}`, icon: 'desktop' as const, label: machineNames[id] ?? t('settingsApiTokens.detail.unknownComputer') })),
             ...sessionIds.map((id) => ({ key: `session:${id}`, label: !visibleSessionIds.has(id) ? t('settings.session')
                 : named.get(id) ?? t('settingsApiTokens.detail.unknownSession') })),
         ]),
-        ...(machineIds.length > 0 ? { detail: t('settingsApiTokens.detail.computerCovers') } : {}),
+        ...(machineIds.length > 0 ? { detail: t('settingsApiTokens.detail.computerCovers', { count: machineIds.length }) } : {}),
     }} />;
 }
 
@@ -240,13 +259,15 @@ function CreatesFact(props: Readonly<{ machineId: string }>) {
     const targets = React.useMemo(() => [{ serverId: scope?.serverId, machineId }], [scope?.serverId, machineId]);
     const machineName = useServerScopedMachineRecordSelection(targets, (state) => {
         const machine = resolveServerScopedMachine(state, scope?.serverId, machineId);
-        return machine && isMachineVisibleForSelection(machine) ? getMachineSentenceName(machine) : null;
+        if (machine && isMachineVisibleForSelection(machine)) return getMachineSentenceName(machine);
+        return isMachineListAnswered(state, scope?.serverId) ? null : undefined;
     }, true);
     return <RecordFactColumn fact={{
         key: 'creates',
         testID: 'settings-api-token-detail-create',
         label: t('settingsApiTokens.detail.sessionLimits'),
         value: t('settingsApiTokens.detail.createsSessions'),
-        detail: t('settingsApiTokens.detail.createsSessionsOn', { computer: machineName ?? t('settingsApiTokens.detail.unknownComputer') }),
+        ...(machineName === undefined ? {}
+            : { detail: t('settingsApiTokens.detail.createsSessionsOn', { computer: machineName ?? t('settingsApiTokens.detail.unknownComputer') }) }),
     }} />;
 }

@@ -70,6 +70,7 @@ export type ConnectedServicesAccountEncryptionMigrationResult =
         status:
             | "invalid_content"
             | "migration_incomplete"
+            | "broker_operation_unavailable"
             | "not_empty";
     }>;
 
@@ -114,10 +115,6 @@ function prepareSealedLegacyMigration(
                     ? new Date(item.metadata.expiresAt)
                     : null,
             storageMode: "sealed",
-            incomingIdentity: {
-                providerEmail: metadata.providerEmail,
-                providerAccountId: metadata.providerAccountId,
-            },
             allowProviderIdentityChange: false,
             expectedCredentialRevision:
                 item.expectedCredentialRevision,
@@ -524,6 +521,7 @@ export async function migrateConnectedServicesAccountEncryptionInTx(
                     prepared.mutation,
                     params.toMode,
                 );
+            if (mutation.status === "broker_operation_unavailable") return mutation;
             if (mutation.status !== "written") {
                 throw new ConnectedServicesAccountEncryptionMigrationConflictError(
                     `legacy_${mutation.status}`,
@@ -552,6 +550,7 @@ export async function migrateConnectedServicesAccountEncryptionInTx(
                     },
                     params.toMode,
                 );
+            if (mutation.status === "broker_operation_unavailable") return mutation;
             if (mutation.status !== "written") {
                 throw new ConnectedServicesAccountEncryptionMigrationConflictError(
                     `qualified_${mutation.status}`,
@@ -580,6 +579,7 @@ export async function migrateConnectedServicesAccountEncryptionInTx(
                         },
                         params.toMode,
                 );
+                if (configurationMutation.status === "broker_operation_unavailable") return configurationMutation;
                 if (configurationMutation.status !== "written") {
                     throw new ConnectedServicesAccountEncryptionMigrationConflictError(
                         `configuration_${configurationMutation.status}`,

@@ -62,6 +62,7 @@ function seats(overrides: Record<string, unknown> = {}) {
   return {
     freeSeats: 3,
     paidSeats: 6,
+    nextBillSeatCount: 5,
     activeMemberCount: 7,
     activeGuestCount: 1,
     monthlyPrice: { amountMinor: 2400, currency: 'usd' },
@@ -121,13 +122,26 @@ describe('Team overview on a Home that sells plans', () => {
     const text = JSON.stringify(screen.tree.toJSON());
     if (platform === 'web') {
       expect(ids(screen)).toContain('team-overview-attention-seat-review:seat-1');
-      expect(text).toContain('teams.billing.overviewSeats(count=6,total=$144)');
+      expect(text).toContain('teams.billing.overviewSeats(count=6,total=$120)');
+      expect(text).toContain('teams.billing.attentionBody(role=teams.billing.asMember,price=$24)');
     } else {
       expect(ids(screen)).not.toContain('team-overview-attention-seat-review:seat-1');
-      expect(text).not.toContain('$144');
+      expect(text).not.toContain('$120');
     }
     expect(text).toContain('teams.usage.overviewNear');
     expect(ids(screen)).not.toContain('team-overview-usage-notice');
+    await screen.unmount();
+  });
+
+  it('shows a pending request without a monthly increase when a prepaid seat is available', async () => {
+    const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
+    harness.answer(serverId, SEATS_PATH, { body: seats({
+      activeMemberCount: 6, nextBillSeatCount: undefined, nextSeatDueNowMinor: 0, nextSeatBuysSeat: false,
+    }) });
+    const screen = await renderScreen(<AppPaneProvider><TeamOverviewScreen serverId={serverId} teamId="team-1" /></AppPaneProvider>);
+
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-overview-attention-seat:seat-1'));
+    expect(screen.getTextContent()).toContain('teams.billing.attentionBody(role=teams.billing.asMember,price=null)');
     await screen.unmount();
   });
 
@@ -191,6 +205,22 @@ describe('Team overview on a Home that sells plans', () => {
     expect(ids(screen)).toContain('team-overview-usage');
     expect(ids(screen)).not.toContain('team-overview-plan-seats');
     expect(harness.requestsFor(SEATS_PATH)).toHaveLength(0);
+    await screen.unmount();
+  });
+
+  it('shows the hours on the Team’s own providers apart from the plan’s, most first', async () => {
+    const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
+    harness.answer(serverId, ROSTER_PATH, { body: { items: [owner, guest], nextCursor: null } });
+    harness.answer(serverId, USAGE_PATH, { body: {
+      quota: { period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z', meters: [] },
+      members: [{ accountId: 'account-nora', meters: [], teamProviderStandardHoursThisMonth: 4 }, { accountId: 'account-eva', meters: [], teamProviderStandardHoursThisMonth: 31.5 }],
+    } });
+    const screen = await renderScreen(<AppPaneProvider><TeamUsageScreen serverId={serverId} teamId="team-1" /></AppPaneProvider>);
+
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-usage-provider-hours'));
+    const said = screen.getTextContent();
+    expect(said.indexOf('cloudComputers.hours(hours=31.5)')).toBeGreaterThan(-1);
+    expect(said.indexOf('cloudComputers.hours(hours=4)')).toBeGreaterThan(said.indexOf('cloudComputers.hours(hours=31.5)'));
     await screen.unmount();
   });
 

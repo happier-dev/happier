@@ -8,21 +8,33 @@ import { formatPluginWebhookEndpointIdV1 } from '@happier-dev/protocol/plugins/w
 import { MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1, ManagedPluginWebhookRequestV1Schema } from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
 import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '@happier-dev/protocol/rpc';
 
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { McpServersSettingsV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
+
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { buildMcpEventContributionLocalId } from '@/mcp/events/projectMcpEventsToAutomationCatalog';
-import { SdkErrorCode, SdkHttpError, UnauthorizedError } from '@/mcp/sdk/client';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import type { MachineMcpEventConnector } from '@/mcp/events/connectMachineMcpEventServer';
+import { Client, SdkErrorCode, SdkHttpError, UnauthorizedError } from '@/mcp/sdk/client';
 import { createDeferred } from '@/testkit/async/deferred';
 
 import { registerManagedRepositoryHookFromHome } from './writeManagedRepositoryHookFromHome';
 
 type Handle = (signal: AbortSignal) => Promise<unknown>;
 
-/** Registers the real handler for one authenticated SEP-3415 renewal and serves the Home's encryption state. */
-async function withRenewal(input: Readonly<{
-    connectMcpEventServer: () => Promise<null>;
-    awaitMcpEventSourcesReady: () => Promise<void>;
+/** Registers the real Machine handler and serves the Home's encryption state. */
+async function withSep3415Request(input: Readonly<{
+    connectMcpEventServer: MachineMcpEventConnector;
+    awaitMcpEventSourcesReady?: () => Promise<void>;
+    materializationId?: string;
+    operation?: 'unsubscribe' | 'unsubscribeWithOtherSource';
 }>, run: (handle: Handle) => Promise<void>): Promise<void> {
+    const { operation, materializationId = 'materialization-one', ...dependencies } = input;
     const home = createServer((request, response) => {
         if (request.url !== ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) {
             response.writeHead(404).end();
@@ -38,7 +50,7 @@ async function withRenewal(input: Readonly<{
     try {
         const address = home.address();
         if (!address || typeof address === 'string') throw new Error('Expected the Home HTTP address');
-        const sourceConfig = { serverId: 'publisher', eventName: 'checked', delivery: 'webhook' } as const;
+        const sourceConfig = { serverId: 'publisher', eventName: 'checked', input: { team: 'ENG' }, delivery: 'webhook' } as const;
         const sourceInstanceId = buildSep3415EventSourceInstanceIdV1(sourceConfig);
         const binding = AutomationTriggerDefinitionBindingV1Schema.parse({
             v: 1, automationId: 'automation-one', triggerId: 'trigger-one', triggerRevision: 1,
@@ -48,9 +60,13 @@ async function withRenewal(input: Readonly<{
             sourceSelectorId: '11111111-1111-4111-8111-111111111111',
         });
         const request = ManagedPluginWebhookRequestV1Schema.parse({
-            kind: 'subscribeSep3415', endpointId: formatPluginWebhookEndpointIdV1(new Uint8Array(16).fill(1)),
-            operationId: 'renewal-one', materializationId: 'materialization-one', publicUrl: 'https://home.example.test/callback',
-            signingSecret: 'fixture-verifier', sourceInstanceId, binding,
+            ...(operation ? { kind: 'unsubscribeSep3415' } : { kind: 'subscribeSep3415', signingSecret: 'fixture-verifier' }),
+            endpointId: formatPluginWebhookEndpointIdV1(new Uint8Array(16).fill(1)),
+            operationId: 'operation-one', materializationId, publicUrl: 'https://home.example.test/callback',
+            sourceInstanceId: operation === 'unsubscribeWithOtherSource'
+                ? buildSep3415EventSourceInstanceIdV1({ ...sourceConfig, input: { team: 'OPS' } })
+                : sourceInstanceId,
+            binding,
             storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
                 mode: 'plain', binding, definition: { v: 1, sourceInstanceId, sourceConfig,
                     displayLabel: 'Publisher event', filter: null, maximumObservationAgeMs: null },
@@ -64,7 +80,7 @@ async function withRenewal(input: Readonly<{
             },
         };
         registerManagedRepositoryHookFromHome({
-            rpc, readCredentials: async () => ({ token: 'fixture-token', encryption: null }), ...input,
+            rpc, readCredentials: async () => ({ token: 'fixture-token', encryption: null }), ...dependencies,
         });
         const handle = await registered.promise;
         await run(signal => runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, async () => await handle({
@@ -82,7 +98,7 @@ it('settles an authenticated SEP-3415 renewal when its Machine disconnects durin
     const entered = createDeferred<'waiting'>();
     const hydration = createDeferred();
     const connectMcpEventServer = vi.fn(async () => null);
-    await withRenewal({
+    await withSep3415Request({
         connectMcpEventServer,
         awaitMcpEventSourcesReady: () => { entered.resolve('waiting'); return hydration.promise; },
     }, async handle => {
@@ -104,10 +120,84 @@ it.each([
     ['a 403 answer', new SdkHttpError(SdkErrorCode.ClientHttpForbidden, 'refused', { status: 403 }), 'mcp_webhook_subscription_forbidden'],
     ['any other failure', new Error('refused'), 'target_unavailable'],
 ])('names why the MCP server refused the subscription after %s', async (_name, error, code) => {
-    await withRenewal({
+    await withSep3415Request({
         connectMcpEventServer: async () => null,
         awaitMcpEventSourcesReady: async () => { throw error; },
     }, async handle => {
         await expect(handle(new AbortController().signal)).resolves.toEqual({ kind: 'unavailable', code });
     });
+});
+
+it('unsubscribes the exact SEP-3415 callback using the stored event arguments', async () => {
+    const close = vi.fn(async () => {});
+    const unsubscribeWebhook = vi.fn(async () => {});
+    const connectMcpEventServer = vi.fn<MachineMcpEventConnector>(async () => ({
+        client: new Client({ name: 'fixture', version: '1.0.0' }),
+        close,
+        requiresMachineOnlySecret: false,
+        homeRenewalFor: () => undefined,
+        transport: { unsubscribeWebhook, listEvents: async () => ({ events: [] }), pollEvents: async () => ({ events: [] }) },
+    }));
+    const signal = new AbortController().signal;
+    const machineId = 'machine-one';
+    await withConfiguredDaemonTestHome({ prefix: 'managed-mcp-webhook-', machineId }, async () => {
+        const { bindings, servers } = McpServersSettingsV1Schema.parse({
+            v: 1,
+            bindings: [{ id: 'publisher-binding', serverId: 'publisher', target: { t: 'allMachines' },
+                enabled: true, createdAt: 1, updatedAt: 1 }],
+            servers: [{
+                id: 'publisher', name: 'publisher', transport: 'http',
+                origin: { kind: 'machine', machineId, agentId: 'codex' },
+                remote: { url: 'https://mcp.example.test', headers: {} }, env: {}, createdAt: 1, updatedAt: 2,
+                toolsSnapshot: { checkedAt: 2, machineId, tools: [], events: {
+                    v: 1, configUpdatedAt: 2, descriptors: [{ name: 'checked', delivery: ['webhook'] }],
+                } },
+            }],
+        });
+        setActiveAccountSettingsSnapshot({
+            source: 'network', loadedAtMs: 1, settingsVersion: 1, settings: accountSettingsParse({}), settingsSecretsReadKeys: [],
+            mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [],
+                catalog: { v: 1, bindings, servers } },
+        });
+        try {
+            const lease = await pluginReloadController.acquireRuntimeRegistry({
+                resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({
+                    contributes: createResolvedContributionRegistry({}),
+                    pluginIds: [SEP3415_MCP_EVENTS_PLUGIN_ID_V1],
+                    resolveCurrentMachineId: () => machineId,
+                    resolveAuthenticatedAccountId: async () => 'account-one',
+                    connectMcpEventServer,
+                }),
+            });
+            try {
+                const materialization = lease.registry.resolveAdmittedPluginMaterializationRef?.(SEP3415_MCP_EVENTS_PLUGIN_ID_V1);
+                if (!materialization) throw new Error('Expected the admitted MCP Events materialization');
+                await withSep3415Request({
+                    operation: 'unsubscribe', materializationId: materialization.materializationId, connectMcpEventServer,
+                }, async handle => {
+                    await expect(handle(signal)).resolves.toEqual({ kind: 'removed' });
+                });
+            } finally {
+                await lease.release();
+            }
+        } finally {
+            await pluginReloadController.shutdown();
+            clearActiveAccountSettingsSnapshot();
+        }
+    });
+    expect(connectMcpEventServer).toHaveBeenCalledExactlyOnceWith('publisher', signal);
+    expect(unsubscribeWebhook).toHaveBeenCalledExactlyOnceWith({
+        name: 'checked', arguments: { team: 'ENG' }, callbackUrl: 'https://home.example.test/callback',
+    }, signal);
+    expect(close).toHaveBeenCalledOnce();
+});
+
+it('refuses a SEP-3415 unsubscribe for another source before connecting', async () => {
+    const connectMcpEventServer = vi.fn(async () => null);
+    await withSep3415Request({ operation: 'unsubscribeWithOtherSource', connectMcpEventServer }, async handle => {
+        await expect(handle(new AbortController().signal)).resolves.toEqual({
+            kind: 'unavailable', code: 'mcp_webhook_source_identity_mismatch',
+        });
+    });
+    expect(connectMcpEventServer).not.toHaveBeenCalled();
 });

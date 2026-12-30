@@ -11,14 +11,14 @@ export type NotchDragPointerEvent = Readonly<{
     screenX: number;
     screenY: number;
     currentTarget: HTMLElement;
+    target?: EventTarget | null;
     preventDefault(): void;
-    stopPropagation(): void;
 }>;
 
 type PendingMove = { delta: { x: number; y: number }; commit: boolean };
 type Drag = {
     pointerId: number;
-    target: HTMLElement;
+    target: Element;
     dock: DesktopOverlayDock;
     start: { x: number; y: number };
     last: { x: number; y: number };
@@ -32,6 +32,7 @@ export function useNotchDrag(dock: DesktopOverlayDock) {
     const pending = React.useRef<PendingMove[]>([]);
     const frame = React.useRef<number | null>(null);
     const suppressClick = React.useRef(false);
+    const isClickSuppressed = React.useCallback(() => suppressClick.current, []);
 
     function schedule() {
         if (frame.current !== null) return;
@@ -91,23 +92,21 @@ export function useNotchDrag(dock: DesktopOverlayDock) {
     }, []);
 
     return {
-        onPointerDown(event: NotchDragPointerEvent) {
+        onPointerDown(event: NotchDragPointerEvent, draggable = true) {
             if (event.button !== 0 || event.isPrimary === false || active.current) return;
             suppressClick.current = false;
-            active.current = { pointerId: event.pointerId, target: event.currentTarget, dock,
+            if (!draggable) return;
+            // Capture on the pressed element so a short click still reaches the original control.
+            const target = event.target instanceof Element ? event.target : event.currentTarget;
+            active.current = { pointerId: event.pointerId, target, dock,
                 start: { x: event.screenX, y: event.screenY }, last: { x: event.screenX, y: event.screenY },
                 dragging: false, pending: null };
-            event.currentTarget.setPointerCapture(event.pointerId);
+            target.setPointerCapture(event.pointerId);
         },
         onPointerMove: update,
         onPointerUp: (event: NotchDragPointerEvent) => end(event, true),
         onPointerCancel: (event: NotchDragPointerEvent) => end(event, false),
         onLostPointerCapture: (event: NotchDragPointerEvent) => end(event, false),
-        onClickCapture(event: Pick<NotchDragPointerEvent, 'preventDefault' | 'stopPropagation'>) {
-            if (!suppressClick.current) return;
-            suppressClick.current = false;
-            event.preventDefault();
-            event.stopPropagation();
-        },
+        isClickSuppressed,
     };
 }

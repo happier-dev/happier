@@ -11,6 +11,22 @@ import { sameTriageEntryRefV1, type TriageSurfaceSelectionV1 } from '../state/su
 import type { TriageListWindowStoreV1 } from '../../projection/listWindowStore.js';
 import { triageEntryRowKey } from '../../projection/listWindow.js';
 import type { CorpusQualifiedObservationV1 } from '../../corpus/fold/qualify.js';
+import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import type { TaskList } from '../../internalTasks/source.js';
+import { observeTriageTaskRead } from './taskWrite.js';
+import { useTriageTaskInventory } from './job/useTriageTaskInventory.js';
+
+type TaskRevision = Readonly<{ version?: number; readiness: string | undefined }>;
+
+function readInventoryRevision(list: TaskList | undefined, entryRef: TriageListRowV1['entryRef'] | undefined): TaskRevision | undefined {
+  if (list === undefined || entryRef === undefined) return undefined;
+  const viewer = list.scope.accountId;
+  const owner = internalTaskOwnerAccountIdV1(entryRef, viewer);
+  const task = list.todos.find(item => item.id === entryRef.entryId && (item.ownerAccountId ?? viewer) === owner);
+  return task === undefined ? undefined : { version: task.version, readiness: JSON.stringify(task.readiness) };
+}
+
+export type TriageDetailRefresh = (reason?: 'notesSaved') => Promise<void>;
 
 /** Acquired entries publish to the retained owner; exact-only opens keep their separate read scope. */
 export function useTriagePostMutationRow(
@@ -20,6 +36,9 @@ export function useTriagePostMutationRow(
   selection?: TriageSurfaceSelectionV1 | null,
   publication?: TriageListWindowStoreV1 | null,
   sourceInstanceRowId?: string,
+  { includeTaskFieldChoices = true, observeTaskInventory = false, onTaskReadWake }: Readonly<{
+    includeTaskFieldChoices?: boolean; observeTaskInventory?: boolean; onTaskReadWake?: () => void;
+  }> = {},
 ) {
   const hostApi = usePluginHostApi();
   const { targetedContributions } = useSurfaceContext();
@@ -44,6 +63,7 @@ export function useTriagePostMutationRow(
     readFailed: boolean;
     failure?: PluginError;
     exactRead: TriageExactEntryReadV1 | null;
+    taskRevision?: TaskRevision;
   }>>({ ownerKey, generation: 0, row: null, readFailed: false, exactRead: null });
   // Retire A before even one render can combine B's selection with A's observation.
   if (state.ownerKey !== ownerKey) {
@@ -71,18 +91,26 @@ export function useTriagePostMutationRow(
     setState(current => current.ownerKey === ownerKey && current.readFailed ? { ...current, readFailed: false } : current);
     let failure: PluginError | undefined;
     let exactRead: TriageExactEntryReadV1 | null = null;
-    const capabilities = (requested?.observation.snapshot.taskCapabilities
-      ?? resolveTriageSourceDescriptorV1(targetedContributions, entryRef.source)?.kinds.find(kind => kind.id === entryRef.kindId)?.taskCapabilities);
+    let taskRevision: TaskRevision | undefined;
+    let taskRead = false;
+    const capabilities = includeTaskFieldChoices ? (requested?.observation.snapshot.taskCapabilities
+      ?? resolveTriageSourceDescriptorV1(targetedContributions, entryRef.source)?.kinds.find(kind => kind.id === entryRef.kindId)?.taskCapabilities) : undefined;
     const next = await reobserveTriagePostMutationRow(hostApi, candidate ?? { entryRef }, lanes, sourceInstanceId, {
       signal: controller.signal,
       includeTaskFieldChoices: capabilities?.fieldChoices === true,
-      // Mounts share their opening read; an explicit refresh or completed write
-      // must observe after that action, even while another mount is still opening.
-      ...(shareOpeningRead ? { sharedScope } : {}),
+      // Share compatible editor opening reads. A row-only companion can settle
+      // independently of the editor's directories, and an explicit refresh or
+      // completed write must observe after that action.
+      ...(shareOpeningRead && includeTaskFieldChoices ? { sharedScope } : {}),
       keepViewerFacts,
       sourceInstanceRowId,
       onExactRead: (read, observation) => {
         exactRead = read;
+        if (observation.outcome.kind === 'present') {
+          const internal = isInternalTaskReferenceV1(entryRef);
+          taskRead = internal || observation.outcome.snapshot.taskCapabilities !== undefined || capabilities !== undefined;
+          if (internal) taskRevision = { version: read.taskVersion, readiness: JSON.stringify(observation.outcome.snapshot.taskReadiness) };
+        }
         // Record before publishing, so this read's own row cannot reopen it.
         const prior = readObservation.current;
         if (observation.outcome.kind === 'present'
@@ -97,19 +125,25 @@ export function useTriagePostMutationRow(
       onReadFailure: (error) => { if (isPluginError(error)) failure = error; },
     });
     if (!controller.signal.aborted && reobservation.current === controller) {
+      if (taskRead && next !== null) observeTriageTaskRead(sharedScope, entryRef);
       const retained = next === null ? null : publication?.getRow(triageEntryRowKey(next.entryRef));
       // The retained owner is unfiltered. A selected entry outside the current
       // window still needs its exact result to open the subscribed detail.
       const publishedInWindow = windowRow !== null && next !== null && retained === next;
       setState((current) => current.ownerKey !== ownerKey || current.generation !== lifecycleGeneration
         ? current
-        : { ...current, ...(next === null || publishedInWindow ? {} : { row: next }), exactRead,
+        : { ...current, ...(next === null || publishedInWindow ? {} : { row: next }), exactRead, taskRevision,
           readFailed: next === null, failure });
     }
     if (reobservation.current === controller) reobservation.current = null;
-  }, [entryRef, hostApi, lanes, ownerKey, publication, sharedScope, sourceInstanceId, sourceInstanceRowId, state.generation, targetedContributions, windowRow]);
-  const completePostMutation = React.useCallback(() => reobserveRow(row === null ? row
-    : publication?.getRow(triageEntryRowKey(row.entryRef)) ?? row), [publication, reobserveRow, row]);
+  }, [entryRef, hostApi, includeTaskFieldChoices, lanes, ownerKey, publication, sharedScope, sourceInstanceId, sourceInstanceRowId, state.generation, targetedContributions, windowRow]);
+  const completePostMutation = React.useCallback<TriageDetailRefresh>(reason => {
+    if (reason === 'notesSaved') {
+      setState(current => current.ownerKey === ownerKey && current.generation === state.generation
+        ? { ...current, exactRead: null } : current);
+    }
+    return reobserveRow(row === null ? row : publication?.getRow(triageEntryRowKey(row.entryRef)) ?? row);
+  }, [ownerKey, publication, reobserveRow, row, state.generation]);
   const reobserveSelection = React.useEffectEvent((opening: boolean) => reobserveRow(windowRow, true, opening));
   React.useEffect(() => {
     // A list publication replaces local row facts. Only the next exact read can clear an exact refusal.
@@ -128,14 +162,27 @@ export function useTriagePostMutationRow(
   }, [ownerKey]);
   // A rebuilt page ends the read its predecessor carried. Only an unanswered opening is asked again.
   const readHost = React.useRef(hostApi);
-  const reobserveUnanswered = React.useEffectEvent(() => {
-    if (reobservation.current !== null || state.readFailed) void reobserveSelection(true);
-  });
+  const reobserveUnanswered = (shareOpeningRead: boolean) => {
+    if (reobservation.current !== null || state.readFailed) void reobserveRow(windowRow, true, shareOpeningRead);
+  };
+  const reobserveOnHostChange = React.useEffectEvent(() => reobserveUnanswered(true));
   React.useEffect(() => {
     if (readHost.current === hostApi) return;
     readHost.current = hostApi;
-    reobserveUnanswered();
+    reobserveOnHostChange();
   }, [hostApi]);
+  const taskInventory = useTriageTaskInventory(
+    observeTaskInventory && entryRef !== undefined && isInternalTaskReferenceV1(entryRef) ? ownerKey : null,
+    true,
+    () => {
+      // A Home wake has invalidated read joins. Bypass the old opening lease,
+      // and wake the page's parallel detail read through its refresh generation.
+      reobserveUnanswered(false);
+      onTaskReadWake?.();
+    },
+  );
+  const inventoryRevision = React.useMemo(() => readInventoryRevision(taskInventory.list, entryRef), [taskInventory.list, entryRef]);
+  const previousInventory = React.useRef<{ authority: typeof taskInventory.authority; revision: TaskRevision }>(undefined);
   // An open entry that leaves the list (deleted elsewhere, closed, filtered out) is asked for once more by itself: its
   // last listed facts stay until that read says whether it changed or is gone, as a reload would.
   const lastListed = React.useRef<Readonly<{ ownerKey: string | null; row: TriageListRowV1 }> | null>(null);
@@ -151,15 +198,29 @@ export function useTriagePostMutationRow(
   React.useEffect(() => {
     const read = readObservation.current;
     if (ownerKey === null || read?.ownerKey !== ownerKey) return;
-    // External source changes refresh full fields through this same owner.
+    // Keep an inventory change pending while an exact read is in flight. Its answer may already cover the change.
+    const previous = previousInventory.current;
+    let taskChanged = false;
+    if (inventoryRevision !== undefined && previous?.authority !== taskInventory.authority) {
+      previousInventory.current = { authority: taskInventory.authority, revision: inventoryRevision };
+    } else if (inventoryRevision !== undefined && previous !== undefined && reobservation.current === null) {
+      previousInventory.current = { authority: taskInventory.authority, revision: inventoryRevision };
+      if (previous.revision.version !== inventoryRevision.version || previous.revision.readiness !== inventoryRevision.readiness) {
+        const exact = state.taskRevision;
+        taskChanged = exact === undefined
+          || (inventoryRevision.version !== undefined && (exact.version === undefined || exact.version < inventoryRevision.version))
+          || (exact.version === inventoryRevision.version && exact.readiness !== inventoryRevision.readiness);
+      }
+    }
+    // Source changes refresh full fields through this same owner.
     // A later read stamp alone is merely a retained publication, not new demand.
-    if ((sourceUpdatedAtMs !== undefined && (read.sourceUpdatedAtMs === undefined || sourceUpdatedAtMs > read.sourceUpdatedAtMs))
+    if (taskChanged || (sourceUpdatedAtMs !== undefined && (read.sourceUpdatedAtMs === undefined || sourceUpdatedAtMs > read.sourceUpdatedAtMs))
       || (nativeRevision !== undefined && nativeRevision !== read.nativeRevision
         && observedAtMs !== undefined && (read.observedAtMs === undefined || observedAtMs > read.observedAtMs))) {
       void reobserveSelection(false);
     }
-  }, [ownerKey, sourceUpdatedAtMs, nativeRevision, observedAtMs, state.exactRead]);
-  return { row, completePostMutation, exactRead: state.ownerKey === ownerKey ? state.exactRead : null,
+  }, [ownerKey, sourceUpdatedAtMs, nativeRevision, observedAtMs, state, inventoryRevision, taskInventory.authority]);
+  return { row, taskInventory, completePostMutation, exactRead: state.ownerKey === ownerKey ? state.exactRead : null,
     readFailed: state.ownerKey === ownerKey && state.readFailed,
     failure: state.ownerKey === ownerKey && state.readFailed ? state.failure : undefined };
 }

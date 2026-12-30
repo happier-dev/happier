@@ -5,14 +5,15 @@ import { z } from '../../zodRuntimePolicy.js';
 import { resolveVoiceProviderLanguagePreference } from '../../plugins/contributions/voiceProviders.js';
 import { SettingsDeclarationValueV1Schema } from '../../actions/settingsDeclarationActionFamily.js';
 import type { SettingDomainValueV1 } from '../../actions/settings/settingsOwnerActions.js';
-import type { VoiceSettings, VoiceSettingsOwner, VoiceLocalConversationSettings } from './voiceSettings.js';
+import { readVoiceObservationMode, readVoiceSpokenRepliesPreference, VOICE_EFFECTIVE_OBSERVATION_MODE_CHOICES,
+    VOICE_SPOKEN_REPLIES_CHOICES, type VoiceSettings, type VoiceSettingsOwner, type VoiceLocalConversationSettings } from './voiceSettings.js';
 import { voiceDictationSttBindings } from './dictation.js';
 import { VoiceAgentConnectedServicesSchema, VoiceAgentEffortSchema, VoiceLocalConversationSchema } from './localConversation.js';
 import { applyVoiceWelcomeSelection, resolveVoiceWelcomeSelection } from './welcome.js';
 import { applyVoiceAgentSelectionV1, resolveVoiceAgentCatalogSelectionV1, type VoiceAgentCatalogEntryV1 } from './voiceAgentSelection.js';
 import { applyVoiceConversationsMode, applyVoiceDictationEngineChoice, projectVoiceProviderSelectionRows, resolveVoiceConversationsMode, selectVoiceProviderOption, voiceConversationsModes } from './providerSelection.js';
 import { acceptHostedVoiceProcessing, needsHostedVoiceProcessingAcceptance } from './providerSelection.js';
-import type { VoiceSettingsRegistry as VoiceProviderRegistry } from './providerRegistry.js';
+import { projectVoiceProviderSettings, type VoiceSettingsRegistry as VoiceProviderRegistry } from './providerRegistry.js';
 import { projectConversationLanguagePreference, updateConversationLanguagePreference } from './conversationLanguage.js';
 import type { VoiceSpeechDiagnosticsSettingsV1 } from '../diagnostics.js';
 import { happierVoicePersonas } from '../hostedVoice.js';
@@ -56,7 +57,8 @@ type ScalarPaths<T> = {
     [K in keyof T & string]: T[K] extends string | number | boolean | null | undefined ? K
         : T[K] extends Readonly<Record<string, unknown>> ? `${K}.${ScalarPaths<T[K]>}` : never;
 }[keyof T & string];
-type VoicePreferencePath = ScalarPaths<Omit<VoiceSettings, 'providers' | 'credentialBindings'>>;
+// Each device keeps its own sharing defaults; the Account fields only give it a first value.
+type VoicePreferencePath = Exclude<ScalarPaths<Omit<VoiceSettings, 'providers' | 'credentialBindings'>>, 'visual.summonShare' | 'visual.defaultAccess'>;
 export type LocalConversationPreferencePath = Exclude<ScalarPaths<VoiceLocalConversationSettings>,
     | 'agent.agentId' | 'agent.agentTargetKey'
     | 'agent.agentIdentity.pluginId' | 'agent.agentIdentity.localId' | `agent.connectedServices.${string}`>;
@@ -64,6 +66,7 @@ export type LocalConversationPreferencePath = Exclude<ScalarPaths<VoiceLocalConv
 export function createVoiceSettingBindingsV1<T extends {voice: VoiceSettings}>(input: Readonly<{
  owner: VoiceSettingsOwner; registry: VoiceProviderRegistry; unavailableValue: unknown;
  captureLanguageOwner?: (providerId: string | null, registry: VoiceProviderRegistry) => ((voice: VoiceSettings) => boolean);
+ readSpokenRepliesTextSupport?: (voice: VoiceSettings) => boolean | undefined;
  resolveDictationNeuralExecution?: (requested: VoiceSettings['dictation']['stt']['localNeural']['execution']) => 'device' | 'daemon';
  confirmHostedProcessing?: (context: VoiceSettingsPreparationContextV1 | undefined) => Promise<boolean>;
 }>) {
@@ -241,7 +244,49 @@ const voiceAgentEffortBinding: VoiceSettingBindingV1<T> = {
     },
 };
 
-function voiceSettingBinding(path: VoicePreferencePath): VoiceSettingBindingV1<T> {
+function readSpokenRepliesSetting(voice: VoiceSettings) {
+    const readTextSupport = input.readSpokenRepliesTextSupport ?? ((voice: VoiceSettings) => {
+        const entry = voice.providerId ? choiceRegistry.get(voice.providerId) : null;
+        return entry?.declaration?.kind === 'conversation'
+            && projectVoiceProviderSettings(entry, voice.providers[entry.providerId] ?? null)?.status === 'ready'
+            ? entry.declaration.capabilities.turn.textReplies === true : undefined;
+    });
+    const readOnly = readTextSupport(voice) === false;
+    return {
+        readOnly,
+        value: readOnly ? 'always' as const : readVoiceSpokenRepliesPreference(voice, owner),
+        choices: readOnly ? ['always'] as const : VOICE_SPOKEN_REPLIES_CHOICES,
+    };
+}
+
+function voiceSettingBinding(path: VoicePreferencePath, selection?: VoiceSettings): VoiceSettingBindingV1<T> {
+    if (path === 'spokenReplies') {
+        const schema = z.enum(VOICE_SPOKEN_REPLIES_CHOICES);
+        const selected = selection ? readSpokenRepliesSetting(selection) : null;
+        return {
+            scope: 'account', kind: 'owner', access: selected?.readOnly ? 'read_only' : 'read_write',
+            allowedValues: selected?.choices ?? VOICE_SPOKEN_REPLIES_CHOICES,
+            read: settings => readSpokenRepliesSetting(settings.voice).value,
+            parse: value => parseScalar(schema, value),
+            mutate: (settings, value) => {
+                const parsed = schema.safeParse(value);
+                if (!parsed.success || readSpokenRepliesSetting(settings.voice).readOnly) return null;
+                return { voice: { ...settings.voice, spokenReplies: parsed.data } };
+            },
+        };
+    }
+    if (path === 'visual.observationMode') {
+        const schema = z.enum(VOICE_EFFECTIVE_OBSERVATION_MODE_CHOICES);
+        return {
+            scope: 'account', kind: 'owner', access: 'read_write', allowedValues: VOICE_EFFECTIVE_OBSERVATION_MODE_CHOICES,
+            read: settings => readVoiceObservationMode(settings.voice.visual.observationMode),
+            parse: value => parseScalar(schema, value),
+            mutate: (settings, value) => {
+                const parsed = schema.safeParse(value);
+                return parsed.success ? { voice: { ...settings.voice, visual: { ...settings.voice.visual, observationMode: parsed.data } } } : null;
+            },
+        };
+    }
     if (path === 'providerId') return voiceServiceChoiceBinding;
     if (path === 'assistantLanguage') return voiceConversationLanguageBinding();
     if (path === 'dictation.sttBinding') {
@@ -347,7 +392,16 @@ function updateVoiceRoleModelChoice(voice: VoiceSettings, role: 'chat' | 'commit
     if (!parsed.success || !canReplaceLocalConversationAgent(voice)) return null;
     const cfg = readLocalConversationVoiceSettings(voice);
     const { source, model } = parsed.data;
+    const otherRole = role === 'chat' ? 'commit' : 'chat';
+    // A choice the other role already has of its own stays; only an imported one moves over.
+    const imported = cfg.agent.providerChat?.status === 'configured' && !cfg.agent[`${otherRole}ModelSelection`]
+        ? cfg.agent.providerChat[otherRole] : null;
     return writeLocalConversationVoiceSettings(voice, { ...cfg, agent: { ...cfg.agent,
+        ...(imported ? {
+            [`${otherRole}ModelSource`]: 'custom',
+            [`${otherRole}ModelId`]: imported.modelId,
+            [`${otherRole}ModelSelection`]: imported,
+        } : {}),
         [`${role}ModelSource`]: source,
         [`${role}ModelId`]: typeof model === 'string' ? model : model?.modelId ?? 'default',
         [`${role}ModelSelection`]: typeof model === 'string' ? null : model,
@@ -505,6 +559,6 @@ function voiceDiagnosticsCaptureBinding(direction: CaptureDirection): VoiceSetti
             applyVoiceDiagnosticsCaptureDirection(owner.readVoiceDiagnosticsSettings(settings.voice), direction, value)) },
     };
 }
-return { voiceAgentEffortBinding, voiceConversationsModeBinding, updateVoiceRoleModelChoice, voiceServiceChoiceBinding, voiceConversationLanguageBinding, voiceSettingBinding, voiceLocalConversationBinding, voiceGreetingBinding, voiceAgentSelectionBinding, voiceAgentConnectedServicesBinding, voiceCustomAgentBinding, updateVoiceConversationLanguagePreference, updateVoiceLocalConversationSetting,
+return { voiceAgentEffortBinding, voiceConversationsModeBinding, updateVoiceRoleModelChoice, voiceServiceChoiceBinding, voiceConversationLanguageBinding, voiceSettingBinding, readSpokenRepliesSetting, voiceLocalConversationBinding, voiceGreetingBinding, voiceAgentSelectionBinding, voiceAgentConnectedServicesBinding, voiceCustomAgentBinding, updateVoiceConversationLanguagePreference, updateVoiceLocalConversationSetting,
     voiceMemoryRestoreBinding, resolveVoiceMemoryRestoreChoice, applyVoiceMemoryRestoreChoice, voiceExecutionMachineBinding, voiceDiagnosticsCaptureBinding };
 }

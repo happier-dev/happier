@@ -7,7 +7,9 @@ import type { GuestCliIdentityV1 } from '@happier-dev/protocol/features/payload/
 import type { AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import * as hostedEffects from './hostedMachineProviderEffectHost';
-import { createManagedMachineProviderEffectContext, runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
+import { allocateHostedSandbox, createManagedMachineProviderEffectContext, openManagedMachineProviderEffectHost, runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
+
+import { hostedMachineProvisionerTargets, readHostedMachineNetworkPolicy } from './hostedMachineProvisionerTargets';
 
 const signal = new AbortController().signal;
 const policy = { pluginId: 'test.machine', localId: 'sandbox', signal,
@@ -35,15 +37,17 @@ describe('Happier on a computer the Home makes', () => {
         binding: createManagedMachinePresetPreparationBindingV1({ content: { launch }, machineId: 'device', cliIdentity, credentialConfigurations: [] }),
         artifact: nativeRef({ launch: { templateId: 'built' } }), cliBinaryPath: preparedCli } });
 
-    async function make(preset: object, options: Readonly<{ retainedResult?: AcquireResultV1; archiveStatus?: number }> = {}) {
+    async function make(preset: object, options: Readonly<{ retainedResult?: AcquireResultV1; archiveStatus?: number; guestCli?: GuestCliIdentityV1 }> = {}) {
         const templates: unknown[] = [];
         const reports: unknown[] = [];
         const installed = new Set<string>();
+        const commands: string[] = [];
+        const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response('archive', { status: options.archiveStatus ?? 200 }));
         const string: PluginJsonSchemaV2 = { type: 'object', properties: { templateId: { type: 'string' } }, required: ['templateId'], additionalProperties: false };
         const result = runManagedMachineProviderSandboxProvision({ ...policy,
             bindMaterializer: () => policy.materialize, choices: launch.choices, managedId: 'managed-1', retainedResult: options.retainedResult,
-            fetch: vi.fn<typeof globalThis.fetch>(async () => new Response('archive', { status: options.archiveStatus ?? 200 })),
-            guest: { preset: { v: 1, name: 'Cloud', launch, ...preset }, guestCli: releases, readHomeUrl: async () => 'https://home.example' },
+            fetch,
+            guest: { preset: { v: 1, name: 'Cloud', launch, ...preset }, guestCli: options.guestCli ?? releases, readHomeUrl: async () => 'https://home.example' },
             reportResult: async (native, execution) => { reports.push([native.kind, execution]); },
             plugin: { manifest: { id: policy.pluginId, contributes: { actions: [{ id: 'options', inputSchema: string }], machineProvisioners: [{
                 id: policy.localId, schemaVersion: 1, launchSchema: string,
@@ -66,10 +70,13 @@ describe('Happier on a computer the Home makes', () => {
                 api.actions.register('put-file', async () => ({ kind: 'confirmed' }));
                 // The computer's own shell is the boundary here; the always-on journey runs the same commands for real.
                 api.actions.register('exec', async ({ argv: [, , command = ''] }: { argv: string[] }) => {
+                    commands.push(command);
                     if (command.startsWith('uname')) return guestAnswer('Linux\nx86_64\n/home/user\n');
-                    if (command.includes('mktemp -d') && !command.includes('sha256')) return guestAnswer('/home/user/.happier/bootstrap-upload.one\n');
+                    const stage = command.match(/(\/home\/user\/[^'\s]+)\/bootstrap-upload\.XXXXXXXX/u);
+                    if (stage && !command.includes('sha256')) return guestAnswer(stage[1] + '/bootstrap-upload.one\nversions_absent\n');
                     if (!command.includes('installation-public-key')) {
-                        installed.add('/home/user/.happier/cli-dev/current/happier');
+                        const promoted = command.match(/\/home\/user\/[^'\s]+\/cli(?:-\w+)?\/current(?=['/])/u);
+                        if (promoted) installed.add(promoted[0] + '/happier');
                         return guestAnswer('');
                     }
                     const present = [...installed].some(path => command.includes(path));
@@ -77,7 +84,7 @@ describe('Happier on a computer the Home makes', () => {
                         : { ...guestAnswer(''), termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: 127 } } };
                 });
             } } });
-        return { settled: await Promise.allSettled([result]), templates, reports, installed };
+        return { settled: await Promise.allSettled([result]), templates, reports, installed, fetch, commands };
     }
 
     it('starts from the prepared image and keeps that choice with the computer', async () => {
@@ -94,6 +101,14 @@ describe('Happier on a computer the Home makes', () => {
         expect(run.reports).toMatchObject([['bound', { updateCli: true }]]);
         expect(run.installed).toContain('/home/user/.happier/cli-dev/current/happier');
     });
+    it('refuses an older prepared CLI when the alpha Home has no matching guest payload', async () => {
+        const run = await make(prepared('home-payload:older'), {
+            guestCli: { source: 'home-payload', line: '0.3', channel: 'alpha' },
+        });
+        expect(run.settled).toMatchObject([{ status: 'rejected', reason: { code: 'guest_payload_missing' } }]);
+        expect(run.commands.find(command => command.includes('installation-public-key'))).toBeUndefined();
+    });
+
     it('installs Happier when nothing was prepared', async () => {
         const run = await make({});
         expect(run.settled).toMatchObject([{ status: 'fulfilled' }]);
@@ -101,6 +116,21 @@ describe('Happier on a computer the Home makes', () => {
         expect(run.reports).toEqual([['bound', undefined]]);
         expect([...run.installed]).toEqual(['/home/user/.happier/cli-dev/current/happier']);
     });
+    it.each([
+        { channel: 'stable', binary: '/home/user/.happier/cli/current/happier' },
+        { channel: 'preview', binary: '/home/user/.happier/cli-preview/current/happier' },
+        { channel: 'publicdev', binary: '/home/user/.happier/cli-dev/current/happier' },
+        { channel: 'alpha', binary: '/home/user/.happier-alpha/cli-alpha/current/happier' },
+    ] as const)('downloads the Home payload and calls the installed $channel CLI in the guest', async ({ channel, binary }) => {
+        const run = await make({}, { guestCli: { ...releases, channel } });
+        expect(run.settled).toMatchObject([{ status: 'fulfilled' }]);
+        expect(run.fetch.mock.calls.map(([url]) => String(url))).toContain('https://home.example/v1/cli.tar.gz');
+        expect([...run.installed]).toEqual([binary]);
+        const factsCommand = run.commands.find(command => command.includes('installation-public-key'));
+        expect(factsCommand).toContain(binary);
+        if (channel === 'alpha') expect(factsCommand).toContain("HAPPIER_HOME_DIR='/home/user/.happier-alpha'");
+    });
+
     it('finishes a computer made from the original choices without switching to a newer image', async () => {
         const run = await make(prepared(`home-payload:${'a'.repeat(64)}`), { retainedResult: { kind: 'bound', resource: nativeRef({ sandboxId: 'one' }) } });
         expect(run.settled).toMatchObject([{ status: 'fulfilled' }]);
@@ -220,7 +250,7 @@ describe('managed provider effect host', () => {
             recoverUnreportedSubmission: true, requestId: 'original-request' });
         expect(result.nativeResource).toEqual({ sandboxId: 'recovered' });
         expect(acquire).not.toHaveBeenCalled();
-        expect(reconcile).toHaveBeenCalledWith({ correlation: { managedId: 'managed-1', requestId: 'original-request', launch: {} } },
+        expect(reconcile).toHaveBeenCalledWith({ correlation: { managedId: 'managed-1', requestId: 'original-request', launch: {}, finiteRun: true } },
             expect.anything());
         expect(reports).toHaveBeenCalledOnce();
     });
@@ -285,7 +315,7 @@ describe('managed provider effect host', () => {
         expect(materialize).toHaveBeenCalledOnce();
     });
 
-    it.each(['bound', 'cancelled'] as const)('lets the native operation settle as %s at the former cutoff', async outcome => {
+    it.each(['bound', 'bound after a rejected read', 'gone', 'cancelled'] as const)('lets the native operation settle as %s at the former cutoff', async outcome => {
         vi.useFakeTimers();
         try {
             const controller = new AbortController();
@@ -294,6 +324,7 @@ describe('managed provider effect host', () => {
             const bound = { kind: 'bound', resource: nativeRef({ sandboxId: 'late' }) };
             const reports = vi.fn(reportResult);
             let observations = 0;
+            const acquire = vi.fn(async () => pending);
             const provision = runManagedMachineProviderSandboxProvision({ ...policy, signal: controller.signal,
                 bindMaterializer: () => policy.materialize, choices: {}, managedId: 'managed-late', reportResult: reports,
                 fetch: vi.fn<typeof globalThis.fetch>(), plugin: {
@@ -302,10 +333,14 @@ describe('managed provider effect host', () => {
                         bootstrapTransport: { kind: 'native', exec: 'exec' },
                     }] } },
                     activateAccount(api) {
-                        api.actions.register('acquire', async () => pending);
+                        api.actions.register('acquire', acquire);
                         api.actions.register('reconcile', async () => {
                             observations++;
                             if (observations === 20 && outcome === 'cancelled') controller.abort();
+                            if (observations === 1 && outcome === 'bound after a rejected read') {
+                                return { kind: 'rejected', code: 'provider_unavailable' };
+                            }
+                            if (observations === 2 && outcome === 'gone') return { kind: 'rejected', code: 'managed_not_found' };
                             return observations === 21 ? bound : pending;
                         });
                         api.actions.register('exec', async () => guestAnswer(guestFacts(key)));
@@ -314,7 +349,11 @@ describe('managed provider effect host', () => {
             });
             const settled = Promise.allSettled([provision]);
             await vi.runAllTimersAsync();
-            if (outcome === 'cancelled') {
+            expect(acquire).toHaveBeenCalledOnce();
+            if (outcome === 'gone') {
+                expect(await settled).toMatchObject([{ status: 'rejected', reason: { code: 'managed_not_found' } }]);
+                expect(observations).toBe(2);
+            } else if (outcome === 'cancelled') {
                 expect(await settled).toMatchObject([{ status: 'rejected', reason: { code: 'cancelled' } }]);
                 expect(observations).toBe(20);
                 expect(reports.mock.calls).toEqual([[pending]]);
@@ -458,5 +497,67 @@ describe('managed provider effect host', () => {
         expect(successful).toMatchObject({ status: 'fulfilled', value: { nativeResource: { sandboxId: 'one' } } });
         expect(failed).toMatchObject({ status: 'rejected', reason: { code: 'provider_unavailable' } });
         expect(destroy).not.toHaveBeenCalled();
+    });
+});
+
+describe('E2B retention through the hosted provisioner', () => {
+    const now = 1_800_000_000_000;
+    it.each([
+        { retention: { kind: 'until-delete' } },
+        { retention: { kind: 'unused', afterMs: 120_000, effect: 'stop' } },
+        { retention: { kind: 'deadline', at: now + 22_500, effect: 'delete' } },
+    ] as const)('preserves the provider pause policy for $retention.kind', async ({ retention }) => {
+        const target = hostedMachineProvisionerTargets['happier.machine.e2b/e2b'];
+        const { PLUGIN: plugin } = await target.load();
+        const managedId = 'retained-e2b';
+        const renewalDeadline = now + 35_500;
+        const native = { sandboxID: 'sandbox-1', metadata: { 'happier-managed-id': managedId } };
+        const creates: unknown[] = [];
+        const renewals: unknown[] = [];
+        const connections: unknown[] = [];
+        let power = 'running';
+        const fetchProvider: typeof fetch = async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v2/sandboxes' && init?.method === 'POST') {
+                creates.push(await new Response(init.body).json());
+                return Response.json(native);
+            }
+            if (url.pathname === '/v2/sandboxes') return Response.json([native]);
+            if (url.pathname === '/sandboxes/sandbox-1/timeout') {
+                renewals.push(await new Response(init?.body).json());
+                return new Response(null, { status: 204 });
+            }
+            if (url.pathname === '/v2/sandboxes/sandbox-1/connect') {
+                connections.push(await new Response(init?.body).json());
+                power = 'running';
+                return Response.json(native);
+            }
+            if (url.pathname === '/sandboxes/sandbox-1') return Response.json({
+                ...native, state: power, endAt: new Date(renewalDeadline + 500).toISOString(),
+            });
+            throw new Error('Unexpected simulated provider request: ' + url.pathname);
+        };
+        const input = {
+            ...target, ...readHostedMachineNetworkPolicy(target, plugin), plugin, signal, fetch: fetchProvider, managedId, retention,
+            choices: { templateId: 'custom-template' }, requestId: 'hosted-e2b-test', reportResult,
+            bindMaterializer: () => async () => ({ kind: 'httpHeaders' as const, headers: { 'x-api-key': 'key' } }),
+        };
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+        try {
+            const acquired = await allocateHostedSandbox(input);
+            expect(creates).toEqual([expect.objectContaining({ timeout: 3600, autoPause: true, autoPauseMemory: true })]);
+            const recovered = await allocateHostedSandbox({ ...input, recoverUnreportedSubmission: true });
+            expect(recovered).toEqual(acquired);
+            expect(recovered.resource.value).not.toHaveProperty('timeoutSeconds');
+
+            if (retention.kind === 'deadline') {
+                power = 'paused';
+                const { invoke, provisioner } = openManagedMachineProviderEffectHost(input);
+                expect(await invoke(provisioner.actions.renew!, { resource: recovered.resource.value, deadlineAt: renewalDeadline }))
+                    .toMatchObject({ kind: 'renewed', nativeExpiry: renewalDeadline + 500 });
+                expect(connections).toEqual([{ timeout: 3600 }]);
+                expect(renewals).toEqual([{ timeout: 36 }]);
+            }
+        } finally { clock.mockRestore(); }
     });
 });

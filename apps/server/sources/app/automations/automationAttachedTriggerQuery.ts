@@ -23,6 +23,7 @@ import { readAutomationActorConsentReferencesInTx, readWorkflowSummaryArtifactAc
     redactSharedWorkflowTriggerSubject, type WorkflowSummaryArtifactAccess } from './automationSharedWorkflowSummaries';
 import { loadAutomationEventStatusProjections } from './automationEventStatusProjection';
 import { loadAutomationSessionLifecycleStatusProjections } from './automationSessionLifecycleStatusProjection';
+import { automationPullRequestWatchDeadlineWhere } from './automationPullRequestWatch';
 import { readAutomationScheduleKind } from './automationSchedulingService';
 import type { AutomationTriggerSummarySource } from './automationTypes';
 import { canProjectSharedAutomationTriggerSummary } from './automationActionIndex';
@@ -208,7 +209,7 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
                 }
             }
             if (lifetimeAutomationIds.length > 0) {
-                for (const idChunk of portableQueryChunks({ values: lifetimeAutomationIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+                for (const idChunk of portableQueryChunks({ values: lifetimeAutomationIds, bindingsPerValue: 1, fixedBindings: 5 })) {
                     accountNullSubjectArms.push(createCandidateArm((cursor, take) => tx.automationTrigger.findMany({
                         where: {
                             automationId: idChunk.length === 1 ? idChunk[0]! : { in: [...idChunk] },
@@ -216,6 +217,7 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
                             ...(cursor === null ? {} : { id: { gt: cursor } }),
                             NOT: {
                                 OR: [
+                                    automationPullRequestWatchDeadlineWhere,
                                     { consentForAutomationId: { not: null } },
                                     { subjectKind: { not: null } },
                                     { subjectKey: { not: null } },
@@ -368,7 +370,7 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
         if (selected.length === 0) return { page: { attached: [], nextCursor: null, skippedNotSharedCount }, actorReferences: [] };
         const ids = selected.map(row => row.id);
         const rows = await tx.automation.findMany({ where: { id: { in: [...new Set(selected.map(row => row.automation.id))] } },
-            select: { id: true, accountId: true, workflowDefinitionId: true, enabled: true,
+            select: { id: true, accountId: true, workflowDefinitionId: true, enabled: true, deploymentEnvironmentId: true,
                 triggers: { where: { deletedAt: null, id: { in: ids } },
                     select: { ...summaryTriggerSelect, ...automationActionTriggerConfigurationSelect } },
                 account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT } } });

@@ -38,6 +38,8 @@ it('previews the base through the shared owner and releases only its own receipt
     });
     await act(async () => { hook.getCurrent().selectTheme('dark'); });
     expect(getThemeTryOnOwner().read()).toMatchObject({ document: null, selection: null, mode: 'dark' });
+    // The page holds its own controls, so the shared Keep/Revert bar stays away.
+    expect(getThemeTryOnOwner().readGlobalPresentation()).toBeNull();
     expect(boundary.setTheme).toHaveBeenLastCalledWith('dark');
     expect(storage.getState().localSettings.themePreference).toBe('light');
     await act(async () => { hook.getCurrent().skip(); });
@@ -48,7 +50,26 @@ it('previews the base through the shared owner and releases only its own receipt
     await act(async () => { other = getThemeTryOnOwner().begin({ document: null, selection: null, mode: 'dark', origin: { kind: 'agent' } }); });
     await hook.unmount();
     expect(getThemeTryOnOwner().read()).toBe(other);
+    expect(getThemeTryOnOwner().readGlobalPresentation()).toBe(other);
     expect(boundary.setTheme).toHaveBeenLastCalledWith('dark');
     getThemeTryOnOwner().revert(other.previewRef);
     expect(fixture.requests.filter(request => request.method === 'POST')).toEqual([]);
+});
+
+it('previews the base when the selected theme was deleted', async () => {
+    // The page reads a saved theme through the connected Account's library.
+    const { createArtifactInventoryDemandHarness } = await import('@/dev/testkit/harness/artifactInventoryDemandHarness');
+    const fixture = await createArtifactInventoryDemandHarness();
+    onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
+    const deleted = { kind: 'artifact', id: '77777777-7777-4777-8777-777777777777' } as const;
+    storage.getState().applyLocalSettings({ ...localSettingsDefaults, themePreference: 'light',
+        themeProfileSelection: { light: null, dark: deleted } });
+    boundary.themes = { light: lightTheme, dark: darkTheme };
+    const hook = await renderHook(() => usePersonalizeFlow({ initialPage: 'look', onExit: vi.fn() }), {
+        wrapper: ({ children }) => <><ThemeProfileRuntimeSync />{children}</>,
+    });
+    await act(async () => { hook.getCurrent().selectTheme('dark'); });
+    await vi.waitFor(() => expect(getThemeTryOnOwner().read(), hook.getCurrent().status).toMatchObject({ document: null, selection: null, mode: 'dark' }));
+    expect(hook.getCurrent().status).toBe('idle');
+    await hook.unmount();
 });

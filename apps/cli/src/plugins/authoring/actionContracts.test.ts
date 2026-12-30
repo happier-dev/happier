@@ -139,6 +139,8 @@ describe('generatePluginActionContracts', () => {
         .rejects.toMatchObject({ code: 'ENOENT' });
       await expect(readFile(join(generatedActionsDirectory, 'index.d.ts'), 'utf8'))
         .rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(readFile(join(generatedActionsDirectory, 'package.json'), 'utf8'))
+        .rejects.toMatchObject({ code: 'ENOENT' });
       await expect(readFile(join(authorActionsDirectory, 'index.js'), 'utf8'))
         .resolves.toBe('export const authorOwned = true;\n');
     } finally {
@@ -214,6 +216,33 @@ describe('generatePluginActionContracts', () => {
 
       await expect(readFile(priorActionsPath, 'utf8'))
         .resolves.toContain('pluginId: "example.producer"');
+    } finally {
+      await rm(projectRoot, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['index.js', 'index.d.ts'])('keeps the author\'s own actions/%s and refuses to generate', async (name) => {
+    const projectRoot = await mkdtemp(join(tmpdir(), 'happier-plugin-action-contracts-authored-'));
+    try {
+      const actionsDirectory = join(projectRoot, 'dist/actions');
+      await mkdir(actionsDirectory, { recursive: true });
+      await writeFile(join(actionsDirectory, name), '// mine\n', 'utf8');
+      const other = join(actionsDirectory, name === 'index.js' ? 'index.d.ts' : 'index.js');
+
+      await expect(generatePluginActionContracts({
+        projectRoot,
+        manifest: {
+          id: 'example.producer',
+          entrypoints: { daemon: './dist/index.js' },
+          contributes: { actions: [{ id: 'publish' }] },
+        },
+        actionContracts: Object.freeze({
+          publish: Object.freeze({ pluginId: 'example.producer', localId: 'publish' }),
+        }),
+      })).rejects.toThrow(`dist/actions/${name}`);
+
+      expect(await readFile(join(actionsDirectory, name), 'utf8')).toBe('// mine\n');
+      await expect(readFile(other, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
       await rm(projectRoot, { recursive: true, force: true });
     }

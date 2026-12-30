@@ -61,7 +61,8 @@ export function MachineDeleteAudience(
           ? MachineAccessGrantsListResponseV1Schema.safeParse(result.result)
           : null;
         setRead(
-          parsed?.success && parsed.data.machineId === machineId
+          // Who may not manage it isn't told who has access: that is not "nobody".
+          parsed?.success && parsed.data.machineId === machineId && parsed.data.canManage
             ? { kind: 'ready', response: parsed.data }
             : { kind: 'unavailable' },
         );
@@ -84,6 +85,14 @@ export function MachineDeleteAudience(
     scope,
     groups: groupLabelInputs,
   });
+  // A Team or Group already stands for its members.
+  const listedAccounts = new Set(grants.flatMap(({ principal, audience }) => [
+    ...(principal.kind === 'account' ? [principal.accountId] : []), ...audience.map(({ accountId }) => accountId)]));
+  const otherPeople = read.kind === 'ready'
+    ? (read.response.currentRequesterDisplayIdentities ?? []).filter(({ accountId }) =>
+        accountId !== scope.accountId && !listedAccounts.has(accountId))
+    : [];
+  const hasOthers = grants.length > 0 || otherPeople.length > 0;
   return (
     <>
       <ItemGroup
@@ -107,7 +116,7 @@ export function MachineDeleteAudience(
             })}
             testID={`${props.testID}.unavailable`}
           />
-        ) : grants.length === 0 ? (
+        ) : !hasOthers ? (
           <Item
             title={t('managedMachines.dependencies.peopleNone')}
             mode="info"
@@ -115,33 +124,40 @@ export function MachineDeleteAudience(
             testID={`${props.testID}.none`}
           />
         ) : (
-          grants.map((grant) => {
-            const principal = presentSharePrincipal({
-              ref: grant.principal,
-              name: grant.principal.kind === 'group' && grant.display.groupName !== undefined
-                ? groupDisplayNames.get(grant.principal.groupId) ?? null
-                : grant.display.name,
-              viewerAccountId: scope.accountId,
-            });
-            return (
-              <Item
-                key={principal.key}
-                title={principal.displayName}
-                mode="info"
-                showChevron={false}
-                detail={t(
-                  grant.level === 'admin'
-                    ? 'machines.sharing.manage'
-                    : 'machines.sharing.use',
-                )}
-                testID={`${props.testID}.grant.${principal.key}`}
-              />
-            );
-          })
+          <>
+            {grants.map((grant) => {
+              const principal = presentSharePrincipal({
+                ref: grant.principal,
+                name: grant.principal.kind === 'group' && grant.display.groupName !== undefined
+                  ? groupDisplayNames.get(grant.principal.groupId) ?? null
+                  : grant.display.name,
+                viewerAccountId: scope.accountId,
+              });
+              return (
+                <Item
+                  key={principal.key}
+                  title={principal.displayName}
+                  mode="info"
+                  showChevron={false}
+                  detail={t(
+                    grant.level === 'admin'
+                      ? 'machines.sharing.manage'
+                      : 'machines.sharing.use',
+                  )}
+                  testID={`${props.testID}.grant.${principal.key}`}
+                />
+              );
+            })}
+            {otherPeople.map(({ accountId, displayName }) => {
+              const principal = presentSharePrincipal({ ref: { kind: 'account', accountId }, name: displayName });
+              return <Item key={principal.key} title={principal.displayName} mode="info" showChevron={false}
+                testID={`${props.testID}.person.${principal.key}`} />;
+            })}
+          </>
         )}
       </ItemGroup>
       {/* Nobody else can be using it, and it says nothing while that is still being read. */}
-      {read.kind === 'unavailable' || grants.length > 0 ? (
+      {read.kind === 'unavailable' || hasOthers ? (
         <MachineWorkSummaryReader
           machineId={machineId}
           machineName={props.machineName}

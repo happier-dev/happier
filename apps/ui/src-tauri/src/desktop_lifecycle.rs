@@ -30,6 +30,9 @@ pub struct AppExitRequestedPayload {
     /// The library-owned source, including an unfinished file, for P3's existing Discard owner.
     #[serde(skip_serializing_if = "Option::is_none")]
     recording_ref: Option<String>,
+    /// Retry after Quit is limited to the recorder's existing file adoption.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recording_can_retry: Option<bool>,
 }
 
 #[derive(Default)]
@@ -70,13 +73,14 @@ fn payload(app: &AppHandle, state: &DesktopShutdownState) -> AppExitRequestedPay
     let recording_failure = state.recording.lock().ok().and_then(|recording| match *recording {
         RecordingQuit::Failed(error) => Some(error), _ => None,
     });
-    let recording_ref = recording_failure.and_then(|_| app.state::<crate::capture::CaptureState>()
-        .active_recording().and_then(|session| session.snapshot().source_ref));
+    let recording_session = recording_failure.and_then(|_| app.state::<crate::capture::CaptureState>()
+        .active_recording());
     AppExitRequestedPayload {
         stop_services: state.intent.lock().map(|intent| *intent == QuitIntent::StopServices).unwrap_or(false),
         service_autostart: crate::tray::persisted_service_autostart(app),
         recording_failure,
-        recording_ref,
+        recording_ref: recording_session.as_ref().and_then(|session| session.snapshot().source_ref),
+        recording_can_retry: recording_session.map(|session| session.can_retry_finalization()),
     }
 }
 
@@ -312,12 +316,14 @@ mod tests {
             stop_services: false, service_autostart: Some(crate::tray::model::AutostartMode::AtLogin),
             recording_failure: None,
             recording_ref: None,
+            recording_can_retry: None,
         }).unwrap();
         assert_eq!(known, serde_json::json!({"stopServices": false, "serviceAutostart": "at-login"}));
         let failed = serde_json::to_value(AppExitRequestedPayload {
             stop_services: true, service_autostart: None, recording_failure: Some(CaptureError::FileIo),
             recording_ref: Some("unfinished-movie".into()),
+            recording_can_retry: Some(true),
         }).unwrap();
-        assert_eq!(failed, serde_json::json!({"stopServices": true, "recordingFailure": "file_io", "recordingRef": "unfinished-movie"}));
+        assert_eq!(failed, serde_json::json!({"stopServices": true, "recordingFailure": "file_io", "recordingRef": "unfinished-movie", "recordingCanRetry": true}));
     }
 }

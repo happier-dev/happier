@@ -5,7 +5,7 @@ import { TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHA
 import { readDiscussionGrantAudienceForTeamsInTx, reconcileDiscussionGrantAudienceForTeamsInTx } from "@/app/discussions/accessService";
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { readTeamCredentialSourceBinding } from './credentials/sourceBindingRead';
-import { hasTeamCredentialNonBrokeredRoute } from './credentials/resourceDeliveryRead';
+import { hasTeamCredentialNonBrokeredGrantRoute, hasTeamCredentialNonBrokeredRoute } from './credentials/resourceDeliveryRead';
 import type { QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { scheduleTeamSeatSyncInTx } from "@/app/billing/teamSeats";
 import { resolveTeamViewableAccountIdsInTx } from "./viewer";
@@ -197,12 +197,22 @@ export async function publishTeamChangedInTx(
 }
 
 /** Material delivery changes recipient currentness and administration readiness,
- * including on the custodian's other clients, but cannot change source authority.
- * Keep the canonical Team audience while avoiding source-census feedback. */
+ * including on the custodian's other clients. Account-owned offers wake the
+ * custodian and the affected Accounts from the material write. */
 export async function publishTeamCredentialMaterialChangedInTx(
     tx: Tx,
-    input: Readonly<{ teamId: string }>,
+    input: Readonly<{ teamId: string }> | Readonly<{
+        teamId: null;
+        custodianAccountId: string;
+        recipientAccountIds: readonly string[];
+    }>,
 ): Promise<number> {
+    if (input.teamId === null) {
+        return (await markAccountsChanged(tx, {
+            accountIds: [input.custodianAccountId, ...input.recipientAccountIds],
+            entityId: TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1,
+        })).length;
+    }
     return await publishTeamsChangedInTx(tx, { teamIds: [input.teamId] },
         { entityId: TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1, discussions: 'unchanged' });
 }
@@ -283,21 +293,21 @@ export async function readAccountCredentialSourceWakeRecipientsInTx(
     tx: Tx,
     input: Readonly<{ accountId: string; service?: QualifiedConnectedAccountServiceRef; change: AccountCredentialSourceChange }>,
 ): Promise<readonly string[]> {
-    const teamIds = await readAccountCredentialSourceTeamIdsInTx(tx, input.accountId, input.service, input.change);
-    if (!teamIds.length) return [];
-    const audience = { teamIds, additionalAccountIds: [input.accountId] };
-    const recipients = await readTeamsChangedAudienceInTx(tx, audience);
-    beforeAccountChangePublication(tx, recipients, async () => {
-        assertAccountChangePublicationAudienceInTx(tx, await readTeamsChangedAudienceInTx(tx, audience));
-    });
-    return recipients;
+    const { accountIds, teamAudience } = await readAccountCredentialSourcePublicationAudienceInTx(tx, input);
+    if (teamAudience.teamIds.length > 0) {
+        beforeAccountChangePublication(tx, accountIds, async (currentTx) => {
+            assertAccountChangePublicationAudienceInTx(currentTx, await readTeamsChangedAudienceInTx(currentTx, teamAudience));
+        });
+    }
+    return accountIds;
 }
 
-async function readAccountCredentialSourceTeamIdsInTx(
-    tx: Tx, accountId: string, service?: QualifiedConnectedAccountServiceRef,
-    change: AccountCredentialSourceChange = 'source',
-): Promise<readonly string[]> {
-    const rotation = change === 'credential_rotation';
+async function readAccountCredentialSourcePublicationAudienceInTx(
+    tx: Tx,
+    input: Readonly<{ accountId: string; service?: QualifiedConnectedAccountServiceRef; change?: AccountCredentialSourceChange }>,
+) {
+    const { accountId, service } = input;
+    const rotation = input.change === 'credential_rotation';
     const resources = await tx.teamCredentialResource.findMany({
         where: { custodianAccountId: accountId },
         select: {
@@ -305,14 +315,10 @@ async function readAccountCredentialSourceTeamIdsInTx(
             directSourceVersionsJson: rotation, allMembersDeliveryMode: rotation,
             groupGrants: rotation ? { select: { deliveryMode: true } } : false,
             memberGrants: rotation ? { select: { deliveryMode: true } } : false,
+            accountGrants: { select: { accountId: true, deliveryMode: rotation } },
         },
     });
-    // A rotation reaches only resources that read the revision: a published
-    // direct source version, or a grant that may still publish one.
-    const revisionReaders = rotation ? resources.filter(resource => resource.directSourceVersionsJson != null
-        || hasTeamCredentialNonBrokeredRoute({ allMembersDeliveryMode: resource.allMembersDeliveryMode ?? null,
-            groupGrants: resource.groupGrants ?? [], memberGrants: resource.memberGrants ?? [] })) : resources;
-    const affected = service ? revisionReaders.filter(resource => {
+    const affected = service ? resources.filter(resource => {
         const parsed = readTeamCredentialSourceBinding(resource.sourceBindingJson);
         // A corrupt binding cannot establish irrelevance. Preserve the wake
         // that lets current admission withdraw any previously issued material.
@@ -321,20 +327,42 @@ async function readAccountCredentialSourceTeamIdsInTx(
         if (source.kind === 'provider_connection') return false;
         const sourceService = source.kind === 'connected_account' ? source.target.account.service : source.target.service;
         return sourceService.pluginId === service.pluginId && sourceService.localId === service.localId;
-    }) : revisionReaders;
-    return [...new Set(affected.map(({ teamId }) => teamId))].sort();
+    }) : resources;
+
+    const teamIds = new Set<string>();
+    const accountIds = new Set<string>();
+    for (const resource of affected) {
+        // A rotation reaches readers of source versions, including grants that
+        // have yet to publish their first direct material.
+        if (resource.teamId !== null) {
+            if (!rotation || resource.directSourceVersionsJson != null || hasTeamCredentialNonBrokeredRoute({
+                allMembersDeliveryMode: resource.allMembersDeliveryMode ?? null,
+                groupGrants: resource.groupGrants ?? [],
+                memberGrants: resource.memberGrants ?? [],
+            })) {
+                teamIds.add(resource.teamId);
+            }
+            continue;
+        }
+        const grants = rotation ? resource.accountGrants.filter(grant => hasTeamCredentialNonBrokeredGrantRoute(grant.deliveryMode))
+            : resource.accountGrants;
+        if (!rotation || resource.directSourceVersionsJson != null || grants.length > 0) {
+            accountIds.add(accountId);
+        }
+        for (const grant of grants) accountIds.add(grant.accountId);
+    }
+    const teamAudience = { teamIds: [...teamIds], additionalAccountIds: [accountId] };
+    for (const recipientId of await readTeamsChangedAudienceInTx(tx, teamAudience)) accountIds.add(recipientId);
+    return { accountIds: [...accountIds].sort(), teamAudience };
 }
 
-/** Complete live publication recipients of credential-source changes: the
- * Team audience of every source the Account custodies (no Discussion arm). */
+/** Complete live publication audience of the Account's credential sources,
+ * including Team audiences and standalone grants. */
 export async function readAccountCredentialSourceTeamAdmissionAccountIdsInTx(
     tx: Tx, input: Readonly<{ accountId: string }>,
 ): Promise<readonly string[]> {
-    const teamIds = await readAccountCredentialSourceTeamIdsInTx(tx, input.accountId);
-    const accountIds = await readTeamChangePublicationAudienceInTx(tx, {
-        teamIds, additionalAccountIds: [input.accountId], discussions: 'unchanged',
-    });
-    return [...new Set([input.accountId, ...accountIds])].sort();
+    const audience = await readAccountCredentialSourcePublicationAudienceInTx(tx, input);
+    return [...new Set([input.accountId, ...audience.accountIds])].sort();
 }
 
 /** Admit source changes with their caller's strongest intent across the complete

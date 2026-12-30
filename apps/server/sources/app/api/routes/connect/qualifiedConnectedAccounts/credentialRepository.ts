@@ -1,4 +1,7 @@
 import { type ConnectedAccountDirectExportProjectionV1, ConnectedAccountDirectExportProjectionV1Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { parseConnectedAccountConfigurationRecordContent } from '@happier-dev/cli-common/connectedAccounts';
+import { BrokerConnectedAccountCredentialV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
+import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { randomBytes } from "node:crypto";
 import { humanizeConnectedServiceIdentity, resolveConnectedAccountPrimaryNameV1 } from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
 
@@ -87,6 +90,7 @@ import {
 
 export type QualifiedConnectedServiceCredentialMutationResult =
     | AccountScopedWritePolicyChanged
+    | Readonly<{ status: "broker_operation_unavailable" }>
     | Readonly<{
         status: "written";
         credentialRevision: string;
@@ -129,7 +133,8 @@ export type QualifiedConnectedAccountConfigurationMutationResult =
     }>
     | Readonly<{ status: "not_found" }>
     | Readonly<{ status: "revision_required" }>
-    | Readonly<{ status: "storage_mode_mismatch" }>;
+    | Readonly<{ status: "storage_mode_mismatch" }>
+    | Readonly<{ status: "broker_operation_unavailable" }>;
 
 export type QualifiedConnectedServiceCredentialHealthMutationResult =
     | Readonly<{
@@ -165,8 +170,10 @@ export type QualifiedConnectedServiceCredentialDeleteResult =
         configurationRevision: string | null;
     }>;
 
-type QualifiedConnectedServiceCredentialDeleteStorageResult =
-    QualifiedConnectedServiceCredentialDeleteResult;
+type QualifiedConnectedServiceCredentialDeleteStorageResult = Exclude<
+    QualifiedConnectedServiceCredentialDeleteResult,
+    { status: "ready" }
+>;
 
 export type QualifiedConnectedAccountsAccountCleanupResult = Readonly<{
     deletedCredentialCount: number;
@@ -320,6 +327,7 @@ export async function clearQualifiedConnectedAccountsForAccountInTx(
     const deletedCredentials = await tx.serviceAccountToken.deleteMany({
         where: { accountId: params.accountId },
     });
+    await withdrawSessionConnectedAccountLoanInTx(tx, { accountId: params.accountId });
     if (deletedCredentials.count > 0) await withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: params.accountId });
 
     await tx.connectedServiceAuthGroupMember.deleteMany({
@@ -637,55 +645,10 @@ async function readCurrentByQualifiedRef(
     accountId: string,
     ref: QualifiedConnectedAccountRef,
 ) {
-    const qualifiedIdentityDigest = createQualifiedConnectedAccountIdentityDigest(ref);
-    const qualifiedServiceDigest =
-        createQualifiedConnectedAccountServiceDigest(ref.service);
-    const current = await tx.serviceAccountToken.findUnique({
-        where: {
-            accountId_qualifiedIdentityDigest: {
-                accountId,
-                qualifiedIdentityDigest,
-            },
-        },
-    });
-    if (!current) {
-        const candidates = await tx.serviceAccountToken.findMany({
-            where: {
-                accountId,
-                servicePluginId: ref.service.pluginId,
-                serviceLocalId: ref.service.localId,
-                connectedAccountId: ref.accountId,
-            },
-            select: { id: true },
-            take: 2,
-        });
-        if (candidates.length > 1) {
-            throw new Error("Ambiguous qualified Connected Account identity");
-        }
-        const candidate = candidates[0];
-        if (candidate) {
-            throw new Error("Qualified Connected Account digest mismatch");
-        }
-    }
-    if (current && (
-        current.qualifiedServiceDigest !== qualifiedServiceDigest
-        || current.qualifiedIdentityDigest !== qualifiedIdentityDigest
-    )) {
-        throw new Error("Qualified Connected Account identity digest collision");
-    }
-    if (current) {
-        const storedRef = parseStoredQualifiedConnectedAccountRef(current);
-        if (
-            storedRef.service.pluginId !== ref.service.pluginId
-            || storedRef.service.localId !== ref.service.localId
-            || storedRef.accountId !== ref.accountId
-        ) {
-            throw new Error(
-                "Qualified Connected Account identity digest collision",
-            );
-        }
-    }
-    return current;
+    const [current] = await readCurrentRowsByQualifiedRefsInTx(tx, [{ accountId, ref }],
+        where => tx.serviceAccountToken.findMany({ where }),
+    );
+    return current ?? null;
 }
 
 /**
@@ -744,6 +707,7 @@ export type QualifiedConnectedAccountSourceIdentity = Readonly<{
     configurationRevision: string | null;
     authenticationModeId: string;
     credentialKind?: QualifiedConnectedAccountCredentialMetadataV4['kind'];
+    secretLocation?: 'broker' | 'device';
     status: ReturnType<typeof resolveQualifiedConnectedAccountStoredMetadata>["status"];
     directExportContract: ConnectedAccountDirectExportContractV1 | null;
     directExportFailure?: ConnectedAccountDirectExportProjectionV1['directExportFailure'];
@@ -765,6 +729,7 @@ function projectQualifiedConnectedAccountSourceIdentity(
         configurationRevision: current.configurationRevision,
         authenticationModeId: current.authenticationModeId,
         ...(projection.presentation.kind ? { credentialKind: projection.presentation.kind } : {}),
+        ...(projection.presentation.secretLocation ? { secretLocation: projection.presentation.secretLocation } : {}),
         status: projection.status,
         directExportContract: projection.directExportContract,
         ...(projection.directExportFailure ? { directExportFailure: projection.directExportFailure } : {}),
@@ -784,45 +749,47 @@ function connectedAccountSourceLookupKey(
     ]);
 }
 
-const QUALIFIED_CONNECTED_ACCOUNT_SOURCE_IDENTITY_SELECT = {
-    id: true,
+type QualifiedConnectedAccountLookup = Readonly<{ accountId: string; ref: QualifiedConnectedAccountRef }>;
+const QUALIFIED_CONNECTED_ACCOUNT_LOOKUP_SELECT = {
     accountId: true,
-    vendor: true,
-    profileId: true,
     servicePluginId: true,
     serviceLocalId: true,
     qualifiedServiceDigest: true,
     connectedAccountId: true,
     qualifiedIdentityDigest: true,
+} as const satisfies Prisma.ServiceAccountTokenSelect;
+
+const QUALIFIED_CONNECTED_ACCOUNT_SOURCE_IDENTITY_SELECT = {
+    id: true,
+    ...QUALIFIED_CONNECTED_ACCOUNT_LOOKUP_SELECT,
+    vendor: true,
+    profileId: true,
     metadata: true,
     configurationRevision: true,
     authenticationModeId: true,
 } as const satisfies Prisma.ServiceAccountTokenSelect;
 
-/**
- * Reads an administration page's qualified Connected Account source facts in
- * one normal persistence query. The exceptional second query preserves the
- * single-read owner's legacy digest-mismatch diagnosis for missing canonical
- * keys; its count is independent of the number of requested resources.
- */
-export async function readQualifiedConnectedAccountSourceIdentitiesInTx(
+type QualifiedConnectedAccountLookupRow = Prisma.ServiceAccountTokenGetPayload<{
+    select: typeof QUALIFIED_CONNECTED_ACCOUNT_LOOKUP_SELECT;
+}>;
+
+/** Resolve canonical keys and diagnose missing canonical rows through the same candidate lookup for all readers. */
+async function readCurrentRowsByQualifiedRefsInTx<Row extends QualifiedConnectedAccountLookupRow>(
     tx: Tx,
-    params: readonly Readonly<{
-        accountId: string;
-        ref: QualifiedConnectedAccountRef;
-    }>[],
-): Promise<readonly (QualifiedConnectedAccountSourceIdentity | null)[]> {
+    params: readonly QualifiedConnectedAccountLookup[],
+    readRows: (where: Prisma.ServiceAccountTokenWhereInput) => Promise<readonly Row[]>,
+    canonicalMismatchMessage?: string,
+): Promise<readonly (Row | null)[]> {
     if (params.length === 0) return [];
-    const prepared = params.map((input) => {
-        const ref = QualifiedConnectedAccountRefSchema.parse(input.ref);
+    const prepared = params.map(({ accountId, ref }) => {
         return {
-            accountId: input.accountId,
+            accountId,
             ref,
             qualifiedIdentityDigest:
                 createQualifiedConnectedAccountIdentityDigest(ref),
             qualifiedServiceDigest:
                 createQualifiedConnectedAccountServiceDigest(ref.service),
-            lookupKey: connectedAccountSourceLookupKey(input.accountId, ref),
+            lookupKey: connectedAccountSourceLookupKey(accountId, ref),
         };
     });
     const uniqueCanonical = [...new Map(prepared.map((input) => [
@@ -835,20 +802,14 @@ export async function readQualifiedConnectedAccountSourceIdentitiesInTx(
         if (list) list.push(input.qualifiedIdentityDigest);
         else digestsByAccount.set(input.accountId, [input.qualifiedIdentityDigest]);
     }
-    const rowByCanonicalKey = new Map<
-        string,
-        Prisma.ServiceAccountTokenGetPayload<{ select: typeof QUALIFIED_CONNECTED_ACCOUNT_SOURCE_IDENTITY_SELECT }>
-    >();
+    const rowByCanonicalKey = new Map<string, Row>();
     if (digestsByAccount.size > 1) {
         for (const chunk of portableQueryChunks({ values: uniqueCanonical, bindingsPerValue: 2, fixedBindings: 2 })) {
-            const rows = await tx.serviceAccountToken.findMany({
-                where: {
-                    OR: chunk.map((item) => ({
-                        accountId: item.accountId,
-                        qualifiedIdentityDigest: item.qualifiedIdentityDigest,
-                    })),
-                },
-                select: QUALIFIED_CONNECTED_ACCOUNT_SOURCE_IDENTITY_SELECT,
+            const rows = await readRows({
+                OR: chunk.map((item) => ({
+                    accountId: item.accountId,
+                    qualifiedIdentityDigest: item.qualifiedIdentityDigest,
+                })),
             });
             for (const row of rows) {
                 rowByCanonicalKey.set(`${row.accountId}\u0000${row.qualifiedIdentityDigest}`, row);
@@ -857,13 +818,7 @@ export async function readQualifiedConnectedAccountSourceIdentitiesInTx(
     } else {
         for (const [accountId, digests] of digestsByAccount) {
             for (const chunk of portableQueryChunks({ values: digests, bindingsPerValue: 1, fixedBindings: 2 })) {
-                const rows = await tx.serviceAccountToken.findMany({
-                    where: {
-                        accountId,
-                        qualifiedIdentityDigest: { in: [...chunk] },
-                    },
-                    select: QUALIFIED_CONNECTED_ACCOUNT_SOURCE_IDENTITY_SELECT,
-                });
+                const rows = await readRows({ accountId, qualifiedIdentityDigest: { in: [...chunk] } });
                 for (const row of rows) {
                     rowByCanonicalKey.set(`${row.accountId}\u0000${row.qualifiedIdentityDigest}`, row);
                 }
@@ -875,11 +830,14 @@ export async function readQualifiedConnectedAccountSourceIdentitiesInTx(
     ));
     const fallbackByLookupKey = new Map<string, number>();
     if (missing.length > 0) {
-        for (const chunk of portableQueryChunks({ values: missing, bindingsPerValue: 4, fixedBindings: 2 })) {
+        const [accountId] = digestsByAccount.size === 1 ? digestsByAccount.keys() : [];
+        const bindingsPerValue = accountId === undefined ? 4 : 3;
+        for (const chunk of portableQueryChunks({ values: missing, bindingsPerValue, fixedBindings: 2 })) {
             const fallbackRows = await tx.serviceAccountToken.findMany({
                 where: {
+                    accountId,
                     OR: chunk.map((input) => ({
-                        accountId: input.accountId,
+                        accountId: accountId === undefined ? input.accountId : undefined,
                         servicePluginId: input.ref.service.pluginId,
                         serviceLocalId: input.ref.service.localId,
                         connectedAccountId: input.ref.accountId,
@@ -922,18 +880,30 @@ export async function readQualifiedConnectedAccountSourceIdentitiesInTx(
             current.qualifiedServiceDigest !== input.qualifiedServiceDigest
             || current.qualifiedIdentityDigest !== input.qualifiedIdentityDigest
         ) {
-            throw new Error("Qualified Connected Account identity digest collision");
+            throw new Error(canonicalMismatchMessage ?? "Qualified Connected Account identity digest collision");
         }
-        const storedRef = parseStoredQualifiedConnectedAccountRef(current);
         if (
-            storedRef.service.pluginId !== input.ref.service.pluginId
-            || storedRef.service.localId !== input.ref.service.localId
-            || storedRef.accountId !== input.ref.accountId
+            current.servicePluginId !== input.ref.service.pluginId
+            || current.serviceLocalId !== input.ref.service.localId
+            || current.connectedAccountId !== input.ref.accountId
         ) {
-            throw new Error("Qualified Connected Account identity digest collision");
+            if (canonicalMismatchMessage === undefined) parseStoredQualifiedConnectedAccountRef(current);
+            throw new Error(canonicalMismatchMessage ?? "Qualified Connected Account identity digest collision");
         }
-        return projectQualifiedConnectedAccountSourceIdentity(current);
+        return current;
     });
+}
+
+/** Reads administration source facts without disclosing credential material. */
+export async function readQualifiedConnectedAccountSourceIdentitiesInTx(
+    tx: Tx,
+    params: readonly QualifiedConnectedAccountLookup[],
+): Promise<readonly (QualifiedConnectedAccountSourceIdentity | null)[]> {
+    const lookups = params.map(({ accountId, ref }) => ({ accountId, ref: QualifiedConnectedAccountRefSchema.parse(ref) }));
+    const rows = await readCurrentRowsByQualifiedRefsInTx(tx, lookups,
+        where => tx.serviceAccountToken.findMany({ where, select: QUALIFIED_CONNECTED_ACCOUNT_SOURCE_IDENTITY_SELECT }),
+    );
+    return rows.map(row => row ? projectQualifiedConnectedAccountSourceIdentity(row) : null);
 }
 
 /** Reads one existing source lifetime without disclosing credential material. */
@@ -990,6 +960,32 @@ export async function isQualifiedConnectedAccountKeyUnchangedSinceInTx(tx: Tx, p
     if (!current || current.updatedAt >= params.since) return false;
     const { savedSecretResourceIds } = resolveQualifiedConnectedAccountStoredMetadata({ rowId: current.id, metadata: current.metadata });
     return await tx.savedSecretResource.count({ where: { id: { in: [...savedSecretResourceIds] }, updatedAt: { gte: params.since } } }) === 0;
+}
+
+/** Rows whose lifetime follows a credential when it is still needed for computer cleanup. */
+export async function readQualifiedConnectedAccountCredentialCustodiesInTx(
+    tx: Tx,
+    inputs: readonly QualifiedConnectedAccountLookup[],
+) {
+    const rows = await readCurrentRowsByQualifiedRefsInTx(tx, inputs,
+        where => tx.serviceAccountToken.findMany({
+            where, select: { ...QUALIFIED_CONNECTED_ACCOUNT_LOOKUP_SELECT, id: true, metadata: true },
+        }),
+    );
+    return rows.map(current => {
+        if (!current) return null;
+        const { credentialRevision, savedSecretResourceIds, presentation } = resolveQualifiedConnectedAccountStoredMetadata({
+            rowId: current.id, metadata: current.metadata,
+        });
+        return { id: current.id, credentialRevision, savedSecretResourceIds, secretLocation: presentation.secretLocation };
+    });
+}
+
+export async function readQualifiedConnectedAccountCredentialCustodyInTx(
+    tx: Tx,
+    input: QualifiedConnectedAccountLookup,
+) {
+    return (await readQualifiedConnectedAccountCredentialCustodiesInTx(tx, [input]))[0] ?? null;
 }
 
 export async function readQualifiedConnectedServiceCredentialMutationBasisInTx(
@@ -1090,12 +1086,29 @@ function prepareQualifiedConnectedAccountCredentialCreate(params: Readonly<{
     };
 }
 
+function isBrokerSafeConfiguration(content: StoredJsonContentEnvelope | undefined): boolean {
+    if (content?.t !== 'plain') return true;
+    try {
+        const { secretValues } = parseConnectedAccountConfigurationRecordContent(content.v, 'incoming');
+        return Object.keys(secretValues ?? {}).length === 0;
+    } catch {
+        return false;
+    }
+}
+
 async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
     tx: Tx,
     params: QualifiedCredentialMutationParams,
     preparedCreate: QualifiedConnectedAccountPreparedCreate | null,
     accountEncryptionTransitionMode?: "plain" | "e2ee",
 ): Promise<QualifiedConnectedServiceCredentialMutationResult> {
+    if (isHappierCloudCredentialDeployment() && (
+        (params.content.t === 'plain' && (params.metadata.secretLocation !== 'broker'
+            || !BrokerConnectedAccountCredentialV1Schema.safeParse(params.content.v).success))
+        || !isBrokerSafeConfiguration(params.initialConfiguration?.replacementContentEnvelope)
+    )) {
+        return { status: 'broker_operation_unavailable' };
+    }
     const recheckAdmission = await acquireAccountCredentialSourceTeamAdmissionInTx(tx, { accountId: params.accountId, intent: 'exclusive' });
     const resealingLegacy = params.expectedLegacyCiphertext !== undefined;
     if (params.expectedCredentialRevision === null && !resealingLegacy) {
@@ -1375,19 +1388,31 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
             configurationRevision: latest?.configurationRevision ?? null,
         };
     }
+    const previousPresentation = currentProjection?.presentation;
+    const nextPresentation = metadataSettlement.metadata;
+    const identityChanged = (previousPresentation?.providerIdentity?.accountId ?? null) !== (nextPresentation.providerIdentity?.accountId ?? null)
+        || (previousPresentation?.providerIdentity?.organizationId ?? null) !== (nextPresentation.providerIdentity?.organizationId ?? null);
+    if (accountMode === 'e2ee' && !accountEncryptionTransitionMode) {
+        const rotatesStaticKey = !identityChanged && !resealingLegacy
+            && previousPresentation?.kind === 'token' && nextPresentation.kind === 'token'
+            && previousPresentation.secretLocation !== 'broker' && previousPresentation.secretLocation === nextPresentation.secretLocation;
+        // Clear this profile's old copy before writing its held Secrets, whose independent edits withdraw affected copies.
+        await withdrawHomeCloudCredentialCopiesInTx(tx, {
+            ownerAccountId: params.accountId, ref: params.ref,
+            ...(rotatesStaticKey ? { retainConsent: true as const } : {}),
+        });
+    }
     // A held key changes only with the exact credential revision it was edited
     // against: a refused resource write rolls this credential write back too.
     for (const update of params.savedSecretResourceUpdates ?? []) {
-        const updated = await updateSavedSecretResourceInTx(tx, { accountId: params.accountId, ...update });
+        const updated = await updateSavedSecretResourceInTx(tx, {
+            accountId: params.accountId, ...update,
+            ...(accountMode === 'e2ee' && !accountEncryptionTransitionMode
+                ? { connectedAccountCredentialWrite: params.ref } : {}),
+        });
         if (!updated.ok) throw new SavedSecretResourceTransactionAbort(updated.error === 'backup_rekey_required' ? 'references_conflict' : updated.error);
     }
-    if (accountMode === 'e2ee' && !accountEncryptionTransitionMode) {
-        await withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: params.accountId, ref: params.ref });
-    }
-    const previousIdentity = currentProjection?.presentation.providerIdentity;
-    const nextIdentity = metadataSettlement.metadata.providerIdentity;
-    if ((previousIdentity?.accountId ?? null) !== (nextIdentity?.accountId ?? null)
-        || (previousIdentity?.organizationId ?? null) !== (nextIdentity?.organizationId ?? null)) {
+    if (identityChanged) {
         await clearProviderUsageSourceForIdentityChange(tx, {
             accountId: params.accountId,
             qualifiedIdentityDigest: identity.qualifiedIdentityDigest,
@@ -1476,7 +1501,7 @@ function canonicalizeQualifiedCredentialMutation(
             ),
         content: StoredJsonContentEnvelopeSchema.parse(params.content),
         ...(params.reconnect ? { reconnect: params.reconnect } : {}),
-        ...(params.directExportContract
+        ...(params.directExportContract !== undefined
             ? { directExportContract: params.directExportContract }
             : {}),
         ...(params.contributionContractVersion
@@ -1895,6 +1920,9 @@ async function mutateQualifiedConnectedAccountConfigurationForModeInTx(
         params.replacementContentEnvelope,
     )) {
         return { status: "storage_mode_mismatch" };
+    }
+    if (isHappierCloudCredentialDeployment() && !isBrokerSafeConfiguration(params.replacementContentEnvelope)) {
+        return { status: 'broker_operation_unavailable' };
     }
     if (params.replacementContentEnvelope.t === "encrypted") {
         const writes = [{
@@ -2414,6 +2442,7 @@ export async function listQualifiedConnectedAccountSourceOffersInTx(
     ref: QualifiedConnectedAccountRef;
     credentialIncarnation: string;
     label: string;
+    secretLocation?: 'broker';
     directExportSupport: "supported" | "unsupported";
     directExportFailure?: ConnectedAccountDirectExportProjectionV1['directExportFailure'];
 }>>> {
@@ -2434,6 +2463,7 @@ export async function listQualifiedConnectedAccountSourceOffersInTx(
             ref: profile.ref,
             credentialIncarnation: incarnation,
             label,
+            ...(profile.secretLocation === 'broker' ? { secretLocation: 'broker' as const } : {}),
             directExportSupport,
             ...(directExportFailure ? { directExportFailure } : {}),
         };
@@ -3144,8 +3174,7 @@ export async function readQualifiedConnectedServiceCredentialsAccountEncryptionP
     const parsedEntries = params.refs.map((rawRef) => {
         const ref = QualifiedConnectedAccountRefSchema.parse(rawRef);
         const qualifiedIdentityDigest = createQualifiedConnectedAccountIdentityDigest(ref);
-        const qualifiedServiceDigest = createQualifiedConnectedAccountServiceDigest(ref.service);
-        return { ref, qualifiedIdentityDigest, qualifiedServiceDigest };
+        return { ref, qualifiedIdentityDigest };
     });
 
     const accountModeResult =
@@ -3164,84 +3193,21 @@ export async function readQualifiedConnectedServiceCredentialsAccountEncryptionP
         }
     }
 
-    const rowByDigest = new Map<string, NonNullable<Awaited<ReturnType<typeof readCurrentByQualifiedRef>>>>();
-    const digests = [...uniqueByDigest.keys()];
-    for (const chunk of portableQueryChunks({ values: digests, bindingsPerValue: 1, fixedBindings: 1 })) {
-        const rows = await tx.serviceAccountToken.findMany({
-            where: {
-                accountId: params.accountId,
-                qualifiedIdentityDigest: { in: [...chunk] },
-            },
-        });
-        for (const row of rows) {
-            if (row.qualifiedIdentityDigest !== null) {
-                rowByDigest.set(row.qualifiedIdentityDigest, row);
-            }
-        }
-    }
-
-    const missing = [...uniqueByDigest.entries()]
-        .filter(([digest]) => !rowByDigest.has(digest))
-        .map(([, entry]) => entry);
-    const fallbackCountByLookupKey = new Map<string, number>();
-    if (missing.length > 0) {
-        for (const chunk of portableQueryChunks({ values: missing, bindingsPerValue: 3, fixedBindings: 1 })) {
-            const fallbackRows = await tx.serviceAccountToken.findMany({
-                where: {
-                    accountId: params.accountId,
-                    OR: chunk.map((entry) => ({
-                        servicePluginId: entry.ref.service.pluginId,
-                        serviceLocalId: entry.ref.service.localId,
-                        connectedAccountId: entry.ref.accountId,
-                    })),
-                },
-                select: {
-                    servicePluginId: true,
-                    serviceLocalId: true,
-                    connectedAccountId: true,
-                },
-            });
-            for (const row of fallbackRows) {
-                const key = connectedAccountSourceLookupKey(params.accountId, {
-                    service: {
-                        pluginId: row.servicePluginId,
-                        localId: row.serviceLocalId,
-                    },
-                    accountId: row.connectedAccountId,
-                });
-                fallbackCountByLookupKey.set(key, (fallbackCountByLookupKey.get(key) ?? 0) + 1);
-            }
-        }
-    }
-
-    for (const [digest, entry] of uniqueByDigest) {
-        const current = rowByDigest.get(digest);
-        if (!current) {
-            const fallbackCount = fallbackCountByLookupKey.get(
-                connectedAccountSourceLookupKey(params.accountId, entry.ref),
-            ) ?? 0;
-            if (fallbackCount > 1) {
-                throw new Error("Ambiguous qualified Connected Account identity");
-            }
-            if (fallbackCount > 0) {
-                throw new Error("Qualified Connected Account digest mismatch");
-            }
-        } else if (
-            current.qualifiedServiceDigest !== entry.qualifiedServiceDigest
-            || current.qualifiedIdentityDigest !== entry.qualifiedIdentityDigest
-            || current.servicePluginId !== entry.ref.service.pluginId
-            || current.serviceLocalId !== entry.ref.service.localId
-            || current.connectedAccountId !== entry.ref.accountId
-        ) {
-            throw new Error("Qualified Connected Account digest mismatch");
-        }
+    const entries = [...uniqueByDigest.values()];
+    const rows = await readCurrentRowsByQualifiedRefsInTx(
+        tx,
+        entries.map(({ ref }) => ({ accountId: params.accountId, ref })),
+        where => tx.serviceAccountToken.findMany({ where }),
+        "Qualified Connected Account digest mismatch",
+    );
+    for (const [index, { ref, qualifiedIdentityDigest }] of entries.entries()) {
         results.set(
-            digest,
+            qualifiedIdentityDigest,
             decodeQualifiedCredentialPostStateFromRow({
                 accountId: params.accountId,
                 accountMode: accountModeResult.accountMode,
-                ref: entry.ref,
-                row: current,
+                ref,
+                row: rows[index] ?? undefined,
             }),
         );
     }
@@ -3334,28 +3300,6 @@ export async function readQualifiedConnectedServiceCredential(params: Readonly<{
         };
 }
 
-export async function mutateQualifiedConnectedServiceLegacyVendorToken(
-    _params: Readonly<{
-        accountId: string;
-        vendor: string;
-    }>,
-): Promise<Readonly<{
-    status: "revision_required";
-}>> {
-    return { status: "revision_required" };
-}
-
-export async function deleteQualifiedConnectedServiceLegacyVendorToken(
-    _params: Readonly<{
-        accountId: string;
-        vendor: string;
-    }>,
-): Promise<Readonly<{
-    status: "revision_required";
-}>> {
-    return { status: "revision_required" };
-}
-
 export function deleteQualifiedConnectedServiceCredential(
     params: Readonly<{
         accountId: string;
@@ -3375,7 +3319,7 @@ export function deleteQualifiedConnectedServiceCredential(
         expectedStorageMode: "plain" | "sealed";
         cleanupGroupReferences: boolean;
         emergencyRevoke?: boolean;
-        reviewOnly?: boolean;
+        reviewOnly?: false;
         managedResourceDispositions?: readonly ManagedResourceDispositionV1[];
     }>,
 ): Promise<QualifiedConnectedServiceCredentialDeleteStorageResult>;
@@ -3390,7 +3334,7 @@ export async function deleteQualifiedConnectedServiceCredential(
         reviewOnly?: boolean;
         managedResourceDispositions?: readonly ManagedResourceDispositionV1[];
     }>,
-): Promise<QualifiedConnectedServiceCredentialDeleteStorageResult> {
+): Promise<QualifiedConnectedServiceCredentialDeleteResult> {
     const ref = QualifiedConnectedAccountRefSchema.parse(params.ref);
     try {
         return await inTx(async (tx) => {
@@ -3569,7 +3513,7 @@ export async function deleteQualifiedConnectedServiceCredential(
                 }
             }
 
-            await withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: params.accountId, ref, connectionRemoved: true });
+            await withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: params.accountId, ref });
             await withdrawSessionConnectedAccountLoanInTx(tx, { accountId: params.accountId, ref });
             await recheckAdmission();
             if (memberships.length > 0) {

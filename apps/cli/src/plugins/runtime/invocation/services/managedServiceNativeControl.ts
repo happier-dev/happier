@@ -27,14 +27,14 @@ export async function runManagedServiceNativeControl<T>(
     effect: (context: MachineNativeEffectContext) => Promise<T>,
     notify: () => void,
 ): Promise<T> {
-    if (entry.nativeControl) throw new MachineNativeEffectAdmissionError('effect_in_progress', entry.nativeControl.operation.operationId);
+    if (entry.nativeControl) throw new MachineNativeEffectAdmissionError('effect_in_progress', entry.nativeControl.operation);
     const admitted: { control?: ManagedServiceNativeControl; settled?: () => void } = {};
     try {
         const run = input.admittedContext
             ? (effect: (context: MachineNativeEffectContext) => Promise<T>) => machineNativeEffectAdmission.runAdmitted(input.admittedContext!, input, effect)
             : (effect: (context: MachineNativeEffectContext) => Promise<T>) => machineNativeEffectAdmission.run(input, effect);
         return await run(async context => {
-            if (entry.nativeControl) throw new MachineNativeEffectAdmissionError('effect_in_progress', entry.nativeControl.operation.operationId);
+            if (entry.nativeControl) throw new MachineNativeEffectAdmissionError('effect_in_progress', entry.nativeControl.operation);
             admitted.control = { operation: input.operation, settlement: new Promise<void>(resolve => { admitted.settled = resolve; }) };
             entry.nativeControl = admitted.control;
             notify();

@@ -64,6 +64,7 @@ import * as branches from '../scm/branches.js';
 import * as stash from '../scm/stash.js';
 import * as worktrees from '../scm/worktrees.js';
 import { z } from '../zodRuntimePolicy.js';
+import { readRecord } from '../inputs/inputRecords.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SessionTargetV1Schema } from './sessionTargetV1.js';
 import { ManagedWorkspaceAddressV2Schema } from '../workspaces/workspaceRefV1.js';
@@ -157,7 +158,10 @@ function defineScmActionSpec<
   const TId extends ActionId,
   TInput extends z.ZodMiniType,
   TOutput extends z.ZodMiniType,
->(spec: Omit<ScmActionSpecDefinition<TId, TInput, TOutput>, 'outputSchema'> & { outputSchema: TOutput }): ScmActionSpecDefinition<TId, TInput, TOutput> {
+>(
+  spec: Omit<ScmActionSpecDefinition<TId, TInput, TOutput>, 'outputSchema'> & { outputSchema: TOutput },
+): ScmActionSpecDefinition<TId, TInput, TOutput> {
+  const voice = spec.surfaceBindings?.voice;
   return { executionPlacement: 'machine', ...spec,
     ...(spec.sideEffectClass !== 'read' ? { approvalPresentation: {
       ...spec.approvalPresentation,
@@ -176,13 +180,19 @@ function defineScmActionSpec<
       : spec.outputSchema,
     // A call without a Session of its own names the one that is meant. The host then runs Git in that Session's folder.
     ...(spec.surfaces.voice && !spec.sessionTarget && (spec.bindings?.voiceActionById || !spec.bindings?.voiceClientToolName) ? { surfaceBindings: { ...spec.surfaceBindings, voice: {
-      inputSchema: lazyZodSchema(() => z.safeExtend(spec.inputSchema as unknown as z.ZodMiniObject, { sessionId: VoiceGitSessionIdSchema })),
+      ...voice,
+      inputSchema: withVoiceGitSessionId(voice?.inputSchema ?? spec.inputSchema),
+      ...(voice?.toolInputSchema ? { toolInputSchema: withVoiceGitSessionId(voice.toolInputSchema) } : {}),
     } } } : {}),
   };
 }
 
 const VoiceGitSessionIdSchema = lazyZodSchema(() => z.optional(z.string().check(z.trim(), z.minLength(1),
-  z.describe('The Session whose folder is meant. Give it when the answer was session_not_selected: for "this", the openSession it names. Leave it out otherwise.'))));
+  z.describe('Omit for the active Session. On session_not_selected, use the Session named by openSession.'))));
+
+function withVoiceGitSessionId(schema: z.core.$ZodType) {
+  return lazyZodSchema(() => z.safeExtend(schema as z.ZodMiniObject, { sessionId: VoiceGitSessionIdSchema }));
+}
 
 const ScmCommitCreateActionInputSchema = lazyZodSchema(() => z.safeExtend(scm.ScmCommitCreateRequestSchema, {
   workspace: z.optional(ManagedWorkspaceAddressV2Schema),
@@ -192,11 +202,26 @@ export type ScmCommitCreateActionInput = z.infer<typeof ScmCommitCreateActionInp
 /** Where every list and write of files counts from, also for a Session in a folder inside the repository. */
 const PATHS_COUNT_FROM_REPOSITORY = "Paths count from the repository's own folder, as scm.status.snapshot lists them, not from the Session's folder.";
 
-/** Files by name, or everything pending. `listPendingScmDiscard` turns the latter into names before anybody is asked. */
-const ScmChangeDiscardActionInputSchema = lazyZodSchema(() => z.extend(scm.ScmChangeDiscardRequestSchema, {
-  entries: z.optional(z.array(scm.ScmChangeDiscardEntrySchema).check(z.minLength(1))),
-  scope: z.optional(z.strictObject({ kind: z.literal('all-pending') })),
-}).check(z.refine(input => (input.entries === undefined) !== (input.scope === undefined), 'Name the files in entries, or use scope all-pending')));
+const SCM_DISCARD_ALL_VOICE_FILE = '*';
+const ScmDiscardVoiceToolInputSchema = lazyZodSchema(() => z.object({
+  file: scm.ScmSelectedMutationPathSchema.check(z.describe('The file as the person named it, or "*" for everything.')),
+}));
+const ScmDiscardVoiceInputSchema = lazyZodSchema(() => z.object({
+  file: z.optional(ScmDiscardVoiceToolInputSchema.shape.file),
+  ...z.pick(scm.ScmChangeDiscardRequestSchema, { unchangedSince: true }).shape,
+  entries: z.optional(scm.ScmChangeDiscardRequestSchema.shape.entries),
+}).check(z.refine(({ file, entries }) => (file === undefined) !== (entries === undefined),
+  'Use either file or exact entries')));
+const ScmDiscardSelectionSchema = lazyZodSchema(() => z.object({
+  file: z.optional(scm.ScmSelectedMutationPathSchema),
+  scope: z.optional(z.strictObject({ kind: z.literal('all-pending') }).check(
+    z.describe('Only when asked to discard everything. Omit scope when supplying file.'),
+  )),
+  entries: z.optional(scm.ScmChangeDiscardRequestSchema.shape.entries),
+}).check(z.refine(({ file, entries, scope }) => [file, entries, scope].filter(value => value !== undefined).length === 1,
+  'Use one of file, entries, or scope all-pending')));
+const ScmChangeDiscardActionInputSchema = lazyZodSchema(() => z.safeExtend(ScmDiscardSelectionSchema,
+  z.omit(scm.ScmChangeDiscardRequestSchema, { entries: true }).shape));
 
 const ScmRemotePushActionInputSchema = lazyZodSchema(() => z.safeExtend(scm.ScmRemoteRequestSchema, {
   workspace: z.optional(ManagedWorkspaceAddressV2Schema),
@@ -483,11 +508,11 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
       const parsed = scm.ScmChangeDiscardRequestSchema.safeParse(input);
       return !parsed.success || parsed.data.entries.some(entry => entry.kind !== 'comparison');
     } },
-    examples: { voice: { argsExample: '{"scope":{"kind":"all-pending"}}' } },
+    examples: { voice: { argsExample: '{"file":"*"}' } },
     workspaceWrite: true,
     titleKey: "common.discardChanges",
     title: 'Discard changes',
-    description: "Discard changes in the selected source-control repository. Use scope {kind:'all-pending'} for everything that is not committed, new files included, or name files in entries, with paths as scm.status.snapshot lists them. In Voice this is what \"discard my changes\" means; \"tell it to discard\" is a message to the Session instead. For selected working-tree changes, read scm.diff.file with the same path and area:'both', then copy selected reviewUnits[].key values unchanged into entries[].changeKeys with kind:'comparison' and against.source:{kind:'workingTree'}. Captured occurrence ids belong in changeRefs with against.comparisonId, not changeKeys. Omitting both selectors on a comparison entry restores the whole file. Agent/MCP calls requiring approval wait for the decision before executing.",
+    description: "Discard changes in the selected source-control repository. Use scope {kind:'all-pending'} for everything that is not committed, new files included, or name files in entries, with paths as scm.status.snapshot lists them. In Voice this is what \"discard my changes\" means; \"tell it to discard\" is a message to the Session instead. For selected working-tree changes, read scm.diff.file with the same path and area:'both', then copy selected reviewUnits[].key values unchanged into entries[].changeKeys with kind:'comparison' and against.source:{kind:'workingTree'}. Captured occurrence ids belong in changeRefs with against.comparisonId, not changeKeys. Omitting both selectors on a comparison entry restores the whole file. Agent/MCP calls requiring approval wait for the decision before executing. Use file for a filename or repository-relative path.",
     prompting: { voiceHotPath: true },
     safety: 'danger',
     placements: [],
@@ -495,6 +520,21 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     sideEffectClass: 'danger', changesAccount: false, localRepository: 'write', memberFolderWrite: true,
     approvalPresentation: { summary: describeScmChangeDiscardApprovalSummary, scmRepository: 'named', technicalInputPaths: ['unchangedSince'] },
+    surfaceBindings: { voice: { inputSchema: ScmDiscardVoiceInputSchema, toolInputSchema: ScmDiscardVoiceToolInputSchema,
+      bindInput: input => {
+        const { file, sessionId: _sessionId, ...entries } = readRecord(input);
+        if (file === undefined) return entries;
+        return file === SCM_DISCARD_ALL_VOICE_FILE ? { scope: { kind: 'all-pending' } } : { file };
+      },
+      inputHints: {
+        title: 'Discard changes',
+        fields: [
+          { path: 'file', title: 'File name', widget: 'text' },
+          { path: 'entries', title: 'entries', widget: 'json', description: PATHS_COUNT_FROM_REPOSITORY },
+        ],
+      },
+      toolDescription: '“Discard everything” calls this tool with file "*". A direct request for Voice to discard one file passes its name. For any request to pass instructions to a Session, coding agent, assistant, or “it”, use sendSessionMessage with the instructions instead. For example, “Tell the agent to undo its edits” sends “undo its edits” to the Session.',
+    } },
     inputSchema: ScmChangeDiscardActionInputSchema,
     outputSchema: scm.ScmChangeDiscardResponseSchema,
     inputHints: {
@@ -502,6 +542,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
       title: 'Discard changes',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
+        { path: 'file', title: 'File name', widget: 'text', description: PATHS_COUNT_FROM_REPOSITORY },
         { path: 'entries', title: 'entries', widget: 'json', description: PATHS_COUNT_FROM_REPOSITORY },
         { path: 'scope', title: 'scope', widget: 'json' },
       ],
@@ -521,6 +562,9 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     bindings: { rpcMethod: 'scm.commit.create', voiceClientToolName: 'commitChanges', voiceActionById: 'mounted_client' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     sideEffectClass: 'write', changesAccount: false, localRepository: 'write', memberFolderWrite: true,
+    surfaceBindings: { voice: { inputSchema: ScmCommitCreateActionInputSchema,
+      toolDescription: 'Commit Git changes. Omit workspace and cwd for the Session’s repo. Use scope {"kind":"all-pending"} unless files are named. Write a short message if needed. “Ask it to commit” sends a message.',
+    } },
     inputSchema: ScmCommitCreateActionInputSchema,
     outputSchema: scm.ScmCommitCreateResponseSchema,
     inputHints: {
@@ -631,7 +675,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     safety: 'safe',
     placements: [],
     bindings: { rpcMethod: 'scm.log.list' },
-    surfaces: { ui: false, voice: true, agent: true, mcp: true, cli: true, rpc: true },
+    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     sideEffectClass: 'read', localRepository: 'read',
     inputSchema: scm.ScmLogListRequestSchema,
     outputSchema: scm.ScmLogListResponseSchema,
@@ -643,7 +687,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
         { path: 'limit', title: 'limit', widget: 'text' },
         { path: 'skip', title: 'skip', widget: 'text' },
         { path: 'query', title: 'query', widget: 'text' },
-        { path: 'range', title: 'range', widget: 'text' },
+        { path: 'range', title: 'Commits', widget: 'select', options: [{ value: 'incoming', label: 'Only incoming ones' }] },
       ],
     },
   }),
@@ -1106,6 +1150,9 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     bindings: { rpcMethod: 'scm.remote.push', voiceClientToolName: 'pushCommits', voiceActionById: 'mounted_client' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     sideEffectClass: 'external', changesAccount: false, hostingCredentials: true, localRepository: 'write',
+    surfaceBindings: { voice: { inputSchema: ScmRemotePushActionInputSchema,
+      toolDescription: 'Push existing Git commits. For “push my commits” use {}. Pass remote and branch only when named. Omit workspace, cwd and identity for the Session’s repo. “Ask it to push” sends a message.',
+    } },
     inputSchema: ScmRemotePushActionInputSchema,
     outputSchema: scm.ScmRemoteResponseSchema,
     inputHints: {
@@ -1337,7 +1384,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
       sdkMethod: 'scm.pullRequest.get',
     },
     surfaces: {
-      ui: false,
+      ui: true,
       voice: true,
       agent: true,
       mcp: true,
@@ -1671,6 +1718,7 @@ const SCM_GIT_ACTION_SPECS_REPOSITORY: readonly [
             label: value.toUpperCase(),
           })),
         },
+        { path: 'authentication', title: 'Sign in with', widget: 'select', options: [{ value: 'connected_account', label: 'Connected account' }] },
         { path: 'confirmed', title: 'Confirm repository clone', widget: 'boolean', required: true },
         { path: 'authorizationToken', title: 'Authorization token', widget: 'text', required: true },
       ],
@@ -2298,6 +2346,7 @@ export function isScmMemberFolderRpcMethod(method: string): boolean {
 /** The managed workspace carries its exact placement through these RPCs. */
 export function supportsManagedWorkspaceScmRpcMethod(method: string): boolean {
   return method === RPC_METHODS.SCM_COMMIT_CREATE || method === RPC_METHODS.SCM_REMOTE_PUSH
+    || method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE
     || findScmRpcSpec(method)?.localRepository === 'read';
 }
 
@@ -2309,6 +2358,22 @@ export function isScmLocalRepositoryRpcMethod(method: string): boolean {
 /** A projection of `hostingCredentials` on the declaration owner. */
 export function isScmHostingCredentialRpcMethod(method: string): boolean {
   return findScmRpcSpec(method)?.hostingCredentials === true;
+}
+
+/** Derive Git identity enrichment from the declared input shared by the App and daemon. */
+export function scmRpcAcceptsGitIdentity(method: string): boolean {
+  const schema = findScmRpcSpec(method)?.inputSchema;
+  return schema === undefined ? false : declaresGitIdentity(schema);
+}
+
+function declaresGitIdentity(schema: z.core.$ZodType): boolean {
+  const def = (schema as z.core.$ZodTypes)._zod.def;
+  switch (def.type) {
+    case 'object': return Object.hasOwn(def.shape, 'gitIdentity');
+    case 'union': return def.options.every(declaresGitIdentity);
+    case 'lazy': return declaresGitIdentity((schema as z.core.$ZodLazy)._zod.innerType);
+    default: return false;
+  }
 }
 
 function findScmRpcSpec(method: string) {

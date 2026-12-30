@@ -21,7 +21,6 @@ import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerReviewCommentRoutes } from '@/app/reviews/comments/routes';
-import { updateAccountEncryptionMode } from '@/app/api/routes/account/updateAccountEncryptionMode';
 import { initEncrypt } from '@/modules/encrypt';
 
 const ownerId = randomUUID();
@@ -109,8 +108,7 @@ it('preserves recipient-authored resource ciphertext when that recipient convert
             const serialized = JSON.stringify(before.reviewGraph);
             expect(serialized).not.toContain(input.body);
             expect(serialized).not.toContain('recipient-private.ts');
-            expect(await updateAccountEncryptionMode({ accountId: recipient.id, mode: 'plain' }))
-                .toMatchObject({ status: 'updated', mode: 'plain' });
+            await db.account.update({ where: { id: recipient.id }, data: { encryptionMode: 'plain' } });
             expect((await db.account.findUniqueOrThrow({ where: { id: recipient.id } })).encryptionMode).toBe('plain');
             expect((await db.account.findUniqueOrThrow({ where: { id: owner.id } })).encryptionMode).toBe('e2ee');
             const after = (await readArtifactAccountEncryptionMigrationRowsInTx(db, owner.id))[0]!;

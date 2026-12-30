@@ -100,7 +100,7 @@ export function readWidgetDefinitionResourcesV1(definition: WidgetDefinitionV1):
         case 'builtin': return [];
         case 'html':
             for (const resource of definition.body.requestedCapabilities?.resources ?? []) {
-                references.set(`${resource.pluginId}/${resource.localId}`, resource);
+                if (!('hostRead' in resource)) references.set(`${resource.pluginId}/${resource.localId}`, resource);
             }
             break;
         case 'declarative':

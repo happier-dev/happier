@@ -13,8 +13,9 @@ import { describeWorkflowRunProgress } from '../presentation/workflowRunProgress
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { refreshWorkflowRunInvocationHistory } from '@/sync/domains/workflows/workflowInvocationReads';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useWorkflowRunControlSubmit } from './useWorkflowRunControlSubmit';
 import { useWorkflowRunNowController } from './useWorkflowRunNowController';
-import { projectAcceptedWorkflowRunTarget } from './projectAcceptedWorkflowRunTarget';
+import { projectAcceptedWorkflowRunTarget } from '@/sync/domains/workflows/projectAcceptedWorkflowRunTarget';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -45,55 +46,24 @@ export function useWorkflowInlineRunControls(params: Readonly<{
     // The same Another round intent as the Run page's, so either surface rejoins one pending request.
     const start = useWorkflowRunNowController(accountLifetime, `another-round:${run.id}`);
     const mounted = useMountedRef();
-    const [pendingControl, setPendingControl] = React.useState<'pause' | 'resume' | 'cancel' | null>(null);
-    const [controlError, setControlError] = React.useState<WorkflowProblemPresentation | null>(null);
-    const [cancelRequestReceipt, setCancelRequestReceipt] = React.useState(false);
-    const pendingControlRef = React.useRef<object | null>(null);
+    const { submitControl, pendingControl, controlError, cancelRequestReceipt } = useWorkflowRunControlSubmit({
+        runId: run.id, revision: run.revision, accountLifetime, canEdit,
+    });
     const cancelRequested = isWorkflowRunStopPending({ ...run, cancelRequested: params.cancelRequested || cancelRequestReceipt });
-    React.useEffect(() => {
-        pendingControlRef.current = null;
-        setPendingControl(null);
-        setControlError(null);
-        setCancelRequestReceipt(false);
-        return () => { pendingControlRef.current = null; };
-    }, [accountLifetime, run.id]);
-    const submitControl = React.useCallback(async (kind: 'pause' | 'resume' | 'cancel') => {
-        if (!canEdit || !accountLifetime.isCurrent() || pendingControlRef.current !== null) return;
-        const token = {};
-        pendingControlRef.current = token;
-        setPendingControl(kind);
-        setControlError(null);
-        const owns = () => mounted.current && pendingControlRef.current === token && accountLifetime.isCurrent();
-        try {
-            const current = getStorage().getState().workflowRunsById[workflowRunStoreKey(run.id, accountLifetime.scope)]?.summary ?? run;
-            const input = { runId: run.id, expectedRevision: current.revision };
-            const result = await (kind === 'pause' ? actions.pauseRun(input)
-                : kind === 'resume' ? actions.resumeRun({ ...input, mode: 'boundary' }) : actions.cancelRun(input));
-            if (!owns()) return;
-            getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(result.run)], accountLifetime.scope);
-            // Acceptance can precede cancellation: present the canonical receipt until the Run settles.
-            if (result.intent === 'cancel_requested') setCancelRequestReceipt(true);
-        } catch (error) {
-            if (error instanceof WorkflowActionError && isActionApprovalDeclinedErrorCode(error.rawCode)) return;
-            if (owns()) setControlError(resolveWorkflowProblemPresentation(error, 'run'));
-        } finally {
-            if (pendingControlRef.current === token) {
-                pendingControlRef.current = null;
-                if (mounted.current) setPendingControl(null);
-            }
-        }
-    }, [accountLifetime, actions, canEdit, mounted, run]);
     const onStartedRef = React.useRef(params.onStarted);
     onStartedRef.current = params.onStarted;
     const hasAcceptedContext = acceptedContext !== null || supportsAnotherRound !== undefined;
+    const source = acceptedContext?.source;
     const anotherRound = React.useCallback(async () => {
-        const eligible = { run, definition, canEdit, cancelRequested, supportsAnotherRound, hasAcceptedContext, machineReachable };
+        const eligible = { run, definition, canEdit, cancelRequested, supportsAnotherRound, hasAcceptedContext, source, machineReachable };
         if (!accountLifetime.isCurrent() || !canStartWorkflowAnotherRound(eligible)) return;
         const admitted = await start.runNow({
             prepareRequest: async () => {
                 // Pressing Another round is deliberate detail demand.
-                const detail = definition && acceptedContext ? { run, definition, acceptedContext } : await actions.getRun(run.id);
-                const opened = { run: detail.run, definition: detail.definition, canEdit, cancelRequested, hasAcceptedContext: true, machineReachable };
+                const detail = definition && acceptedContext ? { run, definition, acceptedContext, callerAccess: { canEdit } }
+                    : await actions.getRun(run.id);
+                const opened = { run: detail.run, definition: detail.definition, canEdit: detail.callerAccess.canEdit,
+                    cancelRequested, hasAcceptedContext: detail.acceptedContext !== null, source: detail.acceptedContext?.source, machineReachable };
                 if (!accountLifetime.isCurrent() || !canStartWorkflowAnotherRound(opened)) {
                     throw new WorkflowActionError({ message: 'invalid_input', rawCode: 'invalid_input' });
                 }
@@ -103,7 +73,7 @@ export function useWorkflowInlineRunControls(params: Readonly<{
             }, refusal: 'inline',
             isInvocationCurrent: () => mounted.current && accountLifetime.isCurrent() });
         if (admitted && mounted.current && accountLifetime.isCurrent()) onStartedRef.current(admitted);
-    }, [acceptedContext, accountLifetime, actions, canEdit, cancelRequested, definition, hasAcceptedContext, machineReachable, mounted, run, start, supportsAnotherRound]);
+    }, [acceptedContext, accountLifetime, actions, canEdit, cancelRequested, definition, hasAcceptedContext, machineReachable, mounted, run, source, start, supportsAnotherRound]);
     return {
         lifecycle: describeWorkflowRunState(run, { cancelRequested }),
         progress: describeWorkflowRunProgress(params.run.stepProgress),
@@ -114,9 +84,9 @@ export function useWorkflowInlineRunControls(params: Readonly<{
         pendingControl,
         controlError,
         cancelRequested,
-        anotherRound: canStartWorkflowAnotherRound({ ...params, machineReachable,
+        anotherRound: canStartWorkflowAnotherRound({ ...params, machineReachable, source,
             hasAcceptedContext: params.acceptedContext !== null || supportsAnotherRound === true }) ? anotherRound : null,
-        canRunAgain: canStartWorkflowRunAgain({ ...params, cancelRequested, hasAcceptedContext, machineReachable }),
+        canRunAgain: canStartWorkflowRunAgain({ ...params, cancelRequested, hasAcceptedContext, source, machineReachable }),
         start,
     };
 }
@@ -126,7 +96,7 @@ const NO_INLINE_INVOCATIONS: readonly WorkflowInvocationDetailV1[] = Object.free
 /** Discussion round facts use the Run page's scoped invocation store and its Account-change wake. */
 export function useWorkflowInlineRunInvocations(params: Readonly<{
     runIds: readonly string[];
-    accountLifetime: ServerAccountScopeLifetime;
+    accountLifetime: ServerAccountScopeLifetime | null;
     enabled: boolean;
 }>) {
     const { accountLifetime } = params;
@@ -135,9 +105,10 @@ export function useWorkflowInlineRunInvocations(params: Readonly<{
         previousIds.current = params.runIds;
     }
     const runIds = previousIds.current;
+    const scope = accountLifetime?.scope;
     const storeKeys = React.useMemo(
-        () => runIds.map(id => workflowRunStoreKey(id, accountLifetime.scope)),
-        [accountLifetime.scope, runIds],
+        () => scope ? runIds.map(id => workflowRunStoreKey(id, scope)) : [],
+        [scope, runIds],
     );
     const invocationSubscriptionScope = React.useMemo(
         () => storeKeys.length === 0 ? undefined : ({ workflowRunInvocationsByRunId: storeKeys }),
@@ -150,7 +121,7 @@ export function useWorkflowInlineRunInvocations(params: Readonly<{
     const [errors, setErrors] = React.useState<Readonly<Record<string, WorkflowProblemPresentation>>>({});
     const requestRef = React.useRef<((ids: readonly string[]) => void) | null>(null);
     React.useEffect(() => {
-        if (!params.enabled || runIds.length === 0) return;
+        if (!params.enabled || !accountLifetime || runIds.length === 0) return;
         const controller = new AbortController();
         const retirement = accountLifetime.onRetire(() => controller.abort());
         const load = async (runId: string) => {

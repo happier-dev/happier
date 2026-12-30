@@ -25,6 +25,7 @@ import { buildWidgetCandidateSetup, widgetProvidedContext, type WidgetSurfaceCon
 import { readWidgetDescriptor, resolveWidgetInstanceTitle } from '@/components/widgets/widgetCatalog';
 import { randomUUID } from '@/platform/randomUUID';
 import { storage, useWorkspaceRefs } from '@/sync/domains/state/storage';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { buildProjectGroupDisplayIndex, projectGroupIdentityKey } from '@/sync/domains/workspaces/projectGroupDisplay';
@@ -46,27 +47,31 @@ export type WidgetCopyAttempt = {
 /**
  * The copy's candidate and the places that can host it: never where it already is. The one owner of
  * which destinations a widget copy offers, for Add to… and for Save as your widget's optional places.
- * A Session item that is not a configurable widget (declarative or HTML content) declares no inputs,
- * so every destination can host it.
+ * A plain Session item has no inputs or Public presentation.
  */
-export function useWidgetCopyTarget(instance: WidgetInstanceV1 | null, current: WidgetSurfaceRefV1) {
+export function useWidgetCopyTarget(instance: WidgetInstanceV1 | null, current: WidgetSurfaceRefV1, admittedViewer?: ServerAccountScope) {
+    const destinationServerId = admittedViewer?.serverId ?? current.serverId;
     const pluginUiProjection = useAppShellPluginUiProjection(value => value.pluginUiProjection);
     const localize = usePluginLocalizedTextResolver({ projection: pluginUiProjection });
     const installed = React.useMemo(() => instance ? readWidgetDescriptor(pluginUiProjection, instance.definition, localize) : null,
         [pluginUiProjection, instance, localize]);
     const candidate = useWidgetInstanceDescriptor(current, instance, installed);
     const refs = useWorkspaceRefs();
-    const publicProfile = useFeatureDecision('account.publicProfiles', { scopeKind: 'spawn', serverId: current.serverId });
+    const publicProfile = useFeatureDecision('account.publicProfiles', { scopeKind: 'spawn', serverId: destinationServerId });
     const publicProfileEnabled = publicProfile?.state === 'enabled';
     // Names only: choosing a place never opens a Board's record. They arrive after the first paint, so the caller reserves their row.
     const boards = useWorkBoardSummaries();
     const boardsRead = useWorkBoardReadState();
     // Until the Account's Board store is current it answers "scope retired" with nothing read: that is still waiting, not an empty list.
     const boardsLoading = boardsRead.status === 'loading' || (!boardsRead.hasSnapshot && boardsRead.errorCode === 'board_scope_retired');
-    const destinations = React.useMemo(() => resolveWidgetGroupCopyDestinations({ current,
-        projects: listWidgetGroupProjects(refs, current.serverId), boards: boards.map(board => ({ boardId: board.id, label: board.name })), publicProfileEnabled })
-        .filter(destination => instance === null || (candidate && isWidgetTargetHostableV1(candidate, destination.surface.owner.kind)
-            && (!isPublicProfileWidgetSurfaceV1(destination.surface) || projectWidgetPublicProfileDescriptorV1(instance.definition, candidate)))), [boards, candidate, current, instance, refs, publicProfileEnabled]);
+    const destinations = React.useMemo(() => resolveWidgetGroupCopyDestinations({ current, admittedViewer,
+        projects: listWidgetGroupProjects(refs, destinationServerId), boards: boards.map(board => ({ boardId: board.id, label: board.name })), publicProfileEnabled })
+        .filter(destination => {
+            const publicProfile = isPublicProfileWidgetSurfaceV1(destination.surface);
+            if (instance === null) return !publicProfile;
+            return candidate && isWidgetTargetHostableV1(candidate, destination.surface.owner.kind)
+                && (!publicProfile || projectWidgetPublicProfileDescriptorV1(instance.definition, candidate));
+        }), [admittedViewer, boards, candidate, current, destinationServerId, instance, refs, publicProfileEnabled]);
     return { candidate, destinations, boardsLoading };
 }
 
@@ -78,12 +83,13 @@ export function useWidgetCopyTarget(instance: WidgetInstanceV1 | null, current: 
 export function WidgetCopyChooser(props: Readonly<{
     instance: WidgetInstanceV1;
     current: WidgetSurfaceRefV1;
+    admittedViewer?: ServerAccountScope;
     anchorRef: React.RefObject<View | null>;
     onChoose: (destinationKey: string, callerContext?: ActionExecutorContext) => void;
     onClose: () => void;
     testID: string;
 }>) {
-    const { destinations } = useWidgetCopyTarget(props.instance, props.current);
+    const { destinations } = useWidgetCopyTarget(props.instance, props.current, props.admittedViewer);
     const { onChoose } = props;
     const commands = useCurrentUiContextLocalCommands(destinations.map(destination => ({ key: destination.key,
         title: destination.label, invoke: (_input: unknown, callerContext?: ActionExecutorContext) => onChoose(destination.key, callerContext) })), { unbound: 'local' });
@@ -99,8 +105,11 @@ export function WidgetCopyPanel(props: Readonly<{
     instance: WidgetInstanceV1;
     size?: WidgetSizeV1;
     current: WidgetSurfaceRefV1;
+    admittedViewer?: ServerAccountScope;
     destinationKey: string;
     callerContext?: ActionExecutorContext;
+    /** The value the source card gets: another person can write its content. */
+    othersCanWrite?: boolean;
     providedContext: Readonly<Record<string, readonly JsonValue[]>>;
     /** A library copy Save as your widget already created: placement only, never a second promotion. */
     saved?: WidgetDefinitionV1;
@@ -112,7 +121,7 @@ export function WidgetCopyPanel(props: Readonly<{
     onDone?: () => void;
     testID: string;
 }>) {
-    const { candidate, destinations } = useWidgetCopyTarget(props.instance, props.current);
+    const { candidate, destinations } = useWidgetCopyTarget(props.instance, props.current, props.admittedViewer);
     const destination = destinations.find(entry => entry.key === props.destinationKey);
     if (!candidate || !destination) return (
         <WidgetFlowPanel title={t('widgetFrame.groupAddTo')} {...(props.onBack ? { onBack: props.onBack } : {})} onCancel={props.onClose} testID={props.testID}
@@ -146,7 +155,7 @@ function WidgetCopySetupPanel(props: React.ComponentProps<typeof WidgetCopyPanel
             else if (outcome?.kind !== 'unconfirmed') setUnconfirmed(null);
         }} />;
     const setup = buildWidgetCopySetup({ candidate, destination, instance, current: props.current,
-        providedContext: props.providedContext, size: props.size, promoted, attempt, onUnconfirmed: setUnconfirmed, testID: props.testID });
+        providedContext: props.providedContext, size: props.size, othersCanWrite: props.othersCanWrite, promoted, attempt, onUnconfirmed: setUnconfirmed, testID: props.testID });
     return <WidgetSetupStep setup={setup} callerContext={props.callerContext} phone={phone} {...(props.onBack ? { onBack: props.onBack } : {})}
         onCancel={props.onClose} onDone={done} serverId={props.current.serverId} testID={`${props.testID}.setup`} />;
 }
@@ -208,6 +217,7 @@ export function buildWidgetCopySetup(input: Readonly<{
     instance: WidgetInstanceV1;
     size?: WidgetSizeV1;
     current: WidgetSurfaceRefV1;
+    othersCanWrite?: boolean;
     providedContext: Readonly<Record<string, readonly JsonValue[]>>;
     /** The library copy this flow made (or Save as your widget made); filled by the first placement otherwise. */
     promoted: { current: WidgetDefinitionV1 | null };
@@ -270,7 +280,7 @@ export function buildWidgetCopySetup(input: Readonly<{
             return { ok: true, ...(outcome.kind === 'approvalPending' ? { approvalPending: true } : {}) };
         },
         renderPreview: ({ draft }) => <WidgetSetupPreview scope={destination.surface} providedContext={providedContext}
-            candidate={candidate} draft={draft} testID={`${input.testID}.preview`} />,
+            candidate={candidate} draft={draft} othersCanWrite={input.othersCanWrite} networkOverride={instance.networkOverride} testID={`${input.testID}.preview`} />,
     });
 }
 

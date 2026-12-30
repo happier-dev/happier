@@ -83,11 +83,16 @@ export async function writeSessionPullRequestRelationForInvocation(input: JsonVa
     }
     await requireReadablePullRequestSession(sessionId, actions, signal);
     const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
-    const { bindings } = await readSessionPullRequestMembership({ collection, sessionId, signal });
+    const { bindings, accountRelations } = await readSessionPullRequestMembership({
+      collection, sessionId, signal, includeAccountRelations: true,
+    });
     const existingBinding = bindings.find(({ binding }) => binding.target.kind === 'session'
       && binding.endpoint.kind === 'githubPullRequest' && binding.endpoint.parentId === request.expectedRepositoryId
       && binding.target.pullRequestLink?.number === request.pullRequest.number);
     if (existingBinding) return { kind: 'attached', bindingId: existingBinding.binding.id };
+    const existingRelation = accountRelations.find(({ relation }) => relation.repositoryId === request.expectedRepositoryId
+      && relation.pullRequest.number === request.pullRequest.number);
+    if (existingRelation) return { kind: 'attached', bindingId: existingRelation.row.rowId };
     const tag = await collection.identityTag({ field: CHANNEL_STATE_FIELD.id, components: [
       CHANNEL_STATE_RECORD_KIND.pullRequestRelation, contribution.contributor.pluginId, sessionId,
       request.expectedRepositoryId, String(request.pullRequest.number),

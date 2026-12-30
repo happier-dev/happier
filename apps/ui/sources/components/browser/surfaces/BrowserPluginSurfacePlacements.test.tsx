@@ -1,5 +1,6 @@
 import { replacePersistentUiStateForTest, PersistedPaneScopesSchema } from '@/dev/testkit/harness/persistentUiState';
 import { paneUiState } from '@/sync/domains/state/filePaneUiState';
+import { createBrowserViewState, openBrowserTarget } from '@/sync/domains/browser/store';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -32,6 +33,10 @@ import { useAppPaneScope, type AppPaneScopeApi } from '@/components/appShell/pan
 
 installTerminalRouteCommonModuleMocks();
 await initializeTerminalRouteRuntimeForTests();
+
+const { BrowserSurfaceHost } = await import('./BrowserSurfaceHost');
+const { BrowserToolbarOverflowMenu } = await import('../toolbar/BrowserToolbarOverflowMenu');
+await import('@/components/plugins/surfaces/PluginSurfaceHost');
 
 const focusedTarget: BrowserLocalServicePreviewTargetV1 = {
     kind: 'localServicePreview',
@@ -337,6 +342,39 @@ describe('BrowserPluginSurfacePlacements', () => {
             await remount();
             expect(screen.findByTestId('plugin-hosted-web-frame')).toBeNull();
         }, { panelOpen: false });
+    });
+
+    it('opens and closes the eligible panel from Browser overflow across a remount', async () => {
+        const browserSessionId = 'browser-overflow';
+        const retainedPage = openBrowserTarget(createBrowserViewState(), focusedTarget, {
+            browserSessionId, platform: 'desktop', currentUrl: 'https://preview.happier.test/plugin/acme/',
+        });
+        const renderBrowser = (key: number, hasTarget = true) => <AppPaneProvider key={key}>
+            <BrowserSurfaceHost browserSessionId={browserSessionId} platform="desktop"
+                initialBrowserState={hasTarget ? retainedPage : createBrowserViewState()}
+                pluginUiProjection={pluginUiProjection} localServicePreviewState={createPreviewState()}
+                pluginBrowserActionContext={{ machineId: 'machine-admitted', serverId: account.home.id, sessionId: 'session_1' }}
+                policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: false, contextEnabled: false }}
+                testID="browser-overflow-host" />
+        </AppPaneProvider>;
+        const screen = await renderScreen(renderBrowser(0));
+        const panelItem = () => screen.root.findAllByType(BrowserToolbarOverflowMenu)
+            .flatMap(node => node.props.items as React.ComponentProps<typeof BrowserToolbarOverflowMenu>['items'])
+            .find(item => item.label === 'Browser panel');
+        const panel = () => screen.findByTestId(`browser-overflow-host-plugin-placement-${browserPanelPlacement.id}`);
+        try {
+            expect(panel()).toBeNull();
+            expect(panelItem()?.selected).toBe(false);
+            await act(async () => panelItem()?.onPress());
+            expect(panel()).not.toBeNull();
+            await screen.update(renderBrowser(1));
+            expect(panelItem()?.selected).toBe(true);
+            expect(panel()).not.toBeNull();
+            await act(async () => panelItem()?.onPress());
+            expect(panel()).toBeNull();
+            await screen.update(renderBrowser(2, false));
+            expect(panelItem()).toBeUndefined();
+        } finally { await screen.unmount(); }
     });
 
     it('uses browser host feature context when filtering renderable placements', async () => {

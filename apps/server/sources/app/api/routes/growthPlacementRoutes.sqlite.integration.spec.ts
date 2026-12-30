@@ -6,21 +6,32 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { encodeBase64 } from 'privacy-kit';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { getActionSpec, SOCIAL_SCHEDULED_POST_ACTION_V1, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
+import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { SOCIAL_SCHEDULED_POST_ACTION_V1, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import * as seo from '@happier-dev/plugins-seo';
+import { cloudCrawlRows, createCrawlRecord } from '@happier-dev/plugins-seo/hosted';
+import { growthGscRowV1Schema } from '@happier-dev/protocol/growth/gscRowsV1';
+import { MACHINE_RPC_MAX_RESPONSE_UTF8_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
+import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import * as social from '@happier-dev/plugins-social';
 import { sites } from '../../../../../../packages/plugins/seo/src/sites';
+import { activate as activateBing, bingAccount } from '../../../../../../packages/plugins/seo/src/bing';
+import { activateAccount } from '../../../../../../packages/plugins/seo/src/accountRuntime';
+import { keywordLists } from '../../../../../../packages/plugins/seo/src/keywords';
 import { scheduledPosts } from '../../../../../../packages/plugins/social/src/postRecords';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { sealAesGcmPayloadWebCrypto } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { SocialScheduledPostActionInputSchemasV1 } from '@happier-dev/protocol/growth/socialScheduledPostActionsV1';
+import { WorkflowTriggerAddRequestV1Schema, WorkflowTriggerRemoveRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { registerApiRoutes } from '@/app/api/api';
+import { createApiServer } from '@/app/api/apiServer';
+import type { Fastify } from '@/app/api/types';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { registerGrowthMediaDeliveryRoute } from '@/app/api/routes/growthMediaDelivery';
 import { growthPlacementRoutes } from '@/app/api/routes/growthPlacementRoutes';
@@ -36,6 +47,7 @@ import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensiti
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { growthMediaGrantKey } from '@/app/growth/growthMediaGrantKey';
 import { startHostedGrowthMediaDelivery } from '@/app/growth/hostedGrowthMediaDelivery';
+import { setHomeSettings } from '@/app/home/settings/homeSettings';
 import { runRetentionDryRun } from '@/app/retention/runtime/runRetentionDryRun';
 import { startRetentionWorker } from '@/app/retention/runtime/startRetentionWorker';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
@@ -47,9 +59,10 @@ import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { captureSqliteTransactionModes, observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { readDatabaseTransactionTimeoutsFromEnv } from '@/config/databaseTransactions';
 
 let harness: LightSqliteHarness;
-const app = fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+const app = createApiServer().withTypeProvider<ZodTypeProvider>() as unknown as Fastify;
 
 beforeAll(async () => {
     harness = await createLightSqliteHarness({
@@ -73,6 +86,62 @@ afterAll(async () => {
     await app.close();
     registerAuthEmailApplicationLinkTarget(null);
     await harness?.close();
+});
+
+it('atomically replaces Bing observations for only the caller’s settled Cloud site', async () => {
+    const makeAccount = () => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const [owner, neighbor] = await Promise.all([makeAccount(), makeAccount()]);
+    const token = (id: string) => createAccountTokenForTests(id, { kind: 'account', authority: 'present_user' });
+    const [ownerToken, neighborToken] = await Promise.all([token(owner.id), token(neighbor.id)]);
+    const store = createHostedGrowthStore(owner.id);
+    const siteId = randomUUID();
+    await store.createPlacement(siteId, { kind: 'cloud' });
+    const machineSite = randomUUID();
+    const oldHistoryMachine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test' } });
+    await store.createPlacement(machineSite, { kind: 'machine', machineId: oldHistoryMachine.id });
+    const metrics = { clicks: 4, impressions: 12, ctr: null, position: null };
+    const date = '2026-12-24';
+    const dimension = { dimension: 'query', key: 'initial', windowStart: date, windowEnd: date, incomplete: true, ...metrics };
+    const observation = { property: 'https://example.com/', daily: [{ date, ...metrics }], dimensions: [dimension] };
+    const post = (body: unknown, target = siteId, bearer = ownerToken) => app.inject({
+        method: 'POST', url: `/v1/growth/sites/${target}/placement/bing-observation`,
+        headers: { authorization: `Bearer ${bearer}` }, payload: body as Record<string, unknown>,
+    });
+    const payload = { revision: 1, observation };
+    expect((await post(payload)).statusCode).toBe(200);
+    expect((await post(payload)).statusCode).toBe(200);
+    expect((await post(payload, siteId, neighborToken)).statusCode).toBe(409);
+    expect((await post(payload, machineSite)).statusCode).toBe(409);
+    expect((await post({ ...payload, revision: 2 })).statusCode).toBe(409);
+    expect((await post({ ...payload, observation: { ...observation, dimensions: [{ ...dimension, dimension: 'query_page' }] } })).statusCode).toBe(400);
+    const rows = () => store.listSiteRows(siteId, 'seoHistory', { take: 10 });
+    expect(await rows()).toHaveLength(2);
+    expect((await post({ ...payload, observation: { ...observation, dimensions: [{ ...dimension, key: 'replacement' }] } })).statusCode).toBe(200);
+    expect(await rows()).toMatchObject([
+        { value: { row: { source: 'bing', clicks: 4 } } },
+        { value: { row: { source: 'bing', key: 'replacement' } } },
+    ]);
+    const prior = await rows();
+    let deleted = false;
+    const stop = observeSqliteRequests({
+        after(request) {
+            if (request.model === 'UserKVStore' && request.action === 'deleteMany') deleted = true;
+        },
+        before(request) {
+            if (deleted && request.action === 'executeRaw' && request.rawSql?.includes('UserKVStore'))
+                throw new Error('fixture Bing batch failure');
+        },
+    });
+    try {
+        expect((await post({ ...payload, observation: { ...observation, dimensions: [{ ...dimension, key: 'failed' }] } })).statusCode).toBe(500);
+        expect(deleted).toBe(true);
+    } finally { stop(); }
+    expect(await rows()).toEqual(prior);
+    const moving = await store.beginMove(siteId, 1, { kind: 'machine', machineId: oldHistoryMachine.id });
+    expect(moving).toMatchObject({ ok: true, placement: { kind: 'moving' } });
+    if (!moving.ok) throw new Error('Expected moving placement');
+    expect((await post({ ...payload, revision: moving.revision })).statusCode).toBe(409);
+    expect(await rows()).toHaveLength(2);
 });
 
 it('meters hosted CrUX by the admitted requester across two executors and leaves the teammate capacity', async () => {
@@ -315,7 +384,8 @@ it('syncs Cloud Search Console through the admitted worker, reads stored rows, a
         }
         return Response.json({ rows: dimensions[0] === 'date'
             ? [{ keys: [today], clicks: 4, impressions: 10, ctr: 0.4, position: 2 }]
-            : [{ keys: [dimensions[0] === 'query' ? `happier-${tokenExchanges}` : `https://example.com/${tokenExchanges}`], clicks: 4,
+            : [{ keys: (dimensions as string[]).map(dimension => dimension === 'query'
+                ? `happier-${tokenExchanges}` : `https://example.com/${tokenExchanges}`), clicks: 4,
                 impressions: 10, ctr: 0.4, position: 2 }] });
     });
     vi.stubGlobal('fetch', provider);
@@ -332,24 +402,30 @@ it('syncs Cloud Search Console through the admitted worker, reads stored rows, a
     const read = (bearer: string) => app.inject({ method: 'GET', url: `/v1/growth/sites/${siteId}/rows?kind=gscDay&take=10`,
         headers: { authorization: `Bearer ${bearer}` } });
     try {
+        const machineId = randomUUID();
+        await db.machine.create({ data: { id: machineId, accountId: owner.id, metadata: 'test' } });
+        expect(await store.beginMove(siteId, 1, { kind: 'machine', machineId })).toMatchObject({
+            ok: true, revision: 2, placement: { kind: 'moving', from: { kind: 'cloud' } },
+        });
         expect(await sync(siteId, stranger.id)).toBeNull();
         expect(await sync(siteId, owner.id)).toEqual({ state: 'succeeded', errorCode: null });
+        expect(await store.readPlacement(siteId)).toEqual({ revision: 3, placement: { kind: 'cloud' } });
         expect((await read(token)).json()).toMatchObject({ rows: [{ kind: 'gscDay', value: { clicks: 4 } }] });
         const dimensions = () => app.inject({ method: 'GET',
             url: `/v1/growth/sites/${siteId}/rows?kind=gscDimension&take=10`,
             headers: { authorization: `Bearer ${token}` } });
-        expect((await dimensions()).json().rows).toHaveLength(2);
+        expect((await dimensions()).json().rows).toHaveLength(3);
         expect(await sync(siteId, owner.id)).toEqual({ state: 'succeeded', errorCode: null });
         const refreshed = (await dimensions()).json().rows;
-        expect(refreshed).toHaveLength(2);
+        expect(refreshed).toHaveLength(3);
         expect(refreshed).toEqual(expect.arrayContaining([
             expect.objectContaining({ value: expect.objectContaining({ key: 'happier-2' }) }),
         ]));
         expect(await sync(siteId, owner.id, { ...body, gscProperty: 'sc-domain:other.example' }))
             .toEqual({ state: 'succeeded', errorCode: null });
-        expect((await dimensions()).json().rows).toHaveLength(4);
+        expect((await dimensions()).json().rows).toHaveLength(6);
         expect(await sync(siteId, owner.id)).toEqual({ state: 'succeeded', errorCode: null });
-        expect((await dimensions()).json().rows).toHaveLength(4);
+        expect((await dimensions()).json().rows).toHaveLength(6);
         expect((await read(strangerToken)).statusCode).toBe(409);
         // The person replaces the key. The schedule still names the revision it was saved with.
         const updateSecret = (expectedRevision: number, content: Record<string, unknown>) => app.inject({
@@ -385,10 +461,11 @@ it('syncs Cloud Search Console through the admitted worker, reads stored rows, a
         expect(await sync(siteId, owner.id)).toEqual({ state: 'failed', errorCode: 'binding_not_found' });
         expect((await read(token)).json().rows).toEqual(retainedDays);
         expect(provider).toHaveBeenCalledTimes(callsBeforeExhaustion);
-        const machineId = randomUUID();
-        await store.createPlacement(machineId, { kind: 'machine', machineId: 'machine-1' });
-        expect(await sync(machineId, owner.id)).toBeNull();
-        const moving = await store.beginMove(siteId, 1, { kind: 'machine', machineId: 'machine-1' });
+        const machineSiteId = randomUUID();
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test' } });
+        await store.createPlacement(machineSiteId, { kind: 'machine', machineId: machine.id });
+        expect(await sync(machineSiteId, owner.id)).toBeNull();
+        const moving = await store.beginMove(siteId, 3, { kind: 'machine', machineId: machine.id });
         expect(moving).toMatchObject({ ok: true, placement: { kind: 'moving', from: { kind: 'cloud' } } });
         expect((await read(token)).json().rows).toEqual(expect.arrayContaining([
             expect.objectContaining({ kind: 'gscDay', value: expect.objectContaining({ clicks: 4 }) }),
@@ -419,14 +496,16 @@ function growthCredentialActions(token: string, ref: QualifiedConnectedAccountRe
 }
 
 // The plugin testkit bridges App host transport to Home using the Action's own recipe and schedule.
+let submittedSchedule: { method: 'POST'; url: string; headers: { authorization: string };
+    payload: Record<string, unknown> & { cloudGrowth: object } } | undefined;
 async function submitGrowthSchedule(token: string, raw: unknown) {
-    const input = getActionSpec('workflow.trigger.add').inputSchema.parse(raw);
-    if (!('cloudGrowth' in input) || !input.cloudGrowth || input.target.kind !== 'inline' || !input.project) {
+    const input = WorkflowTriggerAddRequestV1Schema.parse(raw);
+    if (!('cloudGrowth' in input) || !input.cloudGrowth || input.target?.kind !== 'inline' || !input.project || !input.display?.name) {
         throw new Error('Expected an inline Home Growth schedule from the plugin');
     }
     const automationId = randomUUID();
     const triggerId = randomUUID();
-    const saved = await app.inject({
+    submittedSchedule = {
         method: 'POST', url: '/v3/automations', headers: { authorization: `Bearer ${token}` },
         payload: { automationId, name: input.display.name, enabled: true, assignments: [],
             termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
@@ -436,26 +515,84 @@ async function submitGrowthSchedule(token: string, raw: unknown) {
             },
             cloudGrowth: input.cloudGrowth, triggers: [{ triggerId, trigger: input.trigger }],
         },
-    });
+    };
+    const saved = await app.inject(submittedSchedule);
     expect(saved.statusCode, saved.body).toBe(200);
     return { set: { automationId, revision: 1 }, triggerId };
 }
 
-it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Console secret', async () => {
+it('exchanges Google OAuth on an own Home and refreshes a consented Search Console secret there', async () => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
     const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
     const client = { clientId: 'home-gsc-web', clientSecret: 'home-only-gsc-secret' };
-    harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: HAPPIER_CLOUD_ORIGIN, HAPPIER_GSC_OAUTH_WEB_CLIENT: JSON.stringify(client) });
+    harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: 'https://own.example', HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 30,
+        supporter: null, plans: [{ id: 'pro', name: 'Pro', limits: { sessionRetentionDays: null,
+            subagentRetentionDays: null, toolOutputRetentionDays: null, pinnedSessions: null,
+            artifactStorageBytes: null, growthGscSyncsPerMonth: 31 },
+            prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }] }],
+        teams: { freeSeats: 0, limitsFromPlanId: 'pro', seatPrices: [] },
+    }) });
+    // The Home's owner saves the Google client in the App; the environment has none.
+    const operator = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', homeRole: 'owner' } });
+    expect(await setHomeSettings({ actorAccountId: operator.id, write: { expectedRevision: 0, values: {},
+        secrets: { HAPPIER_GSC_OAUTH_WEB_CLIENT: { replace: JSON.stringify(client) } } } })).toMatchObject({ status: 'applied' });
     const store = createHostedGrowthStore(owner.id);
     const collection = createInMemoryAccountCollection({ definition: sites, pluginId: seo.manifest.id }).collection;
-    const seoHost = await createPluginTestkit({ manifest: seo.manifest, module: seo, services: {
-        storage: { account: { collection: () => collection } },
-        growthPlacement: { read: store.readPlacement },
+    const keywords = createInMemoryAccountCollection({ definition: keywordLists, pluginId: seo.manifest.id }).collection;
+    let bridgeFailure: unknown;
+    let refuseRetirement = false;
+    let refuseRestore = false;
+    const siteStorage = {
+        ...collection,
+        put(...args: Parameters<typeof collection.put>) {
+            if (refuseRestore && args[0].syncGscDaily === true) {
+                throw new PluginError({ code: 'plugin_collection_conflict' });
+            }
+            return collection.put(...args);
+        },
+    };
+    const createSeoHost = () => createPluginTestkit({ manifest: seo.manifest, module: { activate: seo.activate, activateAccount(api, target) {
+        const bing = bingAccount.declaration.authentication.account;
+        if (target?.artifactId === bing.artifactId && target.exportName === bing.exportName) return activateBing(api);
+        return activateAccount(api, target);
+    } },
+        resolveCurrentPluginMaterializationRef: () => null, services: {
+        logger: { debug() {}, info() {}, warn() {}, error() {} },
+        storage: { account: { collection: (definition: { id: string }) => definition.id === sites.id ? siteStorage : keywords } },
+        growthPlacement: { read: store.readPlacement, listSiteRows: async (target: string, kind: string, page: { take: number; idPrefix?: string; afterId?: string }) => {
+            const query = new URLSearchParams({ kind, take: String(page.take) });
+            if (page.idPrefix) query.set('idPrefix', page.idPrefix);
+            if (page.afterId) query.set('afterId', page.afterId);
+            const response = await app.inject({ method: 'GET', url: `/v1/growth/sites/${target}/rows?${query}`,
+                headers: { authorization: `Bearer ${token}` } });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json().rows;
+        } },
         actions: { async execute(action: string, input: unknown) {
-            expect(action).toBe('workflow.trigger.add');
-            return submitGrowthSchedule(token, input);
+            try {
+                if (action === 'workflow.trigger.add') return await submitGrowthSchedule(token, input);
+                expect(action).toBe('workflow.trigger.remove');
+                if (refuseRetirement) throw new PluginError({ code: 'approval_required' });
+                const removed = WorkflowTriggerRemoveRequestV1Schema.parse(input);
+                const row = await db.automation.findUniqueOrThrow({ where: { id: removed.automationId }, include: { triggers: true } });
+                expect(row.triggers).toMatchObject([{ id: removed.triggerId }]);
+                const [trigger] = row.triggers;
+                // The Workflow Action retires Cloud triggers through whole-set reconciliation.
+                const response = await app.inject({ method: 'PUT', url: `/v3/automations/${row.id}`,
+                    headers: { authorization: `Bearer ${token}` },
+                    payload: { name: row.name, description: row.description, enabled: row.enabled,
+                        expectedTemplateVersion: row.templateVersion, assignments: [], triggers: [],
+                        removedTriggers: [{ triggerId: trigger.id, expectedRevision: trigger.revision }] },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                return { set: { automationId: row.id, revision: response.json().templateVersion } };
+            } catch (error) {
+                bridgeFailure = error;
+                throw error;
+            }
         } },
     } as unknown as PluginInvocationContext['services'] });
+    const seoHost = await createSeoHost();
     const siteSettings = { displayName: 'Growth site', baseUrl: 'https://example.com', homeMachineId: 'offline-site-machine',
         serverId: 'test-home', workspaceTarget: { directory: '/site', machineId: 'offline-site-machine' } };
     const invoke = { surface: 'ui' as const, requesterAccount: { accountId: owner.id } };
@@ -483,6 +620,8 @@ it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Consol
         }),
     } });
     const today = new Date().toISOString().slice(0, 10);
+    const tomorrow = new Date(Date.parse(today) + 86_400_000).toISOString().slice(0, 10);
+    let jointPages = ['one', 'two'];
     const provider = vi.fn<typeof fetch>(async (url, init) => {
         if (String(url) === 'https://oauth2.googleapis.com/token') {
             const form = Object.fromEntries(new URLSearchParams(init?.body as string));
@@ -495,17 +634,14 @@ it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Consol
         }
         expect(new Headers(init?.headers).get('authorization')).toBe('Bearer hosted-access');
         const { dimensions } = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array));
-        return Response.json({ rows: [{ keys: [dimensions[0] === 'date' ? today : 'growth'],
+        if (dimensions.length === 2) return Response.json({ rows: jointPages.map(page => ({
+            keys: ['growth', `https://example.com/${page}`], clicks: 1, impressions: 24, ctr: 1 / 24, position: 2,
+        })) });
+        return Response.json({ rows: [{ keys: [dimensions[0] === 'date' ? (jointPages.length === 2 ? today : tomorrow) : 'growth'],
             clicks: 1, impressions: 2, ctr: 0.5, position: 1 }] });
     });
     vi.stubGlobal('fetch', provider);
-    const worker = startGrowthWorker({ env: { HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 30,
-        supporter: null, plans: [{ id: 'pro', name: 'Pro', limits: { sessionRetentionDays: null,
-            subagentRetentionDays: null, toolOutputRetentionDays: null, pinnedSessions: null,
-            artifactStorageBytes: null, growthGscSyncsPerMonth: 31 },
-            prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }] }],
-        teams: { freeSeats: 0, limitsFromPlanId: 'pro', seatPrices: [] },
-    }), HAPPIER_GSC_OAUTH_WEB_CLIENT: JSON.stringify(client) } });
+    const worker = startGrowthWorker();
     const bearer = (value: string) => ({ authorization: `Bearer ${value}` });
     const exchange = (value: string, clientId = client.clientId) => app.inject({ method: 'POST',
         url: '/v1/connect/qualified/oauth/token', headers: bearer(value), payload: { service: {
@@ -519,10 +655,7 @@ it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Consol
         expect((await exchange(token, 'other-client')).statusCode).toBe(403);
         expect((await exchange(token)).json()).toMatchObject({ accessToken: 'code-access', refreshToken: 'refresh-gsc' });
         expect((await credential.list()).json()).toEqual({ resources: [] });
-        const beforeTerms = await credential.create(false);
-        expect(beforeTerms.statusCode, beforeTerms.body).toBe(403);
-        expect(beforeTerms.json()).toEqual({ error: 'terms_acceptance_required' });
-        const receipt = await credential.create(true);
+        const receipt = await credential.create(false);
         expect(receipt.statusCode, receipt.body).toBe(200);
         const secret = receipt.json<{ resourceId: string; revision: number }>();
         expect((await credential.list()).json()).toMatchObject({ resources: [secret] });
@@ -534,9 +667,21 @@ it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Consol
         const saved = await seoHost.invokeAction(seo.SEO_ACTION_IDS.siteSave, {
             ...siteSettings, id: siteId, gscProperty: 'sc-domain:example.com', gscConnectedAccountId: ref.accountId,
             cloudGscSecret: secret, syncGscDaily: true,
-        }, invoke) as { site: { workflowTriggers: { gsc: { automationId: string; triggerId: string } } } };
+        }, invoke) as { site: { workflowTriggers: { daily: { automationId: string; triggerId: string } } } };
         expect(saved.site).toMatchObject({ cloudGscSecret: secret, syncGscDaily: true });
-        const { automationId, triggerId } = Object.values(saved.site.workflowTriggers)[0]!;
+        const original = saved.site.workflowTriggers.daily;
+        const schedule = submittedSchedule!;
+        expect(schedule.payload.automationId).toBe(original.automationId);
+        expect((await app.inject(schedule)).statusCode).toBe(200);
+        const otherProperty = await app.inject({ ...schedule, payload: { ...schedule.payload,
+            cloudGrowth: { ...schedule.payload.cloudGrowth, gscProperty: 'sc-domain:other.example' } } });
+        expect(otherProperty.statusCode, otherProperty.body).toBe(409);
+        await seoHost.invokeAction(seo.SEO_ACTION_IDS.keywordsSave, {
+            name: 'Tracked', siteId, terms: [{ id: 'term', keyword: 'growth', priority: 1, source: 'manual' }],
+        }, invoke).catch(error => { throw bridgeFailure ?? new Error(error.code, { cause: error }); });
+        // Saving keywords leaves the consented daily sync alone.
+        expect((await collection.get(siteId))!.value.workflowTriggers).toMatchObject({ daily: original });
+        const { automationId, triggerId } = original;
         const due = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
         expect(due).toMatchObject({ scheduleKind: 'interval', enabled: true, automationId });
         expect(due.nextRunAt).toBeInstanceOf(Date);
@@ -551,10 +696,59 @@ it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Consol
         expect(await store.listSiteRows(siteId, 'gscDay', { take: 10 })).toMatchObject([{
             value: { clicks: 1 },
         }]);
+        const jointDimensions = async () => (await store.listSiteRows(siteId, 'gscDimension', { take: 20 }))
+            .map(row => growthGscRowV1Schema.parse(row))
+            .flatMap(row => row.kind === 'gscDimension' && row.value.dimension === 'query_page' ? [row.value] : []);
+        expect(await jointDimensions()).toHaveLength(2);
+        const crawl = createCrawlRecord('stored-crawl', { trigger: 'manual', environmentId: null, deploymentId: null,
+            receiptRevision: null, deploymentObservedAt: null, commitSha: null, servingUrl: siteSettings.baseUrl,
+            startedAt: Date.now(), finishedAt: Date.now() }, {
+            state: 'succeeded', failureCode: null, discovery: 'links', sitemapStatus: 'absent', truncated: false, pages: [], links: new Map(),
+            robots: { status: 'absent', bots: [] }, llms: { experimental: true, status: 'absent', brokenLinks: [] },
+        });
+        expect(await store.writeSiteRows(siteId, 1, cloudCrawlRows(crawl))).toEqual({ ok: true });
+        const audit = () => seoHost.invokeAction(seo.SEO_ACTION_IDS.audit, { siteId }, invoke);
+        await expect(audit()).resolves.toMatchObject({ findings: expect.arrayContaining([expect.objectContaining({
+            code: 'gsc_keyword_cannibalization',
+            urls: expect.arrayContaining(['https://example.com/one', 'https://example.com/two']),
+        })]) });
+        jointPages = ['two'];
+        const following = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
+        vi.setSystemTime(following.nextRunAt!.getTime() + 1);
+        expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+        await vi.waitFor(async () => {
+            const runs = await db.automationRun.findMany({ where: { automationId }, select: { state: true } });
+            expect(runs).toEqual([{ state: 'succeeded' }, { state: 'succeeded' }]);
+        }, { timeout: 10_000 });
+        expect(await jointDimensions()).toMatchObject([{ key: JSON.stringify(['growth', 'https://example.com/two']), windowEnd: tomorrow }]);
+        await expect(audit()).resolves.toMatchObject({ findings: expect.not.arrayContaining([
+            expect.objectContaining({ code: 'gsc_keyword_cannibalization' }),
+        ]) });
+        const nextDue = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
+        const turnOff = () => seoHost.invokeAction(seo.SEO_ACTION_IDS.siteSave, {
+            ...siteSettings, id: siteId, gscProperty: 'sc-domain:example.com', gscConnectedAccountId: ref.accountId,
+            cloudGscSecret: secret, syncGscDaily: false,
+        }, invoke);
+        refuseRetirement = refuseRestore = true;
+        await expect(turnOff()).rejects.toMatchObject({ code: 'approval_required' });
+        refuseRetirement = refuseRestore = false;
+        await turnOff();
+        const reopened = await createSeoHost();
+        try {
+            await expect(reopened.invokeAction(seo.SEO_ACTION_IDS.sitesList, {}, invoke)).resolves.toMatchObject({
+                items: [{ id: siteId, syncGscDaily: false }],
+            });
+        } finally {
+            await reopened.dispose();
+        }
+        vi.setSystemTime(nextDue.nextRunAt!.getTime() + 1);
+        await expect(runAutomationScheduleWorkerPass({ now: new Date() })).resolves.toMatchObject({ failed: false });
+        expect(await db.automationRun.count({ where: { automationId } })).toBe(2);
     } finally {
         await worker.stop();
         vi.useRealTimers();
         vi.unstubAllGlobals();
+        await db.homeSettings.deleteMany();
         harness.resetEnv();
         await seoHost.dispose();
     }
@@ -601,13 +795,13 @@ it('publishes a scheduled X post from Home using the linked credential grant wit
                 return result;
             }
             expect(action).toBe(SOCIAL_SCHEDULED_POST_ACTION_V1.put);
-            const { expectedRevision } = getActionSpec(SOCIAL_SCHEDULED_POST_ACTION_V1.put).inputSchema.parse(input) as { expectedRevision: number };
+            const { expectedRevision } = SocialScheduledPostActionInputSchemasV1[SOCIAL_SCHEDULED_POST_ACTION_V1.put].parse(input);
             const result = await store.putAuthoringScheduledSocialPost(value, expectedRevision);
             expect(result.ok).toBe(true);
             return result;
         } },
     } as unknown as PluginInvocationContext['services'] });
-    const scheduled = await socialHost.invokeAction(social.SOCIAL_ACTIONS.schedule,
+    const scheduled = await socialHost.invokeAction(social.SOCIAL_ACTIONS.scheduleOnComputer,
         { targets: [{ account: ref, parts, cloudCredential }], project, siteId, scheduledAt },
         { surface: 'ui', requesterAccount: { accountId: owner.id },
             chosenMachine: { machineId: project.machineId, installationId: 'offline-installation' } },
@@ -698,6 +892,93 @@ it('ends an issued media capability when its scheduled occurrence settles', asyn
     await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded', finishedAt: new Date() } });
     expect((await request()).statusCode).toBe(404);
     await service.revokeOccurrenceMediaDeliveryGrants(occurrence.signal);
+});
+
+it('refuses to create a site on a revoked or replaced Machine before recording placement', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+    const headers = { authorization: `Bearer ${token}` };
+    const replacement = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test' } });
+    const store = createHostedGrowthStore(owner.id);
+    for (const retirement of [{ revokedAt: new Date() }, { replacedByMachineId: replacement.id }]) {
+        const siteId = randomUUID();
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test', ...retirement } });
+        const response = await app.inject({ method: 'POST', url: `/v1/growth/sites/${siteId}/placement/create`, headers,
+            payload: { destination: { kind: 'machine', machineId: machine.id } } });
+        expect(response.statusCode).toBe(404);
+        expect(response.json()).toEqual({ ok: false, error: 'machine_not_found' });
+        expect(await store.readPlacement(siteId)).toBeNull();
+    }
+});
+
+it('refuses an SEO move to a retired saved Machine before import and keeps the Cloud crawl eligible', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
+    const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+    const headers = { authorization: `Bearer ${token}` };
+    const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test' } });
+    const store = createHostedGrowthStore(owner.id);
+    const collection = createInMemoryAccountCollection({ definition: sites, pluginId: seo.manifest.id }).collection;
+    const daemonAction = vi.fn(async () => { throw new Error('Unexpected Machine history import'); });
+    const postMove = (siteId: string, revision: number, destination: { kind: 'machine'; machineId: string }) =>
+        app.inject({ method: 'POST', url: `/v1/growth/sites/${siteId}/placement`, headers,
+            payload: { revision, destination } });
+    const [accountRuntime, bingRuntime] = await Promise.all([
+        import('../../../../../../packages/plugins/seo/src/accountRuntime'),
+        import('../../../../../../packages/plugins/seo/src/bing'),
+    ]);
+    const seoHost = await createPluginTestkit({ manifest: seo.manifest,
+        module: { activate: seo.activate, activateAccount(api, target) {
+            const bing = bingRuntime.bingAccount.declaration.authentication.account;
+            if (target?.artifactId === bing.artifactId && target.exportName === bing.exportName) return bingRuntime.activate(api);
+            return accountRuntime.activateAccount(api, target);
+        } },
+        resolveCurrentPluginMaterializationRef: () => null, services: {
+            storage: { account: { collection: () => collection } },
+            growthPlacement: {
+                read: store.readPlacement,
+                async move(siteId: string, revision: number, destination: { kind: 'machine'; machineId: string }) {
+                    const response = await postMove(siteId, revision, destination);
+                    if (response.statusCode === 404) throw new PluginError({ code: response.json().error });
+                    return response.json();
+                },
+            },
+            actions: { execute: daemonAction },
+        } as unknown as PluginInvocationContext['services'] });
+    const invoke = { surface: 'ui' as const, requesterAccount: { accountId: owner.id } };
+    const baseUrl = 'https://example.com';
+    const saved = await seoHost.invokeAction(seo.SEO_ACTION_IDS.siteSave, {
+        displayName: 'Growth site', baseUrl, homeMachineId: machine.id,
+        serverId: 'test-home', workspaceTarget: { directory: '/site', machineId: machine.id },
+    }, invoke) as { site: { id: string } };
+    const siteId = saved.site.id;
+    const cloud = { kind: 'cloud' } as const;
+    expect(await store.createPlacement(siteId, cloud)).toEqual({ ok: true, revision: 1, placement: cloud });
+
+    const automationId = randomUUID();
+    const cloudGrowth = { siteId, jobKind: 'seo_crawl', baseUrl, maxPages: 2 };
+    const schedule = await app.inject({ method: 'POST', url: '/v3/automations', headers,
+        payload: { automationId, name: 'Cloud crawl', enabled: true, assignments: [], cloudGrowth,
+            triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule', enabled: true,
+                schedule: { kind: 'once', scheduledAt: Date.parse('2100-01-01T00:00:00Z') } } }],
+            executionRecipe: { v: 1, templateVersion: 1, triggerEvidence: null,
+                target: { kind: 'contributedAction', action: { pluginId: seo.manifest.id, localId: seo.SEO_ACTION_IDS.crawlRun } },
+                template: { t: 'plain', v: { v: 1, prompt: '', actionInput: { kind: 'literal', value: { siteId } },
+                    display: { name: 'Crawl a site', description: null } } },
+            },
+        } });
+    expect(schedule.statusCode, schedule.body).toBeLessThan(300);
+
+    await db.machine.update({ where: { id: machine.id }, data: { revokedAt: new Date() } });
+    const destination = { kind: 'machine', machineId: machine.id } as const;
+    await expect(seoHost.invokeAction(seo.SEO_ACTION_IDS.siteMove, { siteId, destination }, invoke))
+        .rejects.toMatchObject({ code: 'machine_not_found' });
+    expect(daemonAction).not.toHaveBeenCalled();
+    expect(await store.readPlacement(siteId)).toEqual({ revision: 1, placement: cloud });
+    const crawl = await app.inject({ method: 'POST', url: `/v1/growth/sites/${siteId}/seo-crawl`,
+        headers: { ...headers, 'idempotency-key': randomUUID() }, payload: { automationId, baseUrl, maxPages: 2 } });
+    expect(crawl.statusCode, crawl.body).toBe(202);
+    expect(await db.automationRun.findUnique({ where: { id: crawl.json().runId } }))
+        .toMatchObject({ accountId: owner.id, cloudSiteId: siteId, state: 'queued' });
 });
 
 it('authenticates and completes revision-bound moves in both directions for the site owner', async () => {
@@ -792,26 +1073,128 @@ it('authenticates and completes revision-bound moves in both directions for the 
     });
     expect(await store.readScheduledSocialPost(otherPending.id)).toMatchObject({ value: otherPending });
     expect((await post({ ...toMachine, transfer: { kind: 'machine', revision: 2 } }, ownerToken)).statusCode).toBe(409);
+    await db.machine.update({ where: { id: machine.machineId }, data: { revokedAt: new Date() } });
+    expect((await post(toMachine, ownerToken)).json()).toMatchObject({
+        ok: true, revision: 4, placement: { kind: 'moving', imported: false },
+    });
     const machineImport = { ...toMachine, transfer: { kind: 'machine', revision: 4 } };
     const complete = await post(machineImport, ownerToken);
     expect(complete.statusCode).toBe(200);
     expect(complete.json()).toEqual({ ok: true, revision: 5, placement: machine });
     expect((await post(machineImport, ownerToken)).json()).toEqual(complete.json());
+    expect((await post(toMachine, ownerToken)).json()).toEqual(complete.json());
     expect((await post({ ...machineImport, transfer: { kind: 'machine', revision: 2 } }, ownerToken)).statusCode).toBe(409);
     expect(await store.readPlacement(siteId)).toEqual({ revision: 5, placement: machine });
 });
 
-it('requires a funded plan and a deliberate hosted opt-in before admitting Cloud placement', async () => {
+it('returns interrupted moves to the source without accepting obsolete transfer traffic', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+    const headers = { authorization: `Bearer ${token}` };
+    const store = createHostedGrowthStore(owner.id);
+    const site = randomUUID();
+    const machine = { kind: 'machine', machineId: randomUUID() } as const;
+    const cloud = { kind: 'cloud' } as const;
+    await db.machine.create({ data: { id: machine.machineId, accountId: owner.id, metadata: 'test' } });
+    await store.createPlacement(site, machine);
+    const url = `/v1/growth/sites/${site}/placement`;
+    const post = (payload: object, suffix = '') => app.inject({ method: 'POST', url: url + suffix, headers, payload });
+    const rows = Array.from({ length: 142 }, (_, index) => ({ kind: 'finding', id: `preserved-${String(index).padStart(3, '0')}`,
+        value: { code: 'missing_title', detail: 'x'.repeat(5600) } }));
+    const page = (revision: number) => post({ revision, rows }, '/cloud-import-page');
+    const finish = (revision: number) => post({ revision }, '/cloud-import-finish');
+    expect((await post({ revision: 1, destination: cloud })).statusCode).toBe(200);
+    expect((await page(2)).statusCode).toBe(200);
+    expect((await finish(2)).statusCode).toBe(200);
+    expect((await post({ revision: 2, destination: machine })).json()).toEqual({ ok: true, revision: 3, placement: machine });
+    expect(await store.listSiteRows(site, 'finding', { take: 10 })).toEqual([]);
+    expect((await page(2)).statusCode).toBe(409);
+    expect((await post({ revision: 1, destination: cloud })).statusCode).toBe(409);
+
+    expect((await post({ revision: 3, destination: cloud })).statusCode).toBe(200);
+    expect((await page(4)).statusCode).toBe(200);
+    expect((await finish(4)).statusCode).toBe(200);
+    expect((await post({ revision: 3, destination: cloud })).json()).toEqual({ ok: true, revision: 5, placement: cloud });
+    expect((await post({ revision: 5, destination: machine })).statusCode).toBe(200);
+    expect((await post({ revision: 6, destination: cloud })).json()).toEqual({ ok: true, revision: 7, placement: cloud });
+    expect((await post({ revision: 5, destination: machine, transfer: { kind: 'machine', revision: 6 } })).statusCode).toBe(409);
+    expect(await store.listSiteRows(site, 'finding', { take: rows.length })).toEqual(rows);
+    expect((await app.inject({ method: 'DELETE', url: `/v1/growth/sites/${site}`, headers })).statusCode).toBe(200);
+    expect(await store.readPlacement(site)).toBeNull();
+});
+
+it.each(['plain', 'e2ee'] as const)('imports a maximum Machine export page through the SQLite Home for a %s Account', async encryptionMode => {
+    const owner = await db.account.create({ data: encryptionMode === 'e2ee'
+        ? { encryptionMode, ...createSignedAccountContentBinding() }
+        : { encryptionMode, publicKey: randomUUID() } });
+    const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+    const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+    const store = createHostedGrowthStore(owner.id);
+    const site = randomUUID();
+    const machine = { kind: 'machine', machineId: randomUUID() } as const;
+    const cloud = { kind: 'cloud' } as const;
+    await db.machine.create({ data: { id: machine.machineId, accountId: owner.id, metadata: 'test' } });
+    await store.createPlacement(site, machine);
+    const url = `/v1/growth/sites/${site}/placement`;
+    const post = (payload: object | string, suffix = '') => app.inject({ method: 'POST', url: url + suffix, headers, payload });
+    expect((await post({ revision: 1, destination: cloud })).statusCode).toBe(200);
+
+    const rows = Array.from({ length: Math.floor(MACHINE_RPC_MAX_RESPONSE_UTF8_BYTES / 5_600) }, (_, index) => ({
+        kind: 'seoHistory' as const, id: `crawl_pages:maximum-page:page-${String(index).padStart(4, '0')}`,
+        value: { table: 'crawl_pages', row: {
+            crawl_id: 'maximum-page', url: `https://maximum.example/page-${index}`, title: '',
+            in_sitemap: 1, schema_types: '[]', json_ld: '[]', fetched_at: 1,
+        } },
+    }));
+    const exportBytes = () => Buffer.byteLength(JSON.stringify({ ok: true, result: { rows, nextCursor: null } }));
+    const remaining = MACHINE_RPC_MAX_RESPONSE_UTF8_BYTES - exportBytes();
+    const bytesPerTitle = Math.floor(remaining / rows.length);
+    for (const [index, row] of rows.entries()) {
+        const titleBytes = bytesPerTitle + Number(index < remaining % rows.length);
+        row.value.row.title = '😀'.repeat(Math.floor(titleBytes / 4)) + 'x'.repeat(titleBytes % 4);
+    }
+    expect(exportBytes()).toBe(MACHINE_RPC_MAX_RESPONSE_UTF8_BYTES);
+    const payload = JSON.stringify({ revision: 2, rows });
+    const requestBytes = Buffer.byteLength(payload);
+    expect(app.initialConfig.bodyLimit).toBe(SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1);
+    expect(requestBytes).toBeLessThan(app.initialConfig.bodyLimit!);
+
+    const transaction = db.$transaction;
+    const measurements: { elapsedMs: number; timeoutMs?: number }[] = [];
+    const timedTransaction = async (...args: [unknown, { timeout?: number }?]) => {
+        const startedAt = performance.now();
+        try { return await Reflect.apply(transaction, db, args); }
+        finally { measurements.push({ elapsedMs: performance.now() - startedAt, timeoutMs: args[1]?.timeout }); }
+    };
+    Reflect.set(db, '$transaction', timedTransaction);
+    let response: Awaited<ReturnType<typeof post>>;
+    try { response = await post(payload, '/cloud-import-page'); }
+    finally { Reflect.set(db, '$transaction', transaction); }
+    expect(response.json()).toEqual({ ok: true });
+    const { timeoutMs } = readDatabaseTransactionTimeoutsFromEnv(process.env, 'sqlite');
+    expect(measurements).toEqual([{ elapsedMs: expect.any(Number), timeoutMs }]);
+    console.info('Maximum Machine export on SQLite Home', {
+        encryptionMode, rows: rows.length, exportBytes: exportBytes(), requestBytes,
+        bodyLimitBytes: app.initialConfig.bodyLimit, transactionMs: Math.round(measurements[0].elapsedMs), timeoutMs,
+    });
+    expect((await post({ revision: 2 }, '/cloud-import-finish')).statusCode).toBe(200);
+    expect((await post({ revision: 1, destination: cloud })).json()).toEqual({ ok: true, revision: 3, placement: cloud });
+    expect(await store.listSiteRows(site, 'seoHistory', { take: rows.length })).toEqual(rows);
+});
+
+it.each(['growthCrawlPagesPerMonth', 'growthGscSyncsPerMonth', 'growthSocialJobsPerMonth'] as const)(
+    'requires a funded plan and hosted opt-in for Cloud placement with %s alone', async (meter) => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
     const siteId = randomUUID();
     const store = createHostedGrowthStore(owner.id);
     const machine = { kind: 'machine', machineId: randomUUID() } as const;
+    await db.machine.create({ data: { id: machine.machineId, accountId: owner.id, metadata: 'test' } });
     await store.createPlacement(siteId, machine);
     vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', HAPPIER_CLOUD_ORIGIN);
     vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify({ v: 1, graceDays: 30, supporter: null,
         plans: [{ id: 'pro', name: 'Pro', limits: { sessionRetentionDays: null, subagentRetentionDays: null,
-            toolOutputRetentionDays: null, pinnedSessions: null, artifactStorageBytes: null, growthGscSyncsPerMonth: 31 },
+            toolOutputRetentionDays: null, pinnedSessions: null, artifactStorageBytes: null, [meter]: 31 },
         prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }] }],
         teams: { freeSeats: 0, limitsFromPlanId: 'pro', seatPrices: [{ interval: 'month', amountMinor: 2400, currency: 'usd' }] },
     }));

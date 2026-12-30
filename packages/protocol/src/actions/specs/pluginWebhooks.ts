@@ -4,7 +4,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { PluginWebhookActionHttpPathsV1, PluginWebhookPluginSurfaceActionHttpPathsV1, PluginWebhookActionInputSchemasV1, PluginWebhookActionOutputSchemasV1, PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookEndpointReadResultV1Schema, isPluginWebhookPluginSurfaceActionIdV1, type PluginWebhookActionIdV1 } from '../../plugins/webhooks/endpointV1.js';
 
-import { PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1, PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1 } from '../../plugins/webhooks/endpointActionIdsV1.js';
+import { isPluginWebhookEndpointSigningSecretActionIdV1, PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1, PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1 } from '../../plugins/webhooks/endpointActionIdsV1.js';
 import {
   PLUGIN_WEBHOOK_ACCOUNT_SAFE_STATUS_HTTP_PATH_V1, PluginWebhookAccountSafeStatusResultV1Schema,
   PluginWebhookAccountStatusRequestV1Schema,
@@ -82,6 +82,10 @@ const personDescriptions: Partial<Record<PluginWebhookActionIdV1, string>> = {
   'plugin.webhook.delivery.replay': 'Ask the plugin to handle the selected webhook delivery again.',
 };
 
+export const PLUGIN_WEBHOOK_MOVE_PENDING_SURFACE = {
+  id: 'plugin.webhook.delivery.movePending', surfaces: { api: false },
+} as const;
+
 export function createPluginWebhookActionSpec(actionId: PluginWebhookActionIdV1): PreNormalizedActionSpec {
   // A plugin-surface endpoint operation is never offered on a present-user
   // surface: the caller identity it authorizes against is host-stamped plugin
@@ -90,9 +94,11 @@ export function createPluginWebhookActionSpec(actionId: PluginWebhookActionIdV1)
   const readOnly = actionId === 'plugin.webhook.endpoint.read'
     || actionId === 'plugin.webhook.endpoint.checkCorrespondence';
   const automationDeliveryControl = actionId === 'plugin.webhook.delivery.replay'
-    || actionId === 'plugin.webhook.delivery.discard' || actionId === 'plugin.webhook.delivery.movePending';
+    || actionId === 'plugin.webhook.delivery.discard' || actionId === PLUGIN_WEBHOOK_MOVE_PENDING_SURFACE.id;
+  const credentialWrite = isPluginWebhookEndpointSigningSecretActionIdV1(actionId);
   return {
-    id: actionId, approval: readOnly || actionId === 'plugin.webhook.endpoint.ensure'
+    id: actionId, approval: credentialWrite ? { flow: 'blocking', result: 'required' }
+      : readOnly || actionId === 'plugin.webhook.endpoint.ensure'
       || actionId === 'plugin.webhook.endpoint.routingPolicy.update'
       || automationDeliveryControl
       ? { result: 'required' } : { result: 'none' },
@@ -110,7 +116,9 @@ export function createPluginWebhookActionSpec(actionId: PluginWebhookActionIdV1)
         typeof input === 'object' && input !== null && 'onlyIfUnused' in input && input.onlyIfUnused === true },
     } : {}),
     title: PLUGIN_WEBHOOK_ACTION_TITLES[actionId],
-    description: 'Manage one Account-owned webhook endpoint through the canonical Webhook ingress owner.',
+    description: actionId === 'plugin.webhook.endpoint.credential.configure' || actionId === 'plugin.webhook.endpoint.credential.rotate'
+      ? 'Set the signing secret of one Account-owned webhook endpoint. A person enters it in Settings > Plugins > Webhooks.'
+      : 'Manage one Account-owned webhook endpoint through the canonical Webhook ingress owner.',
     executionPlacement: 'account',
     safety: readOnly ? 'safe' : 'danger',
     placements: [],
@@ -121,7 +129,7 @@ export function createPluginWebhookActionSpec(actionId: PluginWebhookActionIdV1)
       mcp: automationDeliveryControl,
       cli: !isPluginSurface,
       rpc: false,
-      ...(actionId === 'plugin.webhook.delivery.movePending' ? { api: false } : {}),
+      ...(actionId === PLUGIN_WEBHOOK_MOVE_PENDING_SURFACE.id ? PLUGIN_WEBHOOK_MOVE_PENDING_SURFACE.surfaces : {}),
     },
     sideEffectClass: readOnly ? 'read' : 'write', changesAccount: !readOnly,
     outputSchema: PluginWebhookActionOutputSchemasV1[actionId],
@@ -164,8 +172,17 @@ export function createPluginWebhookActionSpec(actionId: PluginWebhookActionIdV1)
       projectObservationInput: redactObservationInputPaths('request.message', 'request.attachments', 'request.threadName'),
       projectObservationOutput: () => ({}),
     } : {}),
+    ...(credentialWrite
+      ? {
+          projectObservationInput: redactObservationInputPaths('providerSigningSecret'),
+          projectObservationOutput: redactObservationInputPaths('oneTimeGeneratedSecret'),
+          approvalInputCustody: 'live_only' as const,
+          approvalResultCustody: 'live_only' as const,
+        }
+      : {}),
     inputSchema: PluginWebhookActionInputSchemasV1[actionId],
-    inputHints: { description: personDescriptions[actionId], fields: [] },
+    inputHints: { description: personDescriptions[actionId], fields: actionId === 'plugin.webhook.endpoint.revoke'
+      ? [{ path: 'onlyIfUnused', title: 'Leave it when a trigger still uses it', widget: 'boolean' }] : credentialWrite ? [{ path: 'providerSigningSecret', title: 'Provider signing secret', widget: 'secret' }] : [] },
     serverTransport: {
       method: 'POST',
       path: isPluginWebhookPluginSurfaceActionIdV1(actionId)

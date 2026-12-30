@@ -13,6 +13,7 @@ import { log } from '@/log';
 import { Modal, type CustomModalInjectedProps, type CustomModalShowConfig } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
+import { useAccountPlanValue, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { CheckoutOpenResult } from '@/sync/domains/purchases/purchaseFlow';
 import type { StorePriceChanged } from '@/sync/domains/purchases/types';
@@ -38,10 +39,10 @@ import {
   formatPlanDate,
   formatPrice,
   includesHostedCustody,
-  planAudienceLine,
   planColumnInterval,
   planColumnPrice,
   planShortName,
+  planUpgradeLead,
   shownPlanPrice,
   yearlyPricePerMonth,
   yearlySaving,
@@ -60,6 +61,7 @@ export type PlanUpgradeConfirmation = CheckoutOpenResult | 'changed' | 'store_pe
 
 type PlanUpgradeInput = Readonly<{
     mode?: 'upgrade';
+    intent: 'purchase' | 'change';
     current: PlanLadderColumn | null;
     /** The plan to move to; the current one itself to bill it by the other period. */
     target: PlanLadderColumn;
@@ -67,6 +69,8 @@ type PlanUpgradeInput = Readonly<{
     interval?: PlanInterval;
     /** How the current plan bills. */
     billedInterval?: PlanInterval;
+    /** When the period already paid for ends, formatted: a change of plan is charged for the time until then. */
+    periodEnds?: string;
     /** The current plan is set to end; changing it keeps it going. */
     ending?: boolean;
     /** Who bills the purchase ("Polar", "App Store"); null where the platform does not say. */
@@ -76,8 +80,9 @@ type PlanUpgradeInput = Readonly<{
     requireSwitchEstimate?: boolean;
     loadStorePrice?: (interval: PlanInterval, signal: AbortSignal) => Promise<string | null>;
     estimateScope?: ServerAccountScopeLifetime;
+    reviewedChange?: Readonly<{ scope: ServerAccountScopeLifetime; subscriptionId: string }>;
     /** Opens a new checkout or submits the confirmed change to an existing subscription. */
-    onConfirm: (interval: PlanInterval, expectedStorePrice?: string) => Promise<PlanUpgradeConfirmation>;
+    onConfirm: (interval: PlanInterval, expectedStorePrice?: string, renewalShown?: true) => Promise<PlanUpgradeConfirmation>;
     /** The confirmed purchase owner closes the sheet once the signed result settles or is refused. */
     checkout?: Readonly<{
       /** Asks whether it is done; resolves to what went wrong, or null while it is still open. */
@@ -104,6 +109,11 @@ type PlanResetInput = Readonly<{
 
 export type PlanUpgradeSheetProps = CustomModalInjectedProps & (PlanUpgradeInput | PlanResetInput);
 
+/** A sentence label as a leader key: keys start lowercase, like every other leader ("history", "files"). */
+function leaderKey(label: string): string {
+  return label.charAt(0).toLowerCase() + label.slice(1);
+}
+
 /**
  * Upgrade to a plan (plans-system r2/r3): the question head, "What changes" as two aligned columns (Now | With, through {@link PlanChanges}),
  * the custody line where the plan runs hosted Voice or Always-On, then the price lines: the plan's price (and what
@@ -120,10 +130,10 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
   const { current, target, setChrome, onClose, onConfirm } = props;
-  const { checkout } = props;
+  const { checkout, reviewedChange } = props;
   const [pending, setPending] = React.useState<'browser' | 'store' | null>(null);
   const [busy, setBusy] = React.useState(false);
-  const [error, setError] = React.useState<string | null>(null);
+  const [error, setError] = React.useState<string | { interval: PlanInterval; renews: boolean } | null>(null);
   const [chosen, setChosen] = React.useState<PlanInterval>(props.interval ?? 'month');
   const interval = planColumnInterval(target, chosen);
   const billedInterval = props.billedInterval ?? 'month';
@@ -132,12 +142,11 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
   const { loadStorePrice } = props;
   const [storeQuote, setStoreQuote] = React.useState<{ load: typeof loadStorePrice; interval: PlanInterval; price: string | null } | null>(null);
   const quotedStorePrice = storeQuote && storeQuote.load === loadStorePrice && storeQuote.interval === interval ? storeQuote.price : undefined;
-  const price = loadStorePrice ? quotedStorePrice ?? null : shownPlanPrice(targetPrice)?.amount ?? null;
+  const price = loadStorePrice ? quotedStorePrice ?? null : targetPrice && (shownPlanPrice(targetPrice)?.amount ?? null);
   const unit = interval === 'year' ? t('planInterval.perYear') : t('planSurface.perMonthShort');
-  const replacing = current?.price != null && current.price.amountMinor > 0;
   // A new period moves the date and the amount, so it waits until the person has seen both.
   const { loadSwitchEstimate, loadCheckoutPrice, estimateScope } = props;
-  const reviewingSwitch = !loadStorePrice && !loadCheckoutPrice && (replacing || props.requireSwitchEstimate === true);
+  const reviewingSwitch = props.intent === 'change';
   const needsEstimate = reviewingSwitch && (props.requireSwitchEstimate || interval !== billedInterval);
   const loadPrice = loadStorePrice ? undefined : reviewingSwitch ? loadSwitchEstimate : interval === 'month' ? loadCheckoutPrice : undefined;
   const [quote, setQuote] = React.useState<{ load: LoadSwitchEstimate | LoadCheckoutPrice; interval: PlanInterval; amount: SwitchEstimate | CheckoutPrice } | null>(null);
@@ -184,8 +193,8 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
   }, [attempt, interval, loadStorePrice, target.full]);
   const storeQuoteUnavailable = Boolean(loadStorePrice) && quotedStorePrice === null;
   const startsOn = estimate?.startsAt ? formatPlanDate(Date.parse(estimate.startsAt)) : null;
-  const replacedPrice = billedInterval === 'year' ? current?.yearlyPrice : current?.price;
-  const replacementDescription = !current || !reviewingSwitch || !replacing ? undefined : startsOn
+  const replacedPrice = current ? planColumnPrice(current, billedInterval) : null;
+  const replacementDescription = !current || !reviewingSwitch ? undefined : startsOn
     ? t('planInterval.yearlyUntil', { date: startsOn })
     : replacedPrice
       ? t(billedInterval === 'year' ? 'planInterval.replacesYearly' : 'planSurface.replacesFromToday', {
@@ -204,7 +213,9 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
     // Nothing is charged before a later start, so there is nothing to estimate.
     label: startsOn ? t('planSurface.dueToday') : t('planSurface.estimatedBeforeTax'),
     value: formatMinorAmount(estimate.amountMinor, estimate.currency),
-    ...(needsEstimate ? { description: [credit, thenLine].filter(Boolean).join(' ') } : {}),
+    description: interval === 'month' && billedInterval === 'month' && !startsOn && props.periodEnds && price
+      ? t('planSurface.proratedThenEveryMonth', { date: props.periodEnds, price })
+      : [credit, thenLine].filter(Boolean).join(' '),
     testID: 'plan-upgrade-due-today',
   } : needsEstimate && !estimateFailed ? {
     // Its place is held while the amount is worked out, so the sheet keeps its size.
@@ -212,19 +223,41 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
     value: '…',
     description: thenLine,
   } : null;
-  const asksInterval = !samePlan && Boolean(target.yearlyPrice) && price !== null;
+  const asksInterval = !samePlan && Boolean(target.price && target.yearlyPrice) && price !== null;
 
   // How it bills and the legal links stand by the button in every layout: in a phone's scrolled body they began out of view.
   // A failure stands there too: the scrolled body could end with it out of view.
   const phoneSheet = useIsBottomSheet();
   const storeOfferFull = loadStorePrice !== undefined && target.full;
-  const problem = error ?? (storeOfferFull ? t('planSurface.planFullRefusal')
+  const unconfirmed = typeof error === 'string' ? null : error;
+  const changePublished = useAccountPlanValue(React.useCallback(({ data }: AccountPlanEntry) => {
+    if (!unconfirmed || !reviewedChange?.scope.isCurrent() || !data) return false;
+    const matchesPayer = (plan: Pick<NonNullable<typeof data.plan>, 'source' | 'subscriptionId'>) =>
+      plan.source === 'polar' && plan.subscriptionId === reviewedChange.subscriptionId;
+    const payer = data.plan && matchesPayer(data.plan) ? data.plan : data.personalSubscriptions?.find(matchesPayer);
+    if (!payer || (unconfirmed.renews && !payer.renews)) return false;
+    return (payer.id === target.id && ((payer.interval ?? 'month') === unconfirmed.interval
+      || ('nextInterval' in payer && payer.nextInterval === unconfirmed.interval)))
+      || (payer.nextPlan?.planId === target.id && payer.nextPlan.interval === unconfirmed.interval);
+  }, [reviewedChange, target.id, unconfirmed]));
+  const closeWithPlanNotice = React.useCallback((result: 'plan_ending' | 'plan_changed') => {
+    onClose();
+    Modal.alert(formatPlanCheckoutError(result));
+  }, [onClose]);
+  React.useEffect(() => {
+    if (!changePublished) return;
+    setError(null);
+    closeWithPlanNotice('plan_changed');
+  }, [changePublished, closeWithPlanNotice]);
+  const problem = (error && typeof error !== 'string' ? formatPlanCheckoutError('plan_change_unconfirmed') : error) ?? (storeOfferFull ? t('planSurface.planFullRefusal')
     : estimateFailed || storeQuoteUnavailable ? t('planInterval.effectUnavailable') : null);
-  const changeNote = pending || !replacing || loadStorePrice || !loadSwitchEstimate ? null : [
+  const showsChangeNote = !pending && reviewingSwitch && !loadStorePrice && Boolean(loadSwitchEstimate);
+  const renewalShown = showsChangeNote && props.ending === true;
+  const changeNote = showsChangeNote ? [
     // A discount or a missing billing fact leaves no amount to show; the charge itself is never a surprise.
     !estimatePending && !estimate && !needsEstimate ? t('planSurface.differenceToday') : null,
-    props.ending ? t('planSurface.renewsAgain') : null,
-  ].filter(Boolean).join(' ') || null;
+    renewalShown ? t('planSurface.renewsAgain') : null,
+  ].filter(Boolean).join(' ') || null : null;
   const purchaseNote = React.useMemo(() => (
     <View style={styles.footerNote} testID="plan-upgrade-purchase-note">
       {problem ? (
@@ -249,15 +282,18 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
     if (loadStorePrice && !quotedStorePrice) return;
     setBusy(true);
     setError(null);
-    const result = await (quotedStorePrice ? onConfirm(interval, quotedStorePrice) : onConfirm(interval));
+    const result = await (renewalShown ? onConfirm(interval, undefined, true)
+      : quotedStorePrice ? onConfirm(interval, quotedStorePrice) : onConfirm(interval));
     setBusy(false);
     if (typeof result === 'object') setStoreQuote({ load: loadStorePrice, interval, price: result.price });
     else if (result === 'opened' || result === 'store_pending') {
       if (checkout) setPending(result === 'opened' ? 'browser' : 'store');
       else onClose();
     } else if (result === 'changed') onClose();
+    else if (result === 'plan_ending' || result === 'plan_changed') closeWithPlanNotice(result);
+    else if (result === 'plan_change_unconfirmed') setError({ interval, renews: renewalShown });
     else setError(formatPlanCheckoutError(result));
-  }, [checkout, interval, loadStorePrice, onClose, onConfirm, quotedStorePrice]);
+  }, [checkout, closeWithPlanNotice, interval, loadStorePrice, onClose, onConfirm, quotedStorePrice, renewalShown]);
   const checkAgain = React.useCallback(async () => {
     if (!checkout) return;
     setBusy(true);
@@ -270,7 +306,7 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
   const saving = yearlySaving(target);
   const title = samePlan ? interval === 'year' ? t('planInterval.switchToYearly') : t('planInterval.switchToMonthly')
     : t('planSurface.upgradeToPlan', { plan: planShortName(target.name) });
-  const lead = !samePlan ? planAudienceLine(target) ?? t('planSurface.upgradeLead')
+  const lead = !samePlan ? planUpgradeLead(target)
     : interval === 'month' ? t('planInterval.monthlyLead')
       : saving ? t('planInterval.yearlyLead', { saving }) : t('planInterval.yearlyLeadPlain');
   const cta = samePlan || !price || (!reviewingSwitch && estimatePending) ? title
@@ -372,11 +408,11 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
               testID="plan-upgrade-receipt"
               entries={[
                 ...(dueToday ? [{
-                  label: t('planSurface.dueToday'),
+                  label: leaderKey(t('planSurface.dueToday')),
                   value: dueToday,
                   glyph: <Icon name="calendar" size={13} color={theme.colors.text.secondary} />,
                 }] : []),
-                { label: interval === 'year' ? t('planInterval.thenYearly') : t('planSurface.thenMonthly'), value: price },
+                { label: leaderKey(interval === 'year' ? t('planInterval.thenYearly') : t('planSurface.thenMonthly')), value: price },
               ]}
             />
           </View>
@@ -436,7 +472,7 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
           presentation="prices"
           theme={pluginTheme}
           testID="plan-upgrade-prices"
-          entries={asksInterval && !replacing ? [] : [
+          entries={asksInterval && !reviewingSwitch ? [] : [
             {
               label: target.name,
               value: price,

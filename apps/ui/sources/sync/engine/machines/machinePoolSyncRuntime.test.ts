@@ -54,6 +54,7 @@ describe('machinePoolSyncRuntime', () => {
         await enableMachinePoolsFeature(boundary.serverId);
         setRuntimeFetch(async (url) => {
             const pathname = new URL(String(url)).pathname;
+            if (pathname === '/v1/features' || pathname === '/v1/features/authenticated') return await fetch(url);
             if (pathname === '/v1/auth/ping') return Response.json({ ok: true });
             if (pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
             if (pathname === '/v1/account/encryption/currentness') {
@@ -94,8 +95,6 @@ describe('machinePoolSyncRuntime', () => {
                     invalidate: { machinePools: () => invalidateMachinePoolProjection(boundary.serverId) },
                     invalidateMessagesForSession: async () => {},
                     invalidateScmStatusForSession: () => {},
-                    applyTodoSocketUpdates: async () => {},
-                    kvBulkGet: async () => ({ values: [] }),
                 });
             };
             for (let cursor = 1; cursor <= 20; cursor += 1) await applyPage('session', cursor);
@@ -186,8 +185,6 @@ describe('machinePoolSyncRuntime', () => {
             invalidate: { machinePools: () => invalidateMachinePoolProjection(boundary.serverId) },
             invalidateMessagesForSession: async () => {},
             invalidateScmStatusForSession: () => {},
-            applyTodoSocketUpdates: async () => {},
-            kvBulkGet: async () => ({ values: [] }),
         });
 
         expect(boundary.listRequests).toBe(1);
@@ -197,6 +194,29 @@ describe('machinePoolSyncRuntime', () => {
             blockedCursor: '1',
             blockedReason: 'partial-materialization',
         });
+    });
+
+    it('holds a Pool checkpoint after failed feature discovery and advances it after a disabled answer', async () => {
+        resetServerFeaturesClientForTests();
+        vi.stubGlobal('fetch', vi.fn(async () => Response.json({}, { status: 503 })));
+        const planned = planSyncActionsFromChanges([
+            { cursor: 1, kind: 'machinePool', entityId: 'pool-a', changedAt: 1, hint: null },
+        ]);
+        const applyPage = () => applyPlannedChangeActions({
+            planned,
+            credentials: { token: createAccountTokenForTests('account-a') },
+            isSessionMessagesLoaded: () => false,
+            invalidate: { machinePools: () => invalidateMachinePoolProjection(boundary.serverId, { forceFeatures: true }) },
+            invalidateMessagesForSession: async () => {},
+            invalidateScmStatusForSession: () => {},
+        });
+
+        expect(await applyPage()).toMatchObject({ status: 'partial', safeAdvanceCursor: null, blockedCursor: '1' });
+        vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+            features: { machines: { enabled: true, pools: { enabled: false } } }, capabilities: {},
+        })));
+        expect(await applyPage()).toMatchObject({ status: 'complete', safeAdvanceCursor: '1' });
+        expect(boundary.listRequests).toBe(0);
     });
 
     it('retains a settled projection across unmount/remount while honoring unmounted invalidations and scope isolation', async () => {

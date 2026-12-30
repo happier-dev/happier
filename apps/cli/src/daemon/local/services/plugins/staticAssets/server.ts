@@ -1,5 +1,4 @@
 import { readFile } from 'node:fs/promises';
-import { posix } from 'node:path';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
@@ -13,6 +12,7 @@ import {
     resolveHostedWebFrameAncestors,
 } from './frameAncestors';
 import {
+    resolveContainedFile,
     resolveHostedWebStaticAssetRequest,
     type HostedWebStaticAssetResolveInput,
 } from './resolve';
@@ -21,7 +21,10 @@ export type HostedWebStaticAssetServerVerifyResult =
     | Readonly<{ ok: true }>
     | Readonly<{ ok: false; reasonCode: string }>;
 
+export type VerifiedHostedWebArtifactFiles = readonly Readonly<{ relativePath: string; bytes: Uint8Array }>[];
+
 export type HostedWebStaticAssetServerHandle = Readonly<{
+    verifiedFiles: VerifiedHostedWebArtifactFiles;
     baseUrl: string;
     endpoint: LocalServicePreviewTargetV1;
     previewResource: Omit<LocalServicePreviewResourceV1, 'browserTarget'>;
@@ -32,6 +35,8 @@ export type HostedWebStaticAssetServerHandle = Readonly<{
 export type StartHostedWebStaticAssetServerInput =
     Omit<HostedWebStaticAssetResolveInput, 'requestPath'> & Readonly<{
         host?: string;
+        /** The checked files when another server already holds them; without it the server reads and checks its own. */
+        verifiedFiles?: VerifiedHostedWebArtifactFiles;
         verifyArtifact: (input: Readonly<{
             files: readonly Readonly<{
                 relativePath: string;
@@ -112,37 +117,13 @@ function rawRequestPath(request: IncomingMessage): string {
     return pathname.startsWith('/') ? pathname : '/%00';
 }
 
-function normalizeArtifactPath(path: string): string {
-    return posix.normalize(path.trim().replace(/^\/+/u, ''));
-}
-
-function requestPathForDeclaredFile(input: Readonly<{
-    assetRootId: string;
-    entryPath: string;
-    relativePath: string;
-}>): string {
-    const assetRootId = normalizeArtifactPath(input.assetRootId).replace(/\/+$/u, '');
-    const entryPath = normalizeArtifactPath(input.entryPath);
-    const relativePath = normalizeArtifactPath(input.relativePath);
-    if (relativePath === entryPath) return '/';
-    const prefix = `${assetRootId}/`;
-    if (relativePath.startsWith(prefix)) {
-        return `/${relativePath.slice(prefix.length)}`;
-    }
-    return `/${relativePath}`;
-}
-
 const VERIFY_READ_CONCURRENCY = 16;
 
-async function readVerifiedArtifactFiles(
-    input: StartHostedWebStaticAssetServerInput,
-): Promise<readonly Readonly<{ relativePath: string; bytes: Uint8Array }>[]> {
+export async function readVerifiedArtifactFiles(
+    input: Pick<StartHostedWebStaticAssetServerInput, 'installedRoot' | 'assetRootId' | 'files' | 'digest' | 'verifyArtifact'>,
+): Promise<VerifiedHostedWebArtifactFiles> {
     const declaredFiles = input.files;
     const files = new Array<Readonly<{ relativePath: string; bytes: Uint8Array }>>(declaredFiles.length);
-    const sourceMaps = {
-        enabled: true,
-        allowedDigests: new Set([input.digest]),
-    };
     let nextIndex = 0;
     let firstFailure: Readonly<{ index: number; error: unknown }> | null = null;
     const workerCount = Math.min(VERIFY_READ_CONCURRENCY, declaredFiles.length);
@@ -155,21 +136,17 @@ async function readVerifiedArtifactFiles(
             nextIndex += 1;
             const relativePath = declaredFiles[index]!;
             try {
-                const resolved = await resolveHostedWebStaticAssetRequest({
-                    ...input,
-                    sourceMaps,
-                    requestPath: requestPathForDeclaredFile({
-                        assetRootId: input.assetRootId,
-                        entryPath: input.entryPath,
-                        relativePath,
-                    }),
+                const resolved = await resolveContainedFile({
+                    installedRoot: input.installedRoot,
+                    assetRootId: input.assetRootId,
+                    relativePath,
                 });
                 if (!resolved.ok) {
                     throw new Error(`Hosted-web static asset verification could not resolve '${relativePath}'`);
                 }
                 const bytes = await readFile(resolved.filePath);
                 files[index] = Object.freeze({
-                    relativePath: resolved.relativePath,
+                    relativePath,
                     bytes,
                 });
             } catch (error) {
@@ -201,7 +178,7 @@ export async function startHostedWebStaticAssetServer(
     if (!isLoopbackHostname(host)) {
         throw new Error(`Hosted-web static asset server must bind loopback only, received '${host}'`);
     }
-    const verifiedArtifactFiles = await readVerifiedArtifactFiles(input);
+    const verifiedArtifactFiles = input.verifiedFiles ?? await readVerifiedArtifactFiles(input);
     const verifiedBytesByRelativePath = new Map(
         verifiedArtifactFiles.map((file) => [file.relativePath, file.bytes] as const),
     );
@@ -292,6 +269,7 @@ export async function startHostedWebStaticAssetServer(
     };
 
     return Object.freeze({
+        verifiedFiles: verifiedArtifactFiles,
         baseUrl: `${endpoint.scheme}://${endpoint.host}:${endpoint.port}`,
         endpoint,
         previewResource,

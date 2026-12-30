@@ -45,14 +45,23 @@ describe('Owned Cloudflare ingress', () => {
       .toEqual({ kind: 'prepared', config: { ingress: [retained, fallback] } });
   });
 
+  it('preserves a disjoint foreign path on the same host when adopting a reviewed path', () => {
+    const retained = { hostname: 'app.example.test', path: '/private/.*', service: 'http://foreign:8080' };
+    const desired = { hostname: 'app.example.test', path: '/app/.*', service: 'http://caddy:8080' };
+    const config = { ingress: [retained, fallback] };
+    expect(prepareOwnedCloudflareIngress({ config, owned: [], desired: [desired] }))
+      .toEqual({ kind: 'prepared', config: { ingress: [retained, desired, fallback] } });
+  });
+
   it('refuses a shadowing foreign wildcard instead of claiming the requested hostname is routed', () => {
     const config = { ingress: [{ hostname: '*.example.test', service: 'http://foreign:8080' }, fallback] };
     expect(prepareOwnedCloudflareIngress({ config, owned: [],
       desired: [{ hostname: 'app.example.test', service: 'http://caddy:8080' }] })).toEqual({ kind: 'refused', code: 'route_conflict' });
   });
 
-  it('refuses a preceding foreign whole-host route that shadows an owned path', () => {
-    const config: Parameters<typeof prepareOwnedCloudflareIngress>[0]['config'] = { ingress: [{ hostname: 'app.example.test', service: 'http://foreign:8080' },
+  it.each([undefined, '.*'])('refuses a preceding foreign whole-host path %s that shadows an owned path', path => {
+    const config: Parameters<typeof prepareOwnedCloudflareIngress>[0]['config'] = { ingress: [{ hostname: 'app.example.test',
+      ...(path === undefined ? {} : { path }), service: 'http://foreign:8080' },
       { hostname: 'app.example.test', path: '/app/.*', service: 'http://caddy:8080' }, fallback] };
     expect(prepareOwnedCloudflareIngress({ config, owned: [{ ...owned[0]!, path: '/app/.*' }],
       desired: [{ hostname: 'app.example.test', path: '/app/.*', service: 'http://caddy-next:8080' }] }))

@@ -1,8 +1,10 @@
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
+import { configuration } from '@/configuration';
+import { readProjectAccountRows, withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { readAcceptedWorkspaceRequesterRefusal, resolveProjectSetupAcceptedWorkspace } from './projectSetupAcceptedWorkspace';
-import { mockProjectAccountRowsHttpBoundary } from '../projectAccountRows.testkit';
+import { preflightProjectAgentLaunch } from './projectAgentLaunch';
+import { createPlainProjectAccountRefRow, mockProjectAccountRowsHttpBoundary } from '../projectAccountRows.testkit';
 
 describe('preparation accepted workspace association', () => {
     afterEach(() => {
@@ -46,6 +48,25 @@ describe('preparation accepted workspace association', () => {
         const transportFailure = Object.assign(new Error('Home transport unavailable'), { code: 'ECONNREFUSED' });
         post.mockRejectedValue(transportFailure);
         await expect(resolveProjectSetupAcceptedWorkspace(launch)).rejects.toBe(transportFailure);
+    });
+
+    it('preflights an ordinary directory from the accepted installed Account rows while Home is unavailable', async () => {
+        const serverId = configuration.activeServerId;
+        const post = mockProjectAccountRowsHttpBoundary([createPlainProjectAccountRefRow({ ...workspace, serverId })]);
+        await readProjectAccountRows({ credentials: input.credentials, serverId, publication: 'installed' });
+        post.mockRejectedValue(Object.assign(new Error('Home transport unavailable'), { code: 'ECONNREFUSED' }));
+        const launch = { machineId: address.machineId, cwd: '/ordinary-folder', serverId,
+            serverHttpBaseUrl: input.serverHttpBaseUrl, account: { credentials: input.credentials } };
+        await expect(preflightProjectAgentLaunch(launch)).resolves.toEqual({ kind: 'notAssociated' });
+
+        await expect(preflightProjectAgentLaunch({ ...launch, account: {
+            credentials: { token: 'other-account', encryption: null },
+        } })).resolves.toEqual({ kind: 'refused', code: 'ECONNREFUSED' });
+
+        const controller = new AbortController();
+        controller.abort();
+        await expect(preflightProjectAgentLaunch({ ...launch, signal: controller.signal }))
+            .resolves.toEqual({ kind: 'refused', code: 'cancelled' });
     });
 
     it('keeps cancellation authoritative when an unsupported cold-root read settles after abort', async () => {

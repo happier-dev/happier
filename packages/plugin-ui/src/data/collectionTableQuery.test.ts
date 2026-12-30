@@ -11,6 +11,31 @@ function page(rows: readonly Row[], nextCursor: string | undefined): PluginColle
 }
 
 describe('plugin collection table query', () => {
+  it('continues paging in the displayed order after a replacement sort fails', async () => {
+    const unavailable = new Error('Read failed');
+    const requests: PluginCollectionQuery[] = [];
+    const connector = createPluginCollectionTableQuery<Row>({
+      fields: [{ key: 'age', collectionIndex: 'by-age' }],
+      pageSize: 1,
+      initialSort: { field: 'age', direction: 'ascending' },
+      query: async (request) => {
+        requests.push(request);
+        if (request.order === 'desc' && request.cursor === undefined) throw unavailable;
+        return request.cursor === undefined
+          ? page([{ age: 1, label: 'a' }], 'asc-1')
+          : page([{ age: 2, label: 'b' }], undefined);
+      },
+    });
+
+    await connector.refresh();
+    await expect(connector.setSort('age', 'descending')).rejects.toBe(unavailable);
+    const failed = connector.getSnapshot();
+    await connector.loadMore();
+    expect(requests.at(-1)).toEqual({ index: 'by-age', order: 'asc', cursor: 'asc-1', limit: 1 });
+    expect(failed).toMatchObject({ sort: { direction: 'ascending' }, status: 'error', hasMore: true });
+    expect(connector.getSnapshot().rows.map((row) => row.value.label)).toEqual(['a', 'b']);
+  });
+
   it('maps field indexes and preserves cursor paging in both directions', async () => {
     const requests: PluginCollectionQuery[] = [];
     const connector = createPluginCollectionTableQuery<Row>({

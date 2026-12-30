@@ -1,12 +1,15 @@
 import type {
   ExecutionRunListRequest,
+  ExecutionRunListResponse,
   ExecutionRunInputTurnV1,
   ExecutionRunPublicState,
   ExecutionRunResultContractV1,
   SessionInputCausalPermissionAuthorityV1,
 } from '@happier-dev/protocol';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+
+/** The local Session runner's activity view for the daemon replacement gate. */
+export const RUNNER_REPLACEMENT_RUN_LIST_REQUEST = { forRunnerReplacement: true } as const satisfies ExecutionRunListRequest;
 
 export type ExecutionRunHostDisposeReason = Extract<
   import('@happier-dev/agent-session-host/runtimeTurnOperations').RuntimeTurnDisposeReason, 'session_closed' | 'host_shutdown'
@@ -16,6 +19,11 @@ export type ExecutionRunObservedInputTurn = Readonly<{
   occurrenceId: string;
   turn: ExecutionRunInputTurnV1;
 }>;
+
+export type ExecutionRunInputTurnWaitResult = ExecutionRunObservedInputTurn
+  | Readonly<{ refusedCode: string }>
+  | Readonly<{ unavailable: true }>
+  | null;
 
 export type ExecutionRunHistoryDeleteResult =
   | Readonly<{ success: true }>
@@ -39,6 +47,7 @@ import type { stopExecutionRun } from './executionRunStop';
 import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import type { ExecutionRunPermissionRespondInputSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { DetachedWorkProof } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 
 import type { ExecutionRunGetResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
@@ -49,6 +58,10 @@ type RequestedBy = Readonly<{ requestedBy: ExecutionRunRequestedBy }>;
 export type ExecutionRunRequestedStartParams = ExecutionRunIngressStartParams & RequestedBy;
 export type ExecutionRunStartCaller = Pick<ActionExecutorContext,
   'callerInputConstraints' | 'externalActionCredential' | 'admittedWorkflowStepStart'> & Readonly<{
+    /** The direct agent caller is the exact Session hosting this attached Run. */
+    directLeadSessionCaller?: true;
+    appliedSessionSelection?: Extract<import('./runtime/openInputs').ExecutionRunAppliedParentSelection, { status: 'applied' }>;
+    heldCrewStart?: import('@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1').RetainedCrewRunSetupV1;
     heldStartEnvironment?: import('@happier-dev/protocol/workflows/workflowRunSignInsV1').RunStartEnvironmentV1;
   }>;
 
@@ -72,12 +85,18 @@ export interface ExecutionRunHostBridgeContract {
   waitForOutput(runId: string, observation: import('@happier-dev/protocol/reviews/reviewNarration').ExecutionRunOutputObservation, signal?: AbortSignal): Promise<void>;
   recoverRetainedRuns(): Promise<void>;
   get(runId: string): ExecutionRunState | null;
-  getForRequest(runId: string, scopeSessionId: string | null, requester: RequesterWorkAttributionV1 | undefined, options?: Readonly<{
+  getForRequest(runId: string, scopeSessionId: string | null, requester: RequesterWorkAttributionV1 | undefined, options: Readonly<{
     refreshRetained?: boolean;
     /** A protected attached observation needs the Run's own Account. Null has no requester proof. */
     protectedObservationAccountId?: string | null;
+    scopedWorkProof: DetachedWorkProof | null | undefined;
   }>): Promise<ExecutionRunState | null>;
-  deleteForRequest(runId: string, requester: RequesterWorkAttributionV1 | undefined): Promise<ExecutionRunHistoryDeleteResult>;
+  readAdmittedDetachedTranscript(
+    run: ExecutionRunState,
+    requester: RequesterWorkAttributionV1 | undefined,
+    beforeSeq?: number,
+  ): Promise<ExecutionRunGetResponse['transcript']>;
+  deleteForRequest(runId: string, requester: RequesterWorkAttributionV1 | undefined, scopedWorkProof: DetachedWorkProof | null | undefined): Promise<ExecutionRunHistoryDeleteResult>;
   hasAttachedRun(runId: string): boolean;
   projectPublicState(run: ExecutionRunState): ExecutionRunPublicState;
   readUsageLimitRecoveryTarget(runId: string, requesterAccountId: string): ExecutionRunGetResponse['usageLimitRecoveryTarget'];
@@ -92,28 +111,27 @@ export interface ExecutionRunHostBridgeContract {
     runId: string,
     localInputId: string,
     signal?: AbortSignal,
-  ): Promise<ExecutionRunObservedInputTurn | Readonly<{ refusedCode: string }> | null>;
+  ): Promise<ExecutionRunInputTurnWaitResult>;
   rebindWorkflowInputPermissionRequestStore(runId: string, params: Readonly<{
     workflowRunId: string;
     localInputId: string;
     store: ExecutionRunPermissionRequestStore;
-  }>): boolean;
+    canSend?: () => boolean;
+  }>): boolean | Promise<boolean>;
   getPublic(runId: string): ExecutionRunPublicState | null;
   listPublic(): readonly ExecutionRunPublicState[];
   listPublicForRequest(
     request: ExecutionRunListRequest,
     scopeSessionId: string | null,
-    requester?: RequesterWorkAttributionV1,
+    requester: RequesterWorkAttributionV1 | undefined,
     /** A protected attached observation lists only the Runs of this Account. Null has no requester proof. */
-    protectedObservationAccountId?: string | null,
-  ): readonly ExecutionRunPublicState[] | null;
+    protectedObservationAccountId: string | null | undefined,
+    scopedWorkProof: DetachedWorkProof | null | undefined,
+  ): ExecutionRunListResponse | null;
   getDepthByRunId(runId: string): number | null;
   getDepthByCallId(callId: string, scopeSessionId?: string | null): number | null;
-  /** The parent's applied Agent, or its typed refusal, for a Run that inherits it. */
-  readAppliedBackendTarget?(sessionId: string): Promise<Readonly<
-    | { status: 'applied'; backendTarget: BackendTargetRefV2 }
-    | { status: 'unavailable'; failureCause?: ActionFailureCauseV1 }
-  >>;
+  readAppliedRunSelection?(sessionId: string, signal?: AbortSignal): ReturnType<
+    import('./runtime/openInputs').ExecutionRunAppliedParentSelectionReader>;
   start(params: ExecutionRunRequestedStartParams, startCaller?: ExecutionRunStartCaller): Promise<ExecutionRunStartResult>;
   send(
     runId: string,

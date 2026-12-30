@@ -103,6 +103,7 @@ export type AddFlowsTranslation = Readonly<{
     commandHomeUnreadable: string;
     commandCliUndeclared: string;
     commandPayloadNotShared: string;
+    commandPayloadNotSharedOverSsh: string;
     commandPayloadNotForSystem: string;
     sshOnServerTitle: string;
     whereHomeTitle: string;
@@ -265,6 +266,7 @@ export const addFlowsTranslationsEnglish = { en: {
         commandHomeUnreadable: 'Couldn’t reach this Home to read how it installs Happier. The command appears here once it answers.',
         commandCliUndeclared: 'This Home doesn’t say which Happier version its machines install, so there’s no command to copy yet.',
         commandPayloadNotShared: 'This Home can’t give other machines an install command yet. Join with a Home link instead, or add the machine over SSH from one that’s already connected.',
+        commandPayloadNotSharedOverSsh: 'This Home can’t give other machines an install command yet. Join with a Home link instead.',
         commandPayloadNotForSystem: 'This Home has no install command for this system yet. Choose another system, or join with a Home link instead.',
         sshOnServerTitle: 'On the server',
         whereHomeTitle: 'Where should this Home live?',

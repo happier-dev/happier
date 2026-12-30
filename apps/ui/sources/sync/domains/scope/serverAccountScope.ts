@@ -10,6 +10,13 @@ export type AdmittedAccountActionRequester = Readonly<{
     [admittedAccountActionRequester]?: ServerAccountScope;
 }>;
 
+/** Agent Session provenance from the App's authenticated Machine continuation. */
+export const admittedClientAgentSession = Symbol('admittedClientAgentSession');
+
+export type AdmittedClientAgentSession = Readonly<{
+    [admittedClientAgentSession]?: ServerAccountScope & Readonly<{ sessionId: string }>;
+}>;
+
 /** Currentness and synchronous retirement for one exact Home/Account scope. */
 export type ServerAccountScopeLifetime = Readonly<{
     scope: ServerAccountScope;
@@ -80,6 +87,25 @@ export function serverAccountScopeKeySuffix(scope: ServerAccountScope): string {
 /** Collision-safe identity for an ordered set of exact Home/Account scopes. */
 export function serverAccountScopeListKey(scopes: readonly ServerAccountScope[]): string {
     return scopes.map((scope) => encodeScopePart(serverAccountScopeKeySuffix(scope))).join('');
+}
+
+/** Reads the length-delimited Home and Account prefix of a stored resource key. */
+export function readServerAccountScopeKeyPrefix(key: string): Readonly<{ scope: ServerAccountScope; length: number }> | null {
+    function readPart(offset: number) {
+        const delimiter = key.indexOf(':', offset);
+        if (delimiter < 0) return null;
+        const digits = key.slice(offset, delimiter);
+        if (!/^[1-9]\d*$/.test(digits)) return null;
+        const end = delimiter + 1 + Number(digits);
+        return end <= key.length ? { value: key.slice(delimiter + 1, end), end } : null;
+    }
+    const server = readPart(0);
+    if (!server) return null;
+    const account = readPart(server.end);
+    if (!account) return null;
+    const scope = createServerAccountScope(server.value, account.value);
+    if (!scope || scope.serverId !== server.value || scope.accountId !== account.value) return null;
+    return { scope, length: account.end };
 }
 
 export function serverAccountScopedStorageKey(prefix: string, scope: ServerAccountScope): string {

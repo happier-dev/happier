@@ -65,23 +65,40 @@ export function withoutExecutionRunScope(input: unknown): Record<string, unknown
 
 const sessionReferenceNextStep = {
   ambiguous: 'Nothing was done, because these Sessions all fit. Ask the person which one they mean, naming what differs, such as the project or when it was last used, and wait for their answer. Then use its sessionId and serverId without a name.',
+  mismatch: 'Nothing was done, because the Session name and ID point to different Sessions. Ask the person which Session they mean, and wait for their answer.',
   incomplete: 'Nothing was done, because the Session list could not be read in full. If the person named a Home, use listSessions on that Home to find the Session ID. Otherwise, retry when the relevant Homes can be read.',
   none: 'Nothing was done, because no Session fits. If the person named it, use listSessions to check how the name is written, then ask which Session they mean if it is still unclear. Do not start one they did not ask for.',
 };
 
+export const voiceSendAskWhichSession = 'This message was not sent. Ask which Session the person means and wait for their answer.';
+
 export function projectSessionReferenceFailure(
   resolution: Exclude<ActionSessionReferenceResolution, Readonly<{ kind: 'unique'; address: ActionSessionAddress }>>,
+  options?: Readonly<{ voiceSend?: boolean }>,
 ): ActionExecuteFailure {
   if (resolution.kind === 'ambiguous') {
     return { ok: false, errorCode: 'session_id_ambiguous', error: 'session_id_ambiguous',
-      details: { candidates: resolution.candidates, nextStep: sessionReferenceNextStep.ambiguous } };
+      details: { candidates: resolution.candidates, nextStep: options?.voiceSend
+        ? 'This message was not sent. Ask which Session they mean, naming what differs (for example the project), and wait. After they choose, call action_execute with actionId session.message.send. In input, repeat the original sessionTitle, message and reply, and add the chosen sessionId and serverId.'
+        : sessionReferenceNextStep.ambiguous } };
+  }
+  if (resolution.kind === 'mismatch') {
+    return { ok: false, errorCode: 'session_reference_mismatch', error: 'session_reference_mismatch',
+      details: { nextStep: options?.voiceSend ? voiceSendAskWhichSession : sessionReferenceNextStep.mismatch } };
   }
   if (resolution.kind === 'incomplete') {
     return { ok: false, errorCode: 'session_lookup_incomplete', error: 'session_lookup_incomplete',
-      details: { nextStep: sessionReferenceNextStep.incomplete } };
+      details: { nextStep: options?.voiceSend
+        ? 'This message was not sent. The Session list could not be read in full. Ask which Home to look in, or try again later.'
+        : sessionReferenceNextStep.incomplete } };
   }
+  const sessions = resolution.sessions;
+  const noMatch = options?.voiceSend ? voiceSendAskWhichSession : sessionReferenceNextStep.none;
+  const nextStep = sessions?.length
+    ? `${options?.voiceSend ? 'This message was not sent.' : 'Nothing was done.'} If one listed title sounds like the name they said, ask if they meant that exact Session and wait. If they say yes, retry the original Action with that exact sessionTitle and the same remaining arguments. If no title is likely, ask which Session they mean.`
+    : noMatch;
   return { ok: false, errorCode: 'session_not_found', error: 'session_not_found',
-    details: { nextStep: sessionReferenceNextStep.none } };
+    details: { nextStep, ...(sessions?.length ? { sessions } : {}) } };
 }
 
 export function resolveServerIdForSession(deps: ActionExecutorDeps, ctx: ActionExecutorContext, sessionId: string): string | null {

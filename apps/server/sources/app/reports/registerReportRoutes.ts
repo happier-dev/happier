@@ -33,7 +33,7 @@ export function registerReportRoutes(app: Fastify): void {
     },
   }, async (request, reply) => {
     // A person downloads the report their App shows. It is theirs already, so nothing is read or kept here.
-    if ('shownSnapshot' in request.body) return reply.send(reportAnswer(await renderReportSnapshotHtml(request.body.shownSnapshot, { pdf: true })));
+    if ('shownSnapshot' in request.body) return reply.send(reportAnswer(await renderReportSnapshotHtml(request.body.shownSnapshot, { pdfOnly: true })));
     const { artifactId, oneTimeSnapshot, pdf } = request.body;
     const readInput = { actorAccountId: request.userId, artifactId,
       authentication: readSessionAccessAuthenticationFromRequest(request) };

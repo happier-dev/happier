@@ -1,25 +1,28 @@
 import { randomUUID } from 'node:crypto';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { recordHomeComputerResourceInTx, sandboxReserveTx } from '@/app/sandboxes/sandboxLedger';
+import { readBrokerRentalLeaseResource, teamOwnsStandingComputeProviderInTx } from '@/app/sandboxes/homeComputeProviderStorage';
 import type { PrivateProvisionBrokerOccurrenceV1, PrivateProvisionBrokerOperationReceiptV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { removeMachinePluginDeclarationsInTx } from '@/app/plugins/availability/machineDeclarationRemoval';
-import { isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque } from './managedMachineProjection';
-import { readManagedCreationBirthInTx } from './managedCreationBirth';
+import { isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque, readStoredManagedRetention } from './managedMachineProjection';
+import { readManagedCreationBirthInTx, readScheduledManagedCreationRunInTx } from './managedCreationBirth';
 import { admitsManagedTargetInTx, projectManagedMachineReadForActorInTx, requireManagedCreationAccessInTx,
     projectManagedMachineForActorInTx, readManagedPairingBinding, revokePendingManagedPairingInTx } from './managedRead';
-import { isManagedMetadataControlActionIdV1, isManagedResizeActionIdV1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { type ManagedControllerResizeReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { isManagedMetadataControlActionIdV1, isManagedResizeActionIdV1, MANAGED_CONTROLLER_UPDATE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_RETENTION_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { type ManagedBrokerRentalControlV1, type ManagedControllerResizeReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { digestManagedControllerPresetContentV1, type ManagedControllerSubmitInputV1, type ManagedControllerCurrentnessV1, type ManagedControllerReportV1, type ManagedEnrollmentCorrelationV1, type ManagedBootstrapCredentialCreateV1, type ManagedControlAdmissionInputV1, type ManagedControllerIntentReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { ManagedMachineV1Schema, type ManagedHostedLifecycleV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { formatManagedBootstrapReasonV1, ManagedMachineV1Schema, type ManagedHostedLifecycleV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { buildManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
-import { ManagedOpaquePresetObservationV1Schema, ProviderObservationV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { ManagedOpaquePresetObservationV1Schema, ProviderObservationV1Schema, type ManagedResourceV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { type ManagedControllerStoppedObservationV1, type ManagedPolicyAdmissionInputV1, type ManagedPolicyPurposeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { isMachineRetentionPolicySupportedV1, isManagedMachineDeleteUnstartedV1, resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
-import { validateManagedLaunchInTx, validateManagedPresetSnapshotRecipientsInTx } from "./machinePresetService";
+import { isMachineRetentionPolicySupportedV1, isManagedMachineActiveBoundV1, isManagedMachineDeleteUnstartedV1, resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { readHomeMadePresetRetentionInTx, validateManagedLaunchInTx, validateManagedPresetSnapshotRecipientsInTx } from "./machinePresetService";
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
 import { createSavedSecretResourceInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
@@ -34,18 +37,22 @@ import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { NEVER_REPORTED_MACHINE, readQueuedUnassignedHostedRunIds } from './hostedPresetController';
 import { applyMachineReplacement } from "@/app/machines/applyMachineReplacement";
-import { admitManagedWakeOriginInTx } from './managedWake';
+import { admitManagedWakeOriginInTx, bindPresetAcquiredMachineToAutomationRunInTx } from './managedWake';
+import { readRestrictedControllerEnrollmentInTx } from './restrictedControllerEnrollment';
+import { retireScheduledEnrollmentInTx } from './managedScheduledEnrollment';
+import { getWorkflowPublicationAudienceInTx } from '@/app/workflows/workflowPublicationAudience';
+import { canTakeManagedWakeInTx } from './managedWakeTakeover';
 import { doesManagedNativeObservationSettleIntent } from './managedNativeObservation';
 import {
     ManagedControllerDeclarationError, ManagedMachineError, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, resolveManagedRowDeclarationInTx, resolveManagedDeclarationInTx,
     requireActiveManagedResizeInTx, readManagedIntentReportAuthority,
     projectManagedMachine, invalidateManagedMachineInTx, sameManagedInput, matchesManagedEnrollmentResource,
     createManagedMachineRetainedSchema,
-    readManagedLaunchSnapshot,
+    readManagedLaunchSnapshot, readManagedLaunchReadableByHome,
     requireManagedControllerInTx,
     readManagedMachineInTx,
-    type StoredManagedMachine, type ManagedDeclarationBodies,
-    readHeldRunStart, readManagedAdmissionState, readManagedCurrentRequestId, isAcceptedManagedDelete, readManagedEnrollmentAccountId, markManagedBootstrapInstalled,
+    type StoredManagedMachine, type ManagedDeclarationBodies, type PrivateProvisionRenewalRefusal,
+    readHeldRunStart, readManagedAdmissionState, readManagedBrokerRental, readManagedCurrentRequestId, isAcceptedManagedDelete, readManagedEnrollmentAccountId, markManagedBootstrapInstalled,
     requireReviewedManagedOneOffEnrollment,
     readManagedJsonEqualityOperand,
     inManagedMachinePublicationTx,
@@ -54,9 +61,11 @@ import {
 } from "./managedRows";
 import { mayControlManagedMachineInTx } from './managedWakeBinding';
 import { cancelPendingManagedMachineSignInOccurrencesInTx } from './managedSignInOccurrence';
-import { readHostedNativeTarget, settleActiveHostedSandboxLeaseForMachineInTx } from './hostedMachineCleanup';
+import { readHostedNativeTarget, scheduleHostedHomeComputeChangeInTx, settleActiveHostedSandboxLeaseForMachineInTx } from './hostedMachineCleanup';
+import { reopenHomeComputerInTx } from '@/app/sandboxes/homeComputeProviders';
+import { reportRefusedComputeSpendingLimit } from '@/app/sandboxes/computeNotices';
 import { openMadeComputerCredentialInTx } from './madeComputerCredential';
-import { canHomeStartManagedMachine, doesHomeDeleteManagedMachine, isFundedHostedMachine, isHomeManagedStartUnderway, isHomeProvidedMachine, isManagedMachineObservedAsleep, readStoredOpaquePresetLaunch } from './managedMachineProjection';
+import { canHomeStartManagedMachine, doesHomeDeleteManagedMachine, isFundedHostedMachine, isHomeManagedStartUnderway, isHomeProvidedMachine, isManagedMachineObservedAsleep, readSignedManagedBrokerRentalWake, readStoredOpaquePresetLaunch } from './managedMachineProjection';
 import { markManagedMachineOfflineInTx, publishInactiveMachines } from '@/app/presence/timeout';
 import { revokeAccountSignInInTx } from '@/app/auth/accountSignIns';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
@@ -69,17 +78,7 @@ import { prepareMachineRunsEndPoolSelections, type WorkflowLifecyclePoolSelectio
 import { prepareSessionLifecyclePoolSelections, type SessionLifecyclePoolSelections,
     type SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
 import { publishHostedTelegramWakeFailure } from '@/app/plugins/webhooks/hostedTelegramStatusNotice';
-import { recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdministrationEvents';
-
-async function recordManagedInfrastructureActionInTx(tx: Tx, machineId: string,
-    operation: 'create' | 'start' | 'stop' | 'suspend' | 'resume' | 'delete' | 'rebuild' | 'resize',
-    actorAccountId?: string) {
-    await recordHomeAdministrationEventInTx(tx, {
-        actor: actorAccountId ? { kind: 'account', accountId: actorAccountId } : { kind: 'managed_controller' },
-        target: { kind: 'machine', id: machineId },
-        detail: { action: 'machine.infrastructure_action', summary: { operation } },
-    });
-}
+import { recordManagedInfrastructureActionInTx } from '@/app/home/audit/homeAdministrationEvents';
 
 /** Admission/control returns the exact retained opaque envelope, never a latest Preset read. */
 function projectManagedAdmissionCarrier(row: StoredManagedMachine, machine = projectManagedMachine(row)) {
@@ -126,13 +125,13 @@ async function hasPendingManagedCleanupTargetInTx(tx: Tx, row: StoredManagedMach
 async function isSetupLeftUndoneInTx(tx: Tx, row: StoredManagedMachine, admitted: StoredManagedAdmission): Promise<boolean> {
     // The Home may turn an encrypted Account's computer on, but not open its setup to finish it.
     return row.desired === 'stop' && row.enrolledMachineId !== null && !admitted.homeCreation?.pending && !admitted.privateProvisionBroker
-        && admitted.hostedTeardownCopyDataKeySealed === undefined
+        && !admitted.homeFunding && admitted.hostedTeardownCopyDataKeySealed === undefined
         && await tx.machine.count({ where: { id: row.enrolledMachineId, ...NEVER_REPORTED_MACHINE, signInId: { not: null } } }) === 1
         && await tx.automationRun.count({ where: { id: row.admittedActionRequestId, state: 'queued' } }) === 0;
 }
 
 /** Policy execution consumes committed row intent, guest drain or an accepted origin, never caller ids alone. */
-export async function requireManagedPolicyPurposeInTx(tx: Tx, row: StoredManagedMachine, purpose: ManagedPolicyPurposeV1, options: Readonly<{ admission?: boolean; actionOrigin?: ExternalActionExecutionAuthorizationV1 }> = {}): Promise<Readonly<{
+export async function requireManagedPolicyPurposeInTx(tx: Tx, row: StoredManagedMachine, purpose: ManagedPolicyPurposeV1, options: Readonly<{ admission?: boolean; actionOrigin?: ExternalActionExecutionAuthorizationV1; takeover?: ManagedPolicyAdmissionInputV1["controller"] }> = {}): Promise<Readonly<{
     intent: 'start' | 'resume' | 'stop' | 'suspend' | 'delete';
     /** The accepted work comes from the computer's own Account. */
     causedByCustodian?: true;
@@ -158,12 +157,20 @@ export async function requireManagedPolicyPurposeInTx(tx: Tx, row: StoredManaged
     if (purpose.kind === 'accepted-input-start') {
         if ((!machine.wakeOnAcceptedMessage && purpose.target.origin.kind !== 'finite-command')
             || machine.desired === 'delete') throw new ManagedMachineError('intent_changed');
-        const { causedByAccountId, acceptedWork } = await admitManagedWakeOriginInTx(tx, { row, target: purpose.target, actionOrigin: options.actionOrigin });
+        const target = !options.admission && admission?.kind === 'policy' && sameManagedInput(admittedPurpose, purpose)
+            ? { ...purpose.target, controller: machine.controller } : purpose.target;
+        const { causedByAccountId, acceptedWork } = await admitManagedWakeOriginInTx(tx, {
+            row, target, actionOrigin: options.actionOrigin, takeover: options.takeover ? true : undefined,
+        });
+        if (options.takeover && !acceptedWork) throw new ManagedMachineError('admission_unavailable');
         if (options.admission && purpose.target.expectedIntentRevision !== row.intentRevision) throw new ManagedMachineError('intent_changed');
         const cause = { ...(causedByAccountId === row.custodianAccountId ? { causedByCustodian: true as const } : {}),
             ...(acceptedWork ? { acceptedWork: true as const } : {}) };
         if (isStoredOpaquePresetMachine(row)) return { intent: machine.desired === 'resume' ? 'resume' : 'start', ...cause };
-        const declaration = await resolveManagedRowDeclarationInTx(tx, row);
+        const launch = options.takeover ? readManagedLaunchReadableByHome(row) : undefined;
+        const declaration = launch && options.takeover ? await resolveManagedDeclarationInTx(tx, {
+            homeId: row.homeId, custodianAccountId: row.custodianAccountId, controller: options.takeover, provider: launch.provider,
+        }) : await resolveManagedRowDeclarationInTx(tx, row);
         if (!options.admission && machine.desired === 'resume' && declaration?.retention.supportedIntents.includes('resume')) return { intent: 'resume', ...cause };
         const intent = resolveMachineWakeNativeIntentV1(machine.observation?.power, declaration?.retention.supportedIntents ?? []);
         if (!intent) throw new ManagedMachineError('provider_unavailable');
@@ -227,8 +234,12 @@ async function readOrAdmitManagedPolicy(params: Readonly<{ custodianAccountId: s
     const { input } = params;
     const execute = async (tx: Tx) => {
         const row = await readManagedMachineInTx(tx, input);
-        if (row.custodianAccountId !== params.custodianAccountId || (row.controllerMachineId !== null
-            && (row.controllerMachineId !== input.controller.machineId || row.controllerInstallationId !== input.controller.installationId))) throw new ManagedMachineError('permission_denied');
+        if (row.custodianAccountId !== params.custodianAccountId) throw new ManagedMachineError('permission_denied');
+        const takeover = row.controllerMachineId !== null && !sameManagedInput(readManagedController(row), input.controller);
+        if (takeover && (input.purpose.kind !== 'accepted-input-start' || params.actionOrigin
+            || !await canTakeManagedWakeInTx(tx, row, input.purpose.target, input.controller, admit ? { claim: true } : {}))) {
+            throw new ManagedMachineError('admission_unavailable');
+        }
         await requireManagedHomeInTx(tx, input.homeId);
         const admitted = readManagedAdmissionState(row.admittedInput);
         const pending = admitted.submittedEffect;
@@ -243,28 +254,36 @@ async function readOrAdmitManagedPolicy(params: Readonly<{ custodianAccountId: s
             && input.purpose.kind === 'retention') {
             return { ...projectManagedAdmissionCarrier(row), requestId: readManagedCurrentRequestId(row), replayed: true };
         }
-        if (input.purpose.kind === 'accepted-input-start'
+        if (!takeover && input.purpose.kind === 'accepted-input-start'
             && previousPurpose?.kind === 'accepted-input-start' && (row.desired === 'start' || row.desired === 'resume')
             && sameManagedInput(previousPurpose.target.origin, input.purpose.target.origin)) {
             await requireManagedPolicyPurposeInTx(tx, row, previousPurpose, { actionOrigin: params.actionOrigin });
             return { ...projectManagedAdmissionCarrier(row), requestId: readManagedCurrentRequestId(row), replayed: true };
         }
-        await requireManagedControllerInTx(tx, { ...input, custodianAccountId: params.custodianAccountId });
+        if (!takeover) await requireManagedControllerInTx(tx, { ...input, custodianAccountId: params.custodianAccountId });
         if (row.intentRevision !== input.expectedIntentRevision) throw new ManagedMachineError('intent_changed');
         // The managing computer goes on with the person's own request: nothing new is admitted, so whichever of
         // the two submits it first is the only one, and the person's call isn't displaced.
         if (input.purpose.kind === 'creation-cleanup' && isAcceptedManagedDelete(row) && isManagedMachineDeleteUnstartedV1(projectManagedMachine(row))) {
             return { ...projectManagedAdmissionCarrier(row), requestId: readManagedCurrentRequestId(row), replayed: true };
         }
-        const { intent, ...cause } = await requireManagedPolicyPurposeInTx(tx, row, input.purpose, { admission: true, actionOrigin: params.actionOrigin });
+        const { intent, ...cause } = await requireManagedPolicyPurposeInTx(tx, row, input.purpose, {
+            admission: true, actionOrigin: params.actionOrigin, ...(takeover ? { takeover: input.controller } : {}),
+        });
         const machine = projectManagedMachine(row);
-        const declaration = await resolveManagedRowDeclarationInTx(tx, row);
-        if (!isStoredOpaquePresetMachine(row) && !declaration?.retention.supportedIntents.includes(intent)) throw new ManagedMachineError('provider_unavailable');
-        if (!admit) return { ...projectManagedAdmissionCarrier(row, { ...machine, desired: intent, desiredWhen: 'now' as const, desiredAfterMs: undefined }),
+        if (!takeover && !isStoredOpaquePresetMachine(row)) {
+            const declaration = await resolveManagedRowDeclarationInTx(tx, row);
+            if (!declaration?.retention.supportedIntents.includes(intent)) throw new ManagedMachineError('provider_unavailable');
+        }
+        if (!admit) return { ...projectManagedAdmissionCarrier(row, { ...machine, ...(takeover ? { controller: input.controller } : {}),
+            desired: intent, desiredWhen: 'now' as const, desiredAfterMs: undefined }),
             requestId: input.requestId, replayed: false, ...cause };
         const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: input.expectedIntentRevision,
-            controllerMachineId: row.controllerMachineId, controllerInstallationId: row.controllerInstallationId, admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } },
+            controllerMachineId: row.controllerMachineId, controllerInstallationId: row.controllerInstallationId,
+            ...(takeover ? { observation: { equals: readManagedJsonEqualityOperand(row.observation) } } : {}),
+            admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } },
             data: { desired: intent, desiredWhen: 'now', desiredAfterMs: null, intentRevision: { increment: 1 },
+                ...(takeover ? { controllerMachineId: input.controller.machineId, controllerInstallationId: input.controller.installationId } : {}),
                 admittedInput: { ...admitted, currentAdmission },
                 ...(intent === 'delete' ? { cleanup: { disposition: 'pending', reason: 'delete_requested' } } : {}) } });
         if (changed.count !== 1) throw new ManagedMachineError('intent_changed');
@@ -273,15 +292,14 @@ async function readOrAdmitManagedPolicy(params: Readonly<{ custodianAccountId: s
         await invalidateManagedMachineInTx(tx, row);
         return { ...projectManagedAdmissionCarrier(current), requestId: readManagedCurrentRequestId(current), replayed: false };
     };
-    return admit ? inManagedMachinePublicationTx(input, execute) : inReadSnapshot(execute);
+    return admit ? inManagedMachinePublicationTx({ ...input, nextControllerMachineId: input.controller.machineId }, execute) : inReadSnapshot(execute);
 }
 
 export function hasActiveBoundManagedLifecycle(
     row: Pick<StoredManagedMachine, 'creationState' | 'presetId' | 'launch' | 'allocation' | 'resource'>,
     cleanup?: Readonly<{ canceled: boolean; pending: boolean }>,
 ): boolean {
-    return (row.creationState === 'active' || cleanup?.canceled === true)
-        && (hasBoundManagedLifecycle(row) || cleanup?.pending === true);
+    return isManagedMachineActiveBoundV1(row, hasBoundManagedLifecycle(row), cleanup);
 }
 
 /** Same-row admission owns immediate CAS, fire-time idle intent, policy and future controller custody. */
@@ -293,6 +311,8 @@ export async function admitManagedControl(params: Readonly<{
     admittedWake?: true;
     /** The operator stops a computer the Home pays for; whoever it belongs to starts it again. */
     admittedHomeOperator?: true;
+    /** A verified Team operator may stop or delete computers on that Team's providers. */
+    admittedTeamComputeOperator?: string;
     /** The computer that manages this one signed the request, so the answer goes there and not to the person who asked. */
     signedController?: true;
     /** The App's present-user request carries out the provider effect through Account control. */
@@ -300,9 +320,14 @@ export async function admitManagedControl(params: Readonly<{
     input: ManagedControlAdmissionInputV1;
 }>) {
     const request = params.input;
+    const destination = request.action === MANAGED_CONTROLLER_UPDATE_ACTION_ID_V1 ? request.input.controller : null;
+    const wake = request.action === MANAGED_POWER_SET_ACTION_ID_V1 && request.input.when === 'now'
+        && (request.input.intent === 'start' || request.input.intent === 'resume');
+    const deleteNow = request.action === 'machines.managed.delete' && request.input.when === 'now';
+    const canSign = params.accountPowerExecutor && params.actorAccountId === params.custodianAccountId;
     return await inManagedMachinePublicationTx({ homeId: request.input.homeId,
         managedId: 'managedMachineId' in request.input ? request.input.managedMachineId : request.input.managedId,
-        ...(request.action === 'machines.managed.controller.update' && request.input.controller ? { nextControllerMachineId: request.input.controller.machineId } : {}) }, async tx => {
+        ...(destination ? { nextControllerMachineId: destination.machineId } : {}) }, async tx => {
         const input = request.input;
         const row = await readManagedMachineInTx(tx, { homeId: input.homeId,
             managedId: 'managedMachineId' in input ? input.managedMachineId : input.managedId });
@@ -314,9 +339,19 @@ export async function admitManagedControl(params: Readonly<{
                 || (request.input.intent !== 'start' && request.input.intent !== 'resume')) {
                 throw new ManagedMachineError('permission_denied');
             }
-        } else if (params.admittedHomeOperator) {
-            if (!isFundedHostedMachine(row) || request.action !== MANAGED_POWER_SET_ACTION_ID_V1
-                || request.input.when !== 'now' || request.input.intent !== 'stop') throw new ManagedMachineError('permission_denied');
+        } else if (params.admittedHomeOperator || params.admittedTeamComputeOperator) {
+            const stop = request.action === MANAGED_POWER_SET_ACTION_ID_V1 && request.input.when === 'now' && request.input.intent === 'stop';
+            const deleteNow = request.action === 'machines.managed.delete' && request.input.when === 'now';
+            if (!isFundedHostedMachine(row) || (!stop && !(params.admittedTeamComputeOperator && deleteNow))) {
+                throw new ManagedMachineError('permission_denied');
+            }
+            if (params.admittedTeamComputeOperator) {
+                const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: row.id },
+                    select: { teamId: true, provider: true, status: true } });
+                if (!lease || lease.teamId !== params.admittedTeamComputeOperator || !await teamOwnsStandingComputeProviderInTx(tx, lease)) {
+                    throw new ManagedMachineError('permission_denied');
+                }
+            }
         } else if (request.action === 'machines.managed.delete') {
             if (!params.admittedCreationRecovery) await requireManagedCreationAccessInTx(tx, row, params.actorAccountId);
         } else {
@@ -328,10 +363,32 @@ export async function admitManagedControl(params: Readonly<{
             if (role !== 'manage' && !startedByUser) throw new ManagedMachineError(request.action === 'machines.managed.power.set' && !controller
                 ? 'managed_power_required' : 'permission_denied');
         }
-        const projectControl = async (current: StoredManagedMachine) => {
+        const projectControl = async (current: StoredManagedMachine, replayed = false) => {
             if (!isManagedMetadataControlActionIdV1(request.action)) {
                 const carrier = projectManagedAdmissionCarrier(current);
-                if (!startedByUser || controller) return carrier;
+                if (!startedByUser || controller) {
+                    const signedRentalControl = wake && readSignedManagedBrokerRentalWake(admitted)
+                        || deleteNow && (admitted.brokerRentalAnswer && readManagedBrokerRental(admitted) || admitted.scheduledBrokerRental);
+                    if (!signedRentalControl || current.allocation !== 'bound' || !isStoredOpaquePresetMachine(current)
+                        || params.admittedCreationRecovery) return carrier;
+                    if (!canSign) throw new ManagedMachineError('permission_denied');
+                    const storedLease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: current.id } });
+                    const entryDigest = readBrokerRentalLeaseResource(storedLease?.resource)?.entryDigest;
+                    if (!storedLease || !entryDigest) throw new ManagedMachineError('broker_operation_unavailable');
+                    let brokerRentalControl: ManagedBrokerRentalControlV1;
+                    if (deleteNow) {
+                        brokerRentalControl = { command: 'delete', entryDigest };
+                    } else {
+                        if (storedLease.status === 'running' && !replayed) return carrier;
+                        const lease = !replayed && storedLease.status === 'hibernated'
+                            ? await reopenHomeComputerInTx(tx, { accountId: params.actorAccountId,
+                                managedMachineId: current.id, now: new Date() })
+                            : storedLease;
+                        if (lease.status !== 'reserved' && lease.status !== 'running') throw new ManagedMachineError('lease_unavailable');
+                        brokerRentalControl = { command: 'wake', entryDigest, lease: { id: lease.id, endsAt: lease.expiresAt.getTime() } };
+                    }
+                    return { ...carrier, brokerRentalControl };
+                }
                 // Someone who may only use it gets this answer themselves: what they may read of it, and no more.
                 const machine = await projectManagedMachineForActorInTx(tx, current, params.actorAccountId);
                 return 'presetContent' in carrier && carrier.presetContent ? { machine, presetContent: { ...carrier.presetContent, recipients: [] } } : { machine };
@@ -381,7 +438,7 @@ export async function admitManagedControl(params: Readonly<{
         if (readManagedCurrentRequestId(row) === request.requestId) {
             if (admitted.currentAdmission?.kind !== 'control'
                 || !sameManagedInput(admitted.currentAdmission.request, request)) throw new ManagedMachineError("request_conflict");
-            return { ...await projectControl(row), replayed: true,
+            return { ...await projectControl(row, true), replayed: true,
                 ...(!isStoredOpaquePresetMachine(row) && admitted.currentAdmission.resizeProvisioner
                     ? { resizeProvisioner: admitted.currentAdmission.resizeProvisioner } : {}) };
         }
@@ -391,19 +448,19 @@ export async function admitManagedControl(params: Readonly<{
         const homePower = canHomeStartManagedMachine(row);
         // Whoever asks hears it now: the worker could only try the same copy again and again.
         if (homePower && row.allocation === 'bound' && request.action === MANAGED_POWER_SET_ACTION_ID_V1 && admitted.hostedTeardownCopyDataKeySealed !== undefined) {
-            if ((await readHostedNativeTarget(row))?.resource === undefined) throw new ManagedMachineError('computer_unreadable');
+            if ((await readHostedNativeTarget(row, tx))?.resource === undefined) throw new ManagedMachineError('computer_unreadable');
             if (await openMadeComputerCredentialInTx(tx, row) === null) throw new ManagedMachineError('computer_key_unavailable');
         }
         if (!controller && immediateStop && !homePower && !params.accountPowerExecutor) {
             throw new ManagedMachineError('controller_unavailable');
         }
-        await requireManagedControllerInTx(tx, { homeId: row.homeId, custodianAccountId: row.custodianAccountId, controller });
+        if (!destination) await requireManagedControllerInTx(tx, { homeId: row.homeId, custodianAccountId: row.custodianAccountId, controller });
         // A person's Start, Stop, keep or approved size is their latest wish for this computer, so it applies to the
         // row as it is now, whatever their page still showed. An automatic wake needs the row it was admitted for,
         // and no older press undoes a Delete.
         const latestWish = request.action === MANAGED_RESIZE_ACTION_ID_V1
             || (request.action === MANAGED_POWER_SET_ACTION_ID_V1 || request.action === 'machines.managed.retention.update')
-                && !params.admittedWake && !params.admittedHomeOperator && row.desired !== 'delete';
+                && !params.admittedWake && !params.admittedHomeOperator && !params.admittedTeamComputeOperator && row.desired !== 'delete';
         const expected = latestWish ? row.intentRevision
             : 'when' in input ? input.when === 'now' ? input.expectedRevision : row.intentRevision
             : 'expectedRevision' in input ? input.expectedRevision
@@ -440,15 +497,13 @@ export async function admitManagedControl(params: Readonly<{
             if (!hasActiveBoundManagedLifecycle(row, { canceled: canceledCleanup, pending: pendingCleanup })) {
                 throw new ManagedMachineError('resource_mismatch');
             }
+            if (destination) await requireManagedControllerInTx(tx, { homeId: row.homeId, custodianAccountId: row.custodianAccountId, controller: destination });
             if (isStoredOpaquePresetMachine(row)) {
                 // Private provisioner capabilities live in the opened preset on
                 // the controller.  This owner retains only the structural
                 // intent/custody transition and never reads the envelope.
-                if (request.action === "machines.managed.controller.update") {
-                    if (request.input.controller) {
-                        await requireManagedControllerInTx(tx, { homeId: row.homeId, custodianAccountId: row.custodianAccountId,
-                            controller: request.input.controller });
-                    } else if (params.actorAccountId !== row.custodianAccountId) {
+                if (request.action === MANAGED_CONTROLLER_UPDATE_ACTION_ID_V1) {
+                    if (!destination && params.actorAccountId !== row.custodianAccountId) {
                         throw new ManagedMachineError('permission_denied');
                     }
                     data.controllerMachineId = request.input.controller?.machineId ?? null;
@@ -489,8 +544,10 @@ export async function admitManagedControl(params: Readonly<{
                         afterTx(tx, () => emitHostedPresetWake({ kind: 'run', runId: row.admittedActionRequestId }));
                     }
                     // Whoever turns it off before it started the Run it was pressed for ends that Run as well, so no later Start brings it back.
-                    const heldRun = homePower && data.desired === 'stop' && admitted.homeCreation?.pending && readHeldRunStart(admitted.homeCreation.agentStart);
-                    if (heldRun) data.admittedInput = { ...admitted, currentAdmission, homeCreation: { errorCode: 'creation_canceled', agentStart: admitted.homeCreation!.agentStart } };
+                    // One that never connected can't be started again: its creation ends, and Home's cleanup removes it.
+                    const endsCreation = homePower && data.desired === 'stop' && admitted.homeCreation?.pending
+                        && (readHeldRunStart(admitted.homeCreation.agentStart) || !row.enrolledMachineId && data.desiredWhen === 'now');
+                    if (endsCreation) data.admittedInput = { ...admitted, currentAdmission, homeCreation: { errorCode: 'creation_canceled', agentStart: admitted.homeCreation!.agentStart } };
                     if (request.input.intent === "delete") data.cleanup = { disposition: "pending", reason: "delete_requested" };
                 }
             } else {
@@ -502,13 +559,12 @@ export async function admitManagedControl(params: Readonly<{
                 if (!declaration || (request.action !== MANAGED_RESIZE_ACTION_ID_V1 && declaration.schemaVersion !== launch.schemaVersion)) {
                     throw new ManagedMachineError("provider_unavailable");
                 }
-                if (request.action === "machines.managed.controller.update") {
+                if (request.action === MANAGED_CONTROLLER_UPDATE_ACTION_ID_V1) {
                 if (declaration.billing.location !== "cloud") throw new ManagedMachineError("controller_unavailable");
-                if (request.input.controller) {
-                    await requireManagedControllerInTx(tx, { homeId: row.homeId, custodianAccountId: row.custodianAccountId, controller: request.input.controller });
-                    await validateManagedLaunchInTx(tx, { accountId: params.actorAccountId, authentication: params.authentication }, {
-                        homeId: row.homeId, controller: request.input.controller, launch,
-                    });
+                if (destination) {
+                    await validateManagedLaunchInTx(tx,
+                        { accountId: params.actorAccountId, authentication: params.authentication },
+                        { homeId: row.homeId, controller: destination, launch });
                 } else {
                     if (params.actorAccountId !== row.custodianAccountId) throw new ManagedMachineError('permission_denied');
                     if (!declaration.accountAcquire) throw new ManagedMachineError('provider_unavailable');
@@ -579,6 +635,7 @@ export async function admitManagedControl(params: Readonly<{
         if (row.controllerMachineId !== current.controllerMachineId) await invalidateManagedMachineInTx(tx, current);
         if (!params.admittedCreationRecovery
             && (homePower && request.action === MANAGED_POWER_SET_ACTION_ID_V1 && request.input.when === 'now' && current.desired !== 'delete'
+                || homePower && request.action === MANAGED_RETENTION_UPDATE_ACTION_ID_V1 && !('creationScopeRetention' in request.input)
                 || doesHomeDeleteManagedMachine(row) && (current.desired === 'delete' || isRemovalOfGone))) {
             // Home's hosted worker performs this row's Start, Stop or cleanup; its own cleanup needs no wake.
             const machineId = current.enrolledMachineId;
@@ -593,6 +650,9 @@ export async function admitManagedControl(params: Readonly<{
         return { ...await projectControl(current), replayed: false,
             ...(!isStoredOpaquePresetMachine(current) && retainedControl?.kind === 'control' && retainedControl.resizeProvisioner
                 ? { resizeProvisioner: retainedControl.resizeProvisioner } : {}) };
+    }, canSign && wake ? { intent: 'content', ...sandboxReserveTx } : undefined).catch((error: unknown) => {
+        reportRefusedComputeSpendingLimit(request.input.homeId, error);
+        throw error;
     });
 }
 
@@ -660,8 +720,8 @@ export async function withdrawHomeManagedStopInTx(tx: Tx, managedId: string): Pr
 /** Publish the provider's stopped fact from an installed controller's Project read. */
 export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredManagedMachine,
     report: Pick<ManagedControllerStoppedObservationV1, 'observedAt'>,
-    options: Readonly<{ hostedRetentionStop?: true; startNext?: true; hostedLifecycle?: ManagedHostedLifecycleV1;
-        lifecyclePoolSelections?: WorkflowLifecyclePoolSelections }> = {}) {
+    options: Readonly<{ hostedRetentionStop?: true; suspendDeadline?: number; startNext?: true; hostedLifecycle?: ManagedHostedLifecycleV1;
+        lifecyclePoolSelections?: WorkflowLifecyclePoolSelections; fundingStop?: 'insufficient_credits' | 'spend_limit_reached' }> = {}) {
     if (!hasBoundManagedLifecycle(row) || row.creationState !== 'active' || row.archivedAt !== null || row.desired === 'delete') {
         throw new ManagedMachineError('resource_mismatch');
     }
@@ -675,8 +735,12 @@ export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredMan
     const clearWakeSubmission = submittedEffect?.intent === 'start' || submittedEffect?.intent === 'resume'
         || submittedEffect?.intent === 'stop' && options.hostedRetentionStop === true;
     const nextAdmittedInput = options.hostedLifecycle !== undefined
-        ? { ...(clearWakeSubmission ? retained : admitted), hostedLifecycle: options.hostedLifecycle }
+        ? { ...(clearWakeSubmission ? retained : admitted), hostedLifecycle: options.hostedLifecycle,
+            ...(options.fundingStop ? { refusedStart: { errorCode: options.fundingStop, intentRevision: row.intentRevision } } : {}) }
         : clearWakeSubmission ? retained : undefined;
+    const policy = options.suspendDeadline === undefined ? undefined : readStoredManagedRetention(row.retention);
+    const ordinaryRetention = policy?.kind === 'deadline' && policy.effect === 'stop' && policy.at === options.suspendDeadline
+        ? await readHomeMadePresetRetentionInTx(tx, row) : undefined;
     // A wake that already reached running cannot become pending again when a Project sees a later vendor Stop.
     // A read of an already asleep workspace above leaves a newly submitted wake to its own operation.
     await tx.managedMachine.update({ where: { id: row.id }, data: {
@@ -684,10 +748,12 @@ export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredMan
             // The provider confirmed its own parked state, which keeps the disk for the next start.
             ...(options.hostedRetentionStop ? { storage: 'retained' as const } : {}) },
         ...(options.hostedRetentionStop && !options.startNext ? { desired: 'stop', desiredWhen: 'now', desiredAfterMs: null } : {}),
+        ...(ordinaryRetention ? { retention: ordinaryRetention } : {}),
         ...(nextAdmittedInput !== undefined ? { admittedInput: nextAdmittedInput } : {}),
     } });
     await invalidateManagedMachineInTx(tx, row);
     if (options.hostedRetentionStop) {
+        await scheduleHostedHomeComputeChangeInTx(tx, row);
         const asked = readManagedAdmissionState(row.admittedInput).currentAdmission;
         await recordManagedInfrastructureActionInTx(tx, row.id, 'stop', asked?.kind === 'control'
             && asked.request.action === MANAGED_POWER_SET_ACTION_ID_V1 && asked.request.input.intent === 'stop' ? asked.actorAccountId : undefined);
@@ -700,6 +766,18 @@ export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredMan
     }
 }
 
+async function readRetentionAfterManagedWakeInTx(
+    tx: Tx,
+    row: StoredManagedMachine,
+    observation: ManagedMachineV1['observation'],
+) {
+    if (observation?.availability !== 'present' || observation.power !== 'running' || observation.storage === 'lost') return;
+    // A Suspend at deadline that passed while the computer was parked belongs to the previous start.
+    const policy = readStoredManagedRetention(row.retention);
+    if (policy.kind !== 'deadline' || policy.effect !== 'stop' || policy.at >= observation.observedAt) return;
+    return readHomeMadePresetRetentionInTx(tx, row);
+}
+
 /** Persists a hosted Cloud sandbox lifecycle transition (stopped/running) and notifies subscribers. */
 export async function updateManagedHostedLifecycleInTx(
     tx: Tx,
@@ -708,18 +786,22 @@ export async function updateManagedHostedLifecycleInTx(
     options: Readonly<{
         desired?: 'start' | 'stop';
         observation?: ManagedMachineV1['observation'];
+        hostedStartSettled?: true;
     }> = {},
 ): Promise<StoredManagedMachine> {
     const admitted = readManagedAdmissionState(row.admittedInput);
+    const ordinaryRetention = await readRetentionAfterManagedWakeInTx(tx, row, options.observation);
     const current = await tx.managedMachine.update({
         where: { id: row.id },
         data: {
             admittedInput: { ...admitted, hostedLifecycle },
             ...(options.desired ? { desired: options.desired, desiredWhen: 'now', desiredAfterMs: null } : {}),
             ...(options.observation ? { observation: options.observation } : {}),
+            ...(ordinaryRetention ? { retention: ordinaryRetention } : {}),
         },
     });
     await invalidateManagedMachineInTx(tx, row);
+    if (options.hostedStartSettled) await scheduleHostedHomeComputeChangeInTx(tx, row);
     return current;
 }
 
@@ -732,6 +814,18 @@ export async function recordRenewedPrivateProvisionReceiptInTx(tx: Tx, managedId
     if (!stored?.receipt || stored.receipt.expiresAt >= receipt.expiresAt) return;
     await tx.managedMachine.update({ where: { id: managedId },
         data: { admittedInput: { ...admitted, privateProvisionBroker: { ...stored, receipt } } } });
+}
+
+export async function recordPrivateProvisionRenewalRefusalInTx(tx: Tx, managedId: string, refusal: PrivateProvisionRenewalRefusal | null): Promise<void> {
+    const row = await tx.managedMachine.findUnique({ where: { id: managedId }, select: { admittedInput: true, archivedAt: true } });
+    if (!row || row.archivedAt !== null) return;
+    const admitted = readManagedAdmissionState(row.admittedInput);
+    if (!admitted.privateProvisionBroker?.receipt) return;
+    const { renewalRefusal, ...stored } = admitted.privateProvisionBroker;
+    if (renewalRefusal?.code === refusal?.code && renewalRefusal?.heldUntil === refusal?.heldUntil) return;
+    await tx.managedMachine.update({ where: { id: managedId }, data: {
+        admittedInput: { ...admitted, privateProvisionBroker: refusal ? { ...stored, renewalRefusal: refusal } : stored },
+    } });
 }
 
 /** A deleted computer's sign-in goes with it, and so does every connection opened with it. */
@@ -811,8 +905,12 @@ export async function submitManagedIntent(canonical: ManagedControllerCurrentnes
         if (row.desired === 'rebuild' && admitted.currentAdmission?.kind === 'control' && admitted.currentAdmission.rebuildSettled) {
             return { machine: projectManagedMachine(row), submitted: false };
         }
+        const { refusedStart, ...retained } = admitted;
+        const clearsWakeRefusal = (row.desired === 'start' || row.desired === 'resume')
+            && refusedStart?.intentRevision === row.intentRevision
+            && admitted.currentAdmission?.kind === 'policy' && admitted.currentAdmission.request.purpose.kind === 'accepted-input-start';
         const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: canonical.expectedIntentRevision, admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } },
-            data: { admittedInput: { ...admitted, submittedEffect: { ...canonical, intent: row.desired,
+            data: { admittedInput: { ...(clearsWakeRefusal ? retained : admitted), submittedEffect: { ...canonical, intent: row.desired,
                 ...(rebuild ? { reviewedEffectDigest: rebuild.reviewedEffectDigest } : {}) } } } });
         const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
         if (changed.count) await invalidateManagedMachineInTx(tx, row);
@@ -825,24 +923,35 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
     poolTransport?: SessionLifecyclePoolTransport,
     /** The Home itself deleted it: its hold ends then, together with the record that it is gone. */
     hostedLeaseEndedAt?: Date) {
-    const endedGuest = (row: StoredManagedMachine, intent: string | undefined, observation: ManagedControllerIntentReportV1['observation']): InstalledMachinePublisherScope | null => {
-        if (!row.enrolledMachineId) return null;
-        const scope = { homeId: row.homeId, machineId: row.enrolledMachineId };
-        if (intent === 'delete' && observation?.availability === 'absent') return { ...scope, deleted: true as const };
-        return intent === 'stop' && isManagedMachineObservedAsleep({ observation: observation ?? null }) ? scope : null;
+    const readReport = (row: StoredManagedMachine) => {
+        const pending = readManagedIntentReportAuthority(row, canonical);
+        if (!pending) return null;
+        const previousObservation = isStoredOpaquePresetMachine(row)
+            ? createStoredReadSchema(ManagedOpaquePresetObservationV1Schema).safeParse(row.observation).data
+            : createStoredReadSchema(ProviderObservationV1Schema).safeParse(row.observation).data;
+        const currentObservation = canonical.observation
+            && (!previousObservation || canonical.observation.observedAt >= previousObservation.observedAt)
+            ? canonical.observation : undefined;
+        const confirmedAbsent = pending.intent !== 'rebuild' && currentObservation?.availability === 'absent';
+        const ended = confirmedAbsent || pending.intent === 'stop' && isManagedMachineObservedAsleep({ observation: currentObservation ?? null });
+        const scope: InstalledMachinePublisherScope | null = ended && row.enrolledMachineId
+            ? { homeId: row.homeId, machineId: row.enrolledMachineId, ...(confirmedAbsent ? { deleted: true } : {}) }
+            : null;
+        return { pending, previousObservation, currentObservation, confirmedAbsent, scope };
     };
     const samePublisherScope = (left: InstalledMachinePublisherScope, right: InstalledMachinePublisherScope): boolean =>
         left.homeId === right.homeId && left.machineId === right.machineId && left.deleted === right.deleted;
-    const possibleSessionIds = poolTransport && canonical.observation?.availability === 'absent'
+    const mayEndGuest = canonical.observation?.availability === 'absent'
+        || isManagedMachineObservedAsleep({ observation: canonical.observation ?? null });
+    const preparation = poolTransport && mayEndGuest
         ? await inReadSnapshot(async tx => {
             const row = await readManagedMachineInTx(tx, canonical);
-            const pending = readManagedIntentReportAuthority(row, canonical);
-            const scope = pending ? endedGuest(row, pending.intent, canonical.observation) : null;
-            return scope?.deleted ? await readInstalledMachinePublisherSessionIdsInTx(tx, scope) : [];
-        }) : [];
+            const scope = readReport(row)?.scope;
+            return scope ? { scope, sessionIds: scope.deleted ? await readInstalledMachinePublisherSessionIdsInTx(tx, scope) : [] } : undefined;
+        }) : undefined;
     const presetPoolSelectionsBySession = new Map<string, SessionLifecyclePoolSelections>(
-        poolTransport && possibleSessionIds.length > 0
-            ? await Promise.all([...new Set(possibleSessionIds)].map(async sessionId => [
+        poolTransport && preparation
+            ? await Promise.all([...new Set(preparation.sessionIds)].map(async sessionId => [
                 sessionId,
                 await prepareSessionLifecyclePoolSelections({
                     sessionId, event: 'parentTurnCancelled', transport: poolTransport,
@@ -850,12 +959,8 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             ] as const))
             : [],
     );
-    const mayEndGuest = canonical.observation?.availability === 'absent'
-        || isManagedMachineObservedAsleep({ observation: canonical.observation ?? null });
-    const endedMachineId = poolTransport && mayEndGuest
-        ? (await inReadSnapshot(tx => readManagedMachineInTx(tx, canonical))).enrolledMachineId : null;
-    const lifecyclePoolSelections = poolTransport && endedMachineId
-        ? await prepareMachineRunsEndPoolSelections({ machineId: endedMachineId, ...poolTransport }) : undefined;
+    const lifecyclePoolSelections = poolTransport && preparation
+        ? await prepareMachineRunsEndPoolSelections({ machineId: preparation.scope.machineId, ...poolTransport }) : undefined;
     let fencedPublishers: Readonly<{
         tx: Tx;
         scope: InstalledMachinePublisherScope;
@@ -863,25 +968,53 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
     }> | undefined;
     return await inManagedMachinePublicationTx(canonical, async tx => {
         const row = await readManagedMachineInTx(tx, canonical);
+        const report = readReport(row);
+        if (!report) throw new ManagedMachineError("request_conflict");
+        const { pending, previousObservation, currentObservation, confirmedAbsent, scope } = report;
         const admitted = readManagedAdmissionState(row.admittedInput);
-        const pending = readManagedIntentReportAuthority(row, canonical);
-        if (!pending) throw new ManagedMachineError("request_conflict");
         const actorAccountId = admitted.currentAdmission?.kind === 'control'
             && admitted.currentAdmission.request.requestId === pending.requestId
             ? admitted.currentAdmission.actorAccountId : undefined;
         const settleSubmittedEffect = (observation: ManagedControllerIntentReportV1['observation']) => {
             const { submittedEffect: _settled, ...retained } = admitted;
             const current = retained.currentAdmission;
-            if (observation?.availability === 'present' && observation.power === 'running' && observation.storage !== 'lost'
-                && canonical.result.kind !== 'refused'
-                && current?.kind === 'policy' && current.request.purpose.kind === 'accepted-input-start'
-                && current.request.requestId === pending.requestId && row.intentRevision === pending.expectedIntentRevision) {
+            if (current?.kind !== 'policy' || current.request.purpose.kind !== 'accepted-input-start'
+                || current.request.requestId !== pending.requestId || row.intentRevision !== pending.expectedIntentRevision
+                || (pending.intent !== 'start' && pending.intent !== 'resume')) return retained;
+            if (canonical.result.kind === 'refused') {
+                // Opaque reports keep the provider-specific refusal inside the encrypted preset.
+                const errorCode = 'code' in canonical.result ? canonical.result.code : 'native_action_failed';
+                return { ...retained, refusedStart: { intentRevision: row.intentRevision, errorCode } };
+            }
+            if (observation?.availability === 'present' && observation.power === 'running' && observation.storage !== 'lost') {
                 return { ...retained, currentAdmission: { ...current, wakeSettled: true as const } };
             }
             return retained;
         };
-        const publishManagedTerminalPresence = async (observation: ManagedControllerIntentReportV1['observation']): Promise<void> => {
-            const scope = endedGuest(row, pending.intent, observation);
+        const releaseRefusedWakeManager = (data: Prisma.ManagedMachineUncheckedUpdateManyInput): void => {
+            const current = admitted.currentAdmission;
+            const observation = currentObservation ?? previousObservation;
+            if (canonical.result.kind !== 'refused' || !admitted.submittedEffect
+                || current?.kind !== 'policy' || current.request.purpose.kind !== 'accepted-input-start'
+                || row.intentRevision !== pending.expectedIntentRevision || current.request.requestId !== pending.requestId
+                || !sameManagedInput(current.request.controller, readManagedController(row))
+                || (pending.intent !== 'start' && pending.intent !== 'resume')
+                || observation?.availability !== 'present' || observation.storage === 'lost'
+                || (observation.power !== 'stopped' && observation.power !== 'suspended')) return;
+            const former = current.request.purpose.target.controller;
+            if (!former || sameManagedInput(former, current.request.controller)) return;
+            data.controllerMachineId = former.machineId;
+            data.controllerInstallationId = former.installationId;
+            data.desired = observation.power === 'suspended' ? 'suspend' : 'stop';
+        };
+        const recordWakeRetention = async (data: Prisma.ManagedMachineUncheckedUpdateManyInput, observedSettlement: boolean) => {
+            if (!observedSettlement || canonical.result.kind === 'refused'
+                || (pending.intent !== 'start' && pending.intent !== 'resume')
+                || row.intentRevision !== pending.expectedIntentRevision) return;
+            const ordinaryRetention = await readRetentionAfterManagedWakeInTx(tx, row, currentObservation);
+            if (ordinaryRetention) data.retention = ordinaryRetention;
+        };
+        const publishManagedTerminalPresence = async (): Promise<void> => {
             if (!scope) return;
             const publishers = fencedPublishers?.tx === tx && samePublisherScope(fencedPublishers.scope, scope)
                 ? fencedPublishers.publishers : undefined;
@@ -895,11 +1028,15 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             const offline = await markManagedMachineOfflineInTx(tx, scope.machineId);
             if (offline) afterTx(tx, () => { void publishInactiveMachines([offline]); });
         };
-        const recordEnd = async (observation: ManagedControllerIntentReportV1['observation']): Promise<void> => {
-            await publishManagedTerminalPresence(observation);
+        const recordEnd = async (): Promise<void> => {
+            await publishManagedTerminalPresence();
             // Only now: one that never reported counts as such once it is offline, and then costs nothing.
-            if (hostedLeaseEndedAt && observation?.availability === 'absent') await settleActiveHostedSandboxLeaseForMachineInTx(tx, {
-                managedMachineId: row.id, endedAt: hostedLeaseEndedAt, activeStatus: 'settled' });
+            if (hostedLeaseEndedAt && confirmedAbsent) {
+                await settleActiveHostedSandboxLeaseForMachineInTx(tx, {
+                    managedMachineId: row.id, endedAt: hostedLeaseEndedAt, activeStatus: 'settled', confirmedAbsent: true,
+                });
+                if (row.allocation !== 'confirmed-absent') await scheduleHostedHomeComputeChangeInTx(tx, row);
+            }
         };
         const publishAcceptedWakeFailure = (observation: ManagedControllerIntentReportV1['observation']): void => {
             const current = admitted.currentAdmission;
@@ -918,7 +1055,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             if (result.kind !== 'refused' && !(result.kind === 'unknown' && providerError)) return;
             afterTx(tx, () => {
                 void publishHostedTelegramWakeFailure({
-                    deliveryId: origin.deliveryId, endpointId: origin.endpointId, machineId,
+                    deliveryId: origin.deliveryId, endpointId: origin.endpointId, machineId, wakeOperationId: pending.requestId,
                     status: { notice: 'wakeFailed', providerError },
                 });
             });
@@ -936,7 +1073,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             };
             if (canonical.result.kind === 'bound') {
                 if (pending.intent !== 'rebuild') throw new ManagedMachineError('resource_mismatch');
-                const { submittedEffect: _settled, bootstrapInstalled: _installed, ...retained } = admitted;
+                const { submittedEffect: _settled, bootstrapInstalled: _installed, managedPairingBinding: _pairing, ...retained } = admitted;
                 const currentAdmission = admitted.currentAdmission;
                 const settlesCurrentRebuild = currentAdmission?.kind === 'control'
                     && currentAdmission.request.action === 'machines.managed.rebuild'
@@ -954,28 +1091,27 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
                     launch: { equals: readManagedJsonEqualityOperand(row.launch) },
                     admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } }, data });
                 if (changed.count !== 1) throw new ManagedMachineError('intent_changed');
+                // The replaced installation's pairing is used up; the new one needs its own approval.
+                await revokePendingManagedPairingInTx(tx, row);
                 const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
                 await invalidateManagedMachineInTx(tx, row);
                 if (settlesCurrentRebuild) await recordManagedInfrastructureActionInTx(tx, row.id, 'rebuild', actorAccountId);
                 return { machine: projectManagedMachine(current) };
             }
-            const previousObservation = createStoredReadSchema(ManagedOpaquePresetObservationV1Schema).safeParse(row.observation);
-            const currentObservation = canonical.observation && (!previousObservation.success || canonical.observation.observedAt >= previousObservation.data.observedAt)
-                ? canonical.observation : undefined;
             if (currentObservation) {
                 data.observation = currentObservation;
-                if (currentObservation.availability === 'absent' && pending.intent !== 'rebuild') {
+                if (confirmedAbsent) {
                     data.allocation = 'confirmed-absent';
                 }
             }
             if (!admitted.submittedEffect) {
                 // Settled custody admits newer observations, never its old private snapshot.
-                if (!currentObservation || previousObservation.success && sameManagedInput(previousObservation.data, currentObservation)) {
+                if (!currentObservation || previousObservation && sameManagedInput(previousObservation, currentObservation)) {
                     return { machine: projectManagedMachine(row) };
                 }
                 const observationUpdate: Prisma.ManagedMachineUncheckedUpdateManyInput = {
                     observation: currentObservation,
-                    ...(currentObservation.availability === 'absent' ? {
+                    ...(confirmedAbsent ? {
                         allocation: 'confirmed-absent', nativeOperationRef: getActivePrismaRuntime().DbNull,
                         cleanup: getActivePrismaRuntime().DbNull,
                         ...(admitted.hostedTeardownCopyDataKeySealed !== undefined
@@ -987,7 +1123,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
                 if (changed.count !== 1) throw new ManagedMachineError('intent_changed');
                 const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
                 await invalidateManagedMachineInTx(tx, row);
-                await recordEnd(currentObservation);
+                await recordEnd();
                 return { machine: projectManagedMachine(current) };
             }
             const currentControl = admitted.currentAdmission?.kind === 'control' ? admitted.currentAdmission.request : undefined;
@@ -999,7 +1135,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
                 && currentControl.requestId !== pending.requestId
                 && (row.controllerMachineId === null || sameManagedInput(readManagedController(row), pending.controller));
             const observedSettlement = doesManagedNativeObservationSettleIntent(pending.intent, currentObservation,
-                previousObservation.success ? previousObservation.data : undefined, retryDelete);
+                previousObservation, retryDelete);
             const ownsCleanup = pending.intent === 'delete' || pending.intent === 'rebuild';
             const preservesNewerCleanup = !ownsCleanup && (row.desired === 'delete' || row.desired === 'rebuild');
             if (canonical.result.kind !== 'refused' && !observedSettlement) {
@@ -1007,8 +1143,10 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
                     ? { disposition: 'pending', reason: 'native_effect_unknown' }
                     : getActivePrismaRuntime().DbNull;
             } else {
+                await recordWakeRetention(data, observedSettlement);
                 const settledAdmission = settleSubmittedEffect(observedSettlement ? currentObservation : undefined);
-                data.admittedInput = currentObservation?.availability === 'absent' && pending.intent !== 'rebuild'
+                releaseRefusedWakeManager(data);
+                data.admittedInput = confirmedAbsent
                     ? withoutHostedTeardownCopyDataKey(settledAdmission)
                     : settledAdmission;
                 if (currentObservation?.availability === 'absent') data.cleanup = getActivePrismaRuntime().DbNull;
@@ -1023,7 +1161,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             if (changed.count !== 1) throw new ManagedMachineError('intent_changed');
             const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
             await invalidateManagedMachineInTx(tx, row);
-            await recordEnd(currentObservation);
+            await recordEnd();
             publishAcceptedWakeFailure(currentObservation);
             if (observedSettlement && canonical.result.kind !== 'refused') {
                 await recordManagedInfrastructureActionInTx(tx, row.id, pending.intent, actorAccountId);
@@ -1034,13 +1172,10 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
         const data: Prisma.ManagedMachineUncheckedUpdateManyInput = {};
         if ((canonical.result.kind === 'pending' || canonical.result.kind === 'accepted') && pending.intent !== 'delete') throw new ManagedMachineError('resource_mismatch');
         if (canonical.result.kind === 'bound' && pending.intent !== 'rebuild') throw new ManagedMachineError('resource_mismatch');
-        const previousObservation = createStoredReadSchema(ProviderObservationV1Schema).safeParse(row.observation);
-        const currentObservation = canonical.observation && (!previousObservation.success || canonical.observation.observedAt >= previousObservation.data.observedAt)
-            ? canonical.observation : undefined;
         const recordObservation = () => {
             if (currentObservation) {
                 data.observation = currentObservation;
-                if (currentObservation.availability === "absent" && pending.intent !== 'rebuild') {
+                if (confirmedAbsent) {
                     data.allocation = "confirmed-absent";
                     data.nativeOperationRef = getActivePrismaRuntime().DbNull;
                 }
@@ -1052,14 +1187,14 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             if (changed.count !== 1) throw new ManagedMachineError("intent_changed");
             const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
             await invalidateManagedMachineInTx(tx, row);
-            await recordEnd(currentObservation);
+            await recordEnd();
             publishAcceptedWakeFailure(currentObservation);
             return { machine: projectManagedMachine(current) };
         };
         if (!admitted.submittedEffect) {
             // Custody is already settled. Publish only a newer native fact;
             // replaying a Delete acknowledgement must not restore its handle.
-            if (!currentObservation || previousObservation.success && sameManagedInput(previousObservation.data, currentObservation)) {
+            if (!currentObservation || previousObservation && sameManagedInput(previousObservation, currentObservation)) {
                 return { machine: projectManagedMachine(row) };
             }
             recordObservation();
@@ -1097,7 +1232,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
                 .safeParse({ ...previous, enrolledMachineId: undefined, devcontainerChild: undefined, resource: canonical.result.resource });
             if (!parsed.success) throw new ManagedMachineError('resource_mismatch');
             const replacementResource = ManagedMachineV1Schema.parse(parsed.data).resource;
-            const { submittedEffect: _settled, bootstrapInstalled: _installed, ...retained } = admitted;
+            const { submittedEffect: _settled, bootstrapInstalled: _installed, managedPairingBinding: _pairing, ...retained } = admitted;
             const currentAdmission = admitted.currentAdmission;
             const settlesCurrentRebuild = currentAdmission?.kind === 'control'
                 && currentAdmission.request.action === 'machines.managed.rebuild'
@@ -1116,6 +1251,8 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: row.intentRevision,
                 admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } }, data });
             if (changed.count !== 1) throw new ManagedMachineError('intent_changed');
+            // The replaced installation's pairing is used up; the new one needs its own approval.
+            await revokePendingManagedPairingInTx(tx, row);
             const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
             await invalidateManagedMachineInTx(tx, row);
             if (settlesCurrentRebuild) await recordManagedInfrastructureActionInTx(tx, row.id, 'rebuild', actorAccountId);
@@ -1134,7 +1271,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             && currentControl.requestId !== pending.requestId
             && (row.controllerMachineId === null || sameManagedInput(readManagedController(row), pending.controller));
         const observedSettlement = doesManagedNativeObservationSettleIntent(pending.intent, currentObservation,
-            previousObservation.success ? previousObservation.data : undefined, retryDelete);
+            previousObservation, retryDelete);
         // Only destruction or replacement owns cleanup. Power uncertainty
         // remains in submittedEffect and its independent native observation.
         const ownsCleanup = pending.intent === 'delete' || pending.intent === 'rebuild';
@@ -1146,7 +1283,14 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
                 ? { disposition: "pending", reason: ('code' in canonical.result ? canonical.result.code : undefined) ?? "native_effect_unknown" }
                 : getActivePrismaRuntime().DbNull;
         } else {
+            await recordWakeRetention(data, observedSettlement);
             data.admittedInput = settleSubmittedEffect(observedSettlement ? currentObservation : undefined);
+            releaseRefusedWakeManager(data);
+            // A terminal native Delete refusal leaves the bound resource as the retry target.
+            if (pending.intent === 'delete' && row.allocation === 'bound'
+                && canonical.result.kind === 'refused' && canonical.result.code === 'native_action_failed') {
+                data.nativeOperationRef = getActivePrismaRuntime().DbNull;
+            }
             if (currentObservation?.availability === "absent") data.cleanup = getActivePrismaRuntime().DbNull;
             else if (row.archivedAt === null && !preservesNewerCleanup) data.cleanup = canonical.result.kind === "refused" && ownsCleanup
                 ? { disposition: "unavailable", reason: canonical.result.code }
@@ -1161,7 +1305,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
         intent: 'content',
         async readAdditionalAccountIdsInTx(tx, row) {
             fencedPublishers = undefined;
-            const scope = endedGuest(row, readManagedIntentReportAuthority(row, canonical)?.intent, canonical.observation);
+            const scope = readReport(row)?.scope;
             if (!scope) return [];
             const publisherAudience = await readInstalledMachinePublisherAudienceInTx(tx, scope);
             const guestAccounts = await readManagedWakeControllerPublicationAccountIdsInTx(tx, [scope.machineId]);
@@ -1172,15 +1316,41 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
     } : undefined);
 }
 
+function refusedManagedAcquireUpdate(
+    row: StoredManagedMachine,
+    refusal: { kind: 'opaque' } | { kind: 'ordinary'; code: string; authority: 'creation' | 'intent' },
+) {
+    const absent = { allocation: 'confirmed-absent' as const, cleanup: getActivePrismaRuntime().DbNull };
+    if (refusal.kind === 'opaque') {
+        const { presetContentOverride: _override, ...admission } = readManagedAdmissionState(row.admittedInput);
+        return { ...absent, admittedInput: withoutHostedTeardownCopyDataKey(admission) };
+    }
+    if (refusal.authority === 'intent') return absent;
+    return { ...absent, admittedInput: { ...readManagedAdmissionState(row.admittedInput),
+        refusedStart: { errorCode: refusal.code, intentRevision: row.intentRevision } } };
+}
+
 /** Only the successful unsubmitted -> may-exist transition permits native acquisition. */
 export async function submitManagedAcquire(canonical: ManagedControllerSubmitInputV1, privateProvision?: PrivateProvisionBrokerOccurrenceV1) {
-    return await inManagedMachinePublicationTx(canonical, async (tx) => {
+    const outcome = await inManagedMachinePublicationTx(canonical, async (tx) => {
         const row = await requireCurrentManagedMachineInTx(tx, canonical, { requestAuthority: 'creation' });
         const launch = canonical.presetContent === undefined ? undefined : replaceOpaquePresetContent(row, canonical.presetContent);
         const replacing = canonical.replacesPresetContentDigest !== undefined;
         if (replacing && (row.allocation !== 'may-exist' || launch === undefined
             || digestManagedControllerPresetContentV1(readManagedOpaquePresetContent(row).content) !== canonical.replacesPresetContentDigest)) {
             return { machine: projectManagedMachine(row), submitted: false };
+        }
+        // An older controller cannot classify a sealed Preset at submit. Its enrollment still uses the same Home check.
+        let refusal: ManagedMachineError | undefined;
+        if (row.allocation === 'unsubmitted' && canonical.controller
+            && readManagedEnrollmentAccountId(row) === row.custodianAccountId
+            && (!isStoredOpaquePresetMachine(row) || canonical.controllerGuestEnrollment)) {
+            try {
+                await readRestrictedControllerEnrollmentInTx(tx, row, canonical.requestId, canonical.controller, 'first-create');
+            } catch (error) {
+                if (!(error instanceof ManagedMachineError)) throw error;
+                refusal = error;
+            }
         }
         const { presetContentOverride: _override, ...admittedInput } = readManagedAdmissionState(row.admittedInput);
         // Admission already owns the exact account selections in row.launch.
@@ -1190,15 +1360,20 @@ export async function submitManagedAcquire(canonical: ManagedControllerSubmitInp
             allocation: replacing ? 'may-exist' : 'unsubmitted',
             // The controller can replace only the exact submission whose native effect was refused before allocation.
             ...(replacing ? { launch: { equals: readManagedJsonEqualityOperand(row.launch) } } : {}),
-        }, data: {
+            ...(refusal ? { admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } } : {}),
+        }, data: refusal ? refusedManagedAcquireUpdate(row, isStoredOpaquePresetMachine(row)
+            ? { kind: 'opaque' } : { kind: 'ordinary', code: refusal.code, authority: 'creation' }) : {
             allocation: "may-exist",
             ...(launch === undefined ? {} : { launch, admittedInput }),
             ...(privateProvision ? { admittedInput: { ...admittedInput, privateProvisionBroker: privateProvision } } : {}),
         } });
         const current = changed.count ? await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } }) : row;
         if (changed.count) await invalidateManagedMachineInTx(tx, current);
-        return { machine: projectManagedMachine(current), submitted: changed.count === 1 };
+        return refusal ?? { machine: projectManagedMachine(current), submitted: changed.count === 1 };
     });
+    // Commit the definite refusal before returning its original cause to the controller.
+    if (outcome instanceof ManagedMachineError) throw outcome;
+    return outcome;
 }
 
 /** Bound identity is saved before bootstrap, including an exact late cleanup identity. */
@@ -1206,12 +1381,44 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
     requestAuthority?: 'creation' | 'intent';
     cleanupReconciliation?: boolean;
     expectedPresetContentDigest?: string;
+    homeProviderResource?: ManagedResourceV1;
+    scheduledCreation?: boolean;
 }> = {}) {
+    const scheduledRefusal = options.scheduledCreation && !('presetContent' in canonical) && canonical.result.kind === 'rejected'
+        ? canonical.result : undefined;
     return await inManagedMachinePublicationTx(canonical, async (tx) => {
         const requestAuthority = options.requestAuthority ?? 'creation';
         const row = await requireCurrentManagedMachineInTx(tx, canonical, { requestAuthority,
             allowCanceledResourceReport: (canonical.result.kind === "bound" || canonical.result.kind === "pending") && requestAuthority === 'creation',
             allowInactiveCurrentIntent: requestAuthority === 'intent' });
+        if (scheduledRefusal) {
+            const run = row.enrolledMachineId === null && await readScheduledManagedCreationRunInTx(tx, row);
+            if (!run) throw new ManagedMachineError('intent_changed');
+            if (row.allocation === 'bound') {
+                // A definite setup failure keeps the native target for Delete. A late
+                // pre-bind rejection cannot settle an allocation that has since bound.
+                if (canonical.observation?.availability !== 'unavailable'
+                    || !('reason' in canonical.observation)
+                    || canonical.observation.reason !== formatManagedBootstrapReasonV1(scheduledRefusal.code)) {
+                    throw new ManagedMachineError('intent_changed');
+                }
+            } else {
+                if (canonical.observation || (row.allocation !== 'unsubmitted' && row.allocation !== 'may-exist')) {
+                    throw new ManagedMachineError('intent_changed');
+                }
+                const databaseNull = getActivePrismaRuntime().DbNull;
+                const changed = await tx.managedMachine.updateMany({
+                    where: { id: row.id, intentRevision: row.intentRevision, creationState: 'active',
+                        enrolledMachineId: null, allocation: row.allocation },
+                    data: { allocation: 'confirmed-absent', resource: databaseNull, nativeOperationRef: databaseNull,
+                        recovery: databaseNull, cleanup: databaseNull },
+                });
+                if (changed.count !== 1) throw new ManagedMachineError('intent_changed');
+            }
+            await retireScheduledEnrollmentInTx(tx, row, run, scheduledRefusal.code);
+            const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
+            return { machine: projectManagedMachine(current) };
+        }
         if (options.cleanupReconciliation && row.allocation !== 'may-exist') throw new ManagedMachineError('intent_changed');
         const refusedBeforeSubmit = requestAuthority === 'creation' && canonical.result.kind === 'rejected' && row.allocation === 'unsubmitted';
         if (canonical.result.kind !== 'bound' && row.allocation !== 'may-exist' && !refusedBeforeSubmit) {
@@ -1231,6 +1438,11 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
             const { presetContentOverride: _override, ...nextAdmission } = admitted;
             if (canonical.result.kind === "bound") {
                 if (row.allocation !== "may-exist" && row.allocation !== "bound") throw new ManagedMachineError("intent_changed");
+                if (options.homeProviderResource !== undefined) {
+                    const resource = options.homeProviderResource.value;
+                    if (!isHomeProvidedMachine(row) || !isJsonObject(resource)) throw new ManagedMachineError('resource_mismatch');
+                    await recordHomeComputerResourceInTx(tx, row.id, resource);
+                }
                 const commitment = canonical.resourceIdentityCommitment;
                 if (admitted.reuseIdle && !commitment) throw new ManagedMachineError('resource_mismatch');
                 if (commitment) {
@@ -1256,6 +1468,7 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
                     admittedInput: {
                         ...boundAdmission,
                         ...(commitment ? { resourceIdentityCommitment: commitment } : {}),
+                        ...(admitted.homeFunding && options.homeProviderResource ? { homeResource: options.homeProviderResource } : {}),
                         ...(canonical.bootstrapInstalled ? { bootstrapInstalled: true } : {}),
                     },
                     ...(row.creationState !== "active" && row.archivedAt === null ? { cleanup: { disposition: "pending", reason: "late_allocation" } } : {}),
@@ -1272,11 +1485,10 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
                 creationState: row.creationState, allocation: row.allocation, launch: { equals: readManagedJsonEqualityOperand(row.launch) },
                 admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } }, data: {
                 launch: replacementLaunch,
-                admittedInput: result.kind === "rejected" ? withoutHostedTeardownCopyDataKey(nextAdmission) : nextAdmission,
                 resource: getActivePrismaRuntime().DbNull,
                 nativeOperationRef: getActivePrismaRuntime().DbNull,
                 recovery: getActivePrismaRuntime().DbNull,
-                ...(result.kind === "rejected" ? { allocation: "confirmed-absent", cleanup: getActivePrismaRuntime().DbNull } : {}),
+                ...(result.kind === "rejected" ? refusedManagedAcquireUpdate(row, { kind: 'opaque' }) : { admittedInput: nextAdmission }),
                 ...(canonical.observation ? { observation: canonical.observation } : {}),
             } });
             if (changed.count !== 1) throw new ManagedMachineError("intent_changed");
@@ -1354,19 +1566,22 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
             ...(refused ? { admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } } : {}),
         }, data: {
             ...factsUpdate,
-            ...(refused ? { admittedInput: { ...readManagedAdmissionState(row.admittedInput),
-                refusedStart: { errorCode: result.code, intentRevision: row.intentRevision } } } : {}),
             // The found handle answers an earlier unknown result.
             ...(result.kind === "pending" ? { nativeOperationRef: result.nativeOperationRef, recovery: getActivePrismaRuntime().DbNull } : {}),
             ...(result.kind === "unknown" ? { recovery: result.recovery } : {}),
-            ...(result.kind === "rejected" ? { allocation: "confirmed-absent", cleanup: getActivePrismaRuntime().DbNull } : {}),
+            ...(result.kind === "rejected" ? refusedManagedAcquireUpdate(row, { kind: 'ordinary', code: result.code, authority: requestAuthority }) : {}),
             ...(canonical.observation ? { observation: canonical.observation } : {}),
         } });
         if (changed.count !== 1) throw new ManagedMachineError("intent_changed");
         const updated = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
         await invalidateManagedMachineInTx(tx, updated);
         return { machine: projectManagedMachine(updated) };
-    });
+    }, scheduledRefusal ? {
+        intent: 'content',
+        readAdditionalAccountIdsInTx: async (tx, row) => (await getWorkflowPublicationAudienceInTx(tx, {
+            accountId: readManagedEnrollmentAccountId(row), runIds: [canonical.requestId],
+        })).accountIds,
+    } : undefined);
 }
 
 /** Creates the private key at SavedSecret's owner and retains only its reference atomically. */
@@ -1461,12 +1676,15 @@ export async function requireManagedEnrollmentRowInTx(tx: Tx, retained: StoredMa
 export async function linkManagedEnrollmentInTx(tx: Tx, input: ManagedEnrollmentCorrelationV1, accountId: string, machineId: string,
     declarationBodies?: ManagedDeclarationBodies, signInId?: string): Promise<void> {
     const row = await requireManagedMachineRegistrationInTx(tx, { accountId, machineId, enrollment: input, declarationBodies });
+    const admitted = readManagedAdmissionState(row.admittedInput);
+    const brokerRental = readManagedBrokerRental(admitted);
     const machine = await tx.machine.findUnique({
         where: { id: machineId },
         select: {
             id: true,
             accountId: true,
             installationId: true,
+            ...(brokerRental ? { installationBinding: true, installationPublicKey: true, installationXWingPublicKey: true, accessClass: true } : {}),
             revokedAt: true,
             replacedByMachineId: true,
         },
@@ -1479,7 +1697,24 @@ export async function linkManagedEnrollmentInTx(tx: Tx, input: ManagedEnrollment
         || pairing.machineId !== machineId || pairing.installationId !== machine.installationId)) {
         throw new ManagedMachineError('enrollment_retired');
     }
-    const admitted = readManagedAdmissionState(row.admittedInput);
+    if (brokerRental) {
+        const enrollment = admitted.brokerRentalEnrollment;
+        if (!enrollment || enrollment.signInId !== signInId || input.requestId !== row.admittedActionRequestId
+            || (!row.enrolledMachineId && enrollment.expiresAt <= Date.now())) {
+            throw new ManagedMachineError('enrollment_retired');
+        }
+        if ('installation' in enrollment) {
+            const expected = enrollment.installation;
+            if (machine.accessClass !== 'restricted' || machine.installationBinding || machine.id !== expected.machineId
+                || machine.installationId !== expected.installationId || !machine.installationPublicKey || !machine.installationXWingPublicKey
+                || Buffer.from(machine.installationPublicKey).toString('base64url') !== expected.installationEd25519Pk
+                || Buffer.from(machine.installationXWingPublicKey).toString('base64url') !== expected.installationXWingPk) {
+                throw new ManagedMachineError('enrollment_retired');
+            }
+        } else if (!sameManagedInput(machine.installationBinding, enrollment.installationBinding)) {
+            throw new ManagedMachineError('enrollment_retired');
+        }
+    }
     const { replacementEnrollment, ...retainedAdmission } = admitted;
     if (replacementEnrollment && replacementEnrollment.machineId !== machineId) {
         const previous = await tx.machine.findUnique({
@@ -1497,5 +1732,15 @@ export async function linkManagedEnrollmentInTx(tx: Tx, input: ManagedEnrollment
     const updated = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: input.expectedIntentRevision, creationState: "active", enrolledMachineId: row.enrolledMachineId,
         admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } }, data: { enrolledMachineId: machineId, ...(replacementEnrollment ? { admittedInput: retainedAdmission } : {}) } });
     if (updated.count !== 1) throw new ManagedMachineError("enrollment_retired");
+    if (pairing && row.custodianAccountId !== accountId && !row.enrolledMachineId) {
+        const run = await readScheduledManagedCreationRunInTx(tx, row);
+        const controller = readManagedController(row);
+        if (!run || !controller) throw new ManagedMachineError('enrollment_retired');
+        const result = await bindPresetAcquiredMachineToAutomationRunInTx(tx, {
+            homeId: row.homeId, runId: run.id, custodianAccountId: row.custodianAccountId, controller,
+            managedId: row.id, enrolledMachineId: machineId,
+        });
+        if (!result.bound) throw new ManagedMachineError('enrollment_retired');
+    }
     await invalidateManagedMachineInTx(tx, row);
 }

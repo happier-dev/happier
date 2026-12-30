@@ -16,6 +16,7 @@ const FORGE_RESPONSE_EVIDENCE_HEADERS = [
   'x-ratelimit-reset',
   'x-ratelimit-resource',
   'x-accepted-github-permissions',
+  'link',
 ] as const;
 
 async function readResponseText(response: ForgeHttpResponse): Promise<string> {
@@ -88,11 +89,21 @@ export function requestGithubAccountForgeResponseV1(input: GithubAccountForgeReq
   });
 }
 
-/** Keeps the existing Forge result/error contract over the one GitHub request owner. */
-export function requestGithubAccountForgeJsonV1(input: GithubAccountForgeRequestV1 & Readonly<{
+type GithubAccountForgeJsonRequestV1 = GithubAccountForgeRequestV1 & Readonly<{
   mapError: ForgeHttpErrorMapper;
-}>): Promise<unknown> {
-  return requestForgeJson({
+}>;
+
+/** Keeps the existing Forge result/error contract over the one GitHub request owner. */
+export async function requestGithubAccountForgeJsonV1(input: GithubAccountForgeJsonRequestV1): Promise<unknown> {
+  return (await requestGithubAccountForgeJsonResponseV1(input)).raw;
+}
+
+export async function requestGithubAccountForgeJsonResponseV1(input: GithubAccountForgeJsonRequestV1): Promise<
+  Readonly<{ raw: unknown; headers: GithubApiResponseV1['headers'] }>
+> {
+  const response = await requestGithubAccountForgeResponseV1(input);
+  const text = new TextDecoder().decode(response.body);
+  const raw = await requestForgeJson({
     url: input.url,
     init: {
       method: input.method,
@@ -100,21 +111,18 @@ export function requestGithubAccountForgeJsonV1(input: GithubAccountForgeRequest
       ...(input.body !== undefined ? { body: input.body } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
     },
-    fetcher: async () => {
-      const response = await requestGithubAccountForgeResponseV1(input);
-      const text = new TextDecoder().decode(response.body);
-      return {
-        ok: response.status >= 200 && response.status < 300,
-        status: response.status,
-        statusText: response.statusText ?? '',
-        headers: new Headers(response.headers),
-        json: async () => {
-          const decoded: unknown = JSON.parse(text);
-          return decoded;
-        },
-        text: async () => text,
-      };
-    },
+    fetcher: async () => ({
+      ok: response.status >= 200 && response.status < 300,
+      status: response.status,
+      statusText: response.statusText ?? '',
+      headers: new Headers(response.headers),
+      json: async () => {
+        const decoded: unknown = JSON.parse(text);
+        return decoded;
+      },
+      text: async () => text,
+    }),
     mapError: input.mapError,
   });
+  return { raw, headers: response.headers };
 }

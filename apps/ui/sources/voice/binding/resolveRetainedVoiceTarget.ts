@@ -1,9 +1,12 @@
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { resolveVoiceAgentSessionFromState } from '@/voice/agent/voiceAgentRunState';
 
-/** Implicit continuation may retain a coding target until that Session is archived. */
-export function resolveRetainedVoiceTarget(target: SessionAddress | null): SessionAddress | null {
+/** Optional coding context can go stale. A required root can outlive its running Agent. */
+export function resolveRetainedVoiceTarget(
+    target: SessionAddress | null,
+    options?: Readonly<{ allowInactive: boolean }>,
+): SessionAddress | null {
     if (!target) return null;
     const session = resolveVoiceAgentSessionFromState(target);
-    return session?.active === false || session?.archivedAt != null ? null : target;
+    return session?.archivedAt != null || (!options?.allowInactive && session?.active === false) ? null : target;
 }

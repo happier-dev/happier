@@ -17,6 +17,9 @@ import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccou
 import { AuthProvider, setCurrentAuth } from '@/auth/context/AuthContext';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { usePublishOpenWorkflowActivityRun } from '@/activity/source/openWorkflowActivityRuns';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installSessionActionFixture, installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
@@ -167,7 +170,7 @@ const setDesktopActivityOverlayExpandedMock = vi.hoisted(
     () => vi.fn<(expanded: boolean) => Promise<void>>(async () => {}),
 );
 const showDesktopMainWindowMock = vi.hoisted(
-    () => vi.fn<() => Promise<void>>(async () => {}),
+    () => vi.fn<(userInitiated?: unknown) => Promise<void>>(async () => {}),
 );
 const discardCaptureMock = vi.hoisted(() => vi.fn<(captureRef: unknown) => Promise<void>>(async () => {}));
 const routerPushMock = vi.hoisted(() => vi.fn());
@@ -355,7 +358,7 @@ describe('DesktopActivityOverlayRuntime', () => {
                 return;
             }
             if (command === 'desktop_activity_overlay_set_expanded') return setDesktopActivityOverlayExpandedMock(args?.expanded === true);
-            if (command === 'desktop_show_main_window') return showDesktopMainWindowMock();
+            if (command === 'desktop_show_main_window') return showDesktopMainWindowMock(args?.userInitiated);
             if (command === 'desktop_capture_discard') return discardCaptureMock(args?.captureRef);
             if (command === 'desktop_capture_read_state') return { status: 'idle' };
             if (command === 'desktop_window_emit_action_result') {
@@ -650,6 +653,20 @@ describe('DesktopActivityOverlayRuntime', () => {
         expect(readMountedSessionRealtimeTranscriptConsumerSessionIds('server-1')).toEqual(['session-2']);
         expect((syncDesktopActivityOverlayMock.mock.calls.at(-1)?.[0] as DesktopActivityOverlaySyncPayload)
             .model.expanded.cards?.some(card => card.kind === 'permission_request')).toBe(true);
+        const muteReadCount = () => desktopHomes.requests.filter(request =>
+            request.serverId === 'server-1' && request.path === '/v2/account/session-delivery-mutes').length;
+        const priorMuteReads = muteReadCount();
+        desktopHomes.answer('server-1', '/v2/account/session-delivery-mutes', {
+            body: { scopes: ['session-1', 'session-2'].map(sessionId => ({ kind: 'source', source: { kind: 'session', sessionId } })) },
+        });
+        await act(async () => publishHomeAccountChange('server-1', ['session-follows']));
+        await waitForHomeGovernance(() => expect(muteReadCount()).toBeGreaterThan(priorMuteReads));
+        await waitForHomeGovernance(() => expect((syncDesktopActivityOverlayMock.mock.calls.at(-1)?.[0] as DesktopActivityOverlaySyncPayload)
+            .model.expanded.rows.map(row => row.sessionId)).toEqual(['session-2']));
+        expect(syncDesktopActivityOverlayMock.mock.calls.at(-1)?.[0]).toMatchObject({ model: { expanded: { cards: [
+            expect.objectContaining({ kind: 'permission_request', sessionId: 'session-2' }),
+        ] } } });
+
         syncDesktopActivityOverlayMock.mockClear();
         await act(async () => { storage.getState().applyLocalSettings({ activitySurfacePrivacyMode: 'status_only' }, { persist: false }); });
         expect(syncDesktopActivityOverlayMock).toHaveBeenCalled();
@@ -660,14 +677,6 @@ describe('DesktopActivityOverlayRuntime', () => {
             const cards = (payload as DesktopActivityOverlaySyncPayload).model.expanded.cards ?? [];
             expect(cards.some(card => card.kind === 'permission_request' || card.kind === 'user_question')).toBe(false);
         }
-        const muteReadCount = () => desktopHomes.requests.filter(request =>
-            request.serverId === 'server-1' && request.path === '/v2/account/session-delivery-mutes').length;
-        const priorMuteReads = muteReadCount();
-        desktopHomes.answer('server-1', '/v2/account/session-delivery-mutes', {
-            body: { scopes: [{ kind: 'source', source: { kind: 'session', sessionId: 'session-2' } }] },
-        });
-        await act(async () => publishHomeAccountChange('server-1', ['session-follows']));
-        await waitForHomeGovernance(() => expect(muteReadCount()).toBeGreaterThan(priorMuteReads));
         expect(syncDesktopActivityOverlayMock.mock.calls.at(-1)?.[0]).toMatchObject({ model: {
             conversation: { sessionId: 'session-2', reply: { state: 'hidden', messages: [] } },
         } });
@@ -1073,7 +1082,7 @@ describe('DesktopActivityOverlayRuntime', () => {
             });
         });
 
-        expect(showDesktopMainWindowMock).toHaveBeenCalledTimes(1);
+        expect(showDesktopMainWindowMock).toHaveBeenCalledExactlyOnceWith(true);
         expect(routerPushMock).toHaveBeenCalledWith('/session/session-1?serverId=server-1');
         expect(showDesktopMainWindowMock.mock.invocationCallOrder[0]).toBeLessThan(
             routerPushMock.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
@@ -1107,6 +1116,51 @@ describe('DesktopActivityOverlayRuntime', () => {
         expect(routerPushMock.mock.invocationCallOrder[0]).toBeLessThan(
             emitDesktopActivityOverlayInteractionResultMock.mock.invocationCallOrder[1] ?? Number.POSITIVE_INFINITY,
         );
+    });
+
+    it.each(['hidden', 'minimized', 'unavailable'] as const)('settles an admitted Workflow open with the main window %s', async (windowState) => {
+        await permitDesktopOverlayContentOnPrimaryHome();
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        expect(lifetime?.scope).toEqual({ serverId: 'server-1', accountId: 'account-server-1' });
+        const summary = createWorkflowRunSummaryFixture({ id: 'workflow-to-open', state: 'running' });
+        const row = { id: summary.id, updatedAt: Date.now(), metadata: null, summary };
+        function OpenWorkflowScreen() {
+            usePublishOpenWorkflowActivityRun(row, lifetime);
+            return <NativeDesktopActivityOverlayRuntime />;
+        }
+        const screen = await renderScreen(<OpenWorkflowScreen />);
+        const workflowTarget = () => syncDesktopActivityOverlayMock.mock.calls.at(-1)?.[0]
+            .model.expanded.items?.find(item => item.subjectKind === 'workflow_run')?.interactionTarget;
+        await waitForHomeGovernance(() => expect(workflowTarget()).toMatch(/^open-activity-item:/));
+
+        let finishReveal!: () => void;
+        let rejectReveal!: (error: Error) => void;
+        showDesktopMainWindowMock.mockImplementationOnce((userInitiated) => {
+            if (windowState === 'minimized' && userInitiated !== true) return Promise.resolve();
+            return new Promise<void>((resolve, reject) => { finishReveal = resolve; rejectReveal = reject; });
+        });
+        const click = { requestId: 'workflow-open', actionIdentifier: workflowTarget() };
+        await act(async () => { dispatchDesktopInteraction(click); });
+        const results = () => emitDesktopActivityOverlayInteractionResultMock.mock.calls.map(([result]) => result);
+        const admitted = { windowLabel: 'activity_overlay', requestId: click.requestId, phase: 'admitted', ok: true };
+
+        expect(results()).toEqual([admitted]);
+        expect(showDesktopMainWindowMock).toHaveBeenCalledExactlyOnceWith(true);
+        expect(routerPushMock).not.toHaveBeenCalled();
+        if (windowState === 'unavailable') {
+            await act(async () => { rejectReveal(new Error('Main window reveal failed')); });
+            expect(routerPushMock).not.toHaveBeenCalled();
+            expect(results()).toEqual([admitted, { windowLabel: 'activity_overlay', requestId: click.requestId,
+                ok: false, errorCode: 'action_failed', error: 'Main window reveal failed' }]);
+        } else {
+            await act(async () => { finishReveal(); });
+            expect(routerPushMock).toHaveBeenCalledExactlyOnceWith('/workflows/runs/workflow-to-open?serverId=server-1');
+            expect(results()).toEqual([admitted, { windowLabel: 'activity_overlay', requestId: click.requestId, ok: true }]);
+            expect(routerPushMock.mock.invocationCallOrder[0]).toBeLessThan(
+                emitDesktopActivityOverlayInteractionResultMock.mock.invocationCallOrder[1]!,
+            );
+        }
+        await screen.unmount();
     });
 
     it('notch.N3.F4.act executes each decision and send once with surface ui', async () => {
@@ -1349,10 +1403,14 @@ describe('DesktopActivityOverlayRuntime', () => {
         syncCanonicalSessionListState();
         const { DesktopActivityOverlayRuntime } = await import('./DesktopActivityOverlayRuntime');
         await renderScreen(<DesktopActivityOverlayRuntime />);
-        await waitForHomeGovernance(() => expect(syncDesktopActivityOverlayMock.mock.calls.at(-1)?.[0]?.model.expanded.cards
-            ?.find(card => card.kind === 'permission_request')?.actions?.some(action => action.id === 'mcp_always_allow')).toBe(true));
-        await act(async () => dispatchDesktopInteraction({ requestId: 'mcp-click', actionIdentifier: 'overlay-mcp-always-allow',
-            data: { sessionId: 'session-1', serverId: 'server-1', requestId: 'permission-1' } }));
+        const alwaysAllow = () => syncDesktopActivityOverlayMock.mock.lastCall?.[0]?.model.expanded.cards
+            ?.find(card => card.kind === 'permission_request')?.actions?.find(action => action.id === 'mcp_always_allow');
+        await waitForHomeGovernance(() => expect(alwaysAllow()).toBeDefined());
+        const offer = alwaysAllow();
+        if (!offer) throw new Error('Expected the desktop Always allow offer');
+        await act(async () => dispatchDesktopInteraction({
+            requestId: 'mcp-click', actionIdentifier: offer.actionIdentifier, data: offer.data,
+        }));
         expect(emitDesktopActivityOverlayInteractionResultMock).toHaveBeenNthCalledWith(1, {
             windowLabel: 'activity_overlay', requestId: 'mcp-click', phase: 'admitted', ok: true,
         });

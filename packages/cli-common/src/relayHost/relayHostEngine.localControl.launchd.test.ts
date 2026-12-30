@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import * as nodeOs from 'node:os';
 import { delimiter, join } from 'node:path';
 
@@ -51,6 +51,81 @@ describe('RelayHostEngine (local launchd control)', () => {
     vi.unstubAllEnvs();
     vi.doUnmock('node:os');
     await rm(testHomeDir, { recursive: true, force: true });
+  });
+
+  it.each([
+    { name: 'retained disabled plist', retained: true, override: 'disabled', enabled: false, active: false, succeeds: true },
+    { name: 'retained plist without an override', retained: true, override: '', enabled: true, active: false, succeeds: false },
+    { name: 'deregistered service', retained: false, override: '', enabled: null, active: null, succeeds: true },
+    { name: 'unreadable login override', retained: true, override: null, enabled: null, active: false, succeeds: false },
+    { name: 'unreadable service registration', retained: true, registrationUnreadable: true, override: '', enabled: null, active: null, succeeds: false },
+  ])('checks quarantine with $name', { timeout: 30_000 }, async ({ registrationUnreadable, retained, override, enabled, active, succeeds }) => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const getuid = Object.getOwnPropertyDescriptor(process, 'getuid');
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    Object.defineProperty(process, 'getuid', { value: () => 501, configurable: true });
+
+    try {
+      const { resolveRelayRuntimeDefaults } = await import('../firstPartyRuntime/relayRuntime.js');
+      const defaults = resolveRelayRuntimeDefaults({ platform: 'darwin', mode: 'user', channel: 'stable', homeDir: testHomeDir });
+      await mkdir(defaults.installRoot, { recursive: true });
+      await writeFile(join(defaults.installRoot, 'self-host-state.json'), JSON.stringify({ version: 'test-version' }));
+      const launchAgents = join(testHomeDir, 'Library', 'LaunchAgents');
+      const plist = join(launchAgents, 'happier-server.plist');
+      if (retained) {
+        await mkdir(launchAgents, { recursive: true });
+        await writeFile(plist, '<plist/>');
+      }
+
+      vi.doMock('node:child_process', async (importOriginal) => ({
+        ...await importOriginal<typeof import('node:child_process')>(),
+        execFile: () => { throw new Error('Unexpected asynchronous service command'); },
+        spawnSync: (cmd: string, args: readonly string[]) => {
+          expect(cmd).toBe('launchctl');
+          if (args[0] === 'list') {
+            return registrationUnreadable
+              ? { status: 1, stdout: '', stderr: 'Operation not permitted' }
+              : { status: 113, stdout: '', stderr: 'Could not find specified service' };
+          }
+          if (args[0] === 'print-disabled') {
+            return override === null
+              ? { status: 1, stdout: '', stderr: 'Operation not permitted' }
+              : { status: 0, stdout: `disabled services = {\n${override ? `"happier-server" => ${override}\n` : ''}}\n`, stderr: '' };
+          }
+          return { status: 0, stdout: '', stderr: '' };
+        },
+      }));
+      vi.doMock('node:net', async (importOriginal) => ({
+        ...await importOriginal<typeof import('node:net')>(),
+        createConnection: () => {
+          const socket = Object.assign(new EventEmitter(), { setTimeout() {}, destroy() {} });
+          queueMicrotask(() => socket.emit('error', new Error('No relay listener')));
+          return socket;
+        },
+      }));
+
+      const { createRelayHostEngine } = await import('./relayHostEngine.js');
+      const engine = createRelayHostEngine({
+        resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
+        runRemoteText: async () => { throw new Error('Unexpected remote command'); },
+        copyLocalDirectoryToRemote: async () => { throw new Error('Unexpected remote copy'); },
+        installRemoteComponent: async () => { throw new Error('Unexpected remote install'); },
+      });
+      const target = { target: { kind: 'local' }, mode: 'user', channel: 'stable' } as const;
+      const quarantine = engine.control({ ...target, action: 'quarantine' });
+      if (succeeds) await expect(quarantine).resolves.toBeUndefined();
+      else await expect(quarantine).rejects.toThrow(/Failed to quarantine the Home/);
+
+      await expect(engine.readStatus(target)).resolves.toMatchObject({ service: { enabled, active } });
+      if (retained) await expect(readFile(plist, 'utf8')).resolves.toBe('<plist/>');
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+      if (getuid) Object.defineProperty(process, 'getuid', getuid);
+      else Reflect.deleteProperty(process, 'getuid');
+      vi.doUnmock('node:child_process');
+      vi.doUnmock('node:net');
+      vi.resetModules();
+    }
   });
 
   it('waits for the launchd service PID to exit before checking the stop postcondition', async () => {

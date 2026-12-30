@@ -29,8 +29,12 @@ To expose an enabled Action as a named MCP tool, open **Settings → Actions**,
 choose the Action, and select **Direct tool** for its MCP surface. Choose
 **Discoverable only** to remove its named tool, including one that is direct by
 default. **Use default** shows the resolved default for that Action and surface.
-Exposure does not change permissions or approvals. The MCP process reads Account
-settings at startup; restart it after changing these preferences.
+Exposure does not change permissions or approvals. For a tool already listed by
+`happier mcp serve` using a signed-in Account, turning its Action off or back on
+affects calls on the existing connection once the server applies the saved
+settings. Restart `happier mcp serve` to rebuild its named tool list.
+Home uses the latest settings for plain Accounts and the default tools for
+end-to-end encrypted Accounts, whose settings it cannot read.
 
 This direct/discoverable exposure model is for Happier action-backed tools. It does not make tools from MCP servers managed inside Happier discoverable-only; those custom tools remain controlled from **Settings → MCP servers**.
 
@@ -45,7 +49,25 @@ In **unreleased 0.3 development**, a Happier Home server also mounts a remote HT
 - **Protocol versions**: negotiates `2025-11-25` and `2026-07-28`.
 - **Skills**: serves `skill://happier-sessions/SKILL.md` through the `io.modelcontextprotocol/skills` extension.
 
-The remote endpoint exposes the Happier Action catalog with read-only and destructive safety annotations. Home runs metadata Actions directly. On matching 0.3 development Home and daemon builds, OAuth and API-token calls can run Machine-scoped Actions through a connected daemon. To run an Account read on a Machine, pass that `machineId` to the named tool or to `action_execute`; Home does not decrypt protected Account content. On an end-to-end encrypted Account, an assistant you allowed to read encrypted content uses one of your own online Machines, and a token limited to one Machine runs there without a `machineId`. With a token limited to several Machines, pass one of those Machine IDs. An unrestricted token that needs a Machine gets `retryWith: "machineId"` when it omits one. Encrypted content needs your permission: an OAuth-connected assistant needs **Allow encrypted content** (see [Encrypted Accounts](#encrypted-accounts-03-development)), and an API token needs its own encryption access. An assistant without that permission receives `e2ee_machine_required` when it asks for encrypted content. Use a full API token with encryption access through the Happier SDK to act on your own Machine. An API token without that proof receives `client_required` for those Machine Actions. Home still serves its metadata directly over HTTPS. On an encrypted Account, plugin Actions also need **Allow encrypted content**.
+The remote endpoint lists direct tools with read-only and destructive safety
+annotations. Use `action_spec_search` and `action_spec_get` to find and inspect
+other Actions. An explicit `tools/list` query searches beyond the direct list.
+Limited tokens see the Actions their grant covers. Assistants that cached an
+eligible named tool can still call it with the same permissions and approvals.
+
+Home runs metadata Actions directly. On matching 0.3 development Home and daemon builds, OAuth and API-token calls can run Machine-scoped Actions through a connected daemon. To run an Account read on a Machine, pass that `machineId` to the named tool or to `action_execute`; Home does not decrypt protected Account content. On an end-to-end encrypted Account, an assistant you allowed to read encrypted content uses one of your own online Machines, and a token limited to one Machine runs there without a `machineId`. With a token limited to several Machines, pass one of those Machine IDs. An unrestricted token that needs a Machine gets `retryWith: "machineId"` when it omits one. Encrypted content needs your permission: an OAuth-connected assistant needs **Allow encrypted content** (see [Encrypted Accounts](#encrypted-accounts-03-development)), and an API token needs its own encryption access. An assistant without that permission receives `e2ee_machine_required` when it asks for encrypted content. Use a full API token with encryption access through the Happier SDK to act on your own Machine. An API token without that proof receives `client_required` for those Machine Actions. Home still serves its metadata directly over HTTPS. On an encrypted Account, plugin Actions also need **Allow encrypted content**.
+
+On matching 0.3 development Home and daemon builds, an OAuth-connected assistant
+can queue a message in a Session shared with you with **Edit** or **Admin**
+access. Use `session.message.send` with that Session ID and `reply: "none"`.
+Your own Machine must be online to prepare the message, and an encrypted Account requires **Allow
+encrypted content** for the connection. A connection limited to chosen Sessions must also include that Machine. The Session receives the message under
+your name through its Pending queue.
+
+On these builds, your assistant can also check `session_status_get` for a Session
+shared with you for **View** access. Keep one of your own computers allowed by
+the connection online. On an encrypted Account, turn on **Allow encrypted content**
+for the connection.
 
 To read Run summaries for saved Workflows on an unreleased 0.3 Home, call
 `action_execute` with `actionId: "workflow.run.summaries"` and
@@ -162,21 +184,28 @@ doesn't have to keep looking:
 | Event | When | What it carries |
 | --- | --- | --- |
 | `session.needs_you` | A Session asks you a question or for an approval | The Session's state, the question or approval, and the Agent's last message |
-| `session.finished` | The Agent finished its work, failed or was stopped | The Session's state and the Agent's last message |
+| `session.finished` | The Agent finished its work, failed or was stopped | The Session's state and the Agent's final message for that turn, if available |
 | `run.finished` | A Workflow Run ended | The Run and its result |
 
 Each event also has a link that opens the Session or Run in Happier. The assistant
 gets events for Sessions you own, or for one Session it names that it may read,
 and for Runs you started or scheduled. What it may read is what you allowed when
 you connected it. The content comes from one of your computers. When none that can
-open it is online, the event arrives without the content.
+open it is online, the event arrives without the content. In a
+`session.needs_you` event, the list of pending requests includes only the
+request that triggered it, if that request is still open when Home reads it.
 
 There is nothing to switch on in Happier: the assistant subscribes, and
 disconnecting it ends its events. Whether an assistant uses events depends on the
 app. Home follows the MCP Events proposal (SEP-3415) and offers both its ways, an
 open stream (`events/stream`) and signed calls to an `https` address
-(`events/subscribe`). A signed-call subscription lasts up to 30 minutes, and the
-app renews it. When a Home restarts, events until the next renewal are lost.
+(`events/subscribe`). Each open stream delivers events in order. Signed calls
+can arrive out of order. When content exceeds the 256 KiB signed delivery
+limit, the event carries `contentTruncated: true` and a link to open the full
+content. A signed-call subscription lasts up to 30 minutes.
+Renewing before it expires keeps pending retries active. Expiration stops
+retries, and subscribing again starts a fresh subscription. When a Home
+restarts, events until the next renewal are lost.
 
 ### Choose what an assistant can do
 
@@ -202,7 +231,16 @@ declares that the Action returns none of that content. To allow one of the left
 out Actions, use a profile that selects it by name.
 
 Under **Limited**, pick Actions for this connection or choose a saved profile.
-You can also limit the Sessions, computers and models the assistant can use. Choose a saved
+You can also limit the Sessions, computers and models the assistant can use. In 0.3
+development builds, an assistant limited this way finds its Sessions with **List Sessions**, if you
+allow that Action. It sees the Sessions you chose and those on the computers you chose, and
+nothing about your other Sessions. An archived Session shows only if you chose it by name. With
+**List machines** it sees the computers you chose and no others, while one of them is online. If you
+chose Sessions only, it can't list computers. It can't list anything else that covers your whole
+Account, such as your Workflows, triggers, secrets or connected accounts. It changes only the Sessions
+and computers you chose. It can start a saved Workflow, but it can't change your Workflows, triggers,
+Tags, secrets, profile or Store listings, also when you picked such an Action. It can't create, change
+or run commands on a managed computer either, also when a computer you chose controls it. Choose a saved
 profile that only you can edit and that nobody else has edited. To use the rules
 from a shared profile, make a copy and choose the copy.
 
@@ -226,9 +264,16 @@ see the result.
 
 **Approve permission requests** is a separate choice. It starts on with **Full
 access** and off with every other choice. With it on, the assistant can answer
-permission requests in your sessions. With it off,
-you answer them in Happier. Either way, the assistant's own calls can still ask
-for your approval.
+permission requests in your Sessions within its granted access. An assistant with
+**Full access** and **Approve permission requests** can also answer requests from
+your own background Runs. This includes only Runs that belong to your Account,
+even if you share the computer with someone else. With **Limited access**, you
+answer background Run requests in Happier. With **Approve permission requests**
+off, you answer all permission requests in Happier. The assistant's own calls can
+still ask for your approval, including when you set an Action to **Ask first**.
+When the connection allows the background Run list, get, or wait Action, the
+assistant can use it to inspect your own Runs and find their pending requests.
+These reads do not require **Approve permission requests**.
 
 Choose **Connect** to finish or **Don’t allow** to decline. Happier issues a connection when you choose **Connect**. If the request has expired, choose **Try again** to reopen it in
 Happier, or start again from the assistant.
@@ -253,13 +298,24 @@ Workflow, its steps or its results still gets `e2ee_machine_required`.
 Your Home can't read your action settings either, and so doesn't know what you set to
 **Ask first**. Once you have saved settings, changes the Home would make itself, such as
 cancelling a Workflow Run, get `e2ee_machine_required` too. Your own Machine reads
-your choice and follows it. To allow such a change without a question, give the connection
+your choice and follows it. If `action_execute` returns `retryWith: "machineId"`, the
+assistant can retry with the ID of an online Machine that the connection can use.
+To allow such a change without a question, give the connection
 **Limited** access and pick the Action there: your Home can read that choice.
 
-Your Home can't see which Actions you switched off for assistants, either. Your own Machine
-refuses them, but your Home still answers a few reads that hold no encrypted content, such as usage
-prices or the list of Workflow templates. To keep an assistant from those too, give its
-connection **Limited** access and leave them out.
+Your Home can't see which Actions you switched off for assistants. When a **Full** access
+connection has access to encrypted content and one of your own Machines is online, that
+Machine checks your saved choices for supported reads, including usage prices and
+Workflow templates. It refuses Actions you switched off and asks before running Actions
+you set to **Ask first**. Home still handles Action discovery, Temporary Computer capability
+previews, Workflow Run summaries, and reads that already select a target or cannot run on
+your Machine.
+
+With access to encrypted content off or none of your own Machines online, Home still
+answers the clear reads it can serve. If a Machine goes offline after taking a call, the
+assistant gets the Machine call's error. When none of your own Machines are online, **Limited**
+access is the only way to keep an assistant from a clear read that Home can serve. Leave the
+Action out of the connection's grant.
 
 With it on:
 
@@ -298,9 +354,10 @@ When you change the rules of a profile an assistant uses, what you take away is
 off with the save. What you add starts when the app has given the connection the
 new rules, right after the save. On an encrypted Account, Home can't read what you
 took away, so the connection can't run anything for that moment and calls return
-`credential_grant_updating`. If a connection could not be updated, it is shown as
-**Out of date**; retry it from your API tokens. A profile changed by an agent or
-from the command line always needs that retry. If you delete the profile or
+`credential_grant_updating`. Open **API tokens** to find connections marked
+**Out of date**. Choose **Retry** to apply the new rules. If the connection offers
+**Edit access**, open it and choose **Save**. Profile changes made by an agent or
+from the command line always need this step. If you delete the profile or
 let someone else edit it, calls return `credential_grant_unavailable` until you
 choose a profile for the connection. Embeds made from the connection stop working
 in both cases. Renaming a profile stops nothing.
@@ -408,6 +465,9 @@ bearer_token_env_var = "HAPPIER_MCP_TOKEN"
 [Codex MCP configuration](https://learn.chatgpt.com/docs/extend/mcp#streamable-http-servers)
 
 ### OAuth 2.1 + PKCE metadata (0.3 development)
+
+Omit the requested scope to use the default, `mcp:tools`. A request that
+specifies scopes must include `mcp:tools` or Home responds with `invalid_scope`.
 
 The Home server advertises standard OAuth 2.1 discovery metadata for remote MCP connectors:
 
@@ -618,13 +678,14 @@ Search for `session.list`, inspect its spec, then call `action_execute` with
 
 The exact JSON shape depends on your MCP host, but tool calls generally pass an **args** object that matches the tool’s input schema.
 
-In 0.3 development, the default tools are discovery, describe, execute, change title,
-Session list/activity/send, and approval list/decide. Other named Action tools
-require **Direct tool** exposure. Describe includes output schemas by default;
-the initial tool advertisement includes only input schemas.
-For a discoverable-only Action, use `action_execute` with the Action id returned
-by discovery and put the same arguments in `input`. The manual `change_title`
-tool keeps its existing direct default.
+In 0.3 development, the direct defaults include discovery, describe, execute,
+Session list, activity, status, transcript, wait for idle, send, set tasks, and request
+attention, plus Machine list, Project list, and approval list and decide. Availability
+depends on where you connect and what you can access. The in-Session stdio server can
+also offer `change_title`. Detached Runs without a Session omit this tool.
+Use **Direct tool** to add eligible Actions to the initial list. It includes input schemas. Describe also includes output schemas by default.
+For a discoverable-only Action, use `action_execute` with the Action id from
+discovery and put the arguments in `input`.
 
 To run an Action on another of your Machines, add `machineId` beside `actionId`,
 for example `{"actionId":"session.list","input":{},"machineId":"<machine id>"}`.
@@ -650,6 +711,11 @@ Call `session_list` with no args:
 ```json
 {}
 ```
+
+A connection limited to chosen Sessions or computers gets those Sessions only. On an
+end-to-end encrypted Account the list also needs **Allow encrypted content** and one of your
+own computers online. If you chose computers for the connection, it must be one of them. A
+Session that computer can't open is listed with its ID and state, without a title.
 
 ### Send a message and wait for its reply
 
@@ -682,16 +748,17 @@ Call `session_wait_idle`:
 
 ### Watch work (0.3 development)
 
-The 0.3 development MCP servers support passive resource subscriptions for
-targets whose owner exposes a change feed. Call `watch` with the same exact
+With a stored sign-in, the external MCP server supports passive resource
+subscriptions for targets whose owner exposes a change feed. API-token connections
+can use `wait` for a one-time result. Call `watch` with the same exact
 Home-qualified `{target, condition, timeout?}` input as `wait`. A supported
 request returns the target, condition, initial snapshot and `resourceUri`.
 The external MCP server can observe supported Session, execution-run and
 workflow-run targets. Runs support `terminal`, `needs_attention` and
 `terminal_or_needs_attention` conditions through their existing wait owners.
-The MCP server
-inside a Session currently returns `unsupported_condition` for passive requests:
-its daemon channel supports one-result Actions but not passive snapshot delivery.
+Inside a Session, `watch` can observe supported attached execution Runs.
+Passive requests that need the daemon's one-result Action channel return
+`unsupported_condition`.
 
 Read that URI for current state, subscribe with `resources/subscribe`, then
 re-read when `notifications/resources/updated` arrives. Send
@@ -770,6 +837,9 @@ Example:
 inputs. To preserve mixed-version execution-run contracts, Auto is returned and
 stored using the established `workspace_write` wire value.
 
+Set `waitForCompletion` to `true` to wait for the run result. With that option enabled,
+`waitTimeoutSeconds` limits how long the call waits. The run can continue after that deadline.
+
 The target selects which Agent runs the execution run. It is not a capacity
 slot. If you choose multiple targets through an Action that supports that
 shape, Happier starts one managed run per selected Agent.
@@ -823,9 +893,9 @@ Some tools operate on a **specific session**, and some operate on the **current/
 
 For deterministic automations, prefer passing an explicit `sessionId`.
 
-In unreleased 0.3 development, Review comment tools (`reviews_comments_*`) act as the agent of the `--session` Session. Happier first checks that your account can open that Session. They are refused with `review_comment_permission_denied` when your account can't open that Session, or when you pass a different `sessionId`.
+In unreleased 0.3 development, Review comment tools (`reviews_comments_*`) act as the agent of the `--session` Session. Happier first checks that your account can open that Session. Changing or clearing the primary target keeps Review comments bound to the startup Session. They are refused with `review_comment_permission_denied` when your account can't open that Session, or when you pass a different `sessionId`.
 
-Without `--session`, and while no Session is selected, a server signed in with your account can use these tools as you, for one Review at a time: pass its `reviewId`. You can read what you may open in the app, and change only what you may change there. By default, Happier asks you before each change. If you allow one of these tools for MCP without asking, the assistant makes that change in your name without a question. Without a `reviewId`, the call is refused with `review_comment_permission_denied`.
+Without `--session`, a server signed in with your account uses these tools as you even when a primary target is selected. Pass a `reviewId` to act on one Review at a time. You can read what you may open in the app, and change only what you may change there. By default, Happier asks before redacting a comment. Other Review comment changes run in your name without a question unless your Action settings require one. Without a `reviewId`, the call is refused with `review_comment_permission_denied`.
 
 A server started with an API token, and an assistant connected to your Home, can use these tools too, if its access includes them. They work on your own computer, for one Review at a time: pass its `reviewId`. Without it, the call is refused with `invalid_parameters`. An assistant can't apply a Review's findings or settle them as a group: do that in the app, or with the CLI while signed in.
 
@@ -883,7 +953,8 @@ This is also the path to approval-queue actions such as:
 - `approval.request.get`
 - `approval.request.list`
 
-Those approval actions are available through the action catalog, but they are not advertised as separate named MCP tools. Use `action_execute` when you need them.
+Use `action_execute` to create or inspect an approval request. The list also has a
+direct tool, `approval_request_list`.
 
 ### Open and arrange Side Chat (0.3 development)
 
@@ -932,11 +1003,11 @@ Ordinary approval requests return their existing `approval_request_created` hand
 
 In 0.3 development, a client using a saved Happier profile can request progress on a blocking tool call. Read `params._meta["happier.dev/approval"]` on `notifications/progress` to get the `approval_request_created` event with its `artifactId` and `actionId`. Keep the tool call open while a person reviews the request in the Inbox. The original call settles after the decision, with `approval_result_held` when the caller lacks custody of the private result. Private input and output stay out of progress notifications.
 
-### Approval decisions require a present user
+### Approval decisions stay with you unless you allow them
 
-External MCP hosts can create and inspect approval requests, but they cannot approve or reject them. `approval.request.decide` remains discoverable in the shared action catalog and truthfully returns `present_user_required` to automation callers.
+External MCP hosts can create and inspect approval requests. By default they cannot approve or reject them: `approval.request.decide` returns `present_user_required`. In 0.3 development, you can let a client that uses a saved Happier profile decide them: open **Settings → Actions → Decide approval request** and choose **Allowed** for MCP.
 
-Review and decide the request in the app's **Inbox**. This boundary prevents the same automation credential from requesting an approval and granting it to itself.
+Review and decide the request in the app's **Inbox**. The Session that made a request can never answer it, also when you chose **Allowed**.
 
 ### Direct tool exposure
 

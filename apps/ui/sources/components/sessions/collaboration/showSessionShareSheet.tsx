@@ -15,10 +15,14 @@ import type { CustomModalInjectedProps } from '@/modal/types';
 import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { isSessionContentReadable, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
+import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { storage } from '@/sync/domains/state/storage';
 import { useSessionListRowSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
-import { getSessionName } from '@/utils/sessions/sessionUtils';
+import { getSessionName, readSessionNameOnceRead, readSessionOwnTitle } from '@/utils/sessions/sessionUtils';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useHomeDisplayName } from '@/components/settings/server/homeDisplayName';
 
@@ -33,16 +37,27 @@ type SessionShareRequest = Readonly<{
     openDirectoryRequest?: 'team';
 }>;
 
+/** What the sheet calls the Session until its own exact read arrives: the name its list row already shows. */
+function readRowSessionName(row: SessionListRenderableSession | null): string {
+    return row ? readSessionNameOnceRead(row, row.serverId) : t('session.untitled');
+}
+
+function readRowSessionTitle(row: SessionListRenderableSession | null): string | null {
+    return row && isSessionContentReadable(readSessionContentAvailability(row)) ? readSessionOwnTitle(row) : null;
+}
+
 /** Every full Session Share entry uses the same responsive modal and exact-Home body. */
-export function showSessionShareSheet(request: SessionShareRequest & Readonly<{ anchor?: ShareSheetAnchor }>): string {
-    const { anchor, ...props } = request;
+export function showSessionShareSheet(request: SessionShareRequest & Readonly<{ anchor?: ShareSheetAnchor; onDismiss?: () => void }>): string {
+    const { anchor, onDismiss, ...props } = request;
+    const row = readSessionListRowForServerId(storage.getState().sessionListRowsByServerId, props.target.serverId, props.target.sessionId);
     return presentShareSheet({
         component: SessionShareModal,
         props,
-        title: t('shareSheet.documents.shareTitle', { name: t('session.untitled') }),
+        title: t('shareSheet.documents.shareTitle', { name: readRowSessionName(row) }),
         subtitle: t('session.sharing.session'),
         testID: 'session-share-modal',
         ...(anchor ? { anchor } : {}),
+        ...(onDismiss ? { onDismissRequest: () => { onDismiss(); return true; } } : {}),
     });
 }
 
@@ -72,8 +87,12 @@ function SessionShareAccountContent(props: CustomModalInjectedProps & SessionSha
         authorityCurrent: snapshot.kind === 'ready',
     });
     const { setChrome } = props;
+    const rowName = useSessionListRowSelector(props.scope.serverId, props.target.sessionId, readRowSessionName);
+    const rowTitle = useSessionListRowSelector(props.scope.serverId, props.target.sessionId, readRowSessionTitle);
     const title = t('shareSheet.documents.shareTitle', {
-        name: snapshot.session ? getSessionName(snapshot.session, props.scope.serverId, { snapshotOnly: true }) : t('session.untitled'),
+        name: snapshot.session
+            ? getSessionName(snapshot.session, props.scope.serverId, { snapshotOnly: true, fallbackTitle: rowTitle })
+            : rowName,
     });
     React.useEffect(() => { setChrome?.({ kind: 'card', title }); }, [setChrome, title]);
     const publishHeaderActions = React.useCallback((actions: React.ReactNode) => {
@@ -84,14 +103,14 @@ function SessionShareAccountContent(props: CustomModalInjectedProps & SessionSha
     }, [props.focusTarget]);
     const [openRowRequest] = React.useState(() => props.focusTarget === 'publicLink' ? { key: 'public-link' } : undefined);
     const expiredLink = link.publicShare !== null && !isStoredContentPublicShareActiveV1(link.publicShare, Date.now());
-    const publicLink = link.enabled && (link.canManage ? externalAvailability.sharingPresentation.shareable : snapshot.session !== null) ? {
+    const publicLink: React.ComponentProps<typeof SessionAccessEditor>['publicLink'] = link.enabled && (link.canManage ? externalAvailability.sharingPresentation.shareable : snapshot.session !== null) ? {
         stateLabel: !link.canManage ? t('common.unavailable')
             : expiredLink ? t('approvals.status.expired') : link.publicShare !== null ? t('common.on')
                 : link.hasLoaded ? t('common.off') : t('common.loading'),
         ...(link.canManage && expiredLink ? { tabDetail: t('approvals.status.expired') } : {}),
-        renderContent: () => <View ref={publicLinkAnchor} tabIndex={-1} testID="session-collaboration-public-link-anchor">
+        renderContent: context => <View ref={publicLinkAnchor} tabIndex={-1} testID="session-collaboration-public-link-anchor">
             <SessionPublicLinkSection link={link} hasSession={snapshot.session !== null}
-                shareable={externalAvailability.sharingPresentation.shareable} presentation="inline" />
+                shareable={externalAvailability.sharingPresentation.shareable} presentation="inline" publishCommit={context.publishCommit} />
         </View>,
     } : undefined;
     const sharingAvailability = <SessionExternalSharingAvailabilitySection snapshot={snapshot}
@@ -143,6 +162,6 @@ function SessionShareAccessContent(props: Readonly<{
         templateSource={snapshot.session ? { session: snapshot.session, serverId: props.scope.serverId } : undefined}
         publicLink={props.publicLink} openRowRequest={props.openRowRequest}
         openDirectoryRequest={props.openDirectoryRequest} onRequestClose={props.onRequestClose}
-        publishHeaderActions={props.publishHeaderActions} linkPath={buildScopedSessionRouteHref({ sessionId: props.sessionId, serverId: props.scope.serverId })}
+        publishHeaderActions={props.publishHeaderActions} linkServerId={props.scope.serverId} linkPath={buildScopedSessionRouteHref({ sessionId: props.sessionId, serverId: props.scope.serverId })}
         testID="session-access-editor:collaboration" /></>;
 }

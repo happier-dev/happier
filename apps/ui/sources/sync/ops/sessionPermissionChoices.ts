@@ -1,10 +1,14 @@
+import { isClaudeSessionEditPermissionChoice } from '@happier-dev/agents/permissions';
 import { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
 import type { NativePermissionChoicesV1, NativePermissionChoiceAvailabilityV1, SessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
-import { NativePermissionChoicesV1Schema } from '@happier-dev/protocol/sessions/permissions/nativeChoicesV1';
+import { CLAUDE_ALLOW_ALL_EDITS_CHOICE_ID, NativePermissionChoicesV1Schema } from '@happier-dev/protocol/sessions/permissions/nativeChoicesV1';
 import type { ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
+import { buildSessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { parseParenIdentifier } from '@happier-dev/session-core/tools';
 
 import { getPermissionFooterCopy } from '@/agents/catalog/permissionUiCopy';
+import type { PendingNativeAnswerContent } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import type { SpokenPermissionDecision } from '@/sync/domains/permissions/resolveSpokenPermissionDecision';
 import { resolveSessionPermissionAnswerPolicy, resolveSessionPermissionAnswers, supportsSessionPermissionPersistence,
@@ -15,7 +19,10 @@ export type SessionPermissionChoice = Readonly<{
     label: string;
     decision?: NativePermissionChoicesV1['choices'][number]['decision'];
     scope?: NativePermissionChoicesV1['choices'][number]['scope'];
+    changesSessionMode?: true;
     rulePreview?: string;
+    /** What the remembered answer covers, in words; absent when only the producer's own `rulePreview` says it. */
+    coverage?: string;
     allowsFeedback?: boolean;
     availability?: NativePermissionChoiceAvailabilityV1;
     followUp?: NonNullable<NativePermissionChoicesV1['choices'][number]['followUp']>;
@@ -31,6 +38,19 @@ export function buildSessionPermissionChoiceActionAnswer({ response, allowsFeedb
     }
     if (answer.nativeChoice || answer.decision !== undefined || approved === undefined) return answer;
     return { ...answer, decision: approved ? 'allow' as const : 'deny' as const };
+}
+
+/** The words of an answer already given: its offered choice's, else plain Yes or No. */
+export function presentGivenPermissionAnswer(choices: readonly SessionPermissionChoice[], given: PendingNativeAnswerContent): string {
+    const id = given.nativeChoice?.choiceId;
+    const choice = choices.find(candidate => {
+        const { nativeChoice, ...response } = candidate.response;
+        if (id !== undefined || nativeChoice) return nativeChoice?.choiceId === id;
+        const answer = buildSessionPermissionRespondRpcParamsV1({ id: given.id, ...buildSessionPermissionChoiceActionAnswer({ ...candidate, response }) });
+        return (['approved', 'decision', 'mode', 'allowedTools', 'execPolicyAmendment'] as const)
+            .every(field => sameStrictJsonValue(answer[field] ?? null, given[field] ?? null));
+    });
+    return choice?.label ?? t(given.approved ? 'common.yes' : 'common.no');
 }
 
 /** The same option kind drives permission presentation and automatic plain decisions. */
@@ -63,8 +83,8 @@ export function selectPrimaryPermissionChoice(choices: readonly SessionPermissio
 }
 
 /**
- * The choices' names on a compact surface (the notch's pills): a grant is named by the scope it grants, never
- * by the producer's rule text, which a pill would cut mid-scope. Two lasting grants are told apart by what each
+ * The choices' names on a compact surface (the notch's pills): session grants usually use their scope,
+ * but mode changes keep the label that describes their effect. Two lasting grants are told apart by what each
  * saves: the tool catalog's (every session) or the producer's own (here). Names that would still repeat keep
  * the producer's words. Callers keep `choice.label` as the accessible name so the full consequence is read.
  */
@@ -72,7 +92,9 @@ export function resolveSessionPermissionChoiceShortLabels(choices: readonly Sess
     const lasting = choices.filter(choice => choice.scope === 'localPersistent' && !isRefusingPermissionChoice(choice));
     const short = (choice: SessionPermissionChoice): string => {
         if (isRefusingPermissionChoice(choice)) return choice.label;
-        if (choice.scope === 'session') return t('capabilities.session.ask.allowSession');
+        if (choice.scope === 'session') {
+            return choice.changesSessionMode || choice.response.mode !== undefined ? choice.label : t('capabilities.session.ask.allowSession');
+        }
         if (choice.scope !== 'localPersistent') return choice.label;
         if (lasting.length === 1) return t('settingsDesktop.overlay.notchAlwaysAllow');
         return t(choice.catalog ? 'settingsDesktop.overlay.notchAlwaysAllowEverywhere' : 'settingsDesktop.overlay.notchAlwaysAllowHere');
@@ -158,6 +180,10 @@ function grantsMoreThanTheAppWouldSay({ decision, followUp, label, response, sco
 /** The answers Happier's own Agent plugins and MCP host offer that say more than their decision and scope. */
 function resolveHappierGrantLabel(choice: NativeChoice): string | null {
     const { decision, label, response, rulePreview, scope } = choice;
+    if (scope === 'session' && label === 'Allow all edits for this session'
+        && (response.mode === 'acceptEdits' || (choice.id === CLAUDE_ALLOW_ALL_EDITS_CHOICE_ID && response.allowedTools?.length))) {
+        return t('capabilities.session.offered.allEdits');
+    }
     if (response.mode !== undefined) {
         if (scope !== 'session') return null;
         if (label === `Approve plan (${response.mode})`) {
@@ -165,7 +191,7 @@ function resolveHappierGrantLabel(choice: NativeChoice): string | null {
                 : response.mode === 'bypassPermissions' ? t('agentInput.permissionMode.bypassPermissions') : response.mode;
             return mode === null ? t('tools.exitPlanMode.approve') : `${t('tools.exitPlanMode.approve')} (${mode})`;
         }
-        return response.mode === 'acceptEdits' && label === 'Allow all edits for this session' ? t('capabilities.session.offered.allEdits') : null;
+        return null;
     }
     if (grantsMoreThanTheAppWouldSay(choice)) return null;
     if (scope === 'once') {
@@ -182,6 +208,22 @@ function resolveHappierGrantLabel(choice: NativeChoice): string | null {
     // The rule itself names what is allowed ("Bash", "Bash(git push:*)"); a name it does not carry stays the producer's.
     const name = /^Allow (.+) for this session$/.exec(label)?.[1];
     return name && (rulePreview === name || rulePreview?.endsWith(`(${name}:*)`)) ? t('capabilities.session.offered.namedForSession', { name }) : null;
+}
+
+/**
+ * What a remembered answer covers ("Every git push in this Session"), for the rules Claude's plugin writes: a tool
+ * (`Bash`), or a command and its arguments (`Bash(git push:*)`). Any other rule keeps the producer's own words.
+ */
+function describeToolRuleCoverage({ response, rulePreview, scope }: Pick<NativeChoice, 'response' | 'rulePreview'> & Readonly<{ scope?: NativeChoice['scope'] }>): string | null {
+    const single = response.allowedTools ? response.allowedTools.length === 1 && response.allowedTools[0] === rulePreview
+        : Array.isArray(response.updatedPermissions) && response.updatedPermissions.length === 1;
+    const rule = single ? /^([\w-]+)(?:\(([^(),*:]+):\*\))?$/.exec(rulePreview ?? '') : null;
+    if (!rule || (scope !== 'session' && scope !== 'localPersistent')) return null;
+    const [, tool, command] = rule;
+    const what = command === undefined ? t('capabilities.session.offered.coversTool', { name: tool! })
+        : t(/\s/.test(command) ? 'capabilities.session.offered.coversSubcommand' : 'capabilities.session.offered.coversCommand', { name: command });
+    return scope === 'session' ? t('capabilities.session.offered.coversInSession', { what })
+        : `${what} · ${t('capabilities.session.toolAsk.savedForLater')}`;
 }
 
 /** An answer in the App's words when its meaning is one the App knows, whichever Agent sent it; else the Agent's own. */
@@ -242,13 +284,20 @@ export function resolveSessionPermissionChoices(input: SessionPermissionChoicesI
         const grants: SessionPermissionChoice[] = [];
         const refusals: SessionPermissionChoice[] = [];
         for (const [index, choice] of choices.entries()) {
+            const choiceAvailability = availability.get(choice.id);
+            if (choiceAvailability?.allowed === false
+                && (choiceAvailability.reason === 'permission_exceeds_ceiling' || choiceAvailability.reason === 'policy_denied_field')
+                && isClaudeSessionEditPermissionChoice(native.data.source, choice.id)) continue;
+            const coverage = describeToolRuleCoverage(choice);
             const projected: SessionPermissionChoice = {
                 id: choice.id, label: labels[index]!, decision: choice.decision, scope: choice.scope,
+                ...(choice.scope === 'session' && choice.response.mode !== undefined ? { changesSessionMode: true } : {}),
                 ...(choice.rulePreview !== undefined ? { rulePreview: choice.rulePreview } : {}),
+                ...(coverage !== null ? { coverage } : {}),
                 ...(choice.allowsFeedback !== undefined ? { allowsFeedback: choice.allowsFeedback } : {}),
                 ...(choice.followUp !== undefined ? { followUp: choice.followUp } : {}),
                 ...(choice.followUp && input.mcpTool ? { catalog: { identity: input.mcpTool, source: input.source } } : {}),
-                ...(availability.has(choice.id) ? { availability: availability.get(choice.id)! } : {}),
+                ...(choiceAvailability ? { availability: choiceAvailability } : {}),
                 response: { nativeChoice: { requirementId, choiceId: choice.id } },
             };
             const group = isRefusingPermissionChoice(projected) ? refusals : grants;
@@ -290,7 +339,8 @@ function resolveStoredSessionPermissionChoices(input: SessionPermissionChoicesIn
         }
         const toolRule = (id: SessionPermissionChoice['id'], label: string, identifier: string) => {
             const parsed = parseParenIdentifier(identifier);
-            choices.push({ id, label, scope: 'session', rulePreview: identifier, response: { approved: true, allowedTools: [identifier],
+            const coverage = describeToolRuleCoverage({ scope: 'session', rulePreview: identifier, response: { approved: true, allowedTools: [identifier] } });
+            choices.push({ id, label, scope: 'session', rulePreview: identifier, ...(coverage !== null ? { coverage } : {}), response: { approved: true, allowedTools: [identifier],
                 ...(policy.usePermissionUpdates ? { updatedPermissions: [{ type: 'addRules',
                     rules: [parsed ? { toolName: parsed.name, ...(parsed.spec ? { ruleContent: parsed.spec } : {}) } : { toolName: identifier }],
                     behavior: 'allow', destination: 'session' }] } : {}),

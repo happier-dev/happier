@@ -1,15 +1,22 @@
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/actionIds.js';
-import { listActionSpecs, projectSessionSpawnNewApiRequest } from '../actions/actionSpecs.js';
+import { DEPLOYMENT_VERSION_ANSWER_GRANT_ID_V1 } from './apiTokenActionIdsV1.js';
+import { ACTION_INVOKE_ACTION_ID_V1, isApprovalRequestObservationActionIdV1, SESSION_WORK_CAPACITY_SET_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { evaluateApiTokenActionDiscoveryV1, getActionSpec, listActionSpecs, projectSessionSpawnNewApiRequest, resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
 import { DECISION_ACTION_IDS } from '../actions/actionIds.js';
+import { MACHINE_SERVICE_CONTROL_ACTION_ID } from '../local/services/actionIdsV1.js';
+import { MACHINE_REPAIR_ACTION_IDS_V1 } from '../machines/managed/repairActionIdsV1.js';
+import { MACHINE_REBOOT_ACTION_IDS } from '../machines/rebootActionIdsV1.js';
+import { WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1 } from '../workflows/workflowEffectActionIdsV1.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
+import { AccountProviderConnectionSessionModelRefV2Schema } from '../providers/selection/schemas.js';
 import { projectSessionSpawnNewActionInputV2, SessionSpawnNewInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import {
   API_TOKEN_FULL_GRANT_V1 as full, ApiTokenGrantV1Schema,
   StoredApiTokenGrantV1Schema,
   evaluateApiTokenGrantV1 as evaluate, isApiTokenGrantWithinV1 as within,
+  buildApiTokenDeploymentVersionAnswerGrantV1, isApiTokenDeploymentVersionAnswerGrantV1,
   isApiTokenDeploymentGrantV1, isModelRefGrantedV1, isPermissionModeGrantedV1, isOriginAllowedByApiTokenGrantV1,
   resolveApiTokenSessionCapabilityCeilingV1,
   resolveEffectiveApiTokenModelRefV1,
@@ -17,6 +24,8 @@ import {
   type ApiTokenGrantV1,
   projectApiTokenSessionSpawnAdmissionV1,
   ApiTokenSessionSpawnAdmissionV1Schema,
+  isApiTokenActionEffectWithinTargetV1,
+  readApiTokenActionNamedTargetsV1,
 } from './apiTokenGrant.js';
 
 const modelA = { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'a' };
@@ -35,6 +44,40 @@ const spawn = {
 const grant = (patch: Partial<ApiTokenGrantV1> = {}): ApiTokenGrantV1 => ApiTokenGrantV1Schema.parse({ ...full, ...patch });
 
 describe('API token grant admission', () => {
+  it('builds and recognizes only the single-Environment version answer preset', () => {
+    const grant = buildApiTokenDeploymentVersionAnswerGrantV1('env');
+    expect(grant).toEqual({ ...full,
+      actions: { ids: [DEPLOYMENT_VERSION_ANSWER_GRANT_ID_V1], families: [] },
+      targets: { environments: ['env'], sessions: [], machines: [] },
+    });
+    expect(isApiTokenDeploymentVersionAnswerGrantV1(grant)).toBe(true);
+    for (const other of [
+      full,
+      { ...grant, approve: true },
+      { ...grant, actions: { ids: [DEPLOYMENT_VERSION_ANSWER_GRANT_ID_V1, 'deployments.deploy' as const], families: [] } },
+      { ...grant, actions: { ids: [DEPLOYMENT_VERSION_ANSWER_GRANT_ID_V1], families: ['deployments' as const] } },
+      { ...grant, targets: { environments: ['env', 'other'], sessions: [], machines: [] } },
+      { ...grant, targets: { environments: ['env'], sessions: ['session'], machines: [] } },
+      { ...grant, targets: { environments: ['env'], sessions: [], machines: ['computer'] } },
+      { ...grant, targets: { sessions: [], machines: [] } },
+    ]) expect(isApiTokenDeploymentVersionAnswerGrantV1(other)).toBe(false);
+  });
+  it.each([
+    ['follow.get', false],
+    ['follow.set', false],
+    ['follow.remove', false],
+    ['session.delivery.mute.set', false],
+    ['session.delivery.mute.remove', false],
+    ['follow.list', true],
+    ['session.delivery.mute.list', true],
+  ] as const)('offers %s only when it can bind the granted Session', (actionId, offered) => {
+    const discover = (credential: ApiTokenGrantV1) =>
+      evaluateApiTokenActionDiscoveryV1({ grant: credential, actionId, surface: 'mcp' }).ok;
+
+    expect(discover(full)).toBe(true);
+    expect(discover(grant({ targets: { sessions: ['s1'], machines: [] } }))).toBe(offered);
+  });
+
   it('keeps a token for one computer there, also when a placement would move the work', () => {
     const project = (sessionPlacement?: unknown) => ({ ...machine, project: { machineId: 'm1', directory: '/repo', ...(sessionPlacement ? { sessionPlacement } : {}) } }) as never;
     const on = (machineId: string) => ({ kind: 'machine', target: { serverId: 'home', machineId } });
@@ -426,6 +469,242 @@ describe('API token grant admission', () => {
     expect(evaluate({ grant: g, actionId: 'session.message.send', target: { kind: 'session', sessionId: 's2' }, targetMachineId: 'm1' })).toEqual({ ok: true });
   });
 
+  it('lets a limited token list Sessions without naming one, and nothing else', () => {
+    const target = (machineId: string) => ({ kind: 'machine', machineId } as const);
+    const withComputer = grant({ targets: { sessions: ['s1'], machines: ['m1'] } });
+    const sessionsOnly = grant({ targets: { sessions: ['s1'], machines: [] } });
+    for (const g of [withComputer, sessionsOnly, grant({ targets: { sessions: [], machines: ['m1'] } })]) {
+      expect(evaluate({ grant: g, actionId: 'session.list' })).toEqual({ ok: true });
+      for (const actionId of ['follow.preview', 'machines.list', 'projects.list', 'artifact.list', 'workflow.run.list', 'discussion.list']) {
+        expect(evaluate({ grant: g, actionId }), actionId).toEqual({ ok: false, reason: 'target_required' });
+      }
+    }
+    // A computer in the grant is the only one that opens its list. Without one, the computer is only the way to the list.
+    expect(evaluate({ grant: withComputer, actionId: 'session.list', target: target('m1') })).toEqual({ ok: true });
+    expect(evaluate({ grant: withComputer, actionId: 'session.list', target: target('m2') })).toEqual({ ok: false, reason: 'target_not_granted' });
+    expect(evaluate({ grant: sessionsOnly, actionId: 'session.list', target: target('m2') })).toEqual({ ok: true });
+    expect(evaluate({ grant: sessionsOnly, actionId: 'artifact.list', target: target('m2') })).toEqual({ ok: false, reason: 'target_not_granted' });
+    expect(evaluate({ grant: grant({ actions: { families: [], ids: ['machines.list'] }, targets: { sessions: ['s1'], machines: [] } }),
+      actionId: 'session.list' })).toEqual({ ok: false, reason: 'action_not_granted' });
+    expect(evaluate({ grant: grant({ targets: { sessions: [], machines: [], environments: ['production'] } }), actionId: 'session.list' }))
+      .toEqual({ ok: false, reason: 'target_required' });
+  });
+
+  it('keeps every read that answers for the whole Account from a limited token on its own computer', () => {
+    const limited = grant({ targets: { sessions: ['s1'], machines: ['m1'] } });
+    const reads = listActionSpecs().filter(spec => spec.executionPlacement === 'account' && spec.sideEffectClass === 'read' && !spec.serverTransport
+      // Approvals have their own switch in the grant.
+      && !isApprovalRequestObservationActionIdV1(spec.id));
+    expect(reads.filter(spec => !evaluate({ grant: limited, actionId: spec.id, target: machine }).ok).map(spec => spec.id).sort()).toEqual([
+      'actions.policy.get', 'artifact.folders.list', 'artifact.list', 'automation.conversation.targets.list', 'automation.event.sources.list',
+      'boards.list', 'connectedServices.accounts.list', 'crews.list', 'deployments.suggestions.catalog', 'discussion.candidates.list',
+      'follow.preview', 'home.hub.layout.get', 'launch_profiles.search', 'machines.activity.list', 'machines.resources.outcomes.read',
+      'machines.vitals.summaries.list', 'mcp.servers.list', 'memory.list', 'notifications.webhooks.list', 'plugins.permissions.grants.list',
+      'projects.list', 'projects.sessionDefaults.get', 'projects.trust.list', 'prompts.invocations.list', 'prompts.library.list',
+      'registries.items.list', 'registries.sources.list', 'remote_hosts.list', 'reviews.comments.list', 'roles.list', 'secrets.list',
+      'skills.list', 'storage.inventory.read', 'tasks.internal.list', 'testInbox.address.create',
+      'usage.export', 'usage.query', 'usage.recap.compose',
+      'usage.recap.private.compose', 'workflow.activity.list', 'workflow.definition.list', WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1,
+      'workflow.run.list', 'workflow.subjects.list',
+      'workflow.trigger.list', 'workspace.sync.relationships.list',
+    ]);
+    for (const spec of reads) expect(evaluate({ grant: grant(), actionId: spec.id, target: machine }), spec.id).toEqual({ ok: true });
+    expect(evaluate({ grant: limited, actionId: 'secrets.list', target: session })).toEqual({ ok: false, reason: 'target_not_granted' });
+    // Usage answers a token limited to Environments with those Environments only.
+    expect(evaluate({ grant: grant({ targets: { sessions: [], machines: ['m1'], environments: ['staging'] } }), actionId: 'usage.query', target: machine })).toEqual({ ok: true });
+    // The computer that opens the list of Provider connections answers for itself, never with the Account's.
+    expect(isApiTokenActionEffectWithinTargetV1(limited, 'providers.connections.describe', machine, 'machine')).toBe(true);
+    expect(isApiTokenActionEffectWithinTargetV1(limited, 'providers.connections.describe', machine, 'account')).toBe(false);
+    expect(evaluate({ grant: limited, actionId: 'workflow.run.start', target: machine })).toEqual({ ok: true });
+  });
+
+  it('lets a token for a Session read what Home keeps for that Session, not the form for the whole Account', () => {
+    const limited = grant({ targets: { sessions: ['s1'], machines: ['m1'] } });
+    const reads = listActionSpecs().filter(spec => spec.executionPlacement === 'account' && spec.sideEffectClass === 'read' && spec.serverTransport
+      && evaluate({ grant: limited, actionId: spec.id, target: session }).ok && !evaluate({ grant: limited, actionId: spec.id, target: machine }).ok);
+    expect(reads.map(spec => spec.id).sort()).toEqual(['follow.list', 'session.delivery.mute.list']);
+    const within = (actionId: string, input: unknown) => isApiTokenActionEffectWithinTargetV1(limited, actionId, session, undefined, input);
+    expect(within('follow.list', { direction: 'following', receiver: { kind: 'session', sessionId: 's1' } })).toBe(true);
+    expect(within('follow.list', { direction: 'followers', source: { kind: 'session', sessionId: 's1' } })).toBe(true);
+    expect(within('follow.list', { direction: 'following', receiver: { kind: 'account' } })).toBe(false);
+    expect(within('session.delivery.mute.list', { receiver: { kind: 'account' } })).toBe(false);
+  });
+
+  it('limits SSH repair to the selected Machine like reboot and service control', () => {
+    const elsewhere = { kind: 'machine', machineId: 'm2' } as const;
+    for (const actionId of [...MACHINE_REBOOT_ACTION_IDS, MACHINE_SERVICE_CONTROL_ACTION_ID, ...Object.values(MACHINE_REPAIR_ACTION_IDS_V1)]) {
+      const limited = grant({ actions: { families: [], ids: [actionId] }, targets: { sessions: [], machines: ['m1'] } });
+      expect(evaluate({ grant: limited, actionId, target: machine }), actionId).toEqual({ ok: true });
+      expect(evaluate({ grant: limited, actionId, target: elsewhere }), actionId).toEqual({ ok: false, reason: 'target_not_granted' });
+      expect(evaluate({ grant: limited, actionId }), actionId).toEqual({ ok: false, reason: 'target_required' });
+    }
+  });
+
+  it('lets a limited token change only what names a Session or Machine, and a full one everything its person picked', () => {
+    const limited = grant({ targets: { sessions: ['s1'], machines: ['m1'] } });
+    const changes = listActionSpecs().filter(spec => spec.executionPlacement === 'account' && (spec.serverTransport || spec.sideEffectClass === 'danger' || spec.sideEffectClass === 'external')
+      && spec.sideEffectClass !== 'read' && (spec.surfaces.mcp || spec.surfaces.api));
+    expect(changes.filter(spec => evaluate({ grant: limited, actionId: spec.id, target: machine }).ok).map(spec => spec.id).sort()).toEqual([
+      'deployments.environments.create', 'deployments.environments.update', 'deployments.teardown', 'follow.remove',
+      'follow.set', 'machines.access.grant.remove', 'machines.access.grant.set', 'machines.access.leave',
+      'machines.alwaysOn.enrollment.set', 'machines.driveReach.set', 'machines.maintenance.set', 'machines.remove',
+      MACHINE_REPAIR_ACTION_IDS_V1.disable, MACHINE_REPAIR_ACTION_IDS_V1.reboot, MACHINE_REPAIR_ACTION_IDS_V1.restart,
+      'machines.replacement.clear', 'machines.replacement.set', 'session.access.context.set',
+      'session.access.grant.remove', 'session.access.grant.set', 'session.attention.set', 'session.coordinator.enable',
+      'session.delete', 'session.delivery.mute.remove', 'session.delivery.mute.set', 'session.exchange.control',
+      'session.folder.set', 'session.manager.set', 'session.organization.pin.set', 'session.pending.action.set',
+      'session.pending.dismiss', 'session.pending.markHandled', 'session.pending.requeue', 'session.pending.resetStart.cancel',
+      'session.pending.resetStart.set', 'session.pending.sendAsNew', 'session.pending.withdraw', 'session.public_link.create',
+      'session.public_link.remove', 'session.read_state.set', 'session.responsibility.set', 'session.retention.copy.delete',
+      'session.retention.leaving.keep', 'session.tags.set', 'workflow.trigger.run_now',
+    ]);
+    const sessionOnly = grant({ actions: { families: [], ids: [SESSION_WORK_CAPACITY_SET_ACTION_ID_V1] }, targets: { sessions: ['s1'], machines: [] } });
+    expect(evaluate({ grant: sessionOnly, actionId: SESSION_WORK_CAPACITY_SET_ACTION_ID_V1, target: session })).toEqual({ ok: true });
+    expect(evaluate({ grant: sessionOnly, actionId: SESSION_WORK_CAPACITY_SET_ACTION_ID_V1, target: { kind: 'session', sessionId: 's2' } }))
+      .toEqual({ ok: false, reason: 'target_not_granted' });
+    // Without chosen Sessions or computers, every Action its person picked by name stays.
+    // Answering requests is a switch of its own, a plugin Action is picked by its own name, and the Inbox can't be picked.
+    const byName = listActionSpecs().filter(({ id, surfaces }) => (surfaces.mcp || surfaces.api) && !isApprovalRequestObservationActionIdV1(id)
+      && !DECISION_ACTION_IDS.some(decision => decision === id) && id !== ACTION_INVOKE_ACTION_ID_V1 && id !== 'inbox.get');
+    for (const spec of byName) {
+      expect(evaluate({ grant: grant({ actions: { families: [], ids: [spec.id] } }), actionId: spec.id, target: machine,
+        ...(spec.id === 'deployments.deploy' ? { environmentId: 'staging' } : {}) }), spec.id).toEqual({ ok: true });
+    }
+    // A sealed request shows only the kind of input. The computer that opens it knows whether this one names something.
+    const move = { entityKind: 'workflow', entityId: 'w1', folderId: 'f1' };
+    expect(isApiTokenActionEffectWithinTargetV1(limited, 'session.folder.set', machine, 'account', { sessionIds: ['s1'], folderId: 'f1' })).toBe(true);
+    expect(isApiTokenActionEffectWithinTargetV1(limited, 'session.folder.set', machine, 'account', move)).toBe(false);
+    // Reads Home answers itself follow the same rule as the others.
+    for (const actionId of ['account.profile.get', 'secrets.shared.list', 'session.tags.list', 'teams.list', 'machines.managed.list']) {
+      expect(evaluate({ grant: limited, actionId, target: machine }), actionId).toEqual({ ok: false, reason: 'target_not_granted' });
+    }
+    for (const actionId of ['teams.get', 'session.access.grants.list', 'machines.maintenance.get', MACHINE_REPAIR_ACTION_IDS_V1.get, 'media.unsplash.search']) {
+      expect(evaluate({ grant: limited, actionId, target: machine }), actionId).toEqual({ ok: true });
+    }
+    // Environments keep their own admission.
+    expect(evaluate({ grant: grant({ targets: { sessions: [], machines: ['m1'], environments: ['staging'] } }), actionId: 'deployments.environments.list', target: machine })).toEqual({ ok: true });
+  });
+
+  it('lets a limited token ask an open app only for what names a Session or Machine', () => {
+    const limited = grant({ targets: { sessions: ['s1'], machines: ['m1'] } });
+    const specs = listActionSpecs().filter(spec => spec.executionPlacement === 'client' && (spec.surfaces.mcp || spec.surfaces.api));
+    const open = specs.filter(spec => evaluate({ grant: limited, actionId: spec.id, target: machine }).ok).map(spec => spec.id).sort();
+    expect(open).toEqual([
+      'appearance.themes.sharePlugin', 'connectedServices.billing.open', 'localServices.publicPreview.copyUrl',
+      'machines.metadata.update', 'pet.import', 'projects.execution.output.open', 'session.access.encryption.prepare',
+      'session.access.encryption.reprepare', 'session.access.layout.update', 'session.draft.append',
+      'session.messages.pins', 'session.organization.appearance.set', 'session.pending.edit',
+      'session.pending.reorder', 'session.pending.retry', 'session.pending.sendNow', 'session.space_membership.set',
+      'session.target.primary.set', 'session.target.tracked.set', 'session.terminals.run_script', 'session.work.get',
+      'teams.setup.run',
+    ]);
+    // What the app shows, searches or exports of the whole Account stays with a full token.
+    for (const actionId of ['search.conversations', 'ui.current_context.read', 'workspace.tabs.list', 'session.list.view.get'] as const) {
+      expect(evaluate({ grant: limited, actionId, target: session }), actionId).toEqual({ ok: false, reason: 'target_not_granted' });
+      expect(evaluate({ grant: grant(), actionId, target: session }), actionId).toEqual({ ok: true });
+    }
+    // Nobody but the person and their own Agents reads the Inbox, whatever the token was given.
+    expect(evaluate({ grant: grant(), actionId: 'inbox.get', target: session })).toEqual({ ok: false, reason: 'action_not_granted' });
+    // A saved token that names it keeps its other Actions.
+    const named = grant({ actions: { families: [], ids: ['session.list', 'inbox.get'] } });
+    expect(within(named, named)).toBe(true);
+    // The opened input decides whose Sessions and computers the request reaches.
+    expect(readApiTokenActionNamedTargetsV1('session.work.get', { sessionId: 's2' })).toEqual([{ kind: 'session', sessionId: 's2' }]);
+    expect(readApiTokenActionNamedTargetsV1('search.conversations', { query: { scope: { type: 'global' } } })).toEqual([null]);
+  });
+
+  it('gives one answer at Home and on the computer for every Action that can run in more than one place', () => {
+    const limited = grant({ targets: { sessions: ['s1'], machines: ['m1'] } });
+    const specs = listActionSpecs().filter(spec => (spec.executionPlacements?.length ?? 0) > 1);
+    expect(specs.length).toBeGreaterThan(50);
+    const halfOpen: string[] = [];
+    for (const spec of specs) {
+      // Home reads only the kind of input; the computer has opened it and knows the place. Without a rule
+      // that reads the input, that is always the Action's own place.
+      const places = spec.executionPlacementForInput ? spec.executionPlacements! : [resolveActionExecutionPlacementForInput(spec, {})];
+      for (const target of [machine, session]) {
+        const computer = places.map(place => isApiTokenActionEffectWithinTargetV1(limited, spec.id, target, place));
+        expect(isApiTokenActionEffectWithinTargetV1(limited, spec.id, target), `${spec.id} ${target.kind}`).toBe(computer.includes(true));
+        if (target.kind === 'machine' && computer.includes(true) && computer.includes(false)) halfOpen.push(spec.id);
+      }
+    }
+    // Only here the opened input decides: the Account's own form is refused, the computer's form stays.
+    expect(halfOpen.sort()).toEqual([
+      'deployments.environments.create', 'deployments.environments.update', 'deployments.teardown', 'machines.provisioners.list',
+      'providers.connections.create_contribution', 'providers.connections.describe', 'providers.connections.enabled.set',
+      'providers.connections.endpoint.set', 'providers.connections.secrets.bind',
+    ]);
+  });
+
+  it('keeps managed computers and the Store out of a token limited to the computer that runs them', () => {
+    const limited = grant({ targets: { sessions: ['s1'], machines: ['m1'] } });
+    const ids = listActionSpecs().map(spec => spec.id);
+    const changes = [...ids.filter(id => id.startsWith('machines.managed.') && getActionSpec(id).sideEffectClass !== 'read'),
+      ...ids.filter(id => id.startsWith('store.') && id !== 'store.listing.engagement.read'), 'community.following.list'] as const;
+    expect(changes).toEqual(expect.arrayContaining(['machines.managed.exec', 'machines.managed.rebuild', 'machines.managed.acquire',
+      'machines.managed.cancel', 'machines.managed.bootstrap.respond', 'store.use', 'store.listing.mine']));
+    for (const actionId of changes) for (const place of [undefined, ...getActionSpec(actionId).executionPlacements ?? [getActionSpec(actionId).executionPlacement]]) {
+      expect(isApiTokenActionEffectWithinTargetV1(limited, actionId, machine, place), `${actionId} ${place}`).toBe(false);
+    }
+    // Reads of a managed computer and Setup of the chosen computer stay as they were.
+    for (const actionId of ['machines.managed.get', 'machines.managed.birth.get', 'machines.managed.inspect', 'machines.managed.references.get',
+      'machines.setup.plan', 'machines.setup.apply', 'machines.setup.remove', 'machines.setup.updates.apply', 'machines.setup.updates.rollout']) {
+      expect(isApiTokenActionEffectWithinTargetV1(limited, actionId, machine), actionId).toBe(true);
+    }
+    expect(isApiTokenActionEffectWithinTargetV1(limited, 'machines.managed.list', machine)).toBe(false);
+  });
+
+  it('names every computer a new Environment would use', () => {
+    expect(readApiTokenActionNamedTargetsV1('deployments.environments.create', { controllerMachineId: 'm1', buildMachineId: 'm2',
+      firstTargetLink: { machines: [{ machineId: 'm3', installationId: 'i3' }] } }))
+      .toEqual(['m1', 'm2', 'm3'].map(machineId => ({ kind: 'machine', machineId })));
+  });
+
+  it('names every computer a target link or a teardown changes', () => {
+    const named = ['m1', 'm2'].map(machineId => ({ kind: 'machine', machineId }));
+    expect.soft(readApiTokenActionNamedTargetsV1('deployments.targets.link', { replacesLinkId: 'runtime',
+      machines: [{ machineId: 'm1', installationId: 'i1' }, { machineId: 'm2', installationId: 'i2' }] })).toEqual(named);
+    expect.soft(readApiTokenActionNamedTargetsV1('deployments.targets.link', { machines: [], machineId: 'm1' })).toEqual([named[0]]);
+    expect.soft(readApiTokenActionNamedTargetsV1('deployments.teardown', { machines: ['m1', 'm2'] })).toEqual(named);
+    // Without computers both reach every computer of the link.
+    for (const actionId of ['deployments.teardown', 'deployments.domains.add']) {
+      expect.soft(readApiTokenActionNamedTargetsV1(actionId, { targetLinkId: 'runtime' }), actionId).toEqual([null]);
+    }
+  });
+
+  it.each([
+    ['deployments.templates.instantiate', { machineId: 'm1', environment: { controllerMachineId: 'm1', buildMachineId: 'm2' } }],
+    ['deployments.domains.add', { telemetryMachineId: 'm1', placements: [{ machineId: 'm2' }] }],
+    ['deployments.domains.add', { membershipMachines: [{ machineId: 'm1' }], temporaryOrigin: { machineId: 'm2' } }],
+    ['deployments.environments.telemetry.set', { collector: { machineId: 'm2' } }],
+    ['machines.services.adopt', { machineId: 'm1', destination: { controllerMachineId: 'm1', buildMachineId: 'm2' } }],
+    ['deployments.environments.update', { patch: { savedHealthWatcherPin: { machineId: 'm2' } } }],
+    ['deployments.backups.configure', { destinationSetup: { machineId: 'm2' } }],
+    ['deployments.targets.check', { controllerMachineId: 'm2' }],
+    ['machines.access.prepareKeys', { machineId: 'm2' }],
+    ['machines.setup.updates.rollout', { machineId: 'm1', batches: [[{ machineId: 'm1' }], [{ machineId: 'm2' }]] }],
+    ['projects.service.relocate', { sourceMachineId: 'm1', currentTarget: { machineId: 'm1' }, selectedTarget: { machineId: 'm2' } }],
+    ['projects.service.relocate', { sourceMachineId: 'm1', currentTarget: { machineId: 'm2' }, selectedTarget: { machineId: 'm1' } }],
+    ['projects.worker.copy.inspect', { machineId: 'm1', targetMachineId: 'm2' }],
+    ['workspace.sync.relationship.create', { targetMachineId: 'm2' }],
+    ['workspace.sync.relationship.replace', { targetMachineId: 'm2' }],
+    ['workspace.sync.conflicts.list', { controllerMachineId: 'm2' }],
+    ['workspace.sync.conflict.inspect', { controllerMachineId: 'm2' }],
+    ['browser.profile.logins.import', { machineId: 'm1', sourceMachineId: 'm2' }],
+    ['review.import', { machine: { machineId: 'm2' } }],
+    ['providers.connections.create_contribution', { machineId: 'm1', gatewayPlacement: { machineId: 'm2' } }],
+    ['launch_profiles.legacy.convert', { machineId: 'm1', reviewedMapping: { connection: { gatewayPlacement: { machineId: 'm2' } } } }],
+  ])('names every computer that %s names', (actionId, input) => {
+    expect(readApiTokenActionNamedTargetsV1(actionId, input)).toContainEqual({ kind: 'machine', machineId: 'm2' });
+  });
+
+  it('does not let a computer in an Environment patch open that change to the whole Account', () => {
+    const limited = grant({ targets: { sessions: [], machines: ['m1'] } });
+    for (const patch of [{ buildMachineId: 'm1' }, { ingress: { kind: 'edgeCaddy', edgeMachineId: 'm1' } }, { savedHealthWatcherPin: { machineId: 'm1' } }]) {
+      expect(isApiTokenActionEffectWithinTargetV1(limited, 'deployments.environments.update', machine, 'account', { environmentId: 'staging', patch })).toBe(false);
+    }
+  });
+
   it('admits opaque contributed requests only at the pre-open stage and still requires exact resolved identity', () => {
     const allowedId = 'acme.workflow/actions/update-team';
     const g = grant({ actions: { families: [], ids: [allowedId] }, targets: { sessions: ['s1'], machines: [] } });
@@ -458,7 +737,7 @@ describe('API token grant admission', () => {
       session: ['session.approval_profile.set', 'session.bot.face.set', 'session.bot.set', 'session.context.update',
         'session.instructions.set', 'session.memory.set', 'session.status.clear', 'session.status.set_progress',
         'session.status.set_reason', 'session.title.set', 'session.view.toolCalls.set', 'session.voice.preference.set',
-        'widgets.definition.saveFromSession', 'widgets.snapshot.post'],
+        SESSION_WORK_CAPACITY_SET_ACTION_ID_V1, 'widgets.definition.saveFromSession', 'widgets.snapshot.post'],
       machine: ['connectedServices.configuration.replace', 'providers.connections.create_contribution',
         'providers.connections.enabled.set', 'providers.connections.endpoint.set', 'providers.connections.secrets.bind',
         'template.instantiate', 'template.updates.apply', 'workflow.definition.update'],
@@ -543,6 +822,15 @@ describe('API token grant admission', () => {
     expect(isModelRefGrantedV1(grant({ models: [native] }), team)).toBe(false);
     expect(isModelRefGrantedV1(full, team)).toBe(true);
     expect(isModelRefGrantedV1(grant({ models: [native] }), { source: 'native', agentTargetKey: native.agentTargetKey, modelId: native.modelId })).toBe(true);
+  });
+
+  it('grants a model only on its named Account Provider connection', () => {
+    const model = { ...modelA, providerConnectionId: 'provider-1' };
+    const scopedGrant = grant({ models: [model] });
+    const allowed = AccountProviderConnectionSessionModelRefV2Schema.parse({ source: 'account_provider_connection', ...model });
+    const other = AccountProviderConnectionSessionModelRefV2Schema.parse({ ...allowed, providerConnectionId: 'provider-2' });
+    expect(isModelRefGrantedV1(scopedGrant, allowed)).toBe(true);
+    expect(isModelRefGrantedV1(scopedGrant, other)).toBe(false);
   });
 
   it('fails closed on malformed/duplicate constraints and noncanonical browser origins', () => {

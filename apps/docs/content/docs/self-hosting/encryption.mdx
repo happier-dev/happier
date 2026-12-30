@@ -7,13 +7,6 @@ Choose whether your Happier server stores session content **end-to-end encrypted
 
 In E2EE mode (the default), clients encrypt content locally and the server stores ciphertext. In plaintext mode, the live server can read stored session content.
 
-<Callout type="warn" title="Rollout status">
-  Mode-aware storage and token-only credential contracts are still in rollout.
-  The complete keyless external-auth, UI, and daemon onboarding flow is not yet
-  ready for production enablement. Do not enable a production keyless rollout
-  merely because these environment variables or `/v1/features` fields exist.
-</Callout>
-
 ## What changes when plaintext storage is enabled
 
 - **E2EE storage (default):** the server cannot read session transcripts (it stores encrypted blobs).
@@ -61,6 +54,10 @@ Force plaintext only (for deployments that prioritize server-side features):
 HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY=plaintext_only
 ```
 
+This setting alone allows new plaintext accounts through the Home's permitted sign-in methods. Set `HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED=0` to turn off new plaintext accounts.
+
+If your `plaintext_only` Home already had sign-in without a key or certificate sign-in configured to create accounts automatically, those methods can now create plaintext accounts as configured.
+
 ## Account encryption mode
 
 When the server policy is `optional`, an unencrypted account can always turn end-to-end encryption on in **Settings → Account → Sign-in & security**. Turning it off again also needs `HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT=1`; without it, the app says so before you turn encryption on, and an encrypted account sees no toggle. The two modes are:
@@ -105,9 +102,11 @@ HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_CREDENTIALS_AT_REST=none|server_sealed
 HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST=none|server_sealed
 ```
 
-- These settings affect **database storage only**. Wire payloads remain plaintext envelopes for plaintext accounts.
-- Connected Services v3 and plain Artifact storage keep canonical plain envelopes on the wire and seal their database representations when configured.
-- `none` stores the canonical plaintext representation directly in the database.
+In 0.3 development builds, Home Administration saves these choices as pending until
+the server restarts. An explicit deployment environment value takes precedence.
+
+- The active policy applies to new writes, including private Artifact attachments. Wire payloads remain plaintext envelopes for plaintext accounts.
+- `none` stores the canonical plaintext representation directly.
 - `server_sealed` uses the active server storage keyring when configured, while legacy rows remain readable with `HANDY_MASTER_SECRET`. It reduces exposure of database files and backups that do not also contain the matching keys; it is not E2EE and does not protect against a compromised live server that has both.
 
 ### Backup, restore, and master-secret rotation

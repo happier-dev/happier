@@ -8,6 +8,7 @@ import {
 } from '@happier-dev/protocol';
 
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
+import { projectProtectedSessionRunSettings, type ProtectedSessionRunSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
 import type { ExecutionRunHostBridgeContract } from '@/agent/runtime/bridges/executionRun/executionRunBridgeContract';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
@@ -35,6 +36,11 @@ import type { ExecutionRunController } from '@/agent/executionRuns/controllers/t
 import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/testkit/runtime';
 import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import { ExecutionRunTransportErrorCodeSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { createHappierMcpToolExecutor } from '@/mcp/createHappierMcpServer';
+import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import * as daemonAuthority from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
+import { registerExecutionRunActionRpcHandlers } from './actionRpcRegistration';
 
 import {
   createExecutionRunRpcActionDeps,
@@ -60,6 +66,7 @@ function createUnusedExecutionRunBridge(
       const run = this.get(runId);
       return run?.sessionId === sessionId ? run : null;
     },
+    readAdmittedDetachedTranscript: async () => unusedBridgeMethod(),
     deleteForRequest: async () => unusedBridgeMethod(),
     hasAttachedRun(runId) { return this.get(runId)?.sessionId != null; },
     projectPublicState(run) {
@@ -80,7 +87,7 @@ function createUnusedExecutionRunBridge(
     waitForOutput: async () => unusedBridgeMethod(),
     getPublic: () => null,
     listPublic: () => [],
-    listPublicForRequest: () => [],
+    listPublicForRequest: () => ({ runs: [] }),
     getDepthByRunId: () => null,
     getDepthByCallId: () => null,
     start: async () => unusedBridgeMethod(),
@@ -229,7 +236,7 @@ const CURRENT_AGENT_TARGET = {
 
 function createAgentExecutionRunStartExecutor(
   start: ExecutionRunHostBridgeContract['start'],
-  attached: Pick<Parameters<typeof createExecutionRunRpcActionExecutor>[0]['context'], 'attachedRequesterAuthorization' | 'runtimeAccountId'> = {},
+  attached: Pick<Parameters<typeof createExecutionRunRpcActionExecutor>[0]['context'], 'attachedRequesterAuthorization' | 'runtimeAccountId' | 'readHomeServerIdentityId'> = {},
 ) {
   return createExecutionRunRpcActionExecutor({
     manager: {
@@ -249,6 +256,35 @@ function createAgentExecutionRunStartExecutor(
 }
 
 describe('execution-run RPC Action settings provider', () => {
+  it.each(['admitted', 'bare RPC', 'wrong Session', 'wrong Account'] as const)(
+    'starts a guest’s Run only within the exact Session and Account admitted by the daemon (%s)', async (variant) => {
+      const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({
+        runId: 'run_started', callId: 'call_started', sidechainId: 'sidechain_started', status: 'running', startedAtMs: 1,
+      }));
+      const executor = createExecutionRunRpcActionExecutor({
+        manager: createExecutionRunBridgeWithRun({ start }),
+        context: { sessionId: 'sess_1', cwd: '/workspace', guestSession: true, runtimeAccountId: 'guest' },
+        policy: resolveExecutionRunPolicy(),
+        isExecutionRunsEnabled: () => true,
+      });
+      const result = await executor.execute('execution.run.start', AGENT_EXECUTION_RUN_START_REQUEST, {
+        surface: 'rpc', authority: 'account_automation',
+        ...(variant !== 'bare RPC' ? { bypassApprovals: true, admittedSessionRunStarter: {
+          sessionId: variant === 'wrong Session' ? 'sess_2' : 'sess_1',
+          accountId: variant === 'wrong Account' ? 'other' : 'guest',
+        } } : {}),
+      });
+      if (variant === 'admitted') {
+        expect(result).toMatchObject({ ok: true, result: { runId: 'run_started' } });
+        expect(start.mock.calls[0]?.[0]).toMatchObject({ sessionId: 'sess_1', personStarterAccountId: 'guest' });
+      } else {
+        expect(result).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable',
+          failureCause: { nativeErrorReason: 'session_runs_without_requester_sign_in' } });
+        expect(start).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it('checks a running guest Run without needing its launch settings', async () => {
     const executor = createExecutionRunRpcActionExecutor({
       manager: createExecutionRunBridgeWithRun({ ensure: async () => ({ ok: true }) }),
@@ -268,9 +304,9 @@ describe('execution-run RPC Action settings provider', () => {
     const restricted = normalizeActionsSettingsV1({ v: 1, actions: { 'execution.run.start': { enabled: false } } });
     const permitted = normalizeActionsSettingsV1({ v: 1, actions: {} });
     const settings = { ...accountSettingsParse({}), executionRunsNotifyParentOnCompletionDefault: true };
-    const readProtectedRunSettings = vi.fn()
-      .mockResolvedValueOnce({ ...settings, actionsSettingsV1: restricted })
-      .mockResolvedValueOnce({ ...settings, actionsSettingsV1: permitted });
+    const readProtectedRunSettings = vi.fn<() => Promise<ProtectedSessionRunSettings>>()
+      .mockResolvedValueOnce(projectProtectedSessionRunSettings({ settings: { ...settings, actionsSettingsV1: restricted } }))
+      .mockResolvedValueOnce(projectProtectedSessionRunSettings({ settings: { ...settings, actionsSettingsV1: permitted } }));
     const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({
       runId: 'run_started', callId: 'call_started', sidechainId: 'sidechain_started',
       status: 'running', startedAtMs: 1,
@@ -307,21 +343,22 @@ describe('execution-run RPC Action settings provider', () => {
     expect(installs).toBe(1);
   });
 
-  it('says at once that a guest’s own default account isn’t known here, and starts no Run', async () => {
+  it('says at once that the moved Session is missing its Codex default account, and starts no Run', async () => {
     const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({
       runId: 'run_started', callId: 'call_started', sidechainId: 'sidechain_started', status: 'running', startedAtMs: 1 }));
     const run = (settingsWithheld: true | undefined) => createExecutionRunRpcActionExecutor({
       manager: createExecutionRunBridgeWithRun({ start }),
-      context: { sessionId: 'sess_1', cwd: '/workspace', readProtectedRunSettings: async () => ({ ...accountSettingsParse({}),
-        actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {} }), ...(settingsWithheld ? { settingsWithheld } : {}) }) },
+      context: { sessionId: 'sess_1', cwd: '/workspace', readProtectedRunSettings: async () => projectProtectedSessionRunSettings({
+        settings: accountSettingsParse({ actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {} }) }), settingsWithheld,
+      }) },
       policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
       isExecutionRunsEnabled: () => true,
     });
     const caller = { surface: 'rpc', bypassApprovals: true } as const;
     const onDefault = { ...AGENT_EXECUTION_RUN_START_REQUEST, childSelection: 'agentDefault' as const };
-    for (const [action, input] of [['execution.run.start', onDefault], ['execution.run.ensure_or_start', { start: onDefault }]] as const) {
+    for (const [action, input] of [['execution.run.start', onDefault], ['execution.run.ensure_or_start', { sessionId: 'sess_1', start: onDefault }]] as const) {
       await expect(run(true).execute(action, input, caller)).resolves.toMatchObject({ ok: false, errorCode: 'connected_account_not_lent',
-        error: expect.stringContaining('Choose an AI account'),
+        error: expect.stringContaining('default AI account for Codex'),
         ...(action === 'execution.run.start' ? { details: { executionRunStart: { runCreation: 'noRunCreated' } } } : {}) });
     }
     expect(start).not.toHaveBeenCalled();
@@ -334,9 +371,71 @@ describe('execution-run RPC Action settings provider', () => {
     await expect(run(undefined).execute('execution.run.start', onDefault, caller)).resolves.toMatchObject({ ok: true });
   });
 
+  it('uses the encrypted guest’s lent Claude account and saved model for a helper in their Session', async () => {
+    const claude = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+    const agentTargetKey = buildBackendTargetKeyV2(claude);
+    const connectedServices = { v: 2, bindingsByServiceId: {
+      'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: 'guest-claude' },
+    } } as const;
+    const defaultsByAgentTargetKey = { [agentTargetKey]: connectedServices };
+    const providerDefaultModelSelectionsByAgentTargetKeyV1 = { [agentTargetKey]: { v: 1 as const, updatedAt: 1,
+      ref: { agentTargetKey, providerConnectionId: null, modelId: 'claude-haiku-4-5-20251001' } } };
+    const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({
+      runId: 'run_started', callId: 'call_started', sidechainId: 'sidechain_started', status: 'running', startedAtMs: 1,
+    }));
+    const executor = createExecutionRunRpcActionExecutor({
+      manager: createExecutionRunBridgeWithRun({ start }),
+      context: { sessionId: 'sess_1', cwd: '/workspace', serverId: 'home', runtimeAccountId: 'guest',
+        readProtectedRunSettings: async () => ({ ...projectProtectedSessionRunSettings({
+          settings: accountSettingsParse({}), settingsWithheld: true,
+          startValues: { providerDefaultModelSelectionsByAgentTargetKeyV1, defaultsByAgentTargetKey },
+        }) }) },
+      policy: resolveExecutionRunPolicy(),
+      isExecutionRunsEnabled: () => true,
+    });
+    const request = { ...AGENT_EXECUTION_RUN_START_REQUEST, childSelection: 'agentDefault' as const };
+    const caller = { ...APPROVED_INTERNAL_RUNTIME_ACTION_CONTEXT, agentStartContext: CURRENT_SESSION_AGENT_START_CONTEXT,
+      callerPermissionMode: 'yolo' as const, causalPermissionAuthority: {
+        kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'yolo' as const,
+      }, actionRequestAttributionV1: { requestRef: 'turn-2', requester: { serverId: 'home', accountId: 'guest' },
+        persona: { serverId: 'home', sessionId: 'sess_1' }, origin: null } };
+    await expect(executor.execute('execution.run.start', request, caller)).resolves.toMatchObject({
+      ok: false, errorCode: 'connected_account_not_lent',
+    });
+    await expect(executor.execute('execution.run.start', { ...request, backendTarget: claude }, caller))
+      .resolves.toMatchObject({ ok: true, result: { runId: 'run_started' } });
+    expect(start).toHaveBeenCalledOnce();
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ connectedServices,
+      modelSelection: providerDefaultModelSelectionsByAgentTargetKeyV1[agentTargetKey].ref }), expect.objectContaining({ directLeadSessionCaller: true }));
+  });
+
+  it('refuses a contributor’s Agent-default Run when only the Session owner’s settings are available', async () => {
+    const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({
+      runId: 'run_started', callId: 'call_started', sidechainId: 'sidechain_started', status: 'running', startedAtMs: 1,
+    }));
+    const executor = createExecutionRunRpcActionExecutor({
+      manager: createExecutionRunBridgeWithRun({ start }),
+      context: { sessionId: 'sess_1', cwd: '/workspace', serverId: 'home', runtimeAccountId: 'owner',
+        resolveAccountSettings: async () => accountSettingsParse({}) },
+      policy: resolveExecutionRunPolicy(),
+      isExecutionRunsEnabled: () => true,
+    });
+    const run = async (accountId: string) => await executor.execute('execution.run.start',
+      { ...AGENT_EXECUTION_RUN_START_REQUEST, childSelection: 'agentDefault', permissionMode: 'read_only' },
+      { ...APPROVED_INTERNAL_RUNTIME_ACTION_CONTEXT, agentStartContext: CURRENT_SESSION_AGENT_START_CONTEXT,
+        callerPermissionMode: 'yolo', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+        actionRequestAttributionV1: { requestRef: 'turn-2', requester: { serverId: 'home', accountId },
+          persona: { serverId: 'home', sessionId: 'sess_1' }, origin: null } });
+
+    await expect(run('contributor')).resolves.toMatchObject({ ok: false, errorCode: 'connected_account_not_lent',
+      details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+    expect(start).not.toHaveBeenCalled();
+    await expect(run('owner')).resolves.toMatchObject({ ok: true, result: { runId: 'run_started' } });
+  });
+
   it('uses scoped runtime enablement when the endpoint environment permits the Action', async () => {
     vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify({ v: 1, actions: {} }));
-    const listPublicForRequest = vi.fn(() => []);
+    const listPublicForRequest = vi.fn(() => ({ runs: [] }));
     const params = {
       manager: createExecutionRunBridgeWithRun({ listPublicForRequest }),
       context: { sessionId: 'sess_1', cwd: '/workspace' },
@@ -371,7 +470,7 @@ describe('execution-run RPC Action settings provider', () => {
       actions: {},
       approvalWaivedSurfaces: { 'execution.run.list': ['agent'] },
     }));
-    const listPublicForRequest = vi.fn(() => []);
+    const listPublicForRequest = vi.fn(() => ({ runs: [] }));
     const approvalsCreate = vi.fn<NonNullable<ExecutionRunRpcApprovalDeps['approvalsCreate']>>(
       async () => ({ artifactId: 'approval_execution_run_list' }),
     );
@@ -454,7 +553,7 @@ describe('execution-run RPC Action settings provider', () => {
       v: 1,
       actions: { 'execution.run.list': { enabled: false } },
     }));
-    const listPublicForRequest = vi.fn(() => []);
+    const listPublicForRequest = vi.fn(() => ({ runs: [] }));
     const params = {
       manager: createExecutionRunBridgeWithRun({ listPublicForRequest }),
       context: { sessionId: 'sess_1', cwd: '/workspace' },
@@ -510,6 +609,39 @@ describe('createExecutionRunRpcActionExecutor', () => {
     expect(calls).toEqual([{ v: 1, sessionId: 'sess_1', actionId: request.actionId, input: request.input, authority: 'present_user' }]);
   });
 
+  it.each([false, true])('only an admitted Agent step can carry Workflow failure ownership (%s)', async (admittedStep) => {
+    const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({
+      runId: 'run_started', callId: 'call_started', sidechainId: 'sidechain_started',
+    }));
+    const deps = createExecutionRunRpcActionDeps({
+      manager: createUnusedExecutionRunBridge({ start }),
+      context: { sessionId: null, cwd: '/workspace' },
+      policy: resolveExecutionRunPolicy(),
+      isExecutionRunsEnabled: () => true,
+    });
+    const runId = 'workflow_run_1';
+    await expect(deps.executionRunStart?.(null, {
+      ...AGENT_EXECUTION_RUN_START_REQUEST,
+      sessionId: null,
+      intent: 'agent',
+      backendTarget: CURRENT_AGENT_TARGET,
+      retentionPolicy: 'resumable',
+      workflowOwnsRunFailure: true,
+    }, {
+      runtimeAccountContext: {
+        surface: 'rpc',
+        executionRunWorkflowRunId: runId,
+        actionCaller: {
+          kind: 'workflowRun',
+          runId,
+          authorization: { admittedPermissionCeiling: 'yolo', principal: { kind: 'host' } },
+        },
+        ...(admittedStep ? { admittedWorkflowStepStart: 'execution.run.start' } : {}),
+      },
+    })).resolves.toMatchObject({ runId: 'run_started' });
+    expect(start.mock.calls[0]?.[0].workflowOwnsRunFailure).toBe(admittedStep ? true : undefined);
+  });
+
   it('binds the exact Workflow observation sink to a detached start with a local input id', async () => {
     const workflowObservationSink = { commit: vi.fn(async () => undefined) };
     const start = vi.fn(async () => ({
@@ -535,6 +667,31 @@ describe('createExecutionRunRpcActionExecutor', () => {
       localInputId: 'workflow-input-1',
       workflowObservationSink,
     }), undefined);
+  });
+
+  it('keeps the detached parent’s access key when its admitted caller starts a child', async () => {
+    const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({
+      runId: 'run_child', callId: 'call_child', sidechainId: 'sidechain_child',
+    }));
+    const requester = { accountId: 'guest', serverId: 'home', machineId: 'machine', installationId: 'installation' };
+    const parent = createExecutionRunBridgeWithRun().get('run_1')!;
+    const guestWorkKey = Buffer.alloc(32, 7).toString('base64');
+    const deps = createExecutionRunRpcActionDeps({
+      manager: createUnusedExecutionRunBridge({ start,
+        getForRequest: async (id, sessionId, scope) => id === parent.runId && sessionId === null && scope?.accountId === requester.accountId
+          ? { ...parent, sessionId: null, admittedAccountId: requester.accountId, requesterWorkAttributionV1: requester, guestWorkKey }
+          : null,
+      }),
+      context: { sessionId: null, cwd: '/workspace', serverId: 'home', runtimeAccountId: 'owner' },
+      policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+      isExecutionRunsEnabled: () => true,
+    });
+
+    await expect(deps.executionRunStart?.(null, { ...AGENT_EXECUTION_RUN_START_REQUEST, sessionId: null }, {
+      requesterWorkAttributionV1: requester,
+      runtimeAccountContext: { surface: 'agent', authority: 'account_automation', runtimeRunId: parent.runId },
+    })).resolves.toMatchObject({ runId: 'run_child' });
+    expect(start.mock.calls[0]?.[0]).toMatchObject({ admittedAccountId: 'guest', requesterWorkAttributionV1: requester, guestWorkKey });
   });
 
   it('returns a protocol-valid refusal when a private detached send lost its original authority', async () => {
@@ -794,18 +951,23 @@ describe('createExecutionRunRpcActionExecutor', () => {
     retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', launchOrigin,
   });
   const ownerDraft = { kind: 'session' as const, sessionId: 'sess_1', draftCorrelationId: 'owner-draft' };
+  const discussionDraft = { kind: 'discussion' as const, serverId: 'server-1', discussionId: 'discussion-1',
+    messageIds: ['message-1'], draftCorrelationId: 'discussion-draft' };
   const ownerCall = {
     surface: 'rpc' as const, authority: 'present_user' as const, defaultSessionId: 'sess_1',
     rpcSessionAuthorization: { kind: 'session.write' as const, authority: 'sessionOwner' as const, sessionId: 'sess_1' },
   };
 
-  it.each(['execution.run.start', 'execution.run.ensure_or_start'] as const)('keeps the Session owner’s draft link through %s', async actionId => {
+  it.each([
+    ['execution.run.start', 'Session', ownerDraft], ['execution.run.ensure_or_start', 'Session', ownerDraft],
+    ['execution.run.start', 'Discussion', discussionDraft], ['execution.run.ensure_or_start', 'Discussion', discussionDraft],
+  ] as const)('keeps the Session owner’s draft link through %s from a %s', async (actionId, _from, draft) => {
     const start = vi.fn(async () => ({ runId: 'run_started_1', callId: 'call_started_1', sidechainId: 'sidechain_started_1' }));
-    const { sessionId, ...request } = draftStart(ownerDraft);
+    const { sessionId, ...request } = draftStart(draft);
     const result = await createAgentExecutionRunStartExecutor(start).execute(actionId,
       actionId === 'execution.run.start' ? { sessionId, ...request } : { sessionId, runId: null, resume: false, start: request }, ownerCall);
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-    expect(start).toHaveBeenCalledWith(expect.objectContaining({ launchOrigin: ownerDraft }), undefined);
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ launchOrigin: draft }), undefined);
   });
 
   it.each([
@@ -830,6 +992,24 @@ describe('createExecutionRunRpcActionExecutor', () => {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     expect(start.mock.calls[0]?.[0]).toMatchObject({ requestedBy });
     expect(start.mock.calls[0]?.[0].ownWorkflowStep).toBe(ownWorkflowStep);
+  });
+
+  it.each([
+    { home: 'known', identity: 'home-a', allowed: true },
+    { home: 'unknown', identity: undefined, allowed: false },
+  ])('starts a Run for a person the Session is shared with only while its Home is $home', async ({ identity, allowed }) => {
+    const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'sidechain_1' }));
+    const result = await createAgentExecutionRunStartExecutor(start, { runtimeAccountId: 'owner', readHomeServerIdentityId: () => identity }).execute(
+      'execution.run.start', { ...AGENT_EXECUTION_RUN_START_REQUEST, permissionMode: 'read_only' },
+      { ...ownerCall, actingAccountId: 'contributor', rpcSessionAuthorization: { kind: 'session.write' as const, sessionId: 'sess_1' } });
+    if (allowed) {
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+      expect(start.mock.calls[0]?.[0]).toMatchObject({ requestedBy: { requester: { serverId: 'home-a', accountId: 'contributor' } } });
+    } else {
+      expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_scope_mismatch',
+        details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+      expect(start).not.toHaveBeenCalled();
+    }
   });
 
   it('starts an ordinary Run with only the Crew row prepared by admission', async () => {
@@ -891,6 +1071,8 @@ describe('createExecutionRunRpcActionExecutor', () => {
       { ...ownerCall, rpcSessionAuthorization: { kind: 'session.write' as const, sessionId: 'sess_1' } }, undefined],
     ['an owner receipt for another Session', ownerDraft,
       { ...ownerCall, rpcSessionAuthorization: { ...ownerCall.rpcSessionAuthorization, sessionId: 'sess_2' } }, undefined],
+    ['a person the Session is shared with, from a Discussion', discussionDraft,
+      { ...ownerCall, rpcSessionAuthorization: { kind: 'session.write' as const, sessionId: 'sess_1' } }, undefined],
     ['a draft from another Session', { ...ownerDraft, sessionId: 'sess_2' }, ownerCall, undefined],
     ['an automation on the owner’s Account', ownerDraft, { ...ownerCall, authority: 'account_automation' as const }, undefined],
     ['an agent carried over the owner’s receipt', ownerDraft, { ...ownerCall, sessionActionOrigin: {
@@ -902,6 +1084,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     await expect(createAgentExecutionRunStartExecutor(start, attached).execute('execution.run.ensure_or_start',
       { sessionId, runId: null, resume: false, start: request }, context)).resolves.toMatchObject({
       ok: false, error: expect.stringContaining('require non-empty instructions'),
+      details: { executionRunStart: { runCreation: 'noRunCreated' } },
     });
     expect(start).not.toHaveBeenCalled();
   });
@@ -967,6 +1150,79 @@ describe('createExecutionRunRpcActionExecutor', () => {
     await expect(start('granted-model')).resolves.toMatchObject({ ok: true });
   });
 
+  it.each([
+    { actionId: 'review.follow_up', input: { findingIds: ['finding_1'], messageMarkdown: 'Please explain.' } },
+    { actionId: 'review.new_round', input: {} },
+  ])('admits $actionId for the calling Run’s guest or the person who asked', async ({ actionId, input }) => {
+    const guest = { accountId: 'guest', serverId: 'home', machineId: 'machine_1', installationId: 'installation_1' };
+    const target = createExecutionRunBridgeWithRun().get('run_1')!;
+    const applyAction = vi.fn<ExecutionRunHostBridgeContract['applyAction']>(async () => ({
+      ok: true, result: { runId: 'child', callId: 'child-call', sidechainId: 'child-sidechain',
+        ...(actionId === 'review.new_round' ? { reviewRound: { reviewId: 'review_1', roundOrdinal: 2 } } : {}) },
+    }));
+    const executor = createExecutionRunRpcActionExecutor({
+      manager: createExecutionRunBridgeWithRun({ applyAction, get: runId => {
+        if (runId === target.runId) return { ...target, intent: 'review', admittedAccountId: 'owner' };
+        return runId === 'calling-run' ? { ...target, runId, admittedAccountId: guest.accountId,
+          requesterWorkAttributionV1: guest, installedReviewCustody: 'refused' } : null;
+      } }),
+      context: { sessionId: 'sess_1', cwd: '/workspace', serverId: 'home', runtimeAccountId: 'owner' },
+      policy: resolveExecutionRunPolicy(),
+      isExecutionRunsEnabled: () => true,
+    });
+    const sessionId = 'sess_1';
+    const daemonPolicy = vi.spyOn(daemonAuthority, 'readCurrentRunnerAgentStartPolicyV1')
+      .mockResolvedValue(accountSettingsParse({}));
+    onTestFinished(() => daemonPolicy.mockRestore());
+    const sessionClient = createMutableApiSessionClientFixture({
+      sessionId, metadataPermissionMode: 'yolo', serverBinding: { serverId: 'home', serverUrl: 'http://home.example' },
+    });
+    const session: HappyMcpSessionClient = sessionClient;
+    registerExecutionRunActionRpcHandlers(sessionClient.rpcHandlerManager, {
+      executor, defaultSessionId: sessionId, serverId: 'home', runtimeAccountId: 'owner',
+    });
+    session.getAgentStartRunCaller = () => ({ hostSessionId: sessionId, callingRunId: 'calling-run', callingRunDepth: 0 });
+    let requester: { serverId: string; accountId: string } | null = null;
+    session.getActiveTurnAdmissionWitness = () => ({
+      turnId: 'turn-2', inputId: 'input-2', userMessageSeq: 2, userMessageSeqs: [2],
+      callerPermissionMode: 'yolo',
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+      actionRequestAttributionV1: { requestRef: 'turn-2', requester, persona: { serverId: 'home', sessionId }, origin: null },
+      agentStartCaller: CURRENT_SESSION_AGENT_START_CONTEXT.caller,
+    });
+    const tools = createHappierMcpToolExecutor(session, {
+      authorityScope: 'session', sessionCredentials: { token: 'session-only-fixture', encryption: null },
+      actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false,
+        accountSettings: accountSettingsParse({ actionsSettingsV1: { v: 1, actions: {},
+          approvalWaivedSurfaces: { 'execution.run.action': ['agent'], 'review.new_round': ['agent'] },
+        } }),
+      }),
+    });
+    const request = { sessionId, runId: target.runId, actionId, input };
+    const ask = async () => {
+      if (actionId === 'review.follow_up') {
+        return await tools.executeTool({ toolName: 'action_execute', args: { actionId: 'execution.run.action', input: request } });
+      }
+      // The public nested New round is projected to the semantic Review action.
+      // At Run dispatch, exercise its admitted child using the same private caller context.
+      const { actionRequestAttributionV1, causalPermissionAuthority, callerPermissionMode } = session.getActiveTurnAdmissionWitness!()!;
+      return await executor.execute('execution.run.action', request, {
+        ...APPROVED_INTERNAL_RUNTIME_ACTION_CONTEXT, runtimeAccountId: 'owner', runtimeRunId: 'calling-run',
+        actionCaller: CURRENT_SESSION_AGENT_START_CONTEXT.caller,
+        actionRequestAttributionV1, causalPermissionAuthority, callerPermissionMode,
+      });
+    };
+    const agentResult = await ask();
+    requester = { serverId: 'home', accountId: 'owner' };
+    const ownerResult = await ask();
+    expect(agentResult, JSON.stringify(agentResult)).toMatchObject({ ok: true });
+    expect(ownerResult, JSON.stringify(ownerResult)).toMatchObject({ ok: true });
+    expect(applyAction.mock.calls.map(([, , options]) => options?.reviewRoundCustody)).toEqual([
+      expect.objectContaining({ admittedAccountId: 'guest', requesterWorkAttributionV1: guest, installedReviewCustody: 'refused' }),
+      expect.objectContaining({ admittedAccountId: 'owner', installedReviewCustody: undefined }),
+    ]);
+  });
+
   it('keeps Home-qualified Discussion provenance without treating it as Session authority', async () => {
     const start = vi.fn(async () => ({
       runId: 'run_started_1',
@@ -1025,7 +1281,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     }, { surface: 'rpc', agentStartContext: CURRENT_SESSION_AGENT_START_CONTEXT })).resolves.toMatchObject({ ok: true });
     expect(start).toHaveBeenCalledWith(expect.objectContaining({
       backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
-    }), undefined);
+    }), { directLeadSessionCaller: true });
   });
 
   it.each([
@@ -1053,6 +1309,34 @@ describe('createExecutionRunRpcActionExecutor', () => {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { runId: 'run_child_1' } });
     // Only the owner's own request takes the owner's accounts back.
     expect(start.mock.calls[0]?.[0].admittedAccountId ?? null).toBe(childOf);
+  });
+
+  it('carries the admitted Session request through ensure-or-start', async () => {
+    const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({
+      runId: 'run_started_1', callId: 'call_started_1', sidechainId: 'sidechain_started_1',
+    }));
+    const executor = createAgentExecutionRunStartExecutor(start);
+    const context = {
+      surface: 'agent' as const,
+      defaultSessionId: 'sess_1',
+      actionCaller: CURRENT_SESSION_AGENT_START_CONTEXT.caller,
+      callerPermissionMode: 'yolo' as const,
+      agentStartContext: CURRENT_SESSION_AGENT_START_CONTEXT,
+      sessionInputSource: { sourceSessionId: 'sess_1', sourceTurnId: 'origin-turn',
+        sourceInputId: 'helper-return', requestLocalId: 'person-request', via: 'action' as const },
+    };
+
+    const result = await executor.execute('execution.run.ensure_or_start', { start: AGENT_EXECUTION_RUN_START_REQUEST }, context);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { runId: 'run_started_1', created: true } });
+    expect(start.mock.calls[0]?.[0]).toMatchObject({
+      launchOrigin: { kind: 'session', sessionId: 'sess_1', startedBy: { requestLocalId: 'person-request' } },
+    });
+    const forged = await executor.execute('execution.run.ensure_or_start', {
+      start: { ...AGENT_EXECUTION_RUN_START_REQUEST,
+        launchOrigin: { kind: 'session', sessionId: 'sess_1', startedBy: { requestLocalId: 'other-request' } } },
+    }, context);
+    expect(forged).toMatchObject({ ok: false });
+    expect(start).toHaveBeenCalledTimes(1);
   });
 
   it.each(['execution.run.start', 'execution.run.ensure_or_start'] as const)('carries the trusted Workflow identity through %s instead of caller input', async actionId => {
@@ -1217,7 +1501,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     }), undefined);
   });
 
-  it('normalizes partial explicit review intent input before creating a run', async () => {
+  it('starts a reviewer with its admitted tool and prompt choices', async () => {
     const start = vi.fn(async () => ({
       runId: 'run_started_1',
       callId: 'call_started_1',
@@ -1225,9 +1509,14 @@ describe('createExecutionRunRpcActionExecutor', () => {
     }));
     const executor = createAgentExecutionRunStartExecutor(start);
 
+    const capabilitySelection = { mcp: { v: 1, forceIncludeServerIds: ['review-tools'] } };
+    const codingPromptBehaviorOverrides = { responseOptions: 'disabled' } as const;
+
     await expect(executor.execute('execution.run.start', {
       ...AGENT_EXECUTION_RUN_START_REQUEST,
       intent: 'review',
+      capabilitySelection,
+      codingPromptBehaviorOverrides,
       permissionMode: 'read_only',
       intentInput: {
         changeType: 'committed',
@@ -1235,6 +1524,8 @@ describe('createExecutionRunRpcActionExecutor', () => {
       },
     }, { surface: 'rpc' })).resolves.toMatchObject({ ok: true });
     expect(start).toHaveBeenCalledWith(expect.objectContaining({
+      capabilitySelection: { mcp: expect.objectContaining(capabilitySelection.mcp) },
+      admittedRunPromptBehaviorOverrides: codingPromptBehaviorOverrides,
       intentInput: expect.objectContaining({
         reviewers: [{ kind: 'engine', engineId: 'codex' }],
         instructions: 'Inspect the change.',
@@ -1318,24 +1609,26 @@ describe('createExecutionRunRpcActionExecutor', () => {
 
   it('says why a Run takes no message this way, so the Agent knows what to do next', async () => {
     const send = vi.fn(async () => ({ ok: true }));
-    const answer = async (status: ExecutionRunState['status'], state: 'current' | 'recoverable' | 'recoverable_with_input' | 'unavailable', input: object) => {
+    const answer = async (status: ExecutionRunState['status'], state: 'current' | 'recoverable' | 'recoverable_with_input' | 'unavailable', input: object, turnInFlight?: boolean) => {
       const run = { runId: 'run_1', callId: 'call_1', sidechainId: 'sidechain_1', intent: 'delegate',
         backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only', retentionPolicy: 'ephemeral',
         runClass: state === 'recoverable' ? 'long_lived' : 'bounded', ioMode: 'request_response', status, startedAtMs: 1, sessionId: 'sess_1', depth: 0, backendId: 'codex',
         instructions: 'Work.' } satisfies ExecutionRunState;
       const executor = createExecutionRunRpcActionExecutor({
         manager: createUnusedExecutionRunBridge({ get: () => run, send,
-          projectPublicState: () => ({ lifecycle: { v: 1, state } }) as never }),
+          projectPublicState: () => ({ status, runClass: run.runClass, turnInFlight, lifecycle: { v: 1, state } }) as never }),
         context: { sessionId: 'sess_1', cwd: '/workspace' }, policy: resolveExecutionRunPolicy(), isExecutionRunsEnabled: () => true });
       const result = await executor.execute('execution.run.send', { sessionId: 'sess_1', runId: 'run_1', message: 'Continue', resume: true, ...input }, { surface: 'rpc' });
       expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'session_input_target_update_required' });
       return result.ok ? '' : result.error;
     };
     const working = await answer('running', 'current', { localInputId: 'input_1' });
+    const resting = await answer('running', 'recoverable', { localInputId: 'input_1' }, false);
     const ended = await answer('succeeded', 'unavailable', { localInputId: 'input_1' });
     const incomplete = await answer('succeeded', 'recoverable_with_input', {});
     const waiting = await answer('succeeded', 'recoverable', { localInputId: 'input_1' });
     expect(working).toMatch(/still working.*session\.message\.send/u);
+    expect(resting).toMatch(/next message.*session\.message\.send/u);
     expect(ended).toMatch(/new Run/u);
     expect(incomplete).toMatch(/localInputId/u);
     expect(waiting).toMatch(/next message.*session\.message\.send/u);
@@ -1488,7 +1781,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     const start = vi.fn(createUnusedExecutionRunBridge().start);
     const executor = createExecutionRunRpcActionExecutor({
       manager: { ...createUnusedExecutionRunBridge(), start },
-      context: { sessionId: null, cwd: '/workspace', resolveAccountSettings: async () => (await readSnapshot()).settings },
+      context: { sessionId: null, cwd: '/workspace', resolveAccountSettings: async () => (await readSnapshot())?.settings ?? null },
       policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
       isExecutionRunsEnabled: () => true,
     });
@@ -1908,7 +2201,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     expect(start).toHaveBeenNthCalledWith(1, expect.objectContaining({
       permissionMode: 'yolo',
       causalPermissionAuthority: laterTurnAuthority,
-    }), undefined);
+    }), { directLeadSessionCaller: true });
   });
 
   it('does not start an agent execution run when its active-turn authority is missing or malformed', async () => {

@@ -26,6 +26,7 @@ import {
   useHappierCollection,
   type CollectionAnatomy,
 } from '@happier-dev/plugin-ui/components';
+import { useHostDatabaseWorkbench } from '@happier-dev/plugin-ui/hostApi';
 import { createDatabaseMigrationHandoffControl } from '../../insights/migration.js';
 import { useStructure, useWorkbenchInstance } from '../hooks.js';
 import { useWorkbenchReadRecovery, workbenchReadRefusal } from './readRecovery.js';
@@ -139,14 +140,21 @@ function ViewMigrationAction({ relation, targetKey }: Readonly<{ relation: Datab
   const sourceScope = { serverId, machineId };
   const session = surface.target.kind === 'session' ? surface.target.sessionId : null;
   const account = surface.accountScope;
-  const handoff: Omit<SessionInputHandoffInputV1, 'input' | 'idempotencyKey'> = session && account ? {
-    v: 1, delivery: 'compose', sessionChoice: { kind: 'existing',
-      session: { selector: 'sessions', addresses: [{ serverId: account.serverId, sessionId: session }] } },
-  } : {
-    v: 1, delivery: 'compose', sessionChoice: { kind: 'new' },
-    newSession: { kind: 'new', seed: { placement: { kind: 'exactTarget', ...sourceScope,
-      ...(target.kind === 'worktree' ? { directory: target.workspace.rootPath } : {}),
-    } } },
+  const host = useHostDatabaseWorkbench();
+  const handoff = async (): Promise<Omit<SessionInputHandoffInputV1, 'input' | 'idempotencyKey'>> => {
+    if (session && account) return {
+      v: 1, delivery: 'compose', sessionChoice: { kind: 'existing',
+        session: { selector: 'sessions', addresses: [{ serverId: account.serverId, sessionId: session }] } },
+    };
+    const placement = 'environment' in target
+      ? host?.readEnvironmentProjectPlacement?.(target.environment)
+      : { kind: 'exactTarget' as const, ...sourceScope,
+        ...(target.kind === 'worktree' ? { directory: target.workspace.rootPath } : {}),
+      };
+    return {
+      v: 1, delivery: 'compose', sessionChoice: { kind: 'new' },
+      newSession: { kind: 'new', seed: placement ? { placement } : {} },
+    };
   };
   const migration = createDatabaseMigrationHandoffControl({ task: { kind: 'migration', target, sourceScope, engineId: engine },
     view: relation, handoff, idempotencyKey: () => globalThis.crypto.randomUUID() });

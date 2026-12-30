@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 
-import { fetchGitHubLatestRelease, fetchGitHubReleaseByTag, fetchFirstGitHubReleaseByTags } from '../dist/github.js';
+import { fetchGitHubLatestRelease, fetchGitHubReleaseByTag, fetchFirstGitHubReleaseByTags, readGitHubReleaseFailure } from '@happier-dev/release-runtime/github';
 
 function createFetchStub(routeMap) {
   const calls = [];
@@ -128,6 +128,66 @@ test('fetchGitHubReleaseByTag preserves the network failure cause for acquisitio
     assert.equal(error.cause, networkError);
     return true;
   });
+});
+
+test('tag lookup distinguishes an interrupted successful response from invalid JSON', async () => {
+  const server = createServer((request, response) => {
+    response.setHeader('content-type', 'application/json');
+    if (request.url.endsWith('/interrupted')) {
+      response.setHeader('content-length', '100');
+      response.setHeader('connection', 'close');
+    }
+    response.end('{');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const request = (tag) => fetchGitHubReleaseByTag({
+    githubRepo: 'acme/tool', tag, fetchImpl: fetch,
+    apiBaseUrl: `http://127.0.0.1:${server.address().port}`,
+  });
+  try {
+    await assert.rejects(request('malformed'), (error) => {
+      assert.ok(error instanceof SyntaxError);
+      assert.equal(readGitHubReleaseFailure(error), null);
+      return true;
+    });
+    await assert.rejects(request('interrupted'), (error) => {
+      assert.deepEqual(readGitHubReleaseFailure(error), { reason: 'network', status: 500 });
+      return true;
+    });
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('asset-only tag lookup recovers from a transient 404 using the public release page', async () => {
+  const requests = [];
+  const params = {
+    githubRepo: 'acme/tool', tag: 'v1', assetsOnly: true, retryDelayMs: 0,
+    fetchImpl: async (url) => {
+      requests.push(String(url));
+      return requests.length === 1 ? new Response(null, { status: 404 })
+        : new Response('<li><a href="/acme/tool/releases/download/v1/tool.zip">tool</a></li>');
+    },
+  };
+  const release = await fetchGitHubReleaseByTag(params);
+  const url = 'https://github.com/acme/tool/releases/expanded_assets/v1';
+  assert.deepEqual(requests, [url, url]);
+  assert.equal(release.assets[0].name, 'tool.zip');
+
+  requests.length = 0;
+  await assert.rejects(fetchGitHubReleaseByTag({ ...params, transientNotFoundAttempts: 1 }), { status: 404 });
+  assert.deepEqual(requests, [url]);
+
+  const controller = new AbortController();
+  const reason = new Error('Cancel release check');
+  await assert.rejects(fetchGitHubReleaseByTag({
+    ...params, signal: controller.signal,
+    fetchImpl: async () => {
+      controller.abort(reason);
+      return new Response(null, { status: 404 });
+    },
+  }), (error) => error === reason);
 });
 
 test('fetchFirstGitHubReleaseByTags returns first non-404 release', async () => {

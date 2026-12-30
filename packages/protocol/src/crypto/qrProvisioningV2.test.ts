@@ -26,10 +26,9 @@ import {
   verifyHomeQrRendezvousVerifierV2,
 } from './qrProvisioningV2.js';
 
-// Fixed golden fixtures. Every expected byte string below was computed with an
-// independent HMAC-SHA-256/SHA-256/canonical-JSON implementation (Node crypto
-// and Buffer base64url) over these exact inputs; none are derived through the
-// functions under test.
+// Fixed vectors computed independently with Node crypto and Buffer base64url.
+// The invite vectors concatenate the kind byte, raw secret, optional raw
+// requester identity, and UTF-8 tuple before encoding the whole payload.
 const GOLDEN = {
   qrSecretBase64Url: 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc',
   requesterKeyCommitmentBase64Url: 'LoFt7rzXbFyA0M0tF0R4hxZY6OL_QrydSm5IY3LoVrs',
@@ -43,13 +42,13 @@ const GOLDEN = {
   bindingProofReverseBase64Url: 'blgez2qYh8CQDC3YxGithqWqty1dZtQWsQ1Up-G567M',
   rendezvousVerifierHex: '7564512c23402e8ad27d0b19a06264fbc9095273b1bc5824395cb9736a3b1349',
   invitePayloadForward:
-    'eyJkaXJlY3Rpb24iOiJ0cnVzdGVkX2hvbWVfZGlzcGxheXMiLCJleHBpcmVzQXRNcyI6NjEwMDAsImhvbWUiOnsiY2Fub25pY2FsU2VydmVyVXJsIjoiaHR0cHM6Ly9ob21lLmV4YW1wbGUiLCJlbmRwb2ludHMiOlt7ImtpbmQiOiJodHRwcyIsInVybCI6Imh0dHBzOi8vaG9tZS5leGFtcGxlIn1dLCJob21lU2VydmVySWRlbnRpdHlJZCI6InNydl9ob21lIiwicmV2aXNpb24iOjEsInYiOjF9LCJpbnRlbnQiOiJob21lX2RldmljZSIsImlzc3VlZEF0TXMiOjEwMDAsInBhaXJJZCI6InBhaXItMSIsInFyU2VjcmV0QmFzZTY0VXJsIjoiQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3YyIsInYiOjJ9',
+    'AAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHWyJwYWlyLTEiLDEwMDAsNjEwMDAsbnVsbCwic3J2X2hvbWUiLCJodHRwczovL2hvbWUuZXhhbXBsZSIsMSxbbnVsbF0sbnVsbF0',
   invitePayloadForwardWithLabel:
-    'eyJkaXJlY3Rpb24iOiJ0cnVzdGVkX2hvbWVfZGlzcGxheXMiLCJleHBpcmVzQXRNcyI6NjEwMDAsImhvbWUiOnsiY2Fub25pY2FsU2VydmVyVXJsIjoiaHR0cHM6Ly9ob21lLmV4YW1wbGUiLCJlbmRwb2ludHMiOlt7ImtpbmQiOiJodHRwcyIsInVybCI6Imh0dHBzOi8vaG9tZS5leGFtcGxlIn1dLCJob21lU2VydmVySWRlbnRpdHlJZCI6InNydl9ob21lIiwicmV2aXNpb24iOjEsInYiOjF9LCJpbnRlbnQiOiJob21lX2RldmljZSIsImlzc3VlZEF0TXMiOjEwMDAsInBhaXJJZCI6InBhaXItMSIsInFyU2VjcmV0QmFzZTY0VXJsIjoiQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3YyIsInJlcXVlc3RlZERldmljZUxhYmVsIjoiRGVzayBwaG9uZSIsInYiOjJ9',
+    'AAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHWyJwYWlyLTEiLDEwMDAsNjEwMDAsIkRlc2sgcGhvbmUiLCJzcnZfaG9tZSIsImh0dHBzOi8vaG9tZS5leGFtcGxlIiwxLFtudWxsXSxudWxsXQ',
   invitePayloadReverseNoLabel:
-    'eyJkaXJlY3Rpb24iOiJyZXF1ZXN0ZXJfZGlzcGxheXMiLCJleHBpcmVzQXRNcyI6NjEwMDAsImhvbWUiOnsiY2Fub25pY2FsU2VydmVyVXJsIjoiaHR0cHM6Ly9ob21lLmV4YW1wbGUiLCJlbmRwb2ludHMiOlt7ImtpbmQiOiJodHRwcyIsInVybCI6Imh0dHBzOi8vaG9tZS5leGFtcGxlIn1dLCJob21lU2VydmVySWRlbnRpdHlJZCI6InNydl9ob21lIiwicmV2aXNpb24iOjEsInYiOjF9LCJpbnRlbnQiOiJob21lX2RldmljZSIsImlzc3VlZEF0TXMiOjEwMDAsInBhaXJJZCI6InBhaXItMSIsInFyU2VjcmV0QmFzZTY0VXJsIjoiQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3YyIsInJlcXVlc3RlcktleUNvbW1pdG1lbnRCYXNlNjRVcmwiOiJMb0Z0N3J6WGJGeUEwTTB0RjBSNGh4Wlk2T0xfUXJ5ZFNtNUlZM0xvVnJzIiwidiI6Mn0',
+    'AgcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHLoFt7rzXbFyA0M0tF0R4hxZY6OL_QrydSm5IY3LoVrtbInBhaXItMSIsMTAwMCw2MTAwMCxudWxsLCJzcnZfaG9tZSIsImh0dHBzOi8vaG9tZS5leGFtcGxlIiwxLFtudWxsXSxudWxsXQ',
   invitePayloadReverseWithLabel:
-    'eyJkaXJlY3Rpb24iOiJyZXF1ZXN0ZXJfZGlzcGxheXMiLCJleHBpcmVzQXRNcyI6NjEwMDAsImhvbWUiOnsiY2Fub25pY2FsU2VydmVyVXJsIjoiaHR0cHM6Ly9ob21lLmV4YW1wbGUiLCJlbmRwb2ludHMiOlt7ImtpbmQiOiJodHRwcyIsInVybCI6Imh0dHBzOi8vaG9tZS5leGFtcGxlIn1dLCJob21lU2VydmVySWRlbnRpdHlJZCI6InNydl9ob21lIiwicmV2aXNpb24iOjEsInYiOjF9LCJpbnRlbnQiOiJob21lX2RldmljZSIsImlzc3VlZEF0TXMiOjEwMDAsInBhaXJJZCI6InBhaXItMSIsInFyU2VjcmV0QmFzZTY0VXJsIjoiQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3YyIsInJlcXVlc3RlZERldmljZUxhYmVsIjoiRGVzayBwaG9uZSIsInJlcXVlc3RlcktleUNvbW1pdG1lbnRCYXNlNjRVcmwiOiJMb0Z0N3J6WGJGeUEwTTB0RjBSNGh4Wlk2T0xfUXJ5ZFNtNUlZM0xvVnJzIiwidiI6Mn0',
+    'AgcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHLoFt7rzXbFyA0M0tF0R4hxZY6OL_QrydSm5IY3LoVrtbInBhaXItMSIsMTAwMCw2MTAwMCwiRGVzayBwaG9uZSIsInNydl9ob21lIiwiaHR0cHM6Ly9ob21lLmV4YW1wbGUiLDEsW251bGxdLG51bGxd',
 } as const;
 
 const QR_SECRET = new Uint8Array(32).fill(7);
@@ -114,8 +113,10 @@ function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-function jsonPayload(value: Record<string, unknown>): string {
-  return encodeBase64(new TextEncoder().encode(JSON.stringify(value)), 'base64url');
+const FORWARD_METADATA = ['pair-1', 1_000, 61_000, null, 'srv_home', 'https://home.example', 1, [null], null] as const;
+
+function forwardWirePayload(metadata: string, header = Buffer.concat([Buffer.of(0), Buffer.alloc(32, 7)])): string {
+  return Buffer.concat([header, Buffer.from(metadata)]).toString('base64url');
 }
 
 describe('Home QR v2 domain derivation (golden vectors)', () => {
@@ -268,6 +269,25 @@ describe('Home QR v2 invite payload codec (golden vectors)', () => {
     expect(encodeHomeQrInviteV2Payload(INVITE_REVERSE_WITH_LABEL)).toBe(GOLDEN.invitePayloadReverseWithLabel);
   });
 
+  it('writes a same-host relay as a full URL and references its identical machine relay list', () => {
+    const endpointId = 'a'.repeat(64);
+    const relayUrls = ['https://home.example:8443'];
+    const invite: HomeQrInviteV2 = {
+      ...INVITE_FORWARD,
+      home: {
+        ...HOME,
+        endpoints: [...HOME.endpoints, { kind: 'iroh', endpointId, relayUrls }],
+        machineRelayUrls: relayUrls,
+      },
+    };
+    const encodeWire = (relays: readonly (string | number)[]) =>
+      forwardWirePayload(JSON.stringify([...FORWARD_METADATA.slice(0, 7), [null, [endpointId, relays, null]], 1]));
+    const canonical = encodeWire(relayUrls);
+    expect(encodeHomeQrInviteV2Payload(invite)).toBe(canonical);
+    expect(parseHomeQrInviteV2Payload(canonical, { nowMs: NOW_MS })).toEqual(invite);
+    expect(parseHomeQrInviteV2Payload(encodeWire([8443]), { nowMs: NOW_MS })).toBeNull();
+  });
+
   it('round-trips both directions through the opaque bounded payload', () => {
     expect(parseHomeQrInviteV2Payload(GOLDEN.invitePayloadForward, { nowMs: NOW_MS })).toEqual(INVITE_FORWARD);
     expect(parseHomeQrInviteV2Payload(GOLDEN.invitePayloadForwardWithLabel, { nowMs: NOW_MS })).toEqual(INVITE_FORWARD_WITH_LABEL);
@@ -290,129 +310,69 @@ describe('Home QR v2 invite payload codec (golden vectors)', () => {
 });
 
 describe('Home QR v2 invite strict rejection', () => {
-  it('rejects unknown, missing, and out-of-contract fields', () => {
-    const base = { ...INVITE_FORWARD };
-    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...base, extra: 1 }), { nowMs: NOW_MS })).toBeNull();
-    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...base, requestedDeviceLabel: null }), { nowMs: NOW_MS })).toBeNull();
-    const { issuedAtMs: _dropped, ...missingIssued } = base;
-    expect(parseHomeQrInviteV2Payload(jsonPayload(missingIssued), { nowMs: NOW_MS })).toBeNull();
-    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...base, v: 3 }), { nowMs: NOW_MS })).toBeNull();
-    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...base, v: 1 }), { nowMs: NOW_MS })).toBeNull();
-    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...base, intent: 'account' }), { nowMs: NOW_MS })).toBeNull();
-    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...base, intent: 2 }), { nowMs: NOW_MS })).toBeNull();
-    expect(parseHomeQrInviteV2Payload(jsonPayload([]), { nowMs: NOW_MS })).toBeNull();
-    expect(parseHomeQrInviteV2Payload(jsonPayload(null), { nowMs: NOW_MS })).toBeNull();
-  });
-
-  it('requires the direction discriminator on every invite', () => {
-    const { direction: _forwardDirection, ...forwardNoDirection } = INVITE_FORWARD;
-    expect(parseHomeQrInviteV2Payload(jsonPayload(forwardNoDirection), { nowMs: NOW_MS })).toBeNull();
-    expect(() => encodeHomeQrInviteV2Payload(forwardNoDirection as HomeQrInviteV2)).toThrow();
-    const { direction: _reverseDirection, ...reverseNoDirection } = INVITE_REVERSE_NO_LABEL;
-    expect(parseHomeQrInviteV2Payload(jsonPayload(reverseNoDirection), { nowMs: NOW_MS })).toBeNull();
-    expect(() => encodeHomeQrInviteV2Payload(reverseNoDirection as HomeQrInviteV2)).toThrow();
-  });
-
-  it('rejects the reverse-only requester key on forward invites', () => {
-    // The requester public key is reverse-only.
-    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_FORWARD, requesterKeyCommitmentBase64Url: GOLDEN.requesterKeyCommitmentBase64Url }), { nowMs: NOW_MS })).toBeNull();
-    expect(() => encodeHomeQrInviteV2Payload({ ...INVITE_FORWARD, requesterKeyCommitmentBase64Url: GOLDEN.requesterKeyCommitmentBase64Url } as HomeQrInviteV2)).toThrow();
-  });
-
-  it('requires the reverse-only requester public key on requester-displayed invites', () => {
-    const { requesterKeyCommitmentBase64Url: _dropped, ...reverseNoKey } = INVITE_REVERSE_NO_LABEL;
-    expect(parseHomeQrInviteV2Payload(jsonPayload(reverseNoKey), { nowMs: NOW_MS })).toBeNull();
-    expect(() => encodeHomeQrInviteV2Payload(reverseNoKey as HomeQrInviteV2)).toThrow();
-  });
-
-  it('requires an exact 32-byte canonical requester public key on requester-displayed invites', () => {
-    for (const length of [0, 1, 31, 33, 64]) {
-      const key = encodeBase64(new Uint8Array(length), 'base64url');
-      expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_REVERSE_NO_LABEL, requesterKeyCommitmentBase64Url: key }), { nowMs: NOW_MS })).toBeNull();
-      expect(() => encodeHomeQrInviteV2Payload({ ...INVITE_REVERSE_NO_LABEL, requesterKeyCommitmentBase64Url: key } as HomeQrInviteV2)).toThrow();
-    }
-    // Decodes to the same 32 bytes but is not the canonical encoding.
-    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_REVERSE_NO_LABEL, requesterKeyCommitmentBase64Url: GOLDEN.requesterKeyCommitmentNonCanonicalBase64Url }), { nowMs: NOW_MS })).toBeNull();
-    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_REVERSE_NO_LABEL, requesterKeyCommitmentBase64Url: 'not-a-key!' }), { nowMs: NOW_MS })).toBeNull();
-    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_REVERSE_NO_LABEL, requesterKeyCommitmentBase64Url: '' }), { nowMs: NOW_MS })).toBeNull();
-    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_REVERSE_NO_LABEL, requesterKeyCommitmentBase64Url: 8 }), { nowMs: NOW_MS })).toBeNull();
-  });
-
-  it('rejects oversized pair ids and labels', () => {
-    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_FORWARD, pairId: 'p'.repeat(129) }), { nowMs: NOW_MS })).toBeNull();
-    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_FORWARD, pairId: '' }), { nowMs: NOW_MS })).toBeNull();
-    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_REVERSE_WITH_LABEL, requestedDeviceLabel: 'é'.repeat(65) }), { nowMs: NOW_MS })).toBeNull();
-    expect(() => encodeHomeQrInviteV2Payload({ ...INVITE_REVERSE_WITH_LABEL, requestedDeviceLabel: 'é'.repeat(65) })).toThrow();
-  });
-
-  it('rejects malformed base64url and non-canonical payloads', () => {
-    expect(parseHomeQrInviteV2Payload('not-base64url!', { nowMs: NOW_MS })).toBeNull();
-    expect(parseHomeQrInviteV2Payload(`${GOLDEN.invitePayloadForward}=`, { nowMs: NOW_MS })).toBeNull();
-    expect(parseHomeQrInviteV2Payload(encodeBase64(new TextEncoder().encode('not json'), 'base64url'), { nowMs: NOW_MS })).toBeNull();
-    // Schema-valid invite serialized in non-canonical key order must be rejected.
-    const nonCanonical = encodeBase64(
-      new TextEncoder().encode(JSON.stringify({
-        v: INVITE_FORWARD.v,
-        intent: INVITE_FORWARD.intent,
-        direction: INVITE_FORWARD.direction,
-        pairId: INVITE_FORWARD.pairId,
-        home: INVITE_FORWARD.home,
-        qrSecretBase64Url: INVITE_FORWARD.qrSecretBase64Url,
-        issuedAtMs: INVITE_FORWARD.issuedAtMs,
-        expiresAtMs: INVITE_FORWARD.expiresAtMs,
-      })),
-      'base64url',
-    );
-    expect(nonCanonical).not.toBe(GOLDEN.invitePayloadForward);
-    expect(parseHomeQrInviteV2Payload(nonCanonical, { nowMs: NOW_MS })).toBeNull();
-  });
-
-  it('rejects invalid and mismatched Home descriptors', () => {
-    const cases: unknown[] = [
-      { ...HOME, v: 2 },
-      { ...HOME, homeServerIdentityId: '' },
-      { ...HOME, canonicalServerUrl: 'ftp://home.example' },
-      { ...HOME, canonicalServerUrl: 'https://user:pass@home.example' },
-      { ...HOME, revision: 0 },
-      { ...HOME, endpoints: [] },
-      { ...HOME, endpointUnknown: true },
+  it('rejects incomplete or noncanonical metadata and the previous development format', () => {
+    const metadata = JSON.stringify(FORWARD_METADATA);
+    expect(forwardWirePayload(metadata)).toBe(GOLDEN.invitePayloadForward);
+    const cases = [
+      forwardWirePayload('not json'),
+      forwardWirePayload('null'),
+      forwardWirePayload(JSON.stringify(FORWARD_METADATA.slice(0, -1))),
+      forwardWirePayload(JSON.stringify([...FORWARD_METADATA, 'extra'])),
+      forwardWirePayload(` ${metadata}`),
+      forwardWirePayload(metadata.replace('[null]', '["https://home.example"]')),
+      Buffer.from(JSON.stringify(INVITE_FORWARD)).toString('base64url'),
+      ...[Buffer.of(3), Buffer.of(1), Buffer.alloc(31, 7), Buffer.alloc(33, 7)]
+        .map((prefix) => Buffer.concat([prefix, Buffer.from(metadata)]).toString('base64url')),
     ];
-    for (const home of cases) {
-      expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_FORWARD, home }), { nowMs: NOW_MS })).toBeNull();
-      expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_REVERSE_NO_LABEL, home }), { nowMs: NOW_MS })).toBeNull();
+    for (const payload of cases) {
+      expect(parseHomeQrInviteV2Payload(payload, { nowMs: NOW_MS })).toBeNull();
     }
   });
 
-  it('rejects QR secrets that are not exactly 32 canonical base64url bytes', () => {
-    for (const length of [31, 33]) {
-      const secret = encodeBase64(new Uint8Array(length), 'base64url');
-      expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_FORWARD, qrSecretBase64Url: secret }), { nowMs: NOW_MS })).toBeNull();
-      expect(() => encodeHomeQrInviteV2Payload({ ...INVITE_FORWARD, qrSecretBase64Url: secret })).toThrow();
+  it('rejects malformed or noncanonical base64url', () => {
+    const { invitePayloadForward } = GOLDEN;
+    const alternatePaddingBits = `${invitePayloadForward.slice(0, -1)}1`;
+    expect(Buffer.from(alternatePaddingBits, 'base64url')).toEqual(Buffer.from(invitePayloadForward, 'base64url'));
+    for (const payload of ['not-base64url!', `${invitePayloadForward}=`, alternatePaddingBits]) {
+      expect(parseHomeQrInviteV2Payload(payload, { nowMs: NOW_MS })).toBeNull();
     }
-    // The final base64url character carries padding bits: this variant decodes to
-    // the same 32 bytes but is not canonical, and must be rejected.
+  });
+
+  it('checks decoded identity, reachability, times and lengths against the invite schema', () => {
+    const [pairId, issuedAt, expiresAt, label, identity, url, revision, endpoints] = FORWARD_METADATA;
+    const cases: unknown[][] = [
+      ['', issuedAt, expiresAt, label, identity, url, revision, endpoints, null],
+      ['p'.repeat(129), issuedAt, expiresAt, label, identity, url, revision, endpoints, null],
+      [pairId, issuedAt, expiresAt, 'é'.repeat(65), identity, url, revision, endpoints, null],
+      [pairId, issuedAt, expiresAt, label, '', url, revision, endpoints, null],
+      [pairId, issuedAt, expiresAt, label, identity, 'ftp://home.example', revision, endpoints, null],
+      [pairId, issuedAt, expiresAt, label, identity, 'https://user:pass@home.example', revision, endpoints, null],
+      [pairId, issuedAt, expiresAt, label, identity, url, 0, endpoints, null],
+      [pairId, issuedAt, expiresAt, label, identity, url, revision, [], null],
+      [pairId, issuedAt, expiresAt, label, identity, url, revision, endpoints, 0], // HTTPS has no relay list.
+      [pairId, issuedAt, expiresAt, label, identity, url, revision, [['short-endpoint-id', null, null]], null],
+    ];
+    for (const [invalidIssuedAt, invalidExpiresAt] of [
+      [1.5, expiresAt], [-1, expiresAt], [2 ** 60, expiresAt],
+      [issuedAt, 1.5], [issuedAt, -1], [issuedAt, 2 ** 60],
+      [issuedAt, issuedAt], [issuedAt, issuedAt - 1], [issuedAt, issuedAt + HOME_QR_INVITE_V2_MAX_TTL_MS + 1],
+    ]) {
+      cases.push([pairId, invalidIssuedAt, invalidExpiresAt, label, identity, url, revision, endpoints, null]);
+    }
+    for (const metadata of cases) {
+      expect(parseHomeQrInviteV2Payload(forwardWirePayload(JSON.stringify(metadata)), { nowMs: NOW_MS })).toBeNull();
+    }
+  });
+
+  it('requires canonical secret and requester bytes on encode', () => {
     const nonCanonicalSecret = `${GOLDEN.qrSecretBase64Url.slice(0, -1)}d`;
     expect(decodeBase64(nonCanonicalSecret, 'base64url')).toEqual(decodeBase64(GOLDEN.qrSecretBase64Url, 'base64url'));
-    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_FORWARD, qrSecretBase64Url: nonCanonicalSecret }), { nowMs: NOW_MS })).toBeNull();
-  });
-
-  it('rejects unsafe timestamps, expiry ordering, and excessive TTL', () => {
-    const cases: Array<Partial<HomeQrInviteV2>> = [
-      { issuedAtMs: 1.5 },
-      { issuedAtMs: -1 },
-      { issuedAtMs: 2 ** 60 },
-      { expiresAtMs: 1.5 },
-      { expiresAtMs: -1 },
-      { expiresAtMs: 2 ** 60 },
-      { expiresAtMs: 1_000 }, // expires == issued
-      { expiresAtMs: 999 }, // expires < issued
-      { expiresAtMs: 1_000 + HOME_QR_INVITE_V2_MAX_TTL_MS + 1 }, // TTL above the pairing maximum
-    ];
-    for (const patch of cases) {
-      const invite = { ...INVITE_FORWARD, ...patch };
-      expect(parseHomeQrInviteV2Payload(jsonPayload(invite as HomeQrInviteV2), { nowMs: NOW_MS })).toBeNull();
-      expect(() => encodeHomeQrInviteV2Payload(invite as HomeQrInviteV2)).toThrow();
+    for (const value of ['', 'not-a-key!', encodeBase64(new Uint8Array(31), 'base64url'), encodeBase64(new Uint8Array(33), 'base64url')]) {
+      expect(() => encodeHomeQrInviteV2Payload({ ...INVITE_FORWARD, qrSecretBase64Url: value })).toThrow();
+      expect(() => encodeHomeQrInviteV2Payload({ ...INVITE_REVERSE_NO_LABEL, requesterKeyCommitmentBase64Url: value })).toThrow();
     }
+    expect(() => encodeHomeQrInviteV2Payload({ ...INVITE_FORWARD, qrSecretBase64Url: nonCanonicalSecret })).toThrow();
+    expect(() => encodeHomeQrInviteV2Payload({ ...INVITE_REVERSE_NO_LABEL, requesterKeyCommitmentBase64Url: GOLDEN.requesterKeyCommitmentNonCanonicalBase64Url })).toThrow();
   });
 
   it('rejects non-fresh invites against the caller-provided time', () => {
@@ -445,8 +405,11 @@ describe('Home QR v2 invite strict rejection', () => {
     expect(() => encodeHomeQrInviteV2Payload(oversizedInvite)).toThrow();
     // The invite is schema-valid; only the encoded payload budget rejects it.
     expect(HomeQrInviteV2Schema.safeParse(oversizedInvite).success).toBe(true);
-    const manualPayload = jsonPayload(oversizedInvite as unknown as Record<string, unknown>);
-    expect(manualPayload.length).toBeGreaterThan(HOME_QR_INVITE_V2_MAX_PAYLOAD_UTF8_BYTES);
+    const metadata = [...FORWARD_METADATA];
+    const manualPayload = forwardWirePayload(JSON.stringify([
+      ...metadata.slice(0, 7), oversizedHome.endpoints.map(({ endpointId, relayUrls }) => [endpointId, relayUrls, null]), null,
+    ]));
+    expect(Buffer.from(manualPayload, 'base64url').byteLength).toBeGreaterThan(HOME_QR_INVITE_V2_MAX_PAYLOAD_UTF8_BYTES);
     expect(parseHomeQrInviteV2Payload(manualPayload, { nowMs: NOW_MS })).toBeNull();
   });
 
@@ -462,12 +425,13 @@ describe('Home QR v2 invite strict rejection', () => {
 });
 
 describe('Home QR v2 invite direction discriminator', () => {
-  it('accepts both strict direction literals and rejects unknown values', () => {
-    expect(parseHomeQrInviteV2Payload(GOLDEN.invitePayloadForward, { nowMs: NOW_MS })).toEqual(INVITE_FORWARD);
-    expect(parseHomeQrInviteV2Payload(GOLDEN.invitePayloadReverseNoLabel, { nowMs: NOW_MS })).toEqual(INVITE_REVERSE_NO_LABEL);
-    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_FORWARD, direction: 'attacker_displays' }), { nowMs: NOW_MS })).toBeNull();
-    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_FORWARD, direction: 2 }), { nowMs: NOW_MS })).toBeNull();
-    expect(parseHomeQrInviteV2Payload(jsonPayload({ ...INVITE_REVERSE_NO_LABEL, direction: 'trusted_home_displays' }), { nowMs: NOW_MS })).toBeNull();
+  it('requires a valid direction and its corresponding requester identity on encode', () => {
+    const { direction: _forwardDirection, ...noForwardDirection } = INVITE_FORWARD;
+    const { requesterKeyCommitmentBase64Url, ...noReverseIdentity } = INVITE_REVERSE_NO_LABEL;
+    expect(HomeQrInviteV2Schema.safeParse(noForwardDirection).success).toBe(false);
+    expect(HomeQrInviteV2Schema.safeParse({ ...INVITE_FORWARD, direction: 'attacker_displays' }).success).toBe(false);
+    expect(HomeQrInviteV2Schema.safeParse({ ...INVITE_FORWARD, requesterKeyCommitmentBase64Url }).success).toBe(false);
+    expect(HomeQrInviteV2Schema.safeParse(noReverseIdentity).success).toBe(false);
   });
 
   it('keeps each direction in its own canonical payload form', () => {

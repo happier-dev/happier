@@ -22,12 +22,11 @@ function loadAccessProviders(): Promise<AccessProvidersModule> {
     }));
 }
 
-export type LocalRelayAccessConfig = Readonly<{ selection: AccessProviderSelectionV1; route?: AccessProviderRouteV1 }>;
+/** What Happier opened. A command on this computer knows the address, not which Home answers there, and names no owner. */
+export type LocalRelayAccessRoute = Omit<AccessProviderRouteV1, 'ownerId'> & Partial<Pick<AccessProviderRouteV1, 'ownerId'>>;
+export type LocalRelayAccessConfig = Readonly<{ selection: AccessProviderSelectionV1; route?: LocalRelayAccessRoute }>;
 
-/** The Relay install config and the signed-in Machine read the same host record. */
-export async function readLocalRelayAccessConfig(homeDir: string): Promise<LocalRelayAccessConfig | null> {
-    const raw = await readFile(join(homeDir, 'relay', 'access', 'local.json'), 'utf8').catch(() => '');
-    if (!raw.trim()) return null;
+async function decodeLocalRelayAccessConfig(raw: string): Promise<LocalRelayAccessConfig | null> {
     let value: unknown;
     try { value = JSON.parse(raw); } catch { return null; }
     if (!isRecord(value)) return null;
@@ -37,9 +36,40 @@ export async function readLocalRelayAccessConfig(homeDir: string): Promise<Local
     if (!selection.success) return null;
     if (route === undefined) return { selection: selection.data };
     const { AccessProviderRouteV1Schema } = await loadAccessProviders();
-    const parsedRoute = AccessProviderRouteV1Schema.safeParse(route);
+    if (!isRecord(route)) return null;
+    const parsedRoute = AccessProviderRouteV1Schema.safeParse({ ownerId: 'unnamed', ...route });
     if (!parsedRoute.success) return null;
-    return { selection: selection.data, route: parsedRoute.data };
+    const { ownerId, ...address } = parsedRoute.data;
+    return { selection: selection.data, route: 'ownerId' in route ? { ownerId, ...address } : address };
+}
+
+/** The Relay install config and the signed-in Machine read the same host record. */
+export async function readLocalRelayAccessConfig(homeDir: string): Promise<LocalRelayAccessConfig | null> {
+    return await decodeLocalRelayAccessConfig(await readFile(join(homeDir, 'relay', 'access', 'local.json'), 'utf8').catch(() => ''));
+}
+
+/**
+ * The record's text as a command reads it, on this computer or over SSH. A record this version cannot use is
+ * refused: taken for "none", the public address would stay open while its record is deleted and "off" reported.
+ */
+export async function parseHomeRelayAccessRecord(raw: string): Promise<LocalRelayAccessConfig | null> {
+    if (!raw.trim()) return null;
+    const record = await decodeLocalRelayAccessConfig(raw);
+    const { parseRelayAccessConfig, relayAccessProviderDescriptors } = await import('./catalog.js');
+    const selection = record && parseRelayAccessConfig(record.selection, relayAccessProviderDescriptors.filter(descriptor =>
+        descriptor.definition.targets.includes('homeRelay')));
+    if (!selection) {
+        throw Object.assign(new Error('The saved relay access setting of this computer cannot be read, so nothing was changed. Its public address may still be open. Turn that off where it was set up, then delete relay/access/local.json in the Happier folder.'),
+            { code: 'relay_access_record_unreadable' });
+    }
+    return { ...record, selection };
+}
+
+export async function readHomeRelayAccessRecord(homeDir: string): Promise<LocalRelayAccessConfig | null> {
+    return await parseHomeRelayAccessRecord(await readFile(join(homeDir, 'relay', 'access', 'local.json'), 'utf8').catch(error => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return '';
+        throw error;
+    }));
 }
 
 export async function writeLocalRelayAccessConfig(homeDir: string, config: LocalRelayAccessConfig | null): Promise<void> {

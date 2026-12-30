@@ -189,7 +189,7 @@ export function storedComposeDefinitionDigest(source: Pick<StoredComposeDefiniti
 export async function normalizeStoredComposeDefinitionInput(input: DeploymentStoredDefinitionInputV1,
     nativeOrigin?: DeploymentNativeComposeOriginV1): Promise<StoredComposeDefinition> {
     const source = input.from === 'compose' ? input : {
-        document: JSON.stringify({ services: { app: { image: input.image, expose: [String(input.port)] } } }),
+        document: JSON.stringify({ services: { app: { image: input.image, expose: [String(input.port)], restart: 'unless-stopped' } } }),
         profiles: [], services: ['app'], primaryService: 'app',
     };
     return admitStoredComposeDefinition({ kind: 'stored', contentRevision: 1, document: source.document,

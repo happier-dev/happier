@@ -5,6 +5,8 @@ import type { ManagedServiceNativeInstanceV1, ManagedServiceNativeLifecycleV1,
     ManagedServiceNativeLogWatchV1 } from '@happier-dev/plugin-sdk/managed-services';
 import { readJournal } from './journal.js';
 import { watchJournal } from './journalWatch.js';
+import type { ListenerDiscoveryEvidence } from '@happier-dev/deployment-protocol/v1/machineServiceAdapters';
+import { shouldCorrelateListeners } from './listener.js';
 
 const adapter = { pluginId: 'happier.machine.services', localId: 'systemd' } as const;
 type Scope = 'user' | 'system';
@@ -68,10 +70,13 @@ function propertiesObservation(properties: ReadonlyMap<string, string>, unit: st
 
 /** systemctl separates requested units with a blank line and identifies each property set by Id. */
 async function inspectUnits(scope: Scope, units: readonly string[], options?: PluginCancellationOptions, context?: PluginInvocationContext, allLoaded = false) {
-    const observations = new Map<string, ManagedServiceNativeObservationV1>();
+    const observations = new Map<string, { observation: ManagedServiceNativeObservationV1; listenerEvidence?: ListenerDiscoveryEvidence }>();
     if (!units.length || process.platform !== 'linux') return observations;
     // systemctl expands the discovery glob itself. A Machine census never becomes an argv-sized list.
-    const result = await command(scope, ['show', '--no-pager', '--property=Id,LoadState,ActiveState,SubState,MemoryCurrent,ExecMainStartTimestamp,ActiveEnterTimestamp', '--', ...(allLoaded ? ['*.service'] : units)], options, context);
+    const propertiesRequested = 'Id,LoadState,ActiveState,SubState,MemoryCurrent,ExecMainStartTimestamp,ActiveEnterTimestamp';
+    const result = await command(scope, ['show', '--no-pager',
+        `--property=${allLoaded && shouldCorrelateListeners(context) ? propertiesRequested + ',MainPID,ControlGroup' : propertiesRequested}`,
+        '--', ...(allLoaded ? ['*.service'] : units)], options, context);
     if (!result.complete) return observations;
     const selected = new Set(units);
     for (const block of result.output.trim().split(/\r?\n\s*\r?\n/u)) {
@@ -80,14 +85,22 @@ async function inspectUnits(scope: Scope, units: readonly string[], options?: Pl
             return separator < 0 ? [] : [[line.slice(0, separator), line.slice(separator + 1)] as const];
         }));
         const unit = properties.get('Id');
-        if (unit && selected.has(unit)) observations.set(unit, propertiesObservation(properties, unit));
+        if (unit && selected.has(unit)) {
+            const observation = propertiesObservation(properties, unit);
+            const mainPid = Number(properties.get('MainPID'));
+            const processId = Number.isSafeInteger(mainPid) && mainPid > 0 ? mainPid : undefined;
+            const group = properties.get('ControlGroup');
+            const controlGroup = group?.startsWith('/') && group !== '/' ? group : undefined;
+            observations.set(unit, { observation,
+                ...(observation.phase === 'running' && (processId || controlGroup) ? { listenerEvidence: { processId, controlGroup } } : {}) });
+        }
     }
     return observations;
 }
 
 async function inspect(instance: ManagedServiceNativeInstanceV1, options?: PluginCancellationOptions, context?: PluginInvocationContext) {
     const selected = parseInstance(instance);
-    return (await inspectUnits(selected.scope, [selected.unit], options, context)).get(selected.unit)
+    return (await inspectUnits(selected.scope, [selected.unit], options, context)).get(selected.unit)?.observation
         ?? observation(undefined, undefined, undefined, selected.unit);
 }
 
@@ -122,7 +135,8 @@ const lifecycle: ManagedServiceNativeLifecycleV1 = {
     logs: nativeLogs,
     async discover(_machine, options, context) {
         if (process.platform !== 'linux') return { kind: 'unsupported', code: 'systemd_platform_unsupported' };
-        const candidates: Array<{ instance: ManagedServiceNativeInstanceV1; name: string; observation: ManagedServiceNativeObservationV1 }> = [];
+        const candidates: Array<{ instance: ManagedServiceNativeInstanceV1; name: string;
+            observation: ManagedServiceNativeObservationV1; listenerEvidence?: ListenerDiscoveryEvidence }> = [];
         const failures: PluginProjectNativeFailureV1[] = [];
         // One finite query per native manager, only on explicit discovery demand.
         const scopes = ['user', 'system'] as const;
@@ -157,8 +171,12 @@ const lifecycle: ManagedServiceNativeLifecycleV1 = {
             // The same scan supplies establishment facts for the whole reviewed selection.
             // A watch never needs another show subprocess for each accepted row.
             const observations = await inspectUnits(scope, [...units.keys()], options, context, true);
-            for (const [unit, listed] of units) candidates.push({ instance: { adapter, nativeResourceId: `${scope}/${unit}` }, name: unit,
-                observation: observations.get(unit) ?? listed });
+            for (const [unit, listed] of units) {
+                const inspected = observations.get(unit);
+                candidates.push({ instance: { adapter, nativeResourceId: `${scope}/${unit}` }, name: unit,
+                    observation: inspected?.observation ?? listed,
+                    ...(inspected?.listenerEvidence ? { listenerEvidence: inspected.listenerEvidence } : {}) });
+            }
         }
         return { kind: failures.length ? 'partial' : 'ready', candidates, failures };
     },

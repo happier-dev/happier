@@ -3,12 +3,15 @@ import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { storage } from '@/sync/domains/state/storage';
 import { buildReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
 import type { ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
+import { useReviewQuestionRuns } from '../detail/useReviewQuestionRuns';
 import { useReviewFindingsModel } from './useReviewFindingsModel';
 import type { ReviewFindingsMember } from './useReviewFindingsModel';
 import { ReviewFindingBody } from './ReviewFindingBody';
@@ -262,6 +265,8 @@ it('shows an edited current comment body beside its original finding evidence an
 });
 
 it('answers the selected reviewer question even when another reviewer cannot take follow-ups', async () => {
+    const serverId = 'retained-home';
+    storage.getState().applySessions([createSessionFixture({ id: 'retained-session', serverId })]);
     const question = { id: 'session-question', text: 'Which Account?', status: 'open' as const, findingIds: [] };
     const available: ReviewFindingsMember = { runId: 'session-run', backendId: 'claude', reviewerLabel: 'Claude',
         sessionId: 'retained-session', followUp: { available: true }, questions: [question], assumptions: [],
@@ -269,7 +274,7 @@ it('answers the selected reviewer question even when another reviewer cannot tak
     const unavailable: ReviewFindingsMember = { ...available, runId: 'detached-run', sessionId: null, reviewerLabel: 'Detached reviewer',
         followUp: { available: false, reason: 'No retained Session' }, questions: [] };
     const hook = await renderHook(() => useReviewFindingsModel({ members: [available, unavailable], reviewerCount: 2,
-        scope: null, accountLifetime: null, serverId: null, sessionId: null, canAct: true, pending: {},
+        scope: null, accountLifetime: null, serverId, sessionId: null, canAct: true, pending: {},
         onDecideComment: async () => false }));
     try {
         expect(hook.getCurrent().followUp.available).toBe(false);
@@ -315,6 +320,42 @@ it('keeps native finding replies readable from the shared comment window without
         expect(JSON.stringify(screen.tree.toJSON())).not.toContain('Edited persisted reply');
         expect(JSON.stringify(screen.tree.toJSON())).toContain('Later nested reply');
     } finally { await screen.unmount(); }
+});
+
+it('keeps the two source Sessions on their respective findings when opening a saved workflow round', async () => {
+    const runId = 'workflow-run';
+    const reviewers = [
+        { reviewerId: 'step-1-reviewer-1', sessionId: 'session-one', name: 'First Session', backendId: 'claude' },
+        { reviewerId: 'step-2-reviewer-1', sessionId: 'session-two', name: 'Second Session', backendId: 'claude' },
+    ];
+    const round = {
+        reviewId: 'saved-review', ordinal: 1, roundOrdinal: 1, state: 'completed' as const, startedAt: 1, finishedAt: 2,
+        runs: [{ kind: 'workflow' as const, runId }],
+        reviewerIds: reviewers.map(reviewer => reviewer.reviewerId),
+        reviewerDisplayNames: Object.fromEntries(reviewers.map(reviewer => [reviewer.reviewerId, reviewer.name])),
+        reviewerAgentIds: Object.fromEntries(reviewers.map(reviewer => [reviewer.reviewerId, reviewer.backendId])),
+        reviewerQuestionSummaries: reviewers.map(({ reviewerId, backendId }) => ({
+            reviewerId, runRef: { runId, callId: reviewerId, backendId }, questions: [], assumptions: [],
+        })),
+    };
+    const comments = reviewers.map(({ reviewerId, sessionId }, index) => buildReviewCommentFixture({
+        id: sessionId, reviewId: round.reviewId, findingIdentity: String(index + 1).repeat(64),
+        appearances: [{ roundOrdinal: 1, runId, reviewerId, sessionId }],
+        finding: { id: sessionId, title: sessionId, summary: 'Saved finding', severity: 'high', category: 'correctness' },
+    }));
+    const hook = await renderHook(() => {
+        const { members } = useReviewQuestionRuns({ runs: round.runs, round, accountLifetime: null, enabled: true });
+        return useReviewFindingsModel({ members, record: { round, comments }, reviewerCount: reviewers.length,
+            scope: null, accountLifetime: null, serverId: null, sessionId: null, canAct: false, pending: {},
+            onDecideComment: async () => false });
+    });
+    try {
+        const attributionFor = (id: string) => hook.getCurrent().rows.find(row => row.rowId === id)?.attribution;
+        expect(attributionFor('session-one')?.label).toContain('First Session');
+        expect(attributionFor('session-two')?.label).toContain('Second Session');
+        expect(attributionFor('session-one')?.backendIds).toEqual(['claude']);
+        expect(attributionFor('session-two')?.backendIds).toEqual(['claude']);
+    } finally { await hook.unmount(); }
 });
 
 it('names who found a finding whenever the round had several reviewers, the same way for saved and run findings (N7)', async () => {

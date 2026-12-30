@@ -1,4 +1,10 @@
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
+import { Console } from 'node:console';
+import { randomBytes } from 'node:crypto';
+import { sealTerminalProvisioningV3TokenOnlyPayload } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { captureStderr, captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { createIrohNodeNativeModule } from '@happier-dev/iroh-native/node';
 import { existsSync, readFileSync } from 'node:fs';
@@ -103,6 +109,176 @@ describe('remote enrollment carrier composition', () => {
     });
   });
 
+  it.each([
+    { phase: 'enroll-remote', approved: true },
+    { phase: 'enroll-remote', approved: false },
+    { phase: 'wait', approved: true },
+    { phase: 'wait', approved: false },
+    { phase: 'request', approved: true },
+  ] as const)('reports shutdown failure beside the $phase outcome (approved=$approved)', async ({ phase, approved }) => {
+    await withTempDir('happier-enrollment-shutdown-', async homeDir => {
+      env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: origin, HAPPIER_HOME_CARRIER_POLICY: 'automatic' });
+      vi.resetModules();
+      const nativeError = 'private-native-shutdown-detail';
+      let failShutdown = phase !== 'wait';
+      nativeBoundary.addon = {
+        ...addonFailure('home_unreachable'),
+        ensureHomeTunnel: vi.fn(async () => JSON.stringify({ ok: true, result: {
+          tunnelId: 'home-tunnel', endpointHandle: 'helper', homeServerIdentityId: descriptor.homeServerIdentityId,
+          homeEndpointId: 'a'.repeat(64), runtimeOrigin: 'http://127.0.0.1:48123',
+          observedPath: 'relay', carrier: 'iroh', startedAtMs: 1,
+        } })),
+        releaseHomeTunnel: vi.fn(async () => JSON.stringify({ ok: true, result: null })),
+        shutdownEndpoint: vi.fn(async () => JSON.stringify(failShutdown
+          ? { ok: false, error: { code: 'internal_error', message: nativeError } }
+          : { ok: true, result: null })),
+      } satisfies Addon;
+      vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({ features: {},
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } },
+        homeConnectionDescriptor: descriptor,
+      })));
+
+      const { default: axios, AxiosHeaders } = await import('axios');
+      const httpResult = (data: unknown) => ({ data, status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() } });
+      const token = `header.${Buffer.from(JSON.stringify({ sub: 'account', session: 'terminal-enrollment' })).toString('base64url')}.signature`;
+      let response = '';
+      let registeredRow: Record<string, unknown> | undefined;
+      const expiresAt = Date.now() + 240_000;
+      vi.spyOn(axios, 'get').mockImplementation(async url => {
+        if (String(url).endsWith(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1)) {
+          return httpResult(createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
+        }
+        if (String(url).includes('/v1/machines/')) {
+          if (registeredRow) return httpResult({ machine: registeredRow });
+          throw new axios.AxiosError('Absent Machine', 'ERR_BAD_REQUEST', undefined, undefined, {
+            ...httpResult({}), status: 404,
+          });
+        }
+        if (String(url).endsWith('/v1/account/encryption')) return httpResult({ mode: 'plain', updatedAt: 1 });
+        if (String(url).endsWith('/v1/auth/request/status')) {
+          return httpResult(approved ? { status: 'authorized' } : { status: 'not_found', declined: true });
+        }
+        throw new Error(`Unexpected Home GET: ${url}`);
+      });
+      vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
+        if (String(url).endsWith('/v1/auth/request/claim')) {
+          return httpResult({ state: 'authorized', token, response, serverIdentityId: descriptor.homeServerIdentityId });
+        }
+        if (String(url).endsWith('/v1/machines') && body && typeof body === 'object' && 'id' in body) {
+          registeredRow = { ...body, id: body.id, metadataVersion: 0, daemonState: null, daemonStateVersion: 0, storageMode: 'plain' };
+          return httpResult({ machine: registeredRow });
+        }
+        if (String(url).endsWith('/v1/auth/request')) return httpResult({ state: 'requested', expiresAt });
+        throw new Error(`Unexpected Home POST: ${url}`);
+      });
+      function approve(request: {
+        publicKey: string;
+        pairing: { secretB64Url: string; createdAtMs: number; expiresAtMs: number };
+      }) {
+        response = Buffer.from(sealTerminalProvisioningV3TokenOnlyPayload({
+          terminalEphemeralPublicKey: Buffer.from(request.publicKey, 'base64'),
+          pairingSecret: Buffer.from(request.pairing.secretB64Url, 'base64url'),
+          createdAtMs: request.pairing.createdAtMs,
+          expiresAtMs: request.pairing.expiresAtMs,
+          randomBytes: length => new Uint8Array(randomBytes(length)),
+        })).toString('base64');
+      }
+      const { handleAuthCliCommand } = await import('@/cli/commands/auth');
+      const homeTargetInput = { kind: 'descriptor', descriptor, authority: 'trusted_enrollment' } as const;
+      let input = JSON.stringify(homeTargetInput);
+      vi.spyOn(process.stdin, Symbol.asyncIterator).mockImplementation(async function* () {
+        yield Buffer.from(input);
+      });
+      const exit = new Error('test_exit');
+      const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => { throw exit; });
+      const stderr = captureStderr();
+      // Vitest intercepts console output. Route it back to the captured process streams.
+      const processConsole = new Console(process.stdout, process.stderr);
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(processConsole.error.bind(processConsole));
+      try {
+        if (phase === 'enroll-remote') {
+          const { runRemoteHomeEnrollmentFlow, createHappierJsonExecutorFromTextRunner } = await import('@happier-dev/cli-common/systemTasks');
+          const executor = createHappierJsonExecutorFromTextRunner(async (args, options) => {
+            input = options?.input ?? '';
+            let stdout = '';
+            const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk, encodingOrCallback, callback) => {
+              stdout += String(chunk);
+              options?.onStdoutChunk?.(String(chunk));
+              (typeof encodingOrCallback === 'function' ? encodingOrCallback : callback)?.();
+              return true;
+            });
+            try {
+              await handleAuthCliCommand({ args: [...args], rawArgv: [], terminalRuntime: null, signal: options?.signal });
+            } catch (error) {
+              if (error !== exit) throw error;
+            } finally {
+              write.mockRestore();
+            }
+            if (!approved) {
+              const [, refusal] = stdout.trim().split('\n').map(line => JSON.parse(line) as unknown);
+              expect(refusal).toMatchObject({ ok: false, error: { code: 'AUTH_REQUEST_DECLINED' } });
+              expect(exitSpy.mock.calls).toEqual([[1]]);
+            } else if (exitSpy.mock.calls.length > 0) {
+              expect(registeredRow?.id, 'Machine was registered before the guest exited').toEqual(expect.any(String));
+            }
+            return { status: Number(exitSpy.mock.calls[0]?.[0] ?? 0), stdout, stderr: stderr.text() };
+          });
+          const enrollment = runRemoteHomeEnrollmentFlow({
+            executor, homeTargetInput, approvePairingRequest: async request => { if (approved) approve(request); },
+          });
+          if (approved) await expect(enrollment).resolves.toMatchObject({ success: true, encryptionType: 'tokenOnly' });
+          else await expect(enrollment).rejects.toMatchObject({ code: 'AUTH_REQUEST_DECLINED' });
+        } else {
+          const requestOutput = captureStdoutJsonOutput<Parameters<typeof approve>[0]>();
+          let request: Parameters<typeof approve>[0];
+          try {
+            await handleAuthCliCommand({
+              args: ['auth', 'request', '--remote-enrollment', '--home-target-stdin', '--json'],
+              rawArgv: [], terminalRuntime: null,
+            });
+            request = requestOutput.json();
+            expect(request).toMatchObject({ kind: 'remote_home_enrollment_pairing_request' });
+          } finally {
+            requestOutput.restore();
+          }
+          if (phase === 'wait') {
+            if (approved) approve(request);
+            failShutdown = true;
+            const output = captureStdoutJsonOutput();
+            try {
+              const completion = handleAuthCliCommand({
+                args: ['auth', 'wait', '--public-key', request.publicKey, '--json'],
+                rawArgv: [], terminalRuntime: null,
+              });
+              if (approved) {
+                await expect(completion).resolves.toBeUndefined();
+                expect(output.json()).toMatchObject({ success: true, machineId: registeredRow?.id, encryptionType: 'tokenOnly' });
+              } else {
+                await expect(completion).rejects.toBe(exit);
+                expect(exitSpy.mock.calls).toEqual([[1]]);
+                expect(output.json()).toMatchObject({ ok: false, error: { code: 'AUTH_REQUEST_DECLINED' } });
+              }
+            } finally {
+              output.restore();
+            }
+          }
+        }
+        if (approved) expect(exitSpy).not.toHaveBeenCalled();
+        if (approved && phase !== 'request') {
+          expect(registeredRow?.id).toEqual(expect.any(String));
+          const { configuration } = await import('@/configuration');
+          const { readStoredCredentialsForServerId } = await import('@/persistence');
+          expect(await readStoredCredentialsForServerId(configuration.activeServerId)).toMatchObject({ token });
+        }
+        expect(stderr.text().match(/Failed to release the Home connection/g)).toHaveLength(1);
+        expect(stderr.text()).not.toContain(nativeError);
+      } finally {
+        consoleError.mockRestore();
+        stderr.restore();
+      }
+    });
+  });
+
   it.each(['acquisition', 'fallback', 'iroh'] as const)('preserves the failed carrier through the actual guest CLI and controller without re-polling (%s)', async carrier => {
     await withTempDir('happier-enrollment-carrier-', async homeDir => {
       env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: origin, HAPPIER_HOME_CARRIER_POLICY: 'automatic' });
@@ -134,7 +310,7 @@ describe('remote enrollment carrier composition', () => {
       const envelope = JSON.parse(chunks.join(''));
       const code = carrier === 'acquisition' || carrier === 'fallback' ? 'AUTH_ENROLL_REMOTE_CARRIER_UNAVAILABLE' : 'HOME_FEATURES_NETWORK';
       const attemptedCarrier = carrier === 'fallback' ? 'https' : 'iroh';
-      const reason = carrier === 'acquisition' ? 'identity_mismatch' : carrier === 'fallback' ? 'unavailable' : 'transport';
+      const reason = carrier === 'acquisition' ? 'identity_mismatch' : carrier === 'fallback' ? 'home_unreachable' : 'transport';
       const irohAttempt = carrier === 'fallback'
         ? { outcome: 'unavailable', reason: 'home_unreachable' } : undefined;
       expect(envelope).toMatchObject({ ok: false, error: { code, carrierFailure: { attemptedCarrier, reason,

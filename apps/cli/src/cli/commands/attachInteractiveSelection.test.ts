@@ -1,5 +1,4 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
-import { buildAcpConfiguredBackendV1 } from '@happier-dev/protocol';
 
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { buildAttachSelectionModel, formatAttachIneligibilityFooter } from './attachInteractiveSelection';
@@ -44,36 +43,23 @@ describe('formatAttachIneligibilityFooter', () => {
     expect(text).toMatch(/on this computer/i);
   });
 
-  it('keeps remote provider-attach rows from configured plugin backends even when the agent id is not static', async () => {
+  it('probes a remote provider-attach row with its admitted target', async () => {
     const rawSession = createSessionRecordFixture({
-      id: 'sid_plugin_remote_attach_1',
+      id: 'sid_remote_attach_1',
       active: true,
       encryptionMode: 'plain',
       updatedAt: 123,
       metadata: JSON.stringify({
         machineId: 'machine-remote',
-        flavor: 'acp:plugin-review-bot',
-        acpConfiguredBackendV1: buildAcpConfiguredBackendV1({
-          updatedAt: 1,
-          backendId: 'plugin-review-bot',
-          title: 'Plugin Review Bot',
-        }),
+        flavor: 'opencode',
         path: '/repo',
       }),
     });
-    const metadata = {
-      machineId: 'machine-remote',
-      flavor: 'acp:plugin-review-bot',
-      path: '/repo',
-      acpConfiguredBackendV1: buildAcpConfiguredBackendV1({
-        updatedAt: 1,
-        backendId: 'plugin-review-bot',
-        title: 'Plugin Review Bot',
-      }),
-    };
+    const metadata = { path: '/repo' };
     sessionHostBridgeState.evaluateAttachEligibility.mockResolvedValue({
       eligible: true,
-      agentId: 'claude',
+      agentId: 'opencode',
+      backendId: 'opencode',
       attachStrategy: 'provider_attach',
       attachScope: 'remote',
       metadata,
@@ -114,19 +100,19 @@ describe('formatAttachIneligibilityFooter', () => {
 
     expect(model.rows).toEqual([
       expect.objectContaining({
-        sessionId: 'sid_plugin_remote_attach_1',
+        sessionId: 'sid_remote_attach_1',
         annotation: 'remote',
         probeable: true,
         disabled: true,
       }),
     ]);
-    await expect(model.probeSessionIdFn('sid_plugin_remote_attach_1')).resolves.toEqual({
+    await expect(model.probeSessionIdFn('sid_remote_attach_1')).resolves.toEqual({
       reachable: false,
       reason: 'Provider attach target is unreachable.',
     });
     expect(evaluateAvailability).toHaveBeenCalledWith({
       operation: 'attach',
-      sessionId: 'sid_plugin_remote_attach_1',
+      sessionId: 'sid_remote_attach_1',
       metadata,
       depth: 'live',
     });

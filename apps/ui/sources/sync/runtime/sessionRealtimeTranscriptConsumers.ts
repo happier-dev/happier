@@ -21,10 +21,10 @@ import { resolveServerIdForSessionIdFromLocalCache } from '@/sync/runtime/orches
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { isSessionSurfaceVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
 
-let nextConsumerId = 1;
-const mountedTranscriptConsumerIdentitiesByConsumerId = new Map<number, Readonly<{
+type MountedTranscriptConsumer = Readonly<{
     sessionId: string;
     serverId: string | null;
+    sidechainIds?: readonly string[];
     /**
      * Retention-only holds keep a session's materialized transcript resident in memory
      * (see `sync/engine/sessions/sessionTranscriptRetention.ts`) but intentionally do NOT
@@ -32,7 +32,10 @@ const mountedTranscriptConsumerIdentitiesByConsumerId = new Map<number, Readonly
      * on the projection-only routing path.
      */
     retentionOnly: boolean;
-}>>();
+}>;
+
+let nextConsumerId = 1;
+const mountedTranscriptConsumerIdentitiesByConsumerId = new Map<number, MountedTranscriptConsumer>();
 
 type TranscriptConsumerReleaseListener = (sessionId: string) => void;
 
@@ -80,19 +83,13 @@ function resolveRegisteredServerId(sessionId: string, serverId?: string | null):
     return normalizeServerId(serverId) ?? resolveServerIdForSessionIdFromLocalCache(sessionId) ?? null;
 }
 
-function resolveMountedConsumerServerId(
-    consumerId: number,
-    sessionId: string,
-    serverId: string | null,
-    retentionOnly: boolean,
-): string | null {
-    if (serverId) return serverId;
-    const resolvedServerId = resolveRegisteredServerId(sessionId);
+function resolveMountedConsumerServerId(consumerId: number, entry: MountedTranscriptConsumer): string | null {
+    if (entry.serverId) return entry.serverId;
+    const resolvedServerId = resolveRegisteredServerId(entry.sessionId);
     if (!resolvedServerId) return null;
     mountedTranscriptConsumerIdentitiesByConsumerId.set(consumerId, {
-        sessionId,
+        ...entry,
         serverId: resolvedServerId,
-        retentionOnly,
     });
     return resolvedServerId;
 }
@@ -101,6 +98,7 @@ function registerMountedTranscriptConsumer(
     sessionId: string,
     serverId: string | null | undefined,
     retentionOnly: boolean,
+    sidechainIds?: readonly string[],
 ): () => void {
     const normalizedSessionId = normalizeSessionId(sessionId);
     if (!normalizedSessionId) {
@@ -112,6 +110,7 @@ function registerMountedTranscriptConsumer(
         sessionId: normalizedSessionId,
         serverId: resolveRegisteredServerId(normalizedSessionId, serverId),
         retentionOnly,
+        sidechainIds,
     });
     if (!retentionOnly) notifyTranscriptConsumersChanged();
     return () => {
@@ -124,6 +123,21 @@ function registerMountedTranscriptConsumer(
 
 export function registerSessionRealtimeTranscriptConsumer(sessionId: string, serverId?: string | null): () => void {
     return registerMountedTranscriptConsumer(sessionId, serverId, false);
+}
+
+export function registerSessionSidechainTranscriptConsumer(sessionId: string, sidechainIds: readonly string[]): () => void {
+    // The surface's existing Session subscription handles realtime delivery.
+    return registerMountedTranscriptConsumer(sessionId, undefined, true, sidechainIds);
+}
+
+export function readMountedSessionSidechainTranscriptIds(sessionId: string, serverId: string | undefined): Set<string> {
+    const ids = new Set<string>();
+    for (const [consumerId, entry] of mountedTranscriptConsumerIdentitiesByConsumerId) {
+        if (entry.sessionId !== sessionId || !entry.sidechainIds) continue;
+        if (!areServerProfileIdentifiersEquivalent(resolveMountedConsumerServerId(consumerId, entry), serverId)) continue;
+        for (const sidechainId of entry.sidechainIds) ids.add(sidechainId);
+    }
+    return ids;
 }
 
 /**
@@ -146,7 +160,7 @@ export function readMountedSessionRealtimeTranscriptConsumerSessionIds(serverId?
 
     for (const [consumerId, entry] of mountedTranscriptConsumerIdentitiesByConsumerId.entries()) {
         if (entry.retentionOnly) continue;
-        const resolvedServerId = resolveMountedConsumerServerId(consumerId, entry.sessionId, entry.serverId, entry.retentionOnly);
+        const resolvedServerId = resolveMountedConsumerServerId(consumerId, entry);
         if (normalizedServerId && !areServerProfileIdentifiersEquivalent(resolvedServerId, normalizedServerId)) {
             continue;
         }

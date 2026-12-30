@@ -59,22 +59,19 @@ export function createSessionBoardWidgetActionPortV1(
     let first: SessionBoardGetResultV1 | undefined;
     const items: SessionBoardGetResultV1['items'] = [];
     do {
-      const listed = await action({ actionId: 'session.board.get', input: { sessionId, limit: SESSION_BOARD_GET_MAX_LIMIT_V1, ...(cursor ? { cursor } : {}) }, context: scopedContext, signal });
+      const listed = await action({ actionId: 'session.board.get', includeWidgetItems: true, input: { sessionId, limit: SESSION_BOARD_GET_MAX_LIMIT_V1, ...(cursor ? { cursor } : {}) }, context: scopedContext, signal });
       const refused = ActionExecuteFailureSchema.safeParse(listed);
       if (refused.success) return refused.data;
       const inventory = SessionBoardGetResultV1Schema.safeParse(listed);
       if (!inventory.success || inventory.data.serverId !== surface.serverId || inventory.data.sessionId !== sessionId) return fail('invalid_action_output');
       first ??= inventory.data;
-      const itemIds = inventory.data.items.filter(entry => entry.sourceKind === 'widget').map(entry => entry.itemId);
-      if (itemIds.length) {
-        const full = await action({ actionId: 'session.board.get', input: { sessionId, itemIds }, context: scopedContext, signal });
-        const failed = ActionExecuteFailureSchema.safeParse(full);
-        if (failed.success) return failed.data;
-        const opened = SessionBoardGetResultV1Schema.safeParse(full);
-        if (!opened.success || opened.data.serverId !== surface.serverId || opened.data.sessionId !== sessionId) return fail('invalid_action_output');
-        if (opened.data.items.some(entry => entry.item && !isSessionSurfaceItemIdentityCorrespondingV1(entry.itemId, entry.item))) return fail('invalid_action_output');
-        if (opened.data.incomplete) return fail('widget_surface_incomplete');
-        items.push(...opened.data.items.filter(entry => itemIds.includes(entry.itemId)));
+      for (const entry of inventory.data.items) {
+        if (entry.sourceKind !== 'widget') continue;
+        if (!entry.item) return fail('widget_surface_incomplete');
+        if (entry.item.source.kind !== 'widget' || !isSessionSurfaceItemIdentityCorrespondingV1(entry.itemId, entry.item)) {
+          return fail('invalid_action_output');
+        }
+        items.push(entry);
       }
       if (inventory.data.incomplete && !inventory.data.page.hasNext) return fail('widget_surface_incomplete');
       cursor = inventory.data.page.hasNext ? inventory.data.page.cursor ?? undefined : undefined;
@@ -127,7 +124,9 @@ export function createSessionBoardWidgetActionPortV1(
       if (intent.kind === 'add' && existing) return fail('widget_instance_already_exists');
       if (intent.kind !== 'add' && !existing) return fail('widget_instance_not_found');
       const call = async (actionId: 'session.board.item.upsert' | 'session.board.item.remove' | 'session.board.layout.update', input: unknown, instance: unknown) => {
-        const result = await action({ actionId, input, context: { ...context, serverId: surface.serverId }, signal });
+        const result = await action({ actionId, input, context: { ...context, serverId: surface.serverId,
+          ...(intent.kind === 'add' && intent.captureForMove ? { authority: 'account_automation' } : {}),
+        }, signal });
         const corresponding = parseSessionBoardActionPortResultV1(actionId, input, result, { expectedServerId: surface.serverId, expectedSessionId: sessionId });
         if (!corresponding.success) return fail('invalid_action_output');
         const rejected = ActionExecuteFailureSchema.safeParse(result);
@@ -167,15 +166,17 @@ export function createSessionBoardWidgetActionPortV1(
       if (item.source.kind !== 'widget') return fail('widget_instance_not_found');
       const instance = item.source.instance;
       if (intent.kind === 'remove') {
-        if (!board.layout) return fail('widget_placement_required');
+        if (!board.layout && (item.destination !== 'transcript' || intent.boardRevisions)) return fail('widget_placement_required');
         if (intent.expectedInstance && !sameStrictJsonValue(instance, intent.expectedInstance)) return fail('widget_instance_changed');
         if (intent.expectedPresentation && !intent.boardRevisions) {
           const current = capture(board, instanceId);
           if ('ok' in current) return current;
           if (!sameStrictJsonValue(current.expectedPresentation, intent.expectedPresentation)) return fail('widget_placement_changed');
         }
+        const expectedLayoutRevision = intent.boardRevisions?.layoutRevision ?? board.layout?.revision;
         return await call('session.board.item.remove', { sessionId, itemId: existing!.itemId,
-          expectedItemRevision: intent.boardRevisions?.itemRevision ?? existing!.revision, expectedLayoutRevision: intent.boardRevisions?.layoutRevision ?? board.layout.revision }, null);
+          expectedItemRevision: intent.boardRevisions?.itemRevision ?? existing!.revision,
+          ...(expectedLayoutRevision === undefined ? {} : { expectedLayoutRevision }) }, null);
       }
       if (intent.kind === 'rename' || intent.kind === 'inputs' || intent.kind === 'inputs_reset' || intent.kind === 'network') {
         const updated = editSessionBoardWidgetItemV1(item, intent.kind === 'inputs' || intent.kind === 'inputs_reset'

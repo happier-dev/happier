@@ -1,3 +1,5 @@
+import { isOptionalJsonObjectText } from '../../json/isOptionalJsonObjectText.js';
+
 export const CLAUDE_SETTING_SOURCES_V2 = ['user', 'project', 'local'] as const;
 
 export const CLAUDE_REMOTE_DEBUG_CATEGORIES = ['api', 'mcp', 'hooks', 'file', '1p'] as const;
@@ -39,14 +41,7 @@ export function normalizeClaudeUnifiedTerminalResumeChoice(
 
 export function isValidClaudeRemoteAdvancedOptionsJson(raw: string): boolean {
   const trimmed = raw.trim();
-  if (!trimmed) return true;
-  if (trimmed.length > MAX_CLAUDE_REMOTE_ADVANCED_OPTIONS_JSON_CHARS) return false;
-  try {
-    const parsed = JSON.parse(trimmed) as unknown;
-    return Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed));
-  } catch {
-    return false;
-  }
+  return trimmed.length <= MAX_CLAUDE_REMOTE_ADVANCED_OPTIONS_JSON_CHARS && isOptionalJsonObjectText(trimmed);
 }
 
 export function normalizeClaudeRemoteAdvancedOptionsJson(raw: unknown): string {

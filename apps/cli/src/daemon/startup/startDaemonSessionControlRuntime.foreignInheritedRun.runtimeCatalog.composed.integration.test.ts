@@ -2,10 +2,16 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import axios from 'axios';
 import { afterEach, expect, it, vi, onTestFinished } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { FeaturesResponseSchema, SessionExecutionRunBrokerAuthorityResponseV1Schema } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ConnectedAccountSessionModelRefV2Schema } from '@happier-dev/protocol/providers/selection/v2';
+import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionAutoFollowPreferencesResponseSchema, SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';
 import { DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1, DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
@@ -26,6 +32,7 @@ import { resolveDaemonExecutionRunBrokerAuthority } from '@/daemon/executionRunB
 import { createRunnerAgentSessionRuntimeSource } from '@/agent/runtime/session/process/runnerAgentSessionRuntimeSource';
 import { AgentRuntimeDaemonServiceRequestV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { createNativeAgentRuntimeSessionPlanFixture, createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
+import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import { projectEngineRuntimeContributionFromAgent } from '@/agent/runtime/registry/engineRegistry/contributions';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { resolveHostSessionRuntimeFactoryResult } from '@/agent/runtime/session/loop/factoryResult';
@@ -35,7 +42,11 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createSnapshotSessionPendingTransport } from '@/rpc/handlers/executionRuns/sessionRunnerSnapshot.fixture';
 import { registerSessionClientRuntimeHandlers } from '@/api/session/client/executionRuns/registerSessionClientRuntimeHandlers';
 import { applySessionRuntimeControls } from '@/api/session/sessionRuntimeControls';
+import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
+import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { createRoleSourceReader } from '@/session/roles/roleSources';
+import { createSessionRoleContext } from '@/session/roles/sessionRoleContext';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import type { SessionRuntimeControls } from '@/rpc/handlers/sessionControls';
 import type { ExecutionRunHostBridgeContract } from '@/agent/runtime/bridges/executionRun/executionRunBridgeContract';
@@ -66,7 +77,9 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
   const target = { kind: 'builtInAgent' as const, agentId };
   const teamSelection = { kind: 'team_credential_provider_model' as const, teamId: 'shared-team', resourceId: 'shared-resource',
     expectedResourceRevision: 3, deliveryMode: 'brokered' as const, agentTargetKey: `agent:${agentId}`, modelId: 'shared-model' };
-  const features = { status: 'ready' as const, features: FeaturesResponseSchema.parse({ features: { providers: { enabled: true } }, capabilities: {} }) };
+  const features = { status: 'ready' as const, features: FeaturesResponseSchema.parse({
+    features: { execution: { enabled: true, runs: { enabled: true } }, providers: { enabled: true } }, capabilities: {},
+  }) };
   const runAuthority: unknown[] = [];
   const opens: unknown[] = [];
   const foreignAuthority: unknown[] = [];
@@ -126,6 +139,7 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
           let emit; let sequence = 0;
           await appendFile(join(request.cwd, 'foreign-native-opens.jsonl'), JSON.stringify({ model: request.launchEnvironment?.values?.FOREIGN_TEAM_MODEL }) + '\\n');
           return { async send(input) {
+            await appendFile(join(request.cwd, 'foreign-native-tasks.jsonl'), JSON.stringify(input.input.text) + '\\n');
             const event = body => emit({ sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: Date.now(), ...body });
             event({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
             event({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
@@ -173,6 +187,11 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
         rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
           content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } })) }) };
     if (path === '/v1/account/entity-rows/mcp') return { status: 200, data: { status: 'absent' } };
+    if (path === '/v1/machines/machine' || path === '/v1/machines') {
+      const { data } = await homeGet('https://session-home.test/v1/machines/machine', options);
+      const machine = { ...data.machine, kind: 'persistent', active: true, activeAt: Date.now(), revokedAt: null, replacedByMachineId: null };
+      return { status: 200, data: path === '/v1/machines' ? [machine] : { machine } };
+    }
     const response = await homeGet(url, options);
     if (path !== `/v2/sessions/${sessionId}` || response.status !== 200) return response;
     const { session } = V2SessionByIdResponseSchema.parse(response.data);
@@ -205,8 +224,12 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
     startedAt: Date.now(), startedWithCliVersion: '0.0.0' });
   vi.stubEnv(HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY, authorityPath);
   const readControlHttp = daemonControlHttp.readDaemonControlHttpResponse;
+  const controlLifetime = new AbortController();
+  onTestFinished(() => controlLifetime.abort());
   vi.spyOn(daemonControlHttp, 'readDaemonControlHttpResponse').mockImplementation(async input => {
-    const response = await readControlHttp(input);
+    const response = await readControlHttp(input.httpPort === daemon.controlPort ? {
+      ...input, signal: input.signal ? AbortSignal.any([input.signal, controlLifetime.signal]) : controlLifetime.signal,
+    } : input);
     if (input.httpPort === daemon.controlPort && input.path === '/agent-runtime/session/services/v1') {
       const request = AgentRuntimeDaemonServiceRequestV1Schema.parse(input.body);
       const body = JSON.parse(response.body);
@@ -219,11 +242,14 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
   if (!source) throw new Error('Missing retained native source');
   onTestFinished(() => source.retire?.());
   const metadata = createTestMetadata({ path: cwd, machineId: 'machine', runtimeDescriptorV1: { v: 1, agentId, agent: {} },
-    mcpSelectionV1: { v: 1, managedServersEnabled: false, happierToolsEnabled: false,
+    mcpSelectionV1: { v: 1, managedServersEnabled: false, happierToolsEnabled: true,
       forceIncludeServerIds: [], forceExcludeServerIds: [] } });
   let manager: ExecutionRunHostBridgeContract | undefined;
-  const session = createMutableApiSessionClientFixture({ sessionId, metadata, overrides: {
+  const session = createMutableApiSessionClientFixture({ sessionId, metadata,
+    serverBinding: { serverId: 'session-home', serverUrl: 'https://session-home.test' }, overrides: {
     ...createSnapshotSessionPendingTransport('requester'),
+    ownAccountId: 'requester',
+    getServerFeaturesSnapshot: () => features,
     enqueueSessionEventCommitted: async () => ({ persisted: true, delivered: true }),
     enqueueAgentMessageCommitted: async () => ({ persisted: true, delivered: true }),
     setExecutionRunWorkerUpdateSource: value => { manager = value; },
@@ -260,24 +286,25 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
     endpointTemplateId: 'responses',
   });
   let parentUsesConnectedAccount = false;
+  const readAppliedChildSelection: NonNullable<SessionRuntimeControls['readAppliedChildSelection']> = async () => {
+    if (parentUsesConnectedAccount) return {
+      status: 'applied', backendTarget: target, modelId: connectedAccountSelection.modelId,
+      modelSelection: connectedAccountSelection, connectedServices: null,
+    };
+    const applied = nativeParent.readAppliedTeamCredentialModel();
+    return applied ? { status: 'applied', backendTarget: target, modelId: applied.modelId,
+      teamCredentialModel: applied, connectedServices: { v: 2, bindingsByServiceId: {
+        // The parent's Team model was admitted through a brokered Provider purpose.
+        // Its original service selection is also present in the applied readback.
+        'happier.agent.muse/muse-account': { source: 'team_resource', resourceId: applied.resourceId, deliveryMode: 'brokered' },
+      } } } : { status: 'unavailable' };
+  };
   const controls: Partial<SessionRuntimeControls> = {};
   applySessionRuntimeControls(controls, {
     prepareRunTeamCredentialProviderBinding: nativeParent.prepareRunTeamCredentialProviderBinding.bind(nativeParent),
     readPermissionHandler: () => permissions,
     resolveAccountSettingsSnapshot: async () => requester.readAccountSettingsSnapshot(),
-    readAppliedChildSelection: async () => {
-      if (parentUsesConnectedAccount) return {
-        status: 'applied', backendTarget: target, modelId: connectedAccountSelection.modelId,
-        modelSelection: connectedAccountSelection, connectedServices: null,
-      };
-      const applied = nativeParent.readAppliedTeamCredentialModel();
-      return applied ? { status: 'applied', backendTarget: target, modelId: applied.modelId,
-        teamCredentialModel: applied, connectedServices: { v: 2, bindingsByServiceId: {
-          // The parent's Team model was admitted through a brokered Provider purpose.
-          // Its original service selection is also present in the applied readback.
-          'happier.agent.muse/muse-account': { source: 'team_resource', resourceId: applied.resourceId, deliveryMode: 'brokered' },
-        } } } : { status: 'unavailable' };
-    },
+    readAppliedChildSelection,
   });
   const registration = registerSessionClientRuntimeHandlers({ serverId: 'session-home', serverUrl: 'https://session-home.test',
     rpcHandlerManager: session.rpcHandlerManager, token: f.bootstrap.credentials.token, readOwnerAccountCredentials: async () => f.bootstrap.credentials,
@@ -298,6 +325,46 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
     callerAuthority: 'present_user', params: { intent: 'delegate', backendTarget: target, instructions,
       ...(selection ? { teamCredentialModel: selection } : {}),
       permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } });
+  const turn = createNativeAgentSessionOperations({ async send() { return { status: 'admitted' }; }, watch: () => ({ dispose() {} }), dispose() {} },
+    sessionId, undefined, undefined, undefined, undefined, undefined, {
+      context: {} as AgentSessionRuntimeContext, cwd, connectedAccounts: [],
+      capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+      cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+    });
+  await turn.sendTurnPrompt('Use a helper for my task.', {
+    localId: 'message-helper', turnId: 'turn-helper', userMessageSeq: 1, userMessageSeqs: [1],
+    agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+    causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+    actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({ requestRef: 'message-helper',
+      persona: { serverId: 'session-home', sessionId }, messageRole: 'user', origin: null,
+      inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'requester', sessionRelationship: 'owner' } }),
+  });
+  const readRoleSources = createRoleSourceReader({ readPluginRoles: () => [] });
+  const roles = createSessionRoleContext({ readMetadata: () => session.getMetadataSnapshot(), readRoleSources, readAppliedChildSelection,
+    readOrganization: async () => ({ manager: null, origin: null }), readAccountRoleOverrides: () => ({ status: 'ready', overrides: {} }) });
+  const tools = createHappierMcpServer(applyRunnerMcpSessionContext(session, {
+    getSessionRoleContext: () => roles, readRoleSources,
+    getBackendTarget: () => parseBackendTargetKeyV2(teamSelection.agentTargetKey), getPermissionMode: () => 'yolo',
+    getActiveTurnAdmissionWitness: () => turn.readActiveTurnAdmissionWitness?.() ?? null,
+    getActiveTurnPermissionWitness: () => turn.readActiveTurnAdmissionWitness?.() ?? null,
+    getRuntimeLifetimeSignal: () => controlLifetime.signal,
+  }), { authorityScope: 'account', credentials: f.bootstrap.credentials, sessionCredentials: f.bootstrap.credentials });
+  const client = new Client({ name: 'foreign-team-session-agent', version: '1' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await tools.mcp.connect(serverTransport);
+  await client.connect(clientTransport);
+  onTestFinished(async () => {
+    await client.close();
+    await tools.mcp.close();
+    await turn.resetOrDisposeRuntime();
+  });
+  const call = async (actionId: string, input: unknown) => {
+    const reply = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute', arguments: { actionId, input } }));
+    const content = reply.content.find(row => row.type === 'text');
+    if (content?.type !== 'text') throw new Error('Missing tool response');
+    expect(reply.isError, content.text).not.toBe(true);
+    return JSON.parse(content.text) as unknown;
+  };
 
   // Supply a qualified readback through the same parent boundary. The requester
   // runner must refuse a Connected Account route for which it has no launch service.
@@ -310,7 +377,7 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
     status: 'failed',
     resolvedSelection: { source: 'inherited', modelSelection: connectedAccountSelection },
     error: { code: 'provider_authorization_changed' },
-  }));
+  }), { timeout: 10_000 });
   expect(await readFile(join(cwd, 'foreign-native-opens.jsonl'), 'utf8')).toBe(nativeOpensBeforeRefusal);
   parentUsesConnectedAccount = false;
 
@@ -325,16 +392,32 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
   });
   expect(ambientPurposeReads.length).toBeLessThanOrEqual(1);
 
-  const started = await start('Answer using the inherited Team model.');
+  const task = 'Answer using the inherited Team model.';
+  const started = await call('execution.run.start', { intent: 'delegate', backendTarget: target, instructions: task,
+    permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', waitForCompletion: true });
   expect(started, JSON.stringify({ started, daemonFailures })).toMatchObject({ runId: expect.any(String) });
   const run = ExecutionRunStartResponseSchema.parse(started);
+  expect(run.wait).toMatchObject({ ok: true, status: 'succeeded' });
+  expect(JSON.stringify(run.wait)).toContain('FOREIGN_TEAM_NATIVE_CHILD_ANSWER');
+  expect(await readFile(join(cwd, 'foreign-native-tasks.jsonl'), 'utf8')).toContain(task);
   await vi.waitFor(() => expect(manager?.getPublic(run.runId), JSON.stringify(manager?.getPublic(run.runId))).toMatchObject({ status: 'succeeded' }), { timeout: 10_000 });
   expect(manager?.get(run.runId)).toMatchObject({ summary: 'FOREIGN_TEAM_NATIVE_CHILD_ANSWER',
     launch: { selectionSource: 'inherited', teamCredentialModel: teamSelection } });
-  expect(runAuthority).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({
+
+  const delegatedTask = 'Check the decision as a delegate with the inherited Team model.';
+  const delegated = await call('subagents.delegate.start', { backendTargetKeys: [teamSelection.agentTargetKey],
+    instructions: delegatedTask, permissionMode: 'read_only' });
+  expect(delegated).toMatchObject({ results: [{ ok: true, result: { runId: expect.any(String) } }] });
+  const delegatedRun = ExecutionRunStartResponseSchema.parse((delegated as { results: { result: unknown }[] }).results[0]?.result);
+  const delegatedAnswer = await call('execution.run.wait', { runId: delegatedRun.runId });
+  expect(delegatedAnswer).toMatchObject({ ok: true, status: 'succeeded' });
+  expect(JSON.stringify(delegatedAnswer)).toContain('FOREIGN_TEAM_NATIVE_CHILD_ANSWER');
+  expect(await readFile(join(cwd, 'foreign-native-tasks.jsonl'), 'utf8')).toContain(delegatedTask);
+
+  expect(runAuthority).toEqual(Array.from({ length: 3 }, () => expect.objectContaining({
     status: 'current', requestingAccountId: 'requester',
   })));
-  expect(foreignAuthority).toEqual(Array.from({ length: 2 }, () => ({
+  expect(foreignAuthority).toEqual(Array.from({ length: 3 }, () => ({
     status: 'not_current', reason: 'identity_mismatch',
   })));
   const expectedOpen = { resourceId: teamSelection.resourceId, teamId: teamSelection.teamId,
@@ -344,9 +427,10 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
     expect.objectContaining(expectedOpen),
     expect.objectContaining({ ...expectedOpen, consumer: { kind: 'execution_run', executionRunId: explicit.runId } }),
     expect.objectContaining({ ...expectedOpen, consumer: { kind: 'execution_run', executionRunId: run.runId } }),
+    expect.objectContaining({ ...expectedOpen, consumer: { kind: 'execution_run', executionRunId: delegatedRun.runId } }),
   ]);
   const nativeOpens = (await readFile(join(cwd, 'foreign-native-opens.jsonl'), 'utf8')).trim().split('\n').map(row => JSON.parse(row));
-  expect(nativeOpens).toEqual(Array.from({ length: 3 }, () => ({ model: teamSelection.modelId })));
+  expect(nativeOpens).toEqual(Array.from({ length: 4 }, () => ({ model: teamSelection.modelId })));
   const countTransportReads = () => vi.mocked(axios.get).mock.calls.filter(([url]) => {
     const path = new URL(String(url)).pathname;
     return path === '/v1/account/encryption/currentness' || path === `/v2/sessions/${sessionId}`;
@@ -370,9 +454,11 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
   expect(sessionRpc.mock.calls).toHaveLength(readsBeforeRefusal);
 
   brokerResourceAvailable = false;
-  const revoked = ExecutionRunStartResponseSchema.parse(await start('Try using the same Team model after revocation.'));
-  await vi.waitFor(() => expect(manager?.getPublic(revoked.runId)).toMatchObject({ status: 'failed' }));
-  expect(runAuthority).toHaveLength(3);
-  expect(opens).toHaveLength(3);
-  expect((await readFile(join(cwd, 'foreign-native-opens.jsonl'), 'utf8')).trim().split('\n')).toHaveLength(3);
+  const revoked = ExecutionRunStartResponseSchema.parse(await call('execution.run.start', { intent: 'delegate', backendTarget: target,
+    instructions: 'Try using the same Team model after revocation.', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+    runClass: 'bounded', ioMode: 'request_response', waitForCompletion: true }));
+  expect(revoked.wait).toMatchObject({ ok: true, status: 'failed', result: { run: { error: { code: 'resource_unavailable' } } } });
+  expect(runAuthority).toHaveLength(4);
+  expect(opens).toHaveLength(4);
+  expect((await readFile(join(cwd, 'foreign-native-opens.jsonl'), 'utf8')).trim().split('\n')).toHaveLength(4);
 }, 180_000);

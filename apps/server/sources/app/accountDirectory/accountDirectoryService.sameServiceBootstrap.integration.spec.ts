@@ -30,6 +30,7 @@ import {
     prepareSameServiceHomeEntry,
     listAccountHomeDirectory,
     mintAccountHomeLoginAssertion,
+    upsertAccountDirectoryLink,
     upsertAccountHomeDirectoryEntry,
 } from "./accountDirectoryService";
 
@@ -49,7 +50,7 @@ async function ensureSameServiceHomeEntry(params: {
     env?: NodeJS.ProcessEnv;
     resolveHomeConnectionDescriptor?: HomeConnectionDescriptorResolver;
 }) {
-    const preparation = await prepareSameServiceHomeEntry(params);
+    const preparation = await prepareSameServiceHomeEntry({ ...params, env: params.env ?? process.env });
     return inTx((tx) => ensureSameServiceHomeEntryInTx(tx, {
         accountId: params.accountId,
         preparation,
@@ -331,7 +332,7 @@ describe("Account Directory same-service Home bootstrap (integration)", () => {
             data: { publicKey: "same-service-bootstrap-write-boundary" },
             select: { id: true },
         });
-        const preparation = await prepareSameServiceHomeEntry({});
+        const preparation = await prepareSameServiceHomeEntry({ env: process.env });
         expect(preparation.status).toBe("ready");
         harness.resetEnv({ HAPPIER_AUTH_SIGN_IN_SERVICE_MODE: "disabled" });
         const outcome = await inTx((tx) => ensureSameServiceHomeEntryInTx(tx, {
@@ -357,7 +358,7 @@ describe("Account Directory same-service Home bootstrap (integration)", () => {
 
         // The preflight sees only the deployment, which is still `self`; the
         // narrowing is applied where the write is authorized.
-        const preparation = await prepareSameServiceHomeEntry({});
+        const preparation = await prepareSameServiceHomeEntry({ env: process.env });
         expect(preparation.status).toBe("ready");
 
         const outcome = await ensureSameServiceHomeEntry({ accountId: account.id });
@@ -406,6 +407,29 @@ describe("Account Directory same-service Home bootstrap (integration)", () => {
         expect(outcome).toEqual({ status: "not_dual_role", reason: "server_identity_mismatch" });
         expect(await db.accountHomeDirectoryEntry.count({ where: { accountId: account.id } })).toBe(0);
         expect(await db.accountDirectoryLink.count({ where: { accountId: account.id } })).toBe(0);
+    });
+
+    it("refuses a subject already linked by another Home Account without offering relink", async () => {
+        const first = await db.account.create({ data: { publicKey: "issuer-subject-first-owner" } });
+        const second = await db.account.create({ data: { publicKey: "issuer-subject-second-owner" } });
+        const signing = accountDirectorySigningKeyMetadata(process.env);
+        const binding = {
+            issuerServerIdentityId: "srv_distinct_account_service",
+            issuerSubjectId: "one-account-service-subject",
+            issuerSigningKeyId: signing.keyId,
+            issuerSigningPublicKeyBase64Url: signing.publicKeyBase64Url,
+        };
+        await upsertAccountDirectoryLink({ ...binding, accountId: first.id });
+
+        for (const relink of [false, true]) {
+            await expect(upsertAccountDirectoryLink({ ...binding, accountId: second.id, relink }))
+                .rejects.toMatchObject({ code: "invalid_request", statusCode: 400 });
+        }
+        const links = await db.accountDirectoryLink.findMany({
+            where: { issuerServerIdentityId: binding.issuerServerIdentityId },
+            select: { accountId: true },
+        });
+        expect(links).toEqual([{ accountId: first.id }]);
     });
 
     it("fails closed on an existing different link instead of silently relinking", async () => {

@@ -1,6 +1,6 @@
 import { createFetchPluginHttpRuntime, createPluginHttpService } from '@happier-dev/cli-common/plugins/http';
 import { DISCORD_HOME_BOT_INSTALL_PATH_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
-import { type DiscordHomeBotInstallationV1Schema, PluginWebhookDiscordGuildChannelTargetV1Schema, PluginWebhookDiscordInstallationScopeV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { type DiscordHomeBotInstallationV1Schema, PluginWebhookDiscordInstallationTargetV1Schema, PluginWebhookDiscordInstallationScopeV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { z } from 'zod/mini';
 
 import { createOutboundFetch } from '@/app/net/outboundIdentityFetch';
@@ -12,8 +12,6 @@ import { issueSharedInstallationAuthorizationV1 } from '@/app/plugins/webhooks/s
 
 import type { Fastify } from '../../../types';
 import { registerHomeAppInstallationRoutes } from './homeAppInstallationRoutes';
-
-const targetSchema = z.union([z.strictObject({ kind: z.literal('directMessage') }), PluginWebhookDiscordGuildChannelTargetV1Schema]);
 
 async function readInstallationConfig(env: NodeJS.ProcessEnv) {
     const app = readHomeDiscordAppConfiguration(env);
@@ -30,7 +28,7 @@ export function registerDiscordSharedInstallationOAuthRoutes(app: Fastify, optio
     registerHomeAppInstallationRoutes(app, options, {
         provider: 'discord',
         installPath: DISCORD_HOME_BOT_INSTALL_PATH_V1,
-        ask: targetSchema,
+        ask: PluginWebhookDiscordInstallationTargetV1Schema,
         readConfig: readInstallationConfig,
         identity: ({ applicationId, routeId }) => ({ applicationId, routeId }),
         visit: ({ config, redirectUri, state, ask: target }) => ({
@@ -47,12 +45,12 @@ export function registerDiscordSharedInstallationOAuthRoutes(app: Fastify, optio
                 signal: AbortSignal.timeout(Math.max(0, expiresAt.getTime() - Date.now())),
             }).catch(() => null).finally(() => outbound?.close());
             const scope = PluginWebhookDiscordInstallationScopeV1Schema.safeParse(installation?.scope);
-            if (!scope.success) return { error: 'installation_conflict' };
+            if (!installation || !scope.success) return { error: 'installation_conflict' };
             const installationAuthorizationRef = await issueSharedInstallationAuthorizationV1({
                 accountId,
                 routeId: config.routeId,
                 providerInstallationId: discordProviderInstallationIdV1(config.applicationId, scope.data),
-                ...(installation?.installerUserId ? { installerUserId: installation.installerUserId } : {}),
+                installerUserId: installation.installerUserId,
             }, expiresAt);
             return { installation: JSON.stringify({
                 applicationId: config.applicationId, scope: scope.data, installationAuthorizationRef,

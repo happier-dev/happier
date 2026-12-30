@@ -1,0 +1,20 @@
+{
+  "deepSec.options.limit.title": "N premiers fichiers",
+  "deepSec.options.limit.description": "Examine au plus ce nombre de fichiers détectés.",
+  "deepSec.options.limit.unset": "Tous les fichiers",
+  "deepSec.options.folder.unset": "Tout le dépôt",
+  "deepSec.options.concurrency.description": "Définissez combien de lots DeepSec peut examiner à la fois.",
+  "deepSec.options.concurrency.unset": "5 lots",
+  "deepSec.options.thinkingLevel.description": "Définissez le niveau de raisonnement du modèle pendant la revue.",
+  "deepSec.options.thinkingLevel.unset": "xhigh (valeur par défaut de DeepSec)",
+  "deepSec.options.count.title": "Compter les fichiers",
+  "deepSec.options.count.description": "Compte les fichiers avant d’appliquer la limite ou de lancer une investigation payante.",
+  "deepSec.options.changedOnly.title": "Uniquement les fichiers modifiés depuis le dernier audit",
+  "deepSec.options.changedOnly.description": "Réutilise les fichiers traités lors du dernier audit avec cet exécuteur et ce modèle. DeepSec examine les nouveaux fichiers et ceux dont l’analyse était incomplète.",
+  "deepSec.options.openAiAccess.title": "Accès sécurité OpenAI",
+  "deepSec.options.openAiAccess.description": "Choisissez un programme uniquement si OpenAI y a inscrit votre compte ChatGPT. Cela ne fonctionne pas avec une clé API.",
+  "deepSec.options.openAiAccess.unset": "Valeur par défaut de Codex",
+  "deepSec.options.openAiAccess.standard": "Standard",
+  "deepSec.options.openAiAccess.daybreakBlue": "Daybreak Blue",
+  "deepSec.options.openAiAccess.daybreakRed": "Daybreak Red"
+}

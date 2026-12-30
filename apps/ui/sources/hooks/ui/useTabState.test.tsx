@@ -121,7 +121,7 @@ describe('useTabState', () => {
     await act(async () => {
       // Policy is normally fixed for the loaded build. Refresh its real decision
       // through a consumed settings change when this environment boundary changes.
-      getStorage().getState().applySettings({ experiments: !getStorage().getState().settings.experiments });
+      getStorage().getState().applySettingsLocal({ experiments: !getStorage().getState().settings.experiments });
     });
     expect(hook.getCurrent().activeTab).toBe('inbox');
     expect(writes.mock.calls.filter(([key]) => key.startsWith('ui-state:main-app-tab-v1:'))).toEqual([]);

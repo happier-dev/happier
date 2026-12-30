@@ -1,4 +1,5 @@
 import {
+  BackendTargetKeyV2InputSchema,
   BackendTargetKeyV2Schema,
   BackendTargetRefV2Schema,
   buildBackendTargetKeyV2,
@@ -17,6 +18,7 @@ import {
 import { isBuiltInBackendAgentId } from '../profiles/builtInBackendProfiles.js';
 import { EXTERNAL_SESSIONS_AGENT_IDS } from '../sessions/external/sourceCatalog.js';
 import type { RuntimeDescriptorV1 } from '../sessions/metadata/runtimeDescriptorV1.js';
+import { z } from '../zodRuntimePolicy.js';
 
 type ActionBackendTargetSelectionInput = Readonly<{
   agentId?: string;
@@ -49,10 +51,17 @@ export function resolveExecutionBackendTargetSelectionForValue(value: string): A
   if (!normalizedValue) return null;
   const isExplicitTargetKey = BackendTargetKeySchema.safeParse(normalizedValue).success
     || BackendTargetKeyV2Schema.safeParse(normalizedValue).success;
-  const candidateKey = isExplicitTargetKey ? normalizedValue
-    : normalizedValue.includes('/')
-      ? buildBackendTargetKeyV2({ kind: 'backend', backendId: normalizedValue, sourceKind: 'built_in' })
-      : buildBackendTargetKey({ kind: 'builtInAgent', agentId: normalizedValue });
+  let candidateKey = normalizedValue;
+  if (!isExplicitTargetKey) {
+    try {
+      candidateKey = normalizedValue.includes('/')
+        ? buildBackendTargetKeyV2({ kind: 'backend', backendId: normalizedValue, sourceKind: 'built_in' })
+        : buildBackendTargetKey({ kind: 'builtInAgent', agentId: normalizedValue });
+    } catch (error) {
+      if (!(error instanceof z.core.$ZodError)) throw error;
+      return null;
+    }
+  }
   const resolved = resolveActionBackendTargetSelection({
     backendTargetKey: candidateKey, ...(!isExplicitTargetKey ? { agentId: normalizedValue } : {}),
   });
@@ -61,6 +70,13 @@ export function resolveExecutionBackendTargetSelectionForValue(value: string): A
   return selection.canonicalBackendTarget
     ? { ...selection, backendTargetKey: buildBackendTargetKeyV2(selection.canonicalBackendTarget) }
     : selection;
+}
+
+export function tryNormalizeExecutionBackendOptionValue(value: string): string | null {
+  // Options carry durable identity, not a host-catalog routing decision.
+  const canonicalKey = BackendTargetKeyV2InputSchema.safeParse(value.trim());
+  if (canonicalKey.success) return canonicalKey.data;
+  return resolveExecutionBackendTargetSelectionForValue(value)?.backendTargetKey ?? null;
 }
 
 function normalizeValue(value: unknown): string | null {

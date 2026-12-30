@@ -3,7 +3,7 @@ import { mkdir, realpath, rename, symlink, unlink, writeFile } from 'node:fs/pro
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { discoverNativeUsageSourceMetadata, resolveNativeUsageSourceMetadata } from '@/usage/collector/nativeUsageSourceDiscovery';
-import { discoverMemoryExternalTranscriptSources } from '@/daemon/memory/externalTranscriptSources';
+import { discoverMemoryExternalTranscriptSources } from '@/daemon/memory/externalTranscriptObservation';
 import { coldConnectedHome } from './configuredSourceMaterializer.coldCatalog.testkit';
 import {
     createConfiguredPluginExternalSessionsAdapter,

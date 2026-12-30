@@ -13,6 +13,38 @@ describe('createStreamedTranscriptWriter offline custody', () => {
     });
   }
 
+  it('retries a withdrawn row under its original identity without reporting it as the answer', async () => {
+    const stored = new Map<string, string>();
+    let online = true;
+    const writer = createStreamedTranscriptWriter({
+      provider: 'pi',
+      makeLocalId: () => 'assistant-segment',
+      session: {
+        async enqueueAgentMessageCommitted(_provider, body, options) {
+          if (!online) throw new Error('session transport is offline');
+          if (body.type === 'message') stored.set(options.localId, body.message);
+          return { persisted: true, delivered: true };
+        },
+      },
+    });
+    const sidechainId = 'run';
+    const sourceMessageId = 'first-attempt';
+    writer.appendAssistantDelta('withdrawn half', { sidechainId, sourceMessageId });
+    await writer.flushAll({ reason: 'tool-call-boundary', retainNamedForTurnEnd: true });
+    expect(stored.get('assistant-segment')).toBe('withdrawn half');
+
+    online = false;
+    await expect(writer.finalizeSegment({
+      kind: 'assistant', sidechainId, sourceMessageId, text: '', withdrawn: true,
+    })).resolves.toMatchObject({ segments: [{ didDurablyFlush: false }] });
+    online = true;
+    await expect(writer.flushAll({ reason: 'turn-end' })).resolves.toMatchObject({
+      assistant: { sawText: false },
+      segments: [{ localId: 'assistant-segment', sawText: false, didDurablyFlush: true }],
+    });
+    expect(stored.get('assistant-segment')).toBe('');
+  });
+
   it('retains a failed offline segment and retries the same identity after a real session attaches', async () => {
     const offline = createUnavailableSession();
     const enqueueAgentMessageCommitted = vi.fn(async () => ({

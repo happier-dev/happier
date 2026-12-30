@@ -1,13 +1,18 @@
 import { z } from 'zod';
 import type { DesignPreviewListResultSchema } from '@happier-dev/plugins-design';
+import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { createActionExecuteFailureError, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { StorePublishedAsV1Schema } from '@happier-dev/protocol/registries';
+import { StorePublishedAsV1Schema, type StorePublishedAsV1 } from '@happier-dev/protocol/registries';
+import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { PluginUiOpenResourceIntentV1 } from '@happier-dev/protocol/plugins/ui';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import type { DesignPreviewPhotoDeliveryV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { CloudDesignPreviewDestinationV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import type { PluginSurfaceActionDispatchOutcome } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
+import { createActivePluginAccountKvClient } from '@/sync/api/plugins/data/activePluginAccountKvClient';
+import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
+import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { DocumentPublicLinkSubject } from './useDocumentPublicLinkController';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
@@ -74,8 +79,12 @@ async function publishDesignWorkPreview(scope: ServerAccountScope, input: Parame
     return published.data.ref.artifactId;
 }
 
+function designRepoShareKey(ref: DesignRepoShareIntent['ref']): string {
+    return JSON.stringify([ref.machineId, ref.workspaceId, ref.path]);
+}
+
 export function designRepoPreviewShareSource(scope: ServerAccountScope, { ref, repoSaveBasis }: DesignRepoShareIntent) {
-    const key = JSON.stringify([ref.machineId, ref.workspaceId, ref.path]);
+    const key = designRepoShareKey(ref);
     const list = createDesignPreviewReader(scope, ref);
     return (destination?: CloudDesignPreviewDestinationV1) => ({
         key,
@@ -91,6 +100,7 @@ export function designWorkPreviewShareSource(scope: ServerAccountScope, artifact
     const ref = { serverId: scope.serverId, artifactId };
     const list = createDesignPreviewReader(scope, ref);
     return (destination?: CloudDesignPreviewDestinationV1): DocumentPublicLinkSubject => ({
+        ...(destination ? {} : { designSourceArtifactId: artifactId }),
         list: isCurrent => list(isCurrent, destination),
         async prepare(request, isCurrent, unsplashPhotoDelivery) {
             const expectedRevision = revision ?? ArtifactActionOutputSchemasV1['artifact.get']
@@ -110,7 +120,15 @@ const designStorePreviewSchema = z.object({
     publishedAs: z.unknown().optional(),
 });
 
-export async function prepareDesignStorePreview(scope: ServerAccountScope, source: string | DesignRepoShareIntent, signal: AbortSignal) {
+type PreparedDesignStorePreview = Readonly<{
+    name: string;
+    publication: StorePublication;
+    publishedAs?: StorePublishedAsV1;
+    recordPublishedAs?: (receipt: StorePublishedAsV1) => Promise<boolean>;
+}>;
+
+export async function prepareDesignStorePreview(scope: ServerAccountScope, source: string | DesignRepoShareIntent,
+    signal: AbortSignal): Promise<PreparedDesignStorePreview> {
     const input: Parameters<typeof runDesignPreviewAction>[2] = typeof source === 'string' ? { ref: { serverId: scope.serverId, artifactId: source } }
         : { ref: source.ref, repoSaveBasis: source.repoSaveBasis };
     const outcome = await runDesignPreviewAction(scope, 'previewFreeze', input, () => !signal.aborted, signal);
@@ -121,5 +139,31 @@ export async function prepareDesignStorePreview(scope: ServerAccountScope, sourc
     const publication: StorePublication = {
         registryKind: 'designTemplate', payload: { kind: 'designTemplate', version, contentBase64 },
     };
-    return { name, publication, publishedAs: StorePublishedAsV1Schema.safeParse(publishedAs).data };
+    if (typeof source === 'string') {
+        return { name, publication, publishedAs: StorePublishedAsV1Schema.safeParse(publishedAs).data };
+    }
+
+    const accountLifetime = readCurrentServerCredentialAccountScopeLifetime(scope.serverId);
+    if (!accountLifetime || accountLifetime.scope.accountId !== scope.accountId) {
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' });
+    }
+    const storage = createActivePluginAccountKvClient({
+        pluginId: DESIGN_PLUGIN_ID, accountLifetime,
+        readAvailability: () => readPluginAccountAvailability(accountLifetime.scope),
+    });
+    const key = `store-publication:${computeSha256HexDigest(designRepoShareKey(source.ref))}`;
+    const entry = await storage.get(key, { signal, fresh: true });
+    const association = entry && !('deleted' in entry) ? StorePublishedAsV1Schema.parse(entry.value) : undefined;
+    return {
+        name, publication, publishedAs: association,
+        recordPublishedAs: receipt => storage.transaction(async transaction => {
+            const previous = await transaction.get(key);
+            if (previous && !('deleted' in previous)) {
+                const linked = StorePublishedAsV1Schema.parse(previous.value);
+                return linked.indexUrl === receipt.indexUrl && linked.listingId === receipt.listingId;
+            }
+            await transaction.set(key, receipt, { expectedVersion: previous?.version ?? 'absent' });
+            return true;
+        }),
+    };
 }

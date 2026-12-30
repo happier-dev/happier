@@ -12,9 +12,11 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
 
 import { createAtmosphereSettingServices } from './atmosphereSettingServices';
 
+const pictureAccountScope = { serverId: 'home-a', accountId: 'account-a' };
+
 describe('atmosphere Settings Machine acquisition', () => {
     it('returns the complete catalog while visiting only user records in the device library', async () => {
-        await pictureStore.put({ localId: 'action-library-user', kind: 'user', data: new Blob(['user']) });
+        await pictureStore.put({ localId: 'action-library-user', kind: 'user', accountScope: pictureAccountScope, data: new Blob(['user']) });
         await pictureStore.put({ localId: 'action-library-builtin', kind: 'builtin', data: new Blob(['catalog']) });
         const services = createAtmosphereSettingServices({ serverId: 'home-a', accountId: 'account-a', credentials: { token: 'plain-token' },
             assertCurrent: () => {}, resolveAccountEncryption: async () => ({ accountMode: 'plain' as const, encryption: null }),
@@ -27,7 +29,7 @@ describe('atmosphere Settings Machine acquisition', () => {
             expect(visits).toHaveBeenCalledTimes(1);
         } finally {
             visits.mockRestore();
-            await pictureStore.remove('action-library-user');
+            await pictureStore.remove('action-library-user', pictureAccountScope);
             await pictureStore.remove('action-library-builtin');
         }
     });

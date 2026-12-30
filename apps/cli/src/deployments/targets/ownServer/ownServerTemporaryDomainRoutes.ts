@@ -7,8 +7,8 @@ import {
     type TemporaryRelayAccessStopResult,
     type TemporaryRelayAccessUnavailable,
 } from '@happier-dev/cli-common/relayAccess';
-import { readDeploymentDomainArtifactV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
-import type { DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
+import { DEPLOYMENT_DOMAIN_VERIFY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import type { DeploymentDomainHeaderV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { accessProviderRefsEqualV1 } from '@happier-dev/protocol/plugins/contributions/accessProviderSelection';
@@ -25,6 +25,7 @@ import { resolveCloudflaredExecutable } from '@/packagedRuntime/installables/sou
 import { readOwnServerTemporaryOriginEndpoint } from './dockerEndpoint';
 import { resolveOwnServerDeploymentEnvironmentInstanceIdForHost } from './paths';
 import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
+import { readDeploymentDomainContentForHost, type OpenedDomainArtifact } from '../../readDomainForHost';
 
 type NativeHost = Readonly<{
     acquirePluginRuntimeRegistryLease(): Promise<PluginRuntimeRegistryLease>;
@@ -238,8 +239,9 @@ async function follow(entry: Entry) {
 /** At daemon start the Home's saved addresses are served again, as soon as their services run. */
 export async function restoreOwnServerTemporaryDomainsForHost(host: NativeHost, input: Readonly<{
     serverId: string; environmentId: string; machineId: string; installationId: string;
+    environmentOwner: ArtifactOwnerV1;
     domains: AsyncIterable<DeploymentDomainHeaderV1>;
-    open(contentArtifactId: string): Promise<DeploymentArtifactDocumentV1 | null>;
+    open(contentArtifactId: string): Promise<OpenedDomainArtifact | null>;
 }>): Promise<void> {
     const { serverId, environmentId, machineId, installationId } = input;
     for await (const domain of input.domains) {
@@ -257,7 +259,19 @@ export async function restoreOwnServerTemporaryDomainsForHost(host: NativeHost, 
             if (current.stopped) reopen(current);
             continue;
         }
-        const read = readDeploymentDomainArtifactV1(domain, domain.contentArtifactId === null ? null : await input.open(domain.contentArtifactId));
+        const opened = domain.contentArtifactId === null ? null : await input.open(domain.contentArtifactId);
+        let read: ReturnType<typeof readDeploymentDomainContentForHost>;
+        try {
+            read = readDeploymentDomainContentForHost(domain, opened, { authority: 'account_automation' },
+                { id: environmentId, owner: input.environmentOwner }, {
+                    actionId: DEPLOYMENT_DOMAIN_VERIFY_ACTION_ID_V1, domain,
+                    selectsContent: content => Boolean(content.ingress && keepsAddress(content.ingress.provider)),
+                });
+        } catch (error) {
+            logger.warnLocalFile('[Deployment] A saved address could not be read', { domainId: domain.id,
+                failureCause: projectActionFailureCauseV1(error, 'deployment.temporary_domain.restore', { allowUnknownErrorCode: false }) });
+            continue;
+        }
         if (!read.ok) {
             logger.warnLocalFile('[Deployment] A saved address could not be read', { domainId: domain.id, failureCause: read.failureCause });
             continue;

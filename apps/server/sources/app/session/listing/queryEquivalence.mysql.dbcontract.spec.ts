@@ -8,7 +8,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'mysql')('Sess
             || process.env.DATABASE_URL !== process.env.HAPPIER_TEST_MYSQL_DATABASE_URL) {
             throw new Error('Use the disposable MySQL DB-contract harness');
         }
-        initDbMysql();
+        await initDbMysql();
         await db.$connect();
     });
     afterAll(async () => { await shutdownDbClient(); });

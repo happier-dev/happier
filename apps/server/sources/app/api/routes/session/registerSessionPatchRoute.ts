@@ -1,8 +1,7 @@
 import { SESSION_USAGE_LIMIT_WAITS_PATH_V1, SessionUsageLimitWaitPageV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { SESSION_LIST_PAGE_DEFAULT_LIMIT, SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
 import { readSessionUsageLimitWaits } from '@/app/session/metadata/sessionUsageLimitWait';
-import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
-import { UsageSessionTimingV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
+import { UsageSessionWriteTimingV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { z } from "zod/mini";
 import { SESSION_METADATA_LAYOUT_VERSION_V1, SessionMetadataActiveConflictV1Schema, SessionMetadataInactiveModelIntentOwnerPatchV1Schema, SessionMetadataInactiveModelIntentPatchSuccessV1Schema, SessionMetadataInactiveModelIntentPatchV1Schema, SessionMetadataInactiveModelIntentVersionConflictV1Schema, SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataTuplePatchV1Schema, SessionMetadataVersionConflictV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
@@ -14,8 +13,7 @@ import {
 import {
     createSessionMetadataPrivacyUpgradeRequiredResponse,
 } from "@/app/session/metadata/sessionMetadataRecipientProjection";
-import { publishSessionCurrentViewUpdates, publishSessionCurrentViewRecoveryWake } from "@/app/session/metadata/publishSessionCurrentViewUpdates";
-import { db } from "@/storage/db";
+import { publishSessionCurrentViewUpdates } from "@/app/session/metadata/publishSessionCurrentViewUpdates";
 import {
     enforceCurrentAccountStoredContentCompatibilityForHttpRequest,
 } from "@/app/clientCompatibility/accountStoredContentCompatibility";
@@ -43,7 +41,7 @@ export function registerSessionPatchRoute(app: Fastify) {
         }), response: { 200: SessionUsageLimitWaitPageV1Schema } },
     }, async request => readSessionUsageLimitWaits({ accountId: request.userId, ...request.query }));
     const legacyPatchBodySchema = z.strictObject({
-        usageTimingV1: z.optional(UsageSessionTimingV1Schema),
+        usageTimingV1: UsageSessionWriteTimingV1Schema,
         metadata: z.optional(z.strictObject({
             ciphertext: z.string(),
             expectedVersion: z.number().check(z.int(), z.minimum(0)),
@@ -354,34 +352,19 @@ export function registerSessionPatchRoute(app: Fastify) {
                 ...(result.agentState ? { agentState: { version: result.agentState.version } } : {}),
             });
         }
+        if (result.recipientCursors.length === 0 || !result.currentView) return reply;
         log({ module: "session-metadata", sessionId, mode, phase: "publication_started" }, "Publishing committed Session metadata");
         try {
-            const currentSession = await db.session.findUnique({
-                where: { id: sessionId },
-                select: withSessionContentSelect({
-                    accountId: true,
-                    metadata: true,
-                    metadataVersion: true,
-                    metadataLayoutVersion: true,
-                    ownerMetadata: true,
-                    agentState: true,
-                    agentStateVersion: true,
-                }),
-            }).then(decodeSessionStoredContent);
-            const published = currentSession ? await publishSessionCurrentViewUpdates({
+            const published = await publishSessionCurrentViewUpdates({
                 sessionId,
                 recipientCursors: result.recipientCursors,
-                source: { kind: "legacy_v0", sessionOwnerId: userId, session: currentSession },
-            }) : { ok: false };
-            if (!currentSession) publishSessionCurrentViewRecoveryWake({ sessionId, recipientCursors: result.recipientCursors,
-                source: { kind: 'legacy_v0', sessionOwnerId: userId } });
+                source: result.currentView,
+            });
             log({ module: "session-metadata", sessionId, mode,
                 phase: published.ok ? "publication_submitted" : "publication_failed",
                 ...(published.ok ? {} : { level: "warn" }) },
             published.ok ? "Submitted committed Session metadata publication" : "Failed to publish committed Session metadata");
         } catch {
-            publishSessionCurrentViewRecoveryWake({ sessionId, recipientCursors: result.recipientCursors,
-                source: { kind: 'legacy_v0', sessionOwnerId: userId } });
             log({ module: "session-metadata", level: "warn", sessionId, mode, phase: "publication_failed" }, "Failed to publish committed Session metadata");
         }
         return reply;

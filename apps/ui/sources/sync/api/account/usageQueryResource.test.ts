@@ -128,6 +128,8 @@ import { buildUsagePriceEditorModel } from '@/sync/domains/usage/usagePriceEdito
 import { resolveUsageShownCalendarRange } from '@/sync/domains/usage/usageCalendarPresentation';
 import { createUiCoachSuppressionPort } from './usageCoachSuppressions';
 import { USAGE_COACH_SUPPRESSIONS_KV_KEY } from '@happier-dev/protocol/usage/coach/coachActions';
+import { createUiAccountKvCipher } from '@/sync/encryption/accountKvCipher';
+import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { countUsageCheckedSessions } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
 
 const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
@@ -586,6 +588,82 @@ describe('usage query captured Resource adapter', () => {
     expect(before.accountLifetime.isCurrent()).toBe(false);
     revisionB++;
     await readProject(homeB, 'next-b', 2);
+  });
+
+  it('reads background encrypted Session Usage and edits Coach suppressions only on that Home', async () => {
+    const makeHome = (key: string, seed: number) => ({
+      key, serverUrl: `https://usage-coach-${key}.test`, accountId: `usage-coach-${key}`, accountMode: 'e2ee' as const,
+      credentials: { token: createServedHomeAccountToken(`usage-coach-${key}`, true),
+        secret: Buffer.from(new Uint8Array(32).fill(seed)).toString('base64url') },
+    });
+    const first = makeHome('first', 7);
+    const second = makeHome('second', 11);
+    const sessionId = 'background-coach-session';
+    const key = USAGE_COACH_SUPPRESSIONS_KV_KEY;
+    const createCipher = (credentials: typeof first.credentials) => createUiAccountKvCipher(
+      'e2ee', resolveAccountScopedCryptoMaterialFromCredentials(credentials), { writePolicy: predecessorUsageWritePolicy });
+    const firstCipher = createCipher(first.credentials);
+    const secondCipher = createCipher(second.credentials);
+    const firstState = { v: 1, suppressions: [{ kind: 'dismissed', evidenceKey: 'on-first' }] };
+    const secondState = { v: 1, suppressions: [{ kind: 'dismissed', evidenceKey: 'on-second' }] };
+    const firstRow = { key, version: 5, value: await firstCipher.seal(firstState) };
+    const secondRow = { key, version: 7, value: await secondCipher.seal(secondState) };
+    const firstKv = createAccountKvHttpFixture({ rows: new Map([[key, firstRow]]) });
+    const secondKv = createAccountKvHttpFixture({ rows: new Map([[key, secondRow]]) });
+    const sessionEvidence = createUsageSessionEvidenceHttpBoundary(request => {
+      if (request.path === `/v2/sessions/${sessionId}`) return Response.json({ error: 'forbidden' }, { status: 403 });
+      return undefined;
+    }, () => [sessionId]);
+    home = await serveAccountHomes({ homes: [second, first], route: async request => {
+      if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+        return Response.json(createRootLayoutFeaturesResponse());
+      }
+      if (request.path === '/v2/usage/query-batch') {
+        const { queries } = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
+        const answer = { ...value, totals: { ...value.totals, eventCount: request.home === 'second' ? 9 : 3 },
+          sessionIds: [sessionId], sessionMembership: { turns: [] } };
+        return Response.json({ v: 1, results: queries.map(query => ({ query, value: answer })) });
+      }
+      const evidence = await sessionEvidence.handle(request);
+      if (evidence) return evidence;
+      const kv = request.home === 'second' ? secondKv : firstKv;
+      const response = await kv.handleFetch(request.url, { method: request.method,
+        ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) });
+      return response ?? createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method, headers: request.headers }) ?? undefined;
+    } });
+    const { sync } = await import('@/sync/sync');
+    await sync.awaitBootstrapForegroundAcquisition();
+    expect(getActiveServerSnapshot().serverId).toBe(home.homes.first!.profileId);
+    const scope = { serverId: home.homes.second!.id, accountId: second.accountId };
+    const captured = await resolveUiUsageQueryAccountContext(scope);
+    if (!captured) throw new Error('Expected the background Home Account for Usage');
+    const query = normalizeUsageQuery({ session: [sessionId], period: { startMs: 0, endMs: 1000 },
+      includeQuota: false, includeComparison: false, includeWorkEvidence: false, includeCoach: true });
+    const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query',
+      input: projectNativeJsonValueForTransport({ queries: [query] }) });
+    const result = await entry.refresh();
+    if (result.error) throw result.error;
+    if (!result.value) throw new Error('Expected loaded Usage for the background Home');
+    const slice = decodeUsageQueryResource(result.value).results[0];
+    expect(slice?.accounting?.totals.eventCount).toBe(9);
+    expect(slice?.sources).toContainEqual({ source: 'how_you_work:coach', status: 'available' });
+    expect(slice?.sources).not.toContainEqual(expect.objectContaining({ errorCode: 'account_encryption_currentness_changed' }));
+    expect(home.requests.filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH))
+      .toContainEqual(expect.objectContaining({ home: 'second', accountId: second.accountId }));
+    expect(home.requests.filter(request => request.path === '/v1/kv/bulk'
+      && (request.body as { keys?: string[] } | undefined)?.keys?.includes(key)))
+      .toEqual([expect.objectContaining({ home: 'second', accountId: second.accountId })]);
+
+    const suppressions = createUiCoachSuppressionPort(captured);
+    await expect(suppressions.read()).resolves.toEqual(secondState);
+    await suppressions.edit({ evidenceKey: 'new-on-second', dismissed: true });
+
+    expect(firstKv.read(key)).toEqual(firstRow);
+    const updated = secondKv.read(key);
+    expect(updated?.version).toBe(8);
+    await expect(secondCipher.open(updated!.value!)).resolves.toEqual({ value: {
+      v: 1, suppressions: [...secondState.suppressions, { kind: 'dismissed', evidenceKey: 'new-on-second' }],
+    } });
   });
 
   it('retains distinct quota history keys for different periods with optional bounds', () => {
@@ -2896,6 +2974,41 @@ describe('usage query captured Resource adapter', () => {
     expect(result).toMatchObject({ ok: true, result: { results: [{ sources: expect.arrayContaining([
       expect.objectContaining({ source: 'accounting', status: 'error', errorCode: 'usage_query_failed' }),
     ]) }] } });
+  });
+
+  it('settles both fresh spending checks when starts of one job overlap', async () => {
+    const firstStarted = createDeferred<void>();
+    const releaseFirst = createDeferred<void>();
+    let reads = 0;
+    const captured = await context(async request => {
+      if (request.path !== '/v2/usage/query-batch') return undefined;
+      const readNumber = ++reads;
+      if (readNumber === 1) {
+        firstStarted.resolve();
+        await releaseFirst.promise;
+      }
+      const { queries } = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
+      const measured = { ...value, totals: { ...value.totals,
+        tokens: { ...value.totals.tokens, input: 10, total: 15 } } };
+      return Response.json({ v: 1, results: queries.map(query => ({ query, value: measured })) });
+    });
+    const query = normalizeUsageQuery({ session: ['job-worker'], period: { startMs: 0, endMs: 1000 },
+      includeQuota: false, includeComparison: false, includeWorkEvidence: false, includeSessionEvidence: false });
+    const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query',
+      input: projectNativeJsonValueForTransport({ queries: [query] }) });
+    const caller = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+    const first = entry.acquire(caller, 'fresh');
+    const firstCompletion = Promise.allSettled([first.evidenceCompletion, first.accounting]);
+    await firstStarted.promise;
+    const second = entry.acquire(caller, 'fresh');
+    const secondCompletion = Promise.allSettled([second.evidenceCompletion, second.accounting]);
+    releaseFirst.resolve();
+    const [a, b] = await Promise.all([firstCompletion, secondCompletion]);
+    expect(a[0]).toMatchObject({ status: 'fulfilled' });
+    expect(b[0]).toMatchObject({ status: 'fulfilled' });
+    if (a[0]?.status !== 'fulfilled' || b[0]?.status !== 'fulfilled') throw new Error('Expected both Usage answers');
+    expect([a[0].value, b[0].value].map(content =>
+      decodeUsageQueryResource(content).results[0]?.accounting?.totals.tokens.total)).toEqual([15, 15]);
   });
 
   it('issues allowance and Coach reads while the initial Account cursor holds Accounting', async () => {
@@ -14677,6 +14790,50 @@ describe('Usage compact fact publication', () => {
 
 
 describe('Usage projected batch settlement', () => {
+  it('publishes the Coach slice totals from its own stream while its turn evidence is held', async () => {
+    const finishDetail = createDeferred<void>();
+    const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 }, includeAccounting: true,
+      includeSessionEvidence: true, includeCoach: true, includeWorkEvidence: false,
+      includeTranscriptEvidence: false, includeComparison: false, includeQuota: false });
+    const captured = await context(request => {
+      if (request.path !== '/v2/usage/query-batch') return undefined;
+      const demand = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
+      const frames = [...projectUsageAnalyticsBatchDelivery({ v: 1, results: demand.queries.map(request => ({
+        query: request, value: { ...value, contributions: [workContribution] },
+      })) }, demand, true, 'evidence')];
+      const detail = frames.pop()!;
+      expect(detail.contributionPages?.[0]?.rows).toHaveLength(1);
+      const encoder = new TextEncoder();
+      const encode = (frame: unknown) => encoder.encode(JSON.stringify(frame) + '\n');
+      return new Response(new ReadableStream<Uint8Array>({
+        start(controller) { for (const frame of frames) controller.enqueue(encode(frame)); },
+        async pull(controller) {
+          await finishDetail.promise;
+          controller.enqueue(encode(detail));
+          controller.close();
+        },
+      }), { headers: { 'Content-Type': 'application/x-ndjson' } });
+    });
+    const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query',
+      input: projectNativeJsonValueForTransport({ queries: [query] }) });
+    const read = () => {
+      const shown = entry.getSnapshot().value;
+      return shown && decodeUsageQueryResource(shown).results[0];
+    };
+    const requests = () => home!.httpRequests.filter(request => request.path === '/v2/usage/query-batch');
+    const release = entry.subscribe(() => {}, false);
+    const refreshing = entry.refresh();
+    try {
+      await expect.poll(() => read()?.accounting?.totals).toMatchObject(value.totals);
+      expect(read()?.pending).toBe(true);
+      expect(read()?.accounting?.contributions).toBeUndefined();
+      expect(requests()).toHaveLength(1);
+    } finally { finishDetail.resolve(); await refreshing; release(); }
+    expect(read()?.accounting?.totals).toMatchObject(value.totals);
+    expect(read()?.pending).toBe(false);
+    expect(requests()).toHaveLength(1);
+  });
+
   it('publishes the exact summary from one stream while a sibling still awaits contribution detail', async () => {
     const finishDetail = createDeferred<void>();
     const period = { startMs: 0, endMs: 1000 };

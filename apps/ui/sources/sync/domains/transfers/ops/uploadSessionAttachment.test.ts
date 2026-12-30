@@ -117,7 +117,7 @@ describe('uploadSessionAttachment', () => {
         expect(classifyTransferFailure({ errorCode: readRpcErrorCode(failure), thrown: failure })).toBe(reason);
         expect(applyDraftPatch).toHaveBeenLastCalledWith('draft', expect.objectContaining({
             status: 'error', error: describeUploadFailure(reason, t('common.machine')),
-        }));
+        }), source);
         if (kind === 'receiver size limit') expect(transport.finalize).not.toHaveBeenCalled();
         else expect(transport.call).not.toHaveBeenCalled();
     });
@@ -131,7 +131,7 @@ describe('uploadSessionAttachment', () => {
                 expect(request).toMatchObject({ uploadLocation: 'workspace', workspaceRelativeDir: '.happier/uploads',
                     vcsIgnoreStrategy: 'git_info_exclude', vcsIgnoreWritesEnabled: true });
                 paths.push(String(request.relativePath));
-                if (request.relativePath === 'draft-folder/project') expect(request.directoryEntries).toEqual(['empty']);
+                if (request.fileName === 'project') expect(request.directoryEntries).toEqual(['empty']);
                 return { success: true, uploadId: 'folder-upload', chunkSizeBytes: 8 };
             }
             if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE) {
@@ -155,9 +155,11 @@ describe('uploadSessionAttachment', () => {
             config: request.config, messageLocalId: request.messageLocalId,
             drafts: [{ id: 'draft-folder', source: request.file, status: 'pending' }], applyDraftPatch: () => {} });
         const [result, concurrent] = await Promise.all([run(), run()]);
-        expect(paths).toEqual(['draft-folder/project/a.txt', 'draft-folder/project/nested/b.txt', 'draft-folder/project']);
+        const root = paths.at(-1);
+        expect(root).toMatch(/\/project$/);
+        expect(paths).toEqual([`${root}/a.txt`, `${root}/nested/b.txt`, root]);
         expect(result.uploaded).toEqual([expect.objectContaining({ id: 'draft-folder', name: 'project', mimeType: 'inode/directory',
-            path: '.happier/uploads/messages/m1/draft-folder/project', sizeBytes: 10 })]);
+            path: `.happier/uploads/messages/m1/${root}`, sizeBytes: 10 })]);
         expect(concurrent).toEqual(result);
     });
     it('keeps folder recovery actionable across multiple file and directory finalizations', async () => {
@@ -190,8 +192,11 @@ describe('uploadSessionAttachment', () => {
         expect(result.recovery.isActionable()).toBe(true);
         expect(await result.recovery.invoke('retry_finalize')).toMatchObject({ status: 'recovery_required' });
         expect(result.recovery.isActionable()).toBe(true);
+        const root = paths.get('2');
+        expect(root).toMatch(/\/project$/);
+        expect([...paths.values()]).toEqual([`${root}/a.txt`, `${root}/b.txt`, root]);
         expect(await result.recovery.invoke('retry_finalize')).toMatchObject({ status: 'finalized', response: {
-            path: '.uploads/messages/m1/folder-draft/project', sizeBytes: 10,
+            path: `.uploads/messages/m1/${root}`, sizeBytes: 10,
         } });
         expect(result.recovery.isActionable()).toBe(false);
     });

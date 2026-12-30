@@ -3,7 +3,7 @@ import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MACHINE_PROVISIONER_PUT_FILE_BASE64_MAX_LENGTH_V1 } from "@happier-dev/protocol/plugins/contributions/machineProvisioners";
 import { deliverManagedNativeArchive } from "./nativeFileDelivery.js";
 
@@ -25,6 +25,41 @@ function makeResourceForChunkSize(guestPath: string, targetRawChunkBytes = 3000)
   const padLen = Math.max(0, MACHINE_PROVISIONER_PUT_FILE_BASE64_MAX_LENGTH_V1 - overhead - targetBase64Budget);
   return { pad: "p".repeat(padLen) };
 }
+
+describe("dedicated native archive staging cleanup", () => {
+  it.each(["cancelled", "rejected", "nonzero"] as const)("preserves the delivery result when staging cleanup is %s", async outcome => {
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const controller = new AbortController();
+      const cancellation = new Error("upload cancelled");
+      const stagedPath = "/tmp/happier-bootstrap-transfer.test";
+      const ok = { status: 0, stdout: "", stderr: "" };
+      const bootstrapExec = vi.fn(async () => ({ ...ok, stdout: stagedPath }));
+      const putFile = vi.fn(async () => {
+        if (outcome === "cancelled") {
+          controller.abort(cancellation);
+          throw cancellation;
+        }
+      });
+      const cleanupExec = vi.fn(async ({ signal }: { signal?: AbortSignal }) => {
+        if ((signal ?? controller.signal).aborted) throw new Error("cleanup inherited upload cancellation");
+        if (outcome === "rejected") throw new Error("cleanup transport failure");
+        return { ...ok, status: outcome === "nonzero" ? 1 : 0 };
+      });
+      const delivery = deliverManagedNativeArchive({
+        chunks: (async function* () { yield Uint8Array.of(42); })(),
+        guestPath: "/tmp/archive", resource: {}, totalBytes: 1, signal: controller.signal,
+      }, { dedicatedIdentity: true, exec: async () => ok, bootstrapExec, putFile, cleanupExec });
+      if (outcome === "cancelled") await expect(delivery).rejects.toBe(cancellation);
+      else await expect(delivery).resolves.toBeUndefined();
+      expect(cleanupExec).toHaveBeenCalledWith({ command: expect.stringContaining(stagedPath), signal: expect.any(AbortSignal) });
+      expect(warning).toHaveBeenCalledTimes(outcome === "cancelled" ? 0 : 1);
+      expect(bootstrapExec).toHaveBeenCalledTimes(outcome === "cancelled" ? 1 : 2);
+    } finally {
+      warning.mockRestore();
+    }
+  });
+});
 
 describe("W66-P5 deliverManagedNativeArchive fused exec RTT cost contracts", () => {
   it("delivers a 4-chunk single-wave archive in exactly 1 remote guest exec RTT (3 -> 1) with mode 0600 and exact bytes", async () => {

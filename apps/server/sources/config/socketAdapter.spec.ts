@@ -1,4 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { projectHomeSettings } from "@/app/home/settings/homeConfigOverlay";
+import { buildStartupHomeEnv } from "@/app/home/settings/startupHomeEnv";
+import { SERVER_CONFIG_REGISTRY } from "./serverConfigRegistry";
+import { readPresenceRedisWorkerConfigFromEnv, readPresenceStreamConfigFromEnv } from "./presence";
 
 import {
     DEFAULT_REDIS_STREAMS_ADAPTER_MAX_LEN,
@@ -93,6 +97,43 @@ describe("config/socketAdapter", () => {
             maxLen: DEFAULT_REDIS_STREAMS_ADAPTER_MAX_LEN,
             readCount: DEFAULT_REDIS_STREAMS_ADAPTER_READ_COUNT,
         });
+    });
+
+    it("serves the same Redis tuning as Home settings when legacy aliases follow blank canonical keys", () => {
+        const env = {
+            HAPPIER_SOCKET_ADAPTER_MAXLEN: " ",
+            HAPPY_SOCKET_ADAPTER_MAXLEN: "935",
+            HAPPIER_SOCKET_ADAPTER_READ_COUNT: "",
+            HAPPY_SOCKET_ADAPTER_READ_COUNT: "47",
+            HAPPIER_PRESENCE_STREAM_MAXLEN: "",
+            HAPPY_PRESENCE_STREAM_MAXLEN: "0",
+            HAPPIER_PRESENCE_WORKER_READ_COUNT: " ",
+            HAPPY_PRESENCE_WORKER_READ_COUNT: "31",
+        };
+        const persisted = {
+            HAPPIER_SOCKET_ADAPTER_MAXLEN: 1935,
+            HAPPIER_SOCKET_ADAPTER_READ_COUNT: 147,
+            HAPPIER_PRESENCE_STREAM_MAXLEN: 100,
+            HAPPIER_PRESENCE_WORKER_READ_COUNT: 131,
+        };
+        const startup = buildStartupHomeEnv({ env, stored: { values: persisted, secrets: {} },
+            registry: SERVER_CONFIG_REGISTRY, now: new Date(0) });
+        const rows = projectHomeSettings({ env, persisted, persistedSecretKeys: [], startup });
+        const expected = {
+            HAPPIER_SOCKET_ADAPTER_MAXLEN: 935,
+            HAPPIER_SOCKET_ADAPTER_READ_COUNT: 47,
+            HAPPIER_PRESENCE_STREAM_MAXLEN: 0,
+            HAPPIER_PRESENCE_WORKER_READ_COUNT: 31,
+        };
+        for (const [key, value] of Object.entries(expected)) {
+            expect(rows.find(row => row.key === key), key).toMatchObject({
+                value, source: "deployment", fixed: true, applied: { value, pending: false },
+            });
+        }
+        expect.soft(readSocketAdapterRuntimeConfigFromEnv(startup.env, "redis-streams").redisStreamsOptions)
+            .toMatchObject({ maxLen: expected.HAPPIER_SOCKET_ADAPTER_MAXLEN, readCount: expected.HAPPIER_SOCKET_ADAPTER_READ_COUNT });
+        expect.soft(readPresenceStreamConfigFromEnv(startup.env)).toEqual({ streamMaxLen: null });
+        expect(readPresenceRedisWorkerConfigFromEnv(startup.env)).toEqual({ readCount: expected.HAPPIER_PRESENCE_WORKER_READ_COUNT });
     });
 
     it("returns the resolved adapter mode and redis-streams runtime config together", () => {

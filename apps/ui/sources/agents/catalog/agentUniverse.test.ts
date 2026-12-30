@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
 import { getAllAgentCatalogDefinitions } from '@happier-dev/agents';
 import { buildAgentUniverseBackendTargetKey, readAgentUniverseBackendTargetKey, listAgentUniverseIds, listExecutableAgentUniverseIds } from './agentUniverse';
 import { ACCOUNT_SETTING_ANALYTICS } from '@/sync/domains/settings/registry/account/accountSettingAnalytics';
@@ -28,10 +28,11 @@ describe('agentUniverse', () => {
     });
 
     it('serializes executable backend preferences without a key for the abstract container', () => {
-        const serializers = [ACCOUNT_SETTING_ANALYTICS.backendEnabledByTargetKey.serializeCurrentProperties,
-            ACCOUNT_SETTING_ANALYTICS.backendCliSourcePreferenceByTargetKey.serializeCurrentProperties,
-            ACCOUNT_SETTING_ANALYTICS.sessionDefaultPermissionModeByTargetKey.serializeCurrentProperties];
+        const serializers = [ACCOUNT_SETTING_ANALYTICS.backendEnabledByTargetKey?.serializeCurrentProperties,
+            ACCOUNT_SETTING_ANALYTICS.backendCliSourcePreferenceByTargetKey?.serializeCurrentProperties,
+            ACCOUNT_SETTING_ANALYTICS.sessionDefaultPermissionModeByTargetKey?.serializeCurrentProperties];
         for (const serialize of serializers) {
+            assert(serialize);
             const properties = serialize({});
             expect(Object.keys(properties)).toContain('agent:happier.agent.claude/claude');
             expect(Object.keys(properties)).not.toContain('agent:happier.agent.custom-acp/custom-acp');

@@ -12,17 +12,26 @@ export function readExternalLinkedTakeoverRuntimeBound(content: unknown): boolea
         && "runtimeBound" in content && content.runtimeBound === true;
 }
 
-type SessionStorage = Readonly<{ id: string; currentStorageState: string; accountId?: string }>;
+type SessionStorage = Readonly<{ id: string; currentStorageState: string; accountId?: string; active?: boolean }>;
 
 /** Read the owner's private input authority. The published transcript has its own bounds. */
 export async function readExternalLinkedInputAuthority(
     sessions: readonly SessionStorage[],
     accountId?: string,
     store: Pick<Tx, "sessionSystemRecord"> = db,
+    activeBound?: ReadonlySet<string>,
 ): Promise<ReadonlySet<string>> {
-    const ids = sessions.filter(session => session.currentStorageState === "snapshot_complete"
-        && (accountId === undefined || session.accountId === accountId)).map(session => session.id);
+    const ids: string[] = [];
     const bound = new Set<string>();
+    for (const session of sessions) {
+        if (session.currentStorageState !== "snapshot_complete"
+            || (accountId !== undefined && session.accountId !== accountId)) continue;
+        if (activeBound && session.active === true) {
+            if (activeBound.has(session.id)) bound.add(session.id);
+        } else {
+            ids.push(session.id);
+        }
+    }
     for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: accountId === undefined ? 3 : 4 })) {
         const records = await store.sessionSystemRecord.findMany({
             where: {
@@ -39,4 +48,18 @@ export async function readExternalLinkedInputAuthority(
         }
     }
     return bound;
+}
+
+/**
+ * The Account's active linked copies, read before a listing applies its limits. The Sessions come
+ * first: they have an index, while the Account's system records would all have to be read.
+ */
+export async function readActiveExternalLinkedInputAuthority(
+    accountId: string,
+    store: Pick<Tx, "session" | "sessionSystemRecord">,
+): Promise<ReadonlySet<string>> {
+    return await readExternalLinkedInputAuthority(await store.session.findMany({
+        where: { accountId, currentStorageState: "snapshot_complete", active: true },
+        select: { id: true, currentStorageState: true, accountId: true },
+    }), accountId, store);
 }

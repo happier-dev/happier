@@ -3,6 +3,7 @@ import type {
   ManagedResourceDispositionV1,
   ConnectedServiceCredentialRevisionV1,
 } from '@happier-dev/protocol';
+import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failureProjection';
 import type {
   ConnectedAccountRuntime as PluginConnectedAccountRuntime,
 } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -28,17 +29,20 @@ export type QualifiedConnectedAccountRevocationSettlementDecision =
   | Readonly<{
       status: 'delete_local';
       remoteStatus: 'remoteRevoked' | 'remoteUnsupported';
+      revocationInstruction?: string;
     }>
   | Readonly<{ status: 'outcome_unknown' }>;
 
 export function decideQualifiedConnectedAccountRevocationSettlement(
   result: PluginConnectedAccountRevocationResult,
 ): QualifiedConnectedAccountRevocationSettlementDecision {
+  const instruction = result.status === 'remoteUnsupported' ? result.diagnostic?.message?.trim() : undefined;
   return result.status === 'outcomeUnknown'
     ? Object.freeze({ status: 'outcome_unknown' as const })
     : Object.freeze({
         status: 'delete_local' as const,
         remoteStatus: result.status,
+        ...(instruction ? { revocationInstruction: projectPluginFailureMessage(instruction) } : {}),
       });
 }
 
@@ -76,6 +80,7 @@ export async function revokeQualifiedConnectedAccount(input: Readonly<{
   | Readonly<{
       status: 'deleted';
       remoteStatus: 'remoteRevoked' | 'remoteUnsupported' | 'remoteNotAttempted';
+      revocationInstruction?: string;
     }>
   | Readonly<{ status: 'outcome_unknown' }>
   | Readonly<{ status: 'remote_only'; remoteStatus: 'remoteRevoked' | 'remoteUnsupported' }>
@@ -108,7 +113,7 @@ export async function revokeQualifiedConnectedAccount(input: Readonly<{
     return true;
   };
   const currentRevision = removalSupport === 'advertised' || input.emergencyRevoke || input.expectedCredentialRevision !== undefined
-    ? await input.establishedRuntimeOwner.readCredentialRevision({ account: input.account,
+    ? await input.establishedRuntimeOwner.readCredentialRevision({ account: input.account, requireLocalCredential: true,
       ...(input.signal ? { signal: input.signal } : {}) }) : undefined;
   if (!input.emergencyRevoke && input.expectedCredentialRevision !== undefined
     && input.expectedCredentialRevision !== currentRevision) {
@@ -155,5 +160,6 @@ export async function revokeQualifiedConnectedAccount(input: Readonly<{
   return Object.freeze({
     status: 'deleted' as const,
     remoteStatus: decision.remoteStatus,
+    ...(decision.revocationInstruction ? { revocationInstruction: decision.revocationInstruction } : {}),
   });
 }

@@ -1,7 +1,9 @@
+import { StyleSheet } from 'react-native';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { createDeferred, renderScreen } from '@/dev/testkit';
 import React from 'react';
 import { act } from 'react-test-renderer';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installPublicShareViewerCommonModuleMocks } from './publicShareViewerTestHelpers';
 import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
@@ -59,7 +61,7 @@ vi.mock('@/sync/http/client', async (importOriginal) => {
     serverFetchSpy.mockImplementation(actual.serverFetch);
     return {
         ...actual,
-        serverFetch: serverFetchSpy,
+        createServerFetchForActiveServer: () => serverFetchSpy,
     };
 });
 
@@ -125,6 +127,8 @@ describe('PublicShareViewerScreen (plaintext)', () => {
         serverFetchSpy.mockReset();
         decryptDataKeyFromPublicShareSpy.mockReset();
         transcriptListSpy.mockClear();
+        // A signed-in person's token lies in this device's storage.
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async () => authCredentials as never);
     });
 
     it('presents the owner-update state for a legacy link before attempting transcript or key reads', async () => {
@@ -275,18 +279,17 @@ describe('PublicShareViewerScreen (plaintext)', () => {
         expect(serverFetchSpy).toHaveBeenCalledWith(
             '/v1/public-share/tok-1',
             expect.anything(),
-            expect.objectContaining({ includeAuth: false, retry: 'none' }),
+            expect.objectContaining({ includeAuth: true, retry: 'none' }),
         );
         expect(serverFetchSpy).toHaveBeenCalledWith(
             '/v1/public-share/tok-1/messages',
             expect.objectContaining({
                 method: 'GET',
                 headers: expect.objectContaining({
-                    Authorization: 'Bearer auth-token',
                     'x-public-share-messages-access-token': 'messages-token-1',
                 }),
             }),
-            expect.objectContaining({ includeAuth: false, retry: 'none' }),
+            expect.objectContaining({ includeAuth: true, retry: 'none' }),
         );
         expect(transcriptListSpy).toHaveBeenCalled();
         const last = transcriptListSpy.mock.calls[transcriptListSpy.mock.calls.length - 1]?.[0];
@@ -294,7 +297,7 @@ describe('PublicShareViewerScreen (plaintext)', () => {
         expect(last.datasetKey).not.toContain('tok-1');
     });
 
-    it('offsets transcript content below the absolute share header', async () => {
+    it('gives the share header its own room above the transcript', async () => {
         transcriptListSpy.mockClear();
         serverFetchSpy.mockReset();
 
@@ -333,15 +336,12 @@ describe('PublicShareViewerScreen (plaintext)', () => {
         const screen = await renderScreen(<PublicShareViewerScreen />);
         await flushHookEffects({ cycles: 1, turns: 1 });
 
-        const headerOffset = 84;
-        const transcriptContainers = screen.findAll((node) => {
-            const style = node.props?.style;
-            if (Array.isArray(style)) {
-                return style.some((entry) => entry?.paddingTop === headerOffset);
-            }
-            return style?.paddingTop === headerOffset;
-        });
-        expect(transcriptContainers).toHaveLength(1);
+        // A fixed inset would let a header that grew with large text cover the first line.
+        const header = screen.findByTestId('share-header');
+        expect(header).toBeTruthy();
+        for (let node = header; node; node = node.parent) {
+            expect(StyleSheet.flatten(node.props?.style)?.position).not.toBe('absolute');
+        }
     });
 
     it('normalizes and reduces messages in deterministic oldest-first order by seq when available', async () => {
@@ -881,7 +881,7 @@ describe('PublicShareViewerScreen (plaintext)', () => {
                     'x-public-share-messages-access-token': 'messages-token-paged',
                 }),
             }),
-            expect.objectContaining({ includeAuth: false, retry: 'none' }),
+            expect.objectContaining({ includeAuth: true, retry: 'none' }),
         );
 
         const afterOlder = transcriptListSpy.mock.calls[transcriptListSpy.mock.calls.length - 1]?.[0];

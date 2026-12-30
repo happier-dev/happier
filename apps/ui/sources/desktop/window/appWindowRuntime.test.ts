@@ -9,6 +9,7 @@ import { closePaneDetailsWindowGroup } from '@/components/appShell/panes/paneTab
 import { DesktopWindowsOpenInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
 
 const host = vi.hoisted(() => ({
+    label: 'main',
     invoke: vi.fn(),
     listen: vi.fn(),
     availability: vi.fn(async (): Promise<{ windows: { kind: 'available' } | { kind: 'unavailable'; reason: string } }> => ({ windows: { kind: 'available' } })),
@@ -19,7 +20,7 @@ vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/platform/desktopHost')>(),
     desktopHostKind: () => 'tauri',
     isDesktopHost: () => true,
-    getDesktopHostWindowLabel: () => 'main',
+    getDesktopHostWindowLabel: () => host.label,
     getDesktopHostAvailability: host.availability,
     invokeDesktopHost: host.invoke,
     listenDesktopHostEvent: host.listen,
@@ -33,15 +34,15 @@ import {
     retargetDesktopPaneWindow, presentDesktopSessionInMain,
 } from './appWindowRuntime';
 
-afterEach(() => { vi.clearAllMocks(); host.events.clear(); });
+afterEach(() => { vi.clearAllMocks(); host.events.clear(); host.label = 'main'; });
 
 function mountWorkspace(onRestoreError?: (error: unknown) => void, target: DestinationRef = { kind: 'session', params: {
         id: 'session', serverId: 'home', accountId: 'account',
-    } }) {
+    } }, windowId = 'main-layout') {
     let state = createWorkspaceState({ id: 'tab', target, pinned: false, preview: false });
     const activated: string[] = [];
     const dispatch = (action: WorkspaceAction) => { state = reduceWorkspaceState(state, action); };
-    const dispose = registerDesktopAppWindowWorkspace({ windowId: 'main-layout',
+    const dispose = registerDesktopAppWindowWorkspace({ windowId,
         scope: { serverId: 'home', accountId: 'account' }, getState: () => state, dispatch,
         catalog: [], activateTab: tabId => { activated.push(tabId); }, placementMetrics: { cascadeOffset: 24, screenInset: 24 }, onRestoreError,
     });
@@ -189,7 +190,10 @@ describe('desktop app-window lifecycle', () => {
                     requestId: args.payload.requestId, phase: 'settled', ok: admitted,
                     ...(admitted ? { result: { returned: true } } : { errorCode: 'cancelled', error: 'cancelled' }) });
             }
-            if (command === 'desktop_app_window_open') return { windowId: record.windowId, ready: true, reused: true };
+            if (command === 'desktop_app_window_open') {
+                host.events.get('desktopAppWindow://lifecycle')?.({ kind: 'ready', windowId: record.windowId });
+                return { windowId: record.windowId, ready: false, reused: true };
+            }
         });
         const owner = mountWorkspace();
         try {
@@ -446,6 +450,77 @@ describe('desktop app-window lifecycle', () => {
         expect(await focusDesktopAppWindowTab({ tabId: 'tab', accountId: 'account', serverId: 'other-home' })).toBe(false);
         expect(await returnDesktopAppWindowTab({ tabId: 'missing', accountId: 'account', serverId: 'home' })).toBe(false);
         workspace.dispose();
+    });
+
+    it('settles a secondary workspace transfer on child ready, return, destruction and failure', async () => {
+        host.label = 'destination_secondary';
+        host.listen.mockImplementation(async (event: string, handler: (payload: unknown) => void) => {
+            host.events.set(event, handler); return () => host.events.delete(event);
+        });
+        host.invoke.mockImplementation(async (command: string, args: { record?: { windowId: string }; payload?: {
+            windowLabel: string; requestId: string;
+        } }) => {
+            if (command === 'desktop_app_window_restore') return [];
+            if (command === 'desktop_app_window_placement') return { frame: null, previousFrame: null, workArea: null };
+            if (command === 'desktop_app_window_open' && args.record) {
+                return { windowId: args.record.windowId, ready: false, reused: false };
+            }
+            if (command === 'desktop_window_emit_action' && args.payload) {
+                host.events.get('desktopWindow://action-result')?.({ windowLabel: args.payload.windowLabel,
+                    requestId: args.payload.requestId, phase: 'settled', ok: true, result: { returned: true } });
+            }
+        });
+        const onError = vi.fn();
+        const owner = mountWorkspace(onError, { kind: 'settings', params: { section: 'appearance' } }, 'secondary-layout');
+        const open = async (windowId: string) => {
+            expect(await openDesktopAppWindow({ windowId, target: {
+                kind: 'workspaceTab', serverId: 'home', accountId: 'account', tabId: 'tab',
+            } })).toMatchObject({ status: 'opened', windowId });
+            expect(host.invoke).toHaveBeenCalledWith('desktop_app_window_open', { record: expect.objectContaining({
+                windowId, sourceLayoutId: 'secondary-layout', sourceTabId: 'tab',
+            }) });
+            expect(getDesktopAppWindowTransfers()).toEqual(['tab']);
+        };
+        const deliver = (kind: string, windowId: string, error?: string) => {
+            const listener = host.events.get('desktopAppWindow://lifecycle');
+            if (!listener) throw new Error('Expected the secondary workspace listener');
+            listener({ kind, windowId, error });
+        };
+        const settle = async (windowId: string) => {
+            deliver('ready', windowId);
+            await vi.waitFor(() => {
+                expect(owner.read().tabs.tab.presentation).toEqual({ windowId });
+                expect(getDesktopAppWindowTransfers()).toEqual([]);
+            });
+            deliver('return', windowId);
+            await vi.waitFor(() => {
+                expect(host.invoke).toHaveBeenCalledWith('desktop_app_window_close', { windowId });
+                expect(owner.read().tabs.tab.presentation).toBeUndefined();
+            });
+        };
+        try {
+            await open('secondary-child');
+            await settle('secondary-child');
+
+            await open('destroyed-child');
+            deliver('destroyed', 'destroyed-child');
+            await vi.waitFor(() => expect(getDesktopAppWindowTransfers()).toEqual([]));
+            expect(owner.read().tabs.tab.presentation).toBeUndefined();
+            expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'desktop_app_window_destroyed' }));
+
+            await open('failed-child');
+            deliver('failed', 'failed-child', 'child_presentation_failed');
+            await vi.waitFor(() => expect(getDesktopAppWindowTransfers()).toEqual([]));
+            expect(owner.read().tabs.tab.presentation).toBeUndefined();
+            expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'child_presentation_failed' }));
+
+            await open('reopened-child');
+            await settle('reopened-child');
+        } finally {
+            host.events.get('desktopAppWindow://records')?.([]);
+            workspaceLayoutsState.remove(workspaceLayoutScopeKey({ serverId: 'home', accountId: 'account', windowId: 'secondary-layout' }));
+            owner.dispose();
+        }
     });
 
     it('rejects unavailable Windows hosts before creating a window or changing placement', async () => {

@@ -247,6 +247,26 @@ describe('Action arguments read by meaning', () => {
     }
   });
 
+  it('names the document an author declared once, with its id in Technical details once', () => {
+    const { rows } = describeApprovalRequestFields({ kind: 'plugin_target_action', secretInputPaths: [],
+      input: { ref: { serverId: 'home', artifactId: 'design' }, frames: { desktop: 'wide' } },
+      inputFields: [{ path: 'ref', title: 'Design' }, { path: 'frames', title: 'Frames' }] });
+    const paths = rows.map(row => row.path);
+    expect(rows.filter(row => row.path === 'input.ref')).toEqual([expect.objectContaining({ title: 'Design', reference: expect.anything() })]);
+    // A value without a one-line reading still leaves its exact literal there.
+    expect(paths.filter(path => path === 'input.frames')).toHaveLength(2);
+  });
+
+  it('names a declared Discussion by its title, and says when an edit takes it away', () => {
+    const read = (discussion: unknown) => describeApprovalRequestFields({ kind: 'plugin_target_action', secretInputPaths: [],
+      input: { fields: { discussion } }, inputFields: [{ path: 'fields.discussion', title: 'Discussion' }] })
+      .rows.find(row => row.path === 'input.fields.discussion');
+    const linked = read({ serverId: 'home', discussionId: 'falling-sales' });
+    expect(linked).toMatchObject({ title: 'Discussion', reference: { kind: 'discussion', id: 'falling-sales' } });
+    expect(linked).not.toHaveProperty('entries');
+    expect(read(null)).toMatchObject({ title: 'Discussion', valueFormat: 'clear' });
+  });
+
   it('reads a contributed Action\'s declared engines and design by name, never as JSON', () => {
     const engine = (modelId: string) => ({ agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
       modelSelection: { v: 2, updatedAt: 1, ref: { source: 'account_provider_connection', agentTargetKey: 'agent:happier.agent.claude/claude',

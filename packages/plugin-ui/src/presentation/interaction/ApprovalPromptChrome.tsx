@@ -106,10 +106,11 @@ export function resolveHappierApprovalFactsEdges(input: Readonly<{
 const NO_FACTS_EDGES: HappierApprovalFactsEdges = Object.freeze({ top: false, bottom: false });
 
 // The mark's slot and its gap to the words (the pixel-locked 18 | 10 | 1fr approval head):
-// with the card inset they set the column the facts and the decision
-// start on, so everything under the title lines up with it.
+// with the card inset they set the column an inline prompt's facts start on, so they line up under its title.
 const ICON_SIZE = 18;
 const ICON_TEXT_GAP = 10;
+/** How far an inline prompt's words and facts stand in from its inset; a band that spans the prompt reaches back by it. */
+export const HAPPIER_APPROVAL_PROMPT_MARK_COLUMN = ICON_SIZE + ICON_TEXT_GAP;
 // A compact card's own rhythm: its head, facts and decision stand this far apart, and its mark this far from the words.
 const COMPACT_PART_GAP = 6;
 const COMPACT_MARK_GAP = 8;
@@ -131,8 +132,8 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
   const inset = props.spacing.medium;
   const step = props.spacing.small;
   // A card's facts sit on the card inset beside its decision (lab mbAppr), so a full-width band (a diff) is
-  // inset the same on both sides; a settled inline prompt keeps them under its title's text column.
-  const factsStart = inline ? inset + ICON_SIZE + ICON_TEXT_GAP : inset;
+  // inset the same on both sides; an inline prompt keeps them under its title's text column.
+  const factsStart = inline ? inset + HAPPIER_APPROVAL_PROMPT_MARK_COLUMN : inset;
   const hasFooter = Boolean(props.footer);
   const hasDecisionContext = Boolean(props.decisionContext);
   const bounded = typeof props.maxHeight === 'number';
@@ -353,9 +354,9 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
             inline || compact ? null : toneSurface?.backgroundColor ?? props.colors.surface, fadeDepth) : null}
         </View>
       ) : <View style={bodyStyle} onLayout={bounded ? (event) => setFactsContent(event.nativeEvent.layout.height) : undefined}>{props.children}</View>}
-      {/* A card's decisions span it from its edge (lab mb B): a phone's stacked choices are full width. An inline
-          prompt's decisions start on its facts' column under the title, so the two read as one column. */}
-      {props.footer ? <View style={{ flexShrink: 0, paddingLeft: inline ? factsStart : inset, paddingRight: inset, paddingBottom: compact ? step : inset,
+      {/* A card's decisions span it from its edge (lab mb B): a phone's stacked choices are full width, and an
+          inline prompt's answers keep one row there (lab t3 `ca-dec`). */}
+      {props.footer ? <View style={{ flexShrink: 0, paddingHorizontal: inset, paddingBottom: compact ? step : inset,
         ...(factsRuled ? { borderTopWidth: 1, borderTopColor: props.colors.border, paddingTop: step } : null) }}>
         {decisionContextInFacts ? null : decisionContext}
         <View testID={props.testID ? `${props.testID}-decision` : undefined}

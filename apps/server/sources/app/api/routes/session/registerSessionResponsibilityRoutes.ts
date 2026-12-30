@@ -54,6 +54,7 @@ export function registerSessionResponsibilityRoutes(app: Fastify) {
             actorAccountId: request.userId,
             authentication: readSessionAccessAuthenticationFromRequest(request),
             sessionId: request.body.sessionId,
+            apiTokenAction: request.apiTokenSessionActions?.get(request.body.sessionId),
             responsibleAccountId: request.body.responsibleAccountId,
         });
 
@@ -96,6 +97,7 @@ export function registerSessionResponsibilityRoutes(app: Fastify) {
             actorAccountId: request.userId,
             authentication: readSessionAccessAuthenticationFromRequest(request),
             sessionId: request.body.sessionId,
+            apiTokenAction: request.apiTokenSessionActions?.get(request.body.sessionId),
             purpose: request.body.purpose,
             ...(request.body.query === undefined ? {} : { query: request.body.query }),
             ...(request.body.cursor === undefined ? {} : { cursor: request.body.cursor }),

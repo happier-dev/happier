@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderHook, standardCleanup } from '@/dev/testkit';
+import type { EnsureSessionVisibleForRouteResult } from '@/sync/domains/session/sessionRouteHydrationState';
 
 const harness = vi.hoisted(() => ({
   push: vi.fn(),
@@ -63,6 +64,22 @@ describe('useOpenExecutionRunDetails', () => {
     // A removed Session's Run reads as a short settled message: the dialog takes its content height.
     const chrome = (harness.show.mock.calls[0]![0] as { chrome: { scrollHost?: string } }).chrome;
     expect(chrome.scrollHost).toBe('bounded');
+  });
+
+  it('opens the Session route for a Team sign-in requirement', async () => {
+    harness.ensureSessionVisibleForMessageRoute.mockResolvedValue({
+      kind: 'missing',
+      sessionId: 'team-session',
+      cause: 'team_authentication_required',
+      signInTeamId: 'team-one',
+    } satisfies EnsureSessionVisibleForRouteResult);
+    const hook = await renderHook(() => await_open());
+    await hook.getCurrent()({ ...target, sessionId: 'team-session' });
+
+    expect(harness.show).not.toHaveBeenCalled();
+    expect(harness.push).toHaveBeenCalledWith(
+      '/session/team-session/runs/run-1?serverId=server-a',
+    );
   });
 
   it('opens the Session run route when the Session resolves', async () => {

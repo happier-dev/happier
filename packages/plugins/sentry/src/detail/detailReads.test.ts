@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { SentryApiClientV1, SentryApiOutcomeV1 } from '../api/sentryApiClient.js';
 import type { SentryInvokedInstanceV1 } from '../instances/sentryCollisionScope.js';
+import { resolveSentryGetOutcome } from '../entries/getIssueOutcome.js';
 
 import {
   readSentryEventProjection,
@@ -714,28 +715,38 @@ describe('Sentry selected-event read', () => {
 });
 
 describe('Real Sentry Cloud detail payload compatibility', () => {
-  it('projects stats["30d"] into eventTrend14d when stats["14d"] is absent', async () => {
-    const harness = client(respond({
+  it('uses the same sparse fortnight on exact open and overview refresh', async () => {
+    const body = {
       id: '1234',
+      title: 'Checkout failed',
       status: 'unresolved',
       stats: {
         '24h': [[1700000000, 3]],
-        '30d': [[1697408000, 12], [1700000000, 5]],
+        '30d': [[1697408000, 1200], [1698790400, 7], [1700000000, 5]],
       },
-    }));
-    const result = await readSentryIssueProjection(harness.client, {
-      instance: INSTANCE,
-      entryId: '1234',
-      projection: 'overview',
-      nowMs: 0,
+    };
+    const nowMs = 1700000000000;
+    const outcome = respond(body);
+    const opened = resolveSentryGetOutcome({
+      requestedEntryId: body.id,
+      configured: INSTANCE,
+      requestUrl: 'https://us.sentry.io/api/0/organizations/42/issues/1234/',
+      organizationSlug: null,
+      nowMs,
+      outcome,
+      includeOverview: true,
     });
-    expect(result.ok).toBe(true);
-    if (!result.ok || result.value.kind !== 'overview') return;
-    expect(result.value.eventTrend).toEqual([{ atMs: 1700000000000, count: 3 }]);
-    expect(result.value.eventTrend14d).toEqual([
-      { atMs: 1697408000000, count: 12 },
+    const refreshed = await readSentryIssueProjection(client(outcome).client, {
+      instance: INSTANCE, entryId: body.id, projection: 'overview', nowMs,
+    });
+    const fortnight = [
+      { atMs: 1698790400000, count: 7 },
       { atMs: 1700000000000, count: 5 },
-    ]);
+    ];
+    expect(opened).toMatchObject({ kind: 'present', overview: { eventTrend14d: fortnight } });
+    expect(refreshed).toMatchObject({ ok: true, value: {
+      kind: 'overview', eventTrend: [{ atMs: nowMs, count: 3 }], eventTrend14d: fortnight,
+    } });
   });
 
   it('fetches /issues/{id}/tags/ when issue.tags omits topValues, and fails soft on error', async () => {

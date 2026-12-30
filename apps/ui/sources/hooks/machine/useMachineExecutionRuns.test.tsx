@@ -62,6 +62,31 @@ async function home() {
 afterEach(async () => { standardCleanup(); for (const served of servedHomes.splice(0)) await served.dispose(); rpc.mockReset(); vi.restoreAllMocks(); });
 
 describe('useMachineExecutionRuns', () => {
+    it('keeps Stop available for the latest Run when showing finished Runs on a Machine', async () => {
+        const served = await home();
+        const machine = createHydratedPlainMachineFixture({ id: 'machine-one', accountId: 'alice', machine: { activeAt: Date.now() } });
+        const serverId = served.homes.main!.id;
+        const finished = Array.from({ length: 20 }, (_, index) => ({ ...run('succeeded'), runId: `done-${index}` }));
+        const live = { ...run(), startedAtMs: 200, updatedAtMs: 200 };
+        rpc.mockResolvedValue({ runs: [...finished, live] });
+        const { MachineRunsSection } = await import('@/components/machines/runs/MachineRunsSection');
+        const { ExecutionRunRow } = await import('@/components/sessions/runs/ExecutionRunRow');
+        const { Switch } = await import('@/components/ui/forms/Switch');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = await TokenStorage.getCredentialsForServerUrl(served.homes.main!.serverUrl);
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <MachineRunsSection machine={machine} serverId={serverId}
+                online isServerSwitching={false} refreshKey={0} />
+        </InjectedAuthProvider>);
+        const rows = () => screen.findAllByType(ExecutionRunRow);
+        await vi.waitFor(() => expect(rows().map(row => row.props.run.runId)).toEqual([live.runId]));
+
+        await act(async () => screen.findByType(Switch).props.onValueChange(true));
+        expect(rows().find(row => row.props.run.runId === live.runId)?.props.rightAccessory).toBeTruthy();
+        expect(rows()).toHaveLength(21);
+    });
+
     it('reads once on open, stays idle on unrelated activity, and reads current runs on machine activity and reconnect', async () => {
         const served = await home();
         rpc.mockResolvedValue({ runs: [run()] });

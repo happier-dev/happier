@@ -1,3 +1,4 @@
+import { sep } from 'node:path';
 import type { ScmWorkingEntry } from '@happier-dev/plugin-sdk/scm';
 
 export type SaplingStatusEntry = {
@@ -6,12 +7,15 @@ export type SaplingStatusEntry = {
     pendingStatus: string;
 };
 
-export function parseSaplingStatusLine(rawLine: string): SaplingStatusEntry | null {
-    const line = rawLine.trimEnd();
-    if (!line) return null;
+/** Sapling prints paths with the separator of its computer; repository paths always use `/`. */
+export function toRepositoryPath(printed: string, separator: string = sep): string {
+    return separator === '/' ? printed : printed.replaceAll(separator, '/');
+}
+
+export function parseSaplingStatusLine(line: string): SaplingStatusEntry | null {
+    if (line[1] !== ' ') return null;
     const status = line[0];
-    if (!status) return null;
-    const path = line.slice(2);
+    const path = toRepositoryPath(line.slice(2));
     if (!path) return null;
 
     if (status === '?') {

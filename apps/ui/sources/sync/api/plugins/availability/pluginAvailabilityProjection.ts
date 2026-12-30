@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import {
     PluginAvailabilityActionHttpPathsV1,
     PluginAvailabilityIntentReadActionOutputV1Schema,
@@ -529,7 +530,6 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
                         accountedPluginIds.add(pluginId);
                     } else {
                         failedPluginIds.add(pluginId);
-                        pendingPluginIds.add(pluginId);
                         if (isPluginAvailabilityResponseFailure(outcome.reason)) terminalFailure = outcome.reason;
                     }
                 });
@@ -538,7 +538,10 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
             for (const pluginId of sortedPluginIds) {
                 if (!accountedPluginIds.has(pluginId)) failedPluginIds.add(pluginId);
             }
-            for (const pluginId of failedPluginIds) pluginIds.add(pluginId);
+            for (const pluginId of failedPluginIds) {
+                pluginIds.add(pluginId);
+                pendingPluginIds.add(pluginId);
+            }
             knownPluginIds = pluginIds;
             fullRefreshesSatisfied = Math.max(fullRefreshesSatisfied, fullRequestsAtStart);
             materializationsForIntentRetry = intentCensusIncomplete && terminalFailure?.retryable !== false
@@ -573,7 +576,7 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
             if (!returned && scopesEqual(trackedScope, lifetime.scope)) {
                 for (const pluginId of takenPluginIds) pendingPluginIds.add(pluginId);
             }
-            await authority?.release?.();
+            await releaseCompletedServerRequest(authority);
             retirement.dispose();
         }
     };
@@ -599,7 +602,7 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
             if (!lifetime.isCurrent()) return null;
             throw error;
         } finally {
-            await authority?.release?.();
+            await releaseCompletedServerRequest(authority);
             retirement.dispose();
         }
     };
@@ -646,7 +649,7 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
         } finally {
             retirement.dispose();
             signal.removeEventListener('abort', cancel);
-            await authority?.release?.();
+            await releaseCompletedServerRequest(authority);
         }
     };
 

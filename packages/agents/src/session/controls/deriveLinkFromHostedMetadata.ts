@@ -31,7 +31,7 @@ export function deriveLinkFromHostedMetadata(
   if (linked.ok && !options.requireExactSource) return linked.linkedSession;
   if ((!linked.ok && linked.error !== 'linked_session_not_found') || !metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
   const record = metadata as Readonly<Record<string, unknown>>;
-  const agentId = resolveAgentIdFromSessionMetadata(record);
+  const agentId = resolveAgentIdFromSessionMetadata(record, linked.ok ? linked.linkedSession : null);
   const machineId = nonBlank(record.machineId)?.trim();
   if (!agentId || !machineId) return null;
   if (linked.ok && linked.source === 'canonical' && linked.linkedSession.linkedAtMs !== undefined) {

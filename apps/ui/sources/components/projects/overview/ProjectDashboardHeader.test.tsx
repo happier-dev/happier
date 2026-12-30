@@ -1,15 +1,17 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { WidgetInstanceActionOutputSchemasV1, WidgetAreaLayoutV1Schema } from '@happier-dev/protocol/widgets';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildWidgetSurfaceArtifactIdV1, widgetAreaStockLayoutNameV1, WidgetInstanceActionOutputSchemasV1, WidgetAreaLayoutV1Schema } from '@happier-dev/protocol/widgets';
 import { ArtifactAccessGrantSetInputV1Schema, type ArtifactAccessGrantRowV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ProjectSourceV1Schema, ProjectSourcesUpdateInputV1Schema, type ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { Modal } from '@/modal';
 import { createDeferred, renderScreen } from '@/dev/testkit';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { installSessionDetailsPanelNonRnModuleMocks } from '@/components/sessions/panes/sessionDetailsPanelNonRnModuleMocks';
-import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { DropdownMenu, type DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
 
 installSessionDetailsPanelNonRnModuleMocks();
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -28,18 +30,46 @@ let holdCreate: (() => Promise<void>) | null = null;
 const deletes: string[] = [];
 const selected: (string | null)[] = [];
 let grants: ArtifactAccessGrantRowV1[] = [];
-const runtime = installSessionPaneRuntimeTestHarness({ request: async (url, init) => {
-    const path = new URL(String(url)).pathname;
+const documentHomeUrl = 'https://dashboard-document.test';
+const documentHomes = createHomeGovernanceHarness();
+let teamSource: ProjectSourceV1 | null = null;
+let canManageSource = true;
+const actionSettings = { content: { t: 'plain', v: {
+    actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: {
+        'widgets.area.layout.create': ['ui'], 'widgets.area.layout.rename': ['ui'],
+        'widgets.area.layout.reorder': ['ui'], 'widgets.area.layout.delete': ['ui'],
+        'widgets.item.remove': ['ui'], 'artifact.access.grants.set': ['ui'], 'projects.sources.update': ['ui'],
+    } },
+} }, version: 1 };
+const runtime = installSessionPaneRuntimeTestHarness({ additionalRequestOrigins: [documentHomeUrl], request: async (url, init) => {
+    const address = new URL(String(url));
+    if (address.origin === documentHomeUrl) return documentHomes.request(url, init);
+    const path = address.pathname;
+    if (path === '/v1/projects/sources') return Response.json({
+        ok: true, sources: teamSource ? [teamSource] : [], coverage: { complete: true, nextCursor: null },
+    });
+    if (teamSource && path === '/v1/projects/sources/' + teamSource.id) {
+        if (init?.method !== 'PATCH') return Response.json({ ok: true, source: teamSource, canManage: canManageSource });
+        const input = ProjectSourcesUpdateInputV1Schema.parse(JSON.parse(String(init.body)));
+        const intent = input.patch.attachment;
+        if (!canManageSource) return Response.json({ ok: false, error: 'source_access_denied' }, { status: 403 });
+        if (!intent || teamSource.revision !== input.expectedRevision) return Response.json({ ok: false, error: 'source_conflict' }, { status: 409 });
+        if (intent.kind === 'attach' && intent.attachment.purpose === 'dashboard') {
+            if (!artifacts.read(intent.attachment.ref.artifactId)) return Response.json({ ok: false, error: 'artifact_unavailable' }, { status: 404 });
+            teamSource = { ...teamSource, revision: teamSource.revision + 1, attachments: [...(teamSource.attachments ?? []), intent.attachment] };
+        } else if (intent.kind === 'detach' && intent.purpose === 'dashboard') {
+            teamSource = { ...teamSource, revision: teamSource.revision + 1,
+                attachments: teamSource.attachments?.filter(attachment => attachment.purpose !== 'dashboard'
+                    || attachment.ref.artifactId !== intent.ref.artifactId) };
+        } else {
+            throw new Error('Expected a dashboard attachment intent');
+        }
+        return Response.json({ ok: true, source: teamSource, canManage: true });
+    }
     if (path === '/v1/artifacts' && (init?.method ?? 'GET') === 'GET') await holdInventory?.();
     if (path.startsWith('/v1/artifacts/') && (init?.method ?? 'GET') === 'GET') await holdRead?.(path);
     if (path === '/v1/artifacts' && init?.method === 'POST') await holdCreate?.();
-    if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {
-        actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: {
-            'widgets.area.layout.create': ['ui'], 'widgets.area.layout.rename': ['ui'],
-            'widgets.area.layout.reorder': ['ui'], 'widgets.area.layout.delete': ['ui'],
-            'widgets.item.remove': ['ui'], 'artifact.access.grants.set': ['ui'],
-        } },
-    } }, version: 1 });
+    if (path === '/v2/account/settings') return Response.json(actionSettings);
     // A Home that refuses the write outright (a known non-commit), as a version conflict does.
     if (refuseWrites && path.startsWith('/v1/artifacts') && writeMethods.has(init?.method ?? 'GET')) {
         // The Home's answers to a write that lost its race: an update says so in its body, a delete with 409.
@@ -72,7 +102,8 @@ const { useProjectWidgetAreaBinding } = await import('@/components/widgets/area/
 let disposeActionLoader: (() => void) | undefined;
 beforeAll(async () => { disposeActionLoader = await installRealActionExecutorModuleLoader(); });
 afterAll(() => disposeActionLoader?.());
-beforeEach(() => { artifacts.clear(); grants = []; unknownDelete = false; refuseWrites = false; holdInventory = null; holdDelete = null; holdRead = null; holdCreate = null; deletes.length = 0; selected.length = 0; });
+afterEach(async () => { await documentHomes.reset(); });
+beforeEach(() => { artifacts.clear(); grants = []; teamSource = null; canManageSource = true; unknownDelete = false; refuseWrites = false; holdInventory = null; holdDelete = null; holdRead = null; holdCreate = null; deletes.length = 0; selected.length = 0; });
 
 type MountedDashboardHeaderProps = React.ComponentProps<typeof ProjectDashboardHeader> & Readonly<{ onSelectDashboard: (id: string | null) => void }>;
 function MountedDashboardHeader(props: MountedDashboardHeaderProps) {
@@ -108,7 +139,178 @@ async function renderReleaseSelected() {
     return { screen, dashboard, actions: actions()! };
 }
 
+function seedTeamSource(attachments?: ProjectSourceV1['attachments']) {
+    teamSource = ProjectSourceV1Schema.parse({ id: 'team-source', revision: 1, name: 'Team Source',
+        owner: { kind: 'team', teamId: 'team' }, createdByAccountId: 'account-a', audience: [], attachments });
+}
+
 describe('ProjectDashboardHeader', () => {
+    it.each(['attached Share', 'attached Rename', 'attached Rename with approval', 'personal Share'] as const)('uses the document Home for %s with a different Home focused', async (operation) => {
+        const { useProjectDashboardDocument } = await import('@/components/widgets/area/useProjectDashboardDocument');
+        const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const serverId = await documentHomes.addHome({
+            serverUrl: documentHomeUrl, name: 'Document Home', accountId: 'account-b', active: false,
+        });
+        documentHomes.answer(serverId, '/v2/account/settings', { body: actionSettings });
+        const executor = createDefaultActionExecutor();
+        const scope = { serverId, accountId: 'account-b' };
+        const surface = { ...scope, owner: { kind: 'project' as const, projectId: 'project-key' } };
+        const outcome = await executor.execute('widgets.area.layout.create', {
+            surface, layoutId: 'release', name: 'Release Home B',
+        }, { surface: 'ui', serverId, expectedAccountId: scope.accountId });
+        if (!outcome.ok) throw new Error(JSON.stringify(outcome));
+        const { artifactId } = WidgetInstanceActionOutputSchemasV1['widgets.area.layout.create'].parse(outcome.result);
+        if (operation === 'attached Rename with approval') await documentHomes.requireUiApproval(serverId, 'widgets.area.layout.rename');
+        const reference = { artifactId, serverId };
+        const show = vi.spyOn(Modal, 'show').mockClear();
+        const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue('Shipping B');
+        function Dashboard() {
+            const read = useProjectDashboardDocument(reference, runtime.serverId);
+            return <ProjectDashboardHeader
+                workspaceRef={{ id: 'w1', serverId: operation === 'personal Share' ? serverId : runtime.serverId,
+                    machineId: 'm1', rootPath: '/repo', createdAtMs: 1, projectKey: 'project-key' }}
+                activeRootPath="/repo" projectName="Project" layoutId={operation === 'personal Share' ? 'release' : null}
+                {...(operation === 'personal Share' ? {} : {
+                    attachedDashboard: { sourceId: 'team-source', artifactId }, sharedDashboard: read.document ?? undefined,
+                })}
+            />;
+        }
+        try {
+            const screen = await renderScreen(<runtime.Wrapper><Dashboard /></runtime.Wrapper>);
+            const bar = () => screen.findAllByType(WidgetAreaLayoutBar)[0]!;
+            await vi.waitFor(() => expect(bar().props.actions?.share).toBeTypeOf('function'));
+            if (operation === 'attached Rename' || operation === 'attached Rename with approval') {
+                const decision = createDeferred<boolean>();
+                const confirm = vi.mocked(Modal.confirm).mockClear();
+                const rename = bar().props.actions.rename;
+                if (operation === 'attached Rename with approval') {
+                    confirm.mockImplementationOnce(() => decision.promise);
+                    const operation = rename();
+                    try {
+                        await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+                        expect(JSON.parse(documentHomes.artifacts(serverId).readPlainBody(artifactId)!).name).toBe('Release Home B');
+                    } finally {
+                        await act(async () => { decision.resolve(true); await operation; });
+                    }
+                } else {
+                    await act(async () => { await rename(); });
+                }
+                const renamed = JSON.parse(documentHomes.artifacts(serverId).readPlainBody(artifactId)!);
+                expect(renamed.name).toBe('Shipping B');
+                expect(artifacts.list()).toEqual([]);
+            } else {
+                await act(async () => { await bar().props.actions.share(); });
+                expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({ artifactId, scope }) }));
+            }
+            expect(getActiveServerAccountScope()).toEqual({ serverId: runtime.serverId, accountId: 'account-a' });
+        } finally { show.mockRestore(); prompt.mockRestore(); }
+    });
+
+    it('saves the stock Overview before attaching it and keeps the link when reopened', async () => {
+        seedTeamSource();
+        const screen = await renderScreen(header(null));
+        const bar = () => screen.findAllByType(WidgetAreaLayoutBar)[0]!;
+        await vi.waitFor(() => expect(bar().props.actions?.attach).toBeTruthy());
+        const artifactId = bar().props.selectedId;
+        expect(artifacts.list()).toEqual([]);
+        await act(async () => { bar().props.actions.attach.onDemand(); });
+        await vi.waitFor(() => expect(bar().props.actions.attach.sources).toHaveLength(1));
+        await act(async () => { await bar().props.actions.attach.onToggle('team-source'); });
+        await vi.waitFor(() => expect(teamSource?.attachments).toMatchObject([{ purpose: 'dashboard', ref: { artifactId } }]));
+        const layout = WidgetAreaLayoutV1Schema.parse(JSON.parse(artifacts.readPlainBody(artifactId)!));
+        expect(layout.items.some(item => item.kind === 'widget' && item.instance.id === 'code')).toBe(true);
+        await screen.unmount();
+        const reopened = await renderScreen(header(null));
+        const reopenedBar = () => reopened.findAllByType(WidgetAreaLayoutBar)[0]!;
+        await vi.waitFor(() => expect(reopenedBar().props.actions?.attach).toBeTruthy());
+        await act(async () => { reopenedBar().props.actions.attach.onDemand(); });
+        await vi.waitFor(() => expect(reopenedBar().props.actions.attach.sources).toMatchObject([{ id: 'team-source', attached: true }]));
+    });
+
+    it('detaches an existing stock Overview link without recreating a missing document', async () => {
+        const surface = { serverId: runtime.serverId, accountId: 'account-a',
+            owner: { kind: 'project' as const, projectId: 'project-key' } };
+        const artifactId = buildWidgetSurfaceArtifactIdV1(surface);
+        seedTeamSource([{ purpose: 'dashboard', ref: { kind: 'doc', artifactId } }]);
+        const screen = await renderScreen(header(null));
+        const bar = () => screen.findAllByType(WidgetAreaLayoutBar)[0]!;
+        await act(async () => { bar().props.actions.attach.onDemand(); });
+        await vi.waitFor(() => expect(bar().props.actions.attach.sources).toMatchObject([{ id: 'team-source', attached: true }]));
+        await act(async () => { await bar().props.actions.attach.onToggle('team-source'); });
+        expect(teamSource?.attachments).toEqual([]);
+        expect(artifacts.list()).toEqual([]);
+    });
+
+    it('does not link the stock Overview when the Home refuses to save it', async () => {
+        const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+        retirePresentationNotice();
+        seedTeamSource();
+        const screen = await renderScreen(header(null));
+        const bar = () => screen.findAllByType(WidgetAreaLayoutBar)[0]!;
+        await act(async () => { bar().props.actions.attach.onDemand(); });
+        await vi.waitFor(() => expect(bar().props.actions.attach.sources).toHaveLength(1));
+        refuseWrites = true;
+        await act(async () => { await bar().props.actions.attach.onToggle('team-source'); });
+        expect(teamSource?.attachments ?? []).toEqual([]);
+        expect(artifacts.list()).toEqual([]);
+        expect(readPresentationNotice()).toMatchObject({ severity: 'error' });
+    });
+
+    it.each(['widgets.area.layout.rename', 'projects.sources.update'] as const)(
+        'keeps the stock Overview unlinked while approval is pending for %s',
+        async actionId => {
+            const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+            const { setActionApprovalOverride } = await import('@happier-dev/protocol/actions/actionSettings');
+            const { storage } = await import('@/sync/domains/state/storage');
+            seedTeamSource();
+            const screen = await renderScreen(header(null));
+            const bar = () => screen.findAllByType(WidgetAreaLayoutBar)[0]!;
+            await vi.waitFor(() => expect(bar().props.actions?.attach).toBeTruthy());
+            await act(async () => { bar().props.actions.attach.onDemand(); });
+            await vi.waitFor(() => expect(bar().props.actions.attach.sources).toHaveLength(1));
+            const oldSettings = storage.getState().settings.actionsSettingsV1;
+            const decision = createDeferred<boolean>();
+            const confirm = vi.mocked(Modal.confirm).mockClear().mockImplementationOnce(() => decision.promise);
+            retirePresentationNotice();
+            storage.getState().applySettingsLocal({ actionsSettingsV1: setActionApprovalOverride({
+                settings: oldSettings, actionId, surface: 'ui', approvalRequired: true,
+            }) });
+            const attach = bar().props.actions.attach.onToggle('team-source');
+            try {
+                await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+                expect(teamSource?.attachments ?? []).toEqual([]);
+                expect(readPresentationNotice()?.severity).not.toBe('error');
+            } finally {
+                await act(async () => { decision.resolve(true); await attach; });
+                storage.getState().applySettingsLocal({ actionsSettingsV1: oldSettings });
+            }
+            await vi.waitFor(() => expect(teamSource?.attachments).toHaveLength(1));
+        },
+    );
+
+    it.each(['attach', 'detach'] as const)('shows a denied %s after the picker closes and accepts it for a manager', async operation => {
+        const { readPresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+        const { screen, dashboard } = await renderReleaseSelected();
+        seedTeamSource(operation === 'detach' ? [{ purpose: 'dashboard', ref: { kind: 'doc', artifactId: dashboard.artifactId } }] : undefined);
+        canManageSource = false;
+        const menu = () => screen.findAllByType(DropdownMenu).find(node => {
+            const items: DropdownMenuProps['items'] = node.props.items;
+            return items.some(item => item.id === 'attach');
+        })!;
+        await act(async () => { menu().props.onOpenChange?.(true); });
+        const attached = () => screen.findAllByType(WidgetAreaLayoutBar)[0]!.props.actions?.attach?.sources[0]?.attached;
+        await vi.waitFor(() => expect(attached()).toBe(operation === 'detach'));
+        await act(async () => { menu().props.onSelect?.('source:team-source'); });
+        expect(menu().props.open).toBe(false);
+        await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({ severity: 'error', message: 'errors.permissionDenied' }));
+        expect(attached()).toBe(operation === 'detach');
+        canManageSource = true;
+        await act(async () => { menu().props.onOpenChange?.(true); menu().props.onSelect?.('source:team-source'); });
+        await vi.waitFor(() => expect(attached()).toBe(operation === 'attach'));
+        expect(artifacts.list()).toHaveLength(1);
+    });
+
     it('localizes a ready stock dashboard while keeping the name of a saved dashboard', async () => {
         const { screen } = await renderReleaseSelected();
         const bar = screen.findAllByType(WidgetAreaLayoutBar)[0]!;
@@ -445,14 +647,17 @@ describe('ProjectDashboardHeader', () => {
         const { screen, dashboard, actions } = await renderReleaseSelected();
         const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue('Shipping');
         try {
-            refuseWrites = true;
+            const before = artifacts.read(dashboard.artifactId)!;
+            const update = await artifacts.handle(`/v1/artifacts/${dashboard.artifactId}`, {
+                method: 'POST', body: JSON.stringify({ header: before.header, expectedHeaderVersion: before.headerVersion }),
+            });
+            expect(await update?.json()).toMatchObject({ success: true, headerVersion: before.headerVersion + 1 });
             await act(async () => { await actions.props.onSelect(operation); });
             await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({ severity: 'error', undo: { label: 'common.retry' } }));
             // A known refusal is not an unknown delete: it never claims the dashboard may be gone.
             expect(screen.findByTestId('project-dashboards.deleteUnknown')).toBeNull();
             expect(artifacts.read(dashboard.artifactId)).not.toBeNull();
             expect(selected).toEqual([]);
-            refuseWrites = false;
             await act(async () => { readPresentationNotice()!.undo!.run(); });
             if (operation === 'rename') {
                 // Retry starts from what was asked for, not from the old name.
@@ -468,6 +673,33 @@ describe('ProjectDashboardHeader', () => {
         } finally { prompt.mockRestore(); }
     });
 
+    it('does not reopen Delete or delete another dashboard when the Retry target is gone', async () => {
+        const { readPresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { handleDeleteArtifactSocketUpdate } = await import('@/sync/engine/artifacts/syncArtifacts');
+        const { screen, dashboard, actions } = await renderReleaseSelected();
+        const confirm = vi.mocked(Modal.confirm).mockClear();
+        const before = artifacts.read(dashboard.artifactId)!;
+        const update = await artifacts.handle(`/v1/artifacts/${dashboard.artifactId}`, {
+            method: 'POST', body: JSON.stringify({ header: before.header, expectedHeaderVersion: before.headerVersion }),
+        });
+        expect(await update?.json()).toMatchObject({ success: true, headerVersion: before.headerVersion + 1 });
+        await act(async () => { actions.props.onSelect('delete'); });
+        await vi.waitFor(() => expect(readPresentationNotice()?.undo?.run).toBeTypeOf('function'));
+        const retry = readPresentationNotice()!.undo!.run;
+        const current = artifacts.read(dashboard.artifactId)!;
+        const removal = await artifacts.handle(`/v1/artifacts/${dashboard.artifactId}/revision/${current.headerVersion}/${current.bodyVersion}`, { method: 'DELETE' });
+        expect(removal?.ok).toBe(true);
+        await act(async () => { handleDeleteArtifactSocketUpdate({ artifactId: dashboard.artifactId,
+            deleteArtifact: storage.getState().deleteArtifact, artifactDataKeys: new Map() }); });
+        await vi.waitFor(() => expect(screen.findAllByType(WidgetAreaLayoutBar)[0]!.props.layouts)
+            .toContainEqual(expect.objectContaining({ id: dashboard.artifactId, unavailable: true })));
+        const attemptedDeletes = [...deletes];
+        await act(async () => { retry(); });
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(deletes).toEqual(attemptedDeletes);
+    });
+
     it('keeps the dashboard selected and says so when the delete outcome is unknown', async () => {
         const { readPresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
         const { screen, dashboard, actions } = await renderReleaseSelected();
@@ -480,28 +712,38 @@ describe('ProjectDashboardHeader', () => {
         expect(readPresentationNotice()?.undo).toBeUndefined();
     });
 
-    it('marks a host preset this viewer has edited with the quiet dot, and leaves an untouched preset and user views plain', async () => {
+    it('labels an edited stock dashboard with the Overview translation and keeps names the viewer chose', async () => {
         const surface = { serverId: runtime.serverId, accountId: 'account-a', owner: { kind: 'project' as const, projectId: 'project-key' } };
+        const stockName = widgetAreaStockLayoutNameV1(surface);
+        const defaultId = buildWidgetSurfaceArtifactIdV1(surface);
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const context = { surface: 'ui' as const, serverId: runtime.serverId, expectedAccountId: 'account-a' };
         const executor = createDefaultActionExecutor();
-        expect((await executor.execute('widgets.area.layout.create', { surface, layoutId: 'release', name: 'Release' }, context)).ok).toBe(true);
-        const render = async () => renderScreen(<runtime.Wrapper><ProjectDashboardHeader
-            workspaceRef={{ id: 'w1', serverId: runtime.serverId, machineId: 'm1', rootPath: '/repo', createdAtMs: 1, projectKey: 'project-key' }}
-            activeRootPath="/repo" projectName="happier" layoutId={null}
-        /></runtime.Wrapper>);
-        const edited = async (screen: Awaited<ReturnType<typeof render>>) => {
-            let options: readonly { name: string; isDefault: boolean; edited?: boolean }[] = [];
-            await vi.waitFor(() => {
-                options = screen.findAllByType(WidgetAreaLayoutBar)[0]!.props.layouts;
-                expect(options.length).toBeGreaterThan(1);
-            });
-            return options.filter(option => option.edited).map(option => option.isDefault ? 'default' : option.name);
-        };
-        const screen = await render();
-        expect(await edited(screen)).toEqual([]);
+        const named = await executor.execute('widgets.area.layout.create', { surface, layoutId: 'named', name: stockName }, context);
+        if (!named.ok) throw new Error(`Dashboard fixture refused: ${JSON.stringify(named)}`);
+        const namedId = WidgetInstanceActionOutputSchemasV1['widgets.area.layout.create'].parse(named.result).artifactId;
+        const screen = await renderScreen(header(null));
+        const bar = () => screen.findAllByType(WidgetAreaLayoutBar)[0]!;
+        const option = (id: string) => bar().props.layouts.find((layout: { id: string }) => layout.id === id);
+        await vi.waitFor(() => expect(option(defaultId)).toMatchObject({ name: 'projects.pages.overview' }));
+        expect(option(defaultId)?.edited).toBeUndefined();
+        expect(option(namedId)).toMatchObject({ name: stockName });
+        expect(option(namedId)?.edited).toBeUndefined();
         // The first personal edit of the Overview preset materializes this viewer's copy of it.
         await act(async () => { expect((await executor.execute('widgets.item.remove', { ref: { surface, instanceId: 'code' } }, { ...context, bypassApprovals: true } as never)).ok).toBe(true); });
-        await vi.waitFor(async () => expect(await edited(screen)).toEqual(['default']));
+        await vi.waitFor(() => expect(option(defaultId)?.edited).toBe(true));
+        expect(option(defaultId)?.name).toBe('projects.pages.overview');
+        const beforeRename = artifacts.read(defaultId)!;
+        expect(WidgetAreaLayoutV1Schema.parse(JSON.parse(artifacts.readPlainBody(defaultId)!)).name).toBe(stockName);
+
+        const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValueOnce('projects.pages.overview').mockResolvedValueOnce('Team dashboard');
+        try {
+            await act(async () => { await bar().props.actions.rename(); });
+            expect(prompt.mock.calls[0]?.[2]?.defaultValue).toBe('projects.pages.overview');
+            expect(artifacts.read(defaultId)).toEqual(beforeRename);
+            await act(async () => { await bar().props.actions.rename(); });
+            await vi.waitFor(() => expect(option(defaultId)?.name).toBe('Team dashboard'));
+            expect(option(namedId)?.name).toBe(stockName);
+        } finally { prompt.mockRestore(); }
     });
 });

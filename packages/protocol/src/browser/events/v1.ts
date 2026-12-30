@@ -229,5 +229,7 @@ export const BrowserEventBatchV1Schema = lazyZodSchema(() => z.strictObject({
   viewerInput: z.optional(z.strictObject({ controlling: z.boolean(), controlEpoch: z.number().check(z.int(), z.nonnegative()) })),
   /** Reply only to the human viewer that requested the probe; no field content. */
   editableTarget: z.optional(BrowserEditableTargetV1Schema),
+  /** Current link under the controlling person's pointer. Null clears it. */
+  hoveredLink: z.optional(z.nullable(BrowserHttpUrlV1Schema)),
 }));
 export type BrowserEventBatchV1 = z.infer<typeof BrowserEventBatchV1Schema>;

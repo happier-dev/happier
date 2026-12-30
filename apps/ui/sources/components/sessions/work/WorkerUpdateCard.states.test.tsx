@@ -2,6 +2,9 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { composeExecutionRunWorkerUpdateHeadlineV1, composeExecutionRunWorkerUpdateV1, composeWorkflowRunWorkerUpdateHeadlineV1, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
+import { projectTeamCredentialRuntimeIssueForSharedSessionV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { ChangeDeliveryMuteRequestV1Schema, followDeliveryMuteScopeKeyV1, type FollowDeliveryMuteScopeV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { composeWorkflowRunWorkerUpdateV1 } from '@happier-dev/protocol/workflows/composeWorkflowRunWorkerUpdateV1';
 
@@ -11,6 +14,7 @@ import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptF
 import { createTestSessionTranscriptSource, renderWithSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
 import { renderScreen, type RenderScreenResult } from '@/dev/testkit/render/renderScreen';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storage';
@@ -19,9 +23,11 @@ import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 
 import { AgentIcon } from '@/agents/registry/AgentIcon';
+import { presentExecutionRunFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { SessionWorkSourcesProvider, type SessionWorkSources } from './sessionWorkSources';
 import { WorkerUpdateCard } from './WorkerUpdateCard';
 import type { Message } from '@happier-dev/session-core/messages';
+import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { TranscriptEventRow } from '@/components/sessions/transcript/events/TranscriptEventRow';
 
@@ -49,8 +55,14 @@ const initialState = storage.getState();
 let screen: RenderScreenResult | null = null;
 let home: Awaited<ReturnType<typeof serveSessionActionHome>>;
 const mutePath = '/v2/sessions/lead/delivery-mutes';
+let mutedScopes: Map<string, FollowDeliveryMuteScopeV1>;
+let readMutes: () => Response | Promise<Response>;
+const muteRequests = () => home.requests.filter(request => request.path === mutePath)
+    .map(({ method, accountId, body }) => ({ method, accountId, body }));
 const workerMachine = { ...createPlainMachineRowFixture({ id: 'machine-1', accountId: 'session-account' }), installationId: 'machine-1-installation' };
 beforeEach(async () => {
+    mutedScopes = new Map();
+    readMutes = () => Response.json({ scopes: [...mutedScopes.values()] });
     home = await serveSessionActionHome({
         homes: [{ key: 'session', serverUrl: 'https://session-actions.test', accountId: 'session-account', currentAccount: true }],
         route: request => {
@@ -60,8 +72,17 @@ beforeEach(async () => {
             if (request.path === '/v1/machines') return Response.json([workerMachine]);
             if (request.path === '/v1/machines/machine-1') return Response.json({ machine: workerMachine });
             if (request.path !== mutePath) return undefined;
-            if (request.method === 'PUT') return Response.json({ changed: true, disposition: 'muted' });
-            if (request.method === 'DELETE') return Response.json({ changed: true, disposition: 'unmuted' });
+            if (request.method === 'GET') return readMutes();
+            if (request.method === 'PUT' || request.method === 'DELETE') {
+                const { scope } = ChangeDeliveryMuteRequestV1Schema.parse(request.body);
+                const key = followDeliveryMuteScopeKeyV1(scope);
+                if (request.method === 'PUT') {
+                    const changed = !mutedScopes.has(key);
+                    mutedScopes.set(key, scope);
+                    return Response.json({ changed, disposition: 'muted' });
+                }
+                return Response.json({ changed: mutedScopes.delete(key), disposition: 'unmuted' });
+            }
             return undefined;
         },
     });
@@ -97,27 +118,113 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         const withOutput = await renderCard(update('The first check passed.'), getActiveServerSnapshot().serverId);
         expect(withOutput.getTextContent()).toContain('The first check passed.');
     });
-    it('mutes the exact worker for the receiving Session and exposes Undo', async () => {
+    it('renders stored Run and Session quiet reports with person-facing durations and keeps the legacy result', async () => {
+        const { serverId } = home;
+        const legacyResult = 'No material progress for 300 seconds.';
+        const reports = [
+            { workerKind: 'execution_run', quietV1: { elapsedMs: 300_000 } },
+            { workerKind: 'session', quietV1: { elapsedMs: 300_000, command: { name: 'npm test', elapsedMs: 720_000 } } },
+            { workerKind: 'session' },
+        ] as const;
+        const messages = reports.map((report, index) => {
+            const id = `quiet-${index}`;
+            const normalized = normalizeRawMessage(id, null, 1, {
+                role: 'agent', content: { type: 'event', id, data: { type: 'worker-update', update: {
+                    v: 1, workerId: id, ownerState: 'running', wake: 'quiet',
+                    headline: report.workerKind === 'execution_run' ? composeExecutionRunWorkerUpdateHeadlineV1('running') : 'Helper is quiet',
+                    result: legacyResult, canInspect: false, ...report,
+                } } },
+            });
+            if (normalized?.role !== 'event' || normalized.content.type !== 'worker-update') {
+                throw new Error('Stored quiet report did not load as a worker update');
+            }
+            return workerMessage(id, normalized.content.update);
+        });
+        const source = createTestSessionTranscriptSource({ sessionId: 'lead', serverId, messages });
+        const sources = { sessionId: 'lead', serverId, agentActivity: {
+            readExecutionRunEntry: (runId: string) => runId === 'quiet-0' ? { title: t('runPage.intentTitles.delegate') } : null,
+        } } as unknown as SessionWorkSources;
+        screen = await renderWithSessionTranscriptSource(<SessionWorkSourcesProvider value={sources}>
+            {messages.map(({ id, event }) => event.type === 'worker-update' && (
+                <WorkerUpdateCard key={id} update={event.update} messageId={id} serverId={serverId} at={1} />
+            ))}
+        </SessionWorkSourcesProvider>, source);
+        const copy = screen.getTextContent();
+        expect(copy).toContain(legacyResult);
+        expect(copy).toContain('Delegated task');
+        expect(copy).toContain('Running');
+        expect(copy).toContain('Quiet for 5 minutes. It keeps working.');
+        expect(copy).toContain('Quiet for 5 minutes. “npm test” has been running for 12 minutes.');
+        expect(copy.split(legacyResult)).toHaveLength(2);
+    });
+
+    async function renderMuteCards(workerIds: readonly string[], canMute = true) {
         const { serverId } = home;
         act(() => storage.getState().applySessions([createSessionFixture({ id: 'lead', serverId, active: true })]));
-        const update: WorkerUpdateV1 = {
-            v: 1, workerKind: 'session', workerId: 'worker', ownerState: 'settled',
-            wake: 'finished', headline: 'Worker finished', canInspect: false,
-        };
         screen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId="lead" serverId={serverId}>
-            <WorkerUpdateCard update={update} messageId="update" serverId={serverId} at={1} />
+            {workerIds.map((workerId, index) => <WorkerUpdateCard key={index} serverId={serverId}
+                messageId={canMute ? `report-${index}` : undefined} at={1} update={{
+                    v: 1, workerKind: 'session', workerId, ownerState: 'settled',
+                    wake: 'finished', headline: 'Worker finished', canInspect: false,
+                }} />)}
         </AppSessionTranscriptSourceProvider>);
-        const card = screen;
-        const muteRequests = () => home.requests.filter(request => request.path === mutePath)
-            .map(({ method, accountId, body }) => ({ method, accountId, body }));
+        return screen;
+    }
+
+    it('restores a worker mute on reopen and shares one read and the Undo across three reports', async () => {
+        const accountId = 'session-account';
         const body = { scope: { kind: 'sender_session', sessionId: 'worker' } };
+        const historical = await renderMuteCards(['worker'], false);
+        expect(historical.findAllHostsByTestId('worker-update-mute')).toHaveLength(0);
         expect(muteRequests()).toEqual([]);
+        await historical.unmount();
+
+        const card = await renderMuteCards(['worker', 'worker']);
+        await card.pressByTestIdAsync('worker-update-mute');
+        await vi.waitFor(() => expect(card.findAllHostsByTestId('worker-update-muted')).toHaveLength(2));
+        await card.unmount();
+
+        const reopened = await renderMuteCards(['worker', 'worker', 'other-worker']);
+        await vi.waitFor(() => expect(reopened.findAllHostsByTestId('worker-update-muted')).toHaveLength(2));
+        expect(reopened.findAllHostsByTestId('worker-update-mute')).toHaveLength(1);
+        // Both Undo controls refer to the same worker, so pressing either updates both reports.
+        await reopened.pressByTestIdAsync('worker-update-unmute');
+        await vi.waitFor(() => expect(reopened.findAllHostsByTestId('worker-update-mute')).toHaveLength(3));
+        expect(muteRequests()).toEqual([
+            { method: 'GET', accountId, body: undefined },
+            { method: 'PUT', accountId, body },
+            { method: 'GET', accountId, body: undefined },
+            { method: 'DELETE', accountId, body },
+        ]);
+    });
+
+    it('keeps Mute usable when an older Home lacks the list Action', async () => {
+        readMutes = () => new Response(null, { status: 404 });
+        const card = await renderMuteCards(['worker']);
+        await vi.waitFor(() => expect(muteRequests()).toEqual([
+            { method: 'GET', accountId: 'session-account', body: undefined },
+        ]));
+        expect(card.findAllHostsByTestId('worker-update-muted')).toHaveLength(0);
+        expect(card.getTextContent()).not.toContain(t('sessionWork.workerUpdate.muteFailed'));
         await card.pressByTestIdAsync('worker-update-mute');
         await vi.waitFor(() => expect(card.findByTestId('worker-update-muted')).not.toBeNull());
-        expect(muteRequests()).toEqual([{ method: 'PUT', accountId: 'session-account', body }]);
-        await card.pressByTestIdAsync('worker-update-unmute');
-        await vi.waitFor(() => expect(card.findByTestId('worker-update-mute')).not.toBeNull());
-        expect(muteRequests()).toEqual([{ method: 'PUT', accountId: 'session-account', body }, { method: 'DELETE', accountId: 'session-account', body }]);
+    });
+
+    it('keeps a successful Mute when an older list response arrives afterward', async () => {
+        const staleRead = createDeferred<Response>();
+        readMutes = () => staleRead.promise;
+        try {
+            const card = await renderMuteCards(['other-worker', 'worker']);
+            await vi.waitFor(() => expect(muteRequests().map(request => request.method)).toEqual(['GET']));
+            await card.pressByTestIdAsync('worker-update-mute');
+            await vi.waitFor(() => expect(card.findAllHostsByTestId('worker-update-muted')).toHaveLength(1));
+            await act(async () => {
+                staleRead.resolve(Response.json({ scopes: [{ kind: 'sender_session', sessionId: 'other-worker' }] }));
+            });
+            await vi.waitFor(() => expect(card.findAllHostsByTestId('worker-update-unmute')).toHaveLength(2));
+        } finally {
+            staleRead.resolve(Response.json({ scopes: [] }));
+        }
     });
 
     it.each([
@@ -163,10 +270,10 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'failed-child', ownerState: 'failed',
             wake: 'needs_you', headline: 'Background run failed', canInspect: true,
             runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit',
-                occurredAt: 1000, sanitizedPreview: 'Account quota exhausted', usageLimit: { v: 1, resetAtMs,
+                occurredAt: 1000, usageLimit: { v: 1, resetAtMs,
                     retryAfterMs: null, quotaScope: 'provider', recoverability: 'wait' } } };
         const card = await renderCard(update, getActiveServerSnapshot().serverId);
-        // A usage limit is said as the limit itself; the provider's words stay under Details.
+        // A usage limit is said as the limit itself.
         expect(card.getTextContent()).toContain(t('session.usageLimitRecovery.banner.title'));
         expect(card.getTextContent()).toContain(t('sessionWork.workerUpdate.state.failed'));
         expect(card.findAllHostsByTestId('worker-update-reset')).toHaveLength(resetAtMs === null ? 0 : 1);
@@ -181,8 +288,8 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         expect(card.getTextContent()).toContain(t('session.modelTransitionFailure.withoutRestart.chooseAnotherModel'));
         expect(card.getTextContent()).not.toContain(t('session.modelTransitionFailure.title'));
     });
-    it.each([['studio/none is not a valid model ID', 1], [undefined, 0]] as const)(
-        'leads a failed Run with the reason it carries (%s), else says it stopped with an error, codes only under Details', async (reason, said) => {
+    it.each(['studio/none is not a valid model ID', undefined])(
+        'leads a failed Run with the reason it carries (%s), else with the refusal and its status, codes only under Details', async reason => {
         const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'refused-model-id', ownerState: 'failed',
             wake: 'needs_you', headline: 'Background run failed', canInspect: true,
             runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code: 'opencode_provider_session_error',
@@ -190,14 +297,27 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
                     providerErrorCode: 'provider.invalid-request', httpStatus: 400, ...(reason ? { providerErrorMessage: reason } : {}) } } };
         const card = await renderCard(update, getActiveServerSnapshot().serverId);
         const issue = card.findByTestId('worker-update-issue');
-        expect(issue?.props.children).toBe(reason ?? t('errors.agentStoppedWithError'));
-        expect(card.getTextContent().split(t('errors.agentStoppedWithError')).length - 1).toBe(1 - said);
+        expect(issue?.props.children).toBe(reason ?? t('session.runtimeFailure.providerRefusedStatus', { status: 400 }));
+        expect(card.getTextContent()).not.toContain(t('errors.agentStoppedWithError'));
         expect(card.getTextContent()).not.toContain('opencode_provider_session_error');
-        expect(card.getTextContent()).not.toContain('400');
+        if (reason) expect(card.getTextContent()).not.toContain('400');
         await card.pressByTestIdAsync('worker-update-details-toggle');
         expect(card.getTextContent()).toContain('opencode_provider_session_error');
         // Each code says what it is.
         expect(card.getTextContent()).toContain(t('approvals.failureTechnicalLabels.httpStatus'));
+    });
+    it('leads a Run whose answer could not be read with what the Agent wrote, once', async () => {
+        const wrote = 'The model is unavailable right now (503).';
+        const base = { v: 1, workerKind: 'execution_run', workerId: 'unreadable-answer', ownerState: 'failed',
+            wake: 'needs_you', headline: 'Delegated task failed', canInspect: true,
+            executionRunOutcome: { error: { code: 'invalid_output', message: wrote } },
+            runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code: 'invalid_output', source: 'unknown', occurredAt: 1000 },
+        } satisfies WorkerUpdateV1;
+        for (const update of [base, { ...base, result: wrote }]) {
+            const card = await renderCard(update, getActiveServerSnapshot().serverId);
+            expect(card.findByTestId('worker-update-issue')?.props.children).toBe(wrote);
+            expect(card.getTextContent().split(wrote).length - 1).toBe(1);
+        }
     });
     it('explains a Run credential refusal even when it carries only the typed code', async () => {
         const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'refused-credential', ownerState: 'failed',
@@ -206,6 +326,62 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
                 source: 'unknown', occurredAt: 1000 } };
         const card = await renderCard(update, getActiveServerSnapshot().serverId);
         expect(card.findByTestId('worker-update-issue')?.props.children).toBe(t('errors.permissionDenied'));
+    });
+    it.each([
+        ['model_not_allowed', 'session.pendingMessages.admissionRejected.modelNotGranted'],
+        ['team_context_required', 'session.startFailure.teamCredentialBinding.runTeamContextRequired'],
+    ] as const)('says why the shared Team credential refused a Run: %s', async (reason, words) => {
+        const code = 'session_team_credential_binding_rejected';
+        const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'refused-team-model', ownerState: 'failed',
+            wake: 'needs_you', headline: 'Delegated task failed', canInspect: true,
+            runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code, source: 'unknown', occurredAt: 1000,
+                failureCause: { code, phase: 'client_start', failureReason: 'permission_denied', providerErrorCode: reason, retryable: false } } };
+        const card = await renderCard(update, getActiveServerSnapshot().serverId);
+        expect(card.findByTestId('worker-update-issue')?.props.children).toBe(t(words));
+        expect(card.getTextContent()).not.toContain(t('approvals.failureNoReason'));
+    });
+    const failedRun = (issue: Partial<SessionRuntimeIssueV1>): SessionRuntimeIssueV1 => ({ v: 1, scope: 'primary_session',
+        status: 'failed', code: 'agent_session_error', source: 'agent_session_error', occurredAt: 1000, agentId: 'codex', ...issue });
+    // What the Run's computer sends to the Session that started it: the recovery facts and the Team's typed reason.
+    const reported = (issue: SessionRuntimeIssueV1, canInspect = true) => {
+        const { teamCredential } = projectTeamCredentialRuntimeIssueForSharedSessionV1(issue);
+        return composeExecutionRunWorkerUpdateV1({ runId: 'failed-run', sessionId: 'lead', status: 'failed', canInspect,
+            runtimeIssueV1: { ...projectSessionRuntimeIssueMetadataV1(issue), ...(teamCredential ? { teamCredential } : {}) } });
+    };
+    const teamRefusal = (reasonCode: NonNullable<SessionRuntimeIssueV1['teamCredential']>['reasonCode']) => failedRun({
+        code: 'team_credential', source: 'team_credential', sanitizedPreview: 'Shared Team credential refused the request',
+        teamCredential: { v: 1, resourceId: 'shared', reasonCode } });
+    it.each([
+        ...(['model_not_granted', 'model_selection_required', 'provider_connection_not_found', 'provider_compatibility_unverified',
+            'provider_model_not_found', 'provider_model_config_option_unsupported'] as const).map(code => [code, failedRun({ code,
+            failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', retryable: false } })] as const),
+        ...(['connected_service_credential_reconnect_required', 'team_seat_required', 'model_not_allowed', 'resource_changed',
+            'broker_unavailable', 'update_required'] as const).map(reason => [reason, teamRefusal(reason)] as const),
+    ])('gives the reason that the Run’s own page gives: %s', async (_name, issue) => {
+        const page = presentExecutionRunFailure({ code: issue.code, runtimeIssueV1: issue }, 'Codex')?.message;
+        expect(page).not.toBe(t('errors.agentStoppedWithError'));
+        const card = await renderCard(reported(issue), getActiveServerSnapshot().serverId);
+        const row = card.findByTestId('worker-update-issue');
+        expect(row?.props.children).toBe(page);
+        // A long reason wraps in full; only the card's head is cut to one line.
+        expect(row?.props.numberOfLines).toBeUndefined();
+    });
+    it('points to the Run where its report leaves out the provider’s own message', async () => {
+        const issue = failedRun({ code: 'dependency_failure', source: 'dependency_failure', failureCause: { phase: 'turn',
+            failureReason: 'unknown', providerErrorMessage: 'The upload service refused the file.' } });
+        expect(presentExecutionRunFailure({ code: issue.code, runtimeIssueV1: issue })?.message).toBe('The upload service refused the file.');
+        const card = await renderCard(reported(issue), getActiveServerSnapshot().serverId);
+        expect(card.findByTestId('worker-update-issue')?.props.children)
+            .toBe(`${t('errors.agentStoppedWithError')} ${t('runs.runDetails.openForDetails')}`);
+        await card.unmount();
+        // Without a page to open, the row promises none.
+        const closed = await renderCard(reported(issue, false), getActiveServerSnapshot().serverId);
+        expect(closed.findByTestId('worker-update-issue')?.props.children).toBe(t('errors.agentStoppedWithError'));
+    });
+    it.each(['disabled', 'shared_connection_off', 'resource_forbidden'] as const)(
+        'says that the shared credential refused, without a reason this reader isn’t told or that has no sentence: %s', async reason => {
+        const card = await renderCard(reported(teamRefusal(reason)), getActiveServerSnapshot().serverId);
+        expect(card.findByTestId('worker-update-issue')?.props.children).toBe(t('session.startFailure.cause.teamCredential'));
     });
     it('says that no reason was recorded when a failed Run carries no cause at all', async () => {
         const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'no-cause', ownerState: 'failed',
@@ -279,7 +455,7 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         await screen.pressByTestIdAsync('permission-footer.allow');
         await vi.waitFor(() => expect(sessionRpcTransport).toHaveBeenLastCalledWith(expect.objectContaining({
             sessionId: worker.id, method: RPC_METHODS.SESSION_PERMISSION_RESPOND,
-            payload: { id: 'first', approved: true },
+            payload: { id: 'first', requestCreatedAt: 1, approved: true },
         })));
         worker = { ...worker, agentStateVersion: worker.agentStateVersion + 1, pendingPermissionRequestCount: 0,
             agentState: { requests: {} } };
@@ -351,7 +527,7 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         await card.pressByTestIdAsync('permission-footer.allow');
         await vi.waitFor(() => expect(sessionRpcTransport).toHaveBeenLastCalledWith(expect.objectContaining({
             sessionId: worker.id, method: RPC_METHODS.SESSION_PERMISSION_RESPOND,
-            payload: { id: 'worker-request', approved: true },
+            payload: { id: 'worker-request', requestCreatedAt: 1, approved: true },
         })));
     });
 

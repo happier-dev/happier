@@ -28,7 +28,7 @@ import { projectLastMobileSurfaceState } from '@/sync/domains/state/navigationUi
 import { readProjectSelectionUiState } from '@/sync/domains/state/projectSelectionUiState';
 import type { WorkspaceRefResolutionV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { withAddressedProjectCheckoutRows } from './detail/useAddressedProjectCheckoutCensus';
+import { withAddressedProjectCheckoutRows } from '@/sync/domains/workspaces/useAddressedProjectCheckoutCensus';
 
 export type OpenProjectOptions = Readonly<{
     serverId?: string;
@@ -77,7 +77,8 @@ export function useOpenProject(): OpenProject {
         const accepted = options?.accepted;
         let refs: readonly WorkspaceRefV1[];
         let resolution: WorkspaceRefResolutionV1;
-        if (address && accepted && !areServerProfileIdentifiersEquivalent(address.serverId, pageAuthority?.scope.serverId ?? '')) {
+        const isAddressed = address && accepted && !areServerProfileIdentifiersEquivalent(address.serverId, pageAuthority?.scope.serverId ?? '');
+        if (isAddressed) {
             try {
                 const ref = await withAddressedProjectCheckoutRows(accepted.lifetime, (rows, signal) => rows.readWorkspaceRef(address, signal));
                 refs = ref ? [ref] : [];
@@ -93,7 +94,7 @@ export function useOpenProject(): OpenProject {
         publishIssue(null);
         const pagePreferenceKey = resolveProjectMobileSurfaceStorageKey({ workspaceRefs: refs, workspaceRefId: workspaceRef.id,
             targetServerId: workspaceRef.serverId, activeScope: pageAuthority?.scope, activeServerId: pageAuthority?.scope.serverId });
-        const preferenceKeys = resolveProjectSelectionPreferenceKeys(refs, workspaceRef);
+        const preferenceKeys = resolveProjectSelectionPreferenceKeys(refs, workspaceRef, !isAddressed);
         const { activeRootPath: persistedActiveRootPath, worktreeId: persistedWorktreeId } = readProjectSelectionUiState(preferenceKeys);
         const scopeId = buildProjectPaneScopeId(workspaceRef.id, workspaceRef.serverId);
         const projectScope = workspaceScopeFromProject(workspaceRef, readWorkspacePathSpellingV1(options?.activeRootPath)

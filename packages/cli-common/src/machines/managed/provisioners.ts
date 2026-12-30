@@ -6,9 +6,11 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps, HostReviewedChildrenPlanV1 } from '@happier-dev/protocol/actions/executor/types';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { isManagedResizeActionIdV1, MANAGED_CANCEL_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedResizeActionIdV1, MANAGED_CANCEL_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import type { ValidatedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+
+import { usesManagedGuestCliHomePayload } from '../../systemTasks/ssh/managedGuestCliSupplier.js';
 
 export type ManagedProvisionerDiscoveryAction = 'machines.provisioners.list' | 'machines.provisioners.check' | 'machines.provisioners.options';
 export type ManagedProvisionerDiscoveryEntry = MachineProvisionersListResultV1['provisioners'][number];
@@ -76,14 +78,17 @@ export function readMachineProvisionerHostAvailability(input: Readonly<{
     localPayloadAvailable?: boolean;
     /** This consumer installs the archive pinned by the enrollment admission. */
     remotePayloadAvailable?: boolean;
+    /** A person copies this command and runs the installer on the destination. */
+    personRunsInstaller?: true;
 }>): Pick<MachineProvisionerCheckResultV1, 'available' | 'code'> & Readonly<{
     executionTarget: 'account' | 'daemon'; controller?: ManagedMachineV1['controller']; requiresController: boolean;
 }> {
     if (!input.provisioner && !input.guestCli) return { available: false, code: 'guest_cli_identity_unavailable',
         executionTarget: 'account', requiresController: false };
     // Machine placement runs the same Account role with native host services; it does not change its declaration.
-    const payloadRequiresController = input.guestCli?.source === 'home-payload' && input.localPayloadAvailable !== true
-        && !(input.remotePayloadAvailable === true && input.guestCli.payloads?.length);
+    const usesHomePayload = usesManagedGuestCliHomePayload(input.guestCli, input.personRunsInstaller);
+    const payloadRequiresController = usesHomePayload && input.localPayloadAvailable !== true
+        && !(input.remotePayloadAvailable === true && input.guestCli?.payloads?.length);
     const executionTarget = input.acquireExecutionTarget === 'daemon' || payloadRequiresController
         || input.provisioner && input.host === 'browser' && input.provisioner.browserReachable !== true && input.controller
         ? 'daemon' : 'account';
@@ -144,13 +149,19 @@ export async function prepareManagedPowerProvisionerAdmissionV1(machine: Managed
     if (machine.controller) return null;
     const { isManagedOpaquePresetMachineV1 } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
     if (isManagedOpaquePresetMachineV1(machine)) return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
+    if (actionId === MANAGED_INSPECT_ACTION_ID_V1 && !options?.includeGuestDiagnostics) {
+        const { canInspectManagedMachineWithoutProvider } = await import('./reconcile.js');
+        if (canInspectManagedMachineWithoutProvider(machine)) return { children: [] };
+    }
     const resize = isManagedResizeActionIdV1(actionId);
-    const entries = resize || machine.reviewedFacts?.provisioner ? await readSelected(machine.launch.provider.pluginId) : null;
-    if (entries && 'ok' in entries) return entries;
-    const selected = resize ? entries?.find(entry => sameStrictJsonValue(entry.contribution, machine.launch.provider)) : undefined;
-    const provisioner = resize ? selected?.descriptor : machine.reviewedFacts?.provisioner;
-    if (!provisioner || !resize && !matchesSelectedProvisioner(machine.launch.provider, provisioner, entries))
-        return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+    const entries = await readSelected(machine.launch.provider.pluginId);
+    const providerUnavailable = async () => new (await import('./controllerErrors.js')).ManagedMachineControllerError('provider_unavailable')
+        .toActionFailure(actionId);
+    if (entries && 'ok' in entries) {
+        return entries.errorCode === 'plugin_account_execution_unavailable' ? await providerUnavailable() : entries;
+    }
+    const provisioner = resolveRetainedMachineProvisioner(entries ?? undefined, machine.launch)?.descriptor;
+    if (!provisioner) return await providerUnavailable();
     const { readMachineProvisionerActionRolesV1, readManagedLifecycleProvisionerRolesV1 } = await import('@happier-dev/protocol/plugins/contributions/machineProvisioners');
     // Account Cancel reviews the same cleanup children as Delete.
     const roles = readManagedLifecycleProvisionerRolesV1(actionId === MANAGED_CANCEL_ACTION_ID_V1 ? MANAGED_DELETE_ACTION_ID_V1 : actionId,

@@ -45,14 +45,14 @@ export type ServerConfigReadValue<E extends ServerConfigEntryInput> = E extends 
         : ServerConfigValueOf<E>
     : ServerConfigValueOf<E> | undefined;
 
-/** The first set raw value among the key and its aliases; presence flags retain whitespace truthiness. */
+/** The first set raw value among the key and its aliases. Legacy flags read untrimmed values. */
 export function readServerConfigRaw(
     env: ServerConfigEnv,
     entry: Pick<ServerConfigEntry, 'key' | 'aliases' | 'booleanEnvEncoding'>,
 ): Readonly<{ name: string; raw: string }> | null {
     for (const name of [entry.key, ...(entry.aliases ?? [])]) {
         const raw = env[name];
-        if (typeof raw === 'string' && (entry.booleanEnvEncoding === 'presence' ? raw.length > 0 : raw.trim().length > 0)) {
+        if (typeof raw === 'string' && (entry.booleanEnvEncoding ? raw.length > 0 : raw.trim().length > 0)) {
             return { name, raw };
         }
     }
@@ -135,6 +135,7 @@ function parseWithMode<E extends ServerConfigEntryInput>(
     switch (entry.type) {
         case 'boolean': {
             if (mode === 'env' && entry.booleanEnvEncoding === 'presence') return ok(raw.length > 0);
+            if (mode === 'env' && entry.booleanEnvEncoding === 'one') return ok(raw === '1');
             const parsed = parseOptionalBooleanEnv(trimmed);
             return parsed === null ? invalid('invalid_type') : ok(parsed);
         }
@@ -203,6 +204,7 @@ export function serializeServerConfigValue(entry: ServerConfigEntryInput, value:
     switch (entry.type) {
         case 'boolean':
             if (entry.booleanEnvEncoding === 'presence') return value === true ? 'true' : '';
+            if (entry.booleanEnvEncoding === 'one') return value === true ? '1' : '0';
             return value === true ? 'true' : 'false';
         case 'int':
         case 'float':

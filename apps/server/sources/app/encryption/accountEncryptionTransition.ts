@@ -1,3 +1,6 @@
+import { withdrawAccountFilteredVersionClosesInTx } from '@/app/automations/deploymentVersionCloseOccurrence';
+import { withdrawHostedEscrowArmsInTx } from '@/app/automations/automationArmingGrant';
+import { cancelAccountPendingDeploymentsInTx } from '@/app/deployments/deploymentPendingService';
 import {
     deriveAccountEncryptionCurrentnessFromRow,
     type AccountEncryptionCurrentness,
@@ -17,7 +20,7 @@ import {
     type AccountAdmissionIntent,
 } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import type { Tx } from "@/storage/inTx";
-import { publishAccountEncryptionCurrentnessAfterTx } from './accountEncryptionCurrentness';
+import { publishAccountEncryptionCurrentnessAfterTx, publishSessionRecipientReadinessAfterTx } from './accountEncryptionCurrentness';
 import { withdrawAccountTeamArtifactRecipientsInTx } from '@/app/artifacts/artifactTeamCustody';
 import { clearTeamUsageNamesOfAccountInTx } from '@/app/teams/usageSharing';
 
@@ -171,6 +174,7 @@ export async function applyAccountEncryptionTransitionInTx(
         accountId: string;
         expectedVersion: number;
         toMode: "plain" | "e2ee";
+        retainedPlainItemCommentIds?: ReadonlySet<string>;
         accountPublicKeyHex?: string;
         /** The person's sealed choice to turn encryption off. Turning it on again removes the stored one. */
         encryptionOffStatement?: string;
@@ -202,9 +206,15 @@ export async function applyAccountEncryptionTransitionInTx(
         await withdrawAccountTeamArtifactRecipientsInTx(tx, params.accountId);
     }
     if (sourceMode.mode !== params.toMode) await clearTeamUsageNamesOfAccountInTx(tx, params.accountId);
-    // Every ingress, including the empty-only and staged paths, must leave
-    // independently owned resources in the target mode before the Account flips.
-    if (await tx.discussion.count({ where: { ownerAccountId: params.accountId, encryptionMode: { not: params.toMode } } }) > 0) {
+    // Every ingress must leave independently owned Discussions in the target mode.
+    // The Discussion migration can admit item comments that stay plaintext for their readers.
+    const discussionModeMismatch = { ownerAccountId: params.accountId, encryptionMode: { not: params.toMode } };
+    const retainedPlainItemCommentIds = params.retainedPlainItemCommentIds;
+    const incompleteDiscussions = retainedPlainItemCommentIds?.size
+        ? (await tx.discussion.findMany({ where: discussionModeMismatch, select: { id: true } }))
+            .some(({ id }) => !retainedPlainItemCommentIds.has(id))
+        : await tx.discussion.count({ where: discussionModeMismatch }) > 0;
+    if (incompleteDiscussions) {
         throw new Error("discussion_encryption_transition_incomplete");
     }
     const currentCredential = source.AccountPasswordCredential;
@@ -268,6 +278,23 @@ export async function applyAccountEncryptionTransitionInTx(
             "Account encryption transition lost its Account currentness fence",
         );
     }
+    if (sourceMode.mode === 'plain' && params.toMode === 'e2ee') {
+        await withdrawAccountFilteredVersionClosesInTx(tx, params.accountId);
+    }
+    if (sourceMode.mode !== params.toMode) {
+        // Lookup equality belongs to the source mode; retaining a Plain tag after conversion would expose its identity.
+        await tx.automationRun.updateMany({
+            where: { accountId: params.accountId, repositoryWorkflowLookupKey: { not: null } },
+            data: { repositoryWorkflowLookupKey: null },
+        });
+        // Missed trigger evidence is optional. Only retain evidence in the mode in which it was admitted.
+        await tx.automationTriggerDisposition.updateMany({
+            where: { automation: { accountId: params.accountId }, missedIssueEvidenceEnvelope: { not: null } },
+            data: { missedIssueEvidenceEnvelope: null },
+        });
+        await cancelAccountPendingDeploymentsInTx(tx, params.accountId);
+        await withdrawHostedEscrowArmsInTx(tx, params.accountId, new Date());
+    }
     const updated = await tx.account.findUniqueOrThrow({
         where: { id: params.accountId },
         select: {
@@ -284,6 +311,9 @@ export async function applyAccountEncryptionTransitionInTx(
         );
     }
     await publishAccountEncryptionCurrentnessAfterTx(tx, params.accountId);
+    if (sourceMode.mode !== mode.mode) {
+        publishSessionRecipientReadinessAfterTx(tx, params.accountId);
+    }
     return {
         mode: mode.mode,
         version: updated.seq,

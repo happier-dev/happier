@@ -1,11 +1,9 @@
-import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { renderPrismaCompatibleSqliteDatabaseUrl } from "@happier-dev/cli-common/firstPartyRuntime/server";
-import { resolveServerScriptCommandInvocation } from "../../scripts/runCommand";
 import {
     createServerLightTemplateCacheKey,
     prepareCachedDataDir,
@@ -71,27 +69,18 @@ export type LightSqliteHarnessOptions = Readonly<{
     env?: EnvValues;
 }>;
 
-function runSqliteMigrations(params: { cwd: string; env: NodeJS.ProcessEnv;
+async function runSqliteMigrations(params: { databasePath: string; migrationsDir: string;
     observeSetup?: LightSqliteHarnessOptions['observeSetup'];
-}): void {
-    const invocation = resolveServerScriptCommandInvocation("pnpm", ["--silent", "run", "migrate:sqlite:deploy"], params.env);
+}): Promise<void> {
     params.observeSetup?.('sqlite_migration_started');
-    const res = spawnSync(
-        invocation.command,
-        invocation.args,
-        {
-            cwd: params.cwd,
-            env: { ...(params.env as Record<string, string>), RUST_LOG: "info" },
-            encoding: "utf8",
-            stdio: ["ignore", "pipe", "pipe"],
-            ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-        },
-    );
-    params.observeSetup?.('sqlite_migration_returned');
-    if (res.status !== 0) {
-        const spawnErr = res.error ? ` Spawn error: ${res.error.message}.` : "";
-        const out = `${res.stdout ?? ""}\n${res.stderr ?? ""}`.trim();
-        throw new Error(`sqlite migration deploy failed (status=${res.status}).${spawnErr} ${out}`.trim());
+    try {
+        const { applySqliteMigrations } = await import('../../scripts/prismaMigrations');
+        // A fresh template has no existing rows to backfill or audit.
+        await applySqliteMigrations({ databasePath: params.databasePath, migrationsDir: params.migrationsDir });
+    } catch (cause) {
+        throw new Error('sqlite migration deploy failed', { cause });
+    } finally {
+        params.observeSetup?.('sqlite_migration_returned');
     }
 }
 
@@ -123,28 +112,21 @@ export async function createLightSqliteHarness(options: LightSqliteHarnessOption
 
         options.observeSetup?.('sqlite_storage_prepare_started');
         const serverRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+        const migrationsDir = resolveSqliteMigrationsDir(envBase, '') || join(serverRoot, 'prisma', 'sqlite', 'migrations');
         const templateKey = await createServerLightTemplateCacheKey({
             rootDir: resolve(serverRoot, '../..'),
             provider: 'sqlite',
-            migrationsDir: resolveSqliteMigrationsDir(envBase, '') || undefined,
+            migrationsDir,
         });
         await prepareCachedDataDir({
             cacheRootDir: resolveServerLightTemplateCacheRoot(resolve(serverRoot, '../..')),
             templateKey,
             targetDir: baseDir,
             buildTemplateInto: async (templateDataDir) => {
-                runSqliteMigrations({
-                    cwd: serverRoot,
+                await runSqliteMigrations({
+                    databasePath: join(templateDataDir, 'happier-server-light.sqlite'),
+                    migrationsDir,
                     observeSetup: options.observeSetup,
-                    env: {
-                        ...envBase,
-                        HAPPIER_SERVER_LIGHT_DATA_DIR: templateDataDir,
-                        HAPPY_SERVER_LIGHT_DATA_DIR: templateDataDir,
-                        DATABASE_URL: renderPrismaCompatibleSqliteDatabaseUrl({
-                            dbPath: join(templateDataDir, 'happier-server-light.sqlite'),
-                            platform: process.platform,
-                        }),
-                    },
                 });
             },
         });

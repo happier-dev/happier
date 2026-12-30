@@ -24,7 +24,6 @@ function Editor(props: Readonly<{
         machineId: 'machine-a', currentMachineName: 'Mac', draft,
         presets: [], presetOpen: false,
         invalidField: null, localEndpoint: null, enableAfterSaving: false,
-        draftRequiresApiKey: draft.advanced ? draft.endpoints.some(endpoint => endpoint.enabled && endpoint.requiresApiKey) : draft.requiresApiKey,
         secretSelected: false, savedSecretSelectionEnabled: true,
         manualModelsError: null, contextWindowError: null, draftHasProbe: true, probeState: 'idle', savePending: false,
         error: null, probeError: props.probeError ?? null, secondaryTextColor: '#777',
@@ -58,6 +57,31 @@ describe('custom provider authoring', () => {
             catalog: expect.objectContaining({ probes: [expect.objectContaining({ path: '/our-models' })] }),
         }));
         expect(save.mock.results[0]?.value.credential).toBeUndefined();
+    });
+
+    it('explains how Claude signs in to an address-only provider', async () => {
+        const screen = await renderScreen(<Editor initial={{
+            ...createCustomProviderDraft('anthropic'), name: 'Gateway',
+            baseUrl: 'https://gateway.example.test', requiresApiKey: false,
+        }} onSave={() => {}} />);
+        const hint = 'settingsProviders.authoring.claudeSignInWithAddress';
+        expect(screen.getTextContent()).toContain(hint);
+        await act(async () => screen.findByTestId('settings-provider-authoring-requires-api-key')!.props.onValueChange(true));
+        expect(screen.getTextContent()).not.toContain(hint);
+    });
+
+    it.each([
+        { headers: 'Anthropic-Version: 2023-06-01', offersSignIn: true },
+        { headers: 'anthropic-version: 2023-06-01\nx-gateway-feature: enabled', offersSignIn: false },
+    ])('shows the Claude sign-in hint only for an address and the standard version header ($offersSignIn)', async ({ headers, offersSignIn }) => {
+        const draft = createCustomProviderDraft('anthropic');
+        const screen = await renderScreen(<Editor initial={{
+            ...draft, name: 'Gateway', advanced: true, requiresApiKey: false,
+            endpoints: draft.endpoints.map(endpoint => endpoint.protocol === 'anthropic'
+                ? { ...endpoint, enabled: true, baseUrl: 'https://gateway.example.test', publicHeadersText: headers }
+                : endpoint),
+        }} onSave={() => {}} />);
+        expect(screen.getTextContent().includes('settingsProviders.authoring.claudeSignInWithAddress')).toBe(offersSignIn);
     });
 
     it('asks for the key in the details; its header format is set per endpoint in Advanced', async () => {

@@ -1,8 +1,12 @@
 import { z } from "zod/mini";
+import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
 import type { HomeAdministrationEventDetailV1 } from '@happier-dev/protocol/home/governance';
-import type { GitHubAppCloneCredentialRefusalV1, GitHubChannelRepositoryCredentialRefusalV1, GitHubChannelRepositoryCredentialV1, ManagedGitHubAppTeamConsumerV1, ManagedGitHubAppCloneSourcesInputV1 } from '@happier-dev/protocol/identity/githubApps';
+import type { GitHubAppCloneCredentialRefusalV1, GitHubChannelRepositoryCredentialRefusalV1, GitHubChannelRepositoryCredentialV1, ManagedGitHubAppBrokerReferenceV1, ManagedGitHubAppTeamConsumerV1, ManagedGitHubAppCloneSourcesInputV1 } from '@happier-dev/protocol/identity/githubApps';
+import { sameBrokerOwnerV1 } from "@happier-dev/protocol/broker/brokerJobV1";
 import { randomUUID } from "node:crypto";
 import type { Octokit } from "octokit";
+import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm';
+import { readAdmittedProjectRepositorySetterAccountIdsInTx } from '@/app/projects/sources/projectSourceService';
 
 import {
     readHomeGovernanceAccountInTx,
@@ -18,8 +22,12 @@ import { authorizeTeamIdentityAdministrationInTx } from "@/app/teams/identity/te
 import type { TeamIdentityErrorCodeV1 } from "@happier-dev/protocol/teams";
 import { resolveManagedIdentityNetworkPolicyInTx } from "@/app/auth/providers/managed/managedIdentityNetworkPolicy";
 import { readHomeGovernancePolicyInTx } from "@/app/home/governance/governancePolicy";
+import { readHomeConfigEnvInTx } from "@/app/home/settings/homeSettings";
+import { readHomeGithubAppConfiguration } from "@/app/plugins/webhooks/homeGithubApp";
+import { resolveSignedSharedWebhookRouteInTxV1 } from "@/app/plugins/webhooks/routeStore";
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { readPrismaUniqueConstraint } from "@/storage/prismaErrors";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { isSeatedTeamRole, resolveTeamMembershipContextsInTx } from '@/app/teams/memberships/effectiveMembership';
 import type { TeamDirectorySourceState } from "@/storage/enums.generated";
@@ -43,10 +51,16 @@ import {
 import {
     canGitHubUserReadRepository,
     createPurposeNarrowedGitHubInstallationOctokit,
-    readGitHubAppInstallationEvidence,
     readGitHubHttpStatus,
-    verifyGitHubOrganizationAdministrator,
 } from "./githubAppInstallationClient";
+import {
+    readGitHubAppAccess,
+    readGitHubAppInstallationEvidence,
+    readGitHubAppUserSignIn,
+    readGitHubScopedApp,
+    verifyGitHubOrganizationAdministrator,
+} from "./githubAppHomeClient";
+import { GitHubDirectoryRequestError } from "./githubDirectoryAdapter";
 import {
     MANAGED_GITHUB_APP_CALLBACK_PROVIDER_ID,
     createManagedGitHubUserOAuthProvider,
@@ -55,7 +69,8 @@ import {
 import type { OAuthFlowProvider } from "@/app/oauth/providers/types";
 import { resolveGitHubApiUserEndpoint } from "@/app/auth/providers/github/endpoints";
 import { createExternalAuthorizeAttempt } from "@/app/api/routes/connect/oauthExternal/createExternalAuthorizeUrl";
-import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
+import { BrokerOAuthStartError } from "@/app/api/routes/connect/oauthExternal/brokerSignInBrowserAttempt";
+import { isHappierCloudCredentialDeployment, resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { isManagedGitHubHostApprovedByHome } from "./githubAppInstallationEligibility";
 import { publishHomeGovernanceChangedInTx } from "@/app/home/governance/governanceChanges";
 import { recordHomeAdministrationEventInTx } from "@/app/home/audit/homeAdministrationEvents";
@@ -74,6 +89,16 @@ const GitHubAppRegistrationStateSchema = z.enum([
 ]);
 
 type GitHubAppRegistrationState = z.infer<typeof GitHubAppRegistrationStateSchema>;
+
+const GitHubAppVerificationHealthV1Schema = z.strictObject({
+    v: z.literal(1),
+    status: z.optional(z.literal("verified")),
+    brokerEntryId: z.optional(z.uuid()),
+});
+
+function readVerificationBrokerEntryId(health: unknown): string | undefined {
+    return GitHubAppVerificationHealthV1Schema.safeParse(health).data?.brokerEntryId;
+}
 
 interface GitHubAppRegistrationRow {
     id: string;
@@ -108,6 +133,9 @@ export interface GitHubAppRegistrationView {
     securityRevision: number;
     state: GitHubAppRegistrationState;
     secretHealth: GitHubAppSecretHealthV1;
+    /** The private credential service holds the keys and answers GitHub's sign-in callback. */
+    /** The private credential service keeps this App's keys. */
+    broker?: ManagedGitHubAppBrokerReferenceV1;
     lastVerifiedAt: Date | null;
     createdAt: Date;
     updatedAt: Date;
@@ -357,6 +385,7 @@ function projectRegistration(
         securityRevision: row.securityRevision,
         state: GitHubAppRegistrationStateSchema.parse(row.state),
         secretHealth: projectGitHubAppSecretHealthV1(secrets),
+        ...(secrets.broker ? { broker: secrets.broker.reference } : {}),
         lastVerifiedAt: row.lastVerifiedAt,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
@@ -390,9 +419,49 @@ const registrationSelect = {
     updatedAt: true,
 } as const;
 
+export type GitHubAppRegistrationWriteRefusal = Readonly<{ status: "broker_operation_unavailable" }>;
+
+export function readGitHubAppRegistrationWriteRefusal(env?: NodeJS.ProcessEnv): GitHubAppRegistrationWriteRefusal | null {
+    return isHappierCloudCredentialDeployment(env) ? { status: "broker_operation_unavailable" } : null;
+}
+
+type GitHubAppBrokerSecretsInput = Readonly<{ broker: ManagedGitHubAppBrokerReferenceV1 }>;
+
+function sameGitHubAppBrokerReference(previous: ManagedGitHubAppBrokerReferenceV1, next: ManagedGitHubAppBrokerReferenceV1): boolean {
+    return previous.v === next.v && previous.homeId === next.homeId && previous.brokerId === next.brokerId
+        && sameBrokerOwnerV1(previous.owner, next.owner) && previous.entryDigest === next.entryDigest
+        && previous.permissionId === next.permissionId && previous.permissionDigest === next.permissionDigest;
+}
+
+/** GitHub and the credential service name the App before this Home keeps the permission to use it. */
+async function resolveGitHubAppBrokerSecrets(
+    params: GitHubAppManagementAuthorizationInput,
+    { broker }: GitHubAppBrokerSecretsInput,
+    expected: Readonly<{ githubHost: string; githubAppId: bigint }>,
+) {
+    const authority = await inTx(tx => authorizeGitHubAppManagementInTx(tx, params));
+    if (authority.status !== "authorized") return { status: authority.status };
+    if (!sameBrokerOwnerV1(broker.owner, params.owner)) return { status: "github_app_mismatch" as const };
+    let app: Awaited<ReturnType<typeof readGitHubScopedApp<"describe">>>;
+    try {
+        app = await readGitHubScopedApp(broker, "describe", { includeBrokerEntry: true });
+    } catch (error) {
+        return { status: error instanceof GitHubDirectoryRequestError && error.refusal === "github_app_mismatch"
+            ? "github_app_mismatch" as const : "broker_operation_unavailable" as const };
+    }
+    if (app.githubHost !== expected.githubHost || app.githubAppId !== expected.githubAppId.toString()) {
+        return { status: "github_app_mismatch" as const };
+    }
+    return { status: "ready" as const, app, secrets: { v: 1 as const, broker: { reference: broker, secretHealth: {
+        privateKeyConfigured: true, clientSecretConfigured: app.clientSecretConfigured,
+        webhookSecretConfigured: app.webhookSecretConfigured,
+    } } } satisfies GitHubAppRegistrationSecretsV1 };
+}
+
 export type CreateHomeGitHubAppRegistrationResult =
+    | GitHubAppRegistrationWriteRefusal
     | Readonly<{ status: "created"; registration: GitHubAppRegistrationView }>
-    | Readonly<{ status: GitHubAppManagementRefusal | "github_enterprise_origin_not_approved" }>;
+    | Readonly<{ status: GitHubAppManagementRefusal | "github_enterprise_origin_not_approved" | "github_app_already_registered" | "github_app_mismatch" }>;
 
 export async function createGitHubAppRegistration(params: GitHubAppManagementAuthorizationInput & Readonly<{
     registrationId?: string;
@@ -403,15 +472,25 @@ export async function createGitHubAppRegistration(params: GitHubAppManagementAut
         githubAppSlug?: string | null;
         githubOwnerId?: bigint | null;
         githubOwnerLogin?: string | null;
-        secrets: GitHubAppRegistrationSecretsV1;
+        secrets: GitHubAppRegistrationSecretsV1 | GitHubAppBrokerSecretsInput;
     }>;
 }>): Promise<CreateHomeGitHubAppRegistrationResult> {
+    const suppliedSecrets = params.input.secrets;
+    const brokerInput = "v" in suppliedSecrets ? undefined : suppliedSecrets;
+    const refusal = brokerInput ? null : readGitHubAppRegistrationWriteRefusal(params.env);
+    if (refusal) return refusal;
     if (params.input.githubAppId <= 0n || (params.input.githubOwnerId !== null
         && params.input.githubOwnerId !== undefined && params.input.githubOwnerId <= 0n)) {
         throw new RangeError("GitHub identifiers must be positive");
     }
     const githubHost = normalizeGitHubHost(params.input.githubHost);
-    return await inTx(async (tx) => {
+    const brokered = brokerInput && await resolveGitHubAppBrokerSecrets(params, brokerInput,
+        { githubHost, githubAppId: params.input.githubAppId });
+    if (brokered && brokered.status !== "ready") return brokered;
+    const secrets = brokered ? brokered.secrets : suppliedSecrets as GitHubAppRegistrationSecretsV1;
+    const facts = brokered ? { ...brokered.app, githubOwnerId: BigInt(brokered.app.githubOwnerId) } : params.input;
+    const brokerEntryId = brokered ? brokered.app.brokerEntry?.id : undefined;
+    return await inTx<CreateHomeGitHubAppRegistrationResult>(async (tx) => {
         const recheckAdmission = await acquireGitHubAppMutationAdmissionInTx(tx, params);
         const authority = await authorizeGitHubAppManagementInTx(tx, params);
         if (authority.status !== "authorized") {
@@ -420,21 +499,21 @@ export async function createGitHubAppRegistration(params: GitHubAppManagementAut
         if (!isManagedGitHubHostApprovedByHome(await readHomeGovernancePolicyInTx(tx), githubHost)) {
             return { status: "github_enterprise_origin_not_approved" };
         }
-        const id = params.registrationId ?? randomUUID();
-        const secrets = params.input.secrets;
+        const id = brokered ? brokered.app.registrationId : params.registrationId ?? randomUUID();
         const row = await tx.gitHubAppRegistration.create({
             data: {
                 id,
                 ownerTeamId: ownerTeamId(params.owner),
                 githubHost,
                 githubAppId: params.input.githubAppId,
-                githubClientId: normalizeRequiredText(params.input.githubClientId, "githubClientId"),
-                githubAppSlug: normalizeOptionalText(params.input.githubAppSlug),
-                githubOwnerId: params.input.githubOwnerId ?? null,
-                githubOwnerLogin: normalizeOptionalText(params.input.githubOwnerLogin),
+                githubClientId: normalizeRequiredText(facts.githubClientId, "githubClientId"),
+                githubAppSlug: normalizeOptionalText(facts.githubAppSlug),
+                githubOwnerId: facts.githubOwnerId ?? null,
+                githubOwnerLogin: normalizeOptionalText(facts.githubOwnerLogin),
                 config: createGitHubAppRegistrationConfigV1(secrets),
                 encryptedSecrets: encryptGitHubAppRegistrationSecretsV1({ registrationId: id, secrets }),
                 createdByAccountId: params.actorAccountId,
+                ...(brokerEntryId ? { verificationHealth: { v: 1, brokerEntryId } } : {}),
             },
             select: registrationSelect,
         });
@@ -444,7 +523,17 @@ export async function createGitHubAppRegistration(params: GitHubAppManagementAut
             detail: { action: "github_app.create", summary: { name: gitHubAppAuditName(row) } },
         });
         return { status: "created", registration: projectRegistration(row, secrets) };
-    }, { isolationLevel: "Serializable" /* App creation participates in current Home host policy and provider/directory admission. */ });
+    }, { isolationLevel: "Serializable" /* App creation participates in current Home host policy and provider/directory admission. */ }).catch((error: unknown) => {
+        const constraint = readPrismaUniqueConstraint(error);
+        const fields = constraint?.fields;
+        if (constraint?.index === "GitHubAppRegistration_githubHost_githubAppId_key"
+            || ((constraint?.modelName === undefined || constraint.modelName === "GitHubAppRegistration") && fields?.length === 2
+                && fields.includes("githubHost") && fields.includes("githubAppId"))
+            || (brokered && constraint?.modelName === "GitHubAppRegistration")) {
+            return { status: "github_app_already_registered" } as const;
+        }
+        throw error;
+    });
 }
 
 export async function createHomeGitHubAppRegistration(params: Readonly<{
@@ -555,8 +644,9 @@ export async function listGitHubAppRegistrations(
 }
 
 export type UpdateHomeGitHubAppRegistrationResult =
+    | GitHubAppRegistrationWriteRefusal
     | Readonly<{ status: "updated"; registration: GitHubAppRegistrationView }>
-    | Readonly<{ status: "not_found" | GitHubAppManagementRefusal | "github_enterprise_origin_not_approved" }>
+    | Readonly<{ status: "not_found" | GitHubAppManagementRefusal | "github_enterprise_origin_not_approved" | "github_app_mismatch" }>
     | Readonly<{ status: "revision_conflict"; registration: GitHubAppRegistrationView }>;
 
 export async function updateGitHubAppRegistration(params: GitHubAppManagementAuthorizationInput & Readonly<{
@@ -566,9 +656,27 @@ export async function updateGitHubAppRegistration(params: GitHubAppManagementAut
         githubClientId?: string;
         githubAppSlug?: string | null;
         githubOwnerLogin?: string | null;
-        secrets?: GitHubAppRegistrationSecretReplacementV1;
+        secrets?: GitHubAppRegistrationSecretReplacementV1 | GitHubAppBrokerSecretsInput;
     }>;
 }>): Promise<UpdateHomeGitHubAppRegistrationResult> {
+    const suppliedSecrets = params.patch.secrets;
+    const brokerInput = suppliedSecrets && "broker" in suppliedSecrets ? suppliedSecrets : undefined;
+    const replacement = brokerInput ? undefined : suppliedSecrets as GitHubAppRegistrationSecretReplacementV1 | undefined;
+    if (replacement !== undefined) {
+        const refusal = readGitHubAppRegistrationWriteRefusal(params.env);
+        if (refusal) return refusal;
+    }
+    let brokered: Extract<Awaited<ReturnType<typeof resolveGitHubAppBrokerSecrets>>, { status: "ready" }> | undefined;
+    if (brokerInput) {
+        const existing = await db.gitHubAppRegistration.findUnique({
+            where: { id: params.registrationId }, select: { ownerTeamId: true, githubHost: true, githubAppId: true },
+        });
+        if (!existing || !rowHasOwner(existing, params.owner)) return { status: "not_found" };
+        const resolved = await resolveGitHubAppBrokerSecrets(params, brokerInput, existing);
+        if (resolved.status !== "ready") return resolved;
+        if (resolved.app.registrationId !== params.registrationId) return { status: "github_app_mismatch" };
+        brokered = resolved;
+    }
     return await inTx(async (tx) => {
         const recheckAdmission = await acquireGitHubAppMutationAdmissionInTx(tx, params);
         const authority = await authorizeGitHubAppManagementInTx(tx, params);
@@ -587,10 +695,20 @@ export async function updateGitHubAppRegistration(params: GitHubAppManagementAut
         if (current.revision !== params.expectedRevision) {
             return { status: "revision_conflict", registration: projectRegistration(current, currentSecrets) };
         }
-        const securityEffective = params.patch.githubClientId !== undefined || params.patch.secrets !== undefined;
-        const nextSecrets = params.patch.secrets === undefined
+        const githubClientId = brokered ? brokered.app.githubClientId : params.patch.githubClientId === undefined
+            ? current.githubClientId : normalizeRequiredText(params.patch.githubClientId, "githubClientId");
+        const securityEffective = githubClientId !== current.githubClientId || params.patch.secrets !== undefined;
+        if (replacement && currentSecrets.broker) return { status: "broker_operation_unavailable" };
+        const brokerEntry = brokered?.app.brokerEntry;
+        const previousBrokerEntryId = readVerificationBrokerEntryId(current.verificationHealth);
+        const previousReference = currentSecrets.broker?.reference;
+        const keepVerification = current.state === "verified" && githubClientId === current.githubClientId
+            && brokerEntry?.replacement === true && previousBrokerEntryId !== undefined
+            && brokerEntry.id !== previousBrokerEntryId && previousReference !== undefined && brokerInput !== undefined
+            && sameGitHubAppBrokerReference(previousReference, brokerInput.broker);
+        const nextSecrets = brokered ? brokered.secrets : replacement === undefined
             ? currentSecrets
-            : applyGitHubAppSecretReplacementV1(currentSecrets, params.patch.secrets);
+            : applyGitHubAppSecretReplacementV1(currentSecrets, replacement);
         const updated = await tx.gitHubAppRegistration.updateMany({
             where: {
                 id: params.registrationId,
@@ -601,11 +719,12 @@ export async function updateGitHubAppRegistration(params: GitHubAppManagementAut
                 revision: { increment: 1 },
                 ...(securityEffective ? {
                     securityRevision: { increment: 1 },
-                    state: "draft",
-                    verificationHealth: getActivePrismaRuntime().DbNull,
+                    ...(keepVerification ? {} : { state: "draft" }),
+                    verificationHealth: brokerEntry ? {
+                        v: 1, ...(keepVerification ? { status: "verified" } : {}), brokerEntryId: brokerEntry.id,
+                    } : getActivePrismaRuntime().DbNull,
                 } : {}),
-                ...(params.patch.githubClientId === undefined
-                    ? {} : { githubClientId: normalizeRequiredText(params.patch.githubClientId, "githubClientId") }),
+                githubClientId,
                 ...(params.patch.githubAppSlug === undefined
                     ? {} : { githubAppSlug: normalizeOptionalText(params.patch.githubAppSlug) }),
                 ...(params.patch.githubOwnerLogin === undefined
@@ -626,6 +745,17 @@ export async function updateGitHubAppRegistration(params: GitHubAppManagementAut
         const latestSecrets = updated.count === 0 ? decryptRegistrationSecrets(latest) : nextSecrets;
         if (updated.count === 1) {
             await recheckAdmission();
+            if (params.owner.kind === "home" && replacement?.webhookSecret) {
+                const configuredApp = readHomeGithubAppConfiguration(await readHomeConfigEnvInTx(tx));
+                if (configuredApp?.registrationId === params.registrationId) {
+                    await resolveSignedSharedWebhookRouteInTxV1(tx, {
+                        opaqueRouteId: configuredApp.opaqueRouteId,
+                        contribution: GITHUB_APP_WEBHOOK_CONTRIBUTION_V1,
+                        verifierKind: "github_hmac_sha256_v1",
+                        configuredSecret: replacement.webhookSecret,
+                    });
+                }
+            }
             await publishGitHubAppOwnerChangedInTx(tx, params.owner, params.registrationId, {
                 actorAccountId: params.actorAccountId,
                 detail: {
@@ -733,14 +863,25 @@ async function admitGitHubAppInstallationInTx(tx: Tx, params: Readonly<{
 }
 
 /** The github.com users this Account proved to be when it linked them; another GitHub host has its own ids. */
-async function readLinkedGitHubUserIdsInTx(tx: Tx, accountId: string): Promise<readonly number[]> {
-    const identities = await tx.accountIdentity.findMany({ where: { accountId }, select: { provider: true, providerUserId: true } });
-    const managed = await tx.identityProviderInstance.findMany({
-        where: { id: { in: identities.map(identity => identity.provider) }, kind: 'github_app_identity',
-            githubAppInstallation: { registration: { githubHost: 'https://github.com' } } },
-        select: { id: true },
-    });
-    const providers = new Set(managed.map(provider => provider.id));
+async function readLinkedGitHubUserIdsInTx(tx: Tx, accountIds: readonly string[]): Promise<readonly number[]> {
+    const identities: Array<{ provider: string; providerUserId: string }> = [];
+    for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        identities.push(...await tx.accountIdentity.findMany({
+            where: { accountId: { in: [...ids] }, account: { status: 'active' } },
+            select: { provider: true, providerUserId: true },
+        }));
+    }
+    const providers = new Set<string>();
+    for (const ids of portableQueryChunks({
+        values: [...new Set(identities.map(identity => identity.provider))], bindingsPerValue: 1, fixedBindings: 2,
+    })) {
+        const managed = await tx.identityProviderInstance.findMany({
+            where: { id: { in: [...ids] }, kind: 'github_app_identity',
+                githubAppInstallation: { registration: { githubHost: 'https://github.com' } } },
+            select: { id: true },
+        });
+        for (const provider of managed) providers.add(provider.id);
+    }
     if (!resolveGitHubApiUserEndpoint(process.env).operatorConfigured) providers.add('github');
     return [...new Set(identities.filter(identity => providers.has(identity.provider))
         .map(identity => Number(identity.providerUserId)).filter(id => Number.isSafeInteger(id) && id > 0))];
@@ -748,16 +889,30 @@ async function readLinkedGitHubUserIdsInTx(tx: Tx, accountId: string): Promise<r
 
 /**
  * The one answer to whether a person may have a repository the App covers, for its name and for its
- * token alike: it is public, or a GitHub account they linked can read it. The App's own access never
- * stands in for theirs. Throws when GitHub gives no answer.
+ * token alike. Private code needs current GitHub access from the requester or from the person
+ * who selected the repository on a Project the requester can currently access.
  */
 async function mayRequesterReadGitHubRepository(params: Readonly<{
     octokit: Octokit; githubUserIds: readonly number[];
+    projectRequester?: Readonly<{ accountId: string; authentication: Partial<TeamOperationAuthenticationContext> }>;
     repository: Readonly<{ full_name: string; private: boolean }>; signal: AbortSignal;
 }>): Promise<boolean> {
-    return !params.repository.private || await canGitHubUserReadRepository({
-        octokit: params.octokit, githubUserIds: params.githubUserIds,
-        nameWithOwner: params.repository.full_name, signal: params.signal });
+    if (!params.repository.private) return true;
+    const { octokit, repository, signal, projectRequester } = params;
+    const lookup = { octokit, nameWithOwner: repository.full_name, signal };
+    if (await canGitHubUserReadRepository({ ...lookup, githubUserIds: params.githubUserIds })) return true;
+    if (!projectRequester) return false;
+    const identity = normalizeScmHostingRepositoryIdentity({ kind: 'github', deployment: 'https://github.com',
+        repository: repository.full_name });
+    if (!identity) return false;
+    const setterUserIds = await inReadSnapshot(async tx => {
+        const setters = await readAdmittedProjectRepositorySetterAccountIdsInTx(tx, projectRequester.accountId,
+            identity, projectRequester.authentication);
+        return readLinkedGitHubUserIdsInTx(tx, setters);
+    });
+    const previouslyChecked = new Set(params.githubUserIds);
+    return await canGitHubUserReadRepository({ ...lookup,
+        githubUserIds: setterUserIds.filter(userId => !previouslyChecked.has(userId)) });
 }
 
 /**
@@ -825,7 +980,7 @@ export async function listGitHubAppCloneSources(params: Readonly<{
             actorAccountId: params.requesterAccountId,
             owner: admitted.teamId ? { kind: 'team', teamId: admitted.teamId } : { kind: 'home' } }, 'view');
         return { ...admitted, managesApp: management.status === 'authorized',
-            githubUserIds: await readLinkedGitHubUserIdsInTx(tx, params.requesterAccountId) };
+            githubUserIds: await readLinkedGitHubUserIdsInTx(tx, [params.requesterAccountId]) };
     });
     if (!admission.ok) return admission;
     let client;
@@ -846,8 +1001,9 @@ export async function listGitHubAppCloneSources(params: Readonly<{
         const search = params.input.search?.toLocaleLowerCase();
         const repositories: Array<{ id: number; nameWithOwner: string; defaultBranch: string | null; private: boolean }> = [];
         const filtered = !!search || !admission.managesApp;
+        const start = (requestedPage - 1) * pageSize;
         let githubPage = filtered ? 1 : requestedPage;
-        for (;;) {
+        pages: for (;;) {
             params.signal.throwIfAborted();
             const response = await client.octokit.request('GET /installation/repositories', {
                 per_page: pageSize, page: githubPage, headers: { accept: 'application/vnd.github+json' },
@@ -864,17 +1020,19 @@ export async function listGitHubAppCloneSources(params: Readonly<{
                 if (search && !name.includes(search)) continue;
                 if (!admission.managesApp && repository.private && (name !== search
                     || !await mayRequesterReadGitHubRepository({ octokit: client.octokit,
-                        githubUserIds: admission.githubUserIds, repository, signal: params.signal }))) continue;
+                        githubUserIds: admission.githubUserIds, repository, signal: params.signal,
+                        projectRequester: { accountId: params.requesterAccountId, authentication: params.authentication },
+                    }))) continue;
                 repositories.push({ id: repository.id, nameWithOwner: repository.full_name,
                     defaultBranch: typeof repository.default_branch === 'string' ? repository.default_branch : null,
                     private: repository.private });
+                if (filtered && repositories.length > start + pageSize) break pages;
             }
             if (!filtered) return { kind: 'repositories' as const, repositories,
                 nextPage: data.repositories.length === pageSize ? requestedPage + 1 : null };
             if (data.repositories.length < pageSize) break;
             githubPage += 1;
         }
-        const start = (requestedPage - 1) * pageSize;
         return { kind: 'repositories' as const, repositories: repositories.slice(start, start + pageSize),
             nextPage: repositories.length > start + pageSize ? requestedPage + 1 : null };
     } catch (error) {
@@ -899,13 +1057,14 @@ async function issueGitHubRepositoryCredential(params: Readonly<{
     installationId: string;
     repositoryId: bigint | number;
     purpose: 'channels' | 'clone';
+    authentication?: Partial<TeamOperationAuthenticationContext>;
     signal: AbortSignal;
 }>): Promise<GitHubRepositoryCredentialResult> {
     params.signal.throwIfAborted();
     const admission = await inReadSnapshot(async tx => {
         const admitted = await admitGitHubAppInstallationInTx(tx, params);
         return admitted.ok ? { ...admitted,
-            githubUserIds: await readLinkedGitHubUserIdsInTx(tx, params.requesterAccountId) } : admitted;
+            githubUserIds: await readLinkedGitHubUserIdsInTx(tx, [params.requesterAccountId]) } : admitted;
     });
     if (!admission.ok) return admission;
     const { installation, registration, teamId, teamAdministrator, privateKey, policy, botLogin, githubUserIds } = admission;
@@ -931,7 +1090,11 @@ async function issueGitHubRepositoryCredential(params: Readonly<{
                     per_page: 1, page: 1, headers: { accept: 'application/vnd.github+json' }, request: { signal: params.signal } });
                 const repository = data.repositories.find(row => row.id === Number(params.repositoryId));
                 if (!repository) return { ok: false, code: 'github_repository_unavailable' };
-                if (!await mayRequesterReadGitHubRepository({ octokit: client.octokit, githubUserIds, repository, signal: params.signal })) {
+                if (!await mayRequesterReadGitHubRepository({ octokit: client.octokit, githubUserIds, repository,
+                    signal: params.signal, ...(params.purpose === 'clone' ? { projectRequester: {
+                        accountId: params.requesterAccountId, authentication: params.authentication ?? {},
+                    } } : {}),
+                })) {
                     return { ok: false, code: 'github_account_access_required' };
                 }
             } catch {
@@ -968,6 +1131,7 @@ export function issueGitHubChannelRepositoryCredential(params: Readonly<{
 export function issueGitHubAppCloneCredential(params: Readonly<{
     requesterAccountId: string; machineId: string; installationId: string;
     repositoryId: bigint | number; signal: AbortSignal;
+    authentication?: Partial<TeamOperationAuthenticationContext>;
 }>) {
     return issueGitHubRepositoryCredential({ ...params, purpose: 'clone' });
 }
@@ -1104,7 +1268,7 @@ export type BeginGitHubAppInstallationVerificationResult =
     | Readonly<{
         status: GitHubAppManagementRefusal | "not_found" | "registration_revision_conflict" | "github_enterprise_origin_not_approved";
     }>
-    | Readonly<{ status: "github_app_not_configured" | "github_network_policy_changed" }>;
+    | Readonly<{ status: "github_app_not_configured" | "github_network_policy_changed" | "broker_operation_unavailable" }>;
 
 export type GitHubAppInstallationVerificationBinding = Readonly<{
     owner: ProviderCatalogContext;
@@ -1160,10 +1324,14 @@ export async function resolveGitHubAppInstallationVerificationOAuth(
             return { status: "github_network_policy_changed" as const };
         }
         const secrets = decryptRegistrationSecrets(registration);
-        if (!secrets.clientSecret || !secrets.privateKey) {
+        const signIn = readGitHubAppUserSignIn(secrets, {
+            purpose: "managed-identity", githubHost: registration.githubHost,
+            returnUrl: managedGitHubAppUserAuthorizationCallbackUrl(publicServerUrl),
+        });
+        if (!signIn || !readGitHubAppAccess(secrets)) {
             return { status: "github_app_not_configured" as const };
         }
-        return { status: "ready" as const, registration, clientSecret: secrets.clientSecret, network };
+        return { status: "ready" as const, registration, signIn, network };
     });
     if (prepared.status !== "ready") return prepared;
     return {
@@ -1172,7 +1340,7 @@ export async function resolveGitHubAppInstallationVerificationOAuth(
             providerId: MANAGED_GITHUB_APP_CALLBACK_PROVIDER_ID,
             githubHost: prepared.registration.githubHost,
             clientId: prepared.registration.githubClientId,
-            clientSecret: prepared.clientSecret,
+            ...prepared.signIn,
             redirectUrl: managedGitHubAppUserAuthorizationCallbackUrl(publicServerUrl),
             networkPolicy: prepared.network.policy,
         }),
@@ -1207,14 +1375,18 @@ export async function beginGitHubAppInstallationVerification(params: GitHubAppMa
             return { status: "registration_revision_conflict" as const };
         }
         const secrets = decryptRegistrationSecrets(registration);
-        if (!secrets.clientSecret || !secrets.privateKey) {
+        const signIn = readGitHubAppUserSignIn(secrets, {
+            purpose: "managed-identity", githubHost: registration.githubHost,
+            returnUrl: managedGitHubAppUserAuthorizationCallbackUrl(publicServerUrl),
+        });
+        if (!signIn || !readGitHubAppAccess(secrets)) {
             return { status: "github_app_not_configured" as const };
         }
         const network = await resolveManagedIdentityNetworkPolicyInTx(tx, {
             env: params.env,
             timeoutSeconds: 30,
         });
-        return { status: "ready" as const, registration, secrets, network };
+        return { status: "ready" as const, registration, signIn, network };
     });
     if (prepared.status !== "ready") return prepared;
 
@@ -1224,7 +1396,7 @@ export async function beginGitHubAppInstallationVerification(params: GitHubAppMa
         providerId: MANAGED_GITHUB_APP_CALLBACK_PROVIDER_ID,
         githubHost: prepared.registration.githubHost,
         clientId: prepared.registration.githubClientId,
-        clientSecret: prepared.secrets.clientSecret!,
+        ...prepared.signIn,
         redirectUrl: managedGitHubAppUserAuthorizationCallbackUrl(publicServerUrl),
         networkPolicy: prepared.network.policy,
     });
@@ -1247,7 +1419,11 @@ export async function beginGitHubAppInstallationVerification(params: GitHubAppMa
             githubOrganizationId: params.githubOrganizationId.toString(),
             ...(authentication ? { authentication } : {}),
         },
+    }).catch((error: unknown) => {
+        if (error instanceof BrokerOAuthStartError) return "broker_operation_unavailable" as const;
+        throw error;
     });
+    if (attempt === "broker_operation_unavailable") return { status: attempt };
     return attempt
         ? { status: "ready", authorizeUrl: attempt.url, attemptId: attempt.attemptId }
         : { status: "github_app_not_configured" };
@@ -1321,7 +1497,8 @@ async function verifyGitHubAppInstallationWithAdministrator(params: GitHubAppMan
             return { status: "registration_revision_conflict" as const };
         }
         const secrets = decryptRegistrationSecrets(registration);
-        if (!secrets.privateKey) return { status: "github_installation_evidence_invalid" as const };
+        const access = readGitHubAppAccess(secrets);
+        if (!access) return { status: "github_installation_evidence_invalid" as const };
         const network = await resolveManagedIdentityNetworkPolicyInTx(tx, {
             env: process.env,
             timeoutSeconds: 30,
@@ -1339,7 +1516,7 @@ async function verifyGitHubAppInstallationWithAdministrator(params: GitHubAppMan
                 status: "ready" as const,
                 registration,
                 secrets,
-                privateKey: secrets.privateKey,
+                access,
                 githubIdentity: {
                     source: "oauth_profile" as const,
                     githubUserId: params.administrator.githubUserId,
@@ -1365,7 +1542,7 @@ async function verifyGitHubAppInstallationWithAdministrator(params: GitHubAppMan
                 status: "ready" as const,
                 registration,
                 secrets,
-                privateKey: secrets.privateKey,
+                access,
                 githubIdentity: { source: "account_identity" as const, ...identity, githubUserId, githubUserLogin },
                 network,
             }
@@ -1376,7 +1553,7 @@ async function verifyGitHubAppInstallationWithAdministrator(params: GitHubAppMan
     const evidence = await proveGitHubInstallationAdministrator({
         githubHost: prepared.registration.githubHost,
         githubAppId: prepared.registration.githubAppId,
-        privateKey: prepared.privateKey,
+        ...prepared.access,
         githubInstallationId: params.githubInstallationId,
         githubOrganizationId: params.githubOrganizationId,
         administrator: prepared.githubIdentity,
@@ -1473,12 +1650,13 @@ async function verifyGitHubAppInstallationWithAdministrator(params: GitHubAppMan
             installationId: installation.id,
             organizationLogin: installation.githubOrganizationLogin,
         });
+        const brokerEntryId = readVerificationBrokerEntryId(currentRegistration.verificationHealth);
         const registration = await tx.gitHubAppRegistration.update({
             where: { id: params.registrationId },
             data: {
                 revision: { increment: 1 },
                 state: "verified",
-                verificationHealth: { v: 1, status: "verified" },
+                verificationHealth: { v: 1, status: "verified", ...(brokerEntryId ? { brokerEntryId } : {}) },
                 lastVerifiedAt: now,
             },
             select: registrationSelect,

@@ -16,7 +16,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 
 import { browserProfileName } from '../profile/BrowserProfileStatus';
 import { TabGroupSwatch } from '../tabGroups/TabGroupSwatch';
-import type { BrowserBridgePresentation } from '../tabGroups/useBrowserBridgeStatus';
+import { presentBrowserBridgeCaptureOnly, type BrowserBridgePresentation } from '../tabGroups/useBrowserBridgeStatus';
 
 export type BrowserTargetChoice = 'userBrowser' | 'managed';
 
@@ -43,6 +43,12 @@ const MENU_MAX_HEIGHT_PX = 420;
 
 /** What each browser is, in the words beside its name: whose sign-ins the agent has there. */
 function getTargetCopy(choice: BrowserTargetChoice, props: BrowserTargetSwitcherProps): Readonly<{ title: string; tag: string }> {
+    if (choice === 'userBrowser' && props.extensionConnected && !props.extensionAutomationAvailable) {
+        return {
+            title: props.browserName ?? t('browserPresence.tabGroups.yourBrowser'),
+            tag: t('browserPresence.tabGroups.captureOnly'),
+        };
+    }
     return choice === 'userBrowser' ? {
         title: t('browserSurface.targetSwitcher.userBrowserTitle'),
         tag: props.bridgePresentation?.label ?? t(props.extensionConnected ? 'browserSurface.targetSwitcher.signedIn' : 'browserSurface.targetSwitcher.extensionDisconnected'),
@@ -56,7 +62,8 @@ function getTargetCopy(choice: BrowserTargetChoice, props: BrowserTargetSwitcher
 function describeTarget(choice: BrowserTargetChoice, props: BrowserTargetSwitcherProps): string | null {
     const machine = props.machineName?.trim();
     if (choice === 'managed') return [getTargetCopy(choice, props).tag, machine].filter(Boolean).join(' · ');
-    if (!props.extensionConnected) return props.bridgePresentation?.recovery?.kind === 'install' ? null : props.bridgePresentation?.reason ?? null;
+    if (!props.extensionConnected) return props.bridgePresentation?.kind === 'not_installed' ? null : props.bridgePresentation?.reason ?? null;
+    if (!props.extensionAutomationAvailable) return machine ?? null;
     return [...(props.group
         ? [props.group.title, t('browserPresence.tabGroups.tabCount', { count: props.group.tabCount })]
         : [t('browserSurface.targetSwitcher.noGroupYet')]), props.browserName, machine].filter(Boolean).join(' · ');
@@ -196,7 +203,7 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                                             </View>
                                             {detail ? <Text style={styles.optionConsequence}>{detail}</Text> : null}
                                             {choice === 'userBrowser' && props.extensionConnected && !props.extensionAutomationAvailable
-                                                ? <Text style={styles.optionConsequence} testID="browser-target-capture-only">{t('browserSurface.targetSwitcher.captureOnly')}</Text>
+                                                ? <Text style={styles.optionConsequence} testID="browser-target-capture-only">{presentBrowserBridgeCaptureOnly(props.browserName)}</Text>
                                                 : null}
                                         </View>
                                         {isSelected ? (
@@ -216,7 +223,7 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                                     accessibilityRole="button"
                                     onPress={() => {
                                         setMenuOpen(false);
-                                        recovery.onPress();
+                                        void recovery.onPress();
                                     }}
                                     style={({ pressed }) => [
                                         styles.option,
@@ -226,11 +233,11 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                                     testID={install ? "browser-target-install-host" : "browser-target-retry"}
                                 >
                                     <View style={styles.optionIcon}>
-                                        <Icon name={install ? 'arrow-square-out' : 'arrow-clockwise'} size={16} color={theme.colors.text.secondary} />
+                                        <Icon name={install ? 'download' : 'arrow-clockwise'} size={16} color={theme.colors.text.secondary} />
                                     </View>
                                     <View style={styles.optionBody}>
-                                        <Text style={styles.optionTitle}>{install ? props.bridgePresentation?.label : t('common.retry')}</Text>
-                                        {install ? <Text style={styles.optionConsequence}>{props.bridgePresentation?.reason}</Text> : null}
+                                        <Text style={styles.optionTitle}>{recovery.label}</Text>
+                                        {recovery.detail ? <Text style={styles.optionConsequence}>{recovery.detail}</Text> : null}
                                     </View>
                                 </Pressable>
                             ) : null}

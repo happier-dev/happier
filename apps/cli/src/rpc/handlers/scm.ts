@@ -128,7 +128,7 @@ import { createHostScmCommandRunner, isRequesterScmCommandRunnerSelected, resolv
 import { isHostRequesterUnrestrictedOwner, type HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import type { FilesystemEffectAdmission, FilesystemEffectRequester } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import type { ApiMachineClient } from '@/api/apiMachine';
-import { isScmHostingCredentialRpcMethod, isScmLocalRepositoryRpcMethod, isScmMemberFolderRpcMethod, supportsManagedWorkspaceScmRpcMethod } from '@happier-dev/protocol/actions/scmGitActionSpecs';
+import { isScmHostingCredentialRpcMethod, isScmLocalRepositoryRpcMethod, isScmMemberFolderRpcMethod, scmRpcAcceptsGitIdentity, supportsManagedWorkspaceScmRpcMethod } from '@happier-dev/protocol/actions/scmGitActionSpecs';
 import { isScmActionId } from '@happier-dev/protocol/actions/executor/actionFamilies';
 import { randomUUID } from 'node:crypto';
 import { resolve as resolvePath } from 'node:path';
@@ -319,7 +319,11 @@ export function registerScmHandlers(
                 // on this Machine as the member (SEC1116H §4b).
                 if (member) return selected.kind === 'local'
                     ? await executeAsMember(member) : await run();
-                return await runWithRequesterScmCommandRunner(createHostScmCommandRunner({ isCurrent: () => !context.signal.aborted }), run);
+                // Shared reads get their command lifetime from the observation or scan owner.
+                const sharedRead = method === RPC_METHODS.SCM_WORKSPACE_WATCH || method === RPC_METHODS.SCM_STATUS_SNAPSHOT;
+                return await runWithRequesterScmCommandRunner(createHostScmCommandRunner({
+                    isCurrent: signal => !(sharedRead ? signal : context.signal).aborted,
+                }), run);
             }
             if (!comparisons && !hosting && !isScmMemberFolderRpcMethod(method)) return await run();
             if (identity.kind !== 'isolated') return refuseRequesterPlacement(method, 'scm.requester.identity', undefined, false);
@@ -384,7 +388,9 @@ export function registerScmHandlers(
                 const isCustodian = custody.kind === 'custodian';
                 const gitIdentity = await readScmRequestGitIdentity(base.data, isCustodian,
                     turn => deps?.openRequesterGitIdentity?.(turn, context?.signal) ?? Promise.resolve(null));
-                if (gitIdentity.person && semanticInput && typeof semanticInput === 'object') semanticInput = { ...semanticInput, gitIdentity: gitIdentity.person };
+                if (gitIdentity.person && scmRpcAcceptsGitIdentity(method) && semanticInput && typeof semanticInput === 'object') {
+                    semanticInput = { ...semanticInput, gitIdentity: gitIdentity.person };
+                }
                 return runWithGitIdentity(gitIdentity, () => runWithWorkspaceSourceDemand(selected, () => {
                     const operationContext = context ?? Object.freeze({ signal: new AbortController().signal });
                     const machinePolicy = deps?.accessPolicy ?? resolveFilesystemAccessPolicy();
@@ -401,7 +407,8 @@ export function registerScmHandlers(
                         const execute = () => scmRpcOperationContextStorage.run(
                             { context: operationContext, workingDirectory: scoped?.cwd ?? workingDirectory, accessPolicy,
                                 ...(isCustodian && scoped && !managed ? { repositoryPolicy: machinePolicy } : {}),
-                                ...(managedProject ? { managedProject } : {}) },
+                                ...(managedProject ? { managedProject } : {}),
+                                ...(managed ? { managedWorkspaceSourceId: selected.id } : {}) },
                             () => handler((unwrapTarget ? semanticInput : request) as TRequest, operationContext));
                         // Captured comparisons are kept per Account: a direct request reads those of the person admission named.
                         const accountId = custody.authorization?.binding.accountId ?? context?.machineAdmission?.actorAccountId;
@@ -441,8 +448,8 @@ export function registerScmHandlers(
                         await preparation;
                     }));
                     const prepared = preparation ? await preparation : undefined;
-                    if (removed.success) prepared?.settle('deleted');
-                    return { ok: true, result: removed };
+                    const removedWorkspace = removed.success ? prepared?.settle('deleted') : null;
+                    return { ok: true, result: removedWorkspace ? { ...removed, removedWorkspace } : removed };
                 },
             }, ingress);
             if (!result.ok) throw createRpcCallError({ error: result.error, errorCode: result.errorCode,
@@ -522,10 +529,18 @@ export function registerScmHandlers(
             // holds no Account credentials and acts with the folder owner's own OS powers, nobody else's.
             if (deps?.admittedLocalRepositoryOperation && isScmLocalRepositoryRpcMethod(method) && isScmActionId(actionId)) return { accepted: false,
                 response: await executeScmActionOperation({ actionId, input, ...routeBase, rpcCompatibility: true }) };
-            // A folder on a server: the scoped registrar admitted this read and selected that server.
-            const managed = actionId === 'scm.blame.get' ? ManagedWorkspaceScmRpcRequestV1Schema.safeParse(input).data : undefined;
-            if (managed) return { accepted: false,
-                response: await executeScmActionOperation({ actionId: 'scm.blame.get', input: managed.input, ...routeBase, rpcCompatibility: true }) };
+            // The scoped registrar has admitted this managed guest and selected its WorkspaceSource.
+            const managed = actionId === 'scm.blame.get' || actionId === 'scm.diffSummary.capture' || actionId === 'scm.diff.file'
+                ? ManagedWorkspaceScmRpcRequestV1Schema.safeParse(input).data : undefined;
+            if (managed && actionId === 'scm.blame.get') return { accepted: false,
+                response: await executeScmActionOperation({ actionId, input: managed.input, ...routeBase, rpcCompatibility: true }) };
+            if (managed && (actionId === 'scm.diffSummary.capture' || actionId === 'scm.diff.file')
+                && managed.input && typeof managed.input === 'object'
+                && (actionId === 'scm.diffSummary.capture' || 'captured' in managed.input)) {
+                return { accepted: false, response: await executeScmActionOperation({
+                    actionId, input: { ...managed.input, workspace: managed.target }, ...routeBase, rpcCompatibility: true,
+                }) };
+            }
             if (actionId !== 'scm.diff.file') return { accepted: true, input };
             // The scoped registrar already admitted the target. Preserve its
             // envelope for captured evidence's canonical Action admission.
@@ -552,7 +567,8 @@ export function registerScmHandlers(
             });
         },
     });
-    const statusSnapshotInFlight = new Map<string, Promise<ScmStatusSnapshotResponse>>();
+    type StatusSnapshotScan = { lifetime: AbortController; waiters: number; result: Promise<ScmStatusSnapshotResponse> };
+    const statusSnapshotInFlight = new Map<string, StatusSnapshotScan>();
     const statusSnapshotCache = new Map<string, { value: ScmStatusSnapshotResponse; expiresAtMs: number }>();
     let statusSnapshotCacheGeneration = 0;
     const statusSnapshotCacheTtlMs = (() => {
@@ -626,46 +642,65 @@ export function registerScmHandlers(
             invalidateStatusSnapshotCache();
         }
     };
-    const executeStatusSnapshot = async (request: ScmStatusSnapshotRequest): Promise<ScmStatusSnapshotResponse> =>
+    const executeStatusSnapshot = async (request: ScmStatusSnapshotRequest, signal = routeBase.signal): Promise<ScmStatusSnapshotResponse> =>
         await executeScmActionOperation({
             actionId: 'scm.status.snapshot',
             input: { ...request, detail: request.detail === 'facts' ? 'facts' : undefined, entriesPage: undefined },
             ...routeBase,
+            signal,
             rpcCompatibility: true,
         }) as ScmStatusSnapshotResponse;
-    const runStatusSnapshot = (request: ScmStatusSnapshotRequest): Promise<ScmStatusSnapshotResponse> => {
+    const cancelledStatus = { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_CANCELLED } as const;
+    const runStatusSnapshot = async (request: ScmStatusSnapshotRequest): Promise<ScmStatusSnapshotResponse> => {
+        const signal = routeBase.signal;
+        if (signal?.aborted) return cancelledStatus;
         // A preflight binds one launch to the checkout at this request, and what may be written depends on who asks.
         if (request.worktreeComparison || request.mayWrite) return executeStatusSnapshot(request);
         const key = statusSnapshotKey(request);
         const cached = statusSnapshotCache.get(key);
-        if (cached && cached.expiresAtMs > Date.now()) {
-            return Promise.resolve(cached.value);
+        if (cached && cached.expiresAtMs > Date.now()) return cached.value;
+
+        let scan = statusSnapshotInFlight.get(key);
+        if (!scan) {
+            const lifetime = new AbortController();
+            const cacheGeneration = statusSnapshotCacheGeneration;
+            const result = runWithWorkspaceSourceDemand(currentWorkspaceSource(), () =>
+                executeStatusSnapshot(request, lifetime.signal)).then(response => {
+                // Compute the change summary once before projecting each caller's entry page.
+                const value: ScmStatusSnapshotResponse = request.detail !== 'facts' && response.snapshot && response.snapshot.entries.length > 0 ? {
+                    ...response,
+                    snapshot: {
+                        ...response.snapshot,
+                        summary: summarizeScmChanges(response.snapshot.entries, response.snapshot.totals),
+                    },
+                } : response;
+                if (value.success && !lifetime.signal.aborted && statusSnapshotCacheTtlMs > 0
+                    && statusSnapshotCacheGeneration === cacheGeneration) {
+                    statusSnapshotCache.set(key, { value, expiresAtMs: Date.now() + statusSnapshotCacheTtlMs });
+                }
+                return value;
+            }).finally(() => {
+                if (statusSnapshotInFlight.get(key)?.lifetime === lifetime) statusSnapshotInFlight.delete(key);
+            });
+            scan = { lifetime, waiters: 0, result };
+            statusSnapshotInFlight.set(key, scan);
         }
-        const existing = statusSnapshotInFlight.get(key);
-        if (existing) return existing;
-        const cacheGeneration = statusSnapshotCacheGeneration;
-        const promise = executeStatusSnapshot(request).then((response) => {
-            // Compute the full change summary once with the cached domain result, then
-            // project only the entries demanded by each response.
-            const value: ScmStatusSnapshotResponse = request.detail !== 'facts' && response.snapshot && response.snapshot.entries.length > 0 ? {
-                ...response,
-                snapshot: {
-                    ...response.snapshot,
-                    summary: summarizeScmChanges(response.snapshot.entries, response.snapshot.totals),
-                },
-            } : response;
-            if (statusSnapshotCacheTtlMs > 0 && statusSnapshotCacheGeneration === cacheGeneration) {
-                statusSnapshotCache.set(key, { value, expiresAtMs: Date.now() + statusSnapshotCacheTtlMs });
+
+        const current = scan;
+        current.waiters++;
+        const cancelled = Promise.withResolvers<ScmStatusSnapshotResponse>();
+        const cancel = () => cancelled.resolve(cancelledStatus);
+        signal?.addEventListener('abort', cancel, { once: true });
+        try {
+            if (signal?.aborted) cancel();
+            return await Promise.race([current.result, cancelled.promise]);
+        } finally {
+            signal?.removeEventListener('abort', cancel);
+            if (--current.waiters === 0) {
+                if (statusSnapshotInFlight.get(key) === current) statusSnapshotInFlight.delete(key);
+                current.lifetime.abort();
             }
-            return value;
-        });
-        statusSnapshotInFlight.set(key, promise);
-        void promise.finally(() => {
-            if (statusSnapshotInFlight.get(key) === promise) {
-                statusSnapshotInFlight.delete(key);
-            }
-        });
-        return promise;
+        }
     };
 
     scmRpcHandlerManager.registerHandler<ScmBackendDescribeRequest, ScmBackendDescribeResponse>(

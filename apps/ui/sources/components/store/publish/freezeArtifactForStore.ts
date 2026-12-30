@@ -26,7 +26,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { listWorkflowTriggerSets } from '@/sync/domains/workflows/workflowTriggerActions';
 import { accountWorkflowTriggerSets } from '@/sync/domains/workflows/workflowTriggerQuery';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import type { StorePublication } from './storePublication';
+import { readArtifactPublishedAs, type StorePublication } from './storePublication';
 
 const sharedUtf8Encoder = new TextEncoder();
 
@@ -91,15 +91,6 @@ async function freezeWorkflow(account: LazyActionAccountContext, artifact: Decry
     prompts.push({ sourceRef, key: bundleKey(artifact.id, sourceRef), title, markdown });
   }
   return freezeRegistryWorkflowV1({ version, definition: root.definition, members, prompts, automations });
-}
-
-function readArtifactPublishedAs(header: Readonly<Record<string, unknown>>): StorePublishedAsV1 | undefined {
-  const metadata = header.metadata;
-  const candidate = metadata && typeof metadata === 'object' && 'publishedAs' in metadata
-    ? (metadata as Record<string, unknown>).publishedAs
-    : header.publishedAs;
-  const parsed = StorePublishedAsV1Schema.safeParse(candidate);
-  return parsed.success ? parsed.data : undefined;
 }
 
 /** Record source-item publication identity on the owning Artifact so later edits publish the next version. */
@@ -217,9 +208,9 @@ export async function freezeArtifactForStore(
       if (registryKind === 'crew') {
         const crew = readCrewArtifactV1(candidate);
         if (!crew) return null;
-        const { copy, removed: omissions, mcpServerIds } = await projectPortableCrewV1(crew, readCrewPublicationSources(scope, signal));
+        const { copy, removed: omissions, mcpServerIds, omittedRoleRows } = await projectPortableCrewV1(crew, readCrewPublicationSources(scope, signal));
         candidate = { ...candidate, body: JSON.stringify(copy) };
-        crewFacts = { crewId: artifactId, copy, omissions, authoredNeeds: crew.needs, mcpServerIds,
+        crewFacts = { crewId: artifactId, copy, omissions, authoredNeeds: crew.needs, mcpServerIds, omittedRoleRows,
           roles: copy.roles.length, presets: copy.presets.length,
           rows: copy.crew.members.length + Number(!!copy.crew.lead),
           ...(copy.crew.needs ? { needs: copy.crew.needs } : {}) };

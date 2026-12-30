@@ -1,9 +1,18 @@
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { t } from '@/text';
 import * as SplashScreen from 'expo-splash-screen';
 
 import { WebCryptoStartupGate } from './WebCryptoStartupGate';
 import { renderScreen } from '@/dev/testkit';
+
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock();
+});
+
+const copy = vi.hoisted(() => vi.fn(async (_value: string) => true));
+vi.mock('expo-clipboard', () => ({ setStringAsync: copy }));
 
 vi.mock('expo-splash-screen', () => ({
     hideAsync: vi.fn(async () => {}),
@@ -53,6 +62,7 @@ function setGlobalCrypto(value: unknown): void {
 
 afterEach(() => {
     vi.clearAllMocks();
+    vi.unstubAllGlobals();
     if (originalWindowDescriptor) {
         Object.defineProperty(globalThis, 'window', originalWindowDescriptor);
     } else {
@@ -96,6 +106,27 @@ describe('WebCryptoStartupGate', () => {
         expect(vi.mocked(SplashScreen.hideAsync)).toHaveBeenCalled();
         // The screen replaces the app, so the launch ends: the shell's poster does not sit over it.
         expect([...shellClasses]).toEqual(['launch-shell']);
+    });
+
+    it.each([false, true])('reflects whether the browser copied startup details (%s)', async (copied) => {
+        const legacyCopy = vi.fn(() => copied);
+        setGlobalWindow({ location: { origin: 'http://example.test' } } as any);
+        setGlobalCrypto({});
+        vi.stubGlobal('navigator', { clipboard: { writeText: async () => { throw new Error('Clipboard unavailable'); } } });
+        setGlobalDocument({
+            documentElement: { classList: { remove: vi.fn() } },
+            createElement: () => ({ value: '', select: vi.fn() }),
+            body: { appendChild: vi.fn(), removeChild: vi.fn() },
+            execCommand: legacyCopy,
+        });
+        // The Expo web adapter reports fulfillment even when the legacy command refuses.
+        copy.mockImplementation(async () => { legacyCopy(); return true; });
+
+        const screen = await renderScreen(<WebCryptoStartupGate><></></WebCryptoStartupGate>);
+        await screen.pressByTestIdAsync('webcrypto-copy-details');
+
+        expect(legacyCopy).toHaveBeenCalledOnce();
+        expect(screen.getTextContent()).toContain(copied ? t('common.copied') : t('webCryptoGate.copyDetails'));
     });
 
     it('renders children when SubtleCrypto is available', async () => {

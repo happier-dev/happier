@@ -1,7 +1,8 @@
 import { DaemonVoiceInferenceTtsStreamAckRequestSchema, DaemonVoiceInferenceTtsStreamCancelRequestSchema, DaemonVoiceInferenceTtsStreamNextRequestSchema, DaemonVoiceInferenceTtsStreamStartRequestSchema } from '@happier-dev/protocol/daemon/voiceInference';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
+import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
 import { join } from 'node:path';
 
 import {
@@ -26,7 +27,7 @@ export function registerMachineVoiceInferenceTtsStreamingRpcHandlers(params: Rea
   rpcHandlerManager: RpcHandlerManager;
   voiceInferenceWorker: VoiceInferenceTtsSegmentWorker;
   voiceDiagnostics?: Pick<VoiceDiagnosticsController, 'captureFile'>;
-  streamRoot?: string;
+  diagnosticsTempRoot?: string;
   ackTimeoutMs?: number;
 }>): MachineVoiceInferenceTtsStreamingRpcRegistration {
   /**
@@ -41,25 +42,25 @@ export function registerMachineVoiceInferenceTtsStreamingRpcHandlers(params: Rea
     providerId: string;
     requestId: string;
     authorizationId?: string;
-    stagingDir: string;
-    stagedSegmentPaths: Map<string, string>;
-  }> & { staging: Promise<void> };
+    stagedSegmentNames: Map<string, string>;
+  }> & { stagingDir: string | null; staging: Promise<void> };
 
   const diagnosticContextByStreamId = new Map<string, TtsDiagnosticContext>();
 
   const discardStaging = async (context: TtsDiagnosticContext): Promise<void> => {
     await context.staging.catch(() => undefined);
-    await rm(context.stagingDir, { recursive: true, force: true }).catch(() => undefined);
+    if (context.stagingDir) await removeHappierTempDirAsync(context.stagingDir).catch(() => undefined);
   };
 
   const captureStaging = async (context: TtsDiagnosticContext): Promise<void> => {
     try {
       await context.staging.catch(() => undefined);
-      for (const [segmentId, filePath] of context.stagedSegmentPaths) {
+      if (!context.stagingDir) return;
+      for (const [segmentId, fileName] of context.stagedSegmentNames) {
         await params.voiceDiagnostics?.captureFile({
           direction: 'tts_output',
           format: 'wav',
-          filePath,
+          filePath: join(context.stagingDir, fileName),
           durationMs: null,
           sessionId: context.sessionId,
           authorizationId: context.authorizationId,
@@ -68,7 +69,7 @@ export function registerMachineVoiceInferenceTtsStreamingRpcHandlers(params: Rea
         }).catch(() => undefined);
       }
     } finally {
-      await rm(context.stagingDir, { recursive: true, force: true }).catch(() => undefined);
+      await discardStaging(context);
     }
   };
 
@@ -80,7 +81,6 @@ export function registerMachineVoiceInferenceTtsStreamingRpcHandlers(params: Rea
    */
   const manager = createVoiceInferenceTtsSegmentManager({
     voiceInferenceWorker: params.voiceInferenceWorker,
-    ...(params.streamRoot ? { streamRoot: params.streamRoot } : {}),
     ...(typeof params.ackTimeoutMs === 'number' ? { ackTimeoutMs: params.ackTimeoutMs } : {}),
     onStreamClosed: ({ streamId, outcome }) => {
       const context = diagnosticContextByStreamId.get(streamId);
@@ -90,23 +90,26 @@ export function registerMachineVoiceInferenceTtsStreamingRpcHandlers(params: Rea
     },
   });
 
-  const diagnosticsStagingRoot = join(manager.streamRoot, 'diagnostics');
-
   const stageSegment = (
     context: TtsDiagnosticContext,
     segmentId: string,
+    segmentIndex: number,
     contentBase64: string,
   ): void => {
-    const filePath = join(context.stagingDir, `${context.stagedSegmentPaths.size}.wav`);
-    context.stagedSegmentPaths.set(segmentId, filePath);
+    const fileName = `${segmentIndex}.wav`;
+    context.stagedSegmentNames.set(segmentId, fileName);
     context.staging = context.staging.then(async () => {
       try {
-        await mkdir(context.stagingDir, { recursive: true, mode: 0o700 });
-        await writeFile(filePath, Buffer.from(contentBase64, 'base64'), { mode: 0o600 });
+        context.stagingDir ??= createHappierTempDir({
+          purpose: 'voice-tts-diagnostics',
+          lifetime: 'process',
+          root: params.diagnosticsTempRoot,
+        });
+        await writeFile(join(context.stagingDir, fileName), Buffer.from(contentBase64, 'base64'), { mode: 0o600 });
       } catch {
         // Diagnostics must never break playback: drop only the segment that
         // could not be staged and keep the stream and its other segments.
-        context.stagedSegmentPaths.delete(segmentId);
+        context.stagedSegmentNames.delete(segmentId);
       }
     });
   };
@@ -124,8 +127,8 @@ export function registerMachineVoiceInferenceTtsStreamingRpcHandlers(params: Rea
         authorizationId: diagnostics.authorizationId,
         providerId: parsed.data.packId ?? 'daemon-default',
         requestId: parsed.data.requestId,
-        stagingDir: join(diagnosticsStagingRoot, response.streamId),
-        stagedSegmentPaths: new Map<string, string>(),
+        stagingDir: null,
+        stagedSegmentNames: new Map<string, string>(),
         staging: Promise.resolve(),
       });
     }
@@ -140,8 +143,8 @@ export function registerMachineVoiceInferenceTtsStreamingRpcHandlers(params: Rea
     const response = await manager.next(parsed.data);
     if (response.ok && response.event.type === 'segment') {
       const context = diagnosticContextByStreamId.get(response.streamId);
-      if (context && !context.stagedSegmentPaths.has(response.event.segmentId)) {
-        stageSegment(context, response.event.segmentId, response.event.audio.contentBase64);
+      if (context && !context.stagedSegmentNames.has(response.event.segmentId)) {
+        stageSegment(context, response.event.segmentId, response.event.segmentIndex, response.event.audio.contentBase64);
       }
     }
     return response;

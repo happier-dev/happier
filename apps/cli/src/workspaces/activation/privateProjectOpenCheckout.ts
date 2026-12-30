@@ -1,6 +1,7 @@
 import type { WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { isDeepStrictEqual } from 'node:util';
 import { basename } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import type { OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { WorkspaceSyncRelationshipV1 } from '@happier-dev/protocol';
@@ -15,6 +16,7 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import { logger } from '@/ui/logger';
 import { preparePrivateProjectCheckout, admitPrivateProjectCheckoutDestination, privateProjectCheckoutRefusal } from './privateProjectCheckout';
 import { prepareWorkspaceCheckoutEffect } from './workspaceEffect';
+import { readProjectAsMember } from './memberProjectInspection';
 import { deriveScmHostingProviderConnectedAccountPurposeAuthorization } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
 import { materializePrivateProjectCheckoutProcess, startPrivateProjectSyncProcess } from './privateProjectCheckoutProcess';
 import type { PrivateProjectNativeSync, PrivateProjectSyncEffectConfiguration, PrivateProjectSyncNetwork } from './privateProjectSyncEffect';
@@ -46,6 +48,15 @@ export type PrivateProjectCheckoutOpenRuntime = Readonly<{
   }>>;
 }>;
 
+async function reportPrivateCheckoutCleanupFailure(cleanup: () => Promise<void>) {
+  try { await cleanup(); }
+  catch {
+    logger.warnLocalFile('[Project Open] Cleanup failed', {
+      code: 'workspace_private_checkout_cleanup_failed', phase: 'native_execution_cleanup',
+    });
+  }
+}
+
 /** Open's existing native invocation lifetime owns all captures here. The
  * accepted WorkspaceRef remains data, never native directory authority. */
 export async function preparePrivateProjectOpenCheckout(input: Readonly<{
@@ -59,6 +70,7 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
   requesterIdentity: HostRequesterExecutionIdentity;
   workspaceRefs: readonly WorkspaceRefV1[];
   existingWorkspaceRefId?: string;
+  stagedWorkspaceRefId?: string;
   /** Actual existing Action/native invocation key; no new identity is minted. */
   materializationKey: string;
   /** The folder reserved for an Agent's clone. Its place is the person's own folder, wherever it was reserved. */
@@ -87,7 +99,7 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
     ingress: input.ingress ? { ...input.ingress, signal } : undefined,
     readMaterial: () => live && !signal.aborted ? material : undefined, signal }).catch(async error => {
       input.signal.removeEventListener('abort', cancelOpen);
-      await releaseAccount?.();
+      await reportPrivateCheckoutCleanupFailure(async () => { await releaseAccount?.(); });
       throw error;
     });
   let retainedRegistry: Awaited<ReturnType<typeof acquireAuthoritativePluginRuntimeRegistryLease>> | undefined;
@@ -99,7 +111,7 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
     || !isDeepStrictEqual(snapshot.memberIdentity.requester, selected.requester)) return refuse();
   const memberRoot = await readAgentIsolationMemberWorkspaceRoot(snapshot.memberIdentity, undefined,
     { signal, daemonObservation: snapshot.daemonObservation });
-  const request: OpenProjectInputV1 = input.agentCheckoutName !== undefined && input.request.materialization.kind === 'clone'
+  let request: OpenProjectInputV1 = input.agentCheckoutName !== undefined && input.request.materialization.kind === 'clone'
     ? { ...input.request, materialization: { ...input.request.materialization,
       destinationParentPath: memberRoot.workspaceRoot, destinationDirectoryName: input.agentCheckoutName } } : input.request;
   const materialization = request.materialization;
@@ -111,10 +123,14 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
       workspaceRefId: input.existingWorkspaceRefId ?? refuse(), createId: refuse }) : undefined;
   const prepared = preparePrivateProjectCheckout({ requesterIdentity: selected, memberRoot,
     workspaceRefs: input.workspaceRefs, ...(existing ? { workspaceRefId: input.existingWorkspaceRefId } : {}),
-    createId: () => materialization.kind === 'clone' ? materialization.destinationDirectoryName
-      : materialization.kind === 'sync' || materialization.kind === 'worktree' ? basename(materialization.targetPath ?? refuse())
+    ...(materialization.kind === 'sync' ? { destinationDirectoryName: basename(materialization.targetPath) } : {}),
+    createId: () => materialization.kind === 'sync' ? (input.stagedWorkspaceRefId ?? randomUUID())
+      : materialization.kind === 'clone' ? materialization.destinationDirectoryName
+        : materialization.kind === 'worktree' ? (materialization.targetPath === undefined ? randomUUID() : basename(materialization.targetPath))
         : attach && input.request.source.kind === 'folder' ? basename(input.request.source.path) : refuse() });
-  if (!attach) admitPrivateProjectCheckoutDestination({ prepared, materialization,
+  if (materialization.kind === 'worktree' && materialization.targetPath === undefined)
+    request = { ...request, materialization: { ...materialization, targetPath: prepared.rootPath } };
+  if (!attach) admitPrivateProjectCheckoutDestination({ prepared, materialization: request.materialization,
     reviewIdentity: { accountId: selected.requester.accountId, serverId: snapshot.memberIdentity.homeServerIdentityId!,
       machineId: selected.requester.machineId } });
   const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
@@ -177,7 +193,12 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
     },
     validateCurrentRows(workspaceRefs: readonly WorkspaceRefV1[]) {
       preparePrivateProjectCheckout({ requesterIdentity: selected, memberRoot, workspaceRefs,
+        destinationDirectoryName: prepared.destinationDirectoryName,
         ...(existing ? { workspaceRefId: prepared.workspaceRefId } : {}), createId: () => prepared.workspaceRefId });
+    },
+    async readProject<T>(read: () => Promise<T>): Promise<T> {
+      return await readProjectAsMember({ agentIsolation, requesterIdentity: selected, workspaceRoot: memberRoot.workspaceRoot,
+        root: prepared.rootPath, signal: input.signal, read });
     },
     async materialize() {
       await verifyCurrent();
@@ -211,16 +232,10 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
     live = false;
     input.signal.removeEventListener('abort', cancelOpen);
     lifetime.abort();
-    try {
+    await reportPrivateCheckoutCleanupFailure(async () => {
       try { await retainedRegistry?.release(); }
       finally { try { await native.dispose(); } finally { await releaseAccount?.(); } }
-    } catch {
-      // Failed preparation must preserve its primary typed refusal. No cleanup
-      // diagnostic includes native paths, requester attribution or credentials.
-      logger.warnLocalFile('[Project Open] Cleanup failed', {
-        code: 'workspace_private_checkout_cleanup_failed', phase: 'native_execution_cleanup',
-      });
-    }
+    });
     throw error;
   }
 }
@@ -260,7 +275,10 @@ export async function recoverPrivateProjectSyncCheckout(input: Readonly<{
   try {
     const native = await prepared.startSync(input.configuration, input.network);
     return { native, release: prepared.release };
-  } catch (error) { await prepared.release(); throw error; }
+  } catch (error) {
+    await reportPrivateCheckoutCleanupFailure(prepared.release);
+    throw error;
+  }
 }
 
 type PrivateProjectOpenCheckout = Awaited<ReturnType<typeof preparePrivateProjectOpenCheckout>>;

@@ -126,7 +126,8 @@ describe('GitHub Overview default-branch target', () => {
     });
     await expect(GITHUB_OVERVIEW_TARGET_ACTIONS_V1[GITHUB_OVERVIEW_TARGET_ACTION_ID].run(
       { repository, ...(ref === undefined ? {} : { ref }) }, transport.context,
-    )).resolves.toEqual({ kind: 'value', value: { repository, branch, headSha,
+    )).resolves.toEqual({ kind: 'value', value: { repository,
+      canonicalRepository: { ...repository, repository: 'octo-org/renamed-app' }, branch, headSha,
       repositoryIds: { repositoryId: 412, ownerId: 287 } } });
     expect(transport.requests.map(request => request.url)).toEqual([savedUrl, repositoryUrl, refUrl]);
   });

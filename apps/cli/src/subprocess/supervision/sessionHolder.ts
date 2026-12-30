@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn, type ChildProcess, type SpawnOptions, type SpawnOptionsWithoutStdio } from 'node:child_process';
 import { isPidPresent } from '@happier-dev/cli-common/process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -22,6 +23,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import { launchWithManagedChannelEnvironment } from '@/machines/managed/channelEnvironmentDelivery';
+import { execWorkingDirectoryRefusalMessage } from '@/plugins/runtime/exec/errors';
 import { connectSessionTarget, createTargetHolderSocketPath, readSessionTargetPlacement } from './sessionTargetRelay';
 import { PROCESS_TERMINATION_GRACE_MS } from './terminationPolicy';
 import { readManagedWorkspaceFailureCode } from '@/workspaces/source/managedWorkspaceFailure';
@@ -175,12 +177,21 @@ class HolderFrameBuffer {
  */
 type SessionAgentTreeRoot = Readonly<{ scope: object; groupLeader: boolean; jobName?: string }>;
 const processHolderScope = {};
+const runSessionHolderScope = new AsyncLocalStorage<object>();
 const agentTreeRootsByPid = new Map<number, Set<SessionAgentTreeRoot>>();
 const agentTreeScopesByJob = new Map<string, object>();
 
-/** The current Session's custody scope (the process itself outside a session host). */
-export function currentSessionHolderScope(): object {
+function currentHostedSessionHolderScope(): object {
     return readHostedSessionScope() ?? processHolderScope;
+}
+
+export function runWithSessionHolderScope<T>(scope: object | undefined, callback: () => T): T {
+    return scope === undefined ? callback() : runSessionHolderScope.run(scope, callback);
+}
+
+/** The current Agent tree and its Session MCP endpoint share this scope. */
+export function currentSessionHolderScope(): object {
+    return runSessionHolderScope.getStore() ?? currentHostedSessionHolderScope();
 }
 
 /** The Windows Jobs a census must observe for `readSessionAgentTreeScopes`. */
@@ -638,8 +649,16 @@ export class SessionHolderStreamProcess extends HolderProcess {
     private whenStarted(send: (id: number) => void, callback: (error?: Error | null) => void): void {
         if (this.streamId !== undefined) { send(this.streamId); return; }
         if (this.exited) { callback(Object.assign(new Error('Stream process is not running'), { code: 'EPIPE' })); return; }
-        this.once('spawn', () => send(this.streamId!));
-        this.once('error', (error: Error) => callback(error));
+        const started = () => {
+            this.off('error', failed);
+            send(this.streamId!);
+        };
+        const failed = (error: Error) => {
+            this.off('spawn', started);
+            callback(error);
+        };
+        this.once('spawn', started);
+        this.once('error', failed);
     }
 
     /** Terminal streams: new size in character cells. */
@@ -724,12 +743,12 @@ export async function handOverSessionHolderClients(): Promise<void> {
 }
 
 export function acceptHeldSessionTerminalTurn(): void {
-    const scope = currentSessionHolderScope();
+    const scope = currentHostedSessionHolderScope();
     for (const client of attachedHolderClients) client.acceptScopedTranscriptTurn(scope);
 }
 
 export function hasExitingHeldSessionTranscript(): boolean {
-    const scope = currentSessionHolderScope();
+    const scope = currentHostedSessionHolderScope();
     for (const client of attachedHolderClients) {
         if (client.hasScopedTranscriptExit(scope)) return true;
     }
@@ -791,8 +810,9 @@ export class SessionHolderChild extends HolderProcess {
     /** Stream frames that arrived before their `spawn` reply named the stream. */
     private readonly unclaimedStreamFrames = new Map<number, Array<['O' | 'E' | 'X', Buffer]>>();
     private nextReplyId = 1;
-    /** The Session this client serves (its Session MCP endpoint takes the relays the holder carries). */
+    /** The endpoint that takes the relays this holder carries. */
     private readonly holderScope = currentSessionHolderScope();
+    private readonly transcriptScope = currentHostedSessionHolderScope();
     private releaseAgentTree: (() => void) | undefined;
     private holderInstanceId: string | undefined;
     /** The hello can report a terminal Agent before replay reaches its exit frame. */
@@ -865,16 +885,32 @@ export class SessionHolderChild extends HolderProcess {
             return;
         }
         if (this.exitSeen) return;
-        const exited = new Promise<void>(resolve => this.once('exit', () => resolve()));
-        await this.request({ op: 'signal', signal: holderSignalName(options.firstSignal ?? 'SIGTERM') });
+        const { promise: stopped, resolve: resolveStop } = Promise.withResolvers<{ error: unknown } | undefined>();
+        const observeStop = () => resolveStop(undefined);
+        const failStop = (failure: { error: string }) => resolveStop(failure);
+        this.once('exit', observeStop);
+        // A refused startup closes the child without an exit event.
+        this.once('close', observeStop);
         let timer: NodeJS.Timeout | undefined;
-        const graceElapsed = new Promise<'grace'>(resolve => { timer = setTimeout(() => resolve('grace'), options.graceMs); });
         try {
-            if (await Promise.race([exited, graceElapsed]) === 'grace') {
-                await this.request({ op: 'signal', signal: 'KILL' });
-                await exited;
+            await this.request({ op: 'signal', signal: holderSignalName(options.firstSignal ?? 'SIGTERM') });
+            if (this.exitSeen) return;
+            const graceElapsed = new Promise<'grace'>(resolve => { timer = setTimeout(() => resolve('grace'), options.graceMs); });
+            if (await Promise.race([stopped, graceElapsed]) === 'grace') {
+                this.once('holderReattachFailed', failStop);
+                const reply = await this.request({ op: 'signal', signal: 'KILL' });
+                const failure = reply.ok === true || this.exitSeen ? await stopped : reply;
+                if (failure) {
+                    throw new PluginError({ code: 'plugin_exec_termination_incomplete',
+                        message: 'Plugin process termination could not be verified', retryable: true }, { cause: failure.error });
+                }
             }
-        } finally { clearTimeout(timer); }
+        } finally {
+            clearTimeout(timer);
+            this.off('exit', observeStop);
+            this.off('close', observeStop);
+            this.off('holderReattachFailed', failStop);
+        }
     }
 
     /**
@@ -899,7 +935,7 @@ export class SessionHolderChild extends HolderProcess {
                 if (reply.ok !== true || typeof value?.stream !== 'number') {
                     const code = typeof reply.code === 'string' ? reply.code : typeof reply.error === 'string' ? reply.error : 'spawn_failed';
                     const rpcErrorCode = readRpcErrorCode(reply);
-                    refuseStart(this.target && code === 'holder_disconnected'
+                    refuseStart((this.target || this.finiteWorkspaceChannel) && code === 'holder_disconnected'
                         ? workspaceHolderUnavailable()
                         : Object.assign(new Error(rpcErrorCode ? 'The server this folder is on can’t be reached'
                             : `Session holder could not start ${label}`), { code, syscall: 'spawn',
@@ -960,18 +996,20 @@ export class SessionHolderChild extends HolderProcess {
 
     /**
      * A dropped target channel leaves the Agent's state unknown: attach again. The
-     * holder replays every frame no attachment acknowledged; frames this child
-     * already delivered are skipped. Input written meanwhile waits for the new channel.
+     * holder replays every frame no attachment acknowledged, including output
+     * after the Agent exits. Frames already delivered are skipped. Input written
+     * meanwhile waits for the new channel.
      */
     reattach(): Promise<void> {
-        if (this.socket || this.exitSeen || this.closed) return Promise.resolve();
+        if (this.socket || this.closed || this.streamsEnded || (this.exitSeen && !this.target)) return Promise.resolve();
         this.reattaching = true;
-        return new Promise((resolve, reject) => connectHolder(this, () => resolve(), (error) => {
+        return new Promise<void>((resolve, reject) => connectHolder(this, () => resolve(), reject)).catch((error: unknown) => {
             this.reattaching = false;
             // Input queued for this attach fails like any write to an unattached holder; the next write tries again.
             for (const [, , callback] of this.pendingFrames.splice(0)) callback(Object.assign(new Error('Session holder is not attached'), { code: 'EPIPE' }));
-            reject(error);
-        }));
+            this.emit('holderReattachFailed', this.workspaceChannelFailure(error));
+            throw error;
+        });
     }
 
     /**
@@ -1064,7 +1102,7 @@ export class SessionHolderChild extends HolderProcess {
             this.pendingReplies.clear();
             if (this.closed) return;
             if (this.socketPath.endsWith('.ops')) this.endWorkspaceConnection();
-            if (this.exitSeen) {
+            if (this.exitSeen && (!this.target || this.streamsEnded)) {
                 if (!this.streamsEnded) this.emit('holderDisconnected');
                 return;
             }
@@ -1072,7 +1110,7 @@ export class SessionHolderChild extends HolderProcess {
                 this.closed = true;
                 this.holderConnectionFailed = true;
                 this.holderFailureCode = failure.rpcErrorCode;
-                for (const stream of this.streams.values()) stream.observeExit(null, null);
+                this.endWorkspaceConnection(failure.rpcErrorCode ? socket.errored ?? undefined : undefined);
                 this.emit('holderDisconnected');
                 return;
             }
@@ -1086,7 +1124,14 @@ export class SessionHolderChild extends HolderProcess {
                 // One reattach per live channel that dropped; a channel that never
                 // reached the holder is reported, not retried.
                 if (this.attachmentLive) {
-                    this.reattach().catch(error => logger.debug('[SessionHolder] Target reattach failed; Agent state unknown', { error: String(error) }));
+                    this.reattach().catch(error => {
+                        if (this.exitSeen && !this.streamsEnded && !this.closed) {
+                            this.holderConnectionFailed = true;
+                            this.observeStreamsClosed();
+                            return;
+                        }
+                        logger.debug('[SessionHolder] Target reattach failed; Agent state unknown', { error: String(error) });
+                    });
                 }
                 return;
             }
@@ -1104,13 +1149,13 @@ export class SessionHolderChild extends HolderProcess {
      * The holder ends a workspace client's commands with its connection and numbers the output of
      * the next one from 1 again. Kept numbers would skip that output, and its command would never end.
      */
-    private endWorkspaceConnection(): void {
+    private endWorkspaceConnection(error: Error = workspaceHolderUnavailable()): void {
         this.deliveredSeq = 0;
         this.acknowledgedSeq = 0;
         this.unclaimedStreamFrames.clear();
         for (const stream of this.streams.values()) {
             // Not every stream has an error listener (a loopback connection); its exit still tells the owner.
-            if (stream.listenerCount('error') > 0) stream.emit('error', workspaceHolderUnavailable());
+            if (stream.listenerCount('error') > 0) stream.emit('error', error);
             stream.observeExit(null, null);
         }
     }
@@ -1177,13 +1222,13 @@ export class SessionHolderChild extends HolderProcess {
     }
 
     acceptScopedTranscriptTurn(scope: object): void {
-        if (scope !== this.holderScope || !this.transcriptCredit) return;
+        if (scope !== this.transcriptScope || !this.transcriptCredit) return;
         for (const accept of this.transcriptCredit.acceptAfterTurn.splice(0)) accept();
         this.acceptTranscriptExit();
     }
 
     hasScopedTranscriptExit(scope: object): boolean {
-        return scope === this.holderScope && this.transcriptCredit !== undefined && this.exitSeen;
+        return scope === this.transcriptScope && this.transcriptCredit !== undefined && this.exitSeen;
     }
 
     /** The existing Session turn owner has durably settled the exited Agent. */
@@ -1575,8 +1620,15 @@ function spawnTargetSessionHolderChild(launch: SessionHolderLaunch & Readonly<{ 
             : { command: launch.command, args: launch.args, ...(launch.cwd !== undefined ? { cwd: launch.cwd } : {}), env: {} };
         const argv = [prepared.command, ...prepared.args];
         const ready = `${launch.socketPath}.ready`;
-        const renderLaunch = (environmentSetup: string) => ['launch_umask=$(umask); umask 077', `rm -f ${q(ready)}`, `mkfifo ${q(ready)}`,
-            ...(prepared.cwd ? [`cd ${q(prepared.cwd)}`] : []),
+        const workingDirectory = prepared.cwd;
+        const enterDirectory = workingDirectory
+            ? `CDPATH= cd -- ${q(workingDirectory)} || { printf '%s\\n' ${q(JSON.stringify({
+                ready: false, code: 'session_holder_failed', message: execWorkingDirectoryRefusalMessage(workingDirectory),
+            }))}; exit 1; }`
+            : null;
+        const renderLaunch = (environmentSetup: string) => [
+            ...(enterDirectory ? [enterDirectory] : []),
+            'launch_umask=$(umask); umask 077', `rm -f ${q(ready)}`, `mkfifo ${q(ready)}`,
             // Every held Agent's Session MCP relays reach this Machine through its own holder (`--session-mcp`).
             // Only the readiness FIFO is private here: what the Agent writes keeps the target's own permissions.
             '(', 'umask "$launch_umask"; unset launch_umask', environmentSetup,

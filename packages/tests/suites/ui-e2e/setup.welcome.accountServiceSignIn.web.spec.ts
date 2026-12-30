@@ -34,7 +34,7 @@ import { secretBearingBrowserCapturePolicy } from '../../src/testkit/uiE2e/secre
  * focus, or credential owner is mocked:
  *   WelcomeDecisionPanel (`useAccountServiceEntryOptions` → exact-endpoint discovery)
  *   → "Choose sign-in service" (full-screen `AccountServiceSelectionForm` → `setAccountServiceEndpoint`)
- *   → "Use a key" (`authenticateSelectedAccountServiceWithKey` → key-challenge v2 restricted
+ *   → "Recovery key" (`authenticateSelectedAccountServiceWithKey` → key-challenge v2 restricted
  *     credential in the dedicated `account_directory_auth_credentials` namespace; the A10
  *     same-service bootstrap on the dual-role service publishes its own linked preferred Home)
  *   → `completeAccountServicePostAuth` with exact automatic Home entry intent
@@ -296,7 +296,7 @@ test.describe('ui e2e: welcome Account Service sign-in journey', () => {
     const keyAction = page.getByTestId('welcome-account-service-key');
     await expect(keyAction).toBeVisible({ timeout: 120_000 });
     await expect(keyAction).toBeEnabled({ timeout: 120_000 });
-    await expect(page.getByTestId('welcome-account-service-key-title')).toHaveText('Use a key');
+    await expect(page.getByTestId('welcome-account-service-key-title')).toHaveText('Recovery key');
     await expect(page.getByTestId('welcome-scan-existing-home')).toBeVisible({ timeout: 120_000 });
     await expect(page.getByTestId('welcome-use-different-home')).toBeVisible({ timeout: 120_000 });
     await expect(page.getByTestId('welcome-decision-panel')).not.toContainText(ROUTINE_TERMINOLOGY_FORBIDDEN_RE);

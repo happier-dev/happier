@@ -282,9 +282,8 @@ source handler accepts verified `issue` assignment/resolution envelopes, reads
 the exact issue through the current configured source, and invokes Triage's
 caller-bound `attention/publish-v1` Action. Triage reuses its configured-source
 ownership admission and does not repeat the provider read. This source consumer
-does not make real provider delivery available by itself: configuration of
-Sentry's provider-issued signing secret remains a host credential-custody
-prerequisite. Active assignment notices require the exact native user assignee
+requires a configured webhook endpoint. Import the internal integration's
+Client Secret into the endpoint in Settings → Plugins → Plugin webhooks. Active assignment notices require the exact native user assignee
 to match the authenticated `user.id` from the same configured origin's
 `organizations/{id}/members/me/` read. An organization membership id, display
 name, or team assignment is not that identity. This optional flow needs a
@@ -634,7 +633,8 @@ pending and effective writes each batch changed rows within the Collection
 owner's row and encoded-byte limits. An unchanged settled scan writes nothing.
 Incomplete scans and absent rows never synthesize recovery. Initially resolved
 issues establish a baseline without creating an Inbox item. Each issue uses the
-same source-instance/fingerprint notice identity across transitions. The default
+same notice identity across transitions, keyed by its full entry reference and
+the watched-alert reason. The default
 investigation mode is Inbox; explicit automatic mode uses the existing qualified
 Triage configured-investigation handoff and native `alertEntry`, not a new
 Session launcher. Only an actual admitted/rejoined Event for that exact occurrence
@@ -665,8 +665,13 @@ D30/D34). Its Triage contribution is registered together with the source's
 detail renderer, which the UI owner supplies. Its issue records live in the plugin's `exception-issues` Account
 Collection. The collector daemon's telemetry plugin is their only writer. It
 creates a record for a new group and regresses a resolved record when a release
-that wasn't seen before the resolution recurs. An occurrence later than the
-resolution with an unknown release can also reopen the issue. It applies Resolve, Reopen
+that wasn't seen before the resolution recurs. After resolution, an occurrence
+from the named fixed release or from an unknown release can also reopen the issue.
+Resolve saves the releases seen in retained occurrences so late arrivals from
+those releases stay visible after the original occurrences expire.
+If the list is too large, Resolve keeps the most recently seen releases that
+fit, and late errors from older releases may reopen the issue.
+It applies Resolve, Reopen
 and Ignore, plus assignee and tracker-link edits, through the same Environment-admitted
 telemetry Action and Account record. Viewers see assignments and the retained
 tracker link on the exact read. The collector pushes live count and last-seen
@@ -679,16 +684,20 @@ observation and calls the same `publishTriageIssueTransitionV1` that the vendor
 observers' checkpoint save uses. Its event config is the commit-published arm
 (no `checkPeriodMs`), and no native poller exists. A Team-owned Environment's
 records are shared with that Team through Collection sharing (`view`) when the
-writer creates them. Grants are not re-armed when a Project changes Teams, and
-lifecycle Actions are admitted by Environment telemetry read access, not by the
-grant (see [Native exception issues](encryption-account.md#native-exception-issues-03-development)).
+writer creates them. Grants are not re-armed when a Project changes Teams.
+Home admits issue status changes for Environment members and deployers. Guests
+of the shared running app can only read its issues. See [Native exception issues](encryption-account.md#native-exception-issues-03-development).
 The portable Account Actions discover the source and read issue metadata while
 the collector is offline. The scan lists the reader's own records first, then
 records shared with them, using owner-relative refs for the shared records.
 Occurrences and stacks stay on the collector and are read on demand through
-`happier.telemetry/actions/capture/exceptions/occurrences/read`. The Team-shared
-detail uses the Issue ID. The Environment admits the read before the collector
-resolves the stored fingerprint. The Account source omits the raw grouping value.
+`happier.telemetry/actions/capture/exceptions/occurrences/read`. The admitted
+Environment detail uses the issue ID and opens collector-backed sections on
+demand, including the selected occurrence’s request trace and any full log
+line the reader opens. A personal share outside the Environment gives access
+to the read-only Account summary. Home admits collector reads before the
+collector resolves the stored fingerprint. The Account source omits the raw
+grouping value.
 
 For a resolved, owned issue with a known release, the exact read asks the
 assigned collector for verification through that same Action. The collector
@@ -1065,9 +1074,10 @@ no retry-create control or automatic write retry.
 
 Message-to-task drafts retain the admitted message and Session context in the
 same ephemeral handoff as their text; navigation carries only the draft id.
-Task drafts use the existing execution-bound shared scope so the Action and
-destination artifacts share one handoff under the admitted plugin generation,
-or the exact Machine source and occurrence when there is no Account generation.
+The client keeps each draft in the plugin's Account-bound ephemeral scope.
+The Review, Session message, PRs & Issues and Home widget entry points can hand
+a draft to a destination from a different admitted Artifact in the same Account.
+If the draft is gone, the Tasks page shows the recovery notice above the list.
 Explicit body text wins over quotation. The Session's accepted repository is
 suggestion data, never implicit source or workspace authority. Optional create
 linking delegates to the incumbent `sessions/link-entry-v1` relationship Action
@@ -1228,8 +1238,9 @@ requests `completed: { kindIds, sinceMs }` for task kinds whose declaration
 advertises `taskCapabilities.completedScan: true`
 on initial and continuation pages. This selects current completed membership;
 it is not an update watermark. Ordinary PRs & Issues scans omit the selection.
-GitHub extends its existing involvement queries with recently closed issues
-and projects `closed_at`; Linear filters `completedAt`, and Jira filters the
+GitHub extends its existing involvement queries with recently closed issues.
+GitLab selects recently closed issues from its existing involvement scans.
+Both project `closed_at`. Linear filters `completedAt` and Jira filters the
 native resolved date. Personal tasks read the existing Account list and its
 completion timestamps. Sources keep their scope, involvement, paging, failure
 and coverage owners. Changing the calendar boundary restarts the mounted walk
@@ -1243,6 +1254,18 @@ that kind or reports a complete empty completion window. The list Action and
 mounted projection use the same completion-membership predicate as pinned task
 rows. Omission of a completion timestamp remains unknown, never evidence of no
 completed work.
+
+A Task's **Links** rows need only an entry's title and state. Each row reads its
+entry through the existing exact read (`entries/reobserve-v1` and the source's
+`get`) with `summaryOnly: true`, once per opening of the Task. The option is
+forwarded only to a kind whose declaration says `summaryRead: true`; every other
+source, including one built before these fields, receives the unchanged input and
+answers in full. GitHub declares it for issues and pull requests and then returns
+the entry's own response, without its viewer, relations, checks or field choices.
+A summary answer leaves those fields out: absent means not asked, never empty.
+It is shown in its row only and is not published to the list or to an open entry,
+so opening the entry afterwards reads it in full. Both fields are optional
+additions to the unreleased V1 development contract.
 
 A source can explicitly declare `taskCapabilities.completingTransitionId` to name
 an offered native completed transition for one-step completion. The personal
@@ -1451,9 +1474,13 @@ and PR in its existing Account-mode content. The second option accepts an
 exact Task revision with `claim.kind: 'merge'` and `state: 'completed'`
 once SCM confirms that PR merged and reports its published commit.
 
-An incident handoff can include a `sentryIssueId` and a `deployTo` with the
-expected Environment and Project source. A later `claim.kind: 'deployment'`
-names the deployment receipt. The Task host reads the authorized receipt's
+An incident handoff retains the qualified `sentryIssueRef` from the Task's
+origin and a `deployTo` with the expected Environment and Project source.
+Settlement and retries use the issue ID, deployment and organization in that
+reference. If the Sentry write purpose has no selected account, settlement uses
+a discovered account for the linked issue's deployment and organization.
+A later `claim.kind: 'deployment'` names the deployment receipt.
+The Task host reads the authorized receipt's
 private investigation projection and compares its Environment, Project source,
 and verified revision with the handoff and merged commit. A previously verified
 merge supplies the retained commit. Success completes the Task. Failure reopens
@@ -1545,6 +1572,15 @@ refusals follow the [encryption contract](encryption-account.md#shared-internal-
 The shared task-list client reports an unopenable row in `unavailableTasks`
 without failing other readable rows. This includes malformed Plain content and
 unreadable E2EE content; Account/currentness withdrawal still refuses the invocation.
+
+In 0.3 development, an exact Task read may return `present_content_withheld` when
+the Home returned the matching encrypted row to the admitted requester and
+this computer has no content key. The result carries the reference and reason.
+A Workflow can keep that reference as its subject, and the requester's own App
+can open the Task with its key. A reader that needs the content reports that it
+is unavailable on this computer. Missing and refused reads keep their existing
+outcomes. Scans and lists continue to report unreadable content through the
+existing list state.
 
 Personal task blockers stay in that same Todo record. `blockedBy` retains
 personal task ids and accepts complete source-qualified `TriageEntryRefV1`
@@ -1741,8 +1777,10 @@ personal API token. The host stores credentials; the source materializes them
 only for that exact site. One configured source covers the site, with All or a
 non-empty selected project set inside its private configuration. Historical
 per-project configurations remain readable and retain their instance keys when
-edited. The shared settings owner lists projects; source-native fields preserve
-involvement, the default create project and its discovered native issue type.
+edited. In Selected, the shared picker reads the project directory one page at
+a time and the default-project field uses the saved selection. In All, the
+default-project field lists every accessible project. Source-native fields
+preserve involvement, the default create project and its native issue type.
 Creation never guesses a project or type, and the editor does not persist issues.
 See Jira's [API-token authentication contract](https://developer.atlassian.com/cloud/jira/platform/basic-auth-for-rest-apis/).
 
@@ -1750,8 +1788,11 @@ Jira issue identity uses the numeric issue id, not the mutable issue key. Enhanc
 JQL search supplies continuation tokens, status categories refine task state,
 and schema-identified Sprint fields, parent/subtasks and inward blocking links
 remain live read facts. Exact reads expose offered edit fields and executable
-native transitions; writes reauthorize against fresh provider metadata and
-confirm their outcome through reads. Create, edit and transition bind the task
+native transitions. Jira Overview uses Notes and metadata from the same exact
+read. Refresh and completed writes replace that presentation with a fresh exact
+read. A host without exact presentation data can still use the Jira Detail
+Action. Writes reauthorize against fresh provider metadata and confirm their
+outcome through reads. Create, edit and transition bind the task
 roles; comment is an ordinary named Action. A present person's own press starts
 each of them without a second question, in Linear too. An ambiguous write is never blindly
 replayed. Provider rate-limit evidence uses the shared pacing contract, and a
@@ -1759,6 +1800,20 @@ permission-masked 404 never establishes absence. Real-site authentication and
 write/recovery certification remain release checks, not a claim of loaded Jira
 validation. The implementing owners are [Jira's source package](../packages/plugins/jira/src/manifest.ts)
 and the shared [write settlement](../packages/triage-sources/src/invocation/writeSettlement.ts).
+
+Jira's exact issue read supplies its update timestamp as the edit revision.
+The existing Edit Action accepts that revision as `expectedVersion` for direct
+calls, Triage and Workflow steps. A write that changes plain Notes needs the
+revision. If it differs on Jira's pre-write read, Happier refuses the edit and
+Triage can reread the issue with the draft still open. Unchanged Notes are
+omitted. If the current description has rich content or cannot be read as
+plain ADF, Triage keeps Notes readable and leaves them out of the editor.
+Attempting a direct replacement returns `jira/descriptionRequiresJira` without any
+write. The same restriction applies when a Jira transition explicitly sets the
+description. Title-only edits can still save on issues with rich Notes. Jira Cloud's
+[Edit issue contract](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issues/#api-rest-api-3-issue-issueidorkey-put)
+does not document a conditional issue update, so the revision comparison covers
+changes visible in the preflight GET.
 
 The Linear and Jira manifests in unreleased 0.3 declare owner-only Automation
 issue subjects. Each list Action reads active configured sources through Triage
@@ -1987,6 +2042,13 @@ can coexist in one panel. Commands published by the active source declare the
 available keys and operands; absent, pending, exhausted or inactive lists return
 `unavailable`. These are unreleased 0.3 operations, changed in place without a
 compatibility adapter.
+
+GitHub's Files panel loads Viewed marks through the currently loaded file page.
+The mounted SCM Viewed source keeps the cursor for that Account, pull request
+and head, and appends marks as more files load. A refresh or a head change
+starts a fresh read. The optional Action continuation and next cursor are
+available in matching 0.3 development builds.
+
 Concealing already revealed user details is an ordinary mounted intent. Revealing
 them uses `ui/reveal-source-user-v1`; adding the selected evidence uses
 `ui/insert-selected-evidence-v1`. Both named Actions apply the shared manifest

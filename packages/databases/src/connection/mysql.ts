@@ -7,15 +7,16 @@ import { DatabaseStatementError } from '../statement.js';
 import { mysqlStatsVisibilityRestricted } from '../mysql/stats.js';
 import { mysqlStatementCommits, normalizeMysqlStatement } from '../mysql/statement.js';
 import { databaseStatementReadPrefix, fitDatabaseOperationResult } from '../resultEnvelope.js';
-import { databaseConnectionUrlWithoutOptions, isLoopbackDatabaseHost, parseDatabaseConnectionUrl, withDatabaseConnectionUrlOptions, databaseTlsVerification, type DatabaseConnectionOperationRunner, type DatabaseTls } from '../connection.js';
+import { databaseConnectionUrlWithoutOptions, isLoopbackDatabaseHost, parseDatabaseConnectionUrl, withDatabaseConnectionLogin, withDatabaseConnectionUrlOptions, databaseTlsVerification, type DatabaseConnectionOperationRunner, type DatabaseTls } from '../connection.js';
 import {
     executeMysqlOperation, mysqlFailureCause, MysqlOperationError, type MysqlCompiledStatement, type MysqlExecutionOptions,
     type MysqlNativeField, type MysqlNativeResult, type MysqlNativeValue,
 } from '../mysql/index.js';
-import { mysqlGeneratedReadPassword, mysqlManagedReadGrants, mysqlReadRoleSettings, mysqlReadRoleSettingsQuery, mysqlVerifyReadGrants } from '../mysql/readRoleSetup.js';
+import { mysqlExactReadRoleSettingsQuery, mysqlGeneratedReadPassword, mysqlManagedReadGrants, mysqlReadRoleSettings, mysqlReadRoleSettingsQuery, mysqlVerifyReadGrants } from '../mysql/readRoleSetup.js';
 import {
     DatabaseReadRoleError, matchesDatabaseReadRolePlan, mysqlReadRoleAccount, planDatabaseReadRoleRetirement, planDatabaseReadRoleSetup,
-    readRoleFailure, type DatabaseReadRoleConnection,
+    readRoleFailure, validDatabaseReadRolePassword, type DatabaseReadRoleConnection, type DatabaseReadRoleLogin, type DatabaseReadRolePlan,
+    type DatabaseReadRoleSetupResult, type DatabaseReadRoleVerificationResult,
 } from '../readRoleSetup.js';
 export { mysqlFailureCause } from '../mysql/index.js';
 
@@ -94,11 +95,11 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
         throw new DatabaseReadRoleError(readRoleFailure('database_read_role_tls_hostname_required'));
     }
     const connectionOptions = mysqlConnectionOptions(connectionString, options.tls);
-    const openNative = async () => {
+    const openNative = async (config = connectionOptions) => {
         const transport = await options.openStream?.();
         try {
             return { core: createConnection({
-                ...connectionOptions,
+                ...config,
                 ...(transport ? { stream: transport.stream } : {}),
                 // This computer's own MySQL, dialed directly or through the admitted Docker stream: no network
                 // to substitute the key on. Other peers keep mysql2's default policy, and configured TLS stays in force.
@@ -360,12 +361,104 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
         if (!stats) throw new DatabaseReadRoleError(readRoleFailure('database_read_role_database_unavailable'));
         return stats.database;
     };
-    const prepare = async (role: string, nativeQuery: (sql: string) => Promise<MysqlNativeResult>) => {
+    const prepare = async (role: string, nativeQuery: (sql: string) => Promise<MysqlNativeResult>, exact = false) => {
         const database = selectedDatabase();
-        const settings = mysqlReadRoleSettings(await nativeQuery(mysqlReadRoleSettingsQuery));
+        const settings = mysqlReadRoleSettings(await nativeQuery(exact ? mysqlExactReadRoleSettingsQuery : mysqlReadRoleSettingsQuery));
+        if (exact && !settings.passwordLoggingDisabled) throw new DatabaseReadRoleError(readRoleFailure('database_read_role_password_logging'));
         if (settings.mandatoryRoles.length > 0) throw new DatabaseReadRoleError(readRoleFailure('database_read_role_mandatory_roles'));
         return { plan: planDatabaseReadRoleSetup({ engine: 'mysql', database, role, partialRevokes: settings.partialRevokes }),
             partialRevokes: settings.partialRevokes };
+    };
+    const verifyExactLogin = async (plan: DatabaseReadRolePlan, login: DatabaseReadRoleLogin, partialRevokes: boolean,
+        operationSignal?: AbortSignal): Promise<DatabaseReadRoleVerificationResult | { locked: true }> => {
+        const cancellation = operationSignal ? AbortSignal.any([operationSignal, lifetime.signal]) : lifetime.signal;
+        let reader: Awaited<ReturnType<typeof openNative>> | undefined;
+        try {
+            cancellation.throwIfAborted();
+            const address = withDatabaseConnectionLogin(connectionString, login.username, login.password);
+            const tls = options.tls ?? {};
+            const hostname = parseDatabaseConnectionUrl(address).hostname.replace(/^\[|\]$/gu, '');
+            if (tls.trust !== 'encrypted_unverified' && isIP(hostname)) {
+                return readRoleFailure('database_outcome_unknown', 'outcome_unknown');
+            }
+            reader = await openNative(mysqlConnectionOptions(address, tls));
+            const candidate = reader.core;
+            candidate.on('error', () => {});
+            cancellation.throwIfAborted();
+            await race(new Promise<void>((resolve, reject) => candidate.connect(error => error ? reject(error) : resolve())), cancellation);
+            const readerClient = candidate.promise();
+            const [identity, identityFields] = await race(readerClient.query('SELECT CURRENT_USER(), DATABASE()'), cancellation);
+            const [account, database] = mysqlNativeResult(identity, identityFields).rows[0] ?? [];
+            if (account !== `${plan.role}@%` || database !== plan.database) return readRoleFailure('database_read_role_not_read_only');
+            const [grants, fields] = await race(readerClient.query('SHOW GRANTS'), cancellation);
+            return mysqlManagedReadGrants(mysqlNativeResult(grants, fields), plan.role, plan.database, partialRevokes)
+                ? { ok: true } : readRoleFailure('database_read_role_not_read_only');
+        } catch (error) {
+            const cause = mysqlFailureCause(error);
+            // MySQL reports this only after the account's authentication and TLS checks pass.
+            if (cause.code === 'ER_ACCOUNT_HAS_BEEN_LOCKED') return { locked: true };
+            return cause.code === 'ER_ACCESS_DENIED_ERROR'
+                ? readRoleFailure('database_read_role_setup_failed', 'failed', cause)
+                : readRoleFailure('database_outcome_unknown', 'outcome_unknown', cause);
+        } finally {
+            reader?.core.destroy();
+            await reader?.transport?.close().catch(() => {});
+        }
+    };
+    const setupReadRole = async (reviewed: DatabaseReadRolePlan, operationSignal?: AbortSignal, login?: DatabaseReadRoleLogin,
+        onEffect?: (attempted: boolean) => void): Promise<DatabaseReadRoleSetupResult> => {
+        try {
+            return await readRoleOperation(operationSignal, async nativeQuery => {
+                const { plan, partialRevokes } = await prepare(reviewed.role, nativeQuery, Boolean(login));
+                if (!matchesDatabaseReadRolePlan(reviewed, plan)) return readRoleFailure('database_read_role_plan_changed');
+                operationSignal?.throwIfAborted();
+                const [create, grant, unlock] = plan.statements;
+                const showGrants = `SHOW GRANTS FOR ${mysqlReadRoleAccount(plan.role)}`;
+                let locked = false;
+                let unlocking = false;
+                try {
+                    // MySQL masks this native password clause in SQL logs unless log_raw is enabled.
+                    const statement = login ? create!.replace('BY RANDOM PASSWORD', `BY '${login.password}'`) : create!;
+                    let password: string | undefined;
+                    onEffect?.(true);
+                    try {
+                        const generated = await nativeQuery(statement);
+                        locked = true;
+                        password = login?.password ?? mysqlGeneratedReadPassword(generated, plan.role);
+                    } catch (error) {
+                        if (!login || mysqlFailureCause(error).code !== 'ER_CANNOT_USER') throw error;
+                        const authentication = await verifyExactLogin(plan, login, partialRevokes, operationSignal);
+                        if (!('locked' in authentication)) return authentication.ok ? { ok: true, password: login.password } : authentication;
+                        locked = true;
+                        const pending = await nativeQuery(showGrants);
+                        if (!mysqlManagedReadGrants(pending, plan.role, plan.database, partialRevokes, { allowMissingDatabaseGrant: true })) {
+                            return readRoleFailure('database_outcome_unknown', 'outcome_unknown');
+                        }
+                        password = login.password;
+                    }
+                    if (!password) return readRoleFailure('database_read_role_setup_incomplete');
+                    await nativeQuery(grant!);
+                    const proof = await nativeQuery(showGrants);
+                    if (!mysqlManagedReadGrants(proof, plan.role, plan.database, partialRevokes)) {
+                        return login ? readRoleFailure('database_outcome_unknown', 'outcome_unknown') : readRoleFailure('database_read_role_setup_incomplete');
+                    }
+                    unlocking = true;
+                    await nativeQuery(unlock!);
+                    return { ok: true, password };
+                } catch (error) {
+                    const cause = mysqlFailureCause(error);
+                    if (((!locked || unlocking) && (closed || cause.source === 'transport')) || (login && locked)) {
+                        return readRoleFailure('database_outcome_unknown', 'outcome_unknown', cause);
+                    }
+                    if (locked) return readRoleFailure('database_read_role_setup_incomplete', 'failed', cause);
+                    if (cause.code === 'ER_SPECIFIC_ACCESS_DENIED_ERROR' || cause.code === 'ER_NOT_VALID_PASSWORD'
+                        || cause.code === 'ER_PARSE_ERROR') onEffect?.(false);
+                    throw error;
+                }
+            });
+        } catch (error) {
+            return error instanceof DatabaseReadRoleError ? error.failure : readRoleFailure('database_read_role_setup_failed');
+        }
     };
     return {
         normalizeStatementShape: sql => normalizeMysqlStatement(sql, lexical).shape,
@@ -373,40 +466,15 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
             ? options.runOperation(() => execute(input, operationSignal), operationSignal)
             : execute(input, operationSignal)),
         prepareReadRole: (role, operationSignal) => readRoleOperation(operationSignal, async nativeQuery => (await prepare(role, nativeQuery)).plan),
-        async setupReadRole(reviewed, operationSignal) {
-            try {
-                return await readRoleOperation(operationSignal, async nativeQuery => {
-                    const { plan, partialRevokes } = await prepare(reviewed.role, nativeQuery);
-                    if (!matchesDatabaseReadRolePlan(reviewed, plan)) return readRoleFailure('database_read_role_plan_changed');
-                    operationSignal?.throwIfAborted();
-                    const [create, grant, unlock] = plan.statements;
-                    let locked = false;
-                    let unlocking = false;
-                    try {
-                        const generated = await nativeQuery(create!);
-                        locked = true;
-                        const password = mysqlGeneratedReadPassword(generated, plan.role);
-                        if (!password) return readRoleFailure('database_read_role_setup_incomplete');
-                        await nativeQuery(grant!);
-                        const proof = await nativeQuery(`SHOW GRANTS FOR ${mysqlReadRoleAccount(plan.role)}`);
-                        if (!mysqlManagedReadGrants(proof, plan.role, plan.database, partialRevokes)) {
-                            return readRoleFailure('database_read_role_setup_incomplete');
-                        }
-                        unlocking = true;
-                        await nativeQuery(unlock!);
-                        return { ok: true, password };
-                    } catch (error) {
-                        const cause = mysqlFailureCause(error);
-                        if ((!locked || unlocking) && (closed || cause.source === 'transport')) {
-                            return readRoleFailure('database_outcome_unknown', 'outcome_unknown', cause);
-                        }
-                        if (locked) return readRoleFailure('database_read_role_setup_incomplete', 'failed', cause);
-                        throw error;
-                    }
-                });
-            } catch (error) {
-                return error instanceof DatabaseReadRoleError ? error.failure : readRoleFailure('database_read_role_setup_failed');
+        setupReadRole,
+        async setupExactReadRole(plan, login, operationSignal) {
+            if (login.username !== plan.role || !validDatabaseReadRolePassword(login.password)) {
+                return { ...readRoleFailure('database_read_role_invalid'), effectAttempted: false };
             }
+            let effectAttempted = false;
+            const result = await setupReadRole(plan, operationSignal, login, attempted => { effectAttempted = attempted; });
+            if (!result.ok) return effectAttempted ? result : { ...result, effectAttempted: false };
+            return { ok: true };
         },
         async verifyReadRole(operationSignal) {
             try {
@@ -421,9 +489,9 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
                 return error instanceof DatabaseReadRoleError ? error.failure : readRoleFailure('database_read_role_setup_failed');
             }
         },
-        async retireReadRole(role, operationSignal) {
+        async retireReadRole(role, operationSignal, options) {
             try {
-                const statement = planDatabaseReadRoleRetirement('mysql', role);
+                const statement = planDatabaseReadRoleRetirement('mysql', role, options);
                 return await readRoleOperation(operationSignal, async nativeQuery => {
                     await nativeQuery(statement);
                     return { ok: true } as const;

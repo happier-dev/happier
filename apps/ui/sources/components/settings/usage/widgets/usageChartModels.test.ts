@@ -134,7 +134,7 @@ const bucket = (
     leaders: leaders(leaderOverrides),
   };
 };
-const calendar = (input: Partial<UsageAgentCalendar>): UsageAgentCalendar =>
+const calendar = (input: Partial<UsageAgentCalendar>, cost?: NonNullable<UsageAgentCalendar['periodSummary']['totals']['cost']>): UsageAgentCalendar =>
   ({
     period: { startMs: START, endMs: START + 5 * DAY },
     timeZoneOffsetMinutes: 0,
@@ -145,7 +145,7 @@ const calendar = (input: Partial<UsageAgentCalendar>): UsageAgentCalendar =>
     hours: [],
     weekdayHourBuckets: [],
     hourOfDayBuckets: [],
-    periodSummary: { totals: metrics({}), agents: [], leaders: leaders() },
+    periodSummary: { totals: metrics(cost ? { cost } : {}), agents: [], leaders: leaders() },
     agentActiveDays: [],
     weeklyAgentMix: [],
     weeklyPeakParallel: [],
@@ -844,7 +844,7 @@ describe('Usage chart models', () => {
           { agentId: 'codex', share: 0.1, coverage: 'partial' },
         ],
       })),
-    });
+    }, usd(20));
     expect(projectUsageRiverModel(value, 'cost')!.weeks[0]!.shares).toEqual([
       { agentId: 'claude', share: 0.2 },
       { agentId: 'codex', share: 0.8 },
@@ -885,7 +885,7 @@ describe('Usage chart models', () => {
       coverage: { ...coverage, accounting: 'partial' },
       weeklyAgentMix: [{ startMs: weeks[2]!.startMs, endMs: weeks[2]!.endMs,
         mix: [{ agentId: 'claude', share: 1, coverage: 'partial' }] }],
-    });
+    }, usd(2));
     for (const metric of ['tokens', 'cost'] as const) {
       expect(projectUsageRiverModel(value, metric)?.weeks.map(week => week.shares))
         .toEqual([null, [], [{ agentId: 'claude', share: 1 }]]);
@@ -1001,7 +1001,7 @@ describe('Usage chart models', () => {
       bucket(1, { cost: { ...cost(0), partial: true } }),
       bucket(2, { cost: cost(0) }),
     ];
-    const model = projectUsageSkyModel(calendar({ days }), 'cost', 'intensity', START + 10 * DAY, { startMs: START, endMs: START + 3 * DAY });
+    const model = projectUsageSkyModel(calendar({ days }, { ...cost(12), partial: true }), 'cost', 'intensity', START + 10 * DAY, { startMs: START, endMs: START + 3 * DAY });
     expect(model.days.slice(0, 3)).toEqual([
       { date: days[0]!.date, state: 'active', value: 12, leader: null, incomplete: true },
       { date: days[1]!.date, state: 'unknown' },
@@ -1017,7 +1017,7 @@ describe('Usage chart models', () => {
       { key: 'codex:native', eventCount: 7, cost: { reportedUsd: 5, estimatedUsd: null, currency: 'USD' } },
       { key: 'claude', eventCount: 5, cost: { reportedUsd: 5, estimatedUsd: null, currency: 'USD' } },
     ] }];
-    const model = projectUsageSkyModel(calendar({ days: [dated] }), 'cost', 'leadingAgent', START + DAY,
+    const model = projectUsageSkyModel(calendar({ days: [dated] }, dated.totals.cost!), 'cost', 'leadingAgent', START + DAY,
       { startMs: START, endMs: START + DAY }, { timeline, selection });
     expect(model.days[0]?.leader).toEqual({ kind: 'agent', agentId: 'codex' });
   });
@@ -1305,7 +1305,7 @@ describe('Usage chart models', () => {
       bucket(1, { cost: cost(8) }),
     ];
     const observed = (days: UsageAgentCalendar['days']) => ({
-      ...slice, howYouWork: { ...slice.howYouWork!, agentCalendar: calendar({ days }) },
+      ...slice, howYouWork: { ...slice.howYouWork!, agentCalendar: calendar({ days }, { ...cost(20), partial: true }) },
     });
     expect(projectUsageRecordFacts(observed(days), 'cost', START + 3 * DAY)?.busiestDay)
       .toEqual({ date: days[1]!.date, value: 8 });
@@ -1322,7 +1322,7 @@ describe('Usage chart models', () => {
     const value = calendar({
       weekdayHourBuckets: hours.map(hour => ({ weekday: 1, ...hour })),
       hourOfDayBuckets: hours,
-    });
+    }, { ...cost(3.5), partial: true });
     const query = normalizeUsageQuery({});
     const slice = resolveUsagePageAggregation({ queries: [query] }, bundledUsageModelPriceCatalog).results[0]!;
     const week = projectUsageWeekHours(value, 'cost');

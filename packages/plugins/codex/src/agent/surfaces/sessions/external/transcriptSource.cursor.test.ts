@@ -269,6 +269,36 @@ describe('Codex external transcript cursor generations', () => {
     }
   });
 
+  it.each(['item', 'byte'] as const)('pages both child records across a backward %s boundary', async budget => {
+    const fixture = await createFixture();
+    try {
+      const filePath = join(fixture.dayDir, `rollout-2026-07-23T08-00-00-${fixture.remoteSessionId}.jsonl`);
+      await writeFile(filePath, jsonl({ type: 'session_meta', payload: { id: fixture.remoteSessionId } })
+        + jsonl({ type: 'response_item', payload: { type: 'message', role: 'user',
+          content: [{ type: 'input_text', text: '<subagent_notification>{"agent_id":"child-thread","status":{"completed":"done"}}</subagent_notification>' }] } }));
+      const params = { ...sourceParams(fixture), direction: 'older' as const, maxBytes: 64 * 1024, maxItems: 10 };
+      const together = await pageCodexExternalSessionTranscript(params);
+      expect(together.items.map(item => item.raw)).toMatchObject([
+        { content: { data: { type: 'tool-call', callId: 'child-thread' } } },
+        { content: { data: { type: 'tool-call-result', callId: 'child-thread' } } },
+      ]);
+      expect(together.hasMore).toBe(false);
+
+      const split = budget === 'item' ? { ...params, maxItems: 1 } : {
+        ...params, maxBytes: together.items.reduce((bytes, item) => bytes + Buffer.byteLength(JSON.stringify(item)), 0) - 1,
+      };
+      const newest = await pageCodexExternalSessionTranscript(split);
+      expect(newest.items).toEqual(together.items.slice(1));
+      expect(newest.hasMore).toBe(true);
+      if (!newest.nextCursor) throw new Error('Expected the remaining projection to have a cursor');
+      const older = await pageCodexExternalSessionTranscript({ ...split, cursor: newest.nextCursor });
+      expect(older.items).toEqual(together.items.slice(0, 1));
+      expect(older).toMatchObject({ hasMore: false, nextCursor: null });
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
   it('resumes inside one native row with semantic state from before that row', async () => {
     const fixture = await createFixture();
     try {

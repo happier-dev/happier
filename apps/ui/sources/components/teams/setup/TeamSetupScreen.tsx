@@ -6,7 +6,7 @@ import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure } f
 
 import type { ProjectSourceOnboardingTaskSelectionV1 } from '@happier-dev/protocol/projects/sources/projectSourceOnboardingTaskV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { suggestProjectOpenDestination } from '@/components/projects/activation/projectOpenChoices';
+import { projectOpenRefusalPresentation } from '@/components/projects/activation/projectOpenRefusalPresentation';
 import { buildProjectRouteHref } from '@/components/projects/detail/projectRouteState';
 import { PROJECT_USE_SHARED_SETUP_PARAM } from '@/components/projects/projectSetup/sharedSetupRoute';
 import { useMachinePresetUpdates } from '@/components/machines/setup/useMachinePresetUpdates';
@@ -27,10 +27,12 @@ import { useSourceSetupRequirementNames, type SourceSetupRequirementRead } from 
 import {
   deliveryModeLabel,
   recipientDeliveryMode,
+  resourceSharerLabel,
   resourceStateLabel,
 } from '@/components/settings/teams/credentials/teamCredentialPresentation';
 import { TeamSection } from '@/components/settings/teams/TeamSection';
 import { teamPageHeaderMeta, type TeamSectionContext } from '@/components/settings/teams/teamSectionContext';
+import { teamNewMembersPath } from '@/components/settings/teams/teamsRoutes';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Switch } from '@/components/ui/forms/Switch';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -57,7 +59,7 @@ import {
   serverAccountScopedResourceKey,
   type ServerAccountScopeLifetime,
 } from '@/sync/domains/scope/serverAccountScope';
-import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { createWorkflowInvocationRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import {
@@ -69,9 +71,10 @@ import {
 import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { Modal } from '@/modal';
 import { t } from '@/text';
+import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { useDeviceType } from '@/utils/platform/responsive';
 
-import { buildTeamSetupPlan, type TeamSetupPlan, type TeamSetupSessionTarget } from './teamSetupPlan';
+import { buildTeamSetupPlan, type TeamSetupPlan, type TeamSetupRepository, type TeamSetupSessionTarget } from './teamSetupPlan';
 import { buildTeamSetupRepository } from './teamSetupRepositories';
 import { useTeamSetupExistingClones, type TeamSetupExistingClones } from './useTeamSetupExistingClones';
 import { useTeamSetupFirstTask } from './useTeamSetupFirstTask';
@@ -99,6 +102,10 @@ export type TeamSetupRunState =
       failure: ActionExecuteFailure | null;
     }>
   | Readonly<{ kind: 'done'; operationId: string | null; completed: boolean }>;
+
+function resolveTeamSetupAdoptedPath(clones: TeamSetupExistingClones, sourceId: string, checkout: WorkspaceRefV1 | null): string | null {
+  return checkout && clones.matches?.get(sourceId)?.length === 1 ? null : clones.adopted.get(sourceId) ?? null;
+}
 
 function readTeamSetupRunState(batch: TeamSetupBatch | null): TeamSetupRunState {
   if (!batch) return { kind: 'idle' };
@@ -276,9 +283,6 @@ function TeamSetupPlanPage(
     [context.scope.accountId, context.scope.serverId],
   );
   const { batch: retainedBatch, prepare, run: runPlan, openFirstTask } = useRetainedTeamSetupPlan();
-  const currentBatch = !props.preview && retainedBatch?.selection.team.serverId === context.address.serverId
-    && retainedBatch.selection.team.teamId === context.address.teamId
-    && retainedBatch.selection.lifetime === props.lifetime ? retainedBatch : null;
 
   const presetValue = resources.preset?.state.value ?? null;
   const githubServiceKey = resolveQualifiedConnectedAccountServiceKey(GITHUB_CONNECTED_SERVICE_ROUTE.params.serviceId);
@@ -288,9 +292,14 @@ function TeamSetupPlanPage(
     () => new Set(),
   );
   const [dismissedRun, dismissRun] = React.useState<TeamSetupBatch['selection'] | null>(null);
+  const displayedBatch = !props.preview && retainedBatch?.selection.team.serverId === context.address.serverId
+    && retainedBatch.selection.team.teamId === context.address.teamId
+    && retainedBatch.selection.lifetime === props.lifetime
+    && retainedBatch.selection.target.machineId === machineId
+    && retainedBatch.selection !== dismissedRun ? retainedBatch : null;
   const [selectionFailed, setSelectionFailed] = React.useState(false);
   const run = selectionFailed ? { kind: 'stopped' as const, operationId: null, failure: null }
-    : readTeamSetupRunState(currentBatch && currentBatch.selection !== dismissedRun ? currentBatch : null);
+    : readTeamSetupRunState(displayedBatch);
   const approval = useInPlaceApprovalReview({ approvalId: run.kind === 'approval' ? run.artifactId : null,
     approvalPending: run.kind === 'approval', serverId: context.scope.serverId });
 
@@ -334,7 +343,7 @@ function TeamSetupPlanPage(
   const included = React.useMemo(() => repositories.filter((source) => !excluded.has(source.id)), [repositories, excluded]);
   const requirementsEnabled = presented && !props.preview;
   const requirements = useSourceSetupRequirementNames(context.scope, included, requirementsEnabled);
-  const hasPreset = !props.preview && resources.preset !== null;
+  const hasPreset = resources.preset !== null || resources.previewPreset !== null;
   const running = run.kind === 'running';
   const canReview =
     !!machineId &&
@@ -346,18 +355,18 @@ function TeamSetupPlanPage(
     (!hasPreset || !!machinePlan?.plan) &&
     (hasPreset || included.length > 0);
 
-  // The checkout owner's registered checkouts of these Sources on the chosen Machine; one lookup for the page.
   const serverId = context.scope.serverId;
-  const checkoutList = useWorkspaceRefsSelector(React.useCallback((refs) => repositories.map((source) =>
-    findTeamSetupSourceCheckout(refs, { serverId, machineId, sourceId: source.id, revision: source.revision })),
-  [machineId, repositories, serverId]));
-  // Whether that lookup has answered for this Account: before it does, "no checkout" is not yet known.
+  const machineCheckouts = useWorkspaceRefsSelector(React.useCallback((refs) => refs.filter(ref =>
+    'machineId' in ref && ref.machineId === machineId
+    && resolveServerProfileScopeIdForIdentifier(ref.serverId) === serverId),
+  [machineId, serverId]));
+  // Before the Account inventory has answered, "no checkout" is not yet known.
   const checkoutLookupSettled = useProjectAccountRows(rows => !!rows && areServerAccountScopesEqual(rows.scope, context.scope)
     && rows.status !== 'idle' && rows.status !== 'loading', !!machineId);
-  const checkouts = React.useMemo(() => new Map(repositories.flatMap((source, index) => {
-    const checkout = checkoutList[index];
+  const checkouts = React.useMemo(() => new Map(repositories.flatMap(source => {
+    const checkout = findTeamSetupSourceCheckout(machineCheckouts, { serverId, machineId, sourceId: source.id, revision: source.revision });
     return checkout ? [[source.id, checkout] as const] : [];
-  })), [checkoutList, repositories]);
+  })), [machineCheckouts, machineId, repositories, serverId]);
 
   const clones = useTeamSetupExistingClones({
     execute,
@@ -369,18 +378,32 @@ function TeamSetupPlanPage(
   const canRun = canReview && included.every(source =>
     (clones.matches?.get(source.id)?.length ?? 0) < 2 || clones.adopted.has(source.id) || checkouts.has(source.id));
 
+  const { repositoryInputs, destinations } = React.useMemo(() => {
+    const repositoryInputs: TeamSetupRepository[] = [];
+    const destinations = new Map<string, string>();
+    if (!machineId) return { repositoryInputs, destinations };
+    const occupiedPaths = [...machineCheckouts.map(ref => ref.rootPath), ...clones.adopted.values()];
+    const target = { serverId, machineId, homeDir };
+    // Included Sources reserve their destinations in run order. Excluded rows can preview without reserving a path.
+    for (const source of [...included, ...repositories.filter(source => excluded.has(source.id))]) {
+      const checkout = checkouts.get(source.id) ?? null;
+      const adopted = resolveTeamSetupAdoptedPath(clones, source.id, checkout);
+      const repository = buildTeamSetupRepository(source, target, adopted, checkout, occupiedPaths);
+      if (!repository) continue;
+      const selected = !excluded.has(source.id);
+      if (selected) repositoryInputs.push(repository);
+      const materialization = repository.input.materialization;
+      if (materialization.kind === 'clone') {
+        const path = `${materialization.destinationParentPath}/${materialization.destinationDirectoryName}`;
+        destinations.set(source.id, path);
+        if (selected) occupiedPaths.push(path);
+      }
+    }
+    return { repositoryInputs, destinations };
+  }, [checkouts, clones.adopted, clones.matches, excluded, homeDir, included, machineCheckouts, machineId, repositories, serverId]);
+
   const start = React.useCallback(async () => {
     if (!canRun || !machineId || !homeId) return;
-    const repositoryInputs = included.flatMap((source) => {
-      const repository = buildTeamSetupRepository(
-        source,
-        { serverId: context.scope.serverId, machineId, homeDir },
-        clones.matches?.get(source.id)?.length === 1 && checkouts.has(source.id)
-          ? null : clones.adopted.get(source.id) ?? null,
-        checkouts.get(source.id) ?? null,
-      );
-      return repository ? [repository] : [];
-    });
     if (repositoryInputs.length !== included.length) {
       setSelectionFailed(true);
       return;
@@ -398,10 +421,7 @@ function TeamSetupPlanPage(
     context.address,
     context.scope.serverId,
     props.lifetime,
-    checkouts,
-    clones.adopted,
-    clones.matches,
-    homeDir,
+    repositoryInputs,
     homeId,
     included,
     machineId,
@@ -435,7 +455,7 @@ function TeamSetupPlanPage(
   }, [machineId, openFirstTask, props.lifetime]);
   // Rows and the suggested task consume the retained observer's native snapshots.
   const taskProject = useTeamSetupBatchProgress(
-    suggestedTask ? currentBatch : null, suggestedTask?.sourceId ?? '', undefined, { observeOpen: false },
+    suggestedTask ? displayedBatch : null, suggestedTask?.sourceId ?? '', undefined, { observeOpen: false },
   )?.readyProject ?? null;
   const firstTask = React.useMemo<TeamSetupFirstTaskView | null>(() => suggestedTask && taskProject ? {
     title: suggestedTask.title,
@@ -444,8 +464,7 @@ function TeamSetupPlanPage(
       ?? suggestedTask.sourceName,
     onOpen: () => { void openTask(taskProject, suggestedTask.markdown); },
   } : null, [openTask, repositories, suggestedTask, taskProject]);
-  // A finished setup leaves its rows' results in place; choosing another Machine starts a new review.
-  const setUpAnother = React.useCallback(() => dismissRun(currentBatch?.selection ?? null), [currentBatch?.selection]);
+  const returnToReview = React.useCallback(() => dismissRun(displayedBatch?.selection ?? null), [displayedBatch?.selection]);
   const startSession = React.useCallback((project: TeamSetupSessionTarget) => { void openTask(project, ''); }, [openTask]);
 
   const sourcesState = resources.sources.state;
@@ -463,7 +482,8 @@ function TeamSetupPlanPage(
     return entry?.revision === source.revision && entry.read.status !== 'loading';
   })) && (!machineId || (machineLabelState !== undefined && checkoutLookupSettled))
     && (!showsSignIns || signInsSettledFor === machineId);
-  const sourceIssue = sourcesFailed ? presentProjectSourceIssue(sourcesState.issue, context.homeName) : null;
+  const sourceIssue = sourcesFailed ? presentProjectSourceIssue(sourcesState.issue, context.homeName,
+    undefined, undefined, t('teams.newMembers.repositories.loadFailed')) : null;
   // Keys the Team already shares: sessions on any of the member's Machines use them without the value
   // reaching the member, so they need no step here. Keys a repository asks each member for are owed.
   const sharedKeys = resources.credentialsEnabled ? resources.credentials.resources : NO_KEYS;
@@ -508,17 +528,21 @@ function TeamSetupPlanPage(
       header={<TeamSetupHeader context={context} lead preview={props.preview}
         {...(run.kind === 'done' && run.completed ? { doneOn: machineName ?? null } : {})} />}
       preview={props.preview ? {
-        onClose: () => router.back(),
-        presetSetup: presetValue?.setup,
+        onClose: () => safeRouterBack({ router, fallbackHref: teamNewMembersPath(context.address) }),
+        presetSetup: resources.previewPreset?.row?.setup,
+        presetLoading: resources.previewPreset?.loading === true,
+        presetUnavailable: !resources.previewPreset?.row ||
+          'kind' in resources.previewPreset.row,
         scope: context.scope,
       } : undefined}
       conditions={props.conditions}
       teamName={teamName}
+      homeServerId={context.scope.serverId}
       navigationContextKey={serverAccountScopedResourceKey(context.scope, context.team.id)}
       selection={selection}
       machineId={machineId}
       machineLabel={machineName ?? null}
-      homeDir={homeDir}
+      destinations={destinations}
       run={run}
       canRun={canRun}
       onRun={() => { void start(); }}
@@ -547,18 +571,19 @@ function TeamSetupPlanPage(
       repositoryFreeSources={resources.repositoryFreeSources}
       excluded={excluded}
       onToggleRepository={toggleRepository}
-      batch={currentBatch}
+      batch={displayedBatch}
       heldReviews={heldReviews}
       requirements={requirements}
       sharedKeys={sharedKeys}
       keyDisplayNames={resources.credentialDisplayNames}
+      lockedKeyLabel={resources.lockedCredentialLabel}
       firstTask={firstTask}
       unavailableTasks={taskSelection?.unavailable}
       onStartSession={startSession}
       presetChange={presetChange}
       clones={clones}
       checkouts={checkouts}
-      onSetUpAnother={setUpAnother}
+      onReturnToReview={returnToReview}
       arriving={!planReadsSettled}
     />
   );
@@ -574,11 +599,12 @@ export function TeamSetupPageView(
     header: React.ReactNode;
     conditions?: React.ReactNode;
     teamName: string;
+    homeServerId: string;
     navigationContextKey?: string;
     selection: MachineAdministrationTargetSelectionV1;
     machineId: string | null;
     machineLabel: string | null;
-    homeDir: string | null;
+    destinations?: ReadonlyMap<string, string>;
     run: TeamSetupRunState;
     canRun: boolean;
     onRun: () => void;
@@ -603,6 +629,8 @@ export function TeamSetupPageView(
     requirements?: ReturnType<typeof useSourceSetupRequirementNames>;
     sharedKeys: TeamSetupResources['credentials']['resources'];
     keyDisplayNames: Readonly<Record<string, string | null>>;
+    /** Why this Account can't open a key's name. */
+    lockedKeyLabel?: TeamSetupResources['lockedCredentialLabel'];
     /** The Team's suggested task, offered once setup is done; it opens the ordinary composer, never a launch. */
     firstTask: TeamSetupFirstTaskView | null;
     unavailableTasks?: ProjectSourceOnboardingTaskSelectionV1['unavailable'];
@@ -612,8 +640,8 @@ export function TeamSetupPageView(
     clones: TeamSetupExistingClones;
     /** Registered checkouts of the listed Sources on the chosen Machine, by Source id (the checkout owner's fact). */
     checkouts?: ReadonlyMap<string, WorkspaceRefV1>;
-    /** After Done, the rail offers the same setup on another Machine instead of a spent button. */
-    onSetUpAnother?: () => void;
+    /** Reopen review after a completed or failed run; the retained observer continues. */
+    onReturnToReview?: () => void;
     /**
      * The page's own reads that decide the plan's shape are pending (Sources, each included repository's environment keys,
      * the chosen Machine's record and checkout lookup). Each found checkout's setup read is waited on here as well.
@@ -623,6 +651,8 @@ export function TeamSetupPageView(
     preview?: Readonly<{
       onClose: () => void;
       presetSetup: React.ComponentProps<typeof MachineSetupContents>['setup'];
+      presetLoading: boolean;
+      presetUnavailable: boolean;
       scope: React.ComponentProps<typeof MachineSetupContents>['scope'];
     }>;
   }>,
@@ -666,7 +696,7 @@ export function TeamSetupPageView(
   const sourceLinks = arriving ? [] : props.repositoryFreeSources.map((source) => ({
     key: `team-setup-source:${source.id}`,
     title: source.name,
-    invoke: () => router.push(projectSourceRoute(source.id)),
+    invoke: () => router.push(projectSourceRoute(source.id, props.homeServerId)),
   }));
   useCurrentUiContextLocalCommands(props.navigationContextKey ? [
     ...(operationAction ? [{
@@ -714,13 +744,13 @@ export function TeamSetupPageView(
         title={t('teams.join.setupPage.anotherMachine')}
         subtitle={t('teams.join.setupPage.anotherMachineDescription', { team: teamName })}
         showChevron={false}
-        rightElement={props.onSetUpAnother ? (
+        rightElement={props.onReturnToReview ? (
           <RoundButton
             testID="team-setup-another-run"
             size="small"
             display="secondary"
             title={t('teams.join.setupPage.anotherMachineAction')}
-            onPress={props.onSetUpAnother}
+            onPress={props.onReturnToReview}
           />
         ) : undefined}
       />
@@ -898,7 +928,14 @@ export function TeamSetupPageView(
               <PageLoadingRows testID="team-setup-tools-loading" />
             )}
           </ItemGroup>
-          {props.preview ? (
+          {props.preview?.presetLoading ? (
+            <PageLoadingRows testID="team-setup-tools-loading" />
+          ) : props.preview?.presetUnavailable ? (
+            <SurfaceStateCard testID="team-setup-tools-failed" kind="warning" size="line"
+              title={t('teams.join.setupPage.toolsTitleNoMachine')}
+              reason={t('common.unavailable')}
+            />
+          ) : props.preview ? (
             <MachineSetupContents
               testID="team-setup-preview-tools"
               setup={props.preview.presetSetup}
@@ -914,6 +951,9 @@ export function TeamSetupPageView(
                 machine: machineLabel ?? '',
               })}
               reason={props.machinePlan.failure.error}
+              action={props.onReplan
+                ? { testID: 'team-setup-tools-retry', label: t('common.retry'), onPress: props.onReplan }
+                : undefined}
             />
           ) : props.machinePlan?.plan?.machine ? (
             <MachineSetupPlanReview
@@ -962,10 +1002,10 @@ export function TeamSetupPageView(
               key={source.id}
               navigationContextKey={arriving ? undefined : props.navigationContextKey}
               source={source}
-              machineId={machineId}
-              homeDir={props.homeDir}
+              destination={props.destinations?.get(source.id)}
+              onReviewFailure={run.kind === 'done' && !run.completed ? props.onReturnToReview : undefined}
               included={!props.excluded.has(source.id)}
-              adoptedPath={props.clones.adopted.get(source.id) ?? null}
+              adoptedPath={resolveTeamSetupAdoptedPath(props.clones, source.id, props.checkouts?.get(source.id) ?? null)}
               clonePaths={props.clones.matches?.get(source.id)}
               onChooseClone={props.clones.onChoose}
               checkout={props.checkouts?.get(source.id) ?? null}
@@ -1021,14 +1061,16 @@ export function TeamSetupPageView(
         >
           {props.sharedKeys.map((resource) => {
             const mode = recipientDeliveryMode(resource);
-            const subtitle = [mode ? deliveryModeLabel(mode) : null, resourceStateLabel(resource.readiness)]
+            // Without its name, a key says who shared it.
+            const sharer = props.keyDisplayNames[resource.id] === null ? resourceSharerLabel(resource) : null;
+            const subtitle = [sharer, mode ? deliveryModeLabel(mode) : null, resourceStateLabel(resource.readiness)]
               .filter((part): part is string => Boolean(part)).join(' · ');
             return (
               <Item
                 key={resource.id}
                 testID={`team-setup-key:${resource.id}`}
                 icon={<Icon name="key" size={20} color={theme.colors.text.secondary} />}
-                title={props.keyDisplayNames[resource.id] ?? t('teams.credentials.title')}
+                title={props.keyDisplayNames[resource.id] ?? props.lockedKeyLabel?.(resource.displayName)?.title ?? t('teams.credentials.title')}
                 subtitle={subtitle || undefined}
                 detail={t('teams.join.setupPage.keyShared')}
                 showChevron={false}
@@ -1077,8 +1119,8 @@ const TeamSetupRepositoryRow = React.memo(function TeamSetupRepositoryRow(
   props: Readonly<{
     navigationContextKey?: string;
     source: ProjectSourceV1;
-    machineId: string | null;
-    homeDir: string | null;
+    destination?: string;
+    onReviewFailure?: () => void;
     included: boolean;
     /** A clone the member already has, found by Find existing clones; it is attached as it is. */
     adoptedPath: string | null;
@@ -1112,19 +1154,19 @@ const TeamSetupRepositoryRow = React.memo(function TeamSetupRepositoryRow(
   React.useEffect(() => {
     if (checkoutId && checkoutSetup.settled) onCheckoutSetupSettled?.(checkoutId);
   }, [checkoutId, checkoutSetup.settled, onCheckoutSetupSettled]);
-  const checkoutReady = !progress && !heldReview && !!checkout && checkoutSetup.ready
-    && (!props.adoptedPath || checkout.rootPath === props.adoptedPath);
+  const matchingCheckout = !props.adoptedPath || checkout?.rootPath === props.adoptedPath ? checkout : null;
+  const checkoutReady = !progress && !heldReview && !!matchingCheckout && checkoutSetup.ready;
   const opened: TeamSetupSessionTarget | null | undefined = progress?.readyProject
-    ?? (checkoutReady ? { workspace: { serverId: checkout.serverId }, directory: checkout.rootPath } : null);
+    ?? (checkoutReady ? { workspace: { serverId: matchingCheckout.serverId }, directory: matchingCheckout.rootPath } : null);
   const cloneChoice = props.clonePaths && props.clonePaths.length > 1 ? props.clonePaths : null;
-  const existingPath = cloneChoice ? props.adoptedPath ?? checkout?.rootPath : checkout?.rootPath ?? props.adoptedPath;
+  const existingPath = props.adoptedPath ?? checkout?.rootPath;
   const projectResult = progress?.openedProject;
   const setupOperation = heldReview ?? progress?.progress.setupOperation ?? progress?.progress.openOperation;
   const phase = heldReview ? 'approval' : progress?.phase ?? (checkoutReady ? 'ready' : undefined);
   const workspace = projectResult && 'machineId' in projectResult.workspace
     ? projectResult.workspace : null;
-  const bindingsProject = workspace ?? (checkout && (!props.adoptedPath || checkout.rootPath === props.adoptedPath)
-    ? { serverId: checkout.serverId, workspaceId: checkout.id, rootPath: checkout.rootPath } : null);
+  const bindingsProject = workspace ?? (matchingCheckout
+    ? { serverId: matchingCheckout.serverId, workspaceId: matchingCheckout.id, rootPath: matchingCheckout.rootPath } : null);
   const bindingsSourceId = projectResult?.facts?.source?.sourceId
     ?? (bindingsProject?.workspaceId === checkout?.id ? checkout?.source?.sourceId : undefined);
   const requiredNames = props.included && props.requirements?.status === 'ready' ? props.requirements.names : [];
@@ -1140,16 +1182,18 @@ const TeamSetupRepositoryRow = React.memo(function TeamSetupRepositoryRow(
   }) : null;
   const openBindings = bindingsHref ? () => router.push(bindingsHref) : undefined;
   const bindingTitle = t('projects.scripts.environment.title');
-  const destination = existingPath ? null : props.machineId
-    ? suggestProjectOpenDestination({
-        machineId: props.machineId,
-        machineHomeDir: props.homeDir,
-        subject: { kind: 'source', source: props.source },
-        checkouts: [],
-      })
-    : '';
   const nameWithOwner =
     props.source.repository?.repository.nameWithOwner ?? props.source.name;
+  const refusal = phase === 'failed' ? progress?.openRefusal : null;
+  const reason = refusal ? projectOpenRefusalPresentation(
+    refusal.code, props.source.defaultRef ?? null, refusal.remediation, nameWithOwner,
+    refusal.failureCause, props.source.subdir, undefined, refusal.message,
+  ) : null;
+  const destination = existingPath
+    ? t('teams.join.setupPage.repositoryExisting', { path: existingPath })
+    : props.destination && !cloneChoice
+      ? t('teams.join.setupPage.repositoryInto', { path: props.destination })
+      : undefined;
   useCurrentUiContextLocalCommands(openBindings && props.navigationContextKey ? [{
     key: `team-setup-bindings:${props.source.id}`,
     title: bindingTitle,
@@ -1162,13 +1206,7 @@ const TeamSetupRepositoryRow = React.memo(function TeamSetupRepositoryRow(
       testID={`team-setup-repository:${props.source.id}`}
       icon={<Icon name="git-branch" size={20} color={props.iconColor} />}
       title={nameWithOwner}
-      subtitle={
-        existingPath
-          ? t('teams.join.setupPage.repositoryExisting', { path: existingPath })
-          : destination && !cloneChoice
-            ? t('teams.join.setupPage.repositoryInto', { path: destination })
-            : undefined
-      }
+      subtitle={reason ? [destination, reason.title, reason.description].filter(Boolean).join('\n') : destination}
       onPress={setupOperation && !opened ? () => openActionOperationDetail({
         serverId: setupOperation.serverId, operationId: setupOperation.snapshot.operationId,
       }) : undefined}
@@ -1184,6 +1222,14 @@ const TeamSetupRepositoryRow = React.memo(function TeamSetupRepositoryRow(
             display="secondary"
             title={t('teams.join.setupPage.startSession')}
             onPress={() => props.onStartSession?.(opened)}
+          />
+        ) : (phase === 'failed' || phase === 'stopped') && props.onReviewFailure ? (
+          <RoundButton
+            testID={`team-setup-repository-review:${props.source.id}`}
+            size="small"
+            display="secondary"
+            title={t('approvals.review')}
+            onPress={props.onReviewFailure}
           />
         ) : phase ? undefined : (
           <Switch
@@ -1220,7 +1266,7 @@ const TeamSetupRepositoryRow = React.memo(function TeamSetupRepositoryRow(
         itemTrigger={{ title: t('projects.open.chooseCheckout', { count: cloneChoice.length }) }}
       />
     ) : null}
-    {checkoutSetup.pending ? (
+    {matchingCheckout && checkoutSetup.pending ? (
       <TeamSetupSourceChangeNotice sourceId={props.source.id} teamName={props.teamName} repositoryName={nameWithOwner}
         pending={checkoutSetup.pending} onReview={checkoutSetup.onReview}
         navigationContextKey={props.navigationContextKey && checkout

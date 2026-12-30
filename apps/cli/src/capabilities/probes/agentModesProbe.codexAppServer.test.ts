@@ -132,6 +132,25 @@ describe('probeAgentModesBestEffort (codex app-server)', () => {
     }));
   });
 
+  it('evicts cached modes on an empty refresh and shares the next lookup', async () => {
+    failureCacheStrategy = 'cooldown';
+    const params = { agentId: 'codex', cwd: '/repo-empty-refresh' } as const;
+    const availableModes = [{ id: 'plan', name: 'Plan' }];
+    probeModesRawMock.mockResolvedValueOnce(availableModes).mockResolvedValueOnce([])
+      .mockResolvedValueOnce(availableModes);
+
+    const dynamic = { agentId: 'codex', source: 'dynamic', availableModes };
+    await expect(probeAgentModesBestEffort(params)).resolves.toEqual(dynamic);
+    await expect(probeAgentModesBestEffort({ ...params, bypassCache: true })).resolves.toEqual({
+      agentId: 'codex',
+      availableModes: [],
+      source: 'unavailable',
+    });
+    await expect(Promise.all([probeAgentModesBestEffort(params), probeAgentModesBestEffort(params)]))
+      .resolves.toEqual([dynamic, dynamic]);
+    expect(probeModesRawMock).toHaveBeenCalledTimes(3);
+  });
+
   it('surfaces provider-owned mode probe unavailability instead of a static fallback', async () => {
     failureCacheStrategy = 'cooldown';
     probeModesRawMock.mockResolvedValueOnce(null);

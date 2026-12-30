@@ -18,7 +18,7 @@ function fixture(values: Readonly<Record<string, string>>, outcome: number | Err
       return { status: outcome, headers: {}, body: new TextEncoder().encode(JSON.stringify({ data: [], user_id: 'synthetic-user' })) };
     } }) },
   } as ReadContext;
-  return { context, requests, abortDuringRequest() { abortOnRequest = true; } };
+  return { context, requests, respondWith(status: number) { outcome = status; }, abortDuringRequest() { abortOnRequest = true; } };
 }
 
 describe('Muse no-usage connection check', () => {
@@ -36,7 +36,7 @@ describe('Muse no-usage connection check', () => {
   });
 
   it.each([
-    [401, 'needsReauth'], [403, 'unsupported'], [429, 'networkUnavailable'], [503, 'networkUnavailable'],
+    [401, 'needsReauth'], [429, 'networkUnavailable'], [503, 'networkUnavailable'],
     [new Error('synthetic-token must never escape'), 'networkUnavailable'],
   ] as const)('reports a secret-free %s failure as %s', async (outcome, status) => {
     const f = fixture({ inferenceKey: 'synthetic-token', credentialMode: 'manual' }, outcome);
@@ -44,6 +44,12 @@ describe('Muse no-usage connection check', () => {
     expect(result).toMatchObject({ status, code: expect.any(String), reason: expect.any(String) });
     expect(JSON.stringify(result)).not.toContain('synthetic-token');
     expect(f.requests).toHaveLength(1);
+  });
+  it('can retry a refused Meta model read with the same saved connection', async () => {
+    const f = fixture({ inferenceKey: 'synthetic-token', credentialMode: 'manual' }, 403);
+    expect(await runtime.testConnection!(f.context)).toMatchObject({ status: 'networkUnavailable', code: 'muse_test_http_403' });
+    f.respondWith(200);
+    expect(await runtime.testConnection!(f.context)).toEqual({ status: 'ok' });
   });
   it('preserves cancellation instead of reporting a connection failure', async () => {
     const failure = new Error('cancelled');

@@ -7,8 +7,14 @@ import {
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { createTaskResourceClientV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
-import { buildTaskAddressKeyV1 } from '@happier-dev/protocol/todos/taskResourceV1';
+import { createTaskResourceClientV1, type TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
+import {
+  buildDiscussionMutationRequestBodyV1, DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_HTTP_PATHS_V1,
+  DiscussionCreateResponseV1Schema, DiscussionMessagesResponseV1Schema,
+} from '@happier-dev/protocol/discussions/api';
+import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
+import { openDiscussionTaskWrappedKeyV1, prepareTaskDiscussionKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
+import { buildTaskAddressKeyV1, TaskOwedRecipientCensusPageV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 import { admitItemRecipientsV1, emptyItemSharesV1, setItemShareAudiencesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -23,6 +29,8 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { observePrismaReads } from '@/testkit/observePrismaReads';
+import { registerAccountProfileRoute } from '@/app/api/routes/account/registerAccountProfileRoute';
+import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
 import { kvRoutes } from '@/app/api/routes/kv/kvRoutes';
 import { taskRoutes } from '@/app/api/routes/todos/taskRoutes';
 import { admitTeamMemberInTx } from '@/app/teams/memberships/membershipService';
@@ -44,11 +52,17 @@ describe('Task keys for later Team members', () => {
     harness = await createLightSqliteHarness({
       tempDirPrefix: 'happier-task-later-member-',
       initAuth: false,
-      env: { HAPPIER_FEATURE_TEAMS__ENABLED: '1' },
+      env: {
+        HAPPIER_FEATURE_TEAMS__ENABLED: '1',
+        HAPPIER_FEATURE_SESSIONS__ENABLED: '1',
+        HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: '1',
+      },
     });
     app = createAuthenticatedTestApp();
     kvRoutes(app);
     taskRoutes(app);
+    registerAccountProfileRoute(app);
+    registerDiscussionRoutes(app);
     await app.ready();
   }, 180_000);
   afterAll(async () => {
@@ -90,11 +104,11 @@ describe('Task keys for later Team members', () => {
     if (!opened) throw new Error('box_open_failed');
     return JSON.parse(new TextDecoder().decode(opened)) as unknown;
   };
-  const client = (
+  const clientOptions = (
     account: Awaited<ReturnType<typeof e2eeAccount>>,
     requests: string[] = [],
-  ) =>
-    createTaskResourceClientV1({
+    predecessor?: typeof account.currentRecipient,
+  ): TaskResourceClientOptionsV1 => ({
       accountId: account.id,
       readHomeId: getOrCreateServerIdentityId,
       requireCurrent: () => {},
@@ -118,17 +132,191 @@ describe('Task keys for later Team members', () => {
           value: unbox(ciphertext, accountBoxKey),
         }),
         sealAccount: async (value) => box(value, accountBoxKey),
-        openKey: async (envelope) =>
-          openEncryptedDataKeyEnvelopeV1({
-            envelope: decodeBase64(envelope),
-            recipient: account.currentRecipient,
-            purpose: 'task',
-            kem: await loadXWingDraft11(),
-          }),
+        openKey: async (envelope) => {
+          const kem = await loadXWingDraft11();
+          const open = (recipient: typeof account.currentRecipient) =>
+            openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope), recipient, purpose: 'task', kem });
+          return open(account.currentRecipient) ?? (predecessor ? open(predecessor) : null);
+        },
         open: async (ciphertext, key) => unbox(ciphertext, key),
         seal: async (value, key) => box(value, key),
       },
     });
+  const client = (account: Awaited<ReturnType<typeof e2eeAccount>>, requests?: string[]) =>
+    createTaskResourceClientV1(clientOptions(account, requests));
+
+  it.each(['always private', 'private again'] as const)('repairs comments at sign-in for a Task that is %s', async visibility => {
+    const taskId = crypto.randomUUID();
+    const oldComment = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Before key replacement' }] };
+    const newComment = { v: 1 as const, parts: [{ t: 'text' as const, text: 'After key replacement' }] };
+    const equality = (dataKey: Uint8Array, intent: Parameters<typeof serializeDiscussionMutationEqualityIntentV1>[0]) => ({
+      kind: 'e2eeTag' as const,
+      tag: deriveDiscussionMutationEqualityTagV1({ dataKey, canonicalIntent: serializeDiscussionMutationEqualityIntentV1(intent) }),
+    });
+    let discussionId = '';
+    let originalTaskKey: Uint8Array | null = null;
+    let predecessor: Awaited<ReturnType<typeof e2eeAccount>>['currentRecipient'] | undefined;
+    const owner = await createRotatedE2eeAccount({
+      beforeRotation: async (accountId, _publicKey, currentRecipient) => {
+        predecessor = currentRecipient;
+        const author = { id: accountId, currentRecipient };
+        const address = { ownerAccountId: accountId, taskId };
+        const entry = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, accountId) };
+        const anchor = { kind: 'task' as const, entry };
+        const todo = { id: taskId, title: 'Private Task', done: false, createdAt: 1, updatedAt: 1 };
+        await db.userKVStore.create({ data: { accountId, key: `todo.${taskId}`,
+          value: new TextEncoder().encode(JSON.stringify({ t: 'encrypted', c: box(todo, accountBoxKey) })) } });
+        const prepared = await prepareTaskDiscussionKeyV1(entry, clientOptions(author));
+        if (prepared.mode !== 'e2ee') throw new Error('Expected Task-owned Discussion');
+        const title = { v: 1 as const, title: 'Task comments' };
+        const firstMessage = { localId: crypto.randomUUID(), content: oldComment, mentionedAccountIds: [] };
+        const created = await app.inject({ method: 'POST', url: DISCUSSION_HTTP_PATHS_V1.collection,
+          headers: { 'x-test-user-id': accountId }, payload: buildDiscussionMutationRequestBodyV1({
+            kind: 'create', creationLocalId: crypto.randomUUID(), anchor, taskKey: prepared.taskKey,
+            titleContent: { t: 'encrypted', c: box(title, prepared.dataKey) },
+            creationEqualityEvidenceV1: equality(prepared.dataKey, { kind: 'create', title, anchor, firstMessage }),
+            firstMessage: { ...firstMessage, authoredContent: oldComment, content: { t: 'encrypted', c: box(oldComment, prepared.dataKey) },
+              requestEqualityEvidenceV1: equality(prepared.dataKey, { ...firstMessage, kind: 'post' }) },
+          }) });
+        expect(created.statusCode, created.body).toBe(200);
+        discussionId = DiscussionCreateResponseV1Schema.parse(created.json()).discussion.id;
+        const ownerClient = client(author);
+        originalTaskKey = (await ownerClient.read(address)).dataKey;
+        if (visibility === 'private again') {
+          const peer = await e2eeAccount();
+          await makeShareEligibleForTest(accountId, [peer.id]);
+          const principal = { kind: 'account' as const, accountId: peer.id };
+          await ownerClient.share(address, principal, 'view', () => recipient => recipient === peer.id);
+          expect((await client(peer).read(address)).todo).toEqual(todo);
+          await ownerClient.unshare(address, principal);
+          await expect(client(peer).read(address)).rejects.toThrow('task_not_found');
+        }
+      },
+    });
+
+    const headers = { 'x-test-user-id': owner.accountId, accept: DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1 };
+    const requests: string[] = [];
+    const options = clientOptions({ id: owner.accountId, currentRecipient: owner.currentRecipient }, requests, predecessor);
+    const ownerClient = createTaskResourceClientV1(options);
+    const messagesUrl = `/v1/discussions/${discussionId}/messages`;
+    const readComments = async () => {
+      const response = await app.inject({ method: 'GET', url: messagesUrl, headers });
+      expect(response.statusCode, response.body).toBe(200);
+      const { messages, keyContext } = DiscussionMessagesResponseV1Schema.parse(response.json());
+      const key = keyContext?.taskKey;
+      if (!key) throw new Error('Expected Task key for Discussion');
+      const taskKey = await options.crypto.openKey(key.encryptedTaskKey);
+      if (!taskKey) throw new Error('Expected an openable Task key');
+      const discussionKey = await openDiscussionTaskWrappedKeyV1(key.wrappedDiscussionKey, taskKey, options.crypto.open);
+      if (!discussionKey) throw new Error('Expected an openable Discussion key');
+      return { taskKey, discussionKey, comments: messages.map(message =>
+        message.content.t === 'encrypted' ? unbox(message.content.c, discussionKey) : message.content.v) };
+    };
+    const historical = await readComments();
+    expect(historical.comments).toEqual([oldComment]);
+    expect(historical.taskKey).toEqual(originalTaskKey);
+
+    const repairAtSignIn = async () => {
+      const profile = await app.inject({ method: 'GET', url: '/v1/account/profile?includeRepairCandidates=1', headers });
+      expect(profile.statusCode, profile.body).toBe(200);
+      const candidate = profile.json().repairCandidates.tasks === true;
+      if (candidate) await ownerClient.prepareOwed(async () => { throw new Error('Only the owner is owed'); }, noOwnerRefreshDue);
+      return candidate;
+    };
+    expect.soft(await repairAtSignIn()).toBe(true);
+    const postBody = { localId: crypto.randomUUID(), content: newComment, mentionedAccountIds: [] };
+    const post = await app.inject({ method: 'POST', url: messagesUrl, headers, payload: buildDiscussionMutationRequestBodyV1({
+      kind: 'post', ...postBody, authoredContent: newComment, content: { t: 'encrypted', c: box(newComment, historical.discussionKey) },
+      requestEqualityEvidenceV1: equality(historical.discussionKey, { kind: 'post', ...postBody }),
+    }) });
+    expect(post.statusCode, post.body).toBe(200);
+    const repaired = await readComments();
+    expect(repaired.taskKey).toEqual(originalTaskKey);
+    expect(repaired.comments).toEqual([oldComment, newComment]);
+    expect(requests).toEqual([
+      'GET /v1/tasks/recipients/owed',
+      `GET /v1/tasks/${owner.accountId}/${taskId}`,
+      `POST /v1/tasks/${owner.accountId}/${taskId}/recipients/commit`,
+    ]);
+
+    requests.length = 0;
+    expect(await repairAtSignIn()).toBe(false);
+    expect(requests).toEqual([]);
+  });
+
+  it('lets a rotated editor save a shared Task and post a comment while renewal is owed', async () => {
+    const owner = await e2eeAccount();
+    const viewer = await e2eeAccount();
+    const taskId = crypto.randomUUID();
+    const address = { ownerAccountId: owner.id, taskId };
+    const entry = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, owner.id) };
+    const anchor = { kind: 'task' as const, entry };
+    const todo = { id: taskId, title: 'Shared Task', done: false, createdAt: 1, updatedAt: 1 };
+    await db.userKVStore.create({ data: { accountId: owner.id, key: `todo.${taskId}`,
+      value: new TextEncoder().encode(JSON.stringify({ t: 'encrypted', c: box(todo, accountBoxKey) })) } });
+    const ownerClient = client(owner);
+    const prepared = await prepareTaskDiscussionKeyV1(entry, clientOptions(owner));
+    if (prepared.mode !== 'e2ee') throw new Error('Expected Task-owned Discussion');
+    const equality = (dataKey: Uint8Array, intent: Parameters<typeof serializeDiscussionMutationEqualityIntentV1>[0]) => ({
+      kind: 'e2eeTag' as const,
+      tag: deriveDiscussionMutationEqualityTagV1({ dataKey, canonicalIntent: serializeDiscussionMutationEqualityIntentV1(intent) }),
+    });
+    const title = { v: 1 as const, title: 'Task comments' };
+    const content = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Task comment' }] };
+    const firstMessage = { localId: crypto.randomUUID(), content, mentionedAccountIds: [] };
+    const created = await app.inject({ method: 'POST', url: DISCUSSION_HTTP_PATHS_V1.collection,
+      headers: { 'x-test-user-id': owner.id }, payload: buildDiscussionMutationRequestBodyV1({
+        kind: 'create', creationLocalId: crypto.randomUUID(), anchor, taskKey: prepared.taskKey,
+        titleContent: { t: 'encrypted', c: box(title, prepared.dataKey) },
+        creationEqualityEvidenceV1: equality(prepared.dataKey, { kind: 'create', title, anchor, firstMessage }),
+        firstMessage: { ...firstMessage, authoredContent: content, content: { t: 'encrypted', c: box(content, prepared.dataKey) },
+          requestEqualityEvidenceV1: equality(prepared.dataKey, { ...firstMessage, kind: 'post' }) },
+      }) });
+    expect(created.statusCode, created.body).toBe(200);
+    const { discussion } = DiscussionCreateResponseV1Schema.parse(created.json());
+
+    let predecessor: typeof viewer.currentRecipient | undefined;
+    const editor = await createRotatedE2eeAccount({ beforeRotation: async (accountId, _publicKey, recipient) => {
+      predecessor = recipient;
+      await makeShareEligibleForTest(owner.id, [accountId, viewer.id]);
+      for (const [id, level] of [[accountId, 'edit'], [viewer.id, 'view']] as const) {
+        await ownerClient.share(address, { kind: 'account', accountId: id }, level, () => recipientId => recipientId === id);
+      }
+    } });
+    const editorOptions = clientOptions({ id: editor.accountId, currentRecipient: editor.currentRecipient }, [], predecessor);
+    const editorClient = createTaskResourceClientV1(editorOptions);
+    const opened = await editorClient.read(address);
+    await expect.soft(editorClient.save(opened, { ...opened.todo, done: true })).resolves.toMatchObject({ todo: { done: true } });
+
+    const messagesUrl = `/v1/discussions/${discussion.id}/messages`;
+    const served = await app.inject({ method: 'GET', url: messagesUrl,
+      headers: { 'x-test-user-id': editor.accountId, accept: DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1 } });
+    expect(served.statusCode, served.body).toBe(200);
+    const key = DiscussionMessagesResponseV1Schema.parse(served.json()).keyContext?.taskKey;
+    if (!key) throw new Error('Expected Task key for Discussion');
+    const taskKey = await editorOptions.crypto.openKey(key.encryptedTaskKey);
+    if (!taskKey) throw new Error('Expected an openable Task key');
+    const discussionKey = await openDiscussionTaskWrappedKeyV1(key.wrappedDiscussionKey, taskKey, editorOptions.crypto.open);
+    if (!discussionKey) throw new Error('Expected an openable Discussion key');
+    const post = (accountId: string) => {
+      const intent = { kind: 'post' as const, localId: crypto.randomUUID(), content, mentionedAccountIds: [] };
+      return app.inject({ method: 'POST', url: messagesUrl, headers: { 'x-test-user-id': accountId },
+        payload: buildDiscussionMutationRequestBodyV1({ ...intent, authoredContent: content,
+          content: { t: 'encrypted', c: box(content, discussionKey) }, requestEqualityEvidenceV1: equality(discussionKey, intent) }) });
+    };
+    const editorPost = await post(editor.accountId);
+    expect.soft(editorPost.statusCode, editorPost.body).toBe(200);
+    const viewerClient = client(viewer);
+    const viewed = await viewerClient.read(address);
+    await expect(viewerClient.save(viewed, { ...viewed.todo, done: false })).rejects.toThrow('task_not_found');
+    expect((await post(viewer.id)).json()).toEqual({ error: 'discussion_publication_read_only' });
+
+    const owed = await app.inject({ method: 'GET', url: '/v1/tasks/recipients/owed', headers: { 'x-test-user-id': owner.id } });
+    expect(owed.statusCode, owed.body).toBe(200);
+    const recipients = TaskOwedRecipientCensusPageV1Schema.parse(owed.json()).items.find(item => item.taskId === taskId)?.recipients;
+    expect(recipients?.find(row => row.recipientAccountId === editor.accountId)).toMatchObject({ encryptedDataKey: null });
+    expect(recipients?.map(row => row.recipientAccountId)).not.toContain(viewer.id);
+  });
 
   it('admits only the exact live Task grant at the caller credential across Task and anchor reads', async () => {
     const owner = await db.account.create({ data: { encryptionMode: 'plain' } });

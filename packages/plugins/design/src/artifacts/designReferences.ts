@@ -11,7 +11,8 @@
  * object identity, so the keyed frame renderer patches only the rewritten nodes.
  */
 import valueParser from 'postcss-value-parser';
-import { AttributeAction, parse, SelectorType, stringify, type Selector } from 'css-what';
+import { AttributeAction, SelectorType, type Selector } from 'css-what';
+import { readDesignRuleSelectorTokens, writeDesignRuleSelectorTokens } from './designScopedSelectors.js';
 import {
   designReferenceId,
   designSvgPresentationAttributes,
@@ -24,6 +25,11 @@ import type { DesignFrameV1 } from './designWorkV1.js';
 import { projectDesignMaskLayers } from './designMaskProjection.js';
 
 type ElementLayer = Extract<DesignLayerV1, { kind: 'element' }>;
+
+export function designDefinitionSvg(defsId: string): ElementLayer {
+  return { kind: 'element', namespace: 'svg', tag: 'svg', attributes: { width: '0', height: '0' },
+    styles: { position: 'absolute' }, children: [defsId] };
+}
 type Reference = Readonly<{
   layerId: string;
   where: 'attribute' | 'style';
@@ -71,6 +77,10 @@ function rewriteReferences(
 /** A scope or layer id reduced to id characters, so the result matches the `url(#id)` rule. */
 const idPart = (value: string) => value.replace(/[^\w-]/gu, '_');
 const gradePrefix = 'grade-';
+const maskPrefix = 'mask-';
+
+export const designMaskId = (maskLayerId: string) => maskPrefix + idPart(maskLayerId);
+export const isDesignMaskId = (id: string | undefined): id is string => id?.startsWith(maskPrefix) === true;
 
 export const designGradeId = (filterLayerId: string) => gradePrefix + idPart(filterLayerId);
 export const isDesignGradeId = (id: string | undefined): id is string => id?.startsWith(gradePrefix) === true;
@@ -79,6 +89,112 @@ export const designGradeReference = (value: string | undefined) =>
 
 export function remapDesignGradeReference(value: string, previous: string, next: string): string {
   return rewriteReferences(value, id => id === previous ? next : undefined);
+}
+
+function indexDesignReferenceDefinitions(tree: DesignLayerTreeV1, wanted: ReadonlySet<string>,
+  isDefinition?: (layer: ElementLayer) => boolean) {
+  const parent = new Map<string, string | null>();
+  const order: string[] = [];
+  const pending = tree.roots
+    .slice()
+    .reverse()
+    .map((id) => ({ id, parentId: null as string | null }));
+  while (pending.length) {
+    const { id, parentId } = pending.pop()!;
+    parent.set(id, parentId);
+    order.push(id);
+    const layer = tree.nodes[id];
+    if (layer?.kind === 'element')
+      for (let index = layer.children.length - 1; index >= 0; index--)
+        pending.push({ id: layer.children[index]!, parentId: id });
+  }
+  const ancestors = (id: string) => {
+    const chain: string[] = [];
+    for (let at: string | null | undefined = id; at; at = parent.get(at))
+      chain.push(at);
+    return chain;
+  };
+
+  const definitions = new Map<string, { layerId: string; within: ReadonlySet<string> }[]>();
+  const definitionIds: string[] = [];
+  for (const layerId of order) {
+    const layer = tree.nodes[layerId]!;
+    const authored = layer.kind === 'element' ? layer.attributes.id : undefined;
+    if (layer.kind !== 'element' || authored === undefined || !wanted.has(authored) || (isDefinition && !isDefinition(layer))) continue;
+    definitionIds.push(layerId);
+    const candidate = { layerId, within: new Set(ancestors(layerId)) };
+    const existing = definitions.get(authored);
+    if (existing) existing.push(candidate);
+    else definitions.set(authored, [candidate]);
+  }
+  // Prefer the definition with the closest shared ancestor, then authored tree order.
+  const resolveFrom = (layerId: string) => {
+    const chain = ancestors(layerId);
+    return (id: string) => {
+      const candidates = definitions.get(id);
+      if (!candidates) return undefined;
+      for (const ancestor of chain) {
+        const nearest = candidates.find(candidate => candidate.within.has(ancestor));
+        if (nearest) return nearest.layerId;
+      }
+      return candidates[0]?.layerId;
+    };
+  };
+  return { parent, order, definitions, definitionIds, resolveFrom };
+}
+
+const maskStyleProperties = ['mask', 'mask-image', '-webkit-mask-image'] as const;
+
+export function readDesignLayerMaskReferenceIds(layer: DesignLayerV1): string[] {
+  return layer.kind === 'element'
+    ? [layer.attributes.mask, ...maskStyleProperties.map(property => layer.styles[property])]
+      .flatMap(value => value && mayReference(value) ? referencedIds(value) : [])
+    : [];
+}
+
+/** Resolve editable mask definitions without converting their source layers to render geometry. */
+export function resolveDesignCopyMasks(tree: DesignLayerTreeV1, selection: DesignLayerTreeV1) {
+  if (!Object.values(selection.nodes).some(layer => readDesignLayerMaskReferenceIds(layer).length)) return;
+  const wanted = new Set<string>();
+  for (const layer of Object.values(tree.nodes)) {
+    if (layer.kind === 'element' && layer.tag === 'mask' && layer.attributes.id) wanted.add(layer.attributes.id);
+  }
+  if (!wanted.size) return;
+  return indexDesignReferenceDefinitions(tree, wanted, layer => layer.tag === 'mask');
+}
+
+export function remapDesignCopyMasks(tree: DesignLayerTreeV1, ids: ReadonlyMap<string, string>) {
+  const masks = resolveDesignCopyMasks(tree, tree);
+  if (!masks) return;
+  const renamed = new Map<string, string>();
+  const sources = new Map<string, ReturnType<typeof masks.resolveFrom>>();
+  for (const [layerId, layer] of Object.entries(tree.nodes)) {
+    const references = readDesignLayerMaskReferenceIds(layer);
+    if (!references.length) continue;
+    const resolve = masks.resolveFrom(layerId);
+    sources.set(layerId, resolve);
+    for (const name of references) {
+      const definition = resolve(name);
+      if (definition === undefined || renamed.has(definition)) continue;
+      const next = designMaskId(ids.get(definition)!);
+      renamed.set(definition, isDesignMaskId(name) ? next : `sc-${next}`);
+    }
+  }
+  return (id: string, layer: ElementLayer) => {
+    const definition = renamed.get(id);
+    if (definition) layer.attributes.id = definition;
+    const resolve = sources.get(id);
+    if (!resolve) return;
+    const replace = (value: string) => rewriteReferences(value, id => {
+      const definition = resolve(id);
+      return definition === undefined ? undefined : renamed.get(definition);
+    });
+    if (layer.attributes.mask && mayReference(layer.attributes.mask)) layer.attributes.mask = replace(layer.attributes.mask);
+    for (const property of maskStyleProperties) {
+      const value = layer.styles[property];
+      if (value && mayReference(value)) layer.styles[property] = replace(value);
+    }
+  };
 }
 
 export function projectDesignReferences(
@@ -130,63 +246,24 @@ function projectReferences(tree: DesignLayerTreeV1, scope: string, source: strin
   });
   if (!wanted.size) return { layerTree: selection ?? tree, stylesheet: source };
 
-  // Parents and tree order, for "the definition nearest to the reference".
-  const parent = new Map<string, string | null>();
-  const order: string[] = [];
-  const pending = tree.roots
-    .slice()
-    .reverse()
-    .map((id) => ({ id, parentId: null as string | null }));
-  while (pending.length) {
-    const { id, parentId } = pending.pop()!;
-    parent.set(id, parentId);
-    order.push(id);
-    const layer = tree.nodes[id];
-    if (layer?.kind === 'element')
-      for (let index = layer.children.length - 1; index >= 0; index--)
-        pending.push({ id: layer.children[index]!, parentId: id });
-  }
-  const ancestors = (id: string) => {
-    const chain: string[] = [];
-    for (let at: string | null | undefined = id; at; at = parent.get(at))
-      chain.push(at);
-    return chain;
-  };
-
-  const definitions = new Map<
-    string,
-    Array<Readonly<{ layerId: string; within: ReadonlySet<string> }>>
-  >();
+  const { parent, order, definitions, definitionIds, resolveFrom: resolveDefinitionFrom } = indexDesignReferenceDefinitions(tree, wanted);
   const renamed = new Map<string, string>();
   const used = new Set(Object.values(tree.nodes).flatMap(node => node.kind === 'element' && node.attributes.id ? [node.attributes.id] : []));
   const prefix = `sc-${idPart(scope)}-`;
-  for (const layerId of order) {
-    const layer = tree.nodes[layerId]!;
-    const authored = layer.kind === 'element' ? layer.attributes.id : undefined;
-    if (authored === undefined || !wanted.has(authored)) continue;
+  for (const layerId of definitionIds) {
     let next = prefix + idPart(layerId);
     for (let suffix = 2; used.has(next); suffix++)
       next = `${prefix}${idPart(layerId)}-${suffix}`;
     used.add(next);
     renamed.set(layerId, next);
-    const list = definitions.get(authored) ?? [];
-    list.push({ layerId, within: new Set(ancestors(layerId)) });
-    definitions.set(authored, list);
   }
   if (!renamed.size) return { layerTree: selection ?? tree, stylesheet: source };
 
   const resolveFrom = (layerId: string) => {
-    const chain = ancestors(layerId);
+    const resolveDefinition = resolveDefinitionFrom(layerId);
     return (id: string) => {
-      const candidates = definitions.get(id);
-      if (!candidates) return undefined;
-      for (const ancestor of chain) {
-        const nearest = candidates.find((candidate) =>
-          candidate.within.has(ancestor),
-        );
-        if (nearest) return renamed.get(nearest.layerId);
-      }
-      return renamed.get(candidates[0]!.layerId);
+      const definition = resolveDefinition(id);
+      return definition === undefined ? undefined : renamed.get(definition);
     };
   };
 
@@ -256,7 +333,7 @@ function projectReferences(tree: DesignLayerTreeV1, scope: string, source: strin
   css?.walkRules(rule => {
     if (!rule.selector.includes('#') && !rule.selector.includes('id')) return;
     let selectors: Selector[][];
-    try { selectors = parse(rule.selector); }
+    try { selectors = readDesignRuleSelectorTokens(rule); }
     catch { return; }
     let changed = false;
     const rewrite = (selector: Selector): Selector => {
@@ -271,7 +348,7 @@ function projectReferences(tree: DesignLayerTreeV1, scope: string, source: strin
       return copies.length === 1 ? copies[0]! : { type: SelectorType.Pseudo, name: 'is', data: copies.map(copy => [copy]) };
     };
     const projected = selectors.map(group => group.map(rewrite));
-    if (changed) rule.selector = stringify(projected);
+    if (changed) rule.selector = writeDesignRuleSelectorTokens(rule, projected);
   });
   const stylesheet = css?.toString() ?? source;
   return {
@@ -329,7 +406,6 @@ function selectWithDefinitions(
     return !parent || !Object.hasOwn(selected, parent);
   });
   selected[defs] = { kind: 'element', namespace: 'svg', tag: 'defs', attributes: {}, styles: {}, children: roots };
-  selected[svg] = { kind: 'element', namespace: 'svg', tag: 'svg', attributes: { width: '0', height: '0' },
-    styles: { position: 'absolute' }, children: [defs] };
+  selected[svg] = designDefinitionSvg(defs);
   return { roots: [svg, ...selection.roots], nodes: selected };
 }

@@ -1,7 +1,11 @@
 import * as z from 'zod/mini';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { RunnerCredentialSelectionBindingV1Schema } from "@happier-dev/protocol/ephemeralRunner/review";
-import { RunnerCredentialSelectionResolutionRequestV1Schema, type RunnerCredentialSelectionResolutionRequestV1, type RunnerCredentialSelectionResolutionResponseV1 } from '@happier-dev/protocol/teams';
+import {
+    RunnerCredentialSelectionResolutionRequestV1Schema,
+    type RunnerCredentialSelectionResolutionRequestV1,
+    type RunnerCredentialSelectionResolutionResponseV1,
+} from '@happier-dev/protocol/teams';
 import { TeamCredentialRequestPolicyV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { type TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { readTeamCredentialSourceBinding } from '@/app/teams/credentials/sourceBindingRead';
@@ -46,7 +50,7 @@ type ProviderProjectionInput = Readonly<{
 type CurrentSelection = Readonly<{
     binding: Readonly<{ v: 1; resourceId: string; brokerMachineId: string; revision: number }>;
     custodianAccountId: string;
-    teamId: string;
+    teamId: string | null;
     source: TeamCredentialSourceBindingV1;
     allowedModelIds: readonly string[] | null;
 }>;
@@ -133,6 +137,7 @@ async function readFrozenSelection(input: Readonly<{
                     resourceId: input.request.selection.resourceId,
                     expectedResourceRevision: input.request.selection.expectedResourceRevision,
                     deliveryMode: "brokered",
+                    allowsAccountShare: true,
                     plannedSession: input.request.plannedSession,
                     authentication: readRunnerActivationAuthentication(row, input.authentication.env),
                 });
@@ -175,7 +180,7 @@ async function readFrozenSelection(input: Readonly<{
                 tx,
                 homeServerIdentityId: row.homeServerIdentityId,
                 creatorAccountId: input.creatorAccountId,
-                teamId: input.request.selection.teamId,
+                selection: input.request.selection,
             });
             return displayFacts
                 ? { status: "resolved", value: stored.data, displayFacts } as const
@@ -246,7 +251,7 @@ async function freezeSelection(input: Readonly<{
                     tx,
                     homeServerIdentityId: row.homeServerIdentityId,
                     creatorAccountId: input.creatorAccountId,
-                    teamId: input.request.selection.teamId,
+                    selection: input.request.selection,
                 });
                 return displayFacts
                     ? { v: 1, status: "resolved", credentialSelectionBinding: stored.data.binding, displayFacts } as const
@@ -272,7 +277,7 @@ async function freezeSelection(input: Readonly<{
                 tx,
                 homeServerIdentityId: row.homeServerIdentityId,
                 creatorAccountId: input.creatorAccountId,
-                teamId: input.request.selection.teamId,
+                selection: input.request.selection,
             });
             if (!displayFacts) return { v: 1, status: "unavailable", reason: "activation_unavailable" } as const;
 

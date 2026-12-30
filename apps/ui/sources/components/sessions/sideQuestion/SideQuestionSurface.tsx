@@ -101,6 +101,13 @@ type Presentation = 'popover' | 'sheet';
  */
 export function SideQuestionSurface(props: SideQuestionSurfaceProps) {
   const { sideQuestion } = props;
+  const publicSidechainId = sideQuestion.kind === 'run' && sideQuestion.run.machineId === undefined
+    ? sideQuestion.run.sidechainId
+    : null;
+  const loadOlder = React.useMemo(
+    () => publicSidechainId === null ? undefined : createAppSidechainHistoryLoader(props.sessionId, publicSidechainId),
+    [props.sessionId, publicSidechainId],
+  );
   return (
     <AgentInputContentPopover
       open
@@ -125,6 +132,7 @@ export function SideQuestionSurface(props: SideQuestionSurfaceProps) {
           <AppSessionTranscriptSourceProvider
             sessionId={props.sessionId}
             serverId={props.serverId}
+            loadOlder={loadOlder}
             readOnly
           >
             <SideQuestionBody sideQuestion={sideQuestion} sessionId={props.sessionId} serverId={props.serverId} canWrite={props.canWrite} frame={frame} />
@@ -245,7 +253,10 @@ function SideQuestionAskBody({ sideQuestion, frame }: Readonly<{
           <FieldTextInput
             testID="session-side-question-ask-input"
             value={question}
-            onChangeText={setQuestion}
+            onChangeText={(text) => {
+              sideQuestion.noteEdit?.();
+              setQuestion(text);
+            }}
             accessibilityLabel={t('sideQuestion.accessibilityName')}
             placeholder={t('sideQuestion.askPlaceholder')}
             autoFocus
@@ -329,10 +340,6 @@ function SideQuestionBody(
       }),
     ],
     [answeredAtMs, isPrivate, privateText, run.runId, run.sidechainId, sidechainMessages],
-  );
-  const loadOlder = React.useMemo(
-    () => createAppSidechainHistoryLoader(sessionId, run.sidechainId),
-    [run.sidechainId, sessionId],
   );
   const hydrating =
     messages.length === 0 && (isPrivate
@@ -418,6 +425,7 @@ function SideQuestionBody(
       return;
     }
     if (next === 'change_runner') return changeRunner();
+    if (sideQuestion.retryRead) return sideQuestion.retryRead();
     setFixing(true);
     fireAndForget(sideQuestion.askAgain().finally(() => setFixing(false)), { tag: 'sideQuestion.askAgain' });
   };
@@ -491,7 +499,8 @@ function SideQuestionBody(
             metadata={parentMetadata}
             interaction={interaction}
             isInitialLoadInFlight={hydrating}
-            loadOlder={isPrivate ? undefined : loadOlder}
+            loadOlder={source.history.loadOlder ?? undefined}
+            activity="run"
             messageWrapperTestIdPrefix="session-side-question-message"
           />
         </View>

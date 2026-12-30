@@ -113,7 +113,8 @@ it.each(['happier-npm', 'happier-catalog'] as const)('keeps a selected preview p
     const discovery = createMarketplaceNpmDiscoveryProjectionV1({ compatibility,
       manifestDigest: `sha256:${createHash('sha256').update(JSON.stringify(manifest)).digest('hex')}` });
     return { version, release, bytes, listing: { pluginId: manifest.id, publisher: { id: 'acme', displayName: 'Acme' }, display: discovery.display,
-      distribution: { kind: 'npm', registryOrigin: 'https://registry.example.test', packageName: '@acme/updates', version, integrity: sriSha512(bytes) },
+      distribution: { kind: 'npm', registryOrigin: 'https://registry.example.test', packageName: '@acme/updates', version, integrity: sriSha512(bytes),
+        registryProfileId: 'publisher-profile' },
       manifestDigest: discovery.manifestDigest, compatibility: { platforms: [] }, summary: discovery.summary,
       review: { status: 'unreviewed', reviewedAt: null }, categories: [], media: [], links: {} },
       metadata: { name: '@acme/updates', version, _npmUser: { name: 'acme' },
@@ -124,21 +125,30 @@ it.each(['happier-npm', 'happier-catalog'] as const)('keeps a selected preview p
   const source: RegistrySourceDescriptorV1 = { id: format === 'happier-npm' ? 'updates' : deriveMarketplaceSourceId('https://catalog.example.test/updates.json'),
     title: 'Updates', format, kinds: ['plugin'], url: format === 'happier-npm' ? 'https://registry.example.test' : 'https://catalog.example.test/updates.json',
     enabled: true, addedAt: 0, origin: { kind: 'user' }, removable: true };
+  const reads: string[] = [];
   const host = createRegistryHostV1({ host: 'node', readSources: async () => [source],
-    http: { getJson: async url => ({ ok: true, fetchedAt: 1, value: new URL(url).origin === 'https://registry.example.test'
-      ? { name: '@acme/updates', 'dist-tags': { latest: '2.0.0' }, versions: Object.fromEntries(releases.map(value => [value.version, value.metadata])) }
-      : { source: { id: source.id, sourceUrl: source.url, title: source.title, kind: 'user' }, freshness: { state: 'fresh', fetchedAtMs: 1 },
-        entries: releases.map(value => ({ ...value.listing, updatePolicy: pinned ? 'pinned' : 'allowed' })), diagnostics: [] } }),
+    http: { getJson: async url => {
+      reads.push(url);
+      return { ok: true, fetchedAt: 1, value: new URL(url).origin === 'https://registry.example.test'
+        ? { name: '@acme/updates', 'dist-tags': { latest: '2.0.0' }, versions: Object.fromEntries(releases.map(value => [value.version, value.metadata])) }
+        : { source: { id: source.id, sourceUrl: source.url, title: source.title, kind: 'user' }, freshness: { state: 'fresh', fetchedAtMs: 1 },
+          entries: releases.map(value => ({ ...value.listing, updatePolicy: pinned ? 'pinned' : 'allowed' })), diagnostics: [] } };
+    },
       getText: async () => { throw new Error('No text read expected'); },
       getBytes: async url => ({ ok: true, fetchedAt: 1, value: releases.find(value => url.endsWith(`/${value.version}.tgz`))!.bytes }) },
     readPluginBotTemplates: createCliRegistryBotTemplateReaderV1() });
   const pointer = { sourceId: source.id, itemId: format === 'happier-npm' ? '@acme/updates' : 'acme.updates', version: '1.0.0' };
   expect((await host.readBotTemplate(pointer, 'template')).release.version).toBe('1.0.0');
+  reads.length = 0;
   const offered = await host.readBotTemplateUpdate(pointer, 'template');
   expect(offered.release.version).toBe('2.0.0');
   expect(offered.source).toEqual({ kind: 'plugin', registryItem: { ...pointer, version: '2.0.0' }, contributionId: 'template' });
   if (format === 'happier-catalog') {
+    expect(reads.filter(url => url === source.url)).toHaveLength(1);
+    expect(reads.some(url => new URL(url).origin === 'https://registry.example.test')).toBe(true);
+    reads.length = 0;
     pinned = true;
     expect((await host.readBotTemplateUpdate(pointer, 'template')).release.version).toBe('1.0.0');
+    expect(reads.filter(url => url === source.url)).toHaveLength(2);
   }
 });

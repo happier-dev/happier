@@ -37,21 +37,34 @@ it.each([
 const watchOn = (machineId: string) => ({ id: 'machines.services.watch', input: {
   serverId: 'home', machineId, candidateId: 'web', expectedRevision: '1', lifecyclePurpose: 'infrastructure' } }) as const;
 const maintenanceOf = (environmentId: string) => ({ id: 'deployments.environments.maintenance.set', input: {
-  serverId: 'home', environmentId, enabled: true } }) as const;
+  serverId: 'home', environmentId, enabled: false } }) as const;
+
+type ScopedApprovalCase = {
+  surface: 'ui' | 'cli';
+  step: ReturnType<typeof watchOn> | ReturnType<typeof maintenanceOf>;
+  place: string;
+  outcome: 'asked' | 'ran';
+  saved?: string;
+  times?: number;
+};
 
 // "Ask first" saved for one computer or one Environment is asked there and nowhere else, as when the step runs by itself.
-it.each((['ui', 'cli'] as const).flatMap(surface => [
+it.each((['ui', 'cli'] as const).flatMap<ScopedApprovalCase>(surface => [
   { surface, step: watchOn('a'), place: 'computer a', outcome: 'asked' },
   { surface, step: watchOn('b'), place: 'computer b', outcome: 'ran' },
   { surface, step: maintenanceOf('a'), place: 'Environment a', outcome: 'asked' },
-  { surface, step: maintenanceOf('b'), place: 'Environment b', outcome: 'ran' },
-]))('$surface: $step.id on $place, "Ask first" saved for a: $outcome', async ({ surface, step, outcome }) => {
+  { surface, step: maintenanceOf('b'), place: 'Environment b', outcome: 'ran', times: 2 },
+  // The switch asks once for both Domains when changing a Domain asks.
+  { surface, step: maintenanceOf('a'), saved: 'deployments.domains.add' as const, place: 'a Domain of Environment a', outcome: 'asked' },
+  { surface, step: maintenanceOf('b'), saved: 'deployments.domains.add' as const, place: 'a Domain of Environment b', outcome: 'ran', times: 2 },
+]))('$surface: $step.id on $place, "Ask first" saved for a: $outcome', async ({ surface, step, saved = step.id, outcome, times = 1 }) => {
   const scope = step.id === 'machines.services.watch'
     ? { kind: 'machine', machineId: 'a' } as const : { kind: 'environment', environmentId: 'a' } as const;
   const settings = setScopedActionApprovalPreference({ settings: ActionsSettingsV1Schema.parse({ v: 1, actions: {} }),
-    actionId: step.id, scope, surface, mode: 'required' });
-  expect(await runPluginStep(surface, 'present_user', step, settings)).toEqual([outcome]);
-  expect(await runPluginStep(surface, 'present_user', step, settings, 'itself')).toEqual([outcome]);
+    actionId: saved, scope, surface, mode: 'required' });
+  const expected = Array.from({ length: times }, () => outcome);
+  expect(await runPluginStep(surface, 'present_user', step, settings)).toEqual(expected);
+  expect(await runPluginStep(surface, 'present_user', step, settings, 'itself')).toEqual(expected);
 });
 
 type PluginStep = typeof CAPTURE | typeof APPLY | typeof DROP | ReturnType<typeof watchOn> | ReturnType<typeof maintenanceOf>;
@@ -74,7 +87,20 @@ async function runPluginStep(surface: 'ui' | 'cli' | 'agent', authority: 'presen
     },
     resolveEnvironmentApprovalScope: async ({ input }) => ({
       scope: { kind: 'environment', environmentId: (input as { environmentId: string }).environmentId } }),
-    deploymentAction: async () => {
+    // The switch lists the Environment's Domains before it asks; only a Domain write has run.
+    deploymentAction: async (actionId, input) => {
+      const { environmentId } = input as { environmentId: string };
+      const row = { v: 1 as const, contentArtifactId: 'content', contentHeaderVersion: 1, contentBodyVersion: 1, revision: 1,
+        createdByAccountId: 'account', createdAtMs: 1, updatedAtMs: 1 };
+      if (actionId === 'deployments.environments.get') return { ok: true, targetLinks: [{ ...row, id: 'link', environmentId, role: 'runtime',
+        state: 'deployed', source: { kind: 'host', id: 'own-server' }, targetKind: 'ownServer', machines: ['controller'],
+        members: [{ machineId: 'controller', installationId: 'installation', state: 'active' }] }],
+      environment: { ...row, id: environmentId, serverId: 'home', projectSourceId: 'app', owner: { kind: 'account', accountId: 'account' },
+        protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', dataEditorMode: 'off', dataAgentAccess: 'read',
+        controllerMachineId: 'controller', runtimeTargetLinkId: 'link', capabilities: { role: 'manager', read: true, editData: false,
+          deploy: true, manage: true, manageBindings: true, manageTargets: true, delete: true } } };
+      if (actionId === 'deployments.domains.list') return { ok: true, environmentId, revision: 1, nextCursor: null,
+        domains: ['shop', 'blog'].map(id => ({ ...row, id, environmentId, targetLinkId: 'link', state: 'active' as const })) };
       seen.push('ran');
       return { ok: false, error: 'The fixture ends here', errorCode: 'deployment_unavailable' };
     },

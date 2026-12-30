@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { HappierUiEnvironmentProvider } from '../../environment/context.js';
 import { projectHappierUiEnvironment } from '../../environment/projectEnvironment.js';
+import { HappierWorkUpdateDetailTable } from '../index.public.js';
 import * as authorBarrel from '../../index.public.js';
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { createSurfaceContext } from '../../surfaceFixture.testSupport.js';
@@ -26,6 +27,20 @@ function byTestId(root: Element, testID: string): HTMLElement | null {
 }
 
 describe('HappierWorkUpdateCard for plugin authors', () => {
+  it('reads each draft fact label immediately before its value', () => {
+    const view = mountThroughReactNativeWeb(inSurface(
+      <HappierWorkUpdateDetailTable testID="draft-facts" rows={[
+        { id: 'location', label: 'Runs in', value: 'Workspace' },
+        { id: 'schedule', label: 'Schedule', value: 'Weekdays' },
+        { id: 'state', label: 'State', value: 'Paused' },
+      ]} />,
+    ));
+    try {
+      const table = byTestId(view.container, 'draft-facts');
+      expect(table?.textContent).toBe('Runs inWorkspaceScheduleWeekdaysStatePaused');
+    } finally { view.unmount(); }
+  });
+
   it('heads the card with mark, title, state word and kind, then the body, facts and actions in order', () => {
     const mounted = mountThroughReactNativeWeb(
       inSurface(

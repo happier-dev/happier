@@ -26,12 +26,17 @@ export function readExternalActionRequestPrincipal(
     // The authenticator has already verified the signature and current epoch.
     // Legacy paired credentials may propose only through the installed Session
     // proof below; they never acquire original headless execution authority.
-    const credentialProvenanceAvailable = request.authTokenLegacy === false
+    const pressedRun = request.restrictedMachineRunAdmission?.pressedRun;
+    const retainedAuthentication = pressedRun?.kind === 'pressed' && 'authentication' in pressedRun.binding
+        ? pressedRun.binding.authentication : undefined;
+    const tokenEpoch = retainedAuthentication?.tokenEpoch ?? request.authTokenEpoch;
+    const authenticationEvidence = retainedAuthentication?.evidence ?? request.authTokenAuthenticationEvidence;
+    const credentialProvenanceAvailable = retainedAuthentication !== undefined || request.authTokenLegacy === false
         || request.authTokenLegacy === true && readExternalActionSessionProposalSurface(origin) !== undefined;
     // A cold computer starts a step of the Run it holds the way that person's CLI does: as their automation, never as the person.
     const authTokenKind = request.restrictedMachineRunAdmission?.route === 'started' ? 'terminal' : request.authTokenKind;
     if ((authTokenKind === 'terminal' || authTokenKind === 'account') && credentialProvenanceAvailable
-        && request.authTokenEpoch !== undefined
+        && tokenEpoch !== undefined
         && (request.authAuthority === 'account_automation' || request.authAuthority === 'present_user')) {
         const spec = findActionSpec(actionId);
         if (spec && isSignedRootActionSpec(spec)) {
@@ -48,14 +53,14 @@ export function readExternalActionRequestPrincipal(
                 // Current terminal policy may allow human local operations, but this
                 // unattended signed continuation retains the token's automation floor.
                 return { accountId: request.userId, authority: 'account_automation', authentication: {
-                    kind: 'terminal', tokenEpoch: request.authTokenEpoch,
-                    ...(request.authTokenAuthenticationEvidence ? { evidence: [...request.authTokenAuthenticationEvidence] } : {}),
+                    kind: 'terminal', tokenEpoch,
+                    ...(authenticationEvidence ? { evidence: [...authenticationEvidence] } : {}),
                 } };
             }
             if (authTokenKind === 'account' && isOriginalAccountExecutionAction(actionId, origin)) {
                 return { accountId: request.userId, authority: request.authTokenLegacy === true ? 'account_automation' : request.authAuthority, authentication: {
-                    kind: 'account', tokenEpoch: request.authTokenEpoch,
-                    ...(request.authTokenAuthenticationEvidence ? { evidence: [...request.authTokenAuthenticationEvidence] } : {}),
+                    kind: 'account', tokenEpoch,
+                    ...(authenticationEvidence ? { evidence: [...authenticationEvidence] } : {}),
                 } };
             }
         }

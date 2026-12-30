@@ -2,6 +2,7 @@ import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/s
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { AgentSessionRealtimeConversation } from '@happier-dev/plugin-sdk/agents/runtime';
 import { configuration } from '@/configuration';
+import { logger } from '@/ui/logger';
 import { HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY, readCurrentRunnerAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import type { PluginRuntimeHookOperations } from '@/plugins/runtime/runtimeCore/plugin/sessionRuntimeHooks';
 import { dispatchCurrentAgentRuntimeDaemonServiceRequest } from '../process/agentRuntimeDaemonServiceAuthorityClient';
@@ -33,11 +34,11 @@ export async function admitNativeRealtimeInput(input: Readonly<{
     let native: ReturnType<NonNullable<PluginRuntimeHookOperations['admitAgentSessionRealtimeInput']>> = null;
     let withdrawal: Promise<void> | null = null;
     const dispose = (): Promise<void> => {
-        // Withdraw the local reader and cancel in-flight tools synchronously,
-        // before waiting for the daemon or any upstream stop/dispose operation.
-        native?.signal.removeEventListener('abort', onAbort);
-        native?.dispose();
         withdrawal ??= (async () => {
+            // Withdraw the local reader and cancel in-flight tools synchronously,
+            // before waiting for the daemon or any upstream stop/dispose operation.
+            native?.signal.removeEventListener('abort', onAbort);
+            native?.dispose();
             const result = await dispatchCurrentAgentRuntimeDaemonServiceRequest({ authority, timeoutMs: null,
                 createRequest: token => ({ v: 1, context: { token, sessionId: input.sessionId },
                     operation: { kind: 'native_realtime.input.retire', admission: input.admission } }),
@@ -45,10 +46,12 @@ export async function admitNativeRealtimeInput(input: Readonly<{
             if (!result.ok || result.result.kind !== 'native_realtime.input.retired') {
                 throw new Error('Native Realtime input withdrawal unconfirmed');
             }
-        })();
+        })().catch(() => {
+            logger.warnLocalFile('[Voice] Native Realtime input withdrawal unconfirmed');
+        });
         return withdrawal;
     };
-    const onAbort = () => { void dispose().catch(() => undefined); };
+    const onAbort = () => { void dispose(); };
     try {
         const result = await dispatchCurrentAgentRuntimeDaemonServiceRequest({ authority, timeoutMs: null, signal: input.signal,
             createRequest: token => ({ v: 1, context: { token, sessionId: input.sessionId },
@@ -62,7 +65,7 @@ export async function admitNativeRealtimeInput(input: Readonly<{
             agentStartCaller: caller.data, signal: input.signal });
         if (!native || native.signal.aborted) throw new Error('Native Realtime Session retired');
         native.signal.addEventListener('abort', onAbort, { once: true });
-        if (native.signal.aborted) { await dispose(); throw new Error('Native Realtime Session retired'); }
+        if (native.signal.aborted) throw new Error('Native Realtime Session retired');
         return Object.freeze({ dispose });
     } catch (error) {
         await dispose();

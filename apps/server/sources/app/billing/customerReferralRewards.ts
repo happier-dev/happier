@@ -10,6 +10,7 @@ import { selectPolarAccountPlanSubscription } from './accountPlanSubscription';
 import { deriveRevenueCatFacts } from './billingFacts';
 import { isPolarOrderOfCustomer, provePolarCustomer, type PolarCustomerProof } from './polarCheckoutReceipt';
 import { PolarRequestError, type PolarClient, type PolarOrder, type PolarReferralDiscountClient, type PolarSubscription } from './polarClient';
+import { isReversedPolarReferralOrder, readPolarReferralOrderCorrectionsInTx } from './polarOrderCorrections';
 import { isMonthlySubscription } from './polarProductFacts';
 import { RevenueCatRequestError, type RevenueCatClient, type RevenueCatSubscriber } from './revenueCatClient';
 
@@ -23,14 +24,12 @@ const MILLIS_PER_DAY = 86_400_000;
 
 export type ReferralCreditRecipient = Readonly<{ id: string; source: 'polar' | 'play' }>;
 
-function isSettledUsdOrder(order: PolarOrder): boolean {
-    return (order.status === 'paid' || order.status === 'partially_refunded')
-        && order.paid !== false && (order.net_amount ?? 0) > (order.refunded_amount ?? 0);
+function isPaidOrder(order: PolarOrder): boolean {
+    return (order.status === 'paid' || order.status === 'partially_refunded') && order.paid !== false;
 }
 
-export function isReversedPolarReferralOrder(order: PolarOrder): boolean {
-    const netAmount = order.net_amount ?? 0;
-    return order.status === 'refunded' || (netAmount > 0 && (order.refunded_amount ?? 0) >= netAmount);
+function isSettledUsdOrder(order: PolarOrder): boolean {
+    return isPaidOrder(order) && (order.net_amount ?? 0) > (order.refunded_amount ?? 0);
 }
 
 export async function revokeUnusedReferralRewardsForOrderInTx(tx: Tx, orderId: string): Promise<void> {
@@ -101,7 +100,7 @@ export async function earnCustomerReferralRewardInTx(tx: Tx, input: Readonly<{
     await recordPolarFirstMonthRedemptionsBatchInTx(tx, pendingRedemptions);
     let referrer: ReferralCreditRecipient | undefined;
     for (const { initial } of candidates) {
-        referrer = await recordRewardInTx(tx, initial, attribution.referralCode, invoices, batchCtx) ?? referrer;
+        referrer = await recordRewardInTx(tx, initial, attribution.referralCode, batchCtx) ?? referrer;
     }
     return referrer;
 }
@@ -158,7 +157,7 @@ export async function earnTeamCustomerReferralRewardsInTx(
     }
     await recordPolarFirstMonthRedemptionsBatchInTx(tx, pendingRedemptions);
     for (const { initial, referralCode } of matched) {
-        const referrer = await recordRewardInTx(tx, initial, referralCode, invoices, batchCtx);
+        const referrer = await recordRewardInTx(tx, initial, referralCode, batchCtx);
         if (referrer) referrers.set(referrer.id, referrer);
     }
     return [...referrers.values()];
@@ -204,7 +203,9 @@ type ReferralRewardBatchContext = Readonly<{
     existingByFirstOrderId: Map<string, PreloadedRewardRow>;
     referrersByCode: Map<string, PreloadedReferrerRow>;
     rewardsThisYearByKey: Map<string, number>;
-    invoiceByOrderId: ReadonlyMap<string, ReferralInvoice>;
+    lostOrderIds: ReadonlySet<string>;
+    wonDisputeOrderIds: ReadonlySet<string>;
+    ordinarilyRefundedOrderIds: ReadonlySet<string>;
     settledRenewalsBySubscriptionId: ReadonlyMap<string, readonly ReferralInvoice[]>;
 }>;
 
@@ -238,15 +239,14 @@ async function createReferralRewardBatchContextInTx(
             }
         }
     }
-    const invoiceByOrderId = new Map<string, ReferralInvoice>();
+    const { losses: lostOrderIds, wonDisputes: wonDisputeOrderIds, ordinaryRefunds: ordinarilyRefundedOrderIds } =
+        await readPolarReferralOrderCorrectionsInTx(tx, invoices.map(({ order }) => order));
     const settledRenewalsBySubscriptionId = new Map<string, ReferralInvoice[]>();
     for (const invoice of invoices) {
-        if (!invoiceByOrderId.has(invoice.order.id)) {
-            invoiceByOrderId.set(invoice.order.id, invoice);
-        }
         if (
             invoice.order.billing_reason === 'subscription_cycle'
             && invoice.order.subscription_id
+            && !lostOrderIds.has(invoice.order.id)
             && isSettledUsdOrder(invoice.order)
         ) {
             let list = settledRenewalsBySubscriptionId.get(invoice.order.subscription_id);
@@ -261,7 +261,9 @@ async function createReferralRewardBatchContextInTx(
         existingByFirstOrderId,
         referrersByCode,
         rewardsThisYearByKey: new Map(),
-        invoiceByOrderId,
+        lostOrderIds,
+        wonDisputeOrderIds,
+        ordinarilyRefundedOrderIds,
         settledRenewalsBySubscriptionId,
     };
 }
@@ -270,43 +272,43 @@ async function recordRewardInTx(
     tx: Tx,
     initial: ReferralInvoice,
     referralCode: string,
-    invoices: readonly ReferralInvoice[],
-    batchCtx?: ReferralRewardBatchContext,
+    batchCtx: ReferralRewardBatchContext,
 ) {
     const firstOrderId = initial.order.id;
-    const existing = batchCtx
-        ? batchCtx.existingByFirstOrderId.get(firstOrderId) ?? null
-        : await tx.customerReferralReward.findUnique({
-            where: { firstOrderId }, select: { state: true, renewalOrderId: true },
-        });
-    if (existing && existing.state !== 'pending' && existing.state !== 'qualified') return;
-    const renewalInvoice = existing?.renewalOrderId
-        ? (batchCtx
-            ? batchCtx.invoiceByOrderId.get(existing.renewalOrderId)
-            : invoices.find(({ order }) => order.id === existing.renewalOrderId))
-        : undefined;
-    const reversed = isReversedPolarReferralOrder(initial.order)
-        ? initial
-        : (renewalInvoice && isReversedPolarReferralOrder(renewalInvoice.order) ? renewalInvoice : undefined);
-    if (reversed) {
-        if (existing) {
-            await revokeUnusedReferralRewardsForOrderInTx(tx, reversed.order.id);
-            if (batchCtx) {
-                existing.state = 'revoked';
-            }
+    const existing = batchCtx.existingByFirstOrderId.get(firstOrderId) ?? null;
+    const renewalOrderId = existing?.renewalOrderId;
+    const reconsidering = existing?.state === 'revoked';
+    if (reconsidering) {
+        if (batchCtx.ordinarilyRefundedOrderIds.has(firstOrderId)
+            || (renewalOrderId && batchCtx.ordinarilyRefundedOrderIds.has(renewalOrderId))) return;
+        if (!batchCtx.wonDisputeOrderIds.has(firstOrderId)
+            && !(renewalOrderId && batchCtx.wonDisputeOrderIds.has(renewalOrderId))) return;
+    } else if (existing && existing.state !== 'pending' && existing.state !== 'qualified') {
+        return;
+    }
+    const lostOrderId = batchCtx.lostOrderIds.has(firstOrderId) ? firstOrderId
+        : renewalOrderId && batchCtx.lostOrderIds.has(renewalOrderId) ? renewalOrderId : null;
+    if (lostOrderId) {
+        if (existing && !reconsidering) {
+            await revokeUnusedReferralRewardsForOrderInTx(tx, lostOrderId);
+            existing.state = 'revoked';
         }
         return;
     }
     if (existing?.state === 'qualified' || !isSettledUsdOrder(initial.order)) return;
-    const renewal = batchCtx
-        ? (initial.order.subscription_id
-            ? batchCtx.settledRenewalsBySubscriptionId.get(initial.order.subscription_id)?.find(({ at }) => at > initial.at)
-            : undefined)
-        : invoices.find(({ order, at }) => order.billing_reason === 'subscription_cycle'
-            && order.subscription_id === initial.order.subscription_id && at > initial.at && isSettledUsdOrder(order));
+    const renewals = initial.order.subscription_id
+        ? batchCtx.settledRenewalsBySubscriptionId.get(initial.order.subscription_id)
+        : undefined;
+    const renewal = renewals?.find(({ at, order }) => at > initial.at && (!reconsidering || !renewalOrderId || order.id === renewalOrderId));
+    if (reconsidering && renewalOrderId && !renewal) return;
+    if (reconsidering && !renewal) {
+        await tx.customerReferralReward.update({ where: { firstOrderId }, data: { state: 'pending' } });
+        batchCtx.existingByFirstOrderId.set(firstOrderId, { state: 'pending', renewalOrderId: null });
+        return;
+    }
     return recordVerifiedReferralMilestoneInternalInTx(tx, firstOrderId, referralCode, renewal && {
         id: renewal.order.id, amount: renewal.amount, at: new Date(renewal.at),
-    }, existing, batchCtx);
+    }, reconsidering ? { state: 'pending' } : existing, batchCtx);
 }
 
 export async function recordVerifiedReferralMilestoneInTx(
@@ -377,7 +379,7 @@ export async function settlePolarCustomerReferralCreditsInTx(
     tx: Tx, accountId: string, orders: readonly PolarOrder[], now: Date, customer = provePolarCustomer(accountId),
 ): Promise<void> {
     const ids = [...new Set(orders.flatMap(order => {
-        if (!isPolarOrderOfCustomer(customer, order) || !order.discount_id || order.status !== 'paid' || order.paid === false) return [];
+        if (!isPolarOrderOfCustomer(customer, order) || !order.discount_id || !isPaidOrder(order)) return [];
         if (order.billing_reason !== 'subscription_create' && order.billing_reason !== 'subscription_cycle') return [];
         return [order.discount_id];
     }))];
@@ -540,12 +542,12 @@ export async function schedulePlayReferralCredits(
 ): Promise<void> {
     const deferPlaySubscription = revenueCat.deferPlaySubscription;
     if (!deferPlaySubscription || referrers.size === 0) return;
-    const earliestRewardByReferrer = new Map<string, Readonly<{
+    const rewardsByReferrer = new Map<string, Readonly<{
         firstOrderId: string;
         friendAmountMinor: number;
         playDeferralProductId: string | null;
         playDeferralEndsAt: Date | null;
-    }>>();
+    }>[]>();
     for (const referrerIds of portableQueryChunks({ values: [...referrers.keys()], bindingsPerValue: 1, fixedBindings: 3 })) {
         const rows = await db.customerReferralReward.findMany({
             where: { referrerId: { in: [...referrerIds] }, state: 'qualified', appleCodeDigest: null, polarDiscountId: null },
@@ -553,15 +555,15 @@ export async function schedulePlayReferralCredits(
             select: { referrerId: true, firstOrderId: true, friendAmountMinor: true, playDeferralProductId: true, playDeferralEndsAt: true },
         });
         for (const row of rows) {
-            if (!earliestRewardByReferrer.has(row.referrerId)) {
-                earliestRewardByReferrer.set(row.referrerId, row);
-            }
+            const rewards = rewardsByReferrer.get(row.referrerId);
+            if (rewards) rewards.push(row);
+            else rewardsByReferrer.set(row.referrerId, [row]);
         }
     }
-    const referrerEntries = [...referrers.entries()].filter(([referrerId]) => earliestRewardByReferrer.has(referrerId));
+    const referrerEntries = [...referrers.entries()].filter(([referrerId]) => rewardsByReferrer.has(referrerId));
     await runBoundedReferralCreditWorkers(referrerEntries, async ([referrerId, knownSubscriber]) => {
-        const reward = earliestRewardByReferrer.get(referrerId);
-        if (!reward) return;
+        const rewards = rewardsByReferrer.get(referrerId);
+        if (!rewards) return;
         try {
             const subscriber = knownSubscriber ?? await revenueCat.readSubscriber(referrerId);
             const { plan } = deriveRevenueCatFacts(subscriber, config.plans, now);
@@ -572,29 +574,33 @@ export async function schedulePlayReferralCredits(
                 readPlanStoreProductId(price, 'play_store') === productId && price.interval === 'month' && price.currency.toLowerCase() === 'usd');
             if (!productId || !subscription || subscription.ownership_type === 'FAMILY_SHARED' || !price || price.amountMinor <= 0) return;
             const currentExpiry = plan.endsAt.getTime();
-            const days = Math.floor(30 * customerReferralRewardValue(price.amountMinor, reward.friendAmountMinor) / price.amountMinor);
-            if (days < 1) return;
-            let expiry = reward.playDeferralEndsAt;
-            if (expiry) {
-                if (reward.playDeferralProductId !== productId || currentExpiry > expiry.getTime()) return;
-            } else {
-                expiry = new Date(currentExpiry + days * MILLIS_PER_DAY);
-                const { count } = await db.customerReferralReward.updateMany({
-                    where: { firstOrderId: reward.firstOrderId, state: 'qualified', appleCodeDigest: null, polarDiscountId: null, playDeferralEndsAt: null },
-                    data: { playDeferralProductId: productId, playDeferralEndsAt: expiry },
+            for (const reward of rewards) {
+                const days = Math.floor(30 * customerReferralRewardValue(price.amountMinor, reward.friendAmountMinor) / price.amountMinor);
+                if (days < 1) continue;
+                let expiry = reward.playDeferralEndsAt;
+                if (expiry) {
+                    // A reservation for a different product or a past expiry remains unresolved.
+                    if (reward.playDeferralProductId !== productId || currentExpiry > expiry.getTime()) continue;
+                } else {
+                    expiry = new Date(currentExpiry + days * MILLIS_PER_DAY);
+                    const { count } = await db.customerReferralReward.updateMany({
+                        where: { firstOrderId: reward.firstOrderId, state: 'qualified', appleCodeDigest: null, polarDiscountId: null, playDeferralEndsAt: null },
+                        data: { playDeferralProductId: productId, playDeferralEndsAt: expiry },
+                    });
+                    if (count === 0) return;
+                }
+                // Retry the same absolute expiry. A provider response lost after
+                // application is acknowledged by the next verified subscriber read.
+                if (currentExpiry < expiry.getTime()) {
+                    const updated = await deferPlaySubscription(referrerId, productId, expiry.getTime());
+                    if (Date.parse(updated.subscriptions[productId]?.expires_date ?? '') !== expiry.getTime()) return;
+                }
+                await db.customerReferralReward.updateMany({
+                    where: { firstOrderId: reward.firstOrderId, state: 'qualified', playDeferralEndsAt: expiry },
+                    data: { state: 'applied', deliveredAt: now },
                 });
-                if (count === 0) return;
+                return;
             }
-            // Retry the same absolute expiry. A provider response lost after
-            // application is acknowledged by the next verified subscriber read.
-            if (currentExpiry < expiry.getTime()) {
-                const updated = await deferPlaySubscription(referrerId, productId, expiry.getTime());
-                if (Date.parse(updated.subscriptions[productId]?.expires_date ?? '') !== expiry.getTime()) return;
-            }
-            await db.customerReferralReward.updateMany({
-                where: { firstOrderId: reward.firstOrderId, state: 'qualified', playDeferralEndsAt: expiry },
-                data: { state: 'applied', deliveredAt: now },
-            });
         } catch (error) {
             if (!(error instanceof RevenueCatRequestError)) throw error;
             log({ module: 'billing', level: 'warn' }, 'Play referral credit remains available for a later renewal');

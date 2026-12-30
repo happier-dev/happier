@@ -208,10 +208,12 @@ describe('playAudioBytesWithStopper (native iOS)', () => {
   });
 
   it('settles replacement as cancellation and releases its file and audio lease once', async () => {
+    const onPlaybackCancelled = vi.fn();
     const promise = playAudioBytesWithStopper({
       bytes: new Uint8Array([1, 2, 3]).buffer,
       format: 'mp3',
       registerPlaybackStopper: () => () => {},
+      onPlaybackCancelled,
     });
     await nativeStarting.promise;
     expect(native.start).toHaveBeenCalledOnce();
@@ -220,6 +222,7 @@ describe('playAudioBytesWithStopper (native iOS)', () => {
     await promise;
     native.emit({ status: 'finished' });
 
+    expect(onPlaybackCancelled).toHaveBeenCalledOnce();
     expect(native.stop).not.toHaveBeenCalled();
     expect(fileDelete).toHaveBeenCalledOnce();
     expect(getSharedVoiceAudioSessionCoordinator()!.getSnapshot().leaseCount).toBe(0);

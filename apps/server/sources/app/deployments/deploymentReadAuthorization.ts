@@ -14,8 +14,8 @@ import type { ProjectReadinessActionIdV1 } from '@happier-dev/protocol/actions/p
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createDeploymentReadScopeV1 } from '@happier-dev/protocol/actions/specs/deploymentReadScope';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { DATABASE_CAPTURE_STATUS_ACTION_ID_V1, isTelemetryCollectorDestructiveActionV1,
-    TELEMETRY_FUNNEL_READ_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_CAPTURE_STATUS_ACTION_ID_V1, isTelemetryCollectorDestructiveActionV1, isTelemetryIssueActionV1,
+    TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS } from '@happier-dev/protocol/automations/automationApiV3';
@@ -25,10 +25,12 @@ import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { resolveProjectSourceQueryScopeInTx } from '@/app/projects/sources/projectSourceQuery';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { loadDeploymentEnvironmentForReadInTx, loadDeploymentEnvironmentInTx, readDeploymentDatabasePolicyInTx, readDeploymentPreviewTemplateEnvironmentId } from './deploymentEnvironmentService';
+import { loadDeploymentEnvironmentForReadInTx, loadDeploymentEnvironmentInTx, readDeploymentDatabasePolicyInTx, readDeploymentPreviewTemplateEnvironmentId, readSharedDeploymentRuntimeLinksInTx } from './deploymentEnvironmentService';
 import { readCurrentManagedDataTargetLinksInTx } from './deploymentTargetLinkService';
 import { resolveProjectSourceAccessInTx, resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
-import { canEditDeploymentEnvironmentData, projectDeploymentRuntimeInstallationReplacedFailure, projectDeploymentTelemetryNotSetUpFailure, type DeploymentAuthentication } from './deploymentAdmission';
+import { canEditDeploymentEnvironmentData, projectDeploymentEnvironmentIssueAccess, projectDeploymentSourceAdmission,
+    projectDeploymentRuntimeInstallationReplacedFailure, projectDeploymentTelemetryNotSetUpFailure, type DeploymentAuthentication } from './deploymentAdmission';
+import { deploymentEnvironmentPrincipalSelect, type DeploymentEnvironmentPrincipalRow } from './deploymentEnvironmentDeployers';
 import type { DeploymentContentReference } from './deploymentStoredContent';
 import type { RetainedDeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { admitDeploymentStoredContentsInTx } from './deploymentStoredContent';
@@ -42,6 +44,7 @@ import { deploymentTelemetryCapabilitiesSelect, projectDeploymentTelemetryCapabi
 
 type DeploymentTargetAuthorization = Readonly<{ ok: true; artifactIds: readonly string[]; receiptTargetLinkId?: string;
     receiptContent?: DeploymentContentReference;
+    platformLogContents?: readonly DeploymentContentReference[];
     deploymentDatabaseAccess?: ExternalActionExecutionAuthorizationBindingV1['deploymentDatabaseAccess'];
     deploymentTelemetryRead?: ExternalActionExecutionAuthorizationBindingV1['deploymentTelemetryRead'] }>
     | Readonly<{ ok: false; code: 'source_changed' | 'source_access_denied' }>
@@ -123,18 +126,18 @@ export async function readRegistryAppUpdateAuthorizationInTx(tx: Tx, binding: Ex
     };
 }
 
-/** Finite registry work keeps its admitted Environments; only their current Artifact membership is selected here. */
-export async function readAdmittedRegistryAppUpdateScopeInTx(tx: Tx,
-    admission: NonNullable<ExternalActionExecutionAuthorizationBindingV1['registryAppUpdateAdmission']>,
-): Promise<Readonly<{ environmentIds: readonly string[]; artifactContents: readonly DeploymentContentReference[] }>> {
+/** Select the requested current Artifact reference within the signed finite Environment scope. */
+export async function readAdmittedRegistryAppUpdateArtifactInTx(tx: Tx,
+    admission: NonNullable<ExternalActionExecutionAuthorizationBindingV1['registryAppUpdateAdmission']>, artifactId: string,
+): Promise<DeploymentContentReference | undefined> {
     const environmentIds = admission.environments.map(demand => demand.environmentId);
-    const artifactContents: DeploymentContentReference[] = [];
     for (const ids of portableQueryChunks({ values: environmentIds, bindingsPerValue: 1 })) {
-        const environments = await tx.deploymentEnvironment.findMany({ where: { id: { in: [...ids] } },
-            select: { contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } });
-        artifactContents.push(...environments.filter(hasDeploymentArtifactContentV1));
+        const reference = await tx.deploymentEnvironment.findFirst({
+            where: { id: { in: [...ids] }, contentArtifactId: artifactId },
+            select: { contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true },
+        });
+        if (reference?.contentArtifactId === artifactId) return { ...reference, contentArtifactId: artifactId };
     }
-    return { environmentIds, artifactContents };
 }
 
 /** A finite read spends its signed scope; these reads select content custody, not fresh permission. */
@@ -275,13 +278,15 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                         contentBodyVersion: row.contentBodyVersion },
                 }] };
             }
+            const changesIssueStatus = actionId === TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1;
             const includeAssignment = actionId === DATABASE_CAPTURE_STATUS_ACTION_ID_V1;
             const isRegressionCompare = actionId === TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1;
             const includeEnvironmentContent = actionId === TELEMETRY_FUNNEL_READ_ACTION_ID_V1 || isRegressionCompare;
             const rows = new Map<string, Parameters<typeof projectDeploymentTelemetryCapabilities>[0]
                 & { projectSourceId: string; revision: number; telemetryMachineId: string | null; telemetryTokenHash?: string | null;
                     telemetryPendingTokenHash?: string | null; telemetryPendingTargetLinkId?: string | null;
-                    runtimeTargetLink?: { activeDeploymentId: string | null } | null }
+                    runtimeTargetLinkId?: string | null; runtimeTargetLink?: { activeDeploymentId: string | null } | null;
+                    deployerMode?: string; principals?: DeploymentEnvironmentPrincipalRow[] }
                 & Partial<RetainedDeploymentArtifactContentReferenceV1>>();
             for (const ids of portableQueryChunks({ values: environmentIds, bindingsPerValue: 1 })) {
                 for (const row of await tx.deploymentEnvironment.findMany({
@@ -291,6 +296,8 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                         telemetryPendingTokenHash: includeAssignment, telemetryPendingTargetLinkId: includeAssignment,
                         contentArtifactId: includeEnvironmentContent, contentHeaderVersion: includeEnvironmentContent,
                         contentBodyVersion: includeEnvironmentContent,
+                        deployerMode: changesIssueStatus, principals: changesIssueStatus && deploymentEnvironmentPrincipalSelect,
+                        runtimeTargetLinkId: !includeEnvironmentContent && !changesIssueStatus,
                         runtimeTargetLink: isRegressionCompare && { select: { activeDeploymentId: true } } },
                 })) rows.set(row.id, row);
             }
@@ -299,12 +306,24 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
             // Source once for these Environment rows and keeps a retained Source's authority.
             const sources = await resolveProjectSourcesAccessInTx(tx, binding.accountId,
                 [...new Set([...rows.values()].map(row => row.projectSourceId))], authentication, { includeDeleted: true });
+            // A share of the running app opens its issues. Its Environment stays redacted, so other telemetry needs the Source.
+            const sharedRuntimeLinks = await readSharedDeploymentRuntimeLinksInTx(tx, binding.accountId,
+                [...rows.values()].flatMap(row => isTelemetryIssueActionV1(actionId) && row.runtimeTargetLinkId && !sources.get(row.projectSourceId)?.ok
+                    ? [row.runtimeTargetLinkId] : []), authentication);
             const facts = environmentIds.map(environmentId => {
                 const row = rows.get(environmentId);
                 const source = row && sources.get(row.projectSourceId);
-                if (!source?.ok || !row) return null;
-                // Compare admits an Environment-wide receipt scan. Exact Link reads use receipt admission.
-                if (isRegressionCompare && !source.canDeployMember) return null;
+                if (!row) return null;
+                if (changesIssueStatus) {
+                    if (!source?.ok || row.deployerMode === undefined || !projectDeploymentEnvironmentIssueAccess(
+                        projectDeploymentSourceAdmission(source), { deletedAt: null, deployerMode: row.deployerMode, principals: row.principals },
+                    ).changeIssueStatus) return null;
+                } else if (isRegressionCompare) {
+                    // Compare admits an Environment-wide receipt scan. Exact Link reads use receipt admission.
+                    if (!(source?.ok && source.canDeployMember)) return null;
+                } else if (!source?.ok && !(row.runtimeTargetLinkId && sharedRuntimeLinks.has(row.runtimeTargetLinkId))) {
+                    return null;
+                }
                 const { contentArtifactId, contentHeaderVersion, contentBodyVersion } = row;
                 return { environmentId, revision: row.revision, capabilities: projectDeploymentTelemetryCapabilities(row),
                     ...(contentArtifactId && contentHeaderVersion !== undefined && contentBodyVersion !== undefined
@@ -472,9 +491,10 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
     if (target?.ok && !loaded.linkGrantOnly && !await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, effectiveLinkId, authentication)) {
         return null;
     }
-    return target?.ok
-        ? { ...target, artifactIds: stripLinkOnlyEnvironmentArtifactId(target.artifactIds, loaded) }
-        : target;
+    if (!target?.ok) return target;
+    const { platformLogContents, ...authorized } = target;
+    return { ...authorized, artifactIds: stripLinkOnlyEnvironmentArtifactId(target.artifactIds, loaded),
+        ...(platformLogContents && loaded.admission.owner.kind === 'team' ? { platformLogContents } : {}) };
 }
 
 function stripLinkOnlyEnvironmentArtifactId(
@@ -593,8 +613,8 @@ export async function readDeploymentTargetAuthorizationInTx(tx: Tx,
             return null;
         }
     }
-    const artifactIds = [environment, link, ...receiptContents].filter(hasDeploymentArtifactContentV1)
-        .map(row => row.contentArtifactId);
+    const contents = [environment, link, ...receiptContents].filter(hasDeploymentArtifactContentV1);
+    const artifactIds = contents.map(row => row.contentArtifactId);
     if (scope.target === 'restore_receipt') {
         const active = link.activeDeploymentId ? await tx.deployment.findFirst({ where: { id: link.activeDeploymentId,
             environmentId: environment.id, targetLinkId: link.id },
@@ -617,7 +637,11 @@ export async function readDeploymentTargetAuthorizationInTx(tx: Tx,
     return { ok: true, artifactIds, ...(!copy ? { receiptTargetLinkId: receipt.targetLinkId } : {}),
         ...(scope.target === 'historical_receipt' && hasDeploymentReceiptContentV1(receipt)
             ? { receiptContent: { contentArtifactId: receipt.contentArtifactId,
-                contentHeaderVersion: receipt.contentHeaderVersion, contentBodyVersion: receipt.contentBodyVersion } } : {}) };
+                contentHeaderVersion: receipt.contentHeaderVersion, contentBodyVersion: receipt.contentBodyVersion } } : {}),
+        ...(scope.target === 'historical_receipt' && link.sourceKind === 'plugin'
+            ? { platformLogContents: contents.map(({ contentArtifactId, contentHeaderVersion, contentBodyVersion }) => ({
+                contentArtifactId, contentHeaderVersion, contentBodyVersion,
+            })) } : {}) };
 }
 
 /** An admitted Project read selects current content membership without repeating Source authority. */

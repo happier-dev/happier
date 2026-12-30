@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import {
+    readDocumentFocusReturnTarget,
     restoreFocusToBestTarget,
     useFocusReturnFallbackRef,
     type FocusReturnTarget,
@@ -63,6 +64,7 @@ export function useExternalSessionOperationActionFocusReturn<TKind extends strin
         if (kind === null || !settled) return;
         if (availableActionKinds.includes(kind)) return;
         pendingKindRef.current = null;
+        if (typeof document !== 'undefined' && readDocumentFocusReturnTarget(document) !== null) return;
         const successor = availableActionKinds
             .map((candidate) => nodesRef.current.get(candidate))
             .find((node) => node !== undefined) ?? null;

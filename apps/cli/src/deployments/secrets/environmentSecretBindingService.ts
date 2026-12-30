@@ -1,6 +1,7 @@
-import { prepareEnvironmentSecretBindingsV1, type EnvironmentSecretInstallation } from '@happier-dev/deployments';
+import { prepareEnvironmentSecretBindingsV1, type EnvironmentSecretInstallation,
+    type EnvironmentSecretMaterialRequestV1, type EnvironmentSecretMaterialV1 } from '@happier-dev/deployments';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
 import { readEnvironmentMachineSecretGrantEnvelope, type MachineSecretGrantIssuerV1, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import type { SavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
@@ -10,8 +11,8 @@ import { sealMachineSecretGrant } from './machineSecretGrant';
 import type { SecretRecipientProof } from './proveSecretRecipient';
 
 /** The Saved Secret could not be read under this operation's custody. */
-const materialMissing = () => new PluginError({ code: 'secret_missing', message: 'Environment binding custody is unavailable',
-    failureCause: { phase: 'deployment.bindings.prepare.material', errorClass: 'Error', errorCode: 'secret_missing', httpStatus: null } });
+const materialMissing = (cause?: ActionFailureCauseV1) => new PluginError({ code: 'secret_missing', message: 'Environment binding custody is unavailable',
+    failureCause: cause ?? { phase: 'deployment.bindings.prepare.material', errorClass: 'Error', errorCode: 'secret_missing', httpStatus: null } });
 
 export type EnvironmentOperationalSecretBinding = Exclude<EnvironmentSecretBindingV1, { purpose: 'variable' }>;
 export type { EnvironmentSecretInstallation };
@@ -38,45 +39,51 @@ export async function prepareEnvironmentSecretBindings(input: Destinations & Rea
     /** Placement mutations supply the prior admitted assignment for exact retained-use comparison. */
     previousDestinations?: Destinations;
     existingGrants: readonly MachineSecretGrantV1[];
-    materializer?: SavedSecretMaterializerV1 | (() => Promise<SavedSecretMaterializerV1>);
+    refreshEarlierGrants?: boolean;
+    writtenVariables?: Parameters<typeof prepareEnvironmentSecretBindingsV1>[0]['writtenVariables'];
+    materializer?: SavedSecretMaterializerV1 | ((
+        requests: readonly EnvironmentSecretMaterialRequestV1[],
+    ) => Promise<SavedSecretMaterializerV1>);
     /** Canonical admission rechecks principal, exact purpose owners, resources, installations and approval. */
     assertCurrent: () => Promise<void>;
     /** Required for keys the Home delivered; absent only when every destination is this computer's own local key. */
     recipientProof?: SecretRecipientProof;
 }>) {
 
-    const materializerFactory = typeof input.materializer === 'function' ? input.materializer : undefined;
-    let materializer: SavedSecretMaterializerV1 | undefined = typeof input.materializer === 'function' ? undefined : input.materializer;
-    let materializerPromise: Promise<SavedSecretMaterializerV1> | undefined;
+    const materializer = input.materializer;
     const secretMark = input.secretAnchor && environmentSecretMarkV1(input.secretAnchor, 'grant');
     try { return await prepareEnvironmentSecretBindingsV1({ ...input,
         existingGrants: input.existingGrants.filter(grant => {
             const envelope = readEnvironmentMachineSecretGrantEnvelope(grant.sealedContent);
             return envelope?.issuer.homeId === input.issuer.homeId
-                && (envelope.secretMark === undefined || envelope.secretMark === secretMark);
+                && (envelope.secretMark === undefined || envelope.secretMark === secretMark)
+                && (!secretMark || !input.refreshEarlierGrants || envelope.v === 3);
         }),
         sealGrant: async draft => {
             const { homeId, accountId } = input.issuer;
             if (!accountId) throw new PluginError({ code: 'client_required', message: 'Grant issuer custody is unavailable' });
             await input.recipientProof?.prove({ machineId: draft.subject.machineId, installationId: draft.subject.installationId,
                 xWingPublicKey: draft.installationXWingPublicKey });
-            return sealMachineSecretGrant({ ...draft, issuer: { homeId, accountId }, ...(secretMark ? { secretMark } : {}) });
+            return sealMachineSecretGrant({ ...draft, issuer: { homeId, accountId }, secretMark, environmentAnchor: input.secretAnchor });
         },
-        ...(input.materializer ? { resolveSecret: async (binding) => {
-            const resolvedMaterializer = materializer ?? (materializerFactory
-                ? await (materializerPromise ??= Promise.resolve().then(() => materializerFactory()))
-                : undefined);
-            if (resolvedMaterializer && !materializer) materializer = resolvedMaterializer;
-            if (!resolvedMaterializer) throw new PluginError({ code: 'client_required', message: 'Environment binding custody is unavailable' });
-            try {
-                const value = materializeSavedSecretReferenceBinding({ requirementName: binding.ref,
-                    binding: { ref: binding.ref, revision: binding.resourceRevision }, materializer: resolvedMaterializer, exactReference: true });
-                if (value == null) throw materialMissing();
-                return value;
-            } catch (error) {
-                if (error instanceof LaunchSecretReferenceOverlayError) throw materialMissing();
-                throw error;
+        ...(materializer ? { resolveSecrets: async (requests) => {
+            const opened = typeof materializer === 'function' ? await materializer(requests) : materializer;
+            const values = new Map<EnvironmentSecretMaterialRequestV1['source'], EnvironmentSecretMaterialV1>();
+            for (const { source, missingGrant, explicitlySet } of requests) {
+                const content = explicitlySet ? opened.resolveContent(source.ref) : null;
+                const refreshExisting = content?.status === 'ready' && content.content.v === 2 && content.content.source.kind === 'external';
+                if (!missingGrant && !refreshExisting) continue;
+                try {
+                    const value = materializeSavedSecretReferenceBinding({ requirementName: source.ref,
+                        binding: { ref: source.ref, revision: source.resourceRevision }, materializer: opened, exactReference: true });
+                    if (value == null) throw materialMissing();
+                    values.set(source, { value, refreshExisting });
+                } catch (error) {
+                    if (error instanceof LaunchSecretReferenceOverlayError) throw materialMissing(error.failureCause);
+                    throw error;
+                }
             }
+            return values;
         } } : {}),
     }); } catch (error) {
         if (error instanceof Error && 'code' in error && (error.code === 'secret_missing'

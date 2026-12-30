@@ -1,8 +1,9 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { AppPaneProvider, useAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
 import { createWorkspaceFileDetailsTab } from '@/components/appShell/panes/details/fileDetailsTab';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
@@ -15,7 +16,7 @@ import {
 import { KeyboardShortcutProvider } from '@/keyboard/KeyboardShortcutProvider';
 import { storage } from '@/sync/domains/state/storage';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 
@@ -34,8 +35,11 @@ vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createT
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('expo-image', () => ({ Image: 'Image' }));
 
-installDisconnectedServerSocketBoundary();
+const network = await installSessionOpsNetworkBoundary();
+afterAll(() => network.dispose());
 await loadSyncSingletonForTests();
+// The host loads the Session scope lazily; without it the first commit is still empty.
+await import('@/components/sessions/viewer/SessionViewerDestinationScope');
 
 const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
 
@@ -107,6 +111,11 @@ function createPaneDispatchHarness() {
 }
 
 describe('W30-G pane subscription & shell isolation cost contracts', () => {
+    let homeId: string;
+    beforeEach(async () => {
+        homeId = (await network.addHome('https://pane-cost.test', 'viewer')).id;
+    });
+
     it('AppScopeRightSidebarProvider and ActionRail do 0 commits on unrelated details/bottom/main pane mutations', async () => {
         const scopeId = 'app';
         const harness = createPaneDispatchHarness();
@@ -256,12 +265,12 @@ describe('W30-G pane subscription & shell isolation cost contracts', () => {
                 },
                 {
                     wrapper: ({ children }) => (
-                        <KeyboardShortcutProvider handlers={{}}>
+                        <InjectedAuthProvider credentials={null}><KeyboardShortcutProvider handlers={{}}>
                             <AppPaneProvider>
                                 <harness.DispatchCapture />
                                 <DestinationInstanceHost
                                     tabId="t1"
-                                    ref={{ kind: 'session', params: { id: 's-term' } }}
+                                    ref={{ kind: 'session', params: { id: 's-term', serverId: homeId } }}
                                     pathname="/session/s-term"
                                     focused
                                     visible
@@ -270,7 +279,7 @@ describe('W30-G pane subscription & shell isolation cost contracts', () => {
                                     {children}
                                 </DestinationInstanceHost>
                             </AppPaneProvider>
-                        </KeyboardShortcutProvider>
+                        </KeyboardShortcutProvider></InjectedAuthProvider>
                     ),
                 },
             );
@@ -365,18 +374,18 @@ describe('W30-G pane subscription & shell isolation cost contracts', () => {
                 hookRenders += 1;
                 return useSessionWorkOpeners({
                     sessionId: 'lead-cost',
-                    serverId: 'home-1',
+                    serverId: homeId,
                     scopeId,
                     subagents,
                 });
             },
             {
                 wrapper: ({ children }) => (
-                    <AppPaneProvider>
+                    <InjectedAuthProvider credentials={null}><AppPaneProvider>
                         <harness.DispatchCapture />
                         <DestinationInstanceHost
                             tabId="lead-cost"
-                            ref={{ kind: 'session', params: { id: 'lead-cost' } }}
+                            ref={{ kind: 'session', params: { id: 'lead-cost', serverId: homeId } }}
                             pathname="/session/lead-cost"
                             focused
                             visible
@@ -384,7 +393,7 @@ describe('W30-G pane subscription & shell isolation cost contracts', () => {
                         >
                             {children}
                         </DestinationInstanceHost>
-                    </AppPaneProvider>
+                    </AppPaneProvider></InjectedAuthProvider>
                 ),
             },
         );
@@ -444,7 +453,7 @@ describe('W30-G pane subscription & shell isolation cost contracts', () => {
                 result: null,
             } as unknown as ToolCall;
 
-            const terminalRef = { current: null };
+            const getSelection = () => null;
             const subscribeSelection = () => () => {};
 
             let askCommits = 0;
@@ -472,7 +481,7 @@ describe('W30-G pane subscription & shell isolation cost contracts', () => {
                                     workspaceScope: { serverId, machineId: 'm-1', rootPath: '/repo' },
                                     sessionId,
                                 }}
-                                terminalRef={terminalRef}
+                                getSelection={getSelection}
                                 subscribeSelection={subscribeSelection}
                                 active
                             />

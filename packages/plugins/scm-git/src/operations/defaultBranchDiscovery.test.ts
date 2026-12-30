@@ -35,7 +35,7 @@ describe('default branch discovery without a remote HEAD', () => {
             }] : [];
             return new Response(JSON.stringify(url.includes('/pulls?') ? pullRequests : {
                 full_name: 'acme/repo', name: 'repo', html_url: 'https://github.com/acme/repo',
-                clone_url: 'https://github.com/acme/repo.git', private: false, default_branch: 'main',
+                clone_url: 'https://github.com/acme/repo.git', private: false, visibility: 'public', default_branch: 'main',
             }), { status: 200, headers: { 'content-type': 'application/json' } });
         };
         const resolveToken = async () => ({ kind: 'available' as const, token: 'fixture-token', profileKey: 'fixture' });

@@ -41,6 +41,7 @@ import { readWidgetDescriptor } from '@/components/widgets/widgetCatalog';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { LocalServiceLauncherSnapshotV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { useLocalServiceLiveFeeds } from '@/components/sessions/localServices/useLocalServiceLiveFeeds';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { resolveMachineDaemonReadServerId } from '@/sync/domains/machines/useMachineDaemonReadTarget';
 import { resolveMachineTargetForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { resolveWorkspaceScopeForSession } from '@/sync/domains/session/resolveWorkspaceScopeForSession';
@@ -61,15 +62,17 @@ const boundary = vi.hoisted(() => ({
 }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
+let browserEnabled = true;
 let managedBrowserRelay: Awaited<ReturnType<typeof createServedMachineActionRelay>> | null = null;
 const runtime = installSessionPaneRuntimeTestHarness({
     sessionId: 'session-a',
     credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) },
-    features: () => createRootLayoutFeaturesResponse({ features: { browser: { enabled: true }, localServices: { enabled: true } } }),
+    features: () => createRootLayoutFeaturesResponse({ features: { browser: { enabled: browserEnabled }, localServices: { enabled: true } } }),
     request: async (input, init) => {
         const requestUrl = new URL(input instanceof Request ? input.url : String(input));
         const path = requestUrl.pathname;
@@ -163,6 +166,7 @@ async function renderServices() {
     return screen;
 }
 beforeEach(async () => {
+    browserEnabled = true;
     await prepareWarmCacheEncryptionKey();
     clearDaemonMergedProjectionCacheForTests();
     forgetPluginUiProjectionAdmissionSnapshots({ serverId: runtime.serverId, accountId: 'account-a' });
@@ -371,6 +375,55 @@ describe('Companion glance consumed owners', () => {
         expect(otherCounter.read().commits).toBe(0);
         await home.unmount();
         await other.unmount();
+    });
+
+    it('follows a listenerless managed worker without opening the empty Machine launcher', async () => {
+        const empty = plainMachine({ id: 'empty', activeAt: Date.now() });
+        const machine = plainMachine({ id: 'worker-machine', activeAt: Date.now() });
+        const scope = runtime.accountScope!;
+        const withSummary = (machineRow: typeof machine, runningCount: number, version: number): typeof machine => ({
+            ...machineRow, daemonStateVersion: version,
+            daemonState: { status: 'running', localServices: { v: 1, state: 'ready', runningCount } },
+        });
+        await publishMachineInventoryForTest(scope, [
+            withSummary(empty, 0, empty.daemonStateVersion), withSummary(machine, 0, machine.daemonStateVersion),
+        ]);
+        const publish = (runningCount: number, revision: number) => {
+            storage.getState().applyMachines([withSummary(machine, runningCount, machine.daemonStateVersion + revision)], false, {
+                sourceServerId: scope.serverId, sourceAccountId: scope.accountId,
+            });
+            expect(resolveServerScopedMachine(storage.getState(), scope.serverId, machine.id)?.daemonState?.localServices)
+                .toEqual({ v: 1, state: 'ready', runningCount });
+        };
+        const launcher = LocalServiceLauncherSnapshotV1Schema.parse({
+            v: 1, machineId: machine.id, updatedAt: 1235,
+            targets: [{ id: 'worker', machineId: machine.id, source: 'managed_service', title: 'Worker',
+                declaration: { workspaceRefId: 'checkout-1', selection: { kind: 'manifest', name: 'worker' } },
+                confidence: 'high', state: 'available', serviceState: 'running', endpointKind: 'none', actions: ['manage'] }],
+        });
+        boundary.rpc.mockImplementation(async ({ method, machineId }: { method: string; machineId: string }) => {
+            if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH) return new Promise(() => {});
+            return method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT
+                ? { protocolVersion: 1, snapshot: launcher }
+                : { protocolVersion: 1, snapshot: { v: 1, machineId, generatedAt: 1234, refreshState: 'idle', entries: [], diagnostics: [] } };
+        });
+        const launcherReads = () => boundary.rpc.mock.calls.flatMap(([input]) =>
+            input.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT ? [input.machineId] : []);
+        const home = await renderHook(() => useAppLocalServicesGlance(runtime.serverId), { wrapper: runtime.Wrapper });
+        try {
+            await vi.waitFor(() => expect(home.getCurrent()).toMatchObject({ kind: 'ready', rows: [], listedMachineCount: 2 }));
+            expect(launcherReads()).toEqual([]);
+            await act(async () => { publish(1, 1); });
+            await vi.waitFor(() => expect(launcherReads()).toEqual([machine.id]));
+            await vi.waitFor(() => expect(home.getCurrent()).toMatchObject({
+                runningCount: 1, rows: [{ machineId: machine.id, title: 'Worker' }],
+            }));
+            await act(async () => { publish(0, 2); });
+            await vi.waitFor(() => expect(home.getCurrent()).toMatchObject({ runningCount: 0, rows: [] }));
+            expect(launcherReads()).toEqual([machine.id]);
+        } finally {
+            await home.unmount();
+        }
     });
 
     it.each([1, 2])('Home Services reads each of %i online Machines once, independent of checkouts, and reports offline Machines', async onlineCount => {
@@ -610,7 +663,7 @@ describe('Companion glance consumed owners', () => {
         await act(async () => { screen.pressByTestId('session_summary.surface-fact-changes'); screen.pressByTestId('changes.surface.open'); });
         expect(navigationWrites.mock.calls.map(([, , href]) => href)).toEqual([
             `/session/session-b?serverId=${runtime.serverId}&right=git`,
-            `/session/session-b/details?serverId=${runtime.serverId}&details=scmReview`,
+            `/session/session-b/details?serverId=${runtime.serverId}&details=scmReview&comparison=workingTree`,
         ]);
         expect(parseSessionPaneUrlState({ right: 'git' })).toEqual({ rightTabId: 'git' });
     });
@@ -748,6 +801,23 @@ describe('Companion glance consumed owners', () => {
         await flushHookEffects({ cycles: 6 });
         expect(screen.findByTestId('services.error-action')).toBeNull();
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('widgetGlances.nothingRunning'));
+    });
+
+    it('explains a refused Browser open and keeps Services visible', async () => {
+        browserEnabled = false;
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.alert).mockClear();
+        boundary.rpc.mockImplementation(({ method }: { method: string }) => method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH
+            ? new Promise(() => {}) : Promise.resolve(successfulRead(method, [serviceTarget])));
+        const screen = await renderServices();
+        const row = 'services.row.inventory:web';
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId(`${row}.open`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`${row}.open`);
+            await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(
+                'web', expect.any(String), expect.arrayContaining([expect.objectContaining({ text: 'common.details' })])));
+            expect(screen.findByTestId(row)).not.toBeNull();
+        } finally { await screen.unmount(); }
     });
 
     it('retains launcher rows and offers Retry after a launcher refresh fails', async () => {

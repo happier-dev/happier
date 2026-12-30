@@ -9,6 +9,7 @@ import {
   NotificationChannelRecordV1Schema,
 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 
+import { createInitialHostRuntimeActivityMutation } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
 import * as persistence from '@/persistence';
 import {
   getActiveAccountSettingsSnapshot,
@@ -20,9 +21,13 @@ import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSe
 import {
   bindApiSessionSocketPairMock,
   createApiSessionSocketStub,
+  createSessionRuntimeActivityHomeStub,
+  createSessionTranscriptHomeStub,
+  resolveApiSessionSocketDefaultAck,
 } from '@/testkit/backends/apiSessionSocketHarness';
 import { createTestApiSessionClient } from '@/testkit/backends/createTestApiSessionClient';
 import { createPlainSessionFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 
 const { mockIo } = vi.hoisted(() => ({ mockIo: vi.fn() }));
 // Only the network transports are replaced; the Session client, its change sync and the catalog owners stay real.
@@ -32,24 +37,52 @@ describe('Session client Account catalog convergence', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
     resetActiveAccountSettingsSnapshotForTests();
   });
 
-  it('re-reads a demanded notification channel catalog when its Account row changes', async () => {
+  it.each(['catalog', 'settings'] as const)('converges %s from Account changes', async (scenario) => {
+    const reconnect = scenario === 'settings';
     const testHome = await mkdtemp(
       join(tmpdir(), 'happier-notification-catalog-change-'),
     );
     vi.stubEnv('HAPPIER_HOME_DIR', testHome);
+    vi.stubEnv('HAPPIER_SERVER_URL', 'http://127.0.0.1:3000');
     const { reloadConfiguration } = await import('@/configuration');
     reloadConfiguration();
     const { ApiSessionClient } = await import('@/api/session/sessionClient');
-    const sessionSocket = createApiSessionSocketStub();
+    const sessionId = 'catalog-change';
+    const machineId = 'catalog-change-machine';
+    const transcriptHome = createSessionTranscriptHomeStub();
+    const activityHome = createSessionRuntimeActivityHomeStub({ machineId });
+    const createSessionSocket = (id: string) => createApiSessionSocketStub({
+      id,
+      emitWithAck: (event, payload) => transcriptHome.answer(event, payload)
+        ?? activityHome.answer(event, payload)
+        ?? resolveApiSessionSocketDefaultAck(event, payload),
+    });
+    const sessionSocket = createSessionSocket('initial-session-connection');
+    const replacementSocket = createSessionSocket('replacement-session-connection');
     const userSocket = createApiSessionSocketStub();
     bindApiSessionSocketPairMock(mockIo, {
       sessionSocket,
       userSocket,
-      fallbackSocket: sessionSocket,
+      fallbackSocket: replacementSocket,
     });
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname !== '/v1/features') return new Response(null, { status: 404 });
+      return Response.json({
+        features: {},
+        capabilities: {
+          session: {
+            pendingInput: { protocolVersion: 1 },
+            runtimeActivity: { protocolVersion: 2 },
+            publisherAuthority: { protocolVersion: 1 },
+          },
+        },
+      });
+    }));
     const credentials = {
       token: `header.${Buffer.from(JSON.stringify({ sub: 'catalog-change-account' })).toString('base64url')}.signature`,
       encryption: null,
@@ -82,32 +115,44 @@ describe('Session client Account catalog convergence', () => {
       url: 'https://hooks.example.test/ready',
       signingSecretRef: null,
     });
+    let changesAvailable = !reconnect;
     vi.spyOn(axios, 'get').mockImplementation(async (input) => {
       const url = new URL(String(input));
+      if (url.pathname === '/v1/auth/ping')
+        return { status: 200, data: {} };
+      if (url.pathname === `/v1/access-keys/${sessionId}/${machineId}`)
+        return { status: 200, data: { accessKey: 'fixture-access-key' } };
       if (url.pathname === '/v1/account/profile')
         return { status: 200, data: { id: 'catalog-change-account' } };
-      if (url.pathname.includes('changes'))
+      if (url.pathname.includes('changes')) {
+        if (!changesAvailable) return { status: 200, data: { nextCursor: 0, changes: [] } };
         return {
           status: 200,
           data: {
             nextCursor: 9,
             changes: [
               {
-                cursor: 9,
+                cursor: reconnect ? 7 : 9,
                 kind: 'account',
                 entityId: NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1,
                 changedAt: 2,
               },
+              ...(reconnect ? [
+                { cursor: 8, kind: 'account', entityId: 'self', changedAt: 2, hint: { settingsVersion: 8 } },
+                { cursor: 9, kind: 'session', entityId: sessionId, changedAt: 2,
+                  hint: { pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 } },
+              ] : []),
             ],
           },
         };
+      }
       if (url.pathname === '/v1/account/encryption/currentness')
         return {
           status: 200,
           data: {
             mode: 'plain',
             version: 1,
-            settingsVersion: 7,
+            settingsVersion: reconnect ? 8 : 7,
             signingKeyFingerprint: null,
             contentKeyFingerprint: null,
             updatedAt: 1,
@@ -125,7 +170,8 @@ describe('Session client Account catalog convergence', () => {
       if (url.pathname === '/v2/account/settings')
         return {
           status: 200,
-          data: { version: 7, content: { t: 'plain', v: {} } },
+          data: { version: reconnect ? 8 : 7, content: { t: 'plain',
+            v: reconnect ? { sessionPendingQueueDeliveryTiming: 'after_runtime_idle' } : {} } },
         };
       if (url.pathname === '/v1/account/saved-secrets/resources/materials')
         return { status: 200, data: { resources: [] } };
@@ -133,12 +179,37 @@ describe('Session client Account catalog convergence', () => {
       if (empty) return empty;
       return { status: 404, data: {} };
     });
+    const followInvalidated = vi.fn();
     const client = createTestApiSessionClient(
       ApiSessionClient,
       credentials.token,
-      createPlainSessionFixture({ id: 'catalog-change' }),
+      createPlainSessionFixture({ id: sessionId, metadata: createTestMetadata({ machineId }) }),
+      {
+        initialRegisteredSessionStateFieldMutations: [createInitialHostRuntimeActivityMutation({
+          sessionId,
+          agentRuntimeApplicability: 'supported',
+        })],
+        onSessionFollowInvalidated: followInvalidated,
+      },
     );
     try {
+      const timingAtPending: Array<string | undefined> = [];
+      client.on('metadata-updated', () => {
+        const pending = client.getPendingQueueState();
+        if (pending.known && pending.pendingCount > 0) {
+          timingAtPending.push(getActiveAccountSettingsSnapshot()?.settings.sessionPendingQueueDeliveryTiming);
+        }
+      });
+      if (reconnect) {
+        await vi.waitFor(() => expect(followInvalidated).toHaveBeenCalled());
+        sessionSocket.connected = false;
+        sessionSocket.trigger('disconnect', 'transport close');
+        changesAvailable = true;
+        await vi.waitFor(() => expect(client.getPendingQueueState()).toMatchObject({ known: true, pendingCount: 1 }));
+        expect(timingAtPending[0]).toBe('after_runtime_idle');
+        return;
+      }
+
       // The live Account change hint, as the shared update connection delivers it.
       await (
         client as unknown as {

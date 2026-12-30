@@ -36,6 +36,7 @@ describe('headless Usage History Account transport', () => {
         { placement: 'session-signed', accountMode: 'plain', sessionMode: 'plain', includeComparison: true },
         { placement: 'session-signed', accountMode: 'e2ee', sessionMode: 'plain', includeComparison: false },
         { placement: 'session-signed', accountMode: 'e2ee', sessionMode: 'e2ee', includeComparison: false },
+        { placement: 'direct', accountMode: 'plain', sessionMode: 'plain', includeComparison: false, interruption: 'incomplete transcript' },
         { placement: 'direct', accountMode: 'plain', sessionMode: 'plain', includeComparison: false, interruption: 'bodyless 503' },
         { placement: 'direct', accountMode: 'e2ee', sessionMode: 'e2ee', includeComparison: false, interruption: 'later-page 404' },
     ] as const)('uses $placement requester custody with a $accountMode Account and $sessionMode Session ($interruption)', async testCase => {
@@ -149,6 +150,8 @@ describe('headless Usage History Account transport', () => {
             return { ...response, results: response.results.map(row => row.detail?.status === 200 ? {
                 ...row,
                 detail: { status: 200, body: { session } },
+                ...(interrupted && interruption === 'incomplete transcript' && row.messageEvidence
+                    ? { messagesComplete: false } : {}),
                 ...(sessionMode === 'e2ee' && row.messagesComplete === true ? {
                     messages: { status: 200, body: interrupted && interruption === 'later-page 404' && privateMaterial
                         ? { messages: [{ id: 'opaque', seq: 1, localId: null, createdAt: 150,
@@ -186,11 +189,18 @@ describe('headless Usage History Account transport', () => {
             externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: 'installation',
         }), clientActionExecute: async () => ({ ok: false, errorCode: 'unavailable', error: 'noClient' }) });
         const execute = (sessionId: string) => executor.execute(USAGE_HISTORY_ACTION_IDS.read, {
-            query: { ...fixture.query(sessionId), includeComparison },
-        }, { surface: 'agent', serverId: 'home', authority: 'account_automation', bypassApprovals: true,
+            query: { ...fixture.query(sessionId), includeComparison,
+                ...(interruption === 'incomplete transcript' ? { period: { relative: '7days' } } : {}) },
+        }, { surface: interruption === 'incomplete transcript' ? 'cli' : 'agent', serverId: 'home', authority: 'account_automation', bypassApprovals: true,
             ...(signed ? { externalActionExecutionAuthorization: authority, externalActionTarget: target } : {}) });
         try {
-            if (interruption) {
+            if (interruption === 'incomplete transcript') {
+                expect(await execute(session.id)).toEqual({ ok: true, result: { status: 'partial',
+                    progress: { selected: 1, notRead: 1, completed: 0, failed: 0 },
+                } });
+                expect(writes).toEqual([]);
+                interrupted = false;
+            } else if (interruption) {
                 expect(await execute(session.id)).toMatchObject({ ok: true, result: { status: 'partial',
                     errorCode: interruption === 'bodyless 503' ? 'server_error' : 'usage_session_evidence_read_failed',
                     progress: { completed: 0, failed: interruption === 'bodyless 503' ? 0 : 1 },

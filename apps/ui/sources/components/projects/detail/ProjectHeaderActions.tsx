@@ -32,6 +32,7 @@ const stylesheet = StyleSheet.create((theme) => ({
  */
 export type ProjectHeaderActionsProps = Readonly<{
     testIdPrefix: string;
+    serverId?: string | null;
     showWorktreesButton: boolean;
     showWorkspaceExperienceButton?: boolean;
     workspaceExperienceToggleA11yLabel?: string;
@@ -85,6 +86,7 @@ export const ProjectHeaderActions = React.memo((props: ProjectHeaderActionsProps
                     size={size}
                     iconColor={glyphColor}
                     interactiveTargetGapPx={ACTION_GAP_PX}
+                    serverId={props.serverId}
                     onPress={props.onOpenBrowser}
                 />
             ) : null}

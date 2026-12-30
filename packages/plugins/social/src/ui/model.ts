@@ -3,9 +3,13 @@ import { normalizePublicMediaDeliveryUrl, type Article } from '../providers/cont
 import { nativeProvider } from '../providerRegistry.js';
 import { missingPostRequirement } from '../providers/partRequirements.js';
 import { SOCIAL_PLUGIN_ID } from '../actionIds.js';
-import { isSocialQueuePost, type scheduledPublicationClaim, type StoredAttachment } from '../postRecords.js';
+import { isSocialQueuePost, type scheduledPublicationClaim, type StoredAttachment, type StoredPart } from '../postRecords.js';
+import type { UnconfirmedPublication } from '../providers/contract.js';
 import { getDateTimeFormatter, socialCalendarDate, socialCalendarDayFilter, zonedDate } from '../postDates.js';
 
+import { accountKey, resolveDraft, type DraftOverrides } from '../postDraft.js';
+
+export { accountKey } from '../postDraft.js';
 export { formatSocialDateTime, socialCalendarDate } from '../postDates.js';
 
 /**
@@ -29,6 +33,7 @@ export type SocialAccountFacts = Readonly<{
   handle: string;
   displayName: string;
   profileUrl?: string;
+  secretLocation?: 'broker';
   /** The Connected Account owner's health: a refresh token was refused or a sign-in expired (AI-7). */
   reconnectRequired: boolean;
   /** What the Connected Account owner says about the connection ("your X app "Lumen for Happier""). */
@@ -61,6 +66,7 @@ export type SocialOutcome =
     }>
   | Readonly<{
       status: 'outcome_unknown';
+      code?: UnconfirmedPublication['code'];
       posts: readonly SocialPublishedPostRef[];
       failedIndex: number;
       profileUrl: string;
@@ -95,7 +101,7 @@ export type SocialScheduledPostFacts = Readonly<{
 export type SocialPostAttention =
   | Readonly<{ kind: 'missed'; machineName: string }>
   | Readonly<{ kind: 'mediaMissing'; fileName: string; directory: string }>
-  | Readonly<{ kind: 'notConfirmed'; profileUrl?: string; code?: typeof scheduledPublicationClaim.code; published?: readonly SocialPublishedPostRef[] }>
+  | Readonly<{ kind: 'notConfirmed'; profileUrl?: string; code?: typeof scheduledPublicationClaim.code | UnconfirmedPublication['code']; published?: readonly SocialPublishedPostRef[] }>
   | Readonly<{
       kind: 'partial';
       published: readonly SocialPublishedPostRef[];
@@ -216,11 +222,15 @@ export function socialCalendarDays(
   );
 }
 
-function dayGroupFromDays(days: number): SocialQueueGroupKey {
+/** Monday first, as the calendar's weeks run. */
+const mondayIndex = (utcDay: number) => (new Date(utcDay).getUTCDay() + 6) % 7;
+
+/** `daysLeft`: the days of this week after today, so the queue's weeks are the calendar's. */
+function dayGroupFromDays(days: number, daysLeft: number): SocialQueueGroupKey {
   if (days <= 0) return 'today';
   if (days === 1) return 'tomorrow';
-  if (days < 7) return 'thisWeek';
-  if (days < 14) return 'nextWeek';
+  if (days <= daysLeft) return 'thisWeek';
+  if (days <= daysLeft + 7) return 'nextWeek';
   return 'later';
 }
 
@@ -302,7 +312,7 @@ function attentionOf(
     return {
       kind: 'notConfirmed',
       profileUrl: ('profileUrl' in outcome && outcome.profileUrl) || account.profileUrl,
-      ...('code' in outcome && outcome.code === 'publish_in_progress' ? { code: outcome.code } : {}),
+      ...('code' in outcome && (outcome.code === 'publish_in_progress' || outcome.code === 'reconnect_required') ? { code: outcome.code } : {}),
       ...('posts' in outcome && outcome.posts?.length ? { published: outcome.posts } : {}),
     };
   if (outcome?.status === 'partial' || (outcome?.status === 'failed' && outcome.posts?.length && outcome.failedIndex !== undefined))
@@ -400,10 +410,6 @@ export function projectSocialPublished(input: Readonly<{
  * The Queue: every post still owed to the person or the network. Published posts leave it; a cancelled post leaves
  * it; anything that needs the person leads, oldest first, then the rest by the day it goes out.
  */
-export function accountKey(id: string, network: string, pluginId = SOCIAL_PLUGIN_ID) {
-  return JSON.stringify([pluginId, network, id]);
-}
-
 const QUEUE_GROUP_RANK: Readonly<Record<SocialQueueGroupKey, number>> = {
   needsYou: 0,
   today: 1,
@@ -426,6 +432,8 @@ export function projectSocialQueue(
   );
   const qualifiedAccounts = new Map(input.accounts.map(account => [accountKey(account.id, account.network, account.service?.pluginId), account]));
   const nowDay = startOfDay(input.now, input.timeZone);
+  const today = zonedDate(input.now, input.timeZone);
+  const daysLeft = 6 - mondayIndex(Date.UTC(today.year, today.month - 1, today.day));
   const queued: SocialQueuedPost[] = [];
   for (const post of input.posts) {
     const account = post.service
@@ -448,7 +456,7 @@ export function projectSocialQueue(
       group:
         attention !== null
           ? 'needsYou'
-          : dayGroupFromDays(Math.round((startOfDay(post.scheduledAt, input.timeZone) - nowDay) / DAY)),
+          : dayGroupFromDays(Math.round((startOfDay(post.scheduledAt, input.timeZone) - nowDay) / DAY), daysLeft),
     });
   }
   return queued.sort(
@@ -509,7 +517,7 @@ export function countUnansweredReplies(
 
 // ---- the one filter pattern: conditions the page holds, said as tokens while on ----
 
-export type SocialFilterFieldId = 'account' | 'state' | 'replies';
+export type SocialFilterFieldId = 'account' | 'state';
 export type SocialCondition = Readonly<{
   fieldId: SocialFilterFieldId;
   operator: 'is' | 'is_not';
@@ -590,21 +598,13 @@ export function socialQueueMatches(
   );
 }
 
-/** `replies`: `unanswered` (a reply waits for you) or `answered` (every reply has yours). */
 export function socialPublishedMatches(
   post: SocialPublishedPost,
   query: string,
   conditions: readonly SocialCondition[],
 ): boolean {
-  const waiting = post.replies.some((reply) => reply.answered === false);
-  const answered = post.replies.length > 0 && post.replies.every((reply) => reply.answered === true);
-  return (
-    matchesText(query, post.account, post.parts) &&
-    holds(conditions, 'account', (id) => id === post.account.id) &&
-    holds(conditions, 'replies', (state) =>
-      state === 'unanswered' ? waiting : answered,
-    )
-  );
+  return matchesText(query, post.account, post.parts) &&
+    holds(conditions, 'account', (id) => id === post.account.id);
 }
 
 export function socialReplyMatches(
@@ -619,15 +619,7 @@ export function socialReplyMatches(
     [reply.text, reply.author.name, reply.author.handle].some((value) =>
       value.toLocaleLowerCase().includes(needle),
     );
-  return (
-    text &&
-    holds(conditions, 'account', (id) => id === post.account.id) &&
-    holds(
-      conditions,
-      'replies',
-      (state) => reply.answered === (state === 'answered'),
-    )
-  );
+  return text && holds(conditions, 'account', (id) => id === post.account.id);
 }
 
 // ---- words the cards read: exact times in the person's zone ----
@@ -710,7 +702,6 @@ function dateKeyOfUtcDay(utcDay: number): string {
 export function socialCalendarRange(view: SocialCalendarView, anchor: number, timeZone: string, now = anchor): SocialCalendarRange {
   const { year, month, day } = zonedDate(anchor, timeZone);
   const today = socialCalendarDate(now, timeZone);
-  const mondayIndex = (utcDay: number) => (new Date(utcDay).getUTCDay() + 6) % 7;
   let first: number;
   let last: number;
   if (view === 'month') {
@@ -739,13 +730,17 @@ export function socialCalendarRange(view: SocialCalendarView, anchor: number, ti
   return { view, anchor, days };
 }
 
-/** The anchor one month or one week before (`-1`) or after (`1`) the given one, at the same wall-clock day. */
+/** The same weekday in the requested week, or the first day of the requested month. */
 export function shiftSocialCalendarAnchor(view: SocialCalendarView, anchor: number, step: number, timeZone: string): number {
   const { year, month, day } = zonedDate(anchor, timeZone);
-  const offset = anchor - Date.UTC(year, month - 1, day);
-  if (view === 'week') return anchor + step * 7 * DAY;
-  // Clamp to the 1st so a 31st never skips a short month.
-  return Date.UTC(year, month - 1 + step, 1) + offset;
+  const targetDay = view === 'week'
+    ? Date.UTC(year, month - 1, day + step * 7)
+    : Date.UTC(year, month - 1 + step, 1);
+  const noonUtc = targetDay + DAY / 2;
+  const observed = zonedDate(noonUtc, timeZone);
+  const observedDay = Date.UTC(observed.year, observed.month - 1, observed.day);
+  // Move half a day toward the target when UTC noon lands outside its local date.
+  return noonUtc + (targetDay - observedDay) / 2;
 }
 
 function calendarStatus(post: SocialQueuedPost): SocialCalendarStatus {
@@ -869,6 +864,7 @@ export function projectSocialCampaigns(input: Readonly<{
 
 export type SocialDraftTarget = Readonly<{
   account: SocialAccountFacts;
+  part: StoredPart;
   requirement: ReturnType<typeof missingPostRequirement>;
   /** The draft's length in the network's own unit; `null` when the account's limits are not known yet. */
   count: number | null;
@@ -882,37 +878,33 @@ export type SocialDraftTarget = Readonly<{
 /** A share of the limit past which a counter turns amber; the shared thread preview uses the same share. */
 const NEAR_LIMIT = 0.9;
 
-/** A network's own copy for the draft's one part. */
-export type SocialNetworkOverride = Readonly<{ text?: string; article?: Article }>;
-
 export function socialDraftTargets(input: Readonly<{
   text: string;
   accounts: readonly SocialAccountFacts[];
   selected: readonly string[];
   media?: readonly StoredAttachment[];
-  /** Per network (service local id), the copy that replaces the shared text or adds an article. */
-  overrides?: Readonly<Record<string, SocialNetworkOverride>>;
   /**
    * Home publishes this post at its scheduled time, and Growth's scheduled media delivery gives each Artifact image the
    * public link these networks fetch. Posting now has no such link.
    */
   homeDelivery?: boolean;
-}>): readonly SocialDraftTarget[] {
+} & DraftOverrides>): readonly SocialDraftTarget[] {
   const chosen = new Set(input.selected);
   const media = input.media ?? [];
   const unlinked = media.some((attachment) => normalizePublicMediaDeliveryUrl(attachment.mediaDeliveryUrl) === null
     && !(attachment.mediaDeliveryUrl === undefined && input.homeDelivery && attachment.artifactId && attachment.artifactRevision));
   return input.accounts.filter((account) => chosen.has(account.id)).map((account) => {
-    const override = input.overrides && Object.hasOwn(input.overrides, account.network) ? input.overrides[account.network] : undefined;
-    const text = override?.text ?? input.text;
+    const [part] = resolveDraft([{ text: input.text, ...(media.length ? { media } : {}) }], input, {
+      accountId: account.id, service: account.service ?? { pluginId: SOCIAL_PLUGIN_ID, localId: account.network },
+    });
     const native = !account.service || account.service.pluginId === SOCIAL_PLUGIN_ID;
-    const requirement = native ? missingPostRequirement(account.network, { media, ...(override?.article ? { article: override.article } : {}) }) : null;
+    const requirement = native ? missingPostRequirement(account.network, part!) : null;
     const needsPublicMediaLink = native && unlinked && nativeProvider(account.network)?.requiresPublicMediaUrl === true;
     const constraints = account.constraints;
-    if (constraints === undefined) return { account, requirement, count: null, max: null, state: 'unknown' as const, needsPublicMediaLink };
-    const count = measureApprovalPostLength(text, constraints.lengthUnit);
+    if (constraints === undefined) return { account, part: part!, requirement, count: null, max: null, state: 'unknown' as const, needsPublicMediaLink };
+    const count = measureApprovalPostLength(part!.text, constraints.lengthUnit);
     const max = constraints.maxLength;
-    return { account, requirement, count, max, needsPublicMediaLink,
+    return { account, part: part!, requirement, count, max, needsPublicMediaLink,
       state: count > max ? 'over' as const : count > max * NEAR_LIMIT ? 'near' as const : 'ok' as const };
   });
 }

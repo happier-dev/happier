@@ -11,27 +11,35 @@ import {
 } from './storage';
 import type { ReleaseNotesManifest, ReleaseNotesRelease } from './types';
 
+const bundledManifest = parseReleaseNotesManifest(bundledManifestRaw);
 let inMemoryManifest: ReleaseNotesManifest | null | undefined = undefined;
 
 function loadInitialManifest(): ReleaseNotesManifest | null {
-    // Prefer cached remote manifest if it parses; fall back to bundled.
     const cached = getCachedManifestRaw();
     if (cached) {
         try {
             const parsed = parseReleaseNotesManifest(JSON.parse(cached));
             if (parsed) return parsed;
         } catch {
-            // fall through to bundled
+            // Ignore an invalid cached remote manifest.
         }
     }
-    return parseReleaseNotesManifest(bundledManifestRaw);
+    return null;
 }
 
 export function getActiveManifest(): ReleaseNotesManifest | null {
     if (inMemoryManifest === undefined) {
         inMemoryManifest = loadInitialManifest();
     }
-    return inMemoryManifest;
+    const releaseId = getCurrentReleaseId();
+    if (findReleaseForId(bundledManifest, releaseId) && !findReleaseForId(inMemoryManifest, releaseId)) {
+        return bundledManifest;
+    }
+    return inMemoryManifest ?? bundledManifest;
+}
+
+export function usesBundledReleaseNotesAssets(): boolean {
+    return getActiveManifest() === bundledManifest && findReleaseForId(bundledManifest, getCurrentReleaseId()) !== null;
 }
 
 export function commitRemoteManifest(rawJsonText: string): ReleaseNotesManifest | null {
@@ -44,8 +52,8 @@ export function commitRemoteManifest(rawJsonText: string): ReleaseNotesManifest 
     if (!parsed) {
         return null;
     }
-    setCachedManifestRaw(rawJsonText);
     inMemoryManifest = parsed;
+    setCachedManifestRaw(rawJsonText);
     emitReleaseNotesRuntimeChanged();
     return parsed;
 }

@@ -18,6 +18,7 @@ import type { IModal } from '@/modal';
 import { openComposerPlacementCustomizer } from './openComposerPlacementCustomizer';
 import type { ComposerPlacementPreview } from './ComposerPlacementPreview';
 import type { NavigationPlacementPreferences } from '@/sync/domains/settings/navigationPlacement';
+import { getAgentInputFieldAccessoryPlacement } from '../controls/agentInputControlRegistry';
 import type { AgentInputPlacementContext, AgentInputPlacementDescriptor } from '../controls/agentInputControlTypes';
 import { buildAgentInputPlacementCatalogGroups, buildAgentInputPlacementDescriptors } from '../controls/buildAgentInputPlacementDescriptors';
 
@@ -88,6 +89,7 @@ describe('openComposerPlacementCustomizer installed metadata', () => {
         const items = await openItems();
         expect(new Set(items.map(item => item.id)).size).toBe(items.length);
         expect(items.find(item => item.id === 'machine:workflow-start-where')?.group).toBeTruthy();
+        expect(items.find(item => item.id === 'expression')?.allowedPlacements).toEqual(['pinned', 'hidden']);
         const groupOrder = [...new Set(items.map(item => item.group))];
         // Every composer context heads its own rows.
         expect(groupOrder).toHaveLength(buildAgentInputPlacementCatalogGroups().length);
@@ -119,9 +121,17 @@ describe('openComposerPlacementCustomizer installed metadata', () => {
         }
         // Settings still configures the complete catalog, but a live + opener must preview
         // only the controls that its real capability inventory can actually render.
-        const liveDescriptors = buildAgentInputPlacementDescriptors({ coreControls: [{ id: 'engine' }], phone: true });
+        const liveDescriptors = buildAgentInputPlacementDescriptors({
+            coreControls: [{ id: 'engine' }],
+            accessories: [getAgentInputFieldAccessoryPlacement('expression'), getAgentInputFieldAccessoryPlacement('promptLibrary')],
+            phone: true,
+        });
         const liveItems = await openItems('session', liveDescriptors);
         expect(liveItems.some(item => item.id === 'machine')).toBe(true);
+        expect(liveItems.find(item => item.id === 'expression')?.allowedPlacements).toEqual(['pinned', 'hidden']);
+        const promptLibrary = liveItems.find(item => item.id === 'promptLibrary');
+        expect(promptLibrary).toBeDefined();
+        expect(promptLibrary?.allowedPlacements ?? ['overflow']).toContain('overflow');
         const liveProps = show.mock.calls.at(-1)?.[0]?.props as typeof previewProps;
         expect(liveProps.renderPreview({ orderedIds: [], placements: {} }).props.descriptors).toBe(liveDescriptors);
         await openItems('session', []);

@@ -91,12 +91,11 @@ export function DeploymentMoveGuestChoices(props: Readonly<{
             diagnosticCode={issue ? issue.code : undefined}
             action={issue ? { label: t('common.retry'), onPress: retry } : undefined} />;
     }
-    if (roster.dropped.length === 0) return null;
     const present = (grant: ArtifactAccessGrantRowV1) => presentSharePrincipal({ ref: grant.principal, username: grant.display.username,
         name: grant.principal.kind === 'group' ? groupNames.get(grant.principal.groupId) ?? grant.display.name : grant.display.name,
         viewerAccountId: lifetime.scope.accountId });
     return <>
-        <ItemGroup testID="project-deployments.move.guests" title={t('projects.deployments.databaseMoveGuestAccess')}
+        {roster.dropped.length > 0 ? <ItemGroup testID="project-deployments.move.guests" title={t('projects.deployments.databaseMoveGuestAccess')}
             description={t('projects.deployments.databaseMoveGuestAccessLead', { destination: props.destination })}>
             {roster.dropped.map(grant => {
                 const principal = present(grant);
@@ -111,7 +110,7 @@ export function DeploymentMoveGuestChoices(props: Readonly<{
                     detail={linkAccessLabel(links.sourceArtifactId, grant.accessLevel)}
                     onPress={() => props.toggle({ principal, accessLevel: grant.accessLevel })} />;
             })}
-        </ItemGroup>
+        </ItemGroup> : null}
         {roster.present.length > 0 ? <ItemGroup testID="project-deployments.move.guests.present"
             title={t('projects.deployments.databaseMoveGuestsPresent')}>
             {roster.present.map(grant => {

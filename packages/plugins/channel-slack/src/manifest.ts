@@ -1,4 +1,5 @@
 import { setupSlackNotificationDestination } from './slackActions.js';
+import { SLACK_MAX_MESSAGE_CODE_POINTS } from './slackDelivery.js';
 import { definePlugin, type DefinedPlugin } from '@happier-dev/plugin-sdk';
 import type { ActionContract } from '@happier-dev/plugin-sdk/actions';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, QualifiedConnectedAccountRefJsonSchema } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -26,7 +27,7 @@ import {
   SLACK_AUTOMATION_MESSAGE_SETUP_INPUT_SCHEMA, SLACK_AUTOMATION_MESSAGE_SETUP_RESULT_SCHEMA,
   SLACK_AUTOMATION_MESSAGE_SETUP_INPUT_HINTS, setupSlackAutomationMessageSource, admitSlackAutomationEvent,
 } from './automationEvents.js';
-import { observeSlackWebhook, receiveSlackWebhook, slackWebhookObservationInput } from './slackWebhook.js';
+import { observeSlackWebhook, receiveSlackWebhook, slackWebhookObservationInput, slackWebhookObservationResultJsonSchema } from './slackWebhook.js';
 import {
   SLACK_PLUGIN_ID, SLACK_BRAND_RESOURCE_ID, SLACK_CHANNEL_PROVIDER_CONTRIBUTION_ID, SLACK_CHANNEL_ACTION_IDS,
   SLACK_CONNECTED_ACCOUNT_ID, SLACK_CREDENTIAL_PURPOSE,
@@ -52,6 +53,7 @@ const notifications = createConversationNotificationDeliveryV1({
   channelContributionId: 'alerts',
   credentialPurpose: SLACK_CREDENTIAL_PURPOSE,
   hostAccess: webAccess,
+  outboundTextLimit: { maximum: SLACK_MAX_MESSAGE_CODE_POINTS, unit: 'unicodeCodePoints', formatting: 'preservesNativeUnits' },
   deliver: deliverSlackHostMessage,
 });
 
@@ -148,7 +150,7 @@ function createSlackPlugin() {
       },
       [SLACK_EVENTS_OBSERVE_ACTION_ID]: {
         title: 'Admit a Slack Events API observation', execution: { target: 'daemon' }, surfaces: ['plugin'],
-        inputSchema: slackWebhookObservationInput, resultSchema: PluginWebhookActionResultSchema.jsonSchema,
+        inputSchema: slackWebhookObservationInput, resultSchema: slackWebhookObservationResultJsonSchema,
         hostAccess: webAccess, connectedAccountPurposeBindings: [{ path: 'connection.credentialRef', purpose: SLACK_CREDENTIAL_PURPOSE }],
         run: observeSlackWebhook,
       },
@@ -179,7 +181,6 @@ function createSlackPlugin() {
         inputHints: { description: { key: 'plugins.channelSlack.text.findTheSlackChannelOrPersonHappier', fallback: 'Find the Slack channel or person Happier sends notifications to.' }, submitLabel: { key: 'bundledPlugins.shared.search', fallback: 'Search' },
           fields: [{ path: 'connectionId', title: { key: 'bundledPlugins.shared.connection', fallback: 'Connection' }, widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'connectionId' } } },
             { path: 'query', title: { key: 'plugins.channelSlack.text.channelOrPerson', fallback: 'Channel or person' }, description: { key: 'plugins.channelSlack.text.aChannelTheAppIsInOr', fallback: 'A channel the app is in, or a person.' }, placeholder: '#releases', widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } }] },
-        hostAccess: webAccess,
         run: setupSlackNotificationDestination,
       },
       [SLACK_CHANNEL_ACTION_IDS.attachmentFetch]: {

@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder';
 import type { DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 
 // Pure zero-dependency wire codec shared by the parent database worker client
@@ -56,6 +57,14 @@ export function encodeDatabaseValue(value: DaemonDatabaseValue): WireDatabaseVal
     return { type: 'bytes', base64: Buffer.from(value).toString('base64') };
 }
 
+export function encodeDatabaseResultValue(value: DaemonDatabaseValue): WireDatabaseValue {
+    if (typeof value === 'bigint') {
+        const numeric = Number(value);
+        if (Number.isSafeInteger(numeric)) return numeric;
+    }
+    return encodeDatabaseValue(value);
+}
+
 export function createDaemonDatabaseWorkerWireCodec<TError extends Error>(
     createError: (code: string, message: string) => TError,
 ) {
@@ -94,7 +103,7 @@ export function createDaemonDatabaseWorkerWireCodec<TError extends Error>(
         }
         const row: Record<string, WireDatabaseValue> = Object.create(null);
         for (const [key, field] of Object.entries(value)) {
-            row[key] = encodeDatabaseValue(assertDatabaseValue(field));
+            row[key] = encodeDatabaseResultValue(assertDatabaseValue(field));
         }
         return row;
     };
@@ -130,9 +139,11 @@ export function createDaemonDatabaseWorkerWireCodec<TError extends Error>(
 }
 
 export function decodeLineFrames(onFrame: (value: unknown) => void): (chunk: Buffer) => void {
+    // A pipe chunk can end inside a character; the decoder keeps those bytes for the next one.
+    const decoder = new StringDecoder('utf8');
     let buffered = '';
     return (chunk: Buffer) => {
-        buffered += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : Buffer.from(chunk).toString('utf8');
+        buffered += decoder.write(chunk);
         while (true) {
             const newline = buffered.indexOf('\n');
             if (newline < 0) return;

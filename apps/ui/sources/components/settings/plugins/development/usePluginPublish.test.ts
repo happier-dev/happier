@@ -25,7 +25,7 @@ import { createForgeReleaseV1Fixture } from '@happier-dev/triage-protocol/releas
 import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiActionProjection } from '@/sync/domains/plugins/ui/projection';
 import { PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY } from '@/sync/domains/plugins/ui/projectionUnion';
 import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
@@ -61,7 +61,8 @@ const report = { status: 'prepared', projectRoot: '/project', packageName: publi
     publication, archiveIntegrity: 'sha256-reviewed', npmIntegrity: 'sha512-reviewed', archiveSizeBytes: 20,
     files: [{ path: 'package.json', sizeBytes: 20 }], diagnostics: [] };
 let serverId: string;
-async function activateAccount(scope = { serverId, accountId: 'publisher-owner' }) {
+// The App names a Home by its own identity once it knows it.
+async function activateAccount(scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'publisher-owner' }) {
     homes.answer(serverId, '/v1/auth/ping', { body: { success: true } });
     const credentials = await TokenStorage.getCredentialsForServerUrl('https://publisher.test');
     if (!credentials) throw new Error('Expected signed-in publisher Home');
@@ -69,7 +70,7 @@ async function activateAccount(scope = { serverId, accountId: 'publisher-owner' 
     getStorage().getState().activateProfileScope(scope);
 }
 const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
-function answer(actionId: typeof ids[number], result: unknown) {
+function answer(actionId: typeof ids[number], result: unknown, delivery?: Promise<void>) {
     const receipts: ReturnType<typeof ExternalActionResponseEnvelopeV1Schema.parse>[] = [];
     homes.answer(serverId, `/v1/actions/${actionId}`, { select: body => {
         const carried = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
@@ -77,7 +78,7 @@ function answer(actionId: typeof ids[number], result: unknown) {
         const receipt = ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId, requestId: request.requestId,
             execution: { ok: true, result: { ok: true, kind: actionId.replaceAll('.', '_'), result } } });
         receipts.push(receipt);
-        return { body: receipt };
+        return delivery ? delivery.then(() => ({ body: receipt })) : { body: receipt };
     } });
     return receipts;
 }
@@ -630,6 +631,7 @@ describe('mounted plugin publisher', () => {
             github: { status: 'partial', phase: 'repository', pushed: false, repositoryUrl: 'https://github.com/acme/triage', errorCode: 'REMOTE_ALREADY_EXISTS' } });
         await act(async () => { await hook.getCurrent().publishSelected(); });
         await act(async () => { hook.getCurrent().draft.getState().patch({ remote: 'published' }); await hook.getCurrent().retryGithub(); });
+        expect(hook.getCurrent().canRetryGithub).toBe(true);
         const requests = homes.requestsFor('/v1/actions/plugins.dev.publish');
         expect(requests).toHaveLength(2);
         expect(ExternalActionRequestEnvelopeV1Schema.parse(requests[1]?.input).input).toMatchObject({ githubOnly: true,
@@ -642,6 +644,44 @@ describe('mounted plugin publisher', () => {
         expect(hook.getCurrent().result).toMatchObject({ status: 'published', github: { status: 'partial', phase: 'repository' } });
         await act(async () => { await hook.getCurrent().retryGithub(); });
         expect(homes.requestsFor('/v1/actions/plugins.dev.publish')).toHaveLength(4);
+    });
+    it('refuses to publish while a repository to create has no owner', async () => {
+        const hook = await mount();
+        await act(async () => { await hook.getCurrent().selectProfile('npm'); });
+        await act(async () => { await hook.getCurrent().prepare(); });
+        const target = ScmHostingRepositoryPublishTargetSchema.parse({
+            provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+            owner: 'acme', ownerKind: 'org', label: 'Acme', supportedVisibilities: ['public'], supportedRemoteUrlKinds: ['https'],
+        });
+        answer('plugins.dev.publication.inspect', { status: 'ready', projectRoot: '/project', publication, profiles: [profile],
+            github: { status: 'ready', repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/existing' }, branch: 'main', remote: 'origin',
+                publishTargets: { success: true, auth: { state: 'authenticated', profileKind: 'provider_cli' }, defaultRepositoryName: 'triage', targets: [target] } } });
+        await act(async () => { await hook.getCurrent().inspect(undefined, true);
+            hook.getCurrent().draft.getState().patch({ github: true, createRepository: true, release: true }); });
+        answer('plugins.dev.publish', { status: 'published', packageName: publication.packageName, version: publication.version, integrity: 'sha512-reviewed' });
+        await act(async () => { await hook.getCurrent().publishSelected(); });
+        expect(homes.requestsFor('/v1/actions/plugins.dev.publish')).toHaveLength(0);
+        expect(hook.getCurrent().error).toBe('publication_github_selection_required');
+    });
+    it('asks for a GitHub choice before npm work, and offers no retry when nothing is left to do', async () => {
+        const hook = await mount();
+        await act(async () => { await hook.getCurrent().selectProfile('npm'); });
+        await act(async () => { await hook.getCurrent().prepare(); });
+        answer('plugins.dev.publication.inspect', { status: 'ready', projectRoot: '/project', publication, profiles: [profile],
+            github: { status: 'ready', repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/triage' }, branch: 'main', remote: 'origin' } });
+        await act(async () => { await hook.getCurrent().inspect(undefined, true);
+            hook.getCurrent().draft.getState().patch({ github: true, push: false, commit: false, release: false }); });
+        await act(async () => { await hook.getCurrent().publishSelected(); });
+        expect(hook.getCurrent().error).toBe('publication_github_selection_required');
+        expect(homes.requestsFor('/v1/actions/plugins.dev.publish')).toHaveLength(0);
+
+        answer('plugins.dev.publish', { status: 'published', packageName: publication.packageName, version: publication.version, integrity: 'sha512-reviewed',
+            github: { status: 'partial', phase: 'push', pushed: true, errorCode: 'REMOTE_STATUS_UNAVAILABLE' } });
+        await act(async () => { hook.getCurrent().draft.getState().patch({ push: true }); });
+        await act(async () => { await hook.getCurrent().publishSelected(); });
+        expect(hook.getCurrent().canRetryGithub).toBe(false);
+        await act(async () => { await hook.getCurrent().retryGithub(); });
+        expect(homes.requestsFor('/v1/actions/plugins.dev.publish')).toHaveLength(1);
     });
     it('keeps publication recovery scoped to the selected registry origin', async () => {
         const sameRegistry = { ...profile, profileId: 'same-registry' };
@@ -744,14 +784,27 @@ describe('mounted plugin publisher', () => {
     });
     it('continues selected GitHub effects only after a staged version is explicitly proven public', async () => {
         const hook = await mount();
+        await vi.waitFor(() => expect(hook.getCurrent().inspection?.status).toBe('ready'));
         await act(async () => { await hook.getCurrent().selectProfile('npm'); hook.getCurrent().setMode('staged'); });
         await act(async () => { await hook.getCurrent().prepare(); });
         answer('plugins.dev.publication.inspect', { status: 'ready', projectRoot: '/project', publication, profiles: [profile],
             github: { status: 'ready', repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/triage' }, branch: 'main', remote: 'origin' } });
         await act(async () => { await hook.getCurrent().inspect(undefined, true); hook.getCurrent().draft.getState().patch({ github: true }); });
-        answer('plugins.dev.publish', { status: 'awaiting_maintainer', packageName: publication.packageName, version: publication.version, integrity: 'sha512-reviewed' });
+        const coordinate = { packageName: publication.packageName, version: publication.version, integrity: 'sha512-reviewed' };
+        const reviewUrl = 'https://npm.example.test/stage/review';
+        answer('plugins.dev.publish', { status: 'awaiting_maintainer', ...coordinate, reviewUrl });
         await act(async () => { await hook.getCurrent().publishSelected(); });
+        expect(hook.getCurrent().result).toMatchObject({ status: 'awaiting_maintainer', reviewUrl });
         expect(hook.getCurrent().canContinueGithub).toBe(false);
+        answer('plugins.dev.publication.status', { status: 'missing', ...coordinate, registryOrigin: profile.origin });
+        await act(async () => { await hook.getCurrent().checkPublication(); });
+        expect(hook.getCurrent().result).toMatchObject({ status: 'awaiting_maintainer', reviewUrl });
+        expect(hook.getCurrent().canPublish).toBe(false);
+        answer('plugins.dev.publication.status', { status: 'failed', ...coordinate, registryOrigin: profile.origin, code: 'invalid_response' });
+        await act(async () => { await hook.getCurrent().checkPublication(); });
+        expect(hook.getCurrent().result).toMatchObject({ status: 'awaiting_maintainer', reviewUrl });
+        expect(hook.getCurrent().error).toBe('invalid_response');
+        expect(hook.getCurrent().canPublish).toBe(false);
         answer('plugins.dev.publication.status', { status: 'published', packageName: publication.packageName, version: publication.version, integrity: 'sha512-reviewed' });
         await act(async () => { await hook.getCurrent().checkPublication(); });
         expect(hook.getCurrent().canContinueGithub).toBe(true);
@@ -762,6 +815,28 @@ describe('mounted plugin publisher', () => {
         expect(requests).toHaveLength(2);
         expect(ExternalActionRequestEnvelopeV1Schema.parse(requests[1]?.input).input).toMatchObject({ githubOnly: true, expectedArchiveIntegrity: 'sha256-reviewed' });
     });
+    it.each(['ready', 'failed'] as const)('keeps draft edits until the first successful inspection after an initial %s result', async status => {
+        const response = createDeferred<void>();
+        const ready = { status: 'ready', projectRoot: '/project', publication, profiles: [profile] };
+        const failed = { status: 'failed', diagnostics: [{ code: 'publication_source_missing', message: 'Publication source unavailable' }] };
+        const receipts = answer('plugins.dev.publication.inspect', status === 'ready' ? ready : failed, response.promise);
+        const hook = await mount();
+        await vi.waitFor(() => expect(receipts).toHaveLength(1));
+        await act(async () => {
+            hook.getCurrent().draft.getState().patch({ title: 'Edited title', readme: 'Edited README' });
+            response.resolve();
+        });
+        if (status === 'failed') {
+            await vi.waitFor(() => expect(hook.getCurrent().result).toMatchObject(failed));
+            answer('plugins.dev.publication.inspect', ready);
+            await act(async () => { await hook.getCurrent().inspect(); });
+        }
+        await vi.waitFor(() => expect(hook.getCurrent().inspection?.status).toBe('ready'));
+        expect(hook.getCurrent().draft.getState().fields).toMatchObject({
+            title: 'Edited title', readme: 'Edited README', description: publication.description,
+        });
+    });
+
     it('keeps keystrokes local and preserves edits while private Connect is open', async () => {
         const hook = await mount('/project/source.ts');
         expect(hook.getCurrent().inspection?.status).toBe('ready');

@@ -1,20 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildClaudePermissionChoices } from '../../../../../packages/plugins/claude/src/agent/permissions/permissionChoices';
 import { accountSettingsParse, buildSessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol';
 import { ActionsSettingsV1Schema, createActionExecutor,  type ActionExecutorDeps } from '@happier-dev/protocol/actions';
 
 import { AgentStateRequestStore, AgentStateResponseTargetDispatcher, type PermissionResponseClaim } from './agentStateRequestStore';
 import { createSessionActionConfirmationAdapter } from '@/session/actions/approvals/sessionActionConfirmation';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
-import { ServerBoundPermissionRpcHandlerManager } from './testkit/serverBoundPermissionRpcHandlerManager';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import type { RpcHandlerContext } from '@/api/rpc/types';
+import { ServerBoundPermissionRpcHandlerManager, serverStampedPermissionContext } from './testkit/serverBoundPermissionRpcHandlerManager';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type { PermissionResult } from './BasePermissionHandler';
 import { abortPendingAcpPermissionRequests } from '@/agent/acp/permissions/permissionFinalization';
 import { SessionActionConfirmationsV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
-import { listPendingPermissionRequests, readSharedMetadataActionConfirmationState } from '@happier-dev/session-core/pending';
+import { listPendingPermissionRequests, listPendingRequests, readSharedMetadataActionConfirmationState } from '@happier-dev/session-core/pending';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import type { AgentState } from '@/api/types';
 import { createDeferred } from '@/testkit/async/deferred';
+import { formatCliActionFailureText, normalizeActionExecuteResult } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { registerSessionPermissionRpcHandlers } from '@/rpc/handlers/sessionPermissions';
 import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { resolveNativePermissionChoice } from './nativePermissionChoice';
@@ -22,6 +26,10 @@ import { createExecutionRunPermissionHandler } from '@/agent/executionRuns/polic
 import { readExecutionRunPermissionResponseFromDispatch } from '@/agent/runtime/bridges/executionRun/executionRunPermissionResponseTarget';
 import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { configuration } from '@/configuration';
+import type { ApiSessionClient } from '@/api/session/sessionClient';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import type { PendingNativeAnswerV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import type { SessionTurnsProjectionV1, SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 
 beforeEach(() => {
   resetActiveAccountSettingsSnapshotForTests();
@@ -45,6 +53,20 @@ class FakeSession {
   }
 
   private requestStore: AgentStateRequestStore | null = null;
+  pendingNativeAnswerReceiver?: Parameters<ApiSessionClient['bindPendingNativeAnswerHandler']>[0];
+
+  /** What the Home records about this Session's turns; the last one is its latest. */
+  turns: readonly (readonly [turnId: string, status: SessionTurnV1['status']])[] | null | 'fails' = null;
+
+  async readSessionTurnsProjection(): Promise<SessionTurnsProjectionV1 | null> {
+    if (this.turns === 'fails') throw new Error('503');
+    return this.turns && { v: 1, sessionId: this.sessionId, updatedAt: 1, latestTurnId: this.turns.at(-1)?.[0],
+      turns: this.turns.map(([turnId, status]) => ({ turnId, status, startedAt: 1, updatedAt: 1 })) };
+  }
+
+  bindPendingNativeAnswerHandler(handler: NonNullable<FakeSession['pendingNativeAnswerReceiver']>) {
+    this.pendingNativeAnswerReceiver = handler;
+  }
 
   bindAgentStateRequestStore(store: AgentStateRequestStore) {
     this.requestStore = store;
@@ -82,6 +104,433 @@ class FakeSession {
 }
 
 describe('BasePermissionHandler permission-response routing (gap 28/29)', () => {
+  it('carries a legacy change answer to the next offer without storing the reply text as a refusal', async () => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Plan revisions]' });
+    const answer = session.rpcHandlerManager.handlers.get('session.user_action.answer')!;
+    const offer = (id: string, plan: string) => handler.handleToolCall(id, 'ExitPlanMode', { plan });
+    const original = offer('original-plan', 'Original');
+    try {
+      await vi.waitFor(() => expect(session.agentState.requests['original-plan']).toBeDefined());
+      await expect(answer({ id: 'original-plan', approved: false, reason: 'Put the tests first.' })).resolves.toBeUndefined();
+      await expect(original).resolves.toMatchObject({ decision: 'abort' });
+      expect(session.agentState.completedRequests['original-plan'].reason).toBeUndefined();
+
+      const revised = offer('revised-plan', 'Revised');
+      void revised.catch(() => {});
+      await vi.waitFor(() => expect(session.agentState.requests['revised-plan']).toBeDefined());
+      expect(session.agentState.requests['revised-plan']).toMatchObject({ revisesPlanRequestId: 'original-plan' });
+      await answer({ id: 'revised-plan', approved: false });
+      await expect(revised).resolves.toMatchObject({ decision: 'abort' });
+    } finally { await handler.reset(); }
+  });
+
+  it('applies only the first retained answer to a live or lasting question', async () => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Retained question]' });
+    const store = session.getAgentStateRequestStore()!;
+    const reply = vi.fn(async () => true);
+    store.registerResponseTargetHandler('session_question_answer', reply, { application: 'beforeCompletion' });
+    const input = { questions: [{ id: 'color', question: 'Color?', options: [{ id: 'Blue', label: 'Blue' }, { id: 'Red', label: 'Red' }] }] };
+    const turnId = 'waiting-turn';
+    const pending = handler.handleToolCall('live-question', 'AskUserQuestion', input, { turnId });
+    void pending.catch(() => undefined);
+    try {
+      await store.publishRequestAndWait({
+        requestId: 'lasting-question', turnId: 'lasting-turn', createdAt: 2, toolName: 'AskUserQuestion',
+        toolInput: input, kind: 'user_action', questionV1: { mode: 'continue', assumption: 'Blue', lasting: true, type: 'decision' },
+        responseTarget: { kind: 'session_question_answer', sessionId: session.sessionId, sourceTurnId: 'lasting-turn' },
+      });
+      await vi.waitFor(() => expect(session.agentState.requests['live-question']).toBeDefined());
+      const requestCreatedAt = session.agentState.requests['live-question'].createdAt;
+      const response = { id: 'live-question', turnId, requestCreatedAt, approved: true, answers: { color: ['Blue'] } };
+      const frame: PendingNativeAnswerV1 = {
+        localId: 'aa'.repeat(16), method: RPC_METHODS.SESSION_USER_ACTION_ANSWER, content: { t: 'plain', v: response },
+        authorization: { kind: 'session.permission.respond', sessionId: session.sessionId,
+          actor: { kind: 'accountUser', accountId: 'shared-user', relationship: 'sharedApprover' } },
+      };
+      const receive = session.pendingNativeAnswerReceiver!;
+      await expect(receive(frame, { ...response, turnId: 'old-turn' })).resolves.toBe('permission_request_not_found');
+      // Refused while the question still waits: the cause goes on, and the question can be answered again.
+      await expect(receive(frame, { ...response, answers: { color: ['Green'] } })).resolves.toBe('question_answer_mismatch');
+      expect(session.agentState.requests['live-question']).toBeDefined();
+      const delivered = await Promise.all([receive(frame, response), receive({
+        ...frame, localId: 'bb'.repeat(16), authorization: {
+          ...frame.authorization, actor: { kind: 'accountUser', accountId: 'session-owner', relationship: 'owner' },
+        },
+      }, { ...response, answers: { color: ['Red'] } })]);
+      expect(delivered).toEqual(['applied', 'permission_request_not_found']);
+      await expect(pending).resolves.toMatchObject({ answers: { color: ['Blue'] } });
+      expect(session.agentState.completedRequests['live-question']).toMatchObject({
+        answeredBy: { kind: 'person', accountId: 'shared-user' },
+      });
+      expect(reply).not.toHaveBeenCalled();
+      const lasting = { ...response, id: 'lasting-question', turnId: 'lasting-turn', requestCreatedAt: 2 };
+      await expect(receive(frame, { ...lasting, turnId: 'another-turn' })).resolves.toBe('permission_request_not_found');
+      await expect(receive(frame, { ...lasting, requestCreatedAt: 3 })).resolves.toBe('permission_request_not_found');
+      await expect(receive(frame, lasting)).resolves.toBe('applied');
+      expect(reply).toHaveBeenCalledTimes(1);
+      await expect(receive(frame, lasting)).resolves.toBe('applied');
+      expect(reply).toHaveBeenCalledTimes(1);
+    } finally { await handler.reset(); }
+  });
+
+  it.each([
+    ['resolved', 'applied'], ['invalid', 'permission_response_invalid'], ['not_found', 'permission_request_not_found'],
+  ] as const)('gives a retained answer to an Action confirmation first (%s)', async (confirmation, outcome) => {
+    const respondToSessionActionConfirmation = vi.fn(async () => confirmation);
+    const session = Object.assign(new FakeSession(), { respondToSessionActionConfirmation });
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Retained confirmation]' });
+    const actor = { kind: 'accountUser', accountId: 'shared-user', relationship: 'sharedApprover' } as const;
+    const response = { id: 'confirmation', turnId: 'waiting-turn', requestCreatedAt: 100, approved: true };
+    try {
+      await expect(session.pendingNativeAnswerReceiver!({
+        localId: 'aa'.repeat(16), method: RPC_METHODS.SESSION_PERMISSION_RESPOND, content: { t: 'plain', v: response },
+        authorization: { kind: 'session.permission.respond', sessionId: session.sessionId, actor },
+      }, response)).resolves.toBe(outcome);
+      expect(respondToSessionActionConfirmation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(response), actor);
+    } finally { await handler.reset(); }
+  });
+
+  it('replays a retained Run question only when its native target acknowledges the exact occurrence', async () => {
+    const session = new FakeSession();
+    new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Retained Run question]' });
+    const store = session.getAgentStateRequestStore()!;
+    const reply = vi.fn(async () => true);
+    const removeResponseTarget = store.registerResponseTargetHandler('execution_run_host_bridge', reply, { application: 'beforeCompletion' });
+    const turnId = 'worker-turn';
+    const question = { turnId, toolName: 'AskUserQuestion', source: 'execution_run', kind: 'user_action' as const,
+      toolInput: { questions: [{ id: 'color', question: 'Color?', options: [{ id: 'Blue', label: 'Blue' }] }] },
+      responseTarget: { kind: 'execution_run_host_bridge' } };
+    const response = { id: 'run-native-question', turnId, requestCreatedAt: 1, approved: true, answers: { color: ['Blue'] } };
+    const frame: PendingNativeAnswerV1 = {
+      localId: 'aa'.repeat(16), method: RPC_METHODS.SESSION_USER_ACTION_ANSWER, content: { t: 'plain', v: response },
+      authorization: { kind: 'session.permission.respond', sessionId: session.sessionId,
+        actor: { kind: 'accountUser', accountId: 'session-owner', relationship: 'owner' } },
+    };
+    const receive = session.pendingNativeAnswerReceiver!;
+    try {
+      await store.publishRequestAndWait({ ...question, requestId: response.id, createdAt: 1 });
+      await expect(receive(frame, { ...response, requestCreatedAt: 2 })).resolves.toBe('permission_request_not_found');
+      expect(reply).not.toHaveBeenCalled();
+      await expect(receive(frame, response)).resolves.toBe('applied');
+      // The same row again, after its settlement was lost: given, and not given twice.
+      await expect(receive(frame, response)).resolves.toBe('applied');
+      expect(reply).toHaveBeenCalledOnce();
+      expect(session.agentState.completedRequests[response.id]).toMatchObject({
+        status: 'approved', structuredAnswersV1: response.answers,
+      });
+      removeResponseTarget();
+      const other = { ...response, id: 'other-run-question', requestCreatedAt: 2 };
+      await store.publishRequestAndWait({ ...question, requestId: other.id, createdAt: other.requestCreatedAt });
+      await expect(receive(frame, other)).resolves.toBe('permission_request_not_found');
+      expect(session.agentState.requests[other.id]).toBeDefined();
+      expect(session.agentState.completedRequests[other.id]).toBeUndefined();
+    } finally { store.dispose(); }
+  });
+
+  const keptAnswer = (session: FakeSession, method: PendingNativeAnswerV1['method'], response: Readonly<{ id: string; [field: string]: unknown }>) =>
+    session.pendingNativeAnswerReceiver!({ localId: 'aa'.repeat(16), method, content: { t: 'plain', v: response },
+      authorization: { kind: 'session.permission.respond', sessionId: session.sessionId,
+        actor: { kind: 'accountUser', accountId: 'session-owner', relationship: 'owner' } } }, response);
+
+  it.each([
+    { run: 'running', outcome: 'applied', open: false },
+    { run: 'gone', outcome: 'permission_request_not_found', open: true },
+  ] as const)('gives a kept answer to the Run that asked, and ends it when that Run is $run', async ({ run, outcome, open }) => {
+    const session = new FakeSession();
+    // The Run asked in its own turn, which never becomes a turn of this Session.
+    session.turns = [['session-turn', 'in_progress']];
+    new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Kept Run answer]' });
+    const store = session.getAgentStateRequestStore()!;
+    const target = vi.fn(async (_dispatch: Readonly<{ requestId: string }>) => run === 'running');
+    store.registerResponseTargetHandler('execution_run_host_bridge', target, { application: 'beforeCompletion' });
+    try {
+      await store.publishRequestAndWait({ requestId: 'run-permission', turnId: 'run-turn', createdAt: 1, toolName: 'Bash',
+        toolInput: { command: 'echo harmless' }, responseTarget: { kind: 'execution_run_host_bridge' } });
+      await expect(keptAnswer(session, RPC_METHODS.SESSION_PERMISSION_RESPOND,
+        { id: 'run-permission', turnId: 'run-turn', requestCreatedAt: 1, approved: true, decision: 'approved' })).resolves.toBe(outcome);
+      expect(target.mock.calls.map(([dispatch]) => dispatch.requestId)).toEqual(['run-permission']);
+      expect('run-permission' in session.agentState.requests).toBe(open);
+    } finally { store.dispose(); }
+  });
+
+  it.each([
+    { state: 'failed, and a later turn ended too', turns: [['asked', 'failed'], ['later', 'completed']], waits: false },
+    { state: 'left open while a later turn runs', turns: [['asked', 'in_progress'], ['later', 'in_progress']], waits: false },
+    { state: 'unknown to a Home that answered', turns: [], waits: false },
+    { state: 'not told, because the read had no result', turns: null, waits: true },
+    { state: 'not told, because the read failed', turns: 'fails', waits: true },
+    { state: 'still in progress', turns: [['asked', 'in_progress']], waits: true },
+  ] as const)('keeps an answer waiting only for a turn in progress: $state', async ({ turns, waits }) => {
+    const session = new FakeSession();
+    new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Kept answer of an earlier turn]' });
+    const store = session.getAgentStateRequestStore()!;
+    const reply = vi.fn(async (_dispatch: Readonly<{ requestId: string }>) => true);
+    store.registerResponseTargetHandler('session_question_answer', reply);
+    session.turns = turns;
+    try {
+      await store.publishRequestAndWait({ requestId: 'question', turnId: 'asked', createdAt: 1, toolName: 'AskUserQuestion',
+        toolInput: { questions: [{ id: 'color', question: 'Color?', options: [{ id: 'Blue', label: 'Blue' }] }] },
+        kind: 'user_action', questionV1: { mode: 'wait', lasting: false, type: 'decision' } });
+      await store.publishRequestAndWait({ requestId: 'permission', turnId: 'asked', createdAt: 2, toolName: 'Bash',
+        toolInput: { command: 'echo harmless' } });
+      const answers = {
+        question: await keptAnswer(session, RPC_METHODS.SESSION_USER_ACTION_ANSWER,
+          { id: 'question', turnId: 'asked', requestCreatedAt: 1, approved: true, answers: { color: ['Blue'] } }),
+        permission: await keptAnswer(session, RPC_METHODS.SESSION_PERMISSION_RESPOND,
+          { id: 'permission', turnId: 'asked', requestCreatedAt: 2, approved: true, decision: 'approved' }),
+      };
+      expect(answers).toEqual(waits ? { question: 'waiting', permission: 'waiting' }
+        : { question: 'applied', permission: 'permission_request_not_found' });
+      // As after a direct answer, the question's answer goes to the Session; nobody still holds the permission.
+      expect(reply.mock.calls.map(([dispatch]) => dispatch.requestId)).toEqual(waits ? [] : ['question']);
+      expect(Object.keys(session.agentState.requests)).toEqual(waits ? ['question', 'permission'] : ['permission']);
+      if (!waits) expect(session.agentState.completedRequests.question).toMatchObject({ structuredAnswersV1: { color: ['Blue'] },
+        answeredBy: { kind: 'person', accountId: 'session-owner' } });
+    } finally { store.dispose(); }
+  });
+
+  it.each([
+    { stop: 'while its process ran', question: 'permission_request_not_found', words: 0 },
+    // Nobody was there to withdraw the question, and its turn stays failed.
+    { stop: 'after its process was lost', question: 'applied', words: 1 },
+  ] as const)('ends a permission answer that arrives after a Stop $stop, and shows what a question answer does', async ({ stop, question, words }) => {
+    const session = new FakeSession();
+    session.turns = [['asked', stop === 'while its process ran' ? 'cancelled' : 'failed']];
+    const ended = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Stopped Session]' });
+    const input = { questions: [{ id: 'color', question: 'Color?', options: [{ id: 'Blue', label: 'Blue' }] }] };
+    const waiters = [ended.handleToolCall('question', 'AskUserQuestion', input, { turnId: 'asked' }),
+      ended.handleToolCall('permission', 'Bash', { command: 'echo harmless' }, { turnId: 'asked' })];
+    for (const waiter of waiters) void waiter.catch(() => {});
+    await vi.waitFor(() => expect(Object.keys(session.agentState.requests)).toEqual(['question', 'permission']));
+    const createdAt = { question: session.agentState.requests.question.createdAt, permission: session.agentState.requests.permission.createdAt };
+    const left = structuredClone(session.agentState);
+    if (stop === 'while its process ran') await ended.reset({ scope: 'foreground' });
+
+    const resumed = new FakeSession();
+    resumed.turns = session.turns;
+    resumed.agentState = stop === 'while its process ran' ? structuredClone(session.agentState) : left;
+    const handler = new ProviderEnforcedPermissionHandler(resumed as never, { logPrefix: '[Resumed after Stop]' });
+    const reply = vi.fn(async (_dispatch: Readonly<{ requestId: string }>) => true);
+    resumed.getAgentStateRequestStore()!.registerResponseTargetHandler('session_question_answer', reply);
+    try {
+      await expect(keptAnswer(resumed, RPC_METHODS.SESSION_PERMISSION_RESPOND, { id: 'permission', turnId: 'asked',
+        requestCreatedAt: createdAt.permission, approved: true, decision: 'approved' })).resolves.toBe('permission_request_not_found');
+      expect(resumed.agentState.completedRequests.permission?.status).not.toBe('approved');
+      await expect(keptAnswer(resumed, RPC_METHODS.SESSION_USER_ACTION_ANSWER, { id: 'question', turnId: 'asked',
+        requestCreatedAt: createdAt.question, approved: true, answers: { color: ['Blue'] } })).resolves.toBe(question);
+      expect(reply).toHaveBeenCalledTimes(words);
+    } finally {
+      await handler.reset();
+      await ended.reset();
+    }
+  });
+
+  it("still lists a Run's question when a Stop ended only the lead's turn and the process is lost later", async () => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Stopped lead, asking Run]' });
+    const store = session.getAgentStateRequestStore()!;
+    const input = { questions: [{ id: 'color', question: 'Color?', options: [{ id: 'Blue', label: 'Blue' }] }] };
+    const lead = handler.handleToolCall('lead-question', 'AskUserQuestion', input, { turnId: 'lead-turn' });
+    void lead.catch(() => {});
+    const runQuestion = 'execution-run:run-1:controller-1:question';
+    try {
+      await vi.waitFor(() => expect(session.agentState.requests['lead-question']).toBeDefined());
+      await store.publishRequestAndWait({ requestId: runQuestion, turnId: 'worker-turn', createdAt: 1, toolName: 'AskUserQuestion',
+        toolInput: input, kind: 'user_action', source: 'execution_run', responseTarget: { kind: 'execution_run_host_bridge' } });
+      await handler.reset({ scope: 'foreground' });
+      expect(listPendingRequests({ sessionId: session.sessionId, active: false, archivedAt: null,
+        latestTurnId: 'lead-turn', latestTurnStatus: 'cancelled', agentState: AgentStateSchema.parse(session.agentState),
+        actionConfirmations: null, presentationCompletedRequests: null, projected: null }, []).map(request => request.id))
+        .toEqual([runQuestion]);
+    } finally { await handler.reset(); }
+  });
+
+  it.each([
+    { order: 'before the restarted Agent closes it', closed: false },
+    { order: 'after the restarted Agent closed it', closed: true },
+  ])('sends an answer kept over a crash once as a message $order, and leaves a question asked again open', async ({ closed }) => {
+    const asking = { owner: { kind: 'plugin' as const, pluginId: 'agent' }, origin: 'host_occurrence_question' as const, lifetime: 'occurrence' as const };
+    const lost = new FakeSession();
+    lost.turns = [['asked', 'in_progress']];
+    const ended = new ProviderEnforcedPermissionHandler(lost as never, { logPrefix: '[Lost process]' });
+    const input = { questions: [{ id: 'color', question: 'Color?', options: [{ id: 'Blue', label: 'Blue' }, { id: 'Green', label: 'Green' }] }] };
+    void ended.handleToolCall('first-id', 'AskUserQuestion', input, { ...asking, turnId: 'asked' }).catch(() => {});
+    await vi.waitFor(() => expect(lost.agentState.requests['first-id']).toBeDefined());
+    const resumed = new FakeSession();
+    resumed.turns = [['asked', 'failed'], ['resumed', 'in_progress']];
+    resumed.agentState = structuredClone(lost.agentState);
+    const handler = new ProviderEnforcedPermissionHandler(resumed as never, { logPrefix: '[Resumed after a crash]' });
+    const reply = vi.fn(async (_dispatch: Readonly<{ requestId: string; completedRequest: Readonly<Record<string, unknown>> }>) => true);
+    resumed.getAgentStateRequestStore()!.registerResponseTargetHandler('session_question_answer', reply);
+    if (closed) {
+      await handler.cancelByPlugin('agent', 'agent_runtime_replaced');
+      expect(resumed.agentState.completedRequests['first-id']).toMatchObject({ status: 'canceled', reason: 'agent_runtime_replaced' });
+    }
+    let settled = false;
+    // As real Agents do, it asks under a new ID, here even with the same words.
+    const again = handler.handleToolCall('second-id', 'AskUserQuestion', input, { ...asking, turnId: 'resumed' }).finally(() => { settled = true; });
+    void again.catch(() => {});
+    try {
+      await vi.waitFor(() => expect(resumed.agentState.requests['second-id']).toBeDefined());
+      await expect(keptAnswer(resumed, RPC_METHODS.SESSION_USER_ACTION_ANSWER, { id: 'first-id', turnId: 'asked',
+        requestCreatedAt: lost.agentState.requests['first-id'].createdAt, approved: true, answers: { color: ['Blue'] } })).resolves.toBe('applied');
+      // The Home may hand the same answer out again when its first confirmation was lost.
+      await expect(keptAnswer(resumed, RPC_METHODS.SESSION_USER_ACTION_ANSWER, { id: 'first-id', turnId: 'asked',
+        requestCreatedAt: lost.agentState.requests['first-id'].createdAt, approved: true, answers: { color: ['Blue'] } })).resolves.toBe('applied');
+      expect(reply.mock.calls.map(([{ requestId, completedRequest }]) => [requestId, completedRequest.structuredAnswersV1, completedRequest.arguments]))
+        .toEqual([['first-id', { color: ['Blue'] }, expect.objectContaining({ questions: [expect.objectContaining({ question: 'Color?' })] })]]);
+      expect(settled).toBe(false);
+      expect(Object.keys(resumed.agentState.requests)).toEqual(['second-id']);
+      await expect(keptAnswer(resumed, RPC_METHODS.SESSION_USER_ACTION_ANSWER, { id: 'second-id', turnId: 'resumed',
+        requestCreatedAt: resumed.agentState.requests['second-id'].createdAt, approved: true, answers: { color: ['Green'] } })).resolves.toBe('applied');
+      await expect(again).resolves.toMatchObject({ answers: { color: ['Green'] } });
+      expect(reply).toHaveBeenCalledTimes(1);
+    } finally {
+      await handler.reset();
+      await ended.reset();
+    }
+  });
+
+  it.each([
+    { order: 'before the restarted Agent closes it', closed: false },
+    { order: 'after the restarted Agent closed it', closed: true },
+  ])('ends a dismissal kept over a crash without a word to the Agent $order', async ({ closed }) => {
+    const session = new FakeSession();
+    session.turns = [['asked', 'failed']];
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Dismissed after a crash]' });
+    const store = session.getAgentStateRequestStore()!;
+    const reply = vi.fn(async () => true);
+    store.registerResponseTargetHandler('session_question_answer', reply);
+    await store.publishRequestAndWait({ requestId: 'question', turnId: 'asked', createdAt: 1, toolName: 'AskUserQuestion',
+      toolInput: { questions: [{ id: 'color', question: 'Color?', options: [{ id: 'Blue', label: 'Blue' }] }] },
+      owner: { kind: 'plugin', pluginId: 'agent' } });
+    const dismiss = () => keptAnswer(session, RPC_METHODS.SESSION_USER_ACTION_ANSWER,
+      { id: 'question', turnId: 'asked', requestCreatedAt: 1, approved: false });
+    try {
+      if (closed) await handler.cancelByPlugin('agent', 'agent_runtime_replaced');
+      await expect(dismiss()).resolves.toBe('applied');
+      // The Home may hand it out again when its first confirmation was lost.
+      await expect(dismiss()).resolves.toBe('applied');
+      expect(session.agentState.requests).toEqual({});
+      expect(session.agentState.completedRequests.question.status).not.toBe('approved');
+      expect(reply).not.toHaveBeenCalled();
+    } finally { await handler.reset(); }
+  });
+
+  it.each([
+    { order: 'before the restarted Agent closes it', closed: false },
+    { order: 'after the restarted Agent closed it', closed: true },
+  ])('never makes a message of an answer to a form that asks for a secret $order', async ({ closed }) => {
+    const session = new FakeSession();
+    session.turns = [['asked', 'failed']];
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Secret after a crash]' });
+    const store = session.getAgentStateRequestStore()!;
+    const reply = vi.fn(async () => true);
+    store.registerResponseTargetHandler('session_question_answer', reply);
+    await store.publishRequestAndWait({ requestId: 'form', turnId: 'asked', createdAt: 1, toolName: 'AskUserQuestion',
+      toolInput: { questions: [{ id: 'color', question: 'Color?', options: [{ id: 'Blue', label: 'Blue' }] },
+        { id: 'token', question: 'Token?', options: [], isSecret: true }] },
+      owner: { kind: 'plugin', pluginId: 'agent' } });
+    try {
+      if (closed) await handler.cancelByPlugin('agent', 'agent_runtime_replaced');
+      // Also when only its ordinary question is answered.
+      for (const answers of [{ color: ['Blue'], token: ['tok-4711'] }, { color: ['Blue'] }]) {
+        await expect(keptAnswer(session, RPC_METHODS.SESSION_USER_ACTION_ANSWER, { id: 'form', turnId: 'asked', requestCreatedAt: 1,
+          approved: true, answers })).resolves.toBe('permission_request_not_found');
+      }
+      expect(reply).not.toHaveBeenCalled();
+      expect(JSON.stringify(session.agentState)).not.toContain('tok-4711');
+      // It can still be dismissed.
+      await expect(keptAnswer(session, RPC_METHODS.SESSION_USER_ACTION_ANSWER,
+        { id: 'form', turnId: 'asked', requestCreatedAt: 1, approved: false })).resolves.toBe('applied');
+      expect(reply).not.toHaveBeenCalled();
+    } finally { await handler.reset(); }
+  });
+
+  it('ends a dismissal quietly when another device has already answered the question, whose answer stays', async () => {
+    const session = new FakeSession();
+    session.turns = [['asked', 'failed']];
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Answered and dismissed after a crash]' });
+    const store = session.getAgentStateRequestStore()!;
+    const reply = vi.fn(async () => true);
+    store.registerResponseTargetHandler('session_question_answer', reply);
+    await store.publishRequestAndWait({ requestId: 'question', turnId: 'asked', createdAt: 1, toolName: 'AskUserQuestion',
+      toolInput: { questions: [{ id: 'color', question: 'Color?', options: [{ id: 'Blue', label: 'Blue' }] }] },
+      owner: { kind: 'plugin', pluginId: 'agent' } });
+    const give = (response: Record<string, unknown>) => keptAnswer(session, RPC_METHODS.SESSION_USER_ACTION_ANSWER,
+      { id: 'question', turnId: 'asked', requestCreatedAt: 1, ...response });
+    try {
+      await expect(give({ approved: true, answers: { color: ['Blue'] } })).resolves.toBe('applied');
+      const answered = structuredClone(session.agentState.completedRequests.question);
+      await expect(give({ approved: false })).resolves.toBe('applied');
+      expect(answered).toMatchObject({ status: 'approved', structuredAnswersV1: { color: ['Blue'] } });
+      expect(session.agentState.completedRequests.question).toEqual(answered);
+      expect(reply).toHaveBeenCalledTimes(1);
+    } finally { await handler.reset(); }
+  });
+
+  it('ends a permission answer kept over a crash without any effect when the restarted Agent closed its request', async () => {
+    const session = new FakeSession();
+    session.turns = [['asked', 'failed']];
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Restarted]' });
+    const reply = vi.fn(async () => true);
+    session.getAgentStateRequestStore()!.registerResponseTargetHandler('session_question_answer', reply);
+    await session.getAgentStateRequestStore()!.publishRequestAndWait({ requestId: 'permission', turnId: 'asked', createdAt: 1,
+      toolName: 'Bash', toolInput: { command: 'rm important' }, owner: { kind: 'plugin', pluginId: 'agent' } });
+    await handler.cancelByPlugin('agent', 'agent_runtime_replaced');
+    try {
+      await expect(keptAnswer(session, RPC_METHODS.SESSION_PERMISSION_RESPOND, { id: 'permission', turnId: 'asked',
+        requestCreatedAt: 1, approved: true, decision: 'approved_for_session' })).resolves.toBe('permission_request_not_found');
+      expect(session.agentState.completedRequests.permission).toMatchObject({ status: 'canceled', reason: 'agent_runtime_replaced' });
+      expect(reply).not.toHaveBeenCalled();
+    } finally { await handler.reset(); }
+  });
+
+  it('never gives a kept permission answer to a later request that uses its ID again', async () => {
+    const session = new FakeSession();
+    session.turns = [['asked', 'failed'], ['resumed', 'in_progress']];
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Reused ID after a restart]' });
+    const store = session.getAgentStateRequestStore()!;
+    // The ended process left this request behind; the resumed one asks for something else under the same ID.
+    await store.publishRequestAndWait({ requestId: 'reused', turnId: 'asked', createdAt: 1, toolName: 'Bash',
+      toolInput: { command: 'echo harmless' } });
+    const later = handler.handleToolCall('reused', 'Bash', { command: 'rm important' }, { turnId: 'resumed' });
+    void later.catch(() => {});
+    try {
+      await expect(keptAnswer(session, RPC_METHODS.SESSION_PERMISSION_RESPOND,
+        { id: 'reused', turnId: 'asked', requestCreatedAt: 1, approved: true, decision: 'approved' }))
+        .resolves.toBe('permission_request_not_found');
+      // The later command never runs with the old yes.
+      await expect(later).rejects.toThrow();
+    } finally {
+      await handler.reset();
+    }
+  });
+
+  it('gives a kept answer to an Agent that asks again while the turn is read', async () => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Rejoined during the read]' });
+    const store = session.getAgentStateRequestStore()!;
+    const reply = vi.fn(async () => true);
+    store.registerResponseTargetHandler('session_question_answer', reply);
+    const input = { questions: [{ id: 'color', question: 'Color?', options: [{ id: 'Blue', label: 'Blue' }] }] };
+    await store.publishRequestAndWait({ requestId: 'question', turnId: 'asked', createdAt: 1, toolName: 'AskUserQuestion',
+      toolInput: input, kind: 'user_action', questionV1: { mode: 'wait', lasting: false, type: 'decision' } });
+    let waiter: Promise<PermissionResult> | undefined;
+    session.readSessionTurnsProjection = async () => {
+      waiter ??= handler.handleToolCall('question', 'AskUserQuestion', input, { turnId: 'asked' });
+      return null;
+    };
+    try {
+      await expect(keptAnswer(session, RPC_METHODS.SESSION_USER_ACTION_ANSWER,
+        { id: 'question', turnId: 'asked', requestCreatedAt: 1, approved: true, answers: { color: ['Blue'] } })).resolves.toBe('applied');
+      await expect(waiter).resolves.toMatchObject({ answers: { color: ['Blue'] } });
+      expect(reply).not.toHaveBeenCalled();
+    } finally { await handler.reset(); }
+  });
+
   it('retires an aborted Run waiter without dispatching another native answer', async () => {
     const session = new FakeSession();
     new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Run withdrawal]' });
@@ -190,6 +639,29 @@ describe('BasePermissionHandler permission-response routing (gap 28/29)', () => 
     expect(session.agentState.completedRequests['detailed-question']).toMatchObject({
       status: 'approved', structuredAnswersV1: answers, answerDetails,
     });
+  });
+
+  it('passes one spoken text answer to native application', async () => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Spoken text]' });
+    const pending = handler.handleToolCall('spoken-text-question', 'AskUserQuestion', {
+      questions: [{ id: 'choice', question: 'What short label should Marigold use?', options: [] }],
+    });
+    try {
+      await vi.waitFor(() => expect(session.agentState.requests['spoken-text-question']).toBeDefined());
+      const rpc = session.rpcHandlerManager.handlers.get('session.user_action.answer')!;
+      await expect(rpc({
+        id: 'spoken-text-question',
+        approved: true,
+        answers: { choice: [] },
+        answerDetails: { choice: { freeText: 'Blue sky' } },
+      })).resolves.toBeUndefined();
+      const answered = await pending;
+      expect(answered.answers).toEqual({ choice: ['Blue sky'] });
+      expect(answered.answerDetails).toBeUndefined();
+    } finally {
+      await handler.reset({ scope: 'foreground' });
+    }
   });
 
   it('takes an answer that names the question and its choice in the words the person read', async () => {
@@ -454,7 +926,11 @@ describe('BasePermissionHandler permission-response routing (gap 28/29)', () => 
     const providerResume = provider.then(() => performance.now() - started);
     const [winner, loser] = await Promise.all([respond(first), respond(second)]);
     expect(winner).toBeUndefined();
-    expect(loser).toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
+    const alreadyAnswered = {
+      ok: false, errorCode: 'permission_request_not_found', errorMessage: `Already answered: ${firstDecision}`,
+      details: { decision: firstDecision },
+    };
+    expect(loser).toMatchObject(alreadyAnswered);
     await expect(provider).resolves.toMatchObject({ decision: firstDecision });
     expect(session.agentState.requests[id]).toBeUndefined();
     expect(session.agentState.completedRequests[id]).toMatchObject({ decision: firstDecision });
@@ -465,8 +941,24 @@ describe('BasePermissionHandler permission-response routing (gap 28/29)', () => 
     new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Reload]' });
     const replay = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
     await expect(replay(first)).resolves.toBeUndefined();
-    await expect(replay(second)).resolves.toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
+    await expect(replay(second)).resolves.toMatchObject(alreadyAnswered);
+    const cliExecutor = createActionExecutor({
+      sessionPermissionRespond: async ({ decision, requestId }) => replay(
+        buildSessionPermissionRespondRpcParamsV1({ id: requestId ?? '', decision }),
+      ),
+    });
+    const cli = normalizeActionExecuteResult(await cliExecutor.execute('session.permission.respond', {
+      sessionId: session.sessionId, requestId: id, decision: second.decision,
+    }, { surface: 'cli', authority: 'present_user', defaultSessionId: session.sessionId }));
+    expect(cli).toMatchObject(alreadyAnswered);
+    if (!cli.ok) expect(formatCliActionFailureText(undefined, cli, { actionId: 'session.permission.respond' })).toContain(alreadyAnswered.errorMessage);
 
+    const anotherPerson = serverStampedPermissionContext(session.sessionId);
+    await expect(replay(second, { ...anotherPerson, authorization: {
+      ...anotherPerson.authorization, actor: { kind: 'accountUser', accountId: 'other-account', relationship: 'sharedApprover' },
+    } })).resolves.toEqual({ ok: false, errorCode: 'permission_request_not_found', requestId: id });
+    await expect(replay({ ...second, turnId: 'different-turn' })).resolves
+      .toEqual({ ok: false, errorCode: 'permission_request_not_found', requestId: id });
   });
 
   it('binds a provided question answer turn to the published request while preserving ordinary turnless answers', async () => {
@@ -525,6 +1017,226 @@ describe('BasePermissionHandler permission-response routing (gap 28/29)', () => 
     expect(session.agentState.completedRequests['inflight-question']).toBeUndefined();
     session.updateAgentState = update;
     await handler.reset({ scope: 'foreground' });
+  });
+
+  it.each([
+    {
+      tool: 'AskUserQuestion',
+      method: RPC_METHODS.SESSION_USER_ACTION_ANSWER,
+      originalInput: { questions: [{ id: 'branch', question: 'Which branch?', options: [{ id: 'main', label: 'Main' }] }] },
+      replacementInput: { questions: [{ id: 'branch', question: 'Which branch for the replacement?', options: [{ id: 'main', label: 'Main' }] }] },
+      answer: { approved: true, answers: { branch: ['main'] } },
+      result: { decision: 'approved', answers: { branch: ['main'] } },
+    },
+    {
+      tool: 'Write',
+      method: RPC_METHODS.SESSION_PERMISSION_RESPOND,
+      originalInput: { path: '/tmp/held-original', content: 'one' },
+      replacementInput: { path: '/tmp/held-replacement', content: 'two' },
+      answer: { approved: true, decision: 'approved' },
+      result: { decision: 'approved' },
+    },
+  ] as const)('does not give a kept $tool answer without an occurrence to its replacement', async (scenario) => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Retained occurrence]' });
+    handler.setPermissionMode('safe-yolo');
+    const rpc = session.rpcHandlerManager.handlers.get(scenario.method)!;
+    const id = 'reused-within-turn';
+    const turnId = 'turn-a';
+    const context = {
+      turnId,
+      causalPermissionAuthority: {
+        kind: 'admittedSessionInputV1' as const,
+        admittedPermissionCeiling: 'default' as const,
+      },
+    };
+    const response = { id, turnId, ...scenario.answer };
+    const frame: PendingNativeAnswerV1 = {
+      localId: 'aa'.repeat(16),
+      method: scenario.method,
+      content: { t: 'plain', v: response },
+      authorization: {
+        kind: 'session.permission.respond',
+        sessionId: session.sessionId,
+        actor: { kind: 'accountUser', accountId: 'session-owner', relationship: 'owner' },
+      },
+    };
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(100);
+    try {
+      const first = handler.handleToolCall(id, scenario.tool, scenario.originalInput, context);
+      void first.catch(() => undefined);
+      await vi.waitFor(() => expect(session.agentState.requests[id]).toMatchObject({ turnId, createdAt: 100 }));
+      await expect(rpc(response)).resolves.toBeUndefined();
+      await expect(first).resolves.toMatchObject(scenario.result);
+
+      const replacement = handler.handleToolCall(id, scenario.tool, scenario.replacementInput, context);
+      void replacement.catch(() => undefined);
+      await vi.waitFor(() => expect(session.agentState.requests[id]).toMatchObject({ turnId }));
+      const receive = session.pendingNativeAnswerReceiver!;
+      const unbound = await receive(frame, response);
+      const stale = await receive(frame, { ...response, requestCreatedAt: 100 });
+      expect({ unbound, stale }).toEqual({ unbound: 'permission_request_not_found', stale: 'permission_request_not_found' });
+
+      const requestCreatedAt = session.agentState.requests[id].createdAt;
+      expect(requestCreatedAt).not.toBe(100);
+      await expect(receive(frame, { ...response, requestCreatedAt })).resolves.toBe('applied');
+      await expect(replacement).resolves.toMatchObject(scenario.result);
+    } finally {
+      clock.mockRestore();
+      await handler.reset({ scope: 'foreground' });
+    }
+  });
+
+  it('recognizes the exact kept permission already applied by the direct path', async () => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Retained permission]' });
+    handler.setPermissionMode('safe-yolo');
+    const id = 'direct-then-retained';
+    const turnId = 'turn-a';
+    const waiter = handler.handleToolCall(id, 'Write', { path: '/tmp/held-original', content: 'one' }, {
+      turnId,
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+    });
+    void waiter.catch(() => undefined);
+    try {
+      await vi.waitFor(() => expect(session.agentState.requests[id]).toMatchObject({ turnId }));
+      const requestCreatedAt = session.agentState.requests[id].createdAt;
+      const response = { id, turnId, requestCreatedAt, approved: true, decision: 'approved' };
+      const method = RPC_METHODS.SESSION_PERMISSION_RESPOND;
+      const { authorization } = serverStampedPermissionContext(session.sessionId);
+      const frame: PendingNativeAnswerV1 = { localId: 'aa'.repeat(16), method, content: { t: 'plain', v: response }, authorization };
+      await expect(session.rpcHandlerManager.handlers.get(method)!(response)).resolves.toBeUndefined();
+      await expect(waiter).resolves.toMatchObject({ decision: 'approved' });
+      const receive = session.pendingNativeAnswerReceiver!;
+      const writes = session.agentStateWriteCount;
+      await expect(receive(frame, { ...response, requestCreatedAt: requestCreatedAt - 1 })).resolves.toBe('permission_request_not_found');
+      await expect(receive(frame, { ...response, approved: false, decision: 'denied' })).resolves.toBe('permission_request_not_found');
+      await expect(receive(frame, response)).resolves.toBe('applied');
+      expect(session.agentStateWriteCount).toBe(writes);
+    } finally {
+      await handler.reset();
+    }
+  });
+
+  it.each([
+    { changed: false, stamped: false }, { changed: true, stamped: false },
+    { changed: false, stamped: true }, { changed: true, stamped: true },
+  ])('checks a kept answer days after restart (changed: $changed, stamped: $stamped)', async ({ changed, stamped }) => {
+    const original = new FakeSession();
+    const restarted = new FakeSession();
+    const first = new ProviderEnforcedPermissionHandler(original as never, { logPrefix: '[Initial request]' });
+    const id = 'rejoined-question';
+    const turnId = 'restored-turn';
+    const input = { questions: [{ id: 'branch', question: 'Which branch?', options: [{ id: 'main', label: 'Main' }] }] };
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(100);
+    const originalWaiter = first.handleToolCall(id, 'AskUserQuestion', input, { turnId });
+    void originalWaiter.catch(() => undefined);
+    let restored: ProviderEnforcedPermissionHandler | undefined;
+    let replacementAfterRestart: ProviderEnforcedPermissionHandler | undefined;
+    try {
+      await vi.waitFor(() => expect(original.agentState.requests[id]).toMatchObject({ turnId, createdAt: 100 }));
+      if (changed) {
+        const direct = original.rpcHandlerManager.handlers.get(RPC_METHODS.SESSION_USER_ACTION_ANSWER)!;
+        await expect(direct({ id, turnId, approved: true, requestCreatedAt: 100, answers: { branch: ['main'] } }))
+          .resolves.toBeUndefined();
+        await originalWaiter;
+      }
+      restarted.agentState = structuredClone(original.agentState);
+      const restartedAt = 3 * 24 * 60 * 60 * 1000;
+      clock.mockReturnValue(restartedAt);
+      restored = new ProviderEnforcedPermissionHandler(restarted as never, { logPrefix: '[Restored request]' });
+      const reoffered = changed
+        ? { questions: [{ ...input.questions[0]!, question: 'Which branch for the replacement?' }] }
+        : input;
+      const response = { id, turnId, ...(stamped ? { requestCreatedAt: 100 } : {}), approved: true, answers: { branch: ['main'] } };
+      const frame: PendingNativeAnswerV1 = {
+        localId: 'aa'.repeat(16), method: RPC_METHODS.SESSION_USER_ACTION_ANSWER, content: { t: 'plain', v: response },
+        authorization: { kind: 'session.permission.respond', sessionId: restarted.sessionId,
+          actor: { kind: 'accountUser', accountId: 'session-owner', relationship: 'owner' } },
+      };
+      if (!changed) {
+        restarted.turns = [[turnId, 'in_progress']];
+        await expect(restarted.pendingNativeAnswerReceiver!(frame, response)).resolves.toBe('waiting');
+        expect(restarted.agentState.requests[id]).toMatchObject({ turnId, createdAt: 100 });
+      }
+      const waiter = restored.handleToolCall(id, 'AskUserQuestion', reoffered, { turnId });
+      void waiter.catch(() => undefined);
+      await vi.waitFor(() => expect(restarted.agentState.requests[id]).toMatchObject({
+        turnId, createdAt: changed ? restartedAt : 100,
+      }));
+      if (changed) {
+        const afterSecondRestart = new FakeSession();
+        afterSecondRestart.agentState = structuredClone(restarted.agentState);
+        clock.mockReturnValue(restartedAt + 72 * 60 * 60 * 1000);
+        replacementAfterRestart = new ProviderEnforcedPermissionHandler(afterSecondRestart as never, { logPrefix: '[Restored replacement]' });
+        const rejoined = replacementAfterRestart.handleToolCall(id, 'AskUserQuestion', reoffered, { turnId });
+        void rejoined.catch(() => undefined);
+        const receive = afterSecondRestart.pendingNativeAnswerReceiver!;
+        await expect(receive(frame, response)).resolves.toBe('permission_request_not_found');
+        expect(afterSecondRestart.agentState.requests[id]).toMatchObject({ turnId, createdAt: restartedAt });
+        await expect(receive(frame, { ...response, requestCreatedAt: restartedAt })).resolves.toBe('applied');
+        await expect(rejoined).resolves.toMatchObject({ answers: { branch: ['main'] } });
+      } else {
+        await expect(restarted.pendingNativeAnswerReceiver!(frame, response)).resolves.toBe('applied');
+        await expect(waiter).resolves.toMatchObject({ answers: { branch: ['main'] } });
+      }
+    } finally {
+      clock.mockRestore();
+      await replacementAfterRestart?.reset();
+      await restored?.reset();
+      await first.reset();
+    }
+  });
+
+  it('settles concurrent direct and retained replies to the same question once', async () => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Concurrent retained answer]' });
+    const id = 'concurrent-question';
+    const turnId = 'answer-turn';
+    const input = { questions: [{ id: 'branch', question: 'Which branch?', options: [{ id: 'main', label: 'Main' }] }] };
+    const store = session.getAgentStateRequestStore()!;
+    const started = createDeferred<void>();
+    const providerAck = createDeferred<void>();
+    const apply = vi.fn(async () => {
+      started.resolve();
+      await providerAck.promise;
+      return true;
+    });
+    store.registerResponseTargetHandler('session_question_answer', apply, { application: 'beforeCompletion' });
+    await store.publishRequestAndWait({
+      requestId: id, turnId, createdAt: 100, toolName: 'AskUserQuestion', toolInput: input,
+      kind: 'user_action', questionV1: { mode: 'continue', assumption: 'Main', lasting: true, type: 'decision' },
+      responseTarget: { kind: 'session_question_answer', sessionId: session.sessionId, sourceTurnId: turnId },
+    });
+    const response = { id, turnId, requestCreatedAt: 100, approved: true, answers: { branch: ['main'] } };
+    const frame: PendingNativeAnswerV1 = {
+      localId: 'bb'.repeat(16),
+      method: RPC_METHODS.SESSION_USER_ACTION_ANSWER,
+      content: { t: 'plain', v: response },
+      authorization: {
+        kind: 'session.permission.respond',
+        sessionId: session.sessionId,
+        actor: { kind: 'accountUser', accountId: 'account-owner', relationship: 'owner' },
+      },
+    };
+    try {
+      const direct = session.rpcHandlerManager.handlers.get(frame.method)!(response, serverStampedPermissionContext(session.sessionId));
+      await Promise.race([started.promise, Promise.resolve(direct).then(() => { throw new Error('Direct answer did not reach provider'); })]);
+      const kept = session.pendingNativeAnswerReceiver!(frame, response);
+      providerAck.resolve();
+      await expect(direct).resolves.toBeUndefined();
+      await expect(kept).resolves.toBe('applied');
+      const other = { ...frame, authorization: { ...frame.authorization,
+        actor: { ...frame.authorization.actor, accountId: 'another-person' } } };
+      await expect(session.pendingNativeAnswerReceiver!(other, response)).resolves.toBe('permission_request_not_found');
+      await expect(session.pendingNativeAnswerReceiver!(frame, { ...response, answers: { branch: [] } }))
+        .resolves.toBe('permission_request_not_found');
+      expect(apply).toHaveBeenCalledTimes(1);
+      expect(session.agentState.requests[id]).toBeUndefined();
+    } finally {
+      providerAck.resolve();
+      await handler.reset();
+    }
   });
 
   it('refuses a stale answer when the provider republishes the same question id in the same turn', async () => {
@@ -715,6 +1427,34 @@ class NativeChoicesHandler extends ProviderEnforcedPermissionHandler {
   }
 }
 
+/** Home stamps a key's call with its owner's Account and the authority of automation. */
+function keyContext(sessionId: string) {
+  return { ...serverStampedPermissionContext(sessionId), callerAuthority: 'account_automation' as const,
+    callerInputAuthorization: { v: 1 as const, token: 'verified-bound-token', binding: {
+      accountId: 'account-owner', principalId: 'principal', credentialId: 'credential',
+      grant: { ...API_TOKEN_FULL_GRANT_V1, approve: true, targets: { sessions: [sessionId], machines: [] } },
+      serverIdentityId: 'home', machineId: 'machine', custodianAccountId: 'account-owner', installationId: 'installation',
+      actionId: 'session.permission.respond', requestId: 'answer-request', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'session' as const, sessionId },
+    } } } satisfies RpcHandlerContext;
+}
+
+function workflowContext(sessionId: string): RpcHandlerContext {
+  return {
+    ...serverStampedPermissionContext(sessionId),
+    localActionContext: {
+      surface: 'agent',
+      authority: 'account_automation',
+      actionCaller: {
+        kind: 'workflowRun',
+        runId: 'run-one',
+        workflowId: 'answer-worker',
+        authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+      },
+    },
+  };
+}
+
 function sharedApproverContext(sessionId: string) {
   return { signal: new AbortController().signal, authorization: {
     kind: 'session.permission.respond', sessionId,
@@ -814,6 +1554,31 @@ describe('native offered permission ingress', () => {
       } finally { await handler.reset(); }
     });
 
+    it('withholds the grouped Claude edit choice and refuses it at admission above the Machine ceiling', async () => {
+      Object.defineProperty(configuration, 'organizationPolicy', { value: parseOrganizationPolicyV1(JSON.stringify({
+        schemaVersion: 3, organization: 'Example', limits: { permissionCeiling: 'default' },
+      })) });
+      const session = new FakeSession();
+      const handler = new NativeChoicesHandler(session as never, { logPrefix: '[Edit ceiling]' });
+      const choices = buildClaudePermissionChoices({ requestId: 'edit-requirement', toolName: 'Write', toolInput: { file_path: 'draft.txt' } });
+      const pending = handler.requestNative(undefined, choices);
+      void pending.catch(() => undefined);
+      try {
+        await vi.waitFor(() => expect(session.agentState.requests['native-pending']).toBeDefined());
+        const answer = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
+        const choose = (choiceId: string) => answer(buildSessionPermissionRespondRpcParamsV1({ id: 'native-pending',
+          nativeChoice: { requirementId: choices.requirementId, choiceId } }));
+        const offered = session.agentState.requests['native-pending']?.nativeChoiceAvailability;
+        const denied = await choose('allow_all_edits');
+        expect.soft(offered).toContainEqual({ choiceId: 'allow_all_edits', allowed: false, reason: 'permission_exceeds_ceiling' });
+        expect(denied).toMatchObject({ ok: false, errorCode: 'permission_response_invalid',
+          failureCause: { errorCode: 'permission_exceeds_ceiling' } });
+        expect(session.agentState.requests['native-pending']).toBeDefined();
+        await expect(choose('allow')).resolves.toBeUndefined();
+        await expect(pending).resolves.toMatchObject({ decision: 'approved', nativeChoice: { choiceId: 'allow' } });
+      } finally { await handler.reset(); }
+    });
+
     it('keeps every plan approval available without a ceiling', async () => {
       const { session, handler, pending, choose } = await startPlanApproval(null);
       try {
@@ -824,6 +1589,23 @@ describe('native offered permission ingress', () => {
           nativeChoice: { choiceId: 'approve:bypassPermissions' } });
       } finally { await handler.reset(); }
     });
+  });
+
+  it("lets another person approve Claude's plan with a plain yes, but not choose its next mode", async () => {
+    const session = new FakeSession();
+    const handler = new NativeChoicesHandler(session as never, { logPrefix: '[Shared plan]' });
+    const pending = handler.requestNative(undefined,
+      buildClaudePermissionChoices({ requestId: 'plan', toolName: 'ExitPlanMode', toolInput: {} }));
+    void pending.catch(() => undefined);
+    try {
+      await vi.waitFor(() => expect(session.agentState.requests['native-pending']).toBeDefined());
+      const answer = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
+      const context = sharedApproverContext(session.sessionId);
+      await expect(answer(buildSessionPermissionRespondRpcParamsV1({ id: 'native-pending',
+        nativeChoice: { requirementId: 'plan', choiceId: 'approve:default' } }), context)).resolves.toMatchObject({ ok: false });
+      await expect(answer({ id: 'native-pending', approved: true, decision: 'approved' }, context)).resolves.toBeUndefined();
+      await expect(pending).resolves.toMatchObject({ decision: 'approved', nativeChoice: { choiceId: 'allow' } });
+    } finally { await handler.reset(); }
   });
 
   it('settles Allow once after the Session RPC routes are registered again', async () => {
@@ -1036,6 +1818,77 @@ describe('native offered permission ingress', () => {
     await expect(ownerSession.rpcHandlerManager.handlers.get('session.permission.respond')!({ id: 'pending',
       nativeChoice: { requirementId: 'native-requirement', choiceId: 'durable' } })).resolves.toBeUndefined();
     expect(ownerSession.agentState.completedRequests.pending).toMatchObject({ decision: 'approved' });
+  });
+
+  it.each([
+    { nativeChoice: { requirementId: 'native-requirement', choiceId: 'opaque-save' } },
+    { approved: true, decision: 'approved', mode: 'acceptEdits' },
+    { approved: true, decision: 'approved', allowedTools: ['Write'] },
+    { approved: true, decision: 'approved', updatedPermissions: [{ type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName: 'Write' }] }] },
+  ] as const)('refuses from the owner’s own key an answer that lasts: %j', async answer => {
+    const native = 'nativeChoice' in answer;
+    const open = () => {
+      const session = new FakeSession();
+      session.agentState.requests.pending = { tool: native ? 'NativeTool' : 'Write', arguments: {}, createdAt: 1,
+        ...(native ? { nativeChoices: nativeChoicesFixture } : {}) };
+      new NativeChoicesHandler(session as never, { logPrefix: '[Key]' });
+      return { session, rpc: session.rpcHandlerManager.handlers.get('session.permission.respond')! };
+    };
+    const { session, rpc } = open();
+    const key = keyContext(session.sessionId);
+    await expect(rpc({ id: 'pending', ...answer }, key)).resolves.toMatchObject({ ok: false, errorCode: 'permission_response_invalid' });
+    expect(session.agentState.requests.pending).toBeDefined();
+    expect(session.agentState.completedRequests.pending).toBeUndefined();
+    // The same key may allow this once, and the person may give the lasting answer.
+    await expect(rpc({ id: 'pending', ...(native ? { nativeChoice: { requirementId: 'native-requirement', choiceId: 'opaque-once' } }
+      : { approved: true, decision: 'approved' }) }, key)).resolves.toBeUndefined();
+    await expect(open().rpc({ id: 'pending', ...answer })).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['key', keyContext('session-test')],
+    ['Workflow', workflowContext('session-test')],
+    ['Agent', { ...serverStampedPermissionContext('session-test'), callerAuthority: 'account_automation' as const,
+      sessionActionOrigin: { v: 1 as const, caller: { kind: 'session' as const, sessionId: 'manager', starterDepth: 0, turnDepth: 0 },
+        sourceTurnId: 'manager-turn', callerPermissionMode: 'default' as const, requestId: 'manager-action' } }],
+  ])('leaves the question of a Happier Action to the person when a %s answers it', async (_caller, context) => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Key]' });
+    const store = session.getAgentStateRequestStore()!;
+    const adapter = createSessionActionConfirmationAdapter({ sessionId: session.sessionId, store,
+      sessionSignal: new AbortController().signal, getAuthenticatedAccountId: async () => 'account-owner' });
+    const pending = adapter.confirm({
+      actionId: 'session.activity.get', input: { sessionId: session.sessionId },
+      preview: { sessionId: session.sessionId }, sessionId: session.sessionId,
+      context: { surface: 'agent', authority: 'account_automation', defaultSessionId: session.sessionId,
+        sessionInputSource: { sourceSessionId: session.sessionId, sourceTurnId: 'turn-action', via: 'action' } },
+    }, { turnId: 'turn-action', lifetimeSignal: new AbortController().signal, isCurrent: () => true });
+    try {
+      await vi.waitFor(() => expect(store.listOutstandingRequests()).toHaveLength(1));
+      const id = store.listOutstandingRequests()[0]!.requestId;
+      const rpc = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
+      const answer = { id, turnId: 'turn-action', approved: true, decision: 'approved' };
+      for (const given of [answer, { ...answer, approved: false, decision: 'denied' }]) {
+        await expect(rpc(given, context)).resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
+      }
+      expect(session.agentState.requests[id]).toBeDefined();
+      expect(session.agentState.completedRequests[id]).toBeUndefined();
+      await expect(rpc(answer)).resolves.toBeUndefined();
+      await expect(pending).resolves.toMatchObject({ decision: 'approve' });
+    } finally {
+      await adapter.dispose();
+      await handler.reset();
+    }
+  });
+
+  it('still takes a Workflow’s answer to an ordinary tool question', async () => {
+    const session = new FakeSession();
+    session.agentState.requests.pending = { tool: 'Write', arguments: {}, createdAt: 1 };
+    new NativeChoicesHandler(session as never, { logPrefix: '[Workflow]' });
+    const rpc = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
+    await expect(rpc({ id: 'pending', approved: true, decision: 'approved' }, workflowContext(session.sessionId))).resolves.toBeUndefined();
+    expect(session.agentState.completedRequests.pending).toMatchObject({ status: 'approved',
+      permissionDecisionActorV1: { kind: 'automation', workflowRunId: 'run-one' } });
   });
 
   it('publishes a replacement native offer on the existing pending request', async () => {

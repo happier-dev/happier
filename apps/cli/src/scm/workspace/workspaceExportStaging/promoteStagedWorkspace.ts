@@ -2,15 +2,12 @@ import { access, link, lstat, mkdir, readdir, readlink, rename, symlink, unlink 
 import { dirname, join, relative } from 'node:path';
 
 import type { WorkspaceManifest } from '@happier-dev/protocol';
-import type { ScmBackendRegistry } from '@/scm/registry';
 import type { PinnedUnixDirectoryAccess } from '@/utils/fs/unixPathAccess';
 
 import { resolveWorkspaceRelativePath } from '../workspaceExportPackaging/resolveWorkspaceRelativePath';
 import { applyWorkspaceMetadata } from './applyWorkspaceMetadata';
 import { readWorkspaceStagingRootMarker, type WorkspaceStagingRoot } from './createWorkspaceStagingRoot';
-import { verifyStagedWorkspace, type VerifyStagedWorkspaceResult } from './verifyStagedWorkspace';
 
-type WorkspaceFileManifestEntry = Extract<WorkspaceManifest['entries'][number], { kind: 'file' }>;
 export type WorkspaceMaterializedEntryAccess = (entry: Readonly<{
     path: string; directory: boolean; pinnedRoot?: PinnedUnixDirectoryAccess;
 }>) => Promise<void>;
@@ -59,11 +56,6 @@ async function applyPromotedWorkspaceMetadata(params: Readonly<{
     await params.prepareEntryAccess?.({ path: params.workspaceDirectory, directory: true, pinnedRoot: params.pinnedRoot });
 }
 
-export type PromoteStagedWorkspaceResult = Readonly<{
-    targetWorkspaceDirectory: string;
-    verification: VerifyStagedWorkspaceResult;
-}>;
-
 async function assertVerifiedStagingRootMarker(stagingRoot: WorkspaceStagingRoot): Promise<void> {
     const marker = await readWorkspaceStagingRootMarker({ rootDirectory: stagingRoot.rootDirectory });
 
@@ -85,17 +77,10 @@ async function assertTargetWorkspaceDoesNotExist(targetWorkspaceDirectory: strin
     throw new Error(`Target workspace root already exists: ${targetWorkspaceDirectory}`);
 }
 
-function collectExpectedBlobDigests(expectedManifest: WorkspaceManifest): readonly string[] {
-    return [...new Set(expectedManifest.entries
-        .filter((entry): entry is WorkspaceFileManifestEntry => entry.kind === 'file')
-        .map((entry) => entry.digest))];
-}
-
 export async function promoteStagedWorkspace(params: Readonly<{
     stagingRoot: WorkspaceStagingRoot;
     targetWorkspaceDirectory: string;
     expectedManifest: WorkspaceManifest;
-    scmRegistry?: ScmBackendRegistry;
     prepareEntryAccess?: WorkspaceMaterializedEntryAccess;
     pinnedRoot?: PinnedUnixDirectoryAccess;
     /** Host-owned existing-file custody. No public caller can choose this admission. */
@@ -104,21 +89,10 @@ export async function promoteStagedWorkspace(params: Readonly<{
         assertCurrent(): Promise<void>;
         recordCreated(path: string): Promise<void>;
     }>;
-}>): Promise<PromoteStagedWorkspaceResult> {
+}>): Promise<void> {
     await assertVerifiedStagingRootMarker(params.stagingRoot);
     if (params.existingTarget) await params.existingTarget.assertCurrent();
     else await assertTargetWorkspaceDoesNotExist(params.targetWorkspaceDirectory);
-
-    const verification = await verifyStagedWorkspace({
-        workspaceDirectory: params.stagingRoot.workspaceDirectory,
-        blobsDirectory: params.stagingRoot.blobsDirectory,
-        expectedManifest: params.expectedManifest,
-        expectedBlobDigests: collectExpectedBlobDigests(params.expectedManifest),
-        scmRegistry: params.scmRegistry,
-    });
-    if (!verification.isVerified) {
-        throw new Error(`Staged workspace verification failed for ${params.stagingRoot.rootDirectory}`);
-    }
 
     await applyPromotedWorkspaceMetadata({
         workspaceDirectory: params.stagingRoot.workspaceDirectory,
@@ -153,9 +127,4 @@ export async function promoteStagedWorkspace(params: Readonly<{
         await mkdir(dirname(params.targetWorkspaceDirectory), { recursive: true });
         await rename(params.stagingRoot.workspaceDirectory, params.targetWorkspaceDirectory);
     }
-
-    return {
-        targetWorkspaceDirectory: params.targetWorkspaceDirectory,
-        verification,
-    };
 }

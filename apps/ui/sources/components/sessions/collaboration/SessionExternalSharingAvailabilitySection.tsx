@@ -86,14 +86,18 @@ export function SessionExternalSharingAvailabilitySection(props: Readonly<{
     if (sharingPresentation.state === 'hosted') return null;
 
     const machineName = sharingPresentation.machineName ?? t('status.unknown');
-    const { stoppedReason } = availability;
+    const { stoppedReason, checkImportStatusAgain } = availability;
+    const continueImport = checkImportStatusAgain ?? availability.resumePartialImport;
+    const canContinueImport = Boolean(checkImportStatusAgain) || availability.canResumePartialImport;
+    const continueTitle = checkImportStatusAgain ? t('externalSessions.operationActionCheckAgain') : availability.resumeTitle;
+    const readFailureReason = checkImportStatusAgain ? t('externalSessions.operationStatusOwnerReadFailed') : null;
     if (sharingPresentation.state === 'requires_persisted_import') {
-        const subtitle = availability.sourceMachineUnavailableReason ?? stoppedReason
+        const subtitle = readFailureReason ?? availability.sourceMachineUnavailableReason ?? stoppedReason
             ?? t('externalSessions.sharingTranscriptOnMachine', { machine: machineName });
         // A prerequisite, said once with its one action: where the transcript is, then the button that
         // brings it into Happier. The statement is information; only the button acts. After a stop the
         // statement says why, and the button continues that import: a second one cannot start beside it.
-        const actionTitle = stoppedReason === null ? t('externalSessions.operationTitleMaterialize') : availability.resumeTitle;
+        const actionTitle = stoppedReason === null ? t('externalSessions.operationTitleMaterialize') : continueTitle;
         return (
             <ItemGroup>
                 <Item
@@ -111,9 +115,9 @@ export function SessionExternalSharingAvailabilitySection(props: Readonly<{
                         size="small"
                         display="secondary"
                         title={actionTitle}
-                        loading={availability.materializeInFlight || availability.resumeInFlight}
-                        disabled={stoppedReason === null ? !availability.canStartMaterialization : !availability.canResumePartialImport}
-                        onPress={stoppedReason === null ? availability.startMaterialization : availability.resumePartialImport}
+                        loading={availability.materializeInFlight || availability.continueImportInFlight}
+                        disabled={stoppedReason === null ? !availability.canStartMaterialization : !canContinueImport}
+                        onPress={stoppedReason === null ? availability.startMaterialization : continueImport}
                         accessibilityLabel={`${actionTitle}. ${subtitle}`}
                     /></View>}
                 />
@@ -121,13 +125,14 @@ export function SessionExternalSharingAvailabilitySection(props: Readonly<{
         );
     }
     if (sharingPresentation.state === 'import_incomplete') {
-        const { materializeInFlight, canResumePartialImport, resumeInFlight } = availability;
+        const { materializeInFlight, canResumePartialImport, continueImportInFlight } = availability;
         const title = materializeInFlight ? t('externalSessions.operationTitleMaterialize')
-            : canResumePartialImport ? availability.resumeTitle
+            : canContinueImport ? continueTitle
                 : t('externalSessions.sharingImportIncomplete');
         const cause = materializeInFlight ? null
-            : canResumePartialImport ? stoppedReason ?? t('externalSessions.sharingImportIncomplete')
-                : availability.sourceMachineUnavailableReason ?? stoppedReason ?? t('externalSessions.sharingActionAwaitingAvailability');
+            : readFailureReason ?? (canResumePartialImport
+                ? stoppedReason ?? t('externalSessions.sharingImportIncomplete')
+                : availability.sourceMachineUnavailableReason ?? stoppedReason ?? t('externalSessions.sharingActionAwaitingAvailability'));
         return (
             <ItemGroup>
                 <Item
@@ -135,10 +140,10 @@ export function SessionExternalSharingAvailabilitySection(props: Readonly<{
                     title={title}
                     subtitle={[cause, t('externalSessions.sharingVisibleAfterImport')].filter(Boolean).join(' ')}
                     icon={<Icon name="cloud-arrow-up" size={ICON_SIZE.lg} color={theme.colors.text.secondary} />}
-                    loading={materializeInFlight || resumeInFlight}
-                    disabled={!canResumePartialImport || materializeInFlight || resumeInFlight}
-                    onPress={canResumePartialImport ? availability.resumePartialImport : undefined}
-                    mode={canResumePartialImport ? undefined : 'info'}
+                    loading={materializeInFlight || continueImportInFlight}
+                    disabled={!canContinueImport || materializeInFlight || continueImportInFlight}
+                    onPress={canContinueImport ? continueImport : undefined}
+                    mode={canContinueImport ? undefined : 'info'}
                     showChevron={false}
                 />
             </ItemGroup>
@@ -146,9 +151,9 @@ export function SessionExternalSharingAvailabilitySection(props: Readonly<{
     }
     if (sharingPresentation.state === 'shared_snapshot_stale') {
         const staleAt = sharingPresentation.materializedThroughSourceAt;
-        const updateTitle = stoppedReason === null ? t('externalSessions.sharingUpdateSharedCopy') : availability.resumeTitle;
+        const updateTitle = stoppedReason === null ? t('externalSessions.sharingUpdateSharedCopy') : continueTitle;
         const updateSubtitle = stoppedReason === null ? availability.updateSharedCopySubtitle
-            : availability.sourceMachineUnavailableReason ?? stoppedReason;
+            : readFailureReason ?? availability.sourceMachineUnavailableReason ?? stoppedReason;
         return (
             <ItemGroup>
                 {staleAt !== null ? (
@@ -167,9 +172,9 @@ export function SessionExternalSharingAvailabilitySection(props: Readonly<{
                     title={updateTitle}
                     subtitle={updateSubtitle}
                     icon={<Icon name="arrow-clockwise" size={ICON_SIZE.lg} color={theme.colors.text.secondary} />}
-                    loading={availability.materializeInFlight || availability.resumeInFlight}
-                    disabled={stoppedReason === null ? !availability.canStartMaterialization : !availability.canResumePartialImport}
-                    onPress={stoppedReason === null ? availability.startMaterialization : availability.resumePartialImport}
+                    loading={availability.materializeInFlight || availability.continueImportInFlight}
+                    disabled={stoppedReason === null ? !availability.canStartMaterialization : !canContinueImport}
+                    onPress={stoppedReason === null ? availability.startMaterialization : continueImport}
                     showChevron={false}
                     accessibilityLabel={`${updateTitle}. ${updateSubtitle}`}
                 />

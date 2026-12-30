@@ -202,9 +202,8 @@ describe('page header entrance parts', () => {
 });
 
 describe('page header facts line', () => {
-  it('re-measures every fact when one changes, so the separator that now ends a line is hidden', () => {
-    // Native layout reports a view when it mounts or its own size changes, never when it only moves to another
-    // row. A fact whose text grows pushes the facts after it down without resizing them.
+  it('hides the separator at the new row boundary when native layout moves a fact', () => {
+    // A fact whose text grows pushes the following fact down without remounting it.
     const mounted = new Set<string>();
     function Glyph(props: Readonly<{ id: string }>) {
       useEffect(() => { mounted.add(props.id); }, [props.id]);
@@ -230,10 +229,10 @@ describe('page header facts line', () => {
 
     mounted.clear();
     act(() => renderer.update(<HappierPageHeader testID="header" title="leeroy-mbp" meta={facts('Up 5 hours 19 minutes')} />));
-    // The grown fact reports its new size; a fact that remounted reports where it now stands.
+    expect(mounted.size).toBe(0);
+    // The layout event includes the new y coordinate even when the fact keeps its own width.
     place('uptime', 0);
-    if (mounted.has('presence')) place('presence', 0);
-    if (mounted.has('cores')) place('cores', 1);
+    place('cores', 1);
 
     expect(separatorHidden('presence')).toBe(false);
     expect(separatorHidden('uptime')).toBe(true);

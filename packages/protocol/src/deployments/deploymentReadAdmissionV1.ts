@@ -8,7 +8,7 @@ import { DeploymentHealthReadInputV1Schema, DeploymentHealthCurrentInputV1Schema
   DeploymentStageLogsReadInputV1Schema } from './deploymentReadsV1.js';
 
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
-  DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, isDeploymentReadAdmissionActionIdV1 } from './deploymentActionIdsV1.js';
+  DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, isDeploymentReadActionIdV1, isDeploymentReadAdmissionActionIdV1 } from './deploymentActionIdsV1.js';
 import { ProjectReadinessReadInputV1Schema } from '../projects/readinessInputV1.js';
 import { PROJECT_READINESS_ACTION_IDS_V1 } from '../actions/projectReadinessActionIdsV1.js';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/actionIds.js';
@@ -21,6 +21,7 @@ import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdent
 import { DatabaseDeploymentServiceTargetV1Schema, DatabaseManagedDeploymentTargetV1Schema, DatabaseTargetV1Schema } from '../databases/databaseTargetIdentityV1.js';
 import { DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1, DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
   isDatabaseActionIdV1, isTelemetrySavedCheckReadActionIdV1, TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1,
+  TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1, TELEMETRY_EXCEPTION_STATUS_TRANSITIONS_V1,
   TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1, telemetryCollectorActionSourceV1 } from '../actions/actionIdsDatabaseV1.js';
 import { DeploymentEnvironmentRefV1Schema } from './deploymentEnvironmentRefV1.js';
 import { databaseActionMetadata, databaseActionOperationClass } from '../actions/databaseActionMetadata.js';
@@ -159,10 +160,7 @@ export function isDeploymentReadCarrierAdmissionV1(
 ): admission is DeploymentReadAdmissionV1 {
   if (!admission) return false;
   if (isEnvironmentDatabaseAdmissionV1(admission)) return true;
-  return admission.actionId === 'deployments.health.current'
-    || admission.actionId === 'deployments.health.read'
-    || admission.actionId === 'deployments.drift.read'
-    || admission.actionId === 'deployments.logs.read';
+  return isDeploymentReadActionIdV1(admission.actionId);
 }
 
 /** Only Console statements use the bounded database write role through a Restricted installation. */
@@ -271,6 +269,11 @@ export function projectDeploymentReadAdmissionV1(actionId: string, input: unknow
       } } : undefined;
     }
     const sourceKind = telemetryCollectorActionSourceV1(qualifiedId);
+    // Home admits issue status for Environment members and deployers. Assignment and tracker edits use their existing authorization.
+    if (qualifiedId === TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1) {
+      const transition = readRecord(invoked.data.input).action;
+      if (!TELEMETRY_EXCEPTION_STATUS_TRANSITIONS_V1.some(status => status === transition)) return undefined;
+    }
     if (sourceKind && !(sourceKind === 'sourceOrDatabaseTarget' && 'target' in readRecord(invoked.data.input))) {
       const operands = invoked.data.input;
       if (sourceKind === 'metrics' && operands && typeof operands === 'object' && 'environmentIds' in operands) {

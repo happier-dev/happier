@@ -96,10 +96,7 @@ export function ForgeCiDownloadNotice({
       title={t('forgeCi.download.failed', 'Couldn’t download {name}', {
         name: last.label,
       })}
-      description={t(
-        'forgeCi.download.failed.body',
-        'Nothing was saved on this device. You can try again.',
-      )}
+      description={last.result.error || t('forgeCi.download.failed.body', 'Nothing was saved on this device. You can try again.')}
     />
   );
 }

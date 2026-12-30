@@ -1,3 +1,4 @@
+import { ACTION_CLI_SERVER_ID_FLAG } from '@/cli/actions/flags';
 import { BUNDLED_CLI_HELP_FACTS } from '@/plugins/projection/registry/sources/generatedBundledCliHelpFacts';
 import { SESSION_RESUME_HELP_LABEL } from './sessionCommandLabels';
 
@@ -34,8 +35,11 @@ export const SESSION_HELP_LINES = {
   resume: SESSION_RESUME_HELP_LABEL,
   create: SESSION_CREATE_HELP,
   preflight: 'happier session preflight --machine-id <machine-id> --path <path> --agent <agent-id> [--json]',
-  history: 'happier session history <session-id-or-prefix-or-tag> [--machine-id <machineId>] ([--tail N|--limit N] [--format compact|raw] [--raw] [--include-meta] [--include-structured-payload] [--json] | --follow [--jsonl])',
-  reviewStart: 'happier session review start <session-id-or-prefix-or-tag> --engines <id1,id2> --instructions <text> [--json]',
+  history: 'happier session history <session-id-or-prefix-or-tag> [--server-id <serverId>] [--machine-id <machineId>] ([--tail N|--limit N] [--format compact|raw] [--raw] [--include-meta] [--include-structured-payload] [--json] | --follow [--jsonl])',
+  reviewStart: [
+    'happier session review start <session-id-or-prefix-or-tag> --engines <id1,id2> --instructions <text> [--json]',
+    'happier session review start <session-id-or-prefix-or-tag> --qa --app <url> --testers <json> --target-size <preset> --instructions <text> [--json]',
+  ].join('\n'),
   planStart: 'happier session plan start <session-id-or-prefix-or-tag> --backends <id1,id2> --instructions <text> [--machine-id <machineId>] [--json]',
   delegateStart: 'happier session delegate start <session-id-or-prefix-or-tag> [<instructions>|--instructions <text>] (--backends <id1,id2>|--agent <agent>|--role <role-id>) [--machine-id <machineId>] [--json]',
   voiceAgentStart: 'happier session voice-agent start <session-id-or-prefix-or-tag> --backends <id1,id2> --instructions <text> [--machine-id <machineId>] [--json]',
@@ -110,6 +114,8 @@ const FIRST_CLASS_SESSION_COMMAND_GUIDANCE: Readonly<Record<string, Readonly<{
     ],
   },
 };
+
+export const SESSION_HISTORY_VALUE_FLAGS = ['--tail', '--limit', '--format', '--machine-id', ACTION_CLI_SERVER_ID_FLAG] as const;
 
 /** Projects canonical session usage onto a first-class command without duplicating its contract. */
 export function formatFirstClassSessionCommandHelp(params: Readonly<{

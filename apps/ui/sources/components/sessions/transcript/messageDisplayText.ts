@@ -1,3 +1,5 @@
+import { readCodexSpendLimitCode } from '@happier-dev/protocol/agents/codex/spendLimit';
+import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { AgentTextMessage, UserTextMessage } from '@happier-dev/session-core/messages';
 import type { Settings } from '@/sync/domains/settings/settings';
 import { normalizeVoiceAgentTurnTranscriptText } from '@happier-dev/agents';
@@ -19,7 +21,7 @@ import { readSessionModelTransitionFailureStatus } from '@happier-dev/protocol/s
 import { isRuntimeIssueMessageMeta, readRuntimeIssueMessageMeta } from './events/runtimeIssueMessage';
 import { presentSessionTeamCredentialDenial } from '../presentation/sessionTeamCredentialDenialPresentation';
 import { presentSessionAgentAuthRequired } from '../presentation/sessionAgentAuthRequiredPresentation';
-import { formatSessionFailureLine, isAgentsAtOnceLimitIssue, isUsageLimitedRuntimeIssue, presentExecutionRunFailure, presentSessionRuntimeIssue } from '../presentation/sessionRuntimeIssuePresentation';
+import { formatSessionFailureLine, isAgentsAtOnceLimitIssue, isSessionNativeConversationUnreachable, isUsageLimitedRuntimeIssue, presentExecutionRunFailure, presentSessionRuntimeIssue } from '../presentation/sessionRuntimeIssuePresentation';
 import { resolveSessionStartFailureNotice } from '../startFailure/sessionStartFailureNotice';
 import '@/components/tools/shell/approvals/approvalFailureOutcome';
 import {
@@ -45,6 +47,7 @@ export type TranscriptMessageDisplayText = Readonly<{
     text: string | null;
     unsupportedContentText: string | null;
     isVoiceAgentTurn: boolean;
+    providerKeyError?: ProviderErrorV1;
 }>;
 
 export function resolveTranscriptMessageDisplayText(
@@ -64,7 +67,7 @@ export function resolveTranscriptMessageDisplayText(
         return { text: null, unsupportedContentText, isVoiceAgentTurn };
     }
     const text = unsupportedContentText ?? prepared.text;
-    return { text, unsupportedContentText, isVoiceAgentTurn };
+    return { text, unsupportedContentText, isVoiceAgentTurn, providerKeyError: prepared.providerKeyError };
 }
 
 /** The host's failure line ends in the bare code when the Agent gave no words (`runtimeFailureTranscript`). */
@@ -77,7 +80,7 @@ function rowSaysOnlyTheCode(issue: SessionRuntimeIssueV1, text: string): boolean
 export function prepareTranscriptMessageBody(
     message: UserTextMessage | AgentTextMessage,
     options: TranscriptMessageBodyOptions = {},
-): Pick<TranscriptMessageDisplayText, 'text' | 'isVoiceAgentTurn'> {
+): Pick<TranscriptMessageDisplayText, 'text' | 'isVoiceAgentTurn' | 'providerKeyError'> {
     if (message.kind === 'user-text') {
         return prepareUserTextMessageBody(message, options);
     }
@@ -95,12 +98,20 @@ export function prepareTranscriptMessageBody(
     const agentAuth = !message.isThinking
         ? presentSessionAgentAuthRequired(runtimeIssue)
         : null;
-    const presentedIssue = runtimeIssue ? presentSessionRuntimeIssue(runtimeIssue, { sessionRestart: options.sessionRestart, nowMs: options.nowMs }) : null;
+    const presentedIssue = runtimeIssue ? presentSessionRuntimeIssue(runtimeIssue, {
+        sessionRestart: options.sessionRestart,
+        nowMs: options.nowMs,
+        nativeTranscriptFailureText: message.meta?.runtimeIssueHasNativeReason ? message.text : undefined,
+    }) : null;
     const usageLimitIssue = isUsageLimitedRuntimeIssue(runtimeIssue) ? presentedIssue : null;
     const showNativeReason = message.meta?.runtimeIssueHasNativeReason
+        && !presentedIssue?.providerKeyError
+        && !presentedIssue?.transcriptNativeReasonInDetails
         && !(runtimeIssue?.source === 'auth_error' && presentedIssue?.transcriptSummary);
     // Every failure row reads as one line through the line owner: what failed · its cause, ending as a sentence.
-    const runtimeFailure = !message.isThinking && isEmbedWindowContext() && isRuntimeIssueMessageMeta(message.meta)
+    const runtimeFailure = isSessionNativeConversationUnreachable(runtimeIssue?.code)
+        ? formatSessionFailureLine([t('session.resumeConversationUnavailable')])
+        : !message.isThinking && isEmbedWindowContext() && isRuntimeIssueMessageMeta(message.meta)
         // The host's row can name the owner's Provider, account or computer; an older one has only its code.
         ? formatSessionFailureLine([presentedIssue?.summary ?? t('session.embedded.answerFailed')])
         : runtimeIssue?.code === EXECUTION_RUN_TOOL_REFUSED
@@ -108,14 +119,20 @@ export function prepareTranscriptMessageBody(
         : presentedIssue?.recoveryAction === 'choose_model'
         ? formatSessionFailureLine([presentedIssue.summary], presentedIssue.transcriptModelDetail)
         : usageLimitIssue
-        // Worded like the usage card's cause; the card owns the recovery action.
-        ? formatSessionFailureLine([usageLimitIssue.summary,
-            isAgentsAtOnceLimitIssue(runtimeIssue) ? t('planSurface.quotaLive.agents') : usageLimitIssue.reset])
+        // The spend-cap sentence travels in the private diagnostic row.
+        ? showNativeReason && readCodexSpendLimitCode(runtimeIssue?.failureCause?.providerErrorCode) !== undefined
+            ? formatSessionFailureLine([message.text])
+            : formatSessionFailureLine([usageLimitIssue.summary,
+                isAgentsAtOnceLimitIssue(runtimeIssue) ? t('planSurface.quotaLive.agents') : usageLimitIssue.reset])
+        : presentedIssue?.transcriptRecovery
+        ? formatSessionFailureLine([message.text, presentedIssue.transcriptRecovery])
         : runtimeIssue && (presentedIssue?.transcriptSummary
             || (presentedIssue?.unexplained && message.meta?.runtimeIssueHasNativeReason))
         ? formatSessionFailureLine([showNativeReason ? message.text : presentedIssue.transcriptSummary])
         : readAgentStartupFailureCode(runtimeIssue?.code) !== null
-        ? formatSessionFailureLine([presentedIssue?.message], runtimeIssue?.failureCause?.providerErrorMessage)
+        ? (showNativeReason
+            ? formatSessionFailureLine([message.text])
+            : formatSessionFailureLine([presentedIssue?.message], runtimeIssue?.failureCause?.providerErrorMessage))
         // A refused model change reads as its status; the Agent's own words wait in the row's Details.
         : readSessionModelTransitionFailureStatus(runtimeIssue?.code) !== null
             ? formatSessionFailureLine([presentedIssue?.message])
@@ -138,7 +155,7 @@ export function prepareTranscriptMessageBody(
     if (text !== null) {
         text = readableMessageText(text);
     }
-    return { text, isVoiceAgentTurn };
+    return { text, isVoiceAgentTurn, providerKeyError: presentedIssue?.providerKeyError };
 }
 
 export function resolveUnsupportedContentText(params: Readonly<{

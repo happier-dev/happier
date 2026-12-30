@@ -3,7 +3,7 @@ import type { createRecoverySelectedResealHistoryReader, RecoverySelectedResealH
 import { openAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial } from '../crypto/accountScopedCipher.js';
 import { AUTOMATION_TEMPLATE_CIPHERTEXT_MAX_CHARS, AUTOMATION_TEMPLATE_PLAIN_V1_KIND,
   normalizeAutomationTemplateEnvelopeStoredRead, type AutomationTemplateEnvelopeStoredRead } from './automationTemplateEnvelope.js';
-import { AutomationTemplatePayloadV1Schema, type AutomationTemplatePayloadV1 } from './automationTemplatePayloadV1.js';
+import { AutomationTemplatePayloadV1Schema, foldLegacyAutomationTemplateCapabilitySelection, type AutomationTemplatePayloadV1 } from './automationTemplatePayloadV1.js';
 
 export type AutomationTemplateStoredOpenResultV1 =
   | Readonly<{ ok: true; template: AutomationTemplatePayloadV1 }>
@@ -27,7 +27,7 @@ export function readAutomationTemplateStoredEnvelopeV1(bytes: string): Automatio
 
 /** Both decrypted and plain content take the same predecessor schema and outer-id consistency check. */
 export function readAutomationTemplateStoredPayloadV1(stored: AutomationTemplateEnvelopeStoredRead, payload: unknown): AutomationTemplatePayloadV1 | null {
-  const parsed = createStoredReadSchema(AutomationTemplatePayloadV1Schema).safeParse(payload);
+  const parsed = createStoredReadSchema(AutomationTemplatePayloadV1Schema).safeParse(foldLegacyAutomationTemplateCapabilitySelection(payload));
   if (!parsed.success || !automationTemplateStoredPayloadMatchesEnvelopeV1(stored, parsed.data)) return null;
   return parsed.data;
 }

@@ -1,4 +1,4 @@
-import { plainShare } from './teamCredentialShareAdmission.testkit';
+import { plainShare, plainShareAdmission } from './teamCredentialShareAdmission.testkit';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,6 +24,7 @@ import {
   createProviderConnectionSecurityFingerprintV1,
 } from '@happier-dev/protocol';
 import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams';
+import { TEAM_CREDENTIAL_EXTERNAL_PROVIDER_APPLICATION_HTTP_PATH_V1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 
 import type { ResolvedProviderContribution } from '@/plugins/projection/registry/types';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -45,10 +46,10 @@ import {
 } from './providerConnectionSource';
 import { providerBrokerApplicationFailureBody } from './providerBrokerApplicationFailure';
 import { createTeamCredentialBrokerSourceOwner } from './teamCredentialBrokerSourceOwner';
-import { createPrivateProviderBrokerStreamLifetime } from './daemonProviderBrokerRuntime';
+import { createPrivateProviderBrokerStreamLifetime, startDaemonProviderBrokerRuntime } from './daemonProviderBrokerRuntime';
 import { createProviderConnectionHttpTransport, type ProviderConnectionHttpTransport } from './providerConnectionHttpTransport';
 import type { PinnedHttpStreamRequest } from '@/network/pinnedHttp';
-import { createBrokerProviderRegistry, installBrokerSavedSecretHome } from './providerBroker.testkit';
+import { createBrokerProviderRegistry, installBrokerSavedSecretHome, requestThroughApplicationTarget } from './providerBroker.testkit';
 import { createDevelopmentPluginSourceCustody } from '@/plugins/runtime/lifecycle/contributions/runtimeIdentity.testkit';
 
 const key = new Uint8Array(32).fill(7);
@@ -202,12 +203,16 @@ describe('Provider Connection Team broker source', () => {
   it.each([
     ['public', '1.1.1.1'],
     ['loopback', '127.0.0.1'],
-  ] as const)('uses the admitted network address for a resource Test after configuration-only grant resolution: %s', async (_kind, address) => {
+    ['DNS refusal', null],
+  ] as const)('dispatches after configuration-only grant resolution: %s', async (_kind, address) => {
     const settings = accountSettings();
     installBrokerSavedSecretHome(brokerAccountToken, () => settings);
     const providerSettings = readProviderSettingsForCli(settings).settings;
     const source = resourceSource(settings);
-    const resolveAddresses = async () => [address];
+    const resolveAddresses = async () => {
+      if (address === null) throw Object.assign(new Error('Unavailable DNS fixture'), { code: 'ENOTFOUND' });
+      return [address];
+    };
     const requests: PinnedHttpStreamRequest[] = [];
     const transport = createProviderConnectionHttpTransport({ openHttp: async request => {
       requests.push(request);
@@ -224,10 +229,52 @@ describe('Provider Connection Team broker source', () => {
       resolveAddresses,
       openProviderConnectionTransport: transport.open,
     });
+    const application = { implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
+      endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' } as const;
+    if (address === null) {
+      const binding = { v: 1, kind: 'external_api_key', teamId: 'team-a', resourceId: 'team-resource',
+        requestId: 'dns-refusal', externalApiKeyId: '550e8400-e29b-41d4-a716-446655440000',
+        operationId: '550e8400-e29b-41d4-a716-446655440001', brokerPlacementFingerprint: 'a'.repeat(64),
+        assignedAccountId: 'recipient', assignedTeamMembershipId: 'membership' } as const;
+      const recordExternalTerminalUsage = vi.fn(async () => ({ ok: true as const, usageEventId: 'terminal', created: true }));
+      const runtime = await startDaemonProviderBrokerRuntime({
+        machineId: 'machine-a', shareAdmission: plainShareAdmission(), resolveTrustRoots: () => [], nowMs: () => 1,
+        createRequestId: () => 'unused', resolveRequestPolicy: vi.fn(), admitRequest: vi.fn(), authorizeModelCatalog: vi.fn(),
+        resolveExternalRequestPolicy: async () => ({ kind: 'application', application, policy: null, resourceRevision: 1,
+          modelCatalog: { models: [{ id: 'gateway-model' }], resolveModel: id => ({ id }) } }),
+        admitExternalRequest: async () => ({ ok: true, resourceId: binding.resourceId, resourceRevision: 1,
+          brokerMachineId: 'machine-a', source, operation: { kind: 'external_api_key', externalApiKeyId: binding.externalApiKeyId,
+            operationId: binding.operationId, assignedAccountId: binding.assignedAccountId,
+            assignedTeamMembershipId: binding.assignedTeamMembershipId }, usageEventId: 'admission', quotaVisible: true,
+          terminalRequestId: binding.requestId }),
+        recordExternalTerminalUsage,
+        sourceOwner: createTeamCredentialBrokerSourceOwner({ machineId: 'machine-a', custody: { retire: async () => true },
+          selectConnectedServicesSourceMember: async () => null, openConnectedServicesSource: async () => null,
+          openProviderConnectionSource: open }),
+      });
+      onTestFinished(runtime.close);
+      const target = await runtime.resolveExternalProviderBrokerApplicationTarget({ binding });
+      if (!target) throw new Error('Expected external application target');
+      const response = await requestThroughApplicationTarget({ ...target,
+        path: TEAM_CREDENTIAL_EXTERNAL_PROVIDER_APPLICATION_HTTP_PATH_V1,
+        body: JSON.stringify({ v: 1, requestId: binding.requestId, teamId: binding.teamId, resourceId: binding.resourceId,
+          caller: { kind: binding.kind, keyId: binding.externalApiKeyId, assignedAccountId: binding.assignedAccountId,
+            assignedTeamMembershipId: binding.assignedTeamMembershipId },
+          route: 'responses', method: 'POST', pathAndQuery: '/v1/responses', headers: {},
+          bodyBase64: Buffer.from(JSON.stringify({ model: 'gateway-model', input: 'hello' })).toString('base64') }),
+      });
+      expect(response).toContain('x-happier-provider-broker-error-code: provider_endpoint_unreachable');
+      expect(response).toContain('providers.dispatch.resolve_host');
+      expect(requests).toHaveLength(0);
+      expect(recordExternalTerminalUsage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        admissionUsageEventId: 'admission', requestId: binding.requestId,
+        outcome: 'failed', measurement: 'unavailable', actualModelId: null, tokens: null,
+      }));
+      return;
+    }
     const opening = open({ source, share: plainShare(source), resourceId: 'team-resource', brokerMachineId: 'machine-a',
       resourceRevision: 1, operation: { kind: 'resource_test', actorAccountId: 'member', requestId: 'test' },
-      application: { implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
-        endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' },
+      application,
       signal: new AbortController().signal,
     });
     const outcome = await opening;
@@ -246,6 +293,7 @@ describe('Provider Connection Team broker source', () => {
   it.each([
     ['ready', null],
     ['changed', null],
+    ['deleted', null],
     ['selection', 'source_selection_unavailable'],
     ['selectionTransport', 'source_currentness_unknown'],
     ['resource', 'resource_not_current'],
@@ -265,7 +313,7 @@ describe('Provider Connection Team broker source', () => {
       .set(contributionKey, { ...contribution, definition: chatDefinition }),
       providerActivationOccurrenceIdsByPluginId: scenario === 'activation' ? new Map<string, string>()
         : registry.providerActivationOccurrenceIdsByPluginId };
-    const settings = accountSettings(chatRegistry);
+    let settings = accountSettings(chatRegistry);
     installBrokerSavedSecretHome(brokerAccountToken, () => settings);
     const source = resourceSource(settings, chatRegistry);
     const application = { agentTargetKey: 'agent:happier.agent.opencode/opencode',
@@ -295,6 +343,15 @@ describe('Provider Connection Team broker source', () => {
       readSourceModelCatalogs: models.readSourceModelCatalogs }))[0];
     if (!catalog) throw new Error('Expected Team source catalog');
     registryUnavailable = scenario === 'selectionTransport';
+    if (scenario === 'deleted') {
+      settings = snapshotFromProviderSettings(ProviderSettingsV1Schema.parse({
+        ...readProviderSettingsForCli(settings).settings,
+        connections: [],
+        accountGrants: [],
+        secretBindingsByConnectionId: {},
+        connectionTombstones: [{ v: 1, id: source.connectionId, contributionKey, lastDisplayName: 'Gateway', deletedAt: 3 }],
+      }));
+    }
     // The share still names the connection as it was before its owner changed it.
     const shared = scenario === 'changed' ? { ...source,
       connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse('connection-security:v1:before') } : source;
@@ -321,7 +378,9 @@ describe('Provider Connection Team broker source', () => {
     try {
       const acquiring = lifetime.acquireSource({ share: plainShare(shared), resourceId: 'team-resource', brokerMachineId: 'machine-a',
         expectedResourceRevision: 4, application, operation, modelId: 'openai/gpt-4.1-mini', sourceRevision: scenario === 'selection' ? 'catalog-r162-stale' : catalog.sourceRevision });
-      if (scenario === 'changed') return await expect(acquiring).rejects.toMatchObject({ failure: { reasonCode: 'shared_connection_changed' } });
+      if (scenario === 'changed' || scenario === 'deleted') {
+        return await expect(acquiring).rejects.toMatchObject({ failure: { reasonCode: 'shared_connection_changed' } });
+      }
       const result = await acquiring;
       if (reason) {
         expect(result).toMatchObject({ ok: false, reasonCode: 'resource_unavailable', sourceOpenFailureReason: reason });
@@ -885,11 +944,13 @@ describe('Provider Connection Team broker source', () => {
         credentialRef: { transport: { destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } },
       },
     });
+    const provider = source.snapshot.provider;
+    if (provider === null) throw new Error('Expected the contribution source');
     const duplicateIdentityReads = { provider: 0, endpointUrl: 0 };
     // Observe reads without changing the real admitted snapshot's values.
     // Current source fingerprint admission already owns these identity facts.
     const expected = { ...source.snapshot,
-      get provider() { duplicateIdentityReads.provider++; return source.snapshot.provider; },
+      get provider() { duplicateIdentityReads.provider++; return provider; },
       endpoint: { ...source.snapshot.endpoint,
         get normalizedUrl() { duplicateIdentityReads.endpointUrl++; return source.snapshot.endpoint.normalizedUrl; },
       },

@@ -1,6 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
+import { isPluginError } from '../plugins/errorPredicate.js';
 
 export type HomeDomainHttpRequestV1 = Readonly<{
   method: string;
@@ -109,8 +110,17 @@ export function bindHomeDomainHttpRequestV1(params: Readonly<{
  */
 const PROVEN_NO_HOME_DISPATCH_ERROR_CODES_V1 = Object.freeze(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']);
 
+/** The Fetch adapter wraps failures that occurred before it received an HTTP response. */
+export function readPluginFetchTransportFailure(error: unknown) {
+  if (!isPluginError(error) || error.code !== 'outcome_unknown') return null;
+  const cause = error.data.failureCause;
+  return cause?.phase === 'plugin.http.execute' && cause.httpStatus === null ? cause : null;
+}
+
 function readHomeDomainTransportErrorCode(error: unknown, depth = 0): string | null {
   if (!error || typeof error !== 'object' || depth > 3) return null;
+  const fetchFailure = readPluginFetchTransportFailure(error);
+  if (fetchFailure?.errorCode) return fetchFailure.errorCode;
   const record = error as Readonly<{ code?: unknown; cause?: unknown }>;
   if (typeof record.code === 'string' && record.code.trim().length > 0) {
     return record.code.trim().toUpperCase();

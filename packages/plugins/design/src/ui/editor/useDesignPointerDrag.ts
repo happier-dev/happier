@@ -6,7 +6,11 @@ export function useDesignPointerDrag() {
     const cancel = useCallback(() => active.current?.(), []);
     useLayoutEffect(() => cancel, [cancel]);
 
-    function start(pointerId: number, move: (event: PointerEvent) => void, finish: () => void) {
+    function start(
+        pointerId: number,
+        move: (event: PointerEvent) => void,
+        finish: (reason: 'release' | 'cancel') => void,
+    ) {
         if (active.current) return;
         const onMove = (event: PointerEvent) => {
             if (event.pointerId === pointerId) move(event);
@@ -14,7 +18,7 @@ export function useDesignPointerDrag() {
         const onEnd = (event: PointerEvent) => {
             if (event.pointerId !== pointerId) return;
             cancel();
-            finish();
+            finish(event.type === 'pointerup' ? 'release' : 'cancel');
         };
         active.current = () => {
             window.removeEventListener('pointermove', onMove);

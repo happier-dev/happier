@@ -3,13 +3,27 @@ import {
   readBuiltInLegacyConnectedAccountServiceKeyIngress,
   readBuiltInLegacyConnectedServiceIdForQualifiedService,
 } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import type { ConnectedAccountServiceKey } from '@happier-dev/protocol';
+import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { ConnectedAccountServiceKey, QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { RequesterSessionRuntimeContext } from '../../../sessionEncryption/requesterSessionCredentials';
 
+import { readActiveTeamCredentialGroupMember } from '../switching/buildConnectedServiceAuthGroupSwitchState';
 import type { ConnectedServiceProjectedAuthGroup } from './reconcileConnectedServiceAuthGroupGenerations';
+
+export function projectQualifiedConnectedServiceAuthGroup(
+  group: QualifiedConnectedAccountGroupV4,
+): ConnectedServiceProjectedAuthGroup {
+  const activeTeamMember = readActiveTeamCredentialGroupMember(group);
+  return {
+    serviceId: buildQualifiedPluginContributionKey(group.ref.service),
+    groupId: group.ref.groupId,
+    activeProfileId: group.activeConnectedAccountId,
+    ...(activeTeamMember ? { activeTeamCredentialMemberKey: activeTeamMember.memberKey } : {}),
+    generation: group.generation,
+  };
+}
 
 export type ConnectedServiceProjectionSnapshot = Readonly<{
   /** Legacy V2 compatibility projection for scalar runtime bindings. */
@@ -55,8 +69,7 @@ export async function fetchConnectedServiceProjectionForSession(input: Readonly<
       ...(input.signal ? { signal: input.signal } : {}) });
     const profile = await (context ? runWithServerHttpBaseUrl(context.bootstrap.serverHttpBaseUrl, read) : read());
     await assertCurrent();
-    return { snapshot: parseConnectedServiceProjectionSnapshot({ connectedServicesV2: profile.connectedServicesV2,
-      connectedServiceCredentialRevisionsV1: profile.connectedServiceCredentialRevisionsV1 }), requester: context !== null };
+    return { snapshot: parseConnectedServiceProjectionSnapshot(profile), requester: context !== null };
   };
   if (input.sessionId) {
     if (!input.withSessionAccountContext) throw new Error('requester_session_not_current');
@@ -85,18 +98,19 @@ function credentialScopeKey(serviceId: ConnectedAccountServiceKey, profileId: st
 }
 
 /**
- * V2 source facts are normalized to the canonical qualified service key before they enter
- * generation/currentness reconciliation. Native Account V4 truth is not duplicated here:
- * it already arrives qualified through its direct V4 owners.
+ * Scalar reconciliation uses V2 for compatibility and the qualified profile entry for
+ * mixed pools. Services without a legacy projection use scoped qualified reconciliation.
  */
 export function parseConnectedServiceProjectionSnapshot(input: Readonly<{
   connectedServicesV2: unknown;
   connectedServiceCredentialRevisionsV1: unknown;
+  connectedAccountGroupsV4?: unknown;
 }>): ConnectedServiceProjectionSnapshot {
   const profile = AccountProfileSchema.parse({
     id: 'connected-service-projection',
     connectedServicesV2: input.connectedServicesV2,
     connectedServiceCredentialRevisionsV1: input.connectedServiceCredentialRevisionsV1,
+    connectedAccountGroupsV4: input.connectedAccountGroupsV4,
   });
   const revisions = new Map(profile.connectedServiceCredentialRevisionsV1.flatMap((entry) => {
     const serviceId = readBuiltInLegacyConnectedAccountServiceKeyIngress(entry.serviceId);
@@ -110,7 +124,7 @@ export function parseConnectedServiceProjectionSnapshot(input: Readonly<{
       return serviceId ? [credentialScopeKey(serviceId, credentialProfile.profileId)] : [];
     })
   )));
-  const groups = profile.connectedServicesV2.flatMap((service) => {
+  const legacyGroups = profile.connectedServicesV2.flatMap((service) => {
     const serviceId = readBuiltInLegacyConnectedAccountServiceKeyIngress(service.serviceId);
     return serviceId
       ? service.groups.map((group) => ({
@@ -121,12 +135,17 @@ export function parseConnectedServiceProjectionSnapshot(input: Readonly<{
         }))
       : [];
   });
+  const mixedGroups = profile.connectedAccountGroupsV4.flatMap((group) => {
+    if (!readBuiltInLegacyConnectedServiceIdForQualifiedService(group.ref.service)
+      || !group.members.some(member => 'teamCredential' in member)) return [];
+    return [projectQualifiedConnectedServiceAuthGroup(group)];
+  });
   return {
     projectsService: (serviceId) => {
       const service = parseQualifiedPluginContributionKey(serviceId);
       return service !== null && readBuiltInLegacyConnectedServiceIdForQualifiedService(service) !== null;
     },
-    groups,
+    groups: [...legacyGroups, ...mixedGroups],
     credentialRevisions: profile.connectedServiceCredentialRevisionsV1.flatMap((entry) => {
       const serviceId = readBuiltInLegacyConnectedAccountServiceKeyIngress(entry.serviceId);
       return serviceId ? [{ ...entry, serviceId }] : [];

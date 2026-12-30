@@ -4,9 +4,10 @@ import type {
   MachineReachabilityChangeV1,
   MachineReachabilityPlanV1,
   MachineReachabilityConfigureInputV1,
+  MachineReachabilityConfigureResultV1,
   MachineReachabilityInspectInputV1,
 } from '@happier-dev/protocol';
-import { buildMachineReachabilityConfigureInput } from '@happier-dev/protocol/machines/reachability/actionsV1';
+import { buildMachineReachabilityConfigureInput, readMachineReachabilityResultWarnings } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { MachineNetworkExposureFacts } from './networkExposureFacts';
 import { projectMachineNetworkAccessFacts, type MachineNetworkAccessFacts } from './networkAccessFacts';
@@ -15,6 +16,8 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { accessProviderRefsEqualV1, type AccessProviderRefV1, type AccessProviderSelectionV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
+
+import { t } from '@/text';
 
 export type MachineNetworkProviderTitle = (provider: AccessProviderRefV1) => string | null;
 
@@ -29,6 +32,20 @@ export function resolveMachineNetworkProviderTitle(
   }
   const entry = projection?.familiesById.accessProviders?.entriesById[buildQualifiedPluginContributionKey(provider)];
   return entry && localize ? localize(entry.pluginId, entry.definition.title).trim() || null : null;
+}
+
+export function describeMachineNetworkResultWarning(
+  result: MachineReachabilityConfigureResultV1,
+  providerTitle: MachineNetworkProviderTitle = resolveMachineNetworkProviderTitle,
+): string | null {
+  const { credentialCleanupPath, unavailableProviders, publicationUnavailable } = readMachineReachabilityResultWarnings(result);
+  const providers = unavailableProviders.map(provider => providerTitle(provider)
+    ?? ('kind' in provider ? provider.id : buildQualifiedPluginContributionKey(provider)));
+  return [
+    credentialCleanupPath && t('machineDetailPage.network.credentialCleanup', { path: credentialCleanupPath }),
+    publicationUnavailable && t('machineDetailPage.network.publicationUnavailable'),
+    providers.length ? t('machineDetailPage.network.providersUnread', { providers: providers.join(', ') }) : null,
+  ].filter(Boolean).join(' ') || null;
 }
 
 export type MachineNetworkFacts = Readonly<{

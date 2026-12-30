@@ -2,7 +2,12 @@ import { expect, it } from 'vitest';
 import { createDomainDnsActionsForHost } from './domainDnsActionsForHost.js';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { projectSettledApprovalExecution } from '@happier-dev/protocol/actions/executor/approvalResults';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { DeploymentDomainDnsRecordInputV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainDnsV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import * as cloudflare from '../../../../../packages/plugins/deploy-cloudflare/src/index';
 
 const actionId = 'deployments.domains.dns.create' as const;
 const input = { serverId: 'home', environmentId: 'environment', domainId: 'domain', expectedDomainRevision: 4,
@@ -88,6 +93,45 @@ const lost: ChildAnswer = { ok: false, errorCode: 'plugin_action_outcome_unknown
 const addedRow = { kind: 'pending', changeId: '/change/C1' };
 const refusedRow = { kind: 'refused', code: 'provider_request_failed' };
 
+it('settles a lost Cloudflare POST acknowledgement as unknown and keeps its configured sibling', async () => {
+  const writes: string[] = [];
+  const http = createPluginHttpFixture({
+    async request(request) {
+      if (request.method === 'POST') {
+        const { type } = JSON.parse(new TextDecoder().decode(request.body));
+        writes.push(type);
+        if (type === 'TXT') throw new Error('Connection closed before the acknowledgement');
+      }
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+        success: true, result: request.method === 'GET' ? [] : { id: 'configured-cname' },
+      })) };
+    },
+  });
+  const kit = await createPluginTestkit({ manifest: cloudflare.manifest, module: cloudflare, services: { http } });
+  const cloudflareInput = { ...input, dns: { ...input.dns,
+    action: { pluginId: cloudflare.manifest.id, localId: 'records-create' },
+    credentialRef: { service: { pluginId: cloudflare.manifest.id, localId: 'cloudflare' }, accountId: 'account' },
+    zoneId: 'b'.repeat(32) } };
+  try {
+    const { result } = await createTwoRecords(async (_index, _cancel, childInput) => ({
+      ok: true, result: await kit.invokeAction('records-create', childInput),
+    }), cloudflareInput);
+    expect(writes).toEqual(['CNAME', 'TXT']);
+    if (!result) throw new Error('Expected the DNS result');
+    const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'executing', createdAtMs: 1, updatedAtMs: 2,
+      createdBy: { surface: 'cli' }, requestedSurface: 'cli', actionId, actionArgs: cloudflareInput, summary: 'Create DNS records',
+      executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
+        serverId: 'home', actionId, requestId: 'dns-create' }, decision: { kind: 'approve', decidedAtMs: 2 } });
+    const { request: settled } = projectSettledApprovalExecution({ request, actionId, exec: result,
+      dispatchEffectAttempted: true, executedAtMs: 3 });
+    expect(settled).toMatchObject({ status: 'outcome_unknown', execution: { ok: false, errorCode: 'outcome_unknown', effectAttempted: true } });
+    expect(result).toMatchObject({ details: { records: [
+      { type: 'CNAME', result: { kind: 'configured' } },
+      { type: 'TXT', result: { kind: 'unknown', code: 'outcome_unknown' } },
+    ] } });
+  } finally { await kit.dispose(); }
+});
+
 // Cloudflare Pages lists a CNAME first. A person who keeps their live CNAME still needs the TXT record after it.
 it.each([
   ['a refused record, then an added one', [occupied, accepted], 'provider_request_failed', [refusedRow, addedRow], true],
@@ -114,7 +158,9 @@ it.each([['added', accepted, addedRow, 'cancelled'], ['refused', occupied, refus
     expect(result).toMatchObject({ ok: false, errorCode, details: { records: [{ type: 'CNAME', result: row }] } });
   });
 
-async function createTwoRecords(answer: (index: number, cancel: () => void) => ChildAnswer) {
+async function createTwoRecords(answer: (index: number, cancel: () => void,
+  input: NonNullable<Parameters<NonNullable<ActionExecutorContext['hostReviewedChild']>['invoke']>[0]>['input']) => ChildAnswer | Promise<ChildAnswer>,
+  requestInput = input) {
   const twoRecords = { ...content, providerObservation: { ...content.providerObservation, dns: [
     { name: 'app.example.test', type: 'CNAME', value: 'app.pages.dev' },
     { name: '_verify.app.example.test', type: 'TXT', value: 'token-1' }] } };
@@ -126,16 +172,18 @@ async function createTwoRecords(answer: (index: number, cancel: () => void) => C
   } as unknown as Parameters<typeof createDomainDnsActionsForHost>[0]);
   const cancelled = new AbortController();
   const context: ActionExecutorContext = { surface: 'cli', authority: 'present_user', serverId: 'home', signal: cancelled.signal };
-  const plan = await owner({ actionId, input, context });
+  const plan = await owner({ actionId, input: requestInput, context });
   if (!plan || !('children' in plan)) throw new Error('Missing admitted child plan');
   const sent: string[] = [];
-  const port = createHostReviewedChildPortV1({ actionId, input, context, plan, reviewAdmitted: true,
+  const port = createHostReviewedChildPortV1({ actionId, input: requestInput, context, plan, reviewAdmitted: true,
     policies: plan.children.map(child => ({ action: child.action, role: child.role!, surface: 'cli' as const })),
     // The plugin gateway is the effect boundary.
     execute: async envelope => {
-      sent.push((envelope as Readonly<{ input: Readonly<{ type: string }> }>).input.type);
-      return answer(sent.length - 1, () => cancelled.abort());
+      if (!envelope || typeof envelope !== 'object' || !('input' in envelope)) throw new Error('Expected a reviewed DNS request');
+      const record = DeploymentDomainDnsRecordInputV1Schema.parse(envelope.input);
+      sent.push(record.type);
+      return answer(sent.length - 1, () => cancelled.abort(), record);
     },
   });
-  return { sent, result: await owner.execute(actionId, input, { ...context, hostReviewedChild: port }) };
+  return { sent, result: await owner.execute(actionId, requestInput, { ...context, hostReviewedChild: port }) };
 }

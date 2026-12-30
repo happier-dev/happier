@@ -275,8 +275,12 @@ function withSessionProjectionQueries(tx: SessionWriteTxMock): SessionWriteTxMoc
                 read_exists: readRow !== null && readRow !== undefined,
             }];
         }
-        if (!_query.includes('WITH viewer_account AS') && _query.includes('INNER JOIN "Account" owner_acc') && _query.includes('grant_agg."grants" AS "grants"')) {
-            const sessionIds = Array.isArray(accountIds) ? accountIds.filter((id): id is string => typeof id === "string") : [];
+        if (typeof accountIds === "string" && _query.includes('follow_agg."followCandidates" AS "followCandidates"')) {
+            // These fixtures supply the mutation context through the Prisma Session row.
+            return undefined;
+        }
+        if (Array.isArray(accountIds) && _query.includes('INNER JOIN "Account" owner_acc') && _query.includes('grant_agg."grants" AS "grants"')) {
+            const sessionIds = accountIds.filter((id): id is string => typeof id === "string");
             const queriedAccountIds = Array.isArray(otherBindings[0])
                 ? otherBindings[0].filter((id): id is string => typeof id === "string") : [];
             const rows: ReturnType<typeof toPostgresSessionAccessRawRow>[] = [];
@@ -950,7 +954,6 @@ describe("sessionWriteService", () => {
                     transcriptObservationProvenance: { kind: "non_dependent", source: "history" },
                     createdAt: ingestedAt,
                 },
-                badgeAttentionChanged: false,
             });
             expect(currentTx.sessionMessage.create).toHaveBeenCalledWith(expect.objectContaining({
                 data: expect.objectContaining({
@@ -1473,7 +1476,6 @@ describe("sessionWriteService", () => {
                     ok: true,
                     didWrite: false,
                     didUpdate: false,
-                    badgeAttentionChanged: false,
                     recipientCursors: [],
                     message: { sourceUpdatedAt: new Date(201) },
                 });
@@ -1727,7 +1729,6 @@ describe("sessionWriteService", () => {
                 ok: true,
                 didWrite: false,
                 didUpdate: true,
-                badgeAttentionChanged: false,
                 recipientCursors: [{ accountId: "u1", cursor: 101 }],
             });
 
@@ -1776,7 +1777,6 @@ describe("sessionWriteService", () => {
                 ok: true,
                 didWrite: false,
                 didUpdate: false,
-                badgeAttentionChanged: false,
                 message: {
                     id: "m1",
                     seq: 4,
@@ -2062,7 +2062,6 @@ describe("sessionWriteService", () => {
                 ok: true,
                 didWrite: false,
                 didUpdate: true,
-                badgeAttentionChanged: false,
                 attentionImpact: {
                     affectsUnread: false,
                     affectsMeaningfulActivity: false,
@@ -2161,7 +2160,6 @@ describe("sessionWriteService", () => {
                 ok: true,
                 didWrite: false,
                 didUpdate: true,
-                badgeAttentionChanged: false,
                 attentionImpact: {
                     affectsUnread: true,
                     affectsMeaningfulActivity: true,
@@ -2243,7 +2241,6 @@ describe("sessionWriteService", () => {
                 ok: true,
                 didWrite: false,
                 didUpdate: false,
-                badgeAttentionChanged: false,
                 message: {
                     id: winner.id,
                     seq: winner.seq,
@@ -2528,7 +2525,6 @@ describe("sessionWriteService", () => {
                 ok: true,
                 didWrite: false,
                 didUpdate: true,
-                badgeAttentionChanged: false,
                 recipientCursors: [{ accountId: "u1", cursor: 101 }],
             });
 
@@ -2614,8 +2610,6 @@ describe("sessionWriteService", () => {
 
             expect(res.message.id).toBe("m1");
             expect(res.message.seq).toBe(10);
-            // Owner D6 (2026-11-04): ordinary messages do not schedule badge-only pushes.
-            expect(res.badgeAttentionChanged).toBe(false);
             expect(res.recipientCursors).toEqual([
                 { accountId: "u1", cursor: 101 },
                 { accountId: "u2", cursor: 102 },
@@ -2686,7 +2680,6 @@ describe("sessionWriteService", () => {
 
             expect(res.ok).toBe(true);
             if (!res.ok) return;
-            expect(res.badgeAttentionChanged).toBe(false);
             expect(currentTx.accountSessionReadState.updateMany).toHaveBeenCalledWith({
                 where: {
                     sessionId: "s1",
@@ -2750,7 +2743,6 @@ describe("sessionWriteService", () => {
                 affectsUnread: false,
                 affectsMeaningfulActivity: false,
             });
-            expect(res.badgeAttentionChanged).toBe(false);
             expect(currentTx.session.updateMany).not.toHaveBeenCalled();
             expect(currentTx.accountSessionReadState.updateMany).toHaveBeenCalledWith({
                 where: {
@@ -2783,7 +2775,6 @@ describe("sessionWriteService", () => {
                 actorUserId: 'u1', sessionId: 's1', content, localId, messageRole: 'event' });
             expect(result.ok).toBe(true);
             if (!result.ok || result.didWrite === false) throw new Error('Expected the owner event to be written');
-            expect(result.badgeAttentionChanged).toBe(false);
             expect(result.attentionImpact).toEqual({ affectsUnread: false, affectsMeaningfulActivity: false });
             expect(currentTx.session.updateMany).not.toHaveBeenCalled();
             expect(currentTx.accountSessionReadState.updateMany).toHaveBeenCalledWith(expect.objectContaining({
@@ -2834,7 +2825,6 @@ describe("sessionWriteService", () => {
 
             expect(res.ok).toBe(true);
             if (!res.ok) return;
-            expect(res.badgeAttentionChanged).toBe(false);
             expect(currentTx.session.updateMany).not.toHaveBeenCalled();
             expect(currentTx.accountSessionReadState.updateMany).toHaveBeenCalledWith({
                 where: {
@@ -2906,7 +2896,6 @@ describe("sessionWriteService", () => {
 
             expect(res.ok).toBe(true);
             if (!res.ok || res.didWrite === false) throw new Error("expected ok + didWrite");
-            expect(res.badgeAttentionChanged).toBe(false);
             expect(res.attentionImpact).toEqual({
                 affectsUnread: false,
                 affectsMeaningfulActivity: false,
@@ -3042,7 +3031,6 @@ describe("sessionWriteService", () => {
 
             expect(res.ok).toBe(true);
             if (!res.ok) return;
-            expect(res.badgeAttentionChanged).toBe(false);
             expect(currentTx.session.updateMany).not.toHaveBeenCalled();
             expect(currentTx.session.update).toHaveBeenCalledTimes(1);
         });
@@ -3095,7 +3083,6 @@ describe("sessionWriteService", () => {
 
             expect(res.ok).toBe(true);
             if (!res.ok) return;
-            expect(res.badgeAttentionChanged).toBe(false);
             expect(currentTx.accountSessionReadState.updateMany).toHaveBeenCalledWith({
                 where: {
                     sessionId: "s1",
@@ -3682,7 +3669,6 @@ describe("sessionWriteService", () => {
                 ok: true,
                 didWrite: false,
                 didUpdate: false,
-                badgeAttentionChanged: false,
                 message: {
                     id: "m1",
                     seq: 4,
@@ -3946,7 +3932,6 @@ describe("sessionWriteService", () => {
                 version: 5,
                 metadata: "{\"a\":1,\"b\":2}",
                 recipientCursors: [],
-                badgeAttentionChanged: false,
             });
             expect(currentTx.session.updateMany).not.toHaveBeenCalled();
         });
@@ -4833,7 +4818,6 @@ describe("sessionWriteService", () => {
                 latestTurnStatusObservedAt: 100,
                 lastRuntimeIssue: null,
                 recipientCursors: [{ accountId: "u1", cursor: 101 }],
-                badgeAttentionChanged: false,
                 receipt: {
                     appliedAt: 2_000,
                 },
@@ -5344,7 +5328,6 @@ describe("sessionWriteService", () => {
                 latestTurnStatusObservedAt: 200,
                 lastRuntimeIssue: null,
                 recipientCursors: [],
-                badgeAttentionChanged: false,
             });
         });
 
@@ -6191,7 +6174,6 @@ describe("sessionWriteService", () => {
                 latestTurnStatusObservedAt: 200,
                 lastRuntimeIssue: null,
                 recipientCursors: [],
-                badgeAttentionChanged: false,
             });
         });
 
@@ -6335,7 +6317,6 @@ describe("sessionWriteService", () => {
                 latestTurnStatusObservedAt: 100,
                 lastRuntimeIssue: null,
                 recipientCursors: [],
-                badgeAttentionChanged: false,
                 receipt: {
                     sessionId: "s1",
                     mutationId: "mutation-begin",
@@ -6574,7 +6555,6 @@ describe("sessionWriteService", () => {
                     latestTurnStatus: status,
                     latestTurnStatusObservedAt: 200,
                     recipientCursors: [],
-                    badgeAttentionChanged: false,
                 });
             },
         );
@@ -6668,11 +6648,14 @@ describe("sessionWriteService", () => {
         function readTx(params: {
             seq?: number;
             cursor?: number;
+            unreadSince?: Date;
             owner?: string;
             publication?: Record<string, unknown>;
         } = {}) {
+            const readState = { lastViewedSessionSeq: params.cursor ?? 8, unreadSince: params.unreadSince ?? null };
             const row = {
                 id: "s1", ...hostedTranscriptPublication(params.owner ?? "u1"),
+                accountFollows: [], accountReadStates: [{ accountId: "u1", ...readState }],
                 seq: params.seq ?? 8, latestReadyEventSeq: null, latestTurnStatus: "in_progress",
                 account: { status: "active" }, grants: [],   ...params.publication,
             };
@@ -6681,7 +6664,7 @@ describe("sessionWriteService", () => {
                 account: { findUnique: vi.fn().mockResolvedValue({ status: "active" }), findMany: vi.fn() },
                 session: { ...currentTx.session, findUnique: vi.fn().mockResolvedValue(row) },
                 accountSessionReadState: {
-                    findUnique: vi.fn().mockResolvedValue({ lastViewedSessionSeq: params.cursor ?? 8, unreadSince: null }),
+                    findUnique: vi.fn().mockResolvedValue(readState),
                     updateMany: vi.fn().mockResolvedValue({ count: 1 }),
                 },
             };
@@ -6836,8 +6819,17 @@ describe("sessionWriteService", () => {
         });
 
         it("applySessionReadCursorOperation marks read without scanning and clears private unread time", async () => {
-            const { tx } = readTx({ cursor: 3 });
-            currentTx = tx;
+            const { tx } = readTx({ cursor: 3, unreadSince: new Date(1) });
+            currentTx = {
+                ...tx,
+                $executeRaw: vi.fn(async (query: { text: string } | TemplateStringsArray, ...values: unknown[]) => {
+                    if ("text" in query) {
+                        if (query.text.trimStart().startsWith('UPDATE "AccountSessionReadState"')) return 1;
+                        throw new Error("Unexpected fixture SQL");
+                    }
+                    return inTxPostgresControlStatementMock.$executeRaw(query, ...values);
+                }),
+            };
             accountCursorRows.mockResolvedValue([{ cursor: 200 }]);
             const result = await applySessionReadCursorOperation({ authentication,  actorUserId: "u1", sessionId: "s1", operation: { kind: "mark-read" } });
             expect(result).toMatchObject({
@@ -6846,6 +6838,7 @@ describe("sessionWriteService", () => {
                 viewerReadState: { state: "tracking", lastViewedSessionSeq: 8, unreadSince: null },
             });
             expect(dbMocks.db.sessionMessage.findMany).not.toHaveBeenCalled();
+            expect(tx.sessionMessage.findMany).not.toHaveBeenCalled();
             expect(tx.session.updateMany).not.toHaveBeenCalled();
         });
     });

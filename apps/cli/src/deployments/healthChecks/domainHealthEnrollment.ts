@@ -12,6 +12,7 @@ import { HealthCheckSourceConfigV1Schema, HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1
 import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_SETUP_ACTION_REF_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { AUTOMATION_EVENT_WATCHER_NOT_CURRENT } from '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1';
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import { WorkflowTriggerListResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { readSavedHealthCheckSourceForHost } from './readSavedHealthCheckSource';
@@ -34,7 +35,7 @@ function fromRefusal(refusal: Pick<ActionExecuteFailure, 'errorCode' | 'failureC
 export function prepareNativeDomainHealthEnrollment(input: Readonly<{
     environment: DeploymentEnvironmentDetailV1; domain: Domain; machineId: string;
     readAlerts(context: ActionExecutorContext): Promise<Alerts>;
-    resolveWatcher(): Promise<PluginMachineMaterializationRefV1 | null>;
+    resolveWatcher(machineId: string, context: ActionExecutorContext): Promise<PluginMachineMaterializationRefV1 | null>;
 }>, context: ActionExecutorContext): Plan | null {
     const { environment: { environment }, domain } = input;
     const controller = selectDeploymentEdgeDomainControllerV1(environment, domain, domain.content);
@@ -78,22 +79,23 @@ export function prepareNativeDomainHealthEnrollment(input: Readonly<{
             if (!setup.ok) return fromRefusal(setup);
             const setupResult = PluginEventAutomationSetupResultV1Schema.parse(setup.result);
             const config = HealthCheckSourceConfigV1Schema.parse(setupResult.sourceConfig);
-            const watcher = await input.resolveWatcher();
             if (setupResult.sourceInstanceId !== sourceInstanceId
                 || setupResult.sourceContractVersion !== HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1.sourceContractVersion) {
                 return unavailable('invalid_action_output');
             }
-            if (watcher?.machineId !== input.machineId) return unavailable('machine_unavailable');
             const trigger = { kind: 'pluginEvent', eventRef: HEALTH_CHECK_EVENT_REFS_V1.status,
                 sourceInstanceId, sourceContractVersion: setupResult.sourceContractVersion, sourceConfig: config,
-                displayLabel: setupResult.displayLabel, filter: null, maximumObservationAgeMs: null,
-                observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: watcher } };
+                displayLabel: setupResult.displayLabel, filter: null, maximumObservationAgeMs: null };
             if (retained.kind === 'unconfigured') {
+                const observerMachineId = input.environment.content?.healthObserverMachineId ?? input.machineId;
+                const watcher = await input.resolveWatcher(observerMachineId, admitted);
+                if (watcher?.machineId !== observerMachineId) return unavailable('machine_unavailable');
                 const write = await port.invoke({ action: WORKFLOW_TRIGGER_ADD_ACTION_ID, role: WRITE_ROLE,
                     input: normalizeStrictJsonValue({ name: setupResult.displayLabel,
                         observationOnly: { kind: 'observationOnly', deploymentEnvironment: {
                             serverId: environment.serverId, projectSourceId: environment.projectSourceId, environmentId: environment.id,
-                        } }, trigger: { ...trigger, enabled: true } }) });
+                        } }, trigger: { ...trigger, enabled: true,
+                            observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: watcher } } }) });
                 return write.ok ? enrolled : fromRefusal(write);
             }
             const definition = await port.invoke({ action: 'workflow.trigger.list', role: DEFINITION_ROLE,
@@ -107,9 +109,13 @@ export function prepareNativeDomainHealthEnrollment(input: Readonly<{
                 return unavailable('currentness_conflict');
             }
             const { v: _version, webhookRoutingSourceInstanceId: _routing, ...previous } = exact.triggerDefinition.definition;
+            if (!retained.observer) return unavailable(AUTOMATION_EVENT_WATCHER_NOT_CURRENT);
+            const { machineId, pluginId, materializationId } = retained.observer;
+            const observationTransport = { kind: 'checkpointedPull',
+                watcherMaterializationRef: { machineId, pluginId, materializationId } };
             const write = await port.invoke({ action: WORKFLOW_TRIGGER_UPDATE_ACTION_ID, role: WRITE_ROLE,
                 input: normalizeStrictJsonValue({ automationId: retained.automationId, triggerId: retained.triggerId,
-                    expectedRevision: retained.templateVersion, patch: { trigger: { ...trigger, ...previous, eventRef: event.eventRef,
+                    expectedRevision: retained.templateVersion, patch: { trigger: { ...trigger, ...previous, eventRef: event.eventRef, observationTransport,
                         sourceConfig: { ...retained.source, checks: [...retained.source.checks, ...config.checks] },
                     } } }) });
             return write.ok ? enrolled : fromRefusal(write);

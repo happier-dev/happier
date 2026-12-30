@@ -5,6 +5,7 @@ import {
   parseConversationConnectionWebhookSourceInstanceIdV1,
 } from '@happier-dev/channels-protocol/v1';
 import { isPluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { admitDurablePushPluginEventObservationV1 } from '@happier-dev/plugin-sdk/events';
 import {
   decodePluginWebhookActionRawBody,
   PluginWebhookActionInputSchema,
@@ -63,7 +64,7 @@ export async function receiveTelegramWebhook(rawInput: unknown, context: PluginI
   if (!connection?.enabled) return ignored;
   const entry = readTelegramWebhookObservation(update, connection);
   if (entry === null) return ignored;
-  const observation = entry.observation;
+  const { observation, eventCandidate } = entry;
   const retainedEntry = observation.kind === 'fullText' ? {
     ...entry,
     observation: {
@@ -80,10 +81,25 @@ export async function receiveTelegramWebhook(rawInput: unknown, context: PluginI
   try {
     await services.actions.execute(
       { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest },
-      { connectionId, authorityEpoch: connection.authorityEpoch, entry: retainedEntry }, { signal });
+      { connectionId, authorityEpoch: connection.authorityEpoch, entry: { ...retainedEntry, eventCandidate: null } }, { signal });
   } catch (error) {
     if (signal.aborted || !isPluginError(error)) throw error;
     return { kind: error.retryable || error.code === 'channels_ingress_stale_authority' ? 'retry' : 'deadLetter', code: error.code };
+  }
+  // Workflow admission uses the daemon's active webhook claim.
+  if (observation.kind === 'fullText' && eventCandidate !== null) {
+    const { occurrenceId, occurredAt } = observation.observation;
+    const { receivedAtMs, attempt, replay } = input.delivery;
+    const admitted = await admitDurablePushPluginEventObservationV1({
+      ...eventCandidate,
+      occurrenceId,
+      occurredAt,
+      observationReceivedAt: receivedAtMs,
+      observedDelta: attempt === 1 && replay === 0 ? 1 : 0,
+    }, context, webhookEndpointId);
+    if (admitted.kind === 'unsettled') {
+      return { kind: 'retry', code: 'telegram_automation_event_unavailable' };
+    }
   }
   return { kind: 'settled', disposition: 'accepted' };
 }

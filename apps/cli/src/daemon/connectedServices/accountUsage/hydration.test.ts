@@ -24,6 +24,7 @@ import {
   type ProviderAccountUsageHydrationSource,
 } from './hydration';
 import { createProviderAccountUsageStore } from './store';
+import { activateConnectedServiceQuotaAutomationAfterProviderAccountUsageHydration } from './startupActivation';
 
 const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
@@ -319,7 +320,8 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
     expect(store.listSnapshots()).toEqual([]);
   });
 
-  it.each(['before', 'after', 'root_only'] as const)('opens the V4 encrypted record %s recovery rotation', async rotation => {
+  it.each(['before', 'after', 'root_only', 'currentness_retry', 'history_retry', 'corrupt'] as const)(
+    'opens the V4 encrypted record through recovery rotation and startup (%s)', async rotation => {
     const snapshot = {
       ...createSnapshot(),
       recoveryCreditDetails: { grant: { remainingCount: 2, appliesToProviderLimitIds: ['weekly'], unavailableReason: 'cooldown' as const } },
@@ -331,7 +333,7 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
     };
     // After a replacement Home names the new content root and serves the earlier key only as signed history.
     const scope = { homeId: 'srv_usage_hydration', accountId: 'usage-hydration-account' };
-    const replaced = rotation === 'after' ? await createTwiceReplacedRecoveryAccount(scope) : null;
+    const replaced = rotation === 'before' || rotation === 'root_only' ? null : await createTwiceReplacedRecoveryAccount(scope);
     const home = replaced ? await startReplacedRecoveryHome({ ...scope, account: replaced }) : null;
     if (home) onTestFinished(() => home.close());
     const machineKey = replaced?.legacyContentKey ?? new Uint8Array(32).fill(7);
@@ -356,11 +358,13 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
     const store = createProviderAccountUsageStore();
     const { deriveAccountXWingDraft11PublicKey } = await import('@happier-dev/protocol/crypto/xWingDraft11');
     const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionKeyFingerprintV1');
+    if (home && rotation === 'currentness_retry') home.state.currentnessStatus = 503;
+    if (home && rotation === 'history_retry') home.state.historyStatus = 503;
     const currentnessRequest = rotated ? async () => {
       const fingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(await deriveAccountXWingDraft11PublicKey(contentRoot));
       return { status: 200, data: { mode: 'e2ee', version: 1, updatedAt: 2, signingKeyFingerprint: null, settingsVersion: 1,
         contentKeyFingerprint: fingerprint, rotatedContentKeyFingerprint: fingerprint, accountScopedWriteV2At: 1 } };
-    } : replaced ? async () => ({ status: 200, data: replaced.currentness })
+    } : home ? undefined
       : createAccountEncryptionCurrentnessRequestFixture(credentials);
 
     const hydrate = () => hydrateProviderAccountUsageStoreFromCurrentSources({
@@ -375,7 +379,10 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
       api: {
         currentnessRequest,
         readProviderAccountUsageRecord: async () => ({
-          content: { t: 'encrypted' as const, c: sealed.ciphertext, subscription: sealed.subscription, recoveryCreditDetails: sealed.recoveryCreditDetails },
+          content: {
+            t: 'encrypted' as const, c: rotation === 'corrupt' ? 'invalid-ciphertext' : sealed.ciphertext,
+            subscription: sealed.subscription, recoveryCreditDetails: sealed.recoveryCreditDetails,
+          },
           metadata: {
             fetchedAt: snapshot.fetchedAtMs,
             staleAfterMs: snapshot.staleAfterMs,
@@ -388,10 +395,39 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
       store,
       nowMs: snapshot.fetchedAtMs + 1,
     });
-    const result = home ? await runWithServerHttpBaseUrl(home.origin, hydrate) : await hydrate();
-
-    expect(home?.state.historyReads ?? 0).toBe(home ? 1 : 0);
-    expect(result.hydratedRecordIds).toEqual([snapshot.recordId]);
+    if (home) {
+      const startLoop = vi.fn(() => ({ stop: vi.fn() }));
+      const onHydrationRetry = vi.fn(() => {
+        home.state.currentnessStatus = 200;
+        home.state.historyStatus = 200;
+      });
+      const outcome = await runWithServerHttpBaseUrl(home.origin, () =>
+        activateConnectedServiceQuotaAutomationAfterProviderAccountUsageHydration({
+          enabled: true,
+          awaitReadiness: async () => {},
+          createCoordinator: () => ({ listStatusReadAccounts: async () => [qualifiedGroupSource.ref] }),
+          hydrate: async () => {
+            await hydrate();
+            return {};
+          },
+          startLoop,
+          retryIntervalMs: 1,
+          onHydrationRetry,
+          onActivationError: vi.fn(),
+        }));
+      if (rotation === 'corrupt') {
+        expect(outcome).toMatchObject({ status: 'quota_policy_disabled' });
+        expect(onHydrationRetry).not.toHaveBeenCalled();
+        expect(startLoop).not.toHaveBeenCalled();
+        return;
+      }
+      expect(outcome).toMatchObject({ status: 'active' });
+      expect(startLoop).toHaveBeenCalledOnce();
+      expect(onHydrationRetry).toHaveBeenCalledTimes(rotation === 'currentness_retry' || rotation === 'history_retry' ? 1 : 0);
+      expect(home.state.historyReads).toBe(rotation === 'history_retry' ? 2 : 1);
+    } else {
+      expect((await hydrate()).hydratedRecordIds).toEqual([snapshot.recordId]);
+    }
     expect(store.resolveBySource(localGroupSource)?.recordId).toBe(snapshot.recordId);
     expect(store.resolveBySource(localGroupSource)?.subscription).toEqual(selected.subscription);
     expect(store.resolveBySource(localGroupSource)?.recoveryCreditDetails).toEqual(selected.recoveryCreditDetails);

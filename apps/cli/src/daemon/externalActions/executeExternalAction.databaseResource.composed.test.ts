@@ -36,6 +36,7 @@ import { prepareRequesterAccountActionContext } from '../sessionEncryption/reque
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -119,7 +120,7 @@ it.each([
         if (!invocation || 'ok' in invocation) throw new Error('Expected carried requester settings');
         const authorization = sealManagedControllerActionCodecV1({ authorization: admission, material, invocation,
             ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
-        const result = await executeExternalAction({ actionId: binding.actionId, envelope,
+        const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: binding.actionId, envelope,
             principal: { accountId: guestId, authentication: binding.authentication, authority: 'present_user' },
             executionAuthorization: authorization, currentMachineId: target.machineId, currentAccountId: ownerId,
             machineAdmission: { kind: 'admitted', actorAccountId: guestId, custodianAccountId: ownerId,
@@ -257,7 +258,7 @@ it.each([
             ...(invocation && !('ok' in invocation) ? { invocation } : {}),
             ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes,
         }) : admitted;
-        const result = await executeExternalAction({ actionId: binding.actionId, envelope,
+        const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: binding.actionId, envelope,
             principal: { accountId: binding.accountId, authentication: binding.authentication, authority: 'present_user' },
             executionAuthorization: authorization, currentMachineId: target.machineId, currentAccountId: ownerId,
             ...(foreign ? { machineAdmission: { kind: 'admitted' as const, actorAccountId: requesterId, custodianAccountId: ownerId,

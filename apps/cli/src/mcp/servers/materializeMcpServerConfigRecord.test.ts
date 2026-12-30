@@ -2,10 +2,11 @@ import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:https';
 import { existsSync, realpathSync } from 'node:fs';
+import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { Client } from "@modelcontextprotocol/client";
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
@@ -29,6 +30,8 @@ function resolveMcpMaterialization(settings: McpServersSettingsV1, context: { ma
     mcp: settings, skills: null, selection: {}, agentAcceptsUserMcp: true }), context.directory);
 }
 
+import { createSessionCustomMcpClientPool } from '@/agent/tools/happierTools/customMcp/sessionCustomMcpClientPool';
+import { startBridgeRequestAuth, startTestMcpHttpServer } from '@/mcp/bridges/remoteMcpBridge.testkit';
 import { projectPath } from '@/projectPath';
 import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
 import { resolveNodeBackedMcpServerCommand } from '@/mcp/runtime/resolveNodeBackedMcpServerCommand';
@@ -55,6 +58,48 @@ function deterministicRandomBytesFactory(): (length: number) => Uint8Array {
 }
 
 describe('materializeMcpServerConfigRecord', () => {
+  it('reconnects an eager Run tool after its pooled client closes', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-eager-mcp-auth-'));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const tls = await createEphemeralTlsServerFixture();
+    onTestFinished(tls.cleanup);
+    const defaultCAs = getCACertificates('default');
+    setDefaultCACertificates([...defaultCAs, await readFile(tls.caCertificatePath, 'utf8')]);
+    onTestFinished(() => setDefaultCACertificates(defaultCAs));
+    const upstream = await startTestMcpHttpServer((req, res) => {
+      if (req.headers['x-test-account'] === 'requester') return true;
+      res.writeHead(401).end();
+      return false;
+    }, tls);
+    onTestFinished(upstream.stop);
+    const broker = await startBridgeRequestAuth(directory, upstream.url, { 'x-test-account': 'requester' });
+    onTestFinished(broker.stop);
+    const settings = McpServersSettingsV1Schema.parse({ v: 1, servers: [{ id: 'vendor', name: 'vendor',
+      transport: 'http', remote: { url: upstream.url, headers: {}, auth: { kind: 'oauth' } },
+      env: {}, createdAt: 1, updatedAt: 1 }], bindings: [{ id: 'on', serverId: 'vendor', enabled: true,
+      target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1 }] });
+    const dispose = async () => { await rm(broker.capabilityFile, { force: true }); };
+    const result = await materializeMcpServerConfigRecord({
+      resolved: resolveMcpMaterialization(settings, { machineId: 'machine', directory }), processEnv: {}, tmpDir: directory,
+      sessionConnections: { hostOnlyNames: new Set(['vendor']), runRequestAuth: {
+        open: async () => ({ capability: { capabilityFile: broker.capabilityFile, resource: upstream.url }, dispose }),
+        retain: opened => onTestFinished(opened.dispose),
+      } },
+    });
+    onTestFinished(result.cleanup);
+    const pool = createSessionCustomMcpClientPool({ processEnv: {} });
+    onTestFinished(() => pool.dispose());
+    const connection = result.sessionConnections!.vendor!;
+    const call = (client: Awaited<ReturnType<typeof pool.get>>['client']) =>
+      client.callTool({ name: 'echo', arguments: { text: 'requester tool' } });
+    const first = await pool.get('vendor', connection);
+    await expect(call(first.client)).resolves.toMatchObject({ structuredContent: { echoed: 'requester tool' } });
+    await first.client.close();
+    const next = await pool.get('vendor', connection);
+    expect(next.client).not.toBe(first.client);
+    await expect(call(next.client)).resolves.toMatchObject({ structuredContent: { echoed: 'requester tool' } });
+  });
+
   it('hydrates URL template secrets and resolves them only inside the private bridge configuration', async () => {
     const secretRef = 'happier:shared-secret:v1:url-key';
     const settings = McpServersSettingsV1Schema.parse({ v: 1, strictMode: true, servers: [{ id: 'remote', name: 'remote',

@@ -330,6 +330,37 @@ describe('memoryWorker retained removal while disabled', () => {
     }
   });
 
+  it('refuses out-of-range replacement dimensions without changing saved settings', async () => {
+    const { worker } = await startSeededWorker();
+    const { configuration } = await import('@/configuration');
+    const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+    const { MemorySettingsV1Schema } = await import('@happier-dev/protocol/memory/memorySettings');
+    const { RpcHandlerManager } = await import('@/api/rpc/RpcHandlerManager');
+    const { registerMachineMemoryRpcHandlers } = await import('@/api/machine/rpcHandlers.memory');
+    const manager = new RpcHandlerManager({ scopePrefix: 'machine_1', encryptionMode: 'plain', logger: () => {} });
+    registerMachineMemoryRpcHandlers({ rpcHandlerManager: manager, memoryWorker: worker });
+    const provider = {
+      kind: 'openai_compatible', baseUrl: 'https://embeddings.example.test/v1', model: 'embedding-model',
+      dimensions: 30720, apiKey: { _isSecretValue: true, value: 'test-secret' },
+    };
+    const settings = { ...worker.getSettings(), enabled: false, embeddings: { mode: 'custom', custom: provider } };
+    const saved = MemorySettingsV1Schema.parse(await manager.invokeLocal(RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET, settings));
+    expect(saved.embeddings.custom).toMatchObject(provider);
+    const before = await readFile(configuration.settingsFile, 'utf8');
+    const invalid = { ...settings, embeddings: { ...settings.embeddings, custom: { ...provider, dimensions: 30721 } } };
+    const refused = await manager.invokeLocal(RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET, invalid);
+    expect((await readFile(configuration.settingsFile, 'utf8')) === before).toBe(true);
+    expect(refused).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    await expect(manager.invokeLocal(RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET, {})).resolves.toEqual(saved);
+
+    // A file from an older writer still opens with the tolerant embeddings fallback.
+    const stored = JSON.parse(before);
+    stored.memory.embeddings.custom.dimensions = 30721;
+    await writeFile(configuration.settingsFile, JSON.stringify(stored));
+    expect(MemorySettingsV1Schema.parse(await manager.invokeLocal(RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET, {})))
+      .toMatchObject({ enabled: false, embeddings: { mode: 'disabled', custom: null } });
+  });
+
   it('retains saved RPC settings after a reconciliation failure and permits a later reload', async () => {
     const { worker } = await startSeededWorker();
     const persistence = await import('@/persistence');

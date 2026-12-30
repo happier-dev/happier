@@ -55,7 +55,11 @@ export const INJECTED_OBJECT_INSPECTOR_RUNTIME = `
     if (value === undefined) return { type: 'undefined' };
     if (value === null) return { type: 'null', value: null };
     if (typeof value === 'string') return { type: 'string', value: value };
-    if (typeof value === 'number') return { type: 'number', value: value };
+    if (typeof value === 'number') {
+      if (Object.is(value, -0)) return { type: 'number', description: '-0' };
+      if (!Number.isFinite(value)) return { type: 'number', description: String(value) };
+      return { type: 'number', value: value };
+    }
     if (typeof value === 'boolean') return { type: 'boolean', value: value };
     if (typeof value === 'bigint') return { type: 'bigint', description: String(value) };
     if (typeof value === 'symbol') return { type: 'symbol', description: String(value) };
@@ -71,7 +75,7 @@ export const INJECTED_OBJECT_INSPECTOR_RUNTIME = `
       className: describeValue(value),
       description: describeValue(value),
       preview: properties,
-      previewTruncated: Object.keys(Object(value)).length > properties.length || properties.some(function (item) { return item.truncated; })
+      previewTruncated: properties.some(function (item) { return item.truncated; })
     };
   }
 

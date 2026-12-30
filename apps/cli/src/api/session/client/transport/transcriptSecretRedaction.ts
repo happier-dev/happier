@@ -25,15 +25,18 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { bindToHostedSessionScope, readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { containsTranscriptSecretMask, TRANSCRIPT_SECRET_REDACTED } from '@happier-dev/protocol/sessions/messages/transcriptBodySemanticProjection';
+export { containsTranscriptSecretMask, TRANSCRIPT_SECRET_REDACTED };
 import { TEXT_TAIL_ELLIPSIS } from '@happier-dev/protocol/activity/liveToolOutput';
 import {
+    longestOverlap,
+    omitUnfinishedSecretTail,
     readExecPolicyCommand,
     redactPermissionGrantFields,
     redactTranscriptContent,
     redactTranscriptContentExcept,
     redactTranscriptPermissionChoiceOffer,
     type PermissionGrantFields,
-    type TranscriptTextMask,
 } from '@happier-dev/agent-session-host/transcriptContentProtection';
 
 const processSecrets = new Map<string, number>();
@@ -140,13 +143,6 @@ function registerIn(store: Map<string, number>, secret: string): () => void {
     };
 }
 
-export const TRANSCRIPT_SECRET_REDACTED = '[redacted]';
-
-/** Whether stored text carries this masker's marker (a reader of the stored form can name the cause). */
-export function containsTranscriptSecretMask(text: string): boolean {
-    return text.includes(TRANSCRIPT_SECRET_REDACTED);
-}
-
 /** Register a live secret; the returned function releases this registration. */
 export function registerTranscriptSecret(secret: string): () => void {
     const scope = readHostedSessionScope();
@@ -210,9 +206,13 @@ function readActiveSecretMatcher(): SecretMatcher | null {
     return matcher;
 }
 
-export function readTranscriptTextMask(): TranscriptTextMask | undefined {
+export function readTranscriptTextMask(): ((value: string, omitUnfinishedTail?: boolean) => string) | undefined {
     const matcher = readActiveSecretMatcher();
-    return matcher ? value => redactString(value, matcher) : undefined;
+    if (!matcher) return undefined;
+    return (value, omitUnfinishedTail) => {
+        const text = redactString(value, matcher);
+        return omitUnfinishedTail ? omitUnfinishedSecretTail(text, matcher.secrets) : text;
+    };
 }
 
 /**
@@ -282,17 +282,5 @@ export function redactLiveTranscriptOutput(output: string): string {
         if (matcher.secrets.some(secret => secret.includes(text))) return TEXT_TAIL_ELLIPSIS;
         text = text.slice(longestOverlap(matcher.secrets, (secret, length) => text.startsWith(secret.slice(-length))));
     }
-    const unfinished = longestOverlap(matcher.secrets, (secret, length) => text.endsWith(secret.slice(0, length)));
-    return `${cut ? TEXT_TAIL_ELLIPSIS : ''}${text.slice(0, text.length - unfinished)}`;
-}
-
-/** The longest proper part of any secret that `matches`. */
-function longestOverlap(secrets: readonly string[], matches: (secret: string, length: number) => boolean): number {
-    let longest = 0;
-    for (const secret of secrets) {
-        for (let length = secret.length - 1; length > longest; length -= 1) {
-            if (matches(secret, length)) longest = length;
-        }
-    }
-    return longest;
+    return `${cut ? TEXT_TAIL_ELLIPSIS : ''}${omitUnfinishedSecretTail(text, matcher.secrets)}`;
 }

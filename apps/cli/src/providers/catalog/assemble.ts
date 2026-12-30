@@ -225,6 +225,19 @@ function bindRow(input: Readonly<{
   };
 }
 
+/** Presents an observation made without a saved connection or model-load history. */
+export function presentProviderCatalogObservation(input: Readonly<{
+  catalog: ReturnType<typeof resolveProviderSourceCatalog>;
+  manualModels?: ProviderCatalogMergeInput['manualModels'];
+  probeState: ProviderCatalogTransitionStateV1;
+  modelNameCatalog: ProviderCatalogMergeInput['modelNameCatalog'];
+  connectionId: string;
+  machineId: string;
+}>) {
+  return projectProviderCatalogPresentation({ ...input, staticModels: staticModels(input.catalog),
+    membershipPolicy: membershipPolicy(input.catalog), manualModels: input.manualModels ?? [], catalogRecord: null, loadRecords: [] });
+}
+
 /** Source catalog observation before it is bound to a particular Agent. */
 export function readProviderConnectionCatalogPresentation(
   input: Pick<AssembleProviderConnectionCatalogInput,
@@ -316,7 +329,7 @@ export function projectProviderCatalogCurrentSelectionRecoveryRows(
           catalogStale: true,
           stale: true,
         },
-        catalog: { stale: true },
+        catalog: { stale: true, selectionRecovery: true },
         loadState: 'unknown',
       }]
     : [];

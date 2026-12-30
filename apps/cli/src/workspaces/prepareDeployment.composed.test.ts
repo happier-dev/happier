@@ -7,7 +7,7 @@ import axios, { AxiosHeaders } from 'axios';
 import { validatePreparedDeploymentHead } from './prepareDeploymentValidation.composed.testkit';
 import childProcess from 'child_process';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { cpSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { delimiter, join } from 'node:path';
@@ -94,6 +94,7 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { logger } from '@/ui/logger';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -241,15 +242,24 @@ function attachPreparationRpcPeer(socket: Awaited<ReturnType<typeof createReques
   }));
 }
 
-function fixture(options: Readonly<{ isCredentialCurrent?: () => boolean; signal?: AbortSignal; onSourceRead?: () => void; enforceHomeRpcAdmission?: boolean; refuseHomeOriginalAction?: boolean }> = {}) {
+function fixture(options: Readonly<{ isCredentialCurrent?: () => boolean; signal?: AbortSignal; onSourceRead?: () => void; enforceHomeRpcAdmission?: boolean; refuseHomeOriginalAction?: boolean; trailingSpace?: boolean }> = {}) {
   // Observe the real logger's I/O boundary without replacing transport decisions.
   const log = vi.spyOn(logger, 'debug');
   const phaseLog = vi.spyOn(logger, 'warnLocalFile');
-  const rootPath = createGitWorkspace('happier-prepare-');
-  onTestFinished(() => removeTempDir(rootPath));
+  const unspacedPath = createGitWorkspace('happier-prepare-');
+  onTestFinished(() => removeTempDir(unspacedPath));
+  const rootPath = options.trailingSpace ? `${unspacedPath} ` : unspacedPath;
+  if (options.trailingSpace) {
+    cpSync(unspacedPath, rootPath, { recursive: true });
+    onTestFinished(() => removeTempDir(rootPath));
+  }
   runGit(rootPath, ['commit', '--allow-empty', '-m', 'base']);
   runGit(rootPath, ['remote', 'add', 'origin', 'https://github.com/prepare/app.git']);
   const baseCommit = runGit(rootPath, ['rev-parse', 'HEAD']);
+  if (options.trailingSpace) {
+    runGit(unspacedPath, ['commit', '--allow-empty', '-m', 'sibling']);
+    runGit(unspacedPath, ['remote', 'add', 'origin', 'https://github.com/prepare/app.git']);
+  }
   const workspace = { id: 'workspace', serverId: 'prepare-home', machineId: 'workspace-daemon', rootPath,
     createdAtMs: 1, repositoryIdentity: repository, source: { sourceId: 'source', revision: 3 } };
   const input = { projectSourceId: 'source', sourceRevision: 3, repository, baseCommit,
@@ -293,8 +303,15 @@ function fixture(options: Readonly<{ isCredentialCurrent?: () => boolean; signal
     if (new URL(String(config.url)).pathname === '/v1/home/governance/get') {
       expect(config.method).toBe('POST');
       expect(new URL(String(config.url)).origin).toBe('https://prepare-home.test');
-      expect(AxiosHeaders.from(config.headers).get('Authorization')).toBe(`Bearer ${token}`);
-      expect(HomeGovernanceGetInputV1Schema.parse(config.data)).toEqual({ projection: 'session_defaults' });
+      const headers = AxiosHeaders.from(config.headers);
+      const body = HomeGovernanceGetInputV1Schema.parse(config.data);
+      expect(body).toEqual({ projection: 'session_defaults' });
+      if (headers.has(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER)) {
+        expect(verifiesPrepareRead({ headers: headers.toJSON(), method: 'POST',
+          path: '/v1/home/governance/get', body, effectActionId: 'home.governance.get' })).toBe(true);
+      } else {
+        expect(headers.get('Authorization')).toBe(`Bearer ${token}`);
+      }
       return { status: 200, data: HomeSessionDefaultsProjectionV1Schema.parse({ homeDefaults: null }) };
     }
     if (config.method === 'POST' && new URL(String(config.url)).pathname === managedMachineActionEndpointPathV1('machines.managed.list')) {
@@ -547,6 +564,7 @@ function fixture(options: Readonly<{ isCredentialCurrent?: () => boolean; signal
             },
             isApprovalExecutionOriginCurrent: originCurrentness(daemonToken),
             prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({
+              receivingCustody: testAccountActionCustody,
               machineId: workspace.machineId, serverId: workspace.serverId, serverBaseUrl: 'https://prepare-home.test',
               daemonWorkSignal: new AbortController().signal,
               requesterAccountContext: readRequesterAccountActionContext(carrier) ?? undefined,
@@ -999,6 +1017,20 @@ describe('Prepare native workspace to normal Session handoff', () => {
       executionParsed: true, rootActionId: 'deployments.prepare',
     }));
     expect(f.launches).toHaveLength(1);
+  });
+
+  it.skipIf(process.platform === 'win32')('prepares the selected checkout with a trailing space beside its unspaced sibling', async () => {
+    const f = fixture({ trailingSpace: true });
+    const siblingDraft = { ...f.input.sessionDraft, directory: { kind: 'path' as const, path: f.rootPath.trimEnd() } };
+
+    expect(await f.execute({ ...f.input, sessionDraft: siblingDraft }))
+      .toEqual({ ok: true, result: { kind: 'conflict', reason: 'input_changed' } });
+    expect(f.launches).toEqual([]);
+    expect(f.accepted).toEqual([]);
+
+    expect(await f.execute()).toMatchObject({ ok: true, result: { kind: 'handedOff' } });
+    expect(f.launches).toMatchObject([{ directory: f.rootPath }]);
+    expect(f.accepted).toHaveLength(1);
   });
 
   it('retains Home original-Action refusal cause and no-effect metadata in the approved Prepare receipt', async () => {

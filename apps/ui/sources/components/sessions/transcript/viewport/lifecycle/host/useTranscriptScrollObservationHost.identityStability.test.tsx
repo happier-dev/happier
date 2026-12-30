@@ -75,7 +75,6 @@ function createStableMembers() {
         commitJumpToBottomDistanceForVisibility: vi.fn(),
         commitScrollPinEvent: vi.fn(),
         commitScrollPinState: vi.fn(),
-        composerInsetHeightRef: createRef(0),
         currentSessionIdRef: createRef('s1'),
         deferViewportAnchorCapture: vi.fn(),
         dispatchViewportLifecycleEvent: vi.fn<Deps['dispatchViewportLifecycleEvent']>(() => ({
@@ -260,6 +259,27 @@ describe('useTranscriptScrollObservationHost identity stability', () => {
             trigger: 'layout-committed',
         });
         await hook.unmount();
+    });
+
+    it.each([
+        { moveToY: 72, follows: true },
+        { moveToY: 128, follows: false },
+    ])('keeps native follow at the tail only for a swipe toward newer rows ($moveToY)', async ({ moveToY, follows }) => {
+        const members = createStableMembers();
+        members.lifecycleHost.enterSession({ platform: 'native', sessionId: 's1', shouldFollowLiveTail: true });
+        members.readCurrentNativeDistanceFromBottom.mockReturnValue(0);
+        const hook = await renderHook(
+            (deps: ScrollObservationHostDeps) => useTranscriptScrollObservationHost(deps),
+            { initialProps: { ...buildDeps(members), platformOS: 'ios' } },
+        );
+        try {
+            const interaction = hook.getCurrent().platformInteractionProps;
+            interaction.onTouchStart?.({ nativeEvent: { pageY: 100 } });
+            interaction.onTouchMove?.({ nativeEvent: { pageY: moveToY } });
+            expect(members.wantsPinnedRef.current).toBe(follows);
+        } finally {
+            await hook.unmount();
+        }
     });
 
     it('does not treat an unknown native committed visible range as edge or exit evidence', async () => {

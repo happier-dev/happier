@@ -1,11 +1,13 @@
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { PassThrough } from 'node:stream';
-import fastify from 'fastify';
+import fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createDaemonControlAuthGuard } from '../../controlAuth';
 import { createBrowserDaemonControlBroker } from '../control/broker';
 import { CdpPolicyViolationError } from './cdpPolicy';
+import { createMockChrome } from './extension.testkit';
+import { createExtensionBridgeActionHandler } from './extensionBridgeActionHandler';
 import { createExtensionBridgeControlAdapter } from './extensionBridgeBrokerAdapter';
 import {
   checkExtensionBridgeCustodyAccess,
@@ -29,8 +31,9 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     }
   });
 
-  async function startControlServer(controlToken = 'secret-daemon-token-123') {
+  async function startControlServer(configure?: (app: FastifyInstance) => void, controlToken = 'secret-daemon-token-123') {
     const app = fastify({ logger: false });
+    configure?.(app);
     const bridge = createExtensionCdpControlTransport({
       custodianAccountId: 'acct-alice',
       readMachineLabel: () => 'Studio Mac',
@@ -54,7 +57,6 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     expect(response.status).toBe(200);
     const reader = response.body!.getReader();
     cleanups.push(() => reader.cancel());
-    await reader.read(); // bridge_ready
     let buffered = '';
     /** The next frame of this kind of work, past those the daemon sends on its own when it admits a tab. */
     async function readCommand(method: string): Promise<Record<string, unknown>> {
@@ -68,7 +70,7 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
         }
         const frame = JSON.parse(buffered.slice(0, end)) as Record<string, unknown>;
         buffered = buffered.slice(end + 1);
-        if (frame.method === method || (method === 'retired' && frame.kind === 'bridge_error')) return frame;
+        if (frame.kind === method || frame.method === method || (method === 'retired' && frame.kind === 'bridge_error')) return frame;
       }
     }
     return {
@@ -127,7 +129,7 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
   });
 
   it('rejects unauthenticated or wrong-token bridge connections with 401', async () => {
-    const { port } = await startControlServer('correct-token');
+    const { port } = await startControlServer(undefined, 'correct-token');
 
     const resNoHeader = await fetch(`http://127.0.0.1:${port}/browser/extension-bridge/events`);
     expect(resNoHeader.status).toBe(401);
@@ -195,6 +197,138 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     await expect(command).resolves.toMatchObject({ status: 'dispatched' });
   });
 
+  it('only acknowledges a replacement browser once its hello has taken over', async () => {
+    const helloReceived = Promise.withResolvers<void>();
+    const allowHello = Promise.withResolvers<void>();
+    const server = await startControlServer(app => app.addHook('preHandler', async request => {
+      const body = request.body as { kind?: string; replacement?: boolean } | null;
+      if (body?.kind === 'hello' && body.replacement) {
+        helloReceived.resolve();
+        await allowHello.promise;
+      }
+    }));
+    const first = await connectBrowser(server);
+    await first.post({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true } });
+    const handedOff: number[] = [];
+    cleanups.push(server.bridge.setTabHandoff(async ({ tabId }) => {
+      handedOff.push(tabId);
+      return { ok: true };
+    }));
+    cleanups.push(server.bridge.subscribeCaptures(() => {}));
+
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const frames: unknown[] = [];
+    const captureAck = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<void>();
+    const handoffAck = Promise.withResolvers<unknown>();
+    const decoder = createNativeMessageFrameDecoder(message => {
+      frames.push(message);
+      const frame = message as { kind?: string };
+      if (frame.kind === 'capture_ack') captureAck.resolve();
+      if (frame.kind === 'bridge_ready') ready.resolve();
+      if (frame.kind === 'tab_handoff_ack') handoffAck.resolve(message);
+    });
+    stdout.on('data', chunk => decoder.push(chunk));
+    const host = await connectNativeMessagingHostToDaemon({ ...server, daemonPort: server.port, stdin, stdout });
+    cleanups.push(() => host.close());
+    const send = (frame: unknown) => stdin.write(encodeNativeMessageFrame(frame));
+    send({ kind: 'hello', replacement: true, browser: 'chromium', capabilities: { cdpAutomation: true } });
+    try {
+      await helloReceived.promise;
+      send({ kind: 'capture_submit', requestId: 'side-channel', mode: 'tab', destination: 'active_session', payload: {} });
+      await captureAck.promise;
+      const stillWorking = await first.post({ kind: 'tab_handoff', tabId: 7 });
+      expect(await stillWorking.json()).toMatchObject({ ok: true, handedOff: true });
+      expect(frames).toMatchObject([{ kind: 'capture_ack', requestId: 'side-channel' }]);
+    } finally { allowHello.resolve(); }
+
+    await ready.promise;
+    send({ kind: 'tab_handoff', requestId: 'handoff', tabId: 8 });
+    await expect(handoffAck.promise).resolves.toMatchObject({ kind: 'tab_handoff_ack', requestId: 'handoff', ok: true });
+    expect(handedOff).toEqual([7, 8]);
+    expect(await first.readCommand('retired')).toMatchObject({ code: 'browser_replaced' });
+    expect((await first.post({ kind: 'tab_handoff', tabId: 9 })).status).toBe(409);
+  });
+
+  it('keeps an HTTP refusal distinct from a policy refusal at the native port', async () => {
+    const statuses: Record<string, number> = {};
+    const server = await startControlServer(app => app.addHook('onSend', async (request, reply) => {
+      const body = request.body as { kind?: string; requestId?: string } | null;
+      if (body?.kind === 'drag_in_authorize' && body.requestId) statuses[body.requestId] = reply.statusCode;
+    }));
+    cleanups.push(server.bridge.setDragInAuthorizer(async sessionId => {
+      if (sessionId === 'unreadable') throw new Error('Home unavailable');
+      return { allowed: false, policy: 'deny' };
+    }));
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const acknowledgements: unknown[] = [];
+    const ready = Promise.withResolvers<void>();
+    const done = Promise.withResolvers<void>();
+    const decoder = createNativeMessageFrameDecoder(message => {
+      const { kind } = message as { kind?: string };
+      if (kind === 'bridge_ready') ready.resolve();
+      if (kind !== 'drag_in_ack') return;
+      acknowledgements.push(message);
+      if (acknowledgements.length === 2) done.resolve();
+    });
+    stdout.on('data', chunk => decoder.push(chunk));
+    const host = await connectNativeMessagingHostToDaemon({ ...server, daemonPort: server.port, stdin, stdout });
+    cleanups.push(() => host.close());
+    stdin.write(encodeNativeMessageFrame({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true } }));
+    await ready.promise;
+    for (const tabId of [7, 8]) {
+      stdin.write(encodeNativeMessageFrame({ kind: 'drag_in_authorize', browserSessionId: tabId === 8 ? 'unreadable' : 'session', requestId: String(tabId), tabId }));
+    }
+    await done.promise;
+    expect(statuses).toEqual({ 7: 200, 8: 503 });
+    expect(acknowledgements).toEqual([
+      { kind: 'drag_in_ack', requestId: '7', allowed: false, policy: 'deny' },
+      { kind: 'drag_in_ack', requestId: '8' },
+    ]);
+  });
+
+  it.each(['attachTab', 'detachAll'])('returns the active Firefox reply for %s and stays connected', async (command) => {
+    const server = await startControlServer();
+    const actions = createExtensionBridgeActionHandler({
+      bridge: server.bridge, custodianAccountId: 'acct-alice', featureGate: { isEnabled: () => true },
+    });
+    cleanups.push(() => actions.dispose());
+    const mock = createMockChrome();
+    const { debugger: _debugger, tabGroups: _tabGroups, ...firefox } = mock.chrome;
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(firefox);
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const ready = Promise.withResolvers<void>();
+    const decoder = createNativeMessageFrameDecoder(message => {
+      mock.emitNativeMessage(message);
+      if ((message as { kind?: string }).kind === 'bridge_ready') ready.resolve();
+    });
+    stdout.on('data', chunk => decoder.push(chunk));
+    const host = await connectNativeMessagingHostToDaemon({ ...server, daemonPort: server.port, stdin, stdout });
+    cleanups.push(() => host.close(), () => controller.disconnect());
+    mock.nativePort.postMessage.mockImplementation(message => { stdin.write(encodeNativeMessageFrame(message)); });
+    mock.nativePort.disconnect.mockImplementation(() => { stdin.end(); });
+    await controller.init();
+    cleanups.push(mock.openPopup(() => {}));
+    await ready.promise;
+
+    const scope = { authenticatedLocalRootCustody: {
+      accountId: 'acct-alice', machineId: 'machine', installationId: 'install', serverIdentityId: 'server',
+    } };
+    if (command === 'attachTab') {
+      expect(await actions.execute('browser.bridge.attachTab', { tabId: 7, browserSessionId: 'session' }, scope))
+        .toMatchObject({ status: 'failed', errorCode: 'adapter_unavailable', message: expect.stringContaining('Chromium-based browser') });
+    } else {
+      expect(await actions.execute('browser.bridge.detachAll', {}, scope)).toMatchObject({ status: 'detached', detachedCount: 0 });
+    }
+    expect(await actions.execute('browser.bridge.status', {}, scope))
+      .toMatchObject({ status: 'connected', browserName: 'Firefox', supportsCdpAutomation: false });
+    expect(mock.nativePort.disconnect).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])('takes a Firefox capture alongside Chromium (Firefox connected first: %s)', async (firefoxFirst) => {
     const server = await startControlServer();
     const { bridge } = server;
@@ -229,11 +363,24 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
       await firefox.reader.cancel();
     }
 
+    const firefox = await connectBrowser(server);
+    expect((await firefox.post({ kind: 'hello', browser: 'firefox', capabilities: { cdpAutomation: false } })).status).toBe(200);
     expect(captures).toMatchObject([{ url: 'https://first.test/' }, { url: 'https://second.test/' }]);
     expect(bridge.readBrowserName()).toBe('Chromium');
     expect(broker.ownsView(view)).toBe(true);
     expect((await chromium.post({ kind: 'bridge_reply', requestId: frame.requestId, ok: true, result: {} })).status).toBe(200);
     await expect(command).resolves.toMatchObject({ status: 'dispatched' });
+
+    await chromium.reader.cancel();
+    await vi.waitFor(() => expect(bridge.readBrowserName()).toBe('Firefox'));
+    expect(bridge.isConnected()).toBe(true);
+    expect(bridge.supportsCdpAutomation()).toBe(false);
+    expect(bridge.readAttachedTabCount()).toBe(0);
+    const sent = await firefox.post({ kind: 'capture_submit', mode: 'tab', url: 'https://remaining.test/', payload: {} });
+    expect(await sent.json()).toMatchObject({ captured: true });
+    expect(captures.at(-1)).toMatchObject({ url: 'https://remaining.test/' });
+    await firefox.reader.cancel();
+    await vi.waitFor(() => expect(bridge.isConnected()).toBe(false));
   });
 
   it('connects native host over authenticated controlServer, runs openPage/attachTab/CDP, blocks forbidden methods, and settles on user_revoked', async () => {
@@ -245,6 +392,13 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     // Simulate Chrome extension on the other end of stdio
     const receivedFromDaemon: Array<Record<string, unknown>> = [];
     const screenshotsDispatched = Promise.withResolvers<unknown>();
+    const policyEntered = Promise.withResolvers<void>();
+    const releasePolicy = Promise.withResolvers<void>();
+    cleanups.push(bridge.setDragInAuthorizer(async () => {
+      policyEntered.resolve();
+      await releasePolicy.promise;
+      return { allowed: false, policy: 'deny' };
+    }));
     let screenshotCount = 0;
     const extDecoder = createNativeMessageFrameDecoder((msg) => {
       const record = msg as Record<string, unknown>;
@@ -305,8 +459,9 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     stdin.write(
       encodeNativeMessageFrame({
         kind: 'hello',
-        browser: 'chrome',
+        browser: 'chromium',
         extensionVersion: '0.1.0',
+        capabilities: { cdpAutomation: true },
       }),
     );
 
@@ -376,13 +531,28 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
       (err: unknown) => err instanceof ExtensionBridgeTransportError && err.code === 'user_revoked',
     ));
     const targetId = await screenshotsDispatched.promise;
-    stdin.write(encodeNativeMessageFrame({
-      kind: 'tab_lifecycle',
-      event: 'detached',
-      targetId,
-      reason: 'user_revoked',
-    }));
-    await Promise.all(pending);
+    const cancellations = Promise.all(pending);
+    let cancelSettled = false;
+    void cancellations.then(() => { cancelSettled = true; }, () => {});
+    try {
+      stdin.write(encodeNativeMessageFrame({
+        kind: 'drag_in_authorize',
+        browserSessionId: 'session',
+        requestId: 'held-drag',
+        tabId: 101,
+      }));
+      await policyEntered.promise;
+      stdin.write(encodeNativeMessageFrame({
+        kind: 'tab_lifecycle',
+        event: 'detached',
+        targetId,
+        reason: 'user_revoked',
+      }));
+      await vi.waitFor(() => expect(cancelSettled).toBe(true));
+    } finally {
+      releasePolicy.resolve();
+      await cancellations;
+    }
     expect(screenshotCount).toBe(2);
 
     await expect(bridge.closeTab({
@@ -485,7 +655,7 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
           kind: 'bridge_reply',
           requestId: frame.requestId,
           ok: true,
-          result: { targetId: 'tab-10', sessionId: 'ext-tab-10' },
+          result: { targetId: 'tab-10', sessionId: 'ext-tab-10', mine: frame.kind === 'open_tab' },
         });
       }
     });
@@ -539,7 +709,7 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     bridge.handleIncomingBridgeMessage({ kind: 'hello', capabilities: { cdpAutomation: true } }, 'original-connection');
     const receive = vi.fn((frame: Record<string, unknown>) => {
       bridge.handleIncomingBridgeMessage({
-        kind: 'bridge_reply', requestId: frame.requestId, ok: true, result: { targetId: 'tab-10' },
+        kind: 'bridge_reply', requestId: frame.requestId, ok: true, result: { targetId: 'tab-10', mine: false },
       });
     });
     bridge.attachBridgeWriter(receive, { id: 'replacement-connection', close: () => {} });

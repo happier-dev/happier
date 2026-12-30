@@ -60,6 +60,7 @@ const HOME_B_PROFILE: ServerProfile = {
 
 const IDLE_AGENT_ACTIVITY = Object.freeze({
     entries: Object.freeze([]),
+    subagents: Object.freeze([]),
 }) as unknown as Parameters<typeof useSessionWorkSourcesOwner>[0]['agentActivity'];
 
 let nextTimestampMs = Date.now();

@@ -179,8 +179,14 @@ function resolveEntrypointPathIdentity(
 }
 
 function findEntrypointToken(tokens: readonly string[]): string | null {
-  const candidates = tokens.filter((token) => isCliEntrypointPath(token) || isCliBinaryPath(token));
-  return candidates.at(-1) ?? null;
+  // Process listings can split an unquoted launcher or script path on spaces.
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (token && (isCliEntrypointPath(token) || isCliBinaryPath(token))) return token;
+    if (token === '--import' || token === '--loader' || token === '--require' || token === '-r'
+      || token === '--conditions' || token === '-C') index += 1;
+  }
+  return null;
 }
 
 /** An installed CLI is often started by its bare name or a link; the program that runs names its version. */

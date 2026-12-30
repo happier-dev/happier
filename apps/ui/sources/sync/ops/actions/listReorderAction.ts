@@ -5,9 +5,8 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storage';
 import { resolvePendingReorderIds } from '@/sync/domains/pending/pendingReorder';
-import { reorderTodos, TodoReorderError } from '@/sync/domains/todos/todoOps';
-import { createServerFetchForActiveServer, type ServerFetch } from '@/sync/http/client';
-import { bindAccountEncryptionObservation, readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
+import { reorderTodos } from '@/sync/domains/todos/todoOps';
+import { createServerFetchForActiveServer } from '@/sync/http/client';
 import { sync } from '@/sync/sync';
 import { parseToken } from '@/utils/auth/parseToken';
 import { resolveListReorderFailure } from './listReorderFailure';
@@ -45,19 +44,10 @@ export async function executeListReorderAction(args: Readonly<{
             dispatched = true;
             await sync.reorderPendingMessages(pending.sessionId, ids, pending.recipient ?? undefined, { serverId: pending.scope.serverId });
         } else {
-            const capturedRequest = createServerFetchForActiveServer(snapshot, { credentials, signal: args.signal, isCurrent });
-            const request: ServerFetch = async (path, init, options) => {
-                if (!isCurrent() || args.signal?.aborted) throw new TodoReorderError('todo_reorder_scope_changed');
-                return capturedRequest(path, init, {
-                    ...options,
-                    onIssued: () => {
-                        if (init?.method === 'POST') dispatched = true;
-                        options?.onIssued?.();
-                    },
-                });
-            };
-            bindAccountEncryptionObservation(request, readAccountEncryptionObservationBinding(capturedRequest, credentials) ?? undefined);
-            await reorderTodos(credentials, input.sourceId, input.position, { request, isCurrent, signal: args.signal });
+            const request = createServerFetchForActiveServer(snapshot, { credentials, signal: args.signal, isCurrent });
+            await reorderTodos(credentials, input.sourceId, input.position, {
+                request, isCurrent, signal: args.signal, onMutationIssued: () => { dispatched = true; },
+            });
         }
         return { status: 'applied' };
     } catch (error) {

@@ -18,7 +18,7 @@ export default defineConfig({
     fileParallelism: false,
     include: ['scripts/externalSessionMaterializeRecovery.composed.integration.test.ts'],
     isolate: true,
-    setupFiles: [resolve(__dirname, '../../scripts/testing/vitestHomeSetup.mjs'), './sources/configureZodLocale.ts'],
+    setupFiles: ['./sources/testkit/sqliteMacos13Setup.ts', resolve(__dirname, '../../scripts/testing/vitestHomeSetup.mjs'), './sources/configureZodLocale.ts'],
     sequence: { setupFiles: 'list' },
     env: {
       ...createTestHomeEnvironment().env,

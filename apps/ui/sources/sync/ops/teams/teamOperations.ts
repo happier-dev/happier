@@ -10,12 +10,15 @@ import {
     type TeamSummaryV1,
     type TeamPolicySetInputV1,
 } from '@happier-dev/protocol/teams';
+import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { LeveledSettingIdV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type {
     TeamAuthenticationPolicyV1,
 } from '@happier-dev/protocol/auth/entry';
 
+import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { applyTeamProjection } from '@/sync/store/teams/teamsSnapshots';
@@ -174,7 +177,7 @@ export function setTeamPolicy(params: Readonly<{
     previousAuthenticationPolicy?: TeamAuthenticationPolicyComparisonBasisV1;
     /** `null` restores Home inheritance; omitted leaves the current value unchanged. */
     authenticationPolicy?: TeamAuthenticationPolicyV1 | null;
-} & Pick<TeamPolicySetInputV1, 'reviewCreationPolicy' | 'managedDefaults' | 'managedGroupDefaults' | 'userBrowserExtension' | 'autoApproveSeats' | 'usageBudgets'>>): Promise<TeamMutationOutcome> {
+} & Pick<TeamPolicySetInputV1, 'reviewCreationPolicy' | 'managedDefaults' | 'managedTeamDefaults' | 'managedGroupDefaults' | 'managedSettings' | 'managedFixedSetting' | 'userBrowserExtension' | 'autoApproveSeats' | 'usageBudgets'>>): Promise<TeamMutationOutcome> {
     return mutateTeam({
         scope: params.scope,
         address: params.address,
@@ -200,9 +203,42 @@ export function setTeamPolicy(params: Readonly<{
                 ? { authenticationPolicy: params.authenticationPolicy }
                 : {}),
             ...(params.managedDefaults !== undefined ? { managedDefaults: params.managedDefaults } : {}),
+            ...(params.managedTeamDefaults !== undefined ? { managedTeamDefaults: params.managedTeamDefaults } : {}),
             ...(params.managedGroupDefaults !== undefined ? { managedGroupDefaults: params.managedGroupDefaults } : {}),
+            ...(params.managedSettings !== undefined ? { managedSettings: params.managedSettings } : {}),
+            ...(params.managedFixedSetting !== undefined ? { managedFixedSetting: params.managedFixedSetting } : {}),
         },
     });
+}
+
+/** One work setting of a Team, changed against the revision this very edit read, so a neighbour's change is never lost. */
+export async function editTeamWorkSetting(params: Readonly<{
+    scope: ServerAccountScope;
+    address: TeamAddress;
+    settingId: LeveledSettingIdV1;
+    edit: Readonly<{ kind: 'choose' | 'fix'; value: JsonValue } | { kind: 'take_out' | 'free' }>;
+}>): Promise<TeamMutationOutcome> {
+    const { scope, address, settingId, edit } = params;
+    const read: TeamActionOutcome<TeamSummaryV1> = await runTeamAction({
+        scope, actionId: 'teams.get',
+        input: { v: 1, teamId: address.teamId, includeManagedDefaultsRevision: true },
+        parse: value => TeamSummaryV1Schema.parse(value),
+    });
+    if (read.kind === 'failed') return read;
+    const { managedDefaults, managedDefaultsRevision: expectedRevision } = read.value.policy;
+    if (expectedRevision === undefined) {
+        return { kind: 'failed', failure: homeDomainFailureFromActionFailure({ errorCode: 'setting_value_unavailable' }) };
+    }
+    if (edit.kind === 'fix') {
+        if (!sameStrictJsonValue(managedDefaults?.team.settings?.[settingId], edit.value)) {
+            return { kind: 'failed', failure: homeDomainFailureFromActionFailure({ errorCode: 'team_conflict' }) };
+        }
+        return setTeamPolicy({ scope, address, managedFixedSetting: { settingId, mode: 'fixed', value: edit.value, expectedRevision } });
+    }
+    if (edit.kind === 'free') return setTeamPolicy({ scope, address, managedFixedSetting: { settingId, mode: 'member_choice', expectedRevision } });
+    const { [settingId]: _previous, ...others } = managedDefaults?.team.settings ?? {};
+    return setTeamPolicy({ scope, address, managedSettings: { target: { kind: 'team' }, expectedRevision,
+        settings: edit.kind === 'choose' ? { ...others, [settingId]: edit.value } : others } });
 }
 
 export function archiveTeam(params: Readonly<{

@@ -4,7 +4,6 @@ import { createApiTokenEmbedSessionRecipientV1 } from '@happier-dev/protocol/cry
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { sealEmbedSessionRecipientBindingV1, verifyEmbedSessionRecipientBindingV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
 import { signEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { ResourceCurrentAccountRecipientV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
@@ -13,7 +12,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
-import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { computeSessionKeyDigestV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import {
     createSessionEmbedRecipientContextV1,
     PatchSessionDataKeyEnvelopeRequestV1Schema,
@@ -129,7 +128,7 @@ it('delivers on return only to proved Embeds and named people, once per due gran
     const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
     const writer = await Encryption.create(secret);
     const createSession = async (sessionId: string, fill: number, machineId: string | null,
-        statement?: ShareStatementV1, includeOwnerMetadata = true) => {
+        statement?: ShareStatementV1, includeOwnerMetadata = true, sealedKey: Uint8Array | null = new Uint8Array(32).fill(fill), converted = false) => {
         const dataKey = new Uint8Array(32).fill(fill);
         await writer.initializeSessions(new Map([[sessionId, dataKey]]));
         const detail = V2SessionByIdResponseSchema.parse({ session: {
@@ -138,7 +137,8 @@ it('delivers on return only to proved Embeds and named people, once per due gran
             metadata: await writer.getSessionEncryption(sessionId)!.encryptRaw({ v: 1, ...(statement ? { teamShareStatementV1: statement } : {}) }),
             ...(includeOwnerMetadata ? { ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
                 writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-                ownerMetadata: { v: 1, ...(machineId ? { workspace: { machineId } } : {}) },
+                ownerMetadata: { v: 1, ...(machineId ? { workspace: { machineId } } : {}),
+                    ...(sealedKey ? { ...(converted ? {} : { sessionId }), sessionKeyDigest: computeSessionKeyDigestV1(sessionId, sealedKey) } : {}) },
                 material: { type: 'legacy', secret }, randomBytes,
             }) } : {}),
             dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(dataKey, { suite: 'self', purpose: 'session' })),
@@ -174,13 +174,19 @@ it('delivers on return only to proved Embeds and named people, once per due gran
     const sessions = new Map([
         ['chosen', await createSession('chosen', 11, null)],
         [machineSessionId, { dataKey: machineDataKey, detail: { session: created.session } }],
-        ['legacy-machine', await createSession('legacy-machine', 12, 'laptop')],
+        ['legacy-machine', await createSession('legacy-machine', 12, 'laptop', undefined, true, null)],
+        ['chosen-without-owner', await createSession('chosen-without-owner', 21, null, undefined, false)],
+        ['other-key', await createSession('other-key', 17, 'laptop', undefined, true, machineDataKey!)],
+        // A Session converted from 0.2 names its own key and nothing more.
+        ['converted', await createSession('converted', 18, 'laptop', undefined, true, new Uint8Array(32).fill(18), true)],
+        ['converted-other-key', await createSession('converted-other-key', 19, 'laptop', undefined, true, machineDataKey!, true)],
+        ['converted-elsewhere', await createSession('converted-elsewhere', 20, 'desktop', undefined, true, new Uint8Array(32).fill(20), true)],
         ['child-no-owner', await createSession('child-no-owner', 16, 'laptop', undefined, false)],
         ['private', await createSession('private', 13, 'desktop')],
         ['shared-with-person', await createSession('shared-with-person', 14, 'desktop', sharedWithPerson)],
         ['withdrawn', await createSession('withdrawn', 15, 'desktop', removeAccountFromShareStatementV1(sharedWithPerson, 'person') ?? undefined)],
     ]);
-    const targets = { sessions: ['chosen'], machines: ['laptop'] };
+    const targets = { sessions: ['chosen', 'chosen-without-owner'], machines: ['laptop'] };
     const createEmbed = async (embedTokenId: string, fill: number) => {
         const recipient = await createApiTokenEmbedSessionRecipientV1(new Uint8Array(32).fill(fill));
         return { recipient, embedTokenId, recipientPublicKey: encodeBase64(recipient.publicKey, 'base64url') };
@@ -188,8 +194,11 @@ it('delivers on return only to proved Embeds and named people, once per due gran
     const owned = await createEmbed('73493223-0cea-4f4b-b70e-0725b2b42532', 83);
     const unproven = await createEmbed('73493223-0cea-4f4b-b70e-0725b2b42533', 84);
     const widened = await createEmbed('73493223-0cea-4f4b-b70e-0725b2b42534', 85);
-    const prove = (embed: typeof owned) => sealEmbedSessionRecipientBindingV1({ contentRoot, randomBytes, target: {
-        homeId: serverIdentityId, accountId: ACCOUNT_ID, embedTokenId: embed.embedTokenId, recipientPublicKey: embed.recipientPublicKey, targets } });
+    const prove = (embed: typeof owned) => signEmbedSessionRecipientBindingV2({ contentRoot, payload: {
+        v: 2, homeId: serverIdentityId, accountId: ACCOUNT_ID, tokenId: embed.embedTokenId,
+        recipientPublicKey: embed.recipientPublicKey, proofPublicKey: encodeBase64(new Uint8Array(32).fill(8), 'base64url'),
+        grant: { ...API_TOKEN_FULL_GRANT_V1, targets, followsApprovalSettings: true }, expiresAt: null, computers: [],
+    } });
     const listEmbed = (embed: typeof owned, binding: string, listedTargets: typeof targets | null) =>
         ({ embedTokenId: embed.embedTokenId, recipientPublicKey: embed.recipientPublicKey, binding, targets: listedTargets });
     const due = (sessionId: string, { embedTokenId, recipientPublicKey }: typeof owned) =>
@@ -197,8 +206,13 @@ it('delivers on return only to proved Embeds and named people, once per due gran
     const page = {
         items: [
             due('chosen', owned),
+            due('chosen-without-owner', owned),
             due(machineSessionId, owned),
             due('legacy-machine', owned),
+            due('other-key', owned),
+            due('converted', owned),
+            due('converted-other-key', owned),
+            due('converted-elsewhere', owned),
             due('child-no-owner', owned),
             due('private', owned),
             // A key the binding doesn't cover, under the owner's Embed ID and under another one.
@@ -245,7 +259,7 @@ it('delivers on return only to proved Embeds and named people, once per due gran
     await syncRuntime.resumeSync('socket-reconnect');
     await waitForHomeGovernance(() => expect(deliveries.length).toBeGreaterThanOrEqual(2));
     await flushHookEffects({ cycles: 20, turns: 5 });
-    expect(deliveries.map(({ sessionId }) => sessionId).sort()).toEqual(['chosen', machineSessionId, 'shared-with-person'].sort());
+    expect(deliveries.map(({ sessionId }) => sessionId).sort()).toEqual(['chosen', 'converted', machineSessionId, 'shared-with-person'].sort());
     const kem = await loadXWingDraft11();
     for (const { sessionId, body } of deliveries) {
         const delivery = PatchSessionDataKeyEnvelopeRequestV1Schema.parse(body);
@@ -264,7 +278,7 @@ it('delivers on return only to proved Embeds and named people, once per due gran
     await syncRuntime.resumeSync('socket-reconnect');
     await waitForHomeGovernance(() => expect(dueReads).toBe(2));
     await flushHookEffects({ cycles: 20, turns: 5 });
-    expect(deliveries).toHaveLength(3);
+    expect(deliveries).toHaveLength(4);
 });
 
 it.each([
@@ -300,7 +314,8 @@ it.each([
             encryptionMode: 'e2ee', metadataLayoutVersion: 1, agentState: null,
             metadata: await writer.getSessionEncryption(sessionId)!.encryptRaw({ v: 1, ...(statement ? { teamShareStatementV1: statement } : {}) }),
             ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-                ownerMetadata: { v: 1, sessionId, workspace: { machineId: 'laptop' } }, material: { type: 'legacy', secret },
+                ownerMetadata: { v: 1, sessionId, sessionKeyDigest: computeSessionKeyDigestV1(sessionId, dataKey),
+                    workspace: { machineId: 'laptop' } }, material: { type: 'legacy', secret },
                 randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }),
             dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(dataKey, { suite: 'self', purpose: 'session' })) } });
     };
@@ -429,10 +444,11 @@ it('renews the proof for a changed Embed scope, then runs the due pass without w
     const storedGrant = buildGrant('previous-session');
     const grant = buildGrant('selected-session');
     const publicKey = encodeBase64((await createApiTokenEmbedSessionRecipientV1(new Uint8Array(32).fill(86))).publicKey, 'base64url');
-    const provenFor = (targets: typeof grant.targets) => ({ homeId: serverIdentityId, accountId: ACCOUNT_ID, embedTokenId: tokenId,
-        recipientPublicKey: publicKey, targets });
-    let stored = { grant: storedGrant, binding: sealEmbedSessionRecipientBindingV1({ target: provenFor(storedGrant.targets), contentRoot,
-        randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }) };
+    const expected = { homeId: serverIdentityId, accountId: ACCOUNT_ID, tokenId };
+    let stored = { grant: storedGrant, binding: signEmbedSessionRecipientBindingV2({ contentRoot, payload: {
+        v: 2, ...expected, recipientPublicKey: publicKey, proofPublicKey: encodeBase64(new Uint8Array(32).fill(8), 'base64url'),
+        grant: { ...storedGrant, followsApprovalSettings: true }, expiresAt: null, computers: [],
+    } }) };
     const readToken = () => ({
         tokenId, grant: stored.grant, label: { content: { t: 'plain', v: 'Example embed' }, recipientEnvelope: null },
         embedConfig: config, displayPrefix: 'hap_v1_8746a868', createdAt: '2026-12-20T12:00:00.000Z',
@@ -449,6 +465,7 @@ it('renews the proof for a changed Embed scope, then runs the due pass without w
                 observed.push('due');
                 return Promise.resolve(jsonResponse(NOTHING_DUE));
             }
+            if (path === '/v1/machines') return Promise.resolve(jsonResponse([]));
             if (path === ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1) return Promise.resolve(jsonResponse({ tokens: [readToken()] }));
             if (path === ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1 && init?.method === 'POST') {
                 const body = JSON.parse(String(init.body)) as { grant: typeof grant; embedSessionRecipientBinding?: string };
@@ -469,6 +486,7 @@ it('renews the proof for a changed Embed scope, then runs the due pass without w
     await waitForHomeGovernance(() => expect(observed).toEqual(['due']));
 
     await expect(updateCurrentAccountApiToken({ tokenId, grant })).resolves.toMatchObject({ apiToken: { tokenId, grant } });
-    expect(verifyEmbedSessionRecipientBindingV1({ binding: stored.binding, expected: provenFor(grant.targets), contentRoot })).toBe(true);
+    expect(verifyEmbedSessionRecipientBindingV2({ binding: stored.binding, expected, contentRoot }))
+        .toMatchObject({ grant: { ...grant, followsApprovalSettings: true } });
     await waitForHomeGovernance(() => expect(observed).toEqual(['due', 'refused', 'saved', 'due']));
 });

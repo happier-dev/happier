@@ -1,14 +1,18 @@
+import { AccountEncryptionMigrateRequestSchema, createAccountEncryptionMigrateRequestBindingDigestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import * as SecureStore from 'expo-secure-store';
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import { renderScreen } from '@/dev/testkit';
+import { createDeferred, renderScreen } from '@/dev/testkit';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { adoptHomeProfile, getActiveServerId, setActiveServerId } from '@/sync/domains/server/serverProfiles';
+import { adoptHomeProfile, getActiveServerId, setActiveServerId, setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { AuthProvider, getCurrentAuth } from '@/auth/context/AuthContext';
 import { subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
@@ -16,15 +20,22 @@ import { consumeAccountServiceOAuthReturn } from '@/sync/ops/accountDirectory/co
 import { router } from 'expo-router';
 import { Modal } from '@/modal';
 import { t } from '@/text';
+import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
+import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
 import { executeHomeAuthentication } from '@/auth/flows/executeHomeAuthentication';
 import type { AuthEntryProjectionV1 } from '@happier-dev/protocol/auth/entry';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
+import { getTempData, storeTempData } from '@/utils/sessions/tempDataStore';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { UNAUTH_BACK_TEST_ID } from '@/components/onboarding/unauthShell/stepBack';
+import { buildNewSessionDraftContinueRoute } from '@/components/sessions/drafts/newSessionDraftNavigation';
 
 installTokenStorageWebPlatformMocks();
 installTokenStorageTestIsolation('auth-home-return', { preserveGenerations: true });
-const boundary = vi.hoisted(() => ({ request: vi.fn(), params: {
+const boundary = vi.hoisted(() => ({ request: vi.fn(), entryParams: undefined as Record<string, string> | undefined, params: {
     provider: 'github', flow: 'auth', pending: 'provider-handle', purpose: '', admissionReference: '', accountMode: 'plain', code: 'mtls-code', error: '', error_description: '',
     status: '', username: '', teamId: '', target: '', mode: '', credentialTarget: '', endpointUrl: '', endpointServerIdentityId: '', canonicalServerUrl: '',
 } }));
@@ -32,7 +43,14 @@ vi.mock('socket.io-client', async original => (await import('@/dev/testkit/harne
     .createSocketIoClientBoundary(original));
 vi.mock('expo-router', async () => ({
     ...(await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module,
-    useLocalSearchParams: () => boundary.params,
+    useLocalSearchParams: () => boundary.entryParams
+        ? Object.fromEntries(Object.entries(boundary.entryParams).map(([name, value]) => [name, decodeURIComponent(value)]))
+        : boundary.params,
+}));
+vi.mock('expo-router/build/react-navigation/native/index', async (original) => ({
+    ...await original<typeof import('expo-router/build/react-navigation/native/index')>(),
+    useRoute: () => ({ params: boundary.entryParams }),
+    useIsFocused: () => true,
 }));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
@@ -42,6 +60,15 @@ await initializeAuthRouteRuntimeForTests();
 const { default: OAuthProviderReturn } = await import('./[provider]');
 const { default: MtlsCallbackScreen } = await import('../mtls');
 const { default: TeamSignInRoute } = await import('../teams/[teamId]/sign-in');
+const { HomesSignInRoute } = await import('@/components/navigation/accountEntry/HomesSignInRoute');
+const { AuthenticatedAccountEntryRouteSurface } = await import('@/components/navigation/accountEntry/AuthenticatedAccountEntryRouteSurface');
+const { AccountServiceContinuation } = await import('@/components/account/auth/AccountServiceContinuation');
+
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
+vi.mock('@/utils/web/reactDomCjs', async (original) => ({
+    ...await original<typeof import('@/utils/web/reactDomCjs')>(),
+    requireReactDOM: () => ({ createPortal: (children: React.ReactNode) => children }),
+}));
 
 beforeEach(() => {
     restore = installLocalStorageMock().restore;
@@ -54,6 +81,7 @@ beforeEach(() => {
 
 let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
 let restore: (() => void) | undefined;
+let restoreBrowser: (() => void) | undefined;
 let createdCredentialTarget: Readonly<{ serverUrl: string; serverId: string }> | undefined;
 afterEach(async () => {
     await screen?.unmount();
@@ -62,8 +90,11 @@ afterEach(async () => {
         await TokenStorage.removeCredentialsForServerUrl(createdCredentialTarget.serverUrl, { serverId: createdCredentialTarget.serverId });
         createdCredentialTarget = undefined;
     }
+    restoreBrowser?.();
+    restoreBrowser = undefined;
     restore?.();
     restore = undefined;
+    boundary.entryParams = undefined;
     boundary.params.provider = 'github';
     boundary.params.flow = 'auth';
     boundary.params.pending = 'provider-handle';
@@ -142,6 +173,231 @@ it('goes back to Welcome with the opened link after canceling at the sign-in ser
     })).toBe(true);
     screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
     await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(linkedWelcome));
+});
+
+it.each(['enrolled_home', 'welcome_home', 'encryption_setup'] as const)(
+    'follows a successful Account Service provider callback through account entry (%s)',
+    async (journey) => {
+        if (journey === 'enrolled_home') {
+            restoreBrowser = (await installBrowserRuntimeForTests({ url: 'https://app.happier.dev/' })).restore;
+        } else {
+            onTestFinished(installWebLockManagerMock().restore);
+        }
+        const directoryRecoverySecret = journey === 'enrolled_home' ? undefined : new Uint8Array(32).fill(23);
+        const fixture = createDirectoryHttpFixture({ sameServiceHome: journey !== 'welcome_home', directoryRecoverySecret });
+        fixture.state.approval = 'approved';
+        const { endpointUrl, serverIdentityId, canonicalServerUrl } = fixture.service;
+        const entryIntent = journey === 'welcome_home'
+            ? { kind: 'enter', target: { kind: 'explicit', homeServerIdentityId: fixture.home.homeServerIdentityId } } as const
+            : { kind: 'enroll', homeServerIdentityId: fixture.home.homeServerIdentityId } as const;
+        const accountEntryReturnTo = journey === 'welcome_home' ? linkedWelcome : '/';
+        const creatingAccount = journey !== 'enrolled_home';
+        const mode = creatingAccount ? 'keyed' : 'keyless';
+        const origin = 'https://invoking-home.test';
+        const invoking = await adoptHomeProfile({ descriptor: { canonicalServerUrl: origin, serverUrl: origin,
+            homeServerIdentityId: 'srv_invoking_home', displayName: 'Invoking Home' }, source: 'manual' });
+        await setActiveServerId(invoking.id, { scope: 'device' });
+        const invokingScope = getActiveServerId();
+        if (journey === 'welcome_home') {
+            fixture.state.homes = [];
+            fixture.state.preferredHomeServerIdentityId = null;
+        }
+        await TokenStorage.removeCredentialsForServerUrl(fixture.home.canonicalServerUrl, { serverId: fixture.home.homeServerIdentityId });
+        expect(await TokenStorage.setPendingAccountDirectoryAuth({
+            endpoint: endpointUrl, serverIdentityId, canonicalServerUrl,
+            provider: 'github', mode, credentialTarget: 'account_directory',
+            ...(directoryRecoverySecret ? { secret: encodeBase64(directoryRecoverySecret, 'base64url') } : { proof: 'test-proof' }),
+            purpose: 'account_directory', entryIntent, returnTo: '/homes/sign-in', accountEntryReturnTo,
+            createdAt: Date.now(), expiresAt: Date.now() + 60_000,
+        })).toBe(true);
+        const returnParams = {
+            mode, purpose: 'account_directory', credentialTarget: 'account_directory',
+            endpointUrl, endpointServerIdentityId: serverIdentityId, canonicalServerUrl,
+        };
+        Object.assign(boundary.params, returnParams);
+        boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+            if (creatingAccount && endpoint === endpointUrl && path === '/v1/auth/challenge') {
+                return Response.json({
+                    challengeId: 'account-service-oauth-proof', nonce: 'cHJvb2Y', issuedAt: new Date().toISOString(),
+                    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                    audience: { origin: canonicalServerUrl, serverIdentityId },
+                });
+            }
+            if (creatingAccount && endpoint === endpointUrl && path === '/v1/auth/external/github/finalize') {
+                const accepted = await fixture.request(endpoint, path, init);
+                return Response.json({ ...await accepted.json(), accountCreated: true });
+            }
+            if (path === '/v1/account/encryption/currentness' && journey === 'encryption_setup') {
+                return Response.json({ error: 'migration-required',
+                    recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' } }, { status: 400 });
+            }
+            if (path === '/v1/auth/ping') return Response.json({});
+            if (path.startsWith('/v1/features') && endpoint === origin) {
+                return Response.json(createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: 'srv_invoking_home' } } }));
+            }
+            if (path === '/v1/kv/bulk') return Response.json({ values: [] });
+            if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            return fixture.request(endpoint, path, init);
+        });
+        screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+        await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(
+            expect.objectContaining({ pathname: '/homes/sign-in', params: expect.objectContaining({ accountServiceReturn: '1' }) })));
+        const destination = vi.mocked(router.replace).mock.calls.at(-1)?.[0];
+        if (!destination || typeof destination === 'string' || !destination.params) throw new Error('Expected the provider return destination');
+        await screen.unmount();
+        // Expo Router supplies the params of the route selected by the real callback.
+        boundary.entryParams = destination.params as Record<string, string>;
+        vi.mocked(router.replace).mockClear();
+        function EntryRoute() {
+            const focus = React.useSyncExternalStore(subscribeActiveServer, getActiveServerId, getActiveServerId);
+            if (journey === 'enrolled_home' && focus !== invokingScope) {
+                // A new route snapshot can spell the same typed intent differently.
+                boundary.entryParams = { ...boundary.entryParams, accountIntent: JSON.stringify(entryIntent, null, 2) };
+            }
+            return <AuthProvider initialCredentials={null}><HomesSignInRoute /></AuthProvider>;
+        }
+        screen = await renderScreen(<EntryRoute />);
+        if (journey === 'encryption_setup') {
+            await vi.waitFor(() => expect(screen?.findAllByType(AccountServiceContinuation)[0]?.props.result,
+                screen?.getTextContent()).toMatchObject({
+                    kind: 'failure', stage: 'material', targetHomeServerIdentityId: fixture.home.homeServerIdentityId,
+                    code: { source: 'home_auth', code: 'encryption_setup_required' },
+                    homeCredentialCommitted: true,
+                }), { timeout: 2_000 });
+        } else if (journey === 'welcome_home') {
+            await vi.waitFor(() => expect(screen?.findByTestId('account-service-continuation-explicit_target_not_linked-action'), screen?.getTextContent()).toBeTruthy(),
+                { timeout: 2_000 });
+            expect(getActiveServerId()).toBe(invokingScope);
+        } else {
+            await vi.waitFor(() => expect(screen?.findByTestId('account-service-continuation-home_enrolled-action'),
+                screen?.getTextContent()).toBeTruthy());
+            const entry = screen.findByType(AuthenticatedAccountEntryRouteSurface).props;
+            await act(async () => screen!.pressByTestId('account-service-continuation-home_enrolled-action'));
+            await vi.waitFor(() => expect(getServerProfileById(getActiveServerId())?.serverIdentityId).toBe(fixture.home.homeServerIdentityId),
+                { timeout: 2_000 });
+            expect(boundary.entryParams?.accountIntent).toBe(JSON.stringify(entryIntent, null, 2));
+            const afterFocus = screen.findByType(AuthenticatedAccountEntryRouteSurface).props;
+            expect(afterFocus.request).toEqual(entry.request);
+            expect(afterFocus.request).not.toBe(entry.request);
+            expect(afterFocus.transport).toBe(entry.transport);
+            await vi.waitFor(() => expect(router.replace, screen?.getTextContent()).toHaveBeenCalledWith(accountEntryReturnTo),
+                { timeout: 2_000 });
+        }
+        expect(fixture.state.calls.filter(({ path }) => path === '/v1/account-directory/homes')).toHaveLength(1);
+    },
+);
+
+it.each([
+    { mode: 'plain', allowedModes: 'plain,e2ee', storagePolicy: 'optional', attemptMode: 'keyless' },
+    { mode: 'e2ee', allowedModes: 'plain,e2ee', storagePolicy: 'optional', attemptMode: 'keyless' },
+    { mode: 'cancel', allowedModes: 'plain,e2ee', storagePolicy: 'optional', attemptMode: 'keyless' },
+    { mode: 'e2ee', allowedModes: 'e2ee', storagePolicy: 'required_e2ee', attemptMode: 'keyed' },
+] as const)('handles same-service signup as $mode from $attemptMode with $storagePolicy', async ({ mode, allowedModes, storagePolicy, attemptMode }) => {
+    restoreBrowser = (await installBrowserRuntimeForTests({ url: 'https://app.happier.dev/' })).restore;
+    let fixture = createDirectoryHttpFixture({ sameServiceHome: true });
+    const { endpointUrl, serverIdentityId, canonicalServerUrl } = fixture.service;
+    const target = { endpoint: endpointUrl, serverIdentityId };
+    const intent = { kind: 'enroll', homeServerIdentityId: serverIdentityId } as const;
+    const returnTo = '/homes/sign-in';
+    const accountEntryReturnTo = '/setup/wizard';
+    expect(await TokenStorage.setPendingAccountDirectoryAuth({
+        ...target, canonicalServerUrl, provider: 'github', mode: attemptMode,
+        ...(attemptMode === 'keyless' ? { proof: 'test-proof' } : { secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') }),
+        purpose: 'account_directory', credentialTarget: 'account_directory',
+        entryIntent: intent, returnTo, accountEntryReturnTo,
+        createdAt: Date.now(), expiresAt: Date.now() + 60_000,
+    })).toBe(true);
+    boundary.entryParams = {
+        provider: 'github', flow: 'auth', mode: attemptMode, pending: 'provider-handle',
+        purpose: 'account_directory', credentialTarget: 'account_directory', endpointUrl,
+        endpointServerIdentityId: serverIdentityId, canonicalServerUrl,
+        storagePolicy, provisioning: 'required', provisioningModes: allowedModes,
+    };
+    const finalized = vi.fn();
+    let contentPublicKey: string | undefined;
+    let signingPublicKey: string | undefined;
+    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (path === '/v1/auth/challenge') {
+            return Response.json({
+                challengeId: 'oauth-proof', nonce: 'cHJvb2Y', issuedAt: new Date().toISOString(),
+                expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                audience: { origin: canonicalServerUrl, serverIdentityId },
+            });
+        }
+        if (path === '/v1/auth') {
+            const body = JSON.parse(String(init?.body));
+            if (body.proofSuite === 'ml-dsa-65') return Response.json({ error: 'Invalid signature' }, { status: 401 });
+            expect(body).toMatchObject({ publicKey: signingPublicKey, contentPublicKey, expectedAccountId: fixture.state.me.accountId });
+            return Response.json({ success: true, token: fixture.token });
+        }
+        if (path.startsWith('/v1/auth/external/github/finalize')) {
+            const body = JSON.parse(String(init?.body));
+            finalized(path, body);
+            expect(body.pending).toBe('provider-handle');
+            if (attemptMode === 'keyless') expect(body.proof).toBe('test-proof');
+            if (path.endsWith('/finalize-keyless') && body.provisionPlain !== true) {
+                return Response.json({ error: 'keyed-authentication-required' }, { status: 403 });
+            }
+            if (!body.termsAcceptance) {
+                return Response.json({ error: 'terms_acceptance_required' }, { status: 403 });
+            }
+            expect(body.termsAcceptance).toEqual({ version: HAPPIER_CLOUD_TERMS_VERSION });
+            expect(path).toBe(mode === 'plain' ? '/v1/auth/external/github/finalize-keyless' : '/v1/auth/external/github/finalize');
+            if (mode === 'e2ee') {
+                expect(body).toMatchObject({ contentPublicKey: expect.any(String), contentPublicKeySig: expect.any(String) });
+                signingPublicKey = body.publicKey;
+                contentPublicKey = body.contentPublicKey;
+                fixture = createDirectoryHttpFixture({
+                    sameServiceHome: true, freshDirectoryBinding: {
+                        signingPublicKey: decodeBase64(body.publicKey), contentPublicKey: decodeBase64(body.contentPublicKey),
+                    },
+                });
+                fixture.state.mode = 'e2ee';
+            }
+            fixture.state.approval = 'approved';
+            return Response.json({ success: true, token: fixture.directoryToken, ...(mode === 'e2ee' ? { accountCreated: true } : {}) });
+        }
+        if (path === '/v1/auth/ping') return Response.json({});
+        if (path === '/v1/kv/bulk') return Response.json({ values: [] });
+        if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+        return fixture.request(endpoint, path, init);
+    });
+
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+    if (storagePolicy === 'optional') {
+        await vi.waitFor(() => {
+            expect(screen?.findByTestId('oauth-provisioning-choice-plain')).toBeTruthy();
+            expect(screen?.findByTestId('oauth-provisioning-choice-e2ee')).toBeTruthy();
+        });
+        expect(finalized).not.toHaveBeenCalled();
+    }
+    if (mode === 'cancel') {
+        await screen.pressByTestIdAsync(UNAUTH_BACK_TEST_ID);
+        await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(accountEntryReturnTo));
+        expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toBeNull();
+        expect(finalized).not.toHaveBeenCalled();
+        return;
+    }
+    if (storagePolicy === 'optional') await screen.pressByTestIdAsync(`oauth-provisioning-choice-${mode}`);
+    await vi.waitFor(() => expect(screen?.findByTestId('oauth-account-directory-terms')).toBeTruthy());
+    if (storagePolicy === 'required_e2ee') expect(screen.findByTestId('oauth-provisioning-choice-e2ee')).toBeFalsy();
+    await screen.pressByTestIdAsync('oauth-account-directory-terms-accept');
+    await screen.pressByTestIdAsync('oauth-account-directory-terms-continue');
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(expect.objectContaining({
+        pathname: returnTo, params: expect.objectContaining({ accountServiceReturn: '1' }),
+    })));
+    const destination = vi.mocked(router.replace).mock.calls.at(-1)?.[0];
+    if (!destination || typeof destination === 'string' || !destination.params) throw new Error('Expected the provider return destination');
+    await screen.unmount();
+    boundary.entryParams = destination.params as Record<string, string>;
+    expect(JSON.parse(boundary.entryParams.accountIntent)).toEqual(intent);
+    vi.mocked(router.replace).mockClear();
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><HomesSignInRoute /></AuthProvider>);
+    await vi.waitFor(() => expect(screen?.findByTestId('account-service-continuation-home_enrolled-action'),
+        screen?.getTextContent()).toBeTruthy());
+    await screen.pressByTestIdAsync('account-service-continuation-home_enrolled-action');
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(accountEntryReturnTo));
+    expect(getServerProfileById(getActiveServerId())?.serverIdentityId).toBe(serverIdentityId);
 });
 
 async function mountTeamEntry() {
@@ -262,6 +518,53 @@ it('returns a connected Account to the Team link it opened, with the address the
     screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
     await vi.waitFor(() => expect(router.replace).toHaveBeenCalled());
     expect(router.replace).toHaveBeenCalledWith(returnTo);
+});
+
+it.each(['github', 'mtls'] as const)('returns a Team draft and its one-use selection after %s', async provider => {
+    const fixture = createDirectoryHttpFixture();
+    const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor,
+        source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
+    await setActiveServerId(home.id, { scope: 'device' });
+    const target = { serverUrl: home.serverUrl, serverId: fixture.home.homeServerIdentityId };
+    Object.assign(boundary.params, { provider, purpose: 'team_admission', admissionReference: 'team-attempt', accountMode: 'plain' });
+
+    const scope = { serverId: home.id, accountId: 'account-home' };
+    const draftIntent = { kind: 'newSessionTeamSignIn' as const, draftId: 'pending-draft', draftScope: scope, scope, teamId: 'team-1' };
+    const draft = buildNewSessionDraftContinueRoute(draftIntent.draftId, draftIntent.draftScope);
+    const originalIntentId = storeTempData(draftIntent);
+    const returnTo = draft.pathname + '?' + new URLSearchParams({ ...draft.params, spawnServerId: scope.serverId, teamSignInIntentId: originalIntentId });
+    expect(await TokenStorage.setPendingExternalAuth({ provider, proof: 'team-proof', ...target,
+        teamContinuation: { v: 1, purpose: 'team_admission', admissionReference: 'team-attempt',
+            teamId: draftIntent.teamId, homeServerIdentityId: target.serverId,
+            destination: { kind: 'team_sign_in', teamId: draftIntent.teamId }, returnTo, draftIntent },
+    }, target)).toBe(true);
+    // OAuth comes back in a fresh runtime. Certificate sign-in can finish in the same one.
+    if (provider === 'github') expect(getTempData(originalIntentId)).toEqual(draftIntent);
+
+    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (path === '/v1/auth/external/github/finalize-keyless' || path === '/v1/auth/mtls/claim') {
+            expect(JSON.parse(String(init?.body))).toMatchObject(provider === 'mtls'
+                ? { admissionReference: 'team-attempt', proof: 'team-proof' }
+                : { pending: 'provider-handle', proof: 'team-proof' });
+            return Response.json({ success: true, token: fixture.token, teamId: draftIntent.teamId });
+        }
+        return fixture.request(endpoint, path, init);
+    });
+
+    screen = await renderScreen(<AuthProvider initialCredentials={null}>{provider === 'mtls' ? <MtlsCallbackScreen /> : <OAuthProviderReturn />}</AuthProvider>);
+    const teamPath = () => vi.mocked(router.replace).mock.calls.map(([path]) => String(path))
+        .find(path => path.startsWith('/teams/team-1/sign-in?'));
+    await vi.waitFor(() => expect(teamPath(), screen?.getTextContent()).toBeDefined());
+    const teamReturn = new URL(teamPath()!, 'https://app.invalid');
+    expect(teamReturn.searchParams.get('target')).toBe(target.serverId);
+    const draftReturn = new URL(teamReturn.searchParams.get('returnTo')!, 'https://app.invalid');
+    expect(draftReturn.pathname).toBe(draft.pathname);
+    expect(Object.fromEntries(draftReturn.searchParams)).toMatchObject({ ...draft.params, spawnServerId: scope.serverId });
+    const returnedIntentId = draftReturn.searchParams.get('teamSignInIntentId')!;
+    expect(getTempData(originalIntentId)).toBeNull();
+    expect(getTempData(returnedIntentId)).toEqual(draftIntent);
+    expect(getTempData(returnedIntentId)).toBeNull();
+    expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
 });
 
 it('returns canceled fresh Team authentication to its stored Team continuation', async () => {
@@ -422,11 +725,13 @@ it.each([
 });
 
 /** A Home whose own address the person declined: it is used at `keptAddress`. */
-async function adoptHomeAtKeptAddress(answeringIdentity = 'srv_kept_home') {
+async function adoptHomeAtKeptAddress(answeringIdentity = 'srv_kept_home', savedDescriptor = false) {
     const declined = 'https://declined-home.example.test';
     const keptAddress = 'http://kept-home.localhost:3033';
     const home = await adoptHomeProfile({
-        descriptor: { serverUrl: declined, canonicalServerUrl: declined, displayName: 'Kept Home', homeServerIdentityId: 'srv_kept_home' },
+        descriptor: savedDescriptor
+            ? { v: 1, homeServerIdentityId: 'srv_kept_home', canonicalServerUrl: declined, revision: 1, endpoints: [{ kind: 'https', url: declined }] }
+            : { serverUrl: declined, canonicalServerUrl: declined, displayName: 'Kept Home', homeServerIdentityId: 'srv_kept_home' },
         source: 'manual', preserveUserLabel: true,
         addressSelection: { serverIdentityId: 'srv_kept_home', enteredUrl: keptAddress, canonicalServerUrl: declined, useCanonical: false },
     });
@@ -442,6 +747,205 @@ async function adoptHomeAtKeptAddress(answeringIdentity = 'srv_kept_home') {
     });
     return { home, declined, keptAddress, asked };
 }
+
+it('cancels a returned Home sign-in while its browser result is being exchanged', async () => {
+    const serverUrl = 'https://oauth-cancel-home.example.test';
+    const home = await adoptHomeProfile({
+        descriptor: { serverUrl, canonicalServerUrl: serverUrl, displayName: 'Cancel Home', homeServerIdentityId: 'srv_oauth_cancel_home' },
+        source: 'manual', preserveUserLabel: true,
+    });
+    await setActiveServerId(home.id, { scope: 'device' });
+    const target = { serverUrl, serverId: home.id };
+    const returnTo = '/setup/wizard';
+    expect(await TokenStorage.setPendingExternalAuth({
+        provider: 'github', proof: 'one-time-proof', returnTo, ...target,
+    }, target)).toBe(true);
+    const exchange = createDeferred<Response>();
+    boundary.request.mockImplementation(async (_origin: string, path: string) =>
+        path === '/v1/auth/external/github/finalize-keyless' ? exchange.promise : Response.json({ error: 'not_found' }, { status: 404 }));
+    createdCredentialTarget = target;
+
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+    await vi.waitFor(() => expect(boundary.request).toHaveBeenCalledWith(
+        serverUrl, '/v1/auth/external/github/finalize-keyless', expect.anything(),
+    ));
+    const request = boundary.request.mock.calls.find(([, path]) => path === '/v1/auth/external/github/finalize-keyless');
+    await screen.pressByTestIdAsync(UNAUTH_BACK_TEST_ID);
+    try {
+        await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(returnTo));
+        expect(request?.[2]?.signal?.aborted).toBe(true);
+        expect(await TokenStorage.readPendingExternalAuthContinuationState()).toMatchObject({ value: null });
+    } finally {
+        await act(async () => exchange.resolve(Response.json({
+            success: true, token: createAccountTokenForTests('late-oauth'),
+        })));
+    }
+    expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId: home.id })).toBeNull();
+    expect(router.replace).toHaveBeenCalledTimes(1);
+
+    await screen.unmount();
+    boundary.request.mockClear();
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+    await vi.waitFor(() => expect(screen?.findByTestId('oauth-external-failure')).toBeTruthy());
+    expect(boundary.request.mock.calls.some(([, path]) => path === '/v1/auth/external/github/finalize-keyless')).toBe(false);
+});
+
+it.each([
+    ['explicit signup', 'signup'],
+    ['keyed signup without provisioning parameters', undefined],
+    ['encrypted signup retry after Terms', undefined],
+    ['confirmed provider reset', 'reset'],
+] as const)(
+    'keeps the new Account key if Back is pressed after issuing %s',
+    async (attempt, intent) => {
+        const retryAfterTerms = attempt === 'encrypted signup retry after Terms';
+        const reset = intent === 'reset';
+        const serverUrl = 'https://oauth-new-key.example.test';
+        const serverIdentityId = 'srv_oauth_new_key';
+        const home = await adoptHomeProfile({
+            descriptor: { serverUrl, canonicalServerUrl: serverUrl, displayName: 'New Account Home', homeServerIdentityId: serverIdentityId },
+            source: 'manual',
+        });
+        await setActiveServerId(home.id, { scope: 'device' });
+        const target = { serverUrl, serverId: home.id };
+        const initialSecret = Buffer.alloc(32, 7).toString('base64url');
+        const returnTo = '/setup/wizard';
+        const token = createAccountTokenForTests('keyed-signup');
+        const createPath = '/v1/auth/external/github/finalize';
+        const create = createDeferred<Response>();
+        boundary.params.accountMode = '';
+        if (retryAfterTerms) {
+            boundary.entryParams = {
+                ...boundary.params, mode: 'keyless', provisioning: 'required', provisioningModes: 'plain,e2ee', storagePolicy: 'optional',
+            };
+        }
+        if (reset) vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+        createdCredentialTarget = target;
+        expect(await TokenStorage.setPendingExternalAuth({
+            provider: 'github', proof: 'one-time-proof', returnTo, ...target,
+            ...(intent ? { intent } : {}),
+            ...(retryAfterTerms ? {} : { secret: initialSecret }),
+        }, target)).toBe(true);
+        const finalizations = vi.fn();
+        let firstPublicKey: string | undefined;
+        boundary.request.mockImplementation(async (_origin: string, path: string, init?: RequestInit) => {
+            if (path.startsWith('/v1/features')) return Response.json(createRootLayoutFeaturesResponse({
+                capabilities: { server: { canonicalServerUrl: serverUrl }, serverIdentity: { serverIdentityId } },
+            }));
+            if (path === '/v1/auth/challenge') return Response.json({
+                challengeId: 'signup-challenge', nonce: 'bm9uY2U',
+                audience: { origin: serverUrl, serverIdentityId },
+                issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            });
+            if (path === createPath) {
+                const body = JSON.parse(String(init?.body));
+                if (retryAfterTerms && firstPublicKey === undefined) {
+                    expect(body).toMatchObject({ publicKey: expect.any(String) });
+                    firstPublicKey = body.publicKey;
+                    return Response.json({ error: 'terms_acceptance_required' }, { status: 403 });
+                }
+                if (reset && body.resetConfirmation === 'preview') {
+                    return Response.json({ error: 'provider_reset_confirmation_required', teamArtifactCustodyLossCount: 0 }, { status: 409 });
+                }
+                finalizations(body);
+                return create.promise;
+            }
+            return Response.json({ error: 'not_found' }, { status: 404 });
+        });
+
+        const view = () => <AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>;
+        screen = await renderScreen(view());
+        let secret = initialSecret;
+        try {
+            if (retryAfterTerms) {
+                await vi.waitFor(() => expect(screen?.findByTestId('oauth-provisioning-choice-e2ee')).toBeTruthy());
+                await screen.pressByTestIdAsync('oauth-provisioning-choice-e2ee');
+                await vi.waitFor(() => expect(screen?.findByTestId('oauth-terms-accept')).toBeTruthy());
+                const held = (await TokenStorage.readPendingExternalAuthContinuationState()).value;
+                expect(held?.intent).toBeUndefined();
+                if (!held?.secret) throw new Error('Terms refusal did not retain the generated key');
+                secret = held.secret;
+                await screen.pressByTestIdAsync('oauth-terms-accept');
+                await screen.pressByTestIdAsync('oauth-terms-continue');
+            }
+            await vi.waitFor(() => expect(finalizations).toHaveBeenCalledTimes(1));
+            if (retryAfterTerms) {
+                expect(finalizations).toHaveBeenCalledWith(expect.objectContaining({
+                    publicKey: firstPublicKey, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
+                }));
+            }
+            if (reset) {
+                expect(Modal.confirm).toHaveBeenCalledTimes(1);
+                expect(finalizations).toHaveBeenCalledWith(expect.objectContaining({ reset: true, resetConfirmation: 0 }));
+            }
+            await screen.update(view());
+            if (screen.findByTestId(UNAUTH_BACK_TEST_ID)) await screen.pressByTestIdAsync(UNAUTH_BACK_TEST_ID);
+            const pending = (await TokenStorage.readPendingExternalAuthContinuationState()).value;
+            expect(pending?.secret === secret).toBe(true);
+        } finally {
+            await act(async () => create.resolve(Response.json({ success: true, accountCreated: true, token })));
+        }
+        await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(returnTo));
+        expect(getCurrentAuth()?.credentials).toMatchObject({ token, secret });
+        expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId: home.id })).toMatchObject({ token, secret });
+    },
+);
+
+it('lets the person go Back when first-key migration cannot save pending custody', async () => {
+    onTestFinished(installWebLockManagerMock().restore);
+    vi.stubGlobal('HTMLElement', class {});
+    const save = SecureStore.setItemAsync;
+    const setItem = vi.spyOn(SecureStore, 'setItemAsync');
+    onTestFinished(() => { setItem.mockRestore(); });
+    const serverUrl = 'https://oauth-first-key.example.test';
+    const home = await adoptHomeProfile({
+        descriptor: { serverUrl, canonicalServerUrl: serverUrl, displayName: 'First Key Home', homeServerIdentityId: 'srv_oauth_first_key' },
+        source: 'manual',
+    });
+    await setActiveServerId(home.id, { scope: 'device' });
+    const target = { serverUrl, serverId: home.id };
+    boundary.request.mockImplementation(async () => Response.json({ error: 'not_found' }, { status: 404 }));
+    const accountId = 'first-key-account';
+    const credentials = { token: createAccountTokenForTests(accountId) };
+    const seed = new Uint8Array(32).fill(7);
+    const secret = encodeBase64(seed, 'base64url');
+    const request = AccountEncryptionMigrateRequestSchema.parse({
+        toMode: 'e2ee', expectedAccountVersion: 8, expectedSettingsVersion: 3,
+        expectedSigningKeyFingerprint: null, expectedContentKeyFingerprint: null,
+        settingsContent: { t: 'encrypted', c: 'ciphertext' },
+        connectedServices: { action: 'assert_empty' }, automations: { action: 'assert_empty' },
+        machines: { action: 'assert_empty' }, todos: { action: 'assert_empty' }, artifacts: { action: 'assert_empty' },
+        sessions: { action: 'assert_empty' }, reviewComments: { action: 'assert_empty' },
+        sessionOrganization: { action: 'assert_empty' }, pets: { action: 'assert_empty' },
+        keyProof: { v: 1, publicKey: encodeBase64(deriveAccountSigningPublicKey(seed)),
+            ...await buildContentKeyBinding(seed), signature: 'request-signature' },
+    });
+    const now = Date.now();
+    expect(await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId }, credentials)).toBe(true);
+    createdCredentialTarget = target;
+    boundary.params.purpose = 'account_encryption_first_key';
+    expect(await TokenStorage.setPendingExternalAuth({
+        provider: 'github', proof: 'one-time-proof', secret, returnTo: '/settings/account', ...target,
+        accountEncryptionFirstKey: {
+            accountId, requestDigest: createAccountEncryptionMigrateRequestBindingDigestV1({ accountId, request, sourceMode: 'plain' }),
+            requestJson: JSON.stringify(request), createdAt: now, expiresAt: now + 60_000,
+        },
+    }, target)).toBe(true);
+    const pendingKey = setItem.mock.calls.find(([key]) => key.startsWith('pending_external_auth__srv_'))?.[0];
+    expect(pendingKey).toBeDefined();
+    const rejectPendingWrite = vi.fn(() => { throw new Error('Pending storage unavailable'); });
+    setItem.mockImplementation(async (key, value, options) => {
+        if (key === pendingKey) rejectPendingWrite();
+        await save(key, value, options);
+    });
+    screen = await renderScreen(<AuthProvider initialCredentials={credentials}><OAuthProviderReturn /></AuthProvider>);
+    await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(t('common.error'), t('errors.oauthStateMismatch')));
+    expect(rejectPendingWrite).toHaveBeenCalledOnce();
+    expect(router.replace).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync('oauth-return-wizard-back');
+    expect(router.back).toHaveBeenCalledOnce();
+    expect(await TokenStorage.readPendingExternalAuthContinuationState()).toMatchObject({ value: { secret } });
+});
 
 it('goes back to where the person started when they keep the key a provider sign-in would replace', async () => {
     const { home } = await adoptHomeAtKeptAddress();
@@ -461,6 +965,33 @@ it('goes back to where the person started when they keep the key a provider sign
     expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual(saved);
     expect(await TokenStorage.getPendingExternalAuth()).toBeNull();
     asked.mockRestore();
+});
+
+it('offers exact Home recovery when the provider callback POST loses its connection', async () => {
+    const serverUrl = 'https://oauth-offline-home.example.test';
+    const home = await adoptHomeProfile({
+        descriptor: { serverUrl, canonicalServerUrl: serverUrl, displayName: 'Offline Home', homeServerIdentityId: 'srv_oauth_offline_home' },
+        source: 'manual', preserveUserLabel: true,
+    });
+    await setActiveServerId(home.id, { scope: 'device' });
+    const target = { serverUrl, serverId: home.id };
+    expect(await TokenStorage.setPendingExternalAuth({
+        provider: 'github', proof: 'one-time-proof', returnTo: '/restore', ...target,
+    }, target)).toBe(true);
+    boundary.request.mockImplementation(async (_origin: string, path: string) => {
+        if (path === '/v1/auth/external/github/finalize-keyless') throw new TypeError('Failed to fetch');
+        return Response.json({ error: 'not_found' }, { status: 404 });
+    });
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+    await vi.waitFor(() => expect(boundary.request).toHaveBeenCalledWith(
+        serverUrl, '/v1/auth/external/github/finalize-keyless', expect.objectContaining({ method: 'POST' }),
+    ));
+    await vi.waitFor(() => expect(screen?.findByTestId('oauth-external-failure')).toBeTruthy());
+    expect(screen.getTextContent()).toContain(t('welcome.serverUnavailableTitle'));
+    await screen.pressByTestIdAsync('unauth-shell-back-chevron');
+    expect(router.replace).toHaveBeenCalledWith({
+        pathname: '/server', params: { recoveryProfile: home.id, recoveryReturnTo: '/restore' },
+    });
 });
 
 it('finishes a provider reset at the address the person kept for that Home', async () => {
@@ -491,7 +1022,7 @@ it.each([
     await vi.waitFor(() => expect(screen?.findByTestId('oauth-external-failure')).toBeTruthy());
     const wrongHome = t('errors.homeIdentityMismatch', { home: 'kept-home.localhost:3033' });
     if (answers === 'nobody') {
-        expect(screen.getTextContent()).toContain(t('settingsAccount.accountServiceOAuth.errors.unavailable.title'));
+        expect(screen.getTextContent()).toContain(t('welcome.serverUnavailableTitle'));
         expect(screen.getTextContent()).not.toContain(wrongHome);
     } else {
         expect(screen.getTextContent()).toContain(wrongHome);
@@ -502,9 +1033,13 @@ it.each([
 });
 
 it.each([
-    { step: 'link', focused: true }, { step: 'link', focused: false }, { step: 'withdrawal', focused: false },
-] as const)('sends a returning provider $step and the saved sign-in to nobody but the saved Home (focused: $focused)', async ({ step, focused }) => {
-    const { home, keptAddress, asked } = await adoptHomeAtKeptAddress('srv_another_machine');
+    { step: 'link', focused: true, savedDescriptor: false },
+    { step: 'link', focused: false, savedDescriptor: false },
+    { step: 'withdrawal', focused: false, savedDescriptor: false },
+    { step: 'link', focused: false, savedDescriptor: true },
+    { step: 'withdrawal', focused: false, savedDescriptor: true },
+] as const)('reports another Home for a provider $step (focused: $focused, saved descriptor: $savedDescriptor)', async ({ step, focused, savedDescriptor }) => {
+    const { home, keptAddress, asked } = await adoptHomeAtKeptAddress('srv_another_machine', savedDescriptor);
     if (!focused) {
         const other = createDirectoryHttpFixture();
         const elsewhere = await adoptHomeProfile({ descriptor: other.home.connectionDescriptor,
@@ -616,6 +1151,50 @@ it('starts a fresh OAuth request on the same Home only after Start again', async
         if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
         else delete (globalThis as { window?: unknown }).window;
     }
+});
+
+it.each([
+    { invitation: true, accept: true },
+    { invitation: true, accept: false },
+    { invitation: false, accept: false },
+])('requires informed consent on certificate return (invitation: $invitation, accept: $accept)', async ({ invitation, accept }) => {
+    const fixture = createDirectoryHttpFixture();
+    const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor,
+        source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
+    await setActiveServerId(home.id, { scope: 'device' });
+    const target = { serverUrl: home.serverUrl, serverId: fixture.home.homeServerIdentityId };
+    createdCredentialTarget = target;
+    const admissionReference = 'team-attempt';
+    Object.assign(boundary.params, { provider: 'mtls', admissionReference });
+    expect(await TokenStorage.setPendingExternalAuth({
+        provider: 'mtls', proof: 'team-proof', ...target,
+        teamContinuation: { v: 1, purpose: 'team_admission', admissionReference, teamId: 'team-1',
+            homeServerIdentityId: target.serverId, destination: { kind: 'team_sign_in', teamId: 'team-1' } },
+    }, target)).toBe(true);
+    const confirm = vi.mocked(Modal.confirm).mockResolvedValueOnce(accept);
+    const claims: unknown[] = [];
+    const firstClaim = { code: 'mtls-code', proof: 'team-proof', admissionReference };
+    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (endpoint === target.serverUrl && path === '/v1/auth/mtls/claim') {
+            const body = JSON.parse(String(init?.body));
+            claims.push(body);
+            if (body.provisionPlain === true) return Response.json({ success: true, token: fixture.token, teamId: 'team-1' });
+            return Response.json({
+                error: 'keyed-authentication-required', ...(invitation ? { teamInvitation: true } : {}),
+            }, { status: 403 });
+        }
+        return fixture.request(endpoint, path, init);
+    });
+
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><MtlsCallbackScreen /></AuthProvider>);
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(expect.stringMatching(/^\/teams\/team-1\/sign-in/)));
+    expect(claims).toEqual(accept ? [firstClaim, { ...firstClaim, provisionPlain: true }] : [firstClaim]);
+    expect(await TokenStorage.getCredentialsForServerUrl(target.serverUrl, target)).toEqual(accept ? { token: fixture.token } : null);
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(
+        t(invitation ? 'teams.join.joinThisTeamTitle' : 'welcome.createAccount'),
+        expect.stringContaining(t('welcome.certificateCreatePlain')),
+        expect.objectContaining({ confirmText: t(invitation ? 'teams.join.createAccountAndJoin' : 'welcome.createAccount') }),
+    );
 });
 
 it('opens the proven Home after a Home-owned certificate return while another Home is focused', async () => {
@@ -869,4 +1448,71 @@ it.each([
         : { kind: 'home_enrolled', homeServerIdentityId: 'srv_home_b' } });
     expect(fixture.state.calls.some(({ path }) => path.startsWith('/v1/account-directory/') || path === '/v1/auth/home-login')).toBe(false);
     expect(await consumeAccountServiceOAuthReturn(destination.params, options)).toEqual({ kind: 'invalid' });
+});
+
+
+it.each([
+    { name: 'late', readFailsFirst: false },
+    { name: 'only after a lost answer and Retry', readFailsFirst: true },
+])('finishes the Home sign-in return when an address-opened Home publishes its connection record $name', async ({ readFailsFirst }) => {
+    let homeAnswers = !readFailsFirst;
+    const fixture = createDirectoryHttpFixture();
+    const serverUrl = 'https://address-opened-home.test';
+    const serverId = 'srv_address_opened_home';
+    const descriptor = { ...fixture.home.connectionDescriptor, homeServerIdentityId: serverId, canonicalServerUrl: serverUrl,
+        endpoints: [{ kind: 'https' as const, url: serverUrl }] };
+    await upsertServerProfile({ serverUrl, source: 'manual' });
+    await setServerProfileIdentityForUrl(serverUrl, serverId);
+    createdCredentialTarget = { serverUrl, serverId };
+    const credentials = { token: createAccountTokenForTests('address-opened-account', { currentAccount: true }) };
+    const directoryTarget = { endpoint: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId };
+    await TokenStorage.accountDirectoryAuthCredentials.set(directoryTarget, { token: 'directory-token' });
+    const continuation = { ...directoryTarget, canonicalServerUrl: fixture.service.canonicalServerUrl,
+        entryIntent: { kind: 'enroll' as const, homeServerIdentityId: serverId }, homeServerIdentityId: serverId,
+        returnTo: '/setup/wizard', credentialTokenDigest: 'C0jknAf55a-WIBFlxj8xId4cq00hoNQDzcbt4__9tlM' };
+    await TokenStorage.setPendingExternalAuth({ provider: 'github', proof: 'home-proof', ...createdCredentialTarget,
+        returnTo: '/setup/wizard', accountContinuation: continuation }, createdCredentialTarget);
+
+    const descriptorRequested = createDeferred<void>();
+    const publishDescriptor = createDeferred<void>();
+    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (endpoint === serverUrl) {
+            if (path === '/v1/auth/external/github/finalize-keyless') return Response.json(credentials);
+            if (path === '/v1/features' || path === '/v1/features/authenticated') {
+                const signed = path === '/v1/features/authenticated';
+                if (signed) {
+                    if (!homeAnswers) throw new TypeError('Network request failed');
+                    expect(new Headers(init?.headers).get('authorization') === `Bearer ${credentials.token}`).toBe(true);
+                    descriptorRequested.resolve();
+                    await publishDescriptor.promise;
+                }
+                return Response.json(createRootLayoutFeaturesResponse({
+                    capabilities: { serverIdentity: { serverIdentityId: serverId } },
+                    ...(signed ? { homeConnectionDescriptor: descriptor } : {}),
+                }));
+            }
+        }
+        return fixture.request(endpoint, path, init);
+    });
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/setup/wizard',
+        params: expect.objectContaining({ accountServiceReturn: '1' }) })));
+    const destination = vi.mocked(router.replace).mock.calls.at(-1)?.[0];
+    if (!destination || typeof destination !== 'object' || !('params' in destination) || !destination.params) throw new Error('Expected sanitized return');
+    expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId })).toEqual(credentials);
+    const returned = consumeAccountServiceOAuthReturn(destination.params, { invokingSurface: '/setup/wizard', signal: new AbortController().signal });
+    try {
+        await Promise.race([descriptorRequested.promise, returned]);
+    } finally {
+        publishDescriptor.resolve();
+    }
+    let consumed = await returned;
+    if (readFailsFirst) {
+        expect(consumed).toMatchObject({ kind: 'consumed', result: { kind: 'failure', stage: 'material', recovery: 'retry_stage', homeCredentialCommitted: true } });
+        if (consumed.kind !== 'consumed') return;
+        homeAnswers = true;
+        const { resumeAccountServicePostAuth } = await import('@/sync/ops/accountDirectory/completeAccountServicePostAuth');
+        consumed = { ...consumed, result: await resumeAccountServicePostAuth(consumed.input, consumed.result) };
+    }
+    expect(consumed).toMatchObject({ kind: 'consumed', result: { kind: 'home_enrolled', homeServerIdentityId: serverId } });
 });

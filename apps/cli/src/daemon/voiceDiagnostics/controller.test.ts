@@ -102,6 +102,41 @@ describe('voice diagnostics controller capture authorization', () => {
     }
   });
 
+  it('expires recordings from status and direct export after idle time', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'voice-diagnostics-controller-'));
+    try {
+      let now = 1_000_000;
+      const controller = createVoiceDiagnosticsController({
+        happyHomeDir: home,
+        createStore: (policy) => createVoiceDiagnosticStore({ happyHomeDir: home, policy, now: () => now }),
+      });
+      const maxAgeMs = 300_000;
+      await controller.configure({ ...enabledSettings, maxAgeMs });
+      const capture = (attemptId: string) => controller.capture({
+        direction: 'stt_input', format: 'webm', bytes: Buffer.from('audio'), durationMs: null,
+        sessionId: 'session', providerId: 'provider', attemptId,
+        authorizationId: '6a42516d-20ea-4c70-91d5-b0dbaf693637',
+      });
+      const oldExport = await capture('old-export');
+      const oldStatus = await capture('old-status');
+      now += 1;
+      const current = await capture('current');
+      if (!oldExport || !oldStatus || !current) throw new Error('expected diagnostic captures');
+      now += maxAgeMs;
+
+      await expect.soft(controller.resolveArtifactForExport(oldExport.id)).resolves.toBeNull();
+      await expect.soft(controller.status()).resolves.toMatchObject({
+        artifacts: [{ id: current.id }],
+        health: { cleanup: { status: 'healthy', ownedEntryCount: 2 } },
+      });
+      await expect.soft(readFile(oldExport.audioPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect.soft(readFile(oldStatus.metadataPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(controller.resolveArtifactForExport(current.id)).resolves.toMatchObject({ id: current.id });
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('keeps an operational retention failure latched until a real cleanup succeeds', async () => {
     const home = await mkdtemp(join(tmpdir(), 'voice-diagnostics-controller-'));
     try {
@@ -134,7 +169,7 @@ describe('voice diagnostics controller capture authorization', () => {
       denyRemoval = true;
       await expect(capture('second')).resolves.toBeNull();
       await expect(controller.status()).resolves.toMatchObject({
-        artifacts: [{ direction: 'stt_input', byteLength: 7 }],
+        artifacts: [],
         health: {
           captureFailure: false,
           cleanup: { status: 'required', code: 'cleanup_failed', ownedEntryCount: 2 },
@@ -150,14 +185,6 @@ describe('voice diagnostics controller capture authorization', () => {
       });
 
       denyRemoval = false;
-      await expect(controller.status()).resolves.toMatchObject({
-        health: {
-          captureFailure: false,
-          cleanup: { status: 'required', code: 'cleanup_failed', ownedEntryCount: 2 },
-        },
-      });
-
-      await controller.configure(policy);
       await expect(controller.status()).resolves.toMatchObject({
         artifacts: [],
         health: {

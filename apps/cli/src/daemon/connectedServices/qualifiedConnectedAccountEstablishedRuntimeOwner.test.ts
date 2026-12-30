@@ -152,7 +152,10 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
     let stored = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
       ref: account, authenticationModeId: 'native-import', revisionSemantics: 'revisioned',
       credentialRevision: requestAuthCredentialRevision, configurationRevision: null,
-      content: plainEnvelope('credential', { v: 1, values: { accountToken: 'dummy-access', nativeExpiresAt: '9999999999' } }),
+      content: plainEnvelope('credential', { v: 1, values: {
+        accountToken: 'dummy-access', nativeExpiresAt: '9999999999',
+        ...(expiry === 'unavailable' ? { expiresAtMs: 'invalid' } : {}),
+      } }),
       metadata: { scopes: [], kind: 'oauth' }, health: { v: 1, status: 'connected', reconnectRequired: false },
     });
     let enrichmentAttempts = 0;

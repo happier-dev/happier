@@ -1,8 +1,10 @@
 import * as React from 'react';
 
 import { SurfaceStateCard, type SurfaceStateSize } from '@/components/ui/surfaces/SurfaceStateCard';
+import { describeManagedLifecycleState } from '@/components/settings/machines/managed/managedLifecyclePresentation';
 import type { ManagedMachinePowerFailure } from '@/components/settings/machines/managed/useManagedMachineStart';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
+import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { ManagedWorkspaceStartScope, useWorkspaceStartPresentation } from './ManagedWorkspaceStartScope';
@@ -38,7 +40,7 @@ export function ManagedWorkspaceStoppedState(
     onStarted?: () => void;
     /** A provider recovery link when the workspace has no admitted scope yet. */
     recoveryAction?: WorkspaceRecoveryAction;
-    /** `line` over rows a surface kept (lab project-stopped): the name and Start, without the reason. */
+    /** `line` over rows a surface kept (lab project-stopped): omit the surface's generic reason. */
     size?: SurfaceStateSize;
     testID: string;
   }>,
@@ -52,7 +54,8 @@ export function ManagedWorkspaceStoppedState(
   );
 }
 
-function StartableWorkspaceStoppedState(
+/** Presents recovery from the enclosing workspace Start scope. */
+export function StartableWorkspaceStoppedState(
   props: Readonly<{
     workspaceName: string | null;
     reason: string;
@@ -65,8 +68,12 @@ function StartableWorkspaceStoppedState(
   const power = useWorkspaceStartPresentation();
   const start = power?.start;
   const offeredBeside = React.useContext(StartOfferedBeside);
-  const pending = start?.pending === true;
-  const failure = start?.failure ?? null;
+  const pending = power?.starting === true;
+  const review = power?.reviewApproval;
+  const failure = power?.failure ?? null;
+  const startBlock = power?.startBlock;
+  const blockedReason = startBlock
+    ? describeManagedLifecycleState({ kind: 'stoppedStorage', wake: { kind: startBlock } }).line : undefined;
   const wasPending = React.useRef(pending);
   const onStarted = React.useRef(props.onStarted);
   onStarted.current = props.onStarted;
@@ -75,7 +82,7 @@ function StartableWorkspaceStoppedState(
     if (wasPending.current && !pending && !failure) onStarted.current?.();
     wasPending.current = pending;
   }, [pending, failure]);
-  if (pending && props.workspaceName) {
+  if (pending && !review && props.workspaceName) {
     return (
       <SurfaceStateCard
         testID={props.testID}
@@ -91,18 +98,19 @@ function StartableWorkspaceStoppedState(
     <WorkspaceStoppedState
       workspaceName={props.workspaceName}
       reason={power?.denied ? t('errors.permissionDenied') : props.reason}
+      blockedReason={blockedReason}
       failure={failure}
+      startRefusal={power?.startRefusal}
       size={props.size}
       testID={props.testID}
       action={
         offeredBeside
           ? null
-          : start && !pending
-            ? {
-                label: t(failure ? 'common.retry' : 'managedMachines.actions.start'),
-                onPress: start.start,
-              }
-            : props.recoveryAction ?? null
+          : review
+            ? { label: t('approvals.details'), onPress: review }
+            : start && !pending
+              ? { label: t(failure ? 'common.retry' : 'managedMachines.actions.start'), onPress: start.start }
+              : props.recoveryAction ?? null
       }
     />
   );
@@ -136,13 +144,15 @@ function WorkspaceStoppedState(
     size?: SurfaceStateSize;
     testID: string;
     action: WorkspaceRecoveryAction | null;
+    blockedReason?: string;
     failure?: ManagedMachinePowerFailure | null;
+    startRefusal?: string;
   }>,
 ) {
-  const { failure } = props;
+  const { failure, startRefusal } = props;
   const failureReason = failure
     ? resolveActionExecutionFailureMessage({ ...failure, ok: false, errorCode: failure.code }, t('common.requestFailed'))
-    : null;
+    : startRefusal ? describeManagedAcquisitionRefusal(startRefusal) : null;
   return (
     <SurfaceStateCard
       testID={props.testID}
@@ -155,7 +165,7 @@ function WorkspaceStoppedState(
             })
           : t('files.pane.rootErrorTitleUnnamed')
       }
-      reason={failureReason ?? (props.size === 'line' ? undefined : props.reason)}
+      reason={props.blockedReason ?? failureReason ?? (props.size === 'line' ? undefined : props.reason)}
       diagnosticCode={failure?.code}
       size={props.size}
       action={props.action ?? undefined}

@@ -43,7 +43,7 @@ export async function waitForSessionIdle(params: Readonly<{
           ...activityParams, transcriptFetchTimeoutMs: remainingTimeoutMs(),
         }),
         waitForObservation: options => waitForIdleViaSocket({
-          ...connection, ...options, ctx: session.ctx, sessionEncryptionMode: session.mode,
+          ...connection, ...options, scope: 'user', ctx: session.ctx, sessionEncryptionMode: session.mode,
           initialAgentStateCiphertextBase64: typeof value === 'string' ? value.trim() || null : null,
         }),
       };

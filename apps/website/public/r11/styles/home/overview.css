@@ -1,0 +1,39 @@
+/* Home, overview: a party at night, from edge to edge. */
+.sc--overview { --room: #3a1c5c; --floor: #2a1245; --string: #6d4a94; color: #fbf3ff; background: var(--room); }
+:root[data-theme="light"] .sc--overview { --room: #d8c3f3; --floor: #bfa3e3; --string: #9474bd; color: #2b1145; }
+.scenes .sc--overview :is(.sc__h p, .sc__more, .sc__more a:hover) { color: inherit; }
+.sc--overview .crw { --u: max(1px, 100vw / 2000); position: relative; height: calc(var(--h) * var(--u)); margin-top: 12px; overflow-x: clip; }
+.sc--overview .crw__d { position: absolute; left: 50%; top: 0; width: calc(2000 * var(--u)); height: 100%; margin-left: calc(-1000 * var(--u)); overflow: visible; }
+.sc--overview .ovw__c--own, .sc--overview .ovw__g[data-own]:has(.ovw__c--own) .ovw__c--same { opacity: 0; }
+.sc--overview .ovw__g[data-own] .ovw__c--own { opacity: 1; }
+.sc--overview .ovw__puff { fill: #fff; opacity: 0; transform-box: fill-box; transform-origin: center; }
+.sc--overview .ovw__a { transition: transform .25s; }
+.sc--overview [data-frozen] .ovw__a { transform: rotate(calc(var(--s) * 30deg)); }
+.sc--overview .ovw__feel { transform-origin: 0 -214px; transition: transform .3s; }
+.sc--overview [data-frozen] .ovw__feel { transform: scaleY(.35); }
+.sc--overview .ovw__n { position: absolute; left: calc(50% + var(--x) * var(--u)); top: calc(var(--y) * var(--u)); translate: -50% 0; margin: 0; padding: 6px 14px 7px; border-radius: 13px; background: #fffaf0; color: #1c1a17; text-align: center; white-space: nowrap; font-size: 14.5px; line-height: 1.3; }
+.sc--overview .ovw__n b { display: block; font-size: 13px; font-weight: 500; color: #6a5f50; }
+.sc--overview .ovw__n span { font-weight: 600; }
+.sc--overview [data-frozen] .ovw__n { box-shadow: 0 0 0 3px #ff7a63; }
+.sc--overview .ovw__say { position: absolute; left: calc(50% + var(--x, 0) * var(--u)); top: calc(92 * var(--u)); translate: -50% -100%; margin: 0; padding: 9px 17px; border-radius: 16px; background: #fffaf0; color: #1c1a17; font-size: 19px; font-weight: 600; line-height: 1.3; white-space: nowrap; opacity: 0; transform: translateY(8px) scale(.8); transition: opacity .12s, transform .28s cubic-bezier(.3, 1.7, .5, 1); }
+.sc--overview .ovw__say[data-on] { opacity: 1; transform: none; }
+.sc--overview .ovw__do { position: relative; margin: -1px 0 0; padding: 4px 0 34px; text-align: center; background: var(--floor); }
+.sc--overview .ovw__do button { min-width: 148px; height: 46px; padding: 0 24px; border-radius: 23px; background: #fffaf0; color: #2b1145; font-size: 16px; font-weight: 600; transition: transform .12s; }
+.sc--overview .ovw__do button:active { transform: scale(.97); }
+@media (max-width: 819px) {
+  .sc--overview .crw { --u: .56px; margin-top: 34px; }
+  .sc--overview .ovw__do { padding-top: 26px; }
+  .sc--overview .ovw__n { font-size: 13px; padding: 5px 9px 6px; }
+  .sc--overview .ovw__n b { font-size: 12px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .sc--overview .ovw__a { animation: ovw-arm .6s ease-in-out infinite alternate; }
+  .sc--overview .ovw__claw { animation: ovw-claw .3s infinite alternate; transform-origin: -2px 12px; }
+  .sc--overview [data-frozen] :is(.ovw__a, .ovw__claw) { animation: none; }
+  .sc--overview .ovw__g[data-puff] .ovw__puff { animation: ovw-puff .5s ease-out; }
+  .sc--overview .ovw__beam { animation: ovw-beam 1.6s infinite; transform-origin: 0 -250px; }
+}
+@keyframes ovw-arm { from { transform: rotate(calc(var(--s) * 12deg)); } to { transform: rotate(calc(var(--s) * -20deg)); } }
+@keyframes ovw-claw { to { transform: rotate(16deg); } }
+@keyframes ovw-puff { from { opacity: .95; transform: scale(.55); } to { opacity: 0; transform: scale(1.5); } }
+@keyframes ovw-beam { 50% { transform: scaleX(.1); } }

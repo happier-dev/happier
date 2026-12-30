@@ -18,6 +18,7 @@ import {
 import {
     narrowEmbeddedComposerInputLock,
     resolveEmbeddedComposerControls,
+    resolveEmbeddedComposerInputPresentation,
     type SessionViewEmbeddedPresentation,
 } from '@/components/sessions/shell/embedded/embeddedSessionPresentation';
 import { TranscriptList } from '@/components/sessions/transcript/TranscriptList';
@@ -157,14 +158,18 @@ export function EmbedPreviewScreen(): React.ReactElement | null {
     );
     const newChat = params?.newChat === true;
     const access = React.useMemo(() => ({ send: params?.send !== false, approve: params?.approve !== false }), [params]);
+    const inputPresentation = resolveEmbeddedComposerInputPresentation(presentation, {
+        canSend: access.send,
+        canSelectModel: presentation.modelPicker === true,
+    });
     // The composer keeps its own draft, so typing in the preview re-renders only the composer.
     const composer = React.useMemo(() => {
-        return newChat ? <EmbedPreviewComposer controls={controls} inputLock={inputLock} access={access} /> : (
+        return newChat ? <EmbedPreviewComposer controls={controls} inputLock={inputLock} access={access} inputPresentation={inputPresentation} /> : (
             <SessionTranscriptSourceProvider source={source}>
-                <EmbedPreviewConversationComposer controls={controls} inputLock={inputLock} access={access} />
+                <EmbedPreviewConversationComposer controls={controls} inputLock={inputLock} access={access} inputPresentation={inputPresentation} />
             </SessionTranscriptSourceProvider>
         );
-    }, [access, controls, inputLock, newChat, source]);
+    }, [access, controls, inputLock, inputPresentation, newChat, source]);
     const transcript = React.useMemo(() => (newChat ? null : (
         <SessionTranscriptSourceProvider source={source}>
             <TranscriptList datasetKey="embed-preview" metadata={PREVIEW_METADATA} messages={messages} />
@@ -197,6 +202,7 @@ export function EmbedPreviewScreen(): React.ReactElement | null {
 type EmbedPreviewComposerProps = Readonly<{
     controls: NonNullable<ReturnType<typeof resolveEmbeddedComposerControls>>;
     inputLock: ReturnType<typeof narrowEmbeddedComposerInputLock>;
+    inputPresentation: ReturnType<typeof resolveEmbeddedComposerInputPresentation>;
     /** The draft's access, applied as an embed frame applies its grant: view-only without Send. */
     access: Readonly<{ send: boolean; approve: boolean }>;
 }>;
@@ -219,7 +225,8 @@ function EmbedPreviewComposer(props: EmbedPreviewComposerProps & Readonly<{
             value={draft}
             onChangeText={setDraft}
             placeholder={props.access.send ? t('session.inputPlaceholder') : t('session.sharing.viewOnlyMode')}
-            disabled={!props.access.send}
+            inputPresentation={props.inputPresentation}
+            disabled={!props.access.send && props.inputPresentation !== 'controlsOnly'}
             isSendDisabled={!props.access.send}
             onSend={noop}
             metadata={props.metadata ?? undefined}

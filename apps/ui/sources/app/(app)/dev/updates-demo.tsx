@@ -73,7 +73,7 @@ function buildDemoGroups(state: DemoState): UpdatesGroup[] {
         agent: {
             ...projectMachineAgent({ agentId: 'claude', title: 'Claude Code', facts: null,
                 checking: false, stale: false, connectedServices: [], job: null }),
-            installed: true, version: '2.1.3', latestVersion: '2.1.4', update: { supported: true, command: null },
+            installed: true, version: '2.1.3', latestVersion: '2.1.4', updateAvailable: true, update: { supported: true, command: null },
         },
         task: state === 'failed'
             ? { running: false, step: null, errorMessage: 'The update didn’t finish. Try again.', logPath: '/Users/lee/.happier/logs/provider-installs/claude-2026-09-25.log' }
@@ -199,12 +199,12 @@ function MachineHoldsSpecimen() {
 }
 
 const PILL_SUMMARIES: ReadonlyArray<UpdatesSummary> = [
-    { actionableCount: 3, manualCount: 0, failedCount: 0, runningCount: 0, phase: 'available', status: 'available', visible: true },
-    { actionableCount: 0, manualCount: 0, failedCount: 0, runningCount: 0, phase: 'running', status: 'running', visible: true },
-    { actionableCount: 0, manualCount: 0, failedCount: 0, runningCount: 0, phase: 'ready', status: 'ready', visible: true },
-    { actionableCount: 0, manualCount: 0, failedCount: 0, runningCount: 0, phase: 'failed', status: 'failed', visible: true },
-    { actionableCount: 0, manualCount: 0, failedCount: 0, runningCount: 0, phase: 'required', status: 'required', visible: true },
-    { actionableCount: 0, manualCount: 0, failedCount: 0, runningCount: 0, phase: 'completed', status: 'upToDate', visible: true },
+    { actionableCount: 3, batchCount: 3, manualCount: 0, failedCount: 0, runningCount: 0, phase: 'available', status: 'available', visible: true },
+    { actionableCount: 0, batchCount: 0, manualCount: 0, failedCount: 0, runningCount: 0, phase: 'running', status: 'running', visible: true },
+    { actionableCount: 0, batchCount: 0, manualCount: 0, failedCount: 0, runningCount: 0, phase: 'ready', status: 'ready', visible: true },
+    { actionableCount: 0, batchCount: 0, manualCount: 0, failedCount: 0, runningCount: 0, phase: 'failed', status: 'failed', visible: true },
+    { actionableCount: 0, batchCount: 0, manualCount: 0, failedCount: 0, runningCount: 0, phase: 'required', status: 'required', visible: true },
+    { actionableCount: 0, batchCount: 0, manualCount: 0, failedCount: 0, runningCount: 0, phase: 'completed', status: 'upToDate', visible: true },
 ];
 
 export default function UpdatesDemoScreen() {
@@ -234,6 +234,7 @@ export default function UpdatesDemoScreen() {
             storeRows: NO_STORE_UPDATE_ROWS,
         };
     }, [state]);
+    const renderPopover = () => <UpdatesContent model={model} presentation="popover" />;
 
     return (
         <ScrollView style={styles.page} contentContainerStyle={styles.content} testID="updates-demo">
@@ -242,9 +243,9 @@ export default function UpdatesDemoScreen() {
             <Text style={styles.caption}>Pill</Text>
             <View style={styles.pills} testID="updates-demo.pills">
                 {PILL_SUMMARIES.map((summary) => (
-                    <UpdatesPopoverButton key={summary.phase} summary={summary} variant="pill" testID={`updates-demo.pill.${summary.phase}`} />
+                    <UpdatesPopoverButton key={summary.phase} summary={summary} variant="pill" renderContent={renderPopover} testID={`updates-demo.pill.${summary.phase}`} />
                 ))}
-                <UpdatesPopoverButton summary={PILL_SUMMARIES[0]} variant="rail" testID="updates-demo.rail" />
+                <UpdatesPopoverButton summary={PILL_SUMMARIES[0]} variant="rail" renderContent={renderPopover} testID="updates-demo.rail" />
             </View>
             </> : null}
             {only == null || only === 'popover' ? <>

@@ -12,6 +12,8 @@ import { useUnauthShellLayout } from './useUnauthShellLayout';
 
 /** One way on a step's ways row: a round well, or a row of the row's More menu when the column is too narrow for it. */
 export type StepWay = Readonly<{
+    /** Distinguishes actions that share an automation selector. */
+    id?: string;
     testID: string;
     /** Its name: the well's accessible name and tooltip, and its row's title in More. */
     title: string;
@@ -47,6 +49,10 @@ export function StepWayWell(props: Readonly<{ way: StepWay }>) {
 }
 
 const MORE_TEST_ID = 'step-ways-more';
+
+function stepWayId(way: StepWay): string {
+    return way.id ?? way.testID;
+}
 
 /**
  * The ways in on a signed-out step (lab direction A Approve, owner 2026-11-19): one line of 44 px round wells. On a
@@ -84,7 +90,7 @@ export function StepWayWells(props: Readonly<{
     const shown = props.ways.slice(0, visibleCount);
     const folded = props.ways.slice(visibleCount);
     const items: DropdownMenuItem[] = folded.map((way) => ({
-        id: way.testID,
+        id: stepWayId(way),
         testID: `${MORE_TEST_ID}:${way.testID}`,
         title: way.title,
         icon: <Icon name={way.iconName} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
@@ -96,7 +102,7 @@ export function StepWayWells(props: Readonly<{
     return (
         <View testID="step-ways-fit" onLayout={onLayout} style={styles.fit}>
             <View role="group" aria-label={props.label} style={[styles.row, fillsColumn ? styles.rowSpread : null]}>
-                {shown.map((way) => <StepWayWell key={way.testID} way={way} />)}
+                {shown.map((way) => <StepWayWell key={stepWayId(way)} way={way} />)}
                 {folded.length > 0 ? (
                     <DropdownMenu
                         open={open}
@@ -105,7 +111,7 @@ export function StepWayWells(props: Readonly<{
                         selectedId={null}
                         onSelect={(id) => {
                             setOpen(false);
-                            void folded.find((way) => way.testID === id)?.onPress();
+                            void folded.find((way) => stepWayId(way) === id)?.onPress();
                         }}
                         placement="auto-vertical"
                         matchTriggerWidth={false}

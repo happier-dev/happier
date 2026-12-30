@@ -1,3 +1,5 @@
+import { EXECUTION_RUN_TURN_STREAM_READ_MAX_EVENTS } from '@happier-dev/protocol/execution/runs/streaming';
+
 import {
   readLocalConversationVoiceSettings,
   voiceSettingsDefaults,
@@ -21,5 +23,5 @@ export function resolveVoiceTurnStreamReadConfig(
       ? Math.floor(maxEventsRaw)
       : defaults.turnReadMaxEvents;
 
-  return { maxEvents };
+  return { maxEvents: Math.min(maxEvents, EXECUTION_RUN_TURN_STREAM_READ_MAX_EVENTS) };
 }

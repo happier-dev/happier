@@ -1,18 +1,21 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { MachineAgentInventoryItem } from '@happier-dev/protocol/capabilities';
 import { UpdatesActionOutputSchemas } from '@happier-dev/protocol/actions/updatesActionFamily';
 import { createMachineFixture, createRootLayoutFeaturesResponse, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { createPlainMachineRowFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createPlainMachineRowFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 // Native OTA and desktop event listeners are genuine platform boundaries.
@@ -22,6 +25,12 @@ vi.mock('expo-updates', () => ({
         isDownloading: false, isRestarting: false, isUpdateAvailable: false, isUpdatePending: false }),
     checkForUpdateAsync: async () => ({ isAvailable: false }),
 }));
+
+vi.mock('@/components/systemTasks/createSystemTaskBridge', async () => {
+    const { createManualSystemTaskBridge } = await import('@/dev/testkit/harness/manualSystemTaskRunner');
+    const manual = createManualSystemTaskBridge();
+    return { createSystemTaskBridge: () => manual.bridge, manual };
+});
 
 const network = await installSessionOpsNetworkBoundary();
 const { storage } = await import('@/sync/domains/state/storageStore');
@@ -37,11 +46,11 @@ let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefi
 let machineRowReads = 0;
 let managedReads = 0;
 
-afterEach(async () => { standardCleanup(); await connection?.dispose(); connection = undefined;
+afterEach(async () => { standardCleanup(); await connection?.dispose(); connection = undefined; vi.unstubAllGlobals();
     storage.setState(before, true); clearMachineRequestReachabilityForTest(); network.resetRequests(); machineRowReads = 0; managedReads = 0; });
 afterAll(() => network.dispose());
 
-async function restoreUpdatesHome() {
+async function restoreUpdatesHome(withProfile = false) {
     const accountHome = await network.addHome('https://updates-retry.test', 'updates-account');
     const serverIdentityId = 'srv_updates_reachability';
     connection = await restoreServerAccountForTest({ serverUrl: accountHome.serverUrl, serverIdentityId, accountId: accountHome.accountId,
@@ -52,6 +61,7 @@ async function restoreUpdatesHome() {
                 return Response.json({ code: 'controller_unavailable' }, { status: 503 });
             }
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } }));
+            if (withProfile && path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: accountHome.accountId }));
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             // The Home's own Machine row is the transport authority the capability read refreshes.
@@ -71,6 +81,83 @@ async function restoreUpdatesHome() {
     await flushHookEffects();
     return scope;
 }
+
+it.each(['single', 'batch'] as const)('updates an unenrolled desktop and a remote Machine (%s)', async (mode) => {
+    const secureStorage = new Map<string, string>();
+    vi.stubGlobal('__TAURI_INTERNALS__', {
+        invoke: async (command: string, args: { key: string; value: string }) => {
+            if (command === 'desktop_secure_storage_read') return secureStorage.get(args.key) ?? null;
+            if (command === 'desktop_secure_storage_write') secureStorage.set(args.key, args.value);
+            if (command === 'desktop_secure_storage_remove') secureStorage.delete(args.key);
+            return null;
+        },
+    });
+    const scope = await restoreUpdatesHome(true);
+    const { getSystemTasksRunner } = await import('@/components/systemTasks/systemTasksRuntime');
+    const { publishLocalDaemonStatus } = await import('@/components/settings/machines/localControl/localDaemonSharedState');
+    const { manual } = await vi.importMock<typeof import('@/components/systemTasks/createSystemTaskBridge') & {
+        manual: ReturnType<typeof import('@/dev/testkit/harness/manualSystemTaskRunner').createManualSystemTaskBridge>;
+    }>('@/components/systemTasks/createSystemTaskBridge');
+    const runner = getSystemTasksRunner();
+    const status = { serviceInstalled: true, daemonRunning: false, needsAuth: true, machineId: null,
+        cliUpdate: { currentVersion: '1.0.0', latestVersion: '1.1.0', updateAvailable: true, managed: true, origin: null } };
+    const subscribe = manual.bridge.subscribe.getMockImplementation()!;
+    const startCount = manual.bridge.start.mock.calls.length;
+    manual.bridge.subscribe.mockImplementation(async (taskId, listeners) => {
+        const unlisten = await subscribe(taskId, listeners);
+        const installed = { ...status, cliUpdate: { ...status.cliUpdate, currentVersion: '1.1.0', updateAvailable: false } };
+        queueMicrotask(() => manual.emitResult(taskId, { protocolVersion: 1, taskId, ok: true, data: installed }));
+        return unlisten;
+    });
+    publishLocalDaemonStatus(runner, status);
+
+    const template = createMachineFixture();
+    const remote = createHydratedPlainMachineFixture({ id: `remote-studio-${mode}`, accountId: scope.accountId, machine: {
+        activeAt: Date.now(),
+        metadata: { ...template.metadata!, happyCliVersion: '0.2.12',
+            cliUpdate: { currentVersion: '0.2.12', latestVersion: '0.2.13',
+                channel: 'stable', installSource: 'managed', updateCommand: 'happier self update', canUpdateRemotely: true, lastUpdate: null } },
+    } });
+    await publishMachineInventoryForTest(scope, [remote]);
+    recordMachineRequestSucceeded({ ...scope, machineId: remote.id });
+    network.respond(RPC_METHODS.CAPABILITIES_DETECT, { protocolVersion: 1, results: {
+        'tool.systemTasks': { ok: true, checkedAt: Date.now(), data: { kinds: ['cli.update.v1'] } },
+    } });
+    network.respond(RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE, { status: 'accepted' });
+
+    const hook = await renderHook(() => useUpdatesContentModel());
+    try {
+        await flushHookEffects();
+        const localRow = () => hook.getCurrent().groups.find(group => group.kind === 'thisComputer')!.items[0]!;
+        const remoteGroup = () => hook.getCurrent().groups.find(group => group.kind === 'machine' && group.machineId === remote.id);
+        expect(localRow()).toMatchObject({ machineId: 'this-computer', state: 'available' });
+        await vi.waitFor(() => {
+            expect(remoteGroup()).toMatchObject({ online: true, executionEligible: true,
+                items: [expect.objectContaining({ machineId: remote.id, currentVersion: '0.2.12', latestVersion: '0.2.13',
+                    state: 'available', action: { kind: 'run', verb: 'update' } })] });
+        });
+        const remoteRow = remoteGroup()!.items[0]!;
+
+        await act(async () => {
+            if (mode === 'batch') await hook.getCurrent().updateAll();
+            else {
+                await hook.getCurrent().runItem(localRow());
+                await hook.getCurrent().runItem(remoteRow);
+            }
+        });
+
+        expect(network.requests.filter(request => request.method === RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE)
+            .map(request => request.targetId)).toEqual([remote.id]);
+        expect(network.requests.some(request => request.targetId === 'this-computer')).toBe(false);
+        expect(manual.bridge.start.mock.calls.slice(startCount).map(([spec]) => spec.kind))
+            .toEqual(['cli.update.v1', 'daemon.service.status.v1']);
+        expect(localRow()).toMatchObject({ currentVersion: '1.1.0' });
+    } finally {
+        await hook.unmount();
+        manual.bridge.subscribe.mockImplementation(subscribe);
+        publishLocalDaemonStatus(runner, null);
+    }
+});
 
 it.each([undefined, 'studio'])('routes managed guest updates through their Home without public latest (surface %s)', async (machineId) => {
     const scope = await restoreUpdatesHome();

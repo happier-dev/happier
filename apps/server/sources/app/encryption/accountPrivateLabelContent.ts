@@ -11,6 +11,7 @@ import {
 } from "@happier-dev/protocol";
 import { sealSavedSecretResourceRecipientEnvelopesV1 } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
 import { AccountRecipientKeyUnavailableError } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
+import { matchesPrivateLabelContentModeV1 } from "@happier-dev/protocol/crypto/privateLabelSchemaV1";
 import { sealPrivateLabelV1 } from "@happier-dev/protocol/crypto/privateLabelV1";
 import { decodeBase64 } from "@happier-dev/protocol/crypto/base64";
 import { type AccountEncryptionMigratePrivateLabelsDirectiveV1,
@@ -47,7 +48,8 @@ export function readAccountPrivateLabelStoredV1(params: Readonly<{
     const parsed = parsePrivateLabelStoredV1(params.serialized, { allowLegacyPlaintext: true });
     if (parsed.kind === "invalid") return { kind: "invalid_stored_content" };
     if (parsed.kind === "legacy_plain") return { kind: "available", stored: parsed.stored, legacyPlaintext: true };
-    return validatePrivateLabelStoredForModeV1({ mode: params.mode, stored: parsed.stored });
+    if (!matchesPrivateLabelContentModeV1(params.mode, parsed.stored.content)) return { kind: "mode_mismatch" };
+    return { kind: "available", stored: parsed.stored };
 }
 
 /** Project at most one envelope after the persisted owner mode has been checked. */

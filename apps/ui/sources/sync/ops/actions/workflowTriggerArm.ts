@@ -88,7 +88,9 @@ async function readHomeSealedArmingSettings(account: LazyActionAccountContext, s
  */
 function requireStepsStartTheirSessions({ workflowCopy, context: { inlineDefinition, inputs } }: WorkflowArmInput): void {
     const definition = workflowCopy.target?.definition ?? inlineDefinition;
-    const ids = definition ? deriveWorkflowDestinationsV1({ definition, inputs }).targetSessionIds : [];
+    if (!definition) return;
+    const children = Object.fromEntries(Object.entries(workflowCopy.children).map(([ref, child]) => [ref, child.definition]));
+    const ids = deriveWorkflowDestinationsV1({ definition, inputs, children }).targetSessionIds;
     if (ids.length === 0) return;
     const details: WorkflowConversationUnavailableDetailsV1 = { code: 'workflow_conversation_unavailable', reason: 'machine_mismatch',
         expected: { kind: 'session', ids }, observed: { kind: 'unavailable' } };

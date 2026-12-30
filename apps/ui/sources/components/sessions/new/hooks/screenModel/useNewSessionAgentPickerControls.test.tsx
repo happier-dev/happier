@@ -10,12 +10,18 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { installNewSessionScreenModelCommonModuleMocks } from '../newSessionScreenModelTestHelpers';
 
 import { useNewSessionAgentPickerControls as useActualNewSessionAgentPickerControls } from './useNewSessionAgentPickerControls';
-import { useNewSessionAgentPickerEngineSelectionState } from './useNewSessionAgentPickerEngineSelectionState';
+import { applyNewSessionDraftAgentIntent, useNewSessionAgentPickerEngineSelectionState } from './useNewSessionAgentPickerEngineSelectionState';
 
 function useNewSessionAgentPickerControls(params: Omit<Parameters<typeof useActualNewSessionAgentPickerControls >[0], 'engineSelectionState'>
     & Partial<Pick<Parameters<typeof useNewSessionAgentPickerEngineSelectionState>[0], 'modelSelectionIsExplicit'>>) {
     const engineSelectionState = useNewSessionAgentPickerEngineSelectionState({ modelSelectionIsExplicit: true, ...params });
-    return useActualNewSessionAgentPickerControls({ ...params, engineSelectionState });
+    return useActualNewSessionAgentPickerControls({ ...params, engineSelectionState: {
+        ...engineSelectionState,
+        selectEngineSelection: (entry, selection) => {
+            params.teamModels?.onSelectOtherModel();
+            return engineSelectionState.selectEngineSelection(entry, selection);
+        },
+    } });
 }
 import { useNewSessionAgentAuthoringOptionsState } from './useNewSessionAgentAuthoringOptionsState';
 import { formatBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
@@ -456,6 +462,58 @@ describe('useNewSessionAgentPickerControls', () => {
         expect(hook.getCurrent().agentPickerOptions?.[0]?.deferredDetailContentCacheKey).toBe('new-session-favorite-models:server-1:machine-1:/repo');
     });
 
+    it('keeps Favorites open after a refused draft choice and closes after an applied choice', async () => {
+        const claude = createBuiltInBackendEntry('claude', 'Claude', null);
+        const codex = createBuiltInBackendEntry('codex', 'Codex', null);
+        const favorite = favoriteModel(codex.backendTargetKey, 'gpt-5.4', { builtInAgentId: 'codex' });
+        let placement: 'machine' | null = null;
+        const applied = vi.fn();
+        const selectEngineSelection = (entry: ResolvedBackendCatalogEntry, selection: SessionAgentPickerSelection) => (
+            applyNewSessionDraftAgentIntent({
+                intent: { kind: 'picker', backendTarget: entry.backendTarget, selection },
+                entries: [claude, codex],
+                getPreferredPlacement: () => placement,
+                selectEngineSelection: applied,
+                selectBackendTarget: vi.fn(),
+                selectCloudPlacement: vi.fn(),
+                setSessionMode: vi.fn(),
+                setConfigOption: vi.fn(),
+            })
+        );
+        const hook = await renderHook(() => useActualNewSessionAgentPickerControls({
+            selectedProfileId: null, profileMap: new Map(),
+            resolvedBackendEntries: [claude, codex], getCompatibleProfileBackendEntries: () => [],
+            isBackendEntrySelectable: () => true, selectedBackendEntry: claude,
+            selectedBackendTargetKey: claude.backendTargetKey, setBackendTarget: vi.fn(),
+            modelMode: 'default', setModelMode: vi.fn(), acpSessionModeId: null, setAcpSessionModeId: vi.fn(),
+            sessionConfigOptionOverrides: null, setSessionConfigOptionOverrides: vi.fn(),
+            selectedMachineId: null, capabilityServerId: 'server-1', selectedPath: '/repo', projectionCurrent: true,
+            favoriteModelSelections: [favorite],
+            setFavoriteModelSelections: vi.fn(),
+            engineSelectionState: {
+                getEngineSelectionForTargetKey: () => ({ modelId: 'default', sessionModeId: null, configOverrides: {} }),
+                selectBackendTarget: vi.fn(),
+                selectEngineSelection,
+            },
+        }));
+        const onRequestClose = vi.fn();
+        const detail = hook.getCurrent().agentPickerOptions?.find(option => option.id === 'favorite-models')
+            ?.renderDetailContent?.({ onRequestClose });
+        type FavoriteDetailProps = React.ComponentProps<typeof import('../../components/NewSessionFavoriteModelsDetail').NewSessionFavoriteModelsDetail>;
+        if (!React.isValidElement<FavoriteDetailProps>(detail)) throw new Error('Missing favorite detail');
+        const choose = async () => act(async () => {
+            await detail.props.onSelectFavoriteModel(codex, favorite.selection);
+            await new Promise<void>(resolve => setTimeout(resolve, 0));
+        });
+        await choose();
+        expect.soft(onRequestClose).not.toHaveBeenCalled();
+        expect(applied).not.toHaveBeenCalled();
+        placement = 'machine';
+        await choose();
+        expect(applied).toHaveBeenCalledWith(codex, expect.objectContaining({ modelId: 'gpt-5.4' }));
+        expect(onRequestClose).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps a favorite model selection when the backend tab becomes focused before external model state catches up', async () => {
         const setBackendTarget = vi.fn();
         const setModelMode = vi.fn();
@@ -495,10 +553,10 @@ describe('useNewSessionAgentPickerControls', () => {
         const onRequestClose = vi.fn();
 
         const favoriteDetail = hook.getCurrent().agentPickerOptions?.[0]?.renderDetailContent?.({ onRequestClose }) as React.ReactElement<{
-            onSelectFavoriteModel?: (entry: ResolvedBackendCatalogEntry, modelSelection: ReturnType<typeof favoriteModel>['selection'], configOverrides?: Readonly<Record<string, string>>) => void;
+            onSelectFavoriteModel?: (entry: ResolvedBackendCatalogEntry, modelSelection: ReturnType<typeof favoriteModel>['selection'], configOverrides?: Readonly<Record<string, string>>) => Promise<boolean | void>;
         }> | undefined;
 
-        favoriteDetail?.props?.onSelectFavoriteModel?.(
+        await favoriteDetail?.props?.onSelectFavoriteModel?.(
             codexEntry,
             initialParams.favoriteModelSelections![0]!.selection,
             { reasoning_effort: 'high' },

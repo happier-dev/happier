@@ -13,6 +13,8 @@ import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent,
     type MachineRpcAdmissionBoundary } from '@/api/machine/machineRpcAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { DaemonTerminalEnsureResponseSchema } from '@happier-dev/protocol/daemon/terminal';
 import { decodeTerminalStreamBytesFrame, TerminalStreamReadResponseSchema } from '@happier-dev/protocol/terminal/stream';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -32,8 +34,8 @@ import { withFiniteComposeFixture } from './serviceExec.testkit';
 import { authorizePluginExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
 import { spawnAuthorizedHostExecLaunchForHost, type HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocation/services/exec';
 import type { MachineNativeEffectOperation } from './machineNativeEffectAdmission';
-import { access, mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { RESTIC_RUNTIME_V1, RESTIC_VOLUME_SOURCE_PATH_V1, buildResticRequestV1, type ResticRequestV1 } from '@happier-dev/deployments';
 import type { EnvironmentSecretBindingV1, DeploymentImageV1 } from '@happier-dev/deployments/contracts/v1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -200,13 +202,23 @@ describe('admitted finite Compose command', () => {
             const machineAdmission = SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: 'finite-owner',
                 custodianAccountId: 'finite-owner', machineId: source.machineId, installationId: source.installationId,
                 role: 'manage', encryptionMode: 'plain' });
-            const invoke = (actionRequestId: string) => operations.observeExecution({ actionId: 'machines.services.exec', input, actionRequestId,
+            const invoke = (actionRequestId: string, options: Readonly<{
+                appPress?: boolean;
+                role?: 'use' | 'manage';
+                context?: Partial<ActionExecutorContext>;
+                onOperation?: Parameters<typeof operations.observeExecution>[0]['onOperation'];
+            }> = {}) => operations.observeExecution({ actionId: 'machines.services.exec', input, actionRequestId,
+                onOperation: options.onOperation,
                 execute: async operation => {
                     // Enter after Home's Machine admission, as the real receiving Action does.
                     const context = buildActionExecutorContextForRpc({ serverId: 'finite-home', runtimeAccountId: 'finite-owner',
-                        machineAdmission, callerAuthority: 'present_user', signal: operation.signal });
+                        machineAdmission: options.role ? { ...machineAdmission, actorAccountId: `finite-${options.role}`, role: options.role } : machineAdmission,
+                        callerAuthority: 'present_user', signal: operation.signal,
+                        ...(options.appPress ? { verifyMachineAdmissionCurrent: async () => true } : {}) });
                     const raw = await executeCommand({ input, approvalScope: { kind: 'environment', environmentId: source.environmentId },
-                        signal: operation.signal, context: { ...context, operationAcceptance: operation.operationAcceptance,
+                        signal: operation.signal, context: { ...context, ...(options.appPress ? { surface: 'ui' as const } : {}), ...options.context,
+                            operationAcceptance: operation.operationAcceptance,
+                            operationCancellation: operation.operationCancellation,
                             operationOwnerUpdate: operation.operationOwnerUpdate } });
                     const denied = ActionExecuteFailureSchema.safeParse(raw);
                     return denied.success ? denied.data : { ok: true, result: MachineServiceExecResultV1Schema.parse(raw) };
@@ -214,9 +226,10 @@ describe('admitted finite Compose command', () => {
             let pending: ReturnType<typeof invoke> | undefined;
             let observeExecSpawn!: () => void;
             let observeExecFailure!: (error: Error) => void;
-            const execSpawned = new Promise<void>((resolve, reject) => {
+            const waitForExecSpawn = () => new Promise<void>((resolve, reject) => {
                 observeExecSpawn = resolve; observeExecFailure = reject;
             });
+            const execSpawned = waitForExecSpawn();
             const originalSpawn = childProcessBoundary.spawn;
             // Observe the real selected OS child without replacing its process,
             // argv, streams or native admission/preparation path.
@@ -233,6 +246,13 @@ describe('admitted finite Compose command', () => {
             const restoreSpawn = () => { spawn.mockRestore(); syncBuiltinESMExports(); };
             onTestFinished(restoreSpawn);
             try {
+                // After "Start new first" the only running copy no longer has number 1.
+                const statePath = join(dirname(docker.executablePath), 'docker-state.json');
+                const state = JSON.parse(await readFile(statePath, 'utf8'));
+                for (const row of state.containers) {
+                    if (row.Config.Labels['com.docker.compose.container-number'] === '1') row.Config.Labels['com.docker.compose.container-number'] = '2';
+                }
+                await writeFile(statePath, JSON.stringify(state));
                 await docker.setCommandOutcome({ environmentKey: 'TOKEN', stderr: 'finite-native-secret-sentinel', exitCode: 0 });
                 await docker.holdCommandReplies(true);
                 pending = invoke('admitted-before-access-revocation');
@@ -268,8 +288,59 @@ describe('admitted finite Compose command', () => {
                 expect(executions).toHaveLength(1);
                 expect(executions[0].environmentKeys).toContain('UNREVIEWED');
                 expect(executions[0].dockerHostMatchesExpected).toBe(true);
-                expect(executions[0].args[executions[0].args.indexOf('--project-name') + 1]).toBe(rendered.projectName);
+                const [, option, marker, container, ...argv] = executions[0].args.slice(executions[0].args.indexOf('exec'));
+                expect(option).toBe('--env');
+                expect(marker).toBe('HAPPIER_COMMAND_ID=one-admission-operation-1');
+                expect(activated.nativeIdsForService(handle.composeService)).toContain(container);
+                expect(argv).toEqual(input.argv);
                 expect(await handle.inspectCurrentOccurrence()).toMatchObject({ nativePhase: 'running' });
+                phase = 'retained-generation-command';
+                environmentAccess = true;
+                // A restart retires this in-memory lease while leaving the exact generation running.
+                const observer = activated.authorizeServiceObserver();
+                observer.secretRedactionLease!.close();
+                await observer.release();
+                await docker.setCommandOutcome({ stderr: 'synthetic-retained-command-output', exitCode: 0 });
+                await docker.holdCommandReplies(true);
+                const retainedSpawned = waitForExecSpawn();
+                pending = invoke('owner-after-daemon-restart', { appPress: true });
+                await Promise.race([retainedSpawned, pending.then(() => { throw new Error('Retained command exited before the held dispatch'); })]);
+                let joinStarted!: () => void;
+                const joined = new Promise<void>(resolve => { joinStarted = resolve; });
+                const agent = { actionCaller: { kind: 'session' as const, sessionId: 'synthetic-agent-session', starterDepth: 0, turnDepth: 0 } };
+                const activeJoin = invoke('owner-after-daemon-restart', { appPress: true, context: agent, onOperation: joinStarted });
+                await Promise.race([joined, activeJoin.then(() => { throw new Error('Active join settled before observing the held command'); })]);
+                await docker.holdCommandReplies(false);
+                expect(await pending).toMatchObject({ ok: true, result: {
+                    exitCode: 0, stderr: 'synthetic-retained-command-output', secretMasking: 'incomplete',
+                } });
+                const retainedResult = { exitCode: 0, secretMasking: 'incomplete' };
+                expect(await activeJoin).toEqual({ ok: true, result: retainedResult });
+                const scope = { accountId: 'finite-owner', machineId: source.machineId };
+                const kept = operations.store.findByRequestIdentity(scope, 'machines.services.exec', 'owner-after-daemon-restart');
+                expect(kept?.state).toBe('succeeded');
+                expect(kept?.result).toEqual(retainedResult);
+                expect(await invoke('owner-after-daemon-restart', { appPress: true, context: agent })).toMatchObject({ ok: true, result: retainedResult });
+                expect(await invoke('manager-after-daemon-restart', { appPress: true, role: 'manage' })).toMatchObject({ ok: true, result: {
+                    exitCode: 0, stderr: 'synthetic-retained-command-output', secretMasking: 'incomplete',
+                } });
+
+                const refused = { code: 'secret_redaction_redeploy_required' };
+                const token = { accountId: 'finite-owner', principalId: 'synthetic-token', credentialId: 'synthetic-token', grant: API_TOKEN_FULL_GRANT_V1 };
+                for (const [requester, context] of [
+                    ['agent', agent],
+                    ['mcp', { surface: 'mcp' }],
+                    ['token-automation', { surface: 'api', authority: 'account_automation' }],
+                    ['automation', { authority: 'account_automation' }],
+                    ['approval-replay', { approvedActionReplay: { artifactId: 'synthetic-review' } }],
+                ] satisfies [string, Partial<ActionExecutorContext>][]) {
+                    await expect(invoke(requester, { appPress: true, context }), requester).rejects.toMatchObject(refused);
+                }
+                expect(await invoke('token-without-requester-root', { appPress: true, context: { externalActionCredential: token } }))
+                    .toMatchObject({ ok: false, errorCode: 'project_requester_authority_unavailable' });
+                await expect(invoke('unknown', { context: { surface: 'ui' } })).rejects.toMatchObject(refused);
+                expect(await invoke('use', { appPress: true, role: 'use' })).toMatchObject({ ok: false, errorCode: 'access_denied' });
+                expect((await docker.readInvocations()).filter(row => row.args.includes('exec'))).toHaveLength(3);
                 phase = 'completed';
             } finally {
                 restoreSpawn();

@@ -7,6 +7,7 @@ import {
   resolveExternalSessionOperationTimelineV1,
   type ExternalSessionOperationRecordV1,
   type ExternalSessionOperationSocketCommandV1,
+  type ExternalSessionOperationSocketResponseV1,
 } from '@happier-dev/protocol';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -22,6 +23,7 @@ import {
   type ExternalSessionOperationAccountAdmission,
 } from './operationRecordStore';
 import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import {
   createPersistedTakeoverAdmissionWaiter,
   type HostPrivatePersistedTakeoverAdmission,
@@ -241,10 +243,13 @@ describe('external-linked durable takeover continuation', () => {
         },
         validateProgressSelection: async () => undefined,
         publishProgress: async () => undefined,
-        runAdmitted: async (admitted: ExternalSessionOperationRecordV1, admission?: ExternalSessionOperationAccountAdmission) =>
-          await runner.resume({
+        runAdmitted: async (admitted: ExternalSessionOperationRecordV1, admission?: ExternalSessionOperationAccountAdmission) => {
+          const outcome = await runner.resume({
             sessionId: admitted.request.sessionId, operationId: admitted.operationId, revision: admitted.revision,
-          }, admission),
+          }, admission);
+          if (outcome.ok && !('progress' in outcome)) throw new Error('expected retained takeover progress');
+          return outcome;
+        },
       };
       const start = createExternalSessionTakeoverStartActionExecutor(dependencies);
       const result = await start.start({ request });
@@ -265,6 +270,19 @@ describe('external-linked durable takeover continuation', () => {
       nativeErrorCode: 'not_authorized' as const,
       retryable: true,
       failureCause: { phase: 'external_session.takeover_launch', nativeErrorCode: 'not_authorized' },
+    },
+    {
+      kind: 'replacement native launch resolution refusal',
+      retry: true,
+      nativeErrorCode: 'not_authorized' as const,
+      retryable: true,
+      failureCause: { phase: 'external_session.takeover_launch', nativeErrorCode: 'not_authorized' },
+    },
+    {
+      kind: 'replacement child admission failure',
+      retry: true,
+      lateAdmissionFailure: true,
+      retryable: true,
     },
     {
       kind: 'launch refusal',
@@ -292,7 +310,7 @@ describe('external-linked durable takeover continuation', () => {
         providerErrorCode: 'ECONNREFUSED',
       },
     },
-  ])('retains the typed cause of a $kind in takeover progress', async ({ errorDetail, nativeErrorCode, retryable, failureCause }) => {
+  ])('retains the typed cause of a $kind in takeover progress', async ({ errorDetail, nativeErrorCode, retryable, failureCause, retry, lateAdmissionFailure }) => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-takeover-account-'));
     const credentialsFor = (sub: string) => ({
       token: `e30.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`,
@@ -303,7 +321,15 @@ describe('external-linked durable takeover continuation', () => {
       activeServerDir, ambientCredentials.current.token,
     );
     if (!accountScope) throw new Error('expected Account A scope');
-    const record = externalLinkedRecord();
+    const original = externalLinkedRecord();
+    const record: ExternalSessionOperationRecordV1 = retry ? {
+      ...original,
+      status: 'failed',
+      phase: 'spawning',
+      retryTargetPhase: 'spawning',
+      error: { code: 'spawn_failed', message: 'Previous start failed', retryable: true, occurredAtMs: 1 },
+      bindings: { ...original.bindings, targetRuntimeAttemptId: 'previous-attempt' },
+    } : original;
     const admissionWaiter = createPersistedTakeoverAdmissionWaiter();
     const prepared = {
       linked: {} as never,
@@ -311,7 +337,15 @@ describe('external-linked durable takeover continuation', () => {
       quiescenceIdentity: 'exact-source-and-process',
       takeoverRefusal: null,
     };
-    const spawnSession = vi.fn(async () => ({ type: 'error' as const, errorCode: 'SPAWN_FAILED' as const, errorMessage: 'private', errorDetail }));
+    const spawnSession = vi.fn(async (options: SpawnSessionOptions) => {
+      if (lateAdmissionFailure && options.persistedTakeoverAdmission) {
+        const correlation = options.persistedTakeoverAdmission;
+        if (correlation.mode !== 'external_linked') throw new Error('expected direct takeover');
+        admissionWaiter.settle(correlation, { status: 'failed', errorCode: 'persisted_takeover_admission_timeout' });
+        return { type: 'success' as const, sessionId: record.request.sessionId };
+      }
+      return { type: 'error' as const, errorCode: 'SPAWN_FAILED' as const, errorMessage: 'private', errorDetail };
+    });
     try {
       await writeExternalSessionOperationRecord(activeServerDir, record, { accountScope });
       const runner = createExternalSessionExternalLinkedTakeoverPhaseRunner({
@@ -347,21 +381,21 @@ describe('external-linked durable takeover continuation', () => {
         publishProgress: async () => undefined,
         nowMs: () => 20,
       });
-      const outcome = await runner.resume({
+      const input = {
         sessionId: record.request.sessionId, operationId: record.operationId, revision: record.revision,
-      });
+      };
+      const outcome = await (retry ? runner.retry(input) : runner.resume(input));
       const retained = await readExternalSessionOperationRecord(activeServerDir, record.operationId, accountScope);
+      const phase = nativeErrorCode && !retry ? 'admitting' : 'spawning';
       const error = nativeErrorCode
-        ? { code: 'admission_failed', retryable, failureCause }
-        : { code: 'spawn_failed', retryable, runtimeIssueV1: { failureCause } };
-      expect(outcome).toMatchObject({ ok: true, progress: { status: 'failed', error } });
-      expect(retained).toMatchObject({ status: 'failed', error });
-      if (nativeErrorCode) {
-        expect(spawnSession).not.toHaveBeenCalled();
-        const settlement = projectExternalSessionOperationActionResultV1(outcome, record.request.sessionId);
-        expect(settlement).toMatchObject({ ok: true, presentation: { status: 'failed' }, failureCause });
-        if (settlement.ok) expect(settlement.presentation).not.toHaveProperty('failureCause');
-      }
+        ? { code: retry ? 'spawn_failed' : 'admission_failed', retryable, failureCause }
+        : { code: 'spawn_failed', retryable, ...(failureCause && { runtimeIssueV1: { failureCause } }) };
+      expect(outcome).toMatchObject({ ok: true, progress: { phase, status: 'failed', error } });
+      expect(retained).toMatchObject({ phase, status: 'failed', error });
+      if (nativeErrorCode) expect(spawnSession).not.toHaveBeenCalled();
+      const settlement = projectExternalSessionOperationActionResultV1(outcome, record.request.sessionId);
+      expect(settlement).toMatchObject({ ok: true, presentation: { phase, status: 'failed' }, ...(nativeErrorCode && { failureCause }) });
+      if (settlement.ok) expect(settlement.presentation).not.toHaveProperty('failureCause');
       expect(ambientCredentials.reads).toBe(1);
       await expect(readExternalSessionOperationRecord(activeServerDir, record.operationId)).resolves.toBeNull();
       await expect(readExternalSessionOperationRecord(activeServerDir, record.operationId, accountScope))
@@ -930,30 +964,77 @@ describe('external-linked durable takeover continuation', () => {
     }
   });
 
-  it('keeps a crash-after-commit attempt noncancellable, then fences late attempt A after fresh Retry', async () => {
+  it.each(['machine_only', 'snapshot_complete'] as const)(
+    'retries a noncancellable takeover from %s with a new attempt',
+    async storage => {
     const activeServerDir = await mkdtemp(
       join(tmpdir(), 'happier-external-linked-takeover-runtime-bound-timeout-'),
     );
-    const record = externalLinkedRecord();
+    const original = externalLinkedRecord();
+    const publication = {
+      materializationPublicationId: 'published-import',
+      materializedThroughSourceAt: 12,
+      publishedThroughServerSeq: 3,
+    };
+    const record: ExternalSessionOperationRecordV1 = storage === 'snapshot_complete' ? {
+      ...original,
+      publication,
+      priorStableStorage: { state: storage, publication },
+      currentStorageState: storage,
+    } : original;
     const operationExclusion = createExternalSessionOperationExclusion({
       activeServerDir,
       ownerId: 'external-linked-runtime-bound-timeout-owner',
     });
     const admissionWaiter = createPersistedTakeoverAdmissionWaiter();
+    const linked = {
+      rawSession: {
+        seq: 3,
+        metadataVersion: 4,
+        currentStorageState: storage,
+        acceptedThroughServerSeq: null,
+        materializedThroughSourceAt: storage === 'snapshot_complete' ? publication.materializedThroughSourceAt : null,
+        publishedThroughServerSeq: storage === 'snapshot_complete' ? publication.publishedThroughServerSeq : null,
+      },
+      machineId: record.request.source.machineId,
+      remoteSessionId: record.request.source.remoteSessionId,
+      linkGeneration: record.request.source.linkGeneration,
+    } as never;
+    const prepared = {
+      linked,
+      occurrenceId: occurrenceId('plugin-occurrence-1'),
+      quiescenceIdentity: 'verified-source-and-process-1',
+      takeoverRefusal: null,
+    };
+    let admitted: Extract<ExternalSessionOperationSocketCommandV1, { kind: 'admit_persisted_takeover'; mode: 'external_linked' }> | undefined;
+    const sendHistoricalCommand = vi.fn(async (command: ExternalSessionOperationSocketCommandV1): Promise<ExternalSessionOperationSocketResponseV1> => {
+      if (command.kind === 'admit_persisted_takeover' && command.mode === 'external_linked') {
+        expect(command.expectedPriorStableStorage).toEqual({ state: storage, publication });
+        expect(command.expectedSessionSeq).toBe(publication.publishedThroughServerSeq);
+        if (admitted) expect(command.expectedRevision).toBeGreaterThan(admitted.expectedRevision);
+        admitted = command;
+        return { v: 1, kind: 'takeover_admitted', mode: command.mode, claim: command.claim,
+          revision: command.expectedRevision, attemptId: command.attemptId };
+      }
+      if (command.kind !== 'bind_external_linked_takeover') throw new Error('unexpected Home command');
+      if (command.attemptId !== admitted?.attemptId || command.claim.operationClaimId !== admitted.claim.operationClaimId) {
+        return { v: 1, kind: 'error', errorCode: 'storage_mode_conflict', message: 'Attempt was not admitted' };
+      }
+      return { v: 1, kind: 'takeover_bound', claim: command.claim,
+        revision: command.expectedRevision, attemptId: command.attemptId };
+    });
+    const publisherPrecondition = {
+      machineId: record.request.source.machineId, committedFenceMs: 1, publisherGeneration: '1',
+    };
     const admissionOwner = createExternalSessionPersistedTakeoverAdmissionOwner({
       activeServerDir,
       admissionWaiter,
       isFollowSuspended: () => true,
       suspendFollow: async () => undefined,
-      sendHistoricalCommand: vi.fn(),
+      sendHistoricalCommand,
+      loadExternalLinkedCurrent: async () => prepared,
       nowMs: () => 20,
     });
-    const prepared = {
-      linked: {} as never,
-      occurrenceId: occurrenceId('plugin-occurrence-1'),
-      quiescenceIdentity: 'verified-source-and-process-1',
-      takeoverRefusal: null,
-    };
     let firstSpawned!: () => void;
     const firstSpawn = new Promise<void>((resolve) => {
       firstSpawned = resolve;
@@ -969,7 +1050,13 @@ describe('external-linked durable takeover continuation', () => {
         throw new Error('expected external-linked admission correlation');
       }
       spawnCount += 1;
-      if (spawnCount === 1) {
+      if (storage === 'snapshot_complete') {
+        await admissionOwner.admit({
+          ...correlation, sessionId: record.request.sessionId, publisherPrecondition,
+        });
+        if (spawnCount === 1) firstSpawned();
+        else secondSpawned();
+      } else if (spawnCount === 1) {
         const committed = await mutateExternalSessionOperationRecordAtRevision(
           activeServerDir,
           record.operationId,
@@ -1047,7 +1134,22 @@ describe('external-linked durable takeover continuation', () => {
         operationId: record.operationId,
         revision: record.revision,
       });
-      await firstSpawn;
+      await Promise.race([
+        firstSpawn,
+        firstAttempt.then(response => { throw new Error(`first takeover settled before admission: ${JSON.stringify(response)}`); }),
+      ]);
+      if (storage === 'snapshot_complete') expect(admitted?.attemptId).toBe('attempt-a');
+      // The first caller no longer has the response. A retry of its original
+      // reference must join the admitted attempt without starting another host.
+      await expect(runner.retry({
+        sessionId: record.request.sessionId,
+        operationId: record.operationId,
+        revision: record.revision,
+      })).resolves.toMatchObject({
+        ok: true,
+        progress: { status: 'running', phase: 'spawning' },
+      });
+      expect(spawnSession).toHaveBeenCalledTimes(1);
       expect(admissionWaiter.settle({
         mode: 'external_linked',
         operationId: record.operationId,
@@ -1119,16 +1221,16 @@ describe('external-linked durable takeover continuation', () => {
         bindings: { targetRuntimeAttemptId: 'attempt-b' },
       });
 
+      if (storage === 'snapshot_complete') {
+        expect(admitted?.attemptId).toBe('attempt-b');
+        await expect(admissionOwner.runtimeBound({
+          mode: 'external_linked', sessionId: record.request.sessionId,
+          operationId: record.operationId, attemptId: 'attempt-a', publisherPrecondition,
+        })).rejects.toThrow('external_linked_takeover_runtime_bound_operation_mismatch');
+      }
       await admissionOwner.runtimeBound({
-        mode: 'external_linked',
-        sessionId: record.request.sessionId,
-        operationId: record.operationId,
-        attemptId: 'attempt-b',
-        publisherPrecondition: {
-          machineId: record.request.source.machineId,
-          committedFenceMs: 1,
-          publisherGeneration: '1',
-        },
+        mode: 'external_linked', sessionId: record.request.sessionId,
+        operationId: record.operationId, attemptId: 'attempt-b', publisherPrecondition,
       });
       await expect(retry).resolves.toMatchObject({
         ok: true,
@@ -1136,6 +1238,14 @@ describe('external-linked durable takeover continuation', () => {
           status: 'completed',
           phase: 'finalizing',
         },
+      });
+      await expect(runner.retry({
+        sessionId: record.request.sessionId,
+        operationId: record.operationId,
+        revision: failedAttempt.revision,
+      })).resolves.toMatchObject({
+        ok: true,
+        progress: { status: 'completed', phase: 'finalizing' },
       });
       await expect(readExternalSessionOperationRecord(
         activeServerDir,
@@ -1146,6 +1256,14 @@ describe('external-linked durable takeover continuation', () => {
         bindings: { targetRuntimeAttemptId: 'attempt-b' },
       });
       expect(spawnSession).toHaveBeenCalledTimes(2);
+      if (storage === 'snapshot_complete') {
+        expect(sendHistoricalCommand.mock.calls.map(([command]) => command.kind))
+          .toEqual(['admit_persisted_takeover', 'admit_persisted_takeover', 'bind_external_linked_takeover']);
+        await expect(readExternalSessionOperationRecord(activeServerDir, record.operationId))
+          .resolves.toMatchObject({ publication, currentStorageState: storage });
+      } else {
+        expect(sendHistoricalCommand).not.toHaveBeenCalled();
+      }
     } finally {
       await rm(activeServerDir, { recursive: true, force: true });
     }
@@ -1757,7 +1875,7 @@ describe('external-linked durable takeover continuation', () => {
           retryTargetPhase: 'admitting',
         },
       });
-      if (!first.ok) throw new Error('expected failed durable progress');
+      if (!first.ok || !('progress' in first)) throw new Error('expected failed durable progress');
 
       await expect(runner.retry({
         sessionId: record.request.sessionId,
@@ -1999,7 +2117,7 @@ describe('external-linked durable takeover continuation', () => {
           },
         },
       });
-      if (!ambiguous.ok) throw new Error('expected ambiguous admission progress');
+      if (!ambiguous.ok || !('progress' in ambiguous)) throw new Error('expected ambiguous admission progress');
       expect(resumeSession).not.toHaveBeenCalled();
 
       await expect(runner.resume({

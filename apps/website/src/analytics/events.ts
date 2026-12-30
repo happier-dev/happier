@@ -37,7 +37,6 @@ export const EVENT_NAMES = [
     'section_viewed',
     'faq_opened',
     'comparison_viewed',
-    'demo_played',
 ] as const;
 
 export type EventName = (typeof EVENT_NAMES)[number];
@@ -336,20 +335,7 @@ export function trackSectionViewed(args: { section: SectionName }): void {
     track('section_viewed', args);
 }
 
-/**
- * A visitor collapsed or re-expanded an FAQ entry.
- *
- * src/sections/Faq.tsx renders `<details open>` deliberately — a crawler may not
- * weigh text behind a JS-only click — so this fires rarely by design, and the
- * shape of the rare firings is itself the finding: an entry people collapse is
- * an entry that is in their way.
- *
- * `question` carries the literal question text rather than a slug, so the
- * PostHog breakdown IS the keyword report. The questions exist because the
- * demand is measured: "is claude code free" (2,900/mo), "does claude code have
- * a web interface" (1,900), "is claude code open source" (590, $38.25 CPC),
- * "how to make claude code stop asking for permission" (480).
- */
+/** Native FAQ disclosure toggled. The question is the visitor-visible text. */
 export function trackFaqOpened(args: { question: string; open: boolean }): void {
     track('faq_opened', args);
 }
@@ -364,20 +350,4 @@ export function trackFaqOpened(args: { question: string; open: boolean }): void 
  */
 export function trackComparisonViewed(args: { subject: string }): void {
     track('comparison_viewed', args);
-}
-
-/**
- * Interaction with a product demo.
- *
- * Today the only real demo surface is the tab strip in
- * src/sections/TabbedExplorer.tsx. `demo` names the widget, so a real video
- * later is `{ demo: 'hero-video', action: 'play' }` under the same event
- * instead of a new one.
- */
-export function trackDemoPlayed(args: {
-    demo: 'tabbed-explorer' | 'hero-showcase' | 'hero-video';
-    action: 'play' | 'tab' | 'reveal';
-    detail?: string;
-}): void {
-    track('demo_played', args);
 }

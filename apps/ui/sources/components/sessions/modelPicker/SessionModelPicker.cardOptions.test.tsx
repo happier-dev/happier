@@ -5,7 +5,9 @@
  */
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import type { DaemonProviderModelProjectionRowV1 } from '@happier-dev/protocol/rpc';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { buildProviderReasoningModelOptions } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 
 import { renderScreen } from '@/dev/testkit';
 import { SessionModelPicker } from './SessionModelPicker';
@@ -31,11 +33,9 @@ const thinking = {
 };
 
 function row(modelId: string, name: string, managed = false) {
-  const ref = {
-    agentTargetKey: AGENT,
-    providerConnectionId: managed ? null : connectionId,
-    modelId: managed ? `managed/${modelId}` : modelId,
-  };
+  const ref = managed
+    ? { agentTargetKey: AGENT, providerConnectionId: null, modelId: `managed/${modelId}` }
+    : { agentTargetKey: AGENT, providerConnectionId: connectionId, modelId };
   return {
     ref,
     descriptor: { id: modelId, name, modelOptions: [thinking] },
@@ -45,7 +45,7 @@ function row(modelId: string, name: string, managed = false) {
       result: {
         status: 'experimental' as const,
         selectedProtocol: 'openai-responses' as const,
-        reasons: ['compatibility_evidence_missing' as const],
+        reasons: ['compatibility_evidence_missing'],
         confirmationScope: { kind: 'connection' as const },
       },
       compatibilityFingerprint: `compatibility:v1:${modelId}`,
@@ -55,10 +55,10 @@ function row(modelId: string, name: string, managed = false) {
     catalog: { stale: false },
     loadState: 'unknown' as const,
     visibility: 'visible' as const,
-  };
+  } satisfies DaemonProviderModelProjectionRowV1;
 }
 
-function groups(rows: ReturnType<typeof row>[]) {
+function groups(rows: DaemonProviderModelProjectionRowV1[]) {
   return [
     {
       connectionId,
@@ -78,6 +78,34 @@ function groups(rows: ReturnType<typeof row>[]) {
 }
 
 describe('SessionModelPicker model cards', () => {
+  it.each([undefined, 'low'] as const)('shows a selection only for an explicitly chosen Provider effort (%s)', async effort => {
+    const brief = row('brief', 'Brief');
+    const screen = await renderScreen(
+      <SessionModelPicker
+        multiColumn
+        agentTargetKey={AGENT}
+        nativeModels={[]}
+        providerGroups={groups([{
+          ...brief,
+          descriptor: {
+            ...brief.descriptor,
+            modelOptions: [...buildProviderReasoningModelOptions({ supportedLevels: ['low', 'medium'] })],
+          },
+        }])}
+        providerProjectionAuthoritative
+        selected={brief.ref}
+        modelOptionOverrides={effort ? { reasoning_effort: effort } : {}}
+        onSelectOptionControlValue={vi.fn()}
+        onSelect={vi.fn()}
+      />,
+    );
+
+    const choice = (value: string) => screen.findByTestId(`model-picker-overlay-selected-option-control-option:reasoning_effort:${value}`);
+    expect(choice('low')?.props.accessibilityState.checked).toBe(effort === 'low');
+    expect(choice('medium')?.props.accessibilityState.checked).toBe(false);
+    await screen.unmount();
+  });
+
   it.each([false, true])('draws options only on the selected card, even when other cards declare their own (managed %s)', async managed => {
     const lightning = row('nvidia/nemotron-3.5-lightning', 'Nemotron 3.5 Lightning 30B');
     const free = row('nvidia/nemotron-3.5-lightning-free', 'Nemotron 3.5 Lightning Free', managed);

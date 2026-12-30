@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { t } from '@/text';
 
 describe('resolveSystemTaskFailureMessage', () => {
+    it('replaces a guest library diagnostic with localized recovery copy', async () => {
+        const { resolveSystemTaskFailureMessage } = await import('./resolveSystemTaskFailureMessage');
+        const message = resolveSystemTaskFailureMessage({
+            code: 'guest_cli_libatomic_missing', message: 'private native diagnostic',
+        });
+        expect(message).toContain('libatomic.so.1');
+        expect(message).not.toBe('private native diagnostic');
+    });
     it.each(['home_not_guest_reachable', 'bootstrap.home_not_guest_reachable'])(
         'keeps authored-network recovery visible for %s', async code => {
         const { resolveSystemTaskFailureMessage } = await import('./resolveSystemTaskFailureMessage');
@@ -33,6 +41,15 @@ describe('resolveSystemTaskFailureMessage', () => {
         const message = resolveSystemTaskFailureMessage({ code: 'remote_cli_update_required', message: 'legacy daemon diagnostic' });
         expect(message).not.toBe('legacy daemon diagnostic');
         expect(message).toBe(t('setupOnboarding.remoteSshChecklist.remoteCliUpdateRequired'));
+    });
+
+    it.each([
+        ['ssh_approval_sign_in_required', 'setupOnboarding.remoteSshChecklist.localApprovalAccountRequired'],
+        ['ssh_approval_account_mismatch', 'setupOnboarding.remoteSshChecklist.localApprovalAccountRequired'],
+        ['ssh_approval_check_unavailable', 'setupOnboarding.remoteSshChecklist.localApprovalCliUpdateRequired'],
+    ] as const)('presents actionable local approval recovery for %s', async (code, key) => {
+        const { resolveSystemTaskFailureMessage } = await import('./resolveSystemTaskFailureMessage');
+        expect(resolveSystemTaskFailureMessage({ code, message: 'private native diagnostic' })).toBe(t(key));
     });
 
     it('presents the scoped setup admission conflict in app copy at the start-error boundary', async () => {

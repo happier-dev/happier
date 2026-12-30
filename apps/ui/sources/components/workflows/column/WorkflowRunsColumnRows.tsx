@@ -89,6 +89,7 @@ export const WorkflowRunsColumnRows = React.memo(
     const framed = (rows: React.ReactNode) => <View style={styles.frame}>
       <ItemList presentation="grouped" style={styles.list}>
         {rows}
+        {model.runs.status === 'failed' ? <WorkflowRunsReadFailure testID={`${props.testIDPrefix}:failed`} runs={model.runs} size="line" /> : null}
         <SelectionActionBarReserve store={selection} />
       </ItemList>
       <WorkflowCollectionSelection kind="workflowRun" store={selection} rows={model.runs.rows}
@@ -121,13 +122,13 @@ export const WorkflowRunsColumnRows = React.memo(
     if (model.rows.length === 0 && model.runs.status === 'loading')
       return framed(<CollectionSkeletonRows count={3} />);
     if (model.rows.length === 0 && model.runs.status === 'failed')
-      return framed(<WorkflowRunsReadFailure testID={`${props.testIDPrefix}:failed`} runs={model.runs} size="line" />);
+      return framed(null);
     if (sections.length === 0) {
-      return framed(startingRows ?? (model.runs.status === 'loaded' ? (
+      return framed(startingRows ?? (model.noMatchTitle !== null || model.runs.status === 'loaded' ? (
         <EmptyState
           testID={`${props.testIDPrefix}:empty`}
           layout="line"
-          title={t('workflows.destination.runsEmpty')}
+          title={model.noMatchTitle ?? t('workflows.destination.runsEmpty')}
         />
       ) : null));
     }
@@ -202,7 +203,7 @@ const WorkflowRunColumnRow = React.memo(function WorkflowRunColumnRow(
   const onOpen = React.useCallback(() => router.push(row.route as never), [router, row.route]);
   const { status } = row;
   const queued = status?.state === 'queued' ? describeWorkflowRunState('queued') : null;
-  const computerStart = useWorkflowRunComputerStart(props.serverId, row.run.summary, queued !== null);
+  const computerStart = useWorkflowRunComputerStart(props.serverId, row.run.summary, status !== null);
   const mark = queued !== null ? (
     <WorkflowRunStateMark presentation={queued} size={ICON_SIZE.xs} testID={`${props.testID}:waiting`} />
   ) : status === null || (status.tone === 'neutral' && status.bucket !== 'working') ? null : (
@@ -224,8 +225,8 @@ const WorkflowRunColumnRow = React.memo(function WorkflowRunColumnRow(
     details.took ? readWorkflowRunTook(row) : null,
   ].filter(Boolean).join(' · ') || null : null;
   const pluginMark = readPluginDetail(row, 'mark');
-  const outcomeIsSubtitle = lines !== 1 && row.quietOutcome !== null;
-  const stateWord = outcomeIsSubtitle ? null : (lines === 1 ? computerStart : null) ?? queued?.label ?? row.quietOutcome ?? status?.word ?? row.result;
+  const outcomeIsSubtitle = lines !== 1 && (computerStart !== null || row.quietOutcome !== null);
+  const stateWord = outcomeIsSubtitle ? null : computerStart ?? queued?.label ?? row.quietOutcome ?? status?.word ?? row.result;
   return (
     <CollectionNavigationRow
       multiSelection={multiSelection}
@@ -298,7 +299,8 @@ export const WorkflowRunsColumnNavigation = React.memo(function WorkflowRunsColu
   const { selectNavigation } = model;
   const selected = readSelectedNavigation(model.binding.filters);
   const { workflows, machines } = React.useMemo(() => ({
-    workflows: groupRunsBy(model.rows, (row) => ({ key: row.workflow.key, title: row.workflow.title })),
+    workflows: groupRunsBy(model.rows, (row) => typeof row.facts.workflows === 'string'
+      ? { key: row.facts.workflows, title: row.workflow.title } : null),
     machines: groupRunsBy(model.rows, (row) => row.facts.machineId ? { key: row.facts.machineId, title: null } : null),
   }), [model.rows]);
   if (model.rows.length === 0 && model.runs.status === 'loading') return <CollectionSkeletonRows count={3} />;
@@ -329,6 +331,7 @@ export const WorkflowRunsColumnNavigation = React.memo(function WorkflowRunsColu
           index={workflows.length + index} last={index === machines.length - 1} nextKey={machines[index + 1]?.key}
           selected={selected} onSelect={selectNavigation} testIDPrefix={`${props.testIDPrefix}:machine`} />
       ))}
+      {model.runs.status === 'failed' ? <WorkflowRunsReadFailure testID={`${props.testIDPrefix}:failed`} runs={model.runs} size="line" /> : null}
     </>
   );
 });

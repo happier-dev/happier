@@ -45,7 +45,6 @@ export function createUiManagedMachineReferenceReader(account: LazyActionAccount
         const census = await readMachineReferenceCensusV1({ homeId: input.homeId,
             machineId: machine.enrolledMachineId ?? null, homeAliases: [account.serverId], signal }, {
             artifacts: account.workflowArtifacts,
-            readSettings: account.readRawSettings,
             readProfileCatalog: () => readProfileCatalogInContext(account, signal, { readSourceBaseline: true }),
             readPools: async () => {
                 const page = await createMachinePoolActionClient({ request: account.request }).execute('machines.pools.list', {}, {

@@ -24,7 +24,8 @@ export function projectSessionListNeedsYou(pane: Pick<VisibleSessionListPaneStat
     // Interaction may retain a slot after placement withdraws its earned reason;
     // that visible slot no longer belongs to the header's current count.
     const items = index.filter((item): item is SessionListNeedsYouProjection['items'][number] =>
-        item.type === 'session' && item.occurrenceRole === 'needsYou' && item.attentionPlacementReason !== undefined
+        item.type === 'session' && item.attentionPlacementReason !== undefined
+            && (item.occurrenceRole === 'needsYou' || item.groupKind === 'attention')
         || item.type === 'workflow_run' && item.groupKind === 'attention');
     return { count: header.eligibleCount, items,
         incomplete: pane.filterResult?.coverage !== 'complete' || header.eligibleCount > items.length };
@@ -119,7 +120,7 @@ export function readRetainedSessionListPaneState(
 }
 
 /**
- * Retention readers consume only query membership: `active`, coverage and each Home's admitted lookup
+ * Retention readers consume only query membership: `active` and each Home's admitted lookup
  * membership. The pane's query object also carries its row index, which every row write rebuilds, and
  * its states carry revalidation stamps; neither is a retention change.
  */
@@ -129,7 +130,7 @@ function sameRetainedQueryMembership(
 ): boolean {
     if (previous === next) return true;
     if (!previous || !next) return false;
-    if (previous.active !== next.active || previous.coverageComplete !== next.coverageComplete) return false;
+    if (previous.active !== next.active) return false;
     if (previous.statesByServerId === next.statesByServerId) return true;
     // Freshness stamps and Home observations change on every revalidation; lookup reads only admitted membership.
     const serverIds = new Set([...Object.keys(previous.statesByServerId), ...Object.keys(next.statesByServerId)]);
@@ -203,13 +204,11 @@ export function readActiveRetainedSessionListQueryStates(): readonly SessionList
 export type ActiveRetainedSessionListReferenceCorpus = Readonly<{
     addresses: readonly SessionAddress[];
     selectedServerIds: readonly string[];
-    coverage: 'complete' | 'incomplete';
 }>;
 
 /**
  * Projects the focused data-active Sessions pane's exact qualified membership
- * for natural-reference consumers. Its query controller or ordinary Sync list
- * remains the completeness owner; this adapter neither fetches nor upgrades
+ * for natural-reference consumers. This adapter neither fetches nor upgrades
  * retained/cache presence to authority. Multiple data-active panes are usable
  * only when exactly one of them owns interaction, so selection is never guessed.
  */
@@ -234,9 +233,6 @@ export function readActiveRetainedSessionListReferenceCorpus(input?: Readonly<{
         return {
             addresses,
             selectedServerIds,
-            // Released owner/direct GET membership remains visible and its own exhaustion stays
-            // truthful, but it cannot prove the strict My Work/all-accessible corpus is complete.
-            coverage: 'incomplete',
         };
     }
 
@@ -250,7 +246,6 @@ export function readActiveRetainedSessionListReferenceCorpus(input?: Readonly<{
     return {
         addresses: [...addressesByKey.values()],
         selectedServerIds,
-        coverage: activeQuery.coverageComplete ? 'complete' : 'incomplete',
     };
 }
 

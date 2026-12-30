@@ -1,5 +1,6 @@
 import { lazyActionSpecRecord } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { WorkspacePathSpellingV1Schema } from '../../workspaces/workspacePathSpellingV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import {
@@ -75,7 +76,7 @@ export function readExecutionRunCliBackendTarget(raw: string): BackendTargetRefV
     const v2Key = BackendTargetKeyV2Schema.safeParse(value);
     if (v2Key.success) {
       const target = parseBackendTargetKeyV2(v2Key.data);
-      if (target.kind === 'backend') return readBackendTargetRefV2(target);
+      if (target.kind === 'backend' || target.definitionId) return readBackendTargetRefV2(target);
       const backendId = resolveBundledAgentRoutingIdV1(target.identity)
         ?? buildQualifiedPluginContributionKey(target.identity);
       return { kind: 'backend', backendId, sourceKind: 'built_in' };
@@ -98,7 +99,7 @@ const ExecutionRunCliPermissionModeSchema = lazyZodSchema(() => z.string().check
 
 export const ExecutionRunStartCliInputSchema = lazyZodSchema(() => z.strictObject({
   sessionId: z.optional(z.nullable(SessionSelectorSchema)),
-  cwd: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  cwd: z.optional(WorkspacePathSpellingV1Schema),
   intent: ExecutionRunIntentSchema,
   agent: z.optional(ExecutionRunCliAgentSchema),
   crewRowId: z.optional(CrewRowV1Schema.shape.rowId),
@@ -135,7 +136,9 @@ export function bindExecutionRunStartCliInput(
     ...(input.instructions === undefined ? {} : { instructions: input.instructions }),
     ...(input.permissionMode !== undefined
       ? { permissionMode: ExecutionRunActionPermissionModeSchema.parse(input.permissionMode) }
+      // A Preset or Crew row brings its own permission; a default here would count as the person's choice.
       : intent === undefined || canonicalInput?.presetId !== undefined
+        || input.crewRowId !== undefined || canonicalInput?.crewRowId !== undefined
         ? {}
         : { permissionMode: actionCliDerivedDefault(defaultExecutionRunPermissionMode(intent)) }),
     ...(input.retention !== undefined

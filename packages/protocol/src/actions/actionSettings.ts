@@ -59,9 +59,27 @@ export const ActionEnvironmentApprovalScopeV1Schema = lazyZodSchema(() =>
 /** Full private scope retains the Environment and the template it inherited at admission. */
 export const AdmittedActionEnvironmentApprovalScopeV1Schema = lazyZodSchema(() =>
   z.extend(ActionEnvironmentApprovalScopeV1Schema, { inheritedEnvironmentId: z.optional(z.string().check(z.minLength(1))) }));
-export const ActionApprovalScopeV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('machine'), machineId: z.string().check(z.minLength(1)) }),
+/** The preference row for an admitted Environment uses its template when inherited. */
+export function projectEffectiveEnvironmentApprovalScopeV1(
+  scope: z.infer<typeof AdmittedActionEnvironmentApprovalScopeV1Schema>,
+): z.infer<typeof ActionEnvironmentApprovalScopeV1Schema> {
+  return { kind: 'environment', environmentId: scope.inheritedEnvironmentId ?? scope.environmentId };
+}
+
+export const ActionArtifactApprovalScopeV1Schema = lazyZodSchema(() =>
+  z.strictObject({ kind: z.literal('artifact'), artifactId: z.string().check(z.minLength(1)) }));
+export type ActionArtifactApprovalScopeV1 = z.infer<typeof ActionArtifactApprovalScopeV1Schema>;
+
+const ActionMachineApprovalScopeV1Schema = lazyZodSchema(() =>
+  z.strictObject({ kind: z.literal('machine'), machineId: z.string().check(z.minLength(1)) }));
+export const AccountActionApprovalScopeV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  ActionMachineApprovalScopeV1Schema,
   ActionEnvironmentApprovalScopeV1Schema,
+]));
+export const ActionApprovalScopeV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  ActionMachineApprovalScopeV1Schema,
+  ActionEnvironmentApprovalScopeV1Schema,
+  ActionArtifactApprovalScopeV1Schema,
 ]));
 export type ActionApprovalScopeV1 = z.infer<typeof ActionApprovalScopeV1Schema>;
 export const ActionScopedApprovalPreferenceV1Schema = lazyZodSchema(() => z.strictObject({
@@ -71,10 +89,16 @@ export const ActionScopedApprovalPreferenceV1Schema = lazyZodSchema(() => z.stri
   approvalWaivedSurfaces: z.array(ActionSurfaceKeySchema),
 }));
 export type ActionScopedApprovalPreferenceV1 = z.infer<typeof ActionScopedApprovalPreferenceV1Schema>;
+const AccountScopedApprovalPreferenceV1Schema = lazyZodSchema(() =>
+  z.extend(ActionScopedApprovalPreferenceV1Schema, { scope: AccountActionApprovalScopeV1Schema }));
 
 /** Identity is independent of delimiter characters in either id. */
 export function actionScopedApprovalPreferenceKey(actionId: string, scope: ActionApprovalScopeV1): string {
-  return JSON.stringify([actionId, scope.kind, scope.kind === 'machine' ? scope.machineId : scope.environmentId]);
+  switch (scope.kind) {
+    case 'machine': return JSON.stringify([actionId, scope.kind, scope.machineId]);
+    case 'environment': return JSON.stringify([actionId, scope.kind, scope.environmentId]);
+    case 'artifact': return JSON.stringify([actionId, scope.kind, scope.artifactId]);
+  }
 }
 
 function normalizeScopedApprovalRows(rows: readonly ActionScopedApprovalPreferenceV1[]): ActionScopedApprovalPreferenceV1[] {
@@ -216,7 +240,9 @@ export const ActionsSettingsV1Schema = lazyZodSchema(() => z.pipe(z.looseObject(
     approvalWaivedSurfaces: z.catch(z.optional(z.record(z.string(), z.array(ActionSurfaceKeySchema))), undefined),
     /** One viewing Action waiver per plugin, never a retained source grant. */
     pluginHostCaptureApprovalWaived: z.catch(z.optional(z.array(z.string().check(z.minLength(1)))), undefined),
-    scopedApprovalPreferences: z.optional(z.array(ActionScopedApprovalPreferenceV1Schema)),
+    scopedApprovalPreferences: z.optional(z.array(ActionScopedApprovalPreferenceV1Schema).check(z.refine(
+      rows => rows.every(row => AccountActionApprovalScopeV1Schema.safeParse(row.scope).success),
+    ))),
     /** The person's approval profile for their Sessions on each Machine (Account preference). */
     machineApprovalProfiles: z.catch(z.optional(MachineApprovalProfilesV1Schema), undefined),
     // Root-only: predecessor Action rows are strict and must retain their Off/Require policy.
@@ -307,10 +333,10 @@ export function tryNormalizeActionsSettingsV1(value: unknown): ActionsSettingsV1
   const scopedRows: ActionScopedApprovalPreferenceV1[] = [];
   if (Array.isArray(value.scopedApprovalPreferences)) {
     for (const raw of value.scopedApprovalPreferences) {
-      const row = ActionScopedApprovalPreferenceV1Schema.safeParse(raw);
+      const row = AccountScopedApprovalPreferenceV1Schema.safeParse(raw);
       if (row.success) scopedRows.push(row.data);
       else if (raw && typeof raw === 'object' && typeof raw.actionId === 'string') {
-        const scope = ActionApprovalScopeV1Schema.safeParse(raw.scope);
+        const scope = AccountActionApprovalScopeV1Schema.safeParse(raw.scope);
         if (scope.success) scopedRows.push({ actionId: raw.actionId, scope: scope.data,
           approvalRequiredSurfaces: ActionSurfaceKeySchema.options, approvalWaivedSurfaces: [] });
         else actions[normalizeActionSettingsActionId(raw.actionId) ?? raw.actionId] = MALFORMED_ACTION_SETTINGS_OVERRIDE;
@@ -420,7 +446,7 @@ export function tightenActionsSettingsV1(retained: ActionsSettingsV1, current: A
 
 /** Parse the edited rows only: an admitted object also carries its profile's defaults, which the stored shape drops. */
 function withScopedApprovalRows(settings: ActionsSettingsV1, rows: readonly ActionScopedApprovalPreferenceV1[]): ActionsSettingsV1 {
-  const { scopedApprovalPreferences = [] } = normalizeActionsSettingsV1({ v: 1, actions: {}, scopedApprovalPreferences: rows });
+  const scopedApprovalPreferences = normalizeScopedApprovalRows(rows);
   return reconcileActionsSettingsV1References(settings, { ...settings, scopedApprovalPreferences });
 }
 

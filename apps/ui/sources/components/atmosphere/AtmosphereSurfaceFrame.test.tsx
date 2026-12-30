@@ -27,6 +27,8 @@ import { AppShellMaterialPlane } from '@/components/navigation/shell/appShellMat
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { pictureStore } from './pictureStore.web';
 
+const pictureAccountScope = { serverId: 'home-a', accountId: 'account-a' };
+
 vi.mock('./pictureStore', () => import('./pictureStore.web'));
 
 const planetPaints = vi.hoisted(() => ({ count: 0 }));
@@ -97,7 +99,7 @@ describe('New Session atmosphere at the real stage and focus boundary', () => {
 
     it.each([true, false])('resolves a measured surface once and gives its planet the same picture result (cached: %s)', async cached => {
         const localId = 'frame-single-read';
-        if (cached) await pictureStore.put({ localId, kind: 'user', data: new Blob(['picture']) });
+        if (cached) await pictureStore.put({ localId, kind: 'user', accountScope: pictureAccountScope, data: new Blob(['picture']) });
         storage.setState(state => ({ settings: { ...state.settings, homeAtmosphere: {
             ...state.settings.homeAtmosphere, source: 'picture',
             picture: { ref: { kind: 'user', localId }, layout: 'wallpaper' },
@@ -110,7 +112,7 @@ describe('New Session atmosphere at the real stage and focus boundary', () => {
             await vi.waitFor(() => expect(atmosphereStageStore.get().panes.length).toBeGreaterThan(0));
             if (!cached) await vi.waitFor(() => expect(screen.findByTestId('surface-planet')).not.toBeNull());
             expect(gets.mock.calls.filter(([key]) => key === localId)).toHaveLength(1);
-        } finally { await screen.unmount(); gets.mockRestore(); await pictureStore.remove(localId); }
+        } finally { await screen.unmount(); gets.mockRestore(); await pictureStore.remove(localId, pictureAccountScope); }
     });
 
     it('preserves configured content translucency without a shell backdrop when the atmosphere is excluded', async () => {

@@ -29,6 +29,9 @@ export type ProcessTreeOptions = Readonly<{
   endsWholeProcessGroup?: boolean;
   untilExit?: AbortSignal;
 }>;
+export type ProcessTreeSnapshotAuthorization<T = boolean> = (snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }>,
+  targets?: readonly Readonly<{ pid: number; start: ProcessStartIdentity }>[]) => T | Promise<T>;
+
 export type ProcessTreeTerminationInput = Readonly<{
   targets: readonly Readonly<{ pid: number; start?: ProcessStartIdentity }>[];
   tree?: boolean;
@@ -38,11 +41,10 @@ export type ProcessTreeTerminationInput = Readonly<{
   graceMs?: number;
   containment?: Readonly<{ kind: 'linux_unit'; prefix: string }> | Readonly<{ kind: 'windows_job'; name: string }>
     | Readonly<{ kind: 'process_group'; pgid: number }>;
-  /** Lifecycle policy checks the terminator's exact retained/discovered targets against this same census. */
-  authorizeSnapshot?: (snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }>,
-    targets?: readonly Readonly<{ pid: number; start: ProcessStartIdentity }>[]) => boolean | Promise<boolean>;
-  /** Current credential, cancellation and lifecycle custody, immediately before every signal. */
-  authorizeSignal?: () => boolean | Promise<boolean>;
+  /** Shared census for policy checks. Independent targets can return just the refused PIDs. */
+  authorizeSnapshot?: ProcessTreeSnapshotAuthorization<boolean | Set<number>>;
+  /** Current custody immediately before a signal. Containment signals have no individual target. */
+  authorizeSignal?: (target?: Readonly<{ pid: number; start: ProcessStartIdentity }>) => boolean | Promise<boolean>;
   /** Runner lifecycle owns its existing grace/wait budget; this sends only the first signal. */
   waitForExit?: boolean;
   /** A process ended by force (POSIX) can take a while to exit on a busy computer: wait for that exit until this signal,
@@ -199,10 +201,15 @@ export async function terminateProcessTree(proc: ProcessTreeRoot | ProcessTreeTe
     await proc.terminateTree(opts?.graceMs ?? loadModuleOwner().DEFAULT_PROCESS_TREE_GRACE_MS);
     return;
   }
-  if (isSessionHolderChild(proc) && (proc.target || proc.windowsJob)) {
-    await proc.terminateGroup({ graceMs: opts?.graceMs ?? loadModuleOwner().DEFAULT_PROCESS_TREE_GRACE_MS,
-      ...(opts?.firstSignal ? { firstSignal: opts.firstSignal } : {}) });
-    return;
+  if (isSessionHolderChild(proc)) {
+    if (proc.target || proc.windowsJob) {
+      await proc.terminateGroup({ graceMs: opts?.graceMs ?? loadModuleOwner().DEFAULT_PROCESS_TREE_GRACE_MS,
+        ...(opts?.firstSignal ? { firstSignal: opts.firstSignal } : {}) });
+      return;
+    }
+    // A local holder publishes its Agent PID asynchronously. Attachment also
+    // settles on startup failure, when there's no PID for the terminator.
+    if (proc.pid === undefined) await proc.attached;
   }
   try {
     if ('targets' in proc) return await getDefaultOwner().terminateTargets(proc);

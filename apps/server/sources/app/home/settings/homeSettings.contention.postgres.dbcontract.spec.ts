@@ -113,7 +113,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("H
     function composeIroh() {
         const continuityStore = createHomeConnectionDescriptorContinuityStoreForServer(reachabilityEnv);
         if (!continuityStore) throw new Error("Postgres descriptor continuity store missing");
-        registerHomeIrohComposition({ env: reachabilityEnv, apiPort: 43123, continuityStore, native: null });
+        registerHomeIrohComposition({ env: reachabilityEnv, listener: null, apiPort: 43123, continuityStore, native: null });
     }
 
     async function writeSettings(writer: "settings" | "iroh", actorAccountId: string) {

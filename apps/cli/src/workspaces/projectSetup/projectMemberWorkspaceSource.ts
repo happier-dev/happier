@@ -12,6 +12,7 @@ import { resolveHostRequesterAgentPlacementForHost } from '@/daemon/agentIsolati
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ProjectFiniteActionRuntime } from './projectFiniteAction';
+import type { ProjectScriptReportAccess } from './projectScriptReport';
 import { resolveProjectSetupAcceptedWorkspace } from './projectSetupAcceptedWorkspace';
 
 /** A requester separated from the Machine's people keeps its Project checkout private to its
@@ -32,7 +33,8 @@ export async function withProjectMemberWorkspaceSource<T>(input: Readonly<{
         nativeOperationRuntime?: Pick<NonNullable<ProjectFiniteActionRuntime['nativeOperationRuntime']>, 'prepareNativeOperation'>;
     }>;
     ingress: RpcHandlerContext; workspace: ProjectDefinitionWorkspace;
-    context: ActionExecutorContext; read(root: string): Promise<T>;
+    context: ActionExecutorContext; read(root: string, scriptReport?: ProjectScriptReportAccess): Promise<T>;
+    observeScriptReport?: true;
     placement?: 'daemon';
     accepted?: WorkspaceRefV1;
     /** The native operation the caller already prepared for this requester; the caller retires it. */
@@ -70,7 +72,8 @@ export async function withProjectMemberWorkspaceSource<T>(input: Readonly<{
             || !isCanonicalAbsolutePathInsideRoot(native.memberIdentity.workspaceRoot, accepted.workspace.rootPath)) return unavailable();
         return await readProjectAsMember({ agentIsolation: native.agentIsolation, requesterIdentity: identity,
             workspaceRoot: native.memberIdentity.workspaceRoot, root: accepted.workspace.rootPath, signal,
-            read: () => input.read(accepted.workspace.rootPath) });
+            ...(input.observeScriptReport ? { observeScriptReport: true } : {}),
+            read: scriptReport => input.read(accepted.workspace.rootPath, scriptReport) });
     } finally { await prepared?.dispose(); }
 }
 

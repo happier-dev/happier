@@ -1,5 +1,11 @@
 import type { TmuxSessionIdentifier } from './types';
 
+const TMUX_LITERAL_NAME = /^[\p{L}\p{M}\p{N}._ -]+$/u;
+
+function isTmuxWindowName(value: string): boolean {
+  return TMUX_LITERAL_NAME.test(value) || /^@\d+$/.test(value);
+}
+
 /** Validation error for tmux session identifiers */
 export class TmuxSessionIdentifierError extends Error {
   constructor(message: string) {
@@ -27,7 +33,7 @@ export function parseTmuxSessionIdentifier(identifier: string): TmuxSessionIdent
   // Validate session name for our identifier format.
   // Allow spaces, since tmux sessions can be user-named with spaces.
   // Disallow characters that would make our identifier ambiguous (e.g. ':' separator).
-  if (!/^[a-zA-Z0-9._ -]+$/.test(result.session)) {
+  if (!TMUX_LITERAL_NAME.test(result.session)) {
     throw new TmuxSessionIdentifierError(
       `Invalid session name: "${result.session}". Only alphanumeric characters, spaces, dots, hyphens, and underscores are allowed.`,
     );
@@ -37,7 +43,7 @@ export function parseTmuxSessionIdentifier(identifier: string): TmuxSessionIdent
     const windowAndPane = parts[1].split('.');
     result.window = windowAndPane[0]?.trim();
 
-    if (result.window && !/^(?:[a-zA-Z0-9._ -]+|@\d+)$/.test(result.window)) {
+    if (result.window && !isTmuxWindowName(result.window)) {
       throw new TmuxSessionIdentifierError(
         `Invalid window name: "${result.window}". Only alphanumeric characters, spaces, dots, hyphens, and underscores are allowed.`,
       );
@@ -83,7 +89,6 @@ export function extractSessionAndWindow(tmuxOutput: string): { session: string; 
 
   // Look for session:window patterns in tmux output
   const lines = tmuxOutput.split('\n');
-  const nameRegex = /^[a-zA-Z0-9._ -]+$/;
 
   for (const line of lines) {
     const trimmed = line.trim();
@@ -99,7 +104,7 @@ export function extractSessionAndWindow(tmuxOutput: string): { session: string; 
     const window = match[2]?.trim();
 
     if (!session || !window) continue;
-    if (!nameRegex.test(session) || !nameRegex.test(window)) continue;
+    if (!TMUX_LITERAL_NAME.test(session) || !TMUX_LITERAL_NAME.test(window)) continue;
 
     return { session, window };
   }
@@ -131,11 +136,11 @@ export function buildTmuxSessionIdentifier(params: {
   pane?: string;
 }): { success: boolean; identifier?: string; error?: string } {
   try {
-    if (!params.session || !/^[a-zA-Z0-9._ -]+$/.test(params.session)) {
+    if (!params.session || !TMUX_LITERAL_NAME.test(params.session)) {
       throw new TmuxSessionIdentifierError(`Invalid session name: "${params.session}"`);
     }
 
-    if (params.window && !/^(?:[a-zA-Z0-9._ -]+|@\d+)$/.test(params.window)) {
+    if (params.window && !isTmuxWindowName(params.window)) {
       throw new TmuxSessionIdentifierError(`Invalid window name: "${params.window}"`);
     }
 

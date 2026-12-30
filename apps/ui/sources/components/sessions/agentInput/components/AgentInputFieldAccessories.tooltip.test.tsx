@@ -16,11 +16,12 @@ describe('the prompt library button\'s tooltip', () => {
         const onOpenLibrary = vi.fn();
         const screen = await renderScreen(<AgentInputFieldAccessories
             showLibrary onOpenLibrary={onOpenLibrary} belowToggle={false}
-            orderedIds={['dictate', 'promptLibrary']}
+            orderedIds={['dictate', 'expression', 'promptLibrary']}
             accessory={React.createElement('Dictate', { testID: 'dictate' })}
+            expression={React.createElement('Expression', { testID: 'expression' })}
         />);
-        const controls = screen.findAll((node) => node.props.testID === 'dictate' || node.type === IconButton);
-        expect(controls.map((node) => node.props.testID)).toEqual(['dictate', 'agent-input-prompt-library']);
+        const controls = screen.findAll((node) => node.props.testID === 'dictate' || node.props.testID === 'expression' || node.type === IconButton);
+        expect(controls.map((node) => node.props.testID)).toEqual(['dictate', 'expression', 'agent-input-prompt-library']);
         await screen.pressByTestIdAsync('agent-input-prompt-library');
         expect(onOpenLibrary).toHaveBeenCalledOnce();
     });

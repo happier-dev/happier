@@ -279,7 +279,7 @@ export function resolveMachineAgentStatus(
  * below the placed rows instead of drawing it where it may not stay.
  */
 export type MachineAgentPickerPlacement = Readonly<{
-    group: 'onMachine' | 'notOnMachine' | 'cantRun' | 'pending';
+    group: 'onMachine' | 'notOnMachine' | 'cantRun' | 'pending' | 'unplaced';
     marker: 'none' | 'needsSignIn' | 'download' | 'installing' | 'failed' | 'unsupported';
     opensSetup: boolean;
 }>;
@@ -287,18 +287,19 @@ export type MachineAgentPickerPlacement = Readonly<{
 /** The inventory fact that decides whether a row's answer is still coming. */
 export type MachineAgentPlacementInventory = Pick<MachineAgentsSnapshot, 'status'>;
 
-/**
- * Decided per row. A row waits only while it has no place (not installed, no retained facts) and its answer is still
- * coming: the check is running, or a settled check never asked about it (`missing_result`, as after New Session probes
- * only the selected Agent; the daemon answers every id it is asked about, so the full check clears it). `offline` and
- * `error` always end the wait, leaving the row unknown on the Machine, never "not installed".
- */
+export const MACHINE_AGENT_UNPLACED_SECTION = 'otherMachineAgents';
+
+/** Retained requester inventory can describe the last observation without allowing setup from stale facts. */
+export function wasMachineAgentLastSeenAbsent(agent: MachineAgent | null): boolean {
+    // The inventory projection sets native only when there are actual probe facts.
+    return !!agent && agent.state === 'unknown' && agent.stale && !agent.installed
+        && agent.platform.supported && agent.signIn.native !== undefined;
+}
+
 function isMachineAgentPlacementPending(agent: MachineAgent | null, inventory: MachineAgentPlacementInventory | undefined): boolean {
-    if (!inventory || inventory.status === 'offline' || inventory.status === 'error') return false;
-    const unasked = agent?.unavailableReason?.reason === 'missing_result';
-    if (inventory.status === 'ready' && !unasked) return false;
-    // An unasked row reads stale (its retained facts, if any, are unconfirmed), so only its installation places it.
-    return !agent || (!agent.installed && (unasked || (!agent.stale && (agent.state === 'checking' || agent.state === 'unknown'))));
+    if (inventory?.status !== 'loading' && inventory?.status !== 'idle') return false;
+    return !agent || (!agent.installed && (agent.unavailableReason?.reason === 'missing_result'
+        || (!agent.stale && (agent.state === 'checking' || agent.state === 'unknown'))));
 }
 
 export function resolveMachineAgentPickerPlacement(
@@ -306,8 +307,9 @@ export function resolveMachineAgentPickerPlacement(
     session?: MachineAgentSignInSession | null,
     inventory?: MachineAgentPlacementInventory,
 ): MachineAgentPickerPlacement {
+    if (wasMachineAgentLastSeenAbsent(agent)) return { group: 'notOnMachine', marker: 'none', opensSetup: false };
     if (isMachineAgentPlacementPending(agent, inventory)) return { group: 'pending', marker: 'none', opensSetup: false };
-    if (!agent) return { group: 'onMachine', marker: 'none', opensSetup: false };
+    if (!agent) return { group: inventory ? 'unplaced' : 'onMachine', marker: 'none', opensSetup: false };
     const opensSetup = !(agent.stale && agent.staleReason === 'offline');
     const phase = resolveAgentSetupPhase(agent, session);
     switch (phase) {
@@ -316,7 +318,7 @@ export function resolveMachineAgentPickerPlacement(
             // Just installed: the pane stays on its steps while the Machine reads the sign-in.
             return isMachineAgentInstalledBySetup(agent) || agent.job?.readFailure
                 ? { group: 'onMachine', marker: phase === 'checking' ? 'installing' : 'none', opensSetup }
-                : { group: 'onMachine', marker: 'none', opensSetup: false };
+                : { group: inventory && !agent.installed ? 'unplaced' : 'onMachine', marker: 'none', opensSetup: false };
         case 'ready':
             return { group: 'onMachine', marker: 'none', opensSetup: false };
         case 'signIn':
@@ -335,24 +337,43 @@ export function resolveMachineAgentPickerPlacement(
 }
 
 /**
- * The machine's agents in the section's two groups: installed first, then what could run here; never what can't.
- * An agent whose form was opened before it was installed keeps its place (Add an agent) while that form stays open,
- * so it does not jump groups mid-setup; closed, it is listed as installed and stays there when it is opened again.
- * `anyInstalled` is the one "is anything on this machine" fact, whichever group shows the agent.
+ * One inventory presentation for the Machines list and the connected-computer cards.
+ * An installed agent counts wherever its row is placed. An open setup keeps its place
+ * in Add while online, but an offline inventory only shows previously installed rows.
  */
-export function splitMachineAgents(
-    agents: readonly MachineAgent[],
-    isInOpenSetup: (agent: MachineAgent) => boolean,
-): Readonly<{ installed: MachineAgent[]; available: MachineAgent[]; anyInstalled: boolean }> {
+export function resolveMachineAgentInventoryPresentation(
+    { agents, status, lastCheckedAt }: Pick<MachineAgentsSnapshot, 'agents' | 'status' | 'lastCheckedAt'>,
+    isInOpenSetup?: (agent: MachineAgent) => boolean,
+): Readonly<{
+    installed: MachineAgent[];
+    available: MachineAgent[];
+    installedCount: number | null;
+    line: 'loading' | 'offline' | 'error' | 'empty' | null;
+}> {
     const installed: MachineAgent[] = [];
     const available: MachineAgent[] = [];
-    let anyInstalled = false;
+    const offline = status === 'offline';
+    let installedCount = 0;
     for (const agent of agents) {
-        if (agent.installed) anyInstalled = true;
-        if (agent.installed && !isInOpenSetup(agent)) installed.push(agent);
-        else if (agent.platform.supported) available.push(agent);
+        if (agent.installed) {
+            installedCount += 1;
+            if (offline || !isInOpenSetup?.(agent)) {
+                installed.push(agent);
+                continue;
+            }
+        }
+        if (!offline && agent.platform.supported) available.push(agent);
     }
-    return { installed, available, anyInstalled };
+    if (installedCount > 0) return { installed, available, installedCount, line: null };
+
+    // An unanswered check and descriptor-only rows carry no evidence of an empty inventory.
+    const unresolved = (lastCheckedAt === null && (offline || status === 'idle'))
+        || agents.some((agent) => agent.state === 'checking' || agent.state === 'unknown');
+    const line = status === 'loading' && (unresolved || agents.length === 0) ? 'loading'
+        : offline && unresolved ? 'offline'
+        : status === 'error' || unresolved ? 'error'
+        : 'empty';
+    return { installed, available, installedCount: line === 'empty' ? 0 : null, line };
 }
 
 /**
@@ -361,7 +382,13 @@ export function splitMachineAgents(
  * when the agent can start (or nothing is known yet: the spawn's typed failure still speaks then).
  * With `startInstallsAgent` the start puts a missing agent on the machine itself.
  */
-export function resolveAgentSessionStartBlock(agent: MachineAgent | null, startInstallsAgent = false): 'notInstalled' | 'signedOut' | null {
+export function resolveAgentSessionStartBlock(
+    agent: MachineAgent | null,
+    { startInstallsAgent = false, hasPresetCredential = false }: Readonly<{
+        startInstallsAgent?: boolean;
+        hasPresetCredential?: boolean;
+    }> = {},
+): 'notInstalled' | 'signedOut' | null {
     if (!agent || agent.stale || isMachineAgentReady(agent)) return null;
     switch (resolveAgentSetupPhase(agent)) {
         case 'install':
@@ -373,7 +400,7 @@ export function resolveAgentSessionStartBlock(agent: MachineAgent | null, startI
             return 'notInstalled';
         case 'signIn':
         case 'waitingForSignIn':
-            return 'signedOut';
+            return hasPresetCredential && !agent.signIn.connectedAccountFailure ? null : 'signedOut';
         default:
             return null;
     }

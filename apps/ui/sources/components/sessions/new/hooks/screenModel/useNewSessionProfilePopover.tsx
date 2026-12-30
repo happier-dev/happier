@@ -9,7 +9,6 @@ export function useNewSessionProfilePopover(params: Readonly<{
     profilesProps: BuildProfileSelectionPopoverParams['profilesProps'];
     serverId: BuildProfileSelectionPopoverParams['serverId'];
     machineName: BuildProfileSelectionPopoverParams['machineName'];
-    folderLabel?: BuildProfileSelectionPopoverParams['folderLabel'];
     popoverBoundaryRef: BuildProfileSelectionPopoverParams['popoverBoundaryRef'];
 }>): Readonly<{
     profilePopover: ProfilePopover;
@@ -19,11 +18,9 @@ export function useNewSessionProfilePopover(params: Readonly<{
             profilesProps: params.profilesProps,
             serverId: params.serverId,
             machineName: params.machineName,
-            folderLabel: params.folderLabel,
             popoverBoundaryRef: params.popoverBoundaryRef,
         });
     }, [
-        params.folderLabel,
         params.machineName,
         params.popoverBoundaryRef,
         params.profilesProps,

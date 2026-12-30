@@ -1,13 +1,14 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseSchema, ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ReviewFindingsV2 } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { changeTextTestInstance, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
@@ -152,6 +153,79 @@ it('retains partial results and question states through an unavailable refresh, 
   } finally { await view.unmount(); }
 });
 
+it.each(['resumable', 'ephemeral'] as const)('handles a question from a detached %s reviewer', async retentionPolicy => {
+  const reviewId = 'detached-question-review';
+  const runId = 'detached-question-run';
+  const machineId = 'reviewer-machine';
+  const questionId = 'case-to-check';
+  const callId = 'reviewer-call';
+  const runResponse = ExecutionRunGetResponseSchema.parse({
+    run: ExecutionRunPublicStateSchema.parse({ runId, callId, sidechainId: 'side', intent: 'review',
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'default', retentionPolicy,
+      runClass: 'bounded', ioMode: 'streaming', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2 }),
+    reviewFindings: { runRef: { runId, callId, backendId: 'claude', retentionPolicy }, summary: 'A question', overviewMarkdown: 'A question',
+      generatedAtMs: 1, questions: [{ id: questionId, text: 'Which case should I check?', status: 'open' }],
+      assumptions: [], findings: [] } satisfies ReviewFindingsV2,
+  });
+  const serverUrl = 'https://detached-question.test';
+  const sent: unknown[] = [];
+  const home = await createExternalActionAccountHttpBoundary({ serverUrl, accountId: 'alice', machineId, tokenEpoch: 0,
+    serverIdentityId: `srv_${Buffer.from(serverUrl).toString('base64url')}`, actionId: 'execution.run.action',
+    execute: (payload, { target }) => {
+      sent.push({ machineId: target.machineId, payload });
+      return { ok: true, result: { runId: 'answering-run' } };
+    },
+  });
+  fixture = await createSessionFilesViewFixture({ serverUrl, machineId,
+    settings: { actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'execution.run.action': ['ui'] } } },
+    request: async (url, init) => {
+      const address = new URL(String(url));
+      if (address.pathname.startsWith('/v1/actions/execution.run.action')) return await home.handle(address, init) ?? null;
+      if (address.pathname === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
+      return Response.json({}, { status: 404 });
+    },
+    rpc: request => {
+      if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) return EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE;
+      if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_GET) return runResponse;
+      return undefined;
+    },
+  });
+  const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Detached review', isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Detached review' },
+    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2,
+      reviewerIds: ['reviewer'], runs: [{ kind: 'execution', machineId, runId }] }] }),
+    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+  const { ReviewDetailHost } = await import('./ReviewDetailHost');
+  const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
+  const answer = `review-question-answer:${questionId}`;
+  try {
+    await vi.waitFor(() => expect(fixture!.requests).toContainEqual(expect.objectContaining({
+      method: SESSION_RPC_METHODS.EXECUTION_RUN_GET, targetId: machineId,
+    })));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Which case should I check?'));
+    if (retentionPolicy === 'ephemeral') {
+      expect(screen.findByTestId(answer)).toBeNull();
+      expect(screen.getTextContent()).toContain(t('runPage.review.followUpUnavailable.notResumable'));
+      return;
+    }
+    await screen.pressByTestIdAsync(answer);
+    const composer = await vi.waitFor(() => {
+      const field = screen.findByTestId('review-findings-follow-up');
+      expect(field).not.toBeNull();
+      return field!;
+    });
+    const input = composer.findAll(node => node.props.testID === 'new-session-composer-input' && typeof node.props.onChangeText === 'function')[0]!;
+    await act(async () => changeTextTestInstance(input, 'Check the first case.'));
+    const send = composer.findAll(node => node.props.testID === 'new-session-composer-send' && typeof node.props.onPress === 'function')[0]!;
+    await act(async () => { await send.props.onPress(); });
+    await vi.waitFor(() => expect(sent, screen.getTextContent()).toEqual([{
+      machineId, payload: expect.objectContaining({ runId, actionId: 'review.follow_up',
+        input: { findingIds: [], messageMarkdown: 'Check the first case.', replyToQuestionId: questionId } }),
+    }]));
+  } finally { await screen.unmount(); }
+});
+
 it('says the only reviewer\'s overview once when it is the summary under the verdict', async () => {
   const sessionId = 'summary-session';
   const reviewId = 'one-summary';
@@ -203,4 +277,46 @@ it('says the only reviewer\'s overview once when it is the summary under the ver
   try {
     expect(longer.getTextContent()).toContain('It does not cover shared documents.');
   } finally { await longer.unmount(); }
+});
+
+it('keeps the notes of two Session reviewers on the same Workflow Run distinct', async () => {
+  const reviewId = 'session-review';
+  const workflowRunId = 'review-workflow';
+  const reviewers = [
+    { id: 'permissions', name: 'Permissions reviewer' },
+    { id: 'navigation', name: 'Navigation reviewer' },
+  ];
+  const reviewerQuestionSummaries = reviewers.map(({ id }) => ({
+    reviewerId: id,
+    runRef: { runId: workflowRunId, callId: `${id}-input`, backendId: 'claude' },
+    overviewMarkdown: `Reviewed ${id}.`,
+    questions: [{ id: 'q1', text: `Who owns ${id}?`, status: 'open' }],
+    assumptions: [{ id: 'a1', text: `Existing ${id} will be preserved.` }],
+  }));
+  fixture = await createSessionFilesViewFixture({ serverUrl: 'https://session-review.test', request: async url =>
+    new URL(String(url)).pathname === '/v1/reviews/comments' ? Response.json({ items: [], cursor: null }) : null });
+  const artifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Review', isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Review' },
+    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2,
+      reviewerIds: reviewers.map(({ id }) => id), reviewerDisplayNames: { permissions: 'Permissions reviewer', navigation: 'Navigation reviewer' },
+      runs: [{ kind: 'workflow', runId: workflowRunId }], reviewerQuestionSummaries }] }),
+    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1,
+    seq: 1, createdAt: 1, updatedAt: 1 } satisfies DecryptedArtifact;
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+  const { ReviewDetailHost } = await import('./ReviewDetailHost');
+  const consoleErrors = vi.spyOn(console, 'error');
+  try {
+    const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
+    try {
+      await vi.waitFor(() => {
+        for (const { id, name } of reviewers) {
+          expect(screen.getTextContent()).toContain(name);
+          expect(screen.getTextContent()).toContain(`Who owns ${id}?`);
+          expect(screen.getTextContent()).toContain(`Existing ${id} will be preserved.`);
+          expect(screen.getTextContent()).toContain(`Reviewed ${id}.`);
+        }
+      });
+      expect(consoleErrors.mock.calls.filter(([message]) => String(message).includes('same key'))).toEqual([]);
+    } finally { await screen.unmount(); }
+  } finally { consoleErrors.mockRestore(); }
 });

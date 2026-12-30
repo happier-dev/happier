@@ -6,6 +6,7 @@ import { compareUsageMeasurementsDescending, resolveUsageMeasuredTokens } from '
 import { prepareUsageAnalyticsProjectionSteps, type UsageAnalyticsProjectionContext } from '../usageQueryService';
 import type { UsageAnalyticsPopulation } from './projectUsageAnalyticsPopulation';
 import { setImmediate } from 'node:timers/promises';
+import { inUsageAnalyticsSlices } from './usageAnalyticsSlices';
 import type { UsageQueryTiming } from './usageQueryTiming';
 
 export function assertUsageReaderOpen(isReaderClosed?: () => boolean): void {
@@ -27,16 +28,19 @@ export async function completeUsageAnalyticsProjection<T>(projection: Generator<
 
 /** Combine output demand only after the caller admits one population and chart coordinate. */
 export function unionUsageAnalyticsProjectionDemands(queries: readonly UsageAnalyticsQueryRequest[]): UsageAnalyticsQueryRequest {
+    const activity = queries.filter(hasUsageAccountingCalendarDemand);
+    const calendar = activity.some(query => query.activityResolution !== 'weekdayHour');
+    const hours = activity.some(query => query.activityResolution !== 'calendar');
     return { ...queries[0]!,
         topLimit: Math.max(...queries.map(query => query.topLimit)),
         includeSeries: queries.some(query => query.includeSeries),
         includeInsights: queries.some(query => query.includeInsights),
-        includeActivity: queries.some(hasUsageAccountingCalendarDemand),
+        includeActivity: activity.length > 0,
         includeLeaders: queries.some(query => query.includeLeaders),
         includeModelTimeline: queries.some(query => query.includeModelTimeline),
         includeEngineTimeline: queries.some(hasUsageEngineTimelineDemand),
         includeMessageStats: queries.some(query => query.includeMessageStats),
-        activityResolution: queries[0]!.population === 'public_eligible_personal' ? queries[0]!.activityResolution : 'both',
+        activityResolution: calendar && hours ? 'both' : hours ? 'weekdayHour' : 'calendar',
         breakdowns: [...new Set(queries.flatMap(query => query.breakdowns ?? []))],
         scopeKeyDimensions: [...new Set(queries.flatMap(getUsageAnalyticsScopeKeyDimensions))],
     };
@@ -54,8 +58,9 @@ export async function projectUsageAnalyticsDemands(snapshot: UsageAnalyticsProje
     return async (query: UsageAnalyticsQueryRequest, captured: UsageAnalyticsProjectionContext) => {
         const value = prepared.select(query, captured);
         if (!prepareSummary) return value;
-        summary ??= (await completeUsageAnalyticsProjection(prepareUsageAnalyticsSummarySteps({ ...prepared.value,
-            coverage: value.coverage, costFacts: value.costFacts }, union, prepared.pricingPartitions), isReaderClosed))!;
+        summary ??= (await completeUsageAnalyticsProjection(inUsageAnalyticsSlices(shouldYield => prepareUsageAnalyticsSummarySteps(
+            { ...prepared.value, coverage: value.coverage, costFacts: value.costFacts },
+            union, prepared.pricingPartitions, shouldYield, population.chartContributions)), isReaderClosed))!;
         const pricing = summary.pricing && Object.fromEntries(Object.entries(summary.pricing).filter(([key]) =>
             !key.startsWith('series:') || query.includeSeries));
         const rankedPricing = summary.rankedPricing && Object.fromEntries(Object.entries(summary.rankedPricing).filter(([key]) => {

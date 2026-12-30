@@ -64,29 +64,24 @@ export function ServicesColumnTypeSections(props: TypeSectionsProps) {
   const sections = React.useMemo(() => {
     const matches = (row: TypeRow) =>
       !needle || row.title.toLocaleLowerCase().includes(needle);
-    // A database ends with its engine (lab monC "PostgreSQL 16") and opens on its Environment's page.
+    // A database ends with its engine (lab monC "PostgreSQL 16"). A raw Compose service opens its Environment.
     const databaseRows: TypeRow[] = (databaseItems ?? []).flatMap((item) =>
-      (item.databaseSizes ?? []).map((database) => {
-        const declared = item.content?.template?.data?.find(
-          (data) => data.service === database.service,
-        );
-        return {
-          key: `${item.environment.id}/${database.service}`,
-          kind: 'database' as const,
-          title: database.service,
-          titleQualifier: item.title,
-          fact: declared ? databaseEngineTitle(declared) : null,
-          state: null,
-          href: serverId
-            ? buildDeploymentEnvironmentHref({
-                serverId,
-                projectSourceId: item.environment.projectSourceId,
-                environmentId: item.environment.id,
-                database: database.service,
-              })
-            : null,
-        };
-      }),
+      (item.databaseDeclarations ?? []).map((database) => ({
+        key: `${item.environment.id}/${database.service}`,
+        kind: 'database' as const,
+        title: database.service,
+        titleQualifier: item.title,
+        fact: databaseEngineTitle(database),
+        state: null,
+        href: serverId
+          ? buildDeploymentEnvironmentHref({
+              serverId,
+              projectSourceId: item.environment.projectSourceId,
+              environmentId: item.environment.id,
+              ...(database.source === 'template' ? { database: database.service } : {}),
+            })
+          : null,
+      })),
     );
     // The name tells rows apart: a database name several Environments share is qualified by its Environment's name.
     const repeated = new Set(databaseRows.map((row) => row.title).filter((title, index, titles) => titles.indexOf(title) !== index));

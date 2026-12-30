@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { machineSetupSourceOriginKeyV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { useMachineCliSignIns } from '@/agents/machineAgents/signIn/useAgentSignIn';
@@ -20,6 +21,7 @@ import { t } from '@/text';
 
 import { machineSetupSourceName } from './machineSetupSourceName';
 import { readAttachedMachineSetupSources } from './MachineSetupTab';
+import { useRecordedMachinePresets } from './useRecordedMachinePresets';
 import { readMachineSetupRecipes, readOpenedMachineSetupSources, useMachineSetup } from './useMachineSetup';
 
 const NO_SOURCES = Object.freeze([]) as readonly never[];
@@ -54,9 +56,12 @@ export function MachineSetupSummarySection(props: Readonly<{
   const attached = React.useMemo(() => readAttachedMachineSetupSources(setup.plan?.sources ?? NO_SOURCES, opened),
     [opened, setup.plan?.sources]);
   const scope = useServerCredentialAccountScopeBinding(props.serverId).binding?.scope ?? null;
+  const recorded = useRecordedMachinePresets({ serverId: props.serverId, machineId: props.machineId, scope,
+    presented: presented && (!canManage || setup.plan === null && props.online === false) });
   // Only a preset that came with a plugin needs the plugins' lists, for its name.
   const { choices: presetList } = useMachineSetupPresetChoices(scope, presetCatalog,
-    presented && attached.some(source => source.reference.kind === 'bundledPreset'));
+    presented && (attached.some(source => source.reference.kind === 'bundledPreset')
+      || recorded.rows.some(row => row.source.kind === 'bundledPreset')));
   const { items: signInRows } = useMachineCliSignIns({ serverId: props.serverId, machineId: props.machineId,
     presented: presented && props.online !== false });
   const toolSignIns = signInRows.filter((row) => row.kind === 'systemTool');
@@ -65,6 +70,14 @@ export function MachineSetupSummarySection(props: Readonly<{
   const matches = (text: string) => needle.length === 0 || text.toLocaleLowerCase().includes(needle);
   const recipeNames = recipes.map((recipe) => machineSetupItemPresentation(recipe.item, null).title);
   const rows = [
+    ...recorded.rows.map((row) => {
+      const name = row.source.kind === 'bundledPreset' ? machineSetupSourceName(row.source, presetList) : row.name;
+      return {
+        key: `preset:${machineSetupSourceOriginKeyV1(row.source)}`, title: name, icon: 'stack' as const,
+        subtitle: row.itemCount > 0 ? t('machinePresets.setup.itemCount', { count: row.itemCount }) : undefined,
+        attention: false, search: name,
+      };
+    }),
     ...attached.map((source) => {
       const name = source.opened?.presetName ?? machineSetupSourceName(source.reference, presetList, t('machinePresets.setup.tab.attachedPreset'));
       const reference = source.reference;
@@ -90,7 +103,8 @@ export function MachineSetupSummarySection(props: Readonly<{
       attention: false, search: [t('machineDetailPage.toolsTab.signIns'), ...toolSignIns.map((row) => row.title)].join(' '),
     }] : []),
   ].filter((row) => matches(row.search));
-  const loading = setup.plan === null && setup.failure === null && props.online !== false && canManage;
+  const loading = presented && recorded.coverage === 'loading' && !canManage
+    || setup.plan === null && setup.failure === null && props.online !== false && canManage;
   const count = loading ? null : rows.length;
   const { onCountChange } = props;
   React.useEffect(() => { onCountChange?.(needle.length > 0 ? null : count); }, [count, needle.length, onCountChange]);

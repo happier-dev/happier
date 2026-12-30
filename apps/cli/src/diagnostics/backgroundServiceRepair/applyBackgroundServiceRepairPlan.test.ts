@@ -33,7 +33,7 @@ describe('applyBackgroundServiceRepairPlan', () => {
     await removeTempDir(commandDir);
   });
 
-  it('reinstalls the canonical default service with replace-ring semantics after removing stale services', async () => {
+  it('reinstalls the canonical default service after removing the planned services', async () => {
     const plan: BackgroundServiceRepairPlan = {
       currentReleaseChannel: 'preview',
       existingServices: [],
@@ -86,7 +86,7 @@ describe('applyBackgroundServiceRepairPlan', () => {
       mode: 'user',
       channel: 'preview',
       targetMode: 'default-following',
-      strategy: 'replace-ring',
+      strategy: 'add',
       runCommands: true,
     }));
     expect(installDaemonServiceMock).toHaveBeenCalledWith(expect.not.objectContaining({
@@ -178,7 +178,7 @@ describe('applyBackgroundServiceRepairPlan', () => {
       mode: 'user',
       channel: 'preview',
       targetMode: 'default-following',
-      strategy: 'replace-ring',
+      strategy: 'add',
       irohRelayConfig: {
         relayPolicy: 'disabled',
         relayUrls: [],

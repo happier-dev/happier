@@ -21,6 +21,23 @@ installNavigationCommonModuleMocks({
     const boundary = await createUnistylesMock();
     return {
       ...boundary,
+      StyleSheet: {
+        ...boundary.StyleSheet,
+        create: (input: unknown) => {
+          if (typeof input !== 'function') return boundary.StyleSheet.create(input);
+          const { rt } = boundary.useUnistyles();
+          const lightStyles = boundary.StyleSheet.create(input);
+          if (typeof lightStyles !== 'object' || lightStyles === null) throw new Error('Expected a stylesheet');
+          let darkStyles: Record<PropertyKey, unknown> | undefined;
+          return new Proxy(lightStyles, {
+            get: (target, key) => {
+              if (!materialThemeState.dark) return Reflect.get(target, key);
+              darkStyles ??= input(darkTheme, rt);
+              return darkStyles?.[key];
+            },
+          });
+        },
+      },
       useUnistyles: () => ({
         ...boundary.useUnistyles(),
         theme: materialThemeState.dark ? darkTheme : lightTheme,
@@ -291,6 +308,36 @@ describe('SegmentedTabBar', () => {
           }
           await screen.unmount();
         }
+      } finally {
+        materialThemeState.dark = false;
+      }
+    },
+  );
+
+  it.each([false, true])(
+    'keeps the selected pill fill paired with its label in floating material (dark=%s)',
+    async (dark) => {
+      const { SegmentedTabBar } = await import('./SegmentedTabBar');
+      const activeTheme = dark ? darkTheme : lightTheme;
+      materialThemeState.dark = dark;
+      try {
+        const screen = await renderScreen(
+          <FloatingSegmentScene>
+            <SegmentedTabBar
+              tabs={TABS}
+              activeTabId="beta"
+              onSelectTab={() => {}}
+              presentation="pills"
+              testIDPrefix="material-pills"
+            />
+          </FloatingSegmentScene>,
+        );
+        const selected = requireTabSurface(screen, 'material-pills:beta');
+        const fill = flattenStyle(selected.props.style);
+        const label = flattenStyle(selected.findByType('Text' as never).props.style);
+        expect(label.color).toBe(activeTheme.colors.button.primary.tint);
+        expect(fill.backgroundColor).toBe(activeTheme.colors.button.primary.background);
+        await screen.unmount();
       } finally {
         materialThemeState.dark = false;
       }

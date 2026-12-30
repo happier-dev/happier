@@ -32,7 +32,8 @@ describe('Kimi wire source parent identity', () => {
     { delayedParent: false, unadmittedNativeParent: true, unadmittedDescendant: false, admittedDescendant: false },
     { delayedParent: false, unadmittedNativeParent: true, unadmittedDescendant: true, admittedDescendant: false },
     { delayedParent: false, unadmittedNativeParent: true, unadmittedDescendant: true, admittedDescendant: true },
-  ])('retains admitted tasks with delayedParent=$delayedParent and unadmittedNativeParent=$unadmittedNativeParent, descendants=$unadmittedDescendant/$admittedDescendant', async ({ delayedParent, unadmittedNativeParent, unadmittedDescendant, admittedDescendant }) => {
+    { delayedParent: false, unadmittedNativeParent: false, unadmittedDescendant: false, admittedDescendant: false, membershipRefused: true },
+  ])('retains admitted tasks with delayedParent=$delayedParent and unadmittedNativeParent=$unadmittedNativeParent, descendants=$unadmittedDescendant/$admittedDescendant, membershipRefused=$membershipRefused', async ({ delayedParent, unadmittedNativeParent, unadmittedDescendant, admittedDescendant, membershipRefused }) => {
     await withTempDir('happier-kimi-parent-', async directory => {
       const sessionId = 'session-fixture';
       const sessionDir = join(directory, 'sessions', 'workspace-fixture', sessionId);
@@ -91,7 +92,10 @@ describe('Kimi wire source parent identity', () => {
             { type: 'context.append_loop_event', event: { type: 'tool.call', turnId: String(admittedTurnId), uuid: 'admitted-child-uuid', toolCallId: 'known-child', name: 'Bash', args: {} } },
             { type: 'task.started', info: { taskId: 'admitted-child-task', parentToolCallId: 'known-child', detached: true } },
           ] : []),
-          { type: 'turn.ended', turnId: admittedTurnId, reason: 'completed' },
+          membershipRefused
+            ? { type: 'turn.ended', turnId: admittedTurnId, reason: 'failed',
+              error: { code: 'provider.auth_error', message: 'Your current subscription does not have access to this model.' } }
+            : { type: 'turn.ended', turnId: admittedTurnId, reason: 'completed' },
           ...(admittedDescendant ? [
             { type: 'turn.prompt', turnId: admittedTurnId + 1, origin: { kind: 'task', taskId: 'admitted-child-task' } },
             { type: 'context.append_loop_event', event: { type: 'content.part', turnId: String(admittedTurnId + 1), part: { type: 'text', text: 'Admitted child continuation' } } },
@@ -113,7 +117,16 @@ describe('Kimi wire source parent identity', () => {
           sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Admitted child continuation' },
         });
         expect(update).toHaveBeenCalledTimes(admittedDescendant ? 3 : 1);
-        expect(finish).toHaveBeenCalledWith({ kind: 'completed' });
+        if (membershipRefused) {
+          expect(finish).toHaveBeenCalledWith(expect.objectContaining({
+            kind: 'failed',
+            diagnostic: expect.objectContaining({ details: expect.objectContaining({
+              usageLimit: expect.objectContaining({ limitCategory: 'plan_invalid', quotaScope: 'account' }),
+            }) }),
+          }));
+        } else {
+          expect(finish).toHaveBeenCalledWith({ kind: 'completed' });
+        }
       } finally {
         await source.dispose();
       }

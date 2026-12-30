@@ -3,6 +3,7 @@ import { readProjectSetupSetChildRpcEffectV1 } from '../actions/projectActionIds
 import { PROJECT_DEFINITION_ACTION_RPC_METHODS_V1 } from '../actions/projectDefinitionActionIdsV1.js';
 import { ProjectAccountOrganizationV1Schema } from './projectAccountRowsV1.js';
 import { isProjectSetupSetChildInputV1, setProjectSetupV1, type ProjectSetupSetInputV1 } from './projectSetupSetV1.js';
+import { readAcceptedProjectSetupV1 } from './projectSetupV1.js';
 
 describe('Project setup child purposes', () => {
   const workspace = { serverId: 'home', machineId: 'machine', workspaceId: 'checkout', rootPath: '/repo' };
@@ -32,7 +33,7 @@ describe('Project setup child purposes', () => {
     expect(isProjectSetupSetChildInputV1({ ...root, intent: { kind: 'detach' } }, 'projects.sources.read',
       { serverId: 'home', sourceId: 'selected-source' })).toBe(false);
   });
-  it('saves nothing when a person accepts the shared setup they already accepted', async () => {
+  function setupFixture() {
     const revision = { headerVersion: 1, bodyVersion: 1 };
     const documents = new Map([['publication', { header: { kind: 'project_setup.v1' }, body: JSON.stringify({ kind: 'project_setup.v1',
       manifest: { version: 1, workspace: { setup: [{ kind: 'command', command: 'pnpm install' }] } } }) }]]);
@@ -41,29 +42,65 @@ describe('Project setup child purposes', () => {
       attachments: [{ purpose: 'setup', ref: { kind: 'doc', artifactId: 'publication' }, contentRevision: revision }] };
     let organization = ProjectAccountOrganizationV1Schema.parse({});
     // The Account row and the child Actions are the process boundaries; both setup readers and the writer stay real.
-    const accept = () => setProjectSetupV1({
+    let revisionNumber = -1;
+    let repository: 'absent' | 'invalid' | 'unreadable' = 'absent';
+    const artifact = (artifactId: string) => {
+      const document = documents.get(artifactId);
+      return document ? { artifactId, ...document, revision, ownerAccountId: 'owner',
+        access: 'owner' as const, publicAudience: 'none' as const, seq: 1, createdAt: 1, updatedAt: 1 } : null;
+    };
+    const set = (intent: ProjectSetupSetInputV1['intent'], expectedRevision: ProjectSetupSetInputV1['expectedRevision'] = revisionNumber < 0 ? 'absent' : revisionNumber) => setProjectSetupV1({
       execute: async (actionId, input) => {
         const request = input as { artifactId?: string; header?: { kind: string }; body?: string };
         if (actionId === 'projects.sources.read') return { ok: true, result: { ok: true, source, canManage: false } };
-        if (actionId === 'projects.inspect') return { ok: true, result: { definition: { basis: { kind: 'absent' }, document: null },
-          detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [] } };
+        if (actionId === 'projects.inspect') {
+          if (repository === 'unreadable') return { ok: false, errorCode: 'EACCES', error: 'EACCES' };
+          const definition = repository === 'invalid' ? { basis: { kind: 'present', hash: 'a'.repeat(64) },
+            document: { status: 'invalid', diagnostics: [] } } : { basis: { kind: 'absent' }, document: null };
+          return { ok: true, result: { definition,
+            detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [] } };
+        }
         if (actionId === 'artifact.create' && request.header && request.body) {
           const artifactId = `accepted-${documents.size}`;
           documents.set(artifactId, { header: request.header, body: request.body });
           return { ok: true, result: { artifactId, revision } };
         }
-        const document = documents.get(request.artifactId ?? '');
-        return { ok: true, result: { artifact: document ? { artifactId: request.artifactId, ...document, revision, ownerAccountId: 'owner',
-          access: 'owner', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1 } : null } };
+        return { ok: true, result: { artifact: artifact(request.artifactId ?? '') } };
       },
       mutateOrganization: async mutation => {
+        if (mutation.expectedRevision !== (revisionNumber < 0 ? 'absent' : revisionNumber)) return { status: 'conflict', revision: revisionNumber };
         organization = await mutation.mutate(organization);
-        return { status: 'updated', revision: 1, value: organization };
+        return { status: 'updated', revision: ++revisionNumber, value: organization };
       },
-    }, root);
+    }, { ...root, intent, expectedRevision });
+    return { documents, accept: () => set(root.intent), set,
+      setRepository: (status: typeof repository) => { repository = status; },
+      reopen: () => readAcceptedProjectSetupV1({ ...organization, readArtifact: async id => artifact(id) }) };
+  }
+  it('saves nothing when a person accepts the shared setup they already accepted', async () => {
+    const { accept, documents } = setupFixture();
     const first = await accept();
     expect(first, JSON.stringify(first)).toMatchObject({ ok: true, row: { setupContent: { artifactId: 'accepted-1' } } });
     expect(await accept()).toMatchObject({ ok: true, row: { setupContent: { artifactId: 'accepted-1' } } });
     expect(documents.size).toBe(2);
+    expect(first).toMatchObject({ ok: true, effectiveDefinition: { effectiveManifest: { version: 1 } } });
   });
+  it.each([['invalid', 'invalid_manifest'], ['unreadable', 'EACCES']] as const)(
+    'saves and detaches private setup while the repository is %s', async (repository, code) => {
+      const f = setupFixture();
+      const setupOverrides = { version: 1 } as const;
+      expect(await f.accept()).toMatchObject({ ok: true });
+      f.setRepository(repository);
+      const unavailable = { ok: true, effectiveDefinition: null, compositionUnavailable: { code } };
+      expect(await f.set({ kind: 'personal', setupOverrides })).toMatchObject(unavailable);
+      expect(await f.reopen()).toMatchObject({ setupOverrides, acceptedSharedSetup: { sourceId: 'selected-source' } });
+      expect(await f.set({ kind: 'detach' }, 0)).toMatchObject({ ok: false, errorCode: 'project_setup_conflict' });
+      expect(await f.set({ kind: 'detach' })).toMatchObject(unavailable);
+      const detached = await f.reopen();
+      expect(detached).toMatchObject({ setupOverrides });
+      expect(detached).not.toHaveProperty('acceptedSharedSetup');
+      expect(await f.set({ kind: 'personal', setupOverrides: null })).toMatchObject(unavailable);
+      expect(await f.reopen()).not.toHaveProperty('setupOverrides');
+      expect(await f.accept()).toMatchObject({ ok: false, errorCode: code });
+    });
 });

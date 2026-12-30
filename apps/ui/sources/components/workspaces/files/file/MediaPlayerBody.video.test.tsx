@@ -49,6 +49,7 @@ vi.mock('expo-video', async () => {
     };
 });
 import { MediaPlayerBody } from './MediaPlayerBody';
+import { createImagePreviewAcquisition } from '@/components/ui/media/imagePreviewCache';
 import { buildWorkspacePreviewIdentity } from '@/components/ui/media/buildWorkspacePreviewIdentity';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { MediaStage } from '@/components/ui/media/stage/MediaStage';
@@ -128,6 +129,9 @@ describe('workspace file video', () => {
             ]} /></KeyboardShortcutProvider>
         </DestinationInstanceHost>);
         await waitForPlayer(screen);
+        await act(async () => {
+            expect((['media.zoomIn', 'media.zoomOut', 'media.fit', 'media.actualSize'] as const).map(command => execute(command))).toEqual([false, false, false, false]);
+        });
         const original = [...fileSystem.current!.files.keys()][0]!;
         await vi.waitFor(() => expect(screen.findByTestId('media-stage-save')).not.toBeNull());
         await screen.pressByTestIdAsync('media-stage-save');
@@ -256,6 +260,20 @@ describe('workspace file video', () => {
         expect(screen.root.findAllByType('VideoView')).toHaveLength(1);
         expect(boundary.players).toHaveLength(2);
     });
+    it('restarts an unversioned delivered video after Retry in the same stage', async () => {
+        harness.failNextChunk();
+        const source = { ...videoSource(harness.scope, undefined),
+            cacheKey: null, acquisitionKey: createImagePreviewAcquisition() };
+        const screen = currentScreen = await renderScreen(<DestinationInstanceHost tabId="stage" ref={{ kind: 'newTab', params: {} }} pathname="/" focused visible>
+            <MediaStage initialIndex={0} onClose={() => {}} items={[{ kind: 'video', title: 'clip.mp4', source }]} />
+        </DestinationInstanceHost>);
+        await vi.waitFor(async () => { await flushHookEffects(); expect(screen.findHostByTestId('file-video-error')).not.toBeNull(); });
+        const initialPulls = harness.rpcRequests.filter(call => call.method === 'daemon.filesystem.download').length;
+        await screen.pressByTestIdAsync('file-video-retry');
+        await waitForPlayer(screen);
+        expect(harness.rpcRequests.filter(call => call.method === 'daemon.filesystem.download')).toHaveLength(initialPulls + 1);
+    });
+
     it('offers a retry after a failed transfer and loads the retried file', async () => {
         harness.failNextChunk();
         const screen = currentScreen = await renderScreen(file());

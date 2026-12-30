@@ -5,9 +5,9 @@ import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.
 import { SessionIdSchema } from '../idsV1.js';
 import { SessionFollowFrontierV1Schema } from './sessionFollowFrontierV1.js';
 import { FollowPolicyV1Schema } from './sessionFollowPolicyV1.js';
+import { SessionFollowPublisherGenerationV1Schema } from './sessionFollowSourceOccurrenceV1.js';
 
 const SessionIdZodSchema = asProtocolZod(SessionIdSchema);
-const PublisherGenerationV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^(?:0|[1-9]\d{0,18})$/u), z.refine((value) => BigInt(value) <= 9_223_372_036_854_775_807n)));
 const AcceptanceSchema = lazyZodSchema(() => z.strictObject({
   localInputId: z.string().check(z.trim(), z.minLength(1)),
   userMessageSeq: z.nullable(z.number().check(z.int(), z.nonnegative())),
@@ -39,7 +39,7 @@ export const AccountVoiceFollowObservePendingResponseV1Schema = lazyZodSchema(()
     ok: z.literal(true),
     v: z.literal(1),
     voiceSessionId: SessionIdZodSchema,
-    publisherGeneration: PublisherGenerationV1Schema,
+    publisherGeneration: SessionFollowPublisherGenerationV1Schema,
     executionRunOccurrenceId: ExecutionRunOccurrenceIdSchema,
     observations: z.array(AccountVoiceFollowPendingObservationV1Schema),
   }),
@@ -57,7 +57,7 @@ export const AccountVoiceFollowAcknowledgeRequestV1Schema = lazyZodSchema(() => 
   executionRunId: ExecutionRunIdSchema,
   expectedExecutionRunOccurrenceId: ExecutionRunOccurrenceIdSchema,
   sourceSessionId: SessionIdZodSchema,
-  expectedPublisherGeneration: PublisherGenerationV1Schema,
+  expectedPublisherGeneration: SessionFollowPublisherGenerationV1Schema,
   expected: z.nullable(SessionFollowFrontierV1Schema),
   observed: SessionFollowFrontierV1Schema,
   consumed: SessionFollowFrontierV1Schema,

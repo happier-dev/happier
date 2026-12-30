@@ -1,11 +1,12 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import axios from 'axios';
 
 import {
+  ActionsSettingsV1Schema,
+  createActionExecutor,
   ExternalSessionOperationRecordV1Schema,
   projectExternalSessionOperationProgressV1,
   resolveExternalSessionOperationTimelineV1,
@@ -17,6 +18,9 @@ import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSess
 import { deriveExternalSessionPluginOperationDurableKey } from '@/session/external/pluginOperationDurableKey';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { authenticateOwnedExternalSessionRecord } from '@/api/session/external/takeover/loadLinkedExternalSession';
+import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
+import { createPluginActionCallerMaterializationFixture } from '@/plugins/runtime/invocation/services/actionCaller.testkit';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 
 const mocks = vi.hoisted(() => ({
   fetchSessionById: vi.fn(),
@@ -38,6 +42,9 @@ vi.mock('@/persistence', async (importOriginal) => ({
 }));
 
 import { executePluginExternalSessionAction } from './pluginExternalSessionActionExecutor';
+import { createExternalSessionOperationExclusion } from '@/session/external/operationExclusion';
+import { createExternalSessionOperationPrivateStagingStore } from '@/session/external/staging/operationPrivateStaging';
+import { createExternalSessionMaterializeActionExecutor } from './materializeAction';
 import { createExternalSessionMaterializeStartActionExecutor } from './materializeStartAction';
 import {
   acknowledgeExternalSessionOperationProgressProjection,
@@ -91,6 +98,7 @@ afterEach(async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.callMachineRpc.mockReset();
   mocks.readStoredCredentials.mockResolvedValue(credentials);
   mocks.fetchSessionById.mockResolvedValue(sessionRecord());
   vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
@@ -253,19 +261,78 @@ async function seedMaterializeRecord(activeServerDir: string, callerKey: string,
   return record;
 }
 
-function storedOperationPath(activeServerDir: string, operationId: string): string {
-  const key = createHash('sha256').update(operationId, 'utf8').digest('hex');
-  return join(
+function operationStatusOwner(activeServerDir: string) {
+  const unexpected = () => { throw new Error('Status should only read the operation ledger'); };
+  return createExternalSessionMaterializeActionExecutor({
     activeServerDir,
-    'external-session-operations',
-    'by-account',
-    `sub-${createHash('sha256').update('vitest', 'utf8').digest('hex').slice(0, 32)}`,
-    'records',
-    `${key}.json`,
-  );
+    operationExclusion: createExternalSessionOperationExclusion({ activeServerDir, ownerId: 'linked-machine' }),
+    staging: createExternalSessionOperationPrivateStagingStore({ activeServerDir }),
+    describeSource: unexpected,
+    revalidateSource: unexpected,
+    readNewestFirstPages: unexpected,
+    readFinalCatchUpPages: unexpected,
+    sendHistoricalCommand: unexpected,
+  });
+}
+
+function installedPluginActions(signal = new AbortController().signal) {
+  const pluginId = 'author.example';
+  return createPluginInvocationActionsService({
+    seed: {
+      plugin: { id: pluginId, version: '1.0.0' },
+      occurrenceId: 'external-session-action',
+      surface: 'ui',
+      sourceCustody: { kind: 'development', registeredRootId: 'external-session-action' },
+      resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture(pluginId).resolveCurrentPluginMaterializationRef,
+      signal,
+      isOccurrenceCurrent: () => true,
+    },
+    actionExecutor: createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      externalSessionAction: (args) => executePluginExternalSessionAction({ ...args, credentials }),
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({
+        v: 1,
+        approvalWaivedSurfaces: { 'sessions.external.status.get': ['plugin'], 'sessions.external.operation.cancel': ['plugin'] },
+      }),
+    }),
+    invokeContributedAction: async () => { throw new Error('Unexpected contributed Action'); },
+  });
 }
 
 describe('plugin External Session action executor', () => {
+  it('returns the public status from a full Machine reply through the plugin Actions service', async () => {
+    const status = {
+      ok: true,
+      machineOnline: true,
+      runnerActive: false,
+      activity: 'idle',
+      canTakeOverDirect: true,
+      canTakeOverPersist: true,
+      canForceStop: false,
+      lastKnownActivityAtMs: 1200,
+    } as const;
+    mocks.callMachineRpc.mockResolvedValueOnce({ ...status, trustedPid: 1234, externalAgent: null });
+
+    await expect(installedPluginActions().execute('sessions.external.status.get', { sessionId: 'session-1' }))
+      .resolves.toEqual(status);
+  });
+
+  it('returns public cancellation progress through the plugin Actions service after one Machine call', async () => {
+    const record = terminalOperationRecord({ status: 'cancelled' });
+    mocks.callMachineRpc.mockResolvedValueOnce({ ok: true, progress: projectExternalSessionOperationProgressV1(record) });
+    const input = { sessionId: 'session-1', operationId: record.operationId, revision: record.revision - 1 };
+
+    await expect.soft(installedPluginActions().execute('sessions.external.operation.cancel', input)).resolves.toEqual({
+      ok: true,
+      operation: { ...input, revision: record.revision },
+      presentation: expect.objectContaining({ operationId: record.operationId, revision: record.revision, status: 'cancelled' }),
+    });
+    expect(mocks.callMachineRpc).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      method: 'daemon.externalSessions.operation.cancel',
+      request: input,
+    }));
+  });
+
   it('resolves private linked authority and invokes the existing RPC owner', async () => {
     mocks.callMachineRpc.mockResolvedValue({ ok: true, machineOnline: true });
     const signal = new AbortController().signal;
@@ -299,94 +366,79 @@ describe('plugin External Session action executor', () => {
     });
   });
 
-  it('passes operation references without manufacturing private claims', async () => {
-    const activeServerDir = await createOperationRoot();
-    await writeExternalSessionOperationRecord(
-      activeServerDir,
-      terminalOperationRecord({}),
-    );
-    mocks.callMachineRpc.mockResolvedValue({
-      ok: false,
-      error: { code: 'operation_not_found', message: 'gone' },
-    });
-    const input = { sessionId: 'session-1', operationId: 'operation-1', revision: 2 };
-
-    await executePluginExternalSessionAction({
-      actionId: 'sessions.external.operation.status.get',
-      input,
-      credentials,
-      pluginId: 'author.example',
-    }, { activeServerDir });
-
-    expect(mocks.callMachineRpc).toHaveBeenCalledWith({
-      credentials,
-      machineId: 'machine-private',
-      method: 'daemon.externalSessions.operation.status.get',
-      request: input,
-    });
-  });
-
-  it.each(['completed', 'cancelled', 'discarded'] as const)(
-    'returns a retained %s terminal receipt through recipient-safe status without machine RPC',
-    async (status) => {
+  it.each(['running', 'compact receipt'] as const)(
+    'reads %s operation status from the linked Machine',
+    async (kind) => {
       const activeServerDir = await createOperationRoot();
-      const receipt = await seedTerminalReceipt({ activeServerDir, status });
+      const linkedServerDir = await createOperationRoot();
+      const record = terminalOperationRecord({});
+      const input = { sessionId: record.request.sessionId, operationId: record.operationId, revision: record.revision };
+      let expected;
+      if (kind === 'running') {
+        const { terminalResult: _terminalResult, ...nonterminal } = record;
+        const running = ExternalSessionOperationRecordV1Schema.parse({
+          ...nonterminal,
+          status: 'running',
+          phase: 'spawning',
+          bindings: { ...record.bindings, targetRuntimeAttemptId: 'target-attempt' },
+        });
+        await writeExternalSessionOperationRecord(linkedServerDir, running);
+        expected = {
+          ok: true,
+          operation: input,
+          presentation: { v: 1, kind: 'takeover_external_linked', operationId: input.operationId,
+            revision: input.revision, phase: 'spawning', status: 'running' },
+        };
+      } else {
+        const receipt = await seedTerminalReceipt({ activeServerDir: linkedServerDir });
+        expected = { ok: true, operation: receipt.reference, presentation: receipt.presentation };
+      }
+      const owner = operationStatusOwner(linkedServerDir);
+      mocks.callMachineRpc.mockImplementationOnce(({ request }) => owner.status(request));
 
       const result = await executePluginExternalSessionAction({
-        actionId: 'sessions.external.operation.status.get',
-        input: receipt.reference,
-        credentials,
-        pluginId: 'author.example',
+        actionId: 'sessions.external.operation.status.get', input, credentials, pluginId: 'author.example',
       }, { activeServerDir });
 
-      expect(result).toEqual({
-        ok: true,
-        result: {
-          ok: true,
-          operation: receipt.reference,
-          presentation: receipt.presentation,
-        },
+      expect(mocks.callMachineRpc).toHaveBeenCalledExactlyOnceWith({
+        credentials, machineId: 'machine-private', method: 'daemon.externalSessions.operation.status.get', request: input,
       });
-      expect(Object.keys(receipt.presentation).sort()).toEqual([
-        'kind',
-        'operationId',
-        'phase',
-        'revision',
-        'status',
-        'v',
-      ]);
-      expect(receipt.presentation.status).toBe(status);
-      expect(mocks.fetchSessionById).toHaveBeenCalledWith({
-        reason: 'session-control',
-        token: credentials.token,
-        sessionId: receipt.reference.sessionId,
-      });
-      expect(mocks.callMachineRpc).not.toHaveBeenCalled();
+      expect(result).toEqual({ ok: true, result: expected });
     },
   );
 
-  it('preserves linked-Session authorization before reading a local receipt', async () => {
-    const activeServerDir = await createOperationRoot();
-    const operationId = 'operation-1';
-    const path = storedOperationPath(activeServerDir, operationId);
-    await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, '{', 'utf8');
+  it('preserves linked-Session authorization before requesting status', async () => {
     mocks.fetchSessionById.mockResolvedValueOnce(null);
 
-    const result = await executePluginExternalSessionAction({
+    await expect(executePluginExternalSessionAction({
       actionId: 'sessions.external.operation.status.get',
-      input: { sessionId: 'session-1', operationId, revision: 6 },
+      input: { sessionId: 'session-1', operationId: 'operation-1', revision: 6 },
       credentials,
       pluginId: 'author.example',
-    }, { activeServerDir });
-
-    expect(result).toEqual({
+    })).resolves.toEqual({
       ok: false,
       errorCode: 'invalid_request',
       error: 'session_not_found',
     });
     expect(mocks.callMachineRpc).not.toHaveBeenCalled();
   });
+
+  it.each(['completed', 'cancelled', 'discarded'] as const)(
+    'returns a retained %s terminal receipt through the local linked Machine',
+    async (status) => {
+      const activeServerDir = await createOperationRoot();
+      const receipt = await seedTerminalReceipt({ activeServerDir, status });
+      const owner = operationStatusOwner(activeServerDir);
+      mocks.callMachineRpc.mockImplementationOnce(({ request }) => owner.status(request));
+
+      await expect(executePluginExternalSessionAction({
+        actionId: 'sessions.external.operation.status.get', input: receipt.reference, credentials, pluginId: 'author.example',
+      }, { activeServerDir })).resolves.toEqual({
+        ok: true, result: { ok: true, operation: receipt.reference, presentation: receipt.presentation },
+      });
+      expect(receipt.presentation).toMatchObject({ status });
+    },
+  );
 
   it.each([
     {
@@ -404,74 +456,18 @@ describe('plugin External Session action executor', () => {
       input: { sessionId: 'session-1', operationId: 'operation-other', revision: 6 },
       expectedCode: 'operation_not_found',
     },
-  ])('does not disclose or alias a retained receipt for $name input', async ({
-    input,
-    expectedCode,
-  }) => {
+  ])('passes the linked Machine status refusal through for $name input', async ({ input, expectedCode }) => {
     const activeServerDir = await createOperationRoot();
-    const receipt = await seedTerminalReceipt({ activeServerDir });
-
-    const result = await executePluginExternalSessionAction({
-      actionId: 'sessions.external.operation.status.get',
-      input,
-      credentials,
-      pluginId: 'author.example',
-    }, { activeServerDir });
-
-    expect(result).toMatchObject({
-      ok: true,
-      result: { ok: false, error: { code: expectedCode } },
-    });
-    expect(mocks.callMachineRpc).not.toHaveBeenCalled();
-  });
-
-  it('retains old terminal outcomes while a missing reference stays unavailable without machine RPC', async () => {
-    const activeServerDir = await createOperationRoot();
-    const receipt = await seedTerminalReceipt({ activeServerDir });
+    const linkedServerDir = await createOperationRoot();
+    await seedTerminalReceipt({ activeServerDir: linkedServerDir });
+    const owner = operationStatusOwner(linkedServerDir);
+    mocks.callMachineRpc.mockImplementationOnce(({ request }) => owner.status(request));
 
     await expect(executePluginExternalSessionAction({
-      actionId: 'sessions.external.operation.status.get',
-      input: receipt.reference,
-      credentials,
-      pluginId: 'author.example',
+      actionId: 'sessions.external.operation.status.get', input, credentials, pluginId: 'author.example',
     }, { activeServerDir })).resolves.toMatchObject({
-      ok: true,
-      result: { ok: true, operation: receipt.reference, presentation: receipt.presentation },
+      ok: true, result: { ok: false, error: { code: expectedCode } },
     });
-    await expect(executePluginExternalSessionAction({
-        actionId: 'sessions.external.operation.status.get',
-        input: { ...receipt.reference, operationId: 'operation-missing' },
-        credentials,
-        pluginId: 'author.example',
-      }, { activeServerDir })).resolves.toMatchObject({
-        ok: true,
-        result: { ok: false, error: { code: 'operation_not_found' } },
-      });
-    expect(mocks.callMachineRpc).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ['malformed', '{'],
-    ['future', JSON.stringify({ v: 2, recordKind: 'terminal_receipt' })],
-  ])('fails closed for a %s stored operation entry', async (_kind, contents) => {
-    const activeServerDir = await createOperationRoot();
-    const operationId = 'operation-1';
-    const path = storedOperationPath(activeServerDir, operationId);
-    await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, contents, 'utf8');
-
-    const result = await executePluginExternalSessionAction({
-      actionId: 'sessions.external.operation.status.get',
-      input: { sessionId: 'session-1', operationId, revision: 6 },
-      credentials,
-      pluginId: 'author.example',
-    }, { activeServerDir });
-
-    expect(result).toMatchObject({
-      ok: true,
-      result: { ok: false, error: { code: 'internal_error' } },
-    });
-    expect(mocks.callMachineRpc).not.toHaveBeenCalled();
   });
 
   it.each([

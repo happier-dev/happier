@@ -17,6 +17,13 @@ type ConnectionEndpointStatus =
 type ConnectionSyncErrorKind = 'auth' | 'config' | 'network' | 'server' | 'unknown';
 type ConnectionEndpointReason = 'server_restarting' | string | null;
 
+export function isHomeEndpointRestarting(
+    status: ConnectionEndpointStatus | undefined,
+    reason: ConnectionEndpointReason | undefined,
+): boolean {
+    return reason === 'server_restarting' && (status === 'offline' || status === 'connecting');
+}
+
 export function resolveConnectionHealth(input: Readonly<{
     /** `paused`: the applied socket's intentional visibility pause, presented as reconnecting until it settles. */
     socketStatus: ConnectionSocketStatus | 'paused';
@@ -49,10 +56,7 @@ export function resolveConnectionHealth(input: Readonly<{
     const hasUnknownMachines = machines.hasUnknownServers || hasUnknownReadyCount
         || params.machineGroups.some(group => (group.unknownCount ?? 0) > 0);
 
-    if (
-        params.endpointReason === 'server_restarting'
-        && (params.endpointStatus === 'offline' || params.endpointStatus === 'connecting')
-    ) {
+    if (isHomeEndpointRestarting(params.endpointStatus, params.endpointReason)) {
         return {
             kind: 'server_restarting',
             machineCount: machines.machineCount,

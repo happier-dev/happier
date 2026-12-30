@@ -1,10 +1,16 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 
-import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createMachineMetadataFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { createDeploymentServingReleaseVariablesRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -43,7 +49,7 @@ vi.mock('@/text', async () => {
     : key === 'projects.deployments.review.decisionPromote' ? `Promote ${String(params?.version)} to ${String(params?.environment)}`
     : key === 'projects.deployments.review.railwayVolumeWillKeep' ? `${key} ${params?.count}`
     : key === 'projects.deployments.review.folderContents'
-        ? `${params?.count} files · ${params?.size}`
+        ? review.folderContents({ count: Number(params?.count), size: String(params?.size) })
     : key === 'projects.deployments.review.namedVolumeWillRemove'
       ? review.namedVolumeWillRemove({ name: String(params?.name), provider: String(params?.provider) })
     : key === 'projects.deployments.settingsSections.receivingImageDiskNeeds'
@@ -56,7 +62,10 @@ vi.mock('@/text', async () => {
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-const { DeploymentReviewApprovalFacts, describeDeploymentMachineReviewItems, describeDeploymentReviewDecision, readDeploymentReviewApproval,
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { DeploymentReviewApprovalFacts, DeploymentEnvironmentUpdateApprovalFacts, DeploymentPreviewCreateApprovalFacts, describeDeploymentMachineReviewItems, describeDeploymentReviewDecision, readDeploymentReviewApproval,
   readDeploymentReviewRailpackSetupMachineId,
   readDeploymentEnvironmentUpdateApproval, describeDeploymentEnvironmentUpdateFields, describeDeploymentEnvironmentUpdateDecision,
   readDeploymentPreviewCreateApproval, describeDeploymentPreviewCreateFields, describeDeploymentPreviewCreateDecision,
@@ -313,20 +322,41 @@ describe('DeploymentReviewApprovalFacts', () => {
     expect(describeDeploymentReviewDecision(upload, 'deployments.targets.link', null)?.approve).toBe('projects.deployments.review.approveCreate');
   });
 
+  it('counts one reviewed file as one file', async () => {
+    const approval = readDeploymentReviewApproval({ preview: { deploymentReview: { ...machineReview, revision: { kind: 'folder',
+      manifestFingerprint: `sha256:${'a'.repeat(64)}`, fileCount: 1, totalBytes: 2_000_000,
+      includedPaths: ['a.html'], excludedPaths: [], exclusionReasons: [] } } } });
+    const screen = await renderScreen(
+      <DeploymentReviewApprovalFacts approval={approval!} serverId={null} testID="one-file-facts" />,
+    );
+    expect(screen.getTextContent()).toContain('1 file · 2\u00A0MB');
+  });
+
   it('shows the reviewed folder count, size and excluded paths before confirmation', async () => {
     const deploymentReview = { ...machineReview, revision: { kind: 'folder',
-      manifestFingerprint: `sha256:${'a'.repeat(64)}`, fileCount: 4, totalBytes: 2_000_000,
-      excludedPaths: ['.env.local', 'build.pipe', 'cache/item.txt'], unsupportedFilePaths: ['build.pipe'] } };
+      manifestFingerprint: `sha256:${'a'.repeat(64)}`, fileCount: 7, totalBytes: 2_000_000,
+      includedPaths: ['a.html', 'b.html', 'c.html', 'd.html', 'e.html', 'f.html', 'g.html'],
+      excludedPaths: ['.env.local', 'build.pipe', 'node_modules'], unsupportedFilePaths: ['build.pipe'],
+      exclusionReasons: [{ path: 'node_modules', reason: 'nodeModules' }] } };
     const approval = readDeploymentReviewApproval({ preview: { deploymentReview } });
     if (!approval) throw new Error('Expected a typed folder review');
     const screen = await renderScreen(
       <DeploymentReviewApprovalFacts approval={approval} serverId={null} testID="folder-facts" />,
     );
     const text = screen.getTextContent();
-    expect(text).toContain('4 files · 2\u00A0MB');
+    expect(text).toContain('7 files · 2\u00A0MB');
+    expect(text).not.toContain('a.html');
+    const contents = screen.findAllByType(TextLinkButton).find(button => button.props.label === '7 files · 2\u00A0MB');
+    expect(contents).toBeDefined();
+    await act(async () => contents!.props.onPress());
+    expect(screen.getTextContent()).toContain('a.html');
+    expect(screen.getTextContent()).not.toContain('g.html');
+    await act(async () => screen.findAllByType(TextLinkButton)
+      .find(button => button.props.label === 'tools.common.more')!.props.onPress());
+    expect(screen.getTextContent()).toContain('g.html');
     expect(text).toContain('.env.local');
     expect(text).toContain('build.pipe (projects.deployments.review.folderUnsupportedFile)');
-    expect(text).toContain('cache/item.txt');
+    expect(text).toContain('node_modules (projects.deployments.review.folderDependenciesExcluded)');
   });
   it('calls running the serving release again a deploy, and another release of the same commit a roll back', () => {
     const revision = { kind: 'repository', sha: 'a'.repeat(40) };
@@ -391,6 +421,17 @@ describe('DeploymentReviewApprovalFacts', () => {
     expect(describeDeploymentReviewDecision(approval, 'deployments.promote', null)?.title)
       .toBe(target === 'own-server' ? 'Promote ccccccc to Production website' : 'Promote aaaaaaa to Production website');
     if (target === 'platform') expect(text).not.toContain('projects.deployments.review.promotionImages');
+  });
+
+  it('shows when the saved Environment count overrides repository Compose', async () => {
+    const approval = readDeploymentReviewApproval({ preview: { deploymentReview: {
+      ...machineReview, services: [{ ...machineReview.services[0], replicasFromEnvironment: true }],
+    } } });
+    if (!approval) throw new Error('Expected a typed deployment review');
+    const screen = await renderScreen(
+      <DeploymentReviewApprovalFacts approval={approval} serverId={null} testID="repository-copies-review" />,
+    );
+    expect(screen.getTextContent()).toContain('projects.deployments.review.copiesFromEnvironment');
   });
 
   it('shows that the selected Production version will be rebuilt', async () => {
@@ -614,17 +655,18 @@ it.each([false, true])('presents name-only Compose use warnings from the host re
 
 it('asks in place about every point the review flags, in the same words and order (SEC-BATCH-AK K4)', async () => {
   const review = { ...machineReview,
+    automaticRecoveryUnavailable: createDeploymentServingReleaseVariablesRefusalV1(),
     variableUseWarnings: [{ kind: 'unusedBinding' as const, name: 'LOG_LEVEL' },
       ...['DB_PASSWORD', 'SMTP_HOST', 'S3_BUCKET'].map(name => ({ kind: 'unboundVariable' as const, name }))],
     referenceChanges: [{ name: 'DATABASE_URL', phase: 'runtime' as const, route: { kind: 'iroh' as const, observedPath: 'relay' as const } }],
     storage: { warnings: [{ kind: 'writable_source' as const, service: 'web', target: '/srv' }] },
   };
-  const approval = { review, promotion: null };
+  const approval = readDeploymentReviewApproval({ preview: { deploymentReview: review } })!;
   const items = describeDeploymentMachineReviewItems(approval).filter(item => item.tone === 'warning');
   // Access to the Machine leads; variables are one item per kind however many there are, with their names under it.
   expect(items.map(item => item.id.replace(/^0\./u, ''))).toEqual(['risk.privileged', 'risk.docker_socket', 'storage.0',
-    'variable.unboundVariable', 'variable.unusedBinding', 'reference.runtime.DATABASE_URL']);
-  expect(items[3]!.detail).toContain('DB_PASSWORD, SMTP_HOST, S3_BUCKET');
+    'automaticRecoveryUnavailable', 'variable.unboundVariable', 'variable.unusedBinding', 'reference.runtime.DATABASE_URL']);
+  expect(items[4]!.detail).toContain('DB_PASSWORD, SMTP_HOST, S3_BUCKET');
   const asked = items.map(item => item.title);
   const screen = await renderScreen(<DeploymentReviewApprovalFacts approval={approval} serverId={getActiveServerSnapshot().serverId} testID="facts" />);
   // The ask keeps a fact and its dot on one line; the callout lets them wrap.
@@ -780,6 +822,38 @@ describe('an Environment update approval (a data Move cutover) reads as what it 
   const previewsArgs = { serverId: 'server-1', environmentId: 'env-fg', expectedRevision: 3,
     contentArtifactId: '786dc6c9-0f58-831a-be04-e2fe84052d00', contentHeaderVersion: 1, contentBodyVersion: 1,
     patch: { previewTemplate } };
+
+  it.each(['enable', 'create'] as const)('names both runtime Machines in the preview %s confirmation', async kind => {
+    const homeId = `srv_preview_${kind}`;
+    const serverId = await homes.addHome({ name: 'Preview Home', serverUrl: `https://preview-review-${kind}.test`,
+      serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    try {
+      const fixture = createDeploymentEnvironmentDetailV1();
+      const environment = { ...fixture.environment, id: previewsArgs.environmentId, serverId: homeId };
+      const machines = ['machine-east', 'machine-west'];
+      const targetLink = createDeploymentTargetLinkHeaderV1({ id: previewTemplate.runtimeTargetLinkId,
+        environmentId: environment.id, machines,
+        members: machines.map(machineId => ({ machineId, installationId: `${machineId}-installation`, state: 'active' as const })) });
+      await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
+        header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: fixture.content.name }, body: JSON.stringify(fixture.content) });
+      homes.answer(serverId, `GET /v1/deployments/environments/${environment.id}`, { body: { ok: true, environment, targetLinks: [targetLink] } });
+      await publishMachineInventoryForTest(account.accountLifetime.scope, machines.map((id, index) => createMachineFixture({
+        id, metadata: createMachineMetadataFixture({ host: index === 0 ? 'East Runner' : 'West Runner' }),
+      })));
+      const update = readDeploymentEnvironmentUpdateApproval({ actionId: 'deployments.environments.update', actionArgs: previewsArgs })!;
+      const create = { templateEnvironmentId: environment.id, runtimeTargetLinkId: targetLink.id, pullRequestNumber: 3 };
+      const screen = await renderScreen(kind === 'enable'
+        ? <DeploymentEnvironmentUpdateApprovalFacts approval={update} serverId={serverId} testID="preview-review" />
+        : <DeploymentPreviewCreateApprovalFacts approval={create} serverId={serverId} testID="preview-review" />);
+      try {
+        await waitForHomeGovernance(() => {
+          expect(screen.getTextContent()).toContain('East Runner');
+          expect(screen.getTextContent()).toContain('West Runner');
+        });
+      } finally { await screen.unmount(); }
+    } finally { account.dispose(); await homes.reset(); }
+  });
 
   it('says a previews switch turns previews on for the Environment, where each copy runs, with no ids or booleans', () => {
     const approval = readDeploymentEnvironmentUpdateApproval({ actionId: 'deployments.environments.update', actionArgs: previewsArgs });
@@ -953,6 +1027,16 @@ describe('an Environment update approval (a data Move cutover) reads as what it 
     expect(unavailableRestore).toContain('projects.deployments.settingsSections.migrationReviewBackupUnavailable');
     expect(unavailableRestore).toContain('projects.deployments.settingsSections.migrationReviewRestoreUnavailable');
     expect(unavailableRestore).not.toContain('projects.deployments.settingsSections.migrationReviewRestoreWarning');
+
+    // A rollback never runs the migration again, so its question doesn't announce one.
+    const rollback = await readBeforeStartNote({
+      ...baseReview, rollbackData: 'restoreBackup',
+      ownServer: { rollout: 'recreate', autoRestorePreviousRelease: true, migration, backupBeforeMigration: true, migrationFailurePolicy: 'ask' },
+      preMigrationBackup: { status: 'available', service: 'db', adapter: 'postgres-v1' },
+    });
+    expect(rollback).toContain('projects.deployments.review.rollbackDataRestored');
+    expect(rollback).not.toContain('projects.deployments.review.beforeStart');
+    expect(rollback).not.toContain('Backs up db before migrating.');
 
     // Deliberately disabled backup: shows that choice with the bound owner.
     const disabled = await readBeforeStartNote({

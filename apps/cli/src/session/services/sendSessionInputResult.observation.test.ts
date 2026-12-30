@@ -171,7 +171,7 @@ it.each(failedOriginalReplyScenarios)(
   const progress = opened.content;
   expect(progress.replyOutcome).toMatchObject(replyOutcome);
   expect(progress.reason).toMatchObject({
-    code: providerRateLimit ? 'provider_endpoint_rate_limited' : 'session_input_failed',
+    code: issue.code,
     runtimeIssueV1: {
       code: issue.code, source: issue.source,
       ...(attentionRequired ? { usageLimit: issue.usageLimit } : {}),
@@ -590,10 +590,12 @@ it.each(['plain', 'e2ee'] as const)('takes only the answer that names its own Wo
     observeReply: true, throughSignedStart: true, onAttentionRequired: async () => {}, serverId: 'home', observation: { kind: 'absolute_deadline', deadlineMs: Date.now() + 5_000 },
     resolvedSessionTarget: { ok: true, ...(ctx ? { mode: 'e2ee' as const, ctx } : { mode: 'plain' as const, ctx }), sessionId, accountEncryptionCurrentness: null,
       rawSession: createSessionRecordFixture({ id: sessionId, encryptionMode: mode, metadata: '{}', active: true }) } });
-  const right = answerRow({ [WORKFLOW_ANSWER_META_KEY_V1]: invocation('second') });
+  const right = answerRow({ runtimeTurnId: 'answer-turn', [WORKFLOW_ANSWER_META_KEY_V1]: invocation('second') });
   for (const [content, result] of [
     [stored(right), { kind: 'final_text', text: 'An answer' }],
-    [stored(answerRow({ [WORKFLOW_ANSWER_META_KEY_V1]: invocation('first') })), { kind: 'failed' }],
+    [stored(answerRow({ runtimeTurnId: 'answer-turn', [WORKFLOW_ANSWER_META_KEY_V1]: invocation('first') })), { kind: 'failed' }],
+    [stored(answerRow({ runtimeTurnId: 'pre-limit-turn', [WORKFLOW_ANSWER_META_KEY_V1]: invocation('second') })), { kind: 'failed' }],
+    [stored(answerRow({ [WORKFLOW_ANSWER_META_KEY_V1]: invocation('second') })), { kind: 'failed' }],
     [stored(answerRow({})), { kind: 'failed' }],
     // Home knows the Run and its records, so it could write this mark itself into a row nobody sealed.
     ...(ctx ? [[plain(right), { kind: 'failed' }]] as const : []),
@@ -640,6 +642,113 @@ it('observes native attention through a signed held read without reading the Ses
     .map(url => url.searchParams.get('pendingRequests'))).toEqual(['unknown', '1,0', '0,1', '0,0']);
   expect(get.mock.calls.some(([url]) => new URL(url).pathname === `/v2/sessions/${sessionId}`)).toBe(false);
   expect(socketBoundary.create.mock.calls.length).toBe(socketsBefore);
+});
+
+it.each(['signed-start', 'api-token'] as const)('uses the held failure while the original input is still queued (%s)', async arm => {
+  const sessionId = 'c' + 'f'.repeat(24);
+  const localId = 'held-failure';
+  const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}', active: true });
+  const failure = { kind: 'failed', runtimeIssueV1: SessionRuntimeIssueV1Schema.parse({
+    v: 1, scope: 'primary_session', status: 'failed', code: 'model_not_found',
+    source: 'agent_session_error', occurredAt: 2,
+  }) };
+  const waiting = { v: 1, mode: 'wait', disposition: 'observing' };
+  let held = false;
+  const lateCustodyReads: string[] = [];
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const { pathname, searchParams } = new URL(url);
+    if (pathname.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
+    if (pathname.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session } };
+    if (pathname.includes('/pending')) return { status: 200, data: { pending: [{ localId, status: 'queued' }] } };
+    if (pathname.endsWith(`/by-local-id/${localId}`)) throw Object.assign(new Error('Message not found'), {
+      isAxiosError: true, response: { status: 404, data: { error: 'Message not found' } },
+    });
+    if (pathname.endsWith(`/by-local-id/${localId}/reply`)) {
+      if (searchParams.get('wait') === 'settled') {
+        held = true;
+        return { status: 200, data: { v: 1, settled: 'reply', reply: {
+          v: 1, status: 'available', progress: { ...waiting, outcome: failure },
+        } } };
+      }
+      if (held) {
+        lateCustodyReads.push(url);
+        throw Object.assign(new Error('Custody unavailable'), { isAxiosError: true, response: { status: 503 } });
+      }
+      return { status: 200, data: { v: 1, status: 'available', progress: waiting } };
+    }
+    throw new Error(`Unexpected held reply read: ${url}`);
+  });
+  const result = await waitForSessionInputResult({
+    credentials: { token: 'execution-token', encryption: null }, idOrPrefix: sessionId, localId,
+    observeReply: true, observation: { kind: 'no_deadline' },
+    ...(arm === 'signed-start' ? { throughSignedStart: true as const, resolvedSessionTarget: {
+      ok: true as const, mode: 'plain' as const, ctx: null, sessionId, accountEncryptionCurrentness: null, rawSession: session,
+    } } : { observeThroughHomeReplyWait: true }),
+  });
+  expect(held).toBe(true);
+  expect(result).toMatchObject({ ok: true, localId, result: { kind: 'fulfilled', outcome: failure }, replyOutcome: failure });
+  expect(lateCustodyReads).toEqual([]);
+});
+
+it.each(['reply', 'expiry', 'cancel'] as const)('settles a 30-day Workflow Home wait by %s', async settlement => {
+  vi.useFakeTimers();
+  const nativeTimeoutLimit = 2 ** 31 - 1;
+  // Model the Node timer boundary on the same clock as the Workflow deadline.
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation(delay => {
+    const timeout = new AbortController();
+    setTimeout(() => timeout.abort(), delay > nativeTimeoutLimit ? 1 : delay);
+    return timeout.signal;
+  });
+
+  const sessionId = 'c' + 'f'.repeat(24);
+  const localId = 'long-workflow-reply';
+  const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}', active: true });
+  const progress = { v: 1, mode: 'wait', disposition: 'observing' };
+  const outcome = { kind: 'pass' };
+  const deadlineMs = Date.now() + 30 * 24 * 60 * 60 * 1_000;
+  const caller = new AbortController();
+  const held = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+    const { pathname, searchParams } = new URL(url);
+    if (pathname.includes('/pending')) return { status: 200, data: { pending: [{ localId, status: 'queued' }] } };
+    if (pathname.endsWith(`/by-local-id/${localId}`)) throw Object.assign(new Error('Message not found'), {
+      isAxiosError: true, response: { status: 404, data: { error: 'Message not found' } },
+    });
+    if (pathname.endsWith('/reply')) {
+      if (searchParams.get('wait') !== 'settled') return { status: 200, data: { v: 1, status: 'available', progress } };
+      held.resolve();
+      await Promise.race([reply.promise, new Promise<never>((_, reject) => {
+        config?.signal?.addEventListener?.('abort', () => reject(new Error('Held request cancelled')), { once: true });
+      })]);
+      return { status: 200, data: { v: 1, settled: 'reply', reply: {
+        v: 1, status: 'available', progress: { ...progress, outcome },
+      } } };
+    }
+    throw new Error(`Unexpected Workflow reply read: ${url}`);
+  });
+  const waiting = observeWorkflowSessionInputResult({
+    credentials: { token: 'workflow-test-token', encryption: null }, sessionId, localId,
+    deadlineMs, observeThroughHomeReplyWait: true, signal: caller.signal,
+    resolvedSessionTarget: { ok: true, mode: 'plain', ctx: null, sessionId, accountEncryptionCurrentness: null, rawSession: session },
+  });
+  let settled = false;
+  void waiting.then(() => { settled = true; });
+  await held.promise;
+  await vi.advanceTimersByTimeAsync(nativeTimeoutLimit + 10);
+  expect(settled).toBe(false);
+  if (settlement === 'reply') {
+    reply.resolve();
+    await expect(waiting).resolves.toMatchObject({ ok: true, localId, result: { kind: 'fulfilled', outcome } });
+  } else if (settlement === 'expiry') {
+    await vi.advanceTimersByTimeAsync(deadlineMs - Date.now());
+    await expect(waiting).resolves.toMatchObject({ ok: true, localId, result: { kind: 'pending' } });
+  } else {
+    caller.abort();
+    await expect(waiting).resolves.toMatchObject({ ok: false, code: 'cancelled' });
+  }
 });
 
 it('keeps a signed wait for a person through a lost connection and a restarted Home', async () => {
@@ -721,7 +830,7 @@ it.each([1_900_000_000_000, null, undefined])('carries the exact failed turn usa
     kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'work', scope: [] },
     attempt: '0', logicalInvocationRecordId: 'leaf',
   }), { reason: result.code, ...('runtimeIssueV1' in result ? { runtimeIssueV1: result.runtimeIssueV1 } : {}) });
-  expect(progress.reason).toEqual({ code: 'session_input_failed', ...(issue ? { runtimeIssueV1: issue } : {}) });
+  expect(progress.reason).toEqual({ code: issue?.code ?? 'session_input_failed', ...(issue ? { runtimeIssueV1: issue } : {}) });
 });
 
 it.each(['single', 'shared', 'quiet'] as const)('captures only the host-settled final reply with %s inputs and exact turn anchors', async (mode) => {
@@ -959,6 +1068,70 @@ it('reports a permission asked while the input was still being delivered', async
     controller.abort();
     await result;
   }
+});
+
+it('reclaims a materialized Session input with an open reply before its Workflow receipt was saved', async () => {
+  const sessionId = 'c' + 'a'.repeat(24);
+  const runId = 'reclaimed-run';
+  const invocationRecordId = 'reclaimed-invocation';
+  const localId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId, invocationRecordId });
+  const workspace = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
+  const existing = { ...workspace, sessionId,
+    agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } };
+  const enqueue = vi.fn(async () => { throw new Error('Reclaim must not enqueue the original input'); });
+  const accepted: unknown[] = [];
+  let replyVisible = false;
+  socketBoundary.create.mockImplementation(() => Object.assign(new EventEmitter(), {
+    connected: false, connect: vi.fn(), disconnect: vi.fn(), close: vi.fn(),
+  }));
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const { pathname } = new URL(url);
+    if (pathname.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
+    if (pathname.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session:
+      createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}', active: true }) } };
+    if (pathname.endsWith('/pending')) return { status: 200, data: { pending: [] } };
+    if (pathname.endsWith(`/by-local-id/${encodeURIComponent(localId)}/reply`)) return { status: 200, data: {
+      v: 1, status: 'available', progress: { v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: 'turn',
+        ...(replyVisible ? { outcome: { kind: 'answer', result: { sessionId, messageId: 'recovered-reply' } } } : {}) },
+    } };
+    if (pathname.endsWith(`/by-local-id/${encodeURIComponent(localId)}`)) return { status: 200, data: { message: {
+      id: 'original-prompt', localId, seq: 1, createdAt: 1, updatedAt: 1,
+      content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Work' } } },
+    } } };
+    if (pathname.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 2, turns: [] } };
+    if (pathname.endsWith('/messages')) return { status: 200, data: { hasMore: false, messages: [{
+      id: 'recovered-reply', seq: 2, createdAt: 2, content: { t: 'plain', v: {
+        role: 'agent', content: { type: 'text', text: 'Recovered answer' },
+      } },
+    }] } };
+    throw new Error(`Unexpected reclaim read: ${url}`);
+  });
+  const execute = createWorkflowSessionStepExecutor({
+    credentials: { token: 'token', encryption: null },
+    prepareConversation: async () => ({ kind: 'workflow_session_conversation', existing }),
+    materializeConversation: async () => ({ sessionId, machineAdmissionTransport: enqueue }),
+    sessionInput: { enqueue, observe: observeWorkflowSessionInputResult },
+  });
+  const result = await execute({
+    runId, invocationRecordId, workspace, observationOnly: true,
+    step: { kind: 'step', id: 'draft', document: { text: 'Work', references: [], attachments: [] },
+      input: [], result: { kind: 'text' } },
+    invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'draft', scope: [] },
+      attempt: '0', logicalInvocationRecordId: invocationRecordId },
+    input: { text: 'Work', references: [], attachments: [], values: [] }, execution: {}, executionTarget: { kind: 'session' },
+    authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    beforeInputAdmission: async () => { throw new Error('Reclaim must not admit another input'); },
+    onInputAccepted: async (execution, acceptedAtMs) => {
+      accepted.push({ execution, acceptedAtMs });
+      // The reply arrives after the snapshot, as the same input is rejoined.
+      if (accepted.length === 2) replyVisible = true;
+    },
+  });
+  expect(result, JSON.stringify({ result, accepted })).toMatchObject({ kind: 'completed', result: 'Recovered answer' });
+  expect(accepted).toContainEqual({ execution: { kind: 'session', sessionId, localInputId: localId }, acceptedAtMs: 1 });
+  expect(enqueue).not.toHaveBeenCalled();
 });
 
 it('reads settled exact input evidence once even when resolving transport passes the observation deadline', async () => {

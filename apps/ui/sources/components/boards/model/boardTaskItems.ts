@@ -93,18 +93,30 @@ export function subscribeBoardTaskItems(input: Parameters<typeof readBoardTaskIt
             // Native Tasks publish Account changes independently of the plugin's relation watches.
             const lifetime = registration?.registration.accountLifetime ?? input.accountLifetime;
             if (registration && lifetime && source.pluginId === TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1) {
-                const taskKeys = new Set(itemIds.flatMap(id => {
+                const nativeTaskKey = (id: string) => {
                     const entry = readTriageEntryRouteSegmentV1(id);
-                    if (!entry || !isInternalTaskReferenceV1(entry)) return [];
+                    if (!entry || !isInternalTaskReferenceV1(entry)) return null;
                     const ownerAccountId = internalTaskOwnerAccountIdV1(entry, lifetime.scope.accountId);
-                    return ownerAccountId ? [buildTaskResourceChangeEntityIdV1({ ownerAccountId, taskId: entry.entryId })] : [];
-                }));
-                if (taskKeys.size > 0) {
+                    return ownerAccountId ? buildTaskResourceChangeEntityIdV1({ ownerAccountId, taskId: entry.entryId }) : null;
+                };
+                const pickedKeys = new Set(itemIds.map(nativeTaskKey).filter(key => key !== null));
+                if (pickedKeys.size > 0 || input.sessions.length > 0) {
                     const watch = registerActivePluginAccountDataChangeWatch({ pluginId: source.pluginId,
                         selection: { kind: 'internalTasks' }, lifetime, onInvalidated: change => {
-                            if (change === undefined || change.kind === 'internalTasks'
-                                && change.tasks.some(task => taskKeys.has(buildTaskResourceChangeEntityIdV1(task)))) {
+                            // Session Work also discovers newly assigned Tasks. The pushed event carries
+                            // Task addresses, so ask the owner once to determine current membership.
+                            if (change === undefined || (input.includeNativeTaskFacts && input.sessions.length > 0
+                                && change.kind === 'internalTasks')) {
                                 void refreshSource(source);
+                            } else if (change.kind === 'internalTasks') {
+                                const changedKeys = new Set(change.tasks.map(buildTaskResourceChangeEntityIdV1));
+                                const linkedRefs = states.get(source)?.result?.linkedRefs ?? [];
+                                if ([...changedKeys].some(key => pickedKeys.has(key))
+                                    || linkedRefs.some(ref => {
+                                        if (ref.kind !== 'task') return false;
+                                        const key = nativeTaskKey(ref.qualifiedId.id);
+                                        return key !== null && changedKeys.has(key);
+                                    })) void refreshSource(source);
                             }
                         } });
                     stops.push(watch.dispose);
@@ -120,6 +132,7 @@ export function subscribeBoardTaskItems(input: Parameters<typeof readBoardTaskIt
 /** Resolves only demanded work through the existing current client registration; stores no task data. */
 export async function readBoardTaskItems(input: Readonly<{
     serverId: string;
+    includeNativeTaskFacts?: true;
     refs: readonly BoardItemRefV1[];
     sessions: readonly Readonly<{ serverId: string; sessionId: string }>[];
     sources: readonly BoardTaskSource[];
@@ -171,8 +184,10 @@ export async function readBoardTaskItems(input: Readonly<{
                 }
                 bucket.push(ref);
             }
+            const includeNativeTaskFacts = source.pluginId === TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1
+                ? input.includeNativeTaskFacts : undefined;
             const { discovery, resolved } = await registration.read({ serverId: input.serverId, sessionIds,
-                itemIds: selectedItemIds }, owner.context);
+                itemIds: selectedItemIds, includeNativeTaskFacts }, owner.context);
             result.complete = discovery.complete;
             const linked = discovery.itemIds;
             const linkedSet = new Set(linked);
@@ -184,9 +199,14 @@ export async function readBoardTaskItems(input: Readonly<{
                 if (explicit) {
                     for (const ref of explicit) result.entries.push([buildWorkBoardItemKeyV1(ref), item]);
                 }
-                // A source lookup discovers candidates; the same returned live link facts prove filter membership.
-                if (!item || !linkedSet.has(id) || !item.linkedSessions.some(session =>
-                    areServerProfileIdentifiersEquivalent(session.serverId, input.serverId) && sessionIdSet.has(session.sessionId))) continue;
+                if (!item || !linkedSet.has(id)) continue;
+                // Session Work uses the built-in Task source's admitted job membership.
+                if (!includeNativeTaskFacts || !item.task) {
+                    const linkedToSession = item.linkedSessions.some(session =>
+                        areServerProfileIdentifiersEquivalent(session.serverId, input.serverId) && sessionIdSet.has(session.sessionId));
+                    const assigneeSessionId = item.task?.assigneeSessionId;
+                    if (!linkedToSession && !(assigneeSessionId !== undefined && sessionIdSet.has(assigneeSessionId))) continue;
+                }
                 const ref: Extract<BoardItemRefV1, { kind: 'task' }> = explicit?.[0] ?? { kind: 'task', pluginId: source.pluginId, qualifiedId: { serverId: input.serverId, id } };
                 const key = buildWorkBoardItemKeyV1(ref);
                 result.linked.push(ref);

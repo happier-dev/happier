@@ -737,7 +737,11 @@ describe('Popover web portal interaction readiness', () => {
 
     // The Voice top bar: one anchor wrapper holds the Start/End mark and, after it, the label that opens the glance.
     // Its first control is not the one that opened the popover; Enter there would end the conversation.
-    it.each(['escape', 'selection'] as const)('returns %s focus to the control that opened it, not the first control of its anchor wrapper', async (close) => {
+    it.each([
+        { close: 'escape', yieldAnchor: false },
+        { close: 'selection', yieldAnchor: false },
+        { close: 'escape', yieldAnchor: true },
+    ] as const)('returns $close focus to the opener (yielded anchor: $yieldAnchor)', async ({ close, yieldAnchor }) => {
         const { Popover } = await import('./Popover');
         const portalTarget = document.createElement('div');
         const container = document.createElement('div');
@@ -746,34 +750,35 @@ describe('Popover web portal interaction readiness', () => {
         const originalGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
         const originalRequestAnimationFrame = globalThis.requestAnimationFrame;
         const originalCancelAnimationFrame = globalThis.cancelAnimationFrame;
+        const originalFocus = HTMLElement.prototype.focus;
 
         function PillHarness() {
             const [open, setOpen] = React.useState(false);
             const anchorRef = React.useRef<HTMLDivElement>(null);
             return (
                 <ModalPortalTargetProvider target={portalTarget}>
-                    <div ref={anchorRef}>
+                    <div ref={anchorRef} inert={yieldAnchor && open}>
                         <button type="button" data-testid="pill-mark">End</button>
                         <button type="button" data-testid="pill-label" onClick={() => setOpen(true)}>Voice</button>
-                        {open ? (
-                            <Popover
-                                open={open}
-                                anchorRef={anchorRef}
-                                focusReturnRef={anchorRef}
-                                autoFocusOnOpen
-                                placement="bottom"
-                                backdrop={false}
-                                portal={{ web: true, native: true }}
-                                onRequestClose={() => setOpen(false)}
-                            >
-                                {({ requestClose }) => (
-                                    <button type="button" data-testid="pill-glance-gear" onClick={() => requestClose('selection')}>
-                                        Settings
-                                    </button>
-                                )}
-                            </Popover>
-                        ) : null}
                     </div>
+                    {open ? (
+                        <Popover
+                            open={open}
+                            anchorRef={anchorRef}
+                            focusReturnRef={anchorRef}
+                            autoFocusOnOpen
+                            placement="bottom"
+                            backdrop={false}
+                            portal={{ web: true, native: true }}
+                            onRequestClose={() => setOpen(false)}
+                        >
+                            {({ requestClose }) => (
+                                <button type="button" data-testid="pill-glance-gear" onClick={() => requestClose('selection')}>
+                                    Settings
+                                </button>
+                            )}
+                        </Popover>
+                    ) : null}
                 </ModalPortalTargetProvider>
             );
         }
@@ -781,6 +786,10 @@ describe('Popover web portal interaction readiness', () => {
         HTMLElement.prototype.getBoundingClientRect = () => rect(100, 100, 180, 40);
         globalThis.requestAnimationFrame = (callback) => window.setTimeout(() => callback(0), 0);
         globalThis.cancelAnimationFrame = (handle) => window.clearTimeout(handle);
+        // jsdom forwards inert markup but does not implement the browser's focus exclusion.
+        HTMLElement.prototype.focus = function (this: HTMLElement, options) {
+            if (!this.closest('[inert]')) originalFocus.call(this, options);
+        };
 
         try {
             await act(async () => {
@@ -811,6 +820,7 @@ describe('Popover web portal interaction readiness', () => {
             HTMLElement.prototype.getBoundingClientRect = originalGetBoundingClientRect;
             globalThis.requestAnimationFrame = originalRequestAnimationFrame;
             globalThis.cancelAnimationFrame = originalCancelAnimationFrame;
+            HTMLElement.prototype.focus = originalFocus;
             portalTarget.remove();
             container.remove();
         }

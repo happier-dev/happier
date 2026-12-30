@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { Modal } from '@/modal';
 import {
   SessionMessageAccountActorV1Schema,
   type SessionMessageAccountActorV1,
@@ -27,6 +28,12 @@ import {
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
+import { PLUGIN_MANIFEST } from '@happier-dev/plugins-triage/manifest';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
+import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarationProjection';
+import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { normalizePluginInstalledUiDeclarations } from '@/sync/domains/plugins/ui/projection';
 import type { SessionDiscussionDraftMutationAttempt } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { SessionDraftMutateRequestV2Schema, SessionDraftMutateResponseV2Schema, type SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
@@ -203,6 +210,7 @@ const snapshot = {
         | 'error'
         | 'revoked',
       errorCode: null as string | null,
+      hadContent: true,
       hasMoreOlder: false,
       summary: {
         id: 'discussion-a',
@@ -421,6 +429,7 @@ vi.mock(
     TranscriptListShell: (props: {
       data: readonly unknown[];
       renderItem: (input: { item: unknown }) => React.ReactNode;
+      footer?: React.ReactNode;
     }) => {
       transcriptProps.current = props;
       return (
@@ -430,6 +439,7 @@ vi.mock(
               {props.renderItem({ item })}
             </React.Fragment>
           ))}
+          {props.footer}
         </>
       );
     },
@@ -478,8 +488,12 @@ vi.mock('@/components/discussions/DiscussionComposer', () => ({
   },
 }));
 vi.mock('@/components/discussions/useDiscussionDraft', () => ({
-  useDiscussionDraft: () => draftState,
+  // As the owner: a page that leaves the text to its composer reads none here.
+  useDiscussionDraft: ({ composer }: { composer?: boolean }) => composer === false
+    ? Object.create(draftState, { text: { value: '' }, mentions: { value: [] } })
+    : draftState,
   useDiscussionDraftComposerValue: () => draftState,
+  useDiscussionDraftHasText: () => draftState.text.trim() !== '',
 }));
 vi.mock('@/components/sessions/shell/sessionViewStableSession', () => ({
   useSessionViewShellSession: () => shellSession.current,
@@ -1875,7 +1889,7 @@ describe('DiscussionDetailsView selection', () => {
     expect(pane.openDetailsTab).toHaveBeenCalledWith(
       expect.objectContaining({
         kind: 'executionRun',
-        resource: { kind: 'executionRun', runId: 'run-linked' },
+        resource: { kind: 'executionRun', runId: 'run-linked', sessionId: 'session-a' },
       }),
       { intent: 'preview' },
     );
@@ -2184,6 +2198,55 @@ describe('DiscussionDetailsView selection', () => {
       screen.findByTestId('session-discussion-message-actor-message-agent')
         ?.props.children,
     ).toBe('Codex');
+  });
+
+  it.each([
+    { name: 'returned by Home', returned: true, asker: 'session-a' },
+    { name: 'not returned by Home', returned: false, asker: 'session-a' },
+    { name: 'followed, but asked by another Session', returned: true, asker: 'session-other' },
+  ])('shows an answer Home gave back to the asking Session as sent and keeps the button for others ($name)', async ({ returned, asker }) => {
+    const messages = snapshot.threads['discussion-a']
+      .messages as unknown as Array<
+      (typeof snapshot.threads)['discussion-a']['messages'][number]
+    >;
+    const agent = messages[1]!;
+    const { messageRef: _agentRef, ...base } = agent;
+    messages[1] = openedMessage({ ...base, producerV1: { v: 1, kind: 'agent', sessionId: asker } });
+    messages.push(openedMessage({
+      ...base,
+      id: 'message-answer',
+      seq: 3,
+      createdAt: 3,
+      replyTarget: { kind: 'message', messageId: 'message-agent' },
+      producerV1: { v: 1, kind: 'agent', sessionId: 'session-reviewer',
+        replyReturn: { serverId: 'srv_discussion_selection_a', requestLocalId: 'request-a', outcome: 'answer' },
+        actionRequestAttributionV1: { requestRef: 'request-ref', requester: { serverId: 'srv_discussion_selection_a', accountId: 'viewer' },
+          persona: { serverId: 'srv_discussion_selection_a', sessionId: 'session-reviewer' }, origin: null } },
+      ...(returned ? { addressingV1: { throughSeq: 3, participantSessionIds: ['session-a'], watcherSessionIds: ['session-a'] } } : {}),
+      content: { v: 1, parts: [{ t: 'text', text: 'Take the smaller change' }] },
+    }));
+    const settled = returned && asker === 'session-a';
+    try {
+      const screen = await renderScreen(
+        <DiscussionDetailsView
+          target={{
+            kind: 'discussion',
+            address: { serverId: 'srv_discussion_selection_a' },
+            discussionId: 'discussion-a',
+          }}
+          active
+        />,
+      );
+      expect(screen.findByTestId('discussion-reply-send:message-answer:receipt') !== null).toBe(settled);
+      expect(screen.findByTestId('discussion-reply-send:message-answer:send') !== null).toBe(!settled);
+      const menu = dropdownProps.byKey.get('session-discussion-message-menu-message-answer');
+      expect(((menu?.items ?? []) as ReadonlyArray<{ id: string }>).some(({ id }) => id === 'send')).toBe(settled);
+      // The Agent wrote the question; the person only approved it.
+      expect(screen.findByTestId('session-discussion-message-attribution-message-answer')).toBeNull();
+    } finally {
+      messages.pop();
+      messages[1] = agent;
+    }
   });
 
   it('leaves Open run to the Run itself: neither a Session answer in a Workflow round nor the Workflow\'s own result repeats it', async () => {
@@ -2793,7 +2856,7 @@ describe('DiscussionDetailsView selection', () => {
     expect(repositoryRetry).toHaveBeenCalledWith('post-local-unknown');
   });
 
-  it('keeps retained messages and draft visible offline while disabling mutation controls', async () => {
+  it('keeps messages visible and takes a reply offline while disabling rename and archive', async () => {
     snapshot.threads['discussion-a'].status = 'offline';
     snapshot.threads['discussion-a'].errorCode = 'offline';
 
@@ -2814,7 +2877,8 @@ describe('DiscussionDetailsView selection', () => {
     expect(screen.getTextContent()).toContain(
       'You’re offline. Reconnect to continue.',
     );
-    expect(composerProps.current?.disabled).toBe(true);
+    // A reply written now waits and is sent once the Home answers again.
+    expect(composerProps.current?.disabled).toBe(false);
     expect(dropdownProps.current?.items).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ id: 'rename', disabled: true }),
@@ -3131,6 +3195,7 @@ describe('DiscussionDetailsView selection', () => {
         id: 'save-as-pattern',
         testID: 'discussion-save-as-pattern',
       }),
+      expect.objectContaining({ id: 'mentionInComposer', testID: 'discussion-mention-in-composer' }),
       expect.objectContaining({ id: 'restore', title: 'Restore Discussion' }),
       // An archived Discussion still says what its files hold (storage-view lab scene 5 A).
       expect.objectContaining({ id: 'storage', testID: 'discussion-storage' }),
@@ -3297,9 +3362,32 @@ describe('DiscussionDetailsView selection', () => {
       const unsentText = screen.findByTestId('session-discussion-revoked-draft');
       expect(unsentText?.props.selectable).toBe(true);
       expect(unsentText?.props.children).toBe('My unsent reply');
+      await press(screen, 'session-discussion-held-draft-copy');
+      expect(clipboard).toHaveBeenLastCalledWith('My unsent reply');
     } finally {
       thread.status = previousStatus;
       draftState.text = previousText;
+    }
+  });
+
+  it('keeps what somebody was writing when only their right to post ends, and Copy and close puts it away', async () => {
+    const { capabilities } = snapshot.threads['discussion-a'].summary;
+    const before = { postMessages: capabilities.postMessages, text: draftState.text };
+    capabilities.postMessages = false;
+    draftState.text = 'Free delivery from 50';
+    try {
+      const screen = await renderScreen(<DiscussionDetailsView active
+        target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }} />);
+      expect(screen.findByTestId('session-discussion-read-only')).not.toBeNull();
+      expect(screen.findByTestId('session-discussion-message-content-message-a')).not.toBeNull();
+      expect(screen.findByTestId('session-discussion-revoked-draft')?.props.children).toBe('Free delivery from 50');
+      await press(screen, 'session-discussion-held-draft-copy-close');
+      expect(clipboard).toHaveBeenLastCalledWith('Free delivery from 50');
+      expect(draftState.setComposer).toHaveBeenLastCalledWith({ text: '', mentions: [] });
+      expect(repositoryPost).not.toHaveBeenCalled();
+    } finally {
+      capabilities.postMessages = before.postMessages;
+      draftState.text = before.text;
     }
   });
 
@@ -3331,6 +3419,51 @@ describe('DiscussionDetailsView selection', () => {
     } finally {
       Object.assign(thread, previous);
     }
+  });
+
+  it('offers Make a task for ordered nonadjacent quotes without Ask Agent and keeps them when opening fails', async () => {
+    launchability.current = false;
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+    onTestFinished(() => { alert.mockRestore(); });
+    const thread = snapshot.threads['discussion-a'];
+    thread.messages.push(openedMessage({
+      id: 'message-b', discussionId: 'discussion-a', localId: null, seq: 3,
+      authorAccountId: 'mention-private-456', producerV1: null,
+      accountActor: SessionMessageAccountActorV1Schema.parse({
+        v: 1, accountId: 'mention-private-456',
+        profile: { firstName: 'Bob', lastName: null, username: null, avatarUrl: null },
+      }),
+      content: { v: 1, parts: [{ t: 'text', text: 'Use the checklist' }] },
+      mentionedAccountIds: [], createdAt: 3,
+    }));
+    const pluginUiProjection = normalizePluginInstalledUiDeclarations(projectPluginPortableUiDeclarationsV1(
+      PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST)), 'web');
+    const screen = await renderScreen(
+      <AppShellPluginUiProjectionValueProvider value={{
+        pluginUiProjection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
+        machineId: null, serverId: 'srv_discussion_selection_a', platform: 'web',
+        accountLifetime: captureActiveServerAccountScopeLifetime(),
+        reloadConnectedAccountProjection() {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {},
+      }}>
+        <DiscussionDetailsView
+          target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }}
+          active
+        />
+      </AppShellPluginUiProjectionValueProvider>,
+    );
+    await selectMessage(screen, 'message-b');
+    await selectMessage(screen, 'message-a');
+    expect(screen.findByTestId('session-discussion-selection-ask-agent')).toBeNull();
+    expect(screen.findByTestId('session-discussion-selection-make-task')).not.toBeNull();
+    await press(screen, 'session-discussion-selection-make-task');
+    expect(alert).toHaveBeenCalledWith(t('common.error'), t('session.collaboration.discussion.selection.makeTaskError'));
+    await press(screen, 'transcript-selection-copy');
+    expect(clipboard).toHaveBeenLastCalledWith(expect.stringMatching(/Alice[\s\S]*Please look @Liam Reed[\s\S]*Bob[\s\S]*Use the checklist/u));
+    expect(clipboard.mock.lastCall?.[0]).not.toContain('Agent result');
+    // The bar floats over the thread's end; what it covers is kept as end room, so the last message scrolls clear of it.
+    expect(screen.findByTestId('session-discussion-selection-room')).toBeNull();
+    act(() => { screen.findByTestId('session-discussion-selection-seat')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 600, height: 54 } } }); });
+    expect(screen.findByTestId('session-discussion-selection-room')!.props.style).toMatchObject({ height: 78 });
   });
 
   it('offers Ask Agent only while the Session can launch an interactive run', async () => {
@@ -3410,6 +3543,64 @@ describe('DiscussionDetailsView selection', () => {
     }
   });
 
+  const readers = (receipt: string, names: readonly string[]) => (_id: string, _signal?: AbortSignal, includeAudience?: true) => Promise.resolve({
+    kind: 'succeeded',
+    value: DiscussionParticipantsListResponseV1Schema.parse({
+      discussionId: 'discussion-a', ownerAccountId: 'viewer', access: 'owner', grants: [], participants: [],
+      ...(includeAudience ? { audiencePreview: { reviewedAudience: receipt, homeReadable: false, hasUnnamedReaders: false,
+        includesFutureTeamMembers: names.length > 1,
+        namedReaders: [{ accountId: 'viewer', name: 'Sarah' }, ...names.map(name => ({ accountId: name, name }))] } } : {}),
+    }),
+  });
+
+  it('names who can read a draft with files, and sends what was reviewed', async () => {
+    const target = { kind: 'discussion' as const, address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' };
+    const post = { v: 1, parts: [{ t: 'text', text: 'The price list' }] };
+    readParticipants.mockReset().mockImplementation(readers('seen-once', ['Pasqual']));
+    const screen = await renderScreen(<DiscussionDetailsView target={target} active />);
+
+    // Ordinary text asks nothing about its readers.
+    expect(readParticipants.mock.calls.some(call => call[2] === true)).toBe(false);
+    expect(composerProps.current?.isSendDisabled).toBe(false);
+
+    await act(async () => { (composerProps.current?.onCarriesMaterialChange as (carries: boolean) => void)(true); });
+    expect(screen.findByTestId('session-discussion-visible-to')).not.toBeNull();
+    expect(screen.getTextContent()).toContain('Visible to Pasqual');
+    await act(async () => { (composerProps.current?.onSend as (content: unknown) => void)(post); });
+    expect(repositoryPost).toHaveBeenLastCalledWith(expect.objectContaining({ reviewedAudience: 'seen-once' }));
+  });
+
+  it('sends nothing to somebody added in between, and lets the same post go out once its readers were reviewed again', async () => {
+    readParticipants.mockReset().mockImplementation(readers('seen-again', ['Pasqual', 'Lena']));
+    failedPost('discussion_audience_changed', 'retry');
+    const screen = await renderScreen(<DiscussionDetailsView active
+      target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }} />);
+    expect(screen.findByTestId('session-discussion-mutation-retry')).toBeNull();
+    expect(screen.getTextContent()).toContain('Not sent. More people can read this now.');
+    expect(screen.getTextContent()).toContain('Visible to Pasqual, Lena, and anyone who joins the Team later');
+    await press(screen, 'session-discussion-audience-review-send');
+    expect(repositoryRetry).toHaveBeenLastCalledWith('post-local-failed', undefined, { reviewedAudience: 'seen-again' });
+    await press(screen, 'session-discussion-audience-review-edit');
+    expect(draftState.releaseSubmittedAttempt).toHaveBeenCalled();
+    expect(repositoryDismiss).toHaveBeenCalledWith('post-local-failed');
+  });
+
+  it('holds a draft with files back while its readers cannot be checked, and asks again', async () => {
+    readParticipants.mockReset().mockImplementation(async (_id: string, _signal?: AbortSignal, includeAudience?: true) => includeAudience
+      ? { kind: 'failed', errorCode: 'offline' }
+      : { kind: 'succeeded', value: DiscussionParticipantsListResponseV1Schema.parse({
+        discussionId: 'discussion-a', ownerAccountId: 'viewer', access: 'owner', grants: [], participants: [] }) });
+    const screen = await renderScreen(<DiscussionDetailsView active
+      target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }} />);
+    await act(async () => { (composerProps.current?.onCarriesMaterialChange as (carries: boolean) => void)(true); });
+    expect(composerProps.current?.isSendDisabled).toBe(true);
+    const asked = readParticipants.mock.calls.filter(call => call[2] === true).length;
+    await press(screen, 'session-discussion-visible-to-retry');
+    expect(readParticipants.mock.calls.filter(call => call[2] === true).length).toBe(asked + 1);
+    await act(async () => { (composerProps.current?.onCarriesMaterialChange as (carries: boolean) => void)(false); });
+    expect(composerProps.current?.isSendDisabled).toBe(false);
+  });
+
   it('re-enables the composer after a definitive refusal, names the reason, and dismisses it with the draft intact', async () => {
     failedPost('discussion_invalid_mention', 'dismiss');
     draftState.text = 'Refused message';
@@ -3439,11 +3630,16 @@ describe('DiscussionDetailsView selection', () => {
     );
   });
 
-  it.each([true, false])('names who is missing and offers to invite them only to somebody who may (%s)', async (manageAccess) => {
-    failedPost('discussion_invalid_mention', 'dismiss');
+  it.each([
+    { manageAccess: true, sessionMention: false },
+    { manageAccess: false, sessionMention: false },
+    { manageAccess: true, sessionMention: true },
+  ])('names who is missing and offers to invite them only to somebody who may (%s)', async ({ manageAccess, sessionMention }) => {
+    failedPost(sessionMention ? 'discussion_access_forbidden' : 'discussion_invalid_mention', 'dismiss');
     const mutation = snapshot.mutations as Record<string, Record<string, unknown>>;
-    mutation['post-local-failed'] = { ...mutation['post-local-failed'], missingAccountIds: ['cara'], mentionedAccountIds: ['cara'],
-      content: { v: 1, parts: [{ t: 'mention', participant: { kind: 'account', accountId: 'cara' } }, { t: 'text', text: ' look' }] } };
+    const participant = sessionMention ? { kind: 'session', sessionId: 'review-session' } : { kind: 'account', accountId: 'cara' };
+    mutation['post-local-failed'] = { ...mutation['post-local-failed'], missingAccountIds: ['cara'], mentionedAccountIds: sessionMention ? [] : ['cara'],
+      content: { v: 1, parts: [{ t: 'mention', participant }, { t: 'text', text: ' look' }] } };
     const { capabilities } = snapshot.threads['discussion-a'].summary;
     const before = capabilities.manageAccess;
     capabilities.manageAccess = manageAccess;
@@ -3466,6 +3662,8 @@ describe('DiscussionDetailsView selection', () => {
         return;
       }
       expect(screen.findByTestId('session-discussion-mutation-dismiss')).toBeNull();
+      expect(screen.findByTestId('session-discussion-mutation-invite')?.props.accessibilityLabel)
+        .toBe(sessionMention ? 'Share and ask' : 'Invite and send');
       await press(screen, 'session-discussion-mutation-invite');
       expect(repositoryInviteMissing).toHaveBeenCalledWith('post-local-failed');
     } finally {
@@ -3487,7 +3685,9 @@ describe('DiscussionDetailsView selection', () => {
       />,
     );
 
-    expect(composerProps.current?.disabled).toBe(true);
+    // The next message can be written; it goes out once this one did.
+    expect(composerProps.current?.disabled).not.toBe(true);
+    expect(composerProps.current?.isSendDisabled).toBe(true);
     expect(
       screen.findByTestId('session-discussion-message-status-post-local-failed')
         ?.props.children,

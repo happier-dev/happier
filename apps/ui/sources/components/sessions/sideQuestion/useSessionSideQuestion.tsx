@@ -15,7 +15,7 @@ import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { useExecutionRunHeaders } from '@/hooks/session/useExecutionRunHeaders';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import type { ExecutionRunHeaderReference } from '@/sync/runtime/executionRuns/executionRunHeaderReads';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
 import { hasSessionSideQuestionPromotion } from '@/sync/domains/session/subagents/sideQuestions/deriveLastSessionSideQuestion';
 import {
@@ -87,6 +87,7 @@ export type SessionSideQuestionRun = SideQuestionPresentation & Readonly<{
   stop: () => void;
   /** Asks the same question again (a stopped, failed or unreachable Run); the question is kept. */
   askAgain: () => Promise<void>;
+  retryRead?: () => void;
   /** Appends the answer, or only `selectedText` when text in the answer was selected, then collapses to the chip. */
   addToMessage: (answer: string, selectedText?: string) => void;
   /** Resolves to a typed failure sentence, or null once the Run became a side chat. */
@@ -102,6 +103,7 @@ export type SessionSideQuestionAdmissionRefusal = SideQuestionPresentation & Rea
 /** Bare `/btw` with nothing to reopen: the surface asks for the question itself (the main draft is untouched). */
 export type SessionSideQuestionAsk = SideQuestionPresentationBase & Readonly<{
   kind: 'ask';
+  noteEdit?: () => void;
   ask: (question: string) => Promise<void>;
 }>;
 
@@ -131,9 +133,10 @@ export function useSessionSideQuestion(
     accountLifetime: ServerAccountScopeLifetime | null;
     actionExecutor: SessionComposerActionExecutor;
     machineOffline?: boolean;
+    editedAsk?: { current: StoredPresentation | null };
   }>,
 ): SessionSideQuestion | null {
-  const { sessionId, accountLifetime, actionExecutor } = params;
+  const { sessionId, accountLifetime, actionExecutor, editedAsk } = params;
   const scope = accountLifetime?.isCurrent() ? accountLifetime.scope : null;
   const state = useSessionSideQuestionState(sessionId, scope);
   const refusal = state.presentation === 'dismissed' ? undefined : state.refusal;
@@ -167,16 +170,15 @@ export function useSessionSideQuestion(
       ? headers.owner.read(source)
       : null;
   const readRun = read?.run;
-  const unavailable = read?.unavailable;
   const refusalMachineOffline = !!refusal && (params.machineOffline ?? false);
   const status = React.useMemo(
     () =>
       resolveSideQuestionStatus(
         { unread: state.unread, refusal },
-        { run: readRun, unavailable },
+        read,
         refusalMachineOffline,
       ),
-    [readRun, refusal, state.unread, unavailable, refusalMachineOffline],
+    [read, refusal, state.unread, refusalMachineOffline],
   );
   const [controlFailure, setControlFailure] = React.useState<ControlFailure | null>(null);
 
@@ -188,14 +190,21 @@ export function useSessionSideQuestion(
     const current = latest.current.scope;
     return current ? { scope: current, sessionId } : null;
   }, [sessionId]);
+  const noteEdit = React.useCallback(() => {
+    const current = target();
+    if (current && editedAsk) editedAsk.current = readSessionSideQuestionState(current);
+  }, [editedAsk, target]);
 
   // A new answer that lands while the chip is collapsed stays marked until it is opened.
   const phase = status.phase;
-  const previousPhase = React.useRef(phase);
+  const observedRun = readRun?.runId === runId;
+  const previousObservation = React.useRef<{ source: typeof source; scope: typeof scope; phase: typeof phase } | null>(null);
   React.useEffect(() => {
-    const settledNow =
-      previousPhase.current === 'running' && phase === 'answered';
-    previousPhase.current = phase;
+    const previous = previousObservation.current;
+    const settledNow = observedRun && previous !== null && previous.source === source
+      && areServerAccountScopesEqual(previous.scope, scope)
+      && previous.phase === 'running' && phase === 'answered';
+    previousObservation.current = observedRun ? { source, scope, phase } : null;
     const current = target();
     if (
       settledNow &&
@@ -205,7 +214,7 @@ export function useSessionSideQuestion(
     ) {
       markSessionSideQuestionUnread(current, runId);
     }
-  }, [phase, runId, target]);
+  }, [observedRun, phase, runId, scope, source, target]);
 
   // A reopen (collapsed → open, same question) rises from the chip; a question just asked rises from the field.
   const questionKey = refusal ? `refusal:${refusal.question}` : (run?.runId ?? null);
@@ -262,7 +271,8 @@ export function useSessionSideQuestion(
 
   const dismiss = React.useCallback(async () => {
     const current = target();
-    if (!current || setSessionSideQuestionRefusalPresentation(current, 'dismissed')) return;
+    if (!current || !accountLifetime?.isCurrent()
+      || setSessionSideQuestionRefusalPresentation(current, 'dismissed')) return;
     const currentRun = readSessionSideQuestionState(current).run;
     if (!currentRun) {
       dismissSessionSideQuestion(current, null);
@@ -276,17 +286,18 @@ export function useSessionSideQuestion(
         currentRun,
         latest.current.status.dismissStops,
         actionExecutor,
+        () => accountLifetime.isCurrent(),
       );
     } catch {
       result = null;
     }
     const message = readControlFailure(result);
-    if (!message) return;
+    if (!message || !accountLifetime.isCurrent()
+      || readSessionSideQuestionState(current).run?.runId !== currentRun.runId) return;
     // The chip stays; the surface opens on the refusal so its cause is read beside its fix (Stop and dismiss again).
     setControlFailure({ runId: currentRun.runId, message });
-    const now = target();
-    if (now && readSessionSideQuestionState(now).run?.runId === currentRun.runId) openSessionSideQuestion(now, currentRun);
-  }, [actionExecutor, target]);
+    openSessionSideQuestion(current, currentRun);
+  }, [accountLifetime, actionExecutor, target]);
 
   const reportPreviousStopFailure = React.useCallback(async (current: SessionSideQuestionTarget, stopPrevious: Promise<ActionExecuteResult> | null) => {
     if (!stopPrevious) return;
@@ -381,12 +392,13 @@ export function useSessionSideQuestion(
     async (openDetails: (runId: string) => void): Promise<string | null> => {
       const current = target();
       const currentRun = latest.current.state.run;
-      if (!current || !currentRun) return t('sideQuestion.promoteFailed');
+      if (!current || !currentRun || !accountLifetime?.isCurrent()) return t('sideQuestion.promoteFailed');
       const result = await promoteSessionSideQuestion(
         current,
         currentRun.runId,
         actionExecutor,
         openDetails,
+        () => accountLifetime.isCurrent(),
       );
       return result.ok
         ? null
@@ -395,10 +407,11 @@ export function useSessionSideQuestion(
             t('sideQuestion.promoteFailed'),
           );
     },
-    [actionExecutor, target],
+    [accountLifetime, actionExecutor, target],
   );
 
   const runState = readRun ?? null;
+  const retryRead = status.readFailure !== undefined ? headers.owner?.retryFailed : undefined;
   const open = state.presentation === 'open';
   const runControlFailure = controlFailure && controlFailure.runId === runId ? controlFailure.message : null;
   const runPrivateAnswer = privateAnswer && privateAnswer.runId === runId ? privateAnswer : null;
@@ -419,13 +432,14 @@ export function useSessionSideQuestion(
             setOpen,
             stop,
             askAgain,
+            retryRead,
             dismiss,
             registerCollapseMotion,
             addToMessage,
             promote,
           }
         : asking
-        ? { kind: 'ask', open, openOrigin: 'field', setOpen, dismiss, registerCollapseMotion, ask }
+        ? { kind: 'ask', open, openOrigin: 'field', setOpen, dismiss, registerCollapseMotion, ask, noteEdit }
         : null,
     [
       addToMessage,
@@ -433,11 +447,13 @@ export function useSessionSideQuestion(
       askAgain,
       asking,
       dismiss,
+      noteEdit,
       open,
       promote,
       registerCollapseMotion,
       refusal,
       retry,
+      retryRead,
       run,
       runControlFailure,
       runPrivateAnswer,

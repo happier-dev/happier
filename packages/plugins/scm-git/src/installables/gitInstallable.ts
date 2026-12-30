@@ -1,4 +1,5 @@
 export const GIT_INSTALLABLE_DEP_ID = 'git-cli';
+export const GIT_SCM_COMMAND = { installableKey: GIT_INSTALLABLE_DEP_ID, command: 'git' } as const;
 
 export const GIT_INSTALLABLE_DESCRIPTOR = Object.freeze({
   id: GIT_INSTALLABLE_DEP_ID,

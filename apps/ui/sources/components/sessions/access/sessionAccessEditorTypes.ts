@@ -152,6 +152,7 @@ export type SessionAccessEncryptionModel = Readonly<{
     progressLabel?: string;
     /** `Prepare now` / `Prepare again`; absent when this device can do nothing. */
     actionLabel?: string;
+    retryReadLabel?: string;
     reason?: SessionAccessUiReason;
     error?: SessionAccessUiError;
     showAllLabel: string;
@@ -239,6 +240,7 @@ export type SessionAccessEditorProps = Readonly<{
     onOpenFullSurface?: (handoff: SessionCollaborationHandoff) => void;
     /** The Session's in-app route for Copy link; absent before the Session exists. */
     linkPath?: string;
+    linkServerId?: string;
     /** Publication state and controls supplied by the Collaboration pane's one controller. */
     publicLink?: ShareSheetAdapter['publicLink'];
     /** A consumed host intent to open a row in the sheet's own expansion owner. */

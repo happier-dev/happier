@@ -48,6 +48,34 @@ afterEach(async () => {
     }
 });
 
+function createLedgerProviderWeb(now: () => number, isPaused: () => boolean) {
+    let deleted = false;
+    const fetch: typeof globalThis.fetch = async (url, init) => {
+        const location = new URL(String(url));
+        expect(location.origin).toBe('https://api.e2b.app');
+        if (location.pathname === '/v2/sandboxes' && init?.method === 'GET') return Response.json([]);
+        if (/^\/sandboxes\/sbx-[^/]+\/timeout$/.test(location.pathname) && init?.method === 'POST') {
+            return new Response(null, { status: 204 });
+        }
+        expect(location.pathname).toMatch(/^\/sandboxes\/sbx-[^/]+$/);
+        const sandboxId = location.pathname.slice('/sandboxes/'.length);
+        if (init?.method === 'DELETE') {
+            deleted = true;
+            return new Response(null, { status: 204 });
+        }
+        expect(init?.method).toBe('GET');
+        if (deleted) return new Response(null, { status: 404 });
+        return Response.json({
+            sandboxID: sandboxId,
+            state: isPaused() ? 'paused' : 'running',
+            endAt: new Date(now() + 3_600_000).toISOString(),
+            envdAccessToken: 'guest-token',
+            metadata: { 'happier-managed-id': sandboxId.slice('sbx-'.length) },
+        });
+    };
+    return { fetch, get deleted() { return deleted; } };
+}
+
 async function createCreditsHostedPreset(input: Readonly<{
     accountId: string;
     presetId: string;
@@ -389,11 +417,12 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
     it('H1: reuses a hibernated computer the Home provides ONLY via billed lease re-wake; refuses cleanly when credits are insufficient', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         // Ten minutes of a small computer, one full hold, and nothing after that.
+        const fundedCredits = 584;
         await inTx(tx => recordSandboxCreditEntryInTx(tx, {
             key: `grant:${account.id}`,
             accountId: account.id,
             kind: 'included',
-            credits: 584,
+            credits: fundedCredits,
         }));
 
         const presetId = randomUUID();
@@ -402,10 +431,14 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
 
         let clockMs = Date.now();
         const provisionSpy = vi.fn(async ({ managed }: { managed: { id: string } }) => ({
-            nativeResource: { sandboxId: `sbx-${managed.id}` },
+            nativeResource: { sandboxId: `sbx-${managed.id}`, managedId: managed.id },
             installationPublicKey: tweetnacl.sign.keyPair().publicKey,
         }));
-        const wakeStoppedSpy = vi.fn(async () => undefined);
+        const wakeStoppedSpy = vi.fn(async ({ managedId }: { managedId: string }) => {
+            const hold = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } });
+            expect(hold.status).toBe('reserved');
+            expect(hold.reservedCredits).toBeGreaterThan(0);
+        });
         const stopSpy = vi.fn(async () => undefined);
         const destroySpy = vi.fn(async (row: { id: string }) => {
             await db.managedMachine.update({
@@ -422,6 +455,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             provisionSandbox: provisionSpy,
             wakeStoppedMachine: wakeStoppedSpy,
             stopHostedMachine: stopSpy,
+            fetch: createLedgerProviderWeb(() => clockMs, () => stopSpy.mock.calls.length > wakeStoppedSpy.mock.calls.length).fetch,
             destroyHostedMachine: destroySpy,
             onError,
         });
@@ -460,8 +494,16 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             expect(allLeases[0]!.managedMachineId).toBe(firstManaged.id);
             expect(onError).not.toHaveBeenCalled();
 
-            // Third Run with insufficient remaining credits must refuse cleanly (never wake unbilled)
+            // Spend the renewed hold and let the same computer hibernate before asking it to wake again.
             await db.automationRun.update({ where: { id: secondRun.id }, data: { state: 'succeeded', finishedAt: new Date() } });
+            await db.machine.update({ where: { id: firstManaged.enrolledMachineId! }, data: { active: true, lastActiveAt: new Date() } });
+            clockMs = allLeases[0]!.expiresAt.getTime();
+            worker.wake();
+            await worker.settled();
+            const spentLease = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: firstManaged.id } });
+            expect(spentLease).toMatchObject({ status: 'hibernated', settledCredits: fundedCredits });
+            expect(stopSpy).toHaveBeenCalledTimes(2);
+
             const { run: thirdRun } = await admitRunForPreset(account.id, presetId);
             worker.wake();
             await worker.settled();
@@ -470,6 +512,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             expect(provisionSpy).toHaveBeenCalledTimes(1);
             expect(await db.automationRun.findUniqueOrThrow({ where: { id: thirdRun.id } }))
                 .toMatchObject({ state: 'failed', errorCode: 'insufficient_credits' });
+            expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: firstManaged.id } })).toEqual(spentLease);
         } finally {
             await worker.stop();
         }
@@ -524,30 +567,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             return enrollment;
         });
         const stopSpy = vi.fn(async () => undefined);
-        let deleted = false;
-        const providerFetch: typeof fetch = async (url, init) => {
-            const location = new URL(String(url));
-            expect(location.origin).toBe('https://api.e2b.app');
-            if (location.pathname === '/v2/sandboxes' && init?.method === 'GET') return Response.json([]);
-            if (/^\/sandboxes\/sbx-[^/]+\/timeout$/.test(location.pathname) && init?.method === 'POST') {
-                return new Response(null, { status: 204 });
-            }
-            expect(location.pathname).toMatch(/^\/sandboxes\/sbx-[^/]+$/);
-            const sandboxId = location.pathname.slice('/sandboxes/'.length);
-            if (init?.method === 'DELETE') {
-                deleted = true;
-                return new Response(null, { status: 204 });
-            }
-            expect(init?.method).toBe('GET');
-            if (deleted) return new Response(null, { status: 404 });
-            return Response.json({
-                sandboxID: sandboxId,
-                state: stopSpy.mock.calls.length ? 'paused' : 'running',
-                endAt: new Date(clockMs + 3_600_000).toISOString(),
-                envdAccessToken: 'guest-token',
-                metadata: { 'happier-managed-id': sandboxId.slice('sbx-'.length) },
-            });
-        };
+        const provider = createLedgerProviderWeb(() => clockMs, () => stopSpy.mock.calls.length > 0);
         const onError = vi.fn();
 
         const worker = startHostedPresetWorker({
@@ -555,7 +575,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             now: () => new Date(clockMs),
             provisionSandbox: provision,
             stopHostedMachine: stopSpy,
-            fetch: providerFetch,
+            fetch: provider.fetch,
             onError,
         });
 
@@ -589,7 +609,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
 
             // Decision 1D: expired running lease triggers a stop (never delete), settles compute immediately
             expect(stopSpy).toHaveBeenCalledTimes(1);
-            expect(deleted).toBe(false);
+            expect(provider.deleted).toBe(false);
             expect(provision).toHaveBeenCalledTimes(1);
             const settled = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } });
             expect(settled).toMatchObject({
@@ -640,7 +660,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
                     vi.useRealTimers();
                 }
                 expect(onError.mock.calls.map(([error]) => String(error))).toEqual([]);
-                expect(deleted).toBe(true);
+                expect(provider.deleted).toBe(true);
                 expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } }))
                     .toMatchObject({ allocation: 'confirmed-absent' });
                 expect(await readRun()).toMatchObject({ state: 'cancelled', finishedAt: new Date(clockMs) });
@@ -837,10 +857,12 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
         });
 
         const { emitHostedPresetWake } = await import('@/app/automations/automationScheduleWake');
+        const provider = createLedgerProviderWeb(Date.now, () => false);
         const worker = startHostedPresetWorker({
+            fetch: provider.fetch,
             redisEnabled: false,
             provisionSandbox: async ({ managed }) => ({
-                nativeResource: { sandboxId: `sbx-${managed.id}` },
+                nativeResource: { sandboxId: `sbx-${managed.id}`, managedId: managed.id },
                 installationPublicKey: tweetnacl.sign.keyPair().publicKey,
             }),
             onReadyPlacement,
@@ -863,6 +885,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
 
         const raceWorker = startHostedPresetWorker({
             redisEnabled: false,
+            fetch: provider.fetch,
             onReadyPlacement,
             onError: error => { throw error; },
         });

@@ -13,11 +13,12 @@ import { log, warn } from '@/utils/logging/log';
 import { storageSql } from '@/storage/storageSql';
 import { configuredHomeMonitorSqlPredicate } from '@/app/workers/homeMonitorStorage';
 
-import { isSandboxPlanSource, markAccountsChangedForPlanInTx, SANDBOX_PLAN_SOURCES, writeAccountPlanStatesInTx, type AccountPlanStateWriteEntry } from './accountPlanState';
+import { isSandboxPlanSource, markAccountChangedForPlanInTx, markAccountsChangedForPlanInTx, SANDBOX_PLAN_SOURCES, writeAccountPlanStatesInTx, type AccountPlanStateWriteEntry } from './accountPlanState';
 
 import {
     resolveAccountAllowances,
     resolveAccountPlan,
+    isSelfHostedLimitTable,
     resolveLimitTable,
     resolveTeamPlanLimits,
     withTeamAnalyticsPoolLimit,
@@ -180,7 +181,7 @@ function resolveWinningAccountEntitlement(
         planRenews: row.planRenews, supporterRing: row.supporterRing,
         ...(options.includeVoiceBilling === false ? {} : { planVoiceBillingBlocked: row.planVoiceBillingBlocked }) };
     const resolved = resolveAccountPlan({ account, table, now });
-    const personal = { account, resolved, team: null, teamPool: null, registeredMachinePool: null };
+    const personal = { account, resolved, planConfigAvailable: row.planConfigAvailable, team: null, teamPool: null, registeredMachinePool: null };
     if (!table.ok || !row.teamId || row.teamPaidSeats === null) return personal;
     const teamResolved = resolveTeamPlanLimits(table, row.teamPlanEndsAt, now);
     if (!teamResolved) return personal;
@@ -192,7 +193,7 @@ function resolveWinningAccountEntitlement(
     const registeredMachinePool = resolveRegisteredMachinePool(table, team, teamResolved.graceEndsAt);
     const teamPool = resolveTeamAccountPool(table, team, teamResolved, now);
     return {
-        account, team, teamPool, registeredMachinePool,
+        ...personal, team, teamPool, registeredMachinePool,
         resolved: teamPool ? {
             ...teamResolved,
             limits: {
@@ -217,8 +218,8 @@ export async function readAccountPlanEntitlementsInTx(
     const uniqueAccountIds = [...new Set(accountIds)];
     const entitlements = new Map<string, ReturnType<typeof resolveWinningAccountEntitlement>>();
     if (uniqueAccountIds.length === 0) return entitlements;
-    // Account entitlement SQL includes knownPlans (2x), higherPlans, sandbox sources, and scalar filters.
-    const fixedBindings = 64 + (table.ok ? table.planOrder.length * 4 : 0);
+    // Account entitlement SQL also binds the configured plans for the stored plan availability projection.
+    const fixedBindings = 64 + (table.ok ? table.planOrder.length * 5 : 0);
     for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1, fixedBindings })) {
         const rows = await readAccountEntitlementSqlRowsInTx(tx, {
             table,
@@ -271,7 +272,7 @@ export async function readAccountEntitlementPageInTx(tx: Tx, input: Readonly<{
         return { accountId: row.accountId, ownerKind: quotaTeamId ? 'team' as const : 'account' as const,
             ownerId: quotaTeamId ?? row.accountId,
             inGrace, graceEndsAt: winner.graceEndsAt,
-            planConfigAvailable: table.plans.size === 0 || row.plan === null || table.plans.has(row.plan),
+            planConfigAvailable: row.planConfigAvailable,
             effectivePlanId: row.effectivePlanId, effectivePlanSource: row.effectivePlanSource,
             effectivePlanEndsAt: row.effectivePlanEndsAt, nearLimit: row.nearLimit };
     });
@@ -286,7 +287,7 @@ async function readHostedBaseEntitlementInTx(
 ) {
     const entitlement = await readAccountPlanEntitlementInTx(tx, accountId, table, now, options);
     if (!entitlement) return { ok: false, error: 'account_not_found' } as const;
-    if (table.plans.size > 0 && entitlement.account.plan !== null && !table.plans.has(entitlement.account.plan)) {
+    if (!entitlement.planConfigAvailable) {
         return { ok: false, error: 'plan_config_unavailable' } as const;
     }
     return { ok: true, ...entitlement } as const;
@@ -306,27 +307,51 @@ export function managedServerEnrollmentKey(accountId: string, machineId: string)
 }
 
 export async function clearManagedServerEnrollmentsInTx(tx: Tx, accountId: string): Promise<void> {
+    await tx.machineRepairCredential.deleteMany({ where: { machine: { accountId } } });
     await tx.simpleCache.deleteMany({ where: { key: { startsWith: managedServerEnrollmentPrefix(accountId) } } });
 }
 
-function managedServerEnrollmentRows(accountId: string) {
+function managedServerEnrollmentRows(accountScope: Prisma.Sql, accountId: Prisma.Sql) {
     const { sql, identifier: id, mysql } = storageSql();
-    const prefix = managedServerEnrollmentPrefix(accountId);
-    const enrollmentKey = mysql ? sql.sql`CONCAT(${prefix}, machine.${id('id')})`
-        : sql.sql`${prefix} || machine.${id('id')}`;
+    const enrollmentKey = mysql
+        ? sql.sql`CONCAT(${MANAGED_SERVER_ENROLLMENT_PREFIX}, ${accountId}, ':', machine.${id('id')})`
+        : sql.sql`${MANAGED_SERVER_ENROLLMENT_PREFIX} || ${accountId} || ':' || machine.${id('id')}`;
     const enrolled = sql.sql`enrollment.${id('key')} IS NOT NULL`;
     const scope = sql.sql`
         FROM ${id('Machine')} machine
         LEFT JOIN ${id('SimpleCache')} enrollment ON enrollment.${id('key')} = (${enrollmentKey})
-        WHERE machine.${id('accountId')} = ${accountId}
-          AND machine.${id('kind')} = 'persistent'
+        WHERE ${accountScope} AND machine.${id('kind')} = 'persistent'
           AND machine.${id('revokedAt')} IS NULL AND machine.${id('replacedByMachineId')} IS NULL
     `;
-    return { sql, id, scope, enrolled };
+    return { scope, enrolled };
+}
+
+export async function* listInactiveManagedServerEnrollmentMachines(store: Pick<Tx, '$queryRaw'>, value: string, pageSize: number) {
+    const { sql, identifier: id } = storageSql();
+    let afterId: string | undefined;
+    while (true) {
+        const { scope } = managedServerEnrollmentRows(sql.sql`enrollment.${id('value')} = ${value}
+            AND machine.${id('active')} = false
+            ${afterId === undefined ? sql.empty : sql.sql`AND machine.${id('id')} > ${afterId}`}`, sql.sql`machine.${id('accountId')}`);
+        const rows: Array<{ id: string; accountId: string; lastActiveAt: Date }> = await store.$queryRaw(sql.sql`
+            SELECT machine.${id('id')}, machine.${id('accountId')}, machine.${id('lastActiveAt')}
+            ${scope}
+            ORDER BY machine.${id('id')}
+            LIMIT ${pageSize}
+        `);
+        yield* rows;
+        if (rows.length < pageSize) return;
+        afterId = rows[rows.length - 1]!.id;
+    }
+}
+
+function accountManagedServerEnrollmentRows(accountId: string) {
+    const { sql, identifier: id } = storageSql();
+    return { sql, id, ...managedServerEnrollmentRows(sql.sql`machine.${id('accountId')} = ${accountId}`, sql.sql`${accountId}`) };
 }
 
 export async function readAccountManagedServerEnrollmentsInTx(tx: Tx, accountId: string) {
-    const { sql, id, scope, enrolled } = managedServerEnrollmentRows(accountId);
+    const { sql, id, scope, enrolled } = accountManagedServerEnrollmentRows(accountId);
     const rows = await tx.$queryRaw<{ machineId: string }[]>(sql.sql`
         SELECT machine.${id('id')} AS ${id('machineId')}
         ${scope} AND ${enrolled} ORDER BY machine.${id('id')}
@@ -342,7 +367,7 @@ export function countAccountManagedServersInTx(tx: Tx, accountId: string): Promi
 export function countAccountManagedServersInTx(tx: Tx, accountId: string, enrollingMachineIds: readonly string[]):
     Promise<{ current: number; projected: number }>;
 export async function countAccountManagedServersInTx(tx: Tx, accountId: string, enrollingMachineIds?: readonly string[]) {
-    const { sql, id, scope, enrolled } = managedServerEnrollmentRows(accountId);
+    const { sql, id, scope, enrolled } = accountManagedServerEnrollmentRows(accountId);
     const uniqueEnrolling = enrollingMachineIds ? [...new Set(enrollingMachineIds)] : undefined;
     const enrollingChunks = uniqueEnrolling && uniqueEnrolling.length > 0
         ? portableQueryChunks({ values: uniqueEnrolling, bindingsPerValue: 1, fixedBindings: 6 })
@@ -378,21 +403,15 @@ export async function countAccountManagedServersInTx(tx: Tx, accountId: string, 
 export async function countAccountsManagedServersInTx(tx: Tx, accountIds: readonly string[]): Promise<ReadonlyMap<string, number>> {
     const uniqueAccountIds = [...new Set(accountIds)];
     if (uniqueAccountIds.length === 0) return new Map();
-    const { sql, identifier: id, mysql } = storageSql();
-    const prefix = mysql ? sql.sql`CONCAT(${MANAGED_SERVER_ENROLLMENT_PREFIX}, machine.${id('accountId')}, ':')`
-        : sql.sql`${MANAGED_SERVER_ENROLLMENT_PREFIX} || machine.${id('accountId')} || ':'`;
-    const enrollmentKey = mysql ? sql.sql`CONCAT(${prefix}, machine.${id('id')})`
-        : sql.sql`${prefix} || machine.${id('id')}`;
+    const { sql, identifier: id } = storageSql();
+    const accountId = sql.sql`machine.${id('accountId')}`;
     const counts = new Map<string, number>();
     for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+        const { scope, enrolled } = managedServerEnrollmentRows(sql.sql`${accountId} IN (${sql.join([...chunk])})`, accountId);
         const rows = await tx.$queryRaw<{ accountId: string; current: bigint | number }[]>(sql.sql`
-            SELECT machine.${id('accountId')} AS ${id('accountId')}, COUNT(DISTINCT machine.${id('id')}) AS ${id('current')}
-            FROM ${id('Machine')} machine
-            JOIN ${id('SimpleCache')} enrollment ON enrollment.${id('key')} = (${enrollmentKey})
-            WHERE machine.${id('accountId')} IN (${sql.join([...chunk])})
-              AND machine.${id('kind')} = 'persistent'
-              AND machine.${id('revokedAt')} IS NULL AND machine.${id('replacedByMachineId')} IS NULL
-            GROUP BY machine.${id('accountId')}`);
+            SELECT ${accountId} AS ${id('accountId')}, COUNT(DISTINCT machine.${id('id')}) AS ${id('current')}
+            ${scope} AND ${enrolled}
+            GROUP BY ${accountId}`);
         for (const row of rows) counts.set(row.accountId, Number(row.current));
     }
     return counts;
@@ -402,21 +421,70 @@ export async function countAccountServerMonitorsInTx(tx: Tx, accountId: string):
     return (await countAccountsServerMonitorsInTx(tx, [accountId])).get(accountId) ?? 0;
 }
 
-/** Count Home monitors in storage for the Account and Plans impact views. */
+/** Only a daemon target or a saved Machine service subject can draw on that Machine's enrollment. */
+function includedHomeMonitorSql(accountId: Prisma.Sql, envelope: Prisma.Sql) {
+    const { sql, identifier: id, dialect } = storageSql();
+    const field = (...path: string[]) => {
+        if (dialect === 'postgres') {
+            return sql.sql`(CASE WHEN ${envelope} IS JSON OBJECT THEN CAST(${envelope} AS jsonb) END #>> ${`{${path.join(',')}}`}::text[])`;
+        }
+        const jsonPath = `$.${path.join('.')}`;
+        return dialect === 'mysql'
+            ? sql.sql`CASE WHEN JSON_VALID(${envelope}) THEN JSON_UNQUOTE(JSON_EXTRACT(${envelope}, ${jsonPath})) END`
+            : sql.sql`CASE WHEN json_valid(${envelope}) THEN json_extract(${envelope}, ${jsonPath}) END`;
+    };
+    const { scope, enrolled } = managedServerEnrollmentRows(sql.sql`machine.${id('accountId')} = ${accountId}`, accountId);
+    return sql.sql`EXISTS (
+        SELECT 1 ${scope} AND ${enrolled} AND machine.${id('id')} IN (
+            CASE WHEN ${field('definition', 'kind')} = 'daemon_offline' THEN ${field('definition', 'target', 'machineId')} END,
+            CASE WHEN ${field('subject', 'kind')} = 'machineService' THEN ${field('subject', 'machineId')} END
+        )
+    )`;
+}
+
+function standaloneHomeMonitorPredicate() {
+    const { sql, identifier: id } = storageSql();
+    return sql.sql`automation.${id('deletedAt')} IS NULL AND ${configuredHomeMonitorSqlPredicate()}
+        AND NOT ${includedHomeMonitorSql(sql.sql`automation.${id('accountId')}`, sql.sql`trigger_row.${id('definitionEnvelope')}`)}`;
+}
+
+function homeMonitorRowsSql() {
+    const { sql, identifier: id } = storageSql();
+    return sql.sql`FROM ${id('AutomationTrigger')} trigger_row
+        JOIN ${id('Automation')} automation ON automation.${id('id')} = trigger_row.${id('automationId')}`;
+}
+
+/** Read the standalone usage only when the proposed placement adds a standalone check. */
+export async function readHomeMonitorPlacementUsageInTx(tx: Tx, accountId: string, nextEnvelope: string,
+    currentStandaloneCandidate: { envelope: string | null } | null): Promise<number | null> {
+    const { sql, identifier: id, dialect } = storageSql();
+    const envelopeParam = (raw: string | null) => dialect === 'postgres' ? sql.sql`${raw}::text` : sql.sql`${raw}`;
+    const account = sql.sql`${accountId}`;
+    const alreadyCounts = currentStandaloneCandidate
+        ? sql.sql`OR NOT ${includedHomeMonitorSql(account, envelopeParam(currentStandaloneCandidate.envelope))}`
+        : sql.empty;
+    const rows = await tx.$queryRaw<{ current: bigint | number | null }[]>(sql.sql`
+        SELECT CASE WHEN ${includedHomeMonitorSql(account, envelopeParam(nextEnvelope))} ${alreadyCounts} THEN NULL
+            ELSE (SELECT COUNT(*) ${homeMonitorRowsSql()}
+                WHERE automation.${id('accountId')} = ${accountId} AND ${standaloneHomeMonitorPredicate()})
+        END AS ${id('current')}`);
+    const current = rows[0]?.current;
+    return current == null ? null : Number(current);
+}
+
+/** Count standalone Home monitors for the Account and Plans impact views. */
 export async function countAccountsServerMonitorsInTx(tx: Tx, accountIds: readonly string[]): Promise<ReadonlyMap<string, number>> {
     const uniqueAccountIds = [...new Set(accountIds)];
     const counts = new Map<string, number>();
     if (uniqueAccountIds.length === 0) return counts;
     const { sql, identifier: id } = storageSql();
-    const monitor = configuredHomeMonitorSqlPredicate();
+    const monitor = standaloneHomeMonitorPredicate();
     for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1,
         fixedBindings: monitor.values.length })) {
         const rows = await tx.$queryRaw<{ accountId: string; current: bigint | number }[]>(sql.sql`
             SELECT automation.${id('accountId')} AS ${id('accountId')}, COUNT(*) AS ${id('current')}
-            FROM ${id('AutomationTrigger')} trigger_row
-            JOIN ${id('Automation')} automation ON automation.${id('id')} = trigger_row.${id('automationId')}
-            WHERE automation.${id('accountId')} IN (${sql.join([...chunk])}) AND automation.${id('deletedAt')} IS NULL
-              AND ${monitor}
+            ${homeMonitorRowsSql()}
+            WHERE automation.${id('accountId')} IN (${sql.join([...chunk])}) AND ${monitor}
             GROUP BY automation.${id('accountId')}`);
         for (const row of rows) counts.set(row.accountId, Number(row.current));
     }
@@ -424,7 +492,7 @@ export async function countAccountsServerMonitorsInTx(tx: Tx, accountIds: readon
 }
 
 export function resolveAlwaysOnPlan(table: ResolvedLimitTable, plan: PlanDefinitionV1 | null, graceEndsAt: Date | null = null) {
-    const selfHosted = table.plans.size === 0;
+    const selfHosted = isSelfHostedLimitTable(table);
     const monthlyOffer = readAlwaysOnMonthlyOffer(table.config);
     const active = monthlyOffer !== null && plan?.id === monthlyOffer.plan.id && graceEndsAt === null;
     return { selfHosted, monthlyOffer, status: selfHosted ? 'included' as const : active ? 'active' as const : 'available' as const };
@@ -545,9 +613,19 @@ export async function setManagedServerEnrollmentInTx(
     const keys = machineIds.map(machineId => managedServerEnrollmentPrefix(accountId) + machineId);
     if (!input.enabled) {
         await lockAlwaysOnCapacityInTx(tx, [accountId]);
+        let removed = 0;
         for (const chunk of portableQueryChunks({ values: keys, bindingsPerValue: 1 })) {
-            await tx.simpleCache.deleteMany({ where: { key: { in: [...chunk] } } });
+            const result = await tx.simpleCache.deleteMany({ where: { key: { in: [...chunk] } } });
+            removed += result.count;
         }
+        for (const chunk of portableQueryChunks({ values: machineIds, bindingsPerValue: 1 })) {
+            await tx.machineRepairCredential.deleteMany({ where: { machineId: { in: [...chunk] } } });
+        }
+        const { retireManagedRepairHomeMonitorsInTx } = await import('@/app/workers/homeMonitorPlacement');
+        const { eraseManagedRepairReturnsInTx } = await import('@/app/machines/machineAutomaticRestart');
+        await retireManagedRepairHomeMonitorsInTx(tx, accountId, machineIds);
+        await eraseManagedRepairReturnsInTx(tx, accountId, machineIds);
+        if (removed > 0) await markAccountChangedForPlanInTx(tx, accountId);
         return null;
     }
     const table = resolveLimitTable(await readHomeEffectiveEnv({ tx }));
@@ -574,6 +652,7 @@ export async function setManagedServerEnrollmentInTx(
     for (const chunk of portableQueryChunks({ values: missingKeys, bindingsPerValue: 2 })) {
         await tx.simpleCache.createMany({ data: chunk.map(key => ({ key, value: 'alwaysOn' })) });
     }
+    if (missingKeys.length > 0) await markAccountChangedForPlanInTx(tx, accountId);
     return null;
 }
 
@@ -599,7 +678,7 @@ export function resolveHostedAccountLimits(
     entitlement: NonNullable<Awaited<ReturnType<typeof readAccountPlanEntitlementInTx>>>,
     capacity: AlwaysOnCapacity | null,
 ): HostedAccountLimitsResult {
-    if (table.plans.size > 0 && entitlement.account.plan !== null && !table.plans.has(entitlement.account.plan)) {
+    if (!entitlement.planConfigAvailable) {
         return { ok: false, error: 'plan_config_unavailable' };
     }
     const selfHosted = table.plans.size === 0;
@@ -643,25 +722,47 @@ export async function readHostedAccountLimitsInTx(
 
 export type CloudComputerSource = Readonly<{ team: Readonly<{ id: string; name: string }> | null; allowance: ResolvedAllowance }>;
 
+/** Teams in which this Account has a compute seat under this Home's plan policy. */
+export async function readSeatedComputeTeamsInTx(tx: Tx, accountId: string, now: Date, plansDecide: boolean) {
+    return await tx.teamMembership.findMany({
+        where: { accountId, ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, ...SEATED_TEAM_ROLE_WHERE,
+            team: plansDecide ? { ...paidTeamWhere(now), planVoiceBillingBlocked: false } : { archivedAt: null } },
+        select: { team: { select: { id: true, name: true, planEndsAt: true, managedDefaults: true } } }, orderBy: { teamId: 'asc' },
+    });
+}
+
+/** Only a current member gets the seat remedy for a paid Team. */
+export async function isPaidComputeTeamGuestInTx(tx: Tx, accountId: string, teamId: string, now: Date): Promise<boolean> {
+    return (await readPaidComputeTeamGuestTeamsInTx(tx, accountId, now, teamId)).length > 0;
+}
+
+/** The paid Teams that can give this current guest a seat. */
+export async function readPaidComputeTeamGuestTeamsInTx(tx: Tx, accountId: string, now: Date, teamId?: string) {
+    const memberships = await tx.teamMembership.findMany({
+        where: { accountId, ...(teamId === undefined ? {} : { teamId }),
+            ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, role: 'guest', team: paidTeamWhere(now) },
+        select: { team: { select: { id: true, name: true } } },
+        orderBy: { teamId: 'asc' },
+    });
+    return memberships.map(({ team }) => team);
+}
+
 /**
  * Where a person's hours of cloud computers come from, on a Home with plans: their own plan, and each Team they have a paid seat in.
  * Nobody wins here as for other limits, so the hours of one never stand in for another's.
  */
-export async function readCloudComputerSourcesInTx(tx: Tx, accountId: string, table: ResolvedLimitTable, now: Date): Promise<CloudComputerSource[]> {
+export async function readCloudComputerSourcesInTx(tx: Tx, accountId: string, table: ResolvedLimitTable, now: Date, seatedTeams?: Awaited<ReturnType<typeof readSeatedComputeTeamsInTx>>): Promise<CloudComputerSource[]> {
     const account = await tx.account.findUnique({ where: { id: accountId }, select: { plan: true, planSource: true, planEndsAt: true, planVoiceBillingBlocked: true } });
     if (!account) return [];
     const hours = (limits: AccountLimitsV1) => resolveAccountAllowances(limits, { selfHosted: false }).cloudComputerHoursPerMonth;
     // A failed payment ends the hours at once, not only with the month that was paid.
     const own = account.planVoiceBillingBlocked || account.plan !== null && !table.plans.has(account.plan) ? { kind: 'disabled' as const }
         : hours(resolveAccountPlan({ account, table, now }).limits);
-    const seats = await tx.teamMembership.findMany({
-        where: { accountId, ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, ...SEATED_TEAM_ROLE_WHERE, team: { ...paidTeamWhere(now), planVoiceBillingBlocked: false } },
-        select: { team: { select: { id: true, name: true, planEndsAt: true } } }, orderBy: { teamId: 'asc' },
-    });
-    return [{ team: null, allowance: own }, ...seats.flatMap(({ team: { planEndsAt, ...team } }) => {
+    const seats = seatedTeams ?? await readSeatedComputeTeamsInTx(tx, accountId, now, true);
+    return [{ team: null, allowance: own }, ...seats.flatMap(({ team: { id, name, planEndsAt } }) => {
         const resolved = resolveTeamPlanLimits(table, planEndsAt, now);
         const allowance = resolved && hours(resolved.limits);
-        return allowance && allowance.kind !== 'disabled' ? [{ team, allowance }] : [];
+        return allowance && allowance.kind !== 'disabled' ? [{ team: { id, name }, allowance }] : [];
     })];
 }
 
@@ -842,18 +943,17 @@ function checkFiniteAllowance(
 }
 
 /**
- * Enforces `registeredPersistentMachinesMax` against durable persistent registered Machines:
+ * Enforces `registeredPersistentMachinesMax` after staging a persistent registration:
  * - Counts ONLY `kind = 'persistent'`, `revokedAt = null`, `replacedByMachineId = null`
  * - Excludes ephemeral/one-off runners (callers skip for non-persistent kinds)
- * - Replacements (`replacesMachineId` matching an existing live persistent Machine of the Account)
- *   have net delta `0` and never hit the cap
+ * - Only replacing a previously counted Machine leaves the count unchanged
  * - Self-hosted servers return `unlimited` in 0 queries when unset
  */
 export async function admitRegisteredPersistentMachineInTx(
     tx: Tx,
     input: Readonly<{
         accountId: string;
-        replacesMachineId?: string | null;
+        registeredSlotDelta: 0 | 1;
         env: NodeJS.ProcessEnv;
         now?: Date;
     }>,
@@ -869,7 +969,7 @@ export async function admitRegisteredPersistentMachineInTx(
     const hosted = await readHostedAccountLimitsInTx(tx, input.accountId, input.env, now, { includeVoiceBilling: false });
     if (!hosted.ok) return hosted;
     const allowance = hosted.allowances.registeredPersistentMachinesMax;
-    if (allowance.kind === 'unlimited') return { ok: true, allowance };
+    if (allowance.kind === 'unlimited' || input.registeredSlotDelta === 0) return { ok: true, allowance };
     if (allowance.kind === 'disabled') {
         return applyHostedCapRolloutMode(
             { ok: false, error: 'registered_persistent_machines_limit', limit: 0, current: 0 },
@@ -878,26 +978,13 @@ export async function admitRegisteredPersistentMachineInTx(
             { cap: 'registeredPersistentMachinesMax', accountId: input.accountId },
         );
     }
-    const replacesExisting = input.replacesMachineId
-        ? (await tx.machine.count({
-            where: {
-                id: input.replacesMachineId,
-                accountId: input.accountId,
-                kind: 'persistent',
-                revokedAt: null,
-                replacedByMachineId: null,
-            },
-        })) > 0
-        : false;
-    if (replacesExisting) {
-        return { ok: true, allowance };
-    }
     const pool = hosted.registeredMachinePool;
     // Account registration already holds its Account lock. The shared capacity needs the Team lock as well.
     if (pool) await acquireTeamMutationLockInTx(tx, pool.teamId);
     const activePersistentMachines = await countRegisteredPersistentMachinesInTx(tx, input.accountId, pool, now);
     return applyHostedCapRolloutMode(
-        checkFiniteAllowance(allowance, activePersistentMachines, 1, 'registered_persistent_machines_limit'),
+        checkFiniteAllowance(allowance, activePersistentMachines - input.registeredSlotDelta, input.registeredSlotDelta,
+            'registered_persistent_machines_limit'),
         allowance,
         rolloutMode,
         { cap: 'registeredPersistentMachinesMax', accountId: input.accountId },
@@ -955,6 +1042,7 @@ export async function admitAutomationConcurrentRunInTx(
     accountId: string,
     env: NodeJS.ProcessEnv,
     now = new Date(),
+    readReplacedQueuedSlots?: () => Promise<number>,
 ): Promise<HostedCapAdmissionResult> {
     const rolloutMode = readHostedCapRolloutMode(env, 'HAPPIER_PLANS__AUTOMATION_RUNS_ROLLOUT_MODE');
     if (rolloutMode === 'off') return { ok: true, allowance: { kind: 'unlimited' } };
@@ -977,8 +1065,9 @@ export async function admitAutomationConcurrentRunInTx(
     }
     if (hosted.teamPool) await acquireTeamMutationLockInTx(tx, hosted.teamPool.teamId);
     const activeRuns = await countConcurrentAutomationRunsInTx(tx, accountId, hosted.teamPool);
+    const replacedQueuedSlots = await readReplacedQueuedSlots?.() ?? 0;
     return applyHostedCapRolloutMode(
-        checkFiniteAllowance(allowance, activeRuns, 1, 'automation_concurrent_runs_limit'),
+        checkFiniteAllowance(allowance, activeRuns - replacedQueuedSlots, 1, 'automation_concurrent_runs_limit'),
         allowance,
         rolloutMode,
         { cap: 'automationConcurrentRuns', accountId },
@@ -1116,8 +1205,7 @@ export class HostedGrowthPlacementPlanError extends Error {
 export async function requireHostedGrowthPlacementPlanInTx(tx: Tx, accountId: string, env: NodeJS.ProcessEnv, now = new Date()): Promise<void> {
     const hosted = await readHostedAccountLimitsInTx(tx, accountId, env, now, { includeVoiceBilling: false });
     if (!hosted.ok) throw new HostedGrowthPlacementPlanError(hosted.error);
-    if (hosted.allowances.growthGscSyncsPerMonth.kind === 'disabled'
-        && hosted.allowances.growthSocialJobsPerMonth.kind === 'disabled') {
+    if (Object.values(GROWTH_LIMIT_KEY_BY_METRIC).every(key => hosted.allowances[key].kind === 'disabled')) {
         throw new HostedGrowthPlacementPlanError('growth_plan_required');
     }
 }
@@ -1152,7 +1240,7 @@ export async function reserveHostedGrowthUsageInTx(tx: Tx, input: Readonly<{
     env: NodeJS.ProcessEnv;
     now: Date;
     units: number;
-}> & (Readonly<{ metric: HostedGrowthMetric; teamId?: string | null }>
+}> & (Readonly<{ metric: HostedGrowthMetric; teamId?: string | null; upTo?: number }>
     | Readonly<{ metric: HostedGrowthSpeedMetric; requestWindow: Readonly<{ seconds: number; allowance: number }> }>)) {
     if ('requestWindow' in input) {
         await requireHostedGrowthPlacementPlanInTx(tx, input.accountId, input.env, input.now);
@@ -1166,9 +1254,10 @@ export async function reserveHostedGrowthUsageInTx(tx: Tx, input: Readonly<{
     const allowance = hosted.allowance;
     const limit = allowance.kind === 'unlimited' ? MAX_HOSTED_USAGE_BUCKET_UNITS
         : allowance.kind === 'limited' ? Math.min(allowance.value, MAX_HOSTED_USAGE_BUCKET_UNITS) : 0;
-    return reserveHostedUsageBucketInTx(tx, { ownerKind: hosted.ownerKind, ownerId: hosted.ownerId,
+    const reservation = await reserveHostedUsageBucketInTx(tx, { ownerKind: hosted.ownerKind, ownerId: hosted.ownerId,
         accountId: input.accountId,
-        metric: input.metric, delta: input.units, limit, now: input.now });
+        metric: input.metric, delta: input.units, upTo: input.upTo, limit, now: input.now });
+    return reservation.ok ? { ...reservation, baseLimit: limit } : reservation;
 }
 
 function hostedAnalyticsOwnerKey(owner: string | Readonly<{ teamId: string }>): string {
@@ -1298,6 +1387,24 @@ export async function admitHostedAnalyticsEventsBatchInTx(
     return results;
 }
 
+/** The month's Analytics events the plan includes. The usage bucket adds granted events when it reserves. */
+export async function readHostedAnalyticsEventsAllowanceInTx(
+    tx: Tx,
+    owner: string | Readonly<{ teamId: string }>,
+    env: NodeJS.ProcessEnv,
+    now = new Date(),
+): Promise<HostedCapAdmissionResult> {
+    const table = resolveLimitTable(env);
+    if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
+    if (table.plans.size === 0) return { ok: true, allowance: { kind: 'unlimited' } };
+    if (typeof owner !== 'string') {
+        const hosted = await readHostedTeamLimitsInTx(tx, owner.teamId, env, now);
+        return hosted.ok ? { ok: true, allowance: hosted.value.pooledAllowances.hostedAnalyticsEventsPerMonth } : hosted;
+    }
+    const hosted = await readHostedAccountLimitsInTx(tx, owner, env, now);
+    return hosted.ok ? { ok: true, allowance: hosted.allowances.hostedAnalyticsEventsPerMonth } : hosted;
+}
+
 /** Canonical `hostedAnalyticsEventsPerMonth` admission owner. */
 export async function admitHostedAnalyticsEventsInTx(
     tx: Tx,
@@ -1307,35 +1414,15 @@ export async function admitHostedAnalyticsEventsInTx(
     env: NodeJS.ProcessEnv,
     now = new Date(),
 ): Promise<HostedCapAdmissionResult> {
-    const table = resolveLimitTable(env);
-    if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
-    if (table.plans.size === 0) return { ok: true, allowance: { kind: 'unlimited' } };
-    if (typeof owner !== 'string') {
-        const hosted = await readHostedTeamLimitsInTx(tx, owner.teamId, env, now);
-        if (!hosted.ok) return hosted;
-        const base = hosted.value.pooledAllowances.hostedAnalyticsEventsPerMonth;
-        const effectiveLimit = await readHostedUsageEffectiveLimitInTx(tx, { ownerKind: 'team', ownerId: owner.teamId,
-            period: formatUtcUsagePeriod(now), metric: 'analytics_events' },
-            base.kind === 'limited' ? base.value : base.kind === 'unlimited' ? Infinity : 0, now);
-        const allowance = base.kind === 'unlimited' ? base : { kind: 'limited' as const, value: effectiveLimit };
-        const admission = checkFiniteAllowance(allowance,
-            currentMonthEvents, Math.max(1, requestedEvents), 'hosted_analytics_events_limit');
-        return admission.ok ? { ok: true as const, allowance: base } : admission;
-    }
-    const hosted = await readHostedAccountLimitsInTx(tx, owner, env, now);
-    if (!hosted.ok) return hosted;
-    const base = hosted.allowances.hostedAnalyticsEventsPerMonth;
-    const effectiveLimit = await readHostedUsageEffectiveLimitInTx(tx, { ownerKind: 'account', ownerId: owner,
-        period: formatUtcUsagePeriod(now), metric: 'analytics_events' },
-        base.kind === 'limited' ? base.value : base.kind === 'unlimited' ? Infinity : 0, now);
-    const allowance = base.kind === 'unlimited' ? base : { kind: 'limited' as const, value: effectiveLimit };
-    const admission = checkFiniteAllowance(
-        allowance,
-        currentMonthEvents,
-        Math.max(1, requestedEvents),
-        'hosted_analytics_events_limit',
-    );
-    return admission.ok ? { ok: true as const, allowance: base } : admission;
+    const base = await readHostedAnalyticsEventsAllowanceInTx(tx, owner, env, now);
+    if (!base.ok || base.allowance.kind === 'unlimited') return base;
+    const effectiveLimit = await readHostedUsageEffectiveLimitInTx(tx, {
+        ...(typeof owner === 'string' ? { ownerKind: 'account' as const, ownerId: owner } : { ownerKind: 'team' as const, ownerId: owner.teamId }),
+        period: formatUtcUsagePeriod(now), metric: 'analytics_events',
+    }, base.allowance.kind === 'limited' ? base.allowance.value : 0, now);
+    const admission = checkFiniteAllowance({ kind: 'limited', value: effectiveLimit },
+        currentMonthEvents, Math.max(1, requestedEvents), 'hosted_analytics_events_limit');
+    return admission.ok ? base : admission;
 }
 
 /** Batched grace-start across one or more Accounts leaving a Team, resolving env, DB clock, entitlements & writes in sets. */

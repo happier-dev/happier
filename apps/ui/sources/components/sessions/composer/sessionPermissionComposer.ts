@@ -6,6 +6,7 @@ import type { SessionPermissionChoice } from '@/sync/ops/sessionPermissionChoice
 export type PermissionRedirectTarget = Readonly<{
     requestId: string;
     turnId: string;
+    requestCreatedAt?: number;
     label: string;
     choice: SessionPermissionChoice;
 }>;

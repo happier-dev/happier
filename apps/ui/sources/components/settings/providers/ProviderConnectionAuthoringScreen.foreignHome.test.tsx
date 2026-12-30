@@ -10,6 +10,7 @@ import { createProviderSettingsAccountHarness, createProviderSettingsHarness, in
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createCustomProviderDraft } from '@/providers/authoring/state';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 
@@ -30,6 +31,36 @@ function NavigationBoundary(props: React.PropsWithChildren) {
 }
 
 describe('Provider authoring addressed Account custody', () => {
+    it('keeps an active Home draft when the only online Machine first appears on another Home', async () => {
+        await account.restore({ serverIdentityId: 'srv_draft_active', machines: [] });
+        const peerServerId = await account.addHome({ name: 'Other Home', serverUrl: 'https://draft-peer.test',
+            serverIdentityId: 'srv_draft_peer', accountId: 'draft-peer', active: false });
+        const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
+        const { MachineAdministrationContextBar } = await import('../machines/MachineAdministrationContextBar');
+        const screen = await renderScreen(<NavigationBoundary><ProviderConnectionAuthoringScreen /></NavigationBoundary>);
+        const name = () => screen.findAllByTestId('settings-provider-authoring-name')
+            .find(node => typeof node.props.onChangeText === 'function')!;
+        const selection = (): React.ComponentProps<typeof MachineAdministrationContextBar>['selection'] => screen.findByType(MachineAdministrationContextBar).props.selection;
+        await waitForHomeGovernance(() => expect(name()).toBeDefined());
+        await React.act(async () => { name().props.onChangeText('Active Home draft'); });
+
+        await React.act(async () => {
+            await account.publishMachines(peerServerId, [createMachineFixture({ id: 'late-peer', activeAt: Date.now() })]);
+        });
+        await waitForHomeGovernance(() => expect(selection().candidates.map(candidate => candidate.target.machineId))
+            .toContain('late-peer'));
+        await flushHookEffects({ cycles: 2, turns: 3 });
+
+        expect(name().props.value).toBe('Active Home draft');
+        expect(selection().selectedTarget).toBeNull();
+
+        await React.act(async () => {
+            await account.publishMachines(account.serverId, [createMachineFixture({ id: 'late-own', activeAt: Date.now() })]);
+        });
+        await waitForHomeGovernance(() => expect(selection().selectedTarget?.machineId).toBe('late-own'));
+        expect(name().props.value).toBe('Active Home draft');
+    });
+
     it('retires a peer Account authoring draft on credential replacement while preserving same-Account metadata continuity', async () => {
         await account.restore({ serverIdentityId: 'srv_authoring_active', machines: [] });
         const peerServerId = await account.addHome({ name: 'Authoring peer', serverUrl: 'https://authoring-peer.test',

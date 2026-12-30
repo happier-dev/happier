@@ -18,6 +18,7 @@ export function createHappierTempDir(input: Readonly<{ purpose: string; root?: s
   boundary?: Readonly<{ platform?: NodeJS.Platform; windowsAcl?: SecureFileAclSync }>): string;
 export function removeHappierTempDir(directory: string): void;
 export function removeHappierTempDirAsync(directory: string): Promise<void>;
+export function reportTempDirCleanupFailure(error: unknown): void;
 export function readHappierTempDirOwner(directory: string): HappierTempDirOwnerV1 | null;
 export function readHappierTempDirOwnerForDirectory(directory: string, ownerUid?: number): HappierTempDirOwnerV1 | null;
 export function prepareHappierTempDirOwnerCleanup(directory: string, ownerUid?: number,

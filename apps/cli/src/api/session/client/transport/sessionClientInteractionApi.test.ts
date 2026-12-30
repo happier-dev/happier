@@ -1,8 +1,10 @@
+import { nativePendingVerifiedPresentWriter } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { AxiosError, AxiosHeaders } from 'axios';
 import type { SessionProviderInputConsumer } from '@/api/session/sessionClientPort';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
+import { createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY, type ManagedConnectionTransport } from '@happier-dev/connection-supervisor';
 
+import { SessionMetadataPrivacyUpgradeRequiredError } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { logger } from '@/ui/logger';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -12,16 +14,22 @@ import { createSessionClientRecoveryRuntime } from '../lifecycle/createSessionCl
 import { encodeBase64, encrypt } from '../../../encryption';
 import { runPermissionModePromptLoop, type PermissionModePromptLoopTurnOperations } from '@/agent/runtime/runPermissionModePromptLoop';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
+import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
 import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { registerPermissionModeMessageQueueBinding } from '@/agent/runtime/permissions/bindModeQueue';
-import type { UserMessage } from '@/api/types';
-import { assertSessionInputAdmissionReceiptForAuthorityV1, readSessionInputRequest, settleSessionInputRequestV1, withSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { quietClaimedFollowReport, type UserMessage } from '@/api/types';
+import { buildTrustedHostSessionInputAdmissionV1, assertSessionInputAdmissionReceiptForAuthorityV1, readSessionInputRequest, settleSessionInputRequestV1, withSessionInputAuthority, withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import * as sessionEncryption from '@/session/transport/encryption/sessionEncryptionContext';
 import { encryptSessionPayload, encryptStoredSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
-import { SessionPendingAdmissionSettlementRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
+import {
+  SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2,
+  SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2,
+} from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
+import { PENDING_INPUT_PROTOCOL_VERSION_V3 } from '@happier-dev/protocol/clientCompatibility/primitives';
+import { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1, SessionPendingAdmissionSettlementRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
 import { resolveAutonomousExchangeAfterTurnsV1 } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import type { SessionMessageContent } from '@/api/types';
 import { PassThrough } from 'node:stream';
@@ -92,6 +100,27 @@ function createSocketStub() {
     disconnect: vi.fn(),
   };
   return socket;
+}
+
+function createSocketSupervisorTransport(socket: ReturnType<typeof createSocketStub>): ManagedConnectionTransport {
+  return {
+    connect: async () => { socket.connected = true; },
+    disconnect: async () => { socket.connected = false; },
+    destroy: async () => undefined,
+    isConnected: () => socket.connected,
+    onConnected: (listener) => {
+      socket.on('connect', listener);
+      return () => { socket.off('connect', listener); };
+    },
+    onDisconnected: (listener) => {
+      socket.on('disconnect', listener);
+      return () => { socket.off('disconnect', listener); };
+    },
+    onError: (listener) => {
+      socket.on('connect_error', listener);
+      return () => { socket.off('connect_error', listener); };
+    },
+  };
 }
 
 function mockProviderSocketAck(response: { data: unknown }) {
@@ -329,23 +358,35 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     expect(axiosGetMock).not.toHaveBeenCalled();
   });
 
-  it('reports planned server restart events to the connection supervisor', () => {
+  it('waits for the Home’s announced restart interval before retrying', async () => {
+    vi.useFakeTimers();
     const socket = createSocketStub();
-    const reportProbeResult = vi.fn();
+    const probeReadiness = vi.fn(async () => ({ status: 'ready' as const }));
+    const supervisor = createManagedConnectionSupervisor({
+      ...DEFAULT_MANAGED_CONNECTION_POLICY,
+      probeReadiness,
+      createTransport: () => createSocketSupervisorTransport(socket),
+    });
     const api = createApi({
       getSocket: () => socket as never,
-      getSessionConnectionSupervisor: () => ({ reportProbeResult }) as never,
+      getSessionConnectionSupervisor: () => supervisor,
     });
+    try {
+      await supervisor.start();
+      api.installSessionSocketEventHandlers(socket as never);
+      probeReadiness.mockClear();
+      socket.trigger('server:restarting', { retryAfterMs: 7_000 });
+      socket.connected = false;
+      socket.trigger('disconnect', { reason: 'transport_close' });
 
-    api.installSessionSocketEventHandlers(socket as never);
-    socket.trigger('server:restarting', { retryAfterMs: 7_000 });
-
-    expect(reportProbeResult).toHaveBeenCalledWith({
-      status: 'retry_later',
-      retryAfterMs: 7_000,
-      reason: 'server_restarting',
-      errorMessage: 'Server restart in progress',
-    });
+      await vi.advanceTimersByTimeAsync(6_999);
+      expect(probeReadiness).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(probeReadiness).toHaveBeenCalledTimes(1);
+    } finally {
+      await supervisor.stop();
+      vi.useRealTimers();
+    }
   });
 
   it.each([true, false])('preserves a newer pending hint when an accepted materialization ACK omits its projection (materialized: %s)', async (didMaterialize) => {
@@ -359,24 +400,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     const supervisor = createManagedConnectionSupervisor({
       ...DEFAULT_MANAGED_CONNECTION_POLICY,
       probeReadiness: async () => ({ status: 'ready' }),
-      createTransport: () => ({
-        connect: async () => { socket.connected = true; },
-        disconnect: async () => { socket.connected = false; },
-        destroy: async () => undefined,
-        isConnected: () => socket.connected,
-        onConnected: (listener) => {
-          socket.on('connect', listener);
-          return () => { socket.off('connect', listener); };
-        },
-        onDisconnected: (listener) => {
-          socket.on('disconnect', listener);
-          return () => { socket.off('disconnect', listener); };
-        },
-        onError: (listener) => {
-          socket.on('connect_error', listener);
-          return () => { socket.off('connect_error', listener); };
-        },
-      }),
+      createTransport: () => createSocketSupervisorTransport(socket),
     });
     socketAckMock.mockImplementationOnce(async () => {
       runtime.applyPendingQueueState({ known: true, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 2 });
@@ -419,6 +443,36 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       await supervisor.stop();
       queue.close();
     }
+  });
+
+  it.each(['send', 'steer'] as const)('keeps the signed App owner Session permission policy on %s', async providerAction => {
+    const deliver = vi.fn<(message: UserMessage) => boolean>(() => true);
+    const localId = 'signed-app-owner';
+    socketAckMock.mockResolvedValueOnce({
+      ok: true, didMaterialize: true, didWrite: false, localId, pendingCount: 1, pendingVersion: 2,
+      message: {
+        id: null, seq: null, localId, messageRole: 'user',
+        inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine', actorAccountId: 'owner',
+          sessionRelationship: 'owner', verifiedPresentUser: true,
+          admittedTarget: { homeId: 'home', accountId: 'owner', sessionId: 's1', machineId: 'foreign-machine', installationId: 'foreign-installation' } },
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Owner prompt' } } },
+        createdAt: 1_000, updatedAt: 1_000, providerAction,
+        deliveryState: { mode: 'provider', unresolved: true },
+        requestedAction: { v: 1, kind: providerAction === 'steer' ? 'steer_if_active' : 'enqueue' },
+      },
+    }).mockResolvedValueOnce({ v: 1, result: { status: 'accepted', localId } });
+    const api = createApi({
+      getSessionConnectionSupervisor: () => ({ getState: () => ({ phase: 'online' }) }) as never,
+      getPendingQueueState: () => ({ known: true, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 }),
+      getStoredContentCryptoContext: () => ({ mode: 'plain', ctx: null }),
+      deliverMaterializedUserMessageToAgentQueue: deliver,
+    });
+
+    await expect(api.materializeNextPendingMessageSafely()).resolves.toMatchObject({ type: 'materialized', localId });
+    expect(deliver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      actionRequestAttributionV1: expect.objectContaining({ requester: null }),
+      [nativePendingVerifiedPresentWriter]: 'owner',
+    }), providerAction, expect.anything());
   });
 
   it.each([
@@ -546,6 +600,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       foregroundState: () => 'ready',
       getMetadataSnapshot: () => null,
       consume: () => false,
+      wasAcceptedDuringMaterialization: () => false,
       hasCustody: () => false,
       markCustody: () => undefined,
     })).resolves.toEqual({ type: 'unsupported', code: 'session_input_target_update_required' });
@@ -706,6 +761,176 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     expect(deliver).not.toHaveBeenCalled();
     expect(axiosPostMock.mock.calls.map(([url, body]) => [String(url).replace(/^.*\/v2\//, '/v2/'), body]))
       .toEqual([['/v2/sessions/s1/pending/unconfirmed/delivery/block', { reason: 'provider_rejected_before_acceptance' }]]);
+  });
+
+  it.each(['missing', 'different'] as const)('refuses to start the Run on a return with a %s native marker', async (proof) => {
+    const recipient = { kind: 'execution_run', runId: 'starter-run' } as const;
+    const sidechainId = 'starter-history';
+    const localId = 'returned-run';
+    const marker = { kind: 'execution_run', sessionId: 's1', runId: 'child-run', localId } as const;
+    const inputAdmissionReceipt = { v: 1, issuer: 'authenticatedMachine',
+      ...(proof === 'different' ? { startedWorkReturn: { ...marker, runId: 'another-child' } } : {}) };
+    const meta = withSessionInputRequestV1({}, { v: 1, producer: 'sessionAction', caller: { kind: 'host' }, permission: {},
+      returnedAnswer: { outcome: 'answer', delivery: 'wake', startedWork: marker } });
+    const socket = createSocketStub();
+    const contract = { mode: 'session_sync_v2_pending_input_v1' as const, runtimeActivity: 'v2' as const, pendingInput: 'v1' as const,
+      pendingInputProtocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V3, publisherAuthority: 'v1' as const, sessionConnectionEpoch: 1, socket };
+    const decisions: unknown[] = [];
+    socketAckMock.mockImplementation((event, body) => {
+      if (event === SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2) {
+        return { v: 2, ok: true, didMaterialize: true, didWrite: false, recipient, sidechainId, authorAccountId: null,
+          deliveryState: { mode: 'provider', unresolved: true }, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1,
+          message: { id: null, seq: null, localId, messageRole: 'user', inputAdmissionReceipt,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Child finished' }, meta } },
+            requestedAction: { v: 1, kind: 'enqueue' }, providerAction: 'send', createdAt: 1_000, updatedAt: 1_000 } };
+      }
+      if (event === SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1) {
+        decisions.push(body.decision);
+        return { v: 1, result: { status: 'rejected', code: 'session_input_untrusted_assertion' } };
+      }
+      expect(event).toBe(SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2);
+      return { v: 2, recipient, localId, result: { ok: true, didUpdate: true, pendingCount: 1, pendingBlockedCount: 1, pendingVersion: 2 } };
+    });
+    const api = createApi({
+      getSocket: () => socket as never,
+      getSessionSyncPendingInputServerContractResult: () => contract,
+      getSessionConnectionSupervisor: () => ({ getState: () => ({ phase: 'online' }) }) as never,
+      getStoredContentCryptoContext: () => ({ mode: 'plain' }),
+    });
+    const consume = vi.fn(() => true);
+    expect(await api.materializeNextExecutionRunPendingMessageSafely({
+      recipient, sidechainId, isCurrent: () => true, foregroundState: () => 'ready',
+      getMetadataSnapshot: () => null, consume, wasAcceptedDuringMaterialization: () => false,
+      hasCustody: () => false, markCustody: vi.fn(),
+    })).toEqual({ type: 'no_pending' });
+    expect(decisions).toEqual([expect.objectContaining({ kind: 'reject', code: 'session_input_untrusted_assertion' })]);
+    expect(consume).not.toHaveBeenCalled();
+  });
+
+  it('blocks a Run input the Home cannot confirm and delivers the next input to that Run', async () => {
+    const recipient = { kind: 'execution_run', runId: 'run-a' } as const;
+    const sidechainId = 'sidechain-a';
+    const crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy' as const } };
+    const refusal = 'provider_rejected_before_acceptance';
+    let blockedReason: string | undefined;
+    const consume = vi.fn(() => true);
+    const socket = createSocketStub();
+    const contract = { mode: 'session_sync_v2_pending_input_v1' as const, runtimeActivity: 'v2' as const, pendingInput: 'v1' as const,
+      pendingInputProtocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V3, publisherAuthority: 'v1' as const, sessionConnectionEpoch: 1, socket };
+    socketAckMock.mockImplementation((event, body) => {
+      if (event === SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2) {
+        const localId = blockedReason ? 'next-input' : 'unconfirmed';
+        return {
+          v: 2, ok: true, didMaterialize: true, didWrite: false, recipient, sidechainId, authorAccountId: 'person',
+          deliveryState: { mode: 'provider', unresolved: true },
+          pendingCount: 2, pendingBlockedCount: blockedReason ? 1 : 0, pendingVersion: blockedReason ? 3 : 1,
+          message: { id: null, seq: null, localId, messageRole: 'user', content: { t: 'encrypted', c: encryptStoredSessionPayload({
+            ...crypto, payload: { role: 'user', content: { type: 'text', text: localId } },
+          }) }, requestedAction: { v: 1, kind: 'enqueue' }, providerAction: 'send', createdAt: 1_000, updatedAt: 1_000 },
+        };
+      }
+      if (event === SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1) {
+        return body.localId === 'unconfirmed'
+          ? { v: 1, result: { status: 'rejected', code: 'session_input_source_authority_mismatch' } }
+          : { v: 1, result: { status: 'accepted', localId: body.localId } };
+      }
+      expect(event).toBe(SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2);
+      expect(body).toEqual({ v: 2, sessionId: 's1', recipient, localId: 'unconfirmed', reason: refusal });
+      blockedReason = body.reason;
+      return { v: 2, recipient, localId: body.localId,
+        result: { ok: true, didUpdate: true, pendingCount: 2, pendingBlockedCount: 1, pendingVersion: 2 } };
+    });
+    const mainQueueState = vi.fn(() => true);
+    const api = createApi({
+      getSocket: () => socket as never,
+      getSessionSyncPendingInputServerContractResult: () => contract,
+      getSessionConnectionSupervisor: () => ({ getState: () => ({ phase: 'online' }) }) as never,
+      getStoredContentCryptoContext: () => crypto,
+      applyPendingQueueState: mainQueueState,
+    });
+    const target = { recipient, sidechainId, isCurrent: () => true, foregroundState: () => 'ready' as const,
+      getMetadataSnapshot: () => null, consume, wasAcceptedDuringMaterialization: () => false,
+      hasCustody: () => false, markCustody: vi.fn() };
+
+    expect(await api.materializeNextExecutionRunPendingMessageSafely(target)).toEqual({ type: 'no_pending' });
+    expect(consume).not.toHaveBeenCalled();
+    expect(blockedReason).toBe(refusal);
+    expect(await api.materializeNextExecutionRunPendingMessageSafely(target)).toMatchObject({ type: 'materialized', localId: 'next-input' });
+    expect(consume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ localId: 'next-input', authorAccountId: 'person' }), undefined);
+    expect(axiosPostMock).not.toHaveBeenCalled();
+    expect(mainQueueState).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { previous: 'yolo', selected: 'default', unavailableOnce: false },
+    { previous: 'default', selected: 'yolo', unavailableOnce: false },
+    { previous: 'yolo', selected: 'default', unavailableOnce: true },
+  ] as const)('binds a refused retry to $selected before the Home metadata notification arrives (read unavailable once: $unavailableOnce)', async ({ previous, selected, unavailableOnce }) => {
+    const localId = 'retry-after-mode-selection';
+    const socket = createSocketStub();
+    const contract = { mode: 'session_sync_v2_pending_input_v1' as const,
+      runtimeActivity: 'v2' as const, pendingInput: 'v1' as const, publisherAuthority: 'v1' as const,
+      sessionConnectionEpoch: 1, socket };
+    const inputAdmissionReceipt = { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner', sessionRelationship: 'owner' } as const;
+    const authority = settleSessionInputRequestV1({
+      request: buildTrustedHostSessionInputAdmissionV1('ui').request,
+      inputAdmissionReceipt, currentSessionPermissionCeiling: previous,
+    });
+    const content = { t: 'plain', v: {
+      role: 'user', content: { type: 'text', text: 'Send this again' },
+      meta: withSessionInputAuthority({ permissionMode: previous }, authority),
+    } };
+    let receive: SessionProviderInputConsumer | undefined;
+    let visibleMetadata = createTestMetadata({ permissionMode: previous, permissionModeUpdatedAt: 1 });
+    let homeMetadata = visibleMetadata;
+    let canReadHome = !unavailableOnce;
+    let rearmed = false;
+    const session = createMutableApiSessionClientFixture({ sessionId: 's1', overrides: {
+      onUserMessage: handler => { receive = handler; },
+      getMetadataSnapshot: () => visibleMetadata,
+    } });
+    const { messageQueue } = createPermissionModeQueueState({ session,
+      agentTargetKey: 'agent:happier.agent.codex/codex', initialPermissionMode: previous });
+    const api = createApi({
+      getSocket: () => socket as never,
+      getSessionSyncPendingInputServerContractResult: () => contract,
+      getSessionConnectionSupervisor: () => ({ getState: () => ({ phase: 'online' }) }) as never,
+      getStoredContentCryptoContext: () => ({ mode: 'plain', ctx: null }),
+      getPendingQueueState: () => ({ known: true, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 2 }),
+      getMetadata: () => visibleMetadata,
+      syncSessionSnapshotFromServer: async () => {
+        expect(rearmed).toBe(true);
+        if (!canReadHome) return false;
+        visibleMetadata = homeMetadata;
+        return true;
+      },
+      deliverMaterializedUserMessageToAgentQueue: (message, providerAction, requestedAction) => receive?.({
+        ...message, pendingProviderAction: providerAction, pendingRequestedAction: requestedAction,
+      }) === true,
+    });
+    socketAckMock.mockImplementation(async (event: string) => {
+      if (event === 'session-pending-admission-settlement-v1') return { v: 1, result: { status: 'accepted', localId } };
+      expect(rearmed).toBe(true);
+      return { ok: true, didMaterialize: true, localId, didWrite: false, pendingCount: 1, pendingVersion: 3,
+        message: { id: null, seq: null, localId, messageRole: 'user', content, inputAdmissionReceipt,
+          sentAgainAfterRefusal: true, providerAction: 'send', createdAt: 1_000, updatedAt: 1_000,
+          deliveryState: { mode: 'provider', unresolved: true } } };
+    });
+
+    // Home has confirmed its mode write and rearmed the row. Its push is still held.
+    homeMetadata = createTestMetadata({ permissionMode: selected, permissionModeUpdatedAt: 2 });
+    rearmed = true;
+    expect(visibleMetadata.permissionMode).toBe(previous);
+    if (unavailableOnce) {
+      await expect(api.materializeNextPendingMessageSafely()).resolves.toMatchObject({ type: 'retryable_transport' });
+      expect(messageQueue.queue).toEqual([]);
+      canReadHome = true;
+    }
+    await expect(api.materializeNextPendingMessageSafely()).resolves.toMatchObject({ type: 'materialized', localId });
+    expect(messageQueue.queue).toMatchObject([{
+      message: { localId, text: 'Send this again' },
+      mode: { permissionMode: selected, causalPermissionAuthority: { admittedPermissionCeiling: selected } },
+    }]);
   });
 
   it.each(['e2ee', 'plain'] as const)('ends a Resume without a message where it started: nothing reaches the transcript or the Agent (%s)', async mode => {
@@ -987,6 +1212,43 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       { localId: 'held-blocked', deliveryStatus: { status: 'blocked', reason: 'team_access_removed' } },
       { localId: 'held-archived', deliveryStatus: { status: 'discarded', reason: 'dismissed_uncertain' } },
     ]);
+  });
+
+  it('steers into the nominated opening turn when Home accepts the waiting input', async () => {
+    const socket = createSocketStub();
+    socketAckMock.mockImplementation(async (event: string, payload: unknown) => {
+      if (event !== 'pending-materialize-next') return { v: 1, result: { status: 'accepted', localId: 'waiting-input' } };
+      if (typeof payload !== 'object' || payload === null || !('togetherWithLocalId' in payload)
+        || payload.togetherWithLocalId !== 'opening-input') {
+        return { ok: true, didMaterialize: false, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 6 };
+      }
+      return {
+        ok: true, didMaterialize: true, didWrite: true, localId: 'waiting-input',
+        pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 7,
+        message: { id: 'm2', seq: 2, localId: 'waiting-input', providerAction: 'steer', messageRole: 'user',
+          requestedAction: { v: 1, kind: 'enqueue' }, inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' },
+          content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'waiting' } } },
+          createdAt: 1, updatedAt: 1, deliveryState: { mode: 'provider', unresolved: true } },
+      };
+    });
+    const contract = {
+      mode: 'session_sync_v2_pending_input_v1' as const, runtimeActivity: 'v2' as const, pendingInput: 'v1' as const,
+      pendingInputProtocolVersion: 8, publisherAuthority: 'indeterminate' as const, sessionConnectionEpoch: 1, socket: socket as never,
+    };
+    const api = createApi({
+      getSocket: () => socket as never,
+      getSessionConnectionSupervisor: () => ({ getState: () => ({ phase: 'online' }) } as never),
+      getStoredContentCryptoContext: () => ({ mode: 'plain', ctx: null }),
+      getPendingQueueState: () => ({ known: true, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 6 }),
+      getPendingClaimForegroundState: () => 'active_steerable',
+      allowTogetherPendingDrain: () => true,
+      getSessionSyncPendingInputServerContractResult: () => contract,
+      deliverMaterializedUserMessageToAgentQueue: () => true,
+    });
+
+    await expect(api.materializeNextPendingMessageSafely({
+      togetherTurn: { localId: 'opening-input', signal: new AbortController().signal },
+    })).resolves.toMatchObject({ type: 'materialized', localId: 'waiting-input' });
   });
 
   it.each([true, false])('hands a claimed message to the Agent only while this computer does not hold it already (held: %s)', async held => {
@@ -1473,6 +1735,51 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       expect.objectContaining({ decision: expect.objectContaining({ kind: 'reject', code: 'session_input_muted' }) }));
   });
 
+  it.each([
+    { receiver: 'observer', delivery: 'next_turn', effectiveDelivery: null },
+    { receiver: 'starter', delivery: 'wake', effectiveDelivery: 'next_turn' },
+  ] as const)('replays a settled Follow input after the $receiver mutes its source', async ({ delivery, effectiveDelivery }) => {
+    const socket = createSocketStub();
+    const localId = 'settled-follow';
+    const followDeliveryV1 = { v: 1, delivery, event: { kind: 'update_posted' },
+      original: { sourceSessionId: 'worker', sourceMessage: { seq: 1, localId: 'report' } } } as const;
+    const host = buildTrustedHostSessionInputAdmissionV1('agent');
+    const request = { ...host.request, followDeliveryV1 };
+    const inputAdmissionReceipt = { v: 1 as const, issuer: 'authenticatedMachine' as const, followDeliveryV1,
+      admittedTarget: { homeId: 'home', accountId: 'owner', sessionId: 's1', machineId: 'machine', installationId: 'installation' } };
+    const authority = settleSessionInputRequestV1({ request, inputAdmissionReceipt, currentSessionPermissionCeiling: 'default' });
+    const content = { t: 'plain' as const, v: {
+      role: 'user', content: { type: 'text', text: 'report' }, meta: withSessionInputAuthority({}, authority),
+    } };
+    axiosGetMock.mockResolvedValue({ status: 200, data: { scopes: [{ kind: 'sender_session', sessionId: 'worker' }] } });
+    socketAckMock.mockResolvedValueOnce({ ok: true, didMaterialize: true, localId,
+      didWrite: false, pendingCount: 1, pendingVersion: 2,
+      message: { id: null, seq: null, localId, messageRole: 'user', content, inputAdmissionReceipt,
+        createdAt: 1_000, updatedAt: 1_000, providerAction: 'send', deliveryState: { mode: 'provider', unresolved: true } },
+    }).mockResolvedValueOnce({ v: 1, result: { status: 'alreadyAccepted', localId } });
+    const deliver = vi.fn((_message: UserMessage) => true);
+    const contractResult = { mode: 'session_sync_v2_pending_input_v1' as const,
+      runtimeActivity: 'v2' as const, pendingInput: 'v1' as const, publisherAuthority: 'v1' as const,
+      sessionConnectionEpoch: 1, socket };
+    const api = createApi({
+      getSocket: () => socket as never,
+      getSessionSyncPendingInputServerContractResult: () => contractResult,
+      getSessionConnectionSupervisor: () => ({ getState: () => ({ phase: 'online' }) }) as never,
+      getStoredContentCryptoContext: () => ({ mode: 'plain', ctx: null }),
+      getPendingQueueState: () => ({ known: true, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 }),
+      applyPendingQueueState: vi.fn(() => true),
+      readEffectiveClaimedFollow: async () => effectiveDelivery,
+      deliverMaterializedUserMessageToAgentQueue: deliver,
+    });
+
+    await expect(api.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' }))
+      .resolves.toMatchObject({ type: 'materialized', localId });
+    expect(socketAckMock).toHaveBeenNthCalledWith(2, SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1,
+      expect.objectContaining({ localId, decision: expect.objectContaining({ kind: 'admit', finalContent: content }) }));
+    expect(deliver).toHaveBeenCalledTimes(1);
+    expect(deliver.mock.calls[0]?.[0][quietClaimedFollowReport]).toBe(effectiveDelivery === 'next_turn' ? true : undefined);
+  });
+
   it('opens a protected encrypted row once during final readmission', async () => {
     const socket = createSocketStub();
     const localId = 'owned-action-input';
@@ -1654,7 +1961,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       const runtime = { beginTurnLifecycle() {}, sendTurnPrompt: nativeSend, steerInFlightTurn: nativeSteer,
         waitForTurnCompletion: async () => {}, subscribeRuntimeEvents: () => () => {}, respondToPermission: async () => {},
         cancelTurn: async () => {}, readSessionIdentity: () => ({ sessionId: 'native' }), updateSessionRuntimeConfig: async () => {},
-        resetOrDisposeRuntime: async () => {}, shouldResumeAfterPermissionModeChange: () => true } as unknown as PermissionModePromptLoopTurnOperations;
+        resetOrDisposeRuntime: async () => {} } as unknown as PermissionModePromptLoopTurnOperations;
       let shouldExit = false;
       if (delivery === 'steer') {
         assertSessionInputAdmissionReceiptForAuthorityV1({ authority, inputAdmissionReceipt: requestedOriginal.inputAdmissionReceipt });
@@ -1761,6 +2068,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     { state: 'discarded-during-steer-commit', mode: 'plain' },
     { state: 'missing-service', mode: 'plain' },
     { state: 'wrong-binding', mode: 'plain' },
+    { state: 'publisher-changed', mode: 'plain' },
   ] as const)('rechecks materialized Workflow input custody after host preparation ($state, $mode)', async ({ state, mode }) => {
     const socket = createSocketStub();
     const steering = state === 'discarded-during-steer-commit';
@@ -1780,18 +2088,25 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     let peerMessage: UserMessage | undefined;
     let discarded = false;
     let finalAdmissionRead = false;
+    const questions: string[] = [];
     socketAckMock.mockImplementation(async (event: string, input: unknown) => {
       if (event === 'session-pending-admission-settlement-v1') {
         const settlement = SessionPendingAdmissionSettlementRequestV1Schema.parse(input);
         if (settlement.decision.kind !== 'admit') throw new Error('Expected real receiver admission');
+        questions.push(finalContent ? `settle:${settlement.localId}` : 'admit');
         if (!finalContent) {
           finalContent = settlement.decision.finalContent;
           return { v: 1, result: { status: 'accepted', localId } };
         }
         finalAdmissionRead = true;
+        if (settlement.localId === localId) expect(settlement.decision.finalContent).toEqual(finalContent);
+        if (state === 'publisher-changed') {
+          return { v: 1, result: { status: 'rejected', code: 'session_input_unauthorized' } };
+        }
         return { v: 1, result: discarded && settlement.localId === localId ? { status: 'rejected', code: 'session_input_cancelled' }
           : { status: 'alreadyAccepted', localId: state === 'wrong-binding' ? 'foreign-input' : settlement.localId } };
       }
+      questions.push('claim');
       return { ok: true, didMaterialize: true, localId, didWrite: false,
         pendingCount: 1, pendingVersion: 2, message: { id: null, seq: null, localId, messageRole: 'user',
           content, inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' },
@@ -1802,6 +2117,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     axiosGetMock.mockImplementation(async (url: string) => {
       if (!url.includes('/messages/by-local-id/') || !finalContent) throw new Error(`Unexpected transport URL: ${url}`);
       const requestedLocalId = decodeURIComponent(url.slice(url.lastIndexOf('/') + 1));
+      questions.push(`lookup:${requestedLocalId}`);
       return { status: 200, data: { message: { id: 'committed-original', seq: 9, localId: requestedLocalId,
         messageRole: 'user', content: requestedLocalId === peerMessage?.localId ? { t: 'plain', v: {
           role: peerMessage.role, content: peerMessage.content, meta: peerMessage.meta,
@@ -1861,6 +2177,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       await vi.waitFor(() => expect(discarded).toBe(true));
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(finalAdmissionRead).toBe(true);
+      expect(questions).toEqual(['claim', 'admit', `settle:${localId}`]);
       expect(nativeSteer).not.toHaveBeenCalled();
       expect(rejectSteer).not.toHaveBeenCalled();
       expect(queue.size()).toBe(0);
@@ -1875,11 +2192,11 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       expect(queue.size()).toBe(2);
       expect(queue.queue[0].message).toBe(original);
     }
-    const nativeSend = vi.fn(async () => {});
+    const nativeSend = vi.fn(async () => { questions.push('agent'); });
     const runtime = { beginTurnLifecycle() {}, sendTurnPrompt: nativeSend, waitForTurnCompletion: async () => {},
       subscribeRuntimeEvents: () => () => {}, respondToPermission: async () => {}, cancelTurn: async () => {},
       readSessionIdentity: () => ({ sessionId: 'native' }), updateSessionRuntimeConfig: async () => {},
-      resetOrDisposeRuntime: async () => {}, shouldResumeAfterPermissionModeChange: () => true } as unknown as PermissionModePromptLoopTurnOperations;
+      resetOrDisposeRuntime: async () => {} } as unknown as PermissionModePromptLoopTurnOperations;
     await runPermissionModePromptLoop({ providerName: 'External Agent', agentMessageType: 'plugin:external-agent/agent', explicitPermissionMode: undefined,
       session, messageQueue: queue, permissionHandler: { setPermissionMode() {}, reset() {} }, runtime,
       createOverrideSynchronizer: () => ({ syncFromMetadata() {}, flushPendingAfterStart: async () => {} }),
@@ -1887,6 +2204,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       keepAlive() {}, setThinking() {}, sendReady() { shouldExit = queue.size() === 0; }, currentPermissionModeUpdatedAt: 0,
       setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {}, formatPromptErrorMessage: String,
       registerProviderAcceptedEffect() {}, checkpointLifecycle: { onBeforePromptDispatch: async () => {
+        questions.push('prepared');
         discarded = state === 'discarded' || state === 'discarded-with-peer';
       } },
       prepareHostContext: async () => state === 'discarded-during-host-commit'
@@ -1896,7 +2214,13 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     if (state === 'discarded-with-peer') expect(nativeSend).toHaveBeenCalledWith(expect.stringContaining('Preserve this peer'),
       expect.objectContaining({ localId: 'valid-peer', localIds: ['valid-peer'] }));
     expect(finalAdmissionRead).toBe(state !== 'missing-service');
-    if (state === 'missing-service' || state === 'wrong-binding') expect(observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
+    expect(questions).toEqual([
+      'claim', 'admit', 'prepared',
+      ...(state === 'missing-service' ? [] : [`settle:${localId}`]),
+      ...(state === 'discarded-with-peer' ? ['prepared', 'lookup:valid-peer', 'settle:valid-peer'] : []),
+      ...(state === 'valid' || state === 'discarded-with-peer' ? ['agent'] : []),
+    ]);
+    if (state === 'missing-service' || state === 'wrong-binding' || state === 'publisher-changed') expect(observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'rejected_before_effect', localId, retryable: state === 'missing-service' || state === 'wrong-binding',
     }));
     else {
@@ -2173,6 +2497,56 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     }));
     expect(handleSessionScopedUpdate).not.toHaveBeenCalled();
     expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it('returns a snapshot refusal promptly to Attach and every required reader of that snapshot', async () => {
+    vi.useFakeTimers();
+    try {
+      const refusal = new SessionMetadataPrivacyUpgradeRequiredError(['ownerDisplay']);
+      const snapshot = createDeferred<boolean>();
+      const listeners = new Set<() => void>();
+      const api = createApi({
+        getMetadataVersion: () => -1,
+        onMetadataUpdated: listener => { listeners.add(listener); },
+        offMetadataUpdated: listener => { listeners.delete(listener); },
+        syncSessionSnapshotFromServer: () => snapshot.promise,
+      });
+
+      const attached = api.ensureMetadataSnapshot({ timeoutMs: 30_000 }).then(
+        metadata => ({ metadata }),
+        error => ({ error }),
+      );
+      const required = api.refreshSessionSnapshotFromServerRequired();
+      const requiredRefusal = expect(required).rejects.toBe(refusal);
+      snapshot.reject(refusal);
+      await requiredRefusal;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listeners.size).toBe(0);
+      await expect(attached).resolves.toEqual({ error: refusal });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('returns metadata to Attach when the snapshot arrives asynchronously', async () => {
+    const snapshot = createDeferred<boolean>();
+    const metadata = createTestMetadata();
+    let loaded = false;
+    let onUpdate: (() => void) | undefined;
+    const api = createApi({
+      getMetadataVersion: () => loaded ? 1 : -1,
+      getMetadata: () => loaded ? metadata : null,
+      onMetadataUpdated: listener => { onUpdate = listener; },
+      offMetadataUpdated: () => { onUpdate = undefined; },
+      syncSessionSnapshotFromServer: () => snapshot.promise,
+    });
+
+    const attached = api.ensureMetadataSnapshot();
+    loaded = true;
+    onUpdate?.();
+    snapshot.resolve(true);
+    await expect(attached).resolves.toBe(metadata);
+    expect(onUpdate).toBeUndefined();
   });
 
   it('treats user-scoped socket connect as a best-effort snapshot wake boundary', async () => {

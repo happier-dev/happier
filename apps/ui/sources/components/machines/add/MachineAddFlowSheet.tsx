@@ -41,6 +41,7 @@ import {
 } from './machineAddFlowStore';
 import type { MachineAddPathId } from './machineAddPaths';
 import {
+  MachineAddApprovalNotice,
   MachineAddFailureNotice,
   MachineAddStepList,
   MachineArrivedCard,
@@ -135,7 +136,7 @@ export function MachineAddFlowSheet(
     }
   }, [chosen, flow.paths]);
   // A running setup or a machine that joined is always the second step's.
-  const step: Step = flow.arrived || flow.run ? 'connect' : chosenStep;
+  const step: Step = flow.arrived || flow.run?.running ? 'connect' : chosenStep;
   const host = flow.ssh.draft.host.trim();
   const thisComputer =
     flow.paths.find((path) => path.id === 'thisComputer') ?? null;
@@ -240,6 +241,7 @@ export function MachineAddFlowSheet(
       ? (flow.paths.find((path) => path.id === chosen) ?? null)
       : null;
   const { startSsh, startThisComputer } = flow;
+  const sshReady = chosenPath?.runs === 'task' ? flow.ssh.ready : flow.ssh.draftReady;
   const { onCreate } = props;
   const primary = React.useMemo((): Readonly<{
     label: string;
@@ -258,7 +260,7 @@ export function MachineAddFlowSheet(
         label: host
           ? t('addFlows.connectHost', { host })
           : t('common.continue'),
-        disabled: !host || flow.approval.approvalPending,
+        disabled: !sshReady || flow.approval.approvalPending,
         onPress: () => {
           if (chosenPath.runs === 'task') startSsh();
           setStep('connect');
@@ -287,6 +289,7 @@ export function MachineAddFlowSheet(
     flow.thisComputer.kind,
     host,
     onCreate,
+    sshReady,
     startSsh,
     startThisComputer,
   ]);
@@ -299,6 +302,7 @@ export function MachineAddFlowSheet(
   }, []);
   const arrived = flow.arrived;
   const run = flow.run;
+  const approvalPending = flow.approval.approvalPending;
   const { onUseMachine, purpose } = props;
   const { addAnother, cancel, retry } = flow;
   const primaryRef = React.useRef(primary);
@@ -319,7 +323,7 @@ export function MachineAddFlowSheet(
     !flow.remoteHomeUnavailable &&
     !(chosen === 'anotherComputer' && useLink);
   const connectSubtitle =
-    !run && chosenPath?.runs === 'command' && !commandShown
+    approvalPending || (!run && chosenPath?.runs === 'command' && !commandShown)
       ? null
       : chosen === 'ssh'
       ? run
@@ -501,6 +505,7 @@ export function MachineAddFlowSheet(
               .filter(Boolean)
               .join(' · ')}
             next={arrived.next}
+            remoteHostSaveFailure={arrived.remoteHostSaveFailure}
             onStartSession={() =>
               onUseMachine({
                 machineId: arrived.machineId,
@@ -511,6 +516,8 @@ export function MachineAddFlowSheet(
               void addAnother();
             }}
           />
+        ) : approvalPending ? (
+          flow.approval.approvalId ? <MachineAddApprovalNotice testID={`${testID}.approval`} openApproval={flow.approval.openApproval} /> : null
         ) : run ? (
           <MachineAddRunBody testID={testID} flow={flow} run={run} />
         ) : (
@@ -565,15 +572,12 @@ function MachineAddCommandBody(
     props.purpose === 'session'
       ? `${systems} · ${t('addFlows.messageStaysInComposer')}`
       : systems;
-  const unavailable = (
+  const unavailable = flow.commandUnavailableMessage ? (
     <AttentionBanner
       testID={`${testID}.homeUnavailable`}
       tone="warning"
       placement="inline"
-      title={
-        flow.commandUnavailableMessage ??
-        t('managedMachines.creation.homeNotGuestReachable')
-      }
+      title={flow.commandUnavailableMessage}
       details={flow.commandUnavailableDetails}
       // Only the Home's install archive is out of reach: the Home link the message names still joins.
       action={
@@ -586,7 +590,7 @@ function MachineAddCommandBody(
           : null
       }
     />
-  );
+  ) : null;
   const hint = (
     <View style={styles.hint}>
       {flow.detectedOs ? (

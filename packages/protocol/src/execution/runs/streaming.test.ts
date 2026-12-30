@@ -7,6 +7,10 @@ import {
   ExecutionRunTurnStreamStartResponseSchema,
   ExecutionRunUserTranscriptCommitRequestSchema,
 } from './streaming.js';
+import { VoiceAssistantActionSchema } from '../../voice/actions.js';
+
+// The first Voice Action loads the whole Action catalog; that belongs to loading, not to one test's time.
+VoiceAssistantActionSchema.safeParse({ t: 'sendSessionMessage', args: {} });
 
 describe('execution run streaming schemas', () => {
   it('accepts older untimed refusals but rejects malformed quota presentation facts', () => {
@@ -67,7 +71,7 @@ describe('execution run streaming schemas', () => {
       events: [
         { t: 'delta', textDelta: 'hello ' },
         { t: 'delta', textDelta: 'world' },
-        { t: 'done', assistantText: 'hello world', actions: [{ t: 'sendSessionMessage', args: { message: 'do X' } }] },
+        { t: 'done', assistantText: 'hello world', actions: [{ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'do X' } }] },
       ],
       nextCursor: 3,
       done: true,
@@ -76,6 +80,16 @@ describe('execution run streaming schemas', () => {
     expect(parsed.events[2]).toEqual(
       expect.objectContaining({ t: 'done', assistantText: 'hello world' }),
     );
+  });
+
+  it('refuses a Session send that does not say which Session it means', () => {
+    // An absent name must not turn into null: null means the open Session.
+    expect(ExecutionRunTurnStreamReadResponseSchema.safeParse({
+      streamId: 'stream-1',
+      events: [{ t: 'done', assistantText: '', actions: [{ t: 'sendSessionMessage', args: { message: 'do X' } }] }],
+      nextCursor: 1,
+      done: true,
+    }).success).toBe(false);
   });
 
   it('parses a terminal cancelled event without requiring assistant output', () => {

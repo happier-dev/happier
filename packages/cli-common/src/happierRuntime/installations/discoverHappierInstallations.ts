@@ -17,7 +17,10 @@ import { FIRST_PARTY_COMPONENT_IDS, type FirstPartyComponentId } from '../../fir
 import { resolveFirstPartyInstallLayout } from '../../firstPartyRuntime/installLayout.js';
 import { resolveRelayRuntimeDefaults } from '../../firstPartyRuntime/relayRuntime.js';
 import { resolveInstalledFirstPartyComponentPaths } from '../../firstPartyRuntime/resolveInstalledComponentPaths.js';
-import { resolveWindowsCommandOnPath } from '../../process/windows/resolveWindowsCommandInvocation.js';
+import { resolveDesiredShimTargets } from '../../firstPartyRuntime/resolveDesiredShimTargets.js';
+import { resolveWindowsNpmShimTarget } from '../../firstPartyRuntime/npmGlobalPackageLocation.js';
+import { normalizePathForComparison } from '../../path/pathShape.js';
+import { resolveWindowsCommandInvocation, resolveWindowsCommandOnPath } from '../../process/windows/resolveWindowsCommandInvocation.js';
 import type { HappierActiveInvocation, HappierInstallation, HappierInstallationInventory, HappierInstallationSource } from '../types.js';
 import { isHappierRuntimePathWithinRoot, normalizeHappierRuntimePath } from '../runtimePathMatching.js';
 
@@ -191,18 +194,20 @@ async function discoverManagedInstallationEntries(params: Readonly<{
         channel,
         processEnv: params.processEnv,
       });
+      const currentPath = paths.resolvedCurrentPath ?? paths.currentPath;
+      const nodeEntrypointPath = paths.resolvedNodeEntrypointPath ?? paths.nodeEntrypointPath;
       const [hasCurrent, hasBinary, hasEntrypoint] = await Promise.all([
-        pathExists(paths.currentPath, params.fsApi),
-        pathExists(paths.binaryPath, params.fsApi),
-        paths.nodeEntrypointPath ? pathExists(paths.nodeEntrypointPath, params.fsApi) : Promise.resolve(false),
+        pathExists(currentPath, params.fsApi),
+        pathExists(paths.resolvedBinaryPath ?? paths.binaryPath, params.fsApi),
+        nodeEntrypointPath ? pathExists(nodeEntrypointPath, params.fsApi) : Promise.resolve(false),
       ]);
       if (!hasCurrent && !hasBinary && !hasEntrypoint) {
         return null;
       }
       const installLayout = resolveFirstPartyInstallLayout({ componentId, channel, processEnv: params.processEnv });
-      const realPath = await resolveRealPathSafe(paths.currentPath, params.fsApi);
+      const realPath = await resolveRealPathSafe(currentPath, params.fsApi);
       const version = await resolveManagedInstallationVersion({
-        currentPath: paths.currentPath,
+        currentPath,
         installRoot: installLayout.installRoot,
         realPath,
         fsApi: params.fsApi,
@@ -319,17 +324,11 @@ async function discoverSelfHostInstallationEntries(params: Readonly<{
 }
 
 function resolveCommandPathsOnPath(command: string, processEnv: NodeJS.ProcessEnv): string[] {
-  const pathEnv = String(processEnv.PATH ?? '');
-  const dirs = pathEnv.split(delimiter).map((value) => value.trim()).filter(Boolean);
   const isWindows = process.platform === 'win32';
+  const dirs = String(processEnv.PATH ?? (isWindows ? processEnv.Path : '') ?? '')
+    .split(delimiter).map((value) => value.trim()).filter(Boolean);
   const extensions = isWindows
-    ? Array.from(new Set([
-      '',
-      ...String(processEnv.PATHEXT ?? (processEnv as NodeJS.ProcessEnv & { Pathext?: string }).Pathext ?? '')
-        .split(';')
-        .map((value) => value.trim())
-        .filter(Boolean),
-    ]))
+    ? (processEnv.PATHEXT ?? processEnv.Pathext ?? '.EXE;.CMD;.BAT;.COM').split(';').map((value) => value.trim()).filter(Boolean)
     : [''];
   const seen = new Set<string>();
   const matches: string[] = [];
@@ -358,16 +357,17 @@ function resolveCommandPathsOnPath(command: string, processEnv: NodeJS.ProcessEn
   return matches;
 }
 
-function defaultCommandRunner(input: Readonly<{ cmd: string; args: readonly string[] }>): string | null {
+function defaultCommandRunner(input: Readonly<{ cmd: string; args: readonly string[] }>, env: NodeJS.ProcessEnv): string | null {
   try {
-    const result = spawnSync(input.cmd, [...input.args], {
+    const invocation = resolveWindowsCommandInvocation({ command: input.cmd, args: [...input.args], env });
+    const result = spawnSync(invocation.command, invocation.args, {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
-      env: process.env,
+      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+      env,
       encoding: 'utf8',
     });
-    const output = `${String(result.stdout ?? '')}${String(result.stderr ?? '')}`.trim();
-    return output || null;
+    return result.status === 0 ? result.stdout.trim() || null : null;
   } catch {
     return null;
   }
@@ -386,8 +386,10 @@ async function discoverNpmInstallationEntries(params: Readonly<{
   fsApi: DiscoverFs;
   commands?: DiscoverCommandRunner;
 }>): Promise<HappierInstallation[]> {
-  const runner = params.commands?.run ?? defaultCommandRunner;
-  const npmExecutable = resolveCommandPathsOnPath('npm', params.processEnv)[0];
+  const runner = params.commands?.run ?? ((input) => defaultCommandRunner(input, params.processEnv));
+  const npmExecutable = process.platform === 'win32'
+    ? resolveWindowsCommandOnPath('npm', params.processEnv)
+    : resolveCommandPathsOnPath('npm', params.processEnv)[0];
   if (!npmExecutable && params.commands?.run === undefined) {
     return [];
   }
@@ -443,6 +445,18 @@ async function discoverNpmInstallationEntries(params: Readonly<{
   return entries;
 }
 
+async function resolveInstallationRealPath(command: string, fsApi: DiscoverFs): Promise<string | null> {
+  if (process.platform === 'win32' && /\.(?:cmd|ps1)$/iu.test(command)) {
+    const script = await readTrimmedText(command, fsApi);
+    const target = script && resolveWindowsNpmShimTarget(command, script);
+    if (target) {
+      const realTarget = await resolveRealPathSafe(target, fsApi);
+      if (realTarget) return realTarget;
+    }
+  }
+  return resolveRealPathSafe(command, fsApi);
+}
+
 async function findNearestPackageVersion(startPath: string, fsApi: DiscoverFs): Promise<string | null> {
   let currentDir = dirname(startPath);
   for (let depth = 0; depth < 8; depth += 1) {
@@ -463,6 +477,7 @@ function classifyPathInstallation(params: Readonly<{
   commandPath: string;
   realPath: string | null;
   managedInstallations: readonly HappierInstallation[];
+  windowsCliShims: ReadonlyMap<string, HappierInstallation>;
 }>): Readonly<{
   source: HappierInstallationSource;
   ring: PublicReleaseRingLabel | null;
@@ -472,9 +487,12 @@ function classifyPathInstallation(params: Readonly<{
   const resolvedPath = params.realPath ?? params.commandPath;
   const ringId = resolvePublicReleaseRingIdForCliInvokerName(params.commandName);
   const ring = ringId ? getReleaseRingCatalogEntry(ringId).publicLabel : null;
-  const managedMatch = params.managedInstallations.find((entry) => {
+  const windowsShimMatch = params.windowsCliShims.size > 0
+    ? params.windowsCliShims.get(normalizePathForComparison(params.commandPath))
+    : undefined;
+  const managedMatch = windowsShimMatch ?? params.managedInstallations.find((entry) => {
     const candidates = [entry.path, entry.realPath].filter((value): value is string => Boolean(value));
-    return candidates.some((candidate) => resolvedPath === candidate || resolvedPath.startsWith(`${candidate}/`));
+    return candidates.some((candidate) => isHappierRuntimePathWithinRoot(resolvedPath, candidate));
   }) ?? null;
   if (managedMatch) {
     return {
@@ -524,6 +542,7 @@ async function discoverPathInstallationEntries(params: Readonly<{
   processEnv: NodeJS.ProcessEnv;
   fsApi: DiscoverFs;
   managedInstallations: readonly HappierInstallation[];
+  windowsCliShims: ReadonlyMap<string, HappierInstallation>;
 }>): Promise<HappierInstallation[]> {
   const commandNames = [...PUBLIC_RELEASE_RING_IDS.map(resolveCliInvokerNameForPublicRing), 'hstack', 'happier-server'];
   const candidates: Array<Readonly<{ commandName: string; commandPath: string; pathOrder: number }>> = [];
@@ -533,16 +552,17 @@ async function discoverPathInstallationEntries(params: Readonly<{
       candidates.push({ commandName, commandPath: commandPaths[pathOrder]!, pathOrder });
     }
   }
-  return await mapWithBoundedConcurrency(
+  const observations = await mapWithBoundedConcurrency(
     candidates,
     DISCOVERY_PROBE_CONCURRENCY,
     async ({ commandName, commandPath, pathOrder }): Promise<HappierInstallation> => {
-      const realPath = await resolveRealPathSafe(commandPath, params.fsApi);
+      const realPath = await resolveInstallationRealPath(commandPath, params.fsApi);
       const classified = classifyPathInstallation({
         commandName,
         commandPath,
         realPath,
         managedInstallations: params.managedInstallations,
+        windowsCliShims: params.windowsCliShims,
       });
       if (classified.managedMatch) {
         return {
@@ -568,6 +588,13 @@ async function discoverPathInstallationEntries(params: Readonly<{
       };
     },
   );
+  const seen = new Set<string>();
+  return observations.filter((entry) => {
+    const key = `${entry.shimName}:${entry.id}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 function installationContainsInvocationPath(entry: HappierInstallation, invocationPath: string): boolean {
@@ -605,6 +632,8 @@ async function buildActiveInvocation(params: Readonly<{
   invokedPath: string | null;
   invokerName: string | null;
   installations: readonly HappierInstallation[];
+  pathInstallations: readonly HappierInstallation[];
+  windowsCliShims: ReadonlyMap<string, HappierInstallation>;
   fsApi: DiscoverFs;
 }>): Promise<HappierActiveInvocation | null> {
   const invokedPath = String(params.invokedPath ?? '').trim();
@@ -614,7 +643,7 @@ async function buildActiveInvocation(params: Readonly<{
   }
 
   if (invokedPath) {
-    const invokedRealPath = await resolveRealPathSafe(invokedPath, params.fsApi);
+    const invokedRealPath = await resolveInstallationRealPath(invokedPath, params.fsApi);
     const directMatches = params.installations.filter((entry) => {
       const candidates = [entry.path, entry.realPath].filter((value): value is string => Boolean(value));
       return candidates.includes(invokedPath)
@@ -649,6 +678,7 @@ async function buildActiveInvocation(params: Readonly<{
       commandPath: invokedPath,
       realPath: invokedRealPath,
       managedInstallations: params.installations,
+      windowsCliShims: params.windowsCliShims,
     });
 
     if (classified.managedMatch) {
@@ -672,7 +702,8 @@ async function buildActiveInvocation(params: Readonly<{
     };
   }
 
-  const installation = params.installations.find((entry) => invokerName && entry.shimName === invokerName) ?? null;
+  const installation = params.pathInstallations.find((entry) => entry.shimName === invokerName)
+    ?? params.installations.find((entry) => invokerName && entry.shimName === invokerName) ?? null;
   return {
     path: invokedPath || installation?.path || '',
     realPath: installation?.realPath ?? null,
@@ -702,10 +733,23 @@ export async function discoverHappierInstallations(params: Readonly<{
     }),
   ]);
   const managedInstallations = uniqueById([...firstPartyManagedInstallations, ...selfHostInstallations]);
+  // Windows copies and hardlinks resolve to the shim itself. The publisher's exact
+  // shim paths identify the installed payload, including the selected default ring.
+  const windowsCliShims = new Map<string, HappierInstallation>();
+  if (process.platform === 'win32') {
+    for (const installation of firstPartyManagedInstallations) {
+      if (!installation.components.includes('happier-cli')) continue;
+      const channel = normalizePublicReleaseRingId(installation.ring);
+      if (!channel) continue;
+      const targets = await resolveDesiredShimTargets({ componentId: 'happier-cli', channel, processEnv });
+      for (const { shimPath } of targets) windowsCliShims.set(normalizePathForComparison(shimPath), installation);
+    }
+  }
   const pathInstallations = await discoverPathInstallationEntries({
     processEnv,
     fsApi,
     managedInstallations,
+    windowsCliShims,
   });
   const installations = uniqueById([...managedInstallations, ...pathInstallations, ...npmInstallations])
     .sort((left, right) => left.path.localeCompare(right.path));
@@ -714,8 +758,11 @@ export async function discoverHappierInstallations(params: Readonly<{
       invokedPath: params.invokedPath ?? null,
       invokerName: params.invokerName ?? null,
       installations,
+      pathInstallations,
+      windowsCliShims,
       fsApi,
     }),
     installations,
+    pathInstallations,
   };
 }

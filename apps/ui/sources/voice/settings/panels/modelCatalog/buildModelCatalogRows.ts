@@ -14,6 +14,7 @@ import {
   listModelPackCatalogEntries,
   resolveCanonicalModelPackId,
 } from '@happier-dev/protocol/modelPacks/catalog';
+import { isDaemonVoiceModelRuntimeSupported } from '@/voice/modelPacks/daemonVoiceModelRuntimeSupport';
 import { formatModelPackDisplayName } from '@/voice/modelPacks/formatDisplayName';
 
 /**
@@ -57,7 +58,7 @@ export type ModelCatalogRow = Readonly<{
   progress: number | null;
   /** Declared size of the artifact whose daemon runtime is loaded, or null; not RSS. */
   loadedArtifactBytes: number | null;
-  /** Verified upstream language codes, or null when unknown. */
+  /** Verified language coverage of this pack, or null when unknown. */
   languages: readonly string[] | null;
   /** Compressed upstream archive bytes, not installed size, transfer bytes or RAM. */
   archiveBytes: number | null;
@@ -70,7 +71,7 @@ export type ModelCatalogRow = Readonly<{
   /** Whether an install, retry or update action is offered for this row. */
   canInstall: boolean;
   /** Whether a remove action is offered for this row. */
-  canRemove: boolean;
+  removal: 'common.remove' | 'common.discard' | null;
   /** Whether this installed pack can serve its conversation role (STT requires streaming). */
   canSetDefault: boolean;
   /** Exact daemon-projected consent review for an external plugin pack. */
@@ -185,9 +186,7 @@ export function buildModelCatalogRowsForKind(
     }));
   return [...builtIns, ...external].flatMap((entry): readonly ModelCatalogRow[] => {
     const status = statusByPackId.get(entry.packId);
-    const runtimeSupported = entry.publicationAvailable
-      && status?.runtimeSupported === true
-      && (entry.runtimeFamily === null || status.runtimeFamily === entry.runtimeFamily);
+    const runtimeSupported = entry.publicationAvailable && isDaemonVoiceModelRuntimeSupported(status);
     // A daemon can refuse execution until the person accepts this exact external
     // pack's terms. That review is an admission path, not runtime capability:
     // keep the row actionable without reporting the pack as runtime-supported.
@@ -236,10 +235,8 @@ export function buildModelCatalogRowsForKind(
         && (actionFailed
           ? actionError?.operation === 'install'
           : installed || state === 'not_installed' || isUnfinishedInstall(state)),
-      canRemove: actionFailed
-        ? actionError?.operation === 'install'
-          || (actionError?.operation === 'remove' && installedByDaemon)
-        : installed || installedByDaemon || isUnfinishedInstall(state),
+      removal: installedByDaemon ? 'common.remove'
+        : isUnfinishedInstall(resolved.state) ? 'common.discard' : null,
       canSetDefault: !statusUnavailable && runtimeSupported && installed
         && (entry.kind === 'tts_sherpa' || entry.streamingCapable),
       licenseReview: status?.licenseReview ?? null,

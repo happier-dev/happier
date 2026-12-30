@@ -26,6 +26,7 @@ import {
     resolveEffectiveSessionAccess,
     resolveStructuralSessionAccessForAccountsInTx,
     type EffectiveSessionAccess,
+    type SessionAccessOperationInput,
     type SessionCapability,
 } from "./sessionAccess";
 import { buildSessionReadableAccountWhereInTx } from "./sessionAccessWhere";
@@ -53,6 +54,7 @@ async function admitSessionResponsibilityCapabilityInTx(
         sessionId: string;
         capability: SessionCapability;
         authentication: SessionAccessAuthentication;
+        apiTokenAction?: SessionAccessOperationInput["apiTokenAction"];
     }>,
 ): Promise<Readonly<{ ok: true; access: EffectiveSessionAccess }> | Readonly<{ ok: false; error: SessionResponsibilityAdmissionError }>> {
     const admission = await assertSessionCapabilityInTx({ tx, ...params });
@@ -134,6 +136,7 @@ export async function setSessionResponsibility(params: Readonly<{
     sessionId: string;
     responsibleAccountId: string | null;
     authentication: SessionAccessAuthentication;
+    apiTokenAction?: SessionAccessOperationInput["apiTokenAction"];
 }>): Promise<SetSessionResponsibilityResult> {
     const desired = params.responsibleAccountId;
     return await inTx(async (tx) => {
@@ -143,6 +146,7 @@ export async function setSessionResponsibility(params: Readonly<{
             sessionId: params.sessionId,
             capability: "assignResponsibility",
             authentication: params.authentication,
+            apiTokenAction: params.apiTokenAction,
         });
         if (!actor.ok) return actor;
 
@@ -229,36 +233,6 @@ export async function setSessionResponsibility(params: Readonly<{
             autoFollowed,
         };
     }, { isolationLevel: "ReadCommitted" /* The canonical Session audience fence precedes actor and assignee admission. */ });
-}
-
-/**
- * Maintains `responsibleAccountId != null ⇒ that Account is active and can still
- * read the Session`, in the transaction that removed the access.
- *
- * It re-evaluates every current access source rather than reacting to the one
- * that disappeared, so an assignee who keeps another source stays responsible and
- * only a final loss clears. Regaining access later never resurrects the value.
- */
-export async function clearSessionResponsibilityIfNoReadAccessInTx(params: Readonly<{
-    tx: Tx;
-    sessionId: string;
-}>): Promise<Readonly<{ clearedAccountId: string | null }>> {
-    const { tx, sessionId } = params;
-    const session = await tx.session.findUnique({
-        where: { id: sessionId },
-        select: { responsibleAccountId: true },
-    });
-    const responsibleAccountId = session?.responsibleAccountId ?? null;
-    if (responsibleAccountId === null) return { clearedAccountId: null };
-
-    await acquireSessionAccountCursorLocksInTx(tx, [sessionId]);
-    const access = await resolveAccessInTx(tx, sessionId, [responsibleAccountId]);
-    if (await isAssignableTargetInTx(tx, { sessionId, accountId: responsibleAccountId, access })) {
-        return { clearedAccountId: null };
-    }
-
-    await clearSessionResponsibilitiesInTx(tx, new Map([[sessionId, responsibleAccountId]]));
-    return { clearedAccountId: responsibleAccountId };
 }
 
 /** Clear assignments matching the transition's confirmed final read losses. */
@@ -375,6 +349,7 @@ export async function listSessionResponsibilityCandidates(params: Readonly<{
     cursor?: string;
     limit?: number;
     authentication: SessionAccessAuthentication;
+    apiTokenAction?: SessionAccessOperationInput["apiTokenAction"];
 }>): Promise<SessionResponsibilityCandidatesResult> {
     const limit = Math.min(
         Math.max(params.limit ?? HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1, 1),
@@ -400,6 +375,7 @@ export async function listSessionResponsibilityCandidates(params: Readonly<{
             sessionId: params.sessionId,
             capability,
             authentication: params.authentication,
+            apiTokenAction: params.purpose === "assignment" ? params.apiTokenAction : undefined,
         });
         if (!actorAdmission.ok) return actorAdmission;
         if (params.purpose === "mention" && sessionExists.archivedAt !== null) {
@@ -445,16 +421,17 @@ export async function listSessionResponsibilityCandidates(params: Readonly<{
         const page = rows.slice(0, limit);
         const supporterEnabled = page.some((row) => row.supporterRing === true)
             && await isServerFeatureEnabledForHome("supporter", { tx });
-        const access = await resolveAccessInTx(tx, params.sessionId, page.map((row) => row.id));
+        const access = params.purpose === "assignment"
+            ? await resolveAccessInTx(tx, params.sessionId, page.map((row) => row.id)) : null;
 
         return {
             ok: true as const,
             candidates: page.map((row) => {
-                const level = access.get(row.id)?.level;
+                const level = access?.get(row.id)?.level;
                 return {
                     accountId: row.id,
                     profile: projectAccountDisplayProfileV1(row, supporterEnabled),
-                    ...(params.purpose === "assignment" && level ? { accessHint: level } : {}),
+                    ...(level ? { accessHint: level } : {}),
                 };
             }),
             nextCursor: rows.length > limit && page[page.length - 1]

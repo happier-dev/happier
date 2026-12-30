@@ -5,9 +5,11 @@ import { useUnistyles } from 'react-native-unistyles';
 import { Icon } from '@/components/ui/icons/Icon';
 import { IconButton, type IconButtonVariant } from '@/components/ui/buttons/IconButton';
 import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
-import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { useClipboardWriteResult } from '@/hooks/ui/useClipboardWrite';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { t } from '@/text';
+import { isClipboardWriteCopied } from '@/utils/ui/clipboard';
 
 const ICON_SIZE = 14;
 const HORIZONTAL_PADDING = 8;
@@ -24,7 +26,7 @@ export type CopyIconButtonProps = Readonly<{
      * The free space on each side the hit area may take: the block's padding at its ends, and nothing
      * toward the content the button sits beside.
      */
-    interactiveTargetEdgesPx?: Readonly<{ leading: number; trailing: number; top?: number; bottom?: number }>;
+    interactiveTargetEdgesPx?: React.ComponentProps<typeof IconButton>['interactiveTargetEdgesPx'];
     /** There is nothing to copy yet. */
     disabled?: boolean;
     testID?: string;
@@ -36,13 +38,21 @@ export type CopyIconButtonProps = Readonly<{
 
 export const CopyIconButton = React.memo<CopyIconButtonProps>(({ text, style, testID, variant = 'plain', interactiveTargetEdgesPx, disabled, scope, accessibilityLabel }) => {
     const { theme } = useUnistyles();
-    const { copy, isCopied } = useHappierCopyFeedback();
+    const { clearCopiedFeedback, isCopied, markCopied } = useHappierCopyFeedback();
     const copied = isCopied();
-    const writeClipboard = useClipboardWrite(scope);
+    const writeClipboard = useClipboardWriteResult(scope);
 
-    const onCopy = React.useCallback(() => copy(
-        () => writeClipboard(typeof text === 'function' ? text() : text),
-    ), [copy, text, writeClipboard]);
+    const onCopy = React.useCallback(async () => {
+        const result = await writeClipboard(typeof text === 'function' ? text() : text);
+        if (isClipboardWriteCopied(result)) {
+            markCopied();
+            return;
+        }
+        clearCopiedFeedback();
+        if (!result.ok) {
+            alertActionExecutionFailure(result, { fallbackMessage: t('items.failedToCopyToClipboard') });
+        }
+    }, [clearCopiedFeedback, markCopied, text, writeClipboard]);
 
     return (
         <View style={style}>

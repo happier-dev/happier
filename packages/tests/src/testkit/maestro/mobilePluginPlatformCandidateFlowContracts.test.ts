@@ -24,7 +24,8 @@ describe('Plugin Platform exact-candidate native Maestro flow contracts', () => 
     expect(online).toContain('settings.plugins.marketplace.installed.${HAPPIER_E2E_PLUGIN_ID}');
     expect(online).toContain('.action.disable');
     expect(online).toContain('.action.enable');
-    expect(online).toContain('inspector-reload-selected-${HAPPIER_E2E_PLUGIN_ID}');
+    expect(online.match(/tapOn:\n\s+id: inspector-reload-\$\{HAPPIER_E2E_PLUGIN_ID\}/g) ?? []).toHaveLength(2);
+    expect(online.match(/visible: "[^"\n]*development_source_required[^"\n]*"/g) ?? []).toHaveLength(2);
     expect(online).not.toContain('inspector-reload-all');
     expect(online).toContain('candidate-native-host-api-ok');
     expect(online).toContain('candidate-native-crash-trigger');

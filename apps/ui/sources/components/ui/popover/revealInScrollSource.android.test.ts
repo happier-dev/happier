@@ -21,3 +21,21 @@ it('scrolls a phone page to a setting measured inside the content view', () => {
     revealInScrollSource(host, { current: scroll } as never, { reducedMotion: true });
     expect(scrollTo).toHaveBeenCalledWith({ y: 780, animated: false });
 });
+
+it('lands on a setting before announcing it even when motion is enabled', () => {
+    let position = 0;
+    const scroll = {
+        scrollTo: ({ y, animated }: { y: number; animated: boolean }) => {
+            if (!animated) position = y;
+        },
+    };
+    const host = { measureLayout: (_relativeTo: unknown, measure: (x: number, y: number) => void) => measure(0, 900) };
+    const announcedAt: number[] = [];
+
+    revealInScrollSource(host, { current: scroll } as never, {
+        reducedMotion: false,
+        onRevealed: () => { announcedAt.push(position); },
+    });
+
+    expect(announcedAt).toEqual([780]);
+});

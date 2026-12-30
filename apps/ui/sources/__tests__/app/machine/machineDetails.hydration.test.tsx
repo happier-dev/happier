@@ -13,8 +13,6 @@ import { DaemonExecutionRunEntrySchema } from '@happier-dev/protocol/daemon/exec
 import { MachineReadBatchRequestV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { socketRpcCodec } from '@happier-dev/sync-client';
-import { resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
-import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 
 const stopDialogs = vi.hoisted(() => ({ alert: vi.fn(), confirm: vi.fn(async () => true),
     alertAsync: vi.fn<typeof import('@/modal').Modal.alertAsync>() }));
@@ -175,9 +173,11 @@ describe('MachineDetailScreen canonical Stop fallback', () => {
                 runClass: 'bounded', ioMode: 'request_response', retentionPolicy: 'ephemeral',
                 status: 'running', startedAtMs: 1, updatedAtMs: 1,
             });
+            const stopInputs: unknown[] = [];
             network.setRpcResponder(async request => {
                 const decoded = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, request.payload,
                     `${request.targetId}:${request.method}`);
+                if (request.method === RPC_METHODS.STOP_SESSION) stopInputs.push(decoded.params);
                 const response = request.method === RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST ? { runs: [run] }
                     : request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP
                         ? { ok: false, error: 'Run control failed', errorCode: 'execution_run_failed' }
@@ -257,10 +257,7 @@ describe('MachineDetailScreen canonical Stop fallback', () => {
                 }
                 // A request receipt leaves the Session in its Home until the lifecycle update arrives.
                 expect(state.sessions[session.id]).toMatchObject({ serverId: home.home.id, active: true });
-                // The fallback uses lifecycle_control and leaves ordinary-message wake eligible.
-                expect(readSessionOwnerMetadataView(state.sessions[session.id])?.sessionExplicitStopV1).toBeUndefined();
-                expect(resolveSessionAutoResumeAdmissionV1({ metadata: readSessionOwnerMetadataView(state.sessions[session.id]),
-                    archivedAt: null, authorityAvailable: true, machineAvailable: true })).toBe('eligible');
+                expect(stopInputs).toEqual([{ sessionId: session.id, stopIntent: 'explicit_stop' }]);
             }
             expect(screen.findAllByProps({ accessibilityLabel: 'runs.stop.stopRunA11y' })[0]!.props.disabled).toBe(false);
         },

@@ -116,14 +116,14 @@
     "description": "撞上 Claude Code 或 Codex 的用量上限，会话会等过重置再接着跑，你愿意的话可自动进行。也可以把账号组池并回退。",
     "ogTitle": "用量上限不该结束你的会话。",
     "ogDescription": "会话在用量上限处保住自己的位置，等过重置，再把活儿接下去 —— 在一个账号上，或者在你组池的那些账号之间。",
-    "ogImageAlt": "Happier 字标，下方写着：一个客户端，面向每一个 AI 编码智能体。"
+    "ogImageAlt": "Run anywhere：智能体在笔记本电脑、服务器、云沙盒和团队服务器上工作。"
   },
   "/features/terminal": {
     "title": "Claude Code、Codex 在终端，也在应用里",
-    "description": "在 Claude Code、Codex 或 OpenCode 自己的 TUI 里运行，同一个会话从手机跟进。用 tmux 接入，或把控制权交回应用。",
+    "description": "在终端运行 Claude Code、Codex 或 OpenCode，用手机跟进同一个会话。了解每个智能体的终端连接方式。",
     "ogTitle": "保留你的 Claude Code、Codex 和 OpenCode 终端，或者从应用里工作",
     "ogDescription": "一个会话，两个前端：你 shell 里服务方自己的 TUI，和你手机上的 Happier。切换前后是同一个会话 id、同一份会话记录、同一个队列。",
-    "ogImageAlt": "Happier 字标，下方写着：一个客户端，面向每一个 AI 编码智能体。"
+    "ogImageAlt": "Hands on：牛仔裤口袋里的手机询问智能体能否继续，按钮为 Deny 和 Allow once。"
   },
   "/security": {
     "title": "Happier 端到端加密：relay 能看到什么",
@@ -143,7 +143,7 @@
     "title": "方案与定价 — Happier",
     "description": "Happier 的全部软件均采用 MIT 许可证且完全免费。你只需为由 Happier Cloud 代为运行的服务按月付费，包括 Plus、Pro · Always-On、Team 与 Supporter Pack。",
     "ogTitle": "Happier 方案 — 全部软件免费开源",
-    "ogDescription": "在自托管服务器上自由设定上限，或免费使用 Happier Cloud。按月方案覆盖更长云端历史、Always-On、服务器管理与监控以及 Happier Voice，随时可导出或自托管。",
+    "ogDescription": "在自托管服务器上自由设定上限，或免费使用 Happier Cloud。按月方案覆盖更长云端历史、Always-On 以及服务器管理与监控，随时可导出或自托管。",
     "ogImageAlt": "带有关于“用一个客户端连接所有 AI 编程智能体”英文标语的 Happier 文字标志。"
   },
   "/open": {

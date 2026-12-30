@@ -13,7 +13,11 @@ import type {
 } from '@happier-dev/protocol/local/services/public/v1';
 
 import { pressTestInstanceAsync, renderScreen, renderWithAppProviders } from '@/dev/testkit';
-import type { IModal } from '@/modal/types';
+import type { CustomModalChromeConfig, IModal } from '@/modal/types';
+import { ShareSheet } from '@happier-dev/plugin-ui/components';
+import { act } from 'react-test-renderer';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import {
     applyLocalServicePublicPreviewSnapshot,
     createLocalServicePublicPreviewState,
@@ -160,14 +164,6 @@ const activeDifferentPreviewExposure = {
     rateLimitProfileId: 'default',
 } satisfies LocalServicePublicExposureV1;
 
-const limitReachedPreviewState = applyLocalServicePublicPreviewSnapshot(
-    createLocalServicePublicPreviewState(),
-    {
-        ...snapshot,
-        exposures: [activeDifferentPreviewExposure],
-    },
-);
-
 const activeCurrentPreviewExposure = {
     ...activeDifferentPreviewExposure,
     exposureId: 'public_preview_1',
@@ -223,6 +219,9 @@ function findCreatePressable(result: Awaited<ReturnType<typeof renderWithAppProv
         && typeof node.props?.onPress === 'function')[0];
 }
 
+const clipboardUnavailable = { ok: false, errorCode: 'clipboard_unavailable', error: 'clipboard_unavailable' } as const;
+const clipboardCopied = { ok: true, result: { status: 'copied' } } as const;
+
 describe('LocalServicePublicPreviewControls (consequence sheet before create)', () => {
     beforeEach(() => {
         modalSpies.alert.mockReset();
@@ -247,7 +246,7 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
         const runtimeActionExecute = createFrontDoorRuntimeActionExecutor(createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
             runtimeActionExecute: createLocalServicesRuntimeActionExecutor({ copyPublicPreviewUrl: copyLocalServicePublicPreviewUrlViaMachineRpc }),
         }), 'account_1'));
-        const copyToClipboard = vi.fn(async () => true);
+        const copyToClipboard = vi.fn(async () => clipboardCopied);
         const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, serverId,
             expectedAccountId: 'account_1', copyToClipboard });
         const now = Date.now();
@@ -308,7 +307,7 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
             execute: (id, input, context) => fixture.executor.execute(id, input, { ...context, ...fixture.context }),
         });
         const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, serverId: fixture.context.serverId,
-            expectedAccountId: 'account_1', copyToClipboard: async () => false });
+            expectedAccountId: 'account_1', copyToClipboard: async () => clipboardUnavailable });
         const state = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
             ...snapshot, policy: { ...snapshot.policy, allowedModes: ['secret_link', 'people'] },
         });
@@ -389,7 +388,7 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
             return { protocolVersion: 1, exposure: created };
         };
         const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, serverId: fixture.context.serverId,
-            expectedAccountId: 'account_1', copyToClipboard: async () => false });
+            expectedAccountId: 'account_1', copyToClipboard: async () => clipboardUnavailable });
         storage.setState({ settings: { ...originalSettings, actionsSettingsV1: {
             v: 1, actions: {}, approvalWaivedSurfaces: { 'localServices.publicPreview.create': ['ui'] },
         } } });
@@ -517,6 +516,64 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
         } finally { await result.unmount(); }
     });
 
+    it('shares with a person from the background Service Home without switching Homes', async () => {
+        const home = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(home);
+        const focused = await home.addHome({ name: 'Focused', serverUrl: 'https://focused-preview.test',
+            accountId: 'owner-a', currentAccount: true });
+        const background = await home.addHome({ name: 'Services', serverUrl: 'https://background-preview.test',
+            accountId: 'owner-b', currentAccount: true, active: false });
+        const recipient = { kind: 'account', accountId: 'reader-b' } as const;
+        home.answer(background, 'GET /v1/user/search', { body: { users: [{
+            id: recipient.accountId, firstName: 'Reader B', lastName: null, username: 'reader_b',
+            avatar: null, bio: null, badges: [], status: 'none', publicKey: null,
+        }], nextCursor: null } });
+        const execute = vi.fn<FrontDoorRuntimeActionExecute>(async () => undefined);
+        const actions = createLocalServicePublicPreviewActions({ serverId: background, expectedAccountId: 'owner-b',
+            runtimeActionExecute: execute, copyToClipboard: async () => clipboardCopied });
+        const state = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
+            ...snapshot, policy: { ...snapshot.policy, allowedModes: ['people'] },
+        });
+        try {
+            const controls = await renderWithAppProviders(
+                <LocalServicePublicPreviewControls launchTargets={[target]} state={state} actions={actions} />,
+            );
+            try {
+                await findCreatePressable(controls).props.onPress();
+                const config = modalSpies.show.mock.calls.at(-1)?.[0];
+                if (!config) throw new Error('expected the Service exposure sheet');
+                const Sheet = config.component as React.ComponentType<Record<string, unknown>>;
+                const closeSheet = () => {};
+                function SheetWithChrome() {
+                    const [chrome, setChrome] = React.useState<CustomModalChromeConfig | null>(null);
+                    return <><Sheet {...config!.props} onClose={closeSheet} setChrome={setChrome} />
+                        {chrome?.kind === 'card' ? chrome.footer : null}</>;
+                }
+                const sheet = await renderScreen(<SheetWithChrome />);
+                try {
+                    const picker = sheet.tree.root.findAllByType(ShareSheet)[0];
+                    expect(picker).toBeDefined();
+                    const people = picker!.props.model.directory.sections.find(
+                        (section: { kind: string }) => section.kind === 'account');
+                    if (!people?.resolveCandidates) throw new Error('Expected the Account directory search');
+                    const rows = await people.resolveCandidates('reader_b', new AbortController().signal);
+                    expect(rows).toEqual([expect.objectContaining({ principal: expect.objectContaining({ ref: recipient }) })]);
+                    await act(async () => { picker!.props.actions.addPrincipal(rows[0].principal.ref); });
+                    await pressTestInstanceAsync(sheet.findByTestId(`local-service-exposure-sheet:${target.browserTarget.targetId}-commit`), 'Share');
+                    await vi.waitFor(() => expect(execute).toHaveBeenCalledWith(expect.objectContaining({
+                        actionId: 'localServices.publicPreview.create',
+                        input: expect.objectContaining({ mode: 'people', audience: [recipient] }),
+                        context: expect.objectContaining({ serverId: background, expectedAccountId: 'owner-b' }),
+                    })));
+                    expect(getActiveServerSnapshot().serverId).toBe(focused);
+                } finally {
+                    await sheet.unmount();
+                    config.onRequestClose?.();
+                }
+            } finally { await controls.unmount(); }
+        } finally { await home.reset(); }
+    });
+
     it.each([
         { home: 'one lifetime', maxTtlMs: 600_000, latest: '10 minutes' },
         { home: 'several lifetimes', maxTtlMs: 24 * 60 * 60_000, latest: '24 hours' },
@@ -585,7 +642,7 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
             temporaryOffers: [{ provider: 'tailscaleServe', audience: 'tailnet', testOnly: false, availability: 'available' }],
         });
         const runtimeActionExecute = vi.fn<FrontDoorRuntimeActionExecute>(async () => undefined);
-        const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, copyToClipboard: async () => true });
+        const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, copyToClipboard: async () => clipboardCopied });
         const serverId = 'temporary-preview-only-home';
         primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({
             features: { localServices: { enabled: true, inventory: { enabled: true }, preview: { enabled: true }, publicPreview: { enabled: false },
@@ -645,7 +702,7 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
             temporaryOffers: [{ provider: 'tailscaleServe', audience: 'tailnet', testOnly: false, availability: 'available' }],
         });
         const runtimeActionExecute = vi.fn<FrontDoorRuntimeActionExecute>(async () => undefined);
-        const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, copyToClipboard: async () => true });
+        const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, copyToClipboard: async () => clipboardCopied });
         const serverId = 'home-without-public-address';
         // The Home's feature reply is the one place that says it has no public address.
         primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({
@@ -700,24 +757,41 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
         }
     });
 
-    it('keeps public preview controls visible with a disabled reason when the exposure limit is reached', async () => {
-        const result = await renderWithAppProviders(
-            <LocalServicePublicPreviewControls
-                launchTargets={[target]}
-                state={limitReachedPreviewState}
-                actions={{ create: vi.fn(), copyUrl: vi.fn(async () => true), revoke: vi.fn() }}
-            />,
-        );
+    it('lets the Home admit or refuse a share independently of existing tailnet links', async () => {
+        const { rateLimitProfileId: _homeProfile, ...binding } = activeDifferentPreviewExposure;
+        const tailnet = { ...binding, mode: 'tailnet',
+            publicUrl: 'https://machine.fixture.ts.net/',
+            temporaryRoute: { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false },
+        } satisfies LocalServicePublicExposureV1;
+        const create = vi.fn<FrontDoorRuntimeActionExecute>()
+            .mockResolvedValueOnce({ protocolVersion: 1, exposure: activeCurrentPreviewExposure })
+            .mockResolvedValueOnce({ ok: false, errorCode: 'local_services_preview_refused:too_many_public_exposures',
+                error: 'too_many_public_exposures', details: { reasonCode: 'too_many_public_exposures' } });
+        const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute: create, copyToClipboard: async () => clipboardUnavailable });
+        const third = { ...target, id: 'preview:preview_3', browserTarget: { ...target.browserTarget, targetId: 'preview_3' } };
 
-        expect(result.tree.root.findByProps({
-            testID: 'local-service-public-preview-controls-target:preview_1-disabled',
-        })).toBeTruthy();
-        const reason = result.tree.root.findByProps({
-            testID: 'local-service-public-preview-controls-target:preview_1-disabled',
-        });
-        // The reason is a sentence, never a raw protocol id.
-        expect(String(reason.props.children)).not.toContain('secret_link');
-        await result.unmount();
+        async function share(service: typeof target, exposures: LocalServicePublicExposureV1[]) {
+            const state = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), { ...snapshot, exposures });
+            const rendered = await renderWithAppProviders(<LocalServicePublicPreviewControls launchTargets={[service]} state={state} actions={actions} />);
+            try {
+                const pressable = rendered.tree.root.findAll(node => node.props?.testID
+                    === `local-service-public-preview-controls-target:${service.browserTarget.targetId}-create` && typeof node.props.onPress === 'function')[0];
+                expect(pressable, 'the Home decides whether to admit the next share').toBeTruthy();
+                answerExposureSheet({});
+                await pressTestInstanceAsync(pressable, 'request a Home share');
+                await flushCreateChain();
+            } finally { await rendered.unmount(); }
+        }
+
+        await share(target, [tailnet]);
+        expect(create).toHaveBeenNthCalledWith(1, expect.objectContaining({ input: expect.objectContaining({ previewId: 'preview_1', mode: 'secret_link' }) }));
+        expect(modalSpies.alert).not.toHaveBeenCalled();
+        await share(third, [tailnet, activeCurrentPreviewExposure]);
+        expect(create).toHaveBeenNthCalledWith(2, expect.objectContaining({ input: expect.objectContaining({ previewId: 'preview_3', mode: 'secret_link' }) }));
+        const details = modalSpies.alert.mock.calls.at(-1)?.[2]?.find(button => button.text === t('common.details'));
+        expect(details).toBeTruthy();
+        details?.onPress?.();
+        expect(modalSpies.alert.mock.calls.at(-1)?.[1]).toContain('too_many_public_exposures');
     });
 
     it('keeps public preview controls visible with a disabled reason when policy disables creation', async () => {
@@ -961,14 +1035,17 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
         await result.unmount();
     });
 
-    it('keeps the provider exit visible, disables copy and lets the person choose a replacement', async () => {
+    it.each([
+        { exposure: { state: 'stopped', stopReason: 'connector_exited' }, subtitle: 'localServices.publicPreview.temporary.providerExited' },
+        { exposure: { state: 'revoked' }, subtitle: 'localServices.publicPreview.temporary.stopped' },
+    ] as const)('shows a $exposure.state temporary route with Copy disabled and a replacement available', async ({ exposure, subtitle }) => {
         const now = Date.now();
         const state = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
             ...snapshot,
             policy: { ...snapshot.policy, enabled: false },
             temporaryOffers: [{ provider: 'tailscaleServe', audience: 'tailnet', testOnly: false, availability: 'available' }],
             exposures: [{ ...activeCurrentPreviewExposure, issuedAt: now - 60_000, expiresAt: now + 60_000, mode: 'tailnet',
-                rateLimitProfileId: undefined, state: 'stopped', stopReason: 'connector_exited',
+                rateLimitProfileId: undefined, ...exposure,
                 temporaryRoute: { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false } }],
         });
         const screen = await renderScreen(
@@ -976,7 +1053,7 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
                 actions={{ create: vi.fn(), copyUrl: vi.fn(), revoke: vi.fn() }} shareInActionLine />,
         );
         expect(screen.getTextContent()).toContain(t('localServices.publicPreview.temporary.tailnet'));
-        expect(screen.getTextContent()).toContain(t('localServices.publicPreview.temporary.providerExited'));
+        expect(screen.getTextContent()).toContain(t(subtitle));
         expect(screen.findByTestId('local-service-public-preview-controls-exposure:public_preview_1-copy')?.props.disabled).toBe(true);
         expect(screen.getTextContent()).not.toContain(t('localServices.publicPreview.temporary.reachTailnet'));
         expect(resolveLocalServicePublicLinkOffer({ state, launchTarget: target })?.kind).toBe('create');

@@ -41,6 +41,7 @@ export async function startSandboxProviderStandIn(scratch: string, guestEnv: Rea
   const root = repoRootDir();
   const guests = new Map<string, Guest>();
   const created: string[] = [];
+  const resumeRequests: string[] = [];
   const commands: SandboxCommand[] = [];
   const cli = `#!/bin/sh\ncd "${root}/apps/cli"\nexec "${process.execPath}" --conditions=happier-source --import "${root}/packages/cli-common/registerSourceRuntime.mjs" src/index.ts "$@"\n`;
   const agentInstaller = `mkdir -p "$HOME/.local/bin"
@@ -147,6 +148,7 @@ INSTALLER
         return { status: 204 };
       }
       if (change === 'connect') {
+        resumeRequests.push(id);
         await signal(guest, 'SIGCONT');
         guest.state = 'running';
       }
@@ -193,6 +195,7 @@ INSTALLER
     cliIdentity: `home-payload:${sha256}`,
     /** Every sandbox ever created, in order. */
     created: created as readonly string[],
+    resumeRequests: resumeRequests as readonly string[],
     commands: commands as readonly SandboxCommand[],
     states: () => [...guests.values()].map(guest => guest.state),
     homes: () => [...guests.values()].map(guest => join(guest.home, '.happier')),

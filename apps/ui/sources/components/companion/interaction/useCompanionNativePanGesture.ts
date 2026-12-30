@@ -235,8 +235,8 @@ export function useCompanionNativePanGesture<TDragState = never>(
         callbacksRef.current.onDragRelease?.({ velocityX, velocityY, target });
     }, []);
 
-    const markSuppressNextPress = React.useCallback(() => {
-        suppressNextPressRef.current = true;
+    const setPressSuppressed = React.useCallback((suppressed: boolean) => {
+        suppressNextPressRef.current = suppressed;
     }, []);
 
     const releaseMotion = params.releaseMotion;
@@ -278,18 +278,19 @@ export function useCompanionNativePanGesture<TDragState = never>(
         animateToPoint(target, velocityX, velocityY);
         runOnJS(publishPoint)(target);
         if (moved.value) {
-            runOnJS(markSuppressNextPress)();
+            runOnJS(setPressSuppressed)(true);
             runOnJS(commitPosition)(target);
             runOnJS(publishRelease)(velocityX, velocityY, target);
         }
     }, [ended, moved, params.bounds, releaseMotion, resolveReleaseTarget, animateToPoint,
-        publishPoint, markSuppressNextPress, commitPosition, publishRelease]);
+        publishPoint, setPressSuppressed, commitPosition, publishRelease]);
 
     const gesture = React.useMemo(() => Gesture.Pan()
         .enabled(enabled)
         .minDistance(COMPANION_NATIVE_PAN_DRAG_THRESHOLD_PT)
         .withTestId('companion-native-pan-gesture')
         .onTouchesDown((event, manager) => {
+            if (event.allTouches.length === 1) runOnJS(setPressSuppressed)(false);
             const touch = event.allTouches[0];
             ignored.value = !enabled || (touch ? eventStartedInNoDragRegion(touch, params.noDragRegions, params.canStartAt) : false);
             // Fail before recognition, rather than recognizing a pan that only ignores updates:
@@ -381,6 +382,7 @@ export function useCompanionNativePanGesture<TDragState = never>(
             resolveDragState,
             snapMotion,
             settleRelease,
+            setPressSuppressed,
             startX,
             startY,
             translateX,

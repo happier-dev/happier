@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 
-import { createSessionFixture, flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createPlainSessionByIdResponseFixture, createSessionFixture, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -11,6 +11,8 @@ import { installSessionRouteCommonModuleMocks } from './sessionRouteTestHelpers'
 
 let routeParams: { id: string; serverId?: string } = { id: 'session-a' };
 let revalidating = false;
+let coldSession: ReturnType<typeof createSessionFixture> | undefined;
+const coldReads: string[] = [];
 const reads: { machineId: string; input: unknown; serverUrl: string | undefined }[] = [];
 installSessionRouteCommonModuleMocks({
     router: async () => {
@@ -21,8 +23,19 @@ installSessionRouteCommonModuleMocks({
 const runtime = installSessionPaneRuntimeTestHarness({
     sessionId: 'session-a',
     // A target Home temporarily unavailable during a different Home's publication is a real HTTP failure.
-    request: async (url) => revalidating && new URL(String(url)).pathname.startsWith('/v2/sessions/')
-        ? new Response('{}', { status: 503 }) : null,
+    request: async (url) => {
+        const path = new URL(String(url)).pathname;
+        if (coldSession) {
+            if (path === '/v2/sessions/session-a') {
+                coldReads.push('metadata');
+                return Response.json(createPlainSessionByIdResponseFixture(coldSession));
+            }
+            if (path === '/v1/sessions/session-a/messages' || path === '/v1/sessions/session-a/turns') {
+                coldReads.push(path);
+            }
+        }
+        return revalidating && path.startsWith('/v2/sessions/') ? new Response('{}', { status: 503 }) : null;
+    },
     rpc: async (method, input, machineId, context) => {
         if (method !== 'daemon.session.log.tail') return { success: false, errorCode: 'FEATURE_UNSUPPORTED' };
         reads.push({ machineId, input, serverUrl: context.serverUrl });
@@ -31,7 +44,27 @@ const runtime = installSessionPaneRuntimeTestHarness({
 });
 const { SessionLogScreen } = await import('@/app/(app)/session/[id]/log');
 
-beforeEach(() => { reads.length = 0; revalidating = false; });
+const { SessionRemotePermissionGrantsScreen } = await import('@/app/(app)/session/[id]/permissions');
+const { WorkspaceRouteBody: SessionResourcesRoute } = await import('@/app/(app)/session/[id]/resources');
+const { SessionTabGroupsRoute } = await import('@/app/(app)/session/[id]/tab-groups');
+
+beforeEach(() => { reads.length = 0; revalidating = false; coldSession = undefined; coldReads.length = 0; });
+
+it.each([
+    ['Log', SessionLogScreen],
+    ['Allowed', SessionRemotePermissionGrantsScreen],
+    ['Resources', SessionResourcesRoute],
+    ['Tab Groups', SessionTabGroupsRoute],
+] as const)('hydrates a cold %s link without requesting a transcript', async (_title, Screen) => {
+    routeParams = { id: 'session-a', serverId: runtime.serverId };
+    coldSession = createSessionFixture({ id: 'session-a', serverId: runtime.serverId, seq: 1 });
+    storage.getState().deleteSession('session-a', runtime.serverId);
+    await renderScreen(<Screen />, { wrapper: runtime.Wrapper });
+    await vi.waitFor(() => expect(storage.getState().sessions['session-a']?.serverId).toBe(runtime.serverId));
+    await flushHookEffects();
+    expect(coldReads).toContain('metadata');
+    expect(coldReads.filter(read => read !== 'metadata')).toEqual([]);
+});
 
 describe('Session log Home targeting', () => {
     it.each(['ambient', 'explicit'] as const)('keeps %s log reads on their Session Home', async scope => {

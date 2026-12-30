@@ -147,10 +147,8 @@ export async function prepareCooperativePreview<T extends Pick<ProxyLocalService
         await respond(400, JSON.stringify({ state: 'runtime_unavailable' }), { 'content-type': 'application/json' });
         return null;
     }
-    // The loader is requested from the document it is injected into, so the tag carries a root-relative
-    // URL and no scheme to derive. The document's own origin is only what the CSP admission compares with:
-    // the routes already resolved its external protocol from the Home and transport, including
-    // loopback HTTP. Never derive this from a caller-supplied forwarded header.
+    // Pin the loader to the preview origin even when the upstream document sets a different base URL.
+    // The routes resolve the external protocol from the Home and transport, including loopback HTTP.
     const origin = new URL(`${input.request.externalProtocol ?? 'https'}://${host}`).origin;
     const loader = new URL(COOPERATIVE_COLLECTOR_LOADER_PATH, origin);
     if (config) {
@@ -188,7 +186,7 @@ export async function prepareCooperativePreview<T extends Pick<ProxyLocalService
                             if (!probe) input.response.writeHead(status, message, nextHeaders);
                             // Install the document's controls before parsing its body. `defer` would
                             // leave a streamed page without a Stop listener until upstream EOF.
-                            const tag = `<script src="${(loader.pathname + loader.search).replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"></script>`;
+                            const tag = `<script src="${loader.href.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"></script>`;
                             return admission.allowed ? html.slice(0, admission.offset) + tag + html.slice(admission.offset) : html;
                         },
                         write: (chunk) => { if (!probe) return input.response.write(chunk); },

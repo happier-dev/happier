@@ -1,4 +1,4 @@
-import { nativePendingVerifiedPresentOwner, type Metadata, type PermissionMode, type UserMessage } from '@/api/types';
+import { claimedPendingInputOriginal, nativePendingVerifiedPresentWriter, quietClaimedFollowReport, type Metadata, type PermissionMode, type UserMessage } from '@/api/types';
 import { makeHappierAuthoredPromptTextInertForSession } from '@/agent/runtime/prompt/happierAuthoredPromptText';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
@@ -10,11 +10,11 @@ import { INPUT_STOPPED_BEFORE_READ, STEER_REQUIRES_OWN_TURN, isConditionalPendin
 import { normalizePendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { assertSessionInputAdmissionReceiptForAuthorityV1, readSessionInputCausalPermissionAuthorityV1, readSessionMessageProvenance, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { resolveSessionInputPromptProvenanceV1, renderSessionInputContextBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
+import { readSessionInputForgeEvidenceV1, resolveSessionInputPromptProvenanceV1, renderSessionInputContextBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { readSessionMessageChoices, type SessionMessageChoices } from '@happier-dev/agents/session/state/metadataWriters';
 import { fitHappierReplaySeedWithinTotalBudget } from '@happier-dev/agents/sessions/replay/happierReplayPrompt';
-import { areConnectedAccountSessionModelRefsEqual } from '@happier-dev/protocol/providers/selection/v2';
-import { readSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
+import { readSessionMessageModelSelectionV1, resolveOwnerMessageModelPrecedence } from '@happier-dev/protocol/providers/model-selection';
+import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { isModelRefGrantedV1, isPermissionModeGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { SessionModelRef } from '@happier-dev/protocol';
@@ -36,11 +36,13 @@ import type {
   UnsettledReplaySeedRetirement,
 } from '@/agent/runtime/replaySeed/unsettledReplaySeedRetirement';
 import { isNonSteerablePromptPayload, parseSpecialCommand } from '@/cli/parsers/specialCommands';
+import { formatParticipantTeamPrompt, readParticipantTeamMessage, readParticipantTeamMessageTool } from '@/session/services/participantTeamMessage';
 import { readAdmittedSessionMediaInputForDispatchV1 } from '@/session/services/admitSessionStructuredInputV1';
 
 import { readSessionReviewInput } from '@/agent/reviews/normalize/sessionReviewAnswer';
 import { resolveSenderPermissionMode } from '@happier-dev/agent-session-host/sessionInputPermission';
 import { normalizePermissionModeToIntent } from './modeCanonical';
+import { readPermissionModeAdmissionFromMetadataSnapshot } from './modeFromMetadata';
 import { narrowWorkAuthority } from '../bridges/executionRun/takeExecutionRunInput';
 import { isTypedByPerson, readModeForRefusedInputSentAgain, resolvePermissionModeForQueueingUserMessage } from './modeFromUserMessage';
 import type {
@@ -91,6 +93,10 @@ export type InFlightSteerController = Readonly<{
   isActivePromptModelSelection?: (selection: SessionModelRef) => boolean;
   /** The Session transition owner's model for the next ordinary prompt. */
   readArmedModelSelection?: () => SessionModelRef | null;
+  /** Current Session picker intent, including its original choice time. */
+  readSessionModelSelectionIntent?: () => SessionModelSelection | null;
+  /** Saved native picker intent, consulted only when the owner sends refused input again. */
+  readSavedNativeModelSelection?: () => SessionModelRef | null;
   /**
    * Whether the runtime is currently processing a turn (i.e. can accept steer input).
    */
@@ -192,6 +198,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
   queue: SpecialCommandQueue<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>
     & Pick<MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>, 'getContextOnlyMessages'>;
   getCurrentPermissionMode: () => PermissionMode | undefined;
+  getCurrentPermissionModeUpdatedAt?: () => number;
   setCurrentPermissionMode: (mode: PermissionMode | undefined) => void;
   /** Mode and options from a message of the Session's own person. */
   onSessionChoices?: (choices: SessionMessageChoices) => void;
@@ -229,8 +236,22 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       const seq = session.getCommittedUserMessageSeq(localId);
       return typeof seq === 'number' && Number.isFinite(seq) ? seq : null;
     })();
+    const rejectCallerInput = (reason: PreDispatchInputRejectionCodeV1): void => {
+      opts.inFlightSteer?.rejectPromptBeforeProvider?.({
+        localIds, userMessageSeq,
+        ...(userMessageSeq === null ? {} : { userMessageSeqs: [userMessageSeq] }),
+        reason,
+      });
+    };
+    const teamMessage = readParticipantTeamMessage(message.meta);
+    const teamMessageTool = teamMessage.kind === 'team'
+      ? readParticipantTeamMessageTool(session.getMetadataSnapshot?.())
+      : undefined;
+    if (teamMessage.kind !== 'ordinary' && !teamMessageTool) {
+      rejectCallerInput('session_input_target_unavailable');
+      return true;
+    }
     const nobodyTyped = opts.turnRequester?.observe(message) === false;
-
     const participantMeta = message.meta?.happier;
     const receipt = SessionInputAdmissionReceiptV1Schema.safeParse(message.inputAdmissionReceipt);
     const admittedFileReviewNote = receipt.success && receipt.data.nextTurnNote === FILE_REVIEW_NOTE_KIND;
@@ -247,28 +268,16 @@ export function registerPermissionModeMessageQueueBinding(opts: {
         { permissionMode: opts.getCurrentPermissionMode() ?? 'default' });
       return true;
     }
-    if (participantMeta !== null && typeof participantMeta === 'object'
-      && 'kind' in participantMeta && participantMeta.kind === 'participant_message.v1') {
-      // Retained native input cannot fall through to primary batching or steer.
-      // Exact Run inputs are consumed separately by their Pending target owner.
-      opts.inFlightSteer?.rejectPromptBeforeProvider?.({
-        localIds, userMessageSeq,
-        ...(userMessageSeq === null ? {} : { userMessageSeqs: [userMessageSeq] }),
-        reason: 'unsupported_action',
-      });
-      return true;
-    }
-
-    const rejectCallerInput = (reason: PreDispatchInputRejectionCodeV1): void => {
-      opts.inFlightSteer?.rejectPromptBeforeProvider?.({
-        localIds, userMessageSeq,
-        ...(userMessageSeq === null ? {} : { userMessageSeqs: [userMessageSeq] }),
-        reason,
-      });
-    };
     const admittedAuthority = readSessionInputCausalPermissionAuthorityV1(message.meta, 'stored',
       receipt.success ? receipt.data : undefined);
-    const resendMode = readModeForRefusedInputSentAgain(message, receipt.success ? receipt.data : undefined, opts.getCurrentPermissionMode());
+    const retryMode = message.sentAgainAfterRefusal && receipt.success && opts.getCurrentPermissionModeUpdatedAt
+      ? readPermissionModeAdmissionFromMetadataSnapshot({
+          metadata: session.getMetadataSnapshot?.(),
+          afterUpdatedAt: opts.getCurrentPermissionModeUpdatedAt(),
+        })
+      : null;
+    const resendMode = readModeForRefusedInputSentAgain(message, receipt.success ? receipt.data : undefined,
+      retryMode?.ok ? retryMode.mode : opts.getCurrentPermissionMode());
     const storedAuthority = admittedAuthority && resendMode
       ? { ...admittedAuthority, admittedPermissionCeiling: resendMode } : admittedAuthority;
     // Work this turn starts goes on under this ceiling, so it holds the sender's highest mode too.
@@ -297,7 +306,9 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     }
 
     const wake = readAdmittedSessionReactionWakeV1(message.meta, receipt.success ? receipt.data : undefined);
-    const text = wake ? renderSessionReactionWakeV1(wake.reaction, wake) : message.content.text;
+    const text = teamMessage.kind === 'team' && teamMessageTool
+      ? formatParticipantTeamPrompt(teamMessageTool, teamMessage, message.content.text)
+      : wake ? renderSessionReactionWakeV1(wake.reaction, wake) : message.content.text;
     // The queue consumes the canonical envelope Message admission persisted.
     // It must not rerun ingress local-path trust; alias-only legacy metadata is
     // the sole path that still reaches the compatibility reader below.
@@ -325,7 +336,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       }
       return true;
     }
-    const inputContextBlock = renderSessionInputContextBlockV1({
+    const inputContext: Parameters<typeof renderSessionInputContextBlockV1>[0] = {
       provenance: resolveSessionInputPromptProvenanceV1(message.meta),
       ...(returnedAnswer ? { returnedAnswer } : {}),
       // Discussion return text already carries intake's exact addressed/watch
@@ -333,7 +344,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       ...(authority?.replyIntent && localId && (!discussionAddressing || authority.replyIntent.mode === 'wait') ? { replyObligation: {
         mode: authority.replyIntent.mode, sessionId: session.sessionId, requestLocalId: localId,
       } } : {}),
-    });
+    };
+    const inputContextBlock = renderSessionInputContextBlockV1(inputContext);
     const queuedPromptIdentityFields = {
       ...(localIds.length === 0 ? {} : { localIds }),
       ...(userMessageSeq === null ? {} : { userMessageSeq, userMessageSeqs: [userMessageSeq] }),
@@ -382,15 +394,20 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       if (!modelOverride || modelOverride.kind === 'invalid_structured') return null;
       if (modelOverride.kind === 'structured') {
         const requested = modelOverride.selection;
-        if (message.sentAgainAfterRefusal === true && 'source' in requested && requested.source === 'connected_account'
-          && receipt.success && receipt.data.sessionRelationship === 'owner' && !receipt.data.sentByEmbedVisitor
+        if (receipt.success && receipt.data.sessionRelationship === 'owner' && !receipt.data.sentByEmbedVisitor
           && !message.callerInputConstraints && !receipt.data.callerInputConstraints
           && authority && !authority.sourceSession && isTypedByPerson(authority, receipt.data)) {
-          const current = opts.inFlightSteer?.readArmedModelSelection?.() ?? opts.inFlightSteer?.readActiveModelSelection?.();
-          if (current && 'source' in current && current.source === 'connected_account'
-            && areConnectedAccountSessionModelRefsEqual({ ...requested, modelId: current.modelId }, current)) return current;
+          const intent = opts.inFlightSteer?.readSessionModelSelectionIntent?.();
+          const precedence = resolveOwnerMessageModelPrecedence(requested, intent, message.sentAgainAfterRefusal === true);
+          if (precedence === 'sessionIntent' && intent) return intent.ref;
+          if (precedence === 'currentSession') {
+            const current = opts.inFlightSteer?.readArmedModelSelection?.()
+              ?? opts.inFlightSteer?.readSavedNativeModelSelection?.()
+              ?? opts.inFlightSteer?.readActiveModelSelection?.();
+            if (current && current.agentTargetKey === requested.ref.agentTargetKey) return current;
+          }
         }
-        return requested;
+        return requested.ref;
       }
       const active = opts.inFlightSteer?.readActiveModelSelection?.() ?? null;
       if (!active || active.agentTargetKey !== opts.agentTargetKey) return null;
@@ -421,6 +438,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       : null;
     const isExactClaimedSteer = pendingProviderAction === 'steer';
     const requestedAction = (() => {
+      if (message.pendingRequestedAction == null) return null;
       try {
         return normalizePendingRequestedActionV1(
           message.pendingRequestedAction,
@@ -429,6 +447,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
         return null;
       }
     })();
+    const automaticSteer = isExactClaimedSteer && requestedAction?.kind === 'enqueue';
     const exactSteerRejectionReason = isConditionalPendingSteerClaim({
       requestedAction,
       providerAction: pendingProviderAction,
@@ -450,17 +469,23 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       ...(returnedAnswer ? { returnedAnswer } : {}),
     };
     const attachments = readSessionAttachmentDescriptorsV1(message.meta);
+    const forgeEvidence = readSessionInputForgeEvidenceV1(message.meta);
+    const claimedOriginal = message[claimedPendingInputOriginal];
     const queuedPrompt: PermissionModeQueuedPrompt = {
+      ...(claimedOriginal?.localId === localId ? { [claimedPendingInputOriginal]: [claimedOriginal] } : {}),
       ...(discussionAddressing ? { discussionAddressing } : {}),
       ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
       ...(message.meta?.sealedGitIdentityV1 ? { sealedGitIdentityV1: message.meta.sealedGitIdentityV1 } : {}),
       text: followDelivery ? '' : text,
+      ...(teamMessage.kind === 'team' ? { displayText: message.content.text } : {}),
       localId,
+      ...(pendingProviderAction === 'send' && requestedAction?.kind === 'enqueue' ? { opensPendingDrain: true as const } : {}),
       ...(nobodyTyped ? { nobodyTyped: true as const } : {}),
-      ...(causalPermissionAuthority && message[nativePendingVerifiedPresentOwner] === true
-        ? { [nativePendingVerifiedPresentOwner]: true as const } : {}),
+      ...(message[nativePendingVerifiedPresentWriter]
+        ? { [nativePendingVerifiedPresentWriter]: message[nativePendingVerifiedPresentWriter] } : {}),
       ...queuedPromptIdentityFields,
       ...(structuredInput ? { structuredInput } : {}),
+      ...(forgeEvidence ? { forgeEvidence } : {}),
       ...(attachments.length ? { attachments } : {}),
       ...(admittedSessionMedia.status === 'admitted'
         ? { sessionMedia: admittedSessionMedia.media }
@@ -471,6 +496,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       ...(reviewInput ? { reviewInput } : {}),
       ...(returnedAnswer ? { returnedAnswer } : {}),
       ...(followDelivery && admittedFollow && localId ? { followDeliveries: [{ delivery: followDelivery, localInputId: localId, userMessageSeq,
+        ...(message[quietClaimedFollowReport] ? { quietFollowReport: true } : {}),
         ...((admittedFollow.followRelations?.length || admittedFollow.followSources?.length) ? { followMatches: [
           ...(admittedFollow.followRelations ?? []).map(({ relation }) => ({ kind: 'relation' as const, relation })),
           ...(admittedFollow.followSources?.length ? [{ kind: 'rule' as const }] : []),
@@ -510,7 +536,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
         }
         // The loop owns the words for an Agent that can't compact.
         if (status === 'unsupported') opts.queue.pushIsolate(queuedPrompt, queueMode);
-      } else if (structuredInput || attachments.length) {
+      } else if (structuredInput || forgeEvidence || attachments.length) {
         opts.queue.pushIsolate(queuedPrompt, queueMode);
       } else {
         pushMessageToQueueWithSpecialCommands({
@@ -630,6 +656,9 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
       ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
     };
+    const matchesTogetherTurn = (): boolean => message.pendingTogetherTurnSignal?.aborted === false
+      && !didChangePermissionMode()
+      && (modelSelection ? steer?.isActivePromptModelSelection?.(modelSelection) === true : !steer?.readArmedModelSelection?.());
     const canSteerCurrentProviderTurn = Boolean(
       steer &&
       steer.supportsInFlightSteer() &&
@@ -638,8 +667,10 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       !isNonSteerablePromptPayload(text) &&
       steer.isLocallyAnsweredCommand?.(text) !== true &&
       (!modelOverride || (modelSelection !== null && steer.isActivePromptModelSelection?.(modelSelection) === true)) &&
-      (isExactClaimedSteer || !steer.readArmedModelSelection?.()) &&
-      (!didChangePermissionMode() || typeof steer.applyConfigDeltaInFlight === 'function')
+      (automaticSteer ? matchesTogetherTurn() : (
+        (isExactClaimedSteer || !steer.readArmedModelSelection?.()) &&
+        (!didChangePermissionMode() || typeof steer.applyConfigDeltaInFlight === 'function')
+      ))
     );
     if (isExactClaimedSteer && !canSteerCurrentProviderTurn) {
       queueUnavailableSteer();
@@ -679,7 +710,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
           // input waits in the serialized dispatcher. Re-read its owner here.
           const needsConfigDelta = didChangePermissionMode();
           const applyConfigDelta = needsConfigDelta ? steer.applyConfigDeltaInFlight : undefined;
-          if (needsConfigDelta && !applyConfigDelta) {
+          if (automaticSteer ? !matchesTogetherTurn() : needsConfigDelta && !applyConfigDelta) {
             queueUnavailableSteer();
             return;
           }
@@ -692,27 +723,15 @@ export function registerPermissionModeMessageQueueBinding(opts: {
             rejectCallerInput('permission_mode_not_granted');
             return;
           }
-          if (applyConfigDelta) {
-            let configOutcome: InFlightConfigApplyOutcome;
-            try {
-              if (stopForLostBinding()) return;
-              configOutcome = await applyConfigDelta({ permissionMode: resolvedMode.queuePermissionMode });
-            } catch {
-              configOutcome = { status: 'failed', reason: 'config_apply_threw' };
-            }
-            if (stopForLostBinding()) return;
-            if (configOutcome.status !== 'applied') {
-              // The backend cannot own the config mid-turn: legacy queue path (the mode applies
-              // when the queue drains). The steer was never accepted, so this is not a bounce.
-              queueUnavailableSteer();
-              return;
-            }
-          }
           let providerEffectStarted = false;
           let releaseUndispatchedReplaySeed: (() => Promise<void>) | null = null;
           try {
             if (stopForLostBinding()) return;
             const providerNativeCommand = steer.isProviderNativeCommand?.(text) === true;
+            const steeredPrompt = !providerNativeCommand && localId && session.hasSessionManager?.() ? {
+              ...queuedPrompt,
+              inputContextBlock: renderSessionInputContextBlockV1({ ...inputContext, steerOccurrence: { kind: 'steer', localId } }),
+            } : queuedPrompt;
             const dispatchServices = steer.readStructuredInputDispatchServices?.();
             const services = {
               ...dispatchServices,
@@ -720,7 +739,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
                 isCurrentBinding(session, messageBindingGeneration) ? session.getMetadataSnapshot?.() : null),
             };
             const resolvedContext = await resolveSessionInputForProviderDispatch({
-              prompt: queuedPrompt, signal: messageBindingAbortSignal, localId, services,
+              prompt: steeredPrompt, signal: messageBindingAbortSignal, localId, services,
             });
             let providerText = text;
             let replaySeedText: string | null = null;
@@ -779,16 +798,17 @@ export function registerPermissionModeMessageQueueBinding(opts: {
             }
 
             if (replaySeedText !== null) {
-              const requiredFrame = renderSessionInputProviderPrompt({ prompt: queuedPrompt,
+              const requiredFrame = renderSessionInputProviderPrompt({ prompt: steeredPrompt,
                 transformedUserText: '', providerNativeCommand, resolvedContext });
               const fitted = fitHappierReplaySeedWithinTotalBudget({ seedText: replaySeedText,
                 reservedChars: requiredFrame.length ? requiredFrame.length + 2 : 0, maxPromptChars: configuration.replaySeedMaxChars });
               if (fitted) providerText = `${fitted}\n\n${text}`;
               else {
                 // A seed that never reached the provider must not be retired on acceptance.
-                await releaseUndispatchedReplaySeed?.();
+                const release = releaseUndispatchedReplaySeed;
                 releaseUndispatchedReplaySeed = null;
                 settleReplaySeedOnProviderAcceptance = null;
+                await release?.();
                 providerText = text;
               }
             }
@@ -797,6 +817,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
               if (stopForLostBinding()) return true;
               if (
                 steer.supportsInFlightSteer()
+                && (!automaticSteer || matchesTogetherTurn())
                 && (steer.canSteerPrompt?.(steerCandidate) ?? steer.isTurnInFlight())
                 && (steer.isProviderInputAdmitted?.() ?? true)
               ) return false;
@@ -806,7 +827,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
             };
             if (stopForUnavailableSteer()) return;
             const preparedDispatch = await prepareSessionInputForProviderDispatch({
-              prompt: queuedPrompt,
+              prompt: steeredPrompt,
               transformedUserText: providerText,
               providerNativeCommand,
               signal: messageBindingAbortSignal,
@@ -815,19 +836,13 @@ export function registerPermissionModeMessageQueueBinding(opts: {
               resolvedContext,
             });
             if (stopForUnavailableSteer()) return;
-            let preparedSessionFollowContext = localId
+            const preparedSessionFollowContext = localId
               ? await opts.inFlightSteer?.prepareHostContext?.({
                   signal: messageBindingAbortSignal,
                   requiredPrompt: preparedDispatch.requiredProviderContextForBudget,
                 }) ?? null
               : null;
-            // Follow reads may outlive the current turn or Session binding. Reuse the same
-            // admission decision before associating acceptance effects or touching the provider.
-            if (stopForUnavailableSteer()) return;
-            if (preparedSessionFollowContext?.recheckAdmission
-              && !await preparedSessionFollowContext.recheckAdmission(messageBindingAbortSignal)) {
-              preparedSessionFollowContext = null;
-            }
+            // Follow preparation may outlive the current turn or Session binding.
             if (stopForUnavailableSteer()) return;
             const dispatchText = preparedDispatch.renderPrompt({
               ...(preparedSessionFollowContext
@@ -838,6 +853,22 @@ export function registerPermissionModeMessageQueueBinding(opts: {
             if (stopForUnavailableSteer()) return;
             if (!await preparedDispatch.assertAdmission()) return;
             if (stopForUnavailableSteer()) return;
+            // Apply and Steer can change the live mode only after the input is prepared and admitted.
+            if (applyConfigDelta) {
+              let configOutcome: InFlightConfigApplyOutcome;
+              try {
+                configOutcome = await applyConfigDelta({ permissionMode: resolvedMode.queuePermissionMode });
+              } catch {
+                configOutcome = { status: 'failed', reason: 'config_apply_threw' };
+              }
+              if (stopForUnavailableSteer()) return;
+              if (configOutcome.status !== 'applied') {
+                // The backend cannot own the config mid-turn: legacy queue path (the mode applies
+                // when the queue drains). The steer was never accepted, so this is not a bounce.
+                queueUnavailableSteer();
+                return;
+              }
+            }
             const confirmProviderPromptAccepted = (): void => {
               const settle = settleReplaySeedOnProviderAcceptance;
               if (!settle) return;
@@ -872,8 +903,9 @@ export function registerPermissionModeMessageQueueBinding(opts: {
             const steerSend = steer.steerText(dispatchText, {
               localId,
               ...queuedPromptIdentityFields,
-              ...(queuedPrompt[nativePendingVerifiedPresentOwner] === true
-                ? { [nativePendingVerifiedPresentOwner]: true as const } : {}),
+              ...(requestedAction?.kind === 'steer_now' ? { steerTiming: 'immediate' as const } : {}),
+              ...(queuedPrompt[nativePendingVerifiedPresentWriter]
+                ? { [nativePendingVerifiedPresentWriter]: queuedPrompt[nativePendingVerifiedPresentWriter] } : {}),
               ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
               ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
               ...(preparedDispatch.structuredInput ? { structuredInput: preparedDispatch.structuredInput } : {}),
@@ -910,7 +942,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
           } finally {
             const release = releaseUndispatchedReplaySeed;
             releaseUndispatchedReplaySeed = null;
-            await release?.();
+            // The seed owner reports release failure and retains the association for reconciliation.
+            await release?.().catch(() => undefined);
           }
         };
         if (steer.runProviderInputDispatch) {
@@ -952,6 +985,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
         opts.queue.getContextOnlyMessages().flatMap(prompt => [prompt.localId, ...(prompt.localIds ?? [])])
           .filter((localId): localId is string => typeof localId === 'string' && readPendingLocalId(localId) !== null),
       )],
+      readQuietReportLocalIds: () => session !== currentSession ? [] : opts.queue.getContextOnlyMessages()
+        .flatMap(prompt => prompt.followDeliveries ?? []).filter(follow => follow.quietFollowReport).map(follow => follow.localInputId),
     }));
   };
 
@@ -964,14 +999,14 @@ function resolveModelOverrideFromUserMessage(
   message: UserMessage,
   agentTargetKey: string | undefined,
 ): Readonly<
-  | { kind: 'structured'; selection: SessionModelRef }
+  | { kind: 'structured'; selection: SessionModelSelection }
   | { kind: 'invalid_structured' }
   | { kind: 'legacy'; modelId: string }
 > | null {
   const structured = readSessionMessageModelSelectionV1(message.meta);
   if (structured.status !== 'absent') {
     return structured.status === 'valid' && structured.selection.ref.agentTargetKey === agentTargetKey
-      ? { kind: 'structured', selection: structured.selection.ref }
+      ? { kind: 'structured', selection: structured.selection }
       : { kind: 'invalid_structured' };
   }
   const raw = message.meta && typeof message.meta === 'object'
@@ -988,6 +1023,7 @@ type PermissionModeQueueSessionBinding = {
   onUserMessage: (handler: SessionProviderInputConsumer) => void;
   updateMetadata: (updater: (current: Metadata) => Metadata) => Promise<void> | void;
   getMetadataSnapshot?: () => unknown;
+  hasSessionManager?: () => boolean;
   refreshSessionSnapshotFromServerBestEffort?: (opts?: { reason: 'connect' | 'waitForMetadataUpdate' }) => Promise<void>;
   /** Committed transcript seq used to suppress replay of exact host-consumed local commands. */
   getCommittedUserMessageSeq?: (localId: string) => number | null;

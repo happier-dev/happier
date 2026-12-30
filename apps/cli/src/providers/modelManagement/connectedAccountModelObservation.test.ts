@@ -194,7 +194,8 @@ it('observes a declared service with zero Agents through the shared catalog owne
     }),
   });
   let modelIds = ['entitled'];
-  const transport = vi.fn(async () => ({ status: 200, headers: { 'content-type': 'application/json' },
+  let failRefresh = false;
+  const transport = vi.fn(async () => ({ status: failRefresh ? 503 : 200, headers: { 'content-type': 'application/json' },
     body: Buffer.from(JSON.stringify({ entitlements: modelIds })) }));
   const requestAuth = createConnectedAccountRequestAuthService({
     ...createDaemonQualifiedRequestAuthCallbacks({}),
@@ -267,7 +268,7 @@ it('observes a declared service with zero Agents through the shared catalog owne
   expect(activationCount()).toBe(1);
 
   // A restart reads the list again as the Account that asked for it.
-  modelIds = ['entitled'];
+  modelIds = ['entitled', 'second-model'];
   const services = createRuntimeProviderModelManagementServices({ machineId: 'machine', featureGate: { isEnabled: () => true },
     acquireRuntimeLease: async () => ({ ...fixture.lease, registry: { ...fixture.registry, contributes: registry }, release: async () => {} }),
     observeConnectedAccountSourceModels: observation.observe,
@@ -281,10 +282,18 @@ it('observes a declared service with zero Agents through the shared catalog owne
       machineAdmission: { actorAccountId, custodianAccountId: 'keeper' }, isCurrent: async () => true }),
     signal: new AbortController().signal, isCurrent: () => true });
   const own = await readAs('keeper');
-  expect(own.status === 'success' ? own.groups.map(group => group.rows[0]?.descriptor.id) : own.error.code)
-    .toEqual(['entitled', 'entitled', 'entitled']);
+  expect(own.status === 'success' ? own.groups.map(group => group.rows.map(row => row.descriptor.id)) : own.error.code)
+    .toEqual(Array.from({ length: 3 }, () => ['entitled', 'second-model']));
+  const observedAt = own.status === 'success' ? own.groups[0]?.rows[0]?.catalog.observedAt : undefined;
+  expect(observedAt).toEqual(expect.any(Number));
+  failRefresh = true;
+  const retained = await readAs('keeper');
+  expect(retained).toMatchObject({ status: 'success', groups: Array.from({ length: 3 }, () => ({
+    rows: ['entitled', 'second-model'].map(id => ({ descriptor: { id },
+      catalog: { stale: true, observedAt, staleAt: expect.any(Number) } })),
+  })) });
   // Another person's request never reads with the keeper's accounts.
   await expect(readAs('guest')).resolves.toMatchObject({ status: 'error', error: { code: 'provider_catalog_unavailable' } });
-  expect(transport).toHaveBeenCalledTimes(3);
+  expect(transport).toHaveBeenCalledTimes(4);
   } finally { await fixture.dispose(); }
 });

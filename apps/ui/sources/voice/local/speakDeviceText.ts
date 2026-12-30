@@ -13,7 +13,7 @@ import { acquireVoicePlaybackAudioMode } from '@/voice/runtime/voiceAudioMode';
 export async function speakDeviceText(
     text: string,
     onStart?: () => void,
-    opts?: Readonly<{ signal?: AbortSignal | null; isCurrent?: () => boolean }>,
+    opts?: Readonly<{ language?: string | null; signal?: AbortSignal | null; isCurrent?: () => boolean; onPlaybackCancelled?: () => void }>,
 ): Promise<void> {
     if (opts?.signal?.aborted || opts?.isCurrent?.() === false) {
         // Pre-interrupt: a barge-in already advanced the playback epoch before
@@ -38,10 +38,11 @@ export async function speakDeviceText(
                     // State notification must not break already-started speech.
                 }
             };
-            const done = () => {
+            const done = (cancelled = false) => {
                 if (settled) return;
                 settled = true;
                 resolve();
+                if (cancelled) opts?.onPlaybackCancelled?.();
             };
             const fail = (err: unknown) => {
                 if (settled) return;
@@ -52,12 +53,13 @@ export async function speakDeviceText(
             const onAbort = () => {
                 // An interrupt landed mid-speak: stop the device engine and settle.
                 stopDeviceSpeech();
-                done();
+                done(true);
             };
             opts?.signal?.addEventListener('abort', onAbort, { once: true });
 
             try {
                 ExpoSpeech.speak(text, {
+                    ...(opts?.language ? { language: opts.language } : {}),
                     onStart: notifyStarted,
                     onDone: () => {
                         opts?.signal?.removeEventListener('abort', onAbort);
@@ -65,7 +67,7 @@ export async function speakDeviceText(
                     },
                     onStopped: () => {
                         opts?.signal?.removeEventListener('abort', onAbort);
-                        done();
+                        done(true);
                     },
                     onError: (err: unknown) => {
                         opts?.signal?.removeEventListener('abort', onAbort);

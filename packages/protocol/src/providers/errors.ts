@@ -4,6 +4,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { ProviderConnectionIdSchema, ProviderMachineIdSchema } from './ids.js';
 import { SHARED_CONNECTION_REFUSAL_CODES_V1, type SharedConnectionRefusalCodeV1 } from './sharedConnectionRefusalV1.js';
 import type { ProviderBindingCompatibilityV1 } from './compatibility/v1.js';
+import { EnvVarRequirementSchema } from '../profiles/environmentVariables.js';
 import { ProfileRecordIdV1Schema } from '../profiles/v2/profileId.js';
 import { MachineAvailabilityDiagnosticV1Schema } from '../machines/machineAccessV1.js';
 import { isMachineRpcTimeoutError, MACHINE_RPC_TIMEOUT_ERROR_CODE, readRpcErrorCode, RPC_ERROR_CODES } from '../rpc/errors.js';
@@ -24,6 +25,7 @@ export const ProviderErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'provider_incompatible_with_agent', 'provider_compatibility_unverified', 'provider_secret_missing', 'provider_secret_unavailable',
   'provider_credential_transport_unavailable', 'provider_run_credential_selection_required', 'provider_endpoint_unreachable', 'provider_endpoint_unavailable',
   'provider_machine_unavailable',
+  'provider_gateway_machine_offline',
   'machine_offline', 'agent_unavailable', 'agent_timeout', 'agent_error',
   'provider_probe_capacity_exhausted',
   'provider_catalog_unavailable', 'provider_rpc_response_invalid', 'provider_rpc_mutation_outcome_unknown',
@@ -86,6 +88,7 @@ const ERROR_DEFAULTS = {
   provider_endpoint_unreachable: [true, 'retry'],
   provider_endpoint_unavailable: [true, 'retry'],
   provider_machine_unavailable: [true, 'retry'],
+  provider_gateway_machine_offline: [true, 'retry'],
   machine_offline: [true, 'retry'],
   agent_unavailable: [false, 'review_connection'],
   agent_timeout: [true, 'retry'],
@@ -126,6 +129,11 @@ const ERROR_DEFAULTS = {
   provider_profile_migration_conflict: [false, 'review_profile_migration'],
 } as const satisfies Record<ProviderErrorCodeV1, readonly [boolean, ProviderRecoveryActionV1]>;
 
+export const MissingPresetSecretV1Schema = lazyZodSchema(() => z.strictObject({
+  presetName: z.optional(z.string().check(z.minLength(1))),
+  requirementName: EnvVarRequirementSchema.shape.name,
+}));
+
 export const ProviderErrorV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   code: ProviderErrorCodeV1Schema,
@@ -141,6 +149,7 @@ export const ProviderErrorV1Schema = lazyZodSchema(() => z.strictObject({
   reason: z.optional(ProviderConnectionInvalidReasonV1Schema),
   /** The Saved Secret owner's admission reason behind a credential refusal, carried unchanged. */
   savedSecretReason: z.optional(SavedSecretOperationAdmissionFailureReasonV1Schema),
+  missingPresetSecret: z.optional(MissingPresetSecretV1Schema),
   credentialKindRecovery: z.optional(ConnectedServiceCredentialKindRecoverySchema),
   action: ProviderRecoveryActionV1Schema,
 }).check(z.superRefine((value, ctx) => {
@@ -168,6 +177,10 @@ export const ProviderErrorV1Schema = lazyZodSchema(() => z.strictObject({
     && value.code !== 'provider_secret_unavailable' && value.code !== 'provider_binding_changed') {
     ctx.addIssue({ code: 'custom', path: ['savedSecretReason'], message: 'Saved Secret reason is credential-refusal only' });
   }
+  if (value.missingPresetSecret !== undefined && (value.code !== 'provider_secret_missing'
+    || value.sourceProfileId === undefined)) {
+    ctx.addIssue({ code: 'custom', path: ['missingPresetSecret'], message: 'Preset secret details require a selected Preset and a missing Saved Secret' });
+  }
 })));
 export type ProviderErrorV1 = z.infer<typeof ProviderErrorV1Schema>;
 
@@ -180,8 +193,8 @@ export function providerBindingIncompatibilityCodeV1(
 }
 
 /**
- * A Team share names the connection as it was shared. For its members a mismatch means that its owner changed it since,
- * and a missing consent that it is turned off. Only its owner can repair either.
+ * A Team share names the connection as it was shared. A missing or mismatched connection means the share needs an update.
+ * A missing consent means the connection is turned off. Only its owner can repair either.
  */
 export function sharedConnectionErrorV1(error: ProviderErrorV1): ProviderErrorV1 {
   const code = readSharedConnectionRefusalCode(error.code);
@@ -190,6 +203,7 @@ export function sharedConnectionErrorV1(error: ProviderErrorV1): ProviderErrorV1
 
 function readSharedConnectionRefusalCode(code: ProviderErrorCodeV1): SharedConnectionRefusalCodeV1 | null {
   switch (code) {
+    case 'provider_connection_not_found':
     case 'provider_connection_changed':
       return 'shared_connection_changed';
     case 'provider_connection_disabled':
@@ -215,6 +229,7 @@ export function createProviderErrorV1(
     usageLimitResetAtMs?: number | null;
     reason?: ProviderConnectionInvalidReasonV1;
     savedSecretReason?: SavedSecretOperationAdmissionFailureReasonV1;
+    missingPresetSecret?: ProviderErrorV1['missingPresetSecret'];
     credentialKindRecovery?: ConnectedServiceCredentialKindRecovery;
     modelLoadAvailable?: boolean;
   }> = {},
@@ -229,7 +244,7 @@ export function createProviderErrorV1(
   });
 }
 
-const SAVED_SECRET_REASON_PROVIDER_CODES = {
+export const SAVED_SECRET_REASON_PROVIDER_CODES = {
   reference_missing: 'provider_secret_missing',
   reference_forbidden: 'provider_secret_missing',
   reference_deleted: 'provider_secret_missing',

@@ -27,8 +27,9 @@ export const ProjectsListOutputV1Schema = lazyZodSchema(() => {
       listed: z.boolean(),
       reachable: z.nullable(z.boolean()),
       forge: workspace.repositoryIdentity,
-      worktrees: z.array(z.strictObject({ path: worktree.path, branch: worktree.branch,
-        isCurrent: worktree.isCurrent, isMain: z.nonoptional(worktree.isMain) })),
+      /** null: not looked up. */
+      worktrees: z.nullable(z.array(z.strictObject({ path: worktree.path, branch: worktree.branch,
+        isCurrent: worktree.isCurrent, isMain: z.nonoptional(worktree.isMain) }))),
     })),
     repositoryIdentificationFailures: z.optional(z.array(ScmRepositoryIdentificationFailureV1Schema)),
     truncated: z.boolean(),
@@ -203,4 +204,16 @@ export function resolveSessionProjectContextSourceV1(input: Readonly<{
   if (input.resolution.kind === 'unavailable') return input.resolution;
   return resolveProjectContextSourceV1({ projectRef: input.resolution.projectKey,
     workspaceRefs: input.workspaceRefs, organizationPresent: false });
+}
+
+/** Prompt inheritance starts from the Session's checkout in the same Home census. */
+export function resolveSessionProjectPromptSourceV1(input: Readonly<{
+  checkout: WorkspaceRefV1; workspaceRefs: readonly WorkspaceRefV1[];
+}>): Exclude<ProjectContextSourceResolutionV1, { kind: 'unavailable' }> {
+  if (input.checkout.source) return { kind: 'source', sourceId: input.checkout.source.sourceId };
+  const inherited = resolveProjectContextSourceV1({
+    projectRef: projectWorkspaceRefV1(input.checkout), workspaceRefs: input.workspaceRefs, organizationPresent: false,
+  });
+  // The admitted checkout is in the census, so its group exists. Competing Sources retain private prompts.
+  return inherited.kind === 'unavailable' ? { kind: 'personal' } : inherited;
 }

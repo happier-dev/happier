@@ -72,12 +72,12 @@ describe('adding a registry source', () => {
     ['needs_machine', 'promptLibrary.registriesStatus.needsMachine'],
     ['invalid_source', 'promptLibrary.registriesStatus.invalidSource'],
     ['auth_failed', 'capabilities.registries.add.tokenRejected'],
-  ] as const)('reports %s from the Add Action', (state, message) => {
+  ] as const)('reports %s from the Add Action', async (state, message) => {
     const failure = Object.assign(new Error('Action failure'), { result: { details: { registryStatus: { state } } } });
-    expect(describeRegistrySourceSubmitFailure(failure)).toBe(t(message));
+    expect(await describeRegistrySourceSubmitFailure(failure)).toBe(t(message));
   });
 
-  it('keeps an unknown Action failure generic', () => {
-    expect(describeRegistrySourceSubmitFailure(new Error('Internal error'))).toBe(t('capabilities.registries.add.failed'));
+  it('keeps an unknown Action failure generic', async () => {
+    expect(await describeRegistrySourceSubmitFailure(new Error('Internal error'))).toBe(t('capabilities.registries.add.failed'));
   });
 });

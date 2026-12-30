@@ -21,6 +21,7 @@ import { settingsDefaults } from '@/sync/domains/settings/settings';
 import type { Message, UserTextMessage } from "@happier-dev/session-core/messages";
 import { resolveTranscriptToolRouteMessageId } from "@/components/sessions/transcript/transcriptSessionCommon";
 import type { MediaStageProps } from '@/components/ui/media/stage/mediaStageItems';
+import { HOME_PICTURE_UPLOAD_IDS_META_KEY } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { DEFAULT_SESSION_CAPABILITIES } from '@happier-dev/protocol/features/payload/capabilities/sessionCapabilities';
 import { PENDING_INPUT_PROTOCOL_VERSION_V4 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import {
@@ -384,6 +385,29 @@ function createReviewFindingsMessage(kind: 'review_findings.v1' | 'review_findin
 await import('./MessageView');
 
 describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
+    it('stands a piece cut out of a file above the message, not inside its bubble', async () => {
+        const { MessageView } = await import('./MessageView');
+        const { TranscriptComposerAttachmentDisplayContext } = await import('./composerAttachments/messageComposerAttachments');
+        const { UserMessageBubble } = await import('./UserMessageBubble');
+        const open = vi.fn();
+        const message: UserTextMessage = {
+            kind: 'user-text' as const, id: 'price', localId: 'price', createdAt: 0, text: 'The third price should be €19.',
+            meta: { happierStructuredInputV1: { v: 1, composerAttachments: [{
+                v: 1, instanceId: 'prices', attachment: { pluginId: 'happier.document-previews', localId: 'office-selection' },
+                key: 'prices', value: {}, presentation: { typeLabel: 'Office selection', label: 'Prices, B4 to B9' },
+            }] } },
+        };
+        const screen = await renderScreen(
+            <TranscriptComposerAttachmentDisplayContext.Provider value={() => ({ content: React.createElement('Piece'), onPress: open })}>
+                <MessageView message={message} metadata={null} sessionId="s1" />
+            </TranscriptComposerAttachmentDisplayContext.Provider>,
+        );
+        expect(screen.findAllByType('Piece' as never)).toHaveLength(1);
+        expect(screen.findByType(UserMessageBubble).findAllByType('Piece' as never)).toHaveLength(0);
+        await screen.pressByTestIdAsync('transcript-composer-attachment:price:prices');
+        expect(open).toHaveBeenCalledOnce();
+    });
+
     it('renders every persisted composer attachment as host-only transcript context', async () => {
         const { MessageView } = await import('./MessageView');
         const message: UserTextMessage = {
@@ -1221,24 +1245,37 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
     });
 
     it.each([
-        { kind: 'user-text', role: 'user', marker: 'voiceMoments.spokenTurn' },
-        { kind: 'agent-text', role: 'assistant', marker: 'voiceMoments.spokenAloud' },
-    ] as const)('marks a spoken $role turn at rest with a quiet Voice line', async ({ kind, role, marker }) => {
+        { kind: 'user-text', role: 'user', overstatement: 'voiceMoments.spokenTurn' },
+        { kind: 'agent-text', role: 'assistant', overstatement: 'voiceMoments.spokenAloud' },
+    ] as const)('shows Voice provenance for a $role turn with no stored speech fact', async ({ kind, role, overstatement }) => {
         const { MessageView } = await import('./MessageView');
-        const message: any = {
-            kind, id: `voice-${role}`, localId: null, createdAt: 1, text: 'What is on my plate today?', isThinking: false,
+        const message: Message = {
+            kind, id: `voice-${role}`, localId: null, createdAt: 1, text: 'What is on my plate today?',
             meta: { happier: { kind: 'voice_agent_turn.v1', payload: { v: 1, epoch: 3, role, voiceAgentId: 'mid', ts: 100 } } },
         };
-        const plain: any = { ...message, id: `plain-${role}`, meta: undefined };
+        const plain: Message = { ...message, id: `plain-${role}`, meta: undefined };
 
-        const spoken = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" />);
-        expect(spoken.getTextContent()).toContain(marker);
-        const typed = await renderScreen(<MessageView message={plain} metadata={null} sessionId="s1" />);
-        expect(typed.getTextContent()).not.toContain(marker);
+        const voice = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" />);
+        expect(voice.getTextContent()).not.toContain(overstatement);
+        expect(voice.getTextContent()).toContain('voicePresence.title');
+        const text = await renderScreen(<MessageView message={plain} metadata={null} sessionId="s1" />);
+        expect(text.getTextContent()).not.toContain('voicePresence.title');
+    });
+
+    it('does not label the persisted composer envelope as spoken', async () => {
+        const { MessageView } = await import('./MessageView');
+        const { buildRealtimeConversationTurnMeta } = await import('@/voice/transcript/VoiceTranscriptProjector');
+        const message: Message = {
+            kind: 'user-text', id: 'voice-composer', localId: null, createdAt: 1, text: 'A typed question',
+            meta: buildRealtimeConversationTurnMeta(),
+        };
+        const screen = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" />);
+        expect(screen.getTextContent()).not.toContain('voiceMoments.spokenTurn');
+        expect(screen.getTextContent()).toContain('voicePresence.title');
     });
 
     it.each([
-        { kind: 'user-text', role: 'user', envelopeKind: 'voice_agent_turn.v1', marker: 'voiceMoments.spokenTurn' },
+        { kind: 'user-text', role: 'user', envelopeKind: 'voice_agent_turn.v1', marker: 'voicePresence.title' },
         { kind: 'agent-text', role: 'assistant', envelopeKind: 'conversation_turn.v1', marker: 'voicePresence.title' },
     ] as const)('identifies the capture device on a $envelopeKind $role turn', async ({ kind, role, envelopeKind, marker }) => {
         const { MessageView } = await import('./MessageView');
@@ -1252,6 +1289,35 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
         };
         const screen = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" />);
         expect(screen.getTextContent()).toContain(`${marker} · Alice’s phone`);
+    });
+
+    it('says after the device that an answer was interrupted, and draws no other row again', async () => {
+        const { MessageView } = await import('./MessageView');
+        const { markVoiceConversationAssistantTurnInterrupted } = await import('@/voice/transcript/voiceTurnInterruption');
+        const answer = (id: string, spoken: boolean): NormalizedMessage => ({
+            id, localId: `local-${id}`, createdAt: 1, role: 'agent', isSidechain: false,
+            content: [{ type: 'text', text: `Answer ${id}`, uuid: id, parentUUID: null }],
+            ...(spoken ? { meta: { happier: { kind: 'voice_agent_turn.v1', payload: {
+                v: 1, epoch: 0, role: 'assistant', voiceAgentId: 'mid', ts: 100, deviceDisplayName: 'Chrome' } } } } : {}),
+        });
+        getStorage().getState().applyMessages('s1', [answer('cut', true), answer('whole', true), answer('typed', false)]);
+        const messages = Object.values(getStorage().getState().sessionMessages.s1!.messagesById);
+        const rowId = (text: string) => messages.find(message => message.kind === 'agent-text' && message.text === text)!.id;
+        const drawn: string[] = [];
+        const onRender = (id: string) => { drawn.push(id); };
+        const screen = await renderScreen(<>{messages.map(message => <React.Profiler key={message.id} id={message.id} onRender={onRender}>
+            <MessageView message={message} metadata={null} sessionId="s1" />
+        </React.Profiler>)}</>);
+        await flushHookEffects();
+        const line = (id: string) => screen.findByTestId(`transcript-message-timestamp:${id}`)?.props.children;
+        expect(line(rowId('Answer cut'))).toBe('voicePresence.title · Chrome');
+        drawn.length = 0;
+
+        await act(async () => markVoiceConversationAssistantTurnInterrupted({ conversationSessionId: 's1', assistantEntryId: 'local-cut' }));
+
+        expect(line(rowId('Answer cut'))).toBe('voicePresence.title · Chrome · voiceAssistant.interrupted');
+        expect(line(rowId('Answer whole'))).toBe('voicePresence.title · Chrome');
+        expect([...new Set(drawn)]).toEqual([rowId('Answer cut')]);
     });
 
     it('hides internal voice tool follow-up payload turns from the hidden voice transcript', async () => {
@@ -1300,6 +1366,32 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
         const screen = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" />);
 
         expect(screen.tree.toJSON()).toBeNull();
+    });
+
+    it('opens a committed Home picture for a transcript-only reader', async () => {
+        const { MessageView } = await import('./MessageView');
+        const uploadId = 'home-picture';
+        const requests: string[] = [];
+        const served = await serveStructuredSubmitHome(request => {
+            requests.push(request.path);
+            if (request.path !== `/v1/sessions/s1/messages/published-message/pictures/${uploadId}`) return undefined;
+            return new Response(Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL5sAAAAASUVORK5CYII='), character => character.charCodeAt(0)),
+                { headers: { 'Content-Type': 'image/png' } });
+        });
+        const message: UserTextMessage = {
+            kind: 'user-text', id: 'local-render-id', realID: 'published-message', localId: 'original-local-id', createdAt: 1,
+            text: 'Show this picture', meta: { [HOME_PICTURE_UPLOAD_IDS_META_KEY]: [uploadId] },
+        };
+        const source = createStructuredTranscriptSource({ serverId: served.homes.review!.id, interaction: viewOnlyInteraction });
+        const screen = await renderWithSessionTranscriptSource(<MessageView message={message} metadata={null} sessionId="s1" />,
+            { ...source, kind: 'app' });
+        await vi.waitFor(() => expect(screen.findByTestId(`message-attachments-inline-image-preview:${uploadId}`)).not.toBeNull());
+        expect(requests).toContain(`/v1/sessions/s1/messages/published-message/pictures/${uploadId}`);
+        modalShowSpy.mockClear();
+        await screen.pressByTestIdAsync(`message-attachments-inline-image:${uploadId}`);
+        expect(modalShowSpy).toHaveBeenCalledTimes(1);
+        const modalConfig = modalShowSpy.mock.calls[0]?.[0] as { props?: MediaStageProps } | undefined;
+        expect(modalConfig?.props).toMatchObject({ initialIndex: 0, items: [{ kind: 'image' }] });
     });
 
     it('renders a placeholder tile for inline image attachments when the attachment exceeds the preview budget', async () => {
@@ -1459,11 +1551,12 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
         expect(parent.meta?.happier).toBeUndefined();
     });
 
-    it.each(['cards', 'activity_feed'] as const)('loads a collapsed review sidechain on cold open and presents its findings (%s)', async (chromeMode) => {
+    it.each(['cards', 'activity_feed'] as const)('loads a collapsed review sidechain when an unfocused Session becomes visible (%s)', async (chromeMode) => {
         const { ToolCallsGroupUnitToolRowWithSessionCommon } = await import('./toolCalls/units/ToolCallsGroupUnitToolRow');
         const { createTranscriptSessionCommonPropsFixture } = await import('./toolCalls/units/toolCallsGroupUnitsTestFixtures');
         const { ReviewFindingsMessageCard } = await import('../reviews/messages/ReviewFindingsMessageCard');
-        const { TranscriptContentDemandProvider } = await import('./viewport/visibility/TranscriptRowContentDemand');
+        const { TranscriptScreenContentDemand } = await import('./viewport/visibility/TranscriptRowContentDemand');
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
         const state = createReducer();
         const { messages } = createRetainedReviewMessages();
         const initial = reducer(state, messages.slice(0, 1)).messages.find((message) => message.kind === 'tool-call');
@@ -1483,7 +1576,10 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
                 messageRouteId={resolveTranscriptToolRouteMessageId(message, common.toolRouteCommon)}
                 sessionId="s1" groupId="review-group" metadata={null} interaction={sessionInteraction} />;
         }
-        const row = (enabled: boolean) => <TranscriptContentDemandProvider enabled={enabled}><ColdReviewRow /></TranscriptContentDemandProvider>;
+        const row = (visible: boolean) => <DestinationInstanceHost tabId="review-session" ref={{ kind: 'session', params: { id: 's1' } }}
+            pathname="/session/s1" visible={visible} focused={false} stackOwned>
+            <TranscriptScreenContentDemand><ColdReviewRow /></TranscriptScreenContentDemand>
+        </DestinationInstanceHost>;
         const screen = await renderWithSessionTranscriptSource(row(false), source);
         expect(loadSidechain).not.toHaveBeenCalled();
         await screen.update(row(true));
@@ -1756,8 +1852,8 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
             />,
         );
 
-        expect(screen.findByTestId('adopt-plan-button')).not.toBeNull();
-        await screen.pressByTestIdAsync('adopt-plan-button');
+        expect(screen.findByTestId('plan-card-start')).not.toBeNull();
+        await screen.pressByTestIdAsync('plan-card-start');
 
         expect(submitMessageSpy).toHaveBeenCalledTimes(1);
         expect(submitMessageSpy.mock.calls[0]?.[0]).toBe('s1');
@@ -1931,7 +2027,7 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
             />,
             { interaction, navigate: null },
         );
-        const adopt = screen.findByTestId('adopt-plan-button');
+        const adopt = screen.findByTestId('plan-card-start');
         if (adopt) {
             await act(async () => {
                 await adopt.props.onPress?.();

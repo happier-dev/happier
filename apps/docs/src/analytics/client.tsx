@@ -31,6 +31,15 @@ export function Analytics() {
         };
     }, [pathname]);
 
+    useEffect(() => {
+        function onPageShow(event: PageTransitionEvent) {
+            if (event.persisted) capturePageview();
+        }
+
+        window.addEventListener('pageshow', onPageShow);
+        return () => window.removeEventListener('pageshow', onPageShow);
+    }, []);
+
     return null;
 }
 

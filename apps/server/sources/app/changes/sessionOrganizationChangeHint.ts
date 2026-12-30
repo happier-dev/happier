@@ -1,13 +1,10 @@
+import { SESSION_ORGANIZATION_ROW_CHANGE_ENTITY_IDS } from '@happier-dev/protocol/changes';
+
 /**
  * Pin and attention-standing publications each coalesce on their own Account row,
  * so a later edit of another organization scope never replaces the Session ids they
  * name. Clients re-read exactly those Session rows instead of the whole list.
  */
-export const SESSION_ORGANIZATION_ROW_CHANGE_ENTITY_IDS = {
-    pins: 'session-organization-pins',
-    attentionStandings: 'session-organization-attention-standings',
-} as const;
-
 const ROW_ENTITY_IDS: ReadonlySet<string> = new Set(Object.values(SESSION_ORGANIZATION_ROW_CHANGE_ENTITY_IDS));
 const PREVIOUS_CURSOR_KEY = 'previousOrganizationCursor';
 

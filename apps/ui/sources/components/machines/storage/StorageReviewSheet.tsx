@@ -5,7 +5,7 @@ import {
   happierPageTextMetrics,
 } from '@happier-dev/plugin-ui/presentation';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { resolveMachineDiskAttentionKindV1, type MachineVitalsAttentionInputV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsAttentionV1';
+import type { MachineVitalsAttentionInputV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsAttentionV1';
 import type {
   PileReviewV1,
   StorageItemRefV1,
@@ -29,6 +29,7 @@ import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { resolveMachineAvailabilityReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -37,10 +38,13 @@ import type {
   MachineStorageFailure,
   MachineStorageResult,
 } from '@/sync/domains/machines/storage/machineRpc';
+import type { MachineStoragePileRef } from '@/sync/domains/machines/storage/machineStorageStore';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
+import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
+import { joinList } from '@/utils/text/joinList';
 
 import { useStorageOpenDemand } from '@/sync/domains/machines/storage/useMachineStorage';
 import { copyStoragePath } from './copyStoragePath';
@@ -55,6 +59,7 @@ import {
   buildStorageReview,
   selectStorageReviewApply,
   selectStorageReviewApplyAfterStop,
+  selectStorageReviewForecast,
   selectStorageReviewTicks,
   type StorageReview,
   type StorageReviewMode,
@@ -63,7 +68,6 @@ import {
 import { StorageVolumeRow } from './StorageVolumes';
 import {
   describeStorageFailure,
-  selectStorageHeadlineVolume,
   storageVolumeName,
   type StorageSummary,
 } from './storageViewModel';
@@ -76,7 +80,7 @@ export type StorageReviewSheetInput = Readonly<{
   machineName: string;
   homeDir: string | undefined;
   summary: StorageSummary;
-  refs: readonly Readonly<StorageItemRefV1>[];
+  refs: readonly MachineStoragePileRef[];
   trashEmptyAfterDays: number | null;
   nearlyFullThreshold: MachineVitalsAttentionInputV1['nearlyFull'];
   check: (refs: StorageItemRefV1[]) => Promise<MachineStorageResult<PileReviewV1>>;
@@ -165,7 +169,7 @@ function StorageReviewBody(props: ReviewProps) {
       }
       const model = buildStorageReview(result.value, props.summary.volumes);
       setReview(model);
-      setSelected(selectStorageReviewTicks(model));
+      setSelected(selectStorageReviewTicks(model, undefined, refs));
     });
   }, [
     check,
@@ -179,22 +183,31 @@ function StorageReviewBody(props: ReviewProps) {
     return () => onChecking(null);
   }, [load, onChecking]);
 
+  const holderAddresses = React.useMemo(
+    () => [...new Set(review?.going.flatMap((row) => row.holdingSessionIds))].map((sessionId) => ({
+      sessionId, serverId: props.serverId,
+    })),
+    [review, props.serverId],
+  );
+  const holderTitles = useSessionDisplayTitles(holderAddresses);
+  const isSessionVisible = useSessionRecordingVisibility();
+  const holderTitleById = React.useMemo(() => {
+    const titles = new Map<string, string>();
+    holderAddresses.forEach((address, index) => {
+      const title = holderTitles[index];
+      if (title && isSessionVisible(address)) titles.set(address.sessionId, title);
+    });
+    return titles;
+  }, [holderAddresses, holderTitles, isSessionVisible]);
+
   const plan = review ? selectStorageReviewApply(review, selected, mode) : null;
   const { onPreviewFreesBytes } = props;
   const previewFreesBytes = plan?.freesBytes ?? null;
   React.useEffect(() => { onPreviewFreesBytes(previewFreesBytes); }, [onPreviewFreesBytes, previewFreesBytes]);
   React.useEffect(() => () => onPreviewFreesBytes(null), [onPreviewFreesBytes]);
-  const reviewedVolumes = new Set(review?.going.filter(row => selected.has(row.itemId)).map(row => row.volumeId));
-  const lowSpaceVolume = props.summary.volumes.find(volume => reviewedVolumes.has(volume.volume.volumeId)
-    && resolveMachineDiskAttentionKindV1({ totalBytes: volume.totalBytes, availableBytes: volume.freeBytes }, props.nearlyFullThreshold) !== null) ?? null;
-  const machineVolume = selectStorageHeadlineVolume(props.summary);
-  // The disk something goes from, so its bar shows what this review changes.
-  const headline = lowSpaceVolume
-    ?? (machineVolume && reviewedVolumes.has(machineVolume.volume.volumeId) ? machineVolume
-      : props.summary.volumes.find(volume => reviewedVolumes.has(volume.volume.volumeId)) ?? machineVolume);
-  const onHeadline = headline ? plan?.onVolume(headline.volume.volumeId) : undefined;
-  const ghostVolume = headline && onHeadline
-    ? { ...headline, pileBytes: onHeadline.allocatedBytes, pileFreesBytes: onHeadline.freesBytes } : headline;
+  const { volume: ghostVolume, nearlyFull } = selectStorageReviewForecast({
+    summary: props.summary, review, selected, plan, nearlyFullThreshold: props.nearlyFullThreshold,
+  });
   const toggle = (itemId: string) =>
     setSelected((current) => {
       const next = new Set(current);
@@ -228,7 +241,7 @@ function StorageReviewBody(props: ReviewProps) {
       const next = selectStorageReviewApplyAfterStop(review, selected, nextReview, mode);
       if (!next) {
         setApplying(false);
-        setSelected((current) => selectStorageReviewTicks(nextReview, { review, selected: current }));
+        setSelected((current) => selectStorageReviewTicks(nextReview, { review, selected: current }, refs));
         return;
       }
       setSelected(new Set(next.items.map((item) => item.ref.itemId)));
@@ -241,9 +254,11 @@ function StorageReviewBody(props: ReviewProps) {
   };
   const amount = (bytes: number) => formatMachineBytes(bytes, 'storage');
   const days = props.trashEmptyAfterDays;
-  const nearlyFull = lowSpaceVolume !== null;
-  const allRebuild =
-    !!review && review.going.every((row) => row.verdict === 'safe');
+  const actingIds = new Set(plan?.items.map((item) => item.ref.itemId));
+  const going = review?.going.filter((row) => actingIds.has(row.itemId)) ?? [];
+  const leftInPlace = review?.going.filter((row) => !actingIds.has(row.itemId)) ?? [];
+  const stayingCount = leftInPlace.length + (review?.staying.length ?? 0);
+  const allRebuild = going.every((row) => row.verdict === 'safe');
 
   const onRun = useEventCallback(() => {
     void run();
@@ -296,9 +311,9 @@ function StorageReviewBody(props: ReviewProps) {
   const { setChrome } = props;
   // One count story: once the check keeps some where they are, the title counts what goes out of what was
   // checked, as the Going and Staying sections and the action do.
-  const title = review && review.staying.length > 0
-    ? t('machineStorage.review.titleGoing', { going: review.going.length, checked: review.going.length + review.staying.length })
-    : undefined;
+  const title = stayingCount > 0
+    ? t('machineStorage.review.titleGoing', { going: planCount, checked: planCount + stayingCount })
+    : planCount > 0 ? t('machineStorage.review.title', { count: planCount }) : undefined;
   const chrome = React.useMemo(() => ({ kind: 'card' as const, footer, ...(title ? { title } : {}) }), [footer, title]);
   useModalCardChrome(setChrome, chrome);
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
@@ -348,27 +363,29 @@ function StorageReviewBody(props: ReviewProps) {
           />
         </ItemGroup>
       ) : null}
-      <ItemGroup
-        title={t('machineStorage.review.going', { count: review.going.length })}
-        titleAccessory={
-          <Text style={styles.accessory}>
-            {t('machineStorage.review.goingAccessory')}
-          </Text>
-        }
-      >
-        {review.going.map((row, index) => (
-          <ReviewRow
-            key={row.itemId}
-            row={row}
-            homeDir={props.homeDir}
-            selected={selected.has(row.itemId)}
-            mode={mode}
-            disabled={applying}
-            onToggle={() => toggle(row.itemId)}
-            showDivider={index < review.going.length - 1}
-          />
-        ))}
-      </ItemGroup>
+      {going.length > 0 ? (
+        <ItemGroup
+          title={t('machineStorage.review.going', { count: planCount })}
+          titleAccessory={
+            <Text style={styles.accessory}>
+              {t('machineStorage.review.goingAccessory')}
+            </Text>
+          }
+        >
+          {going.map((row, index) => (
+            <ReviewRow
+              key={row.itemId}
+              row={row}
+              holderTitleById={holderTitleById}
+              homeDir={props.homeDir}
+              selected
+              disabled={applying}
+              onToggle={() => toggle(row.itemId)}
+              showDivider={index < going.length - 1}
+            />
+          ))}
+        </ItemGroup>
+      ) : null}
       {review.countedOnceBytes > 0 || review.absorbedCount > 0 ? (
         <Text style={styles.note}>
           {t('machineStorage.review.countedOnce', {
@@ -377,17 +394,30 @@ function StorageReviewBody(props: ReviewProps) {
           })}
         </Text>
       ) : null}
-      {review.staying.length > 0 ? (
+      {stayingCount > 0 ? (
         <ItemGroup
-          title={t('machineStorage.review.staying', {
-            count: review.staying.length,
-          })}
+          title={t('machineStorage.review.staying', { count: stayingCount })}
           titleAccessory={
             <Text style={styles.accessory}>
               {t('machineStorage.review.stayingAccessory')}
             </Text>
           }
         >
+          {leftInPlace.map((row, index) => (
+            <ReviewRow
+              key={row.itemId}
+              row={row}
+              holderTitleById={holderTitleById}
+              homeDir={props.homeDir}
+              selected={selected.has(row.itemId)}
+              stayingReason={mode === 'trash' && !row.trashAvailable
+                ? t(row.check.trashAvailable === false ? 'machineStorage.review.deleteOnly' : 'machineStorage.review.noTrashHere')
+                : t('machineStorage.review.notSelected')}
+              disabled={applying}
+              onToggle={() => toggle(row.itemId)}
+              showDivider={index + 1 < stayingCount}
+            />
+          ))}
           {review.staying.map((entry, index) => (
             <Item
               key={entry.itemId}
@@ -415,13 +445,6 @@ function StorageReviewBody(props: ReviewProps) {
           ))}
         </ItemGroup>
       ) : null}
-      {plan && plan.withoutTrash.length > 0 ? (
-        <Text style={styles.warning}>
-          {t('machineStorage.review.withoutTrash', {
-            count: plan.withoutTrash.length,
-          })}
-        </Text>
-      ) : null}
       <ItemGroup header="none">
         <Item
           testID="machine-storage-review-where"
@@ -430,23 +453,23 @@ function StorageReviewBody(props: ReviewProps) {
           accessoryLayout="adaptive"
           title={
             mode === 'trash'
-              ? nearlyFull && headline
+              ? nearlyFull && ghostVolume
                 ? t('machineStorage.review.whereTrashOn', {
-                    volume: storageVolumeName(headline),
+                    volume: storageVolumeName(ghostVolume),
                   })
                 : t('machineStorage.review.whereTrash')
               : t('machineStorage.review.whereDelete')
           }
           subtitle={
-            mode === 'delete'
+            planCount === 0 ? undefined : mode === 'delete'
               ? t('machineStorage.review.whereDeleteNote')
-              : nearlyFull && headline && days !== null
+              : nearlyFull && ghostVolume && days !== null
                 ? t(
                     allRebuild
                       ? 'machineStorage.review.whereTrashFullRebuild'
                       : 'machineStorage.review.whereTrashFull',
                     {
-                      volume: storageVolumeName(headline),
+                      volume: storageVolumeName(ghostVolume),
                       date: formatStorageDay(Date.now() + days * 86_400_000),
                     },
                   )
@@ -520,9 +543,10 @@ function StoragePathMenu(props: Readonly<{ title: string; path: string; testID: 
 const ReviewRow = React.memo(function ReviewRow(
   props: Readonly<{
     row: StorageReviewRow;
+    holderTitleById: ReadonlyMap<string, string>;
     homeDir: string | undefined;
     selected: boolean;
-    mode: StorageReviewMode;
+    stayingReason?: string;
     disabled: boolean;
     onToggle: () => void;
     showDivider: boolean;
@@ -538,9 +562,12 @@ const ReviewRow = React.memo(function ReviewRow(
     verdict: row.verdict,
     reason: row.reason,
   });
-  const blocked = props.mode === 'trash' && !row.trashAvailable;
   usePreferredLanguage();
-  const name = row.title;
+  const holderNames = row.holdingSessionIds
+    .map((sessionId) => props.holderTitleById.get(sessionId))
+    .filter((title): title is string => Boolean(title) && title !== row.title);
+  const name = holderNames.length ? row.title + ' · ' + joinList(holderNames) : row.title;
+  const detail = lost ?? `${storageReasonLabel(row.reason)} · ${formatPathRelativeToHome(row.path, props.homeDir)}`;
   return (
     <Item
       testID={`machine-storage-review-row-${row.itemId}`}
@@ -549,25 +576,21 @@ const ReviewRow = React.memo(function ReviewRow(
       accessibilityLabel={t('machineStorage.review.rowLabel', {
         name,
         amount: formatMachineBytes(row.freesBytes, 'storage'),
-        verdict: chip.label,
+        verdict: props.stayingReason ? `${props.stayingReason} · ${chip.label}` : chip.label,
       })}
       leftElement={<SelectionCheckGlyph state={props.selected ? 'checked' : 'unchecked'} />}
       disabled={props.disabled}
       onPress={props.onToggle}
       showChevron={false}
       title={name}
-      subtitle={
-        blocked
-          ? t('machineStorage.review.noTrashHere')
-          : (lost ??
-            `${storageReasonLabel(row.reason)} · ${formatPathRelativeToHome(row.path, props.homeDir)}`)
-      }
+      subtitle={props.stayingReason ? (
+        <View>
+          <Text style={styles.note}>{props.stayingReason}</Text>
+          <Text style={lost ? styles.warning : styles.note} numberOfLines={lost ? 3 : 1}>{detail}</Text>
+        </View>
+      ) : detail}
       subtitleLines={lost ? 3 : 1}
-      subtitleStyle={
-        lost
-          ? { color: theme.colors.state.attention.textForeground }
-          : undefined
-      }
+      subtitleStyle={lost ? { color: theme.colors.state.attention.textForeground } : undefined}
       detail={formatMachineBytes(row.freesBytes, 'storage')}
       rightElementOutsidePressable
       rightElement={<StoragePathMenu title={name} path={row.path} testID={`machine-storage-review-row-${row.itemId}-more`} />}

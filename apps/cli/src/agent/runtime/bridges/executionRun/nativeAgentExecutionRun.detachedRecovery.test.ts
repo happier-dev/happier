@@ -7,6 +7,9 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { projectAccountRowReadResponse } from '@/testkit/http/projectAccountRows';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
+import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
+import { pluginSkillIdV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type {
     AgentRuntime, AgentConversationOpener, AgentExecutionRunOpenRequest, AgentSessionSendRequest,
@@ -66,6 +69,9 @@ import { logger } from '@/ui/logger';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import * as persistence from '@/persistence';
 import { createSkillStore } from '@/prompts/skills/store/skillStore';
+import { getCACertificates, setDefaultCACertificates } from 'node:tls';
+import { createEphemeralTlsServerFixture } from '../../../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
+import { startBridgeRequestAuth, startTestMcpHttpServer } from '@/mcp/bridges/remoteMcpBridge.testkit';
 
 // Executor mounts do not provide native ACL grants. Keep the cross-UID transport
 // and real socket, while substituting only the OS grant command.
@@ -181,6 +187,94 @@ it('honors an explicit managed MCP exclusion without opening a native transport'
         await prepared?.dispose();
     }
 });
+
+it.each([false, true])('uses the detached Run requester’s MCP sign-in (on demand: %s)', onDemand =>
+    withTempDir('happier-detached-mcp-auth-', async directory => {
+        const lifetime = new AbortController();
+        const tls = await createEphemeralTlsServerFixture();
+        onTestFinished(tls.cleanup);
+        const defaultCAs = getCACertificates('default');
+        setDefaultCACertificates([...defaultCAs, await readFile(tls.caCertificatePath, 'utf8')]);
+        onTestFinished(() => setDefaultCACertificates(defaultCAs));
+        const installedAccount = 'installed';
+        const authorized = await startTestMcpHttpServer((req, res) => {
+            if (req.headers['x-test-account'] === 'requester') return true;
+            res.writeHead(401).end();
+            return false;
+        }, tls);
+        onTestFinished(authorized.stop);
+        const broker = await startBridgeRequestAuth(directory, authorized.url, { 'x-test-account': 'requester' });
+        onTestFinished(broker.stop);
+        const entry = { id: 'vendor', name: 'vendor', transport: 'http' as const,
+            remote: { url: authorized.url, headers: {}, auth: { kind: 'oauth' as const } },
+            env: {}, createdAt: 1, updatedAt: 1,
+            ...(onDemand ? { tools: { default: 'allow_all' as const, overrides: {}, loading: 'on_demand' as const } } : {}) };
+        const settings = accountSettingsParse({});
+        const serverHttpBaseUrl = 'https://detached-run-auth-requester.test';
+        const fetch = globalThis.fetch;
+        const fetchFeatures = vi.spyOn(globalThis, 'fetch').mockImplementation(async (resource, init) => {
+            if (String(resource) !== serverHttpBaseUrl + '/v1/features/authenticated') return await fetch(resource, init);
+            return Response.json({ features: { sessions: { enabled: true, codeMode: { enabled: true } } }, capabilities: {} });
+        });
+        onTestFinished(() => { lifetime.abort(); fetchFeatures.mockRestore(); resetServerFeaturesClientForTests(); });
+        const signedInAccounts = new Set(['requester']);
+        const prepare = async (accountId: string, hasOpener = true) => {
+            const credentials = { token: accountId, encryption: null };
+            const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
+                scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), settingsSecretsReadKeys: [],
+                mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: {
+                    v: 1, servers: [entry], bindings: [{ id: 'vendor-binding', serverId: entry.id, enabled: true,
+                        target: { t: 'machine', machineId: 'machine' }, createdAt: 1, updatedAt: 1 }],
+                } } };
+            const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl,
+                machineAdmission: { actorAccountId: accountId, custodianAccountId: installedAccount },
+                isCurrent: async () => !lifetime.signal.aborted });
+            let requests = 0;
+            let retired = 0;
+            const source = {
+                kind: 'requester' as const, operationContext, resolveAccountSettingsSnapshot: async () => operationContext.readSnapshot(),
+                // Daemon authority is the boundary here. The selected tool still uses the real broker and upstream MCP server.
+                openRequestAuth: hasOpener ? async (request: { resource: string }) => {
+                    requests++;
+                    if (!signedInAccounts.has(operationContext.credentials.token)) throw new Error('mcp_sign_in_required');
+                    return { capability: { capabilityFile: broker.capabilityFile, resource: request.resource }, dispose: async () => { retired++; } };
+                } : undefined,
+            };
+            const run = await resolveRunnerMcpServers({
+                kind: 'detached', scope: source, codeModeDelivery: onDemand,
+                runtimeRegistry: null, currentSession: {} as HostCurrentSessionUiServices,
+                executionRunId: 'detached-oauth-' + accountId, directory, machineId: 'machine',
+                agentId: 'codex', agentAcceptsUserMcp: true, permissionMode: 'yolo',
+                signal: lifetime.signal, authorizeTool: async () => ({ ok: true }), assertStdioExecution: async () => {},
+            });
+            if (run) onTestFinished(run.dispose);
+            return { run, requests: () => requests, retired: () => retired };
+        };
+        const signedIn = await prepare('requester');
+        expect(signedIn.run?.nativeServerNames.has('vendor')).toBe(!onDemand);
+        expect(signedIn.run?.bridge?.codeMode?.onDemandServers ?? []).toEqual(onDemand ? ['vendor'] : []);
+        expect(signedIn.requests()).toBe(onDemand ? 0 : 1);
+        const call = { source: 'vendor', toolName: 'echo', args: { text: 'public MCP payload' } };
+        expect(await signedIn.run?.bridge?.call(call)).toMatchObject({
+            ok: true, result: { structuredContent: { echoed: 'public MCP payload' } },
+        });
+        expect(signedIn.requests()).toBe(1);
+        await signedIn.run?.dispose();
+        expect(signedIn.retired()).toBe(1);
+
+        const noSignIn = await prepare('another-requester');
+        expect(await noSignIn.run?.bridge?.call(call)).toMatchObject({ ok: false, errorCode: 'mcp_sign_in_required' });
+        signedInAccounts.add('another-requester');
+        expect(await noSignIn.run?.bridge?.call(call)).toMatchObject({
+            ok: true, result: { structuredContent: { echoed: 'public MCP payload' } },
+        });
+        expect(noSignIn.requests()).toBe(onDemand ? 2 : 3);
+
+        const noOpener = await prepare('requester', false);
+        const unavailable = await noOpener.run?.bridge?.call(call);
+        expect(unavailable).toMatchObject({ ok: false, errorCode: 'mcp_request_auth_unavailable' });
+        expect(unavailable).not.toHaveProperty('signInMessage');
+    }));
 
 it.each([false, true])('materializes a Project-default MCP service (on demand: %s)', onDemand =>
     withTempDir('happier-detached-managed-mcp-', async directory => {
@@ -601,16 +695,26 @@ it('records an indexed skill in the starter\'s Account through the detached Run 
         }
     }));
 
+const removedPluginSkillId = pluginSkillIdV1({ pluginId: 'fixtures.tools', localId: 'removed' });
+
 it.each([
     ['refuses an explicitly selected skill whose admitted Artifact content is unavailable',
-        SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: ['library'] } }), 'content_unreadable', 0, false, false],
-    ['keeps a non-explicit unavailable rule as an ordinary best-effort skill fallback', undefined, undefined, 1, false, false],
-    ['refuses before native open when its admitted Project Skill rules change', undefined, 'skill_rules_changed', 0, true, false],
+        SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: ['library'] } }), 'content_unreadable', 0, false, false, undefined],
+    ['refuses an explicitly selected skill whose Artifact was deleted',
+        SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: ['library'] } }), 'content_unreadable', 0, false, false, 'artifact'],
+    ['reopens after its explicitly selected Skill Artifact is deleted',
+        SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: ['library'] } }), undefined, 1, false, false, 'artifact-on-resume'],
+    ['refuses an explicitly selected skill no longer supplied by its plugin',
+        SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: [removedPluginSkillId] } }), 'content_unreadable', 0, false, false, 'plugin'],
+    ['keeps a non-explicit unavailable rule as an ordinary best-effort skill fallback', undefined, undefined, 1, false, false, undefined],
+    ['keeps a deleted Skill selected by a rule as best effort', undefined, undefined, 1, false, false, 'artifact'],
+    ['refuses before native open when its admitted Project Skill rules change', undefined, 'skill_rules_changed', 0, 'changed', false, undefined],
+    ['opens a detached Run when its unchanged Project Skill rules catalog reloads during preparation', undefined, undefined, 1, 'reloading', false, undefined],
     ['refuses when native delivery rejects an explicitly selected skill',
-        SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: ['library'] } }), 'launch_path_unsupported', 1, false, true],
+        SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: ['library'] } }), 'launch_path_unsupported', 1, false, true, undefined],
     ['reports refused native delivery of an automatic skill and starts',
-        undefined, undefined, 1, false, true],
-] as const)('detached Run %s', async (_case, capabilitySelection, expectedCode, expectedOpens, withdrawRules, nativeRefusal) => {
+        undefined, undefined, 1, false, true, undefined],
+] as const)('detached Run %s', async (_case, capabilitySelection, expectedCode, expectedOpens, rulesTransition, nativeRefusal, missingContent) => {
     if (nativeRefusal) {
         const directory = await createTempDir('happier-detached-skill-native-');
         const store = createSkillStore({ happyHomeDir: directory });
@@ -645,8 +749,8 @@ it.each([
         scopeKey: resolveAccountSettingsScopeKeyForToken(requesterCredentials.token), settingsSecretsReadKeys: [],
         mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: { v: 1, servers: [], bindings: [] } },
         promptLibraryCatalog: { status: 'ready', diagnostics: [], rows: [{ revision: 1,
-            record: { key: 'skill-rules', value: { v: 1, rules: [{ id: 'library-on', skillId: 'library',
-                target: withdrawRules ? { t: 'project', projectKey: projectRef.projectKey } : { t: 'allMachines' },
+            record: { key: 'skill-rules', value: { v: 1, rules: [{ id: 'library-on', skillId: missingContent === 'plugin' ? removedPluginSkillId : 'library',
+                target: rulesTransition ? { t: 'project', projectKey: projectRef.projectKey } : { t: 'allMachines' },
                 enabled: true, createdAt: 1, updatedAt: 1 }] } } }], tombstones: [] } };
     const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: requesterCredentials, snapshot,
         serverHttpBaseUrl: 'https://detached-run-requester.test', isCurrent: async () => true });
@@ -655,16 +759,14 @@ it.each([
         if (request?.mcpServerCatalog) mcpDemands++;
         return snapshot;
     }, { readOperationContext: () => operationContext }) satisfies AccountSettingsSnapshotResolver;
-    // Artifact persistence is the actual selected-skill boundary. Its rejection
-    // leaves the resolved item unavailable without substituting a Session owner.
-    let skillReadable: boolean = nativeRefusal;
+    let skillReadable: boolean = nativeRefusal || missingContent === 'artifact-on-resume';
     const skillMd = '---\nname: library\ndescription: The chosen skill.\n---\nChosen skill body';
     const artifact = { id: 'library', ownerAccountId: 'requester', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
         header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_bundle.v2', title: 'library', bundleSchemaId: 'skills.skill_md_v1' }),
         body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, createdAtMs: 1, updatedAtMs: 1, entries: [
             { path: 'SKILL.md', contentKind: 'utf8', contentBase64: Buffer.from(skillMd).toString('base64') },
         ] }) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
-    let artifactReads = 0;
+    let skillReads = 0;
     const mcpDemandsWhenReadingSkill: number[] = [];
     const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
         const { pathname } = new URL(url);
@@ -673,16 +775,25 @@ it.each([
         if (pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) return projectAccountRowReadResponse([
             { key: organizationKey, revision: 1, content: { t: 'plain', v: { key: organizationKey, value: { label: 'Skill Project' } } } },
         ], body);
-        if (pathname !== '/v1/artifacts/read') throw new Error(`Unexpected Home post: ${pathname}`);
-        artifactReads += 1;
+        const isPluginRead = pathname === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'];
+        if (!isPluginRead && pathname !== '/v1/artifacts/read') throw new Error(`Unexpected Home post: ${pathname}`);
+        skillReads += 1;
         mcpDemandsWhenReadingSkill.push(mcpDemands);
-        if (withdrawRules) {
+        if (isPluginRead) return { status: 200, data: PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse({
+            availabilityCursor: 1, inventoryComplete: true, releases: [], snapshots: [],
+        }) };
+        if (rulesTransition === 'reloading') {
+            await operationContext.commitPromptLibraryCatalog({ expectedSettingsVersion: 1, catalog: { status: 'loading' } });
+        } else if (rulesTransition === 'changed') {
             await operationContext.commitPromptLibraryCatalog({ expectedSettingsVersion: 1, catalog: {
                 status: 'ready', diagnostics: [], tombstones: [],
                 rows: [{ revision: 2, record: { key: 'skill-rules', value: { v: 1, rules: [] } } }],
             } });
-        } else if (!skillReadable) throw new Error('artifact boundary unavailable');
-        return { status: 200, data: { items: [{ artifactId: 'library', ok: true, artifact, recipientCensus: null }] } };
+        } else if (!skillReadable) {
+            if (missingContent === 'artifact' || missingContent === 'artifact-on-resume') return artifactReadResponse(body, () => null);
+            throw new Error('artifact boundary unavailable');
+        }
+        return artifactReadResponse(body, id => id === artifact.id ? artifact : null);
     });
     const homeReads = vi.spyOn(axios, 'get').mockImplementation(async url => {
         const { pathname } = new URL(url);
@@ -723,18 +834,21 @@ it.each([
         } satisfies AgentExecutionRunConversationRuntimeV1;
     } };
     const agent = readAgentCatalogSnapshot({ agentId }).agentDefinitionsById.get(agentId);
-    const openRun = () => createNativeAgentExecutionRunHostRuntime({
-        runtime: { sessions: { open: createFixtureConversationOpener(native.openRun) } },
-        openRun: native.openRun, lease, supportsResume: true,
-        services: Promise.resolve({ ...createUnavailablePluginServices(), exec }),
-        options: { cwd: detachedMcpProjectCwd, runId, scope: 'detached', backendId: lease.agentId, permissionMode: 'yolo', start: { intent: 'delegate' } },
-        createExecutionRunContext: createNativeAgentExecutionRunContextLeaseFactory({ lease, runId, start: { intent: 'delegate' },
-            permissionMode: 'yolo', controllerOccurrenceId: 'controller', callId: 'call', sidechainId: 'sidechain', runtimeRegistry: null,
-            directory: detachedMcpProjectCwd, machineId: 'machine', accountSettings: settings, resolveAccountSettingsSnapshot,
-            ...(capabilitySelection ? { capabilitySelection } : {}),
-            ...(withdrawRules ? { projectContext: { projectRef } } : {}), agent,
-        }),
-    });
+    const openRun = (reopeningRetainedRun?: true) => {
+        const start = { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable', reopeningRetainedRun } as const;
+        return createNativeAgentExecutionRunHostRuntime({
+            runtime: { sessions: { open: createFixtureConversationOpener(native.openRun) } },
+            openRun: native.openRun, lease, supportsResume: true,
+            services: Promise.resolve({ ...createUnavailablePluginServices(), exec }),
+            options: { cwd: detachedMcpProjectCwd, runId, scope: 'detached', backendId: lease.agentId, permissionMode: 'yolo', start },
+            createExecutionRunContext: createNativeAgentExecutionRunContextLeaseFactory({ lease, runId, start,
+                permissionMode: 'yolo', controllerOccurrenceId: 'controller', callId: 'call', sidechainId: 'sidechain', runtimeRegistry: null,
+                directory: detachedMcpProjectCwd, machineId: 'machine', accountSettings: settings, resolveAccountSettingsSnapshot,
+                ...(capabilitySelection ? { capabilitySelection } : {}),
+                ...(rulesTransition ? { projectContext: { projectRef } } : {}), agent,
+            }),
+        });
+    };
     vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
     const host = openRun();
     const reopened: ReturnType<typeof openRun>[] = [];
@@ -743,28 +857,42 @@ it.each([
         if (expectedCode) await expect(provision).rejects.toMatchObject({ code: expectedCode });
         else await expect(provision).resolves.toMatchObject({ runtimeId: runId });
         expect(opens).toHaveLength(expectedOpens);
-        expect(artifactReads).toBe(1);
-        if (!withdrawRules) expect.soft(mcpDemandsWhenReadingSkill, 'MCP demand starts before the selected Skill read settles').toEqual([1]);
+        expect(skillReads).toBe(1);
+        if (!rulesTransition) expect.soft(mcpDemandsWhenReadingSkill, 'MCP demand starts before the selected Skill read settles').toEqual([1]);
         if (nativeRefusal) {
             expect(opens[0]?.skills?.items).toContainEqual(expect.objectContaining({ skillId: 'library' }));
             if (!expectedCode) expect(warn).toHaveBeenCalledWith('[EXECUTION RUN] provider failure',
                 expect.objectContaining({ runId, code: 'launch_path_unsupported', phase: 'open' }));
             return;
         }
-        if (!expectedCode || withdrawRules) return;
-        const reopen = async (readable: boolean, resumeRuntimeId?: string) => {
+        const attemptOpen = async (readable: boolean, resumeRuntimeId?: string, reopeningRetainedRun?: true) => {
             skillReadable = readable;
-            const next = openRun();
+            const next = openRun(reopeningRetainedRun);
             reopened.push(next);
-            return await next.provisionRuntime({ initialPrompt: 'Read the admitted library skill.', ...(resumeRuntimeId ? { resumeRuntimeId } : {}) });
+            return await next.provisionRuntime(resumeRuntimeId
+                ? { resumeRuntimeId }
+                : { initialPrompt: 'Read the admitted library skill.' });
         };
+        if (missingContent === 'artifact-on-resume') {
+            expect(opens[0]).toMatchObject({ kind: 'create', input: { text: expect.stringContaining('The chosen skill.') } });
+            await host.dispose();
+            await expect(attemptOpen(false, 'native-library-run', true)).resolves.toMatchObject({ runtimeId: runId });
+            expect(opens).toMatchObject([{ kind: 'create' }, { kind: 'resume', checkpointId: 'native-library-run' }]);
+            return;
+        }
+        if (missingContent === 'artifact' && expectedCode) {
+            // A new Run can open an existing provider session, but still needs to admit its explicit Skills.
+            await expect(attemptOpen(false, 'native-library-run')).rejects.toMatchObject({ code: expectedCode });
+            expect(opens).toHaveLength(0);
+        }
+        if (!expectedCode || rulesTransition || missingContent) return;
         // The same choice starts once the skill can be read.
-        await expect(reopen(true)).resolves.toMatchObject({ runtimeId: runId });
+        await expect(attemptOpen(true)).resolves.toMatchObject({ runtimeId: runId });
         expect(opens.map(request => request.kind)).toEqual(['create']);
         // A later reopen refuses again before the agent opens, then works when the skill returns.
-        await expect(reopen(false, 'native-library-run')).rejects.toMatchObject({ code: expectedCode });
+        await expect(attemptOpen(false, 'native-library-run', true)).rejects.toMatchObject({ code: expectedCode });
         expect(opens).toHaveLength(1);
-        await reopen(true, 'native-library-run');
+        await attemptOpen(true, 'native-library-run', true);
         expect(opens.map(request => request.kind)).toEqual(['create', 'resume']);
     } finally {
         for (const next of reopened) await next.dispose();
@@ -1227,6 +1355,7 @@ it.each([
     { custody: 'custody-unknown', diagnosticCode: 'codex_send_outcome_unknown' },
     { custody: 'rejected', diagnosticCode: 'provider_capacity' },
 ] as const)('recovers a detached native input only after accepted failure ($custody, $diagnosticCode)', async ({ custody, diagnosticCode }) => {
+    const providerSessionId = ' detached-native-original ';
     const requests: AgentExecutionRunOpenRequest[] = [];
     const sends: AgentSessionSendRequest[] = [];
     const admissions: (AgentInvocationTurnAdmissionWitness | null)[] = [];
@@ -1235,7 +1364,7 @@ it.each([
         requests.push(request);
                 let listener: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
                 return {
-                    watch(next) { listener = next; next({ kind: 'provider-session-id', providerSessionId: 'detached-native-original' }); return { dispose() { listener = undefined; } }; },
+                    watch(next) { listener = next; next({ kind: 'provider-session-id', providerSessionId }); return { dispose() { listener = undefined; } }; },
                     async send(input) {
                         sends.push(input);
                         admissions.push(host.readActiveTurnAdmissionWitness?.() ?? null);
@@ -1271,8 +1400,8 @@ it.each([
         status: 'continue', input: 'Continue where you left off', async prepareResume() { return undefined; },
     }));
     const host = createNativeAgentExecutionRunHostRuntime({ runtime, openRun: factory.openRun,
-        lease: { pluginId: 'acme.detached', pluginVersion: '1.0.0', agentId: 'acme.detached/default', localAgentId: 'default', occurrenceId: 'detached-fixture', isCurrent: () => true },
-        options: { cwd: '/repo', runId: 'detached-recovery', scope: 'detached', backendId: 'acme.detached/default', permissionMode: 'read_only',
+        lease: { pluginId: 'happier.builtin.agent.opencode', pluginVersion: '1.0.0', agentId: 'opencode', localAgentId: 'opencode', occurrenceId: 'detached-fixture', isCurrent: () => true },
+        options: { cwd: '/repo', runId: 'detached-recovery', scope: 'detached', backendId: 'opencode', permissionMode: 'read_only',
             start: { intent: 'review', runClass: 'bounded', retentionPolicy: 'resumable' }, prepareRuntimeFailureRecovery: recovery },
         supportsResume: true,
     });
@@ -1291,7 +1420,7 @@ it.each([
         }
         await host.waitForTurnCompletion?.();
         expect(recovery).toHaveBeenCalledOnce();
-        expect(requests).toMatchObject([{ kind: 'create' }, { kind: 'resume', checkpointId: 'detached-native-original' }]);
+        expect(requests).toMatchObject([{ kind: 'create' }, { kind: 'resume', checkpointId: providerSessionId }]);
         expect(sends.map(send => send.input.text)).toEqual(['Perform effect once', 'Continue where you left off']);
         expect(sends[1]?.inputIds).not.toEqual(sends[0]?.inputIds);
         expect(admissions).toEqual(sends.map(send => expect.objectContaining({ inputId: send.inputIds[0] })));

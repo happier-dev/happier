@@ -32,6 +32,16 @@ const readyFacts = {
 } as const;
 
 describe('resolveVoiceRoleReadiness', () => {
+  it('admits configured bundled dictation without a Machine while still requiring the provider credential', () => {
+    const registry = createDefaultVoiceProviderRegistry();
+    const project = (credential: 'ready' | 'missing') => resolveVoiceRoleReadiness({
+      registry, role: 'dictation_stt', providerId: 'happier.voice.google/gemini-stt', platform: 'web',
+      facts: { ...readyFacts, executionMachine: 'missing', credential },
+    });
+    expect(project('ready')).toMatchObject({ status: 'ready' });
+    expect(project('missing')).toMatchObject({ status: 'needs_setup', code: 'credential_missing' });
+  });
+
   it('offers retry while the selected Machine is unobserved or a request failed', () => {
     const project = (executionMachine: 'unknown' | 'incompatible' | 'ready') => resolveVoiceRoleReadiness({
       registry, role: 'conversation_stt', providerId: 'cloud_stt', platform: 'web',
@@ -211,8 +221,8 @@ describe('resolveVoiceRoleReadiness', () => {
       role: 'conversation_tts',
       providerId: 'happier.voice.google/google-cloud-tts',
       platform: 'web',
-      facts: { ...readyFacts, executionMachine: 'unknown' },
-    })).toMatchObject({ status: 'unavailable', code: 'execution_machine_unknown' });
+      facts: { ...readyFacts, executionMachine: 'unknown', credential: 'unknown' },
+    })).toMatchObject({ status: 'unavailable', code: 'credential_unknown' });
   });
 
   it('separates recoverable credential configuration from truthful runnable readiness', () => {
@@ -447,7 +457,7 @@ describe('resolveVoiceRoleReadiness', () => {
     if (!openAi) throw new Error('expected_openai_voice_provider');
 
     expect(projectVoiceProviderRequirements(openAi, 'byo', 'savedSecret'))
-      .toContain('execution_machine');
+      .not.toContain('execution_machine');
     expect(projectVoiceProviderRequirements(openAi, 'byo', 'connectedAccount'))
       .toContain('execution_machine');
     expect(resolveVoiceRoleReadiness({
@@ -471,7 +481,7 @@ describe('resolveVoiceRoleReadiness', () => {
       credentialSourceKind: 'savedSecret',
       settingsRequirements: [],
       facts: { ...readyFacts, executionMachine: 'missing' },
-    })).toMatchObject({ status: 'needs_setup', code: 'execution_machine_missing' });
+    })).toMatchObject({ status: 'ready' });
   });
 
   it('projects a disabled deployment feature through the same requirement owner', () => {

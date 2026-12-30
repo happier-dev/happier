@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { computeWorkspaceSyncPolicyDigest} from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
 import { createInlinePopoverModuleMock } from '@/dev/testkit/mocks/popover';
 import { createAccountTokenForTests, createHomeGovernanceHarness, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -113,6 +114,12 @@ const workspaceOps = await import('@/sync/ops/workspaceSync');
 const listWorkspaceSyncStatusesMock = vi.spyOn(workspaceOps, 'listWorkspaceSyncStatuses');
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 const initialStorage = storage.getState();
+
+const readyWorkspaceSync = { engine: { state: 'ready' }, carrier: { state: 'ready' } } as const;
+
+function workspaceSyncDaemonState(readiness: NonNullable<NonNullable<Machine['daemonState']>['workspaceSync']>['readiness'] = readyWorkspaceSync): Machine['daemonState'] {
+    return { status: 'running', workspaceSync: { v: 1, readiness } };
+}
 
 function answerHomeMachines(serverId: string) {
     home.answer(serverId, '/v1/machines', { select: () => {
@@ -221,16 +228,8 @@ describe('SessionHandoffPickerModal', () => {
         ));
         refreshMachinesThrottledMock.mockClear();
         listWorkspaceSyncStatusesMock.mockClear();
-        const readinessStore = await import('@/sync/domains/sessionHandoff/workspaceSyncEngineReadinessStore');
-        readinessStore.resetWorkspaceSyncEngineReadinessStoreForTests();
         const existingStateAvailability = await import('@/sync/domains/sessionHandoff/useSessionHandoffExistingStateAvailability');
         existingStateAvailability.resetSessionHandoffExistingStateAvailabilityCacheForTests();
-        for (const machineId of ['machine_source', 'machine_target']) {
-            readinessStore.applyWorkspaceSyncEngineReadinessEvent({ serverId: homeA.id, machineId }, {
-                engine: { state: 'ready' },
-                carrier: { state: 'ready' },
-            });
-        }
         resetWorkspaceSyncStatusStoreForTests();
         activeServerIdState = homeA.id;
         machineListByServerIdState = {
@@ -240,6 +239,8 @@ describe('SessionHandoffPickerModal', () => {
                     active: true,
                     activeAt: Date.now(),
                     metadata: { displayName: 'Target machine', host: 'target.local' },
+                    daemonState: workspaceSyncDaemonState(),
+                    daemonStateVersion: 1,
                 },
             ],
         };
@@ -249,11 +250,13 @@ describe('SessionHandoffPickerModal', () => {
                 active: true,
                 activeAt: Date.now(),
                 metadata: { displayName: 'Target machine', host: 'target.local' },
+                daemonState: workspaceSyncDaemonState(),
+                daemonStateVersion: 1,
             },
         ];
         const source = createMachineFixture({ id: 'machine_source', active: true, activeAt: Date.now(), metadata: {
             ...createMachineFixture().metadata!, displayName: 'Source machine', host: 'source.local', homeDir: '/Users/tester',
-        } });
+        }, daemonState: workspaceSyncDaemonState(), daemonStateVersion: 1 });
         allMachinesState.push(source);
         machineListByServerIdState[homeA.id].push(source);
         sessionsByIdState = {
@@ -369,11 +372,11 @@ describe('SessionHandoffPickerModal', () => {
         expect(control.props.accessibilityHint).toBe('sessionHandoff.transferSessionData.updateRequired');
     });
 
-    it('shows the native-state recovery inline and hides the transfer choice for same-machine moves', async () => {
+    it.each(['existing_session_state_unavailable', 'existing_session_state_unsupported'])('shows recovery for %s and hides the transfer choice for same-machine moves', async (errorCode) => {
         const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
-        const screen = await renderScreen(<SessionHandoffPickerModal onClose={vi.fn()} setChrome={vi.fn()} onResolve={vi.fn()} sessionId="sess_1" serverId={homeA.id} inlineErrorCode="existing_session_state_unavailable" />);
+        const screen = await renderScreen(<SessionHandoffPickerModal onClose={vi.fn()} setChrome={vi.fn()} onResolve={vi.fn()} sessionId="sess_1" serverId={homeA.id} inlineErrorCode={errorCode} />);
         await act(async () => { invokeTestInstanceHandler(screen.tree.findByType(MachineSelector), 'onSelect', allMachinesState[0]); });
-        expect(screen.tree.findByProps({ testID: 'session-handoff-session-data-error' }).props.children).toBe('sessionHandoff.transferSessionData.sessionMissing');
+        expect(screen.tree.findByProps({ testID: 'session-handoff-session-data-error' }).props.children).toBe('sessionHandoff.transferSessionData.resumeWithTransfer');
         await act(async () => { invokeTestInstanceHandler(screen.tree.findByType(MachineSelector), 'onSelect', allMachinesState[1]); });
         expect(screen.tree.findAll((node) => node.props.testID === 'session-handoff-transfer-session-data')).toHaveLength(0);
     });
@@ -411,7 +414,7 @@ describe('SessionHandoffPickerModal', () => {
             ? [call.machineId] : []).sort()).toEqual(['machine_old', 'machine_source', 'machine_target']);
     });
 
-    it('retains the real picker flow after native-state rejection and retries only the corrected choice', async () => {
+    it.each(['existing_session_state_unavailable', 'existing_session_state_unsupported'])('retains the picker after %s and retries only the corrected choice', async (errorCode) => {
         await applyFixtureState();
         storage.setState({ machines: Object.fromEntries(Object.values(storage.getState().machines).map(machine => [
             machine.id, createHydratedPlainMachineFixture({ id: machine.id, accountId: 'account-a', machine }),
@@ -420,7 +423,7 @@ describe('SessionHandoffPickerModal', () => {
         modalMock.spies.hide.mockClear();
         modalMock.spies.update.mockClear();
         handoffCapabilityRpc.mockImplementation(async ({ method }: { method: string }) => method === RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3
-            ? { ok: false, errorCode: 'existing_session_state_unavailable', error: 'Native session is unavailable' }
+            ? { ok: false, errorCode, error: 'Native session could not be resumed' }
             : { protocolVersion: 3, atomicTargetResume: true, targetCleanup: true, existingState: true });
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const executor = createDefaultActionExecutor();
@@ -430,9 +433,9 @@ describe('SessionHandoffPickerModal', () => {
         // The modal presentation boundary exposes the real picker's submitted values.
         const config = modalMock.spies.show.mock.calls[0]?.[0] as { props: Omit<SessionHandoffPickerModalProps, 'onClose' | 'setChrome'> };
         config.props.onResolve({ targetMachineId: 'machine_target', stateTransfer: 'existing', workspaceAction: { kind: 'none' } });
-        await expect(flow).resolves.toMatchObject({ ok: false, errorCode: 'existing_session_state_unavailable' });
+        await expect(flow).resolves.toMatchObject({ ok: false, errorCode });
         expect(handoffCapabilityRpc).toHaveBeenCalledWith(expect.objectContaining({ method: RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3, payload: expect.objectContaining({ stateTransfer: 'existing' }) }));
-        expect(modalMock.spies.update).toHaveBeenCalledWith('modal-id', { inlineErrorCode: 'existing_session_state_unavailable' });
+        expect(modalMock.spies.update).toHaveBeenCalledWith('modal-id', { inlineErrorCode: errorCode });
         expect(modalMock.spies.hide).not.toHaveBeenCalled();
         config.props.onResolve({ targetMachineId: 'machine_target', stateTransfer: 'transfer', workspaceAction: { kind: 'none' } });
         await vi.waitFor(() => expect(handoffCapabilityRpc).toHaveBeenCalledWith(expect.objectContaining({ method: RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3, payload: expect.objectContaining({ stateTransfer: 'transfer' }) })));
@@ -469,10 +472,10 @@ describe('SessionHandoffPickerModal', () => {
         allMachinesState.push(sourceMachine);
         sessionsByIdState.sess_1.metadata.path = sourcePath;
         sessionsByIdState.sess_1.metadata.homeDir = homeDir;
-        const { applyWorkspaceSyncEngineReadinessEvent } = await import('@/sync/domains/sessionHandoff/workspaceSyncEngineReadinessStore');
-        applyWorkspaceSyncEngineReadinessEvent({ serverId: homeA.id, machineId: 'machine_source' }, {
+        sourceMachine.daemonState = workspaceSyncDaemonState({
             engine: { state: 'ready' }, carrier: { state: 'unavailable', errorCode: 'machine_carrier_unavailable' },
         });
+        sourceMachine.daemonStateVersion = 2;
         const onResolve = vi.fn();
         let chrome: CustomModalChromeConfig | null = null;
         const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
@@ -1064,7 +1067,7 @@ describe('SessionHandoffPickerModal', () => {
         });
 
         let modeMenu = screen.tree.findAllByType(DropdownMenu)
-            .find((node: any) => node.props?.itemTrigger?.title === 'settingsSession.handoff.workspaceMode.title');
+            .find((node: any) => node.props?.itemTrigger?.itemProps?.testID === 'session-handoff-workspace-sync-mode-trigger');
         const existingChoice = modeMenu?.props.items.find((item: any) => item.title === 'Source project → Destination project');
         expect(existingChoice).toMatchObject({
             title: 'Source project → Destination project',
@@ -1103,6 +1106,62 @@ describe('SessionHandoffPickerModal', () => {
         }));
     });
 
+    it.each([
+        { name: 'outer link fills the destination', links: ['outer'], filled: 'outer', typed: null, action: 'outer' },
+        { name: 'outer link is used for its explicitly chosen folder', links: ['outer'], filled: null, typed: 'outer', action: 'outer' },
+        { name: 'inner link fills the destination', links: ['inner'], filled: 'inner', typed: null, action: 'inner' },
+        { name: 'two links leave the destination choice to the person', links: ['outer', 'inner'], filled: null, typed: null, action: null },
+        { name: 'choosing a folder disambiguates two links', links: ['outer', 'inner'], filled: null, typed: 'inner', action: 'inner' },
+        { name: 'no link keeps the copy choice', links: [], filled: null, typed: 'outer', action: 'copy_once' },
+    ])('resolves a nested Session handoff when $name', async ({ links, filled, typed, action }) => {
+        const outer = '/Users/tester/projects/happier';
+        const target = (name: string) => `/home/target/${name}`;
+        sessionsByIdState.sess_1.metadata.path = `${outer}/inner/task`;
+        const policyFields = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+        const contentPolicy = { ...policyFields, policyDigest: computeWorkspaceSyncPolicyDigest(policyFields) };
+        settingsState.workspaceRefsV1 = [
+            { id: 'outer', serverId: homeA.id, machineId: 'machine_source', rootPath: outer, createdAtMs: 1 },
+            { id: 'inner', serverId: homeA.id, machineId: 'machine_source', rootPath: `${outer}/inner`, createdAtMs: 1 },
+            ...['outer', 'inner'].map((name) => ({
+                id: `target-${name}`, serverId: homeA.id, machineId: 'machine_target', rootPath: target(name), createdAtMs: 1,
+            })),
+        ];
+        settingsState.workspaceSyncRelationshipsV1 = links.map((name) => ({
+            v: 1, relationshipId: `link-${name}`, controllerMachineId: 'machine_source',
+            alphaWorkspaceRefId: name, betaWorkspaceRefId: `target-${name}`,
+            mode: 'keep_synced', enabled: true, contentPolicy, createdAtMs: 1, updatedAtMs: 1,
+        }));
+
+        const onResolve = vi.fn();
+        let chrome: CustomModalChromeConfig | null = null;
+        const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
+        const screen = await renderScreen(<SessionHandoffPickerModal
+            onClose={vi.fn()} setChrome={(next) => { chrome = next; }} onResolve={onResolve}
+            sessionId="sess_1" sourceMachineId="machine_source" serverId={homeA.id}
+        />);
+        await act(async () => {
+            invokeTestInstanceHandler(screen.tree.findByType(MachineSelector), 'onSelect', {
+                id: 'machine_target', active: true, metadata: { displayName: 'Target machine', homeDir: '/home/target' },
+            });
+        });
+
+        const inputId = 'path-selection-list:header:input';
+        if (typed) await act(async () => { screen.changeTextByTestId(inputId, target(typed)); });
+        const start = readRecord(findElementByTestId(requireCardChrome(chrome).footer, 'session-handoff-start')?.props);
+        expect(screen.findByTestId(inputId)?.props.value).toBe(filled ? target(filled) : typed ? target(typed) : '');
+        expect(start.disabled).toBe(action === null);
+        if (!action) return;
+        const { onPress } = start;
+        if (typeof onPress !== 'function') throw new Error('Expected the handoff start handler');
+        await act(async () => { await onPress(); });
+        expect(onResolve).toHaveBeenCalledWith(expect.objectContaining({
+            targetMachineId: 'machine_target',
+            targetPath: target((filled ?? typed)!),
+            workspaceAction: action === 'copy_once' ? expect.objectContaining({ kind: 'copy_once' })
+                : { kind: 'relationship', relationshipId: `link-${action}`, flushBeforeCommit: true },
+        }));
+    });
+
     it('offers the existing linked destination through its hub without exposing route refs in the Action', async () => {
         const policyFields = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
         const policy = { ...policyFields, policyDigest: computeWorkspaceSyncPolicyDigest(policyFields) };
@@ -1115,12 +1174,11 @@ describe('SessionHandoffPickerModal', () => {
             { v: 1, relationshipId: 'c-a', controllerMachineId: 'machine_hub', alphaWorkspaceRefId: 'hub-a', betaWorkspaceRefId: 'source-c', mode: 'keep_both_in_sync', contentPolicy: policy, enabled: true, createdAtMs: 1, updatedAtMs: 1 },
             { v: 1, relationshipId: 'a-b', controllerMachineId: 'machine_hub', alphaWorkspaceRefId: 'hub-a', betaWorkspaceRefId: 'target-b', mode: 'keep_synced', contentPolicy: policy, enabled: true, createdAtMs: 1, updatedAtMs: 1 },
         ];
-        machineListByServerIdState[homeA.id].push({ id: 'machine_hub', active: true, metadata: { displayName: 'Mac Studio' } });
-        allMachinesState.push({ id: 'machine_hub', active: true, metadata: { displayName: 'Mac Studio' } });
-        const readinessStore = await import('@/sync/domains/sessionHandoff/workspaceSyncEngineReadinessStore');
-        readinessStore.applyWorkspaceSyncEngineReadinessEvent({ serverId: homeA.id, machineId: 'machine_hub' }, {
-            engine: { state: 'ready' }, carrier: { state: 'ready' },
-        });
+        const hub = createMachineFixture({ id: 'machine_hub', active: true, metadata: {
+            ...createMachineFixture().metadata!, displayName: 'Mac Studio',
+        }, daemonState: workspaceSyncDaemonState(), daemonStateVersion: 1 });
+        machineListByServerIdState[homeA.id].push(hub);
+        allMachinesState.push(hub);
         const watchStatuses = vi.spyOn(workspaceOps, 'watchWorkspaceSyncStatuses');
         const onResolve = vi.fn();
         let chrome: CustomModalChromeConfig | null = null;
@@ -1875,11 +1933,97 @@ describe('SessionHandoffPickerModal', () => {
         screen.unmount();
     });
 
+    it('enables Start when the omitted target daemon state opens at the same revision', async () => {
+        const { buildUpdatedMachineFromSocketUpdate } = await import('@/sync/engine/machines/syncMachines');
+        const ready = readyWorkspaceSync;
+        const omitted = { daemonStateVersion: 4, daemonState: null, offlineDaemonStateOmitted: true };
+        Object.assign(allMachinesState[0], omitted);
+        Object.assign(machineListByServerIdState[homeA.id][0], omitted);
+
+        let chrome: CustomModalChromeConfig | null = null;
+        const onResolve = vi.fn();
+        const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
+        const screen = await renderScreen(<SessionHandoffPickerModal onClose={vi.fn()} onResolve={onResolve}
+            setChrome={next => { chrome = next; }} sessionId="sess_1" sourceMachineId="machine_source" serverId={homeA.id} />);
+        await act(async () => {
+            invokeTestInstanceHandler(screen.tree.findByType(MachineSelector), 'onSelect', allMachinesState[0]);
+            screen.changeTextByTestId('path-selection-list:header:input', '/home/target/happier');
+        });
+        const start = () => findElementByTestId(requireCardChrome(chrome).footer, 'session-handoff-start') as React.ReactElement<{
+            disabled: boolean; onPress: () => void; accessibilityHint?: string;
+        }>;
+        expect(start().props.accessibilityHint).toBe('workspaceSync.engine.checking');
+
+        const publish = async (version: number, readiness: NonNullable<Parameters<typeof workspaceSyncDaemonState>[0]>) => {
+            await act(async () => {
+                const update = await buildUpdatedMachineFromSocketUpdate({
+                    machineUpdate: { machineId: 'machine_target', active: true,
+                        daemonState: { version, value: encodePlainMachineStoredContent({ status: 'running', workspaceSync: { v: 1, readiness } }) } },
+                    updateSeq: version, updateCreatedAt: Date.now(), existingMachine: storage.getState().machines.machine_target,
+                    getMachineEncryption: () => null,
+                });
+                if (update) storage.getState().applyMachines([update], false, { sourceServerId: homeA.id, sourceAccountId: 'account-a' });
+            });
+        };
+        await publish(3, ready);
+        expect(storage.getState().machines.machine_target.offlineDaemonStateOmitted).toBe(true);
+        expect(start().props.disabled).toBe(true);
+
+        await publish(4, ready);
+        expect(storage.getState().machines.machine_target.offlineDaemonStateOmitted).toBeUndefined();
+        expect(storage.getState().machines.machine_target.daemonState?.workspaceSync?.readiness).toEqual(ready);
+        expect(start().props.disabled).toBe(false);
+
+        await publish(4, { ...ready, engine: { state: 'unavailable', errorCode: 'engine_unavailable' } });
+        expect(start().props.disabled).toBe(false);
+        await act(async () => start().props.onPress());
+        expect(onResolve).toHaveBeenCalledWith(expect.objectContaining({ targetMachineId: 'machine_target',
+            workspaceAction: expect.objectContaining({ kind: 'copy_once' }) }));
+    });
+
+    it('can start from a retained Machine’s readiness when opening the picker later', async () => {
+        const ready = { engine: { state: 'ready' }, carrier: { state: 'ready' } } as const;
+        const withReadyEngine = (machine: Partial<Machine>) => createHydratedPlainMachineFixture({
+            id: machine.id!,
+            accountId: 'account-a',
+            machine: {
+                ...machine,
+                daemonStateVersion: 4,
+                daemonState: { status: 'running', workspaceSync: { v: 1, readiness: ready } },
+            },
+        });
+        await applyFixtureState();
+        const machines = [
+            ...allMachinesState.map(withReadyEngine),
+            ...Array.from({ length: 64 }, (_, index) => withReadyEngine({ id: `other-machine-${index}` })),
+        ];
+        storage.getState().applyMachines(machines, true, { sourceServerId: homeA.id, sourceAccountId: 'account-a' });
+        expect(storage.getState().machines.machine_target.daemonState?.workspaceSync?.readiness).toEqual(ready);
+
+        let chrome: CustomModalChromeConfig | null = null;
+        const onResolve = vi.fn();
+        const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
+        const screen = await renderScreenBase(<SessionHandoffPickerModal onClose={vi.fn()} onResolve={onResolve}
+            setChrome={next => { chrome = next; }} sessionId="sess_1" sourceMachineId="machine_source" serverId={homeA.id} />);
+        try {
+            await act(async () => {
+                invokeTestInstanceHandler(screen.tree.findByType(MachineSelector), 'onSelect', machines[0]);
+                screen.changeTextByTestId('path-selection-list:header:input', '/home/target/happier');
+            });
+            const start = () => findElementByTestId(requireCardChrome(chrome).footer, 'session-handoff-start') as React.ReactElement<{
+                disabled: boolean; onPress: () => void; accessibilityHint?: string;
+            }>;
+            expect(start().props.disabled, start().props.accessibilityHint).toBe(false);
+            await act(async () => start().props.onPress());
+            expect(onResolve).toHaveBeenCalledWith(expect.objectContaining({ targetMachineId: 'machine_target' }));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('uses daemon-state readiness and reports the exact projected engine failure', async () => {
-        const { applyWorkspaceSyncEngineReadinessEvent, resetWorkspaceSyncEngineReadinessStoreForTests } = await import(
-            '@/sync/domains/sessionHandoff/workspaceSyncEngineReadinessStore'
-        );
-        resetWorkspaceSyncEngineReadinessStoreForTests();
+        allMachinesState = allMachinesState.map(machine => ({ ...machine, daemonState: null }));
+        machineListByServerIdState[homeA.id] = allMachinesState;
         let chrome: CustomModalChromeConfig | null = null;
         const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
         const screen = await renderScreen(<SessionHandoffPickerModal
@@ -1910,14 +2054,14 @@ describe('SessionHandoffPickerModal', () => {
             .toBe('workspaceSync.engine.checking');
 
         await act(async () => {
-            applyWorkspaceSyncEngineReadinessEvent({ serverId: homeA.id, machineId: 'machine_source' }, {
-                engine: { state: 'ready' },
-                carrier: { state: 'ready' },
-            });
-            applyWorkspaceSyncEngineReadinessEvent({ serverId: homeA.id, machineId: 'machine_target' }, {
-                engine: { state: 'unavailable', errorCode: 'engine_unavailable' },
-                carrier: { state: 'ready' },
-            });
+            const machines = storage.getState().machines;
+            storage.getState().applyMachines([
+                { ...machines.machine_source, daemonStateVersion: 2, daemonState: workspaceSyncDaemonState() },
+                { ...machines.machine_target, daemonStateVersion: 2, daemonState: workspaceSyncDaemonState({
+                    engine: { state: 'unavailable', errorCode: 'engine_unavailable' },
+                    carrier: { state: 'ready' },
+                }) },
+            ], false, { sourceServerId: homeA.id, sourceAccountId: 'account-a' });
         });
 
         startButton = findElementByTestId(requireCardChrome(chrome).footer, 'session-handoff-start');
@@ -1942,6 +2086,7 @@ describe('SessionHandoffPickerModal', () => {
             sessionId="sess_1" sourceMachineId="machine_source" serverId={homeA.id}
         />);
         expect(screen.findByTestId('session-handoff-retained-history')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('errors.machineNotAnsweringNamed');
         expect(screen.getTextContent()).toContain('machineRequester.resumeElsewhere');
         // No machine row to pick, no Hand off to press, and the footer doesn't repeat the message.
         expect(screen.tree.findAllByType(MachineSelector)).toHaveLength(0);
@@ -1975,7 +2120,10 @@ describe('SessionHandoffPickerModal', () => {
                 const button = findElementByTestId(requireCardChrome(chrome).footer, 'session-handoff-start') as React.ReactElement<{ onPress: () => void }>;
                 await act(async () => { button.props.onPress(); });
             };
-            return { screen, onResolve, choose, start };
+            const blockedReason = () => findElementByTestId(
+                requireCardChrome(chrome).footer, 'session-handoff-start-blocked-reason',
+            ) as React.ReactElement<{ children: React.ReactNode }> | null;
+            return { screen, onResolve, choose, start, blockedReason };
         };
         beforeEach(() => {
             const metadata = { flavor: 'claude', machineId: 'machine_source', path: '~/projects/happier', homeDir: '/Users/tester' };
@@ -1983,14 +2131,18 @@ describe('SessionHandoffPickerModal', () => {
             sessionsState = [{ id: 'sess_1', encryptionMode: 'e2ee', metadata }];
         });
 
-        it('says before the move that the Agent goes on from a recap, and offers only what this move does', async () => {
+        it('offers file selection separately from continuing the Agent from a recap', async () => {
             shareMachine('machine_target');
             const { screen, onResolve, choose, start } = await open();
             expect(screen.findByTestId('session-handoff-goes-on-from-recap')).toBeNull();
             await choose('machine_target');
             expect(screen.findByTestId('session-handoff-goes-on-from-recap')).toBeTruthy();
             expect(screen.findByTestId('session-handoff-transfer-session-data')).toBeNull();
-            expect(screen.findByTestId('session-handoff-workspace-sync-mode-trigger')).toBeNull();
+            expect(screen.findByTestId('session-handoff-workspace-sync-mode-trigger')).toBeTruthy();
+            const menu = screen.tree.findAllByType(DropdownMenu)
+                .find(node => node.props.itemTrigger?.itemProps?.testID === 'session-handoff-workspace-sync-mode-trigger');
+            if (!menu) throw new Error('Expected the workspace mode control');
+            await act(async () => { invokeTestInstanceHandler(menu, 'onSelect', 'none'); });
             await start();
             expect(onResolve).toHaveBeenCalledWith(expect.objectContaining({ targetMachineId: 'machine_target', targetPath: '/home/there/happier',
                 stateTransfer: 'transfer', workspaceAction: { kind: 'none' } }));
@@ -2008,6 +2160,50 @@ describe('SessionHandoffPickerModal', () => {
             await screen.unmount();
         });
 
+        it('offers the retained Session as a recap on the person’s own computer after access is withdrawn', async () => {
+            allMachinesState = allMachinesState.filter(machine => machine.id !== 'machine_source');
+            machineListByServerIdState[homeA.id] = allMachinesState;
+            const withdrawn = { ...sessionsByIdState.sess_1, active: false, lifecycleStateReason: 'machine_access_withdrawn' as const };
+            sessionsByIdState = { sess_1: withdrawn };
+            sessionsState = [withdrawn];
+            const { screen, onResolve, choose, start } = await open();
+            await act(async () => {
+                storage.setState(state => ({
+                    machineListStatusByServerId: { ...state.machineListStatusByServerId, [homeA.id]: 'idle' },
+                }));
+            });
+
+            await choose('machine_target');
+            expect(screen.findByTestId('session-handoff-goes-on-from-recap')).toBeTruthy();
+            expect(screen.findByTestId('session-handoff-workspace-sync-mode-trigger')).toBeNull();
+            await start();
+            expect(onResolve).toHaveBeenCalledWith(expect.objectContaining({ targetMachineId: 'machine_target', targetPath: '/home/there/happier',
+                stateTransfer: 'transfer', workspaceAction: { kind: 'none' } }));
+            await screen.unmount();
+        });
+
+        it('keeps a move unavailable when the Session’s transcript links disagree', async () => {
+            shareMachine('machine_target');
+            const link = {
+                v: 1, machineId: 'machine_source', remoteSessionId: 'conversation',
+                source: { kind: 'claudeConfig', configDir: '/Users/tester/.claude' },
+            };
+            // Use the layout-0 row before a modern owner projection has landed.
+            sessionsByIdState = {};
+            sessionsState[0].metadata = {
+                ...sessionsState[0].metadata,
+                externalSessionV1: { ...link, agentId: 'claude' },
+                directSessionV1: { ...link, providerId: 'claude', remoteSessionId: 'other-conversation' },
+            };
+            const { screen, onResolve, choose, start, blockedReason } = await open();
+            await choose('machine_target');
+            expect(screen.findByTestId('session-handoff-goes-on-from-recap')).toBeNull();
+            expect(blockedReason()?.props.children).toBe('session.agentContinuation.handedOver.unavailableSource');
+            await start();
+            expect(onResolve).not.toHaveBeenCalled();
+            await screen.unmount();
+        });
+
         it('keeps the usual choices for a Session that is not encrypted', async () => {
             shareMachine('machine_target');
             sessionsByIdState.sess_1.encryptionMode = 'plain';
@@ -2016,6 +2212,17 @@ describe('SessionHandoffPickerModal', () => {
             await choose('machine_target');
             expect(screen.findByTestId('session-handoff-goes-on-from-recap')).toBeNull();
             expect(screen.findByTestId('session-handoff-transfer-session-data')).toBeTruthy();
+            await screen.unmount();
+        });
+
+        it('says it for a Session that is not encrypted when the other computer is Restricted', async () => {
+            shareMachine('machine_target', { accessClass: 'restricted' });
+            sessionsByIdState.sess_1.encryptionMode = 'plain';
+            sessionsState[0].encryptionMode = 'plain';
+            const { screen, choose } = await open();
+            await choose('machine_target');
+            expect(screen.findByTestId('session-handoff-goes-on-from-recap')).toBeTruthy();
+            expect(screen.findByTestId('session-handoff-transfer-session-data')).toBeNull();
             await screen.unmount();
         });
     });
@@ -2165,6 +2372,159 @@ describe('SessionHandoffPickerModal', () => {
         await act(async () => { await resolvedLocalCommand.invoke({ signal: resolved.retirementSignal, context: { surface: 'agent' } }); });
         expect(await pending).toBeNull();
         expect(current.resolveCurrentUiCommand(address)).toBeNull();
+    });
+
+    it.each(['reply', 'operation'] as const)('retires the retried linked handoff picker on Done from the %s', async completion => {
+        const { SPAWN_SESSION_ERROR_CODES } = await import('@happier-dev/protocol/spawnSession');
+        const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const { runSessionHandoffPickerFlow } = await import('@/sync/domains/sessionHandoff/runSessionHandoffPickerFlow');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { Modal } = await import('@/modal/ModalManager');
+        const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
+        const { createDeferred } = await import('@/dev/testkit');
+
+        const path = '/home/target/happier';
+        const policyFields = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+        settingsState.workspaceRefsV1 = [
+            { id: 'source-root', serverId: homeA.id, machineId: 'machine_source', rootPath: '/Users/tester/projects/happier', label: 'Source project', createdAtMs: 1 },
+            { id: 'target-root', serverId: homeA.id, machineId: 'machine_target', rootPath: path, label: 'Destination project', createdAtMs: 1 },
+        ];
+        settingsState.workspaceSyncRelationshipsV1 = [{
+            v: 1, relationshipId: 'existing-link', controllerMachineId: 'machine_source', alphaWorkspaceRefId: 'source-root',
+            betaWorkspaceRefId: 'target-root', mode: 'keep_synced', enabled: true, createdAtMs: 1, updatedAtMs: 1,
+            contentPolicy: { ...policyFields, policyDigest: computeWorkspaceSyncPolicyDigest(policyFields) },
+        }];
+        const { externalSessionV1: _externalSession, ...metadata } = sessionsByIdState.sess_1.metadata;
+        sessionsByIdState = {
+            sess_1: { id: 'sess_1', metadata: { ...metadata, flavor: 'opencode' } },
+            sess_2: { id: 'sess_2', metadata: { ...metadata, flavor: 'opencode', path: '/Users/tester/projects/second' } },
+        };
+        await applyFixtureState();
+        const handoffResult = {
+            handoffId: 'retried-handoff',
+            status: { handoffId: 'retried-handoff', status: 'completed', phase: 'finalizing', recoveryActions: [] },
+            workspace: { kind: 'relationship', relationshipId: 'existing-link', created: false },
+        } as const;
+        const reply = createDeferred<{ ok: true } & typeof handoffResult>();
+        let installs = 0;
+        let installed = false;
+        const readInstallation = (jobId: string) => {
+            installed = jobId === 'open-code-install-2';
+            return { ok: true, steps: [], progress: [], events: [], nextCursor: 1, done: true, outcome: installed
+                ? { kind: 'succeeded', version: '2.0' }
+                : { kind: 'failed', code: 'verification_failed', stepId: 'cli', message: 'Invalid binary' } };
+        };
+        home.answer(homeA.id, 'POST /v1/actions/machines.agents.install.status', { select: input => {
+            const request = input as { requestId: string; input: { jobId: string } };
+            return { body: { v: 1, actionId: 'machines.agents.install.status', requestId: request.requestId,
+                execution: { ok: true, result: readInstallation(request.input.jobId) } } };
+        } });
+        const starts: Array<{ sessionId: string; actionRequestId: string; workspaceAction: { kind: string } }> = [];
+        handoffCapabilityRpc.mockImplementation(async ({ method, payload }) => {
+            if (method === RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3) {
+                starts.push(payload);
+                if (starts.length === 1) return {
+                    ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING, error: 'OpenCode is missing',
+                };
+                if (starts.length === 2) return reply.promise;
+                return { ok: false, errorCode: 'target_unavailable', error: 'Target is unavailable' };
+            }
+            if (method === RPC_METHODS.DAEMON_AGENTS_INSTALL_START) return { ok: true, jobId: `open-code-install-${++installs}` };
+            if (method === RPC_METHODS.DAEMON_AGENTS_INSTALL_LIST) return { ok: true, jobs: [] };
+            if (method === RPC_METHODS.DAEMON_AGENTS_INSTALL_READ) return readInstallation(payload.jobId);
+            if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                return { protocolVersion: 1, projection: { v: 2, generation: 1, installedPackagesById: {},
+                    agentsById: { opencode: { id: 'opencode', title: 'OpenCode', capabilities: {
+                        surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true },
+                    } } }, actionsById: {}, familiesById: {}, resourcesById: {}, settingsById: {}, diagnostics: [] } };
+            }
+            if (method === 'capabilities.detect') return { protocolVersion: 1, results: {
+                'cli.opencode': { ok: true, checkedAt: Date.now(), data: {
+                    available: installed, installed, version: installed ? '2.0' : null, latestVersion: null,
+                    update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'status_only' },
+                    platform: { supported: true }, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null },
+                    dependencies: [],
+                } },
+            } };
+            return { protocolVersion: 3, atomicTargetResume: true, targetCleanup: true, existingState: true };
+        });
+        const show = modalMock.spies.show.getMockImplementation()!;
+        const update = modalMock.spies.update.getMockImplementation()!;
+        const hide = modalMock.spies.hide.getMockImplementation()!;
+        modalMock.spies.show.mockImplementation(Modal.show);
+        modalMock.spies.update.mockImplementation(Modal.update);
+        modalMock.spies.hide.mockImplementation(Modal.hide);
+        const executor = createDefaultActionExecutor();
+        const open = (sessionId: string) => runSessionHandoffPickerFlow({
+            execute: executor.execute, sessionId, sourceMachineId: 'machine_source', serverId: homeA.id, placement: 'session_info',
+        });
+        const screen = await renderMountedCurrentUiContext(null, { withModalProvider: true });
+        try {
+            let first: ReturnType<typeof open> | undefined;
+            await act(async () => { first = open('sess_1'); });
+            await act(async () => {
+                invokeTestInstanceHandler(screen.tree.findByType(MachineSelector), 'onSelect', allMachinesState[0]);
+                screen.changeTextByTestId('path-selection-list:header:input', path);
+            });
+            const menu = screen.tree.findAllByType(DropdownMenu)
+                .find(node => node.props.itemTrigger?.itemProps?.testID === 'session-handoff-workspace-sync-mode-trigger');
+            if (!menu) throw new Error('Expected the workspace mode control');
+            expect(menu.props.items).toContainEqual(expect.objectContaining({ id: 'existing-relationship-0' }));
+            await act(async () => { invokeTestInstanceHandler(menu, 'onSelect', 'existing-relationship-0'); });
+            await screen.pressByTestIdAsync('session-handoff-start');
+            await vi.waitFor(() => expect(screen.findByTestId('session-handoff-agent-missing')).toBeTruthy());
+            await expect(first).resolves.toMatchObject({ ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING });
+            expect(screen.tree.findAllByType(SessionHandoffPickerModal).map(picker => picker.props.sessionId)).toEqual(['sess_1']);
+            await vi.waitFor(() => expect(screen.findByTestId('session-handoff-agent-setup.install')).toBeTruthy());
+            await screen.pressByTestIdAsync('session-handoff-agent-setup.install');
+            await vi.waitFor(() => expect(screen.findByTestId('session-handoff-agent-setup.failure')).toBeTruthy());
+            await screen.pressByTestIdAsync('session-handoff-agent-setup.retry');
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('machineAgents.readyLine'));
+            expect(starts).toHaveLength(1);
+            await screen.pressByTestIdAsync('session-handoff-start');
+            await vi.waitFor(() => expect(starts).toHaveLength(2));
+            expect(starts.map(start => [start.sessionId, start.workspaceAction.kind])).toEqual([
+                ['sess_1', 'relationship'], ['sess_1', 'relationship'],
+            ]);
+            await act(async () => {
+                if (completion === 'reply') {
+                    reply.resolve({ ok: true, ...handoffResult });
+                } else {
+                    actionOperationStore.mergeSnapshots({ serverId: homeA.id, snapshots: [{
+                        version: 1, operationId: 'retried-handoff-operation', requestId: starts[1].actionRequestId,
+                        revision: 1, actionId: 'session.handoff', state: 'succeeded', cancellation: 'supported',
+                        scope: { accountId: 'account-a', machineId: 'machine_source', sessionId: 'sess_1' },
+                        title: 'Hand off session', createdAt: 1, startedAt: 2, settledAt: 3, result: handoffResult,
+                    }] });
+                }
+            });
+            await vi.waitFor(() => expect(screen.findByTestId('action-operation-done')).toBeTruthy());
+            expect(screen.getTextContent()).toContain('sessionHandoff.workspaceOutcome.relationshipReused');
+            await screen.pressByTestIdAsync('action-operation-done');
+            await vi.waitFor(() => expect(screen.tree.findAllByType(SessionHandoffPickerModal)).toHaveLength(0));
+            let next: ReturnType<typeof open> | undefined;
+            await act(async () => { next = open('sess_2'); });
+            expect(screen.tree.findAllByType(SessionHandoffPickerModal).map(picker => picker.props.sessionId)).toEqual(['sess_2']);
+            await act(async () => {
+                invokeTestInstanceHandler(screen.tree.findByType(MachineSelector), 'onSelect', allMachinesState[0]);
+                screen.changeTextByTestId('path-selection-list:header:input', '/home/target/second');
+            });
+            const nextMode = screen.tree.findAllByType(DropdownMenu)
+                .find(node => node.props.itemTrigger?.itemProps?.testID === 'session-handoff-workspace-sync-mode-trigger');
+            if (!nextMode) throw new Error('Expected the second Session workspace mode control');
+            await act(async () => { invokeTestInstanceHandler(nextMode, 'onSelect', 'none'); });
+            await screen.pressByTestIdAsync('session-handoff-start');
+            await vi.waitFor(() => expect(starts[2]).toMatchObject({ sessionId: 'sess_2', workspaceAction: { kind: 'none' } }));
+            await expect(next).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+        } finally {
+            await act(async () => { reply.resolve({ ok: true, ...handoffResult }); });
+            await screen.unmount();
+            actionOperationStore.reset();
+            modalMock.spies.show.mockImplementation(show);
+            modalMock.spies.update.mockImplementation(update);
+            modalMock.spies.hide.mockImplementation(hide);
+        }
     });
 
     it('publishes the complete picker inventory without starting a handoff', async () => {

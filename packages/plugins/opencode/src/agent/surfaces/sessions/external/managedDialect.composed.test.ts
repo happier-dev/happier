@@ -53,12 +53,14 @@ function createManagedEndpointRead(
   const requests: RecordedRequest[] = [];
   const read: AgentExternalSessionsManagedEndpointRead = async ({ pathAndQuery }) => {
     requests.push(pathAndQuery);
+    const value = respond(pathAndQuery);
+    const response = value instanceof Response ? value : Response.json(value);
     return {
-      ok: true,
-      status: 200,
-      statusText: 'OK',
-      headers: { 'content-type': 'application/json' },
-      body: new Response(JSON.stringify(respond(pathAndQuery))).body,
+      ok: response.ok,
+      status: response.status,
+      statusText: response.statusText,
+      headers: Object.fromEntries(response.headers),
+      body: response.body,
     };
   };
   return { read, requests };
@@ -67,6 +69,12 @@ function createManagedEndpointRead(
 const MANAGED_SOURCE: AgentExternalSessionSource = {
   kind: 'opencodeServer',
   managedEndpoint: true,
+  directory: '/tmp/project',
+};
+
+const ATTACHED_SOURCE: AgentExternalSessionSource = {
+  kind: 'opencodeServer',
+  baseUrl: 'http://127.0.0.1:4096',
   directory: '/tmp/project',
 };
 
@@ -131,7 +139,10 @@ describe('managed External Sessions dialect', () => {
 
     expect(spec?.healthCheck).toMatchObject({
       kind: 'http',
-      target: { kind: 'servicePath', path: '/api/health' },
+      alternatives: [
+        { target: { kind: 'servicePath', path: '/api/health' } },
+        { target: { kind: 'servicePath', path: '/api/info' } },
+      ],
     });
     expect(resolve).toHaveBeenCalledOnce();
   });
@@ -152,24 +163,63 @@ describe('managed External Sessions dialect', () => {
 
   it('negotiates an attached server without inferring its dialect from a local executable', async () => {
     // Happier did not spawn this process, so no executable fact exists for it.
-    // Its authenticated readiness therefore tries the released V2 contract and
-    // retained V1 contract in order, while the local resolver is not consulted.
+    // The local resolver is not consulted for any of the readiness routes.
     const { exec, resolve } = createExec(V2_EXECUTABLE);
 
     const spec = await resolveOpenCodeExternalSessionsManagedService({
-      source: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096' },
+      source: ATTACHED_SOURCE,
       signal: new AbortController().signal,
       exec,
     });
 
-    expect(spec?.healthCheck).toMatchObject({
-      kind: 'http',
-      alternatives: [
-        { target: { kind: 'servicePath', path: '/api/info' } },
-        { target: { kind: 'servicePath', path: '/global/health' } },
-      ],
-    });
+    expect(spec?.mode.kind).toBe('attach');
     expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { kind: 'URL-attached', source: ATTACHED_SOURCE, legacyStatus: 404 },
+    { kind: 'owned', source: MANAGED_SOURCE, legacyStatus: 405 },
+  ])('lists candidates from a healthy $kind preview server', async ({ source, legacyStatus }) => {
+    const { exec, resolve } = createExec(V2_EXECUTABLE);
+    const { read, requests } = createManagedEndpointRead((pathAndQuery) => {
+      if (pathAndQuery === '/api/info') return new Response(null, { status: 404 });
+      if (pathAndQuery === '/global/health') return new Response(null, { status: legacyStatus });
+      if (pathAndQuery === '/api/health') return { healthy: true };
+      return v2Response(pathAndQuery);
+    });
+    const contribution = createOpenCodeExternalSessionsContribution({ env: {} });
+
+    await expect(contribution.listCandidates({
+      ...invocation(read, exec),
+      source,
+      maxItems: 10,
+    })).resolves.toMatchObject({ ok: true, value: { candidates: [{ remoteSessionId: V2_SESSION.id }] } });
+    expect(requests.at(-1)).toBe('/api/session?directory=%2Ftmp%2Fproject&limit=10');
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { failure: 'transport error', status: null },
+    { failure: 'HTTP 503', status: 503 },
+    { failure: 'HTML fallback', status: 200 },
+  ])('keeps preview Browse unavailable after a legacy $failure', async ({ status }) => {
+    const { exec } = createExec(V2_EXECUTABLE);
+    const { read } = createManagedEndpointRead((pathAndQuery) => {
+      if (pathAndQuery === '/api/info') return new Response(null, { status: 404 });
+      if (pathAndQuery === '/global/health') {
+        if (status === null) throw new Error('Legacy health transport failed');
+        return new Response('<html>proxy</html>', { status });
+      }
+      if (pathAndQuery === '/api/health') return { healthy: true };
+      return v2Response(pathAndQuery);
+    });
+    const contribution = createOpenCodeExternalSessionsContribution({ env: {} });
+
+    await expect(contribution.listCandidates({
+      ...invocation(read, exec),
+      source: ATTACHED_SOURCE,
+      maxItems: 10,
+    })).resolves.toMatchObject({ ok: false, code: 'agent_unavailable' });
   });
 
   it('reads attached dialect and candidates from the portable managed response body', async () => {
@@ -342,9 +392,13 @@ describe('managed External Sessions dialect', () => {
     ]);
   });
 
-  it('keeps a stable opencode browse on the proven V1 routes', async () => {
+  it('keeps a dual-health OpenCode server on the V1 routes', async () => {
     const { exec } = createExec(STABLE_EXECUTABLE);
-    const { read, requests } = createManagedEndpointRead(v1Response);
+    const { read, requests } = createManagedEndpointRead((pathAndQuery) => {
+      if (pathAndQuery === '/api/info') return new Response(null, { status: 404 });
+      if (pathAndQuery === '/api/health') return { healthy: true };
+      return v1Response(pathAndQuery);
+    });
     const contribution = createOpenCodeExternalSessionsContribution({ env: {} });
 
     const result = await contribution.listCandidates({

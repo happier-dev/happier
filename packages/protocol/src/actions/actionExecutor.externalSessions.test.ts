@@ -37,7 +37,6 @@ function createDeps(
     sessionTargetTrackedSet: vi.fn(async () => ({})),
     sessionList: vi.fn(async () => ({})),
     sessionActivityGet: vi.fn(async () => ({})),
-    sessionRecentMessagesGet: vi.fn(async () => ({})),
     resetGlobalVoiceAgent: vi.fn(),
     externalSessionAction,
     readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'sessions.external.takeover.start': ['agent', 'mcp', 'cli'], 'sessions.external.backgroundFollow.set': ['ui', 'agent', 'mcp', 'cli', 'plugin'], 'sessions.external.materialize.start': ['ui', 'agent', 'mcp', 'plugin'], 'sessions.external.operation.cancel': ['plugin'], 'sessions.external.operation.resume': ['plugin'], 'sessions.external.operation.retry': ['plugin'], 'sessions.external.operation.discard': ['plugin'], 'sessions.external.follow': ['api'], 'sessions.external.unfollow': ['api'] } }),

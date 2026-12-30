@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AutomationV3RunListResponseSchema,
   buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
@@ -117,7 +118,9 @@ describe('AE.P02.F2-deploy-wait', () => {
       humanDecision: { kind: 'approve', authority: 'present_user' },
       runs: [{ automationId: failed.set.automationId, triggerId: failed.triggerId, runId: failedRuns[0]!.id }],
     } });
-    expect(refusedRead.actionArgs).toEqual(refusedArgs);
+    // A settled request keeps the digest of what was approved, not its operands.
+    expect(refusedRead).toMatchObject({ actionArgs: null,
+      requestInputDigest: computeActionInputApprovalDigestV1(DEPLOYMENT_DEPLOY_ACTION_ID_V1, refusedArgs) });
     expect(refusedRead.execution).toMatchObject({ ok: false, errorCode: 'action_interception_rejected', details: { message: expect.any(String) } });
     const details = refusedRead.execution && 'details' in refusedRead.execution ? refusedRead.execution.details : undefined;
     if (!details || typeof details !== 'object' || !('message' in details) || typeof details.message !== 'string') {
@@ -156,7 +159,8 @@ describe('AE.P02.F2-deploy-wait', () => {
     expect(await runs(passed.set.automationId)).toMatchObject([{ state: 'succeeded' }]);
     expect(await runs(skipped.set.automationId)).toEqual([]);
     const completed = await readApproval(approved.artifactId);
-    expect(completed.actionArgs).toEqual(approvalBeforeChecks.actionArgs);
+    expect(completed).toMatchObject({ actionArgs: null,
+      requestInputDigest: computeActionInputApprovalDigestV1(DEPLOYMENT_DEPLOY_ACTION_ID_V1, approvalBeforeChecks.actionArgs) });
     expect(completed).toMatchObject({ automaticChecks: { phase: 'passed',
       humanDecision: { kind: 'approve', authority: 'present_user' },
       notices: expect.arrayContaining([expect.objectContaining({ code: 'action_automation_skipped',

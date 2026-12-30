@@ -32,6 +32,8 @@ import { readMachineProvisionerActionRolesV1 } from '@happier-dev/protocol/plugi
 import { createAccountServerActionDeps } from './accountServerActionDeps';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { listCompiledActionCliCommands } from '@/cli/actions/compiledCommands';
 import { runCompiledActionCliCommand } from '@/cli/actions/executeCommand';
@@ -123,6 +125,32 @@ describe('managed inventory CLI Home adapter', () => {
     expect(result).toMatchObject({ ok: false, errorCode: 'permission_denied' });
     expect(contexts).toBe(1);
   });
+  it('returns the typed Home header refusal when Keep cannot sign its request', async () => {
+    const actionId = 'machines.managed.retention.update';
+    const target = { kind: 'machine', machineId: 'owner-host' } as const;
+    let admissions = 0;
+    app.post('/v1/machines/managed/controller/admit-control', async () => { admissions++; return {}; });
+    const deps = createAccountServerActionDeps({ token: 'bound', serverId: 'route-home',
+      serverIdentityId: 'srv_home', serverHttpBaseUrl: 'http://home.test' });
+    const result = await createActionExecutor({ managedMachineAction: deps.managedMachineAction,
+      actionAutomations: createEmptyActionAutomationPort() }).execute(actionId, {
+      homeId: 'srv_home', managedId: machine.id, expectedIntentRevision: 1,
+      retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+    }, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+      externalActionTarget: target,
+      externalActionExecutionAuthorization: { v: 1, token: 'fixture-authorization', binding: {
+        accountId: 'owner', custodianAccountId: 'owner', machineId: target.machineId,
+        installationId: 'unavailable-keep-installation', serverIdentityId: 'srv_home',
+        authentication: { kind: 'account', tokenEpoch: 1 }, actionId, requestId: 'keep-request',
+        requestEnvelopeDigest: 'A'.repeat(43), target,
+      } },
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['cli'] } }) });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: false, requestId: 'keep-request', effectAttempted: false,
+      details: { authorizationRefusalReason: 'signing_key_missing' },
+      failureCause: { phase: 'execution_authorization', errorCode: 'signing_key_missing' } });
+    expect(admissions).toBe(0);
+  });
+
   const policy = normalizeActionsSettingsV1({ v: 1, actions: {}, approvalWaivedSurfaces: {
     'machines.presets.update': ['cli', 'agent', 'mcp'],
     'machines.access.grant.remove': ['cli', 'agent', 'mcp'],
@@ -504,15 +532,17 @@ describe('managed inventory CLI Home adapter', () => {
   });
 
   it.each([['account', false], ['account', true], ['native', false], ['native', true],
-    ['delete', false], ['delete', true], ['delete-refused-report-failed', false], ['delete-factory', false],
+    ['delete', false], ['delete', true], ['delete-refused-report-failed', false], ['delete-factory', false], ['inspect-factory', false],
     ['delete-acquisition-bound', false], ['delete-acquisition-unknown', false]] as const)(
     'executes the admitted Account native intent rather than treating its Home write as native success (%s consumer, refused=%s)', async (entry, refused) => {
     const deleting = entry.startsWith('delete');
+    const inspecting = entry === 'inspect-factory';
+    const factory = entry === 'delete-factory' || inspecting;
     const recovering = entry === 'delete-acquisition-bound' || entry === 'delete-acquisition-unknown';
     const identityUnknown = entry === 'delete-acquisition-unknown';
     const nativeRefused = entry === 'delete-refused-report-failed';
     const plainGuest = entry === 'delete-factory' ? { id: 'account-delete-guest', node: 'account-delete-guest.fixture.ts.net' } : undefined;
-    const actionId = deleting ? 'machines.managed.delete' : 'machines.managed.power.set';
+    const actionId = inspecting ? 'machines.managed.inspect' : deleting ? 'machines.managed.delete' : 'machines.managed.power.set';
     const service = { pluginId: 'acme.accounts', localId: 'cloud' };
     const disclosed: string[] = [];
     const owner = createConnectedAccountPurposeBindingOwner({
@@ -524,7 +554,8 @@ describe('managed inventory CLI Home adapter', () => {
       assertTargetAccountMaterializable: async () => { throw new Error('No listed account use'); },
     });
     const base = managedFixture({ credentialOwner: owner, ...(recovering ? { reconciliation: true, reconciliationResource: true } : {}) });
-    const provisioner = base.manifest.contributes.machineProvisioners[0]!;
+    const declared = base.manifest.contributes.machineProvisioners[0]!;
+    const provisioner = factory ? { ...declared, kindTitle: { key: 'plugins.fixture.machine', fallback: 'Linux machine' } } : declared;
     const provider = { pluginId: managedPluginId, localId: provisioner.id };
     const launch = { provider, schemaVersion: 1, name: 'Retained', choices: {}, credentials: [{
       purpose: { consumer: provider, purpose: 'upstream' }, account: { service, accountId: 'selected-account' },
@@ -534,14 +565,16 @@ describe('managed inventory CLI Home adapter', () => {
       ...(plainGuest ? { enrolledMachineId: plainGuest.id } : {}),
       resource: { contributionRef: provider, schemaVersion: 1, value: {} },
       retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
-      reviewedFacts: { launch, provisioner, optionStatus: 'current', prerequisites: [], billing: provisioner.billing,
+      reviewedFacts: { launch, provisioner: factory ? { ...provisioner, kindTitle: 'Linux machine' } : provisioner,
+        optionStatus: 'current', prerequisites: [], billing: provisioner.billing,
         retentionCapabilities: provisioner.retention, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
       observation: { observedAt: 1, availability: 'present', power: 'stopped', storage: 'retained' },
       ...(recovering ? { allocation: 'may-exist', resource: undefined,
         nativeOperationRef: { contributionRef: provider, schemaVersion: 1, value: {} },
         recovery: { reference: 'retained', reason: 'native_identity_unavailable' } } : {}),
     };
-    const powerInput = { homeId: retained.homeId, managedId: retained.id, expectedRevision: 2, when: 'now' as const,
+    const powerInput = inspecting ? { homeId: retained.homeId, managedId: retained.id }
+      : { homeId: retained.homeId, managedId: retained.id, expectedRevision: 2, when: 'now' as const,
       ...(deleting ? { intent: 'delete' as const, reviewedDependencies: true } : { intent: 'start' as const }) };
     const paths: string[] = [];
     app.addHook('onRequest', async request => { paths.push(request.url); });
@@ -554,15 +587,16 @@ describe('managed inventory CLI Home adapter', () => {
       } }), daemonStateVersion: 1,
     } }));
     const manifest = normalizePluginManifestV2({ ...base.manifest, contributes: { ...base.manifest.contributes,
+      machineProvisioners: [provisioner],
       actions: base.manifest.contributes.actions.map(action => ({ ...action,
-        ...(entry === 'delete-factory' ? { hostAccess: undefined } : {}),
+        ...(factory ? { hostAccess: undefined } : {}),
         execution: { target: 'account', account: { artifactId: 'native', exportName: 'activate' } } })),
     } });
     const reference = normalizePluginManifestV2({ schemaVersion: 2, id: service.pluginId, version: '1.0.0', displayName: 'Cloud', runtime: { apiVersion: 1 },
       contributes: { connectedAccountDescriptors: [{ id: service.localId, title: 'Cloud', authentication: { defaultModeId: 'token', modes: [{
         id: 'token', kind: 'manual', outcomeReconciliation: 'none', fields: [{ id: 'token', title: 'Token', schema: { type: 'string' }, secret: true }],
       }] } }] } });
-    if (entry === 'delete-factory') {
+    if (factory) {
       await registerAuthoredAccountActionRelease(app, 'owner', { primary: { manifest,
         projectRoot: resolve(import.meta.dirname, '../..'),
         entryPath: resolve(import.meta.dirname, '../testkit/machines/managedAccountDeleteModule.fixture.ts'),
@@ -583,6 +617,7 @@ describe('managed inventory CLI Home adapter', () => {
     // the specific refusal and returns the sole native-effect descriptor.
     app.post('/v1/machines/managed/actions/get', async (_request, reply) => refused
       ? reply.code(403).send({ code: 'permission_denied' }) : retained);
+    app.post('/v1/machines/managed/controller/context', async () => ({ machine: retained, requestId: 'original-creation' }));
     app.post('/v1/machines/managed/controller/admit-control', async (_request, reply) => {
       if (refused) return reply.code(403).send({ code: 'managed_power_required' });
       retained = { ...retained, desired: deleting ? 'delete' : 'start', intentRevision: 3 };
@@ -623,7 +658,7 @@ describe('managed inventory CLI Home adapter', () => {
     // This constructs the consumer's canonical private-port boundary; it is
     // not evidence that production preparation has published the role plan.
     const roles = deleting ? recovering ? ['reconcile', 'destroy'] : ['destroy'] : ['power', 'inspect'];
-    if (entry !== 'delete-factory') actionContext.hostReviewedChild = createHostReviewedChildPortV1({ actionId, input: powerInput,
+    if (!factory) actionContext.hostReviewedChild = createHostReviewedChildPortV1({ actionId, input: powerInput,
       context: actionContext, reviewAdmitted: true,
       plan: { children: roles.map(role => ({ action: { pluginId: provider.pluginId, localId: role }, role })) },
       policies: roles.map(role => ({ action: { pluginId: provider.pluginId, localId: role }, role, surface: 'cli' })),
@@ -640,14 +675,21 @@ describe('managed inventory CLI Home adapter', () => {
     // artifact. Its reviewed child plan and private port are never constructed here.
     const factoryToken = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 1,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
-    if (entry === 'delete-factory') setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({ actionsSettingsV1: policy }),
+    if (factory) setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({ actionsSettingsV1: policy }),
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(factoryToken) });
-    const factoryResult = entry === 'delete-factory' ? await createCliActionExecutorFromCredentials({
+    const factoryResult = factory ? await createCliActionExecutorFromCredentials({
       credentials: { token: factoryToken, encryption: null, credentialProvenance: 'stored_session' }, serverId: 'route-home', serverIdentityId: 'srv_home',
       serverApiUrl: 'http://home.test', pluginActionExecutionOwner: 'current_process',
       actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
         approvalWaivedSurfaces: { 'machines.managed.delete': ['cli'], 'action.invoke': ['cli'] } }) },
     }).execute(actionId, powerInput, actionContext) : undefined;
+    if (inspecting) {
+      expect(factoryResult, JSON.stringify(factoryResult)).toMatchObject({ ok: true, result: {
+        machine: { id: retained.id, observation: { observedAt: 12, availability: 'present' } },
+      } });
+      expect(retained.observation?.observedAt).toBe(12);
+      return;
+    }
     if (factoryResult) {
       expect(factoryResult, factoryResult.ok ? undefined : JSON.stringify({ errorCode: factoryResult.errorCode,
         error: factoryResult.error, failureCause: factoryResult.failureCause })).toMatchObject({ ok: true });
@@ -941,6 +983,70 @@ describe('managed inventory CLI Home adapter', () => {
       requestId: 'original-power', intentRevision: 0, intent: 'stop', succeeded: true }] : []);
     expect(paths.some(path => path.endsWith('/admit-control') || path.endsWith('/submit-intent') || path.endsWith('/execution-authorization'))).toBe(false);
     expect(paths).not.toContain('/v1/machines/managed/actions/inspect');
+  });
+
+  it.each([
+    ['machines.managed.inspect', {}, 'inspect'],
+    ['machines.managed.delete', { intent: 'delete', when: 'now', expectedRevision: 2, reviewedDependencies: true }, 'destroy'],
+    ['machines.managed.power.set', { intent: 'stop', when: 'now', expectedRevision: 2 }, 'power'],
+    ['machines.managed.bootstrap.retry', { expectedIntentRevision: 2 }, 'bootstrap'],
+  ] as const)('reviews %s for the November Agent37 machine in the CLI Account path', async (actionId, input, role) => {
+    const { PLUGIN } = await import('../../../../packages/plugins/machine-agent37/src/manifest');
+    const { createHistoricalAgent37Machine, fakeAgent37PackageAssetArchive } = await import('../../../../packages/plugins/machine-agent37/src/machine/retainedProvisioner.testkit');
+    const retained = createHistoricalAgent37Machine('srv_home', 'owner');
+    const manifest = normalizePluginManifestV2(PLUGIN.manifest);
+    app.post('/v1/machines/managed/actions/get', async () => retained);
+    app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'], async () => ({
+      availabilityCursor: 1, hostingCapability: { enabled: true, maxArtifactBytes: 1024, maxAccountBytes: 2048 },
+      intent: { pluginId: manifest.id, desiredVersion: manifest.version, enabled: true, offlineUiHosting: 'enabled',
+        writableCollections: [], revision: 'agent37-intent' },
+      release: { ref: { pluginId: manifest.id, version: manifest.version }, archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
+        normalizedManifest: manifest, collectionContracts: [], uiSlots: [],
+        packageAssetArchive: fakeAgent37PackageAssetArchive(manifest) },
+      uiArtifacts: [], packageAssets: [],
+    }));
+    const deleting = actionId === 'machines.managed.delete';
+    // The effect must also use the reviewed release when historical role names differ.
+    const historical = retained.reviewedFacts!;
+    let machine = { ...retained, reviewedFacts: { ...historical,
+      provisioner: { ...historical.provisioner!, actions: { ...historical.provisioner!.actions,
+        destroy: 'retired-destroy', inspect: 'retired-inspect', power: 'retired-power' } } } };
+    const observation = { observedAt: 20, availability: 'present', power: 'stopped' };
+    app.post('/v1/machines/managed/controller/context', async () => ({ machine, requestId: 'original-creation' }));
+    app.post('/v1/machines/managed/controller/report', async request => {
+      expect(request.body).toMatchObject({ result: { kind: 'bound', resource: retained.resource }, observation });
+      return { machine: { ...machine, observation } };
+    });
+    app.post('/v1/machines/managed/controller/admit-control', async () => {
+      machine = { ...machine, desired: deleting ? 'delete' : 'stop', intentRevision: 3 };
+      return { machine, replayed: false };
+    });
+    app.post('/v1/machines/managed/controller/submit-intent', async () => ({ machine, submitted: true }));
+    app.post('/v1/machines/managed/controller/report-intent', async request => {
+      expect(request.body).toMatchObject({ result: { kind: 'confirmed' } });
+      return { machine: deleting ? { ...machine, allocation: 'confirmed-absent', resource: undefined } : { ...machine, observation } };
+    });
+    const deps = createAccountServerActionDeps({ token: 'bound', serverId: 'route-home', serverIdentityId: 'srv_home', serverHttpBaseUrl: 'http://home.test' });
+    const actionInput = { homeId: retained.homeId, managedId: retained.id, ...input };
+    const actionContext: MutableContext<ActionExecutorContext> = { ...context, actionRequestId: 'agent37-control', runtimeAccountId: 'owner' };
+    const plan = await prepareCliManagedProvisionerAdmission({ actionId, input: actionInput, context: actionContext },
+      { credentials: { token: 'bound', encryption: null }, serverUrl: 'http://home.test', managedMachineAction: deps.managedMachineAction });
+    expect(plan).toMatchObject({ children: expect.arrayContaining([{
+      action: { pluginId: manifest.id, localId: role }, role,
+    }]) });
+    if (actionId === 'machines.managed.bootstrap.retry') return;
+    if (!plan || !('children' in plan)) throw new Error('Expected selected Agent37 children');
+    const native = vi.fn(async (body: unknown) => {
+      expect(body).toMatchObject({ input: { resource: retained.resource!.value } });
+      return { ok: true as const, result: (body as { action: { localId: string } }).action.localId === 'inspect'
+        ? observation : { kind: 'confirmed' } };
+    });
+    actionContext.hostReviewedChild = createHostReviewedChildPortV1({ actionId, input: actionInput, context: actionContext,
+      plan, reviewAdmitted: true, execute: native });
+    expect(await deps.managedMachineAction!({ actionId, input: actionInput, context: actionContext }))
+      .toMatchObject(actionId === 'machines.managed.inspect' ? { machine: { observation } } : { kind: 'accepted', managedId: retained.id });
+    expect(native).toHaveBeenCalledWith(expect.objectContaining({ action: { pluginId: manifest.id, localId: role },
+      input: { resource: retained.resource!.value, ...(role === 'power' ? { intent: 'stop' } : {}) } }), expect.anything(), 'action.invoke');
   });
 
   it('lists and gets retained resources through the real CLI executor without a controller or answering app', async () => {

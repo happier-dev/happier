@@ -92,7 +92,8 @@ describe('resolveOpenCodeBackendMode for execution runs', () => {
   it('attaches a start to the saved server, and leaves one that names its server alone', async () => {
     const runtime = await createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' }, agent: { id: 'opencode' }, signal: new AbortController().signal });
     const context = { settings: account(own), homeServerIds: async () => ['home-a'], features: { isEnabled: () => false } };
-    await expect(runtime.sessions?.resolveTerminalPresentation?.({}, context)).resolves.toMatchObject({ kind: 'provider_attach',
+    await expect(runtime.sessions?.resolveTerminalPresentation?.({ configuration: { options: {
+      opencodeBackendMode: { value: 'server', updatedAtMs: 1 } } } }, context)).resolves.toMatchObject({ kind: 'provider_attach',
       runtimeDescriptorV1: { agent: { backendMode: 'server', serverBaseUrl: 'http://127.0.0.1:4096/', serverBaseUrlExplicit: true } } });
     await expect(runtime.sessions?.resolveTerminalPresentation?.({ configuration: { options: {
       opencodeServerBaseUrl: { value: 'http://127.0.0.1:5000/', updatedAtMs: 1 } } } }, context)).resolves.toMatchObject({
@@ -102,13 +103,40 @@ describe('resolveOpenCodeBackendMode for execution runs', () => {
       HAPPIER_OPENCODE_SERVER_URL: 'http://127.0.0.1:5001' } } }, context)).resolves.toMatchObject({
       runtimeDescriptorV1: { agent: { serverBaseUrl: 'http://127.0.0.1:5001/' } } });
     // The saved server is a preference: what this start asks for comes first.
-    const managed = await runtime.sessions?.resolveTerminalPresentation?.({ needsManagedServer: true }, context);
+    const managed = await runtime.sessions?.resolveTerminalPresentation?.({ needsManagedServer: true, configuration: { options: {
+      opencodeBackendMode: { value: 'server', updatedAtMs: 1 } } } }, context);
     expect(managed?.runtimeDescriptorV1?.agent).not.toHaveProperty('serverBaseUrl');
     // A resumed conversation stays on the managed server it was made on.
     const resumed = await runtime.sessions?.resolveTerminalPresentation?.({
       runtimeDescriptorV1: { v: 1, agentId: 'opencode', agent: { backendMode: 'server', providerSessionId: 'ses_1' } } }, context);
     expect(resumed?.runtimeDescriptorV1?.agent).not.toHaveProperty('serverBaseUrl');
   });
+  it('retains the saved Home base path when starting and resuming a Session', async () => {
+    const runtime = await createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
+      agent: { id: 'opencode' }, signal: new AbortController().signal });
+    const resolvePresentation = runtime.sessions?.resolveTerminalPresentation;
+    if (!resolvePresentation) throw new Error('Expected OpenCode Session presentation');
+    const start = await resolvePresentation({}, {
+      settings: account({ opencodeServerBaseUrlByServerIdV1: { 'home-a': 'http://127.0.0.1:4096/proxy?X=1#hash' } }),
+      homeServerIds: async () => ['home-a'],
+      features: { isEnabled: () => false },
+    });
+    const descriptor = start?.runtimeDescriptorV1;
+    if (!descriptor) throw new Error('Expected the retained OpenCode runtime descriptor');
+    const resumed = await resolvePresentation({
+      runtimeDescriptorV1: { ...descriptor, agent: { ...descriptor.agent, providerSessionId: 'ses_1' } },
+    }, {
+      settings: account({ opencodeServerBaseUrlByServerIdV1: { 'home-a': 'http://127.0.0.1:4097' } }),
+      homeServerIds: async () => ['home-a'],
+      features: { isEnabled: () => false },
+    });
+    for (const presentation of [start, resumed]) {
+      expect.soft(presentation).toMatchObject({ kind: 'provider_attach', runtimeDescriptorV1: {
+        agent: { serverBaseUrl: 'http://127.0.0.1:4096/proxy', serverBaseUrlExplicit: true },
+      } });
+    }
+  });
+
   it('defaults OpenCode execution runs to server mode', () => {
     expect(resolveOpenCodeBackendMode({ env: undefined })).toBe('server');
   });

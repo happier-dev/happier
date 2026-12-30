@@ -26,6 +26,9 @@ const vendorCodes = new Set(['canceled', 'unknown', 'invalidArgument', 'deadline
 export class CloudError extends Error {
   constructor(readonly code: string, readonly status?: number) { super(code); }
 }
+export class CloudSandboxNotFound extends CloudError {
+  constructor() { super('docker_cloud_notFound', 404); }
+}
 export function cloudCode(error: unknown): string {
   if (error instanceof CloudError) return error.code;
   if (error instanceof PluginError) throw error;
@@ -37,9 +40,16 @@ export function cloudFailure(error: unknown): never {
   throw error;
 }
 type Sandbox = { name: string; status: string; etag: string; labels: Record<string, unknown>; displayName?: string; endpoint?: unknown; expiresAt?: string };
-function sandbox(value: unknown): Sandbox {
-  const item = object(value), core = object(item.core), name = text(item.name);
+function sandboxIdentity(value: unknown) {
+  const item = object(value), name = text(item.name);
   if (!/^sandboxes\/[^/]+$/.test(name) || item.uid !== name.slice('sandboxes/'.length)) return invalidResponse();
+  return { item, name };
+}
+function sandbox(value: unknown): Sandbox {
+  return sandboxDetails(sandboxIdentity(value));
+}
+function sandboxDetails({ item, name }: ReturnType<typeof sandboxIdentity>): Sandbox {
+  const core = object(item.core);
   const features = item.effectiveFeatures === undefined ? undefined : object(item.effectiveFeatures);
   const timeouts = features?.timeouts === undefined ? undefined : object(features.timeouts);
   return { name, status: text(core.status), etag: text(core.etag), labels: core.labels === undefined ? {} : object(core.labels),
@@ -48,6 +58,12 @@ function sandbox(value: unknown): Sandbox {
     ...(timeouts?.expiresAt === undefined ? {} : { expiresAt: text(timeouts.expiresAt) }) };
 }
 type Reconciled = ProtocolSchemaOutput<typeof RECONCILIATION.result>;
+type CloudAcquisition = Reconciled | { kind: 'failed'; resource: Extract<Reconciled, { kind: 'bound' }>['resource'] };
+
+export function projectCloudAcquisition(result: CloudAcquisition): Reconciled {
+  // Creation established custody even when the sandbox failed to start.
+  return result.kind === 'failed' ? { kind: 'bound', resource: result.resource } : result;
+}
 const endpointPermissions = {
   exec: ['sandboxesExec'],
   file: ['sandboxesFilesWrite'],
@@ -79,6 +95,10 @@ export function createCloudClient(context: CloudContext) {
     return { base: uri.href.replace(/\/$/, ''), audience: text(endpoint.credentialAudience) };
   }
   function rememberEndpoint(item: Sandbox): void {
+    if (item.status === 'failed') {
+      endpoints.delete(item.name);
+      return;
+    }
     if (item.endpoint === undefined) return;
     try { endpoints.set(item.name, parseValidatedEndpoint(item)); } catch { endpoints.delete(item.name); }
   }
@@ -111,8 +131,16 @@ export function createCloudClient(context: CloudContext) {
     })();
   }
   async function management(path: string, method: HttpRequest['method'] = 'GET', value?: unknown, headers?: Record<string, string>) {
-    const send = (token: string) => request(base + '/v1/' + path, method, token, value === undefined ? undefined : encode(value),
-      { ...(value === undefined ? {} : { 'content-type': 'application/json' }), ...headers });
+    const send = async (token: string) => {
+      try {
+        return await request(base + '/v1/' + path, method, token, value === undefined ? undefined : encode(value),
+          { ...(value === undefined ? {} : { 'content-type': 'application/json' }), ...headers });
+      } catch (error) {
+        if (error instanceof CloudError && error.status === 404 && error.code === 'docker_cloud_notFound'
+          && method === 'GET' && /^sandboxes\/[^/]+$/.test(path)) throw new CloudSandboxNotFound();
+        throw error;
+      }
+    };
     const token = authorize();
     const current = await token;
     try { return await send(current); }
@@ -152,10 +180,11 @@ export function createCloudClient(context: CloudContext) {
       query.set('pageToken', page.next);
     }
   }
-  function settle(item: Sandbox, operation: Operation): Reconciled {
+  function settle(item: Sandbox, operation: Operation): CloudAcquisition {
     rememberEndpoint(item);
-    if (item.status === 'running') return { kind: 'bound', resource: { ...reference({ sandboxName: item.name }), origin: 'created' } };
-    if (item.status === 'failed') return { kind: 'unknown', recovery: { reference: item.name, reason: 'docker_cloud_failed' } };
+    if (item.status === 'running' || item.status === 'failed') {
+      return { kind: item.status === 'failed' ? 'failed' : 'bound', resource: { ...reference({ sandboxName: item.name }), origin: 'created' } };
+    }
     return { kind: 'pending', nativeOperationRef: reference({ ...operation, sandboxName: item.name }) };
   }
   // Restore accepts only displayName, not labels. A native-length deterministic
@@ -168,24 +197,28 @@ export function createCloudClient(context: CloudContext) {
         ? item.labels['happier-managed-id'] === operation.managedId : item.displayName === displayName);
     return items.length === 1 ? items[0] : undefined;
   }
-  async function recover(operation: Operation): Promise<Reconciled> {
+  async function recover(operation: Operation): Promise<CloudAcquisition> {
     try {
       const item = await locate(operation);
       if (item) return settle(item, operation);
       return { kind: 'unknown', recovery: { reference: operation.managedId, reason: 'provider_unavailable' } };
     } catch (error) {
+      if (error instanceof CloudSandboxNotFound) return { kind: 'rejected', code: 'managed_not_found' };
       cloudCode(error);
+      if (operation.sandboxName) return { kind: 'pending', nativeOperationRef: reference(operation) };
       return { kind: 'unknown', recovery: { reference: operation.managedId, reason: 'provider_unavailable' } };
     }
   }
-  async function acquire(launch: Launch, managedId: string): Promise<Reconciled> {
+  async function acquire(launch: Launch, managedId: string): Promise<CloudAcquisition> {
     try {
       await authorize();
     } catch (error) {
-      if (error instanceof CloudError && error.code === 'credential_unavailable') return { kind: 'rejected', code: error.code };
+      if (error instanceof CloudError || (error instanceof PluginError && error.code === 'docker_cloud_invalid_response')) {
+        return { kind: 'rejected', code: error.code };
+      }
       throw error;
     }
-    const operation = { managedId, launch };
+    let operation: Operation = { managedId, launch };
     try {
       const response = 'snapshotName' in launch
         ? await management(launch.snapshotName + '/restore', 'POST', { displayName: restoreName(managedId) }, { 'Idempotency-Key': managedId })
@@ -194,9 +227,11 @@ export function createCloudClient(context: CloudContext) {
         labels: { 'happier-managed-id': managedId }, startupExecution: { rawImage: { start: { argv: ['sleep', 'infinity'] } } },
         ...(launch.timeoutSeconds === undefined ? {} : { features: { timeouts: { timeout: `${launch.timeoutSeconds}s` } } }),
       }, { 'Idempotency-Key': managedId });
-      return settle(sandbox(json(response.body)), operation);
+      const identity = sandboxIdentity(json(response.body));
+      operation = { ...operation, sandboxName: identity.name };
+      return settle(sandboxDetails(identity), operation);
     } catch (error) {
-      if (error instanceof CloudError && isMachineProvisionerCreateRefusal(error.status)) return { kind: 'rejected', code: error.code };
+      if (error instanceof CloudError && isMachineProvisionerCreateRefusal(error.status, [429])) return { kind: 'rejected', code: error.code };
       if (error instanceof PluginError && error.code !== 'docker_cloud_invalid_response') throw error;
       return { kind: 'pending', nativeOperationRef: reference(operation) };
     }
@@ -205,6 +240,7 @@ export function createCloudClient(context: CloudContext) {
     let endpointInfo = endpoints.get(resource.sandboxName);
     if (!endpointInfo) {
       const item = await read(resource);
+      if (item.status === 'failed') throw new CloudError('docker_cloud_failed');
       endpointInfo = parseValidatedEndpoint(item);
       endpoints.set(item.name, endpointInfo);
     }
@@ -313,7 +349,7 @@ export function createCloudClient(context: CloudContext) {
         power: item.status === 'running' ? 'running' : item.status === 'stopped' ? 'stopped' : 'unknown', storage: 'retained', billing: BILLING,
         ...(expiry === undefined ? {} : { nativeExpiry: expiry }) });
     } catch (error) {
-      if (error instanceof CloudError && error.status === 404 && error.code === 'docker_cloud_notFound') {
+      if (error instanceof CloudSandboxNotFound) {
         return observeMachineProvisionerNativeRead(context.invokedAtMs, { kind: 'absent' });
       }
       return observeMachineProvisionerNativeRead(context.invokedAtMs, { kind: 'unknown', reason: cloudCode(error) });
@@ -333,6 +369,7 @@ export function createCloudClient(context: CloudContext) {
       if (item.status !== 'deleting') await management(item.name, 'DELETE', undefined, { 'If-Match': item.etag });
       else if (!waitForObservation) return { kind: 'unknown' };
     } catch (error) {
+      if (error instanceof CloudSandboxNotFound) return { kind: 'confirmed' };
       if (!(error instanceof CloudError && error.status === 404)) return { kind: 'unknown', code: cloudCode(error) };
     }
     let observed = await inspect(resource);
@@ -342,6 +379,6 @@ export function createCloudClient(context: CloudContext) {
     }
     return projectMachineProvisionerDeleteReadback(observed, 'docker_cloud_delete_unconfirmed');
   }
-  return { authorize, management, list, read, locate, acquire, recover, settle, execute, exec, putFile, bootstrap, inspect, power, destroy,
+  return { authorize, management, list, read, locate, acquire, recover, execute, exec, putFile, bootstrap, inspect, power, destroy,
     async check() { try { await listPage('sandboxes', new URLSearchParams({ pageSize: '1' })); return { available: true }; } catch (error) { return { available: false, code: cloudCode(error) }; } } };
 }

@@ -49,7 +49,7 @@ function jsonResponse(value: unknown, headers: Readonly<Record<string, string>> 
 }
 
 function pageUrl(page: number): string {
-  const url = new URL('https://api.github.com/repos/acme/widgets/issues/comments');
+  const url = new URL('https://api.github.com/repositories/77/issues/comments');
   url.searchParams.set('sort', 'updated');
   url.searchParams.set('direction', 'asc');
   url.searchParams.set('since', '2026-08-10T11:59:59Z');
@@ -59,7 +59,7 @@ function pageUrl(page: number): string {
 }
 
 function headUrlSince(since: string): string {
-  const url = new URL('https://api.github.com/repos/acme/widgets/issues/comments');
+  const url = new URL('https://api.github.com/repositories/77/issues/comments');
   url.searchParams.set('sort', 'updated');
   url.searchParams.set('direction', 'asc');
   url.searchParams.set('since', since);
@@ -68,7 +68,7 @@ function headUrlSince(since: string): string {
 }
 
 function baselinePageUrl(page: number): string {
-  const url = new URL('https://api.github.com/repos/acme/widgets/issues/comments');
+  const url = new URL('https://api.github.com/repositories/77/issues/comments');
   url.searchParams.set('sort', 'updated');
   url.searchParams.set('direction', 'asc');
   url.searchParams.set('per_page', '100');
@@ -128,10 +128,10 @@ function createMutableIssueCommentsApi(input: Readonly<{
     requestWithoutFollowingRedirects: refuseManualRedirectRead,
     async request({ url }) {
       const parsed = new URL(url);
-      if (parsed.pathname === '/repos/acme/widgets/issues/1') {
+      if (parsed.pathname === '/repositories/77/issues/1') {
         return jsonResponse({ id: 5, number: 1, title: 'Issue title' });
       }
-      if (parsed.pathname !== '/repos/acme/widgets/issues/comments') {
+      if (parsed.pathname !== '/repositories/77/issues/comments') {
         throw new Error(`Unexpected GitHub request ${url}`);
       }
       const requestIndex = requests.length;
@@ -265,7 +265,7 @@ describe('GitHub issue-comment Channel polling', () => {
       requestWithoutFollowingRedirects: refuseManualRedirectRead,
       async request({ url }) {
         const path = new URL(url).pathname;
-        if (path === '/repos/acme/widgets/issues/comments') return jsonResponse([]);
+        if (path === '/repositories/77/issues/comments') return jsonResponse([]);
         if (path === '/repositories/77/pulls/1') {
           pullReads += 1;
           return jsonResponse({ number: 1, base: { repo: { id: 77 } }, state, merged: state === 'merged' });
@@ -312,21 +312,21 @@ describe('GitHub issue-comment Channel polling', () => {
     expect(pullReads - readsBeforeReopen).toBe(1);
   });
 
-  it('establishes an eleven-page no-history tail without admitting history before polling only post-baseline comments', async () => {
+  it('follows the repository ID across a rename without a linked pull request', async () => {
     const commentPageRequests: string[] = [];
     const client: GithubApiClientV1 = {
     requestWithoutFollowingRedirects: refuseManualRedirectRead,
       async request({ url }) {
         const parsed = new URL(url);
-        if (parsed.pathname === '/repos/acme/widgets/issues/comments') {
+        if (parsed.pathname === '/repositories/77/issues/comments') {
           commentPageRequests.push(url);
           if (parsed.searchParams.has('since')) {
             return jsonResponse([{
               id: 1101,
-              body: 'post-baseline comment',
+              body: 'post-rename comment',
               created_at: '2026-08-10T12:00:12Z',
               updated_at: '2026-08-10T12:00:12Z',
-              issue_url: 'https://api.github.com/repos/acme/widgets/issues/1',
+              issue_url: 'https://api.github.com/repos/acme/renamed-widgets/issues/1',
               user: { id: 123, login: 'octocat', type: 'User' },
             }]);
           }
@@ -356,7 +356,7 @@ describe('GitHub issue-comment Channel polling', () => {
               }),
           });
         }
-        if (parsed.pathname === '/repos/acme/widgets/issues/1') {
+        if (parsed.pathname === '/repositories/77/issues/1') {
           return jsonResponse({ id: 5, number: 1, title: 'Issue title' });
         }
         throw new Error(`Unexpected GitHub request ${url}`);
@@ -385,7 +385,10 @@ describe('GitHub issue-comment Channel polling', () => {
       checkpoint: baseline.checkpointAfterBatch,
       limit: 10,
     })));
-    expect(fullTextObservations(next).map((observation) => observation.message.id)).toEqual(['1101']);
+    expect(fullTextObservations(next)).toMatchObject([{
+      endpoint: { kind: 'githubIssue' },
+      message: { id: '1101', text: 'post-rename comment' },
+    }]);
     expect(commentPageRequests).toHaveLength(3);
     expect(new URL(commentPageRequests.at(-1)!).searchParams.get('since')).toBe('2026-08-10T12:00:10Z');
   });
@@ -396,7 +399,7 @@ describe('GitHub issue-comment Channel polling', () => {
     requestWithoutFollowingRedirects: refuseManualRedirectRead,
       async request({ url }) {
         const parsed = new URL(url);
-        if (parsed.pathname === '/repos/acme/widgets/issues/comments') {
+        if (parsed.pathname === '/repositories/77/issues/comments') {
           commentPageReads += 1;
           if (commentPageReads === 1) return jsonResponse([], { etag: 'empty-baseline-etag' });
           return jsonResponse([{
@@ -408,7 +411,7 @@ describe('GitHub issue-comment Channel polling', () => {
             user: { id: 123, login: 'octocat', type: 'User' },
           }], { etag: 'same-second-etag' });
         }
-        if (parsed.pathname === '/repos/acme/widgets/issues/1') {
+        if (parsed.pathname === '/repositories/77/issues/1') {
           return jsonResponse({ id: 5, number: 1, title: 'Issue title' });
         }
         throw new Error(`Unexpected GitHub request ${url}`);
@@ -528,7 +531,7 @@ describe('GitHub issue-comment Channel polling', () => {
     const client: GithubApiClientV1 = {
     requestWithoutFollowingRedirects: refuseManualRedirectRead,
       async request({ url }) {
-        if (new URL(url).pathname === '/repos/acme/widgets/issues/comments') {
+        if (new URL(url).pathname === '/repositories/77/issues/comments') {
           return jsonResponse([{
             id: 9,
             body: 'an edited comment must not be re-admitted',
@@ -538,7 +541,7 @@ describe('GitHub issue-comment Channel polling', () => {
             user: { id: 123, login: 'octocat', type: 'User' },
           }]);
         }
-        if (new URL(url).pathname === '/repos/acme/widgets/issues/1') {
+        if (new URL(url).pathname === '/repositories/77/issues/1') {
           return jsonResponse({ id: 5, number: 1, title: 'Issue title' });
         }
         throw new Error(`Unexpected GitHub request ${url}`);
@@ -659,9 +662,9 @@ describe('GitHub issue-comment Channel polling', () => {
     requestWithoutFollowingRedirects: refuseManualRedirectRead,
       async request({ url }) {
         const parsed = new URL(url);
-        if (parsed.pathname === '/repos/acme/widgets/issues/1') return jsonResponse({ id: 5, number: 1 });
-        if (parsed.pathname === '/repos/acme/widgets/issues/2') return jsonResponse({ id: 6, number: 2 });
-        if (parsed.pathname !== '/repos/acme/widgets/issues/comments') throw new Error(`Unexpected GitHub request ${url}`);
+        if (parsed.pathname === '/repositories/77/issues/1') return jsonResponse({ id: 5, number: 1 });
+        if (parsed.pathname === '/repositories/77/issues/2') return jsonResponse({ id: 6, number: 2 });
+        if (parsed.pathname !== '/repositories/77/issues/comments') throw new Error(`Unexpected GitHub request ${url}`);
         const since = parsed.searchParams.get('since');
         const comment = (id: number, second: string, issueNumber: number) => ({
           id,
@@ -810,7 +813,7 @@ describe('GitHub issue-comment Channel polling', () => {
     const client: GithubApiClientV1 = {
       requestWithoutFollowingRedirects: refuseManualRedirectRead,
       async request({ url }) {
-        if (new URL(url).pathname !== '/repos/acme/widgets/issues/comments') {
+        if (new URL(url).pathname !== '/repositories/77/issues/comments') {
           throw new Error(`Malformed pagination must stop before issue materialization: ${url}`);
         }
         return jsonResponse([], { link: 'not-a-link-value' });
@@ -915,7 +918,7 @@ describe('GitHub issue-comment Channel polling', () => {
     requestWithoutFollowingRedirects: refuseManualRedirectRead,
       async request({ url }) {
         const parsed = new URL(url);
-        if (parsed.pathname === '/repos/acme/widgets/issues/comments') {
+        if (parsed.pathname === '/repositories/77/issues/comments') {
           requests.push(url);
           const comment = (id: number, second: string) => ({
             id,
@@ -933,7 +936,7 @@ describe('GitHub issue-comment Channel polling', () => {
           }
           return jsonResponse([comment(102, '2'), comment(103, '3')]);
         }
-        if (parsed.pathname === '/repos/acme/widgets/issues/1') {
+        if (parsed.pathname === '/repositories/77/issues/1') {
           return jsonResponse({ id: 5, number: 1, title: 'Issue title' });
         }
         throw new Error(`Unexpected GitHub request ${url}`);
@@ -1021,7 +1024,7 @@ describe('GitHub issue-comment Channel polling', () => {
     const client = {
       async request(input: Readonly<{ url: string }>) {
         const parsed = new URL(input.url);
-        if (parsed.pathname === '/repos/acme/widgets/pulls/comments') {
+        if (parsed.pathname === '/repositories/77/pulls/comments') {
           return { status: 200, headers: {}, body: new TextEncoder().encode('[]') };
         }
         const prMatch = parsed.pathname.match(/^\/repositories\/77\/pulls\/(\d+)$/u);
@@ -1048,7 +1051,7 @@ describe('GitHub issue-comment Channel polling', () => {
             })),
           };
         }
-        const reviewsMatch = parsed.pathname.match(/^\/repos\/acme\/widgets\/pulls\/(\d+)\/reviews$/u);
+        const reviewsMatch = parsed.pathname.match(/^\/repositories\/77\/pulls\/(\d+)\/reviews$/u);
         if (reviewsMatch) {
           inFlightReviews += 1;
           maxInFlightReviews = Math.max(maxInFlightReviews, inFlightReviews);
@@ -1101,7 +1104,7 @@ describe('GitHub issue-comment Channel polling', () => {
     const client = {
       async request(input: Readonly<{ url: string }>) {
         const parsed = new URL(input.url);
-        if (parsed.pathname === '/repos/acme/widgets/issues/comments') {
+        if (parsed.pathname === '/repositories/77/issues/comments') {
           return {
             status: 200,
             headers: {},
@@ -1115,7 +1118,7 @@ describe('GitHub issue-comment Channel polling', () => {
             })))),
           };
         }
-        const issueMatch = parsed.pathname.match(/^\/repos\/acme\/widgets\/issues\/(\d+)$/u);
+        const issueMatch = parsed.pathname.match(/^\/repositories\/77\/issues\/(\d+)$/u);
         if (issueMatch) {
           const num = Number(issueMatch[1]);
           inFlightIssues += 1;

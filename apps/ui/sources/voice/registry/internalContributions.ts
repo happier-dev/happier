@@ -2,6 +2,7 @@ import {
   BUNDLED_FIRST_PARTY_VOICE_CONTRIBUTIONS,
   BUNDLED_FIRST_PARTY_VOICE_PRESENTATIONS,
 } from './generatedBundledVoiceEntries';
+import { BUNDLED_FIRST_PARTY_VOICE_DIRECT_SPEECH } from './generatedBundledVoiceDirectSpeech';
 import { BUILT_IN_VOICE_UI_ENTRIES } from './builtInEntries';
 import {
   createVoiceProviderRegistry,
@@ -10,6 +11,12 @@ import {
 } from './providerRegistry';
 
 let bundledBaseRegistry: VoiceProviderRegistry | undefined;
+
+/** Host-only runtime supplied by the installed bundled contribution. */
+export function getBundledDirectSpeech(entry: Pick<VoiceProviderRegistryEntry, 'providerId' | 'source'>) {
+  if (entry.source.kind !== 'bundled') return undefined;
+  return BUNDLED_FIRST_PARTY_VOICE_DIRECT_SPEECH.find(({ providerId }) => providerId === entry.providerId)?.runtime;
+}
 
 /**
  * The one normalization of the generated bundled declarations. Generated inputs are module-owned and
@@ -31,4 +38,11 @@ export function getBundledBaseVoiceProviderRegistry(): VoiceProviderRegistry {
 export function getBundledVoiceProviderEntry(providerId: string): VoiceProviderRegistryEntry | null {
   const entry = getBundledBaseVoiceProviderRegistry().get(providerId);
   return entry?.source.kind === 'bundled' ? entry : null;
+}
+
+/** Executable in the App. The owning Session's daemon admits each native call. */
+export function isBundledAgentSessionRealtimeProvider(providerId: string): boolean {
+  const entry = getBundledVoiceProviderEntry(providerId);
+  return entry?.kind === 'voice.conversation-provider.v1'
+    && entry.declaration?.execution?.kind === 'experimental_agent_session_realtime';
 }

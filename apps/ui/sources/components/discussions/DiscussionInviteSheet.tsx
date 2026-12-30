@@ -2,7 +2,7 @@ import type { ResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resource
 import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import type { DiscussionParticipantRoster } from './useDiscussionParticipantManagement';
 import * as React from 'react';
-import { View } from 'react-native';
+import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { AuthoredExecutableParticipantSelectionV1, ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
@@ -15,6 +15,7 @@ import { ShareSheet } from '@happier-dev/plugin-ui/components';
 import { shareRecipientReadinessLabels } from '@/components/sharing/shareRecipientReadinessLabels';
 import { presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
+import { useResourceGrantGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
 import type {
   ShareGrantRowModel,
   ShareLevelPresentation,
@@ -35,7 +36,7 @@ import {
   Popover,
 } from '@/components/ui/popover';
 import type { SelectionListSectionDescriptor } from '@/components/ui/selectionList';
-import { ContextualStartComposerBody, presentWhoSectionsAsTiles, useContextualStartComposer, useContextualStartParticipantSource,
+import { ContextualStartComposerBody, presentWhoSectionsAsTiles, useContextualStartComposer, useContextualStartParticipantSource, whoAddAgentOption,
   type ContextualStartAdmissibleSet } from '@/components/sessions/authoring/ContextualStartComposer';
 import type { DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
 import type { TranscriptAccountActor } from '@happier-dev/session-core/messages';
@@ -45,12 +46,17 @@ import type { DiscussionParticipantManagement } from './DiscussionParticipantsPo
 import type { SharePrincipalPresentation } from '@/components/sharing/shareSheetTypes';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
+import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { IconName } from '@/components/ui/icons/Icon';
-import { useExecutableParticipantSections } from './useExecutableParticipantSections';
+import type { DraftDiscussionAgent, QueuedDiscussionAgent, useDraftDiscussionAgents } from './draftDiscussionAgents';
+import { useDiscussionCrewInvite } from './useDiscussionCrewInvite';
+import { useDiscussionParticipantProfiles } from './useDiscussionParticipantProfiles';
+import { missingParticipantsLabel } from './discussionFailureLabel';
+import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { t } from '@/text';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveAccountActorAvatar, resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
@@ -77,6 +83,7 @@ type State = Readonly<{
 
 const IDLE: ShareOperationModel = { kind: 'idle' };
 const NO_TEAM_CONTEXTS: readonly [] = [];
+const NO_GRANTS: DiscussionAccessRoster['grants'] = [];
 
 /** Discussion relationship facts outrank retained grant display facts. */
 export function presentDiscussionAccessPrincipal(input: Readonly<{
@@ -145,15 +152,17 @@ function useDiscussionInviteController(
      * the sheet opens on it at once instead of a second read, and follows each roster refresh.
      */
     roster?: DiscussionParticipantRoster | null;
+    management?: DiscussionParticipantManagement | null;
     onChanged?: () => void;
   }>,
 ) {
-  const { scope, discussionId } = input;
+  const { scope, discussionId, management } = input;
+  const roster = management ? management.roster : input.roster;
   const seed = React.useMemo<DiscussionAccessRoster | null>(() => {
-    if (!input.roster || input.roster.discussionId !== discussionId) return null;
-    const { participants: _participants, ...grants } = input.roster;
+    if (!roster || roster.discussionId !== discussionId) return null;
+    const { participants: _participants, ...grants } = roster;
     return grants;
-  }, [discussionId, input.roster]);
+  }, [discussionId, roster]);
   const viewerProfile = useShareViewerProfile(scope);
   const client = React.useMemo(
     () => createDiscussionClient({ scope, availability: 'available' }),
@@ -179,7 +188,7 @@ function useDiscussionInviteController(
   const onChangedRef = React.useRef(input.onChanged);
   onChangedRef.current = input.onChanged;
 
-  const load = React.useCallback(async () => {
+  const loadGrants = React.useCallback(async () => {
     const outcome = await client.listGrants(discussionId).catch(() => null);
     if (current.current !== identity) return;
     setState((previous) =>
@@ -200,11 +209,17 @@ function useDiscussionInviteController(
           },
     );
   }, [client, discussionId, identity]);
+  const refreshManagedRoster = management?.refresh;
   React.useEffect(() => {
-    // A seeded sheet follows roster refreshes instead of reading the grants again.
-    if (!seeded) void load();
-  }, [load, seeded]);
+    if (!refreshManagedRoster && !seeded) void loadGrants();
+  }, [loadGrants, refreshManagedRoster, seeded]);
+  const refresh = refreshManagedRoster ?? loadGrants;
 
+  const { requestApproval, approvalPending, openApproval } = useActionApprovalContinuation({
+    scopeKey: identity,
+    serverId: scope.serverId,
+    onExecuted: () => { void refresh(); },
+  });
   const mutate = React.useCallback(
     async (mutation: Mutation) => {
       const key = sessionAccessSubjectKey(mutation.principal);
@@ -216,73 +231,81 @@ function useDiscussionInviteController(
           [key]: { kind: mutation.kind === 'remove' ? 'removing' : 'saving' },
         },
       }));
-      const outcome = await (
-        mutation.kind === 'set'
-          ? client.setGrant({
-              discussionId,
-              principal: mutation.principal,
-              accessLevel: mutation.accessLevel,
-            })
-          : client.removeGrant({ discussionId, principal: mutation.principal })
-      ).catch(() => null);
-      if (current.current !== identity) return;
-      setState((previous) => {
-        const { [key]: _settled, ...operations } = previous.operations;
-        if (outcome?.kind === 'succeeded') {
-          const { changed: _changed, access, ...response } = outcome.value;
-          lastMutation.current.delete(key);
-          if (access === null)
+      const settle = (outcome: Awaited<ReturnType<typeof client.removeGrant>> | null) => {
+        if (current.current !== identity) return;
+        setState((previous) => {
+          const { [key]: _settled, ...operations } = previous.operations;
+          if (outcome?.kind === 'succeeded') {
+            const { changed: _changed, access, ...response } = outcome.value;
+            lastMutation.current.delete(key);
+            if (access === null)
+              return {
+                phase: 'ready',
+                response: null,
+                operations: {},
+                issue: presentDiscussionInviteFailure('discussion_manage_denied'),
+              };
             return {
+              ...previous,
               phase: 'ready',
-              response: null,
-              operations: {},
-              issue: presentDiscussionInviteFailure('discussion_manage_denied'),
+              response: { ...response, access },
+              operations,
+              issue: undefined,
             };
+          }
+          // Setting a grant still reports its approval status in the sheet.
+          if (outcome?.kind === 'approval_request_created')
+            return {
+              ...previous,
+              operations,
+              issue: { code: outcome.kind, message: t('approvals.status.open'), retryable: false },
+            };
+          if (outcome?.kind === 'failed' && outcome.errorCode === 'approval_canceled')
+            return { ...previous, operations };
           return {
             ...previous,
-            phase: 'ready',
-            response: { ...response, access },
-            operations,
-            issue: undefined,
-          };
-        }
-        // Asked first and declined, or still waiting for the answer: nothing changed, and nothing failed.
-        if (outcome?.kind === 'approval_request_created')
-          return {
-            ...previous,
-            operations,
-            issue: { code: outcome.kind, message: t('approvals.status.open'), retryable: false },
-          };
-        if (outcome?.kind === 'failed' && outcome.errorCode === 'approval_canceled')
-          return { ...previous, operations };
-        return {
-          ...previous,
-          operations: {
-            ...operations,
-            [key]: {
-              kind: 'error',
-              error: presentDiscussionInviteFailure(
-                outcome?.kind === 'failed' ? outcome.errorCode : 'failed',
-                outcome,
-              ),
+            operations: {
+              ...operations,
+              [key]: {
+                kind: 'error',
+                error: presentDiscussionInviteFailure(
+                  outcome?.kind === 'failed' ? outcome.errorCode : 'failed',
+                  outcome,
+                ),
+              },
             },
-          },
-        };
-      });
-      if (outcome?.kind === 'succeeded') onChangedRef.current?.();
-      setRevision((value) => value + 1);
+          };
+        });
+        if (outcome?.kind === 'succeeded') onChangedRef.current?.();
+        setRevision((value) => value + 1);
+      };
+      if (mutation.kind === 'set') {
+        settle(await client.setGrant({ discussionId, principal: mutation.principal,
+            accessLevel: mutation.accessLevel }).catch(() => null));
+        return;
+      }
+      const outcome = await client.removeGrant({ discussionId, principal: mutation.principal }, undefined, {
+        onPending: requestApproval,
+        onSettled: settle,
+      }).catch(() => null);
+      if (outcome?.kind !== 'approval_request_created') settle(outcome);
     },
-    [client, discussionId, identity],
+    [client, discussionId, identity, requestApproval],
   );
 
   const response = state.response;
+  const grantRows = response?.grants ?? NO_GRANTS;
+  const groupDisplayNames = useResourceGrantGroupDisplayNames({ scope, grants: grantRows });
   const accountActors = React.useMemo(() => new Map((response?.accountActors ?? []).map(actor => [actor.accountId, actor])), [response?.accountActors]);
   const isOwner = response?.access === 'owner';
   const editable = isOwner || response?.access === 'admin';
   const grants = React.useMemo<readonly DiscussionShareRow[]>(
     () =>
-      (response?.grants ?? []).map((row) => {
-        const principal = presentDiscussionAccessPrincipal({ ref: row.principal, display: row.display, scope, viewerProfile,
+      grantRows.map((row) => {
+        const display = row.principal.kind === 'group' && row.groupName !== undefined
+          ? { ...row.display, name: groupDisplayNames.get(row.principal.groupId) ?? null }
+          : row.display;
+        const principal = presentDiscussionAccessPrincipal({ ref: row.principal, display, scope, viewerProfile,
           actor: row.principal.kind === 'account' ? accountActors.get(row.principal.accountId) : null });
         return {
           grant: row.principal,
@@ -299,7 +322,8 @@ function useDiscussionInviteController(
     [
       isOwner,
       accountActors,
-      response?.grants,
+      grantRows,
+      groupDisplayNames,
       scope.accountId,
       state.operations,
       viewerProfile,
@@ -357,10 +381,14 @@ function useDiscussionInviteController(
     [directory.loadMore, directory.retry, mutate],
   );
 
+  const readStatus = management?.status ?? state.phase;
+  const readIssue = management?.status === 'error'
+    ? presentDiscussionInviteFailure(management.errorCode ?? 'failed')
+    : undefined;
   const model: ShareSheetModel<DiscussionShareRow> = {
     revision,
     editable,
-    stale: state.phase === 'error' && response !== null,
+    stale: readStatus === 'error' && response !== null,
     owner,
     grants,
     directory: { query, sections: editable ? directory.sections : [] },
@@ -369,11 +397,13 @@ function useDiscussionInviteController(
     model,
     actions,
     readiness,
-    issue: state.issue,
+    approvalPending,
+    openApproval,
+    issue: state.issue ?? readIssue,
     notice,
-    loading: state.phase === 'initial',
+    loading: response === null && (readStatus === 'initial' || readStatus === 'idle' || readStatus === 'loading'),
     retry: () => {
-      void load();
+      void refresh();
     },
   };
 }
@@ -478,12 +508,14 @@ function DiscussionInviteSheet(
     presentation?: 'compact' | 'inline';
     composition?: DiscussionRosterComposition;
     maxHeight?: number;
+    onCrewStep?: (crewName: string | null) => void;
   }>,
 ) {
   const controller = useDiscussionInviteController({
     scope: props.scope,
     discussionId: props.discussionId,
     roster: props.roster ?? null,
+    management: props.management ?? null,
     onChanged: props.onChanged,
   });
   const shared = {
@@ -496,12 +528,17 @@ function DiscussionInviteSheet(
   } as const;
   return (
     <View testID={props.presentation === 'inline' ? 'discussion-participants-sheet' : 'discussion-invite-panel'} style={inviteStyles.panel}>
+      {controller.approvalPending ? (
+        <ActionApprovalPendingNotice presentation="banner" testID="discussion-remove-access-approval"
+          message={t('approvals.waitingForYou')} onOpenApproval={controller.openApproval} />
+      ) : null}
       {props.accountLifetime && props.management ? (
         <DiscussionInviteSheetWithAgents
           {...shared}
           accountLifetime={props.accountLifetime}
           management={props.management}
           roster={props.roster ?? null}
+          {...(props.onCrewStep ? { onCrewStep: props.onCrewStep } : {})}
         />
       ) : (
         <DiscussionInviteShareSheet {...shared} />
@@ -509,6 +546,12 @@ function DiscussionInviteSheet(
     </View>
   );
 }
+
+const NO_AGENT_SELECTIONS: readonly ExecutableParticipantSelectionV1[] = Object.freeze([]);
+const noDraftChange = () => undefined;
+const NO_QUEUED_AGENTS: readonly QueuedDiscussionAgent[] = Object.freeze([]);
+/** The saved Roles and Presets a Discussion takes, wherever its agents are chosen. */
+export const DISCUSSION_AGENT_START_AS = { kinds: ['role', 'preset'], answersOnly: true } as const;
 
 type DiscussionShareSheetShared = Readonly<{
   controller: ReturnType<typeof useDiscussionInviteController>;
@@ -525,29 +568,55 @@ function DiscussionInviteSheetWithAgents(
     accountLifetime: ServerAccountScopeLifetime;
     management: DiscussionParticipantManagement;
     roster: DiscussionParticipantRoster | null;
+    /** A window with a heading of its own names the Crew step there; without one the step brings its heading. */
+    onCrewStep?: (crewName: string | null) => void;
   }>,
 ) {
-  const { inviteExecutable, operation } = props.management;
-  const [readinessSessionId, setReadinessSessionId] = React.useState<string | null>(null);
+  const { inviteExecutable, operation, crews } = props.management;
+  const { theme } = useUnistyles();
+  const busy = operation.kind === 'working';
   const onChoose = React.useCallback(
-    (selection: ExecutableParticipantSelectionV1) => { void inviteExecutable(selection); },
+    (selection: AuthoredExecutableParticipantSelectionV1) => { void inviteExecutable(selection); },
     [inviteExecutable],
   );
-  const { sections: agentSections, recipeEditor, offersAgents } = useExecutableParticipantSections({
+  const { sections, participants: { who: { addAgent, recipeEditor, offersAgents } } } = useContextualStartParticipantSource({
     accountLifetime: props.accountLifetime,
     roster: props.roster,
-    busy: operation.kind === 'working',
+    busy,
     sessionsContext: t('session.collaboration.discussion.manage.sessionCandidate'),
     onChoose,
     enabled: props.controller.model.editable,
-    readinessSessionId,
-    onReadinessSessionChange: setReadinessSessionId,
+    startAs: DISCUSSION_AGENT_START_AS,
     query: props.controller.model.directory.query,
+    selected: NO_AGENT_SELECTIONS, onReplace: noDraftChange, question: '', onQuestionChange: noDraftChange,
+    showWhere: false, onProject: noDraftChange,
   });
+  const existing = React.useMemo(() => ({ roster: props.roster }), [props.roster]);
+  // Known by the time a Crew is chosen: its step offers the first member as default responder only where nobody is it yet.
+  const watchDefaultResponder = crews?.watchDefaultResponder;
+  React.useEffect(() => watchDefaultResponder?.(), [watchDefaultResponder]);
+  const crewInvite = useDiscussionCrewInvite({ scope: props.accountLifetime.scope, query: props.controller.model.directory.query,
+    enabled: props.controller.model.editable && crews !== undefined, existing,
+    queuedAgents: crews?.queuedAgents ?? NO_QUEUED_AGENTS, onInvite: (invited, members) => { crews?.inviteCrew(invited, members); },
+    ...(crews?.defaultResponder === undefined ? {} : { defaultResponder: crews.defaultResponder }),
+    ...(props.onCrewStep ? { onStep: props.onCrewStep } : {}) });
+  const crewSection = crewInvite.section;
   // The share sheet's one list draws its agents as the shared picker's tiles, under its one search (F17).
-  const agentTiles = React.useMemo(() => presentWhoSectionsAsTiles(agentSections), [agentSections]);
-  const { accountLifetime: _lifetime, management: _management, roster: _roster, ...shared } = props;
-  return recipeEditor ?? <DiscussionInviteShareSheet {...shared} agentSections={agentTiles} offersAgents={offersAgents} />;
+  const agentTiles = React.useMemo(() => presentWhoSectionsAsTiles([...(crewSection ? [crewSection] : []), ...sections.map(({ section }) => section),
+    ...(addAgent ? [{ kind: 'static' as const, id: 'who:add', options: [
+      whoAddAgentOption({ color: theme.colors.text.secondary, disabled: busy, onSelect: addAgent })] }] : [])]),
+  [addAgent, busy, crewSection, sections, theme.colors.text.secondary]);
+  const { accountLifetime: _lifetime, management: _management, roster: _roster, onCrewStep, ...shared } = props;
+  // The sheet's list owns its scroll, so the editor that takes its place brings its own.
+  if (!recipeEditor && crewInvite.panel) return <View style={{ maxHeight: props.maxHeight }}>
+    {onCrewStep || crewInvite.crewName === null ? null : <DiscussionSheetHeader icon="user-plus"
+      title={t('session.collaboration.discussion.controls.crewInviteTitle', { name: crewInvite.crewName })}
+      subtitle={t('session.collaboration.discussion.controls.crewKeeps')} />}
+    {crewInvite.panel}
+  </View>;
+  return recipeEditor ? <ScrollView style={{ maxHeight: props.maxHeight }} contentContainerStyle={inviteStyles.draftList} keyboardShouldPersistTaps="handled">
+    {recipeEditor}
+  </ScrollView> : <DiscussionInviteShareSheet {...shared} agentSections={agentTiles} offersAgents={offersAgents} />;
 }
 
 function DiscussionInviteShareSheet(
@@ -659,7 +728,10 @@ export function DiscussionParticipantOperationLine(
   }>,
 ) {
   const router = useRouter();
-  const { operation, retry } = props.management;
+  const { operation, canRetry, retry, accountLifetime } = props.management;
+  if (operation.kind === 'failed' && operation.missingAccountIds && accountLifetime) {
+    return <DiscussionInviteMissingReaders accountLifetime={accountLifetime} missing={operation.missingAccountIds} retry={retry} />;
+  }
   if (operation.kind === 'idle' || operation.kind === 'succeeded') return null;
   if (operation.kind === 'approval_pending') {
     return (
@@ -692,12 +764,29 @@ export function DiscussionParticipantOperationLine(
           ? t('session.collaboration.discussion.manage.checking')
           : t('session.collaboration.discussion.manage.failed')
       }
-      primaryAction={{
+      primaryAction={canRetry ? {
         label: t('session.collaboration.discussion.retry'),
         onPress: () => retry(),
         testID: 'discussion-participants-retry',
-      }}
+      } : undefined}
     />
+  );
+}
+
+function DiscussionInviteMissingReaders(props: Readonly<{
+  accountLifetime: ServerAccountScopeLifetime;
+  missing: readonly string[];
+  retry: DiscussionParticipantManagement['retry'];
+}>) {
+  const { accounts } = useDiscussionParticipantProfiles({ scope: props.accountLifetime.scope, accountLifetime: props.accountLifetime,
+    roster: null, accountIds: props.missing, enabled: true });
+  const title = missingParticipantsLabel(props.missing, accountId => {
+    const profile = accounts.get(accountId)?.profile;
+    return profile ? formatAccountDisplayName(profile) : null;
+  });
+  return (
+    <EmptyState testID="discussion-participants-operation" layout="line" lineDensity="menu" title={title}
+      primaryAction={{ label: t('common.share'), onPress: props.retry, testID: 'discussion-participants-retry' }} />
   );
 }
 
@@ -722,6 +811,8 @@ const inviteStyles = StyleSheet.create((theme) => ({
 export type DiscussionInviteDraft = Readonly<{
   participants: readonly DiscussionInitialParticipantV1[];
   onChange: (participants: readonly DiscussionInitialParticipantV1[]) => void;
+  /** New agents to invite right after the create; until then only this App remembers them. */
+  agents: ReturnType<typeof useDraftDiscussionAgents>;
   /** Names the page already resolved for the chosen people. */
   accounts: ReadonlyMap<string, TranscriptAccountActor>;
 }>;
@@ -746,16 +837,19 @@ function participantKey(participant: DiscussionInitialParticipantV1): string {
   return participant.kind === 'account' ? `account:${participant.accountId}` : `session:${participant.sessionId}`;
 }
 
-/** Before create, the Invite chooses people and the viewer's Sessions; a model starts only once a Discussion exists. */
+/** Before create, the Invite chooses people, the viewer's Sessions and new agents, which are invited once the Discussion exists. */
 const DRAFT_INVITE_ADMISSIBLE = {
-  who: ['session', 'bot', 'person'], machine: 'fixed', folder: 'fixed',
+  who: ['crew', 'role', 'preset', 'newAgent', 'session', 'bot', 'person'], machine: 'fixed', folder: 'fixed',
 } as const satisfies ContextualStartAdmissibleSet;
-const noDraftChange = () => undefined;
+const selectionOf = ({ selection }: DraftDiscussionAgent) => selection;
 
-/** The pre-create body: the one shared Who picker over people, then the viewer's Sessions; each tile toggles. */
+/** The pre-create body: the one shared Who picker over saved Roles and Presets, the viewer's Sessions and people; each tile toggles. */
 function DiscussionDraftInviteList(props: Readonly<{
   accountLifetime: ServerAccountScopeLifetime;
   draft: DiscussionInviteDraft;
+  onCrewStep: (crewName: string | null) => void;
+  /** The window's bound for a step that keeps its own buttons in view. */
+  maxHeight: number;
 }>) {
   const { draft } = props;
   const latest = React.useRef(draft);
@@ -768,7 +862,10 @@ function DiscussionDraftInviteList(props: Readonly<{
       : [...current, participant]);
   }, []);
   const onChoose = React.useCallback((selection: AuthoredExecutableParticipantSelectionV1, facts?: Readonly<{ bot: boolean }>) => {
-    if (selection.kind !== 'session') return;
+    if (selection.kind !== 'session') {
+      latest.current.agents.toggle(selection);
+      return;
+    }
     const roomBot = latest.current.participants.find(participant => participant.kind === 'session' && participant.answerPolicy);
     const answerPolicy = roomBot?.kind === 'session' ? roomBot.answerPolicy : 'when_mentioned';
     toggle({ kind: 'session', sessionId: selection.session.sessionId, ...(facts?.bot ? { answerPolicy } : {}) });
@@ -780,13 +877,20 @@ function DiscussionDraftInviteList(props: Readonly<{
     chosen: draft.participants.flatMap(participant => participant.kind === 'account'
       ? [presentSharePrincipal({ ref: participant, profile: draft.accounts.get(participant.accountId)?.profile ?? null, viewerAccountId })] : []),
   }), [draft.accounts, draft.participants, toggle, viewerAccountId]);
-  const selected = React.useMemo(() => draft.participants.flatMap((participant): ExecutableParticipantSelectionV1[] =>
-    participant.kind === 'session' ? [{ kind: 'session', session: { serverId, sessionId: participant.sessionId } }] : []),
-  [draft.participants, serverId]);
+  const { agents, replace } = draft.agents;
+  const selected = React.useMemo(() => [...agents.map(selectionOf), ...draft.participants.flatMap((participant): ExecutableParticipantSelectionV1[] =>
+    participant.kind === 'session' ? [{ kind: 'session', session: { serverId, sessionId: participant.sessionId } }] : [])],
+  [agents, draft.participants, serverId]);
   const source = useContextualStartParticipantSource({ accountLifetime: props.accountLifetime, enabled: true,
-    sessionsContext: t('session.collaboration.discussion.manage.sessionCandidate'), onChoose, people,
-    selected, onReplace: noDraftChange, question: '', onQuestionChange: noDraftChange, showWhere: false, onProject: noDraftChange });
-  const model = useContextualStartComposer({ ...source, question: undefined }, DRAFT_INVITE_ADMISSIBLE);
+    sessionsContext: t('session.collaboration.discussion.manage.sessionCandidate'), onChoose, people, startAs: DISCUSSION_AGENT_START_AS,
+    selected, onReplace: replace, question: '', onQuestionChange: noDraftChange, showWhere: false, onProject: noDraftChange });
+  const crewInvite = useDiscussionCrewInvite({ scope: props.accountLifetime.scope, enabled: true, query: source.search.value,
+    queuedAgents: draft.agents.queuedAgents, onInvite: draft.agents.setCrewMembers, onStep: props.onCrewStep });
+  const model = useContextualStartComposer({ ...source, question: undefined,
+    sections: crewInvite.section ? [{ category: 'crew', section: crewInvite.section }, ...source.sections] : source.sections,
+    selectedIds: crewInvite.selectedIds.length > 0 ? new Set([...source.selectedIds, ...crewInvite.selectedIds]) : source.selectedIds,
+  }, DRAFT_INVITE_ADMISSIBLE);
+  if (crewInvite.panel) return <View style={{ maxHeight: props.maxHeight }}>{crewInvite.panel}</View>;
   // The picker stands on the sheet's own content edge, as in the Agents tab (`agentsPicker`).
   return <View testID="discussion-new-invite-list" style={inviteStyles.draftList}><ContextualStartComposerBody model={model} /></View>;
 }
@@ -800,6 +904,8 @@ export const DiscussionInviteButton = React.memo(
     const { theme } = useUnistyles();
     const phone = useSurfaceStateSize() === 'phone';
     const [open, setOpen] = React.useState(false);
+    // A chosen Crew's members take the list's place, and the header names that step.
+    const [crewStep, setCrewStep] = React.useState<string | null>(null);
     const anchorRef = React.useRef<View>(null);
     const watchRoster = props.draft ? undefined : props.management?.watchRoster;
     React.useEffect(() => open ? watchRoster?.() : undefined, [open, watchRoster]);
@@ -873,10 +979,11 @@ export const DiscussionInviteButton = React.memo(
                 header={<View style={inviteStyles.header} onLayout={(event) => measureChrome('header', event.nativeEvent.layout.height)}>
                   <DiscussionSheetHeader
                     icon="user-plus"
-                    title={props.draft
+                    title={crewStep !== null ? t('session.collaboration.discussion.controls.crewInviteTitle', { name: crewStep }) : props.draft
                       ? t('session.collaboration.discussion.newPage.inviteTitle')
                       : t('session.collaboration.discussion.invite.title', { title: props.discussionTitle })}
-                    subtitle={props.draft ? undefined : t('session.collaboration.discussion.manage.inviteSubtitle')}
+                    subtitle={crewStep !== null ? t('session.collaboration.discussion.controls.crewKeeps')
+                      : props.draft ? undefined : t('session.collaboration.discussion.manage.inviteSubtitle')}
                   />
                 </View>}
                 // Where an agent invitation stands stays visible under any scroll position.
@@ -887,7 +994,7 @@ export const DiscussionInviteButton = React.memo(
                   /></View> : undefined}
               >
                 {props.draft ? (
-                  <DiscussionDraftInviteList accountLifetime={props.accountLifetime} draft={props.draft} />
+                  <DiscussionDraftInviteList accountLifetime={props.accountLifetime} draft={props.draft} onCrewStep={setCrewStep} maxHeight={listMaxHeight} />
                 ) : (
                 <DiscussionInviteSheet
                   scope={props.scope}
@@ -898,6 +1005,7 @@ export const DiscussionInviteButton = React.memo(
                   discussionTitle={props.discussionTitle}
                   onChanged={props.onChanged}
                   onRequestClose={close}
+                  onCrewStep={setCrewStep}
                   maxHeight={listMaxHeight}
                 />
                 )}

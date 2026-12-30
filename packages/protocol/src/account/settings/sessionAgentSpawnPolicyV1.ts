@@ -3,6 +3,8 @@ import { z } from '../../zodRuntimePolicy.js';
 
 import { SESSION_PERMISSION_MODES } from '../../sessions/metadata/sessionPermissionModes.js';
 
+export const WorkDepthLimitV1Schema = lazyZodSchema(() => z.nullable(z.number().check(z.int(), z.nonnegative())));
+
 const SessionAgentSpawnPermissionCeilingV1Schema = lazyZodSchema(() => z._default(z.nullable(z
   .enum(SESSION_PERMISSION_MODES)), null));
 

@@ -19,7 +19,8 @@ import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResol
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1 } from '@happier-dev/protocol/sessions/messages/sessionTranscriptPageLimits';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
-import { SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
+import { QUESTION_CORRECTION_LOCAL_ID_PREFIX_V1 } from '@happier-dev/protocol/messages/structured/HappierMetaEnvelope';
+import { SESSION_READ_BATCH_DECISION_HISTORY_PROJECTION, SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE, unpackSessionOwnerMetadataBatchV1 } from '@happier-dev/protocol/sessions/read/sessionOwnerMetadataBatchV1';
 import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, V2SessionListResponseSchema, V2SessionByIdResponseSchema, V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
@@ -29,7 +30,7 @@ import { createSessionOwnerMetadataV1, encodeSessionOwnerMetadataEnvelopeV1, pro
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { machineInstallationDataKeyContextV1, openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
-import { packSessionDataKeyBundleV0, serializeSessionDataKeyValue } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
+import { packSessionDataKeyBundle, serializeSessionDataKeyValue } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { projectSessionDisplayV1, sealSessionOwnerDisplayEnvelopeV1, sealSessionSharedDisplayEnvelopeV1,
     sealSessionSharedDisplayEnvelopeV1Sync, sealSessionDataKeyBundleV0, SessionListQueryV1Schema } from '@happier-dev/protocol';
 import { SessionOwnerMetadataV1Schema, SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -99,6 +100,57 @@ describe('Session id-batched reads (SQLite integration)', () => {
     afterAll(async () => { await harness?.close(); vi.unstubAllEnvs(); });
 
     sessionReadBatchCostContract('sqlite');
+
+    it('projects only correction inputs from the Session transcript already admitted to its owner', async () => {
+        const [owner, reader] = await Promise.all([0, 1].map(() => db.account.create({
+            data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' },
+        })));
+        const session = await db.session.create({
+            data: { accountId: owner.id, tag: crypto.randomUUID(), metadata: '{"v":1}', metadataLayoutVersion: 1,
+                ownerMetadata: '{"t":"plain","v":{"v":1}}', encryptionMode: 'plain', seq: 4 },
+        });
+        await db.sessionGrant.create({
+            data: { principalKind: 'account', sessionId: session.id, accountId: reader.id, createdByAccountId: owner.id, accessLevel: 'view' },
+        });
+        const delivered = QUESTION_CORRECTION_LOCAL_ID_PREFIX_V1 + 'arrived';
+        const failed = QUESTION_CORRECTION_LOCAL_ID_PREFIX_V1 + 'failed';
+        const waiting = QUESTION_CORRECTION_LOCAL_ID_PREFIX_V1 + 'waiting';
+        const content = {
+            t: 'plain',
+            v: { role: 'user', content: { type: 'text', text: 'Stored input' } },
+        } satisfies Prisma.SessionMessageCreateManyInput['content'];
+        await db.sessionMessage.createMany({
+            data: [
+                { seq: 1, localId: 'unrelated', turnStartWitnessId: 'turn' },
+                { seq: 2, localId: delivered, turnStartWitnessId: 'turn' },
+                { seq: 3, localId: failed, deliveryResolution: { notDelivered: { reason: 'abort' } }, turnStartWitnessId: 'turn' },
+                { seq: 4, localId: waiting },
+            ].map(row => ({ ...row, sessionId: session.id, messageRole: 'user', content })),
+        });
+        await withAuthenticatedTestApp(registerSessionReadRoutes, async app => {
+            const read = async (accountId: string, corrections: boolean) => {
+                const response = await app.inject({
+                    method: 'POST',
+                    url: '/v2/sessions/read-batch' + (corrections ? '?projection=' + SESSION_READ_BATCH_DECISION_HISTORY_PROJECTION : ''),
+                    headers: { 'x-test-user-id': accountId, ...currentAccountStoredContentCompatibilityHeaders },
+                    payload: { sessionIds: [session.id], includeSnapshot: true, includeTurns: false, includeMessages: false },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                const [row] = SessionReadBatchResponseV1Schema.parse(response.json()).results;
+                expect(row?.detail?.status, response.body).toBe(200);
+                expect(row?.messages).toBeUndefined();
+                return row?.questionCorrections;
+            };
+            expect(await read(owner.id, false)).toBeUndefined();
+            expect(await read(reader.id, true)).toBeUndefined();
+            const projected = await read(owner.id, true);
+            expect(projected).toHaveLength(2);
+            expect(projected).toEqual(expect.arrayContaining([
+                expect.objectContaining({ localId: delivered, turnStartWitnessId: 'turn', content }),
+                expect.objectContaining({ localId: failed, notDelivered: { reason: 'abort' } }),
+            ]));
+        });
+    });
 
     it('uses one ordered Session access branch for a solo listing and preserves granted Sessions', async () => {
         const [reader, owner] = await Promise.all([0, 1].map(() => db.account.create({
@@ -1628,7 +1680,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
             const nonce = randomBytes(12);
             const cipher = createCipheriv('aes-256-gcm', key, nonce);
             const ciphertext = Buffer.concat([cipher.update(serializeSessionDataKeyValue({ v: 1 })), cipher.final()]);
-            const metadata = encodeBase64(new Uint8Array(packSessionDataKeyBundleV0({ nonce, ciphertext, authTag: cipher.getAuthTag() })));
+            const metadata = encodeBase64(new Uint8Array(packSessionDataKeyBundle({ version: 0, nonce, ciphertext, authTag: cipher.getAuthTag() })));
             const ownerMetadata = encodeSessionOwnerMetadataEnvelopeV1(sealSessionOwnerMetadataEnvelopeV1({
                 writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 material, randomBytes,

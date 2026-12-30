@@ -260,8 +260,8 @@ describe("Session RPC final access admission on SQLite", () => {
 
         const custodian = await call(owner.id);
         expect(custodian.answer, JSON.stringify(custodian.answer)).toMatchObject(state === 'stopped'
-            ? { ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false,
-                failureCause: { phase: 'rpc.admission.machine', errorCode: 'machine_unavailable', httpStatus: 403 } }
+            ? { ok: false, errorCode: 'target_unavailable', effectAttempted: false,
+                failureCause: { phase: 'rpc.admission.machine', errorCode: 'machine_unavailable', httpStatus: null } }
             : { ok: false, errorCode: 'target_unavailable' });
         expect(custodian.unreachable).toBe(true);
 
@@ -1200,6 +1200,31 @@ describe("Session RPC final access admission on SQLite", () => {
             error: "Team authentication required",
             errorCode: RPC_ERROR_CODES.TEAM_AUTHENTICATION_REQUIRED,
         });
+    });
+
+    it('passes the sender of attached Run input through Home admission to the Session process', async () => {
+        const { owner, editor, session } = await seedDirectEditor();
+        const rpc = new RpcHandlerManager({ scopeKind: 'session', scopePrefix: session.id, encryptionMode: 'plain' });
+        const runSend = SESSION_RPC_METHODS.EXECUTION_RUN_SEND;
+        rpc.registerHandler(runSend, async (_params, context) => ({ sender: context?.actingAccountId ?? null }));
+        const method = `${session.id}:${runSend}`;
+        const target = {
+            id: 'run-session',
+            data: { clientType: 'session-scoped' },
+            timeout: () => ({ emitWithAck: (_event: string, request: Parameters<typeof rpc.handleRequest>[0]) =>
+                rpc.handleRequest(request, undefined, 'authenticated_home_socket') }),
+        };
+        const io = createSocketRoomDiscoveryHarness(async room =>
+            room === `rpc:${owner.id}:${method}` || room === target.id ? [target] : []);
+        for (const sender of [editor, owner]) {
+            const caller = createCaller();
+            registerSocketRpcHandlers({ userId: sender.id, socket: caller as unknown as Socket, io });
+            const callback = vi.fn();
+            await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, {
+                method, params: { runId: 'run', message: 'Continue.' }, actingAccountId: 'untrusted',
+            }, callback);
+            expect(callback).toHaveBeenCalledWith({ ok: true, result: { sender: sender.id } });
+        }
     });
 
     it("finishes admitted Session work and applies access revocation at the next request", async () => {

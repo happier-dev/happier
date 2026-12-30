@@ -44,17 +44,17 @@ describe('declared plugin MCP items', () => {
     const itemId = mcpPluginItemIdV1({ pluginId: 'acme.tools', localId: 'docs/nested' });
     const catalog = McpServersSettingsV1Schema.parse({ bindings: [{ id: 'off', serverId: itemId,
       target: { t: 'allMachines' }, enabled: false, createdAt: 1, updatedAt: 1 }] });
-    const items = await projectPluginMcpServerItems({ catalog, activePlugins: [
+    const items = projectPluginMcpServerItems({ catalog, activePlugins: [
       declaration('docs/nested', { id: 'docs/nested', kind: 'static', title: 'Docs', transport: { kind: 'http', url: 'https://example.test/mcp' } }),
       declaration('local', { id: 'local', kind: 'static', title: 'Local', transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'echo' }, args: ['declared'] } }),
       declaration('live', { id: 'live', kind: 'dynamic', title: 'Live', sessionScope: 'session' }),
       declaration('happier', { id: 'happier', kind: 'dynamic', title: 'Reserved local name', sessionScope: 'global' }),
-    ], resolveExecutable: async () => ({ command: '/tools/echo', args: ['owner'] }) });
+    ] });
     expect(items.map(item => McpServerCatalogEntryV1Schema.parse(item.config).id)).toEqual([
       itemId, 'plugin:acme.tools/local', 'plugin:acme.tools/live', 'plugin:acme.tools/happier',
     ]);
     expect(items[0]).toMatchObject({ itemId, name: 'docs_nested', title: 'Docs', rules: catalog.bindings });
-    expect(items[1]?.config.stdio).toEqual({ command: '/tools/echo', args: ['owner', 'declared'] });
+    expect(items[1]?.config.stdio).toEqual({ command: 'echo', args: ['declared'] });
     expect(items[2]?.config.transport).toBe('http');
     expect(items[3]?.config.name).not.toBe('happier');
   });

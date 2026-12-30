@@ -217,10 +217,10 @@ class NativePty implements PtyProcess {
 
 async function fixture(options: Readonly<{ cold?: true; finite?: true; setup?: true; nativePackageScript?: true; requesterAsk?: true; ownerAgent?: true; accountId?: 'member-a' | 'requester'; isolationEnabled?: boolean; legacy?: true; acceptedWorkspace?: false; policyUnread?: true; installedAccountSignIn?: true;
   /** The guest's Account is encrypted: this computer gets their sign-in and never their key. */
-  encryptedGuest?: true }> = {}) {
+  encryptedGuest?: true; reviewedSetupLeaf?: true }> = {}) {
   const accountId = options.accountId ?? 'member-a';
   const isolationEnabled = options.isolationEnabled ?? true;
-  const actionId = options.finite ? 'projects.script.run' : 'machines.terminal.open';
+  const actionId = options.reviewedSetupLeaf ? 'machines.setup.apply' : options.finite ? 'projects.script.run' : 'machines.terminal.open';
   const accountSettings = options.finite ? AccountSettingsSchema.parse({ actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {},
     approvalWaivedSurfaces: { 'projects.script.run': ['ui', 'api', 'rpc', 'agent'],
       ...(options.setup ? { 'projects.prepare': ['ui', 'api', 'rpc', 'agent'] } : {}) } }) }) : undefined;
@@ -353,6 +353,7 @@ child.on('close', code => { process.exitCode = code ?? 1; });
       ...(sessionId === 'shared-with-guest' ? { effectiveAccess: { ...own.effectiveAccess, level: 'view' as const,
         sources: [{ kind: 'direct' as const, shareId: 'share' }] } } : {}) };
   };
+  let requesterConnectionLost = false;
   const originalGet = vi.mocked(axios.get).getMockImplementation()!;
   vi.mocked(axios.get).mockImplementation(async (url, options) => {
     if (accountSettings && String(url).endsWith('/v2/account/settings')) {
@@ -366,7 +367,10 @@ child.on('close', code => { process.exitCode = code ?? 1; });
     if (encryptedGuest && options?.headers?.Authorization === `Bearer ${actorToken}`) {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
-      if (path === '/v1/account/encryption/currentness') return { status: 200, data: encryptedCurrentness };
+      if (path === '/v1/account/encryption/currentness') {
+        if (requesterConnectionLost) throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+        return { status: 200, data: encryptedCurrentness };
+      }
       const sessionId = path.match(/^\/v2\/sessions\/([^/]+)$/u)?.[1];
       if (sessionId) return { status: 200, data: { session: sealedSession(sessionId) } };
       const bound = path.match(/^\/v1\/access-keys\/([^/]+)\/([^/]+)$/u);
@@ -418,14 +422,17 @@ child.on('close', code => { process.exitCode = code ?? 1; });
     authentication: { kind: 'account', tokenEpoch: 0 }, requestId: 'installed-member-terminal',
     requestEnvelopeDigest: options.finite ? computeExternalActionRequestEnvelopeDigestV1(envelope) : 'a'.repeat(43),
     target: { kind: 'machine', machineId: f.machineId },
+    ...(options.reviewedSetupLeaf ? { workflowActionOrigin: {
+      runId: '11111111-1111-4111-8111-111111111111', requestId: 'installed-member-terminal',
+    } } : {}),
     ...(ownerAgentOrigin ? { sessionActionOrigin: ownerAgentOrigin,
       sessionActionSource: { machineId: f.machineId, installationId: f.installation.installationId } } : {}) } });
   const account = await admitRequesterAccountActionContext({ authorization: wire,
     // A present person's ordinary Account click retains its invocation through
     // the same requester projection the installed receiving Action consumes.
-    invocation: ownerAgentOrigin
+    ...(options.reviewedSetupLeaf ? {} : { invocation: ownerAgentOrigin
       ? { surface: 'agent', authority: 'account_automation', caller: ownerAgentOrigin.caller }
-      : { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
+      : { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } } }),
     credentials: { token: actorToken, encryption: null },
     serverId: f.serverId, serverIdentityId: f.homeServerIdentityId, serverHttpBaseUrl: f.serverHttpBaseUrl,
     isCurrent: async () => f.isHomeCurrent(), isRetainedCustodyCurrent: async () => f.isHomeCurrent() });
@@ -472,6 +479,7 @@ child.on('close', code => { process.exitCode = code ?? 1; });
         installationId: f.installation.installationId, role: 'manage', encryptionMode: 'plain' },
       verifyMachineAdmissionCurrent: async () => f.isHomeCurrent() } });
   return { ...f, member, workspace, workspaceBacking, sharedHome, accountId, account, finiteInput, rows,
+    setRequesterConnectionLost: (lost: boolean) => { requesterConnectionLost = lost; },
     invokeTerminal: invoke, invokeInstalledTerminal, invokeOwnerAgentTerminal, invokeFinite, operation, processes, preparation };
 }
 
@@ -486,7 +494,10 @@ const recordSessionStart = async (sessionId: string, accountId: string | null, s
 }
 
 describe.skipIf(process.platform !== 'linux')('installed host-composed member terminal native identity', () => {
-  it.each([RPC_METHODS.DAEMON_TERMINAL_ENSURE, RPC_METHODS.DAEMON_TERMINAL_RESTART])('launches the custodian person native CLI login under linuxUsersV1 through %s', async method => {
+  it.each([RPC_METHODS.DAEMON_TERMINAL_ENSURE, RPC_METHODS.DAEMON_TERMINAL_RESTART])('launches an interactive GitHub sign-in with its declared environment through %s', async method => {
+    const tokenKeys = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'gh_token'];
+    for (const key of tokenKeys) vi.stubEnv(key, 'fixture-token');
+    vi.stubEnv('HAPPIER_TEST_TERMINAL_ENV', 'fixture-value');
     const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
       runtimeOptions: { pluginIds: ['happier.scm.forge.github'] } });
     onTestFinished(() => plugins.dispose());
@@ -497,6 +508,8 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
     expect(f.processes).toHaveLength(1);
     expect(f.processes[0]?.params.file).toMatch(/(?:^|[/\\])gh(?:\.exe)?$/u);
     expect(f.processes[0]?.params.args).toEqual(['auth', 'login', '--git-protocol', 'https', '--web']);
+    for (const key of tokenKeys) expect(f.processes[0]?.params.options.env[key], key).toBeUndefined();
+    expect(f.processes[0]?.params.options.env.HAPPIER_TEST_TERMINAL_ENV).toBe('fixture-value');
     expect(f.processes[0]?.frames).toEqual([]);
   });
 
@@ -718,6 +731,17 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
     expect(f.processes[1]!.writes).toEqual(['use-project\n']);
   });
 
+  it('reports when the requester Home is unavailable for a Project folder terminal', async () => {
+    const f = await fixture({ encryptedGuest: true });
+    await f.channel.disconnect();
+    f.setRequesterConnectionLost(true);
+
+    const opened = await f.invokeTerminal(RPC_METHODS.DAEMON_TERMINAL_ENSURE,
+      { terminalKey: 'project-home-offline', workspace: f.workspace }, f.accountId, false, undefined, 'use');
+    expect(opened).toMatchObject({ ok: false, errorCode: 'project_requester_home_unavailable' });
+    expect(f.processes).toEqual([]);
+  });
+
   it.each([RPC_METHODS.DAEMON_TERMINAL_ENSURE, RPC_METHODS.DAEMON_TERMINAL_RESTART].flatMap(method =>
     ['running', 'stopped', 'keyless'].map(state => ({ method, state }))))(
     'opens the custodian $state Session Shell as the recorded native member through $method', async ({ method, state }) => {
@@ -824,6 +848,12 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
       expect(f.processes).toEqual([]);
 
       await recordSessionStart('guest-session', f.accountId, { directory: cwd });
+      // Drop the admitted requester's live observation so the next open reads its Home.
+      await f.channel.disconnect();
+      f.setRequesterConnectionLost(true);
+      expect(await open('guest-session')).toMatchObject({ ok: false, errorCode: 'project_requester_home_unavailable' });
+      expect(f.processes).toEqual([]);
+      f.setRequesterConnectionLost(false);
       const opened = await open('guest-session');
       expect(opened).toMatchObject({ ok: true, terminalId: expect.any(String) });
       const terminalId = String(Reflect.get(Object(opened), 'terminalId'));
@@ -1014,6 +1044,48 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
     try {
       await expect(credentials.produce(environment, signal)).resolves.toEqual({ environment, secretValues: [] });
     } finally { await credentials.dispose(); }
+  });
+
+  it('prepares an encrypted guest’s reviewed Setup step with the computer’s ordinary tools', async () => {
+    const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+      runtimeOptions: { pluginIds: ['happier.scm.forge.github'] } });
+    onTestFinished(plugins.dispose);
+    expect(resolveSystemToolLaunchPurposeDeclarations(plugins.registry.contributes)).not.toHaveLength(0);
+    const f = await fixture({ finite: true, encryptedGuest: true, reviewedSetupLeaf: true });
+    const signal = new AbortController().signal;
+    const environment = { PATH: '/usr/bin' };
+
+    const credentials = await f.machine.prepareConnectedAccountProcessEnvironment({
+      authorization: f.account.authorization, requesterAccountId: f.accountId,
+      operationId: 'guest-setup-step', actionId: 'machines.setup.apply', signal,
+    });
+    try {
+      await expect(credentials.produce(environment, signal)).resolves.toEqual({ environment, secretValues: [] });
+    } finally { await credentials.dispose(); }
+  });
+
+  it('runs another person’s Setup step from their own computer’s Run with this computer’s ordinary tools', async () => {
+    const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+      runtimeOptions: { pluginIds: ['happier.scm.forge.github'] } });
+    onTestFinished(plugins.dispose);
+    expect(resolveSystemToolLaunchPurposeDeclarations(plugins.registry.contributes)).not.toHaveLength(0);
+    const f = await fixture({ finite: true });
+    const signal = new AbortController().signal;
+    const environment = { PATH: '/usr/bin' };
+    // Such a step brings no sign-in, so nothing of the person was prepared here.
+    const { binding } = f.account.authorization;
+    const step = { ...f.account.authorization, binding: { ...binding, actionId: 'machines.setup.apply' as const,
+      target: { kind: 'machine' as const, machineId: binding.machineId },
+      workflowActionOrigin: { runId: '11111111-1111-4111-8111-111111111111', requestId: binding.requestId } } };
+    const prepare = (authorization: typeof f.account.authorization) => f.machine.prepareConnectedAccountProcessEnvironment({
+      authorization, requesterAccountId: f.accountId, operationId: 'setup-step', actionId: 'machines.setup.apply', signal });
+    const credentials = await prepare(step);
+    try {
+      await expect(credentials.produce(environment, signal)).resolves.toEqual({ environment, secretValues: [] });
+    } finally { await credentials.dispose(); }
+    // Any other request of somebody else without their sign-in is still refused.
+    await expect(prepare({ ...step, binding: { ...step.binding, workflowActionOrigin: undefined } }))
+      .rejects.toMatchObject({ code: 'credential_unavailable' });
   });
 
   it.each([

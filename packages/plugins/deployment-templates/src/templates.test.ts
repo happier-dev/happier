@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { PLUGIN_MANIFEST } from './manifest.js';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { lutimes, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DeploymentTemplateV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTemplates';
@@ -87,8 +87,7 @@ describe('bundled data-service registry source', () => {
     const compose = JSON.parse(app.compose.document);
     expect(compose.services.collector).toMatchObject({ image: 'happierdev/dev-box:preview', environment: { HOME: '/home/happier',
         HAPPIER_HOME_DIR: '/home/happier/.happier', HAPPIER_DEPLOYED_TELEMETRY_PORT: '4318',
-        HAPPIER_DAEMON_WAIT_FOR_AUTH: '1', HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
-        HAPPIER_RELEASE_RING: 'stable' }, volumes: ['collector-home:/home/happier'] });
+        HAPPIER_DAEMON_WAIT_FOR_AUTH: '1' }, volumes: ['collector-home:/home/happier'] });
     expect(compose.services.collector.ports).toBeUndefined();
     expect(app.domains).toContainEqual(expect.objectContaining({ service: 'collector', containerPort: 4318, protocol: 'http' }));
     expect(app.volumes).toContainEqual(expect.objectContaining({ id: 'collector-home', service: 'collector',
@@ -107,9 +106,7 @@ describe('bundled data-service registry source', () => {
     const command: string[] = JSON.parse(app.compose.document).services.collector.command;
     const root = await mkdtemp(join(tmpdir(), 'happier-collector-template-'));
     const home = join(root, 'home');
-    const installedBinary = resolveRemoteInstalledFirstPartyBinaryPath({ componentId: 'happier-cli', channel: 'stable', remoteHomeDir: home });
     try {
-      await mkdir(dirname(installedBinary), { recursive: true });
       await writeFile(join(root, 'happier'), '#!/bin/sh\nprintf \'image:%s\\n\' "$*"\nexit 1\n', { mode: 0o755 });
       // Native Compose unescapes $$ before the container shell receives this argv.
       const argv = command.slice(1).map(argument => argument.replaceAll('$$', '$'));
@@ -128,9 +125,20 @@ describe('bundled data-service registry source', () => {
         });
       });
       expect(preEnrollment).toEqual({ code: 0, signal: null, stdout: '', stderr: '' });
-      await writeFile(installedBinary, '#!/bin/sh\nprintf \'paired:%s\\n\' "$*"\n', { mode: 0o755 });
-      const pairedOutput = execFileSync('/bin/sh', argv, { env, encoding: 'utf8' }).trim();
-      expect(pairedOutput).toBe('paired:daemon start-sync');
+      // Another Happier component may live in the same home; its newer folder isn't a command line.
+      await mkdir(join(home, 'cliproxyapi-managed', 'current'), { recursive: true });
+      // The Home's release line names the folder; a Home that changed its line leaves the previous one beside it.
+      for (const [index, channel] of (['stable', 'dev', 'preview', 'alpha', 'stable'] as const).entries()) {
+        const current = dirname(resolveRemoteInstalledFirstPartyBinaryPath({ componentId: 'happier-cli', channel, remoteHomeDir: home }));
+        const version = join(dirname(current), 'versions', String(index));
+        await mkdir(version, { recursive: true });
+        await writeFile(join(version, 'happier'), `#!/bin/sh\nprintf '${channel}:%s\\n' "$*"\n`, { mode: 0o755 });
+        await symlink(version, `${current}.next`);
+        await lutimes(`${current}.next`, index + 1, index + 1);
+        await rename(`${current}.next`, current);
+        // Without a command line the container waits, so a wrong choice must end the test.
+        expect(execFileSync('/bin/sh', argv, { env, encoding: 'utf8', timeout: 5_000 }).trim()).toBe(`${channel}:daemon start-sync`);
+      }
     } finally { await rm(root, { recursive: true, force: true }); }
   });
   it('declares the inert packaged data source through the shared registry', () => {

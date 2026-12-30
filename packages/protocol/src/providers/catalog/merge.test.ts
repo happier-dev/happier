@@ -14,6 +14,31 @@ import {
 } from './merge.js';
 
 describe('provider catalog merge', () => {
+  it('resolves a declared extended-context id with exact identity and the base model facts', () => {
+    const { rows, staleRows } = mergeProviderCatalogV1({
+      staticModels: [
+        { id: 'tool-model', name: 'Tool model', extendedContextModelId: 'tool-model/long', aliases: ['tool-model/long'],
+          contextWindowTokens: 1_000_000, capabilities: { toolRoundTrips: 'supported' } },
+        { id: 'separate', name: 'Separate', extendedContextModelId: 'separate/long', capabilities: { toolRoundTrips: 'supported' } },
+        { id: 'separate/long', name: 'Exact declaration', capabilities: { toolRoundTrips: 'unsupported' } },
+      ],
+      manualModels: [], probeState: { snapshot: null, staleProbeModels: [] },
+    });
+    const resolve = (modelId: string) => resolveProviderCatalogReferenceV1({
+      modelId, activeRows: rows, staleRows, manualModelPolicy: 'catalog-only', agentSupportsFreeformModelIds: false,
+    });
+    expect(resolve('tool-model/long')).toMatchObject({
+      status: 'listed', row: { descriptor: { id: 'tool-model/long', name: 'Tool model',
+        contextWindowTokens: 1_000_000, capabilities: { toolRoundTrips: 'supported' } },
+        confidence: 'verified_static', sources: { static: true } },
+    });
+    expect(resolve('separate/long')).toMatchObject({
+      status: 'listed', row: { descriptor: { id: 'separate/long', name: 'Exact declaration',
+        capabilities: { toolRoundTrips: 'unsupported' } } },
+    });
+    expect(resolve('tool-model[1m]')).toEqual({ status: 'not_found', errorCode: 'provider_model_not_found' });
+  });
+
   it('uses the exact catalog model tool support when assessing a coding Agent', () => {
     const { models } = parseProviderCatalogResponse('openai-models', { data: [
       { id: 'tool-model', supported_parameters: ['temperature', 'tools'], architecture: { input_modalities: ['text', 'image'] } },
@@ -98,9 +123,14 @@ describe('provider catalog merge', () => {
     const probeState = applyProviderCatalogRefreshV1({ snapshot: null, staleProbeModels: [] }, {
       status: 'success', observedAt: 1, models,
     });
-    const { rows } = mergeProviderCatalogV1({ staticModels: [], manualModels: [{ id: 'vision', addedAt: 1 }], probeState });
+    const { rows } = mergeProviderCatalogV1({ staticModels: [], manualModels: [
+      { id: 'vision', addedAt: 1 },
+      { id: 'text-only', imageInput: 'supported', addedAt: 1 },
+      { id: 'declared', imageInput: 'supported', addedAt: 1 },
+      { id: 'unknown', imageInput: 'unknown', addedAt: 1 },
+    ], probeState });
     expect(Object.fromEntries(rows.map(({ descriptor }) => [descriptor.id, descriptor.capabilities?.imageInput]))).toEqual({
-      vision: 'supported', 'text-only': 'unsupported', malformed: undefined, unknown: undefined,
+      vision: 'supported', 'text-only': 'unsupported', malformed: undefined, unknown: 'unknown', declared: 'supported',
     });
   });
 

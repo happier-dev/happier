@@ -157,6 +157,16 @@ describe('Automations everywhere: composed ship journey', () => {
       machineId: bMachine.target.machineId,
     });
 
+    const appChoices = await b.executeAsPerson('actions.policy.get', { profiles: true });
+    expect(appChoices).toMatchObject({ ok: true, result: { profiles: expect.arrayContaining([
+      expect.objectContaining({ id: profileId, access: 'view' }),
+    ]) } });
+
+    const outsider = await fixture.createAccount('Outside the Team');
+    const outsiderChoices = await outsider.execute('actions.policy.get', { profiles: true },
+      { surface: 'mcp', authority: 'account_automation' });
+    expect(outsiderChoices).toMatchObject({ ok: true, result: { profiles: [] } });
+
     const grantedMachine = await b.executeAsPerson('machines.access.grant.set', { ...bMachine.target,
       principal: { kind: 'account', accountId: readAccountIdFromToken(a.credentials.token) }, level: 'admin' });
     expect(grantedMachine, JSON.stringify(grantedMachine)).toMatchObject({ ok: true, result: { kind: 'saved' } });

@@ -2,6 +2,7 @@ import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRec
 import * as React from 'react';
 import type { DiscussionParticipantRoster } from './useDiscussionParticipantManagement';
 import type { ExecutableParticipantPickerOption } from '@/components/sessions/authoring/executableParticipantPicker';
+import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { useSessionAccessDirectory } from '@/components/sessions/access/useSessionAccessDirectory';
 import type { SessionAccessCandidateRowModel, SessionAccessGrantOperationModel } from '@/components/sessions/access/sessionAccessEditorTypes';
 import type { SessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
@@ -12,7 +13,7 @@ import { useSessionListQuerySourceState } from '@/sync/domains/session/listing/u
 import type { SessionListQueryHomeState } from '@/sync/domains/session/listing/sessionListQueryController';
 import { resolveSessionListQueryPresentation } from '@/sync/domains/session/listing/sessionListIndexPresentation';
 import { useSettlingHomeServerId } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
-import { readableSessionDisplayTitle, sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
+import { projectSessionDisplayTitle, readableSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { useSessionListRowsByServerId, useSessionDisplayNameProjections, type SessionDisplayNameSource } from '@/sync/domains/state/storage';
 import { getSessionWorkContext, getSessionWorkContextParts } from '@/utils/sessions/sessionUtils';
 import { resolveSessionListRenderableMeaningfulActivityAt } from '@/sync/domains/session/listing/sessionListRenderableSorting';
@@ -110,7 +111,7 @@ export function useDiscussionInviteCandidates(input: Readonly<{
     const addresses = React.useMemo(() => (source.byServerId[scope.serverId] ?? []).flatMap(item =>
         item.type === 'session' && isSessionVisible({ serverId: scope.serverId, sessionId: item.sessionId })
             ? [{ serverId: scope.serverId, sessionId: item.sessionId }] : []), [isSessionVisible, scope.serverId, source.byServerId]);
-    const labels = useSessionDisplayNameProjections(addresses, sessionDisplayTitle);
+    const labels = useSessionDisplayNameProjections(addresses, projectSessionDisplayTitle);
     const titleReadability = useSessionDisplayNameProjections(addresses, sessionTitleReadable);
     const contexts = useSessionDisplayNameProjections(addresses, sessionContextLabel);
     const agentIds = useSessionDisplayNameProjections(addresses, sessionAgentId);
@@ -119,6 +120,7 @@ export function useDiscussionInviteCandidates(input: Readonly<{
         const row = rows?.[address.sessionId];
         return { address, label: labels[index] ?? null, titleReadable: titleReadability[index] === true,
             bot: row?.metadata?.bot?.kind === 'bot',
+            borrowed: isSessionAccessRecipient(row?.access ?? null, null),
             contextLabel: contexts[index] ?? null, agentId: agentIds[index] ?? null, machineId: machineIds[index] ?? null,
             lastActivityAt: row ? resolveSessionListRenderableMeaningfulActivityAt(row) : null,
             access: row?.access ?? null,

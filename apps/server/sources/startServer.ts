@@ -1,6 +1,5 @@
 import { startMetricsServer } from '@/app/monitoring/metrics';
 import { enableDatabaseRecordCountsOnScrape, setSocketAdapterModeInfo } from '@/app/monitoring/metrics/index';
-import { activityCache } from '@/app/presence/sessionCache';
 import { initEncrypt } from '@/modules/encrypt';
 import { readServerKeyrings } from '@/modules/serverKeyring';
 import {
@@ -24,12 +23,15 @@ import {
     shutdownDbPglite,
     type SqliteMaintenanceClient,
 } from '@/storage/db';
+import { resolveSqliteStartupDiagnosticsFromEnv } from '@/storage/prisma';
 import { importGeneratedPrismaClientModule } from '@/storage/prismaClientConstruction';
 import type { HomeOwnerClaimRequestV1 } from '@/app/home/governance/claimHomeOwnerCommand';
 import { initializeSessionSystemRecordsProtocolV1Activation } from '@/app/session/systemRecords/sessionSystemRecordProtocolContract';
 import type { startSqliteWalCheckpointWorker } from '@/storage/sqliteWalCheckpoint';
 import { initializeServerLogging, log } from '@/utils/logging/log';
-import { awaitShutdown, onShutdown } from '@/utils/process/shutdown';
+import { awaitShutdown, onShutdown, shutdownSignal } from '@/utils/process/shutdown';
+import { setHappyHomeReleaseRing } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
+import { readServerGuestCliChannel } from '@/app/runtime/serverRelease';
 import { isPersonalHomeRuntimePurpose } from '@/app/runtime/personalHomeRuntimePurpose';
 import {
     applyLightDefaultEnv,
@@ -182,6 +184,7 @@ export async function loadAllInOneServerModules(flavor: ServerFlavor): Promise<v
 }
 
 export async function startServer(flavor: ServerFlavor, options?: StartServerOptions): Promise<void> {
+    setHappyHomeReleaseRing(readServerGuestCliChannel());
     // The environment the deployment gave this process, before startup composition writes resolved
     // defaults or applied Home settings into `process.env`: explicit values here are the lock (D-1).
     const deploymentEnv: Readonly<NodeJS.ProcessEnv> = Object.freeze({ ...process.env });
@@ -209,10 +212,10 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         // block PostgreSQL/S3 configurations before any backend, listener, or Iroh owner opens.
         const {
             assertPersonalHomeBootAdmission,
-            resolvePersonalHomeRuntimeLayout,
+            resolveServingPersonalHomeRuntimeLayout,
         } = await import('@happier-dev/cli-common/firstPartyRuntime/server');
         await assertPersonalHomeBootAdmission(
-            resolvePersonalHomeRuntimeLayout({ env: process.env }),
+            resolveServingPersonalHomeRuntimeLayout({ env: process.env, workingDirectory: process.cwd() }),
             { kind: 'ordinary', startupNonce: process.env.HAPPIER_SERVER_STARTUP_RECEIPT_NONCE },
         );
     }
@@ -259,7 +262,6 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             ({ usesSampleMasterSecret: sqliteMigrationUsesSampleMasterSecret } =
                 await applySqliteMigrationsIfNeeded({ env: process.env, dataDir }));
         }
-        await warnIfSqliteDatabaseFilesExceedThreshold(process.env);
         await initDbSqlite();
     } else {
         throw new Error(`Unsupported HAPPY_DB_PROVIDER/HAPPIER_DB_PROVIDER: ${dbProvider}`);
@@ -286,6 +288,26 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         process.exitCode = printed.exitCode;
         await closeDb();
         return;
+    }
+
+    if (dbProvider === 'sqlite') {
+        const diagnostics = resolveSqliteStartupDiagnosticsFromEnv(process.env);
+        log(
+            { module: 'storage', event: 'sqlite-startup-diagnostics', sqlite: diagnostics },
+            'SQLite startup diagnostics',
+        );
+        if (diagnostics.ignoredDatabaseUrlQueryParameters.length > 0) {
+            log(
+                {
+                    module: 'storage',
+                    level: 'warn',
+                    event: 'sqlite-unsupported-url-query-parameters',
+                    ignoredDatabaseUrlQueryParameters: diagnostics.ignoredDatabaseUrlQueryParameters,
+                    databaseUrlPoolAcquisitionTimeoutStatus: diagnostics.databaseUrlPoolAcquisitionTimeoutStatus,
+                },
+                'SQLite ignores unsupported database URL query parameters; pool acquisition remains unbounded',
+            );
+        }
     }
 
     const sqliteWalModule = dbProvider === 'sqlite'
@@ -374,11 +396,18 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         // of those keys below. An invalid stored value is ignored with a logged reason.
         // Stored restart secrets are sealed with the at-rest key, so it is ready before they are read.
         await initEncrypt();
+        try {
+            const { backfillHomeSignInAddressAtStartup } = await import('@/app/home/settings/homeSettings');
+            await backfillHomeSignInAddressAtStartup(deploymentEnv);
+        } catch (error) {
+            log({ module: 'home-settings', level: 'warn', err: error }, 'Could not save the existing Reach address as the Home sign-in address');
+        }
         applyStartupHomeEnvToProcess(await loadStartupHomeEnv({
             env: deploymentEnv,
             readStored: () => readStoredHomeSettingsForStartup(),
             log: (line) => log({ module: 'home-settings' }, line),
         }), process.env);
+        if (dbProvider === 'sqlite') await warnIfSqliteDatabaseFilesExceedThreshold(process.env);
         // Reject malformed Collection limits before readiness, using the effective restart configuration.
         readPluginsFeatureEnv(process.env);
         const cloudCatalog = isCloudPlansCatalog(process.env);
@@ -461,9 +490,6 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             });
         }
 
-        onShutdown('keepAlive:activity-cache', async () => {
-            await activityCache.shutdown();
-        });
         const shouldRunPresenceTimeouts = role !== 'worker' || workerRoles.has('connection_worker');
         let presenceTimeouts: ReturnType<(typeof import('@/app/presence/timeout'))['preparePresenceTimeouts']> | null = null;
         if (shouldRunPresenceTimeouts) {
@@ -471,19 +497,28 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             presenceTimeouts = preparePresenceTimeouts();
             onShutdown('keepAlive:presence-timeouts', () => presenceTimeouts!.stop());
         }
-        const startPresenceConsumer = async (): Promise<void> => {
+        const startPresenceConsumer = async () => {
             if (!shouldConsumePresenceFromRedis(process.env)) return;
             const { startPresenceRedisWorker } = await import('@/app/presence/presenceRedisQueue');
             const presenceWorker = startPresenceRedisWorker(readPresenceRedisWorkerConfigFromEnv(process.env));
             onShutdown('presence-redis-worker', () => presenceWorker.stop());
-            await presenceWorker.ready;
+            return presenceWorker;
         };
-        await initializeServerIdentityCache(process.env);
+        const serverIdentityId = await initializeServerIdentityCache(process.env);
 
-        // Redis should not be a hard dependency unless explicitly enabled for scale features.
+        // Redis is optional unless a scale feature needs it. A worker reads its stored work without it and its
+        // wakes reconnect by themselves; an API can't own a computer's connection without Redis.
         if (shouldEnableRedisAdapter) {
             const { getRedisClient } = await import('@/storage/redis/redis');
-            await getRedisClient().ping();
+            const answered = getRedisClient().ping();
+            if (role === 'worker') {
+                void answered.catch(error => {
+                    log({ module: 'redis', level: 'warn', errorName: error instanceof Error ? error.name : 'unknown' },
+                        'Redis did not answer the startup PING');
+                });
+            } else {
+                await answered;
+            }
         }
         if (shouldEnableRedisAdapter && role === 'api') {
             log(
@@ -515,6 +550,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         // Start
         //
 
+        let presenceConsumer: Awaited<ReturnType<typeof startPresenceConsumer>>;
         if (role === 'worker') {
             if (!shouldEnableRedisAdapter) {
                 throw new Error(
@@ -547,7 +583,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
                 }
             }
 
-            if (workerRoles.has('connection_worker')) await startPresenceConsumer();
+            if (workerRoles.has('connection_worker')) presenceConsumer = await startPresenceConsumer();
         }
 
         // Expose health + metrics in all roles (metrics server can be disabled via METRICS_ENABLED=false).
@@ -580,9 +616,11 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             ] = await importApiModules();
             // Authenticated HTTP and socket handlers read these diagnostic flags in-process.
             await refreshAuthDiagnosticsLogsFlag();
-            // Best-effort: warm the read-only public-address inference so the first requests' overlay
-            // can publish an inferred address. Cached and single-flight; it never writes the env.
-            void resolveInferredPublicServerAccess(process.env).catch(() => null);
+            // Warm inference without blocking startup. If an address arrives afterward, publish it.
+            const publicAddressInference = resolveInferredPublicServerAccess(process.env).then(
+                ({ inferred }) => inferred !== null,
+                () => false,
+            );
             const composeHomeIroh = prepareHomeIrohStartup(await readHomeConfigEnv());
             const homeConnectionDescriptorContinuityStore =
                 createHomeConnectionDescriptorContinuityStoreForServer(process.env);
@@ -591,13 +629,19 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
                 homeConnectionDescriptorContinuityStore,
             });
             apiListenerOwner = api;
-            if (role === 'api' || workerRoles.has('connection_worker')) await startPresenceConsumer();
+            if (role === 'api' || workerRoles.has('connection_worker')) presenceConsumer = await startPresenceConsumer();
             await composeHomeIroh({
                 listener: resolveBoundServerListener(api),
                 ingressPort: api.getDecorator<number | null>('homeIrohIngressPort'),
                 continuityStore: homeConnectionDescriptorContinuityStore,
                 resolveCurrentEnv: () => readHomeConfigEnv(),
+                publicAddressInference,
             });
+        }
+
+        if (role !== 'worker' || workerRoles.has('runtime_worker')) {
+            const { startUsageCounter } = await import('@/app/usage/counted/usageCount');
+            onShutdown('usage-counter', startUsageCounter().stop);
         }
 
         if (roleWork) {
@@ -605,9 +649,18 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             onShutdown('keepAlive:server-role-work', stopRoleWork);
         }
 
-        // Realtime delivery is ready. The presence owner drains bootstrap on shutdown
-        // and recovers failed enrollment on its normal deadline wake.
-        if (presenceTimeouts) void presenceTimeouts.start(await roleWork?.machinePresenceReader(apiListenerOwner ?? undefined));
+        if (presenceTimeouts) {
+            const timeouts = presenceTimeouts;
+            const readPresence = await roleWork?.machinePresenceReader(apiListenerOwner ?? undefined);
+            // Capture the Redis enrollment cursor before the presence census so neither path misses an activation.
+            if (presenceConsumer?.ready) {
+                void presenceConsumer.ready.then(() => {
+                    if (!shutdownSignal.aborted) return timeouts.start(readPresence);
+                });
+            } else {
+                void timeouts.start(readPresence);
+            }
+        }
 
         if (workerRoles.has('connection_worker')) {
             const { startHomeDiscordGateway } = await import('@/app/plugins/webhooks/homeDiscordGateway');
@@ -616,6 +669,16 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         }
 
         if (workerRoles.has('monitor_worker')) {
+            if (!presenceTimeouts) {
+                const { resumeLocalAutomaticRestartDeadlines, stopLocalMachinePresenceTimeout } = await import('@/app/presence/timeout');
+                const resume = resumeLocalAutomaticRestartDeadlines().catch(error => {
+                    log({ module: 'presence-timeout', level: 'warn', err: error }, 'Automatic restart deadlines could not be resumed');
+                });
+                onShutdown('keepAlive:monitor-return-deadlines', async () => {
+                    await stopLocalMachinePresenceTimeout();
+                    await resume;
+                });
+            }
             const { startHomeMonitorWorker } = await import('@/app/workers/homeMonitorWorker');
             const homeMonitorWorker = startHomeMonitorWorker({ redisEnabled: shouldEnableRedisAdapter,
                 readMachinePresence: await roleWork?.machinePresenceReader(apiListenerOwner ?? undefined) });
@@ -700,7 +763,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             && isPersonalHomeRuntimePurpose(process.env.HAPPIER_MANAGED_RELAY_PURPOSE)
             ? await (await import('@/app/runtime/personalHomeReadiness')).createPersonalHomeAuthenticatedReadiness(process.env)
             : null;
-        await writeStartupReceiptFromEnvironment(process.env, apiListenerOwner, personalHomeReadiness);
+        await writeStartupReceiptFromEnvironment(process.env, apiListenerOwner, personalHomeReadiness, serverIdentityId);
         log('Ready');
         startupCompleted = true;
         await awaitShutdown();

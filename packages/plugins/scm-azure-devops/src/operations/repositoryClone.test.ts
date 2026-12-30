@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { HostingProviderRepositoryCloneCapability, HostingProviderRuntimeServices, ScmHostingProviderRef } from '@happier-dev/plugin-sdk/scm/hosting';
+import { azureDevopsHostingProviderAdapter } from '../detection/adapter.js';
 import { AZURE_DEVOPS_PLUGIN } from '../manifest.js';
 
 const provider: ScmHostingProviderRef = { id: 'happier.scm.forge.azure-devops/azure-devops', kind: 'azure-devops',
@@ -30,8 +31,16 @@ it('describes the clone addresses of a repository through the connected account'
     requests.push({ url, authorization: new Headers(init?.headers).get('authorization') });
     return Response.json(repository);
   });
+  const routes = [repository.sshUrl, 'ssh://git@ssh.dev.azure.com/v3/acme/My%20platform/app', repository.webUrl]
+    .map(remoteUrl => azureDevopsHostingProviderAdapter.detectRemote({ remoteName: null, remoteUrl }));
+  expect(routes.map(route => route?.nameWithOwner)).toEqual(Array(3).fill(input.repository.nameWithOwner));
+  const detected = routes[0];
+  if (!detected?.nameWithOwner) throw new Error('Expected the SSH repository identity');
+  expect(azureDevopsHostingProviderAdapter.buildCompareUrl({ provider: detected, base: 'main', head: 'topic' }))
+    .toContain('/My%20platform/_git/app/');
   await withClone(async clone => {
-    await expect(clone.describeCloneTargets(input)).resolves.toMatchObject({
+    await expect(clone.describeCloneTargets({ ...input, provider: detected,
+      repository: { nameWithOwner: detected.nameWithOwner! } })).resolves.toMatchObject({
       auth: { state: 'authenticated', profileKind: 'connected_account' },
       repository: { nameWithOwner: 'acme/My platform/app', visibility: 'private', defaultBranch: 'main' },
       targets: [{ protocol: 'https', url: 'https://dev.azure.com/acme/My%20platform/_git/app', isDefault: true },

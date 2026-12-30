@@ -4,6 +4,7 @@ import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HappierPageSectionContext, type HappierPageSection } from '@happier-dev/plugin-ui/presentation';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { findCurrentSessionModel } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -11,6 +12,7 @@ import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Item } from '@/components/ui/lists/Item';
+import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -36,6 +38,7 @@ import {
   useActiveServerAccountScope,
   useSessionOrganizationProjection,
   useServerScopedMachine,
+  useServerScopedMachineLabelState,
 } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import {
@@ -50,6 +53,7 @@ import { getAgentCore, isBundledAgentId } from '@/agents/catalog/catalog';
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import { getAgentVendorResumeId } from '@/agents/runtime/resumeCapabilities';
 import { useSessionCollaborationDestinationEntryAdmitted } from '@/hooks/session/useSessionCollaborationAvailability';
+import { showSessionShareSheet } from '@/components/sessions/collaboration/showSessionShareSheet';
 import { useOpenSessionCollaboration } from '@/components/sessions/collaboration/useOpenSessionCollaboration';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import {
@@ -61,6 +65,7 @@ import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { isActionEnabledInState } from '@/sync/domains/settings/actionsSettings';
 import { canForkConversation } from '@/sync/domains/sessionFork/forkUiSupport';
+import { useSessionForksByRecap } from '@/components/sessions/fork/useSessionForksByRecap';
 import { openSessionForkStrategyFlow } from '@/components/sessions/fork/openSessionForkStrategyFlow';
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useSessionHandoffAction } from '@/sync/domains/sessionHandoff/useSessionHandoffAction';
@@ -78,7 +83,7 @@ import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
 import { useEnabledAgentIds } from '@/agents/hooks/useEnabledAgentIds';
 import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
-import { useAcpCatalogForServer } from '@/sync/store/useAcpCatalog';
+import { useResumeCapabilityOptions } from '@/agents/hooks/useResumeCapabilityOptions';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
 import { readCurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
@@ -89,13 +94,13 @@ import {
 import { resolveSessionActionDefaultBackendTitle } from '@/sync/domains/session/resolveSessionActionDefaultBackendTitle';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
+import { useSessionStopComputer } from '@/components/sessions/actions/useSessionStopComputer';
 import { useAccountSessionFollowEditorHost } from '@/components/sessions/follow/useAccountSessionFollowEditorHost';
 import {
-  SessionHabitsSection,
   SessionSetupSections,
 } from '@/components/sessions/work/SessionSetupSections';
-import { useSessionFollowDefaultPreferences } from '@/components/sessions/follow/useSessionFollowDefaultPreferences';
-import { readSessionFollowHeaderPreset, sessionFollowPresetLabel } from '@/components/sessions/follow/sessionFollowHeaderPreset';
+import { useSessionFollowDisplayPreset } from '@/components/sessions/follow/useSessionFollowDisplayPreset';
+import { sessionFollowPresetLabel } from '@/components/sessions/follow/sessionFollowHeaderPreset';
 import { executeSessionAction, executeSessionLifecycleAction } from '@/components/sessions/actions/sessionActionExecution';
 import {
   SESSION_ACTION_ARCHIVE_ID,
@@ -153,6 +158,7 @@ import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentat
 import { readSessionModelsState } from '@/sync/domains/sessionControl/readSessionControlMetadata';
 
 import { SessionInfoAboutSection } from './SessionInfoAboutSection';
+import { SessionInfoStartedWithSection } from './SessionInfoStartedWithSection';
 import { SessionInfoDeveloperSection } from './SessionInfoDeveloperSection';
 import {
   SessionInfoIdentity,
@@ -292,7 +298,6 @@ function SessionInfoContent({
     scopeKind: 'spawn',
     serverId: sessionServerId,
   });
-  const sessionHandoffEnabled = useFeatureEnabled('sessions.handoff');
   // Scoped to THIS Session's server, like the in-Session picker: the child is
   // created on that server, so an unrelated selected server must not decide
   // whether this conversation may continue with another Agent.
@@ -303,11 +308,10 @@ function SessionInfoContent({
   const serverSnapshot = useServerFeaturesSnapshotForServerId(sessionServerId, {
     enabled: true,
   });
-  const { snapshot: acpCatalog } = useAcpCatalogForServer(sessionServerId);
-  const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
   const actionsSettingsV1 = useSetting('actionsSettingsV1');
   const sessionReplayEnabled = useSetting('sessionReplayEnabled') === true;
-  const settings = useSettingsValues(['experiments', 'featureToggles']);
+  const settings = useSettingsValues(['experiments', 'featureToggles', 'backendEnabledByTargetKey']);
+  const { backendEnabledByTargetKey } = settings;
   const workspaceDisplay = useSessionWorkspaceDisplayPresentation({ serverId: sessionServerId, metadata });
   const hideInactiveSessions = useSetting('hideInactiveSessions') === true;
   const collaborationAdmitted = useSessionCollaborationDestinationEntryAdmitted(sessionServerId);
@@ -315,16 +319,13 @@ function SessionInfoContent({
     () => ({ serverId: sessionServerId, sessionId: session.id }),
     [session.id, sessionServerId],
   );
-  // People opens the destination's default mode; Sharing asks it for the Access focus target.
   const openSessionCollaboration = useOpenSessionCollaboration({
     target: collaborationTarget,
     replace: presentation === 'route',
   });
-  const openSessionSharing = useOpenSessionCollaboration({
-    target: collaborationTarget,
-    replace: presentation === 'route',
-    focusTarget: 'access',
-  });
+  const openSessionSharing = React.useCallback(() => {
+    showSessionShareSheet({ target: collaborationTarget, focusTarget: 'access' });
+  }, [collaborationTarget]);
   const showAutomations = useAutomationsSupport({ scopeKind: 'spawn', serverId: sessionServerId }).enabled;
   // A session whose Agent the presentation reader cannot name has no brand to
   // show. Substituting the product default would present it as Claude's.
@@ -338,6 +339,13 @@ function SessionInfoContent({
     const trimmed = String(raw ?? '').trim();
     return trimmed.length > 0 ? trimmed : null;
   }, [metadata]);
+  const { resumeCapabilityOptions } = useResumeCapabilityOptions({
+    agentId,
+    machineId: daemonProjectionMachineId,
+    serverId: sessionServerId,
+    settings,
+    load: false,
+  });
   const daemonMergedProjection = useDaemonMergedProjectionInputs({
     // Agent capabilities and backend entries read Agent declarations only.
     sections: DAEMON_AGENT_CATALOG_SECTIONS,
@@ -408,12 +416,12 @@ function SessionInfoContent({
       sessionActionDefaultBackend,
     );
     if (!target) return null;
-    if (acpCatalog?.catalog.status !== 'ready' || acpCatalog.stale) return null;
+    if (resumeCapabilityOptions.acpCatalogSnapshot?.status !== 'ready') return null;
     const selectedTargetKey = resolveBackendTargetKeyV2(target);
     return (
       getResolvedBackendCatalogEntries({
         enabledAgentIds,
-        acpCatalogSnapshot: acpCatalog.catalog,
+        acpCatalogSnapshot: resumeCapabilityOptions.acpCatalogSnapshot,
         backendEnabledByTargetKey: (backendEnabledByTargetKey as any) ?? null,
         mergedProviderProjectionById:
           daemonMergedProjectionInputs?.mergedProviderProjectionById ?? null,
@@ -424,7 +432,7 @@ function SessionInfoContent({
       }).find((entry) => entry.backendTargetKey === selectedTargetKey) ?? null
     );
   }, [
-    acpCatalog,
+    resumeCapabilityOptions.acpCatalogSnapshot,
     backendEnabledByTargetKey,
     daemonMergedProjectionInputs?.discoveredBackendIds,
     daemonMergedProjectionInputs?.mergedBackendProjectionById,
@@ -456,6 +464,14 @@ function SessionInfoContent({
     [router, sessionServerId],
   );
 
+  const reachableMachineTarget = useSessionReachableMachineTarget(
+    session.id,
+    sessionServerId,
+  );
+  const reachableMachineId = reachableMachineTarget?.machineId ?? null;
+  const forkMachineId = reachableMachineId ?? readSessionOwnerMetadataView(session)?.machineId ?? null;
+  const forkByRecap = useSessionForksByRecap(session, sessionServerId, forkMachineId);
+
   const forkActionEnabled = React.useMemo(() => {
     return isActionEnabledInState(
       storage.getState() as any,
@@ -468,6 +484,7 @@ function SessionInfoContent({
     return (
       canForkConversation({
         session,
+        byRecap: forkByRecap,
         replayEnabled: sessionReplayEnabled,
         agentSwitchingEnabled,
         currentAgentCapabilities,
@@ -476,6 +493,7 @@ function SessionInfoContent({
   }, [
     agentSwitchingEnabled,
     currentAgentCapabilities,
+    forkByRecap,
     session,
     sessionReplayEnabled,
   ]);
@@ -486,17 +504,11 @@ function SessionInfoContent({
       { surface: 'ui', placement: 'session_info' } as any,
     );
   }, [actionsSettingsV1]);
-  const reachableMachineTarget = useSessionReachableMachineTarget(
-    session.id,
-    sessionServerId,
-  );
-  const reachableMachineId = reachableMachineTarget?.machineId ?? null;
   const { availability: handoffAvailability, run: runHandoff } = useSessionHandoffAction({
     sessionId: session.id,
     session,
     serverId: sessionServerId,
     reachableMachineId,
-    sessionHandoffFeatureEnabled: sessionHandoffEnabled,
     execute: executor.execute,
     placement: 'session_info',
   });
@@ -510,13 +522,23 @@ function SessionInfoContent({
     sessionServerId,
     currentExecutionMachineId,
   );
-  const currentExecutionMachineLabel = currentExecutionMachineId
+  const executionMachineNameIsOpening = useServerScopedMachineLabelState(
+    sessionServerId,
+    currentExecutionMachineId,
+  ) === undefined;
+  const currentExecutionMachineLabel = currentExecutionMachineId &&
+    (currentExecutionMachine || !executionMachineNameIsOpening)
     ? getSessionMachineLabel({
         machineId: currentExecutionMachineId,
         machine: currentExecutionMachine,
         session: { machineId: metadata?.machineId, host: metadata?.host },
       })
-    : null;
+    : currentExecutionMachineId === metadata?.machineId
+      ? metadata?.host?.trim() || null
+      : null;
+  const identityMachineLabel = currentExecutionMachineId
+    ? currentExecutionMachineLabel
+    : metadata?.host ?? null;
   const handoffSupported = handoffAvailability.available;
   // The empty Workspace sync section offers the one thing sync starts with: another machine for this folder.
   const workspaceSyncSource = workspaceDisplay.workspaceScope;
@@ -564,7 +586,11 @@ function SessionInfoContent({
   }, [sessionActions.execute, sessionActions.executeForCaller, sessionActions.binding, session.id, sessionServerId]);
   const [openingSameSetup, handleNewSessionSameSetup] = useHappyAction(async () => { await handleOpenSameSetup(); });
 
-  // The route leaves for the Session, then the list; the panel's host decides where its pane goes.
+  const handleReturnToTranscript = useSessionActionNavigation({
+    sessionId: session.id, serverId: sessionServerId, onNavigate: onRequestClose,
+  });
+
+  // Deletion leaves for the list; the panel's host decides where its pane goes.
   const handleExitAfterSessionMutation = useSessionActionNavigation({
     sessionId: session.id, serverId: sessionServerId,
     onNavigate: React.useCallback(() => {
@@ -608,13 +634,15 @@ function SessionInfoContent({
     attentionStanding.policy,
     sessionSettingsKey,
   );
+  const followRowTestId = 'session-info-follow';
   const followEditor = useAccountSessionFollowEditorHost({
     serverId: sessionServerId,
     sessionId: session.id,
+    triggerTestId: followRowTestId,
   });
   // Follow opens the one shared editor (header chip, menu and People use the same host) through the
   // Session Action, so an Agent and this row reach it the same way.
-  const followPreset = readSessionFollowHeaderPreset(session, useSessionFollowDefaultPreferences(sessionServerId));
+  const followPreset = useSessionFollowDisplayPreset(sessionServerId, session.id, session);
   const followLevelLabel =
     followPreset && followPreset !== 'none' ? sessionFollowPresetLabel(followPreset) : null;
   const handleOpenFollow = async () => {
@@ -625,6 +653,7 @@ function SessionInfoContent({
     });
   };
   const [, openFollow] = useHappyAction(handleOpenFollow);
+  const hasTemporaryComputerAccess = useSessionStopComputer(session, sessionServerId);
   const sessionActionTarget = React.useMemo(
     () =>
       createSessionActionTarget({
@@ -632,21 +661,25 @@ function SessionInfoContent({
         serverId: sessionServerId,
         currentUserId,
         isConnected: sessionStatus.isConnected,
+        hasTemporaryComputerAccess,
         isPinned: isPinnedSession,
         isRailPinned:
           organizationProjection?.pinsBySessionId[session.id]?.railPinned ===
           true,
         attentionStandingEnabled,
         followEnabled: followEditor.enabled,
+        resumeCapabilityOptions,
         attentionStanding: isAttentionStandingSession,
       }),
     [
       attentionStandingEnabled,
       followEditor.enabled,
       currentUserId,
+      hasTemporaryComputerAccess,
       isAttentionStandingSession,
       isPinnedSession,
       organizationProjection,
+      resumeCapabilityOptions,
       sessionServerId,
       session,
       sessionStatus.isConnected,
@@ -803,9 +836,9 @@ function SessionInfoContent({
       context: { hideInactiveSessions },
     });
     // A stopped Session keeps its page: the panel stays beside it; the route returns to it.
-    if (presentation === 'route') handleExitAfterSessionMutation();
+    if (presentation === 'route') handleReturnToTranscript();
   }, [
-    handleExitAfterSessionMutation,
+    handleReturnToTranscript,
     hideInactiveSessions,
     presentation,
     sessionActionTarget,
@@ -814,11 +847,15 @@ function SessionInfoContent({
     handleStopAndMaybeArchive,
   );
 
-  const [archivingSession, performArchive] = useHappyAction(async (alsoArchiveReports: boolean) => {
+  const [archivingSession, handleArchiveSession] = useHappyAction(async () => {
+    const confirmation = await confirmSessionArchive({
+      leadSessionId: sessionActionTarget.sessionId, serverId: sessionActionTarget.serverId ?? null, lead: sessionActionTarget.session,
+    });
+    if (!confirmation.confirmed) return;
     await executeSessionAction({
       actionId: SESSION_ACTION_ARCHIVE_ID,
       target: sessionActionTarget,
-      input: { alsoArchiveReports },
+      input: { alsoArchiveReports: confirmation.alsoArchiveReports },
       context: { hideInactiveSessions },
     });
   });
@@ -873,10 +910,7 @@ function SessionInfoContent({
       sessionId: session.id,
       forkSupportSource: session,
       serverId: sessionServerId,
-      machineId:
-        reachableMachineId ??
-        readSessionOwnerMetadataView(session)?.machineId ??
-        null,
+      machineId: forkMachineId,
       forkPoint: { type: 'latest' },
       settings: storage.getState().settings,
       replayEnabled: sessionReplayEnabled,
@@ -900,7 +934,7 @@ function SessionInfoContent({
     commandBridge,
     currentAgentCapabilities,
     executionRunsEnabled,
-    reachableMachineId,
+    forkMachineId,
     router,
     session,
     sessionReplayEnabled,
@@ -914,13 +948,16 @@ function SessionInfoContent({
   const [handingOffSession, performHandoff] =
     useHappyAction(handleHandoffAction);
 
-  const handleArchiveSession = React.useCallback(async () => {
-    const confirmation = await confirmSessionArchive({ leadSessionId: sessionActionTarget.sessionId, serverId: sessionActionTarget.serverId ?? null });
-    if (!confirmation.confirmed) return;
-    await performArchive(confirmation.alsoArchiveReports);
-  }, [performArchive, sessionActionTarget.serverId, sessionActionTarget.sessionId]);
-
-  const [deletingSession, performDelete] = useHappyAction(async (target: typeof sessionActionTarget) => {
+  const [deletingSession, handleDeleteSession] = useHappyAction(async () => {
+    const target = sessionActionTarget;
+    const confirmed = await confirmSessionDelete({
+      target,
+      metadata,
+      machineOnline: currentExecutionMachinePresence.reachability === 'unknown'
+        ? null : currentExecutionMachinePresence.reachability === 'reachable',
+      machineLabel: identityMachineLabel,
+    });
+    if (!confirmed) return;
     const result = await executeSessionAction({
       actionId: SESSION_ACTION_DELETE_ID,
       target,
@@ -928,19 +965,6 @@ function SessionInfoContent({
     });
     if (result !== false) handleExitAfterSessionMutation();
   });
-
-  const handleDeleteSession = React.useCallback(async () => {
-    const deleteTarget = sessionActionTarget;
-    const confirmed = await confirmSessionDelete({
-      target: deleteTarget,
-      metadata,
-      machineOnline: currentExecutionMachinePresence.reachability === 'unknown'
-        ? null : currentExecutionMachinePresence.reachability === 'reachable',
-      machineLabel: currentExecutionMachineLabel ?? metadata?.host ?? null,
-    });
-    if (!confirmed) return;
-    await performDelete(deleteTarget);
-  }, [currentExecutionMachinePresence.reachability, currentExecutionMachineLabel, metadata, performDelete, sessionActionTarget]);
 
   const [, handleRenameSession] = useHappyAction(async () => {
     if (!canRenameSession) return;
@@ -969,8 +993,6 @@ function SessionInfoContent({
       sessionActionDefaultBackendEntry?.title ?? null,
     fallbackTitle: providerDisplayName,
   });
-  const identityMachineLabel =
-    currentExecutionMachineLabel ?? metadata?.host ?? null;
   // The one presentation of a CLI below the minimum, shared with the composer's notice (owner 11-16 F3).
   const cliVersionNotice = resolveSessionCliVersionNotice({
     version: metadata?.version,
@@ -1044,8 +1066,8 @@ function SessionInfoContent({
     findCurrentSessionModel(sessionModels)?.name ?? null;
   // The route's title is the Session's name, renamed in place through the same Action as the menu.
   const [titleDraft, setTitleDraft] = React.useState<string | null>(null);
-  const commitTitle = React.useCallback(() => {
-    const next = titleDraft?.trim() ?? '';
+  const commitTitle = React.useCallback((value: string) => {
+    const next = value.trim();
     setTitleDraft(null);
     if (!next || next === sessionName) return;
     void executeSessionAction({
@@ -1055,7 +1077,7 @@ function SessionInfoContent({
     }).catch((error) => {
       Modal.alert(t('common.error'), error instanceof HappyError ? error.message : t('errors.unknownError'));
     });
-  }, [sessionActionTarget, sessionName, titleDraft]);
+  }, [sessionActionTarget, sessionName]);
   const routeTitleEditor =
     presentation === 'route' && canRenameSession
       ? {
@@ -1193,15 +1215,17 @@ function SessionInfoContent({
         />
       ) : null}
 
-      {/* Setup: how the agent works here. Habits: what starts from it and what writes into it. */}
+      {/* Setup: how the agent works here, closing on what starts from it and what writes into it. */}
       {!contentUnavailable ? (
-        <SessionSetupSections session={session} serverId={sessionServerId} />
+        <SessionSetupSections session={session} serverId={sessionServerId}
+          onOpenAutomations={showAutomations ? openAllAutomations : undefined} />
       ) : null}
-      {!contentUnavailable && showAutomations ? (
-        <SessionHabitsSection sessionId={session.id} serverId={sessionServerId} onOpenEditor={openAllAutomations} />
+      {/* Started with: what it began with. */}
+      {!contentUnavailable ? (
+        <SessionInfoStartedWithSection metadata={metadata} serverId={sessionServerId} agentId={agentId} agentTitle={aiProviderTitle} />
       ) : null}
 
-      {/* Organize: where this session shows up in your lists, and what reaches you about it. */}
+      {/* Organize: where this session shows up in your lists. */}
       {!contentUnavailable ? (
         <ItemGroup title={t('sessionPages.info.organizeTitle')}>
           {showFolder && moveToFolderInfoItemProps ? (
@@ -1259,19 +1283,6 @@ function SessionInfoContent({
                 />
               }
             />
-          ) : null}
-          {followEditor.enabled ? (
-            <View ref={followEditor.anchorRef} collapsable={false}>
-              <Item
-                testID="session-info-follow"
-                title={t('sessionPages.info.follow')}
-                icon={<Icon name="bell" />}
-                pressableRef={followEditor.triggerRef}
-                detail={followLevelLabel ?? undefined}
-                onPress={openFollow}
-              />
-              {followEditor.editor}
-            </View>
           ) : null}
           {attentionStandingActionId ? (
             <Item
@@ -1359,9 +1370,8 @@ function SessionInfoContent({
         </ItemGroup>
       ) : null}
 
-      {/* People and access: navigation only; the People pane owns who hears about it and access. */}
       {!contentUnavailable &&
-      (collaborationAdmitted || sessionActionTarget.isOwnedByCurrentUser) ? (
+      (collaborationAdmitted || followEditor.enabled || sessionActionTarget.isOwnedByCurrentUser) ? (
         <ItemGroup title={t('sessionPages.info.peopleTitle')}>
           {collaborationAdmitted ? (
             <Item
@@ -1378,6 +1388,19 @@ function SessionInfoContent({
               title={t('sessionPages.info.sharing')}
               onPress={() => openSessionSharing()}
             />
+          ) : null}
+          {followEditor.enabled ? (
+            <View ref={followEditor.anchorRef} collapsable={false}>
+              <Item
+                testID={followRowTestId}
+                title={t('sessionPages.info.follow')}
+                icon={<Icon name="bell" />}
+                pressableRef={followEditor.triggerRef}
+                detail={followLevelLabel ?? undefined}
+                onPress={openFollow}
+              />
+              {followEditor.editor}
+            </View>
           ) : null}
           {sessionActionTarget.isOwnedByCurrentUser ? (
             <Item
@@ -1402,26 +1425,30 @@ function SessionInfoContent({
       {/* A plugin section is a section of this inspector: its loading, empty and error states are one line. */}
       {sessionInfoSections.map(({ section, policy }) => (
         <ItemGroup key={section.id} surface="none">
-          <SurfaceStateSizeProvider size="line">
-            <PluginInlineSurfaceHost
-              placement={section.placement}
-              inlineMount={{
-                role: 'sessionInfoSection',
-                presentation: 'content',
-              }}
-              sessionId={session.id}
-              machineId={pluginRuntime.machineId}
-              serverId={pluginRuntime.serverId}
-              pluginUiProjection={pluginRuntime.pluginUiProjection}
-              platform={pluginRuntime.platform}
-              projectionInteractionEnabled={
-                pluginRuntime.phase === 'current' &&
-                pluginRuntime.interactionEnabled === true &&
-                policy.enabled
-              }
-              policyContext={pluginPolicyContext}
-            />
-          </SurfaceStateSizeProvider>
+          <BareSectionContent>
+            <HappierPageSectionContext.Provider value={PLUGIN_ROWS_ON_SECTION_EDGE}>
+              <SurfaceStateSizeProvider size="line">
+                <PluginInlineSurfaceHost
+                  placement={section.placement}
+                  inlineMount={{
+                    role: 'sessionInfoSection',
+                    presentation: 'content',
+                  }}
+                  sessionId={session.id}
+                  machineId={pluginRuntime.machineId}
+                  serverId={pluginRuntime.serverId}
+                  pluginUiProjection={pluginRuntime.pluginUiProjection}
+                  platform={pluginRuntime.platform}
+                  projectionInteractionEnabled={
+                    pluginRuntime.phase === 'current' &&
+                    pluginRuntime.interactionEnabled === true &&
+                    policy.enabled
+                  }
+                  policyContext={pluginPolicyContext}
+                />
+              </SurfaceStateSizeProvider>
+            </HappierPageSectionContext.Provider>
+          </BareSectionContent>
         </ItemGroup>
       ))}
 
@@ -1533,6 +1560,9 @@ function SessionInfoContent({
     </SessionInfoSectionSummaryProvider>
   );
 }
+
+/** A plugin's rows stand on the section's own edge, like the App's rows around them. */
+const PLUGIN_ROWS_ON_SECTION_EDGE: HappierPageSection = { rowDividerColor: 'transparent', rowInsetPx: 0 };
 
 const stylesheet = StyleSheet.create((theme) => ({
   content: {

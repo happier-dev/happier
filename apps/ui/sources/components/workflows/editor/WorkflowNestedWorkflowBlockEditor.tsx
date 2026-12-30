@@ -11,7 +11,9 @@ import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin
 import { useUnistyles } from 'react-native-unistyles';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 
-import { Text } from '@/components/ui/text/Text';
+import { Text, TextInput } from '@/components/ui/text/Text';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { formatWorkflowInputValue, parseWorkflowInputTextDraft } from '@/sync/domains/workflows/workflowInputText';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
 import { resolveWorkflowUnnamedHeading, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
@@ -261,6 +263,16 @@ export function WorkflowNestedWorkflowBlockEditor(props: Readonly<{
                         const field = { hint, value, onChange, resolveOptions, editable, testID: `${fieldId}-literal` };
                         return reviewers ? <NestedReviewersField {...field} serverId={serverId} /> : <NestedChoiceField {...field} />;
                     };
+                    const renderLiteral = choice !== undefined ? choiceField(choice) : declaration?.valueType === 'string'
+                        ? (value: unknown, onChange: (next: unknown) => void) => (
+                            <TextInput testID={`${fieldId}-input-0-literal`}
+                                style={workflowEditorStyles.inlineValue} editable={editable}
+                                value={formatWorkflowInputValue(value as JsonValue, declaration.valueType)}
+                                placeholder={t('workflows.condition.literalPlaceholder')}
+                                accessibilityLabel={t('workflows.condition.valuePlaceholder')}
+                                onChangeText={(text) => onChange(parseWorkflowInputTextDraft(declaration, text).value ?? '')} />
+                        )
+                        : undefined;
                     // A required list nobody chose from is blank, as an Action step's is, so it can't be saved as an answer.
                     const initialLiteral = choice?.widget === 'multiselect' && !required ? [] : '';
                     return (
@@ -303,7 +315,8 @@ export function WorkflowNestedWorkflowBlockEditor(props: Readonly<{
                                     index={0}
                                     draft={props.draft}
                                     stepId={block.id}
-                                    {...(choice === undefined ? {} : { initialLiteral, renderLiteral: choiceField(choice) })}
+                                    {...(choice === undefined ? {} : { initialLiteral })}
+                                    {...(renderLiteral === undefined ? {} : { renderLiteral })}
                                     onChange={(next) => next.kind === 'literal' && choice !== undefined ? bindLiteral(next.value) : setBinding(name, next)}
                                     {...(required ? {} : { onRemove: () => setBinding(name, undefined) })}
                                     testIDPrefix={fieldId}

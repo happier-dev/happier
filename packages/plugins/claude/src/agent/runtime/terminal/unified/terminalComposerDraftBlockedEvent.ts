@@ -9,18 +9,18 @@ const IDLE_DRAFT_GUARD_BLOCKED_MESSAGE =
 export type ClaudeTerminalComposerDraftBlockedEvent = Readonly<{
   type: 'terminal-composer-draft-blocked';
   reason: ClaudeTerminalComposerDraftBlockedReason;
-  stateAtMs: number;
+  stateAtMs?: number;
   message: string;
 }>;
 
 export function createTerminalComposerDraftBlockedEvent(
   reason: ClaudeTerminalComposerDraftBlockedReason,
-  nowMs: () => number = Date.now,
+  stateAtMs: number | null,
 ): ClaudeTerminalComposerDraftBlockedEvent {
   return {
     type: 'terminal-composer-draft-blocked',
     reason,
-    stateAtMs: nowMs(),
+    ...(stateAtMs === null ? {} : { stateAtMs }),
     message: reason === 'in_flight_steer'
       ? IN_FLIGHT_STEER_DRAFT_BLOCKED_MESSAGE
       : IDLE_DRAFT_GUARD_BLOCKED_MESSAGE,

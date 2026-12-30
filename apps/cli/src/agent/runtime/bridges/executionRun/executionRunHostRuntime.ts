@@ -13,11 +13,14 @@ import type { SessionProviderInputOutcome } from '@happier-dev/agent-session-hos
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
 import type { ToolNormalizationSourceV3 } from '@happier-dev/protocol/tools/v2/meta';
 import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/nativeChoicesV1';
+import type { ExecutionRunVoiceTurnImage } from '@happier-dev/protocol/execution/runs/streaming';
 
 /** The incumbent host admission context; routing never crosses the Agent SDK input boundary. */
 export type ExecutionRunInputContext = Omit<RuntimeTurnPromptMeta, 'structuredInput'>;
 
 export type ExecutionRunNativeInputContext = ExecutionRunInputContext & Readonly<{
+    /** Turn-local pictures, projected onto the retained Agent's normal attachment input. */
+    voiceTurnImages?: readonly ExecutionRunVoiceTurnImage[];
     resultContract?: ExecutionRunResultContractV1;
     /** Current input's private caller mode; never part of an Agent SDK send. */
     effectiveCallerPermissionMode?: string;
@@ -27,11 +30,30 @@ export type ExecutionRunNativeInputContext = ExecutionRunInputContext & Readonly
     managedChildJobWake?: true;
 }>;
 
+export type ExecutionRunHostInputResult = AgentSessionSendResult & Readonly<{
+    /** Host input preparation refused before reaching the Agent. */
+    inputResolutionFailed?: true;
+}>;
+
 export type ExecutionRunHostRuntimeMessageHandler = (message: AgentMessage) => void;
 
 /** Host-only recovery progress and scope-neutral detached evidence extend the SDK events. */
-export type ExecutionRunHostRuntimeEvent = AgentSessionRuntimeEvent
-    | Readonly<{ kind: 'recovery-waiting'; turnId: string; recovery: SessionUsageLimitRecoveryV1; reason: NonNullable<import('@happier-dev/protocol').ExecutionRunPublicState['usageLimitRecovery']>['reason'] }>
+type DetachedQuietEvidenceEvent<Event = AgentSessionRuntimeEvent> = Event extends AgentSessionRuntimeEvent
+    ? Event['kind'] extends 'tool-call' | 'tool-result' | 'file-edit' | 'message-delta' | 'transcript-message-committed'
+        ? Omit<Event, 'sessionId' | 'sequence'>
+        : never
+    : never;
+
+export type ExecutionRunHostRuntimeEvent = AgentSessionRuntimeEvent | DetachedQuietEvidenceEvent
+    | Readonly<{
+        kind: 'recovery-waiting';
+        turnId: string;
+        recovery: SessionUsageLimitRecoveryV1;
+        reason: NonNullable<import('@happier-dev/protocol').ExecutionRunPublicState['usageLimitRecovery']>['reason'];
+        interruptedInput: import('./executionRunTypes').InterruptedExecutionRunInput;
+        providerSessionId: string | null;
+    }>
+    | Readonly<{ kind: 'recovery-released'; turnId: string; checkpoint(write: Promise<void>): void }>
     | Readonly<{ kind: 'recovery-wait-ended'; turnId: string }>
     | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'turn-start' }>, 'sessionId' | 'sequence'>
     | (Omit<Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' }>, 'sessionId' | 'sequence'> & DetachedReportCleanup)
@@ -44,6 +66,7 @@ export type ExecutionRunHostRuntimeEvent = AgentSessionRuntimeEvent
     | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'input-rejected' }>, 'sessionId' | 'sequence'>
     | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'input-custody-unknown' }>, 'sessionId' | 'sequence'>
     | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'config-options' }>, 'sessionId' | 'sequence'>
+    | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'runtime-activity-snapshot' }>, 'sessionId' | 'sequence'>
     | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'runtime-ended' }>, 'sessionId' | 'sequence'>;
 
 /** Settlement of report-owned permission requests before publishing its result. */
@@ -53,6 +76,8 @@ export type ExecutionRunRuntimeProvisionOptions = Readonly<{
     initialPrompt?: string;
     resumeRuntimeId?: string;
     captureReplay?: boolean;
+    /** The initial input was refused before dispatch because its pool moved. */
+    refreshConnectedServices?: true;
 }>;
 
 export type ExecutionRunRuntimeProvisionResult = Readonly<{
@@ -84,6 +109,8 @@ export function toRuntimePermissionResponseOutcome(
 export type ExecutionRunHostRuntime = Readonly<{
     /** Available after Provider admission, without starting an Agent. */
     streamDirectVoiceTurn?: import('@/agent/voice/agent/directVoiceTurn').DirectVoiceTurn;
+    /** Picture destination declared by the opened retained Voice Agent Session. */
+    voiceImageDestination?: string;
     /** Host-bound Session Action transport; the provider call id is the Action request identity. */
     executeAction?: (actionId: string, input: unknown, actionRequestId: string) => Promise<ActionExecuteResult>;
     /** Actual opened Agent transport, reported by the admitted host composition. */
@@ -114,12 +141,12 @@ export type ExecutionRunHostRuntime = Readonly<{
         runtimeId: string,
         input: AgentSessionInput,
         context?: ExecutionRunNativeInputContext,
-    ) => Promise<AgentSessionSendResult>;
+    ) => Promise<ExecutionRunHostInputResult>;
     steerInput?: (
         runtimeId: string,
         input: AgentSessionInput,
         context?: ExecutionRunNativeInputContext,
-    ) => Promise<AgentSessionSendResult>;
+    ) => Promise<ExecutionRunHostInputResult>;
     getRuntimeLifetimeSignal: () => AbortSignal;
     /** Exact native custody evidence, independent of the send command's admission acknowledgement. */
     subscribeProviderInputOutcomes?: (handler: (outcome: SessionProviderInputOutcome) => void) => () => void;

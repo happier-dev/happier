@@ -15,7 +15,7 @@ import {
   designTokenLabel,
   designColorLabel,
   designDefaultModeId,
-  designNextViewports,
+  designNextViewport,
   designWorkWithEffectiveViewports,
 } from './designWorkProjection.js';
 
@@ -43,13 +43,11 @@ describe('Design work projection', () => {
       .toBe(work.themeModes.find((mode) => mode.kind !== 'dark')!.id);
   });
 
-  it('adds the next common width as a viewport, keeping the widths the work is drawn at today', () => {
+  it('offers the next common width the canvas does not already draw at', () => {
     const work = createPricingWork();
-    const drawn = designFramePlacements(work, 'pricing').filter((p) => p.frameId === 'pricing-page').map((p) => p.viewport.width);
-    const next = designNextViewports(work);
-    expect(next.map((viewport) => viewport.width)).toEqual([...drawn, 768]);
-    expect(next.at(-1)).toMatchObject({ name: 'Tablet', height: 1024 });
-    expect(designNextViewports({ ...work, viewports: next }).at(-1)?.width).toBe(1024);
+    const next = designNextViewport(work);
+    expect(next).toMatchObject({ name: 'Tablet', width: 768, height: 1024 });
+    expect(designNextViewport({ ...work, viewports: [...work.viewports, next] }).width).toBe(1024);
   });
 
   it('lists pages with their frame counts and places linked viewports side by side before the independent scene', () => {

@@ -45,6 +45,7 @@ describe('Cursor Cloud refusal in the Session transcript', () => {
         }
         expect(request.method).toBe('POST');
         expect(path).toBe('/v1/agents');
+        expect(request.headers).toMatchObject({ authorization: 'Bearer fixture-key' });
         return {
           status: 400,
           finalUrl: request.url,
@@ -55,6 +56,9 @@ describe('Cursor Cloud refusal in the Session transcript', () => {
         };
       },
     } satisfies Pick<HttpService, 'request'>;
+    const connectedAccounts = {
+      materialize: async () => ({ kind: 'httpHeaders', headers: { authorization: 'Bearer fixture-key' } }),
+    };
     const runtime = await createCursorAgentRuntime({
       plugin: { id: 'happier.agent.cursor', version: '0.0.0' }, agent: { id: 'cursor' }, signal,
     });
@@ -64,9 +68,9 @@ describe('Cursor Cloud refusal in the Session transcript', () => {
     if (!runtime.sessions || !descriptor) throw new Error('Expected the Cursor Cloud runtime');
     const modes: AgentSessionRuntimeContext['session']['services']['modes'] = { bind: () => ({ dispose() {} }) };
     const session = await runtime.sessions.open({ kind: 'create', sessionId, cwd: '/fixture', runtimeDescriptorV1: descriptor }, {
-      signal, services: { http },
+      signal, services: { http, connectedAccounts },
       session: { id: sessionId, services: { modes } },
-    } as AgentSessionRuntimeContext);
+    } as unknown as AgentSessionRuntimeContext);
 
     const stored: NonNullable<ReturnType<typeof normalizeRawMessage>>[] = [];
     const project = createRuntimeFailureTranscriptProjector({ provider: 'cursor', providerName: 'Cursor', session: {

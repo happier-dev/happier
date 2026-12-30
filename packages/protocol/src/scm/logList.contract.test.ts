@@ -55,6 +55,19 @@ describe('ScmLogList wire contract with bounded commit query', () => {
         expect(response.queryApplied).toBeUndefined();
     });
 
+    it('reads legacy history entries and closed ancestry evidence for a pinned upstream tip', () => {
+        const entry = {
+            sha: 'a'.repeat(40), shortSha: 'aaaaaaa', authorName: 'Ada', authorEmail: 'ada@example.com',
+            timestamp: 1, subject: 'Fix login', body: '',
+        };
+        const upstreamMembership = { tipOid: 'b'.repeat(40), contains: false };
+        expect(ScmLogListResponseSchema.parse({ success: true, entries: [entry, { ...entry, upstreamMembership }] }).entries)
+            .toEqual([entry, { ...entry, upstreamMembership }]);
+        expect(ScmLogListResponseSchema.safeParse({
+            success: true, entries: [{ ...entry, upstreamMembership: { ...upstreamMembership, tipOid: '@{upstream}' } }],
+        }).success).toBe(false);
+    });
+
     it('accepts a bounded query on the request and echoes queryApplied on the response', () => {
         const request = ScmLogListRequestSchema.parse({ cwd: '/repo', limit: 20, query: 'fix login' });
         expect(request.query).toBe('fix login');

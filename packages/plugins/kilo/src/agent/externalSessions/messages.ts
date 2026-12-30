@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionUnsupportedTranscriptItem } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import { formatToolPolicyRefusal } from '../permissions/formatToolPolicyRefusal.js';
 import {
   confinedChildDir, confinedPath, isId, KILO_IO_CONCURRENCY, parseKiloSqliteJson, readConfinedLeafDocument, record, statConfinedLeaf, supportsKiloTranscript,
   type KiloSession, type KiloStore,
@@ -23,7 +24,7 @@ const messageFields = new Set(['id', 'sessionID', 'role', 'time', 'format', 'sum
 const partBaseFields = new Set(['id', 'sessionID', 'messageID', 'type']);
 const partFields: Readonly<Record<string, readonly string[]>> = {
   text: ['text', 'synthetic', 'ignored', 'time', 'metadata'], tool: ['callID', 'tool', 'state', 'metadata'],
-  reasoning: ['text', 'time', 'metadata'], 'step-start': ['snapshot'], 'step-finish': ['reason', 'snapshot', 'cost', 'tokens'],
+  reasoning: ['text', 'time', 'metadata'], 'step-start': ['snapshot'],
   snapshot: ['snapshot'], patch: ['hash', 'files'], agent: ['name', 'source'], retry: ['attempt', 'error', 'time'],
   compaction: ['auto'], subtask: ['prompt', 'description', 'agent', 'model', 'command'],
 };
@@ -79,6 +80,20 @@ function isJsonToolInput(value: unknown): value is JsonValue {
   return t === 'object';
 }
 
+export async function listKiloMessagePartFiles(partRoot: string | null, messageId: string): Promise<
+  Readonly<{ directory: string; names: readonly string[] }> | null
+> {
+  if (!partRoot) return null;
+  try {
+    const directory = await confinedChildDir(partRoot, messageId);
+    const names = (await readdir(directory)).filter(name => name.endsWith('.json') && isId(name.slice(0, -5))).sort();
+    return { directory, names };
+  } catch (error) {
+    if (record(error) && error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
 type NativeKiloPart = Readonly<{ id: string; value: unknown }>;
 
 async function loadKiloMessage(
@@ -105,12 +120,12 @@ async function loadKiloMessage(
   const resolved = dirs ?? await resolveKiloSessionDirs(store, session);
   if (!resolved.messageDir) return null;
   const info = await readConfinedLeafDocument(resolved.messageDir, `${messageId}.json`, signal);
-  if ((record(info) && info.summary === true) || !resolved.partRoot) return { info, parts: [] };
+  if (record(info) && info.summary === true) return { info, parts: [] };
+  const files = await listKiloMessagePartFiles(resolved.partRoot, messageId);
+  if (!files) return { info, parts: [] };
   try {
-    const partDir = await confinedChildDir(resolved.partRoot, messageId);
-    const names = (await readdir(partDir)).sort().filter(name => name.endsWith('.json') && isId(name.slice(0, -5)));
-    const parts = await mapWithConcurrency(names, KILO_IO_CONCURRENCY, async (name) => ({
-      id: name.slice(0, -5), value: await readConfinedLeafDocument(partDir, name, signal),
+    const parts = await mapWithConcurrency(files.names, KILO_IO_CONCURRENCY, async (name) => ({
+      id: name.slice(0, -5), value: await readConfinedLeafDocument(files.directory, name, signal),
     }), { signal: signal });
     return { info, parts };
   } catch (error) {
@@ -155,9 +170,12 @@ export async function readMessage(
     const base = { id, localId: id, createdAtMs };
     const unknown = () => { partial = true; items.push(unsupported(id, createdAtMs)); };
     if (!record(part) || part.id !== id || part.messageID !== messageId || part.sessionID !== session.id
-      || typeof part.type !== 'string' || !Object.hasOwn(partFields, part.type)
+      || typeof part.type !== 'string') { unknown(); continue; }
+    // Step boundaries have no transcript content. Kilo can add accounting metadata here.
+    if (part.type === 'step-finish') continue;
+    if (!Object.hasOwn(partFields, part.type)
       || Object.keys(part).some(key => !partBaseFields.has(key) && !partFields[String(part.type)]!.includes(key)
-        && !(store.database && key === 'time' && (part.type === 'step-start' || part.type === 'step-finish')))) { unknown(); continue; }
+        && !(store.database && key === 'time' && part.type === 'step-start'))) { unknown(); continue; }
     if (part.type !== 'text' && part.type !== 'tool') continue;
     if (part.type === 'text' && typeof part.text === 'string') {
       if (part.synthetic === true || part.ignored === true) continue;
@@ -182,7 +200,7 @@ export async function readMessage(
       });
       const output = state.status === 'completed' ? state.output : state.status === 'error' ? state.error : null;
       if (typeof output === 'string') items.push({ ...base, messageRole: 'event', raw: { role: 'agent', content: {
-        type: 'acp', agentId: 'kilo', data: { type: 'tool-result', id, callId: part.callID, output,
+        type: 'acp', agentId: 'kilo', data: { type: 'tool-result', id, callId: part.callID, output: state.status === 'error' ? formatToolPolicyRefusal(output) : output,
           ...(state.status === 'error' ? { isError: true } : {}) },
       } } });
       else if (state.status !== 'pending' && state.status !== 'running') unknown();
@@ -227,12 +245,16 @@ export async function computeKiloPrefixStatDigest(params: Readonly<{
   }
   const endIdx = activeIds.indexOf(lastMessageId);
   if (endIdx >= 0 && store.database) {
-    // The writer uses millisecond update times. Hash the stored prefix bytes
-    // in the read transaction, including corrections within the same tick.
+    // Compare the prefix inside the read transaction to catch same-tick edits.
+    // The writer updates these completion and accounting fields after the text.
     const lastPartId = lastPartName?.slice(0, -5) ?? null;
     const hash = createHash('sha256').update('kilo:sqlite:prefix:v2\n');
     const rows = store.database.prepare(`
-      SELECT m.id, m.data AS message, p.id AS partId, p.data AS part
+      SELECT m.id,
+        CASE WHEN json_valid(m.data)
+          THEN json_remove(m.data, '$.time.completed', '$.finish', '$.cost', '$.tokens')
+          ELSE m.data END AS message,
+        p.id AS partId, p.data AS part
       FROM message AS m
       JOIN message AS boundary ON boundary.id = ? AND boundary.session_id = m.session_id
       LEFT JOIN part AS p ON p.message_id = m.id AND p.session_id = m.session_id
@@ -266,19 +288,12 @@ export async function computeKiloPrefixStatDigest(params: Readonly<{
       lines.push(`p:${msgId}:missing_root`);
       return lines.join('\n');
     }
-    let partDir: string;
-    let names: string[];
-    try {
-      partDir = await confinedChildDir(dirs.partRoot, msgId);
-      names = (await readdir(partDir)).sort();
-    } catch (error) {
-      if (record(error) && error.code === 'ENOENT') {
-        lines.push(`p:${msgId}:missing`);
-        return lines.join('\n');
-      }
-      throw error;
+    const files = await listKiloMessagePartFiles(dirs.partRoot, msgId);
+    if (!files) {
+      lines.push(`p:${msgId}:missing`);
+      return lines.join('\n');
     }
-    const validNames = names.filter(name => name.endsWith('.json') && isId(name.slice(0, -5)));
+    const { directory: partDir, names: validNames } = files;
     let includedNames = validNames;
     if (msgId === lastMessageId && lastPartName !== null) {
       includedNames = validNames.filter(name => name <= lastPartName);

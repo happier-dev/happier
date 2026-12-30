@@ -111,8 +111,7 @@ const manifest = RunnerLaunchManifestV1Schema.parse({
     homeName: 'Acme Home 🌍',
     requesterId: 'alice-account',
     requesterName: 'Alice Example',
-    teamId: 'team-acme',
-    teamName: '研究開発チーム',
+    credentialScope: { kind: 'team' as const, teamId: 'team-acme', teamName: '研究開発チーム' },
   },
   credentialSelectionBinding: { v: 1, resourceId: 'resource-acme', brokerMachineId: 'broker-machine', revision: 7,
     application: { agentTargetKey: 'agent:dev.happier.codex/codex', implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' }, endpointTemplateId: 'responses', protocol: 'openai-responses' },
@@ -128,6 +127,26 @@ const manifest = RunnerLaunchManifestV1Schema.parse({
 });
 
 describe('ephemeral Runner terminal endpoint presentation', () => {
+  it('shows the personal lender in the terminal and native App consent facts', () => {
+    const personal = RunnerLaunchManifestV1Schema.parse({
+      ...manifest,
+      displayFacts: {
+        ...manifest.displayFacts,
+        credentialScope: { kind: 'personal', accountId: 'morgan-account', displayName: 'Morgan Lender' },
+      },
+      reviewedProviderModel: {
+        ...manifest.reviewedProviderModel,
+        selection: { ...manifest.reviewedProviderModel.selection, teamId: null },
+      },
+    });
+    const input = { manifest: personal, directory: '/work/reviewed' };
+    const review = resolveEphemeralRunnerConsentReviewPresentation(input);
+    expect(review.sections.flatMap(section => section.facts)).toContainEqual(
+      expect.objectContaining({ id: 'shared_by', label: 'Shared by', value: 'Morgan Lender' }),
+    );
+    expect(formatEphemeralRunnerConsentReview(input)).toMatch(/Shared by.*Morgan Lender/);
+  });
+
   it('renders every exact consent fact and the OS-permission warning before Allow', () => {
     const rendered = formatEphemeralRunnerConsentReview({
       manifest,
@@ -201,7 +220,7 @@ describe('ephemeral Runner terminal endpoint presentation', () => {
     expect(valueOf('mcp_material')).not.toContain('mcp-sealed-secret');
     expect(valueOf('mcp_material')).not.toContain('mcp-argument-secret');
     expect(valueOf('connected_services')).toContain('dev.happier.github/github');
-    expect(valueOf('connected_service_bindings')).toContain('"bindings": []');
+    expect(facts.some(({ id }) => id === 'connected_service_bindings')).toBe(false);
     expect(valueOf('acp_mode')).toBe('review-mode');
     expect(valueOf('session_configuration')).toContain('careful');
     expect(valueOf('transcript_storage')).toBe('direct');
@@ -249,6 +268,45 @@ describe('ephemeral Runner terminal endpoint presentation', () => {
       }
     }
     for (const line of presentation.notice) expect(rendered).toContain(line);
+  });
+
+  it('cleans terminal output while preserving review lines, accents and emoji', async () => {
+    const writes: string[] = [];
+    const requesterName = 'Amélie\u0007\u001b[0m\u202e 🌍';
+    const prompt = 'Résumé\r\u001b[0m\nÉtape 🧪';
+    const request = {
+      ...manifest,
+      displayFacts: { ...manifest.displayFacts!, requesterName },
+      preparedAuthoring: {
+        ...manifest.preparedAuthoring,
+        composer: { ...manifest.preparedAuthoring.composer!, text: prompt },
+      },
+    };
+    const ui = createEphemeralRunnerTerminalUi({
+      activation: { ...manifest.binding, creatorAccountId: 'alice\u0007-account' },
+      locale: 'en',
+      interactive: true,
+      write: value => writes.push(value),
+      readInput: async () => 'a',
+    });
+    ui.present({ phase: 'connecting', connection: 'connected' });
+    await expect(ui.reviewAndRequestConsent({
+      review: { manifest: request, launchManifestCommitment: 'c', authoringCommitment: 'a', directory: '/review' },
+      pluginInstallation: null,
+      signal: new AbortController().signal,
+    })).resolves.toMatchObject({ allow: true });
+    const output = writes.join('');
+    expect(output).not.toMatch(/[\u0007\r\u001b\u202e]/u);
+    expect(output).toContain('alice -account');
+    expect(output).toMatch(/Amélie +🌍/u);
+    expect(output).toContain('Résumé \nÉtape 🧪');
+
+    writes.length = 0;
+    ui.present({ phase: 'running', connection: 'connected' });
+    expect(writes.join('')).toMatch(/Amélie +🌍/u);
+    expect(writes.join('')).not.toMatch(/[\u0007\u001b\u202e]/u);
+    expect(request.displayFacts.requesterName).toBe(requesterName);
+    expect(request.preparedAuthoring.composer.text).toBe(prompt);
   });
 
   it('defaults consent and active-close choices to the safe non-effect choices', async () => {
@@ -367,7 +425,7 @@ describe('ephemeral Runner terminal endpoint presentation', () => {
       readInput: vi.fn(async (prompt: string) => { prompts.push(prompt); return answers.shift() ?? ''; }),
     });
     const optionalHostAccess = [
-      { id: 'clipboard.write', capability: 'clipboard', reason: 'Copies results', authorizationClass: 'hostResourceSelection', normalizedScope: {} },
+      { id: 'clipboard.write', capability: 'clipboard', reason: 'Copies\u0007 results', authorizationClass: 'hostResourceSelection', normalizedScope: {} },
       { id: 'network.fetch', capability: 'network', reason: 'Fetches docs', authorizationClass: 'hostResourceSelection', normalizedScope: {} },
     ];
 
@@ -400,6 +458,7 @@ describe('ephemeral Runner terminal endpoint presentation', () => {
       { accessId: 'network.fetch', selected: false },
     ] });
     expect(prompts.filter((prompt) => prompt.includes('optional'))).toHaveLength(2);
+    expect(prompts.join('')).not.toContain('\u0007');
   });
 
   it('asks for a private registry sign-in with a hidden token, and declines by default', async () => {
@@ -599,12 +658,12 @@ describe('ephemeral Runner terminal endpoint presentation', () => {
   it('keeps long verified Unicode labels complete and all consent actions reachable', () => {
     const longLabel = '研究🌍'.repeat(96);
     const rendered = formatEphemeralRunnerConsentReview({
-      manifest: { ...manifest, displayFacts: { ...manifest.displayFacts, teamName: longLabel } },
+      manifest: { ...manifest, displayFacts: { ...manifest.displayFacts, credentialScope: { kind: 'team', teamId: 'team-acme', teamName: longLabel } } },
       directory: '/workspace',
     });
     expect(rendered).toContain(longLabel);
     const presentation = resolveEphemeralRunnerConsentReviewPresentation({
-      manifest: { ...manifest, displayFacts: { ...manifest.displayFacts, teamName: longLabel } },
+      manifest: { ...manifest, displayFacts: { ...manifest.displayFacts, credentialScope: { kind: 'team', teamId: 'team-acme', teamName: longLabel } } },
       directory: '/workspace',
     });
     expect(presentation.declineLabel).toBe('Decline');

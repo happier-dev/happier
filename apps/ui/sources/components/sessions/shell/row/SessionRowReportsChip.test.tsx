@@ -78,16 +78,17 @@ describe('SessionRowProgressChip', () => {
       .toBe(t('sessionWork.list.progressA11y', { label: 'QA', done: 9, total: 24 }));
   });
 
-  // A 300 px sidebar leaves the end of the row about 110 px, and "Stopped" takes half of them (SHIP-CREWS 511).
+  // A 300 px sidebar leaves the end of the row about 110 px, and "Stopped" takes half of them (SHIP-CREWS 511): the
+  // other half is the label's most.
   it('gives a long label less room in a narrow row instead of running over the title', async () => {
     const screen = await renderScreen(<SessionRowProgressChip sessionId="settings"
       progress={{ done: 2, total: 2, label: 'Done - settings layout verified (Critic PASS)', dim: true, complete: true }} />);
     const chip = screen.findByTestId('session-row-progress-chip:settings')!;
     const styleOf = (text: string) => StyleSheet.flatten(screen.findAll(node => String(node.type) === 'Text'
       && node.props.children === text)[0]?.props.style);
-    // Nothing between the row's end and the label may keep its full width; the count is never the one cut.
-    expect(StyleSheet.flatten(chip.props.style)).toMatchObject({ flexShrink: 1, minWidth: 0 });
-    expect(styleOf('Done - settings layout verified (Critic PASS)')).toMatchObject({ flexShrink: 1, minWidth: 0 });
+    // The label is cut at its own maximum. The chip keeps its width: squeezed, its counts ran over the status.
+    expect(StyleSheet.flatten(chip.props.style)).toMatchObject({ flexShrink: 0 });
+    expect(styleOf('Done - settings layout verified (Critic PASS)').maxWidth).toBeLessThanOrEqual(55);
     expect(styleOf('2/2')).toMatchObject({ flexShrink: 0 });
   });
 

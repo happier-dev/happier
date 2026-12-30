@@ -74,13 +74,13 @@ export function prepareLocalVoiceSessionPicture(address: SessionAddress, signal?
                     Modal.alert(t('hunkReview.imageUnreadable'));
                     return false;
                 },
-                async send(text: string) {
+                async send(text: string, localId = randomUUID()) {
                     if (!isCurrent()) return null;
                     const execute = createFrontDoorActionExecute(undefined, {
                         sessionMessageComposerSubmission: createHeldAttachmentSubmission(address.sessionId, text, source, isCurrent),
                     });
                     const submitted = readSessionDraftSubmitResult(await execute(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
-                        sessionId: address.sessionId, message: text, localId: randomUUID(),
+                        sessionId: address.sessionId, message: text, localId,
                         requestedAction: { v: 1, kind: 'send_now' }, reply: 'none',
                         structuredInput: { v: 1, sessionAttachments: [] },
                     }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },

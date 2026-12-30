@@ -664,6 +664,7 @@
     "parse5": "^7.2.1",
     "smol-toml": "^1.9.0",
     "tr46": "^5.1.1",
+    "@noble/ciphers": "2.4.0",
     "@noble/curves": "^1.9.0",
     "@noble/hashes": "2.5.0",
     "@noble/post-quantum": "0.7.1",

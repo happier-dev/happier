@@ -357,16 +357,6 @@ export async function promptInput(
   return promptViaProcessStdio(prompt, options);
 }
 
-export async function promptSecretInput(prompt: string, options: Pick<PromptOptions, 'signal'> = {}): Promise<string> {
-  const secretOptions = { ...options, secret: true };
-  if (!isInteractiveTerminal()) {
-    return promptViaProcessStdio(prompt, secretOptions);
-  }
-
-  const ttyAnswer = await promptViaDevTty(prompt, secretOptions);
-  if (ttyAnswer !== null) {
-    return ttyAnswer;
-  }
-
-  return promptViaProcessStdio(prompt, secretOptions);
+export async function promptSecretInput(prompt: string, options: Pick<PromptOptions, 'signal' | 'output'> = {}): Promise<string> {
+  return promptInput(prompt, { ...options, secret: true });
 }

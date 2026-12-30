@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { CallToolResultSchema } from '@modelcontextprotocol/core';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ActionApprovalRequestCreatedResultSchema, ActionOperationAcceptedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -65,9 +67,12 @@ export async function startSessionMcpAgent(params: Readonly<{
   daemonState: Pick<DaemonState, 'httpPort' | 'controlToken'>;
   executeAsPerson: (actionId: ActionId, input: unknown) => Promise<ActionExecuteResult>;
   repair?: Readonly<{ prompt: string; path: string; replacements: ReadonlyArray<Readonly<{ from: string; to: string }>> }>;
+  ledgerTryIt?: Readonly<{ serverId: string; machineId: string; operand?: string; omitFinding?: boolean }>;
 }>) {
+  const invocationId = randomUUID();
+  const ledgerTryItPath = params.ledgerTryIt && join(params.testDir, `ledger-try-it-${invocationId}.json`);
   const vendor = await createIsolatedFakeClaudeControlShim({
-    testDir: params.testDir, invocationId: randomUUID(), scenario: 'session-mcp-tool',
+    testDir: params.testDir, invocationId, scenario: 'session-mcp-tool',
     captureEnvironmentKeys: [], logFullStdin: false,
   });
   const spawned = await daemonControlPostJson<{ success: boolean; sessionId?: string; error?: string; errorCode?: string }>({
@@ -78,6 +83,7 @@ export async function startSessionMcpAgent(params: Readonly<{
       environmentVariables: {
         HAPPIER_CLAUDE_PATH: vendor.executablePath,
         ...(params.repair && { HAPPIER_E2E_FAKE_CLAUDE_REPAIR: JSON.stringify(params.repair) }),
+        ...(ledgerTryItPath && { HAPPIER_E2E_FAKE_CLAUDE_LEDGER_TRY_IT: ledgerTryItPath }),
       },
     },
   });
@@ -85,6 +91,7 @@ export async function startSessionMcpAgent(params: Readonly<{
   if (spawned.status !== 200 || !spawned.data.success || !sessionId) {
     throw new Error(`Agent Session failed to start (HTTP ${spawned.status}): ${spawned.data.errorCode ?? ''} ${spawned.data.error ?? ''}`);
   }
+  if (ledgerTryItPath) await writeFile(ledgerTryItPath, JSON.stringify({ ...params.ledgerTryIt, sessionId }));
   return bindSessionMcpAgent({ sessionId, executeAsPerson: params.executeAsPerson, logPath: vendor.logPath });
 }
 

@@ -43,6 +43,8 @@ In 0.3 development builds, **approved** records your decision and **executing** 
 
 Inbox shows each session request with its session name, machine label, relevant path, and prompt so you can answer without hunting through the session list.
 
+In 0.3 development builds, when the Session composer says “Or reply in your own words…”, type your answer and press **Send**. The answer appears on the question card. If the answer fails, the composer keeps your words so you can try again. If the question closes before you send, the composer tells you and keeps your words as a message draft. The next **Send** sends that draft to the agent. Use the card for questions that ask you to tick several choices or answer several fields.
+
 ## Unread sessions
 
 If a session has new activity since you last viewed it, Inbox lists it under **Unread sessions**. Each session appears at most once in Inbox: if it already has a stronger attention reason (such as a permission or user-action request), it appears in that request section rather than duplicating under unread. See [Session read and unread state](/organize/session-read-state).
@@ -56,13 +58,83 @@ Push notifications are the fast re-entry path when you are away from the app; In
 ### Review an approval request
 
 1. Open **Inbox** and select the approval item.
-2. Review the summary and preview details.
+2. Review the summary and preview details. In 0.3 development builds, choose **Open file** to inspect the file when the request identifies its workspace.
 3. Approve or reject it.
 
 ### Handle a session request
 
 1. Open **Inbox** and find the session needing action.
 2. Review the permission or user-action prompt and respond in context.
+
+### Answer a question with pictures or a small page
+
+In 0.3 development builds, an agent can show what it is asking about: one picture beside the question, a picture for each choice, or a small page it made for this question.
+
+- Open a picture to see it large. That doesn't choose anything.
+- On a page, try things out until they look right. **Your answer** below the page says in words what the agent will receive, and you can change those words. The page itself can't send anything: only you can.
+- If you changed the answer yourself and the page then shows something else, your words stay. Choose **Use this instead** to take what the page shows.
+- If a picture or page is no longer there, the question says so and you can still answer.
+
+### Answer several questions together
+
+In 0.3 development builds, when more than one agent waits for your answer, choose **Answer questions** in **Inbox**. You can also select the rows you want and choose **Answer together**, which opens all of them in one list.
+
+1. Go through the questions one by one. **Skip** leaves a question open, and **Previous** brings you back. Your answers stay while you move around or close the window.
+2. Choose **Check your answers** to see all of them in one list. Change what you like there. A question you leave out stays open.
+3. Choose **Send**. Each agent gets its own answer, and its row in the Inbox says what happened to it.
+
+To answer them all at once, type or dictate it under **Say it in one go**, for example "Tuesday, not to Norway yet, and the tall vase". Choices you name are selected right away. For anything else, choose who turns your words into an answer for each question: an agent, one of your Sessions, a Bot or a person. Their answers are filled in for you to check. A question you didn't mention stays unanswered, and an answer you already gave stays yours.
+
+If one answer doesn't go out, choose **Send again** on that row. The answers that arrived aren't sent again. An answer for a computer that is away says **Waiting for the computer** and arrives when the computer is back. If a question closes before you send, its row keeps what you typed so you can copy it.
+
+When somebody you asked has looked at several of your questions, **Check and send** at the top of **Inbox** opens those questions with what they said.
+
+Approvals and permission requests are never part of this. You decide those one at a time.
+
+### Look into several things together
+
+In 0.3 development builds, when several things in your **Inbox** may have the same reason, let an agent look into all of them at once. Select the rows, such as questions, Discussion messages and notices, and choose **Look into it together**.
+
+1. The agent starts at once in a new Session of its own. It takes the agent, computer and folder of the first row you picked. A window opens only when it can't start there. It only reads, and you can still answer any of the rows yourself. **Stop** ends it.
+2. When it has finished, the Inbox says what the rows have in common, or that they have nothing in common. Choose **Look at the replies**. The conversation shows the reason and one suggested reply for each question or message. A notice takes no reply.
+3. Read each reply, and **Change** it or **Take out** the ones you want to answer yourself. Press a card's name to see what it answers. Then choose **Send** on one card, or **Send all**.
+
+Nothing goes out before you send it, and each reply goes only to the one it answers. If a question was answered in the meantime, its card shows that answer and yours isn't sent. A question that nobody asks any more says **No longer needed**. If a question only takes its own choices, the reply has to name one of them.
+
+Approvals and permission requests are never part of this.
+
+### Ask somebody about a question
+
+In 0.3 development builds, you can give a question to somebody who can judge it better. Open the question's menu and choose **Ask somebody…**. In **Answer several questions together** you can do the same for all of them.
+
+1. Choose who should look at it: the agent that asked, another agent, one of your Sessions, a Bot, or a person you work with.
+2. Read **What … gets**. It is the question with its choices and the line you write. The window says it for each kind before you ask: one of your Sessions knows its own chat, a Bot reads what it can already open, and the agent that asked knows the whole chat. A person doesn't see your chat unless you turn on **Can open it**. Then they can read all of it, also what was said before, but can't write in it. If you can share the Session, this shares it with them.
+3. Add a line about why you ask, then choose **Ask …**.
+
+While they look, the question stays yours: you can still answer it, or choose **Take it back**. What they say is filled in as your answer, or waits behind **Use it**. If you already had an answer, yours stays. Nothing goes out before you send it.
+
+By default you send the answer. Choose **They may answer it** to let one of your Sessions, a Bot or a person answer for you. You see each answer, you can still answer yourself, and the first answer counts. A Session or a Bot may leave a question to you. Questions about money and messages to customers stay with you whoever you ask, and a question that asks for a secret needs a person. A person needs to be able to edit the Session: if they can't yet, share it with them first. Only the owner of a Session can give its questions away.
+
+A person you ask finds your question in their own **Inbox**. They can pick a choice, add why, or say **I can't say**. Permissions can't be asked this way.
+
+### Let your lead answer small questions
+
+In 0.3 development builds, a rule can let your lead answer some questions for you. Open **Inbox → History** and choose **Let my lead answer…**.
+
+1. Complete the sentence: which questions (**wording**, **pictures**) and in which Projects. Below it you see which of the last questions the rule would have covered.
+2. Choose **Let … answer**.
+
+An answer it gives appears under **Answered for you**, with its reason and **See how it decided**. You can [correct it](#look-back-at-what-was-decided) like one of your own. When your lead isn't sure, the question stays with you. Money, messages to customers, permissions and secrets always come to you, and so does a question that doesn't say what it is about; for money and customer messages the row says why. Choose **Change it** or **Turn it off** at any time.
+
+### Answer while a computer is off
+
+In 0.3 development builds, you can answer a question although its computer is off or the agent's process has ended. The answer is saved and says **Waiting for the computer**. When the computer is back, the agent gets it and goes on. If you answer on two devices, the first answer counts and the other device says that yours wasn't sent.
+
+When a computer goes offline, **Inbox** shows one row for it with the Sessions that ran there. When it is back, the row says which of them resumed.
+
+### Sign in once for several Sessions
+
+When an account you connected needs a new sign-in, each Session that uses it stops. In 0.3 development builds, **Inbox** shows one row for the account, such as **Claude needs you to sign in again**, with the Sessions that wait. Sign in there once, and each Session goes on once with the same account. A Session you stopped yourself stays stopped. If one is refused, the reason stands under it and you can try again. Accounts that a Team or another person lent you keep their own rows.
 
 ### Catch up on unread work
 
@@ -85,8 +157,20 @@ Push notifications are the fast re-entry path when you are away from the app; In
 Your answer is saved as soon as you give it, but the agent may not have been told yet. Open the request again, in the Session or on its page:
 
 - **Not sure the agent got the answer**: check the conversation, then choose **Send again**. This sends the answer you already gave. It never runs the Action a second time.
-- **It was approved but hasn't started yet**: choose **Retry** to start it.
+- **It was approved but hasn't started yet**: choose **Retry** to start it. The request keeps the approval profile from when the Agent asked. A profile inherited from a Team or Group can only make Account rules stricter.
 - **This runs in the app that approved it**: the Action may still be running there. If you closed that app, no result appears here, but the Action may have taken effect.
+
+### If an approved step fails
+
+A step can fail after you said yes. **Updates** then shows one row for it: what was to happen and why it didn't, even after you reload the app. Open the row to go to the Session that asked, or to the request itself when no Session asked. To put the row away on this device, dismiss it or choose **Mark all as read**. Dismissing the failed step in its Session puts the row away too. When an Automation or a Workflow asked, the row of its Run tells you instead.
+
+### Look back at what was decided
+
+Choose **History** in **Inbox** to see your earlier answers and approvals, newest first, and those somebody gave for you. Open one to read the question, the answer and what came of it: what the agent said and which files it changed.
+
+While the work still uses your answer, you can choose **Correct it**, change the answer and send it. The Session that worked with the first answer gets the correction as a message, and the first answer stays readable. If it's too late or you can't write to that Session, the page says why.
+
+Two things can be missing. When a Session can't be opened, for example because its Home is offline, History says how many are left out. When the details of a request are no longer kept, choose **Open the session** to find it in the conversation.
 
 ### Send a secret to Session commands
 
@@ -96,26 +180,26 @@ A Workflow can use the **Request a secret** Action for its bound Session. Provid
 
 On a Machine somebody shared with you, only you can answer a request from your own Session. If your agent runs there as the Machine's own user, the request says before you send that people with access to that Machine can read the secret too.
 
-A successful request gives the agent a private file locator and the variable name. Happier removes the file at normal Session end or archive. If Happier restarts on that Machine in between, the request stays open and you can still answer it, but a file delivered before the restart isn't removed automatically. To answer an existing request in a terminal on the target Machine, run `happier actions invoke approval.request.decide --artifact-id <approval-id> --decision approve`. Happier can prompt without echoing the value. Remote and non-interactive CLI invocations give you the app approval route.
+A successful request gives the agent a private file locator and the variable name. Happier removes the file at normal Session end or archive. If Happier restarts while the Session is still running, you can still answer the request. Happier attempts to remove previously delivered files when it confirms the Session has ended. To answer an existing request in a terminal on the target Machine, run `happier actions invoke approval.request.decide --artifact-id <approval-id> --decision approve`. Happier can prompt without echoing the value. Remote and non-interactive CLI invocations give you the app approval route.
 
-### Work attention, Settle, and Snooze
+### Work attention, Settle, and Later
 
 In 0.3 development, Inbox brings together reporting sessions and followed Execution Runs that need your review under **Needs you**, grouped under their root work when available (a reporting relation never grants permission to answer another Account's requests). Selecting a row opens its detail beside the list on wide screens or on a detail screen on phones. If an attention source is unavailable, Inbox reports it rather than claiming you are caught up; stale requests require a fresh read before answering.
 
 **Stalled** flags a worker whose machine went offline with a turn in flight—inspect the session and restore connectivity before retrying. See [Work](/sessions/work).
 
 - **Settle** clears your attention standing and marks the session read without stopping work, archiving, answering a permission request, or changing another viewer's read state. New activity or an actionable request can still bring it back. If the read update fails after clearing attention, the row shows the read error. You can mark the session read or retry Settle.
-- **Snooze** sets a future reminder time without affecting execution; removing the reminder cancels it. Notices support the same private reminders; when a failing service recovers or fails again, you see it at once. Review attention rows support the same private reminders, moving to **Updates** until due and returning to **Needs you** if a decision is still pending. See [Session read and unread state](/organize/session-read-state).
+- **Later** in **Inbox**, or **Remind me** on a Session row, sets a future reminder time without affecting execution; removing the reminder cancels it. Notices support the same private reminders; when a failing service recovers or fails again, you see it at once. Review attention rows support the same private reminders, moving to **Updates** until due and returning to **Needs you** if a decision is still pending. See [Session read and unread state](/organize/session-read-state).
 - If an agent replaces a question while you are answering, Happier keeps your unsent draft for reference so you can review the replacement before replying.
 - If the browser closes while carrying out an approval, reopen its details in the same browser profile; when Happier detects an interrupted execution, it records an unknown outcome so you can check the target before retrying.
 
-In 0.3 development builds, hover or focus a Session row to reach **Settle** and **Snooze**. On a phone, use the leading swipe actions or long-press for the row menu.
+In 0.3 development builds, hover or focus a Session row to reach **Settle** and **Remind me**. On a phone, use the leading swipe actions or long-press for the row menu.
 
-These Inbox, Settle, Snooze, approval, and permission-answer flows are also exposed through [Host Actions](/plugins/api/host-actions) (invocable via `happier actions invoke <action-id> --input-json '<json>'`, including reading the current relay's automation attention items). Agent and MCP permission-answer calls require approval by default unless waived in Actions settings, and requesting approval never supplies the human decision itself. See also [Approval reviewer](/sessions/approval-reviewer).
+These Inbox, Settle, Later, approval, and permission-answer flows are also exposed through [Host Actions](/plugins/api/host-actions) (invocable via `happier actions invoke <action-id> --input-json '<json>'`, including reading the current relay's automation attention items). Agent and MCP permission-answer calls require approval by default unless waived in Actions settings, and requesting approval never supplies the human decision itself. See also [Approval reviewer](/sessions/approval-reviewer).
 
 ### Reviewed prompt edits
 
-A prompt-document update can carry the revision read for its reviewed change. If someone edits the document before execution, Happier returns a conflict and keeps the winning content rather than silently rebasing. Prompt edits proposed by automation default to **Ask first** under Actions approval; **Allowed** applies to that Action on its exact surface across sessions. Decisions require authenticated human authority, and only the execution result confirms the save.
+When you open the document from a passage approval, Happier returns to the Home that owns the document. A prompt-document update can carry the revision read for its reviewed change. If someone edits the document before execution, Happier returns a conflict and keeps the winning content rather than silently rebasing. Prompt edits proposed by automation default to **Ask first** under Actions approval; **Allowed** applies to that Action on its exact surface across sessions. Decisions require authenticated human authority, and only the execution result confirms the save.
 
 ### Shared Bot confirmation in 0.3 development
 

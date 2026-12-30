@@ -18,6 +18,7 @@ import { createPluginActionExecutor } from '@/session/actions/createDaemonPlugin
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approvals/targetActionCurrentIntent';
 import { projectExecutablePluginToolCatalog } from '@/plugins/runtime/toolCatalog';
+import { createHappierActionIngressExecutor } from '@/agent/permissions/happierActionPermission';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { createHappierToolInventory } from '@/agent/tools/happierTools/listBuiltInHappierTools';
 import { prepareHappierMcpToolInventory, registerHappierMcpBuiltInTools } from './registerHappierMcpBuiltInTools';
@@ -93,9 +94,15 @@ describe('pending approval through real MCP and the shared native/plugin Action 
             toolExposure: { agent: 'direct', mcp: 'direct', cli: 'direct' } },
           { id: 'other', title: 'Other binding', scopes: ['global'], surfaces: ['mcp'],
             execution: { target: 'daemon' }, dangerLevel: 'safe', inputSchema,
-            tool: { name: 'qa_pending_other' }, toolExposure: { mcp: 'direct' } }],
+            tool: { name: 'qa_pending_other' }, toolExposure: { mcp: 'direct' } },
+          { id: 'inspect', title: 'Read label', scopes: ['global'], surfaces: ['agent'],
+            execution: { target: 'daemon' }, dangerLevel: 'safe', readOnly: true, inputSchema, resultSchema: inputSchema }],
         } }),
-        files: { 'daemon.mjs': 'export function activate(api) { api.actions.register("publish", async () => { throw new Error("Unapproved handler must not run"); }); api.actions.register("other", async input => input); }' },
+        files: { 'daemon.mjs': `export function activate(api) {
+          api.actions.register("publish", async () => { throw new Error("Unapproved handler must not run"); });
+          api.actions.register("other", async input => input);
+          api.actions.register("inspect", async input => input);
+        }` },
       }] });
     fixture = admitted;
     const runtime = admitted.registry;
@@ -124,12 +131,15 @@ describe('pending approval through real MCP and the shared native/plugin Action 
       }),
     };
     const listContributedActionDefinitions = createCommittedContributedActionDefinitionLister(discoveryScope);
+    const base = createActionExecutor({
+      listContributedActionDefinitions,
+      readContributedActionSchemas: createCommittedContributedActionSchemaReader(listContributedActionDefinitions),
+    });
     executor = createPluginActionExecutor({
-      base: createActionExecutor({
-        listContributedActionDefinitions,
-        readContributedActionSchemas: createCommittedContributedActionSchemaReader(listContributedActionDefinitions),
-      }),
-      requestPluginActionExecution: async (request, options) => executeContributedAction({
+      base,
+      requestPluginActionExecution: async (request, options, invocation) => request.actionId === 'action.spec.get'
+        ? { matched: true, result: await base.execute(request.actionId, request.input, invocation?.context) }
+        : executeContributedAction({
         runtimeRegistry: runtime, actionId: request.actionId, input: request.input,
         requestCurrentIntent: request => requestCurrentIntent({ ...request,
           reportUnavailable: reason => unavailableReasons.push(reason) }),
@@ -224,6 +234,28 @@ describe('pending approval through real MCP and the shared native/plugin Action 
       } finally { await client.close(); await server.close(); }
       expect(created).toBe(before + 3);
       expect(originReads - originReadsBefore).toBe(created - before);
+  });
+
+  it.each(['plan', 'read-only'] as const)('enforces %s at the generic Agent Action bridge', async mode => {
+    if (!executor) throw new Error('Expected admitted plugin runtime');
+    const before = created;
+    const ingress = createHappierActionIngressExecutor({ executor, callerIsSession: true,
+      readPermission: () => ({ mode, witness: null, sessionModeKind: mode === 'plan' ? 'plan' : null }),
+    });
+    const bridge = createActionToolExecutorBridge({ surface: 'agent', executor: ingress, prepareContributedToolInputAtExecution: true });
+    const input = { label: 'Reviewed label' };
+    const execute = (id: string) => bridge.executeActionByToolName('action_execute', {
+      actionId: `${pluginId}/actions/${id}`, input,
+    }, 'requesting-session');
+    const read = await execute('inspect');
+    expect(read, JSON.stringify(read)).toMatchObject({ ok: true, result: input });
+    const write = await execute('publish');
+    expect(write, JSON.stringify(write)).toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+    const removed = await execute('removed');
+    expect(removed, JSON.stringify(removed)).toMatchObject({
+      ok: false, details: { issues: [{ code: 'unknown_action', path: ['id'] }] },
+    });
+    expect(created).toBe(before);
   });
 
   it('preserves a captured requester Home instead of replacing it with the target Home', async () => {

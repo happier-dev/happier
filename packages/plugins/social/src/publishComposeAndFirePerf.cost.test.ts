@@ -230,7 +230,7 @@ function createHarness(options: Readonly<{
         at?: number;
     }> = {}) {
         return {
-            surface: 'agent',
+            surface: 'plugin',
             agentCaller: true,
             chosenMachine: { machineId: project.machineId, installationId: 'installation' },
             requesterAccount: { accountId: 'owner' },
@@ -303,7 +303,7 @@ describe('Social multi-target publishCompose & scheduled fire concurrency cost c
         });
         const host = await harness.openHost();
         try {
-            const result = await host.invokeAction(SOCIAL_ACTIONS.publish, {
+            const result = await host.invokeAction(SOCIAL_ACTIONS.publishOnComputer, {
                 targets: [
                     { account: mastodonAlpha, parts: [{ text: 'Alpha release' }] },
                     { account: blueskyGamma, parts: [{ text: 'Gamma release' }] },
@@ -362,7 +362,7 @@ describe('Social multi-target publishCompose & scheduled fire concurrency cost c
         });
         const host = await harness.openHost();
         try {
-            const result = await host.invokeAction(SOCIAL_ACTIONS.publish, {
+            const result = await host.invokeAction(SOCIAL_ACTIONS.publishOnComputer, {
                 targets: [
                     { account: mastodonAlpha, parts: [{ text: 'Alpha post' }] },
                     { account: xBeta, parts: [{ text: 'Beta rejected' }] },
@@ -402,7 +402,7 @@ describe('Social multi-target publishCompose & scheduled fire concurrency cost c
         try {
             const preAborted = new AbortController();
             preAborted.abort(new Error('already_cancelled'));
-            await expect(preHost.invokeAction(SOCIAL_ACTIONS.publish, {
+            await expect(preHost.invokeAction(SOCIAL_ACTIONS.publishOnComputer, {
                 targets: [
                     { account: mastodonAlpha, parts: [{ text: 'Alpha' }] },
                     { account: xBeta, parts: [{ text: 'Beta' }] },
@@ -421,7 +421,7 @@ describe('Social multi-target publishCompose & scheduled fire concurrency cost c
         const midHost = await midHarness.openHost();
         try {
             const controller = new AbortController();
-            const pending = midHost.invokeAction(SOCIAL_ACTIONS.publish, {
+            const pending = midHost.invokeAction(SOCIAL_ACTIONS.publishOnComputer, {
                 targets: [
                     { account: mastodonAlpha, parts: [{ text: 'Alpha' }] },
                     { account: xBeta, parts: [{ text: 'Beta' }] },
@@ -458,7 +458,7 @@ describe('Social multi-target publishCompose & scheduled fire concurrency cost c
         const host = await harness.openHost();
         const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
         try {
-            const scheduled = await host.invokeAction(SOCIAL_ACTIONS.schedule, {
+            const scheduled = await host.invokeAction(SOCIAL_ACTIONS.scheduleOnComputer, {
                 project,
                 scheduledAt: 2000,
                 targets: [
@@ -519,7 +519,7 @@ describe('Social multi-target publishCompose & scheduled fire concurrency cost c
         const host = await harness.openHost();
         const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
         try {
-            await host.invokeAction(SOCIAL_ACTIONS.schedule, {
+            await host.invokeAction(SOCIAL_ACTIONS.scheduleOnComputer, {
                 project,
                 scheduledAt: 2000,
                 targets: [

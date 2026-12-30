@@ -1,3 +1,4 @@
+import { DATABASE_TEST_TIMEOUT_MS } from '../../../../scripts/testing/vitestDatabaseTimeout';
 import { describe, expect, it, vi } from 'vitest';
 import { Hash } from 'node:crypto';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
@@ -12,6 +13,7 @@ import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-s
 import { CapturedDatabaseFindingV1Schema } from '@happier-dev/database-protocol';
 import { otlpSchema } from './otlp/schema.js';
 import { createCaptureRuntime } from './runtime.js';
+import { readKeyFlowWindow } from './health.js';
 import { createCaptureReader } from './read.js';
 import { countCapturedQueryExecutions } from './analysis/requests.js';
 import { captureMigrations } from './store/capture.js';
@@ -33,7 +35,7 @@ const worktreeDatabaseMember = { kind: 'worktree', accountId: 'account', install
 } satisfies PluginWorktreeDatabaseMemberV1;
 const worktreeDatabaseMemberKey = createCanonicalJsonSigningInput(worktreeDatabaseMember);
 const worktreeFindingSubjects = new Map([[worktreeDatabaseMemberKey,
-    async () => projectAutomationDatabaseFindingSubjectV1(worktreeSource.serverId, worktreeDatabaseMember)]]);
+    async () => ({ subject: projectAutomationDatabaseFindingSubjectV1(worktreeSource.serverId, worktreeDatabaseMember) })]]);
 function traceRequest(id = spanId) {
     return { resourceSpans: [{ resource: { attributes: [
         { key: 'service.version', value: { stringValue: 'build-123' } },
@@ -375,6 +377,40 @@ describe('capture runtime through real HTTP and SQLite', () => {
             await receiver.release();
             f.close();
         }
+    });
+
+    it('rejects unsupported OTLP points without invalidating retained Key flow measurements', { timeout: DATABASE_TEST_TIMEOUT_MS }, async () => {
+        const f = await fixture();
+        const receiver = await f.runtime.acquireReceiver({
+            port: 0, context: { partition: 'environment:app', capabilities: { metrics: true } },
+        });
+        const point = { timeUnixNano: '1700000000100000000', asInt: '128' };
+        const send = (metric: unknown) => post(receiver.endpoint, 'metrics', { resourceMetrics: [{
+            resource: { attributes: [{ key: 'service.name', value: { stringValue: 'worker' } }] },
+            scopeMetrics: [{ metrics: [{ name: 'v8js.memory.heap.used', unit: 'By',
+                gauge: { dataPoints: [point] },
+            }, metric] }],
+        }] });
+        const read = () => readKeyFlowWindow(f.runtime, { environmentId: 'app', serviceName: 'worker',
+            since: 1_700_000_000_000, until: 1_700_000_001_000,
+            measure: { kind: 'runtime', metricName: 'v8js.memory.heap.used', statistic: 'latest' },
+        });
+        try {
+            const unsupported = await send({ name: 'job.duration', unit: 's',
+                summary: { dataPoints: [{ timeUnixNano: point.timeUnixNano, count: '1', sum: 0.1,
+                    quantileValues: [{ quantile: 0.5, value: 0.1 }] }] },
+            });
+            expect(unsupported.status).toBe(200);
+            expect(await unsupported.json()).toMatchObject({ partialSuccess: { rejectedDataPoints: '1' } });
+            expect((await read()).measurements).toMatchObject({ value: 128, completeness: 'complete', reasons: [] });
+
+            const malformed = await send({ name: 'v8js.memory.heap.used', unit: 'By',
+                gauge: { dataPoints: [{ ...point, timeUnixNano: '0' }] },
+            });
+            expect(malformed.status).toBe(200);
+            expect(await malformed.json()).toMatchObject({ partialSuccess: { rejectedDataPoints: '1' } });
+            expect((await read()).measurements).toMatchObject({ completeness: 'unknown', reasons: ['capture_coverage_lost'] });
+        } finally { await receiver.release(); f.close(); }
     });
 
     it('acknowledges and retains overlapping trace, log and metric exports without replay', async () => {

@@ -34,6 +34,8 @@ export type AgentSetupFormProps = Readonly<{
     agentId: string;
     definitionId?: string;
     layout: 'full' | 'compact';
+    agent?: MachineAgent | null;
+    onSelectSessionAccount?: (...args: Parameters<AgentSetupFormHandlers['onUseService']>) => Promise<void>;
     /** Ready: start a session with this agent here. */
     onStartSession?: (agent: MachineAgent) => void;
     onSetUpAnother?: () => void;
@@ -54,7 +56,8 @@ export type AgentSetupFormProps = Readonly<{
  */
 export const AgentSetupForm = React.memo(function AgentSetupForm(props: AgentSetupFormProps) {
     const target = { serverId: props.serverId, machineId: props.machineId, agentId: props.agentId, definitionId: props.definitionId };
-    const agent = useMachineAgent(target);
+    const inventoryAgent = useMachineAgent({ ...target, enabled: props.agent === undefined });
+    const agent = props.agent === undefined ? inventoryAgent : props.agent;
     const canManage = useServerScopedMachine(props.serverId, props.machineId, canManageMachine);
     const installJob = useAgentInstallJob(target);
     const refreshMachine = useRefreshMachineAgents(props.serverId);
@@ -80,12 +83,6 @@ export const AgentSetupForm = React.memo(function AgentSetupForm(props: AgentSet
         if (terminalHost) terminalHost.open(terminalTarget);
         else showAgentSignInTerminalSheet(terminalTarget);
     }, [props.agentId, props.definitionId, props.machineId, props.machineName, props.serverId, terminalHost]);
-    // A login into an OS user other people use is confirmed before it launches; the terminal opens once it may.
-    const agentTitle = agent?.title ?? props.agentId;
-    const reviewNativeSignInLaunch = React.useMemo(() => reviewMachineSignInLaunch({ tool: agentTitle, account: agentTitle,
-        machine: props.machineName, hostUser, owner, onLaunch: openTerminal }), [agentTitle, hostUser, openTerminal, owner, props.machineName]);
-    const signIn = useAgentSignIn(target, { reviewNativeSignInLaunch });
-
     const selectCredential = React.useCallback(async (serviceId: string | null, selection?: ConnectedServiceSessionSelection) => {
         const current = agentRef.current;
         if (!current || !execution.isCurrent()) return false;
@@ -98,6 +95,23 @@ export const AgentSetupForm = React.memo(function AgentSetupForm(props: AgentSet
         if (!execution.isCurrent()) return;
         alertConnectedServiceSettingsFailure(error);
     }, [execution.isCurrent]);
+
+    const launchNativeSignIn = React.useCallback(async () => {
+        try {
+            // Session setup has already chosen native sign-in. Machine setup saves that default here.
+            const mayStart = props.onSelectSessionAccount ? execution.isCurrent() : await selectCredential(null);
+            if (!mayStart) return false;
+            openTerminal();
+            return true;
+        } catch (error) {
+            credentialFailure(error);
+            return false;
+        }
+    }, [credentialFailure, execution.isCurrent, openTerminal, props.onSelectSessionAccount, selectCredential]);
+    const agentTitle = agent?.title ?? props.agentId;
+    const reviewNativeSignInLaunch = React.useMemo(() => reviewMachineSignInLaunch({ tool: agentTitle, account: agentTitle,
+        machine: props.machineName, hostUser, owner, onLaunch: launchNativeSignIn }), [agentTitle, hostUser, launchNativeSignIn, owner, props.machineName]);
+    const signIn = useAgentSignIn(target, { reviewNativeSignInLaunch });
 
     const install = React.useCallback((intent: 'install' | 'update' | 'uninstall') => {
         const current = agentRef.current;
@@ -121,7 +135,15 @@ export const AgentSetupForm = React.memo(function AgentSetupForm(props: AgentSet
         },
         onOpenGuide: (url) => { fireAndForget(openExternalUrl(url), { tag: 'AgentSetupForm.guide' }); },
         onUseService: (serviceId, selection) => {
-            fireAndForget(selectCredential(serviceId, selection), { tag: 'AgentSetupForm.selectCredential', onError: credentialFailure });
+            fireAndForget((async () => {
+                if (!props.onSelectSessionAccount) {
+                    await selectCredential(serviceId, selection);
+                    return;
+                }
+                if (!execution.isCurrent()) return;
+                await props.onSelectSessionAccount(serviceId, selection);
+                props.onLeave?.();
+            })(), { tag: 'AgentSetupForm.selectCredential', onError: credentialFailure });
         },
         onConnectService: (serviceId) => {
             // Connecting is the connected-services owner's flow; surfaces with it in place pass it in.
@@ -146,10 +168,7 @@ export const AgentSetupForm = React.memo(function AgentSetupForm(props: AgentSet
             }
         },
         onOpenNativeSignIn: (launchId) => {
-            fireAndForget((async () => {
-                if (!await selectCredential(null)) return;
-                fireAndForget(signIn.start(launchId), { tag: 'AgentSetupForm.signIn' });
-            })(), { tag: 'AgentSetupForm.selectNativeCredential', onError: credentialFailure });
+            fireAndForget(signIn.start(launchId), { tag: 'AgentSetupForm.signIn' });
         },
         onShowTerminal: openTerminal,
         onCancelSignIn: () => {
@@ -160,7 +179,7 @@ export const AgentSetupForm = React.memo(function AgentSetupForm(props: AgentSet
         },
         ...(props.onStartSession ? { onStartSession: () => { if (agentRef.current) props.onStartSession?.(agentRef.current); } } : {}),
         ...(props.onSetUpAnother ? { onSetUpAnother: props.onSetUpAnother } : {}),
-    }), [canManage, credentialFailure, execution.binding, install, installJob, openTerminal, props.agentId, props.definitionId, props.machineId, props.onConnectService, props.onInstallationChecked, props.onLeave, props.onSetUpAnother, props.onStartSession, props.serverId, refreshMachine, router, selectCredential, signIn, terminalHost]);
+    }), [canManage, credentialFailure, execution.binding, execution.isCurrent, install, installJob, openTerminal, props.agentId, props.definitionId, props.machineId, props.onConnectService, props.onInstallationChecked, props.onLeave, props.onSelectSessionAccount, props.onSetUpAnother, props.onStartSession, props.serverId, refreshMachine, router, selectCredential, signIn, terminalHost]);
 
     if (!agent) return null;
     return (

@@ -109,7 +109,11 @@ function RequestDetail(props: Readonly<{ request: NetworkRequest; testID: string
                 />
             ))}
             {props.request.kind === 'http' ? (
-                <BrowserNetworkRequestExtras requestId={props.request.requestId} testID={props.testID} />
+                <BrowserNetworkRequestExtras
+                    requestId={props.request.detailRequestId}
+                    requestFinished={props.request.finished !== undefined}
+                    testID={props.testID}
+                />
             ) : null}
         </View>
     );

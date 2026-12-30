@@ -11,7 +11,7 @@ type SourcePlugin = Readonly<{
 
 function workspaceSourcesPlugin(config: { plugins?: unknown[] }): SourcePlugin | undefined {
     return config.plugins?.find((candidate): candidate is SourcePlugin => (
-        Boolean(candidate)
+        candidate !== null
         && typeof candidate === 'object'
         && 'name' in candidate
         && candidate.name === 'happier-server-workspace-package-sources'
@@ -36,9 +36,13 @@ describe('server source validation', () => {
         }
     });
 
-    it('does not retain a first-party package alias beside the source resolver', () => {
+    it('keeps workspace package imports on the source resolver when using App aliases', () => {
         for (const config of [integrationConfig, externalSessionMaterializeConfig]) {
-            expect(config.resolve?.alias ?? []).toEqual([]);
+            const aliases = config.resolve?.alias ?? [];
+            const matchers = Array.isArray(aliases) ? aliases.map(({ find }) => find) : Object.keys(aliases);
+            expect(matchers.filter(find => (
+                /@happier-dev|privacy-kit/.test(typeof find === 'string' ? find : find.source)
+            ))).toEqual([]);
         }
     });
 

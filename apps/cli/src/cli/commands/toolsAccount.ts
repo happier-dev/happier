@@ -16,17 +16,20 @@ import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/
 import type { ActionId, ActionsSettingsV1, FeatureId } from '@happier-dev/protocol';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
-import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readMcpExecutionSource, refuseMcpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
 import { configuration } from '@/configuration';
 import { readAgentShellSignInRefusal } from '@/session/actions/agentShellAction';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { readServerIdentityIdFromFeaturesSnapshot, refreshServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SESSION_TOOLS_CALL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SessionToolsSearchInputV1Schema, SessionToolsDescribeInputV1Schema,
-  SessionToolsCallInputV1Schema, SessionToolsCallOutputV1Schema } from '@happier-dev/protocol/actions/specs/sessionTools';
+  SessionToolsCallInputV1Schema } from '@happier-dev/protocol/actions/specs/sessionTools';
+import type { ResolvedSessionTransportTarget } from '@/session/services/resolveSessionTransportContext';
 import type { ScriptToolConnection } from './toolsRun';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type BuiltInToolEntry = Awaited<ReturnType<typeof listBuiltInHappierTools>>[number];
 type CustomToolEntry = Awaited<ReturnType<typeof listResolvedCustomHappierTools>>['tools'][number];
@@ -89,38 +92,41 @@ async function resolveToolsBaseContext(
   deps: ToolsCommandDeps,
 ): Promise<{ credentials: StoredCredentials; sessionId: string | null; directory: string }> {
   const credentials = await deps.readCredentials();
-  if (!credentials) throw new Error('Not authenticated. Run "happier auth login" first.');
+  if (!credentials) throw new Error(`Not authenticated. Run "${readCliToolName()} auth login" first.`);
   return { credentials, sessionId: request.sessionId, directory: request.directory };
 }
 
+function isAccountApiToken(credentials: StoredCredentials): boolean {
+  return credentials.credentialProvenance === 'api_token' && !('requesterSessionCredentialScope' in credentials);
+}
+
 async function resolveCustomToolsRuntimeContext(request: ToolsRequestContext, deps: ToolsCommandDeps,
-  options?: Readonly<{ requireSessionId?: boolean; signal?: AbortSignal; credentials?: StoredCredentials;
-    onlyServerName?: string;
-    readCodeMode?: (features: CliServerFeaturesSnapshot | undefined) => void }>): Promise<{
+  options?: Readonly<{ invocation?: 'call' | 'script'; signal?: AbortSignal; onlyServerName?: string;
+    readCodeMode?: (features: CliServerFeaturesSnapshot | undefined) => void;
+    base?: Awaited<ReturnType<typeof resolveToolsBaseContext>>;
+  }>): Promise<{
   credentials: StoredCredentials;
-  sessionId: string | null;
-  directory: string;
+  target?: ResolvedSessionTransportTarget;
   mcpServers: Awaited<ReturnType<typeof resolveCustomHappierToolsContext>>['mcpServers'];
   sessionConnections?: Awaited<ReturnType<typeof resolveCustomHappierToolsContext>>['sessionConnections'];
   settingsByName?: Awaited<ReturnType<typeof resolveCustomHappierToolsContext>>['settingsByName'];
   prepareTransport?: Awaited<ReturnType<typeof resolveCustomHappierToolsContext>>['prepareTransport'];
+  materializationWarnings: Awaited<ReturnType<typeof resolveCustomHappierToolsContext>>['warnings'];
   accountSettings: Awaited<ReturnType<typeof bootstrapAccountSettingsContext>>['settings'];
   operationContext: SavedSecretOperationContextV1;
   cleanup: () => void;
+  readCustomCallRefusal: () => ActionExecuteFailure | null;
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
 }> {
-  const { credentials, sessionId, directory } = options?.credentials
-    ? { credentials: options.credentials, sessionId: request.sessionId, directory: request.directory }
-    : await resolveToolsBaseContext(request, deps);
+  const { credentials, sessionId, directory } = options?.base ?? await resolveToolsBaseContext(request, deps);
   // The person's own MCP servers and saved keys. Only an API token somebody named is a caller of its own.
   if (credentials.credentialProvenance !== 'api_token') {
     const refusal = await readAgentShellSignInRefusal(credentials);
     if (refusal) throw Object.assign(new Error(`${refusal} Use this Session's own Happier tools.`), { code: 'access_denied' });
   }
-  if (options?.requireSessionId && !sessionId) throw new Error('Missing required flag: --session-id');
+  if (options?.invocation && !sessionId) throw new Error('Missing required flag: --session-id');
   const localWorkflow = request.surface === 'cli';
-  const accountAutomation = localWorkflow && credentials.credentialProvenance === 'api_token'
-    && !('requesterSessionCredentialScope' in credentials);
+  const accountAutomation = localWorkflow && isAccountApiToken(credentials);
   const serverHttpBaseUrl = resolveServerHttpBaseUrl();
   const serverId = configuration.activeServerId;
   const isHomeCurrent = () => configuration.activeServerId === serverId;
@@ -132,6 +138,21 @@ async function resolveCustomToolsRuntimeContext(request: ToolsRequestContext, de
     machineMetadata: initialMachineMetadata,
     ...(request.json ? { suppressMachineRegistrationRecoveryLogs: true } : {}),
   }));
+  const resolveTarget = async (id: string): Promise<ResolvedSessionTransportTarget> => {
+    const { resolveSessionTransportContext } = await import('@/session/services/resolveSessionTransportContext');
+    const resolved = await withHeldHome(() => resolveSessionTransportContext({
+      reason: 'session-action', credentials, idOrPrefix: id, signal: options?.signal,
+    }));
+    if (!resolved.ok) {
+      if (options?.invocation === 'script') {
+        const { refuseToolsScript } = await import('./toolsRun');
+        return refuseToolsScript(resolved.code, resolved.code);
+      }
+      throw Object.assign(new Error(resolved.code), { code: resolved.code });
+    }
+    return resolved;
+  };
+  let target: ResolvedSessionTransportTarget | undefined;
   let serverFeatures: CliServerFeaturesSnapshot | undefined;
   let apiSource: Awaited<ReturnType<typeof readMcpExecutionSource>> | null = null;
   let accountSettingsContext: Awaited<ReturnType<typeof loadFreshMcpAccountSettingsContext>>;
@@ -145,12 +166,15 @@ async function resolveCustomToolsRuntimeContext(request: ToolsRequestContext, de
       })),
       withHeldHome(() => loadFreshMcpAccountSettingsContext(credentials, deps)),
     ]);
-  } else if (options?.readCodeMode) {
-    [serverFeatures, accountSettingsContext] = await Promise.all([
-      withHeldHome(() => api.getServerFeaturesSnapshot({ refresh: true, signal: options?.signal })),
+  } else if (options?.readCodeMode && sessionId) {
+    const { readCodeMode } = options;
+    [target, accountSettingsContext] = await Promise.all([
+      withHeldHome(() => api.getServerFeaturesSnapshot({ refresh: true, signal: options?.signal })).then(snapshot => {
+        readCodeMode(snapshot);
+        return resolveTarget(sessionId);
+      }),
       withHeldHome(() => loadFreshMcpAccountSettingsContext(credentials, deps)),
     ]);
-    options.readCodeMode(serverFeatures);
   } else if (request.surface === 'agent' && sessionId) {
     [serverFeatures, accountSettingsContext] = await Promise.all([
       withHeldHome(() => api.getServerFeaturesSnapshot({ refresh: true, signal: options?.signal }).catch(() => undefined)),
@@ -158,6 +182,10 @@ async function resolveCustomToolsRuntimeContext(request: ToolsRequestContext, de
     ]);
   } else {
     accountSettingsContext = await withHeldHome(() => loadFreshMcpAccountSettingsContext(credentials, deps));
+  }
+  const automationGrant = apiSource?.kind === 'requester' ? apiSource.automationGrant : undefined;
+  if (!target && sessionId && (options?.invocation === 'script' || (options?.invocation === 'call' && automationGrant))) {
+    target = await resolveTarget(sessionId);
   }
   const customContext = await withHeldHome(() => deps.resolveCustomHappierToolsContext({
     credentials,
@@ -178,13 +206,20 @@ async function resolveCustomToolsRuntimeContext(request: ToolsRequestContext, de
   }));
   const serverFeaturesSnapshot = request.surface === 'agent' && sessionId ? serverFeatures : undefined;
   return {
+    readCustomCallRefusal() {
+      if (!automationGrant) return null;
+      const admission = evaluateApiTokenGrantV1({ grant: automationGrant, actionId: SESSION_TOOLS_CALL_ACTION_ID_V1,
+        surface: 'api', target: target ? { kind: 'session', sessionId: target.sessionId } : null, targetMachineId: machineId });
+      return admission.ok ? null : { ok: false, errorCode: 'credential_scope_denied', error: 'API Token cannot call this tool.',
+        details: { reason: admission.reason } };
+    },
     credentials,
-    sessionId,
-    directory,
+    target,
     mcpServers: customContext.mcpServers,
     sessionConnections: customContext.sessionConnections,
     settingsByName: customContext.settingsByName,
     prepareTransport: customContext.prepareTransport,
+    materializationWarnings: customContext.warnings,
     accountSettings: accountSettingsContext.settings,
     operationContext: accountSettingsContext.operationContext,
     cleanup: customContext.cleanup,
@@ -192,54 +227,63 @@ async function resolveCustomToolsRuntimeContext(request: ToolsRequestContext, de
   };
 }
 
-/** The human CLI keeps its Account authority and reuses the existing CLI Action harness. */
+/** Use the CLI Action harness with the invocation's own credentials. */
 export async function connectAccountToolScript(request: Omit<ToolsRequestContext, 'surface'>, signal: AbortSignal,
   overrides?: Partial<ToolsCommandDeps>): Promise<ScriptToolConnection> {
   const deps = resolveToolsCommandDeps(overrides);
   const [
-    { refuseToolsScript }, { openCliHappierToolActionHarness }, { resolveSessionTransportContext },
+    { refuseToolsScript }, { openCliHappierToolActionHarness },
     { createSessionCustomMcpClientPool }, { createSessionMcpCustomToolsBridge }, { bindSessionToolActions }, { SESSION_TOOL_OPERATION_IDS },
   ] = await Promise.all([
-    import('./toolsRun'), import('@/agent/tools/happierTools/callBuiltInHappierTool'), import('@/session/services/resolveSessionTransportContext'),
+    import('./toolsRun'), import('@/agent/tools/happierTools/callBuiltInHappierTool'),
     import('@/agent/tools/happierTools/customMcp/sessionCustomMcpClientPool'), import('@/mcp/runtime/sessionMcpToolsBridge'),
     import('@/mcp/runtime/sessionToolActions'), import('./toolsSessionMcp'),
   ]);
   if (!request.sessionId) return refuseToolsScript('invalid_arguments', 'Pass --session-id to select a Session.');
-  const credentials = await deps.readCredentials();
-  if (!credentials) throw new Error('Not authenticated. Run "happier auth login" first.');
-  const [contextResult, targetResult] = await Promise.allSettled([
-    resolveCustomToolsRuntimeContext({ ...request, surface: 'cli' }, deps, {
-      credentials,
-      signal,
-      readCodeMode(snapshot) {
-        if (snapshot?.status !== 'ready' || readServerEnabledBit(snapshot.features, 'sessions.codeMode') !== true) {
-          refuseToolsScript('feature_disabled', 'Script runner is disabled for this Home.');
-        }
-      },
-    }),
-    resolveSessionTransportContext({ reason: 'session-action', credentials, idOrPrefix: request.sessionId, signal }),
-  ]);
-  if (contextResult.status === 'rejected') throw contextResult.reason;
-  const context = contextResult.value;
-  const pool = createSessionCustomMcpClientPool({ processEnv: process.env, prepareTransport: context.prepareTransport,
-    isCurrent: context.operationContext.isCurrent, signal });
-  const close = async () => { try { await pool.dispose(); } finally { context.cleanup(); } };
+  const toolsRequest = { ...request, surface: 'cli' as const };
+  const base = await resolveToolsBaseContext(toolsRequest, deps);
+  const readCodeMode = (snapshot: CliServerFeaturesSnapshot | undefined) => {
+    if (snapshot?.status !== 'ready' || readServerEnabledBit(snapshot.features, 'sessions.codeMode') !== true) {
+      refuseToolsScript('feature_disabled', 'Script runner is disabled for this Home.');
+    }
+  };
+  const context = isAccountApiToken(base.credentials)
+    ? null
+    : await resolveCustomToolsRuntimeContext(toolsRequest, deps, { invocation: 'script', signal, readCodeMode, base });
+  // API-token Actions go through Home admission. The person's settings, MCP catalog and keys
+  // are only part of the signed-in MCP connection.
+  if (!context) readCodeMode(await refreshServerFeaturesSnapshot({ serverUrl: resolveServerHttpBaseUrl(), signal }));
+  const pool = context ? createSessionCustomMcpClientPool({ processEnv: process.env, prepareTransport: context.prepareTransport,
+    isCurrent: context.operationContext.isCurrent, signal }) : null;
+  const close = async () => { try { await pool?.dispose(); } finally { context?.cleanup(); } };
   try {
-    if (targetResult.status === 'rejected') throw targetResult.reason;
-    const target = targetResult.value;
-    if (!target.ok) return refuseToolsScript(target.code, target.code);
-    const harness = await openCliHappierToolActionHarness({ credentials: context.credentials, rawSession: target.rawSession,
-      readCredentials: deps.readCredentials, accountSettings: context.accountSettings });
+    const target = context?.target;
+    if (context && !target) return refuseToolsScript('invalid_arguments', 'Pass --session-id to select a Session.');
+    const harness = await openCliHappierToolActionHarness({
+      credentials: base.credentials,
+      rawSession: target?.rawSession ?? {},
+      readCredentials: deps.readCredentials,
+      ...(context ? { accountSettings: context.accountSettings } : { skipPolicySettingsBootstrap: true, pluginToolCatalog: [] }),
+    });
     if (!harness.ok) return refuseToolsScript(harness.errorCode, harness.error);
-    const servers = new Map(Object.entries(context.mcpServers).filter(([source]) => source !== 'happier')
+    const servers = new Map(Object.entries(context?.mcpServers ?? {}).filter(([source]) => source !== 'happier')
       .map(([source, config]) => [source, {
         id: source, source,
-        connection: context.sessionConnections?.[source] ?? { kind: 'stdio' as const, config },
-        settings: context.settingsByName?.[source],
+        connection: context?.sessionConnections?.[source] ?? { kind: 'stdio' as const, config },
+        settings: context?.settingsByName?.[source],
       }]));
-    const actions = bindSessionToolActions({ sessionId: target.sessionId, execute: harness.actionToolBridge.executeActionByToolName,
-      bridge: createSessionMcpCustomToolsBridge({ pool, readServers: () => servers,
-        isConfined: () => false, authorize: async () => ({ ok: true }) }),
+    const refuseAccountMcp = async (): Promise<never> => {
+      throw createActionExecuteFailureError({
+        ok: false, errorCode: 'credential_scope_denied', error: 'API tokens cannot access the Account’s MCP servers.',
+      });
+    };
+    const actions = bindSessionToolActions({
+      sessionId: target?.sessionId ?? request.sessionId,
+      execute: harness.actionToolBridge.executeActionByToolName,
+      bridge: pool
+        ? createSessionMcpCustomToolsBridge({ pool, readServers: () => servers, isConfined: () => false,
+          authorize: async () => ({ ok: true }) })
+        : { list: async () => ({ tools: [], warnings: [] }), describe: refuseAccountMcp, call: refuseAccountMcp },
     });
     return { close, execute: async (operation, input, activeSignal) => {
       if (!harness.actionToolBridge.isActionEnabled(SESSION_TOOL_OPERATION_IDS[operation])) {
@@ -247,13 +291,12 @@ export async function connectAccountToolScript(request: Omit<ToolsRequestContext
       }
       try {
         const ctx = { signal: activeSignal, surface: 'cli' as const };
-        if (operation === 'search') return { ok: true, result: await actions.sessionToolsSearch(SessionToolsSearchInputV1Schema.parse({ limit: null, ...input }), ctx) };
+        if (operation === 'search') return { ok: true, result: await actions.sessionToolsSearch(SessionToolsSearchInputV1Schema.parse(input), ctx) };
         if (operation === 'describe') return { ok: true, result: await actions.sessionToolsDescribe(SessionToolsDescribeInputV1Schema.parse(input), ctx) };
-        const result = SessionToolsCallOutputV1Schema.parse(await actions.sessionToolsCall(SessionToolsCallInputV1Schema.parse(input), ctx));
-        return result.ok ? result : { ok: false, error: result.errorCode, errorCode: result.errorCode, failureCause: result.refusalCause };
+        return await actions.callTool(SessionToolsCallInputV1Schema.parse(input), ctx);
       } catch (error) {
-        const failure = ActionExecuteFailureSchema.safeParse(error);
-        if (failure.success) return failure.data;
+        const failure = parseActionExecuteFailure(error);
+        if (failure) return failure;
         return { ok: false, errorCode: 'tool_failed', error: error instanceof Error ? error.message : 'Tool failed.' };
       }
     } };
@@ -263,10 +306,27 @@ export async function connectAccountToolScript(request: Omit<ToolsRequestContext
   }
 }
 
+function presentMaterializationWarning(warning: Awaited<ReturnType<typeof resolveCustomHappierToolsContext>>['warnings'][number]) {
+  const { serverName: source, code } = warning;
+  if (code === 'missing_value_ref') {
+    return { source, code, detail: warning.detail, error: `Missing configured value for ${warning.detail}.` };
+  }
+  if (warning.detail === 'mcp_sign_in_required') {
+    return {
+      source,
+      code: warning.detail,
+      error: 'Use this MCP server from within a Happier Session. If prompted, sign in under Settings > MCP servers in Happier.',
+    };
+  }
+  return { source, code, error: 'Invalid MCP server configuration.' };
+}
+
 export async function listAccountTools(request: ToolsRequestContext, overrides?: Partial<ToolsCommandDeps>): Promise<Readonly<{
   builtInTools: ReadonlyArray<BuiltInToolEntry>;
   customTools: ReadonlyArray<CustomToolEntry>;
-  warnings: Awaited<ReturnType<typeof listResolvedCustomHappierTools>>['warnings'];
+  warnings: ReadonlyArray<
+    Awaited<ReturnType<typeof listResolvedCustomHappierTools>>['warnings'][number] | ReturnType<typeof presentMaterializationWarning>
+  >;
 }>> {
   if (request.surface === 'agent') refuseMcpExecutionSource('session_requester_unavailable');
   const deps = resolveToolsCommandDeps(overrides);
@@ -289,7 +349,11 @@ export async function listAccountTools(request: ToolsRequestContext, overrides?:
       }),
     ]);
     if (!await context.operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
-    return { builtInTools, customTools, warnings };
+    return {
+      builtInTools,
+      customTools,
+      warnings: [...context.materializationWarnings.map(presentMaterializationWarning), ...warnings],
+    };
   } finally {
     context.cleanup();
   }
@@ -318,8 +382,17 @@ export async function callAccountTool(request: ToolsRequestContext & Readonly<{
     });
   }
   if (request.surface === 'agent') refuseMcpExecutionSource('session_requester_unavailable');
-  const context = await resolveCustomToolsRuntimeContext(request, deps, { requireSessionId: true, onlyServerName: request.source });
+  const context = await resolveCustomToolsRuntimeContext(request, deps, {
+    invocation: 'call', onlyServerName: request.source, signal: request.signal,
+  });
   try {
+    const refusal = context.readCustomCallRefusal();
+    if (refusal) return refusal;
+    const skipped = context.materializationWarnings.find(({ serverName }) => serverName === request.source);
+    if (skipped) {
+      const { code, error } = presentMaterializationWarning(skipped);
+      return { ok: false, errorCode: code, error };
+    }
     return await deps.callResolvedCustomHappierTool({
       source: request.source,
       toolName: request.toolName,

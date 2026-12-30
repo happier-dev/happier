@@ -43,7 +43,7 @@ import {
     relayAccessProviderUiCatalog,
     relayAccessProviderUsesPrerequisitesStep,
 } from './relayAccessUiCatalog';
-import { RelayAccessCredentialFields } from './RelayAccessCredentialFields';
+import { RelayAccessCredentialFields, useRelayAccessCredentialScopeAvailable } from './RelayAccessCredentialFields';
 import { useRelayAccessControl, type RelayAccessControlOptions } from './useRelayAccessControl';
 import { Icon } from '@/components/ui/icons/Icon';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
@@ -76,7 +76,6 @@ function readRelayAccessPromptUrl(snapshot: ReturnType<typeof readLatestSystemTa
 export type RelayAccessControlSectionProps = Readonly<{
     testID?: string;
     runner?: SystemTaskRunner;
-    onShareUrlChange?: (shareUrl: string | null) => void;
     serverProfileId?: string | null;
     upstreamUrl?: string | null;
     remoteHost?: RelayAccessControlOptions['remoteHost'];
@@ -169,14 +168,16 @@ export const RelayAccessControlSection = React.memo(function RelayAccessControlS
         setSelectedProviderId(next);
     }, [presentation, props.wizardSelectedProviderId, resolvedProviderId]);
 
+    const credentialScopeAvailable = useRelayAccessCredentialScopeAvailable(actionScope, presentation === 'wizard');
+    const canChooseCredentials = presentation !== 'wizard' || credentialScopeAvailable;
     const visibleProviderIds = React.useMemo(() => {
         if (props.forcedProviderId) {
-            return relayAccessProviderSupportsTarget(props.forcedProviderId, target)
+            return relayAccessProviderSupportsTarget(props.forcedProviderId, target, canChooseCredentials)
                 ? [props.forcedProviderId]
                 : [];
         }
-        return getAvailableRelayAccessProviderDescriptors().map((descriptor) => descriptor.id);
-    }, [props.forcedProviderId, target]);
+        return getAvailableRelayAccessProviderDescriptors(canChooseCredentials).map((descriptor) => descriptor.id);
+    }, [props.forcedProviderId, target, canChooseCredentials]);
 
     const selectedDescriptor = visibleProviderIds.includes(selectedProviderId)
         ? relayAccessProviderDescriptors.find((descriptor) => descriptor.id === selectedProviderId)
@@ -207,10 +208,6 @@ export const RelayAccessControlSection = React.memo(function RelayAccessControlS
         if (presentation !== 'wizard') return;
         props.onWizardSelectedProviderIdChange?.(selectedProviderId);
     }, [presentation, props.onWizardSelectedProviderIdChange, selectedProviderId]);
-
-    React.useEffect(() => {
-        props.onShareUrlChange?.(resolvedShareUrl);
-    }, [props.onShareUrlChange, resolvedShareUrl]);
 
     const relayAccessChannel = React.useMemo<AccessChannel>(() => {
         const providerId = resolvedProviderId ?? selectedProviderId;
@@ -347,13 +344,23 @@ export const RelayAccessControlSection = React.memo(function RelayAccessControlS
         || !selectedDefinition.isPrimaryDisabled({ needsSave: true, normalizedDraft, credentialRefs })
     );
 
+    const selectedProviderReady = resolvedConfigured && resolvedProviderId === selectedProviderId && (
+        selectedDescriptor?.homeSetupTaskKind !== 'secureAccess.tailscale.v1'
+        || (resolvedState === 'enabled' && resolvedShareUrl !== null)
+    );
+
     const handleWizardPrimaryPress = React.useCallback(async () => {
         if (presentation === 'wizard' && allowWizardDetailsRedirect && relayAccessProviderUsesPrerequisitesStep(selectedProviderId)) {
             props.onWizardRequestProviderDetails?.(selectedProviderId);
             return;
         }
         if (!selectedProviderNeedsDraftConfig) {
-            onRequestAdvance?.();
+            if (selectedProviderReady) {
+                onRequestAdvance?.();
+            } else {
+                setAdvanceAfterSaveRequested(true);
+                await refreshStatus();
+            }
             return;
         }
 
@@ -373,10 +380,12 @@ export const RelayAccessControlSection = React.memo(function RelayAccessControlS
         allowWizardDetailsRedirect,
         presentation,
         props.onWizardRequestProviderDetails,
+        refreshStatus,
         save,
         selectedProviderDraftValid,
         selectedProviderId,
         selectedProviderNeedsDraftConfig,
+        selectedProviderReady,
     ]);
 
     React.useEffect(() => {
@@ -386,15 +395,11 @@ export const RelayAccessControlSection = React.memo(function RelayAccessControlS
             setAdvanceAfterSaveRequested(false);
             return;
         }
-        if (!snapshot) {
-            return;
-        }
-        if (snapshot.configured === true && snapshot.providerId === selectedProviderId) {
+        if (selectedProviderReady) {
             setAdvanceAfterSaveRequested(false);
             onRequestAdvance?.();
-            return;
         }
-    }, [advanceAfterSaveRequested, isBusy, lastErrorMessage, onRequestAdvance, selectedProviderId, snapshot]);
+    }, [advanceAfterSaveRequested, isBusy, lastErrorMessage, onRequestAdvance, selectedProviderReady]);
 
     React.useEffect(() => {
         if (presentation !== 'wizard') return;

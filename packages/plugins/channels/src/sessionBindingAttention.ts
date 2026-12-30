@@ -18,6 +18,7 @@ export type ConversationSessionBindingAttentionReasonV1 =
   | 'providerCredentialInvalid'
   | 'providerPermissionMissing'
   | 'providerConfigurationInvalid'
+  | 'pollBlocked'
   | 'connectionDeleting'
   | 'connectionDisabled'
   | 'bindingDisabled'
@@ -45,6 +46,7 @@ const ATTENTION_REASONS: ReadonlySet<string> = new Set<ConversationSessionBindin
   'providerCredentialInvalid',
   'providerPermissionMissing',
   'providerConfigurationInvalid',
+  'pollBlocked',
   'connectionDeleting',
   'connectionDisabled',
   'bindingDisabled',
@@ -98,6 +100,18 @@ export function projectConversationSessionBindingAttention(input: Readonly<{
   if (connection.deletionState !== 'none') return attention('connectionDeleting');
   if (!connection.enabled) return attention('connectionDisabled');
   if (!binding.enabled) return attention('bindingDisabled');
+  const pollFailure = connection.attention.pollFailure;
+  if (pollFailure?.phase === 'blocked') {
+    const reason = pollFailure.evidence.kind === 'provider' ? pollFailure.evidence.reason : undefined;
+    switch (reason) {
+      case 'permissionMissing':
+        return attention('providerPermissionMissing');
+      case 'invalidConfiguration':
+        return attention('providerConfigurationInvalid');
+      default:
+        return attention('pollBlocked');
+    }
+  }
   if (input.transcriptHistoryGap === true) return attention('transcriptHistoryGap');
   return null;
 }

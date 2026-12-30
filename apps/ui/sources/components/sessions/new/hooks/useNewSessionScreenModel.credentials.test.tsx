@@ -10,6 +10,7 @@ import { AccountProfileSchema} from '@happier-dev/protocol/account/profile';
 import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/model-selection';
 import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities';
 import { MachinePublishedResourceSummaryV1Schema } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
@@ -19,10 +20,14 @@ import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-d
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { DEFAULT_SESSION_PRESET_ID } from '@happier-dev/protocol/profiles/visibilityV1';
 import { NewSessionEmbeddedHostProvider } from '../navigation/newSessionHost';
+import { NEW_SESSION_TRIGGERS_CHIP_KEY } from '../newSessionActionChipPlacements';
+import { buildNewSessionInitialAutomation } from '../modules/newSessionAutomationWhen';
 import type { NewSessionPathSelectionContentProps } from '../components/NewSessionPathSelectionContent';
 import { SelectionList, type SelectionListOption, type SelectionListProps } from '@/components/ui/selectionList';
+import { createConnectedServiceOptionId } from '../components/buildNewSessionConnectedServicesSelectionListModel';
 import { createDeferred, createMachineFixture, createPlainMachineRowFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { AcpCatalogRecordV1Schema, ACP_CATALOG_ROWS_ROUTE_V1, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema,
     ProfileReferenceGuardReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
@@ -45,7 +50,7 @@ import { readCachedDaemonMergedProjectionCacheEntry } from '@/agents/backendCata
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
-import { settingsDefaults } from '@/sync/domains/settings/settings';
+import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
 import { createEmptyCustomProfile } from '@/sync/domains/profiles/profileMutations';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { getSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
@@ -54,8 +59,11 @@ import type { NewSessionDraft } from '@/sync/domains/state/persistence';
 import { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
+import { getBundledAgentDeclaration } from '@/agents/catalog/catalog';
 import { refreshAcpCatalog } from '@/sync/engine/settings/acpCatalogEngine';
 import { refreshProfileCatalog } from '@/sync/engine/settings/profileCatalogEngine';
+import { awaitSavedSecretCatalogMetadata } from '@/sync/engine/settings/savedSecretCatalogEngine';
+import { resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { getProfileCatalogSnapshot } from '@/sync/store/settings/profileCatalogSnapshot';
 import { readAccountAgentProviderRequirements } from '@/providers/catalog/accountProviderDeclarations';
 import { createProviderModelProjectionFixture, createProviderModelProjectionGroupFixture } from '@/dev/testkit/harness/providerSettingsHarness';
@@ -170,17 +178,21 @@ afterEach(async () => { await standardCleanup(); await mountedConnection?.dispos
     rpc.mockReset(); storage.setState(initialState, true); authoringRoute.directory = '/repo'; authoringRoute.machineId = 'credential-devbox'; authoringRoute.agentType = 'claude'; authoringRoute.dataId = undefined; authoringRoute.prompt = 'hello'; });
 
 describe('New Session selected credential launch gate', () => {
-    it.each(['connected', 'native', 'docked'] as const)('admits model projection at the right time for the %s composer', async (source) => {
+    it.each(['connected', 'native', 'docked', 'chatgpt'] as const)('admits model projection at the right time for the %s composer', async (source) => {
         await prepareSessionDraftPersistenceStorage();
         mountedBridge = await loadSyncSingletonForTests();
         const accountId = `credential-model-source-${source}`;
-        const museService = { pluginId: 'happier.agent.muse', localId: 'muse-account' };
+        const accountService = source === 'chatgpt'
+            ? { pluginId: 'happier.agent.codex', localId: 'openai-codex' }
+            : { pluginId: 'happier.agent.muse', localId: 'muse-account' };
+        const serviceKey = `${accountService.pluginId}/${accountService.localId}`;
+        const accountTitle = source === 'chatgpt' ? 'ChatGPT' : 'Muse';
         const agentTargetKey = 'agent:happier.agent.codex/codex';
         const modelId = 'meta/muse-spark-1.3-contributor';
         const profile = AccountProfileSchema.parse({ id: accountId, connectedAccountsV4: [{
-            ref: { service: museService, accountId: 'work' }, revisionSemantics: 'revisioned', credentialRevision: `csr_${'a'.repeat(22)}`,
+            ref: { service: accountService, accountId: 'work' }, revisionSemantics: 'revisioned', credentialRevision: `csr_${'a'.repeat(22)}`,
             status: 'connected', kind: 'oauth', authenticationModeId: 'oauth', configurationReady: true, configurationRevision: null,
-            displayName: 'Muse', providerIdentity: {}, expiresAt: null,
+            displayName: accountTitle, providerIdentity: {}, expiresAt: null,
         }] });
         const http = createHomeHubArtifactHttpBoundary(accountId, profile, {
             machines: [createPlainMachineRowFixture({ id: 'credential-devbox', accountId })],
@@ -190,11 +202,13 @@ describe('New Session selected credential launch gate', () => {
         const purposeValue = { v: 1 as const, bindings: [] };
         const acpRecord = { v: 1 as const, definitions: [] };
         let secretMaterialReads = 0;
+        let spawnRequests = 0;
         const presets: Array<ReturnType<typeof createEmptyCustomProfile>> = [];
         mountedConnection = await restoreServerAccountForTest({ serverUrl: `https://${accountId}.test`, accountId,
             request: (input, init) => {
                 const path = new URL(String(input)).pathname;
                 if (path === '/v1/account/saved-secrets/resources/materials') secretMaterialReads++;
+                if (path === '/v1/actions/session.spawn_new') spawnRequests++;
                 const presetRows = createProfileCatalogHttpResponse(path, { profiles: presets, profileEnabledById: {} });
                 if (presetRows) return Promise.resolve(presetRows);
                 if (path === '/v1/features') return Promise.resolve(Response.json(features));
@@ -219,12 +233,12 @@ describe('New Session selected credential launch gate', () => {
         const codex = BUNDLED_CANONICAL_AGENT_DECLARATIONS.codex;
         if (!codex) throw new Error("Expected the bundled Codex agent");
         const descriptor = ConnectedAccountUiProjectionEntryV1Schema.parse({ ...connectedDescriptor,
-            id: 'muse-account', serviceId: 'muse-account', pluginId: museService.pluginId, title: 'Muse' });
+            id: accountService.localId, serviceId: accountService.localId, pluginId: accountService.pluginId, title: accountTitle });
         installConnectedAccountDescriptorProjection({ scopeKey: accountId, status: 'ready', conflicts: [], errorReason: null,
             descriptors: [descriptor] });
         const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
             familiesById: { connectedAccounts: { family: 'connectedAccounts', entriesById: {
-                'happier.agent.muse/muse-account': descriptor,
+                [serviceKey]: descriptor,
             } } }, agentsById: { codex: { id: 'codex', identity: codex.identity, title: 'Codex', isBuiltIn: true,
                 providerRequirements: codex.providerRequirements,
                 capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
@@ -253,8 +267,8 @@ describe('New Session selected credential launch gate', () => {
             agentType: 'codex', selectedProfileId: null, selectedSecretId: null,
             backendTarget: { kind: 'backend', backendId: 'codex' }, permissionMode: 'default', modelMode: 'default',
             acpSessionModeId: null, updatedAt: 1,
-            backendNewSessionOptionStateByTargetKey: source === 'connected' ? { [agentTargetKey]: { connectedServices: {
-                v: 2, bindingsByServiceId: { 'happier.agent.muse/muse-account': {
+            backendNewSessionOptionStateByTargetKey: source === 'connected' || source === 'chatgpt' ? { [agentTargetKey]: { connectedServices: {
+                v: 2, bindingsByServiceId: { [serviceKey]: {
                     source: 'connected', selection: 'profile', profileId: 'work',
                 } },
             } } } : {},
@@ -309,6 +323,44 @@ describe('New Session selected credential launch gate', () => {
                     expect(secretMaterialReads - materialReadsBeforePreset).toBe(0);
                 } finally { await hook.unmount(); }
             } finally { vi.unstubAllGlobals(); }
+            return;
+        }
+
+        if (source === 'chatgpt') {
+            const { NewSessionWizard } = await import('../components/NewSessionWizard');
+            function Composer() {
+                const boundaryRef = React.useRef(null);
+                const model = useNewSessionScreenModel({ draftId });
+                return model.variant === 'wizard'
+                    ? <NewSessionWizard {...model.wizardProps} popoverBoundaryRef={boundaryRef} />
+                    : null;
+            }
+            const screen = await renderScreen(<InjectedAuthProvider credentials={mountedConnection.credentials}>
+                <Composer />
+            </InjectedAuthProvider>);
+            onTestFinished(() => screen.unmount());
+            const send = 'new-session-composer-send';
+            await vi.waitFor(() => {
+                expect(screen.tree.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(false);
+                expect(screen.getTextContent()).toContain(t('session.startFailure.modelSelectionRequired'));
+            });
+            // A phone wraps the sentence instead of cutting off what is missing.
+            expect(screen.findByTestId('agent-input-connection-status-text')?.props).toMatchObject({ numberOfLines: undefined });
+            await screen.pressByTestIdAsync(send);
+            const option = await vi.waitFor(() => {
+                const model = screen.findAll(node => typeof node.props.testID === 'string'
+                    && node.props.testID.startsWith('model-picker-overlay-option:')
+                    && node.props.testID.includes('gpt-6-luna'))[0];
+                expect(model).toBeTruthy();
+                return model!.props.testID;
+            });
+            expect(spawnRequests).toBe(0);
+            expect(screen.getTextContent()).not.toContain(t('agentInput.model.useCliSettings'));
+            await screen.pressByTestIdAsync(option);
+            await vi.waitFor(() => {
+                expect(screen.getTextContent()).not.toContain(t('session.startFailure.modelSelectionRequired'));
+                expect(screen.tree.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(false);
+            });
             return;
         }
         const materialReadsBeforeComposer = secretMaterialReads;
@@ -375,7 +427,8 @@ describe('New Session selected credential launch gate', () => {
         async function mountHomeCloudComposer(
             agent: (typeof CLOUD_AGENTS)[number], accountIds: readonly string[],
             choices: { picked?: string; savedDefault?: string; consentRequired?: boolean; encrypted?: boolean; requireEncryption?: boolean;
-                savedComputerDefault?: string; ownOnlineComputer?: Machine; environmentOpen?: boolean; agentUsedLast?: boolean } = {},
+                savedComputerDefault?: string; ownOnlineComputer?: Machine; environmentOpen?: boolean; agentUsedLast?: boolean;
+                organizations?: Readonly<Record<string, string>>; followUp?: string } = {},
         ) {
             await prepareSessionDraftPersistenceStorage();
             mountedBridge = await loadSyncSingletonForTests();
@@ -386,7 +439,8 @@ describe('New Session selected credential launch gate', () => {
             const profile = AccountProfileSchema.parse({ id: accountId, connectedAccountsV4: accountIds.map(id => ({
                 ref: { service: cloudService, accountId: id }, revisionSemantics: 'revisioned', credentialRevision: fixtureCredentialRevision,
                 status: 'connected', kind: 'token', authenticationModeId: null, configurationReady: true, configurationRevision: null,
-                displayName: id === 'studio-sign-in' ? 'Studio sign-in' : id, providerIdentity: {}, expiresAt: null,
+                displayName: id === 'studio-sign-in' ? 'Studio sign-in' : id,
+                providerIdentity: choices.organizations?.[id] ? { organizationId: choices.organizations[id] } : {}, expiresAt: null,
             })) });
             const secret = Buffer.alloc(32, 19);
             const machine = choices.ownOnlineComputer;
@@ -492,9 +546,12 @@ describe('New Session selected credential launch gate', () => {
             authoringRoute.directory = undefined;
             authoringRoute.agentType = choices.agentUsedLast ? undefined : agent.agentId;
             if (choices.agentUsedLast) rememberLastUsedBackendSelection(scope, { lastUsedAgent: agent.agentId, lastUsedBackendTarget: agentTarget });
+            const followUp = choices.followUp === undefined ? null
+                : buildNewSessionInitialAutomation({ kind: 'turnEnds' }, choices.followUp);
             const draftId = randomUUID();
             writeNewSessionDraftToRepository({ scope, draftId, draft: {
                 input: 'hello', selectedMachineId: null, selectedPath: null, targetServerId: scope.serverId,
+                ...(followUp ? { initialTriggers: [followUp] } : {}),
                 selectedProfileId: null, selectedSecretId: null,
                 agentType: agent.agentId, agentTarget: choices.agentUsedLast ? null : agentTarget, permissionMode: 'default', modelMode: 'default', acpSessionModeId: null, updatedAt: 1,
                 backendNewSessionOptionStateByTargetKey: { [agentTargetKey]: {
@@ -598,6 +655,105 @@ describe('New Session selected credential launch gate', () => {
             } finally { await picker?.unmount(); await hook.unmount(); }
         });
 
+        it.each([true, false])('starts Cursor Cloud from Home using the environment field (reachable Machine: %s)', async hasMachine => {
+            const { CURSOR_CLOUD_ENVIRONMENT_ACTION } = await import('../../../../../../../packages/plugins/cursor/src/agent/cloudIdentity');
+            const { cursorCloudEnvironmentActions, cursorCloudEnvironmentInputTypes } =
+                await import('../../../../../../../packages/plugins/cursor/src/agent/runtime/cloudEnvironments');
+            const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+            const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+            const restoreExecutor = await installRealActionExecutorModuleLoader();
+            onTestFinished(restoreExecutor);
+            const transport = await import('@/sync/api/externalActionAccountTransport');
+            const executeOnMachine = transport.executeOriginalAccountMachineAction;
+            const optionTransport = vi.spyOn(transport, 'executeOriginalAccountMachineAction');
+            onTestFinished(() => optionTransport.mockRestore());
+            const { pluginId, localId, fieldPath } = CURSOR_CLOUD_ENVIRONMENT_ACTION;
+            const actionId = formatQualifiedPluginActionId({ pluginId, localId });
+            const inputType = cursorCloudEnvironmentInputTypes['cloud-environment'];
+            const machine = hasMachine ? createMachineFixture({
+                id: 'cursor-options-receiver', activeAt: Date.now(),
+                access: { custodian: { accountId: 'home-cloud-cursor-1-plain', displayName: 'Owner' },
+                    role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+            }) : undefined;
+            const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+                actionsById: { [`${pluginId}/${localId}`]: {
+                    id: localId, pluginId, occurrenceId: `${pluginId}:1`, title: 'Cursor Cloud environments',
+                    scopes: ['global'], surfaces: ['ui'], execution: { target: 'daemon' }, dangerLevel: 'safe',
+                    inputHints: cursorCloudEnvironmentActions[localId].inputHints,
+                } },
+                familiesById: { inputTypes: { family: 'inputTypes', entriesById: { [`${pluginId}/cloud-environment`]: {
+                    id: `${pluginId}/cloud-environment`, pluginId, pluginVersion: '1.0.0',
+                    definition: { id: 'cloud-environment', ...inputType },
+                } } } },
+                resourcesById: { [`${pluginId}/${inputType.options.resource}`]: {
+                    pluginId, id: inputType.options.resource, resourceKind: 'config', scope: 'global',
+                } },
+            });
+            let relayEnabled = false;
+            rpc.mockImplementation(async ({ method }: { method: string }) => {
+                if (relayEnabled && method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                    return { protocolVersion: 1, projection };
+                }
+                if (method === RPC_METHODS.CAPABILITIES_DETECT) {
+                    return { protocolVersion: 1, results: { 'cli.cursor': { ok: true, checkedAt: Date.now(), data: nativeFacts('signedIn') } } };
+                }
+                return { jobs: [] };
+            });
+            const savedEnvironment = { id: 'env_saved', name: 'CI workspace' };
+            const requests: Parameters<typeof executeOnMachine>[0][] = [];
+            optionTransport.mockImplementation(async request => {
+                if (request.actionId !== 'action.options.resolve') return executeOnMachine(request);
+                requests.push(request);
+                return { ok: true, result: { actionId, fieldPath, optionsSourceId: null,
+                    options: [{ value: savedEnvironment, label: savedEnvironment.name }] } };
+            });
+            const { hook, composer, starts, cloudService } = await mountHomeCloudComposer(CLOUD_AGENTS[0], ['work'], {
+                picked: 'work', environmentOpen: !hasMachine, ownOnlineComputer: machine,
+            });
+            const renderWhere = () => {
+                const renderContent = composer().machinePopover?.renderContent;
+                if (typeof renderContent !== 'function') throw new Error('Expected the Cloud Where picker');
+                return <>{renderContent({ maxHeight: 560, requestClose: () => {} })}</>;
+            };
+            let where: Awaited<ReturnType<typeof renderScreen>> | undefined;
+            try {
+                await vi.waitFor(() => expect(composer().selectedMachineId).toBe(machine?.id ?? null));
+                await act(async () => { composer().machinePopover?.onRequestOpen?.(); });
+                where = await renderScreen(renderWhere());
+                const field = where;
+                if (machine) {
+                    await field.pressByTestIdAsync('new-session-where-cloud-controller');
+                    await field.update(renderWhere());
+                    const sections: SelectionListProps['rootStep']['sections'] = field.findByType(SelectionList).props.rootStep.sections;
+                    const home = sections.flatMap(section => section.kind === 'static' ? section.options : [])
+                        .find(option => option.testID === 'new-session-where-cloud-home');
+                    if (!home?.onSelect) throw new Error('Expected the Home choice');
+                    requests.length = 0;
+                    relayEnabled = true;
+                    await act(async () => { home.onSelect?.(); });
+                    await vi.waitFor(() => expect(composer().selectedMachineId).toBeNull());
+                    await field.update(renderWhere());
+                    await vi.waitFor(() => expect(requests).toMatchObject([{
+                        machineId: machine.id, input: { actionId, fieldPath, draftInput: { credentialRef: { service: cloudService, accountId: 'work' } } },
+                    }]));
+                    await vi.waitFor(() => expect(field.findByTestId('new-session-cloud-environment.trigger')).toBeTruthy());
+                    await field.pressByTestIdAsync('new-session-cloud-environment.trigger');
+                    await field.pressByTestIdAsync(`new-session-cloud-environment:saved:${savedEnvironment.id}`);
+                } else {
+                    await vi.waitFor(() => expect(field.findByTestId('new-session-cursor-cloud-environment-id')).toBeTruthy());
+                    expect(field.getTextContent()).not.toContain(t('pluginRuntime.machineTargetUnavailable'));
+                    await act(async () => field.changeTextByTestId('new-session-cursor-cloud-environment-id', 'env_manual'));
+                    expect(requests).toEqual([]);
+                }
+                await vi.waitFor(() => expect(composer().canCreate, composer().connectionStatus?.text).toBe(true));
+                await act(async () => { composer().handleCreateSession(); });
+                await vi.waitFor(() => expect(starts).toMatchObject([{
+                    sessionPlacement: { kind: 'home' },
+                    configuration: { providerEnvironment: { selection: { savedEnvironmentId: machine ? savedEnvironment.id : 'env_manual' } } },
+                }]));
+            } finally { await where?.unmount(); await hook.unmount(); }
+        });
+
         it.each(CLOUD_AGENTS)('starts $agentId from the Home before its environment is chosen, when there is no computer', async agent => {
             const { hook, composer } = await mountHomeCloudComposer(agent, ['work'], { picked: 'work', environmentOpen: true });
             let picker: Awaited<ReturnType<typeof renderScreen>> | null = null;
@@ -615,6 +771,94 @@ describe('New Session selected credential launch gate', () => {
                 expect(composer().canCreate).toBe(false);
                 expect(composer().connectionStatus?.text).not.toBe(t('newSession.noMachineSelected'));
             } finally { await picker?.unmount(); await hook.unmount(); }
+        });
+
+        it('shows why Send is disabled in the Devin Cloud composer', async () => {
+            const { hook, composer } = await mountHomeCloudComposer(CLOUD_AGENTS[1], ['work'], {
+                picked: 'work', environmentOpen: true,
+            });
+            try {
+                await vi.waitFor(() => expect(composer().statusBadges)
+                    .toContainEqual(expect.objectContaining({ label: t('settingsAccount.notEndToEndEncrypted') })));
+                const { NewSessionSimplePanel } = await import('../components/NewSessionSimplePanel');
+                const panel = await renderScreen(<NewSessionSimplePanel {...composer()} />);
+                try {
+                    expect(composer().canCreate).toBe(false);
+                    const status = panel.findByTestId('agent-input-connection-status-text');
+                    expect(status?.props.children).toContain(t('newSession.devinCloud.environmentRequired'));
+                    expect(status?.props.numberOfLines).toBeUndefined();
+                } finally { await panel.unmount(); }
+            } finally { await hook.unmount(); }
+        });
+
+        it.each([false, true])('uses the selected Devin Cloud organization unless an explicit environment is saved (%s)', async saved => {
+            const { hook, composer, starts, serviceKey } = await mountHomeCloudComposer(CLOUD_AGENTS[1], ['work', 'personal', 'no-org'], {
+                savedDefault: 'work', environmentOpen: !saved,
+                organizations: { work: 'org-work', personal: 'org-personal' },
+            });
+            const renderWhere = () => {
+                const renderContent = composer().machinePopover?.renderContent;
+                if (typeof renderContent !== 'function') throw new Error('Expected the Cloud Where picker');
+                return <>{renderContent({ maxHeight: 560, requestClose: () => {} })}</>;
+            };
+            const pick = async (accountId: string) => {
+                const renderContent = composer().agentInputExtraActionChips
+                    ?.find(chip => chip.key === 'new-session-connected-services-auth')?.collapsedContentPopover?.renderContent;
+                if (typeof renderContent !== 'function') throw new Error('Expected the account picker');
+                const accounts = await renderScreen(<InjectedAuthProvider credentials={null}>
+                    {renderContent({ maxHeight: 560, requestClose: () => {} })}
+                </InjectedAuthProvider>);
+                try {
+                    const { sections }: SelectionListProps['rootStep'] = accounts.findByType(SelectionList).props.rootStep;
+                    const account = sections.flatMap(section => section.kind === 'static' ? section.options : [])
+                        .find(option => option.id === createConnectedServiceOptionId(serviceKey, accountId));
+                    if (!account?.onSelect) throw new Error('Expected a choice for ' + accountId);
+                    await act(async () => { account.onSelect?.(); });
+                } finally { await accounts.unmount(); }
+            };
+            const organizationId = 'new-session-devin-cloud-organization';
+            const repositoryId = 'new-session-devin-cloud-repository';
+            let where: Awaited<ReturnType<typeof renderScreen>> | undefined;
+            try {
+                await vi.waitFor(() => expect(composer().statusBadges)
+                    .toContainEqual(expect.objectContaining({ label: t('settingsAccount.notEndToEndEncrypted') })));
+                await act(async () => { composer().machinePopover?.onRequestOpen?.(); });
+                where = await renderScreen(renderWhere());
+                const fields = where;
+                const readOrganization = () => fields.findByTestId(organizationId)?.props.value;
+                expect(readOrganization()).toBe(saved ? 'org-1' : 'org-work');
+                if (!saved) await act(async () => fields.changeTextByTestId(repositoryId, 'owner/repo'));
+                await pick('personal');
+                await fields.update(renderWhere());
+                expect(readOrganization()).toBe(saved ? 'org-1' : 'org-personal');
+                await vi.waitFor(() => expect(composer().canCreate, composer().connectionStatus?.text).toBe(true));
+                await act(async () => { composer().handleCreateSession(); });
+                await vi.waitFor(() => expect(starts).toMatchObject([{
+                    configuration: { providerEnvironment: { selection: { savedEnvironmentId: (saved ? 'org-1' : 'org-personal') + '/owner/repo' } } },
+                }]));
+                if (saved) return;
+
+                await pick('no-org');
+                await fields.update(renderWhere());
+                expect(readOrganization()).toBe('');
+                expect(composer().canCreate).toBe(false);
+                expect(composer().connectionStatus?.text).toBe(t('newSession.devinCloud.environmentRequired'));
+
+                await act(async () => fields.changeTextByTestId(organizationId, 'org-manual'));
+                await fields.unmount();
+                where = undefined;
+                await pick('work');
+                where = await renderScreen(renderWhere());
+                expect(where.findByTestId(organizationId)?.props.value).toBe('org-manual');
+                expect(where.findByTestId(repositoryId)?.props.value).toBe('owner/repo');
+                await vi.waitFor(() => expect(composer().canCreate).toBe(true));
+                await act(async () => { composer().handleCreateSession(); });
+                await vi.waitFor(() => expect(starts).toHaveLength(2));
+                expect(starts[1]).toMatchObject({
+                    configuration: { providerEnvironment: { selection: { savedEnvironmentId: 'org-manual/owner/repo' } } },
+                    connectedServices: { bindingsByServiceId: { [serviceKey]: { profileId: 'work' } } },
+                });
+            } finally { await where?.unmount(); await hook.unmount(); }
         });
 
         it.each([
@@ -640,6 +884,34 @@ describe('New Session selected credential launch gate', () => {
                     } } }]);
                 });
                 expect(rpc).not.toHaveBeenCalled();
+            } finally { await hook.unmount(); }
+        });
+
+        it('keeps a drafted follow-up removable before sending to Home', async () => {
+            const { hook, composer, starts } = await mountHomeCloudComposer(
+                CLOUD_AGENTS[0], ['work'], { picked: 'work', followUp: 'Summarize what changed' });
+            try {
+                await vi.waitFor(() => {
+                    expect(composer().connectionStatus?.text).toBe(t('pluginSurfaces.state.sourceRequired.title'));
+                    expect(composer().canCreate).toBe(false);
+                });
+                const { NewSessionSimplePanel } = await import('../components/NewSessionSimplePanel');
+                const panel = await renderScreen(<NewSessionSimplePanel {...composer()} />);
+                try {
+                    expect(panel.findByTestId('new-session-composer-send')?.props.accessibilityState?.disabled).toBe(true);
+                } finally { await panel.unmount(); }
+
+                const renderAutomation = composer().agentInputExtraActionChips?.find(
+                    chip => chip.key === NEW_SESSION_TRIGGERS_CHIP_KEY)?.renderCollapsedPopover;
+                if (!renderAutomation) throw new Error('Expected the mounted composer Automations chip');
+                const list = await renderScreen(<>{renderAutomation({ anchorRef: React.createRef(), onRequestClose: () => {} })}</>);
+                try {
+                    await list.pressByTestIdAsync('new-session-trigger-draft:0-more');
+                    await list.pressByTestIdAsync('new-session-trigger-draft:0-remove');
+                } finally { await list.unmount(); }
+                await vi.waitFor(() => expect(composer().canCreate).toBe(true));
+                await act(async () => { composer().handleCreateSession(); });
+                await vi.waitFor(() => expect(starts).toHaveLength(1));
             } finally { await hook.unmount(); }
         });
 
@@ -907,15 +1179,23 @@ describe('New Session selected credential launch gate', () => {
         { native: 'signedIn' as const, connected: true, selected: 'native', acpReady: true, ready: true },
         { native: 'signedOut' as const, connected: true, selected: 'connected', acpReady: true, ready: true },
         { native: 'signedOut' as const, connected: true, selected: 'connected-native-picker', acpReady: true, ready: true },
+        { native: 'signedOut' as const, connected: true, selected: 'sign-in-own', acpReady: true, ready: false },
+        { native: 'signedOut' as const, connected: true, selected: 'sign-in-native', acpReady: true, ready: false },
+        { native: 'signedOut' as const, connected: true, selected: 'sign-in-default', acpReady: true, ready: true },
         { native: 'signedOut' as const, connected: true, selected: 'connected-late', acpReady: true, ready: true },
         { native: 'signedOut' as const, connected: true, selected: 'connected-late-edited', acpReady: true, ready: true },
         { native: 'signedOut' as const, connected: false, selected: 'native', acpReady: true, ready: false },
+        { native: 'signedOut' as const, connected: false, selected: 'preset-with-owned-key', acpReady: true, ready: true },
+        { native: 'signedOut' as const, connected: false, selected: 'preset-with-granted-key', acpReady: true, ready: true },
+        { native: 'signedOut' as const, connected: false, selected: 'preset-with-missing-key', acpReady: true, ready: false },
+        { native: 'signedOut' as const, connected: false, selected: 'preset-with-unrelated-key', acpReady: true, ready: false },
         { native: 'signedIn' as const, connected: true, selected: 'native', acpReady: false, ready: true },
         { native: 'signedOut' as const, connected: false, selected: 'provider', acpReady: true, ready: true },
         { native: 'signedOut' as const, connected: false, selected: 'provider-catalog-unavailable', acpReady: true, ready: true },
         { native: 'signedIn' as const, connected: false, selected: 'required-catalog-unavailable', acpReady: true, ready: false },
         { native: 'signedOut' as const, connected: false, selected: 'account-provider', acpReady: true, ready: true },
         { native: 'signedIn' as const, connected: false, selected: 'account-provider-picked', acpReady: true, ready: true },
+        { native: 'signedIn' as const, connected: false, selected: 'account-provider-favorite', acpReady: true, ready: true },
         { native: 'signedOut' as const, connected: false, selected: 'native-with-provider', acpReady: true, ready: false },
         // Uncertain Provider facts never hold Start: the Machine's own start answers with the exact reason.
         { native: 'signedOut' as const, connected: false, selected: 'provider-unconfirmed', acpReady: true, ready: true },
@@ -924,11 +1204,15 @@ describe('New Session selected credential launch gate', () => {
         await prepareSessionDraftPersistenceStorage();
         const bridge = await loadSyncSingletonForTests();
         const accountId = `credential-launcher-${scenario.native}-${scenario.connected}-${scenario.selected}-${scenario.acpReady}`;
-        const profile = AccountProfileSchema.parse({ id: accountId, connectedAccountsV4: scenario.connected ? [{
-            ref: { service, accountId: 'work' }, revisionSemantics: 'revisioned', credentialRevision: `csr_${'a'.repeat(22)}`,
+        const signInRecovery = scenario.selected.startsWith('sign-in-');
+        const savedAccountFavorite = scenario.selected === 'account-provider-favorite';
+        const connectedAccounts = signInRecovery ? [{ id: 'work', name: 'Work' }, { id: 'studio', name: 'Studio' }]
+            : [{ id: 'work', name: 'Work' }];
+        const profile = AccountProfileSchema.parse({ id: accountId, connectedAccountsV4: scenario.connected ? connectedAccounts.map(account => ({
+            ref: { service, accountId: account.id }, revisionSemantics: 'revisioned', credentialRevision: `csr_${'a'.repeat(22)}`,
             status: 'connected', kind: 'oauth', authenticationModeId: 'oauth', configurationReady: true, configurationRevision: null,
-            displayName: 'Work', providerIdentity: {}, expiresAt: null,
-        }] : scenario.selected === 'account-provider-picked' ? ['vercel-named', 'vercel-first', 'vercel-work'].map(id => ({
+            displayName: account.name, providerIdentity: {}, expiresAt: null,
+        })) : scenario.selected === 'account-provider-picked' || savedAccountFavorite ? ['vercel-named', 'vercel-first', 'vercel-work'].map(id => ({
             ref: { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: id },
             revisionSemantics: 'revisioned', credentialRevision: `csr_${'a'.repeat(22)}`,
             status: 'connected', kind: 'token', authenticationModeId: 'token', configurationReady: true, configurationRevision: null,
@@ -941,15 +1225,34 @@ describe('New Session selected credential launch gate', () => {
         features.features.providers.enabled = true;
         features.capabilities.connectedServices.qualifiedAccounts = { protocolVersion: 4 };
         const consumer = { pluginId: 'happier.agent.claude', localId: 'claude' };
-        const purposeValue = { v: 1 as const, bindings: [] };
+        const agentTargetKey = 'agent:happier.agent.claude/claude';
+        const accountModel = {
+            source: 'connected_account', agentTargetKey, modelId: 'anthropic/claude-sonnet-4.6',
+            purpose: { consumer: { pluginId: 'happier.provider.vercel-ai-gateway', localId: 'vercel-ai-gateway' }, purpose: 'model-inference' },
+            endpointTemplateId: 'vercel-anthropic',
+        } as const;
+        const accountBinding = { purpose: accountModel.purpose, target: { kind: 'account', account: {
+            service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'vercel-work',
+        } } } as const;
+        const favoriteModel = { selection: { v: 2, updatedAt: 1, ref: accountModel }, connectedAccountBinding: accountBinding };
+        const purposeValue = { v: 1 as const, bindings: signInRecovery ? [{
+            purpose: { consumer, purpose: declaration.purpose },
+            target: { kind: 'account' as const, account: { service, accountId: 'work' } },
+        }] : [] };
         const acpRecord = { v: 1 as const, definitions: [] };
         const nativePicker = scenario.selected === 'connected-native-picker';
         const lateDraft = scenario.selected.startsWith('connected-late');
         const editedLateDraft = scenario.selected === 'connected-late-edited';
+        const credentialPreset = scenario.selected.startsWith('preset-with-');
+        const presetEnvName = scenario.selected === 'preset-with-unrelated-key' ? 'OTHER_API_KEY' : 'ANTHROPIC_API_KEY';
+        const presetSecretRef = formatSharedSavedSecretRefV1('preset-secret');
+        const presetSecretPresent = scenario.selected !== 'preset-with-missing-key';
+        const presetSecretOwned = scenario.selected !== 'preset-with-granted-key';
         const profileId = 'credential-late-profile';
         const profileRecord = ProfileRecordV1Schema.parse({ v: 1, id: profileId, enabled: true,
-            promptStack: [], secretBindings: {}, definition: { kind: 'inline', profile: {
+            promptStack: [], secretBindings: credentialPreset ? { [presetEnvName]: presetSecretRef } : {}, definition: { kind: 'inline', profile: {
                 ...createEmptyCustomProfile(), id: profileId, name: 'Draft profile', compatibilityByTargetKey: { 'agent:happier.agent.claude/claude': true },
+                envVarRequirements: credentialPreset ? [{ name: presetEnvName, kind: 'secret', required: false }] : [],
                 preferredAgentTargetKey: 'agent:happier.agent.claude/claude', createdAt: 1, updatedAt: 1,
             } },
         });
@@ -965,17 +1268,26 @@ describe('New Session selected credential launch gate', () => {
                 if (path === '/v1/features' || path === '/v1/features/authenticated') return Promise.resolve(Response.json(features));
                 if (path === '/v1/machines/read-batch' && init?.method === 'POST') return Promise.resolve(createMachineReadBatchResponseFixture(
                     init.body, id => id === machineRow.id ? machineRow : null));
+                if (savedAccountFavorite && path === '/v2/account/settings') return Promise.resolve(Response.json({ version: 1,
+                    content: { t: 'plain', v: { lastUsedAgent: 'claude', favoriteModelSelectionsV1: [favoriteModel] } } }));
                 if (nativePicker && path === '/v2/account/settings') return Promise.resolve(Response.json({ version: 1,
                     content: { t: 'plain', v: { useEnhancedSessionWizard: true, lastUsedAgent: 'claude' } } }));
                 if (lateDraft && path === '/v2/account/settings') return Promise.resolve(Response.json({ version: 1,
                     content: { t: 'plain', v: { useEnhancedSessionWizard: false, lastUsedAgent: 'claude' } } }));
-                if (lateDraft && path === PROFILE_ROWS_ROUTE_V1) return Promise.resolve(Response.json(ProfileRowsListResponseV1Schema.parse({
+                if ((lateDraft || credentialPreset) && path === PROFILE_ROWS_ROUTE_V1) return Promise.resolve(Response.json(ProfileRowsListResponseV1Schema.parse({
                     status: 'listed', rows: [{ id: profileId, revision: 1, content: { t: 'plain', v: profileRecord } }],
                     complete: true, nextCursor: null, referenceGuardRevision: 1, transferControl: profileTransfer, diagnostics: [],
                 })));
-                if (lateDraft && path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Promise.resolve(Response.json(
+                if ((lateDraft || credentialPreset) && path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Promise.resolve(Response.json(
                     ProfileReferenceGuardReadResponseV1Schema.parse({ status: 'ready', revision: 1 })));
-                if (lateDraft && path === PROFILE_TRANSFER_ROUTE_V1) return Promise.resolve(Response.json(profileTransfer));
+                if ((lateDraft || credentialPreset) && path === PROFILE_TRANSFER_ROUTE_V1) return Promise.resolve(Response.json(profileTransfer));
+                if (credentialPreset && path === '/v1/account/saved-secrets/resources') return Promise.resolve(Response.json({
+                    resources: presetSecretPresent ? [{
+                        ref: presetSecretRef, source: 'shared_resource', relationship: presetSecretOwned ? 'owner' : 'recipient',
+                        name: 'Preset secret', kind: 'apiKey', revision: 1, materialStatus: 'ready',
+                        capabilities: { use: true, rename: presetSecretOwned, rotate: presetSecretOwned, manageAccess: presetSecretOwned, delete: presetSecretOwned },
+                    }] : [],
+                }));
                 if (path === '/v1/account/entity-rows/connected-accounts/purposes' && catalogFailed) {
                     return Promise.resolve(Response.json({ error: 'unavailable' }, { status: 503 }));
                 }
@@ -991,8 +1303,10 @@ describe('New Session selected credential launch gate', () => {
         const scope = { serverId: connection.home.id, accountId };
         mountedConnection = connection;
         rememberLastUsedBackendSelection(scope, { lastUsedAgent: 'claude', lastUsedBackendTarget: null });
-        storage.setState({ profileScope: scope, settingsScope: scope, settings: { ...settingsDefaults, lastUsedAgent: 'claude', useEnhancedSessionWizard: nativePicker },
-            profile });
+        storage.setState({ profileScope: scope, settingsScope: scope, settings: settingsParse({
+            lastUsedAgent: 'claude', useEnhancedSessionWizard: nativePicker,
+            ...(savedAccountFavorite ? { favoriteModelSelectionsV1: [favoriteModel] } : {}),
+        }), profile });
         const machine = createMachineFixture({ id: 'credential-devbox', activeAt: Date.now() });
         storage.getState().applyMachines([machine], false, { sourceServerId: connection.home.id });
         if (!catalogFailed) {
@@ -1008,12 +1322,12 @@ describe('New Session selected credential launch gate', () => {
                 'happier.agent.claude/claude-subscription': connectedDescriptor,
             } } }, agentsById: { claude: {
             id: 'claude', identity: consumer, isBuiltIn: true, title: 'Claude', connectedAccounts: [declaration],
+            ...(credentialPreset ? { cli: getBundledAgentDeclaration('claude')?.cli ?? undefined } : {}),
             capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
         }, codex: { // A computer always reports several Agents; with a single one there is nothing to pick.
             id: 'codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' }, isBuiltIn: true, title: 'Codex',
             capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
         } } });
-        const agentTargetKey = 'agent:happier.agent.claude/claude';
         const agentRequirements = readAccountAgentProviderRequirements(agentTargetKey, { kind: 'account' });
         if (!agentRequirements) throw new Error('Expected real first-party Claude Provider requirements');
         const lmstudio = ProviderContributionV1Schema.parse(LMSTUDIO_PROVIDER_CONTRIBUTION);
@@ -1033,14 +1347,6 @@ describe('New Session selected credential launch gate', () => {
                 endpointHealth: 'available', catalog: { stale: false }, loadState: 'loaded', visibility: 'visible' }],
         });
         const providerProjection = createProviderModelProjectionFixture({ agentTargetKey, groups: [providerGroup] });
-        const accountModel = {
-            source: 'connected_account', agentTargetKey, modelId: 'anthropic/claude-sonnet-4.6',
-            purpose: { consumer: { pluginId: 'happier.provider.vercel-ai-gateway', localId: 'vercel-ai-gateway' }, purpose: 'model-inference' },
-            endpointTemplateId: 'vercel-anthropic',
-        } as const;
-        const accountBinding = { purpose: accountModel.purpose, target: { kind: 'account', account: {
-            service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'vercel-work',
-        } } } as const;
         const accountProjection = createProviderModelProjectionFixture({ agentTargetKey, groups: [createProviderModelProjectionGroupFixture({
             ...providerGroup, connectionId: 'connected-source:vercel-work', providerName: 'Vercel AI Gateway', connectionName: 'Vercel work',
             connectedAccountTarget: accountBinding.target, connectionRole: 'named', connectionDisplayNameMode: 'custom',
@@ -1064,6 +1370,15 @@ describe('New Session selected credential launch gate', () => {
         rpc.mockImplementation(async ({ method, payload }: { method: string; payload?: Record<string, unknown> }) => {
             if (method.includes('contributionRegistryProjection.describe')) return { protocolVersion: 1, projection };
             if (method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION) {
+                if (savedAccountFavorite && payload?.includeSavedConnections === true) {
+                    const requested = payload.favoriteConnectedAccountModels as readonly { binding: unknown; ref: unknown }[] | undefined;
+                    const requestedAccount = requested?.some(({ binding, ref }) => sameStrictJsonValue(binding, accountBinding)
+                        && sameStrictJsonValue(ref, accountModel));
+                    const groups = requestedAccount ? accountProjection.groups : [];
+                    return { ...accountProjection, groups, combinedProjection: {
+                        savedConnections: { status: 'success', groupCount: 0 }, managedSources: { status: 'success' },
+                    } };
+                }
                 if (scenario.selected === 'account-provider-picked') {
                     const connectedServices = payload?.connectedServices as { bindingsByServiceId: Record<string, unknown> } | undefined;
                     if (connectedServices?.bindingsByServiceId['happier.machine.vercel/vercel-account']) await accountRead.promise;
@@ -1099,6 +1414,13 @@ describe('New Session selected credential launch gate', () => {
             } } },
         } satisfies NewSessionDraft;
         if (scenario.selected === 'connected' || nativePicker) writeNewSessionDraftToRepository({ scope, draftId, draft: connectedDraft });
+        if (credentialPreset) {
+            await Promise.all([refreshProfileCatalog(scope), awaitSavedSecretCatalogMetadata(scope)]);
+            expect(resolveSavedSecretReference(scope, [], presetSecretRef, { includeMaterial: false }).status === 'ready').toBe(presetSecretPresent);
+            writeNewSessionDraftToRepository({ scope, draftId, draft: {
+                ...connectedDraft, selectedProfileId: profileId, backendNewSessionOptionStateByTargetKey: {},
+            } });
+        }
         if (scenario.selected === 'account-provider') {
             const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
             expect(await getServerFeaturesSnapshot({ serverId: scope.serverId })).toMatchObject({
@@ -1128,6 +1450,83 @@ describe('New Session selected credential launch gate', () => {
                 ? providerRef : { agentTargetKey, providerConnectionId: null, modelId: 'default' } },
             permissionMode: 'default', updatedAt: 1,
         } });
+        if (signInRecovery) {
+            const serviceId = 'happier.agent.claude/claude-subscription';
+            const ownSignIn = scenario.selected !== 'sign-in-default';
+            authoringRoute.prompt = undefined;
+            writeNewSessionDraftToRepository({ scope, draftId, draft: {
+                ...connectedDraft,
+                modelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: null, modelId: 'haiku' } },
+                backendNewSessionOptionStateByTargetKey: ownSignIn ? { [agentTargetKey]: { connectedServices: {
+                    v: 2, bindingsByServiceId: { [serviceId]: { source: 'native' } },
+                } } } : {},
+            } });
+            const { NewSessionSimplePanel } = await import('../components/NewSessionSimplePanel');
+            function Composer() {
+                const model = useNewSessionScreenModel({ draftId });
+                return model.variant === 'simple' ? <NewSessionSimplePanel {...model.simpleProps} /> : null;
+            }
+            const shown = vi.spyOn(Modal, 'show').mockClear();
+            const screen = await renderScreen(<InjectedAuthProvider credentials={connection.credentials}><Composer /></InjectedAuthProvider>);
+            onTestFinished(async () => { await screen.unmount(); shown.mockRestore(); });
+
+            await vi.waitFor(() => expect(machineAgentInventoryStore.read(serverAccountScopedResourceKey(scope, 'machine-agents', machine.id))
+                .agents).toContainEqual(expect.objectContaining({ agentId: 'claude', state: 'ready',
+                    signIn: expect.objectContaining({ native: expect.objectContaining({ status: 'signedOut' }) }) })));
+            const blocker = 'new-session-agent-blocker.action';
+            const send = 'new-session-composer-send';
+            if (!ownSignIn) {
+                await vi.waitFor(() => expect(screen.tree.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(false));
+                expect(screen.findByTestId(blocker)).toBeNull();
+                return;
+            }
+
+            await vi.waitFor(() => expect(screen.findByTestId(blocker)).toBeTruthy());
+            await screen.pressByTestIdAsync(blocker);
+            expect(shown).toHaveBeenCalledOnce();
+            const { component: Setup, props: setupProps } = shown.mock.calls[0]![0];
+            const close = vi.fn();
+            const sheet = await renderScreen(<InjectedAuthProvider credentials={connection.credentials}>
+                <Setup {...setupProps} onClose={close} />
+            </InjectedAuthProvider>);
+            onTestFinished(() => sheet.unmount());
+
+            const form = 'engine-setup.claude';
+            const connected = `${form}.way.${createConnectedServiceOptionId(serviceId, 'studio')}`;
+            expect(sheet.findByTestId(`${form}.way.native`), sheet.getTextContent()).toBeTruthy();
+            expect(sheet.findByTestId(connected)).toBeTruthy();
+            const useNative = scenario.selected === 'sign-in-native';
+            if (useNative) {
+                // A completed terminal login changes the daemon's answer on the next inventory refresh.
+                await act(async () => {
+                    nativeStatus = 'signedIn';
+                    const lifetime = captureActiveServerAccountScopeLifetime();
+                    if (!lifetime) throw new Error('Expected the current credential Account');
+                    await refreshMachineAgents({ serverId: scope.serverId, machineId: machine.id,
+                        accountLifetime: lifetime, force: true });
+                });
+                await vi.waitFor(() => expect(sheet.getTextContent()).toContain(t('machineAgents.readyTitle', { agent: 'Claude' })));
+                expect(sheet.getTextContent()).not.toContain('Work');
+            } else {
+                await sheet.pressByTestIdAsync(connected);
+                await sheet.pressByTestIdAsync(`${form}.useService`);
+                await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+            }
+            await vi.waitFor(() => {
+                expect(screen.findByTestId(blocker)).toBeNull();
+                expect(screen.tree.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(false);
+            });
+            if (!useNative) {
+                await vi.waitFor(() => expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
+                    backendNewSessionOptionStateByTargetKey: {
+                        [agentTargetKey]: { connectedServicesBindingsByServiceId: {
+                            [serviceId]: { source: 'connected', selection: 'profile', profileId: 'studio' },
+                        } },
+                    },
+                }));
+            }
+            return;
+        }
         if (nativePicker) {
             const { NewSessionWizard } = await import('../components/NewSessionWizard');
             let current!: ReturnType<typeof useNewSessionScreenModel>;
@@ -1161,7 +1560,7 @@ describe('New Session selected credential launch gate', () => {
             } finally { await screen.unmount(); }
             return;
         }
-        if (scenario.selected === 'account-provider-picked') {
+        if (scenario.selected === 'account-provider-picked' || savedAccountFavorite) {
             writeNewSessionDraftToRepository({ scope, draftId, draft: { ...connectedDraft,
                 agentTarget: { kind: 'agent', identity: consumer }, backendNewSessionOptionStateByTargetKey: {} } });
             const { NewSessionSimplePanel } = await import('../components/NewSessionSimplePanel');
@@ -1184,12 +1583,35 @@ describe('New Session selected credential launch gate', () => {
             const screen = await renderScreen(<Picker />);
             try {
                 await act(async () => { current.onAgentPickerVisibilityChange?.(true); });
-                const row = `model-picker-overlay-option:${sessionModelSelectionKey(accountModel)}`;
-                await vi.waitFor(() => expect(screen.findByTestId(row)).toBeTruthy());
+                if (savedAccountFavorite) {
+                    await vi.waitFor(() => expect(rpc.mock.calls.map(([request]) => request.payload)).toContainEqual(expect.objectContaining({
+                        includeSavedConnections: true,
+                        favoriteConnectedAccountModels: [{ ref: accountModel, binding: accountBinding }],
+                    })));
+                }
+                const key = sessionModelSelectionKey(accountModel);
+                const row = await vi.waitFor(() => {
+                    const option = screen.findAll(node => typeof node.props.testID === 'string'
+                        && node.props.testID.startsWith('model-picker-overlay-option:')
+                        && (node.props.testID.includes(key) || node.props.testID.includes(accountModel.modelId)))[0];
+                    expect(option, screen.getTextContent()).toBeTruthy();
+                    return option!.props.testID;
+                });
                 await screen.pressByTestIdAsync(row);
                 await vi.waitFor(() => expect(current.modelPickerPresentation?.selected).toEqual(accountModel));
                 await vi.waitFor(() => expect(rpc.mock.calls.some(([request]) => request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION
                     && JSON.stringify(request.payload?.connectedServices ?? {}).includes('vercel-work'))).toBe(true));
+                if (savedAccountFavorite) {
+                    await vi.waitFor(() => expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
+                        modelSelection: { ref: accountModel },
+                        backendNewSessionOptionStateByTargetKey: { [agentTargetKey]: {
+                            connectedServicesBindingsByServiceId: { 'happier.machine.vercel/vercel-account': {
+                                source: 'connected', selection: 'profile', profileId: 'vercel-work',
+                            } },
+                        } },
+                    }));
+                    return;
+                }
                 // The account's own list has not answered: the row, the model's name and the account's name stay.
                 const chosen = async () => {
                     expect(screen.findByTestId(row)).toBeTruthy();
@@ -1229,9 +1651,10 @@ describe('New Session selected credential launch gate', () => {
                 if (cold.variant !== 'simple') throw new Error('Expected cold simple launcher');
                 expect(cold.simpleProps.canCreate).toBe(false);
                 if (editedLateDraft) {
-                    // No account is the default here, so the status line offers the sign-in and the person picks the account.
-                    expect(cold.simpleProps.connectionStatus?.action?.testID).toBe('new-session-agent-blocker.action');
-                    await pickWorkAccount(cold.simpleProps);
+                    const recovery = cold.simpleProps.connectionStatus?.action;
+                    expect(recovery?.testID).toBe('new-session-agent-blocker.connected');
+                    expect(cold.simpleProps.connectionStatus?.secondaryAction?.testID).toBe('new-session-agent-blocker.action');
+                    await act(async () => { recovery?.onPress(); });
                     await vi.waitFor(() => {
                         const edited = hook.getCurrent();
                         if (edited.variant !== 'simple') throw new Error('Expected edited simple launcher');
@@ -1365,6 +1788,7 @@ describe('New Session selected credential launch gate', () => {
                 } finally { await panel.unmount(); }
                 return;
             }
+            if (credentialPreset) expect(model.simpleProps.selectedProfileId).toBe(profileId);
             expect(model.simpleProps.canCreate, observedAdmission).toBe(scenario.ready);
             if (scenario.selected === 'provider-catalog-unavailable') {
                 await vi.waitFor(() => expect(getConnectedAccountCatalogValue(scope, 'purposes'))
@@ -2148,10 +2572,13 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         onTestFinished(await installRealActionExecutorModuleLoader());
         const launch = { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'Box', choices: {} };
         const presses: { originalActionEnvelope?: { input?: { agentStart?: unknown } } }[] = [];
+        let preset: ReturnType<typeof createPlainManagedMachinePresetFixture> | undefined;
         const fixture = await restoreCatalogAuthoringFixture({ name: 'no-computer', target: bundledTarget, seedDraft: false, serverIdentityId: 'srv_no_computer',
             credentials: { token: createAccountTokenForTests('catalog-authoring-no-computer', { currentAccount: true }) },
             externalActionRequest: async (request, init) => {
-                if (request.pathname === '/v1/machines/presets/get') return Response.json({ kind: 'not_found' });
+                if (request.pathname === '/v1/machines/presets/get') {
+                    return Response.json(preset ? { kind: 'found', preset } : { kind: 'refused', code: 'preset_not_found' });
+                }
                 if (request.pathname !== '/v1/machines/managed/controller/admit') return null;
                 presses.push(JSON.parse(String(init?.body)));
                 return Response.json({ error: 'acquisition_disabled', code: 'acquisition_disabled' }, { status: 409 });
@@ -2162,11 +2589,13 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         authoringRoute.machineId = undefined;
         authoringRoute.directory = undefined;
         const selection = { kind: 'preset' as const, homeId: fixture.scope.serverId, id: 'box', revision: 2 };
+        preset = createPlainManagedMachinePresetFixture({
+            id: selection.id, homeId: selection.homeId, revision: selection.revision, name: 'Box', launch,
+            owner: { kind: 'account', accountId: fixture.scope.accountId },
+            hostedProviderSecretRef: { resourceId: 'key', resourceRevision: 1 } });
         const managedMachineSelection = createDraft({ deferredAuthorPreset: true, selection,
-            presetContentOverride: { content: { t: 'plain', v: { v: 1, name: 'Box', launch } } },
-            presetOrigin: { ...managedMachinePresetOrigin({ id: 'box', homeId: selection.homeId, revision: 2,
-                owner: { kind: 'account', accountId: fixture.scope.accountId }, contentEncryptionMode: 'plain', launch,
-                hostedProviderSecretRef: { resourceId: 'key', resourceRevision: 1 } }), name: 'Box' } });
+            presetContentOverride: { content: preset.content },
+            presetOrigin: { ...managedMachinePresetOrigin(preset.opened), name: preset.opened.name } });
         writeNewSessionDraftToRepository({ ...fixture, draft: { input: 'Reply once', targetServerId: fixture.scope.serverId,
             selectedMachineId: null, selectedPath: '', agentType: 'claude', backendTarget: bundledTarget, acpSessionModeId: null,
             selectedProfileId: null, selectedSecretId: null, permissionMode: 'default', updatedAt: 1, managedMachineSelection } });
@@ -2362,6 +2791,7 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         try {
             await act(async () => { await vi.waitFor(() => expect({ startAs: props().startAsLabel, machine: props().selectedMachineId, canCreate: props().canCreate })
                 .toEqual({ startAs: 'Web crew', machine: 'credential-devbox', canCreate: true }), { timeout: 10_000 }); });
+            expect(props().statusBadges?.find(badge => badge.key === 'crew-start')?.renderPopover).toBeTypeOf('function');
             act(() => { void props().handleCreateSession(); });
             await vi.waitFor(() => expect(starts).toEqual([expect.objectContaining({
                 executionTarget: expect.objectContaining({ machineId: 'credential-devbox' }) })]), { timeout: 10_000 });
@@ -2734,6 +3164,7 @@ describe('New Session ACP catalog authority and retained authoring', () => {
                 action: 'setConnectionVisibility', connectionId, shown: true,
             }), {})).toMatchObject({ ok: true });
         }
+        let preset: ReturnType<typeof createPlainManagedMachinePresetFixture> | undefined;
         const name = `preset-router-${choice}`;
         const token = createAccountTokenForTests(`catalog-authoring-${name}`, { currentAccount: true });
         const accountKey = Buffer.alloc(32, 7);
@@ -2772,7 +3203,9 @@ describe('New Session ACP catalog authority and retained authoring', () => {
                     entry: { ref: savedSecretId, source: 'shared_resource', relationship: 'owner', name: 'Work', kind: 'apiKey',
                         revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
                 }] });
-                if (request.pathname === '/v1/machines/presets/get') return Response.json({ kind: 'not_found' });
+                if (request.pathname === '/v1/machines/presets/get') {
+                    return Response.json(choice !== 'encrypted' && preset ? { kind: 'found', preset } : { kind: 'refused', code: 'preset_not_found' });
+                }
                 if (request.pathname === '/v1/machines/managed/controller/admit') {
                     presses.push(JSON.parse(String(init?.body)));
                     return Response.json({ error: 'acquisition_disabled', code: 'acquisition_disabled' }, { status: 409 });
@@ -2802,11 +3235,13 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         authoringRoute.machineId = undefined;
         authoringRoute.directory = undefined;
         const selection = { kind: 'preset' as const, homeId: fixture.scope.serverId, id: 'box', revision: 2 };
+        preset = createPlainManagedMachinePresetFixture({
+            id: selection.id, homeId: selection.homeId, revision: selection.revision, name: 'Box', launch,
+            owner: { kind: 'account', accountId: fixture.scope.accountId },
+            hostedProviderSecretRef: { resourceId: 'key', resourceRevision: 1 } });
         const managedMachineSelection = createManagedMachineSelectionDraft({ deferredAuthorPreset: true, selection,
-            presetContentOverride: { content: { t: 'plain', v: { v: 1, name: 'Box', launch } } },
-            presetOrigin: { ...managedMachinePresetOrigin({ id: 'box', homeId: selection.homeId, revision: 2,
-                owner: { kind: 'account', accountId: fixture.scope.accountId }, contentEncryptionMode: 'plain', launch,
-                hostedProviderSecretRef: { resourceId: 'key', resourceRevision: 1 } }), name: 'Box' } });
+            presetContentOverride: { content: preset.content },
+            presetOrigin: { ...managedMachinePresetOrigin(preset.opened), name: preset.opened.name } });
         writeNewSessionDraftToRepository({ ...fixture, draft: { input: 'Reply once', targetServerId: fixture.scope.serverId,
             selectedMachineId: null, selectedPath: '', agentType: 'opencode', backendTarget: openCodeTarget, acpSessionModeId: null,
             selectedProfileId: null, selectedSecretId: null, permissionMode: 'default', updatedAt: 1, managedMachineSelection } });

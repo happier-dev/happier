@@ -1,6 +1,6 @@
 import { z } from 'zod/mini';
 import { projectZodProtocolSchema } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
-import { UsageObservationTokensSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageAnalyticsQueryRequestSchema, UsageObservationTokensSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { DatabaseCaptureSourceV1Schema, DatabaseCaptureCoverageV1Schema } from './databaseCaptureSource.js';
 import { DatabaseFailureV1Schema } from './schemas/databaseOperations.js';
 
@@ -14,7 +14,8 @@ export const DATABASE_CAPTURE_COST_TOKEN_FIELDS_V1 = Object.keys(UsageObservatio
 export const databaseCaptureCostsSelection = {
     source: DatabaseCaptureSourceV1Schema,
     serviceName: z.optional(text), serviceVersion: z.optional(text),
-    granularity: z.optional(z.enum(['hour', 'day'])),
+    granularity: z.optional(z.enum(['hour', 'day', 'week'])),
+    timeZoneOffsetMinutes: z.optional(UsageAnalyticsQueryRequestSchema.shape.timeZoneOffsetMinutes.def.innerType),
     groupByRoute: z.optional(z.boolean()),
 };
 export const DatabaseCaptureCostsReadInputV1Schema = z.strictObject({ ...databaseCaptureCostsSelection, since: time, until: time })

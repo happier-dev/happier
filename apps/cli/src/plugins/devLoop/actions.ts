@@ -7,7 +7,7 @@ import { PluginGitInstallSourceSchema } from '@happier-dev/protocol/plugins/sour
 
 import { installPluginFromLocator } from '@/plugins/projection/catalog/installed';
 import { readInstalledPluginCatalog } from '@/plugins/projection/catalog/installed';
-import { readInstalledPluginCatalogEntry } from '@/plugins/projection/catalog/installed';
+import { readInstalledPluginCatalogEntry, resolveInstalledPluginDevelopmentReloadTarget } from '@/plugins/projection/catalog/installed';
 import { scaffoldLocalPlugin } from '@/plugins/scaffold/scaffold';
 import {
   controlDaemonPluginDevelopment, listDaemonPluginChanges, parseDaemonPluginChangeListResult, readDaemonPluginCatalog,
@@ -29,7 +29,7 @@ import { configuration } from '@/configuration';
 import { readPluginModuleFailureCause } from '@/plugins/runtime/moduleFailure';
 import { runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
 import type { createMarketplaceIndexService } from '@/plugins/store/marketplace/service';
-import { resolveArchiveExpectedIntegrity } from '@/plugins/distribution/archive/integrity';
+import { resolveArchiveInstallSource } from '@/plugins/distribution/archive/integrity';
 import type { PluginChangeRequest } from '@/plugins/daemon/changeContract';
 import { projectPluginInstallSummary } from '@/plugins/daemon/installationReview';
 import { projectPluginInstallAdditions } from '@/plugins/daemon/updateReviewPolicy';
@@ -604,16 +604,19 @@ export async function executePluginDevLoopAction(
         code: 'plugin_source_kind_unsupported', message: 'Selectors require npm installs; integrity requires archive installs.',
       }],
     };
-    if (sourceKind === 'archive' || sourceKind === 'npm') {
-      if (readBoolean(input, 'dev')) return {
-        ok: false, kind: 'plugins_install', outcome: 'failed',
-        diagnostics: [{ code: 'plugin_source_kind_unsupported', message: 'Development installs require a local path.' }],
-      };
+    const isPackage = sourceKind === 'archive' || sourceKind === 'npm';
+    if (isPackage && readBoolean(input, 'dev')) return {
+      ok: false, kind: 'plugins_install', outcome: 'failed',
+      diagnostics: [{ code: 'plugin_source_kind_unsupported', message: 'Development installs require a local path.' }],
+    };
+    // An archive on this computer can be read for its preview, like a folder; anything else is fetched only to install it.
+    const previewsLocalArchive = sourceKind === 'archive' && readBoolean(input, 'dryRun') && !isRemotePluginInstallLocator(locator);
+    if (isPackage && !previewsLocalArchive) {
       const request: PluginChangeRequest = sourceKind === 'npm'
         ? { kind: 'installNpm', packageName: locator,
           ...(readString(input, 'selector') ? { selector: readString(input, 'selector') } : {}) }
-        : { kind: 'installArchive', locator,
-          expectedIntegrity: await resolveArchiveExpectedIntegrity({ locator, explicitIntegrity: readString(input, 'integrity') || null }) };
+        : { kind: 'installArchive',
+          ...await resolveArchiveInstallSource({ locator, explicitIntegrity: readString(input, 'integrity') || null }) };
       if (readBoolean(input, 'dryRun')) return { ok: true, kind: 'plugins_install', dryRun: true, request };
       const change = await (services.requestUserPluginChange ?? requestUserPluginChange)({
         request,
@@ -711,30 +714,18 @@ export async function executePluginDevLoopAction(
       pluginId,
       happyHomeDir: params.happyHomeDir,
     });
-    if (!entry) {
+    const target = resolveInstalledPluginDevelopmentReloadTarget(pluginId, entry);
+    if (!target.ok) {
       return {
         ok: false,
         kind: 'plugins_reload',
-        diagnostics: [{
-          code: 'plugin_source_missing',
-          message: `Installed plugin '${pluginId}' was not found`,
-        }],
-      };
-    }
-    if (entry.source.kind !== 'path') {
-      return {
-        ok: false,
-        kind: 'plugins_reload',
-        diagnostics: [{
-          code: 'plugin_source_kind_unsupported',
-          message: `Plugin '${pluginId}' is not installed from a local development path`,
-        }],
+        diagnostics: [{ code: target.code, message: target.message }],
       };
     }
     return await runPluginDevelopmentAction({
       actionKind: 'plugins_reload',
-      projectRoot: entry.source.locator,
-      pluginId,
+      projectRoot: target.sourceRootPath,
+      pluginId: target.pluginId,
       ...(params.context?.signal ? { signal: params.context.signal } : {}),
       services,
     });

@@ -1,9 +1,9 @@
 import { projectPluginFailureText } from '@happier-dev/plugin-sdk';
-import { projectSessionRuntimeFailureCause, projectProviderSessionFailureCause, readProviderErrorDiagnosticFacts } from '@happier-dev/plugin-sdk/sessions';
+import { projectSessionRuntimeFailureCause, projectProviderSessionFailureCause, readContextCompactionFailurePreview, readProviderErrorDiagnosticFacts } from '@happier-dev/plugin-sdk/sessions';
 import { classifyProviderLimitEvidence, parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
 import { asRecord, normalizeString, readNonBlankOpaqueIdentifier } from './openCodeParsing.js';
 import { formatOpenCodeServerPromptErrorMessage } from './formatOpenCodeServerPromptErrorMessage.js';
-import { isOpenCodeServerAuthFailure, OpenCodeServerHttpError } from './openCodeServerClient.js';
+import { OpenCodeServerHttpError } from './openCodeServerClient.js';
 import { AgentRuntimeJsonValueSchema, type AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   OpenCodeRuntimeEvent,
@@ -20,15 +20,16 @@ export type OpenCodeNativeEventInput = AgentSessionRuntimeEvent extends infer Ev
 export function projectOpenCodeTurnCancellationCause(
   reason: string | undefined,
 ): Extract<AgentSessionRuntimeEvent, { kind: 'turn-cancelled' }>['cause'] {
-  return reason === 'host_shutdown'
-    ? 'hostShutdown'
-    : reason === 'session_dispose'
-      ? 'sessionDispose'
-      : reason === 'runtime_recovery'
-        ? 'runtimeRecovery'
-        : reason === 'user'
-          ? 'user'
-          : 'providerCancelled';
+  switch (reason) {
+    case 'hostShutdown':
+    case 'sessionDispose':
+    case 'runtimeRecovery':
+    case 'user':
+    case 'providerInterrupted':
+      return reason;
+    default:
+      return 'providerCancelled';
+  }
 }
 
 export function projectOpenCodeRuntimeScope(scope: OpenCodeRuntimeScope) {
@@ -65,7 +66,7 @@ export function projectOpenCodeLimitEvidence(
   input: unknown,
   timing: ReturnType<typeof parseProviderResetAt>,
 ): Pick<OpenCodeRuntimeIssue, 'usageLimit' | 'usageLimitEvidence'> {
-  const { category, quotaScope, provenance, resetsNever } = classifyProviderLimitEvidence(input);
+  const { category, confidence, quotaScope, provenance, resetsNever } = classifyProviderLimitEvidence(input);
   if (category !== 'usage_limit' && category !== 'rate_limit') return {};
   return {
     usageLimit: {
@@ -75,7 +76,7 @@ export function projectOpenCodeLimitEvidence(
       recoverability: resetsNever ? 'manual' : 'wait',
       limitCategory: category,
     },
-    ...(provenance.kind === 'stableProviderMessage' ? { usageLimitEvidence: 'terminal_text' } : {}),
+    ...(provenance.kind === 'stableProviderMessage' && confidence !== 'high' ? { usageLimitEvidence: 'terminal_text' } : {}),
   };
 }
 
@@ -113,6 +114,30 @@ export function createOpenCodeRuntimeDiagnostic(code: string, message?: string |
   };
 }
 
+function readOpenCodeProviderHttpStatus(record: Readonly<Record<string, unknown>> | null, data: Readonly<Record<string, unknown>> | null): number | null {
+  const rawStatus = record?.status ?? data?.status ?? record?.statusCode ?? data?.statusCode;
+  const status = typeof rawStatus === 'number' ? rawStatus : Number.parseInt(normalizeString(rawStatus), 10);
+  return Number.isInteger(status) && status >= 100 && status <= 599 ? status : null;
+}
+
+export function createOpenCodeCompactionDiagnostic(error: unknown, code = 'opencode_compaction_failed') {
+  const record = asRecord(error);
+  const data = asRecord(record?.data);
+  const httpStatus = readOpenCodeProviderHttpStatus(record, data);
+  const failureCause = withOpenCodeReason(projectProviderSessionFailureCause(error, 'turn_start', { httpStatus })
+    ?? projectSessionRuntimeFailureCause(error, 'turn_start', 'agent.turn'), undefined);
+  const status = failureCause?.httpStatus ?? httpStatus;
+  const preview = readContextCompactionFailurePreview(status != null && status >= 400
+    ? `HTTP ${status}`
+    : record?.type === 'compaction.failed' ? normalizeString(record.message) : undefined);
+  return {
+    code,
+    severity: 'error' as const,
+    ...(preview ? { message: preview.text } : {}),
+    ...(failureCause ? { details: { failureCause } } : {}),
+  };
+}
+
 /** Normalize native history, event and prompt failures before either runtime scope projects them. */
 export function buildOpenCodeProviderErrorIssue(params: Readonly<{
   code: string;
@@ -121,12 +146,19 @@ export function buildOpenCodeProviderErrorIssue(params: Readonly<{
   phase?: NonNullable<OpenCodeRuntimeIssue['failureCause']>['phase'];
   providerId?: string | null;
 }>): OpenCodeRuntimeIssue {
+  if (params.error instanceof OpenCodeServerHttpError && params.error.failureCause) {
+    return buildOpenCodeRuntimeIssue({
+      code: params.error.code,
+      source: 'agent_session_error',
+      message: params.error.failureCause.providerErrorMessage,
+      occurredAt: params.occurredAt,
+      failureCause: params.error.failureCause,
+    });
+  }
   const record = asRecord(params.error);
   const nativeType = typeof record?.type === 'string' ? record.type : undefined;
   const data = asRecord(record?.data);
-  const rawStatus = record?.status ?? data?.status ?? record?.statusCode ?? data?.statusCode;
-  const status = typeof rawStatus === 'number' ? rawStatus : Number.parseInt(normalizeString(rawStatus), 10);
-  const httpStatus = Number.isInteger(status) && status >= 100 && status <= 599 ? status : null;
+  const httpStatus = readOpenCodeProviderHttpStatus(record, data);
   let body: unknown = data?.responseBody ?? asRecord(record?.response)?.body
     ?? record?.responseBodyPreview ?? record?.body;
   if (typeof body === 'string') {
@@ -147,7 +179,7 @@ export function buildOpenCodeProviderErrorIssue(params: Readonly<{
     && nativeMessage ? message.replace(/^error: /iu, '')
     : readOpenCodeRefusalReason(params.error);
   const nativeAuthEvidence = nativeType === 'provider.auth' && httpStatus !== 403
-    || isOpenCodeServerAuthFailure(params.error) || record?.name === 'ProviderAuthError'
+    || record?.name === 'ProviderAuthError'
     ? 'Authentication failed' : '';
   // V2 tags these allowance refusals with the equivalent V1 provider error names.
   const allowanceCode = nativeType === 'provider.go-limit' ? 'GoUsageLimitError'
@@ -180,8 +212,8 @@ export function buildOpenCodeProviderErrorIssue(params: Readonly<{
     headers: data?.responseHeaders ?? asRecord(record?.response)?.headers ?? record?.headers,
     body: { ...response, ...(record?.retryAfterMs === undefined ? {} : { retryAfterMs: record.retryAfterMs }) },
   }));
-  const reason = (limit.usageLimit?.limitCategory === 'usage_limit' && normalizeString(responseError?.message))
-    || wrapperReason;
+  const structuredUsageLimit = limit.usageLimit?.limitCategory === 'usage_limit' && responseError !== null;
+  const reason = structuredUsageLimit ? normalizeString(responseError.message) || undefined : wrapperReason;
   // OpenCode V2 cannot route the selected model or variant: the selection failed, and retrying it fails again.
   const typedFailureCause = nativeType === 'provider.no-route'
     ? { ...(failureCause ?? { phase: params.phase ?? 'turn', providerErrorCode: nativeType }),
@@ -191,7 +223,9 @@ export function buildOpenCodeProviderErrorIssue(params: Readonly<{
     code: params.code,
     source: authFailure ? 'auth_error' : limit.usageLimit?.limitCategory === 'usage_limit' ? 'usage_limit' : 'agent_session_error',
     // A refused request has its HTTP status on the first line and OpenCode's own sentence on the second.
-    message: projectPluginFailureText(new Error(message.split(/\r?\n/u, params.error instanceof OpenCodeServerHttpError ? 2 : 1).join('\n'))),
+    message: structuredUsageLimit
+      ? reason ? projectPluginFailureText(new Error(reason)) : null
+      : projectPluginFailureText(new Error(message.split(/\r?\n/u, params.error instanceof OpenCodeServerHttpError ? 2 : 1).join('\n'))),
     occurredAt: params.occurredAt,
     ...limit,
     ...(nativeProviderFailure ? { nativeProviderFailure } : {}),
@@ -242,6 +276,9 @@ export function mapOpenCodeRuntimeEvent(
   if (event.kind === 'turn-progress') {
     return { kind: 'turn-progress', turnId: event.turnId, ...(event.retry ? { retry: event.retry } : {}) };
   }
+  if (event.kind === 'transcript-message-retracted') {
+    return { kind: event.kind, turnId: event.turnId, messageIds: event.messageIds };
+  }
   if (event.kind === 'message-delta') {
     return { kind: 'message-delta', turnId: event.turnId, channel: event.channel, text: event.text,
       ...(event.messageId ? { messageId: event.messageId } : {}) };
@@ -254,6 +291,10 @@ export function mapOpenCodeRuntimeEvent(
         details: { failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorCode: 'length' } },
       },
     } : {}) };
+  }
+  if (event.kind === 'runtime-ended') {
+    return { kind: 'runtime-ended', cause: 'processExited', retryable: true,
+      diagnostic: projectOpenCodeRuntimeIssueDiagnostic(event.issue) };
   }
   if (event.kind === 'turn-failed') {
     return {
@@ -272,6 +313,7 @@ export function mapOpenCodeRuntimeEvent(
   if (event.kind === 'tool-call') {
     return {
       kind: 'tool-call',
+      ...(event.sidechainId ? { sidechainId: event.sidechainId } : {}),
       ...(event.turnId ? { turnId: event.turnId } : {}),
       toolCallId: event.toolCallId,
       toolName: event.toolName,
@@ -281,6 +323,7 @@ export function mapOpenCodeRuntimeEvent(
   if (event.kind === 'tool-result') {
     return {
       kind: 'tool-result',
+      ...(event.sidechainId ? { sidechainId: event.sidechainId } : {}),
       ...(event.turnId ? { turnId: event.turnId } : {}),
       toolCallId: event.toolCallId,
       output: toRuntimeJson(event.output),

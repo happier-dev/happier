@@ -38,7 +38,7 @@ describe('storage-only cancellation through the sole receipt transition route', 
     afterAll(async () => { if (harness) await harness.close(); });
 
     it.each(['platform', 'platform-retained-builder', 'platform-disconnect', 'platform-disconnect superseded',
-        'platform-disconnect rollback', 'platform-disconnect rollback superseded', 'platform-disconnect promote', 'own-server-disconnect', 'own-server-disconnect then fails', 'own-server-disconnect superseded', 'own-server', 'own-server-alias', 'late platform Stop', 'superseded platform Stop', 'provider Cancel', 'provider already live'] as const)(
+        'platform-disconnect rollback', 'platform-disconnect rollback superseded', 'platform-disconnect promote', 'own-server-disconnect', 'own-server-disconnect then fails', 'own-server-disconnect superseded', 'own-server-disconnect rollback', 'own-server', 'own-server-alias', 'late platform Stop', 'superseded platform Stop', 'provider Cancel', 'provider already live'] as const)(
         'captures and settles %s from persisted target custody through signed HTTP', async target => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const keys = nacl.sign.keyPair();
@@ -73,11 +73,12 @@ describe('storage-only cancellation through the sole receipt transition route', 
                 homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
         } }) : null;
-        const operation = target.startsWith('platform-disconnect rollback') ? 'rollback'
+        const nativeRollback = target === 'own-server-disconnect rollback';
+        const operation = nativeRollback || target.startsWith('platform-disconnect rollback') ? 'rollback'
             : target === 'platform-disconnect promote' ? 'promote' : 'deploy';
         const environmentContent = await artifact('deployment-environment.v1');
         const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: source.source.id,
-            createdByAccountId: owner.id, controllerMachineId: machineId, buildMachineId: staleBuilder?.id,
+            createdByAccountId: owner.id, controllerMachineId: machineId, buildMachineId: nativeRollback ? machineId : staleBuilder?.id,
             protection: operation === 'promote' ? 'production' : 'nonProduction', purpose: 'standard', deployerMode: 'managers',
             ...environmentContent } });
         const native = target.startsWith('own-server');
@@ -131,7 +132,7 @@ describe('storage-only cancellation through the sole receipt transition route', 
             const reserve = async () => app.inject({ method: 'POST', url: path, payload,
                 headers: await createSignedExternalActionPostHeadersForTests(app, { accountId: owner.id, machineId, installationId,
                     privateKey: keys.secretKey, actionId, actionInput, path, body: payload }) });
-            if (native) {
+            if (native && operation === 'deploy') {
                 expect((await reserve()).statusCode).toBe(403);
                 expect(await db.deployment.count({ where: { environmentId: environment.id } })).toBe(0);
                 await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { buildMachineId: machineId } });
@@ -193,11 +194,17 @@ describe('storage-only cancellation through the sole receipt transition route', 
                 return;
             }
             if (target.startsWith('own-server-disconnect')) {
-                await recordMachineDisconnect({ accountId: owner.id, machineId }, async () => false, async () => {});
-                expect((await db.deployment.findUniqueOrThrow({ where: { id: receipt.id } })).state).toBe('running');
-                await recordMachineDisconnect({ accountId: owner.id, machineId }, async () => true, async () => {});
+                if (nativeRollback) {
+                    const unknown = await transition({ ...stage, expectedRevision: running.json().deploymentRevision,
+                        kind: 'settle', state: 'outcome_unknown' });
+                    expect(unknown.statusCode, unknown.body).toBe(200);
+                } else {
+                    await recordMachineDisconnect({ accountId: owner.id, machineId }, async () => false, async () => {});
+                    expect((await db.deployment.findUniqueOrThrow({ where: { id: receipt.id } })).state).toBe('running');
+                    await recordMachineDisconnect({ accountId: owner.id, machineId }, async () => true, async () => {});
+                }
                 const settled = await db.deployment.findUniqueOrThrow({ where: { id: receipt.id } });
-                expect(settled).toMatchObject({ state: 'outcome_unknown', settledAt: expect.any(Date),
+                expect(settled).toMatchObject({ state: 'outcome_unknown', settledAt: nativeRollback ? null : expect.any(Date),
                     revision: running.json().deploymentRevision + 1, cancelRequestedAt: null });
                 // What a member did while its controller was out of reach is recorded; it settles nothing.
                 const linkBefore = await readLink();

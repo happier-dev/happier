@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import type { HappierPublicProfileLabels, HappierPublicProfileUsageHost } from '@happier-dev/plugin-ui/presentation';
 import { useUnistyles } from 'react-native-unistyles';
 import { readPublicProfileAgentPopulation, type PublicProfileSnapshotV1 } from '@happier-dev/protocol/account/publicProfile';
@@ -11,6 +12,7 @@ import { formatUsageCalendarDate, formatUsageCalendarPeriod } from '@/sync/domai
 import { t } from '@/text';
 import type { PublicProfilePeriod } from './publicProfileDraft';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
+import { openWithPlatform } from '@/utils/url/openExternalUrl';
 
 /**
  * The page's labels; the title names the period the shown snapshot was prepared for. Until a snapshot exists, the
@@ -65,6 +67,7 @@ export function usePublicProfileUsageHost(serverId: string, snapshot: PublicProf
   const periodLabel = period ? formatUsageCalendarPeriod(period) : '';
   return React.useMemo(() => ({
     paint: host.paint, agent: host.agent, renderPlanet: host.renderPlanet,
+    openLink: Platform.OS === 'web' ? undefined : openWithPlatform,
     labels: usagePublicChartLabels({ timeZoneOffsetMinutes }, periodLabel),
   }), [host.paint, host.agent, host.renderPlanet, timeZoneOffsetMinutes, periodLabel]);
 }

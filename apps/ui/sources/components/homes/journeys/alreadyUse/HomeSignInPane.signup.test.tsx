@@ -4,14 +4,20 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup, createDeferred, flushHookEffects } from '@/dev/testkit';
 import { installTokenStorageTestIsolation } from '@/auth/storage/tokenStorage.testHelpers';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
+import { homeConnectionDescriptorFixture } from '@/dev/testkit/fixtures/homeConnectionFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { JourneyPanePresentationContext, type JourneyPanePrimary } from './journeyPaneKit';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
-const certificate = vi.hoisted(() => ({ origin: '' }));
+const certificate = vi.hoisted(() => ({ origin: '', labels: new Map<string, string>() }));
 vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
     homeClientCertificateNative: {
+        addListener() { return { remove() {} }; },
+        async readBinding(origin: string) {
+            const label = certificate.labels.get(origin);
+            return label ? { status: 'available', label, issuer: null, expiresAt: null, managed: false, locked: false } : null;
+        },
         async prepareBinding(origin: string) {
             return origin === certificate.origin ? { status: 'ready', bindingId: 'approved' } : { status: 'unbound' };
         },
@@ -27,12 +33,14 @@ const { AuthProvider } = await import('@/auth/context/AuthContext');
 const profiles = await import('@/sync/domains/server/serverProfiles');
 const { setRuntimeFetch, resetRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { HomeSignInPane } = await import('./HomeSignInPane');
+const { t } = await import('@/text');
 const { lastSignInMethodState, onboardingAuthHistoryState } = await import('@/sync/domains/state/onboardingUiState');
 const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
 
 afterEach(async () => {
     await standardCleanup();
     certificate.origin = '';
+    certificate.labels.clear();
     resetRuntimeFetch();
     resetServerFeaturesClientForTests();
     vi.clearAllMocks();
@@ -129,6 +137,71 @@ it.each(['success', 'refusal', 'leave', 'certificate'] as const)('one First time
     if (outcome === 'certificate') {
         expect(signupUsedCertificate).toBe(true);
         expect(featuresRequestsBeforeSignup).toEqual(['certificate']);
+    }
+});
+
+it.each(['page', 'sheet'] as const)('opens email signup at the selected Home from last-used email on the %s', async (presentation) => {
+    onboardingAuthHistoryState.set('completed', true);
+    lastSignInMethodState.set('method', 'email_password');
+    const origin = `https://email-signup-${presentation}.example.test`;
+    const identity = `srv_email_signup_${presentation}`;
+    await profiles.upsertServerProfile({ serverUrl: origin, name: 'Email Home' });
+    await profiles.setServerProfileIdentityForUrl(origin, identity);
+    const saved = profiles.getServerProfileById(identity)!;
+    const features = createRootLayoutFeaturesResponse({
+        capabilities: {
+            server: { canonicalServerUrl: origin },
+            serverIdentity: { serverIdentityId: identity },
+        },
+    });
+    const verification = vi.fn();
+    setRuntimeFetch(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.pathname === '/v1/features' && url.origin === origin) return Response.json(features);
+        if (url.pathname === '/v1/auth/entry' && url.origin === origin) return Response.json({
+            v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
+            actions: [
+                { kind: 'authenticate', methodId: 'key_challenge', action: 'provision', mode: 'keyed', origin: 'home', presentation: { displayName: 'Recovery key' } },
+                { kind: 'authenticate', methodId: 'email_password', action: 'login', mode: 'keyless', origin: 'home', presentation: { displayName: 'Email and password' } },
+                { kind: 'authenticate', methodId: 'email_password', action: 'provision', mode: 'keyless', origin: 'home', presentation: { displayName: 'Email and password' } },
+            ],
+        });
+        if (url.pathname === '/v1/auth/email/verify/request') {
+            verification(url.origin, init?.method, JSON.parse(String(init?.body)));
+            return Response.json({ accepted: true });
+        }
+        return new Response(null, { status: 404 });
+    });
+    const primary = vi.fn<(value: JourneyPanePrimary | null) => void>();
+    const screen = await renderScreen(
+        <AuthProvider initialCredentials={null}>
+            <JourneyPanePresentationContext.Provider value={presentation === 'sheet' ? 'sheet' : 'pane'}>
+                <HomeSignInPane profile={saved} onBack={() => {}} onDone={() => {}}
+                    {...(presentation === 'sheet' ? { onPrimaryChange: primary } : {})} />
+            </JourneyPanePresentationContext.Provider>
+        </AuthProvider>,
+    );
+    try {
+        if (presentation === 'page') {
+            await vi.waitFor(() => expect(screen.findByTestId('welcome-email-password-login'), screen.getTextContent()).toBeTruthy());
+            await screen.pressByTestIdAsync('welcome-email-password-login');
+        } else {
+            await vi.waitFor(() => expect(screen.findByTestId('welcome-way-email-password-login'), screen.getTextContent()).toBeTruthy());
+        }
+        expect(screen.findByTestId('email-password-email')).toBeTruthy();
+        expect(screen.findByTestId('email-password-open-provision')).toBeTruthy();
+        await screen.pressByTestIdAsync('email-password-open-provision');
+        await React.act(async () => screen.changeTextByTestId('email-password-email', 'person@example.test'));
+        if (presentation === 'sheet') {
+            await React.act(async () => primary.mock.lastCall?.[0]?.onPress());
+        } else {
+            await screen.pressByTestIdAsync('email-password-create');
+        }
+        expect(verification.mock.calls).toEqual([[origin, 'POST', { v: 1, email: 'person@example.test' }]]);
+    } finally {
+        await screen.unmount();
+        lastSignInMethodState.remove('method');
+        onboardingAuthHistoryState.remove('completed');
     }
 });
 
@@ -262,4 +335,79 @@ it.each([
     expect(crashes).toEqual([]);
     await screen.pressByTestIdAsync('welcome-home-key');
     await vi.waitFor(() => expect(screen.findByTestId('restore-manual-secret-input')).toBeTruthy());
+});
+
+it.each([
+    { origin: 'https://api-alpha.happier.dev', says: 'errors.signupNotOpenYet' },
+    { origin: 'https://closed-signup.example.test', says: 'errors.signupDisabled' },
+] as const)('says at $origin what somebody without an Account can do', async ({ origin, says }) => {
+    const identity = `srv_closed_${new URL(origin).hostname.replace(/[^a-z]/gu, '_')}`;
+    const profile = await profiles.upsertServerProfile({ serverUrl: origin, name: 'Typed Home' });
+    await profiles.setServerProfileIdentityForUrl(profile.serverUrl, identity);
+    const base = createRootLayoutFeaturesResponse();
+    const features = createRootLayoutFeaturesResponse({
+        capabilities: {
+            server: { canonicalServerUrl: origin },
+            serverIdentity: { serverIdentityId: identity },
+            auth: { ...base.capabilities.auth, methods: [{ id: 'key_challenge', actions: [{ id: 'login', enabled: true, mode: 'keyed' }] }] },
+        },
+    });
+    setRuntimeFetch(async (input) => {
+        const url = new URL(String(input));
+        return url.origin === origin && url.pathname === '/v1/features' ? Response.json(features) : new Response(null, { status: 404 });
+    });
+    const screen = await renderScreen(
+        <AuthProvider initialCredentials={null}>
+            <HomeSignInPane profile={profiles.getServerProfileById(identity)!} onBack={() => {}} onDone={() => {}} />
+        </AuthProvider>,
+    );
+    await vi.waitFor(() => expect(screen.findByTestId('welcome-signup-disabled')).toBeTruthy());
+    expect(screen.getTextContent()).toContain(t(says));
+});
+
+it('labels certificate sign-in using the newer gateway verified by Welcome', async () => {
+    onboardingAuthHistoryState.set('completed', true);
+    lastSignInMethodState.set('method', 'mtls');
+    const origin = 'https://welcome-certificate-home.example.test';
+    const gateway = 'https://welcome-certificate-gateway.example.test';
+    const identity = 'srv_welcome_certificate_label';
+    const descriptor = homeConnectionDescriptorFixture({
+        homeServerIdentityId: identity, canonicalServerUrl: origin, endpoints: [{ kind: 'https', url: origin }],
+    });
+    const saved = await profiles.adoptHomeProfile({ descriptor, source: 'url' });
+    certificate.labels.set(origin, 'Original device certificate');
+    certificate.labels.set(gateway, 'New gateway certificate');
+    const features = {
+        ...createRootLayoutFeaturesResponse({
+            capabilities: { server: { canonicalServerUrl: origin }, serverIdentity: { serverIdentityId: identity } },
+        }),
+        homeConnectionDescriptor: { ...descriptor, revision: 2, endpoints: [{ kind: 'https', url: gateway }] },
+    };
+    setRuntimeFetch(async (input) => {
+        const url = new URL(String(input));
+        if (url.origin !== origin) return new Response(null, { status: 404 });
+        if (url.pathname === '/v1/features') return Response.json(features);
+        if (url.pathname === '/v1/auth/entry') return Response.json({
+            v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
+            actions: [
+                { kind: 'authenticate', methodId: 'mtls', action: 'login', mode: 'keyless', origin: 'home', presentation: { displayName: 'Certificate' } },
+            ],
+        });
+        return new Response(null, { status: 404 });
+    });
+    try {
+        const screen = await renderScreen(
+            <AuthProvider initialCredentials={null}>
+                <HomeSignInPane profile={saved} onBack={() => {}} onDone={() => {}} />
+            </AuthProvider>,
+        );
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('welcome-mtls-primary') ?? screen.findByTestId('welcome-mtls-login')).toBeTruthy();
+            expect(screen.getTextContent()).toContain('New gateway certificate');
+        });
+        expect(screen.getTextContent()).not.toContain('Original device certificate');
+    } finally {
+        lastSignInMethodState.remove('method');
+        onboardingAuthHistoryState.remove('completed');
+    }
 });

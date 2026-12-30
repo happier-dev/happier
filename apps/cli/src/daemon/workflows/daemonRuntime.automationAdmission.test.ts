@@ -1,8 +1,10 @@
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { logger } from '@/ui/logger';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, type WorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -55,11 +57,20 @@ describe('scoped Automation daemon admission', () => {
     { agentId: 'external.review/assistant', target: { kind: 'agent' as const, identity: { pluginId: 'external.review', localId: 'assistant' } } },
     { agentId: 'claude', target: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, r41d: true },
     { agentId: 'claude', target: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, r41d: true, differentMachine: true },
+    { agentId: 'claude', target: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, r41d: true, secondOpinion: true },
     { agentId: 'claude', target: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, stoppedGuest: true },
-  ])('materializes scoped built-in roles from the authenticated $agentId origin Session engine ($r41d, differentMachine=$differentMachine, stoppedGuest=$stoppedGuest)', async ({ agentId, target, ...scenario }) => {
+    ...(['matching', 'different-machine', 'moved-project'] as const).map(sourcePlacement => ({
+      agentId: 'claude', target: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      r41d: true, sourcePlacement,
+    })),
+  ])('materializes scoped built-in roles from the authenticated $agentId origin Session engine ($r41d, differentMachine=$differentMachine, secondOpinion=$secondOpinion, stoppedGuest=$stoppedGuest, sourcePlacement=$sourcePlacement)', async ({ agentId, target, ...scenario }) => {
     const r41d = 'r41d' in scenario;
     const differentMachine = 'differentMachine' in scenario;
     const stoppedGuest = 'stoppedGuest' in scenario;
+    const secondOpinion = 'secondOpinion' in scenario;
+    const sourcePlacement = 'sourcePlacement' in scenario ? scenario.sourcePlacement : undefined;
+    const sourceDirectory = sourcePlacement ? await mkdtemp(join(tmpdir(), 'happier-source-placement-')) : tmpdir();
+    if (sourcePlacement) onTestFinished(() => rm(sourceDirectory, { recursive: true, force: true }));
     const profile = ProfileRecordV1Schema.parse({ v: 1, id: 'origin-launch', enabled: true,
       definition: { kind: 'inline', profile: { v: 3, id: 'origin-launch', name: 'Origin launch', createdAt: 1, updatedAt: 1 } },
       promptStack: [], secretBindings: {},
@@ -70,7 +81,8 @@ describe('scoped Automation daemon admission', () => {
         selection: 'profile' as const, profileId: 'beee2181-b6ad-463c-8c96-5922f24555cd' },
     } };
     // R41d's available second family was configured ACP, even with the
-    // optional second opinion disabled. Admission still resolves that leaf.
+    // optional second opinion disabled. Admission still resolves that leaf. This
+    // Agent can't be limited to reading files, which matters only once it is asked.
     const secondOpinionTarget = { kind: 'agent' as const, identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1,
       definitionId: 'qa-c-exact-args' };
     const secondOpinionKey = buildBackendTargetKeyV2(secondOpinionTarget);
@@ -78,6 +90,8 @@ describe('scoped Automation daemon admission', () => {
     const machineOwnerAccountId = 'machine-owner';
     const accountId = stoppedGuest ? 'guest-requester' : machineOwnerAccountId;
     const machineId = 'machine-1';
+    const originMachineId = differentMachine || sourcePlacement === 'different-machine' ? 'other-machine' : machineId;
+    const sourceProjectId = 'asking-project';
     const sessionId = 'c123456789012345678901234';
     const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
     const credentials = { token: stoppedGuest
@@ -92,7 +106,11 @@ describe('scoped Automation daemon admission', () => {
     mocks.fetchSessionById.mockResolvedValue({ id: sessionId, seq: 0, active: !stoppedGuest, activeAt: 1,
       createdAt: 1, updatedAt: 1, metadataVersion: 0, agentStateVersion: 0, agentState: null,
       dataEncryptionKey: null, encryptionMode: 'plain', metadataLayoutVersion: 0,
-      metadata: JSON.stringify({ machineId: differentMachine ? 'other-machine' : machineId, path: tmpdir(),
+      ...(sourcePlacement ? { projectKey: sourcePlacement === 'moved-project' ? 'another-project' : sourceProjectId } : {}),
+      metadata: JSON.stringify({ machineId: originMachineId, path: sourcePlacement ? '/agent/checkout' : tmpdir(),
+        ...(sourcePlacement ? { sessionWorkspaceLocationV1: {
+          v: 1, machineId: originMachineId, agentPath: '/agent/checkout', machinePath: sourceDirectory,
+        } } : {}),
         runtimeDescriptorV1: { v: 1, agentId, agent: {} },
         ...(r41d ? { connectedServices, profileId: profile.id } : {}),
         ...('definitionId' in target ? { acpConfiguredBackendV1: { v: 1, backendId: target.definitionId, title: 'Review Bot', updatedAt: 1 } } : {}),
@@ -160,7 +178,7 @@ describe('scoped Automation daemon admission', () => {
       if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) result = {
         protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: { [agentId]: {
           id: agentId, identity: target.identity,
-          capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+          capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true, workspaceWrites: 'deny' } },
         }, ...(r41d ? { 'custom-acp': { id: 'custom-acp', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1,
           capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } : {}) } },
       };
@@ -193,19 +211,29 @@ describe('scoped Automation daemon admission', () => {
     });
     const admission = coordinate({ runId, automationId: 'automation-1', attempt: 1, expectedRevision: 1,
       accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
-      workflowDefinitionId: 'builtin:keep-going', scopeSessionId: sessionId, causeWorkDepth: 0,
+      workflowDefinitionId: 'builtin:keep-going', scopeSessionId: sourcePlacement ? null : sessionId, causeWorkDepth: 0,
       automationCause: AutomationRunCauseSchema.parse(r41d ? { kind: 'trigger', triggerId: 'bb164669-1aca-4e9f-b1b2-8b21a9459240',
         triggerRevision: 0, triggerKind: 'sessionLifecycle',
         occurrenceKey: 'JZls-NLYm2Y1iO-El5OSDjPzDfMVQn1iamUV0jB6KlI', occurredAt: 1792100420487,
-        evidence: { sourceSessionId: sessionId, event: 'parentTurnCompleted',
+        evidence: { sourceSessionId: sessionId,
+          ...(sourcePlacement ? { event: 'userActionRequired', requestId: 'request-1', requestKind: 'user_action',
+            attentionKind: 'decision', sourceProjectId } : { event: 'parentTurnCompleted' }),
           sourceTurnId: 'native-turn-55409cc7-dd37-46cf-8154-a255805c39d0-2', policy: { kind: 'everyMatch' } } }
         : { kind: 'manual', invokedAt: 1 }),
       definitionEnvelope: JSON.stringify({ t: 'plain', v: {
         workflowTarget: { workflowDefinitionId: 'builtin:keep-going', owner: null },
-        workspace: { directory: tmpdir() }, executionTarget: { kind: 'session' },
-        inputs: { maxRounds: 4, strikes: 3, secondOpinion: false },
+        ...(sourcePlacement ? {} : { workspace: { directory: tmpdir() } }), executionTarget: { kind: 'session' },
+        inputs: { maxRounds: 4, strikes: 3, secondOpinion },
       } }),
     });
+    if (sourcePlacement && sourcePlacement !== 'matching') {
+      await expect(admission).resolves.toMatchObject({
+        state: 'failed', reason: sourcePlacement === 'moved-project' ? 'workspace_conflict' : 'source_unavailable',
+        admission: 'refused',
+      });
+      expect(snapshots).toEqual([]);
+      return;
+    }
     if (differentMachine) {
       await expect(admission).resolves.toEqual({
         state: 'failed', reason: 'target_unavailable', targetUnavailableReason: 'session_unavailable',
@@ -215,8 +243,15 @@ describe('scoped Automation daemon admission', () => {
       expect(await resolveWorkflowSessionConversation({ credentials, sessionId, machineId })).toBeNull();
       return;
     }
+    if (secondOpinion) {
+      await expect(admission).resolves.toMatchObject({
+        state: 'failed', reason: 'role_policy_unenforceable', blockId: 'second-opinion', admission: 'refused',
+      });
+      expect(snapshots).toEqual([]);
+      return;
+    }
     await expect(admission.catch(error => { if (error !== captured) throw error; return 'captured'; }).then(result => {
-      if (result !== 'captured' && stoppedGuest) {
+      if (result !== 'captured' && (stoppedGuest || sourcePlacement)) {
         throw new Error(JSON.stringify(debug.mock.calls.filter(([message]) =>
           message === '[WORKFLOW] Trigger admission refused before initialization').at(-1)?.[1] ?? result));
       }
@@ -233,6 +268,9 @@ describe('scoped Automation daemon admission', () => {
         executionTarget: { kind: 'detached_run' }, authoredWorkspace: { kind: 'inherit' },
         role: expect.objectContaining({ roleId: 'judge', ...(!r41d ? { instructions: roleInstructionsFromTextV1('Use the scoped Session judge instructions.') } : {}) }),
       })]),
+    });
+    if (sourcePlacement) expect(snapshots[0]).toMatchObject({
+      workspaceTarget: { project: { machineId, directory: sourceDirectory } },
     });
     if (r41d) expect(snapshots[0]).toMatchObject({
       inputs: { automationId: 'automation-1', triggerId: 'bb164669-1aca-4e9f-b1b2-8b21a9459240' },

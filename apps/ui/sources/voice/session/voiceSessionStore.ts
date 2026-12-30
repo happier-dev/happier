@@ -18,7 +18,7 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 import type { VoiceConversationScopeMetadata } from '@/voice/persistence/voiceConversationScopeMetadata';
 import type { VoiceIdleTarget } from '@/voice/runtime/voiceTargetStore';
 import { createSpokenActionConfirmation, type SpokenActionConfirmation } from '@/voice/tools/spokenActionConfirmation';
-import { resolveRetainedVoiceTarget } from '@/voice/binding/resolveRetainedVoiceTarget';
+import { resolveVoiceAgentSessionFromState } from '@/voice/agent/voiceAgentRunState';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 
@@ -30,6 +30,8 @@ type VoiceSessionConversationContext = Readonly<{
 }>;
 
 type VoiceSessionState = VoiceSessionSnapshot & {
+  composerDrafts: Readonly<Record<string, string>>;
+  updateComposerDraft: (key: string, update: (current: string) => string) => void;
   setSnapshot: (snapshot: VoiceSessionSnapshot) => void;
 };
 
@@ -201,6 +203,7 @@ const SNAPSHOT_FIELDS = {
   inputToComposer: true,
   canHoldToTalk: true,
   micMuted: true,
+  canMuteWhileConnecting: true,
   inputHeld: true,
   errorCode: true,
   hostedQuotaRecovery: true,
@@ -244,6 +247,7 @@ function normalizeVoiceSessionSnapshot(snapshot: VoiceSessionSnapshot): VoiceSes
     inputToComposer: snapshot.inputToComposer,
     canHoldToTalk: snapshot.canHoldToTalk,
     micMuted: snapshot.micMuted === true ? true : undefined,
+    canMuteWhileConnecting: snapshot.canMuteWhileConnecting,
     inputHeld: snapshot.inputHeld === true ? true : undefined,
     // Ensure optional error fields clear when omitted from a later snapshot.
     hostedQuotaRecovery: snapshot.hostedQuotaRecovery,
@@ -270,7 +274,7 @@ function normalizeVoiceSessionSnapshot(snapshot: VoiceSessionSnapshot): VoiceSes
 }
 
 function readPublishedSnapshot(): VoiceSessionSnapshot {
-  const { setSnapshot: _ignore, ...snapshot } = useVoiceSessionStore.getState();
+  const { setSnapshot: _publish, composerDrafts: _drafts, updateComposerDraft: _edit, ...snapshot } = useVoiceSessionStore.getState();
   return snapshot;
 }
 
@@ -284,6 +288,18 @@ function finalizeCanonicalSnapshot(nextSnapshot: VoiceSessionSnapshot): VoiceSes
 
 export const useVoiceSessionStore = create<VoiceSessionState>((set) => ({
   ...DEFAULT_SNAPSHOT,
+  composerDrafts: {},
+  updateComposerDraft: (key, update) =>
+    set((state) => {
+      const { composerDrafts } = state;
+      const current = composerDrafts[key] ?? '';
+      const text = update(current);
+      if (text === current) return state;
+      const next = { ...composerDrafts };
+      if (text) next[key] = text;
+      else delete next[key];
+      return { composerDrafts: next };
+    }),
   setSnapshot: (snapshot) =>
     set((state) => {
       // All writers normalize once before admission to this publication store.
@@ -308,6 +324,14 @@ export function getVoiceSessionSnapshot(): VoiceSessionSnapshot {
   }
 
   return finalizeCanonicalSnapshot(DEFAULT_SNAPSHOT);
+}
+
+/** An ended refusal remains visible on its own Session and on account-wide Voice. */
+export function projectVoiceSnapshotForSession(
+  snapshot: VoiceSessionSnapshot, requested: SessionAddress | null, incumbent: SessionAddress | null,
+): VoiceSessionSnapshot {
+  return requested && incumbent && !areSessionAddressesEqual(requested, incumbent) && canDismissVoiceSessionFailedAttempt(snapshot)
+    ? DEFAULT_SNAPSHOT : snapshot;
 }
 
 /** Read the Start-admitted Machine for this exact attempt and Home, never a later preference. */
@@ -462,17 +486,22 @@ export function readMountedLocalVoiceVisualFeature() {
   return address && scope && registeredVisualFeature ? { address, scope, registration: registeredVisualFeature } : null;
 }
 
-/** Read the turn's image recipient for a share question. Hosted adapters also support visual composer turns. */
-export function readVoiceSharePictureDelivery(): Readonly<{ destination?: string; seesPictures: boolean }> {
+/**
+ * Read the turn's image recipient for a share question. Hosted adapters also support visual composer turns.
+ * Waits for a call that is still starting; null when it did not start, so there is nothing to ask.
+ */
+export async function readVoiceSharePictureDelivery(): Promise<Readonly<{ destination?: string; seesPictures: boolean }> | null> {
   const { adapterId, sessionId } = lastAttemptSnapshot;
   const adapter = adapterId && sessionId ? getVoiceAdapterRegistry().get(adapterId) : null;
-  const destination = sessionId ? adapter?.readSpokenPictureDestination?.(sessionId) : undefined;
+  let destination: string | undefined;
+  try {
+    destination = sessionId ? await adapter?.readSpokenPictureDestination?.(sessionId) : undefined;
+  } catch {
+    return null; // The call itself says why it could not start.
+  }
   const visual = sessionId ? adapter?.resolveVisualTurn?.(sessionId) : null;
-  return { destination, seesPictures: !!(destination || visual?.nativeDestination || visual?.helper) };
-}
-
-export function canVoiceSeePictures(): boolean {
-  return readVoiceSharePictureDelivery().seesPictures;
+  destination ??= visual?.nativeDestination ?? undefined;
+  return { destination, seesPictures: !!(destination || visual?.helper) };
 }
 
 /** Surfaces preparing work for this attempt share its optional registration. */
@@ -545,10 +574,11 @@ export function getVoiceSessionRestartTarget(providerId: string, accountScope: S
   const adapterId = ended?.adapterId ?? (failed ? lastAttemptSnapshot.adapterId : null);
   const scope = ended?.accountScope ?? (failed ? activeAttemptConversationContext?.accountScope : null);
   if (adapterId !== providerId || !areServerAccountScopesEqual(scope, accountScope)) return null;
-  const target = resolveRetainedVoiceTarget(ended ? ended.targetSessionAddress
+  const target = ended ? ended.targetSessionAddress
     : activeAttemptBinding ? activeAttemptBinding.targetSessionAddress
-    : activeAttemptConversationContext?.targetSessionAddress ?? null);
-  return target ? { kind: 'session', sessionAddress: target } : { kind: 'global' };
+    : activeAttemptConversationContext?.targetSessionAddress ?? null;
+  return target && resolveVoiceAgentSessionFromState(target)?.archivedAt == null
+    ? { kind: 'session', sessionAddress: target } : { kind: 'global' };
 }
 
 /** The canonical observed start boundary; presentation never starts its own clock on mount. */
@@ -581,7 +611,9 @@ export function subscribeToVoiceSessionEndedAttempt(listener: () => void): () =>
 }
 
 export function subscribeToVoiceSessionSnapshot(listener: () => void): () => void {
-  return useVoiceSessionStore.subscribe(() => listener());
+  return useVoiceSessionStore.subscribe((snapshot, previous) => {
+    if (!isVoiceSessionSnapshotEqual(snapshot, previous)) listener();
+  });
 }
 
 export function resetVoiceSessionStoreForTests(): void {
@@ -605,6 +637,8 @@ export function resetVoiceSessionStoreForTests(): void {
   endedAttempt = null;
   useVoiceSessionStore.setState({
     ...DEFAULT_SNAPSHOT,
+    composerDrafts: {},
+    updateComposerDraft: useVoiceSessionStore.getState().updateComposerDraft,
     setSnapshot: useVoiceSessionStore.getState().setSnapshot,
   }, true);
 }

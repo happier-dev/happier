@@ -17,6 +17,7 @@ import {
   isPluginActionConfirmationDeclined,
   projectPluginActionControlExecutionV1,
   projectPluginActionRejectionV1,
+  usePluginHostApi,
   type PluginActionExecution,
 } from '@happier-dev/plugin-ui/hostApi';
 import type { DatabaseSelectedRowsExportInputV1 } from '@happier-dev/database-protocol';
@@ -43,7 +44,7 @@ export type RowsExportController = Readonly<{
 /** Lightweight local store shared by the export trigger and selection bar so neither forces the grid to re-render. */
 export function useRowsExportController(): RowsExportController {
   return React.useMemo<RowsExportController>(() => {
-    let state: ExportUiState = { open: false, scope: 'selected', execution: { status: 'idle' } };
+    let state: ExportUiState = { open: false, scope: 'loaded', execution: { status: 'idle' } };
     const listeners = new Set<() => void>();
     const update = (next: ExportUiState) => {
       if (state.open === next.open && state.scope === next.scope && state.execution === next.execution) return;
@@ -59,6 +60,7 @@ export function useRowsExportController(): RowsExportController {
       setOpen: (open) => update({
         ...state,
         open,
+        scope: open && !state.open ? 'loaded' : state.scope,
         // The chooser's control retires on close, so its pending presentation does too.
         execution: !open && state.execution.status === 'pending' ? { status: 'idle' } : state.execution,
       }),
@@ -95,7 +97,6 @@ export function RowsExportTrigger(
       pageInput?.(scope === 'selected' ? selectedKeys : rows.map((row) => row.rowKey), format) ?? null,
     [pageInput, rows, selectedKeys],
   );
-  if (rows.length === 0 || !pageInput) return null;
   const total = props.page.page.approxTotal;
   return (
     <RowsExportChooser
@@ -103,6 +104,7 @@ export function RowsExportTrigger(
       exportInput={exportInput}
       rowOffset={props.page.page.offset}
       selectedCount={selectedKeys.length}
+      available={rows.length > 0 && Boolean(pageInput)}
       partialLabel={(count) => total
         ? props.filtered
           ? translate('plugins.database.export.partialOf', '{count} loaded rows · not the whole table: ~{total} rows match', { count, total: countLabel(total) })
@@ -125,22 +127,35 @@ export function RowsExportChooser(
     /** Rows before these ones: a later page never is the whole result, also when nothing follows it. */
     rowOffset: number;
     selectedCount?: number;
+    available?: boolean;
     partialLabel: (count: string) => string;
     triggerHidden?: boolean;
   }>,
 ) {
   const translate = usePluginTranslation();
-  const { controller, exportInput, rowOffset, selectedCount = 0 } = props;
+  const host = usePluginHostApi();
+  const { controller, exportInput, rowOffset, selectedCount = 0, available = true } = props;
   const ui = React.useSyncExternalStore(controller.subscribe, controller.get, controller.get);
   const [format, setFormat] = React.useState<ExportFormat>('csv');
-  const exportsSelected = ui.scope === 'selected' && selectedCount > 0;
+  const exportsSelected = ui.scope === 'selected';
+  const selectionLost = exportsSelected && selectedCount === 0;
+  const open = ui.open && available && !selectionLost;
+  React.useEffect(() => {
+    if (!ui.open || open) return;
+    controller.setOpen(false);
+    if (selectionLost) {
+      void host.notify(translate('plugins.database.export.selectionLost',
+        'The selected rows are no longer available to export.')).catch(() => undefined);
+    }
+  }, [controller, host, open, selectionLost, translate, ui.open]);
   const exported = React.useMemo(() => {
-    const input = ui.open ? exportInput(exportsSelected ? 'selected' : 'loaded', format) : null;
+    const input = open ? exportInput(ui.scope, format) : null;
     if (!input) return null;
     return exportSelectedRows(rowOffset > 0 && input.result.completeness.complete
       ? { ...input, result: { ...input.result, completeness: { complete: false, reason: 'page' } } }
       : input);
-  }, [ui.open, exportInput, exportsSelected, format, rowOffset]);
+  }, [open, exportInput, ui.scope, format, rowOffset]);
+  if (!available) return null;
   const label =
     selectedCount === 1
       ? translate('plugins.database.export.titleSelectedOne', 'Export 1 selected…')
@@ -189,7 +204,8 @@ export function RowsExportChooser(
     </ModalCardFooterActions>
   );
   return (
-    <Popover open={ui.open} onOpenChange={controller.setOpen} trigger={label}
+    <Popover open={open} trigger={label}
+      onOpenChange={next => next && selectedCount > 0 ? controller.openSelected() : controller.setOpen(next)}
       triggerHidden={props.triggerHidden === true}
       triggerAccessibilityLabel={label} triggerAppearance="control" triggerSize="small"
       sheet={{ title: translate('plugins.database.export.sheetTitle', 'Export rows'), footer }}>

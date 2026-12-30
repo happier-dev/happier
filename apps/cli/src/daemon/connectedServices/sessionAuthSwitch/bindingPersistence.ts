@@ -1,10 +1,13 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import { projectProviderObservedAccountMetadata } from './providerObservedAccountMetadata';
 import { readConnectedServiceMaterializationIdentityV1FromMetadata, writeConnectedServiceMaterializationIdentityV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
 import type { ConnectedServiceBindingsV2, ConnectedServiceMaterializationIdentityV1, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
-import { readSessionUsageLimitRecoveryFromMetadata, SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { isPendingUsageLimitRecoveryStatus, readSessionUsageLimitRecoveryFromMetadata, SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { CatalogAgentId } from '@/agent/catalog/types';
 import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
-import { readUsageLimitWaitOfReplacedAccount } from '@/session/usageLimitRecoveryControls/usageLimitRecoverySelectedAuth';
+import { matchesCurrentBinding, readUsageLimitWaitOfReplacedAccount } from '@/session/usageLimitRecoveryControls/usageLimitRecoverySelectedAuth';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { generateConnectedServiceMaterializationIdentityV1 } from "@/daemon/connectedServices/materialization/identity";
@@ -21,6 +24,9 @@ export async function persistSessionConnectedServiceBindings(
     teamVisibilityGrantConsent?: Readonly<{ teamId: string }>;
     /** The wait a failed switch had ended, put back together with the account it waits for. */
     restoredUsageLimitWait?: SessionUsageLimitRecoveryV1;
+    /** A manual switch admits the interrupted turn before it releases the old wait. */
+    retainReplacedUsageLimitWait?: true;
+    savedChoiceUpdatedAt?: number;
   }> & (Readonly<{ normalizedBindings: ConnectedServiceBindingsV2; providerObservedAccount?: never; isCurrent?: never }>
     | Readonly<{ normalizedBindings?: never; providerObservedAccount: Readonly<{ serviceId: import('@happier-dev/protocol').ConnectedAccountServiceKey; groupId: string; profileId: string }>; isCurrent: () => boolean | Promise<boolean> }>),
 ): Promise<Readonly<{ endedUsageLimitWait: SessionUsageLimitRecoveryV1 | null }>> {
@@ -50,6 +56,9 @@ export async function persistSessionConnectedServiceBindings(
       : {}),
     updater: async (metadata) => {
       if (input.providerObservedAccount && !await input.isCurrent()) return metadata;
+      if (input.savedChoiceUpdatedAt !== undefined && metadata.connectedServicesUpdatedAt !== input.savedChoiceUpdatedAt) {
+        throw new Error('connected_service_saved_choice_changed');
+      }
       const projected = input.providerObservedAccount
         ? projectProviderObservedAccountMetadata(metadata, input.providerObservedAccount)
         : { ...metadata, connectedServices: input.normalizedBindings };
@@ -70,9 +79,9 @@ export async function persistSessionConnectedServiceBindings(
         && hasSameUsageLimitRecoveryIdentity(saved, input.restoredUsageLimitWait) ? input.restoredUsageLimitWait : null;
       const nextMetadata = {
         ...projected,
-        ...(endedWait ? { [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: { ...endedWait, status: 'cancelled', nextCheckAtMs: null } } : {}),
+        ...(endedWait && !input.retainReplacedUsageLimitWait ? { [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: { ...endedWait, status: 'cancelled', nextCheckAtMs: null } } : {}),
         ...(restoredWait ? { [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: restoredWait } : {}),
-        connectedServicesUpdatedAt: Math.max(Date.now(), existingUpdatedAt + 1),
+        connectedServicesUpdatedAt: input.savedChoiceUpdatedAt ?? Math.max(Date.now(), existingUpdatedAt + 1),
       };
       return materializationIdentity
         ? writeConnectedServiceMaterializationIdentityV1ToMetadata(
@@ -85,43 +94,41 @@ export async function persistSessionConnectedServiceBindings(
   return { endedUsageLimitWait };
 }
 
-export function selectConnectedServiceCredentialBindingIntentsForPersist(
-  input: Readonly<{
-    normalizedBindings: ConnectedServiceBindingsV2;
-    next?: import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1;
-    previous?: import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1;
-  }>,
-): Readonly<{
-  intents?: import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1;
-  isNext: boolean;
-}> {
-  const selectedResourceIds = new Set(
-    Object.values(input.normalizedBindings.bindingsByServiceId).flatMap(
-      (binding) =>
-        binding.source === 'team_resource' ? [binding.resourceId] : [],
-    ),
-  );
-  const containsSelectedResource = (
-    intents:
-      | import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1
-      | undefined,
-  ) =>
-    intents?.some(
-      (intent) =>
-        intent.resourceId !== null &&
-        selectedResourceIds.has(intent.resourceId),
-    ) === true;
-  if (containsSelectedResource(input.next))
-    return { intents: input.next, isNext: true };
-  if (containsSelectedResource(input.previous))
-    return { intents: input.previous, isNext: false };
-  if (
-    selectedResourceIds.size === 0 &&
-    input.next?.every((intent) => intent.resourceId === null)
-  ) {
-    return { intents: input.next, isNext: true };
-  }
-  return { isNext: false };
+/** A continuation can refuse again on the old account while its replacement is being applied. */
+export function readPendingWaitForReplacedAccount(
+  metadata: Record<string, unknown>, wait: SessionUsageLimitRecoveryV1,
+): SessionUsageLimitRecoveryV1 | null {
+  const current = createStoredReadSchema(SessionUsageLimitRecoveryV1Schema)
+    .safeParse(metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]).data;
+  return current && isPendingUsageLimitRecoveryStatus(current.status)
+    && isDeepStrictEqual(current.selectedAuth, wait.selectedAuth) ? current : null;
+}
+
+/** Releases the replaced account's hold. A rollback or a refusal on the new account keeps its own wait. */
+export async function releaseReplacedSessionUsageLimitWait(input: Readonly<{
+  credentials: Parameters<typeof updateSessionMetadataWithRetry>[0]['credentials'];
+  sessionId: string;
+  wait: SessionUsageLimitRecoveryV1;
+}>): Promise<SessionUsageLimitRecoveryV1 | null> {
+  const { credentials, sessionId, wait } = input;
+  const token = credentials.token;
+  const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token, sessionId });
+  if (!rawSession) throw new Error('session_not_found');
+  let released: SessionUsageLimitRecoveryV1 | null = null;
+  await updateSessionMetadataWithRetry({
+    token, credentials, sessionId, rawSession,
+    updater: (metadata) => {
+      const current = readPendingWaitForReplacedAccount(metadata, wait);
+      const replaced = current ?? wait;
+      released = matchesCurrentBinding(metadata, replaced.selectedAuth, Boolean(replaced.runtimeAuthRecoveryAttemptId)) ? null : replaced;
+      if (!released || !current) return metadata;
+      return {
+        ...metadata,
+        [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: Object.assign({}, metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY], { status: 'cancelled', nextCheckAtMs: null }),
+      };
+    },
+  });
+  return released;
 }
 
 /**

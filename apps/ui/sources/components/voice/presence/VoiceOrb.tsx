@@ -16,6 +16,7 @@ import { VOICE_PRESENCE_NO_DRAG_PROPS } from './VoicePresenceFloat';
 import { VoiceStatusLine } from './VoiceStatusLine';
 import { VoiceTargetIdentity } from './VoiceTargetIdentity';
 import { VoiceReadAloudStatus, type VoiceReadAloud } from './VoiceReadAloud';
+import { presentsVoiceCallStatus } from './resolveVoicePresenceCaption';
 import { resolveVoicePresenceReadAloud } from './resolveVoicePresenceReadAloud';
 import { Icon } from '@/components/ui/icons/Icon';
 
@@ -55,7 +56,7 @@ export const VoiceOrb = React.memo(function VoiceOrb(props: Readonly<{
     const reading = resolveVoicePresenceReadAloud(voice, props.readAloud);
     const readAloud = reading?.readAloud ?? null;
     const readingOnly = reading?.alone === true;
-    const showOptions = voice.live || Boolean(voice.ended) || readAloud !== null;
+    const showOptions = presentsVoiceCallStatus(voice) || readAloud !== null;
     const width = resolveVoiceOrbContainerWidth(Platform.OS, showOptions);
     const captionInset = (width - VOICE_ORB_BODY_SIZE) / 2 + VOICE_ORB_BODY_SIZE + VOICE_ORB_OPTIONS_GAP;
     // Each side releases the other edge explicitly: on web the first side's offsets become the

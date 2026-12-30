@@ -9,7 +9,6 @@ import {
     isSessionMetadataPrivacyUpgradeRequiredError,
     projectSessionMetadataForRecipient,
 } from "@/app/session/metadata/sessionMetadataRecipientProjection";
-import { parsePersistedSessionOwnerMetadataEnvelopeV1, resolveStoredSessionOwnerMetadataMode } from "@/app/session/metadata/sessionOwnerMetadataPersistence";
 import { readSessionOrganizationPlacementInTx } from "@/app/session/organization/organizationMutations";
 import { inReadSnapshot, inTx, transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
 import { db, isPrismaErrorCode } from "@/storage/db";
@@ -113,19 +112,6 @@ async function resolveExistingLayout1SessionInTx(
             launch: prepared.discussionParticipantLaunch, authentication,
         });
         if (!admission.ok || admission.value.sessionId !== existing.id) throw new SessionCreationOriginError();
-    }
-
-    const storedOwnerEnvelope = parsePersistedSessionOwnerMetadataEnvelopeV1({
-        metadataLayoutVersion: existing.metadataLayoutVersion ?? 0,
-        accountMode: resolveStoredSessionOwnerMetadataMode({ accountMode: accountEncryptionMode, session: existing }),
-        ownerMetadata: existing.ownerMetadata,
-
-    });
-    if (
-        (existing.metadataLayoutVersion ?? 0) === SESSION_METADATA_LAYOUT_VERSION_V1
-        && storedOwnerEnvelope === null
-    ) {
-        return { kind: "rejected", rejection: { reason: "privacy-upgrade-required" } };
     }
 
     if (

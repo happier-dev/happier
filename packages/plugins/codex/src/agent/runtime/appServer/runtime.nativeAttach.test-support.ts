@@ -1,8 +1,9 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createServer } from 'node:http';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
-import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
+import os, { type UserInfoOptionsWithStringEncoding } from 'node:os';
+import { basename, dirname, join } from 'node:path';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
@@ -16,6 +17,39 @@ import { resolveCodexTerminalPermissionPolicy } from '../terminal/permissionPoli
 import { connectManagedJsonRpcTestClient, createManagedJsonRpcTestClient } from '../../../../../../../apps/cli/src/testkit/process/managedJsonRpc';
 import { admitTestExecSpawn, prepareTestNativeSocketDirectory, CODEX_RAW_PROXY_FIXTURE_SCRIPT } from './client.test-support';
 import { buildCodexCloudAuthFile } from '../../auth/services/openai/cloud/authFile.js';
+
+const fixtureOs = new AsyncLocalStorage<{ home: string; temporaryDirectory?: string }>();
+let activeFixtureOsScopes = 0;
+let restoreOsBoundary: (() => void) | undefined;
+
+function retainFixtureOsBoundary(): () => void {
+  if (activeFixtureOsScopes++ === 0) {
+    const { userInfo, tmpdir } = os;
+    // The test may have already imported Codex. Update live ESM bindings and
+    // route concurrent fixture work by async context, without changing TMPDIR.
+    os.userInfo = ((options?: Parameters<typeof userInfo>[0]) => {
+      const fixture = fixtureOs.getStore();
+      if (options?.encoding === 'buffer') {
+        const user = userInfo({ encoding: 'buffer' });
+        return fixture ? { ...user, homedir: Buffer.from(fixture.home) } : user;
+      }
+      const user = userInfo(options as UserInfoOptionsWithStringEncoding | undefined);
+      return fixture ? { ...user, homedir: fixture.home } : user;
+    }) as typeof userInfo;
+    os.tmpdir = () => fixtureOs.getStore()?.temporaryDirectory ?? tmpdir();
+    syncBuiltinESMExports();
+    restoreOsBoundary = () => {
+      Object.assign(os, { userInfo, tmpdir });
+      syncBuiltinESMExports();
+    };
+  }
+  return () => {
+    if (--activeFixtureOsScopes === 0) {
+      restoreOsBoundary?.();
+      restoreOsBoundary = undefined;
+    }
+  };
+}
 
 export function codexNativePreparationFailureCases() {
   return [
@@ -83,6 +117,8 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   accountUsage?: AgentSessionRuntimeContext['session']['services']['accountUsage'];
   http?: AgentSessionRuntimeContext['services']['http'];
   modelListResponse?: unknown;
+  collaborationModeListResponse?: unknown;
+  collaborationModeListFailure?: Readonly<{ code: number; message: string }>;
   configuredModel?: string;
   configuredWorkspace?: Readonly<Record<string, unknown>>;
   accountRead?: () => unknown | Promise<unknown>;
@@ -94,6 +130,10 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   skillListResponseForRoots?: (extraRoots: readonly string[], params: Readonly<Record<string, unknown>>) => unknown;
   sessionFactory?: Pick<AgentSessionRuntimeFactory, 'open'>;
   skillListFailure?: Readonly<{ code: number; message: string }>;
+  nativeVersion?: string;
+  advertisesRealtime?: boolean;
+  providerBindingDeliveryMode?: AgentSessionOpenRequest['providerBindingDeliveryMode'];
+  configRequirements?: Readonly<{ allowedApprovalsReviewers: readonly string[] | null }>;
   initializeFailure?: Readonly<{ code: number; message: string }>;
   loginStartFailure?: Readonly<{ code: number; message: string }>;
   threadStartFailure?: Readonly<{ code: number; message: string }>;
@@ -101,21 +141,32 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   threadStartModel?: string;
   threadForkedFromId?: string;
   threadResumeModel?: string;
+  reportResumedCollaborationMode?: boolean;
   turnStartModel?: string;
   clientStartFailure?: Error;
   initiallyMaterialized?: boolean;
   goalFailure?: Readonly<{ code: number; message: string }>;
   goalRead?: () => Record<string, unknown> | null | undefined;
+  goalSetEcho?: boolean;
+  publishWorkState?: ReturnType<AgentSessionRuntimeContext['workState']['publisher']>['publish'];
   goalThreadsVisibleOnlyWhenLoaded?: boolean;
-  onTurnStart?: (input: Readonly<{ socket: WebSocket; params: Record<string, unknown>; turnId: string }>) => void | Promise<void>;
-  onTurnInterrupt?: () => boolean;
+  turnStartsOnNotification?: boolean;
+  onTurnStart?: (input: Readonly<{
+    socket: WebSocket; params: Record<string, unknown>; turnId: string;
+    emitNotification(method: string, params: Record<string, unknown>): void;
+  }>) => void | Promise<void>;
+  onTurnInterrupt?: (params: Record<string, unknown>) => boolean;
+  onChildTurnInterrupt?: (params: Record<string, unknown>) => { error?: { code: number; message: string } } | undefined;
   turnCompletedBeforeInterrupt?: () => boolean;
   beforeTurnStartResponse?: () => Promise<void>;
+  beforeTurnInterruptResponse?: () => Promise<void>;
   turnStartFailure?: Readonly<{ code: number; message: string; data?: unknown }>;
   /** Codex rust-v0.163.0 counts Unicode scalars in UserInput::Text, not skill/image items. */
   maxInputUnicodeCharacters?: number;
   turnSteerFailure?: Readonly<{ code: number; message: string }>;
+  beforeTurnSteerRequest?: () => Promise<void>;
   beforeTurnSteerResponse?: (input: Readonly<{ socket: WebSocket; params: Record<string, unknown> }>) => void | Promise<void>;
+  onTurnSteerResponse?: () => void;
   disconnectBeforeTurnStartResponse?: boolean;
   dropSuccessfulTurnStartResponse?: boolean;
   beforeThreadResumeResponse?: (input: Readonly<{ socket: WebSocket; params: Record<string, unknown> }>) => void | Promise<void>;
@@ -146,20 +197,18 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
     recordLaunch(input: Readonly<{ argv: readonly string[]; env?: Readonly<Record<string, string | undefined>> }>): void;
   }>;
 } = {}) {
-  // Unix IPC fixtures need short paths; TMPDIR is a genuine OS/environment boundary.
-  const root = await mkdtemp(join(process.platform === 'win32' ? tmpdir() : '/tmp', 'ca-'));
+  // Unix IPC fixtures need short paths.
+  const root = await mkdtemp(join(process.platform === 'win32' ? fixtureOs.exit(os.tmpdir) : '/tmp', 'ca-'));
   const configuredLaunchEnvironment = {
     values: { CODEX_HOME: root, ...Object.fromEntries(Object.entries(options.processEnv ?? {})
       .filter((entry): entry is [string, string] => typeof entry[1] === 'string')) },
     unset: ['CODEX_SQLITE_HOME',
       ...(options.processEnv?.HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON ? [] : ['HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON'])],
   } satisfies NonNullable<AgentSessionOpenRequest['launchEnvironment']>;
-  const priorTmpdir = process.env.TMPDIR;
-  const nativeTmpdir = options.longTemporaryDirectory ? join(root, 't'.repeat(100)) : root;
-  await mkdir(nativeTmpdir, { recursive: true });
-  process.env.TMPDIR = nativeTmpdir;
+  const temporaryDirectory = options.longTemporaryDirectory ? join(root, 't'.repeat(100)) : undefined;
+  if (temporaryDirectory) await mkdir(temporaryDirectory, { recursive: true });
   const socketPath = process.platform === 'win32'
-    ? `\\\\.\\pipe\\happier-codex-native-attach-${process.pid}-${Date.now()}`
+    ? `\\\\.\\pipe\\happier-codex-native-attach-${process.pid}-${basename(root)}`
     : join(root, 's');
   const server = createServer();
   const ws = new WebSocketServer({ server });
@@ -174,6 +223,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   let resumeFailure: { code: number; message: string; data?: unknown } | null = null;
   let extraRootsSetOccurrence = 0;
   let turnStartOccurrence = 0;
+  const collaborationModes = new Map<unknown, unknown>();
   let revertFailure: 'methodNotFound' | 'applied' | 'notApplied' | null = null;
   const nativeServers = new Set([ws]);
   let sessionSocket: WebSocket | undefined;
@@ -221,6 +271,8 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
     // Independent Codex 0.162.1 control processes do not inherit the runtime's extra roots.
     let extraRoots: readonly string[] = [];
     socket.on('message', async (payload) => {
+      // Codex drops a frame with half a surrogate pair and answers nothing.
+      if (/\\ud[89a-f]/i.test(payload.toString())) return;
       const message = JSON.parse(payload.toString()) as {
         id?: number; method: string; params?: Record<string, unknown>;
       };
@@ -238,8 +290,10 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
       const turnId = message.method === 'turn/start'
         ? options.turnIdForStart?.(turnStartOccurrence) ?? `provider-turn-${turnStartOccurrence}` : 'fixture-turn';
       if (message.method === 'initialize') {
-        result = { userAgent: `happier_cli/0.162.1 (fixture)`, codexHome: root };
+        result = { userAgent: `happier_cli/${options.nativeVersion ?? '0.162.1'} (fixture)`, codexHome: root };
         error = options.initializeFailure;
+      } else if (message.method === 'configRequirements/read') {
+        result = { requirements: options.configRequirements ?? null };
       } else if (message.method === 'config/read') {
         result = { config: { ...(options.configuredModel ? { model: options.configuredModel } : {}), ...(options.configuredWorkspace ? { sandbox_workspace_write: options.configuredWorkspace } : {}), cli_auth_credentials_store: 'file', mcp_servers: options.nativeMcpServers ?? {}, features: { code_mode: { excluded_tool_namespaces: ['functions'] } } } };
       } else if (message.method === 'account/login/start') {
@@ -291,7 +345,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         }
         if (!options.turnStartFailure && !error) {
           const turn = { id: turnId, status: 'inProgress' };
-          turns.push(turn);
+          if (!options.turnStartsOnNotification) turns.push(turn);
           materialized = true;
           result = { turn: { ...turn, items: [] },
             ...(options.turnStartModel === undefined ? {} : { model: options.turnStartModel }) };
@@ -316,12 +370,17 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         else {
           loadedGoalServers.add(webSockets);
           result = { thread: { id: params.threadId, turns, forkedFromId: options.threadForkedFromId ?? null }, sandbox: { type: 'readOnly' }, reasoningEffort: 'low',
-            ...(options.threadResumeModel === undefined ? {} : { model: options.threadResumeModel }) };
+            ...(options.threadResumeModel === undefined ? {} : { model: options.threadResumeModel }),
+            ...(options.reportResumedCollaborationMode ? { collaborationMode: collaborationModes.get(params.threadId) ?? null } : {}) };
         }
       } else if (message.method === 'turn/interrupt') {
         const turn = turns.find((entry) => entry.id === params.turnId);
-        if (!turn) throw new Error('Cannot interrupt an unknown fixture turn');
-        if (options.turnCompletedBeforeInterrupt?.()) {
+        const childInterrupt = options.onChildTurnInterrupt?.(params);
+        if (childInterrupt) {
+          error = childInterrupt.error;
+        } else if (!turn) {
+          error = { code: -32600, message: 'no active turn to interrupt' };
+        } else if (options.turnCompletedBeforeInterrupt?.()) {
           turn.status = 'completed';
           error = { code: -32600, message: 'no active turn to interrupt' };
         } else turn.status = 'interrupted';
@@ -341,6 +400,9 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         result = { data: [{ name: 'realtime_conversation', enabled: true }], nextCursor: null };
       } else if (message.method === 'model/list') {
         result = options.modelListResponse ?? { data: [{ id: 'fixture-model', model: 'fixture-model', displayName: 'Fixture Model', isDefault: true }], nextCursor: null };
+      } else if (message.method === 'collaborationMode/list') {
+        result = options.collaborationModeListResponse ?? { data: [] };
+        error = options.collaborationModeListFailure;
       } else if (message.method === 'plugin/list') {
         result = options.pluginListResponse ?? { marketplaces: [] };
       } else if (message.method === 'skills/list') {
@@ -352,21 +414,35 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
       }
       if (message.method === 'thread/resume') await options.beforeThreadResumeResponse?.({ socket, params });
       if (message.method === 'turn/start') await options.beforeTurnStartResponse?.();
+      if (message.method === 'turn/interrupt') await options.beforeTurnInterruptResponse?.();
       if (message.method === 'turn/start' && options.disconnectBeforeTurnStartResponse) {
         socket.close();
         return;
       }
       if (message.method === 'turn/start' && options.turnStartFailure) error = options.turnStartFailure;
       if (message.method === 'turn/steer') {
-        await options.beforeTurnSteerResponse?.({ socket, params });
-        error = options.turnSteerFailure;
+        await options.beforeTurnSteerRequest?.();
+        const turn = turns.find((entry) => entry.id === params.expectedTurnId);
+        error = options.turnSteerFailure ?? (turn && turn.status !== 'inProgress'
+          ? { code: -32600, message: 'no active turn to steer' } : undefined);
+        if (!error) await options.beforeTurnSteerResponse?.({ socket, params });
         result = { turnId: params.expectedTurnId };
       }
       if (message.method !== 'turn/start' || error || !options.dropSuccessfulTurnStartResponse) {
         socket.send(JSON.stringify({ id: message.id, ...(error ? { error } : { result }) }));
+        if (message.method === 'turn/steer') options.onTurnSteerResponse?.();
+        // Pinned App Server sends the exact Goal response, then broadcasts it.
+        if (options.goalSetEcho && message.method === 'thread/goal/set' && !error && goal) {
+          emitNotification('thread/goal/updated', { threadId: params.threadId, goal });
+        }
       }
-      if (message.method === 'turn/start' && !error) await options.onTurnStart?.({ socket, params, turnId });
-      if (message.method === 'turn/interrupt' && !error && !options.onTurnInterrupt?.()) {
+      if (message.method === 'turn/start' && !error) {
+        if (options.reportResumedCollaborationMode && params.collaborationMode) {
+          collaborationModes.set(params.threadId, params.collaborationMode);
+        }
+        await options.onTurnStart?.({ socket, params, turnId, emitNotification });
+      }
+      if (message.method === 'turn/interrupt' && !error && !options.onTurnInterrupt?.(params)) {
         emitNotification('turn/completed', { threadId: params.threadId, turn: { id: params.turnId, status: 'interrupted' } });
       }
       if (message.method === 'thread/realtime/start') {
@@ -390,12 +466,15 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
     'peer.on("message", bytes => process.stdout.write(bytes.toString() + "\\n"));',
     'peer.on("close", () => process.exit(0)); peer.on("error", () => process.exit(1));',
   ].join(' ');
+  // Without a native socket (always so on Windows) the client process itself is the native Codex.
+  const clientExitStderr = options.nativeProxyStderr
+    ?? (options.nativeProcessResult && new TextDecoder().decode(options.nativeProcessResult.stderr));
   const connectClient = (request?: { maxFrameBytes?: number; requestTimeoutMs?: number }) => createManagedJsonRpcTestClient({
-    cwd: root, command: process.execPath, args: options.stdioMaxFrameBytes !== undefined
+    cwd: root, command: process.execPath, args: clientExitStderr !== undefined
+      ? ['-e', 'process.stderr.write(process.argv[1], () => process.exit(23))', clientExitStderr]
+      : options.stdioMaxFrameBytes !== undefined
       ? ['-e', stdioRelay, socketPath, createRequire(import.meta.url).resolve('ws')]
-      : options.nativeProxyStderr === undefined
-      ? ['-e', CODEX_RAW_PROXY_FIXTURE_SCRIPT, socketPath]
-      : ['-e', 'process.stderr.write(process.argv[1], () => process.exit(23))', options.nativeProxyStderr],
+      : ['-e', CODEX_RAW_PROXY_FIXTURE_SCRIPT, socketPath],
     framing: options.stdioMaxFrameBytes !== undefined ? 'jsonLines' : 'webSocket',
     maxFrameBytes: options.stdioMaxFrameBytes ?? request?.maxFrameBytes, requestTimeoutMs: request?.requestTimeoutMs,
   });
@@ -432,7 +511,8 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
     resolveCurrentPolicy: () => options.permissionMode
       ? resolveCodexTerminalPermissionPolicy(options.permissionMode)
       : ({ approvalPolicy: 'never', sandbox: 'read-only', sandboxPolicy: { type: 'readOnly' } }),
-    host: { baseProcessEnv: {}, logger: options.logger ?? { debug() {}, warn() {} }, createClient, ui: options.interactions, ...options.runtimeAuthHost },
+    host: { baseProcessEnv: {}, logger: options.logger ?? { debug() {}, warn() {} }, createClient,
+      ui: options.interactions, ...(options.accountUsage ? { accountUsage: options.accountUsage } : {}), ...options.runtimeAuthHost },
   });
   const opened: { session: AgentSessionRuntime | null; run: AgentExecutionRunConversationRuntimeV1 | null } = {
     session: null, run: null,
@@ -457,7 +537,10 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
       return await connectClient(request);
     } },
     run: async (request: { args: readonly string[] }) => ({
-      stdout: new TextEncoder().encode(request.args.includes('--version') ? `codex-cli 0.162.1` : request.args.includes('models') ? JSON.stringify({ models: [{ slug: 'fixture-model', tool_mode: 'code_mode_only' }, { slug: 'direct-model' }] }) : ''),
+      stdout: new TextEncoder().encode(request.args.includes('--version') ? 'codex-cli 0.162.1'
+        : request.args.includes('models') ? JSON.stringify({ models: [{ slug: 'fixture-model', tool_mode: 'code_mode_only' }, { slug: 'direct-model' }] })
+        : options.advertisesRealtime && request.args.includes('features') ? 'realtime_conversation under development true'
+        : ''),
       stderr: new Uint8Array(),
       stdoutTruncated: false, stderrTruncated: false,
       termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: 0 } },
@@ -510,8 +593,9 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
       };
     },
   } as unknown as ExecService;
+  const releaseFixtureOsBoundary = retainFixtureOsBoundary();
   try {
-    await run({ runtime, requests, exec: nativeExec, launchEnvironment: configuredLaunchEnvironment, directory: root, endpoints, nativeLaunches, nativeProcessExits, emitNotification, requestNativeTool,
+    await fixtureOs.run({ home: root, temporaryDirectory }, run, { runtime, requests, exec: nativeExec, launchEnvironment: configuredLaunchEnvironment, directory: root, endpoints, nativeLaunches, nativeProcessExits, emitNotification, requestNativeTool,
       failNextRevert: (outcome) => { revertFailure = outcome; },
       failRead: () => { rejectRead = true; }, failResume: (message, code = -32000, data) => { resumeFailure = { code, message, ...(data === undefined ? {} : { data }) }; }, async openConfiguredSession(providerSessionId, mcpServers = options.mcpServers) {
       // Exec and host SDK services are genuine external boundaries; native/runtime/client logic stays real.
@@ -528,13 +612,14 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
           ...(options.activeInput ? { activeInput: options.activeInput } : {}),
           ...(options.publishSessionEvent ? { transcripts: { publishSessionEvent: options.publishSessionEvent } } : {}),
         } },
-        workState: { publisher: () => ({ publish: async () => ({ status: 'applied', revision: 'fixture-goal' }) }) },
+        workState: { publisher: () => ({ publish: options.publishWorkState ?? (async () => ({ status: 'applied', revision: 'fixture-goal' })) }) },
         ui: { title: { set: async () => undefined } },
       } as unknown as AgentSessionRuntimeContext;
       const openSession = options.sessionFactory?.open ?? openCodexNativeAppServerConversation;
       opened.session = await openSession({
         ...(providerSessionId ? { kind: 'resume' as const, providerSessionId } : { kind: 'create' as const }),
         sessionId: 'actual-happier-session', cwd: root,
+        ...(options.providerBindingDeliveryMode ? { providerBindingDeliveryMode: options.providerBindingDeliveryMode } : {}),
         ...(providerSessionId && options.appServerTransport ? { runtimeDescriptorV1: {
           v: 1 as const, agentId: 'codex', agent: { backendMode: 'appServer', providerSessionId,
             appServerTransport: options.appServerTransport },
@@ -592,6 +677,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
       finally { await peer.dispose(); }
     } });
   } finally {
+    releaseFixtureOsBoundary();
     await opened.run?.dispose();
     await opened.session?.dispose();
     await runtime.dispose();
@@ -599,8 +685,6 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
     await new Promise<void>((resolve) => ws.close(() => resolve()));
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-    if (priorTmpdir === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = priorTmpdir;
   }
 }
 

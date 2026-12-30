@@ -6,6 +6,7 @@ import type {
     PluginUiInstanceKeyV1,
 } from '@happier-dev/protocol/plugins/ui';
 
+import type { AppPaneScopeApi } from '../../hooks/useAppPaneScope';
 import type { DetailsTab, DetailsTabState } from '../workspace/detailsWorkspaceTypes';
 
 export type DetailsSurfaceScopeV1 =
@@ -68,7 +69,7 @@ export type DetailsSurfaceDescriptorV1 = Readonly<{
 }>;
 
 export type DetailsSurfaceHostCallbacksV1 = Readonly<{
-    openTab?: (tab: DetailsTab, options?: Readonly<{ intent?: 'default' | 'pinned' | 'preview'; origin?: DetailsOpenerRegion }>) => void;
+    openTab?: (tab: DetailsTab, options?: Readonly<{ intent?: 'default' | 'pinned' | 'preview'; present?: boolean; origin?: DetailsOpenerRegion }>) => void;
     /**
      * The canonical Details workspace overlay owner. A plugin destination is
      * qualified before this callback is reached; input/currentness stay in the
@@ -80,6 +81,7 @@ export type DetailsSurfaceHostCallbacksV1 = Readonly<{
         instanceKey?: PluginUiInstanceKeyV1;
     }>) => boolean | Promise<boolean>;
     closeTab?: (tabKey: string) => void;
+    focusTab?: AppPaneScopeApi['setActiveDetailsTab'];
     pinTab?: (tabKey: string) => void;
     unpinTab?: (tabKey: string) => void;
     replaceTab?: (tabKey: string, tab: DetailsTab, options?: Readonly<{

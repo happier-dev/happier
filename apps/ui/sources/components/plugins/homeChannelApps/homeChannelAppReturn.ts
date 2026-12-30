@@ -1,7 +1,10 @@
 import { HOME_CHANNEL_APP_PLUGIN_IDS_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+
 /** What the provider's approval came back with, on its way from the return address to the page that finishes it. */
-export type HomeChannelAppReturn = Readonly<{ pluginId: string }
+export type HomeChannelAppReturn = Readonly<{ pluginId: string; /** Who asked, when this browser knows. */ requestedBy?: ServerAccountScope }
     & ({ installation: string } | { error: string })>;
 
 let returned: HomeChannelAppReturn | null = null;
@@ -15,6 +18,12 @@ export function recordHomeChannelAppReturn(value: HomeChannelAppReturn | null): 
 
 export function readHomeChannelAppReturn(): HomeChannelAppReturn | null {
     return returned;
+}
+
+/** Another Account of this App leaves the return for the one that asked. */
+export function isHomeChannelAppReturnFor(value: HomeChannelAppReturn, scope: ServerAccountScope | null | undefined): boolean {
+    return !value.requestedBy || (scope?.accountId === value.requestedBy.accountId
+        && areServerProfileIdentifiersEquivalent(scope.serverId, value.requestedBy.serverId));
 }
 
 export function subscribeHomeChannelAppReturn(listener: () => void): () => void {

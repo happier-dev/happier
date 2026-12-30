@@ -113,7 +113,7 @@ describe('Automation exact execution source observers', () => {
     expect(errors).toHaveLength(1);
     observers.clear();
   });
-  it.each(['resolve', 'reject'] as const)('consumes retained terminal evidence once and keeps an aborted %s silent', async (settlement) => {
+  it.each(['resolve', 'reject'] as const)('reports retained terminal evidence for a new trigger and keeps an aborted %s silent', async (settlement) => {
     const completed = { kind: 'execution_run' as const, machineId: 'machine-one', runId: 'retained-terminal' };
     const pending = { ...completed, runId: 'running-source' };
     const occurrences: AutomationRunLifecycleOccurrenceEvidenceV1[] = [];
@@ -148,7 +148,9 @@ describe('Automation exact execution source observers', () => {
     releasePending?.(terminal(pending.runId));
     await Promise.resolve();
     await Promise.resolve();
-    expect(occurrences).toEqual([{ v: 1, kind: 'runLifecycle', source: completed, condition: 'terminal', sourceRevision: 200, occurredAt: 200 }]);
+    const terminalEvidence = { v: 1, kind: 'runLifecycle', source: completed, condition: 'terminal', sourceRevision: 200, occurredAt: 200 };
+    // Home consumed the first trigger and now presents the same source for another trigger.
+    await vi.waitFor(() => expect(occurrences).toEqual([terminalEvidence, terminalEvidence]));
     expect(errors).toEqual([]);
     observers.clear();
   });

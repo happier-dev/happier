@@ -82,6 +82,8 @@ For **Custom ACP**, auth and readiness hints live on each individual **ACP backe
 
 The Agent login terminal reuses the same foundation as Happier's embedded session terminal: the same connected-machine terminal transport, URL detection with open/copy actions, bottom-pane host on larger layouts, and close/restart/clear controls.
 
+Restart keeps your current sign-in open while Happier prepares the replacement and asks for confirmation if needed. If you decline, the original terminal stays open. If Happier cannot prepare the replacement or close the original, the sign-in panel shows the reason and keeps the original terminal visible.
+
 ## Agent authentication and session handoff
 
 Because machine-local Agent auth stays on the machine where you signed in, it does not travel automatically during **session handoff**. Either ensure the destination machine is already authenticated for that Agent, or use [Connected services](/accounts/connected-services) when supported so the destination machine can reuse account-managed credentials.

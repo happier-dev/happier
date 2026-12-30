@@ -9,7 +9,6 @@ import {
 } from './nativeRestore';
 import { createNativeSqliteRestore } from './nativeSqliteRestore';
 import { restoreOwnServerDeploymentServices } from './restoreOwnServerDeploymentServices';
-import * as nativeComposeDiscovery from '@/daemon/local/services/launch/nativeComposeDiscovery';
 import * as nativeComposeEngine from '@/daemon/local/services/launch/nativeComposeEngine';
 import * as serviceCommandModule from '@/daemon/local/services/launch/serviceCommand';
 import * as execModule from '@/plugins/runtime/invocation/services/exec';
@@ -163,7 +162,7 @@ describe('restore and service recovery cleanup never replaces primary result', (
                 { project: project as never, activation: activation as never, io: io as never, render: render as never, context, readDatabaseUsername: vi.fn() },
                 { operationId: 'op-db-1', environmentId: 'env-1', revision: 1, target: { service: 'app', adapter: 'sqlite-v1', path: '/var/lib/sqlite/app.db' } },
             ),
-        )).rejects.toThrow('A SQLite writer has unknown native state');
+        )).rejects.toThrow('A service of the app has unknown native state');
 
         expect(dispose).toHaveBeenCalledTimes(1);
         expect(warnLocalFile).toHaveBeenCalledTimes(2);
@@ -533,7 +532,7 @@ describe('restore and service recovery cleanup never replaces primary result', (
         } as never);
         vi.spyOn(nativeRuntimeModule, 'createOwnServerNativeRuntime').mockReturnValue({
             exec: { systemTools: { resolve: resolveSystemTool } },
-            nativeIo: { run: vi.fn() },
+            nativeIo: { run: vi.fn().mockResolvedValue({ exitCode: 1, stdout: '' }) },
             settleNative,
         } as never);
         vi.spyOn(execModule, 'authorizePluginExecLaunchForHost').mockResolvedValue({
@@ -548,7 +547,6 @@ describe('restore and service recovery cleanup never replaces primary result', (
         } as never);
         vi.spyOn(nativeComposeEngine, 'readNativeComposeEngine').mockResolvedValue({ id: 'engine-1' } as never);
         vi.spyOn(nativeComposeEngine, 'retainNativeDockerContainerRemoval').mockReturnValue(vi.fn() as never);
-        vi.spyOn(nativeComposeDiscovery, 'readColdNativeComposeTargetsForHost').mockResolvedValue(null);
 
         const base = createDeploymentReceiptDetailV1();
         const receipt = {

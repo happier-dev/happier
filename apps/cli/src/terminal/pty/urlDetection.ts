@@ -1,22 +1,14 @@
+import { stripVTControlCharacters } from 'node:util';
+
 export type DetectedTerminalUrl = Readonly<{
   url: string;
   kind: 'auth' | 'generic';
   suggestOpen?: boolean;
 }>;
 
-const OSC_SEQUENCE_RE = /\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g;
-const CSI_SEQUENCE_RE = /\u001b\[[0-?]*[ -/]*[@-~]/g;
 const HTTP_URL_RE = /(https?:\/\/[^\s<>"'`]+)/g;
 const TRAILING_PUNCT_RE = /[),.;:!?\\\]\}]+$/g;
 const TAIL_SEPARATOR_RE = /[\s<>"'`]/;
-
-function stripAnsi(input: string): string {
-  if (!input.includes('\u001b')) return input;
-  let out = input;
-  if (out.includes('\u001b]')) out = out.replace(OSC_SEQUENCE_RE, '');
-  if (out.includes('\u001b[')) out = out.replace(CSI_SEQUENCE_RE, '');
-  return out;
-}
 
 function trimUrlPunctuation(raw: string): string {
   let out = raw.trim();
@@ -116,7 +108,7 @@ export function createTerminalUrlDetector(params: Readonly<{ bufferLimit: number
   };
 
   const ingest = (chunk: string): readonly DetectedTerminalUrl[] => {
-    const clean = stripAnsi(String(chunk ?? ''));
+    const clean = stripVTControlCharacters(chunk);
     if (!clean) return [];
 
     buffer = buffer + clean;

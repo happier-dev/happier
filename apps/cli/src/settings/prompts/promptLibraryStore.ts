@@ -14,7 +14,7 @@ import type { StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { commitActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { parseSettingsFromContent, readAccountSettingsV2Raw, replaceAccountSettingsV2RawForOwnerCutover } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
+import { accountSettingsWriteAuthorityFromStorage, parseSettingsFromContent, readAccountSettingsV2Raw, replaceAccountSettingsV2RawForOwnerCutover } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { retainLegacyRoleArtifactsV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
@@ -102,16 +102,27 @@ export function createCliPromptLibraryStore(input: Readonly<{
     await assertCredentialCurrent();
     return context;
   };
-  const readRows = async () => {
+  const readRows = async (): Promise<ReturnType<typeof PromptLibraryRowsListResponseV1Schema.parse>> => {
     try { return PromptLibraryRowsListResponseV1Schema.parse(await request(PROMPT_LIBRARY_ROWS_ROUTE_V1)); }
     catch (error) { recordPromptPreparationFailure('prompt-library.read', error); throw error; }
   };
   const preparePromptLibraryCatalog = async (onReady?: (catalog: PromptLibraryCatalogSnapshotV1) => void | Promise<void>,
     options?: Readonly<{ maintainSource?: false }>) => {
-    const context = await readStorageContext('identity');
+    // Finite launch reads can receive the stored envelopes while Account
+    // currentness is in flight. Opening still requires the resolved mode.
+    // Retry reads after a transfer must go back to Home for the winning rows.
+    const openingContext = readStorageContext('identity');
+    let openingRows = options?.maintainSource === false ? readRows() : undefined;
+    // The opening context can refuse before the catalog consumes the row response.
+    void openingRows?.catch(() => undefined);
+    const context = await openingContext;
     const catalog = await loadPromptLibraryCatalogV1({ ...context, signal: input.signal, ...options,
       ...(options?.maintainSource === false ? { deferEmptyInitialization: true } : {}),
-      readRows,
+      readRows: () => {
+        const first = openingRows;
+        openingRows = undefined;
+        return first ?? readRows();
+      },
       skillMigration: {
         writeRecord: value => (() => writeRecord(value))(),
         readArtifactHeaders: refs => runWithServerHttpBaseUrl(base, () => {
@@ -202,7 +213,7 @@ export function createCliPromptLibraryStore(input: Readonly<{
   const readSourceSnapshot = async () => {
     const context = await readStorageContext('identity');
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
-      resolveAccountSettingsWriteAuthority: async () => ({ mode: context.mode, writePolicy: context.admittedWritePolicy }),
+      resolveAccountSettingsWriteAuthority: async () => accountSettingsWriteAuthorityFromStorage(context),
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
     } });
     assertCurrent();
@@ -278,8 +289,8 @@ export function createCliPromptLibraryStore(input: Readonly<{
   return {
     assertCurrent, readStorageContext, readPromptLibraryCatalog, readCatalog, readSourceSnapshot, writeRecord, readRows,
     /** Raw census reads never activate destinations or run retained-source maintenance. */
-    readRow: async (key: PromptLibraryCatalogKeyV1) => PromptLibraryRowReadResponseV1Schema.parse(
-      await request(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/${encodeURIComponent(key)}`)),
+    readRow: async (key: PromptLibraryCatalogKeyV1): Promise<ReturnType<typeof PromptLibraryRowReadResponseV1Schema.parse>> =>
+      PromptLibraryRowReadResponseV1Schema.parse(await request(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/${encodeURIComponent(key)}`)),
     mutateRoleOverride: async (mutation: RoleOverrideMutationV1): Promise<void> => {
       // Resolve the publication owner before issuing effects, so withdrawal after the receipt is synchronous.
       const { refreshActivePromptLibraryCatalogAfterChange } = await import('./hydratePromptLibraryCatalog');

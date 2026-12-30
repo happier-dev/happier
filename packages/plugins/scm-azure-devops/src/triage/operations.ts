@@ -30,6 +30,7 @@ import {
   type TriageSourceScanObservationV1,
   type TriageVerifyReviewWorkspaceInputV1,
   type TriageVerifyReviewWorkspaceResultV1,
+  projectTriageDisplayTextV1,
 } from '@happier-dev/triage-protocol/v1';
 
 import {
@@ -732,7 +733,9 @@ export async function runAzureTriageGet(input: Readonly<{
   ]);
   if (!viewer.ok) return { kind: 'unresolved', localRef, failure: viewer.failure };
 
-  const { observation } = projectAzureEntryObservation({ reread, viewerId: viewer.viewerId, origin, localRef });
+  const projected = projectAzureEntryObservation({ reread, viewerId: viewer.viewerId, origin, localRef }).observation;
+  const observation = projected.kind !== 'present' || viewer.viewerName === null ? projected
+    : { ...projected, viewer: { ...projected.viewer, accountName: projectTriageDisplayTextV1(viewer.viewerName).value } };
   if (observation.kind !== 'present' || observation.repository === undefined || reread.kind !== 'resolved') return observation;
   const { row, scope } = reread;
   const routingToken = observation.locator.routingToken;
@@ -766,7 +769,7 @@ export async function runAzureTriageGet(input: Readonly<{
  * second time to get them would be a second race.
  */
 export type AzureEntryObservation = Readonly<{
-  observation: TriageGetResultV1;
+  observation: Exclude<TriageGetResultV1, { kind: 'present_content_withheld' }>;
   /** `null` exactly when the observation is `unresolved`. */
   row: AzurePullRequestRow | null;
 }>;
@@ -1063,15 +1066,16 @@ async function readCurrentAzureReviewWorkspaceProviderProof(input: Readonly<{
     if (!sameAzureRevision(observed.headSha, observed.nativeRevision)) {
       return { kind: 'refused', reason: 'observedHeadMoved' };
     }
+    const revision = { baseOid: observed.baseSha, headOid: observed.headSha };
     const iteration = await readAzureComparisonIteration({
       project: scope.projectName, repositoryId: scope.repository.id, pullRequestId: row.pullRequestId,
-    }, observed.headSha, { client: authorized.client, signal: input.signal });
+    }, revision, { client: authorized.client, signal: input.signal });
     if (iteration.kind === 'unavailable') return { kind: 'unavailable', reason: 'account', failure: iteration.failure };
     if (iteration.kind === 'missing') return { kind: 'refused', reason: 'observedHeadMoved' };
 
     const comparisonSource = buildAzureComparisonSource({
       instance: request.instance, localRef, repository: route.routingToken, routingToken: route.routingToken, row,
-      revision: { baseOid: observed.baseSha, headOid: observed.headSha },
+      revision,
     });
     const sourceTip = readAzurePreparedSourceTip(row);
     if (comparisonSource === null || sourceTip === null) return { kind: 'refused', reason: 'pullRequestMoved' };
@@ -1433,7 +1437,7 @@ async function readAzureViewerId(input: Readonly<{
   client: AzureDevOpsApiClient;
   signal: AbortSignal;
 }>): Promise<
-  | Readonly<{ ok: true; viewerId: string }>
+  | Readonly<{ ok: true; viewerId: string; viewerName: string | null }>
   | Readonly<{ ok: false; failure: TriageSourceFailureV1 }>
 > {
   const connection = await input.client.request({ route: { resource: 'connectionData' }, signal: input.signal });
@@ -1449,7 +1453,7 @@ async function readAzureViewerId(input: Readonly<{
       }),
     };
   }
-  return { ok: true, viewerId: connectionData.authenticatedUserId };
+  return { ok: true, viewerId: connectionData.authenticatedUserId, viewerName: connectionData.authenticatedUserDisplayName };
 }
 
 export async function openClient(input: Readonly<{

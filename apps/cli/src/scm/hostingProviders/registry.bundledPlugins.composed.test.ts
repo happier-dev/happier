@@ -1,3 +1,4 @@
+import { rm } from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ScmHostingProviderContributionSchema } from '@happier-dev/protocol';
@@ -15,6 +16,14 @@ import {
     activate as activateGitlab,
 } from '@happier-dev/plugins-scm-gitlab';
 
+import { PLUGIN_MANIFEST as AZURE_MANIFEST, activate as activateAzure } from '@happier-dev/plugins-scm-azure-devops';
+import { PLUGIN_MANIFEST as BITBUCKET_MANIFEST, activate as activateBitbucket } from '@happier-dev/plugins-scm-bitbucket';
+import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/plugins/scm-git/src/backend';
+import { createScmHostingProviderRuntimeServicesForTest } from '../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
+import { createScmBackendRegistry } from '@/scm/registry';
+import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
+import { executeScmActionOperation } from '@/scm/actions/executeScmActionOperation';
+import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { createScmHostingProviderRegistry } from './registry';
 import { resolveScmHostingRepositoryAddress } from './resolveAddress';
 
@@ -30,8 +39,8 @@ afterEach(async () => {
 });
 
 async function createBundledRegistry(input: Readonly<{
-    manifest: typeof GITHUB_PLUGIN_MANIFEST | typeof GITLAB_PLUGIN_MANIFEST;
-    activate: typeof activateGithub | typeof activateGitlab;
+    manifest: typeof GITHUB_PLUGIN_MANIFEST | typeof GITLAB_PLUGIN_MANIFEST | typeof AZURE_MANIFEST | typeof BITBUCKET_MANIFEST;
+    activate: typeof activateGithub;
     runtimeServices?: HostingProviderRuntimeServices;
 }>) {
     const registrations: ScmHostingProviderRuntimeRegistration[] = [];
@@ -152,6 +161,30 @@ describe('bundled SCM hosting-provider identity', () => {
             kind: 'resolved',
             url: expectedUrl,
         });
+    });
+
+    it.each([
+        { name: 'Azure DevOps', manifest: AZURE_MANIFEST, activate: activateAzure,
+            remoteUrl: 'https://dev.azure.com/happier-dev/platform/_git/happier.git',
+            composeUrl: 'https://dev.azure.com/happier-dev/platform/_git/happier/branchCompare?baseVersion=GBrelease%2Fstable%2B1&targetVersion=GBfeature%2Fcompose%2B2' },
+        { name: 'Bitbucket', manifest: BITBUCKET_MANIFEST, activate: activateBitbucket,
+            remoteUrl: 'https://bitbucket.org/happier-dev/happier.git',
+            composeUrl: 'https://bitbucket.org/happier-dev/happier/branch/feature%2Fcompose%2B2?dest=release%2Fstable%2B1' },
+    ])('preserves $name branch query parameters through open compose', async ({ manifest, activate, remoteUrl, composeUrl }) => {
+        const hosting = await createBundledRegistry({ manifest, activate });
+        const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-compose-query-' });
+        cleanups.push(() => rm(fixture.rootPath, { recursive: true, force: true }));
+        runScmExecutable(fixture.rootPath, 'git', ['remote', 'add', 'origin', remoteUrl]);
+        const registration = createGitScmBackendRuntimeRegistration();
+        const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({
+            definition: { id: 'git', kind: 'git' }, qualifiedId: 'happier.scm.backend.git/git',
+            executableDefinition: registration.runtime!, registration,
+            hostingProviderRuntimeServices: createScmHostingProviderRuntimeServicesForTest(hosting),
+        })]);
+        await expect(executeScmActionOperation({
+            actionId: 'scm.pullRequest.openCompose', registry, workingDirectory: fixture.rootPath,
+            input: { cwd: fixture.rootPath, base: 'release/stable+1', head: 'feature/compose+2' },
+        })).resolves.toMatchObject({ success: true, composeUrl });
     });
 
     it.each([

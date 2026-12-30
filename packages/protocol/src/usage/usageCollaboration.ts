@@ -198,7 +198,7 @@ const savedTurnsCache = new WeakMap<readonly UsageWorkIntervalFact[], readonly S
 const NO_TURNS: readonly SessionTurnEntry[] = [];
 
 /** The Session's witnessed turns. A compact Session keeps them as its saved busy intervals, one for each turn. */
-export function readUsageSessionTurnWitnesses(session: OpenedUsageSession): readonly SessionTurnEntry[] {
+function readUsageSessionTurnWitnesses(session: OpenedUsageSession): readonly SessionTurnEntry[] {
     if (session.sessionTurns) return session.sessionTurns.sessionId === session.id ? session.sessionTurns.turns : NO_TURNS;
     const facts = readCurrentUsageSessionWorkFactsV1(session)?.evidence.facts;
     if (!facts) return NO_TURNS;
@@ -284,14 +284,15 @@ export function readUsageCollaborationMetadata(metadata: OpenedUsageSession['met
 
 /** Join only a source Session already admitted by the query owner; this never requests another Session. */
 export function resolveUsageCollaborationHistoricalSource(fact: UsageCollaborationFact, source: OpenedUsageSession | undefined,
-    admittedWork?: ReadonlySet<string>): UsageCollaborationFact {
+    admittedWork?: ReadonlySet<string>, previous?: UsageCollaborationFact): UsageCollaborationFact {
     if (fact.sourceAgentId !== null || !source || fact.sourceSessionId !== source.id) return fact;
     const turn = turnAt(source, fact.observedAtMs);
     // Resolve against the original turns first: filtering before the time join
     // could turn overlapping, ambiguous history into a false unique witness.
     if (!turn || admittedWork && !admittedWork.has(JSON.stringify([source.id, turn.turnId]))) return fact;
     const sourceAgentId = turn.agentId ?? null;
-    return sourceAgentId === null ? fact : { ...fact, sourceAgentId };
+    if (sourceAgentId === null) return fact;
+    return previous?.sourceAgentId === sourceAgentId ? previous : { ...fact, sourceAgentId };
 }
 
 type SessionCollaborationPage = Readonly<{

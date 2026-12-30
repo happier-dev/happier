@@ -1,11 +1,17 @@
-import { SESSION_MEMORY_TRANSCRIPT_ROLES } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import {
   fetchTranscriptSemanticPage,
   type FetchTranscriptRawPage,
 } from '@/session/services/transcript/fetchTranscriptSemanticPage';
+import type { SessionRollbackRangeV1 } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
 
-import { normalizeMemoryContentPolicy, type MemoryContentPolicy } from './contentPolicy';
+import {
+  normalizeMemoryContentPolicy,
+  shouldSkipAssistantAcpPayload,
+  storedTranscriptRolesForPolicy,
+  transcriptRolesForPolicy,
+  type MemoryContentPolicy,
+} from './contentPolicy';
 import { mapSemanticTranscriptItemToMemoryIndexable } from './extractIndexableItem';
 import type { MemoryIndexableTranscriptItem } from './indexableItem';
 
@@ -35,18 +41,18 @@ export async function fetchMemorySemanticTranscriptPage(params: Readonly<{
   scope?: 'main' | 'sidechain' | 'all';
   sidechainId?: string | null;
   contentPolicy?: MemoryContentPolicy | null;
+  includeAssistantAcpMessage?: boolean;
+  rollbackRanges?: readonly SessionRollbackRangeV1[];
   fetchPage?: FetchTranscriptRawPage;
   signal?: AbortSignal;
 }>): Promise<FetchMemorySemanticTranscriptPageResult> {
   const policy = normalizeMemoryContentPolicy(params.contentPolicy);
-  // Home includes legacy unclassified (null-role) rows in any role filter that
-  // contains `user` (`buildRequestedMessageRoleWhere`), so this one read also
-  // carries released clients' rows; event rows stay excluded.
+  const serverRoles = storedTranscriptRolesForPolicy(policy);
   const page = await fetchTranscriptSemanticPage({
     token: params.token,
     sessionId: params.sessionId,
     contentContext: params.contentContext,
-    limit: params.limit,
+    limit: serverRoles.length > 0 ? params.limit : 0,
     rawPageLimit: params.rawPageLimit,
     maxRawRowsToScan: params.maxRawRowsToScan,
     direction: params.direction,
@@ -54,11 +60,19 @@ export async function fetchMemorySemanticTranscriptPage(params: Readonly<{
     ...(params.direction === 'after' && typeof params.afterSeq === 'number' ? { cursor: String(params.afterSeq) } : {}),
     scope: params.scope ?? 'main',
     ...(params.sidechainId ? { sidechainId: params.sidechainId } : {}),
-    serverRoles: SESSION_MEMORY_TRANSCRIPT_ROLES,
+    serverRoles,
     mode: 'transcript',
-    transcriptRoles: ['user', 'assistant'],
+    transcriptRoles: transcriptRolesForPolicy(policy),
     includeReasoning: policy.includeReasoning,
+    ...(params.includeAssistantAcpMessage === false ? {
+      includeDecryptedMessage: (decrypted: unknown) => {
+        const content = decrypted && typeof decrypted === 'object' && 'content' in decrypted ? decrypted.content : undefined;
+        return !shouldSkipAssistantAcpPayload(content, false);
+      },
+    } : {}),
+    rollbackRanges: params.rollbackRanges,
     includeTools: policy.includeToolSummaries || policy.includeToolOutputs,
+    ...(policy.includeToolOutputs ? { includeToolOutput: true } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
     ...(params.fetchPage ? { fetchPage: params.fetchPage } : {}),
   });
@@ -66,7 +80,7 @@ export async function fetchMemorySemanticTranscriptPage(params: Readonly<{
     .map((item) => mapSemanticTranscriptItemToMemoryIndexable({
       sessionId: params.sessionId,
       item,
-      contentPolicy: params.contentPolicy,
+      contentPolicy: policy,
     }))
     .filter((item): item is MemoryIndexableTranscriptItem => item !== null);
 

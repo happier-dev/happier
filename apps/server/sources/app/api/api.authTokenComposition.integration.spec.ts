@@ -1,4 +1,5 @@
 import { createKeyChallengeProofSigningInputV3 } from "@happier-dev/protocol/auth/keyChallenge";
+import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
 import Fastify from "fastify";
 import { createHash } from "node:crypto";
 import { ZodTypeProvider } from "fastify-type-provider-zod";
@@ -7,6 +8,8 @@ import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 import {
     ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
+    NATIVE_AUTH_EMAIL_VERIFY_REQUEST_PATH_V1,
+    type FeaturesResponse,
     createHomeCredentialDestinationDigestV1,
     decodeBase64,
     encodeBase64,
@@ -23,6 +26,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 vi.mock("@/app/net/outboundIdentityFetch", () => import("@/testkit/outboundFetchViaGlobalFetch"));
 
 import { auth } from "@/app/auth/auth";
+import type { AuthEmailDelivery, AuthEmailMessage } from "@/app/auth/email/authEmailDelivery";
 import { getOrCreateServerIdentityId, initializeServerIdentityCache } from "@/app/serverIdentity/serverIdentity";
 import {
     resetHomeConnectionDescriptorRevisionOwnerForTests,
@@ -70,7 +74,13 @@ function createDirectoryKeyLoginPayload(
     signing: tweetnacl.SignKeyPair,
     challenge: KeyChallengeV2IssueResponse,
 ) {
+    const contentPublicKey = tweetnacl.box.keyPair().publicKey;
     return {
+        contentPublicKey: encodeOwned(contentPublicKey),
+        contentPublicKeySig: encodeOwned(signAccountContentKeyBindingV1({
+            accountSigningSecretKey: signing.secretKey,
+            contentPublicKey,
+        })),
         proofSuite: "ed25519",
         challengeId: challenge.challengeId,
         publicKey: encodeOwned(signing.publicKey),
@@ -85,6 +95,7 @@ function createDirectoryKeyLoginPayload(
 
 function createProductionCompositionApp(params: Readonly<{
     homeConnectionDescriptorContinuityStore?: HomeConnectionDescriptorContinuityStore | null;
+    authEmailDelivery?: AuthEmailDelivery;
 }> = {}) {
     const app = Fastify({ logger: false });
     app.register(
@@ -413,6 +424,8 @@ describe("API auth-token composition (integration)", () => {
                 headers: { authorization: `Bearer ${token}` },
             });
             expect(directoryResponse.statusCode).toBe(200);
+            // Its key protects the Account, although this Home makes plain Accounts by default.
+            expect(directoryResponse.json()).toMatchObject({ encryptionMode: "e2ee" });
 
             const homeResponse = await app.inject({
                 method: "GET",
@@ -571,6 +584,86 @@ describe("API auth-token composition (integration)", () => {
             })).resolves.toEqual([{ kind: "account", method: "account_directory" }]);
         } finally {
             await app.close();
+        }
+    });
+
+    it("uses the feature request's descriptor for mail readiness and reads current publication when issuing mail", async () => {
+        const canonical = "https://mail-home.example.test";
+        const env = {
+            HAPPIER_CANONICAL_SERVER_URL: canonical,
+            HAPPIER_PUBLIC_SERVER_URL: canonical,
+            HAPPIER_WEBAPP_URL: "https://app.example.test",
+            HAPPIER_AUTH_EMAIL_SMTP_HOST: "smtp.example.test",
+            HAPPIER_AUTH_EMAIL_FROM_ADDRESS: "home@example.test",
+            HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__PROVISION_ENABLED: "1",
+        };
+        harness.resetEnv(env);
+        const account = await db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } });
+        const restricted = await auth.createApiToken({
+            accountId: account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "Feature fixture"),
+        });
+        const present = await auth.createToken(account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+
+        type Continuity = Parameters<HomeConnectionDescriptorContinuityStore["write"]>[0];
+        let committed: Continuity | null = null;
+        const write = vi.fn(async (continuity: Continuity) => {
+            committed = continuity;
+            return { status: "committed" as const, continuity };
+        });
+        const messages: AuthEmailMessage[] = [];
+        let transportReady = false;
+        const server = createProductionCompositionApp({
+            homeConnectionDescriptorContinuityStore: { read: async () => committed, write },
+            authEmailDelivery: {
+                isReady: async () => transportReady,
+                deliver: async message => {
+                    messages.push(message);
+                    return { status: "sent" };
+                },
+            },
+        });
+        const getFeatures = async (token?: string) => {
+            const response = await server.inject({ method: "GET", url: token ? "/v1/features/authenticated" : "/v1/features",
+                ...(token ? { headers: { authorization: `Bearer ${token}` } } : {}) });
+            expect(response.statusCode).toBe(200);
+            return response.json<FeaturesResponse>();
+        };
+        const provision = (features: FeaturesResponse) => features.capabilities.auth.methods
+            ?.find(method => method.id === "email_password")?.actions.find(action => action.id === "provision");
+        try {
+            await server.ready();
+            expect(write).not.toHaveBeenCalled();
+            transportReady = true;
+            for (const token of [undefined, restricted.token]) {
+                const cold = await getFeatures(token);
+                expect(write).not.toHaveBeenCalled();
+                expect(cold.homeConnectionDescriptor).toBeUndefined();
+                expect(provision(cold)).toMatchObject({ enabled: false });
+            }
+            const authenticated = await getFeatures(present);
+            expect(write).toHaveBeenCalledTimes(1);
+            expect(authenticated.homeConnectionDescriptor).toMatchObject({ canonicalServerUrl: canonical });
+            expect(provision(authenticated)).toMatchObject({ enabled: true });
+            for (const token of [undefined, restricted.token]) {
+                const warm = await getFeatures(token);
+                expect(warm.homeConnectionDescriptor).toMatchObject({ canonicalServerUrl: canonical });
+                expect(provision(warm)).toMatchObject({ enabled: true });
+                expect(write).toHaveBeenCalledTimes(1);
+            }
+            const moved = "https://moved-mail-home.example.test";
+            harness.resetEnv({ ...env, HAPPIER_CANONICAL_SERVER_URL: moved, HAPPIER_PUBLIC_SERVER_URL: moved });
+            const request = await server.inject({ method: "POST", url: NATIVE_AUTH_EMAIL_VERIFY_REQUEST_PATH_V1,
+                payload: { v: 1, email: "person@example.test" } });
+            expect(request.statusCode).toBe(200);
+            expect(write.mock.calls[1]?.[0].revision).toBeGreaterThan(write.mock.calls[0]![0].revision);
+            expect(messages).toHaveLength(1);
+            const message = messages[0];
+            if (message?.kind !== "native_email_verification") throw new Error("Expected verification mail");
+            expect(JSON.parse(new URL(message.verifyUrl).searchParams.get("target")!))
+                .toMatchObject({ descriptor: { canonicalServerUrl: moved } });
+        } finally {
+            await server.close();
         }
     });
 

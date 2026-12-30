@@ -4,7 +4,7 @@ import { createStoredReadSchema, defineStoredReadProjection } from '../../json/s
 import { BrowserContextMessageMetaV1Schema, BrowserContextMessagePayloadV1Schema } from '../../browser/context/v1.js';
 
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
-import { SessionInputForgeEvidenceV1Schema } from '../../sessions/messages/sessionInputForgeEvidenceV1.js';
+import { readSessionInputForgeEvidenceAttachmentV1, SessionInputForgeEvidenceV1Schema } from '../../sessions/messages/sessionInputForgeEvidenceV1.js';
 import { readNonBlankOpaqueIdentifier } from '../../strings/opaqueIdentifier.js';
 import { ExecutionRunCompletionV1Schema } from '../../execution/runs/completionInputV1.js';
 import { DiscussionSelectionSourceV1Schema } from '../../discussions/references.js';
@@ -63,14 +63,18 @@ function hasUploadedAttachmentProvenance(value: unknown): boolean {
   return asRecord(value)?.kind === SESSION_ATTACHMENT_UPLOAD_STRUCTURED_INPUT_PROVENANCE_KIND;
 }
 
-export function normalizeSessionAttachmentUploadPath(value: unknown): string | null {
+export function normalizeSessionAttachmentUploadPath(
+  value: unknown,
+  options?: Readonly<{ allowNonDefault?: boolean }>,
+): string | null {
   const rawPath = readString(value);
   if (!rawPath || rawPath.includes('\0')) return null;
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(rawPath)) return null;
 
   const normalizedPath = rawPath.replace(/[\\]+/g, '/');
   const segments = normalizedPath.split('/').filter((segment) => segment.length > 0);
-  if (segments.some((segment) => segment === '.' || segment === '..')) return null;
+  if (segments.length === 0 || segments.some((segment) => segment === '.' || segment === '..')) return null;
+  if (options?.allowNonDefault) return normalizedPath;
 
   if (
     segments.length >= 5
@@ -235,7 +239,7 @@ function normalizeImageInput(
     if (options.requireUploadedAttachmentProvenance && !hasUploadedAttachmentProvenance(value.provenance)) {
       return null;
     }
-    const normalizedPath = normalizeSessionAttachmentUploadPath(localPath);
+    const normalizedPath = normalizeSessionAttachmentUploadPath(localPath, { allowNonDefault: true });
     if (!normalizedPath) return null;
     if (!options.allowedLocalImagePaths?.has(normalizedPath)) return null;
     return parseMentionElement(StructuredImageInputV1Schema, {
@@ -497,8 +501,12 @@ export const AgentDispatchStructuredInputV1Schema = lazyZodSchema(() => z.extend
       });
     }
   })));
+type DispatchableStructuredInputFields = {
+  [K in keyof HappierStructuredInputV1 as K extends 'composerAttachments' ? never : K]: HappierStructuredInputV1[K];
+};
+
 export type AgentDispatchStructuredInputV1 = Readonly<
-  Omit<HappierStructuredInputV1, 'composerAttachments'> & Readonly<{
+  DispatchableStructuredInputFields & Readonly<{
     resolvedComposerAttachments?: readonly ResolvedComposerAttachmentDispatchV1[];
   }>
 >;
@@ -771,6 +779,21 @@ export function readHappierStructuredInputV1FromMeta(
     ],
     composerAttachments: structuredInput?.composerAttachments ?? [],
   });
+}
+
+/** Record descriptive evidence before sealing Pending or committing prepared composer input. */
+export function projectSessionInputForgeEvidenceForStorageV1(
+  meta: MetadataRecord,
+  preparedAttachments?: readonly ComposerAttachmentInputV1[],
+): MetadataRecord {
+  // Explicit or already projected evidence owns this slot, including on rejoin.
+  if (Object.hasOwn(meta, 'forgeEvidence')) return meta;
+  const items = preparedAttachments === undefined
+    ? (readIngressComposerAttachmentSelectionV1(meta) ?? []).flatMap(
+      attachment => readSessionInputForgeEvidenceAttachmentV1(attachment.value)?.items ?? [],
+    )
+    : preparedAttachments.flatMap(attachment => attachment.forgeEvidence?.items ?? []);
+  return items.length === 0 ? meta : { ...meta, forgeEvidence: { v: 1, items } };
 }
 
 /** Normalize only the recognized descriptive evidence field; retain all other metadata. */

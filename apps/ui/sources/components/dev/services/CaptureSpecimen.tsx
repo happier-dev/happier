@@ -147,7 +147,7 @@ export function CaptureSpecimen(props: Readonly<{ state: CaptureSpecimenState; v
           inventoryState={INVENTORY}
           machine={MACHINE}
           viewTabs={viewTabs}
-          viewBody={(openApp) => (
+          viewBody={(rows) => (
             <LocalServiceCaptureView
               lifetime={LIFETIME}
               worktree={WORKTREE}
@@ -155,7 +155,7 @@ export function CaptureSpecimen(props: Readonly<{ state: CaptureSpecimenState; v
               active
               machineName={MACHINE.name}
               onShowServers={() => {}}
-              openApp={openApp}
+              openApp={rows[0] ? { name: rows[0].title, address: rows[0].title, open: async () => undefined } : null}
               occurrenceFault={OCCURRENCE_FAULTS[props.state] ?? null}
               testID="capture-specimen"
             />

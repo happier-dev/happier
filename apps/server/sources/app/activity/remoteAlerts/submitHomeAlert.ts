@@ -40,18 +40,20 @@ export async function submitHomeAlert(alert: Readonly<{
     /** Asked only when there is a device to tell. */
     keepsQuiet?: () => Promise<boolean>;
     readData: (device: Readonly<{ clientServerUrl: string | null }>) => Promise<Record<string, unknown>> | Record<string, unknown>;
-}>): Promise<void> {
+}>): Promise<'skipped' | 'submitted' | 'failed'> {
     const { accountId, title, body, logModule } = alert;
     try {
         // A Home without this feature refuses every alert choice, so a person could never tell it that these alerts are off.
-        if (!await isServerFeatureEnabledForHome('sessions.following')) return;
+        if (!await isServerFeatureEnabledForHome('sessions.following')) return 'skipped';
         const devices = await db.accountPushToken.findMany({ where: { accountId }, select: { token: true, remoteAlerts: true, clientServerUrl: true } });
-        if (devices.length === 0 || await alert.keepsQuiet?.()) return;
+        if (devices.length === 0 || await alert.keepsQuiet?.()) return 'skipped';
         const account = await db.account.findUnique({ where: { id: accountId }, select: { remoteAlertPolicy: true } });
         const told = AccountRemoteAlertPolicyBindingV1Schema.safeParse(account?.remoteAlertPolicy);
         const policy = told.success ? told.data.policy : null;
+        if (alert.event !== 'service_health' && (policy?.events.service_health?.enabled === false
+            || policy?.channels.expo_push.events.service_health?.enabled === false)) return 'skipped';
         if (policy?.mutePhoneWhenComputerFocused === true && shouldMuteMobileAlertsForComputerFocus({ mutePhoneWhenComputerFocused: true,
-            computerFocused: (await eventRouter.hasFocusedComputerUiForAccounts([accountId])).has(accountId) })) return;
+            computerFocused: (await eventRouter.hasFocusedComputerUiForAccounts([accountId])).has(accountId) })) return 'skipped';
         const now = new Date();
         const deliveries = [];
         for (const { token, remoteAlerts, clientServerUrl } of devices) {
@@ -59,8 +61,11 @@ export async function submitHomeAlert(alert: Readonly<{
             if (!decision || decision.delivery === 'suppress') continue;
             deliveries.push(buildRemoteAlertDelivery({ accountId, token, title, body, data: await alert.readData({ clientServerUrl }), decision }));
         }
-        await sendAccountExpoPushMessages(deliveries, logModule);
+        if (deliveries.length === 0) return 'skipped';
+        const { failedCount } = await sendAccountExpoPushMessages(deliveries, logModule);
+        return failedCount > 0 ? 'failed' : 'submitted';
     } catch (error) {
-        log({ module: logModule, level: 'warn', err: error }, 'Home alert submission failed');
+        log({ module: logModule, level: 'warn', errorName: error instanceof Error ? error.name : undefined }, 'Home alert submission failed');
+        return 'failed';
     }
 }

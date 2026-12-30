@@ -61,6 +61,7 @@ vi.mock('@/components/ui/code/editor/CodeEditor', async () => {
                 focus: () => { if (editorBoundary.ready) editorBoundary.focused = true; },
                 getValue: () => editorBoundary.pendingValue ?? value.current,
                 replaceDocumentIfCurrent: async edit => {
+                    if (latestProps.current.readOnly) return { ok: false, code: 'unavailable' };
                     if (editorBoundary.rejectFlush) throw new Error('snapshot_unconfirmed');
                     if (editorBoundary.pendingValue !== null) {
                         value.current = editorBoundary.pendingValue;
@@ -96,6 +97,8 @@ vi.mock('@/components/ui/code/editor/CodeEditor', async () => {
                 },
             }), []);
             return React.createElement('CodeEditor', { testID: props.testID, value: props.value, language: props.language, onReady: props.onReady, onChangeText: (next: string) => {
+                // Every platform engine drops typing while it is read-only.
+                if (props.readOnly) return;
                 value.current = next;
                 props.onChange(next);
             } });
@@ -468,12 +471,77 @@ describe('ArtifactEditor', () => {
         expect(body()).toBe('Intro\nNew line\nAnd more');
         expect(screen.findHostByTestId('side-chat-agent-edit-undo')).not.toBeNull();
 
-        // The person types after the agent: Undo would overwrite them, so it refuses visibly and keeps their text.
+        // A later edit from the same Session is undone by the mounted command, leaving the same text.
+        // The Redo notice from the first edit must still refuse that different edit.
+        await screen.pressByTestIdAsync('side-chat-agent-edit-undo');
+        const earlierRedo = notices.readPresentationNotice()?.action;
+        expect(earlierRedo?.label).toBe(t('sideChat.agentEdit.redo'));
+        await act(async () => expect(await edit('side-chat-a', 'Intro\nOther line', 'Intro\nDifferent edit')).toMatchObject({ ok: true }));
+        const undoId = current.readCurrentUiContext(record)?.commands.find(item => item.title === 'common.undo')?.id;
+        if (!undoId) throw new Error('Missing editor Undo command');
+        await act(async () => {
+            await expect(port.invokeCurrentUiCommand!({ commandId: undoId, recordPin: record, input: {},
+                context: { surface: 'agent', actionCaller: { kind: 'session', sessionId: 'side-chat-a', starterDepth: 0, turnDepth: 0 } },
+            })).resolves.toMatchObject({ ok: true });
+        });
+        expect(body()).toBe('Intro\nOther line');
+        await act(async () => { earlierRedo?.run(); });
+        expect(body()).toBe('Intro\nOther line');
+
+        // Undo must also preserve typing since the latest applied edit.
+        await act(async () => expect(await edit('side-chat-a', 'Intro\nOther line', 'Intro\nNew line\nAnd more')).toMatchObject({ ok: true }));
         editorBoundary.pendingValue = 'Intro\nNew line\nAnd more\nMy own line';
         await screen.pressByTestIdAsync('side-chat-agent-edit-undo');
         expect(body()).toBe('Intro\nNew line\nAnd more\nMy own line');
         expect(screen.getTextContent()).toContain(t('sideChat.agentEdit.changedSince'));
         notices.retirePresentationNotice();
+        await screen.unmount();
+    });
+
+    it.each(['new', 'edit'] as const)('takes no typing or agent edit while a save runs, and gives the text back after a refusal (%s)', async mode => {
+        const serverId = await restoreEditorHome('https://artifact-editor-held-save.test');
+        const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { createCurrentUiContextVoiceToolPort } = await import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort');
+        const header = { kind: 'artifact.legacy' as const, title: 'Opening' };
+        const { sync } = await import('@/sync/sync');
+        const id = mode === 'edit' ? await sync.createArtifactWithHeader(header, 'Opening body') : null;
+        const opening: DecryptedArtifact | null = id === null ? null : { id, title: 'Opening', isDecrypted: true, header, rawHeader: header,
+            body: 'Opening body', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+            ownerAccountId: 'owner', access: 'owner', storageMode: 'plain' };
+        navigation.pathname = id === null ? '/artifacts/new' : `/artifacts/edit/${id}`;
+        let reader: ReturnType<typeof useOptionalCurrentUiContextReader> = null;
+        function ReadContext() { reader = useOptionalCurrentUiContextReader(); return null; }
+        const screen = await renderMountedCurrentUiContext(<><ReadContext /><ArtifactEditor artifact={opening} mode={mode} /></>);
+        const current = reader as ReturnType<typeof useOptionalCurrentUiContextReader>;
+        if (!current) throw new Error('Expected the mounted context reader');
+        const port = createCurrentUiContextVoiceToolPort({ reader: current, invocationSurface: 'agent', readProjection: () => null, readNavigationBinding: () => null });
+        const body = () => screen.findHostByTestId('artifact-editor:body:source');
+        const title = () => screen.findHostByTestId('artifact-editor:title');
+        await act(async () => { changeTextTestInstance(title(), 'Title A'); changeTextTestInstance(body(), 'Text A'); });
+        const recordPin = current.readCurrentRecordRef?.() ?? undefined;
+        const editId = current.readCurrentUiContext(recordPin)?.commands.find(item => item.title === 'common.edit')?.id;
+        if (!editId) throw new Error('Missing editor Edit command');
+
+        const answer = createDeferred<void>();
+        const path = id === null ? '/v1/artifacts' : `/v1/artifacts/${id}`;
+        homes.answer(serverId, `POST ${path}`, { status: 413, respondAfter: answer.promise,
+            body: { error: 'quota_exceeded', budget: 'document', limitBytes: 1, usedBytes: 10 } });
+        await act(async () => { screen.pressByTestId('artifact-editor:save'); });
+        await vi.waitFor(() => expect(homes.requestsFor(path).some(request => request.method === 'POST')).toBe(true));
+        // Anything taken now would be missing from the document that is being saved.
+        expect(title()?.props.editable).toBe(false);
+        await act(async () => { changeTextTestInstance(body(), 'Text A and B'); });
+        expect(body()?.props.value).toBe('Text A');
+        await act(async () => expect(await port.invokeCurrentUiCommand!({ commandId: editId, recordPin,
+            input: { expectedText: 'Text A', replacement: 'Agent text' } })).toMatchObject({ ok: false, errorCode: 'document_saving' }));
+        expect(body()?.props.value).toBe('Text A');
+
+        await act(async () => { answer.resolve(); });
+        await vi.waitFor(() => expect(screen.findByTestId('artifact-editor:quota')).not.toBeNull());
+        expect(title()?.props).toMatchObject({ value: 'Title A', editable: true });
+        await act(async () => { changeTextTestInstance(body(), 'Text A and B'); });
+        expect(body()?.props.value).toBe('Text A and B');
         await screen.unmount();
     });
 
@@ -507,10 +575,10 @@ describe('ArtifactEditor', () => {
     });
 
     it('publishes a settled unavailable Session title through real route hydration and workspace wiring', async () => {
-        await restoreEditorHome('https://missing-destination-title.test');
-        // The canonical hydration owner settles an unknown qualified Home as missing.
-        // It cannot be confused with an uncached Session on a known Home.
-        const serverId = 'unknown-home';
+        const serverId = await restoreEditorHome('https://missing-destination-title.test');
+        // A signed-in Home can mount the route and answer its Session read with authoritative absence.
+        homes.answer(serverId, 'GET /v2/sessions/missing', { status: 404, body: { error: 'Session not found' } });
+        const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(homes.request);
         const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
         const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
         const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
@@ -542,6 +610,7 @@ describe('ArtifactEditor', () => {
         await vi.waitFor(() => expect(screen.root.findByType('MissingSessionRoute').props.state).toMatchObject({ kind: 'missing', sessionId: 'missing' }));
         expect(screen.root.findByType('MissingSessionTitle').props.title).toBe('errors.sessionDeleted');
         await screen.unmount();
+        fetch.mockRestore();
     });
 
     it('guards the mounted artifact tab and navigation, preserving a cancelled or refused draft and saving before departure', async () => {
@@ -608,6 +677,8 @@ describe('ArtifactEditor', () => {
         expect(homes.artifacts(serverId).readPlainBody(stored[0]!.id)).toBe('Saved document');
         expect(navigation.replace).toHaveBeenCalledWith(`/artifacts/${stored[0]!.id}`);
         expect(close).not.toHaveBeenCalled();
+        // The page is on its way out: a late key has no document to go to.
+        expect(screen.findHostByTestId('artifact-editor:title')?.props.editable).toBe(false);
         await screen.unmount();
     });
 
@@ -631,8 +702,20 @@ describe('ArtifactEditor', () => {
         const screens: Awaited<ReturnType<typeof renderScreen>>[] = [];
         try {
             const first = await renderScreen(host('first-artifact', true));
+            screens.push(first);
+            const unloadWasPrevented = () => {
+                const event: UnloadEvent = { preventDefault: vi.fn() };
+                for (const handler of unloadHandlers) handler(event);
+                return event.returnValue === '';
+            };
+            expect(unloadWasPrevented()).toBe(false);
+            editorBoundary.pendingValue = 'Pasted rich text';
+            expect(unloadWasPrevented()).toBe(true);
+            editorBoundary.pendingValue = '';
+            expect(unloadWasPrevented()).toBe(false);
+            editorBoundary.pendingValue = null;
             const second = await renderScreen(host('second-artifact', false));
-            screens.push(first, second);
+            screens.push(second);
             await act(async () => {
                 changeTextTestInstance(first.findHostByTestId('artifact-editor:body:source'), 'First draft');
                 changeTextTestInstance(second.findHostByTestId('artifact-editor:body:source'), 'Second draft');
@@ -708,7 +791,7 @@ describe('ArtifactEditor', () => {
         await screen.unmount();
     });
 
-    it.each(['updated', 'read failed', 'deleted'] as const)('keeps the edit page draft when the Home document is %s', async outcome => {
+    it.each(['updated', 'read failed', 'Team sign-in required', 'deleted'] as const)('keeps the edit page draft when the Home document is %s', async outcome => {
         const serverUrl = 'https://artifact-editor-reread.test';
         const serverId = await restoreEditorHome(serverUrl);
         const { sync } = await import('@/sync/sync');
@@ -745,6 +828,9 @@ describe('ArtifactEditor', () => {
             homes.answer(serverId, `GET ${path}`, { select: async (_input, request) => {
                 rereadStarted = true;
                 if (fail) return { status: 503, body: { error: 'temporarily_unavailable' }, respondAfter: releaseRead.promise };
+                if (outcome === 'Team sign-in required') return {
+                    status: 404, body: { error: 'Artifact not found', signInTeamId: 'team-acme' }, respondAfter: releaseRead.promise,
+                };
                 const reply = await persisted.handle(path, request.init);
                 if (!reply) throw new Error('Expected the Home Document read');
                 return { status: reply.status, body: await reply.json(), respondAfter: releaseRead.promise };
@@ -763,9 +849,11 @@ describe('ArtifactEditor', () => {
             await vi.waitFor(() => {
                 if (outcome === 'deleted') expect(screen.findByTestId('artifact-editor:unavailable')).not.toBeNull();
                 else if (outcome === 'read failed') expect(screen.findByTestId('artifact-editor:failed')).not.toBeNull();
+                else if (outcome === 'Team sign-in required') expect(screen.getTextContent()).toContain('teams.entry.ssoRequiredTitle');
                 else expect(getStorage().getState().artifacts[id]?.body).toBe('Concurrent body');
                 expect(draft()).toBe('My unsaved draft');
             });
+            if (outcome === 'Team sign-in required') return;
             fail = false;
             await screen.pressByTestIdAsync('artifact-editor:save');
             if (outcome === 'deleted') {

@@ -1,4 +1,5 @@
 import {
+  PluginCollectionBatchAssertV1Schema,
   PLUGIN_COLLECTION_SEALED_FOR_KEY_V1,
   PluginCollectionSealedForV1Schema,
   type PluginCollectionSealedForV1,
@@ -13,6 +14,8 @@ import {
   type PluginCollectionContentEnvelopeV1,
 } from './collectionRowV1.js';
 export {
+  PluginCollectionBatchAssertV1Schema,
+  type PluginCollectionBatchAssertV1,
   PluginCollectionPrivatePayloadV1Schema,
   PluginCollectionContentEnvelopeV1Schema,
   PluginCollectionProjectionV1Schema,
@@ -48,7 +51,8 @@ import {
   sealAccountScopedBlobCiphertext,
   sealCollectionResourceKeyCiphertext,
   type AccountScopedContentCryptoMaterial,
-  type AccountScopedCryptoMaterial,
+  type ReadAccountScopedPredecessorHistory,
+  useAccountScopedPredecessorHistory,
   type AdmittedAccountWritePolicy,
 } from '../../crypto/accountScopedCipher.js';
 import { PluginContributionLocalIdSchema } from '../contributionIdentity.js';
@@ -387,8 +391,23 @@ export function openPluginCollectionResourcePayloadV1(params: Readonly<{ resourc
     material: { type: 'dataKey', machineKey: params.resourceDataKey }, ciphertext: params.ciphertext }));
 }
 
+/** Checks the row named by resource content, preserving reads of retained content without a row seal. */
+export function openPluginCollectionResourcePayloadForRowV1(params: Readonly<{
+  resourceDataKey: Uint8Array;
+  ciphertext: string;
+  expected: Omit<PluginCollectionSealedForV1, 'ownerAccountId'> & Readonly<{ ownerAccountId: string | undefined }>;
+}>): Readonly<{ payload: PluginCollectionPrivatePayloadV1; namesRow?: true }> | 'content-identity-mismatch' | null {
+  const opened = openPluginCollectionResourcePayloadV1(params);
+  if (!opened?.sealedFor) return opened && { payload: opened.payload };
+  const { sealedFor, payload } = opened;
+  const { expected } = params;
+  return sealedFor.ownerAccountId === expected.ownerAccountId && sealedFor.rowId === expected.rowId
+    && sealedFor.pluginId === expected.pluginId && sealedFor.collectionId === expected.collectionId
+    ? { payload, namesRow: true } : 'content-identity-mismatch';
+}
+
 /** One Account-private read can open several retained rows with the same admitted history. */
-export function createPluginCollectionPrivatePayloadReaderV1(readPredecessorHistory: AccountScopedPredecessorHistorySource) {
+export function createPluginCollectionPrivatePayloadReaderV1(readPredecessorHistory?: AccountScopedPredecessorHistorySource) {
   const reader = createAccountScopedBlobHistoryReader(readPredecessorHistory);
   return {
     async open(params: Parameters<typeof openPluginCollectionPrivatePayloadV1>[0]) {
@@ -486,17 +505,6 @@ export const PluginCollectionDeleteMutationV1Schema = lazyZodSchema(() => z.stri
   expectedRevision: PluginCollectionRevisionV1Schema,
 }));
 export type PluginCollectionDeleteMutationV1 = z.infer<typeof PluginCollectionDeleteMutationV1Schema>;
-
-/** A non-mutating exact-currentness precondition for one currently live row. */
-export const PluginCollectionBatchAssertV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('assert'),
-  // Omit for a row in the collection being mutated. Otherwise the Account and
-  // plugin namespace still come from the mutation's admitted request.
-  collectionId: z.optional(asProtocolZod(PluginContributionLocalIdSchema)),
-  rowId: PluginCollectionRowIdV1Schema,
-  expectedRevision: PluginCollectionRevisionV1Schema,
-}));
-export type PluginCollectionBatchAssertV1 = z.infer<typeof PluginCollectionBatchAssertV1Schema>;
 
 export const PluginCollectionMutationOperationV1Schema = lazyZodSchema(() => z.union([
   PluginCollectionPutMutationV1Schema,
@@ -920,7 +928,7 @@ export type PluginCollectionIdentityTagOutcomeV1 =
  *
  * `identityFields` is the admitted contract's single declaration of which
  * fields hold a mode-derived identity, and it is what the Account
- * encryption-transition owner reads to refuse a transition it cannot relocate.
+ * encryption-transition owner reads to find the stored identities it must move.
  * Admitting a wider set would let a plugin mint a mode-bound value that owner
  * cannot see, so the admit/refuse decision lives here beside the contract
  * rather than being restated by each realm adapter. The derivation itself
@@ -928,22 +936,26 @@ export type PluginCollectionIdentityTagOutcomeV1 =
  * collection and field are stamped from host state, and only the components
  * come from the caller.
  */
-export function resolvePluginCollectionIdentityTagV1(input: Readonly<{
+export async function resolvePluginCollectionIdentityTagV1(input: Readonly<{
   contract: NormalizedPluginAccountCollectionContractV1;
   accountEncryptionMode: 'plain' | 'e2ee';
-  material: AccountScopedCryptoMaterial | null;
+  material: AccountScopedContentCryptoMaterial | null;
+  readPredecessorHistory?: ReadAccountScopedPredecessorHistory;
   field: string;
   components: readonly string[];
-}>): PluginCollectionIdentityTagOutcomeV1 {
+}>): Promise<PluginCollectionIdentityTagOutcomeV1> {
   if (!input.contract.identityFields.includes(input.field)) {
     return { status: 'failed', reason: 'field-not-declared' };
   }
+  const history = input.accountEncryptionMode === 'e2ee' && input.material?.type === 'contentRoot'
+    ? useAccountScopedPredecessorHistory(input.readPredecessorHistory) : undefined;
   try {
     return {
       status: 'resolved',
       tag: derivePluginCollectionIdentityTagV1({
         accountEncryptionMode: input.accountEncryptionMode,
         material: input.material,
+        predecessorHistory: await history?.read(),
         pluginId: input.contract.pluginId,
         collectionId: input.contract.collectionId,
         field: input.field,
@@ -952,6 +964,8 @@ export function resolvePluginCollectionIdentityTagV1(input: Readonly<{
     };
   } catch {
     return { status: 'failed', reason: 'account-material-mismatch' };
+  } finally {
+    history?.dispose();
   }
 }
 

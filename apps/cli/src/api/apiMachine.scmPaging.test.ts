@@ -3,8 +3,8 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/f
 
 import { ApiMachineClient } from './apiMachine';
 
-describe('ApiMachineClient SCM paging capability publication', () => {
-    it.each(['scmComparisonIndexPaging', 'scmStatusSnapshotPaging'])('advertises %s only to a Home accepting that operation leaf', async (capability) => {
+describe('ApiMachineClient operation paging capability publication', () => {
+    it.each(['scmComparisonIndexPaging', 'scmStatusSnapshotPaging', 'filesystemDirectoryPaging'])('advertises %s only to a Home accepting that operation leaf', async (capability) => {
         // The real publication owner needs no Session RPC constructor registration.
         const client = Object.assign(Object.create(ApiMachineClient.prototype), {
             machine: { id: 'machine-1', metadata: null, daemonState: null },

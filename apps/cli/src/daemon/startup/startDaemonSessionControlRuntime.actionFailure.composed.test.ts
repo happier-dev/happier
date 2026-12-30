@@ -33,7 +33,7 @@ vi.mock('@/daemon/controlServer', () => ({ startDaemonControlServer: async (inpu
 afterEach(() => { vi.restoreAllMocks(); boundary.control = null; });
 afterAll(() => pluginReloadController.shutdown());
 
-it.each(['exception', 'database', 'carried refusal', 'unauthenticated Home', 'Home scope refusal'] as const)(
+it.each(['exception', 'database', 'carried refusal', 'unauthenticated Home', 'Home scope refusal', 'unauthenticated source Session'] as const)(
   'preserves the first cause of a Session Account Action %s instead of inventing a target refusal', async scenario => {
     const home = 'srv_session_action_failure';
     const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
@@ -59,14 +59,16 @@ it.each(['exception', 'database', 'carried refusal', 'unauthenticated Home', 'Ho
       : Object.assign(new Error('synthetic-private-query'), { name: 'PrismaClientKnownRequestError', code: 'P2028' });
     const carried = { ok: false as const, errorCode: 'target_unavailable', error: 'target_unavailable',
       details: { requiredFact: 'machine_installation_origin' } };
-    const homeRefusal = scenario === 'unauthenticated Home'
+    const sourceSessionRead = scenario === 'unauthenticated source Session';
+    const failedReadPath = sourceSessionRead ? `/v2/sessions/${h.sessionId}` : '/v1/account/profile';
+    const homeRefusal = scenario === 'unauthenticated Home' || sourceSessionRead
       ? { status: 401, responseCode: 'synthetic-private-http-body', code: 'not_authenticated' }
       : scenario === 'Home scope refusal'
         ? { status: 403, responseCode: 'credential_scope_denied', code: 'credential_scope_denied' }
         : undefined;
     let failedRead = false;
     vi.mocked(axios.get).mockImplementation(async (...args) => {
-      if (new URL(String(args[0])).pathname === '/v1/account/profile') {
+      if (new URL(String(args[0])).pathname === failedReadPath) {
         failedRead = true;
         if (homeRefusal) {
           return { status: homeRefusal.status, data: { error: homeRefusal.responseCode, message: 'synthetic-private-http-message' } };
@@ -76,6 +78,7 @@ it.each(['exception', 'database', 'carried refusal', 'unauthenticated Home', 'Ho
       return originalRead(...args);
     });
     const warning = vi.spyOn(logger, 'warnLocalFile');
+    const deleteArtifact = sourceSessionRead ? vi.spyOn(axios, 'delete').mockResolvedValue({ status: 204 }) : null;
     const response = await h.dispatch({ kind: 'action.execute', surface: 'agent', actionId: 'artifact.delete',
       requestId: h.operationBase().requestId, input: { artifactId: 'own-draft', expectedRevision: { headerVersion: 1, bodyVersion: 1 } },
       witness: { turnId: 'failure-turn', inputId: 'failure-input', userMessageSeq: 1, userMessageSeqs: [1], workDepth: 0,
@@ -101,6 +104,7 @@ it.each(['exception', 'database', 'carried refusal', 'unauthenticated Home', 'Ho
     }
     expect(JSON.stringify(response)).not.toContain('synthetic-private');
     expect(h.nativeEffects()).toBe(0);
+    if (deleteArtifact) expect(deleteArtifact).not.toHaveBeenCalled();
   }, 120_000,
 );
 

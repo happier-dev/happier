@@ -23,11 +23,13 @@ import { storage } from '@/sync/domains/state/storage';
 import { hrefForDestinationRef, readDestinationInstanceTitle, resolveCompactAppDestinations, resolveDestinationRefFromHref, useDestinationInstanceTitleSources, useActivateAppDestination, useCompactAppDestinations, useDestinationInstanceTitles, type CompactAppDestination } from '../destinations/compactAppDestinationCatalog';
 import { useHydrateSessionForRoute, useHydrateSession } from '@/hooks/session/useHydrateSessionForRoute';
 import { AppPaneProvider, useAppPaneContext } from '../panes/AppPaneProvider';
+import { PaneRegionProvider } from '../panes/paneRegionContext';
 import { qualifyPaneScopeId } from '../panes/paneScopeIdentity';
 import { useOpenAppRightSidebarTab } from '../rightSidebar/appScopeRightSidebarNavigation';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { ConnectedAccountActionApprovalNotice } from '@/components/settings/connectedServices/ConnectedAccountActionApprovalNotice';
 import { t } from '@/text';
+import { useDestinationInstanceIdentity } from './destinationInstanceContext';
 import { DestinationInstanceHost, useDestinationInstanceKey, useDestinationPageTitle, useDestinationParams, useDestinationRouter } from './DestinationInstanceHost';
 import { useOptionalWorkspaceNavigation, useWorkspaceNavigationActive, type WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
 import { WorkspaceProvider } from './WorkspaceProvider';
@@ -50,7 +52,9 @@ import { writeNewSessionAuthoringDraftToRepository } from '@/components/sessions
 import { TEXT_INPUT_LARGE_TEXT_VALUE_LENGTH_LIMIT } from '@/components/ui/forms/largeTextInputPolicy';
 import type { NewSessionDraft } from '@/sync/domains/state/persistence';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { setActiveServer } from '@/sync/domains/server/serverRuntime';
+import { setActiveServer, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { AppShellPluginUiProjectionValueProvider } from '../plugins/AppShellPluginUiProjection';
 import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiSurfacePlacementProjection } from '@/sync/domains/plugins/ui/projection';
 import { WorkspaceShell } from './WorkspaceShell';
@@ -73,7 +77,12 @@ import { Redirect, Stack } from './destinationRoute';
 import { WorkspaceRouteEntry } from './createWorkspaceRouteEntry';
 import { PluginPageLaunchInputScope, usePluginPageDestinationHandler, usePluginPageLaunch } from '@/components/plugins/pages/pluginPageNavigation';
 import { readPluginPageSubPath, resolvePluginPages } from '@/components/plugins/pages/pluginPages';
-import { createPluginSurfaceDestinationNavigationBinding, useRegisterPluginSurfaceDestinationNavigationOwner } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
+import {
+    createPluginSurfaceDestinationNavigationBinding, PluginSurfaceDestinationNavigationBindingProvider,
+    usePluginSurfaceDestinationNavigationBinding, useRegisterPluginSurfaceDestinationNavigationOwner,
+    type PluginSurfaceDestinationContainerHandler,
+} from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
+import type { PluginSurfaceOpenHandler } from '@/components/plugins/surfaces/openPluginSurface';
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { WorkspaceRootStack } from './WorkspaceRootStack';
 import { openInWorkspace } from './useWorkspaceOpenActions';
@@ -131,7 +140,7 @@ vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     const module = createExpoRouterMock({ pathname: () => boundary.pathname, params: () => boundary.params,
         segments: () => boundary.segments ?? boundary.pathname.split('/').filter(Boolean),
-        router: { replace: (href: unknown) => { boundary.mirrors.push(String(href)); } } }).module;
+        router: { replace: (href: unknown) => { boundary.mirrors.push(String(href)); }, push: (href: unknown) => { boundary.mirrors.push(String(href)); } } }).module;
     // Expo is the navigator boundary. Observe whether its admitted options mount a modal scene;
     // workspace admission, hydration, route entries and destination resolution remain real.
     return { ...module, Stack: Object.assign((props: React.ComponentProps<typeof module.Stack>) => {
@@ -397,15 +406,26 @@ describe('consumed workspace navigation owner', () => {
                 externalSessions: false, inbox: false, workflows: false, friends: false,
             } });
             const binding = createPluginSurfaceDestinationNavigationBinding({ targetKind: 'app', placements, accountLifetime: lifetime });
+            const openerRegions: Parameters<PluginSurfaceOpenHandler>[2][] = [];
             function PageOwner() {
                 const handler = usePluginPageDestinationHandler({ pages });
-                const owner = React.useMemo(() => ({ container: 'appPage' as const, handler }), [handler]);
+                const trackOpening: PluginSurfaceDestinationContainerHandler = React.useCallback(resolution => {
+                    openerRegions.push(resolution.openerRegion);
+                    return handler(resolution);
+                }, [handler]);
+                const owner = React.useMemo(() => ({ container: 'appPage' as const, handler: trackOpening }), [trackOpening]);
                 useRegisterPluginSurfaceDestinationNavigationOwner(owner, binding);
                 return null;
             }
             function PageProbe({ localId, tabId }: Readonly<{ localId: string; tabId: string }>) {
                 const launch = usePluginPageLaunch({ pluginId: 'acme.notes', localId, subPath: '' });
-                return React.createElement('PageProbe', { tabId, launch });
+                const openSurface = usePluginSurfaceDestinationNavigationBinding()?.openSurface;
+                const openTemporaryPage = useDestinationInstanceIdentity()?.navigation?.openTemporaryPage;
+                const openEditor: PluginSurfaceOpenHandler = (request, sourceAccount, openerRegion) => {
+                    if (!openSurface || !openTemporaryPage) throw new Error('Expected the mounted App binding and Workspace opener');
+                    return openSurface(request, sourceAccount, openerRegion, openTemporaryPage);
+                };
+                return React.createElement('PageProbe', { tabId, localId, launch, openEditor });
             }
             const screen = await renderScreen(<PluginPageLaunchInputScope target={{ kind: 'app' }} pages={pages} pluginUiProjection={null}>
                 <PageOwner />
@@ -421,7 +441,11 @@ describe('consumed workspace navigation owner', () => {
                                 focused={activeTab === tab.id}
                                 visible={Object.values(state.groups).some(group => group.activeTabId === tab.id)}
                                 navigation={navigation.navigationForTab(tab.id)}>
-                                <PageProbe localId={localId} tabId={tab.id} />
+                                <PluginSurfaceDestinationNavigationBindingProvider binding={binding}>
+                                    <PaneRegionProvider region="main">
+                                        <PageProbe localId={localId} tabId={tab.id} />
+                                    </PaneRegionProvider>
+                                </PluginSurfaceDestinationNavigationBindingProvider>
                             </DestinationInstanceHost>;
                         })}
                     </>;
@@ -453,19 +477,31 @@ describe('consumed workspace navigation owner', () => {
             const otherEditorId = activeTab();
             expect(navigation().state.focusedGroupId).not.toBe(openerGroup);
             expect(screen.root.findAllByType('PageProbe').some(page => page.props.tabId === otherEditorId)).toBe(true);
-            await act(async () => { navigation().activateTab(openerGroup, openerId); });
+            const boardId = screen.root.findAllByType('PageProbe').find(page => page.props.localId === 'board')?.props.tabId;
+            expect(boardId).toBeDefined();
+            expect(boardId).not.toBe(openerId);
             const initialTabs = Object.keys(navigation().state.tabs).sort();
-            for (const action of ['Save', 'Cancel']) {
+            for (const { action, sourceId, region, expectedRegion } of [
+                { action: 'Save', sourceId: openerId, region: undefined, expectedRegion: 'main' },
+                { action: 'Cancel', sourceId: boardId, region: 'side' as const, expectedRegion: 'side' },
+            ]) {
+                const group = Object.values(navigation().state.groups).find(group => group.tabIds.includes(sourceId));
+                if (!group) throw new Error('Expected the opener to be mounted');
+                await act(async () => { navigation().activateTab(group.id, sourceId); });
+                expect(activeTab()).toBe(sourceId);
+                const openEditor: PluginSurfaceOpenHandler | undefined = screen.root.findAllByType('PageProbe')
+                    .find(page => page.props.tabId === sourceId)?.props.openEditor;
+                if (!openEditor) throw new Error('Expected the opener to have mounted navigation');
                 await act(async () => {
-                    const { openTemporaryPage } = navigation().navigationForTab(openerId);
-                    const opened = await binding.openSurface({
+                    const opened = await openEditor({
                         destination: { pluginId: 'acme.notes', localId: 'edit' },
                         input: { artifactId: 'exact-view', action }, presentation: 'temporary',
-                    }, lifetime.scope, undefined, openTemporaryPage);
+                    }, lifetime.scope, region);
                     expect(opened).toEqual({ ok: true });
                 });
+                expect(openerRegions.at(-1)).toBe(expectedRegion);
                 const editorId = activeTab();
-                expect(editorId).not.toBe(openerId);
+                expect(editorId).not.toBe(sourceId);
                 expect(editorId).not.toBe(otherEditorId);
                 expect(launchFor(otherEditorId)?.input).toBeUndefined();
                 expect(launchFor(editorId)?.input).toEqual({ artifactId: 'exact-view', action });
@@ -478,7 +514,7 @@ describe('consumed workspace navigation owner', () => {
                     expect(await finish?.()).toBe(true);
                 });
                 expect(navigation().state.tabs[editorId]).toBeUndefined();
-                expect(activeTab()).toBe(openerId);
+                expect(activeTab()).toBe(sourceId);
                 expect(Object.keys(navigation().state.tabs).sort()).toEqual(initialTabs);
                 expect(launchFor(openerId)?.input).toEqual({ artifactId: 'exact-view' });
             }
@@ -951,6 +987,99 @@ describe('consumed workspace navigation owner', () => {
             await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('desktop_app_window_ready', undefined));
             expect(boundary.mirrors).toEqual([]);
         } finally { await screen.unmount(); }
+    });
+
+    it('keeps the detached right pane rendered when reopening Browser and switching tabs', async () => {
+        const { PaneTabDestination } = await import('../panes/PaneTabDestination');
+        const { useOpenPaneDestinationWindow } = await import('../panes/useOpenPaneDestinationWindow');
+        const { selectedPaneDestinationTabKey, selectedPaneDestinationResourceId } = await import('../panes/model/selectedPaneDestination');
+        const { paneUiState } = await import('@/sync/domains/state/filePaneUiState');
+        const desktopHost = await import('@/utils/platform/desktopHost');
+        const { sameStrictJsonValue } = await import('@happier-dev/protocol/json/strictJsonValue');
+        type AppWindowRecord = import('@/desktop/window/appWindowBoot').AppWindowRecord;
+
+        boundary.platform = 'web'; boundary.pathname = '/desktop/window'; boundary.params = {};
+        const home = await upsertServerProfile({ serverUrl: 'https://detached-pane.example.test', name: 'Destination', source: 'manual' });
+        const scopeId = createSessionPaneScopeId('detached-pane-session', home.id);
+        const tabKey = selectedPaneDestinationTabKey('right');
+        const resourceId = (id: string) => selectedPaneDestinationResourceId({ kind: 'builtin', id });
+        let record: AppWindowRecord = { windowId: 'detached-pane', accountId: 'alice', homeId: home.id, layoutId: 'detached-pane-layout',
+            selectedAddress: { kind: 'paneTab', layoutId: 'source-layout', scopeId, tabKey, resourceId: resourceId('browser') } };
+        let ready = false;
+        const listeners = new Map<string, number>();
+        const host: ReturnType<typeof createDesktopHostInternals> = createDesktopHostInternals(({ command, args }) => {
+            if (command === 'plugin:event|listen' && typeof args.event === 'string' && typeof args.handler === 'number') {
+                listeners.set(args.event, args.handler);
+                return args.handler;
+            }
+            if (command === 'desktop_host_get_availability') return { activity: { kind: 'available' }, pet: { kind: 'available' }, windows: { kind: 'available' } };
+            if (command === 'desktop_app_window_read') return record;
+            if (command === 'desktop_app_window_restore') return [record];
+            if (command === 'desktop_app_window_placement') return { frame: null, previousFrame: null, workArea: null };
+            if (command === 'desktop_get_window_chrome_policy') return { strategy: 'none' };
+            if (command === 'desktop_app_window_ready') {
+                ready = !args.failure;
+                host.deliver(listeners.get('desktopAppWindow://lifecycle')!, { payload: { kind: 'ready', windowId: record.windowId } });
+            }
+            if (command === 'desktop_app_window_open') {
+                const next = args.record as AppWindowRecord;
+                // Tauri keeps readiness and skips record publication for an equal record.
+                if (!sameStrictJsonValue(next, record, { omitUndefinedObjectMembers: true })) {
+                    ready = false;
+                    record = next;
+                    host.deliver(listeners.get('desktopAppWindow://record')!, { payload: record });
+                }
+                return { windowId: record.windowId, ready, reused: true };
+            }
+            return null;
+        });
+        installBrowserBoundary({ location: { pathname: '/desktop/window', search: '', hash: '' },
+            sessionStorage: globalThis.sessionStorage, history: { state: null, pushState() {}, replaceState() {}, go() {} },
+            __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: (event: string) => listeners.delete(event) },
+            __TAURI_INTERNALS__: { ...host.internals, metadata: { currentWindow: { label: 'destination_detached-pane' } } } });
+        // Other tests in this realm can have already cached non-desktop availability.
+        const availability = vi.spyOn(desktopHost, 'getDesktopHostAvailability')
+            .mockImplementation(() => desktopHost.invokeDesktopHost('desktop_host_get_availability'));
+        onTestFinished(() => { availability.mockRestore(); });
+        await setActiveServer({ serverId: home.id, scope: 'tab' });
+        boundary.scope = { serverId: home.id, accountId: 'alice' };
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        let pane!: ReturnType<typeof useAppPaneContext>;
+        let open!: ReturnType<typeof useOpenPaneDestinationWindow>;
+        function SourcePane() {
+            pane = useAppPaneContext();
+            open = useOpenPaneDestinationWindow();
+            return null;
+        }
+        const renderWorkspace = (showDestination: boolean) => <AppPaneProvider><AppWindowWorkspace catalog={catalog}>
+            <SourcePane />{showDestination && <DesktopDestinationWindow />}
+        </AppWindowWorkspace></AppPaneProvider>;
+        const screen = await renderScreen(renderWorkspace(false));
+        try {
+            await vi.waitFor(() => expect(pane).toBeDefined());
+            await act(async () => {
+                pane.dispatch({ type: 'openRight', scopeId, tabId: 'browser' });
+                pane.dispatch({ type: 'setSelectedPanePresentation', scopeId, tabKey, presentation: { windowId: record.windowId } });
+            });
+            await screen.update(renderWorkspace(true));
+            await vi.waitFor(() => expect(ready).toBe(true));
+            const shownResource = () => screen.root.findAllByType(PaneTabDestination).map(node => node.props.restoredTabKey);
+            expect(shownResource()).toEqual([resourceId('browser')]);
+            for (const [step, id] of ['browser', 'browser', 'files', 'browser'].entries()) {
+                await act(async () => {
+                    const outcome = await open(scopeId, tabKey, () => {
+                        pane.dispatch({ type: 'selectRightDestination', scopeId, destination: { kind: 'builtin', id } });
+                    });
+                    expect(outcome, `step ${step + 1} selects ${id}`).toEqual({ ok: true });
+                });
+                await vi.waitFor(() => expect(shownResource(), `detached ${id} pane remains visible after selection`).toEqual([resourceId(id)]));
+                expect(ready).toBe(true);
+            }
+        } finally {
+            host.deliver(listeners.get('desktopAppWindow://records')!, { payload: [] });
+            await screen.unmount();
+            paneUiState.remove(scopeId);
+        }
     });
 
     it('reports a hidden presentation failure without mounting a Session over unreadable retained drafts', async () => {
@@ -2702,10 +2831,11 @@ describe('consumed workspace navigation owner', () => {
         await act(async () => { navigation().phone?.activateTab(tabId); });
         expect(boundary.mirrors.at(-1)).toBe(href);
     });
-    beforeEach(() => {
+    beforeEach(async () => {
         // Existing navigation fixtures model a native/no-browser runtime unless
         // a test explicitly installs its own web History and location boundary.
         vi.stubGlobal('window', undefined);
+        await upsertAndActivateServer({ serverUrl: 'https://home-a', name: 'home-a' });
         boundary.layouts = {};
         storage.setState({ ...initialStorageState, profileScope: { serverId: 'home-a', accountId: 'alice' }, isDataReady: true,
             localSettings: { ...initialStorageState.localSettings, titleStripThemeToggleVisible: false } }, true);
@@ -3148,7 +3278,119 @@ describe('consumed workspace navigation owner', () => {
         expect({ distinct: longTab !== shortTab, visits }).toEqual({ distinct: true, visits: [shortTab, longTab, shortTab, longTab] });
     });
 
-    it.each(['home', 'back', 'forward'] as const)('continues the title strip %s through the real workspace after one discard decision', async (operation) => {
+    it.each(['browser', 'title strip'] as const)('keeps pinned drafts through Back and Forward by %s and asks for a real departure', async (control) => {
+        const initialHref = '/session/A1?serverId=home-a';
+        const location = new URL(initialHref, 'https://workspace.test');
+        const entries: Array<{ state: unknown; href: string }> = [{ state: null, href: initialHref }];
+        let index = 0;
+        const history = {
+            get state() { return entries[index]!.state; },
+            replaceState(state: unknown, _unused: string, href?: string | URL | null) {
+                const next = href ? String(href) : entries[index]!.href;
+                entries[index] = { state, href: next };
+                location.href = new URL(next, location).href;
+            },
+            pushState(state: unknown, _unused: string, href: string) {
+                entries.splice(index + 1, entries.length, { state, href });
+                index++;
+                location.href = new URL(href, location).href;
+            },
+            go(delta: number) {
+                index += delta;
+                location.href = new URL(entries[index]!.href, location).href;
+                window.dispatchEvent(new PopStateEvent('popstate', { state: entries[index]!.state }));
+            },
+        };
+        if (control === 'browser') {
+            boundary.platform = 'web';
+            installBrowserBoundary({ location, history, sessionStorage: { getItem: () => 'main' } });
+        }
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        const requestDecision = vi.fn(async () => 'keepEditing' as const);
+        function Draft(props: Readonly<{ tabId: string }>) {
+            const [text, setValue] = React.useState('');
+            const isDirtyRef = React.useRef(false);
+            const setText = (value: string) => {
+                isDirtyRef.current = value.length > 0;
+                setValue(value);
+            };
+            useUnsavedChangesBeforeRemoveGuard({ isDirty: text.length > 0, isDirtyRef, onContinue: () => {},
+                onDiscard: () => setText(''), requestDecision, tag: 'history-draft' });
+            return React.createElement('HistoryDraft', { tabId: props.tabId, text, setText });
+        }
+        const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>{navigation => {
+            const state = navigation.state;
+            const group = state.groups[state.focusedGroupId];
+            return <>
+                {React.createElement('WorkspaceOwner', { navigation })}
+                <AppShellTitleStrip columnVisible columnToggleAvailable onToggleColumn={() => {}} navigation={navigation} />
+                {group.tabIds.map(tabId => {
+                    const { target } = state.tabs[tabId];
+                    return <DestinationInstanceHost key={tabId} tabId={tabId} ref={target} pathname={hrefForDestinationRef(catalog, target) ?? '/'}
+                        focused={group.activeTabId === tabId} visible={group.activeTabId === tabId} navigation={navigation.navigationForTab(tabId)}>
+                        <Draft tabId={tabId} />
+                    </DestinationInstanceHost>;
+                })}
+            </>;
+        }}</WorkspaceProvider>);
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        const group = () => navigation().state.groups[navigation().state.focusedGroupId];
+        const pin = (tabId: string) => navigation().dispatch({ type: 'setPinned', tabId, pinned: true });
+        const draft = (tabId: string) => screen.root.findAllByType('HistoryDraft').find(node => node.props.tabId === tabId)!.props;
+        const traverse = async (direction: -1 | 1) => {
+            if (control === 'browser') await act(async () => history.go(direction));
+            else await screen.pressByTestIdAsync(direction === -1 ? 'app-shell-back' : 'app-shell-forward');
+        };
+        const first = group().activeTabId;
+        await act(async () => {
+            await navigation().openHref('/session/A2?serverId=home-a', { tabId: first });
+            pin(first);
+            await navigation().openHref('/session/B1?serverId=home-a', { mode: 'newTab' });
+        });
+        const second = group().activeTabId;
+        expect(second).not.toBe(first);
+        await act(async () => pin(second));
+        await act(async () => draft(second).setText('second tab draft'));
+        await traverse(-1);
+        expect(requestDecision).not.toHaveBeenCalled();
+        expect(group().activeTabId).toBe(first);
+        expect(draft(second).text).toBe('second tab draft');
+
+        await act(async () => draft(first).setText('first tab draft'));
+        await traverse(-1);
+        expect(requestDecision).toHaveBeenCalledOnce();
+        expect(navigation().state.tabs[first].target.params.id).toBe('A2');
+        await traverse(1);
+        expect(requestDecision).toHaveBeenCalledOnce();
+        expect(group().activeTabId).toBe(second);
+        expect(draft(first).text).toBe('first tab draft');
+
+        const consumeBackStep = vi.fn(() => true);
+        const unregisterBackStep = navigation().registerBackStep(second, consumeBackStep);
+        await traverse(-1);
+        expect(requestDecision).toHaveBeenCalledTimes(2);
+        expect(consumeBackStep).not.toHaveBeenCalled();
+        expect(group().activeTabId).toBe(second);
+        unregisterBackStep();
+
+        // A step that stays on its page leaves the draft alone, so it is spent without the question.
+        let openSteps = 1;
+        const closeOwnStep = vi.fn(() => openSteps-- > 0);
+        const unregisterOwnStep = navigation().registerBackStep(second, closeOwnStep, true);
+        await traverse(-1);
+        expect(closeOwnStep).toHaveBeenCalledOnce();
+        expect(requestDecision).toHaveBeenCalledTimes(2);
+        expect(group().activeTabId).toBe(second);
+        expect(draft(second).text).toBe('second tab draft');
+        unregisterOwnStep();
+
+        await act(async () => { navigation().closeTab(group().id, second); });
+        expect(requestDecision).toHaveBeenCalledTimes(3);
+        expect(group().activeTabId).toBe(second);
+        expect(draft(second).text).toBe('second tab draft');
+    });
+
+    it.each(['home', 'back', 'forward'] as const)('keeps the editor on cancel and follows the title strip %s on discard', async (operation) => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
         const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>{navigation => <>
             {React.createElement('WorkspaceOwner', { navigation })}
@@ -3158,11 +3400,24 @@ describe('consumed workspace navigation owner', () => {
         await act(async () => { navigation().openHref('/session/A2?serverId=home-a'); navigation().openHref('/session/A3?serverId=home-a'); });
         if (operation === 'forward') await act(async () => { navigation().back(); });
         boundary.mirrors = [];
-        const requestDecision = vi.fn(async () => 'discard' as const);
-        setActiveUnsavedChangesGuard({ isDirtyRef: { current: true }, requestDecision, tag: 'title-strip-owner-test' });
-        await screen.pressByTestIdAsync(operation === 'home' ? 'app-shell-logo' : `app-shell-${operation}`);
+        const requestDecision = vi.fn<ActiveUnsavedChangesGuard['requestDecision']>()
+            .mockResolvedValueOnce('keepEditing')
+            .mockResolvedValueOnce('discard');
+        const isDirtyRef = { current: true };
+        const onHistoryLeave = vi.fn(() => navigation().back());
+        setActiveUnsavedChangesGuard({ isDirtyRef, requestDecision, onHistoryLeave, tag: 'title-strip-owner-test' });
+        const control = operation === 'home' ? 'app-shell-logo' : `app-shell-${operation}`;
+        const editor = navigation().state;
+        await screen.pressByTestIdAsync(control);
         expect(requestDecision).toHaveBeenCalledOnce();
+        expect(navigation().state).toBe(editor);
+        expect(isDirtyRef.current).toBe(true);
+        expect(boundary.mirrors).toEqual([]);
+
+        await screen.pressByTestIdAsync(control);
+        expect(requestDecision).toHaveBeenCalledTimes(2);
         expect(boundary.mirrors).toEqual([operation === 'home' ? '/' : `/session/${operation === 'back' ? 'A2' : 'A3'}?serverId=home-a`]);
+        expect(onHistoryLeave).toHaveBeenCalledTimes(operation === 'back' ? 1 : 0);
     });
     it.each([false, true])('opens Bot template Review while retaining its Session (phone=%s)', async phone => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
@@ -3347,8 +3602,8 @@ describe('consumed workspace navigation owner', () => {
             expect(projectWorkspaceSharedTabs(navigation().state)).toEqual(sharedTabs);
 
             if (backControl === 'page header') {
-                expect(screen.findHostByTestId('settings:back')).toBeTruthy();
-                await screen.pressByTestIdAsync('settings:back');
+                await vi.waitFor(() => expect(screen.findHostByTestId('main-screen:back')).toBeTruthy());
+                await screen.pressByTestIdAsync('main-screen:back');
             } else {
                 await act(async () => history.go(-1));
             }
@@ -3365,7 +3620,7 @@ describe('consumed workspace navigation owner', () => {
                 await act(async () => { screen.root.findByType('SettingsCommand').props.open(); });
                 expect(location.pathname).toBe('/settings');
                 expect(screen.findByTestId('settings-page-header')).toBeTruthy();
-                expect(screen.findHostByTestId('settings:back')).toBeTruthy();
+                await vi.waitFor(() => expect(screen.findHostByTestId('main-screen:back')).toBeTruthy());
             }
         } finally { await screen.unmount(); }
     });
@@ -3430,6 +3685,94 @@ describe('consumed workspace navigation owner', () => {
         expect(navigation().state.tabs[editorTabId!]).toBeUndefined();
         expect(navigation().state.recentlyClosed).toHaveLength(mode === 'bulk' ? 2 : 1);
     });
+    it('opens a Capability link beside a dirty tab without asking to leave the draft', async () => {
+        const { useCapabilityScope } = await import('@/components/capabilities/scope/useCapabilityScope');
+        const { skillHref } = await import('@/components/settings/skills/skillsCollectionModel');
+        const place = { t: 'machine', machineId: 'studio' } as const;
+        const href = skillHref('review');
+        const { useOpenPhoneHome } = await import('@/components/navigation/shell/PhoneHomeLogoButton');
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
+        const guard: ActiveUnsavedChangesGuard = { isDirtyRef: { current: true }, requestDecision: vi.fn(async () => 'keepEditing' as const), tag: 'capability-link-draft' };
+        function CapabilityLink() {
+            const { open } = useCapabilityScope(place);
+            const openPhoneHome = useOpenPhoneHome();
+            return React.createElement('CapabilityLink', { open: () => open(href), openPhoneHome });
+        }
+        let editorTabId: string | null = null;
+        const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>{navigation => {
+            const group = navigation.state.groups[navigation.state.focusedGroupId];
+            editorTabId ??= group.activeTabId;
+            return <>
+                {React.createElement('WorkspaceOwner', { navigation })}
+                <CapabilityLink />
+                {navigation.state.tabs[editorTabId] ? <RetainedDirtyEditor tabId={editorTabId}
+                    guard={guard} focused={group.activeTabId === editorTabId} /> : null}
+            </>;
+        }}</WorkspaceProvider>);
+        try {
+            const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+            const target = navigation().state.tabs[editorTabId!].target;
+            await act(async () => { openInWorkspace(navigation(), href, 'newTab'); });
+            const group = () => navigation().state.groups[navigation().state.focusedGroupId];
+            const skillTabId = group().activeTabId;
+            expect(skillTabId).not.toBe(editorTabId);
+            await act(async () => { navigation().activateTab(group().id, editorTabId!); });
+            await act(async () => { screen.root.findByType('CapabilityLink').props.open(); });
+            expect(guard.requestDecision).not.toHaveBeenCalled();
+            const { groups, focusedGroupId, tabs } = navigation().state;
+            expect(groups[focusedGroupId].activeTabId).toBe(skillTabId);
+            expect(tabs[editorTabId!]).toMatchObject({ target, preview: false });
+            expect(guard.isDirtyRef.current).toBe(true);
+
+            await act(async () => { navigation().activateTab(group().id, editorTabId!); });
+            await act(async () => { screen.root.findByType('CapabilityLink').props.openPhoneHome(); });
+            expect(guard.requestDecision).toHaveBeenCalledOnce();
+            expect(boundary.mirrors).not.toContain('/home');
+            expect(group().activeTabId).toBe(editorTabId);
+        } finally {
+            await screen.unmount();
+        }
+    });
+    it('opens a Search result beside a retained draft without asking to discard it', async () => {
+        const { openChatWithFindSeed } = await import('../panes/fileFindSeedHandoff');
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        const href = '/session/A2?serverId=home-a';
+        const dirty = { current: true };
+        const requestDecision = vi.fn(async () => 'discard' as const);
+        const guard: ActiveUnsavedChangesGuard = {
+            isDirtyRef: dirty, requestDecision, onDiscard: () => { dirty.current = false; }, tag: 'search-draft',
+        };
+        function SearchResult() {
+            const router = useDestinationRouter();
+            return React.createElement('SearchResult', { open: () => openChatWithFindSeed({
+                destination: { sessionId: 'A2', serverId: 'home-a' },
+                open: () => router.navigate(href),
+            }) });
+        }
+        let editorTabId: string | null = null;
+        const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>{navigation => {
+            const group = navigation.state.groups[navigation.state.focusedGroupId];
+            editorTabId ??= group.activeTabId;
+            return <>
+                {React.createElement('WorkspaceOwner', { navigation })}
+                <SearchResult />
+                <RetainedDirtyEditor tabId={editorTabId} guard={guard} focused={group.activeTabId === editorTabId} />
+            </>;
+        }}</WorkspaceProvider>);
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        const group = () => navigation().state.groups[navigation().state.focusedGroupId];
+        const target = navigation().state.tabs[editorTabId!].target;
+        await act(async () => { openInWorkspace(navigation(), href, 'newTab'); });
+        const resultTabId = group().activeTabId;
+        expect(resultTabId).not.toBe(editorTabId);
+        await act(async () => { navigation().activateTab(group().id, editorTabId!); });
+        await act(async () => { await screen.root.findByType('SearchResult').props.open(); });
+        expect(requestDecision).not.toHaveBeenCalled();
+        expect(group().activeTabId).toBe(resultTabId);
+        expect(navigation().state.tabs[editorTabId!].target).toBe(target);
+        expect(dirty.current).toBe(true);
+    });
+
     it('asks about a draft only when its page would go away, never for a tab opened or selected beside it', async () => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
         let editorTabId: string | null = null;
@@ -3456,20 +3799,29 @@ describe('consumed workspace navigation owner', () => {
         await act(async () => {
             expect(await invokeWorkspaceAction({ actionId: 'workspace.tabs.open', input: { href: '/session/A3?serverId=home-a', mode: 'newTab' } })).toMatchObject({ ok: true });
         });
+        const thirdTabId = group().activeTabId;
+        expect(thirdTabId).not.toBe(editorTabId);
         await act(async () => {
             expect(await invokeWorkspaceAction({ actionId: 'workspace.tabs.activate', input: { tabId: editorTabId! } })).toMatchObject({ ok: true });
         });
         expect(group().activeTabId).toBe(editorTabId);
         expect(asked()).toBe(0);
-        const before = navigation().state;
-        // Elsewhere in the same tab, Back and closing the tab all take the draft's page away.
+        // Moving to a different page in this tab would replace the draft.
+        const editorBeforeBack = navigation().state.tabs[editorTabId!];
         await act(async () => { navigation().navigationForTab(editorTabId!).push('/session/A4?serverId=home-a'); });
         expect(asked()).toBe(1);
+        expect(navigation().state.tabs[editorTabId!]).toBe(editorBeforeBack);
+        // Back returns to the third tab and leaves the editor and its draft in their own tab.
         await act(async () => { navigation().back(); });
-        expect(asked()).toBe(1);
+        expect(asked()).toBe(0);
+        expect(group().activeTabId).toBe(thirdTabId);
+        expect(navigation().state.tabs[editorTabId!]).toMatchObject({ target, preview: false });
+        expect(guard.isDirtyRef.current).toBe(true);
+        await act(async () => { navigation().activateTab(group().id, editorTabId!); });
+        const beforeClose = navigation().state;
         await act(async () => { navigation().closeTab(group().id, editorTabId!); });
         expect(asked()).toBe(1);
-        expect(navigation().state).toBe(before);
+        expect(navigation().state).toBe(beforeClose);
         await act(async () => { navigation().activateTab(group().id, besideId); });
         await act(async () => { navigation().closeTab(group().id, editorTabId!); });
         expect(asked()).toBe(1);
@@ -3916,8 +4268,10 @@ describe('consumed workspace navigation owner', () => {
         onTestFinished(async () => {
             // Retire the browser boundary before native-profile cleanup.
             vi.stubGlobal('window', undefined);
+            await setActiveServer({ serverId: 'home-a' });
             await removeServerProfile(profile.id);
         });
+        await setActiveServer({ serverId: profile.id });
         boundary.scope = { serverId: profile.id, accountId: 'alice' };
         const saved = reduceWorkspaceState(createWorkspaceState({ id: paneId, target: { kind: 'session',
             params: { id: sessionId, serverId: home, bottom: 'terminal', right: 'terminal' } }, pinned: false, preview: false }),
@@ -4172,6 +4526,15 @@ describe('consumed workspace navigation owner', () => {
         expect(await mounted?.({ actionId: 'workspace.tabs.open', input: {} })).toMatchObject({ ok: false, errorCode: 'workspace_unavailable' });
     });
     it('routes hosted actions and cross-tab history through one owner with scoped server identity', async () => {
+        const otherHome = await upsertServerProfile({ serverUrl: 'https://home-b', name: 'home-b' });
+        const signIn = await TokenStorage.setCredentialsForServerUrlWithRollback(otherHome.serverUrl, { serverId: otherHome.id },
+            { token: createAccountTokenForTests('alice', { currentAccount: true }) });
+        onTestFinished(async () => {
+            // Retire the browser boundary before native-profile cleanup.
+            vi.stubGlobal('window', undefined);
+            await signIn?.rollback();
+            await removeServerProfile(otherHome.id);
+        });
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
             externalSessions: false, inbox: false, workflows: false, friends: false,
         } });

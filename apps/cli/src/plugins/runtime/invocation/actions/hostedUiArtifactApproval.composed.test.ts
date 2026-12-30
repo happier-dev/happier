@@ -6,6 +6,12 @@ import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/action
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { ArtifactActionInputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { artifactWriteAttributionFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+
+import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../../../../../../../packages/plugins/design/src/actions/designActionIds';
+import { designActions, emptyWork } from '../../../../../../../packages/plugins/design/src/actions/designActions';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 
@@ -15,6 +21,7 @@ import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots'
 import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createProductionPluginInvocationServiceOwners } from '../services/production';
 import { executeContributedAction } from './executeContributedAction';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 describe('hosted own-Account UI Artifact effects', () => {
     it.each([
@@ -121,6 +128,7 @@ describe('hosted own-Account UI Artifact effects', () => {
         if (foreignPerson) {
             // A real daemon admission must refuse a different Person presenting the owner's receipt.
             const result = await executeExternalAction({
+                receivingCustody: testAccountActionCustody,
                 actionId: ACTION_INVOKE_ACTION_ID_V1, envelope,
                 executionAuthorization: approvalContext.externalActionExecutionAuthorization,
                 principal: { accountId: 'unrelated', authentication: { kind: 'account', tokenEpoch: 1 }, authority: 'present_user' },
@@ -180,4 +188,108 @@ describe('hosted own-Account UI Artifact effects', () => {
         expect(effects).toEqual(writes ? ['artifact.create', 'artifact.update'] : []);
         expect(approvals).toEqual(writes ? ['artifact.delete'] : ['artifact.create', 'artifact.update', 'artifact.delete']);
     });
+});
+
+it.each([
+    { name: 'host History', surface: 'ui', person: true },
+    { name: 'mounted Design History', surface: 'ui', person: true, mounted: true },
+    { name: 'background plugin', surface: 'plugin' },
+    { name: 'Agent', surface: 'agent', session: true },
+    { name: 'Workflow', surface: 'plugin', workflow: true },
+    { name: 'automation', surface: 'plugin', automated: true },
+    { name: 'external API', surface: 'ui', external: true },
+] as const)('records the retained body version with the admitted author and ceiling for $name', async scenario => {
+    const localId = DESIGN_ACTION_IDS.restore;
+    const pluginId = DESIGN_PLUGIN_ID;
+    const id = formatQualifiedPluginActionId({ pluginId, localId });
+    const artifactId = '11111111-1111-4111-8111-111111111111';
+    const accountId = 'owner';
+    const serverId = 'home';
+    const expectedRevision = { headerVersion: 3, bodyVersion: 3 };
+    const previousRevision = { headerVersion: 3, bodyVersion: 1 };
+    const revision = { headerVersion: 4, bodyVersion: 4 };
+    const input = { ref: { serverId, artifactId }, expectedRevision, bodyVersion: previousRevision.bodyVersion };
+    const target = { kind: 'machine', machineId: 'host' } as const;
+    const requestId = 'restore';
+    const envelope = { v: 1 as const, requestId, target, input: { action: { pluginId, localId }, input } };
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+        v: 1, token: 'home-verified-root', binding: {
+            accountId, custodianAccountId: accountId, authentication: { kind: 'account', tokenEpoch: 1 },
+            serverIdentityId: serverId, machineId: target.machineId, installationId: 'installation',
+            actionId: ACTION_INVOKE_ACTION_ID_V1, requestId, target,
+            accountEncryptionMode: 'plain', admittedMachineRole: 'manage',
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        },
+    });
+    const settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
+        [id]: ['ui', 'agent', 'plugin'], 'artifact.update': ['ui', 'agent', 'plugin'],
+    },
+    });
+    const body = JSON.stringify(emptyWork);
+    const writes: unknown[] = [];
+    const handlerFailures: unknown[] = [];
+    const host = createActionExecutor({
+        ...createUnavailableActionTransportDeps(),
+        actionAutomations: createEmptyActionAutomationPort(accountId),
+        readActionsSettings: () => settings,
+        artifactAction: async ({ actionId, input, context }) => {
+            if (actionId === 'artifact.update') {
+                const update = ArtifactActionInputSchemasV1[actionId].parse(input);
+                writes.push({ update, attribution: artifactWriteAttributionFromActionContextV1(context, 'body' in update) });
+                return { artifactId, revision };
+            }
+            if (actionId !== 'artifact.get') throw new Error(`Unexpected Artifact effect ${actionId}`);
+            const read = ArtifactActionInputSchemasV1[actionId].parse(input);
+            return { artifact: { artifactId, header: { kind: emptyWork.kind, title: 'Pricing' }, body,
+                revision: read.revision?.bodyVersion === previousRevision.bodyVersion ? previousRevision : expectedRevision,
+                access: 'owner', ownerAccountId: accountId, publicAudience: 'none',
+                storedSizeBytes: body.length, seq: 1, createdAt: 1, updatedAt: 1 } };
+        },
+    });
+    const owners = createProductionPluginInvocationServiceOwners({
+        actionExecutor: host,
+        invokeContributedAction: async () => { throw new Error('Expected only built-in Artifact Actions'); },
+    });
+    const surface = scenario.surface;
+    const mounted = 'mounted' in scenario;
+    const person = 'person' in scenario;
+    const runtime = createExternalActionRuntime('global', pluginId, undefined, undefined, undefined, undefined,
+        owners, 'writesRemote', undefined, { executionTarget: 'account', localId, surfaces: ['ui', 'agent', 'plugin'],
+            inputSchema: designActions[localId].inputSchema, placementBindings: ['detailsPanel'], confirmationWhen: { presentUserUi: false },
+            runAccount: async (context, input) => {
+                try { return await designActions[localId].run(context, input); }
+                catch (error) {
+                    handlerFailures.push(error instanceof Error ? error.stack : error);
+                    throw error;
+                }
+            },
+            readAccountScope: async () => ({ serverId, accountId }) });
+    onTestFinished(() => runtime.dispose());
+    const approvalContext: ActionExecutorContext = {
+        surface: mounted ? 'plugin' : surface,
+        authority: surface === 'ui' && !mounted ? 'present_user' : 'account_automation',
+        serverId, serverIdentityId: serverId, runtimeAccountId: accountId,
+        ...(person ? { externalActionExecutionAuthorization: authorization, externalActionTarget: target, actionRequestId: requestId } : {}),
+        ...('external' in scenario ? { externalActionCredential: { accountId, principalId: 'external', credentialId: 'api-token', grant: API_TOKEN_FULL_GRANT_V1 } } : {}),
+        ...(mounted ? { mountedHostedUiAction: true } : {}),
+        actionCaller: mounted || scenario.name === 'background plugin' ? { kind: 'plugin', pluginId, originSurface: 'ui' }
+            : 'session' in scenario ? { kind: 'session', sessionId: 'agent-session' }
+            : 'workflow' in scenario ? { kind: 'workflowRun', runId: 'run', authorization: {
+                principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } }
+            : 'automated' in scenario ? { kind: 'automationRun', runId: 'run', automationId: 'auto', cause: { kind: 'manual', invokedAt: 1 } }
+            : { kind: 'host' },
+    };
+    const result = await executeContributedAction({
+        runtimeRegistry: runtime, actionId: `${pluginId}/${localId}`, input, approvalContext,
+        context: { surface, invocationSurface: surface }, actionsSettings: settings,
+        ...(person ? { presentUserIntent: 'confirmed' } : {}),
+    });
+    expect(result, JSON.stringify({ result, handlerFailures })).toMatchObject({ matched: true, result: { ok: true } });
+    expect(writes).toHaveLength(1);
+    expect.soft(writes[0]).toMatchObject({ update: { restoredFromBodyVersion: previousRevision.bodyVersion } });
+    expect.soft(writes[0]).toMatchObject({ attribution: {
+        savedBy: { kind: person ? 'person' : 'agent', accountId },
+    } });
+    if (mounted) expect(writes[0]).not.toHaveProperty('attribution.authorityCeiling');
+    else expect(writes[0]).toHaveProperty('attribution.authorityCeiling', 'account_automation');
 });

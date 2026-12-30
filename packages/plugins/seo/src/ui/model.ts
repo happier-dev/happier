@@ -15,7 +15,8 @@ import type { diffCrawl } from '../history.js';
 import type { projectCrawl } from '../crawlRepository.js';
 import type { AuditResult } from '../manifest.js';
 import type { SeoReport } from '../gsc.js';
-import { formatSeoDay, formatSeoNumber, formatSeoSearchDay, formatSeoTimeUtc, formatSeoWeekdayDayUtc } from './seoIntlCache.js';
+import { formatPercent } from './sources.js';
+import { formatSeoDay, formatSeoNumber, formatSeoSearchDay, formatSeoTime, formatSeoWeekdayDay } from './seoIntlCache.js';
 
 export type SeoCrawl = ReturnType<typeof projectCrawl>;
 export type SeoCrawlList = Readonly<{
@@ -40,20 +41,19 @@ const DAY_MS = 86_400_000;
 // ─── formatting ─────────────────────────────────────────────────────────────────────────────────────
 
 /** 11,700 → "11.7k", 462,000 → "462k", 948 → "948". */
-export function formatCompact(value: number): string {
+export function formatCompact(value: number, locale?: string): string {
   const abs = Math.abs(value);
   const scaled = (divisor: number, suffix: string) => {
     const amount = value / divisor;
-    const text =
-      Math.abs(amount) >= 100
-        ? amount.toFixed(0)
-        : amount.toFixed(1).replace(/\.0$/u, '');
-    return `${text}${suffix}`;
+    return `${formatSeoNumber(amount, locale, { max: Math.abs(amount) >= 100 ? 0 : 1 })}${suffix}`;
   };
   if (abs >= 1_000_000) return scaled(1_000_000, 'M');
   if (abs >= 1_000) return scaled(1_000, 'k');
-  return Number.isInteger(value) ? String(value) : value.toFixed(1);
+  return formatSeoNumber(value, locale, { min: Number.isInteger(value) ? 0 : 1, max: 1 });
 }
+
+/** Search Console's average position and CTR show one decimal, in the App's language. */
+const oneDecimal = (value: number, locale?: string) => formatSeoNumber(value, locale, { min: 1, max: 1 });
 
 function compareIsoDate(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
@@ -74,15 +74,21 @@ export function formatMoment(
   words: SeoWords = ENGLISH_WORDS,
 ): string {
   const { text, locale } = words;
-  const time = formatSeoTimeUtc(at, locale);
-  if (searchDay(at) === searchDay(now)) return text('plugins.seo.ui.today2', 'Today, {time}', { time });
-  const day = formatSeoWeekdayDayUtc(at, locale);
+  const time = formatSeoTime(at, locale);
+  if (new Date(at).toDateString() === new Date(now).toDateString()) return text('plugins.seo.ui.today2', 'Today, {time}', { time });
+  const day = formatSeoWeekdayDay(at, locale);
   return `${day} · ${time}`;
 }
 
-const shortSha = (sha: string | null) => (sha ? sha.slice(0, 7) : null);
+export const shortSha = (sha: string | null) => (sha ? sha.slice(0, 7) : null);
 export const pagesText = (count: number, { text, locale }: SeoWords) =>
   count === 1 ? text('plugins.seo.ui.1Page', '1 page') : text('plugins.seo.ui.pages2', '{count} pages', { count: formatSeoNumber(count, locale) });
+export const clicksText = (count: number, { text, locale }: SeoWords) => count === 1
+  ? text('plugins.seo.ui.click2', '{count} click', { count: formatSeoNumber(count, locale) })
+  : text('plugins.seo.ui.clicks2', '{count} clicks', { count: formatSeoNumber(count, locale) });
+export const impressionsText = (count: number, { text, locale }: SeoWords, shown = formatSeoNumber(count, locale)) => Math.abs(count) === 1
+  ? text('plugins.seo.ui.impression2', '{count} impression', { count: shown })
+  : text('plugins.seo.ui.impressions2', '{count} impressions', { count: shown });
 
 /** A page as a path when it is on the site, so rows read `/pricing` rather than the whole URL. */
 export function pagePath(url: string, baseUrl?: string): string {
@@ -241,10 +247,14 @@ function relative(current: number, previous: number) {
   return Math.round(((current - previous) / previous) * 100);
 }
 
+function previousOverviewWindow<T>(ordered: readonly T[], days: number): readonly T[] {
+  return ordered.length < 2 * days ? [] : ordered.slice(-2 * days, -days);
+}
+
 export function overviewKpis(
   daily: readonly Daily[],
   period: SeoPeriod,
-  { text }: SeoWords = ENGLISH_WORDS,
+  { text, locale }: SeoWords = ENGLISH_WORDS,
   retainedDays: readonly Daily[] = daily,
 ): SeoKpi[] {
   const days = PERIOD_DAYS[period];
@@ -252,15 +262,18 @@ export function overviewKpis(
   const ordered = [...retainedDays].sort((a, b) => compareIsoDate(a.date, b.date))
     .map(row => observations.get(row.date));
   const current = ordered.slice(-days).filter(row => row !== undefined);
-  const previous = ordered.slice(-2 * days, -days).filter(row => row !== undefined);
+  const previous = previousOverviewWindow(ordered, days).filter(row => row !== undefined);
   const now = sum(current);
   const before = previous.length ? sum(previous) : null;
   const spark = (pick: (row: Daily) => number | null) => ordered.slice(-28).map(row => row === undefined ? null : pick(row));
+  // A change too small for the digits shown is no change: it reads neither better nor worse.
+  const direction = (shown: number | null) => (shown ? shown > 0 : null);
+  const tenths = (change: number | null) => (change === null ? null : Math.sign(change) * Math.round(Math.abs(change) * 10));
   const pct = (a: number, b: number | undefined) => {
     const change = b === undefined || !current.length ? null : relative(a, b);
     return {
-      change: change === null ? null : `${Math.abs(change)}%`,
-      improved: change === null ? null : change >= 0,
+      change: change === null ? null : formatSeoNumber(Math.abs(change) / 100, locale, { max: 0, percent: true }),
+      improved: direction(change),
     };
   };
   const ctrDelta = now.ctr !== null && before?.ctr != null ? (now.ctr - before.ctr) * 100 : null;
@@ -269,32 +282,32 @@ export function overviewKpis(
     {
       id: 'clicks',
       label: text('plugins.seo.ui.clicks', 'Clicks'),
-      value: current.length ? formatCompact(now.clicks) : '—',
+      value: current.length ? formatCompact(now.clicks, locale) : '—',
       ...pct(now.clicks, before?.clicks),
       spark: spark((row) => row.clicks),
     },
     {
       id: 'impressions',
       label: text('plugins.seo.ui.impressions', 'Impressions'),
-      value: current.length ? formatCompact(now.impressions) : '—',
+      value: current.length ? formatCompact(now.impressions, locale) : '—',
       ...pct(now.impressions, before?.impressions),
       spark: spark((row) => row.impressions),
     },
     {
       id: 'ctr',
       label: text('plugins.seo.ui.avgCtr', 'Avg. CTR'),
-      value: now.ctr === null ? '—' : `${(now.ctr * 100).toFixed(1)}%`,
-      change: ctrDelta === null ? null : text('plugins.seo.ui.pt', '{count} pt', { count: Math.abs(ctrDelta).toFixed(1) }),
-      improved: ctrDelta === null ? null : ctrDelta >= 0,
+      value: now.ctr === null ? '—' : formatPercent(now.ctr, locale),
+      change: ctrDelta === null ? null : text('plugins.seo.ui.pt', '{count} pt', { count: oneDecimal(Math.abs(ctrDelta), locale) }),
+      improved: direction(tenths(ctrDelta)),
       spark: spark(row => row.impressions ? row.ctr : null),
     },
     {
       id: 'position',
       label: text('plugins.seo.ui.avgPosition', 'Avg. position'),
-      value: now.position?.toFixed(1) ?? '—',
+      value: now.position === null ? '—' : oneDecimal(now.position, locale),
       change:
-        positionDelta === null ? null : Math.abs(positionDelta).toFixed(1),
-      improved: positionDelta === null ? null : positionDelta >= 0,
+        positionDelta === null ? null : oneDecimal(Math.abs(positionDelta), locale),
+      improved: direction(tenths(positionDelta)),
       spark: spark(row => row.impressions ? -row.position : null),
     },
   ];
@@ -303,8 +316,8 @@ export function overviewKpis(
 /** The days the KPI changes are compared with ("Oct 5 – Nov 1"); null without a full previous period. */
 export function comparisonWindow(daily: readonly Daily[], period: SeoPeriod, { locale }: SeoWords = ENGLISH_WORDS): string | null {
   const days = PERIOD_DAYS[period];
-  const previous = [...daily].sort((a, b) => compareIsoDate(a.date, b.date)).slice(-2 * days, -days);
-  if (previous.length < days) return null;
+  const previous = previousOverviewWindow([...daily].sort((a, b) => compareIsoDate(a.date, b.date)), days);
+  if (!previous.length) return null;
   return `${formatDay(previous[0]!.date, locale)} – ${formatDay(previous.at(-1)!.date, locale)}`;
 }
 
@@ -327,6 +340,23 @@ export function chartDays(
 }
 
 /** Deploys inside the plotted days, each on the day Search Console counts it under. */
+export function projectSearchCardHistory(
+  report: SeoReport,
+  observations: SeoReport['daily'],
+  period: SeoPeriod,
+  options: Parameters<typeof deployMarkers>[2],
+  words: SeoWords,
+  retainedDays = observations,
+) {
+  const days = chartDays(observations, period, words, retainedDays);
+  return {
+    kpis: overviewKpis(observations, period, words, retainedDays),
+    days,
+    markers: deployMarkers(report, days, options, words),
+    finalThrough: report.latestFinalDate ? formatDay(report.latestFinalDate, words.locale) : null,
+  };
+}
+
 export function deployMarkers(
   report: SeoReport,
   days: readonly SeoChartDay[],
@@ -338,7 +368,7 @@ export function deployMarkers(
   }>,
   words: SeoWords = ENGLISH_WORDS,
 ): SeoDeployMarker[] {
-  const { text } = words;
+  const { text, locale } = words;
   const index = new Map(days.map((day, at) => [day.id, at]));
   return report.deploys.flatMap((deploy) => {
     // The day the deploy went out, as gsc.report compares it: the receipt's settle time, else the crawl's start.
@@ -360,7 +390,7 @@ export function deployMarkers(
         impressionsChange:
           change === null
             ? null
-            : `${change > 0 ? '+' : change < 0 ? '−' : ''}${Math.abs(change)}%`,
+            : `${change > 0 ? '+' : change < 0 ? '−' : ''}${formatSeoNumber(Math.abs(change) / 100, locale, { max: 1, percent: true })}`,
       },
     ];
   });
@@ -450,6 +480,17 @@ export function siteHealth(
   if (!audit.crawl) return null;
   const { pagesTotal, pages2xx, pagesNoindex } = audit.crawl;
   const indexable = Math.max(0, pages2xx - pagesNoindex);
+  const nonIndexablePages = new Set<string>();
+  for (const finding of audit.findings) {
+    if (finding.code === 'noindex' || finding.code === 'http_error') {
+      for (const url of finding.urls) nonIndexablePages.add(url);
+    }
+    for (const evidence of finding.evidence ?? []) {
+      if (evidence.kind === 'page' && (evidence.statusCode === null || evidence.statusCode < 200 || evidence.statusCode >= 300)) {
+        nonIndexablePages.add(evidence.url);
+      }
+    }
+  }
   const criticalPages = new Set(
     issues
       .filter((issue) => issue.severity === 'Critical')
@@ -459,9 +500,10 @@ export function siteHealth(
     issues
       .filter((issue) => issue.severity === 'Warning')
       .flatMap((issue) => issue.pages)
-      .filter((url) => !criticalPages.has(url)),
+      .filter((url) => !criticalPages.has(url) && !nonIndexablePages.has(url)),
   );
-  const excluded = Math.max(0, pagesTotal - indexable - criticalPages.size);
+  const criticalExclusions = [...criticalPages].filter((url) => nonIndexablePages.has(url)).length;
+  const excluded = Math.max(0, pagesTotal - indexable - criticalExclusions);
   const fine = Math.max(
     0,
     pagesTotal - excluded - criticalPages.size - warningPages.size,
@@ -490,8 +532,8 @@ export type SeoCrawlRow = Readonly<{
 }>;
 
 const failureWords = (text: SeoWords['text']): Readonly<Record<string, string>> => ({
-  site_unreachable: text('plugins.seo.ui.siteDidNotAnswer', 'Site did not answer'),
-  robots_disallowed: text('plugins.seo.ui.robotsTxtDisallowsCrawling', 'robots.txt disallows crawling'),
+  site_unreachable: text('plugins.seo.failure.site_unreachable', 'Site did not answer'),
+  robots_disallowed: text('plugins.seo.failure.robots_disallowed', 'robots.txt disallows crawling'),
   inconclusive: text('plugins.seo.ui.inconclusive', 'Inconclusive'),
 });
 
@@ -734,19 +776,19 @@ export function queryRow(row: SeoReport['queries'][number], metric?: SeoKeywordM
   return {
     id: row.key,
     query: row.key,
-    position: row.position.toFixed(1),
-    impressions: formatCompact(row.impressions),
+    position: oneDecimal(row.position, locale),
+    impressions: formatCompact(row.impressions, locale),
     clicks: formatSeoNumber(row.clicks, locale),
-    volume: metric?.volume != null ? text('plugins.seo.ui.mo', '{count}/mo', { count: formatCompact(metric.volume) }) : null,
+    volume: metric?.volume != null ? text('plugins.seo.ui.mo', '{count}/mo', { count: formatCompact(metric.volume, locale) }) : null,
     difficulty: metric?.difficulty ?? null,
   };
 }
 
 export function searchPageRow(row: SeoReport['pages'][number], baseUrl?: string,
-  { text }: SeoWords = ENGLISH_WORDS): SeoPageRow {
+  { text, locale }: SeoWords = ENGLISH_WORDS): SeoPageRow {
   return { id: row.key, path: pagePath(row.key, baseUrl),
-    detail: text('plugins.seo.ui.impressions2', '{count} impressions', { count: formatCompact(row.impressions) }),
-    fact: text('plugins.seo.ui.ctr', '{percent}% CTR', { percent: (row.ctr * 100).toFixed(1) }) };
+    detail: impressionsText(row.impressions, { text, locale }, formatCompact(row.impressions, locale)),
+    fact: text('plugins.seo.ui.ctr', '{percent}% CTR', { percent: oneDecimal(row.ctr * 100, locale) }) };
 }
 
 export type SeoCrawledPage = SeoCardPage & Pick<Page, 'statusCode' | 'fetchError'>;
@@ -800,7 +842,7 @@ export function growthView(
       id: url, path: pagePath(url, options.baseUrl), detail: '', fact: '',
     })),
     notReportedTotal: report.opportunities.notInTopRows.length,
-    siteCtr: pageTotal.impressions ? `${((pageTotal.clicks / pageTotal.impressions) * 100).toFixed(1)}%` : '—',
+    siteCtr: pageTotal.impressions ? formatPercent(pageTotal.clicks / pageTotal.impressions, words.locale) : '—',
     keywordMetrics: Boolean(metrics),
   };
 }
@@ -815,7 +857,8 @@ export type SeoAgentIntent = Readonly<{
   prompt: string;
 }>;
 
-type SeoIntentSite = Readonly<{ id: string; name: string }>;
+/** A person reads the request before it is sent, so it says the Site by its name; the skills say how to find it. */
+type SeoIntentSite = Readonly<{ name: string }>;
 
 /** What is wrong and what to change, in the check's own words; a contributed check has only its title. */
 const issueAdvice = (issue: SeoIssue): string[] => {
@@ -836,12 +879,13 @@ export function fixIssueIntent(
     skill: 'seo-growth',
     title: text('plugins.seo.ui.fixOn', 'Fix {issue} on {site}', { issue: inSentence(issue.title, locale), site: site.name }),
     prompt: [
-      `Use the seo-growth skill to fix "${issueName(issue)}" on ${site.name} (site ${site.id}, ${issue.severity}, check ${issue.code}).`,
+      `Use the seo-growth skill to fix "${issueName(issue)}" on ${site.name} (${issue.severity}, check ${issue.code}).`,
       ...issueAdvice(issue),
       `Pages: ${pages.join(', ')}.`,
       ...(issue.code === 'missing_og_card' ? [
-        "Discover the happier.design Actions and use the project's DESIGN.md with the shared 1200×630 Open Graph preset. Render a Happier Artifact for review, or use a project file or uploaded Artifact if Design is unavailable.",
-        "Stage the reviewed image using the project's existing asset workflow. Set og:image to the site's public asset URL.",
+        "Use the Design the person chose, or discover the happier.design Actions and create one using the project's DESIGN.md and the shared 1200×630 Open Graph preset. Render the selected frame to a Happier Artifact for review. A project file or uploaded image Artifact also works.",
+        "For a reviewed Artifact, use artifact.export with its artifactId and a workspace-relative path in the project's existing public assets. Confirm the exported image's SHA-256 matches the reviewed revision before updating the page.",
+        "Update the selected page's repository metadata so og:image points to the site's public asset URL. Use the local preview to verify the tag resolves to a decodable image.",
         'Use the existing deploy approval, then recrawl the selected pages to confirm the public image.',
       ] : []),
       'Open one draft pull request with the fix.',
@@ -851,14 +895,25 @@ export function fixIssueIntent(
 
 export function fixCriticalIntent(
   site: SeoIntentSite,
-  issues: readonly SeoIssue[],
+  target: readonly SeoIssue[] | { crawlId: string },
   { text }: SeoWords = ENGLISH_WORDS,
 ): SeoAgentIntent {
+  if ('crawlId' in target) {
+    return {
+      skill: 'seo-regressions',
+      title: text('plugins.seo.ui.investigateAndDraftFixPr', 'Investigate and draft fix PR'),
+      prompt: [
+        `Use the seo-regressions skill to investigate the deploy comparison for ${site.name} (crawl ${target.crawlId}).`,
+        'Read the complete comparison and open one draft pull request for verified fixes.',
+      ].join('\n'),
+    };
+  }
+  const issues = target;
   return {
     skill: 'seo-regressions',
     title: text('plugins.seo.ui.fixCriticalOn', 'Fix {count} critical on {site}', { count: issues.length, site: site.name }),
     prompt: [
-      `Use the seo-regressions skill to fix the critical search issues on ${site.name} (site ${site.id}):`,
+      `Use the seo-regressions skill to fix the critical search issues on ${site.name}:`,
       ...issues.map((issue) => [`- ${issueName(issue)}: ${issue.pages.join(', ')}.`, ...issueAdvice(issue)].join(' ')),
       'Open one draft pull request with the fixes.',
     ].join('\n'),

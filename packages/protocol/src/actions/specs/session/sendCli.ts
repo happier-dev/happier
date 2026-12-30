@@ -150,7 +150,9 @@ export function bindSessionSendCliInput(
     localId,
     ...(reply === undefined ? {} : { reply }),
     ...(value.timeoutSeconds === undefined
-      ? value.reply === undefined ? { timeoutSeconds: actionCliDerivedDefault(SESSION_SEND_DEFAULT_TIMEOUT_SECONDS) } : {}
+      ? value.reply === undefined && context.canonicalInput?.kind !== 'notice'
+        ? { timeoutSeconds: actionCliDerivedDefault(SESSION_SEND_DEFAULT_TIMEOUT_SECONDS) }
+        : {}
       : { timeoutSeconds: value.timeoutSeconds }),
   };
 }
@@ -163,6 +165,7 @@ export function bindSessionSendCliInput(
  * input, with no parser, delivery policy or executor of its own.
  */
 export const SESSION_SEND_CLI_PROJECTION: ActionCliProjection = {
+  acceptsServerId: true,
   commands: [
     { path: ['session', 'send'], positionals: ['sessionId', 'message'], visibility: 'canonical' },
     { path: ['send'], positionals: ['sessionId', 'message'], visibility: 'alias' },

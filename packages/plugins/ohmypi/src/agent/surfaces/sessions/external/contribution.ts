@@ -301,18 +301,7 @@ function mapReadAfterPage(
   // page always carries the exact continuation cursor for what it served.
   // Reporting a bounded stop as a gap would make the host follow owner discard
   // a cursor the source just advanced and re-read the suffix as a fresh gap.
-  if (mapped.value.items.length === 0 && diagnostics.length > 0) {
-    if (!mapped.value.nextCursor) return ok({ outcome: 'read_failed' });
-    return ok({
-      outcome: 'advanced',
-      items: [],
-      nextCursor: mapped.value.nextCursor,
-      boundary: mapped.value.nextCursor,
-      hasMore: false,
-      diagnostics,
-    });
-  }
-  if (mapped.value.items.length === 0) {
+  if (mapped.value.items.length === 0 && diagnostics.length === 0) {
     return ok({
       outcome: mapped.value.nextCursor === inputCursor ? 'already_current' : 'read_failed',
     });
@@ -322,7 +311,7 @@ function mapReadAfterPage(
     outcome: 'advanced',
     items: mapped.value.items,
     nextCursor: mapped.value.nextCursor,
-    boundary: mapped.value.items.at(-1)!.id,
+    boundary: mapped.value.items.at(-1)?.id ?? mapped.value.nextCursor,
     hasMore: mapped.value.truncated === true,
     ...(diagnostics.length > 0 ? { diagnostics } : {}),
   });

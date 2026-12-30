@@ -1,5 +1,6 @@
 import { stripVTControlCharacters } from 'node:util';
 
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { buildAgentProviderLimitDiagnostic } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService, PluginExecSpawnRequest, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 
@@ -7,7 +8,7 @@ export type KiloCloudReceipt = Readonly<{ cloudAgentSessionId: string; messageId
 export type KiloCloudFrame = Readonly<{ streamEventType: string; data?: unknown }>;
 type KiloCloudStatus = 'queued' | 'running' | 'completed' | 'failed' | 'interrupted';
 
-// Kilo 7.8.40 and 7.11.2 render these vendor-authored diagnostics to stderr. Keep the
+// Kilo 7.8.40 and 7.11.3 render these vendor-authored diagnostics to stderr. Keep the
 // fixed messages and numeric HTTP statuses without exposing arbitrary stderr.
 const diagnosticCodes = {
     'Kilo credentials are required; run `kilo auth login`': 'credentials_missing',
@@ -30,24 +31,39 @@ const diagnosticCodes = {
     'Kilo control token has already expired': 'control_token_invalid_response',
     'Cloud Agent rejected authentication': 'agent_unauthorized',
     'Cloud Agent requires additional balance': 'insufficient_balance',
-    'Cloud Agent denied the request': 'agent_forbidden',
-    'Cloud Agent session or message was not found': 'agent_not_found',
     'Cloud Agent is temporarily unavailable': 'agent_unavailable',
     'Cloud Agent start outcome is unknown; do not retry automatically': 'start_outcome_unknown',
     'Cloud Agent start was admitted but output could not be written; do not retry automatically': 'start_outcome_unknown',
 } as const;
 
-export function readKiloCloudCliDiagnostic(line: string) {
+const taskReadRefusals = {
+    'Cloud Agent denied the request': { code: 'agent_forbidden', httpStatus: 403 },
+    'Cloud Agent session or message was not found': { code: 'agent_not_found', httpStatus: 404 },
+} as const;
+
+export function readKiloCloudCliDiagnostic(line: string, operation?: 'lookup') {
     // Kilo 7.11 adds the HTTP status and the response text; only the status is kept.
     const message = stripVTControlCharacters(line).trim().replace(/^Error: /, '').replace(/( \(HTTP [45]\d{2}\)): .*$/, '$1');
     const sentence = message.replace(/ \(HTTP [45]\d{2}\)$/, '');
+    if (Object.hasOwn(taskReadRefusals, sentence)) {
+        const { code, httpStatus } = taskReadRefusals[sentence as keyof typeof taskReadRefusals];
+        return {
+            code, message,
+            ...(operation === 'lookup' && (message === sentence || message === `${sentence} (HTTP ${httpStatus})`)
+                ? { details: { httpStatus } } : {}),
+        };
+    }
     if (Object.hasOwn(diagnosticCodes, sentence)) {
         const code = diagnosticCodes[sentence as keyof typeof diagnosticCodes];
+        const serverStatus = operation === 'lookup' && code === 'agent_unavailable'
+            ? / \(HTTP (5\d{2})\)$/.exec(message)?.[1]
+            : undefined;
         return {
             code, message,
             ...(code === 'insufficient_balance' ? {
                 details: buildAgentProviderLimitDiagnostic({ limitCategory: 'plan_invalid', message }).details,
             } : {}),
+            ...(serverStatus ? { details: { httpStatus: Number(serverStatus) } } : {}),
         };
     }
     if (/^Cloud Agent rejected the request (?:with status [45]\d{2}|\(HTTP [45]\d{2}\))$/.test(message)) {
@@ -66,6 +82,14 @@ export function readKiloCloudCliDiagnostic(line: string) {
 }
 
 type KiloCloudCliDiagnostic = NonNullable<ReturnType<typeof readKiloCloudCliDiagnostic>>;
+
+function readStderrDiagnostic(lines: readonly string[], operation?: 'lookup') {
+    return lines.map(line => readKiloCloudCliDiagnostic(line, operation)).find(value => value !== undefined);
+}
+
+export function isKiloCloudSignInRefusal(code: string): boolean {
+    return code === 'credentials_missing' || code === 'agent_unauthorized';
+}
 
 export function isKiloCloudPreSubmitRefusal(diagnostic: KiloCloudCliDiagnostic): boolean {
     return /^(credentials_|catalog_|control_token_)/.test(diagnostic.code)
@@ -144,12 +168,20 @@ export function createKiloCloudCli(
 
     async function lookup(operation: 'status' | 'result', receipt: KiloCloudReceipt) {
         const output = await run([operation, '--session-id', receipt.cloudAgentSessionId, '--message-id', receipt.messageId]);
+        const code = exitCode(output.termination);
+        if (code === 1 && !output.stderrTruncated) {
+            const diagnostic = readStderrDiagnostic(new TextDecoder().decode(output.stderr).split('\n'), 'lookup');
+            if (diagnostic && (isKiloCloudSignInRefusal(diagnostic.code)
+                || ('details' in diagnostic && readRecord(diagnostic.details)?.httpStatus !== undefined))) {
+                throw new PluginError(diagnostic);
+            }
+        }
         const record = readOutput(output);
         const status = readStatus(record?.status);
         const identity = readReceipt(record);
         if (!status || identity?.cloudAgentSessionId !== receipt.cloudAgentSessionId
             || identity.messageId !== receipt.messageId
-            || exitCode(output.termination) !== (operation === 'status' ? 0 : resultExitCodes[status])) {
+            || code !== (operation === 'status' ? 0 : resultExitCodes[status])) {
             return null;
         }
         const assistant = readRecord(record?.assistant);
@@ -213,7 +245,7 @@ export function createKiloCloudCli(
                 if (diagnostic) return;
                 const lines = (pendingStderr + text).split('\n');
                 pendingStderr = lines.pop() ?? '';
-                diagnostic = lines.map(readKiloCloudCliDiagnostic).find(value => value !== undefined);
+                diagnostic = readStderrDiagnostic(lines);
             };
             const subscription = child.onOutput(chunk => {
                 if (chunk.stream === 'stdout') consume(decoder.decode(chunk.data, { stream: true }));
@@ -245,8 +277,7 @@ export function createKiloCloudCli(
             const receipt = readReceipt(record);
             if (exitCode(output.termination) === 0 && record?.status === 'started'
                 && receipt?.cloudAgentSessionId === cloudAgentSessionId) return { receipt };
-            const diagnostic = new TextDecoder().decode(output.stderr).split('\n')
-                .map(readKiloCloudCliDiagnostic).find(value => value !== undefined);
+            const diagnostic = readStderrDiagnostic(new TextDecoder().decode(output.stderr).split('\n'));
             return { receipt: null, diagnostic };
         },
         status: (receipt: KiloCloudReceipt) => lookup('status', receipt),

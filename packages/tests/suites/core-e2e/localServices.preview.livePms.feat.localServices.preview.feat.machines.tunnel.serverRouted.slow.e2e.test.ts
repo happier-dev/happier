@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { connect as connectTcp, type Socket } from 'node:net';
 import { join, resolve } from 'node:path';
 
@@ -12,9 +12,10 @@ import {
   FeaturesResponseSchema,
   PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT,
   readServerEnabledBit,
-  type LocalServicePreviewResourceV1,
   type PeerTcpTunnelRelayEnvelope,
 } from '@happier-dev/protocol';
+import { DaemonLocalServicePreviewOpenOrCreateResponseV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { createTestAuth } from '../../src/testkit/auth';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
@@ -23,9 +24,10 @@ import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/da
 import { fetchJson } from '../../src/testkit/http';
 import { fetchMachineIdentities } from '../../src/testkit/machineIdentity';
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
+import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportHook';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { createSession } from '../../src/testkit/sessions';
+import { createTestAccountMachineRpcClient } from '../../src/testkit/syntheticAgent/rpcClient';
 import { waitFor } from '../../src/testkit/timing';
 import { waitForDaemonMachineId } from '../../src/testkit/uiE2e/daemonMachineId';
 
@@ -119,78 +121,46 @@ async function startPreviewApp(port: number): Promise<PreviewApp> {
   };
 }
 
-type PreviewRegistrationResponse = Readonly<{
-  resource?: LocalServicePreviewResourceV1;
-  accessUrl?: string;
-  expiresAt?: number;
-  error?: string;
-  reasonCode?: string;
-}>;
-
-type PreviewHttpResponse = Readonly<{
-  ok?: boolean;
-  url?: string;
-  marker?: string;
-}>;
 type LocalServicesInventorySnapshotResponse = Readonly<{
   ok?: boolean;
   snapshot?: {
     entries?: readonly unknown[];
   };
 }>;
-type JsonFetchResponse<T> = Readonly<{
-  status: number;
-  headers: Headers;
-  data: T;
-  cookie?: string;
-}>;
+type PreviewResponse = Readonly<{ status: number; body: string; cookie?: string; path?: string }>;
 
-async function fetchPreviewJsonWithCookieExchange<T>(
-  url: string,
-  init?: RequestInit & { timeoutMs?: number },
-): Promise<JsonFetchResponse<T>> {
-  const timeoutMs = init?.timeoutMs ?? 15_000;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const first = await fetch(url, { ...init, redirect: 'manual', signal: controller.signal });
-    if (first.status !== 303) {
-      const text = await first.text();
-      return {
-        status: first.status,
-        headers: first.headers,
-        data: (text ? JSON.parse(text) : null) as T,
-      };
-    }
-
-    const location = first.headers.get('location');
-    const setCookie = first.headers.get('set-cookie');
-    const cookie = setCookie?.split(';')[0];
-    if (!location || !cookie) {
-      const text = await first.text();
-      return {
-        status: first.status,
-        headers: first.headers,
-        data: (text ? JSON.parse(text) : null) as T,
-      };
-    }
-
-    const redirected = await fetch(new URL(location, url), {
-      headers: {
-        cookie,
-      },
-      signal: controller.signal,
+/** Sent to this computer with the preview's own Host, so the test needs no name service for `*.localhost`. */
+async function requestPreview(url: URL, path: string, cookie?: string): Promise<Readonly<{ status: number; headers: IncomingHttpHeaders; body: string }>> {
+  return await new Promise((resolveResponse, rejectResponse) => {
+    const request = httpRequest({
+      host: '127.0.0.1', port: url.port, path, headers: { host: url.host, ...(cookie ? { cookie } : {}) }, timeout: 15_000,
+    }, (response) => {
+      let body = '';
+      response.setEncoding('utf8');
+      response.on('data', (chunk: string) => { body += chunk; });
+      response.on('end', () => resolveResponse({ status: response.statusCode ?? 0, headers: response.headers, body }));
+      response.on('error', rejectResponse);
     });
-    const text = await redirected.text();
-    return {
-      status: redirected.status,
-      headers: redirected.headers,
-      data: (text ? JSON.parse(text) : null) as T,
-      cookie,
-    };
-  } finally {
-    clearTimeout(timer);
+    request.on('timeout', () => request.destroy(new Error(`No answer from ${url.host}`)));
+    request.on('error', rejectResponse);
+    request.end();
+  });
+}
+
+/** The access URL works once; while the computer's tunnel is still starting, the page itself is asked for again. */
+async function openPreview(accessUrl: URL, previous: PreviewResponse | null): Promise<PreviewResponse> {
+  if (previous?.cookie && previous.path) {
+    const { status, body } = await requestPreview(accessUrl, previous.path, previous.cookie);
+    return { ...previous, status, body };
   }
+  const first = await requestPreview(accessUrl, `${accessUrl.pathname}${accessUrl.search}`);
+  const cookie = first.headers['set-cookie']?.[0]?.split(';')[0];
+  const location = first.headers.location;
+  if (first.status !== 303 || !cookie || !location) return { status: first.status, body: first.body };
+  const target = new URL(location, accessUrl);
+  const path = `${target.pathname}${target.search}`;
+  const { status, body } = await requestPreview(accessUrl, path, cookie);
+  return { status, body, cookie, path };
 }
 
 function summarizeRelayEvents(events: readonly PeerTcpTunnelRelayEnvelope[]): unknown {
@@ -256,14 +226,12 @@ async function readRawHttpResponse(socket: Socket): Promise<string> {
 }
 
 async function requestRawWebSocketUpgrade(params: {
-  serverUrl: string;
+  previewUrl: URL;
   pathAndSearch: string;
   protocol: string;
   cookie?: string;
 }): Promise<string> {
-  const serverUrl = new URL(params.serverUrl);
-  const port = Number(serverUrl.port);
-  const socket = connectTcp({ host: serverUrl.hostname, port });
+  const socket = connectTcp({ host: '127.0.0.1', port: Number(params.previewUrl.port) });
   try {
     await new Promise<void>((resolveConnect, rejectConnect) => {
       socket.once('connect', resolveConnect);
@@ -271,7 +239,7 @@ async function requestRawWebSocketUpgrade(params: {
     });
     socket.write([
       `GET ${params.pathAndSearch} HTTP/1.1`,
-      `Host: ${serverUrl.host}`,
+      `Host: ${params.previewUrl.host}`,
       'Upgrade: websocket',
       'Connection: Upgrade',
       'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
@@ -319,6 +287,10 @@ describe('core e2e: local service preview over production PMS relay', () => {
       extraEnv: {
         HANDY_MASTER_SECRET: `preview-e2e-${randomUUID()}`,
         HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: '1',
+        HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.localhost',
+        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+        HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
+        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
         HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: '1',
         HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS: String(previewPort),
         HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__SUPPORTED_ENCODINGS: 'binary_frame_v2',
@@ -359,11 +331,11 @@ describe('core e2e: local service preview over production PMS relay', () => {
       context: 'user relay probe socket connected before preview data-plane request',
     });
 
-    await seedCliAuthForTestAccount({
+    const seeded = await seedCliAuthForTestAccount({
       cliHome: daemonHomeDir,
       serverUrl: server.baseUrl,
       auth,
-      mode: 'legacy',
+      mode: 'tokenOnly',
     });
 
     daemon = await startTestDaemon({
@@ -375,12 +347,15 @@ describe('core e2e: local service preview over production PMS relay', () => {
         HAPPIER_VARIANT: 'dev',
         HAPPIER_DISABLE_CAFFEINATE: '1',
         HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
+        HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
+        NODE_OPTIONS: withWorkspaceSourceRuntime(process.env).NODE_OPTIONS,
         HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: 'symlink',
         HAPPIER_HOME_DIR: daemonHomeDir,
         HAPPIER_SERVER_URL: server.baseUrl,
         HAPPIER_WEBAPP_URL: server.baseUrl,
       },
       startupTimeoutMs: 300_000,
+      requireMachineControlReady: true,
     });
     const controlToken = (daemon.state as { controlToken?: string }).controlToken;
 
@@ -425,65 +400,24 @@ describe('core e2e: local service preview over production PMS relay', () => {
       context: 'daemon machine active on server before preview relay',
     });
 
-    const { sessionId } = await createSession(server.baseUrl, auth.token, { timeoutMs: 20_000 });
-    const previewId = `preview_${randomUUID()}`;
-    const previewResource: LocalServicePreviewResourceV1 = {
-      previewId,
-      sessionId,
+    // Opened the way the App opens it, so the computer and the Home both know the preview.
+    const rpc = createTestAccountMachineRpcClient({ token: seeded.token, serverUrl: server.baseUrl });
+    const opened = await rpc.call(`${machineId}:${RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_OPEN_OR_CREATE}`, {
       machineId,
-      owner: { kind: 'session', id: sessionId },
-      target: { scheme: 'http', host: '127.0.0.1', port: previewPort },
+      inventoryEntryId: (detectedInventoryEntry as unknown as { id: string }).id,
       initialPath: { pathname: '/dashboard', search: '?from=initial' },
-      display: {
-        title: 'Live PMS Preview',
-        addressLabel: `127.0.0.1:${previewPort}`,
-      },
-      originMode: 'host',
-      policy: {
-        allowedMethods: ['GET', 'HEAD', 'POST', 'OPTIONS'],
-        cookiePolicy: 'drop',
-        compressionPolicy: 'identity',
-        redirectPolicy: 'preserve_host_origin',
-        maxRequestBodyBytes: 1024 * 1024,
-        maxResponseBodyBytes: 1024 * 1024,
-      },
-      browserTarget: {
-        kind: 'localServicePreview',
-        targetId: previewId,
-        sessionId,
-        machineId,
-        display: {
-          title: 'Live PMS Preview',
-          addressLabel: `127.0.0.1:${previewPort}`,
-        },
-      },
-    };
+    }, 60_000);
+    if (!opened.ok) throw new Error(`The preview did not open: ${JSON.stringify(opened)}`);
+    const { preview } = DaemonLocalServicePreviewOpenOrCreateResponseV1Schema.parse(opened.result);
+    if (!preview.accessUrl) throw new Error(`Missing preview access URL: ${JSON.stringify(preview)}`);
 
-    const registration = await fetchJson<PreviewRegistrationResponse>(`${server.baseUrl}/v1/local-services/preview`, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${auth.token}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify(previewResource),
-      timeoutMs: 20_000,
-    });
-    expect(registration.status).toBe(201);
-    expect(registration.data.resource?.previewId).toBe(previewId);
-    expect(typeof registration.data.accessUrl).toBe('string');
-    if (typeof registration.data.accessUrl !== 'string') {
-      throw new Error(`Missing preview access URL: ${JSON.stringify(registration.data)}`);
-    }
-
-    const previewUrl = new URL(registration.data.accessUrl);
-    const httpResponse: { current: JsonFetchResponse<PreviewHttpResponse> | null } = { current: null };
+    const previewUrl = new URL(preview.accessUrl);
+    const httpResponse: { current: PreviewResponse | null } = { current: null };
     try {
       await waitFor(async () => {
-        httpResponse.current = await fetchPreviewJsonWithCookieExchange<PreviewHttpResponse>(previewUrl.toString(), {
-          timeoutMs: 5_000,
-        });
+        httpResponse.current = await openPreview(previewUrl, httpResponse.current);
         return httpResponse.current.status === 200
-          && httpResponse.current.data?.marker === 'live-preview-http-through-pms';
+          && httpResponse.current.body.includes('live-preview-http-through-pms');
       }, {
         timeoutMs: 60_000,
         intervalMs: 250,
@@ -493,13 +427,13 @@ describe('core e2e: local service preview over production PMS relay', () => {
       throw new Error([
         error instanceof Error ? error.message : String(error),
         `lastHttpStatus=${httpResponse.current?.status ?? 'none'}`,
-        `lastHttpBody=${JSON.stringify(httpResponse.current?.data ?? null)}`,
+        `lastHttpBody=${httpResponse.current?.body ?? ''}`,
         `previewRequests=${JSON.stringify(previewApp.requests)}`,
         `relayEvents=${JSON.stringify(summarizeRelayEvents(relayEvents))}`,
       ].join(' | '));
     }
     expect(httpResponse.current?.status).toBe(200);
-    expect(httpResponse.current?.data).toMatchObject({
+    expect(JSON.parse(httpResponse.current?.body ?? '')).toMatchObject({
       ok: true,
       marker: 'live-preview-http-through-pms',
       url: '/dashboard?from=initial',
@@ -524,16 +458,10 @@ describe('core e2e: local service preview over production PMS relay', () => {
       throw new Error('Missing preview cookie for the CRLF smuggling probe');
     }
     const requestsBeforeSmugglingProbe = previewApp.requests.length;
-    const smugglingUrl = new URL(registration.data.accessUrl);
-    smugglingUrl.search = '';
-    smugglingUrl.pathname = `/v1/local-services/preview/${encodeURIComponent(previewId)}`;
-    const smugglingResponse = await fetch(
-      `${smugglingUrl.toString()}/foo%0d%0aX-Injected:%20yes%0d%0a%0d%0aGET%20/admin%20HTTP/1.1`,
-      { headers: { cookie: smuggledCookie }, redirect: 'manual' },
-    );
-    await smugglingResponse.text();
-    for (const [name, value] of smugglingResponse.headers.entries()) {
-      expect(`${name}: ${value}`).not.toMatch(/[\r\n]/u);
+    const smugglingResponse = await requestPreview(previewUrl,
+      '/foo%0d%0aX-Injected:%20yes%0d%0a%0d%0aGET%20/admin%20HTTP/1.1', smuggledCookie);
+    for (const [name, value] of Object.entries(smugglingResponse.headers)) {
+      expect(`${name}: ${String(value)}`).not.toMatch(/[\r\n]/u);
     }
 
     await waitFor(() => previewApp!.requests.length > requestsBeforeSmugglingProbe, {
@@ -547,23 +475,19 @@ describe('core e2e: local service preview over production PMS relay', () => {
     expect(smugglingProbeRequests[0]).not.toContain('\n');
     expect(previewApp.requests.some((entry) => entry.startsWith('/admin'))).toBe(false);
 
-    const hmrUrl = new URL(registration.data.accessUrl);
-    hmrUrl.pathname = `/v1/local-services/preview/${encodeURIComponent(previewId)}/@vite/client`;
-    hmrUrl.searchParams.delete('previewToken');
-    hmrUrl.searchParams.set('hmr', '1');
     const previewCookie = httpResponse.current?.cookie;
     if (!previewCookie) {
       throw new Error('Missing preview cookie from HTTP data-plane exchange');
     }
     const rawUpgradeResponse = await requestRawWebSocketUpgrade({
-      serverUrl: server.baseUrl,
-      pathAndSearch: `${hmrUrl.pathname}${hmrUrl.search}`,
+      previewUrl,
+      pathAndSearch: '/@vite/client?hmr=1',
       protocol: 'vite-hmr',
       cookie: previewCookie,
     });
 
     expect(rawUpgradeResponse).toContain('HTTP/1.1 101 Switching Protocols');
-    expect(rawUpgradeResponse).toContain('Sec-WebSocket-Protocol: vite-hmr');
+    expect(rawUpgradeResponse.toLowerCase()).toContain('sec-websocket-protocol: vite-hmr');
     const hasExpectedUpgrade = () => previewApp!.upgrades.some((entry) => {
       const parsed = new URL(entry, previewApp!.baseUrl);
       return parsed.pathname === '/@vite/client'

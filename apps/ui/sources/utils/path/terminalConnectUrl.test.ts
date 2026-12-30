@@ -142,9 +142,9 @@ describe('parseTerminalConnectUrl', () => {
         const tuple = 'key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
             + '&pairingSecret=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE'
             + '&createdAt=1000&expiresAt=61000';
-        expect(parseTerminalConnectUrl(`happier://terminal?${tuple}&server=http%3A%2F%2Flan.example.test`))
+        expect(parseTerminalConnectUrl(`happier://terminal?${tuple}&server=http%3A%2F%2Fhome.tailnet.ts.net`))
             .toMatchObject({
-                serverUrl: 'http://lan.example.test',
+                serverUrl: 'http://home.tailnet.ts.net',
                 compatibility: { admission: 'update_required' },
             });
         expect(parseTerminalConnectUrl(`happier://terminal?${tuple}`)).toMatchObject({
@@ -152,12 +152,13 @@ describe('parseTerminalConnectUrl', () => {
             compatibility: { admission: 'update_required' },
         });
         for (const input of [
-            `happier://terminal?${tuple}&server=http%3A%2F%2Flan.example.test`,
+            `happier://terminal?${tuple}&server=http%3A%2F%2Fhome.tailnet.ts.net`,
             `happier://terminal?${tuple}`,
         ]) {
             expect(parseTerminalConnectUrl(input)).not.toHaveProperty('serverIdentityId');
             expect(parseTerminalConnectUrl(input)).not.toHaveProperty('homeConnectionDescriptor');
         }
+        expect(parseTerminalConnectUrl(`happier://terminal?${tuple}&server=http%3A%2F%2Fpublic.example.test`)).toBeNull();
         expect(parseTerminalConnectUrl(`happier://terminal?v4=invalid&${tuple}`)).toBeNull();
     });
 
@@ -400,11 +401,21 @@ describe('buildTerminalConnectDeepLink', () => {
         expect(
             buildTerminalConnectDeepLink({
                 publicKeyB64Url: 'abcDEF_123-zzz',
-                serverUrl: 'https://stack.example.test/path?x=1',
+                serverUrl: 'https://stack.example.test/home%20path',
             }),
         ).toBe(
-            'happier://terminal?key=abcDEF_123-zzz&server=https%3A%2F%2Fstack.example.test%2Fpath%3Fx%3D1',
+            'happier://terminal?key=abcDEF_123-zzz&server=https%3A%2F%2Fstack.example.test%2Fhome%2520path',
         );
+    });
+
+    it.each([
+        'https://stack.example.test/path?x=1',
+        'https://stack.example.test/path#section',
+        'https://person:secret@stack.example.test',
+        'http://public.example.test',
+    ])('omits a refused Home address when writing a terminal link (%s)', serverUrl => {
+        expect(buildTerminalConnectDeepLink({ publicKeyB64Url: 'abcDEF_123-zzz', serverUrl }))
+            .toBe('happier://terminal?abcDEF_123-zzz');
     });
 
     it('includes complete authenticated-pairing context', () => {

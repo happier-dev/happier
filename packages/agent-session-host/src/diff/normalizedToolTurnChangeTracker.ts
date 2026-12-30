@@ -33,6 +33,8 @@ function resolveTextMutation(params: Readonly<{
 export class NormalizedToolTurnChangeTracker {
     private readonly collector: TurnChangeSetCollector;
     private readonly pendingByCallId = new Map<string, PendingNormalizedToolChange>();
+    /** Files the Agent itself named as its proposed plan. The plan card shows them; they are not edits to review. */
+    private readonly planFilePaths = new Set<string>();
     private activeTurnOrdinal = 0;
     private hasActiveTurn = false;
     private readonly turnIdPrefix: string;
@@ -98,6 +100,9 @@ export class NormalizedToolTurnChangeTracker {
         }
         this.ensureTurnStarted();
         this.toolActivityObserved = true;
+        if (params.toolName === 'ExitPlanMode' && typeof params.args.planFilePath === 'string') {
+            this.planFilePaths.add(params.args.planFilePath);
+        }
         const pending = derivePendingNormalizedToolChange(params.toolName, params.args);
         if (!pending) return;
         this.pendingByCallId.set(params.callId, pending);
@@ -239,6 +244,7 @@ export class NormalizedToolTurnChangeTracker {
         this.activeTurnId = null;
         this.activeAgentTurnId = null;
         this.activeStartSequence = null;
-        return turnChangeSet;
+        if (!turnChangeSet?.files.some(file => this.planFilePaths.has(file.filePath))) return turnChangeSet;
+        return { ...turnChangeSet, files: turnChangeSet.files.filter(file => !this.planFilePaths.has(file.filePath)) };
     }
 }

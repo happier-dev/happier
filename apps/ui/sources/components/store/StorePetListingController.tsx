@@ -9,6 +9,7 @@ import {
 import { petAddOutcomeOfImport, petAddOutcomeWithUndo, type PetAddOutcomeState } from '@/components/pets/add/petAddOutcomeModel';
 import { usePetAddUndo, usePetImport, type PetImportUndo } from '@/components/pets/source/usePetImport';
 import { usePetSettingsOpeners } from '@/components/pets/add/usePetSettingsOpeners';
+import { presentPetSelectionFailure } from '@/components/pets/source/presentPetSelectionFailure';
 import { usePetSelectionAction } from '@/components/pets/source/usePetSelectionAction';
 import { BUILT_IN_PET_SUBTITLE_KEYS } from '@/components/settings/pets/devicePetSelector/constants';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -47,12 +48,14 @@ export function StorePetListingController(
   props: Readonly<{
     reference: StorePetListingReference;
     size: SurfaceStateSize;
+    /** What stands in for a pet its catalog no longer has. */
+    removed: React.ReactNode;
   }>,
 ) {
   return props.reference.kind === 'builtIn' ? (
     <BuiltInPetListing petId={props.reference.petId} />
   ) : (
-    <RegistryPetListing {...props.reference} size={props.size} />
+    <RegistryPetListing {...props.reference} size={props.size} removed={props.removed} />
   );
 }
 
@@ -85,7 +88,7 @@ function BuiltInPetListing(props: Readonly<{ petId: BuiltInPetId }>) {
       onOpenFeatures={open.features}
       onMakeCompanion={() =>
         fireAndForget(
-          selectPet({ petRef: { kind: 'builtIn', petId: props.petId } }),
+          selectPet({ petRef: { kind: 'builtIn', petId: props.petId } }).then(presentPetSelectionFailure),
           { tag: 'StorePetListing.companion' },
         )
       }
@@ -104,6 +107,7 @@ function RegistryPetListing(
     itemId: string;
     version?: string;
     size: SurfaceStateSize;
+    removed: React.ReactNode;
   }>,
 ) {
   const presented = useLayoutPresentationActive();
@@ -168,6 +172,7 @@ function RegistryPetListing(
     [held],
   );
 
+  if (!summary && !read.loading && read.status?.state === 'not_found') return props.removed;
   if (!summary) {
     return read.loading || !read.error ? (
       <SurfaceStateCard
@@ -246,7 +251,7 @@ function RegistryPetListing(
                     kind: 'accountPet',
                     accountPetId: held.accountPetId,
                   },
-                }),
+                }).then(presentPetSelectionFailure),
                 { tag: 'StorePetListing.companion' },
               ),
           }

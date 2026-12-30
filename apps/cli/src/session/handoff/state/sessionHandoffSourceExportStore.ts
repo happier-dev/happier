@@ -12,6 +12,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { readPrivateBearerFile, replacePrivateBearerFile } from '@/daemon/privateBearerFile';
 import { RequesterWorkAttributionV1Schema } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { configuration } from '@/configuration';
+import { logger } from '@/ui/logger';
 
 import type { SessionHandoffAgentBundle } from '../types';
 import { writeSessionHandoffAgentBundleArtifact, type SessionHandoffArtifactWriter } from '../agentBundle/file';
@@ -327,48 +328,51 @@ export function createSessionHandoffSourceExportStore(input: Readonly<{ activeSe
       seed: Awaited<ReturnType<typeof createWorkspaceSyncSeedExport>>;
     }>): Promise<NonNullable<SessionHandoffSourceExportRecord['workspaceSeed']>> {
       const WORKSPACE_SEED_WRITE_CONCURRENCY = 8;
-      const directory = join(resolveHandoffDirectory(activeServerDir, params.handoffId), 'workspace-seed');
-      await mkdir(directory, { recursive: true, mode: 0o700 });
-      const transferIds = [params.transferId, ...params.seed.blobTransferIds];
-      const entries = new Array<Readonly<[string, z.infer<typeof AgentBundleFileSchema>]>>(transferIds.length);
-      let nextIndex = 0;
-      let firstError: unknown;
-      let hasError = false;
-      const workerCount = Math.min(WORKSPACE_SEED_WRITE_CONCURRENCY, transferIds.length);
-      await Promise.all(Array.from({ length: workerCount }, async () => {
-        while (!hasError) {
-          const index = nextIndex++;
-          if (index >= transferIds.length) return;
-          const transferId = transferIds[index]!;
-          try {
-            const source = transferId === params.transferId ? params.seed.payloadSource
-              : await params.seed.onDemandScope.resolvePayloadSourceOnOpen({ transferId, requestBody: undefined });
+      try {
+        const directory = join(resolveHandoffDirectory(activeServerDir, params.handoffId), 'workspace-seed');
+        await mkdir(directory, { recursive: true, mode: 0o700 });
+        const transferIds = [params.transferId, ...params.seed.blobTransferIds];
+        const entries = new Array<Readonly<[string, z.infer<typeof AgentBundleFileSchema>]>>(transferIds.length);
+        let nextIndex = 0;
+        let firstError: unknown;
+        let hasError = false;
+        const workerCount = Math.min(WORKSPACE_SEED_WRITE_CONCURRENCY, transferIds.length);
+        await Promise.all(Array.from({ length: workerCount }, async () => {
+          while (!hasError) {
+            const index = nextIndex++;
+            if (index >= transferIds.length) return;
+            const transferId = transferIds[index]!;
+            let blob: Awaited<ReturnType<typeof params.seed.onDemandScope.resolvePayloadSourceOnOpen>> | undefined;
             try {
+              if (transferId !== params.transferId) {
+                blob = await params.seed.onDemandScope.resolvePayloadSourceOnOpen({ transferId, requestBody: undefined });
+              }
+              const source = blob ?? params.seed.payloadSource;
               const filePath = join(directory, createHash('sha256').update(transferId).digest('hex'));
               if (source.kind === 'buffer') await writeFile(filePath, source.payload, { mode: 0o600 });
               else if (source.kind === 'native') await writeTransferPayloadSourceToFile({ source, destinationPath: filePath });
               else await copyFile(source.filePath, filePath);
-              const [sizeBytes, manifestHash] = await Promise.all([
-                resolveTransferPayloadSizeBytes(source),
-                resolveTransferPayloadManifestHash(source),
-              ]);
+              const sizeBytes = await resolveTransferPayloadSizeBytes(source);
+              const manifestHash = await resolveTransferPayloadManifestHash(source);
               entries[index] = [transferId, { transferId, filePath, sizeBytes, manifestHash }];
-            } finally { await disposeTransferPayloadSource(source); }
-          } catch (error) {
-            if (!hasError) {
-              hasError = true;
-              firstError = error;
+            } catch (error) {
+              if (!hasError) {
+                hasError = true;
+                firstError = error;
+              }
+            } finally {
+              if (blob) await disposeTransferPayloadSource(blob)
+                .catch(() => logger.warnLocalFile('[Session handoff] Workspace blob cleanup failed'));
             }
-            return;
           }
-        }
-      }));
-      if (hasError) throw firstError;
-      const files: Record<string, z.infer<typeof AgentBundleFileSchema>> = {};
-      for (const [transferId, entry] of entries) {
-        files[transferId] = entry;
+        }));
+        if (hasError) throw firstError;
+        return { transferId: params.transferId, files: Object.fromEntries(entries) };
+      } finally {
+        // The manifest owns shared staging that any blob writer may still need.
+        await disposeTransferPayloadSource(params.seed.payloadSource)
+          .catch(() => logger.warnLocalFile('[Session handoff] Workspace seed cleanup failed'));
       }
-      return { transferId: params.transferId, files };
     },
 
     async releaseTransferFiles(handoffIdRaw: string, options?: Readonly<{ preserveRequesterSessionCustody?: boolean }>): Promise<void> {
@@ -393,4 +397,24 @@ export function createSessionHandoffSourceExportStore(input: Readonly<{ activeSe
     },
 
   };
+}
+
+/** The terminal RPC result survives cleanup; the store keeps its retryable record. */
+export async function releaseSettledSessionHandoffExport(input: Readonly<{
+  sourceExportStore: Pick<ReturnType<typeof createSessionHandoffSourceExportStore>, 'releaseTransferFiles'>;
+  handoffId: string;
+  clearHandoffExport?: (transferId: string) => void;
+  preserveRequesterSessionCustody: boolean;
+}>) {
+  try {
+    input.clearHandoffExport?.(buildSessionHandoffAgentBundleTransferId(input.handoffId));
+    await input.sourceExportStore.releaseTransferFiles(input.handoffId, {
+      preserveRequesterSessionCustody: input.preserveRequesterSessionCustody,
+    });
+    return {};
+  } catch {
+    const message = 'Could not release the session handoff transfer files or credentials.';
+    logger.warnLocalFile('[Session handoff] ' + message);
+    return { warning: { code: 'source_cleanup_failed', message } };
+  }
 }

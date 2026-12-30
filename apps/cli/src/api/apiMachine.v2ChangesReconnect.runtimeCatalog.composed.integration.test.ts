@@ -5,6 +5,16 @@ import tweetnacl from 'tweetnacl';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationContinuationV1,
+    createAccountRecoveryRotationPossessionSigningInputV1, type AccountRecoveryRotationFactsV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
+import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { encodeBase64 as encodeRecoveryWire } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 import { buildMachineAutomationAssignmentResidencyChangeEntityIdV1 } from '@happier-dev/protocol/changes';
 import { buildConnectedServiceCredentialRecord, FeaturesResponseSchema, QualifiedConnectedAccountCredentialHealthPatchV4Schema } from '@happier-dev/protocol';
@@ -84,6 +94,12 @@ import { DISCUSSION_CHANGE_HINT_V1, DISCUSSION_READ_STATE_CHANGE_HINT_V1 } from 
 import { createLightSqliteHarness } from '../../../server/sources/testkit/lightSqliteHarness';
 import { db } from '../../../server/sources/storage/db';
 import { inTx } from '../../../server/sources/storage/inTx';
+import { createAccountSignInInTx } from '../../../server/sources/app/auth/accountSignIns';
+import { applyAccountRecoveryRotation } from '../../../server/sources/app/encryption/applyAccountRecoveryRotation';
+import { applyAccountEncryptionTransitionInTx } from '../../../server/sources/app/encryption/accountEncryptionTransition';
+import { createAccountPqMigrationRecipient } from '../../../server/sources/testkit/accountEncryption';
+import { makeShareEligibleForTest } from '../../../server/sources/testkit/shareEligibility.testkit';
+import { createTeamCredentialResourceInTx } from '../../../server/sources/app/teams/credentials/resourceCreate';
 import { markAccountChanged } from '../../../server/sources/app/changes/markAccountChanged';
 import { markSessionProjectionRecipientsChanged } from '../../../server/sources/app/session/changeTracking/markSessionProjectionRecipientsChanged';
 import { registerAccountSecurityRoutes } from '../../../server/sources/app/api/routes/auth/registerAccountSecurityRoutes';
@@ -110,7 +126,7 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/sync-client';
 import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams';
-import { createHttpTeamCredentialDirectMaterialClient } from '@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient';
+import { createRequesterTeamCredentialDirectMaterialClient } from '@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient';
 import { registerTeamRoutes } from '../../../server/sources/app/teams/registerTeamRoutes';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
 import { readQualifiedConnectedAccountSourceIdentityInTx } from '../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
@@ -3457,14 +3473,22 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             });
         });
 
-        it.each(['health', 'emergency-revoke'] as const)('withdraws and restores real direct material through Team feed (%s)', async transition => {
+        it.each(['health', 'emergency-revoke', 'recipient-enables-encryption', 'recipient-disables-encryption', 'recipient-rotates-recovery-key'] as const)(
+            'restores readable direct material through the Account feed (%s)', async transition => {
             const admitted = await createAdmittedPluginRuntimeFixture();
             let harness: Awaited<ReturnType<typeof createMaterialChangeHarness>> | undefined;
             let detachMaterial: (() => void) | undefined;
             let drainMaterial: (() => Promise<void>) | undefined;
             try {
                 const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-                const recipient = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+                const targetMode = transition === 'recipient-enables-encryption' ? 'e2ee'
+                    : transition === 'recipient-disables-encryption' ? 'plain' : null;
+                const rotates = transition === 'recipient-rotates-recovery-key';
+                let recipientMode: 'plain' | 'e2ee' = targetMode === 'plain' || rotates ? 'e2ee' : 'plain';
+                const recipientKeys = targetMode || rotates ? await createAccountPqMigrationRecipient(recipientMode,
+                    targetMode === 'e2ee' ? 72 : targetMode === 'plain' ? 73 : 74) : null;
+                let recoverySecret = recipientKeys?.recoverySecret;
+                const recipient = recipientKeys ?? await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
                 const departed = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
                 const service = { pluginId: 'happier.voice.openai', localId: 'openai' };
                 const ref = { service, accountId: 'fx206-source' };
@@ -3488,26 +3512,46 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
                 expect(identity.directExportContract).toBe(CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1);
                 const source = { v: 1 as const, kind: 'connected_account' as const,
                     target: { kind: 'account' as const, account: ref }, credentialIncarnation: identity.incarnation };
-                const team = await db.team.create({ data: { name: `FX206 ${transition}` } });
-                await db.teamMembership.create({ data: { teamId: team.id, accountId: custodian.id, role: 'owner' } });
-                const recipientMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: 'member' } });
-                const departedMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: departed.id, role: 'member' } });
-                const resource = await db.teamCredentialResource.create({ data: {
-                    teamId: team.id, custodianAccountId: custodian.id, displayName: 'FX206 direct source',
-                    disclosureCeiling: 'direct_allowed', sessionUsePolicy: 'personal_allowed', sourceBindingJson: JSON.stringify(source),
-                    memberGrants: { create: { teamMembershipId: recipientMembership.id, deliveryMode: 'direct' } },
-                } });
-                // No membership survives for this broker custodian. Its resource
-                // keeps it in the real Team publication audience.
-                const broker = await db.machine.create({ data: { accountId: departed.id, id: `fx206-broker-${transition}`,
-                    metadata: '{}', dataEncryptionKey: null } });
-                await db.teamCredentialResource.create({ data: {
-                    teamId: team.id, custodianAccountId: departed.id, displayName: 'Departed broker custodian',
-                    disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed',
-                    brokerMachineId: broker.id, sourceBindingJson: JSON.stringify(source),
-                } });
-                await db.teamMembership.delete({ where: { id: departedMembership.id } });
-                expect(await db.teamMembership.count({ where: { teamId: team.id, accountId: departed.id } })).toBe(0);
+                const share = recipientKeys ? await (async () => {
+                    await makeShareEligibleForTest(custodian.id, recipient.id);
+                    const resourceId = crypto.randomUUID();
+                    const createdShare = await inTx(tx => createTeamCredentialResourceInTx(tx, {
+                        teamId: null, resourceId, actorAccountId: custodian.id,
+                        authentication: { env: process.env, authority: 'present_user', authenticationEvidence: undefined },
+                        displayName: { content: { t: 'plain', v: 'Shared sign-in' }, recipients: [] }, source,
+                        deliveryPolicy: { preferredAllowedModes: ['direct'] }, sessionUsePolicy: 'personal_allowed',
+                        brokerPlacement: null, requestPolicy: null, allMembersAllowedRoutes: null,
+                        groupGrants: [], memberGrants: [], usageLimits: [],
+                        accountGrants: [{ accountId: recipient.id, allowedRoutes: ['direct'] }],
+                    }));
+                    if (!createdShare.ok) throw new Error(createdShare.error);
+                    return { team: null, recipientMembership: null,
+                        resource: await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resourceId } }) };
+                })() : await (async () => {
+                    const team = await db.team.create({ data: { name: `FX206 ${transition}` } });
+                    await db.teamMembership.create({ data: { teamId: team.id, accountId: custodian.id, role: 'owner' } });
+                    const recipientMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: 'member' } });
+                    const departedMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: departed.id, role: 'member' } });
+                    const resource = await db.teamCredentialResource.create({ data: {
+                        teamId: team.id, custodianAccountId: custodian.id, displayName: 'FX206 direct source',
+                        disclosureCeiling: 'direct_allowed', sessionUsePolicy: 'personal_allowed', sourceBindingJson: JSON.stringify(source),
+                        memberGrants: { create: { teamMembershipId: recipientMembership.id, deliveryMode: 'direct' } },
+                    } });
+                    // No membership survives for this broker custodian. Its resource
+                    // keeps it in the real Team publication audience.
+                    const broker = await db.machine.create({ data: { accountId: departed.id, id: `fx206-broker-${transition}`,
+                        metadata: '{}', dataEncryptionKey: null } });
+                    await db.teamCredentialResource.create({ data: {
+                        teamId: team.id, custodianAccountId: departed.id, displayName: 'Departed broker custodian',
+                        disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed',
+                        brokerMachineId: broker.id, sourceBindingJson: JSON.stringify(source),
+                    } });
+                    await db.teamMembership.delete({ where: { id: departedMembership.id } });
+                    expect(await db.teamMembership.count({ where: { teamId: team.id, accountId: departed.id } })).toBe(0);
+                    return { team, recipientMembership, resource };
+                })();
+                const { team, recipientMembership, resource } = share;
+                const teamId = team?.id ?? null;
                 const session = await db.session.create({ data: { accountId: recipient.id, tag: crypto.randomUUID(),
                     metadata: '{}', encryptionMode: 'plain', currentStorageState: 'hosted', metadataLayoutVersion: 1,
                     ownerMetadata: JSON.stringify({ t: 'plain', v: { v: 1 } }), agentState: null, active: true } });
@@ -3516,7 +3560,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
                 const acceptResource = async (revision: number) => {
                     expect(await inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {
                         sessionId: session.id, accountId: recipient.id,
-                        intents: [{ v: 1, slot, resourceId: resource.id, expectedResourceRevision: revision, deliveryMode: 'direct' }],
+                        intents: [{ v: 1, slot, resourceId: resource.id, expectedResourceRevision: revision, deliveryMode: 'direct', teamId }],
                         authentication: { env: process.env, authority: 'present_user', authenticationEvidence: undefined },
                     }))).toEqual({ ok: true });
                 };
@@ -3614,11 +3658,71 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
                 };
                 await harness.start();
                 await settle();
-                const recipientClient = createHttpTeamCredentialDirectMaterialClient({ token: 'recipient', teamId: team.id,
-                    readRecipientEncryptionMaterial: async () => ({ mode: 'plain' }) });
-                const open = () => recipientClient.open({ resourceId: resource.id, teamId: team.id,
+                const open = (secret = recoverySecret) => createRequesterTeamCredentialDirectMaterialClient({
+                    credentials: { token: 'recipient', encryption: recipientMode === 'e2ee' && secret ? { type: 'legacy', secret } : null },
+                    serverHttpBaseUrl: 'http://fixture', readAccountEncryptionMode: async () => recipientMode,
+                }).open({ resourceId: resource.id, teamId,
                     consumer: { kind: 'session', sessionId: session.id }, slot, disclosedMember: ref });
                 expect(await open()).toMatchObject({ ok: true, payload: { material: { kind: 'qualified_connected_account' } } });
+                if (recipientKeys) {
+                    const ownerCursor = harness.getCursor();
+                    if (targetMode) {
+                        const { seq } = await db.account.findUniqueOrThrow({ where: { id: recipient.id }, select: { seq: true } });
+                        expect(await inTx(tx => applyAccountEncryptionTransitionInTx(tx, {
+                            accountId: recipient.id, expectedVersion: seq, toMode: targetMode, contentKey: { kind: 'preserve' },
+                        }))).toMatchObject({ mode: targetMode });
+                        recipientMode = targetMode;
+                    } else {
+                        const outgoing = recipientKeys.recoverySecret;
+                        const next = new Uint8Array(randomBytes(32));
+                        const { tokenEpoch } = await db.account.findUniqueOrThrow({ where: { id: recipient.id }, select: { tokenEpoch: true } });
+                        const signInId = await inTx(tx => createAccountSignInInTx(tx, { accountId: recipient.id, kind: 'account' }));
+                        const principal = { accountId: recipient.id, tokenEpoch, signInId };
+                        const env = { ...process.env, HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
+                            HAPPIER_PUBLIC_SERVER_URL: 'https://direct-material.example.test' };
+                        const ready = await applyAccountRecoveryRotation(principal, { operation: 'read' }, env);
+                        if (ready.status !== 'ready') throw new Error('Expected recovery rotation preparation');
+                        const wire = (bytes: Uint8Array) => encodeRecoveryWire(bytes, 'base64url');
+                        const nextSigningSeed = deriveAccountSigningSeedV2(next);
+                        const nextRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(next)));
+                        const history = sealAccountRecoveryHistoryV1({
+                            scope: { homeId: ready.homeId, accountId: recipient.id, locator: recipientKeys.signing.publicKey },
+                            recoverySecret: next, legacyContentKey: deriveAccountMachineKeyFromRecoverySecret(outgoing),
+                            legacySecretboxKey: outgoing, predecessorContentRoots: [deriveAccountContentRootV2(outgoing)], randomBytes,
+                        });
+                        const facts: AccountRecoveryRotationFactsV1 = { v: 2, homeId: ready.homeId, accountId: recipient.id,
+                            ed25519Pk: ready.locator, mlDsa65Pk: wire(await deriveAccountMlDsa65PublicKey(nextSigningSeed)),
+                            xWingDraft11Pk: wire(nextRecipient.publicKey), previousBindingDigest: ready.bindingDigest,
+                            historyDigest: computeAccountRecoveryHistoryDigestV1(history), expectedPasswordRevision: null, passwordEnvelopeDigest: null };
+                        const issued = await applyAccountRecoveryRotation(principal, { operation: 'challenge', facts }, env);
+                        if (issued.status !== 'challenge') throw new Error(`Expected recovery rotation challenge, got ${issued.status}`);
+                        const operation = createAccountRecoveryRotationContinuationV1(facts);
+                        const proof = createKeyChallengeProofSigningInputV3({
+                            proofSuite: 'ml-dsa-65', purpose: operation.kind, credentialKind: 'account', locator: recipientKeys.signing.publicKey,
+                            challenge: { ...issued.challenge, expectedAccountId: recipient.id }, continuation: operation.digest,
+                        });
+                        expect(await applyAccountRecoveryRotation(principal, { operation: 'commit', binding: facts,
+                            challengeId: issued.challenge.challengeId, historyCapsule: wire(history), passwordEnvelope: null,
+                            signature: wire(await signAccountMlDsa65(proof, deriveAccountSigningSeedV2(outgoing), randomBytes)),
+                            possessionSignature: wire(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(facts), nextSigningSeed, randomBytes)),
+                        }, env)).toEqual({ status: 'rotated' });
+                        recoverySecret = next;
+                    }
+                    await vi.waitFor(async () => {
+                        expect(harness!.changePages.flatMap(page => page.entries).filter(entry => entry.cursor > ownerCursor)).toEqual(expect.arrayContaining([
+                            expect.objectContaining({ kind: 'account', entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 }),
+                        ]));
+                        expect(await db.teamCredentialRecipientMaterial.findFirst({
+                            where: { resourceId: resource.id, recipientAccountId: recipient.id },
+                            select: { recipientMode: true },
+                        })).toEqual({ recipientMode });
+                        expect(await open()).toMatchObject({ ok: true, payload: { material: { kind: 'qualified_connected_account' } } });
+                    });
+                    if (rotates) expect(await open(recipientKeys.recoverySecret)).toMatchObject({ ok: false });
+                    await settle();
+                    return;
+                }
+                if (!team || !recipientMembership) throw new Error('Expected the Team share fixture');
                 const memberKey = computeTeamCredentialSourceMemberKeyV1({ kind: 'connected_account', service, connectedAccountId: ref.accountId });
                 const storedBefore = await db.teamCredentialRecipientMaterial.findFirstOrThrow({ where: { resourceId: resource.id, recipientAccountId: recipient.id } });
                 // C1-02 count RED/GREEN:103 inventory reads→1 exact custodian read; source revocation/recovery below stays real.
@@ -3976,7 +4080,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             axiosGet.mockClear();
             writeAccountChangesCursor.mockClear();
             const reconcile = vi.fn(async () => {
-                throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();
+                throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError('retryable_not_acknowledged', 'recipient_code');
             });
             const client = new ApiMachineClient('token', machine);
             client.onConnectedServicesProjection(reconcile);
@@ -3985,6 +4089,10 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             await vi.waitFor(() => expect(writeAccountChangesCursor).toHaveBeenCalledWith('acc-1', 9));
             expect(reconcile).toHaveBeenCalledOnce();
             expect(axiosGet).toHaveBeenCalledWith(expect.stringContaining('/v2/changes'), expect.anything());
+            expect(logger.debug).toHaveBeenCalledWith(
+                '[API MACHINE] Connected-services generation reconciliation awaits another domain event',
+                { source: 'startup', reason: 'retryable_not_acknowledged', errorCode: 'recipient_code' },
+            );
 
             await vi.advanceTimersByTimeAsync(60_000);
             expect(reconcile).toHaveBeenCalledOnce();

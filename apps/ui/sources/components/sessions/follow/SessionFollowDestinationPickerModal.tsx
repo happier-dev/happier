@@ -3,18 +3,21 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMe
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import type { SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
 import * as React from 'react';
-import { View } from 'react-native';
+import { useWindowDimensions, View } from 'react-native';
 
+import { resolveSessionSelectionModalLayout } from '@/components/sessions/selection/resolveSessionSelectionModalLayout';
 import { SessionSelectionList } from '@/components/sessions/selection/SessionSelectionList';
 import { projectSessionSelectionRows } from '@/components/sessions/selection/projectSessionSelectionRows';
 import { Text } from '@/components/ui/text/Text';
 import { Item } from '@/components/ui/lists/Item';
+import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
 import type { CustomModalInjectedProps } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
-import { setSessionFollowSource } from '@/sync/api/session/sessionFollowSourcesApi';
+import { listExistingSessionFollowTargets, setSessionFollowSource } from '@/sync/api/session/sessionFollowSourcesApi';
 import { resolveSessionListQueryPresentation } from '@/sync/domains/session/listing/sessionListIndexPresentation';
 import { useSessionListQuerySourceState } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { useServerScopedMachine, useSessionListRowRenderablesForItems } from '@/sync/domains/state/storage';
@@ -25,6 +28,7 @@ import {
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
+import { readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useMachineActivity } from '@/hooks/machine/useMachineActivity';
 
@@ -37,6 +41,7 @@ import {
     resolveSessionFollowPickerPresentation,
 } from './sessionFollowPickerPresentation';
 import {
+    canRetrySessionFollowSourceKeyPreparation,
     refineSessionFollowSourceStateWithPreparationReason,
     sessionFollowSourceRuntimeStateLabel,
 } from './sessionFollowSourcePresentation';
@@ -70,17 +75,20 @@ function readSessionItems(
 export const SessionFollowDestinationPickerModal = React.memo(function SessionFollowDestinationPickerModal(
     props: SessionFollowDestinationPickerModalProps,
 ) {
-    const fixedAddress: SessionAddress = props.source ?? props.destination;
+    const { serverId, sessionId } = props.source ?? props.destination;
+    const fixedAddress = React.useMemo(() => ({ serverId, sessionId }), [serverId, sessionId]);
     const isSessionVisible = useSessionRecordingVisibility();
     const choosingDestination = props.source !== undefined;
     const title = choosingDestination
         ? t('session.follow.sources.chooseDestinationTitle')
         : t('session.follow.sources.chooseSourceTitle');
+    const sharingExplanation = t('session.follow.sources.guestComputerDisclosure');
     useModalCardChrome(props.setChrome, React.useMemo(() => ({
         kind: 'card' as const,
         title,
+        subtitle: sharingExplanation,
         dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.wide, maxHeightRatio: 0.9, size: 'lg' as const },
-    }), [title]));
+    }), [sharingExplanation, title]));
 
     const queryHomes = React.useMemo(() => [{
         serverId: fixedAddress.serverId,
@@ -100,6 +108,28 @@ export const SessionFollowDestinationPickerModal = React.memo(function SessionFo
         isServerReachabilityNetworkAllowed,
         isServerReachabilityNetworkAllowed,
     );
+    const { binding, resolution } = useServerCredentialAccountScopeBinding(serverId);
+    const edgeReadKey = JSON.stringify([serverId, sessionId, choosingDestination, binding?.accountId, binding?.revision]);
+    const [existingEdges, setExistingEdges] = React.useState<{
+        key: string;
+        ids: ReadonlySet<string> | null;
+    } | null>(null);
+    const [edgeReadAttempt, retryEdgeRead] = React.useReducer(attempt => attempt + 1, 0);
+    React.useEffect(() => {
+        if (!online || !binding?.isCurrent()) return;
+        const controller = new AbortController();
+        const retirement = binding.onRetire(() => controller.abort());
+        void listExistingSessionFollowTargets(fixedAddress, choosingDestination, controller.signal, binding.accountId)
+            .catch(() => ({ kind: 'failed' } as const)).then(result => {
+                if (!controller.signal.aborted) {
+                    setExistingEdges({ key: edgeReadKey, ids: result.kind === 'ok' ? result.value : null });
+                }
+            });
+        return () => { controller.abort(); retirement.dispose(); };
+    }, [binding, choosingDestination, edgeReadAttempt, edgeReadKey, fixedAddress, online]);
+    const edgeRead = binding?.isCurrent() && existingEdges?.key === edgeReadKey ? existingEdges : null;
+    const edgeReadFailed = edgeRead?.ids === null || (resolution.kind !== 'resolving' && !binding);
+    const existingIds = edgeRead?.ids;
     const candidates = React.useMemo(() => items.flatMap((item) => {
         const session = renderables.get(sessionAddressKey({
             serverId: fixedAddress.serverId,
@@ -112,9 +142,9 @@ export const SessionFollowDestinationPickerModal = React.memo(function SessionFo
             ? resolveSessionFollowDestinationTargets({ source: fixedAddress, sessions: candidates })
             : resolveSessionFollowSourceTargets({ destination: fixedAddress, sessions: candidates });
         const eligibleIds = new Set(eligible.map((candidate) => candidate.id));
-        return candidates.filter((candidate) => eligibleIds.has(candidate.id)
+        return candidates.filter((candidate) => eligibleIds.has(candidate.id) && !existingIds?.has(candidate.id)
             && isSessionVisible({ serverId: fixedAddress.serverId, sessionId: candidate.id }));
-    }, [candidates, choosingDestination, fixedAddress, isSessionVisible]);
+    }, [candidates, choosingDestination, existingIds, fixedAddress, isSessionVisible]);
     const fixedSession = candidates.find((candidate) => candidate.id === fixedAddress.sessionId) ?? null;
     const homeProfile = getServerProfileById(fixedAddress.serverId);
     const contextTitle = buildSessionFollowPickerContextTitle({
@@ -123,7 +153,11 @@ export const SessionFollowDestinationPickerModal = React.memo(function SessionFo
         homeName: resolveHomeDisplayLabel(homeProfile, fixedAddress.serverId),
     });
     const [saving, setSaving] = React.useState(false);
-    const [failed, setFailed] = React.useState(false);
+    const [failure, setFailure] = React.useState<'forbidden' | 'other' | null>(null);
+    const { width, height } = useWindowDimensions();
+    const listMaxHeight = resolveSessionSelectionModalLayout({
+        windowWidth: width, windowHeight: height, keyboardHeight: useKeyboardHeight(),
+    }).listMaxHeight;
     const [committedRelation, setCommittedRelation] = React.useState<Readonly<{
         sourceSessionId: string;
         destinationSessionId: string;
@@ -135,15 +169,17 @@ export const SessionFollowDestinationPickerModal = React.memo(function SessionFo
     const destinationMachineId = destinationForPreparation
         ? resolveSessionMachineId(destinationForPreparation.metadata)
         : null;
+    const destinationMachine = useServerScopedMachine(fixedAddress.serverId, destinationMachineId ?? '');
+    const guestDestination = readForeignMachineRole(destinationMachine, binding?.accountId) !== undefined;
+    const guestInstallationId = guestDestination ? destinationMachine?.installationId : null;
     const preparationRequestRef = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => {
         preparationRequestRef.current?.abort();
         preparationRequestRef.current = null;
         setPreparation(current => current === 'preparing' ? 'queued' : current);
-    }, [fixedAddress.serverId, fixedAddress.sessionId, destinationMachineId]);
-    const destinationMachine = useServerScopedMachine(fixedAddress.serverId, destinationMachineId ?? '');
-    const destinationMachinePresence = useMachinePresenceSummary(fixedAddress.serverId, destinationMachineId);
-    const preparationNeedsActivity = committedRelation !== null && (preparation === null
+    }, [fixedAddress.serverId, fixedAddress.sessionId, destinationMachineId, guestInstallationId]);
+    const destinationMachinePresence = useMachinePresenceSummary(fixedAddress.serverId, guestDestination ? null : destinationMachineId);
+    const preparationNeedsActivity = !guestDestination && committedRelation !== null && (preparation === null
         || typeof preparation === 'string' || preparation.kind === 'waiting');
     // A heartbeat is readiness evidence only for an unsettled key recovery.
     // Keep the same subscription while preparing so completion cannot itself
@@ -151,11 +187,13 @@ export const SessionFollowDestinationPickerModal = React.memo(function SessionFo
     const destinationActivity = useMachineActivity(preparationNeedsActivity ? destinationMachine : null);
     const retryReadinessSignature = committedRelation ? [
         online ? 'online' : 'offline',
-        destinationMachinePresence.reachability,
         destinationMachineId ?? '',
-        destinationMachine?.active === true ? 'active' : 'inactive',
-        String(destinationActivity?.activeAt ?? ''),
-        String(destinationMachine?.operationProtocolCapabilitiesRevision ?? ''),
+        ...(guestDestination ? [guestInstallationId ?? ''] : [
+            destinationMachinePresence.reachability,
+            destinationMachine?.active === true ? 'active' : 'inactive',
+            String(destinationActivity?.activeAt ?? ''),
+            String(destinationMachine?.operationProtocolCapabilitiesRevision ?? ''),
+        ]),
     ].join('\u0000') : '';
     const retryReadinessSignatureRef = React.useRef(retryReadinessSignature);
     retryReadinessSignatureRef.current = retryReadinessSignature;
@@ -169,7 +207,11 @@ export const SessionFollowDestinationPickerModal = React.memo(function SessionFo
     const pickerPresentation = resolveSessionFollowPickerPresentation(queryPresentation, destinations.length, online);
     // The first page is still loading: reserve the rows instead of an empty list plus a status line.
     const firstPageLoading = queryPresentation.kind === 'initial_loading' && destinations.length === 0 && online;
-    const statusKey = firstPageLoading ? null : pickerPresentation.statusKey;
+    const statusKey = firstPageLoading ? null
+        : online && edgeReadFailed ? 'sessionsList.queryRefreshFailedTitle'
+        : pickerPresentation.statusKey ?? (online && !existingIds ? 'sessionsList.queryUpdatingTitle' : null);
+    const canSelect = pickerPresentation.canSelect && Boolean(existingIds);
+    const canRetry = pickerPresentation.canRetryQuery || online && edgeReadFailed;
 
     const loadNext = querySource.loadNext;
     React.useEffect(() => {
@@ -180,12 +222,15 @@ export const SessionFollowDestinationPickerModal = React.memo(function SessionFo
     const rows = React.useMemo(() => projectSessionSelectionRows(destinations)
         .map(row => ({ ...row, id: row.address.sessionId })), [destinations]);
 
-    const prepareCommittedRelation = React.useCallback(async (relation: NonNullable<typeof committedRelation>) => {
+    const prepareCommittedRelation = React.useCallback(async (relation: NonNullable<typeof committedRelation>, intent?: 'retry') => {
         preparationRequestRef.current?.abort();
         const controller = new AbortController();
         preparationRequestRef.current = controller;
         setPreparation('preparing');
-        const result = await prepareSessionFollowSourceKey({ serverId: fixedAddress.serverId, ...relation, signal: controller.signal })
+        const result = await prepareSessionFollowSourceKey({
+            serverId: fixedAddress.serverId, ...relation, signal: controller.signal,
+            ...(intent ? { intent } : {}),
+        })
             .catch(() => ({ kind: 'waiting', reason: 'runner_unreachable' } as const));
         if (controller.signal.aborted || preparationRequestRef.current !== controller) return;
         preparationRequestRef.current = null;
@@ -217,30 +262,23 @@ export const SessionFollowDestinationPickerModal = React.memo(function SessionFo
         void prepareCommittedRelation(committedRelation);
     }, [committedRelation, online, preparation, prepareCommittedRelation, retryReadinessSignature]);
 
+    const waitingState = preparation && typeof preparation !== 'string' && preparation.kind === 'waiting'
+        ? refineSessionFollowSourceStateWithPreparationReason('waiting_for_source_key', preparation.reason)
+        : null;
     return <View testID="session-follow-destination-picker" style={{ flex: 1, minHeight: 0 }}>
         {preparation === 'queued' || preparation === 'preparing' ? <Text
             testID="session-follow-source-key-preparing"
             accessibilityLiveRegion="polite"
         >{t('session.follow.sources.sourceKeyPreparing')}</Text> : null}
-        {preparation && typeof preparation !== 'string' && preparation.kind === 'waiting' ? <Item
+        {waitingState ? <Item
             testID="session-follow-source-key-waiting"
-            // The same refinement owner the sources editor uses, so the two surfaces
-            // cannot disagree about what a reason means. An outdated destination
-            // runtime is the version gap the source list reports, and a destination
-            // holding no usable key material is not a wait at all — repeating the
-            // preparation against either cannot succeed, and the readiness effect
-            // already re-attempts once the Machine advertises new capabilities, so
-            // neither state offers a Retry the person could act on.
-            title={sessionFollowSourceRuntimeStateLabel(
-                refineSessionFollowSourceStateWithPreparationReason('waiting_for_source_key', preparation.reason),
-            )}
+            title={sessionFollowSourceRuntimeStateLabel(waitingState)}
             accessibilityLiveRegion="polite"
-            {...(preparation.reason === 'unsupported' || preparation.reason === 'runner_key_unavailable'
-                ? { mode: 'info' as const } : {
+            {...(canRetrySessionFollowSourceKeyPreparation(waitingState, guestDestination) ? {
                 detail: t('common.retry'),
                 disabled: saving,
-                onPress: () => { if (committedRelation) void prepareCommittedRelation(committedRelation); },
-            })}
+                onPress: () => { if (committedRelation) void prepareCommittedRelation(committedRelation, 'retry'); },
+            } : { mode: 'info' as const })}
         /> : null}
         <SessionSelectionList
             testID="session-follow-destination"
@@ -249,19 +287,24 @@ export const SessionFollowDestinationPickerModal = React.memo(function SessionFo
             emptyStateLabel={t('transcript.selection.sendTo.noResults')}
             rows={rows}
             layout="content"
-            disabled={saving || committedRelation !== null || !pickerPresentation.canSelect}
+            maxHeight={listMaxHeight}
+            disabled={saving || committedRelation !== null || !canSelect}
             queryStatus={statusKey ? {
                 testID: 'session-follow-picker-currentness',
                 label: t(statusKey),
                 retryDisabled: saving,
-                onRetry: pickerPresentation.canRetryQuery ? () => { void querySource.retry(); } : undefined,
+                onRetry: canRetry ? () => {
+                    if (edgeReadFailed) retryEdgeRead();
+                    if (pickerPresentation.canRetryQuery) void querySource.retry();
+                } : undefined,
             } : undefined}
-            error={failed ? { testID: 'session-follow-destination-error', label: t('errors.unknownError') } : undefined}
+            error={failure ? { testID: 'session-follow-destination-error', label: t(failure === 'forbidden'
+                ? 'session.follow.sources.sourceForbidden' : 'errors.unknownError') } : undefined}
             onSelectSession={({ sessionId: destinationSessionId }) => {
                 if (!isServerReachabilityNetworkAllowed() || saving || committedRelation !== null
-                    || !pickerPresentation.canSelect || !destinations.some((candidate) => candidate.id === destinationSessionId)) return;
+                    || !canSelect || !destinations.some((candidate) => candidate.id === destinationSessionId)) return;
                 setSaving(true);
-                setFailed(false);
+                setFailure(null);
                 const relation = {
                     serverId: fixedAddress.serverId,
                     sourceSessionId: choosingDestination ? fixedAddress.sessionId : destinationSessionId,
@@ -287,7 +330,7 @@ export const SessionFollowDestinationPickerModal = React.memo(function SessionFo
                         return;
                     }
                     setSaving(false);
-                    setFailed(true);
+                    setFailure(result.kind === 'failed' && result.error === 'session_follow_source_forbidden' ? 'forbidden' : 'other');
                 });
             }}
             onRequestClose={props.onClose}

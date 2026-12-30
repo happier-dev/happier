@@ -2,7 +2,7 @@ import { AccountScopedWritePolicyChangedResponseSchema } from '@happier-dev/prot
 import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { z } from "zod/mini";
 import type { Fastify } from "../../../types";
-import { CONNECTED_SERVICE_ERROR_CODES } from '@happier-dev/protocol/connect/connectedServiceErrors';
+import { CONNECTED_SERVICE_ERROR_CODES, ConnectedAccountManagedResourcesReviewRequiredSchema } from '@happier-dev/protocol/connect/connectedServiceErrors';
 import { ConnectedServiceCredentialMutationSupersededV1Schema, SealedConnectedServiceCredentialV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { ConnectedServiceIdSchema, type ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 
@@ -17,6 +17,7 @@ import {
   validateConnectedServiceCredentialMutationGuard,
 } from "../credentials/mutationGuardSchema";
 import { ConnectedServiceCredentialDeleteQuerySchema } from "../credentials/credentialDeleteQuerySchema";
+import { projectConnectedAccountCredentialDeleteResponse } from "../credentials/credentialDeleteResponse";
 import {
   deleteQualifiedConnectedServiceCredentialForStorageMode,
   readQualifiedConnectedServiceCredentialForLegacyProjection,
@@ -57,6 +58,7 @@ export function registerConnectedServiceCredentialRoutesV2(
         200: z.object({ success: z.literal(true), credentialRevision: z.string() }),
         400: z.unknown(),
         413: z.object({ error: z.literal("connect_credential_invalid") }),
+        503: z.object({ error: z.literal('broker_operation_unavailable') }),
         409: z.union([
           AccountScopedWritePolicyChangedResponseSchema,
           z.object({ error: z.literal(CONNECTED_SERVICE_ERROR_CODES.reconnectProviderIdentityMismatch) }),
@@ -99,7 +101,6 @@ export function registerConnectedServiceCredentialRoutesV2(
       metadata,
       expiresAt: meta?.expiresAt ? new Date(meta.expiresAt) : null,
       storageMode: "sealed",
-      incomingIdentity: metadata,
       allowProviderIdentityChange: request.body.reconnect?.allowProviderIdentityChange === true,
       ...(request.body.expectedCredentialRevision !== undefined
         ? { expectedCredentialRevision: request.body.expectedCredentialRevision }
@@ -108,6 +109,9 @@ export function registerConnectedServiceCredentialRoutesV2(
     });
     if (result.status === 'account_scoped_write_policy_changed') {
       return reply.code(409).send({ error: result.status, currentness: result.currentness });
+    }
+    if (result.status === 'broker_operation_unavailable') {
+      return reply.code(503).send({ error: result.status });
     }
     if (result.status === "provider_identity_mismatch") {
       return reply.code(409).send({ error: CONNECTED_SERVICE_ERROR_CODES.reconnectProviderIdentityMismatch });
@@ -234,6 +238,7 @@ export function registerConnectedServiceCredentialRoutesV2(
         409: z.union([
           z.object({ error: z.literal("connect_credential_referenced_by_group") }),
           ConnectedServiceCredentialMutationSupersededV1Schema,
+          ConnectedAccountManagedResourcesReviewRequiredSchema,
         ]),
       },
     },
@@ -276,6 +281,7 @@ export function registerConnectedServiceCredentialRoutesV2(
       });
     }
 
-    return reply.send({ success: true });
+    const response = projectConnectedAccountCredentialDeleteResponse(result);
+    return response.statusCode === 200 ? reply.code(200).send(response.body) : reply.code(409).send(response.body);
   });
 }

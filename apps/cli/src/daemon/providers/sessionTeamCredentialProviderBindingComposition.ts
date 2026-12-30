@@ -3,7 +3,6 @@ import { isDeepStrictEqual } from 'node:util';
 
 import type { ExecutionRunTeamCredentialProviderBindingPreparer } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 import type { StoredCredentials } from '@/persistence';
-import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
@@ -47,12 +46,9 @@ export function createDetachedRunTeamCredentialProviderBindingPreparer(
         ? { providerSettingsOperationContext: request.providerSettingsOperationContext } : {}),
       signal: lifetime.signal,
     });
-    let closed = false;
     return Object.freeze({
       ...opened,
       async cleanup() {
-        if (closed) return;
-        closed = true;
         lifetime.abort();
         await opened.cleanup();
       },
@@ -154,7 +150,11 @@ export async function openDaemonSessionTeamCredentialProviderBinding(input: Bind
           beginSessionApplicationRequest: sessionId => sessionId === input.sessionId ? input.beginBrokerRequest?.() : undefined,
           observeSessionCarrierFailure: (sessionId, read) => { if (sessionId === input.sessionId) input.observeBrokerCarrierFailure?.(read); } })
       : undefined;
-    const lentRuntime = input.lentDirectMaterial?.material.kind === 'provider_api_key' ? input.lentDirectMaterial.material.runtimeBinding : undefined;
+    if (input.lentDirectMaterial === null) {
+      throw new LentConnectedAccountsRefusedError(SESSION_RESTART_REFUSAL.code, SESSION_RESTART_REFUSAL.message);
+    }
+    // The Home admitted the lent key together with the Session's model. A Run on another model of it needs the current list.
+    const anotherModel = consumer?.kind === 'execution_run' && !input.acceptedDirectSelection;
     const lease = await observePhase('runtime_registry', () => acquireAuthoritativePluginRuntimeRegistryLease({
       happyHomeDir: dependencies.happyHomeDir, controller: dependencies.controller,
     }));
@@ -167,6 +167,9 @@ export async function openDaemonSessionTeamCredentialProviderBinding(input: Bind
         binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: input.resourceId,
           expectedResourceRevision: input.expectedResourceRevision,
           deliveryMode: input.deliveryMode, teamId: input.teamId,
+          ...(input.acceptedDirectSelection ? { providerModelSelection: input.acceptedDirectSelection }
+            : input.application ? { providerModelSelection: { agentTargetKey: input.agentTargetKey, modelId: input.modelId,
+              application: input.application, executionMachineId: dependencies.machineId } } : {}),
           ...(input.nativeDelivery ? { nativeDelivery: input.nativeDelivery } : {}) },
         lease, materializationBaseDir: join(dependencies.happyHomeDir, 'providers', 'materialized'),
         signal: input.signal,
@@ -177,23 +180,17 @@ export async function openDaemonSessionTeamCredentialProviderBinding(input: Bind
           agentTargetKey: input.agentTargetKey, resourceId: input.resourceId, teamId: input.teamId,
           executionMachineId: dependencies.machineId,
           deliveryMode: input.deliveryMode, signal, ...(application ? { application } : {}),
-          ...(lentRuntime?.provider ? { serves: ({ implementationIdentity, endpointTemplateId, protocol }) =>
-            implementationIdentity.pluginId === lentRuntime.provider?.identity.pluginId && implementationIdentity.localId === lentRuntime.provider.identity.localId
-            && lentRuntime.endpoints.some(endpoint => endpoint.endpointTemplateId === endpointTemplateId && endpoint.protocol === protocol) } : {}),
-          ...(input.deliveryMode === 'brokered' && consumer?.kind !== 'execution_run' ? { brokerModelId: input.modelId } : {}),
+          ...(input.deliveryMode === 'direct' && consumer?.kind !== 'execution_run'
+            ? { sessionId: consumer?.sessionId ?? input.sessionId } : {}),
+          ...(input.deliveryMode === 'direct' || (input.deliveryMode === 'brokered' && consumer?.kind !== 'execution_run')
+            ? { brokerModelId: input.modelId } : {}),
         })),
         ...(openTunnel ? { openBroker: (request, signal) => observePhase('launch_credentials', () =>
           input.brokerAuthority ? input.brokerAuthority.open(request, signal) : openTeamCredentialProviderBroker({
             token: credentials.token, serverBaseUrl: serverHttpBaseUrl, request, signal })), openTunnel } : {}),
+        ...(input.lentDirectMaterial && !anotherModel ? { lentDirectMaterial: input.lentDirectMaterial } : {}),
         openTeamDirect: async request => {
-          const { lentDirectMaterial: lent } = input;
-          if (lent !== undefined) {
-            if (!lent) throw new LentConnectedAccountsRefusedError(SESSION_RESTART_REFUSAL.code, SESSION_RESTART_REFUSAL.message);
-            return lent.teamId === request.teamId && lent.resourceId === request.resourceId
-              && lent.resourceRevision === request.expectedResourceRevision && lent.sourceVersion === request.expectedSourceVersion
-              && computeTeamCredentialSourceMemberKeyV1(lent.sourceMember) === request.sourceMemberKey
-              ? { ok: true as const, payload: lent } : { ok: false as const, reason: 'source_changed' as const };
-          }
+          if (input.lentDirectMaterial) return { ok: true, payload: input.lentDirectMaterial };
           const accountClient = new ConnectedServiceCredentialHttpClient(credentials);
           const directClient = createRequesterTeamCredentialDirectMaterialClient({
             credentials,

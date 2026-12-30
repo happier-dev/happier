@@ -22,12 +22,6 @@ vi.mock('@/utils/fs/protectedLocalState', async importOriginal => {
     return await actual.writeProtectedLocalStateFileAtomic(...args);
   } };
 });
-// Isolate only the OS-user startup lock of the Codex client.
-vi.mock('node:os', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:os')>();
-  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: process.env.TMPDIR || actual.userInfo().homedir }) };
-});
-
 let home: string;
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'happier-run-end-'));
@@ -35,52 +29,67 @@ beforeEach(() => {
   reloadConfiguration();
 });
 afterEach(() => {
+  disk.refuseNext = false;
   disk.slow = async () => {};
   vi.unstubAllEnvs();
   reloadConfiguration();
   rmSync(home, { recursive: true, force: true });
 });
 
-it('saves the end of a Run again when the disk refused it the first time', async () => {
+it('saves the answer at shutdown after the disk refused a checkpoint', async () => {
   await withCodexEngine(async engine => {
     const conversation = await startRun(engine, 'First message');
-    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
-    await engine.vendor.say('Hello');
-    await engine.vendor.finishTurn();
-    expect((await conversation.outcome()).status).toBe('completed');
-    // The answer is saved a moment after the turn ends.
-    await vi.waitFor(async () => expect((await readRetainedExecutionRunRecords())[0]?.state.latestToolResult).toBeDefined(), { timeout: 15_000 });
-    const savedStatuses = async () => (await readRetainedExecutionRunRecords()).map(record => record.state.status);
-    expect(await savedStatuses()).toEqual(['running']);
-    disk.refuseNext = true;
-    await conversation.dispose();
-    // The Run had answered, so its end keeps that result.
-    await vi.waitFor(async () => expect(await savedStatuses()).toEqual(['succeeded']), { timeout: 15_000 });
-    expect(disk.refuseNext).toBe(false);
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+      await engine.vendor.say('Hello');
+      await vi.waitFor(async () => expect((await readRetainedExecutionRunRecords())[0]?.state.resumeHandle).toBeTruthy(), { timeout: 15_000 });
+      disk.refuseNext = true;
+      await engine.vendor.finishTurn();
+      expect((await conversation.outcome()).status).toBe('completed');
+      await vi.waitFor(() => expect(disk.refuseNext).toBe(false), { timeout: 15_000 });
+    } finally {
+      await conversation.dispose();
+    }
+    await expectSavedAnswer();
   });
 });
 
-it('keeps the first answer of a Run whose host ends before the start is noted on the disk', async () => {
+it('keeps the first answer of a Run whose host ends while a startup checkpoint is waiting on the disk', async () => {
   await withCodexEngine(async engine => {
     const written = Promise.withResolvers<void>();
-    // The disk is slow from the moment the Agent has the message.
-    disk.slow = async () => { if (engine.vendor.prompts.length > 0) await written.promise; };
+    let writeWaiting = false;
+    disk.slow = async () => {
+      if (engine.vendor.prompts.length === 0) return;
+      writeWaiting = true;
+      await written.promise;
+    };
     const conversation = await startRun(engine, 'First message');
-    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
-    await engine.vendor.say('Hello');
-    await engine.vendor.finishTurn();
-    expect((await conversation.outcome()).status).toBe('completed');
-    const ended = conversation.dispose();
     try {
-      await vi.waitFor(() => expect(conversation.readRun()?.status).not.toBe('running'), { timeout: 15_000 });
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+      await vi.waitFor(() => expect(writeWaiting).toBe(true), { timeout: 5_000 });
+      await engine.vendor.say('Hello');
+      await engine.vendor.finishTurn();
+      expect((await conversation.outcome()).status).toBe('completed');
     } finally {
+      const ended = conversation.dispose();
       written.resolve();
       await ended;
     }
-    expect((await readRetainedExecutionRunRecords()).map(({ state }) => ({ status: state.status, answer: state.latestToolResult })))
-      .toEqual([{ status: 'succeeded', answer: 'Hello' }]);
+    await expectSavedAnswer();
   });
 });
+
+async function expectSavedAnswer() {
+  const saved = await readRetainedExecutionRunRecords();
+  expect(saved).toHaveLength(1);
+  expect(saved[0]).toMatchObject({
+    ownerPid: null,
+    state: {
+      status: 'running', turnInFlight: false, latestToolResult: 'Hello',
+      inputTurns: { last: { state: 'completed' } },
+    },
+  });
+}
 
 it('saves an interrupted Run as host loss and resumes its vendor conversation', async () => {
   await withCodexEngine(async engine => {

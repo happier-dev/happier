@@ -14,6 +14,7 @@ import { resolveSessionScmScopeFromState } from './domains/managedSessionScmScop
 import type { StorageState } from './types';
 import { readScmSnapshotCounts, retainScmEntriesDemand, type ScmEntriesDemandSlot } from '@/scm/refresh/scmEntriesDemand';
 import { scmStatusSync } from '@/scm/scmStatusSync';
+import { selectScmChangedPaths } from '@/scm/scmStatusFiles';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { ALWAYS_ACTIVE, useActiveGatedExternalStore, type ActiveSignal } from '@/utils/react/activeGatedExternalStore';
@@ -191,9 +192,15 @@ export function useWorkspaceScmStatus(scope: WorkspaceScopeBase | null) {
 
 /** The workspace snapshot with its changed-file list; presenting it is list demand (see the Session hook). */
 export function useWorkspaceScmSnapshot(scope: WorkspaceScopeBase | null, entriesPageSize?: number) {
-    useScmEntriesDemand(scope ? { kind: 'workspace', scope } : null, useLayoutPresentationActive(), entriesPageSize);
+    return useWorkspaceScmList(scope, useLayoutPresentationActive(), entriesPageSize).list;
+}
+
+function useWorkspaceScmList(scope: WorkspaceScopeBase | null, presented: boolean, entriesPageSize?: number) {
+    useScmEntriesDemand(scope ? { kind: 'workspace', scope } : null, presented, entriesPageSize);
     const snapshot = useScmValue(scope, state => scope ? state.getWorkspaceScmSnapshot(scope) : null);
-    return useHeldScmList(scope ? tryBuildWorkspaceCacheKey(scope) : null, snapshot, entriesPageSize);
+    const workspaceKey = scope ? tryBuildWorkspaceCacheKey(scope) : null;
+    const list = useHeldScmList(workspaceKey, snapshot, entriesPageSize);
+    return { snapshot, list, workspaceKey };
 }
 
 /** One row's page: the file view reads its own change, so it never widens a shared list's page. */
@@ -207,31 +214,61 @@ const FILE_ROW_ENTRIES_PAGE_SIZE = 1;
  * "not loaded yet", not "no changes". A row a later refresh drops is asked for again; an absent
  * (unchanged) row is asked for once per change in the checkout's counts.
  */
-export function useWorkspaceScmFileSnapshot(scope: WorkspaceScopeBase | null, path: string) {
-    const snapshot = useWorkspaceScmSnapshot(scope, FILE_ROW_ENTRIES_PAGE_SIZE);
+export function useWorkspaceScmFileSnapshot(scope: WorkspaceScopeBase | null, path: string, active = true) {
+    const presented = useLayoutPresentationActive();
+    const { snapshot: latest, list: snapshot, workspaceKey } = useWorkspaceScmList(scope, presented, FILE_ROW_ENTRIES_PAGE_SIZE);
     const entry = React.useMemo(() => snapshot?.entries.find(row => row.path === path) ?? null, [path, snapshot]);
-    const complete = Boolean(snapshot && snapshot.entriesPage?.nextCursor == null);
-    const workspaceKey = scope ? tryBuildWorkspaceCacheKey(scope) : null;
+    const complete = Boolean(snapshot && !snapshot.detail && snapshot.entriesPage?.nextCursor == null);
     const countsKey = snapshot ? JSON.stringify(snapshot.totals) : '';
     const requestKey = workspaceKey && snapshot && !complete ? `${workspaceKey}\n${path}\n${countsKey}` : null;
     const [answered, setAnswered] = React.useState<Readonly<{ key: string; absent: boolean }> | null>(null);
     const knownAbsent = requestKey !== null && answered?.key === requestKey && answered.absent;
     const needsRow = requestKey !== null && entry === null && !knownAbsent;
-    const presented = useLayoutPresentationActive();
     const scopeRef = React.useRef(scope);
     scopeRef.current = scope;
     React.useEffect(() => {
         const current = scopeRef.current;
+        if (!workspaceKey || !presented || !active || !current) return;
+        const release = scmStatusSync.retainAutoRefresh({ scope: current, intervalMs: 0, refreshOnRetain: false });
+        if (!getStorage().getState().getWorkspaceScmSnapshot(current)) {
+            void scmStatusSync.ensureWorkspaceFreshForMountAndAwait(current, { detail: 'summary' });
+        }
+        return release;
+    }, [active, presented, workspaceKey]);
+    React.useEffect(() => {
+        const current = scopeRef.current;
         if (!needsRow || !presented || !requestKey || !current) return;
         let live = true;
-        void scmStatusSync.loadWorkspaceEntries(current, FILE_ROW_ENTRIES_PAGE_SIZE, path).finally(() => {
-            if (!live) return;
+        void scmStatusSync.loadWorkspaceEntries(current, FILE_ROW_ENTRIES_PAGE_SIZE, path).then(confirmed => {
+            if (!live || !confirmed) return;
             const rows = getStorage().getState().getWorkspaceScmSnapshot(current)?.entries;
             setAnswered({ key: requestKey, absent: !rows?.some(row => row.path === path) });
         });
         return () => { live = false; };
     }, [needsRow, presented, requestKey, path]);
-    return { snapshot, entry, entryKnown: entry !== null || complete || knownAbsent };
+    const loadNextChangedPath = React.useCallback(async () => {
+        const current = scopeRef.current;
+        if (!current) return null;
+        const read = () => getStorage().getState().getWorkspaceScmSnapshot(current);
+        const initial = read();
+        if (!initial || initial.detail) return null;
+        const held = new Set(selectScmChangedPaths(initial));
+        let cursor = initial.entriesPage?.nextCursor;
+        while (cursor != null && await scmStatusSync.loadWorkspaceEntries(current, FILE_ROW_ENTRIES_PAGE_SIZE)) {
+            const next = read();
+            if (!next || next.detail) return null;
+            const path = selectScmChangedPaths(next).find(candidate => !held.has(candidate));
+            if (path) return path;
+            // A direct lookup can already hold a row that belongs to this page.
+            const nextCursor = next.entriesPage?.nextCursor;
+            if (nextCursor === cursor) break;
+            cursor = nextCursor;
+        }
+        return null;
+    }, []);
+    // A summary can report a newer content revision while the list still supplies the file row.
+    return { snapshot, fetchedAt: latest?.fetchedAt, entry, entryKnown: entry !== null || complete || knownAbsent,
+        loadNextChangedPath: active && presented && snapshot?.entriesPage?.nextCursor != null ? loadNextChangedPath : undefined };
 }
 
 /** Counts, branch and repository facts of a workspace (headers, Checkouts): no list demand. */

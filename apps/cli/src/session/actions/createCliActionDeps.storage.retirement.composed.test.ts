@@ -199,11 +199,16 @@ it.each(['catalog', 'scan'] as const)('retires reviewed main/common checkouts an
 
         censusAvailable = true;
         await invoke('machines.storage.size.refresh');
-        const common = (await category()).items.find(item => item.path === join(repo, '.git'))!;
-        const commonMoved = await move(await check(common.itemId, common.path));
-        expect(commonMoved.outcomes[0]?.status).toBe('moved');
-        expect(await readFile(join(repo, 'file'), 'utf8')).toBe('changed again');
-        expect((await undo(commonMoved.batchId)).outcomes[0]?.status).toBe('restored');
-        expect(await git(dependent, 'branch', '--show-current')).toBe('dependent');
+        const commonPath = join(repo, '.git');
+        // Worktrees lists checkouts only. A disk scan can still name the repository's own folder.
+        if (source === 'catalog') {
+            expect((await category()).items.map(item => item.path)).not.toContain(commonPath);
+        } else {
+            const commonMoved = await move(await check(commonPath, commonPath));
+            expect(commonMoved.outcomes[0]?.status).toBe('moved');
+            expect(await readFile(join(repo, 'file'), 'utf8')).toBe('changed again');
+            expect((await undo(commonMoved.batchId)).outcomes[0]?.status).toBe('restored');
+            expect(await git(dependent, 'branch', '--show-current')).toBe('dependent');
+        }
     } finally { routes.dispose(); summary.stop(); await sampler.stop(); await disposeNative(); await rm(scratch, { recursive: true, force: true }); }
 }, 120_000);

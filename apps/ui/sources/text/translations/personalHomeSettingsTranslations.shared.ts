@@ -17,6 +17,10 @@ export type OperationOutcomeCopy = Readonly<{
     erasePartialTitle: string;
     eraseOutcomeSummary: (counts: EraseOutcomeCounts) => string;
     eraseNotPerformed: string;
+    updateUnfinishedSubtitle: string;
+    goBackAction: (params: Readonly<{ version: string }>) => string;
+    goBackSubtitle: (params: Readonly<{ time: string }>) => string;
+    goBackConfirm: (params: Readonly<{ time: string }>) => string;
     eraseBlockedBackupMismatch: string;
     eraseBlockedIdentityUnknown: string;
     eraseVerificationDetail: string;
@@ -177,6 +181,10 @@ export const operationOutcomeEnglish = { en: {
         eraseOutcomeSummary: ({ removed, remaining }) => `Removed ${removed} ${removed === 1 ? 'item' : 'items'}`
             + (remaining > 0 ? `; ${remaining} could not be removed` : ''),
         eraseNotPerformed: 'Nothing was deleted',
+        updateUnfinishedSubtitle: 'The last update didn’t finish. Try it again.',
+        goBackAction: ({ version }) => `Go back to version ${version}`,
+        goBackSubtitle: ({ time }) => `With this Home’s data from ${time}`,
+        goBackConfirm: ({ time }) => `Everything saved in this Home since ${time} will be lost.`,
         eraseBlockedBackupMismatch: 'This backup is from a different Home.',
         eraseBlockedIdentityUnknown: 'Happier couldn’t confirm this backup matches this Home.',
         eraseVerificationDetail: 'Verification',

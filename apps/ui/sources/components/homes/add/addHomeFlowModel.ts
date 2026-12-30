@@ -5,8 +5,8 @@ export type AddHomePath = 'service' | 'other_service' | 'direct' | 'use_service_
 export type AddHomePane =
     | Readonly<{ pane: 'service' | 'use_service_as_home' | 'server_home' }>
     | Readonly<{ pane: 'other_service' | 'direct'; initialAddress?: string }>
-    /** `address`: what the person connected with, which Back puts into the field again. */
-    | Readonly<{ pane: 'home_sign_in'; profile: ServerProfile; address: string }>;
+    /** `address`: what the person connected with, which Back puts into the field again; none for a Home just set up. */
+    | Readonly<{ pane: 'home_sign_in'; profile: ServerProfile; address?: string }>;
 export type AddHomePathAvailability =
     | Readonly<{ id: 'service'; state: 'ready' | 'checking' }>
     | Readonly<{ id: 'service'; state: 'unavailable'; reason: 'unreachable' | 'unsupported' }>
@@ -54,7 +54,7 @@ export function resolveAddHomePaths(input: AddHomeAvailabilityInput | WelcomeHom
 export type AddHomeTransition =
     | Readonly<{ kind: 'choose_path'; path: AddHomePath }>
     | Readonly<{ kind: 'connect_as_home'; address: string }>
-    | Readonly<{ kind: 'home_connected'; profile: ServerProfile; address: string }>
+    | Readonly<{ kind: 'home_connected'; profile: ServerProfile; address?: string }>
     | Readonly<{ kind: 'back' }>;
 
 export function transitionAddHomePane(state: AddHomePane, transition: AddHomeTransition): AddHomePane {

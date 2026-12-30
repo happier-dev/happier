@@ -95,6 +95,7 @@ export const en = {
         },
         states: {
             exited: ({ title }: { title: string }) => `${title} exited`,
+            detached: "You left this shell. It keeps running.",
             offlineRunning: "Commands there may still be running.",
             asleepNothingRuns: "Nothing runs there until it starts again.",
             offlineEmpty: 'You can open a terminal when the Machine is back.',

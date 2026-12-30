@@ -11,8 +11,9 @@ import { PromptStackEntryRow } from '@/components/settings/prompts/stacks/Prompt
 import {
   promptStackEntryHref,
   promptStackEntryTitle,
-  usePromptStackEntryPresentations,
+  isPromptStackEntryUnavailable, usePromptStackEntryPresentations,
 } from '@/components/settings/prompts/stacks/promptStackEntryPresentation';
+import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { usePrivateAttachedDocumentShareOffer } from '@/components/sharing/documents/usePrivateAttachedDocumentShareOffer';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import {
@@ -83,6 +84,8 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
 
 
   const hasSource = shared.status !== 'none';
+  const canAddPersonal = !hasSource && personal.available;
+  const pickerLayer = picking === 'personal' && !canAddPersonal ? null : picking;
   const { entry: memory, layer: memoryLayer, resolved: memoryResolved,
     attachmentStatus: memoryAttachmentStatus } = React.useMemo(
     () => selectProjectMemoryEntry({ hasSource, sharedEntries: shared.entries, personalEntries: personal.entries, presentations }),
@@ -98,11 +101,11 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
   );
 
   const settle = React.useCallback(
-    (run: Promise<ProjectContextOutcome>, tag: string) => {
+    (run: Promise<ProjectContextOutcome>, tag: string, isCurrent?: () => boolean) => {
       setRefusal(null);
       fireAndForget(
         run.then((outcome) => {
-          if (outcome === 'conflict' || outcome === 'refused') setRefusal(outcome);
+          if ((outcome === 'conflict' || outcome === 'refused') && isCurrent?.() !== false) setRefusal(outcome);
         }),
         { tag },
       );
@@ -145,35 +148,82 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
 
   const openShare = shareOffers.open;
 
+  const latest = React.useRef({ shared, personal });
+  React.useLayoutEffect(() => { latest.current = { shared, personal }; }, [personal, shared]);
+  // The removal notice and its inverse belong to this visit to the Project's Context.
+  const removedNotice = `project-context-removed:${projectRef.serverId}:${projectRef.projectKey}`;
+  const sourceId = props.workspaceRef.source?.sourceId;
+  const removalScope = React.useRef<symbol | null>(null);
+  React.useLayoutEffect(() => {
+    removalScope.current = Symbol();
+    return () => {
+      removalScope.current = null;
+      retirePresentationNotice(removedNotice);
+    };
+  }, [removedNotice, sourceId]);
+
+  /** Attaches the same entry again, with its switch and budget, in front of the document it stood before. */
+  const restore = React.useCallback(async (
+    layer: Layer,
+    entry: PromptStackEntryV1,
+    nextId: string | undefined,
+    isCurrent: () => boolean,
+  ): Promise<ProjectContextOutcome> => {
+    const { placement } = entry;
+    if (placement !== 'system_append') return 'refused';
+    const authoredEntry = { ...entry, placement };
+    const attached = layer === 'shared'
+      ? await latest.current.shared.update({ kind: 'attach', attachment: { purpose: 'context', entry: authoredEntry } })
+      : await latest.current.personal.update({ kind: 'attach', entry: authoredEntry });
+    if (attached !== 'applied' || !isCurrent() || !nextId || !latest.current[layer].entries.some(({ id }) => id === nextId)) return attached;
+    return layer === 'shared'
+      ? latest.current.shared.update({ kind: 'reorder', attachmentId: entry.id, beforeId: nextId })
+      : latest.current.personal.update({ kind: 'reorder', entryId: entry.id, siblingId: nextId, position: 'before' });
+  }, []);
+
   const remove = React.useCallback(
     (layer: Layer, entry: PromptStackEntryV1, title: string) => {
+      const scope = removalScope.current;
+      if (scope === null) return;
+      const isCurrent = () => removalScope.current === scope;
+      // Only a document this viewer can read can be attached again, so only then does Undo take the question's place.
+      const restorable = presentations.status(entry) === 'ready';
+      const { entries: before } = layer === 'shared' ? shared : personal;
+      const nextId = before[before.findIndex(({ id }) => id === entry.id) + 1]?.id;
       fireAndForget(
         (async () => {
-          const confirmed = await Modal.confirm(
+          if (!restorable && !await Modal.confirm(
             t('contextPages.project.removeTitle', { document: title }),
             t('contextPages.project.removeBody'),
             {
               confirmText: t('common.remove'),
               destructive: true,
             },
-          );
-          if (!confirmed) return;
+          )) return;
+          if (!isCurrent()) return;
           shareOffers.clear(entry.ref.artifactId);
-          settle(
-            layer === 'shared'
-              ? shared.update({
-                  kind: 'detach',
-                  purpose: 'context',
-                  attachmentId: entry.id,
-                })
-              : personal.update({ kind: 'detach', entryId: entry.id }),
-            'ProjectContext.detach',
-          );
+          const removal = layer === 'shared'
+            ? shared.update({
+                kind: 'detach',
+                purpose: 'context',
+                attachmentId: entry.id,
+              })
+            : personal.update({ kind: 'detach', entryId: entry.id });
+          settle(removal, 'ProjectContext.detach', isCurrent);
+          if (await removal !== 'applied' || !restorable || !isCurrent()) return;
+          publishPresentationNotice({ key: removedNotice, severity: 'info', emphasis: title,
+            message: t('contextPages.project.removed', { document: title }),
+            undo: {
+              label: t('common.undo'),
+              run: () => {
+                if (isCurrent()) settle(restore(layer, entry, nextId, isCurrent), 'ProjectContext.undoRemove', isCurrent);
+              },
+            } });
         })(),
         { tag: 'ProjectContext.remove' },
       );
     },
-    [personal, settle, shareOffers.clear, shared],
+    [personal, presentations, removedNotice, restore, settle, shareOffers.clear, shared],
   );
 
   const move = React.useCallback(
@@ -247,7 +297,7 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
       const presentationStatus = presentations.status(entry);
       const rowTestID = `${testID}.${layer}.${entry.id}`;
       // A document this viewer was not granted: one honest row, without its title or contents.
-      if (presentationStatus === 'unavailable') {
+      if (isPromptStackEntryUnavailable(presentationStatus)) {
         const locked = presentations.locked(entry);
         const hiddenTitle = locked?.title ?? t('contextPages.project.privateDocument');
         return (
@@ -397,6 +447,7 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
       />
       <ProjectCapabilitiesSection
         testID={`${testID}.capabilities`}
+        serverId={projectRef.serverId}
         projectKey={projectRef.projectKey}
         projectName={projectName}
         teamName={teamName}
@@ -473,10 +524,7 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
           onDismiss={shareOffers.dismiss}
         />
       ) : null}
-      {/* "Only yours" is a teammate's own layer beside the team's (lab `c-ctx R`). Whoever manages the
-          team project adds to the team list above, so the section appears for them only while it
-          still holds documents they once kept here: those must stay reachable. */}
-      {hasSource && shared.canManage && personalDocuments.length === 0 ? null : <ItemGroup
+      {hasSource && personalDocuments.length === 0 ? null : <ItemGroup
         title={
           hasSource
             ? t('contextPages.project.onlyYoursTitle')
@@ -484,13 +532,11 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
         }
         description={
           hasSource
-            ? t('contextPages.project.onlyYoursDescription', {
-                project: projectName,
-              })
+            ? t('contextPages.project.onlyYoursDescription')
             : t('contextPages.project.attachedDescriptionPersonal')
         }
         action={
-          personal.available ? (
+          canAddPersonal ? (
             <View ref={personalAddRef} collapsable={false}>
               <SectionActionButton
                 testID={`${testID}.personal.add`}
@@ -509,22 +555,18 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
             testID={`${testID}.personal.empty`}
             mode="info"
             showChevron={false}
-            title={
-              hasSource
-                ? t('contextPages.project.onlyYoursEmpty')
-                : t('contextPages.project.attachedEmpty')
-            }
+            title={t('contextPages.project.attachedEmpty')}
           />
         ) : null}
       </ItemGroup>}
-      {picking ? (
+      {pickerLayer ? (
         <PromptStackDocumentMenu
-          testID={`${testID}.${picking}.picker`}
-          anchorRef={picking === 'shared' ? sharedAddRef : personalAddRef}
+          testID={`${testID}.${pickerLayer}.picker`}
+          anchorRef={pickerLayer === 'shared' ? sharedAddRef : personalAddRef}
           serverId={model.serverId}
           attachedRefs={attachedRefs}
           onClose={() => setPicking(null)}
-          onPick={(ref, title) => attach(picking, ref, title)}
+          onPick={(ref, title) => attach(pickerLayer, ref, title)}
         />
       ) : null}
     </ItemList>

@@ -1,7 +1,9 @@
 import type {
+  ActiveServerAuthReadiness,
   CredentialReadinessState,
   MachineRegistrationState,
 } from '@/auth/resolveActiveServerAuthReadiness';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export type SetupReadinessDecision =
   | Readonly<{ kind: 'select-home' }>
@@ -15,11 +17,14 @@ export type SetupReadinessDecision =
  */
 export function decideSetupReadiness(params: Readonly<{
   credentialState: CredentialReadinessState;
+  credentialReason?: ActiveServerAuthReadiness['credentialReason'];
   machineRegistrationState: MachineRegistrationState;
   hasExplicitTarget: boolean;
 }>): SetupReadinessDecision {
   if (params.credentialState === 'unknown') {
-    return { kind: 'home-unavailable' };
+    return params.credentialReason === 'HOME_CREDENTIAL_DESTINATION_UNVERIFIED'
+      ? { kind: 'authenticate', reason: 'sign-in' }
+      : { kind: 'home-unavailable' };
   }
   if (params.credentialState === 'valid') {
     return params.machineRegistrationState === 'server-confirmed'
@@ -72,12 +77,12 @@ export function buildSetupPlan(params: Readonly<{
         ...materialArgs,
         '--no-daemon-start',
       ],
-      display: `happier auth login --wait-timeout ${SETUP_AUTH_WAIT_TIMEOUT_SECONDS}${methodArgs.length > 0 ? ' --method web' : ''}${materialArgs.length > 0 ? ' --recover-account-material' : ''}`,
+      display: `${readCliToolName()} auth login --wait-timeout ${SETUP_AUTH_WAIT_TIMEOUT_SECONDS}${methodArgs.length > 0 ? ' --method web' : ''}${materialArgs.length > 0 ? ' --recover-account-material' : ''}`,
     });
   }
   if (params.includeDaemon) {
-    steps.push({ id: 'daemon_install', argv: ['service', 'install'], display: 'happier service install' });
-    steps.push({ id: 'daemon_start', argv: ['service', 'start'], display: 'happier service start' });
+    steps.push({ id: 'daemon_install', argv: ['service', 'install'], display: `${readCliToolName()} service install` });
+    steps.push({ id: 'daemon_start', argv: ['service', 'start'], display: `${readCliToolName()} service start` });
   }
   const includeProviders = !params.skipProviders
     && (params.installedAgentIds.length === 0 || params.providers.length > 0);
@@ -88,8 +93,8 @@ export function buildSetupPlan(params: Readonly<{
       id: 'agents_setup',
       argv: ['agents', 'setup', ...providerArgv, ...yesArgv],
       display: providerArgv.length > 0
-        ? `happier agents setup ${params.providers.map((id) => `--provider ${id}`).join(' ')}${params.assumeYes ? ' --yes' : ''}`
-        : `happier agents setup${params.assumeYes ? ' --yes' : ''}`,
+        ? `${readCliToolName()} agents setup ${params.providers.map((id) => `--provider ${id}`).join(' ')}${params.assumeYes ? ' --yes' : ''}`
+        : `${readCliToolName()} agents setup${params.assumeYes ? ' --yes' : ''}`,
     });
   }
   return { serverUrl, steps };

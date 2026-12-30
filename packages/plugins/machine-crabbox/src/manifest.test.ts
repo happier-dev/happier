@@ -168,7 +168,7 @@ describe('Crabbox lazy family authoring', () => {
     expect(await checkCrabboxCoordinator(context)).toMatchObject({ available: true });
     const launch = { backendId: 'aws', transport: 'coordinator', namespace: 'test-org', target: 'linux',
       nativeImageId: 'ami-reviewed', nativeSizeId: 'm7i.large', ttlSeconds: 5400, idleTimeoutSeconds: 1800 };
-    expect(await runtime.handlers.get('options')!(launch, context)).toMatchObject({ base: { available: true, launch } });
+    expect(await runtime.handlers.get('options')!(launch, context)).toMatchObject({ base: { available: true, launch, billing: { location: 'cloud' } } });
     const unavailable: PluginInvocationContext = { ...context, services: { ...runtime.context.services,
       connectedAccounts: { ...context.services.connectedAccounts, getBinding: async () => null },
       get managedServices() { localReads++; throw new Error('coordinator has no local process host'); },
@@ -341,6 +341,55 @@ describe('Crabbox lazy family authoring', () => {
     expect(JSON.stringify(result)).not.toContain('private');
   });
 
+  it('keeps the submitted coordinator lease through throttled and mismatched reads before binding the exact lease', async () => {
+    const runtime = await coordinatorRoles({ status: 201, body: {} });
+    let reads = 0;
+    const context: PluginInvocationContext = { ...runtime.context, services: { ...runtime.context.services,
+      http: { request: async request => {
+        if (request.method === 'GET') {
+          reads++;
+          if (reads <= 2) {
+            runtime.requests.push({ url: request.url, method: request.method });
+            const body = reads === 1 ? { error: 'rate_limited' } : { lease: {
+              id: 'cbx_0123456789ab', provider: 'aws', org: 'test-org', state: 'active', keep: true, cloudID: 'i-other',
+            } };
+            return { finalUrl: request.url, status: reads === 1 ? 429 : 200, headers: {},
+              body: new TextEncoder().encode(JSON.stringify(body)) };
+          }
+        }
+        return runtime.context.services.http.request(request);
+      } },
+    } };
+    const accepted = CRABBOX_ROLE_SCHEMAS.acquireResult.parse(await runtime.handlers.get('acquire')!({
+      launch: { backendId: 'aws', transport: 'coordinator', namespace: 'test-org', target: 'linux',
+        nativeImageId: 'ami-test', nativeSizeId: 'm7i.large', ttlSeconds: 5400, idleTimeoutSeconds: 1800 },
+      managedId: 'host-managed-row', bootstrapPublicKey: 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQExample',
+    }, context));
+    expect(accepted).toMatchObject({ kind: 'pending', nativeOperationRef: { value: { leaseId: runtime.leaseId } } });
+    if (accepted.kind !== 'pending') throw new Error('Missing retained lease');
+    const recover = () => runtime.handlers.get('reconcile')!({ nativeOperation: accepted.nativeOperationRef.value }, context);
+    await expect(recover()).resolves.toMatchObject({ kind: 'pending', nativeOperationRef: accepted.nativeOperationRef });
+    await expect(recover()).resolves.toMatchObject({ kind: 'pending', nativeOperationRef: accepted.nativeOperationRef });
+    await expect(recover()).resolves.toMatchObject({ kind: 'bound',
+      resource: { value: { leaseId: runtime.leaseId, nativeInstanceId: 'i-exact' } } });
+    expect(runtime.requests.map(request => request.method)).toEqual(['PUT', 'GET', 'GET', 'GET']);
+  });
+
+  it('retains the identity of a successful coordinator allocation that has already ended', async () => {
+    const leaseId = `cbx_${createHash('sha256').update('host-managed-row').digest('hex').slice(0, 12)}`;
+    const runtime = await coordinatorRoles({ status: 201, body: { lease: {
+      id: leaseId, provider: 'aws', org: 'test-org', state: 'released', keep: true, cloudID: 'i-ended',
+      cleanupStatus: 'complete', cleanupCompletedAt: '2026-10-08T12:01:00Z', releaseDeletesServer: true,
+    } } });
+    const result = await runtime.handlers.get('acquire')!({
+      launch: { backendId: 'aws', transport: 'coordinator', namespace: 'test-org', target: 'linux',
+        nativeImageId: 'ami-test', nativeSizeId: 'm7i.large', ttlSeconds: 5400, idleTimeoutSeconds: 1800 },
+      managedId: 'host-managed-row', bootstrapPublicKey: 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQExample',
+    }, runtime.context);
+    expect(result).toMatchObject({ kind: 'bound', resource: { value: { leaseId, nativeInstanceId: 'i-ended' } } });
+    expect(runtime.requests.map(request => request.method)).toEqual(['PUT']);
+  });
+
   it.each(['inspect', 'destroy', 'bootstrap', 'reconcile'] as const)('retains observed HTTP cause through the sibling %s reader', async role => {
     const runtime = await coordinatorRoles();
     const context: PluginInvocationContext = { ...runtime.context, services: { ...runtime.context.services,
@@ -430,7 +479,7 @@ describe('Crabbox lazy family authoring', () => {
     expect(runtime.requests.map(request => request.method)).toEqual(['PUT']);
   });
 
-  it('admits direct retained local-container acquisition through the host temporary credential-file owner', async () => {
+  it.each(['lost warmup reply', 'failed inspect'] as const)('retains the direct local-container lease after %s through the host temporary credential-file owner', async failure => {
     vi.stubEnv('PATH', '/qualified/native-tools');
     vi.stubEnv('Path', 'C:\\qualified\\native-tools');
     vi.stubEnv('SystemRoot', 'C:\\Windows');
@@ -446,7 +495,10 @@ describe('Crabbox lazy family authoring', () => {
         systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'crabbox' }, executablePath: '/native/crabbox' }) },
         run: async (request: { args: readonly string[]; cwd: unknown; env: Readonly<Record<string, string>> }) => {
           requests.push(request);
-          if (request.args[0] === 'warmup') throw new Error('reply lost after allocation');
+          if (request.args[0] === 'warmup' && failure === 'lost warmup reply') throw new Error('reply lost after allocation');
+          if (request.args[0] === 'inspect' && failure === 'failed inspect' && requests.length === 2) {
+            throw new PluginError({ code: 'plugin_exec_native_launch_unavailable' });
+          }
           return { termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
             stdout: new TextEncoder().encode(JSON.stringify({ id: runtime.leaseId, provider: 'local-container', target: 'linux',
               serverId: 'a'.repeat(64), state: 'ready', sshHost: '127.0.0.1', sshPort: '2222', sshUser: 'crabbox',
@@ -467,13 +519,17 @@ describe('Crabbox lazy family authoring', () => {
       nativeSizeId: 'retained-cloud-size', gcpProject: 'retained-project', gcpZone: 'retained-zone', location: 'retained-location' }, context));
     const projected = projectMachineProvisionerSelectionV1({ options, selection: {}, launchSchema: CrabboxLaunchV1Schema.jsonSchema });
     expect(options.base).toMatchObject({ guestPlatform: 'linux', enrollmentRole: 'sandbox' });
-    expect(projected).toMatchObject({ kind: 'ready', guestPlatform: 'linux', enrollmentRole: 'sandbox', launch: selected });
+    expect(projected).toMatchObject({ kind: 'ready', guestPlatform: 'linux', enrollmentRole: 'sandbox', billing: { location: 'local' }, launch: selected });
     if (projected.kind !== 'ready') throw new Error('Reviewed local resources unavailable');
     const acquired = await runtime.handlers.get('acquire')!({ launch: projected.launch, managedId: 'host-managed-row',
       bootstrapPublicKey: 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQExample host-owned' }, context);
     expect(acquired).toMatchObject({ kind: 'pending', nativeOperationRef: { value: { transport: 'direct', backendId: 'local-container', leaseId: runtime.leaseId } } });
     const resource = { transport: 'direct', backendId: 'local-container', namespace: 'test-org', leaseId: runtime.leaseId, localContainerRuntime: 'podman' };
-    expect(CRABBOX_ROLE_SCHEMAS.acquireResult.parse(await runtime.handlers.get('reconcile')!({ correlation: { managedId: 'host-managed-row', requestId: 'retained-request', launch: selected } }, context)))
+    const retained = CRABBOX_ROLE_SCHEMAS.acquireResult.parse(acquired);
+    if (retained.kind !== 'pending') throw new Error('Expected retained lease');
+    const recovery = failure === 'failed inspect' ? { nativeOperation: retained.nativeOperationRef.value }
+      : { correlation: { managedId: 'host-managed-row', requestId: 'retained-request', launch: projected.launch } };
+    expect(CRABBOX_ROLE_SCHEMAS.acquireResult.parse(await runtime.handlers.get('reconcile')!(recovery, context)))
       .toMatchObject({ kind: 'bound', resource: { value: { ...resource, nativeInstanceId: 'a'.repeat(64) } } });
     expect(deliveries).toEqual([`native/crabbox/testboxes/${runtime.leaseId}/id_ed25519`, `native/crabbox/testboxes/${runtime.leaseId}/id_ed25519`]);
     expect(requests[0]).toMatchObject({ cwd: '/plugin-data/native', env: { XDG_STATE_HOME: '/plugin-data/native' } });
@@ -481,10 +537,33 @@ describe('Crabbox lazy family authoring', () => {
     expect(requests[0].env).not.toHaveProperty('CRABBOX_COORDINATOR');
     expect(requests[0].env).not.toHaveProperty('AWS_ACCESS_KEY_ID');
     expect(requests[0].args).toEqual(expect.arrayContaining(['warmup', '--lease-id', runtime.leaseId, '--keep', '--local-container-image', selected.nativeImageId]));
-    expect(requests[1].args).toEqual(['inspect', '--provider', 'local-container', '--id', runtime.leaseId, '--local-container-runtime', 'podman', '--json']);
+    expect(requests.map(request => request.args[0])).toEqual(failure === 'failed inspect' ? ['warmup', 'inspect', 'inspect'] : ['warmup', 'inspect']);
+    expect(requests.at(-1)?.args).toEqual(['inspect', '--provider', 'local-container', '--id', runtime.leaseId, '--local-container-runtime', 'podman', '--json']);
     expect(requests.every(request => !request.args.includes('run') && !request.args.includes('--script-stdin'))).toBe(true);
     expect(runtime.requests).toEqual([]);
     } finally { vi.unstubAllEnvs(); }
+  });
+
+  it('inspects an early bound coordinator lease after allocation and still rejects a mismatched physical ID', async () => {
+    const runtime = await coordinatorRoles();
+    let allocating = true;
+    const context = { ...runtime.context, services: { ...runtime.context.services,
+      http: { request: async request => allocating
+        ? { finalUrl: request.url, status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+            lease: { id: runtime.leaseId, provider: 'aws', org: 'test-org', state: 'provisioning', keep: true },
+          })) }
+        : runtime.context.services.http.request(request) },
+    } };
+    const nativeOperation = { transport: 'coordinator', backendId: 'aws', namespace: 'test-org', leaseId: runtime.leaseId };
+    const bound = CRABBOX_ROLE_SCHEMAS.acquireResult.parse(await runtime.handlers.get('reconcile')!({ nativeOperation }, context));
+    if (bound.kind !== 'bound') throw new Error('Expected the coordinator lease to bind while provisioning');
+    expect(bound.resource.value).toEqual(nativeOperation);
+    allocating = false;
+    const inspect = runtime.handlers.get('inspect')!;
+    expect(await inspect({ resource: bound.resource.value }, context)).toMatchObject({ availability: 'present' });
+    expect(await inspect({ resource: { ...bound.resource.value, nativeInstanceId: 'i-other' } }, context))
+      .toMatchObject({ availability: 'unavailable' });
+    expect(runtime.requests.map(request => request.method)).toEqual(['GET', 'GET']);
   });
 
   it('recovers a submitted coordinator lease read-only and uses the same private SSH reference and exact cleanup', async () => {

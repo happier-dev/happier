@@ -59,7 +59,8 @@ describe('sessionControl.sessionsHttp authentication status handling', () => {
       resolveAuthorizationHeaders: () => ({ [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'fixture' }),
     })).rejects.toMatchObject({
       errorCode: 'action_forbidden',
-      error: `action_forbidden (home_signed_authorization_rejected:${phase})`,
+      error: phase === 'verification_purpose' ? expect.stringMatching(/^Home refused a request outside the scope of this approved Action\./)
+          : `action_forbidden (home_signed_authorization_rejected:${phase})`,
       failureCause: { phase: `home.authorization.${phase}`, httpStatus: status },
     });
     expect(send).toHaveBeenCalledTimes(1);
@@ -289,6 +290,7 @@ describe('sessionControl.sessionsHttp authentication status handling', () => {
       agentState: null,
       agentStateVersion: 0,
       dataEncryptionKey: null,
+      encryptionMode: 'plain',
     };
     const post = vi.spyOn(axios, 'post')
       .mockResolvedValueOnce({ status: 200, data: { session, created: false } } as never)

@@ -1,29 +1,23 @@
-// Round 11 · Terminal. Copy: locked Neon Copy Sheet r11/copy/terminal.md, verbatim.
-// Accuracy & asset inventory: r11/briefs/terminal-complete-inventory.md.
-// Strict boundaries: zero Without/With strip, zero Gemini CLI (Antigravity everywhere), zero GPL Termux app claims,
-// zero Find-on-Ghostty/Termux claims, zero leeroy, zero .ch-new purple badges, zero fake placeholder boxes.
-
-export const ECOSYSTEM_FOOTNOTE = 'Ships with bundled zellij on macOS, Linux, and Windows, native terminal support with no extra setup, and native Ghostty and Termux mobile renderers.';
-
-export const CAPABILITY_TAB_MAP = {
-  'Jump across every terminal (⌘J / ⌥J)': 'jump',
-  'Find in terminal output (⌘F)': 'find',
-  'Local address pills & package scripts': 'local',
-  'Native GhosttyKit & Termux renderers': 'native',
-  'happier attach & happier resume': 'attach',
-  'E2EE byte-stream replay & offline hold': 'offline',
-  'Standalone Machine & Login shells': 'attach',
-};
+// Terminal: your own shells on every computer, on any screen. A live scene opens each chapter (../scenes/terminal); the diagram, the real
+// screenshots and the facts follow it. Copy grounded in apps/docs/content/docs: extras/embedded-terminal, sessions/attach-to-session,
+// sessions/claude-unified-terminal.
+import * as board from '../scenes/terminal/board.js';
+import * as laundry from '../scenes/terminal/laundry.js';
+import * as belly from '../scenes/terminal/belly.js';
+import * as snake from '../scenes/terminal/snake.js';
+import * as meerkats from '../scenes/terminal/meerkats.js';
+import * as beach from '../scenes/terminal/beach.js';
+import * as dock from '../scenes/terminal/dock.js';
+import * as tomb from '../scenes/terminal/tomb.js';
+import * as crepes from '../scenes/terminal/crepes.js';
+import * as tortoise from '../scenes/terminal/tortoise.js';
+import { facts } from '../scenes/markup.js';
 
 const TABS_SHOT = { lab: 'terminal/tabs', size: [2880, 1880] };
 const AGENT_SHOT = { lab: 'terminal/agent-terminal', size: [2882, 1880] };
 const PHONE_SHOT = { lab: 'terminal/phone-390', size: [782, 1688] };
 
-const SPLITS_SHOT = { r11: 'terminal/terminal-splits', size: [2882, 1880] };
-const LIST_SHOT = { r11: 'terminal/terminal-list', size: [2882, 1880] };
-const JUMP_SHOT = { r11: 'terminal/terminal-jump', size: [2880, 1880] };
-const FIND_SHOT = { r11: 'terminal/terminal-find', size: [2880, 1880] };
-const LOCAL_SHOT = { r11: 'terminal/terminal-local', size: [2882, 1880] };
+const SPLITS_SHOT = { r11: 'terminal/terminal-splits-ok', size: [2882, 1880] };
 const STATES_SHOT = { r11: 'terminal/terminal-states', size: [2882, 2650] };
 const MACHINE_SHELL_SHOT = { r11: 'terminal/machine-shell', size: [2882, 1880] };
 const ATTACH_DESK_SHOT = { r11: 'terminal/attach-desk', size: [1840, 1200] };
@@ -178,27 +172,210 @@ const MOBILE_ENV_CODE = {
 };
 
 export default {
+  look: 'scenes',
+  styles: ['scenes'],
   docs: 'https://docs.happier.dev/extras/embedded-terminal',
 
   hero: {
     layout: 'center',
-    title: 'Real shells on your machines, in your session and in your pocket',
-    lede: "Open tabs and splits right under the chat, look into the agent’s own terminal when it asks you something, type comfortably on your phone with a real key row and arrow pad, and pick up the same live session in your own terminal when you get back to your desk.",
-    desk: {
-      ...TABS_SHOT,
-      // The composer and the shell panel under it: the terminal is the subject, the chat above it is context.
-      crop: [668, 930, 2112, 940],
-      alt: 'Tabbed, split embedded terminals running under a Happier agent session chat, with Claude, zsh, and vite tabs.',
-    },
-    narrow: {
-      ...PHONE_SHOT,
-      alt: 'Happier phone terminal showing session tabs, git status output, full-width key rail, and floating D-pad.',
-    },
-    cap: "Tabbed, split shells that keep running when you hide the panel, refresh, or lose Wi-Fi.",
-    disc: '0.5,0.12,1.15',
+    title: 'All your terminals.<br>On any screen.',
+    lede: 'Real shells on every computer you use, in one place: in your session at your desk, and in your pocket with a key row you can type on.',
+    scene: board.html,
+    mount: board.mount,
   },
 
   sections: [
+    {
+      type: 'custom',
+      id: 'tabs-splits',
+      title: 'Walk out.<br>It keeps running.',
+      lede: 'A shell lives on its computer, not in the app. Hide it, reload the page or go home: it runs on, and you come back to the exact line you left.',
+      html: `<article id="spotlights">${laundry.html}</article>${facts([
+        ['Tabs and splits', 'Run tests beside a dev server in a horizontal split (⌘\\), right under the Session chat.'],
+        ['Or one list', 'See what every open shell is doing, or move any terminal into the wide side pane next to your conversation.'],
+        ['Easy on your battery', 'Tabs you are not looking at stop streaming, so idle shells cost nothing on your phone.'],
+        ['Fits narrow windows', 'When the window gets narrow, the tabs turn into a list instead of squeezing into slivers.'],
+      ])}`,
+      mount: laundry.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'agent-tui',
+      title: 'Look inside your agent.',
+      lede: 'When Claude Code runs in tmux, zellij, Herdr or Windows Console, you see the same live terminal it works in, not a copy. An amber dot tells you when it asks a question there.',
+      html: `${belly.html}${facts([
+        ['Your typing is safe', 'A message sent from the app never overwrites what you are typing in the agent’s terminal.'],
+        ['Slash commands work', 'Run <code>/model</code> or <code>/effort</code> and switch permission modes right in the agent’s terminal.'],
+        ['Closing the view never stops the agent', 'Close the terminal and the agent keeps working; open it again any time.'],
+        ['Nothing to install', 'Happier ships zellij on macOS, Linux and Windows, and works with your tmux or Herdr too.'],
+      ])}`,
+      mount: belly.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'diagram',
+      id: 'three-ways',
+      title: 'Three terminals,<br>each with its own job.',
+      lede: "Your own shell, the agent’s own terminal, and the same live session picked up in your terminal at your desk.",
+      model: THREE_WAYS_MODEL,
+    },
+
+    {
+      type: 'custom',
+      id: 'phone-terminal',
+      title: 'Yes, you can type&nbsp;on&nbsp;this.',
+      lede: 'A phone keyboard has no Esc, no Tab, no Ctrl and no arrows. The terminal on your phone has all of them.',
+      html: `${snake.html}${facts([
+        ['A real key row', 'Esc, Tab, Ctrl and Option stay held for the next key, with ⌃C, ⌃D and the symbols shells need above the keyboard.'],
+        ['Arrows that move out of the way', 'Hold and drag the arrow pad to any edge, or tuck it into a small dot when you need the space.'],
+        ['Swipe between splits', 'A split from your desktop becomes two pages on the phone, one swipe apart.'],
+        ['Native on iPhone and Android', 'The terminal draws natively on both phones, and falls back to the web terminal on its own if anything goes wrong.'],
+      ])}`,
+      mount: snake.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'ask-a-line',
+      title: 'One red line.<br>What does it say?',
+      lede: 'A build fails while you stand in the queue. Hold your finger on what you don’t understand, press Ask, and it’s a question to your&nbsp;agent.',
+      html: `${tomb.html}${facts([
+        ['A word, or ten lines', 'Holding picks the word under your finger. Drag to take as much around it as you want.'],
+        ['It lands in your session', 'The agent gets the exact text together with your question, in the session the terminal belongs to.'],
+        ['On a computer, too', 'Select something in the terminal, and the same Ask stands right beside it.'],
+        ['Or only copy it', 'The same bar copies what you selected. A tap still opens links, and a swipe still scrolls.'],
+      ])}`,
+      mount: tomb.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'highlights',
+      label: 'Splits, and the addresses a terminal prints',
+      items: [
+        {
+          wide: true,
+          title: 'Two at a time.',
+          text: 'Split a tab with ⌘\\ and watch the tests while the dev server runs beside them.',
+          pic: {
+            ...SPLITS_SHOT,
+            crop: [680, 1204, 2200, 540],
+            mcrop: [680, 1204, 1000, 540],
+            alt: 'Horizontal split terminals in the bottom pane under the Session chat, running git status beside a dev server.',
+          },
+        },
+        {
+          title: 'Open what it prints.',
+          text: 'When a dev server prints http://localhost:5173, a button for it appears on the terminal bar and in Local services, ready to open in the browser, even on your phone. Your project’s scripts start in their own named tab.',
+          pic: {
+            ...STATES_SHOT,
+            crop: [1463, 2085, 1369, 474],
+            mcrop: [1763, 2085, 1069, 474],
+            alt: 'Terminal strip showing a live localhost:5173 address with Open, above the dev server that printed it.',
+          },
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'workspace-tabs',
+      title: 'Which one was it?<br>Ask for it by name.',
+      lede: 'Press ⌘J, type a few letters and press Enter. You are in that running dev server in a second.',
+      html: `${meerkats.html}${facts([
+        ['It looks everywhere you can', 'This session’s tabs, other terminals you can access on the same machine, and the project scripts you can start.'],
+        ['On a shared machine', 'With Restricted access, you can open Shells in your own running session.'],
+        ['Many shells open?', 'Switch the terminal bar to a list: each row shows what it runs, whether it is still going, and opens with one click.'],
+        ['⌥J on the web', 'The same list opens in your browser, and from the menu on your phone.'],
+      ])}`,
+      mount: meerkats.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'offline',
+      label: 'Offline',
+      items: [
+        {
+          title: 'No Wi-Fi? You keep your place.',
+          text: 'Go offline and the last output stays on screen with a short note and Check again. Anything you typed that may not have arrived waits for you to copy or discard it, so a command never runs twice.',
+          pic: {
+            ...STATES_SHOT,
+            crop: [1463, 243, 1369, 452],
+            mcrop: [1463, 243, 1010, 452],
+            alt: 'A terminal whose machine went offline at 10:51: the last output stays readable under a note that commands there keep running, with Check again.',
+          },
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'local-control',
+      title: 'Back at your desk?<br>Dock right in.',
+      lede: 'Started on your phone? Run <code>happier attach</code> on that computer and you are in the agent’s own terminal: same conversation, nothing restarted.',
+      html: `${dock.html}${facts([
+        ['Works with', 'Claude Code, Codex on macOS and Linux, and OpenCode.'],
+        ['Detach whenever you like', 'The session keeps running for your phone.'],
+        ['Know its name already?', 'Run <code>happier attach</code> with the session’s name, and skip the list.'],
+      ])}`,
+      mount: dock.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'home-away',
+      title: 'Your Home is down.<br>You still work.',
+      lede: 'Your server restarts, or the train goes into a tunnel. Type <code>happier claude</code> as always: the agent opens, and the session shows up on your other devices when your Home is&nbsp;back.',
+      html: `${crepes.html}${facts([
+        ['Nothing to do again', 'When your Home answers, the session is made there and filled with what you wrote meanwhile.'],
+        ['Yours, from your own terminal', 'It works for what you start yourself, on your own computer, with the agent’s own sign-in there.'],
+        ['What has to wait', 'A sign-in you connected to Happier, a Project with a saved setup, and starts from your phone or for somebody else.'],
+        ['Met once before', 'The computer has to have reached your Home once. If it can’t start without it, it says why.'],
+      ])}`,
+      mount: crepes.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'any-machine',
+      label: 'Shells without a session',
+      items: [
+        {
+          flip: true,
+          title: 'Any computer. No session needed.',
+          text: 'Open a shell on any online machine from the new menu or the machine’s page, without starting an agent. Handy for a quick check on a server, or to finish an agent’s command-line sign-in from your phone.',
+          pic: {
+            ...MACHINE_SHELL_SHOT,
+            crop: [1206, 902, 1656, 880],
+            mcrop: [1206, 1390, 900, 392],
+            alt: 'A shell on build-01, opened from the computer’s own page without starting an Agent Session: yarn test relay has passed.',
+          },
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'find-output',
+      title: 'It’s in there somewhere.',
+      lede: 'Press ⌘F and search everything a terminal has kept of what it printed, with a match count, next and previous.',
+      html: `${beach.html}${facts([
+        ['On a phone', 'The search bar takes the key row’s place, and the keys come back when you are done.'],
+        ['Where it works', 'In the web terminal. The native terminals on iPhone and Android leave it out.'],
+      ])}`,
+      mount: beach.mount,
+      bleed: true,
+    },
+
     {
       type: 'ecosystem',
       style: 'wall',
@@ -220,11 +397,24 @@ export default {
     },
 
     {
+      type: 'custom',
+      id: 'e2ee-seat',
+      title: 'Nobody gets into<br>your shell.',
+      lede: 'Interactive terminals are yours alone. Agents and automations can’t discover, read, type into or close them.',
+      html: `${tortoise.html}${facts([
+        ['End-to-end encrypted', 'Everything you type and everything the shell prints is end-to-end encrypted between your devices and your machine. The Home relay in between never sees your shell.'],
+        ['Safe paste and clipboard', 'Programs in the terminal can’t write to your clipboard, pasted text can’t run on its own, and only web links open when you click them.'],
+        ['Never closed to save memory', 'When a machine runs low on memory and Happier frees some up, your own shells are never touched, so a live debugging session survives.'],
+      ])}`,
+      mount: tortoise.mount,
+      bleed: true,
+    },
+
+    {
       type: 'gets',
       id: 'capabilities',
-      eyebrow: 'Everything in Terminal',
-      title: 'Tabs and splits, the agent’s own terminal, a real phone keyboard, and a shell agents can’t touch',
-      lede: 'Click any capability to jump straight to how it works.',
+      title: 'Everything in Terminal.',
+      lede: 'Tabs and splits, the agent’s own terminal, a real phone keyboard, and a shell agents can’t touch.',
       items: [
         {
           icon: 'apps',
@@ -266,37 +456,49 @@ export default {
           icon: 'file',
           title: 'Find in terminal output (⌘F)',
           text: 'Search everything a shell has printed, with a match count, on desktop and web.',
-          href: '#workspace-tabs',
+          href: '#find-output',
         },
         {
           icon: 'browser',
           title: 'Open printed links and run project scripts',
           text: 'A localhost address in the output becomes a button, and your project scripts start in a new tab.',
-          href: '#workspace-tabs',
+          href: '#highlights',
         },
         {
           icon: 'devices',
           title: 'Native terminals on iPhone and Android',
           text: 'Native iOS and Android terminal engines, with automatic fallback to the web terminal if one crashes.',
-          href: '#workspace-tabs',
+          href: '#phone-terminal',
         },
         {
           icon: 'branch',
           title: 'Pick up any session at your desk',
           text: "Run one command and continue in Claude Code, Codex or OpenCode's own terminal, right where it is.",
-          href: '#workspace-tabs',
+          href: '#local-control',
         },
         {
           icon: 'cloud',
           title: 'Keeps your place when Wi-Fi drops',
           text: 'Output stays readable offline, and anything you typed that may not have arrived waits for you to copy or discard it.',
-          href: '#workspace-tabs',
+          href: '#offline',
+        },
+        {
+          icon: 'pulse',
+          title: 'Works while your Home is away',
+          text: 'Start an agent from your own terminal as always. The session is made at your Home when it answers.',
+          href: '#home-away',
+        },
+        {
+          icon: 'chat',
+          title: 'Ask about any line',
+          text: 'Hold or select an error in the terminal, and send it to your agent as a question.',
+          href: '#ask-a-line',
         },
         {
           icon: 'server',
           title: 'A shell on any machine, no session needed',
           text: 'Open a shell on any online machine from the new menu, without starting an agent.',
-          href: '#workspace-tabs',
+          href: '#any-machine',
         },
         {
           icon: 'lock',
@@ -314,197 +516,12 @@ export default {
     },
 
     {
-      type: 'diagram',
-      id: 'three-ways',
-      eyebrow: 'Three terminals',
-      title: 'Three kinds of terminal, each with a clear job',
-      lede: "Your own shell, the agent’s own terminal, and the same live session picked up in your terminal at your desk.",
-      model: THREE_WAYS_MODEL,
-    },
-
-    {
-      type: 'spotlights',
-      id: 'spotlights',
-      label: 'Terminal highlights',
-      items: [
-        {
-          id: 'tabs-splits',
-          eyebrow: 'Tabs and splits',
-          title: 'Tabs and splits right under the chat',
-          text: 'Run tests beside a dev server in a split (⌘\\), switch to a list to see what every open shell is doing, or move any terminal into the wide side pane next to your conversation.',
-          points: [
-            '<b>Hiding never stops your process.</b> Hide the panel, switch tabs or reload the page: the shell keeps running on your machine and you come back to the exact line you left.',
-            "<b>Easy on your battery.</b> Tabs you are not looking at stop streaming, so idle shells cost nothing on your phone.",
-            '<b>Fits narrow windows.</b> When the window gets narrow, the tabs turn into a list instead of squeezing into slivers.',
-          ],
-          pic: {
-            ...SPLITS_SHOT,
-            crop: [680, 900, 2200, 980],
-            alt: 'Horizontal split terminals in the bottom pane under the Session chat, running tests beside a dev server.',
-          },
-        },
-        {
-          id: 'agent-tui',
-          flip: true,
-          eyebrow: 'The agent’s terminal',
-          title: "Look into the agent's own terminal without losing what you type",
-          text: 'When Claude Code runs in tmux, zellij, Herdr or Windows Console, you see the same live terminal the agent works in, not a copy. An amber dot tells you when Claude asks a question there, and a message sent from the app never overwrites what you are typing.',
-          points: [
-            '<b>Slash commands work.</b> Run <code>/model</code> or <code>/effort</code> and switch permission modes right in the agent’s terminal.',
-            '<b>Closing the view never stops the agent.</b> Close the terminal and the agent keeps working; open it again any time.',
-            '<b>Nothing to install.</b> Happier ships zellij on macOS, Linux and Windows, and works with your tmux or Herdr too.',
-          ],
-          pic: {
-            ...AGENT_SHOT,
-            crop: [680, 950, 1500, 910],
-            alt: "Claude Code's own live terminal inside the session pane, asking to run the end-to-end tests.",
-          },
-        },
-        {
-          id: 'phone-terminal',
-          eyebrow: 'On your phone',
-          title: 'A terminal you can actually type in on your phone',
-          text: 'A key row above the keyboard gives you Esc, Tab, Ctrl and Option that stay held for the next key, ⌃C, ⌃D and the symbols shells need. Arrow keys float under your thumb, and splits become pages you swipe between.',
-          points: [
-            '<b>Arrows that move out of the way.</b> Hold and drag the arrow pad to any edge, or tuck it into a small dot when you need the space.',
-            '<b>Swipe between splits.</b> A split from your desktop becomes two pages on the phone, one swipe apart.',
-            '<b>Native on iPhone and Android.</b> The terminal draws natively on both phones, and falls back to the web terminal on its own if anything goes wrong.',
-          ],
-          pic: {
-            ...PHONE_SHOT,
-            alt: 'Phone terminal with Claude, zsh and vite tabs, git status output, the arrow pad and the key row with Esc, Tab and a held Ctrl.',
-          },
-        },
-      ],
-    },
-
-    {
-      type: 'tabs',
-      id: 'workspace-tabs',
-      eyebrow: 'Everything around the shell',
-      title: 'Jump to any terminal, search its output, open what it prints, and keep your place offline',
-      lede: 'The everyday terminal moves, on desktop, on the web and on your phone.',
-      railLabel: 'Terminal workflows',
-      items: [
-        {
-          id: 'jump',
-          icon: 'search',
-          label: 'Jump to a terminal',
-          title: 'Find that running dev server in a second',
-          text: 'Press ⌘J for a list of every terminal: this session’s tabs first, then the ones other sessions left running on the same machine, then your project’s scripts ready to start. Type a few letters and press Enter.',
-          pic: {
-            ...JUMP_SHOT,
-            crop: [780, 160, 1400, 1200],
-            alt: 'Command palette scoped to Terminals showing this session tabs, other sessions on the machine, and package scripts.',
-          },
-        },
-        {
-          id: 'find',
-          icon: 'file',
-          label: 'Find in output',
-          title: 'Search everything a shell printed',
-          text: 'Press ⌘F to search a terminal’s output, with a match count and next and previous. On a phone the search bar takes the key row’s place. Search works in the web terminal; the native phone terminals do not have it yet.',
-          pic: {
-            ...FIND_SHOT,
-            crop: [680, 1000, 2200, 860],
-            alt: 'Find bar searching terminal scrollback with live match counts and previous/next controls.',
-          },
-        },
-        {
-          id: 'local',
-          icon: 'browser',
-          label: 'Open what it prints',
-          title: 'Open the address your dev server prints in one tap',
-          text: 'When a dev server prints http://localhost:5173, a button for it appears on the terminal bar and in Local services, ready to open in the browser, even on your phone. Your project’s scripts start in their own named tab.',
-          pic: {
-            ...LOCAL_SHOT,
-            crop: [680, 1100, 1900, 760],
-            alt: 'Terminal strip showing a live localhost:5173 address pill alongside Local services and package scripts.',
-          },
-        },
-        {
-          id: 'native',
-          icon: 'devices',
-          label: 'All your shells',
-          title: 'See what every open shell is doing',
-          text: 'Switch the terminal bar to a list when you have many shells open: each row shows what it runs, whether it is still going, and opens with one click.',
-          pic: {
-            ...LIST_SHOT,
-            crop: [1560, 1130, 1300, 740],
-            alt: 'Per-session terminal List view showing running shells with live status and quick switching.',
-          },
-        },
-        {
-          id: 'offline',
-          icon: 'cloud',
-          label: 'Offline',
-          title: 'Lose Wi-Fi without losing your place',
-          text: 'Go offline and the last output stays on screen with a short note and Check again. Anything you typed that may not have arrived waits for you to copy or discard it, so a command never runs twice.',
-          pic: {
-            ...STATES_SHOT,
-            alt: 'Terminal offline, exited, and disconnect hold states showing Check again, Restart, and Copy / Discard controls.',
-          },
-        },
-        {
-          id: 'attach',
-          icon: 'server',
-          label: 'Any machine',
-          title: 'Open a shell on any machine, no session needed',
-          text: 'Open a shell on any online machine from the new menu or the machine’s page, without starting an agent. Handy for a quick check on a server, or to finish an agent’s command-line sign-in from your phone.',
-          pic: {
-            ...MACHINE_SHELL_SHOT,
-            crop: [1240, 40, 1640, 1820],
-            alt: 'Standalone machine terminal opened without starting an Agent Session.',
-          },
-        },
-        {
-          id: 'attach-desk',
-          icon: 'branch',
-          label: 'Attach',
-          title: 'Started on your phone? Continue in your own terminal',
-          text: 'Back at your machine, run happier attach with the session’s name and you are in the agent’s own terminal, same conversation, nothing restarted. Works with Claude Code, Codex on macOS and Linux, and OpenCode. Detach and the session keeps running for your phone.',
-          pic: {
-            ...ATTACH_DESK_SHOT,
-            mcrop: [0, 100, 1300, 1000],
-            alt: 'A desktop terminal running happier attach fix-login, reattached live to the Claude Code session with the next prompt being typed.',
-          },
-        },
-      ],
-    },
-
-    {
-      type: 'seat',
-      id: 'e2ee-seat',
-      eyebrow: 'Private and yours',
-      title: 'Your terminal stays end-to-end encrypted, and yours alone',
-      lede: 'Everything you type and everything the shell prints is end-to-end encrypted between your devices and your machine. Agents can never touch your own shell.',
-      people: [
-        { kind: 'person', id: 'you@happier', label: 'You', sub: 'only you' },
-        { kind: 'bot', id: 'scout', label: 'Your agent', sub: 'locked out of your shell' },
-        { kind: 'empty', id: 'relay', label: 'Home relay', sub: 'Encrypted, never sees your shell' },
-      ],
-      vows: [
-        {
-          title: 'Agents are locked out of your shell',
-          text: 'Interactive machine terminals are yours alone: AI agents and automations cannot discover, read, type into, or close your shell.',
-        },
-        {
-          title: 'Safe paste and clipboard',
-          text: 'Programs in the terminal can’t write to your clipboard, pasted text can’t run on its own, and only web links open when you click them.',
-        },
-        {
-          title: 'Never closed to save memory',
-          text: 'When a machine runs low on memory and Happier frees some up, your own shells are never touched, so a live debugging session survives.',
-        },
-      ],
-    },
-
-    {
       type: 'extras',
       id: 'everything-else',
-      eyebrow: 'More built into Terminal',
-      title: 'Small things that make the terminal safe to leave running',
+      title: 'Safe to leave running.',
+      lede: 'Small things around the terminal.',
       items: [
+        { icon: 'terminal', href: '/use-cases/terminal-first', title: 'Never leave it, if you like', text: 'Type happier claude where you typed claude. The rest of Happier waits until you want it.' },
         {
           icon: 'lock',
           title: 'No SSH ports to open',
@@ -548,7 +565,7 @@ export default {
         {
           icon: 'browser',
           title: 'Browser Preview handoff',
-          text: 'Check the session header for discovered terminal programs, including workers without a listening port. Stop a worker from its row, stop the Session’s running programs together, or open a supported dev server in Browser Preview.',
+          text: 'From the Session header, the computer’s owner can see and stop terminal programs, including workers without a listening port. Guests in a shared Session can open supported dev servers in Browser Preview.',
           href: '/features/browser',
         },
         { icon: 'folder', href: '/features/remote-workspaces', title: 'Open a project before any agent', text: 'Open Files, Git and Terminal for a local or remote project, start its dev server, and start a session only when you need one.' },
@@ -560,8 +577,8 @@ export default {
     {
       type: 'ledger',
       id: 'under-the-hood',
-      eyebrow: 'Under the hood',
-      title: 'How terminals stay encrypted, resumable, and off-limits to agents',
+      title: 'Encrypted, resumable,<br>off-limits to agents.',
+      lede: 'What happens under the hood.',
       rows: [
         {
           title: 'Encrypted output you can pick back up',
@@ -620,8 +637,7 @@ export default {
     {
       type: 'faq',
       id: 'faq',
-      eyebrow: 'Questions',
-      title: 'Terminal FAQ',
+      title: 'Questions about the terminal',
       items: [
         [
           'Can an AI agent read or type into my interactive terminal?',
@@ -632,8 +648,12 @@ export default {
           'Every terminal runs on your machine, not in the app, so hiding the panel or reloading never stops your process and you come back to the exact line you left. If you go offline, the last output stays readable with Check again, and uncertain keystrokes pause with Copy or Discard so nothing fires twice.',
         ],
         [
+          'Can I start an agent when my Happier server is down?',
+          'Yes, from your own terminal on your own computer. Type <code>happier claude</code>, <code>happier codex</code> or <code>happier opencode</code>. The agent opens, Happier says that your Home is away, and the session is made there and filled when it answers. It works with the agent’s own sign-in on that computer, once the computer has reached your Home before. A sign-in you connected to Happier, a Project with a saved setup, and starts from another device or for another person wait for the Home, and you are told why.',
+        ],
+        [
           'Which coding agents support happier attach?',
-          'Live local terminal attachment via happier attach supports Claude Code, Codex (on macOS and Linux), and OpenCode, across tmux, zellij, Herdr, and Windows hosts.',
+          'Claude Code can attach through a terminal host. OpenCode uses its own attach command. Codex CLI 0.131.0 or later on macOS and Linux attaches through the App Server socket, so the app stays usable while you work in the terminal. Older Codex versions and Windows still support remote App Server sessions. ACP sessions have no local attachment.',
         ],
         [
           "Do I need tmux installed to use Happier's terminal features?",

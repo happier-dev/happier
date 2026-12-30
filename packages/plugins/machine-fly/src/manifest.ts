@@ -10,7 +10,7 @@ import { observeMachineProvisionerNativeRead, defineMachineProvisionerReconcilia
   projectMachineProvisionerOptionsFailure, readMachineProvisionerCredentialRefusal, type MachineProvisionerAuthorDefinitionV1,
   type MachineProvisionerNativeCauseV1, type MachineProvisionerPowerResultV1,
 } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { createFlyNativeClient, isLaunchAvailable, type FlyCleanup } from './machine/nativeClient.js';
+import { createFlyNativeClient, flyGuestSizeName, isLaunchAvailable, offersFlyMemory, type FlyCleanup } from './machine/nativeClient.js';
 import { createFlyPreparationClient, FlyPreparationInputSchema, FlyPreparationOperationSchema, FlyPreparedArtifactSchema,
   FLY_PREPARATION_HOME, PREPARATION_SCHEMAS } from './machine/preparation.js';
 import { FLY_DEFAULT_IMAGE, FLY_GUEST_BOOT, FLY_ROLE_SCHEMAS, FlyLaunchQueryV1Schema, FlyLaunchV1Schema, FlyNativeOperationV1Schema, FlyResourceV1Schema, resolveFlyLaunchQueryCandidate, type FlyAcquireOperationV1, type FlyLaunchV1, type FlyResourceV1 } from './machine/schemas.js';
@@ -181,7 +181,7 @@ export const PLUGIN = definePlugin({
       inputHints: optionsInputHints,
       async run(input, context) {
         const organizationSlug = await organization(context);
-        const facts = await runtime(context).options({ organizationSlug,
+        const facts = await runtime(context).options({ organizationSlug, includeVolumes: input.volume?.kind === 'attach',
           ...(input.app?.ownership === 'existing' ? { appName: input.app.name } : input.appName ? { appName: input.appName } : {}) });
         if (facts.kind !== 'available') return projectMachineProvisionerOptionsFailure(
           readMachineProvisionerCredentialRefusal(facts.status), facts.nativeCause);
@@ -208,9 +208,19 @@ export const PLUGIN = definePlugin({
             nativeFacts: { image: { id: FLY_DEFAULT_IMAGE, title: 'Ubuntu 24.04' },
               preparationGuest: { target: { os: 'linux' as const, arch: 'x64' as const }, remoteHomeDir: FLY_PREPARATION_HOME } } }],
           location: facts.regions.map(region => ({ id: region.code, title: region.name, available: !region.deprecated,
-            assignments: [], nativeFacts: { location: { id: region.code, title: region.name } } })),
-          size: facts.sizes.map(size => ({ id: size.name, title: `${size.name} · ${size.cpuCores} CPU · ${size.memoryMb} MB`,
-            assignments: [], nativeFacts: { size: { id: size.name, title: size.name, cpuCores: size.cpuCores, memoryBytes: size.memoryMb * 1024 * 1024 } } })),
+            assignments: [{ path: 'region', value: region.code }], nativeFacts: { location: { id: region.code, title: region.name } } })),
+          size: facts.sizes.flatMap(size => {
+            const cpuKind = (['shared', 'performance'] as const).find(kind => flyGuestSizeName(kind, size.cpuCores) === size.name);
+            if (!cpuKind) return [];
+            return [{ id: size.name, title: `${size.name} · ${size.cpuCores} CPU · ${size.memoryMb} MB`,
+              assignments: [
+                { path: 'guest.cpuKind', value: cpuKind },
+                { path: 'guest.cpus', value: size.cpuCores },
+                // The preset's default steps in unless this size also offers the memory already chosen.
+                ...(input.guest?.memoryMb === undefined || !offersFlyMemory(size, cpuKind, input.guest.memoryMb) ? [{ path: 'guest.memoryMb', value: size.memoryMb }] : []),
+              ],
+              nativeFacts: { size: { id: size.name, title: size.name, cpuCores: size.cpuCores, memoryBytes: size.memoryMb * 1024 * 1024 } } }];
+          }),
         } };
       },
     },
@@ -224,6 +234,9 @@ export const PLUGIN = definePlugin({
           .acquire({ launch: input.launch, requestId: input.managedId, boot: FLY_GUEST_BOOT });
         if (result.kind === 'rejected') return { kind: 'rejected',
           code: result.reason === 'credential_unavailable' ? result.reason : result.reason === 'provider-unavailable' ? 'provider_unavailable' : 'invalid_request',
+          ...(result.nativeCause ? { nativeCause: result.nativeCause } : {}) };
+        if (result.kind === 'refused') return { kind: 'rejected',
+          code: result.reason === 'volume-unavailable' ? 'invalid_request' : 'provider_unavailable',
           ...(result.nativeCause ? { nativeCause: result.nativeCause } : {}) };
         const reference = { contributionRef: { pluginId: PLUGIN_ID, localId: PROVISIONER_ID }, schemaVersion: 1 };
         return result.kind === 'bound' ? { kind: 'bound', resource: { ...reference, value: result.resource, origin: 'created' as const } }
@@ -308,7 +321,7 @@ export const PLUGIN = definePlugin({
         else if ('nativeOperation' in input && 'operation' in input.nativeOperation) {
           const { operation, launch } = input.nativeOperation;
           result = await runtime(context, launch.app.organizationSlug).destroyPending(operation);
-          retained = { operation: result.operation ?? operation, launch };
+          retained = result.resource ?? { operation: result.operation ?? operation, launch };
         }
         else return { kind: 'refused', code: 'native_cleanup_unavailable' };
         if (result.kind === 'pending') {

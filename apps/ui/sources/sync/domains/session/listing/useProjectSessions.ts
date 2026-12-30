@@ -14,7 +14,8 @@ import { computeVisibleSessionListIndex } from './computeVisibleSessionListIndex
 import { useServerCredentialAccountScopes } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionListRenderableSession } from './sessionListRenderable';
-import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { getAppliedActiveServerId, subscribeAppliedActiveServer } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 
@@ -26,11 +27,16 @@ export function useProjectSessions(project: QualifiedProjectKeyV1 | null, filter
     const isSessionVisible = useSessionRecordingVisibility(project !== null);
     const serverProfilesGeneration = useServerProfilesGeneration();
     const activeViewer = useActiveServerAccountScope(project?.serverId ?? null);
-    const refs = useProjectAccountWorkspaceRefs(project !== null);
-    const candidateHomes = React.useMemo(() => project && activeViewer ? [activeViewer.serverId] : [], [project?.serverId, activeViewer]);
+    const appliedServerId = React.useSyncExternalStore(subscribeAppliedActiveServer, getAppliedActiveServerId, getAppliedActiveServerId);
+    const projectHomeId = project ? activeViewer?.serverId ?? resolveServerProfileScopeIdForIdentifier(project.serverId) : '';
+    const isActiveHome = projectHomeId !== '' && areServerProfileIdentifiersEquivalent(projectHomeId, appliedServerId);
+    const refs = useProjectAccountWorkspaceRefs(isActiveHome && activeViewer !== null);
+    const candidateHomes = React.useMemo(() => projectHomeId && (!isActiveHome || activeViewer) ? [projectHomeId] : [],
+        [projectHomeId, isActiveHome, activeViewer]);
     const bindings = useServerCredentialAccountScopes(candidateHomes);
-    const binding = activeViewer ? bindings.get(activeViewer.serverId) : null;
-    const viewer = binding?.isCurrent() && areServerAccountScopesEqual(binding.scope, activeViewer) ? activeViewer : null;
+    const binding = bindings.get(projectHomeId);
+    const viewer = binding?.isCurrent() && (!isActiveHome || areServerAccountScopesEqual(binding.scope, activeViewer))
+        ? binding.scope : null;
     const homeIds = React.useMemo(() => project && viewer ? candidateHomes : [], [candidateHomes, viewer]);
     const filters = React.useMemo(() => createSessionListViewFilterDefaults({ ...filter, show: ['sessions'], homeServerIds: homeIds }), [filter, homeIds]);
     // Published Project identities let the Home narrow candidates before paging: every key the
@@ -45,7 +51,6 @@ export function useProjectSessions(project: QualifiedProjectKeyV1 | null, filter
         storage: 'active', includeInactive: true, mountedHomeServerIds: homeIds, projectFacet: 'query',
     }), [queryFilters, homeIds]);
     const projectQueriesByServerId = React.useMemo(() => new Map(projectHomes.map(home => [home.serverId, home.query])), [projectHomes]);
-    const projectHomeId = project ? activeViewer?.serverId ?? resolveServerProfileScopeIdForIdentifier(project.serverId) : '';
     const selectedProjectHomes = React.useMemo(() => projectHomeId ? [projectHomeId] : [], [projectHomeId]);
     // Features can refuse before the active Account is available to read the roster.
     const projectSelectionSupport = useSessionListQueryHomeSupportByServerId(
@@ -85,9 +90,9 @@ export function useProjectSessions(project: QualifiedProjectKeyV1 | null, filter
         : { items: [], unavailableCount: 0 }, [project?.serverId, project?.projectKey, viewer, source, rows, refs]);
     // Account cursors describe candidates, not Project matches. Advance at the
     // roster owner so an empty candidate page never asks the viewer to page it.
-    const seekingMatches = viewer !== null && roster.items.length === 0
-        && Object.values(query.statesByServerId).some(state => state?.phase === 'ready'
-            && (state.hasNext || state.attentionHasNext));
+    const homeState = query.statesByServerId[projectHomeId];
+    const hasMore = Boolean(homeState?.hasNext || homeState?.attentionHasNext);
+    const seekingMatches = viewer !== null && roster.items.length === 0 && homeState?.phase === 'ready' && hasMore;
     React.useEffect(() => {
         if (seekingMatches) void query.loadNext();
     }, [seekingMatches, query.loadNext, query.statesByServerId]);
@@ -97,8 +102,11 @@ export function useProjectSessions(project: QualifiedProjectKeyV1 | null, filter
         retainedRowCount: roster.items.length }), [seekingMatches, homeIds, query.statesByServerId, query.coverageComplete, roster]);
     const identityConflictServerId = projectSelectionSupport[projectHomeId] === 'identity_conflict'
         || query.statesByServerId[projectHomeId]?.failureReason === 'identity_conflict' ? projectHomeId : null;
-    return React.useMemo(() => ({ ...roster, filters, presentation, query, identityConflictServerId,
-        access: viewer && project ? 'available' as const : 'unavailable' as const }), [roster, filters, presentation, query, identityConflictServerId, viewer, project?.serverId, project?.projectKey]);
+    const loadMore = hasMore && !identityConflictServerId && presentation.kind !== 'error' && presentation.kind !== 'partial'
+        ? query.loadNext : undefined;
+    return React.useMemo(() => ({ ...roster, filters, presentation, query, hasMore, loadMore, identityConflictServerId,
+        access: viewer && project ? 'available' as const : 'unavailable' as const }),
+    [roster, filters, presentation, query, hasMore, loadMore, identityConflictServerId, viewer, project?.serverId, project?.projectKey]);
 }
 
 export type ProjectSessionsState = ReturnType<typeof useProjectSessions>;

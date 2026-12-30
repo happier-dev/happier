@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { isActionAllowedByProfileDefaultV1 } from './actionReadOnlyProfile.js';
+import { isActionAllowedByProfileDefaultV1, isBuiltInReadOnlyProfileActionDefinitionV1 } from './actionReadOnlyProfile.js';
+import { isBuiltInReadOnlyProfileActionId } from './actionReadOnlyProfileIds.generated.js';
 import { listActionSpecs } from './actionSpecs.js';
+import { TEST_INBOX_CODE_READ_ACTION_ID_V1 } from './projectActionIdsV1.js';
 import {
   getBuiltInApprovalProfileV1, READ_ONLY_APPROVAL_PROFILE_ID, resolveApprovalProfileActionDefaultV1,
   type ApprovalProfileV1,
@@ -104,6 +106,12 @@ function allows(profile: ApprovalProfileV1, actionId: string): boolean {
 }
 
 describe('Read only and what an Action hands back', () => {
+  it('projects exactly the normalized built-in reads that the preset allows', () => {
+    for (const spec of listActionSpecs()) {
+      expect(isBuiltInReadOnlyProfileActionId(spec.id), spec.id).toBe(isBuiltInReadOnlyProfileActionDefinitionV1(spec));
+    }
+  });
+
   it('requires every built-in read to declare what it hands back, except the shrinking list', () => {
     const undeclared = listActionSpecs()
       .filter(spec => spec.safety === 'safe' && (spec.sideEffectClass === 'read' || spec.sideEffectClass === 'none')
@@ -113,6 +121,26 @@ describe('Read only and what an Action hands back', () => {
     expect(undeclared.filter(id => !listed.has(id)), 'declare returnsContent on these Actions').toEqual([]);
     const current = new Set(undeclared);
     expect(UNDECLARED_READ_ACTION_IDS.filter(id => !current.has(id)), 'delete these ids from the list').toEqual([]);
+  });
+
+  it('requires an opt-in to read test inbox message codes', () => {
+    const readOnly = getBuiltInApprovalProfileV1(READ_ONLY_APPROVAL_PROFILE_ID);
+    if (!readOnly) throw new Error('Missing built-in Read only profile');
+    expect(allows(readOnly, TEST_INBOX_CODE_READ_ACTION_ID_V1)).toBe(false);
+    expect(allows({
+      ...readOnly,
+      id: 'test-inbox',
+      name: 'Test inbox',
+      actions: { [TEST_INBOX_CODE_READ_ACTION_ID_V1]: {} },
+    }, TEST_INBOX_CODE_READ_ACTION_ID_V1)).toBe(true);
+  });
+
+  it('keeps browser page content outside Read only while retaining Team compute inventory', () => {
+    const readOnly = getBuiltInApprovalProfileV1(READ_ONLY_APPROVAL_PROFILE_ID);
+    if (!readOnly) throw new Error('Missing built-in Read only profile');
+    expect(allows(readOnly, 'browser.automation.semanticSnapshot')).toBe(false);
+    expect(allows(readOnly, 'teams.compute.get')).toBe(true);
+    expect(allows(readOnly, 'teams.compute.machines.list')).toBe(true);
   });
 
   it.each([

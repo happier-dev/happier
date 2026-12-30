@@ -13,7 +13,7 @@ import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { LANGUAGES, getLanguageDisplayName } from '@/constants/Languages';
 import { Modal } from '@/modal';
-import { t } from '@/text';
+import { t, tLoose } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { bundledSpeechDaemonClient } from '@/voice/credentials/bundledSpeechClient';
 import { VoiceCredentialItem } from '@/voice/credentials/CredentialItem';
@@ -50,6 +50,8 @@ import {
   type VoiceCredentialSourceFieldStatus,
 } from '../realtime/VoiceCredentialSourceField';
 import { VoiceProviderSettingsActions } from '../realtime/VoiceProviderSettingsActions';
+import { VoiceExecutionMachineInlineField } from '../VoiceExecutionMachineSection';
+import { useVoiceSttSettingRefs } from '@/voice/settings/useVoiceSttSettingRefs';
 import type { VoiceRemoteCatalogState } from '@/voice/settings/remoteCatalogState';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { useVoiceContributedSettingRefs } from '@/voice/settings/useVoiceContributedSettingRefs';
@@ -170,6 +172,8 @@ function BundledSpeechSettings(props: Readonly<{
   const { theme } = useUnistyles();
   const settingRef = useVoiceContributedSettingRefs(props.descriptor.providerId);
   const machine = useVoiceExecutionMachinePresentation();
+  const machineSetting = useVoiceSttSettingRefs().executionMachine;
+  const [keyRequiresMachine, setKeyRequiresMachine] = React.useState(false);
   const endpointScope = useAccountSettingsScope();
   const catalogActions = useMountedActionExecution(endpointScope);
   const endpointSettingsRef = React.useRef({ ...props, scope: endpointScope });
@@ -183,15 +187,18 @@ function BundledSpeechSettings(props: Readonly<{
   /** The remote select whose own value is being typed inline beneath its menu. */
   const [customKey, setCustomKey] = React.useState<string | null>(null);
   const [catalogRefreshRevision, setCatalogRefreshRevision] = React.useState(0);
-  const catalogTargetKey = `${machine.machineId ?? ''}:${catalogRefreshRevision}`;
+  const canonicalConfig = readVoiceProviderSettingsConfig(props.voice, props.descriptor.providerId);
+  const hasCanonicalConfig = canonicalConfig !== null;
+  const config = canonicalConfig ?? {};
+  const voiceCatalogLanguageField = props.descriptor.fields.some(field => field.kind === 'remote_select' && field.catalog === 'voices')
+    ? props.descriptor.fields.find(field => field.kind === 'language') : undefined;
+  const voiceCatalogLanguage = voiceCatalogLanguageField ? config[voiceCatalogLanguageField.key] : null;
+  const catalogTargetKey = JSON.stringify([machine.machineId, catalogRefreshRevision, voiceCatalogLanguage ?? '']);
   const [catalogState, setCatalogState] = React.useState<Readonly<{
     targetKey: string;
     catalogs: BundledSpeechCatalogs;
   }> | null>(null);
   const catalogs = catalogState?.targetKey === catalogTargetKey ? catalogState.catalogs : {};
-  const canonicalConfig = readVoiceProviderSettingsConfig(props.voice, props.descriptor.providerId);
-  const hasCanonicalConfig = canonicalConfig !== null;
-  const config = canonicalConfig ?? {};
   const persistCanonicalConfig = React.useCallback((nextConfig: Record<string, unknown>) => {
     if (!hasCanonicalConfig) return;
     props.onVoiceChange(writeVoiceProviderSettingsConfig(
@@ -236,7 +243,9 @@ function BundledSpeechSettings(props: Readonly<{
   const onCredentialStatusChanged = React.useCallback((status: Readonly<{
     exists: boolean;
     credentialIdentity: string | null;
+    requiresMachine?: boolean;
   }> | null) => {
+    setKeyRequiresMachine(status?.requiresMachine === true);
     const nextIdentity = status?.credentialIdentity ?? null;
     const previousIdentity = credentialIdentityRef.current;
     credentialIdentityRef.current = nextIdentity;
@@ -316,6 +325,8 @@ function BundledSpeechSettings(props: Readonly<{
         onStatusChanged={onCredentialStatusChanged}
         onChanged={() => setCatalogRefreshRevision((current) => current + 1)}
       /> : null}
+      {keyRequiresMachine && selectedCredentialSource?.kind === 'savedSecret'
+        ? <VoiceExecutionMachineInlineField setting={machineSetting} /> : null}
       {props.descriptor.fields.map((field) => {
         if (props.hideLanguage && field.kind === 'language') return null;
         const rendered = (() => {
@@ -383,6 +394,7 @@ function BundledSpeechSettings(props: Readonly<{
           );
         }
         if (field.kind === 'number') {
+          // Keep the decimal separator so the schema can reject fractional input for integer fields.
           const saved = typeof value === 'number' ? String(value) : '';
           return (
             <React.Fragment key={field.key}>
@@ -402,6 +414,10 @@ function BundledSpeechSettings(props: Readonly<{
                     return '';
                   }
                   const next = Number(draft);
+                  if (field.integer && !Number.isInteger(next)) {
+                    Modal.alert(t('common.error'), tLoose('settingsVoice.realtimeProviders.invalidValue'));
+                    return saved;
+                  }
                   if (!Number.isFinite(next) || next < (field.min ?? -Infinity) || next > (field.max ?? Infinity)) {
                     Modal.alert(t('common.error'), `${field.min}–${field.max}`);
                     return saved;
@@ -470,17 +486,9 @@ function BundledSpeechSettings(props: Readonly<{
 
         const rows = (() => {
           if (field.kind === 'language') {
-            const autoTitleKey = field.autoTitleKey;
-            const autoSubtitleKey = field.autoSubtitleKey;
-            return LANGUAGES.map((language) => ({
-              id: typeof language.code === 'string' ? language.code : '',
-              title: typeof language.code === 'string'
-                ? getLanguageDisplayName(language)
-                : translateDescriptorKey(autoTitleKey),
-              subtitle: typeof language.code === 'string'
-                ? language.code
-                : translateDescriptorKey(autoSubtitleKey),
-            }));
+            return LANGUAGES.flatMap((language) => typeof language.code === 'string'
+              ? [{ id: language.code, title: getLanguageDisplayName(language), subtitle: language.code }]
+              : []);
           }
           if (field.kind === 'enum') {
             return field.options.map((option) => ({ ...option, subtitle: undefined }));
@@ -550,7 +558,8 @@ function BundledSpeechSettings(props: Readonly<{
               } else if (id === '__custom__') {
                 setCustomKey(field.key);
               } else {
-                setValue(field.key, id || null);
+                const automatic = field.kind === 'language' ? props.entry.providerSettings?.defaultConfig[field.key] : null;
+                setValue(field.key, id ? id : automatic ?? null);
               }
               setOpenKey(null);
             }}
@@ -645,7 +654,7 @@ export function createBundledLocalTtsProviderSpec(
     detail: translateDescriptorKey(descriptor.detailKey),
     iconName: descriptor.iconName,
     Settings,
-    test: async ({ cfgTts, voice, sample }: LocalTtsProviderTestContext) => {
+    test: async ({ voice, sample, signal, isCurrent, registerPlaybackStopper }: LocalTtsProviderTestContext) => {
       if (!testDescriptor) {
         await Modal.alert(t('common.error'), t('common.unavailable'));
         return;
@@ -660,32 +669,35 @@ export function createBundledLocalTtsProviderSpec(
         await Modal.alert(t('common.error'), translateDescriptorKey(testDescriptor.missingValueMessageKey));
         return;
       }
-      let requestSettings: ReturnType<typeof resolveVoiceSpeechSettingsCorrespondence>['synthesize'];
+      let correspondence: ReturnType<typeof resolveVoiceSpeechSettingsCorrespondence> | null;
       const speechDeclaration = entry.kind === 'voice.speech-engine.v1'
         ? entry.declaration
         : null;
       try {
-        requestSettings = speechDeclaration?.kind === 'speech'
+        correspondence = speechDeclaration?.kind === 'speech'
           ? resolveVoiceSpeechSettingsCorrespondence({
               contribution: speechDeclaration,
               settings: config,
-            }).synthesize
+            })
           : null;
       } catch {
-        requestSettings = null;
+        correspondence = null;
       }
-      if (!requestSettings) {
+      if (!correspondence?.synthesize) {
         await Modal.alert(t('common.error'), translateDescriptorKey(testDescriptor.missingValueMessageKey));
         return;
       }
       const result = await bundledSpeechDaemonClient.synthesize({
         entry,
         input: sample,
+        correspondence,
+        signal,
       });
+      if (signal?.aborted || isCurrent?.() === false) return;
       await playAudioBytesWithStopper({
         bytes: result.bytes.buffer.slice(result.bytes.byteOffset, result.bytes.byteOffset + result.bytes.byteLength) as ArrayBuffer,
         format: result.mimeType === 'audio/wav' ? 'wav' : 'mp3',
-        registerPlaybackStopper: () => () => {},
+        registerPlaybackStopper: registerPlaybackStopper ?? (() => () => {}),
       });
     },
   });

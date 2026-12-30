@@ -2,12 +2,19 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ApprovalProfileV1 } from '@happier-dev/protocol/actions';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import {
+  PROJECT_ACCOUNT_ROWS_ROUTE_V1,
+  ProjectAccountRowMutationRequestV1Schema,
+  ProjectAccountRowReadRequestV1Schema,
+  type ProjectAccountRowV1,
+} from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { ProjectSessionDefaultsV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsV1';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { t } from '@/text';
@@ -32,6 +39,7 @@ installDisconnectedServerSocketBoundary();
 const { ModalProvider } = await import('@/modal');
 const { TeamMemberDefaultsSection } =
   await import('./TeamMemberDefaultsSection');
+const { ProjectSessionDefaultsBody } = await import('@/components/projects/sessionDefaults/ProjectSessionDefaultsBody');
 const { storage } = await import('@/sync/domains/state/storage');
 const originalState = storage.getState();
 
@@ -200,6 +208,143 @@ describe('Approval profile default in the project defaults editor', () => {
         expect(writes.at(-1)).toBeNull();
       });
       expect(account.artifacts.readGrants(reviewed.id)).toEqual([]);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('offers a personal Source’s shared default to exactly the people that Source is shared with', async () => {
+    const release = { id: 'artifact-release', name: 'Release week' };
+    const accountId = 'account-a';
+    const audience = [{ kind: 'team', teamId: 'team-payments' }, { kind: 'group', teamId: 'team-design', groupId: 'group-web' }]
+      .map((principal) => ({ principal, level: 'view' }));
+    const source = { id: 'source-web', revision: 3, name: 'Web',
+      owner: { kind: 'account', accountId }, audience, createdByAccountId: accountId };
+    let sessionDefaults = { revision: 3, defaults: {} };
+    const writes: unknown[] = [];
+    account = await createSecretSettingsTestHarness({ accountId, handleRequest: async (path, init) => {
+      const answer = () => Response.json({ ok: true, source, canManage: true, canManageSessionDefaults: true, sessionDefaults });
+      if (path === PROJECT_ACCOUNT_ROWS_ROUTE_V1 + '/read') return Response.json({ status: 'absent' });
+      if (path === '/v1/projects/sources/source-web' && init?.method === 'PATCH') {
+        const { patch } = JSON.parse(String(init.body));
+        writes.push(patch.sessionDefaults.defaults);
+        sessionDefaults = { revision: 4, defaults: patch.sessionDefaults.defaults };
+        return answer();
+      }
+      if (path.startsWith('/v1/projects/sources/source-web?')) return answer();
+      if (path === '/v1/home/governance/get') return Response.json({ homeDefaults: null });
+      return null;
+    } });
+    account.artifacts.replaceStoredRow(profileArtifact(release, accountId));
+    disposeLoader = await installRealActionExecutorModuleLoader();
+    restoreWeb = withPopoverWebGlobals();
+    const screen = await renderScreen(
+      <ModalProvider>
+        <ProjectSessionDefaultsBody workspaceRef={{ id: 'checkout', projectKey: 'web',
+          serverId: account.scope.serverId, machineId: 'computer', rootPath: '/work/web', createdAtMs: 1,
+          source: { sourceId: source.id, revision: source.revision } }} />
+      </ModalProvider>,
+    );
+    const profileId = 'project-session-defaults.editor-approvalProfile';
+    const menu = () => screen.findAll((node) =>
+      node.props.testID === profileId && typeof node.props.onSelect === 'function')[0];
+    try {
+      await screen.pressByTestIdAsync('project-session-defaults.scope:project');
+      await vi.waitFor(() => expect(menu()).toBeDefined());
+      await act(async () => menu()!.props.onOpenChange(true));
+      await vi.waitFor(() =>
+        expect(menu()?.props.items.map((item: { id: string }) => item.id)).toContain(release.id),
+      );
+      await act(async () => menu()!.props.onSelect(release.id));
+
+      await vi.waitFor(() => expect(writes.length > 0 || screen.findByTestId(`${profileId}-share.share`) !== null).toBe(true));
+      expect(writes).toEqual([]);
+      await screen.pressByTestIdAsync(`${profileId}-share.share`);
+      await vi.waitFor(() => expect(writes).toEqual([{ approvalProfileId: release.id }]));
+      expect(account.artifacts.readGrants(release.id).map(({ principal }) => principal))
+        .toEqual(audience.map(({ principal }) => principal));
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('discards a shared profile offer on For me and saves a fresh pick only there', async () => {
+    const team = teamSummaryFixture();
+    const release = { id: 'artifact-release', name: 'Release week' };
+    const reviewed = { id: 'artifact-reviewed', name: 'Reviewed writes' };
+    const accountId = 'account-a';
+    const source = { id: 'source-web', revision: 3, name: 'Web',
+      owner: { kind: 'team', teamId: team.id }, audience: [], createdByAccountId: accountId };
+    let personal: ProjectAccountRowV1 | undefined;
+    let sharedWrites = 0;
+    account = await createSecretSettingsTestHarness({ accountId, handleRequest: async (path, init) => {
+      if (path === PROJECT_ACCOUNT_ROWS_ROUTE_V1 + '/read') {
+        const { key } = ProjectAccountRowReadRequestV1Schema.parse(JSON.parse(String(init?.body)));
+        return Response.json(personal && key.kind === 'project-session-defaults' && key.projectKey === 'web'
+          ? { status: 'present', row: personal } : { status: 'absent' });
+      }
+      if (path === PROJECT_ACCOUNT_ROWS_ROUTE_V1 + '/mutate') {
+        const { mutations } = ProjectAccountRowMutationRequestV1Schema.parse(JSON.parse(String(init?.body)));
+        const [mutation] = mutations;
+        if (mutations.length !== 1 || mutation?.key.kind !== 'project-session-defaults' || mutation.key.projectKey !== 'web') {
+          throw new Error('Expected the personal Project defaults write');
+        }
+        personal = { key: mutation.key, content: mutation.content, revision: 1 };
+        return Response.json({ status: 'updated', rows: [personal], cursor: 1 });
+      }
+      if (path === '/v1/projects/sources/source-web' && init?.method === 'PATCH') {
+        sharedWrites++;
+      }
+      if (path.startsWith('/v1/projects/sources/source-web?')) {
+        return Response.json({ ok: true, source, canManage: true, canManageSessionDefaults: true,
+          sessionDefaults: { revision: 3, defaults: {} } });
+      }
+      if (path === '/v1/teams/get') return Response.json(team);
+      return null;
+    } });
+    for (const profile of [release, reviewed]) {
+      account.artifacts.replaceStoredRow(profileArtifact(profile, accountId));
+    }
+    disposeLoader = await installRealActionExecutorModuleLoader();
+    restoreWeb = withPopoverWebGlobals();
+
+    const screen = await renderScreen(
+      <ModalProvider>
+        <ProjectSessionDefaultsBody workspaceRef={{ id: 'checkout', projectKey: 'web',
+          serverId: account.scope.serverId, machineId: 'computer', rootPath: '/work/web', createdAtMs: 1,
+          source: { sourceId: source.id, revision: source.revision } }} />
+      </ModalProvider>,
+    );
+    const profileId = 'project-session-defaults.editor-approvalProfile';
+    const shareId = profileId + '-share.share';
+    const menu = () => screen.findAll((node) =>
+      node.props.testID === profileId && typeof node.props.onSelect === 'function')[0];
+    const pick = async (id: string) => {
+      await vi.waitFor(() => expect(menu()).toBeDefined());
+      await act(async () => menu()!.props.onOpenChange(true));
+      await vi.waitFor(() =>
+        expect(menu()?.props.items.map((item: { id: string }) => item.id)).toContain(id),
+      );
+      await act(async () => menu()!.props.onSelect(id));
+    };
+    try {
+      await screen.pressByTestIdAsync('project-session-defaults.scope:project');
+      await pick(release.id);
+      await vi.waitFor(() => expect(screen.findByTestId(shareId)).not.toBeNull());
+
+      await screen.pressByTestIdAsync('project-session-defaults.scope:me');
+      expect(screen.findByTestId(shareId) !== null).toBe(false);
+      expect(personal).toBeUndefined();
+      expect(sharedWrites).toBe(0);
+      expect(account.artifacts.readGrants(release.id)).toEqual([]);
+
+      await pick(reviewed.id);
+      await vi.waitFor(() => expect(personal?.content).toMatchObject({
+        t: 'plain', v: { value: { approvalProfileId: reviewed.id } },
+      }));
+      await screen.pressByTestIdAsync('project-session-defaults.scope:project');
+      expect(screen.getTextContent()).not.toContain(reviewed.name);
+      expect(sharedWrites).toBe(0);
     } finally {
       await screen.unmount();
     }

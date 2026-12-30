@@ -20,7 +20,7 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { machineResourceStore } from '@/sync/domains/machines/resources/machineResourceStore';
 import type { MachineResourceKey } from '@/sync/domains/machines/resources/machineRpc';
 import { useMachineDaemonReadIdentities } from '@/sync/domains/machines/useMachineDaemonReadTarget';
-import { useMachineOfflineAlert } from '@/sync/domains/machines/resources/useMachineOfflineAlert';
+import { ownsMachineOfflineAlert, useMachineOfflineAlert } from '@/sync/domains/machines/resources/useMachineOfflineAlert';
 import { useMachineResourcesPolicy } from '@/sync/domains/machines/resources/useMachineResourcesPolicy';
 import { t } from '@/text';
 import { openFollowNotificationSettings } from '@/components/sessions/follow/openFollowNotificationSettings';
@@ -37,6 +37,7 @@ import {
   formatAlertSustain,
   formatCpuThreshold,
   formatDiskThreshold,
+  formatEditableDiskThreshold,
   parseCustomCpuPercent,
   parseCustomDiskThreshold,
   parseCustomSustainMinutes,
@@ -502,7 +503,7 @@ export function DiskThresholdSelect(
           t('machineVitals.alerts.customDisk.title'),
           t('machineVitals.alerts.customDisk.body'),
           {
-            defaultValue: formatDiskThreshold(props.threshold),
+            defaultValue: formatEditableDiskThreshold(props.threshold),
             confirmText: t('common.save'),
           },
         );
@@ -577,7 +578,7 @@ export function MachineOfflineAlertRow(props: Readonly<{ serverId: string; machi
   // Offline alerts reach the machine's custodian only (plan 20 §4.7, D1): a recipient's choice could not enroll
   // the owner's notifications, so the row says who gets them instead of offering a switch that would not deliver.
   // Only a machine projected as shared with this viewer (`isShared === true`) is someone else's; unknown is ours.
-  if (props.machine.isShared === true) {
+  if (!ownsMachineOfflineAlert(props.machine)) {
     return (
       <Item
         testID="machine-alerts-offline"

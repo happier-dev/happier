@@ -9,6 +9,8 @@ type Props = Readonly<{
     filePath?: string | null;
     scrollTargetKey?: string;
     containerRef: React.RefObject<HTMLDivElement | null>;
+    getPaintedHost?: () => HTMLElement | undefined;
+    onRememberVisibleRow?: (row: HTMLElement) => void;
     children: React.ReactNode;
 }>;
 type Snapshot = Readonly<{
@@ -88,6 +90,25 @@ function findScrollContainer(host: HTMLElement): HTMLElement | null {
     return null;
 }
 
+function readVisibleDiffLine(host: HTMLElement) {
+    const queryRoot = host.shadowRoot ?? host;
+    const scroll = findScrollContainer(host);
+    if (!scroll) return null;
+    const viewport = scroll.getBoundingClientRect();
+    // Several review files can share this scroll root. Only its first visible
+    // code host may correct the position; sibling renderers must not compete.
+    const firstVisibleHost = Array.from(scroll.querySelectorAll<HTMLElement>('diffs-container')).find((candidate) => {
+        const rect = candidate.getBoundingClientRect();
+        return rect.height > 0 && rect.bottom > viewport.top && rect.top < viewport.bottom
+            && (candidate.shadowRoot ?? candidate).querySelector('[data-line]') !== null;
+    });
+    if (firstVisibleHost && firstVisibleHost !== host) return null;
+
+    const allLines = Array.from(queryRoot.querySelectorAll<HTMLElement>('[data-line]'));
+    const visibleHit = findFirstVisibleDiffLine(allLines, viewport.top, viewport.bottom);
+    return visibleHit ? { queryRoot, scroll, viewport, visibleHit } : null;
+}
+
 /** Adapt the renderer's asynchronous DOM updates to a semantic reading anchor. */
 export class PierreDiffScrollAnchor extends React.Component<Props, Record<string, never>, Snapshot | null> {
     private stopRestoring: (() => void) | null = null;
@@ -103,22 +124,9 @@ export class PierreDiffScrollAnchor extends React.Component<Props, Record<string
         const root = this.props.containerRef.current;
         if (!root) return null;
         const host = root.querySelector<HTMLElement>('diffs-container') ?? root;
-        const queryRoot = host.shadowRoot ?? root;
-        const scroll = findScrollContainer(host);
-        if (!scroll) return null;
-        const viewport = scroll.getBoundingClientRect();
-        // Several review files can share this scroll root. Only its first visible
-        // code host may correct the position; sibling renderers must not compete.
-        const firstVisibleHost = Array.from(scroll.querySelectorAll<HTMLElement>('diffs-container')).find((candidate) => {
-            const rect = candidate.getBoundingClientRect();
-            return rect.height > 0 && rect.bottom > viewport.top && rect.top < viewport.bottom
-                && (candidate.shadowRoot ?? candidate).querySelector('[data-line]') !== null;
-        });
-        if (firstVisibleHost && firstVisibleHost !== host) return null;
-
-        const allLines = Array.from(queryRoot.querySelectorAll<HTMLElement>('[data-line]'));
-        const visibleHit = findFirstVisibleDiffLine(allLines, viewport.top, viewport.bottom);
-        if (!visibleHit) return null;
+        const reading = readVisibleDiffLine(host);
+        if (!reading) return null;
+        const { queryRoot, scroll, viewport, visibleHit } = reading;
         const visible = visibleHit.line;
         const deletionColumn = visible.closest('[data-deletions]') !== null;
         const lineNumber = Number(visible.dataset.line);
@@ -215,6 +223,13 @@ export class PierreDiffScrollAnchor extends React.Component<Props, Record<string
         restoreUntilStable();
     }
 
-    override componentWillUnmount() { this.stopRestoring?.(); }
+    override componentWillUnmount() {
+        this.stopRestoring?.();
+        if (!this.props.onRememberVisibleRow) return;
+        // The adapter still owns the painted host when the wrapper's React ref has detached.
+        const host = this.props.getPaintedHost?.();
+        const reading = host && readVisibleDiffLine(host);
+        if (reading) this.props.onRememberVisibleRow(reading.visibleHit.line);
+    }
     override render() { return this.props.children; }
 }

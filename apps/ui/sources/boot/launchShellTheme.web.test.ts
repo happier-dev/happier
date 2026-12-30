@@ -24,9 +24,12 @@ function openShell({
   stored,
   systemDark,
   reducedMotion = false,
-}: Readonly<{ stored?: unknown; systemDark: boolean; reducedMotion?: boolean }>) {
-  const { window } = new JSDOM(html, {
-    url: 'http://localhost/',
+  basePath = '',
+}: Readonly<{ stored?: unknown; systemDark: boolean; reducedMotion?: boolean; basePath?: string }>) {
+  // Expo inserts the generated favicon in the export head, with the configured base URL.
+  const exported = html.replace('</head>', `<link rel="icon" href="${basePath}/favicon.ico"></head>`);
+  const { window } = new JSDOM(exported, {
+    url: `http://localhost${basePath}/files/deep-link`,
     runScripts: 'dangerously',
     beforeParse(win: Pick<Window, 'localStorage' | 'matchMedia'>) {
       if (stored !== undefined) {
@@ -57,7 +60,7 @@ function openShell({
     const media = element.getAttribute('media');
     return !media || window.matchMedia(media).matches;
   };
-  const document = window.document;
+  const document: Document = window.document;
   return {
     // Every script the shell runs or fetches for its first frame.
     fetchedScripts: [...document.querySelectorAll('script[src]')].map((script) => script.getAttribute('src')),
@@ -71,7 +74,8 @@ function openShell({
       .map((meta) => meta.getAttribute('content')?.toLowerCase()),
     poster: [...document.querySelectorAll('link[rel="preload"][as="image"]')]
       .filter(applies)
-      .map((link) => link.getAttribute('href')),
+      .map((link) => new URL(link.getAttribute('href')!, window.location.href).pathname),
+    manifest: document.querySelector<HTMLLinkElement>('link[rel="manifest"]')?.href,
   };
 }
 
@@ -87,9 +91,10 @@ describe('the launch shell’s first frame', () => {
     expect(shell.fetchedScripts).toEqual([]);
   });
 
-  it('keeps the Still frame for reduced motion: the poster of its theme, fetched up front', () => {
-    const shell = openShell({ stored: { themePreference: 'dark' }, systemDark: false, reducedMotion: true });
-    expect(shell.poster).toEqual(['/launch-planet-dark.png']);
+  it.each(['', '/app'])('fetches the reduced-motion poster and manifest from export base %j', (basePath) => {
+    const shell = openShell({ stored: { themePreference: 'dark' }, systemDark: false, reducedMotion: true, basePath });
+    expect(shell.poster).toEqual([`${basePath}/launch-planet-dark.png`]);
+    expect(shell.manifest).toBe(`http://localhost${basePath}/manifest.webmanifest`);
     expect(shell.fetchedScripts).toEqual([]);
   });
 

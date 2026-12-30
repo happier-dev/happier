@@ -11,8 +11,10 @@ import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/acti
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/sessions/userMessageRpc';
 import type { ComposerSnapshotV1 } from '@happier-dev/protocol/plugins/ui/composer';
 import { admitMentionRefsV1ForText, buildMentionRefV1, MentionRefV1Schema, parseMentionRefV1, type MentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
-import { formatInlineReferenceTokenV1, scanInlineReferenceTokensV1, INLINE_REFERENCE_ATTACHMENT_SCHEME_V1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { formatInlineReferenceTokenV1, placePositionlessComposerReferences, scanInlineReferenceTokensV1, INLINE_REFERENCE_ATTACHMENT_SCHEME_V1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import type { PluginProjectedComposerAttachmentEntryV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+
+export { placePositionlessComposerReferences } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 
 import { buildStructuredInputMetaOverrides } from '@/components/sessions/agentInput/structuredInputMentions';
 import type { PluginUiComposerAttachmentProjection } from '@/sync/domains/plugins/ui/projection';
@@ -133,7 +135,9 @@ export function summarizeComposerAttachmentDraftAvailability(input: Readonly<{
             pluginUnavailable = true;
             continue;
         }
-        if (composerAttachmentDraftToView(draft, input.catalog).availability.status !== 'ready') {
+        // A kind this catalog doesn't list says nothing about the attachment: the App-wide catalog carries no
+        // attachment kinds, and the draft's own composer decides with its computer's catalog.
+        if (composerAttachmentDraftToView(draft, input.catalog).availability.status === 'invalid') {
             attachmentNeedsAttention = true;
         }
     }
@@ -334,65 +338,6 @@ function createOpaqueMention(reference: ComposerMentionRef): ComposerUnknownMent
         start: reference.start,
         end: reference.end,
     };
-}
-
-/**
- * Place positionless Message references into a fresh document's text, once, at
- * the seed boundary.
- *
- * A persisted template (an Automation edit seed's stored message-level refs)
- * carries no occurrence ranges — the Message wire is deliberately positionless.
- * Before such a reference can live in an editable draft it needs the exact
- * UTF-16 `[start, end)` occurrence it binds, and choosing it is a one-time
- * placement decision, not an ongoing reconciliation: after placement the
- * document's exact-range custody owns the occurrence, and later reads never
- * re-search the text. Each token takes the leftmost unoccupied occurrence, so
- * two references rendering the same token bind two distinct occurrences, and
- * a token the text does not contain is dropped instead of being silently
- * relocated onto an unrelated occurrence.
- */
-export function placePositionlessComposerReferences(input: Readonly<{
-    text: string;
-    references: readonly MentionRefV1[];
-    /** Migration reserves already exact current occurrences instead of rebinding them. */
-    occupied?: readonly Readonly<{ start: number; end: number }>[];
-    /** Message admission binds every equal exact token; editable drafts retain their own ranges. */
-    allOccurrences?: boolean;
-}>): readonly ComposerMentionRef[] {
-    // Maintain occupied ranges sorted ascending by `start` so overlap checks run in O(log R).
-    const occupied: Array<Readonly<{ start: number; end: number }>> = [...(input.occupied ?? [])];
-    if (occupied.length > 1) {
-        occupied.sort((left, right) => left.start - right.start || left.end - right.end);
-    }
-    const placed: ComposerMentionRef[] = [];
-    for (const reference of input.references) {
-        if (reference.token.length === 0) continue;
-        let searchFrom = 0;
-        while (searchFrom <= input.text.length) {
-            const index = input.text.indexOf(reference.token, searchFrom);
-            if (index < 0) break;
-            const end = index + reference.token.length;
-            let lo = 0;
-            let hi = occupied.length;
-            while (lo < hi) {
-                const mid = (lo + hi) >>> 1;
-                if (occupied[mid]!.end <= index) lo = mid + 1;
-                else hi = mid;
-            }
-            const candidate = occupied[lo];
-            const overlaps = candidate !== undefined && candidate.start < end;
-            if (!overlaps) {
-                if (lo === occupied.length) occupied.push({ start: index, end });
-                else occupied.splice(lo, 0, { start: index, end });
-                placed.push({ ...reference, start: index, end });
-                if (!input.allOccurrences) break;
-                searchFrom = end;
-                continue;
-            }
-            searchFrom = index + 1;
-        }
-    }
-    return placed.sort((left, right) => left.start - right.start || left.end - right.end);
 }
 
 /**

@@ -1,22 +1,37 @@
+import { hasAcceptedEphemeralSendOutcome } from '@happier-dev/agent-session-host/ephemeralSendOutcome';
+import {
+    createKeyedStreamedTranscriptBridge, createStreamedTranscriptWriter,
+} from '@happier-dev/agent-session-host/streamedTranscriptWriter';
 import { prepareCloudTranscriptProjection } from '@happier-dev/agent-session-host/cloudTranscriptObservation';
-import { createRuntimeTranscriptProjector } from '@happier-dev/agent-session-host/projectRuntimeTranscriptEvent';
+import {
+    buildForegroundStreamKey,
+    commitRequiredRuntimeTranscriptMessage,
+    createRuntimeTranscriptProjector,
+    isForegroundAssistantAnswer,
+    RuntimeTranscriptRequiredAdmissionError,
+} from '@happier-dev/agent-session-host/projectRuntimeTranscriptEvent';
 import { publishRuntimeSessionEvent } from '@happier-dev/agent-session-host/publishRuntimeSessionEvent';
 import type { AgentSessionHostServices } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createSessionTurnLifecycle, type SessionTurnLifecycleParams } from '@happier-dev/agent-session-host/sessionTurnLifecycle';
 import { createSessionTurnBeginPublication } from '@happier-dev/agent-session-host/sessionTurnPublication';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { runtimeFailureDiagnosticLocalId, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { BundledAgentId } from '@happier-dev/agents';
 import type { SessionTurnProgressV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/turnProgress';
+import { SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 
+import { debug } from '@/utils/logging/log';
 import { writeRuntimeTranscriptObservation } from '@/app/session/messages/runtimeTranscriptObservation';
 import type { HomeSessionPublisherAuthority } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
 
-import { createHomeCloudTranscriptPort, readHomeCloudCommittedTranscriptLocalIds } from './homeCloudTranscriptPort';
+import { createHomeCloudTranscriptPort, readHomeCloudCommittedTranscriptLocalIds, readHomeCloudTranscriptCheckpoints } from './homeCloudTranscriptPort';
 import { createHomeCloudTurnPort, readHomeCloudRecoveryTurn } from './homeCloudTurnPort';
 import type { HomeCloudRequester } from './homeCloudRequester';
+import { HOME_BROKER_REPLY_STREAM_LOST } from './openHomeBrokerCloudRuntime';
 import type { openHomeCloudNativeSession } from './openHomeCloudNativeSession';
 
-type HomeCloudRuntime = Awaited<ReturnType<typeof openHomeCloudNativeSession>>;
+type HomeCloudRuntime = Pick<Awaited<ReturnType<typeof openHomeCloudNativeSession>>['runtime'],
+    'subscribeRuntimeEvents' | 'readTurnStartingInputId' | 'readCurrentTurnAuthorityInput'>;
 type TranscriptProvider = NonNullable<Parameters<ReturnType<typeof createRuntimeTranscriptProjector>>[0]['provider']>;
 
 /** Bind the portable live and recovered transcript projectors to the same committed Home stream. */
@@ -25,53 +40,99 @@ export function createHomeCloudPublication(params: Readonly<{
     agentId: BundledAgentId;
     provider: TranscriptProvider;
     publishProviderSessionId(providerSessionId: string): Promise<void>;
+    reportPublicationFailure(error: unknown): void;
     publishTurnProgress(progress: SessionTurnProgressV1 | null): Promise<void>;
     reopensRetainedSession: boolean;
     signal: AbortSignal;
-    protectProviderContent(value: unknown): unknown;
+    protectProviderContent(value: unknown, omitUnfinishedTail?: boolean): unknown;
     readAdmittedRequester(): HomeCloudRequester | undefined;
+    poolTransport?: Parameters<typeof createHomeCloudTurnPort>[2];
     classifyTurnFailure: SessionTurnLifecycleParams['classifyTurnFailure'];
-    onRuntimeEnded(): void;
+    onRuntimeEnded(recoverReply?: true): void;
 }>) {
     const { publisher, agentId, provider, signal } = params;
     const session = createHomeCloudTranscriptPort({
-        sessionId: publisher.sessionId,
+        publisher, signal,
         protectProviderContent: params.protectProviderContent,
         write: observation => writeRuntimeTranscriptObservation({
             observation, actorUserId: publisher.accountId, publisherAuthority: publisher,
         }),
     });
     const project = createRuntimeTranscriptProjector();
+    let reply: Readonly<{ turnId: string; sequence: number | null }> | undefined;
+    const recordReply = (turnId: string, sequence: number) => { reply = { turnId, sequence }; };
     const publishSessionEvent: AgentSessionHostServices['transcripts']['publishSessionEvent'] = event =>
         publishRuntimeSessionEvent({ session, agentId, event });
     return {
         publishSessionEvent,
         createCloudTranscriptProjection: () => prepareCloudTranscriptProjection({
-            session, provider,
+            session, provider, onReplyCommitted: recordReply,
             ...(params.reopensRetainedSession ? { readTurns: (signal: AbortSignal) => readHomeCloudRecoveryTurn(publisher, signal) } : {}),
             loadCommittedLocalIds: options => readHomeCloudCommittedTranscriptLocalIds(publisher, options),
         }),
         bind(runtime: HomeCloudRuntime) {
+            const runtimeMessageDeltaBridge = createKeyedStreamedTranscriptBridge({
+                provider, createSessionForStream: () => session,
+                // Foreground streams can adopt the same open row when Home takes the turn up.
+                durableCommitsRequireExplicitEnable: args => !args.foregroundTurnId || args.messageId !== undefined,
+            }, input => createStreamedTranscriptWriter(input, {
+                createEphemeralSendFailure: reason => ({ accepted: false, epoch: 0, reason }),
+                normalizeEphemeralSendOutcome: outcome => hasAcceptedEphemeralSendOutcome(outcome)
+                    ? outcome : { accepted: false, epoch: 0, reason: 'transport_unavailable' },
+                readEnvironment: () => undefined,
+                serializeError: error => ({ name: error instanceof Error ? error.name : 'Error' }),
+                logger: {
+                    debug: (message, details) => debug({ module: 'home-cloud-transcript', ...details }, message),
+                    infoFile: (message, details) => debug({ module: 'home-cloud-transcript', ...details }, message),
+                },
+            }));
             let transcriptTail = Promise.resolve();
-            let turnFailure: Readonly<{ error: unknown }> | undefined;
+            let publicationFailure: Readonly<{ error: unknown }> | undefined;
             let unannouncedTurnId: string | undefined;
-            const turnPort = createHomeCloudTurnPort(publisher, params.readAdmittedRequester);
+            const recordPublicationFailure = (error: unknown) => {
+                if (publicationFailure) params.reportPublicationFailure(error);
+                else publicationFailure = { error };
+            };
+            const turnPort = createHomeCloudTurnPort(publisher, params.readAdmittedRequester, params.poolTransport);
             const turnBegins = createSessionTurnBeginPublication();
             const lifecycle = createSessionTurnLifecycle({
                 session: {
                     ...turnPort,
                     async enqueueSessionTurnMutation(mutation) {
                         try {
+                            if (mutation.action === 'complete') {
+                                await transcriptTail;
+                                if (reply?.turnId === mutation.turnId) {
+                                    const { sequence } = reply;
+                                    reply = undefined;
+                                    if (sequence === null) {
+                                        if (unannouncedTurnId === mutation.turnId) unannouncedTurnId = undefined;
+                                        const { transcriptAnchors: _transcriptAnchors, ...terminal } = mutation;
+                                        // The vendor completed its run. Only Home's record of saving the answer failed.
+                                        return await turnPort.enqueueSessionTurnMutation({ ...terminal, action: 'fail', issue: {
+                                            v: 1, scope: 'primary_session', source: 'dependency_failure', status: 'failed',
+                                            code: SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE,
+                                            occurredAt: terminal.observedAt, agentId, agentTurnId: terminal.agentTurnId,
+                                        } });
+                                    }
+                                    mutation = { ...mutation, transcriptAnchors: {
+                                        ...mutation.transcriptAnchors,
+                                        // Only the exact answer row has a witnessed sequence on this stream.
+                                        startSeqInclusive: sequence, endSeqInclusive: sequence, finalAssistantMessageSeq: sequence,
+                                    } };
+                                }
+                            }
                             const publication = turnPort.enqueueSessionTurnMutation(mutation);
                             if (mutation.action === 'begin') turnBegins.record(mutation.turnId, publication);
                             return await publication;
                         } catch (error) {
-                            turnFailure ??= { error };
+                            recordPublicationFailure(error);
                             throw error;
                         }
                     },
                 },
                 agentId,
+                cloudTranscript: true,
                 classifyTurnFailure: params.classifyTurnFailure,
                 readStartingInput(turnId) {
                     const inputId = runtime.readTurnStartingInputId?.(turnId);
@@ -82,16 +143,29 @@ export function createHomeCloudPublication(params: Readonly<{
             });
             const unsubscribe = runtime.subscribeRuntimeEvents(event => {
                 if (signal.aborted || event.sessionId !== publisher.sessionId) return;
-                if (event.kind === 'provider-session-id') {
-                    transcriptTail = transcriptTail.then(async () => {
-                        await params.publishProviderSessionId(event.providerSessionId);
-                    });
-                } else {
-                    transcriptTail = project({ session, provider, event, priorProjection: transcriptTail,
-                        admission: { signal, requireDelivery: true } }).then(() => undefined);
+                const write = event.kind === 'provider-session-id'
+                    ? transcriptTail.then(() => params.publishProviderSessionId(event.providerSessionId))
+                    : project({ session, provider, event, runtimeMessageDeltaBridge, priorProjection: transcriptTail,
+                        admission: { signal, requireDelivery: true } }).then(result => {
+                            if (event.kind === 'transcript-message-committed' && event.turnId
+                                && result.projected && result.finalAssistantMessageSeq !== undefined) {
+                                recordReply(event.turnId, result.finalAssistantMessageSeq);
+                            }
+                        });
+                // Keep later writes ordered while the enclosing effect owns reporting this failure.
+                transcriptTail = write.catch(error => {
+                    if (event.kind === 'transcript-message-committed' && isForegroundAssistantAnswer(event)
+                        && error instanceof RuntimeTranscriptRequiredAdmissionError && error.reason === 'durable_enqueue_failed') {
+                        reply = { turnId: event.turnId, sequence: null };
+                    }
+                    recordPublicationFailure(error);
+                });
+                if (event.kind === 'runtime-ended' && event.diagnostic?.code === HOME_BROKER_REPLY_STREAM_LOST) {
+                    // The reply stream ended. Its vendor turn may still be running.
+                    void params.publishTurnProgress(null);
+                    params.onRuntimeEnded(true);
+                    return;
                 }
-                // The enclosing admitted effect joins this ordered publication before leaving credential scope.
-                void transcriptTail.catch(() => undefined);
                 lifecycle.observeRuntimeEvent(event);
                 if (event.kind === 'turn-start') unannouncedTurnId = undefined;
                 if (event.kind === 'turn-complete') unannouncedTurnId = event.turnId;
@@ -99,6 +173,45 @@ export function createHomeCloudPublication(params: Readonly<{
             });
             return {
                 confirmOpened: lifecycle.confirmSessionOpened,
+                async publishStopRefusal(error: Readonly<{ code: string; message: string }>, requestId: string) {
+                    const runtimeIssue = {
+                        v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                        code: error.code, occurredAt: Date.now(), agentId,
+                    } satisfies SessionRuntimeIssueV1;
+                    await commitRequiredRuntimeTranscriptMessage({
+                        session, provider, body: { type: 'message', message: error.message },
+                        localId: runtimeFailureDiagnosticLocalId(`stop:${requestId}`),
+                        meta: { source: 'runtime', runtimeIssueV1: runtimeIssue, runtimeIssueHasNativeReason: true },
+                        provenance: { kind: 'non_dependent', source: 'background' },
+                        eventKind: 'stop-refusal', admission: { signal, requireDelivery: true },
+                    });
+                },
+                async restoreTurnTranscript({ turnId, agentTurnId }: Readonly<{ turnId: string; agentTurnId: string }>) {
+                    const { open, closed, tools } = await readHomeCloudTranscriptCheckpoints(publisher, turnId, signal);
+                    for (const checkpoint of Object.values(open)) {
+                        const channel = checkpoint.kind === 'assistant' ? 'assistant' : 'reasoning';
+                        runtimeMessageDeltaBridge.restoreCheckpoint({
+                            streamKey: buildForegroundStreamKey(turnId, channel),
+                            sidechainId: null, foregroundTurnId: turnId,
+                            kind: checkpoint.kind, checkpoint,
+                            ...(channel === 'assistant' ? { streamMessageId: agentTurnId } : {}),
+                        });
+                    }
+                    const assistant = open.assistant?.text;
+                    const closedAssistant = closed.assistant.join('');
+                    const reasoning = closed.thinking.join('') + (open.thinking?.text ?? '');
+                    if (assistant || closedAssistant || reasoning || tools.size) {
+                        const toolCheckpoints = Array.from(tools, ([callId, tool]) => {
+                            if (tool.status === 'running') {
+                                project.restoreForegroundToolCall(session, {
+                                    turnId, toolCallId: callId, toolName: tool.toolName, createdAtMs: tool.createdAtMs,
+                                });
+                            }
+                            return { callId, status: tool.status };
+                        });
+                        return { assistant, closedAssistant, reasoning, tools: toolCheckpoints };
+                    }
+                },
                 async awaitTurnBegin(turnId: string, signal: AbortSignal) {
                     await turnBegins.waitUntilOffered(turnId, signal);
                     const begin = turnBegins.read(turnId);
@@ -114,10 +227,14 @@ export function createHomeCloudPublication(params: Readonly<{
                 },
                 async drain() {
                     await Promise.all([transcriptTail, lifecycle.drainAcceptedLifecycle()]);
-                    if (turnFailure) throw turnFailure.error;
+                    const failure = publicationFailure;
+                    publicationFailure = undefined;
+                    if (failure) throw failure.error;
                 },
                 dispose() {
                     unsubscribe();
+                    runtimeMessageDeltaBridge.clear();
+                    session.dispose();
                     lifecycle.retireAcceptedLifecyclePublication();
                     lifecycle.dispose();
                 },

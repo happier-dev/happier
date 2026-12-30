@@ -9,6 +9,7 @@ import { startSocket } from "@/app/api/socket";
 import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { auth } from "@/app/auth/auth";
+import { deriveSessionSystemRecordAddressKeys } from "@/app/session/systemRecords/sessionSystemRecordAddressKeys";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -262,8 +263,34 @@ describe("authRoutes (Account erasure) (integration)", () => {
             accountId: author.id,
             lastReadSeq: 1,
         } });
+        const editedAt = new Date('2026-01-02T03:04:05.000Z');
+        const sharedDocument = await db.artifact.create({ data: {
+            id: 'erased-writer-document', accountId: owner.id, header: Buffer.from('{}'), body: Buffer.from('{}'), bodyVersion: 2,
+            dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), bodyWrittenBy: author.id, updatedAt: editedAt,
+            revisions: { createMany: { data: [
+                { bodyVersion: 0, body: Buffer.from('{}'), bodyWrittenBy: owner.id },
+                { bodyVersion: 1, body: Buffer.from('{}'), bodyWrittenBy: author.id },
+            ] } },
+        } });
+        const boardItemEditedAt = new Date("2026-01-02T03:04:05.000Z");
+        for (const writer of [author, owner]) {
+            const address = { ownerKind: "host" as const, pluginId: null, namespace: "surface", localId: `written-by-${writer.id}` };
+            await db.sessionSystemRecord.create({ data: {
+                accountId: owner.id, contentWriterAccountId: writer.id, sessionId: surviving.id, ...address,
+                ...deriveSessionSystemRecordAddressKeys(address), kind: "item.v1",
+                content: { t: "encrypted", c: "sealed-item" }, updatedAt: boardItemEditedAt,
+            } });
+        }
 
         await expect(deleteAccountForErasure({ accountId: author.id })).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
+        const boardItems = await db.sessionSystemRecord.findMany({
+            where: { sessionId: surviving.id }, select: { localId: true, contentWriterAccountId: true, updatedAt: true },
+        });
+        expect(boardItems).toHaveLength(2);
+        expect(boardItems).toEqual(expect.arrayContaining([
+            { localId: `written-by-${author.id}`, contentWriterAccountId: null, updatedAt: boardItemEditedAt },
+            { localId: `written-by-${owner.id}`, contentWriterAccountId: owner.id, updatedAt: boardItemEditedAt },
+        ]));
         await expect.soft(db.sessionGrant.findUnique({ where: { principalKind: 'account', id: authored.id } })).resolves.toMatchObject({
             createdByAccountId: owner.id, accountId: recipient.id, accessLevel: "edit",
             canApprovePermissions: true, createdAt: authored.createdAt,
@@ -284,6 +311,12 @@ describe("authRoutes (Account erasure) (integration)", () => {
         await expect(db.discussionMessage.findUnique({
             where: { id: retainedDiscussionMessage.id },
         })).resolves.toMatchObject({ authorAccountId: null });
+        await expect(db.artifact.findUnique({
+            where: { id: sharedDocument.id },
+            select: { bodyWrittenBy: true, updatedAt: true, revisions: { select: { bodyWrittenBy: true }, orderBy: { bodyVersion: 'asc' } } },
+        })).resolves.toEqual({
+            bodyWrittenBy: null, updatedAt: editedAt, revisions: [{ bodyWrittenBy: owner.id }, { bodyWrittenBy: null }],
+        });
         await expect(db.discussionMessageMention.count({
             where: { messageId: retainedDiscussionMessage.id },
         })).resolves.toBe(0);

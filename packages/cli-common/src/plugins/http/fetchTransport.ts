@@ -15,8 +15,15 @@ function loadActionExecutionResult(): Promise<ActionExecutionResultModule> {
 type FetchInit = NonNullable<Parameters<typeof globalThis.fetch>[1]>;
 type Fetch = (input: string, init?: FetchInit) => Promise<Response>;
 
+function reportFetchBodyCancellationFailure(): void {
+    // A provider or platform error may contain request credentials or private response bytes.
+    console.warn('[plugin HTTP] Fetch response body cancellation failed');
+}
+
 /** The HTTP owner selects native following only when Fetch preserves its credential policy. */
-export function createFetchPluginHttpRuntime(fetch: Fetch): PluginHttpRuntimeAdapter {
+export function createFetchPluginHttpRuntime(
+    fetch: Fetch,
+): PluginHttpRuntimeAdapter & Required<Pick<PluginHttpRuntimeAdapter, 'requestStream'>> {
     const open = async (request: HttpRequest, signal?: AbortSignal) => {
         signal?.throwIfAborted();
         // Explicit reads revalidate even when a write changed a different URL.
@@ -33,9 +40,11 @@ export function createFetchPluginHttpRuntime(fetch: Fetch): PluginHttpRuntimeAda
             throw new PluginError({ code: 'outcome_unknown',
                 failureCause: projectActionFailureCauseV1(error, 'plugin.http.execute') });
         }
+        // Android's fetch sets `redirected` on the unfollowed 3xx answer itself, which is what `manual` asks for.
+        const unfollowedRedirect = request.redirect === 'manual' && response.status >= 300 && response.status < 400;
         if (response.type === 'opaqueredirect' || response.status === 0
-            || (response.redirected && request.redirect !== 'follow')) {
-            await response.body?.cancel().catch(() => undefined);
+            || (response.redirected && request.redirect !== 'follow' && !unfollowedRedirect)) {
+            await response.body?.cancel().catch(reportFetchBodyCancellationFailure);
             throw new PluginError({ code: 'plugin_fetch_redirect_refused',
                 message: 'This transport cannot expose the redirect response safely' });
         }
@@ -52,7 +61,7 @@ export function createFetchPluginHttpRuntime(fetch: Fetch): PluginHttpRuntimeAda
             try {
                 const response = await open(request, controller.signal);
                 if (request.responseBody === 'discard') {
-                    await response.body?.cancel();
+                    await response.body?.cancel().catch(reportFetchBodyCancellationFailure);
                     return { ...metadata(response, request.url), body: new Uint8Array() };
                 }
                 const body = await readBoundedPluginHttpResponseBody(response, controller);
@@ -68,7 +77,7 @@ export function createFetchPluginHttpRuntime(fetch: Fetch): PluginHttpRuntimeAda
             const dispose = async () => {
                 if (disposed) return;
                 disposed = true;
-                try { await reader?.cancel(); } finally { reader?.releaseLock(); }
+                try { await reader?.cancel().catch(reportFetchBodyCancellationFailure); } finally { reader?.releaseLock(); }
             };
             return { ...metadata(response, request.url), dispose, chunks: { async *[Symbol.asyncIterator]() {
                 try {

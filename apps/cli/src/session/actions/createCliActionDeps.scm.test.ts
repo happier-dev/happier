@@ -40,6 +40,7 @@ import { createTestGitRpcManager, createTestGitScmBackendRegistry, createTestRpc
 import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import { applyScmReviewedMarkIntent, ScmDiffSummaryResultClearResponseSchema, ScmReviewedMarkResponseSchema } from '@happier-dev/protocol';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -284,7 +285,7 @@ describe('exact-machine SCM Action targeting', () => {
             machineId: 'machine', installationId: 'installation', actionId, requestId: envelope.requestId, target,
             accountEncryptionMode: 'plain', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
           } });
-          const result = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization,
+          const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, executionAuthorization: authorization,
             principal: { accountId, authentication, authority: kind === 'account' ? 'present_user' : 'account_automation' }, currentMachineId: 'machine',
             currentAccountId: accountId, currentServerId: configuration.activeServerId,
             ...(privateHttp ? { currentServerHttpBaseUrl: configuration.serverUrl } : {}), currentInstallationId: 'installation',

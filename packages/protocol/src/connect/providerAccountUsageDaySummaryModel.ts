@@ -120,7 +120,10 @@ export function buildProviderAccountUsageDaySummaryV1(input: Readonly<{
       lastSnapshot: { ...snapshot, meters: [meter] }, peakUsed: used, firstObservedAtMs: snapshot.fetchedAtMs, lastObservedAtMs: snapshot.fetchedAtMs, resets: [] });
     else {
       retained.firstObservedAtMs = Math.min(retained.firstObservedAtMs, snapshot.fetchedAtMs);
-      if (snapshot.fetchedAtMs >= retained.lastObservedAtMs) {
+      // A failed refresh repeats the last reading at the same time and does not replace it.
+      const repeatsMeasured = snapshot.fetchedAtMs === retained.lastObservedAtMs && snapshot.state !== 'loaded_data'
+        && retained.lastSnapshot.state === 'loaded_data';
+      if (snapshot.fetchedAtMs >= retained.lastObservedAtMs && !repeatsMeasured) {
         retained.lastObservedAtMs = snapshot.fetchedAtMs; retained.lastSnapshot = { ...snapshot, meters: [meter] };
       }
       if (used !== null) retained.peakUsed = retained.peakUsed === null ? used : Math.max(retained.peakUsed, used);

@@ -40,6 +40,16 @@ function actions(onPress: (id: string) => void): readonly HappierSelectionAction
   ];
 }
 
+/** RNW keeps the first ResizeObserver it makes, so every test that measures shares this one. */
+const observed = new Set<HTMLElement>();
+let resized: (entries: readonly { target: HTMLElement }[]) => void = () => {};
+class MeasuredBoxes {
+  constructor(callback: typeof resized) { resized = callback; }
+  observe(node: HTMLElement) { observed.add(node); }
+  unobserve(node: HTMLElement) { observed.delete(node); }
+  disconnect() { observed.clear(); }
+}
+
 const buttonNamed = (container: HTMLElement, name: string) => Array.from(container.querySelectorAll<HTMLElement>('[role="button"]'))
   .find((button) => button.textContent?.includes(name) || button.getAttribute('aria-label') === name);
 
@@ -94,15 +104,8 @@ describe('HappierSelectionActionBar', () => {
   it('gives a touch pill 44px targets and reports the same touch-sized fold without republishing unchanged placement', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)' || query === '(hover: none)' }));
-    const observed = new Set<HTMLElement>();
-    let resized: (entries: readonly { target: HTMLElement }[]) => void = () => {};
     // Browser layout is the boundary: real RNW delivers these measured boxes to the bar.
-    vi.stubGlobal('ResizeObserver', class {
-      constructor(callback: typeof resized) { resized = callback; }
-      observe(node: HTMLElement) { observed.add(node); }
-      unobserve(node: HTMLElement) { observed.delete(node); }
-      disconnect() { observed.clear(); }
-    });
+    vi.stubGlobal('ResizeObserver', MeasuredBoxes);
     const placement = vi.fn();
     const verbs = Array.from({ length: 9 }, (_, index) => ({ id: `verb-${index}`, label: `Verb ${index}`, renderIcon: glyph(`${index}`),
       ...(index === 7 ? { emphasis: 'primary' as const } : {}), onPress: () => {} }));
@@ -128,6 +131,62 @@ describe('HappierSelectionActionBar', () => {
     } finally { mounted.unmount(); vi.unstubAllGlobals(); vi.useRealTimers(); }
   });
 
+  it('keeps a small companion verb wordless beside the words of the others, and still says its name', async () => {
+    const onPress = vi.fn();
+    const mounted = await mountThroughReactNativeWeb(<HappierSelectionActionBar visible label="Prices, B4 to B9" colors={COLORS} reducedMotion host={host}
+      testID="bar" actions={actions(onPress).map((action) => (action.id === 'copy' ? { ...action, presentation: 'glyph' as const } : action))} />);
+    try {
+      const bar = mounted.container.querySelector<HTMLElement>('[data-testid="bar"]')!;
+      expect(bar.textContent).toContain('Send to session');
+      expect(bar.textContent).not.toContain('Copy');
+      await click(buttonNamed(bar, 'Copy'));
+      expect(onPress).toHaveBeenCalledWith('copy');
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
+  it('gives up the words of its verbs before it cuts the status off', async () => {
+    // Browser layout is the boundary: every text is 90 wide here, so the status alone decides whether the words fit.
+    vi.stubGlobal('ResizeObserver', MeasuredBoxes);
+    const mounted = mountThroughReactNativeWeb(<HappierSelectionActionBar visible count={1} label="1 selected" status="Nothing to read"
+      actions={[{ id: 'read', label: 'Mark read', renderIcon: glyph('read'), onPress: () => {} }]} colors={COLORS} host={host} reducedMotion />);
+    try {
+      for (const node of observed) {
+        const texts = ['1 selected', 'Nothing to read', 'Mark read'].filter(text => node.textContent?.includes(text)).length;
+        Object.defineProperties(node, { offsetHeight: { configurable: true, value: 44 },
+          offsetWidth: { configurable: true, value: node.querySelector('[role="toolbar"]') ? 250 : 60 + texts * 90 } });
+      }
+      await act(async () => { resized([...observed].map(target => ({ target }))); await new Promise(resolve => setTimeout(resolve, 0)); });
+      const bar = mounted.container.querySelector('[role="toolbar"]')!;
+      expect(bar.textContent).toContain('Nothing to read');
+      expect(bar.textContent).not.toContain('Mark read');
+      expect(buttonNamed(mounted.container, 'Mark read')?.getAttribute('aria-label')).toBe('Mark read');
+    } finally { mounted.unmount(); vi.unstubAllGlobals(); }
+  });
+
+  it('keeps the words of the main verb where the others give theirs up', async () => {
+    // Browser layout is the boundary: the words of every verb don't fit, one verb's words do.
+    vi.stubGlobal('ResizeObserver', MeasuredBoxes);
+    const mounted = mountThroughReactNativeWeb(<HappierSelectionActionBar visible count={2} label="2 selected"
+      actions={[{ id: 'copy', label: 'Copy', renderIcon: glyph('copy'), onPress: () => {} },
+        { id: 'task', label: 'Make a task', presentation: 'label', emphasis: 'primary', renderIcon: glyph('task'), onPress: () => {} }]}
+      colors={COLORS} host={host} reducedMotion />);
+    try {
+      for (const node of observed) {
+        const texts = ['2 selected', 'Copy', 'Make a task'].filter(text => node.textContent?.includes(text)).length;
+        Object.defineProperties(node, { offsetHeight: { configurable: true, value: 44 },
+          offsetWidth: { configurable: true, value: node.querySelector('[role="toolbar"]') ? 250 : 60 + texts * 90 } });
+      }
+      await act(async () => { resized([...observed].map(target => ({ target }))); await new Promise(resolve => setTimeout(resolve, 0)); });
+      const bar = mounted.container.querySelector('[role="toolbar"]')!;
+      expect(bar.textContent).toContain('Make a task');
+      expect(bar.textContent).not.toContain('Copy');
+      expect(buttonNamed(mounted.container, 'Make a task')!.querySelector('[data-glyph]')).toBeNull();
+      expect(buttonNamed(mounted.container, 'Copy')!.querySelector('[data-glyph]')).not.toBeNull();
+    } finally { mounted.unmount(); vi.unstubAllGlobals(); }
+  });
+
   it('offers one verb tab stop and moves focus with arrows without executing a verb', async () => {
     const ran = vi.fn();
     const mounted = mountThroughReactNativeWeb(<HappierSelectionActionBar visible count={2} label="2 selected"
@@ -147,6 +206,28 @@ describe('HappierSelectionActionBar', () => {
       expect(document.activeElement).toBe(ask);
       expect(ran).not.toHaveBeenCalled();
     } finally { mounted.unmount(); }
+  });
+
+  it('activates a phone-width inline decision exactly once for a Space press', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)' || query === '(hover: none)' }));
+    const decide = vi.fn();
+    const mounted = mountThroughReactNativeWeb(<div style={{ width: 390 }}>
+      <HappierSelectionActionBar visible label="Review decision" colors={COLORS} host={host} reducedMotion
+        actions={[
+          { id: 'keep', label: 'Keep', selected: false, renderIcon: glyph('keep'), onPress: () => decide('keep') },
+          { id: 'drop', label: 'Drop', selected: true, renderIcon: glyph('drop'), onPress: () => decide('drop') },
+        ]} />
+    </div>);
+    try {
+      const radio = mounted.container.querySelector<HTMLElement>('[role="radio"][aria-label="Keep"]')!;
+      await act(async () => {
+        radio.focus();
+        for (const type of ['keydown', 'keyup']) {
+          radio.dispatchEvent(new KeyboardEvent(type, { key: ' ', bubbles: true, cancelable: true }));
+        }
+      });
+      expect(decide.mock.calls).toEqual([['keep']]);
+    } finally { mounted.unmount(); vi.unstubAllGlobals(); }
   });
 
   it('keeps the keyboard focus ring rounded and inside each bar control', async () => {
@@ -398,6 +479,21 @@ describe('HappierSelectionActionBar', () => {
 });
 
 describe('resolveHappierSelectionActionBarLayout', () => {
+  it('moves the glyphs under ⋯ before it cuts the words of the main verb', () => {
+    const verb = (id: string, more: Partial<HappierSelectionActionBarAction> = {}): HappierSelectionActionBarAction => ({ id, label: id, renderIcon: () => null, onPress: () => {}, ...more });
+    const input = { actions: [verb('copy'), verb('ask'), verb('task', { presentation: 'label' }), verb('all', { placement: 'menu' })],
+      labeledWidth: 600, canHideLabels: true, glyphSlotWidth: 46 };
+    const at = (containerWidth: number, glyphWidth: number) => {
+      const layout = resolveHappierSelectionActionBarLayout({ ...input, containerWidth, glyphWidth });
+      return [layout.inline.map(action => action.id), layout.overflow.map(action => action.id), layout.scrolling];
+    };
+    expect(at(366, 360)).toEqual([['copy', 'ask', 'task'], ['all'], false]);
+    expect(at(366, 400)).toEqual([['copy', 'task'], ['ask', 'all'], false]);
+    expect(at(366, 440)).toEqual([['task'], ['copy', 'ask', 'all'], false]);
+    // Even alone its words don't fit: they can be scrolled.
+    expect(at(366, 500)).toEqual([['task'], ['copy', 'ask', 'all'], true]);
+  });
+
   const list = actions(() => undefined);
   // One glyph action takes 36 + its 2 px gap; the count, divider and ✕ around them take the rest of the glyph width.
   const nine = Array.from({ length: 9 }, (_, index) => ({ id: `verb-${index}`, label: `Verb ${index}`, renderIcon: glyph(`verb-${index}`),
@@ -477,6 +573,33 @@ describe('resolveHappierSelectionActionBarLayout', () => {
 });
 
 describe('HappierSelectionActionBar count chip', () => {
+  it('announces whether the count and More menus are open', async () => {
+    const menuHost: HappierSelectionActionBarHost = {
+      ...host,
+      OverflowMenu: function TestMenu({ renderTrigger }) {
+        const [open, setOpen] = React.useState(false);
+        return renderTrigger(() => setOpen(previous => !previous), open);
+      },
+    };
+    const mounted = mountThroughReactNativeWeb(
+      <HappierSelectionActionBar visible label="2 selected" count={2} colors={COLORS} host={menuHost} reducedMotion
+        selectAll={{ label: 'Select all', onPress: () => {} }} moreLabel="More"
+        actions={[{ id: 'archive', label: 'Archive', placement: 'menu', onPress: () => {} }]} />,
+    );
+    try {
+      for (const name of ['2 selected', 'More']) {
+        const trigger = buttonNamed(mounted.container, name);
+        expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+        await click(trigger);
+        expect(trigger?.getAttribute('aria-expanded')).toBe('true');
+        await click(trigger);
+        expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+      }
+    } finally {
+      mounted.unmount();
+    }
+  });
+
   it('opens Select all from the count, and keeps ✕ the last control', async () => {
     let selectedAll = 0;
     const mounted = mountThroughReactNativeWeb(

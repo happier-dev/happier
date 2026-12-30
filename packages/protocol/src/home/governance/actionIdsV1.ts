@@ -11,6 +11,7 @@
  * The ids live in the domain rather than beside the rows so the shared Action id
  * registry can consume them without importing the Action spec module.
  */
+export const HOME_GOVERNANCE_GET_ACTION_ID_V1 = 'home.governance.get';
 export const HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1 = 'home.economics.overview.read';
 export const HOME_BILLING_PLAN_CANCEL_ACTION_ID_V1 = 'home.billing.plan.cancel';
 export const HOME_BILLING_QUEUE_LIST_ACTION_ID_V1 = 'home.billing.queue.list';
@@ -22,6 +23,8 @@ export const HOME_ECONOMICS_RATES_READ_ACTION_ID_V1 = 'home.economics.rates.read
 export const HOME_ECONOMICS_RATES_APPLY_ACTION_ID_V1 = 'home.economics.rates.apply';
 export const HOME_ECONOMICS_FIXED_COSTS_READ_ACTION_ID_V1 = 'home.economics.fixedCosts.read';
 export const HOME_ECONOMICS_FIXED_COSTS_APPLY_ACTION_ID_V1 = 'home.economics.fixedCosts.apply';
+export const HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1 = 'home.compute.providers.connect';
+export const HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1 = 'home.compute.providers.key.replace';
 
 export const HOME_GOVERNANCE_EXTERNAL_MCP_READ_ACTION_IDS_V1 = [
   'home.billing.people.list',
@@ -41,7 +44,7 @@ export const HOME_GOVERNANCE_EXTERNAL_MCP_READ_ACTION_ID_SET_V1: ReadonlySet<str
   new Set(HOME_GOVERNANCE_EXTERNAL_MCP_READ_ACTION_IDS_V1);
 
 export const HOME_GOVERNANCE_ACTION_IDS_V1 = [
-  'home.governance.get',
+  HOME_GOVERNANCE_GET_ACTION_ID_V1,
   'home.governance.eligibility.get',
   'home.emptiness.get',
   'home.governance.claim',
@@ -73,8 +76,8 @@ export const HOME_GOVERNANCE_ACTION_IDS_V1 = [
   'home.settings.set',
   'home.compute.get',
   'home.compute.providers.set',
-  'home.compute.providers.connect',
-  'home.compute.providers.key.replace',
+  HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1,
+  HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1,
   'home.compute.providers.remove',
   'home.compute.access.set',
   'home.compute.machines.list',

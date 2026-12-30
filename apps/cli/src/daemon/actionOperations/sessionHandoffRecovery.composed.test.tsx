@@ -1,6 +1,9 @@
 import '../../../../ui/sources/dev/vitestSetup';
 import * as React from 'react';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
+import { formatCliActionFailureText, normalizeActionExecuteResult } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { getActionSpec } from '@happier-dev/protocol/actions';
 import {
   ActionOperationSnapshotV1Schema,
@@ -69,6 +72,9 @@ afterAll(() => network.dispose());
 
 describe('observed handoff recovery', () => {
   it.each([
+    { phase: 'agent_preflight', source: 'already_inactive', targetAbortStatus: 'aborted', showsRecovery: false },
+    { phase: 'agent_resume', source: 'stopped', targetAbortStatus: 'aborted', showsRecovery: true },
+    { phase: 'agent_signed_out', source: 'stopped', targetAbortStatus: 'aborted', showsRecovery: true },
     { phase: 'export', source: 'stopped', targetAbortStatus: 'aborted', showsRecovery: true },
     { phase: 'export', source: 'already_inactive', targetAbortStatus: 'aborted', showsRecovery: false },
     { phase: 'prepare', source: 'stopped', targetAbortStatus: 'aborted', showsRecovery: true },
@@ -85,11 +91,18 @@ describe('observed handoff recovery', () => {
       resolveAction: () => ({ actionId: spec.id, title: spec.title, operation: spec.operation }) });
     const input = { sessionId: scope.sessionId, targetMachineId, targetPath: '/repo' };
     let sourceReached = false;
-    const errorCode = phase === 'export' ? 'source_export_failed'
+    const agentRefusal = phase === 'agent_preflight' || phase === 'agent_resume' || phase === 'agent_signed_out';
+    const errorCode = phase === 'agent_signed_out' ? SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT
+      : agentRefusal ? SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING : phase === 'export' ? 'source_export_failed'
       : phase === 'prepare' ? 'session_handoff_prepare_failed' : 'session_handoff_resume_failed';
+    const failureCause = { phase: 'session_handoff.target_start', errorClass: 'Error', errorCode, httpStatus: null } as const;
+    const refusal = {
+      ok: false as const, errorCode, error: agentRefusal ? 'The Agent cannot start here' : errorCode,
+      ...(agentRefusal ? { failureCause, details: { privatePath: '/private/agent' } } : {}),
+    };
     const failTarget = async () => {
       expect(sourceReached).toBe(true);
-      return { ok: false, errorCode, error: errorCode,
+      return { ...refusal,
         ...(showsRecovery ? {} : { details: { handoffRecovery: recovery } }),
       };
     };
@@ -101,7 +114,8 @@ describe('observed handoff recovery', () => {
         actionId: spec.id, scope, requestId, input, response: 'terminal',
         execute: ({ signal, publishOwnerUpdate }) => coordinateTrackedSessionHandoff({
           input, signal, publishOwnerUpdate,
-          resolveSource: async () => ({ ok: true, sourceMachineId: scope.machineId, sessionStorageMode: 'persisted' }),
+          resolveSource: async () => phase === 'agent_preflight' ? refusal
+            : { ok: true, sourceMachineId: scope.machineId, sessionStorageMode: 'persisted' },
           start: async () => {
             sourceReached = true;
             if (phase === 'export') {
@@ -116,11 +130,23 @@ describe('observed handoff recovery', () => {
           checkExistingTarget: unexpected,
           prepareTarget: phase === 'export' ? unexpected : phase === 'prepare' ? failTarget : async () => prepared,
           observePreparedTarget: unexpected,
-          resumeTarget: phase === 'resume' ? failTarget : unexpected,
+          resumeTarget: phase === 'resume' || phase === 'agent_resume' || phase === 'agent_signed_out' ? failTarget : unexpected,
           confirmTarget: unexpected, commitTarget: unexpected, cleanupSource: unexpected, abort,
         }),
       });
-      if (phase === 'export') {
+      if (agentRefusal) {
+        const reply = ActionExecuteFailureSchema.parse(unwrapActionResultForRpc(spec.id, result));
+        expect(sourceReached).toBe(showsRecovery);
+        const { details: _private, ...publicRefusal } = refusal;
+        expect.soft(reply).toEqual({ ...publicRefusal, ...(showsRecovery ? { details: { handoffRecovery: recovery } } : {}) });
+
+        const cliFailure = normalizeActionExecuteResult(reply);
+        if (cliFailure.ok) throw new Error('Expected the CLI to receive the refusal');
+        const text = formatCliActionFailureText(undefined, cliFailure, { actionId: spec.id });
+        expect(text).toContain(refusal.error);
+        expect.soft(text.includes('Resume the Session on its original computer.')).toBe(showsRecovery);
+
+      } else if (phase === 'export') {
         expect(abort).not.toHaveBeenCalled();
         const reply = unwrapActionResultForRpc(spec.id, result);
         if (showsRecovery) expect.soft(reply).toMatchObject({ ok: false, errorCode, details: { handoffRecovery: recovery } });
@@ -133,7 +159,7 @@ describe('observed handoff recovery', () => {
       if (showsRecovery) {
         expect.soft(snapshot.error).toMatchObject({ handoffRecovery: recovery });
         expect.soft(readActionOperationTerminalResultV1(snapshot)).toMatchObject({ ok: false, errorCode, details: { handoffRecovery: recovery } });
-        expect(PredecessorSnapshotSchema.parse(projectActionOperationSnapshotForV1Reader(snapshot)).error).toEqual({ errorCode, error: errorCode });
+        expect(PredecessorSnapshotSchema.parse(projectActionOperationSnapshotForV1Reader(snapshot)).error).toEqual({ errorCode, error: refusal.error });
       } else {
         expect(snapshot.error).not.toHaveProperty('handoffRecovery');
       }
@@ -151,7 +177,9 @@ describe('observed handoff recovery', () => {
       }
       const screen = await renderScreen(<ObserveProgress />);
       if (showsRecovery) {
-        expect.soft(screen.getTextContent()).toContain('sessionHandoff.recovery.messageAfterSourceStop');
+        expect.soft(screen.getTextContent()).toContain(phase === 'export'
+          ? 'sessionHandoff.recovery.messageAfterSourceExportFailure'
+          : 'sessionHandoff.recovery.messageAfterSourceStop');
         await screen.pressByTestIdAsync('session-handoff-progress-resume');
         expect(resume).toHaveBeenCalledOnce();
         expect(otherHomeResume).not.toHaveBeenCalled();

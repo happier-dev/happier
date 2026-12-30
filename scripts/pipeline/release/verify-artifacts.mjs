@@ -7,6 +7,7 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, writeFile
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { resolveReleaseAssetBundle } from '@happier-dev/release-runtime/assets';
 import { lookupSha256 } from '@happier-dev/release-runtime/checksums';
@@ -25,10 +26,13 @@ import {
   cliDaemonServiceSmokePassed,
   createBaseCliRuntimeSmokeSource,
   createCliDaemonServiceSmokeSource,
+  createCliSplitRuntimeSmokeSource,
+  cliSplitRuntimeSmokePassed,
 } from './base-cli-runtime-smoke.mjs';
 
 const DEFAULT_BINARY_SMOKE_TIMEOUT_MS = 20_000;
-const DEFAULT_SERVER_BINARY_SMOKE_TIMEOUT_MS = 15_000;
+// As long as an installation waits for its Server. A Server that is reachable earlier ends the check at once.
+const DEFAULT_SERVER_BINARY_SMOKE_TIMEOUT_MS = 120_000;
 const PRIVACY_SCAN_OVERLAP_BYTES = 4_096;
 const UTF16_DECODERS = Object.freeze([
   new TextDecoder('utf-16le'),
@@ -458,7 +462,19 @@ async function verifyChecksumSignature({ checksumsPath, pubkeyFile }) {
   return message.toString('utf8');
 }
 
-async function runSmokeCommand({ command, args, cwd, env, timeoutMs }) {
+/** The Server writes this receipt after its database is ready and it listens. */
+async function isServerReachable({ receiptPath, nonce }) {
+  try {
+    const receipt = JSON.parse(await readFile(receiptPath, 'utf8'));
+    if (receipt.nonce !== nonce) return false;
+    return (await fetch(`http://127.0.0.1:${receipt.port}/ready`)).ok;
+  } catch {
+    return false;
+  }
+}
+
+/** With `isReady`, the program is stopped as soon as it answers true, and the result says `ready`. */
+async function runSmokeCommand({ command, args, cwd, env, timeoutMs, isReady }) {
   return await new Promise((resolvePromise) => {
     const child = spawn(command, args, {
       cwd,
@@ -470,6 +486,7 @@ async function runSmokeCommand({ command, args, cwd, env, timeoutMs }) {
     let stdout = '';
     let stderr = '';
     let timedOut = false;
+    let ready = false;
     let settled = false;
 
     child.stdout?.setEncoding('utf-8');
@@ -488,59 +505,34 @@ async function runSmokeCommand({ command, args, cwd, env, timeoutMs }) {
       resolvePromise(result);
     };
 
-    child.on('error', (error) => {
-      settle({
-        status: null,
-        signal: null,
-        error,
-        timedOut,
-        stdout,
-        stderr,
-      });
-    });
+    const finish = (outcome) => settle({ status: null, signal: null, error: null, timedOut, ready, stdout, stderr, ...outcome });
 
-    child.on('close', (code, signal) => {
-      settle({
-        status: code,
-        signal,
-        error: null,
-        timedOut,
-        stdout,
-        stderr,
-      });
-    });
+    child.on('error', (error) => finish({ error }));
+    child.on('close', (status, signal) => finish({ status, signal }));
+
+    const stop = () => {
+      const childPid = child.pid;
+      if (typeof childPid !== 'number' || childPid <= 0) return finish({});
+      void terminateProcessTreeByPid(childPid, { graceMs: 250, pollMs: 25, skipAliveCheck: true })
+        .catch(() => {})
+        .finally(() => finish({}));
+    };
 
     const timer = setTimeout(() => {
       timedOut = true;
-      const childPid = child.pid;
-      if (typeof childPid === 'number' && childPid > 0) {
-        void terminateProcessTreeByPid(childPid, {
-          graceMs: 250,
-          pollMs: 25,
-          skipAliveCheck: true,
-        })
-          .catch(() => {})
-          .finally(() => {
-            settle({
-              status: null,
-              signal: null,
-              error: null,
-              timedOut,
-              stdout,
-              stderr,
-            });
-          });
-        return;
-      }
-      settle({
-        status: null,
-        signal: null,
-        error: null,
-        timedOut,
-        stdout,
-        stderr,
-      });
+      stop();
     }, timeoutMs);
+
+    if (isReady) void (async () => {
+      while (!settled && !timedOut) {
+        if (await isReady() && !settled && !timedOut) {
+          ready = true;
+          stop();
+          return;
+        }
+        await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+      }
+    })();
   });
 }
 
@@ -549,11 +541,17 @@ async function runBaseCliRuntimeSmoke({ root, scratch, artifact, archivePath, en
   // Version dispatch can succeed before the command catalog and its packaged
   // metadata load. Exercise that native startup path before accepting a CLI.
   const executable = join(root, artifact.os === 'windows' ? 'happier.exe' : 'happier');
+  const emptyHome = join(scratch, 'empty-home');
+  await mkdir(emptyHome);
+  const emptyHomeEnv = { ...env, HOME: emptyHome, USERPROFILE: emptyHome };
+  for (const name of Object.keys(emptyHomeEnv)) {
+    if (/^(?:HAPPIER_|NODE_COMPILE_CACHE$|NODE_DISABLE_COMPILE_CACHE$)/iu.test(name)) delete emptyHomeEnv[name];
+  }
   const nativeHelp = await runSmokeCommand({
     command: executable,
     args: ['--help'],
     cwd: root,
-    env,
+    env: emptyHomeEnv,
     timeoutMs,
   });
   if (nativeHelp.timedOut === true) {
@@ -561,6 +559,12 @@ async function runBaseCliRuntimeSmoke({ root, scratch, artifact, archivePath, en
   }
   if ((nativeHelp.status ?? 1) !== 0) {
     throw new Error(`[release] native CLI help smoke failed for ${archivePath}: ${formatSmokeOutput(nativeHelp)}`);
+  }
+  // Releases can be installed side by side, so each one starts without touching another one's folder.
+  const ownFolder = /-alpha\./u.test(artifact.version) ? '.happier-alpha' : '.happier';
+  const foreignEntries = (await readdir(emptyHome)).filter((name) => name !== ownFolder);
+  if (foreignEntries.length > 0) {
+    throw new Error(`[release] native CLI wrote outside ${ownFolder} for ${archivePath}: ${foreignEntries.join(', ')}`);
   }
   const packageDistEntrypoint = join(root, 'package-dist', 'index.mjs');
   try {
@@ -629,6 +633,21 @@ async function runBaseCliRuntimeSmoke({ root, scratch, artifact, archivePath, en
       env: { ...env, HAPPIER_HOME_DIR: join(scratch, 'happy-home'), NODE_OPTIONS: '', NODE_COMPILE_CACHE: '' },
     });
   }
+
+  const splitRuntimeProbe = join(scratch, 'split-runtime-smoke.mjs');
+  const splitRuntimeHome = join(scratch, 'split runtime home');
+  await mkdir(splitRuntimeHome);
+  await writeFile(splitRuntimeProbe, createCliSplitRuntimeSmokeSource(root));
+  const splitRuntimeStartedAt = performance.now();
+  await runRequiredTool({
+    label: 'SEA split runtime',
+    command: executable,
+    args: [splitRuntimeProbe],
+    expectedOutput: cliSplitRuntimeSmokePassed,
+    env: { ...env, HAPPIER_HOME_DIR: splitRuntimeHome, NODE_OPTIONS: '', NODE_COMPILE_CACHE: '' },
+  });
+  // Standard output carries only the JSON result.
+  console.error(`[release] SEA split runtime smoke took ${((performance.now() - splitRuntimeStartedAt) / 1000).toFixed(3)} s`);
 
   const rgPath = join(root, 'tools', 'unpacked', artifact.os === 'windows' ? 'rg.exe' : 'rg');
   await runRequiredTool({
@@ -756,12 +775,15 @@ export async function smokeTestArchive({
     const runnerEnv = artifact?.product === 'happier-runner'
       ? { ...process.env, APPIMAGE_EXTRACT_AND_RUN: '1' }
       : process.env;
+    const startup = { receiptPath: join(scratch, 'startup-receipt.json'), nonce: randomUUID() };
     const env = serverBinary
       ? {
           ...process.env,
           PORT: '0',
           METRICS_PORT: '0',
           HAPPIER_SERVER_LIGHT_DATA_DIR: join(scratch, 'server-light-data'),
+          HAPPIER_SERVER_STARTUP_RECEIPT_PATH: startup.receiptPath,
+          HAPPIER_SERVER_STARTUP_RECEIPT_NONCE: startup.nonce,
         }
       : { ...runnerEnv };
     delete env.NODE_PATH;
@@ -771,17 +793,11 @@ export async function smokeTestArchive({
       cwd: root,
       env,
       timeoutMs: resolveArtifactSmokeTimeoutMs({ serverBinary }),
+      ...(serverBinary ? { isReady: () => isServerReachable(startup) } : {}),
     });
-    const timedOut = result.timedOut === true;
-    if (timedOut) {
-      const output = formatSmokeOutput(result);
-      if (serverBinary) {
-        if (/ERR_MODULE_NOT_FOUND|Cannot find module/i.test(output)) {
-          throw new Error(`[release] smoke test failed for ${archivePath}: ${output.trim()}`);
-        }
-        return;
-      }
-      throw new Error(`[release] smoke test timed out for ${archivePath}: ${output.trim()}`);
+    if (result.ready) return;
+    if (result.timedOut) {
+      throw new Error(`[release] ${serverBinary ? 'server did not become reachable' : 'smoke test timed out'} for ${archivePath}: ${formatSmokeOutput(result)}`);
     }
     // The managed starter has no standalone version command. Its full launch
     // conformance runs with the required environment in the native build job.
@@ -791,7 +807,7 @@ export async function smokeTestArchive({
       throw new Error(`[release] smoke test failed for ${archivePath}: ${formatSmokeOutput(result)}`);
     }
     if (serverBinary) {
-      throw new Error(`[release] server binary exited before the smoke window for ${archivePath}`);
+      throw new Error(`[release] server exited before it was reachable for ${archivePath}`);
     }
     if (artifact?.product === 'happier' || artifact?.product === 'happier-runner') {
       const actualVersion = String(result.stdout ?? '').trim();
@@ -865,7 +881,8 @@ export async function smokeTestArchive({
       }
     }
   } finally {
-    await rm(scratch, { recursive: true, force: true });
+    // Windows keeps a stopped program's file locked for a moment.
+    await rm(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }
 

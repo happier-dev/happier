@@ -20,6 +20,8 @@ export type { AskSelectionTargetContext } from './askSelectionTarget';
 export type { AskSelectionSource } from './askSelectionSource';
 
 export type AskSelection = AskSelectionRange & Readonly<{ text: string; rect?: Rect | null; collapsed?: boolean;
+    /** For rendered Markdown, the renderer mapped this selection to file lines. */
+    sourceLinesMapped?: boolean;
     /** Window rects of the source's own floating widgets (an editor's Find box) the toolbar keeps clear of. */
     keepClear?: readonly Rect[];
     /** Stable source identity when identical text can be selected from different records. */
@@ -32,8 +34,6 @@ export type UseAskSelectionInput = Readonly<{
     workspaceScope: WorkspaceScopeBase | null;
     filePath?: string;
     source: AskSelectionSource;
-    /** Markdown selection positions are source-file lines, not rendered rows. */
-    sourceLinesMapped?: boolean;
     getSelection: () => AskSelection | null;
     subscribeSelection?: (listener: () => void) => () => void;
     /** Full source text; diff surfaces also provide their canonical CodeLine table. */
@@ -89,7 +89,7 @@ export function useAskSelection(input: UseAskSelectionInput) {
     const writeClipboard = useClipboardWrite(input.accountLifetime === undefined ? undefined : input.accountLifetime?.scope ?? null);
     const sourceId = React.useId();
     const ownerKey = JSON.stringify([input.scopeId, input.workspaceScope ? buildWorkspaceCacheKey(input.workspaceScope) : null, input.filePath ?? null,
-        input.source, input.source === 'markdown' && input.sourceLinesMapped === true]);
+        input.source]);
     const [selectionState, setSelectionState] = React.useState(() => ({ ownerKey, selection: input.getSelection() }));
     const selection = selectionState.ownerKey === ownerKey ? selectionState.selection : null;
     const [unavailableReason, setUnavailableReason] = React.useState<string | null>(null);
@@ -138,7 +138,7 @@ export function useAskSelection(input: UseAskSelectionInput) {
         if (handled) return handled;
         if (!params.workspaceScope) return false;
         const text = selected.text || (params.getLinesText?.() ?? params.savedText ?? '').split('\n').slice(selected.startLine - 1, selected.endLine).join('\n');
-        const anchorSource = resolveAskSelectionAnchorSource(params);
+        const anchorSource = resolveAskSelectionAnchorSource({ ...params, sourceLinesMapped: selected.sourceLinesMapped });
         if (anchorSource) {
             const result = await askAboutRanges({ workspaceScope: params.workspaceScope, filePath: params.filePath!,
                 ranges: [selected], savedText: params.savedText ?? params.getLinesText?.() ?? '',
@@ -154,7 +154,7 @@ export function useAskSelection(input: UseAskSelectionInput) {
     const comment = React.useCallback(async () => {
         const params = latest.current;
         const selected = readSelection();
-        const anchorSource = resolveAskSelectionAnchorSource(params);
+        const anchorSource = resolveAskSelectionAnchorSource({ ...params, sourceLinesMapped: selected?.sourceLinesMapped });
         if (!selected || !params.workspaceScope || !params.filePath || !anchorSource) return false;
         const result = await askAboutRanges({ workspaceScope: params.workspaceScope, filePath: params.filePath,
             ranges: [selected], savedText: params.savedText ?? params.getLinesText?.() ?? '', text: params.getLinesText?.(),
@@ -173,5 +173,5 @@ export function useAskSelection(input: UseAskSelectionInput) {
     const menuItems = React.useMemo(() => input.sessionTarget ? [{ id: 'ask-in-side-run' as const,
         label: t('files.askSelection.sideRun'), run: () => ask({ sideRun: true }) }] : [], [ask, input.sessionTarget]);
     return { selection, ask, comment, copy, menuItems, remember, getTargetContext, unavailableReason,
-        canComment: resolveAskSelectionAnchorSource(input) !== null };
+        canComment: resolveAskSelectionAnchorSource({ ...input, sourceLinesMapped: selection?.sourceLinesMapped }) !== null };
 }

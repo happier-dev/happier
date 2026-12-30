@@ -6,6 +6,9 @@ import {
   createMachineFixture,
   createMachineMetadataFixture,
 } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { storage } from '@/sync/domains/state/storageStore';
 import { NewSessionMachineSelectionContent } from '@/components/sessions/new/components/NewSessionMachineSelectionContent';
 import type { ManagedMachineSelectionOffer } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 import {
@@ -38,8 +41,11 @@ import { CloudComputerMark, MANAGED_PROVISIONER_MARK_SIZE } from '@/components/s
  * (no Retry) or has passed (Retry again), drawn by the real row and copy owners.
  * `cloud-1|cloud-2|cloud-4|cloud-none|cloud-encrypted|cloud-first`: the cloud computers the Home provides, from the real
  * offer builder: one, two or four sources of hours, one of two without hours left, an encrypted Account, and a person
- * who has no computer yet. `cloud-team|cloud-all-none|cloud-loading|cloud-failed`: only a Team pays, no source has hours
- * left, the first read, and a failed one.
+ * who has no computer yet. `cloud-team|cloud-team-own|cloud-all-none|cloud-loading|cloud-failed`: only a Team pays, two Teams
+ * pay their own provider (one also has hours), no source has hours left, the first read, and a failed one.
+ * `cloud-team-guest`: a Team pays, but this person is its guest.
+ * `cloud-stop`: the person's hours are used up and three computers run, so the Stop entry opens them with their Sessions (five,
+ * none, not known); those Sessions belong to a Home of this specimen's own, never to the signed-in one.
  * `schedule`: a schedule's "Triggers run on" chips, whose Machine list names two people's computers, one of them Restricted.
  */
 const SERVER_NAME = 'Personal Home';
@@ -161,9 +167,31 @@ const CLOUD_SOURCES: Readonly<Record<string, Parameters<typeof buildCloudCompute
   'cloud-none': { sizes: ['small'], encrypted: false, sources: [own(0), team('fathom', 'Fathom', 30)] },
   'cloud-encrypted': { sizes: ['small'], encrypted: true, sources: [own(30)] },
   'cloud-team': { sizes: ['small'], encrypted: false, sources: [team('fathom', 'Fathom', 30)] },
+  'cloud-team-own': { sizes: ['small'], encrypted: false, sources: [own(24.5), { ...team('fathom', 'Fathom', 0), directTeamProviderSizes: ['small'] }, { ...team('studio', 'Studio', 12), directTeamProviderSizes: ['standard'] }] },
+  'cloud-team-guest': { sizes: ['small'], encrypted: false, sources: [own(24.5)], teamFundingRefusals: [{ team: { id: 'fathom', name: 'Fathom' }, code: 'team_seat_required' }] },
   'cloud-all-none': { sizes: ['small'], encrypted: false, sources: [own(0), team('fathom', 'Fathom', 0)] },
+  'cloud-stop': { sizes: ['small'], encrypted: false, sources: [own(0), team('fathom', 'Fathom', 30)] },
   'cloud-first': { sizes: ['small'], encrypted: false, sources: [own(30)] },
 };
+
+const STOP_HOME = 'machine-picker-specimen-home';
+const STOP_RUNNING = [
+  { managedId: 'billing', enrolledMachineId: 'specimen-billing' },
+  { managedId: 'docs', enrolledMachineId: 'specimen-docs' },
+  { managedId: 'joining' },
+];
+const STOP_NAMES = { 'specimen-billing': 'billing-api', 'specimen-docs': 'docs-site-preview-for-the-spring-release-candidate' };
+const STOP_SESSIONS = [
+  'Export invoices as CSV', 'Retry failed refund webhooks and tell the customer when the second attempt also fails',
+  'Tax rates for Norway', 'Reminder emails', 'Tidy the ledger tests',
+];
+function publishStopSessions() {
+  storage.getState().applyServerScopedSessionListRows(STOP_HOME, STOP_SESSIONS.map((name, index) =>
+    buildSessionListRenderableFromSession(createSessionFixture({
+      id: `machine-picker-specimen-${index}`, serverId: STOP_HOME, active: true, updatedAt: NOW - index,
+      metadata: { ...createSessionFixture().metadata!, machineId: 'specimen-billing', name, summary: { text: name, updatedAt: 1 } },
+    }))), { source: 'ordinary', mode: 'append' });
+}
 
 /** The place of a schedule as its window shows it (`TriggerRunsOnRow`, `value`), on this specimen's machines. */
 function ScheduleRunsOnSpecimen() {
@@ -180,8 +208,10 @@ export function MachinePickerStatesSpecimen(
   props: Readonly<{ scene: string }>,
 ) {
   const phone = useDeviceType() === 'phone';
+  React.useEffect(() => { if (props.scene === 'cloud-stop') publishStopSessions(); }, [props.scene]);
   const account = useActiveServerAccountScope();
-  const serverId = account?.serverId ?? '';
+  // Signed out, the rows stand for a Home of this specimen's own.
+  const serverId = account?.serverId ?? STOP_HOME;
   const groups = React.useMemo(() => {
     if (!serverId) return [];
     const group = (id: string, name: string, rows: readonly Machine[]) => ({
@@ -215,9 +245,11 @@ export function MachinePickerStatesSpecimen(
             ...(props.scene === 'cloud-loading' || props.scene === 'cloud-failed'
               ? [buildCloudComputerReadRow(serverId, props.scene === 'cloud-loading' ? 'pending' : 'failed', noop)] : []),
             ...buildCloudComputerOffers({
-              compact: phone, homeId: serverId, homeName: SERVER_NAME, accountId: 'account', presets: [], nowMs: NOW,
+              compact: phone, homeId: props.scene === 'cloud-stop' ? STOP_HOME : serverId, homeName: SERVER_NAME, accountId: 'account', presets: [], nowMs: NOW,
               offer: CLOUD_SOURCES[props.scene] ?? null, projectTeamId: props.scene === 'cloud-4' ? 'northwind' : null,
-              running: props.scene === 'cloud-1' || props.scene === 'cloud-none' ? [{ managedId: 'running' }] : [],
+              running: props.scene === 'cloud-1' || props.scene === 'cloud-none' ? [{ managedId: 'running' }]
+                : props.scene === 'cloud-stop' ? STOP_RUNNING : [],
+              runningNames: STOP_NAMES, onOpenRunning: noop,
               partsFor: (size) => ({
                 mark: <CloudComputerMark size={MANAGED_PROVISIONER_MARK_SIZE.rail} />,
                 columns: phone ? <MachineSizeFact size={cloudComputerSizeFacts(size)} />
@@ -288,7 +320,7 @@ export function MachinePickerStatesSpecimen(
       unavailableText: describeTemporaryComputerUnavailability(availability), onSelect: noop,
     });
   }, [props.scene, serverId]);
-  const selected = props.scene === 'cloud-first' ? null : MACHINES[0]!;
+  const selected = props.scene === 'cloud-first' || props.scene === 'cloud-team-guest' ? null : MACHINES[0]!;
   if (props.scene === 'schedule') return <ScheduleRunsOnSpecimen />;
   return (
     <View style={styles.stage}>

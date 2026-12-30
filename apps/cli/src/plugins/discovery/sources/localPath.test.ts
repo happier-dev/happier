@@ -81,6 +81,24 @@ describe('resolveLocalPathPluginSource', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it.each([
+    { raw: undefined, omitted: 0, count: 0 },
+    { raw: '{', omitted: 1, count: 0 },
+    { raw: JSON.stringify({ mcpServers: { tool: { type: 'http', url: 'https://example.com/mcp' } } }), omitted: 0, count: 1 },
+  ])('reports $omitted omitted MCP config entries and imports $count servers from a vendor source', async ({ raw, omitted, count }) => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-vendor-default-mcp-'));
+    try {
+      await mkdir(join(root, '.claude-plugin'));
+      await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'vendor-mcp' }));
+      if (raw !== undefined) await writeFile(join(root, '.mcp.json'), raw);
+      expect(await resolveLocalPathPluginSource({ locator: root })).toMatchObject({
+        ok: true, vendorContent: { contentCounts: { mcpServers: count }, notImported: { mcpServers: omitted } },
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('validates portable manifest metadata and reports an incompatible MCP file independently', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-portable-plugin-'));
     try {
@@ -182,10 +200,10 @@ describe('resolveLocalPathPluginSource', () => {
   it('loads an npm first-party materialization while retaining archive namespace refusal', async () => {
     const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-first-party-npm-'));
     try {
-      await writePluginManifest(pluginRoot, { id: 'happier.asciinema' });
+      await writePluginManifest(pluginRoot, { id: 'happier.registry-path-test' });
       expect(await resolveLocalPathPluginSource({ locator: pluginRoot, installedSourceKind: 'package',
-        registryPackageName: '@happier-dev/plugins-asciinema', purpose: 'installedRead' }))
-        .toMatchObject({ ok: true, manifest: { id: 'happier.asciinema' } });
+        registryPackageName: '@happier-dev/plugins-registry-path-test', purpose: 'installedRead' }))
+        .toMatchObject({ ok: true, manifest: { id: 'happier.registry-path-test' } });
       expect(await resolveLocalPathPluginSource({ locator: pluginRoot, installedSourceKind: 'archive',
         purpose: 'installedRead' })).toMatchObject({ ok: false });
     } finally { await rm(pluginRoot, { recursive: true, force: true }); }

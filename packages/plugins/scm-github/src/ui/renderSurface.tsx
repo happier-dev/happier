@@ -101,8 +101,8 @@ import {
   type SessionPullRequestNativeStatusV1,
 } from '@happier-dev/triage-protocol/v1';
 import { GithubChecksRunDrilldown } from './detail/checksRunDrilldown.js';
-import { GithubReadFailure, GithubReadFailureDetails } from './detail/readFailure.js';
-import { PullRequestReviewPublicationWrite, SingleProposalPublicationWrite, singleProposalPublicationApplies } from './detail/reviewPublicationControls.js';
+import { describeGithubReadFailure, GithubReadFailure, GithubReadFailureDetails, incompleteDescription, isRetryableGithubReadFailure } from './detail/readFailure.js';
+import { GithubThreadReplyProposalNotice, PullRequestReviewPublicationWrite, SingleProposalPublicationWrite, singleProposalPublicationApplies } from './detail/reviewPublicationControls.js';
 import { useGithubWrite, type GithubObservedEntryHandlerV1, type GithubWriteControllerV1 } from './detail/useGithubWrite.js';
 import { describeGithubWriteFailure, githubOperationCapabilityReason, UnavailableOperationWrite } from './detail/writeFeedback.js';
 import { GithubEntryPropertyPicker } from './detail/entryPropertyPicker.js';
@@ -154,7 +154,6 @@ import {
 // vocabulary so the call sites read as the panel language they already are.
 import {
   resolveTriageRowFactStatusToneV1,
-  describeTriageSourceFailureV1 as failureDescription,
   formatTriageTimestampV1 as formatTimestamp,
   presentTriageStatusWordV1,
   projectTriageDetailFieldTextV1 as fieldValueText,
@@ -193,6 +192,8 @@ import {
   GithubPullRequestThreadResolutionResultV1Schema,
   GithubPullRequestUpdateBranchResultV1Schema,
   GithubCommentEditResultV1Schema,
+  GithubCommentDeleteResultV1Schema,
+  type GithubCommentDeleteTargetKindV1,
   GithubCommentCreateResultV1Schema,
   GithubPullRequestHeadBranchDeleteResultV1Schema,
   GithubPullRequestHeadBranchRestoreResultV1Schema,
@@ -245,6 +246,7 @@ import type { GithubPagedStateV1, GithubReadStateV1 } from './detail/panelState.
 import {
   buildGithubCommentCreateInputV1,
   buildGithubCommentEditInputV1,
+  buildGithubCommentDeleteInputV1,
   buildGithubIssueCommentInputV1,
   buildGithubIssueAssigneesInputV1,
   buildGithubIssueLabelsInputV1,
@@ -305,28 +307,6 @@ import {
 const GITHUB_PULL_REQUEST_PANELS_WITHOUT_REVIEW: readonly string[] = Object.freeze(
   GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1.kinds.find((kind) => kind.id === 'pull-request')?.detailTabs
     ?.map((tab) => tab.id).filter((id) => id !== 'review') ?? []);
-
-/**
- * The sentence a walk owes its reader when it stopped without finishing.
- *
- * Only the changed-file plane has a documented ceiling, so only it supplies a
- * ceiling sentence. A plane with no ceiling never claims one — saying "GitHub
- * caps this list" about a timeline would be a fact this product invented.
- */
-function incompleteDescription(
-  text: PluginTranslate,
-  incomplete: 'ceiling' | 'pagination' | null,
-  ceilingSentence: string | null,
-): string | null {
-  if (incomplete === 'pagination') {
-    return text(
-      'plugins.github.ui.incompletePagination',
-      'GitHub offered another page in a form this build will not follow, so this list'
-        + ' stops here.',
-    );
-  }
-  return incomplete === 'ceiling' ? ceilingSentence : null;
-}
 
 /**
  * The banner a later-page failure owes its reader.
@@ -531,6 +511,7 @@ type GithubWritePayloadV1 =
   | NonNullable<ReturnType<typeof buildGithubIssueAssigneesInputV1>>
   | NonNullable<ReturnType<typeof buildGithubIssueLabelsInputV1>>
   | NonNullable<ReturnType<typeof buildGithubCommentEditInputV1>>
+  | NonNullable<ReturnType<typeof buildGithubCommentDeleteInputV1>>
   | NonNullable<ReturnType<typeof buildGithubCommentCreateInputV1>>
   | NonNullable<ReturnType<typeof buildGithubPullRequestEditInputV1>>
   | NonNullable<ReturnType<typeof buildGithubPullRequestChangeBaseInputV1>>
@@ -579,6 +560,11 @@ function parseIssueDeltaResult(value: unknown): GithubMutationResultV1 | null {
 
 function parseCommentEditResult(value: unknown): GithubMutationResultV1 | null {
   const parsed = GithubCommentEditResultV1Schema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+function parseCommentDeleteResult(value: unknown): GithubMutationResultV1 | null {
+  const parsed = GithubCommentDeleteResultV1Schema.safeParse(value);
   return parsed.success ? parsed.data : null;
 }
 
@@ -831,6 +817,7 @@ function ExactWrite({
   titleKey,
   parseResult,
   onObserved,
+  onApplied,
   capabilities,
   operation,
   primaryWrite,
@@ -842,6 +829,7 @@ function ExactWrite({
   variant?: 'primary' | 'secondary';
   parseResult: (value: unknown) => GithubMutationResultV1 | null;
   onObserved: GithubObservedEntryHandlerV1;
+  onApplied?: () => void;
   capabilities: GithubReadStateV1<GithubRepositoryCapabilitiesV1>;
   operation: keyof GithubRepositoryCapabilitiesV1['operations'];
 } & (
@@ -856,7 +844,7 @@ function ExactWrite({
   }
   return (
     <Stack gap="small">
-      {primaryWrite === undefined ? <Action.Control action={write.action} controller={write.controllerFor(payload)}
+      {primaryWrite === undefined ? <Action.Control action={write.action} controller={write.controllerFor(payload, onApplied)}
         title={title} titleKey={titleKey} variant={variant} disabled={payload === null || write.pending} />
         : <Action.Control action={primaryWrite.actionRef!} controller={primaryWrite.controllerFor!()}
           signal={primaryWrite.signal} title={title} titleKey={titleKey} variant="secondary"
@@ -1088,22 +1076,26 @@ function GithubPullRequestContentEditor({ input, overview, onObserved, capabilit
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const currentTitle = overview?.title ?? input.observation.snapshot.title;
-  const currentBody = overview?.body ?? '';
-  const [title, setTitle] = React.useState(currentTitle);
-  const [body, setBody] = React.useState(currentBody);
+  const currentBody = overview?.body === null ? '' : overview?.body;
+  const [titleDraft, setTitleDraft] = React.useState<string | null>(null);
+  const [bodyDraft, setBodyDraft] = React.useState<string | null>(null);
   const payload = React.useMemo(() => {
     const edited = {
-      ...(title !== currentTitle ? { title } : {}),
-      ...(body !== currentBody ? { body } : {}),
+      ...(titleDraft !== null && titleDraft !== currentTitle ? { title: titleDraft } : {}),
+      ...(currentBody !== undefined && bodyDraft !== null && bodyDraft !== currentBody ? { body: bodyDraft } : {}),
     };
     return Object.keys(edited).length === 0 ? null : buildGithubPullRequestEditInputV1(input, edited);
-  }, [body, currentBody, currentTitle, input, title]);
+  }, [bodyDraft, currentBody, currentTitle, input, titleDraft]);
   return (
     <>
-      <Form.TextField label={text('plugins.github.ui.parity.title', 'Title')} value={title} onChange={setTitle} />
-      <Form.Field label={text('plugins.github.ui.parity.description', 'Description')}>
-        <MarkdownEditor accessibilityLabel={text('plugins.github.ui.parity.description', 'Description')} value={body} onChange={setBody} />
-      </Form.Field>
+      <Form.TextField label={text('plugins.github.ui.parity.title', 'Title')} value={titleDraft ?? currentTitle}
+        onChange={(title) => setTitleDraft(title === currentTitle ? null : title)} />
+      {currentBody === undefined ? null : (
+        <Form.Field label={text('plugins.github.ui.parity.description', 'Description')}>
+          <MarkdownEditor accessibilityLabel={text('plugins.github.ui.parity.description', 'Description')}
+            value={bodyDraft ?? currentBody} onChange={(body) => setBodyDraft(body === currentBody ? null : body)} />
+        </Form.Field>
+      )}
       <ExactWrite
         localId={GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestEdit}
         payload={payload}
@@ -1111,6 +1103,10 @@ function GithubPullRequestContentEditor({ input, overview, onObserved, capabilit
         titleKey="plugins.github.ui.parity.saveChanges"
         parseResult={parseStateResult}
         onObserved={onObserved}
+        onApplied={() => {
+          if (payload?.title !== undefined) setTitleDraft((draft) => draft === titleDraft ? null : draft);
+          if (payload?.body !== undefined) setBodyDraft((draft) => draft === bodyDraft ? null : draft);
+        }}
         capabilities={capabilities}
         operation="pullRequestEdit"
       />
@@ -1301,7 +1297,16 @@ function GithubRelationshipRow({ input, title, value, relatedKindId, add, remove
     : buildGithubRelatedEntryInputV1(input, relatedKindId, number);
   const removal = buildGithubRelatedEntryInputV1(input, relatedKindId, number);
   const pending = addWrite.pending || removeWrite.pending;
-  const outcome = removeWrite.outcome ?? addWrite.outcome;
+  const outcome = addWrite.outcome ?? removeWrite.outcome;
+  const controllerFor = (controller: ReturnType<typeof addWrite.controllerFor>, previous: typeof addWrite):
+    typeof controller => ({
+    ...controller,
+    prepare(options) {
+      const prepared = controller.prepare(options);
+      if (prepared !== null) previous.clearOutcome();
+      return prepared;
+    },
+  });
   return (
     <GithubPropertyRow title={title} {...(value === undefined ? {} : { value })}>
       {children}
@@ -1313,9 +1318,9 @@ function GithubRelationshipRow({ input, title, value, relatedKindId, add, remove
         onChange={setNumberValue}
       />
       <Row gap="small" wrap>
-        <Action.Control action={addWrite.action} controller={addWrite.controllerFor(payload)}
+        <Action.Control action={addWrite.action} controller={controllerFor(addWrite.controllerFor(payload), removeWrite)}
           title={add.title} titleKey={add.titleKey} variant="secondary" disabled={payload === null || pending} />
-        <Action.Control action={removeWrite.action} controller={removeWrite.controllerFor(removal)}
+        <Action.Control action={removeWrite.action} controller={controllerFor(removeWrite.controllerFor(removal), addWrite)}
           title={remove.title} titleKey={remove.titleKey} variant="plain" disabled={removal === null || pending} />
       </Row>
       {outcome === null ? null : <WriteOutcome outcome={outcome} />}
@@ -2008,10 +2013,6 @@ function GithubOverviewReadFailure({
 }: Readonly<{ controller: GithubOverviewControllerV1 }>): React.ReactElement | null {
   const text = usePluginTranslation();
   if (controller.failure === null) return null;
-  const description = failureDescription(
-    controller.failure,
-    text('plugins.github.ui.readFailed', 'GitHub could not complete this read.'), text,
-  );
   return controller.value === null
     ? (
       <GithubReadFailure
@@ -2030,7 +2031,10 @@ function GithubOverviewReadFailure({
           'plugins.github.ui.overview.retained',
           'Showing the last overview read',
         )}
-        description={description}
+        description={describeGithubReadFailure(
+          controller.failure,
+          text('plugins.github.ui.readFailed', 'GitHub could not complete this read.'), text,
+        )}
       /><GithubReadFailureDetails failures={[controller.failure]} /></Stack>
     );
 }
@@ -2086,7 +2090,7 @@ function OverviewPanel({
   return (
     <ScrollArea>
       <Stack gap="large">
-        {kindId === 'pull-request' ? <TriageHappierReviewSummary admittedReview={input.admittedReview} observedHead={input.observation.snapshot.reviewRevision?.headSha} reviewSkip={input.reviewSkip} draft={exact?.kindId === 'pull-request' && exact.draft === true} /> : null}
+        {kindId === 'pull-request' ? <TriageHappierReviewSummary admittedReview={input.admittedReview} observedHead={input.observation.snapshot.reviewRevision?.headSha} reviewSkip={input.reviewSkip} draft={exact?.kindId === 'pull-request' ? exact.draft : undefined} /> : null}
         <RefreshRow
           onRefresh={primaryController.refresh}
           pending={overview.refreshing}
@@ -2201,6 +2205,12 @@ function timelineHeadline(text: PluginTranslate, row: GithubProjectedTimelineRow
   // is not translated, because it is a provider fact and not this product's
   // sentence about one.
   const modelled = GITHUB_TIMELINE_HEADLINES_V1[row.kind];
+  if (row.kind === 'labeled' && row.summary !== undefined) {
+    return text('plugins.github.ui.event.labeledNamed', 'Added the label {label}', { label: row.summary });
+  }
+  if (row.kind === 'unlabeled' && row.summary !== undefined) {
+    return text('plugins.github.ui.event.unlabeledNamed', 'Removed the label {label}', { label: row.summary });
+  }
   return modelled === undefined
     ? row.rawKind
     : text(githubTimelineHeadlineKey(row.kind), modelled);
@@ -2252,7 +2262,7 @@ type GithubActivityStreamV1 = Readonly<{
   /** The conversation's comment box, after the last event. */
   composer?: React.ReactNode;
   summary: React.ReactNode;
-  refresh: () => void;
+  refresh?: () => void;
   pending: boolean;
   empty: React.ReactNode;
 }>;
@@ -2278,7 +2288,8 @@ function useGithubTimelineStream(): GithubActivityStreamV1 {
         kind: GITHUB_TIMELINE_ACTIVITY_KINDS[row.kind] ?? 'other',
         actor: row.actor ?? null,
         summary: headline,
-        detail: row.summary ?? null,
+        // A label row's sentence already names its label.
+        detail: row.kind === 'labeled' || row.kind === 'unlabeled' ? null : row.summary ?? null,
         href: row.webUrl ?? null,
         hrefLabel: text('plugins.github.ui.openOnGithub', 'Open {item} on GitHub', { item: headline }),
       };
@@ -2301,9 +2312,9 @@ function useGithubTimelineStream(): GithubActivityStreamV1 {
         {state.omittedRowCount === 0 ? null : <Text
           variant="micro"
           tone="neutral"
-          valueKey="plugins.github.ui.eventsReadWithUnreadable"
-          fallback="{count} event(s) read. {unreadable} row(s) on the pages read could not be understood."
-          values={{ count: state.rows.length, unreadable: state.omittedRowCount }}
+          valueKey="plugins.github.ui.rowsUnreadable"
+          fallback="Entries that couldn’t be shown: {count}."
+          values={{ count: state.omittedRowCount }}
         />}
         {incomplete === null ? null : <Text variant="micro" tone="neutral">{incomplete}</Text>}
       </Stack>
@@ -2364,7 +2375,7 @@ function GithubActivityView({
         titleKey={cold.titleKey}
         failures={streams.flatMap(stream => stream.failedReads.map(read => read.failure))}
         refresh={() => { for (const read of streams.flatMap(stream => stream.failedReads)) {
-          if (read.failure?.retryable === true) read.refresh();
+          if (isRetryableGithubReadFailure(read.failure)) read.refresh();
         } }}
       />
     );
@@ -2402,7 +2413,7 @@ function GithubActivityView({
                     tone="warning"
                     title={stream.unavailable.title}
                     titleKey={stream.unavailable.titleKey}
-                    description={failureDescription(stream.unavailable.failure, readFailed, text)}
+                    description={describeGithubReadFailure(stream.unavailable.failure, readFailed, text)}
                   /><GithubReadFailureDetails failures={stream.failedReads.map(read => read.failure)} /></Stack>
                 )}
             </React.Fragment>
@@ -2415,7 +2426,7 @@ function GithubActivityView({
         label: refreshLabel,
         labelKey: refreshLabelKey,
         pending: streams.some((stream) => stream.pending),
-        onRefresh: () => { for (const stream of streams) stream.refresh(); },
+        onRefresh: () => { for (const stream of streams) stream.refresh?.(); },
       }}
       footer={(
         <Stack gap="small">
@@ -2589,9 +2600,9 @@ function FilesPanel({
             <Text
               variant="micro"
               tone="neutral"
-              valueKey="plugins.github.ui.filesReadWithUnreadable"
-              fallback="{count} changed file(s) read. {unreadable} row(s) on the pages read could not be understood."
-              values={{ count: state.rows.length, unreadable: state.omittedRowCount }}
+              valueKey="plugins.github.ui.rowsUnreadable"
+              fallback="Entries that couldn’t be shown: {count}."
+              values={{ count: state.omittedRowCount }}
             />
           )}
         {state.canLoadMore
@@ -2935,9 +2946,8 @@ function ChecksRollup({
  * A person's own writes into one mounted conversation stream: which remark is open for editing,
  * what GitHub answered each saved edit with, and the comments they posted here.
  *
- * Each answer is shown only until the stream's own read carries it: a saved edit while the stream
- * still holds the text it replaced, a posted comment while no read row has its id. No re-read
- * follows a write and no second row store exists; the readers keep their rows.
+ * Project confirmed edits, deletions and posts over the same read rows so a write updates the
+ * visible conversation immediately, including replies already loaded from earlier pages.
  */
 type GithubRemarkEditsV1 = Readonly<{
   editingId: string | null;
@@ -2946,6 +2956,8 @@ type GithubRemarkEditsV1 = Readonly<{
   shown: (id: string, readBody: string) => string;
   saved: (id: string, replaced: string, body: string) => void;
   posted: (comment: GithubFeedbackCommentV1) => void;
+  deleted: (id: string) => void;
+  visible: (id: string) => boolean;
   /** The read rows followed by this person's posted comments the read does not hold yet. */
   withPosted: (rows: readonly GithubFeedbackCommentV1[]) => readonly GithubFeedbackCommentV1[];
   /** The one review whose dismiss or submit form is open in place of its words. */
@@ -2957,7 +2969,7 @@ type GithubRemarkEditsV1 = Readonly<{
 function useGithubRemarkEdits(): GithubRemarkEditsV1 {
   const [editingId, setEditingId] = React.useState<string | null>(null);
   const [savedEdits, setSavedEdits] = React.useState<
-    ReadonlyMap<string, Readonly<{ replaced: string; body: string }>>
+    ReadonlyMap<string, Readonly<{ replaced: string; body: string }> | null>
   >(() => new Map());
   const [postedComments, setPostedComments] = React.useState<readonly GithubFeedbackCommentV1[]>([]);
   const [reviewForm, setReviewForm] = React.useState<GithubRemarkEditsV1['reviewForm']>(null);
@@ -2970,9 +2982,11 @@ function useGithubRemarkEdits(): GithubRemarkEditsV1 {
     end: () => setEditingId(null),
     shown: (id, readBody) => {
       const edit = savedEdits.get(id);
-      return edit !== undefined && edit.replaced === readBody ? edit.body : readBody;
+      return edit != null && edit.replaced === readBody ? edit.body : readBody;
     },
     saved: (id, replaced, body) => setSavedEdits((current) => new Map(current).set(id, { replaced, body })),
+    deleted: (id) => setSavedEdits(current => new Map(current).set(id, null)),
+    visible: (id) => savedEdits.get(id) !== null,
     posted: (comment) => setPostedComments((current) => [...current, comment]),
     withPosted: (rows) => {
       if (postedComments.length === 0) return rows;
@@ -3080,9 +3094,11 @@ function readGithubCommentCreateSettlementV1(value: unknown): TriageSourceWriteS
 function GithubCommentComposer({
   context,
   capabilities,
+  refreshFirstPage,
 }: Readonly<{
   context: GithubRemarkEditContextV1;
   capabilities: GithubReadStateV1<GithubRepositoryCapabilitiesV1>;
+  refreshFirstPage: () => Promise<boolean>;
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const { edits, input } = context;
@@ -3098,6 +3114,7 @@ function GithubCommentComposer({
       createdAtMs: comment.createdAtMs ?? null,
       url: comment.url ?? null,
       editable: true as const,
+      ...(comment.deletable === true ? { deletable: true as const } : {}),
     }));
   }, [edits]);
   const { webUrl, displayPath } = input.observation.locator;
@@ -3109,6 +3126,7 @@ function GithubCommentComposer({
       {...(webUrl === undefined ? {} : { sourceUrl: webUrl })}
       {...(displayPath === undefined ? {} : { destination: displayPath })}
       readResult={readGithubCommentCreateSettlementV1}
+      refreshFirstPage={refreshFirstPage}
       unavailableReason={githubOperationCapabilityReason(text, capabilities, 'commentCreate')}
       onPublished={onPublished}
       internal={{ anchor: input.observation.entryRef }}
@@ -3272,6 +3290,22 @@ function GithubReviewLifecycleForm({ context, reviewId, form }: Readonly<{
   );
 }
 
+function GithubRemarkDeleteButton({ context, target }: Readonly<{
+  context: GithubRemarkEditContextV1;
+  target: Readonly<{ kind: GithubCommentDeleteTargetKindV1; id: string }>;
+}>): React.ReactElement {
+  const write = useGithubWrite(GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentDelete, parseCommentDeleteResult, context.onObserved);
+  const payload = buildGithubCommentDeleteInputV1(context.input, target);
+  return (
+    <Row gap="small">
+      <Action.Control action={write.action} controller={write.controllerFor(payload, () => context.edits.deleted(target.id))}
+        title="Delete comment" titleKey="plugins.github.mutations.commentDelete.label" variant="plain"
+        disabled={payload === null || write.pending} />
+      {write.outcome === null || write.outcome.kind === 'applied' ? null : <WriteOutcome outcome={write.outcome} />}
+    </Row>
+  );
+}
+
 /** A remark as one Activity event: its author's mark, the verb, and its own words quoted. */
 function remarkEvent(text: PluginTranslate, remark: Readonly<{
   id: string;
@@ -3283,6 +3317,7 @@ function remarkEvent(text: PluginTranslate, remark: Readonly<{
   summary: string;
   /** Present when GitHub lets this viewer edit the remark and its whole body was read. */
   edit?: Readonly<{ context: GithubRemarkEditContextV1; target: GithubCommentEditTargetKindV1 }>;
+  remove?: Readonly<{ context: GithubRemarkEditContextV1; target: GithubCommentDeleteTargetKindV1 }>;
   /** A review's own lifecycle: dismissing a submitted verdict, or submitting or deleting a pending one. */
   review?: Readonly<{ context: GithubRemarkEditContextV1; state: string }>;
 }>): TriageActivityEventV1 {
@@ -3298,6 +3333,9 @@ function remarkEvent(text: PluginTranslate, remark: Readonly<{
     : <GithubReviewLifecycleActions context={review.context} reviewId={remark.id} state={review.state} item={item} />;
   const editAction = edit === undefined || editing || reviewForm !== null ? null
     : <GithubRemarkEditButton edits={edit.context.edits} id={remark.id} item={item} />;
+  const remove = remark.remove;
+  const removeAction = remove === undefined || editing ? null
+    : <GithubRemarkDeleteButton context={remove.context} target={{ kind: remove.target, id: remark.id }} />;
   return {
     id: remark.id,
     atMs: remark.atMs,
@@ -3321,9 +3359,9 @@ function remarkEvent(text: PluginTranslate, remark: Readonly<{
           ? { detail: text('plugins.github.ui.commentNoText', 'This comment carries no text.') }
           : {}
         : { quote: <GithubOverviewMarkdown body={body} /> }),
-    ...(editAction === null && reviewActions === null
+    ...(editAction === null && removeAction === null && reviewActions === null
       ? {}
-      : { actions: reviewActions === null ? editAction! : <Row gap="small">{editAction}{reviewActions}</Row> }),
+      : { actions: <Row gap="small">{editAction}{removeAction}{reviewActions}</Row> }),
     href: remark.webUrl,
     hrefLabel: text('plugins.github.ui.openOnGithub', 'Open {item} on GitHub', { item }),
   };
@@ -3373,6 +3411,8 @@ function ThreadReplyRow({
         {edit === undefined || editing
           ? null
           : <GithubRemarkEditButton edits={edit.edits} id={reply.id} item={author} />}
+        {editContext === undefined || reply.deletable !== true || reply.truncated === true || editing ? null
+          : <GithubRemarkDeleteButton context={editContext} target={{ kind: 'review-comment', id: reply.id }} />}
       </Row>
       {editing
         ? <GithubRemarkEditor context={edit} target={{ kind: 'review-comment', id: reply.id }} body={body} />
@@ -3411,7 +3451,7 @@ function useGithubCommentsStream(
       : null,
     failedReads: [{ failure: state.failure, refresh: controller.refresh }],
     header: <PageFailureBanner state={state} />,
-    events: edits.withPosted(state.rows).map((row) => remarkEvent(text, {
+    events: edits.withPosted(state.rows).filter(row => edits.visible(row.id)).map((row) => remarkEvent(text, {
       id: row.id,
       atMs: row.createdAtMs,
       author: row.author,
@@ -3421,6 +3461,9 @@ function useGithubCommentsStream(
       summary: commented,
       ...(row.editable === true && row.truncated !== true
         ? { edit: { context: editContext, target: 'issue-comment' as const } }
+        : {}),
+      ...(row.deletable === true && row.truncated !== true
+        ? { remove: { context: editContext, target: 'issue-comment' as const } }
         : {}),
     })),
     continuations: state.canLoadMore
@@ -3434,15 +3477,15 @@ function useGithubCommentsStream(
         reads: 'earlier',
       }]
       : [],
-    composer: <GithubCommentComposer context={editContext} capabilities={capabilities} />,
+    composer: <GithubCommentComposer context={editContext} capabilities={capabilities} refreshFirstPage={controller.refresh} />,
     summary: (
       <Stack gap="small">
         {state.omittedRowCount === 0 ? null : <Text
           variant="micro"
           tone="neutral"
-          valueKey="plugins.github.ui.commentsReadWithUnreadable"
-          fallback="{count} comment(s) read. {unreadable} row(s) on the pages read could not be understood."
-          values={{ count: state.rows.length, unreadable: state.omittedRowCount }}
+          valueKey="plugins.github.ui.rowsUnreadable"
+          fallback="Entries that couldn’t be shown: {count}."
+          values={{ count: state.omittedRowCount }}
         />}
         {state.projectionTruncated
           ? (
@@ -3457,7 +3500,6 @@ function useGithubCommentsStream(
         {incomplete === null ? null : <Text variant="micro" tone="neutral">{incomplete}</Text>}
       </Stack>
     ),
-    refresh: controller.refresh,
     pending: state.pending,
     empty: (
       <EmptyState
@@ -3574,6 +3616,7 @@ function feedbackFindingEvent(
       kind: 'comment',
       summary: text(githubTimelineHeadlineKey('commented'), GITHUB_TIMELINE_HEADLINES_V1['commented'] ?? 'Commented'),
       ...(finding.editable ? { edit: { context: context.editContext, target: 'issue-comment' as const } } : {}),
+      ...(finding.deletable ? { remove: { context: context.editContext, target: 'issue-comment' as const } } : {}),
     });
   }
   if (finding.resource === 'review') {
@@ -3673,7 +3716,9 @@ function ThreadFeedbackFinding({
   return (
       <Stack gap="small">
         {visibleReplies.map((reply) => (
-          <ThreadReplyRow key={reply.id} reply={reply} locale={locale} nowMs={nowMs} editContext={editContext} />
+          editContext.edits.visible(reply.id)
+            ? <ThreadReplyRow key={reply.id} reply={reply} locale={locale} nowMs={nowMs} editContext={editContext} />
+            : null
         ))}
         {mobile
           ? (
@@ -3744,6 +3789,15 @@ function GithubSuggestionApply({ input, suggestions }: Readonly<{
       'Link a Session to this pull request to apply these suggestions in it.')} />;
   }
   const session = sessions.length === 1 ? sessions[0] : sessions.find((candidate) => candidate.sessionId === chosen);
+  const overlapping = new Set(suggestions.filter((suggestion, index) => suggestions.some((other, otherIndex) =>
+    otherIndex !== index && suggestion.path === other.path
+    && suggestion.startLine <= other.endLine && other.startLine <= suggestion.endLine)));
+  const compatible = suggestions.filter(suggestion => !overlapping.has(suggestion));
+  const batches = [...(compatible.length === 0 ? [] : [{ suggestions: compatible, preview: '' }]),
+    ...[...overlapping].map(suggestion => ({
+      suggestions: [suggestion],
+      preview: suggestion.replacement.trim() || suggestion.originalLines.join('\n').trim(),
+    }))];
   const sessionTitle = (candidate: TriageLinkedSessionProjectionV1) => candidate.displayTitle
     ?? text('plugins.github.ui.linkedSession', 'Session');
   const settle: import('@happier-dev/plugin-sdk/ui').PluginUiActionControlController['onSettled'] = (execution) => {
@@ -3785,19 +3839,24 @@ function GithubSuggestionApply({ input, suggestions }: Readonly<{
           disabled={pending}
         />
       ) : null}
-      <Row gap="small">
-        <Action.Control action="scm.suggestion.apply"
-          title={text('plugins.github.ui.suggestion.apply', 'Apply {count} suggestions in {session}', {
-            count: String(suggestions.length),
-            session: session === undefined ? text('plugins.github.ui.linkedSession', 'Session') : sessionTitle(session),
-          })}
-          variant="secondary" disabled={session === undefined || pending}
-          controller={{ prepare() {
-            if (session === undefined || pending) return null;
-            setPending(true); setAnswer(null);
-            return { input: { sessionId: session.sessionId, suggestions: [...suggestions] } };
-          }, onSettled: settle }} />
-      </Row>
+      {batches.map((batch, index) => {
+        const title = text('plugins.github.ui.suggestion.apply', 'Apply {count} suggestions in {session}', {
+          count: String(batch.suggestions.length),
+          session: session === undefined ? text('plugins.github.ui.linkedSession', 'Session') : sessionTitle(session),
+        });
+        return (
+          <Row key={index} gap="small">
+            <Action.Control action="scm.suggestion.apply"
+              title={batch.preview ? `${title} · ${batch.preview}` : title}
+              variant="secondary" disabled={session === undefined || pending}
+              controller={{ prepare() {
+                if (session === undefined || pending) return null;
+                setPending(true); setAnswer(null);
+                return { input: { sessionId: session.sessionId, suggestions: batch.suggestions } };
+              }, onSettled: settle }} />
+          </Row>
+        );
+      })}
       {answer === null ? null : 'execution' in answer
         ? <Action.Failure execution={answer.execution} />
         : <Status tone={answer.tone} label={answer.label} />}
@@ -3868,7 +3927,7 @@ function useGithubFeedbackStream(context: GithubFeedbackWriteContextV1): GithubA
     () => projectGithubFeedback({
       facts: observation.snapshot.facts,
       observedAtMs: observation.observedAtMs,
-      comments: edits.withPosted(conversation.state.rows),
+      comments: edits.withPosted(conversation.state.rows).filter(row => edits.visible(row.id)),
       historicalReviews: reviews.state.rows,
       threads: threads.state.rows,
       reviewDecision: reviews.reviewDecision,
@@ -3991,7 +4050,7 @@ function useGithubFeedbackStream(context: GithubFeedbackWriteContextV1): GithubA
               tone="warning"
               title="Part of this feedback could not be read"
               titleKey="plugins.github.ui.feedbackPartial"
-              description={failureDescription(
+              description={describeGithubReadFailure(
                 connectionFailure,
                 text(
                   'plugins.github.ui.feedbackPartial.description',
@@ -4002,6 +4061,8 @@ function useGithubFeedbackStream(context: GithubFeedbackWriteContextV1): GithubA
               )}
             /><GithubReadFailureDetails failures={failedReads.map(read => read.failure)} /></Stack>
           )}
+        {threads.state.kind === 'ready' && threads.state.rows.length > 0
+          ? <GithubThreadReplyProposalNotice proposals={context.publicationProposals} /> : null}
       </Stack>
     ),
     events: view.findings.map((finding) => feedbackFindingEvent(text, finding, eventContext)),
@@ -4019,15 +4080,15 @@ function useGithubFeedbackStream(context: GithubFeedbackWriteContextV1): GithubA
         ? [{ key: 'requests', title: 'Load more review requests', titleKey: 'plugins.github.ui.loadMoreReviewRequests', pending: requests.state.pending, onLoadMore: requests.loadMore }]
         : []),
     ],
-    composer: <GithubCommentComposer context={eventContext.editContext} capabilities={context.capabilities} />,
+    composer: <GithubCommentComposer context={eventContext.editContext} capabilities={context.capabilities} refreshFirstPage={conversation.refresh} />,
     summary: conversation.state.kind !== 'ready' ? null : (
       <Stack gap="small">
         {conversation.state.omittedRowCount === 0 ? null : <Text
           variant="micro"
           tone="neutral"
-          valueKey="plugins.github.ui.commentsReadWithUnreadable"
-          fallback="{count} comment(s) read. {unreadable} row(s) on the pages read could not be understood."
-          values={{ count: conversation.state.rows.length, unreadable: conversation.state.omittedRowCount }}
+          valueKey="plugins.github.ui.rowsUnreadable"
+          fallback="Entries that couldn’t be shown: {count}."
+          values={{ count: conversation.state.omittedRowCount }}
         />}
         {conversation.state.projectionTruncated
           ? (
@@ -4045,7 +4106,6 @@ function useGithubFeedbackStream(context: GithubFeedbackWriteContextV1): GithubA
       </Stack>
     ),
     refresh: () => {
-      conversation.refresh();
       threads.refresh();
       reviews.refresh();
       requests.refresh();
@@ -4246,7 +4306,7 @@ function GithubChangeStep({ overview, onOpenFile }: Readonly<{
         <Text
           variant="micro"
           tone="warning"
-          value={failureDescription(files.state.failure, text('plugins.github.ui.readFailed', 'GitHub could not complete this read.'), text)}
+          value={describeGithubReadFailure(files.state.failure, text('plugins.github.ui.readFailed', 'GitHub could not complete this read.'), text)}
         />
       )}
     </TriageDetailChangeSummary>
@@ -4382,8 +4442,8 @@ function GithubStoryOverview({
   const byline = [exact?.author, opened].filter((part): part is string => typeof part === 'string' && part.length > 0);
   return (
     <TriageDetailStory kind={kindId === 'issue' ? 'report' : 'ask'}
-        lead={kindId === 'pull-request' ? <TriageHappierReviewSummary admittedReview={input.admittedReview} observedHead={input.observation.snapshot.reviewRevision?.headSha} reviewSkip={input.reviewSkip} draft={exact?.kindId === 'pull-request' && exact.draft === true}
-          {...(publishOffered ? { publish: { forgeName: 'GitHub', panel: 'actions' } } : {})} /> : null}
+        lead={kindId === 'pull-request' ? <TriageHappierReviewSummary admittedReview={input.admittedReview} observedHead={input.observation.snapshot.reviewRevision?.headSha} reviewSkip={input.reviewSkip} draft={exact?.kindId === 'pull-request' ? exact.draft : undefined}
+          {...(publishOffered ? { publish: { forgeName: 'GitHub', panel: 'actions', entryUrl: input.observation.locator.webUrl } } : {})} /> : null}
         // Nothing to show yet (no last read, no list summary) while the first read settles: hold ①'s place.
         loading={exact === null && overview.failure === null && (ask === undefined || ask === null || ask.length === 0)}
         changes={kindId === 'pull-request' ? <GithubChangeStep overview={exact} onOpenFile={onOpenFile} /> : null}
@@ -4400,7 +4460,7 @@ function GithubStoryOverview({
                 : exact === null
                 ? text('plugins.github.ui.overview.unavailable', 'The current overview is unavailable')
                 : text('plugins.github.ui.overview.retained', 'Showing the last overview read')}
-              value={failureDescription(readFailure, text('plugins.github.ui.readFailed', 'GitHub could not complete this read.'), text)}
+              value={describeGithubReadFailure(readFailure, text('plugins.github.ui.readFailed', 'GitHub could not complete this read.'), text)}
               action={overview.failure === null ? undefined : (
                 <RefreshRow
                   onRefresh={refresh}

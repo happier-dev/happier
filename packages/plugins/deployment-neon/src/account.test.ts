@@ -95,3 +95,106 @@ it.each(['daemon', 'account'] as const)('rejects deleted access and reconnects o
     expect(stored.get('token')).toBe(token);
   } finally { await kit.dispose(); }
 });
+
+it.each(['daemon', 'account'] as const)('discovers and pins the organization through %s activation', async target => {
+  let portable: ConnectedAccountPortableRuntime | undefined;
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: { ...entry,
+    activateAccount(api, account) {
+      return entry.activateAccount({ ...api, connectedAccounts: { register(localId, runtime) {
+        if (localId === 'neon') portable = runtime;
+        return api.connectedAccounts.register(localId, runtime);
+      } } }, account);
+    },
+  } });
+  try {
+    const native = kit.registration('connectedAccountDescriptors', 'neon');
+    const mode = (target === 'account' ? portable : native)?.authentication.modes.token;
+    if (!native || mode?.kind !== 'manual') throw new Error('Neon activation missing');
+    const organization = { id: 'org-discovered', name: 'Discovered' };
+    const other = { id: 'org-other', name: 'Other' };
+    let organizations = [organization];
+    const project = { id: 'project-example', name: 'Example project', org_id: organization.id };
+    const token = 'constructed-neon-token';
+    let storedToken: string | null = null;
+    const credentials: ConnectedAccountCredentialStore = {
+      async get() { return storedToken; },
+      async set(_id, value) { storedToken = value; },
+      async delete() { storedToken = null; },
+    };
+    const http = createPluginHttpFixture({ async request(request) {
+      expect(request.headers).toEqual({ authorization: `Bearer ${token}` });
+      const path = new URL(request.url).pathname;
+      let body: unknown;
+      if (path === '/api/v2/users/me/organizations') body = { organizations };
+      else if (path === '/api/v2/organizations/org-discovered') body = organization;
+      else if (path === '/api/v2/projects/project-example') body = { project };
+      else throw new Error(`Unexpected scope request ${path}`);
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(body)) };
+    } });
+    const services = new Proxy({} as ConnectedAccountReadContext['services'], {
+      get(_target, key) { if (key === 'http') return http; throw new Error('Unexpected host service'); },
+    });
+    const service = { pluginId: entry.manifest.id, localId: 'neon' };
+    const account = { service, accountId: 'connected-neon' };
+    const common = { plugin: { id: entry.manifest.id, version: entry.manifest.version },
+      contribution: { id: 'neon', qualifiedId: `${entry.manifest.id}/neon` }, surface: 'background' as const,
+      invokedAtMs: 1, services, signal: new AbortController().signal };
+    const configuration = { target: { kind: 'attempt' as const, attemptId: 'attempt', service, modeId: 'token' },
+      values: {}, revision: '1', async getSecret() { return null; } };
+    let stagedValues: ConnectedAccountAuthenticationContext['configuration']['values'] = {};
+    const authentication = { ...common, service, attempt: { kind: 'connect' as const, attemptId: 'attempt' },
+      configuration, attemptCredentials: credentials, async stageAccountConfiguration(replacement) {
+        stagedValues = replacement.values;
+      } } satisfies ConnectedAccountAuthenticationContext;
+
+    const connect = (values: ConnectedAccountAuthenticationContext['configuration']['values'] = {}) =>
+      mode.complete({ fields: { token } }, { ...authentication, configuration: { ...configuration, values } });
+    const expectConnected = { status: 'connected', providerIdentity: { organizationId: organization.id } };
+
+    // An explicit ID is the known-good control and needs no staging.
+    expect(await connect({ organizationId: organization.id })).toMatchObject(expectConnected);
+    expect(stagedValues).toEqual({});
+    await credentials.delete('token');
+
+    expect(await connect({ organizationId: '' })).toMatchObject(expectConnected);
+    expect(stagedValues).toEqual({ organizationId: organization.id });
+    organizations = [other, organization];
+    const read = { ...common, account, credentials, configuration: { ...configuration, values: stagedValues,
+      target: { kind: 'account' as const, account, modeId: 'token' } } } satisfies ConnectedAccountReadContext;
+    const mutation = { ...read, operation: { operationId: 'refresh', configurationRevision: read.configuration.revision },
+      stagedCredentials: credentials };
+    expect(await native.status(read)).toMatchObject(expectConnected);
+    expect(await native.refresh(mutation)).toMatchObject(expectConnected);
+
+    stagedValues = {};
+    await credentials.delete('token');
+    const { stageAccountConfiguration: _stage, ...withoutStaging } = authentication;
+    expect(await mode.complete({ fields: { token } }, withoutStaging)).toMatchObject({
+      status: 'rejected', diagnostic: { code: 'neon_organization_selection_required',
+        details: { organizations: 'Other (org-other), Discovered (org-discovered)' } },
+    });
+    expect(storedToken).toBeNull();
+    expect(await connect()).toMatchObject({ status: 'configurationRequired', fields: [
+      { id: 'organizationId', presentation: { options: [
+        { value: other.id, title: 'Other (org-other)' },
+        { value: organization.id, title: 'Discovered (org-discovered)' },
+      ] } },
+    ] });
+    expect(stagedValues).toEqual({});
+    if (!mode.reconcile) throw new Error('Missing Neon organization choice continuation');
+    expect(await mode.reconcile({ ...authentication, configuration: {
+      ...configuration, values: { organizationId: organization.id },
+    } })).toMatchObject(expectConnected);
+    await credentials.delete('token');
+
+    organizations = [];
+    expect(await connect()).toMatchObject({ status: 'rejected', diagnostic: { code: 'neon_no_organization' } });
+    expect(storedToken).toBeNull();
+    expect(stagedValues).toEqual({});
+
+    expect(await connect({ projectId: project.id })).toMatchObject(expectConnected);
+    expect(stagedValues).toEqual({ organizationId: organization.id, projectId: project.id });
+    expect(await native.refresh({ ...mutation, configuration: { ...mutation.configuration, values: stagedValues } }))
+      .toMatchObject(expectConnected);
+  } finally { await kit.dispose(); }
+});

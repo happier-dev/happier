@@ -70,7 +70,10 @@ describe('password KDF browser boundary', () => {
 });
 
 const rootVector = Uint8Array.from(Buffer.from('15970c8530df32051a4380d785f20f03abc0ecb88dba6b00222e93b1b74e0a02', 'hex'));
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+});
 
 it('preserves a leading Unicode BOM as password text across the worker boundary', async () => {
     let returnedKey: Uint8Array | undefined;
@@ -92,13 +95,18 @@ it('preserves a leading Unicode BOM as password text across the worker boundary'
     expect(Buffer.from(returnedKey ?? []).toString('hex')).toBe('89d02fc03407c4f993f75f2bad814f6377fb822162fd0b0266e677e0c67da923');
 });
 
-it('derives distinct wrapping/authentication keys from exact UTF-8 off-thread and discards the root', async () => {
+it('derives keys using the off-thread worker from the static export base', async () => {
+    vi.stubEnv('EXPO_BASE_URL', '/app');
+    const page = new URL('https://static.example.test/app/settings/account');
+    vi.stubGlobal('location', page);
+    let workerUrl: URL | undefined;
     let returnedRoot: Uint8Array | undefined;
     let terminated = false;
     vi.stubGlobal('Worker', class {
         onmessage: ((event: { data: unknown }) => void) | null = null;
         onerror: (() => void) | null = null;
         onmessageerror: (() => void) | null = null;
+        constructor(url: string) { workerUrl = new URL(url, page); }
         postMessage(input: { password: Uint8Array; kdf: PasswordEnvelopeKdfV1 }) {
             expect(input.password).toEqual(new TextEncoder().encode('a password with spaces 🗝'));
             expect(input.kdf).toEqual(kdf);
@@ -110,6 +118,7 @@ it('derives distinct wrapping/authentication keys from exact UTF-8 off-thread an
     const keys = await derivePasswordKeys('a password with spaces 🗝', kdf);
     expect(Buffer.from(keys.wrapKey).toString('hex')).toBe('04cb8126b92472773652321e328021c0e896f447aaea9e1c5dd2ca9a8d0297a0');
     expect(Buffer.from(keys.authKey).toString('hex')).toBe('b1b4055eec4fc713b404eb65d1b9f6e5f500fece7634bed970759885ca2cab11');
+    expect(workerUrl?.href).toBe('https://static.example.test/app/happier-password-kdf-worker.js');
     expect(returnedRoot).toEqual(new Uint8Array(32));
     expect(terminated).toBe(true);
 });

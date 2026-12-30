@@ -1,20 +1,24 @@
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
+import { SessionRuntimeTeamCredentialDenialDetailsV1Schema, type SessionRuntimeTeamCredentialDenialDetailsV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { PendingDeliveryFailureV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SESSION_SPAWN_GUEST_RECONNECTED_WITHOUT_BIRTH, SessionSpawnNewActionResultV1Schema, projectSessionSpawnNewRefusalFailureV1, type SessionSpawnNewIncompatibleTargetV1, type SessionSpawnNewInitialInputDispositionV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readExternalActionEnvelopeRefusalStepV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { readRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { WorkflowTargetUnavailableDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { SessionCreationCurrentnessFailureV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
+import { readActionStartTargetUnavailableDetailsV1, WorkflowTargetUnavailableDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { SessionCreationCurrentnessFailureV1Schema, type SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 
 import { readTeamCredentialRefusalCodeV1, TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
-import { SPAWN_SESSION_ERROR_CODES, SPAWN_SESSION_ERROR_DETAIL_KINDS, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
+import { SESSION_MANAGED_TARGET_BUSY_CODE, SPAWN_SESSION_ERROR_CODES, SPAWN_SESSION_ERROR_DETAIL_KINDS, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 
 import { presentSessionStartupFailureCause, presentSessionStartupFailureCauseFromRedactedText, presentSessionStartupFailureRecovery, presentSessionTeamCredentialBindingRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { teamCredentialReconnectPresentation } from '@/components/settings/teams/credentials/sourceHealthPresentation';
+import { presentProjectCrewStartRefusal } from '@/components/projects/sessionDefaults/presentProjectCrewReference';
 import { presentSessionAccessReason } from '@/components/sessions/access/presentSessionAccessFailure';
 import { describeSessionListDropReason } from '@/components/sessions/shell/dropPreview/sessionListDropPresentation';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
@@ -23,12 +27,20 @@ import { describeSharedModelRefusal } from '@/providers/connection/sharedModelRe
 import { connectedServicePoolExclusionCountsText } from '@/components/sessions/connectedServices/diagnostics/poolExclusionPresentation';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 import { resolveConnectedServiceUxDiagnosticPresentation } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnostics';
-import { resolveExternalActionEnvelopeRefusalCopy, resolveRequesterAccountMaterialCauseCopy, resolveMachineUnsupportedOperationReasonCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { resolveExternalActionEnvelopeRefusalCopy, resolveRequesterAccountMaterialCauseCopy, resolveMachineTargetUnavailableReasonCopy, resolveMachineUnsupportedOperationReasonCopy, resolveTeamAuthenticationRefusalCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { readSessionStartOwnAccountRecoveryV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
 import { SessionTeamCredentialBindingRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { t } from '@/text';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import type { SessionSpawnNewActionResult } from './sessionSpawnNewAction';
+import { describeManagedAcquisitionRefusal } from './managedAcquisitionFailureCopy';
+
+export function presentMissingPresetSecret(details: NonNullable<ProviderErrorV1['missingPresetSecret']>): string {
+    const { presetName, requirementName } = details;
+    return presetName === undefined
+        ? t('newSession.startSecretUnavailable', { name: requirementName })
+        : t('newSession.startPresetSecretMissing', { presetName, requirementName });
+}
 
 /** Read the creation owner's refusal directly or inside its Action settlement. */
 export function readSessionSpawnNewFailure(result: unknown): Extract<SessionSpawnNewResultV1, { type: 'error' }> | null {
@@ -37,6 +49,16 @@ export function readSessionSpawnNewFailure(result: unknown): Extract<SessionSpaw
         : result;
     const parsed = SessionSpawnNewActionResultV1Schema.safeParse(value);
     return parsed.success && parsed.data.type === 'error' ? parsed.data : null;
+}
+
+function readChildExitLaunchError(launchError: SessionSpawnLaunchErrorV1 | undefined) {
+    return launchError?.code === SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK && launchError.childExit ? launchError : undefined;
+}
+
+export function readSessionSpawnFailureTechnicalDetails(result: unknown): Readonly<{ nativeErrorReason?: string }> {
+    const failure = readSessionSpawnNewFailure(result);
+    const childExit = readChildExitLaunchError(failure && 'launchError' in failure ? failure.launchError : undefined);
+    return childExit ? { nativeErrorReason: redactBugReportSensitiveText(childExit.message) } : {};
 }
 
 export function isSessionSpawnGuestReconnectFailure(result: Exclude<SessionSpawnNewResultV1, { type: 'success' }>): boolean {
@@ -48,10 +70,12 @@ export function isSessionSpawnGuestReconnectFailure(result: Exclude<SessionSpawn
 
 export type SessionSpawnNewActionFailurePresentation =
     | 'update_required'
+    | 'daemon_unavailable'
     | 'generic_failure';
 
 export type SessionSpawnNewActionFailureMessageKey =
     | 'newSession.actionMethodUnavailable'
+    | 'newSession.daemonRpcUnavailableBody'
     | 'newSession.failedToStart';
 
 export type SessionSpawnNewResultFailureMessageKey =
@@ -70,26 +94,23 @@ export type SessionSpawnNewResultFailureMessageKey =
     | 'session.collaboration.accessUnavailableReason'
     | 'newSession.failedToStart';
 
-/**
- * Keeps the strict creation callers on one typed compatibility presentation.
- * An older CLI can reject the Action method before it sees a spawn request;
- * that is distinct from an ordinary creation failure and never authorizes a
- * private-RPC retry.
- */
+// Home can report a missing receiver while the daemon is still registering.
+// Only a definitive method absence supports the update guidance.
 export function resolveSessionSpawnNewActionFailurePresentation(
     result: Extract<SessionSpawnNewActionResult, Readonly<{ ok: false }>>,
 ): SessionSpawnNewActionFailurePresentation {
-    return result.errorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
-        ? 'update_required'
-        : 'generic_failure';
+    if (result.errorCode === RPC_ERROR_CODES.METHOD_NOT_FOUND) return 'update_required';
+    return result.errorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE ? 'daemon_unavailable' : 'generic_failure';
 }
 
 export function resolveSessionSpawnNewActionFailureMessageKey(
     result: Extract<SessionSpawnNewActionResult, Readonly<{ ok: false }>>,
 ): SessionSpawnNewActionFailureMessageKey {
-    return resolveSessionSpawnNewActionFailurePresentation(result) === 'update_required'
-        ? 'newSession.actionMethodUnavailable'
-        : 'newSession.failedToStart';
+    switch (resolveSessionSpawnNewActionFailurePresentation(result)) {
+        case 'update_required': return 'newSession.actionMethodUnavailable';
+        case 'daemon_unavailable': return 'newSession.daemonRpcUnavailableBody';
+        case 'generic_failure': return 'newSession.failedToStart';
+    }
 }
 
 /** Incompatibility reasons that mean the target Machine's Happier predates what this start needs. */
@@ -153,11 +174,11 @@ function formatSessionSpawnFailureCode(message: string, code: string, placement:
 export function resolveSessionSpawnNewActionFailureMessage(
     result: Extract<SessionSpawnNewActionResult, Readonly<{ ok: false }>>,
     codePlacement: SessionSpawnFailureCodePlacement = 'inline',
-    machine?: MachineUnsupportedOperationContext,
+    context?: MachineUnsupportedOperationContext & Readonly<{ crewRow?: true }>,
 ): string {
-    const requesterMaterialCopy = resolveRequesterAccountMaterialCauseCopy(result.errorCode, result.failureCause, machine?.displayName);
+    const requesterMaterialCopy = resolveRequesterAccountMaterialCauseCopy(result.errorCode, result.failureCause, context?.displayName);
     if (requesterMaterialCopy) return requesterMaterialCopy;
-    const machineUnsupported = resolveMachineUnsupportedOperationReasonCopy(result.errorCode, result.failureCause, machine);
+    const machineUnsupported = resolveMachineUnsupportedOperationReasonCopy(result.errorCode, result.failureCause, context);
     if (machineUnsupported) return machineUnsupported;
     if (readExternalActionEnvelopeRefusalStepV1(result.failureCause)) {
         const envelopeRefusal = resolveExternalActionEnvelopeRefusalCopy(result.failureCause);
@@ -168,17 +189,36 @@ export function resolveSessionSpawnNewActionFailureMessage(
 
     // Home accepted this start, then refused the person's Team credential for it: the Session exists.
     const cause = result.failureCause;
-    if (cause && !('kind' in cause) && cause.phase === 'external_action.session_birth.publish'
-        && cause.errorCode?.startsWith(TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1)) {
-        const reason = readTeamCredentialRefusalCodeV1(cause.errorCode);
-        return [t('session.startFailure.teamCredentialSessionCreated'),
-            reason ? presentSessionTeamCredentialBindingRejection(reason) : t('session.startFailure.teamCredentialTryAgain')].join(' ');
+    if (cause && !('kind' in cause) && cause.phase === 'external_action.session_birth.publish') {
+        const teamCredential = SessionRuntimeTeamCredentialDenialDetailsV1Schema.safeParse(
+            isRecord(result.details) ? result.details.teamCredential : undefined,
+        ).data;
+        const reconnect = teamCredentialReconnectPresentation(teamCredential?.reasonCode);
+        if (reconnect && teamCredential?.reasonCode === cause.errorCode) {
+            return [t('session.startFailure.teamCredentialSessionCreated'), reconnect.message].join(' ');
+        }
+        if (cause.errorCode?.startsWith(TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1)) {
+            const reason = readTeamCredentialRefusalCodeV1(cause.errorCode);
+            return [t('session.startFailure.teamCredentialSessionCreated'),
+                reason ? presentSessionTeamCredentialBindingRejection(reason) : t('session.startFailure.teamCredentialTryAgain')].join(' ');
+        }
     }
 
+    if (context?.crewRow && result.errorCode === 'invalid_parameters' && isRecord(result.details) && result.details.missing === 'directory') {
+        return t('crews.memberFolderRequired');
+    }
     const unavailable = presentStartSelectionUnavailable(result);
     if (unavailable) return unavailable;
+    if (result.errorCode === 'target_unavailable') {
+        const details = isRecord(result.details) ? result.details : undefined;
+        const machineDisplayName = typeof details?.machineDisplayName === 'string' ? details.machineDisplayName : context?.displayName;
+        const availability = resolveMachineTargetUnavailableReasonCopy(result.details, machineDisplayName);
+        if (availability) return availability;
+    }
     const cancelled = presentCancelledStart(result.errorCode);
     if (cancelled) return cancelled;
+    const teamAuthentication = resolveTeamAuthenticationRefusalCopy(result.errorCode);
+    if (teamAuthentication) return teamAuthentication;
     if (readSessionStartOwnAccountRecoveryV1(result.details)) {
         const reason = SessionTeamCredentialBindingRejectionV1Schema.safeParse(result.errorCode);
         return reason.success ? presentSessionTeamCredentialBindingRejection(reason.data)
@@ -261,7 +301,7 @@ export function describeCrewRowStartRefusal(code: string, details?: unknown): st
         case 'crew_row_unavailable':
             return t('crews.memberGone');
         case 'role_target_unavailable':
-            return t('crews.memberRoleGone');
+            return withStartChoiceName(t('crews.memberRoleGone'), isRecord(details) ? details.name : undefined);
         default:
             return null;
     }
@@ -275,27 +315,37 @@ export function presentStartSavedSecretUnavailable(code: unknown, details: unkno
         : reason === 'not_shareable' ? 'newSession.startSecretNotShareable' : 'newSession.startSecretUnavailable', { name });
 }
 
+function withStartChoiceName(message: string, name: unknown): string {
+    return typeof name === 'string' && name ? `${message} (${name})` : message;
+}
+
 /** The start decision names which choice is gone, so the person knows which one to change. */
 function presentStartSelectionUnavailable(result: Readonly<{ errorCode: string; details?: unknown }>): string | null {
+    const projectCrew = presentProjectCrewStartRefusal(result);
+    if (projectCrew) return [projectCrew.title, projectCrew.reason].join(' · ');
+    const details = isRecord(result.details) ? result.details : undefined;
     if (result.errorCode === 'role_target_unavailable') {
         const leftOut = readRoleLeftOutV1(result.details);
-        if (leftOut) return t(`workflows.problem.roleLeftOut.${leftOut.reason}`, { role: leftOut.name });
-        // With a crew the Role is its lead's: that is changed in the crew, not in Start as.
-        return t(isRecord(result.details) && typeof result.details.crewId === 'string' ? 'crews.leadRoleGone' : 'newSession.startRoleUnavailable');
+        const crewLead = typeof details?.crewId === 'string';
+        const message = leftOut ? t(`workflows.problem.roleLeftOut.${leftOut.reason}`, { role: leftOut.name })
+            : t(crewLead ? 'crews.leadRoleGone' : 'newSession.startRoleUnavailable');
+        return withStartChoiceName(message, crewLead ? details?.crewName : leftOut ? undefined : details?.name);
     }
-    if (result.errorCode === 'crew_not_found') return t('crews.sessionStartUnavailable');
+    if (result.errorCode === 'crew_not_found' || (result.errorCode === 'crew_content_unavailable' && details?.crewName)) {
+        return withStartChoiceName(t('crews.sessionStartUnavailable'), details?.crewName);
+    }
     if (result.errorCode === 'connected_account_selection_conflict') return t('newSession.startPresetAccountsConflict');
     const savedSecret = presentStartSavedSecretUnavailable(result.errorCode, result.details);
     if (savedSecret) return savedSecret;
     if (result.errorCode !== 'target_unavailable') return null;
     const crewRow = describeCrewRowStartRefusal(result.errorCode, result.details);
     if (crewRow) return crewRow;
-    switch (WorkflowTargetUnavailableDetailsV1Schema.safeParse(result.details).data?.reason) {
+    switch (readActionStartTargetUnavailableDetailsV1(result.details)?.reason) {
         case 'selection_unavailable':
         case 'engine_unavailable':
             return t('newSession.startAgentUnavailable');
         case 'profile_unavailable':
-            return t('newSession.startPresetUnavailable');
+            return withStartChoiceName(t('newSession.startPresetUnavailable'), details?.name);
         default:
             return null;
     }
@@ -321,6 +371,7 @@ function presentSessionCreationRefusal(code: string, cause?: ActionFailureCauseV
         case 'connected_service_credential_reconnect_required':
             return t('connectedServices.diagnostics.body.connected_service_credential_reconnect_required');
         case 'account_mode_downgrade_unverified':
+        case 'connected_account_own_machine_required':
         case 'connected_account_not_lendable':
         case 'access_only_expired':
         case 'access_only_expiry_unavailable':
@@ -345,8 +396,17 @@ function presentSessionCreationRefusal(code: string, cause?: ActionFailureCauseV
     }
 }
 
-/** A creator refusal carried as a spawn error detail (a Fork) reads the same words as a refused Session start. */
+/** A refusal carried as a spawn error detail reads the same words as a refused Session start. */
 export function resolveSessionSpawnErrorDetailFailureMessage(detail: SpawnSessionErrorDetail | undefined): string | null {
+    if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.LAUNCH_ERROR) {
+        return teamCredentialReconnectPresentation(detail.teamCredential?.reasonCode)?.message ?? null;
+    }
+    if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.PROVIDER_ERROR && detail.providerError.missingPresetSecret) {
+        return presentMissingPresetSecret(detail.providerError.missingPresetSecret);
+    }
+    if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGED_TARGET_BUSY) {
+        return describeManagedAcquisitionRefusal(detail.code);
+    }
     if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_ACCESS_REFUSED) {
         return presentSessionCreationRefusal(detail.code);
     }
@@ -366,12 +426,18 @@ function resolveSessionSpawnNewResultFailureBody(
         if (requesterMaterialCopy) return requesterMaterialCopy;
     }
     const launchError = result.type === 'error' && result.code === 'spawn_failed' ? result.launchError : undefined;
+    if (launchError?.code === SESSION_MANAGED_TARGET_BUSY_CODE) {
+        const message = describeManagedAcquisitionRefusal(launchError.code);
+        if (message) return message;
+    }
     const launchMessage = launchError && redactBugReportSensitiveText(launchError.message);
     const failureCause = launchError?.failureCause;
     const safeCause = failureCause?.providerErrorMessage ? { ...failureCause,
         providerErrorMessage: redactBugReportSensitiveText(failureCause.providerErrorMessage) } : failureCause;
     const withCode = ({ message, code }: Readonly<{ message: string; code: string }>) =>
         formatSessionSpawnFailureCode(message, code, codePlacement);
+    const teamReconnect = teamCredentialReconnectPresentation(launchError?.teamCredential?.reasonCode);
+    if (launchError && teamReconnect) return withCode({ message: teamReconnect.message, code: launchError.code });
     const multiProviderPoolFailure = readSessionSpawnMultiProviderPoolFailure(result);
     if (multiProviderPoolFailure) {
         const key = multiProviderPoolFailure === 'multi_provider_pool_mapping_unavailable' ? 'multiProviderPools.missingMapping'
@@ -408,6 +474,8 @@ function resolveSessionSpawnNewResultFailureBody(
             ? 'errors.agentIsolationMemberSetupAskManager' : 'errors.agentIsolationMemberSetupOpenSecurity');
     }
     if (result.type === 'error' && result.code === 'spawn_failed' && result.providerError) {
+        const missingPresetSecret = result.providerError.missingPresetSecret;
+        if (missingPresetSecret) return presentMissingPresetSecret(missingPresetSecret);
         const unreadableKey = describeOwnUnreadableKey(result.providerError);
         if (unreadableKey) return unreadableKey;
         const presentation = presentProviderError(result.providerError);
@@ -433,9 +501,10 @@ function resolveSessionSpawnNewResultFailureBody(
         return withCode({ message: t(key), code: currentness.success
             ? `${result.launchError.code}:${currentness.data.reason}` : result.launchError.code });
     }
-    if (result.type === 'error' && result.code === 'spawn_failed'
-        && result.launchError?.code === 'CHILD_EXITED_BEFORE_WEBHOOK' && result.launchError.childExit) {
-        return `${withCode({ message: t(key), code: result.launchError.code })}\n\n${launchMessage ?? t(key)}`;
+    const childExit = readChildExitLaunchError(launchError);
+    if (childExit) {
+        const message = withCode({ message: t(key), code: childExit.code });
+        return codePlacement === 'details' ? message : `${message}\n\n${launchMessage ?? t(key)}`;
     }
     if (result.type !== 'pending' && (key === 'newSession.failedToStart'
         || key === 'connectedServices.diagnostics.body.connected_service_credential_reconnect_required')) {
@@ -485,11 +554,11 @@ export function presentSessionSpawnNewAgentIsolationFailure(
 
 /** Shared recovery for fresh-start and Resume credential refusals. */
 export function presentSessionCredentialReconnectFailure(
-    failure: Readonly<{ errorCode?: string; message: string }>,
+    failure: Readonly<{ errorCode?: string; message: string; teamCredential?: SessionRuntimeTeamCredentialDenialDetailsV1 }>,
     onReconnect: () => void,
     alert: typeof import('@/modal').Modal.alert,
 ): boolean {
-    if (failure.errorCode !== 'connected_service_credential_reconnect_required') return false;
+    if (failure.teamCredential || failure.errorCode !== 'connected_service_credential_reconnect_required') return false;
     alert(t('connectedServices.diagnostics.title.connected_service_credential_reconnect_required'), failure.message, [
         { text: t('common.cancel'), style: 'cancel' },
         { text: t('connectedServices.detail.actions.reconnect'), onPress: onReconnect },
@@ -555,9 +624,10 @@ export function presentSessionSpawnNewConnectedAccountFailure(
 /** A settled start keeps its typed refusal, so reading it again says what the live refusal said. */
 export function resolveSessionSpawnNewOperationFailureMessage(
     operation: Pick<ActionOperationSnapshotV1, 'error' | 'result'>,
+    codePlacement?: SessionSpawnFailureCodePlacement,
 ): string {
     const refusal = readSessionSpawnNewFailure(operation.result);
-    if (refusal) return resolveSessionSpawnNewResultFailureMessage(refusal);
+    if (refusal) return resolveSessionSpawnNewResultFailureMessage(refusal, undefined, codePlacement);
     const failure = operation.error;
     if (!failure) return t('newSession.failedToStart');
     return resolveRequesterAccountMaterialCauseCopy(failure.errorCode, failure.failureCause)

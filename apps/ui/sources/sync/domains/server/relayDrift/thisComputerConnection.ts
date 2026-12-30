@@ -1,10 +1,11 @@
-import { resolveHomeDisplayLabel, resolveHomeDisplayNameForRelayUrl } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayLabel, resolveHomeDisplayLabelForRelayUrl } from '@/components/settings/server/homeDisplayName';
 import { formatAccountDisplayName, resolveViewerAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { t } from '@/text';
 
 import {
     classifyRelayDrift,
     isDaemonOnActiveRelay,
+    readDaemonStatusAlternateRelayUrl,
     resolveThisComputerServiceState,
     type RelayDriftStatus,
     type ThisComputerServiceState,
@@ -19,6 +20,7 @@ export type ThisComputerDaemonFacts = Readonly<{
     daemonRunning?: boolean;
     needsAuth?: boolean;
     daemonServerUrl?: string | null;
+    daemonComparableKey?: string | null;
     daemonAlternateRelayUrls?: readonly (string | null | undefined)[];
     daemonAccountId?: string | null;
     /** Readable label of the account the relay validated for the daemon, when the CLI reports one. */
@@ -58,11 +60,15 @@ export function resolveThisComputerConnection(params: Readonly<{
         return null;
     }
 
+    const daemonAlternateRelayUrls = [
+        ...(daemon.daemonAlternateRelayUrls ?? []),
+        readDaemonStatusAlternateRelayUrl(daemon),
+    ];
     const classification = classifyRelayDrift({
         activeRelayUrl,
         activeLocalRelayUrl: params.activeLocalRelayUrl,
         daemonRelayUrl: daemon.daemonServerUrl,
-        daemonAlternateRelayUrls: daemon.daemonAlternateRelayUrls,
+        daemonAlternateRelayUrls,
         daemonAccountId: daemon.daemonAccountId,
         appAccountId: params.appAccountId,
         daemonNeedsAuth: daemon.needsAuth,
@@ -77,12 +83,12 @@ export function resolveThisComputerConnection(params: Readonly<{
         activeRelayUrl,
         activeLocalRelayUrl: params.activeLocalRelayUrl,
         daemonRelayUrl: daemonServerUrl,
-        daemonAlternateRelayUrls: daemon.daemonAlternateRelayUrls,
+        daemonAlternateRelayUrls,
     }) === true && Boolean(daemon.daemonAccountId?.trim()) && daemon.daemonAccountId?.trim() === params.appAccountId?.trim();
     return {
         status: classification.status,
-        homeLabel: resolveHomeDisplayNameForRelayUrl(activeRelayUrl) ?? resolveHomeDisplayLabel(null, ''),
-        daemonHomeLabel: daemonServerUrl ? resolveHomeDisplayNameForRelayUrl(daemonServerUrl) ?? resolveHomeDisplayLabel(null, '') : null,
+        homeLabel: resolveHomeDisplayLabelForRelayUrl(activeRelayUrl) ?? resolveHomeDisplayLabel(null, ''),
+        daemonHomeLabel: daemonServerUrl ? resolveHomeDisplayLabelForRelayUrl(daemonServerUrl) ?? resolveHomeDisplayLabel(null, '') : null,
         appAccountLabel,
         daemonAccountLabel: daemonName ?? (daemonIsViewer ? appAccountLabel : daemon.daemonAccountId?.trim() ? t('accountDisplay.unnamed') : null),
     };
@@ -102,6 +108,7 @@ export type ThisComputerServiceRow = Readonly<{
     state: ThisComputerServiceRowState;
     appManaged: boolean;
     serviceTargetMode: 'default-following' | 'pinned';
+    serviceServerId?: string;
     actions: readonly ThisComputerServiceAction[];
     /** A13-07 — agent sessions running for this service, only when the app can see them; omitted otherwise. */
     activeSessionCount?: number;
@@ -123,6 +130,7 @@ export function readThisComputerServiceRows(value: unknown): ThisComputerService
         const record = raw as Record<string, unknown>;
         const relayUrl = typeof record.relayUrl === 'string' ? record.relayUrl.trim() : '';
         const state = typeof record.state === 'string' ? record.state : '';
+        const serviceServerId = typeof record.serviceServerId === 'string' ? record.serviceServerId.trim() : '';
         if (!relayUrl || !SERVICE_ROW_STATES.has(state)) return [];
         const actions = Array.isArray(record.actions)
             ? record.actions.filter((action): action is ThisComputerServiceAction => typeof action === 'string' && SERVICE_ACTIONS.has(action))
@@ -132,6 +140,7 @@ export function readThisComputerServiceRows(value: unknown): ThisComputerService
             state: state as ThisComputerServiceRowState,
             appManaged: record.appManaged === true,
             serviceTargetMode: record.serviceTargetMode === 'default-following' ? 'default-following' : 'pinned',
+            ...(serviceServerId ? { serviceServerId } : {}),
             actions,
         }];
     });
@@ -142,13 +151,13 @@ export function readThisComputerServiceRows(value: unknown): ThisComputerService
  * The tray's rows: the executor's, with the row for the Home the app is on judged again against
  * the app's own account (the executor cannot know which account the app uses) by the same drift
  * classifier every other "this computer" surface uses. `status` is the app's own status read,
- * scoped to that Home; `null` until one answered.
+ * scoped to that Home; `undefined` until one answered.
  */
 export function projectThisComputerServiceRowsForApp(params: Readonly<{
     status: (ThisComputerDaemonFacts & Readonly<{
         serviceRows?: readonly ThisComputerServiceRow[] | null;
         serviceRowsComplete?: boolean | null;
-    }>) | null;
+    }>) | null | undefined;
     activeRelayUrl: string | null | undefined;
     activeLocalRelayUrl: string | null | undefined;
     appAccountId: string | null | undefined;
@@ -157,8 +166,8 @@ export function projectThisComputerServiceRowsForApp(params: Readonly<{
 }>): ThisComputerServiceRows {
     const status = params.status;
     const sessionCount = params.appHomeActiveSessionCount;
-    if (!status) return { status: 'pending' };
-    if (!status.serviceRows) return { status: 'failed' };
+    if (status === undefined) return { status: 'pending' };
+    if (!status?.serviceRows) return { status: 'failed' };
     const rows = status.serviceRows.map((row): ThisComputerServiceRow => {
         const onAppHome = isDaemonOnActiveRelay({
             activeRelayUrl: params.activeRelayUrl,

@@ -82,6 +82,7 @@ export type StartedConnectedServicesCodexDaemonFixture = Readonly<{
   daemon: StartedDaemon;
   daemonHomeDir: string;
   workspaceDir: string;
+  agentHome: string;
   serverId: string;
   daemonPort: number;
   controlToken: string | undefined;
@@ -98,6 +99,7 @@ export async function startConnectedServicesCodexDaemon(params: Readonly<{
   authMode?: 'legacy' | 'dataKey';
   serverExtraEnv?: NodeJS.ProcessEnv;
   daemonExtraEnv?: Readonly<Record<string, string>>;
+  requireMachineControlReady?: boolean;
   resolveDaemonServerBaseUrl?: (serverBaseUrl: string) => Promise<string>;
 }>): Promise<StartedConnectedServicesCodexDaemonFixture> {
   const startedAt = new Date().toISOString();
@@ -177,7 +179,12 @@ export async function startConnectedServicesCodexDaemon(params: Readonly<{
     ...params.daemonExtraEnv,
   };
 
-  const daemon = await startTestDaemon({ testDir: params.testDir, happyHomeDir: daemonHomeDir, env: daemonEnv });
+  const daemon = await startTestDaemon({
+    testDir: params.testDir,
+    happyHomeDir: daemonHomeDir,
+    env: daemonEnv,
+    requireMachineControlReady: params.requireMachineControlReady,
+  });
   const daemonPort = daemon.state.httpPort;
   const controlToken = daemon.state.controlToken;
   await waitFor(async () => {
@@ -197,6 +204,7 @@ export async function startConnectedServicesCodexDaemon(params: Readonly<{
     daemon,
     daemonHomeDir,
     workspaceDir,
+    agentHome,
     serverId,
     daemonPort,
     controlToken,
@@ -211,6 +219,7 @@ export async function spawnConnectedCodexSession(
     groupId?: string;
     profileId?: string;
     refusedAccessTokens?: readonly string[];
+    chatgptTurnUrl?: string;
     environmentVariables?: NodeJS.ProcessEnv;
   }> = {},
 ) {
@@ -220,6 +229,7 @@ export async function spawnConnectedCodexSession(
     dir,
     requestLogPath: join(dir, 'requests.jsonl'),
     ...(opts.refusedAccessTokens ? { refusedAccessTokens: opts.refusedAccessTokens } : {}),
+    chatgptTurnUrl: opts.chatgptTurnUrl,
   });
   return await daemonControlPostJson<{ success?: boolean; sessionId?: string; error?: string; errorCode?: string }>({
     port: fixture.daemonPort,
@@ -264,6 +274,7 @@ export async function spawnConnectedCodexGroupSession(params: Readonly<{
   sessionId: string;
   groupId: string;
   profileId?: string;
+  chatgptTurnUrl?: string;
   /** Finishes one message first: only a running Codex can move to another account. */
   firstMessage?: boolean;
 }>): Promise<string> {

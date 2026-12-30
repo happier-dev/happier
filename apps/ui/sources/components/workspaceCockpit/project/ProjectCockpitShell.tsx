@@ -14,6 +14,7 @@ import { ProjectRightPanelServicesView } from '@/components/projects/detail/serv
 import { ServerFolderUnavailableState } from '@/components/projects/ServerFolderUnavailableState';
 import { ProjectScriptsBody, resolveProjectScriptsWorkspace } from '@/components/projects/projectSetup/ProjectScriptsBody';
 import { ProjectContextBody } from '@/components/projects/context/ProjectContextBody';
+import { ProjectExperimentsBody } from '@/components/projects/experiments/ProjectExperimentsBody';
 import { ProjectMemoryBody } from '@/components/projects/memory/ProjectMemoryBody';
 import { ProjectSessionDefaultsBody } from '@/components/projects/sessionDefaults/ProjectSessionDefaultsBody';
 import { ProjectDeploymentsBody } from '@/components/projects/deployments/ProjectDeploymentsBody';
@@ -115,14 +116,14 @@ const ProjectCockpitSurface = React.memo((props: ProjectCockpitShellProps) => {
         onRevealInFilesTreeNavigate: navigateToBrowse,
     });
 
-    if (props.selection?.kind === 'plugin' && normalizeProjectPage(props.surface)) {
-        return <PageActionsLendScope scopeKey={projectPageActionsKey(props.scopeId)}><PluginProjectPageBody selection={props.selection} /></PageActionsLendScope>;
-    }
+    const pluginPage = props.selection?.kind === 'plugin' && normalizeProjectPage(props.surface) ? props.selection : null;
+    const showCode = !pluginPage && props.surface === 'code';
+    const showChanges = !pluginPage && isChangesSurface(props.surface);
 
     // Code, once opened, stays built while another page shows (as the Machine page's tabs do): hidden, it
     // withdraws its effects and keeps the props it last presented, so a return draws the same tree.
     return <>
-        <RetainedPanelSurface isActive={props.surface === 'code'} hiddenMode="activity">
+        <RetainedPanelSurface isActive={showCode} hiddenMode="activity">
             <PresentedProjectFilesScreen
                 workspaceRef={props.workspaceRef}
                 activeWorktreeId={props.activeWorktreeId}
@@ -137,12 +138,15 @@ const ProjectCockpitSurface = React.memo((props: ProjectCockpitShellProps) => {
         </RetainedPanelSurface>
         {/* Changes, once opened, stays built too, as the side pane's Git tab does: hidden, its Review keeps its rows
             (and the large-repository model behind them) without reading, so a return draws the same list. */}
-        <RetainedPanelSurface isActive={isChangesSurface(props.surface)}>
+        <RetainedPanelSurface isActive={showChanges}>
             <ProjectChangesScreen scopeId={props.scopeId} workspaceScope={workspaceScope}
                 onSelectRootPath={props.onSelectRootPath} actions={actions} onShowAllChanges={openRepositoryCommit} />
         </RetainedPanelSurface>
-        {props.surface === 'code' || isChangesSurface(props.surface) ? null : <ProjectCockpitPage {...props} workspaceScope={workspaceScope}
-            checkoutWorkspace={checkoutWorkspace} navigateToSurface={navigateToSurface} navigateToPage={navigateToPage}
+        {pluginPage && <PageActionsLendScope scopeKey={projectPageActionsKey(props.scopeId)}>
+            <PluginProjectPageBody selection={pluginPage} />
+        </PageActionsLendScope>}
+        {!pluginPage && !showCode && !showChanges && <ProjectCockpitPage {...props} workspaceScope={workspaceScope}
+            checkoutWorkspace={checkoutWorkspace} navigateToPage={navigateToPage}
             selectDashboard={selectDashboard} actions={actions} />}
     </>;
 });
@@ -213,11 +217,11 @@ type ProjectSurfaceController = ReturnType<typeof useProjectSurfaceController>;
 
 /** Every page other than Code and Changes, drawn for the current page only. */
 function ProjectCockpitPage(props: ProjectCockpitShellProps & Pick<ProjectSurfaceController,
-    'checkoutWorkspace' | 'navigateToSurface' | 'navigateToPage' | 'selectDashboard'> & Readonly<{
+    'checkoutWorkspace' | 'navigateToPage' | 'selectDashboard'> & Readonly<{
     workspaceScope: WorkspaceScopeBase;
     actions: ReturnType<typeof useProjectSurfaceActions>;
 }>) {
-    const { workspaceScope, checkoutWorkspace, navigateToSurface, navigateToPage, selectDashboard } = props;
+    const { workspaceScope, checkoutWorkspace, navigateToPage, selectDashboard } = props;
     const { openFileInDetails, openFileInDetailsPinned } = props.actions;
     if (props.surface === 'browse') {
         return <ProjectFilesScreen workspaceRef={props.workspaceRef} activeWorktreeId={props.activeWorktreeId}
@@ -254,7 +258,7 @@ function ProjectCockpitPage(props: ProjectCockpitShellProps & Pick<ProjectSurfac
     }
 
     if (props.surface === 'services') {
-        return <ProjectServicesSurface {...props} navigateToSurface={navigateToSurface} />;
+        return <ProjectServicesSurface {...props} />;
     }
 
     if (props.surface === 'overview') {
@@ -263,7 +267,7 @@ function ProjectCockpitPage(props: ProjectCockpitShellProps & Pick<ProjectSurfac
             onSelectDashboard={selectDashboard} />;
     }
 
-    const openServices = () => navigateToSurface('services');
+    const openServices = () => navigateToPage('services');
     if (props.surface === 'scripts') {
         const scriptsWorkspace = checkoutWorkspace ? resolveProjectScriptsWorkspace(checkoutWorkspace) : null;
         return scriptsWorkspace ? <ProjectScriptsBody workspace={scriptsWorkspace} testID="project-scripts-screen" onOpenServices={openServices} outputScopeId={props.scopeId} />
@@ -280,6 +284,10 @@ function ProjectCockpitPage(props: ProjectCockpitShellProps & Pick<ProjectSurfac
 
     if (props.surface === 'memory') {
         return <ProjectMemoryBody workspaceRef={props.workspaceRef} testID="project-memory-screen" />;
+    }
+
+    if (props.surface === 'experiments') {
+        return <ProjectExperimentsBody workspaceRef={props.workspaceRef} isFocused={props.isFocused} />;
     }
 
     if (props.surface === 'defaults') {
@@ -300,12 +308,12 @@ function ProjectCockpitPage(props: ProjectCockpitShellProps & Pick<ProjectSurfac
 }
 
 const ProjectServicesSurface = React.memo((props: ProjectCockpitShellProps & Readonly<{
-    navigateToSurface: (surface: ProjectMobileSurface) => void;
+    navigateToPage: ProjectSurfaceController['navigateToPage'];
 }>) => {
     const isPhone = useDeviceType() === 'phone';
     const addService = React.useCallback(() => {
-        props.navigateToSurface('scripts');
-    }, [props.navigateToSurface]);
+        props.navigateToPage('scripts');
+    }, [props.navigateToPage]);
     const { binding: accountLifetime } = useServerCredentialAccountScopeBinding(props.workspaceRef.serverId);
     const openServiceInBrowser = useServicesOpenInBrowser({
         scopeId: props.scopeId,

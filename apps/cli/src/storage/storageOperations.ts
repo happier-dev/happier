@@ -15,6 +15,7 @@ import { storagePathsEqual as canonicalAbsolutePathsEqual, storagePathContains,
 import type { StorageOperationActor, StorageServiceDeps } from './storageService';
 import type { createStorageCategoryCatalog, StorageCategoryItem } from './categoryCatalog';
 import { foldStorageDescendantVerdicts, projectRootsRequiringCheckoutProtection, publicStorageItem } from './categoryCatalog';
+import { isManagedSessionDirectory } from './categories/sessionFolders';
 import { createPileStore, minimalPileUnion } from './pileStore';
 import { PileFactError, readPileFacts, reviewPile, type PileReviewDeps } from './reviewPile';
 import { applyPile } from './applyPile';
@@ -29,11 +30,12 @@ import { readRepositoryIgnoredPaths } from '@/scm/readRepositoryIgnoredPaths';
 import type { SizedStorageCategoryItem, StorageCategoryVerdict, StorageCleanupItem, StoragePathUse } from './categories/types';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { resolveCliHomeStoragePaths } from '@/configuration/homeStoragePaths';
-import type { AgentSessionInventoryItem } from './agentSessions/inventory';
+import type { AgentSessionInventoryItem, AgentSessionsInventory } from './agentSessions/inventory';
 import { indexStoragePathUse } from './categories/filesystem';
 import { agentSessionStorageRef, projectAgentSessionCategoryItem } from './categories/agentSessions';
 
 type ActorOptions = Readonly<{ actor: StorageOperationActor; signal?: AbortSignal }>;
+type FindAgentSessions = AgentSessionsInventory['find'];
 type Catalog = ReturnType<typeof createStorageCategoryCatalog>;
 type SizedItem = SizedStorageCategoryItem;
 
@@ -59,6 +61,14 @@ export function isStorageItemVisible(
     return scope?.sessionIds === undefined || item.sessionId !== undefined && scope.sessionIds.has(item.sessionId);
 }
 
+// Git common directories are catalogued for protection but do not represent checkouts.
+export function isListedStorageItem(
+    item: Pick<StorageCleanupItem, 'requesterAccountId' | 'sessionId' | 'retirementKind'>,
+    scope?: Parameters<typeof isStorageItemVisible>[1],
+): boolean {
+    return item.retirementKind !== 'common' && isStorageItemVisible(item, scope);
+}
+
 function assertStorageItemVisible(item: StorageCleanupItem, actor: StorageOperationActor): void {
     if (!isStorageItemVisible(item, actor)) throw Object.assign(new Error('Storage item is not owned by this Account'), { code: 'unauthorized' });
 }
@@ -74,13 +84,21 @@ function summarySuggestionPreview(suggestions: readonly StorageItemV1[]) {
     };
 }
 
+/** A process that works in a folder above a log says nothing about the log: one always works at the root. A running Session and a used path still hold it. */
+function agentSessionItemPaths(item: Pick<StorageCleanupItem, 'path' | 'additionalPaths'>): readonly string[] {
+    return [item.path, ...(item.additionalPaths ?? [])];
+}
+
 function classifiedItemVerdict(item: StorageCleanupItem, classification: StoragePathClassification): StorageCategoryVerdict {
     const verdict = item.verdict === 'forbidden' || classification.tier === 'forbidden' ? 'forbidden'
         : item.verdict === 'keep' || classification.tier === 'keep' ? 'keep'
         : item.verdict === 'check' ? 'check' : classification.tier === 'caution' ? 'caution' : item.verdict;
     const itemLosses = item.loses ?? (classification.inUse && verdict === 'keep' && item.verdict === 'caution'
         ? [item.reason] : undefined);
-    return { verdict, reason: classification.tier === verdict ? classification.reason! : item.reason,
+    const reason = classification.tier === verdict ? classification.reason! : item.reason;
+    const sessionId = reason.code === 'in_use' && !reason.detail?.sessionId && item.reason.code === 'in_use'
+        ? item.reason.detail?.sessionId : undefined;
+    return { verdict, reason: sessionId ? { ...reason, detail: { ...reason.detail, sessionId } } : reason,
         collectable: item.collectable && verdict !== 'forbidden',
         ...(classification.loses === undefined && itemLosses === undefined ? {}
             // Protection refines category losses with paths/Session holders. Drop the
@@ -121,7 +139,7 @@ export function createStorageOperations(input: Readonly<{
     const assertActive = () => { if (disposed) throw Object.assign(new Error('Storage owner retired'), { name: 'AbortError' }); };
     const contains = storagePathContains;
     const worktreeItems = (items: readonly SizedItem[], actor: StorageOperationActor) => items
-        .filter(item => item.categoryId === 'worktrees' && isStorageItemVisible(item, actor));
+        .filter(item => item.categoryId === 'worktrees' && isListedStorageItem(item, actor));
     function retirementChildren(item: Pick<StorageCleanupItem, 'path' | 'retirementKind'>,
         discovered: readonly StorageCategoryItem[], actor: StorageOperationActor) {
         const children = discovered.filter(child => !canonicalAbsolutePathsEqual(item.path, child.path) && contains(item.path, child.path));
@@ -138,7 +156,7 @@ export function createStorageOperations(input: Readonly<{
         if (item) assertStorageItemVisible(item, actor);
     }
     async function protectionSnapshot(paths: readonly string[] = [], current?: readonly StorageCategoryItem[], inUse?: StoragePathUse,
-        pagePaths?: readonly string[]) {
+        pagePaths?: readonly string[], findAgentSessions?: FindAgentSessions) {
         policy();
         const unavailableUse: StoragePathUse = { reliable: false, paths: [] };
         const [projects, use, environment] = await Promise.all([
@@ -149,7 +167,7 @@ export function createStorageOperations(input: Readonly<{
         // Catalog verdicts and path protection describe the same observation,
         // including Review's freshly discovered and indexed SCM roots.
         const discovered = await timeWebLatencyPhase('storage.protection.catalog', () => pagePaths
-            ? catalog.discoverPage(pagePaths, use) : catalog.discover(paths, current, use));
+            ? catalog.discoverPage(pagePaths, use, findAgentSessions) : catalog.discover(paths, current, use, findAgentSessions));
         const trashRoots = trash ? (await timeWebLatencyPhase('storage.protection.trash', async () => (await trash!).roots())).map(root => root.path) : [];
         const projectRoots = projects?.projects?.map(project => project.repositoryRoot) ?? [];
         const facts: StorageProtectionFacts = { ...environment, homeDir: deps.homeDir ?? homedir(),
@@ -160,9 +178,14 @@ export function createStorageOperations(input: Readonly<{
             volumeRoots: deps.readVolumes().map(volume => volume.mount), trashRoots,
             mainCheckouts: projectRootsRequiringCheckoutProtection(projectRoots, discovered),
             inUsePaths: [...new Set(use?.paths ?? [])], inUseCwds: [...new Set(use?.cwdPaths)],
-            cwdExemptWorktreePaths: discovered.filter(item => item.categoryId === 'worktrees' && item.repositoryRoot
-                && item.retirementKind !== 'main' && item.retirementKind !== 'common'
-                && !canonicalAbsolutePathsEqual(item.repositoryRoot, item.path)).map(item => item.path),
+            cwdExemptPaths: discovered.flatMap(item => {
+                if (item.categoryId === 'agentSessions') return agentSessionItemPaths(item);
+                // A verified stopped allocation can sit beneath the idle host's cwd.
+                if (item.collectable && isManagedSessionDirectory(item)) return [item.path];
+                return item.categoryId === 'worktrees' && item.repositoryRoot
+                    && item.retirementKind !== 'main' && item.retirementKind !== 'common'
+                    && !canonicalAbsolutePathsEqual(item.repositoryRoot, item.path) ? [item.path] : [];
+            }),
             inUseSessions: use?.sessions ?? [], userProtectedFolders: policy().protectedFolders.map(folder => folder.path),
             agentHomes: discovered.filter(item => item.categoryId === 'agentHomes' && item.verdict === 'keep').map(item => item.path),
             cloudSyncedFolders: [...(environment?.cloudSyncedFolders ?? []), process.env.OneDrive, process.env.OneDriveConsumer, process.env.OneDriveCommercial]
@@ -229,7 +252,7 @@ export function createStorageOperations(input: Readonly<{
         for (const item of discovered) {
             if (item.itemId === ref.itemId && canonicalAbsolutePathsEqual(await physicalPathWithoutFollowingLeaf(item.path), physical)) {
                 assertStorageItemVisible(item, actor);
-                return { item, fingerprint: item.fingerprint, fingerprintRequired: item.fingerprintRequired,
+                return { item, indexedSize: item.indexedSize, fingerprint: item.fingerprint, fingerprintRequired: item.fingerprintRequired,
                     ownFingerprint: item.ownFingerprint,
                     retirementChildren: retirementChildren(item, discovered, actor) };
             }
@@ -273,7 +296,17 @@ export function createStorageOperations(input: Readonly<{
         return { item: { ...item, ownVerdict: item, ...foldStorageDescendantVerdicts(item, children) },
             retirementChildren: children, indexedSize: indexed.node.size };
     }
-    async function reviewDeps(actor: StorageOperationActor, readSnapshot?: Awaited<ReturnType<typeof protectionSnapshot>>): Promise<PileReviewDeps> {
+    function managedSessionFinder(refs: readonly StorageItemRefV1[], actor: StorageOperationActor): FindAgentSessions | undefined {
+        const owner = actor.sessionIds === undefined ? deps.catalog.agentSessions : undefined;
+        if (!owner || !refs.some(ref => agentSessionStorageRef(ref.path).itemId === ref.itemId)) return undefined;
+        return paths => owner.find(paths, true);
+    }
+    function holdIncompleteBatch(rows: readonly AgentSessionInventoryItem[]): readonly AgentSessionInventoryItem[] {
+        return rows.some(row => row.annotation === 'unknown')
+            ? rows.map(row => ({ ...row, annotation: 'unknown' as const })) : rows;
+    }
+    async function reviewDeps(actor: StorageOperationActor, readSnapshot?: Awaited<ReturnType<typeof protectionSnapshot>>,
+        findAgentSessions?: FindAgentSessions): Promise<PileReviewDeps> {
         const store = await getTrash();
         let needsInventory = true;
         return { resolve: ref => resolveRef(ref, actor, readSnapshot), measure: request => measureNativeDisk(request, { signal: lifecycle.signal }),
@@ -285,7 +318,7 @@ export function createStorageOperations(input: Readonly<{
                 let snapshot = readSnapshot;
                 if (!snapshot) {
                     snapshot = await protectionSnapshot([ref.path], undefined, undefined,
-                        needsInventory ? undefined : [ref.path]);
+                        needsInventory ? undefined : [ref.path], findAgentSessions);
                     needsInventory = false;
                     await assertActor(actor);
                 } else {
@@ -304,6 +337,55 @@ export function createStorageOperations(input: Readonly<{
             },
         };
     }
+    async function itemsCheck(refs: readonly StorageItemRefV1[], { actor }: ActorOptions,
+        findAgentSessions = managedSessionFinder(refs, actor)) {
+        policy();
+        await assertActor(actor);
+        const snapshot = refs.length
+            ? await protectionSnapshot(actor.sessionIds === undefined ? refs.map(ref => ref.path) : [], undefined, undefined, undefined,
+                findAgentSessions && (async paths => holdIncompleteBatch(await findAgentSessions(paths)))) : undefined;
+        const fresh: PileItemRefV1[] = [];
+        const unavailable: PileReviewV1['staying'] = [];
+        for (const ref of refs) {
+            let title: string | undefined;
+            try {
+                const resolved = await resolveRef(ref, actor, snapshot);
+                if (!resolved) throw new PileFactError('facts_unavailable');
+                title = resolved.item.title;
+                const path = await physicalPathWithoutFollowingLeaf(resolved.item.path);
+                fresh.push({ itemId: ref.itemId, path, title: resolved.item.title, identity: await readStoragePathIdentity(path),
+                    collectedAt: deps.nowMs?.() ?? Date.now(), collectedBy: { accountId: actor.accountId, kind: actor.kind } });
+            } catch (error) {
+                const code = error !== null && typeof error === 'object' && 'code' in error ? error.code : undefined;
+                if (code === 'unauthorized' || code === 'policy_unavailable') throw error;
+                unavailable.push({ item: { itemId: ref.itemId, path: ref.path, ...(title === undefined ? {} : { title }) }, reason: error instanceof PileFactError && error.reason ? error.reason : { code:
+                    code === 'ENOENT' ? 'missing'
+                        : error instanceof PileFactError && error.code !== 'storage_forbidden' ? error.code : 'facts_unavailable' } });
+            }
+        }
+        const result = await reviewPile(fresh, await reviewDeps(actor, snapshot));
+        result.staying.push(...unavailable);
+        await assertActor(actor); return result;
+    }
+    async function trashMove(request: Pick<MachineStorageTrashMoveInputV1, 'items' | 'emptyAfter'>, { actor }: ActorOptions,
+        admittedFinder?: FindAgentSessions) {
+        policy();
+        await assertActor(actor);
+        await deps.refreshVolumes?.();
+        const refs = request.items.map(({ ref }) => ref);
+        const finder = admittedFinder ?? managedSessionFinder(refs, actor);
+        // Observe linkage for the whole selection before the first move. Each
+        // recheck still observes its target if the batch was complete.
+        const initialRows = finder ? await finder(refs.map(ref => ref.path)) : [];
+        const findAgentSessions = initialRows.some(row => row.annotation === 'unknown')
+            ? async () => holdIncompleteBatch(initialRows) : finder;
+        return applyPile({ items: request.items, mode: 'trash', actor: { accountId: actor.accountId, kind: actor.kind },
+            removalContext: actor.removalContext,
+            custodianAccountId: actor.custodianAccountId, emptyAfter: request.emptyAfter,
+            assertCurrent: () => assertActor(actor), assertCurrentAuthority: async item => { await assertEffectActor(actor, item); policy(); } },
+            { ...await reviewDeps(actor, undefined, findAgentSessions), trashStore: await getTrash(), resolveAdapter: catalog.resolveAdapter,
+                removeActed: (accountId, ids) => pile.removeActed(accountId, ids, () => assertEffectActor(actor)) });
+    }
     async function pileProjection(actor: StorageOperationActor, readSnapshot?: Awaited<ReturnType<typeof protectionSnapshot>>, sized = input.readSizedItems()) {
         const state = await pile.get(actor.accountId, () => assertEffectActor(actor));
         // Custody observed when this projection began; a ref dropped as unauthorized is only
@@ -315,7 +397,8 @@ export function createStorageOperations(input: Readonly<{
                 && !readSnapshot.discovered.some(item => item.itemId === ref.itemId))
             .map(ref => ref.path) : [];
         const snapshot = readSnapshot ?? (state.items.length
-            ? await protectionSnapshot(actor.sessionIds === undefined ? state.items.map(ref => ref.path) : []) : undefined);
+            ? await protectionSnapshot(actor.sessionIds === undefined ? state.items.map(ref => ref.path) : [],
+                undefined, undefined, undefined, managedSessionFinder(state.items, actor)) : undefined);
         if (snapshot && uncatalogedAgentPaths.length) {
             const supplemental = await catalog.discoverPage(uncatalogedAgentPaths, snapshot.use);
             snapshot.discovered = [...snapshot.discovered, ...supplemental.filter(item => item.categoryId === 'agentSessions')];
@@ -452,11 +535,16 @@ export function createStorageOperations(input: Readonly<{
                 const { node, path, owner, enclosing } = item;
                 const classification = classifications[index];
                 const grouped = catalog.groupedCleanupLimitation(path, groups);
-                const losses = [...(owner?.loses ?? []), ...enclosing.flatMap(item => item.loses ?? []), ...(classification.loses ?? [])];
+                const ownVerdict: StorageCategoryVerdict = owner ? classifiedItemVerdict(owner, classification) : {
+                    verdict: classification.tier ?? (enclosing.some(item => item.verdict === 'keep') ? 'keep' : 'caution'),
+                    reason: classification.reason ?? { code: 'not_rebuildable' },
+                    collectable: true,
+                    loses: classification.loses,
+                };
                 const children = item.children.map(child => byDescendant.get(child)!);
-                const projected = foldStorageDescendantVerdicts({ verdict: classification.tier ?? owner?.verdict
-                    ?? (enclosing.some(item => item.verdict === 'keep') ? 'keep' : 'caution'),
-                    reason: classification.reason ?? owner?.reason ?? { code: 'not_rebuildable' }, collectable: true, loses: losses }, children);
+                const projected = foldStorageDescendantVerdicts({
+                    ...ownVerdict, loses: [...(ownVerdict.loses ?? []), ...enclosing.flatMap(item => item.loses ?? [])],
+                }, children);
                 const forbidden = node.flags.protection === 'forbidden' || projected.verdict === 'forbidden' || grouped !== null;
                 const keep = projected.verdict === 'keep';
                 projectedNodes.set(node, { ...node, verdict: forbidden ? 'forbidden' : projected.verdict,
@@ -478,10 +566,12 @@ export function createStorageOperations(input: Readonly<{
         },
         async projectAgentSessionItems(rows: readonly AgentSessionInventoryItem[]): Promise<readonly Readonly<{ item: StorageItemV1; ref: StorageItemRefV1 } | null>[]> {
             const snapshot = await protectionSnapshot([], []);
-            const classify = createStoragePathClassifier(snapshot.facts);
             const context = { inUseIndex: indexStoragePathUse(snapshot.use), sessions: deps.catalog.readTrackedSessions?.() ?? [] };
-            return Promise.all(rows.map(async row => {
-                const item = await projectAgentSessionCategoryItem(row, context);
+            const items = await Promise.all(rows.map(row => projectAgentSessionCategoryItem(row, context)));
+            const classify = createStoragePathClassifier({ ...snapshot.facts,
+                cwdExemptPaths: items.flatMap(item => item ? agentSessionItemPaths(item) : []) });
+            return Promise.all(rows.map(async (row, index) => {
+                const item = items[index];
                 if (!item) return null;
                 const verdict = await classifyItem(item, item.path, classify);
                 const size = { allocatedBytes: row.sizeBytes ?? 0, freesBytes: 0, sharedBytes: 0, sharedExtentsUnmeasured: true, atLeast: row.sizeBytes === null };
@@ -495,7 +585,8 @@ export function createStorageOperations(input: Readonly<{
             // Indexed paths are custodian-only; recipient refs need catalog scope
             // proof before any caller-supplied path can trigger SCM inspection.
             const snapshot = request.add?.length
-                ? await protectionSnapshot(actor.sessionIds === undefined ? request.add.map(ref => ref.path) : []) : undefined;
+                ? await protectionSnapshot(actor.sessionIds === undefined ? request.add.map(ref => ref.path) : [],
+                    undefined, undefined, undefined, managedSessionFinder(request.add, actor)) : undefined;
             const classify = snapshot && createStoragePathClassifier(snapshot.facts);
             const additions: StorageCleanupItem[] = [];
             const fingerprints = new Map<string, string | undefined>();
@@ -514,44 +605,15 @@ export function createStorageOperations(input: Readonly<{
                 });
             await assertActor(actor); return pileResult(actor, snapshot);
         },
-        async itemsCheck(refs: readonly StorageItemRefV1[], { actor }: ActorOptions) {
-            policy();
-            await assertActor(actor);
-            const snapshot = refs.length
-                ? await protectionSnapshot(actor.sessionIds === undefined ? refs.map(ref => ref.path) : []) : undefined;
-            const fresh: PileItemRefV1[] = [];
-            const unavailable: PileReviewV1['staying'] = [];
-            for (const ref of refs) {
-                let title: string | undefined;
-                try {
-                    const resolved = await resolveRef(ref, actor, snapshot);
-                    if (!resolved) throw new PileFactError('facts_unavailable');
-                    title = resolved.item.title;
-                    const path = await physicalPathWithoutFollowingLeaf(resolved.item.path);
-                    fresh.push({ itemId: ref.itemId, path, title: resolved.item.title, identity: await readStoragePathIdentity(path),
-                        collectedAt: deps.nowMs?.() ?? Date.now(), collectedBy: { accountId: actor.accountId, kind: actor.kind } });
-                } catch (error) {
-                    const code = error !== null && typeof error === 'object' && 'code' in error ? error.code : undefined;
-                    if (code === 'unauthorized' || code === 'policy_unavailable') throw error;
-                    unavailable.push({ item: { itemId: ref.itemId, path: ref.path, ...(title === undefined ? {} : { title }) }, reason: error instanceof PileFactError && error.reason ? error.reason : { code:
-                        code === 'ENOENT' ? 'missing'
-                            : error instanceof PileFactError && error.code !== 'storage_forbidden' ? error.code : 'facts_unavailable' } });
-                }
-            }
-            const result = await reviewPile(fresh, await reviewDeps(actor, snapshot));
-            result.staying.push(...unavailable);
-            await assertActor(actor); return result;
+        itemsCheck,
+        trashMove,
+        async reviewAgentCleanup(rows: readonly AgentSessionInventoryItem[], actor: StorageOperationActor) {
+            const refs = rows.flatMap(row => row.paths?.[0] ? [agentSessionStorageRef(row.paths[0])] : []);
+            const reviewed = await itemsCheck(refs, { actor }, async () => rows);
+            return reviewed.items.filter(item => item.verdict === 'caution' && item.trashAvailable !== false);
         },
-        async trashMove(request: MachineStorageTrashMoveInputV1, { actor }: ActorOptions) {
-            policy();
-            await assertActor(actor);
-            await deps.refreshVolumes?.();
-            return applyPile({ items: request.items, mode: 'trash', actor: { accountId: actor.accountId, kind: actor.kind },
-                removalContext: actor.removalContext,
-                custodianAccountId: actor.custodianAccountId, emptyAfter: request.emptyAfter,
-                assertCurrent: () => assertActor(actor), assertCurrentAuthority: async item => { await assertEffectActor(actor, item); policy(); } },
-                { ...await reviewDeps(actor), trashStore: await getTrash(), resolveAdapter: catalog.resolveAdapter,
-                    removeActed: (accountId, ids) => pile.removeActed(accountId, ids, () => assertEffectActor(actor)) });
+        async applyAgentCleanup(items: Awaited<ReturnType<typeof itemsCheck>>['items'], actor: StorageOperationActor, find: FindAgentSessions) {
+            return trashMove({ items: items.map(({ ref, expect, verdict }) => ({ ref, expect, claimedVerdict: verdict })) }, { actor }, find);
         },
         async deleteNow(request: MachineStorageDeleteNowInputV1, { actor }: ActorOptions) {
             policy();

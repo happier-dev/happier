@@ -7,7 +7,7 @@ import { SESSION_FOLLOW_ZERO_FRONTIER_V1 } from '@happier-dev/protocol/sessions/
 import { inTx, TransactionReplayRequiredError } from '@/storage/inTx';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { resolveEffectiveSessionAccess } from '@/app/session/access/sessionAccess';
-import { readCurrentCommittedSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
+import { readCurrentCommittedSessionInputMachineTargetForSessionInTx } from '@/app/session/messages/sessionInputAdmission';
 import { createSessionPersonalProjectionSelect, loadSessionLatestFailureSequencesInTx, projectSessionViewer } from '@/app/session/personal/projection';
 import { QUIET_SESSION_PERSONAL_DISCUSSION_FACTS } from '@/app/session/personal/discussionFacts';
 import { resolveVisibleSessionSeq } from '@/app/session/personal/readState';
@@ -104,14 +104,14 @@ export async function acceptAccountFollowPersonalProgress(input: Readonly<{
         }
         const source = await tx.session.findUnique({ where: { id: occurrence.sourceSessionId }, select: withSessionContentSelect({
             ...createSessionPersonalProjectionSelect(input.accountId), agentStateVersion: true, publisherGeneration: true,
-            encryptionMode: true,
+            encryptionMode: true, runtimeMachineTarget: true,
         }) }).then(decodeSessionStoredContent);
         if (!source || source.archivedAt !== null) return unrepresented;
         const receiverEvaluation = 'evaluation' in occurrence;
         if (!receiverEvaluation) {
             if (source.accountId !== input.accountId
                 || source.publisherGeneration.toString() !== occurrence.expectedSourcePublisherGeneration) return unrepresented;
-            const target = await readCurrentCommittedSessionInputMachineTargetInTx(tx, occurrence.sourceSessionId);
+            const target = await readCurrentCommittedSessionInputMachineTargetForSessionInTx(tx, source);
             if (target?.accountId !== input.accountId || target.machineId !== occurrence.machineId
                 || target.installationId !== occurrence.installationId) return unrepresented;
         }

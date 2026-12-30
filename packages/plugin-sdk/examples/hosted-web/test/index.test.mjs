@@ -10,7 +10,7 @@ test('retains the portable hosted-web package contract', async () => {
 
   assert.equal(packageJson.scripts['build:ui'], 'happier-plugin-build-ui --project-root .');
   assert.equal(manifest.id, 'examples.hosted-web');
-  assert.deepEqual(hostedRenderer?.requiredHostMethods, ['context', 'executeAction']);
+  assert.deepEqual(hostedRenderer?.requiredHostMethods, ['context']);
   const capabilityDiscoveryMethods = new Set(['version', 'watchContext']);
   const directHostMethods = new Set(
     [...hostedSurface.matchAll(/\bcontext\.hostApi\.(\w+)\s*\(/gu)]
@@ -27,8 +27,8 @@ test('retains the portable hosted-web package contract', async () => {
     hostedSurface,
     /watchContext\(\(surface\) => applyContext\(root, surface\), \{ signal: context\.signal \}\)/u,
   );
-  assert.match(
-    hostedSurface,
-    /executeAction\('save-note', \{ note: 'Hosted web example' \}, \{ signal: context\.signal \}\)/u,
-  );
+  for (const path of ['../index.html', '../.happier-plugin/ui/hosted-web/panel-web/index.html']) {
+    const page = await readFile(new URL(path, import.meta.url), 'utf8');
+    assert.doesNotMatch(page, /data-role="save"/u);
+  }
 });

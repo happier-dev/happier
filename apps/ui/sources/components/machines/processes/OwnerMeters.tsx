@@ -85,11 +85,11 @@ function SessionMeters(props: SessionFigures) {
     : cores ? `· ${t('machineProcesses.phone.cpuOfCores', { cores })}` : '';
   return (
     <View testID="session-resources-total" style={styles.session}>
-      <VitalsMeterRow testID="session-resources-memory" label={memoryLabel} strongLabel part={memoryPart} whole={memoryWhole}
+      <VitalsMeterRow testID="session-resources-memory" pending={pending} label={memoryLabel} strongLabel part={memoryPart} whole={memoryWhole}
         used={memoryBytes} capacity={memoryTotal ?? Math.max(1, memoryBytes ?? 1)} tone="calm"
         quiet={memoryPartial || !!held} note={memoryNote}
         accessibilityLabel={[memoryLabel, memoryPart, memoryWhole.replace(/^· /u, ''), memoryNote].filter(Boolean).join(', ')} />
-      <VitalsMeterRow testID="session-resources-cpu" label={cpuLabel} strongLabel part={cpuPart} whole={cpuWhole}
+      <VitalsMeterRow testID="session-resources-cpu" pending={pending} label={cpuLabel} strongLabel part={cpuPart} whole={cpuWhole}
         used={cpuPercent} capacity={100} tone="calm" quiet={measuring || cpuPartial || cpuPercent === null}
         accessibilityLabel={[cpuLabel, cpuPart, cpuWhole.replace(/^· /u, '')].filter(Boolean).join(', ')} />
     </View>

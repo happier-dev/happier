@@ -1,4 +1,4 @@
-import { SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER, SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE, readSessionSystemRecordErrorCodeV1, SessionSystemRecordStoredPageResponseSchema, SessionSystemRecordStoredReadResponseSchema, type SessionSystemRecordListQuery, type SessionSystemRecordStored, type SessionSystemRecordStoredPageResponse } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
+import { SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER, SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE, SESSION_SYSTEM_RECORDS_VIEWER_WRITER_ACCEPT_V1, readSessionSystemRecordErrorCodeV1, SessionSystemRecordStoredPageResponseSchema, SessionSystemRecordStoredReadResponseSchema, type SessionSystemRecordListQuery, type SessionSystemRecordStored, type SessionSystemRecordStoredPageResponse } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import type { SessionSystemRecordAddress } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordAddress';
 import { projectSessionBoardAdapterFailureV1, type SessionBoardSimpleFailureCodeV1 } from '@happier-dev/protocol/sessions/board/actions';
 import { log } from '@/log';
@@ -13,6 +13,11 @@ export type SessionSystemRecordFetchResult<T> =
     | Readonly<{ status: Exclude<SessionBoardSimpleFailureCodeV1, 'server_error' | 'not_found'> | 'feature_disabled' }>
     | Readonly<{ status: 'not_found'; recordAbsent?: true }>
     | Readonly<{ status: 'server_error'; retryable: boolean }>;
+/** A connectivity failure or retryable server answer, as distinct from a definite refusal. */
+export function isTransientSessionSystemRecordFailure(result: SessionSystemRecordFetchResult<unknown>): boolean {
+    return result.status === 'offline' || (result.status === 'server_error' && result.retryable);
+}
+
 export type SessionSystemRecordTransportOptions = Readonly<{
     scope: ServerAccountScope;
     /** Captured authenticated network boundary; the caller owns its request lease. */
@@ -76,7 +81,10 @@ export function createSessionSystemRecordTransport(options: SessionSystemRecordT
         try {
             return await readSessionSystemRecordResponse(await options.request(
                 `/v2/sessions/${encodeURIComponent(session.sessionId)}/system-records${suffix}?${query}`,
-                { method: 'GET', signal, headers: { [SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER]: SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE } },
+                { method: 'GET', signal, headers: {
+                    [SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER]: SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE,
+                    ...(values.namespace === 'surface' ? { Accept: SESSION_SYSTEM_RECORDS_VIEWER_WRITER_ACCEPT_V1 } : {}),
+                } },
             ));
         } catch (error) { return projectSessionSystemRecordFetchFailure(error); }
     }

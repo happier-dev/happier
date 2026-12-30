@@ -8,7 +8,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { buildDiscussionMutationRequestBodyV1, DISCUSSION_HTTP_PATHS_V1, DiscussionMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { createDiscussion, postDiscussionMessage } from './mutations';
-import { inviteDiscussionParticipant, setDiscussionGrant } from './accessService';
+import { inviteDiscussionParticipant, listDiscussionParticipants, setDiscussionGrant } from './accessService';
 import { readDiscussionMessages, listDiscussions, readDiscussionMessageInTx } from './queries';
 import { previewDiscussionSecondOpinion } from './secondOpinion';
 import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, DiscussionSecondOpinionPreviewResponseV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
@@ -20,12 +20,15 @@ import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import { DiscussionCreateInputV1Schema, DiscussionPostInputV1Schema, DiscussionInviteInputV1Schema } from '@happier-dev/protocol/discussions/actions';
+import { describeApprovalActionFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, DiscussionPostInputV1Schema, DiscussionInviteInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionSecondOpinionStartInputV1Schema, DiscussionSecondOpinionStartResultV1Schema } from '@happier-dev/protocol/discussions/secondOpinionActions';
 import { projectDiscussionSecondOpinionPreviewInputV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
 import { resolveDiscussionSecondOpinionSourceGrantsV1 } from '@happier-dev/protocol/discussions/secondOpinion';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
-import { readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
+import { DiscussionMessageContentV1Schema, readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
 import { DiscussionInitialParticipantsV1Schema, DiscussionInviteRequestV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { SessionAccessGrantSetActionInputV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -34,7 +37,7 @@ import { putSessionAccessGrantInTx } from '@/app/session/access/sessionAccessGra
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { packSessionDataKeyBundleV0, readSessionDataKeyBundleV0, serializeSessionDataKeyValue, parseSessionDataKeyValue } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
+import { packSessionDataKeyBundle, readSessionDataKeyBundleV0, serializeSessionDataKeyValue, parseSessionDataKeyValue } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createSecondOpinionSourceFixture, discussionSecondOpinionSecurityContracts } from './secondOpinionSecurity.testkit';
@@ -66,9 +69,13 @@ describe('Second opinion source admission (SQLite)', () => {
         expect(await db.discussion.count({ where: { creationLocalId: request.creationLocalId } })).toBe(0);
     });
     discussionSecondOpinionSecurityContracts();
-    it.each(['friend', 'shared_team'] as const)('admits the confirmed person grant through its real subject owner (%s)', async relationship => {
+    it.each(['friend', 'shared_team', 'agent_approval', 'agent_audience_changed'] as const)('admits the confirmed person grant through its real subject owner (%s)', async relationship => {
         const { owner, reader, source, answer } = await fixture();
-        if (relationship === 'shared_team') {
+        const agent = relationship === 'agent_approval' || relationship === 'agent_audience_changed';
+        const agentPublisher = agent ? await db.session.create({ data: {
+            accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}',
+        } }) : null;
+        if (relationship !== 'friend') {
             // The fixture's friend row would admit the person; this case proves the Team co-member route alone.
             await db.userRelationship.deleteMany({ where: { fromUserId: owner.id, toUserId: reader.id } });
             const team = await db.team.create({ data: { name: 'Second-opinion colleagues' } });
@@ -77,6 +84,10 @@ describe('Second opinion source admission (SQLite)', () => {
             })) });
         }
         const reviewer = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        if (relationship !== 'friend') {
+            await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: reviewer.id,
+                createdByAccountId: owner.id, accountId: reader.id, accessLevel: 'view' } });
+        }
         const actor = { actorAccountId: owner.id, authentication };
         const fail = (error: string) => ({ ok: false as const, errorCode: error, error });
         // These ports stand in for HTTP only. Every access decision and persistent effect below is real.
@@ -110,6 +121,11 @@ describe('Second opinion source admission (SQLite)', () => {
                     const result = await inviteDiscussionParticipant({ ...actor, discussionId, request: DiscussionInviteRequestV1Schema.parse(request) });
                     return result.ok ? result.value : fail(result.error);
                 }
+                if (actionId === 'discussion.participants.list') {
+                    const { discussionId } = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
+                    const result = await listDiscussionParticipants({ ...actor, discussionId });
+                    return result.ok ? result.value : fail(result.error);
+                }
                 if (actionId === 'discussion.post') {
                     const { discussionId, ...value } = DiscussionPostInputV1Schema.parse(input);
                     if (!value.localId) throw new Error('Expected explicit question retry identity');
@@ -139,11 +155,29 @@ describe('Second opinion source admission (SQLite)', () => {
                 const value = SessionAccessGrantSetActionInputV1Schema.parse(input);
                 const result = await inTx(tx => putSessionAccessGrantInTx(tx, { ...actor, sessionId: value.sessionId,
                     subject: value.subject, grant: { accessLevel: value.accessLevel, canApprovePermissions: value.canApprovePermissions } }));
-                return result.ok ? { changed: result.changed, grant: { subject: result.subject, ...result.value } } : fail(result.error);
+                if (!result.ok) return fail(result.error);
+                if (!('value' in result)) throw new Error('Expected an explicit Session access grant');
+                return { changed: result.changed, grant: { subject: result.subject, ...result.value } };
             },
         };
-        // Only the three HTTP ports this composed Action consumes are installed; unrelated host families are unreachable.
-        const executor = createActionExecutor(deps as ActionExecutorDeps);
+        // Approval storage and origin currentness are host ports. Decision and replay run through the executor.
+        let approval: ReturnType<typeof ApprovalRequestV2Schema.parse> | null = null;
+        const executor = createActionExecutor({
+            ...deps,
+            approvalsCreate: async ({ request }) => {
+                approval = ApprovalRequestV2Schema.parse(request);
+                return { artifactId: 'approved-opinion' };
+            },
+            approvalsGet: async () => approval,
+            approvalsUpdate: async ({ request }) => {
+                if (!approval) throw new Error('Expected the Agent approval');
+                const transition = decideApprovalRequestTransition(approval, request);
+                if (transition.ok) approval = ApprovalRequestV2Schema.parse(request);
+                return transition;
+            },
+            isApprovalExecutionOriginCurrent: async ({ origin }) => origin.sessionId === agentPublisher?.id,
+            sessionSendMessage: async ({ localId }) => ({ status: 'accepted', localId }),
+        } as ActionExecutorDeps);
         const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: 'home',
             actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
                 'discussion.second_opinion.start': ['ui'], 'discussion.create': ['ui'], 'discussion.invite': ['ui'],
@@ -151,10 +185,14 @@ describe('Second opinion source admission (SQLite)', () => {
             } }) };
         const request = { intent: 'preview', title: 'Payments — second opinion', question: 'What would you change?',
             source: { kind: 'session', message: { kind: 'session', session: { serverId: 'home', sessionId: source.id }, messageId: answer.id } },
-            participants: [{ kind: 'account', accountId: reader.id }],
+            participants: relationship === 'friend' ? [{ kind: 'account', accountId: reader.id }] : [],
             reviewers: [{ selection: { kind: 'session', session: { serverId: 'home', sessionId: reviewer.id } } }],
             retry: { creationLocalId: crypto.randomUUID(), quoteLocalId: crypto.randomUUID(), questionLocalId: crypto.randomUUID() } };
-        const preview = await executor.execute('discussion.second_opinion.start', request, context);
+        const agentContext = agentPublisher ? { ...context, surface: 'agent' as const, authority: 'account_automation' as const,
+            runtimeAccountId: owner.id, defaultSessionId: agentPublisher.id, defaultSessionMachineId: 'machine', actionRequestId: 'ask-opinion',
+            actionCaller: { kind: 'session' as const, sessionId: agentPublisher.id, starterDepth: 0, turnDepth: 0 },
+        } : null;
+        const preview = await executor.execute('discussion.second_opinion.start', request, agentContext ?? context);
         expect(preview).toMatchObject({ ok: true, result: { status: 'preview', preview: {
             canGrantSource: true, missingDiscussionSourceAccountIds: [reader.id],
             reviewers: [{ canGrantSource: true, missingSourceAccountIds: [reader.id] }],
@@ -168,6 +206,34 @@ describe('Second opinion source admission (SQLite)', () => {
             sessionId: source.id, messageId: answer.id }))).toMatchObject({ row: null });
         const ask = { ...request, intent: 'ask', confirmedPreview: preview.result.preview };
         if (relationship === 'friend') {
+            const publisher = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(),
+                encryptionMode: 'plain', metadata: '{}' } });
+            const publisherReader = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await db.sessionGrant.createMany({ data: [publisher.id, source.id].map(sessionId => ({
+                principalKind: 'account', sessionId, createdByAccountId: owner.id, accountId: publisherReader.id, accessLevel: 'view',
+            })) });
+            const publication = { ...request, publisherSessionId: publisher.id,
+                retry: { creationLocalId: crypto.randomUUID(), quoteLocalId: crypto.randomUUID(), questionLocalId: crypto.randomUUID() } };
+            const publicationContext = { ...context, bypassApprovals: true, actionCaller: {
+                kind: 'session' as const, sessionId: publisher.id, starterDepth: 0, turnDepth: 0,
+            } };
+            const publicationPreview = await executor.execute('discussion.second_opinion.start', publication, publicationContext);
+            expect(publicationPreview).toMatchObject({ ok: true, result: { status: 'preview', sourceText: 'Private answer',
+                preview: { discussionAudienceAccountIds: [owner.id, reader.id].sort(),
+                    publisher: { audienceAccountIds: [owner.id, publisherReader.id].sort(), disclosure: { ok: true } } },
+            } });
+            if (!publicationPreview.ok) throw new Error(publicationPreview.errorCode);
+            const publicationFacts = DiscussionSecondOpinionStartResultV1Schema.parse(publicationPreview.result);
+            if (publicationFacts.status !== 'preview') throw new Error('Expected the source preview');
+            expect.soft(await executor.execute('discussion.second_opinion.start',
+                { ...publication, intent: 'ask', confirmedPreview: publicationFacts.preview }, publicationContext))
+                .toMatchObject({ ok: false, errorCode: 'discussion_access_forbidden' });
+            expect.soft(await db.sessionGrant.count({ where: { sessionId: source.id, accountId: reader.id } })).toBe(0);
+            expect.soft(await db.discussion.count({ where: { creationLocalId: publication.retry.creationLocalId } })).toBe(0);
+            expect.soft(await db.discussionMessage.count({
+                where: { localId: { in: [publication.retry.quoteLocalId, publication.retry.questionLocalId] } },
+            })).toBe(0);
+            await db.sessionGrant.deleteMany({ where: { sessionId: source.id, accountId: publisherReader.id } });
             // Losing eligibility after confirmation must not spend a stale promise or leave Ask pending.
             await db.userRelationship.deleteMany({ where: { fromUserId: owner.id, toUserId: reader.id, status: 'friend' } });
             expect(await executor.execute('discussion.second_opinion.start', ask, context))
@@ -176,11 +242,62 @@ describe('Second opinion source admission (SQLite)', () => {
             expect(await db.discussion.count({ where: { creationLocalId: request.retry.creationLocalId } })).toBe(0);
             await db.userRelationship.create({ data: { fromUserId: owner.id, toUserId: reader.id, status: 'friend' } });
         }
-        const asked = await executor.execute('discussion.second_opinion.start', ask, context);
-        expect(asked, JSON.stringify(asked))
-            .toMatchObject({ ok: true, result: { status: 'asked', grantedAccountIds: [reader.id] } });
-        if (!asked.ok) throw new Error(asked.errorCode);
-        const secondOpinion = DiscussionSecondOpinionStartResultV1Schema.parse(asked.result);
+        if (relationship === 'shared_team') {
+            const laterReader = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await makeShareEligibleForTest(owner.id, laterReader.id);
+            const grant = await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: reviewer.id,
+                createdByAccountId: owner.id, accountId: laterReader.id, accessLevel: 'view' } });
+            expect(await executor.execute('discussion.second_opinion.start', ask, context)).toMatchObject({
+                ok: true, result: { status: 'preview_changed', grantedAccountIds: [],
+                    preview: { missingDiscussionSourceAccountIds: [reader.id, laterReader.id].sort() } },
+            });
+            expect(await db.discussion.count({ where: { creationLocalId: request.retry.creationLocalId } })).toBe(0);
+            expect(await db.sessionGrant.count({ where: { sessionId: source.id } })).toBe(0);
+            await db.sessionGrant.delete({ where: { id: grant.id } });
+        }
+        let outcome: unknown;
+        if (agentContext) {
+            expect(await executor.execute('discussion.second_opinion.start', ask, {
+                ...agentContext, actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: {
+                    'discussion.second_opinion.start': { approvalRequiredSurfaces: ['agent'] },
+                } }),
+            }))
+                .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'approved-opinion' } });
+            const retained = ApprovalRequestV2Schema.parse(approval);
+            const card = describeApprovalActionFields({ actionId: retained.actionId, actionArgs: retained.actionArgs, status: 'open' });
+            expect.soft(card.rows).toEqual(expect.arrayContaining([expect.objectContaining({
+                title: 'Added to the Discussion',
+                entries: expect.arrayContaining([expect.objectContaining({ reference: { kind: 'account', id: reader.id } })]),
+            })]));
+            if (relationship === 'agent_audience_changed') {
+                const laterReader = await db.account.create({ data: { encryptionMode: 'plain' } });
+                await makeShareEligibleForTest(owner.id, laterReader.id);
+                await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: reviewer.id,
+                    createdByAccountId: owner.id, accountId: laterReader.id, accessLevel: 'view' } });
+            }
+            const decided = await executor.execute('approval.request.decide', { artifactId: 'approved-opinion', decision: 'approve' },
+                { ...context, runtimeAccountId: owner.id });
+            if (relationship === 'agent_audience_changed') {
+                expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'failed', execution: {
+                    ok: false, errorCode: 'preview_changed',
+                } } });
+                expect(await db.sessionGrant.count({ where: { sessionId: source.id } })).toBe(0);
+                expect(await db.discussion.count({ where: { creationLocalId: request.retry.creationLocalId } })).toBe(0);
+                expect(await db.discussionMessage.count({
+                    where: { localId: { in: [request.retry.quoteLocalId, request.retry.questionLocalId] } },
+                })).toBe(0);
+                return;
+            }
+            expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+            const executed = ApprovalRequestV2Schema.parse(approval).execution;
+            outcome = executed?.ok ? executed.result : undefined;
+        } else {
+            const asked = await executor.execute('discussion.second_opinion.start', ask, context);
+            if (!asked.ok) throw new Error(asked.errorCode);
+            outcome = asked.result;
+        }
+        expect(outcome).toMatchObject({ status: 'asked', grantedAccountIds: [reader.id] });
+        const secondOpinion = DiscussionSecondOpinionStartResultV1Schema.parse(outcome);
         if (secondOpinion.status !== 'asked') throw new Error('Expected an addressed question');
         expect(await inTx(tx => readCommittedSessionMessageInTx(tx, { accountId: reader.id, authentication,
             sessionId: source.id, messageId: answer.id }))).toMatchObject({ row: { id: answer.id, content: { t: 'plain', v: { text: 'Private answer' } } } });
@@ -189,7 +306,7 @@ describe('Second opinion source admission (SQLite)', () => {
             request: buildDiscussionMutationRequestBodyV1({ kind: 'post', localId: crypto.randomUUID(),
                 content: { t: 'plain', v: followUp }, authoredContent: followUp, mentionedAccountIds: [] }) });
         if (!later.ok) throw new Error(later.error);
-        expect(await executor.execute('discussion.second_opinion.start', ask, context)).toMatchObject({ ok: true,
+        if (!agent) expect(await executor.execute('discussion.second_opinion.start', ask, context)).toMatchObject({ ok: true,
             result: { status: 'asked', discussion: secondOpinion.discussion, messageRef: secondOpinion.messageRef } });
         expect(await db.sessionGrant.count({ where: { principalKind: 'account', sessionId: source.id, accountId: reader.id } })).toBe(1);
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -205,6 +322,10 @@ describe('Second opinion source admission (SQLite)', () => {
                     addressingV1: { throughSeq: 2, participantSessionIds: [reviewer.id] } },
                 { id: later.value.message.id, content: { t: 'plain', v: followUp }, addressingV1: { participantSessionIds: [] } },
             ]);
+            const question = page.messages[1]?.content;
+            if (question?.t !== 'plain') throw new Error('Expected the addressed question');
+            expect(readDiscussionMentionedParticipantIdsV1(DiscussionMessageContentV1Schema.parse(question.v)).mentionedAccountIds ?? [])
+                .toEqual(relationship === 'friend' ? [reader.id] : []);
             const fixedContext = await app.inject({ method: 'GET', url: `${url}?throughSeq=2`, headers: { 'x-test-user-id': reader.id } });
             expect(fixedContext.statusCode).toBe(200);
             expect(DiscussionMessagesResponseV1Schema.parse(fixedContext.json()).messages.map(message => message.id))
@@ -221,7 +342,7 @@ describe('Second opinion source admission (SQLite)', () => {
         const cipher = createCipheriv('aes-256-gcm', key, nonce);
         const ciphertext = Buffer.concat([cipher.update(serializeSessionDataKeyValue({ text: 'Private encrypted answer' }), 'utf8'), cipher.final()]);
         await db.sessionMessage.update({ where: { id: answer.id }, data: { content: { t: 'encrypted', c: encodeBase64(
-            new Uint8Array(packSessionDataKeyBundleV0({ nonce, ciphertext, authTag: cipher.getAuthTag() }))) } } });
+            new Uint8Array(packSessionDataKeyBundle({ version: 0, nonce, ciphertext, authTag: cipher.getAuthTag() }))) } } });
         const reviewer = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
         const request = { source: { kind: 'session' as const, message: { kind: 'session' as const,
             session: { serverId: 'home', sessionId: source.id }, messageId: answer.id } },
@@ -295,16 +416,14 @@ describe('Second opinion source admission (SQLite)', () => {
         const preview = await previewDiscussionSecondOpinion({ authentication, actorAccountId: owner.id, request });
         if (!preview.ok) throw new Error(preview.error);
         const grants = resolveDiscussionSecondOpinionSourceGrantsV1(preview.value);
-        // Sharing closes the gap of everybody in the Discussion; its owner has to be in it before that Session is asked.
-        expect(grants).toEqual(chosen ? { ok: true, accountIds: [reader.id, ...(readsSource ? [] : [helper.id])].sort() }
-            : { ok: false, errorCode: 'discussion_access_forbidden' });
-        if (!chosen) expect(preview.value.reviewers[0]).toMatchObject({ canGrantSource: true,
-            disclosure: { ok: false, reason: 'destination_runtime_not_allowed' } });
+        // A reviewer Session's owner joins as a reader, whether or not they are also addressed.
+        expect(grants).toEqual({ ok: true, accountIds: [reader.id, ...(readsSource ? [] : [helper.id])].sort() });
+        expect(preview.value.additionalDiscussionAccountIds ?? []).toEqual(chosen ? [] : [helper.id]);
         if (readsSource) {
             // The invitation that follows decides the same.
             const discussion = await createDiscussion({ authentication, actorAccountId: owner.id, request: buildDiscussionMutationRequestBodyV1({ kind: 'create',
                 creationLocalId: crypto.randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Ask' } },
-                ...(chosen ? { participants: [{ kind: 'account', accountId: helper.id }] } : {}),
+                participants: [{ kind: 'account', accountId: helper.id }],
                 firstMessage: { localId: crypto.randomUUID(), content: { t: 'plain', v: document('Look') }, authoredContent: document('Look'), mentionedAccountIds: [] } }) });
             if (!discussion.ok) throw new Error(discussion.error);
             expect((await inviteDiscussionParticipant({ authentication, actorAccountId: owner.id, discussionId: discussion.value.discussion.id,
@@ -409,7 +528,7 @@ describe('Second opinion source admission (SQLite)', () => {
         const cipher = createCipheriv('aes-256-gcm', randomBytes(32), nonce);
         const ciphertext = Buffer.concat([cipher.update(serializeSessionDataKeyValue({ text: 'Private encrypted answer' }), 'utf8'), cipher.final()]);
         await db.sessionMessage.update({ where: { id: answer.id }, data: { content: { t: 'encrypted', c: encodeBase64(
-            new Uint8Array(packSessionDataKeyBundleV0({ nonce, ciphertext, authTag: cipher.getAuthTag() }))) } } });
+            new Uint8Array(packSessionDataKeyBundle({ version: 0, nonce, ciphertext, authTag: cipher.getAuthTag() }))) } } });
         const granted = await inTx(tx => putSessionAccessGrantInTx(tx, {
             authentication, actorAccountId: owner.id, sessionId: source.id,
             subject: { kind: 'account', accountId: reader.id },

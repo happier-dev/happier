@@ -32,8 +32,9 @@ afterEach(clearPluginAccountAvailabilityProjection);
 
 const contribution = { pluginId: 'happier.machine.hetzner', localId: 'hetzner' };
 const service = { pluginId: contribution.pluginId, localId: 'hetzner-account' };
+const selection = { source: 'team_resource', resourceId: 'shared-hetzner', deliveryMode: 'brokered' } as const;
 const option = {
-    value: { teamId: 'team-a', selection: { source: 'team_resource', resourceId: 'shared-hetzner', deliveryMode: 'brokered' } },
+    value: { teamId: 'team-a', selection },
     label: 'Shared Hetzner',
 };
 const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
@@ -41,7 +42,7 @@ const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
     displayName: { content: { t: 'plain', v: option.label }, recipientEnvelope: null },
     readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
     directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
-    sourcePresentation: { kind: 'connected_service', service }, providerModels: [], connectedServiceSelections: [],
+    sourcePresentation: { kind: 'connected_service', service }, providerModels: [], connectedServiceSelections: [selection],
 });
 
 async function withAccount(
@@ -70,9 +71,12 @@ async function withAccount(
     } else {
         answerTeamCredentialDiscoveryForTests(homes, serverId, () => ({ resources: [
             resource,
-            { ...resource, id: 'source-unavailable', readiness: { kind: 'source_unavailable' } },
-            { ...resource, id: 'wrong-service', sourcePresentation: { kind: 'connected_service', service: { ...service, localId: 'other' } } },
-            { ...resource, id: 'not-brokerable', mayBroker: false },
+            { ...resource, id: 'source-unavailable', readiness: { kind: 'source_unavailable' },
+                connectedServiceSelections: [{ ...selection, resourceId: 'source-unavailable' }] },
+            { ...resource, id: 'wrong-service', sourcePresentation: { kind: 'connected_service', service: { ...service, localId: 'other' } },
+                connectedServiceSelections: [{ ...selection, resourceId: 'wrong-service' }] },
+            { ...resource, id: 'no-offered-delivery', connectedServiceSelections: [] },
+            { ...resource, id: 'not-brokerable', mayBroker: false, connectedServiceSelections: [] },
         ], nextCursor: null, failures: [] }));
     }
     const account = await captureLazyActionAccountContext(serverId);

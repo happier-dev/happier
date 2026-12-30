@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { act } from 'react-test-renderer';
 import { AgentConfigOptionsProbeObservationSchema, AgentModelsProbeObservationSchema, AgentSessionModesProbeObservationSchema } from '@happier-dev/protocol/capabilities';
-import { SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectSessionRuntimeFailureCause, SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { installNewSessionPreflightHarness } from '@/dev/testkit/harness/newSessionPreflightHarness';
 import { flushHookEffects, renderHook } from '@/dev/testkit';
@@ -30,12 +30,19 @@ beforeEach(async () => {
 afterAll(() => preflight.dispose());
 
 describe('New Session inventory failure diagnostics', () => {
-    it('says that the agent stopped before it could list models', async () => {
-        const stopped = SessionRuntimeFailureCauseV1Schema.parse({
-            phase: 'client_start', failureReason: 'unknown', code: 'plugin_managed_service_establishment_failed',
-            actionCause: { phase: 'managed_service.health', errorClass: 'Error',
+    it.each([
+        { exitCode: 1, title: 'OpenCode stopped before it was ready (exit code 1).' },
+        { exitCode: undefined, title: 'OpenCode stopped before it was ready.' },
+    ])('explains OpenCode startup failure when its exit code is $exitCode', async ({ exitCode, title }) => {
+        // OpenCode 1.19.6 exiting before readiness while its listen port was occupied.
+        const output = 'Error: Unexpected error';
+        const stopped = projectSessionRuntimeFailureCause({
+            code: 'plugin_managed_service_establishment_failed',
+            failureCause: { phase: 'managed_service.health', errorClass: 'Error',
                 errorCode: 'plugin_managed_server_process_exited', httpStatus: null },
-        });
+            details: { establishmentFailure: { cause: 'process_exited',
+                ...(exitCode === undefined ? {} : { exitCode }), lastStderrLine: output } },
+        }, 'client_start', 'capabilities.preflight.models');
         preflight.setCapabilityResponder(async () => ({ ok: true, result: AgentModelsProbeObservationSchema.parse({
             source: 'unavailable', availableModels: [], supportsFreeform: false, refreshError: true, failureCause: stopped,
         }) }));
@@ -46,13 +53,36 @@ describe('New Session inventory failure diagnostics', () => {
         try {
             await waitForHomeGovernance(async () => {
                 await flushHookEffects();
-                expect(mounted.getCurrent().probe).toMatchObject({ failed: true, failureCause: stopped });
+                expect(mounted.getCurrent().probe).toMatchObject({
+                    failed: true, failureCause: { providerErrorMessage: output },
+                });
             });
-            expect(mounted.getCurrent().probe.refreshErrorMessage).toBe(t('localServices.actions.failure.namedStartFailed', { service: 'OpenCode' }));
+            expect(mounted.getCurrent().probe.refreshErrorMessage).toBe(title);
         } finally { await mounted.unmount(); }
     });
 
-    it('presents the missing native CLI guidance and reason from a model observation', async () => {
+    it('presents the native startup refusal from an unavailable model observation', async () => {
+        const reason = 'Configuration value not found: MODEL_PROVIDER';
+        const refusal = SessionRuntimeFailureCauseV1Schema.parse({
+            phase: 'client_start', failureReason: 'unknown', code: 'agent_startup_rpc_rejected', providerErrorMessage: reason,
+        });
+        preflight.setCapabilityResponder(async () => ({ ok: true, result: AgentModelsProbeObservationSchema.parse({
+            source: 'unavailable', availableModels: [], supportsFreeform: false, refreshError: true, failureCause: refusal,
+        }) }));
+        const mounted = await renderHook(() => useNewSessionPreflightModelsState({
+            backendTarget: { kind: 'backend', backendId: 'opencode' }, selectedMachineId: 'machine-1',
+            capabilityServerId: preflight.serverId, cwd: '/repo',
+        }));
+        try {
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(mounted.getCurrent().probe).toMatchObject({ failed: true, failureCause: refusal });
+            });
+            expect(mounted.getCurrent().probe.refreshErrorMessage).toBe(reason);
+        } finally { await mounted.unmount(); }
+    });
+
+    it.each([null, 'work-program'])('presents the missing native CLI reason with Preset %s', async (profileId) => {
         const missingCli = SessionRuntimeFailureCauseV1Schema.parse({
             phase: 'client_start', failureReason: 'unknown', code: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
         });
@@ -62,13 +92,19 @@ describe('New Session inventory failure diagnostics', () => {
         const mounted = await renderHook(() => useNewSessionPreflightModelsState({
             backendTarget: { kind: 'backend', backendId: 'codex' }, selectedMachineId: 'machine-1',
             capabilityServerId: preflight.serverId, cwd: '/repo',
+            probeContext: profileId ? { capabilityParams: { profileId } } : null,
         }));
         try {
             await waitForHomeGovernance(async () => {
                 await flushHookEffects();
                 expect(mounted.getCurrent().probe).toMatchObject({ failed: true, failureCause: missingCli });
             });
-            expect(mounted.getCurrent().probe.refreshErrorMessage).toBe(t('settingsAgents.detailPage.installTitle', { agent: 'Codex' }));
+            const message = mounted.getCurrent().probe.refreshErrorMessage;
+            if (profileId) {
+                expect(message).toContain(SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING);
+            } else {
+                expect(message).toBe(t('settingsAgents.detailPage.installTitle', { agent: 'Codex' }));
+            }
         } finally { await mounted.unmount(); }
     });
 

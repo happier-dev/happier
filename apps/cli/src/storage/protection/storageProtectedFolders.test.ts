@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { createMachineResourcesPolicyRuntime } from '@/daemon/resources/machineResourcesPolicy';
 import type { StorageOperationActor } from '@/storage/storageService';
 import { storagePathFromBytes } from '@/storage/storagePath';
+import { classifyPhysicalPath } from './protectedPaths';
 
 describe('storage protected-folder policy owner', () => {
   it.skipIf(process.platform === 'win32')('keeps native byte folder identity distinct from its display replacement twin in metadata CAS', async () => {
@@ -60,6 +61,13 @@ describe('storage protected-folder policy owner', () => {
       onRead = undefined;
       expect(runtime.read()).toMatchObject({ policy: { storage: { protectedFolders: [{ path: folder }], logRetentionDays: 30 } } });
       expect(await owner.remove({ path: alias }, { actor })).toMatchObject({ status: 'applied', policy: { storage: { protectedFolders: [] } } });
+      const downloads = join(home, 'Downloads');
+      const nested = join(downloads, 'archive');
+      expect(await owner.add({ path: downloads }, { actor })).toMatchObject({ status: 'applied' });
+      expect(classifyPhysicalPath(nested, { homeDir: home, userProtectedFolders: [downloads] }).reason?.code).toBe('user_protected');
+      expect(await owner.remove({ path: downloads }, { actor })).toMatchObject({ status: 'applied', policy: { storage: { protectedFolders: [] } } });
+      expect(classifyPhysicalPath(downloads, { homeDir: home }).tier).toBe('keep');
+      expect(classifyPhysicalPath(nested, { homeDir: home }).reason?.code).not.toBe('user_protected');
       expect(await owner.add({ path: folder }, { actor: { ...actor, accountId: 'manager' } })).toMatchObject({ status: 'applied' });
       await expect(owner.add({ path: folder }, { actor: { ...actor, accountId: 'recipient', sessionIds: new Set() } })).rejects.toMatchObject({ code: 'unauthorized' });
     } finally { runtime.stop(); await rm(root, { recursive: true, force: true }); }

@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { PrincipalRefV1Schema } from '../teams/principal.js';
 import { StoredJsonContentEnvelopeSchema, type StoredJsonContentEnvelope } from '../storage/storedJsonContentEnvelope.js';
-import { ReviewRoundBindingV1Schema } from './reviewArtifactV1.js';
+import { ReviewRoundBindingV1Schema } from './reviewRoundAddressV1.js';
 import type { ReviewCommentLockedReasonV1 } from './comments/content.js';
 
 export const ReviewVerdictKindV1Schema = lazyZodSchema(() => z.enum(['approve', 'request_changes', 'comment']));
@@ -112,9 +112,10 @@ export async function prepareReviewVerdictTransportInputV1(input: ReviewVerdictA
   seal: (value: ReviewVerdictContentV1) => Promise<StoredJsonContentEnvelope>;
 }>): Promise<ReviewVerdictSubmitInputV1> {
   const { body, ...verdict } = input;
-  if (body === undefined) return verdict;
   const revision = context.state.verdicts.find(row => row.roundOrdinal === input.roundOrdinal && row.accountId === context.accountId)?.revision ?? 0;
-  return { ...verdict, expectedRevision: revision,
+  const bound = { ...verdict, expectedRevision: revision };
+  if (body === undefined) return bound;
+  return { ...bound,
     content: await context.seal({ reviewId: input.reviewId, roundOrdinal: input.roundOrdinal,
       accountId: context.accountId, revision: revision + 1, body }) };
 }

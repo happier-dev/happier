@@ -162,13 +162,13 @@ function runLaunchSpec(spec, controllerSignal, controllerChannel) {
     return new Promise((resolve, reject) => {
         if (controllerSignal?.aborted) { resolve(1); return; }
         let nativeSpawnReported = false;
-        const reportNativeSpawnResult = (status) => {
+        const reportNativeSpawnResult = (result) => {
             if (!spec.spawnResultPath) return;
             // Startup is an observed event, not the eventual process outcome.
             // Node can emit an operation error after a successful executable spawn.
             if (nativeSpawnReported) return;
             nativeSpawnReported = true;
-            try { fsSync.writeFileSync(spec.spawnResultPath, JSON.stringify({ status }), { mode: 0o600 }); }
+            try { fsSync.writeFileSync(spec.spawnResultPath, JSON.stringify(result), { mode: 0o600 }); }
             catch { console.error('Native terminal startup receipt could not be written (terminal_native_startup_unknown)'); }
         };
         let child;
@@ -182,7 +182,7 @@ function runLaunchSpec(spec, controllerSignal, controllerChannel) {
                 ? { windowsVerbatimArguments: true }
                 : {}),
         }); } catch (error) {
-            reportNativeSpawnResult('failed');
+            reportNativeSpawnResult({ status: 'failed' });
             reject(error);
             return;
         }
@@ -215,7 +215,7 @@ function runLaunchSpec(spec, controllerSignal, controllerChannel) {
         };
         controllerChannel?.on('message', onSignal);
         child.once('spawn', () => {
-            reportNativeSpawnResult('spawned');
+            reportNativeSpawnResult({ status: 'spawned', pid: child.pid });
             report({ type: 'terminal-native-spawned' });
         });
         const settle = async (fn) => {
@@ -228,7 +228,7 @@ function runLaunchSpec(spec, controllerSignal, controllerChannel) {
             fn();
         };
         child.on('error', (error) => {
-            reportNativeSpawnResult('failed');
+            reportNativeSpawnResult({ status: 'failed' });
             settle(() => reject(error));
         });
         child.on('close', async (code, signal) => {

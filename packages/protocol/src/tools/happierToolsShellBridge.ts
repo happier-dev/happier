@@ -141,7 +141,10 @@ function parseBridgeFlags(subcommand: 'list' | 'call', tokens: readonly string[]
 
 function normalizeHappierToolsTokens(tokens: readonly string[]): string[] | null {
   if (tokens.length < 3) return null;
-  if (tokens[0] === 'happier' && tokens[1] === 'tools') return [...tokens];
+  const launcher = getShellPathBasename(tokens[0] ?? '');
+  if ((launcher === 'happier' || launcher === 'happier.exe') && tokens[1] === 'tools') {
+    return ['happier', ...tokens.slice(1)];
+  }
   if (!isRuntimeExecutableToken(tokens[0] ?? '')) return null;
 
   for (let index = 1; index < tokens.length - 2; index++) {
@@ -161,10 +164,7 @@ export function parseHappierToolsRunCommand(command: string): { code: string; ra
     .replace(/^(?:"\$HAPPIER_CLI_BIN"|\$HAPPIER_CLI_BIN)(?=[ \t])/u, 'happier');
   const rawTokens = tokenizeShellWords(invocation, { allowQuotedNewlines: true });
   if (!rawTokens) return null;
-  const words = stripLeadingEnvAssignmentTokens(rawTokens);
-  const launcher = getShellPathBasename(words[0] ?? '');
-  const tokens = launcher === 'happier' || launcher === 'happier.exe'
-    ? ['happier', ...words.slice(1)] : normalizeHappierToolsTokens(words);
+  const tokens = normalizeHappierToolsTokens(stripLeadingEnvAssignmentTokens(rawTokens));
   if (!tokens || tokens[1] !== 'tools' || tokens[2] !== 'run') return null;
 
   const args = tokens.slice(3);

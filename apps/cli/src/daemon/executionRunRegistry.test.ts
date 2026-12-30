@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { DaemonExecutionRunMarkerSchema } from '@happier-dev/protocol/daemon/executionRuns';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { normalizePluginSourceCustodyV1 } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
@@ -139,6 +139,33 @@ describe('executionRunRegistry', () => {
       ...previous, runId: 'retry-review',
       intentInput: { ...previous.intentInput, reviewRound: { reviewId: 'review', roundOrdinal: 2 }, reviewRetryFromRunId: previous.runId },
     };
+    const memberHome = join(happyHomeDir, 'member');
+    const member = { requester, homeServerIdentityId: 'home', digest: 'binding', username: 'reviewer',
+      primaryGroup: 'reviewer', home: memberHome, workspaceRoot: memberHome, ownershipMarker: 'member',
+      agentUid: 1001, agentGid: 1001 };
+    const memberPrevious = { ...previous, runId: 'prior-member-review', reviewWorkPreparedCwd: happyHomeDir, reviewWorkMember: member };
+    await executionRunRegistry.retainExecutionRunState(memberPrevious, undefined, requester);
+    const prepareMember = (state: import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunState,
+      checkpoint: () => Promise<void>) =>
+      executionRunRegistry.prepareMemberFiniteReviewWork(state, happyHomeDir, member, checkpoint);
+    const saved = await prepareMember(memberPrevious, async () => {});
+    expect(saved.work.phase).toBe('prepare');
+    expect(saved.work.directory.startsWith(memberHome + '/')).toBe(true);
+    expect(existsSync(saved.work.directory)).toBe(false);
+    await saved.close();
+    const mustContinue = { ...next, intentInput: { ...next.intentInput, reviewRoundSettlement: 'execution', reviewRetryFromRunId: memberPrevious.runId } };
+    await expect(prepareMember({
+      ...mustContinue, requesterWorkAttributionV1: { ...requester, accountId: 'other' },
+    }, async () => {})).rejects.toMatchObject({ code: 'review_work_unavailable' });
+    const retryWithoutCheckpoint = await prepareMember(mustContinue, async () => {
+      throw new Error('Review checkpoint could not be written');
+    });
+    expect(retryWithoutCheckpoint.work).toMatchObject({ phase: 'continue', source: saved.work.directory });
+    expect(existsSync(retryWithoutCheckpoint.work.directory)).toBe(false);
+    await expect(retryWithoutCheckpoint.markPrepared()).rejects.toMatchObject({ code: 'review_work_unavailable' });
+    await retryWithoutCheckpoint.close();
+    expect((await executionRunRegistry.readRetainedExecutionRunRecord(memberPrevious.runId))?.state.reviewWorkPreparedCwd)
+      .toBe(happyHomeDir);
     const crossAccount = await executionRunRegistry.openFiniteReviewWork({
       ...next, runId: 'cross-account-review', requesterWorkAttributionV1: { ...requester, accountId: 'other' },
     }, happyHomeDir, async () => {});
@@ -199,6 +226,47 @@ describe('executionRunRegistry', () => {
 
     await executionRunRegistry.deleteRetainedExecutionRunHistory(next.runId);
     expect(existsSync(retry.directory)).toBe(false);
+
+    const expiredMember = { ...sibling, runId: 'expired-member-review' };
+    const privateWork = await prepareMember(expiredMember, async () => {});
+    mkdirSync(privateWork.work.directory, { recursive: true });
+    const checkpoint = { ...expiredMember, reviewWorkMember: member };
+    await executionRunRegistry.retainExecutionRunState(checkpoint, undefined, requester);
+    const removeMemberReviewWork = vi.fn<NonNullable<Parameters<typeof executionRunRegistry.gcExecutionRunMarkers>[0]['removeMemberReviewWork']>>()
+      .mockRejectedValueOnce(new Error('member unavailable')).mockResolvedValue(undefined);
+    const collect = () => executionRunRegistry.gcExecutionRunMarkers({ nowMs: 100, terminalTtlMs: 10,
+      expiredEphemeralRunsOnly: true, isPidAlive: () => false, isPidSafeHappyProcess: () => false,
+      removeMemberReviewWork });
+    await collect();
+    expect(await executionRunRegistry.readRetainedExecutionRunRecord(expiredMember.runId)).not.toBeNull();
+    await collect();
+    expect(removeMemberReviewWork.mock.calls).toEqual([
+      [basename(dirname(privateWork.work.directory)), member],
+      [basename(dirname(privateWork.work.directory)), member],
+    ]);
+    expect(existsSync(privateWork.work.directory)).toBe(true);
+    expect(await executionRunRegistry.readRetainedExecutionRunRecord(expiredMember.runId)).toBeNull();
+
+    const { ExternalActionExecutionAuthorizationV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
+    const attached = { ...checkpoint, runId: 'attached-member-review', sessionId: 'session', retentionPolicy: 'resumable' as const,
+      executionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-admission', binding: {
+        serverIdentityId: 'home', accountId: requester.accountId, custodianAccountId: 'custodian', accountEncryptionMode: 'plain',
+        authentication: { kind: 'account', tokenEpoch: 0 }, machineId: requester.machineId, installationId: requester.installationId,
+        actionId: 'review.start', requestId: 'fixture-request', requestEnvelopeDigest: 'a'.repeat(43),
+        target: { kind: 'machine', machineId: requester.machineId },
+      } }),
+    };
+    await executionRunRegistry.retainExecutionRunState(attached, undefined, requester);
+    const removeAttachedWork = vi.fn<(key: string, identity: typeof member) => Promise<void>>()
+      .mockRejectedValueOnce(new Error('member unavailable')).mockResolvedValue(undefined);
+    const deleteAttached = () => executionRunRegistry.deleteAttachedExecutionRunHistory(
+      { sessionId: attached.sessionId, homeId: 'home' }, removeAttachedWork,
+    );
+    await expect(deleteAttached()).rejects.toThrow('member unavailable');
+    expect(await executionRunRegistry.readRetainedExecutionRunRecord(attached.runId)).not.toBeNull();
+    await deleteAttached();
+    expect(removeAttachedWork).toHaveBeenLastCalledWith(createHash('sha256').update(JSON.stringify([attached.runId])).digest('hex'), member);
+    expect(await executionRunRegistry.readRetainedExecutionRunRecord(attached.runId)).toBeNull();
   });
 
   const originalHappyHomeDir = process.env.HAPPIER_HOME_DIR;
@@ -328,6 +396,57 @@ describe('executionRunRegistry', () => {
     expect(await registry.acknowledgeExecutionRunWorkerUpdate({ ...pending, sessionId: 'foreign-session' })).toBe(false);
     expect(await registry.acknowledgeExecutionRunWorkerUpdate(pending)).toBe(true);
     expect(await registry.readPendingExecutionRunWorkerUpdates()).toEqual([neighbor]);
+  });
+
+  it('lets a Run append while a retained steps page is paused and excludes an incomplete row', async () => {
+    const registry = executionRunRegistry;
+    const runId = 'running-steps';
+    await registry.retainExecutionRunState({
+      runId, callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
+      intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      backendId: 'codex', instructions: 'Review', permissionMode: 'read_only',
+      retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+      status: 'running', startedAtMs: 1,
+    });
+    const append = registry.createRetainedExecutionRunTranscriptAppender(runId);
+    const step = (id: string, createdAt: number) => append({
+      id, createdAt, messageRole: 'agent',
+      content: { t: 'plain', v: { type: 'text', text: id } },
+    });
+    await step('first', 1);
+    await step('incomplete', 2);
+    const journal = join(happyHomeDir, 'tmp', 'daemon-execution-runs',
+      `transcript-${createHash('sha256').update(JSON.stringify([runId])).digest('hex')}.sealed.jsonl`);
+    const bytes = readFileSync(journal);
+    writeFileSync(journal, bytes.subarray(0, -1));
+
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    filesystemBoundary.afterProtectedRead = async (path) => {
+      if (path !== journal) return;
+      filesystemBoundary.afterProtectedRead = null;
+      entered.resolve();
+      await release.promise;
+    };
+    const pendingPage = registry.readRetainedExecutionRunTranscript(runId);
+    let pendingAppend: Promise<void> | undefined;
+    try {
+      await Promise.race([
+        entered.promise,
+        pendingPage.then(() => { throw new Error('The retained journal read did not pause'); }),
+      ]);
+      let appended = false;
+      pendingAppend = step('new', 3).then(() => { appended = true; });
+      await vi.waitFor(() => expect(appended).toBe(true));
+      release.resolve();
+      expect((await pendingPage)?.messages.map((row) => row.id)).toEqual(['first']);
+      expect((await registry.readRetainedExecutionRunTranscript(runId))?.messages.map((row) => row.id))
+        .toEqual(['first', 'new']);
+    } finally {
+      filesystemBoundary.afterProtectedRead = null;
+      release.resolve();
+      await Promise.allSettled([pendingPage, pendingAppend]);
+    }
   });
 
   it('retains and lists state and visibility markers for long Run identities', async () => {
@@ -528,6 +647,105 @@ describe('executionRunRegistry', () => {
       .toMatchObject({ ownedVendorSessionId: 'vendor-elsewhere', summary: 'Next checkpoint' });
     unlinkSync(path);
     expect(await executionRunRegistry.readRetainedExecutionRunRecord(state.runId)).toBeNull();
+  });
+
+  it('retains the completed answer with a connected service warning', async () => {
+    const state = {
+      runId: 'completed-with-warning', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
+      intent: 'delegate', backendId: 'codex', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      instructions: 'Summarize the result', permissionMode: 'read_only', retentionPolicy: 'resumable',
+      runClass: 'bounded', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
+      summary: 'The result', latestToolResult: { answer: 'Completed' },
+    } as const;
+    const warning = {
+      v: 1, source: 'account_default', reason: 'connected_account_purpose_catalog_unavailable', phase: 'purpose_binding',
+    } as const;
+
+    await executionRunRegistry.retainExecutionRunState(state);
+    expect((await executionRunRegistry.readRetainedExecutionRunRecord(state.runId))?.state).toEqual(state);
+    await executionRunRegistry.retainExecutionRunState({ ...state, connectedServicesDefaultWarning: warning });
+    expect((await executionRunRegistry.readRetainedExecutionRunRecord(state.runId))?.state)
+      .toEqual({ ...state, connectedServicesDefaultWarning: warning });
+  });
+
+  it.each([
+    { kind: 'resting kept', runClass: 'long_lived', working: false, nativeActivity: undefined, expected: 'running' },
+    { kind: 'answered kept with background work', runClass: 'long_lived', working: false, nativeActivity: 'active', expected: 'running' },
+    { kind: 'working kept', runClass: 'long_lived', working: true, nativeActivity: undefined, expected: 'failed' },
+    { kind: 'working finite', runClass: 'bounded', working: true, nativeActivity: undefined, expected: 'failed' },
+    { kind: 'answered finite', runClass: 'bounded', working: false, nativeActivity: undefined, expected: 'succeeded' },
+  ] as const)('reconciles an absent host for a $kind Run', async ({ runClass, working, nativeActivity, expected }) => {
+    const registry = executionRunRegistry;
+    const backendTarget = { kind: 'builtInAgent', agentId: 'codex' } as const;
+    const last = { turnId: 'answered', inputIds: ['first-input'], state: 'completed',
+      result: { kind: 'text', value: 'Previous reply' } } as const;
+    const state = {
+      runId: 'host-loss', callId: 'call', sidechainId: 'side', sessionId: 'parent-session', depth: 1,
+      intent: 'agent', backendId: 'codex', backendTarget, instructions: 'Reply',
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass, ioMode: 'streaming',
+      status: 'running', startedAtMs: 1, turnInFlight: working, notifyParentOnCompletion: true,
+      ...(nativeActivity ? { nativeRuntimeActivity: nativeActivity } : {}),
+      latestToolResult: last.result.value,
+      requesterWorkAttributionV1: { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'install' },
+      resumeHandle: { kind: 'provider_session.v1', backendTarget: readBackendTargetRefV2(backendTarget), providerSessionId: 'conversation' },
+      inputTurns: { occurrenceId: 'occurrence', last: { ...last, inputIds: [...last.inputIds] },
+        ...(working ? { current: { turnId: 'working', inputIds: ['second-input'], state: 'active' } } : {}) },
+      publishedTurn: { turnId: last.turnId, occurrenceId: 'occurrence', status: 'succeeded' },
+    } satisfies Parameters<typeof registry.retainExecutionRunState>[0];
+    await registry.retainExecutionRunState(state);
+    await registry.writeExecutionRunMarker({
+      pid: process.pid, runId: state.runId, happySessionId: state.sessionId, callId: state.callId,
+      sidechainId: state.sidechainId, intent: state.intent, backendTarget: state.resumeHandle.backendTarget,
+      retentionPolicy: state.retentionPolicy, runClass, ioMode: state.ioMode, status: state.status,
+      startedAtMs: state.startedAtMs, updatedAtMs: 2, requesterWorkAttributionV1: state.requesterWorkAttributionV1,
+    });
+    const before = await registry.readRetainedExecutionRunRecord(state.runId);
+    const inventory = createManagedActivityInventory({ producers: [registry.createExecutionRunLiveWorkProducer()] });
+    onTestFinished(() => inventory.dispose());
+    const readComputer = async () => { await inventory.read(); return (await inventory.readDecision()).kind; };
+    const busy = working || runClass === 'bounded' || nativeActivity === 'active';
+    await vi.waitFor(async () => expect(await readComputer()).toBe(busy ? 'busy' : 'idle'));
+    await registry.gcExecutionRunMarkers({ nowMs: 3, terminalTtlMs: 1_000,
+      isPidAlive: () => false, isPidSafeHappyProcess: () => false });
+    if (expected === 'running') {
+      await vi.waitFor(async () => expect(await readComputer()).toBe('idle'));
+      await registry.gcExecutionRunMarkers({ nowMs: 90 * 86_400_000, terminalTtlMs: 1_000,
+        isPidAlive: () => false, isPidSafeHappyProcess: () => false });
+      await vi.waitFor(async () => expect(await readComputer()).toBe('idle'));
+    }
+    const recovered = await registry.readRetainedExecutionRunRecord(state.runId);
+    expect(recovered?.state.status).toBe(expected);
+    if (expected === 'running') {
+      expect(recovered).toEqual({ ...before, state: { ...before?.state, nativeRuntimeActivity: undefined } });
+      expect(recovered?.state).not.toHaveProperty('nativeRuntimeActivity');
+      const rows = await registry.listExecutionRunEntries({ requesterAccountId: 'guest' });
+      expect(rows).toEqual([expect.objectContaining({ runId: state.runId, status: 'running', turnInFlight: false })]);
+      expect(await registry.listExecutionRunEntries({ requesterAccountId: 'other' })).toEqual([]);
+    } else if (expected === 'failed') {
+      expect(recovered?.state).toMatchObject({
+        error: { code: 'execution_run_host_lost' }, inputTurns: { current: { state: 'failed' } },
+      });
+    } else {
+      expect(recovered?.state.latestToolResult).toBe(last.result.value);
+    }
+  });
+
+  it('keeps the computer busy in a pause of a voice call until its host is gone', async () => {
+    const registry = executionRunRegistry;
+    const backendTarget = { kind: 'builtInAgent', agentId: 'codex' } as const;
+    const call = { runId: 'voice-pause', callId: 'call', sidechainId: 'side', intent: 'voice_agent',
+      retentionPolicy: 'ephemeral', runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: 1 } as const;
+    await registry.retainExecutionRunState({ ...call, sessionId: null, depth: 0, backendId: 'codex', backendTarget,
+      instructions: '', permissionMode: 'read_only', turnInFlight: false });
+    await registry.writeExecutionRunMarker({ ...call, pid: process.pid, happySessionId: null,
+      backendTarget: readBackendTargetRefV2(backendTarget), updatedAtMs: 2 });
+    const inventory = createManagedActivityInventory({ producers: [registry.createExecutionRunLiveWorkProducer()] });
+    onTestFinished(() => inventory.dispose());
+    const readComputer = async () => { await inventory.read(); return (await inventory.readDecision()).kind; };
+    await vi.waitFor(async () => expect(await readComputer()).toBe('busy'));
+    await registry.gcExecutionRunMarkers({ nowMs: 3, terminalTtlMs: 1_000,
+      isPidAlive: () => false, isPidSafeHappyProcess: () => false });
+    await vi.waitFor(async () => expect(await readComputer()).toBe('idle'));
   });
 
   it('notifies Follow from the retained terminal original and from recovered host loss', async () => {

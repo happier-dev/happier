@@ -13,12 +13,13 @@ const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 
 const { storage } = await import('@/sync/domains/state/storageStore');
-const { clearMachineRequestReachabilityForTest } = await import('./machineReachability');
+const { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, resolveMachineReachability } = await import('./machineReachability');
 const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 const { useHomeMachineReachability } = await import('./useHomeMachineReachability');
 
 const initialStorage = storage.getState();
 const HOME = { serverId: 'srv_hidden_card', accountId: 'account-hidden' };
+const OTHER_HOME = { ...HOME, serverId: 'srv_other_card' };
 const MACHINE_ROOTS = new Set<PropertyKey>(['machines', 'machineListByServerId', 'machineRecordsByServerId',
     'machineListStatusByServerId', 'machinePresenceByServerId', 'machinePresenceById', 'machineDisplayById']);
 
@@ -71,6 +72,13 @@ describe('a hidden Home card', () => {
 
     it.each([2, 20])('follows none of %i computers while hidden and shows the current ones when seen again', async (count) => {
         await publishMachineInventoryForTest(HOME, machines(count));
+        await home.addHome({ name: 'Other Home', serverUrl: 'https://other-card.example.test',
+            serverIdentityId: OTHER_HOME.serverId, accountId: OTHER_HOME.accountId, active: false });
+        const otherMachine = createMachineFixture({
+            id: 'machine-0', active: true, activeAt: Date.now(), updatedAt: Date.now(),
+            metadata: createMachineMetadataFixture({ displayName: 'Other Home computer' }),
+        });
+        await publishMachineInventoryForTest(OTHER_HOME, [otherMachine]);
         const subscriptions = observeLiveMachineSubscriptions();
         const screen = await renderScreen(<Page shown />);
         try {
@@ -88,12 +96,18 @@ describe('a hidden Home card', () => {
             await screen.update(<Page shown={false} />);
 
             const hiddenRenders = renders;
+            const hiddenRequests = home.requests.length;
+            expect(resolveMachineReachability(OTHER_HOME, otherMachine)).toBe('reachable');
+            await act(async () => recordMachineRequestFailed({ ...OTHER_HOME, machineId: otherMachine.id }));
+            expect(resolveMachineReachability(OTHER_HOME, otherMachine)).toBe('unreachable');
             await act(async () => publishMachineInventoryForTest(HOME, machines(count, 'Renamed')));
+            expect(subscriptions.live).toBe(0);
+            expect(home.requests).toHaveLength(hiddenRequests);
             expect(renders).toBe(hiddenRenders);
             expect(current.machines[0]?.presence.name).toBe('Studio 0');
 
             await screen.update(<Page shown />);
-            expect(current.machines[0]?.presence.name).toBe('Renamed 0');
+            expect(current.machines[0]).toMatchObject({ presence: { name: 'Renamed 0', reachability: 'reachable' }, outage: null });
             expect(current.availability.kind).toBe('present');
         } finally {
             await screen.unmount();

@@ -17,7 +17,29 @@ const ProjectSetupReviewPresentationSchema = z.object({
 });
 
 export type ProjectSetupReviewPresentation = z.infer<typeof ProjectSetupReviewPresentationSchema>;
-const ProjectSetupLifecycleCommandsSchema = z.object({ setup: z.array(z.unknown()), teardown: z.array(z.unknown()) });
+const ReviewedLifecycleSchema = z.object({
+  lifecycle: z.object({ setup: z.array(z.unknown()), teardown: z.array(z.unknown()) }),
+  autostart: z.optional(z.array(z.object({ name: z.string(), commands: z.array(z.unknown()) }))),
+});
+
+/**
+ * Everything one consent to a setup covers, apart: its steps, the services it starts, and the cleanup.
+ * Null for a command-only review (for example a Script approval), which has no lifecycle meaning.
+ */
+export function readReviewedSetupLifecycle(reviewedEffect: unknown): Readonly<{
+  setup: readonly string[];
+  services: readonly Readonly<{ name: string; commands: readonly string[] }>[];
+  teardown: readonly string[];
+}> | null {
+  const parsed = ReviewedLifecycleSchema.safeParse(reviewedEffect);
+  if (!parsed.success) return null;
+  const { lifecycle, autostart = [] } = parsed.data;
+  return {
+    setup: formatReviewedCommands(lifecycle.setup),
+    services: autostart.map(service => ({ name: service.name, commands: formatReviewedCommands(service.commands) })),
+    teardown: formatReviewedCommands(lifecycle.teardown),
+  };
+}
 
 export function readProjectSetupReviewPresentation(reviewedEffect: unknown): ProjectSetupReviewPresentation | null {
   const presentation = reviewedEffect && typeof reviewedEffect === 'object' && 'presentation' in reviewedEffect
@@ -27,24 +49,24 @@ export function readProjectSetupReviewPresentation(reviewedEffect: unknown): Pro
 }
 
 /**
- * The exact commands of a reviewed setup effect (the producer's safe `reviewedEffect` DTO), in run
+ * The exact selected commands of a reviewed effect (the producer's safe `reviewedEffect` DTO), in run
  * order: `executable args…` per step, else its declared command or native target. Never secret
  * values, which the DTO does not carry. Null when the effect names no command.
  */
 export function listReviewedSetupCommands(
   reviewedEffect: unknown,
 ): readonly string[] | null {
-  const lifecycle = reviewedEffect && typeof reviewedEffect === 'object' && 'lifecycle' in reviewedEffect
-    ? ProjectSetupLifecycleCommandsSchema.safeParse(reviewedEffect.lifecycle) : null;
-  // Lifecycle consent displays both phases. Command-only reviews (for example a Script approval)
-  // retain their selected command list and do not acquire lifecycle meaning.
-  const commands = lifecycle?.success ? [...lifecycle.data.setup, ...lifecycle.data.teardown] :
+  const commands =
     reviewedEffect &&
     typeof reviewedEffect === 'object' &&
     'commands' in reviewedEffect
       ? (reviewedEffect as { commands?: unknown }).commands
       : null;
   if (!Array.isArray(commands) || commands.length === 0) return null;
+  return formatReviewedCommands(commands);
+}
+
+function formatReviewedCommands(commands: readonly unknown[]): readonly string[] {
   return commands.map((command) => {
     if (typeof command === 'string') return command;
     if (!command || typeof command !== 'object') return '';

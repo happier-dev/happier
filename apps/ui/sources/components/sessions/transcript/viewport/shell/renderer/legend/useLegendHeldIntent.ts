@@ -115,11 +115,14 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
     pendingViewportCauseRef: MutableRef<TranscriptViewportMutationCause>;
     readWebScrollMetrics: () => WebTranscriptScrollMetrics | null;
     suppressAutoEndLatchRef: MutableRef<boolean>;
+    autoFollowWhenPinned: boolean;
+    targetWindowHasMoreNewer?: boolean;
     toSourceIndex: (legendIndex: number) => number;
     webScrollableElementRef: MutableRef<HTMLElement | null>;
     webDomObservation: WebDomScrollObservation;
 }>) {
     const {
+        autoFollowWhenPinned,
         data,
         dataKey,
         dataLength,
@@ -133,6 +136,7 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
         pendingViewportCauseRef,
         readWebScrollMetrics,
         suppressAutoEndLatchRef,
+        targetWindowHasMoreNewer,
         toSourceIndex,
         webScrollableElementRef,
         webDomObservation,
@@ -164,7 +168,9 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
         intent: LegendHeldScrollIntent;
     }> | null>(null);
     const heldIntentSettleUntilRef = React.useRef(
-        initialPlacementAtEnd ? Date.now() + LEGEND_HELD_INTENT_SETTLE_MS : 0,
+        initialPlacementAtEnd && (!isWebFrame || dataLength > 0)
+            ? Date.now() + LEGEND_HELD_INTENT_SETTLE_MS
+            : 0,
     );
     const lastHeldIntentCorrectionRef = React.useRef<Readonly<{
         currentOffset: number;
@@ -480,6 +486,10 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
         // it 0 wrong landings out of 7 against the index form's 8 out of 16. `dataKey` is the
         // logical dataset (session) identity, so one entry gets exactly one placement
         // transaction no matter how many hydration waves it takes.
+        const metrics = readWebScrollMetrics();
+        // Legend can publish tail estimates while the DOM is still viewport-sized.
+        // Leave the one-shot available until the browser has a range to scroll.
+        if (metrics && metrics.scrollHeight <= metrics.clientHeight) return true;
         const materializationKey = dataKey;
         if (pendingWebTailMaterializationKeyRef.current === materializationKey) return true;
         if (completedWebTailMaterializationKeyRef.current === materializationKey) return false;
@@ -503,7 +513,7 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
             });
         });
         return true;
-    }, [dataKey, dataLength, isWebFrame, legendListRef, pendingViewportCauseRef]);
+    }, [dataKey, dataLength, isWebFrame, legendListRef, pendingViewportCauseRef, readWebScrollMetrics]);
 
     const requestWebKeyedIdentityMaterialization = React.useCallback((
         intent: LegendHeldScrollIntent,
@@ -689,14 +699,12 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
             ) return false;
         } else if (heldIntent) {
             const landing = readHeldIntentLanding(heldIntent);
-            const residual = landing?.basis === 'native-physical'
-                ? landing.rawResidual ?? landing.residual
-                : landing?.rawResidual ?? landing?.residual;
+            const keyedEntry = heldIntent.kind === 'index' && readEntryPlacementItemId(heldIntent) !== null;
             if (
                 !landing
                 || landing.estimateBasis === true
-                || typeof residual !== 'number'
-                || Math.abs(residual) >= LEGEND_HELD_INTENT_ALIGNMENT_EPSILON_PX
+                || (keyedEntry && (landing.basis !== 'web-dom' || !landing.viewportLength))
+                || Math.abs(landing.rawResidual ?? landing.residual) >= LEGEND_HELD_INTENT_ALIGNMENT_EPSILON_PX
             ) return false;
         }
         // Held targets are confirmed against their physical landing above. With no held
@@ -945,6 +953,9 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
     ) => {
         const heldIntent = heldScrollIntentRef.current;
         if (!heldIntent) return;
+        // An empty web frame has no live end to acknowledge. Its data commit
+        // re-drives the same held intent when the page arrives.
+        if (isWebFrame && heldIntent.kind === 'end' && dataLength === 0) return;
         const intent: LegendHeldScrollIntent = heldIntent;
         nativePhysicalEntryMeasurementGenerationRef.current = {};
         const entryPlacementActive = readEntryPlacementItemId(intent) != null;
@@ -956,6 +967,11 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
             if (clearHeldIntent) setHeldScrollIntent(null);
             cancelScheduledHeldIntentSettle();
             tryAcknowledgeInitialPresentationSettlement();
+            // Entry placement can reach the end with auto-follow off, then releases it.
+            if (intent.kind === 'end' && !autoFollowWhenPinned && heldScrollIntentRef.current === intent) {
+                heldIntentSettleUntilRef.current = 0;
+                setHeldScrollIntent(null);
+            }
         };
         if (entryPlacementActive) {
             lastEntryPlacementExactAlignmentRef.current = false;
@@ -1012,6 +1028,23 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
             // re-launch it (S-D boundary vibration).
             if (isLegendLandingSettledByPhysicalClamp(landing)) {
                 pendingLargeResidualConfirmationRef.current = null;
+                const presentation = pendingInitialPresentationSettlementRef.current;
+                if (
+                    presentation?.request.dataKey === dataKey
+                    && intent.kind === 'index'
+                    && entryPlacementActive
+                    && landing.basis === 'web-dom'
+                    && landing.estimateBasis !== true
+                    && landing.viewportLength
+                    && previousObservation?.intent === intent
+                    && geometryStableSinceLastRead
+                    && Math.abs(landing.rawResidual ?? landing.residual) >= LEGEND_HELD_INTENT_ALIGNMENT_EPSILON_PX
+                ) {
+                    // A stable physical boundary can settle an unreachable saved offset.
+                    // End this entry's write authority before presenting the clamped view.
+                    finishEntryPlacement(intent, 'settled');
+                    return true;
+                }
                 const confirmationResidual = landing.basis === 'native-physical'
                     ? landing.rawResidual ?? landing.residual
                     : landing.residual;
@@ -1145,7 +1178,11 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
                 heldIntentSettleFrameRef.current = null;
             }
             if (heldScrollIntentRef.current !== intent) return;
-            if (Date.now() > heldIntentSettleUntilRef.current) {
+            const pendingPresentation = pendingInitialPresentationSettlementRef.current;
+            const settleUntil = intent.kind === 'index' && entryPlacementActive && pendingPresentation?.request.dataKey === dataKey
+                ? Math.min(heldIntentSettleUntilRef.current, pendingPresentation.deadlineAtMs)
+                : heldIntentSettleUntilRef.current;
+            if (Date.now() >= settleUntil) {
                 finishHeldIntentSettle(
                     lastEntryPlacementExactAlignmentRef.current ? 'settled' : 'deadline',
                 );
@@ -1165,6 +1202,7 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
             };
             if (isWebFrame) withWebTranscriptScrollMetricsScope(runSettleChecks);
             else runSettleChecks();
+            if (heldScrollIntentRef.current !== intent) return;
             if (settledInFrame) {
                 // Stop only the poll. The held intent and provenance deadline remain live;
                 // later committed geometry requests verification through this same owner.
@@ -1233,7 +1271,7 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
         }
 
         resumeHeldIntentSettle(options?.deferFirstVerification === true);
-    }, [cancelScheduledHeldIntentSettle, finishEntryPlacement, isUserScrollInputLive, isWebFrame, legendListRef, readHeldIntentLanding, requestNativePhysicalEntryLanding, requestWebHeldEndMaterialization, requestWebKeyedIdentityMaterialization, setHeldScrollIntent, tryAcknowledgeInitialPresentationSettlement, writeHeldIntentResidual]);
+    }, [autoFollowWhenPinned, cancelScheduledHeldIntentSettle, dataKey, dataLength, finishEntryPlacement, isUserScrollInputLive, isWebFrame, legendListRef, readHeldIntentLanding, requestNativePhysicalEntryLanding, requestWebHeldEndMaterialization, requestWebKeyedIdentityMaterialization, setHeldScrollIntent, tryAcknowledgeInitialPresentationSettlement, writeHeldIntentResidual]);
 
     const observeInitialPresentationSettlement = React.useCallback((
         request: TranscriptInitialPresentationSettlementRequest,
@@ -1272,14 +1310,17 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
     // Every native held-end acquisition, including a quiet at-end observation, enters the same
     // hold-plus-settle transaction as explicit commands. A flag-only path would leave Legend
     // maintenance without bounded confirmation after a late row/footer geometry change.
-    const latchHeldEndIntent = React.useCallback(() => {
+    const latchHeldEndIntent = React.useCallback((): boolean => {
+        if (!autoFollowWhenPinned || targetWindowHasMoreNewer) return false;
+        suppressAutoEndLatchRef.current = false;
         setHeldScrollIntent({ kind: 'end' });
         heldIntentSettleUntilRef.current = Date.now() + LEGEND_HELD_INTENT_SETTLE_MS;
         lastHeldIntentCorrectionRef.current = null;
         pendingLargeResidualConfirmationRef.current = null;
         cancelScheduledHeldIntentSettle();
         requestHeldIntentSettle();
-    }, [cancelScheduledHeldIntentSettle, requestHeldIntentSettle, setHeldScrollIntent]);
+        return true;
+    }, [autoFollowWhenPinned, cancelScheduledHeldIntentSettle, requestHeldIntentSettle, setHeldScrollIntent, suppressAutoEndLatchRef, targetWindowHasMoreNewer]);
 
     const hasLiveWebHold = React.useCallback((target: TranscriptRendererWebHoldTarget): boolean => {
         const held = heldScrollIntentRef.current;
@@ -1290,11 +1331,8 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
             // different scrollHeight snapshot.
             return held?.kind === 'end';
         }
-        // Item targets match ANCHOR holds only: they are armed exclusively by a
-        // COMPLETED landing (jump/restore success paths), so their presence means
-        // the landing owner exists. Index holds are armed by the unmounted-target
-        // scrollToIndex BOOTSTRAP of the same jump — treating those as live would
-        // make the jump defer to its own bootstrap and never write the landing.
+        // A web anchor hold owns an entry placement or maintains a completed landing.
+        // An index hold can belong to a jump that still needs to write its own landing.
         if (held?.kind !== 'anchor') return false;
         if (Date.now() > held.identityExpiresAtMs) return false;
         if (target.itemId !== undefined && held.anchor.itemId !== target.itemId) return false;
@@ -1372,13 +1410,20 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
         invalidateUserInertiaContinuation();
         suppressAutoEndLatchRef.current = false;
         pendingViewportCauseRef.current = 'command';
-        setHeldScrollIntent({ kind: 'end' });
+        const intent = { kind: 'end' } as const;
+        setHeldScrollIntent(intent);
         heldIntentSettleUntilRef.current = Date.now() + LEGEND_HELD_INTENT_SETTLE_MS;
         lastHeldIntentCorrectionRef.current = null;
         pendingWebTailMaterializationKeyRef.current = null;
         cancelScheduledHeldIntentSettle();
-        settleLegendScroll(legendListRef.current?.scrollToEnd(scrollParams));
-    }, [cancelScheduledHeldIntentSettle, invalidateUserInertiaContinuation, legendListRef, pendingViewportCauseRef, setHeldScrollIntent, suppressAutoEndLatchRef]);
+        settleLegendScroll(legendListRef.current?.scrollToEnd(scrollParams), autoFollowWhenPinned ? undefined : () => {
+            if (heldScrollIntentRef.current !== intent) return;
+            heldIntentSettleUntilRef.current = 0;
+            setHeldScrollIntent(null);
+            cancelScheduledHeldIntentSettle();
+            tryAcknowledgeInitialPresentationSettlementRef.current();
+        });
+    }, [autoFollowWhenPinned, cancelScheduledHeldIntentSettle, invalidateUserInertiaContinuation, legendListRef, pendingViewportCauseRef, setHeldScrollIntent, suppressAutoEndLatchRef]);
 
     /**
      * Latch a keyed index hold for an explicit scroll-to-index command so later measurement
@@ -1401,11 +1446,6 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
             viewOffset,
             viewPosition,
         });
-        if (entryAnchor) {
-            // This command is the entry transaction's one bootstrap request. Prevent layout
-            // callbacks from dispatching another materialization request for the same identity.
-            completedKeyedIdentityMaterializationRef.current = true;
-        }
         heldIntentSettleUntilRef.current = Date.now() + LEGEND_HELD_INTENT_SETTLE_MS;
         lastHeldIntentCorrectionRef.current = null;
         cancelScheduledHeldIntentSettle();

@@ -1,0 +1,132 @@
+/* The quiet look around live scenes: one idea at a time, in the middle, with one line under it, and the thing itself on the page in
+   soft light instead of on dotted art. A feature page takes it with `look: 'scenes'` and `styles: ['scenes']` in its data; its titles
+   have to be short enough to stand alone. Scenes are in src/r11/scenes. */
+.ed--scenes { --claude: #e58a63; --codex: #f2efe9; --antigravity: #7c9cff; --rose: #ef7f7f; --card: #191816; --cardline: rgba(255, 255, 255, .1); --glow: rgba(98, 104, 220, .17); --rise: 0 0 0 1px var(--cardline), 0 50px 90px -50px rgba(0, 0, 0, .75); }
+:root[data-theme="light"] .ed--scenes { --claude: #b4512a; --codex: #111111; --antigravity: #2f5bd8; --rose: #b3261e; --card: #ffffff; --cardline: rgba(0, 0, 0, .1); --glow: rgba(98, 104, 220, .13); --rise: 0 0 0 1px var(--cardline), 0 40px 70px -44px rgba(0, 0, 0, .35); }
+/* Heads: one idea, in the middle, with one line under it */
+.ed--scenes .ed-sec { padding-top: clamp(104px, 12.5vw, 184px); }
+.ed--scenes .ed-head { display: block; text-align: center; margin-bottom: clamp(36px, 3.6vw, 52px); }
+/* Three sizes of title, and nothing between them: a chapter (--t1), a block beside its picture (--t2), a small heading (--t3).
+   Words inside a scene are never larger than --t1; one big number a page may be, up to twice that. */
+.ed--scenes { --t1: clamp(32px, min(3.6vw, 7svh), 54px); --t2: clamp(28px, 2.7vw, 40px); --t3: clamp(19px, 1.5vw, 22px); }
+.ed--scenes .ed-head h2 { max-width: 21ch !important; margin-inline: auto; font-size: var(--t1); line-height: 1.08; letter-spacing: -.042em; text-wrap: balance; }
+.ed--scenes .ed-head .ed-lede { max-width: 58ch; margin: 18px auto 0; font-size: clamp(16px, 1.25vw, 19px); line-height: 1.45; text-wrap: balance; }
+/* The thing itself stands on the page, in its own soft light; no dotted art behind it */
+.ed--scenes .ed-plate, .ed--scenes .ed-walk__screen { background: none; border: 0; border-radius: 0; overflow: visible; contain: none; padding: 0; }
+.ed--scenes .ed-plate > .art, .ed--scenes .ed-walk__screen > .art { display: none; }
+.ed--scenes .ed-plate::before { content: ""; position: absolute; z-index: -1; inset: -6% 0; background: radial-gradient(50% 50% at 50% 50%, var(--glow), transparent); pointer-events: none; }
+.ed--scenes .ed-plate .ed-shot:not(.cap--phone), .ed--scenes .ed-fit--html > .aui, .ed--scenes .ed-walk__screen .ed-shot { box-shadow: var(--rise) !important; border-radius: 18px; }
+/* Steps */
+.ed--scenes .ed-spots { gap: clamp(96px, 11vw, 168px); }
+.ed--scenes .ed-spot { grid-template-columns: minmax(0, 4.4fr) minmax(0, 7.6fr); column-gap: clamp(36px, 4.6vw, 72px); align-items: center; }
+.ed--scenes .ed-spot--flip { grid-template-columns: minmax(0, 7.6fr) minmax(0, 4.4fr); }
+.ed--scenes .ed-spot__text h3 { font-size: var(--t2); line-height: 1.1; letter-spacing: -.04em; max-width: 16ch; }
+.ed--scenes :is(.ed-spot__text, .ed-tabs__info) > p { font-size: 18px; line-height: 1.5; }
+.ed--scenes .ed-spot__pts { gap: 12px; margin-top: 24px; }
+.ed--scenes .ed-spot__pts li { font-size: 16.5px; padding-left: 26px; }
+.ed--scenes .ed-spot__pts li::before { width: 10px; height: 5px; top: .55em; border-radius: 0; background: none; border: solid var(--live); border-width: 0 0 2px 2px; transform: rotate(-45deg); }
+.ed--scenes .ed-spot .ed-cap { display: none; }
+/* Tabs: words, not boxes */
+.ed--scenes .ed-tabs__rail { justify-content: center; gap: 4px; }
+.ed--scenes .ed-tabs__tab { border: 0; border-radius: 13px; min-height: 44px; padding: 0 18px; font-size: 16px; font-weight: 500; background: none; box-shadow: none; }
+.ed--scenes .ed-tabs__tab[aria-selected="true"] { background: var(--fill-2); }
+.ed--scenes .ed-tabs__tab::after { display: none; }
+.ed--scenes .ed-tabs__info h3 { font-size: var(--t2); line-height: 1.1; letter-spacing: -.04em; max-width: 16ch; }
+.ed--scenes .ed-tabs__panel { grid-template-columns: minmax(0, 4.4fr) minmax(0, 7.6fr); align-items: center; column-gap: clamp(36px, 4.6vw, 72px); }
+/* Everything around it: calm columns without a grid of lines */
+.ed--scenes .ed-ex { border: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 38px 48px; }
+.ed--scenes .ed-ex__item::before, .ed--scenes .ed-ex__item::after { display: none; }
+.ed--scenes .ed-ex__link { padding: 0; }
+.ed--scenes .ed-ex__link:hover { background: none; }
+.ed--scenes .ed-ex h3 { font-size: 17px; font-weight: 500; letter-spacing: -.012em; }
+.ed--scenes .ed-ex p { font-size: 15px; }
+.ed--scenes .ed-hero { padding-bottom: 0; }
+.ed--scenes .mk { display: grid; place-items: center; width: 22px; height: 22px; flex: none; }
+.ed--scenes .mk svg { width: 100%; height: 100%; }
+.ed--scenes .card { background: var(--card); box-shadow: var(--rise); border-radius: 18px; }
+@media (max-width: 819px) {
+  .ed--scenes .ed-ex { grid-template-columns: minmax(0, 1fr); gap: 26px; }
+  .ed--scenes .ed-spot, .ed--scenes .ed-spot--flip, .ed--scenes .ed-tabs__panel { grid-template-columns: minmax(0, 1fr); }
+  .ed--scenes .ed-spot--flip .ed-spot__text { order: 0; }
+  .ed--scenes .ed-tabs__rail { gap: 2px; }
+  .ed--scenes .ed-tabs__tab { padding: 0 12px; font-size: 14.5px; }
+  .ed--scenes .ed-sec { padding-top: 104px; }
+}
+/* Steps: words beside their screen, close together */
+@media (min-width: 820px) {
+  .ed--scenes .ed-walk--wide .ed-walk__stage { grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); column-gap: clamp(40px, 5vw, 80px); margin-top: 44px; align-items: center; }
+  .ed--scenes .ed-walk--wide .ed-walk__cap { grid-template-columns: minmax(0, 1fr); }
+  .ed--scenes .ed-walk--wide :is(.ed-walk__n, .ed-walk__p) { grid-column: 1; padding: 0; }
+  .ed--scenes .ed-walk--wide .ed-walk__cap h3 { grid-column: 1; font-size: var(--t2); letter-spacing: -.04em; line-height: 1.1; }
+  .ed--scenes .ed-walk--wide .ed-walk__nav { position: static; margin-top: 26px; }
+  .ed--scenes .ed-walk__screen { aspect-ratio: 1.42; }
+  .ed--scenes .ed-walk__screen .ed-layer { --pad: 0px; padding: 0; }
+}
+/* Details keep their list; the picture stands free */
+.ed--scenes .ed-frame { background: none; border: 0; border-radius: 0; overflow: visible; }
+.ed--scenes .ed-frame > .art { display: none; }
+.ed--scenes .ed-frame::before { content: ""; position: absolute; z-index: -1; inset: -6% 0; background: radial-gradient(50% 50% at 50% 50%, var(--glow), transparent); }
+.ed--scenes .ed-frame .ed-shot, .ed--scenes .ed-frame .ed-code { box-shadow: var(--rise) !important; border-radius: 18px; }
+.ed--scenes .ed-lg__rows { background: none; border: 0; box-shadow: none; border-radius: 0; }
+.ed--scenes .ed-lg__h button, .ed--scenes .ed-lg__in { padding-left: 0; }
+.ed--scenes .ed-lg__row[data-on]::before { display: none; }
+.ed--scenes .ed-lg__row:last-child { border-bottom: 1px solid var(--line); }
+.ed--scenes .ed-lg__h button:hover { background: none; }
+.ed--scenes .ed-lg { column-gap: clamp(40px, 5vw, 80px); }
+@media (min-width: 820px) {
+  .ed--scenes .ed-lg .ed-frame .ed-layer { --pad: 0px; padding: 0; }
+}
+.ed--scenes .ed-ex > .ed-ex__item.ed-ex__item { border: 0; padding: 0; background: none; }
+/* A caption belongs to the middle too */
+.ed--scenes .ed-sec--custom .ed-cap { justify-content: center; text-align: center; }
+@media (max-width: 819px) {
+  .ed--scenes .ed-walk__screen { overflow: hidden; border-radius: 16px; box-shadow: var(--rise); background: var(--card); }
+  .ed--scenes .ed-walk__screen .ed-layer { --pad: 0px; padding: 0; }
+  .ed--scenes .ed-walk__screen .ed-shot { box-shadow: none !important; }
+  .ed--scenes .ed-lg__fig .ed-frame { overflow: hidden; border-radius: 16px; }
+  .ed--scenes .ed-tabs__rail { flex-wrap: wrap; overflow: visible; margin-inline: 0; padding: 0; }
+  .ed--scenes .ed-tabs { min-width: 0; }
+}
+.ed--scenes .ed-plate::before, .ed--scenes .ed-frame::before { inset: -6% 0; }
+/* Edge to edge. --out is the space beside the page's column. */
+.ed--scenes { --out: max(var(--gutter), (100vw - 1200px) / 2); }
+.ed--scenes .ed-edge { position: relative; }
+@media (min-width: 820px) {
+  /* A screenshot beside its words is whole, close to them, and at the size the app has: its text is never larger than ours. */
+  .ed--scenes :is(.ed-spot:not(.ed-spot--wide) .ed-spot__pic, .ed-tabs__pic) > .ed-fit:has(.ed-shot:not(.cap--phone)) { width: min(100%, var(--nat-w) * 1.1px, 620px * var(--ar, 1.5)); margin-inline: auto; }
+  /* A phone is narrow: words and phone stand together in the middle, not at both ends of the column. */
+  .ed--scenes .ed-spot:not(.ed-spot--wide):has(.ed-spot__fig :is(.cap--phone, .ed-fit--phone, .iph)) { grid-template-columns: minmax(0, 460px) 300px; justify-content: center; column-gap: clamp(56px, 7vw, 128px); }
+  .ed--scenes .ed-spot--flip:not(.ed-spot--wide):has(.ed-spot__fig :is(.cap--phone, .ed-fit--phone, .iph)) { grid-template-columns: 300px minmax(0, 460px); }
+}
+/* A picture across the page: words above it, points in columns below */
+.ed--scenes .ed-spot--wide { grid-template-columns: minmax(0, 1fr); row-gap: clamp(32px, 3.6vw, 52px); }
+.ed--scenes .ed-spot--wide .ed-spot__text { text-align: center; }
+.ed--scenes .ed-spot--wide .ed-spot__text h3 { max-width: 21ch; margin-inline: auto; font-size: var(--t1); line-height: 1.08; letter-spacing: -.042em; }
+.ed--scenes .ed-spot--wide .ed-spot__text > p { max-width: 68ch; margin-inline: auto; }
+.ed--scenes .ed-spot--wide .ed-spot__fig { margin-inline: calc(-1 * min(var(--out) - var(--gutter), 60px)); }
+.ed--scenes .ed-spot--wide :is(.ed-spot__pic, .ed-spot__pic > .only-wide) > .ed-fit { width: min(100%, var(--nat-w) * 1.1px); margin-inline: auto; }
+.ed--scenes .ed-spot--wide > .ed-spot__pts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 18px 48px; margin: 0; max-width: none; }
+/* What scenes are made of */
+.ed--scenes .mk svg { fill: currentColor; }
+.ed--scenes .mk--claude { color: var(--claude); }
+.ed--scenes .mk--codex { color: var(--codex); }
+.ed--scenes .mk--antigravity { color: var(--antigravity); }
+.ed--scenes .go { background: var(--btn); color: var(--on-btn); }
+/* Room between an opening's buttons and its scene, the same on every page. */
+.ed--scenes { --hero-gap: clamp(52px, 8.5svh, 96px); }
+.ed--scenes .ed-hero__scene { margin-top: var(--hero-gap); }
+/* A chapter's scene, then its details close behind it */
+.ed--scenes .ed-sec--custom + .ed-sec--spots { padding-top: clamp(72px, 8vw, 120px); }
+.ed--scenes .ed-more { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 28px; margin: 44px 0 0; font-size: 15px; font-weight: 500; }
+.ed--scenes .ed-more a { padding: 6px 0; color: var(--fg-2); transition: color .2s; }
+.ed--scenes .ed-more a:hover { color: var(--fg); }
+@media (min-width: 820px) and (max-width: 1320px) {
+  .ed--scenes .ed-tabs__rail { gap: 0; }
+  .ed--scenes .ed-tabs__tab { padding: 0 12px; font-size: 14.5px; }
+}
+/* Facts under a scene (facts() in markup.js). The scene has the stage: they start well below it, behind a thin line, in small quiet columns. */
+.ed--scenes .sc-facts { list-style: none; box-sizing: border-box; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 24px 44px; width: min(1040px, 100% - 2 * var(--gutter)); margin: clamp(64px, 6.4vw, 104px) auto 0; padding: 28px 0 0; border-top: 1px solid var(--line); font-size: 14.5px; line-height: 1.5; color: var(--fg-2); }
+.ed--scenes .sc-facts li > b { display: block; margin-bottom: 4px; font-size: 15.5px; font-weight: 500; line-height: 1.35; letter-spacing: -.01em; color: var(--fg); }
+.ed--scenes .sc-facts span b { font-weight: 500; color: var(--fg); }
+.ed--scenes .sc-facts a { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-2); }
+@media (max-width: 819px) { .ed--scenes .sc-facts { gap: 18px; margin-top: 52px; } }

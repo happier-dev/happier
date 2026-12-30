@@ -1,4 +1,4 @@
-import { ConnectedAccountActionFormSelectionV1Schema, QualifiedConnectedAccountRefSchema, type ConnectedAccountActionFormSelectionV1, type ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
+import { ConnectedAccountActionFormOwnOrTeamSelectionV1Schema, ConnectedAccountActionFormSelectionV1Schema, QualifiedConnectedAccountRefSchema, type ConnectedAccountActionFormSelectionV1, type ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/plugin-sdk/events';
 import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion, type ProtocolComposableSchema } from '@happier-dev/plugin-sdk/protocol';
 import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '../connectedAccounts/service.js';
@@ -20,6 +20,20 @@ export const GITHUB_AUTOMATION_REPOSITORY_BASELINE_RESET_ACTION_ID = 'automation
 export const GITHUB_AUTOMATION_REPOSITORY_EVENT_BACKGROUND_SERVICE_ID = 'automation-repository-event-checkpointed-pull';
 export const GITHUB_AUTOMATION_REPOSITORY_SOURCE_CONTRACT_VERSION = 1;
 export const GITHUB_API_ORIGIN = 'https://api.github.com';
+export function githubRepositoryApiPath(repositoryId: string): string {
+  return `/repositories/${encodeURIComponent(repositoryId)}`;
+}
+
+/** The fixed-ID request supplies repository identity; payload URLs only supply the number. */
+export function readGithubIssueOrPullRequestNumberFromApiUrl(raw: string, kind: 'issues' | 'pulls'): number | null {
+  const url = new URL(raw);
+  if (url.origin !== GITHUB_API_ORIGIN) return null;
+  const match = /^\/repos\/[^/]+\/[^/]+\/(issues|pulls)\/([1-9][0-9]*)$/u.exec(url.pathname);
+  if (match?.[1] !== kind) return null;
+  const number = Number(match[2]);
+  return Number.isSafeInteger(number) ? number : null;
+}
+
 export const GITHUB_API_VERSION = '2026-03-10';
 export const GithubRepositorySourceConfigV1Schema = defineProtocolObject({
   v: defineProtocolLiteral(1),
@@ -34,7 +48,7 @@ function defineGithubRepositorySourceConfig<T>(credentialRef: ProtocolComposable
 
 /** Preview publication has the same personal credential contract as its Triage binding. */
 export const GithubPreviewPublicationSourceConfigV1Schema = defineGithubRepositorySourceConfig(QualifiedConnectedAccountRefSchema);
-export const GithubAutomationRepositorySourceConfigV1Schema = defineGithubRepositorySourceConfig(ConnectedAccountActionFormSelectionV1Schema);
+export const GithubAutomationRepositorySourceConfigV1Schema = defineGithubRepositorySourceConfig(ConnectedAccountActionFormOwnOrTeamSelectionV1Schema);
 /** Known media locations for cooperative network disclosure, not a redirect allowlist. */
 export const GITHUB_PRIVATE_MEDIA_HOST_SUFFIXES_V1 = Object.freeze([
   'actions.githubusercontent.com', 'blob.core.windows.net', 'release-assets.githubusercontent.com',
@@ -61,11 +75,22 @@ export type GithubAutomationRepositoryEventSourceConfigV1 = Readonly<{
   }>;
 }>;
 
-/** Exact placement retained by the Automation definition, never a plugin setting. */
-export const GithubDeploymentMonitoringSelectionV1Schema = defineProtocolObject({
-  monitoringMachineId: defineProtocolString({ minLength: 1, pattern: '^\\S(?:.*\\S)?$' }),
+const monitoringMachineId = defineProtocolString({ minLength: 1, pattern: '^\\S(?:.*\\S)?$' });
+const deploymentDeliveryFields = {
   deliveryMode: defineProtocolUnion([defineProtocolLiteral('automatic'), defineProtocolLiteral('webhook'), defineProtocolLiteral('polling')]).optional(),
   pollingIntervalMs: defineProtocolNumber({ integer: true, minimum: 1, maximum: Number.MAX_SAFE_INTEGER }).optional(),
+};
+
+/** Exact placement retained by the Automation definition, never a plugin setting. */
+export const GithubDeploymentMonitoringSelectionV1Schema = defineProtocolObject({
+  monitoringMachineId,
+  ...deploymentDeliveryFields,
+}, { policy: 'closed' });
+
+/** Setup can collect delivery before the editor has supplied the monitoring Machine. */
+export const GithubDeploymentMonitoringSetupSelectionV1Schema = defineProtocolObject({
+  monitoringMachineId: monitoringMachineId.optional(),
+  ...deploymentDeliveryFields,
 }, { policy: 'closed' });
 export function parseGithubDeploymentMonitoringSelection(value: unknown): NonNullable<GithubAutomationRepositoryEventSourceConfigV1['deploymentReview']> {
   const parsed = GithubDeploymentMonitoringSelectionV1Schema.safeParse(value);

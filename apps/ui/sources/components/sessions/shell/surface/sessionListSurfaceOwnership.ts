@@ -1,3 +1,4 @@
+import { useDestinationFocus, useDestinationPresentation } from '@/components/appShell/workspace/destinationInstanceContext';
 import type { SessionListKindV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { isOverlaySurfaceRoutePathname } from '@/components/sessions/shell/surface/sessionSurfaceAnchorPathname';
 
@@ -40,8 +41,11 @@ export function resolvePhoneRootSessionListSurfaceDataActive(pathname: string): 
  * An overlay route blocks what is behind it, so the sidebar list must stop taking clicks while one
  * is open. It stays visible and data-active — only interaction is withheld.
  */
-export function resolveSidebarSessionListSurfaceInteractive(pathname: string): boolean {
-    return !isOverlaySurfaceRoutePathname(pathname);
+export function resolveSidebarSessionListSurfaceInteractive(
+    pathname: string,
+    mode?: Parameters<typeof isOverlaySurfaceRoutePathname>[1],
+): boolean {
+    return !isOverlaySurfaceRoutePathname(pathname, mode);
 }
 
 export function normalizeSessionListSurfaceOwnership(
@@ -88,10 +92,8 @@ export function resolveSessionListSurfaceOwnership(input: Readonly<{
     });
 }
 
-export function resolveFocusedSessionListSurfaceOwnership(isFocused: boolean): SessionListSurfaceOwnership {
-    return resolveSessionListSurfaceOwnership({
-        ownerKey: SESSION_LIST_SURFACE_OWNER_DEFAULT,
-        interactiveOwnerKey: SESSION_LIST_SURFACE_OWNER_DEFAULT,
-        visible: isFocused,
-    });
+export function useRouteSessionListSurfaceOwnership(): SessionListSurfaceOwnership {
+    const visible = useDestinationPresentation();
+    const interactive = useDestinationFocus();
+    return resolveSessionListSurfaceOwnership({ ownerKey: SESSION_LIST_SURFACE_OWNER_DEFAULT, visible, interactive });
 }

@@ -1,4 +1,5 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -131,8 +132,8 @@ function createMaintenanceClient(_provider: string, databaseUrl: string) {
     $queryRawUnsafe: async (query: string) => query.includes('FROM "Account"')
       ? state.hasAccount ? [{ present: 1 }] : []
       : [...state.applied.keys()]
-      .filter(name => query.includes(`'${name}'`))
-      .map(migration_name => ({ migration_name })),
+        .filter(name => query.includes('SELECT migration_name, finished_at') || query.includes(`'${name}'`))
+        .map(migration_name => ({ migration_name, finished_at: new Date(0) })),
   };
 }
 
@@ -204,11 +205,13 @@ describe('light sqlite migrations (unit)', () => {
 
   it('resolveSqliteDatabaseFilePath parses file: DATABASE_URL values', () => {
     expect(resolveSqliteDatabaseFilePath('file:/tmp/happier.sqlite')).toBe('/tmp/happier.sqlite');
-    expect(resolveSqliteDatabaseFilePath('file:///tmp/happier.sqlite')).toBe('/tmp/happier.sqlite');
-    expect(resolveSqliteDatabaseFilePath('file:///tmp/happy%20server%20%23light/happier.sqlite')).toBe('/tmp/happy server #light/happier.sqlite');
+    expect(resolveSqliteDatabaseFilePath('file:///tmp/happier.sqlite', 'linux')).toBe('/tmp/happier.sqlite');
+    expect(resolveSqliteDatabaseFilePath('file:///tmp/happy%20server%20%23light/happier.sqlite', 'linux')).toBe('/tmp/happy server #light/happier.sqlite');
     expect(resolveSqliteDatabaseFilePath('file:relative.sqlite')).toBe('relative.sqlite');
     expect(resolveSqliteDatabaseFilePath('file:relative.sqlite?socket_timeout=30')).toBe('relative.sqlite');
     expect(resolveSqliteDatabaseFilePath('file:/tmp/%zz.sqlite?socket_timeout=30#fragment')).toBe('/tmp/%zz.sqlite');
+    expect(resolveSqliteDatabaseFilePath('file:C:\\Homes\\retained%20data.sqlite?connection_limit=2', 'win32')).toBe('C:\\Homes\\retained%20data.sqlite');
+    expect(resolveSqliteDatabaseFilePath('file://server/Homes/retained%20data.sqlite?connection_limit=2', 'win32')).toBe('\\\\server\\Homes\\retained data.sqlite');
   });
 
   it('listSqliteMigrations returns migration.sql entries in directory name order', async () => {
@@ -465,7 +468,12 @@ describe('light sqlite migrations (unit)', () => {
     const dbPath = join(dir, 'happier.sqlite');
     const state = getSqliteState(dbPath);
     state.tables.add('_prisma_migrations');
-    state.applied.set('20260101000000_existing', 'existing-checksum');
+    const retainedMigration = '20260326130000_add_pending_queue_seq';
+    const retainedSql = 'SELECT 1;\n';
+    await mkdir(join(dir, retainedMigration));
+    await writeFile(join(dir, retainedMigration, 'migration.sql'), retainedSql);
+    const retainedChecksum = createHash('sha256').update(retainedSql).digest('hex');
+    state.applied.set(retainedMigration, retainedChecksum);
 
     const startupEnv = {
       DATABASE_URL: `file:${dbPath}`,
@@ -479,7 +487,7 @@ describe('light sqlite migrations (unit)', () => {
       dataDir: dir,
     })).resolves.toMatchObject({ applied: [SESSION_SYSTEM_RECORD_EXPAND_MIGRATION, boundary] });
     expect(state.tables.has('Widget')).toBe(true);
-    expect(state.applied.get('20260101000000_existing')).toBe('existing-checksum');
+    expect(state.applied.get(retainedMigration)).toBe(retainedChecksum);
 
     await expect(applySqliteMigrationsIfNeeded({ env: startupEnv, dataDir: dir })).resolves.toMatchObject({ applied: [] });
     expect(state.tables.has('Widget')).toBe(true);

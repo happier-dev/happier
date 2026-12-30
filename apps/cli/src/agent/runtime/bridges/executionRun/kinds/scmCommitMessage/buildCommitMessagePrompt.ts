@@ -16,11 +16,6 @@ function isScmSnapshotEntry(value: unknown): value is ScmSnapshotEntry {
   return typeof anyValue.path === 'string' && anyValue.path.length > 0;
 }
 
-function truncate(value: string, maxChars: number): string {
-  if (value.length <= maxChars) return value;
-  return value.slice(0, Math.max(0, maxChars - 1)) + '…';
-}
-
 export function buildCommitMessagePrompt(params: Readonly<{
   snapshot: ScmWorkingSnapshot;
   diffsByPath: ReadonlyArray<{ path: string; diff: string }>;
@@ -45,8 +40,7 @@ export function buildCommitMessagePrompt(params: Readonly<{
     .join('\n');
 
   const diffBlocks = params.diffsByPath
-    .slice(0, 10)
-    .map((d) => `### ${d.path}\n${truncate(d.diff, 12_000)}`)
+    .map((d) => `### ${d.path}\n${d.diff}`)
     .join('\n\n');
 
   const extra = typeof params.instructions === 'string' && params.instructions.trim().length > 0

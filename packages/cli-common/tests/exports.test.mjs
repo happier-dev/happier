@@ -26,7 +26,7 @@ test('package export entrypoints load in Node ESM', async () => {
 
   const tailscale = await import('../dist/tailscale/index.js');
   assert.equal(typeof tailscale.resolveTailscaleBin, 'function');
-  assert.equal(typeof tailscale.tailscaleServeStatusMatchesInternalServerUrl, 'function');
+  assert.equal(typeof tailscale.tailscaleServeHttpsUrlForInternalServerUrlFromStatus, 'function');
 
   const service = await import('../dist/service/index.js');
   assert.equal(typeof service.resolveServiceBackend, 'function');

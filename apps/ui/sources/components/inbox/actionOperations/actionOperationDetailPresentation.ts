@@ -21,11 +21,14 @@ import { MachineAgentIsolationSetResultV1Schema } from '@happier-dev/protocol/ma
 import { MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { t } from '@/text';
 import { describeMachineSetupFailureCause, describeMachineSetupStoppedCommand } from '@/components/machines/setup/machineSetupReasonText';
+import { machineRepairSetupRefusalLine } from '@/components/machines/repair/machineRepairPresentation';
+import { readSettledMachineName } from '@/components/settings/machines/managed/managedProvisionerKind';
 import type { PlanChecklistExecutionState, PlanChecklistItem, PlanChecklistItemStatus } from '@/components/systemTasks/planChecklist';
 import type { MachineFirewallRecoveryV1 } from '@happier-dev/protocol/machines/adminAccessV1';
+import { describeMachineNetworkResultWarning } from '@/components/machines/security/network/networkSurface';
 import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
 import { MachineReachabilityConfigureResultV1Schema, MachineReachabilityConfigureFailureDetailsV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
-import { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, isDeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentBackupRunReceiptSchema, type DeploymentBackupSourceV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import type { DeploymentFailureRecoveryNextActionV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -253,12 +256,16 @@ export function presentFailure(snapshot: ActionOperationSnapshot): ActionOperati
     const pluginId = parseQualifiedPluginActionId(snapshot.actionId)?.pluginId;
     const own = pluginId ? resolvePluginOwnFailureText({ code: errorCode, message: error }, pluginId) : null;
     // A Run's operation carries only its code and the producer's text; the sentence is the one its own row shows.
-    const systemSentence = resolveSystemTaskFailureMessage({ code: errorCode, message: error });
+    const systemSentence = resolveSystemTaskFailureMessage({ code: errorCode, message: error, failureCause: failure.failureCause });
     const runFailure = systemSentence === error && observedStepExit === null && snapshot.actionId === 'execution.run.start'
         ? presentExecutionRunFailure({ code: errorCode }) : null;
     // A start refused with only a code reads the words the composer gave for it.
     const startRefusal = error === errorCode && snapshot.actionId === 'session.spawn_new'
         ? resolveActionExecutionFailureMessage({ ok: false, ...failure }, '') || null : null;
+    // Repair over SSH refused with only a code says what its own sheet says.
+    const repairRefusal = error === errorCode && snapshot.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1
+        ? machineRepairSetupRefusalLine(errorCode, { home: t('settingsAccount.thisHomeTitle'),
+            machine: (snapshot.scope.machineId ? readSettledMachineName(snapshot.scope.machineId) : null) ?? t('machine.thisMachineInSentence') }) : null;
     const sentence = own ? own.reason : observedStepExit !== null
         ? t('localServices.actions.failure.exitCode', { code: String(observedStepExit) })
         : scope || recoveryCommand ? genericReason : runFailure?.message ?? startRefusal ?? systemSentence ?? error;
@@ -277,14 +284,14 @@ export function presentFailure(snapshot: ActionOperationSnapshot): ActionOperati
     // A Project that could not be opened says what the Open dialog says for the same refusal.
     const refusedOpen = snapshot.actionId === 'projects.open' ? OpenProjectRefusalV1Schema.safeParse(unwrapResult(snapshot)) : null;
     const openRefusal = refusedOpen?.success ? projectOpenRefusalPresentation(refusedOpen.data.code, null,
-        refusedOpen.data.remediation, null, refusedOpen.data.failureCause) : null;
+        refusedOpen.data.remediation, null, refusedOpen.data.failureCause, null, undefined, refusedOpen.data.message) : null;
     const refusedStart = snapshot.actionId === 'session.spawn_new' ? readSessionSpawnNewFailure(snapshot.result) : null;
     const launchCode = refusedStart && 'launchError' in refusedStart ? refusedStart.launchError?.code : undefined;
     return {
         // Unscoped Actions can retain a richer result, such as a session launch failure.
         reason: isolationStatus ? describeAgentIsolationUnavailable(isolationStatus)
             : openRefusal ? [openRefusal.title, openRefusal.description].filter(Boolean).join('\n')
-            : describeMachineRestartBlockedFailure(errorCode, unwrapResult(snapshot)) ?? (scope ? reason : resolveActionExecutionFailureMessage({ ok: true, result: snapshot.result }, reason, { spawnCodePlacement: 'details' }) ?? reason),
+            : repairRefusal ?? describeMachineRestartBlockedFailure(errorCode, unwrapResult(snapshot)) ?? (scope ? reason : resolveActionExecutionFailureMessage({ ok: true, result: snapshot.result }, reason, { spawnCodePlacement: 'details' }) ?? reason),
         technicalLines: own?.original
             ? [{ key: 'message', label: t('approvals.failureTechnicalLabels.reason'), value: own.original }, ...presented.technicalDetails]
             : launchCode ? [...presented.technicalDetails, { key: 'launch-code', label: t('approvals.failureTechnicalLabels.causeCode'), value: launchCode }]
@@ -357,6 +364,22 @@ function projectSpawn(
     };
 }
 
+export function projectActionOperationHandoffResume(snapshot: ActionOperationSnapshot):
+    Extract<NonNullable<ActionOperationDetailProjection['nextAction']>, { kind: 'resume_handoff' }> | null {
+    if (isActionOperationTerminal(snapshot.state)
+        || snapshot.progress?.kind !== 'phase'
+        || snapshot.progress.phase !== 'awaiting_user_resume'
+        || snapshot.domainRef?.kind !== 'handoff'
+        || !snapshot.domainRef.targetMachineId
+        || !snapshot.scope.sessionId) return null;
+    return {
+        kind: 'resume_handoff',
+        handoffId: snapshot.domainRef.id,
+        sessionId: snapshot.scope.sessionId,
+        targetMachineId: snapshot.domainRef.targetMachineId,
+    };
+}
+
 function projectHandoff(snapshot: ActionOperationSnapshot): Omit<ActionOperationDetailProjection, 'canCancel'> {
     const result = unwrapResult(snapshot);
     const statusRecord = readRecord(result?.status);
@@ -381,18 +404,7 @@ function projectHandoff(snapshot: ActionOperationSnapshot): Omit<ActionOperation
         fields,
         warning: warningCode && warningMessage ? { code: warningCode, message: warningMessage } : null,
         recovery: recoveryActions.length > 0 ? { kind: 'handoff', actions: recoveryActions } : null,
-        nextAction: snapshot.progress?.kind === 'phase'
-            && snapshot.progress.phase === 'awaiting_user_resume'
-            && snapshot.domainRef?.kind === 'handoff'
-            && snapshot.domainRef.targetMachineId
-            && snapshot.scope.sessionId
-            ? {
-                kind: 'resume_handoff',
-                handoffId: snapshot.domainRef.id,
-                sessionId: snapshot.scope.sessionId,
-                targetMachineId: snapshot.domainRef.targetMachineId,
-            }
-            : null,
+        nextAction: projectActionOperationHandoffResume(snapshot),
     };
 }
 
@@ -425,6 +437,22 @@ const DETAIL_PROJECTORS_BY_ACTION_ID: Readonly<Record<string, DetailProjector>> 
         nextAction: { kind: 'open_run', runId: snapshot.operationId, sessionId: snapshot.scope.sessionId ?? null },
     }),
     [DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1]: projectDeploymentBackupRun,
+    [MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1]: snapshot => {
+        const base = projectPlugin(snapshot);
+        if (snapshot.state !== 'succeeded') return base;
+        const parsed = MachineAgentIsolationSetResultV1Schema.safeParse(unwrapResult(snapshot));
+        if (!parsed.success || (parsed.data.kind !== 'accepted' && parsed.data.kind !== 'unchanged') ||
+            parsed.data.status.kind !== 'unavailable') return base;
+        return {
+            ...base,
+            warning: {
+                code: parsed.data.status.code,
+                message: '',
+                description: describeAgentIsolationUnavailable(parsed.data.status),
+                title: t('inbox.actionOperations.isolationReview.unavailable'),
+            },
+        };
+    },
     [MANAGED_DELETE_ACTION_ID_V1]: snapshot => ({
         ...projectPlugin(snapshot),
         warning: snapshot.state === 'succeeded' ? presentManagedDeleteWarning(unwrapResult(snapshot)) : null,
@@ -472,12 +500,16 @@ function projectMachineSetup(snapshot: ActionOperationSnapshot): Omit<ActionOper
     const attachment = snapshot.domainRef;
     if (attachment?.kind !== 'machineSetup') return projectPlugin(snapshot);
     let machineFirewallRecovery: MachineFirewallRecoveryV1 | null = null;
+    let warning: ActionOperationDetailProjection['warning'] = null;
     let summary: unknown = snapshot.result;
     if (snapshot.actionId === MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1) {
         const configured = MachineReachabilityConfigureResultV1Schema.safeParse(unwrapResult(snapshot));
         if (configured.success) {
             const { recovery, ...result } = configured.data;
             machineFirewallRecovery = recovery ?? null;
+            const message = describeMachineNetworkResultWarning(configured.data);
+            if (message) warning = { code: configured.data.credentialCleanup ?? 'unavailable', message,
+                title: t('common.warning'), description: message };
             // The complete capture has its own copyable surface, never a truncated generic summary.
             summary = result;
         }
@@ -491,6 +523,7 @@ function projectMachineSetup(snapshot: ActionOperationSnapshot): Omit<ActionOper
         kind: 'machineSetup',
         machineSetup: attachment,
         machineFirewallRecovery,
+        warning,
         failure: presentFailure(snapshot),
         ...succeededResultFacts(snapshot, summary),
         nextAction: attachment.terminalId ? {

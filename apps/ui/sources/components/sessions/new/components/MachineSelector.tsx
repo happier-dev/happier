@@ -7,6 +7,8 @@ import type { ManagedMachineSelectionOffer } from './machineSelection/managedMac
 import type { ManagedSessionPlacementV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { DropdownMenu, type DropdownMenuItem, type DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { CompactMachineSizeColumnsContext } from '@/components/machines/summary/MachineSummaryStrip';
+import { AGENT_INPUT_POPOVER_WIDTH_PX } from '@/components/sessions/agentInput/selection/useAgentInputPopoverLayout';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import { resolveMachinePickerPresence } from './resolveMachinePickerPresence';
@@ -44,6 +46,8 @@ export interface MachineSelectorProps {
     showRecent?: boolean;
     showSearch?: boolean;
     presentation?: 'list' | 'dropdown';
+    /** The room a list has inside the caller's own menu; it is then drawn as the menu and stands only as tall as its rows. */
+    maxHeight?: number;
     /**
      * When true, show small CLI glyphs per machine row.
      *
@@ -129,8 +133,14 @@ function renderMachineSelectorDropdown(
     menu: Pick<DropdownMenuProps, 'open' | 'onOpenChange' | 'renderContent' | 'items' | 'selectedId' | 'onSelect'>,
     selectedTitle?: string | null,
 ) {
+    const { renderContent } = menu;
     const dropdown = <DropdownMenu
         {...menu}
+        // New Session's picker width, whatever its field's. Where the window leaves less, the names keep the room.
+        minWidth={AGENT_INPUT_POPOVER_WIDTH_PX}
+        renderContent={renderContent && (layout => <CompactMachineSizeColumnsContext.Provider value={layout.maxWidth < AGENT_INPUT_POPOVER_WIDTH_PX}>
+            {renderContent(layout)}
+        </CompactMachineSizeColumnsContext.Provider>)}
         rowKind="item" variant="selectable" search={false}
         emptyLabel={props.noItemsMessage ?? t('newSession.machinePicker.emptyMessage')}
         matchTriggerWidth connectToTrigger popoverBoundaryRef={props.popoverBoundaryRef}
@@ -229,6 +239,8 @@ function MachineSelectorWithListModel(props: MachineSelectorProps & Readonly<{
         testID={props.testIdPrefix ? `${props.testIdPrefix}-list` : 'machine-selector-list'}
         currentUiContextCommandScope={props.currentUiContextCommandScope}
         currentUiContextForegroundOverlay={props.currentUiContextForegroundOverlay}
+        // The menu and its size columns are drawn as in New Session's picker, so the captions stand over the values.
+        optionPresentation={maxHeight === undefined ? undefined : 'menu'} roster={purpose === 'session'}
         maxHeight={maxHeight} rootStep={rootStep} selectedOptionId={selectedOptionId}
         onSelect={closeManagedSelection} onRequestClose={requestClose} />;
     // The list stays folded; trigger metadata must still include the selected Machine.
@@ -244,7 +256,7 @@ function MachineSelectorWithListModel(props: MachineSelectorProps & Readonly<{
         id: option.id, testID: option.testID, title: option.label, subtitle: option.subtitle, disabled: option.disabled, category,
     })), [dropdownOptions]);
     const selectedTitle = model.selectedOption?.label ?? (clearOption?.current ? clearOption.title : null);
-    if (presentation !== 'dropdown') return renderList();
+    if (presentation !== 'dropdown') return renderList(props.maxHeight);
     return renderMachineSelectorDropdown(props, {
         open: dropdownOpen,
         onOpenChange: changeDropdownOpen,

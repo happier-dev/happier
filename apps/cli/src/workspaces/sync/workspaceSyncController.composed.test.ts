@@ -181,6 +181,149 @@ describe('WorkspaceSyncController', () => {
       expect(admissions).toBe(5);
     } finally { await controller.shutdown(); await rm(fixture, { recursive: true, force: true }); }
   });
+  it.each([
+    RPC_METHODS.DAEMON_WORKSPACE_SYNC_FLUSH,
+    RPC_METHODS.DAEMON_WORKSPACE_SYNC_RESUME,
+  ])('preserves the folder refusal on the first %s with an online target and a replaced root', async method => {
+    const fixture = await mkdtemp(join(tmpdir(), 'sync-target-root-'));
+    const sourceRoot = join(fixture, 'source');
+    const targetRoot = join(fixture, 'target');
+    await Promise.all([mkdir(sourceRoot), mkdir(targetRoot)]);
+    const relationship = { ...definition, mode: 'keep_both_in_sync' as const };
+    const snapshot: ActiveProjectAccountRowsSnapshot = {
+      source: 'network', graphRevision: 1, loadedAtMs: 1, organizations: [], rows: [], scopeKey: 'owner',
+      workspaceRefs: [
+        { id: 'a', serverId: 'home', machineId: 'm1', rootPath: sourceRoot, createdAtMs: 1 },
+        { id: 'b', serverId: 'home', machineId: 'm2', rootPath: targetRoot, createdAtMs: 1 },
+      ],
+      relationships: [relationship],
+    };
+    const resolveWorkspaceRef = (id: string) => resolveWorkspaceRefById(snapshot.workspaceRefs, id, 'home');
+    const target = createWorkspaceSyncTargetAuthority({
+      localServerId: 'home', localMachineId: 'm2',
+      getProjectSnapshot: () => snapshot,
+      callMachineRpc: async () => { throw new Error('Unexpected machine RPC'); },
+      bootstrap: {
+        materializationDirectory: join(fixture, 'materializations'),
+        rootOwnershipManager: createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'target-locks') }),
+      },
+    });
+    const targetRequest = {
+      v: 1 as const, bootstrapOperationId: relationship.relationshipId,
+      owner: { kind: 'relationship' as const, relationshipId: relationship.relationshipId },
+      targetWorkspaceRefId: 'b', targetMachineId: 'm2', endpointRole: 'beta' as const,
+      policyDigest: relationship.contentPolicy.policyDigest, createIfMissing: true, seedRequestKey: 'a'.repeat(64),
+    };
+    const cap = '1'.repeat(64);
+    const ingressRefusals: string[] = [];
+    // The carrier closes its local stream when target admission refuses. The
+    // target authority and the controller's broker on either side stay real.
+    const carrier = createServer(socket => {
+      socket.once('data', () => {
+        void target.authorizeWorkspaceSyncMachineAgent({ operationId: relationship.relationshipId,
+          sourceMachineId: 'm1', targetMachineId: 'm2' }).then(
+          () => socket.end(),
+          (error: unknown) => {
+            if (error && typeof error === 'object' && 'code' in error) ingressRefusals.push(String(error.code));
+            socket.resetAndDestroy();
+          },
+        );
+      });
+    });
+    carrier.listen(0, '127.0.0.1');
+    await once(carrier, 'listening');
+    const address = carrier.address();
+    if (!address || typeof address === 'string') throw new Error('Missing fixture carrier port');
+
+    const socketPath = join(fixture, 'broker.sock');
+    const launchSecret = Buffer.alloc(32, 1);
+    const broker = await listenWorkspaceSyncBroker({ socketPath, launchSecret,
+      openExternalStream: request => controller.openExternalStream(request) });
+    const client = new WorkspaceSyncBrokerClient({ endpointPath: socketPath, brokerInstanceId: broker.brokerInstanceId,
+      launchNonce: broker.launchNonce, launchSecret, sidecarPid: process.pid });
+    let native: MutagenSessionSummaryV1 | null = null;
+    client.onCommand(async command => {
+      if (command.t === 'list') return { sessions: native ? [native] : [], nextCursor: null };
+      if (command.t === 'create') {
+        native = {
+          identifier: 'native-r1', name: 'r1', labels: command.session.labels, mode: 'two-way-safe',
+          alpha: { protocol: 'external', host: new URL(command.session.alpha).hostname, path: '', state: status.endpointStates.alpha },
+          beta: { protocol: 'external', host: new URL(command.session.beta).hostname, path: '', state: status.endpointStates.beta },
+          paused: false, status: 'watching', successfulCycles: 1, conflictCount: 0,
+        };
+        return native;
+      }
+      if (command.t === 'get') return native;
+      if (command.t === 'flush' || command.t === 'resume') {
+        // Native SendResult uses the same error frame whether stream setup
+        // fails or a refusal ends the stream after attachment.
+        try {
+          const ingress = await client.openStream(deriveWorkspaceSyncEndpointId(relationship.relationshipId, 'beta'));
+          await ingress.done;
+        } catch {
+          // The broker already owns the stream failure.
+        }
+        throw new BrokerProtocolError('engine_unavailable', 'Native command finished after a refused carrier');
+      }
+      throw new Error(`Unexpected native command: ${command.t}`);
+    });
+    const controller: WorkspaceSyncController = new WorkspaceSyncController({
+      adapter: createWorkspaceSyncMutagenAdapter({ resolveWorkspaceRef,
+        send: (command, signal, operationId) => broker.command(command, { signal, operationId }) }),
+      lifecycle: lifecycle(), localServerId: 'home', localMachineId: 'm1', resolveWorkspaceRef,
+      rootOwnershipManager: createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'source-locks') }),
+      prepareRelationshipTarget: async () => {
+        if (!carrier.listening) throw new BrokerProtocolError('peer_unavailable', 'Destination RPC is offline');
+        await target.prepareBootstrapAtTarget(targetRequest);
+      },
+      openMachineCarrierTunnel: async () => ({
+        localPort: address.port, localCapability: cap, observedPath: 'direct', close: async () => undefined,
+      }),
+    });
+    try {
+      await client.connectControl();
+      await target.prepareBootstrapAtTarget({ ...targetRequest, transientRelationship: relationship, targetBootstrap: 'use_existing' });
+      await target.releaseBootstrapAtTarget({ v: 1, bootstrapOperationId: relationship.relationshipId,
+        targetWorkspaceRefId: 'b', targetMachineId: 'm2', reason: 'relationship_committed' });
+      await controller.ensure(relationship);
+      await rename(targetRoot, join(fixture, 'original-target'));
+      await writeFile(targetRoot, 'replacement file');
+
+      const manager = new RpcHandlerManager({ scopePrefix: 'm1', encryptionMode: 'plain', logger: () => {} });
+      const unused = async (): Promise<never> => { throw new Error('Unexpected unrelated RPC'); };
+      const relationshipOwner = createWorkspaceSyncRelationshipOwner({
+        localMachineId: 'm1',
+        readProjectSnapshot: async () => snapshot,
+        mutateProjectSnapshot: unused, ensureRelationship: unused, flushRelationship: unused,
+        resumeRelationship: controller.resume.bind(controller),
+        commitRelationshipTarget: unused, terminateRelationshipRuntime: unused, waitForProjectReconciliation: unused,
+      });
+      registerMachineWorkspaceSyncRpcHandlers({ rpcHandlerManager: manager, service: {
+        controller, relationshipOwner,
+        prepareBetween: unused, readFileAtTarget: unused, observeEntryAtTarget: unused,
+        preflightHandoffTargetReplacement: unused, prepareBootstrapAtTarget: unused,
+        releaseBootstrapAtTarget: unused, inspectRetiredState: unused,
+      } });
+      const retry = () => manager.handleRequest({ method: `m1:${method}`, params: { relationshipId: relationship.relationshipId } });
+      const result = await retry();
+      expect({ result, ingressRefusals }).toMatchObject({
+        result: { errorCode: 'workspace_root_unsafe' },
+        ingressRefusals: ['root_changed'],
+      });
+      await expect(retry()).resolves.toMatchObject({ errorCode: 'workspace_root_unsafe' });
+      await expect(readFile(targetRoot, 'utf8')).resolves.toBe('replacement file');
+      await new Promise<void>((resolve, reject) => carrier.close(error => error ? reject(error) : resolve()));
+      await expect(retry()).resolves.toMatchObject({ errorCode: 'peer_unavailable' });
+    } finally {
+      await controller.shutdown();
+      await client.close();
+      await broker.close();
+      if (carrier.listening) await new Promise<void>((resolve, reject) => carrier.close(error => error ? reject(error) : resolve()));
+      await target.releaseAllRetainedBootstraps();
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
+
   it('resolves each admitted endpoint fact once before staging a reviewed effect', async () => {
     const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-resolution-facts-'));
     const sourceRoot = join(fixture, 'source');
@@ -597,10 +740,19 @@ describe('WorkspaceSyncController', () => {
   });
 
   it('projects accepted Sync preparation and queued flush, settling a clean watcher without material custody', async () => {
+    let startPreparation!: () => void;
+    let finishPreparation!: () => void;
+    let startFlush!: () => void;
+    const preparationStarted = new Promise<void>(resolve => { startPreparation = resolve; });
+    const preparation = new Promise<void>(resolve => { finishPreparation = resolve; });
+    const flushStarted = new Promise<void>(resolve => { startFlush = resolve; });
     let release!: () => void;
     const completion = new Promise<void>(resolve => { release = resolve; });
     const controller = new WorkspaceSyncController({
-      adapter: completeAdapter({ flush: async () => { await completion; return status; } }),
+      adapter: completeAdapter({
+        ensure: async () => { startPreparation(); await preparation; return status; },
+        flush: async () => { startFlush(); await completion; return status; },
+      }),
       lifecycle: lifecycle(), rootOwnershipManager: rootOwnership(), localMachineId: 'm1',
       resolveWorkspaceRef: fixtureWorkspaceRef, resolveAllRelationshipDefinitions: () => [definition],
     });
@@ -608,14 +760,17 @@ describe('WorkspaceSyncController', () => {
     const unsubscribe = controller.activity.subscribe(() => edges.push(true));
     try {
       const preparing = controller.ensure(definition);
+      await preparationStarted;
       expect(await controller.activity.read()).toMatchObject({ coverage: 'complete', items: expect.arrayContaining([
         expect.objectContaining({ category: 'sync', state: 'active' }),
       ]) });
+      finishPreparation();
       await preparing;
       expect(await controller.activity.read()).toMatchObject({ coverage: 'complete', items: [
         { category: 'sync', ownerRef: 'r1', state: 'settled' },
       ] });
       const flushing = controller.flush('r1');
+      await flushStarted;
       expect(await controller.activity.read()).toMatchObject({ items: [
         { category: 'sync', ownerRef: 'r1', state: 'active' },
       ] });
@@ -629,7 +784,7 @@ describe('WorkspaceSyncController', () => {
       await controller.shutdown();
       expect(await controller.activity.read()).toMatchObject({ coverage: 'unknown' });
       expect(edges.length).toBeGreaterThan(edgesBeforeShutdown);
-    } finally { release(); unsubscribe(); await controller.shutdown(); }
+    } finally { finishPreparation(); release(); unsubscribe(); await controller.shutdown(); }
   });
 
   it('cannot prove Sync inactivity without its current relationship scope', async () => {
@@ -1914,6 +2069,10 @@ describe('WorkspaceSyncController', () => {
       expect(pause).toHaveBeenCalledWith('r1');
       expect(pause).toHaveBeenCalledWith('r2');
       await expect(controller.flush('r2')).rejects.toMatchObject({ code: 'workspace_root_ownership_lost' });
+      expect(await controller.rehydrateFromSettings([definition, second])).toEqual(expect.arrayContaining([
+        expect.objectContaining({ relationshipId: 'r1', state: 'paused', errorCode: 'workspace_root_ownership_lost' }),
+        expect.objectContaining({ relationshipId: 'r2', state: 'paused', errorCode: 'workspace_root_ownership_lost' }),
+      ]));
       expect(flush).not.toHaveBeenCalled();
     } finally {
       await controller.shutdown();
@@ -2056,11 +2215,20 @@ describe('WorkspaceSyncController', () => {
       resolveWorkspaceRef: (id) => id === 'a'
         ? { serverId: sourceServerId, machineId: 'm1', rootPath: sourceRoot }
         : { serverId: 'home-a', machineId: 'm2', rootPath: '/remote/b' },
-      prepareRelationshipTarget: async () => {
+      prepareRelationshipTarget: async (_definition, _signal, _preparation, _admitted, seedRequestKey = '') => {
+        // Only the value this copy's prepare carried opens its files; a request with another one is refused.
         await expect(controller.withAuthorizedSourceSeedExport({
           operationId: definition.relationshipId,
           sourceWorkspaceRefId: definition.alphaWorkspaceRefId,
           targetMachineId: 'm2',
+          seedRequestKey: 'a'.repeat(64),
+          contentPolicy: definition.contentPolicy,
+        }, exportSource)).rejects.toMatchObject({ code: 'target_unavailable' });
+        await expect(controller.withAuthorizedSourceSeedExport({
+          operationId: definition.relationshipId,
+          sourceWorkspaceRefId: definition.alphaWorkspaceRefId,
+          targetMachineId: 'm2',
+          seedRequestKey,
           contentPolicy: definition.contentPolicy,
         }, exportSource)).resolves.toBe(await realpath(sourceRoot));
         sourceServerId = 'home-b';
@@ -2068,6 +2236,7 @@ describe('WorkspaceSyncController', () => {
           operationId: definition.relationshipId,
           sourceWorkspaceRefId: definition.alphaWorkspaceRefId,
           targetMachineId: 'm2',
+          seedRequestKey,
           contentPolicy: definition.contentPolicy,
         }, exportSource)).rejects.toMatchObject({ code: 'workspace_machine_not_enrolled' });
         sourceServerId = 'home-a';
@@ -2075,6 +2244,7 @@ describe('WorkspaceSyncController', () => {
           operationId: definition.relationshipId,
           sourceWorkspaceRefId: definition.alphaWorkspaceRefId,
           targetMachineId: 'wrong-machine',
+          seedRequestKey,
           contentPolicy: definition.contentPolicy,
         }, exportSource)).rejects.toMatchObject({ code: 'target_unavailable' });
       },
@@ -2089,9 +2259,53 @@ describe('WorkspaceSyncController', () => {
         operationId: 'not-active',
         sourceWorkspaceRefId: definition.alphaWorkspaceRefId,
         targetMachineId: 'm2',
+        seedRequestKey: 'a'.repeat(64),
         contentPolicy: definition.contentPolicy,
       }, exportSource)).rejects.toMatchObject({ code: 'relationship_not_ready' });
       expect(exportSource).toHaveBeenCalledOnce();
+    } finally {
+      await controller.shutdown();
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
+
+  it('announces a remote handoff copy before scanning its admitted source', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-handoff-copy-progress-'));
+    const rootOwnershipManager = createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'locks') });
+    const sourcePath = join(fixture, 'source');
+    const operation = { v: 1 as const, operationId: 'handoff-copy', controllerMachineId: 'm1',
+      alphaWorkspaceRefId: 'a', betaWorkspaceRefId: 'b', contentPolicy: definition.contentPolicy };
+    const controller = new WorkspaceSyncController({
+      adapter: completeAdapter(), lifecycle: lifecycle(), localServerId: 'home-a', localMachineId: 'm1',
+      resolveWorkspaceRef: id => id === 'a'
+        ? { serverId: 'home-a', machineId: 'm1', rootPath: sourcePath }
+        : { serverId: 'home-a', machineId: 'm2', rootPath: join(fixture, 'target') },
+      rootOwnershipManager,
+    });
+    try {
+      await mkdir(sourcePath);
+      await writeFile(join(sourcePath, 'readme.txt'), 'workspace bytes');
+      const sourceFence = await rootOwnershipManager.tryAcquire({ ownerId: operation.operationId,
+        canonicalRoot: sourcePath, operation: 'handoff' });
+      if ('kind' in sourceFence) throw new Error('Copy fixture could not acquire its source root');
+      try {
+        const transitions: string[] = [];
+        const exportSource = async (root: string) => {
+          transitions.push('source scan');
+          return readFile(join(root, 'readme.txt'), 'utf8');
+        };
+        await controller.withSourceSeedAuthorization(operation, [sourceFence], async seedRequestKey => {
+          const request = { operationId: operation.operationId, sourceWorkspaceRefId: 'a',
+            targetMachineId: 'm2', seedRequestKey, contentPolicy: operation.contentPolicy };
+          await expect(controller.withAuthorizedSourceSeedExport({ ...request, targetMachineId: 'm3' }, exportSource))
+            .rejects.toMatchObject({ code: 'target_unavailable' });
+          expect(transitions).toEqual([]);
+          await expect(controller.withAuthorizedSourceSeedExport(request, exportSource)).resolves.toBe('workspace bytes');
+          expect(transitions).toEqual(['copy started', 'source scan']);
+        }, { onCopyStarted: () => { transitions.push('copy started'); } });
+      } finally {
+        await sourceFence.release();
+      }
     } finally {
       await controller.shutdown();
       await rm(fixture, { recursive: true, force: true });
@@ -2125,10 +2339,10 @@ describe('WorkspaceSyncController', () => {
       const request = { operationId: operation.operationId, sourceWorkspaceRefId: source.id,
         targetMachineId: target.machineId, contentPolicy: operation.contentPolicy };
       try {
-        await controller.withSourceSeedAuthorization(operation, [guest], async () => {
+        await controller.withSourceSeedAuthorization(operation, [guest], async seedRequestKey => {
           const exportSource = (canonicalRoot: string) => readFile(join(canonicalRoot, 'seed.txt'), 'utf8');
-          await expect(controller.withAuthorizedSourceSeedExport(request, exportSource)).resolves.toBe('guest bytes');
-          await expect(controller.withAuthorizedSourceSeedExport({ ...request, sourceWorkspaceRefId: 'b' }, exportSource))
+          await expect(controller.withAuthorizedSourceSeedExport({ ...request, seedRequestKey }, exportSource)).resolves.toBe('guest bytes');
+          await expect(controller.withAuthorizedSourceSeedExport({ ...request, seedRequestKey, sourceWorkspaceRefId: 'b' }, exportSource))
             .rejects.toMatchObject({ code: 'target_unavailable' });
         }, { managedSource: { workspace: source, ownership: guest } });
       } finally {
@@ -2167,8 +2381,8 @@ describe('WorkspaceSyncController', () => {
       } },
       lifecycle: lifecycle(), localServerId: 'home-a', localMachineId: 'm1', rootOwnershipManager: hostRoots,
       resolveWorkspaceRef: id => id === source.id ? source : { serverId: 'home-a', machineId: 'm1', rootPath: root },
-      prepareRelationshipTarget: async () => {
-        const request = { operationId: link.relationshipId, sourceWorkspaceRefId: source.id, targetMachineId: 'm1', contentPolicy: link.contentPolicy };
+      prepareRelationshipTarget: async (_definition, _signal, _preparation, _admitted, seedRequestKey = '') => {
+        const request = { operationId: link.relationshipId, sourceWorkspaceRefId: source.id, targetMachineId: 'm1', seedRequestKey, contentPolicy: link.contentPolicy };
         const read = (canonicalRoot: string) => readFile(join(canonicalRoot, 'seed.txt'), 'utf8');
         // Without the guest's own custody the controller's folder at the same path must never be read instead.
         await expect(controller.withAuthorizedSourceSeedExport(request, read)).rejects.toMatchObject({ code: 'workspace_machine_not_enrolled' });
@@ -3224,7 +3438,7 @@ describe('WorkspaceSyncController', () => {
       targetMachineId: 'm2',
       endpointRole: 'beta',
       policyDigest: enabled.contentPolicy.policyDigest,
-      createIfMissing: true,
+      createIfMissing: true, seedRequestKey: 'a'.repeat(64),
       targetBootstrap: 'use_existing',
     });
     await initialAuthority.releaseBootstrapAtTarget({
@@ -3244,7 +3458,7 @@ describe('WorkspaceSyncController', () => {
       targetMachineId: 'm2',
       endpointRole: 'beta',
       policyDigest: disabled.contentPolicy.policyDigest,
-      createIfMissing: true,
+      createIfMissing: true, seedRequestKey: 'a'.repeat(64),
       targetBootstrap: 'use_existing',
     });
     await initialAuthority.releaseBootstrapAtTarget({
@@ -3279,7 +3493,7 @@ describe('WorkspaceSyncController', () => {
         targetMachineId: 'm2',
         endpointRole: 'beta',
         policyDigest: relationship.contentPolicy.policyDigest,
-        createIfMissing: true,
+        createIfMissing: true, seedRequestKey: 'a'.repeat(64),
       })
     ));
     const adapter = completeAdapter({
@@ -3407,7 +3621,7 @@ describe('WorkspaceSyncController', () => {
 
     await controller.flush(definition.relationshipId);
 
-    expect(events).toEqual(['fence', 'target', 'fence', 'start', 'ensure', 'start', 'flush']);
+    expect(events).toEqual(['start', 'fence', 'target', 'fence', 'ensure', 'flush']);
     await controller.shutdown();
   });
 
@@ -3507,12 +3721,16 @@ describe('WorkspaceSyncController', () => {
         return nativeSession;
       } }), lifecycle: lifecycle(), rootOwnershipManager: createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'locks') }),
       localMachineId: 'm1', openMachineCarrierTunnel, resolveWorkspaceRef,
+      prepareRelationshipTarget: async () => kind === 'machine'
+        ? { targetCustody: { machineId: 'm2', custodianAccountId: 'retained-owner' } }
+        : undefined,
     });
     try {
       await controller.ensure(definition);
       const stream = await controller.openExternalStream({ endpointId: deriveWorkspaceSyncEndpointId('r1', 'beta') });
       expect(openMachineCarrierTunnel).toHaveBeenCalledWith(expect.objectContaining({
         operationId: 'r1', sourceMachineId: 'm1', targetMachineId: 'm2', flow: 'workspace_sync',
+        ...(kind === 'machine' ? { targetCustodianAccountId: 'retained-owner' } : {}),
       }), undefined);
       const echoed = once(stream, 'data') as Promise<[Buffer]>;
       stream.write(Buffer.from('native-tunnel-loopback'));

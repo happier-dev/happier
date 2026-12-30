@@ -13,6 +13,7 @@ import { useActiveServerAccountScope, useServerScopedMachine } from '@/sync/stor
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useSessionTranscriptSource } from './source/SessionTranscriptSourceContext';
+import { useSessionViewerSourceAccountScope } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import {
     EMPTY_MESSAGE_IDS,
     EMPTY_MESSAGES_BY_ID,
@@ -21,6 +22,8 @@ import type {
     ChatListInternalProps,
     ChatListProps,
 } from '@/components/sessions/transcript/chatListTypes';
+import { resolveWaitingTranscriptPlanMessage, useWaitingTranscriptPlan } from '@/components/sessions/pendingNavigation/useTranscriptPendingNavigationLanding';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useTranscriptSessionCommon } from '@/components/sessions/transcript/transcriptSessionCommon';
 import { useStableValueBySignature } from '@/components/sessions/transcript/items/stableValueBySignature';
 import { preloadEnrichedMarkdownRuntime } from '@/components/markdown/enriched/preloadEnrichedMarkdownRuntime';
@@ -30,17 +33,21 @@ import { useTranscriptRootDerivedItems } from '@/components/sessions/transcript/
 import { normalizeTranscriptTurnToolCallsGroupStrategy } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
 import { useTranscriptPlanSteps } from '@/components/sessions/transcript/planSteps/useTranscriptPlanSteps';
 import { useTranscriptMarkerInputs } from '@/components/sessions/transcript/markers/useTranscriptMarkerInputs';
-import { projectTranscriptTurnEnds } from '@/components/sessions/transcript/markers/transcriptMarkers';
 import { useTranscriptRootNavigationState } from '@/components/sessions/transcript/navigation/useTranscriptRootNavigationState';
 import { useTranscriptRootPendingRequests } from '@/components/sessions/transcript/items/useTranscriptRootPendingRequests';
 import { useTranscriptRootRollbackActions } from '@/components/sessions/transcript/items/useTranscriptRootRollbackActions';
+import { projectUiSessionRuntimeAwareness } from '@/sync/domains/session/attention/runtimePresentation';
 import { useTranscriptRootThinkingState } from '@/components/sessions/transcript/thinking/useTranscriptRootThinkingState';
 import { useTranscriptRootMessages } from '@/components/sessions/transcript/items/useTranscriptRootMessages';
 import {
     resolveTranscriptEventEmphasisByMessageId,
     resolveTranscriptHostWakeCountByMessageId,
 } from '@/components/sessions/transcript/events/transcriptEventEmphasis';
-import { resolveTranscriptRuntimeIssueRepeatCountByMessageId } from '@/components/sessions/transcript/events/runtimeIssueRepeatProjection';
+import {
+    resolveTranscriptRuntimeIssueRepeatCountByMessageId,
+    type TranscriptRuntimeIssueRepeatCountByMessageId,
+} from '@/components/sessions/transcript/events/runtimeIssueRepeatProjection';
+import type { TranscriptMessageSelectionProviderProps } from '@/components/sessions/transcript/messageSelection/TranscriptMessageSelectionContext';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import type { Message } from "@happier-dev/session-core/messages";
 import { isRecoveredHistoryTranscriptObservation } from "@happier-dev/session-core/messages";
@@ -113,7 +120,17 @@ function buildNumericRecordSignature(record: Readonly<Record<string, number>>): 
     return signature;
 }
 
-export function useChatListRootState(props: ChatListProps) {
+type ChatListRootState = Readonly<{
+    boundary: Required<Pick<TranscriptMessageSelectionProviderProps, 'sessionId' | 'eligibleMessageIdsInOrder'>> & {
+        key: ChatListProps['sessionSurfaceKey'];
+        selectionEnabled: boolean;
+    };
+    pluginMessageActionHost: PluginMessageActionHost | null;
+    runtimeIssueRepeatCountByMessageId: TranscriptRuntimeIssueRepeatCountByMessageId;
+    internalProps: ChatListInternalProps;
+}>;
+
+export function useChatListRootState(props: ChatListProps): ChatListRootState {
     const sessionSurfaceKey = props.sessionSurfaceKey;
     const currentUiContextReader = useOptionalCurrentUiContextReader();
     const destinationNavigation = usePluginSurfaceDestinationNavigationBinding();
@@ -122,10 +139,13 @@ export function useChatListRootState(props: ChatListProps) {
         forkAwareMessageDescriptors,
         forkedTranscriptEnabled,
         isLoaded,
+        turnEnds,
         messageIdsOldestFirst,
         messagesById,
-    } = useTranscriptRootMessages(props.session.id);
-    const { messages: pendingMessages, discarded: discardedPendingMessages } = useSessionPendingMessages(props.session.id);
+    } = useTranscriptRootMessages(props.session.id, { turns: props.session.sessionTurns?.turns });
+    const pendingScope = useSessionViewerSourceAccountScope();
+    const { messages: pendingMessages, discarded: discardedPendingMessages } =
+        useSessionPendingMessages(props.session.id, undefined, pendingScope);
     const sessionServerId = usePreferredServerIdForSession({
         serverId: props.session.serverId,
         sessionId: props.session.id,
@@ -143,8 +163,6 @@ export function useChatListRootState(props: ChatListProps) {
     const toolViewTimelineChromeMode = transcriptSessionCommon.toolChrome.toolViewTimelineChromeMode;
 
     const activeServerAccountScope = useActiveServerAccountScope();
-    const sessionTurns = props.session.sessionTurns?.turns;
-    const turnEnds = React.useMemo(() => projectTranscriptTurnEnds(sessionTurns), [sessionTurns]);
     const {
         sessionMessagePins,
         setRailHistoryDemand,
@@ -328,12 +346,16 @@ export function useChatListRootState(props: ChatListProps) {
         sessionMetadataSignature,
     });
     // The shell Session does not move with thinking (it changes several times a turn); this list reads it live.
-    const liveThinkingScope = React.useMemo(
+    const liveSessionScope = React.useMemo(
         () => ({ sessions: [props.session.id] as const }),
         [props.session.id],
     );
-    const liveSessionThinking = useStorage((state) => state.sessions[props.session.id]?.thinking, liveThinkingScope);
+    const liveSessionThinking = useStorage((state) => state.sessions[props.session.id]?.thinking, liveSessionScope);
     const sessionThinking = (liveSessionThinking ?? props.session.thinking) === true;
+    const sessionWorking = useStorage(
+        (state) => projectUiSessionRuntimeAwareness(state.sessions[props.session.id] ?? props.session).working,
+        liveSessionScope,
+    );
     const activeThinkingMessageId = useTranscriptRootThinkingState({
         latestCommittedActivityKey,
         sessionId: props.session.id,
@@ -385,6 +407,12 @@ export function useChatListRootState(props: ChatListProps) {
         runtimeIssueRepeatCountsSignature,
     );
     const interaction = transcriptSource.useInteraction();
+    const waitingPlan = useWaitingTranscriptPlan(
+        normalizeSessionAddress(sessionServerId ?? transcriptSource.serverId, props.session.id),
+        transcriptSource.kind === 'app' && interaction.canApprovePermissions,
+    );
+    const waitingPlanMessageId = React.useMemo(() => waitingPlan
+        ? resolveWaitingTranscriptPlanMessage(waitingPlan, messagesById) : null, [messagesById, waitingPlan]);
     // Trigger Runs that fired from this Session's turn ends, read through the one Account Run owner, so a
     // Run that wrote no turn (Keep going checked done) still gets its fold (07 U9).
     const originRuns = useSessionManagedWorkflowRuns({
@@ -609,6 +637,7 @@ export function useChatListRootState(props: ChatListProps) {
             sessionSurfaceKey,
             sessionActive: props.session.active === true,
             sessionThinking,
+            sessionWorking,
             groupingMode,
             forkedTranscriptEnabled,
             items: groupedItems,
@@ -626,15 +655,19 @@ export function useChatListRootState(props: ChatListProps) {
             forkMessageMetadataById: forkAwareMessageDescriptors?.metadataByMessageId ?? null,
             committedMessagesCount: messageIdsOldestFirst.length,
             latestCommittedActivityKey,
+            waitingPlan,
+            waitingPlanMessageId,
             activeThinkingMessageId,
             rollbackActionsByMessageId,
             isLoaded,
             approvalRequests: props.approvalRequests,
             interaction,
             jumpToSeq: props.jumpToSeq ?? null,
+            jumpToSeqAtOrBefore: props.jumpToSeqAtOrBefore,
             jumpToMessageId: props.jumpToMessageId ?? null,
             followBottomIntentKey: props.followBottomIntentKey ?? null,
             onJumpLanded: props.onJumpLanded,
+            onFirstPaintRevealed: props.onFirstPaintRevealed,
             onViewportChange: props.onViewportChange,
             onEditPendingMessage: props.onEditPendingMessage,
             onDismissExternalSessionOperation,
@@ -651,7 +684,7 @@ export function useChatListRootState(props: ChatListProps) {
             messageDisplayCommon: transcriptSessionCommon.messageDisplay,
             toolChromeCommon,
             toolRouteCommon: transcriptSessionCommon.toolRoute,
-        } satisfies ChatListInternalProps,
+        },
     };
 }
 

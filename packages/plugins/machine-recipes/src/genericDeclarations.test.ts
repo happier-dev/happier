@@ -21,6 +21,11 @@ it('shows the reviewed package choice without empty editors for unrelated manage
   expect(fields({ package: { manager: 'brew', brew: { name: 'hello', kind: 'formula' } } })).toEqual([
     'package.manager', 'package.brew.name', 'package.brew.version', 'package.brew.kind',
   ]);
+  const winget = resolveEffectiveInputFields({ inputHints }, { package: { manager: 'winget', winget: { name: 'Google.Chrome' } } });
+  expect(winget).toEqual(expect.arrayContaining([
+    expect.objectContaining({ path: 'package.winget.source', required: true }),
+    expect.objectContaining({ path: 'package.winget.scope', required: false }),
+  ]));
 });
 
 it('publishes exact-package software and the bot-owned browser bundle through the existing data families', () => {
@@ -48,14 +53,17 @@ it('admits exact native identities and pins, rejecting empty, ambiguous and exec
     { brew: [{ name: 'jq', kind: 'formula' }] },
     { winget: [{ name: 'Google.Chrome', source: 'winget', scope: 'user' }] },
     { package: { manager: 'apt', apt: { name: 'jq' } } },
+    { package: { manager: 'apt', apt: { name: 'jq' }, winget: { name: '', source: '' } } },
     { package: { manager: 'dnf', dnf: { name: 'jq', version: '1.7.1-1.fc41' } } },
     { package: { manager: 'brew', brew: { name: 'jq', kind: 'formula' } } },
-    { package: { manager: 'winget', winget: { name: 'Google.Chrome' } } },
+    { package: { manager: 'winget', winget: { name: 'Google.Chrome', source: 'winget' } } },
     { package: { manager: 'apt', apt: { name: 'jq' }, brew: { name: '', version: '' } } },
   ]) expect(isValidPluginJsonSchemaValue(schema, input)).toBe(true);
   for (const input of [{}, { apt: [] }, { brew: [{ name: 'jq' }] },
     { winget: [{ name: 'Google Chrome', source: 'winget', scope: 'user' }] },
     { winget: [{ name: 'Google.Chrome', scope: 'user' }] },
+    { package: { manager: 'winget', winget: { name: 'Google.Chrome' } } },
+    { package: { manager: 'winget', winget: { name: 'Google.Chrome', source: '' } } },
     { apt: [{ name: '--option' }] }, { apt: [{ name: 'jq', version: '1;native-command' }] },
     { apt: [{ name: 'jq', executable: 'native-command' }] }, { command: 'native-command' },
     { package: { manager: 'apt', apt: { name: 'jq' } }, apt: [{ name: 'jq' }] },

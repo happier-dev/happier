@@ -151,7 +151,10 @@ describe('shared Team defaults through New Session', () => {
             const machineChoice = rootStep.sections.flatMap(section => 'options' in section ? section.options : [])
                 .find(option => option.id === machineProfile.id);
             expect(machineChoice?.label).toContain(machineProfile.name);
-            expect(readNewSessionDraftFromRepository({ scope, draftId: opened.draftId })).not.toHaveProperty('approvalProfileId');
+            await act(async () => simple().promptStore.setPrompt('Continue the Project task'));
+            await vi.waitFor(() => expect(readNewSessionDraftFromRepository({ scope, draftId: opened.draftId })?.primaryTeamId).toBe(team.id));
+            const saved = readNewSessionDraftFromRepository({ scope, draftId: opened.draftId });
+            expect(saved).not.toHaveProperty('approvalProfileId');
         } finally {
             sourceArrival.resolve();
             await model.unmount();
@@ -247,7 +250,9 @@ describe('shared Team defaults through New Session', () => {
                 .toEqual([label !== 'Work', label !== 'Work']);
             expect(simple().profilePopover?.selectionAccessibilityLabel).toBe(label === 'Work' ? undefined
                 : 'newSession.wizardSection.startAs: newSession.wizardSection.profile, projects.sessionDefaults.notShared');
-            await act(async () => { await vi.waitFor(() => expect(sections()[0]!.options[2]!.subtitle).toBe('projects.sessionDefaults.notShared')); });
+            await act(async () => { await vi.waitFor(() => expect(sections()[0]!.options[2]!.subtitle).toBe(
+                'projects.sessionDefaults.notShared · projects.sessionDefaults.projectCrewRecovery',
+            )); });
             // Sections still loading have no rows yet.
             const laterIds = () => sections().slice(1).flatMap(section => (section.options ?? []).map(option => option.id));
             expect(laterIds()).not.toContain('crew:crew-web');
@@ -372,6 +377,104 @@ describe('shared Team defaults through New Session', () => {
             expect(prepared.input.approvalProfileId).toBeUndefined();
         } finally { await model.unmount(); }
     });
+    it('reopens No primary Team with its retained Team row and defaults', async () => {
+        const home = await network.addHome('https://clear-primary-team.test', 'member');
+        const scope = { serverId: home.id, accountId: 'member' };
+        const draftId = 'cleared-primary-team';
+        const agentTargetKey = 'agent:happier.agent.claude/claude';
+        const modelId = 'sonnet';
+        const approvalProfileId = 'team-approval';
+        const team = teamSummaryFixture({ viewerRole: 'member', policy: teamPolicyFixture({
+            sessionCreationPolicy: 'team_default', externalSharingPolicy: 'team_admins_only', managedDefaultsStatus: 'available',
+            managedDefaults: { groups: {}, team: {
+                approvalProfileId,
+                modelByAgentTargetKey: { [agentTargetKey]: SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 1,
+                    ref: { agentTargetKey, providerConnectionId: null, modelId } }) },
+            } },
+        }) });
+        const defaultGrant = { accessLevel: 'edit', canApprovePermissions: false } as const;
+        const settings = { ...settingsDefaults, useEnhancedSessionWizard: false };
+        const accountSettings = createAccountSettingsHttpBoundary({ serverUrl: home.serverUrl,
+            initialAccounts: [{ accountId: scope.accountId, snapshot: { content: { t: 'plain', v: settings }, version: 1 } }] });
+        network.setHttpResponder(async (input, init) => {
+            const response = accountSettings.handle(input, init);
+            if (response) return response;
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ features: { teams: { enabled: true } } }));
+            if (path === '/v1/teams/list') return Response.json({ items: [team], nextCursor: null });
+            if (path === '/v1/teams/get') return Response.json(team);
+            if (path === '/v1/session-access/principals/resolve') {
+                const { creationTeamId } = JSON.parse(String(init?.body ?? '{}')) as { creationTeamId?: string };
+                return Response.json({ v: 1, principals: [], ...(creationTeamId === team.id ? { creationDecision: {
+                    v: 1, teamId: team.id, teamName: team.name, requiredByPolicy: false,
+                    defaultGrant, externalSharingPolicy: 'team_admins_only',
+                } } : {}) });
+            }
+            return null;
+        });
+        await upsertAndActivateServer({ serverUrl: home.serverUrl });
+        await restoreConnectionToActiveServer({ token: home.token });
+        await vi.waitFor(() => expect(storage.getState().settingsScope).toEqual(scope));
+        storage.getState().applySettingsLocal(settings);
+        storage.getState().applyMachines([createMachineFixture({ id: 'machine-1', active: true, storageMode: 'plain' })], false,
+            { sourceServerId: home.id });
+        storage.getState().applyAuthoringMemory({ recentMachinePaths: [{ machineId: 'machine-1', path: '/repo' }] });
+
+        let model = await renderHook(() => useNewSessionScreenModel({ draftId }));
+        const editor = () => {
+            const current = model.getCurrent();
+            if (current.variant !== 'simple') throw new Error('Expected the simple composer');
+            const access = current.simpleProps.agentInputExtraActionChips?.find(chip => chip.key === 'session-access');
+            const render = access?.collapsedContentPopover?.renderContent;
+            if (typeof render !== 'function') throw new Error('Expected the access editor');
+            const element = render({ requestClose: () => {}, maxHeight: 600 });
+            if (!React.isValidElement<SessionAccessEditorProps>(element)) throw new Error('Expected the access editor element');
+            return element;
+        };
+        await vi.waitFor(() => expect(React.isValidElement(editor())).toBe(true));
+        let sheet: Awaited<ReturnType<typeof renderScreen>> | null = await renderScreen(editor());
+        try {
+            await vi.waitFor(() => expect(editor().props.model.context?.options).toContainEqual(expect.objectContaining({ teamId: team.id })));
+            // Added by mistake and removed again: the draft is private, without a primary Team.
+            const current = model.getCurrent();
+            if (current.variant !== 'simple') throw new Error('Expected the simple composer');
+            await act(async () => current.simpleProps.promptStore.setPrompt('A private task'));
+            await act(async () => editor().props.actions.addPrincipal({ kind: 'team', teamId: team.id }));
+            await act(async () => { await vi.waitFor(() => expect(readNewSessionDraftFromRepository({ scope, draftId })?.primaryTeamId).toBe(team.id)); });
+            await act(async () => editor().props.actions.requestRemove({ kind: 'team', teamId: team.id }));
+            await act(async () => { await vi.waitFor(() => expect(readNewSessionDraftFromRepository({ scope, draftId })?.primaryTeamId).toBeNull()); });
+            expect(readNewSessionDraftFromRepository({ scope, draftId })?.access?.grants ?? []).toEqual([]);
+            expect(editor().props.model.context?.primaryTeamId).toBeNull();
+
+            await act(async () => editor().props.actions.setContext(team.id));
+            await vi.waitFor(() => expect(editor().props.model.context?.confirmation?.teamId).toBe(team.id));
+            await act(async () => editor().props.actions.confirmContext());
+            expect(editor().props.model.context?.primaryTeamId).toBe(team.id);
+            await act(async () => editor().props.actions.setContext(null));
+            expect(editor().props.model.context?.confirmation?.teamId).toBeNull();
+            await act(async () => editor().props.actions.confirmContext());
+            expect(editor().props.model.context?.primaryTeamId).toBeNull();
+            expect(editor().props.model.grants.map(({ principal }) => principal.ref)).toEqual([{ kind: 'team', teamId: team.id }]);
+
+            await sheet?.unmount();
+            sheet = null;
+            await model.unmount();
+            const saved = readNewSessionDraftFromRepository({ scope, draftId });
+            expect.soft(saved?.primaryTeamId).toBeNull();
+            expect(saved?.access?.grants).toEqual([{ subject: { kind: 'team', teamId: team.id }, ...defaultGrant }]);
+            model = await renderHook(() => useNewSessionScreenModel({ draftId }));
+            await vi.waitFor(() => expect(model.getCurrent().managedDefaults?.approvalProfileId?.value).toBe(approvalProfileId));
+            expect(editor().props.model.context?.primaryTeamId).toBeNull();
+            expect(editor().props.model.grants.map(({ principal }) => principal.ref)).toEqual([{ kind: 'team', teamId: team.id }]);
+            const reopened = model.getCurrent();
+            if (reopened.variant !== 'simple') throw new Error('Expected the reopened simple composer');
+            expect(reopened.simpleProps.modelMode).toBe(modelId);
+        } finally {
+            await sheet?.unmount();
+            await model.unmount();
+        }
+    });
+
     it.each<{ late: boolean; override: boolean; blank?: boolean }>([{ late: false, override: true }, { late: true, override: true },
         { late: false, override: false }, { late: true, override: false },
         { late: false, override: false, blank: true }])('restores explicit placement=$override and Team label with late snapshot=$late blank=$blank', async ({ late, override, blank }) => {
@@ -419,6 +522,9 @@ describe('shared Team defaults through New Session', () => {
         if (!React.isValidElement<SessionAccessEditorProps>(editor)) throw new Error('Expected access editor element');
         if (!blank) await act(async () => simple().promptStore.setPrompt('Continue the Team task'));
         await act(async () => editor.props.actions.addPrincipal({ kind: 'team', teamId: 'team-1' }));
+        // Sharing with one Team, without touching Primary Team, still makes it primary.
+        if (!blank) await act(async () => { await vi.waitFor(() => expect(readNewSessionDraftFromRepository({ scope,
+            draftId: `shared-team-${late}-${override}-false` })?.primaryTeamId).toBe('team-1')); });
         if (late) {
             expect(simple().selectedMachineId).toBe('machine-1');
             await act(async () => { publish(); });

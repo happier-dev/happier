@@ -1,4 +1,5 @@
 import { openAccountScopedStoredContentWithHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { homeDomainReadResponseError } from '@/sync/api/home/homeDomainHttpFailure';
 import type { AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV1Schema,
   PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1, openProviderConnectionsContentV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -9,7 +10,7 @@ export async function fetchAccountEncryptionProviderConnectionsMigrationCandidat
   storage: AccountScopedStorageContext; request(path: string, init?: RequestInit): Promise<Response>;
 }>): Promise<AccountEncryptionProviderConnectionsMigrationCandidate | undefined> {
   const response = await params.request(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, { method: 'GET' });
-  if (!response.ok) throw new Error('Provider catalog migration census is unavailable');
+  if (!response.ok) throw await homeDomainReadResponseError(response, 'Provider catalog migration census is unavailable');
   const row = ProviderConnectionsRowReadResponseV1Schema.parse(await response.json());
   if (row.status === 'absent') return undefined;
   if (row.status === 'deleted') return { revision: row.revision, catalog: null };

@@ -7,7 +7,6 @@ import {
     resolveSessionOwnerMetadataModeV1,
     validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1,
     validateSessionOwnerMetadataEnvelopeForAccountModeV1,
-    type OpenSessionOwnerMetadataCiphertextV1Result,
     type SessionOwnerMetadataEnvelopeV1,
     type SessionSharedMetadataV1,
 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -75,7 +74,8 @@ export function readSessionLayout1OwnerMetadata(params: Readonly<{
     /** The containing finite Account read has already bound this material to its identity. */
     readAccountMaterial?: () => AccountScopedContentCryptoMaterial | null;
     /** A finite list read can reuse the same owner-domain key across its validated ciphertexts. */
-    openAccountOwnerMetadata?: (material: AccountScopedContentCryptoMaterial, ciphertext: string) => OpenSessionOwnerMetadataCiphertextV1Result;
+    openAccountOwnerMetadata?: (material: AccountScopedContentCryptoMaterial, ciphertext: string) => ReturnType<ReturnType<typeof createSessionOwnerMetadataResultOpenerV1>>;
+    onStoredOwnerMetadata?: (value: unknown) => void;
     credentials: AuthCredentials;
     composerOptionsInput?: ComposerOptionsInputV1 | null;
     composerOptionsGrant?: ApiTokenGrantV1 | null;
@@ -116,7 +116,7 @@ export function readSessionLayout1OwnerMetadata(params: Readonly<{
         };
     }
 
-    if (ownerMetadataMode === 'e2ee' && params.previousProjection?.canReuse?.(params)) return params.previousProjection;
+    if (ownerMetadataMode === 'e2ee' && !params.onStoredOwnerMetadata && params.previousProjection?.canReuse?.(params)) return params.previousProjection;
 
     const validated = params.ownerMetadataAdmission === 'stored'
         ? validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1({
@@ -153,9 +153,10 @@ export function readSessionLayout1OwnerMetadata(params: Readonly<{
         // sending the parsed envelope through the raw-input reader again.
         const opened = params.openAccountOwnerMetadata
             ? params.openAccountOwnerMetadata(material, ciphertext)
-            : createSessionOwnerMetadataResultOpenerV1(material)(ciphertext);
+            : createSessionOwnerMetadataResultOpenerV1(material)(ciphertext, params.onStoredOwnerMetadata !== undefined);
         if (!opened.ok) return { kind: 'unavailable', reason: opened.reason };
         ownerMetadata = opened.ownerMetadata;
+        params.onStoredOwnerMetadata?.(opened.rawOwnerMetadata);
     }
     // Reuse equal plain owner facts only under the same captured Account authority.
     if (validated.envelope.t === 'plain' && params.previousProjection?.ownerMetadataEnvelope.t === 'plain'

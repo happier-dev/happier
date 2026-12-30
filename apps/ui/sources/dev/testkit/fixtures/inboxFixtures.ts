@@ -29,7 +29,7 @@ export function createInboxApprovalArtifactFixture(input: Readonly<{
 
 /** Complete attention inputs shared by Inbox presentation fixtures. */
 export function createInboxAttentionFixture(serverId: string | null = null): Pick<InboxModel, 'workflowAttention' | 'automationAttention' | 'automationAttentionItems'
-    | 'items' | 'sessionCandidates' | 'accountNotices' | 'openAccountNotices' | 'dismissAccountNotice' | 'setAccountNoticeReminder' | 'markItemOpened' | 'discussionAttention' | 'executionRunAttention' | 'artifactSource' | 'machineReachabilityEntries' | 'machineDeletionEntries' | 'noticeInvestigation' | 'isComplete' | 'sessionListHasMore'> {
+    | 'items' | 'ungroupedItems' | 'sessionCandidates' | 'sharedCauses' | 'accountNotices' | 'openAccountNotices' | 'dismissAccountNotice' | 'setAccountNoticeReminder' | 'markItemOpened' | 'dismissFailedReceipt' | 'discussionAttention' | 'executionRunAttention' | 'artifactSource' | 'machineReachabilityEntries' | 'machineDeletionEntries' | 'noticeInvestigation' | 'isComplete' | 'sessionListHasMore'> {
     return {
         isComplete: true,
         sessionListHasMore: false,
@@ -39,11 +39,12 @@ export function createInboxAttentionFixture(serverId: string | null = null): Pic
         workflowAttention: { ...EMPTY_WORKFLOW_ATTENTION_SOURCE, serverId, runIds: [] },
         automationAttention: { ...EMPTY_WORKFLOW_ATTENTION_SOURCE, serverId, runIds: [] },
         automationAttentionItems: [],
+        sharedCauses: [],
         machineReachabilityEntries: [],
         machineDeletionEntries: [],
         executionRunAttention: { loading: false, failed: false, retry: () => {} },
-        items: [], sessionCandidates: [], accountNotices: [], openAccountNotices: [], dismissAccountNotice: async () => {},
-        setAccountNoticeReminder: async () => {}, markItemOpened: async () => {},
+        items: [], ungroupedItems: [], sessionCandidates: [], accountNotices: [], openAccountNotices: [], dismissAccountNotice: async () => {},
+        setAccountNoticeReminder: async () => {}, markItemOpened: async () => {}, dismissFailedReceipt: () => {},
         discussionAttention: { source: null, coverage: 'unavailable', available: false, loading: false, hasMore: false,
             status: 'idle', errorCode: null, markOpened: async () => {}, refresh: () => undefined, loadMore: () => undefined },
     };

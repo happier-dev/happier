@@ -3,7 +3,7 @@ import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contribut
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFailed, vi } from 'vitest';
-import { flushHookEffects, installBrowserClipboardBoundary, standardCleanup } from '@/dev/testkit';
+import { createSessionMessagesFixture, createToolCallMessageFixture, flushHookEffects, installBrowserClipboardBoundary, standardCleanup } from '@/dev/testkit';
 import { createSessionFilesViewFixture, fileViewSnapshot, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import { createSessionFileNativeTransferBoundary } from '@/components/sessions/files/sessionFileNativeTransferTestkit';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -19,6 +19,7 @@ import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plu
 import { normalizePluginUiProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import type { DetailsSurfaceRenderInputV1 } from '@/components/appShell/panes/details/surfaces/types';
 import { readWorkspaceFileLinkView } from '@/utils/url/sessionFileDeepLink';
+import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
@@ -61,15 +62,16 @@ let settingsWrites: Array<{ expectedVersion: number; viewer: unknown }>;
 await prepareSessionFilesViewTestkit();
 const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
 const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+const { FilePagePluginViewerHeader } = await import('../file/FilePagePluginViewerHeader');
 const { WorkspaceFileDetailsView } = await import('./WorkspaceFileDetailsView');
 const { ImageWell } = await import('@/components/ui/media/ImageWell');
 const { Modal, ModalProvider } = await import('@/modal');
 const { PluginDetailsDestinationLaunchScope, createPluginDetailsDestinationSurfaceRenderer } = await import('@/components/appShell/panes/details/surfaces/pluginDetailsDestination');
 
-function installedViewerProjection(platform: 'web' | 'ios' = 'web', relativePathPattern?: string) {
+function installedViewerProjection(platform: 'web' | 'ios' = 'web', relativePathPattern?: string, extensionDefault?: '.txt') {
     const installedPackagesById: Record<string, unknown> = {};
     const entriesById: Record<string, unknown> = {};
-    for (let index = 1; index <= 11; index += 1) {
+    for (let index = 1; index <= (extensionDefault ? 1 : 11); index += 1) {
         const suffix = String(index).padStart(2, '0');
         const pluginId = `com.external.viewer-${suffix}`;
         const occurrenceId = `${pluginId}#1`;
@@ -86,7 +88,7 @@ function installedViewerProjection(platform: 'web' | 'ios' = 'web', relativePath
         const viewerId = `openableContentViewer:${pluginId}:text`;
         entriesById[viewerId] = { id: viewerId, pluginId, occurrenceId, executionOrigin,
             contributionKind: 'openableContentViewer', descriptorId: 'text', identity: { pluginId, localId: 'text' },
-            viewer: { contentClasses: ['text'], ...(relativePathPattern ? { relativePathPattern } : { mimeTypes: ['text/plain'] }) }, destination: { pluginId, localId: 'text-viewer' } };
+            viewer: { contentClasses: ['text'], ...(relativePathPattern ? { relativePathPattern } : extensionDefault ? { extensions: [extensionDefault], defaultForExtensions: true } : { mimeTypes: ['text/plain'] }) }, destination: { pluginId, localId: 'text-viewer' } };
         const placementId = `surfacePlacement:${pluginId}:text-viewer`;
         entriesById[placementId] = { id: placementId, pluginId, occurrenceId, executionOrigin,
             contributionKind: 'surfacePlacement', descriptorId: 'text-viewer', binding, target: binding.target,
@@ -101,12 +103,15 @@ function installedViewerProjection(platform: 'web' | 'ios' = 'web', relativePath
         installedPackagesById, actionsById: {}, familiesById: { pluginUi: { family: 'pluginUi', entriesById } } }), platform);
 }
 
-function InstalledViewerFileHost(props: Readonly<{ projection: PluginUiProjectionModel; platform: 'web' | 'ios'; formFactor: 'phone' | 'tablet'; initialView?: import('@/utils/url/sessionFileDeepLink').WorkspaceFileLinkView; launchTab?: import('@/components/appShell/panes/details/workspace/detailsWorkspaceTypes').DetailsTab }>) {
+function InstalledViewerFileHost(props: Readonly<{ projection: PluginUiProjectionModel; platform: 'web' | 'ios'; formFactor: 'phone' | 'tablet'; initialView?: import('@/utils/url/sessionFileDeepLink').WorkspaceFileLinkView; launchTab?: import('@/components/appShell/panes/details/workspace/detailsWorkspaceTypes').DetailsTab;
+    filePath?: string; breadcrumbRoot?: string; sessionId?: string;
+}>) {
+    const filePath = props.filePath ?? 'notes.txt';
     const pane = useAppPaneScope('project:installed-viewers');
     React.useEffect(() => {
-        pane.openDetailsTab(props.launchTab ?? { key: 'file:notes.txt', kind: 'workspace-file',
-            title: 'notes.txt', resource: { filePath: 'notes.txt' } }, { intent: 'pinned' });
-    }, [pane.openDetailsTab, props.launchTab]);
+        pane.openDetailsTab(props.launchTab ?? { key: `file:${filePath}`, kind: 'workspace-file',
+            title: filePath.split('/').at(-1) ?? filePath, resource: { filePath } }, { intent: 'pinned' });
+    }, [pane.openDetailsTab, props.launchTab, filePath]);
     const tab = pane.scopeState?.details.tabs.find(candidate => candidate.key === pane.scopeState?.details.activeTabKey);
     if (!tab) return null;
     const scope = { ...fixture.scope, kind: 'project' as const, workspaceRefId: 'project:installed-viewers' };
@@ -116,12 +121,13 @@ function InstalledViewerFileHost(props: Readonly<{ projection: PluginUiProjectio
     const renderer = createPluginDetailsDestinationSurfaceRenderer({ targetKind: 'project', projection: props.projection,
         mount: { ...fixture.scope, projectId: scope.workspaceRefId, platform: props.platform, formFactor: props.formFactor,
             projectionPhase: 'current', projectionInteractionEnabled: true } });
-    return <PluginDetailsDestinationLaunchScope>{renderer.canRender(details) ? renderer.render(details) : (
+    return <SurfaceStateSizeProvider size={props.formFactor === 'phone' ? 'phone' : 'details'}><PluginDetailsDestinationLaunchScope>{renderer.canRender(details) ? renderer.render(details) : (
         <WorkspaceFileDetailsView targetKind="project" workspaceRefId={scope.workspaceRefId}
-            scopeId="project:installed-viewers" scope={fixture.scope} filePath="notes.txt" sessionIdForAugmentation={null} initialView={props.launchTab ? readWorkspaceFileLinkView(tab.resource) : props.initialView}
+            scopeId="project:installed-viewers" scope={fixture.scope} filePath={filePath} breadcrumbRoot={props.breadcrumbRoot}
+            sessionIdForAugmentation={props.sessionId ?? null} initialView={props.launchTab ? readWorkspaceFileLinkView(tab.resource) : props.initialView}
             openableContentViewer={{ targetKind: 'project', projection: props.projection, platform: props.platform,
                 scopedLaunchFacts: { ...fixture.scope, interactionEnabled: true }, details }} />
-    )}</PluginDetailsDestinationLaunchScope>;
+    )}</PluginDetailsDestinationLaunchScope></SurfaceStateSizeProvider>;
 }
 beforeEach(async () => {
     standardCleanup();
@@ -178,6 +184,18 @@ beforeEach(async () => {
 });
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); portalBoundary?.restore(); vi.unstubAllGlobals(); });
 
+/** The highlighted source is split into one text node per token. */
+const withoutSpaces = (text: string) => text.replace(/\s+/g, '');
+
+const choiceTestId = (id: string) => `file-menu-viewer:${id}`;
+async function setFileMenuOpen(screen: Awaited<ReturnType<typeof fixture.render>>, open: boolean) {
+    const trigger = 'file-details-header.menu.trigger';
+    const isOpen = () => screen.findHostByTestId(trigger)?.props.accessibilityState?.expanded === true;
+    if (isOpen() !== open) await screen.pressByTestIdAsync(trigger);
+    await vi.waitFor(() => expect(isOpen()).toBe(open));
+}
+const openFileMenu = (screen: Awaited<ReturnType<typeof fixture.render>>) => setFileMenuOpen(screen, true);
+
 describe('SVG File page preview dispatch', () => {
     it('opens explicitly requested raw source in View through the file launch without mounting its path viewer', async () => {
         let phase = 'raw file launch parsing';
@@ -218,13 +236,15 @@ describe('SVG File page preview dispatch', () => {
         expect(screen.getTextContent()).not.toContain('External viewer 01 mounted');
         expect(screen.findByTestId('file-edit-save')).toBeNull();
         phase = 'person selects Default through the Files viewer control';
-        await screen.pressByTestIdAsync('plugin-details-viewer-choice:builtin');
-        await vi.waitFor(() => expect(screen.findHostByTestId('plugin-details-viewer-choice:builtin')?.props.accessibilityState)
-            .toMatchObject({ selected: true }));
-        expect(screen.findByTestId('plugin-details-viewer-choice:text')).toBeNull();
+        await openFileMenu(screen);
+        await screen.pressByTestIdAsync(choiceTestId('builtin'));
+        await openFileMenu(screen);
+        expect(screen.findHostByTestId(choiceTestId('builtin'))?.props.accessibilityState)
+            .toMatchObject({ checked: true });
+        expect(screen.findByTestId(choiceTestId('text'))).toBeNull();
         expect(screen.getTextContent()).toContain('Raw checkout source');
         phase = 'person selects the contributed viewer through the Files viewer control';
-        await screen.pressByTestIdAsync('plugin-details-viewer-choice:openableContentViewer:com.external.viewer-01:text');
+        await screen.pressByTestIdAsync(choiceTestId('openableContentViewer:com.external.viewer-01:text'));
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('External viewer 01 mounted'));
     });
     it('selects, clears and refuses stale viewer preferences through the real Account Action CAS', async () => {
@@ -269,11 +289,19 @@ describe('SVG File page preview dispatch', () => {
             id: 'project:installed-viewers', label: null, createdAtMs: 1, lastOpenedAtMs: null }] });
         const screen = await fixture.render(<ModalProvider><InstalledViewerFileHost projection={installedViewerProjection()} platform="web" formFactor="tablet" /></ModalProvider>);
         try {
-            await vi.waitFor(() => expect(screen.findByTestId('plugin-details-viewer-choice:openableContentViewer:com.external.viewer-11:text')?.props.disabled).not.toBe(true));
+            await openFileMenu(screen);
+            await vi.waitFor(() => {
+                const choice = screen.findHostByTestId(choiceTestId('openableContentViewer:com.external.viewer-11:text'));
+                expect(choice).not.toBeNull();
+                expect(choice?.props.accessibilityState?.disabled).not.toBe(true);
+            });
             accountSettings.replaceAccountSettings('alice', { content: { t: 'plain', v: raw }, version: refusal === 'conflict' ? 18 : 17 });
-            await act(async () => fixture.storage.getState().applySettingsForScope(accountScope, settingsParse(raw), 17));
+            await act(async () => {
+                fixture.storage.getState().applySettingsForScope(accountScope, settingsParse(raw), 17);
+            });
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('External viewer 11 mounted'));
-            await screen.pressByTestIdAsync('plugin-details-viewer-choice:builtin');
+            await openFileMenu(screen);
+            await screen.pressByTestIdAsync(choiceTestId('builtin'));
             await flushHookEffects({ cycles: 4 });
             expect(settingsWrites).toEqual([]);
             expect(fixture.storage.getState().settings.workspaceFileViewerPreferencesV1).toEqual(raw.workspaceFileViewerPreferencesV1);
@@ -301,17 +329,20 @@ describe('SVG File page preview dispatch', () => {
             <InstalledViewerFileHost projection={projection} platform="web" formFactor="tablet" />
         </React.Profiler></ModalProvider>);
         const unsubscribe = paneUiState.subscribe(() => { panePublications += 1; });
-        const choiceId = 'plugin-details-viewer-choice:openableContentViewer:com.external.viewer-11:text';
+        const choiceId = choiceTestId('openableContentViewer:com.external.viewer-11:text');
         try {
+            await openFileMenu(screen);
             await vi.waitFor(() => expect(screen.findByTestId(choiceId), screen.getTextContent()).not.toBeNull());
             await vi.waitFor(() => expect(screen.findByTestId(choiceId)?.props.disabled).not.toBe(true));
             await flushHookEffects({ cycles: 4 });
             commits = 0;
             panePublications = 0;
             for (let version = 1; version <= 16; version += 1) {
-                await act(async () => fixture.storage.getState().applySettingsForScope(accountScope, settingsParse({
-                    ...fixture.storage.getState().settings, analyticsOptOut: version % 2 === 1,
-                }), version));
+                await act(async () => {
+                    fixture.storage.getState().applySettingsForScope(accountScope, settingsParse({
+                        ...fixture.storage.getState().settings, analyticsOptOut: version % 2 === 1,
+                    }), version);
+                });
             }
             expect(fixture.storage.getState().settingsVersion).toBe(16);
             expect({ commits, panePublications }).toEqual({ commits: 0, panePublications: 0 });
@@ -326,9 +357,11 @@ describe('SVG File page preview dispatch', () => {
                     'mime:text/plain': { kind: 'plugin', pluginId: 'com.external.viewer-11', contributionLocalId: 'text' },
                 } },
             };
-            await act(async () => fixture.storage.getState().applySettingsForScope(accountScope, settingsParse({
-                ...fixture.storage.getState().settings, ...viewerSettings,
-            }), 17));
+            await act(async () => {
+                fixture.storage.getState().applySettingsForScope(accountScope, settingsParse({
+                    ...fixture.storage.getState().settings, ...viewerSettings,
+                }), 17);
+            });
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('External viewer 11 mounted'));
             expect(screen.findByType(PluginSurfacePlacementHost).props.placement.binding.destination).toEqual({
                 pluginId: 'com.external.viewer-11', localId: 'text-viewer',
@@ -338,7 +371,8 @@ describe('SVG File page preview dispatch', () => {
             // Serve the raw server snapshot, not its parsed runtime projection: the latter includes
             // derived/legacy settings that Sync must clean up before the one-shot viewer mutation.
             accountSettings.replaceAccountSettings('alice', { content: { t: 'plain', v: viewerSettings }, version: 17 });
-            await screen.pressByTestIdAsync('plugin-details-viewer-choice:builtin');
+            await openFileMenu(screen);
+            await screen.pressByTestIdAsync(choiceTestId('builtin'));
             await vi.waitFor(() => expect(fixture.storage.getState().settingsVersion).toBe(18));
             expect(settingsRequests).toContainEqual({ method: 'POST', status: 200 });
             const builtinPreferences = {
@@ -351,7 +385,7 @@ describe('SVG File page preview dispatch', () => {
         } finally { unsubscribe(); await screen.unmount(); }
     });
 
-    it('keeps the real File page usable when recent-history KV writes are refused and records its next activation after recovery', async () => {
+    it('keeps the real File page and its recent files usable while device writes are refused and saves them after recovery', async () => {
         const { getPersistenceStorage } = await import('@/sync/domains/state/persistenceStorage');
         const { recentWorkspaceFilesState } = await import('@/sync/domains/state/filePaneUiState');
         const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -381,17 +415,18 @@ describe('SVG File page preview dispatch', () => {
             screen = await fixture.render(file(filePath));
             await vi.waitFor(() => expect(refused).toBeGreaterThan(0));
             await screen.pressByTestIdAsync('file-details-view-mode:file');
-            expect(screen.getTextContent()).toContain(svg);
-            expect(recentWorkspaceFilesState.read(recordKey)).toBeUndefined();
+            expect(withoutSpaces(screen.getTextContent())).toContain(withoutSpaces(svg));
+            expect(recentWorkspaceFilesState.read(recordKey)).toEqual([filePath]);
+            expect(recentWorkspaceFilesState.readStrict(recordKey)).toBeUndefined();
             expect(recentWorkspaceFilesState.read(workspaceKey)).toEqual(['legacy-only.txt']);
 
             refuse = false;
             const recoveredPath = 'assets/recovered.svg';
             transfer.setPayload(new TextEncoder().encode(svg), recoveredPath);
             await screen.update(fixture.wrap(file(recoveredPath)));
-            await vi.waitFor(() => expect(recentWorkspaceFilesState.read(recordKey)).toEqual([recoveredPath]));
+            await vi.waitFor(() => expect(recentWorkspaceFilesState.readStrict(recordKey)).toEqual([recoveredPath, filePath]));
             await screen.pressByTestIdAsync('file-details-view-mode:file');
-            expect(screen.getTextContent()).toContain(svg);
+            expect(withoutSpaces(screen.getTextContent())).toContain(withoutSpaces(svg));
             expect(recentWorkspaceFilesState.read(workspaceKey)).toEqual(['legacy-only.txt']);
         } finally { write.mockRestore(); await screen?.unmount(); }
     });
@@ -407,22 +442,29 @@ describe('SVG File page preview dispatch', () => {
         const { settingsParse } = await import('@/sync/domains/settings/settings');
         const accountScope = getActiveServerAccountScope();
         if (!accountScope) throw new Error('Installed viewer fixture requires the restored Account');
-        // Seed the initial server snapshot through the real scoped Settings owner, as the other Action fixtures do.
+        const editorSettings = { experiments: true,
+            featureToggles: { 'scm.writeOperations': true, 'files.reviewComments': false,
+                'files.diffSyntaxHighlighting': false, 'files.editor': true } };
+        accountSettings.replaceAccountSettings('alice', { content: { t: 'plain', v: editorSettings }, version: 0 });
         await fixture.storage.getState().activateSettingsScope(accountScope);
-        fixture.storage.getState().applySettingsForScope(accountScope, settingsParse({}), 0);
+        fixture.storage.getState().applySettingsForScope(accountScope, settingsParse(editorSettings), 0);
         // Openable content requires the daemon's byte-revision facts, not the cheap browsing stat.
         viewerStatBytes = new TextEncoder().encode('plain notes\n');
         transfer.setPayload(viewerStatBytes, 'notes.txt');
         applyProjectAccountRowsFixture(fixture.storage, { workspaceRefs: [{ ...fixture.scope,
             id: 'project:installed-viewers', label: null, createdAtMs: 1, lastOpenedAtMs: null }] });
         const screen = await fixture.render(<ModalProvider><InstalledViewerFileHost projection={installedViewerProjection(platform)} platform={platform} formFactor={formFactor} /></ModalProvider>);
-        const lastChoice = 'plugin-details-viewer-choice:openableContentViewer:com.external.viewer-11:text';
+        const firstChoice = 'openableContentViewer:com.external.viewer-01:text';
+        const lastChoice = 'openableContentViewer:com.external.viewer-11:text';
+        const openViewerChoices = () => openFileMenu(screen);
         try {
-            await vi.waitFor(() => expect(screen.findByTestId('plugin-details-viewer-choice:openableContentViewer:com.external.viewer-01:text'), screen.getTextContent()).not.toBeNull());
+            await openViewerChoices();
+            await vi.waitFor(() => expect(screen.findByTestId(choiceTestId(firstChoice)), screen.getTextContent()).not.toBeNull());
+            expect(screen.findByTestId(`plugin-details-viewer-choice:${firstChoice}`)).toBeNull();
             // A real matching contribution beyond the old cap must be offered, not merely kept in a catalog.
-            expect(screen.findByTestId(lastChoice)).not.toBeNull();
-            await vi.waitFor(() => expect(screen.findByTestId(lastChoice)?.props.disabled).not.toBe(true));
-            await screen.pressByTestIdAsync(lastChoice);
+            expect(screen.findByTestId(choiceTestId(lastChoice))).not.toBeNull();
+            await vi.waitFor(() => expect(screen.findByTestId(choiceTestId(lastChoice))?.props.disabled).not.toBe(true));
+            await screen.pressByTestIdAsync(choiceTestId(lastChoice));
             await vi.waitFor(() => expect(fixture.storage.getState().settings.workspaceFileViewerPreferencesV1,
                 JSON.stringify({ settingsRequests, settingsVersion: fixture.storage.getState().settingsVersion,
                     settingsScope: fixture.storage.getState().settingsScope, text: screen.getTextContent() })).toMatchObject({
@@ -479,9 +521,6 @@ describe('SVG File page preview dispatch', () => {
                 oversizedViewerFile = false;
             }
             const { FileEditorPanel } = await import('../file/editor/FileEditorPanel');
-            await act(async () => { fixture.storage.getState().applySettingsLocal({ experiments: true,
-                featureToggles: { 'scm.writeOperations': true, 'files.reviewComments': false,
-                    'files.diffSyntaxHighlighting': false, 'files.editor': true } }); });
             await act(async () => { screen.findByType(FilePageHeader).props.edit.onPress(); });
             await vi.waitFor(() => expect(screen.findAllByType(FileEditorPanel), screen.getTextContent()).toHaveLength(1));
             await act(async () => { screen.findByType(FileEditorPanel).props.onReady?.(); });
@@ -489,12 +528,124 @@ describe('SVG File page preview dispatch', () => {
             await act(async () => { screen.findByType(FilePageHeader).props.edit.onPress(); });
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('External viewer 11 mounted'));
             expect(await readSelectedFile(true)).toMatchObject({ status: 'ready', content: { kind: 'utf8', text: 'plain notes\n' } });
-            await screen.pressByTestIdAsync('plugin-details-viewer-choice:openableContentViewer:com.external.viewer-10:text');
+            await openViewerChoices();
+            expect(screen.findHostByTestId(choiceTestId(lastChoice))?.props.accessibilityState)
+                .toMatchObject({ checked: true });
+            const otherChoice = choiceTestId('openableContentViewer:com.external.viewer-10:text');
+            await vi.waitFor(() => expect(screen.findByTestId(otherChoice), screen.getTextContent()).not.toBeNull());
+            await screen.pressByTestIdAsync(otherChoice);
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('External viewer 10 mounted'));
-            await screen.pressByTestIdAsync('plugin-details-viewer-choice:builtin');
+            await openViewerChoices();
+            await screen.pressByTestIdAsync(choiceTestId('builtin'));
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('plain notes'));
             expect(screen.getTextContent()).not.toContain('External viewer 11 mounted');
             expect(settingsWrites.map(write => write.expectedVersion)).toEqual([0, 1, 2]);
+            await openViewerChoices();
+            expect(screen.findHostByTestId(choiceTestId('builtin'))?.props.accessibilityState)
+                .toMatchObject({ checked: true });
+        } finally { await screen.unmount(); }
+    });
+
+
+
+    it('shows the Project root and containing folders above a hosted file', async () => {
+        applyProjectAccountRowsFixture(fixture.storage, { workspaceRefs: [{ ...fixture.scope,
+            id: 'project:installed-viewers', label: null, createdAtMs: 1, lastOpenedAtMs: null }] });
+        const path = 'suppliers/notes.txt';
+        const screen = await fixture.render(<ModalProvider>
+            <InstalledViewerFileHost projection={installedViewerProjection('web', path)} platform="web"
+                formFactor="tablet" filePath={path} breadcrumbRoot="shop" />
+        </ModalProvider>);
+        try {
+            await vi.waitFor(() => expect(screen.findByType(FilePagePluginViewerHeader)).toBeDefined());
+            const breadcrumb = screen.findHostByTestId('file-details-dir');
+            expect(breadcrumb).not.toBeNull();
+            expect(screen.getTextContent(breadcrumb!)).toMatch(/shop.*suppliers/);
+        } finally { await screen.unmount(); }
+    });
+
+    it('uses the size the hosted viewer learns and omits the fact before it is known', async () => {
+        viewerStatBytes = new Uint8Array(31 * 1024).fill(65);
+        transfer.setPayload(viewerStatBytes, 'notes.txt');
+        const { formatFilePageBytes } = await import('../file/FilePageStates');
+        const expectedSize = formatFilePageBytes(viewerStatBytes.byteLength);
+        const accountScope = (await import('@/sync/domains/scope/activeServerAccountScope')).getActiveServerAccountScope();
+        if (!accountScope) throw new Error('Viewer admission requires the restored Account');
+        await fixture.storage.getState().activateSettingsScope(accountScope);
+        applyProjectAccountRowsFixture(fixture.storage, { workspaceRefs: [{ ...fixture.scope,
+            id: 'project:installed-viewers', label: null, createdAtMs: 1, lastOpenedAtMs: null }] });
+        const screen = await fixture.render(<ModalProvider>
+            <InstalledViewerFileHost projection={installedViewerProjection('web', undefined, '.txt')}
+                platform="web" formFactor="tablet" />
+        </ModalProvider>);
+        try {
+            await vi.waitFor(() => expect(screen.findByType(FilePagePluginViewerHeader)).toBeDefined());
+            const getFacts = () => screen.getTextContent();
+            expect(getFacts()).not.toContain(expectedSize);
+            const { PluginSurfacePlacementHost } = await import('@/components/plugins/surfaces');
+            const binding = screen.findByType(PluginSurfacePlacementHost).props.binding?.openableContent;
+            if (!binding) throw new Error('Expected the mounted viewer to hold an openable file');
+            await act(async () => {
+                expect(await binding.stat()).toMatchObject({ status: 'ready', sizeBytes: viewerStatBytes?.byteLength });
+            });
+            const priorReads = readInputs.length;
+            await flushHookEffects({ cycles: 4 });
+            await vi.waitFor(() => expect(getFacts()).toContain(expectedSize));
+            expect(readInputs).toHaveLength(priorReads);
+        } finally { await screen.unmount(); }
+    });
+
+    it('shows the agent writing the hosted file, then the settled agent and age', async () => {
+        applyProjectAccountRowsFixture(fixture.storage, { workspaceRefs: [{ ...fixture.scope,
+            id: 'project:installed-viewers', label: null, createdAtMs: 1, lastOpenedAtMs: null }] });
+        const path = 'suppliers/notes.txt';
+        const now = Date.now();
+        const writing = createToolCallMessageFixture({ id: 'writing-hosted-file', createdAt: now,
+            tool: { id: 'writing-hosted-file', name: 'Patch', state: 'running',
+                input: { changes: [{ path: `${fixture.scope.rootPath}/${path}`, kind: { type: 'update' },
+                    diff: '@@ -1 +1 @@\n-before\n+after' }] },
+                createdAt: now, startedAt: now, completedAt: null, description: null } });
+        const session = { ...fixture.session, active: true, activeAt: now, thinking: true, thinkingAt: now,
+            latestTurnId: 'hosted-file-turn', latestTurnStatus: 'in_progress' as const };
+        fixture.storage.getState().applySessions([session]);
+        const putMessages = (messages: readonly ReturnType<typeof createToolCallMessageFixture>[], messagesVersion: number) => {
+            fixture.storage.setState({ sessionMessages: { [session.id]: createSessionMessagesFixture({
+                messagesById: Object.fromEntries(messages.map(message => [message.id, message])),
+                messageIdsOldestFirst: messages.map(message => message.id), isLoaded: true, messagesVersion,
+            }) } });
+        };
+        putMessages([writing], 1);
+        const screen = await fixture.render(<ModalProvider>
+            <InstalledViewerFileHost projection={installedViewerProjection('web', path)} platform="web"
+                formFactor="tablet" filePath={path} sessionId={session.id} />
+        </ModalProvider>);
+        try {
+            await vi.waitFor(() => expect(screen.findByType(FilePagePluginViewerHeader)).toBeDefined());
+            const completed = createToolCallMessageFixture({ id: 'finished-hosted-file', createdAt: now,
+                tool: { name: 'Diff', state: 'completed', createdAt: now - 1, startedAt: now - 1,
+                    completedAt: now, description: null, result: { status: 'completed' },
+                    input: { files: [{ file_path: path, oldText: 'before', newText: 'after',
+                        unified_diff: '@@ -1 +1 @@\n-before\n+after' }],
+                        _happier: { v: 2, protocol: 'codex', provider: 'codex', rawToolName: 'CodexDiff',
+                            canonicalToolName: 'Diff', sessionChangeScope: 'turn', turnId: session.latestTurnId,
+                            sessionId: session.id, source: 'provider_native', confidence: 'exact',
+                            turnStatus: 'completed', seqRange: { startSeqInclusive: 1, endSeqInclusive: 2 } } } } });
+            const { t } = await import('@/text');
+            await act(async () => {
+                putMessages([writing, completed], 2);
+            });
+            await flushHookEffects({ cycles: 4 });
+            expect.soft(screen.findHostByTestId('file-page-writing')).not.toBeNull();
+            expect(screen.findHostByTestId('file-page-attribution')).toBeNull();
+            await act(async () => {
+                fixture.storage.getState().applySessions([{ ...session, active: false, thinking: false, latestTurnStatus: 'completed' }]);
+            });
+            await vi.waitFor(() => {
+                const attribution = screen.findHostByTestId('file-page-attribution');
+                expect(attribution).not.toBeNull();
+                expect(screen.getTextContent(attribution!)).toBe(t('files.pane.page.updatedByJustNow', { agent: 'Codex' }));
+                expect(screen.findHostByTestId('file-page-writing')).toBeNull();
+            });
         } finally { await screen.unmount(); }
     });
 
@@ -536,22 +687,23 @@ describe('SVG File page preview dispatch', () => {
         applyProjectAccountRowsFixture(fixture.storage, { workspaceRefs: [{ ...fixture.scope,
             id: 'project:installed-viewers', label: null, createdAtMs: 1, lastOpenedAtMs: null }] });
         const screen = await fixture.render(<ModalProvider><InstalledViewerFileHost projection={installedViewerProjection()} platform="web" formFactor="tablet" /></ModalProvider>);
-        const detail = (suffix: string) => screen.findByTestId(`plugin-details-viewer-choice-detail:openableContentViewer:com.external.viewer-${suffix}:text`);
+        const viewerRowText = (suffix: string) => screen.getTextContent(
+            screen.findHostByTestId(choiceTestId(`openableContentViewer:com.external.viewer-${suffix}:text`))!,
+        );
         try {
-            await vi.waitFor(() => expect(screen.findByTestId('plugin-details-viewer-choice:openableContentViewer:com.external.viewer-01:text'), screen.getTextContent()).not.toBeNull());
-            expect(detail('01')?.props.children).toBe('Plain Text Tools');
-            expect(detail('02')).toBeNull();
-            expect(detail('11')).toBeNull();
+            await openFileMenu(screen);
+            await vi.waitFor(() => expect(viewerRowText('01')).toBe('External viewer 01 Plain Text Tools'));
+            expect(viewerRowText('02')).toBe('External viewer 02');
+            expect(viewerRowText('11')).toBe('External viewer 11');
         } finally { await screen.unmount(); }
     });
 
-    it('mentions the file through the shared chooser and real mounted composer transaction owner', async () => {
+    it('mentions the file in the one mounted composer through its real transaction owner', async () => {
         const { createExistingSessionComposerDocumentOwner } = await import('@/components/sessions/composer/existingSessionComposerDocumentOwner');
         const { projectComposerDocumentSnapshot } = await import('@/components/sessions/composer/composerSnapshotProjection');
         const { registerSessionComposerPresentationTarget } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
         const { FilePageHeader } = await import('../file/FilePageHeader');
         const { ComposerEntityDropTarget } = await import('@/components/sessions/composer/ComposerEntityDropTarget');
-        const { SelectionList } = await import('@/components/ui/selectionList');
         const scope = { serverId: fixture.scope.serverId, accountId: 'alice' };
         const ref = { kind: 'session' as const, sessionId: fixture.session.id };
         const document = createExistingSessionComposerDocumentOwner({ scope, ref });
@@ -579,22 +731,8 @@ describe('SVG File page preview dispatch', () => {
             await flushHookEffects({ cycles: 4 });
             const attach = screen.findByType(FilePageHeader).props.menuActions.find((item: { id: string }) => item.id === 'mentionInComposer');
             expect(attach).toBeDefined();
-            let completion: Promise<void> | undefined;
-            await act(async () => { completion = attach.onSelect(); });
-            // The lazy modal mounts before its effect opens the staged carry.
-            // Wait for the real actionable destination, not just the list shell.
-            await vi.waitFor(async () => {
-                await flushHookEffects();
-                expect(screen.root.findAllByType(SelectionList)).toHaveLength(1);
-                const options = screen.findByType(SelectionList).props.rootStep.sections
-                    .flatMap((section: { options: Array<{ id: string; disabled?: boolean }> }) => section.options);
-                expect(options.some((item: { disabled?: boolean }) => !item.disabled), JSON.stringify(options)).toBe(true);
-            });
-            const chooser = screen.findByType(SelectionList);
-            const options = chooser.props.rootStep.sections.flatMap((section: { options: Array<{ id: string; disabled?: boolean }> }) => section.options);
-            const option = options.find((item: { disabled?: boolean }) => !item.disabled);
-            await act(async () => { chooser.props.onSelect(option.id); });
-            await act(async () => { await completion; });
+            // The one composer there is needs no choice.
+            await act(async () => { await attach.onSelect(); });
             expect(document.read().document.text).toContain('Explain');
             expect(document.read().document.text).toContain('logo-dark.svg');
             expect(document.read().document.structuredInputMentions).toHaveLength(1);
@@ -602,7 +740,8 @@ describe('SVG File page preview dispatch', () => {
         } finally { unregister(); }
     });
 
-    it('opens binary-classified bytes as read-only text from the card, its one entry, and returns through the chooser', async () => {
+    it.each([390, 1280])('opens binary bytes from the quiet card link and switches viewers in the file menu (%s px)', async width => {
+        viewerViewport.width = width;
         const binaryPath = 'opaque.bin';
         const text = 'misclassified source text\n';
         fixture.storage.getState().applySettingsLocal({ filesEditorWebMonacoEnabled: true,
@@ -627,26 +766,35 @@ describe('SVG File page preview dispatch', () => {
             },
         } satisfies import('./WorkspaceFileDetailsView').WorkspaceFileOpenableContentViewerHost;
         const screen = await fixture.render(<ModalProvider>
-            <WorkspaceFileDetailsView scopeId="project:text-preview" scope={fixture.scope} filePath={binaryPath}
-                sessionIdForAugmentation={null} openableContentViewer={host} />
+            <SurfaceStateSizeProvider size={width === 390 ? 'phone' : 'details'}>
+                <WorkspaceFileDetailsView scopeId="project:text-preview" scope={fixture.scope} filePath={binaryPath}
+                    sessionIdForAugmentation={null} openableContentViewer={host} />
+            </SurfaceStateSizeProvider>
         </ModalProvider>);
         try {
             await vi.waitFor(() => expect(screen.findByTestId('file-viewer-body-identity-learn-more')).not.toBeNull());
             await flushHookEffects({ cycles: 4 });
             expect(readInputs).toEqual([]);
-            // One entry point (lab FV2b): the identity card's quiet "Open as text" link. No chooser band repeats it.
             expect(screen.findByTestId('plugin-details-viewer-choice:text')).toBeNull();
-            expect(screen.findByTestId('plugin-details-viewer-choice:builtin')).toBeNull();
+            await openFileMenu(screen);
+            expect(screen.findHostByTestId(choiceTestId('builtin'))?.props.accessibilityState)
+                .toMatchObject({ checked: true });
+            expect(screen.findByTestId(choiceTestId('text'))).not.toBeNull();
+            await setFileMenuOpen(screen, false);
             await screen.pressByTestIdAsync('file-viewer-body-identity-learn-more');
             await vi.waitFor(() => expect(screen.getTextContent()).toContain(text.trim()));
             expect(screen.findByTestId('file-viewer-body-identity')).toBeNull();
             const { FilePageHeader } = await import('../file/FilePageHeader');
             expect(screen.findByType(FilePageHeader).props.fileEditorEnabled).toBe(false);
             expect(readInputs).toContainEqual(expect.objectContaining({ path: '/workspace/opaque.bin' }));
-            // Once the card has gone, the chooser is the way back to the built-in view.
-            await vi.waitFor(() => expect(screen.findByTestId('plugin-details-viewer-choice:builtin'), screen.getTextContent()).not.toBeNull());
-            await screen.pressByTestIdAsync('plugin-details-viewer-choice:builtin');
+            await openFileMenu(screen);
+            expect(screen.findHostByTestId(choiceTestId('text'))?.props.accessibilityState)
+                .toMatchObject({ checked: true });
+            await screen.pressByTestIdAsync(choiceTestId('builtin'));
             await vi.waitFor(() => expect(screen.findByTestId('file-viewer-body-identity'), screen.getTextContent()).not.toBeNull());
+            await openFileMenu(screen);
+            await screen.pressByTestIdAsync(choiceTestId('text'));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(text.trim()));
         } finally { await screen.unmount(); }
     });
 
@@ -678,7 +826,8 @@ describe('SVG File page preview dispatch', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('draws no viewer choice band for a text file that has nothing else to open with', async () => {
+    it.each([390, 1280])('omits viewer choices for a text file with only one view (%s px)', async width => {
+        viewerViewport.width = width;
         const textPath = 'notes.txt';
         const text = 'plain notes\n';
         transfer.setPayload(new TextEncoder().encode(text), textPath);
@@ -696,14 +845,18 @@ describe('SVG File page preview dispatch', () => {
             },
         } satisfies import('./WorkspaceFileDetailsView').WorkspaceFileOpenableContentViewerHost;
         const screen = await fixture.render(<ModalProvider>
-            <WorkspaceFileDetailsView scopeId="project:text-notes" scope={fixture.scope} filePath={textPath}
-                sessionIdForAugmentation={null} openableContentViewer={host} />
+            <SurfaceStateSizeProvider size={width === 390 ? 'phone' : 'details'}>
+                <WorkspaceFileDetailsView scopeId="project:text-notes" scope={fixture.scope} filePath={textPath}
+                    sessionIdForAugmentation={null} openableContentViewer={host} />
+            </SurfaceStateSizeProvider>
         </ModalProvider>);
         try {
             await vi.waitFor(() => expect(screen.getTextContent()).toContain(text.trim()));
             await flushHookEffects({ cycles: 4 });
-            expect(screen.findByTestId('plugin-details-viewer-choice:builtin')).toBeNull();
-            expect(screen.findByTestId('plugin-details-viewer-choice:text')).toBeNull();
+            await openFileMenu(screen);
+            expect(screen.findByTestId(choiceTestId('builtin'))).toBeNull();
+            expect(screen.findByTestId(choiceTestId('text'))).toBeNull();
+            await setFileMenuOpen(screen, false);
             // ⋯ › Info opens the facts of this file (the text's encoding facts are an object, not a name).
             const { FilePageHeader } = await import('../file/FilePageHeader');
             const info = screen.findByType(FilePageHeader).props.menuActions.find((item: { id: string }) => item.id === 'info');
@@ -711,6 +864,40 @@ describe('SVG File page preview dispatch', () => {
             await vi.waitFor(() => expect(screen.findByTestId('file-info-dialog')).not.toBeNull());
             expect(screen.findByTestId('file-info-lines')).not.toBeNull();
             await act(async () => Modal.hideAll());
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([390, 1280])('keeps an unavailable saved viewer visible and disabled in the file menu (%s px)', async width => {
+        viewerViewport.width = width;
+        const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { settingsParse } = await import('@/sync/domains/settings/settings');
+        const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+        const accountScope = getActiveServerAccountScope();
+        if (!accountScope) throw new Error('Viewer admission requires the restored Account');
+        await fixture.storage.getState().activateSettingsScope(accountScope);
+        fixture.storage.getState().applySettingsForScope(accountScope, settingsParse({
+            workspaceFileViewerPreferencesV1: { v: 1, selections: {
+                'mime:text/plain': { kind: 'plugin', pluginId: 'com.external.removed', contributionLocalId: 'text' },
+            } },
+        }), 1);
+        viewerStatBytes = new TextEncoder().encode('plain notes\n');
+        transfer.setPayload(viewerStatBytes, 'notes.txt');
+        const screen = await fixture.render(<ModalProvider>
+            <InstalledViewerFileHost projection={EMPTY_PLUGIN_UI_PROJECTION} platform="web"
+                formFactor={width === 390 ? 'phone' : 'tablet'} />
+        </ModalProvider>);
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('plain notes'));
+            await openFileMenu(screen);
+            const unavailableId = choiceTestId('unavailable:com.external.removed:text');
+            const { t } = await import('@/text');
+            await vi.waitFor(() => {
+                const unavailable = screen.findHostByTestId(unavailableId);
+                expect(unavailable?.props.accessibilityState).toMatchObject({ disabled: true });
+                expect(screen.getTextContent(unavailable!)).toContain(t('common.unavailable'));
+            });
+            expect(screen.findHostByTestId(choiceTestId('builtin'))?.props.accessibilityState)
+                .toMatchObject({ checked: true });
         } finally { await screen.unmount(); }
     });
 
@@ -747,6 +934,44 @@ describe('SVG File page preview dispatch', () => {
         } finally { await screen.unmount(); }
     });
 
+    it.each(['saveAsArtifact', 'share'])('shares nothing when the file was replaced after its viewer opened it, says why and opens the newest version (%s)', async rowId => {
+        const bytes = new TextEncoder().encode('opened version');
+        const onOpenLatest = vi.fn();
+        const { FilePagePluginViewerHeader } = await import('../file/FilePagePluginViewerHeader');
+        const { FilePageHeader } = await import('../file/FilePageHeader');
+        const screen = await fixture.render(<ModalProvider>
+            <FilePagePluginViewerHeader scope={fixture.scope} filePath={filePath} targetKind="project" onOpenLatest={onOpenLatest}
+                readOpenedEdition={() => ({ bytes, sha256: bytesToHex(sha256(bytes)), mimeType: 'image/svg+xml' })} />
+        </ModalProvider>);
+        try {
+            const share = () => screen.findByType(FilePageHeader).props.menuActions.find((item: { id: string }) => item.id === rowId);
+            await vi.waitFor(() => expect(share()).toBeDefined());
+            await act(async () => { await share().onSelect(); });
+            await vi.waitFor(() => expect(screen.findByTestId('save-as-artifact-save')?.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync('save-as-artifact-save');
+            await vi.waitFor(() => expect(screen.findByTestId('save-as-artifact-source-changed')).not.toBeNull());
+            expect(screen.findByTestId('save-as-artifact-save')).toBeNull();
+            expect(actionRequests.filter(path => path.includes('artifacts'))).toEqual([]);
+            await screen.pressByTestIdAsync('save-as-artifact-open-latest');
+            expect(onOpenLatest).toHaveBeenCalledOnce();
+        } finally { await screen.unmount(); }
+    });
+
+    it.each(['assets/logo-dark.svg', 'docs/page.html'])('offers Find for the source, not for a preview that has no text to search (%s)', async path => {
+        const screen = await fixture.render(<ModalProvider>
+            <WorkspaceFileDetailsView scopeId="project:preview-find" scope={fixture.scope} filePath={path} sessionIdForAugmentation={null} />
+        </ModalProvider>);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('file-details-view-mode:file')).not.toBeNull());
+            await screen.pressByTestIdAsync('file-details-view-mode:file');
+            await vi.waitFor(() => expect(withoutSpaces(screen.getTextContent())).toContain(withoutSpaces(svg)));
+            expect(screen.findByTestId('file-header-find')).not.toBeNull();
+            await screen.pressByTestIdAsync('file-details-view-mode:markdown');
+            await vi.waitFor(() => expect(withoutSpaces(screen.getTextContent())).not.toContain(withoutSpaces(svg)));
+            expect(screen.findByTestId('file-header-find')).toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
     it('opens held XML in the image Preview, switches to Source and back, then opens those held bytes in the stage', async () => {
         const screen = await fixture.render(<ModalProvider>
             <WorkspaceFileDetailsView scopeId="project:svg-preview" scope={fixture.scope} filePath={filePath} sessionIdForAugmentation={null} />
@@ -765,7 +990,7 @@ describe('SVG File page preview dispatch', () => {
             expect(facts().some((fact) => /line/i.test(fact))).toBe(false);
             await screen.pressByTestIdAsync('file-details-view-mode:file');
             expect(screen.findAllByType(ImageWell)).toHaveLength(0);
-            expect(screen.getTextContent()).toContain(svg);
+            expect(withoutSpaces(screen.getTextContent())).toContain(withoutSpaces(svg));
             await screen.pressByTestIdAsync('file-details-view-mode:markdown');
             expect(screen.findAllByType(ImageWell)).toHaveLength(1);
             const previewUri = screen.findByTestId('file-viewer-body-picture')!.props.source.uri as string;
@@ -775,7 +1000,7 @@ describe('SVG File page preview dispatch', () => {
 
             await screen.pressByTestIdAsync('file-details-view-mode:file');
             expect(screen.findAllByType(ImageWell)).toHaveLength(0);
-            expect(screen.getTextContent()).toContain(svg);
+            expect(withoutSpaces(screen.getTextContent())).toContain(withoutSpaces(svg));
             await screen.pressByTestIdAsync('file-details-view-mode:markdown');
             await screen.pressByTestIdAsync('file-viewer-body-open');
             await vi.waitFor(() => expect(screen.findByTestId('media-stage-image')).not.toBeNull());
@@ -795,7 +1020,7 @@ describe('SVG File page preview dispatch', () => {
                     hasIncludedDelta: false, hasPendingDelta: true, previousPath: null,
                     stats: { pendingAdded: 1, pendingRemoved: 1, includedAdded: 0, includedRemoved: 0, isBinary: false } }],
             })));
-            await vi.waitFor(() => expect(screen.getTextContent()).toContain(updatedSvg));
+            await vi.waitFor(() => expect(withoutSpaces(screen.getTextContent())).toContain(withoutSpaces(updatedSvg)));
             await screen.pressByTestIdAsync('file-details-view-mode:markdown');
             await screen.pressByTestIdAsync('file-viewer-body-open');
             await vi.waitFor(() => expect(screen.findByTestId('media-stage-image')).not.toBeNull());

@@ -47,7 +47,7 @@ it('names a Session without a runner as the cause, and keeps a missing method ba
     const io = app.machineDaemonPresence;
     if (!(io instanceof Server)) throw new Error('Real Home Socket.IO server unavailable');
     const clients: ClientSocket[] = [];
-    const call = (method: string) => forwardRpcCall({ io, targetUserId: account.id, method: `${sessionId}:${method}`, callParams: {} });
+    const call = (method: string) => forwardRpcCall({ scope: 'session', io, targetUserId: account.id, method: `${sessionId}:${method}`, callParams: {} });
     const bare = { ok: false, error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
     const noRunner = { ...bare, effectAttempted: false,
         failureCause: { phase: 'rpc.session_runner', errorClass: 'RpcError', errorCode: 'session_runner_unavailable', httpStatus: null } };

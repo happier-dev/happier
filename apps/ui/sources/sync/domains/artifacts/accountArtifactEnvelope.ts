@@ -1,7 +1,7 @@
 import {
     decodePlainArtifactBody, decodePlainArtifactHeaderRaw, decodePlainArtifactProvenance, projectArtifactRevisionProvenance,
 } from './normalizePlainArtifactRow';
-import { artifactDataKeyOpeningPurposesV1, isArtifactAuthoredByOwnKeyCopyV1, PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1, type ArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { artifactDataKeyOpeningPurposesV1, isArtifactAuthoredByOwnKeyCopyV1, PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ArtifactBodyEnvelopeV1Schema, ArtifactPrivateRevisionMetadataV1Schema, type ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
 
@@ -48,7 +48,7 @@ export async function openArtifactPrivateRevisionMetadata(input: Readonly<{
 }
 
 export type AccountArtifactEnvelopeKeySealer = ResourceDataKeySealer;
-export type AccountArtifactEnvelopeKeyOpener = (encryptedDataKey: string, purpose: ArtifactDataKeyPurposeV1) => Promise<Uint8Array | null>;
+export type AccountArtifactEnvelopeKeyOpener = (encryptedDataKey: string, purpose: 'plugin-archive' | 'artifact') => Promise<Uint8Array | null>;
 
 /**
  * Produces exactly the existing generic Artifact create envelope. It adds no

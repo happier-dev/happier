@@ -1,6 +1,5 @@
 import type { Prisma } from "@prisma/client";
 import type { SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
-import { buildSessionAccessWhere } from "@/app/session/access/sessionAccessWhere";
 import { createSessionTranscriptPublicationLiveFactsWhere } from "@/app/session/sessionTranscriptPublicationPolicy";
 
 const ACTIVE_SESSION_WINDOW_MS = 1000 * 60 * 15;
@@ -31,8 +30,18 @@ export function conjoinSessionListWhereInputs(
     return { AND: clauses };
 }
 
-/** Execute the scope owner's union through independently indexable keysets. */
-export function createSessionListScopeQueryBranches(scope: Prisma.SessionWhereInput): Prisma.SessionWhereInput[] {
+/**
+ * Execute the scope owner's union through independently indexable keysets.
+ * `sharedWheres` are the scope's arms over granted Sessions. Inside the union's OR a grant only
+ * filters a scan of everybody's Sessions; as a branch of its own it can start the read. These
+ * branches may overlap the others, so the page keeps each Session once.
+ */
+export function createSessionListScopeQueryBranches(scope: Prisma.SessionWhereInput,
+    sharedWheres: readonly Prisma.SessionWhereInput[] = []): Prisma.SessionWhereInput[] {
+    return [...createSessionListOwnershipBranches(scope), ...sharedWheres];
+}
+
+function createSessionListOwnershipBranches(scope: Prisma.SessionWhereInput): Prisma.SessionWhereInput[] {
     const { OR, ...rest } = scope;
     if (!OR) return [scope];
     const owned = OR.find(arm => Object.keys(arm).length === 1 && typeof arm.accountId === 'string');
@@ -45,26 +54,22 @@ export function createSessionListScopeQueryBranches(scope: Prisma.SessionWhereIn
     })];
 }
 
-/** Legacy GET visibility stays owner/direct; broad audience and personal scopes are separate contracts. */
-export function createLegacySessionListWhere(params: Readonly<{
-    userId: string;
-    where?: Prisma.SessionWhereInput;
-}>): Prisma.SessionWhereInput {
-    return conjoinSessionListWhereInputs(
-        buildSessionAccessWhere({ accountId: params.userId, capability: "readTranscript", mode: "legacy_owner_or_direct" }),
-        params.where,
-    );
-}
-
 export function createSessionListStorageWhere(storage: "active" | "archived"): Prisma.SessionWhereInput {
     return { archivedAt: storage === "archived" ? { not: null } : null };
 }
 
-export function createLegacyActiveSessionListWhere(now: number): Prisma.SessionWhereInput {
+function createSessionListLiveFactsWhere(linkedActiveIds?: ReadonlySet<string>): Prisma.SessionWhereInput {
+    const liveFacts = createSessionTranscriptPublicationLiveFactsWhere();
+    return linkedActiveIds?.size
+        ? { OR: [liveFacts, { id: { in: [...linkedActiveIds] } }] }
+        : liveFacts;
+}
+
+export function createLegacyActiveSessionListWhere(now: number, linkedActiveIds?: ReadonlySet<string>): Prisma.SessionWhereInput {
     return {
         AND: [
             createSessionListStorageWhere("active"),
-            createSessionTranscriptPublicationLiveFactsWhere(),
+            createSessionListLiveFactsWhere(linkedActiveIds),
             { active: true, lastActiveAt: { gt: new Date(now - ACTIVE_SESSION_WINDOW_MS) } },
         ],
     };
@@ -145,6 +150,7 @@ export function createFilteredSessionListWhere(params: Readonly<{
     audienceWhere: Prisma.SessionWhereInput;
     attentionWhere: Prisma.SessionWhereInput;
     folderWhere?: Prisma.SessionWhereInput;
+    linkedActiveIds?: ReadonlySet<string>;
 }>): Prisma.SessionWhereInput {
     const { query } = params;
     return conjoinSessionListWhereInputs(
@@ -159,17 +165,11 @@ export function createFilteredSessionListWhere(params: Readonly<{
             : undefined,
         params.folderWhere ?? createSessionListFolderWhereBranches(params.accountId, query)[0],
         query.attention === "needs_my_attention" ? params.attentionWhere : undefined,
-        // "Hide inactive" must select the same liveness the row projection
-        // publishes: a copy of an outside conversation publishes
-        // `active: false`, so it is only admitted through attention.
         query.includeInactive
             ? undefined
             : {
                 OR: [
-                    conjoinSessionListWhereInputs(
-                        createSessionTranscriptPublicationLiveFactsWhere(),
-                        { active: true },
-                    ),
+                    conjoinSessionListWhereInputs(createSessionListLiveFactsWhere(params.linkedActiveIds), { active: true }),
                     params.attentionWhere,
                 ],
             },

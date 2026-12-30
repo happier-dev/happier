@@ -1,4 +1,3 @@
-// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';

@@ -7,6 +7,9 @@ import { activate as activateTelegram, PLUGIN_MANIFEST as telegramManifest } fro
 import { TELEGRAM_CHANNEL_PROVIDER_CONTRIBUTION_ID } from '../../../../../packages/plugins/channel-telegram/src/constants';
 import { withChannelStateSessionIdentity } from '../../../../../packages/plugins/channels/src/collectionMigrations';
 import { createCurrentConversationConnectionFixture } from '../../../../../packages/plugins/channels/src/testkit/currentConnectionFixture';
+import { emailPlugin } from '../../../../../packages/plugins/channel-email/src/plugin';
+import { emailDeliveryMessageId } from '../../../../../packages/plugins/channel-email/src/email/compose';
+import { config, createEmailTransportFixture, mailbox } from '../../../../../packages/plugins/channel-email/testkit/emailTransportFixture';
 import { createChannelsJourneyFixture } from '../../../../../packages/plugins/channels/src/testkit/channelsJourney';
 
 /** Only Account persistence and the provider's host-stamped invocation are fixtures. */
@@ -63,4 +66,52 @@ export async function createSeparateProcessChannelsIngress(input: Readonly<{
         }));
         assert.equal(settledCount(disposition), before + 1, `The real Channels command must settle as ${disposition}`);
     }, { async dispose() { await journey.dispose(); await provider.dispose(); } });
+}
+
+/** Real Email poll, trust, command parsing and Channels admission through the same host Actions. */
+export async function createSeparateProcessEmailIngress(input: Readonly<{
+    sessionId: string;
+    actions: ActionsService;
+}>) {
+    const email = await createEmailTransportFixture();
+    const origin = { serverIdentityId: 'srv_plugin_testkit', materializationRef: email.materializationRef };
+    const connection = createCurrentConversationConnectionFixture({ connectionId: 'connection-1', authority: {
+        providerPluginId: emailPlugin.manifest.id, providerContributionSelection: { contributionId: 'email-provider' },
+        providerSetupInput: { ...config, credentialRef: null }, credentialRef: null, transportOrigin: origin,
+        providerConnectionKey: `email:${mailbox}`, providerConfig: config, integrationPrincipal: { id: mailbox },
+        routingIdentityKey: 'r'.repeat(43), authorityEpoch: 1,
+    } });
+    const target = { kind: 'session', sessionId: input.sessionId, policy: { deliveryMode: 'repliesOnly',
+        permissionCeiling: 'default', approvals: { kind: 'enabled', maximumScope: 'request' }, newSession: { kind: 'off' } } } as const;
+    const binding = withChannelStateSessionIdentity({ id: 'binding-1', v: 1, 'record-kind': 'binding',
+        'binding-id': 'binding-1', 'connection-id': connection.id, 'created-at': 1, 'updated-at': 1,
+        payload: { target, endpoint: { kind: 'direct', audience: 'direct', id: mailbox }, authorityEpoch: 1,
+            enabled: true, deletionState: 'none', allowedPrincipalIds: ['alice@example.com'], allowBotSenders: false,
+            inputMode: 'allAllowedMessages', inboundDebounceMs: 0, linkPreviewPolicy: 'suppress', senderFeedback: 'off' },
+    }, target);
+    const journey = await createChannelsJourneyFixture({ provider: email.email, providerManifest: emailPlugin.manifest,
+        connection, binding, actions: input.actions,
+        sessions: { async get() { throw new Error('Approval mail must not become Session text'); } } as unknown as PluginServices['sessions'],
+        resolveCurrentProviderExecutionOrigin: () => origin,
+    }).catch(async error => { await email.dispose(); throw error; });
+    email.setMessages([]);
+    try { await journey.poll(); }
+    catch (error) { await journey.dispose(); await email.dispose(); throw error; }
+    return Object.assign(async (requestId: string, sender = 'alice@example.com') => {
+        const messageId = `<${requestId}-${sender}>`;
+        const promptId = emailDeliveryMessageId(`prompt-${requestId}`, mailbox);
+        const mime = Buffer.from([`From: ${sender}`, `To: ${mailbox}`, `Message-ID: ${messageId}`,
+            `In-Reply-To: ${promptId}`, `References: <original@example.com> ${promptId}`,
+            'Authentication-Results: mx.example.com; dmarc=pass header.from=example.com', 'Subject: Re: Permission',
+            'Content-Type: text/html; charset=utf-8', '', `<div>/allow ${requestId}</div>`, '<div class="gmail_quote">On Monday, Alice wrote: Permission prompt</div>'].join('\r\n'));
+        email.setMessages([[messageId, mime]]);
+        await journey.poll();
+        const value = [...journey.state.rows.values()].find(row => {
+            const payload = row.value.payload;
+            if (row.value['record-kind'] !== 'ingress-obligation' || !payload || typeof payload !== 'object') return false;
+            const observation = Reflect.get(payload, 'observationShell');
+            return observation?.message?.id === messageId;
+        })?.value.payload;
+        return value && typeof value === 'object' ? Reflect.get(value, 'disposition') : undefined;
+    }, { async dispose() { await journey.dispose(); await email.dispose(); } });
 }

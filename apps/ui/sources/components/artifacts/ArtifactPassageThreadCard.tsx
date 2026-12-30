@@ -5,6 +5,9 @@ import { HappierThreadMessage } from '@happier-dev/plugin-ui/components';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import { isDiscussionDocEditProposalContentV1, readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
 
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
+import { useDiscussionParticipantProfiles } from '@/components/discussions/useDiscussionParticipantProfiles';
 import { DiscussionMessageContent } from '@/components/discussions/DiscussionMessageContent';
 import { readDiscussionPublicGuest, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel } from '@/components/discussions/discussionTimelineProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -76,12 +79,24 @@ export function ArtifactPassageThreadCard(
       ),
     [thread],
   );
+  // Somebody a comment only mentions wrote nothing here, so their Home is asked for the name.
+  const mentionedAccountIds = React.useMemo(
+    () => [...new Set([thread.root, ...thread.replies].flatMap((message) =>
+      message.content ? readDiscussionMentionedParticipantIdsV1(message.content).mentionedAccountIds : []))]
+      .filter((accountId) => accountId !== props.viewerAccountId && !labels.has(accountId)),
+    [labels, props.viewerAccountId, thread],
+  );
+  const { scope } = props.client;
+  const { binding } = useServerCredentialAccountScopeBinding(scope.serverId);
+  const { accounts: mentionedPeople } = useDiscussionParticipantProfiles({ scope, roster: null, accountIds: mentionedAccountIds,
+    enabled: mentionedAccountIds.length > 0, accountLifetime: binding });
   const resolveAccountLabel = React.useCallback(
-    (accountId: string) =>
-      accountId === props.viewerAccountId
-        ? t('artifacts.browser.passage.you')
-        : (labels.get(accountId) ?? null),
-    [labels, props.viewerAccountId],
+    (accountId: string) => {
+      if (accountId === props.viewerAccountId) return t('artifacts.browser.passage.you');
+      const mentioned = mentionedPeople.get(accountId);
+      return labels.get(accountId) ?? (mentioned?.profile ? resolveAccountActorPresentation(mentioned, scope).name : null);
+    },
+    [labels, mentionedPeople, props.viewerAccountId, scope],
   );
   // An open composer took the caret when it opened; a prepared reply opens it again, so writing continues in it.
   const [preparedReplies, setPreparedReplies] = React.useState(0);
@@ -157,8 +172,8 @@ export function ArtifactPassageThreadCard(
   }, [readAgentId, resolveSpeakerLabel, thread.proposal]);
   const testID = `artifact:passage-thread:${thread.id}`;
   const guestName = readDiscussionPublicGuest(root)?.name ?? null;
-  const returnHref = thread.passage ? artifactViewRoute(thread.passage.ref.artifactId)
-    : props.docRead.status === 'ready' ? artifactViewRoute(props.docRead.value.ref.artifactId) : undefined;
+  const returnHref = thread.passage ? artifactViewRoute(thread.passage.ref.artifactId, { serverId })
+    : props.docRead.status === 'ready' ? artifactViewRoute(props.docRead.value.ref.artifactId, { serverId }) : undefined;
   const proposalContent =
     thread.proposal?.content &&
     'kind' in thread.proposal.content &&

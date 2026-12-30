@@ -65,9 +65,13 @@ export const LinkBubble = React.memo(function LinkBubble(props: LinkBubbleProps)
     }, []);
 
     const handleSave = React.useCallback((nextHref: string) => {
+        if (nextHref === href) {
+            setIsEditing(false);
+            return;
+        }
+        // The editor publishes its accepted href. A refused command leaves the draft open.
         onSetLink(nextHref);
-        setIsEditing(false);
-    }, [onSetLink]);
+    }, [href, onSetLink]);
 
     const displayHref = href.length > MAX_URL_DISPLAY_LENGTH
         ? `${href.slice(0, MAX_URL_DISPLAY_LENGTH)}…`

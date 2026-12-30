@@ -8,7 +8,9 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 
 import { renderSettingsView as renderSettingsScreen } from '@/dev/testkit/harness/settingsViewHarness';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createDeferred, createModalModuleMock, flushHookEffects, standardCleanup } from '@/dev/testkit';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
@@ -23,6 +25,8 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 
 const modalMock = createModalModuleMock();
+const routeParams = vi.hoisted(() => ({ value: {} as Record<string, string> }));
+vi.mock('expo-router', () => createExpoRouterMock({ params: () => routeParams.value }).module);
 const virtualizedBoundary = vi.hoisted(() => ({
     props: null as Record<string, any> | null,
     mountLimit: Number.POSITIVE_INFINITY,
@@ -258,7 +262,7 @@ function installSettingsBoundary(accountId: string, settings: Record<string, unk
     account.home.answer(account.serverId, '/v2/account/settings', { select: async (_input, request) => {
         const respondAfter = request.init?.method === 'POST' ? settingsWriteGate : null;
         if (request.init?.method === 'POST') {
-            settingsPosts(_input);
+            settingsPosts(accountId);
             if (rejectSettingsWrite) {
                 rejectSettingsWrite = false;
                 return { status: 503, body: { error: 'account_settings_unavailable' },
@@ -271,7 +275,9 @@ function installSettingsBoundary(accountId: string, settings: Record<string, unk
         const snapshot = AccountSettingsV2GetResponseSchema.parse(await snapshotResponse!.json());
         if (snapshot.content?.t === 'plain') rawAccountSettings = snapshot.content.v;
         settingsVersion = snapshot.version;
-        return { status: response.status, body: await response.json(), ...(respondAfter ? { respondAfter } : {}) };
+        const body = await response.json();
+        if (respondAfter) await respondAfter;
+        return { status: response.status, body };
     } });
 }
 
@@ -283,7 +289,8 @@ async function renderSettingsView(element: React.ReactElement, loadedSessions?: 
     const settings = { ...effectBoundary.accountSettings, externalSessionsSettingsV1: effectBoundary.settings,
         ...(effectBoundary.contextSelections ? { contextSelectionsV1: effectBoundary.contextSelections } : {}) };
     await account.restore({ accountId: 'account-1', serverIdentityId: 'srv_external_settings',
-        machines: effectBoundary.machines, settings });
+        machines: effectBoundary.machines, settings,
+        features: createRootLayoutFeaturesResponse({}), });
     installSettingsBoundary('account-1', settings);
     if (loadedSessions) {
         const { storage } = await import('@/sync/domains/state/storage');
@@ -369,6 +376,7 @@ describe('ExternalSessionsSettingsView passive shell', () => {
                 pluginProjectionV2: createFollowCapabilityProjection(),
             },
         };
+        routeParams.value = {};
         administrationTargetState.machineId = 'machine-1';
         administrationTargetState.peerHome = false;
         peerServerId = null;
@@ -703,6 +711,39 @@ describe('ExternalSessionsSettingsView passive shell', () => {
             'settings-external-sessions-integration-machine-1\u0000com.example.external-agent\u0000assistant\u0000installation:installation-2',
         )).toBeTruthy());
         await screen.unmount();
+    });
+
+    it('opens the routed Machine and keeps the next picker choice while the URL stays open', async () => {
+        effectBoundary.sessions = [];
+        effectBoundary.machines = [
+            createMachineFixture({ id: 'machine-1', activeAt: Date.now(),
+                metadata: createMachineMetadataFixture({ displayName: 'Route Studio' }) }),
+            createMachineFixture({ id: 'machine-2', activeAt: Date.now(),
+                metadata: createMachineMetadataFixture({ displayName: 'Saved Studio' }) }),
+        ];
+        administrationTargetState.machineId = 'machine-2';
+        routeParams.value = { serverIdentityId: 'srv_external_settings', machineId: 'machine-1' };
+        const { WorkspaceRouteBody } = await import('@/app/(app)/settings/external-sessions');
+        const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } = await import('@/sync/domains/machines/administration/selectionPreferences');
+        const { readMachineAdministrationTargetPreferenceFromDevice } = await import('@/sync/domains/state/machineAdministrationUiState');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const screen = await renderSettingsView(<WorkspaceRouteBody />);
+        const preference = () => readMachineAdministrationTargetPreferenceFromDevice(
+            storage.getState().settingsScope, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.externalSessions,
+        )?.machineId;
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Route Studio'));
+        expect(preference()).toBe('machine-2');
+        const { reportPopoverContentLayout, withPopoverWebGlobals } = await import('@/dev/testkit');
+        await withPopoverWebGlobals(async () => {
+            await screen.pressByTestIdAsync('settings-external-sessions-target.chip');
+            await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
+            const option = 'settings-external-sessions-target.picker-option:machine-2';
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(option)).not.toBeNull());
+            await screen.pressByTestIdAsync(option);
+        });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Saved Studio'));
+        expect(preference()).toBe('machine-2');
+        expect(routeParams.value.machineId).toBe('machine-1');
     });
 
     it('uses the exact Administration target rather than the legacy context machine for integration RPCs', async () => {
@@ -1108,14 +1149,15 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         const confirmed = rejectLatest ? true : latest;
         await waitForHomeGovernance(() => expect(toggle().props.value).toBe(confirmed));
         expect(effectBoundary.accountSettings.externalSessionsSettingsV1).toMatchObject({ keepPassivelyFollowingAfterRestart: confirmed });
-        if (rejectLatest) expect(modalMock.spies.alertAsync).toHaveBeenCalledExactlyOnceWith('common.error', 'errors.tryAgain');
+        if (rejectLatest) expect(modalMock.spies.alertAsync).toHaveBeenCalledExactlyOnceWith('common.error', 'settingsProviders.errors.mutationOutcomeUnknownDescription');
         await flushHookEffects();
         expect(settingsPosts).toHaveBeenCalledTimes(latest ? 1 : 2);
         await screen.unmount();
     });
 
-    it('does not join a retired Account restart-follow write when the mounted Account changes', async () => {
+    it.each([false, true])('keeps the active Account restart-follow choice when the old write settles last: %s', async (oldWriteLast) => {
         const first = createDeferred<void>();
+        const second = createDeferred<void>();
         settingsWriteGate = first.promise;
         const { ExternalSessionsSettingsView } = await import('./ExternalSessionsSettingsView');
         const screen = await renderSettingsView(<ExternalSessionsSettingsView />);
@@ -1129,18 +1171,26 @@ describe('ExternalSessionsSettingsView passive shell', () => {
                 machines: effectBoundary.machines, settings: nextSettings }); });
             installSettingsBoundary('account-next', nextSettings);
             expect(toggle().props.value).toBe(false);
-            settingsWriteGate = null;
+            settingsWriteGate = second.promise;
             await act(async () => { toggle().props.onValueChange(true); });
-            await waitForHomeGovernance(() => expect(settingsPosts).toHaveBeenCalledTimes(2));
-            first.resolve();
+            await waitForHomeGovernance(() => expect(settingsPosts.mock.calls).toEqual([['account-1'], ['account-next']]));
+            expect(toggle().props.value).toBe(true);
+            (oldWriteLast ? second : first).resolve();
+            await flushHookEffects();
+            expect(toggle().props.value).toBe(true);
+            (oldWriteLast ? first : second).resolve();
             await flushHookEffects();
             expect(toggle().props.value).toBe(true);
             expect(effectBoundary.accountSettings.externalSessionsSettingsV1).toMatchObject({ keepPassivelyFollowingAfterRestart: true });
             expect(modalMock.spies.alertAsync).not.toHaveBeenCalled();
-        } finally { first.resolve(); await screen.unmount(); }
+        } finally {
+            first.resolve();
+            second.resolve();
+            await screen.unmount();
+        }
     });
 
-    it('coalesces identical restore intents and recovers after a rejected account mutation', async () => {
+    it('coalesces identical restore intents and recovers after an unconfirmed Account mutation', async () => {
         effectBoundary.sessions = [];
         effectBoundary.settings = {
             v: 1,
@@ -1182,7 +1232,7 @@ describe('ExternalSessionsSettingsView passive shell', () => {
 
         await waitForHomeGovernance(() => expect(modalMock.spies.alertAsync).toHaveBeenCalledWith(
             'common.error',
-            'errors.tryAgain',
+            'settingsProviders.errors.mutationOutcomeUnknownDescription',
         ));
         expect(screen.findRow('settings-external-sessions-restore-item')?.props.disabled).not.toBe(true);
         const recoveredToggle = screen.findRow('settings-external-sessions-restore-item')
@@ -1200,7 +1250,7 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         await screen.unmount();
     });
 
-    it('shows the confirmed restart-follow value while its failure alert is open', async () => {
+    it('shows the confirmed restart-follow value while the write outcome is unknown', async () => {
         effectBoundary.sessions = [];
         effectBoundary.settings = { v: 1, keepPassivelyFollowingAfterRestart: false };
         rejectSettingsWrite = true;
@@ -1215,9 +1265,8 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         await act(async () => { toggle().props.onValueChange(true); });
         await waitForHomeGovernance(() => expect(modalMock.spies.alertAsync).toHaveBeenCalledWith(
             'common.error',
-            'errors.tryAgain',
+            'settingsProviders.errors.mutationOutcomeUnknownDescription',
         ));
-        // The alert says the change failed, so the switch behind it already shows what is saved.
         await waitForHomeGovernance(() => expect(toggle().props.value).toBe(false));
 
         await act(async () => { alertOpen.resolve(); });

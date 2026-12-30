@@ -341,6 +341,31 @@ describe('createPluginSubagentsService', () => {
     await expect(service.list({ cursor: first.nextCursor })).resolves.toMatchObject({ items: [expect.any(Object)] });
   });
 
+  it('returns the saved next page when durable custody is unavailable', async () => {
+    const store = createHostSubagentStore();
+    const durableCustody = createDurableCustody();
+    const readSummaries = vi.spyOn(durableCustody, 'list');
+    const service = createPluginSubagentsService({ store, identity, isCurrent: () => true, durableCustody });
+    const children = await Promise.all([
+      service.observe({ observationId: 'first-child', status: 'running' }),
+      service.observe({ observationId: 'second-child', status: 'running' }),
+    ]);
+    children.sort((left, right) => left.id.localeCompare(right.id));
+
+    const first = await service.list({ limit: 1 });
+    expect(first.items).toEqual(children.slice(0, 1));
+    expect(first.nextCursor).toBeDefined();
+    expect(readSummaries).toHaveBeenCalledOnce();
+    readSummaries.mockRejectedValue(new Error('Home unavailable'));
+
+    const cancelled = new AbortController();
+    cancelled.abort();
+    await expect(service.list({ cursor: first.nextCursor, signal: cancelled.signal }))
+      .rejects.toMatchObject({ code: 'plugin_operation_aborted' });
+    await expect(service.list({ cursor: first.nextCursor })).resolves.toEqual({ items: children.slice(1) });
+    expect(readSummaries).toHaveBeenCalledOnce();
+  });
+
   it('keeps a pagination snapshot stable when the canonical store changes between pages', async () => {
     const probeStore = createHostSubagentStore();
     const probe = createPluginSubagentsService({ store: probeStore, identity, isCurrent: () => true, durableCustody: createDurableCustody() });

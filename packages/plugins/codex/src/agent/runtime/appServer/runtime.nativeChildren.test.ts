@@ -161,6 +161,44 @@ describe('managed Codex native children', () => {
     } finally { await f.runtime.dispose(); }
   });
 
+  it.each(['completed', 'interrupted'] as const)('settles an outstanding child command after a %s turn', async status => {
+    const f = fixture();
+    try {
+      await startCodexAppServerRuntime(f.runtime);
+      await f.runtime.send({ text: 'Delegate' }, { turnId: 'host-turn' });
+      const child = { threadId: 'child', turnId: 'work' };
+      const sibling = { threadId: 'sibling', turnId: 'work' };
+      const command = { type: 'commandExecution', id: 'command', command: 'run a background command', source: 'agent' };
+      for (const scope of [child, sibling]) {
+        await f.notify('thread/started', { thread: { id: scope.threadId, parentThreadId: 'parent' } });
+        await f.notify('turn/started', { threadId: scope.threadId, turn: { id: scope.turnId, status: 'inProgress' } });
+        await f.notify('item/started', { ...scope, item: { ...command, status: 'inProgress' } });
+      }
+      const anchor = f.nativeEvents.find(event => event.kind === 'tool-call' && event.toolName === 'SubAgent');
+      if (anchor?.kind !== 'tool-call') throw new Error('Missing child transcript anchor');
+      if (status === 'interrupted') {
+        await expect(f.session.controlNativeSubagent?.({ toolId: anchor.toolCallId, command: { kind: 'stop' } }))
+          .resolves.toEqual({ status: 'requested' });
+      }
+      await f.notify('turn/completed', { threadId: child.threadId, turn: { id: child.turnId, status } });
+      const late = { ...command, status: status === 'completed' ? 'completed' : 'failed',
+        exitCode: status === 'completed' ? 0 : 143, aggregatedOutput: 'final command output' };
+      await f.notify('item/completed', { ...child, item: { ...late, id: 'unseen-command' } });
+      await f.notify('item/agentMessage/delta', { ...child, itemId: 'late-text', delta: 'Late text' });
+      await f.notify('item/completed', { ...child, item: late });
+      await f.notify('item/completed', { ...child, item: late });
+
+      expect(f.nativeEvents.filter(event => event.kind === 'tool-result' && event.toolCallId === command.id))
+        .toEqual([expect.objectContaining({ sidechainId: 'child', output: expect.objectContaining({
+          aggregatedOutput: 'final command output', status,
+        }) })]);
+      expect(f.nativeEvents).not.toContainEqual(expect.objectContaining({ kind: 'tool-result', toolCallId: 'unseen-command' }));
+      expect(f.nativeEvents).not.toContainEqual(expect.objectContaining({ kind: 'message-delta', sidechainId: 'child', text: 'Late text' }));
+      await expect(f.session.controlNativeSubagent?.({ toolId: anchor.toolCallId, command: { kind: 'stop' } }))
+        .resolves.toEqual({ status: 'not_running' });
+    } finally { await f.runtime.dispose(); }
+  });
+
   it.each([true, false])('binds the Code Mode override to the native thread when the feature is %s', async enabled => {
     const f = fixture({ codexCodeModeEnabled: 'on', sessionsCodeModeEnabled: enabled });
     try {

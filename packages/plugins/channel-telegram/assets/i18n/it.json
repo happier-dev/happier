@@ -6,7 +6,7 @@
   "channels.telegram.setup.transport": "Ricevi messaggi",
   "channels.telegram.setup.transport.poll": "Happier controlla regolarmente",
   "channels.telegram.setup.transport.webhooks": "Li invia Telegram",
-  "channels.telegram.setup.transport.description": "Se li invia Telegram, un messaggio può riattivare un computer in sospensione. Funziona per una chat privata, che collegherai poi con un codice. Il controllo regolare funziona anche per i gruppi, ma i messaggi non riattivano il computer.",
+  "channels.telegram.setup.transport.wakeDescription": "Se li invia Telegram, un messaggio può riattivare un computer in sospensione, e il bot serve una sola chat privata, un gruppo o un argomento. Con il controllo regolare può servirne più di uno, ma i messaggi aspettano finché il computer non è acceso.",
   "channels.telegram.setup.statusNoticeToken": "Token del bot Telegram",
   "channels.telegram.setup.statusNoticeToken.placeholder": "Incolla il token da @BotFather",
   "channels.telegram.remediation.title": "Rimuovi il webhook Telegram",

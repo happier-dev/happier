@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { DeploymentReadControllerV1, DeploymentReadDemandV1 } from '@happier-dev/deployments';
+import { readDeploymentWildcardDomainSuffixV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Item } from '@/components/ui/lists/Item';
 import { t } from '@/text';
@@ -13,6 +14,7 @@ export function DeploymentEnvironmentDomainSelect(props: Readonly<{
   environmentId: string;
   selectedId: string | null;
   allowNone?: boolean;
+  wildcardOnly?: boolean;
   disabled: boolean;
   title: string;
   onSelect: (id: string | null) => void;
@@ -22,7 +24,9 @@ export function DeploymentEnvironmentDomainSelect(props: Readonly<{
   const read = useDeploymentEnvironmentDomains(props.controller, props.environmentId, props.demand);
   const [open, setOpen] = React.useState(false);
   const items = [...(props.allowNone ? [{ id: '', title: t('common.none') }] : []),
-    ...read.result.items.flatMap(row => row.content.hostname ? [{ id: row.domain.id, title: row.content.hostname }] : [])];
+    ...read.result.items.flatMap(({ content: { hostname }, domain }) =>
+      hostname && (!props.wildcardOnly || readDeploymentWildcardDomainSuffixV1(hostname))
+        ? [{ id: domain.id, title: hostname }] : [])];
   return <>
     <DropdownMenu testID={props.testID} open={open} onOpenChange={setOpen}
       items={items} selectedId={props.selectedId ?? ''}

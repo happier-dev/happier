@@ -114,6 +114,23 @@ export async function runMachineSetupEffectInternal(args: readonly string[], io:
         let request = parsed.data;
         const runNative = io.runNative ?? ((command: machineSetup.MachineSetupNativeCommand) =>
             machineSetup.runMachineSetupNativeCommand(command, { terminateOnAbort: terminateProcessTree }));
+        if ('repairAccess' in request) {
+            if (request.installationId !== currentInvocation.installationId || request.operationId !== currentInvocation.operationId) {
+                return refused('plan_changed', 'plan_stale');
+            }
+            for await (const extra of frames) if (extra.trim()) return refused('unavailable', 'invalid_request');
+            if (controller.signal.aborted) return refused('cancelled', 'cancelled');
+            if ((io.platform ?? process.platform) !== 'linux') return refused('unsupported', 'platform_unsupported');
+            const { applyManagedSshRepairAccess, MANAGED_SSH_REPAIR_USERNAME } = await import('@happier-dev/plugins-machine-recipes');
+            const repairAccess = await applyManagedSshRepairAccess(request.repairAccess, {
+                readEffectiveSshPolicy: () => machineSetup.readNativeEffectiveSshPolicy(
+                    (executable, args, env, inputBytes, discardOutput) => runNative({ executable, args, env, inputBytes, discardOutput, signal: controller.signal }),
+                    { user: MANAGED_SSH_REPAIR_USERNAME, host: 'localhost', address: '127.0.0.1' }),
+                signal: controller.signal,
+            });
+            return finish({ status: repairAccess.status === 'refused' ? 'failed' : 'applied',
+                completedStepIds: [], daemonRestartRequired: false, repairAccess });
+        }
         if ('security' in request) {
             if (request.installationId !== currentInvocation.installationId || request.operationId !== currentInvocation.operationId) {
                 return refused('plan_changed', 'plan_stale');
@@ -207,7 +224,7 @@ export async function runMachineSetupEffectInternal(args: readonly string[], io:
             // second frame even if it arrived in the first native read.
             for await (const extra of frames) if (extra.trim()) return refused('unavailable', 'invalid_request');
         }
-        const matchesInvocation = (value: Exclude<MachineEffectInternalRequest, { preparation: unknown } | { security: true }>) => {
+        const matchesInvocation = (value: Exclude<MachineEffectInternalRequest, { preparation: unknown } | { security: true } | { repairAccess: unknown }>) => {
             const bases = 'plans' in value ? value.plans.map(entry => entry.plan.basis) : value.mode === 'check' ? [value.basis] : [value.intent.basis];
             return bases.every(basis => isMachineSetupBootstrapBasisV1(basis) || basis.kind === 'boundSetup'
                 ? currentInvocation.installationId === undefined

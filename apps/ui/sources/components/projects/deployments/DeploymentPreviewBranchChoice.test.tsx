@@ -36,14 +36,18 @@ const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMe
 const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
 afterEach(standardCleanup);
 
-it.each(['enabled editor', 'initial Setup', 'implicit role', 'parent removed', 'only parent removed', 'saved link removed'] as const)
+it.each(['enabled editor', 'initial Setup', 'implicit role', 'parent removed', 'only parent removed', 'saved link removed', 'switching from Own', 'provider branch',
+  'Vercel initial Setup', 'Vercel with a provider branch'] as const)
 ('keeps preview branch selections recoverable in %s', async mode => {
-  const setup = mode === 'initial Setup';
+  const setup = mode === 'initial Setup' || mode === 'Vercel initial Setup';
   const checkRefusal = mode === 'enabled editor';
+  const hosted = mode === 'Vercel initial Setup' || mode === 'Vercel with a provider branch';
+  const native = mode === 'provider branch' || mode === 'Vercel with a provider branch';
   const implicitRole = mode === 'implicit role';
   const alternateAvailable = mode === 'parent removed';
   const parentRemoved = alternateAvailable || mode === 'only parent removed';
   const linkRemoved = mode === 'saved link removed';
+  const fromOwn = mode === 'switching from Own';
   const pluginId = 'com.example.preview-database';
   const execution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activate' } } as const;
   const closed = { type: 'object', properties: {}, additionalProperties: false } as const;
@@ -75,7 +79,7 @@ it.each(['enabled editor', 'initial Setup', 'implicit role', 'parent removed', '
     actions: { parents: read, create: { ...write, inputSchema: roleSchema('branches.create') },
       remove: { ...write, inputSchema: roleSchema('branches.delete'), dangerLevel: 'destructive' } },
     deploymentTargets: { database: { role: 'data', title: 'Database', targetKind: 'database', icon: 'server-outline',
-      targetSchema: closed, linkSchema: closed, nativeSelectorSchema, dataV1: { branches: { listAction: 'parents', create: 'create', delete: 'remove', previewChoices: true } } } } });
+      targetSchema: closed, linkSchema: closed, nativeSelectorSchema, dataV1: { branches: { listAction: 'parents', create: 'create', delete: 'remove', previewChoices: true, ...(native ? { providerNativePreview: true } : {}) } } } } });
   const serverId = await homes.addHome({ name: 'Preview database', serverUrl: 'https://preview-parent.test',
     serverIdentityId: 'srv_preview_database', accountId: 'owner', currentAccount: true });
   const account = await captureLazyActionAccountContext(serverId);
@@ -110,7 +114,24 @@ it.each(['enabled editor', 'initial Setup', 'implicit role', 'parent removed', '
       parentBranchRef: { providerProjectId: 'project', branchId: 'old', displayName: 'Previous parent' },
       database: 'previous_database', role: 'previous_role',
     }] };
-  detail.content.previewTemplate = setup ? undefined : previous;
+  const own: Template = { ...previous, data: [{ kind: 'template',
+    templateRef: { sourceId: 'store', itemId: 'postgres', version: '17',
+      ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } }, dataExportNames: [] }] };
+  const runtime = hosted ? createDeploymentTargetLinkHeaderV1({
+    id: 'runtime', environmentId: detail.environment.id, role: 'runtime', targetKind: 'vercel',
+    source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.vercel', localId: 'runtime' } },
+    machines: [], members: [],
+  }) : null;
+  if (runtime) detail.targetLinks.push({ targetLink: runtime, content: {
+    providerIdentity: { providerAccountId: 'team-one', providerResourceId: 'vercel-project', providerEnvironment: 'production' },
+    providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+    credentialPrincipal: { kind: 'account', accountId: 'owner',
+      purpose: { consumer: { pluginId: 'happier.deploy.vercel', localId: 'link' }, purpose: 'deploy.manage' },
+      target: { kind: 'account', account: { service: { pluginId: 'happier.deploy.vercel', localId: 'service' }, accountId: 'token' } } },
+    sourceMethod: 'gitIntegration', repositoryAccess: { status: 'ready', repository: previous.repository },
+    preparedNative: { projectName: 'vercel-project', gitSource: { type: 'github', repoId: '4321' } },
+  } });
+  detail.content.previewTemplate = setup ? undefined : fromOwn ? own : hosted ? { ...previous, data: [] } : previous;
   const saved: Template[] = [];
   const controller = createDeploymentReadControllerV1({
     scope: { serverId, accountId: 'owner', projectSourceId: detail.environment.projectSourceId },
@@ -141,7 +162,7 @@ it.each(['enabled editor', 'initial Setup', 'implicit role', 'parent removed', '
   });
   const readsBeforeOpen = homes.requestsFor('/v1/artifacts/read').length;
   const render = (key = 'original') => <PreviewTemplateRows key={key}
-    detail={{ ...detail, content: { ...detail.content }, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] }}
+    detail={{ ...detail, content: { ...detail.content }, runtimeTargetLink: runtime, memberVersions: {}, secretRevisions: [], builtInUrls: [] }}
     controller={controller} demand={{ mounted: true, visible: true, focused: true }} machineName={id => id}
     lifetime={account.accountLifetime} previewAvailability={setup ? 'off' : 'on'}
     inspect={createDeploymentActions(account.accountLifetime, detail.environment.projectSourceId).inspectPlatformTarget}
@@ -167,6 +188,19 @@ it.each(['enabled editor', 'initial Setup', 'implicit role', 'parent removed', '
       if (!change) throw new Error('Expected the preview switch to accept changes');
       change(true);
     });
+    if (hosted) {
+      expect(screen.findByTestId('preview.domain')).toBeNull();
+      expect(screen.findByTestId('preview.data:own')?.props.accessibilityState?.disabled).toBe(true);
+      await screen.pressByTestIdAsync('preview.data:branch');
+    }
+    if (fromOwn) {
+      await screen.pressByTestIdAsync('preview.data:branch');
+      await assertPending();
+      await screen.pressByTestIdAsync('preview.data:own');
+      expect(picker()).toBeUndefined();
+      await assertPending();
+      await screen.pressByTestIdAsync('preview.data:branch');
+    }
     await waitForHomeGovernance(async () => { await act(async () => {});
       expect(picker().props.items).toHaveLength(alternateAvailable ? 2 : 1);
     });
@@ -236,6 +270,15 @@ it.each(['enabled editor', 'initial Setup', 'implicit role', 'parent removed', '
       expect(menu('database')?.props.items.map((item: { id: string }) => item.id)).toEqual(['app', 'analytics']);
     });
     await assertPending();
+    if (native) {
+      expect(menu('ownership')?.props.items.map((item: { id: string }) => item.id)).toEqual(['happierManaged', 'providerNative']);
+      expect(screen.getTextContent()).toContain(t('projects.deployments.settingsSections.previewsDataParentBody'));
+      expect(screen.getTextContent()).not.toMatch(/copy of the main database/i);
+      await act(async () => menu('ownership')?.props.onSelect('providerNative'));
+      expect(screen.getTextContent()).toMatch(/copy of the main database/i);
+      expect(screen.getTextContent()).not.toContain(t('projects.deployments.settingsSections.previewsDataParentBody'));
+      await assertPending();
+    }
     await act(async () => menu('database')?.props.onSelect('analytics'));
     if (implicitRole) {
       expect(menu('role')).toBeUndefined();
@@ -249,8 +292,8 @@ it.each(['enabled editor', 'initial Setup', 'implicit role', 'parent removed', '
       await act(async () => setupSave().props.onPress());
     }
     expect(saved).toHaveLength(1);
-    expect(saved[0]).toMatchObject({ enabled: true, data: [{
-      kind: 'managed', dataTargetLinkId: link.id, ownership: 'happierManaged',
+    expect(saved[0]).toMatchObject({ enabled: true, runtimeTargetLinkId: 'runtime', data: [{
+      kind: 'managed', dataTargetLinkId: link.id, ownership: native ? 'providerNative' : 'happierManaged',
       parentBranchRef: { providerProjectId: 'project', branchId: 'main', displayName: 'Production' },
       database: 'analytics',
     }] });
@@ -264,6 +307,7 @@ it.each(['enabled editor', 'initial Setup', 'implicit role', 'parent removed', '
       await waitForHomeGovernance(async () => { await act(async () => {});
         expect(picker().props.itemTrigger?.detailFormatter?.(null)).toBe('Customer database · Production');
         expect(menu('database')?.props.itemTrigger?.detailFormatter?.(null)).toBe('analytics');
+        if (native) expect(menu('ownership')?.props.selectedId).toBe('providerNative');
         if (implicitRole) expect(menu('role')).toBeUndefined();
         else expect(menu('role')?.props.itemTrigger?.detailFormatter?.(null)).toBe('reporter');
       });

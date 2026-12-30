@@ -275,9 +275,8 @@ describe('plugin contribution catalog', () => {
     const declarativeRuntime = {
       kind: 'acp' as const,
       transport: {
-        kind: 'tcp' as const,
-        host: '127.0.0.1',
-        port: 4242,
+        kind: 'stdio' as const,
+        executable: { kind: 'systemTool' as const, id: 'acme-cli' },
       },
       definition: {
         modelConfigOptionId: 'model',
@@ -323,6 +322,10 @@ describe('plugin contribution catalog', () => {
 
     expect(PluginAgentRuntimeAcpV2Schema.parse(declarativeRuntime))
       .toEqual(declarativeRuntime);
+    expect(PluginAgentRuntimeAcpV2Schema.safeParse({
+      ...declarativeRuntime,
+      transport: { kind: 'tcp', host: '127.0.0.1', port: 4242 },
+    }).success).toBe(false);
     for (const candidates of [[], ['']]) {
       expect(PluginAgentRuntimeAcpV2Schema.safeParse({
         ...declarativeRuntime,

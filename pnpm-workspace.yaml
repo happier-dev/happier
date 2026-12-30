@@ -10,6 +10,7 @@ packages:
   - packages/agent-session-host
   - packages/agents
   - packages/analytics
+  - packages/visitor-script
   - packages/cli-common
   - packages/connection-supervisor
   - packages/sync-client
@@ -195,6 +196,7 @@ patchedDependencies:
   metro@0.88.1: patches/metro@0.88.1.patch
   metro-config@0.88.1: patches/metro-config@0.88.1.patch
   mysql2@3.26.1: patches/mysql2@3.26.1.patch
+  pkgroll@2.27.1: patches/pkgroll@2.27.1.patch
   react-native-audio-api@0.8.4: patches/react-native-audio-api@0.8.4.patch
   react-native-enriched-markdown@0.5.0: patches/react-native-enriched-markdown@0.5.0.patch
   react-native-reanimated@4.7.1: patches/react-native-reanimated@4.7.1.patch

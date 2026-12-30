@@ -2,6 +2,8 @@ import Fastify from 'fastify';
 import { serializerCompiler, ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
+import { symbols, type DestinationStream } from 'pino';
+import { logger } from '@/utils/logging/log';
 import { installDbModuleMock } from '../testkit/dbMocks';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -14,6 +16,7 @@ const { inTx } = await import('@/storage/inTx');
 const { enableErrorHandlers } = await import('./enableErrorHandlers');
 const { createAuthenticatedTestApp } = await import('../testkit/sqliteFastify');
 const { registerExternalActionRoutes } = await import('../routes/actions/registerExternalActionRoutes');
+const { registerProjectTrustRoutes } = await import('@/app/projects/trust/registerProjectTrustRoutes');
 const { pluginDataRoutes } = await import('../routes/plugins/data/pluginDataRoutes');
 
 describe('HTTP transaction conflict projection', () => {
@@ -98,6 +101,41 @@ describe('HTTP transaction conflict projection', () => {
             expect(response.body).not.toContain('private');
             expect(transaction).toHaveBeenCalledTimes(1);
         } finally { await app.close(); }
+    });
+
+    it.each(['read', 'list', 'mutate'] as const)('reports a correlated storage outage during Project Trust %s', async operation => {
+        vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
+        vi.stubEnv('HAPPIER_DB_TX_MAX_RETRIES', '0');
+        transaction.mockRejectedValue(Object.assign(new Error('private database fixture'), { code: 'P2024' }));
+        const records: Record<string, unknown>[] = [];
+        const stream = Reflect.get(logger, symbols.streamSym) as DestinationStream;
+        const sink = vi.spyOn(stream, 'write').mockImplementation(chunk => { records.push(JSON.parse(String(chunk))); });
+        const app = createAuthenticatedTestApp();
+        const project = { serverId: 'home', projectId: 'project-fixture' };
+        const url = `/v1/account/project-trust/${operation}`;
+        let httpRequestId: string | undefined;
+        app.addHook('onRequest', async request => { httpRequestId = request.id; });
+        registerProjectTrustRoutes(app);
+        try {
+            const response = await app.inject({
+                method: 'POST', url, headers: { 'x-test-user-id': 'account-1' },
+                payload: operation === 'mutate' ? {
+                    project, expectedRevision: 'absent',
+                    content: { t: 'plain', v: { project, reviewedEffectDigest: 'effect', approvedAtMs: 1 } },
+                } : { project },
+            });
+            expect(response.statusCode, response.body).toBe(503);
+            expect(response.json()).toEqual({ error: 'database_connection_unavailable', statusCode: 503 });
+            expect(httpRequestId).toBeDefined();
+            expect(records).toContainEqual(expect.objectContaining({
+                module: 'fastify-error', httpRequestId, method: 'POST', route: url,
+                statusCode: 503, responseCode: 'database_connection_unavailable',
+            }));
+            expect(JSON.stringify(records)).not.toContain('private database fixture');
+        } finally {
+            sink.mockRestore();
+            await app.close();
+        }
     });
 
     it.each(['mutate', 'forget'] as const)('preserves confirmed rollback through the real Collection %s route and shared consumer', async (operation) => {

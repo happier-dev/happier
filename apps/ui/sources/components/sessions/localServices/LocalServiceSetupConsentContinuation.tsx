@@ -104,8 +104,8 @@ function RetainedSetupContinuation(props: Parameters<typeof LocalServiceSetupCon
     }, [decline, operation, props.binding, props.onComplete, props.review.signal]);
     const stop = useActionOperationStopControl(operation);
     React.useEffect(() => {
-        if (!stop.pending && stop.feedback !== null) decline();
-    }, [decline, stop.feedback, stop.pending]);
+        if (stop.stopRequested) decline();
+    }, [decline, stop.stopRequested]);
     const attachment = operation?.snapshot.domainRef?.kind === 'projectCommand' ? operation.snapshot.domainRef : null;
     const { machineName, sharedRunAs } = useProjectSetupMachine(
         attachment?.serverId ?? props.workspace.serverId,

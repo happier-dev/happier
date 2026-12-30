@@ -5,7 +5,7 @@ import { getAgentModelConfig } from '@happier-dev/agents';
 import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureResponseSchema, type ExecutionRunEnsureOrStartRequest} from '@happier-dev/protocol/execution/runs/index';
 import { ExternalActionRequesterInvocationBaseV1Schema, type ExternalActionRequesterInvocationBaseV1 } from '@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1';
-import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ExecutionRunVoiceAgentIntentInputV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -17,8 +17,9 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { storage } from '@/sync/domains/state/storage';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest, settleInitialHomeReadsForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { ExecutionRunPublicStateSchema, type ExecutionRunStartResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunPublicStateSchema, ExecutionRunTranscriptSchema, type ExecutionRunStartResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { SessionExecutionRunGetResult, SessionExecutionRunListResult } from '@/sync/ops/sessionExecutionRuns';
+import { parseVoiceAgentRunMetadataV1 } from '@happier-dev/protocol/voice/voiceAgentRunMetadataV1';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readLocalConversationSettingsFromAccountSettings } from '@/voice/local/localVoiceSettings';
@@ -48,17 +49,20 @@ import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 // Synthetic daemon ACKs only; the client, Run operations and installable owners stay real.
 const start = vi.fn(async (_request: ExecutionRunEnsureOrStartRequest) => ({ ok: true as const, runId: 'voice-agent-1', created: true }));
 const rpcTargets: Array<{ sessionId: string; method: string }> = [];
+const resumedSessions: string[] = [];
 const ensuredRuns: Array<{ sessionId: string; runId: string; resume?: boolean }> = [];
 const startedSessions: string[] = [];
 const messageRequests: string[] = [];
 let beforeMessageResponse: (() => Promise<void>) | undefined;
 let beforeTranscriptMemoryResponse: (() => Promise<void>) | undefined;
+let rejectSessionMetadataPatch = false;
 let corruptCarrierEnvelope = false;
 let corruptAfterRunList = false;
 let corruptedCarrierReads = 0;
 let encryptionCurrentnessReads = 0;
 let artifactBoundary = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
 let refusedStartCode: string | null = null;
+let refusedEnsureCode: string | null = null;
 let readyStartReceipt: ExecutionRunStartResponse['voiceReady'];
 const transcriptMemory = createAccountKvHttpFixture();
 let rootRunnerPid = 123;
@@ -195,6 +199,7 @@ installDisconnectedServerSocketBoundary(socket => {
             return { ok: false, error: 'not found', errorCode: 'RPC_METHOD_NOT_FOUND' };
         if (method === RPC_METHODS.SPAWN_HAPPY_SESSION || method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE) {
             const params = request.params as { sessionId: string };
+            resumedSessions.push(params.sessionId);
             return { ok: true, result: { type: 'success', sessionId: params.sessionId } };
         }
         if (method === RPC_METHODS.CAPABILITIES_DESCRIBE) result = EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE;
@@ -234,6 +239,7 @@ describe('initializeVoiceAgentHandle', () => {
     });
     beforeEach(async () => {
         refusedStartCode = null;
+        refusedEnsureCode = null;
         corruptCarrierEnvelope = false;
         corruptAfterRunList = false;
         corruptedCarrierReads = 0;
@@ -241,6 +247,7 @@ describe('initializeVoiceAgentHandle', () => {
         artifactBoundary = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
         beforeMessageResponse = undefined;
         beforeTranscriptMemoryResponse = undefined;
+        rejectSessionMetadataPatch = false;
         state = structuredClone(initialState);
         actionBoundaries = [];
         resetAcpCatalogSnapshotsForTests();
@@ -298,6 +305,9 @@ describe('initializeVoiceAgentHandle', () => {
                     const artifactResponse = await artifactBoundary.handle(path, init);
                     if (artifactResponse) return artifactResponse;
                 }
+                if (rejectSessionMetadataPatch && init?.method === 'PATCH' && path.startsWith('/v2/sessions/')) {
+                    return Response.json({ error: 'Failed to update session' }, { status: 500 });
+                }
                 const sessionResponse = sessionHttp.handle(url, init);
                 if (sessionResponse && corruptCarrierEnvelope && path === '/v2/sessions/s1') {
                     const body = await sessionResponse.json();
@@ -319,22 +329,42 @@ describe('initializeVoiceAgentHandle', () => {
         try {
             if (!account.serverIdentityId) throw new Error('Expected the restored Action Home identity');
             const serverIdentityId = account.serverIdentityId;
-            actionBoundaries = await Promise.all((['execution.run.start', 'execution.run.ensure'] as const).map(actionId =>
+            actionBoundaries = await Promise.all((['execution.run.start', 'execution.run.ensure', 'execution.run.get', 'execution.run.list'] as const).map(actionId =>
                 createExternalActionAccountHttpBoundary({ serverUrl: account.endpointUrl,
                     serverIdentityId, accountId: account.accountId,
                     machineId: 'machine-1', actionId, tokenEpoch: 0,
-                    failure: result => result && typeof result === 'object' && 'refusedStartCode' in result
-                        && typeof result.refusedStartCode === 'string'
-                        ? { errorCode: result.refusedStartCode, error: result.refusedStartCode,
-                            details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } }, effectAttempted: false } : null,
+                    failure: result => {
+                        if (!result || typeof result !== 'object') return null;
+                        if ('refusedStartCode' in result && typeof result.refusedStartCode === 'string') {
+                            return { errorCode: result.refusedStartCode, error: result.refusedStartCode,
+                                details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } }, effectAttempted: false };
+                        }
+                        if ('errorCode' in result && typeof result.errorCode === 'string'
+                            && 'error' in result && typeof result.error === 'string') {
+                            return { errorCode: result.errorCode, error: result.error,
+                                failureCause: 'failureCause' in result ? result.failureCause : undefined, effectAttempted: false };
+                        }
+                        return null;
+                    },
                     execute: async (input, context) => {
                         if (!input || typeof input !== 'object' || Array.isArray(input) || !('sessionId' in input)) throw new Error('Expected a Run Action request');
+                        if (actionId === 'execution.run.get' || actionId === 'execution.run.list') {
+                            if (typeof input.sessionId !== 'string') throw new Error('Expected the Run history Session');
+                            const { sessionId, ...request } = input;
+                            const read = actionId === 'execution.run.get' ? sessionExecutionRunGet : sessionExecutionRunList;
+                            return await read(sessionId, request);
+                        }
                         if (actionId === 'execution.run.ensure') {
                             if (!('runId' in input) || typeof input.sessionId !== 'string' || typeof input.runId !== 'string') {
                                 throw new Error('Expected an exact retained Run identity');
                             }
                             ensuredRuns.push({ sessionId: input.sessionId, runId: input.runId,
                                 ...('resume' in input && typeof input.resume === 'boolean' ? { resume: input.resume } : {}) });
+                            if (refusedEnsureCode) {
+                                const errorCode = refusedEnsureCode;
+                                refusedEnsureCode = null;
+                                return { ok: false, errorCode, error: 'Resume already in progress' };
+                            }
                             return ExecutionRunEnsureResponseSchema.parse({ ok: true, actionInvocation: admittedRunInvocations.get(input.runId) });
                         }
                         const { sessionId: _sessionId, ...runInput } = input;
@@ -377,6 +407,7 @@ describe('initializeVoiceAgentHandle', () => {
         stallRootRunnerStatus = false;
         rootRunnerStatusEntered = createDeferred<void>();
         rpcTargets.length = 0;
+        resumedSessions.length = 0;
         sessionExecutionRunList.mockClear();
         sessionExecutionRunGet.mockClear();
         sessionExecutionRunStop.mockClear();
@@ -422,7 +453,7 @@ describe('initializeVoiceAgentHandle', () => {
         messageRequests.length = 0;
     });
 
-    it.each(['RPC_METHOD_NOT_AVAILABLE', 'execution_run_not_found'])('lazily resumes the exact active carrier after %s', async code => {
+    it.each(['RPC_METHOD_NOT_AVAILABLE', 'target_unavailable', 'execution_run_target_unavailable', 'execution_run_not_found'])('lazily resumes the exact active carrier after %s', async code => {
         omitIncidentalProfile();
         refusedStartCode = code;
         const { initializeVoiceAgentHandle } = await import('./initializeVoiceAgentHandle');
@@ -637,6 +668,353 @@ describe('initializeVoiceAgentHandle', () => {
         }
     });
 
+    it.each([
+        { source: 'binding', read: 'get failure' },
+        { source: 'list', read: 'get failure' },
+        { source: 'list', read: 'list failure' },
+        { source: 'binding', read: 'list failure after ephemeral' },
+        { source: 'binding', read: 'wake after GET' },
+        { source: 'binding', read: 'wake after LIST' },
+        { source: 'binding', read: 'turn acquisition failure' },
+        { source: 'binding', read: 'ensure refusal' },
+        { source: 'binding', read: 'provider state missing' },
+        { source: 'binding', read: 'provider state missing with replay disabled' },
+        { source: 'binding', read: 'read failure after ensure' },
+        { source: 'binding', read: 'ephemeral' },
+        { source: 'binding', read: 'missing' },
+        { source: 'list', read: 'missing' },
+        { source: 'binding', read: 'Forget with unloaded history' },
+        { source: 'binding', read: 'Forget with a failed clearing write' },
+        { source: 'binding', read: 'Forget with Remember off' },
+        { source: 'binding', read: 'reopen without Forget' },
+    ] as const)('settles Voice start for $source and $read', async ({ source, read }) => {
+        const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
+        const { VOICE_AGENT_GLOBAL_SESSION_ID } = await import('./voiceAgentGlobalSessionId');
+        const { rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
+        const { initializeVoiceAgentHandle } = await import('./initializeVoiceAgentHandle');
+        const carrierId = 'retained-voice-carrier';
+        const current = storage.getState();
+        const scope = current.settingsScope;
+        if (!scope) throw new Error('Expected the restored Account settings scope');
+        const voice = voiceSettingsParse(current.settings.voice);
+        const local = readLocalConversationSettingsFromAccountSettings(current.settings);
+        rememberLastUsedBackendSelection(scope, { lastUsedBackendTarget: null, lastUsedAgent: 'codex' });
+        storage.setState({
+            settings: settingsParse({ ...current.settings, ...normalizeVoiceSettingsLocalDelta({ voice: { ...voice,
+                ...(read === 'turn acquisition failure' ? { executionMachine: { mode: 'fixed', machineId: 'machine-1' } } : {}),
+                providers: {
+                ...voice.providers, local_conversation: { schemaVersion: 1, config: { ...local, agent: {
+                    ...local.agent, resumabilityMode: 'provider_resume',
+                    providerResume: { fallbackToReplay: read !== 'provider state missing with replay disabled' },
+                    transcript: { persistenceMode: read === 'read failure after ensure' || read === 'Forget with Remember off' ? 'ephemeral' : 'persistent' },
+                } } },
+            } } }, current.settings) }),
+            sessions: { ...current.sessions, [carrierId]: createSessionFixture({ id: carrierId, serverId: sessionServerId,
+                active: true, presence: 'online', encryptionMode: 'plain', metadata: {
+                    host: 'tester.local', machineId: 'machine-1', path: '/voice', flavor: 'codex',
+                    ...buildSystemSessionMetadataV1({ key: 'voice_conversation', hidden: true }),
+                    voiceConversationScopeV1: { v: 1, kind: 'voice_home' },
+                    agentRuntimeFacetsV1: { v: 1, transcriptSource: { supported: true, followLeaseSupported: true } },
+                } }) },
+        });
+        voiceSessionBindingStore.getState().bind({ adapterId: 'local_conversation',
+            controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID, conversationSessionId: carrierId,
+            conversationSessionAddress: { serverId: sessionServerId, sessionId: carrierId }, targetSessionAddress: null,
+            lifetime: 'runtime_attempt', transcriptMode: 'synthetic', updatedAt: 1 });
+        const initialize = () => initializeVoiceAgentHandle({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+            getDaemonVoiceAgentClient: scope => new DaemonVoiceAgentClient(scope), setDeferredTargetSessionContext: () => {} });
+        const readBinding = () => parseVoiceAgentRunMetadataV1(
+            readVoiceSessionOwnerMetadataFromState(storage.getState(), carrierId)?.voiceAgentRunV1,
+        ) ?? undefined;
+        const readFailure = { ok: false, errorCode: 'upstream_error', error: 'Read unavailable',
+            failureCause: { phase: 'execution.run.rpc', errorClass: 'RpcError', errorCode: 'upstream_error', httpStatus: null } } as const;
+        const missing = { ok: false, error: 'Execution run not found', errorCode: 'execution_run_not_found' } as const;
+        const resumeBackendTarget = readBackendTargetRefV2({ kind: 'builtInAgent', agentId: 'codex' });
+        const initialReadyReceipt: NonNullable<ExecutionRunStartResponse['voiceReady']> = {
+            resumeHandle: read.startsWith('Forget') || read === 'reopen without Forget'
+                ? { kind: 'provider_session.v1', backendTarget: resumeBackendTarget, providerSessionId: 'previous-conversation' }
+                : null,
+            voicePolicy: { assistantLanguage: 'fr', welcome: { enabled: false, mode: 'on_first_turn' } },
+        };
+        readyStartReceipt = initialReadyReceipt;
+        try {
+            const initial = source === 'binding' ? await initialize()
+                : await new DaemonVoiceAgentClient(scope).start({
+                    sessionId: carrierId, agentSource: 'agent', agentId: 'codex', chatModelId: 'default', commitModelId: 'default',
+                    permissionIntent: 'read-only', idleTtlSeconds: 300, initialContext: '',
+                    transcript: { persistenceMode: 'persistent', epoch: 0 },
+                });
+            const admitted = admittedStart();
+            const run = ExecutionRunPublicStateSchema.parse({
+                ...admitted, backendTarget: convertBackendTargetRefV2ToV1(readBackendTargetRefV2(admitted.backendTarget)),
+                runId: initial.voiceAgentId, callId: 'call', sidechainId: 'sidechain',
+                status: 'running', startedAtMs: 1, voicePolicy: initialReadyReceipt.voicePolicy,
+            });
+            const ephemeralRun = { ...run, transcript: { persistenceMode: 'ephemeral', epoch: 0 } } as const;
+            const binding = readBinding();
+            expect(binding?.runId).toBe(source === 'binding' ? run.runId : undefined);
+            start.mockClear();
+            startedSessions.length = 0;
+            sessionExecutionRunGet.mockClear();
+            sessionHttp.writes.length = 0;
+
+            sessionExecutionRunList.mockResolvedValue({ runs: [run] });
+            sessionExecutionRunGet.mockResolvedValue({ run });
+            const hostFailure = { ...readFailure, errorCode: 'RPC_METHOD_NOT_AVAILABLE',
+                failureCause: { ...readFailure.failureCause, errorCode: 'RPC_METHOD_NOT_AVAILABLE' } } as const;
+            if (read.startsWith('Forget') || read === 'reopen without Forget') {
+                const { resetGlobalVoiceAgentPersistence } = await import('./resetGlobalVoiceAgentPersistence');
+                const forgetting = read !== 'reopen without Forget';
+                const unloaded = read === 'Forget with unloaded history' || read === 'Forget with Remember off';
+                const oldRun = { ...run, resumeHandle: initialReadyReceipt.resumeHandle ?? undefined,
+                    status: unloaded ? 'running' as const : 'succeeded' as const };
+                sessionExecutionRunList.mockResolvedValue({ runs: unloaded ? [
+                    oldRun,
+                    { ...oldRun, runId: 'other-intent', intent: 'review', transcript: undefined },
+                    { ...oldRun, runId: 'newer-period', transcript: { persistenceMode: 'persistent', epoch: 2 } },
+                ] : [] });
+                sessionExecutionRunGet.mockResolvedValue({ run: oldRun });
+                if (unloaded) {
+                    voiceSessionBindingStore.getState().unbind(carrierId);
+                    const sessions = { ...storage.getState().sessions };
+                    delete sessions[carrierId];
+                    storage.setState({ sessions });
+                    expect(readBinding()).toBeUndefined();
+                }
+                if (forgetting) {
+                    rejectSessionMetadataPatch = read === 'Forget with a failed clearing write';
+                    try {
+                        await resetGlobalVoiceAgentPersistence();
+                    } finally {
+                        rejectSessionMetadataPatch = false;
+                    }
+                    if (!unloaded) {
+                        expect(sessionExecutionRunStop).toHaveBeenCalledWith(carrierId, { runId: run.runId });
+                        expect(readBinding()).toEqual(binding);
+                    }
+                    readyStartReceipt = { ...initialReadyReceipt,
+                        resumeHandle: { kind: 'provider_session.v1', backendTarget: resumeBackendTarget, providerSessionId: 'next-conversation' } };
+                    start.mockResolvedValueOnce({ ok: true, runId: 'voice-after-forget', created: true });
+                }
+                const reopened = await initialize();
+                expect(reopened.rpcSessionId).toBe(carrierId);
+                if (forgetting) {
+                    if (unloaded) {
+                        expect(sessionExecutionRunStop).toHaveBeenCalledExactlyOnceWith(carrierId, { runId: run.runId });
+                        expect(sessionExecutionRunStop.mock.invocationCallOrder[0]).toBeLessThan(start.mock.invocationCallOrder[0]);
+                    }
+                    expect(ensuredRuns).toEqual([]);
+                    expect(reopened.voiceAgentId).toBe('voice-after-forget');
+                    expect(admittedStart().resumeHandle).toBeUndefined();
+                    expect(ExecutionRunTranscriptSchema.parse(admittedStart().transcript).epoch).toBe(1);
+                    expect(readBinding()).toMatchObject({ runId: reopened.voiceAgentId, transcriptEpoch: 1,
+                        resumeHandle: { providerSessionId: 'next-conversation' } });
+                } else {
+                    expect(reopened.voiceAgentId).toBe(run.runId);
+                    expect(ensuredRuns).toEqual([{ sessionId: carrierId, runId: run.runId, resume: true }]);
+                    expect(startedSessions).toEqual([]);
+                }
+            } else if (read === 'wake after GET' || read === 'wake after LIST') {
+                let unavailableReads = 0;
+                const runnerUnavailable = () => {
+                    if (resumedSessions.includes(carrierId)) return false;
+                    unavailableReads += 1;
+                    return true;
+                };
+                if (read === 'wake after GET') {
+                    sessionExecutionRunGet.mockImplementation(async () => runnerUnavailable() ? hostFailure : { run });
+                } else {
+                    sessionExecutionRunList.mockImplementation(async () => runnerUnavailable() ? hostFailure : { runs: [run] });
+                }
+                expect((await initialize()).voiceAgentId).toBe(run.runId);
+                expect(unavailableReads).toBe(2); // Live Session RPC, then the retained Machine Action.
+                expect(resumedSessions).toEqual([carrierId]);
+                expect(sessionExecutionRunStop).not.toHaveBeenCalled();
+                expect(sessionHttp.writes).toEqual([]);
+                expect(readBinding()).toEqual(binding);
+                expect(startedSessions).toEqual([]);
+                expect(ensuredRuns).toEqual([{ sessionId: carrierId, runId: run.runId, resume: true }]);
+            } else if (read === 'turn acquisition failure') {
+                const { createVoiceExecutionTransport } = await import('@/voice/runtime/execution/VoiceExecutionTransport');
+                const transport = createVoiceExecutionTransport();
+                await transport.prepareAgentSelection(VOICE_AGENT_GLOBAL_SESSION_ID, new AbortController().signal);
+                sessionExecutionRunGet.mockResolvedValue(hostFailure);
+                const failure: unknown = await transport.sendTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'hello').then(() => null, error => error);
+                expect.soft(failure).toMatchObject({ rpcErrorCode: hostFailure.errorCode,
+                    cause: { failureCause: hostFailure.failureCause } });
+                expect.soft(sessionExecutionRunStop).not.toHaveBeenCalled();
+                expect.soft(sessionHttp.writes).toEqual([]);
+                expect.soft(readBinding()).toEqual(binding);
+                expect.soft(startedSessions).toEqual([]);
+                expect.soft(ensuredRuns).toEqual([]);
+                sessionExecutionRunGet.mockResolvedValue({ run });
+                await transport.ensureRunning(VOICE_AGENT_GLOBAL_SESSION_ID);
+                expect(transport.readVoiceAgentHandle(VOICE_AGENT_GLOBAL_SESSION_ID)?.voiceAgentId).toBe(run.runId);
+                expect(ensuredRuns).toEqual([{ sessionId: carrierId, runId: run.runId, resume: true }]);
+            } else if (read === 'provider state missing' || read === 'provider state missing with replay disabled') {
+                refusedEnsureCode = 'AGENT_RESUME_PROVIDER_STATE_MISSING';
+                if (read === 'provider state missing') {
+                    start.mockResolvedValueOnce({ ok: true, runId: 'replayed-voice-run', created: true });
+                    expect((await initialize()).voiceAgentId).toBe('replayed-voice-run');
+                    expect(startedSessions).toEqual([carrierId]);
+                    expect(admittedStart()).toMatchObject({
+                        replay: { kind: 'voice_session.v1', previousSessionId: carrierId, transcriptEpoch: 0 },
+                    });
+                    expect(admittedStart().resumeHandle).toBeUndefined();
+                    expect(readBinding()?.runId).toBe('replayed-voice-run');
+                } else {
+                    await expect(initialize()).rejects.toMatchObject({ rpcErrorCode: 'AGENT_RESUME_PROVIDER_STATE_MISSING' });
+                    expect(startedSessions).toEqual([]);
+                    expect(readBinding()).toEqual(binding);
+                }
+                expect(ensuredRuns).toEqual([{ sessionId: carrierId, runId: run.runId, resume: true }]);
+                expect(sessionExecutionRunStop).not.toHaveBeenCalled();
+            } else if (read === 'ensure refusal' || read === 'read failure after ensure') {
+                if (read === 'ensure refusal') refusedEnsureCode = 'execution_run_not_allowed';
+                else {
+                    sessionExecutionRunList.mockResolvedValue({ runs: [] });
+                    sessionExecutionRunGet.mockResolvedValueOnce(readFailure);
+                }
+                const failure: unknown = await initialize().then(() => null, error => error);
+                expect.soft(failure).toMatchObject(read === 'ensure refusal'
+                    ? { rpcErrorCode: 'execution_run_not_allowed' }
+                    : { rpcErrorCode: readFailure.errorCode, failureCause: readFailure.failureCause });
+                expect.soft(sessionExecutionRunStop).not.toHaveBeenCalled();
+                expect.soft(sessionHttp.writes).toEqual([]);
+                expect.soft(readBinding()).toEqual(binding);
+                expect.soft(startedSessions).toEqual([]);
+                const ensured = { sessionId: carrierId, runId: run.runId,
+                    ...(read === 'ensure refusal' ? { resume: true } : {}) };
+                expect(ensuredRuns).toEqual([ensured]);
+                expect((await initialize()).voiceAgentId).toBe(run.runId);
+                expect(startedSessions).toEqual([]);
+                expect(ensuredRuns).toEqual([ensured, ensured]);
+            } else if (read === 'get failure' || read === 'list failure' || read === 'list failure after ephemeral') {
+                if (read === 'list failure after ephemeral') sessionExecutionRunGet.mockResolvedValueOnce({ run: ephemeralRun });
+                if (read === 'get failure') sessionExecutionRunGet.mockResolvedValueOnce(readFailure);
+                else sessionExecutionRunList.mockResolvedValueOnce(readFailure);
+                const failure: unknown = await initialize().then(() => null, error => error);
+                expect.soft(failure).toMatchObject({ rpcErrorCode: readFailure.errorCode, failureCause: readFailure.failureCause });
+                expect.soft(sessionExecutionRunStop).not.toHaveBeenCalled();
+                expect.soft(sessionHttp.writes).toEqual([]);
+                expect.soft(readBinding()).toEqual(binding);
+                expect.soft(startedSessions).toEqual([]);
+                expect.soft(ensuredRuns).toEqual([]);
+                if (failure) expect(presentVoiceAgentFailure(failure)).toMatchObject({
+                    failureKind: 'service_temporarily_unavailable',
+                    recovery: { action: 'retry' },
+                });
+
+                expect((await initialize()).voiceAgentId).toBe(run.runId);
+                expect(startedSessions).toEqual([]);
+                expect(ensuredRuns).toEqual([{ sessionId: carrierId, runId: run.runId, resume: true }]);
+                expect(sessionExecutionRunStop).not.toHaveBeenCalled();
+                expect(readBinding()?.runId).toBe(run.runId);
+            } else {
+                if (read === 'ephemeral') {
+                    sessionExecutionRunList.mockResolvedValue({ runs: [ephemeralRun] });
+                    sessionExecutionRunGet.mockResolvedValue({ run: ephemeralRun });
+                    sessionExecutionRunStop.mockImplementationOnce(async () => {
+                        sessionExecutionRunList.mockResolvedValue({ runs: [] });
+                        return { ok: true };
+                    });
+                } else {
+                    if (source === 'binding') sessionExecutionRunList.mockResolvedValue({ runs: [] });
+                    sessionExecutionRunGet.mockResolvedValue(missing);
+                }
+                start.mockResolvedValueOnce({ ok: true, runId: 'replacement-voice-run', created: true });
+                expect((await initialize()).voiceAgentId).toBe('replacement-voice-run');
+                expect(startedSessions).toEqual([carrierId]);
+                expect(ensuredRuns).toEqual([]);
+                expect(sessionExecutionRunStop.mock.calls).toEqual(read === 'ephemeral' ? [[carrierId, { runId: run.runId }]] : []);
+                expect(readBinding()?.runId).toBe('replacement-voice-run');
+            }
+        } finally {
+            start.mockReset();
+            sessionExecutionRunList.mockReset().mockResolvedValue({ runs: [] });
+            sessionExecutionRunGet.mockReset().mockResolvedValue(missing);
+            readyStartReceipt = undefined;
+            voiceSessionBindingStore.getState().unbind(carrierId);
+        }
+    });
+
+    it.each(['unset', 'saved Off in v0.2', 'saved Off in v0.3'] as const)(
+        'starts a new Run in the previous Local Voice conversation with Remember %s',
+        async preference => {
+            const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
+            const { readLastVoiceConversationAddress } = await import('@/voice/binding/resolveVoiceConversationSelection');
+            const { VOICE_AGENT_GLOBAL_SESSION_ID } = await import('./voiceAgentGlobalSessionId');
+            const { createVoiceExecutionTransport } = await import('@/voice/runtime/execution/VoiceExecutionTransport');
+            const { clearVoiceAgentMachineSwitch, setVoiceAgentMachineSwitch } = await import('./voiceAgentRecoveryReplayState');
+            const carrierId = 'previous-local-voice-conversation';
+            const current = storage.getState();
+            const config = {
+                conversationMode: 'agent',
+                ...(preference === 'unset' ? {} : { agent: { transcript: { persistenceMode: 'ephemeral' } } }),
+            };
+            const serializedVoiceSettings = preference === 'saved Off in v0.2'
+                ? { voice: { providerId: 'local_conversation', adapters: { local_conversation: config } }, voiceSettingsV1: undefined }
+                : { voice: undefined, voiceSettingsV1: {
+                    providerId: 'local_conversation',
+                    providers: { local_conversation: { schemaVersion: 1, config } },
+                } };
+            storage.setState({
+                settings: settingsParse({ ...current.settings, ...serializedVoiceSettings }),
+                sessions: { ...current.sessions, [carrierId]: createSessionFixture({
+                    id: carrierId, serverId: sessionServerId, active: true, presence: 'online', encryptionMode: 'plain',
+                    metadata: {
+                        host: 'tester.local', machineId: 'machine-1', path: '/voice', flavor: 'codex',
+                        ...buildSystemSessionMetadataV1({ key: 'voice_conversation', hidden: true }),
+                        voiceConversationScopeV1: { v: 1, kind: 'voice_home' },
+                    },
+                }) },
+            });
+            const transport = createVoiceExecutionTransport();
+            const open = async (newlyCreated = false) => {
+                const address = readLastVoiceConversationAddress();
+                if (!address) throw new Error('Expected a previous Voice conversation');
+                expect(address).toEqual({ serverId: sessionServerId, sessionId: carrierId });
+                voiceSessionBindingStore.getState().bind({
+                    adapterId: 'local_conversation', controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+                    conversationSessionId: carrierId, conversationSessionAddress: address,
+                    targetSessionAddress: null, lifetime: 'runtime_attempt', transcriptMode: 'synthetic', updatedAt: 1,
+                });
+                if (newlyCreated) Object.assign(voiceSessionBindingStore.getState().getByControlSessionId(VOICE_AGENT_GLOBAL_SESSION_ID)!,
+                    { carrierPreparation: { newlyCreated, hydratedInCurrentAttempt: true } });
+                await transport.prepareAgentSelection(VOICE_AGENT_GLOBAL_SESSION_ID, new AbortController().signal);
+                await transport.ensureRunning(VOICE_AGENT_GLOBAL_SESSION_ID);
+                return transport.readVoiceAgentHandle(VOICE_AGENT_GLOBAL_SESSION_ID);
+            };
+            try {
+                expect(await open(true)).toMatchObject({ rpcSessionId: carrierId, voiceAgentId: 'voice-agent-1' });
+                // The conversation made for this call has no earlier words to read back.
+                expect(admittedStart().replay).toBeUndefined();
+                await transport.stop(VOICE_AGENT_GLOBAL_SESSION_ID);
+                expect(sessionExecutionRunStop).toHaveBeenCalledWith(carrierId, { runId: 'voice-agent-1' });
+
+                start.mockResolvedValueOnce({ ok: true, runId: 'next-voice-agent', created: true });
+                expect(await open()).toMatchObject({ rpcSessionId: carrierId, voiceAgentId: 'next-voice-agent' });
+                expect(admittedStart().replay).toEqual(preference === 'unset' ? {
+                    kind: 'voice_session.v1', previousSessionId: carrierId, transcriptEpoch: 0,
+                    strategy: 'recent_messages', recentMessagesCount: 16,
+                } : undefined);
+
+                // Moving to another computer opens a new conversation that continues the one named by the move.
+                await transport.stop(VOICE_AGENT_GLOBAL_SESSION_ID);
+                setVoiceAgentMachineSwitch(VOICE_AGENT_GLOBAL_SESSION_ID,
+                    { machineName: 'Studio', replaySourceConversationSessionId: 'conversation-on-the-old-computer' });
+                start.mockResolvedValueOnce({ ok: true, runId: 'moved-voice-agent', created: true });
+                await open(true);
+                expect(admittedStart().replay).toEqual(preference === 'unset'
+                    ? expect.objectContaining({ previousSessionId: 'conversation-on-the-old-computer' }) : undefined);
+            } finally {
+                clearVoiceAgentMachineSwitch(VOICE_AGENT_GLOBAL_SESSION_ID);
+                voiceSessionBindingStore.getState().unbind(carrierId);
+                storage.setState({ sessions: current.sessions, settings: current.settings });
+            }
+        },
+    );
+
     it('opens the newly bound global carrier after the previous call leaves a retained Run', async () => {
         const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
         const { readLastVoiceConversationAddress } = await import('@/voice/binding/resolveVoiceConversationSelection');
@@ -712,7 +1090,7 @@ describe('initializeVoiceAgentHandle', () => {
         expect(admittedStart().chatModelId).toBeUndefined();
     });
 
-    it.each(['current', 'missing', 'stale', 'cancelled', 'team', 'team_stale', 'custom_team'])('starts on a hidden carrier with the bound root Agent, model and Launch Profile only when applied model is known (%s)', async applied => {
+    it.each(['current', 'missing', 'stale', 'cancelled', 'team', 'team_stale', 'custom_team', 'connected', 'connected_stale'])('starts on a hidden carrier with the bound root Agent, model and Launch Profile only when applied model is known (%s)', async applied => {
         const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
         const { VOICE_AGENT_GLOBAL_SESSION_ID } = await import('@/voice/agent/voiceAgentGlobalSessionId');
         const carrierId = 'hidden-selection-carrier';
@@ -721,7 +1099,14 @@ describe('initializeVoiceAgentHandle', () => {
         const previousRoot = current.sessions.s1;
         if (!previousRoot.metadata) throw new Error('The coding root requires owner metadata');
         const localSettings = readLocalConversationSettingsFromAccountSettings(previousSettings);
-        if (applied === 'stale' || applied === 'team_stale') rootRunnerPid = 124;
+        if (applied === 'stale' || applied.endsWith('_stale')) rootRunnerPid = 124;
+        const connectedAccountSelection = applied.startsWith('connected') ? {
+            source: 'connected_account',
+            agentTargetKey: buildAgentUniverseBackendTargetKey('claude'),
+            modelId: 'claude-haiku-4-5',
+            endpointTemplateId: 'messages',
+            purpose: { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'inference' },
+        } : null;
         const targetAddress = { serverId: sessionServerId, sessionId: 's1' };
         const rootMetadata = { ...previousRoot.metadata, flavor: 'claude', profileId: 'root-launch-profile',
             modelOverrideV1: { v: 1 as const, modelId: 'pending-unapplied-model', updatedAt: 20 },
@@ -739,9 +1124,10 @@ describe('initializeVoiceAgentHandle', () => {
             sessionModelsV1: { v: 1 as const, agentId: 'claude', updatedAt: 30, currentModelId: 'claude-haiku-4-5',
                 availableModels: [{ id: 'claude-haiku-4-5', name: 'Haiku' }],
                 ...(applied !== 'missing' ? { activeSelectionV1: SessionActiveModelSelectionSchema.parse({
-                    v: applied.startsWith('team') ? 2 : 1, source: 'runtime_apply',
+                    v: applied.startsWith('team') || connectedAccountSelection ? 2 : 1, source: 'runtime_apply',
                     selection: { agentTargetKey: buildAgentUniverseBackendTargetKey('claude'), providerConnectionId: null, modelId: 'claude-haiku-4-5' },
                     runner: { pid: 123, processStartTimeMs: 1000 },
+                    ...(connectedAccountSelection ? { connectedAccountSelection } : {}),
                     ...(applied.startsWith('team') ? { teamCredentialModel: {
                         kind: 'team_credential_provider_model', resourceId: 'team-resource', teamId: 'team-1',
                         expectedResourceRevision: 0, deliveryMode: 'brokered',
@@ -798,7 +1184,7 @@ describe('initializeVoiceAgentHandle', () => {
                 expect(start).not.toHaveBeenCalled();
                 return;
             }
-            if (applied !== 'current' && applied !== 'team' && applied !== 'custom_team') {
+            if (applied !== 'current' && applied !== 'team' && applied !== 'custom_team' && applied !== 'connected') {
                 await expect(initializing).rejects.toMatchObject({ code: 'VOICE_AGENT_SELECTION_UNAVAILABLE' });
                 expect(start).not.toHaveBeenCalled();
                 return;
@@ -816,7 +1202,7 @@ describe('initializeVoiceAgentHandle', () => {
                 return;
             }
             expect(admittedStart()).toMatchObject({ launchProfileId: 'root-launch-profile',
-                modelSelection: { agentTargetKey: buildAgentUniverseBackendTargetKey('claude'),
+                modelSelection: connectedAccountSelection ?? { agentTargetKey: buildAgentUniverseBackendTargetKey('claude'),
                     providerConnectionId: null, modelId: 'claude-haiku-4-5' },
                 connectedServices: {
                     v: 2,
@@ -827,7 +1213,7 @@ describe('initializeVoiceAgentHandle', () => {
                     },
                 } });
             expect(ExecutionRunVoiceAgentIntentInputV1Schema.parse(admittedStart().intentInput).commitModelSelection)
-                .toMatchObject({ modelId: 'claude-haiku-4-5' });
+                .toMatchObject(connectedAccountSelection ?? { modelId: 'claude-haiku-4-5' });
         } finally {
             stallRootRunnerStatus = false;
             voiceSessionBindingStore.getState().unbind(carrierId);
@@ -905,12 +1291,13 @@ describe('initializeVoiceAgentHandle', () => {
         }
     });
 
-    it('admits the exact Session default greeting into the run policy before the daemon starts', async () => {
+    it.each([true, false])('admits the general greeting for a Session call (share summary: %s)', async shareSessionSummary => {
         omitIncidentalProfile();
         const previousSettings = state.settings;
         state.settings = {
             ...previousSettings,
             voice: { ...previousSettings.voice, assistantLanguage: 'en',
+                privacy: { ...previousSettings.voice.privacy, shareSessionSummary },
                 welcome: { enabled: true, mode: 'immediate', templateId: null } },
         };
         storage.setState({ settings: state.settings });
@@ -924,8 +1311,11 @@ describe('initializeVoiceAgentHandle', () => {
                 getDaemonVoiceAgentClient: scope => new DaemonVoiceAgentClient(scope),
                 setDeferredTargetSessionContext: vi.fn(),
             });
-            expect(handle.voicePolicy?.welcome?.text).toContain(targetName);
-            expect(admittedPolicy()?.welcome?.text).toContain(targetName);
+            const { resolveVoiceWelcomeText } = await import('./voiceWelcomeText');
+            const generalGreeting = resolveVoiceWelcomeText('en');
+            expect(generalGreeting).toBeTruthy();
+            expect(handle.voicePolicy?.welcome?.text).toBe(generalGreeting);
+            expect(admittedPolicy()?.welcome?.text).toBe(generalGreeting);
         } finally {
             storage.setState({ settings: previousSettings });
             state = storage.getState();
@@ -1146,7 +1536,7 @@ describe('initializeVoiceAgentHandle', () => {
         const backendTarget = { kind: 'builtInAgent', agentId: 'codex' } as const;
         const resumeHandle = { kind: 'provider_session.v1', backendTarget: { kind: 'backend', backendId: 'codex' }, providerSessionId: 'provider-old' } as const;
         const runState = await import('./voiceAgentRunState');
-        await runState.persistVoiceAgentRunMetadata('s1', { runId: 'voice-agent-1', backendTarget, resumeHandle });
+        await runState.persistVoiceAgentRunMetadata('s1', { runId: 'voice-agent-1', backendTarget, resumeHandle, transcriptEpoch: 0 });
         // Observe persistence preparation cost without replacing the real writer.
         const persistMetadata = vi.spyOn(runState, 'persistVoiceAgentRunMetadata');
         sessionHttp.writes.length = 0;
@@ -1245,7 +1635,7 @@ describe('initializeVoiceAgentHandle', () => {
             expect(admittedStart().profileId).toBeUndefined();
             expect(admittedStart().profileSourceCustody).toBeUndefined();
             const { resolveVoiceWelcomeText } = await import('./voiceWelcomeText');
-            if (!bound) expect(admittedPolicy()?.welcome?.text).toBe(resolveVoiceWelcomeText('en'));
+            expect(admittedPolicy()?.welcome?.text).toBe(resolveVoiceWelcomeText('en'));
         } finally {
             voiceSessionBindingStore.getState().unbind(history);
             const sessions = { ...storage.getState().sessions };

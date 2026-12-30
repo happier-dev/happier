@@ -21,6 +21,7 @@ type BuildNewSessionAgentPickerOptionInteractionsParams = Readonly<{
     selectedMachineId: string | null;
     capabilityServerId: string;
     selectedPath: string | null;
+    selectedProfileId?: string | null;
     refreshProbe?: OptionPickerProbeState | null;
     favoriteModelSelections?: readonly FavoriteModelSelectionV1[];
     onToggleFavoriteModel?: (entry: ResolvedBackendCatalogEntry, model: FavoriteModelTogglePayload) => void;
@@ -30,6 +31,8 @@ type BuildNewSessionAgentPickerOptionInteractionsParams = Readonly<{
         onToggle: () => void;
     }>;
     providerProjection?: NewSessionEngineOptionDetailProps['providerProjection'];
+    allowAutomaticModel?: boolean;
+    modelDiscovery?: NewSessionEngineOptionDetailProps['modelDiscovery'];
     accountCatalog?: boolean;
     teamModels?: NewSessionEngineOptionDetailProps['teamModels'];
     nativeSourceLabel?: NewSessionEngineOptionDetailProps['nativeSourceLabel'];
@@ -98,9 +101,12 @@ export function buildNewSessionAgentPickerOptionInteractions(
                 selectedMachineId: params.selectedMachineId,
                 capabilityServerId: params.capabilityServerId,
                 cwd: params.selectedPath,
+                selectedProfileId: params.selectedProfileId,
                 includeConfiguredDefaultModel: params.includeConfiguredDefaultModel,
                         refreshProbe: params.refreshProbe,
                 modelSummary: params.modelSummary,
+                modelDiscovery: params.modelDiscovery,
+                allowAutomaticModel: params.allowAutomaticModel,
                 selection,
                 reconcileSelection: false,
                 includeProviderConnectedAccounts: true,

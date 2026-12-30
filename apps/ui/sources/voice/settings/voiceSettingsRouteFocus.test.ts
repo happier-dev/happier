@@ -17,6 +17,15 @@ describe('voice settings route focus', () => {
     const unknown = projectVoiceReadinessRequirement('conversation_tts', 'local_neural', 'runtime', 'unknown')!;
     expect(resolveVoiceSettingsRecoveryTarget(unknown)).toBeNull();
   });
+  it.each([
+    ['conversation_stt', 'sttAssetId'],
+    ['conversation_tts', 'ttsAssetId'],
+  ] as const)('opens the model control for %s', (role, anchor) => {
+    const missing = projectVoiceReadinessRequirement(role, 'local_neural', 'model', 'missing')!;
+    expect(resolveVoiceSettingsRecoveryTarget(missing)).toEqual({
+      pathname: '/settings/voice/conversations', params: { setting: `voiceConversations.${anchor}` },
+    });
+  });
   it('opens Features without focusing a Voice settings control', () => {
     expect(resolveVoiceSettingsRecoveryTarget('open_features')).toBe('/settings/features');
     expect(resolveVoiceSettingsRecoveryFocus('open_features')).toBeNull();

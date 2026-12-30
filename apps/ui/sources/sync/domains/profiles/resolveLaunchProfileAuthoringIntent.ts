@@ -19,11 +19,14 @@ export function resolveLaunchProfileAuthoringIntent(input: Readonly<{
     const currentProfile = input.profiles.find(profile => profile.id === input.profileId);
     const currentTarget = currentProfile && (isLaunchProfileV2(currentProfile) || !currentProfile.isBuiltIn)
         ? getProfileDefaultBackendTarget(currentProfile) : null;
+    const retainedSelection = currentProfile && isLaunchProfileV2(currentProfile)
+        ? currentProfile.preferredModelSelection : undefined;
     const resolution = normalizeLegacyAiLaunchProfileReferenceV1({
         legacyAiLaunchProfileId: input.profileId,
         migration: input.migration,
         retainedSlimProfileIds: input.profiles.filter(isLaunchProfileV2).map((profile) => profile.id),
         ...(currentTarget ? { retainedProfileTargetKey: buildBackendTargetKeyV2(currentTarget) } : {}),
+        ...(retainedSelection?.v === 1 ? { retainedProfileModelRef: retainedSelection.ref } : {}),
     });
     const retainedProfile = resolution.legacyAiLaunchProfileId
         ? input.profiles.find((profile) => profile.id === resolution.legacyAiLaunchProfileId)

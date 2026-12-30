@@ -14,7 +14,7 @@ import { parseActionExecuteFailure, projectActionFailureCauseV1, type ActionFail
 import { buildInactiveSessionResumeSpawnOptions, type InactiveSessionResumeRuntimeOptions } from '@/daemon/sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
 import type { AccountEncryptionMode } from '@happier-dev/protocol/features/payload/capabilities/encryptionCapabilities';
 import { readProtectedSessionDataKeyScope } from '@/api/client/openSessionDataEncryptionKey';
-import { prepareUnattendedOwnSessionStart } from '@/daemon/sessions/ownSessionWakeEvidence';
+import { describeUnattendedSessionStartRefusal, prepareUnattendedOwnSessionStart } from '@/daemon/sessions/ownSessionWakeEvidence';
 import type { StoredCredentials } from '@/persistence';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { createStableSpawnNonce } from '@/session/shared/spawnNonce';
@@ -150,6 +150,7 @@ export function buildMachineResumeRequest(
       ? { connectedServicesUpdatedAt: options.connectedServicesUpdatedAt }
       : {}),
     ...(options.transcriptStorage ? { transcriptStorage: options.transcriptStorage } : {}),
+    ...(options.sessionEncryptionMode ? { sessionEncryptionMode: options.sessionEncryptionMode } : {}),
     ...(options.attachMetadataIdentityPolicy
       ? { attachMetadataIdentityPolicy: options.attachMetadataIdentityPolicy }
       : {}),
@@ -217,12 +218,17 @@ export function projectResumeActionFailure(value: unknown): Extract<InactiveSess
   };
 }
 
+export type AdmittedResumeReplacement = Extract<NonNullable<RawSessionRecord['replacementContinuation']>, { status: 'resume' }>;
+
 /** Canonical inactive resume; automatic delivery retains explicit Stop custody. */
 export async function requestInactiveSessionResume(params: Readonly<{
   credentials: StoredCredentials;
   sessionId: string;
   rawSession: RawSessionRecord;
   metadata: Record<string, unknown>;
+  /** Existing Stop recorded by the computer holding this requester's Session. */
+  localPersonStopAt?: number;
+  sessionEncryptionMode?: SpawnSessionOptions['sessionEncryptionMode'];
   incomingOptions?: InactiveSessionResumeRuntimeOptions;
   selectedWorkspaceDirectory?: string;
   timeoutMs?: number;
@@ -240,6 +246,7 @@ export async function requestInactiveSessionResume(params: Readonly<{
   unattendedStart?: Readonly<{ accountEncryptionMode: AccountEncryptionMode }>;
   /** Existing admitted Action context; the native Session owner retains launch custody. */
   actionContext?: ActionExecutorContext;
+  admittedReplacement?: AdmittedResumeReplacement;
   externalAction?: Parameters<typeof callMachineRpc>[0]['externalAction'];
   /** The hosting daemon reuses its existing exact-machine launch owner. */
   spawnSession?: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
@@ -305,8 +312,21 @@ export async function requestInactiveSessionResume(params: Readonly<{
     ...(params.explicitResumeRequestedAt !== undefined ? { requestedAt: params.explicitResumeRequestedAt } : {}),
   }) : undefined;
   // The Session's Machine owns its launch; an installed transport serves only its own Machine.
+  const receiverMachineId = params.admittedReplacement?.machineId ?? machineId;
   const machineRpcTransport = params.machineRpcTransportMachineId === undefined
-    || params.machineRpcTransportMachineId === machineId ? params.machineRpcTransport : undefined;
+    || params.machineRpcTransportMachineId === receiverMachineId ? params.machineRpcTransport : undefined;
+  const followsHistoricalSession = params.executionAuthority === 'present_user' && !params.spawnSession
+    && !params.machineRpcTransportMachineId && !params.externalAction
+    && !params.actionContext?.externalActionExecutionAuthorization && !params.actionContext?.externalActionCredential;
+  const continuation = followsHistoricalSession ? params.rawSession.replacementContinuation : undefined;
+  if (continuation && continuation.status !== 'resume') return continuation.status === 'restricted'
+    ? { ok: false, code: 'requester_session_custody_unavailable', message: 'This replacement cannot open the original Session.', effectAttempted: false }
+    : { ok: false, code: 'authority_unavailable', message: 'Home has no available replacement for this Session.', effectAttempted: false };
+  const replacement = continuation?.status === 'resume' ? continuation : undefined;
+  let readinessTarget: { machineId: string; expectedInstallationId?: string } = {
+    machineId: receiverMachineId,
+    ...(params.admittedReplacement ? { expectedInstallationId: params.admittedReplacement.installationId } : {}),
+  };
   const startedAtMs = Date.now();
   const readinessSpawnNonce = params.waitForReady === true
     ? createStableSpawnNonce('inactive-session.resume', {
@@ -328,10 +348,10 @@ export async function requestInactiveSessionResume(params: Readonly<{
       cancelled: params.signal?.aborted === true,
       transport: machineRpcTransport && !params.externalAction ? 'direct' : 'machine_rpc',
     });
-    if (failure.code !== 'timeout') return failure;
     const requestDisposition = readRpcRequestDisposition(error);
-    return { ...failure, failureCause: failure.failureCause
-      ?? projectActionFailureCauseV1(error ?? { code: cause }, `session.resume.${phase}`),
+    return { ...failure,
+      ...(failure.code === 'timeout' && !failure.failureCause
+        ? { failureCause: projectActionFailureCauseV1(error ?? { code: cause }, `session.resume.${phase}`) } : {}),
       ...(requestDisposition ? { requestDisposition } : {}) };
   };
   const refuseSpawn = (response: unknown, fallbackMessage: string, error?: unknown) => {
@@ -347,10 +367,13 @@ export async function requestInactiveSessionResume(params: Readonly<{
   };
 
   try {
+    const sessionEncryptionMode = params.sessionEncryptionMode === 'e2ee' ? 'e2ee'
+      : params.incomingOptions?.sessionEncryptionMode ?? params.sessionEncryptionMode;
     const buildOptions = (source: Pick<Parameters<typeof buildInactiveSessionResumeSpawnOptions>[0],
       'rawSession' | 'metadata' | 'fallbackMachineId' | 'incomingOptions'>) => buildInactiveSessionResumeSpawnOptions({
       sessionId: params.sessionId,
       ...source,
+      ...(sessionEncryptionMode ? { incomingOptions: { ...source.incomingOptions, sessionEncryptionMode } } : {}),
       ...(params.selectedWorkspaceDirectory ? { selectedWorkspaceDirectory: params.selectedWorkspaceDirectory } : {}),
       ...(typeof params.rawSession.seq === 'number' ? { initialTranscriptAfterSeq: params.rawSession.seq } : {}),
       executionAuthorization,
@@ -365,7 +388,7 @@ export async function requestInactiveSessionResume(params: Readonly<{
       : null;
     if (unattended && !unattended.admitted) {
       return refuse({ ok: false, code: 'resume_failed', runtimeFailureReason: 'encryption_material_unavailable',
-        message: 'This Session can only be started by its owner' }, 'encryption_material_unavailable');
+        message: describeUnattendedSessionStartRefusal(params.rawSession) }, 'encryption_material_unavailable');
     }
     const options = unattended ? unattended.options : buildOptions({ rawSession: params.rawSession, metadata: params.metadata,
       ...(params.incomingOptions ? { incomingOptions: params.incomingOptions } : {}) });
@@ -382,9 +405,9 @@ export async function requestInactiveSessionResume(params: Readonly<{
       : RPC_METHODS.SPAWN_HAPPY_SESSION;
     const spawnNonce = readinessSpawnNonce ?? params.transitionLaunchNonce;
     const request = buildMachineResumeRequest(options, params.sessionId, spawnNonce);
-    const response = params.spawnSession && !params.externalAction
+    const response = params.spawnSession && !params.externalAction && !replacement
       ? await params.spawnSession({ ...options, ...(spawnNonce ? { spawnNonce } : {}) })
-      : machineRpcTransport && !params.externalAction
+      : machineRpcTransport && !params.externalAction && !replacement
       ? await machineRpcTransport(
           method,
           request,
@@ -394,7 +417,7 @@ export async function requestInactiveSessionResume(params: Readonly<{
         )
       : await callMachineRpc({
           credentials: params.credentials,
-          machineId,
+          machineId: replacement?.predecessorMachineId ?? receiverMachineId,
           method,
           requestId: spawnRpcRequestId,
           request,
@@ -403,6 +426,9 @@ export async function requestInactiveSessionResume(params: Readonly<{
           timeoutMs: resolveSessionStartupTimeoutMs(params.timeoutMs),
           ...(params.signal ? { signal: params.signal } : {}),
           ...(params.externalAction ? { externalAction: params.externalAction } : {}),
+          historicalSession: { replacement, onFollow: successor => {
+            readinessTarget = { machineId: successor.machineId, expectedInstallationId: successor.installationId };
+          } },
         });
     const actionFailure = projectResumeActionFailure(response);
     if (actionFailure) return refuse(actionFailure, undefined);
@@ -460,9 +486,9 @@ export async function requestInactiveSessionResume(params: Readonly<{
           },
           ...(observation ? { signal: observation.signal } : {}),
         };
-        return normalizeSpawnSessionNonceResolution(machineRpcTransport && !params.externalAction
+        return normalizeSpawnSessionNonceResolution(machineRpcTransport && !params.externalAction && !replacement
           ? await machineRpcTransport(RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE, request, options)
-          : await callMachineRpc({ credentials: params.credentials, machineId,
+          : await callMachineRpc({ credentials: params.credentials, ...readinessTarget,
             method: RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE, request, ...options }));
       },
       ...(typeof remainingTimeoutMs === 'number' ? { timeoutMs: remainingTimeoutMs } : {}),
@@ -484,7 +510,7 @@ export async function requestInactiveSessionResume(params: Readonly<{
       }, error.code, error);
     }
     const actionFailure = projectResumeActionFailure(error);
-    if (actionFailure) return refuse(actionFailure, undefined);
+    if (actionFailure) return refuse(actionFailure, undefined, error);
     const code = readRpcErrorCode(error) ?? (error && typeof error === 'object' ? Reflect.get(error, 'code') : null);
     const details = error && typeof error === 'object' ? Reflect.get(error, 'details') : undefined;
     return refuseSpawn({ errorCode: code,

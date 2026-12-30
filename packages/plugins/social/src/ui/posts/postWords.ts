@@ -101,6 +101,13 @@ export function groupTitle(
 }
 
 /** The state word and the one reason line that says why, in the person's words; never a refusal code. */
+/** The network itself refused this post. */
+export function rejectedWords(t: SocialTranslate, account: Pick<SocialAccountFacts, 'network' | 'networkLabel'>): string {
+  return t('plugins.social.compose.failed.rejected', '{network} did not accept this post.', {
+    network: networkName(account.network, account.networkLabel),
+  });
+}
+
 export function attentionWords(
   t: SocialTranslate,
   attention: SocialPostAttention,
@@ -144,7 +151,10 @@ export function attentionWords(
       return {
         tone: 'warning',
         word: t('plugins.social.state.notConfirmed', 'Not confirmed'),
-        reason: attention.code ? t(
+        reason: attention.code === 'reconnect_required' ? t(
+          'plugins.social.state.notConfirmed.reconnect',
+          'Sign in again to check whether this post went out.',
+        ) : attention.code ? t(
           'plugins.social.state.notConfirmed.claim',
           'A send was started. Check the network for this post.',
         ) : t(

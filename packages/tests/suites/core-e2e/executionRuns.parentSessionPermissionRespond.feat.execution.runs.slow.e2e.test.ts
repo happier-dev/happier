@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
+import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
@@ -14,7 +15,7 @@ import { createTestAuth } from '../../src/testkit/auth';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { waitFor } from '../../src/testkit/timing';
-import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
+import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
 import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 import { repoRootDir } from '../../src/testkit/paths';
@@ -75,7 +76,10 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
     await mkdir(daemonHomeDir, { recursive: true });
     await mkdir(workspaceDir, { recursive: true });
 
-    await seedCliAuthForTestAccount({ cliHome: daemonHomeDir, serverUrl: server.baseUrl, auth, mode: 'legacy' });
+    const cliAuth = { auth, mode: 'legacy' } as const;
+    const terminal = await seedCliAuthForTestAccount({ ...cliAuth, cliHome: daemonHomeDir, serverUrl: server.baseUrl });
+    const credentials = decodeStoredCredentials({ ...buildTestAccountCliAuthCredentials(cliAuth), token: terminal.token });
+    if (!credentials?.encryption) throw new Error('Expected encrypted fixture credentials');
 
     const fakeClaudePath = fakeClaudeFixturePath();
     const fakeClaudeLog = resolve(join(testDir, 'fake-claude.jsonl'));
@@ -142,7 +146,7 @@ describe('core e2e: execution runs (parent-session permission response)', () => 
           token: auth.token,
           sessionId,
           includeAgentState: true,
-          machineKeys: [auth.accountMachineKey],
+          credentials,
         });
         sessionContentObservation = { metadataLayoutVersion: snapshot.sessionBefore.metadataLayoutVersion,
           encryptionMode: snapshot.sessionBefore.encryptionMode,

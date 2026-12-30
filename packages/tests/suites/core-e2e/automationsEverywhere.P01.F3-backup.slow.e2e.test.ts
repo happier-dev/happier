@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
@@ -6,7 +6,6 @@ import { WorkflowEventsListOutputV1Schema } from '@happier-dev/protocol/actions/
 import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { sealSavedSecretResourceRecipientEnvelopeV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentBackupConfigurationV1Schema, DeploymentBackupHistoryResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
@@ -17,6 +16,7 @@ import { AutomationV3RunListResponseSchema, buildAccountStoredContentCompatibili
 import { deploymentBackupTargetOperands, RESTIC_RUNTIME_V1, selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
 import { PLUGIN_MANIFEST as BACKUP_DESTINATIONS } from '../../../plugins/backup-destinations/src/manifest';
 import { nativeRestic0191 } from '../../../../apps/cli/src/daemon/local/services/launch/nativeResticRegistry.testkit';
+import { prepareSavedSecretResourceCreateForOperation } from '../../../../apps/cli/src/settings/secrets/hydrateSavedSecretCatalog';
 import { installRestoreBoundary } from '../../../../apps/cli/src/deployments/targets/ownServer/nativeRestore.testkit';
 import { startAutomationsEverywhereDeploymentFixture } from '../../src/testkit/automationsEverywhereDeployment';
 import type { TeamSetupFFixture } from '../../src/testkit/teamSetupF';
@@ -87,18 +87,12 @@ it('P01.F3 observes a native backup failure before its first snapshot from a sec
     await docker.registerRecordedImage('restic', RESTIC_RUNTIME_V1.image, nativeRestic0191);
     const native = await installRestoreBoundary(testDir, 'volumeBackupFailure', {
         toolDirectory: join(testDir, 'tools'), environmentId: deployInput.environmentId });
-    const resourceId = randomUUID();
-    const resourceDataKey = Uint8Array.from(randomBytes(32));
-    const accountId = await fetchAccountId(fixture.server.baseUrl, actor.credentials.token);
-    const { encryption } = actor.credentials;
-    if (encryption?.type !== 'dataKey') throw new Error('The backup journey needs an encrypted Account with its data key');
-    const secret = SharedSavedSecretMutationOutputV1Schema.parse(await invoke('secrets.shared.create', {
-        resourceId, displayName: 'Backup repository password', kind: 'password', encryptionMode: 'e2ee', teamGrants: [], groupGrants: [],
-        storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey,
-            content: { v: 1, name: 'Backup repository password', kind: 'password', value: 'BACKUP_PRIVATE_SENTINEL' }, randomBytes }),
-        keyEnvelopes: [{ recipientAccountId: accountId, ...sealSavedSecretResourceRecipientEnvelopeV1({
-            resourceDataKey, recipientContentPublicKey: encryption.publicKey, randomBytes }) }],
-    }));
+    const secret = SharedSavedSecretMutationOutputV1Schema.parse(await invoke('secrets.shared.create',
+        await prepareSavedSecretResourceCreateForOperation({
+            credentials: actor.credentials, accountId: await fetchAccountId(fixture.server.baseUrl, actor.credentials.token),
+            accountMode: 'e2ee', serverHttpBaseUrl: fixture.server.baseUrl, resourceId: randomUUID(),
+            displayName: 'Backup repository password', kind: 'password', value: 'BACKUP_PRIVATE_SENTINEL',
+        })));
     const destination = BACKUP_DESTINATIONS.contributes.backupDestinations?.find(row => row.id === 'local');
     if (!destination) throw new Error('Native local backup destination unavailable');
     const repository = join(testDir, 'repository');

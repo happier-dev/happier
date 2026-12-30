@@ -92,6 +92,24 @@ const PLAN: AccountPlanResponseV1 = {
     },
   },
 };
+function plusPlan(used: number): AccountPlanResponseV1 {
+  const limits = { ...LIMITS, includedManagedServers: 0, managedServers: 0, includedServerMonitors: 5, serverMonitors: 5 };
+  const offers = PLAN.offers!;
+  const homeOffer = offers.alwaysOn!;
+  return {
+    ...PLAN,
+    plan: { ...PLAN.plan!, id: 'plus', name: 'Plus' },
+    limits,
+    offers: {
+      ...offers,
+      plans: [...offers.plans, { id: 'plus', name: 'Plus', limits, prices: [{ interval: 'month', amountMinor: 900, currency: 'USD' }] }],
+      alwaysOn: { ...homeOffer, alwaysOn: { ...homeOffer.alwaysOn, status: 'available' },
+        managedServers: { ...homeOffer.managedServers, included: 0 },
+        serverMonitors: { ...homeOffer.serverMonitors, included: 5, active: used } },
+    },
+  };
+}
+
 const HOME_ID = `srv_${'d'.repeat(32)}`;
 const laptop = createMachineFixture({ id: 'laptop', active: false, activeAt: 1, storageMode: 'plain', accessClass: 'full' });
 const cloudComputer: WorkflowProjectTargetV1 = { machineId: laptop.id, directory: '/repo',
@@ -130,9 +148,10 @@ function savePlacement(automations: Automations, request: HomeMonitorPlacementSe
 }
 
 /** A person whose computers are all off opens Monitoring. */
-async function openMonitoring({ placement, e2eeSecret, machines = [laptop], channels, phones, page = () => <MonitoringScreen /> }: Readonly<{
+async function openMonitoring({ placement, e2eeSecret, machines = [laptop], channels, phones, plan = PLAN, page = () => <MonitoringScreen /> }: Readonly<{
   /** The page opened instead of Monitoring. */
   page?: () => React.ReactNode;
+  plan?: AccountPlanResponseV1;
   placement?: (request: HomeMonitorPlacementSetInputV1, automations: Automations) => HomeDomainAnswer | undefined;
   e2eeSecret?: Uint8Array;
   machines?: readonly (typeof laptop)[];
@@ -156,7 +175,7 @@ async function openMonitoring({ placement, e2eeSecret, machines = [laptop], chan
   };
   const automations: Automations = { ...boundary, persist };
   const { serverId } = await account.restore({ currentAccount: true, serverIdentityId: HOME_ID, machines, ...(e2eeSecret ? { e2eeSecret } : {}), httpAnswers: {
-    '/v1/account/plan': { body: PLAN },
+    '/v1/account/plan': { body: plan },
     ...(channels ? { [`GET ${NOTIFICATION_CHANNELS_ROUTE_V1}`]: { body: { status: 'present', revision: 1,
       content: { t: 'plain', v: NotificationChannelCatalogRecordV1Schema.parse({ v: 1, channels }) } } } } : {}),
     ...(phones ? { 'GET /v1/push-tokens': { body: { tokens: phones.map(token => ({ id: token, token, createdAt: 1, updatedAt: 1 })) } } } : {}),
@@ -427,7 +446,7 @@ describe('Add check while every computer is off', () => {
   });
 
   it('lists a check added from an Environment there, with its page and its result, and in that Environment\'s Health', async () => {
-    const environment = { serverId: account.serverId, projectSourceId: 'source', environmentId: 'staging' };
+    const environment = { serverId: HOME_ID, projectSourceId: 'source', environmentId: 'staging' };
     const seen: { rows?: ReturnType<typeof useDeploymentSavedChecks>['rows']; health?: unknown } = {};
     function EnvironmentPage() {
       const [lifetime] = React.useState(() => captureActiveServerAccountScopeLifetime()!);
@@ -452,7 +471,7 @@ describe('Add check while every computer is off', () => {
       await vi.waitFor(async () => {
         await act(async () => {});
         expect(seen.rows).toEqual([expect.objectContaining({ healthStatus: 'up', observedAt: CHECKED_AT,
-          href: buildServiceCheckHref({ automationId, triggerId, checkId: triggerId }) })]);
+          href: buildServiceCheckHref({ serverId: environment.serverId, automationId, triggerId, checkId: triggerId }) })]);
         expect(seen.health).toEqual([expect.objectContaining({ environmentId: 'staging', automationId, triggerId, status: 'up' })]);
       });
     } finally {
@@ -554,20 +573,27 @@ describe('Add check while every computer is off', () => {
 
 describe('The page of a check the Home runs', () => {
   /** The check a person added, as its page finds it once the Home has looked. */
-  async function openCheck(state: object, field: readonly [testID: string, value: string] = ['health-setup-endpoint', ENDPOINT]) {
-    const view = await openMonitoring();
+  async function openCheck(state: object, field: readonly [testID: string, value: string] = ['health-setup-endpoint', ENDPOINT],
+    options?: { addPlan: AccountPlanResponseV1; editPlan: AccountPlanResponseV1 }) {
+    const view = await openMonitoring({ plan: options?.addPlan });
     await view.call('monitoring.empty.addCheck', 'onPress');
     await view.call(field[0], 'onChange', field[1]);
     await view.call('home-check.then', 'onSelect', 'sendPrompt');
     await view.call('home-check.runs-on', 'onChange', cloudComputer);
     await view.chooseAgent();
     await vi.waitFor(() => expect(view.node('home-check.add', 'onPress')?.props.disabled, view.status()).toBe(false));
+    if (options) expect(view.node('home-check.add', 'onPress')?.props.title).toBe(t('projects.deployments.settingsSections.addCheck'));
     await view.call('home-check.add', 'onPress');
     await vi.waitFor(() => expect(view.automations.reconciles, view.status()).toHaveLength(1));
+    if (options) account.home.answer(account.serverId, '/v1/account/plan', { body: options.editPlan });
     await view.screen.unmount();
     const [placed] = view.placements;
     if (placed?.placement !== 'server') throw new Error('Expected a check on the Home');
     savePlacement(view.automations, { ...placed, expectedRevision: 0 }, state);
+    if (options) {
+      const { refreshAccountPlan } = await import('@/sync/domains/plans/accountPlanResource');
+      await refreshAccountPlan({ serverId: account.serverId });
+    }
     routerMock.module.router.setParams({ automation: placed.automationId, trigger: placed.triggerId, check: placed.triggerId });
     const screen = await renderScreen(<InboxArtifactSourceBoundary>
       <ModalProvider><AppPaneProvider><ServiceCheckPage /></AppPaneProvider></ModalProvider>
@@ -655,6 +681,20 @@ describe('The page of a check the Home runs', () => {
     }
   });
 
+  it('Plus adds its fifth check and edits it at capacity without checkout', async () => {
+    const page = await openCheck({}, ['health-setup-endpoint', ENDPOINT], { addPlan: plusPlan(4), editPlan: plusPlan(5) });
+    try {
+      await page.call('services.check.settings.address', 'onPress');
+      await page.call('health-setup-endpoint', 'onChange', 'https://storefront.example/ready');
+      await page.call('home-check-edit.save', 'onPress');
+      await vi.waitFor(() => expect(page.placements).toHaveLength(2));
+      expect(page.placements[1]).toMatchObject({ placement: 'server', expectedRevision: 1,
+        definition: { kind: 'http', target: { endpoint: 'https://storefront.example/ready' } } });
+    } finally {
+      await page.screen.unmount();
+    }
+  });
+
   it('changes the address the Home opens and keeps the cloud computer it may start', async () => {
     const page = await openCheck({ previousStatus: 'up' });
     try {
@@ -703,7 +743,7 @@ describe('The page of a check the Home runs', () => {
       eventEdit={{ automationId: 'automation-1', triggerId: 'trigger-1' }} />);
     try {
       await screen.pressByTestIdAsync('row-configure-event');
-      expect(routerMock.spies.push).toHaveBeenLastCalledWith(buildServiceCheckHref({ automationId: 'automation-1', triggerId: 'trigger-1' }));
+      expect(routerMock.spies.push).toHaveBeenLastCalledWith(buildServiceCheckHref({ serverId: HOME_ID, automationId: 'automation-1', triggerId: 'trigger-1' }));
       expect(screen.findByTestId('row-event-read')).toBeNull();
     } finally {
       await screen.unmount();

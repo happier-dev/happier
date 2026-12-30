@@ -2,6 +2,7 @@ import type { AgentEvent, NormalizedMessage } from '../raw/index.js';
 import type { ReducerMessage, ReducerState } from './reducer.js';
 import { applyTranscriptObservationMetadata, isRecoveredHistoryTranscriptObservation, type TranscriptObservationMetadata } from '../messages/transcriptObservationProvenance.js';
 import { readTranscriptIndex } from './helpers/transcriptIndex.js';
+import { isOlderStreamSegmentSnapshot } from './helpers/streamSegmentMeta.js';
 
 function areMessageActionReferencesEqual(
     left: TranscriptObservationMetadata['messageActionReference'],
@@ -135,6 +136,9 @@ export function applyAuthoritativeTranscriptUpdate(
     source: NormalizedMessage,
 ): boolean {
     const { message } = target;
+    if (target.kind === 'text' && message.role === 'agent' && isOlderStreamSegmentSnapshot(source.meta, message.meta)) {
+        return false;
+    }
     const didContentChange = target.kind === 'event'
         ? !areTranscriptSemanticValuesEqual(message.event, target.event)
         : message.text !== target.text;

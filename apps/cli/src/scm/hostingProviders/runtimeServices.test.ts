@@ -21,14 +21,19 @@ import {
 import {
   GITHUB_SCM_HOSTING_PROVIDER_ID,
   PLUGIN_MANIFEST as GITHUB_PLUGIN_MANIFEST,
+  createGithubPullRequestAdapter,
+  createGithubRestAdapter,
+  githubHostingProviderAdapter,
   githubPullRequestAdapter,
   githubRepositoryProvisioningAdapter,
 } from '@happier-dev/plugins-scm-github';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { PLUGIN_MANIFEST as AZURE_PLUGIN_MANIFEST, azureDevopsOperationsAdapter } from '@happier-dev/plugins-scm-azure-devops';
 
 import type { StablePluginConnectedAccountsOwner } from '@/plugins/runtime/invocation/services/connectedAccounts';
 
 import { runWithHostingProviderExecutionAuthority } from './executionAuthority';
+import { readGithubPullRequestFromRuntime } from './readGithubPullRequestForAdmission';
 import { createHostScmHostingProviderRuntimeServices, runWithGitHubAppCloneToken } from './runtimeServices';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { readCurrentHostingProviderRuntimeServices, runWithHostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting/runtime';
@@ -587,6 +592,40 @@ describe('createHostScmHostingProviderRuntimeServices', () => {
     ))).resolves.toEqual({ kind: 'available', token: 'ephemeral-enterprise-token' });
     expect(bindings).toEqual({ v: 1, bindings: [] });
     expect(JSON.stringify(bindings)).not.toContain('ephemeral-enterprise-token');
+  });
+
+  it('continues pull request admission when the computer has no GitHub sign-in', async () => {
+    const materializeNative = vi.fn(async () => {
+      throw new PluginError({ code: 'plugin_connected_account_native_unavailable', message: 'Sign in with gh CLI' });
+    });
+    const owner = createConnectedAccountPurposeBindingOwner({
+      store: { read: async () => ({ v: 1, bindings: [] }), update: async () => { throw new Error('Unexpected binding update'); },
+        subscribe: () => ({ dispose() {} }) },
+      selectTarget: async () => { throw new Error('Unexpected account selection'); },
+      resolveTarget: async () => null,
+      materializeAccount: async () => { throw new Error('No account was selected'); },
+      materializeNative,
+      projectTargetAccounts: async () => ({ status: 'complete', accounts: [] }),
+      assertTargetAccountMaterializable: async () => undefined,
+    });
+    const fetcher = vi.fn(async () => { throw new Error('GitHub must not be called without a sign-in'); });
+    const runtime = createRuntimeInput();
+    const registration = runtime.scmHostingProvidersById.get(GITHUB_SCM_HOSTING_PROVIDER_ID)!;
+    await expect(readGithubPullRequestFromRuntime({
+      repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/repo' }, number: 12,
+    }, {
+      ...runtime,
+      scmHostingProvidersById: new Map([[GITHUB_SCM_HOSTING_PROVIDER_ID, {
+        ...registration,
+        registration: { ...registration.registration, adapter: {
+          routing: githubHostingProviderAdapter,
+          pullRequests: createGithubPullRequestAdapter({ restAdapter: createGithubRestAdapter({ fetcher }) }),
+        } },
+      }]]),
+      resolveConnectedAccountPurposeBindingOwner: () => owner,
+    })).resolves.toBeUndefined();
+    expect(materializeNative).toHaveBeenCalledOnce();
+    expect(fetcher).not.toHaveBeenCalled();
   });
 
   it.each([

@@ -93,6 +93,7 @@ export class TurnChangeSetCollector {
             previousFilePath?: string | null;
             changeKind?: FileChangeKind;
             unifiedDiff?: string;
+            textIsFragment?: boolean;
             oldText?: string;
             newText?: string;
             binary?: boolean;
@@ -123,6 +124,7 @@ export class TurnChangeSetCollector {
                     filePath: file.filePath,
                     oldText: file.oldText,
                     newText: file.newText,
+                    textIsFragment: file.textIsFragment,
                     ...(file.unifiedDiff ? { unifiedDiff: file.unifiedDiff } : {}),
                     ...(file.description ? { description: file.description } : {}),
                 });
@@ -228,7 +230,7 @@ export class TurnChangeSetCollector {
                     newText: typeof file.newText === 'string' ? file.newText : undefined,
                     binary: metadata?.binary,
                     source: metadata?.source ?? 'provider_tool',
-                    confidence: metadata?.confidence ?? 'strong',
+                    confidence: file.confidence ?? metadata?.confidence ?? 'strong',
                     provider: metadata?.provider ?? this.provider,
                     agentTurnId: metadata?.agentTurnId ?? params.agentTurnId ?? null,
                     providerMessageId: metadata?.providerMessageId ?? null,

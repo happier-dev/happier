@@ -79,6 +79,20 @@ Short version:
 
 For the full workflows, see [Attach to a running session](/sessions/attach-to-session) and [Resume inactive sessions](/sessions/session-resume).
 
+### When your Home is unreachable
+
+In the 0.3 Developer Preview, use your own terminal on the computer running the
+Session. If this computer has connected to your Home before, the daemon can
+recover Sessions that are still running even when it restarts during the outage.
+`happier session list` shows the Sessions it can verify on this computer and
+names the unreachable Home. Use the full Session ID with `happier session status`,
+`happier attach`, or `happier session stop`. Attach requires an existing
+attachable terminal.
+
+A local Stop keeps waiting messages queued when the Home reconnects. Create
+and Send need the Home to be reachable. For scripts, `--json` sets
+`data.partial` to `true` for local List and Status results.
+
 ## Create a session
 
 ```bash
@@ -159,6 +173,10 @@ failure envelope terminates the stream.
 instances of the [CLI automation contract](/apps/cli#cli-automation-contract),
 which also fixes the JSON envelope, stdout purity, `0`/`1`/`2` exit codes,
 cancellation, and jq pipelines that preserve failure status.
+
+In current 0.3 development, add `--wait` to `happier session create --prompt "text"`
+to wait for and print the Agent’s first reply. With `--json`, read the reply
+from `data.initialTurn.text` when `data.initialTurn.kind` is `final_text`.
 
 In current 0.3 development, if `hdev spawn --wait --json` creates a Session and
 the idle wait fails, the command exits with the wait error in `error.code` and
@@ -423,6 +441,10 @@ hdev history <session-id-or-prefix-or-tag> --tail 20
 
 `--limit 20` remains accepted for existing scripts and has the same behavior.
 
+In 0.3 development builds, `happier session history` and `happier session send`
+accept `--server-id <saved-home>`. If your API token is limited to one Session,
+use that Session's full ID.
+
 Scripting / debugging variants:
 
 ```bash
@@ -450,6 +472,8 @@ In 0.3 development builds, an Action refusal in history output preserves
 `error.failureCause` (including `phase` and `errorCode`), `error.requestId`, and
 `error.effectAttempted` when supplied. This applies to snapshot JSON and follow
 JSONL. Text output adds a line with the phase and request ID when available.
+For a stopped Direct Session you own, history reads the linked conversation
+from its computer. The computer must be reachable.
 
 In 0.3 development builds, a History row for a recorded runtime failure includes
 `runtimeIssueV1` in both compact and raw JSON. Read its `code` to handle the same
@@ -488,6 +512,9 @@ when Happier tries to resume. Previously queued messages, Agent updates,
 and approval results wait for the session to continue. See
 [resuming inactive sessions](/sessions/session-resume) for the distinction
 between explicit Stop and machine resource controls.
+
+If Stop can't reach the machine, retry after it reconnects. If the machine is
+gone for good, [remove it from your Account](/accounts/device-linking-and-restore#connect-a-terminal).
 
 Archive / unarchive:
 

@@ -4,7 +4,7 @@ import { act } from 'react-test-renderer';
 import { renderHook } from '@/dev/testkit';
 import { PluginMachineExecutionOriginV1Schema } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { PluginMachineMaterializationV1Schema, PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
-import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
+import { PluginDeclarativeProjectedModelV1Schema, projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import { createPluginAccountAvailabilityReader, createPluginAccountAvailabilityReaderStore } from '@/sync/domains/plugins/availability/reader';
 
 import { EMPTY_PLUGIN_UI_PROJECTION, normalizePluginInstalledUiDeclarations, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
@@ -20,6 +20,9 @@ import { projectConnectedServiceRegistryEntries } from '@/sync/domains/connected
 import { buildConnectedServicesIndexModel } from '@/components/settings/connectedServices/model/buildConnectedServicesIndexModel';
 import { presentConnectedServiceIndexDiagnostics, presentConnectedServiceRegistryReadState } from '@/components/settings/connectedServices/model/presentConnectedServiceIndexDiagnostics';
 import { buildConnectedServicesAddChoices, presentConnectedServicesAddMenuNotice } from '@/components/settings/connectedServices/collection/connectedServicesAddChoices';
+import { resolveWidgetPlacementBySurface } from '@/sync/domains/plugins/ui/widgetContract';
+import { PLUGIN_MANIFEST as ANALYTICS_VIEWS_MANIFEST } from '../../../../../../packages/plugins/analytics-views/src/manifest';
+import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_WIDGET_ID } from '../../../../../../packages/plugins/analytics-views/src/actionIds';
 import { createAppShellPluginUiProjectionPublication } from './appShellPluginUiProjectionPublication';
 import {
     publishCommittedAppShellPluginUiProjection,
@@ -929,6 +932,86 @@ describe('AppShell projection source publication', () => {
                 .toMatchObject({ definition: { id: 'skills' } });
         } finally { owner.dispose(); }
     });
+
+    it.each(['cold declaration', 'hydrated declaration', 'document resource', 'title', 'input schema'] as const)(
+        'publishes the installed Data View widget with a %s',
+        (scenario) => {
+            const owner = createAppShellPluginUiProjectionPublication();
+            const scope = { serverId: 'server-1', accountId: 'account-1' };
+            const pluginId = ANALYTICS_VIEWS_PLUGIN_ID;
+            const surface = { pluginId, localId: ANALYTICS_VIEW_WIDGET_ID };
+            const id = `surfacePlacement:${pluginId}:${surface.localId}`;
+            const occurrenceId = `${pluginId}:22`;
+            const executionOrigin = PluginMachineExecutionOriginV1Schema.parse({
+                serverIdentityId: 'srv_test', sourceRef: { machineId: 'machine', pluginId,
+                    sourceCustody: { kind: 'development', registeredRootId: 'views-root' } },
+            });
+            const manifest = PluginPortableReleaseManifestV1Schema.parse(ANALYTICS_VIEWS_MANIFEST);
+            const entries = projectPluginPortableUiDeclarationsV1(manifest);
+            const entry = entries[id]!;
+            const { model: _model, ...renderer } = entry.renderer as Record<string, unknown>;
+            const installedEntry = {
+                ...entry,
+                renderer: scenario === 'hydrated declaration' ? entry.renderer
+                    : scenario === 'document resource'
+                        ? { ...renderer, documentSource: { kind: 'resource', resourceId: 'another-document' } }
+                        : renderer,
+                ...(scenario === 'title' ? { display: { ...entry.display as object, title: 'Another title' } } : {}),
+                ...(scenario === 'input schema' ? { inputSchema: { type: 'object', additionalProperties: true } } : {}),
+            };
+            const materialization = PluginMachineMaterializationV1Schema.parse({
+                serverIdentityId: executionOrigin.serverIdentityId, machineId: 'machine', materializationId: 'views-installation',
+                pluginId, version: manifest.version, sourceClass: 'localPath', portableRelease: false,
+                uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: 1,
+                declaredManifest: manifest, declaredUiEntries: { ...entries, [id]: installedEntry },
+            });
+            const reader = createPluginAccountAvailabilityReader({ scope, hostBundledUi: [], snapshot: {
+                availabilityCursor: 1, intentReads: [], materializations: [materialization], snapshots: [],
+            } });
+            const liveEntries = projectPluginPortableUiDeclarationsV1(manifest, undefined, occurrenceId);
+            const liveRenderer = liveEntries[id]!.renderer as Record<string, unknown>;
+            const parsed = PluginDeclarativeProjectedModelV1Schema.parse(liveRenderer.model);
+            const anotherDestination = { pluginId: 'acme.other-plugin', localId: 'page' };
+            const model = { ...parsed, declarativeInventory: {
+                ...parsed.declarativeInventory,
+                actions: parsed.declarativeInventory.actions.map(action => ({ ...action, enabled: true })),
+                // The live Registry includes navigation destinations of other installed plugins.
+                destinations: [...parsed.declarativeInventory.destinations, {
+                    identity: anotherDestination, qualifiedId: 'acme.other-plugin/page', occurrenceId,
+                }],
+            } };
+            const live = normalizePluginInstalledUiDeclarations(liveEntries, 'web', {
+                id: pluginId, displayName: 'Data Views', version: manifest.version, enabled: true, occurrenceId, executionOrigin,
+                source: { kind: 'localPath', locator: materialization.materializationId },
+            });
+            const unbind = publishCommittedAppShellPluginUiProjection(() => owner.getSnapshot().pluginUiProjection);
+            try {
+                owner.publishSources({ accountLifetime: null, availabilityInputs: reader.readUiProjectionInputs(), hostBundledUiEnabled: false,
+                    activeServerId: scope.serverId, serverProfilesGeneration: 0, activeInventoryLoaded: true,
+                    onlineMachineIds: ['machine'], selectableMachineIds: ['machine'] });
+                owner.publishMachineCurrentness('machine', null, { ...currentness({
+                    ...live, generation: 1, surfacePlacementsById: { ...live.surfacePlacementsById, [id]: {
+                        ...live.surfacePlacementsById[id]!, occurrenceId, executionOrigin, renderer: { ...liveRenderer, model },
+                    } },
+                }), serverId: scope.serverId });
+                owner.publishExecutionOrigin(pluginId, null, executionOrigin, [executionOrigin]);
+                const published = readCurrentAppShellPluginUiProjection();
+                if (!published) throw new Error('Expected the committed App Shell projection');
+                const match = resolveWidgetPlacementBySurface(published, surface);
+                expect(match.kind).toBe('unique');
+                if (match.kind !== 'unique') throw new Error('Expected the Data View widget placement');
+                if (scenario === 'cold declaration' || scenario === 'hydrated declaration') {
+                    expect(match.placement).toMatchObject({ occurrenceId, executionOrigin, renderer: { model } });
+                } else {
+                    expect(match.placement.occurrenceId).toBeUndefined();
+                    expect(match.placement.executionOrigin).toBeUndefined();
+                    if (scenario === 'document resource') expect(match.placement.renderer).toEqual(installedEntry.renderer);
+                    if (scenario === 'title') expect(match.placement.display).toMatchObject({ title: 'Another title' });
+                    if (scenario === 'input schema') expect(match.placement.inputSchema).toEqual({ type: 'object', additionalProperties: true });
+                }
+            } finally { unbind(); owner.dispose(); }
+        },
+    );
 
     it('retains the installed package with its development Widget when the Account inventory arrives', () => {
         const owner = createAppShellPluginUiProjectionPublication();

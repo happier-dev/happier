@@ -76,12 +76,14 @@ export function applyAcknowledgedConnectedAccountCatalog(scope: ServerAccountSco
 export function applyConnectedAccountCatalogSnapshot(scope: ServerAccountScope, key: ConnectedAccountCatalogKeyV1,
     catalog: ConnectedAccountCatalogSnapshotV1, current: boolean): void {
     if (!current || (catalog.status === 'unavailable' && catalog.reason === 'scope-retired')) return;
+    const addressedKey = snapshotKey(scope, key);
+    const old = snapshots.get(addressedKey)?.value;
     if ((catalog.status === 'ready' || catalog.status === 'partial') && catalog.record.key === key) {
+        if (typeof catalog.revision === 'number'
+            && !canPublishCatalogReceipt({ current, revision: catalog.revision, retainedRevision: old?.revision })) return;
         try { catalog = { ...catalog, record: admitCatalogRecord(catalog.record) }; }
         catch { catalog = { status: 'unavailable', reason: 'invalid-stored-content' }; }
     }
-    const addressedKey = snapshotKey(scope, key);
-    const old = snapshots.get(addressedKey)?.value;
     let next: ConnectedAccountCatalogValueSnapshot<ConnectedAccountCatalogKeyV1>;
     if ((catalog.status === 'ready' || catalog.status === 'partial') && catalog.record.key === key) {
         const value = old?.value && sameStrictJsonValue(old.value, catalog.record.value, OMIT_UNDEFINED_MEMBERS) ? old.value : catalog.record.value;

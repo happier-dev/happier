@@ -8,6 +8,9 @@ import { ENGLISH_WORDS, type SeoWords } from './words.js';
 
 export const normalizeKeyword = (value: string) => value.trim().toLowerCase().replace(/\s+/g, ' ');
 
+/** What a person typed one per line, each once. */
+export const distinctLines = (value: string) => [...new Set(value.split(/\r?\n/u).map(line => line.trim()).filter(Boolean))];
+
 export type SeoKeywordSource =
   | 'manual'
   | 'gsc'

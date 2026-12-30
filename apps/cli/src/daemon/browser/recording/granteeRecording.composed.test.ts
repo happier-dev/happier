@@ -10,6 +10,7 @@ import { expect, it, vi } from 'vitest';
 import { createActionExecutor, createPlainSessionOwnerMetadataEnvelopeV1, FeaturesResponseSchema,
     type ActionId, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol';
 import { BROWSER_RECORDING_ACTION_IDS_V1 as RECORDING } from '@happier-dev/protocol/actions/recordingActionIds';
+import { demuxMachineLiveStreamAvccPayload } from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
 import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -53,11 +54,15 @@ it.for([
     { account: 'owner', surface: 'ui', explicitTarget: true },
     { account: 'grantee', surface: 'ui', explicitTarget: true },
     { account: 'owner', surface: 'agent', explicitTarget: false },
+    { account: 'owner', surface: 'ui', explicitTarget: true, lateChromium: true },
     { account: 'owner', surface: 'ui', explicitTarget: true, simulator: 'stop' },
     { account: 'owner', surface: 'ui', explicitTarget: true, simulator: 'device close' },
-] as const)('finalizes $account frames from $surface into their own Session ($simulator)', async (scenario, { skip }) => {
+    { account: 'owner', surface: 'ui', explicitTarget: true, simulator: 'session stop' },
+] as const)('finalizes $account frames from $surface into their own Session ($simulator, install Chromium: $lateChromium)', async (scenario, { skip }) => {
     const { account, surface, explicitTarget } = scenario;
     const simulator = 'simulator' in scenario ? scenario.simulator : null;
+    const lateChromium = 'lateChromium' in scenario;
+    let chromiumInstalled = !lateChromium;
     const run = promisify(execFile);
     const ffmpeg = simulator ? await resolveFfmpegStaticBinaryPath() ?? '/usr/bin/ffmpeg' : null;
     if (ffmpeg && !(await run(ffmpeg, ['-version']).then(() => true, () => false))) {
@@ -66,15 +71,19 @@ it.for([
     const encoded = ffmpeg && (await run(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=32x32:r=12',
         '-frames:v', '8', '-c:v', 'libx264', '-tune', 'zerolatency', '-f', 'h264', 'pipe:1'], { encoding: 'buffer' })).stdout;
     const chunks = encoded ? createAndroidScrcpyAvccConverter({ maxBufferedBytes: encoded.length }).push(encoded).chunks : [];
-    if (simulator) expect(chunks.map(chunk => chunk.type)).toEqual(expect.arrayContaining(['description', 'keyframe', 'delta']));
+    if (simulator) expect(chunks.flatMap(frame => demuxMachineLiveStreamAvccPayload(frame.payload).chunks.map(chunk => chunk.type)))
+        .toEqual(expect.arrayContaining(['description', 'keyframe', 'delta']));
     const root = await mkdtemp(join(tmpdir(), 'recording-grantee-'));
     environment.home = root;
     const sessionId = `${account}-recording-session`;
+    const browserSessionId = lateChromium ? `${sessionId}-chromium` : sessionId;
     const token = `${account}-fixture`;
+    const nativePng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
     const metadata = createTestMetadata({ path: root, machineId: 'machine' });
-    const session = { ...createSessionNotificationContextFixture(sessionId), encryptionMode: 'plain',
+    const sessionFor = (id: string) => ({ ...createSessionNotificationContextFixture(id), encryptionMode: 'plain',
         metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }),
-        ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1({ v: 1, workspace: metadata }) };
+        ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1({ v: 1, workspace: metadata }) });
+    const readSessionAccountId = (id: string) => id === sessionId || id === browserSessionId ? account : null;
     const reads: string[] = [];
     const messages: { token: string; body: Record<string, unknown> }[] = [];
     const server = createServer(async (request, response) => {
@@ -82,7 +91,8 @@ it.for([
         response.setHeader('Content-Type', 'application/json');
         if (request.url?.startsWith('/v2/sessions/')) {
             reads.push(bearer);
-            if (bearer !== `Bearer ${token}` || !request.url.startsWith(`/v2/sessions/${sessionId}`)) {
+            const requestedSessionId = request.url.split('/')[3]!.split('?')[0]!;
+            if (bearer !== `Bearer ${token}` || !readSessionAccountId(requestedSessionId)) {
                 response.statusCode = 404; response.end(JSON.stringify({ error: 'Session not found' })); return;
             }
             if (request.method === 'POST') {
@@ -92,7 +102,7 @@ it.for([
                 messages.push({ token: bearer, body });
                 response.end(JSON.stringify({ didWrite: true, message: { id: 'message', seq: 1,
                     localId: body.localId, content: body.content, createdAt: 1, updatedAt: 1 } }));
-            } else response.end(JSON.stringify({ session }));
+            } else response.end(JSON.stringify({ session: sessionFor(requestedSessionId) }));
         } else if (request.url?.includes('encryption/currentness')) {
             response.end(JSON.stringify({ mode: 'plain', version: 1, updatedAt: 0,
                 signingKeyFingerprint: null, contentKeyFingerprint: null }));
@@ -106,11 +116,10 @@ it.for([
     let frameCount = 0;
     const profiles = createBrowserProfileStore({ storageRootDirectory: root,
         partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: root }) });
-    const readSessionAccountId = (id: string) => id === sessionId ? account : null;
     const factory = createProductBrowserSidecarControlAdapterFactory({ profileStore: profiles, readSessionAccountId,
-        resolveManagedCandidate: async () => ({ source: 'managedBrowserPackage', executablePath: '/fixture/chrome',
+        resolveManagedCandidate: async () => chromiumInstalled ? ({ source: 'managedBrowserPackage', executablePath: '/fixture/chrome',
             discoveryKind: 'managedRuntime', available: true, provenance: { origin: 'managed_package',
-                pinnedVersion: '127.0.6533.88', channel: 'stable', integrityDigest: `sha256:${'a'.repeat(64)}`, license: 'BSD-3-Clause' } }),
+                pinnedVersion: '127.0.6533.88', channel: 'stable', integrityDigest: `sha256:${'a'.repeat(64)}`, license: 'BSD-3-Clause' } }) : null,
         createLaunchOwnerFactory: input => createBrowserSidecarLaunchOwnerControlAdapterFactory({ ...input,
             // Genuine OS/process and CDP boundaries; profile selection, namespacing and recording stay real.
             spawnProcess: () => {
@@ -168,11 +177,12 @@ it.for([
     });
     let recording: BrowserRecordingDaemonRuntime | null = null;
     let control: BrowserDaemonControlRoutes | null = null;
+    let readRecordingRoutes: (() => BrowserRecordingDaemonRuntime['routes'] | null) | null = null;
     const ownerCustody = createDaemonSessionMutationCustody({ credentials: { token: 'owner-fixture', encryption: null } });
     const features = FeaturesResponseSchema.parse({ features: { browser: { enabled: true,
         viewTargets: { enabled: true }, internal: { enabled: true }, sidecar: { enabled: true },
         recording: { enabled: true, attachments: { enabled: true } } } } });
-    const publication = createBrowserRoutePublication({ params: {
+    const createPublication = () => createBrowserRoutePublication({ params: {
         machineId: 'machine', credentials: { token: 'owner-fixture', encryption: null }, serverBaseUrl,
         currentMachineHost: metadata.host, currentMachineHomeDir: metadata.homeDir,
         processEnv: {}, getApiMachineForSessions: () => null, browserSidecarControlAdapterFactory: factory,
@@ -180,11 +190,19 @@ it.for([
             workingDirectory: root, resolveFfmpegBinaryPath: async () => ffmpeg,
         }) : encoder,
         liveStreamCaptureRegistry: captureRegistry,
+        ...(lateChromium ? { desktopBrowserRecordingNativeViewCaptureInvoke: async ({ outputPath }) => {
+            const path = join(root, outputPath);
+            await writeFile(path, nativePng);
+            return { ok: true, frame: { path, mimeType: 'image/png', width: 1, height: 1, sizeBytes: nativePng.length } };
+        } } : {}),
         daemonSessionMutationCustody: ownerCustody,
         onBrowserControlRoutesReady: value => { control = value; },
         onBrowserRecordingRuntimeReady: value => { recording = value; },
-    }, readSessionAccountId, runtimeActionRouteProviderTarget: {}, setGuardBrowserResourceOwner: () => {},
+    }, readSessionAccountId, runtimeActionRouteProviderTarget: {
+        setBrowserRecordingRoutesProvider: provider => { readRecordingRoutes = provider; },
+    }, setGuardBrowserResourceOwner: () => {},
         shutdownSignal: new AbortController().signal, resolveServerFeaturesSnapshot: () => ({ status: 'ready', features }) });
+    let publication = createPublication();
     let retained = 0;
     // Admitted host-private ingress fixture, never caller-authored Action input or mocked domain logic.
     const authorization = { binding: { accountId: account }, requesterAccountProjection: { [requesterActionContext]: {
@@ -193,13 +211,13 @@ it.for([
         retain: () => { retained++; return async () => { retained--; }; },
     } } } as unknown as ExternalActionExecutionAuthorizationV1;
     const dispatch = createDaemonRuntimeActionExecutor({ env: {}, resolveRouteOwners: () => ({
-        browserControl: control, browserRecording: recording?.routes,
+        browserControl: control, browserRecording: readRecordingRoutes?.(),
     }), resolveServerFeaturesSnapshot: () => ({ status: 'ready', features }) });
     const executor = createActionExecutor({ runtimeActionExecute: args => dispatch({ ...args, context: {
         ...args.context, ...(account === 'grantee' ? { externalActionExecutionAuthorization: authorization } : {}),
     } }) });
-    const invoke = (id: ActionId, input: unknown) => runWithServerHttpBaseUrl(serverBaseUrl, () => executor.execute(id, input, {
-        authority: surface === 'agent' ? 'account_automation' : 'present_user', surface, defaultSessionId: sessionId, bypassApprovals: true,
+    const invoke = (id: ActionId, input: unknown, defaultSessionId = sessionId) => runWithServerHttpBaseUrl(serverBaseUrl, () => executor.execute(id, input, {
+        authority: surface === 'agent' ? 'account_automation' : 'present_user', surface, defaultSessionId, bypassApprovals: true,
     }));
     try {
         await publication.refreshBrowserRouteOwners();
@@ -220,7 +238,15 @@ it.for([
             expect(refused).toMatchObject({ ok: false, errorCode: 'profile_policy_denied' });
             expect(messages).toHaveLength(0);
             expect(await invoke(RECORDING.start, start)).toMatchObject({ ok: true, result: { status: 'started' } });
-            if (simulator === 'device close') {
+            if (simulator === 'session stop') {
+                await publication.endSimulatorRecordingsForStoppedSession('another-session');
+                expect(await invoke(RECORDING.status, { recordingId: start.recordingId }))
+                    .toMatchObject({ ok: true, result: { status: 'recording' } });
+                await runWithServerHttpBaseUrl(serverBaseUrl, () => publication.endSimulatorRecordingsForStoppedSession(sessionId));
+                expect(await invoke(RECORDING.status, { recordingId: start.recordingId }))
+                    .toMatchObject({ ok: true, result: { status: 'finalized', outcomeReason: 'session_closed', mediaRef: { mediaKind: 'video' } } });
+                expect(messages).toHaveLength(1);
+            } else if (simulator === 'device close') {
                 runWithServerHttpBaseUrl(serverBaseUrl, loseDevice);
             } else {
                 expect(await invoke(RECORDING.stop, { recordingId: start.recordingId, navigationGenerationEnd: 0 }))
@@ -237,27 +263,54 @@ it.for([
             expect(playback.stdout.length).toBe(chunks.filter(chunk => chunk.type !== 'description').length * 32 * 32 * 3);
             return;
         }
-        const opened = await invoke('browser.view.open', { kind: 'openView', commandId: 'open', browserSessionId: sessionId,
-            viewId: 'view', platform: 'web', target: { kind: 'externalUrl', targetId: 'fixture', url: 'https://example.test' } });
+        const nativeRecordingId = 'before-chromium';
+        if (lateChromium) {
+            const native = await invoke(RECORDING.start, {
+                browserSessionId: sessionId, viewId: 'native-view', profileId: 'native-profile', targetKind: 'externalUrl',
+                adapterKind: 'externalUrl', renderEngineKind: 'desktopWebView', captureKind: 'nativeViewCapture',
+                fidelity: 'nativeCallback', navigationGeneration: 0, mimeType: 'image/png', retentionClass: 'preSend',
+                recordingId: nativeRecordingId, mediaTarget: { sessionId, messageLocalId: 'native-message' },
+            });
+            expect(native).toMatchObject({ ok: true, result: { status: 'started' } });
+            chromiumInstalled = true;
+            await publication.refreshBrowserRouteOwners();
+        }
+        const opened = await invoke('browser.view.open', { kind: 'openView', commandId: 'open', browserSessionId,
+            viewId: 'view', platform: 'web', target: { kind: 'externalUrl', targetId: 'fixture', url: 'https://example.test' } }, browserSessionId);
         expect(opened).toMatchObject({ ok: true, result: { status: 'dispatched' } });
         if (!opened.ok) throw new Error('Browser open refused');
         const openResult = BrowserCommandDispatchResultV1Schema.parse(opened.result);
         if (openResult.status !== 'dispatched') throw new Error('Browser open unavailable');
         const profileId = openResult.events.find(event => event.kind === 'sessionCreated')?.profileId;
         if (!profileId) throw new Error('Browser open did not publish its profile');
-        const startRequest = { browserSessionId: sessionId, viewId: 'view',
+        const startRequest = { browserSessionId, viewId: 'view',
             profileId, targetKind: 'externalUrl', adapterKind: 'chromiumSidecar', renderEngineKind: 'streamedSurface',
             captureKind: 'cdpScreencast', fidelity: 'cdp', navigationGeneration: 0, mimeType: 'video/mp4', retentionClass: 'preSend',
-            recordingId: 'recording', ...(explicitTarget ? { mediaTarget: { sessionId, messageLocalId: 'recording-message' } } : {}) };
-        const started = await invoke('browser.recording.start', startRequest);
+            recordingId: 'recording', ...(explicitTarget ? { mediaTarget: { sessionId: browserSessionId, messageLocalId: 'recording-message' } } : {}) };
+        const started = await invoke('browser.recording.start', startRequest, browserSessionId);
         expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { status: 'started' } });
         await new Promise<void>(ready => setImmediate(ready));
         expect(frameCount).toBeGreaterThan(0);
         const retainedWhileRecording = retained;
-        const stopped = await invoke('browser.recording.stop', { recordingId: 'recording', navigationGenerationEnd: 0 });
+        if (lateChromium) {
+            const stopped = await invoke(RECORDING.stop, { recordingId: nativeRecordingId, navigationGenerationEnd: 0 });
+            expect(stopped, JSON.stringify(stopped)).toMatchObject({ ok: true, result: { status: 'finalized', recording: {
+                byteSize: nativePng.length, mediaRef: { mediaKind: 'image' },
+            } } });
+            const files = await import('node:fs/promises').then(fs => fs.readdir(root, { recursive: true }));
+            const image = files.find(file => file.endsWith('.png'));
+            expect(image).toBeDefined();
+            expect(await readFile(resolve(root, String(image)))).toEqual(nativePng);
+            expect(messages.map(message => message.body.localId)).toEqual(['native-message']);
+        }
+        const stopped = await invoke('browser.recording.stop', { recordingId: 'recording', navigationGenerationEnd: 0 }, browserSessionId);
         expect(stopped.ok, stopped.ok ? undefined : stopped.errorCode).toBe(true);
         expect(stopped).toMatchObject({ ok: true, result: { status: 'finalized', recording: {
             frameCount: expect.any(Number), byteSize: mp4HeaderFixture.length, mediaRef: { mediaKind: 'video' } } } });
+        if (lateChromium) {
+            expect(messages.map(message => message.body.localId)).toEqual(['native-message', 'recording-message']);
+            return;
+        }
         expect(reads.every(value => value === `Bearer ${token}`)).toBe(true);
         expect(messages).toHaveLength(1); expect(messages[0]?.token).toBe(`Bearer ${token}`);
         expect(messages[0]?.body.localId).toBe(explicitTarget ? 'recording-message' : 'recording');
@@ -288,8 +341,29 @@ it.for([
             expect(await invoke('browser.recording.start', { ...startRequest, recordingId: 'retired' }))
                 .toMatchObject({ ok: true, result: { status: 'started' } });
             expect(retained).toBe(1);
-            await publication.stopRecording();
+            publication.retire();
+            await publication.dispose();
             expect(retained).toBe(0);
+            expect(await invoke(RECORDING.status, { recordingId: 'retired' })).toMatchObject({
+                ok: false, errorCode: 'runtime_action_disabled',
+                error: 'runtime_action_disabled:browser:browser_recording_route_unavailable',
+            });
+            publication = createPublication();
+            await publication.refreshBrowserRouteOwners();
+            const reopened = await invoke('browser.view.open', { kind: 'openView', commandId: 'reopen',
+                browserSessionId: sessionId, viewId: 'current-view', platform: 'web',
+                target: { kind: 'externalUrl', targetId: 'fixture', url: 'https://example.test' } });
+            expect(reopened).toMatchObject({ ok: true, result: { status: 'dispatched' } });
+            if (!reopened.ok) throw new Error('Browser reopen refused');
+            const reopenResult = BrowserCommandDispatchResultV1Schema.parse(reopened.result);
+            if (reopenResult.status !== 'dispatched') throw new Error('Browser reopen unavailable');
+            const currentProfileId = reopenResult.events.find(event => event.kind === 'sessionCreated')?.profileId;
+            if (!currentProfileId) throw new Error('Browser reopen did not publish its profile');
+            const current = await invoke(RECORDING.start, { ...startRequest, viewId: 'current-view',
+                profileId: currentProfileId, recordingId: 'current' });
+            expect(current, JSON.stringify(current)).toMatchObject({ ok: true, result: { status: 'started' } });
+            expect(await invoke(RECORDING.status, { recordingId: 'current' }))
+                .toMatchObject({ ok: true, result: { status: 'recording' } });
         }
     } finally {
         await publication.dispose();

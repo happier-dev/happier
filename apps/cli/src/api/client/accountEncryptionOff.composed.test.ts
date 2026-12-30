@@ -9,6 +9,7 @@ import { sealAccountEncryptionOffStatementV1 } from '@happier-dev/protocol/accou
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createRequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
@@ -21,6 +22,8 @@ import { registerAccountEncryptionMigrateRoutes } from '../../../../server/sourc
 import { registerProjectAccountRowRoutes } from '../../../../server/sources/app/api/routes/projects/registerProjectAccountRowRoutes';
 import { applyAccountEncryptionTransitionInTx, deriveAccountEncryptionMigrationKeyFingerprints } from '../../../../server/sources/app/encryption/accountEncryptionTransition';
 import { auth } from '../../../../server/sources/app/auth/auth';
+import { machinesRoutes } from '../../../../server/sources/app/api/routes/machines/machinesRoutes';
+import { applyMachineReplacement } from '../../../../server/sources/app/machines/applyMachineReplacement';
 import { getOrCreateServerIdentityId } from '../../../../server/sources/app/serverIdentity/serverIdentity';
 import { db } from '../../../../server/sources/storage/db';
 import { inTx } from '../../../../server/sources/storage/inTx';
@@ -41,6 +44,7 @@ describe('turning encryption off reaches the person\'s own computers', () => {
       env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1' } });
     app = createAuthenticatedTestApp({ authentication: 'real' });
     featuresRoutes(app);
+    machinesRoutes(app);
     registerAccountEncryptionRoutes(app);
     registerAccountEncryptionMigrateRoutes(app);
     registerProjectAccountRowRoutes(app);
@@ -103,6 +107,14 @@ describe('turning encryption off reaches the person\'s own computers', () => {
         await persistence.saveHttpHomeIdentityId({ serverId: 'second-entry', serverUrl: other, homeServerIdentityId: homeId });
       },
       accountId: account.id, custody, readHome, restart, statement,
+      register: async (pairedMode?: 'plain' | 'e2ee', approvedPairing?: true) => {
+        const { registerMachineWithAuthenticatedHomeRuntime } = await import('@/ui/auth');
+        const credentials = pairedMode ? {
+          token: await auth.createToken(account.id, extras, { signIn: 'new', kind: 'terminal', authority: 'account_automation' }),
+          encryption: pairedMode === 'e2ee' ? { type: 'legacy' as const, secret } : null,
+        } : started;
+        return await registerMachineWithAuthenticatedHomeRuntime({ credentials, approvedPairing, runtimeOrigin: serverUrl });
+      },
       bootForNewSession: async () => {
         const { prepareDaemonBootstrapContext } = await import('@/daemon/startup/prepareDaemonBootstrapContext');
         const { createSessionBirthProjectLookup } = await import('@/workspaces/resolveSessionProjectKey');
@@ -144,13 +156,25 @@ describe('turning encryption off reaches the person\'s own computers', () => {
       turnOff: async (encryptionOffStatement?: string) => {
         const source = await db.account.findUniqueOrThrow({ where: { id: account.id } });
         const keys = deriveAccountEncryptionMigrationKeyFingerprints(source);
+        const { initialMachineMetadata } = await import('@/daemon/machine/metadata');
+        const liveMachines = await db.machine.findMany({ where: { accountId: account.id, revokedAt: null, replacedByMachineId: null } });
+        const machines = liveMachines.length === 0 ? empty : { action: 'migrate', items: liveMachines.map(machine => ({
+          machineId: machine.id,
+          expectedMetadataVersion: machine.metadataVersion,
+          expectedDaemonStateVersion: machine.daemonStateVersion,
+          expectedDataEncryptionKey: machine.dataEncryptionKey ? Buffer.from(machine.dataEncryptionKey).toString('base64') : null,
+          metadata: encodePlainMachineStoredContent({ ...initialMachineMetadata, host: machine.id }),
+          daemonState: null,
+          dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+          contentPublicKeyFingerprint: null,
+        })) };
         const response = await fetch(`${serverUrl}/v1/account/encryption/migrate`, {
           method: 'POST', headers: { 'content-type': 'application/json', Authorization: `Bearer ${appToken}` },
           body: JSON.stringify({
             toMode: 'plain', expectedAccountVersion: source.seq, expectedSigningKeyFingerprint: keys.signingKeyFingerprint,
             expectedContentKeyFingerprint: keys.contentKeyFingerprint, expectedSettingsVersion: source.settingsVersion,
             settingsContent: source.settings === null ? null : { t: 'plain', v: {} },
-            connectedServices: empty, automations: empty, machines: empty, todos: empty, artifacts: empty, sessions: empty,
+            connectedServices: empty, automations: empty, machines, todos: empty, artifacts: empty, sessions: empty,
             reviewComments: empty, sessionOrganization: empty, pets: empty,
             ...(encryptionOffStatement === undefined ? {} : { encryptionOffStatement }),
           }),
@@ -167,6 +191,45 @@ describe('turning encryption off reaches the person\'s own computers', () => {
       },
     };
   }
+
+  it('keeps the same Machine when an offline computer signs in after the App turned encryption off', async () => {
+    await withComputer(async computer => {
+      const previous = await computer.register();
+      await computer.turnOff(computer.statement(1_000));
+      await expect(computer.register('plain', true)).resolves.toEqual(previous);
+    });
+  });
+
+  it.each(['same mode', 'turned off', 'turned on'] as const)(
+    'registers a replaced computer afresh after approved sign-in (%s)',
+    async change => await withComputer(async computer => {
+      if (change === 'turned on') await computer.turnOff(computer.statement(1_000));
+      const { machineId } = await computer.register(change === 'turned on' ? 'plain' : undefined);
+      const original = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
+      const successor = await db.machine.create({ data: {
+        id: `successor-${machineId}`, accountId: computer.accountId, metadata: original.metadata,
+        dataEncryptionKey: original.dataEncryptionKey, contentPublicKeyFingerprint: original.contentPublicKeyFingerprint,
+      } });
+      await inTx(tx => applyMachineReplacement({
+        tx, accountId: computer.accountId, oldMachineId: original.id, replacementMachineId: successor.id,
+        source: 'manual', reason: 'replacement', actorUserId: computer.accountId, confirmActiveOldMachine: true,
+      }));
+      if (change === 'turned off') await computer.turnOff(computer.statement(1_000));
+      if (change === 'turned on') await computer.turnOn();
+      const retired = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
+      const replacement = await db.machine.findUniqueOrThrow({ where: { id: successor.id } });
+      const mode = change === 'turned off' ? 'plain' : 'e2ee';
+
+      await expect(computer.register()).rejects.toMatchObject({ name: 'MachineReplacedError', machineId });
+      const connected = await computer.register(mode, true);
+      expect(connected.machineId).not.toBe(machineId);
+      expect(connected.machineId).not.toBe(successor.id);
+      expect(await db.machine.findUniqueOrThrow({ where: { id: connected.machineId } }))
+        .toMatchObject({ accountId: computer.accountId, replacedByMachineId: null });
+      expect(await db.machine.findUniqueOrThrow({ where: { id: machineId } })).toEqual(retired);
+      expect(await db.machine.findUniqueOrThrow({ where: { id: successor.id } })).toEqual(replacement);
+    }),
+  );
 
   it('boots after the App turned encryption off and on while the computer was stopped', async () => {
     await withComputer(async computer => {
@@ -254,6 +317,40 @@ describe('turning encryption off reaches the person\'s own computers', () => {
         expect(token).toMatchObject({ mode: 'plain' });
         expect(token).not.toHaveProperty('encryptionOffStatement');
         expect(await read('terminal', '/v1/account/encryption')).not.toHaveProperty('encryptionOffStatement');
+      } finally { await byHeader.close(); }
+    });
+  });
+
+  it('keeps the first statement confirmed by an own sign-in while the Account is Plain', async () => {
+    await withComputer(async computer => {
+      const first = computer.statement(1_000);
+      const second = computer.statement(2_000);
+      const byHeader = createAuthenticatedTestApp();
+      registerAccountEncryptionRoutes(byHeader);
+      await byHeader.ready();
+      const write = (kind: string, encryptionOffStatement: string) => byHeader.inject({
+        method: 'PUT', url: '/v1/account/encryption/currentness',
+        headers: { 'x-test-user-id': computer.accountId, 'x-test-auth-token-kind': kind },
+        payload: { encryptionOffStatement },
+      });
+      try {
+        expect((await write('account', first)).statusCode).toBe(409);
+        await computer.turnOff();
+        expect((await write('api_token', first)).statusCode).toBe(403);
+        await expect(computer.readHome()).rejects.toMatchObject(REFUSED);
+        const writes = await Promise.all([write('account', first), write('terminal', second)]);
+        expect(writes.map(result => result.statusCode)).toEqual([204, 204]);
+        await expect(computer.readHome()).resolves.toBe('plain');
+        const read = async () => (await byHeader.inject({
+          method: 'GET', url: '/v1/account/encryption/currentness',
+          headers: { 'x-test-user-id': computer.accountId, 'x-test-auth-token-kind': 'terminal' },
+        })).json().encryptionOffStatement;
+        const accepted = await read();
+        expect([first, second]).toContain(accepted);
+        expect((await write('account', accepted === first ? second : first)).statusCode).toBe(204);
+        expect(await read()).toBe(accepted);
+        await computer.turnOn();
+        expect(await read()).toBeUndefined();
       } finally { await byHeader.close(); }
     });
   });

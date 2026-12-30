@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 
 import {
   readDesktopInstallations,
+  resolveLocalHappierCliEnv,
   forgetDesktopInstallation,
   checkpointDesktopInstallationServiceCleanup,
   isDesktopServiceLauncherInventory,
@@ -29,7 +30,7 @@ export async function uninstallDesktopComponents(context: DesktopInstallationCon
     if (!command && installation.serviceCleanupLaunchers === undefined) {
       throw new Error(`No installed Happier CLI can inspect background services for ${installation.happyHomeDir}. Repair the CLI before retrying cleanup.`);
     }
-    return { installation, processEnv, command, launchers: installation.serviceCleanupLaunchers ?? [] };
+    return { installation, processEnv: resolveLocalHappierCliEnv(processEnv), command, launchers: installation.serviceCleanupLaunchers ?? [] };
   });
   // One install home can serve several Happier homes. Finish every service teardown while all
   // executors still exist, then audit again so removed services cannot pin the shared CLI.

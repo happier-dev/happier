@@ -17,6 +17,8 @@ import {
   type PluginPermissionGrantActions,
 } from '@/sync/domains/plugins/permissions/actions';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { Modal } from '@/modal';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import {
   selectPluginPermissionGrants,
@@ -33,7 +35,7 @@ import {
   rawCredentialAuthorizationClient,
   type RawCredentialAuthorizationClient,
 } from './rawCredentialAuthorizationClient';
-import type { projectVoiceCredentialAccessReviewRequirement } from './credentialReadiness';
+import type { projectVoiceCredentialAccessReviewRequirement } from './accountVoiceCredential';
 import { useVoiceExecutionMachineId } from './useExecutionMachinePresentation';
 
 type AuthorizationInspection = Readonly<{
@@ -220,6 +222,12 @@ export function VoiceRawCredentialAccessReview(props: VoiceRawCredentialAccessRe
   const grantStateReady = permissionGrants.state.status === 'ready'
     || permissionGrants.state.status === 'refreshing';
 
+  const presentDecisionFailure = React.useCallback((failure: unknown) => {
+    Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(
+      failure, t('common.requestFailed'), { closedCodesOnly: true },
+    ));
+  }, []);
+
   const onPress = React.useCallback(() => {
     if (busy) return;
     fireAndForget((async () => {
@@ -231,7 +239,7 @@ export function VoiceRawCredentialAccessReview(props: VoiceRawCredentialAccessRe
           return;
         }
         if (isGranted && activeGrantId) {
-          await permissionGrants.revoke({ grantId: activeGrantId });
+          await permissionGrants.revoke({ grantId: activeGrantId }).catch(presentDecisionFailure);
           return;
         }
         if (pendingRequest) return;
@@ -262,6 +270,7 @@ export function VoiceRawCredentialAccessReview(props: VoiceRawCredentialAccessRe
     isGranted,
     pendingRequest,
     permissionGrants,
+    presentDecisionFailure,
     props.contribution,
     props.rawGrant,
   ]);
@@ -282,8 +291,12 @@ export function VoiceRawCredentialAccessReview(props: VoiceRawCredentialAccessRe
     const current = await inspect();
     if (!current) return;
     if (!sameAuthorization(current.authorization, reviewed.authorization)) return;
-    await decide();
-  }, [inspect, inspection]);
+    try {
+      await decide();
+    } catch (error) {
+      presentDecisionFailure(error);
+    }
+  }, [inspect, inspection, presentDecisionFailure]);
 
   if (linked || inspection?.authorization.grantRequirement === 'linked') return null;
   const details = inspection ? createVoiceRawCredentialReviewDetailRows(inspection) : [];

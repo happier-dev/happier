@@ -32,6 +32,8 @@ import { persistSessionMedia } from '@/session/media/persistSessionMedia';
 import { SessionMediaOriginV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
 import { openLocalWorktreeCheckout } from './worktreeCheckout';
+import { DatabaseAccessSummaryV1Schema, DatabaseOperationInputV1Schema } from '@happier-dev/plugin-sdk/database';
+import { executeNativeSessionSqliteRead } from './readFileExecution';
 
 const integer = z.number().check(z.int(), z.nonnegative());
 const id = z.string().check(z.minLength(1));
@@ -63,6 +65,11 @@ const commandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('entry.close'), stageId: id, retain: z.boolean() }),
   z.strictObject({ kind: z.literal('upload.prepareStage') }),
   z.strictObject({ kind: z.literal('worktree.open'), rootPath: z.string() }),
+  z.strictObject({ kind: z.literal('session.sqlite.read'), rootPath: z.string(),
+    read: z.strictObject({ input: asHostProtocolZod(DatabaseOperationInputV1Schema),
+      access: asHostProtocolZod(DatabaseAccessSummaryV1Schema) }),
+    placement: z.strictObject({ serverId: id, accountId: id, machineId: id, installationId: id }),
+  }),
   z.strictObject({ kind: z.literal('worktree.readFiles'), paths: z.array(z.string()) }),
   z.strictObject({ kind: z.literal('worktree.readFileRange'), path: z.string(), offset: integer, length: integer }),
   z.strictObject({ kind: z.literal('worktree.listDirectory'), path: z.string() }),
@@ -107,7 +114,11 @@ export function createFilesystemEffectByteOwner(configuration: FilesystemEffectC
     } catch (error) { await disposeTransferPayloadSource(payload); throw error; }
   };
   const entries = createFilesystemEffectEntryOwner(configuration, uploads, registerSource, signal);
-  const rpcStore = new TransferSessionStore({ ttlMs: cliConfiguration.filesTransferSessionTtlMs });
+  // The Session channel retains multiple transfers. The Machine host retains each transfer individually.
+  const rpcStore = new TransferSessionStore({
+    ttlMs: cliConfiguration.filesTransferSessionTtlMs,
+    expiryTrigger: configuration.sessionAttachment ? 'self' : 'owner',
+  });
   const attachmentPathAllowanceRegistry = configuration.sessionAttachment ? createTransferPathAllowanceRegistry() : undefined;
   const rpcHandlers = new Map<string, RpcHandler<unknown, unknown>>();
   const sessionRpcTransferMaxBytes = configuration.sessionRpcTransferMaxBytes === undefined
@@ -152,6 +163,8 @@ export function createFilesystemEffectByteOwner(configuration: FilesystemEffectC
       import('./directoryHandlers'),
       import('./pathMutationHandlers'),
       import('../machineFileBrowser/registerMachineFileBrowserHandlers'),
+      import('../workspaceAnchors/registerWorkspaceAnchorHandlers'),
+      import('../workspaceFavicon/registerWorkspaceFaviconHandlers'),
     ]).then(([
       { registerSessionCreationDirectoryPreflightRpc },
       { registerReadFileHandler },
@@ -159,6 +172,8 @@ export function createFilesystemEffectByteOwner(configuration: FilesystemEffectC
       { registerDirectoryHandlers },
       { registerFilesystemMutationActionHandlers },
       { registerMachineFileBrowserHandlers },
+      { registerWorkspaceAnchorHandlers },
+      { registerWorkspaceFaviconHandlers },
     ]) => {
       registerSessionCreationDirectoryPreflightRpc({ rpcHandlerManager: registrar, onDirectoryPreflightRefused });
       registerReadFileHandler(registrar, filesystemDeps);
@@ -174,6 +189,9 @@ export function createFilesystemEffectByteOwner(configuration: FilesystemEffectC
         ...(configuration.machineId ? { machineId: configuration.machineId } : {}),
         startAtUserDirectories: configuration.capabilityAgentInstallExecutionScope === 'member',
       });
+      const workspaceDeps = { defaultDirectory: configuration.workingDirectory, accessPolicy: configuration.accessPolicy };
+      registerWorkspaceAnchorHandlers(registrar, workspaceDeps);
+      registerWorkspaceFaviconHandlers(registrar, workspaceDeps);
     });
     return extendedRpcHandlersLoaded;
   };
@@ -209,6 +227,7 @@ export function createFilesystemEffectByteOwner(configuration: FilesystemEffectC
           assertOpen();
           return { contentBase64: bytes.toString('base64') };
         }
+        case 'session.sqlite.read': return await executeNativeSessionSqliteRead(command, filesystemDeps, signal);
         case 'session.directory.prepare': return await executeNativeSessionDirectoryPreparation(command, signal, onDirectoryPreflightRefused);
         case 'filesystem.rpc': {
           if (transferMethods.some(method => method === command.method)) throw invalidOperation();

@@ -74,9 +74,11 @@ export async function readJournalContent(selected: JournalSelection, request: Ma
     sourceRevision: string, context: PluginInvocationContext): Promise<ManagedServiceNativeLogResultV1> {
     const resume = request.cursor ? position(request.cursor.token) : undefined;
     if (resume === null) return unavailable;
-    const page = createJournalExportPage(request.maxBytes, resume);
+    const latest = request.latest && !request.cursor;
+    const page = createJournalExportPage(request.maxBytes, resume, latest);
     const child = await context.services.exec.spawn({ executable: journal,
         args: [`--${selected.scope}`, `--unit=${selected.unit}`, '--no-pager', '--output=export', '--all',
+            ...(latest ? ['--reverse'] : []),
             ...(resume ? [`--${resume.after ? 'after-cursor' : 'cursor'}=${resume.cursor}`] : [])],
         env: { LC_ALL: 'C' }, maxStdoutBytes: 0,
     }, { signal: request.signal });
@@ -95,6 +97,6 @@ export async function readJournalContent(selected: JournalSelection, request: Ma
     if (!value || value.truncated && !value.text || result.stderrTruncated || failed && (failed.reason === 'denied'
         || !(stopped && result.termination.requestedBy.kind === 'dispose'))) return failed ?? unavailable;
     return { kind: 'page', page: { sourceRevision, text: value.text,
-        nextCursor: value.next ? { sourceRevision, token: JSON.stringify({ v: 1, ...value.next }) } : null,
+        nextCursor: !latest && value.next ? { sourceRevision, token: JSON.stringify({ v: 1, ...value.next }) } : null,
         truncated: value.truncated } };
 }

@@ -152,6 +152,18 @@ describe('resolveHomeDisplayLabel', () => {
             .toEqual(['http://127.0.0.1:53288', 'settingsAccount.thisHomeTitle']);
     });
 
+    it('tells unnamed Homes from the sign-in service apart by their address when they are only reached directly', async () => {
+        const { resolveHomeDisplayLabel } = await import('./homeDisplayName');
+        const found = (id: string, serverUrl: string) => profile({
+            id, name: '', serverUrl, canonicalServerUrl: serverUrl, serverIdentityId: `srv_${id}`,
+            source: 'account-directory', descriptorProvenance: 'advisory-only',
+            homeConnectionDescriptor: { v: 1, homeServerIdentityId: `srv_${id}`, canonicalServerUrl: serverUrl, revision: 1, endpoints: [] },
+        });
+        expect([found('home-b', 'https://bay.example.test'), found('home-c', 'https://harbour.example.test')]
+            .map((home) => resolveHomeDisplayLabel(home, home.id, 'home-a')))
+            .toEqual(['https://bay.example.test', 'https://harbour.example.test']);
+    });
+
     it('keeps a missing Home profile human rather than exposing its internal id', async () => {
         const { resolveHomeDisplayLabel } = await import('./homeDisplayName');
         expect(resolveHomeDisplayLabel(null, 'home-a', 'home-a')).toBe('settingsAccount.thisHomeTitle');

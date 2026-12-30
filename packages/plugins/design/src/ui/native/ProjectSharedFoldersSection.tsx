@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { Button, EmptyState, ErrorState, Item, ItemGroup, List, LoadingState, Stack, Text, usePluginSurfaceActivity } from '@happier-dev/plugin-ui';
+import { Button, EmptyState, ErrorState, Icon, Item, ItemGroup, List, LoadingState, Stack, Text, usePluginSurfaceActivity } from '@happier-dev/plugin-ui';
 import { useProjectFolderAudienceGroupNames } from '@happier-dev/plugin-ui/advanced';
 import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 as folderActions, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
@@ -8,6 +8,7 @@ import type { PluginUiActionResultFor, PluginUiHostApi } from '@happier-dev/plug
 import { DesignCreateFolderSheet } from './DesignCreateFolderSheet.js';
 import { errorText } from './designNativeActions.js';
 import { say } from '../designText.js';
+import { designCount } from './designCatalog.js';
 
 type Folder = PluginUiActionResultFor<typeof folderActions.list>['folders'][number];
 type Artifacts = PluginUiActionResultFor<'artifact.list'>;
@@ -96,8 +97,10 @@ export function ProjectSharedFoldersSection({ hostApi, projectKey, onOpenWork }:
     const audience = folder.summary?.audience.map(row => row.principal.kind === 'group'
       ? groupNames.get(row.principal.groupId) : row.display.name ?? row.display.username)
       .filter(Boolean).join(', ');
-    const subtitle = folder.summary ? `${folder.summary.itemCount} ${folder.summary.itemCount === 1 ? 'item' : 'items'}${audience ? ` · ${audience}` : ''}` : undefined;
-    return <Item title={folder.name} subtitle={subtitle} showChevron onPress={() => setSelected(folder.id)} />;
+    const subtitle = folder.summary
+      ? [designCount(folder.summary.itemCount, 'item'), audience && say('plugins.design.ui.sharedWithNames', 'shared with {names}', { names: audience })].filter(Boolean).join(' · ')
+      : undefined;
+    return <Item title={folder.name} subtitle={subtitle} icon={<Icon name="folder" />} showChevron onPress={() => setSelected(folder.id)} />;
   }, [groupNames]);
   const renderArtifact = useCallback((artifact: Artifacts['items'][number]) => (
     <Item title={typeof artifact.header.title === 'string' ? artifact.header.title : say('plugins.design.ui.untitledArtifact', 'Untitled Artifact')} showChevron
@@ -109,7 +112,9 @@ export function ProjectSharedFoldersSection({ hostApi, projectKey, onOpenWork }:
   const current = artifacts?.folderId === selected ? artifacts : undefined;
 
   return <Stack gap="small">
-    <ItemGroup title={say('plugins.design.ui.sharedFolders', 'Shared folders')} action={<Button title={say('plugins.design.ui.newSharedFolder', 'New shared folder')} size="small" variant="plain" onPress={() => setCreating(true)} />}>
+    <ItemGroup title={say('plugins.design.ui.sharedFolders', 'Shared folders')}
+      description={say('plugins.design.ui.yourFoldersSharedHere', 'Your folders, shared with people in this Project. Items inside reach everyone the folder reaches.')}
+      action={<Button title={say('plugins.design.ui.newSharedFolder', 'New shared folder')} size="small" variant="plain" icon={<Icon name="folder" size="small" />} onPress={() => setCreating(true)} />}>
       <List accessibilityLabel={say('plugins.design.ui.sharedFolders', 'Shared folders')} items={folders.folders} keyForItem={folderKey} renderItem={renderFolder} />
       {folders.issue ? <ErrorState layout="line" title={say('plugins.design.ui.sharedFoldersCouldNotBeListed', 'Shared folders could not be listed')} description={folders.issue} onRetry={reload} />
         : folders.pending ? <LoadingState layout="line" title={say('plugins.design.ui.loadingSharedFolders', 'Loading shared folders')} />

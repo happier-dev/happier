@@ -477,7 +477,8 @@ async function runMemberAcquire(acquire: AcquireCase) {
     guestStarts.push(sent);
     const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(JSON.stringify(sent)));
     const root = mints.at(-1);
-    if (!guestManager || !root || !body.managedContinuation) return { status: 503, data: { error: 'unavailable' } };
+    const receivingManager = guestManager;
+    if (!receivingManager || !root || !body.managedContinuation) return { status: 503, data: { error: 'unavailable' } };
     const authentication = { kind: 'terminal' as const, tokenEpoch: 0 };
     const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(JSON.parse(JSON.stringify({
       actionId, envelope: body.envelope, placement: { machineId: 'guest', target: body.envelope.target },
@@ -493,12 +494,16 @@ async function runMemberAcquire(acquire: AcquireCase) {
           acquireRequestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(root.envelope) } } } })));
     const { servers } = await readSettings();
     if (acquire.computerJoins) await updateSettings(settings => ({ ...settings, servers: { [guestServerId]: savedHome(guestServerId) } }));
-    const result = await guestManager.handleRequest({ method: `guest:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
-      params: dispatch, authorization: ACTION_API_SERVER_ORIGIN, callerAuthority: 'account_automation',
-      ...(root.sessionActionOrigin ? { sessionActionOrigin: root.sessionActionOrigin } : {}),
-      machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester', machineId: 'guest',
-        installationId: controller.installationId, role: 'manage', encryptionMode: 'plain' } }, undefined, 'authenticated_home_socket');
-    await updateSettings(settings => ({ ...settings, servers }));
+    const guestHome = { serverId: acquire.computerJoins ? guestServerId : controllerServerId, serverApiUrl: sessionHomeUrl };
+    const result = await runWithServerHttpBaseUrl(guestHome, async () => {
+      // The simulated receiving daemon starts with its own Home’s Settings open.
+      await ensureCliActionPolicySettings(credentials, guestHome.serverApiUrl);
+      return await receivingManager.handleRequest({ method: `guest:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
+        params: dispatch, authorization: ACTION_API_SERVER_ORIGIN, callerAuthority: 'account_automation',
+        ...(root.sessionActionOrigin ? { sessionActionOrigin: root.sessionActionOrigin } : {}),
+        machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester', machineId: 'guest',
+          installationId: controller.installationId, role: 'manage', encryptionMode: 'plain' } }, undefined, 'authenticated_home_socket');
+    }).finally(() => updateSettings(settings => ({ ...settings, servers })));
     homeRelayResults.push(result);
     const parsed = parseExternalActionDaemonDispatchResult(result);
     return parsed?.kind === 'response' ? { status: 200, data: JSON.parse(parsed.prepared.body) }
@@ -920,6 +925,11 @@ async function runMemberAcquire(acquire: AcquireCase) {
   }
   // The daemon listens for Account changes while the computer is being made.
   if (acquire.homeMadePreset || acquire.homeMadeComputer) boundary.relay = async () => { throw new Error('No Machine is called over the relay'); };
+  if (acquire.sessionHost === 'custodian machine') {
+    // Initialize the Machine connection's own Account observation before dispatching the Action.
+    expect(await h.machine.resolveAuthenticatedAccountId(h.signal)).toBe('custodian');
+  }
+  const homeRequestsBeforeDispatch = homeRequests.length;
   const outcome = await h.dispatch({
     kind: 'action.execute',
     surface: 'agent',
@@ -1066,7 +1076,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
       } }) }),
     });
   };
-  return { h, managedId, credentials, controller, outcome, paths, homeRequests, mints, relayed, delivered, atDelivery, homeRelayed, homeRelayResults, controllerSteps, controllerReports, approve, receiverManager,
+  return { h, managedId, credentials, controller, outcome, paths, homeRequests, homeRequestsBeforeDispatch, mints, relayed, delivered, atDelivery, homeRelayed, homeRelayResults, controllerSteps, controllerReports, approve, receiverManager,
     approvals, readApproval, controllerRequests, requesterOccurrences, retry, installationAnswers, pairingApprovals, controllerReceived,
     spawned, guestStarts, enrollmentReads, decideGuestPreset, editPreset: () => { titleUpdates = 'initial'; presetRevision += 1; } };
 }
@@ -1598,11 +1608,12 @@ it("a Use guest's Session on another person's Machine acquires an owner's delega
   expect(run.outcome, JSON.stringify(run.outcome)).toMatchObject({ ok: true, result: { kind: 'action.execution',
     outcome: { ok: true, result: { status: 'accepted' } } } });
   await vi.waitFor(() => expect(run.homeRelayResults).toHaveLength(1), { timeout: 60_000 });
-  // The Session host never authenticates with its custodian's own sign-in for the guest's acquire.
-  expect(run.homeRequests.filter(request => request.startsWith('custodian '))).toEqual([]);
-  // Home mints the controller root and receives the relay from the guest's own sign-in.
+  const acquireRequests = run.homeRequests.slice(run.homeRequestsBeforeDispatch);
+  expect(acquireRequests.filter(request => request.startsWith('custodian '))).toEqual([]);
+  // The guest resolves the preset, asks Home to mint the controller root, and submits the relay.
   expect(run.mints.filter(mint => mint.machineId === OWNER_MACHINE_ID)).toHaveLength(1);
-  expect(run.homeRequests).toEqual(expect.arrayContaining(['requester POST /v1/actions/machines.managed.acquire/execution-authorization',
+  expect(acquireRequests).toEqual(expect.arrayContaining([`requester POST ${MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1}`,
+    'requester POST /v1/actions/machines.managed.acquire/execution-authorization',
     'requester POST /v1/actions/machines.managed.acquire']));
   expect(run.homeRelayed.map(body => body.executionAuthorization?.binding)).toEqual([expect.objectContaining({
     accountId: 'requester', custodianAccountId: 'owner', machineId: OWNER_MACHINE_ID, managedAcquireDelegation: true })]);

@@ -17,7 +17,6 @@ describe('stored-content fragment capabilities', () => {
       keyDerivation: 'fragment_v1', encryptedDataKey: cloud.encryptedDataKey };
     const fields = [
       { workflowSourceArtifactId: 'live-workflow' },
-      { previousWorkflowLink: { artifactId: 'previous-workflow', shareId: 'old-share', preserveBearer: true } },
       { workflowCopyMutation: { header: cloud.header, body: cloud.body, expectedHeaderVersion: 1, expectedBodyVersion: 1 } },
     ];
     expect(CloudDesignPreviewPublicationCreateV1Schema.safeParse(cloud).success).toBe(true);

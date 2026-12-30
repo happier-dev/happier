@@ -934,17 +934,25 @@ describe('canonical Action Form presentation', () => {
   });
 
   it('scales text-entry metrics with the projected 200% text preference', () => {
-    const context = createSurfaceContext({ textScale: 2 });
-    const mount = mountForm(
-      <Form.TextField label="Name" value="" onChange={() => undefined} testID="scaled-field" />,
-      context,
-    );
+    function readTextMetrics(textScale: number) {
+      const mount = mountForm(
+        <Form.TextField label="Name" value="" onChange={() => undefined} testID="scaled-field" />,
+        createSurfaceContext({ textScale }),
+      );
+      try {
+        const input = mount.container.querySelector<HTMLInputElement>('[data-testid="scaled-field"]');
+        expect(input).not.toBeNull();
+        return { fontSize: input!.style.fontSize, lineHeight: input!.style.lineHeight };
+      } finally {
+        mount.unmount();
+      }
+    }
 
-    const input = mount.container.querySelector<HTMLInputElement>('[data-testid="scaled-field"]');
-    const metrics = resolveHappierTypeScale('meta', 'web');
-    expect(input?.style.fontSize).toBe(`${metrics.fontSize * 2}px`);
-    expect(input?.style.lineHeight).toBe(`${metrics.lineHeight * 2}px`);
-    mount.unmount();
+    const regular = readTextMetrics(1);
+    expect(readTextMetrics(2)).toEqual({
+      fontSize: `${Number.parseFloat(regular.fontSize) * 2}px`,
+      lineHeight: `${Number.parseFloat(regular.lineHeight) * 2}px`,
+    });
   });
 });
 
@@ -1164,6 +1172,44 @@ describe('standalone Select presentation', () => {
     await act(async () => { items[2]?.click(); });
     expect(onChange).toHaveBeenLastCalledWith('smart');
     expect(mount.container.querySelector('[aria-haspopup="menu"]')?.textContent).toContain('Smart');
+    mount.unmount();
+  });
+
+  it('gives back the room of a text that became shorter', async () => {
+    // A browser reports a text box's content as never shorter than the box itself; jsdom lays nothing out.
+    const lines = (box: HTMLTextAreaElement) => 24 * box.value.split('\n').length;
+    const scrollHeight = vi.spyOn(HTMLTextAreaElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLTextAreaElement) {
+      return Math.max(Number.parseFloat(this.style.height) || 0, lines(this));
+    });
+    function Note() {
+      const [value, setValue] = useState('');
+      return <Form.TextField label="Note" presentation="document" minLines={2} multiline value={value} onChange={setValue} />;
+    }
+    const mount = mountWithMenuHost(<Note />);
+    const box = mount.container.querySelector('textarea')!;
+    const type = (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(box, value);
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await type('one\ntwo\nthree\nfour\nfive');
+    expect(box.style.height).toBe('120px');
+    await type('one\ntwo\nthree');
+    expect(box.style.height).toBe('72px');
+    mount.unmount();
+    scrollHeight.mockRestore();
+  });
+
+  it('presents a chip Select as its choice alone, named by its field, and opens the shared menu', async () => {
+    const onChange = vi.fn();
+    const mount = mountWithMenuHost(
+      <Form.Select label="Order" presentation="chip" value="newest" options={orderOptions} onChange={onChange} />,
+    );
+    const trigger = mount.container.querySelector<HTMLElement>('[aria-haspopup="menu"]');
+    expect(trigger?.textContent).toBe('Newest');
+    expect(trigger?.getAttribute('aria-label')).toBe('Order: Newest');
+    await act(async () => { trigger?.click(); });
+    await act(async () => { mount.container.querySelectorAll<HTMLElement>('[role="menuitemradio"]')[2]?.click(); });
+    expect(onChange).toHaveBeenLastCalledWith('smart');
     mount.unmount();
   });
 

@@ -1,0 +1,49 @@
+/* Home, twelve reports and three problems: a lake in the evening, first dark, then clear. */
+.sc--issues { --sky: #2b2244; --far: #40355e; --near: #2c5450; --pine: #1d3b3b; --deep: #0f3d49; --clear: #1f6f7e; color: #f6f1fa; background: linear-gradient(var(--sky), #6b4a70 calc(100% - 460px)); }
+:root[data-theme="light"] .sc--issues { --sky: #ffe3c8; --far: #e9bfae; --near: #6fa07c; --pine: #3f7159; --deep: #3596a3; --clear: #7fcbd0; color: #33222a; background: linear-gradient(var(--sky), #ffcfae calc(100% - 460px)); }
+.scenes .sc--issues :is(.sc__h p, .sc__more, .sc__more a:hover) { color: inherit; }
+.sc--issues .crw { --u: max(1px, 100vw / 2000); position: relative; height: calc(var(--h) * var(--u)); overflow-x: clip; }
+.sc--issues .crw__d { position: absolute; left: 50%; top: 0; width: calc(2000 * var(--u)); height: 100%; margin-left: calc(-1000 * var(--u)); overflow: visible; }
+/* The dark water: it drifts, and goes clear from one moment to the next. */
+.sc--issues .lak__w { opacity: .88; animation: lak-w 5s linear infinite; transition: opacity .7s; }
+.sc--issues .lak[data-under] .lak__w { opacity: .16; }
+@keyframes lak-w { to { transform: translateX(-124px); } }
+.sc--issues .lak__m { transition: filter .6s, transform 1s cubic-bezier(.5, 0, .4, 1); }
+.sc--issues .lak:not([data-under]) .lak__m { filter: brightness(.6) saturate(.45); }
+.sc--issues .lak__m[data-m="2"][data-fixed] { transform: translateY(170px); }
+.sc--issues .lak__m[data-m="1"][data-fixed] { transform: translateY(20px); }
+.sc--issues .lak__spots { stroke-dasharray: 1 30; }
+.sc--issues .lak__face { transition: transform .8s; }
+.sc--issues .lak__glad, .sc--issues .lak__m[data-fixed] .lak__sad { opacity: 0; }
+.sc--issues .lak__m[data-fixed] .lak__glad { opacity: 1; }
+/* The three troubles: a knot, a bucket, a boot. */
+.sc--issues .lak__knot, .sc--issues .lak__bucket, .sc--issues .lak__boot { transform-box: fill-box; transform-origin: 50% 50%; transition: transform .6s cubic-bezier(.5, -.3, .6, 1), opacity .25s .3s; }
+.sc--issues [data-fixed] .lak__knot { transform: rotate(240deg) scale(.1); opacity: 0; }
+.sc--issues [data-fixed] .lak__bucket { transform: translate(120px, -90px) rotate(70deg); opacity: 0; }
+.sc--issues [data-fixed] .lak__boot { transform: translate(50px, -60px) rotate(50deg); opacity: 0; }
+.sc--issues .lak__d { transform: translateY(-560px); opacity: 0; transition: transform .9s cubic-bezier(.3, 1.2, .5, 1) calc(var(--i) * .16s), opacity .1s; }
+.sc--issues .lak[data-dive] .lak__d { transform: none; opacity: 1; }
+.sc--issues .lak__hand { transform-box: fill-box; transform-origin: 0 100%; animation: lak-h .5s ease-in-out infinite alternate; }
+.sc--issues [data-d="1"] .lak__hand, .sc--issues [data-d="2"] .lak__hand { transform-origin: 100% 100%; }
+@keyframes lak-h { from { transform: rotate(-14deg); } to { transform: rotate(14deg); } }
+/* A report is a buoy with the logo of where it came from; it is ticked off when its problem is gone. */
+.sc--issues .lak__r { animation: lak-r 2.2s ease-in-out calc(var(--i) * -.37s) infinite alternate; transform-origin: 0 0; transform-box: fill-box; }
+@keyframes lak-r { from { transform: translateY(-3px) rotate(-5deg); } to { transform: translateY(4px) rotate(5deg); } }
+.sc--issues :is(.lak__c, .lak__ok) { opacity: 0; transition: opacity .3s; }
+.sc--issues .lak__r[data-fixed] :is(.lak__c, .lak__ok) { opacity: 1; }
+.sc--issues .lak__s { position: absolute; left: calc(50% + var(--x) * var(--u)); top: calc(var(--y) * var(--u)); translate: -50% -100%; margin: 0; padding: 9px 15px 10px; border-radius: 16px; background: #fffaf0; color: #1c1a17; font-size: 17px; font-weight: 500; line-height: 1.3; white-space: nowrap; opacity: 0; transform: scale(.7); transform-origin: 50% 100%; transition: opacity .2s, transform .35s cubic-bezier(.3, 1.6, .5, 1); }
+.sc--issues .lak__s[data-on] { opacity: 1; transform: none; }
+.sc--issues .lak__do { position: relative; display: flex; align-items: center; justify-content: center; gap: 22px; padding: 0 20px clamp(44px, 6vh, 72px); }
+.sc--issues .lak__do p { width: 262px; margin: 0; font-size: 17px; line-height: 1.4; text-align: right; }
+:root[data-theme="light"] .sc--issues .lak__do p { color: #06252a; }
+.sc--issues .lak__do b { font-weight: 600; }
+.sc--issues .lak__do button { min-width: 214px; height: 46px; padding: 0 22px; border-radius: 13px; background: #fffaf0; color: #17202e; transition: transform .12s; font-size: 15.5px; font-weight: 500; }
+@media (max-width: 819px) {
+  .sc--issues .crw { --u: .32px; height: 270px; margin-top: 30px; }
+  .sc--issues .crw__d { height: calc(var(--h) * var(--u)); }
+  .sc--issues .lak__s { left: clamp(74px, 50% + var(--x) * var(--u), 100% - 74px); font-size: 15px; }
+  .sc--issues .lak__r { scale: 1.5; transform-origin: 50% 100%; }
+  .sc--issues .lak__do { flex-direction: column-reverse; gap: 12px; }
+  .sc--issues .lak__do p { width: auto; text-align: center; }
+}
+@media (prefers-reduced-motion: reduce) { .sc--issues .lak * { animation: none; transition: none; } }

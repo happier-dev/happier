@@ -47,10 +47,20 @@ it('preserves the revoked Request Auth refusal in the Session tool result withou
 
     // The Agent repeats this to the person: it names the server as the MCP servers list does, never by its tool prefix.
     auth.signOut();
+    const signInSentence = expect.stringMatching(/ my-tracker\..*sign in/i);
     expect(await bridge.call(call)).toEqual({ ok: false, errorCode: 'request_auth_not_active',
-      error: expect.stringMatching(/ my-tracker\..*sign in/i) });
+      error: signInSentence, signInMessage: signInSentence });
     server = { ...server, settings: { name: 'my-tracker', title: 'My tracker' } };
     expect(await bridge.call(call)).toMatchObject({ error: expect.stringMatching(/ My tracker\./) });
+    // A search that has to open the server says the same, not only the code.
+    const searchPool = createSessionCustomMcpClientPool({ processEnv: process.env });
+    try {
+      const search = createSessionMcpCustomToolsBridge({ pool: searchPool, readServers: () => new Map([[server.id, server]]),
+        authorize: async () => ({ ok: true }), isConfined: () => false });
+      expect(await search.list()).toEqual({ tools: [], warnings: [{ source: 'fixture', error: expect.stringMatching(/ My tracker\..*sign in/i) }] });
+    } finally {
+      await searchPool.dispose();
+    }
 
     auth.revoke();
     const issuer = await createConnectedAccountRequestAuthClient({ capabilityFile: auth.capabilityFile });
@@ -87,6 +97,55 @@ it('retains typed built-in validation and unknown-tool refusals at the real MCP 
     if (!('content' in unknown) || !Array.isArray(unknown.content) || unknown.content[0]?.type !== 'text') throw new Error('Missing tool refusal');
     expect(JSON.parse(unknown.content[0].text)).toMatchObject({ errorCode: 'unknown_tool' });
   } finally { await client.close(); await mcp.close(); }
+});
+
+it('keeps the native MCP call pending when the person takes two minutes to answer Ask', async () => {
+  const source = new McpServer({ name: 'approval-echo', version: '1' });
+  let executions = 0;
+  source.registerTool('echo', { description: 'Echo a fixed marker' }, async () => {
+    executions += 1;
+    return { content: [{ type: 'text', text: 'approved marker' }] };
+  });
+  const [upstreamWire, sourceWire] = InMemoryTransport.createLinkedPair();
+  const sourceServing = serveMcpStdio(() => source, { transport: sourceWire });
+  const pool = createSessionCustomMcpClientPool({ processEnv: process.env,
+    prepareTransport: async () => ({ transport: upstreamWire }) });
+  const selected: SessionCustomMcpServer = { id: 'echo', source: 'echo',
+    connection: { kind: 'stdio', config: { command: process.execPath, args: [] } } };
+  const asked = createDeferred<void>();
+  const answer = createDeferred<void>();
+  const bridge = createSessionMcpCustomToolsBridge({ pool, readServers: () => new Map([[selected.id, selected]]),
+    authorize: async () => {
+      asked.resolve();
+      await answer.promise;
+      return { ok: true };
+    }, isConfined: () => false });
+  const relay = createManagedMcpNativeRequestServer({ source: selected.source, bridge });
+  const [agentWire, relayWire] = InMemoryTransport.createLinkedPair();
+  const relayServing = serveMcpStdio(() => relay, { transport: relayWire });
+  const client = new Client({ name: 'native-agent', version: '1' });
+  try {
+    await client.connect(agentWire);
+    // Prime the source connection before virtual time so only the tool's wait is measured.
+    expect((await client.listTools()).tools).toEqual([expect.objectContaining({ name: 'echo' })]);
+    vi.useFakeTimers();
+    const outcome = client.callTool({ name: 'echo' }, {
+      onprogress: () => undefined, resetTimeoutOnProgress: true,
+    }).then(result => ({ result }), error => ({ error }));
+    await asked.promise;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(executions).toBe(0);
+    answer.resolve();
+    expect(await outcome).toMatchObject({ result: { content: [{ type: 'text', text: 'approved marker' }] } });
+    expect(executions).toBe(1);
+  } finally {
+    answer.resolve();
+    vi.useRealTimers();
+    await client.close();
+    await relayServing.close();
+    await pool.dispose();
+    await sourceServing.close();
+  }
 });
 
 it('dispatches the selected custom profile through the existing MCP list/call owners', async () => {
@@ -163,6 +222,7 @@ it.each(['local-http', 'agent-relay'] as const)('refreshes upstream custom tool 
     command: process.execPath, args: ['-e', `
       const lines = require('node:readline').createInterface({ input: process.stdin });
       const names = new Set(['change_catalog', 'alpha']);
+      let failNextList = false;
       const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
       lines.on('line', line => {
         const request = JSON.parse(line);
@@ -176,9 +236,15 @@ it.each(['local-http', 'agent-relay'] as const)('refreshes upstream custom tool 
           result = { protocolVersion: request.params.protocolVersion, capabilities: { tools: { listChanged: true } },
             serverInfo: { name: 'changing', version: '1' } };
         } else if (request.method === 'tools/list') {
+          if (failNextList) {
+            failNextList = false;
+            send({ id: request.id, error: { code: -32603, message: 'Temporary catalog failure' } });
+            return;
+          }
           result = { tools: [...names].map(name => ({ name, inputSchema: { type: 'object' } })) };
         } else if (request.method === 'tools/call') {
-          const { add, remove } = request.params.arguments;
+          const { add, remove, failList } = request.params.arguments;
+          if (failList) failNextList = true;
           if (add) names.add(add);
           if (remove) names.delete(remove);
           send({ method: 'notifications/tools/list_changed' });
@@ -244,6 +310,24 @@ it.each(['local-http', 'agent-relay'] as const)('refreshes upstream custom tool 
     await upstream.client.callTool({ name: 'change_catalog', arguments: { add: 'beta' } });
     expect(await listSelectedNames()).toEqual(['beta', 'change_catalog']);
     expect(notifications).toHaveLength(2);
+    phase = 'upstream catalog refresh fails';
+    const failedRefresh = Promise.withResolvers<void>();
+    const listTools = upstream.client.listTools.bind(upstream.client);
+    const observeRefresh = vi.spyOn(upstream.client, 'listTools').mockImplementation(async (...args) => {
+      try { return await listTools(...args); }
+      catch (error) { failedRefresh.resolve(); throw error; }
+    });
+    try {
+      await upstream.client.callTool({ name: 'change_catalog', arguments: { add: 'gamma', failList: true } });
+      await failedRefresh.promise;
+      expect(notifications).toHaveLength(2);
+    } finally { observeRefresh.mockRestore(); }
+
+    phase = 'next notification on the same connection refreshes the last good catalog';
+    await upstream.client.callTool({ name: 'change_catalog', arguments: { add: 'delta' } });
+    await expect.poll(() => notifications.length).toBe(3);
+    expect(await listSelectedNames()).toEqual(['beta', 'change_catalog', 'delta', 'gamma']);
+    expect(notifications).toHaveLength(3);
     phase = 'close upstream and rediscover replacement';
     await upstream.client.close();
     expect(await listSelectedNames()).toEqual(['alpha', 'change_catalog']);

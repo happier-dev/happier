@@ -3,18 +3,28 @@ import { seoCheck } from '../checkRegistry.js';
 import {
   auditIssues,
   chartDays,
+  comparisonWindow,
   crawlRows,
   deployMarkers,
   diffBanners,
   fixCriticalIntent,
   fixIssueIntent,
   formatCompact,
+  formatDay,
+  formatMoment,
+  searchDay,
   growthView,
   overviewKpis,
+  queryRow,
+  searchPageRow,
   shareTags,
   siteHealth,
   siteRows,
 } from './model.js';
+import type { SeoReport } from '../gsc.js';
+import { formatPercent } from './sources.js';
+import { formatSpeed } from './speedModel.js';
+import { ENGLISH_WORDS } from './words.js';
 import {
   AUDIT,
   CARD_PAGES,
@@ -27,7 +37,41 @@ import {
   SITES,
 } from './fixtures.testSupport.js';
 
+it('uses the local date and clock for moments, and preserves Search Console dates', () => {
+  const localMidnight = new Date(2026, 11, 28, 0, 0);
+  const localMorning = new Date(2026, 11, 28, 0, 24);
+  const localYesterday = new Date(2026, 11, 27, 23, 24);
+  expect(formatMoment(+localMorning, +localMidnight, { ...ENGLISH_WORDS, locale: 'en-GB' })).toBe('Today, 00:24');
+  expect(formatMoment(+localYesterday, +localMidnight, { ...ENGLISH_WORDS, locale: 'en-GB' })).not.toContain('Today');
+  expect(formatDay('2026-12-28', 'en-GB')).toBe('28 Dec');
+  expect(searchDay(Date.parse('2026-12-28T02:00:00Z'))).toBe('2026-12-27');
+});
+
 describe('the Overview numbers', () => {
+  it('writes every number in the language of the App', () => {
+    const french = { ...ENGLISH_WORDS, locale: 'fr' };
+    const plain = (value: string | null | undefined) => value?.replace(/[\u00a0\u202f]/gu, ' ');
+    expect(overviewKpis(REPORT.daily, '28d', french).map(kpi => plain(kpi.value))).toEqual(['11,7k', '462k', '2,5 %', '14,3']);
+    const row = { key: 'k', clicks: 12_345, impressions: 1_250, ctr: 0.0264, position: 8.6 } as unknown as SeoReport['queries'][number];
+    expect(queryRow(row, { volume: 2_900, difficulty: 41 } as never, french)).toMatchObject({ position: '8,6', impressions: '1,3k', volume: '2,9k/mo' });
+    expect(searchPageRow(row, undefined, french).fact).toBe('2,6% CTR');
+    expect(plain(growthView(REPORT, { filters: { minImpressions: null, maxDifficulty: null } }, french).siteCtr)).toMatch(/^\d+,\d %$/u);
+    expect(plain(formatPercent(0.0264, 'fr'))).toBe('2,6 %');
+    expect([formatSpeed('lcp', 2_100, 'fr'), formatSpeed('lcp', 12_340, 'fr'), formatSpeed('cls', 0.1, 'fr'), formatSpeed('inp', 258, 'fr')])
+      .toEqual(['2,1 s', '12,3 s', '0,10', '258 ms']);
+    expect([formatSpeed('lcp', 2_100), formatSpeed('lcp', 3_000), formatSpeed('lcp', 2_340), formatPercent(0.0264)])
+      .toEqual(['2.1 s', '3.0 s', '2.34 s', '2.6%']);
+  });
+
+  it('calls a change that shows as zero neither better nor worse', () => {
+    const daily = Array.from({ length: 56 }, (_, index) => ({
+      date: new Date(Date.UTC(2025, 0, index + 1)).toISOString().slice(0, 10),
+      clicks: 1_000 + (index < 28 ? 1 : 0), impressions: 10_000, ctr: 0.1, position: index < 28 ? 8.6 : 8.64,
+    }));
+    expect(overviewKpis(daily, '28d').map(kpi => [kpi.change, kpi.improved]))
+      .toEqual([['0%', null], ['0%', null], ['0.0 pt', null], ['0.0', null]]);
+  });
+
   it('totals the last 28 final days against the 28 before', () => {
     const kpis = overviewKpis(REPORT.daily, '28d');
     expect(
@@ -39,6 +83,27 @@ describe('the Overview numbers', () => {
       ['position', '14.3', '1.8', true],
     ]);
     expect(kpis[0]!.spark).toHaveLength(28);
+  });
+
+  it.each([
+    ['7d', 7, '70'],
+    ['16m', 486, '4.9k'],
+  ] as const)('compares %s only once both windows have final data', (period, days, clicks) => {
+    const daily = Array.from({ length: 2 * days }, (_, index) => ({
+      date: new Date(Date.UTC(2025, 0, index + 1)).toISOString().slice(0, 10),
+      clicks: 10, impressions: 100, ctr: 0.1, position: 4,
+    }));
+    const partial = daily.slice(0, days + 1);
+    expect(comparisonWindow(partial, period)).toBeNull();
+    const kpis = overviewKpis(partial, period);
+    expect(kpis[0]!.value).toBe(clicks);
+    expect(kpis.map(kpi => kpi.change)).toEqual([null, null, null, null]);
+    expect(comparisonWindow(daily, period)).not.toBeNull();
+    expect(overviewKpis(daily, period).map(kpi => kpi.change)).toEqual(['0%', '0%', '0.0 pt', '0.0']);
+    // A final day without rows for the selected country stays missing.
+    const sparse = daily.filter((_, index) => index % 2 === 0);
+    expect(overviewKpis(sparse, period, undefined, daily)[0]!.spark).toContain(null);
+    expect(overviewKpis([], period, undefined, daily).map(kpi => kpi.change)).toEqual([null, null, null, null]);
   });
 
   it('places each deploy on the Search Console day it falls on, inside the plotted days only', () => {
@@ -125,6 +190,27 @@ describe('audit issues', () => {
     ).toBeNull();
   });
 
+  it('counts redirect hops as exclusions and gives overlapping findings the effective severity', () => {
+    const urls = ['https://example.test/first', 'https://example.test/hop', 'https://example.test/target'];
+    const audit: typeof AUDIT = {
+      ...AUDIT,
+      crawl: { ...CRAWLS[0]!, pagesTotal: 3, pages2xx: 1, pagesNoindex: 0 },
+      extensions: [],
+      findings: [{
+        code: 'redirect_chain', kind: 'review', severity: 'Warning', message: 'Redirect chain observed.', urls,
+        evidence: urls.map((url, index) => ({ kind: 'page', url, statusCode: index === 2 ? 200 : 301 })),
+      }],
+    };
+    const findings = auditIssues(audit);
+    expect(findings[0]!.pages).toEqual(urls);
+    expect(siteHealth(audit, findings)).toMatchObject({ warnings: 1, critical: 0, excluded: 2, fine: 0 });
+    const overlap: typeof AUDIT = { ...audit, findings: [...audit.findings, {
+      code: 'missing_title', kind: 'review', severity: 'Critical', message: 'Title missing.', urls: urls.slice(-1),
+      evidence: [{ kind: 'page', url: urls[2]!, statusCode: 200 }],
+    }] };
+    expect(siteHealth(overlap, auditIssues(overlap))).toMatchObject({ warnings: 0, critical: 1, excluded: 2, fine: 0 });
+  });
+
   it('reads which card tags the affected pages send', () => {
     expect(
       shareTags(CARD_PAGES).map((row) => [row.tag, row.reading, row.count]),
@@ -139,7 +225,7 @@ describe('audit issues', () => {
   it('hands only the selected page to branded Open Graph remediation', () => {
     const issue = issues.find(({ code }) => code === 'missing_og_card')!;
     const page = 'https://fathom.dev/integrations/linear';
-    const intent = fixIssueIntent(FATHOM, issue, [page]);
+    const intent = fixIssueIntent({ name: FATHOM.displayName }, issue, [page]);
     expect(intent.skill).toBe('seo-growth');
     expect(intent.prompt.split(page)).toHaveLength(2);
     expect(intent.prompt).not.toContain('https://fathom.dev/integrations/jira');
@@ -150,7 +236,7 @@ describe('audit issues', () => {
   });
 
   it('asks the agent through the seo-growth skill with the issue and its pages', () => {
-    const intent = fixIssueIntent(FATHOM, issues[2]!);
+    const intent = fixIssueIntent({ name: FATHOM.displayName }, issues[2]!);
     expect(intent.skill).toBe('seo-growth');
     expect(intent.prompt).toContain('https://fathom.dev/integrations/linear');
   });
@@ -158,8 +244,9 @@ describe('audit issues', () => {
   it('tells the agent which site it is, what is wrong and what to change', () => {
     const issue = issues.find(({ code }) => code === 'noindex')!;
     const check = seoCheck('noindex')!;
-    for (const { prompt } of [fixIssueIntent(FATHOM, issue), fixCriticalIntent(FATHOM, [issue])]) {
-      expect(prompt).toContain(FATHOM.id);
+    for (const { prompt } of [fixIssueIntent({ name: FATHOM.displayName }, issue), fixCriticalIntent({ name: FATHOM.displayName }, [issue])]) {
+      expect(prompt).toContain(FATHOM.displayName);
+      expect(prompt).not.toContain(FATHOM.id);
       expect(prompt).toContain(check.why);
       expect(prompt).toContain(check.fix);
     }
@@ -197,7 +284,7 @@ describe('sites, crawls and banners', () => {
     );
     expect(rows[0]).toMatchObject({
       title: 'After v1.42 deploy',
-      subtitle: 'Today, 11:40 · 412 pages · 4f2a91c',
+      subtitle: expect.stringContaining(' · 412 pages · 4f2a91c'),
       state: { text: '3 critical' },
     });
     expect(rows[1]!.title).toBe('Scheduled crawl');

@@ -2,6 +2,8 @@ import * as z from 'zod/mini';
 import { describe, expect, it } from 'vitest';
 import Ajv from 'ajv';
 import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
+import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '../actions/actionIds.js';
+import { formatQualifiedPluginActionId } from '../plugins/actions/invocation.js';
 
 import {
   WorkflowDefinitionSchema,
@@ -54,7 +56,38 @@ function codesOf(result: ReturnType<typeof validateWorkflowDefinition>): string[
   return result.issues.map((issue) => issue.code);
 }
 
+it('refuses turn purpose supplied in an authored Workflow step', () => {
+  const definition = { version: 1, inputs: [], defaults: { agentTarget: CLAUDE_AGENT_TARGET },
+    blocks: [textStep('fix', 'Apply changes', { turnPurpose: 'improve_fix' })] };
+  expect(validateWorkflowDefinition(definition)).toMatchObject({ valid: false });
+});
+
 describe('Workflow failure and cleanup documents', () => {
+  it('preserves pull request publication choices through authored YAML and normalized execution', async () => {
+    const pullRequests = { status: false, comment: 'always' } as const;
+    const document = { kind: 'happier.workflow', version: 1, definition: {
+      version: 1, purpose: 'suite', pullRequests, inputs: [], defaults: {},
+      blocks: [{ kind: 'wait', id: 'check', document: { text: 'Check', references: [], attachments: [] } }],
+    } };
+    const yaml = await serializeWorkflowDocumentYamlV1(document);
+    expect(await parseWorkflowDocumentYamlIngressV1(yaml)).toEqual({ ok: true, document });
+    expect(parseWorkflowDocumentJsonV1(serializeWorkflowDocumentJsonV1(document))).toEqual(document);
+    expect(createStoredReadSchema(WorkflowDefinitionSchema).parse(document.definition)).toEqual(document.definition);
+    expect(normalizeWorkflowIngress(document.definition)).toMatchObject({ kind: 'parsed', definition: { pullRequests } });
+  });
+
+  it('keeps an explicit automatic repair opt-out in the repository file and stored suite', async () => {
+    const document = { kind: 'happier.workflow', version: 1, definition: {
+      version: 1, purpose: 'suite', automaticLocatorRepair: false, inputs: [], defaults: {},
+      blocks: [{ kind: 'wait', id: 'check', document: { text: 'Check', references: [], attachments: [] } }],
+    } };
+    expect(await parseWorkflowDocumentYamlIngressV1(await serializeWorkflowDocumentYamlV1(document)))
+      .toEqual({ ok: true, document });
+    expect(parseWorkflowDocumentJsonV1(serializeWorkflowDocumentJsonV1(document))).toEqual(document);
+    const stored = createStoredReadSchema(WorkflowDefinitionSchema).parse(document.definition);
+    expect(normalizeWorkflowIngress(stored)).toEqual({ kind: 'parsed', definition: document.definition });
+  });
+
   it('round-trips explicit handlers in JSON and YAML and refuses a finally alias', async () => {
     const wait = (id: string) => ({
       kind: 'wait', id, document: { text: id, references: [], attachments: [] },
@@ -164,6 +197,18 @@ describe('workflow definition normalization', () => {
     }
     expect(WorkflowBlockSchema.safeParse({ kind: 'action', id: 'host', actionId: 'machines.command.run',
       input: { command: { kind: 'list', items: [{ kind: 'literal', value: 'echo hello' }] } } }).success).toBe(false);
+  });
+  it('allows only a whole declared ordinary string Run input as shell syntax', () => {
+    const command = { kind: 'input', name: 'measure' };
+    const definition = { defaults: {}, inputs: [{ name: 'measure', valueType: 'string', required: true }],
+      blocks: [{ kind: 'action', id: 'measure', actionId: 'machines.command.run', input: { command } }] };
+    expect(validateWorkflowDefinition(definition).valid).toBe(true);
+    expect(validateWorkflowDefinition({ ...definition, inputs: [{ ...definition.inputs[0], valueType: 'json' }] }).valid).toBe(false);
+    expect(validateWorkflowDefinition({ ...definition, inputs: [{ ...definition.inputs[0], default: 'bench' }] }).valid).toBe(false);
+    expect(validateWorkflowDefinition({ ...definition, blocks: [{ ...definition.blocks[0],
+      input: { command: { ...command, path: ['shell'] } } }] }).valid).toBe(false);
+    expect(validateWorkflowDefinition({ ...definition, blocks: [{ ...definition.blocks[0],
+      input: { command: { kind: 'event', path: ['command'] } } }] }).valid).toBe(false);
   });
   it('admits inputless fresh Session creation while refusing reused conversations and hidden input', () => {
     const definition = { defaults: { agentTarget: CLAUDE_AGENT_TARGET, conversation: { kind: 'fresh' } },
@@ -335,20 +380,22 @@ describe('workflow definition normalization', () => {
     expect(WorkflowConditionSchema.safeParse({ ...condition, series: { kind: 'literal', value: 7 } }).success).toBe(false);
   });
 
-  it('requires an anomaly to directly guard its notification Action', () => {
-    const anomaly = { kind: 'anomaly', series: { kind: 'result', producer: { blockId: 'metricSeries' } },
-      robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10,
-      seasonality: 'weekday', cooldownMs: 86_400_000 };
+  it.each([
+    { kind: 'anomaly', robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'weekday' },
+    { kind: 'percent_change', direction: 'increase', percentThreshold: 20, minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'none' },
+    { kind: 'threshold', direction: 'above', threshold: 50, seasonality: 'none' },
+  ])('requires $kind to directly guard Notify me', policy => {
+    const condition = { ...policy, series: { kind: 'result', producer: { blockId: 'metricSeries' } }, cooldownMs: 86_400_000 };
     const source = textStep('metricSeries', 'Read series');
     const notify = { kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
-      input: { message: { kind: 'literal', value: 'Metric changed' } }, onlyWhen: anomaly };
+      input: { message: { kind: 'literal', value: 'Metric changed' } }, onlyWhen: condition };
     const validate = (guarded: unknown) => validateWorkflowDefinition({
       defaults: { agentTarget: CLAUDE_AGENT_TARGET }, blocks: [source, guarded],
     });
-    expect(codesOf(validate(notify))).not.toContain('invalid_condition');
-    expect(codesOf(validate({ ...notify, onlyWhen: { kind: 'all', conditions: [anomaly] } }))).toContain('invalid_condition');
+    expect(validate(notify)).toMatchObject({ valid: true });
+    expect(codesOf(validate({ ...notify, onlyWhen: { kind: 'all', conditions: [condition] } }))).toContain('invalid_condition');
     expect(codesOf(validate({ ...notify, actionId: 'workflow.trigger.list' }))).toContain('invalid_condition');
-    expect(codesOf(validate(textStep('other', 'Respond', { onlyWhen: anomaly })))).toContain('invalid_condition');
+    expect(codesOf(validate(textStep('other', 'Respond', { onlyWhen: condition })))).toContain('invalid_condition');
   });
 
   it('admits a recurring metric-series range as an Action input binding', () => {
@@ -716,6 +763,35 @@ describe('workflow definition normalization', () => {
 });
 
 describe('workflow reference scopes', () => {
+  it('accepts a Wait answer as a result and rejects its use as a folder source', () => {
+    const producer = { blockId: 'source', scope: { kind: 'current' } };
+    const wait = { kind: 'wait', id: 'source', document: { text: 'Reply', references: [], attachments: [] }, result: { kind: 'text' } };
+    const validate = (source: unknown, consumer: Record<string, unknown>) => validateWorkflowDefinition({
+      defaults: { agentTarget: CLAUDE_AGENT_TARGET },
+      blocks: [source, textStep('read', 'Read', consumer)],
+    });
+    const input = [{ kind: 'result', producer, path: [] }];
+    const workspace = { kind: 'from_step', producer };
+    expect(validate(wait, { input }).issues).toEqual([]);
+    expect(validate(textStep('source', 'Reply'), { input, execution: { workspace } }).issues).toEqual([]);
+    expect(validate(wait, { input, execution: { workspace } }).issues).toContainEqual(expect.objectContaining({
+      code: 'missing_reference', path: '/blocks/1/execution/workspace',
+    }));
+  });
+
+  it('rejects a structural folder source and preserves a guard checking for an absent folder', () => {
+    const group = { kind: 'group', id: 'source', body: [textStep('work', 'Work')] };
+    const folder = { kind: 'workspace', producer: { blockId: 'source', scope: { kind: 'current' } }, field: 'directory' };
+    const validate = (consumer: Record<string, unknown>) => validateWorkflowDefinition({
+      defaults: { agentTarget: CLAUDE_AGENT_TARGET },
+      blocks: [group, textStep('read', 'Read', consumer)],
+    });
+    expect(validate({ onlyWhen: { kind: 'exists', value: folder } }).issues).toEqual([]);
+    expect(validate({ input: [folder] }).issues).toContainEqual(expect.objectContaining({
+      code: 'missing_reference', path: '/blocks/1/input/0',
+    }));
+  });
+
   const linear: unknown = {
     version: 1,
     inputs: [{ name: 'topic', valueType: 'string', required: true, description: 'Subject to analyze' }],
@@ -965,7 +1041,7 @@ describe('workflow reference scopes', () => {
     expect(codesOf(outside)).toContain('invalid_reference_scope');
   });
 
-  it('keeps trailing-count producers inside the nearest loop and types counts as numbers', () => {
+  it('validates trailing counts of current and previous iterations as numbers within their loop', () => {
     const count = {
       kind: 'loop_trailing_count', producer: { blockId: 'check', scope: { kind: 'current' } },
       path: ['verdict'], equals: 'no_progress',
@@ -989,8 +1065,12 @@ describe('workflow reference scopes', () => {
     expect(codesOf(build({
       ...count, producer: { blockId: 'outer-check', scope: { kind: 'outer', levels: 1 } },
     }, { kind: 'literal', value: 2 }))).toContain('invalid_reference_scope');
-    expect(codesOf(build({
+    const previous = {
       ...count, producer: { blockId: 'check', scope: { kind: 'previous_iteration', loopBlockId: 'inner-loop' } },
+    };
+    expect(build(previous, { kind: 'literal', value: 2 }).issues).toEqual([]);
+    expect(codesOf(build({
+      ...previous, producer: { ...previous.producer, scope: { kind: 'previous_iteration', loopBlockId: 'missing-loop' } },
     }, { kind: 'literal', value: 2 }))).toContain('invalid_reference_scope');
   });
 
@@ -1207,6 +1287,57 @@ describe('workflow container policies', () => {
       })],
     });
     expect(codesOf(result)).toContain('invalid_condition');
+  });
+
+  it('allows text for text and untyped inputs and still opens a saved number comparison', () => {
+    const definition = {
+      version: 1,
+      defaults: { agentTarget: CLAUDE_AGENT_TARGET },
+      inputs: [{ name: 'measurement', valueType: 'number', required: false },
+        { name: 'label', valueType: 'string', required: false },
+        { name: 'details', valueType: 'json', required: false }],
+      blocks: [textStep('work', 'Work', { onlyWhen: {
+        kind: 'compare', operator: 'eq', left: { kind: 'input', name: 'measurement' },
+        right: { kind: 'literal', value: '-' },
+      } })],
+    };
+    expect(WorkflowDefinitionSchema.safeParse(definition).success).toBe(true);
+    expect(codesOf(validateWorkflowDefinition(definition))).toContain('missing_required_input');
+    for (const left of [{ kind: 'input', name: 'label' }, { kind: 'input', name: 'details', path: ['unknown'] }]) {
+      const blocks = [textStep('work', 'Work', { onlyWhen: {
+        kind: 'compare', operator: 'eq', left, right: { kind: 'literal', value: '-' },
+      } })];
+      expect(validateWorkflowDefinition({ ...definition, blocks }).valid).toBe(true);
+    }
+  });
+
+  it('refuses text for a declared numeric Event operand but accepts it when the declaration is unavailable', () => {
+    const event = { pluginId: 'example.measurements', localId: 'recorded' };
+    const definition = {
+      defaults: { agentTarget: CLAUDE_AGENT_TARGET },
+      blocks: [textStep('work', 'Work', { onlyWhen: {
+        kind: 'compare', operator: 'neq', left: { kind: 'trigger_event', event, path: ['count'] },
+        right: { kind: 'literal', value: '.' },
+      } })],
+    };
+    const validated = validateWorkflowDefinition(definition, {
+      triggerEvents: [{ event, payloadSchema: { type: 'object', properties: { count: { type: 'integer' } } } }],
+    });
+    expect(codesOf(validated)).toContain('missing_required_input');
+    expect(validateWorkflowDefinition(definition).valid).toBe(true);
+  });
+
+  it('refuses a text literal for a numeric metric series period value', () => {
+    const source = { kind: 'action', id: 'series',
+      actionId: formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1), input: {} };
+    const result = validateWorkflowDefinition({
+      defaults: { agentTarget: CLAUDE_AGENT_TARGET },
+      blocks: [source, textStep('work', 'Work', { onlyWhen: {
+        kind: 'compare', operator: 'gt', left: { kind: 'result', producer: { blockId: 'series' },
+          path: ['periods', 'last', 'value'] }, right: { kind: 'literal', value: '' },
+      } })],
+    });
+    expect(codesOf(result)).toContain('missing_required_input');
   });
 
   it('accepts an ordering comparison between homogeneous string literals', () => {
@@ -1490,6 +1621,21 @@ describe('workflow authoring selection round trip', () => {
       expect(result.valid).toBe(false);
       expect(codesOf(result)).toContain('invalid_input');
     }
+  });
+
+  it('imports and saves ordinary attachment data in JSON defaults and Action inputs', () => {
+    const payload = { attachments: [{ content: 'Release notes' }] };
+    const source = {
+      kind: 'happier.workflow', version: 1,
+      definition: { version: 1, inputs: [{ name: 'release', valueType: 'json', required: false, default: payload }], defaults: {}, blocks: [
+        { kind: 'action', id: 'publish', actionId: 'publisher.release.publish',
+          input: { release: { kind: 'literal', value: payload } } },
+      ] },
+    };
+    const imported = parseWorkflowDocumentJsonIngressV1(JSON.stringify(source));
+    if (!imported.ok) throw new Error(JSON.stringify(imported));
+    expect(imported.document.definition).toMatchObject(source.definition);
+    expect(JSON.parse(serializeWorkflowDocumentJsonV1(imported.document))).toMatchObject(source);
   });
 
   it('blocks a staged-media attachment with the exact repairable reason', () => {

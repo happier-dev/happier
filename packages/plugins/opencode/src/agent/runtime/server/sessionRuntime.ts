@@ -1,4 +1,4 @@
-import { STEER_REQUIRES_OWN_TURN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { STEER_REQUIRES_OWN_TURN } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import type {
   AgentSessionOpenRequest,
@@ -28,7 +28,7 @@ import {
 } from './promptParts.js';
 import { projectOpenCodeSessionConfiguration } from './promptConfig.js';
 import { isOpenCodeInputRefusal, OpenCodePromptIdentityUnresolvedError, OpenCodePromptTurnRetiredBeforeDispatchError } from './promptSubmissionError.js';
-import { createOpenCodeRuntimeDiagnostic as diagnostic, mapOpenCodeRuntimeEvent, type OpenCodeNativeEventInput } from './openCodeRuntimeEvents.js';
+import { createOpenCodeCompactionDiagnostic, createOpenCodeRuntimeDiagnostic as diagnostic, mapOpenCodeRuntimeEvent, type OpenCodeNativeEventInput } from './openCodeRuntimeEvents.js';
 import type { OpenCodeActiveSkillsReaderRegistrar } from '../controls.js';
 import { OPEN_CODE_TURN_COMPLETION_FALLBACK_INTERVAL_MS } from './timeoutPolicy.js';
 import { createOpenCodeIncomingTurnCheckpoint } from './turnCheckpoint.js';
@@ -74,6 +74,7 @@ function waitForCompletionEventOrFallback(
 
 export function createOpenCodeSessionRuntime(params: Readonly<{
   operations: OpenCodeRuntimeTurnOperations;
+  usesV2Configuration?: boolean;
   providerModelId?: string;
   catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'];
   request: AgentSessionOpenRequest;
@@ -319,6 +320,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
       const promptProjection = buildOpenCodePromptParts({
         text: request.input.text,
         structuredInput: request.input.structuredInput,
+        modelImageInput: binding?.model.capabilities?.imageInput,
         ...(params.inputFiles ? { inputFiles: params.inputFiles } : {}),
         ...(options?.signal ? { signal: options.signal } : {}),
       });
@@ -488,7 +490,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
     async cancel(request) {
       if (!active || activeTurnId !== request.turnId) return { status: 'notRunning' };
       try {
-        await params.operations.cancelTurn();
+        await params.operations.cancelTurn(request.reason);
         return { status: 'requested', turnId: request.turnId };
       } catch (error) {
         return {
@@ -511,7 +513,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
       const permissionRefusal = params.operations.readPermissionIntentChangeRefusal(request.permissionIntent.value);
       if (permissionRefusal) return { status: 'unsupported', diagnostic: permissionRefusal };
       try {
-        const projection = projectOpenCodeSessionConfiguration(request);
+        const projection = projectOpenCodeSessionConfiguration(request, params.usesV2Configuration);
         let deferred = false;
         for (const update of projection.updates) {
           if (await params.operations.updateSessionRuntimeConfig(update) === 'deferred') deferred = true;
@@ -549,11 +551,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
       } catch (error) {
         return {
           status: 'unavailable',
-          diagnostic: diagnostic(
-            'opencode_compaction_unavailable',
-            error instanceof Error ? error.message : String(error),
-            error,
-          ),
+          diagnostic: createOpenCodeCompactionDiagnostic(error, 'opencode_compaction_unavailable'),
           retryable: true,
         };
       }
@@ -562,6 +560,9 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
       listeners.add(listener);
       publishProviderIdentity();
       if (availableCommands) publish({ kind: 'available-commands', commands: availableCommands });
+      for (const result of params.operations.readRecoveredBackgroundShellResults?.() ?? []) {
+        listener({ ...result, sessionId: params.request.sessionId, sequence: ++sequence, emittedAtMs: Date.now() });
+      }
       return {
         dispose: () => {
           listeners.delete(listener);

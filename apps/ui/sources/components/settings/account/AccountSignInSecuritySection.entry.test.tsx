@@ -180,21 +180,39 @@ it('asks as the signed Account, replacing only the reserved connection row befor
     await signedOut.unmount();
 });
 
-it.each([['plain', true], ['e2ee', false]] as const)('with Account opt-out off, leads a %s Account to the encryption switch: %s', async (mode, leads) => {
+it.each([
+    { mode: 'plain', accountOptOut: false, leads: true },
+    { mode: 'e2ee', accountOptOut: true, leads: true },
+    { mode: 'e2ee', accountOptOut: false, leads: false },
+] as const)('uses the Account Home in All Homes ($mode, opt-out=$accountOptOut)', async ({ mode, accountOptOut, leads }) => {
     const credentials = { token: createAccountTokenForTests('account-a', { currentAccount: true }) };
     const serverId = await homes.addHome({
         name: 'Studio', serverUrl: endpoint, serverIdentityId: 'srv_account_entry',
         accountId: 'account-a', credentials, currentAccount: true, accountEncryptionMode: mode,
     });
+    const peerServerId = await homes.addHome({
+        name: 'Other', serverUrl: 'https://other-account-entry.example.test', serverIdentityId: 'srv_other_account_entry',
+        accountId: 'account-b', active: false,
+    });
     const features = createRootLayoutFeaturesResponse({
-        features: { encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: false } } },
+        features: { encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: accountOptOut } } },
         capabilities: { encryption: { storagePolicy: 'optional' } },
+    });
+    const peerFeatures = createRootLayoutFeaturesResponse({
+        features: { encryption: { plaintextStorage: { enabled: false }, accountOptOut: { enabled: false } } },
+        capabilities: { encryption: { storagePolicy: 'required_e2ee' } },
     });
     homes.answer(serverId, '/v1/features', { body: features });
     homes.answer(serverId, '/v1/features/authenticated', { body: features });
     homes.answer(serverId, `POST ${entryPath}`, { body: homeEntry(true) });
+    homes.answer(peerServerId, '/v1/features', { body: peerFeatures });
+    homes.answer(peerServerId, '/v1/features/authenticated', { body: peerFeatures });
+    const { selectAllHomes, loadEffectiveHomeViewState } = await import('@/sync/domains/server/selection/homeViewSelectionState');
+    await selectAllHomes({ scope: 'device' });
+    expect(loadEffectiveHomeViewState()?.activeTargetKind).toBe('group');
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
-    primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features } });
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    primeServerFeaturesSnapshot({ serverId: peerServerId, snapshot: { status: 'ready', features: peerFeatures } });
     const screen = await renderScreen(
         <InjectedAuthProvider credentials={credentials}>
             <AccountSignInSecuritySection

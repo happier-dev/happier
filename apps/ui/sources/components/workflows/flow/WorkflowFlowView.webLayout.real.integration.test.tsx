@@ -2,7 +2,8 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { View } from 'react-native';
+import { Dimensions, View } from 'react-native';
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
@@ -17,14 +18,48 @@ import { projectWorkflowFlow } from './workflowFlowProjection';
 import { resolveWorkflowCanvasNodeList } from './workflowCanvasSlots';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
+// Gestures are exercised by the real recognizer suite. Chromium measures the layout below this boundary.
+vi.mock('react-native-gesture-handler', async importOriginal => ({
+    ...await importOriginal<typeof import('react-native-gesture-handler')>(),
+    GestureDetector: ({ children }: React.PropsWithChildren) => children,
+}));
+vi.mock('react-native-reanimated', async () => {
+    const { useState } = await import('react');
+    const { createReanimatedWebHostsMock } = await import('@/dev/testkit/mocks/reanimated');
+    const runtime = await createReanimatedWebHostsMock({ reactiveReactions: true });
+    return { ...runtime, useAnimatedStyle: <T,>(read: () => T) => {
+        const [style, setStyle] = useState(read);
+        runtime.useAnimatedReaction(read, next => {
+            setStyle(current => JSON.stringify(current) === JSON.stringify(next) ? current : next);
+        });
+        return style;
+    } };
+});
+const colorScheme = vi.hoisted(() => ({ current: 'light' as 'light' | 'dark' }));
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
-    return createUnistylesMock();
+    const { darkTheme } = await import('@/theme');
+    const light = await createUnistylesMock();
+    const dark = await createUnistylesMock({ theme: darkTheme, rt: { themeName: 'dark', colorScheme: 'dark' } });
+    return {
+        ...light,
+        useUnistyles: () => (colorScheme.current === 'dark' ? dark : light).useUnistyles(),
+        StyleSheet: {
+            ...light.StyleSheet,
+            create: (input: unknown) => {
+                const variants = { light: light.StyleSheet.create(input), dark: dark.StyleSheet.create(input) };
+                return new Proxy(variants.light as object, {
+                    get: (_target, key) => Reflect.get(variants[colorScheme.current] as object, key),
+                });
+            },
+        },
+    };
 });
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock().module;
 });
+vi.mock('@/components/ui/media/zoom/useWheelZoom', async () => vi.importActual('@/components/ui/media/zoom/useWheelZoom.web'));
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({ splitStreamingRevealTextParts: () => [] }));
 
 installWebLayoutBridge();
@@ -35,6 +70,171 @@ afterEach(async () => {
     root = null;
     host?.remove();
     host = null;
+    colorScheme.current = 'light';
+    vi.restoreAllMocks();
+});
+
+it.each(['saved', 'new'] as const)('keeps Starts actions and zoom reachable on a %s Workflow in landscape browser layout', async source => {
+    const viewport = { width: 844, height: 390 };
+    vi.spyOn(Dimensions, 'get').mockReturnValue({ ...viewport, scale: 1, fontScale: 1 });
+    const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+    const { ArtifactCreateOwnerField } = await import('@/components/artifacts/owner/ArtifactCreateOwnerField');
+    const { AppShellMaterialFrame } = await import('@/components/navigation/shell/AppShellMaterialFrame');
+    const { AppShellTitleStrip } = await import('@/components/navigation/shell/appRail/AppShellTitleStrip');
+    const { WorkflowTriggerSection } = await import('../triggers/WorkflowTriggerSection');
+    const { EMPTY_WORKFLOW_TRIGGER_DRAFT } = await import('../triggers/workflowTriggerDraft');
+    const { WorkflowEditorBody } = await import('../screens/WorkflowEditorBody');
+    const { NavigationBackChromeProvider } = await import('@/components/ui/layout/NavigationBackChrome');
+    const { usePageBackControl } = await import('@/components/ui/layout/usePageBackControl');
+    const { createWorkflowEditorReadable } = await import('../editor/workflowEditorDraftStore');
+    const { buildWorkflowEditorDraftFromDefinition } = await import('@/sync/domains/workflows/workflowAuthoring');
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
+        { kind: 'step', id: 'check', name: 'Check the notes', input: [], result: { kind: 'text' },
+            document: { text: 'Check the notes', references: [], attachments: [] } },
+    ] };
+    const draftStore = createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({
+        draftId: source, name: 'Review the notes', definition,
+    }));
+    function Editor() {
+        const back = usePageBackControl('workflow-back', () => {});
+        return <NavigationBackChromeProvider control={back}>
+            <WorkflowEditorBody draftStore={draftStore} view="flow" machineName="Desktop" onChangeView={() => {}}
+                onChange={() => {}} selectedBlockId={null} onSelectBlock={() => {}} onCustomizeBlock={() => {}}
+                currentWorkflowRef={source === 'new' ? null : 'workflow-id'} onSave={() => {}} onRunNow={() => {}}
+                triggersSentence={<WorkflowTriggerSection testIDPrefix="workflow-editor" presentation="sentence"
+                    set={null} draft={EMPTY_WORKFLOW_TRIGGER_DRAFT} onChangeDraft={() => {}}
+                    status="ready" onRetry={() => {}} whereTarget={null} whereSummary={null} inputs={[]} />}
+                composerScope={{ kind: 'machine', serverId: 'home', machineId: 'desktop', directory: '/workspace', machineHomeDir: null }}
+                createOwnerField={source === 'new' ? <ArtifactCreateOwnerField
+                    serverId={null} owner={undefined} onChange={() => {}} testID="workflow-editor:create-owner" /> : undefined}
+                saveStatus={source === 'new' ? { kind: 'unsaved' } : { kind: 'saved', savedAtMs: null }} />
+        </NavigationBackChromeProvider>;
+    }
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => root!.render(
+        <View style={viewport}>
+            <SafeAreaInsetsContext.Provider value={{ top: 0, bottom: 0, left: 0, right: 0 }}>
+                <AppShellMaterialFrame showChrome dragEnabled={false} leftOffsetPx={0} sidebarWidth={0}
+                    titleStrip={<AppShellTitleStrip columnVisible={false} columnToggleAvailable={false} onToggleColumn={() => {}} />}
+                    rail={<View />} column={null} peek={null}>
+                    <AppPaneProvider><Editor /></AppPaneProvider>
+                </AppShellMaterialFrame>
+            </SafeAreaInsetsContext.Provider>
+        </View>,
+    ));
+    const layout = await measureWebLayout(host, { viewport, settle: replay => act(replay) });
+    const rect = (id: string) => layout.rect(`workflow-editor-flow-${id}`);
+    const zoom = rect('zoom-in');
+    expect(zoom.receivesPointer).toBe(true);
+    for (const id of ['starts-inputs', 'starts-defaults']) {
+        const action = rect(id);
+        expect(action.receivesPointer, `${id}: ${JSON.stringify({ action, zoom })}`).toBe(true);
+    }
+});
+
+describe('Phone Workflow Canvas', () => {
+    it.each(['light', 'dark'] as const)('fits the authored branches and keeps the editor controls in reach in %s', async mode => {
+        colorScheme.current = mode;
+        const viewport = { width: 390, height: 844 };
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ ...viewport, scale: 1, fontScale: 1 });
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { WorkflowEditorBody } = await import('../screens/WorkflowEditorBody');
+        const { NavigationBackChromeProvider } = await import('@/components/ui/layout/NavigationBackChrome');
+        const { usePageBackControl } = await import('@/components/ui/layout/usePageBackControl');
+        const { createWorkflowEditorReadable } = await import('../editor/workflowEditorDraftStore');
+        const { buildWorkflowEditorDraftFromDefinition } = await import('@/sync/domains/workflows/workflowAuthoring');
+        const check = (id: string, name: string): WorkflowBlock => ({
+            kind: 'step', id, name, document: { text: name, references: [], attachments: [] }, input: [], result: { kind: 'text' },
+        });
+        const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
+            { kind: 'parallel', id: 'review', failurePolicy: 'collect_outcomes', branches: [
+                { id: 'copy', blocks: [check('copy-check', 'Check the copy')] },
+                { id: 'links', blocks: [check('links-check', 'Check the links')] },
+            ] },
+            check('publish', 'Publish the notes'),
+        ] };
+        const draftStore = createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({
+            draftId: 'phone', name: 'Review and converge', definition,
+        }));
+        const projection = projectWorkflowFlow(definition);
+        const edit = vi.fn();
+        const save = vi.fn();
+        function Editor() {
+            const back = usePageBackControl('workflow-back', () => {});
+            return <NavigationBackChromeProvider control={back}>
+                <WorkflowEditorBody draftStore={draftStore} view="flow" onChangeView={() => {}}
+                    onChange={edit} selectedBlockId={null} onSelectBlock={() => {}} onCustomizeBlock={() => {}}
+                    machineName="Desktop"
+                    composerScope={{ kind: 'machine', serverId: 'home', machineId: 'desktop', directory: '/workspace', machineHomeDir: null }}
+                    onSave={save} saveStatus={{ kind: 'unsaved' }} />
+            </NavigationBackChromeProvider>;
+        }
+        host = document.createElement('div');
+        document.body.appendChild(host);
+        root = createRoot(host);
+        await act(async () => root!.render(
+            <View style={viewport}>
+                <SafeAreaInsetsContext.Provider value={{ top: 0, bottom: 0, left: 0, right: 0 }}>
+                    <AppPaneProvider><Editor /></AppPaneProvider>
+                </SafeAreaInsetsContext.Provider>
+            </View>,
+        ));
+        const control = (id: string) => {
+            const element = host!.querySelector<HTMLElement>(`[data-testid="workflow-editor-${id}"]`);
+            expect(element, id).not.toBeNull();
+            return element!;
+        };
+        // Replay the browser's layout events to the mounted RN Web tree before invoking Fit.
+        const measure = () => measureWebLayout(host!, {
+            viewport, settle: replay => act(replay),
+        });
+        const opened = await measure();
+        const drawing = (layout: typeof opened) => layout.rect('workflow-editor-flow');
+        // It opens at reading size from the start of the Workflow, with its small controls big enough for a finger.
+        expect(drawing(opened).top).toBeGreaterThanOrEqual(opened.rect('workflow-editor-flow-viewport').top - 1);
+        await act(async () => control('flow-zoom-in').click());
+        const zoomed = await measure();
+        expect(drawing(zoomed).width).toBeGreaterThan(drawing(opened).width);
+        // A narrow window on a computer has a wheel: it moves along the steps, and zooms with Ctrl or a trackpad pinch.
+        const wheel = (init: WheelEventInit) => act(async () => {
+            control('flow-viewport').dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, ...init }));
+        });
+        await wheel({ deltaY: 60 });
+        const moved = await measure();
+        expect(drawing(moved).width).toBeCloseTo(drawing(zoomed).width, 0);
+        expect(drawing(moved).top).toBeLessThan(drawing(zoomed).top);
+        await wheel({ deltaY: -100, ctrlKey: true });
+        expect(drawing(await measure()).width).toBeGreaterThan(drawing(zoomed).width);
+        await act(async () => control('flow-zoom-fit').click());
+        await wheel({ deltaY: 60 });
+        const layout = await measure();
+        expect(drawing(layout).width).toBeLessThan(drawing(opened).width);
+        const rect = (id: string) => layout.rect(`workflow-editor-${id}`);
+        const camera = rect('flow-viewport');
+        expect(camera.width).toBeGreaterThan(0);
+        expect(camera.height).toBeGreaterThan(0);
+        expect(rect('flow-node-copy-check').right).toBeLessThanOrEqual(rect('flow-node-links-check').left);
+        for (const id of ['flow', ...projection.nodes.map(node => `flow-node-${node.nodeId}`)]) {
+            const item = rect(id);
+            expect(item.width, id).toBeGreaterThan(0);
+            expect(item.left, id).toBeGreaterThanOrEqual(camera.left - 1);
+            expect(item.top, id).toBeGreaterThanOrEqual(camera.top - 1);
+            expect(item.right, id).toBeLessThanOrEqual(camera.right + 1);
+            expect(item.bottom, id).toBeLessThanOrEqual(camera.bottom + 1);
+        }
+        for (const id of ['header', 'workflow-back', 'save', 'menu', 'view:steps', 'view:sentence', 'view:flow', 'flow-zoom-fit']) {
+            const item = id === 'workflow-back' ? layout.rect(id) : rect(id);
+            expect(item.width, id).toBeGreaterThan(0);
+            expect(item.left, id).toBeGreaterThanOrEqual(0);
+            expect(item.top, id).toBeGreaterThanOrEqual(0);
+            expect(item.right, id).toBeLessThanOrEqual(viewport.width);
+            expect(item.bottom, id).toBeLessThanOrEqual(viewport.height);
+        }
+        expect(edit).not.toHaveBeenCalled();
+        expect(save).not.toHaveBeenCalled();
+    });
 });
 
 function createLoopDefinition(depth: number): WorkflowDefinitionV1 {
@@ -286,11 +486,12 @@ describe('Flow readability in the actual browser layout (FF-N3DEEP)', () => {
             document: { text: name, references: [], attachments: [] }, input: [], result: { kind: 'text' }, ...extra });
         const notify = (id: string, name: string): WorkflowBlock => ({ kind: 'action', id, name, actionId: 'notifications.notify_me',
             input: { title: { kind: 'literal', value: name }, message: { kind: 'literal', value: name } } });
+        const notesLane = 'Draft release notes and verify the change log against all published version tags';
         const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
             step('fetch', 'Fetch release board', { onFailure: { then: 'stop', steps: [notify('notify', 'Notify me')] } }),
             step('extract', 'Extract cards'),
             { kind: 'parallel', id: 'lanes', failurePolicy: 'collect_outcomes', branches: [
-                { id: 'notes', name: 'Release notes', blocks: [step('draft', 'Draft release notes')] },
+                { id: 'notes', name: notesLane, blocks: [step('draft', 'Draft release notes')] },
                 { id: 'ci', name: 'CI', blocks: [step('check', 'Check CI on main', {
                     onFailure: { then: 'continue', steps: [notify('tell', 'Tell #release CI is unknown')] } })] },
             ] },
@@ -335,7 +536,12 @@ describe('Flow readability in the actual browser layout (FF-N3DEEP)', () => {
         const check = layout.rect('flow-node-check');
         expect(draft.width).toBeCloseTo(264, 0);
         expect(check.left - draft.right, JSON.stringify({ draft, check })).toBeGreaterThanOrEqual(24);
-        expect(Math.abs(check.top - draft.top)).toBeLessThanOrEqual(1);
+        const [notesCaption] = layout.textRects(notesLane);
+        const [ciCaption] = layout.textRects('CI');
+        expect(notesCaption?.textFragments?.length ?? 0).toBeGreaterThanOrEqual(3);
+        expect(notesCaption!.bottom).toBeLessThanOrEqual(draft.top);
+        expect(ciCaption!.bottom).toBeLessThanOrEqual(check.top);
+        expect(draft.top).toBeGreaterThan(check.top);
         // A step's own error branch is drawn to the right of its step, level with it, not under it.
         for (const [owner, handler] of [['fetch', 'notify'], ['check', 'tell']] as const) {
             const card = layout.rect(`flow-node-${owner}`);
@@ -376,6 +582,43 @@ describe('Flow readability in the actual browser layout (FF-N3DEEP)', () => {
             const row = layout.rect(`flow-node-${node.nodeId}`);
             expect(row.left, node.nodeId).toBeGreaterThanOrEqual(canvas.left);
             expect(row.right, node.nodeId).toBeLessThanOrEqual(canvas.right);
+        }
+    });
+
+    it('ends the editable Canvas rail at Result before the run-end handlers across zoom widths', async () => {
+        const wait = (id: string) => ({ kind: 'wait' as const, id, document: { text: id, references: [], attachments: [] } });
+        const definition: WorkflowDefinitionV1 = {
+            version: 1, inputs: [], defaults: {}, blocks: [wait('fetch'), wait('post')],
+            onRunFailure: [wait('notify')], alwaysAtEnd: [wait('cleanup')],
+        };
+        const projection = projectWorkflowFlow(definition, {}, {}, { editableLists: true });
+        const canvasEdit: WorkflowFlowCanvasEdit = {
+            holdsList: node => resolveWorkflowCanvasNodeList(projection, node) !== null,
+            blockForNode: () => undefined,
+            renderSlot: ({ parentNodeId, index }) => <View testID={`slot-${parentNodeId ?? 'root'}-${index}`} style={{ width: 24, height: 24 }} />,
+            renderLabel: () => undefined,
+            onNodeKeyDown: () => false,
+            header: <View style={{ height: 40 }} />,
+            footer: <View testID="result" style={{ height: 44 }} />,
+        };
+        host = document.createElement('div');
+        document.body.appendChild(host);
+        root = createRoot(host);
+        for (const [width, stacked] of [[960, false], [960 / 1.3, true], [960, false]] as const) {
+            await act(async () => root!.render(<View style={{ width }}>
+                <WorkflowFlowView projection={projection} selectedNodeId={null} testIDPrefix="zoom-flow"
+                    onSelectNode={() => {}} onEditStep={() => {}} canvasEdit={canvasEdit} />
+            </View>));
+            const layout = await measureWebLayout(host, { viewport: { width: 1000, height: 1000 }, settle: replay => act(replay) });
+            const map = host.querySelector<HTMLElement>('[data-testid="zoom-flow"]')!;
+            const group = map.querySelector('[data-testid="zoom-flow-after-run"]')!;
+            expect(map.dataset.layout).toBe(stacked ? 'map' : 'spine');
+            expect(layout.rect('slot-root-2').top).toBeLessThan(layout.rect('result').top);
+            expect(layout.rect('zoom-flow-after-run').top).toBeGreaterThan(layout.rect('result').bottom);
+            for (const handler of ['#onRunFailure', '#alwaysAtEnd']) {
+                expect(group.querySelector(`[data-testid="zoom-flow-item-${handler}"]`)).not.toBeNull();
+                expect(layout.rect(`zoom-flow-item-${handler}`).top).toBeGreaterThan(layout.rect('result').bottom);
+            }
         }
     });
 

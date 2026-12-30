@@ -88,6 +88,7 @@ function createGestureChain(): any {
 export const Gesture = {
     Pan: () => createGestureChain(),
     Pinch: () => createGestureChain(),
+    Manual: () => createGestureChain(),
     Tap: () => createGestureChain(),
     LongPress: () => createGestureChain(),
     Hover: () => createGestureChain(),
@@ -97,6 +98,7 @@ export const Gesture = {
 };
 
 export const GestureDetector = 'GestureDetector' as any;
+export const State = { UNDETERMINED: 0, FAILED: 1, BEGAN: 2, CANCELLED: 3, ACTIVE: 4, END: 5 } as const;
 export const PointerType = { TOUCH: 0, STYLUS: 1, MOUSE: 2, KEY: 3, OTHER: 4 } as const;
 
 // Many UI components use gesture-handler's ScrollView for better nested gesture interop.

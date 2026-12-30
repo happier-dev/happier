@@ -13,6 +13,7 @@ import { createComposedSimulatorPreviewAdapter, type SimulatorPlatformPreviewAda
 import { createDefaultAndroidSimulatorResourcesDiscovery } from '@/daemon/devices/simulator/android/discovery';
 import { createAndroidScrcpyTunnelOwner } from '@/daemon/devices/simulator/android/tunnelOwner';
 import { createSimulatorCaptureAdapterForResource } from '@/daemon/devices/simulator/captureAdapters';
+import { withSimulatorSidebands } from '@/daemon/devices/simulator/capture/logs';
 import { createSimulatorCaptureRegistryReconciler } from '@/daemon/devices/simulator/captureRegistration';
 import { createDefaultIosSimulatorResourcesDiscovery } from '@/daemon/devices/simulator/ios/discovery';
 import { resolveIosSimulatorNativeProducer } from '@/daemon/devices/simulator/ios/native';
@@ -67,8 +68,10 @@ export type DevicesRoleActivation = Readonly<{
   simulatorPreviewRoutes: SimulatorPreviewRoutes;
   browser: Readonly<{
     refreshRouteOwners: () => Promise<void>;
+    provisionRuntime: ReturnType<typeof createBrowserRoutePublication>['provisionBrowserAutomationRuntime'];
     /** The Agent's process ended; the Session can still be woken, so its sign-ins stay. */
     releaseForEndedRunner: (sessionId: string) => Promise<void>;
+    endSimulatorRecordingsForStoppedSession: (sessionId: string) => Promise<void>;
     purgeForSessionDeleted: (sessionId: string) => Promise<void>;
     purgeForLogout: () => Promise<void>;
     /** The managed browser's resources for Guard and the process census (null until one runs). */
@@ -138,7 +141,10 @@ export async function activateDevicesRole(ctx: DevicesRoleContext): Promise<Devi
             registry: params.liveStreamCaptureRegistry,
             createAdapter: (resource) => {
               const selected = simulatorPreviewAdapter.resolveCaptureAdapter(resource);
-              return selected && { ...selected, adapter: simulatorStreamControlBridge.wrapCaptureAdapter(selected.adapter) };
+              if (!selected) return null;
+              const adapter = withSimulatorSidebands(resource, selected.adapter,
+                (sourceId, listener) => browserRoutePublication.subscribeSimulatorRecordingChanges(sourceId, listener));
+              return { ...selected, adapter: simulatorStreamControlBridge.wrapCaptureAdapter(adapter) };
             },
           }),
         }
@@ -196,7 +202,7 @@ export async function activateDevicesRole(ctx: DevicesRoleContext): Promise<Devi
     shutdownSignal: ctx.shutdownSignal,
     setGuardBrowserResourceOwner: (owner) => { guardBrowserResourceOwner = owner; },
   });
-  browserRoutePublication.publishBrowserAutomationRuntimeProvisioner();
+  browserRoutePublication.publishDesignRenderRoute();
   // Browser artifact verification is optional to control readiness. The same
   // refresh owner publishes routes only after its source and feature proof;
   // retirement disposes a late adapter before it can become reachable.
@@ -211,7 +217,9 @@ export async function activateDevicesRole(ctx: DevicesRoleContext): Promise<Devi
     simulatorPreviewRoutes,
     browser: {
       refreshRouteOwners: browserRoutePublication.refreshBrowserRouteOwners,
+      provisionRuntime: browserRoutePublication.provisionBrowserAutomationRuntime,
       releaseForEndedRunner: browserRoutePublication.releaseBrowserForEndedRunner,
+      endSimulatorRecordingsForStoppedSession: browserRoutePublication.endSimulatorRecordingsForStoppedSession,
       purgeForSessionDeleted: browserRoutePublication.purgeBrowserStorageForSessionDeleted,
       purgeForLogout: browserRoutePublication.purgeBrowserStorageForLogout,
       resourceOwner: () => guardBrowserResourceOwner,
@@ -231,7 +239,6 @@ export async function activateDevicesRole(ctx: DevicesRoleContext): Promise<Devi
       await retiringComputerRoutes?.dispose();
       await browserRoutePublication.dispose();
       runtimeActionRouteProviderTarget.setSimulatorPreviewRoutesProvider?.(null);
-      await browserRoutePublication.stopRecording();
       await simulatorPreviewRuntime.stop();
       guardBrowserResourceOwner = null;
       await iosSimulatorNativeSession?.stop().catch((error: unknown) => {

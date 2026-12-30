@@ -439,7 +439,7 @@ describe('public Provider operations composed routing', () => {
     for (const [operation, route] of routeMatrix) {
       const trailingArguments = operation === 'catalog.probe' ? [waiterLifetime]
         : operation === 'connections.bindingStatus' ? [expect.objectContaining({ signal: expect.any(AbortSignal) })]
-        : ['connections.describe', 'catalog.listModels', 'catalog.projectModels', 'catalog.mutateModelSettings'].includes(operation)
+        : ['connections.describe', 'catalog.listModels', 'catalog.projectModels', 'catalog.mutateModelSettings', 'migrations.preview'].includes(operation)
           ? [expect.any(AbortSignal)] : [];
       expect(route).toHaveBeenCalledTimes(2);
       expect(route).toHaveBeenNthCalledWith(

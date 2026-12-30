@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { usePluginHostApi, usePluginSurfaceActivity, usePluginUiEphemeralSharedScope, useSurfaceContext } from '@happier-dev/plugin-ui';
 
+import type { TriageListWindowErrorV1 } from '../../projection/listWindowStore.js';
 import { TRIAGE_LIST_DEFAULT_LENS_V1 } from '../../projection/listWindow.js';
 import { projectTriageListWindow } from '../../ui/window/mountedWindow.js';
 import { useTriageListWindow } from '../../ui/window/useTriageListWindow.js';
@@ -24,6 +25,7 @@ export type TriageSessionLinkCandidatesV1 = Readonly<{
     sourceHealth: readonly TriageSourceSessionLinksLaneV1[];
     /** Re-reads the Session's links, the one recovery for a source that could not be read. */
     refresh: () => Promise<void>;
+    listFailure?: Readonly<{ error: TriageListWindowErrorV1; refresh: () => Promise<void> }>;
 }>;
 
 const NO_CANDIDATES: readonly TriageSessionLinkedEntryCandidateV1[] = Object.freeze([]);
@@ -48,6 +50,7 @@ export function useTriageSessionLinkCandidates(
     const summaryScope = useRef<{ scope: typeof scope; rows: TriageSessionLinkedEntrySummaryBaselineV1; candidates?: readonly TriageSessionLinkedEntryCandidateV1[] }>({ scope, rows: new Map() });
     if (summaryScope.current.scope !== scope) summaryScope.current = { scope, rows: new Map() };
     const window = useTriageListWindow();
+    const refreshList = useCallback(() => window.refresh('manual'), [window.refresh]);
     const { targetedContributions } = useSurfaceContext();
     const links = useTriageSessionLinkedEntries(sessionId);
     const view = links.view;
@@ -74,9 +77,12 @@ export function useTriageSessionLinkCandidates(
         if (readingLinks || (entries === undefined && window.snapshot.pending === 'initial')) {
             return Object.freeze({ candidates: NO_CANDIDATES, status: 'loading', sourceHealth, refresh: links.refresh });
         }
-        if ((entries === undefined && window.snapshot.error !== undefined)
-            || (!hasReadableCoverage && (view.kind === 'unavailable'
-                || (view.kind === 'linked' && (view.notice !== null || view.rows.some((row) => row.presentation.kind === 'unreadable')))))) {
+        if (entries === undefined && window.snapshot.error !== undefined) {
+            return Object.freeze({ candidates: NO_CANDIDATES, status: 'unavailable', sourceHealth, refresh: links.refresh,
+                listFailure: { error: window.snapshot.error, refresh: refreshList } });
+        }
+        if (!hasReadableCoverage && (view.kind === 'unavailable'
+            || (view.kind === 'linked' && (view.notice !== null || view.rows.some((row) => row.presentation.kind === 'unreadable'))))) {
             return Object.freeze({ candidates: NO_CANDIDATES, status: 'unavailable', sourceHealth, refresh: links.refresh });
         }
         // PRs & Issues has read nothing on this mount yet: that is no candidates, not an unreadable link set.
@@ -94,5 +100,5 @@ export function useTriageSessionLinkCandidates(
             sourceHealth,
             refresh: links.refresh,
         });
-    }, [entries, query, targetedContributions, view, sourceHealth, links.sourceHealth, links.refresh, window.snapshot]);
+    }, [entries, query, targetedContributions, view, sourceHealth, links.sourceHealth, links.refresh, refreshList, window.snapshot]);
 }

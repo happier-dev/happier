@@ -160,8 +160,7 @@ export const PLUGIN = definePlugin({
           const result = await (await accountRuntime(context)).recover(recoveryTag);
           if (result.kind === 'bound') return { kind: 'bound' as const, resource: { ...resourceRef(result.resource), origin: 'created' as const } };
           return { ...pending(recoveryTag), ...('nativeCause' in result && result.nativeCause ? { nativeCause: result.nativeCause } : {}) };
-        } catch { /* An unavailable read neither proves absence nor authorizes another purchase. */ }
-        return pending(recoveryTag);
+        } catch (error) { return projectMachineProvisionerActionFailure(error, () => pending(recoveryTag)); }
       },
     },
     check: { ...accountDefaults, title: { key: 'plugins.machine.digitalocean.actions.check', fallback: 'Check DigitalOcean API access' }, dangerLevel: 'safe',

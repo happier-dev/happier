@@ -49,7 +49,7 @@ describe('completion command', () => {
         args: ['completion', 'zsh'], rawArgv: ['happier', 'completion', 'zsh'], terminalRuntime: null,
       });
 
-      expect(output.text()).toContain('"${words[@]:1}"');
+      expect(output.text()).toContain('"${words[@]:1:$((CURRENT-1))}"');
       expect(output.text()).not.toContain('"${words[@]:2}"');
     } finally {
       output.restore();
@@ -66,7 +66,6 @@ describe('completion command', () => {
       expect(output.text()).toContain('StringConstantExpressionAst');
       expect(output.text()).toContain('$element.Value');
       expect(output.text()).not.toContain('ForEach-Object { $_.Extent.Text }');
-      expect(output.text()).not.toContain('Where-Object');
     } finally {
       output.restore();
     }

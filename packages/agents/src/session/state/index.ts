@@ -38,13 +38,6 @@ export {
   sanitizeSessionStateErrorCode,
 } from './telemetry.js';
 export {
-  createFingerprintPublicationState,
-  resolveFingerprintPublication,
-  rollbackFingerprintPublication,
-  type FingerprintPublicationDecision,
-  type FingerprintPublicationState,
-} from './policies/fingerprintPublication.js';
-export {
   clearSessionStateFieldFromMetadata,
   createSessionStateFieldMetadataUpdater,
   hasSessionStateFieldMetadataBinding,

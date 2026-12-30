@@ -101,8 +101,10 @@ describe('theme CSS native projection and coverage', () => {
         const profile = { css: '[data-surface=composer]{padding:19px}', name: 'Original' };
         const facts = prepareThemeProfileCss(profile);
         expect(facts.coverage.native).toBe(1);
-        const selected = prepareThemeProfileCss({ ...profile, id: 'selected-profile' });
-        const renamed = prepareThemeProfileCss({ ...profile, name: 'Renamed', updatedAt: 'later' });
+        const selectedProfile = { ...profile, id: 'selected-profile' };
+        const renamedProfile = { ...profile, name: 'Renamed', updatedAt: 'later' };
+        const selected = prepareThemeProfileCss(selectedProfile);
+        const renamed = prepareThemeProfileCss(renamedProfile);
         expect(selected.light.composer?.root?.base.paddingTop).toBe(19);
         expect(renamed.dark.composer?.root?.base.paddingTop).toBe(19);
         expect(selected).toBe(facts);

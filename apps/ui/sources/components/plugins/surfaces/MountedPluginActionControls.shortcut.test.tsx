@@ -8,6 +8,7 @@ import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDa
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { KeyboardShortcutProvider, useEmbeddedEditorKeyboard } from '@/keyboard/KeyboardShortcutProvider';
+import { PluginSurfaceFocusEligibilityProvider, useRetainedPluginSurfaceFocusNode } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import { createPluginSurfaceActionControls } from './pluginSurfaceActionControls';
 import { MountedPluginActionControls } from './MountedPluginActionControls';
@@ -27,13 +28,14 @@ function installKeyboardWindow() {
         },
     });
 }
-const modEnter = (mac = false) => ({ key: 'Enter', code: 'Enter', metaKey: mac, ctrlKey: !mac, altKey: false, shiftKey: false, repeat: false,
-    preventDefault: vi.fn(), stopPropagation: vi.fn(), stopImmediatePropagation: vi.fn(), target: null }) as unknown as KeyboardEvent;
+const modEnter = (mac = false, target: EventTarget | null = null) => ({ key: 'Enter', code: 'Enter', metaKey: mac, ctrlKey: !mac, altKey: false, shiftKey: false, repeat: false,
+    preventDefault: vi.fn(), stopPropagation: vi.fn(), stopImmediatePropagation: vi.fn(), target }) as unknown as KeyboardEvent;
 
 function fixture() {
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({}));
+    const execute = vi.fn(executor.execute);
     const controls = createPluginSurfaceActionControls({ pluginId: DATABASE_PLUGIN_ID_V1, surfaceId: 'console',
-        hostAction: { execute: executor.execute }, signal: new AbortController().signal,
+        hostAction: { execute }, signal: new AbortController().signal,
         isPageFromOwnComputer: () => true, isCurrent: () => true, captureCurrentBinding: () => () => true });
     const request = (payload: PluginUiJsonValueV1): PluginUiHostApiRequestEnvelopeV1 => ({
         version: 1, requestId: 'presentation', method: 'actionControl', payload,
@@ -47,14 +49,24 @@ function fixture() {
     const update = (subscriptionId: string, localId: string, disabled: boolean) => controls.handleRequest(request({
         kind: 'update', subscriptionId, presentation: { title: localId, disabled },
     }));
-    const prepared = (subscriptionId: string, requestId: string) => controls.handleRequest(request({
-        kind: 'prepared', subscriptionId, requestId, preparation: { input: {} },
+    const prepared = (subscriptionId: string, requestId: string, input: PluginUiJsonValueV1 = {}) => controls.handleRequest(request({
+        kind: 'prepared', subscriptionId, requestId, preparation: { input },
     }));
-    return { controls, events, bind, update, prepared };
+    return { controls, events, bind, update, prepared, execute };
 }
 
 const runAction = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
 const explainAction = databaseActionLocalIdV1(DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1);
+
+function PageKeyboard({ children }: React.PropsWithChildren) {
+    return <KeyboardShortcutProvider handlers={{}}>
+        <PluginSurfaceFocusEligibilityProvider active>{children}</PluginSurfaceFocusEligibilityProvider>
+    </KeyboardShortcutProvider>;
+}
+
+function DialogControl({ controls }: Readonly<{ controls: ReturnType<typeof fixture>['controls'] }>) {
+    return useRetainedPluginSurfaceFocusNode(<MountedPluginActionControls controls={controls} />);
+}
 
 function ConsoleEditorKeyboard({ onRender }: Readonly<{ onRender: (signatures: readonly string[]) => void }>) {
     const { signatures } = useEmbeddedEditorKeyboard();
@@ -76,11 +88,57 @@ describe('Database Console Run shortcut', () => {
         const f = fixture();
         await f.bind('run', runAction);
         await f.bind('explain', explainAction);
-        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}><MountedPluginActionControls controls={f.controls} /></KeyboardShortcutProvider>);
+        const screen = await renderScreen(<PageKeyboard><MountedPluginActionControls controls={f.controls} /></PageKeyboard>);
         try {
             await act(async () => { window.dispatchEvent(modEnter(platform === 'MacIntel')); });
             await vi.waitFor(() => expect(f.events.filter(event => event.kind === 'prepare')).toHaveLength(1));
             expect(f.controls.getSnapshot().filter(control => control.busy).map(control => control.id)).toEqual(['run']);
+        } finally { await screen.unmount(); f.controls.dispose(); }
+    });
+
+    it.each(['retained tabs', 'split panes'] as const)('runs only the focused read-only connection in %s after A → B → A', async (placement) => {
+        const a = fixture();
+        const b = fixture();
+        await a.bind('run', runAction);
+        await b.bind('run', runAction);
+        const split = placement === 'split panes';
+        const tree = (focused: 'a' | 'b') => <PageKeyboard>
+            <PluginSurfaceFocusEligibilityProvider active={focused === 'a'} presentationActive={split || focused === 'a'}>
+                <MountedPluginActionControls controls={a.controls} />
+            </PluginSurfaceFocusEligibilityProvider>
+            <PluginSurfaceFocusEligibilityProvider active={focused === 'b'} presentationActive={split || focused === 'b'}>
+                <MountedPluginActionControls controls={b.controls} />
+            </PluginSurfaceFocusEligibilityProvider>
+        </PageKeyboard>;
+        const screen = await renderScreen(tree('a'));
+        try {
+            await screen.update(tree('b'));
+            await screen.update(tree('a'));
+            const input = { tagName: 'TEXTAREA', closest: () => null } as unknown as EventTarget;
+            await act(async () => { window.dispatchEvent(modEnter(false, input)); });
+            for (const [console, connectionId, sql] of [[a, 'read-a', 'select 1'], [b, 'read-b', 'select 2']] as const) {
+                const prepare = console.events.find(event => event.kind === 'prepare');
+                if (prepare) await act(async () => { await console.prepared('run', prepare.requestId, {
+                    operation: 'statement.run', mode: 'read', target: { kind: 'connection', ownerAccountId: 'owner', connectionId },
+                    statement: { sql, parameters: [] },
+                }); });
+            }
+            const dispatched = [...a.execute.mock.calls, ...b.execute.mock.calls].map(call => call[1]);
+            expect(dispatched).toEqual([expect.objectContaining({ input: expect.objectContaining({
+                mode: 'read', target: { kind: 'connection', ownerAccountId: 'owner', connectionId: 'read-a' },
+                statement: { sql: 'select 1', parameters: [] },
+            }) })]);
+        } finally { await screen.unmount(); a.controls.dispose(); b.controls.dispose(); }
+    });
+
+    it('runs from a presented dialog', async () => {
+        const f = fixture();
+        await f.bind('run', runAction);
+        const screen = await renderScreen(<PageKeyboard><DialogControl controls={f.controls} /></PageKeyboard>);
+        try {
+            const input = { tagName: 'INPUT', closest: (selector: string) => selector.includes('dialog') ? {} : null } as unknown as EventTarget;
+            await act(async () => { window.dispatchEvent(modEnter(false, input)); });
+            expect(f.events.filter(event => event.kind === 'prepare')).toHaveLength(1);
         } finally { await screen.unmount(); f.controls.dispose(); }
     });
 
@@ -91,13 +149,13 @@ describe('Database Console Run shortcut', () => {
         const editorRenders = vi.fn<(signatures: readonly string[]) => void>();
         const hintRenders = vi.fn<(label: string | undefined) => void>();
         const commits = vi.fn();
-        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}>
+        const screen = await renderScreen(<PageKeyboard>
             <React.Profiler id="console" onRender={commits}>
                 <ConsoleEditorKeyboard onRender={editorRenders} />
                 <ConsoleKeyboardHint onRender={hintRenders} />
                 <MountedPluginActionControls controls={f.controls} />
             </React.Profiler>
-        </KeyboardShortcutProvider>);
+        </PageKeyboard>);
         try {
             expect(editorRenders.mock.lastCall?.[0]).toContain('Enter|shift=false|ctrl=true|meta=false|alt=false');
             const counts = [];

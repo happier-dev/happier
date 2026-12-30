@@ -81,6 +81,25 @@ it('resets the active and scheduled intake policies with the other editable over
     expect(after.config.teams?.maxActiveSubscribers).toBeUndefined();
 });
 
+it('schedules a change at a UTC time written without milliseconds', () => {
+    const now = new Date('2027-01-01T00:00:00.000Z');
+    const env = { HAPPIER_PLANS__CONFIG: 'cloud' };
+    const read = readPlanEditorState(env, now);
+    if (!read.ok) throw new Error(read.error);
+    const changes = [{ path: 'plans.pro.limits.includedManagedServers', value: 10 }];
+
+    const changed = preparePlanEditorChange(read.state, { changes, effectiveAt: '2027-02-15T03:04:05Z' }, now);
+    expect(changed).toMatchObject({ ok: true, state: { document: { scheduled: { effectiveAt: '2027-02-15T03:04:05.000Z' } } } });
+    if (!changed.ok) throw new Error(changed.error);
+    const saved = { ...env, HAPPIER_PLANS__OVERRIDES: JSON.stringify(changed.state.document) };
+    expect(readPlanEditorState(saved, now)).toMatchObject({
+        ok: true, state: { scheduled: { effectiveAt: '2027-02-15T03:04:05.000Z' } },
+    });
+
+    expect(preparePlanEditorChange(read.state, { changes, effectiveAt: '2026-12-31T00:00:00Z' }, now))
+        .toEqual({ ok: false, error: 'invalid_effective_at' });
+});
+
 it('inherits inline caps unless the sparse override supplies an explicit null', () => {
     const baseline = HAPPIER_CLOUD_PLANS_CONFIG_V1;
     const env = {

@@ -1,10 +1,11 @@
 import { HostedWakeCredentialV1Schema, type HostedWakeCredentialV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
+import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { decryptBytes, encryptBytes } from '@/modules/encrypt';
 import type { Tx } from '@/storage/inTx';
 import { warn } from '@/utils/logging/log';
-import { readManagedAdmissionState, type StoredManagedMachine } from './managedRows';
+import { ManagedMachineError, readManagedAdmissionState, type StoredManagedMachine } from './managedRows';
 
 type MadeComputerScope = Pick<StoredManagedMachine, 'homeId' | 'custodianAccountId' | 'id' | 'admittedActionRequestId'>;
 
@@ -13,11 +14,16 @@ function storagePath(row: MadeComputerScope): string[] {
         row.homeId, row.custodianAccountId, row.id, row.admittedActionRequestId];
 }
 
+function assertMadeComputerCredentialDeployment(): void {
+    if (isHappierCloudCredentialDeployment()) throw new ManagedMachineError('broker_operation_unavailable');
+}
+
 /**
  * Seals the connected account's key an encrypted Account gave for a scheduled computer on that computer's own row, in the write
  * that makes the row. The saved trigger may be turned off, saved again or deleted long before the computer is.
  */
 export function sealMadeComputerCredential(row: MadeComputerScope, credential: HostedWakeCredentialV1): string {
+    assertMadeComputerCredentialDeployment();
     const bytes = new TextEncoder().encode(JSON.stringify(HostedWakeCredentialV1Schema.parse(credential)));
     try {
         return encodeBase64(encryptBytes(storagePath(row), bytes));
@@ -27,6 +33,7 @@ export function sealMadeComputerCredential(row: MadeComputerScope, credential: H
 }
 
 function openSealed(row: MadeComputerScope, sealed: string): HostedWakeCredentialV1 | null {
+    assertMadeComputerCredentialDeployment();
     let bytes: Uint8Array | undefined;
     try {
         bytes = decryptBytes(storagePath(row), new Uint8Array(decodeBase64(sealed)));

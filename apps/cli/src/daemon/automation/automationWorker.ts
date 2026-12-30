@@ -37,7 +37,7 @@ import { invalidateActiveAutomationRun } from './automationRunInvalidation';
 import type { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import type { RetainedArmedWorkflowCustody } from '../workflows/retainedArmedWorkflow';
 import { bindHeldRunKey } from '../workflows/restrictedWorkflowRunClaimPlaintext';
-import type { createProductionWorkflowRunCoordinator } from '@/daemon/workflows/production';
+import type { createProductionWorkflowRunCoordinator, WorkflowClaimFollowUps } from '@/daemon/workflows/production';
 import type { WorkflowStepActivity } from '@/daemon/workflows/worker';
 import type { DaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import type { LiveWorkItemV1, LiveWorkListenerV1, LiveWorkProducerV1 } from '../lifecycle/managedActivity';
@@ -94,11 +94,11 @@ export function startAutomationWorker(params: {
   requesterHomeServerIdentityId?: string;
   machineAdmissionTransport?: AutomationMachineAdmissionTransport;
   env?: NodeJS.ProcessEnv;
-  coordinateWorkflowRun?: (claim: WorkflowCoordinatorClaim, runCredentials: AutomationRunCredentials) =>
+  coordinateWorkflowRun?: (claim: WorkflowCoordinatorClaim, runCredentials: AutomationRunCredentials, scopedClaim?: AutomationClaimedRunPayload) =>
     ReturnType<ReturnType<typeof createProductionWorkflowRunCoordinator>>;
   finishOwnCreationSetup?: Parameters<typeof executeClaimedRun>[0]['finishOwnCreationSetup'];
   /** Existing custody reader, woken by control invalidation or release of a Workflow claim. */
-  recoverWorkflowRuns?: (runId?: string, requester?: WorkflowRecoveryRequester, signal?: AbortSignal) => Promise<void>;
+  recoverWorkflowRuns?: (runId?: string, requester?: WorkflowRecoveryRequester, signal?: AbortSignal) => Promise<WorkflowClaimFollowUps | void>;
 }): AutomationWorkerHandle {
   const env = params.env ?? process.env;
   const workerDecision = getAutomationWorkerFeatureDecision(env);
@@ -208,6 +208,18 @@ export function startAutomationWorker(params: {
   const executionUnwinds = new Set<Promise<void>>();
   const activityListeners = new Set<LiveWorkListenerV1>();
   const publishActivity: LiveWorkListenerV1 = change => { for (const listener of activityListeners) listener(change); };
+  // These operations have released their claim and worker slot but still need the Machine.
+  const liveFollowUps = new Map<Promise<void>, string>();
+  const observeFollowUps = (runId: string, followUps?: Promise<void>) => {
+    if (!followUps || liveFollowUps.has(followUps)) return;
+    liveFollowUps.set(followUps, runId);
+    const settled = () => {
+      liveFollowUps.delete(followUps);
+      publishActivity();
+    };
+    void followUps.then(settled, settled);
+    publishActivity();
+  };
   const liveWorkProducer: LiveWorkProducerV1 = {
     read: async () => {
       // A claim is an observation until Home returns material custody. Join
@@ -248,6 +260,10 @@ export function startAutomationWorker(params: {
       for (const result of results) {
         items.push(...result.items);
         if (result.unknownCoverage) coverage = 'unknown';
+      }
+      const activeRunIds = new Set(items.filter(item => item.category === 'workflow_run').map(item => item.ownerRef));
+      for (const runId of new Set(liveFollowUps.values())) {
+        if (!activeRunIds.has(runId)) items.push({ category: 'workflow_run', ownerRef: runId, attribution, state: 'active' });
       }
       return { items, coverage };
     },
@@ -597,11 +613,16 @@ export function startAutomationWorker(params: {
       : acquireWorkflowRequesterCredentials({ ...binding, scopeId: scope.id, accountId });
   };
 
-  const releaseRequester = async (release?: () => Promise<void>, runId?: string) => {
-    try { await release?.(); }
-    catch (error) {
-      logAutomationWarn('Workflow requester custody release failed', error, { machineId: params.machineId, runId });
-    }
+  const releaseRequester = async (release?: () => Promise<void>, runId?: string, followUps?: Promise<void>) => {
+    if (!release) return;
+    const dispose = async () => {
+      try { await release(); }
+      catch (error) {
+        logAutomationWarn('Workflow requester custody release failed', error, { machineId: params.machineId, runId });
+      }
+    };
+    if (followUps) void followUps.then(dispose, dispose);
+    else await dispose();
   };
 
   const logCustodyRecoveryFailure = (error: unknown, runId: string) =>
@@ -624,8 +645,12 @@ export function startAutomationWorker(params: {
         ...retained, role: retained.role, encryptionMode: retained.encryptionMode,
         machineId: retainedRun.attribution.machineId, installationId: retainedRun.attribution.installationId,
       } : undefined;
-      try { await params.recoverWorkflowRuns?.(runId, requester ? { ...requester, machineAdmission } : undefined, workerCancellation.signal); }
-      finally { await requester?.release(); }
+      let followUps: Promise<void> | undefined;
+      try {
+        const result = await params.recoverWorkflowRuns?.(runId, requester ? { ...requester, machineAdmission } : undefined, workerCancellation.signal);
+        followUps = result?.followUps;
+        observeFollowUps(runId, followUps);
+      } finally { await releaseRequester(requester?.release, runId, followUps); }
     })().catch(error => logCustodyRecoveryFailure(error, runId));
   };
 
@@ -883,8 +908,8 @@ export function startAutomationWorker(params: {
       if (requesterWake) {
         requester = await acquireRequester(requesterWake.scope);
         if (!requester) {
-          consumeRequesterWake(requesterWake);
           if (requesterWake.runId) await reportMissingRequesterCustody(requesterWake.runId);
+          consumeRequesterWake(requesterWake);
           return;
         }
       }
@@ -993,6 +1018,7 @@ export function startAutomationWorker(params: {
 
       const execution = (async () => {
         let custodySettled = false;
+        let followUps: Promise<void> | undefined;
         let wasAtCapacity = false;
         let leaseExpiresAt = claimed.run.leaseExpiresAt;
         try {
@@ -1010,24 +1036,29 @@ export function startAutomationWorker(params: {
             heartbeatMs: scheduler.heartbeatMs,
             leaseDurationMs: scheduler.leaseDurationMs,
             ...(params.coordinateWorkflowRun
-              ? { coordinateWorkflowRun: (claim: Parameters<NonNullable<typeof params.coordinateWorkflowRun>>[0]) => params.coordinateWorkflowRun!({ ...claim,
-                machineAdmission: claimed.run.machineAdmission,
-                storageSignal: workerCancellation.signal,
-                onStepActivity: activity => observeStepActivity(claimed.run.id, executionController, activity),
-                registerLiveWorkProducer: producer => {
-                  const active = activeExecutions.get(claimed.run.id);
-                  if (active?.controller !== executionController) return () => {};
-                  active.coordinatorWork = producer;
-                  active.unsubscribeCoordinatorWork = producer.subscribe(publishActivity);
-                  publishActivity();
-                  return () => {
-                    active.unsubscribeCoordinatorWork?.();
-                    active.unsubscribeCoordinatorWork = undefined;
-                    active.coordinatorWork = undefined;
+              ? { coordinateWorkflowRun: async (claim: Parameters<NonNullable<typeof params.coordinateWorkflowRun>>[0]) => {
+                const result = await params.coordinateWorkflowRun!({ ...claim,
+                  machineAdmission: claimed.run.machineAdmission,
+                  storageSignal: workerCancellation.signal,
+                  onStepActivity: activity => observeStepActivity(claimed.run.id, executionController, activity),
+                  registerLiveWorkProducer: producer => {
+                    const active = activeExecutions.get(claimed.run.id);
+                    if (active?.controller !== executionController) return () => {};
+                    active.coordinatorWork = producer;
+                    active.unsubscribeCoordinatorWork = producer.subscribe(publishActivity);
                     publishActivity();
-                  };
-                },
-              }, runCredentials) }
+                    return () => {
+                      active.unsubscribeCoordinatorWork?.();
+                      active.unsubscribeCoordinatorWork = undefined;
+                      active.coordinatorWork = undefined;
+                      publishActivity();
+                    };
+                  },
+                }, runCredentials, claimed.pressedWorkflowStart || claimed.keptStart ? claimed : undefined);
+                followUps = result.followUps;
+                observeFollowUps(claimed.run.id, followUps);
+                return result;
+              } }
               : {}),
             resolveAutomationAccountEncryption: async (signal) => await resolveAutomationWorkerAccountEncryption({
               token: executionCredentials.token,
@@ -1115,17 +1146,23 @@ export function startAutomationWorker(params: {
                     ? await readHeldWorkflowRun({ ...attribution, happyHomeDir: configuration.happyHomeDir,
                       scopeId: runId, homeServerIdentityId: params.requesterHomeServerIdentityId })
                     : undefined;
-                  await params.recoverWorkflowRuns?.(runId, {
+                  const recovered = await params.recoverWorkflowRuns?.(runId, {
                     attribution, machineAdmission, credentials: kept ? bindHeldRunKey(credentials, { runId, ...kept }) : credentials,
                   }, workerCancellation.signal);
+                  if (recovered?.followUps) {
+                    observeFollowUps(runId, recovered.followUps);
+                    followUps = followUps
+                      ? Promise.allSettled([followUps, recovered.followUps]).then(() => {})
+                      : recovered.followUps;
+                  }
                 }
                 // Recovery needs Home too. While it is away, the wake kept above still has to be scheduled below.
                 catch (error) { logCustodyRecoveryFailure(error, claimed.run.id); }
-                finally { await releaseRequester(releaseClaimedScope, claimed.run.id); }
+                finally { await releaseRequester(releaseClaimedScope, claimed.run.id, followUps); }
               } else recoverWorkflowCustody(claimed.run.id);
             }
           }
-          if (!releasedRequester) await releaseRequester(releaseClaimedScope, claimed.run.id);
+          if (!releasedRequester) await releaseRequester(releaseClaimedScope, claimed.run.id, followUps);
           continueClaiming(wasAtCapacity, 'run-settled');
         }
       })();

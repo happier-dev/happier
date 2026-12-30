@@ -36,7 +36,6 @@ import type {
   ProviderConnectionServiceDeps,
   ProviderConnectionServiceResult,
   ProviderConnectionServiceSnapshot,
-  ProviderConnectionRegistryProjection,
   ProviderConnectionView,
 } from './types';
 
@@ -538,7 +537,7 @@ export function createProviderAuthoringOperations(context: ProviderConnectionSer
       }
       let persistedConnectionId: string | null = null;
       let created = preview.created;
-      await deps.updateProviderSettings((providerSettings) => {
+      const committedSettings = await deps.updateProviderSettings((providerSettings) => {
         const mutation = createMutation(readSettings(providerSettings), deps.now());
         persistedConnectionId = mutation.connection.id;
         created = mutation.created;
@@ -589,9 +588,8 @@ export function createProviderAuthoringOperations(context: ProviderConnectionSer
       const described = await describe({
         machineId: input.machineId,
         connectionId: persistedConnectionId,
-        registryProjection,
         lifetime,
-      });
+      }, { ...snapshot, providerSettings: committedSettings });
       if (described.status === 'error') return described;
       const connection = described.connections[0];
       return connection
@@ -619,12 +617,8 @@ export function createProviderAuthoringOperations(context: ProviderConnectionSer
     }) };
     const lifetime = createProviderOperationLifetime({});
     const snapshot = await deps.loadSnapshot();
-    const registryProjection = {
-      registry: snapshot.registry,
-      ...(snapshot.registryGeneration ? { generation: snapshot.registryGeneration } : {}),
-    };
     let conflict = false;
-    await deps.updateProviderSettings((providerSettings) => {
+    const committedSettings = await deps.updateProviderSettings((providerSettings) => {
       const settings = readSettings(providerSettings);
       const current = settings.connections.find((entry) => entry.id === input.connectionId);
       if (!current) throw createProviderErrorV1('provider_connection_not_found', { connectionId: input.connectionId, machineId: input.machineId });
@@ -659,7 +653,9 @@ export function createProviderAuthoringOperations(context: ProviderConnectionSer
       });
     });
     if (conflict) return { status: 'error', error: createProviderErrorV1('provider_connection_changed', { connectionId: input.connectionId, machineId: input.machineId }) };
-    return describeOne(context, input.machineId, input.connectionId, { registryProjection, lifetime });
+    return describeOne(context, input.machineId, input.connectionId, lifetime, {
+      ...snapshot, providerSettings: committedSettings,
+    });
   }
 
   return Object.freeze({ previewCreateContribution, create, setEndpointOverride });
@@ -669,12 +665,10 @@ async function describeOne(
   context: ProviderConnectionServiceContext,
   machineId: string,
   connectionId: string,
-  operation: Readonly<{
-    registryProjection: ProviderConnectionRegistryProjection;
-    lifetime: ProviderOperationLifetime;
-  }>,
+  lifetime: ProviderOperationLifetime,
+  snapshot: ProviderConnectionServiceSnapshot,
 ): Promise<ProviderConnectionServiceResult<ProviderConnectionView>> {
-  const described = await context.describe({ machineId, connectionId, ...operation });
+  const described = await context.describe({ machineId, connectionId, lifetime }, snapshot);
   if (described.status === 'error') return described;
   const view = described.connections[0];
   return view

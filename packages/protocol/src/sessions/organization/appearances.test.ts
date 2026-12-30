@@ -4,7 +4,7 @@ import { SessionOrganizationSnapshotRequestSchema, SessionOrganizationSnapshotRe
 import { SetSessionAppearanceRequestSchema, SetSessionAppearanceResponseSchema, SessionOrganizationSessionAppearanceSchema } from './appearances.js';
 import { sessionOrganizationSnapshotRequestFromQueryV1 } from './snapshot.js';
 import { AccountEncryptionMigrateSessionOrganizationDirectiveSchema } from '../../account/encryptionMigrate.js';
-import { ACCOUNT_ENCRYPTION_MIGRATE_REQUEST_MAX_UTF8_BYTES } from '../../account/encryptionMigrate.js';
+import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '../../server/http/requestBodyBoundsV1.js';
 import { SessionOrganizationAccountEncryptionMigrationInventorySchema } from './accountEncryptionMigrationInventory.js';
 
 describe('session appearance snapshot contract', () => {
@@ -23,7 +23,7 @@ describe('session appearance snapshot contract', () => {
         sessionId: `s-${index}`, expectedDisplay: { t: 'plain', v: { color: 'violet' } }, display: { t: 'encrypted', c: 'opaque' },
       })),
     };
-    expect(new TextEncoder().encode(JSON.stringify(directive)).byteLength).toBeLessThan(ACCOUNT_ENCRYPTION_MIGRATE_REQUEST_MAX_UTF8_BYTES);
+    expect(new TextEncoder().encode(JSON.stringify(directive)).byteLength).toBeLessThan(SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1);
     const parsed = AccountEncryptionMigrateSessionOrganizationDirectiveSchema.parse(directive);
     expect(parsed.action === 'migrate' && parsed.sessionAppearances?.length).toBe(1_001);
   });
@@ -56,8 +56,8 @@ describe('session appearance snapshot contract', () => {
     const appearance = { sessionId: 'session_1', display: { t: 'encrypted', c: 'opaque' }, updatedAt: 1 };
     expect(SessionOrganizationSnapshotResponseSchema.parse({ snapshot: { ...snapshot, sessionAppearances: [appearance] } })
       .snapshot.sessionAppearances).toEqual([appearance]);
-    expect(SessionOrganizationSnapshotResponseSchema.safeParse({ snapshot: {
-      ...snapshot, sessionAppearances: Array.from({ length: 1_001 }, () => appearance),
-    } }).success).toBe(false);
+    const restoredAppearances = Array.from({ length: 1_001 }, (_, index) => ({ ...appearance, sessionId: `session_${index}` }));
+    expect(SessionOrganizationSnapshotResponseSchema.parse({ snapshot: { ...snapshot, sessionAppearances: restoredAppearances } })
+      .snapshot.sessionAppearances).toEqual(restoredAppearances);
   });
 });

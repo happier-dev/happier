@@ -49,11 +49,16 @@ it('publishes both server installers with literal reviewed bodies, native first-
   for (const [id, directory] of [['coolify', '/data/coolify'], ['dokploy', '/etc/dokploy']] as const) {
     const recipe = parsed.manifest.contributes.machineRecipes?.find(entry => entry.id === id);
     expect(recipe).toMatchObject({ revision: '1', software: true });
-    expect(recipe?.steps.find(step => step.kind === 'directory')).toMatchObject({ kind: 'directory', path: directory });
+    const data = recipe?.steps.find(step => step.kind === 'directory');
+    expect(data).toMatchObject({ kind: 'directory', path: directory });
+    // The servers run what they read there as root, so only root and the owning group may write.
+    expect((data?.kind === 'directory' && data.mode || 0) & 0o002).toBe(0);
     const install = recipe?.steps.find(step => step.id === 'install');
     expect(install?.kind).toBe('script');
     if (install?.kind !== 'script') throw new Error('Missing literal installer');
     expect(install.check).toBeDefined();
+    const directoryModes = [...install.body.matchAll(new RegExp(`chmod (?:-R )?(\\d+) ${directory}\\s*$`, 'gm'))].map(match => Number.parseInt(match[1]!, 8));
+    expect(directoryModes.filter(mode => mode & 0o002)).toEqual([]);
     const removal = recipe?.removeSteps?.find(step => step.kind === 'script');
     if (removal?.kind !== 'script') throw new Error('Missing declared scoped removal');
     expect(removal.review?.title).toMatchObject({ fallback: expect.stringMatching(/data/) });

@@ -207,6 +207,8 @@ export type ConnectedAccountPendingResult = Extract<
 export type ConnectedAccountAuthenticationModeRuntime<Context> = (
     | Readonly<{
         kind: 'oauthAuthorizationCode';
+        /** Provider authorization origin for installed Broker sign-in, when this mode supports it. */
+        hostedAuthorizationOrigin?: string;
         begin(input: ConnectedAccountOAuthBeginRequest, context: Context, options?: { signal?: AbortSignal }): Promise<ConnectedAccountOAuthBeginResult>;
         complete(input: ConnectedAccountOAuthCompletion, context: Context, options?: { signal?: AbortSignal }): Promise<ConnectedAccountAuthCompletionResult>;
         cancel(context: Context): Promise<void>;

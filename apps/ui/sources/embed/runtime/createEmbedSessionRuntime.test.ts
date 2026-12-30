@@ -11,7 +11,8 @@ import { openLimitedApiTokenRequestV1, prepareExternalActionResponseV2 } from '@
 import { deriveApiTokenProofKeyPairV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { EmbedStateV1Schema } from '@happier-dev/protocol/embed';
 import { deriveApiTokenPermissionPublicKeyV1, signEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { getRandomBytes } from '@/platform/cryptoRandom.node';
@@ -202,9 +203,17 @@ describe('frame credential authority', () => {
         } finally { runtime.dispose(); }
     });
 
-    it('starts a chat on an encrypted Account with what the Embed signed for this visitor', async () => {
+    it.each(['ready', 'foreign-computer', 'fixed-model', 'session-options'] as const)(
+        'carries the signed computer grant for encrypted chat (%s)', async (scenario) => {
         const parentTokenId = '00000000-0000-4000-8000-000000000002';
-        const self = AccountApiTokenSelfV1Schema.parse({ ...newChatSelf(), accountEncryptionMode: 'e2ee', parentTokenId });
+        const base = newChatSelf();
+        const sessionId = scenario === 'session-options' ? 'existing-session' : undefined;
+        const self = AccountApiTokenSelfV1Schema.parse({ ...base, accountEncryptionMode: 'e2ee', parentTokenId,
+            grant: sessionId ? { ...base.grant, actions: { families: [], ids: ['session.model.set'] },
+                targets: { sessions: [sessionId], machines: [] }, create: null } : base.grant });
+        const sessionDataKey = new Uint8Array(32).fill(26);
+        const fixedModel = { agentTargetKey: base.grant.create!.agentTargetKey, modelId: 'owner-selected-model', providerConnectionId: null };
+        if (scenario === 'fixed-model') self.grant.models = [fixedModel];
         const [contentRoot, embedSecret, secret] = [21, 22, 23].map(fill => new Uint8Array(32).fill(fill)) as [Uint8Array, Uint8Array, Uint8Array];
         const computer = await createXWingDraft11Recipient(new Uint8Array(32).fill(24));
         const recipient = { homeId: 'srv_home', accountId: self.accountId, machineId: 'bound-machine', installationId: 'installation' };
@@ -212,7 +221,8 @@ describe('frame credential authority', () => {
         const computerKey = encodeBase64(computer.publicKey, 'base64url');
         const ownerStatement = signEmbedSessionRecipientBindingV2({ contentRoot, payload: { v: 2, homeId: 'srv_home', accountId: self.accountId, tokenId: parentTokenId,
             recipientPublicKey: computerKey, proofPublicKey: publicKeyOf(embedSecret), grant: withApiTokenApprovalSettingsV1({ ...self.grant, targets: null }), expiresAt: null,
-            computers: [{ machineId: 'bound-machine', installationId: 'installation', installationXWingPublicKey: computerKey }] } });
+            computers: [{ machineId: scenario === 'foreign-computer' ? 'different-machine' : 'bound-machine',
+                installationId: 'installation', installationXWingPublicKey: computerKey }] } });
         const statement = signApiTokenChildStatementV1({ parentProofSecretKey: deriveApiTokenProofKeyPairV1(embedSecret).secretKey, payload: { v: 1,
             homeId: 'srv_home', accountId: self.accountId, parentTokenId, tokenId: self.credentialId, proofPublicKey: publicKeyOf(secret),
             grant: self.grant, expiresAt: new Date(Date.now() + 900_000).toISOString() } });
@@ -224,10 +234,12 @@ describe('frame credential authority', () => {
                 encryptionAccess: { v: 3, serverIdentityId: 'srv_home', contentPublicKey: encodeBase64(new Uint8Array(32).fill(25), 'base64'),
                     embedSessionRecipientPublicKey: computerKey, embedSessionRecipientBinding: ownerStatement } });
             // The owner's computer opens the call and answers under its key.
+            if (!path.startsWith('/v1/actions/')) return new Response(null, { status: 503 });
             const actionId = path.slice('/v1/actions/'.length);
             const envelope = ExternalActionRequestEnvelopeV2Schema.parse(JSON.parse(String(init?.body)));
             const binding = { serverIdentityId: 'srv_home', accountId: self.accountId, credentialId: self.credentialId, actionId,
-                requestId: envelope.requestId, target: { kind: 'machine' as const, machineId: 'bound-machine' } };
+                requestId: envelope.requestId, target: sessionId ? { kind: 'session' as const, sessionId }
+                    : { kind: 'machine' as const, machineId: 'bound-machine' } };
             const invocationKey = await openMachineInstallationDataKeyEnvelopeV1({ envelope: decodeBase64(envelope.invocationKeys![0]!.encryptedKey, 'base64'),
                 installationXWing: computer, scope: { purpose: 'external-action-request', requestId: envelope.requestId }, recipient });
             const call = openLimitedApiTokenRequestV1({ envelope, binding, invocationKey: invocationKey!, contentRoot,
@@ -235,7 +247,10 @@ describe('frame credential authority', () => {
                 homeGrant: withApiTokenApprovalSettingsV1(self.grant), nowMs: Date.now() });
             opened.push(call);
             return Response.json(prepareExternalActionResponseV2({ binding, request: envelope, material: { type: 'contentRoot', contentRoot: invocationKey! },
-                executedMachineId: 'bound-machine', randomBytes: getRandomBytes, execution: { ok: true, result: actionId === 'session.spawn_new'
+                executedMachineId: 'bound-machine', randomBytes: getRandomBytes, execution:
+                    scenario === 'fixed-model' && actionId === 'action.options.resolve'
+                        ? { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }
+                        : { ok: true, result: actionId === 'session.spawn_new'
                     ? { type: 'success', disposition: 'created', sessionId: 'created', executionTarget: { serverId: 'srv_home', machineId: 'bound-machine' },
                         organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' } }
                     : { actionId: 'session.spawn_new', fieldPath: 'modelSelection', optionsSourceId: null, options: [] } } }).response);
@@ -248,10 +263,28 @@ describe('frame credential authority', () => {
             throw Object.assign(new Error('credential_rejected'), { code: 'credential_rejected' });
         }, sessionCreated: () => {} });
         try {
-            await runtime.initialize({ parentOrigin: 'https://allowed.example', credential: { token: 'child',
-                expiresAt: new Date(Date.now() + 900_000).toISOString(), proof: { statement, permissionPublicKey: deriveApiTokenPermissionPublicKeyV1(contentRoot),
-                    secret: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: secret,
-                        recipientPublicKey: decodeBase64(encryption.embedPublicKey, 'base64url'), randomBytes: getRandomBytes }), 'base64') } } });
+            const kem = await loadXWingDraft11();
+            const sealToFrame = (dataKey: Uint8Array) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'session', suite: 'other', dataKey, kem,
+                recipientPublicKey: decodeBase64(encryption.embedPublicKey, 'base64url'), randomBytes: getRandomBytes,
+            }), 'base64');
+            await runtime.initialize({ parentOrigin: 'https://allowed.example', ...(sessionId ? { sessionId } : {}),
+                credential: { token: 'child', expiresAt: new Date(Date.now() + 900_000).toISOString(),
+                    ...(sessionId ? { sessionKey: sealToFrame(sessionDataKey) } : {}),
+                    proof: { statement, permissionPublicKey: deriveApiTokenPermissionPublicKeyV1(contentRoot), secret: sealToFrame(secret) } } });
+            if (sessionId) {
+                expect(opened).toEqual([expect.objectContaining({ sessionDataKey,
+                    request: expect.objectContaining({ input: expect.objectContaining({ actionId: 'session.model.set', sessionId }) }) })]);
+                return;
+            }
+            if (scenario === 'foreign-computer') {
+                const state = runtime.getSnapshot();
+                expect(state).toMatchObject({ phase: 'error', error: 'client_required', creationConfig: null });
+                expect(EmbedStateV1Schema.parse({ kind: 'state', phase: state.phase, sessionId: null, error: state.error }).error)
+                    .toBe('client_required');
+                expect(opened).toEqual([]);
+                return;
+            }
             expect(runtime.getSnapshot()).toMatchObject({ phase: 'ready', creationConfig: { machineId: 'bound-machine' } });
             // The host refuses the exchange here; the start itself is what this case shows.
             await expect(runtime.createSession({ creationKey: SessionCreationKeyV1Schema.parse('encrypted-create'),
@@ -260,6 +293,9 @@ describe('frame credential authority', () => {
             }, { attemptId: 'encrypted-create' })).rejects.toThrow('credential_rejected');
             expect(requests).toEqual([expect.objectContaining({ reason: 'created', createdByTokenId: self.credentialId, sessionId: 'created' })]);
             expect(opened).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({ recipientTokenId: parentTokenId, recipientPublicKey: computerKey })));
+            if (scenario === 'fixed-model') {
+                expect(opened[1]).toMatchObject({ request: { input: { modelSelection: { ref: fixedModel } } } });
+            }
         } finally { runtime.dispose(); }
     });
 
@@ -371,7 +407,7 @@ describe('frame credential authority', () => {
         } finally { runtime.dispose(); }
     });
 
-    it('does not publish a host-bound creation profile when machine option discovery is unavailable', async () => {
+    it('carries the machine discovery refusal when the visitor needs a model list', async () => {
         setRuntimeFetch(async (url) => {
             const path = new URL(String(url)).pathname;
             if (path === ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1) return Response.json(newChatSelf());
@@ -389,7 +425,7 @@ describe('frame credential authority', () => {
             } });
             expect(runtime.getSnapshot()).toMatchObject({
                 phase: 'error',
-                error: 'credential_unavailable',
+                error: 'target_unavailable',
                 creationConfig: null,
             });
         } finally { runtime.dispose(); }

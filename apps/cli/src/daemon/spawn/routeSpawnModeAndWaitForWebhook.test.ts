@@ -209,6 +209,23 @@ describe('routeSpawnModeAndWaitForWebhook', () => {
     envScope.restore();
   });
 
+  it('keeps the Zellij controller in Happier home while carrying the requested project', async () => {
+    mocks.spawnAdapterHostedSessionAndWaitForWebhook.mockResolvedValueOnce(successResult);
+    const { routeSpawnModeAndWaitForWebhook } = await import('./routeSpawnModeAndWaitForWebhook');
+    const params = createParams();
+
+    await expect(routeSpawnModeAndWaitForWebhook({
+      ...params,
+      terminalRequest: { requested: 'zellij' },
+    })).resolves.toEqual(successResult);
+
+    expect(mocks.spawnAdapterHostedSessionAndWaitForWebhook).toHaveBeenCalledWith(expect.objectContaining({
+      terminalRequest: { requested: 'zellij' },
+      directory: params.happyHomeDir,
+      extraEnvForChildWithMessage: expect.objectContaining({ [SESSION_REQUESTED_DIRECTORY_ENV]: params.options.directory }),
+    }));
+  }, ROUTE_SPAWN_MODE_TEST_TIMEOUT_MS);
+
   it('routes an interactive Herdr request through the shared adapter-hosted launcher', async () => {
     mocks.spawnAdapterHostedSessionAndWaitForWebhook.mockResolvedValueOnce(successResult);
     const { routeSpawnModeAndWaitForWebhook } = await import('./routeSpawnModeAndWaitForWebhook');
@@ -328,8 +345,8 @@ describe('routeSpawnModeAndWaitForWebhook', () => {
 
   it('propagates a runtime bootstrap failure before any spawn host starts', async () => {
     await withTempDir('happier-runtime-backed-session-spawn-failure-', async (root) => {
-      const { entrypoint, fingerprint, runtimeStatePath } = writeRuntimeBackedRunnerFixture(root);
       const homeDir = join(root, 'happier-home');
+      const { entrypoint, fingerprint, runtimeStatePath } = writeRuntimeBackedRunnerFixture(homeDir);
       envScope.patch({
         HAPPIER_CLI_SUBPROCESS_RUNTIME: 'bun',
         HAPPIER_CLI_SUBPROCESS_RUNTIME_BACKED: '1',
@@ -631,7 +648,7 @@ describe('routeSpawnModeAndWaitForWebhook', () => {
         '--started-by',
         'daemon',
       ],
-      directory: process.cwd(),
+      directory: '/tmp/happier-home',
       extraEnvForChildWithMessage: expect.objectContaining({ HAPPIER_SESSION_REQUESTED_DIRECTORY: '/tmp/happier-project' }),
     }));
     expect(mocks.spawnWindowsHostedSessionAndWaitForWebhook).not.toHaveBeenCalled();
@@ -749,9 +766,12 @@ describe('routeSpawnModeAndWaitForWebhook', () => {
       addSession: vi.fn(),
       prestart: vi.fn(),
       readIdleHost: vi.fn(),
+      lendIdleHost: vi.fn(async () => false),
+      warmAfterLoan: vi.fn(),
       stopIdleHost: vi.fn(),
       setIdleWarmth: vi.fn(),
       adoptReattachedSessions: vi.fn(() => 0),
+      followTypedStart: vi.fn(),
     };
     const base = createParams();
     const runtimeBackedEnv = {

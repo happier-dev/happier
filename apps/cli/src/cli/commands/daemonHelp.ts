@@ -15,6 +15,7 @@ export function printDaemonHelp(): void {
     `  ${cmd('happier daemon stop')}                  Stop a manual daemon (sessions stay alive; use happier service stop for installed background services)`,
     `  ${cmd('happier daemon stop --kill-sessions')}  Stop a manual daemon and its tracked sessions`,
     `  ${cmd('happier daemon stop --all')}            Stop daemons for all configured servers`,
+    `  ${cmd('happier daemon stop --all --ring <channel>')}  Stop daemons in a release channel (and daemons with no recorded channel)`,
     `  ${cmd('happier daemon status')}                Show daemon status`,
     `  ${cmd('happier daemon status --all')}          Show daemon status for all configured servers`,
     `  ${cmd('happier daemon list')}                  List active sessions`,

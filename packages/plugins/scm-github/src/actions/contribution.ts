@@ -9,6 +9,7 @@ import { GITHUB_CONNECTED_ACCOUNT_PURPOSE } from '../observations/githubProvider
 import { GITHUB_CI_ACTION_IDS_V1 } from './actionIds.js';
 import type { GithubCiInvocationContextV1 } from './operations.js';
 import type { GithubTriageObservationContext } from '../triage/invocation.js';
+import { GITHUB_ACCOUNT_EXECUTION } from '../triage/readActions.js';
 
 export { GITHUB_CI_ACTION_IDS_V1 } from './actionIds.js';
 
@@ -54,7 +55,10 @@ const githubCiActions = {
   [GITHUB_CI_ACTION_IDS_V1.readRun]: binding('readRun', 'Read a GitHub workflow run', 'Reads an exact run or attempt without acquiring YAML, logs or annotations.'),
   [GITHUB_CI_ACTION_IDS_V1.listJobs]: binding('listJobs', 'Read GitHub run jobs', 'Reads the selected attempt jobs and steps together without per-job fanout.'),
   [GITHUB_CI_ACTION_IDS_V1.readJob]: binding('readJob', 'Read a GitHub job', 'Looks up an exact native job ID and returns its actual run and attempt provenance.'),
-  [GITHUB_CI_ACTION_IDS_V1.readJobLog]: binding('readJobLog', 'Read a completed GitHub job log', 'Reads only the selected completed job; active jobs return pending without log I/O.'),
+  [GITHUB_CI_ACTION_IDS_V1.readJobLog]: {
+    ...binding('readJobLog', 'Read a completed GitHub job log', 'Reads only the selected completed job; active jobs return pending without log I/O.'),
+    execution: { target: 'account', account: GITHUB_ACCOUNT_EXECUTION.account, requiresNativeHttp: true } as const,
+  },
   [GITHUB_CI_ACTION_IDS_V1.listArtifacts]: binding('listArtifacts', 'Read GitHub run artifacts', 'Reads run-scoped artifact metadata, including expiry; no archive prefetch.'),
   [GITHUB_CI_ACTION_IDS_V1.listAnnotations]: binding('listAnnotations', 'Read GitHub job annotations', 'Reads one requested annotations page after verifying the selected job and Check Run relation.'),
   [GITHUB_CI_ACTION_IDS_V1.readTrigger]: binding('readTrigger', 'Read GitHub workflow inputs', 'Reads the actual selected-ref workflow definition through the immutable commit-SHA owner.'),

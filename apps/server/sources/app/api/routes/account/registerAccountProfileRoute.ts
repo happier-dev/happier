@@ -24,7 +24,9 @@ import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorCon
 
 import { hasArtifactEnvelopeRepairCandidatesInTx } from "@/app/artifacts/artifactAccessService";
 import { hasReleasedEncryptedContentInTx } from '@/app/artifacts/artifactAccountEncryptionMigrationInventory';
+import { hasDiscussionEnvelopeRepairCandidatesInTx } from "@/app/discussions/access";
 import { hasTaskEnvelopeRepairCandidatesInTx } from "@/app/todos/taskAccessService";
+import { hasOwnedCollectionEnvelopeRepairCandidatesInTx } from "@/app/plugins/data/collections/sharingRecipientCensus";
 import { hasSavedSecretEnvelopeRepairCandidatesInTx } from "@/app/account/savedSecrets/savedSecretRecipientAudience";
 import { hasSessionMetadataPrivacyUpgradeCandidatesInTx } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { listPendingMachineContentRootIdsInTx } from "@/app/machines/machineContentRootReadiness";
@@ -42,7 +44,10 @@ async function readEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string, plain
         managedMachinePresets: { some: { archivedAt: null } },
     } }, select: { id: true } });
     const sessionMetadataUpgrades = await hasSessionMetadataPrivacyUpgradeCandidatesInTx(tx, accountId);
-    return { artifacts, tasks, savedSecrets, teamLabels, machinePresets: presetTeam !== null, sessionMetadataUpgrades,
+    const collections = !plainAccount && await hasOwnedCollectionEnvelopeRepairCandidatesInTx(tx, accountId);
+    const discussions = !plainAccount && await hasDiscussionEnvelopeRepairCandidatesInTx(tx, accountId);
+    return { artifacts, tasks, savedSecrets, teamLabels, machinePresets: presetTeam !== null, sessionMetadataUpgrades, collections,
+        ...(discussions ? { discussions: true } : {}),
         ...(plainAccount ? { releasedContent: await hasReleasedEncryptedContentInTx(tx, accountId) } : {}) };
 }
 
@@ -273,7 +278,6 @@ export function registerAccountProfileRoute(app: Fastify): void {
                     tx,
                     accountId: userId,
                     preloadedIdentities: pgSnapshot.user.AccountIdentity,
-                    homeGovernancePolicy,
                 });
                 const linkedIdentityManagementV1 = await buildLinkedIdentityManagementProjectionInTx(tx, {
                     accountId: userId,
@@ -338,7 +342,6 @@ export function registerAccountProfileRoute(app: Fastify): void {
                 tx,
                 accountId: userId,
                 preloadedIdentities: user.AccountIdentity,
-                homeGovernancePolicy,
             });
             const currentManagement = await buildLinkedIdentityManagementProjectionInTx(tx, {
                 accountId: userId,

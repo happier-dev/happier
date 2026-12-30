@@ -1,4 +1,6 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
+import { PLUGIN } from '../manifest.js';
 import { describe, expect, it } from 'vitest';
 import { createVercelNativeClient } from './nativeClient.js';
 import { MachineProvisionerObservationV1Schema, MachineProvisionerPowerResultV1Schema } from '@happier-dev/plugin-sdk/machine-provisioners';
@@ -22,7 +24,7 @@ function named(status = 'running') { return { name: resource.name, createdAt: 10
 function fixture(handler: (url: URL, init?: RequestInit) => Response | Promise<Response>, signal?: AbortSignal) {
   const calls: Array<{ url: URL; init?: RequestInit }> = [];
   const fetcher: typeof fetch = async (url, init) => { const parsed = new URL(String(url)); calls.push({ url: parsed, init }); return handler(parsed, init); };
-  return { client: createVercelNativeClient(scope, fetcher, signal, 2000), calls };
+  return { client: createVercelNativeClient(scope, fetcher, signal, 2000), calls, fetcher };
 }
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const snapshot = { id: 'snap_one', sourceSessionId: session.id, status: 'created', createdAt: 2000, lastUsedAt: 2000, sizeBytes: 1000, updatedAt: 2000 };
@@ -41,6 +43,24 @@ function vercelResponse(state: 'running' | 'stopped' | 'stopping', snapshot: 're
             session: { id: 'session-1', sourceSandboxName: resource.name, projectId: scope.projectId, createdAt: 2000, vcpus: 2, memory: 4096 } });
     };
 }
+
+function createAcquisitionKit(fetcher: typeof fetch) {
+  const services = {
+    connectedAccounts: { async materialize(_purpose, input) {
+      return input.kind === 'environment'
+        ? { kind: 'environment', env: { VERCEL_TEAM_ID: scope.teamId, VERCEL_PROJECT_ID: scope.projectId } }
+        : { kind: 'httpHeaders', headers: { Authorization: 'Bearer fixture-token' } };
+    } },
+    http: { async request({ url, method, headers, body }, options) {
+      const response = await fetcher(url, { method, headers, signal: options?.signal,
+        body: body === undefined ? undefined : new TextDecoder().decode(body) });
+      return { status: response.status, finalUrl: url, headers: Object.fromEntries(response.headers),
+        body: new Uint8Array(await response.arrayBuffer()) };
+    } },
+  } satisfies PluginTestServicesFixture;
+  return createPluginTestkit({ manifest: PLUGIN.manifest, module: PLUGIN, services });
+}
+
 describe('Vercel Machine provisioner observation', () => {
   it.each([
     ['running', 'none', 'running', 'retained'],
@@ -434,6 +454,19 @@ describe('Vercel power and the key rules it leaves behind', () => {
   });
 });
 describe('Vercel retained REST resource', () => {
+  it.each([
+    [503, 'provider_unavailable', '5xx'],
+    [403, 'credential_unavailable', '4xx'],
+  ] as const)('rejects a failed named sandbox lookup with HTTP %s before submitting create', async (status, code, httpStatusClass) => {
+    const { fetcher, calls } = fixture(url => url.pathname.startsWith('/v2/teams/')
+      ? json({ id: scope.teamId, billing: { plan: 'pro' } }) : json({}, status));
+    const kit = await createAcquisitionKit(fetcher);
+    try {
+      const result = await kit.invokeAction('acquire', { launch, managedId: resource.managedId }, { surface: 'plugin' });
+      expect(calls.map(call => call.init?.method)).toEqual(['GET', 'GET']);
+      expect(result).toEqual({ kind: 'rejected', code, nativeCause: { httpStatusClass } });
+    } finally { await kit.dispose(); }
+  });
   it.each(['stop', 'delete'] as const)('preserves definite %s refusals through the strict destroy result', async phase => {
     for (const status of [400, 403]) {
       const operation: VercelOperation = { kind: 'delete', resource, phase, snapshotIds: [] };
@@ -656,46 +689,61 @@ describe('Vercel retained REST resource', () => {
     expect(calls).toEqual([]);
   });
 
-  it('retains a dropped create response and recovers one exact tagged allocation without another POST', async () => {
+  it.each(['lost response', 429])('retains an ambiguous create (%s) and recovers one exact tagged allocation without another POST', async failure => {
     let created = false;
-    const { client, calls } = fixture((url, init) => {
+    const { fetcher, calls } = fixture((url, init) => {
       if (url.pathname.startsWith('/v2/teams/')) return json({ id: scope.teamId, billing: { plan: 'hobby' } });
-      if (url.pathname === '/v4/sandboxes') { created = true; throw new Error('response dropped private vendor body'); }
+      if (url.pathname === '/v4/sandboxes') {
+        created = true;
+        if (failure === 'lost response') throw new Error('response dropped private vendor body');
+        return json({}, 429);
+      }
       return created ? json({ sandbox: named(), session, resumed: false, routes: [] }) : json({}, 404);
     });
-    const pending = await client.acquire(launch, resource.managedId);
-    expect(pending).toEqual({ kind: 'pending', nativeOperationRef: reference({ kind: 'acquire', name: resource.name, managedId: resource.managedId, ...scope }) });
-    const operation = { kind: 'acquire' as const, name: resource.name, managedId: resource.managedId, ...scope };
-    expect(await client.recover(operation)).toEqual({ kind: 'bound', resource: { ...reference(resource), origin: 'created' } });
-    expect(calls.filter(call => call.init?.method === 'POST')).toHaveLength(1);
-    const create = calls.find(call => call.url.pathname === '/v4/sandboxes');
-    expect(JSON.parse(String(create!.init!.body))).toMatchObject({ persistent: true, snapshotExpiration: 0,
-      keepLastSnapshots: { count: 1, deleteEvicted: true, expiration: 0 }, architecture: 'amd64' });
-    expect(JSON.stringify(pending)).not.toContain('private');
+    const kit = await createAcquisitionKit(fetcher);
+    try {
+      const pending = await kit.invokeAction('acquire', { launch, managedId: resource.managedId }, { surface: 'plugin' });
+      expect(pending).toMatchObject({ kind: 'pending', nativeOperationRef: reference({ kind: 'acquire', name: resource.name, managedId: resource.managedId, ...scope }) });
+      const operation = { kind: 'acquire' as const, name: resource.name, managedId: resource.managedId, ...scope };
+      expect(await kit.invokeAction('reconcile', { nativeOperation: operation }, { surface: 'plugin' })).toEqual({ kind: 'bound', resource: { ...reference(resource), origin: 'created' } });
+      expect(calls.filter(call => call.init?.method === 'POST')).toHaveLength(1);
+      const create = calls.find(call => call.url.pathname === '/v4/sandboxes');
+      expect(JSON.parse(String(create!.init!.body))).toMatchObject({ persistent: true, snapshotExpiration: 0,
+        keepLastSnapshots: { count: 1, deleteEvicted: true, expiration: 0 }, architecture: 'amd64' });
+      expect(JSON.stringify(pending)).not.toContain('private');
+    } finally { await kit.dispose(); }
   });
   it.each(['malformed-session', 'missing-session'])('retains returned creation identity before %s readiness and refuses a reused name on recovery', async ancillary => {
     let created = false, ready = false, createdAt = resource.createdAt;
-    const { client, calls } = fixture((url, init) => {
+    let rateLimitRead = true;
+    const { fetcher, calls } = fixture((url, init) => {
       if (url.pathname.startsWith('/v2/teams/')) return json({ id: scope.teamId, billing: { plan: 'hobby' } });
       if (init?.method === 'POST') created = true;
       if (!created) return json({}, 404);
+      if (init?.method !== 'POST' && rateLimitRead) {
+        rateLimitRead = false;
+        return json({}, 429);
+      }
       return json({ sandbox: { ...named(), createdAt, status: ready ? 'running' : null },
         session: ready ? session : ancillary === 'missing-session' ? undefined : { ...session, id: null } });
     });
     const operation = { kind: 'acquire' as const, name: resource.name, managedId: resource.managedId, ...scope, createdAt: resource.createdAt };
     const pending = { kind: 'pending', nativeOperationRef: reference(operation) };
-    const acquired = await client.acquire(launch, resource.managedId);
-    expect(acquired).toEqual(pending);
-    // Exercise the strict stored handle boundary, not just an in-memory value.
-    const stored = RECONCILIATION.result.parse(acquired);
-    expect(stored.kind).toBe('pending');
-    if (stored.kind !== 'pending') throw new Error('Expected pending custody');
-    expect(await client.recover(stored.nativeOperationRef.value)).toEqual(pending);
-    ready = true; createdAt = 9999;
-    expect(await client.recover(stored.nativeOperationRef.value)).toEqual(pending);
-    createdAt = resource.createdAt;
-    expect(await client.recover(stored.nativeOperationRef.value)).toEqual({ kind: 'bound', resource: { ...reference(resource), origin: 'created' } });
-    expect(calls.filter(call => call.init?.method === 'POST')).toHaveLength(1);
+    const kit = await createAcquisitionKit(fetcher);
+    try {
+      const acquired = await kit.invokeAction('acquire', { launch, managedId: resource.managedId }, { surface: 'plugin' });
+      expect(acquired).toEqual(pending);
+      // Exercise the strict stored handle boundary, not just an in-memory value.
+      const stored = RECONCILIATION.result.parse(acquired);
+      expect(stored.kind).toBe('pending');
+      if (stored.kind !== 'pending') throw new Error('Expected pending custody');
+      expect(await kit.invokeAction('reconcile', { nativeOperation: stored.nativeOperationRef.value }, { surface: 'plugin' })).toEqual({ ...pending, nativeCause: { httpStatusClass: '4xx' } });
+      ready = true; createdAt = 9999;
+      expect(await kit.invokeAction('reconcile', { nativeOperation: stored.nativeOperationRef.value }, { surface: 'plugin' })).toEqual(pending);
+      createdAt = resource.createdAt;
+      expect(await kit.invokeAction('reconcile', { nativeOperation: stored.nativeOperationRef.value }, { surface: 'plugin' })).toEqual({ kind: 'bound', resource: { ...reference(resource), origin: 'created' } });
+      expect(calls.filter(call => call.init?.method === 'POST')).toHaveLength(1);
+    } finally { await kit.dispose(); }
   });
   it('observes timed-out retained stop without waking or doing guest IO', async () => {
     const { client, calls } = fixture(url => url.pathname.includes('/snapshots/')
@@ -792,7 +840,8 @@ describe('Vercel retained REST resource', () => {
     const snapshots = Array.from({ length: 100 }, (_, i) => ({ ...snapshot, id: 'snap_' + i }));
     const { client, calls } = fixture(url => url.pathname === '/v2/sandboxes/snapshots'
       ? json({ snapshots, pagination: { next: null } }) : json({ session }));
-    expect(await client.preparation.snapshots(resource)).toEqual({ kind: 'present', ids: snapshots.map(row => row.id) });
+    expect(await client.preparation.snapshots(resource)).toEqual({ kind: 'present',
+      snapshots: snapshots.map(({ id, sourceSessionId, status, createdAt }) => ({ id, sourceSessionId, status, createdAt })) });
     expect(calls).toHaveLength(2);
   });
 
@@ -816,7 +865,9 @@ describe('Vercel retained REST resource', () => {
       expect(calls.filter(call => call.url.pathname.includes('/sessions/'))).toHaveLength(2);
     } finally {
       release();
-      expect(await qualification).toEqual({ kind: 'present', ids: [snapshot.id, second.id, 'snap_later'] });
+      expect(await qualification).toEqual({ kind: 'present',
+        snapshots: [snapshot, second, { ...snapshot, id: 'snap_later' }]
+          .map(({ id, sourceSessionId, status, createdAt }) => ({ id, sourceSessionId, status, createdAt })) });
     }
     expect(calls).toHaveLength(4);
   });

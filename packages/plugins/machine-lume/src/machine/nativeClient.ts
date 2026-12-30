@@ -379,7 +379,7 @@ export function createLumeNativeClient(options: { baseUrl: string; fetch?: typeo
     },
     // These facts travel only into protected bootstrap; safe inspect/choices
     // deliberately continue projecting away the guest address and native bags.
-    async connection(input: unknown, signal?: AbortSignal) {
+    async connection(input: unknown, signal?: AbortSignal, options?: { startPending?: boolean }) {
       const resource = LumeNativeResourceSchema.parse(input);
       const response = await request(`${vmPath(resource)}?${new URLSearchParams({ storage: resource.storage })}`, 200, { method: 'GET', signal }, 'inspect');
       if (!(response instanceof Response)) return { ...response, resource };
@@ -390,14 +390,15 @@ export function createLumeNativeClient(options: { baseUrl: string; fetch?: typeo
           if (details.data.status === 'provisioning') return { kind: 'pending' as const, resource };
           if (details.data.status !== 'running') {
             const inventory = details.data.status === 'stopped' && isLumeMacos(details.data.os) ? await client.inventory(signal) : undefined;
-            return { kind: 'unavailable' as const, resource,
-              nativeCause: inventory?.kind === 'inventory' ? inventory.macosStartRefusal?.nativeCause : undefined };
+            const nativeCause = inventory?.kind === 'inventory' ? inventory.macosStartRefusal?.nativeCause : undefined;
+            if (details.data.status === 'stopped' && options?.startPending && !nativeCause) return { kind: 'pending' as const, resource };
+            return { kind: 'unavailable' as const, resource, nativeCause };
           }
           const connection = LumePrivateConnectionSchema.safeParse(body);
           if (connection.success) {
             // VMDetails' optional DHCP/SSH facts can lag the accepted native run.
             // The host readiness owner waits; malformed or mismatched facts do not.
-            if (!connection.data.ipAddress || connection.data.sshAvailable !== true) return { kind: 'pending' as const, resource };
+            if (!connection.data.ipAddress || connection.data.sshAvailable !== true) return { kind: 'pending' as const, resource, running: true };
             return { kind: 'connection' as const, resource, address: connection.data.ipAddress, guestOs: details.data.os };
           }
         }

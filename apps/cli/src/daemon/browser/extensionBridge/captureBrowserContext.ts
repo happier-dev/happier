@@ -10,6 +10,7 @@ type Capture = Parameters<NonNullable<CreateExtensionBridgeActionHandlerInput['o
 type CaptureFacts = Record<string, unknown>;
 
 function factsOf(value: unknown): CaptureFacts {
+  if (typeof value === 'string') return { text: value };
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as CaptureFacts : {};
 }
 
@@ -38,11 +39,18 @@ export function captureBrowserContext(capture: Capture): BrowserContextMessagePa
   const url = text(capture.url);
   if (url) page.url = url;
 
-  function summary(kind: 'browserPageTextSummary' | 'browserDomSnapshotSummary' | 'browserConsoleSummary', value: string) {
+  function summary(
+    kind: 'browserPageTextSummary' | 'browserDomSnapshotSummary' | 'browserConsoleSummary',
+    value: string,
+    alreadyTruncated = false,
+  ) {
     if (!value) return;
     const item = { ...itemBase(), kind, summary: '', truncated: true };
     contexts.push(item);
-    fields.push({ value, set: (content, truncated) => { item.summary = content; item.truncated = truncated; } });
+    fields.push({ value, set: (content, truncated) => {
+      item.summary = content;
+      item.truncated = alreadyTruncated || truncated;
+    } });
   }
 
   switch (capture.mode) {
@@ -61,19 +69,24 @@ export function captureBrowserContext(capture: Capture): BrowserContextMessagePa
       const id = text(facts.id);
       const name = text(facts.text);
       if (/^[a-z][a-z0-9-]*$/iu.test(tagName)) {
-        const selectorPath = /^[a-z_][a-z0-9_-]*$/iu.test(id) ? `${tagName}#${id}` : tagName;
+        // Extension captures do not establish that the selector has a unique page match.
+        const selector = /^[a-z_][a-z0-9_-]*$/iu.test(id) ? `${tagName}#${id}` : tagName;
+        const selectorPath = 'read-only=' + selector;
         const item = { ...itemBase(), kind: 'browserSelectedElement' as const, selectorPath, accessibleName: '' };
         contexts.push(item);
         if (name) fields.push({ value: name, set: (value) => { item.accessibleName = value; } });
       }
-      summary('browserDomSnapshotSummary', text(facts.outerHTML) || name);
+      summary('browserDomSnapshotSummary', text(facts.outerHTML) || name, facts.outerHtmlTruncated === true);
       break;
     }
     case 'console': {
       const lines = Array.isArray(facts.errors)
-        ? facts.errors.map((entry) => text(typeof entry === 'string' ? entry : factsOf(entry).text)).filter(Boolean)
+        ? facts.errors.map((entry) => {
+          const error = factsOf(entry);
+          return text(error.text) || text(error.message);
+        }).filter(Boolean)
         : [];
-      summary('browserConsoleSummary', lines.join('\n') || text(facts.text));
+      summary('browserConsoleSummary', lines.join('\n') || text(facts.text), facts.errorsTruncated === true);
       break;
     }
   }

@@ -3,7 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { decodeBase64 } from '../../crypto/base64.js';
 import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
-import { isWindowsReservedPathSegment } from '../../filesystem/portablePathSegment.js';
+import { createPortablePathCollisionRegistry, isWindowsReservedPathSegment } from '../../filesystem/portablePathSegment.js';
 import { PromptLibrarySaveOrganizationFieldsV1, isPromptLibrarySaveFolderAssignmentV1 } from './promptFolderActionSchemasV1.js';
 import { readStoredSkillFrontmatterV1 } from './skills/skillLibraryItemV1.js';
 import { computePromptBundleDigestV1 } from './promptLibraryDigests.js';
@@ -69,7 +69,9 @@ export function validatePromptBundleEntriesV1(
 ): PromptBundleValidationResult {
   // Artifact document quotas and the containing HTTP/Action transport own byte admission.
   // Registry skills already exceed the former 1 MiB ceiling; file count has no separate resource boundary.
-  const seen = new Set<string>();
+  const portablePaths = portable ? createPortablePathCollisionRegistry() : null;
+  const seen = portable ? null : new Set<string>();
+  let hasSkillMarkdown = false;
   for (const entry of body.entries) {
     const normalized = normalizePosixRelativePath(entry.path, portable);
     if (!normalized.ok) {
@@ -80,19 +82,21 @@ export function validatePromptBundleEntriesV1(
         path: entry.path,
       };
     }
-    if (seen.has(normalized.normalized)) {
-      return {
-        ok: false,
-        errorCode: 'duplicate_path',
-        message: 'duplicate entry path',
-        path: normalized.normalized,
-      };
+    const path = normalized.normalized;
+    const collision = portablePaths?.add(path, 'file');
+    if (collision?.kind === 'file_directory_conflict') {
+      return { ok: false, errorCode: 'invalid_path', message: 'entry path conflicts with a directory', path, conflictingPath: collision.existingPath };
     }
-    seen.add(normalized.normalized);
+    if (collision?.kind === 'duplicate_or_case_alias' || seen?.has(path)) {
+      return { ok: false, errorCode: 'duplicate_path', message: 'duplicate entry path', path,
+        ...(collision ? { conflictingPath: collision.existingPath } : {}) };
+    }
+    seen?.add(path);
+    if (path === 'SKILL.md') hasSkillMarkdown = true;
   }
 
   if (bundleSchemaId === 'skills.skill_md_v1') {
-    if (!seen.has('SKILL.md')) {
+    if (!hasSkillMarkdown) {
       return {
         ok: false,
         errorCode: 'missing_required_entry',
@@ -107,16 +111,20 @@ export function validatePromptBundleEntriesV1(
   return { ok: true };
 }
 
+export function readSkillBundleMarkdownV1(entries: readonly PromptBundleEntryV1[]): string | null {
+  const entry = entries.find(item => item.path === 'SKILL.md' && item.contentKind === 'utf8');
+  return entry ? utf8Decoder.decode(decodeBase64(entry.contentBase64, 'base64')) : null;
+}
+
 /** Shared structured projection for an already-parsed skills bundle body. */
 export function readAdmittedSkillBundleContentV1(
   body: PromptBundleBodyV1,
   readFrontmatter: (skillMd: string) => ReturnType<typeof readStoredSkillFrontmatterV1> = readStoredSkillFrontmatterV1,
 ): SkillBundleContentV1 | null {
   if (!validatePromptBundleEntriesV1('skills.skill_md_v1', body, false).ok) return null;
-  const entry = body.entries.find(item => item.path === 'SKILL.md' && item.contentKind === 'utf8');
-  if (!entry) return null;
   try {
-    const skillMd = utf8Decoder.decode(decodeBase64(entry.contentBase64, 'base64'));
+    const skillMd = readSkillBundleMarkdownV1(body.entries);
+    if (skillMd === null) return null;
     const frontmatter = readFrontmatter(skillMd);
     return frontmatter.name ? { body, skillMd, frontmatter: { ...frontmatter, name: frontmatter.name },
       digest: computePromptBundleDigestV1(body) } : null;
@@ -144,6 +152,8 @@ export type PromptBundleValidationResult =
       errorCode: 'unsupported_schema' | 'missing_required_entry' | 'invalid_request' | 'invalid_path' | 'duplicate_path' | 'size_limit_exceeded';
       message: string;
       path?: string;
+      /** The other entry `path` can't be written beside. */
+      conflictingPath?: string;
       requiredPath?: string;
     }>;
 

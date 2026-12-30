@@ -101,12 +101,13 @@ describe('createElevenLabsConversationHandle event surface', () => {
     });
     callbacks.onStatusChange({ status: 'connected' });
     callbacks.onModeChange({ mode: 'speaking' });
+    callbacks.onInterruption({ event_id: 4 });
     callbacks.onDebug('safe-debug');
     callbacks.onError('provider-error');
     callbacks.onDisconnect();
 
     expect(events.map((event) => (event as { type: string }).type)).toEqual([
-      'connect', 'message', 'agent_response_correction', 'status', 'mode', 'debug', 'error', 'disconnect',
+      'connect', 'message', 'agent_response_correction', 'status', 'mode', 'interruption', 'debug', 'error', 'disconnect',
     ]);
     expect(events[2]).toEqual({
       type: 'agent_response_correction',
@@ -118,7 +119,7 @@ describe('createElevenLabsConversationHandle event surface', () => {
     });
     unsubscribe();
     callbacks.onMessage({ message: 'late' });
-    expect(events).toHaveLength(8);
+    expect(events).toHaveLength(9);
   });
 
   it('does not start after disposal and notifies active subscribers of handle teardown once', async () => {

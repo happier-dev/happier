@@ -21,7 +21,11 @@ export async function prefetchCompletedCheckpointMessages(params: Readonly<{
     const settings = resolveScmDiffSummarySettings({ storedSettings: params.settings, catalogProfiles: [] });
     if (!settings.enabled || !settings.prefetch || !current()
         || !areServerProfileIdentifiersEquivalent(params.session.serverId, params.lifetime.scope.serverId)) return;
-    const turns = deriveTurnChangeSetsFromMessages(params.messages.filter((message) => !isRecoveredHistoryTranscriptObservation(message)))
+    const turns = deriveTurnChangeSetsFromMessages(
+        params.messages.filter((message) => !isRecoveredHistoryTranscriptObservation(message)),
+        null,
+        params.session.sessionTurns,
+    )
         .filter((turn) => turn.sessionId === params.session.id && turn.turnId === params.session.latestTurnId
             && readCompletedScmDiffSummaryCheckpointReceipt(turn));
     if (turns.length === 0) return;

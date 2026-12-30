@@ -13,9 +13,9 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 
-const probe = vi.hoisted(() => ({ rpc: vi.fn() }));
+const probe = vi.hoisted(() => ({ rpc: vi.fn(), serverId: 'srv_machine_navigation' }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
-    params: { id: 'navigation-machine', serverId: 'srv_machine_navigation', tab: 'overview', page: 'computer' },
+    params: () => ({ id: 'navigation-machine', serverId: probe.serverId, tab: 'overview', page: 'computer' }),
 }).module);
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
     useWindowDimensions: () => ({ width: 1440, height: 1000, scale: 1, fontScale: 1 }),
@@ -41,9 +41,56 @@ const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMe
 const { ItemList } = await import('@/components/ui/lists/ItemList');
 const { Modal } = await import('@/modal');
 const { router } = await import('expo-router');
+const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+const { SETTINGS_ROUTES } = await import('@/components/settings/catalog/routes');
+const { describeMachineLockedReason } = await import('@/utils/sessions/machineDisplayNames');
 
 beforeEach(() => { installReactDomPortalBoundaryForTests(); });
-afterEach(() => { standardCleanup(); vi.restoreAllMocks(); probe.rpc.mockReset(); });
+afterEach(() => {
+    standardCleanup();
+    vi.restoreAllMocks();
+    probe.rpc.mockReset();
+    probe.serverId = 'srv_machine_navigation';
+});
+
+it.each([
+    { name: 'overview', Screen: MachinePageScreen },
+    { name: 'sub-page', Screen: MachineSubPageScreen },
+])('settles a Machine $name link addressed to a forgotten Home', async ({ Screen }) => {
+    await prepareSessionDraftPersistenceStorage();
+    const machine = createMachineFixture({
+        id: 'navigation-machine', active: false, storageMode: 'plain', isShared: false,
+    });
+    const row = createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a', machine });
+    const reads: string[] = [];
+    const connection = await restoreServerAccountForTest({
+        serverUrl: 'https://machine-navigation.example.test', serverIdentityId: 'srv_machine_navigation',
+        request: async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/account/profile') return Response.json({ id: 'account-a' });
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v1/machines') return Response.json([row]);
+            if (path === '/v1/machines/read-batch') {
+                reads.push(path);
+                return createMachineReadBatchResponseFixture(JSON.parse(String(init?.body)), id => id === machine.id ? row : null);
+            }
+            return createEmptyAccountBootstrapHttpResponse(path, init) ?? Response.json({}, { status: 404 });
+        },
+    });
+    onTestFinished(() => connection.dispose());
+    await publishMachineInventoryForTest({ serverId: connection.serverId, accountId: 'account-a' }, [machine]);
+    storage.setState({ isDataReady: true, isSessionDraftsReady: true });
+    probe.serverId = 'srv_forgotten_machine_home';
+    reads.length = 0;
+    const screen = await renderScreen(<AuthProvider initialCredentials={connection.credentials}>
+        <PresentedDetailNavigationProvider><Screen /></PresentedDetailNavigationProvider>
+    </AuthProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('machine-detail-not-found')).not.toBeNull());
+        expect(reads).toEqual([]);
+    } finally { await screen.unmount(); }
+});
 
 it('refreshes the open Machine from the overview and sub-page without fetching the rest of the fleet', async () => {
     await prepareSessionDraftPersistenceStorage();
@@ -234,6 +281,20 @@ async function expectQuietUnmount(screen: Awaited<ReturnType<typeof mountMachine
     });
 }
 
+it('opens Tools from its folded Setup page and keeps Tools selected on reselection', async () => {
+    onTestFinished(() => { router.setParams({ tab: 'overview' }); });
+    router.setParams({ tab: 'setup' });
+    const { screen } = await mountMachinePage();
+    expect(screen.findByTestId('machine-setup')).not.toBeNull();
+    expect(await invokeScopeAction('shell.column.get', { column: 'main' })).toMatchObject({ activeTab: 'setup' });
+    const tools = () => invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab: 'tools' });
+    await act(async () => { await tools(); });
+    expect(screen.findByTestId('machine-tools')).not.toBeNull();
+    await act(async () => { await tools(); });
+    expect(screen.findByTestId('machine-tools')).not.toBeNull();
+    await expectQuietUnmount(screen);
+});
+
 it('detail-navigation.Machine: lists core pages without mounting siblings and opens Customize without machine reads', async () => {
     const { screen } = await mountMachinePage();
     const listed = await invokeScopeAction('shell.column.get', { column: 'main' });
@@ -333,4 +394,65 @@ it.each(['processes', 'services'] as const)('opens one Ask composer only on dema
     expect(line).not.toBeNull();
     await act(async () => { line!.props.onPress(); });
     expect(screen.findAllByTestId('machine-resources-ask.composer')).toHaveLength(1);
+});
+
+it('restores a Setup visit from the header when reopening a bare Machine route', async () => {
+    onTestFinished(() => { router.setParams({ tab: 'overview' }); });
+    const { screen } = await mountMachinePage();
+    const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'machine-detail-menu')!;
+    await act(async () => menu.props.onSelect('environment-apply'));
+    expect(screen.findByTestId('machine-setup')).not.toBeNull();
+    await expectQuietUnmount(screen);
+    const { screen: reopened } = await mountMachinePage(undefined, async () => {
+        router.setParams({ tab: undefined });
+    });
+    expect(reopened.findByTestId('machine-setup')).not.toBeNull();
+    await act(async () => { router.setParams({ tab: 'overview' }); });
+    expect(reopened.findByTestId('machine-page-tab-body.overview')).not.toBeNull();
+    await expectQuietUnmount(reopened);
+});
+
+it.each([
+    { reason: 'recipient_encryption_incompatible', tab: 'overview' },
+    { reason: 'recipient_access_refused', tab: 'services' },
+    { reason: 'recipient_key_pending', tab: 'overview' },
+    { reason: 'content_unpublished', tab: 'services' },
+    { reason: 'daemon_upgrade_required', tab: 'overview' },
+    { reason: 'machine_owner_share_required', tab: 'services' },
+] as const)("says only why somebody else's computer is locked, on whatever tab its link names: $reason", async ({ reason, tab }) => {
+    onTestFinished(() => { router.setParams({ tab: 'overview' }); });
+    router.setParams({ tab });
+    const access = { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use' as const, resourceMode: 'e2ee' as const,
+        accessState: reason === 'recipient_key_pending' ? 'key_pending' as const : 'refused' as const,
+        // A plain refusal carries no reason on the wire.
+        ...(reason === 'recipient_access_refused' ? {} : { reason }) };
+    const locked = { active: true, activeAt: Date.now(), isShared: true, storageMode: 'e2ee' as const, metadata: null, daemonState: null, access,
+        availability: { kind: 'locked' as const, reason } };
+    const { screen } = await mountMachinePage(locked);
+    const { t } = await import('@/text');
+    const card = screen.findByType(SurfaceStateCard);
+    expect(card.props.testID).toBe('machine-detail-locked');
+    expect(card.props.title).toBe(describeMachineLockedReason(createMachineFixture(locked)));
+    // Only an unencrypted Account can do something about it itself, and the page leads there.
+    const settings = screen.findByTestId('machine-detail-locked-settings');
+    if (reason === 'recipient_encryption_incompatible') {
+        expect(card.props.reason).toBe(t('machine.lockedReason.accountNotEncryptedHelp'));
+        const push = vi.spyOn(router, 'push');
+        await act(async () => { settings!.props.onPress(); });
+        expect(push).toHaveBeenCalledWith({ pathname: SETTINGS_ROUTES.accountSecurity, params: { serverId: 'srv_machine_navigation' } });
+    } else expect(settings).toBeNull();
+    // Nothing that could be repaired, updated or authorized: no tab, no start help, and the machine is asked nothing.
+    expect(screen.findByTestId(`machine-page-tab-body.${tab}`)).toBeNull();
+    expect(screen.findByTestId('machine-detail-unavailable')).toBeNull();
+    expect(screen.findByTestId('machine-detail-header')).not.toBeNull();
+    expect(probe.rpc).not.toHaveBeenCalled();
+    await expectQuietUnmount(screen);
+});
+
+it("keeps the page of the person's own locked computer", async () => {
+    const { screen } = await mountMachinePage({ active: true, activeAt: Date.now(), metadata: null, daemonState: null,
+        availability: { kind: 'locked', reason: 'encryption_material_unavailable' } });
+    expect(screen.findByTestId('machine-detail-locked')).toBeNull();
+    expect(screen.findByTestId('machine-page-tab-body.overview')).not.toBeNull();
+    await expectQuietUnmount(screen);
 });

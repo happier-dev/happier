@@ -377,6 +377,27 @@ describe('browser-view details surface renderer — single view', () => {
         expect(options).toEqual({ intent: 'default' });
     });
 
+    it('restores a streamed tab on its terminal Machine through same-tab retargeting', async () => {
+        const replaceTab = vi.fn();
+        const renderer = createBrowserViewDetailsSurfaceRenderer({ platform: 'web', machineId: 'session-machine', launchpadRows: [], targetSwitcher: null });
+        const target = { kind: 'streamedBrowser', targetId: 'source', streamId: 'source',
+            daemonView: { browserSessionId: 'terminal-browser', viewId: 'terminal-view' } } satisfies BrowserViewTargetV1;
+        const tab = createBrowserViewDetailsTab({ target, machineId: 'terminal-machine' });
+        const input = {
+            ...browserViewInput(),
+            tab: { ...tab, isPinned: false, isPreview: false, resource: JSON.parse(JSON.stringify(tab.resource)) },
+            callbacks: { replaceTab },
+        };
+        const screen = await renderScreen(<>{renderer.render(input)}</>);
+        try {
+            const host = screen.findByTestId('browser-view-details-surface');
+            expect(host?.props.pluginBrowserActionContext.machineId).toBe('terminal-machine');
+            host?.props.onViewTargetChange({ ...target.daemonView, target: externalTarget });
+            const replacement = replaceTab.mock.calls[0]?.[1];
+            expect(replacement?.resource).toMatchObject({ machineId: 'terminal-machine', target: externalTarget });
+        } finally { await screen.unmount(); }
+    });
+
     it('closes this tab through the Details host closeTab owner, the same as the strip\'s ×', async () => {
         const closeTab = vi.fn();
         const renderer = createBrowserViewDetailsSurfaceRenderer({ platform: 'web' });

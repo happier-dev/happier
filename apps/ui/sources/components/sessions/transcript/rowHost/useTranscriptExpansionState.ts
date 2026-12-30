@@ -2,6 +2,8 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 import { useTranscriptSetting } from '@/components/sessions/transcript/density/useTranscriptDensity';
 import { createThinkingFoldedPredicate } from './transcriptRowRhythm';
+import { isTranscriptPlanStepActive, type TranscriptPlanSteps } from '../planSteps/transcriptPlanSteps';
+import { useCommittedTranscriptRef } from '../viewport/lifecycle/host/useCommittedTranscriptRef';
 import type { TranscriptRowLayoutMutation } from '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext';
 import { useTranscriptToolCallsExpansionState } from './useTranscriptToolCallsExpansionState';
 
@@ -37,6 +39,8 @@ export function resolveTranscriptPlanStepDisclosure(
 
 export function useTranscriptExpansionState(params: Readonly<{
     showToolCalls?: boolean;
+    planSteps?: TranscriptPlanSteps | null;
+    readVisiblePlanSteps?: () => ReadonlySet<string> | null;
     recordLocalTranscriptInteractionIntent: () => void;
     prepareLocalHeightChange: (mutation: TranscriptRowLayoutMutation) => 'anchor' | 'bottom' | 'none';
 }>) {
@@ -82,14 +86,43 @@ export function useTranscriptExpansionState(params: Readonly<{
         prepareExpansionStateChange,
     });
 
-    // Plan steps keep only the person's choices: the default follows the step's own facts.
+    // Keep an explicit disclosure or a step the person was reading when it finished for this visit.
     const [planStepExpandedById, setPlanStepExpandedById] = React.useState<ReadonlyMap<string, boolean>>(
         () => new Map<string, boolean>(),
     );
+    const { planSteps, readVisiblePlanSteps } = params;
+    const previousPlanSteps = React.useRef(planSteps);
+    const keepReading = React.useMemo(() => {
+        const previous = previousPlanSteps.current;
+        if (!previous || !planSteps || previous === planSteps || !readVisiblePlanSteps) return null;
+        const finished = planSteps.steps.filter(step => {
+            const before = previous.byId.get(step.id);
+            return before && isTranscriptPlanStepActive(before) && !isTranscriptPlanStepActive(step)
+                && !planStepExpandedById.has(step.id);
+        });
+        if (finished.length === 0) return null;
+        const visible = readVisiblePlanSteps();
+        if (!visible?.size) return null;
+        const reading = finished.filter(step => visible.has(step.id)).map(step => step.id);
+        return reading.length === 0 ? null : new Set(reading);
+    }, [planSteps, planStepExpandedById, readVisiblePlanSteps]);
+    useCommittedTranscriptRef(previousPlanSteps, planSteps);
+    React.useLayoutEffect(() => {
+        if (!keepReading) return;
+        setPlanStepExpandedById(previous => {
+            const next = new Map(previous);
+            for (const id of keepReading) {
+                if (!next.has(id)) next.set(id, true);
+            }
+            return next;
+        });
+    }, [keepReading]);
+
     const resolvePlanStepDisclosure = React.useCallback(
         (stepId: string, facts: TranscriptPlanStepDisclosureFacts): TranscriptPlanStepDisclosure =>
-            resolveTranscriptPlanStepDisclosure(facts, planStepExpandedById.get(stepId)),
-        [planStepExpandedById],
+            resolveTranscriptPlanStepDisclosure(facts, planStepExpandedById.get(stepId)
+                ?? (keepReading?.has(stepId) ? true : undefined)),
+        [keepReading, planStepExpandedById],
     );
     const setPlanStepExpanded = React.useCallback((stepId: string, expanded: boolean) => {
         prepareExpansionStateChange({ reason: expanded ? 'expand' : 'collapse', sourceId: stepId });

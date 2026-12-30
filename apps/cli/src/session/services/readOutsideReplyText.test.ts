@@ -1,20 +1,28 @@
+import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { expect, it } from 'vitest';
 import { selectOutsideReplyText } from './readOutsideReplyText';
 
 const user = (text: string, createdAtMs?: number) => ({ createdAtMs, raw: { role: 'user', content: { type: 'text', text } } });
 const agent = (message: string) => ({ raw: { role: 'agent', content: { type: 'acp', agentId: 'codex', data: { type: 'message', message } } } });
 
+const request = (localId: string, text: string) => user(renderSessionInputContextPromptV1({
+  inputProvenance: { v: 1, kind: 'legacyUnknown' },
+  replyObligation: { sessionId: 'requesting-session', requestLocalId: localId, mode: 'wait' },
+  transformedUserText: text,
+}));
+
 it('reads the last answer to the asked message, across pages and past a later message', async () => {
-  const conversation = [user('earlier'), agent('earlier answer'), user('request_local_id="asked-1"\nWhat is it?'),
-    agent('Looking'), agent('It is blue.'), user('request_local_id="asked-2"\nThanks'), agent('You are welcome.')];
+  const conversation = [user('earlier'), agent('earlier answer'), request('a', 'What is it?'),
+    agent('Looking'), agent('It is blue.'), request('ab', 'Thanks'), agent('You are welcome.'),
+    user('I saw request_local_id="a" in the log.'), agent('That was a log line.')];
   // Newest first, two at a time, as the running Session hands them out.
   const page = async (cursor: string | null) => {
     const end = cursor === null ? conversation.length : Number(cursor);
     const start = Math.max(0, end - 2);
     return { items: conversation.slice(start, end), nextCursor: String(start), hasMore: start > 0 };
   };
-  expect(await selectOutsideReplyText('asked-1', page)).toBe('It is blue.');
-  expect(await selectOutsideReplyText('asked-2', page)).toBe('You are welcome.');
+  expect(await selectOutsideReplyText('a', page)).toBe('It is blue.');
+  expect(await selectOutsideReplyText('ab', page)).toBe('You are welcome.');
   expect(await selectOutsideReplyText('never-asked', page)).toBeNull();
 });
 
@@ -25,4 +33,26 @@ it('stops at the first message from before the asked one when the Agent did not 
   // Reading any older page fails: there is none.
   const page = async (cursor: string | null) => pages[cursor ?? 'newest']!;
   expect(await selectOutsideReplyText('asked-1', page, 100)).toBeNull();
+});
+
+it.each([
+  { name: 'keeps the Agent answer before a peer message', ownAnswer: 'It is blue.' },
+  { name: 'returns no answer when only a peer spoke', ownAnswer: null },
+])('$name', async ({ ownAnswer }) => {
+  const peer = { raw: { role: 'agent', content: { type: 'acp', agentId: 'claude', data: {
+    type: 'message', message: 'A teammate reported green.', peer: { name: 'teammate', handback: false },
+  } } } };
+  const items = [
+    request('asked-1', 'What is it?'),
+    ...(ownAnswer ? [agent(ownAnswer)] : []),
+    peer,
+  ];
+
+  await expect(selectOutsideReplyText('asked-1', async () => ({ items }))).resolves.toBe(ownAnswer);
+});
+
+it('recognizes the exact encoded identifier in the issued reply context', async () => {
+  const localId = 'id<"quoted">';
+  const items = [request(localId, 'What is it?'), agent('It is blue.')];
+  await expect(selectOutsideReplyText(localId, async () => ({ items }))).resolves.toBe('It is blue.');
 });

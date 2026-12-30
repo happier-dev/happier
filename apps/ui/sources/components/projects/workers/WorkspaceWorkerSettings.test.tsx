@@ -147,23 +147,27 @@ async function setup(
     machineId: 'devbox',
     rootPath: '/src/happier',
   };
-  const { WorkspaceWorkerSettings } = await import('./WorkspaceWorkerSettings');
+  const { WorkspaceWorkerSettings, useWorkspaceWorkerPreference } = await import('./WorkspaceWorkerSettings');
   const { createMountedCurrentUiContextWrapper } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
   const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
   let reader: ReturnType<typeof useOptionalCurrentUiContextReader> = null;
   let backCount = 0;
   function Observe() { reader = useOptionalCurrentUiContextReader(); return null; }
-  const body = <WorkspaceWorkerSettings
+  function Body() {
+    const preference = useWorkspaceWorkerPreference(workspace);
+    return <WorkspaceWorkerSettings
       testID="workers"
       workspace={workspace}
+      preference={preference}
       scripts={[
         { name: 'test', portable: true },
         { name: 'lint', portable: false },
       ]}
       onBack={() => { backCount++; }}
     />;
+  }
   const screen = await renderScreen(
-    options.mounted ? <><Observe />{body}</> : body,
+    options.mounted ? <><Observe /><Body /></> : <Body />,
     options.mounted ? { wrapper: await createMountedCurrentUiContextWrapper() } : undefined,
   );
   await vi.waitFor(() =>
@@ -246,6 +250,18 @@ describe('Workspace worker settings through the preference Actions', () => {
     expect(home.writes).toEqual([]);
   });
 
+  it('retries the ad hoc change while keeping the fallback saved elsewhere', async () => {
+    const { home, screen } = await setup({ row: { revision: 3, value: base } });
+    home.replace({ revision: 4, value: { ...base, unavailable: 'fail' } });
+    await act(async () => { screen.findByTestId('workers.adHoc.switch')!.props.onValueChange(true); });
+    await vi.waitFor(() => expect(screen.findByTestId('workers.draft.retry')).toBeTruthy());
+    await screen.pressByTestIdAsync('workers.draft.retry');
+    await vi.waitFor(() => expect(home.read()).toEqual({
+      revision: 5, value: { ...base, allowAdHoc: true, unavailable: 'fail' },
+    }));
+    expect(home.writes).toHaveLength(1);
+  });
+
   it('offers primary-only scripts no worker choice and resets a script to Default without touching others', async () => {
     const { home, screen } = await setup({
       row: {
@@ -304,6 +320,10 @@ describe('Workspace worker settings through the preference Actions', () => {
           destination: { kind: 'machine', machineId: 'deleted-worker' },
         },
       },
+    });
+    await act(async () => {
+      storage.getState().applyMachines([], true, { sourceServerId: fixture!.home.id });
+      storage.getState().markMachineListSettled(fixture!.home.id);
     });
     const scriptRow = screen.findByTestId('workers.script:test');
     expect(scriptRow?.props.subtitle).toBe('projectWorkers.defaultSummary {"destination":"projectWorkers.destinationMissing"}');

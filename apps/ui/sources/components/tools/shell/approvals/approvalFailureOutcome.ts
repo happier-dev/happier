@@ -2,8 +2,12 @@ import { DEPLOYMENT_RESTORE_AMCHECK_CREATE_DENIED_V1 } from '@happier-dev/deploy
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readDeploymentConnectionPermissionRemedy, readDeploymentRefusalRecovery } from '@/components/projects/deployments/deploymentPresentation';
+import { readDeploymentComputerNotShared } from '@/components/projects/deployments/deploymentActionOutcome';
+import { readDeploymentFailureRecoveryText } from '@/components/projects/deployments/deploymentRecoveryText';
 import { readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import type { ParsedApprovalArtifactBodyV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { DaemonLocalServiceLauncherStartResponseV1Schema,
     type LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
@@ -14,20 +18,23 @@ import { DeploymentDomainFailureDetailsV1Schema } from '@happier-dev/protocol/de
 import { DeploymentTeardownEnvironmentPartialDetailsV1Schema, DeploymentBackupFailureDetailsV1Schema,
     readDeploymentBackupMaintenanceFailureEvidenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentTemplateInstantiationPartialV1Schema } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
-import { DeploymentFailureRecoveryV1Schema,
-    projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { DeploymentFailureRecoveryV1Schema, projectDeploymentFailureRecoveryV1,
+    readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { isDeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentMissingRequiredSecretsV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { FiniteCommandFailureDetailsV1Schema, MachineSetupFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 
 import { OpenProjectRefusalV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { describeMachineSetupStoppedCommand } from '@/components/machines/setup/machineSetupReasonText';
+import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { t } from '@/text';
 import { readRejectedInputFields } from '@/utils/errors/actionFailureDetails';
 import { resolveActionTitle } from '@/text/actionTitles';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { isWorkflowOperationErrorCode, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
+import { resolveMachineAvailabilityReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
 import { resolveActionExecutionFailureMessage, resolveTeardownPreviewUnavailableMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { resolveLocalServiceOutput, type LocalServiceOutputRecovery } from '@/sync/domains/local/services/serviceFailure';
@@ -197,8 +204,12 @@ function buildActionFailureTechnicalDetails(
     // the recovery owner reads it, so the stored remedy line and the reason are one decision.
     const unnamedDeploymentFacts = scope === 'deployment' ? asDetailsRecord(failure.details) ?? {} : {};
     const cause = failure.failureCause ?? receiptFailure?.failureCause;
+    const recoveryFacts = (authoredRecovery as Record<string, unknown> | null) ?? unnamedDeploymentFacts;
     const recovery = scope === 'deployment' || authoredRecovery
-        ? projectDeploymentFailureRecoveryV1((authoredRecovery as Record<string, unknown> | null) ?? unnamedDeploymentFacts, failure.errorCode, cause) : null;
+        ? projectDeploymentFailureRecoveryV1(recoveryFacts, failure.errorCode, cause) : null;
+    // The owner's own sentence is said in the App's language; a stored remedy code stays the code it is.
+    const recoveryRemedy = recovery && recovery.remedy === readDeploymentFailureRecoveryV1(failure.errorCode, recoveryFacts, undefined, cause).remedy
+        ? readDeploymentFailureRecoveryText(failure.errorCode, recoveryFacts, undefined, cause).remedy : recovery?.remedy;
     add('failure-phase', t('approvals.failureTechnicalLabels.phase'), finiteCommand?.success ? finiteCommand.data.phase
         : setupFailure && 'phase' in setupFailure ? setupFailure.phase : receiptFailure?.phase ?? (domain?.success && 'step' in domain.data ? domain.data.step
         : environmentRemoval?.success ? environmentRemoval.data.step : sourceAdmission?.phase ?? (backup?.success ? backup.data.step : undefined)));
@@ -229,7 +240,7 @@ function buildActionFailureTechnicalDetails(
     add('failure-domain', t('projects.deployments.domainFieldHost'),
         domain?.success && 'step' in domain.data && domain.data.step === 'removeDomain' ? domain.data.domainHostname ?? domain.data.domainId : undefined);
     add('failure-current-revision', t('approvals.failureTechnicalLabels.currentEnvironmentRevision'), conflict?.success ? conflict.data.currentEnvironmentRevision : undefined);
-    add('failure-remedy', t('approvals.failureTechnicalLabels.remedy'), setupFailure && 'remedy' in setupFailure ? setupFailure.remedy : projectOpen?.success ? projectOpen.data.remediation?.label : recovery?.remedy);
+    add('failure-remedy', t('approvals.failureTechnicalLabels.remedy'), setupFailure && 'remedy' in setupFailure ? setupFailure.remedy : projectOpen?.success ? projectOpen.data.remediation?.label : recoveryRemedy);
     return lines;
 }
 
@@ -321,11 +332,19 @@ export function presentActionFailureOutcome(failure: ApprovalFailureDiagnostics,
         reason: t('projects.deployments.receipt.restoreAmcheckCreateDenied'),
         message: null, code: failure.errorCode, technicalDetails, recoveryAction: null,
     };
+    const computerNotShared = scope === 'deployment' ? readDeploymentComputerNotShared(cause, null) : null;
+    if (computerNotShared) return {
+        reason: computerNotShared, message: null, code: failure.errorCode ?? null, technicalDetails, recoveryAction: null,
+    };
     if (scope === 'workflowCheck' && isWorkflowOperationErrorCode(failure.errorCode ?? null)) return {
         reason: formatWorkflowProblemMessage(new WorkflowActionError({ rawCode: failure.errorCode ?? null,
             message: failure.error, rawDetails: failure.details })),
         message: null, code: failure.errorCode ?? null, technicalDetails, recoveryAction: null,
     };
+    if (scope === undefined && failure.errorCode === 'spawn_failed' && cause && !readProviderRefusalCodeV1(failure)) {
+        const reason = presentSessionStartupFailureCause(cause.errorCode);
+        if (reason) return { reason, message: null, code: failure.errorCode, technicalDetails, recoveryAction: null };
+    }
     const presented = presentApprovalFailure(failure, fallbackReason ?? failure.errorCode, '');
     const { finiteCommand, machineSetup } = parsedDetails;
     const retiredDomain = technicalDetails.find(line => line.key === 'failure-domain')?.value;
@@ -338,7 +357,8 @@ export function presentActionFailureOutcome(failure: ApprovalFailureDiagnostics,
     const missingSecrets = scope === 'deployment' && failure.errorCode === 'secret_missing' && asDetailsRecord(failure.details) !== null
         ? DeploymentMissingRequiredSecretsV1Schema.safeParse(failure.details) : null;
     const targetReason = scope === 'deployment'
-        ? (failure.errorCode === 'target_unavailable' || cause?.errorCode === 'target_unavailable'
+        ? (failure.errorCode === 'telemetry_role_inactive'
+            || failure.errorCode === 'target_unavailable' || cause?.errorCode === 'target_unavailable'
             ? resolveActionExecutionFailureMessage(failure, '', { closedCodesOnly: true }) || null
             : resolveTeardownPreviewUnavailableMessage(failure.errorCode, failure.error, cause))
         : null;
@@ -381,11 +401,35 @@ function readUnwordedFailureReason(failure: ActionExecuteFailure, message: strin
     return message !== null ? t('approvals.failureUnworded') : null;
 }
 
+/** Why a failed request failed, for a list row; undefined when no worded reason was recorded. */
+export function readFailedApprovalReason(parsed: ParsedApprovalArtifactBodyV1): string | undefined {
+    const failure = readApprovalExecutionFailure(parsed.request);
+    if (!failure) return undefined;
+    if (parsed.family === 'built_in') return presentApprovalFailureOutcome(parsed.request, failure).reason ?? undefined;
+    const { reason } = presentRecordedApprovalFailure(failure);
+    return reason === t('approvals.failureNoReason') ? undefined : reason;
+}
+
+/** The reviewer's computer that was off when an approved second opinion ran. */
+export function readApprovalOfflineMachineId(failure: ActionExecuteFailure | null): string | null {
+    if (failure?.errorCode !== 'machine_offline') return null;
+    const machineId = asDetailsRecord(asDetailsRecord(asDetailsRecord(failure.details)?.failure)?.details)?.machineId;
+    return typeof machineId === 'string' ? machineId : null;
+}
+
+/** This request is finished, so posting it again is no way out: the Agent asks again, and what exists already is used again. */
+function readSecondOpinionRecovery(approval: ApprovalRequest, failure: ActionExecuteFailure, machineName?: string | null): string | null {
+    if (approval.actionId !== DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1) return null;
+    const cause = failure.errorCode === 'machine_offline' ? resolveMachineAvailabilityReasonCopy(failure.errorCode, machineName)
+        : failure.errorCode === 'session_not_running' ? t('errors.sessionNotRunning') : null;
+    return cause && `${cause} ${t('approvals.askAgentToRequestAgain')}`;
+}
+
 /**
  * What a settled approval whose effect failed says to a person: a plain headline for the outcome, a readable
  * reason when the failure has one, and the executor's own words and code for the Details disclosure.
  */
-export function presentApprovalFailureOutcome(approval: ApprovalRequest, failure: ActionExecuteFailure): Readonly<{
+export function presentApprovalFailureOutcome(approval: ApprovalRequest, failure: ActionExecuteFailure, machineName?: string | null): Readonly<{
     headline: string;
     /** Readable failure copy or the typed projector's recovery; null when neither is recorded. */
     reason: string | null;
@@ -415,7 +459,7 @@ export function presentApprovalFailureOutcome(approval: ApprovalRequest, failure
                 // Sign-in rules share this code, so only the friend request says what it means here.
                 : approval.actionId === 'friends.add' && failure.errorCode === 'provider-required' ? t('friends.bothMustHaveGithub')
                 // The Home refused the signed request before any effect: its cause, said once.
-                : presented.reason ?? readUnwordedFailureReason(failure, presented.message),
+                : readSecondOpinionRecovery(approval, failure, machineName) ?? presented.reason ?? readUnwordedFailureReason(failure, presented.message),
         message: presented.message,
         code: presented.code,
         technicalDetails,

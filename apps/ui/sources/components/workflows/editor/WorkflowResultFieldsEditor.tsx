@@ -48,6 +48,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { useKeyboardShortcutHandlers } from '@/keyboard';
 import { type CustomModalInjectedProps } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
@@ -57,6 +58,7 @@ import { t } from '@/text';
 
 import { WorkflowFieldSelect } from './WorkflowStepDataEditor';
 import { WorkflowNumberField } from './WorkflowNumberField';
+import { RepositoryWorkflowSaveBuffers } from './RepositoryWorkflowSaveBuffers';
 import { useWorkflowCardModal } from '../run/useWorkflowCardModal';
 import {
   formatWorkflowResultFieldType,
@@ -99,7 +101,8 @@ function consumerLabel(
   draft: WorkflowEditorDraft,
   consumer: WorkflowResultFieldConsumer,
 ): string {
-  if (!('blockId' in consumer)) return rf('finalOutput');
+  if ('observationFingerprint' in consumer) return t('workflows.page.sections.observationFingerprint');
+  if ('finalOutput' in consumer) return rf('finalOutput');
   const block = findWorkflowBlock(draft, consumer.blockId);
   return block === null ? consumer.blockId : workflowBlockReferenceLabel(block);
 }
@@ -154,6 +157,17 @@ const styles = StyleSheet.create((theme) => ({
   },
 }));
 
+function useRepositoryWorkflowFieldSave(commit: (() => boolean) | null): void {
+  const buffers = React.useContext(RepositoryWorkflowSaveBuffers);
+  React.useLayoutEffect(() => {
+    if (buffers === null || commit === null) return;
+    buffers.field.current = commit;
+    return () => {
+      if (buffers.field.current === commit) buffers.field.current = null;
+    };
+  }, [buffers, commit]);
+}
+
 /** A field's name keeps its typed text until the edit ends; only a valid, free name is committed. */
 function FieldNameInput(
   props: Readonly<{
@@ -174,10 +188,12 @@ function FieldNameInput(
         : props.fields.some((field) => field.name === trimmed)
           ? rf('nameTaken')
           : null;
-  const commit = () => {
-    if (error !== null || trimmed === props.field.name) return;
-    props.onCommit(trimmed);
-  };
+  const commit = useEventCallback(() => {
+    if (error !== null) return false;
+    if (trimmed !== props.field.name) props.onCommit(trimmed);
+    return true;
+  });
+  useRepositoryWorkflowFieldSave(trimmed === props.field.name ? null : commit);
   return (
     <FieldTextInput
       testID={props.testID}
@@ -202,13 +218,15 @@ function ChoiceValues(
   }>,
 ): React.ReactElement {
   const [draftChoice, setDraftChoice] = React.useState('');
-  const commit = () => {
+  const commit = useEventCallback(() => {
     const value = draftChoice.trim();
-    if (value.length === 0) return;
+    if (value.length === 0) return true;
     if (!props.choices.includes(value))
       props.onChange([...props.choices, value]);
     setDraftChoice('');
-  };
+    return true;
+  });
+  useRepositoryWorkflowFieldSave(draftChoice.trim().length === 0 ? null : commit);
   return (
     <View style={styles.choices}>
       {props.choices.map((choice) => (
@@ -569,6 +587,10 @@ function WorkflowStandardResultFieldsEditor(
     closeSchema();
   });
   const schema = editable && block.kind === 'step' && result?.kind === 'json' ? result.schema : null;
+  const repositorySave = React.useContext(RepositoryWorkflowSaveBuffers);
+  // The dialog keeps the schema local until Apply. Its shortcut must not save the page behind it.
+  useKeyboardShortcutHandlers(repositorySave !== null && schemaOpen && schema !== null
+    ? { 'workflow.save': () => 'handled' } : {});
   const schemaTitle = t('workflows.run.stepIo.editJsonSchema');
   const sheetProps = React.useMemo(() => schema === null ? null : { schema, testIDPrefix, onApply: applySchema },
     [applySchema, schema, testIDPrefix]);

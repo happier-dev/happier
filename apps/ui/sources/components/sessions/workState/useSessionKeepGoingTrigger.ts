@@ -1,13 +1,9 @@
 import * as React from 'react';
-import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
-
-import { getStorage, useStorage, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
-import { createWorkflowTriggerChangeSelector, createWorkflowTriggerSetSelector, EMPTY_WORKFLOW_TRIGGER_CHANGE_SIGNAL } from '@/sync/store/domains/automations';
+import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
 
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import {
     addWorkflowTrigger,
-    listWorkflowTriggerSets,
     removeWorkflowTrigger,
     updateWorkflowTrigger,
 } from '@/sync/domains/workflows/workflowTriggerActions';
@@ -21,13 +17,11 @@ import {
     readKeepGoingAttachment,
     type KeepGoingAttachment,
     type KeepGoingInputs,
+    type SessionGoalContinuationContext,
 } from './sessionGoalContinuation';
 
 /** Where the Goal control acts: the session, and the machine whose daemon owns its triggers. */
-export type SessionGoalContinuationTarget = Readonly<{
-    sessionId: string;
-    machineId: string | null;
-}>;
+type SessionGoalContinuationTarget = Pick<SessionGoalContinuationContext, 'sessionId' | 'machineId' | 'accountLifetime'>;
 
 export type SessionKeepGoingTrigger = Readonly<{
     phase: 'idle' | 'loading' | 'loaded' | 'failed';
@@ -39,13 +33,10 @@ export type SessionKeepGoingTrigger = Readonly<{
     busy: boolean;
     /** The owner's typed refusal of the last write, worded by the workflow problem owner. */
     error: string | null;
+    readFailure?: Readonly<{ cause: unknown; retry?: () => void }>;
     setOn: (on: boolean) => void;
     setInputs: (patch: Partial<Readonly<{ maxRounds: number | undefined; strikes: number | undefined; secondOpinion: boolean }>>) => void;
 }>;
-
-const EMPTY_TRIGGER_SETS: readonly WorkflowTriggerSetV1[] = [];
-const selectNoSets = () => EMPTY_TRIGGER_SETS;
-const selectNoChanges = () => EMPTY_WORKFLOW_TRIGGER_CHANGE_SIGNAL;
 
 /**
  * The open Goal control consumes the canonical Automation trigger projection and its change signal.
@@ -57,25 +48,17 @@ export function useSessionKeepGoingTrigger(params: Readonly<{
 }>): SessionKeepGoingTrigger {
     const sessionId = params.target?.sessionId ?? null;
     const machineId = params.target?.machineId ?? null;
-    const accountLifetime = useActiveServerAccountScopeLifetime();
-    const triggerQueryKey = `session:${sessionId}`;
-    const selector = React.useMemo(() => createWorkflowTriggerSetSelector(triggerQueryKey), [triggerQueryKey]);
-    const triggerSetScope = React.useMemo(
-        () => (params.enabled && sessionId
-            ? { workflowTriggerSetIdsByQuery: [triggerQueryKey, 'account_all'], workflowTriggerSetsById: true as const }
-            : {}),
-        [params.enabled, sessionId, triggerQueryKey],
+    const accountLifetime = params.target?.accountLifetime ?? null;
+    const context = React.useMemo(() => machineId
+        ? { externalActionTarget: { kind: 'machine' as const, machineId } } : undefined, [machineId]);
+    const { sets, status, failure, retry, retryable, acknowledge, readCurrentSets } = useWorkflowTriggerSets(
+        params.enabled && sessionId ? { lifetimeSession: { sessionId } } : null,
+        params.enabled ? accountLifetime : null,
+        { context },
     );
-    const sets = useStorage(params.enabled ? selector : selectNoSets, triggerSetScope);
-    const changeSelector = React.useMemo(() => createWorkflowTriggerChangeSelector(sessionId), [sessionId]);
-    const changeScope = React.useMemo(
-        () => (params.enabled ? { workflowTriggerChanges: true as const } : {}),
-        [params.enabled],
-    );
-    const changeSignal = useStorage(params.enabled ? changeSelector : selectNoChanges, changeScope);
+    const options = React.useMemo(() => ({ accountLifetime, context }), [accountLifetime, context]);
     const attachment = React.useMemo(() => readKeepGoingAttachment(sets, sessionId), [sets, sessionId]);
-    const readAttachment = React.useCallback(() => readKeepGoingAttachment(selector(getStorage().getState()), sessionId), [selector, sessionId]);
-    const [phase, setPhase] = React.useState<SessionKeepGoingTrigger['phase']>('idle');
+    const readAttachment = React.useCallback(() => readKeepGoingAttachment(readCurrentSets(), sessionId), [readCurrentSets, sessionId]);
     const [draftInputs, setDraftInputs] = React.useState<Partial<SessionKeepGoingTrigger['inputs']> | null>(null);
     const draftInputsRef = React.useRef<Partial<SessionKeepGoingTrigger['inputs']> | null>(null);
     const replaceDraft = React.useCallback((draft: Partial<SessionKeepGoingTrigger['inputs']> | null) => {
@@ -89,29 +72,9 @@ export function useSessionKeepGoingTrigger(params: Readonly<{
     // Field writes are serialized: one in flight, and only the newest waiting value follows it.
     const inputWriteRef = React.useRef({ inFlight: false, queued: false });
 
-    const options = React.useMemo(() => ({
-        accountLifetime,
-        context: machineId ? { externalActionTarget: { kind: 'machine' as const, machineId } } : {},
-    }), [accountLifetime, machineId]);
-
     React.useEffect(() => {
         replaceDraft(null);
     }, [accountLifetime, params.enabled, replaceDraft, sessionId]);
-
-    React.useEffect(() => {
-        if (!params.enabled || !sessionId || !accountLifetime) return;
-        const controller = new AbortController();
-        const retirement = accountLifetime.onRetire(() => controller.abort());
-        setPhase(current => current === 'loaded' ? current : 'loading');
-        listWorkflowTriggerSets({ lifetimeSession: { sessionId } }, { ...options, signal: controller.signal })
-            .then(() => {
-                if (!controller.signal.aborted) setPhase('loaded');
-            })
-            .catch(() => {
-                if (!controller.signal.aborted) setPhase('failed');
-            });
-        return () => { controller.abort(); retirement.dispose(); };
-    }, [accountLifetime, changeSignal, options, params.enabled, sessionId]);
 
     const fail = React.useCallback((cause: unknown) => {
         setError(resolveWorkflowProblemPresentation(cause).message);
@@ -152,7 +115,8 @@ export function useSessionKeepGoingTrigger(params: Readonly<{
             return addWorkflowTrigger(buildKeepGoingTriggerAddRequest({ sessionId, serverId }, complete), options);
         })();
         void write
-            .then(() => {
+            .then((result) => {
+                if (result) acknowledge(result.set);
                 if (on) acknowledgeInputs(complete);
             })
             .catch(fail)
@@ -160,7 +124,7 @@ export function useSessionKeepGoingTrigger(params: Readonly<{
                 setPendingOn(null);
                 setBusy(false);
             });
-    }, [accountLifetime, acknowledgeInputs, busy, fail, inputs, options, readAttachment, sessionId]);
+    }, [accountLifetime, acknowledge, acknowledgeInputs, busy, fail, inputs, options, readAttachment, sessionId]);
 
     const writeInputs = React.useCallback(() => {
         const queue = inputWriteRef.current;
@@ -186,7 +150,10 @@ export function useSessionKeepGoingTrigger(params: Readonly<{
             expectedRevision: current.revision,
             patch: { inputs: next },
         }, options)
-            .then(() => acknowledgeInputs(next))
+            .then(({ set }) => {
+                acknowledge(set);
+                acknowledgeInputs(next);
+            })
             .catch(fail)
             .finally(() => {
                 queue.inFlight = false;
@@ -195,7 +162,7 @@ export function useSessionKeepGoingTrigger(params: Readonly<{
                     writeInputs();
                 }
             });
-    }, [acknowledgeInputs, fail, options, readAttachment, sessionId]);
+    }, [acknowledge, acknowledgeInputs, fail, options, readAttachment, sessionId]);
 
     const setInputs = React.useCallback<SessionKeepGoingTrigger['setInputs']>((patch) => {
         replaceDraft({ ...draftInputsRef.current, ...patch });
@@ -203,12 +170,16 @@ export function useSessionKeepGoingTrigger(params: Readonly<{
     }, [replaceDraft, writeInputs]);
 
     return {
-        phase,
+        phase: !params.enabled ? 'idle' : status === 'ready' ? 'loaded' : status,
         attachment,
         inputs,
         on: pendingOn ?? attachment?.enabled === true,
         busy,
         error,
+        ...(params.enabled && status === 'failed' ? { readFailure: {
+            cause: failure,
+            ...(retryable !== false ? { retry } : {}),
+        } } : {}),
         setOn,
         setInputs,
     };

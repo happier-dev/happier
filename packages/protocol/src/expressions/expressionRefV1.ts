@@ -12,6 +12,11 @@ export const PackAssetExpressionRefV1Schema = lazyZodSchema(() => z.strictObject
 }));
 export type PackAssetExpressionRefV1 = Readonly<z.infer<typeof PackAssetExpressionRefV1Schema>>;
 
+/** A pack expression's identity excludes its display label. */
+export function packAssetKey({ packId, assetId, version }: Pick<PackAssetExpressionRefV1, 'packId' | 'assetId' | 'version'>): string {
+  return JSON.stringify([packId, assetId, version]);
+}
+
 export const LinkedGifExpressionRefV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('linked_gif'),
   providerId: nonempty,

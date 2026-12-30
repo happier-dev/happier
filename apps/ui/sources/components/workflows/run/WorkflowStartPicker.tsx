@@ -12,7 +12,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
-import { t, tLoose } from '@/text';
+import { t, tLoose, usePreferredLanguage } from '@/text';
 import { getWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { getRepositoryWorkflow } from '@/sync/domains/workflows/workflowRepositoryActions';
 import { useActiveServerAccountScopeLifetime, useSessionAcceptedWorkspaceRef } from '@/sync/domains/state/storage';
@@ -20,9 +20,13 @@ import { workflowProjectTargetFromCheckout } from '@/sync/domains/workflows/work
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useWorkflowDefinitionLibrary, type WorkflowLibraryDefinition } from '../library/workflowLibraryReads';
 import { useRepositoryWorkflowCatalog } from '../library/useRepositoryWorkflowCatalog';
-import { repositoryWorkflowStatus, repositoryWorkflowTitle } from '../presentation/repositoryWorkflowPresentation';
+import { repositoryWorkflowStatus } from '../presentation/repositoryWorkflowPresentation';
 import { formatWorkflowDefinitionContentUnavailableReason, formatWorkflowDefinitionLibraryTitle, resolveWorkflowProblemPresentation, resolveWorkflowRepositoryCheckoutProblem } from '../presentation/workflowProblemPresentation';
-import { listWorkflowPersonInputs, resolveWorkflowInputTitle } from '../presentation/workflowBuiltinInputPresentation';
+import {
+    listWorkflowPersonInputs,
+    localizeWorkflowBuiltinDefinition,
+    resolveWorkflowInputTitle,
+} from '../presentation/workflowBuiltinInputPresentation';
 import { WorkflowBuiltinMark } from '../presentation/WorkflowBuiltinMark';
 import { formatTriggerSetSummary } from '../triggers/formatTriggerSummary';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
@@ -64,8 +68,7 @@ const styles = StyleSheet.create((theme) => ({
 /** The highlighted pattern itself: what it does, the steps it takes, and what it asks for. */
 function WorkflowStartPreview(props: Readonly<{ selection: WorkflowStartSelection }>) {
     const { definition } = props.selection;
-    const inputs = listWorkflowPersonInputs(definition.inputs)
-        .map(resolveWorkflowInputTitle);
+    const inputs = listWorkflowPersonInputs(definition.inputs).map(resolveWorkflowInputTitle);
     return <ScrollView testID={`workflow-start-preview:${props.selection.id}`} contentContainerStyle={styles.preview}>
         <View style={styles.previewHead}>
             <Text style={styles.previewTitle}>{props.selection.name}</Text>
@@ -75,7 +78,9 @@ function WorkflowStartPreview(props: Readonly<{ selection: WorkflowStartSelectio
             <Text style={styles.previewLabel}>{t('workflows.tabs.steps')}</Text>
             {definition.blocks.map((block, index) => <View key={block.id} style={styles.previewStep}>
                 <Text style={styles.previewOrdinal}>{index + 1}</Text>
-                <Text style={styles.previewStepName}>{workflowBlockReferenceLabel(block, t('workflows.start.workflow'))}</Text>
+                <Text style={styles.previewStepName}>
+                    {workflowBlockReferenceLabel(block, t('workflows.start.workflow'))}
+                </Text>
             </View>)}
         </View>}
         {inputs.length === 0 ? <Text style={styles.previewMeta}>{t('workflows.start.noInputs')}</Text> : <View style={styles.previewSection}>
@@ -156,7 +161,6 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
     // Retry, or the empty sentence. A Retry on that line re-reads the library, never only this section.
     const libraryRef = React.useRef(library);
     libraryRef.current = library;
-    const shownFailureRef = React.useRef<typeof library.failure>(null);
     const libraryPhase = library.definitions.length > 0 ? 'rows' : library.status;
     const [selectionFailure, setSelectionFailure] = React.useState<string | null>(null);
     // One mounted picker's highlighted/chosen read, shared when a click follows a pending preview.
@@ -196,6 +200,7 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
         });
         return promise;
     }, [accountLifetime]);
+    const language = usePreferredLanguage();
     const builtinSelections = React.useMemo(() => {
         // What cannot start here waits at the end.
         const rank = (entry: (typeof BUILTIN_WORKFLOW_CATALOG_V1)[number]) => {
@@ -205,9 +210,10 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
         };
         return [...BUILTIN_WORKFLOW_CATALOG_V1].sort((left, right) => rank(left) - rank(right)).map((entry): WorkflowStartSelection => ({
             id: entry.id, name: tLoose(entry.titleKey), description: tLoose(entry.descriptionKey),
-            definition: entry.definition, source: { kind: 'catalog', workflow: entry.id },
+            definition: localizeWorkflowBuiltinDefinition(entry.id, entry.definition, language),
+            source: { kind: 'catalog', workflow: entry.id },
         }));
-    }, [props.forDiscussion, props.hasOriginSession]);
+    }, [props.forDiscussion, props.hasOriginSession, language]);
     const pluginSelections = React.useMemo(() => library.pluginWorkflows.map((entry): WorkflowStartSelection => ({
         id: entry.workflow, name: entry.title, description: entry.description ?? '', definition: entry.definition,
         source: { kind: 'catalog', workflow: entry.workflow, pluginVersion: entry.version },
@@ -215,8 +221,7 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
     const asks = React.useCallback((definition: WorkflowDefinitionV1) => {
         const asked = listWorkflowPersonInputs(definition.inputs);
         return asked.length === 0 ? t('workflows.start.noInputs')
-            : t('workflows.start.asksFor', { names: asked
-                .map(resolveWorkflowInputTitle).join(', ') });
+            : t('workflows.start.asksFor', { names: asked.map(resolveWorkflowInputTitle).join(', ') });
     }, []);
     const rootStep = React.useMemo<SelectionListStep>(() => ({
         id: 'workflow-start-picker', inputPlaceholder: t('workflows.start.search'),
@@ -246,13 +251,7 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
                     if (lifetime === null || !lifetime.isCurrent()) return { options: [] };
                     const current = libraryRef.current;
                     if (current.definitions.length === 0 && current.status === 'failed' && current.failure) {
-                        if (shownFailureRef.current !== current.failure) {
-                            shownFailureRef.current = current.failure;
-                            throw new SelectionListSectionFailure({ hint: current.failure.message });
-                        }
-                        // Retry pressed on the failure line already shown: read the library again.
-                        current.retry();
-                        return untilAborted(signal);
+                        throw new SelectionListSectionFailure({ hint: current.failure.message, onRetry: current.retry });
                     }
                     if (current.definitions.length === 0 && current.status !== 'loaded') return untilAborted(signal);
                     if (current.definitions.length === 0) return { options: [], emptyHint: t('workflows.destination.libraryEmpty') };
@@ -283,8 +282,10 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
                 detailContent: () => <WorkflowStartPreview selection={entry} />,
             })) },
             ...(repositoryProject ? [{ kind: 'static' as const, id: 'repository', title: t('workflows.destination.repository.title'),
-                options: repository.rows.map(row => ({ id: row.workflow, label: repositoryWorkflowTitle(row.path),
-                    subtitle: `${row.path} · ${repositoryWorkflowStatus(row)}`, testID: `workflow-choice:${row.workflow}`,
+                options: repository.rows.map(row => ({ id: row.workflow, label: row.displayTitle, searchText: row.path,
+                    icon: <Icon name="tree-structure" size={ICON_SIZE.md} color={theme.colors.text.secondary} />,
+                    subtitle: [row.duplicateTitleFile, repositoryWorkflowStatus(row)].filter(Boolean).join(' · '),
+                    testID: `workflow-choice:${row.workflow}`,
                     disabled: row.status !== 'available' })) }] : []),
         ],
     }), [accountLifetime, asks, builtinSelections, library.definitions, libraryPhase, pluginSelections, props.hasOriginSession,
@@ -301,7 +302,7 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
                     ?? pluginSelections.find((entry) => entry.id === id);
                 const repo = repository.rows.find(row => row.workflow === id && row.status === 'available');
                 const repositoryReference: WorkflowStartReference | null = repo && repositoryProject && repositoryLifetime?.isCurrent()
-                    ? { name: repositoryWorkflowTitle(repo.path), source: { kind: 'repo', workflow: repo.workflow }, repositoryProject } : null;
+                    ? { name: repo.displayTitle, source: { kind: 'repo', workflow: repo.workflow }, repositoryProject } : null;
                 const header = selection ? undefined : libraryRef.current.definitions.find((entry): entry is SavedWorkflowHeader =>
                     entry.definitionId === id && entry.contentStatus === 'available');
                 if (props.onSelectReference !== undefined) {

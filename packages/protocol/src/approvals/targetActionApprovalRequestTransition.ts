@@ -1,5 +1,5 @@
 import { settleApprovalExecutionOriginReplayInputsV1 } from './approvalRequestV1.js';
-import type { TargetActionApprovalRequestV1 } from './targetActionApprovalRequestV1.js';
+import { isSavedDataApprovalRefusal, type TargetActionApprovalRequestV1 } from './targetActionApprovalRequestV1.js';
 import { canSendApprovalResultAgainV1, preservesApprovalAutomaticChecksV1 } from './approvalRequestTransition.js';
 import { isApprovalRequestV2TerminalStatus } from './approvalRequestStatus.js';
 import { isApprovalRequestExecutionApproved } from './approvalAutomaticChecks.js';
@@ -80,10 +80,12 @@ function subject(request: TargetActionApprovalRequestV1): unknown {
     accountId: request.accountId,
     resourceId: request.resourceId,
     answeringApp: request.answeringApp,
+    messageActionReference: request.messageActionReference,
     sourceCustody: request.sourceCustody,
     policyFingerprint: request.policyFingerprint,
     subjectFingerprint: request.subjectFingerprint,
     environmentApprovalScope: request.environmentApprovalScope,
+    artifactApprovalScope: request.artifactApprovalScope,
     replayPlacement: request.replayPlacement,
     executionOriginV1: request.executionOriginV1,
     deciderRequirement: request.deciderRequirement,
@@ -159,6 +161,7 @@ export function admitTargetActionApprovalTransition(
     && existing.automaticChecks !== undefined && request.automaticChecks !== undefined;
   const isAutomaticRefusal = existing.status === 'open' && request.status === 'failed'
     && request.automaticChecks?.phase === 'refused' && request.execution?.effectAttempted === false;
+  const isSavedDataRefusal = existing.status === 'open' && isSavedDataApprovalRefusal(request);
   const isApprovedExecution = existing.status === 'approved' && request.status === 'executing'
     && isApprovalRequestExecutionApproved(request) && request.execution === undefined;
   const isApprovedStale = existing.status === 'approved' && request.status === 'failed'
@@ -173,7 +176,7 @@ export function admitTargetActionApprovalTransition(
     && isApprovalRequestExecutionApproved(request) && request.execution !== undefined
     // A cancellation receipt cannot settle custody another invocation claimed.
     && !(request.execution.errorCode === 'approval_canceled' && request.execution.effectAttempted === false);
-  return (!isOpenDecision && !isAutomaticProgress && !isAutomaticRefusal && !isApprovedExecution && !isApprovedStale && !isApprovedCancellation && !isExecutingTerminal)
+  return (!isOpenDecision && !isAutomaticProgress && !isAutomaticRefusal && !isSavedDataRefusal && !isApprovedExecution && !isApprovedStale && !isApprovedCancellation && !isExecutingTerminal)
     || request.updatedAtMs < existing.updatedAtMs ? invalid : { ok: true, unchanged: false };
 }
 

@@ -5,6 +5,7 @@ import { ArtifactHtmlBundleV1Schema } from '@happier-dev/protocol/artifacts/arti
 import { buildArtifactHtmlDocumentV1 } from '@happier-dev/protocol/artifacts/artifactHtmlDocumentV1';
 
 import { readDocumentPreview, type DocumentFormat, type PreparePreview, type PreviewPage } from '../src/preview.js';
+import { DocumentArchive } from '../src/archive.js';
 import { previewZip } from '../src/formats/zip.js';
 import { previewEpub } from '../src/formats/epub.js';
 import { previewOffice } from '../src/formats/office.js';
@@ -14,12 +15,12 @@ const ref = { kind: 'workspaceFile', handle: 'opaque' } as const;
 const withFormat = (format: DocumentFormat): PreparePreview => format === 'zip' ? previewZip
     : format === 'epub' ? previewEpub : (archive, signal) => previewOffice(format, archive, signal);
 
-function zip(fields: readonly (readonly [string, string | Buffer, { claimedSize?: number; unixMode?: number; method?: number }?])[]): Buffer {
+function zip(fields: readonly (readonly [string | Buffer, string | Buffer, { claimedSize?: number; unixMode?: number; method?: number; flags?: number }?])[]): Buffer {
     const locals: Buffer[] = [];
     const records: Buffer[] = [];
     let offset = 0;
     for (const [filename, body, options] of fields) {
-        const name = Buffer.from(filename);
+        const name = typeof filename === 'string' ? Buffer.from(filename) : filename;
         const content = Buffer.from(body);
         const compressed = deflateRawSync(content);
         const size = options?.claimedSize ?? content.length;
@@ -27,7 +28,7 @@ function zip(fields: readonly (readonly [string, string | Buffer, { claimedSize?
         const local = Buffer.alloc(30);
         local.writeUInt32LE(0x04034b50);
         local.writeUInt16LE(20, 4);
-        local.writeUInt16LE(0x800, 6);
+        local.writeUInt16LE(options?.flags ?? 0x800, 6);
         local.writeUInt16LE(method, 8);
         local.writeUInt32LE(compressed.length, 18);
         local.writeUInt32LE(size, 22);
@@ -37,7 +38,7 @@ function zip(fields: readonly (readonly [string, string | Buffer, { claimedSize?
         record.writeUInt32LE(0x02014b50);
         record.writeUInt16LE(0x314, 4);
         record.writeUInt16LE(20, 6);
-        record.writeUInt16LE(0x800, 8);
+        record.writeUInt16LE(options?.flags ?? 0x800, 8);
         record.writeUInt16LE(method, 10);
         record.writeUInt32LE(compressed.length, 20);
         record.writeUInt32LE(size, 24);
@@ -105,6 +106,20 @@ describe('mounted document preview', () => {
         }, undefined);
     });
 
+    it.each([
+        { encoding: 'CP437', name: Buffer.from([0x63, 0x61, 0x66, 0x82, 0x2e, 0x74, 0x78, 0x74]), flags: 0 },
+        { encoding: 'flagged UTF-8', name: 'café.txt', flags: 0x800 },
+        { encoding: 'unflagged UTF-8', name: 'café.txt', flags: 0 },
+    ])('displays and opens a ZIP member with a $encoding filename', async ({ name, flags }) => {
+        const host = fileHost(zip([[name, 'coffee', { flags }]]), 'zip');
+        const result = await readDocumentPreview(host, ref, withFormat('zip'));
+        if (result.status !== 'ready') throw new Error('Expected a readable ZIP archive');
+        const member = result.preview.parts[0];
+        expect(member?.label).toBe('café.txt');
+        if (!member) throw new Error('Expected an archive member');
+        await expect(result.preview.select(member.id)).resolves.toEqual({ kind: 'text', text: 'coffee', truncated: false });
+    });
+
     it('propagates the mounted host refusal without opening the body', async () => {
         const sizeBytes = cap + 1;
         const host = { statOpenableContent: async () => ({ status: 'tooLarge' as const, sizeBytes }),
@@ -135,6 +150,35 @@ describe('mounted document preview', () => {
         expect(page.bundle.files[imagePath]).toMatchObject({ mime: 'image/png' });
     });
 
+    it('renders a Word form whose only text is inside a block control', async () => {
+        const host = fileHost(zip([['word/document.xml', `<w:document xmlns:w="urn:word"><w:body>
+            <w:sdt><w:sdtContent><w:p><w:r><w:t>Field value</w:t></w:r></w:p></w:sdtContent>
+            </w:sdt>
+        </w:body></w:document>`]]), 'docx');
+        const result = await readDocumentPreview(host, ref, withFormat('docx'));
+        if (result.status !== 'ready') throw new Error('Expected a ready preview');
+        const body = html(await result.preview.select(result.preview.parts[0].id));
+        expect(body.match(/Field value/g)).toEqual(['Field value']);
+    });
+
+    it('renders nested Word controls and table-cell controls once in document order', async () => {
+        const host = fileHost(zip([['word/document.xml', `<w:document xmlns:w="urn:word"><w:body>
+            <w:p><w:r><w:t>First</w:t></w:r></w:p>
+            <w:sdt><w:sdtContent><w:sdt><w:sdtContent>
+                <w:p><w:sdt><w:sdtContent><w:r><w:t>Second</w:t></w:r></w:sdtContent></w:sdt></w:p>
+            </w:sdtContent></w:sdt></w:sdtContent></w:sdt>
+            <w:tbl><w:tr><w:tc><w:sdt><w:sdtContent>
+                <w:p><w:r><w:t>Third</w:t></w:r></w:p>
+            </w:sdtContent></w:sdt></w:tc></w:tr></w:tbl>
+            <w:p><w:r><w:t>Last</w:t></w:r></w:p>
+        </w:body></w:document>`]]), 'docx');
+        const result = await readDocumentPreview(host, ref, withFormat('docx'));
+        if (result.status !== 'ready') throw new Error('Expected a ready preview');
+        const body = html(await result.preview.select(result.preview.parts[0].id));
+        expect(body.match(/First|Second|Third|Last/g)).toEqual(['First', 'Second', 'Third', 'Last']);
+        expect(body).toContain('<td><p>Third</p></td>');
+    });
+
     it('follows XLSX workbook order and relationship ids, showing cached formula values', async () => {
         const host = fileHost(zip([
             ['xl/workbook.xml', '<workbook xmlns:r="urn:rel"><sheets><sheet name="Q2" r:id="rId3"/><sheet name="Q1" r:id="rId7"/></sheets></workbook>'],
@@ -151,6 +195,21 @@ describe('mounted document preview', () => {
         expect(body).not.toContain('SUM(');
     });
 
+    it('says when a sheet holds formulas without their results, and only then', async () => {
+        const sheet = (cells: string) => `<worksheet><sheetData><row>${cells}</row></sheetData></worksheet>`;
+        const host = fileHost(zip([
+            ['xl/workbook.xml', '<workbook xmlns:r="urn:rel"><sheets><sheet name="Prices" r:id="rId1"/><sheet name="Saved" r:id="rId2"/></sheets></workbook>'],
+            ['xl/_rels/workbook.xml.rels', '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/></Relationships>'],
+            ['xl/worksheets/sheet1.xml', sheet('<c r="A1"><v>5</v></c><c r="B1"><f>A1*2</f></c>')],
+            // A formula can come out empty: that result is saved.
+            ['xl/worksheets/sheet2.xml', sheet('<c r="A1"><f>A2*2</f><v>10</v></c><c r="B1" t="str"><f>IF(A1,"","x")</f><v></v></c>')],
+        ]), 'xlsx');
+        const result = await readDocumentPreview(host, ref, withFormat('xlsx'));
+        if (result.status !== 'ready') throw new Error('Expected a ready preview');
+        expect(await result.preview.select(result.preview.parts[0].id)).toMatchObject({ kind: 'document', resultsMissing: true });
+        expect(await result.preview.select(result.preview.parts[1].id)).not.toHaveProperty('resultsMissing');
+    });
+
     it('caps selected sheet HTML when cached cells repeatedly reference one shared string', async () => {
         const shared = 'a'.repeat(cap / 10);
         const cells = '<c t="s"><v>0</v></c>'.repeat(11);
@@ -164,6 +223,33 @@ describe('mounted document preview', () => {
         expect(result.status).toBe('ready');
         if (result.status !== 'ready') return;
         expect(await result.preview.select(result.preview.parts[0].id)).toEqual({ kind: 'unsupported', truncated: true });
+    });
+
+    it.each(['oversized', 'cached'] as const)('opens independent sheets when the shared string table is %s', async (table) => {
+        const sharedPath = 'xl/sharedStrings.xml';
+        const bytes = zip([
+            ['xl/workbook.xml', '<workbook xmlns:r="urn:rel"><sheets><sheet name="Labels" r:id="rId1"/><sheet name="Data" r:id="rId2"/><sheet name="Inline" r:id="rId3"/></sheets></workbook>'],
+            ['xl/_rels/workbook.xml.rels', '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Target="worksheets/sheet3.xml"/></Relationships>'],
+            ['xl/worksheets/sheet1.xml', '<worksheet><sheetData><row><c t="s"><v>0</v></c></row></sheetData></worksheet>'],
+            ['xl/worksheets/sheet2.xml', '<worksheet><sheetData><row><c><v>42</v></c></row></sheetData></worksheet>'],
+            ['xl/worksheets/sheet3.xml', `<worksheet><!--${'x'.repeat(512)}--><sheetData><row><c t="inlineStr"><is><t>Inline label</t></is></c></row></sheetData></worksheet>`],
+            [sharedPath, `<sst><si><t>Shared label</t></si><!--${'x'.repeat(table === 'oversized' ? cap : cap - 256)}--></sst>`],
+        ]);
+        const archive = new DocumentArchive(bytes);
+        const read = vi.spyOn(archive, 'read');
+        const preview = await previewOffice('xlsx', archive);
+        const readsOfSharedTable = () => read.mock.calls.filter(([entry]) => entry.name === sharedPath);
+
+        if (table === 'oversized') {
+            const numeric = await preview.select('2');
+            expect(readsOfSharedTable()).toHaveLength(0);
+            expect(html(numeric)).toContain('<td>42</td>');
+            expect(await preview.select('1')).toEqual({ kind: 'unsupported' });
+        } else {
+            expect(html(await preview.select('1'))).toContain('<td>Shared label</td>');
+            expect(html(await preview.select('3'))).toContain('<td>Inline label</td>');
+            expect(readsOfSharedTable()).toHaveLength(1);
+        }
     });
 
     it('uses the PPTX presentation to order slides and projects slide text', async () => {
@@ -202,5 +288,32 @@ describe('mounted document preview', () => {
         expect(document).toMatch(/img-src [^;]*data:/);
         expect(document.match(/img-src [^;]*/)?.[0]).not.toContain('https:');
         expect(host.readOpenableContent).toHaveBeenCalledTimes(1);
+    });
+
+    it('opens EPUB chapters with commented CSS references, and a chapter whose picture is missing', async () => {
+        const image = 'cover';
+        const host = fileHost(zip([
+            ['META-INF/container.xml', '<container><rootfiles><rootfile full-path="Book/package.opf"/></rootfiles></container>'],
+            ['Book/package.opf', '<package><manifest><item id="good" href="good.xhtml" media-type="application/xhtml+xml"/><item id="bad" href="bad.xhtml" media-type="application/xhtml+xml"/><item id="style" href="page.css" media-type="text/css"/><item id="image" href="cover.png" media-type="image/png"/></manifest><spine><itemref idref="good"/><itemref idref="bad"/></spine></package>'],
+            ['Book/good.xhtml', '<html><head><link rel="stylesheet" href="page.css"/></head><body><h1>Chapter</h1></body></html>'],
+            ['Book/bad.xhtml', '<html><head><style>body{background:url(missing.png)}</style></head><body>Chapter</body></html>'],
+            ['Book/page.css', `/* @import "absent.css"; */
+                /* body { background: url('absent.png'); } */
+                h1::after { content: "/* url(ignored.png)"; }
+                h1 { background: url("cover.png"); }`],
+            ['Book/cover.png', image],
+        ]), 'epub');
+        const result = await readDocumentPreview(host, ref, withFormat('epub'));
+        if (result.status !== 'ready') throw new Error('Expected a ready preview');
+        const good = await result.preview.select(result.preview.parts[0].id);
+        const bad = await result.preview.select(result.preview.parts[1].id);
+        if (good.kind !== 'document' || bad.kind !== 'document') throw new Error('Expected EPUB chapters');
+
+        const document = buildArtifactHtmlDocumentV1(good.bundle);
+        const stylesheet = document.match(/href="data:text\/css;base64,([^"]+)"/)?.[1];
+        const css = Buffer.from(stylesheet ?? '', 'base64').toString('utf8');
+        expect(css).toContain(`url("data:image/png;base64,${Buffer.from(image).toString('base64')}")`);
+        expect(css).toContain('content: "/* url(ignored.png)"');
+        expect(buildArtifactHtmlDocumentV1(bad.bundle)).toMatch(/happier-bundle\.invalid\/Book\/missing\.png[^]*Chapter/);
     });
 });

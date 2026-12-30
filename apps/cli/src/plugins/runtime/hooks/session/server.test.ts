@@ -695,7 +695,7 @@ describe('startSessionHookServer', () => {
 
   it.each([
     { hookEventName: 'Stop', qualifiedExternalSession: false, route: '/hook/session-start' },
-    { hookEventName: 'SessionStart', qualifiedExternalSession: true, route: QUALIFIED_EXTERNAL_SESSION_HOOK_PATH },
+    { hookEventName: 'SessionStart', qualifiedExternalSession: true, route: `${QUALIFIED_EXTERNAL_SESSION_HOOK_PATH}/proof` },
   ])('fails open when $route accepts an observation and withholds its response', async ({
     hookEventName, qualifiedExternalSession, route,
   }) => {
@@ -962,6 +962,37 @@ describe('startSessionHookServer', () => {
     });
 
     expect(res.status).toBe(408);
+  });
+
+  it.each([true, false])('keeps a long permission window until approval or its deadline (approve: %s)', async approve => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const entered = Promise.withResolvers<AbortSignal>();
+    const answer = Promise.withResolvers<{ continue: true }>();
+    const timeoutMs = 30 * 24 * 60 * 60 * 1000;
+    try {
+      const server = await startTestHookServer({
+        onPermissionHook: (_payload, options) => {
+          const { signal } = options ?? {};
+          if (!signal) throw new Error('Missing permission hook signal');
+          entered.resolve(signal);
+          return answer.promise;
+        },
+        defaultPermissionHookResponse: buildDefaultPermissionHookResponse,
+        permissionRequestTimeoutMsForTool: () => timeoutMs,
+      });
+      servers.push(server);
+      const response = postPermissionHook({ port: server.port, body: { tool_name: 'Bash' } });
+      const signal = await entered.promise;
+      await vi.advanceTimersByTimeAsync(timeoutMs - 1);
+      expect(signal.aborted).toBe(false);
+      if (approve) answer.resolve({ continue: true });
+      else await vi.advanceTimersByTimeAsync(1);
+      await expect(response).resolves.toMatchObject({ status: approve ? 200 : 408 });
+      expect(signal.aborted).toBe(!approve);
+    } finally {
+      answer.resolve({ continue: true });
+      vi.useRealTimers();
+    }
   });
 
   it('does not time out an interactive tool when the per-tool resolver returns null', async () => {

@@ -179,7 +179,8 @@ describe('file Find destination memory', () => {
             commitNavigation = () => setNavigationCommitted(true);
             return <AppPaneProvider><Launch />{mounted ? <DestinationInstanceHost tabId="linked-tab"
                 ref={{ kind: 'session', params: { id: 'linked-chat', serverId } }} pathname="/session/linked-chat"
-                focused visible navigation={{ push() {}, replace() {}, back() {} }}>
+                focused={!retained || navigationCommitted || destinationInstance !== 'linked-tab'} visible
+                navigation={{ push() {}, replace() {}, back() {} }}>
                 <React.Suspense key={navigationCommitted ? 'reopened-linked-tab' : destinationInstance} fallback={<></>}><Transcript /></React.Suspense>
             </DestinationInstanceHost> : null}</AppPaneProvider>;
         }
@@ -209,8 +210,9 @@ describe('file Find destination memory', () => {
                 expect(model).toBe(previousModel);
                 expect(model.getSnapshot()).toMatchObject({ open: false, query: '' });
                 expect(screen.findByTestId('transcript-find')).toBeNull();
-                await screen.update(<Journey mounted destinationInstance="cancelled-reopen" />);
-                expect(model.getSnapshot()).toMatchObject({ open: false, query: '' });
+                await screen.update(<Journey mounted destinationInstance="later-reopen" />);
+                await act(async () => { await model.settled(); });
+                expect(model.getSnapshot()).toMatchObject({ open: true, query: message.text });
                 return;
             }
             expect(model.getSnapshot()).toMatchObject({ open: true, query: message.text, status: { kind: 'results', current: 1, total: 1 } });

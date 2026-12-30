@@ -1,3 +1,4 @@
+import { readWorkspaceTransferUnsupportedMessage } from '@/scm/workspace/workspaceTransferErrors';
 import { readProjectCloneSource } from './readProjectCloneSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { selectHostRequesterExecutionIdentity, isHostAgentIsolationPolicyUnread, isHostRequesterUnrestrictedOwner, isRequesterOwnWorkPlacedOnDaemonForHost,
@@ -6,7 +7,8 @@ import { selectHostRequesterExecutionIdentity, isHostAgentIsolationPolicyUnread,
 import { readSettledMachineIsolationPolicy } from '@/daemon/agentIsolation/sessionPreparation';
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
 import { readReservedSessionDirectoryName } from '@/session/creation/managedSessionDirectories';
-import { readRequesterAccountActionContext, type RetainedRequesterAccountCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRestrictedProjectCopyRequestRows, readRestrictedProjectCopySourceSeal,
+  type RetainedRequesterAccountCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { configuration } from '@/configuration';
 import type { preparePrivateProjectOpenCheckout, PrivateProjectCheckoutOpenRuntime } from './privateProjectOpenCheckout';
 import { randomUUID } from 'node:crypto';
@@ -52,6 +54,7 @@ import { materializeProjectCheckout } from './materializeProjectCheckout';
 import { prepareProjectSetup, type ProjectSetupPreparationInput } from '@/workspaces/projectSetup/projectSetupPreparation';
 import { projectNativeSystemIo } from '@/workspaces/projectSetup/projectNativeSystemIo';
 import { readProjectEffectiveDefinition } from '@/workspaces/projectSetup/projectEffectiveDefinition';
+import { readProjectManifest } from '@/workspaces/projectSetup/projectManifestFile';
 import { isProjectSecretRequirement } from '@/settings/secrets/secretReferenceOverlay';
 import { resolveProjectRequesterSecretInputs, type ProjectRequesterSecretRuntime } from '@/workspaces/projectSetup/projectSetupRequesterInputs';
 import { admitProjectSourceSelectionV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -115,15 +118,20 @@ function projectRefusal(code: string, error?: unknown): Extract<OpenProjectResul
   let refusal: Extract<OpenProjectResultV1, { kind: 'refused' }> = { kind: 'refused', code };
   if (error && typeof error === 'object') {
     const failure = normalizeActionExecutorThrownError(error, 'projects.open');
+    const message = readWorkspaceTransferUnsupportedMessage(error);
     const details = failure.details;
+    const checkoutDetails = isPluginError(error) && 'details' in error.data ? error.data.details : undefined;
+    const checkout = checkoutDetails && typeof checkoutDetails === 'object' && 'checkout' in checkoutDetails
+      && checkoutDetails.checkout && typeof checkoutDetails.checkout === 'object' ? checkoutDetails.checkout : error;
     const result = OpenProjectResultV1Schema.safeParse({ kind: 'refused', code,
+      ...(message === undefined ? {} : { message }),
       ...('details' in error && error.details && typeof error.details === 'object' && 'destinationReview' in error.details
         ? { destinationReview: error.details.destinationReview } : {}),
       failureCause: failure.failureCause,
       ...(details && typeof details === 'object' && 'kind' in details && details.kind === 'managedNative' && 'nativeCause' in details
         ? { nativeCause: details.nativeCause } : {}),
-      ...('retryNotBeforeMs' in error && error.retryNotBeforeMs !== undefined ? { retryNotBeforeMs: error.retryNotBeforeMs } : {}),
-      ...('remediation' in error && error.remediation !== undefined ? { remediation: error.remediation } : {}),
+      ...('retryNotBeforeMs' in checkout && checkout.retryNotBeforeMs !== undefined ? { retryNotBeforeMs: checkout.retryNotBeforeMs } : {}),
+      ...('remediation' in checkout && checkout.remediation !== undefined ? { remediation: checkout.remediation } : {}),
     });
     if (result.success && result.data.kind === 'refused') refusal = result.data;
   }
@@ -144,17 +152,23 @@ type ProjectRequester = Readonly<{
   credentials: StoredCredentials | null;
   externalAction?: NonNullable<Parameters<typeof callExactMachineRpc>[0]['externalAction']>;
   sessionProjectFiles?: true;
+  restrictedCopy?: true;
 }>;
 async function resolveProjectRequester(runtime: ProjectOpenRuntime, context: RpcHandlerContext, from?: 'own_computer'): Promise<ProjectRequester> {
   const fail = (code: string, reason: string): never => {
     throw Object.assign(new Error(code), { code, details: { reason, phase: 'requester_projection' } });
   };
   const admission = context.machineAdmission!;
+  const signedAuthorization = context.callerInputAuthorization;
+  if (signedAuthorization && readRestrictedProjectCopySourceSeal(signedAuthorization)) {
+    return { rows: { authorization: signedAuthorization, effectActionId: 'projects.open',
+      serverId: signedAuthorization.binding.serverIdentityId, signal: context.signal },
+      credentials: null, restrictedCopy: true };
+  }
   if (context.sessionProjectOpenRows) {
     return { rows: { ...context.sessionProjectOpenRows, signal: context.signal },
       credentials: context.sessionProjectOpenRows.credentials, sessionProjectFiles: true };
   }
-  const signedAuthorization = context.callerInputAuthorization;
   if (signedAuthorization) {
     const authorization = from === 'own_computer' ? signedAuthorization : await projectInstalledProjectOpenAuthorization({
       authorization: signedAuthorization, admission, installedAccountId: runtime.accountId,
@@ -286,13 +300,16 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
   try {
     context.signal.throwIfAborted();
     if (!await context.verifyMachineAdmissionCurrent()) return refused('machine_access_denied');
+    const restrictedCopy = Boolean(readRestrictedProjectCopySourceSeal(context.callerInputAuthorization));
+    if (restrictedCopy && (input.source.kind !== 'workspace' || input.materialization.kind !== 'sync'
+      || input.materialization.workspaceAction.kind !== 'copy_once' || input.materialization.targetManaged)) return refused('invalid_materialization');
     if (input.materialization.kind === 'sync' && input.materialization.targetManaged) {
       if (!runtime.materializeManagedProjectTarget) return refused('workspace_sync_unavailable');
       return await runtime.materializeManagedProjectTarget({ ...input, serverId: homeId }, context);
     }
     const requester = await resolveProjectRequester(authorityRuntime, context);
     assertProjectAccountRowsWritable(requester.rows);
-    const listProject = shouldListOpenedProject(requester, input);
+    const listProject = !requester.restrictedCopy && shouldListOpenedProject(requester, input);
     const sourceAddress = input.materialization.kind === 'attach' && input.source.kind === 'workspace'
       && input.source.checkout && isManagedWorkspaceRefV2(input.source.checkout)
       ? { ...input.source.checkout, serverId: homeId } : undefined;
@@ -389,13 +406,13 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
     const selectedFolder = input.source.kind === 'folder' ? input.source.path
       : input.source.kind === 'source' ? input.source.checkoutPath : undefined;
     // Where the owner turned isolation off, a guest's own Project opens on the daemon like their Agent runs.
-    const usesOwnerRoot = !agentCheckoutIdentity && (isHostRequesterUnrestrictedOwner(executionIdentity)
+    const usesOwnerRoot = !requester.restrictedCopy && !agentCheckoutIdentity && (isHostRequesterUnrestrictedOwner(executionIdentity)
       || isRequesterOwnWorkPlacedOnDaemonForHost(executionIdentity, runtime.readAgentIsolation)
       || selectedFolder !== undefined && input.materialization.kind === 'attach'
         && executionIdentity.requester.accountId === admission.custodianAccountId);
-    const ownerCloneAccount = usesOwnerRoot && input.materialization.kind === 'clone' ? input.materialization.gitAccount : undefined;
-    // Native Machine management does not grant access to the daemon Account's GitHub connection.
-    if (ownerCloneAccount && executionIdentity.requester.accountId !== runtime.accountId)
+    const directCloneAccount = usesOwnerRoot && input.materialization.kind === 'clone' ? input.materialization.gitAccount : undefined;
+    // A guest's native checkout can select credentials only inside their admitted SCM scope.
+    if (directCloneAccount && executionIdentity.requester.accountId !== runtime.accountId && custody.kind !== 'another_account')
       return refused(SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED);
     // Verified ingress admits this finite operation once. Its captured identity
     // remains local; cancellation and the native lifetime retire ongoing work.
@@ -469,31 +486,35 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
           && !(input.materialization.kind === 'attach' && (sourceWorkspaceRefId || selectedFolder !== undefined))
           && !(input.materialization.kind === 'sync' && sourceWorkspaceRefId && runtime.workspaceSyncAdapter?.preparePrivateExecution))
           return refused('workspace_private_checkout_required');
-        const requesterAccount = readRequesterAccountActionContext(context.callerInputAuthorization
+        const requesterAccount = requester.restrictedCopy ? undefined : readRequesterAccountActionContext(context.callerInputAuthorization
           ?? context.localActionContext?.externalActionExecutionAuthorization) ?? undefined;
-        if (privateSync) {
+        if (privateSync && !requester.restrictedCopy) {
           if (!credentials || !requesterAccount?.retainCustody) return refused('requester_authority_unavailable');
           retainedRequesterCustody = requesterAccount.retainCustody();
         }
         const privateRequest = input.materialization.kind === 'clone' && selector
           ? { ...input, source: { kind: 'repository' as const, selector }, ref, subdir }
           : (input.materialization.kind === 'attach' || input.materialization.kind === 'sync' || input.materialization.kind === 'worktree') && sourceWorkspaceRefId
-            ? { ...input, ...(input.source.kind === 'source' && input.source.checkoutPath !== undefined ? { subdir } : {}),
-              source: { kind: 'workspace' as const, workspaceId: sourceWorkspaceRefId } }
+            ? { ...input, ref, subdir, source: { kind: 'workspace' as const, workspaceId: sourceWorkspaceRefId } }
             : input.materialization.kind === 'attach' && selectedFolder !== undefined
               ? { ...input, subdir, source: { kind: 'folder' as const, path: selectedFolder } } : input;
         // The staged device row is provisional until the member approves its own destination.
-        const observedRefs = requester.rows.authorization?.requesterAccountProjection?.projectRequestRows?.sent.workspaceRefs;
+        const requestRows = readRestrictedProjectCopyRequestRows(requester.rows.authorization)
+          ?? requester.rows.authorization?.requesterAccountProjection?.projectRequestRows;
+        const observedRefs = requestRows?.sent.workspaceRefs;
         const privateRefs = deviceSnapshot ? snapshot.workspaceRefs.filter(ref => ref.id === sourceWorkspaceRefId
           || observedRefs?.some(observed => observed.id === ref.id)) : snapshot.workspaceRefs;
+        const syncTarget = input.materialization.kind === 'sync' ? { serverId: runtime.serverId,
+          machineId: runtime.machineId, rootPath: input.materialization.targetPath } : undefined;
+        const existingWorkspaceRefId = syncTarget ? resolveWorkspaceRefForMachineRoot(privateRefs, syncTarget)?.id : sourceWorkspaceRefId;
+        const stagedWorkspaceRefId = syncTarget && deviceSnapshot && existingWorkspaceRefId === undefined
+          ? resolveWorkspaceRefForMachineRoot(deviceSnapshot.workspaceRefs, syncTarget)?.id : undefined;
         privateCheckout = await preparePrivateProjectOpenCheckout({ runtime: runtime.privateCheckout!,
           ingress: context,
           admittedActionInput: input,
           requesterAccount, ...(retainedRequesterCustody ? { retainedRequesterCustody } : {}),
           request: privateRequest, requesterIdentity: executionIdentity, workspaceRefs: privateRefs,
-          existingWorkspaceRefId: input.materialization.kind === 'sync'
-            ? resolveWorkspaceRefForMachineRoot(privateRefs, { serverId: runtime.serverId,
-              machineId: runtime.machineId, rootPath: input.materialization.targetPath })?.id : sourceWorkspaceRefId,
+          existingWorkspaceRefId, stagedWorkspaceRefId,
           materializationKey, signal: context.signal,
           ...(agentCheckoutIdentity && input.materialization.kind === 'clone'
             ? { agentCheckoutName: basename(input.materialization.destinationParentPath),
@@ -514,8 +535,9 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
       const needsSyncMapping = input.materialization.kind === 'sync' && !managedCopySource
         && (input.materialization.workspaceAction.kind === 'copy_once' || input.materialization.workspaceAction.kind === 'create_relationship');
       const combinedPhysicalRead = !requester.rows.authorization && needsSyncMapping && Boolean(sourceRootPath);
-      const localCredentials = requester.rows.authorization?.requesterAccountProjection?.projectRequestRows ? await runtime.readCredentials() : null;
-      const children = await readWorkspaceSyncChildMachineFacts({ serverId: runtime.serverId,
+      const localCredentials = !requester.restrictedCopy && requester.rows.authorization?.requesterAccountProjection?.projectRequestRows
+        ? await runtime.readCredentials() : null;
+      const children = requester.restrictedCopy ? [] : await readWorkspaceSyncChildMachineFacts({ serverId: runtime.serverId,
         ...(localCredentials ? { localMachine: { machineId: runtime.machineId, credentials: localCredentials } } : {}),
         relationshipId: requester.rows.authorization?.binding.workspaceSyncAdmission?.relationshipId,
         serverHttpBaseUrl: runtime.serverHttpBaseUrl, ...(credentials ? { credentials } : {}),
@@ -547,7 +569,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         if (!managedCopySource && (action.kind === 'copy_once' || action.kind === 'create_relationship')) {
           const mappingPurpose = requester.rows.authorization ? 'admitted_mapping' as const : 'physical_sync' as const;
           // Reuse the already-read receiving Machine facts; only fetch a distinct remote source under admitted mapping.
-          const childMachines = combinedPhysicalRead || sourceMachineId === runtime.machineId
+          const childMachines = requester.restrictedCopy || combinedPhysicalRead || sourceMachineId === runtime.machineId
             ? children
             : [...await readWorkspaceSyncChildMachineFacts({ serverId: runtime.serverId,
               relationshipId: requester.rows.authorization?.binding.workspaceSyncAdmission?.relationshipId,
@@ -602,7 +624,23 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
           ...(syncTarget ? { targetWorkspaceRefId: syncTarget.id } : {}),
         } };
       }
-      if (privateSync && input.materialization.kind === 'sync' && sync && privateCheckout
+      if (requester.restrictedCopy && input.materialization.kind === 'sync' && sync && privateCheckout
+        && executionIdentity.kind === 'isolated') {
+        if (!remoteSyncSource || !sync.adapter.preparePrivateExecution) return refused('workspace_sync_unavailable');
+        const checkout = privateCheckout;
+        await sync.adapter.preparePrivateExecution({
+          input: { ...sync.request, action: input.materialization.workspaceAction, signal: context.signal,
+            targetWorkspaceRefId: checkout.prepared.workspaceRefId, targetRootPath: checkout.prepared.rootPath },
+          context, snapshot, executionIdentity,
+          accountRowsCustody: { serverId: runtime.serverId, accountId: admission.actorAccountId,
+            serverHttpBaseUrl: runtime.serverHttpBaseUrl, isCurrent: async () => !context.signal.aborted },
+          createNativeSync: ({ configuration, network }) => checkout.startSync(configuration, network),
+          assertTransferCurrent: async () => context.signal.throwIfAborted(),
+          // Open owns checkout readback and native disposal for this finite transfer.
+          release: async () => {},
+        });
+        privateSyncOperationId = sync.request.operationId;
+      } else if (privateSync && input.materialization.kind === 'sync' && sync && privateCheckout
         && credentials && retainedRequesterCustody && executionIdentity.kind === 'isolated') {
         const checkout = privateCheckout;
         const custody = retainedRequesterCustody;
@@ -668,7 +706,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
               details: { reason: 'workspace_private_checkout_required', phase: 'native_execution_admission' } });
           acceptedId = materialized.workspaceRef.id;
           created = materialized.created;
-          effectsIssued = true;
+          if (!requester.restrictedCopy) effectsIssued = true;
           return { ...current, workspaceRefs: scopedParent
             ? materialized.workspaceRefs.filter(ref => ref.id !== scopedParent.id) : materialized.workspaceRefs };
         }, context.signal, listProject ? {
@@ -735,7 +773,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         const sourceMaterialization = await (requester.rows.authorization
           ? runtime.callWorkspaceSource!({ machineId: remoteSyncSource, operationId: sync!.request.operationId,
             sourceWorkspace: admittedSyncSource!, request: input,
-            ...(copy && deviceSnapshot && requester.rows.authorization.requesterAccountProjection?.projectRequestRows
+            ...(copy && deviceSnapshot && (requester.restrictedCopy || requester.rows.authorization.requesterAccountProjection?.projectRequestRows)
               ? { copyTarget: publishedPreDispatch } : {}),
             context: { ...context, callerInputAuthorization: requester.rows.authorization } })
           : callExactMachineRpc({
@@ -770,10 +808,14 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         // A definite refusal can retire this Open's new row. An unconfirmed
         // transfer may still be using it, so a retry adopts that same identity.
         if (materialized.data.kind === 'refused') {
+          // A copy's Source returns a refusal only when it can rule out a copy effect.
+          if (copy) effectsIssued = effectsBeforeSource;
           confirmedSyncRefusal = true;
           await discardRefusedCopyTarget();
           return { ...refused(materialized.data.code, materialized.data.failureCause
-            ? { failureCause: materialized.data.failureCause } : undefined), ...(unavailableMachine ? { unavailableMachine } : {}) };
+            ? { failureCause: materialized.data.failureCause } : undefined),
+            ...(materialized.data.message === undefined ? {} : { message: materialized.data.message }),
+            ...(unavailableMachine ? { unavailableMachine } : {}) };
         }
         copyOnceBaseline = materialized.data.copyOnceBaseline;
         copyOnceExcludedPaths = materialized.data.copyOnceExcludedPaths;
@@ -803,7 +845,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
               admittedAction: authorization ? { authorization, input } : undefined, signal });
           },
         } : {}),
-        ...(ownerCloneAccount ? { cloneAccountSelection: { account: ownerCloneAccount,
+        ...(directCloneAccount ? { cloneAccountSelection: { account: directCloneAccount,
           operationId: acceptance?.operationId ?? context.localActionContext?.actionRequestId
             ?? context.transportRequestId ?? context.callerInputAuthorization?.binding.requestId } } : {}),
         onEffectsIssued: () => { effectsIssued = true; },
@@ -817,7 +859,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
       }) : undefined;
       if (checkout.repositoryIdentity) facts = { ...facts, repositoryIdentity: checkout.repositoryIdentity };
       let parentRootPath: string | undefined;
-      let noRepository = false;
+      let noRepository = checkout.noRepository === true;
       if (!privateCheckout && (input.materialization.kind === 'attach' || input.materialization.kind === 'worktree')) {
         const current = resolveWorkspaceRefForMachineRoot(snapshot.workspaceRefs, {
           serverId: runtime.serverId, machineId: runtime.machineId, rootPath: checkout.rootPath,
@@ -858,33 +900,42 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
       if (accepted.kind === 'unconfirmed') return outcomeUnknown(accepted.reason);
       const acceptedRef = accepted.ref;
       const workspace = workspaceAddressFromRefV1(acceptedRef);
-      if (!accepted.projectListed) await listOpenedProject(requester, acceptedRef, context.signal, listProject);
-      let setup: Opened['setup'];
-      try {
+      if (listProject && !accepted.projectListed) await listOpenedProject(requester, acceptedRef, context.signal, listProject);
+      let setup: Opened['setup'] = 'notRequired';
+      if (!requester.restrictedCopy) try {
         const projected = projectWorkspaceRefV1(acceptedRef);
         const association = { workspace: acceptedRef, project: { serverId: projected.serverId, projectId: projected.projectKey } };
-        // A declared secret is bound from the requester's own saved Secrets, as setup readiness binds it.
-        // An unreadable definition is left to the preparation owner, which reports its own refusal.
-        const definition = await readProjectEffectiveDefinition({ root: association.workspace.rootPath, account: requester.rows,
-          project: association.project, serverHttpBaseUrl: runtime.serverHttpBaseUrl, signal: context.signal }).catch(() => undefined);
-        const requirements = definition?.effectiveDefinition.effectiveManifest?.environmentVariables ?? [];
-        const projectRuntime = requirements.some(isProjectSecretRequirement)
-          ? await runtime.resolveProjectRuntime?.(context) : undefined;
-        const secrets = projectRuntime ? await resolveProjectRequesterSecretInputs(projectRuntime,
-          { project: association.project, requirements }, context.signal) : undefined;
-        const prepared = await prepareProjectSetup({ ...runtime.setupPreparation,
-          ...(definition ? { acceptedSetup: definition.acceptedSetup } : {}),
-          ...(secrets?.environmentBindings ? { environmentBindings: secrets.environmentBindings } : {}),
-          ...(secrets?.secretEnvironment ? { secretEnvironment: secrets.secretEnvironment } : {}),
-          requesterIdentity: executionIdentity,
-          approvalContext: context.localActionContext,
-          workspace: association.workspace, projectAssociation: association,
-          requester: { ...requester.rows, serverHttpBaseUrl: runtime.serverHttpBaseUrl }, purpose: 'setup',
-          ...(requester.rows.authorization && requester.credentials ? { requesterContentCredentials: requester.credentials } : {}),
-          nativeIo: runtime.setupPreparation?.nativeIo ?? projectNativeSystemIo,
-          platform: runtime.setupPreparation?.platform ?? { os: process.platform === 'win32' ? 'windows' : process.platform, arch: process.arch },
-          signal: context.signal,
-        });
+        const preparePassiveSetup = async () => {
+          // A declared secret is bound from the requester's own saved Secrets, as setup readiness binds it.
+          // An unreadable definition is left to the preparation owner, which reports its own refusal.
+          const repositoryRead = readProjectManifest({ root: association.workspace.rootPath });
+          const [repositorySnapshot, definition] = await Promise.all([
+            repositoryRead.catch(() => undefined),
+            readProjectEffectiveDefinition({ root: association.workspace.rootPath, account: requester.rows, repositorySnapshot: repositoryRead,
+              project: association.project, serverHttpBaseUrl: runtime.serverHttpBaseUrl, signal: context.signal }).catch(() => undefined),
+          ]);
+          const requirements = definition?.effectiveDefinition.effectiveManifest?.environmentVariables ?? [];
+          const projectRuntime = requirements.some(isProjectSecretRequirement)
+            ? await runtime.resolveProjectRuntime?.(context) : undefined;
+          const secrets = projectRuntime ? await resolveProjectRequesterSecretInputs(projectRuntime,
+            { project: association.project, requirements }, context.signal) : undefined;
+          return await prepareProjectSetup({ ...runtime.setupPreparation, repositorySnapshot,
+            ...(definition ? { acceptedSetup: definition.acceptedSetup } : {}),
+            ...(secrets?.environmentBindings ? { environmentBindings: secrets.environmentBindings } : {}),
+            ...(secrets?.secretEnvironment ? { secretEnvironment: secrets.secretEnvironment } : {}),
+            requesterIdentity: executionIdentity,
+            approvalContext: context.localActionContext,
+            workspace: association.workspace, projectAssociation: association,
+            requester: { ...requester.rows, serverHttpBaseUrl: runtime.serverHttpBaseUrl }, purpose: 'setup',
+            ...(requester.rows.authorization && requester.credentials ? { requesterContentCredentials: requester.credentials } : {}),
+            nativeIo: runtime.setupPreparation?.nativeIo ?? projectNativeSystemIo,
+            platform: runtime.setupPreparation?.platform ?? { os: process.platform === 'win32' ? 'windows' : process.platform, arch: process.arch },
+            signal: context.signal,
+          });
+        };
+        const prepared = privateCheckout
+          ? await privateCheckout.readProject(preparePassiveSetup)
+          : await preparePassiveSetup();
         // The preparation owner already matched the saved completion against this checkout and its current inputs.
         if (prepared.kind === 'notRequired' || (prepared.kind === 'prepared' && prepared.previousSuccess)) {
           setup = 'notRequired';
@@ -920,7 +971,8 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
     if (isPluginError(error) && error.data.failureCause?.phase === 'project_open.checkout_ref') return refused(error.code, error);
     if (error instanceof WorkspaceSyncPreparationRefusal && !context.signal.aborted) {
       confirmedSyncRefusal = true;
-      return refused(error.code, error.cause);
+      return { ...refused(error.code, error.cause),
+        ...('effectAttempted' in error && error.effectAttempted === false ? { effectAttempted: false } : {}) };
     }
     // Raised while materializing, before any Account row is submitted: the checkout is kept and nothing else
     // happened, so the outcome is known even though the clone ran.
@@ -963,10 +1015,10 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
 export async function materializeProjectSyncOnSource(input: OpenProjectInputV1, runtime: ProjectOpenRuntime, context?: RpcHandlerContext): Promise<ProjectOpenSyncMaterializationResultV1> {
   // The wire settlement carries the code and, unchanged, a typed cause its owner attached.
   const refused = (code: string, error?: unknown): ProjectOpenSyncMaterializationResultV1 => {
-    projectRefusal(code, error);
+    const { message } = projectRefusal(code, error);
     const cause = error && typeof error === 'object' && 'failureCause' in error
       ? ActionFailureCauseV1Schema.safeParse(error.failureCause) : null;
-    return { kind: 'refused', code, ...(cause?.success ? { failureCause: cause.data } : {}) };
+    return { kind: 'refused', code, ...(message === undefined ? {} : { message }), ...(cause?.success ? { failureCause: cause.data } : {}) };
   };
   const homeId = await resolveServerProfileHomeIdentityId(runtime.serverId);
   if (!homeId || !await isServerProfileHomeIdentity(runtime.serverId, input.serverId)) return refused('target_mismatch');

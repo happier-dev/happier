@@ -109,7 +109,7 @@ async function arrangeHomes(saved = [profile('srv_server_1', activeUrl)], active
 }
 function response(data: Record<string, unknown>, actionIdentifier = Notifications.DEFAULT_ACTION_IDENTIFIER): Notifications.NotificationResponse {
     return { actionIdentifier, notification: { date: 1, request: { identifier: 'notification-1', trigger: null, content: {
-        title: null, subtitle: null, body: null, categoryIdentifier: null, sound: null, data,
+        title: null, subtitle: null, body: null, categoryIdentifier: null, sound: null, threadIdentifier: null, data,
     } } } };
 }
 async function renderNotification(data: Record<string, unknown>, actionIdentifier = Notifications.DEFAULT_ACTION_IDENTIFIER) {

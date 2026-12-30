@@ -8,6 +8,7 @@ import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentat
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { RemoteViewerControlBar } from '@/components/stream/RemoteViewerControlBar';
 import { SessionCockpitBottomChromeHeightContext } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { PhoneFloatingChromeFixture } from '@/dev/testkit/fixtures/phoneFloatingChromeFixture';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { LiveStreamInputLayer } from '@/components/stream/LiveStreamInputLayer';
 import { BrowserPresenceCapsule } from '@/components/browser/copresence/BrowserPresenceCapsule';
@@ -36,7 +37,13 @@ vi.mock('react-native', async () => {
   // Image sizing is a platform boundary; retain the real viewer and input geometry.
   return createReactNativeWebMock({
     Image: Object.assign(
-      (props: Record<string, unknown>) => React.createElement('Image', props),
+      (props: Record<string, unknown>) => {
+        const { source, onLoad } = props as { source?: { uri: string }; onLoad?: (event: unknown) => void };
+        React.useLayoutEffect(() => {
+          onLoad?.({ nativeEvent: { source: { width: 800, height: 600, uri: 'image' } } });
+        }, [source?.uri, onLoad]);
+        return React.createElement('Image', props);
+      },
       {
         getSize: (
           _url: string,
@@ -150,9 +157,10 @@ it.each([
     ...previous.settings.voice, visual: { ...previous.settings.voice.visual, observationMode: 'live_watch' },
   } } });
   const screen = await renderScreen(<App viewer />);
+  let started: Promise<string | null> | undefined;
   try {
     await vi.waitFor(() => expect(admissions).toHaveLength(1));
-    await act(async () => startComputerRegionWatch(feature.regionWatch, binding, stream));
+    await act(() => { started = startComputerRegionWatch(feature.regionWatch, binding, stream); });
     await vi.waitFor(() => expect(admissions).toHaveLength(2));
     const activeStream = admissions[1]!;
     expect(deliveries.size).toBe(1);
@@ -181,6 +189,7 @@ it.each([
       return { gate, started, finished };
     }
     await relay(1, baseline);
+    await expect(started).resolves.toBeNull();
     await vi.waitFor(() => expect(readbacks).toEqual([4 * 4 * 4]));
     await act(async () => screen.update(<App viewer={false} />));
     for (const [index, changed] of cornerFrames.entries()) {
@@ -200,12 +209,13 @@ it.each([
     await vi.waitFor(() => expect(feature.regionWatch.read(binding)).toMatchObject({ status: 'unavailable', code: 'region_geometry_changed' }));
     expect(readbacks.slice(-2)).toEqual([4 * 4 * 4, 6 * 6 * 4]);
 
-    await act(async () => startComputerRegionWatch(feature.regionWatch, binding, stream));
+    await act(() => { started = startComputerRegionWatch(feature.regionWatch, binding, stream); });
     await vi.waitFor(() => expect(admissions).toHaveLength(3));
     const cancelling = holdNextDecode();
     await relay(1, baseline, admissions[2]);
     await cancelling.started.promise;
     await act(async () => feature.stopWatching(binding));
+    await expect(started).resolves.toBe('tool_cancelled');
     cancelling.gate.resolve();
     await act(async () => cancelling.finished.promise);
     expect(feature.regionWatch.read(binding)).toMatchObject({ status: 'stopped' });
@@ -214,10 +224,11 @@ it.each([
 
     await act(async () => screen.update(<></>));
     await act(async () => screen.update(<App viewer={false} />));
-    await act(async () => startComputerRegionWatch(feature.regionWatch, binding, stream));
+    await act(() => { started = startComputerRegionWatch(feature.regionWatch, binding, stream); });
     await vi.waitFor(() => expect(admissions).toHaveLength(4));
     const previousReadbacks = readbacks.length;
     await relay(1, cornerFrames[0]!, admissions.at(-1));
+    await expect(started).resolves.toBeNull();
     await vi.waitFor(() => expect(readbacks.slice(previousReadbacks)).toEqual([64]));
     expect(feature.regionWatch.read(binding)).toEqual({ kind: 'region', status: 'watching' });
     await relay(2, cornerFrames[1]!, admissions.at(-1));
@@ -264,6 +275,43 @@ function pictureStage(screen: Awaited<ReturnType<typeof renderScreen>>) {
 }
 
 describe('ComputerScreenViewer', () => {
+  it('maps input to the newly displayed frame when a shared window resizes', async () => {
+    const send = vi.fn();
+    const target = (lastFrameUrl: string) => <ComputerScreenViewer {...props({
+      presence: { kind: 'human', controlEpoch: 1, interruptedCompletion: null },
+      stream: { machineName: 'machine', input: { sourceId: 'source', streamId: 'stream', send },
+        playerState: { phase: 'playing', selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg',
+          lastFrameUrl, decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0 } },
+    })} />;
+    const screen = await renderScreen(target('data:image/jpeg;base64,AQID'));
+    try {
+      await act(async () => pictureStage(screen).props.onLayout({ nativeEvent: { layout: { width: 400, height: 300 } } }));
+      const imageLoaded = (cssWidth: number, cssHeight: number) => act(async () => {
+        const source = { width: cssWidth * PixelRatio.get(), height: cssHeight * PixelRatio.get() };
+        screen.findHostByTestId('v-player-frame')!.props.onLoad?.({ nativeEvent: { source } });
+      });
+      const picture = () => StyleSheet.flatten(screen.findHostByTestId('v-picture')!.props.style);
+      await imageLoaded(400, 300);
+      expect(picture()).toMatchObject({ left: 0, top: 0, width: 400, height: 300 });
+      const click = (x: number, y: number) => act(async () => {
+        const input = screen.findHostByTestId('v-input-capture')!;
+        input.props.onFocus();
+        input.props.onResponderStart({ nativeEvent: { locationX: x, locationY: y, timestamp: 1 } });
+        input.props.onResponderRelease({ nativeEvent: { locationX: x, locationY: y, timestamp: 2 } });
+      });
+      const tap = expect.objectContaining({ kind: 'tap', x: 0.25, y: 0.5 });
+      await click(100, 150);
+      await vi.waitFor(() => expect(send).toHaveBeenCalledWith(tap));
+      send.mockClear();
+      await screen.update(target('data:image/jpeg;base64,BAUG'));
+      await imageLoaded(400, 150);
+      expect(picture()).toMatchObject({ left: 0, top: 75, width: 400, height: 150 });
+      await click(100, 25);
+      await click(100, 150);
+      await vi.waitFor(() => expect(send.mock.calls.map(([event]) => event).filter(event => event.kind === 'tap')).toEqual([tap]));
+    } finally { await screen.unmount(); }
+  });
+
   it('uses the existing annotation palette over a held picture and leaves no live input surface beneath it', async () => {
     const { AnnotatorPalette } = await import('@/components/ui/media/annotation/AnnotatorPalette');
     const send = vi.fn();
@@ -339,10 +387,14 @@ describe('ComputerScreenViewer', () => {
     expect(onRefresh).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, 'phone'] as const)('offers a soft keyboard only on phone surfaces (size=%s)', async size => {
+  it.each([
+    // A Machine's page and a Session's floating picture are not phone-sized panes, yet a phone shows them.
+    { compact: true, size: undefined }, { compact: true, size: 'pane' }, { compact: true, size: 'phone' },
+    { compact: false, size: undefined }, { compact: false, size: 'details' },
+  ] as const)('offers a soft keyboard on a phone whichever host shows it (compact=$compact, size=$size)', async ({ compact, size }) => {
     pointer.coarse = true;
     const screen = await renderScreen(<SurfaceStateSizeProvider size={size}>
-      <ComputerScreenViewer {...props({ presence: { kind: 'human', controlEpoch: 1, interruptedCompletion: null },
+      <ComputerScreenViewer {...props({ compact, presence: { kind: 'human', controlEpoch: 1, interruptedCompletion: null },
         stream: { machineName: 'machine', input: { sourceId: 'computer-source', streamId: 'stream', send: vi.fn() },
           playerState: { phase: 'playing', selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg',
             lastFrameUrl: 'data:image/jpeg;base64,AQID', decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0 } } })} />
@@ -350,7 +402,7 @@ describe('ComputerScreenViewer', () => {
     await act(async () => pictureStage(screen).props.onLayout({ nativeEvent: { layout: { width: 800, height: 600 } } }));
     try {
       const keyboard = screen.root.findByType(RemoteViewerControlBar).props.actions.keyboard;
-      if (size === 'phone') {
+      if (compact) {
         expect(keyboard).toMatchObject({ available: true, showKeyboard: expect.any(Function), hideKeyboard: expect.any(Function) });
         expect(screen.findByTestId('v-input-controls-keyboard')?.props.disabled).toBe(false);
       } else {
@@ -759,6 +811,32 @@ describe('ComputerScreenViewer', () => {
     expect(use.agentNote).toBeUndefined();
   });
 
+  it('says in its bar what the person allowed, and names what a stop is letting go of (lab computer LV, K)', async () => {
+    const screen = await renderScreen(<ComputerScreenViewer {...props({ access: 'use', presence: { kind: 'stopping', controlEpoch: 1 } })} />);
+    expect(screen.findByTestId('v-access')).toBeTruthy();
+    expect(screen.getTextContent()).toContain('computerUse.presentation.canSeeAndUse');
+    expect(screen.getTextContent()).toContain('computerUse.presentation.stoppingDetail');
+    await screen.update(<ComputerScreenViewer {...props({ access: 'see' })} />);
+    expect(screen.getTextContent()).toContain('computerUse.presentation.canSee');
+    expect(screen.getTextContent()).not.toContain('computerUse.presentation.canSeeAndUse');
+    // A phone's bar keeps its room for the window and the Machine.
+    await screen.update(<ComputerScreenViewer {...props({ access: 'use', compact: true })} />);
+    expect(screen.findByTestId('v-access')).toBeNull();
+  });
+
+  it('shows the key that takes control only where there is a keyboard', async () => {
+    vi.stubGlobal('window', { matchMedia: globalThis.matchMedia, addEventListener: () => {}, removeEventListener: () => {} });
+    try {
+      const screen = await renderScreen(<ComputerScreenViewer {...props({ access: 'use' })} />);
+      expect(screen.findByTestId('v-presence-take-control')).toBeTruthy();
+      expect(screen.getTextContent()).toContain('Esc');
+      pointer.coarse = true;
+      const phone = await renderScreen(<ComputerScreenViewer {...props({ access: 'use', compact: true })} />);
+      expect(phone.findByTestId('v-presence-take-control')).toBeTruthy();
+      expect(phone.getTextContent()).not.toContain('Esc');
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('never says the window closed when the stream stopped on a failure: it says it is unavailable and retries', async () => {
     const onRetry = vi.fn();
     const stopped = (reasonCode?: string) =>
@@ -788,8 +866,12 @@ describe('ComputerScreenViewer', () => {
     await failed.pressByTestIdAsync('v-unavailable-card-action');
     expect(onRetry).toHaveBeenCalledTimes(1);
 
+    expect(failed.findByTestId('v-presence-frame')).toBeTruthy();
+
     const ended = await renderScreen(<ComputerScreenViewer {...stopped()} />);
     expect(ended.findByTestId('v-ended')).toBeTruthy();
+    // Nobody controls a window that is gone (lab computer ST).
+    expect(ended.findByTestId('v-presence-frame')).toBeNull();
   });
 
   it('keeps the last picture dimmed with its time and a way to retry while the stream is paused', async () => {
@@ -1056,8 +1138,8 @@ describe('ComputerScreenViewer', () => {
             machineName: 'mac-vm-1',
             playerState: {
               phase: 'playing',
-              selectedCodec: null,
-              activeRenderer: null,
+              selectedCodec: 'image.mjpeg',
+              activeRenderer: 'mjpeg',
               lastFrameUrl: 'blob:frame',
               avccChunks: [],
               lastFrameAtMs: Date.now(),
@@ -1112,6 +1194,13 @@ describe('ComputerScreenViewer', () => {
     };
     expect(await reservedBy('bar')).toBe(84);
     expect(await reservedBy('none')).toBe(0);
+  });
+
+  it('ends above the Voice bar that floats over the phone tab bar', async () => {
+    const screen = await renderScreen(
+      <PhoneFloatingChromeFixture bar={56} voice={70}><ComputerScreenViewer {...props({ chrome: 'bar' })} /></PhoneFloatingChromeFixture>,
+    );
+    expect(StyleSheet.flatten(screen.findHostByTestId('v')!.props.style).paddingBottom).toBe(126);
   });
 });
 

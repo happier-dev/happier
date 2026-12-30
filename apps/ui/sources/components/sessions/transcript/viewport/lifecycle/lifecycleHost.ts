@@ -767,9 +767,10 @@ function resolveNativePassiveScrollObservationPlan(
     input: TranscriptLifecycleHostNativeScrollObservationInput,
     planNativeUserScrollTakeover: NativeUserScrollTakeoverPlanner,
 ): NativePassiveScrollObservationPlan {
+    // Passive movement needs physical geometry even when the rendered edge is not the live tail.
     const shouldRecordPassiveUnpinnedMovement = shouldRecordNativePassiveUnpinnedMovement({
         configuredBottomDistanceNoiseFloorPx: input.configuredBottomDistanceNoiseFloorPx,
-        distanceFromBottom: input.distanceFromLiveTailPx,
+        distanceFromBottom: input.distanceFromLiveTailForReleasePx,
         hasNativeContentMeasurement: input.hasNativeContentMeasurement,
         hasNativeInitialViewportApplied: input.hasNativeInitialViewportApplied,
         isWeb: false,
@@ -779,7 +780,7 @@ function resolveNativePassiveScrollObservationPlan(
     const shouldIgnorePassiveScroll = shouldIgnoreNativePassiveViewportScroll({
         configuredBottomDistanceNoiseFloorPx: input.configuredBottomDistanceNoiseFloorPx,
         currentSessionId: input.sessionId,
-        distanceFromBottom: input.distanceFromLiveTailPx,
+        distanceFromBottom: input.distanceFromLiveTailForReleasePx,
         entryViewportSessionId: input.sessionEntrySessionId ?? null,
         entryViewportShouldFollowBottom: input.sessionEntryShouldFollowBottom ?? null,
         hasNativeContentMeasurement: input.hasNativeContentMeasurement,

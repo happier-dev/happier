@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import axios from 'axios';
 import { AccountSettingsSchema, FeaturesResponseSchema, ProviderSettingsV1Schema, SessionModelSelectionV1Schema,
   formatSharedSavedSecretRefV1, splitProviderSettingsV1 } from '@happier-dev/protocol';
-import { sealSavedSecretResourceRecipientEnvelopeV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1 } from '@happier-dev/protocol/testing/savedSecretResourceRecipientEnvelopeFixture';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionExecutionAuthorizationV1Schema,
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -62,6 +63,7 @@ import { executeExternalAction } from '../externalActions/executeExternalAction'
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -327,7 +329,7 @@ it.each([
       ).publicKey;
       const resourceDataKey = randomBytes(32);
       encryptedResource = { resourceId, encryptionMode: 'e2ee',
-        recipientEnvelope: sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey,
+        recipientEnvelope: sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1({ resourceDataKey,
           recipientContentPublicKey, randomBytes }),
         storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey, randomBytes,
           content: { v: 1, kind: 'apiKey', name: 'Model load', value: secretValue } }),
@@ -606,7 +608,7 @@ it.each([
           invocation: operation === 'load' ? { ...invocation, selectedProviderConnection } : invocation,
           transportMaterial: transport.material,
         });
-        const outcome = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization,
+        const outcome = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, executionAuthorization: authorization,
           principal: { accountId: binding.accountId, authentication, authority: 'account_automation', sessionActionOrigin },
           currentMachineId: fixture.machineId, currentAccountId: 'worker-b', currentServerId: homeId,
           currentServerHttpBaseUrl: endpoint, currentInstallationId: installation.installationId,
@@ -775,7 +777,7 @@ it.each([
           credentials: encryptedRequester ? await encodeRequesterCredentials(encryptedRequester) : { token: requesterToken },
           ...(transport ? { invocation, transportMaterial: transport.material } : {}),
         });
-      const outcome = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization,
+      const outcome = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, executionAuthorization: authorization,
         principal: { accountId: binding.accountId, authentication, authority: readExternalActionBindingAuthority(root.binding) }, surface,
         currentMachineId: fixture.machineId, currentAccountId: 'worker-b', currentServerId: homeId,
         currentServerHttpBaseUrl: endpoint, currentInstallationId: installation.installationId,
@@ -883,7 +885,7 @@ it.each([
       if (exactRestart) {
         const ingress = host.runtime.externalActionIngressOwner!;
         const verifiedTargets: string[] = [];
-        const execution = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization,
+        const execution = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, executionAuthorization: authorization,
           principal: { accountId: root.binding.accountId, authentication, authority: 'present_user' },
           currentMachineId: fixture.machineId, currentAccountId: 'worker-b', currentServerId: homeId,
           currentServerHttpBaseUrl: endpoint, currentInstallationId: installation.installationId,

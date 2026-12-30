@@ -6,7 +6,7 @@ import {
   formatRealIntegrationSkipMessage,
   resolveIntegrationRunPlan,
 } from './utils/test/integration_test_runner.mjs';
-import { runStackTestFiles } from './utils/test/test_process.mjs';
+import { runStackTestFiles, withPackageSources } from './utils/test/test_process.mjs';
 import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import { createTestTempDirectory } from '../../../scripts/testing/process/temporaryDirectories.mjs';
 import { resolveSignalExitCode } from '../../../scripts/testing/process/managedChildLifecycle.mjs';
@@ -24,16 +24,12 @@ async function main() {
 
   const { regular, real, runReal } = resolveIntegrationRunPlan(testFiles, process.env);
   const repoDir = fileURLToPath(new URL('../../../', import.meta.url));
-  const loader = new URL('../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url);
   const temporary = createTestTempDirectory('happier-stack-integration-');
   try {
-    const testEnv = sanitizeStackTestRunnerEnv(process.env, {
+    const testEnv = withPackageSources(sanitizeStackTestRunnerEnv(process.env, {
       isolatedStackRoot: temporary.root,
       repoDir,
-    });
-    testEnv.NODE_OPTIONS = [testEnv.NODE_OPTIONS, '--conditions=happier-source', `--import=${loader.href}`]
-      .filter(Boolean).join(' ');
-    testEnv.TSX_TSCONFIG_PATH = fileURLToPath(new URL('../../cli/tsconfig.json', import.meta.url));
+    }));
     // Keep each opted-in real fixture in its own test process.
     const batches = [...(regular.length ? [regular] : []), ...(runReal ? real.map(file => [file]) : [])];
     for (const files of batches) {

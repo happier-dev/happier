@@ -11,6 +11,7 @@ import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { PendingNavigationSettledNotice } from '@/components/sessions/pendingNavigation/PendingNavigationSettledNotice';
 import { installWorkflowRendererCommonModuleMocks } from './workflowRendererTestHelpers';
 import { listPendingRequestListsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
+import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -169,8 +170,8 @@ describe('AskUserQuestionView legacy request-kind fallback', () => {
         });
         const screen = await renderScreen(wrapWithSessionTranscriptSource(
             <ExitPlanToolView {...makeToolViewProps(tool, { sessionId: 's1', messageId: 'message-1' })} />, source,
-        ), { wrapper: PaneWrapper, createNodeMock: (element) => hasHostTestId(element, 'exit-plan-approve') ? { focus } : null });
-        expect(screen.findHostByTestId('exit-plan-approve')).toBeTruthy();
+        ), { wrapper: PaneWrapper, createNodeMock: (element) => hasHostTestId(element, 'plan-card-start') ? { focus } : null });
+        expect(screen.findHostByTestId('plan-card-start')).toBeTruthy();
         expect(focus).toHaveBeenCalledOnce();
         expect(respondToPermission).not.toHaveBeenCalled();
     });
@@ -237,6 +238,43 @@ describe('AskUserQuestionView legacy request-kind fallback', () => {
         expect(screen.findHostByTestId('ask-user-question.freeform:0')).toBeNull();
         expect(screen.findHostByTestId('ask-user-question.submit')).toBeNull();
         expect(screen.findHostByTestId('ask-user-question.dismiss')).toBeNull();
+    });
+
+    it('explains why the owner can only read a pending question in an encrypted historical session', async () => {
+        const tool = makeToolCall({
+            name: 'AskUserQuestion',
+            state: 'running',
+            input: { questions: [{ id: 'answer', question: 'Describe it', selection: 'text', required: true }] },
+            permission: { id: 'question-1', status: 'pending' },
+        });
+        const session = createSessionFixture({
+            id: 's1',
+            active: true,
+            encryptionMode: 'e2ee',
+            agentState: { requests: { 'question-1': { tool: 'AskUserQuestion', arguments: {}, createdAt: 1 } } },
+        });
+        const question = (historicalContentReadOnly: boolean) => wrapWithSessionTranscriptSource(
+            <AskUserQuestionView {...makeToolViewProps(tool, { sessionId: session.id })} />,
+            createTestSessionTranscriptSource({
+                sessionId: session.id,
+                interaction: deriveTranscriptInteractionFromSession({
+                    ...session, historicalContentReadOnly: historicalContentReadOnly ? true : undefined,
+                }),
+                agentState: session.agentState,
+                actions: { answerUserAction: async () => {}, respondToPermission: async () => {}, abort: async () => {}, submitMessage: async () => {} },
+            }),
+        );
+
+        const screen = await renderScreen(question(false), { wrapper: PaneWrapper });
+        expect(screen.findHostByTestId('ask-user-question.freeform:0')?.props.editable).toBe(true);
+
+        await screen.update(question(true));
+
+        expect(screen.findHostByTestId('ask-user-question.question:0')).toBeTruthy();
+        expect(screen.findHostByTestId('ask-user-question.freeform:0')?.props.editable).toBe(false);
+        const renderedText = screen.getTextContent();
+        expect(renderedText).toContain('This session was created with encryption on and can only be read now.');
+        expect(renderedText).not.toContain('Only people who can edit this session can answer.');
     });
 
     it('allows submitting when the matching legacy request omits kind', async () => {

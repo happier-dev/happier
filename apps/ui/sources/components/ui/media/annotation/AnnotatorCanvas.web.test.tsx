@@ -11,6 +11,52 @@ installPopoverCommonModuleMocks({ reactNative: async () => await vi.importActual
 const { createImageAnnotator } = await import('./annotatorStore');
 const { AnnotatorCanvas } = await import('./AnnotatorCanvas.web');
 
+describe('numbered comment Escape in a media stage scope', () => {
+  it.each([false, true])('cancels the focused note before the stage handles Escape (other changes: %s)', async (dirty) => {
+    const { AnnotatorSteps } = await import('./AnnotatorSteps');
+    const { ESCAPE_LAYER_PRIORITIES, EscapeLayerProvider, useEscapeLayer } = await import('@/keyboard/escape');
+    const source = { uri: 'blob:note-picture', width: 1000, height: 500, scale: 1 };
+    const mark = { id: 'step', kind: 'step', at: { x: 20, y: 30 }, color: 'red', size: 'm', note: 'Original' } as const;
+    const annotator = createImageAnnotator({ source, initial: { v: 1, image: source, marks: [mark] } });
+    if (dirty) annotator.apply([{ kind: 'mark.add', mark: { ...mark, id: 'another-step' } }]);
+    const dismiss = vi.fn();
+    const askToDiscard = vi.fn();
+    function Stage() {
+      const layer = useEscapeLayer({
+        priority: ESCAPE_LAYER_PRIORITIES.modal,
+        allowEditableTarget: true,
+        onEscape: () => (annotator.store.getState().history.undo.length > 0 ? askToDiscard() : dismiss()),
+      });
+      return <EscapeLayerProvider layer={layer}><AnnotatorSteps annotator={annotator} presentation="panel" /></EscapeLayerProvider>;
+    }
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const escape = (target: EventTarget) => act(() => { target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
+    try {
+      act(() => root.render(<Stage />));
+      const field = host.querySelector<HTMLTextAreaElement>('[data-testid="annotator-step-note-1"]')!;
+      act(() => field.focus());
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'Uncommitted');
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(field.value).toBe('Uncommitted');
+      escape(field);
+      expect(dismiss).not.toHaveBeenCalled();
+      expect(askToDiscard).not.toHaveBeenCalled();
+      expect(document.activeElement).not.toBe(field);
+      expect(field.value).toBe('Original');
+      escape(document.body);
+      expect(dismiss).toHaveBeenCalledTimes(dirty ? 0 : 1);
+      expect(askToDiscard).toHaveBeenCalledTimes(dirty ? 1 : 0);
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+});
+
 /** jsdom has no PointerEvent; the canvas reads the fields a browser's pointer event carries. */
 function pointer(type: string, x: number, y: number, shiftKey = false, pointerType = 'mouse') {
   const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y, shiftKey });
@@ -153,6 +199,26 @@ describe('AnnotatorCanvas (web)', () => {
     if (tool === 'highlighter') expect((path as SVGElement).style.mixBlendMode).toBe('multiply');
   });
 
+  it.each(['arrow', 'rectangle', 'freehand'] as const)('leaves a released %s as the hand drew it, with nothing replayed', (tool) => {
+    const { annotator, svg } = mounted;
+    const animated: Element[] = [];
+    // jsdom has neither Web Animations nor path measuring.
+    const element = SVGElement.prototype as Partial<SVGElement> & { getTotalLength?: () => number };
+    element.animate = function (this: SVGElement) { animated.push(this); return { onfinish: null, cancel() {} } as unknown as Animation; } as unknown as SVGElement['animate'];
+    element.getTotalLength = () => 240;
+    try {
+      act(() => annotator.setTool(tool));
+      act(() => { svg.dispatchEvent(pointer('pointerdown', 100, 100)); });
+      act(() => { svg.dispatchEvent(pointer('pointermove', 160, 130)); });
+      act(() => { svg.dispatchEvent(pointer('pointerup', 200, 150)); });
+      const mark = annotator.store.getState().document.marks[0]!;
+      expect(animated.filter(node => node.closest(`[data-mark-id="${mark.id}"]`))).toEqual([]);
+    } finally {
+      delete element.animate;
+      delete element.getTotalLength;
+    }
+  });
+
   it('draws in the DOM with no store publication per move, then commits one selected mark', () => {
     const { annotator, publishes, svg } = mounted;
     act(() => annotator.setTool('arrow'));
@@ -200,6 +266,30 @@ describe('AnnotatorCanvas (web)', () => {
     expect(history.undo.length).toBe(undoBefore + 1);
   });
 
+  it('drags the top arrow before a later blur and can still select the top blur', () => {
+    const { annotator, svg } = mounted;
+    const back = { id: 'back', kind: 'arrow', from: { x: 100, y: 100 }, to: { x: 300, y: 100 }, color: 'red', size: 'm' } as const;
+    const front = { ...back, id: 'front' };
+    const blur = { id: 'blur', kind: 'blur', rect: { x: 100, y: 70, width: 200, height: 90 }, size: 'm' } as const;
+    const topBlur = { ...blur, id: 'top-blur' };
+    act(() => {
+      annotator.apply([back, front, blur, topBlur].map(mark => ({ kind: 'mark.add', mark })));
+      annotator.setTool('select');
+    });
+    act(() => svg.dispatchEvent(pointer('pointerdown', 180, 100)));
+    act(() => svg.dispatchEvent(pointer('pointermove', 200, 125)));
+    act(() => svg.dispatchEvent(pointer('pointerup', 200, 125)));
+    expect(annotator.store.getState().document.marks).toEqual([
+      back,
+      { ...front, from: { x: 120, y: 125 }, to: { x: 320, y: 125 } },
+      blur,
+      topBlur,
+    ]);
+    act(() => svg.dispatchEvent(pointer('pointerdown', 270, 75)));
+    act(() => svg.dispatchEvent(pointer('pointerup', 270, 75)));
+    expect(annotator.store.getState().selection).toBe(topBlur.id);
+  });
+
   it('places a text label, adds no history while typing, and commits once', () => {
     const { annotator, host, svg } = mounted;
     act(() => annotator.setTool('text'));
@@ -214,6 +304,24 @@ describe('AnnotatorCanvas (web)', () => {
     expect(doc.marks).toHaveLength(1);
     expect(doc.marks[0]).toMatchObject({ kind: 'text', text: 'Total', at: { x: 50, y: 60 } });
     expect(history.undo).toHaveLength(1);
+  });
+
+  it('resizes a crop by pointer travel from wherever its handle was grabbed', () => {
+    const { annotator, svg } = mounted;
+    const initial = { x: 100, y: 100, width: 400, height: 200 };
+    act(() => annotator.setTool('crop'));
+    const resizeFrom = (x: number, y: number, dx: number, dy: number) => {
+      act(() => annotator.previewCrop(initial));
+      const handle = svg.querySelector('[data-crop-handle="se"]')!;
+      act(() => { handle.dispatchEvent(pointer('pointerdown', x, y)); });
+      svg.dispatchEvent(pointer('pointermove', x + dx, y + dy));
+      act(() => { svg.dispatchEvent(pointer('pointerup', x + dx, y + dy)); });
+      return annotator.store.getState().cropDraft;
+    };
+    expect(resizeFrom(508, 306, 0, 0)).toEqual(initial);
+    const resized = { ...initial, width: 430, height: 220 };
+    expect(resizeFrom(508, 306, 30, 20)).toEqual(resized);
+    expect(resizeFrom(493, 294, 30, 20)).toEqual(resized);
   });
 
   it('resizes a crop by its handle in the DOM alone, shows thirds only while dragging, and flips past the far edge', () => {

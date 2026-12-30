@@ -8,7 +8,9 @@ import {
     accountEncryptionFirstKeyStepUpPendingSchema,
     accountPasswordEnrollmentStepUpPendingSchema,
     authPendingSchema,
+    connectPendingSchema,
     hasInvalidOAuthSecurityBinding,
+    oauthAuthPendingSchema,
 } from "./oauthExternal/oauthExternalSchemas";
 import { resolveOAuthSecurityBindingInTx } from "./oauthExternal/oauthSecurityBinding";
 import { findNativePasswordAccount } from "@/app/auth/password/nativePasswordAuthentication";
@@ -53,6 +55,31 @@ export async function loadValidOAuthPending(
     }
 
     return { key: pending.key, value: pending.value, expiresAt: pending.expiresAt };
+}
+
+export async function cancelExternalOAuthPending(input: Readonly<{ key: string; providerId: string }> & (
+    | Readonly<{ flow: "connect"; accountId: string }>
+    | Readonly<{ flow: "auth" }>
+)): Promise<void> {
+    const pending = await loadValidOAuthPending(input.key);
+    if (!pending) return;
+
+    let decoded: unknown;
+    try {
+        decoded = JSON.parse(pending.value);
+    } catch {
+        return;
+    }
+    const providerId = input.providerId.trim().toLowerCase();
+    if (input.flow === "connect") {
+        const parsed = connectPendingSchema.safeParse(decoded);
+        if (!parsed.success || parsed.data.userId !== input.accountId
+            || parsed.data.provider.trim().toLowerCase() !== providerId) return;
+    } else {
+        const parsed = oauthAuthPendingSchema.safeParse(decoded);
+        if (!parsed.success || parsed.data.provider.trim().toLowerCase() !== providerId) return;
+    }
+    await deleteOAuthPendingBestEffort(pending.key);
 }
 
 /**

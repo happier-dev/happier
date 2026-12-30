@@ -43,8 +43,8 @@ it.each([true, false])('returns phone Details to its plugin rail, keeps selectio
         const [current, setCurrent] = React.useState<SessionMobileSurface>(rail);
         surface = current;
         const navigation = {
-            navigate: (name: string) => {
-                const next = normalizeSessionMobileSurface(name);
+            navigate: (destination: string | { name: string }) => {
+                const next = normalizeSessionMobileSurface(typeof destination === 'string' ? destination : destination.name);
                 if (!next) throw new Error('Expected a Session surface');
                 history.push(next); setCurrent(next);
             },
@@ -130,7 +130,10 @@ it('keeps a scene\'s pane presentation and surface switch when a tab press re-re
     });
     const reader = <Reader />;
     const scene = (navigate: (surface: string) => void, commitSurface: (surface: string) => void) => <AppPaneProvider>
-        <SessionCockpitSceneNavigationBoundary cockpit navigation={{ navigate, canGoBack: () => false, goBack: () => {} }} commitSurface={commitSurface}>
+        <SessionCockpitSceneNavigationBoundary cockpit navigation={{
+            navigate: (destination: string | { name: string }) => navigate(typeof destination === 'string' ? destination : destination.name),
+            canGoBack: () => false, goBack: () => {},
+        }} commitSurface={commitSurface}>
             <SessionCockpitPanePresentationBoundary cockpit scopeId="phone-press" sessionId="s1" serverId="home"
                 catalog={[]} navigate={navigate} commitSurface={commitSurface}>{reader}</SessionCockpitPanePresentationBoundary>
         </SessionCockpitSceneNavigationBoundary>

@@ -49,7 +49,6 @@ int main(int argc, char **argv) {
     fflush(stdout);
     char *line = NULL;
     size_t capacity = 0;
-    unsigned long turn = 0;
     while (getline(&line, &capacity, stdin) != -1) {
         int id_length = 0;
         if (strstr(line, "\"type\":\"control_request\"")) {
@@ -68,7 +67,6 @@ int main(int argc, char **argv) {
             printf("{\"type\":\"command_lifecycle\",\"command_uuid\":\"%.*s\",\"state\":\"started\",\"session_id\":\"sandbox-agent-session\"}\n",
                 id_length, id);
         }
-        turn++;
         /* Correlate accepted-input wake turns without replacing any Happier
          * provider, transport, enrollment or transcript behavior. */
         const char *token = strstr(line, "WAKE_");
@@ -76,7 +74,15 @@ int main(int argc, char **argv) {
         if (!token) token = strstr(line, "REBUILT_");
         if (token) {
             int length = (int)strspn(token, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-");
-            printf("{\"type\":\"assistant\",\"session_id\":\"sandbox-agent-session\",\"message\":{\"id\":\"sandbox-%ld-%lu\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"fake\",\"content\":[{\"type\":\"text\",\"text\":\"%.*s\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n", (long)getpid(), turn, length, token);
+            /* Correlated journey tokens end in a fresh UUID. Give the vendor
+             * reply a durable record ID even when a new process restarts its sequence. */
+            printf("{\"type\":\"assistant\",\"session_id\":\"sandbox-agent-session\",");
+            if (length > 36 && token[length - 37] == '_') {
+                printf("\"uuid\":\"%.*s\",", 36, token + length - 36);
+            }
+            printf("\"message\":{\"id\":\"sandbox-%.*s\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"fake\","
+                "\"content\":[{\"type\":\"text\",\"text\":\"%.*s\"}],\"stop_reason\":\"end_turn\","
+                "\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n", length, token, length, token);
             printf("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"%.*s\",\"session_id\":\"sandbox-agent-session\",\"duration_ms\":1,\"duration_api_ms\":1,\"num_turns\":1,\"total_cost_usd\":0,\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}\n", length, token);
             fflush(stdout);
             continue;

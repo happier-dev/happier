@@ -1,3 +1,4 @@
+import { withDatabaseConnectionLogin } from '@happier-dev/databases/connection';
 import { projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { sleepWithSignal } from '@happier-dev/plugin-sdk/async';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
@@ -102,11 +103,57 @@ function branch(value: unknown, parent: string) {
   return { branchId: value.id, projectRef: value.project_ref, parentProjectRef: value.parent_project_ref, name: value.name, persistent: value.persistent,
     ...(text(value.git_branch) ? { gitBranch: value.git_branch } : {}), ...(text(value.preview_project_status) ? { status: value.preview_project_status } : {}) };
 }
-async function branches(input: Scope, context: Context) {
-  const { projectRef } = resource(input);
+async function readBranchRecords(projectRef: string, context: Context): Promise<unknown[]> {
   const response = await request(context, `/v1/projects/${encode(projectRef)}/branches`);
   if (!Array.isArray(response)) return failure('provider_response_invalid');
-  return response.map(value => branch(value, projectRef));
+  return response;
+}
+async function branches(input: Scope, context: Context) {
+  const { projectRef } = resource(input);
+  return (await readBranchRecords(projectRef, context)).map(value => branch(value, projectRef));
+}
+async function readProviderPreviewBranch(input: Scope,
+  preview: NonNullable<Operands<'branches-list'>['providerNativePreview']>, context: Context) {
+  if (preview.repository.kind !== 'github' || preview.repository.deployment !== 'https://github.com' || !preview.repositoryId) {
+    return failure('source_mismatch');
+  }
+  const { projectRef, branchRef } = resource(input);
+  const organization = account(input);
+  const path = `/v2/organizations/${encode(organization)}/integrations/github/connections`;
+  const query = new URLSearchParams({ 'filter[project_ref]': projectRef });
+  let pagePath: string | null = `${path}?${query}`;
+  let connected = false;
+  while (pagePath) {
+    const page = await request(context, pagePath);
+    if (!object(page) || !Array.isArray(page.data) || !object(page.links)) return failure('provider_response_invalid');
+    for (const row of page.data) {
+      if (!object(row) || row.type !== 'github_connection' || !object(row.attributes)
+        || !object(row.attributes.project) || !object(row.attributes.repository)) return failure('provider_response_invalid');
+      if (row.attributes.project.ref !== projectRef) continue;
+      const id = row.attributes.repository.id;
+      if (typeof id !== 'number' || !Number.isSafeInteger(id)) return failure('provider_response_invalid');
+      if (String(id) !== preview.repositoryId) return failure('source_mismatch');
+      connected = true;
+    }
+    const next = page.links.next;
+    if (next === null || next === undefined) { pagePath = null; continue; }
+    if (typeof next !== 'string' || !next.startsWith(`${path}?`)) return failure('provider_response_invalid');
+    const nextPage = new URL(next, origin);
+    nextPage.searchParams.set('filter[project_ref]', projectRef);
+    pagePath = `${path}?${nextPage.searchParams}`;
+  }
+  if (!connected) return failure('source_mismatch');
+  const matches = (await readBranchRecords(projectRef, context)).flatMap(value =>
+    object(value) && value.pr_number === preview.pullRequestNumber && value.git_branch === preview.headRef
+      ? [branch(value, projectRef)] : []).filter(candidate => !candidate.persistent
+        && candidate.projectRef !== projectRef && candidate.projectRef !== branchRef);
+  if (matches.length > 1) return failure('deployment_conflict');
+  const match = matches[0];
+  if (!match || match.status !== 'ACTIVE_HEALTHY') return failure('deployment_preview_provider_branch_missing');
+  return { branches: [], nativeBranch: {
+    providerIdentity: { providerAccountId: organization, providerResourceId: projectRef, providerEnvironment: match.projectRef },
+    providerEnvironment: { kind: 'native' as const, selection: { branchId: match.projectRef } },
+  } };
 }
 async function availableRegions(input: Scope & Pick<Operands<'provision-options'>, 'desiredInstanceSize' | 'continent'>, context: Context) {
   const organization = account(input);
@@ -125,14 +172,9 @@ async function availableRegions(input: Scope & Pick<Operands<'provision-options'
 }
 async function options(input: Scope & Operands<'provision-options'>, context: Context) {
   const organization = account(input);
-  const [regions, entitlementResult] = await Promise.all([
-    availableRegions(input, context), request(context, `/v1/organizations/${encode(organization)}/entitlements`),
-  ]);
-  if (!object(entitlementResult) || !Array.isArray(entitlementResult.entitlements)) return failure('provider_response_invalid');
-  // Subscription is fixed by the organization. Entitlements are not a price
-  // quote and their open provider payload is never copied into Action output.
+  const regions = await availableRegions(input, context);
   return { organizationSlug: organization, regions, subscription: 'organization', price: 'unknown',
-    entitlementsObserved: true, ...(input.desiredInstanceSize ? { desiredInstanceSize: input.desiredInstanceSize } : {}) };
+    entitlementsObserved: false, ...(input.desiredInstanceSize ? { desiredInstanceSize: input.desiredInstanceSize } : {}) };
 }
 async function provision(input: Scope & Operands<'projects-provision'>, context: Context): Promise<JsonValue> {
   const organization = account(input);
@@ -220,9 +262,8 @@ export async function readSupabaseSessionPooler(input: Scope, database: string, 
 }
 function uri(endpoint: Pooler, password: string) {
   const url = poolerAddress(endpoint);
-  url.username = endpoint.user; url.password = password;
   url.searchParams.set('sslmode', 'require');
-  return url.href;
+  return withDatabaseConnectionLogin(url.href, endpoint.user, password);
 }
 // Management API v1 Get branch config reports the exact branch's startup status.
 async function waitForBranchConnectionConfig(branchRef: string, context: Context) {
@@ -405,8 +446,10 @@ export async function run<K extends Operation>(operation: K, value: JsonValue, c
       return facts(observed);
     }
     case 'branches-list': {
+      const operand = input as Scope & Operands<'branches-list'>;
+      if (operand.providerNativePreview) return readProviderPreviewBranch(input, operand.providerNativePreview, context);
       const observed = await branches(input, context);
-      if (!(input as Scope & Operands<'branches-list'>).previewChoices) return { branches: observed };
+      if (!operand.previewChoices) return { branches: observed };
       const { projectRef, branchRef } = resource(input);
       const parent = observed.find(candidate => candidate.projectRef === branchRef);
       if (!parent) return failure('deployment_unavailable', 'deployment.supabase.branch.preview_parent');
@@ -418,7 +461,7 @@ export async function run<K extends Operation>(operation: K, value: JsonValue, c
     case 'branches-create': {
       const operand = input as Scope & Operands<'branches-create'>;
       // Supabase identifies the source database by its project ref, including child databases.
-      const selected = { projectRef: operand.parentBranchRef?.branchId ?? resource(input).projectRef };
+      const selected = { projectRef: operand.parentBranchRef?.branchId ?? resource(input).branchRef };
       let response: unknown;
       try {
         response = await request(context, `/v1/projects/${encode(selected.projectRef)}/branches`, 'POST', {

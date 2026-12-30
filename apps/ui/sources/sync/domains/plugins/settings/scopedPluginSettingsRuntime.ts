@@ -45,6 +45,7 @@ import {
     machinePluginSettingsSet,
     watchMachinePluginSettingsChanges,
 } from '@/sync/ops/machineContributionRegistryProjection';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { sync } from '@/sync/sync';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
@@ -66,8 +67,10 @@ import {
     type ScopedPluginSettingsWatchInput,
 } from './scopedPluginSettingsAdapter';
 import {
+    cleanupAccountPluginSecretResources,
     createAccountPluginSecretSettingsAdapter,
     eraseAccountPluginSecretSettingsBindings,
+    projectAccountPluginSecretSettingsSnapshot,
     type AccountPluginSecretSettingsBoundary,
     type AccountPluginSecretSettingsEraseResult,
     type AccountPluginSecretSettingsSnapshot,
@@ -290,7 +293,7 @@ async function deletePluginCreatedResource(scope: ServerAccountScope, reference:
             const source = await readProfileTransferSourceInContext(account);
             assertCurrent();
             const result = await deleteSavedSecretResource({ scope, resourceId: ref.resourceId, expectedRevision: resource.entry.revision,
-                expectedSettingsVersion: source.source.version,
+                expectedSettingsVersion: source.source.version, onlyIfUnshared: true,
                 executeAdmittedMutation: async mutation => { assertCurrent(); return runTeamAction(mutation); } });
             if (!result.ok && result.reason !== 'in_use') throw new Error('plugin_secret_resource_cleanup_unavailable');
         });
@@ -332,10 +335,12 @@ export async function eraseCurrentAccountPluginSecretBindings(input: Readonly<{
             }, { rebaseOnConflict: false, observeOutcome: true });
             if (result.status === 'conflict') return { status: 'conflict' };
             if (result.status === 'outcomeUnknown') return { status: 'outcomeUnknown' };
-            for (const ref of resourcesToDelete) await deletePluginCreatedResource(account.accountLifetime.scope, ref, () => {
-                input.signal?.throwIfAborted(); account.assertCurrent();
-            });
-            return { status: 'completed', changed };
+            const cleanup = await cleanupAccountPluginSecretResources(resourcesToDelete, ref =>
+                deletePluginCreatedResource(account.accountLifetime.scope, ref, () => {
+                    input.signal?.throwIfAborted();
+                    account.assertCurrent();
+                }));
+            return { status: 'completed', changed, ...cleanup };
         } catch {
             return { status: 'unavailable' };
         }
@@ -368,7 +373,7 @@ function createRuntimeAccountPluginSecretSettingsAdapter(
         : null;
     return createAccountPluginSecretSettingsAdapter(
         context
-            ? createAccountPluginSecretSettingsBoundary(context)
+            ? createAccountPluginSecretSettingsBoundary(context, input.signal)
             : unavailableAccountPluginSecretBoundary,
     );
 }
@@ -396,8 +401,30 @@ function watchRetainedAccountSettings(
 }
 
 const rawScopedPluginAccountSecretSettingsAdapter: ScopedPluginSettingsAdapter = Object.freeze({
-    read(input: ScopedPluginSettingsReadInput): Promise<ScopedPluginSettingsReadResult> {
-        return createRuntimeAccountPluginSecretSettingsAdapter(input).read(input);
+    async read(input: ScopedPluginSettingsReadInput): Promise<ScopedPluginSettingsReadResult> {
+        const { accountLifetime, signal, target } = input;
+        if (!accountLifetime) return createRuntimeAccountPluginSecretSettingsAdapter(input).read(input);
+        const unavailable = { status: 'unavailable', reason: 'transport' } as const;
+        if (!accountLifetime.isCurrent() || signal?.aborted) return unavailable;
+        if (areAccountSettingsScopesEqual(getActiveServerAccountScope(), accountLifetime.scope)) {
+            return createRuntimeAccountPluginSecretSettingsAdapter(input).read(input);
+        }
+        if (input.scope.kind !== 'account' || target.kind !== 'account') return { status: 'unavailable', reason: 'scope-mismatch' };
+        try {
+            const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+            const account = await captureLazyActionAccountContext(accountLifetime.scope.serverId, signal, undefined, accountLifetime.scope);
+            try {
+                if (account.serverIdentityId !== target.serverIdentityId) return { status: 'unavailable', reason: 'target-mismatch' };
+                const { raw, version } = await account.readRawSettingsSnapshot();
+                return accountLifetime.isCurrent() && !signal?.aborted
+                    ? projectAccountPluginSecretSettingsSnapshot(input, { settings: raw, revision: version })
+                    : unavailable;
+            } finally {
+                account.dispose();
+            }
+        } catch {
+            return unavailable;
+        }
     },
     write(input: ScopedPluginSettingsWriteInput): Promise<ScopedPluginSettingsWriteResult> {
         return createRuntimeAccountPluginSecretSettingsAdapter(input).write(input);
@@ -406,11 +433,18 @@ const rawScopedPluginAccountSecretSettingsAdapter: ScopedPluginSettingsAdapter =
         if (input.scope.kind !== 'account' || input.target.kind !== 'account') {
             return unavailableScopedPluginSettingsWatch;
         }
-        if (input.accountLifetime) return watchRetainedAccountSettings({ ...input, target: input.target }, input.accountLifetime);
-        const context = captureActiveAccountRequestContext(input.target);
-        if (!context || typeof storage.subscribe !== 'function') {
+        const lifetime = input.accountLifetime ?? captureActiveAccountRequestContext(input.target)?.lifetime;
+        if (!lifetime?.isCurrent() || typeof storage.subscribe !== 'function'
+            || resolveScopedPluginSettingsServerIdentity(lifetime.scope.serverId) !== input.target.serverIdentityId) {
             return unavailableScopedPluginSettingsWatch;
         }
+        const unsubscribeHome = input.accountLifetime && lifetime !== captureActiveServerAccountScopeLifetime()
+            ? subscribeHomeAccountChange(event => {
+                if (event.accountSettingsAffects === false || !lifetime.isCurrent()
+                    || areAccountSettingsScopesEqual(getActiveServerAccountScope(), lifetime.scope)) return;
+                input.onInvalidated();
+            }, { serverIds: [lifetime.scope.serverId] })
+            : null;
         let disposed = false;
         let unsubscribe: (() => void) | null = null;
         let retirement: Readonly<{ dispose(): void }> | null = null;
@@ -419,14 +453,15 @@ const rawScopedPluginAccountSecretSettingsAdapter: ScopedPluginSettingsAdapter =
             disposed = true;
             unsubscribe?.();
             unsubscribe = null;
+            unsubscribeHome?.();
             retirement?.dispose();
             retirement = null;
         };
-        retirement = context.lifetime.onRetire(dispose);
+        retirement = lifetime.onRetire(dispose);
         try {
             unsubscribe = storage.subscribe((next) => {
-                if (disposed || !isCurrent(context)) return;
-                if (!areAccountSettingsScopesEqual(next.settingsScope, context.lifetime.scope)) return;
+                if (disposed || !lifetime.isCurrent()) return;
+                if (!areAccountSettingsScopesEqual(next.settingsScope, lifetime.scope)) return;
                 try {
                     input.onInvalidated();
                 } catch {
@@ -707,6 +742,7 @@ const rawScopedPluginSettingsAdapter: ScopedPluginSettingsAdapter = Object.freez
                 serverIdentityId: input.target.serverIdentityId,
                 pluginId: input.pluginId,
                 onInvalidated: input.onInvalidated,
+                onTerminated: input.onTerminated,
             });
         }
         if (input.scope.kind !== 'account' || input.target.kind !== 'account') {

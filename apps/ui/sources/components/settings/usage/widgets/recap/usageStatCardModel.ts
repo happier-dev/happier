@@ -1,3 +1,4 @@
+import { isUnattributedUsageAgentId } from '@happier-dev/protocol/usage/usageFormatting';
 import { readUsageStreak } from '@happier-dev/protocol/usage/usageActivitySummary';
 import type {
   UsageRecapComposeResult,
@@ -134,7 +135,9 @@ function mixGroup(
     rows: totalTokens === null || totalTokens <= 0
       ? []
       : rows
-          .filter((row): row is typeof row & { tokens: number } => row.tokens !== null && row.tokens > 0)
+          // A row without an id has its name withheld; only a recorded "unknown" id names no Agent.
+          .filter((row): row is typeof row & { tokens: number } =>
+            row.tokens !== null && row.tokens > 0 && !(row.agentId && isUnattributedUsageAgentId(row.agentId)))
           .sort((a, b) => b.tokens - a.tokens)
           .map((row, index) => ({
             id: `${kind}-${index}`,

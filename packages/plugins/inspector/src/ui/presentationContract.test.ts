@@ -189,6 +189,16 @@ describe('Inspector public presentation contract', () => {
   });
 
   it('renders the admitted inventory without a bulk reload path and dispatches only that row\'s reload action through the public host boundary', async () => {
+    const pluginId = 'com.acme.review-assistant';
+    const sourceRootPath = '/plugins/review-assistant';
+    const reloadResult = {
+      ok: true, kind: 'plugins_reload', pluginId,
+      status: {
+        roots: [{ kind: 'explicit', rootPath: sourceRootPath, trusted: true, persisted: false }],
+        plugins: [{ pluginId, sourceRootPath, phase: 'active' }],
+      },
+    };
+    const writeClipboard = vi.fn(async (_input: { value: string }) => {});
     const executeAction = vi.fn(async ({ action }: InspectorExecuteActionRequest) => {
       if (action === 'plugins.list') {
         return {
@@ -201,7 +211,7 @@ describe('Inspector public presentation contract', () => {
         };
       }
       if (action === 'plugins.reload') {
-        return { ok: true, generation: 2, changedPluginIds: [], affectedPluginIds: [] };
+        return reloadResult;
       }
       return { ok: true };
     });
@@ -211,7 +221,7 @@ describe('Inspector public presentation contract', () => {
       surface: renderSurface,
       surfaceContext: createInspectorSurfaceContext(),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { executeAction },
+      handlers: { executeAction, writeClipboard },
     });
 
     try {
@@ -236,7 +246,113 @@ describe('Inspector public presentation contract', () => {
       expect(reloadRequests.map((request) => request.input)).toEqual([
         { pluginId: 'com.acme.review-assistant' },
       ]);
+      await fixture.press(await fixture.findByRole('button', { name: 'Copy reload details' }));
+      await vi.waitFor(() => {
+        expect(writeClipboard).toHaveBeenCalledWith(expect.objectContaining({ value: expect.any(String) }));
+        expect(JSON.parse(writeClipboard.mock.calls[0]![0].value)).toEqual(reloadResult);
+      });
     } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('keeps the mounted inventory until an approved list result arrives', async () => {
+    const plugin = { pluginId: 'com.acme.review-assistant', title: 'Review Assistant', enabled: true };
+    const receipt = { kind: 'approval_request_created', artifactId: 'inventory-ask', actionId: 'plugins.list' };
+    let reads = 0;
+    let settle!: (result: unknown) => void;
+    const pending = new Promise<unknown>(resolve => { settle = resolve; });
+    const readResource = vi.fn(async () => ({
+      contentType: 'application/json',
+      bytes: new TextEncoder().encode(JSON.stringify({ settled: true, result: await pending })),
+      digest: 'sha256:' + 'a'.repeat(64),
+    }));
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'inventory-ask', mountNonce: 'inventory-ask' },
+      authorPlugin: { id: 'happier.inspector', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createInspectorSurfaceContext(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        executeAction: ({ action }) => action === 'plugins.list' && ++reads === 1 ? { plugins: [plugin] } : receipt,
+        readResource,
+      },
+    });
+
+    try {
+      await fixture.findByRole('button', { name: 'Reload Review Assistant' });
+      await fixture.press(await findInventoryRefreshRow(fixture));
+      await expect(fixture.getByRole('button', { name: 'Reload Review Assistant' })).resolves.toBeDefined();
+      expect(readResource).toHaveBeenCalledWith(expect.objectContaining({
+        resource: { hostRead: 'approval.result', input: { artifactId: receipt.artifactId, actionId: receipt.actionId } },
+      }));
+      await React.act(async () => {
+        settle({ ok: true, result: { ok: true, kind: 'plugins_list', plugins: [{ ...plugin, title: 'Updated Review Assistant' }] } });
+      });
+      await fixture.findByRole('button', { name: 'Reload Updated Review Assistant' });
+    } finally {
+      settle({ ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' });
+      await fixture.dispose();
+    }
+  });
+
+  it.each(['approved', 'rejected'] as const)('settles a mounted reload only when its Ask is %s', async decision => {
+    const plugin = { pluginId: 'com.acme.review-assistant', title: 'Review Assistant', enabled: true };
+    const receipt = { kind: 'approval_request_created', artifactId: 'reload-ask', actionId: 'plugins.reload' };
+    let reads = 0;
+    let reloads = 0;
+    let settle!: (result: unknown) => void;
+    const pending = new Promise<unknown>(resolve => { settle = resolve; });
+    const firstReload = { ok: true, kind: 'plugins_reload', generation: 1, changedPluginIds: [plugin.pluginId] };
+    const readResource = vi.fn(async () => ({
+      contentType: 'application/json',
+      bytes: new TextEncoder().encode(JSON.stringify({ settled: true, result: await pending })),
+      digest: 'sha256:' + 'a'.repeat(64),
+    }));
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'reload-ask', mountNonce: 'reload-ask' },
+      authorPlugin: { id: 'happier.inspector', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createInspectorSurfaceContext(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        executeAction: ({ action }) => {
+          if (action === 'plugins.reload') return ++reloads === 1 ? firstReload : receipt;
+          return { plugins: [{ ...plugin, version: String(++reads) }] };
+        },
+        readResource,
+      },
+    });
+
+    try {
+      await fixture.press(await fixture.findByRole('button', { name: 'Reload Review Assistant' }));
+      await fixture.getByText('com.acme.review-assistant · v2 · enabled');
+      const summary = () => document.querySelector('[data-testid="inspector-last-reload"]');
+      expect(summary()?.textContent).toContain('"generation": 1');
+
+      await fixture.press(await fixture.findByRole('button', { name: 'Reload Review Assistant' }));
+      expect(summary()?.textContent).toContain('"generation": 1');
+      expect(reads).toBe(2);
+      expect(readResource).toHaveBeenCalledWith(expect.objectContaining({
+        resource: { hostRead: 'approval.result', input: { artifactId: receipt.artifactId, actionId: receipt.actionId } },
+      }));
+      await React.act(async () => {
+        settle(decision === 'approved'
+          ? { ok: true, result: { ...firstReload, generation: 2 } }
+          : { ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' });
+      });
+      if (decision === 'approved') {
+        await fixture.getByText('com.acme.review-assistant · v3 · enabled');
+        expect(summary()?.textContent).toContain('"generation": 2');
+        expect(reads).toBe(3);
+      } else {
+        await expect(fixture.getByRole('alert')).resolves.toBeDefined();
+        await fixture.getByText('com.acme.review-assistant · v2 · enabled');
+        expect(summary()?.textContent).toContain('"generation": 1');
+        expect(reads).toBe(2);
+      }
+    } finally {
+      settle({ ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' });
       await fixture.dispose();
     }
   });
@@ -271,15 +387,23 @@ describe('Inspector public presentation contract', () => {
       identity: { instanceId: 'fixture-instance-diag', mountNonce: 'fixture-mount-diag' },
       authorPlugin: { id: 'happier.inspector', version: '0.0.0' },
       surface: renderSurface,
-      surfaceContext: createInspectorSurfaceContext(),
+      surfaceContext: createSurfaceContextFixture({
+        mount: {
+          kind: 'destination',
+          destination: { pluginId: 'happier.inspector', localId: 'inspector-page' },
+          container: 'appPage',
+        },
+        target: { kind: 'app' },
+      }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { executeAction },
+      handlers: { executeAction, openSurface: async () => undefined },
     });
 
     try {
       await vi.waitFor(async () => {
         await expect(fixture.queryByText('Configured External Sessions source for Agent \'codex\' was refused')).resolves.toBeDefined();
       });
+      await expect(fixture.queryByText('Open diagnostics')).resolves.toBeUndefined();
       await expect(fixture.queryByText('diagnostic')).resolves.toBeUndefined();
       await expect(fixture.queryByText('An earlier refusal that has cleared', { exact: false })).resolves.toBeUndefined();
     } finally {

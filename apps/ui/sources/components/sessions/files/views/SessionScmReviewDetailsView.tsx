@@ -445,13 +445,9 @@ const SessionWorkingScmReviewDetailsView = React.memo(
       [openFile],
     );
 
-    const refreshAfterMutation = React.useCallback(async () => {
-      await scmStatusSync.invalidateFromMutationAndAwait(
-        props.sessionId,
-        props.serverId,
-      );
+    const refreshDiff = React.useCallback(() => {
       setDiffRefreshToken((t) => t + 1);
-    }, [props.serverId, props.sessionId]);
+    }, []);
 
     const atomicSelectionPathSet = React.useMemo(
       () =>
@@ -517,14 +513,14 @@ const SessionWorkingScmReviewDetailsView = React.memo(
           commitStrategy={scmCommitStrategy}
           file={file}
           surface="files"
-          onAfterDiscard={refreshAfterMutation}
+          onAfterDiscard={refreshDiff}
         />
       );
     }, [
       effectiveSnapshot,
       props.serverId,
       props.sessionId,
-      refreshAfterMutation,
+      refreshDiff,
       scmCommitStrategy,
       scmWriteEnabled,
       sessionPath,

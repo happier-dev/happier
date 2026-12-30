@@ -38,7 +38,15 @@ export function resolveRecoveryModeLabel(mode: ConnectedServiceAuthGroupPolicyV2
     return t('connectedServices.detail.groupDetail.recoveryModeSwitchOrWaitSubtitle');
 }
 
-/** Whether a pool's policy permits automatic movement when an account runs out. */
-export function isPoolUsageLimitSwitchEnabled(policy: ConnectedServiceAuthGroupPolicyV2): boolean {
-    return policy.strategy !== 'manual' && policy.autoSwitch && policy.switchOn.usageLimit;
+/** Describes recovery after the active account runs out. The daemon selects the next member. */
+export function describePoolNextMove(policy: ConnectedServiceAuthGroupPolicyV2, account: string): string {
+    if (policy.recoveryMode === 'off' || policy.recoveryMode === 'wait_until_reset') {
+        return resolveRecoveryModeLabel(policy.recoveryMode);
+    }
+    if (policy.strategy === 'manual') return t('connectedServicesPool.manualStays', { name: account });
+    const lead = getPoolStrategyPresentation(policy.strategy).lead;
+    const recovery = policy.autoSwitch && policy.switchOn.usageLimit
+        ? t('connectedServicesPool.fallbackDescription')
+        : t('connectedServicesPool.fallbackOff', { name: account });
+    return lead ? lead + ' ' + recovery : recovery;
 }

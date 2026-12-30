@@ -358,16 +358,20 @@ pub fn toggle_start_at_login(app: &AppHandle) {
 
 /// A service row's Open / Start / Restart / Stop.
 pub fn run_service_action(app: &AppHandle, action: ServiceMenuAction, relay_url: String) {
+    let service_server_id = crate::tray::service_server_id(app, &relay_url);
     match action {
         ServiceMenuAction::Open => {
             // D11-3: this is direct user intent. The web UI's existing selection owner applies it.
             open_main_window_at(app, MainWindowDestination::Relay(relay_url));
         }
-        ServiceMenuAction::Start => run_relay_task(app, relay_url, &["daemon.service.start.v1"]),
+        ServiceMenuAction::Start => {
+            run_relay_task(app, relay_url, service_server_id, &["daemon.service.start.v1"])
+        }
         // A restart is the existing stop then the existing start, each proven by its re-read.
         ServiceMenuAction::Restart => run_relay_task(
             app,
             relay_url,
+            service_server_id,
             &["daemon.service.stop.v1", "daemon.service.start.v1"],
         ),
         ServiceMenuAction::Stop => {
@@ -385,14 +389,21 @@ pub fn run_service_action(app: &AppHandle, action: ServiceMenuAction, relay_url:
                 ))
                 .show(move |confirmed| {
                     if confirmed {
-                        run_relay_task(&handle, relay_url, &["daemon.service.stop.v1"]);
+                        run_relay_task(
+                            &handle, relay_url, service_server_id, &["daemon.service.stop.v1"],
+                        );
                     }
                 });
         }
     }
 }
 
-fn run_relay_task(app: &AppHandle, relay_url: String, kinds: &'static [&'static str]) {
+fn run_relay_task(
+    app: &AppHandle,
+    relay_url: String,
+    service_server_id: Option<String>,
+    kinds: &'static [&'static str],
+) {
     let action = if kinds.len() > 1 {
         ServiceMenuAction::Restart
     } else if kinds[0] == "daemon.service.stop.v1" {
@@ -404,8 +415,9 @@ fn run_relay_task(app: &AppHandle, relay_url: String, kinds: &'static [&'static 
         app.clone(),
         crate::menu::ids::service_menu_id(action, &relay_url),
         move |app| {
+            let extra = policy::service_row_task_params(relay_url, service_server_id);
             for kind in kinds {
-                let outcome = run_service_task(app, kind, &[("relayUrl", json!(relay_url))]);
+                let outcome = run_service_task(app, kind, &extra);
                 if let Some(message) = failure_message(&outcome) {
                     return Err(message);
                 }

@@ -113,6 +113,7 @@ describe('useTeamCredentialResourceDraft', () => {
                         brokerPlacement: null,
                         sessionUsePolicy: 'personal_allowed',
                         audience: { allMembers: null, groups: new Map(), members: new Map() }, unencryptedRecipients: false,
+                        quotaVisible: false,
                         requestPolicy: {
                             protocols: null,
                             allowedModelIds: null,
@@ -136,6 +137,7 @@ describe('useTeamCredentialResourceDraft', () => {
             targetKey: 'home-a:account-a:team-a:resource-a',
             initial: {
                 name: 'Server moved',
+                quotaVisible: false,
                 source: null,
                 deliveryPolicy: { preferredAllowedModes: ['brokered', 'direct'] },
                 brokerPlacement: { kind: 'machine', machineId: 'new-machine' },
@@ -159,6 +161,7 @@ describe('useTeamCredentialResourceDraft', () => {
             targetKey: 'home-b:account-a:team-b:resource-a',
             initial: {
                 name: 'Other target',
+                quotaVisible: false,
                 source: null,
                 deliveryPolicy: { preferredAllowedModes: ['brokered'] },
                 brokerPlacement: null,

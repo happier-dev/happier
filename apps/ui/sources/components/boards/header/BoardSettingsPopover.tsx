@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
-import type { BoardItemRefV1, WorkBoardIntentV1, WorkBoardSectionV1, WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
+import type { BoardItemRefV1, WorkBoardSectionV1, WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
@@ -21,6 +21,7 @@ import { SelectionList, type SelectionListStep } from '@/components/ui/selection
 import type { ShareSheetAnchor } from '@/components/sharing/presentShareSheet';
 import { Modal } from '@/modal';
 import { t } from '@/text';
+import { describePublicLinkRemoval } from '@/components/artifacts/confirmSelectedRemoval';
 
 import type { BoardCard } from '../model/boardCards';
 import type { BoardHomes } from '../model/useBoardContent';
@@ -51,6 +52,7 @@ export const BoardSettingsButton = Object.assign(React.memo(function BoardSettin
     dispatch: WorkBoardUiSaveQueue['dispatch'];
     /** Removes a pick with the board's live membership, so an item a section still holds keeps its place. */
     onRemoveItem: (ref: BoardItemRefV1) => void;
+    hasOpenPublicLink?: boolean;
     /** Present only for who may delete the Board: its owner. */
     onDeleted?: () => void;
     open: boolean;
@@ -127,7 +129,7 @@ export const BoardSettingsButton = Object.assign(React.memo(function BoardSettin
                                     onDelete={props.onDeleted ? async () => {
                                         const confirmed = await Modal.confirm(
                                             t('boards.settings.deleteConfirmTitle'),
-                                            t('boards.settings.deleteConfirmBody'),
+                                            describePublicLinkRemoval(t('boards.settings.deleteConfirmBody'), props.hasOpenPublicLink === true),
                                             { confirmText: t('boards.settings.delete'), destructive: true },
                                         );
                                         if (!confirmed) return;
@@ -167,7 +169,7 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
     homes: BoardHomes;
     pickedCards: readonly BoardCard[];
     canvasAvailable: boolean;
-    dispatch: (intent: WorkBoardIntentV1) => void;
+    dispatch: WorkBoardUiSaveQueue['dispatch'];
     onRemoveItem: (ref: BoardItemRefV1) => void;
     onAddByHand: () => void;
     onScheduleDigest: (() => void) | undefined;
@@ -178,18 +180,26 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
     onDelete: (() => void) | undefined;
 }>) {
     const { board, dispatch, readOnly } = props;
-    const [name, setName] = React.useState(board.name);
+    const [nameDraft, setNameDraft] = React.useState<{ text: string; submitted: boolean } | null>(null);
     const [picksOpen, setManagingPicks] = React.useState(false);
     const managingPicks = !readOnly && picksOpen;
     const [makingPdf, setMakingPdf] = React.useState(false);
     const pdfWaits = makingPdf && (props.pdfWaitingFor?.length ?? 0) > 0;
+    const pdfBusy = makingPdf && !pdfWaits;
     // The name field stands in for a row, so it starts where the rows' text does.
     const rowInset = ITEM_ROW_PADDING_HORIZONTAL[useResolvedItemDensity()];
     const commitName = () => {
-        if (readOnly) return;
-        const next = name.trim();
-        if (next && next !== board.name) dispatch({ kind: 'update', boardId: board.id, patch: { name: next } });
-        else setName(board.name);
+        if (readOnly || !nameDraft || nameDraft.submitted) return;
+        const text = nameDraft.text.trim();
+        if (!text || text === board.name) {
+            setNameDraft(null);
+            return;
+        }
+        const submitted = { text, submitted: true };
+        setNameDraft(submitted);
+        void dispatch({ kind: 'update', boardId: board.id, patch: { name: text } }).then(outcome => {
+            if (outcome.status === 'applied') setNameDraft(current => current === submitted ? null : current);
+        });
     };
     const sections = new Set(board.source.sections ?? []);
     const toggleSection = (section: WorkBoardSectionV1) => dispatch({
@@ -230,6 +240,8 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
         ...(props.showTitle ? { title: t('boards.settings.title') } : {}),
         ...(managingPicks ? { inputPlaceholder: t('common.search') } : {}),
         autoFocusFirstOption: false,
+        // Settings open only with Edit, so read-only here means it was just taken away.
+        ...(readOnly ? { emptyStateLabel: t('sessionBoard.mutation.denied') } : {}),
         sections: readOnly ? [] : [{ kind: 'static', id: 'picks', title: t('boards.settings.addedByHand'), options: [{
             id: 'picks',
             label: props.pickedCards.length ? t('boards.meta.items', { count: props.pickedCards.length }) : t('boards.settings.addedByHandNone'),
@@ -264,9 +276,9 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
                     <FieldItem label={t('boards.settings.name')}>
                         <FieldTextInput
                             testID="board-settings.name"
-                            value={name}
+                            value={nameDraft?.text ?? board.name}
                             editable={!readOnly}
-                            onChangeText={setName}
+                            onChangeText={text => setNameDraft({ text, submitted: false })}
                             accessibilityLabel={t('boards.settings.name')}
                             returnKeyType="done"
                             onSubmitEditing={commitName}
@@ -350,7 +362,7 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
                         <Switch
                             testID="board-settings.snap"
                             value={board.snap}
-                            onValueChange={(snap) => dispatch({ kind: 'update', boardId: board.id, patch: { snap } })}
+                            onValueChange={(snap) => { void dispatch({ kind: 'update', boardId: board.id, patch: { snap } }); }}
                         />
                     )}
                 />
@@ -363,7 +375,7 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
                         <Switch
                             testID="board-settings.pin"
                             value={board.pinnedInSessions}
-                            onValueChange={(pinnedInSessions) => dispatch({ kind: 'update', boardId: board.id, patch: { pinnedInSessions } })}
+                            onValueChange={(pinnedInSessions) => { void dispatch({ kind: 'update', boardId: board.id, patch: { pinnedInSessions } }); }}
                         />
                     )}
                 />
@@ -382,8 +394,8 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
                         subtitle={pdfWaits ? t('boards.digest.pdfWaiting', { widgets: props.pdfWaitingFor!.join(', ') }) : props.pdfNote}
                         subtitleLines={0}
                         showChevron={false}
-                        loading={makingPdf}
-                        disabled={makingPdf && !pdfWaits}
+                        loading={pdfBusy}
+                        disabled={pdfBusy}
                         onPress={() => {
                             // Pressed again while it waits, the first press goes on and closes the menu.
                             const download = props.onDownloadPdf?.();

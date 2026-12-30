@@ -47,6 +47,21 @@ describe('Darwin local services', () => {
         expect(result.diagnostics).toEqual([]);
         expect((await result.readProcessFacts?.([99]))?.get(123)).toMatchObject({ pid: 123, ppid: 99 });
     });
+    it('collects only requested Darwin processes while preserving unscoped inventory', async () => {
+        const other = 'p456\nf3\ntIPv4\nn127.0.0.1:8080\nTST=LISTEN\n';
+        const selected = 'p123\nf3\ntIPv4\nn127.0.0.1:5173\nTST=LISTEN\n';
+        const execFile = vi.fn(async (_command: string, args: readonly string[]) => ({
+            stdout: args.includes('-a') && args[args.indexOf('-p') + 1] === '123' && args.includes('-iTCP')
+                ? selected : selected + other,
+        }));
+        const scoped = await readDarwinLocalServiceListeners({ execFile, includeProcessFacts: false, listenerOwnerPids: [123] });
+        expect.soft(scoped.listeners).toEqual([expect.objectContaining({ pid: 123, port: 5173, establishedConnections: null })]);
+        const unscoped = await readDarwinLocalServiceListeners({ execFile, includeProcessFacts: false, listenerOwnerPids: [] });
+        expect(unscoped.listeners).toEqual([
+            expect.objectContaining({ pid: 123, port: 5173, establishedConnections: 0 }),
+            expect.objectContaining({ pid: 456, port: 8080, establishedConnections: 0 }),
+        ]);
+    });
     it('measures listener clients from the same lsof scan and refuses partial zero evidence', async () => {
         // An accepted socket may move to a worker while its listener remains in the parent.
         const output = 'p123\nf3\nn*:5173\nTST=LISTEN\nf5\nn*:8080\nTST=LISTEN\np456\nf4\nn127.0.0.1:5173->127.0.0.1:55000\nTST=ESTABLISHED\n';
@@ -64,6 +79,23 @@ describe('Darwin local services', () => {
         const output = 'p123\nf3\nn*:5173\nTST=LISTEN\nf4\nn127.0.0.1:5173->127.0.0.1:55000\nTST=UNKNOWN\nf5\nn*:8080\nTST=CLOSED\n';
         const result = await readDarwinLocalServiceListeners({ execFile: async () => ({ stdout: output }) });
         expect(result.listeners).toEqual([expect.objectContaining({ port: 5173, establishedConnections: null })]);
+    });
+    it('excludes only proven incompatible clients from typed IPv4 wildcard counts', async () => {
+        const output = [
+            'p123', 'f3', 'tIPv4', 'n*:5173', 'TST=LISTEN',
+            'f4', 'tIPv6', 'n*:5173', 'TST=LISTEN',
+            'f5', 'n*:5173', 'TST=LISTEN',
+            'f6', 'tIPv4', 'n*:5174', 'TST=LISTEN',
+            'f7', 'tIPv4', 'n*:5175', 'TST=LISTEN',
+            'p456', 'f3', 'tIPv6', 'n[::1]:5173->[::1]:55000', 'TST=ESTABLISHED',
+            'f4', 'tIPv6', 'n[::ffff:127.0.0.1]:5174->[::ffff:127.0.0.2]:55001', 'TST=ESTABLISHED',
+            'f5', 'tIPv6', 'n[::1]:5174->[::1]:55002', 'TST=UNKNOWN',
+            'f6', 'nunknown:5175->unknown:55003', 'TST=ESTABLISHED',
+        ].join('\n');
+        const result = await readDarwinLocalServiceListeners({ execFile: async () => ({ stdout: output }), includeProcessFacts: false });
+        expect(result.listeners.map(({ port, establishedConnections }) => [port, establishedConnections])).toEqual([
+            [5173, 0], [5173, 1], [5173, 1], [5174, 1], [5175, 1],
+        ]);
     });
     it('parses raw and prefixed lsof socket fields including wildcard addresses', () => {
         expect(parseDarwinLsofTcpListenOutput(listenOutput + 'p456\nnTCP *:8080 (LISTEN)')).toEqual([

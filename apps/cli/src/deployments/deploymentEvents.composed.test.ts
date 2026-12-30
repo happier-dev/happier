@@ -440,7 +440,7 @@ describe('deployment receipt Events through canonical admission', () => {
             acceptedExecution });
         f.rows.splice(0, f.rows.length, running);
         await f.cycle();
-        expect(await settleInterruptedDeploymentReceiptForHost({ ...controller, operation: 'deploy', requestKey: 'new',
+        expect(await settleInterruptedDeploymentReceiptForHost({ ...controller, nextAction: { operation: 'deploy', requestKey: 'new' },
             environmentId: 'env', accountId: 'account-owner', context: {} }, {
             readInProgress: async () => [running],
             readOperation: async () => null,
@@ -641,9 +641,16 @@ describe('deployment receipt Events through canonical admission', () => {
                 sourceConfig: { ...config, targetLinkId: pending.targetLinkId, credentialPrincipal, periodMs } })));
 
             const statusRequests: string[] = [];
+            const trafficRequests: string[] = [];
             const http = createPluginHttpFixture({ async request(request) {
                 const url = new URL(request.url);
                 expect(request.method).toBe('GET');
+                if (url.pathname === `/v9/projects/${providerIdentity.providerResourceId}`) {
+                    trafficRequests.push(url.origin);
+                    const project = { id: providerIdentity.providerResourceId, accountId: providerIdentity.providerAccountId,
+                        targets: { production: { id: providerDeploymentId, aliasAssigned: true } } };
+                    return { status: 200, finalUrl: request.url, headers: {}, body: new TextEncoder().encode(JSON.stringify(project)) };
+                }
                 expect(url.pathname.endsWith(`/deployments/${providerDeploymentId}`)).toBe(true);
                 statusRequests.push(url.origin);
                 const ready = statusRequests.length >= 3;
@@ -701,6 +708,7 @@ describe('deployment receipt Events through canonical admission', () => {
             await f.cycle(createSource(), context);
             expect(statusRequests).toEqual(Array.from({ length: 3 }, () =>
                 pages ? 'https://api.cloudflare.com' : 'https://api.vercel.com'));
+            expect(trafficRequests).toEqual(pages || preview ? [] : ['https://api.vercel.com']);
         },
     );
     it.each(['failed', 'succeeded'] as const)('produces exactly one generic %s Event for a Cloudflare receipt', async state => {

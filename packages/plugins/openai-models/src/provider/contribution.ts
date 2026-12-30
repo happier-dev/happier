@@ -1,30 +1,54 @@
 import type { ProviderContribution as ProviderContributionV1 } from '@happier-dev/plugin-sdk/providers';
 
-const OPENAI_BASE_URL = 'https://api.openai.com/v1';
+import { OPENAI_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
+
+export const OPENAI_PROVIDER_IDENTITY = { pluginId: 'happier.provider.openai', localId: 'openai' } as const;
+
+const OPENAI_ORIGIN = 'https://api.openai.com';
+const OPENAI_BASE_URL = `${OPENAI_ORIGIN}/v1`;
+const OPENAI_CHAT_ENDPOINT = 'openai-chat';
+const OPENAI_RESPONSES_ENDPOINT = 'openai-responses';
+const OPENAI_MODEL_INFERENCE_PURPOSE = 'model-inference';
 
 export const OPENAI_PROVIDER_CONTRIBUTION = {
   v: 1,
-  id: 'openai',
+  id: OPENAI_PROVIDER_IDENTITY.localId,
   name: 'OpenAI',
   websiteUrl: 'https://openai.com',
   kind: 'frontier',
-  quotaTelemetry: { headers: ['x-ratelimit-*', 'retry-after'] },
+  quotaTelemetry: {
+    headers: ['x-ratelimit-*', 'retry-after'],
+    errorFields: { rate_limit_exceeded: ['message'], insufficient_quota: ['message'] },
+  },
   endpointTemplates: [
     {
-      id: 'openai-chat', protocol: 'openai-chat', baseUrl: OPENAI_BASE_URL,
+      id: OPENAI_CHAT_ENDPOINT, protocol: 'openai-chat', baseUrl: OPENAI_BASE_URL,
       capabilities: {
         streaming: 'supported', toolRoundTrips: 'supported',
         statefulResponses: 'unknown', reasoningControls: 'supported',
       },
     },
     {
-      id: 'openai-responses', protocol: 'openai-responses', baseUrl: OPENAI_BASE_URL,
+      id: OPENAI_RESPONSES_ENDPOINT, protocol: 'openai-responses', baseUrl: OPENAI_BASE_URL,
       capabilities: {
         streaming: 'supported', toolRoundTrips: 'supported',
         statefulResponses: 'supported', reasoningControls: 'supported',
       },
     },
   ],
+  connectedAccounts: [{
+    purpose: OPENAI_MODEL_INFERENCE_PURPOSE,
+    service: OPENAI_CONNECTED_ACCOUNT_SERVICE,
+    required: false,
+    credentialKinds: ['token'],
+    materializationKinds: ['httpHeaders'],
+    endpointTemplateIds: [OPENAI_CHAT_ENDPOINT, OPENAI_RESPONSES_ENDPOINT],
+    catalogObservation: { provider: OPENAI_PROVIDER_IDENTITY },
+  }],
+  requestAuthUses: [{
+    purpose: OPENAI_MODEL_INFERENCE_PURPOSE,
+    materialization: { kind: 'httpHeaders', origin: OPENAI_ORIGIN, headerNames: ['authorization'] },
+  }],
   credential: {
     kind: 'apiKey', slotId: 'apiKey', required: true,
     keyUrl: 'https://platform.openai.com/api-keys',
@@ -36,7 +60,7 @@ export const OPENAI_PROVIDER_CONTRIBUTION = {
   },
   catalog: {
     source: 'probe', manualModelPolicy: 'allowed',
-    probes: [{ endpointTemplateId: 'openai-responses', path: '/v1/models', parser: 'openai-models' }],
+    probes: [{ endpointTemplateId: OPENAI_RESPONSES_ENDPOINT, path: '/v1/models', parser: 'openai-models' }],
   },
   legacyProfileMigrations: [{
     sourceProfileId: 'openai',

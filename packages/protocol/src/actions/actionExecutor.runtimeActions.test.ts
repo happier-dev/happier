@@ -33,7 +33,6 @@ function createDeps(overrides: Partial<ActionExecutorDeps> = {}): ActionExecutor
     sessionTargetTrackedSet: vi.fn(async () => ({})),
     sessionList: vi.fn(async () => ({})),
     sessionActivityGet: vi.fn(async () => ({})),
-    sessionRecentMessagesGet: vi.fn(async () => ({})),
     resetGlobalVoiceAgent: vi.fn(),
     // Runtime routing is tested with an explicit waiver; policy cases supply their own settings.
     readActionsSettings: context => context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1,

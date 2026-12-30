@@ -1378,12 +1378,11 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
     } finally { await client.close(); await server.close(); }
   });
 
-  it('protects stream and transcript cleanup before disposing the shared credential', async () => {
+  it('protects transcript cleanup before disposing the shared credential', async () => {
     const completed: string[] = [];
     const server = await serve({ invoke: ({ binding, request }, response) => {
-      const result = binding.actionId === 'execution.run.stream.start' ? { streamId: 'stream-1' }
-        : binding.actionId === 'session.status.get'
-          ? { session: { id: 'session-1', active: true, createdAt: 0, updatedAt: 0, activeAt: 0, encryption: null } }
+      const result = binding.actionId === 'session.status.get'
+        ? { session: { id: 'session-1', active: true, createdAt: 0, updatedAt: 0, activeAt: 0, encryption: null } }
         : binding.actionId === 'transcript.follow'
           ? { items: [{ role: 'assistant', content: { t: 'encrypted', c: 'stored-row' } }], nextCursor: '1', truncated: false }
           : { ok: true };
@@ -1394,18 +1393,15 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
     } });
     const client = connect({ endpoint: server.endpoint, token });
     try {
-      await client.machine('machine-1').runs.startStream({ runId: 'run-1', message: 'stream-sentinel' });
       const iterator = client.sessions.get('session-1').followTranscript()[Symbol.asyncIterator]();
       await expect(iterator.next()).resolves.toMatchObject({ done: false, value: { content: { t: 'encrypted', c: 'stored-row' } } });
       await client.close();
-      expect(completed).toContain('execution.run.stream.cancel');
       expect(completed).toContain('transcript.unfollow');
       expect(server.failures).toEqual([]);
       expect(server.notificationAuth).toEqual([]);
       expect(server.captured.filter((call) => call.path.endsWith('/encryption-access'))).toHaveLength(1);
       expect(server.captured.filter((call) => call.path.startsWith('/v1/actions/'))
         .every((call) => JSON.parse(call.body).v === 2)).toBe(true);
-      expect(JSON.stringify(server.captured)).not.toContain('sentinel');
     } finally { await client.close(); await server.close(); }
   });
 

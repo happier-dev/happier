@@ -1,6 +1,7 @@
+import type { SessionAgentActivityHeadlineV1 } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { describe, expect, it } from 'vitest';
 
-import { deriveAgentActivityCounts, type AgentActivityCountable } from './deriveAgentActivityCounts';
+import { countHeadlineLiveAgents, deriveAgentActivityCounts, type AgentActivityCountable } from './deriveAgentActivityCounts';
 
 function run(overrides: Partial<AgentActivityCountable> = {}): AgentActivityCountable {
     return { id: 'workflow_run:wf_1', kind: 'workflow', status: 'running', runId: 'wf_1', ...overrides };
@@ -11,6 +12,19 @@ function agent(overrides: Partial<AgentActivityCountable> = {}): AgentActivityCo
 }
 
 describe('deriveAgentActivityCounts', () => {
+    it('counts a live helper in the unopened Session list until its runtime is lost', () => {
+        const headline: SessionAgentActivityHeadlineV1 = {
+            v: 1, backendId: 'claude', updatedAt: 2_000,
+            activeEntries: [{
+                entryId: 'subagent:run_1:helper', kind: 'subagent', status: 'running',
+                runId: 'run_1', title: 'Helper', updatedAt: 2_000,
+            }],
+        };
+
+        expect(countHeadlineLiveAgents(headline, () => null)).toBe(1);
+        expect(countHeadlineLiveAgents(headline, () => 3_000)).toBe(0);
+    });
+
     it('counts a run and its members once, not twice', () => {
         const counts = deriveAgentActivityCounts([
             run(),

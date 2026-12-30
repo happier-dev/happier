@@ -2,10 +2,12 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildGuardStopWarningPushDataV1 } from '@happier-dev/protocol/activity/webhookPayload';
+import { ActivityRemoteAlertSchema } from '@happier-dev/protocol/push/activityRemoteAlert';
+import { MachineRemoteAlertV1Schema } from '@happier-dev/protocol/push/machineRemoteAlert';
 import { PUSH_NOTIFICATION_ACTION_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
 import { MMKV } from 'react-native-mmkv';
 
-import { createDeferred, renderScreen } from '@/dev/testkit';
+import { createDeferred, renderHook, renderScreen } from '@/dev/testkit';
 import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
 import { pendingServerScopedKey } from '@/sync/domains/pending/pendingServerScopedKeys';
 
@@ -187,12 +189,13 @@ async function installNotificationRpcBoundary() {
         });
 }
 
-async function saveNotificationAccount(home: Readonly<{ id: string; serverUrl: string }>) {
-    const added = await rpcBoundary!.addHome(home.serverUrl, 'notification-account');
+async function saveNotificationAccount(home: Readonly<{ serverUrl: string }>, accountId = 'notification-account') {
+    const added = await rpcBoundary!.addHome(home.serverUrl, accountId);
     servedHomeTokens.set(home.serverUrl, added.token);
     servedHomeUrls.add(home.serverUrl);
     const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
     setRuntimeFetch(serveNotificationHttp);
+    return added;
 }
 
 async function waitFor(condition: () => boolean): Promise<void> {
@@ -437,6 +440,53 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
     });
 
     it.each([
+        { transport: 'Expo', homePush: false, rebound: false },
+        { transport: 'Expo', homePush: false, rebound: true },
+        { transport: 'Tauri', homePush: false, rebound: false },
+        { transport: 'Tauri', homePush: false, rebound: true },
+        { transport: 'Expo', homePush: true, rebound: false },
+        { transport: 'Expo', homePush: true, rebound: true },
+    ])('binds a $transport deletion reminder to its Machine and Account (Home push: $homePush, rebound: $rebound)', async ({ transport, homePush, rebound }) => {
+        desktop.enabled = transport === 'Tauri';
+        const { homeA, homeB, setActiveServerId } = await setupHomes();
+        await saveNotificationAccount(homeA);
+        await saveNotificationAccount(homeB);
+        await setActiveServerId(homeB.id);
+        if (rebound && !homePush) await rpcBoundary!.setAccount(homeA.serverUrl, 'replacement-account');
+        const managedId = 'build box/1';
+        const accountId = homePush && rebound ? 'original-recipient' : 'notification-account';
+        const url = `/settings/machines/managed/${encodeURIComponent(managedId)}?serverId=${encodeURIComponent(homeA.id)}`;
+        const homeIdentityId = 'srv_notified_home';
+        if (homePush) {
+            const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
+            await setServerProfileIdentityForUrl(homeA.serverUrl, homeIdentityId, homeA.id);
+        }
+        const response = {
+            actionIdentifier: desktop.enabled ? 'default' : 'expo.modules.notifications.actions.DEFAULT',
+            notification: { request: { identifier: 'managed-deletion', content: {
+                ...(desktop.enabled ? { accountId } : {}),
+                data: homePush ? { homeServerIdentityId: homeIdentityId, accountId, managedId } : { serverId: homeA.id, accountId, managedId, url },
+            } } },
+        };
+        if (desktop.enabled) desktop.pending = [response];
+        if (homePush) notifications.lastResponse = response;
+        await mountRouting();
+        if (!desktop.enabled && !homePush) {
+            await waitFor(() => notifications.listener !== null);
+            await act(async () => { notifications.listener!(response); });
+        }
+        if (rebound) {
+            await waitFor(() => nativeUI.alerts.mock.calls.length === 1);
+            expect(pushSpy).not.toHaveBeenCalled();
+            expect((await import('@/sync/domains/server/serverProfiles')).getActiveServerId()).toBe(homeB.id);
+        } else {
+            await waitFor(() => pushSpy.mock.calls.length === 1);
+            expect(pushSpy).toHaveBeenCalledWith(url);
+        }
+        expect(rpc.calls).toEqual([]);
+    });
+
+    it.each([
         { action: PUSH_NOTIFICATION_ACTION_IDS.permissionAllowV1, envelopeAccount: 'notification-account' },
         { action: 'default', envelopeAccount: 'forged-account' },
         { action: 'open-settings:notifications', envelopeAccount: 'notification-account' },
@@ -495,6 +545,90 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         await waitFor(() => pushSpy.mock.calls.length === 1);
         expect(pushSpy).toHaveBeenCalledWith(`/session/${SESSION_ID}?serverId=${encodeURIComponent(homeA.id)}`);
         expect(rpc.calls).toEqual([]);
+    });
+
+    it.each([
+        { cold: true, wrongAccount: false },
+        { cold: false, wrongAccount: false },
+        { cold: true, wrongAccount: true },
+    ])('admits a question from a native default response (cold=$cold, wrong Account=$wrongAccount)', async ({ cold, wrongAccount }) => {
+        const { homeA, setActiveServerId } = await setupHomes();
+        const accountId = 'notification-account';
+        await saveNotificationAccount(homeA, accountId);
+        await setActiveServerId(homeA.id);
+        const { usePendingNavigationLanding, clearPendingNavigationState } = await import('@/activity/source/pendingNavigationRuntime');
+        const address = { serverId: homeA.id, sessionId: SESSION_ID };
+        const landing = await renderHook(() => usePendingNavigationLanding(address));
+        const response = permissionResponse({ serverId: homeA.id, serverUrl: homeA.serverUrl,
+            accountId: wrongAccount ? 'different-account' : accountId,
+            turnId: 'notice-turn', identifier: 'question-notice', actionIdentifier: 'expo.modules.notifications.actions.DEFAULT' });
+        Object.assign(response.notification.request.content.data, { kind: 'user_action', requestCreatedAt: 42 });
+        try {
+            if (cold) notifications.lastResponse = response;
+            await mountRouting();
+            if (!cold) {
+                await waitFor(() => notifications.listener !== null);
+                await act(async () => { notifications.listener!(response); });
+            }
+            if (wrongAccount) {
+                await waitFor(() => nativeUI.alerts.mock.calls.length === 1);
+                expect(pushSpy).not.toHaveBeenCalled();
+                expect(landing.getCurrent()).toBeNull();
+            } else {
+                await waitFor(() => pushSpy.mock.calls.length === 1);
+                expect(landing.getCurrent()?.occurrence).toEqual({ ...address, accountId,
+                    requestId: REQUEST_ID, turnId: 'notice-turn', requestCreatedAt: 42 });
+            }
+            expect(rpc.calls).toEqual([]);
+        } finally { clearPendingNavigationState(); await landing.unmount(); }
+    });
+
+    describe.each(['Machine', 'Activity'] as const)('%s remote alert', (kind) => {
+        it.each([
+            { entry: 'cached', replacement: true },
+            { entry: 'live', replacement: true },
+            { entry: 'cached', replacement: false },
+            { entry: 'live', replacement: false },
+        ])('binds a $entry tap to its recipient Account (replacement=$replacement)', async ({ entry, replacement }) => {
+            const { homeA, setActiveServerId } = await setupHomes();
+            const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
+            const serverId = 'srv_notification_home';
+            const accountId = 'notification-account';
+            await setServerProfileIdentityForUrl(homeA.serverUrl, serverId);
+            await saveNotificationAccount(homeA, accountId);
+            await setActiveServerId(homeA.id);
+            if (replacement) await rpcBoundary!.setAccount(homeA.serverUrl, 'replacement-account');
+
+            const common = { v: 1, serverId, accountId, previewBehavior: 'status_only' };
+            const data = kind === 'Machine'
+                ? MachineRemoteAlertV1Schema.parse({ ...common, type: 'machine_alert', machineId: 'machine-a', phase: 'offline' })
+                : ActivityRemoteAlertSchema.parse({ ...common, type: 'activity_alert', sessionId: SESSION_ID,
+                    event: { type: 'ready', messageSeq: 3 } });
+            const response = {
+                actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
+                notification: { request: { identifier: `${kind}-${entry}-${replacement}`, content: { data } } },
+            };
+            if (entry === 'cached') notifications.lastResponse = response;
+            await mountRouting();
+            if (entry === 'live') {
+                await waitFor(() => notifications.listener !== null);
+                await act(async () => { notifications.listener!(response); });
+            }
+            await waitFor(() => pushSpy.mock.calls.length > 0 || nativeUI.alerts.mock.calls.length > 0);
+
+            if (replacement) {
+                expect(pushSpy).not.toHaveBeenCalled();
+                expect(nativeUI.alerts).toHaveBeenCalledTimes(1);
+            } else {
+                const server = encodeURIComponent(homeA.id);
+                const route = kind === 'Machine'
+                    ? `/machines/machine-a?serverId=${server}&tab=overview`
+                    : `/session/${SESSION_ID}?serverId=${server}`;
+                expect(pushSpy).toHaveBeenCalledExactlyOnceWith(route);
+                expect(nativeUI.alerts).not.toHaveBeenCalled();
+            }
+            expect(rpc.calls).toEqual([]);
+        });
     });
 
     it('asks the user to sign in again when tapping a Finished notification for a signed-out Home', async () => {
@@ -836,6 +970,46 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
         expect(pushSpy).toHaveBeenCalledTimes(1);
         expect(rpc.calls).toHaveLength(0);
+    });
+
+    it('opens a provider health push on its saved Home and still accepts a legacy hosted push', async () => {
+        const { getActiveServerUrl, setActiveServerId, setServerProfileIdentityForUrl, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+        const { HAPPIER_CLOUD_ORIGIN } = await import('@happier-dev/cli-common/happierCloud');
+        const hosted = await upsertServerProfile({ serverUrl: HAPPIER_CLOUD_ORIGIN, source: 'manual' });
+        const homeB = await setServerProfileIdentityForUrl('https://home-b.example.test', 'srv_health_home_b');
+        if (!homeB) throw new Error('Could not save the second Home');
+        await saveNotificationAccount(homeB);
+        await saveNotificationAccount(hosted);
+        await setActiveServerId(hosted.id);
+        await mountRouting();
+        await waitFor(() => notifications.listener !== null);
+
+        const senderData = {
+            topic: 'connected_service_credential_health', homeServerIdentityId: 'srv_health_home_b',
+            registrationId: 'health-phone', accountId: 'notification-account',
+            serviceId: 'happier.scm.forge.github/github-account', profileId: 'work', status: 'reconnect_required',
+        };
+        const tap = (identifier: string, data: Readonly<Record<string, unknown>>) => ({
+            actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
+            notification: { request: { identifier, content: { data } } },
+        });
+        const { parseNotificationTap } = await import('../notificationRouting');
+        const defaultActionIdentifier = 'expo.modules.notifications.actions.DEFAULT';
+        const unknown = tap('unknown-health', { ...senderData, homeServerIdentityId: 'srv_unknown_health_home', serverUrl: hosted.serverUrl });
+        expect(parseNotificationTap({ response: unknown, defaultActionIdentifier })?.command)
+            .toEqual({ kind: 'ignore', reason: 'unknown_server' });
+        const { homeServerIdentityId: _homeServerIdentityId, ...withoutHome } = senderData;
+        expect(parseNotificationTap({ response: tap('registration-only', withoutHome), defaultActionIdentifier })?.command)
+            .toEqual({ kind: 'ignore', reason: 'unknown_server' });
+
+        await act(async () => notifications.listener!(tap('self-hosted-health', senderData)));
+        await waitFor(() => pushSpy.mock.calls.length === 1);
+        expect(pushSpy).toHaveBeenLastCalledWith('/(app)/settings/connected-services/account?pluginId=happier.scm.forge.github&localId=github-account&accountId=work');
+        expect(getActiveServerUrl()).toBe(homeB.serverUrl);
+
+        await act(async () => notifications.listener!(tap('legacy-health', { ...withoutHome, serverUrl: hosted.serverUrl })));
+        await waitFor(() => pushSpy.mock.calls.length === 2);
+        expect(getActiveServerUrl()).toBe(hosted.serverUrl);
     });
 
     it('opens a plain Guard tap only for its saved Account', async () => {
@@ -1240,6 +1414,31 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         expect(rpc.calls[0]).toMatchObject({ serverUrl: homeA.serverUrl, payload: expect.objectContaining({ id: REQUEST_ID, approved: true }) });
     });
 
+    it('sends the displayed occurrence from a status-only approval through the background executor', async () => {
+        const { homeA, setActiveServerId } = await setupHomes();
+        await saveNotificationAccount(homeA);
+        await setActiveServerId(homeA.id);
+        await prepareNotificationRuntime();
+        const { buildAgentRequestNotificationContent } = await import('@happier-dev/protocol/activity/agentRequestNotificationContent');
+        const { splitPushDataForEncryptionV1 } = await import('@happier-dev/protocol/push/encryptedPushContentV1');
+        const { handleNotificationBackgroundTask } = await import('./notificationPermissionActions');
+        const notice = buildAgentRequestNotificationContent({
+            kind: 'permission', sessionId: SESSION_ID, requestId: REQUEST_ID, turnId: 'original-approval-turn',
+            requestCreatedAt: 27, toolName: 'Write', toolInput: { path: '/private' }, includeMessageText: false,
+        });
+        expect(notice.data).not.toHaveProperty('tool');
+        const { clear } = splitPushDataForEncryptionV1(notice.data);
+        const response = permissionResponse({ serverId: homeA.id, serverUrl: homeA.serverUrl,
+            identifier: 'status-approval', accountId: 'notification-account' });
+        const content = response.notification.request.content;
+        Object.assign(content.data, clear);
+        await expect(handleNotificationBackgroundTask({ data: response })).resolves.toMatchObject({ status: 'confirmed' });
+        expect(rpc.calls).toHaveLength(1);
+        expect(rpc.calls[0]?.payload).toMatchObject({
+            id: REQUEST_ID, turnId: 'original-approval-turn', requestCreatedAt: 27, approved: true,
+        });
+    });
+
     it.each([
         ['HAPPIER_QUESTION_CHOICE_1_V1', { kind: 'choices', questionKey: 'Branch?', values: ['main-value', 'dev-value'] }, undefined, 'main-value'],
         ['HAPPIER_QUESTION_TEXT_V1', { kind: 'text', questionKey: 'Branch?', allowEmpty: false }, 'my branch', 'my branch'],
@@ -1251,13 +1450,13 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         const original = permissionResponse({ serverId: homeA.id, serverUrl: homeA.serverUrl,
             identifier: 'question-native', turnId: 'turn-question', accountId: 'notification-account', actionIdentifier });
         const response = { ...original, ...(userText === undefined ? {} : { userText }), notification: { request: {
-            ...original.notification.request, content: { data: { ...original.notification.request.content.data, questionAnswerV1: descriptor } },
+            ...original.notification.request, content: { data: { ...original.notification.request.content.data, requestCreatedAt: 41, questionAnswerV1: descriptor } },
         } } };
         const { handleNotificationBackgroundTask, executeNotificationPermissionAction } = await import('./notificationPermissionActions');
         await expect(handleNotificationBackgroundTask({ data: response })).resolves.toMatchObject({ status: 'confirmed' });
         expect(rpc.calls).toHaveLength(1);
         expect(rpc.calls[0]).toMatchObject({ serverUrl: homeA.serverUrl, method: 'session.user_action.answer',
-            payload: { id: REQUEST_ID, turnId: 'turn-question', approved: true, answers: { 'Branch?': [answer] } } });
+            payload: { id: REQUEST_ID, turnId: 'turn-question', requestCreatedAt: 41, approved: true, answers: { 'Branch?': [answer] } } });
         expect(rpc.calls[0]?.token).toBe(servedHomeTokens.get(homeA.serverUrl));
         const { parseNotificationTap } = await import('../notificationRouting');
         const parsed = parseNotificationTap({ response, defaultActionIdentifier: 'default' });
@@ -1269,14 +1468,17 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         expect(getActiveServerSnapshot().serverId).toBe(homeB.id);
     });
 
-    it('dismisses only the acknowledged turn on the credential-bound Account without Session presentation', async () => {
+    it.each([undefined, 123])('dismisses only the acknowledged occurrence on the credential-bound Account (stamp: %s)', async (requestCreatedAt) => {
         const { homeA, homeB, setActiveServerId } = await setupHomes();
         await saveNotificationAccount(homeA);
         await setActiveServerId(homeB.id);
         const pressed = permissionResponse({ serverUrl: homeA.serverUrl, identifier: 'original', turnId: 'old-turn' });
-        const data = { ...pressed.notification.request.content.data, kind: 'permission', accountId: 'notification-account' };
+        const stamp = requestCreatedAt === undefined ? {} : { requestCreatedAt };
+        Object.assign(pressed.notification.request.content.data, stamp);
+        const data = { ...pressed.notification.request.content.data, ...stamp, kind: 'permission', accountId: 'notification-account' };
         notifications.presented = [
             { request: { identifier: 'settled-copy', content: { data } } },
+            { request: { identifier: 'same-turn-replacement', content: { data: { ...data, requestCreatedAt: 456 } } } },
             { request: { identifier: 'original', content: { data: { ...data, turnId: 'new-turn' } } } },
             { request: { identifier: 'other-account', content: { data: { ...data, accountId: 'other' } } } },
             { request: { identifier: 'other-home', content: { data: { ...data, serverUrl: homeB.serverUrl } } } },
@@ -1325,6 +1527,67 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         await mountRouting();
         await waitFor(() => notifications.listener !== null);
         expect(pushSpy.mock.calls).toEqual([[`/settings?serverId=${encodeURIComponent(homeA.id)}`]]);
+    });
+
+    it.each([
+        { recipient: 'notification-account', variant: 'matching' },
+        { recipient: 'someone-else', variant: 'mismatched' },
+        { recipient: undefined, variant: 'unbound' },
+    ])('restores only a matching notification when Open applies the new Home ($variant)', async ({ recipient, variant }) => {
+        const { upsertServerProfile, getActiveServerId, setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+        const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { readUsableHomeServerIds } = await import('@/sync/domains/scope/usableHomeServerIds');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { useAddHomeFlow } = await import('@/components/homes/add/useAddHomeFlow');
+        const homeA = await saveNotificationAccount({ serverUrl: `https://focused-${variant}.example.test` }, 'focused-account');
+        await setActiveServerId(homeA.id);
+        await mountRouting(undefined, content => React.createElement(InjectedAuthProvider, { credentials: { token: homeA.token }, children: content }));
+        await waitFor(() => notifications.listener !== null && readUsableHomeServerIds()?.includes(homeA.id) === true);
+        expect(getActiveServerAccountScope()).toMatchObject({ serverId: homeA.id, accountId: 'focused-account' });
+        const listener = notifications.listener;
+
+        const address = `https://new-${variant}.example.test`;
+        const key = pendingServerScopedKey('record:server:v1', address);
+        const pending = new MMKV({ id: scopedStorageId('pending-notification-nav', readStorageScopeFromEnv()) });
+        await act(async () => {
+            listener!(permissionResponse({ actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
+                serverUrl: address, identifier: `add-home-${variant}`, accountId: recipient }));
+        });
+        expect(JSON.parse(pending.getString(key)!)).toMatchObject({ serverUrl: address, ...(recipient ? { accountId: recipient } : {}) });
+        expect(pushSpy).not.toHaveBeenCalled();
+
+        const addHome = await renderHook(() => useAddHomeFlow({
+            initialPath: 'direct', initialAddress: address, serviceStatus: 'unsupported', serviceHostsHome: false, canSetUpServerHome: false,
+        }));
+        try {
+            const profile = await upsertServerProfile({ serverUrl: address, name: 'New notification Home' });
+            await act(async () => { await addHome.getCurrent().homeConnected(profile, address); });
+            expect(addHome.getCurrent().pane.pane).toBe('home_sign_in');
+            await act(async () => {
+                await saveNotificationAccount(profile);
+                await addHome.getCurrent().onConnected(profile);
+            });
+            expect(addHome.getCurrent().completion).toMatchObject({ kind: 'connected', profile: { id: profile.id } });
+            expect(getActiveServerId()).toBe(homeA.id);
+            expect(pushSpy).not.toHaveBeenCalled();
+
+            await act(async () => { await addHome.getCurrent().openConnectedHome(profile); });
+            expect(getActiveServerAccountScope()).toMatchObject({ serverId: profile.id, accountId: 'notification-account' });
+            await act(async () => { await new Promise(resolve => setImmediate(resolve)); });
+            expect(notifications.listener).toBe(listener);
+            expect(rpc.calls).toEqual([]);
+
+            if (variant === 'matching') {
+                await waitFor(() => pushSpy.mock.calls.length > 0);
+                expect(pushSpy.mock.calls).toEqual([[`/session/${SESSION_ID}?serverId=${encodeURIComponent(profile.id)}`]]);
+                expect(pending.getString(key)).toBeUndefined();
+            } else {
+                expect(pushSpy).not.toHaveBeenCalled();
+                expect(pending.getString(key)).toBeDefined();
+            }
+        } finally {
+            await addHome.unmount();
+        }
     });
 
     it('qualifies an old URL-only pending route without losing its suffix, query or hash', async () => {
@@ -1428,7 +1691,6 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         const connected = await connectHomeAtAddress({
             serverUrl: 'https://new-home.example.test',
             source: 'notification',
-            confirmInsecureHttp: async () => true,
             confirmCanonicalUrl: async () => true,
         });
         expect(connected.kind).toBe('connected');
@@ -1466,7 +1728,7 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         expect(pendingStorage.getString(key)).toBeUndefined();
     });
 
-    it('preserves a later explicit Home confirmation as a new navigation intent', FRESH_PROCESS, async () => {
+    it('opens a new Home at a private HTTP address without a question', FRESH_PROCESS, async () => {
         const previousScope = process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE;
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `notification_connected_${Date.now()}`;
         try {
@@ -1475,7 +1737,7 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
             network.healthy = true;
             const { listServerProfiles } = await import('@/sync/domains/server/serverProfiles');
             expect(listServerProfiles()).toHaveLength(0);
-            // The question is the phone's own dialog.
+            // A question would be the phone's own dialog.
             const { Alert } = await import('react-native');
             const dialog = vi.spyOn(Alert, 'alert').mockImplementation(() => {});
             await mountRouting();
@@ -1483,18 +1745,11 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
 
             notifications.listener!(permissionResponse({ actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
                 serverId: 'unverified-notification-id',
-                serverUrl: 'http://entered-home.example.test',
+                serverUrl: 'http://192.168.10.20:3005',
                 identifier: 'n-connected',
             }));
-            // Plain http asks before anything is sent, so the answer can come after another intent.
-            await waitFor(() => dialog.mock.calls.length === 1);
-            await act(async () => { notifications.listener!(permissionResponse({
-                actionIdentifier: 'open-settings:notifications', identifier: 'n-newer-settings',
-            })); });
-            await waitFor(() => pushSpy.mock.calls.length === 1);
-            expect(pushSpy).toHaveBeenCalledWith('/settings/notifications');
-            await act(async () => { dialog.mock.calls[0]![2]!.at(-1)!.onPress!(); });
-            await waitFor(() => pushSpy.mock.calls.length === 2);
+            await waitFor(() => pushSpy.mock.calls.length + dialog.mock.calls.length > 0);
+            expect(dialog).not.toHaveBeenCalled();
 
             const [connected] = listServerProfiles();
             expect(connected).toBeDefined();

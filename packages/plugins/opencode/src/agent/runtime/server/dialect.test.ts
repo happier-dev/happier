@@ -271,23 +271,27 @@ describe('detectOpenCodeServerDialect', () => {
     expect(detection.probe).toMatchObject({ path: OPEN_CODE_V2_HEALTH_PATH, status: 404 });
   });
 
-  it('falls back to v1 when /api/health answers without a usable body', async () => {
-    const fetch = healthProbeFetch({
-      [OPEN_CODE_V2_HEALTH_PATH]: {
-        ok: true,
-        status: 200,
-        statusText: '',
-        headers: { 'content-type': 'text/html' },
-        text: async () => '<html>proxy</html>',
-        json: async () => {
-          throw new SyntaxError('Unexpected token <');
-        },
-        arrayBuffer: async () => new ArrayBuffer(0),
-      },
-    });
+  it.each([
+    { name: 'HTTP 503', response: jsonResponse(503, { error: 'temporarily unavailable' }) },
+    { name: 'an HTML error page', response: {
+      ...jsonResponse(200, null),
+      headers: { 'content-type': 'text/html' },
+      json: async () => { throw new SyntaxError('Unexpected token <'); },
+    } },
+  ])('reports preview liveness answering with $name as unavailable', async ({ response }) => {
+    const fetch = healthProbeFetch({ [OPEN_CODE_V2_HEALTH_PATH]: response });
 
     await expect(detectOpenCodeServerDialect({ fetch, requested: 'auto' }))
-      .resolves.toMatchObject({ dialect: 'v1' });
+      .rejects.toThrow('OpenCode managed endpoint did not identify a healthy server dialect');
+  });
+
+  it('keeps V1 when legacy health times out and the server answers unknown routes with its web page', async () => {
+    const fetch = vi.fn<OpenCodeRuntimeFetch>(async ({ url }) => {
+      if (url === OPEN_CODE_V1_HEALTH_PATH) throw new DOMException('The operation timed out', 'TimeoutError');
+      return { ...jsonResponse(200, null), json: async () => { throw new SyntaxError('Unexpected token <'); } };
+    });
+
+    await expect(detectOpenCodeServerDialect({ fetch, requested: 'auto' })).resolves.toMatchObject({ dialect: 'v1' });
   });
 
   it('fails toward the proven v1 transport and reports the probe error', async () => {
@@ -461,7 +465,7 @@ describe('normalizeOpenCodeV2InstanceEvent', () => {
       properties: {
         id: 'form_1',
         sessionID: 'ses_1',
-        questions: [{ question: 'Ship it?', header: 'Ship', options: [{ label: 'Yes' }], multiple: false }],
+        questions: [{ question: 'Ship it?', header: 'Ship', options: [{ label: 'Yes' }], multiple: false, allowCustom: false }],
       },
     });
   });

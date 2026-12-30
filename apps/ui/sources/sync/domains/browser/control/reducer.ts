@@ -8,7 +8,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { withoutPreviewAdmission } from '@/sync/domains/local/services/preview/url';
 import { retainDeep, retainShallow } from '@/sync/domains/state/structuralSharing';
 
-import { isClientRenderedBrowserEngine } from './lifecycle';
+import { isClientRenderedBrowserEngine, type BrowserPreviewAdmittedEvent } from './lifecycle';
 import { buildBrowserAdapterCapabilities } from '../adapters/capabilities';
 import type { DesktopWebViewNativeAvailability } from '../adapters/desktopWebView';
 import type {
@@ -146,10 +146,8 @@ function removeViewsForSession(
 }
 
 /**
- * A relay preview's address never holds its one-use admission: the opener seeds the status row's
- * access URL and the frame commits a freshly admitted one, which are the same document. Keeping the
- * credential out of the address keeps it out of the field, Copy and every reader of the view, and
- * keeps that first load from counting as a navigation (a new generation re-navigates the frame).
+ * Strip the frame's one-use admission from reported and requested locations. The view and its
+ * consumers use the document address without the credential.
  */
 function withoutViewAdmission(state: BrowserControlState, event: BrowserEventV1): BrowserEventV1 {
     const target = event.kind === 'viewOpened' ? event.target
@@ -165,7 +163,12 @@ function withoutViewAdmission(state: BrowserControlState, event: BrowserEventV1)
     return next;
 }
 
-export function applyBrowserControlEvent(state: BrowserControlState, input: BrowserEventV1): BrowserControlState {
+export function applyBrowserControlEvent(state: BrowserControlState, input: BrowserEventV1 | BrowserPreviewAdmittedEvent): BrowserControlState {
+    if (input.kind === 'previewAdmitted') {
+        const view = state.viewsById[input.viewId];
+        if (view?.browserSessionId !== input.browserSessionId || view.previewOrigin === input.origin) return state;
+        return { ...state, viewsById: { ...state.viewsById, [input.viewId]: { ...view, previewOrigin: input.origin } } };
+    }
     const event = withoutViewAdmission(state, input);
     if ('viewId' in event && event.kind !== 'viewOpened') {
         const view = state.viewsById[event.viewId];

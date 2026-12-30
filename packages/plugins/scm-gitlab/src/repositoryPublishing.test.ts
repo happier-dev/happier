@@ -29,6 +29,10 @@ const project = { path_with_namespace: 'alice/app', web_url: `${provider.baseUrl
 
 it.each(['https://gitlab.com', provider.baseUrl])('creates in the personal namespace on %s without a namespace override', async baseUrl => {
   const fetcher = vi.fn(async (url: string, init: RequestInit) => {
+    if (init.method === 'GET') {
+      expect(url).toBe(`${baseUrl}/api/v4/user`);
+      return Response.json({ username: 'Alice' });
+    }
     expect(url).toBe(`${baseUrl}/api/v4/projects`);
     expect(init.method).toBe('POST');
     expect(JSON.parse(new TextDecoder().decode(init.body as Uint8Array))).toEqual({ name: 'app', path: 'app', visibility: 'private' });
@@ -41,6 +45,20 @@ it.each(['https://gitlab.com', provider.baseUrl])('creates in the personal names
     await expect(kit.adapter.createRepository({ provider: { ...provider, baseUrl }, runtimeServices,
       owner: 'alice', ownerKind: 'user', repositoryName: 'app', visibility: 'private' }))
       .resolves.toMatchObject({ nameWithOwner: 'alice/app', visibility: 'private', defaultBranch: null });
+  } finally { await kit.dispose(); }
+});
+
+it.each(['user', undefined] as const)('creates nothing when the asked owner is another person (ownerKind=%s)', async ownerKind => {
+  const fetcher = vi.fn(async (url: string, init: RequestInit) => {
+    if (init.method === 'POST') return Response.json(project, { status: 201 });
+    return Response.json(url.endsWith('/user') ? { username: 'alice' } : { id: 7, kind: 'user', full_path: 'bob' });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  const kit = await publishing();
+  try {
+    await expect(kit.adapter.createRepository({ provider, runtimeServices, owner: 'bob', ownerKind,
+      repositoryName: 'app', visibility: 'private' })).rejects.toMatchObject({ errorCode: 'REMOTE_REJECTED', effectNotApplied: true });
+    expect(fetcher.mock.calls.filter(([, init]) => init.method === 'POST')).toEqual([]);
   } finally { await kit.dispose(); }
 });
 
@@ -110,7 +128,8 @@ it('reads an existing repository and maps provider not-found to null for publish
 });
 
 it.each([500, 201])('keeps an uncertain create outcome recoverable (%s)', async status => {
-  vi.stubGlobal('fetch', async () => new Response(status === 201 ? 'unreadable JSON' : '{}', { status }));
+  vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => init.method === 'GET'
+    ? Response.json({ username: 'alice' }) : new Response(status === 201 ? 'unreadable JSON' : '{}', { status }));
   const kit = await publishing();
   try {
     await expect(kit.adapter.createRepository({ provider, runtimeServices, owner: 'alice', ownerKind: 'user',

@@ -28,6 +28,8 @@ export function resolveEmbedErrorSurface(code: EmbedSurfaceErrorCode): EmbedErro
             return null;
         case 'origin_not_allowed':
             return { kind: 'denied', titleKey: 'embed.errors.originNotAllowed', reasonKey: 'embed.errors.originNotAllowedReason', iconName: 'globe', diagnosticCode: code };
+        case 'client_required':
+        case 'target_unavailable':
         case 'credential_rejected':
         case 'session_not_found':
             return { kind: 'unavailable', titleKey: 'embed.errors.unavailable', reasonKey: null, iconName: 'chat-circle', diagnosticCode: code };
@@ -39,6 +41,7 @@ export function resolveEmbedErrorSurface(code: EmbedSurfaceErrorCode): EmbedErro
             // Only the account's owner can end this, so it never reads as progress.
             return { kind: 'unavailable', titleKey: 'embed.errors.sessionKeyPending', reasonKey: null, iconName: 'lock', diagnosticCode: code };
         case 'create_not_granted':
+        case 'new_chat_disabled':
             return { kind: 'denied', titleKey: 'embed.errors.createNotGranted', reasonKey: null, iconName: 'chat-circle', diagnosticCode: code };
         case 'unsupported_bridge_version':
             return { kind: 'error', titleKey: 'embed.errors.unsupportedVersion', reasonKey: 'embed.errors.unsupportedVersionReason', iconName: 'arrows-clockwise', diagnosticCode: code };

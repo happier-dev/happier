@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { deriveBoxPublicKeyFromSeed, openBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
-import { COMMUNITY_INDEX_HTTP_PATH_V1, createHomeCommunitySourceV1 } from '@happier-dev/protocol/registries/registrySourcesV1';
+import { COMMUNITY_INDEX_HTTP_PATH_V1, createHomeCommunitySourceV1, HAPPIER_COMMUNITY_SOURCE_ID } from '@happier-dev/protocol/registries/registrySourcesV1';
 import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { encodePlainArtifactStoredContent, sealPublicShareDataKeyV1 } from '@happier-dev/protocol';
-import { decodeBase64, encodeBase64, openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/sharing/public-viewer';
+import { decodeBase64, encodeBase64, messageReactionKey, openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/sharing/public-viewer';
 import { loadPublicShareViewerContent } from './publicShareViewerClient';
 import { createPublicShareReviewClient, PUBLIC_SHARE_GUEST_SECRET_HEADER, readPublicShareGuestSecret } from './publicShareReviewClient';
 import { decodeMarkdownTextQuoteAnchor, encodeMarkdownTextQuoteAnchor } from '@happier-dev/protocol/artifacts/markdownTextQuoteAnchorV1';
@@ -123,21 +123,45 @@ describe('public share guest review client', () => {
         expect(await client(review, fetch).list()).toMatchObject({ ok: true, value: { comments: [{ opened: edited }, { opened }] } });
     });
 
-    it('reuses the sealed comment and email byte-for-byte after another composer posts', async () => {
+    it('retries the same sealed reply after a gateway timeout without replacing the pending root', async () => {
         const sends: string[] = [];
         const fetch = vi.fn<BrowserFetch>(async (_url, init) => {
             sends.push(String(init?.body));
             if (sends.length === 1) throw new TypeError('Response lost');
+            if (sends.length === 2) return new Response(null, { status: 504 });
             const body = JSON.parse(sends.at(-1)!);
             return json({ comment: { id: 'guest-comment', ...(body.replyTo ? { replyTo: body.replyTo } : {}),
                 content: body.content, mine: true, createdAt: 1 } });
         });
         const reviews = client(encryptedReview(), fetch);
         const root = { text: 'Root', name: 'Ada', email: 'ada@example.test', pin };
+        const reply = { text: 'Follow-up', name: 'Ada', replyTo: 'existing' };
         expect(await reviews.post(root)).toEqual({ ok: false, failure: 'network_error' });
-        expect(await reviews.post({ text: 'Follow-up', name: 'Ada', replyTo: 'existing' })).toMatchObject({ ok: true });
+        const timeout = await reviews.post(reply);
+        expect(await reviews.post(reply)).toMatchObject({ ok: true, value: { replyTo: 'existing' } });
         expect(await reviews.post(root)).toMatchObject({ ok: true });
-        expect(sends[2]).toBe(sends[0]);
+        expect(sends[3]).toBe(sends[0]);
+        expect(sends[2]).toBe(sends[1]);
+        expect(timeout).toEqual({ ok: false, failure: 'network_error' });
+    });
+
+    it('uses a fresh send ID for a changed, cancelled, or already confirmed draft', async () => {
+        const sentIds: string[] = [];
+        const fetch = vi.fn<BrowserFetch>(async (_url, init) => {
+            const body = JSON.parse(String(init?.body));
+            sentIds.push(body.localId);
+            if (sentIds.length <= 2) throw new TypeError('Response lost');
+            return json({ comment: { id: body.localId, replyTo: body.replyTo, content: body.content, mine: true, createdAt: 1 } });
+        });
+        const reviews = client(encryptedReview(), fetch);
+        const draft = { text: 'Follow-up', name: 'Ada', replyTo: 'existing' };
+        const changed = { ...draft, text: 'One more detail' };
+        expect(await reviews.post(draft)).toEqual({ ok: false, failure: 'network_error' });
+        expect(await reviews.post(changed)).toEqual({ ok: false, failure: 'network_error' });
+        reviews.discardPostDraft('existing');
+        expect(await reviews.post(changed)).toMatchObject({ ok: true });
+        expect(await reviews.post(changed)).toMatchObject({ ok: true });
+        expect(new Set(sentIds).size).toBe(4);
     });
 
     it('opens what this key can read and marks the rest unreadable instead of failing the list', async () => {
@@ -189,6 +213,37 @@ describe('public share guest review client', () => {
         expect(fetch).toHaveBeenCalledTimes(1);
     });
 
+    it.each(['https://api-alpha.happier.dev', undefined])('reads built-in stickers only from the catalog named by the Home (%s)', async buildCatalogServiceUrl => {
+        const origin = 'https://isolated-review.example.test';
+        const review = encryptedReview();
+        const parts = [{ t: 'expression', attachment: {
+            v: 1, instanceId: 'sticker', attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1, key: 'ship-it',
+            value: { kind: 'pack_asset', packId: `${HAPPIER_COMMUNITY_SOURCE_ID}/release-pack`, assetId: 'ship-it', version: '2', label: 'ship-it' },
+            presentation: { label: 'ship-it', typeLabel: 'Sticker' },
+        } }];
+        const c = encodeBase64(await sealSessionDataKeyBundleV0({ v: 1, parts, publicReview: { name: 'Owner' } }, reviewKey));
+        const fetch = vi.fn<BrowserFetch>()
+            .mockResolvedValueOnce(json({ ...review, comments: [{ id: 'reply', replyTo: 'guest-thread', author: 'owner', mine: false,
+                createdAt: 1, content: { t: 'encrypted', c } }], nextBeforeSeq: null }))
+            .mockResolvedValueOnce(new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), { headers: { 'content-type': 'image/png' } }));
+        const options = { origin, buildCatalogServiceUrl, lookupId: 'link', guestSecret, fragmentSecret,
+            consent: false, encrypted: true, review, fetch, randomBytes };
+        const result = await createPublicShareReviewClient(options).list();
+        expect(result.ok).toBe(true);
+        if (!result.ok) throw new Error(result.failure);
+        const opened = result.value.comments[0]?.opened;
+        expect(opened?.text).toBe(':ship-it:');
+        if (!buildCatalogServiceUrl) {
+            expect(opened?.parts).toBeUndefined();
+            return;
+        }
+        const sticker = opened?.parts?.[0];
+        if (!sticker || typeof sticker === 'string' || !sticker.readImage) throw new Error('Expected a published sticker');
+        expect(await sticker.readImage(new AbortController().signal)).toBe('data:image/png;base64,iVBORw==');
+        expect(fetch).toHaveBeenLastCalledWith(`${buildCatalogServiceUrl}${COMMUNITY_INDEX_HTTP_PATH_V1}/assets/release-pack/versions/2/ship-it`,
+            expect.objectContaining({ credentials: 'omit', redirect: 'error' }));
+    });
+
     it('opens a self-hosted published sticker on the review origin without forwarding guest credentials', async () => {
         const origin = 'https://isolated-review.example.test';
         const home = createHomeCommunitySourceV1({ indexUrl: 'https://public-home.example.test', title: 'Home' });
@@ -215,9 +270,9 @@ describe('public share guest review client', () => {
         expect(result.ok).toBe(true);
         if (!result.ok) throw new Error(result.failure);
         const rendered = result.value.comments[0]?.opened?.parts;
-        expect(rendered).toEqual([{ fallback: ':ship-it:', label: 'ship-it', readImage: expect.any(Function) }, ':ship-it:']);
+        expect(rendered).toEqual([{ fallback: ':ship-it:', itemType: 'sticker', label: 'ship-it', readImage: expect.any(Function) }, ':ship-it:']);
         const sticker = rendered?.[0];
-        if (!sticker || typeof sticker === 'string') throw new Error('Expected a published sticker');
+        if (!sticker || typeof sticker === 'string' || !sticker.readImage) throw new Error('Expected a published sticker');
         expect(await sticker.readImage(new AbortController().signal)).toBe('data:image/png;base64,iVBORw==');
         expect(fetch).toHaveBeenCalledTimes(2);
         const [target, init] = fetch.mock.calls[1]!;
@@ -226,9 +281,13 @@ describe('public share guest review client', () => {
         expect(new Headers(init?.headers).get(PUBLIC_SHARE_GUEST_SECRET_HEADER)).toBeNull();
     });
 
-    it('presents closed failures for a turned-off link, a revoked link and an unreachable Home', async () => {
+    it('distinguishes turned-off comments, a revoked link, a missing comment and an unreachable Home', async () => {
         const review = encryptedReview();
-        const responses = [json({ error: 'public_share_comments_disabled' }, 403), json({ error: 'not_found' }, 404)];
+        const responses = [
+            json({ error: 'public_share_comments_disabled' }, 403),
+            json({ error: 'public_share_unavailable' }, 404),
+            json({ error: 'discussion_not_found' }, 404),
+        ];
         const fetch = vi.fn<BrowserFetch>(async () => {
             const next = responses.shift();
             if (!next) throw new TypeError('offline');
@@ -237,6 +296,7 @@ describe('public share guest review client', () => {
         const reviews = client(review, fetch);
         expect(await reviews.post({ text: 'Hi', name: 'Ada' })).toEqual({ ok: false, failure: 'comments_disabled' });
         expect(await reviews.remove('a')).toEqual({ ok: false, failure: 'unavailable' });
+        expect(await reviews.remove('b')).toEqual({ ok: false, failure: 'comment_missing' });
         expect(await reviews.list()).toEqual({ ok: false, failure: 'network_error' });
     });
 
@@ -263,8 +323,8 @@ describe('public share guest review client', () => {
         const reopen = async () => {
             const result = await reviewClient.list();
             if (!result.ok) throw new Error(result.failure);
-            const sticker = result.value.comments[0]?.opened?.parts[0];
-            if (!sticker || typeof sticker === 'string') throw new Error('Expected a published sticker');
+            const sticker = result.value.comments[0]?.opened?.parts?.[0];
+            if (!sticker || typeof sticker === 'string' || !sticker.readImage) throw new Error('Expected a published sticker');
             return { fallback: sticker.fallback, image: await sticker.readImage(new AbortController().signal) };
         };
         expect(await reopen()).toEqual({ fallback: ':wave:', image: 'data:image/png;base64,iVBORw==' });
@@ -317,9 +377,34 @@ describe('public share guest review client', () => {
             importKey.mockRestore();
         }
         expect(await pending).toEqual({ ok: true, value: [{
-            key: 'u:👍', reaction, count: 2, mine: false, viewerToken: null,
+            key: messageReactionKey(reaction), reaction, count: 2, mine: false, viewerToken: null,
             people: [{ actorId: 'owner', author: 'owner', mine: false }, { actorId: 'account', author: 'account', mine: false }],
         }] });
+    });
+
+    it('groups pack reactions by their full asset identity and preserves anonymous participant counts', async () => {
+        const review = { commentMode: 'open', commentVisibility: 'everyone', sealedDiscussionKey: null, email: { mode: 'hidden' } };
+        const first = { kind: 'pack_asset', packId: 'pack', version: '2', assetId: 'mark:done', label: 'Done' };
+        const different = { ...first, version: '2:mark', assetId: 'done', label: 'Different' };
+        const renamed = { ...first, label: 'Finished' };
+        const facts = [first, different, renamed].map(reaction => ({
+            targetKind: 'discussion_message', targetId: 'c1', actorId: 'account', author: 'account', mine: false,
+            encryptedPayload: { t: 'plain', v: reaction },
+        }));
+        const fetch = vi.fn<BrowserFetch>().mockResolvedValue(json({
+            ...review, nextBeforeSeq: null, comments: [{
+                id: 'c1', content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Ready' }] } }, mine: false, createdAt: 1,
+                reactions: facts,
+            }],
+        }));
+
+        const result = await client(review, fetch, false).list();
+
+        const anonymousAccount = { actorId: 'account', author: 'account', mine: false };
+        expect(result).toMatchObject({ ok: true, value: { comments: [{ reactions: [
+            { reaction: first, count: 2, people: [anonymousAccount, anonymousAccount] },
+            { reaction: different, count: 1, people: [anonymousAccount] },
+        ] }] } });
     });
 
     it('opens reaction facts from list and mutates guest reactions via PUT /comments/:messageId/reactions', async () => {
@@ -363,14 +448,14 @@ describe('public share guest review client', () => {
         expect(listed.ok).toBe(true);
         if (!listed.ok) return;
         expect(listed.value.comments[0]!.reactions).toEqual([
-            { key: 'u:👍', reaction: thumbs, count: 1, mine: false, viewerToken: null,
+            { key: messageReactionKey(thumbs), reaction: thumbs, count: 1, mine: false, viewerToken: null,
                 people: [{ actorId: 'owner', author: 'owner', mine: false }] },
         ]);
 
         const added = await reviews.react('c1', { operation: 'add', reaction: thumbs });
         expect(added).toEqual({
             ok: true,
-            value: [{ key: 'u:👍', reaction: thumbs, count: 2, mine: true, viewerToken: guestToken,
+            value: [{ key: messageReactionKey(thumbs), reaction: thumbs, count: 2, mine: true, viewerToken: guestToken,
                 people: [{ actorId: 'owner', author: 'owner', mine: false }, { actorId: 'guest-grant-1', author: 'guest', mine: true }] }],
         });
         const [putUrl, putInit] = fetch.mock.calls[1]!;
@@ -386,7 +471,7 @@ describe('public share guest review client', () => {
         const removed = await reviews.react('c1', { operation: 'remove', equalityToken: guestToken });
         expect(removed).toEqual({
             ok: true,
-            value: [{ key: 'u:👍', reaction: thumbs, count: 1, mine: false, viewerToken: null,
+            value: [{ key: messageReactionKey(thumbs), reaction: thumbs, count: 1, mine: false, viewerToken: null,
                 people: [{ actorId: 'owner', author: 'owner', mine: false }] }],
         });
         const removeBody = JSON.parse(String(fetch.mock.calls[2]![1]?.body));

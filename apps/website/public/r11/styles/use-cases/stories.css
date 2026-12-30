@@ -1,5 +1,5 @@
 /* R21 use-case stories (/use-cases/design-to-code, /use-cases/client-review): the layout around the feature pages' own
-   pieces. The Side Chat draws with the Design classes (.ed--design) and Northwind's frames from use-cases/marketing.css;
+   pieces. The Side Chat draws with the Design classes (.ed--design) and Northwind's frames from use-cases/northwind.css;
    the public link and the agent reply are the Artifacts page's own figures (.ed--artifacts). This file only places them. */
 
 /* ── Side Chat beside Studio: the conversation on the left, the canvas it edits on the right ─────────────────────── */
@@ -15,7 +15,7 @@
   min-width: 0;
   border-right: 1px solid var(--line);
 }
-.uc-sc__h {
+.uc-sc .uc-sc__h {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -93,12 +93,15 @@
 }
 
 /* ── Artifact figures reused as they are on /features/artifacts ──────────────────────────────────────────────────── */
+:has(> .uc-art) {
+  container: nwf / inline-size;
+}
 .uc-art {
   width: 100%;
   text-align: left;
 }
 
-@media (max-width: 720px) {
+@container nwf (max-width: 460px) {
   /* The conversation beside the phone frame, so the request and the selection read together. */
   .uc-sc__win {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -107,7 +110,7 @@
   .uc-sc__tool {
     display: none;
   }
-  .uc-sc__h {
+  .uc-sc .uc-sc__h {
     padding: 9px 10px;
   }
   .uc-sc__h small {
@@ -131,7 +134,7 @@
     flex-basis: 100%;
   }
   .uc-sc .dz-frame--phone .dz-frame__box {
-    aspect-ratio: 390 / 620;
+    aspect-ratio: 390 / 548;
   }
 
   /* Artifact figures: keep the rows that carry the idea (the link and its limits; the comment, the reply and the edit). */

@@ -112,7 +112,7 @@ describe("W87 CLI Parallel I/O P5 cost contracts (Part 2: W2a, W2b, W3, W9, W12)
             try {
               if (latencyMs > 0) await delay(latencyMs);
               if (opts?.failSources) throw new Error("sources_failed");
-              return { status: "ready", roles: [] } as never;
+              return { status: "ready", entries: [], diagnostics: [] };
             } finally {
               inFlight -= 1;
             }
@@ -313,7 +313,7 @@ describe("W87 CLI Parallel I/O P5 cost contracts (Part 2: W2a, W2b, W3, W9, W12)
       const out = await runOnce(25);
       expect(out.res.ok).toBe(true);
       if (out.res.ok) {
-        expect((out.res.data as { runs: Array<{ runId: string }> }).runs.map(r => r.runId)).toEqual(["run-marker", "run-retained"]);
+        expect((out.res.data as { runs: Array<{ runId: string }> }).runs.map(r => r.runId)).toEqual(["run-retained", "run-marker"]);
       }
       times.push(out.elapsed);
       observedMaxInFlight = Math.max(observedMaxInFlight, out.maxInFlight);
@@ -403,7 +403,6 @@ describe("W87 CLI Parallel I/O P5 cost contracts (Part 2: W2a, W2b, W3, W9, W12)
           }),
           resolveProjectHomeIdentity: async () => "home-w87",
           projectHomeId: "home-w87",
-          widgetHomeId: "home-w87",
           todoHomeBaseUrl: "https://home-w87.test",
           todoHomeServerId: "home-w87",
           homeAccountId: "acct-w87",

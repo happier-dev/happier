@@ -19,7 +19,7 @@ import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactSt
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 
-const navigation = vi.hoisted(() => ({ params: {} as Record<string, string> }));
+const navigation = vi.hoisted(() => ({ params: {} as Record<string, string>, pathname: '/' }));
 // Hoisted: the testkit's own imports load the credential store, which must see the web platform to read browser storage.
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -30,7 +30,7 @@ installSessionFilesViewBoundaries({ platformOS: 'web' });
 // The router is the navigation boundary: it hands the route its link's query.
 vi.doMock('expo-router', async () => {
   const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-  return { ...createExpoRouterMock().module, useLocalSearchParams: () => navigation.params };
+  return { ...createExpoRouterMock({ pathname: () => navigation.pathname, router: { canGoBack: () => false } }).module, useLocalSearchParams: () => navigation.params };
 });
 await prepareSessionFilesViewTestkit();
 // The pages load here, once, so no case spends its own time on a cold module graph.
@@ -64,6 +64,7 @@ afterEach(async () => {
   for (const home of homes.reverse()) await home.fixture.dispose();
   homes = [];
   navigation.params = {};
+  navigation.pathname = '/';
   vi.unstubAllGlobals();
 });
 
@@ -365,6 +366,22 @@ describe('A link to a kind with its own page', () => {
     await target.unmount();
   });
 
+  it('reads the new Home when the same approval pane is retargeted', async () => {
+    const { other, current, serverId } = await createHomes(approval);
+    const { ApprovalDetailPage } = await import('@/app/(app)/inbox/approvals/[id]');
+    navigation.params = { id: ID, serverId: current.fixture.scope.serverId };
+    const page = await current.fixture.render(<ApprovalDetailPage />);
+    await vi.waitFor(() => expect(bodyReads(current).map(read => read.accountId)).toContain('alice-on-current'), WAIT);
+    expect(bodyReads(other)).toEqual([]);
+
+    current.reads.length = 0;
+    navigation.params = { id: ID, serverId };
+    await page.update(current.fixture.wrap(<ApprovalDetailPage />));
+    await vi.waitFor(() => expect(bodyReads(other).map(read => read.accountId)).toContain('alice-on-other'), WAIT);
+    expect(bodyReads(current)).toEqual([]);
+    await page.unmount();
+  });
+
   it('reads a skill on the Home it names, also from the link of its own page', async () => {
     const { current, serverId } = await createHomes(skill);
     const { artifactViewRoute } = await import('./artifactViewRoute');
@@ -378,6 +395,126 @@ describe('A link to a kind with its own page', () => {
     const page = await openLink(current, serverId);
     await vi.waitFor(() => expect(page.getTextContent()).toContain('Written on other-home'), WAIT);
     expect(page.getTextContent()).not.toContain('contentBase64');
+    await page.unmount();
+  });
+
+  it('returns from a missing mobile approval to Inbox or the previous page', async () => {
+    const { current, serverId } = await createHomes(approval, 'someone-else');
+    const { Dimensions } = await import('react-native');
+    const { router } = await import('expo-router');
+    const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+    const { ApprovalDetailPage } = await import('@/app/(app)/inbox/approvals/[id]');
+    const { t } = await import('@/text');
+    vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+    vi.mocked(router.replace).mockClear();
+    vi.mocked(router.back).mockClear();
+    const history = vi.spyOn(router, 'canGoBack').mockReturnValue(false);
+    navigation.pathname = `/inbox/approvals/${ID}`;
+    navigation.params = { id: ID, serverId };
+    const page = await current.fixture.render(<ApprovalDetailPage />);
+    await vi.waitFor(() => expect(page.findByTestId('approvals.loadError')).not.toBeNull(), WAIT);
+
+    const goBack = async () => {
+      const button = page.findAllByType(RoundButton).find(node => node.props.title === t('common.back'));
+      expect(button).toBeDefined();
+      await act(async () => button?.props.onPress());
+    };
+    await goBack();
+    expect(router.replace).toHaveBeenCalledWith('/inbox');
+    expect(router.back).not.toHaveBeenCalled();
+
+    history.mockReturnValue(true);
+    await goBack();
+    expect(router.back).toHaveBeenCalledOnce();
+    await page.unmount();
+  });
+
+  it.each([390, 1440])('returns from a missing approval linked in a Session at %i px', async width => {
+    const { current, serverId } = await createHomes(approval);
+    const { Dimensions, ScrollView } = await import('react-native');
+    const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+    const { ApprovalDetailPage } = await import('@/app/(app)/inbox/approvals/[id]');
+    const { t } = await import('@/text');
+    const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
+    const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+    const { hrefForDestinationRef, resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+    const { MarkdownSpansView } = await import('@/components/markdown/MarkdownSpansView');
+    const phone = width === 390;
+    vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: phone ? 844 : 900, scale: 1, fontScale: 1 });
+    const sessionPath = `/session/${current.fixture.session.id}`;
+    const initialHref = `${sessionPath}?serverId=${current.fixture.scope.serverId}`;
+    navigation.pathname = sessionPath;
+    navigation.params = { id: current.fixture.session.id, serverId: current.fixture.scope.serverId };
+    const browser = new EventTarget();
+    const location = new URL(initialHref, 'https://app.test');
+    const entries: Array<{ state: unknown; href: string }> = [{ state: null, href: initialHref }];
+    let index = 0;
+    Object.assign(browser, {
+      location,
+      sessionStorage: { getItem: () => 'main' },
+      history: {
+        get state() { return entries[index]!.state; },
+        replaceState(state: unknown, _unused: string, href = entries[index]!.href) {
+          entries[index] = { state, href };
+          location.href = new URL(href, location).href;
+        },
+        pushState(state: unknown, _unused: string, href: string) {
+          entries.splice(++index, entries.length, { state, href });
+          location.href = new URL(href, location).href;
+        },
+        go(delta: number) {
+          index += delta;
+          const entry = entries[index]!;
+          location.href = new URL(entry.href, location).href;
+          browser.dispatchEvent(Object.assign(new Event('popstate'), { state: entry.state }));
+        },
+      },
+    });
+    vi.stubGlobal('window', browser);
+
+    const missing = '10000000-0000-4000-8000-000000000002';
+    const linkTitle = 'Open linked approval';
+    function Transcript() {
+      const [offset, setOffset] = React.useState(0);
+      return <ScrollView testID="transcript"
+        onScroll={event => setOffset(event.nativeEvent.contentOffset.y)}
+        contentOffset={{ x: 0, y: offset }}>
+        <MarkdownSpansView spans={[{ text: linkTitle, styles: [], url: `happier://inbox/approvals/${missing}?serverId=${serverId}` }]} />
+      </ScrollView>;
+    }
+    const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
+    const page = await current.fixture.render(<WorkspaceProvider enabled={!phone} phone={phone} catalog={catalog}>
+      {workspace => {
+        const { state } = workspace;
+        const selected = state.groups[state.focusedGroupId].activeTabId;
+        return Object.values(state.tabs).map(tab => {
+          const href = hrefForDestinationRef(catalog, tab.target);
+          if (!href || (tab.target.kind !== 'session' && tab.id !== selected)) return null;
+          return <DestinationInstanceHost key={tab.id} tabId={tab.id} ref={tab.target} pathname={href.split('?')[0]!}
+            focused={tab.id === selected} visible={tab.id === selected} navigation={workspace.navigationForTab(tab.id)}>
+            {tab.target.kind === 'session' ? <Transcript /> : <ApprovalDetailPage />}
+          </DestinationInstanceHost>;
+        });
+      }}
+    </WorkspaceProvider>);
+    await vi.waitFor(() => expect(page.findByTestId('transcript')).not.toBeNull(), WAIT);
+    if (phone) {
+      await act(async () => page.findByTestId('transcript')!.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 430 } } }));
+      expect(page.findByTestId('transcript')?.props.contentOffset.y).toBe(430);
+    }
+    const link = page.root.findAll(node => node.props.accessibilityRole === 'link' && node.props.children === linkTitle)[0];
+    expect(link).toBeDefined();
+    await act(async () => link!.props.onPress());
+    await vi.waitFor(() => expect(page.findByTestId('approvals.loadError')).not.toBeNull(), WAIT);
+    expect(location.pathname).toBe(`/inbox/approvals/${missing}`);
+    const back = page.findAllByType(RoundButton).find(button => button.props.title === t('common.back'));
+    expect(back).toBeDefined();
+    await act(async () => back!.props.onPress());
+    expect(location.pathname).toBe(sessionPath);
+    expect(page.findByTestId('approvals.loadError')).toBeNull();
+    expect(page.findByTestId('transcript')).not.toBeNull();
+    // The phone opens a separate tab and keeps this Scroller mounted. Desktop reuses its pane.
+    if (phone) expect(page.findByTestId('transcript')?.props.contentOffset.y).toBe(430);
     await page.unmount();
   });
 
@@ -403,6 +540,23 @@ describe('A link to a kind with its own page', () => {
     const target = new URL(String(vi.mocked(router.push).mock.calls.at(-1)?.[0]), 'https://app.test');
     expect(target.pathname).toBe('/teams/team-acme/sign-in');
     expect(target.searchParams.get('serverId')).toBe(serverId);
+    await page.unmount();
+  });
+
+  it('takes an addressed editor to the Team sign-in and returns to that editor', async () => {
+    const { other, current, serverId } = await createHomes(document);
+    other.fixture.artifacts.requireTeamSignIn(ID, 'team-acme');
+    const { EditArtifactScreen } = await import('@/app/(app)/artifacts/edit/[id]');
+    navigation.params = { id: ID, serverId };
+    const page = await current.fixture.render(<EditArtifactScreen />);
+    await vi.waitFor(() => expect(page.findByTestId('artifact-editor:failed-action')).not.toBeNull(), WAIT);
+    await page.pressByTestIdAsync('artifact-editor:failed-action');
+    const { router } = await import('expo-router');
+    const target = new URL(String(vi.mocked(router.push).mock.calls.at(-1)?.[0]), 'https://app.test');
+    expect(target.pathname).toBe('/teams/team-acme/sign-in');
+    expect(target.searchParams.get('serverId')).toBe(serverId);
+    expect(target.searchParams.get('returnTo')).toBe(`/artifacts/edit/${ID}?serverId=${encodeURIComponent(serverId)}`);
+    expect(new Set(bodyReads(other).map(read => read.accountId))).toEqual(new Set(['alice-on-other']));
     await page.unmount();
   });
 

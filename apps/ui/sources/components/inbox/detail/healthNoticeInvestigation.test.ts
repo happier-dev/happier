@@ -1,6 +1,6 @@
 import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { act } from 'react-test-renderer';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { MachineServiceIdentityV1Schema } from '@happier-dev/protocol';
 import { AgentsBackendsListOutputSchema } from '@happier-dev/protocol/actions/agentBackendInventory';
@@ -25,7 +25,7 @@ import { readNoticeInvestigationSubject, useHealthNoticeInvestigate,
   useInvestigationAgentActions } from './healthNoticeInvestigation';
 
 installSessionActionRpcBoundary(() => { throw new Error('Unexpected Session RPC'); });
-const { useBoundFailureInvestigation } = await import('@/hooks/inbox/useInvestigateFailure');
+const { useBoundFailureInvestigation, useFailureInvestigationBinding } = await import('@/hooks/inbox/useInvestigateFailure');
 
 const scope = { serverId: 'server-a', accountId: 'account-a' };
 // Configured Action ids are open strings; a later case offers a different one.
@@ -331,6 +331,46 @@ describe('useHealthNoticeInvestigate', () => {
     } finally { await hook.unmount(); }
   });
 
+  it.each([
+    { reason: 'controller_required', then: null, delivery: 'send', record: 'investigate' },
+    { reason: 'agent_required', then: null, delivery: 'send', record: 'investigate' },
+    { reason: 'controller_required', then: ['review', undefined], delivery: 'compose', record: 'investigate' },
+    { reason: 'agent_required', then: ['review', undefined], delivery: 'compose', record: 'investigate' },
+    { reason: 'controller_required', then: ['start', 'own-record'], delivery: 'send', record: 'own-record' },
+  ] as const)('carries what the person pressed last through the computer choice ($reason, $then)', async ({ reason, then, delivery, record }) => {
+    const handoffs: Array<{ delivery: string; configuredActionId: string; context: { machine?: unknown } }> = [];
+    const choices = { ...offered, actions: [...offered.actions, { ...offered.actions[0]!, selection: { ...investigate, configuredActionId: 'own-record' } }] };
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+      invokeContributedAction: async request => {
+        if (request.action.localId === 'actions/read-v1') return { ok: true, result: choices };
+        const { handoff } = request.input as { handoff: (typeof handoffs)[number] };
+        handoffs.push(handoff);
+        return { ok: true, result: { v: 1, handoff: handoff.context.machine
+          ? { kind: 'composed', destination: { kind: 'newSessionDraft' } }
+          : { kind: 'placement_choice_required', reason, candidates: [], agents: [] } } };
+      },
+    }));
+    const model = createAccountNoticeInvestigation({ binding: TRIAGE_FAILURE_TEST_BINDING, scope, isCurrent: () => true,
+      execute: createFrontDoorActionExecute(executor) });
+    const artifact = createAccountNoticeArtifactFixture({ header: {
+      source: { kind: 'host', topic: 'service_health', subject: {
+        kind: 'environment', environmentId: 'environment', targetLinkId: 'runtime', condition: 'health',
+      } },
+      page: { kind: 'host', page: 'environment', targetLinkId: 'runtime',
+        environment: { serverId: scope.serverId, projectSourceId: 'project', environmentId: 'environment' } },
+      type: 'blocked', healthPhase: 'open',
+    } });
+    const bound = bindFailureOwner(model, { artifact, header: readAccountNoticeArtifactHeader(artifact, scope.accountId)! });
+    const hook = await renderHook(() => useBoundFailureInvestigation(bound));
+    try {
+      await act(async () => { await hook.getCurrent().launch('start'); });
+      await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ pending: false, showOutcome: true }));
+      if (then) await act(async () => { await hook.getCurrent().launch(then[0], then[1]); });
+      await act(async () => { await hook.getCurrent().investigateWithPlacement({ machine: { serverId: scope.serverId, machineId: 'chosen' } }); });
+      expect(handoffs.at(-1)).toMatchObject({ delivery, configuredActionId: record, context: { machine: { machineId: 'chosen' } } });
+    } finally { await hook.unmount(); }
+  });
+
   it('runs the catalog default once; a composed draft needs nothing more from the notice', async () => {
     const result = await press({
       choices: offered,
@@ -407,6 +447,32 @@ describe('useHealthNoticeInvestigate', () => {
       expect(result.calls).toEqual(['actions/read-v1', 'sessions/run-configured-v1']);
     },
   );
+});
+
+it('keeps a launch and its answer when the notice it belongs to is rewritten meanwhile', async () => {
+  let answer!: (value: unknown) => void;
+  const run = new Promise<unknown>(resolve => { answer = resolve; });
+  // The contributed plugin invocation is the realm boundary; the front door and the Account owner stay real.
+  const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+    invokeContributedAction: async request => ({ ok: true, result: request.action.localId === 'actions/read-v1' ? offered : await run }),
+  }));
+  const owner = createAccountNoticeInvestigation({ binding: TRIAGE_FAILURE_TEST_BINDING, scope, isCurrent: () => true,
+    execute: createFrontDoorActionExecute(executor) });
+  const revision = (header: Readonly<{ readAt?: number }>, headerVersion: number) => {
+    const artifact = createServiceHealthNoticeArtifactFixture(scope.serverId, { header, headerVersion });
+    return { artifact, header: readAccountNoticeArtifactHeader(artifact, scope.accountId)! };
+  };
+  const hook = await renderHook((entry: ReturnType<typeof revision>) =>
+    useBoundFailureInvestigation(useFailureInvestigationBinding(owner, entry)), { initialProps: revision({}, 1) });
+  try {
+    let launched!: Promise<void>;
+    await act(async () => { launched = hook.getCurrent().launch('start'); });
+    // Opening the notice marks it read, which rewrites it while the Session starts.
+    await hook.rerender(revision({ readAt: 5 }, 2));
+    expect(hook.getCurrent().pending).toBe(true);
+    await act(async () => { answer({ v: 1, handoff: { kind: 'unavailable', reason: 'sessionUnavailable' } }); await launched; });
+    expect(hook.getCurrent().outcome).toMatchObject({ kind: 'unavailable', code: 'sessionUnavailable' });
+  } finally { await hook.unmount(); }
 });
 
 describe('agent actions on a native subject page', () => {

@@ -1,6 +1,6 @@
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { randomBytes } from "node:crypto";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 
@@ -15,6 +15,7 @@ import { createHomeKeySignIn } from "@/testkit/homeKeySignIn";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
+import { endAccountSignIn } from "@/app/auth/endAccountSignIn";
 import { AUTH_KEY_CHALLENGE_V2_ERROR_CODES } from "@happier-dev/protocol/auth/errors";
 import { digestTeamInvitationToken, mintTeamInvitationToken } from "@/app/teams/invitations/token";
 
@@ -53,6 +54,91 @@ describe("key-challenge v2 policy and stable audience (integration)", () => {
 
     afterAll(async () => {
         await harness.close();
+    });
+
+    it("renews only a current, eligible sign-in for the Account proved when key login is disabled", async () => {
+        await auth.init();
+        const signing = tweetnacl.sign.keyPair();
+        const otherSigning = tweetnacl.sign.keyPair();
+        const createAccount = (key: tweetnacl.SignKeyPair) => db.account.create({
+            data: { publicKey: privacyKit.encodeHex(new Uint8Array(key.publicKey)), encryptionMode: "plain" },
+        });
+        const account = await createAccount(signing);
+        const other = await createAccount(otherSigning);
+        const app = createTestApp();
+        registerKeyChallengeAuthRoute(app);
+        const redeem = async (proof: Parameters<typeof createHomeKeySignIn>[1], token?: string) => app.inject({
+            method: "POST",
+            url: "/v1/auth",
+            ...(token ? { headers: { authorization: `Bearer ${token}` } } : {}),
+            payload: await createHomeKeySignIn(app, proof),
+        });
+        const existing = { signing, expectedAccountId: account.id, requireExistingAccount: true as const };
+        try {
+            const signedIn = await redeem(existing);
+            expect(signedIn.statusCode).toBe(200);
+            const token = (signedIn.json() as { token: string }).token;
+            const current = await auth.verifyTokenForRoute(token);
+            const signInId = current?.signIn?.id;
+            if (!signInId) throw new Error("Missing current sign-in");
+            expect(current?.authenticationEvidence).toContainEqual({ kind: "home_method", methodId: "key_challenge" });
+
+            const disabled = { HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "0" };
+            const providerRequired = { ...disabled, AUTH_REQUIRED_LOGIN_PROVIDERS: "github",
+                AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: "0" };
+            harness.resetEnv(providerRequired);
+            const unlinked = await redeem(existing, token);
+            expect(unlinked.statusCode).toBe(403);
+            expect(unlinked.json()).toEqual({ error: "provider-required", provider: "github" });
+            await db.accountIdentity.create({ data: {
+                accountId: account.id, provider: "github", providerUserId: "key-renewal", profile: {},
+            } });
+
+            const renewed = await redeem(existing, token);
+            expect(renewed.statusCode).toBe(200);
+            const replacement = (renewed.json() as { token: string }).token;
+            expect(replacement !== token).toBe(true);
+            const verified = await auth.verifyTokenForRoute(replacement);
+            expect(verified).toMatchObject({
+                userId: account.id, authTokenKind: "account", authority: "present_user",
+                tokenEpoch: current?.tokenEpoch, signIn: { id: signInId },
+            });
+            expect(verified?.authenticationEvidence ?? []).toEqual([]);
+
+            harness.resetEnv(disabled);
+            for (const proof of [existing, { signing }]) {
+                const fresh = await redeem(proof);
+                expect(fresh.statusCode).toBe(403);
+                expect(fresh.json()).toEqual({ error: "method_not_available" });
+            }
+            const freshKey = tweetnacl.sign.keyPair();
+            const signup = await redeem({ signing: freshKey }, token);
+            expect(signup.statusCode).toBe(403);
+            expect(signup.json()).toEqual({ error: "signup-disabled" });
+            await expect(db.account.findUnique({ where: { publicKey: privacyKit.encodeHex(new Uint8Array(freshKey.publicKey)) } })).resolves.toBeNull();
+            const wrongAccount = await redeem({ signing: otherSigning, expectedAccountId: other.id }, token);
+            expect(wrongAccount.statusCode).toBe(401);
+            expect(wrongAccount.json()).toEqual({ error: "Invalid token" });
+            const terminal = await redeem({ ...existing, credentialKind: "terminal" }, token);
+            expect(terminal.statusCode).toBe(401);
+            expect(terminal.json()).toEqual({ error: "Invalid token" });
+
+            const { exp } = JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString("utf8")) as { exp: number };
+            vi.useFakeTimers({ toFake: ["Date"] });
+            vi.setSystemTime(new Date((exp + 60) * 1000));
+            const expired = await redeem(existing, token);
+            expect(expired.statusCode).toBe(403);
+            expect(expired.json()).toEqual({ error: "method_not_available" });
+            vi.useRealTimers();
+            await expect(db.accountSignIn.count({ where: { accountId: { in: [account.id, other.id] } } })).resolves.toBe(1);
+            expect(await endAccountSignIn(account.id, async () => signInId)).toBe(true);
+            const ended = await redeem(existing, replacement);
+            expect(ended.statusCode).toBe(401);
+            expect(ended.json()).toEqual({ error: "Invalid token" });
+        } finally {
+            vi.useRealTimers();
+            await app.close();
+        }
     });
 
     it("refuses a prior proof and accepts the current full-size proof exactly once for the enrolled locator", async () => {
@@ -221,7 +307,7 @@ describe("key-challenge v2 policy and stable audience (integration)", () => {
     it.each([
         { home: "permits only encrypted Accounts", policy: { permittedAccountModes: ["e2ee"] }, born: "e2ee" },
         { home: "admits new Accounts only by invitation", policy: { admission: "invitation_only" }, born: null },
-        { home: "names no rule", policy: null, born: "plain" },
+        { home: "names no rule", policy: null, born: "e2ee" },
     ])("applies the Home's rules to a new Account asked for through the account service when the Home $home", async ({ policy, born }) => {
         harness.resetEnv({
             AUTH_ANONYMOUS_SIGNUP_ENABLED: "1",

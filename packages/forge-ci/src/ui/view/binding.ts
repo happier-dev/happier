@@ -28,7 +28,9 @@ export type ForgeCiBindingV1 = Readonly<{
    * The one "Fix in a session" handoff (plan 05): the forge plugin hands the admitted failure to its configured
    * handoff. Absent means this host cannot hand failures to a session, and the control is not drawn.
    */
-  fix?: (
-    target: Readonly<{ selection: ForgeCiSelectionV1; job?: ForgeCiJobRefV1 }>,
-  ) => unknown;
+  fixAgentLabel?: string;
+  fix?: ((target: Readonly<{ selection: ForgeCiSelectionV1; job?: ForgeCiJobRefV1 }>) => unknown) & Readonly<{
+    /** Demand for the button label belongs to its rendered control. */
+    onButtonMount?: () => () => void;
+  }>;
 }>;

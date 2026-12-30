@@ -5,11 +5,10 @@ import { FramedPgliteSocketServer } from "./pgliteFramedSocketServer.mjs";
 import { join } from "node:path";
 import { acquirePgliteDirLock } from "./locks/pgliteLock";
 import { resolveLightSqliteBusyTimeoutMsFromEnv } from "@/flavors/light/sqliteConnectionConfig";
-import { log, warn } from "@/utils/logging/log";
 import { AsyncLock } from "@/utils/runtime/lock";
 import { databaseQueryDurationHistogram, readDatabasePoolLogFields, registerDatabasePoolStatsReader } from "@/app/monitoring/metrics/databaseDriverMetrics";
 import { readMetricsServerConfigFromEnv } from "@/config/monitoring";
-import { readDatabaseTransactionConfigFromEnv } from "@/config/databaseTransactions";
+import { readDatabaseTransactionTimeoutsFromEnv } from "@/config/databaseTransactions";
 import { isSharedDatabaseConsumer } from "@/config/sharedDatabaseConsumer";
 import {
     createDefaultPrismaClient,
@@ -315,22 +314,6 @@ export async function initDbSqlite(options: Pick<PrismaClientConstructionOptions
         onSqliteStatementAttempt: runtimeClientOptions().onSqliteStatementAttempt,
     });
     sqliteReadiness = { factory };
-    const diagnostics = resolveSqliteStartupDiagnosticsFromEnv(process.env);
-    log(
-        { module: "storage", event: "sqlite-startup-diagnostics", sqlite: diagnostics },
-        "SQLite startup diagnostics",
-    );
-    if (diagnostics.ignoredDatabaseUrlQueryParameters.length > 0) {
-        warn(
-            {
-                module: "storage",
-                event: "sqlite-unsupported-url-query-parameters",
-                ignoredDatabaseUrlQueryParameters: diagnostics.ignoredDatabaseUrlQueryParameters,
-                databaseUrlPoolAcquisitionTimeoutStatus: diagnostics.databaseUrlPoolAcquisitionTimeoutStatus,
-            },
-            "SQLite ignores unsupported database URL query parameters; pool acquisition remains unbounded",
-        );
-    }
 }
 
 /**
@@ -342,6 +325,8 @@ export async function withSqliteReadSnapshot<T>(
     read: (reader: TransactionClient) => Promise<T>,
     options: Readonly<{
         deadlineAtMs?: number;
+        timeoutMs?: number;
+        signal?: AbortSignal;
         /** The read issues exactly one statement: SQLite runs it as its own snapshot, with no BEGIN/ROLLBACK frame. */
         singleStatement?: boolean;
     }> = {},
@@ -349,6 +334,7 @@ export async function withSqliteReadSnapshot<T>(
     const state = sqliteReadSnapshot;
     if (!state) throw new Error("SQLite database client is not initialized.");
     return await state.lock.inLock(async () => {
+        options.signal?.throwIfAborted();
         if (sqliteReadSnapshot !== state) throw new Error("SQLite database client is shutting down.");
         if (!state.client) {
             const { client } = await createGeneratedPrismaClient("sqlite", state.databaseUrl, runtimeClientOptions());
@@ -362,19 +348,23 @@ export async function withSqliteReadSnapshot<T>(
             }
         }
         const client = state.client;
+        options.signal?.throwIfAborted();
         // An autocommit statement is atomic and sees one committed state; the read-only
         // connection keeps it off the writer queue either way.
         if (options.singleStatement) return await read(client);
         // Give Prisma the transaction context so internally chunked relation reads
         // share this snapshot rather than attempting a second BEGIN on the connection.
         // Reuse the transaction owner's budgets instead of Prisma's shorter defaults.
-        const config = readDatabaseTransactionConfigFromEnv(process.env, "sqlite");
-        const readInTransaction = isSqlTelemetryEnabled() ? (tx: TransactionClient) => {
-            recordSqlTransaction();
-            return read(tx);
-        } : read;
-        return await client.$transaction(readInTransaction, {
-            isolationLevel: "Serializable", maxWait: config.maxWaitMs, timeout: config.timeoutMs,
+        const { maxWaitMs, timeoutMs } = readDatabaseTransactionTimeoutsFromEnv(process.env, "sqlite");
+        const useSqlTelemetry = isSqlTelemetryEnabled();
+        return await client.$transaction(async tx => {
+            if (useSqlTelemetry) recordSqlTransaction();
+            options.signal?.throwIfAborted();
+            const result = await read(tx);
+            options.signal?.throwIfAborted();
+            return result;
+        }, {
+            isolationLevel: "Serializable", maxWait: maxWaitMs, timeout: options.timeoutMs ?? timeoutMs,
         });
     }, options);
 }

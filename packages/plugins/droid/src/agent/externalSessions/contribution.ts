@@ -87,6 +87,11 @@ function selection(items: readonly AgentExternalSessionTranscriptItem[], count: 
   return digest(JSON.stringify(ids));
 }
 
+function matchesTranscriptPrefix(snapshot: DroidTranscript, prefixDigest: string, count: number, selectedItems: string): boolean {
+  return snapshot.prefixDigest === prefixDigest && count <= snapshot.items.length
+    && selection(snapshot.items, count) === selectedItems;
+}
+
 function transcriptCursor(
   file: string,
   snapshot: DroidTranscript,
@@ -203,7 +208,8 @@ function selectItemsWithinByteBudget(
 }
 
 export function createDroidExternalSessionsContribution(options: { env?: NodeJS.ProcessEnv } = {}): AgentExternalSessionsContribution {
-  const sourceFor = (source: AgentExternalSessionSource) => resolveDroidSource(source, options.env ?? process.env);
+  const sourceFor = (source: AgentExternalSessionSource, recordedNativeSource?: true) =>
+    resolveDroidSource(source, options.env ?? process.env, recordedNativeSource);
 
   async function locateFileOnly(source: DroidSource, remoteSessionId: string, signal: AbortSignal, supplied?: unknown): Promise<string> {
     const roots = await resolveCanonicalDroidRoots(source);
@@ -230,27 +236,18 @@ export function createDroidExternalSessionsContribution(options: { env?: NodeJS.
     throw new DroidReadError('unsupported', 'No supported Droid native transcript matches this session.');
   }
 
-  async function locate(
-    source: DroidSource,
-    remoteSessionId: string,
-    signal: AbortSignal,
-    supplied?: unknown,
-    readOptions?: Readonly<{ prefixDigestAtBytes?: number }>,
-  ) {
-    const file = await locateFileOnly(source, remoteSessionId, signal, supplied);
-    const snapshot = await readDroidTranscript(file, signal, readOptions);
-    if (snapshot.sessionId !== remoteSessionId) {
-      throw new DroidReadError(typeof supplied === 'string' ? 'source_invalid' : 'unsupported',
-        'Droid session identity does not match its transcript.');
-    }
-    return { file, snapshot };
-  }
-
   async function resolveIdentity(request: Parameters<AgentExternalSessionsContribution['resolveLinkIdentity']>[0]) {
     if (request.source.kind === FACTORY_CLOUD_SOURCE_KIND) return resolveFactoryCloudIdentity(request);
     return guard(request, async () => {
-      const source = await sourceFor(request.source);
-      const { file } = await locate(source, request.remoteSessionId, request.signal, request.linkData?.sessionFilePath ?? request.source.sessionFilePath);
+      const source = await sourceFor(request.source, request.recordedNativeSource);
+      const supplied = request.linkData?.sessionFilePath ?? request.source.sessionFilePath;
+      const file = await locateFileOnly(source, request.remoteSessionId, request.signal, supplied);
+      if (typeof supplied === 'string') {
+        const header = await readDroidSessionHeader(file, request.signal);
+        if (header.sessionId !== request.remoteSessionId) {
+          throw new DroidReadError('source_invalid', 'Droid session identity does not match its transcript.');
+        }
+      }
       return ok({ source: { ...source, sessionFilePath: file }, remoteSessionId: request.remoteSessionId, linkData: { sessionFilePath: file } });
     });
   }
@@ -258,7 +255,7 @@ export function createDroidExternalSessionsContribution(options: { env?: NodeJS.
   return {
     resolveSource(request) { return guard(request, async () => {
       if (request.source.kind === FACTORY_CLOUD_SOURCE_KIND) return ok({ source: request.source });
-      const rootSource = await sourceFor(request.source);
+      const rootSource = await sourceFor(request.source, request.recordedNativeSource);
       const sessionFilePath = request.source.sessionFilePath;
       const source = typeof sessionFilePath === 'string'
         ? { ...rootSource, sessionFilePath }
@@ -498,31 +495,41 @@ export function createDroidExternalSessionsContribution(options: { env?: NodeJS.
 
     pageTranscript(request) { return guard(request, async () => {
       if (request.source.kind === FACTORY_CLOUD_SOURCE_KIND) return { ok: false, code: 'unsupported' };
-      const source = await sourceFor(request.source);
-      const { file, snapshot } = await locate(source, request.remoteSessionId, request.signal, request.source.sessionFilePath);
-      const previous = request.cursor ? readTranscriptCursor(request.cursor, snapshot.sessionId, file) : null;
-      if (previous && (previous.identity !== snapshot.identity || previous.digest !== snapshot.digest || previous.direction !== request.direction)) {
+      const source = await sourceFor(request.source, request.recordedNativeSource);
+      const supplied = request.source.sessionFilePath;
+      const file = await locateFileOnly(source, request.remoteSessionId, request.signal, supplied);
+      const previous = request.cursor ? readTranscriptCursor(request.cursor, request.remoteSessionId, file) : null;
+      const snapshot = await readDroidTranscript(file, request.signal, { prefixDigestAtBytes: previous?.size });
+      if (snapshot.sessionId !== request.remoteSessionId) {
+        throw new DroidReadError(typeof supplied === 'string' ? 'source_invalid' : 'unsupported',
+          'Droid session identity does not match its transcript.');
+      }
+      if (previous && (previous.identity !== snapshot.identity || previous.size > snapshot.size || previous.direction !== request.direction
+        || !matchesTranscriptPrefix(snapshot, previous.digest, previous.count, previous.selection))) {
         throw new DroidReadError('unavailable', 'Droid transcript changed during paging.');
       }
-      const position = previous?.position ?? (request.direction === 'older' ? snapshot.items.length : 0);
-      if (position > snapshot.items.length) throw new DroidReadError('invalid_request', 'Droid transcript position is unavailable.');
+      const count = previous?.count ?? snapshot.items.length;
       const older = request.direction === 'older';
-      const maxCount = Math.min(request.maxItems, older ? position : snapshot.items.length - position);
+      const position = previous?.position ?? (older ? count : 0);
+      if (position > count) throw new DroidReadError('invalid_request', 'Droid transcript position is unavailable.');
+      const maxCount = Math.min(request.maxItems, older ? position : count - position);
       const windowStart = older ? position - maxCount : position;
       const windowEnd = windowStart + maxCount;
       const windowItems = snapshot.items.slice(windowStart, windowEnd);
       const pageDiag = diagnosticsFrom(snapshot.partial, snapshot.sourceDiagnostics);
-      const tailCursorStr = encode(transcriptCursor(file, snapshot, snapshot.items.length, 'tail'));
+      const tail = transcriptCursor(file, snapshot, snapshot.items.length, 'tail');
+      const tailCursorStr = encode(tail);
+      const pageCursor = (position: number) => encode({ ...(previous ?? tail), position, direction: request.direction });
 
-      const buildPage = (count: number): AgentExternalSessionsTranscriptPage => {
-        const start = older ? position - count : position;
-        const end = start + count;
+      const buildPage = (itemCount: number): AgentExternalSessionsTranscriptPage => {
+        const start = older ? position - itemCount : position;
+        const end = start + itemCount;
         const next = older ? start : end;
-        const more = older ? next > 0 : next < snapshot.items.length;
+        const more = older ? next > 0 : next < count;
         return {
           items: snapshot.items.slice(start, end),
           hasMore: more,
-          nextCursor: more ? encode(transcriptCursor(file, snapshot, next, request.direction)) : null,
+          nextCursor: more ? pageCursor(next) : null,
           tailCursor: tailCursorStr,
           diagnostics: pageDiag,
         };
@@ -531,7 +538,7 @@ export function createDroidExternalSessionsContribution(options: { env?: NodeJS.
       // O(P) sizing: first test if full window fits or estimate envelope with worst-case nextCursor
       let size = maxCount;
       if (request.maxSerializedBytes !== undefined && maxCount > 0) {
-        const probeNextCursor = encode(transcriptCursor(file, snapshot, older ? Math.max(0, position - 1) : Math.min(snapshot.items.length, position + 1), request.direction, snapshot.items.length, snapshot.digest));
+        const probeNextCursor = pageCursor(older ? position - 1 : position + 1);
         const emptyWithNextBytes = byteLength({
           ok: true,
           value: { items: [], hasMore: true, nextCursor: probeNextCursor, tailCursor: tailCursorStr, diagnostics: pageDiag },
@@ -551,7 +558,7 @@ export function createDroidExternalSessionsContribution(options: { env?: NodeJS.
 
     readAfterTranscript(request) { return guard<AgentExternalSessionsReadAfterTranscriptResult>(request, async () => {
       if (request.source.kind === FACTORY_CLOUD_SOURCE_KIND) return { ok: false, code: 'unsupported' };
-      const source = await sourceFor(request.source);
+      const source = await sourceFor(request.source, request.recordedNativeSource);
       const roots = await resolveCanonicalDroidRoots(source);
       const previous = readTranscriptCursor(request.cursor, request.remoteSessionId);
       if (previous.direction !== 'tail') throw new DroidReadError('invalid_request', 'Droid read-after requires a tail cursor.');
@@ -668,9 +675,8 @@ export function createDroidExternalSessionsContribution(options: { env?: NodeJS.
 
       if (previous.identity !== snapshot.identity
         || previous.size > snapshot.size
-        || snapshot.prefixDigest !== checkBaseDigest
         || previous.count > snapshot.items.length
-        || selection(snapshot.items, checkBaseCount) !== checkBaseSelection
+        || !matchesTranscriptPrefix(snapshot, checkBaseDigest, checkBaseCount, checkBaseSelection)
         || (previous.lastItemId !== undefined && previous.count > 0 && snapshot.items[previous.count - 1]?.id !== previous.lastItemId)) {
         return ok({ outcome: 'source_replaced' as const });
       }

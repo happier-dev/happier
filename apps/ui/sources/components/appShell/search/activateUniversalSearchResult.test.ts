@@ -71,7 +71,7 @@ describe('activateUniversalSearchResult', () => {
             { anchor: { kind: 'fileLine', startLine: 12 }, intent });
     });
 
-    it('carries a Messages query in destination memory and discards it on failed navigation', async () => {
+    it('uses the Find jump when Messages stages a seed and discards the seed on failed navigation', async () => {
         const handoff = createFileFindSeedHandoff();
         const authority = captureActiveServerAccountScopeLifetime();
         if (!authority) throw new Error('Expected real Account lifetime');
@@ -80,18 +80,25 @@ describe('activateUniversalSearchResult', () => {
             target: { kind: 'seq' as const, seq: 7 } };
         const target = { kind: 'session' as const, accountId: 'account-a', ...destination, seq: 7, find };
         let failed = false;
-        const routes: unknown[] = [];
+        let canStage = true;
+        const routes: (Readonly<Record<string, unknown>> | undefined)[] = [];
         const owners: UniversalSearchActivationOwners = { push: () => {}, openProject: async () => true,
             navigateToSession: async (sessionId, options) => {
-                await openChatWithFindSeed({ handoff, destination: { sessionId, serverId: options?.serverId ?? '' },
-                    seed: options?.find, authority, open: () => {
-                        routes.push(options?.query);
+                await openChatWithFindSeed({ handoff: canStage ? handoff : undefined,
+                    destination: { sessionId, serverId: options?.serverId ?? '' },
+                    seed: options?.find, authority, query: options?.query, open: query => {
+                        routes.push(query ?? options?.query);
                         if (failed) throw new Error('Navigation failed');
                     } });
             } };
         expect(await activateUniversalSearchResult(target, owners)).toEqual({ ok: true });
         expect(handoff.takeChatCurrent(destination)?.seed).toEqual(find);
-        expect(routes).toEqual([{ jumpSeq: 7 }]);
+        expect(routes[0]?.jumpSeq).toBeUndefined();
+        canStage = false;
+        expect(await activateUniversalSearchResult(target, owners)).toEqual({ ok: true });
+        expect(routes[1]).toEqual({ jumpSeq: 7 });
+        expect(handoff.takeChatCurrent(destination)).toBeNull();
+        canStage = true;
         expect(JSON.stringify(routes)).not.toContain(find.query);
         failed = true;
         expect(await activateUniversalSearchResult(target, owners)).toEqual({ ok: false, reason: 'failed' });

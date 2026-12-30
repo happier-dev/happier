@@ -1,4 +1,4 @@
-import { COMPOSER_MEDIA_CONTENT_CAPABILITY_V1, ComposerContentHandleV1Schema, ComposerContentClaimRequestV1Schema, ComposerContentClaimResponseV1Schema, ComposerContentInspectRequestV1Schema, ComposerContentInspectWireResultV1Schema, type ComposerContentClaimRequestV1, type ComposerContentHandleV1, type ComposerContentInspectRequestV1, type ComposerContentInspectWireResultV1, type ComposerContentMediaKindV1, type ComposerContentMimeTypeV1 } from '@happier-dev/protocol/runtime/input/composerContentV1';
+import { COMPOSER_MEDIA_CONTENT_CAPABILITY_V1, MAX_COMPOSER_CONTENT_INSPECT_BYTES_V1, ComposerContentHandleV1Schema, ComposerContentClaimRequestV1Schema, ComposerContentClaimResponseV1Schema, ComposerContentInspectRequestV1Schema, ComposerContentInspectWireResultV1Schema, type ComposerContentClaimRequestV1, type ComposerContentHandleV1, type ComposerContentInspectRequestV1, type ComposerContentInspectWireResultV1, type ComposerContentMediaKindV1, type ComposerContentMimeTypeV1 } from '@happier-dev/protocol/runtime/input/composerContentV1';
 import { ComposerInstanceIdSchema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { ComposerRefV1Schema, type ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -19,6 +19,7 @@ import { downloadBulkPayloadViaDirectExportToDestination } from '../plumbing/dir
 import { resolveMachineCarrierRoute } from '../plumbing/machineCarrierHttpLease';
 import { runWithHomeCredentialRequestSignal } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { decodeBase64 } from '@/encryption/base64';
 import { observeTransferOperation } from '../plumbing/observeTransferOperation';
 
 type TransferFailureResponse = Readonly<{ success: false; error: string; errorCode?: string }>;
@@ -166,7 +167,7 @@ export async function uploadComposerMediaStageFromReader(params: Readonly<{
 export async function inspectComposerContent(
     rawHandle: ComposerContentHandleV1,
     rawRequest: ComposerContentInspectRequestV1,
-    options?: Readonly<{ signal?: AbortSignal | null; sessionId?: string }>,
+    options?: Readonly<{ signal?: AbortSignal | null }>,
 ): Promise<ComposerContentTransferResult<ComposerContentInspectWireResultV1>> {
     const handle = ComposerContentHandleV1Schema.safeParse(rawHandle);
     const request = ComposerContentInspectRequestV1Schema.safeParse(rawRequest);
@@ -176,7 +177,6 @@ export async function inspectComposerContent(
     const buffered = createBufferedTransferDestination(request.data.maxBytes);
     const directExportRequest = {
         t: 'composer_media_stage_inspect_v1',
-        ...(options?.sessionId === undefined ? {} : { sessionId: options.sessionId }),
         handle: handle.data,
         offset: request.data.offset,
         maxBytes: request.data.maxBytes,
@@ -223,6 +223,35 @@ export async function inspectComposerContent(
     }
     buffered.reset();
     return transferFailure(direct.error, direct.errorCode);
+}
+
+/** Read a stage through protocol-sized inspections, with backpressure from the consumer. */
+export async function readComposerContentRanges(
+    handle: ComposerContentHandleV1,
+    range: Readonly<{ offset: number; length: number }>,
+    options: Readonly<{
+        signal?: AbortSignal | null;
+        isCurrent?: () => boolean;
+        writeBytes: (bytes: Uint8Array, relativeOffset: number) => void | Promise<void>;
+    }>,
+): Promise<ComposerContentTransferResult<undefined>> {
+    const isCurrent = () => !options.signal?.aborted && options.isCurrent?.() !== false;
+    for (let read = 0; read < range.length;) {
+        if (!isCurrent()) return transferFailure('Composer media inspection canceled');
+        const offset = range.offset + read;
+        const maxBytes = Math.min(range.length - read, MAX_COMPOSER_CONTENT_INSPECT_BYTES_V1);
+        const inspected = await inspectComposerContent(handle, { offset, maxBytes }, { signal: options.signal });
+        if (!inspected.success) return inspected;
+        if (!isCurrent()) return transferFailure('Composer media inspection canceled');
+        const bytes = decodeBase64(inspected.result.bytesBase64, 'base64');
+        if (inspected.result.offset !== offset || bytes.byteLength !== maxBytes
+            || inspected.result.eof !== (offset + maxBytes === handle.sizeBytes)) {
+            return transferFailure('Composer media inspection returned an invalid range');
+        }
+        await options.writeBytes(bytes, read);
+        read += bytes.byteLength;
+    }
+    return { success: true, result: undefined };
 }
 
 export type ComposerContentClaimOutcome =

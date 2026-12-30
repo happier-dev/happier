@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 
 import {
@@ -14,7 +14,7 @@ import {
     sealAutomationRunResultStoredEnvelopeV1,
 } from "@happier-dev/protocol";
 
-import { registerAutomationConversationRoutes } from "@/app/api/routes/automations/registerAutomationConversationRoutes";
+import { automationRoutes } from "@/app/api/routes/automations/automationRoutes";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { createSignedPluginInstallationPublisherHeader } from "@/testkit/pluginInstallationPublisherTestkit";
 import { db } from "@/storage/db";
@@ -248,7 +248,7 @@ describe("Conversation admission through the real host Action executor (integrat
 
     function buildSignedConversationTransport() {
         const app = createAuthenticatedTestApp();
-        registerAutomationConversationRoutes(app as never);
+        automationRoutes(app);
         const injectSigned = async (path: string, body: unknown) => await app.inject({
             method: "POST",
             url: path,
@@ -341,6 +341,24 @@ describe("Conversation admission through the real host Action executor (integrat
             // occurrence identity, and seals the reply context. The identical
             // replay deliberately reuses the same input bytes.
             const firstInput = conversationInput("host-action-occurrence-1");
+            vi.stubEnv("HAPPIER_FEATURE_WORKFLOWS__ENABLED", "0");
+            try {
+                const refused = await loadConversationHostExecutor({
+                    async execute(actionId, request) {
+                        const path = AutomationConversationActionHttpPathsV1[actionId];
+                        const body = AutomationConversationActionHttpRequestSchemasV1[actionId].parse(request);
+                        const response = await injectSigned(path, body);
+                        return { status: response.statusCode, body: response.json() };
+                    },
+                } satisfies ReturnType<typeof signedConversationActionTransport>);
+                await expect(refused(executorArgs(firstInput))).resolves.toEqual({
+                    status: 409,
+                    body: { error: "feature_disabled" },
+                });
+                await expect(db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).resolves.toBe(0);
+            } finally {
+                vi.unstubAllEnvs();
+            }
             const admitted = AutomationConversationAdmitResultV1Schema.parse(await executor(
                 executorArgs(firstInput),
             ));

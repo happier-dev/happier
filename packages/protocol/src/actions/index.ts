@@ -3,7 +3,8 @@ export * from './invocationAuthority.js';
 export * from './browserExtensionActions.js';
 export { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CANCEL_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1,
   BILLING_RESTORE_ACTION_ID_V1, BILLING_REFRESH_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from './actionIds.js';
-export { SUPPORTER_GITHUB_LINK_ACTION_ID_V1, SUPPORTER_RING_SET_ACTION_ID_V1 } from './actionIds.js';
+export { LOCAL_SERVICE_START_ACTION_ID_V1 } from './actionIds.js';
+export { SUPPORTER_GITHUB_LINK_ACTION_ID_V1, SUPPORTER_RING_SET_ACTION_ID_V1, WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1 } from './actionIds.js';
 export { requiredMachineRoleForBrowserAction } from './browserMachineRole.js';
 export { BROWSER_EXTENSION_ACTION_IDS, BROWSER_EXTENSION_MUTATION_ACTION_IDS, isBrowserExtensionActionIdV1,
   isBrowserExtensionMutationActionIdV1, type BrowserExtensionActionIdV1 } from './actionIds.js';
@@ -98,6 +99,7 @@ export {
 } from './externalActionExecutionAuthorization.js';
 export {
   ExternalActionExecutionAuthorizationBindingV1Schema,
+  isRestrictedWorkflowStartBindingV1,
   ExternalActionAccountAuthenticationV1Schema,
   ExternalActionAccountServerPrincipalV1Schema,
   ExternalActionSessionAccountServerPrincipalV1Schema,
@@ -271,6 +273,7 @@ export {
   prepareExternalActionResponseEnvelopeV1,
   parseExternalActionDaemonDispatchResultV1,
   projectExternalActionExecutionResultV1,
+  readExternalActionSessionDirectTeamModelV1,
   projectExternalActionResponseEnvelopeV1,
   projectExternalActionHttpErrorV1,
   serializeExternalActionResponseEnvelopeV1,
@@ -458,6 +461,11 @@ export {
   type ActionSurfaceSettingsState,
 } from './actionSurfaceAvailability.js';
 
+export {
+  readPullRequestDeploymentEvidenceV1,
+  type PullRequestDeploymentEvidenceInputV1,
+  type PullRequestDeploymentEvidenceV1,
+} from './executor/taskLinkedEvidence.js';
 export { resolveActionSessionListAccessFailure } from './executor/sessionListAccess.js';
 export {
   classifyApprovalExecutionOriginCurrentness,

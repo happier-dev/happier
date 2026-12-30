@@ -10,11 +10,14 @@ export function resolveRunnerRuntimeDisposalReason(
 export async function abortAndDisposeRunnerRuntime(input: Readonly<{
   /** Runs first: input claimed but not yet dispatched is handed back before disposal can take time. */
   retireUndispatchedInput: () => void;
+  /** A supported planned replacement can finish its Agent while settlement is still live. */
+  beforeDisposal?: () => Promise<void>;
   abortActiveTurn: () => Promise<void>;
   disposeRuntime: (reason: RuntimeTurnDisposeReason) => Promise<void>;
   reason: RuntimeTurnDisposeReason;
 }>): Promise<void> {
   input.retireUndispatchedInput();
+  if (input.beforeDisposal) await input.beforeDisposal();
   // Native cancellation can wait for a terminal provider event forever. The
   // cancellation owner handles its diagnostics; retirement is best effort and
   // must not hold disposal or runner termination behind that acknowledgement.
@@ -27,9 +30,7 @@ export async function requestExplicitRunnerStop(input: Readonly<{
   abortActiveTurn: () => Promise<void>;
   disposeRuntime: (reason: RuntimeTurnDisposeReason) => Promise<void>;
   requestTermination: (event: RunnerTerminationEvent) => void;
-  whenTerminated: Promise<unknown>;
 }>): Promise<void> {
   await abortAndDisposeRunnerRuntime({ ...input, reason: 'session_closed' });
   input.requestTermination({ kind: 'killSession' });
-  await input.whenTerminated;
 }

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { triageUpdateActionInputV1 } from '../ui/actions/actionsCommand.js';
+import { triageActionDraftV1, withTriageActionTargetKindV1 } from '../ui/actions/editorModel.js';
 import { createTestkitAccountKv } from './testkit/accountKv.test-support.js';
 import {
     MAX_TRIAGE_ACTIONS_SERIALIZED_UTF8_BYTES_V1,
@@ -212,13 +214,26 @@ describe('the Triage action record', () => {
         ]);
     });
 
-    it('advances the previously materialized stock Review while retaining configured Agent compose', () => {
-        const previousStock = { ...REVIEW, target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' } };
-        const configured = { ...previousStock, profileId: 'my-review-profile' };
-        const read = (review: unknown) => parseTriageActions({ v: 1, actions: [review] }).value.actions
-            .find(action => action.actionId === REVIEW.actionId);
-        expect(read(previousStock)).toEqual(REVIEW);
-        expect(read(configured)).toMatchObject(configured);
+    it.each([null, 'my-review-profile'])('keeps the saved Review target after reload with profile %s', async profileId => {
+        const testkit = createTestkitAccountKv();
+        testkit.seed(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1, storedFrom(seedReferences([ASK])));
+        const catalog = testkit.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1);
+        const initial = await readTriageActions({ catalog });
+        const review = initial.value.actions.find(action => action.actionId === REVIEW.actionId)!;
+        expect(review.target.kind).toBe('reviewStart');
+
+        const draft = withTriageActionTargetKindV1({ ...triageActionDraftV1(review), profileId }, 'agent');
+        const update = triageUpdateActionInputV1(review.actionId, draft, initial.revision);
+        expect((await mutateTriageAction({ catalog, mintActionId: () => 'unused' }, update)).status).toBe('applied');
+
+        const reloaded = await readTriageActions({ catalog });
+        const offered = planTriageOfferedActionsV1(reloaded.value.actions, 'pullRequest')
+            .find(action => action.actionId === review.actionId)!;
+        expect(offered).toMatchObject({
+            profileId,
+            target: { kind: 'agent', delivery: 'compose', seededFallbackInstruction: review.target.seededFallbackInstruction },
+        });
+        expect(readTriageActionLaunchModeV1(offered)).toBe('review');
     });
 
     it('fails closed when a start-only action has no configured instruction source', () => {

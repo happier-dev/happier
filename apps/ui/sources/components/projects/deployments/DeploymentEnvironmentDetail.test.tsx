@@ -6,12 +6,14 @@ import {
   createDeploymentReadControllerV1,
   projectDeploymentReceiptFactsV1,
   projectDeploymentReceiptHistoryEntryV1,
+  projectOpenedDeploymentHistoryEntryV1,
   type DeploymentEnvironmentTabV1,
+  type DeploymentReadScopeV1,
   type DeploymentReadTransportV1,
 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1, type MachineBackedDeploymentEnvironmentHeaderFixtureV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
-import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentSecretVariableBindingV1, createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 
 function createOpenedReceiptHeaderV1(overrides?: Parameters<typeof createDeploymentReceiptHeaderV1>[0]) {
   const header = createDeploymentReceiptHeaderV1(overrides);
@@ -21,7 +23,12 @@ import { DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/con
 import { act, standardCleanup, waitForTestEvent } from '@/dev/testkit';
 import { renderAccountScreen as renderScreen } from '@/dev/testkit/render/renderAccountScreen';
 import type { DeploymentReadLogs } from './useDeploymentStepLog';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
+import { formatSavedSecretCatalogReferenceV1, SavedSecretResourceMaterialV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -57,7 +64,7 @@ vi.mock('@/utils/platform/responsive', async (importOriginal) => {
 afterEach(() => { device.current = null; });
 vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-  return createModalModuleMock({ renderCustomModals: true }).module;
+  return createModalModuleMock({ renderCustomModals: true, settleTransientConfirmations: false }).module;
 });
 afterEach(() => { routerMock.resetParams(); routerMock.spies.setParams.mockClear(); });
 afterEach(async () => {
@@ -75,13 +82,13 @@ installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 
-async function restoreDeploymentPlatformFixtureHome(serverUrl: string, serverIdentityId: string): Promise<string> {
+async function restoreDeploymentPlatformFixtureHome(serverUrl: string, serverIdentityId: string, additionalRequestOrigins?: readonly string[]): Promise<string> {
   const token = homes.findByServerUrl(serverUrl)?.token;
   if (!token) throw new Error('Expected credentials for the platform fixture Home');
   const { configureConnectedServerSocketBoundary, restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
   const connection = await restoreServerAccountForTest({
     serverUrl, serverIdentityId, credentials: { token }, request: homes.request,
-    configureSocket: configureConnectedServerSocketBoundary,
+    configureSocket: configureConnectedServerSocketBoundary, additionalRequestOrigins,
   });
   onTestFinished(() => connection.dispose());
   return connection.serverId;
@@ -140,6 +147,95 @@ it('lets a refused backup press request a fresh review from its failure banner',
   expect(attempts).toBe(2);
   expect(reviews).toEqual(['fresh-backup-review']);
   expect(screen.findByTestId('project-deployments.outcome.approval')).not.toBeNull();
+});
+
+it.each([{ saved: 2, declared: 2 }, { saved: undefined, declared: '2' }])('applies the selected copy count once and keeps a computer’s failed result beside the running count (%j)', async ({ saved, declared }) => {
+  const { DeploymentServiceCopies, DeploymentServiceCopiesScope } = await import('./DeploymentServiceCopies');
+  const { MachineServiceRowV1Schema } = await import('@happier-dev/protocol/actions/specs/machine/services');
+  const { environment } = environmentDetailForHome();
+  const service = { kind: 'deployment', machineId: 'member', environmentId: environment.id,
+    environmentInstanceId: 'instance', composeService: 'web', serviceId: 'instance/web' };
+  const row = MachineServiceRowV1Schema.parse({ serviceId: service.serviceId, name: 'Web', authority: 'project',
+    lifecyclePurpose: 'deployment', generation: 'generation', state: 'running', environmentId: environment.id,
+    deployment: { deploymentId: 'serving', installationId: 'installed', service },
+    configuration: { replicas: declared, ports: [] }, runningCopies: 2,
+    lastCopyChange: { when: Date.now() - 120_000, from: 1, to: 2, reason: 'cpu', cpuPercent: 92 },
+    capabilities: { start: false, stop: false, restart: true, logs: true, accounting: true } });
+  const members = [{ machineId: 'member', installationId: 'installed', state: 'failed', reason: 'image_unavailable' }];
+  const apply = vi.fn(async (_input: Parameters<import('./deploymentActions').DeploymentActions['setServiceCopies']>[0]) => { throw new HappyError('Copies partially applied', false, {
+    code: 'deployment_service_copies_partial', details: { revision: environment.revision + 1, members },
+  }); });
+  const refresh = vi.fn();
+  const screen = await renderScreen(<DeploymentServiceCopiesScope environment={environment}
+    definition={{ kind: 'repository', ref: 'main', compose: { path: 'compose.yaml', services: ['web'], profiles: [],
+      ...(saved ? { copiesPerComputer: [{ service: 'web', copies: saved }] } : {}) } }}
+    serverId={scope.serverId} accountId={scope.accountId} machines={[{ id: 'member', name: 'Studio' }]} active={false}
+    local={{ machineId: 'member', rows: [row], offline: false }} apply={apply}
+    requestApproval={() => {}} refresh={refresh}>
+    <DeploymentServiceCopies service="web" />
+  </DeploymentServiceCopiesScope>);
+  await screen.pressByTestIdAsync('deployment-copies-stepper-web.increment');
+  expect(apply).toHaveBeenCalledTimes(0);
+  await screen.pressByTestIdAsync('deployment-copies-apply-web');
+  expect(apply).toHaveBeenCalledTimes(1);
+  expect(apply.mock.calls[0]?.[0]).toMatchObject({ environmentId: environment.id, expectedRevision: environment.revision,
+    service: 'web', copies: 3 });
+  expect(screen.getTextContent()).toContain('2 of 3 running');
+  expect(screen.getTextContent()).toContain('image_unavailable');
+  expect(refresh).toHaveBeenCalledTimes(1);
+
+  await screen.pressByTestIdAsync('deployment-copies-mode-web:automatic');
+  await screen.pressByTestIdAsync('deployment-copies-least-web.increment');
+  await screen.pressByTestIdAsync('deployment-copies-apply-web');
+  expect(apply).toHaveBeenCalledTimes(2);
+  expect(apply.mock.calls[1]?.[0]).toMatchObject({ environmentId: environment.id, expectedRevision: environment.revision + 1,
+    service: 'web', copies: { least: 2, most: 3, targetCpu: 80 } });
+  expect(screen.getTextContent()).toContain('2 running · 2–3 allowed');
+  expect(screen.getTextContent()).toContain('1 → 2 copies');
+  expect(screen.getTextContent()).toContain('CPU 92%');
+});
+
+it('explains why the computer refused copies and keeps the saved count', async () => {
+  const { t } = await import('@/text');
+  const { DeploymentServiceCopies, DeploymentServiceCopiesScope } = await import('./DeploymentServiceCopies');
+  const { MachineServiceRowV1Schema } = await import('@happier-dev/protocol/actions/specs/machine/services');
+  const { environment } = environmentDetailForHome();
+  const service = { kind: 'deployment', machineId: 'member', environmentId: environment.id,
+    environmentInstanceId: 'instance', composeService: 'web', serviceId: 'instance/web' };
+  const row = MachineServiceRowV1Schema.parse({ serviceId: service.serviceId, name: 'Web', authority: 'project',
+    lifecyclePurpose: 'deployment', generation: 'generation', state: 'running', environmentId: environment.id,
+    deployment: { deploymentId: 'serving', installationId: 'installed', service },
+    configuration: { replicas: 1, ports: [] }, runningCopies: 1,
+    capabilities: { start: false, stop: false, restart: true, logs: true, accounting: true } });
+  const screen = await renderScreen(<DeploymentServiceCopiesScope environment={environment}
+    definition={{ kind: 'repository', ref: 'main', compose: { path: 'compose.yaml', services: ['web'], profiles: [] } }}
+    serverId={scope.serverId} accountId={scope.accountId} machines={[{ id: 'member', name: 'Studio' }]} active={false}
+    local={{ machineId: 'member', rows: [row], offline: false }}
+    apply={async () => { throw new HappyError('Copies unavailable', false, {
+      code: 'deployment_service_copies_unavailable', details: { reason: 'writable_volume' },
+    }); }}
+    requestApproval={() => {}} refresh={() => {}}>
+    <DeploymentServiceCopies service="web" />
+  </DeploymentServiceCopiesScope>);
+  await screen.pressByTestIdAsync('deployment-copies-stepper-web.increment');
+  await screen.pressByTestIdAsync('deployment-copies-apply-web');
+  expect(screen.getTextContent()).toContain(t('projects.deployments.overviewStatus.copies.writable_volume'));
+  expect(screen.getTextContent()).toContain('1 of 1 running');
+});
+
+it('shows the refused DNS check beside the Overview address', async () => {
+  const { DeploymentLiveAddressActions } = await import('./deploymentLiveAddress');
+  const screen = await renderScreen(<DeploymentLiveAddressActions
+    url="https://shop.example.test" serverId={scope.serverId} accountId={scope.accountId}
+    testIDPrefix="overview.live" openEmphasis="primary"
+    checkAgain={{
+      review: noReview,
+      onSettled: () => {},
+      run: async () => { throw new HappyError('Domain access denied', false, { code: 'deployment_access_denied' }); },
+      renderOutcome: banner => <DeployOutcomeBanner controller={banner} machine="Deploy machine" copy="domainDns" placement="inline" />,
+    }} />);
+  await screen.pressByTestIdAsync('overview.live.checkAgain');
+  expect(screen.findByTestId('project-deployments.outcome.refused.permission')).not.toBeNull();
 });
 
 it('says where a settings change that saved sent secrets', async () => {
@@ -299,7 +395,7 @@ it.each([{ phone: false, receiptPage: false, stored: false }, { phone: true, rec
     }
     const show = vi.spyOn(Modal, 'show');
     await screen.pressByTestIdAsync('project-deployments.environment.pending');
-    expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: { serverId: scope.serverId, operationId: intent.actionOperationId } }));
+    expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({ serverId: scope.serverId, operationId: intent.actionOperationId }) }));
     show.mockRestore();
   } finally { await act(async () => { controller.retire(); }); }
 });
@@ -774,6 +870,30 @@ it.each(['detail', 'insights'] as const)('opens shared Capture from %s with priv
   } finally { await screen.unmount(); controller.retire(); account.dispose(); }
 });
 
+it('opens the redacted Environment at its Telemetry address without reading Capture', async () => {
+  const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+  const account = await captureLazyActionAccountContext(scope.serverId);
+  const detail = environmentDetailForHome({ environment: environmentHeaderForHome({ telemetryMachineId: 'owner-collector' }) });
+  const accessPath = '/v1/deployments/environments/access';
+  const before = homes.requestsFor(accessPath).length;
+  homes.answer(scope.serverId, `POST ${accessPath}`, { status: 403, body: { ok: false, error: 'action_access_forbidden' } });
+  const { controller } = controllerFor({ detail, readEnvironment: async () => ({
+    ok: true, value: { ...detail, content: null },
+  }) });
+  const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+    demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false}
+    destination={{ tab: 'telemetry', section: null }} deploy={null} review={noReview}
+    onOpenReceipt={() => {}} lifetime={account.accountLifetime} />);
+  try {
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId('project-deployments.environment.redacted')).not.toBeNull();
+    });
+    expect(screen.findByTestId('project-deployments.environment.data')).toBeNull();
+    expect(homes.requestsFor(accessPath).slice(before).map(request => request.input))
+      .not.toContainEqual(expect.objectContaining({ includeTelemetryRoute: true }));
+  } finally { await screen.unmount(); controller.retire(); account.dispose(); }
+});
+
 it('waits for the serving receipt to confirm delivery of managed telemetry before asking for first data', async () => {
   const { AppPresentationPlatformProvider } = await import('@/components/ui/presentation/AppPresentationPlatformProvider');
   const { TelemetryCaptureFixtureProvider } = await import('@/dev/testkit/fixtures/telemetryCaptureFixtures');
@@ -869,7 +989,10 @@ it('shows redeploy pending instead of Receiving after rotating the native teleme
   const { TelemetryCaptureFixtureProvider } = await import('@/dev/testkit/fixtures/telemetryCaptureFixtures');
   const { createDeploymentVariableBindingV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
   const { t } = await import('@/text');
+  const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+  const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
   const collectorId = 'collector';
+  await publishMachineInventoryForTest(scope, [createMachineFixture({ id: collectorId, activeAt: Date.now() })]);
   const previousSecret = {
     ...createDeploymentVariableBindingV1({
       phase: 'runtime', name: 'OTEL_EXPORTER_OTLP_HEADERS',
@@ -1134,7 +1257,8 @@ it.each(['succeeded', 'refused'] as const)('continues settled Reinstall into ord
       });
       effects.push('seal');
       answerHomeRead(detail.environment.revision + 2, true);
-      return { ok: true, environmentId, revision: detail.environment.revision + 2 };
+      return { ok: true, environmentId, revision: detail.environment.revision + 2,
+        ...(settlement === 'refused' ? { secretRecipients: [{ machineId: 'ada-machine', owner: { accountId: 'ada-account', displayName: 'Ada' } }] } : {}) };
     },
   });
   await answerExternalActionAccountForHome(homes, scope.serverId, { ...placement, actionId: 'deployments.deploy',
@@ -1190,6 +1314,8 @@ it.each(['succeeded', 'refused'] as const)('continues settled Reinstall into ord
       await waitForHomeGovernance(() => expect(screen!.findByTestId(remedy)).not.toBeNull());
       await screen.pressByTestIdAsync(remedy);
       expect(openRecovery).toHaveBeenCalledWith('variables', undefined);
+      expect(screen!.findByTestId('project-deployments.reinstall.confirm')).toBeNull();
+      expect(screen!.getTextContent()).toContain('Secrets were sent to a computer of Ada.');
     }
   } finally { await screen?.unmount(); controller.retire(); account.dispose(); }
 });
@@ -1203,21 +1329,58 @@ it.each(['repository', 'stored'] as const)('opens CI token setup only for a %s E
       : { kind, document: 'services: {app: {image: nginx:1}}', composeDigest: `sha256:${'a'.repeat(64)}`,
         contentRevision: 1, profiles: [], services: ['app'] },
   } });
-  const { controller } = controllerFor({ detail });
-  const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+  const routeUrl = 'https://deployment-ci-route.test';
+  const routeHome = await homes.addHome({ name: 'CI route Home', serverUrl: routeUrl,
+    serverIdentityId: 'srv_deployment_ci_route', accountId: 'ci-route-account' });
+  await restoreDeploymentPlatformFixtureHome('https://environment-navigation.test', 'srv_environment_navigation', [routeUrl]);
+  const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+  const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+  const addressed = await captureLazyActionAccountContext(routeHome);
+  const lifetime = addressed.accountLifetime;
+  const { scope: routeScope } = lifetime;
+  const { controller } = controllerFor({ detail: { ...detail, environment: { ...detail.environment, serverId: routeScope.serverId } },
+    accountScope: routeScope });
   try {
     const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
-      demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null}
+      demand={shown} accountId={routeScope.accountId} serverId={routeScope.serverId} phone={false} deploy={null}
       review={noReview} onOpenReceipt={() => {}} lifetime={lifetime} /></ModalProvider>);
     await waitForContent(screen, 'project-deployments.environment.services');
+    expect(captureActiveServerAccountScopeLifetime()?.scope.serverId).not.toBe(routeScope.serverId);
     if (kind === 'stored') {
       expect(screen.findByTestId('project-deployments.environment.ci')).toBeNull();
     } else {
       expect(screen.findByTestId('project-deployments.environment.ci')).not.toBeNull();
       await screen.pressByTestIdAsync('project-deployments.environment.ci');
       await waitForContent(screen, 'project-deployments.environment.ci.sheet');
+      expect(captureActiveServerAccountScopeLifetime()?.scope).toEqual(routeScope);
     }
-  } finally { await act(async () => { controller.retire(); }); }
+  } finally { await act(async () => { controller.retire(); }); addressed.dispose(); }
+});
+
+it('keeps Environment services listed when its offline Machine is no longer shared', async () => {
+  const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+  const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+  const { machinePageHref } = await import('@/components/machines/page/machinePageHref');
+  const detail = environmentDetailForHome();
+  const machineId = detail.environment.controllerMachineId;
+  const { controller } = controllerFor({ detail });
+  await publishMachineInventoryForTest(scope, [createMachineFixture({ id: machineId, active: false, activeAt: 1 })]);
+  const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+    demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone deploy={null}
+    review={noReview} onOpenReceipt={() => {}} />);
+  const action = 'project-deployments.environment.services.open';
+  try {
+    await waitForContent(screen, action);
+    routerMock.spies.push.mockClear();
+    await screen.pressByTestIdAsync(action);
+    expect(routerMock.spies.push).toHaveBeenCalledWith(machinePageHref({
+      door: 'rail', target: { machineId, serverId: scope.serverId }, tab: { id: 'services' },
+    }));
+
+    await act(async () => { await publishMachineInventoryForTest(scope, []); });
+    expect(screen.findByTestId('project-deployments.environment.services')).not.toBeNull();
+    expect(screen.findByTestId(action)).toBeNull();
+  } finally { await screen.unmount(); await act(async () => { controller.retire(); }); }
 });
 
 it('keeps a hyphenated Machine name whole inside the What runs sentence (QA-DEPLOY #37)', async () => {
@@ -1336,8 +1499,10 @@ function controllerFor<TDetail extends OpenedEnvironmentDetailFixture = MachineB
   input: Readonly<{
     detail?: TDetail;
     homeId?: string;
+    accountScope?: DeploymentReadScopeV1;
     receipt?: ReturnType<typeof createDeploymentReceiptDetailV1>;
     history?: readonly ReturnType<typeof createDeploymentReceiptDetailV1>[];
+    openedHistory?: true;
     destinations?: readonly ReturnType<typeof createDeploymentEnvironmentHeaderV1>[];
     onListEnvironments?: () => void;
     onListHistory?: () => void;
@@ -1385,6 +1550,7 @@ function controllerFor<TDetail extends OpenedEnvironmentDetailFixture = MachineB
         ok: true,
         value: { ok: true, items: [...retained, ...(servingId && !retained.some(row => row.deployment.id === servingId) ? [serving] : [])]
           .map(row => {
+            if (input.openedHistory) return projectOpenedDeploymentHistoryEntryV1(row, row.deployment.id);
             // The real transport's per-row projection: revision title, source, the recorded failure and captured actor.
             const entry = projectDeploymentReceiptHistoryEntryV1(row);
             return { ...row.deployment, source: entry.source, failure: entry.failure, ...(entry.actor ? { actor: entry.actor } : {}),
@@ -1396,7 +1562,7 @@ function controllerFor<TDetail extends OpenedEnvironmentDetailFixture = MachineB
       value: retained.find(row => row.deployment.id === id) ?? (id === receipt.deployment.id ? receipt : serving) })),
   };
   return {
-    controller: createDeploymentReadControllerV1({ scope: input.homeId ? { ...scope, serverId: input.homeId } : scope, transport }),
+    controller: createDeploymentReadControllerV1({ scope: input.accountScope ?? (input.homeId ? { ...scope, serverId: input.homeId } : scope), transport }),
     detail,
     receipt,
   };
@@ -1704,7 +1870,8 @@ describe('Project deployments page', () => {
     } finally { await screen?.unmount(); await act(async () => { controller.retire(); }); }
   });
 
-  it.each(['Move', 'Add server', 'Remove server'] as const)('starts %s through the saved Workflow owner and opens the admitted Run with the exact serving source', async operation => {
+  it.each(['Move', 'Move retry', 'Add server', 'Remove server'] as const)('starts %s through the saved Workflow owner and opens the admitted Run with the exact serving source', async operation => {
+    const isMove = operation === 'Move' || operation === 'Move retry';
     const { ModalProvider } = await import('@/modal');
     const { createMachineFixture } = await import('@/dev/testkit');
     const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
@@ -1777,8 +1944,11 @@ describe('Project deployments page', () => {
     // A Run start reads the Machine's published access first (92ad22d3f83); an own Machine is custodied by this Account.
     const ownReadyAccess = { custodian: { accountId: scope.accountId, displayName: 'Test Account' },
       role: 'manage' as const, resourceMode: 'plain' as const, accessState: 'ready' as const };
+    let startAttempts = 0;
+    const refusal = { errorCode: 'machine_unavailable', error: 'machine_unavailable' };
     await answerExternalActionAccountForHome(homes, scope.serverId, { actionId: 'workflow.run.start', machineId: 'machine-a', tokenEpoch: 0,
-      execute: input => owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse(input),
+      failure: result => result === refusal ? refusal : null,
+      execute: input => ++startAttempts === 1 && operation === 'Move retry' ? refusal : owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse(input),
         context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
           externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } } }) });
     await publishMachineInventoryForTest(scope, [
@@ -1804,7 +1974,7 @@ describe('Project deployments page', () => {
         demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null}
         review={noReview} onOpenReceipt={() => {}} lifetime={lifetime} /></ModalProvider>);
       await waitForContent(screen, 'project-deployments.environment.menu');
-      if (operation === 'Move') {
+      if (isMove) {
       await screen.pressByTestIdAsync('project-deployments.environment.menu');
       await waitForContent(screen, 'project-deployments.environment.menu.move');
       await screen.pressByTestIdAsync('project-deployments.environment.menu.move');
@@ -1815,6 +1985,16 @@ describe('Project deployments page', () => {
       const choice = screen.findAllByType(Switch).find(control => control.props.value === false)!;
       await act(async () => { choice.props.onValueChange(true); });
       await screen.pressByTestIdAsync('project-deployments.move.confirm');
+      if (operation === 'Move retry') {
+        await waitForHomeGovernance(() => expect(startAttempts).toBe(1));
+        await waitForContent(screen, 'project-deployments.move.refused');
+        const { WorkflowStartRefusal } = await import('@/components/workflows/run/WorkflowStartRefusal');
+        expect(screen.findByType(WorkflowStartRefusal)?.props.refusal?.technicalDetails).toEqual(expect.arrayContaining([
+          expect.objectContaining({ key: 'code', value: 'machine_unavailable' }),
+        ]));
+        expect(admissions).toHaveLength(0);
+        await screen.pressByTestIdAsync('project-deployments.move.confirm');
+      }
       } else {
         await screen.pressByTestIdAsync('project-deployments.environment.tab:settings');
         await waitForContent(screen, 'project-deployments.environment.settings.servers-build.manage');
@@ -1844,10 +2024,10 @@ describe('Project deployments page', () => {
         envelope: parseWorkflowStoredContentEnvelopeV1(String(admitted.acceptedEnvelope)) });
       expect(opened).toMatchObject({ kind: 'available', content: {
         source: { kind: 'saved', definitionId: admitted.sourceArtifactId },
-        authoredDefinition: operation === 'Move' ? createDeploymentMoveWorkflowV1()
+        authoredDefinition: isMove ? createDeploymentMoveWorkflowV1()
           : createDeploymentFleetWorkflowV1(operation === 'Add server' ? 'add' : 'remove', {
             deployCurrentRelease: operation === 'Add server', configureIngress: operation === 'Add server' }),
-        inputs: operation === 'Move' ? { noLocalData: true, move: { sourceIntent: { kind: 'repository', sha: 'f'.repeat(40) },
+        inputs: isMove ? { noLocalData: true, move: { sourceIntent: { kind: 'repository', sha: 'f'.repeat(40) },
           destinationMachineId: 'destination', destinationInstallationId: 'destination-install' } }
           : { fleet: operation === 'Add server' ? { sourceIntent: { kind: 'repository', sha: 'f'.repeat(40) },
               ingress: { kind: 'cloudflareTunnel' }, machines: [
@@ -1878,10 +2058,14 @@ describe('Project deployments page', () => {
 
   it('offers Pin in the Environment page menu (Services column Pinned, owner 2026-11-15 13:34Z)', async () => {
     const { ModalProvider } = await import('@/modal');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    await restoreDeploymentPlatformFixtureHome('https://environment-navigation.test', 'srv_environment_navigation');
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    expect(lifetime?.scope).toEqual({ serverId: scope.serverId, accountId: scope.accountId });
     const { controller, detail } = controllerFor({});
     try {
       const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
-        demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null}
+        demand={shown} accountId={scope.accountId} serverId={scope.serverId} lifetime={lifetime} phone={false} deploy={null}
         review={noReview} onOpenReceipt={() => {}} /></ModalProvider>);
       await waitForContent(screen, 'project-deployments.environment.menu');
       await screen.pressByTestIdAsync('project-deployments.environment.menu');
@@ -1890,6 +2074,60 @@ describe('Project deployments page', () => {
         && node.props.items.some((item: { id?: string }) => item.id === 'pin'))[0];
       expect(menu?.props.items[0]).toMatchObject({ id: 'pin', title: 'Pin' });
     } finally { await act(async () => { controller.retire(); }); }
+  });
+
+  it('unpins the Environment from its route Home while a different Home stays focused', async () => {
+    const { ModalProvider } = await import('@/modal');
+    const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { ProjectAccountRowMutationRequestV1Schema } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+    type ProjectAccountRowV1 = import('@happier-dev/protocol/projects/projectAccountRowsV1').ProjectAccountRowV1;
+    const routeUrl = 'https://deployment-pin-route.test';
+    const routeHome = await homes.addHome({ name: 'Deployment route Home', serverUrl: routeUrl,
+      serverIdentityId: 'srv_deployment_pin_route', accountId: 'route-pin-account' });
+    await restoreDeploymentPlatformFixtureHome('https://environment-navigation.test', 'srv_environment_navigation', [routeUrl]);
+    const routeAccount = await captureLazyActionAccountContext(routeHome);
+    const { scope: routeScope } = routeAccount.accountLifetime;
+    const base = environmentDetailForHome();
+    const detail = { ...base, environment: { ...base.environment, serverId: routeScope.serverId } };
+    const { controller } = controllerFor({ detail, accountScope: routeScope });
+    const pinRow = (serverId: string, ids: string[]): ProjectAccountRowV1 => {
+      const key = { kind: 'services-organization' as const, serverId };
+      return { key, revision: 1, content: { t: 'plain', v: { key, value: { pinnedEnvironmentIds: ids } } } };
+    };
+    const focused = pinRow(scope.serverId, ['focused-pin']);
+    let remote = pinRow(routeScope.serverId, [detail.environment.id, 'route-pin']);
+    const rows = createPlainProjectAccountRowListFixture();
+    const list = (row: ProjectAccountRowV1) => ({ body: { ...rows, rows: [...rows.rows, row] } });
+    homes.answer(scope.serverId, 'POST /v1/account/project-rows/list', { select: () => list(focused) });
+    homes.answer(routeScope.serverId, 'POST /v1/account/project-rows/list', { select: () => list(remote) });
+    homes.answer(routeScope.serverId, 'POST /v1/account/project-rows/mutate', { select: payload => {
+      const [mutation] = ProjectAccountRowMutationRequestV1Schema.parse(payload).mutations;
+      expect(mutation).toMatchObject({ key: remote.key, expectedRevision: remote.revision });
+      remote = { key: mutation!.key, revision: remote.revision + 1, content: mutation!.content };
+      return { body: { status: 'updated', rows: [remote], cursor: 1 } };
+    } });
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    try {
+      expect(captureActiveServerAccountScopeLifetime()?.scope).toEqual({ serverId: scope.serverId, accountId: scope.accountId });
+      screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+        demand={shown} accountId={routeScope.accountId} serverId={routeScope.serverId} lifetime={routeAccount.accountLifetime}
+        phone={false} deploy={null} review={noReview} onOpenReceipt={() => {}} /></ModalProvider>);
+      await waitForContent(screen, 'project-deployments.environment.menu');
+      await screen.pressByTestIdAsync('project-deployments.environment.menu');
+      await waitForContent(screen, 'project-deployments.environment.menu.pin');
+      const label = () => screen!.root.findAll(node => Array.isArray(node.props.items))
+        .flatMap(node => node.props.items).find((item: { id?: string }) => item.id === 'pin')?.title;
+      await waitForHomeGovernance(() => expect(label()).toBe('Unpin'));
+      const writesBefore = homes.requestsFor('/v1/account/project-rows/mutate').length;
+      await screen.pressByTestIdAsync('project-deployments.environment.menu.pin');
+      await waitForHomeGovernance(() => expect(remote.content).toMatchObject({ t: 'plain', v: { value: { pinnedEnvironmentIds: ['route-pin'] } } }));
+      expect(homes.requestsFor('/v1/account/project-rows/mutate').slice(writesBefore).map(request => request.serverUrl)).toEqual([routeUrl]);
+      expect(captureActiveServerAccountScopeLifetime()?.scope).toEqual({ serverId: scope.serverId, accountId: scope.accountId });
+      await screen.pressByTestIdAsync('project-deployments.environment.menu');
+      await waitForHomeGovernance(() => expect(label()).toBe('Pin'));
+    } finally { await screen?.unmount(); routeAccount.dispose(); await act(async () => { controller.retire(); }); }
   });
 
   it.each(['standard', 'preview'] as const)(
@@ -2247,16 +2485,19 @@ describe('Project deployments page', () => {
   });
 
   it.each([
-    { origin: 'created' as const, starts: 'remove', recovery: false },
-    { origin: undefined, starts: 'detach', recovery: false },
-    { origin: 'created' as const, starts: 'detach', recovery: true },
-  ])('reviews the provider disposition (origin $origin, recovery $recovery, starts on $starts)', async ({ origin, starts, recovery }) => {
+    { origin: 'created' as const, starts: 'remove', recovery: false, state: 'queued' as const },
+    { origin: 'created' as const, starts: 'remove', recovery: false, state: 'succeeded' as const },
+    { origin: undefined, starts: 'detach', recovery: false, state: 'queued' as const },
+    { origin: 'created' as const, starts: 'detach', recovery: true, state: 'queued' as const },
+  ])('reviews the provider disposition (origin $origin, recovery $recovery, starts on $starts, teardown $state)', async ({ origin, starts, recovery, state }) => {
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
     const { createDeploymentTargetsTestPlugin, DEPLOYMENT_TARGETS_TEST_EXECUTION } = await import('./deploymentPlatformTargetPlugin.testFixture');
     const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
     const { createDeploymentActions } = await import('./deploymentActions');
     const { ModalProvider } = await import('@/modal');
+    const { Modal } = await import('@/modal');
+    vi.mocked(Modal.alertAsync).mockClear();
     const authored = createDeploymentTargetsTestPlugin('com.example.provider-delete', undefined, { teardown: true, database: true });
     const serverUrl = `https://provider-delete-${origin ?? 'linked'}.test`;
     const serverIdentityId = `srv_provider_delete_${origin ?? 'linked'}`;
@@ -2284,8 +2525,11 @@ describe('Project deployments page', () => {
     })), linkedDatabase] };
     await context.createArtifactDocument({ artifactId: detail.environment.contentArtifactId,
       header: { kind: 'deployment-environment.v1', title: detail.content.name }, body: JSON.stringify(detail.content) });
-    for (const row of detail.targetLinks) await context.createArtifactDocument({ artifactId: row.targetLink.contentArtifactId,
-      header: { kind: 'deployment-target-link.v1', title: 'acme-web' }, body: JSON.stringify(row.content) });
+    for (const row of detail.targetLinks) {
+      if (row.targetLink.contentArtifactId === null) throw new Error('Expected a target link content artifact');
+      await context.createArtifactDocument({ artifactId: row.targetLink.contentArtifactId,
+        header: { kind: 'deployment-target-link.v1', title: 'acme-web' }, body: JSON.stringify(row.content) });
+    }
     homes.answer(scope.serverId, `GET /v1/deployments/environments/${detail.environment.id}`, { body: { ok: true,
       environment: detail.environment, targetLinks: detail.targetLinks.map(row => row.targetLink) } });
     homes.answer(scope.serverId, `GET /v1/deployments/environments/${detail.environment.id}/deployments`,
@@ -2295,7 +2539,8 @@ describe('Project deployments page', () => {
       listDomains: async () => ({ ok: true as const, value: { items: [], nextCursor: null } }) } });
     const actions = createDeploymentActions(context.accountLifetime, scope.projectSourceId);
     const teardown = vi.fn(async (_input: Parameters<typeof actions.teardown>[0]) => ({ ok: true as const, environmentId: detail.environment.id,
-      revision: detail.environment.revision, deploymentId: 'provider-teardown', deploymentRevision: 1, state: 'queued' as const }));
+      revision: detail.environment.revision, deploymentId: 'provider-teardown', deploymentRevision: 1, state,
+      ...(state === 'succeeded' ? { environmentRemoved: true as const } : {}) }));
     const targetLinkId = detail.targetLinks[0]!.targetLink.id;
     const unlink = vi.fn<typeof actions.unlink>(async () => ({ ok: true, targetLinkId,
       targetLinkRevision: detail.targetLinks[0]!.targetLink.revision + 1, environmentId: detail.environment.id,
@@ -2349,6 +2594,8 @@ describe('Project deployments page', () => {
         await waitForHomeGovernance(() => expect(homes.requestsFor(deletionPath).at(-1)?.input).toMatchObject({
           environmentId: detail.environment.id, detachKeepRunning: true,
         }));
+        await vi.waitFor(() => expect(Modal.alertAsync).toHaveBeenCalledWith(
+          expect.any(String), expect.stringMatching(/Happier unlinked acme‑web on Beta\s+runtime/)));
         expect(teardown).not.toHaveBeenCalled();
         return;
       }
@@ -2364,6 +2611,12 @@ describe('Project deployments page', () => {
       // Deleting the Environment deletes its provider resource first, then removes the Environment.
       expect(teardown.mock.calls[0]![0]).toMatchObject({ targetLinkId: detail.environment.runtimeTargetLinkId,
         providerRemoval: 'delete', removeEnvironment: true });
+      if (state === 'succeeded') {
+        await vi.waitFor(() => expect(Modal.alertAsync).toHaveBeenCalledWith(
+          expect.any(String), expect.stringMatching(/acme‑web is no longer on Beta\s+runtime/)));
+      } else {
+        expect(Modal.alertAsync).not.toHaveBeenCalled();
+      }
     } finally { await screen.unmount(); controller.retire(); await installed.dispose(); }
   });
 
@@ -2614,8 +2867,8 @@ describe('Project deployments page', () => {
       await waitForHomeGovernance(() => {
         expect(deleteEnvironment).toHaveBeenCalledOnce();
         expect(screen.getTextContent()).toContain('Review Stop and remove before deleting it');
-        expect(screen.findAllByProps({ accessibilityRole: 'alert' }).some(alert =>
-          alert.findAllByProps({ testID: 'project-deployments.disposition.refused' }).length > 0)).toBe(true);
+        expect(screen.findAllByProps({ testID: 'project-deployments.disposition.refused' }).some(refusal =>
+          refusal.findAllByProps({ accessibilityRole: 'alert' }).length > 0)).toBe(true);
       });
     } finally { await act(async () => { controller.retire(); }); }
   });
@@ -2905,7 +3158,7 @@ describe('Project deployments page', () => {
       await waitForContent(screen, notice);
       expect(deploy).not.toHaveBeenCalled();
       await screen.pressByTestIdAsync(`${notice}.action`);
-      expect(deploy).toHaveBeenCalledExactlyOnceWith({ environmentId: detail.environment.id, targetLinkId: 'target-link' });
+      expect(deploy).toHaveBeenCalledExactlyOnceWith({ environmentId: detail.environment.id, targetLinkId: 'target-link', requestKey: expect.any(String) });
       expect(requested).toHaveBeenCalledExactlyOnceWith('secret-approval');
       expect(screen.findByTestId('project-deployments.outcome.approval')).not.toBeNull();
       expect(screen.findByTestId(`${notice}.action`)).toBeNull();
@@ -3497,6 +3750,30 @@ describe('Project deployments page', () => {
   });
 
 
+  it('shows two addresses on the same host when they route different paths to one service', async () => {
+    const detail = environmentDetailForHome();
+    const hostname = 'shop.example.test';
+    const items = ['catalog', 'billing'].map(id => ({
+      domain: { v: 1 as const, id, environmentId: detail.environment.id, targetLinkId: detail.environment.runtimeTargetLinkId!,
+        revision: 1, state: 'active' as const, contentArtifactId: `content-${id}`, contentHeaderVersion: 1,
+        contentBodyVersion: 1, createdByAccountId: scope.accountId, createdAtMs: 1, updatedAtMs: 1 },
+      title: hostname, content: { hostname, target: { service: 'app', containerPort: 3000, path: `/${id}` } },
+    }));
+    const { controller } = controllerFor({ detail, listDomains: async () => ({ ok: true, value: { items, nextCursor: null } }) });
+    const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+      demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null} review={noReview}
+      onOpenReceipt={() => {}} lifetime={lifetime} />);
+    try {
+      await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('project-deployments.environment.map.address:billing')).toBeTruthy();
+        expect(screen.findByTestId('project-deployments.environment.map.address:catalog')).toBeTruthy();
+      });
+      expect(screen.getTextContent()).toContain('/billing');
+      expect(screen.getTextContent()).toContain('/catalog');
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
   it('owner 11-28: a Domain serving the maintenance page says so above every tab, and the header ⋯ offers turning it off', async () => {
     const { t } = await import('@/text');
     const detail = environmentDetailForHome();
@@ -3520,6 +3797,64 @@ describe('Project deployments page', () => {
       const maintenance = menu?.props.items.find((item: { id: string }) => item.id === 'maintenance');
       expect(maintenance?.title).toBe(t('projects.deployments.maintenance.turnOffMenu'));
     } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it.each([
+    { enabled: false, ask: true }, { enabled: true, ask: true }, { enabled: true, ask: false },
+  ])('asks once before both Domains go down, never when they come back, and names the refused one beside the changed one (turn on: $enabled, "Ask first" saved: $ask)', async ({ enabled, ask }) => {
+    const { t } = await import('@/text');
+    const { Modal } = await import('@/modal');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+    const account = await captureLazyActionAccountContext(scope.serverId);
+    const base = environmentDetailForHome();
+    const detail = { ...base, targetLinks: base.targetLinks.map(row => ({ ...row, targetLink: { ...row.targetLink,
+      source: { kind: 'host' as const, id: 'own-server' } } })) };
+    const { environment } = detail;
+    const rows = ['shop', 'blog'].map(id => ({ id, hostname: `${id}.example.test`, maintenancePage: !enabled }));
+    for (const row of rows) await account.createArtifactDocument({ artifactId: `${row.id}-content`,
+      header: { kind: 'deployment-domain.v1', title: row.hostname }, body: '{}' });
+    const domain = (id: string) => ({ v: 1 as const, id, environmentId: environment.id, targetLinkId: environment.runtimeTargetLinkId!, revision: 1,
+      state: 'active' as const, contentArtifactId: `${id}-content`, contentHeaderVersion: 1, contentBodyVersion: 1,
+      createdByAccountId: scope.accountId, createdAtMs: 1, updatedAtMs: 1 });
+    homes.answer(scope.serverId, `GET /v1/deployments/environments/${environment.id}`, {
+      body: { ok: true, environment, targetLinks: detail.targetLinks.map(row => row.targetLink) } });
+    homes.answer(scope.serverId, `/v1/deployments/environments/${environment.id}/domains`, {
+      body: { ok: true, environmentId: environment.id, revision: environment.revision, domains: rows.map(row => domain(row.id)), nextCursor: null } });
+    if (ask) await homes.requireUiApproval(scope.serverId, 'deployments.domains.add');
+    const writes: string[] = [];
+    await answerExternalActionAccountForHome(homes, scope.serverId, { machineId: environment.controllerMachineId,
+      actionId: 'deployments.domains.add', tokenEpoch: 0, execute: raw => {
+        const { domainId } = raw as { domainId: string };
+        writes.push(domainId);
+        if (domainId === 'blog') return { ok: false, error: 'deployment_conflict' };
+        rows[0]!.maintenancePage = enabled;
+        return { ok: true, environmentId: environment.id, revision: environment.revision + 1, domain: domain(domainId) };
+      } });
+    vi.mocked(Modal.confirm).mockReset().mockImplementation(async () => { expect(writes).toEqual([]); return enabled; });
+    const { controller } = controllerFor({ detail, listDomains: async () => ({ ok: true as const, value: { nextCursor: null,
+      items: rows.map(row => ({ domain: domain(row.id), title: row.hostname, content: { hostname: row.hostname,
+        target: { service: 'app', containerPort: 3000 }, maintenancePage: row.maintenancePage } })) } }) });
+    const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={environment.id}
+      demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null} review={noReview}
+      onOpenReceipt={() => {}} lifetime={account.accountLifetime} />);
+    const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.items.some((item: { id: string }) => item.id === 'maintenance'));
+    const banner = (id: string) => screen.findAllByType(AttentionBanner).find(node => node.props.testID === `project-deployments.${id}`)?.props.description;
+    const outcomes = () => JSON.stringify(screen.findAllByType(DeployOutcomeBanner).map(node => node.props.controller?.outcome));
+    try {
+      await waitForHomeGovernance(() => expect(menu()?.props.items.find((item: { id: string }) => item.id === 'maintenance').title)
+        .toBe(t(enabled ? 'projects.deployments.maintenance.turnOnMenu' : 'projects.deployments.maintenance.turnOffMenu')));
+      await act(async () => { menu()!.props.onSelect('maintenance'); });
+      await waitForHomeGovernance(() => expect(writes, outcomes()).toEqual(['shop', 'blog']));
+      expect(vi.mocked(Modal.confirm).mock.calls).toEqual(enabled ? [[expect.any(String), expect.stringMatching(/shop\.example\.test, blog\.example\.test/),
+        { confirmText: t('projects.deployments.maintenance.turnOn') }]] : []);
+      await waitForHomeGovernance(() => expect(banner('outcome.refused.other'), outcomes()).toMatch(/^blog\.example\.test: ./));
+      // The page reads the Domains again: the one that changed shows its new state.
+      const stillOn = t('projects.deployments.maintenance.onBody', { domains: enabled ? 'shop.example.test' : 'blog.example.test' });
+      await waitForHomeGovernance(() => expect(banner('environment.attention.maintenance')).toBe(stillOn));
+    } finally { await screen.unmount(); account.dispose(); await act(async () => { controller.retire(); }); }
   });
 
   describe('the first deploy ends on the live address (FIRST-DEPLOY-URL-1112)', () => {
@@ -3915,7 +4250,7 @@ describe('Project deployments page', () => {
       />,
     );
     await screen.pressByTestIdAsync('project-deployments.environment.deploy');
-    expect(deploy).toHaveBeenCalledWith({ environmentId: detail.environment.id, targetLinkId: 'target-link' });
+    expect(deploy).toHaveBeenCalledWith({ environmentId: detail.environment.id, targetLinkId: 'target-link', requestKey: expect.any(String) });
     expect(requested).toEqual(['approval-a']);
     // While that review is open, the page says so and offers it again instead of a second Deploy.
     expect(screen.findByTestId('project-deployments.outcome.approval')).not.toBeNull();
@@ -4098,6 +4433,8 @@ describe('Project deployments page', () => {
         expect(screen.getTextContent()).toContain('Stop and remove');
       } else {
         expect(screen.getTextContent()).not.toContain('Stop and remove');
+        // Unlinking keeps the Environment in its list; only Delete Environment takes it away.
+        expect(screen.getTextContent()).not.toContain('leaves this list');
       }
       await waitForHomeGovernance(() => {
         expect(screen.findByTestId('project-deployments.disposition.confirm')?.props.disabled).toBe(false);
@@ -4335,6 +4672,7 @@ describe('Project deployments page', () => {
   it.each(['repository', 'stored'] as const)('links a Machine from where Deploy says it needs one, in a sheet that makes the link (%s Compose file)', async (kind) => {
     const base = environmentDetailForHome();
     const detail = { ...base, targetLinks: [], ...(kind === 'stored' ? { content: { ...base.content,
+      bindings: [{ purpose: 'variable' as const, phase: 'runtime' as const, name: 'PORT', source: { kind: 'value' as const, value: '8000' } }],
       definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}`, document: 'services:\n  app:\n    image: nginx\n', profiles: [], services: ['app'] } } } : {}) };
     const { controller } = controllerFor({ detail });
     const { ModalProvider } = await import('@/modal');
@@ -4347,7 +4685,9 @@ describe('Project deployments page', () => {
       onRetire: () => ({ dispose: () => {} }) };
     const link = vi.fn(async () => ({ ok: true as const, environmentId: detail.environment.id, revision: 2,
       targetLinkId: 'new-link', targetLinkRevision: 1 }));
-    const disposition = { deleteEnvironment: vi.fn(), unlink: vi.fn(), teardown: vi.fn(), link };
+    const setBindings = vi.fn(async (_input: unknown) => ({ ok: true as const, environmentId: detail.environment.id, revision: 3,
+      secretRecipients: [{ machineId: 'ada-machine', owner: { accountId: 'ada-account', displayName: 'Ada' } }] }));
+    const disposition = { deleteEnvironment: vi.fn(), unlink: vi.fn(), teardown: vi.fn(), link, setBindings };
     const screen = await renderScreen(
       <ModalProvider>
         <DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id} demand={shown}
@@ -4365,7 +4705,43 @@ describe('Project deployments page', () => {
         machines: [{ machineId: 'machine-b', installationId: 'installation-b' }],
       }), expect.objectContaining({ confirmed: true }));
       expect(screen.findByTestId('project-deployments.link')).toBeNull();
+      if (kind === 'stored') {
+        expect(setBindings.mock.calls[0]?.[0]).toMatchObject({ environmentId: detail.environment.id, expectedRevision: 2 });
+        expect(screen.getTextContent()).toContain('Secrets were sent to a computer of Ada.');
+      } else {
+        expect(setBindings).not.toHaveBeenCalled();
+        expect(screen.getTextContent()).not.toContain('Secrets were sent to a computer of Ada.');
+      }
     } finally { await act(async () => { controller.retire(); }); }
+  });
+
+  it('opens controller settings before replacing a withdrawn runtime when both placements are missing', async () => {
+    const base = environmentDetailForHome();
+    const detail = {
+      ...base,
+      environment: { ...base.environment, controllerMachineId: null },
+      targetLinks: base.targetLinks.map(row => ({ ...row, targetLink: { ...row.targetLink, machines: [], members: [] } })),
+    };
+    const { controller } = controllerFor({ detail });
+    const { ModalProvider } = await import('@/modal');
+    const lifetime = { scope: { serverId: scope.serverId, accountId: scope.accountId }, isCurrent: () => true,
+      onRetire: () => ({ dispose: () => {} }) };
+    const link = vi.fn();
+    const screen = await renderScreen(
+      <ModalProvider>
+        <DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id} demand={shown}
+          accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null} review={noReview}
+          lifetime={lifetime} disposition={{ deleteEnvironment: vi.fn(), unlink: vi.fn(), teardown: vi.fn(), link, setBindings: vi.fn() }}
+          environmentActions={{ setController: vi.fn() } as never} onOpenReceipt={() => {}} />
+      </ModalProvider>,
+    );
+    try {
+      await waitForContent(screen, 'project-deployments.environment.unavailable.noTarget.action');
+      await screen.pressByTestIdAsync('project-deployments.environment.unavailable.noTarget.action');
+      await waitForContent(screen, 'project-deployments.environment.settings.controller.machine');
+      expect(screen.findByTestId('project-deployments.link')).toBeNull();
+      expect(link).not.toHaveBeenCalled();
+    } finally { await screen.unmount(); controller.retire(); }
   });
 
   it.each([['upload', false], [undefined, false], ['upload', true]] as const)(
@@ -4401,8 +4777,11 @@ describe('Project deployments page', () => {
     await answerExistingDeploymentCheckout(detail, sourceResponse);
     await context.createArtifactDocument({ artifactId: detail.environment.contentArtifactId,
       header: { kind: 'deployment-environment.v1', title: detail.content.name }, body: JSON.stringify(detail.content) });
-    for (const row of detail.targetLinks) await context.createArtifactDocument({ artifactId: row.targetLink.contentArtifactId,
-      header: { kind: 'deployment-target-link.v1', title: 'Upload site' }, body: JSON.stringify(row.content) });
+    for (const row of detail.targetLinks) {
+      if (row.targetLink.contentArtifactId === null) throw new Error('Expected a target link content artifact');
+      await context.createArtifactDocument({ artifactId: row.targetLink.contentArtifactId,
+        header: { kind: 'deployment-target-link.v1', title: 'Upload site' }, body: JSON.stringify(row.content) });
+    }
     homes.answer(scope.serverId, `GET /v1/deployments/environments/${detail.environment.id}`, { body: { ok: true,
       environment: detail.environment, targetLinks: detail.targetLinks.map(row => row.targetLink) } });
     homes.answer(scope.serverId, `GET /v1/deployments/environments/${detail.environment.id}/deployments`,
@@ -4438,7 +4817,7 @@ describe('Project deployments page', () => {
       }
       await waitForHomeGovernance(() => expect(deploy, JSON.stringify({ text: screen.getTextContent(),
         requests: homes.requests.slice(beforeRead).map(request => `${request.method} ${request.path}`) })).toHaveBeenLastCalledWith({ environmentId: detail.environment.id,
-        targetLinkId: detail.environment.runtimeTargetLinkId, sourceMethod: recorded ?? 'gitIntegration' }));
+        targetLinkId: detail.environment.runtimeTargetLinkId, sourceMethod: recorded ?? 'gitIntegration', requestKey: expect.any(String) }));
       expect(homes.requests.slice(beforeRead).filter(request =>
         request.path.split('?')[0] === `/v1/projects/sources/${detail.environment.projectSourceId}`)).toHaveLength(1);
       const protectedReads = homes.requests.slice(beforeRead)
@@ -4466,7 +4845,7 @@ describe('Project deployments page', () => {
         await vi.waitFor(() => expect(method().props.value).toBe('gitIntegration'));
         await screen.pressByTestIdAsync('project-deployments.environment.deploy');
         await vi.waitFor(() => expect(deploy).toHaveBeenLastCalledWith({ environmentId: detail.environment.id,
-          targetLinkId: detail.environment.runtimeTargetLinkId, sourceMethod: 'gitIntegration' }));
+          targetLinkId: detail.environment.runtimeTargetLinkId, sourceMethod: 'gitIntegration', requestKey: expect.any(String) }));
       }
     } finally { releaseSource(); await screen.unmount(); controller.retire(); await installed.dispose(); context.dispose(); }
   });
@@ -4486,7 +4865,7 @@ describe('Project deployments page', () => {
     );
     expect(pluginScreen.findByTestId('project-deployments.environment.unavailable.noTarget')).toBeNull();
     await pluginScreen.pressByTestIdAsync('project-deployments.environment.deploy');
-    expect(deploy).toHaveBeenCalledWith({ environmentId: plugin.environment.id, targetLinkId: plugin.environment.runtimeTargetLinkId });
+    expect(deploy).toHaveBeenCalledWith({ environmentId: plugin.environment.id, targetLinkId: plugin.environment.runtimeTargetLinkId, requestKey: expect.any(String) });
     expect(pluginScreen.findByTestId('project-deployments.outcome.refused.unsupported')).not.toBeNull();
     first.controller.retire();
 
@@ -4498,6 +4877,55 @@ describe('Project deployments page', () => {
     await ownServer.pressByTestIdAsync('project-deployments.environment.deploy');
     expect(ownServer.findByTestId('project-deployments.outcome.refused.unsupported')).not.toBeNull();
     second.controller.retire();
+  });
+
+  it('keeps the ordinary hosted Deploy request on the v0.3 wire shape', async () => {
+    const { createDeploymentActions } = await import('./deploymentActions');
+    const { DeploymentTargetLinkProviderContentV1Schema } = await import('@happier-dev/protocol/plugins/contributions/v2');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const account = await captureLazyActionAccountContext(scope.serverId);
+    const base = environmentDetailForHome();
+    const environment = { ...base.environment, id: 'ordinary-hosted-environment', controllerMachineId: null, runtimeTargetLinkId: 'ordinary-hosted-link' };
+    const hostedCredential = { resourceId: 'ordinary-hosted-token', resourceRevision: 7 };
+    const contribution = { pluginId: 'happier.deploy.cloudflare', localId: 'workers' };
+    const targetLink = createDeploymentTargetLinkHeaderV1({
+      id: environment.runtimeTargetLinkId, environmentId: environment.id, revision: 3,
+      source: { kind: 'plugin', contribution }, targetKind: 'cloudflare-workers',
+      state: 'configured', activeDeploymentId: undefined, machines: [], members: [], machineId: undefined, installationId: undefined,
+    });
+    const provider = DeploymentTargetLinkProviderContentV1Schema.parse({
+      credentialPrincipal: { kind: 'account', accountId: scope.accountId,
+        purpose: { consumer: contribution, purpose: 'deploy.manage' }, target: { kind: 'hosted', hostedCredential } },
+      providerIdentity: { providerAccountId: 'cf_account', providerResourceId: 'script-tag', providerEnvironment: 'script:backend' },
+      providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: 'backend' } },
+      repositoryAccess: { status: 'ready', repository: { kind: 'github', deployment: 'https://github.com', repository: 'owner/app' } },
+      sourceMethod: 'gitIntegration', preparedNative: { projectName: 'backend', gitBranch: 'prepared-branch' },
+    });
+    const detail = environmentDetailForHome({ environment, content: { ...base.content,
+      definition: { kind: 'repository', ref: 'environment-branch' },
+    }, targetLinks: [{ targetLink, content: provider }] });
+    const path = `/v1/deployments/environments/${environment.id}`;
+    const deployPath = `${path}/deploy`;
+    homes.answer(scope.serverId, `GET ${path}`, { body: { ok: true, environment, targetLinks: [targetLink] } });
+    homes.answer(scope.serverId, `POST ${deployPath}`, { body: { ok: true, environmentId: environment.id,
+      revision: 4, deploymentId: 'ordinary-hosted-deploy', deploymentRevision: 1, state: 'queued' } });
+    const { controller } = controllerFor({ detail, history: [] });
+    const actions = createDeploymentActions(account.accountLifetime, environment.projectSourceId);
+    const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={environment.id} demand={shown}
+      accountId={scope.accountId} serverId={scope.serverId} phone={false}
+      deploy={(input, operation) => actions.deploy(input, operation, async () => true)} review={noReview}
+      onOpenReceipt={() => {}} lifetime={account.accountLifetime} />);
+    try {
+      await waitForContent(screen, 'project-deployments.environment.deploy');
+      await act(async () => {
+        screen.pressByTestId('project-deployments.environment.deploy');
+        await waitForHomeGovernance(() => expect(homes.requestsFor(deployPath)).toHaveLength(1));
+      });
+      expect(homes.requestsFor(deployPath)[0]?.input).toStrictEqual({
+        serverId: account.serverIdentityId, environmentId: environment.id, targetLinkId: targetLink.id,
+        hostedCredential, requestKey: expect.any(String),
+      });
+    } finally { await screen.unmount(); controller.retire(); account.dispose(); }
   });
 
   it('redeploys an image Environment from its current source so the tag resolves again', async () => {
@@ -4527,7 +4955,7 @@ describe('Project deployments page', () => {
       await waitForContent(screen, 'project-deployments.environment.deploy.more.redeploy');
       await screen.pressByTestIdAsync('project-deployments.environment.deploy.more.redeploy');
       await waitForHomeGovernance(() => expect(deploy).toHaveBeenCalledExactlyOnceWith({
-        environmentId: detail.environment.id, targetLinkId: detail.environment.runtimeTargetLinkId,
+        environmentId: detail.environment.id, targetLinkId: detail.environment.runtimeTargetLinkId, requestKey: expect.any(String),
       }));
     } finally { await screen.unmount(); controller.retire(); }
   });
@@ -4661,10 +5089,7 @@ describe('Project deployments page', () => {
     } finally { controller.retire(); }
   });
 
-  it.each([
-    ['the receipt it left', 'account-owner', null],
-    ['nobody but a colleague deployed since', 'account-colleague', 'project-deployments.outcome.refused.other'],
-  ] as const)('a Deploy whose answer was lost on the way is told by %s', async (_label, requestedByAccountId, kept) => {
+  it.each(['account-owner', 'account-colleague'])('keeps lost Deploy confirmation when unrelated history arrives from %s', async requestedByAccountId => {
     const detail = environmentDetailForHome();
     const before = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'before', environmentId: detail.environment.id }) });
     const history = [before];
@@ -4683,7 +5108,49 @@ describe('Project deployments page', () => {
         id: 'arrived', environmentId: detail.environment.id, requestedByAccountId }) }));
       await act(async () => { controller.invalidate({ environmentId: detail.environment.id, deploymentId: 'arrived' }); });
       await waitForContent(screen, 'project-deployments.receipt.row.arrived');
-      expect(screen.findByTestId(banner)?.props.testID ?? null).toBe(kept);
+      expect(screen.findByTestId(banner)).not.toBeNull();
+    } finally { controller.retire(); }
+  });
+
+  it('replaces its Deploy refusal with the settled build interruption and lets the person deploy again', async () => {
+    const detail = environmentDetailForHome();
+    const before = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'before', environmentId: detail.environment.id }) });
+    const history = [before];
+    const { controller } = controllerFor({ detail, history });
+    const openRecovery = vi.fn();
+    type Deploy = NonNullable<React.ComponentProps<typeof DeploymentEnvironmentDetail>['deploy']>;
+    const deploy = vi.fn<Deploy>(async () => { throw new HappyError('action_forbidden', false, { code: 'action_forbidden' }); });
+    const banner = 'project-deployments.outcome.refused.other';
+    try {
+      const screen = await renderScreen(
+        <DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id} demand={shown}
+          accountId="account-owner" serverId={scope.serverId} phone={false} deploy={deploy}
+          review={{ ...noReview, openRecovery }} onOpenReceipt={() => {}} />,
+      );
+      await waitForContent(screen, 'project-deployments.receipt.row.before');
+      await screen.pressByTestIdAsync('project-deployments.environment.deploy');
+      await waitForContent(screen, banner);
+      expect(screen.getTextContent()).toContain('This change is not permitted with your current access.');
+      expect(screen.getTextContent()).toContain('Check access');
+      await screen.pressByTestIdAsync(`${banner}.action`);
+      expect(openRecovery).toHaveBeenCalledWith('permissions', undefined);
+
+      const request = deploy.mock.calls[0]?.[0];
+      const requestKey = request && 'requestKey' in request ? request.requestKey : undefined;
+      expect(requestKey).toEqual(expect.any(String));
+      history.unshift(createDeploymentReceiptDetailV1({
+        deployment: createOpenedReceiptHeaderV1({ id: 'interrupted', environmentId: detail.environment.id,
+          state: 'failed', requestKey: requestKey ?? 'interrupted-request', settledAtMs: 6_000 }),
+        content: { ...before.content, failure: { code: 'machine_unavailable', phase: 'build', effectAttempted: false,
+          failureCause: { phase: 'deployment.child', errorClass: 'RpcError', errorCode: 'RPC_OUTCOME_UNKNOWN', httpStatus: null } } },
+      }));
+      await act(async () => { controller.invalidate({ environmentId: detail.environment.id, deploymentId: 'interrupted' }); });
+      await waitForContent(screen, 'project-deployments.receipt.row.interrupted');
+      expect(screen.findByTestId(banner)).toBeNull();
+      expect(screen.getTextContent()).toContain('Happier lost its connection to the computer during this step.');
+      expect(screen.getTextContent()).toContain('Deploy again');
+      await screen.pressByTestIdAsync('project-deployments.environment.run.fix');
+      expect(deploy).toHaveBeenCalledTimes(2);
     } finally { controller.retire(); }
   });
 
@@ -4896,6 +5363,166 @@ describe('Project deployments page', () => {
       if (answer === 'refused') await vi.waitFor(() => expect(screen.findAllByType(DeployOutcomeBanner)
         .map(node => node.props.controller?.outcome)).toContainEqual(expect.objectContaining({ kind: 'refused', code: 'deployment_access_denied' })));
     } finally { await act(async () => { controller.retire(); }); }
+  });
+
+  async function openHostedVariables(options: Readonly<{ controllerMachineId?: string; plan?: Parameters<typeof homes.answer>[2]; keyService?: true; encrypted?: true }> = {}) {
+    const { createDeploymentActions } = await import('./deploymentActions');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { DeploymentTargetLinkProviderContentV1Schema } = await import('@happier-dev/protocol/plugins/contributions/v2');
+    const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+    const resolution = await resolveServerCredentialAccountScope(scope.serverId);
+    if (resolution.kind !== 'bound') throw new Error('Expected the hosted Environment Account scope');
+    const { serverId } = resolution.scope;
+    scope.serverId = serverId;
+    const lifetime = captureServerCredentialAccountScopeLifetime(resolution);
+    const base = environmentDetailForHome();
+    const environment = { ...base.environment, id: 'hosted-variables', controllerMachineId: options.controllerMachineId ?? null,
+      runtimeTargetLinkId: 'hosted-variables-link', capabilities: { ...base.environment.capabilities, manageBindings: true, manage: true, delete: true } };
+    const contribution = { pluginId: 'happier.deploy.vercel', localId: 'project' };
+    const targetLink = createDeploymentTargetLinkHeaderV1({
+      id: environment.runtimeTargetLinkId, environmentId: environment.id, revision: 3,
+      source: { kind: 'plugin', contribution }, targetKind: 'vercel',
+      state: 'configured', activeDeploymentId: undefined, machines: [], members: [], machineId: undefined, installationId: undefined,
+    });
+    const provider = DeploymentTargetLinkProviderContentV1Schema.parse({
+      credentialPrincipal: { kind: 'account', accountId: scope.accountId,
+        purpose: { consumer: contribution, purpose: 'deploy.manage' },
+        target: { kind: 'hosted', hostedCredential: { resourceId: 'variables-token', resourceRevision: 7 } } },
+      providerIdentity: { providerAccountId: 'vercel-account', providerResourceId: 'app', providerEnvironment: 'production' },
+      providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+      sourceMethod: 'gitIntegration',
+    });
+    const runtime = createDeploymentVariableBindingV1({ name: 'LOG_LEVEL', phase: 'runtime', source: { kind: 'value', value: 'info' } });
+    const detail = environmentDetailForHome({ environment, content: { ...base.content,
+      definition: { kind: 'repository', ref: 'main' }, bindings: [runtime],
+    }, targetLinks: [{ targetLink, content: provider }] });
+    if (options.keyService) Object.assign(detail, { hostedBrokerEntry: {
+      accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(),
+      entryMaterial: SavedSecretResourceMaterialV1Schema.parse({ resourceId: 'variables-token', encryptionMode: 'plain',
+        storedContent: null, recipientEnvelope: null, entry: { ref: formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: 'variables-token' }),
+          source: 'shared_resource', relationship: 'owner', name: 'Vercel', kind: 'token', revision: 7, materialStatus: 'preparing_encrypted_access',
+          capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }),
+    } });
+    // The page already holds the opened content; only a Save reads these back.
+    const account = options.encrypted ? null : await captureLazyActionAccountContext(serverId);
+    if (account) try {
+      await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
+        header: { kind: 'deployment-environment.v1', title: detail.content.name }, body: JSON.stringify(detail.content) });
+      await account.createArtifactDocument({ artifactId: targetLink.contentArtifactId,
+        header: { kind: 'deployment-target-link.v1', title: 'Vercel App' }, body: JSON.stringify(provider) });
+    } finally { account.dispose(); }
+    const path = `/v1/deployments/environments/${environment.id}`;
+    const bindingsPath = `${path}/bindings`;
+    homes.answer(serverId, 'GET /v1/account/plan', options.plan ?? { status: 404,
+      body: { error: 'not_found', offers: { deploymentCredentialCustody: 'home' } } });
+    homes.answer(serverId, 'GET /v1/account/saved-secrets/resources/materials', { body: { resources: [] } });
+    homes.answer(serverId, `GET ${path}`, { body: { ok: true, environment, targetLinks: [targetLink] } });
+    homes.answer(serverId, `POST ${bindingsPath}`, { body: { ok: true, environmentId: environment.id,
+      revision: environment.revision + 1, providerVariables: { v: 1, variables: [], failures: [], persisted: true } } });
+
+    const { controller } = controllerFor({ detail, history: [] });
+    const actions = createDeploymentActions(lifetime, environment.projectSourceId);
+    const { ModalProvider } = await import('@/modal');
+    const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={controller} environmentId={environment.id} demand={shown}
+      accountId={scope.accountId} serverId={serverId} phone={false} deploy={null} review={noReview}
+      setBindings={actions.setBindings} environmentActions={actions} onOpenReceipt={() => {}} lifetime={lifetime}
+      disposition={actions} /></ModalProvider>);
+    await waitForContent(screen, 'project-deployments.environment.tab:variables');
+    await selectEnvironmentTab(screen, 'variables');
+    const readRow = () => screen.findAll(node => node.props.testID === 'project-deployments.environment.variable.LOG_LEVEL')[0];
+    await vi.waitFor(() => expect(readRow()).toBeDefined());
+    return { screen, controller, environment, targetLink, runtime, bindingsPath, detail };
+  }
+  async function pressVariablesNotice(screen: Awaited<ReturnType<typeof renderScreen>>, need: 'machine' | 'relink') {
+    const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+    await waitForContent(screen, variablesNotice(need));
+    await act(async () => screen.findAllByType(AttentionBanner).find(node => node.props.testID === variablesNotice(need))!.props.action.onPress());
+  }
+  const variablesNotice = (need: 'machine' | 'phoneOrMachine' | 'relink') => `project-deployments.environment.variables.needs.${need}`;
+  /** The saved row stays, and nothing on the page can start a change this Environment could not save. */
+  function expectVariablesReadOnly(screen: Awaited<ReturnType<typeof renderScreen>>) {
+    expect(screen.findAll(node => node.props.testID === 'project-deployments.environment.variable.LOG_LEVEL')[0]).toBeDefined();
+    expect(screen.findAll(node => node.props.testID === 'project-deployments.environment.variable.LOG_LEVEL'
+      && Array.isArray(node.props.secondaryActions) && node.props.secondaryActions.some((action: { id: string }) => action.id === 'both'))).toEqual([]);
+    expect(screen.findByTestId('project-deployments.environment.variables.save')).toBeNull();
+  }
+
+  it('handles Variables Save on a hosted Environment with home custody and a plain Account', async () => {
+    const { screen, controller, environment, targetLink, runtime, bindingsPath } = await openHostedVariables();
+    try {
+      for (const need of ['machine', 'phoneOrMachine', 'relink'] as const) expect(screen.findByTestId(variablesNotice(need))).toBeNull();
+      const readRow = () => screen.findAll(node => node.props.testID === 'project-deployments.environment.variable.LOG_LEVEL'
+        && Array.isArray(node.props.secondaryActions))[0];
+      await vi.waitFor(() => expect(readRow()).toBeDefined());
+      await act(async () => readRow()!.props.onSecondaryAction('both'));
+      const save = 'project-deployments.environment.variables.save';
+      await waitForHomeGovernance(async () => {
+        await act(async () => {});
+        expect(screen.findHostByTestId(save)?.props.accessibilityState?.disabled).toBe(false);
+      });
+      await screen.pressByTestIdAsync(save);
+      const writes = () => homes.requestsFor(bindingsPath);
+      await waitForHomeGovernance(() => expect(writes()).toHaveLength(1));
+      expect(writes()[0]?.input).toMatchObject({
+        expectedRevision: environment.revision, targetLinkId: targetLink.id, expectedTargetLinkRevision: targetLink.revision,
+        variables: expect.arrayContaining([runtime, expect.objectContaining({ name: runtime.name, phase: 'build', source: runtime.source })]),
+      });
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it.each(['encrypted Account', 'Home without a key place'] as const)('says variables need a Machine and opens that choice (%s)', async reason => {
+    if (reason === 'encrypted Account') {
+      const credentials = { token: createAccountTokenForTests(scope.accountId, { currentAccount: true }),
+        secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') };
+      scope.serverId = await homes.addHome({ name: 'Encrypted Home', serverUrl: 'https://encrypted-variables.test',
+        accountId: scope.accountId, serverIdentityId: 'srv_encrypted_variables', currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
+      homes.answer(scope.serverId, 'GET /v1/account/encryption/currentness', {
+        body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+    }
+    const { screen, controller } = await openHostedVariables(reason === 'encrypted Account' ? { encrypted: true }
+      : { plan: { status: 404, body: { error: 'not_found' } } });
+    try {
+      await waitForContent(screen, variablesNotice('machine'));
+      expectVariablesReadOnly(screen);
+      if (reason === 'Home without a key place') expect(homes.requestsFor('/v1/deployments/environments/hosted-variables/targets/hosted-variables-link/variables')).toEqual([]);
+      await pressVariablesNotice(screen, 'machine');
+      await waitForContent(screen, 'project-deployments.environment.settings.controller');
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it('says the phone app or a Machine helps where a browser cannot use the key service', async () => {
+    scope.serverId = await homes.addHome({ name: 'Happier Cloud', serverUrl: HAPPIER_CLOUD_ORIGIN,
+      accountId: scope.accountId, serverIdentityId: `srv_${'a'.repeat(32)}`, currentAccount: true });
+    const { screen, controller } = await openHostedVariables({ keyService: true });
+    try {
+      await waitForContent(screen, variablesNotice('phoneOrMachine'));
+      expect(screen.findByTestId(variablesNotice('machine'))).toBeNull();
+      expect(screen.findByTestId('project-deployments.environment.variables.provider.unavailable')).toBeNull();
+      expectVariablesReadOnly(screen);
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it('claims nothing about variables before the Home has answered', async () => {
+    const pending = createDeferred<void>();
+    const { screen, controller } = await openHostedVariables({ plan: { status: 404, body: { error: 'not_found' }, respondAfter: pending.promise } });
+    try {
+      await act(async () => {});
+      for (const need of ['machine', 'phoneOrMachine', 'relink'] as const) expect(screen.findByTestId(variablesNotice(need))).toBeNull();
+      expectVariablesReadOnly(screen);
+    } finally {
+      pending.resolve();
+      await screen.unmount(); controller.retire();
+    }
+  });
+
+  it('asks to link the platform again once a Machine was chosen after it was linked without one', async () => {
+    const { screen, controller } = await openHostedVariables({ controllerMachineId: 'machine-a' });
+    try {
+      await waitForContent(screen, variablesNotice('relink'));
+      expectVariablesReadOnly(screen);
+      await pressVariablesNotice(screen, 'relink');
+      await waitForContent(screen, 'project-deployments.disposition.confirm');
+    } finally { await screen.unmount(); controller.retire(); }
   });
 
   // The editor's own test covers the Both pair; this proves the page's one write.
@@ -5154,7 +5781,73 @@ describe('Deployment receipt header actions', () => {
       await screen.pressByTestIdAsync('project-deployments.receipt.outcome.failed.action');
       expect(sha).not.toBeNull();
       expect(deploy).toHaveBeenCalledWith({ environmentId: detail.environment.id, targetLinkId: 'target-link', sha,
-        onFailure: 'rollbackAll', retryDeploymentId: 'failed-release' });
+        onFailure: 'rollbackAll', retryDeploymentId: 'failed-release', requestKey: expect.any(String) });
+    } finally { controller.retire(); }
+  });
+
+  it('opens the deployment that Deploy again started while it still runs, and no other one', async () => {
+    const { createDeferred } = await import('@/dev/testkit');
+    const failed = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'failed-release', state: 'failed' }) });
+    const history = [failed];
+    const { controller, detail } = controllerFor({ receipt: failed, history });
+    const arrive = async (id: string, requestKey: string) => {
+      history.unshift(createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
+        id, requestKey, state: 'running', environmentId: detail.environment.id }) }));
+      await act(async () => { controller.invalidate({ environmentId: detail.environment.id, deploymentId: id }); });
+    };
+    const answer = createDeferred<Readonly<{ ok: true; deploymentId: string }>>();
+    const deploy = vi.fn((_input: Readonly<{ requestKey?: string }>) => answer.promise);
+    const openReceipt = vi.fn();
+    const again = 'project-deployments.receipt.outcome.failed.action';
+    try {
+      const screen = await renderScreen(<DeploymentReceiptDetail controller={controller} {...receiptProps} onOpenReceipt={openReceipt}
+        environmentId={detail.environment.id} deploymentId={failed.deployment.id} cancel={null} deploy={deploy as never} />);
+      await waitForContent(screen, again);
+      await screen.pressByTestIdAsync(again);
+      await arrive('from-a-colleague', 'another-press');
+      expect(openReceipt).not.toHaveBeenCalled();
+      await arrive('started-again', deploy.mock.calls[0]![0].requestKey ?? 'not-named-by-the-press');
+      await waitForHomeGovernance(() => expect(openReceipt).toHaveBeenCalledExactlyOnceWith('started-again'));
+      // The late answer doesn't bring a person back who has gone on since.
+      await act(async () => { answer.resolve({ ok: true, deploymentId: 'started-again' }); });
+      expect(openReceipt).toHaveBeenCalledTimes(1);
+      const { disabled, 'aria-disabled': ariaDisabled, 'aria-busy': busy } = screen.findByTestId(again)!.props;
+      expect([disabled, ariaDisabled, busy].filter(Boolean)).toEqual([]);
+    } finally { controller.retire(); }
+  });
+
+  it('lets Deploy again be pressed on the old receipt after the deployment it started has ended', async () => {
+    const { createDeferred } = await import('@/dev/testkit');
+    const failed = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'failed-release', state: 'failed' }) });
+    const history = [failed];
+    const { controller, detail } = controllerFor({ receipt: failed, history });
+    const answer = createDeferred<Readonly<{ ok: true; deploymentId: string }>>();
+    const deploy = vi.fn((_input: Readonly<{ requestKey?: string }>) => answer.promise);
+    const again = 'project-deployments.receipt.outcome.failed.action';
+    const open = (deployment: string) => routerMock.module.router.setParams({ deploymentEnvironment: detail.environment.id, deployment });
+    open(failed.deployment.id);
+    try {
+      const screen = await renderScreen(<ProjectDeploymentsView controller={controller} demand={shown} accountId="account-owner"
+        serverId={scope.serverId} lifetime={null} sourceId="source-app" actions={{ deploy } as never} />);
+      await waitForContent(screen, again);
+      await screen.pressByTestIdAsync(again);
+      const started = (state: 'running' | 'failed') => createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
+        id: 'started-again', requestKey: deploy.mock.calls[0]![0].requestKey, state, environmentId: detail.environment.id }) });
+      history.unshift(started('running'));
+      await act(async () => { controller.invalidate({ environmentId: detail.environment.id, deploymentId: 'started-again' }); });
+      await waitForHomeGovernance(() => expect(routerMock.spies.setParams)
+        .toHaveBeenLastCalledWith(expect.objectContaining({ deployment: 'started-again' })));
+      await waitForHomeGovernance(() => expect(screen.findByTestId(again)).toBeNull());
+      history[0] = started('failed');
+      await act(async () => {
+        answer.resolve({ ok: true, deploymentId: 'started-again' });
+        controller.invalidate({ environmentId: detail.environment.id, deploymentId: 'started-again' });
+      });
+      await act(async () => { open(failed.deployment.id); });
+      await waitForContent(screen, again);
+      await screen.pressByTestIdAsync(again);
+      expect(deploy).toHaveBeenCalledTimes(2);
+      expect(deploy).toHaveBeenLastCalledWith(expect.objectContaining({ retryDeploymentId: 'failed-release' }));
     } finally { controller.retire(); }
   });
 });
@@ -5689,6 +6382,43 @@ describe('Environment Overview attention and status (L-A, DEPLOY-COMPOSE P1)', (
     } finally { controller.retire(); }
   });
 
+  it.each([true, false])('reflects whether Docker proved the replacement is still running after health failed (%s)', async (running) => {
+    const base = environmentDetailForHome();
+    const link = base.targetLinks.find(row => row.targetLink.id === base.environment.runtimeTargetLinkId)!.targetLink;
+    const member = link.members[0]!;
+    const incumbent = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
+      id: link.activeDeploymentId!, targetLinkId: link.id, state: 'succeeded', requestedAtMs: 1000,
+    }) });
+    const first = createDeploymentReceiptDetailV1();
+    if (first.content.sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
+    const replacement = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({
+        id: 'replacement-b', targetLinkId: link.id, state: 'failed', requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002,
+      }),
+      content: { ...first.content, sourceIntent: { ...first.content.sourceIntent, sha: 'b'.repeat(40) },
+        failure: { code: 'deployment_health_check_failed', phase: 'activate' },
+        machineResults: [{ machineId: member.machineId, installationId: member.installationId,
+          activation: 'succeeded', ...(running ? { currentDeploymentId: 'replacement-b' } : {}), health: 'unhealthy', steps: [] }],
+      },
+    });
+    const { controller, detail } = controllerFor({ detail: base, receipt: incumbent,
+      history: [replacement, incumbent], openedHistory: true });
+    const opened: string[] = [];
+    try {
+      const screen = await render(controller, detail, id => { opened.push(id); });
+      await waitForContent(screen, 'project-deployments.environment.run');
+      const caption = screen.findByTestId('project-deployments.environment.run.caption');
+      if (running) {
+        expect(caption?.findAll(node => typeof node.props?.children === 'string').some(node => node.props.children.includes('bbbbbbb'))).toBe(true);
+      } else {
+        expect(caption).toBeNull();
+        expect(screen.findByTestId('project-deployments.environment.live')).toBeNull();
+      }
+      await screen.pressByTestIdAsync('project-deployments.environment.run.receipt');
+      expect(opened).toEqual(['replacement-b']);
+    } finally { controller.retire(); }
+  });
+
   it('shows one notice when several things are wrong: the failed latest deploy, which opens its receipt', async () => {
     const base = environmentDetailForHome();
     const servingId = base.targetLinks.find(row => row.targetLink.id === base.environment.runtimeTargetLinkId)!.targetLink.activeDeploymentId!;
@@ -5704,8 +6434,110 @@ describe('Environment Overview attention and status (L-A, DEPLOY-COMPOSE P1)', (
       expect(screen.findByTestId('project-deployments.environment.attention.latestFailed')).toBeNull();
       expect(screen.findByTestId('project-deployments.environment.attention.unhealthy')).toBeNull();
       expect(screen.findByTestId('project-deployments.environment.serving.notice.running_unverified')).toBeNull();
+      expect(screen.getTextContent()).not.toContain('This deploy failed');
       await screen.pressByTestIdAsync('project-deployments.environment.run.receipt');
       expect(opened).toEqual(['latest-failed']);
+    } finally { controller.retire(); }
+  });
+
+  it('reads and saves Pages build settings through the linked folder controller', async () => {
+    const { manifest, activateAccount } = await import('../../../../../../packages/plugins/deploy-cloudflare/src/index');
+    const { Modal, ModalProvider } = await import('@/modal');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { createDeploymentActions } = await import('./deploymentActions');
+    scope.serverId = await homes.addHome({ name: 'pages-settings', serverUrl: 'https://pages-settings.test',
+      serverIdentityId: `srv_${'e'.repeat(32)}`, accountId: scope.accountId, currentAccount: true });
+    const { accountLifetime: lifetime } = await captureLazyActionAccountContext(scope.serverId);
+    const installed = await installPortableAccountPluginReleaseForTest({ manifest, activate: activateAccount,
+      accountLifetime: lifetime, publishProjection: true });
+    const base = environmentDetailForHome();
+    const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const machineId = 'pages-folder-controller';
+    const installationId = 'pages-folder-installation';
+    const account = { service: { pluginId: manifest.id, localId: 'cloudflare' }, accountId: 'connected-cloudflare' };
+    const detail = environmentDetailForHome({ targetLinks: base.targetLinks.map(row => ({
+      targetLink: { ...row.targetLink, source: { kind: 'plugin' as const, contribution: { pluginId: manifest.id, localId: 'pages' } },
+        machineId, installationId, machines: [], members: [], targetKind: 'cloudflare-pages' },
+      content: { credentialPrincipal: { kind: 'account', accountId: scope.accountId,
+        purpose: { consumer: { pluginId: manifest.id, localId: 'pages-build-settings-read' }, purpose: 'deploy.manage' },
+        target: { kind: 'account', account } },
+        providerIdentity: { providerAccountId: 'cloudflare-account', providerResourceId: 'cloudflare-project', providerEnvironment: 'production' },
+        providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+        sourceMethod: 'upload', preparedNative: { projectName: 'pages-project', pages: { projectMode: 'directUpload', productionBranch: 'main' } } },
+    })) });
+    await publishMachineInventoryForTest(lifetime.scope, [createMachineFixture({ id: machineId, installationId, activeAt: Date.now() })]);
+    const received = vi.fn();
+    let answered = false;
+    await answerExternalActionAccountForHome(homes, scope.serverId, { actionId: 'action.invoke', machineId, installationId, tokenEpoch: 0,
+      requesterInvocation: 'optional', execute(input) {
+        if (!answered) {
+          answered = true;
+          throw new Error('The computer went away before it answered');
+        }
+        received(input);
+        return { buildCommand: 'npm run build', outputDirectory: 'dist' };
+      } });
+    const { controller } = controllerFor({ detail });
+    try {
+      const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+        demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null} review={noReview}
+        onOpenReceipt={() => {}} lifetime={lifetime} destination={{ tab: 'settings', section: 'servers-build' }}
+        environmentActions={createDeploymentActions(lifetime, detail.environment.projectSourceId)} /></ModalProvider>);
+      const open = 'project-deployments.environment.settings.pages-build';
+      await waitForContent(screen, open);
+      await screen.pressByTestIdAsync(open);
+      await waitForHomeGovernance(() => expect(answered).toBe(true));
+      const { t } = await import('@/text');
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('ui.pluginUi.actionReadFailed')));
+      await screen.pressByTestIdAsync(open);
+      await waitForContent(screen, 'plugin-contributed-action-form-submit');
+      const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
+      const fields = screen.findAllByType(ActionInputFields).find(node => node.props.input.outputDirectory === 'dist');
+      expect(fields).toBeDefined();
+      await act(async () => fields!.props.onPatch({ outputDirectory: 'public' }));
+      await screen.pressByTestIdAsync('plugin-contributed-action-form-submit');
+      await waitForContent(screen, 'app-shell-confirmation-confirm');
+      await screen.pressByTestIdAsync('app-shell-confirmation-confirm');
+      await waitForHomeGovernance(() => expect(received, screen.getTextContent()).toHaveBeenCalledTimes(2));
+      expect(received.mock.calls).toEqual([
+        [expect.objectContaining({ action: { pluginId: manifest.id, localId: 'pages-build-settings-read' },
+          input: { projectName: 'pages-project', providerAccountId: 'cloudflare-account', providerResourceId: 'cloudflare-project', credentialRef: account } })],
+        [expect.objectContaining({ action: { pluginId: manifest.id, localId: 'pages-build-settings-update' },
+          input: expect.objectContaining({ projectName: 'pages-project', buildCommand: 'npm run build', outputDirectory: 'public' }) })],
+      ]);
+    } finally { await act(async () => { Modal.hideAll(); controller.retire(); await installed.dispose(); }); }
+  });
+
+  it.each(['vercel', 'cloudflare-pages', 'ownServer'] as const)('opens the fresh failed %s attempt while the old receipt still serves', async targetKind => {
+    const base = environmentDetailForHome();
+    const detail = targetKind === 'ownServer' ? base : environmentDetailForHome({
+      targetLinks: base.targetLinks.map(row => ({ ...row, targetLink: { ...row.targetLink,
+        source: { kind: 'plugin' as const, contribution: { pluginId: 'fixture', localId: targetKind } },
+        targetKind, machines: [], members: [], machineId: 'machine-a', installationId: 'installation-a' } })),
+    });
+    const link = detail.targetLinks[0]!.targetLink;
+    const serving = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
+      id: link.activeDeploymentId!, targetLinkId: link.id, environmentId: detail.environment.id, state: 'succeeded',
+    }) });
+    const { controller } = controllerFor({ detail, receipt: serving, history: [serving] });
+    const open = vi.fn();
+    const deploy = vi.fn(async () => { throw new HappyError('native_failed', false, { code: 'native_failed', details: {
+      serverId: detail.environment.serverId, environmentId: detail.environment.id, targetLinkId: link.id,
+      deploymentId: 'fresh-failed', logsAvailable: true, failure: { code: 'native_failed', phase: 'build' },
+    } }); });
+    try {
+      const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+        demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={deploy}
+        review={noReview} onOpenReceipt={open} />);
+      await screen.pressByTestIdAsync('project-deployments.environment.deploy');
+      const banner = 'project-deployments.outcome.refused.other';
+      await waitForContent(screen, banner);
+      const failedDetails = screen.findByTestId(`${banner}.secondaryAction`);
+      await screen.pressByTestIdAsync(failedDetails ? `${banner}.secondaryAction` : 'project-deployments.environment.serving.receipt');
+      expect(open).toHaveBeenLastCalledWith('fresh-failed');
     } finally { controller.retire(); }
   });
 

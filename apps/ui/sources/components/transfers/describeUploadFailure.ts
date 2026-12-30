@@ -18,8 +18,22 @@ export function describeUploadFailureReason(reason: TransferFailureReason, machi
         case 'tooLarge': return t('files.transfers.failureReasons.tooLarge');
         case 'sourceUnavailable': return t('files.transfers.failureReasons.sourceUnavailable');
         case 'sessionUnavailable': return t('files.transfers.failureReasons.sessionUnavailable');
+        case 'targetUnavailable': return t('errors.actionTargetUnavailable');
+        case 'discarded': return t('transferRecovery.discarded');
+        case 'stagingUnavailable': return t('transferRecovery.unavailable');
         case 'unconfirmed': return t('files.transfers.failureReasons.unconfirmed');
         case 'other': return t('files.transfers.failureReasons.other', { machine: machineName });
+    }
+}
+
+/** Why a download ended. What only an upload can meet (the Machine taking a file) never words one. */
+export function describeDownloadFailure(reason: TransferFailureReason, machineName: string): string {
+    switch (reason) {
+        case 'tooLarge': return t('files.transfers.failureReasons.tooLargeToDownload');
+        case 'other':
+        case 'executionUnavailable':
+        case 'unconfirmed': return t('files.transfers.failureReasons.downloadFailed');
+        default: return describeUploadFailureReason(reason, machineName);
     }
 }
 
@@ -27,5 +41,10 @@ export function describeUploadFailure(reason: TransferFailureReason, machineName
     if (details?.reason === 'upload_size_limit') {
         return t('files.transfers.failureReasons.tooLargeWithLimit', { limit: formatHappierDataBytes(details.maxBytes, { kind: 'storage', locale: getAppFormattingLocale() }) });
     }
-    return `${t('files.transfers.uploadFailed')} · ${describeUploadFailureReason(reason, machineName)}`;
+    const message = describeUploadFailureReason(reason, machineName);
+    if (reason === 'discarded' || reason === 'stagingUnavailable') {
+        // The daemon opens recovery after destination rollback fails. Settling staging leaves that destination warning in effect.
+        return `${message} · ${describeUploadFailureReason('unconfirmed', machineName)}`;
+    }
+    return `${t('files.transfers.uploadFailed')} · ${message}`;
 }

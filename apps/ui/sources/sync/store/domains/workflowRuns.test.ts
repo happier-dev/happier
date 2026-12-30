@@ -1,3 +1,4 @@
+import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { describe, expect, it } from 'vitest';
 import { createStore } from 'zustand/vanilla';
 
@@ -99,6 +100,22 @@ function summary(input: Readonly<{
 }
 
 describe('workflow run body store', () => {
+    it('keeps an accepted starter origin across sparse and out-of-order summaries', () => {
+        const harness = createHarness();
+        const run = createWorkflowRunSummaryFixture({ id: 'experiment', revision: 2 });
+        harness.get().upsertWorkflowRuns([workflowRunRowFromSummary(run)], null);
+        harness.get().upsertWorkflowRuns([workflowRunRowFromSummary({
+            ...run, revision: 1, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN,
+        })], null);
+        expect.soft(harness.get().workflowRunsById[run.id]?.summary).toMatchObject({
+            revision: 2, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN,
+        });
+        harness.get().upsertWorkflowRuns([workflowRunRowFromSummary({ ...run, revision: 3 })], null);
+        expect(harness.get().workflowRunsById[run.id]?.summary).toMatchObject({
+            revision: 3, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN,
+        });
+    });
+
     it('retains acknowledged failure facts across delayed equal-revision summaries while accepting independent holds', () => {
         const failedAt = '2026-10-23T10:00:00.000Z';
         const unseen = createWorkflowRunSummaryFixture({ id: 'failure-seen', state: 'failed', revision: 2,
@@ -119,6 +136,38 @@ describe('workflow run body store', () => {
             revision: 3, failureUnseen: false, attentionSeenFailureAt: failedAt, attentionRequired: false,
         });
     });
+    it('clears only the acknowledged interrupted failure and accepts a later failed attempt', () => {
+        const scope = { serverId: 'home-a', accountId: 'starter' };
+        const failedAt = '1970-01-01T00:00:00.000Z';
+        const readAt = '2026-10-23T10:00:01.000Z';
+        const secondFailure = '2026-10-23T10:00:02.000Z';
+        const unseen = { ...createWorkflowRunSummaryFixture({ id: 'interrupted', ownerAccountId: scope.accountId,
+            state: 'interrupted', finishedAt: null, revision: 2, failureUnseen: true, attentionRequired: true }),
+            interruptedFailureAt: failedAt };
+        const harness = createHarness();
+        const observed = () => harness.get().workflowRunsById[workflowRunStoreKey(unseen.id, scope)]?.summary;
+        const request = { runId: unseen.id, revision: unseen.revision, failedAt };
+        const receipt = { runId: unseen.id, attentionSeenFailureAt: readAt };
+        const attentionWindow = workflowRunListWindowStoreKey('attention', scope);
+        harness.get().applyWorkflowRunListPage({ scope, windowId: attentionWindow, runs: [unseen], mode: 'replace', nextCursor: null });
+        expect(harness.get().workflowRunListWindows[attentionWindow]?.runIds).toEqual([unseen.id]);
+        harness.get().applyWorkflowRunFailureSeenReceipt(scope, request, { runId: unseen.id, attentionSeenFailureAt: null });
+        expect(observed()).toMatchObject({ failureUnseen: true, attentionSeenFailureAt: null });
+        expect(harness.get().workflowRunListWindows[attentionWindow]?.runIds).toEqual([unseen.id]);
+        harness.get().applyWorkflowRunFailureSeenReceipt(scope, request, receipt);
+        expect(observed()).toMatchObject({ failureUnseen: false, attentionSeenFailureAt: readAt });
+        expect(harness.get().workflowRunListWindows[attentionWindow]?.runIds).toEqual([]);
+        harness.get().upsertWorkflowRuns([workflowRunRowFromSummary(unseen)], scope);
+        expect(observed()?.failureUnseen).toBe(false);
+        harness.get().upsertWorkflowRuns([workflowRunRowFromSummary({ ...unseen,
+            interruptedFailureAt: secondFailure, attentionSeenFailureAt: readAt })], scope);
+        harness.get().applyWorkflowRunFailureSeenReceipt(scope, request, receipt);
+        harness.get().upsertWorkflowRuns([workflowRunRowFromSummary(unseen)], scope);
+        expect(observed()).toMatchObject({
+            failureUnseen: true, interruptedFailureAt: secondFailure, attentionSeenFailureAt: readAt,
+        });
+    });
+
     it('retains unrelated window and invocation maps when removing an exact-only Run', () => {
         const store = createStore<State>()((set, get) => createWorkflowRunsDomain({ set, get }));
         store.getState().upsertWorkflowRuns([workflowRunRowFromSummary(summary({ id: 'exact-only' }))], null);
@@ -553,6 +602,7 @@ describe('workflow run body store', () => {
 
     it('retains an opened Where across control projections and clears it on an unreadable list projection', () => {
         const run = summary({ id: 'run-1', revision: 4 });
+        if (run.machineId === null) throw new Error('Workflow fixture requires a Machine');
         const where = { machineId: run.machineId, directory: '/repo', workspaceRefId: 'workspace-1' };
         const initial = mergeWorkflowRunBodies({}, [workflowRunRowFromSummary({ ...run, where })]);
         const controlled = mergeWorkflowRunBodies(initial, [workflowRunRowFromSummary({ ...run, revision: 5 })]);
@@ -608,10 +658,15 @@ describe('workflow run body store', () => {
         const run = summary({ id: 'run-source', revision: 4 });
         const initial = mergeWorkflowRunBodies({}, [workflowRunRowFromSummary(run)]);
         const sourceSavedBy = { kind: 'person' as const, accountId: 'frozen-editor' };
-        const opened = mergeWorkflowRunBodies(initial, [workflowRunRowFromSummary({ ...run, sourceSavedBy })]);
+        const sourceWorkflow = { workflow: 'repo:.happier/workflows/review.yaml', path: '.happier/workflows/review.yaml',
+            digest: 'a'.repeat(64), branch: 'review', checkout: { projectKey: 'project',
+                workspace: { serverId: 'home', workspaceId: 'checkout', machineId: 'machine', rootPath: '/repo' } } };
+        const opened = mergeWorkflowRunBodies(initial, [workflowRunRowFromSummary({ ...run, sourceSavedBy, sourceWorkflow })]);
         expect(opened['run-source']?.summary?.sourceSavedBy).toEqual(sourceSavedBy);
+        expect(opened['run-source']?.summary?.sourceWorkflow).toBe(sourceWorkflow);
         const controlled = mergeWorkflowRunBodies(opened, [workflowRunRowFromSummary({ ...run, revision: 5 })]);
         expect(controlled['run-source']?.summary?.sourceSavedBy).toEqual(sourceSavedBy);
+        expect(controlled['run-source']?.summary?.sourceWorkflow).toBe(sourceWorkflow);
         expect(mergeWorkflowRunBodies(controlled, [workflowRunRowFromSummary({ ...run, revision: 5,
             sourceSavedBy: { ...sourceSavedBy } })])).toBe(controlled);
     });
@@ -626,6 +681,18 @@ describe('workflow run body store', () => {
         expect(controlled['run-usage']?.summary?.usageSummary).toEqual(usageSummary);
         expect(mergeWorkflowRunBodies(controlled, [workflowRunRowFromSummary({ ...run, revision: 5,
             usageSummary: { ...usageSummary } })])).toBe(controlled);
+    });
+
+    it.each([0, 3])('retains the opened skipped Run turn count (%i) across activity and History reads', count => {
+        const run = createWorkflowRunSummaryFixture({ id: 'skipped-run', state: 'skipped', revision: 4 });
+        const activity = mergeWorkflowRunBodies({}, [workflowRunRowFromSummary(run)]);
+        expect(activity[run.id]?.summary).not.toHaveProperty('observedAgentTurns');
+        const stepProgressCurrentness = { recordId: 'root', attempt: '0', contentRevision: '4' };
+        const opened = workflowRunRowFromSummary({ ...run, stepProgress: null, stepProgressCurrentness, observedAgentTurns: count });
+        const history = mergeWorkflowRunBodies(activity, [opened]);
+        expect(history[run.id]?.summary?.observedAgentTurns).toBe(count);
+        const refreshed = mergeWorkflowRunBodies(history, [workflowRunRowFromSummary({ ...run, revision: 5 })]);
+        expect(refreshed[run.id]?.summary?.observedAgentTurns).toBe(count);
     });
 
     it('orders authored progress by the existing root observation even when parent revision and time do not move', () => {

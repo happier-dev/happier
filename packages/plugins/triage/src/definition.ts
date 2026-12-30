@@ -25,7 +25,6 @@ import {
 import type { DefinedContributionPointProtocolMap } from '@happier-dev/plugin-sdk/contributions';
 import { TRIAGE_WORK_ITEMS_TRANSITION_ACTION_LOCAL_ID_V1 } from './workItems/runtime.js';
 import { TRIAGE_LEGACY_TASK_ROUTE_ALIASES } from './ui/navigation/legacyTaskRoutes.js';
-import { TRIAGE_DECLARED_FAILURE_ACTIONS } from './ui/inbox/declaredActions.js';
 import { TRIAGE_NATIVE_FAILURE_ACTION_LOCAL_ID_V1, TriageNativeFailureInputV1Schema, TriageNativeFailureResultV1Schema } from './actions/nativeFailureProtocol.js';
 import {
   TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1,
@@ -61,7 +60,7 @@ import {
   TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1,
   TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1,
   TRIAGE_TASKS_LINK_ACTION_LOCAL_ID_V1,
-  TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1, TriageTaskDraftV1Schema,
+  TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1, TriageOpenTaskDraftInputV1Schema,
   TRIAGE_TASKS_CHECK_WRITE_ACTION_LOCAL_ID_V1, TriageCheckTaskWriteInputV1Schema,
   TriageCreateTaskActionInputV1Schema, TriageCreateTaskActionResultV1Schema, TriageEditTaskActionInputV1Schema,
   TriageTransitionTaskActionInputV1Schema,
@@ -173,7 +172,7 @@ import {
   CORPUS_USER_MARKS_COLLECTION_ID,
 } from './corpus/collections/ids.js';
 import { TRIAGE_DISPLAY_NAME } from './displayName.js';
-import { TRIAGE_RESOURCE_DETAILS_LOCAL_ID_V1, triageResourceLinks } from './ui/contributions.js';
+import { TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1, TRIAGE_RESOURCE_DETAILS_LOCAL_ID_V1, triageResourceLinks } from './ui/contributions.js';
 
 import { TRIAGE_ENTRIES_CONTROL_ICON_V1 } from './ui/contributions.js';
 import {
@@ -213,7 +212,7 @@ type TriageActionSchemas = TriageAccountActionSchemas & {
   readonly [TRIAGE_NATIVE_FAILURE_ACTION_LOCAL_ID_V1]: readonly [typeof TriageNativeFailureInputV1Schema, typeof TriageNativeFailureResultV1Schema];
   readonly [TRIAGE_PUBLISH_ATTENTION_ACTION_REF_V1.localId]: readonly [typeof TriagePublishAttentionInputV1Schema.jsonSchema, typeof TriagePublishAttentionResultV1Schema.jsonSchema];
   readonly [TRIAGE_COMPLETE_PULL_REQUEST_LINK_ACTION_LOCAL_ID_V1]: readonly [typeof SessionPullRequestLinkCompletionInputV1Schema, typeof SessionPullRequestLinkCompletionResultV1Schema];
-  readonly [TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1]: readonly [typeof TriageTaskDraftV1Schema, typeof TriageMountedUiResultV1Schema];
+  readonly [TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1]: readonly [typeof TriageOpenTaskDraftInputV1Schema, typeof TriageMountedUiResultV1Schema];
   readonly [TRIAGE_TASKS_CHECK_WRITE_ACTION_LOCAL_ID_V1]: readonly [typeof TriageCheckTaskWriteInputV1Schema, typeof TriageMountedUiResultV1Schema];
   readonly [TRIAGE_SOURCE_PANEL_REVEAL_ACTION_V1]: readonly [typeof TriageMountedSourceRevealInputV1Schema, typeof TriageMountedUiResultV1Schema];
   readonly [TRIAGE_SOURCE_PANEL_INSERT_ACTION_V1]: readonly [typeof TriageMountedSourceInsertInputV1Schema, typeof TriageMountedUiResultV1Schema];
@@ -235,6 +234,20 @@ type TriagePlugin = DefinedPlugin<
   DefinedPluginActionContracts<typeof TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TriageActionDeclarations>,
   DefinedContributionPointProtocolMap<typeof PLUGIN_TARGETED_CONTRIBUTION_POINT_DEFINITIONS>
 >;
+
+const SESSION_WIDGET_BINDING = {
+  inputs: { fields: [{ path: 'session', title: 'Session', widget: 'json' as const, required: true, optionsSourceId: 'sessions' }] },
+  inputSchema: {
+    type: 'object' as const,
+    properties: { session: {
+      type: 'object' as const,
+      properties: { serverId: { type: 'string' as const, minLength: 1 }, sessionId: { type: 'string' as const, minLength: 1 } },
+      required: ['serverId', 'sessionId'], additionalProperties: false,
+    } },
+    required: ['session'], additionalProperties: false,
+  },
+  sessionInputPath: 'session',
+};
 
 function createTriagePlugin(): TriagePlugin {
   const plugin = definePlugin({
@@ -377,7 +390,7 @@ function createTriagePlugin(): TriagePlugin {
         scopes: ['global', 'session', 'message'],
         placementBindings: ['composer.slash', 'commandPalette', 'message.menu'],
         execution: { target: 'client', client: { artifactId: 'triage-mounted-ui-action-native', exportName: 'activate' }, platforms: ['web', 'ios', 'android'] },
-        inputSchema: TriageTaskDraftV1Schema, resultSchema: TriageMountedUiResultV1Schema,
+        inputSchema: TriageOpenTaskDraftInputV1Schema, resultSchema: TriageMountedUiResultV1Schema,
         inputHints: { fields: [] },
       },
       [TRIAGE_TASKS_CHECK_WRITE_ACTION_LOCAL_ID_V1]: {
@@ -553,7 +566,7 @@ function createTriagePlugin(): TriagePlugin {
         // opens exactly this local id, which is why the constant is imported
         // from the navigation owner rather than spelled twice.
         id: TRIAGE_APP_PAGE_LOCAL_ID_V1,
-        failureActions: { action: TRIAGE_NATIVE_FAILURE_ACTION_LOCAL_ID_V1, declaredActions: TRIAGE_DECLARED_FAILURE_ACTIONS },
+        failureActions: { action: TRIAGE_NATIVE_FAILURE_ACTION_LOCAL_ID_V1 },
         container: 'appPage',
         target: { kind: 'app' },
         renderer: 'list-page',
@@ -588,6 +601,12 @@ function createTriagePlugin(): TriagePlugin {
         sizeDeclaration: { sizes: ['small', 'medium', 'wide', 'full', 'tall', 'large'], defaultSize: 'medium' },
         home: { default: 'available' },
       }, {
+        id: 'session-tasks', container: 'widget', target: { kind: 'session' }, renderer: 'session-tasks-widget',
+        title: { key: 'plugins.triage.tasks.title', fallback: 'Tasks' }, icon: 'task',
+        description: { key: 'plugins.triage.sessionTasks.description', fallback: 'The tasks of the session you choose, as a list or a board.' },
+        sizeDeclaration: { sizes: ['small', 'medium', 'wide', 'full', 'tall', 'large'], defaultSize: 'large' },
+        ...SESSION_WIDGET_BINDING,
+      }, {
         // One Session-targeted contribution, mounted by the incumbent
         // right-sidebar Registry entry. Triage declares no mobile view, cockpit
         // destination or platform branch: the same entry serves desktop, the
@@ -598,15 +617,6 @@ function createTriagePlugin(): TriagePlugin {
         renderer: 'session-entries-panel',
         title: TRIAGE_DISPLAY_NAME,
         icon: 'change-open',
-      }, {
-        // Work › Tasks inline section inside SessionWorkView: reuses the shared
-        // Task list projection to show Tasks linked to or assigned to this Session.
-        id: 'session-work-tasks',
-        container: 'sessionWorkSection',
-        target: { kind: 'session' },
-        renderer: 'session-work-tasks-section',
-        title: { key: 'plugins.triage.tasks.title', fallback: 'Tasks' },
-        icon: 'task',
       }, {
         // The entry's linked Session beside its story: opened only from the detail's Session item (`both`), never
         // listed App-wide; it reads the opening page's selected entry from `openedFrom`.
@@ -626,17 +636,7 @@ function createTriagePlugin(): TriagePlugin {
         target: { kind: 'session' },
         sizeDeclaration: { sizes: ['medium', 'wide', 'full', 'tall', 'large'], defaultSize: 'medium' },
         resources: [{ pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: TRIAGE_SESSION_PULL_REQUEST_STATUS_RESOURCE_LOCAL_ID_V1 }],
-        inputs: { fields: [{ path: 'session', title: 'Session', widget: 'json', required: true, optionsSourceId: 'sessions' }] },
-        inputSchema: {
-          type: 'object',
-          properties: { session: {
-            type: 'object',
-            properties: { serverId: { type: 'string', minLength: 1 }, sessionId: { type: 'string', minLength: 1 } },
-            required: ['serverId', 'sessionId'], additionalProperties: false,
-          } },
-          required: ['session'], additionalProperties: false,
-        },
-        sessionInputPath: 'session',
+        ...SESSION_WIDGET_BINDING,
         renderer: 'session-pull-request-widget',
         title: { key: 'plugins.triage.prCard.title', fallback: 'Pull request' },
         description: { key: 'plugins.triage.prCard.description', fallback: 'Checks, reviews and merge status for the session you choose.' },
@@ -657,6 +657,10 @@ function createTriagePlugin(): TriagePlugin {
         renderer: 'scm-pull-request-card',
         resourceLinks: triageResourceLinks(TRIAGE_APP_PAGE_LOCAL_ID_V1),
       }, {
+        id: TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1,
+        container: 'detailsTab', target: { kind: 'app' }, renderer: 'list-page',
+        instancePolicy: 'multiple', title: { key: 'plugins.triage.tasks.title', fallback: 'Tasks' }, icon: 'task',
+      }, {
         id: TRIAGE_RESOURCE_DETAILS_LOCAL_ID_V1,
         container: 'detailsTab', target: { kind: 'session' }, renderer: 'list-page',
         instancePolicy: 'multiple', title: TRIAGE_DISPLAY_NAME, icon: 'change-open',
@@ -672,6 +676,9 @@ function createTriagePlugin(): TriagePlugin {
         requiredHostMethods: ['executeAction', 'publishCurrentUiContext'],
       }, {
         id: 'tasks-widget', kind: 'reactNative', artifact: 'triage-tasks-widget-native',
+        requiredHostMethods: ['executeAction', 'openSurface'],
+      }, {
+        id: 'session-tasks-widget', kind: 'reactNative', artifact: 'triage-session-tasks-widget-native',
         requiredHostMethods: ['executeAction', 'openSurface'],
       }, {
         id: 'list-page',
@@ -751,11 +758,6 @@ function createTriagePlugin(): TriagePlugin {
         // tab: the shared PRs & Issues window its rows join, linking from the
         // header "+" (`sessions/link-entry-v1`) and Unlink where the Account is
         // not directly reachable.
-        requiredHostMethods: ['executeAction', 'openSurface'],
-      }, {
-        id: 'session-work-tasks-section',
-        kind: 'reactNative',
-        artifact: 'triage-session-work-tasks-native',
         requiredHostMethods: ['executeAction', 'openSurface'],
       }, {
         id: 'entry-session-companion',

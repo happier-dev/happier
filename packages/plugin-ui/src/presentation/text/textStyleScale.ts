@@ -31,7 +31,8 @@ export type ScaleTextStyleOptions = Readonly<{
   transformEntry?: TextStyleEntryTransform;
 }>;
 
-type ScaledTextMetricKey = 'fontSize' | 'lineHeight' | 'letterSpacing';
+const SCALED_TEXT_METRICS = ['fontSize', 'lineHeight', 'letterSpacing'] as const;
+type ScaledTextMetricKey = typeof SCALED_TEXT_METRICS[number];
 
 type ScaleTextMetricValue<Value> = Value extends number ? number : Value;
 
@@ -83,21 +84,33 @@ export function cloneStyleEntryPreservingOwnProps<T extends object>(entry: T): T
   }
 }
 
-function scaleNumericTextMetrics(entry: unknown, textScale: number): unknown {
-  const candidate = entry as { fontSize?: unknown; lineHeight?: unknown; letterSpacing?: unknown } | null;
-  const hasFontSize = typeof candidate?.fontSize === 'number';
-  const hasLineHeight = typeof candidate?.lineHeight === 'number';
-  const hasLetterSpacing = typeof candidate?.letterSpacing === 'number';
-  if (!hasFontSize && !hasLineHeight && !hasLetterSpacing) return entry;
+function scaleNumericTextMetrics(entry: object, textScale: number): object {
+  const candidate = entry as Partial<Record<ScaledTextMetricKey, unknown>>;
+  let scaled: Partial<Record<ScaledTextMetricKey, number>> | undefined;
+  for (const key of SCALED_TEXT_METRICS) {
+    const value = candidate[key];
+    if (typeof value === 'number') {
+      scaled ??= {};
+      scaled[key] = roundTo2(value * textScale);
+    }
+  }
+  if (scaled === undefined) return entry;
 
-  const next = cloneStyleEntryPreservingOwnProps(entry as object) as Record<string, unknown>;
   try {
-    if (hasFontSize) next.fontSize = roundTo2((candidate!.fontSize as number) * textScale);
-    if (hasLineHeight) next.lineHeight = roundTo2((candidate!.lineHeight as number) * textScale);
-    if (hasLetterSpacing) next.letterSpacing = roundTo2((candidate!.letterSpacing as number) * textScale);
-    return next;
+    // Set values before creating the copy so frozen typography keeps its descriptors and still scales.
+    const descriptors = Object.getOwnPropertyDescriptors(entry);
+    for (const [key, value] of Object.entries(scaled)) {
+      const descriptor = descriptors[key];
+      descriptors[key] = {
+        value,
+        configurable: descriptor?.configurable ?? true,
+        enumerable: descriptor?.enumerable ?? true,
+        writable: descriptor?.writable ?? true,
+      };
+    }
+    return Object.create(Object.getPrototypeOf(entry), descriptors);
   } catch {
-    return entry;
+    return { ...entry, ...scaled };
   }
 }
 

@@ -528,6 +528,8 @@ const loadingInk = {
     light: { primary: [34, 34, 34], secondary: [88, 88, 93], tertiary: [108, 108, 112], canvas: [245, 245, 245] },
 };
 const chroma = (rgb) => Math.max(...rgb) - Math.min(...rgb);
+// In light the grey mark is the logo's graphite plate (#3B3843 → #18171C): its own faint tint is the most it carries.
+const plateTint = 11;
 const meanOf = (values) => values.reduce((sum, value) => sum + value, 0) / values.length;
 
 test('the Loading mark loads grey in the theme\'s ink, and colour 1 is the brand\'s colour mark byte for byte', async () => {
@@ -540,16 +542,18 @@ test('the Loading mark loads grey in the theme\'s ink, and colour 1 is the brand
             const grey = loadingDraw(scene(seconds, undefined, 1, undefined, { ink, colour: 0 }), loadingMarkSize, seconds, theme);
             const sprites = spritesOf(grey, () => true).filter(({ alpha }) => alpha > 0);
             assert.ok(sprites.length > 200, `${theme}: ${sprites.length} sprites`);
-            // Ink, not colour: glyphs, lattice dots, halo and gathering digits carry no hue beyond the faint-glyph base.
-            assert.ok(meanOf(sprites.map(({ rgb }) => chroma(rgb))) < 6, `${theme} ${seconds}s: mean chroma ${meanOf(sprites.map(({ rgb }) => chroma(rgb)))}`);
+            // Ink, not colour: glyphs, lattice dots, halo and gathering digits carry no hue beyond the faint-glyph base
+            // (in light, beyond the logo plate's own tint).
+            assert.ok(meanOf(sprites.map(({ rgb }) => chroma(rgb))) < (theme === 'light' ? plateTint : 6), `${theme} ${seconds}s: mean chroma ${meanOf(sprites.map(({ rgb }) => chroma(rgb)))}`);
             const body = [];
             for (let n = 0; n < grey.body.rgba.length; n += 4) if (grey.body.rgba[n + 3] > 0) body.push(chroma(grey.body.rgba.subarray(n, n + 3)));
-            assert.ok(Math.max(...body) <= 8, `${theme}: body wash chroma ${Math.max(...body)}`);
+            assert.ok(Math.max(...body) <= (theme === 'light' ? plateTint : 8), `${theme}: body wash chroma ${Math.max(...body)}`);
             const colour = loadingDraw(createLoadingMarkScene()(seconds, undefined, 1, undefined, { ink, colour: 1 }), loadingMarkSize, seconds, theme);
             assert.deepEqual(colour, loadingDraw(createLoadingMarkScene()(seconds), loadingMarkSize, seconds, theme), `${theme}: colour 1 is the colour mark`);
         }
         // On ready the colour flows in from the mark's lit side (warm first): partway, its warm side has more colour than its far side.
-        const partway = loadingDraw(createLoadingMarkScene()(0, undefined, 1, undefined, { ink, colour: 0.3 }), loadingMarkSize, 0, theme);
+        // (In light the logo plate clears first and the colour starts at 15% of the window, so look a step later.)
+        const partway = loadingDraw(createLoadingMarkScene()(0, undefined, 1, undefined, { ink, colour: theme === 'light' ? 0.45 : 0.3 }), loadingMarkSize, 0, theme);
         const ramp = spritesOf(partway, isRampInk);
         const lit = ramp.filter(({ x }) => x < origin.cx - origin.R * 0.4), far = ramp.filter(({ x }) => x > origin.cx + origin.R * 0.4);
         const litChroma = meanOf(lit.map(({ rgb }) => chroma(rgb))), farChroma = meanOf(far.map(({ rgb }) => chroma(rgb)));
@@ -557,7 +561,7 @@ test('the Loading mark loads grey in the theme\'s ink, and colour 1 is the brand
     }
 });
 
-test('in light the grey mark\'s body is the primary ink deepened toward black and washed a step more, easing back with colour', async () => {
+test('in light the grey mark is the logo: its solid graphite plate with the page\'s colour for its glyphs, clearing before colour comes', async () => {
     const { createLoadingMarkScene, loadingMarkSize, loadingMarkRadius } = await import('./glyph-scene.mjs');
     const origin = { cx: loadingMarkSize / 2, cy: loadingMarkSize / 2, R: loadingMarkRadius };
     const washInside = (frame) => {
@@ -571,16 +575,27 @@ test('in light the grey mark\'s body is the primary ink deepened toward black an
     };
     const draw = (theme, colour) => washInside(loadingDraw(createLoadingMarkScene()(0, undefined, 1, undefined, colour === undefined ? undefined : { ink: loadingInk[theme], colour }), loadingMarkSize, 0, theme));
     const light = draw('light', 0);
-    // The light depth the owner chose (+1): primary ink deepened 65% toward black, wash 0.24 (the colour mark's is 0.19).
-    assert.ok(light.every(({ alpha }) => alpha === Math.round(255 * 0.24)), `light grey wash ${[...new Set(light.map(({ alpha }) => alpha))]}`);
-    // Its body ink, at full strength on its lit cells, is the primary ink 65% of the way to black; the planet's shading
-    // carries the page into it toward its far side.
-    assert.equal(Math.min(...light.flatMap(({ rgb }) => rgb)), Math.round(34 * 0.35), 'the deepened primary ink');
-    assert.ok(light.every(({ rgb }) => chroma(rgb) <= 2), 'neutral');
+    // Grey means greyscale, the logo before colour (owner, 2026-12-27): in light the body is the logo's plate, solid.
+    assert.ok(light.every(({ alpha }) => alpha === 255), `light grey wash ${[...new Set(light.map(({ alpha }) => alpha))]}`);
+    // From the plate's lit corner (#3B3843) to its deep one (#18171C), shaded toward that deep end and never toward the page.
+    const channels = light.flatMap(({ rgb }) => rgb);
+    assert.ok(Math.min(...channels) >= 0x17 && Math.min(...channels) <= 0x20, `the plate's deep end: ${Math.min(...channels)}`);
+    assert.ok(Math.max(...channels) <= 0x48, `a graphite plate, not a grey one: ${Math.max(...channels)}`);
+    assert.ok(light.every(({ rgb }) => chroma(rgb) <= plateTint), 'the plate\'s own tint, no colour');
+    // The glyphs on it take the page's colour, as the logo's smile does.
+    const greyFrame = loadingDraw(createLoadingMarkScene()(0, undefined, 1, undefined, { ink: loadingInk.light, colour: 0 }), loadingMarkSize, 0, 'light');
+    const onBody = spritesOf(greyFrame, isRampInk).filter(({ x, y }) => markDepth(origin, x, y) > 0.2);
+    assert.ok(onBody.length > 20, `${onBody.length} glyphs on the body`);
+    assert.ok(onBody.every(({ rgb }) => rgb.join() === loadingInk.light.canvas.join()), `glyph ink ${[...new Set(onBody.map(({ rgb }) => rgb.join()))].slice(0, 4)}`);
     assert.ok(draw('light', undefined).every(({ alpha }) => alpha === Math.round(255 * 0.19)), 'the colour mark keeps its wash');
     assert.ok(draw('dark', 0).every(({ alpha }) => alpha === Math.round(255 * 0.19)), 'dark keeps its wash');
-    const half = meanOf(draw('light', 0.5).map(({ alpha }) => alpha));
-    assert.ok(half < Math.round(255 * 0.24) && half > Math.round(255 * 0.19), `the wash eases back as colour flows in: ${half}`);
+    // The plate clears first: partway into its clear it is lighter and still uncoloured; by 35% of the window it is at
+    // the colour mark's wash, so the middle is a light neutral grey rather than the dark plate mixed with the colours.
+    const clearing = draw('light', 0.1);
+    const partway = meanOf(clearing.map(({ alpha }) => alpha));
+    assert.ok(partway < 255 && partway > Math.round(255 * 0.19), `the wash eases back as the plate clears: ${partway}`);
+    assert.ok(clearing.every(({ rgb }) => chroma(rgb) <= plateTint), 'no colour while the plate clears');
+    assert.ok(draw('light', 0.35).every(({ alpha }) => alpha === Math.round(255 * 0.19)), 'cleared by 35% of the window');
 });
 
 const greyInk = { primary: [239, 239, 239], secondary: [166, 163, 159], tertiary: [142, 138, 134], canvas: [20, 18, 18] };
@@ -889,21 +904,21 @@ test('a leaving character\'s grey copy fades by the same lightness lead in light
     }
 });
 
-test('a light mark\'s cells colouring together keep their glyphs between their grey and colour ink, never darker', async () => {
+test('a light mark\'s cells colouring together go from the page\'s colour through neutral ink to colour, never back', async () => {
     const { createLoadingMarkScene, loadingMarkSize } = await import('./glyph-scene.mjs');
     const t = 1.3, ink = loadingInk.light;
     const draw = (k) => loadingDraw(createLoadingMarkScene()(t, undefined, 1, undefined, { ink, colour: 0 }, { cells: (_fx, _fy, look) => { look.colour = k; } }).slice(0, 1), loadingMarkSize, t, 'light');
     const inkAt = (frame) => new Map(spritesOf(frame, isRampInk).map((sprite) => [cellKey(sprite), sprite.rgb]));
-    const grey = inkAt(draw(0)), colour = inkAt(draw(1));
-    for (const k of [0.1, 0.2, 0.35, 0.5]) {
-        let checked = 0;
-        for (const [key, rgb] of inkAt(draw(k))) {
-            const g = grey.get(key), c = colour.get(key);
-            if (!g || !c) continue;
-            const [L] = oklabOf(rgb);
-            assert.ok(L >= Math.min(oklabOf(g)[0], oklabOf(c)[0]) - 0.01, `${key} at ${k}: ${rgb} darker than ${g} and ${c}`);
-            checked++;
+    const steps = [0, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1].map((k) => ({ k, inks: inkAt(draw(k)) }));
+    const cells = [...steps[0].inks.keys()].filter((key) => steps.every(({ inks }) => inks.has(key)));
+    assert.ok(cells.length > 100, `${cells.length} glyphs`);
+    for (const key of cells) {
+        // While the plate clears, a glyph leaves the page's colour for its neutral ink: no colour yet.
+        for (const { k, inks } of steps) if (k <= 0.1) assert.ok(chroma(inks.get(key)) <= plateTint, `${key} at ${k}: ${inks.get(key)}`);
+        // Then colour only grows: a cell never flickers back toward the page or the plate's grey.
+        for (let n = 1; n < steps.length; n++) {
+            const before = chroma(steps[n - 1].inks.get(key)), now = chroma(steps[n].inks.get(key));
+            assert.ok(now >= before - 2, `${key} ${steps[n - 1].k}→${steps[n].k}: chroma ${before}→${now}`);
         }
-        assert.ok(checked > 100, `${checked} glyphs`);
     }
 });

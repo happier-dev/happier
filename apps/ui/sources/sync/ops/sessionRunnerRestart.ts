@@ -9,6 +9,8 @@ import {
     SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS,
 } from '@happier-dev/protocol/rpc';
 
+import { readRpcRequestDisposition } from '@happier-dev/sync-client';
+
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { resolveMachineRpcTargetServerId } from '@/sync/runtime/orchestration/serverScopedRpc/resolveMachineRpcTargetServerId';
 import { delay } from '@/utils/timing/time';
@@ -127,6 +129,7 @@ async function sendSessionRunnerRestartRequest(input: RestartSessionRunnerInput 
             return await unsupported();
         }
         result = projectSessionRunnerReadFailureV1(input.runtimeState.sessionId, error);
+        if (readRpcRequestDisposition(error) === 'notSent') return result;
     }
 
     // Exact-process replacement cannot prove that a requested provider binding was

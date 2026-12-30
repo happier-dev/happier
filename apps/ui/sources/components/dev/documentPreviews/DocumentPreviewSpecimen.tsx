@@ -54,7 +54,7 @@ export function DocumentPreviewSpecimen(props: Readonly<{ frame: Frame }>) {
                 displayName="Document previews"
                 context={context}
                 hostApi={hostApi}
-                launchInput={{ kind: 'workspaceFile', handle: props.frame === 'tooLarge' ? 'quarterly-report.docx' : 'release-0.3.zip' } as never}
+                launchInput={{ kind: 'workspaceFile', handle: props.frame === 'tooLarge' ? 'quarterly-report' : 'release-archive' } as never}
             />
         </View>
     );

@@ -26,6 +26,8 @@ import { AppShellMaterialPlane } from '@/components/navigation/shell/appShellMat
 import { useAtmosphere } from './useAtmosphere';
 import { useAtmosphereStage } from './atmosphereStage';
 
+const pictureAccountScope = { serverId: 'home-a', accountId: 'account-a' };
+
 // Select the genuine browser persistence adapter over the fake IndexedDB system boundary.
 vi.mock('./pictureStore', async () => import('./pictureStore.web'));
 vi.mock('react-native', async () => {
@@ -111,15 +113,15 @@ describe('a page on the shell stage', () => {
     }));
   beforeEach(async () => {
     previous = storage.getState();
-    await pictureStore.put({ localId: 'page-picture', kind: 'user', data: new Blob(['prepared picture']) });
+    await pictureStore.put({ localId: 'page-picture', kind: 'user', accountScope: pictureAccountScope, data: new Blob(['prepared picture']) });
   });
   afterEach(async () => {
     storage.setState(previous, true);
-    await pictureStore.remove('page-picture');
+    await pictureStore.remove('page-picture', pictureAccountScope);
   });
   const carried = () => atmosphereStageStore.get().stage?.surface ?? null;
 
-  it.each(['/inbox', '/projects/open', '/projects/sources'])('keeps page %s on the shared reading coat through focus, inclusion and withdrawal', async pathname => {
+  it.each(['/inbox', '/projects/open', '/projects/sources', '/projects/deployments', '/session/archived'])('keeps page %s on the shared reading coat through focus, inclusion and withdrawal', async pathname => {
     setShowOn(['home']);
     storage.setState(state => ({ ...state, settings: { ...state.settings, glassBlurEnabled: true,
       glassSurfaceMaterials: glassPresetMaterials('everywhere'),

@@ -44,8 +44,13 @@ function readOwnValue(value: object, key: string): unknown {
 /** JSON-RPC's internal error has a fixed message; an Agent puts its own sentence in `data`, as text. */
 export function readNativeInternalErrorReason(error: unknown): string | undefined {
   if (!error || typeof error !== 'object' || readOwnValue(error, 'code') !== -32603) return undefined;
-  const data = readOwnValue(error, 'data');
-  return typeof data === 'string' && data.trim() ? data : undefined;
+  const rawData = readOwnValue(error, 'data');
+  // The ACP peer moves that text, redacted, into `data.details` and behind the fixed message.
+  const details = rawData && typeof rawData === 'object' ? readOwnValue(rawData, 'details') : undefined;
+  const data = typeof details === 'string' && readOwnValue(error, 'message') === `Internal error: ${details}` ? details : rawData;
+  if (typeof data !== 'string') return undefined;
+  const firstLine = data.split(/[\r\n\u2028\u2029]/u, 1)[0];
+  return projectNativeCauseMessage(firstLine);
 }
 
 /** Native diagnostic projection only: never read structured data, stderr, stack or accessors. */
@@ -62,7 +67,7 @@ export function readNativeStartupFailureDetail(error: unknown): Readonly<{
   while (current && typeof current === 'object' && !seen.has(current)) {
     seen.add(current);
     const code = readOwnValue(current, 'code');
-    const message = text(readNativeInternalErrorReason(current) ?? readOwnValue(current, 'message'));
+    const message = readNativeInternalErrorReason(current) ?? text(readOwnValue(current, 'message'));
     const nativeCode = typeof code === 'number' && Number.isSafeInteger(code) ? code : text(code);
     if (message || nativeCode !== undefined) detail = {
       ...(nativeCode === undefined ? {} : { providerErrorCode: nativeCode }),

@@ -10,6 +10,7 @@ import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
 import { createKeyedStreamedTranscriptBridge } from '@/api/session/createKeyedStreamedTranscriptBridge';
 import { buildDurableOutboundSessionMessagePayload } from '@/api/session/client/transport/outboundSessionMessagePayload';
 import { openSessionStoredContent, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
+import { bindHolderReplayRecord, setHolderReplayCommit } from '@happier-dev/agent-session-host/sessionHolderReplayPosition';
 import { getSessionCommittedTranscriptLocalIds, loadCommittedTranscriptLocalIdBaseline } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { projectSessionUsageWorkEvidence } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { readAssistantTurnOutcomeAfterCurrentUserTurn, type AssistantTurnTranscriptReader } from '@happier-dev/session-core/transcript';
@@ -30,6 +31,11 @@ import {
 import { createCodexAppServerRuntime } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime';
 import { createCodexNativeAppServerSessionRuntime } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/native';
 import type { DisposableCodexAppServerClient } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/client';
+import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import { computeContextPercentUsed } from '@happier-dev/protocol/usage/contextUsage';
+import { createClaudeAgentSdkTurnOperations } from '../../../../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/session';
+import { createClaudeNativeSessionRuntimeFromOperations } from '../../../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
+import { createEventsFixture, createPluginContextFixture, createSdkExecFixture, createTerminalHostFixture } from '../../../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
 
 type EnqueueAgentMessageCommitted = NonNullable<
   RuntimeTranscriptProjectionSession['enqueueAgentMessageCommitted']
@@ -105,6 +111,23 @@ function canonicalRuntimeEvent(input: Readonly<Record<string, unknown>>): AgentS
 }
 
 describe('projectRuntimeTranscriptEvent', () => {
+  it.each([false, true])('finishes a blank assistant turn without a row (streamed: %s)', async (streamed) => {
+    const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
+    const capture = createCommittedAgentMessageCapture();
+    const session = { sessionId: 'blank-answer', enqueueAgentMessageCommitted: capture.enqueueAgentMessageCommitted };
+    const context = { sessionId: session.sessionId, emittedAtMs: 1, turnId: 'turn' };
+    const bridge = createKeyedStreamedTranscriptBridge({ provider: 'gemini', createSessionForStream: () => session });
+    const project = (event: Readonly<Record<string, unknown>>) => projectRuntimeTranscriptEvent({
+      session, provider: 'gemini', runtimeMessageDeltaBridge: bridge, event: canonicalRuntimeEvent({ ...context, ...event }),
+    });
+    if (streamed) await project({ kind: 'message-delta', channel: 'assistant', messageId: 'blank', text: '\n\n' });
+    const result = await project({ kind: 'transcript-message-committed', role: 'assistant', messageId: 'blank', text: '\n\n' });
+    expect(result).not.toHaveProperty('finalAssistantMessageSeq');
+    await project({ kind: 'message-delta', channel: 'assistant', messageId: 'blank', text: 'Late draft' });
+    await project({ kind: 'turn-complete' });
+    expect(capture.enqueueAgentMessageCommitted).not.toHaveBeenCalled();
+  });
+
   it('restores ACP occupancy and the newer window independently from committed rows', async () => {
     const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
     const { normalizeRawMessage } = await import('@happier-dev/session-core/raw');
@@ -184,7 +207,103 @@ describe('projectRuntimeTranscriptEvent', () => {
     expect(state.latestUsage?.contextSnapshot).toEqual(context);
   });
 
-  it('shows how full the context is when the Agent reports it together with its paid tokens', async () => {
+  it.each([
+    { accounting: 'available', resultTokens: { inputTokens: 7_400, cacheReadInputTokens: 28_000, cacheCreationInputTokens: 2_000, outputTokens: 10 } },
+    { accounting: 'missing', resultTokens: {} },
+  ])('restores completed Claude SDK context with $accounting accounting', async ({ resultTokens }) => {
+    const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
+    const { normalizeRawMessage } = await import('@happier-dev/session-core/raw');
+    const { createNativeAgentSessionUsageObserver } = await import('../../registry/engineRegistry/nativeAgentSession');
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const sessionId = 'claude-context';
+    const providerSessionId = 'provider-session-fixture';
+    const model = 'claude-haiku-4-5';
+    const cwd = '/tmp/happier-claude-context';
+    const operations = createClaudeAgentSdkTurnOperations({ ctx, directory: cwd, launchEnv: {}, permissionMode: 'default',
+      happierSessionId: sessionId, initialProviderSessionId: providerSessionId, publishTranscriptMessages: true });
+    const context = { session: { services: {
+      activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+    } } } as unknown as AgentSessionRuntimeContext;
+    const runtime = createClaudeNativeSessionRuntimeFromOperations(operations, { kind: 'create', sessionId, cwd }, context);
+    const stored: NonNullable<ReturnType<typeof normalizeRawMessage>>[] = [];
+    const bodies: CommittedAgentMessageBody[] = [];
+    const session: RuntimeTranscriptProjectionSession = {
+      sessionId,
+      enqueueAgentMessageCommitted: async (provider, body, opts) => {
+        bodies.push(body);
+        const seq = stored.length + 1;
+        const row = normalizeRawMessage(opts.localId, opts.localId, opts.createdAt ?? seq,
+          buildAcpAgentMessageEnvelope({ provider, body }), { seq });
+        if (row) stored.push(row);
+        return { persisted: true, delivered: true, committedSequence: seq };
+      },
+    };
+    const usageEvents: Extract<AgentSessionRuntimeEventV1, { kind: 'usage-observed' }>[] = [];
+    const writes: Promise<unknown>[] = [];
+    const subscription = runtime.watch(event => {
+      if (event.kind !== 'usage-observed' || !event.context) return;
+      const canonical = AgentSessionRuntimeEventV1Schema.parse(event);
+      if (canonical.kind !== 'usage-observed') throw new Error('Expected canonical usage');
+      usageEvents.push(canonical);
+      writes.push(projectRuntimeTranscriptEvent({ session, provider: 'claude', event: canonical }));
+    });
+    try {
+      operations.beginProviderTurn('turn-1');
+      await operations.sendProviderTurnPrompt('Hello');
+      const emitStream = (event: unknown) => exec.emit({ type: 'stream_event', session_id: providerSessionId, event });
+      await emitStream({ type: 'message_start', message: { id: 'request-1', model,
+        usage: { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 1 } } });
+      await emitStream({ type: 'message_delta', usage: { input_tokens: 7_400, cache_read_input_tokens: 28_000,
+        cache_creation_input_tokens: 2_000, output_tokens: 10 } });
+      await emitStream({ type: 'message_stop' });
+      await exec.emit({ type: 'result', subtype: 'success', is_error: false, uuid: 'result-private-id', session_id: providerSessionId,
+        usage: { iterations: [] }, modelUsage: { [model]: { ...resultTokens, contextWindow: 200_000 } } });
+      await operations.waitForProviderTurnCompletion({ timeoutMs: null });
+      await Promise.all(writes);
+
+      expect(usageEvents).toHaveLength(1);
+      const sample = usageEvents[0]!;
+      const reading = sample.context!;
+      expect(reading).toMatchObject({ usedTokens: 37_410, source: 'provider_turn', windowTokens: 200_000 });
+      expect(bodies).toEqual([{ type: 'token_count', contextSnapshot: reading }]);
+      expect(stored[0]?.localId).not.toContain('result-private-id');
+      const publish = vi.fn();
+      const observeUsage = createNativeAgentSessionUsageObserver({ provider: 'claude', publish }, () => true);
+      if ('inputTokens' in resultTokens) {
+        expect(sample).toMatchObject({
+          observationId: 'claude-usage-result-private-id',
+          accounting: { nativeSessionId: providerSessionId, replayObservationId: 'claude-usage-result-private-id' },
+          tokens: { input: 7_400, output: 10, total: 37_410 },
+        });
+      } else {
+        observeUsage(sample);
+      }
+
+      const live = { ...reading, usedTokens: 44_110, observedAtMs: reading.observedAtMs + 1, source: 'provider_live' as const };
+      const liveEvent = canonicalRuntimeEvent({
+        kind: 'usage-observed', sessionId, emittedAtMs: live.observedAtMs, source: 'claude-sdk-context-usage',
+        scope: 'session_cumulative', observationId: 'newer-live-sample', context: live,
+      });
+      if (liveEvent.kind !== 'usage-observed') throw new Error('Expected a context-only update');
+      observeUsage(liveEvent);
+      expect(publish).not.toHaveBeenCalled();
+      await projectRuntimeTranscriptEvent({ session, provider: 'claude', event: liveEvent });
+      const reloaded = createReducer();
+      reducer(reloaded, [stored[1]!], null);
+      reducer(reloaded, [stored[0]!], null);
+      expect(reloaded.latestUsage).toMatchObject({ contextSnapshot: live, inputTokens: 0, outputTokens: 0 });
+      expect(computeContextPercentUsed(reloaded.latestUsage!.contextSnapshot)).toBeCloseTo(22.055);
+    } finally {
+      subscription.dispose();
+      await runtime.dispose();
+    }
+  });
+
+  it.each([
+    { provider: 'opencode', source: 'opencode-native-accounting', contextSource: 'provider_live', modelId: 'big-pickle' },
+    { provider: 'codex', source: 'codex-app-server-token-usage', contextSource: 'provider_turn', modelId: 'gpt-5.4' },
+  ] as const)('shows $provider context together with its paid tokens', async ({ provider, source, contextSource, modelId }) => {
     const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
     const { normalizeRawMessage } = await import('@happier-dev/session-core/raw');
     const localIds: string[] = [];
@@ -200,13 +319,13 @@ describe('projectRuntimeTranscriptEvent', () => {
       },
     };
     const context = {
-      v: 1, modelId: 'big-pickle', usedTokens: 20_000, windowTokens: 200_000,
+      v: 1, modelId, usedTokens: 20_000, windowTokens: 200_000,
       totalProcessedTokens: null, baselineTokens: null, isAutoCompactEnabled: null,
-      categories: null, observedAtMs: 42, source: 'provider_live',
+      categories: null, observedAtMs: 42, source: contextSource,
     };
-    await projectRuntimeTranscriptEvent({ session, provider: 'opencode', event: canonicalRuntimeEvent({
+    await projectRuntimeTranscriptEvent({ session, provider, event: canonicalRuntimeEvent({
       kind: 'usage-observed', scope: 'turn_delta', turnId: 'turn-1',
-      observationId: JSON.stringify(['ses_native', 'msg_native']), source: 'opencode-native-accounting', context,
+      observationId: JSON.stringify(['ses_native', 'msg_native']), source, context,
       accounting: { nativeSessionId: 'ses_native', inferenceId: 'msg_native', historyComplete: false },
       tokens: { input: 19_000, output: 1_000, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 20_000 },
       sessionId: session.sessionId, emittedAtMs: 42,
@@ -214,6 +333,7 @@ describe('projectRuntimeTranscriptEvent', () => {
     const state = createReducer();
     expect(reducer(state, stored, null).messages).toEqual([]);
     expect(state.latestUsage).toMatchObject({ contextSize: 20_000, contextWindowTokens: 200_000, contextSnapshot: context });
+    expect(state.latestUsage).toMatchObject({ inputTokens: 0, outputTokens: 0 });
     // The Home reads a row's local id in the clear, so the Agent's own ids stay out of it.
     expect(localIds.join()).not.toMatch(/ses_native|msg_native/u);
   });
@@ -522,7 +642,7 @@ describe('projectRuntimeTranscriptEvent', () => {
         expect(failure.diagnostic).toMatchObject({ code: 'provider_endpoint_auth_required', details: { source: 'auth_error' } });
         expect(projectExecutionRunError(createExecutionRunDiagnosticError(failure.diagnostic, failure.emittedAtMs, 'codex')))
           .toMatchObject({ code: 'agent_signed_out', runtimeIssueV1: { code: 'provider_endpoint_auth_required', source: 'auth_error',
-            sanitizedPreview: 'Sign in to Codex or choose a Codex account.' } });
+            sanitizedPreview: 'Sign in to Codex or choose an account for Codex.' } });
         const writesBeforeReplay = history.length;
         for (let replay = 0; replay < 10; replay += 1) await projectFailure(failure);
         expect(history).toHaveLength(writesBeforeReplay);
@@ -534,7 +654,7 @@ describe('projectRuntimeTranscriptEvent', () => {
         const visible = reducer(createReducer(), normalized, null).messages;
         expect(visible).toHaveLength(turn);
         expect(visible).toEqual(Array.from({ length: turn }, () => expect.objectContaining({ kind: 'agent-text',
-          text: 'Sign in to Codex or choose a Codex account.', meta: expect.objectContaining({ runtimeIssueV1:
+          text: 'Sign in to Codex or choose an account for Codex.', meta: expect.objectContaining({ runtimeIssueV1:
             expect.objectContaining({ code: 'provider_endpoint_auth_required', source: 'auth_error' }) }) })));
         expect(history.filter(row => row.body.type === 'message')).toHaveLength(turn);
         expect(history.filter(row => row.body.type === 'turn_failed')).toHaveLength(turn);
@@ -722,7 +842,51 @@ describe('projectRuntimeTranscriptEvent', () => {
     },
   );
 
-  it('keeps one copy of an answer the person stopped, also once the Session wakes and reads the Agent\'s own record', async () => {
+  it.each(['background report', 'ordinary answer'] as const)(
+    'preserves one interrupted row when Claude commits the stopped %s of a kept Run',
+    async (answer) => {
+      const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
+      const { joinStreamedAnswersToTranscript } = await import('@happier-dev/agent-session-host/projectRuntimeTranscriptEvent');
+      const { createStreamedTranscriptWriter } = await import('@/api/session/streamedTranscriptWriter/createStreamedTranscriptWriter');
+      const rows = new Map<string, { body: CommittedAgentMessageBody; meta: unknown }>();
+      const session = {
+        sessionId: 'session-with-kept-run',
+        async enqueueAgentMessageCommitted(_provider, body, options) {
+          rows.set(options.localId, { body, meta: options.meta });
+          return { persisted: true, delivered: true, committedSequence: rows.size };
+        },
+      } satisfies RuntimeTranscriptProjectionSession;
+      const sidechainId = 'kept-run';
+      const writer = joinStreamedAnswersToTranscript({ session, sidechainId, streamedSoFar: async () => {},
+        writer: createStreamedTranscriptWriter({ session, provider: 'claude', initialCheckpointDelayMs: null, checkpointIntervalMs: null }),
+      });
+      const project = (input: Record<string, unknown>) => projectRuntimeTranscriptEvent({ session, provider: 'claude',
+        event: canonicalRuntimeEvent({ sessionId: session.sessionId, emittedAtMs: 1, sidechainId, ...input }),
+      });
+
+      const streamMessageId = 'msg_interrupted_reply';
+      const sourceMessageId = 'claude-jsonl:main:assistant:final-row';
+      writer.appendAssistantDelta(answer, { sidechainId, streamMessageId });
+      await writer.flushAll({ reason: 'abort', interruptedReason: 'turn-cancelled' });
+      const stopped = [...rows.entries()];
+      expect(stopped).toEqual([[expect.any(String), {
+        body: { type: 'message', message: answer, sidechainId },
+        meta: expect.objectContaining({ happierStreamSegmentV1: expect.objectContaining({ segmentState: 'interrupted' }) }),
+      }]]);
+      await project({ kind: 'transcript-message-committed', role: 'assistant',
+        messageId: sourceMessageId, streamMessageId, text: answer + '.' });
+      expect([...rows.keys()]).toEqual(stopped.map(([id]) => id));
+      expect([...rows.values()]).toEqual([{
+        body: { type: 'message', message: answer, sidechainId },
+        meta: expect.objectContaining({ happierStreamSegmentV1: expect.objectContaining({
+          sourceMessageId, segmentState: 'interrupted', interruptedReason: 'turn-cancelled',
+        }) }),
+      }]);
+    },
+  );
+
+  it.each(['identified', 'legacy'] as const)(
+    'keeps one copy of an answer the person stopped after the Session wakes (%s)', async identity => {
     const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
     // Home keeps one row per local id; a later write of the same id replaces it.
     const rows = new Map<string, Readonly<{ localId: string; body: CommittedAgentMessageBody; meta?: unknown }>>();
@@ -736,23 +900,85 @@ describe('projectRuntimeTranscriptEvent', () => {
       runtimeMessageDeltaBridge: bridge, event: canonicalRuntimeEvent({ sessionId: session.sessionId, emittedAtMs: 1, ...input }) });
     const messages = () => [...rows.values()].flatMap(({ body }) => body.type === 'message' ? [body.message] : []);
     try {
-      await project({ kind: 'message-delta', turnId: 'stopped-turn', channel: 'assistant', text: 'Measuring the counters. ' });
+      if (identity === 'identified') {
+        await project({ kind: 'message-delta', turnId: 'stopped-turn', channel: 'assistant',
+          streamMessageId: 'msg_previous', text: 'Measuring ' });
+        await project({ kind: 'message-delta', turnId: 'stopped-turn', channel: 'assistant',
+          streamMessageId: 'msg_counters', text: 'the counters.' });
+      } else {
+        await project({ kind: 'message-delta', turnId: 'stopped-turn', channel: 'assistant', text: 'Measuring the counters.' });
+      }
+      await project({ kind: 'message-delta', turnId: 'stopped-turn', channel: 'assistant', text: ' ' });
       await project({ kind: 'turn-cancelled', turnId: 'stopped-turn', cause: 'user' });
       const stopped = messages();
       expect(stopped).toEqual(['Measuring the counters. ']);
-      await expect(project({ kind: 'transcript-message-committed', role: 'assistant', messageId: 'trailing', text: 'Measuring the counters.' }))
-        .resolves.toMatchObject({ projected: true });
-      expect(messages()).toEqual(stopped);
+      if (identity === 'identified') {
+        await project({ kind: 'transcript-message-committed', role: 'assistant', messageId: 'unrelated',
+          text: 'Measuring the counters.' });
+        await project({ kind: 'transcript-message-committed', role: 'assistant', messageId: 'earlier',
+          streamMessageId: 'msg_previous', text: 'Measuring' });
+      }
+      await expect(project({ kind: 'transcript-message-committed', role: 'assistant', messageId: 'trailing',
+        ...(identity === 'identified'
+          ? { streamMessageId: 'msg_counters', text: 'Measuring the counters. The final tally follows.' }
+          : { text: 'Measuring the counters.' }) })).resolves.toMatchObject({ projected: true });
+      const expected = identity === 'identified' ? [...stopped, 'Measuring the counters.', 'Measuring'] : stopped;
+      expect(messages()).toEqual(expected);
+      expect([...rows.values()][0]?.meta).toMatchObject({
+        happierStreamSegmentV1: { segmentState: 'interrupted', sourceMessageId: 'trailing' },
+      });
       const woken = { sessionId: session.sessionId, enqueueAgentMessageCommitted };
       await loadCommittedTranscriptLocalIdBaseline({ localIds: getSessionCommittedTranscriptLocalIds(woken),
         fetchPage: async () => ({ messages: [...rows.values()], hasMore: false, nextBeforeSeq: null }) });
       await projectRuntimeTranscriptEvent({ session: woken, provider: 'claude', historicalSource: true, event: canonicalRuntimeEvent({
         kind: 'transcript-message-committed', role: 'assistant', messageId: 'trailing', text: 'Measuring the counters.', sessionId: session.sessionId, emittedAtMs: 1 }) });
-      expect(messages()).toEqual(stopped);
+      expect(messages()).toEqual(expected);
       // The same words as a real answer, or other words outside a turn, are messages of their own.
       await project({ kind: 'transcript-message-committed', role: 'assistant', messageId: 'other', text: 'A helper finished.' });
       await project({ kind: 'transcript-message-committed', role: 'assistant', turnId: 'next-turn', messageId: 'next', text: 'Measuring the counters.' });
-      expect(messages()).toEqual([...stopped, 'A helper finished.', 'Measuring the counters.']);
+      expect(messages()).toEqual([...expected, 'A helper finished.', 'Measuring the counters.']);
+    } finally { bridge.clear(); }
+  });
+
+  it('finishes a held background reply separately from a stopped reply with the same text', async () => {
+    const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
+    const rows = new Map<string, Readonly<{ body: CommittedAgentMessageBody; meta: unknown }>>();
+    const session = {
+      sessionId: 'stopped-session',
+      enqueueAgentMessageCommitted: async (_provider, body, options) => {
+        rows.set(options.localId, { body, meta: options.meta });
+        return { persisted: true, delivered: true };
+      },
+    } satisfies RuntimeTranscriptProjectionSession;
+    const bridge = createKeyedStreamedTranscriptBridge({ provider: 'grok', createSessionForStream: () => session });
+    const nativeEvent = (input: Record<string, unknown>) => canonicalRuntimeEvent({
+      sessionId: session.sessionId, emittedAtMs: 1, ...input,
+    });
+    const project = (event: AgentSessionRuntimeEventV1) => projectRuntimeTranscriptEvent({
+      session, provider: 'grok', runtimeMessageDeltaBridge: bridge, event,
+    });
+    const accepted: number[] = [];
+    const record = bindHolderReplayRecord({
+      holderInstanceId: 'grok-holder',
+      start: { sequence: 14, byteOffset: 0 },
+      end: { sequence: 14, byteOffset: 80 },
+    }, { adopted: false, acceptRange: range => { accepted.push(range.start.sequence); } });
+    try {
+      await project(nativeEvent({ kind: 'message-delta', turnId: 'stopped-turn', channel: 'assistant', text: 'Done.' }));
+      await project(nativeEvent({ kind: 'turn-cancelled', turnId: 'stopped-turn', cause: 'user' }));
+      const stopped = [...rows.entries()].find(([, row]) => row.body.type === 'message')!;
+      await project(nativeEvent({ kind: 'message-delta', channel: 'assistant', messageId: 'background', text: 'Done.' }));
+      const completion = setHolderReplayCommit(nativeEvent({
+        kind: 'transcript-message-committed', role: 'assistant', messageId: 'background', text: 'Done.',
+      }), { ...record.beginEffect(), finishFromStream: true });
+      record.finishDispatch();
+      await project(completion);
+      expect(rows.get('background')).toMatchObject({
+        body: { type: 'message', message: 'Done.' },
+        meta: { happierStreamSegmentV1: { segmentState: 'complete' } },
+      });
+      expect(rows.get(stopped[0])).toEqual(stopped[1]);
+      expect(accepted).toEqual([14]);
     } finally { bridge.clear(); }
   });
 
@@ -781,6 +1007,68 @@ describe('projectRuntimeTranscriptEvent', () => {
     await project(final);
     expect([...stored.entries()]).toEqual([[checkpointLocalId, { type: 'message', message: 'Authoritative' }]]);
     bridge.clear();
+  });
+
+  it.each(['standalone', 'streamed'] as const)('credits a held child reply after durable custody and on replay (%s)', async (mode) => {
+    const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
+    const sessionId = `factory-held-${mode}`;
+    const childId = 'factory-child';
+    const writes = new Map<string, Parameters<EnqueueAgentMessageCommitted>[2]>();
+    const accepted: number[] = [];
+    let saveChild = false;
+    let savedChildWrites = 0;
+    const session = {
+      sessionId,
+      async enqueueAgentMessageCommitted(_provider, _body, options) {
+        if (options.localId === 'child-answer' && !saveChild) return { persisted: false, delivered: false };
+        if (options.localId === 'child-answer') savedChildWrites += 1;
+        writes.set(options.localId, options);
+        return { persisted: true, delivered: true, committedSequence: writes.size };
+      },
+    } satisfies RuntimeTranscriptProjectionSession;
+    const bridge = createKeyedStreamedTranscriptBridge({ provider: 'droid', createSessionForStream: () => session,
+      initialCheckpointDelayMs: null, checkpointIntervalMs: null });
+    const bind = (event: AgentSessionRuntimeEventV1, holderSequence: number) => {
+      const record = bindHolderReplayRecord({
+        holderInstanceId: 'factory-holder',
+        start: { sequence: holderSequence, byteOffset: 0 },
+        end: { sequence: holderSequence, byteOffset: 80 },
+      }, { adopted: true, acceptRange: range => { accepted.push(range.start.sequence); } });
+      setHolderReplayCommit(event, record.beginEffect());
+      record.finishDispatch();
+      return event;
+    };
+    const project = (event: AgentSessionRuntimeEventV1) =>
+      projectRuntimeTranscriptEvent({ session, provider: 'droid', event, runtimeMessageDeltaBridge: bridge });
+    const childReply = bind(AgentSessionRuntimeEventV1Schema.parse({
+      sessionId, sequence: 2, emittedAtMs: 101, kind: 'transcript-message-committed',
+      sidechainId: childId, role: 'assistant', messageId: 'child-answer', text: 'Factory child result',
+    }), 41);
+    try {
+      if (mode === 'streamed') {
+        await project(AgentSessionRuntimeEventV1Schema.parse({ sessionId, sequence: 1, emittedAtMs: 100,
+          kind: 'message-delta', channel: 'assistant', sidechainId: childId, messageId: 'child-answer', text: 'Factory child result' }));
+      }
+      await expect(project(childReply)).rejects.toMatchObject({
+        reason: mode === 'streamed' ? 'streamed_final_not_durable' : 'durable_custody_rejected',
+      });
+      await project(bind(AgentSessionRuntimeEventV1Schema.parse({ sessionId, sequence: 3, emittedAtMs: 102,
+        kind: 'tool-call', toolCallId: 'later-tool', toolName: 'Read', input: { file_path: 'notes.md' } }), 42));
+      expect(accepted).toEqual([42]);
+      expect(writes.has('child-answer')).toBe(false);
+
+      saveChild = true;
+      await project(childReply);
+      expect(accepted).toEqual([42, 41]);
+      expect(writes.get('child-answer')?.meta).toMatchObject({
+        happierHolderReplayV1: { v: 1, ranges: [{ start: { sequence: 41 }, end: { sequence: 41 } }] },
+      });
+      await project(bind({ ...childReply }, 41));
+      expect(accepted).toEqual([42, 41, 41]);
+      expect(savedChildWrites).toBe(1);
+    } finally {
+      bridge.clear();
+    }
   });
 
   it.each([undefined, 'child'])('keeps a named commit separate from a simultaneous unnamed stream (sidechainId=%s)', async sidechainId => {
@@ -1035,7 +1323,11 @@ describe('projectRuntimeTranscriptEvent', () => {
     }
   });
 
-  it.each(['assistant', 'reasoning'] as const)('finalizes the checkpoint for an unnamed %s output under its existing identity', async (channel) => {
+  it.each([
+    ['assistant', 'Authoritative'],
+    ['assistant', ''],
+    ['reasoning', 'Authoritative'],
+  ] as const)('finalizes the checkpoint for an unnamed %s output with text %j under its existing identity', async (channel, finalText) => {
     const { createKeyedStreamedTranscriptBridge } = await import('@/api/session/createKeyedStreamedTranscriptBridge');
     const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
     const stored = new Map<string, { body: CommittedAgentMessageBody; meta?: Record<string, unknown> }>();
@@ -1057,11 +1349,11 @@ describe('projectRuntimeTranscriptEvent', () => {
     await vi.waitFor(() => expect([...stored.values()].some(({ body }) => body.type === draftType)).toBe(true));
     const checkpointLocalId = [...stored.entries()].find(([, { body }]) => body.type === draftType)![0];
     if (channel === 'reasoning') await project({ kind: 'message-delta', channel: otherChannel, text: 'Other channel' });
-    await project({ kind: 'transcript-message-committed', role: channel, messageId: 'native-fact', text: 'Authoritative' });
+    await project({ kind: 'transcript-message-committed', role: channel, messageId: 'native-fact', text: finalText });
     await project({ kind: 'turn-complete' });
     expect(stored.size).toBe(2);
     expect(stored.get(checkpointLocalId)).toMatchObject({ body: channel === 'assistant'
-      ? { type: 'message', message: 'Authoritative' } : { type: 'thinking', text: 'Authoritative' },
+      ? { type: 'message', message: finalText } : { type: 'thinking', text: finalText },
       meta: { happierStreamSegmentV1: { segmentLocalId: checkpointLocalId, segmentState: 'complete', sourceMessageId: 'native-fact' } },
     });
     expect([...stored.values()].some(({ body }) => channel === 'assistant'

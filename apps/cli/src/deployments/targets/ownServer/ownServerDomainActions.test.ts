@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -19,7 +20,30 @@ import { createDeploymentProviderDomainSettlementForHost } from '../contributedD
 
 const unexpected = async (): Promise<never> => { throw new Error('Provider Domain retirement must not reach this port'); };
 
-it('saves the private address of an app with the HTTPS port Tailscale serves it on', async () => {
+const domainSettlementScenarios = ['saved', 'rolled back', 'ambiguous timeout'] as const;
+type DomainSettlementScenario = typeof domainSettlementScenarios[number];
+
+function domainSettlementResponse(scenario: DomainSettlementScenario, saved: unknown) {
+    return scenario === 'saved' ? { status: 200, data: saved } : {
+        status: 503,
+        data: { error: 'database_transaction_timeout', statusCode: 503,
+            ...(scenario === 'rolled back' ? { transactionOutcome: 'rolled_back' } : {}) },
+    };
+}
+
+function expectDomainSettlementRefusal(result: unknown, scenario: Exclude<DomainSettlementScenario, 'saved'>) {
+    expect(result).toMatchObject({ ok: false, effectAttempted: true,
+        errorCode: scenario === 'rolled back' ? 'database_transaction_timeout' : 'outcome_unknown',
+        failureCause: { phase: 'home.database.transaction', errorCode: 'database_transaction_timeout', httpStatus: 503 },
+        details: { environmentId: 'environment', domainId: 'domain' } });
+    if (scenario === 'rolled back') {
+        expect(result).toMatchObject({ details: { requiredFact: 'transaction_commit', remedy: expect.stringMatching(/retry|try again/i) } });
+    } else {
+        expect(result).not.toMatchObject({ details: { remedy: expect.stringMatching(/retry|try again/i) } });
+    }
+}
+
+it.each(domainSettlementScenarios)('settles the Tailscale HTTPS address through the provider transition: %s', async scenario => {
     const reference = { contentArtifactId: 'domain-content', contentHeaderVersion: 1, contentBodyVersion: 1 };
     const machine = { machineId: 'machine', installationId: 'installed' };
     const provider = { kind: 'builtin' as const, id: 'tailscaleServe' as const };
@@ -34,8 +58,8 @@ it('saves the private address of an app with the HTTPS port Tailscale serves it 
     const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
         installationId: machine.installationId, publicKey: Buffer.alloc(32).toString('base64url'),
         privateKey: Buffer.alloc(64, 7).toString('base64url'), createdAt: 1 });
-    const transition = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200,
-        data: { ok: true, environmentId: 'environment', revision: 1, domain: { ...domain, state: 'active', revision: 2 } } });
+    const transition = vi.spyOn(axios, 'request').mockResolvedValue(domainSettlementResponse(scenario,
+        { ok: true, environmentId: 'environment', revision: 1, domain: { ...domain, state: 'active', revision: 2 } }));
     let saved: Record<string, unknown> | undefined;
     const settleProviderDomain = createDeploymentProviderDomainSettlementForHost({ machineId: machine.machineId,
         serverHttpBaseUrl: 'https://home.test', headers: async () => ({}), artifacts: { readForUpdate: async () => ({ artifact,
@@ -53,14 +77,16 @@ it('saves the private address of an app with the HTTPS port Tailscale serves it 
             dispatch: async () => ({ kind: 'ready', route: { provider, url: 'https://home.tailnet.ts.net:24430',
                 audience: 'tailnet', testOnly: false } }),
         });
-        expect(await actions('deployments.domains.verify', { serverId: 'home', environmentId: 'environment', domainId: 'domain',
-            expectedRevision: 1, expectedDomainRevision: 1, requestKey: 'verify' }, {})).toMatchObject({ ok: true, domain: { state: 'active' } });
+        const result = await actions('deployments.domains.verify', { serverId: 'home', environmentId: 'environment', domainId: 'domain',
+            expectedRevision: 1, expectedDomainRevision: 1, requestKey: 'verify' }, {});
+        if (scenario === 'saved') expect(result).toMatchObject({ ok: true, domain: { state: 'active' } });
+        else expectDomainSettlementRefusal(result, scenario);
         expect(DeploymentDomainContentV1Schema.parse(saved)).toMatchObject({ hostname: 'home.tailnet.ts.net:24430',
             providerObservation: { state: 'active' }, temporaryProviderObservation: { audience: 'tailnet' } });
     } finally { transition.mockRestore(); installation.mockRestore(); }
 });
 
-it('returns native DNS operands from attached Verify outside the Home transition and header', async () => {
+it.each(domainSettlementScenarios)('settles native Verify and keeps DNS operands out of the Home transition: %s', async scenario => {
     const content = { contentArtifactId: 'domain-content', contentHeaderVersion: 1, contentBodyVersion: 1 };
     const input = { serverId: 'home', environmentId: 'environment', domainId: 'domain',
         expectedRevision: 1, expectedDomainRevision: 1, requestKey: 'verify' };
@@ -78,7 +104,7 @@ it('returns native DNS operands from attached Verify outside the Home transition
         const body = DeploymentDomainTransitionInputV1Schema.parse(request?.data);
         expect(body.observations[0]).toMatchObject({ capture, state: 'warning' });
         expect(JSON.stringify(body)).not.toMatch(/93\.184\.216\.34|192\.0\.2\.1/);
-        return { status: 200, data: { ok: true, environmentId: input.environmentId, revision: 1, domain: settled } };
+        return domainSettlementResponse(scenario, { ok: true, environmentId: input.environmentId, revision: 1, domain: settled });
     });
     try {
         const actions = createOwnServerDomainActions({ serverId: input.serverId, machineId: 'machine',
@@ -96,7 +122,9 @@ it('returns native DNS operands from attached Verify outside the Home transition
                     proof: { version: 1, algorithm: 'ed25519', signature: Buffer.alloc(64).toString('base64url') } };
             },
         });
-        expect(await actions('deployments.domains.verify', input, {})).toMatchObject({ ok: true, domain: settled, dnsComparison });
+        const result = await actions('deployments.domains.verify', input, {});
+        if (scenario === 'saved') expect(result).toMatchObject({ ok: true, domain: settled, dnsComparison });
+        else expectDomainSettlementRefusal(result, scenario);
         expect(transition).toHaveBeenCalledOnce();
     } finally { transition.mockRestore(); }
 });
@@ -156,7 +184,7 @@ describe('Environment Domain retirement', () => {
         else expect(result).toBeNull();
     });
 
-    it.each([false, true])('leaves another target Link Domain untouched except whole Environment removal: %s', async removeEnvironment => {
+    it.each([false, true])('automatically retires an earlier saved Domain on another target Link only for whole Environment removal: %s', async removeEnvironment => {
         const artifactId = 'runtime-domain-content';
         const domain = DeploymentDomainHeaderV1Schema.parse({ v: 1, id: 'runtime-domain', environmentId: 'environment',
             targetLinkId: 'runtime-link', revision: 1, state: 'active', contentArtifactId: artifactId,
@@ -168,7 +196,7 @@ describe('Environment Domain retirement', () => {
             storage: async actionId => actionId === 'deployments.domains.list'
                 ? { ok: true, environmentId: 'environment', revision: 1, domains: [domain], nextCursor: null }
                 : unexpected(),
-            open: async () => ({ artifactId, revision: { headerVersion: 1, bodyVersion: 1 },
+            open: async () => ({ artifactId, encryptionMode: 'e2ee' as const, access: 'owner' as const, revision: { headerVersion: 1, bodyVersion: 1 },
                 header: { kind: 'deployment-domain.v1', title: 'app.example.test' },
                 body: JSON.stringify({ hostname: 'app.example.test', target: { kind: 'provider' } }) }),
             retireProviderDomain: async ({ domain: selected }) => { retired.push(selected.id);
@@ -177,7 +205,7 @@ describe('Environment Domain retirement', () => {
             readReceipt: unexpected, readInstallation: unexpected, createContent: unexpected,
             persistPreparedContent: unexpected, headers: unexpected });
         expect(await actions.retireEnvironment({ environmentId: 'environment', targetLinkId: 'data-link', ...(removeEnvironment ? { removeEnvironment: true } : {}),
-            expectedRevision: 1, requestKey: 'delete-project' }, {})).toBeNull();
+            expectedRevision: 1, requestKey: 'delete-project' }, { authority: 'account_automation' })).toBeNull();
         expect(retired).toEqual(removeEnvironment ? [domain.id] : []);
     });
 
@@ -279,7 +307,8 @@ it.each([DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, 'deployments.domains.verify'] as co
 
 it('publishes only the maintenance toggle and returns a refused Domain body as a typed outcome', async () => {
     const detail = createDeploymentEnvironmentDetailV1();
-    const { id: environmentId, serverId, controllerMachineId: machineId, revision, createdByAccountId: accountId } = detail.environment;
+    const { id: environmentId, serverId, controllerMachineId: machineId, revision } = detail.environment;
+    const accountId = 'owner';
     const link = detail.targetLinks[0]!.targetLink;
     const [member] = link.members;
     if (!member) throw new Error('Expected an installed member');
@@ -339,7 +368,7 @@ it('publishes only the maintenance toggle and returns a refused Domain body as a
     const result = await executor.execute('deployments.environments.maintenance.set',
         { serverId, environmentId, enabled: false }, {
             serverId, runtimeAccountId: accountId, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-            actionRequestId: 'turn-off-maintenance',
+            actionRequestId: 'turn-off-maintenance', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }),
             async executeOrdinaryChildAction(actionId, raw, options) {
                 expect(actionId).toBe(DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1);
                 const input = DeploymentActionInputSchemasV1[DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1].parse(raw);
@@ -496,8 +525,10 @@ describe('ownServer domain fan-out cost contracts', () => {
             .toEqual(['app-1.example.test', 'app-2.example.test', 'app-3.example.test']);
     });
 
-    it('reuses loaded environment across multiple Cloudflare domains in retireEnvironment', async () => {
+    // An app's own Domain is removed from its saved placement; only a Cloudflare tunnel needs the Environment, read once.
+    it.each([{ route: 'cloudflare', reads: 1 }, { route: 'own', reads: 0 }] as const)('retires every $route Domain of an Environment', async ({ route, reads }) => {
         const { environment, link, domains, contents } = createCloudflareEnvironmentAndDomains(2);
+        if (route === 'own') for (const [id, { cloudflarePreparation: _preparation, ingress: _ingress, ...content }] of contents) contents.set(id, content);
         const serverId = environment.environment.serverId;
         const machineId = environment.environment.controllerMachineId;
         let readEnvCalls = 0;
@@ -507,7 +538,7 @@ describe('ownServer domain fan-out cost contracts', () => {
                 desired: false, listener: 'privateOrigin' as const, dockerEngineId: 'engine',
                 content: { contentArtifactId: d.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 },
                 placement: {
-                    serverId, accountId: environment.environment.createdByAccountId,
+                    serverId, accountId: 'owner',
                     environmentId: environment.environment.id, targetLinkId: link.id, domainId: d.id,
                     machineId, installationId: 'inst-1', requestId: 'req-1',
                     actionOperationId: 'op-1', nativeServer: 'privateOrigin',
@@ -556,7 +587,7 @@ describe('ownServer domain fan-out cost contracts', () => {
                 },
             });
             expect(res).toBeNull();
-            expect(readEnvCalls).toBe(1);
+            expect(readEnvCalls).toBe(reads);
         } finally { transition.mockRestore(); }
     });
 
@@ -668,7 +699,7 @@ describe('ownServer domain fan-out cost contracts', () => {
             v: 1, id: 'domain-telemetry-stale', environmentId: environment.environment.id, targetLinkId: link.id,
             revision: 4, state: 'active', contentArtifactId: 'art-telemetry-stale', contentHeaderVersion: 1, contentBodyVersion: 1,
             createdByAccountId: environment.environment.createdByAccountId, createdAtMs: 1, updatedAtMs: 1,
-            placements: [{ placement: { serverId: environment.environment.serverId, accountId: environment.environment.createdByAccountId,
+            placements: [{ placement: { serverId: environment.environment.serverId, accountId: 'owner',
                 environmentId: environment.environment.id, targetLinkId: link.id, domainId: 'domain-telemetry-stale',
                 machineId: controllerMachineId, installationId: 'inst-1', actionOperationId: 'op-0', requestId: 'req-0',
                 nativeServer: 'privateOrigin' }, content: { contentArtifactId: 'art-telemetry-stale', contentHeaderVersion: 1, contentBodyVersion: 1 },
@@ -678,7 +709,7 @@ describe('ownServer domain fan-out cost contracts', () => {
             v: 1, id: 'domain-telemetry-current', environmentId: environment.environment.id, targetLinkId: link.id,
             revision: 3, state: 'active', contentArtifactId: 'art-telemetry-current', contentHeaderVersion: 1, contentBodyVersion: 1,
             createdByAccountId: environment.environment.createdByAccountId, createdAtMs: 1, updatedAtMs: 1,
-            placements: [{ placement: { serverId: environment.environment.serverId, accountId: environment.environment.createdByAccountId,
+            placements: [{ placement: { serverId: environment.environment.serverId, accountId: 'owner',
                 environmentId: environment.environment.id, targetLinkId: link.id, domainId: 'domain-telemetry-current',
                 machineId: controllerMachineId, installationId: 'inst-1', actionOperationId: 'op-0', requestId: 'req-0',
                 nativeServer: 'privateOrigin' }, content: { contentArtifactId: 'art-telemetry-current', contentHeaderVersion: 1, contentBodyVersion: 1 },
@@ -718,7 +749,7 @@ describe('ownServer domain fan-out cost contracts', () => {
                     addedDomains.push(input);
                     return { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision + 1,
                         domain: { ...staleTelemetryDomain, revision: 5, state: 'pending',
-                            placements: [{ placement: { serverId: environment.environment.serverId, accountId: environment.environment.createdByAccountId,
+                            placements: [{ placement: { serverId: environment.environment.serverId, accountId: 'owner',
                                 environmentId: environment.environment.id, targetLinkId: link.id, domainId: staleTelemetryDomain.id,
                                 machineId: controllerMachineId, installationId: 'inst-1', actionOperationId: 'op-1', requestId: 'req-1',
                                 nativeServer: 'privateOrigin' }, content: { contentArtifactId: 'art-telemetry-stale', contentHeaderVersion: 1, contentBodyVersion: 1 },
@@ -756,8 +787,8 @@ describe('ownServer domain fan-out cost contracts', () => {
         const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'move-reconcile-1',
             target: { kind: 'machine', machineId: controllerMachineId }, input: { environmentId: environment.environment.id } });
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'tok', binding: {
-            serverIdentityId: environment.environment.serverId, accountId: environment.environment.createdByAccountId,
-            custodianAccountId: environment.environment.createdByAccountId, authentication: { kind: 'account', tokenEpoch: 0 },
+            serverIdentityId: environment.environment.serverId, accountId: 'owner',
+            custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
             machineId: controllerMachineId, installationId: 'inst-1', actionId: 'deployments.deploy',
             requestId: envelope.requestId, target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
         } });
@@ -782,7 +813,8 @@ describe('ownServer domain fan-out cost contracts', () => {
 
 it('settles a protected direct probe binding when reconciling an already active ordinary Domain', async () => {
     const environment = createDeploymentEnvironmentDetailV1();
-    const { id: environmentId, serverId, createdByAccountId: accountId, controllerMachineId: machineId } = environment.environment;
+    const { id: environmentId, serverId, controllerMachineId: machineId } = environment.environment;
+    const accountId = 'owner';
     const link = environment.targetLinks[0]!.targetLink;
     const member = link.members[0]!;
     const reference = { contentArtifactId: 'legacy-domain-content', contentHeaderVersion: 1, contentBodyVersion: 1 };

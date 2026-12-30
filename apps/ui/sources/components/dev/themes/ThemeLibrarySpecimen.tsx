@@ -181,7 +181,7 @@ function LibraryScene(props: Readonly<{ scene: string }>) {
     mode,
     selectedKey: selected[mode],
     tiles,
-    hasOwnThemes: !empty,
+    showOwnThemesEmpty: empty,
     ...(props.scene === 'E3'
       ? { facts: [{ kind: 'partial' as const, name: 'Notebook', requiresAppVersion: '0.3.4', onUpdate: NOOP }] }
       : {}),
@@ -277,7 +277,7 @@ function EditorScene(props: Readonly<{ scene: string }>) {
         { key: 'inUse', text: 'In use' },
       ],
       mark: preview,
-      save: { disabled: false, onPress: NOOP },
+      save: { disabled: false, onPress: async () => {} },
       onShare: NOOP,
       menu: [
         { id: 'duplicate', title: 'Duplicate', onSelect: NOOP },

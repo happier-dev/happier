@@ -44,6 +44,7 @@ import { ACTION_OPERATION_RPC_METHODS_V2, ACTION_OPERATION_REVISION_EPHEMERAL_EV
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -303,7 +304,7 @@ it.each([false, true])('continues normal UI Create confirmation without a review
         ...(deploymentPreparationAdmission ? { deploymentPreparationAdmission } : {}),
         managedContinuation: { ...request.managedContinuation, controller: enrolled.controller,
           acquireRequestEnvelopeDigest: root.binding.requestEnvelopeDigest } } });
-      const result = await installation.run(guestInstallation, () => executeExternalAction({ actionId: childAction, envelope: request.envelope, executionAuthorization: child,
+      const result = await installation.run(guestInstallation, () => executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: childAction, envelope: request.envelope, executionAuthorization: child,
         principal: { accountId: 'requester', authority: 'present_user', authentication: { kind: 'account', tokenEpoch: 0 } },
         currentMachineId: 'guest', currentAccountId: 'requester', currentServerId: serverId, currentServerHttpBaseUrl: serverUrl,
         currentInstallationId: 'guest-installation', externalActionMachineRequestPrivateKey: guestKeys.secretKey,

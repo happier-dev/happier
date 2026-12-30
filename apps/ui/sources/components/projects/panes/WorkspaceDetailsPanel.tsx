@@ -33,10 +33,11 @@ import {
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { resolvePluginUiRuntimeFormFactor } from '@/components/appShell/panes/layout/resolveMultiPaneDeviceType';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { useWorkspaceRefs, useWorkspaceReviewCommentsDrafts } from '@/sync/domains/state/storage';
+import { useWorkspaceReviewCommentsDrafts } from '@/sync/domains/state/storage';
 import type { LocalServiceLauncherState } from '@/sync/domains/local/services/launch';
 import type { PluginBrowserProjectionModel } from '@/sync/domains/plugins/browser/targets';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
+import { useProjectCheckoutWorkspaceRefs } from '../detail/useWorkspaceRefById';
 import { resolveProjectCheckoutWorkspaceRef, resolveWorkspaceRefByAddress } from '@/sync/domains/workspaces/workspaceRefs';
 import { projectWorkspaceRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -113,7 +114,7 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
     const deviceType = useDeviceType();
     const requestClose = props.onRequestClose ?? pane.closeDetails;
     const effectiveRootPath = props.activeRootPath ?? props.workspaceRef.rootPath;
-    const workspaceRefs = useWorkspaceRefs();
+    const workspaceRefs = useProjectCheckoutWorkspaceRefs();
     const selectedWorkspaceRef = React.useMemo(() => {
         if (effectiveRootPath === props.workspaceRef.rootPath) return props.workspaceRef;
         return resolveProjectCheckoutWorkspaceRef(Array.isArray(workspaceRefs) ? workspaceRefs : [], props.workspaceRef, effectiveRootPath);
@@ -166,7 +167,7 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
     const workspaceScope = filesController.workspaceScope;
 
     const workspaceCacheKey = React.useMemo(() => buildWorkspaceCacheKey(workspaceScope), [workspaceScope]);
-    const resolveTabPresentation = useWorkspaceFileWriteTabPresentation(workspaceScope);
+    const resolveTabPresentation = useWorkspaceFileWriteTabPresentation(workspaceScope, null, props.workspaceRef.rootPath);
     const workspaceReviewCommentDrafts = useWorkspaceReviewCommentsDrafts(workspaceScope);
     const hasWorkspaceReviewCommentDrafts = workspaceReviewCommentDrafts.length > 0;
 
@@ -274,6 +275,7 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
         openTab: pane.openDetailsTab,
         openOverlay: pane.openDetailsOverlay,
         closeTab: pane.closeDetailsTab,
+        focusTab: pane.setActiveDetailsTab,
         pinTab: pane.pinDetailsTab,
         unpinTab: pane.unpinDetailsTab,
         replaceTab: pane.replaceDetailsTab,
@@ -283,6 +285,7 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
         pane.openDetailsTab,
         pane.pinDetailsTab,
         pane.replaceDetailsTab,
+        pane.setActiveDetailsTab,
         pane.unpinDetailsTab,
     ]);
 
@@ -356,12 +359,16 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
         workspaceScope,
     ]);
 
-    const renderTabContent = React.useCallback((tab: DetailsTabState) => {
+    const renderTabContent = React.useCallback((
+        tab: DetailsTabState,
+        presentation: Readonly<{ active: boolean }>,
+    ) => {
         return (
             <DetailsSurfaceHost paneScopeId={props.scopeId}
                 tab={tab}
                 scope={detailsSurfaceScope}
                 region="details"
+                active={presentation.active}
                 renderers={detailsSurfaceRenderers}
                 callbacks={detailsSurfaceCallbacks}
             />
@@ -419,6 +426,7 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
                 {deviceType !== 'phone' ? (
                     <BrowserSurfaceOpenButton
                         onPress={openBrowserLaunchpadTab}
+                        serverId={props.workspaceRef.serverId}
                         size={34}
                         testID="workspace-details-open-browser"
                     />
@@ -507,7 +515,7 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
         });
     }, [effectiveRootPath, props.activeWorktreeId, props.scopeId, props.workspaceRef.id, props.workspaceRef.serverId, props.workspaceRef.rootPath]);
 
-    if (props.destinationTab !== undefined) return props.destinationTab ? renderTabContent(props.destinationTab) : renderEmptyState();
+    if (props.destinationTab !== undefined) return props.destinationTab ? renderTabContent(props.destinationTab, { active: true }) : renderEmptyState();
 
     return (
         <DetailsSplitWorkspace

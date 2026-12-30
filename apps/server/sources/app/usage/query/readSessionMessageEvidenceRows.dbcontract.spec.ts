@@ -20,6 +20,37 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('plaintext Usag
     });
     afterAll(shutdownDbClient);
 
+    it('projects executed calls and results while excluding permission transcript records', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        try {
+            const session = await db.session.create({ data: {
+                accountId: account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain',
+            } });
+            await db.sessionMessage.createMany({ data: [
+                { recordType: 'acp', data: { type: 'tool-call', callId: 'pending', name: 'Task',
+                    permission: { id: 'pending', status: 'pending' } } },
+                { recordType: 'codex', data: { type: 'tool-call', callId: 'denied', name: 'Task',
+                    permission: { id: 'denied', status: 'denied' } } },
+                { recordType: 'acp', data: { type: 'tool-call', callId: 'task', name: 'Task' } },
+                { recordType: 'acp', data: { type: 'tool-result', callId: 'task', output: {} } },
+            ].map(({ recordType, data }, index) => ({ sessionId: session.id, seq: index + 1,
+                content: { t: 'plain', v: { role: 'agent', content: { type: recordType, agentId: 'claude', data } } },
+            })) });
+            const rows = await inReadSnapshot(tx => readSessionMessageEvidenceRowsInTx(tx,
+                [{ id: session.id, maximumSeq: null }], USAGE_COLLABORATION_TOOL_LEAF_KEYS));
+            const tools = rows.flatMap(row => {
+                const projection = readUsageSessionMessageProjection({ ...row, createdAt: Number(row.createdAt) });
+                if (!projection) throw new Error('Expected valid plaintext evidence');
+                return projection.tools.map(({ kind, id }) => [kind, id]);
+            });
+            expect(tools).toEqual([['result', 'task'], ['call', 'task']]);
+        } finally {
+            await db.sessionMessage.deleteMany({ where: { session: { accountId: account.id } } });
+            await db.session.deleteMany({ where: { accountId: account.id } });
+            await db.account.delete({ where: { id: account.id } });
+        }
+    });
+
     it('preserves long plaintext transcript evidence while eliminating inert projection rows', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         try {

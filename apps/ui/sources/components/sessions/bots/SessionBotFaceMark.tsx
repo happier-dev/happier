@@ -125,6 +125,7 @@ export const SessionBotFaceMark = React.memo(function SessionBotFaceMark(
     /** The face's motion at this surface (`SessionBotFace`'s), e.g. the header's hover perk. */
     motion?: React.ComponentProps<typeof SessionBotFace>['motion'];
     testID?: string;
+    wearAnchorRef?: React.RefObject<View | null>;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -151,6 +152,20 @@ export const SessionBotFaceMark = React.memo(function SessionBotFaceMark(
     editor.change(applyBotFacePickerGesture(shown.current.face, shown.current.seed, { kind: 'pet', pet }));
     setOpen(true);
   });
+  const picker = (
+    <BotFacePicker
+      open={open}
+      anchorRef={props.wearAnchorRef ?? anchorRef}
+      onRequestClose={() => setOpen(false)}
+      seed={editor.shown.seed}
+      face={editor.shown.face}
+      onChange={editor.change}
+      status={editor.status}
+      onAskForShape={askForShape}
+    />
+  );
+  if (props.wearAnchorRef) return picker;
+
   return (
     <View ref={anchorRef} collapsable={false}>
       <HappierPressable
@@ -182,16 +197,7 @@ export const SessionBotFaceMark = React.memo(function SessionBotFaceMark(
         onOpenChange={setMenuOpen}
         onChangeFace={() => setOpen(true)}
       /> : null}
-      <BotFacePicker
-        open={open}
-        anchorRef={anchorRef}
-        onRequestClose={() => setOpen(false)}
-        seed={editor.shown.seed}
-        face={editor.shown.face}
-        onChange={editor.change}
-        status={editor.status}
-        onAskForShape={askForShape}
-      />
+      {picker}
     </View>
   );
 });

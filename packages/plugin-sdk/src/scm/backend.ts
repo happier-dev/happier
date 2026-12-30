@@ -383,6 +383,8 @@ export type WorkspaceCheckoutCreationRequest = Readonly<{
     displayName: string;
     baseRef: string | null;
     branchMode: 'new' | 'existing';
+    /** For a new checkout at its default path, first try this name if its branch and folder are free. */
+    preferredDisplayName?: string;
 }>;
 
 export type WorkspaceCheckoutCreationResult = Readonly<{
@@ -409,12 +411,7 @@ export type WorkspaceCheckoutMaterializationResult = Readonly<{
     worktreeInclude?: Extract<ScmWorktreeCreateResponse, { success: true }>['worktreeInclude'];
 }>;
 
-export type WorkspaceCheckoutRealizationRequest = Readonly<{
-    kind: CreatableWorkspaceCheckoutKind;
-    sourcePath: string;
-    displayName: string;
-    baseRef: string | null;
-    branchMode: 'new' | 'existing';
+export type WorkspaceCheckoutRealizationRequest = WorkspaceCheckoutCreationRequest & Readonly<{
     targetPath: string | null;
 }>;
 
@@ -429,6 +426,8 @@ export type WorkspaceCheckoutRealizationResult = Readonly<{
 export type WorkspaceTransferEntry = Readonly<{
     relativePath: string;
     sourcePath: string;
+    /** Backend-generated checkout data rather than a path selected from the project. */
+    generatedArtifact?: true;
 }>;
 
 export type WorkspaceTransferMetadata = Readonly<Record<string, unknown>>;
@@ -449,6 +448,8 @@ export type WorkspaceTransferResult = Readonly<{
     entries: readonly WorkspaceTransferEntry[];
     /** Exact omitted file paths, including supplied baseline candidates that remain Git-ignored. */
     excludedPaths?: readonly string[];
+    /** The selected project content was empty after the backend skipped unreadable paths. */
+    emptyAfterUnreadableSkips?: true;
     metadata?: WorkspaceTransferMetadata | null;
 }>;
 
@@ -651,6 +652,11 @@ export type WorkspaceIntegrationHandlers = Readonly<{
     ) => PortableWorkspacePathClassification;
 }>;
 
+export type BackendRuntimeWorktreesEnrichmentResponse = ScmWorktreesEnrichmentResponse & Readonly<{
+    /** Host only: registered checkouts confirmed missing during the retention read. */
+    gitMissingWorktreePaths?: readonly string[];
+}>;
+
 export type BackendRuntimeHandlers = Readonly<{
     detection?: Readonly<{
         /** Retained-worktree inspection may resolve an orphan to its live repository anchor. */
@@ -671,7 +677,7 @@ export type BackendRuntimeHandlers = Readonly<{
                 /** Host only: statuses already read with `GIT_WORKTREE_CHANGES_STATUS_ARGS`, by requested path. */
                 gitWorktreeChangeStatuses?: ReadonlyMap<string, string>;
             }>
-        ) => Promise<ScmWorktreesEnrichmentResponse> | ScmWorktreesEnrichmentResponse;
+        ) => Promise<BackendRuntimeWorktreesEnrichmentResponse> | BackendRuntimeWorktreesEnrichmentResponse;
         diffFile?: (
             input: BackendRuntimeHandlerInput<ScmDiffFileRequest>
         ) => Promise<ScmDiffFileResponse> | ScmDiffFileResponse;
@@ -679,7 +685,10 @@ export type BackendRuntimeHandlers = Readonly<{
             input: BackendRuntimeHandlerInput<ScmBlameFileRequest>
         ) => Promise<ScmBlameFileResponse> | ScmBlameFileResponse;
         fileAtRevision?: (
-            input: BackendRuntimeHandlerInput<ScmFileAtRevisionRequest>
+            input: BackendRuntimeHandlerInput<ScmFileAtRevisionRequest> & Readonly<{
+                /** Host-selected demand for a pinned commit, using the active repository transport. */
+                fetchMissingCommit?: true;
+            }>
         ) => Promise<ScmFileAtRevisionResponse> | ScmFileAtRevisionResponse;
         diffCommit?: (
             input: BackendRuntimeHandlerInput<ScmDiffCommitRequest>
@@ -895,7 +904,7 @@ export type BackendRuntimeServices = Readonly<{
     runCommand(input: BackendCommandRunInput): Promise<BackendCommandRunResult>;
     /** Optional operation: a buffered-only host cannot silently satisfy a streamed read. */
     runCommandStreaming?(input: BackendCommandStreamInput): Promise<BackendCommandRunResult>;
-    /** Feed Git output to `git patch-id --stable` at the admitted workspace placement. */
+    /** Feed Git output to `git patch-id --verbatim` at the admitted workspace placement. */
     runGitPatchId?(input: BackendCommandRunInput): Promise<BackendCommandRunResult>;
     /** Host OS boundary: same-volume rename with no replacement, fenced to the reviewed source identity. */
     renamePathNoReplace?(input: Readonly<{ sourcePath: string; targetPath: string;
@@ -916,6 +925,7 @@ export {
     ScmBackendContributionSchema,
     createScmCapabilitiesFromBackendCapabilities,
     mapGitScmErrorCode,
+    readGitScmSshFailure,
     mapSaplingScmErrorCode,
     supportedCapability,
     unsupportedCapability,

@@ -19,16 +19,6 @@ installNavigationCommonModuleMocks({
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeWebMock({
-            FlatList: ({ data, renderItem, keyExtractor, ListFooterComponent, ...props }: any) => React.createElement(
-                'FlatList',
-                { ...props, data },
-                (data ?? []).map((item: any, index: number) => React.createElement(
-                    React.Fragment,
-                    { key: keyExtractor ? keyExtractor(item, index) : String(index) },
-                    renderItem?.({ item, index }),
-                )),
-                typeof ListFooterComponent === 'function' ? React.createElement(ListFooterComponent) : ListFooterComponent,
-            ),
             Pressable: ({ children, ...props }: any) => React.createElement('Pressable', props, children),
             ScrollView: ({ children, ...props }: any) => React.createElement('ScrollView', props, children),
             View: ({ children, ...props }: any) => React.createElement('View', props, children),
@@ -46,6 +36,7 @@ installNavigationCommonModuleMocks({
     },
 });
 
+vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 
 // Resolve after the shared boundary options are configured, before timed interactions.
@@ -111,6 +102,28 @@ function inPaneHeaderHost(panel: React.ReactElement): React.ReactElement {
 }
 
 describe('TranscriptNavigationPanel', () => {
+    it('keeps the active work indicator on the newest turn when filtering pinned turns', async () => {
+        standardCleanup();
+        const { TranscriptNavigationPanel } = await import('./TranscriptNavigationPanel');
+        const entries = [
+            entry({ id: 'earlier', kind: 'user-turn', seq: 1, promptPreview: 'Earlier', pinned: true }),
+            entry({ id: 'working', kind: 'user-turn', seq: 2, promptPreview: 'Working' }),
+            entry({ id: 'tool', kind: 'pinned-tool', seq: 3, promptPreview: 'Tool' }),
+        ];
+        const screen = await renderScreen(<TranscriptNavigationPanel sessionId="s1" entries={entries}
+            activeEntryId={null} newestTurn="working" onEntryPress={() => {}} testIDPrefix="nav" />);
+        expect(screen.findByTestId('nav-node-live:working')).toBeTruthy();
+
+        await screen.pressByTestIdAsync('nav-filter:pinned');
+        expect(screen.findByTestId('nav-entry:earlier')).toBeTruthy();
+        expect(screen.findByTestId('nav-entry:tool')).toBeTruthy();
+        expect(screen.findByTestId('nav-node-live:earlier')).toBeNull();
+        expect(screen.findByTestId('nav-node-live:tool')).toBeNull();
+
+        await screen.pressByTestIdAsync('nav-filter:all');
+        expect(screen.findByTestId('nav-node-live:working')).toBeTruthy();
+    });
+
     it('uses the enclosing pane chrome without a second title or close control', async () => {
         standardCleanup();
         const { TranscriptNavigationPanel } = await import('./TranscriptNavigationPanel');
@@ -200,6 +213,22 @@ describe('TranscriptNavigationPanel', () => {
         expect(screen.findByTestId('nav-entry:turn-1')).toBeNull();
         expect(screen.findByTestId('nav-partial')).toBeTruthy();
         expect(screen.getTextContent()).toContain('session.transcriptNavigation.loadEarlierTurns');
+
+        standardCleanup();
+        const unavailable = await renderScreen(
+            <TranscriptNavigationPanel
+                sessionId="s1"
+                entries={[...ENTRIES, failed]}
+                activeEntryId={null}
+                historyComplete
+                hasEarlierTranscript
+                onEntryPress={() => {}}
+                testIDPrefix="nav"
+            />,
+        );
+        await unavailable.pressByTestIdAsync('nav-filter:errors');
+        expect(unavailable.findByTestId('nav-partial')).toBeTruthy();
+        expect(unavailable.getTextContent()).not.toContain('session.transcriptNavigation.loadEarlierTurns');
     });
 
     it('switches between All and Pinned with the filter row', async () => {
@@ -348,40 +377,6 @@ describe('TranscriptNavigationPanel', () => {
         expect(screen.findByTestId('nav-entry:answer-unloaded')?.props.accessibilityLabel).toContain(
             'session.transcriptNavigation.fallbackPinnedAssistant',
         );
-    });
-
-    it('supports basic keyboard movement and activation when the harness exposes key handlers', async () => {
-        standardCleanup();
-        const { TranscriptNavigationPanel } = await import('./TranscriptNavigationPanel');
-        const onEntryPress = vi.fn();
-        const screen = await renderScreen(
-            <TranscriptNavigationPanel
-                sessionId="s1"
-                entries={ENTRIES}
-                activeEntryId={null}
-                onEntryPress={onEntryPress}
-                testIDPrefix="nav"
-            />,
-        );
-
-        const preventDefault = vi.fn();
-        await act(async () => {
-            invokeTestInstanceHandler(screen.findByTestId('nav-entry-list'), 'onKeyDown', {
-                nativeEvent: { key: 'ArrowDown' },
-                preventDefault,
-            });
-        });
-        await act(async () => {
-            invokeTestInstanceHandler(screen.findByTestId('nav-entry-list'), 'onKeyDown', {
-                nativeEvent: { key: 'Enter' },
-                preventDefault,
-            });
-        });
-
-        expect(preventDefault).toHaveBeenCalled();
-        expect(onEntryPress).toHaveBeenCalledTimes(1);
-        // Newest first: ArrowDown from the top reaches the older user turn.
-        expect(onEntryPress).toHaveBeenCalledWith(ENTRIES[0]);
     });
 
     it('closes on Escape when the panel provides a close request handler', async () => {

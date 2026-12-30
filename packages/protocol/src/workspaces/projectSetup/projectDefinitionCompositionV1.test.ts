@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveProjectDefinitionV1 } from './projectDefinitionCompositionV1.js';
+import { ProjectEffectiveDefinitionV1Schema, projectSharedSetupChangeRowsV1, resolveProjectDefinitionV1 } from './projectDefinitionCompositionV1.js';
 import { ProjectManifestV1Schema, type ProjectManifestV1 } from './projectManifestV1.js';
 
 const command = (command: string) => ({ kind: 'command' as const, command });
@@ -54,6 +54,20 @@ describe('effective Project definition', () => {
     expect(() => resolveProjectDefinitionV1({ repositoryManifest, acceptedSharedSetup }))
       .toThrow(expect.objectContaining({ code: 'invalid_manifest' }));
   });
+  it('keeps the current definition and pending identity when only the prospective composition conflicts', () => {
+    const repositoryManifest = ProjectManifestV1Schema.parse({ version: 1, worktreePorts: { enabled: true, slots: 2 },
+      scripts: { test: { source: command('test') } },
+      services: { web: { source: command('web'), runtime: { primary: true } } } });
+    const manifest = ProjectManifestV1Schema.parse({ version: 1,
+      services: { api: { source: command('api'), runtime: { portSlot: 0 } } } });
+    const source = { id: 'source', name: 'Acme dev setup' };
+    const acceptedSharedSetup = { ...sharedBasis, manifest: { version: 1 as const, scripts: { run: { source: command('run') } } } };
+    expect(resolveProjectDefinitionV1({ repositoryManifest, acceptedSharedSetup,
+      pendingSharedSetup: { source, setup: sharedBasis, manifest } })).toEqual({
+      ...resolveProjectDefinitionV1({ repositoryManifest, acceptedSharedSetup }),
+      pendingSharedSetup: { source, setup: sharedBasis, summary: [] },
+    });
+  });
   it('projects an unaccepted Source setup without exposing its authored values', () => {
     const result = resolveProjectDefinitionV1({ repositoryManifest: null,
       pendingSharedSetup: {
@@ -85,6 +99,44 @@ describe('effective Project definition', () => {
   });
 
 });
+  it('reviews workspace memory changes only when they change the effective demand', () => {
+    const before = { bytes: 1024, basis: { kind: 'declared' as const } };
+    const after = { bytes: 2048, basis: { kind: 'declared' as const } };
+    const repositoryManifest: ProjectManifestV1 = { version: 1, workspace: { memoryDemand: before } };
+    const manifest: ProjectManifestV1 = { version: 1, workspace: { memoryDemand: after } };
+    const pendingSharedSetup = { source: { id: 'source', name: 'Acme dev setup' }, setup: sharedBasis, manifest };
+    const pending = resolveProjectDefinitionV1({ repositoryManifest, pendingSharedSetup });
+    const accepted = resolveProjectDefinitionV1({ repositoryManifest, acceptedSharedSetup: { ...sharedBasis, manifest } });
+    expect(projectSharedSetupChangeRowsV1(pending, accepted)).toMatchObject([
+      { entry: 'memory', op: 'changed', before: before.bytes, after: after.bytes, origin: {
+        before: { layer: 'repository' }, after: { layer: 'shared' },
+      } },
+    ]);
+    expect(ProjectEffectiveDefinitionV1Schema.parse(pending).pendingSharedSetup?.summary)
+      .toEqual([{ kind: 'workspaceMemory', count: 1 }]);
+    const setupOverrides: ProjectManifestV1 = { version: 1, workspace: { memoryDemand: before } };
+    const overridden = resolveProjectDefinitionV1({ repositoryManifest, setupOverrides, pendingSharedSetup });
+    const acceptedWithOverride = resolveProjectDefinitionV1({ repositoryManifest, setupOverrides,
+      acceptedSharedSetup: { ...sharedBasis, manifest } });
+    expect(projectSharedSetupChangeRowsV1(overridden, acceptedWithOverride)).toEqual([]);
+    expect(overridden.pendingSharedSetup?.summary).toEqual([]);
+  });
+  it.each(['declared demand', 'another measurement'] as const)('omits equal memory bytes compared with %s', (priorBasis) => {
+    const bytes = 4 * 1024 ** 3;
+    const operation = { serverId: 'home', machineId: 'machine', operationId: 'second' };
+    const repositoryManifest: ProjectManifestV1 = { version: 1, workspace: { memoryDemand: {
+      bytes, basis: priorBasis === 'declared demand' ? { kind: 'declared' }
+        : { kind: 'measured', operation: { ...operation, operationId: 'first' } },
+    } } };
+    const manifest: ProjectManifestV1 = { version: 1, workspace: { memoryDemand: {
+      bytes, basis: { kind: 'measured', operation },
+    } } };
+    const pendingSharedSetup = { source: { id: 'source', name: 'Acme dev setup' }, setup: sharedBasis, manifest };
+    const pending = resolveProjectDefinitionV1({ repositoryManifest, pendingSharedSetup });
+    const accepted = resolveProjectDefinitionV1({ repositoryManifest, acceptedSharedSetup: { ...sharedBasis, manifest } });
+    expect(projectSharedSetupChangeRowsV1(pending, accepted)).toEqual([]);
+    expect(pending.pendingSharedSetup?.summary).toEqual([]);
+  });
   it('counts what an unaccepted Source setup changes in the composed definition, as its review lists it', () => {
     // The repository already declares the variable and step the Source shares, and a personal change keeps the script.
     const repositoryManifest: ProjectManifestV1 = { version: 1, workspace: { setup: [command('pnpm install')] },

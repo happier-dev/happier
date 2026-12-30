@@ -20,6 +20,7 @@ import * as persistence from '@/persistence';
 import { registerFilesystemMutationActionHandlers } from '@/rpc/handlers/fileSystem/pathMutationHandlers';
 import { createDeploymentChildRequesterHarness } from '@/testkit/backends/deploymentChildRequesterHarness';
 import { createDaemonExternalActionExecution } from './execution';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 function unmounted<T>(name: string): T {
     const unavailable = () => { throw new Error(`Unexpected daemon capability: ${name}`); };
@@ -260,6 +261,7 @@ it('admits the signed Deployment archive copy through ApiMachineClient when loca
             requestShutdown() {},
         }, {
             externalActionIngressOwner: {
+                receivingCustody: testAccountActionCustody,
                 currentServerId: localProfileId,
                 executor: daemon,
                 resolveTarget: async () => ({ kind: 'machine', machineId }),

@@ -90,18 +90,18 @@ async function loadNetworkPage() {
     import('@/components/ui/panels/RetainedPanelSurface'), import('@/components/settings/machines/managed/ManagedMachineSections'),
   ]);
   const machine = createHydratedPlainMachineFixture({ id: observed.machineId, accountId: 'network-owner' });
-  function Page({ presented }: { presented: boolean }) {
+  function Page({ presented, refreshKey }: { presented: boolean; refreshKey: number }) {
     const managedEnrolled = useManagedEnrolledMachine({ serverId, enrolledMachineId: undefined });
     return createElement(MachinePageStateContext.Provider, { value: {
       target: { machine, machineId: machine.id, serverId, requestedServerId: serverId, activeServerId: serverId,
         machineName: 'Network Machine', machineSentenceName: 'Network Machine',
         isServerSwitching: false, isHydratingMachine: false, switchReady: true },
-      managedEnrolled, refreshKey: 0, reload: async () => {},
+      managedEnrolled, refreshKey, reload: async () => {},
     } }, createElement(RetainedPanelSurface, { isActive: presented, suspendWhenHidden: true, children:
       createElement(MachineSecurityTab, { serverId, machineId: machine.id, machineName: 'Network Machine', online: true,
         params: { id: 'security', page: 'network' }, setParams: () => {} }) }));
   }
-  return (presented: boolean) => createElement(Page, { presented });
+  return (presented: boolean, refreshKey = 0) => createElement(Page, { presented, refreshKey });
 }
 
 describe('M-P21E Network adapters through the real public Action owner', () => {
@@ -172,6 +172,46 @@ describe('M-P21E Network adapters through the real public Action owner', () => {
       actionOperationStore.reset();
       actionOperationPresentationCoordinator.reset();
     }
+  });
+
+  it.each([
+    { reply: 'lost', title: 'machineDetailPage.network.outcomeUnknown' },
+    { reply: 'refused', title: 'machineDetailPage.network.applyFailed' },
+  ] as const)('reports a $reply reply after sending Leave', async ({ reply, title }) => {
+    const { t } = await import('@/text');
+    const provider = { kind: 'builtin', id: 'tailscale' } as const;
+    const joined = MachineReachabilityInspectResultV1Schema.parse({ ...observed, observation: { ...observed.observation,
+      privateNetworks: [{ provider, networkIdentity: 'work', displayName: 'work', dnsName: null, state: 'ready',
+        addresses: ['100.101.7.12'], interfaceName: 'tailscale0', sourceRanges: [], magicDnsEnabled: false }],
+    } });
+    const inspect = 'machines.reachability.inspect';
+    const configure = 'machines.reachability.configure';
+    homes.answer(serverId, `/v1/actions/${inspect}`, { select: body => {
+      const request = readEnvelope(body);
+      const input = request.input as { change?: unknown };
+      const reviewed = input.change ? MachineReachabilityPlanV1Schema.parse({ ...plan, basis: { ...plan.basis, change: input.change } }) : undefined;
+      return { body: { v: 1, actionId: inspect, requestId: request.requestId, execution: { ok: true, result: { ...joined, plan: reviewed } } } };
+    } });
+    homes.answer(serverId, `/v1/actions/${configure}`, { select: body => {
+      const request = readEnvelope(body);
+      requests.push({ actionId: configure, ...request });
+      return reply === 'lost' ? { dispatchThenFail: true } : {
+        body: { v: 1, actionId: configure, requestId: request.requestId,
+          execution: { ok: false, errorCode: 'plan_changed', error: 'plan_changed', effectAttempted: false } },
+      };
+    } });
+    const page = await loadNetworkPage();
+    const screen = await renderScreen(page(true));
+    try {
+      const leave = 'machine-network-private-tailscale:work-leave';
+      await vi.waitFor(() => expect(screen.findHostByTestId(leave)).toBeTruthy());
+      await screen.pressByTestIdAsync(leave);
+      await vi.waitFor(() => expect(screen.findHostByTestId('machine-network-apply')).toBeTruthy());
+      await screen.pressByTestIdAsync('machine-network-apply');
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(t(title, { machine: 'Network Machine' })));
+      expect(screen.getTextContent()).toContain(t('common.refresh'));
+      expect(requests).toMatchObject([{ actionId: configure, input: { change: { kind: 'privateNetwork', intent: 'leave' } } }]);
+    } finally { await screen.unmount(); }
   });
 
   it('consumes effective service bindings only while visible and follows a real binding change without another native inspect', async () => {
@@ -387,12 +427,133 @@ describe('M-P21E Network adapters through the real public Action owner', () => {
     }
   });
 
-  it('joins the first private network from a Machine with nothing saved, through the page and its review', async () => {
+  it('reopens a cancelled first review when SSH is closed and saves the observed posture', async () => {
+    const [{ SurfaceFreshnessLine }, { SurfaceStateCard }, { t }] = await Promise.all([
+      import('@/components/ui/surfaces/SurfaceFreshnessLine'), import('@/components/ui/surfaces/SurfaceStateCard'),
+      import('@/text'),
+    ]);
+    const inspectId = 'machines.reachability.inspect';
+    const configureId = 'machines.reachability.configure';
+    const nativeFirewall = { status: 'available', ownedTable: 'absent', externalInterfaces: ['eth0'],
+      privateInterfaces: [], retainedSshEndpoints: [] } as const;
+    const readable = MachineReachabilityInspectResultV1Schema.parse({ ...observed, posture: null,
+      observation: { ...observed.observation, management: { ...observed.observation.management, publicSsh: 'closed' },
+        nativeFirewall },
+      initialPostureReview: { kind: 'required' },
+    });
+    const firstPosture = { ...posture, revision: 0 };
+    const firstPlan = MachineReachabilityPlanV1Schema.parse({ ...plan, basis: {
+      ...plan.basis, currentPostureRevision: null, change: { kind: 'posture', posture: firstPosture }, nativeFirewall,
+    } });
+    const configureInput = { serverId: 'srv_network_actions', machineId: readable.machineId,
+      change: firstPlan.basis.change, reviewedPlanBasis: firstPlan.basis, reviewedPlanDigest: firstPlan.reviewedPlanDigest };
+    const reviewed = MachineReachabilityInspectResultV1Schema.parse({ ...readable,
+      initialPostureReview: { kind: 'required', configureInput },
+    });
+    const unread = MachineReachabilityInspectResultV1Schema.parse({ ...readable, observation: {
+      ...observed.observation, nativeFirewall: { status: 'unavailable', requiredFact: 'protectedNativeFirewall' },
+    } });
+    homes.answer(serverId, `/v1/actions/${inspectId}`, { select: body => {
+      const request = readEnvelope(body);
+      requests.push({ ...request, actionId: inspectId });
+      const { reviewCurrentPosture } = request.input as { reviewCurrentPosture?: boolean };
+      return { body: { v: 1, actionId: inspectId, requestId: request.requestId,
+        execution: reviewCurrentPosture ? { ok: true, result: reviewed } : execution } };
+    } });
+
+    execution = { ok: true, result: unread };
+    const page = await loadNetworkPage();
+    const screen = await renderScreen(page(true));
+    try {
+      const protectedRead = () => screen.root.findAllByType(SurfaceFreshnessLine)
+        .find(line => line.props.testID === 'machine-network-native-unavailable')?.props.action;
+      await vi.waitFor(() => expect(protectedRead()).toBeTruthy());
+      await act(async () => { protectedRead()?.onPress(); });
+      const firewallWarning = () => screen.root.findAllByType(SurfaceStateCard)
+        .find(card => card.props.testID === 'machine-network-firewall-off');
+      const cancel = 'machine-network-cancel';
+      await vi.waitFor(() => expect(screen.findHostByTestId(cancel) ?? firewallWarning()).toBeTruthy());
+      expect(requests.at(-1)).toMatchObject({ actionId: inspectId, input: { reviewCurrentPosture: true } });
+      if (screen.findHostByTestId(cancel)) {
+        await screen.pressByTestIdAsync(cancel);
+      } else {
+        await act(async () => { firewallWarning()?.props.secondaryAction?.onPress(); });
+      }
+      expect(screen.findHostByTestId('machine-network-apply')).toBeNull();
+      expect(requests.some(request => request.actionId === configureId)).toBe(false);
+
+      await screen.update(page(false));
+      execution = { ok: true, result: readable };
+      await screen.update(page(true));
+      const firstReview = 'machine-network-initial-posture-review';
+      await vi.waitFor(() => expect(screen.findHostByTestId(firstReview)).toBeTruthy());
+      await screen.pressByTestIdAsync(firstReview);
+      await vi.waitFor(() => expect(screen.findHostByTestId('machine-network-apply')).toBeTruthy());
+      const rowText = (key: string) => {
+        const row = screen.findByTestId(`machine-network-change-${key}`);
+        return row ? screen.getTextContent(row) : '';
+      };
+      await vi.waitFor(() => {
+        expect(rowText('public-ssh')).toContain(t('machineDetailPage.network.publicSsh'));
+        expect(rowText('public-ssh')).toContain(t('machineDetailPage.network.publicSshClosed'));
+        expect(rowText('ingress')).toContain(t('machineDetailPage.network.ingressTitle'));
+        expect(rowText('ingress')).toContain(t('machineDetailPage.network.nothingPublic'));
+      });
+      const applyButton = screen.findByTestId('machine-network-apply');
+      expect(applyButton && screen.getTextContent(applyButton)).toContain(t('machineDetailPage.network.apply'));
+      const reviewCard = screen.findByTestId('machine-network-review-card');
+      expect(reviewCard).toBeTruthy();
+      expect(screen.getTextContent(reviewCard ?? undefined)).not.toContain(
+        t('machineDetailPage.network.reviewDescription', { machine: 'Network Machine' }),
+      );
+      expect(requests.at(-1)).toMatchObject({ actionId: inspectId, input: { reviewCurrentPosture: true } });
+
+      execution = { ok: true, result: { machineId: readable.machineId, metadataVersion: readable.metadataVersion + 1,
+        posture: firstPosture, selections: readable.selections, observation: readable.observation, status: 'applied' } };
+      await screen.pressByTestIdAsync('machine-network-apply');
+      await vi.waitFor(() => expect(screen.findHostByTestId('machine-network-settled')).toBeTruthy());
+      expect(requests.filter(request => request.actionId === configureId)).toMatchObject([{ input: configureInput }]);
+      expect(screen.findHostByTestId(firstReview)).toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
+  it.each(['private-only', 'two public ports'] as const)('keeps the existing Network controls without an unreviewable first save for %s', async kind => {
+    const privateOnly = kind === 'private-only';
+    const endpoint = { interfaceName: 'eth0', hostAddress: '192.0.2.3', port: 22, sourceCidrs: ['0.0.0.0/0'] };
+    const noUnchangedPosture = MachineReachabilityInspectResultV1Schema.parse({ ...observed, posture: null,
+      observation: { ...observed.observation,
+        management: { ...observed.observation.management, publicSsh: privateOnly ? 'closed' : 'open' },
+        privateNetworks: privateOnly ? [{
+          provider: { kind: 'builtin', id: 'tailscale' }, networkIdentity: 'work', displayName: 'Work', dnsName: null,
+          state: 'ready', addresses: ['100.101.7.12'], interfaceName: 'tailscale0', sourceRanges: [], magicDnsEnabled: false,
+        }] : [],
+        nativeFirewall: { status: 'available', ownedTable: 'present', externalInterfaces: ['eth0'],
+          privateInterfaces: privateOnly ? [{
+            providerId: 'tailscale', networkIdentity: 'work', hostAddress: '100.101.7.12', interfaceName: 'tailscale0',
+          }] : [],
+          retainedSshEndpoints: privateOnly
+            ? [{ ...endpoint, interfaceName: 'tailscale0', hostAddress: '100.101.7.12', sourceCidrs: ['100.64.0.0/10'] }]
+            : [endpoint, { ...endpoint, port: 2222 }],
+        },
+      },
+      initialPostureReview: { kind: 'required' },
+    });
+    execution = { ok: true, result: noUnchangedPosture };
+    const page = await loadNetworkPage();
+    const screen = await renderScreen(page(true));
+    try {
+      const existingAction = privateOnly ? 'machine-network-private-tailscale:work-leave' : 'machine-network-close-public-ssh';
+      await vi.waitFor(() => expect(screen.findHostByTestId(existingAction)).toBeTruthy());
+      expect(screen.findHostByTestId('machine-network-initial-posture-review')).toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
+  it('reviews Leave after Join is published and Network is refreshed', async () => {
     const inspectId = 'machines.reachability.inspect';
     const configureId = 'machines.reachability.configure';
     const unsaved = { ...observed, posture: null, selections: [] };
-    const join = { kind: 'privateNetwork', intent: 'join',
-      selection: { provider: { kind: 'builtin', id: 'tailscale' }, config: {}, credentialRefs: [] } } as const;
+    const join = { kind: 'privateNetwork' as const, intent: 'join' as const,
+      selection: { provider: { kind: 'builtin' as const, id: 'tailscale' }, config: {}, credentialRefs: [] } };
     const joinPlan = MachineReachabilityPlanV1Schema.parse({ reviewedPlanDigest: 'b'.repeat(64), basis: {
       ...plan.basis, currentPostureRevision: null, change: join } });
     const page = await loadNetworkPage();
@@ -419,6 +580,35 @@ describe('M-P21E Network adapters through the real public Action owner', () => {
         .some(card => card.props.testID === 'machine-network-settled' && card.props.kind === 'success')).toBe(true));
       expect(requests.at(-1)).toMatchObject({ actionId: configureId, input: { change: join, reviewedPlanDigest: 'b'.repeat(64) } });
       expect(personAsked).not.toHaveBeenCalled();
+
+      const joinedObservation = MachineReachabilityInspectResultV1Schema.parse({ ...unsaved, observation: { ...observed.observation,
+        revision: observed.observation.revision + 1,
+        privateNetworks: [{ provider: join.selection.provider, networkIdentity: 'work', displayName: 'Work', dnsName: null,
+          state: 'ready', addresses: ['100.101.7.12'], interfaceName: 'tailscale0', sourceRanges: [], magicDnsEnabled: false }],
+      } }).observation;
+      const machine = createMachineFixture({ id: observed.machineId, metadataVersion: observed.metadataVersion + 1,
+        daemonStateVersion: observed.observation.revision + 1, daemonState: { status: 'running', reachability: joinedObservation } });
+      await act(async () => {
+        storage.getState().applyMachines([{ ...machine, metadata: { ...machine.metadata!, accessProviderSelections: [join.selection] } }],
+          false, { sourceServerId: serverId });
+      });
+      const refreshed = { ...joinedObservation, revision: joinedObservation.revision + 1,
+        privateNetworks: joinedObservation.privateNetworks.map(network => ({ ...network, displayName: 'Refreshed Work' })),
+      };
+      execution = { ok: true, result: { ...unsaved, observation: refreshed, selections: [join.selection] } };
+      await screen.update(page(true, 1));
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Refreshed Work'));
+      expect(screen.findHostByTestId('machine-network-settled')).toBeTruthy();
+
+      const leave = { ...join, intent: 'leave' } as const;
+      const leavePlan = MachineReachabilityPlanV1Schema.parse({ ...joinPlan, basis: { ...joinPlan.basis,
+        change: leave, currentSelections: [join.selection] } });
+      execution = { ok: true, result: { ...unsaved, observation: refreshed, selections: [join.selection], plan: leavePlan } };
+      const leaveId = 'machine-network-private-tailscale:work-leave';
+      await vi.waitFor(() => expect(screen.findHostByTestId(leaveId)).toBeTruthy());
+      await screen.pressByTestIdAsync(leaveId);
+      await vi.waitFor(() => expect(screen.findHostByTestId('machine-network-apply')).toBeTruthy());
+      expect(requests.at(-1)).toMatchObject({ actionId: inspectId, input: { change: leave } });
     } finally { await screen.unmount(); }
   });
 

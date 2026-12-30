@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { measuredStorageCost, measuredVoice } from '@happier-dev/protocol/home/economics';
+import { measuredStorageCost, measuredVoice, type HomeEconomicsAnalysisV1 } from '@happier-dev/protocol/home/economics';
 import { HOME_ACCOUNT_PAGE_LIMIT_MAX_V1 } from '@happier-dev/protocol/home/governance';
 
 /** Own testkit modules, not the barrel: the barrel binds the real transports before the Home boundaries exist. */
@@ -13,7 +13,7 @@ import {
   waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
-import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit/render/renderScreen';
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 
@@ -23,6 +23,18 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
 
 installSettingsViewCommonModuleMocks({
   storage: 'real',
+  text: async () => {
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    const { en } = await import('@/text/translations/homeGovernanceTranslations.shared');
+    const base = createTextModuleMock();
+    return createTextModuleMock({ translate: (key, params) => {
+      if (key === 'homeGovernance.economics.alertIncomparable') {
+        return en.economics.alertIncomparable(params as { count: number });
+      }
+      if (key === 'homeGovernance.economics.alertIncomparableBody') return en.economics.alertIncomparableBody;
+      return base.t(key, params);
+    } });
+  },
   router: async () => ({
     useRouter: () => ({ push: vi.fn(), back: vi.fn() }),
     useNavigation: () => ({ setOptions: vi.fn() }),
@@ -92,12 +104,16 @@ const RANKED = [
     feeEstimated: false, measuredMask: 0,
   })),
 ];
-const ANALYSIS: Readonly<Record<string, unknown>> = {
-  byPlan: { view: 'byPlan', groups: [{
+const BY_PLAN_ANALYSIS = {
+  view: 'byPlan',
+  groups: [{
     key: 'plus', observedAccounts: 12, accountsWithPositiveRevenue: 9,
     revenue: [{ currency: 'usd', grossCents: 9_000, feeCents: 900, netCents: 8_100, feeEstimated: false }],
     recordedCostCents: 2_000, costsPartial: true,
-  }] },
+  }],
+} satisfies HomeEconomicsAnalysisV1;
+const ANALYSIS: Readonly<Record<string, HomeEconomicsAnalysisV1>> = {
+  byPlan: BY_PLAN_ANALYSIS,
   cohorts: { view: 'cohorts', groups: [{
     key: '2027-05', observedAccounts: 4, accountsWithPositiveRevenue: 0, revenue: [], recordedCostCents: null, costsPartial: false,
   }] },
@@ -163,7 +179,7 @@ const ids = (screen: Awaited<ReturnType<typeof renderEconomics>>) =>
 async function press(screen: Awaited<ReturnType<typeof renderEconomics>>, ...testIDs: string[]) {
   for (const testID of testIDs) {
     await waitForHomeGovernance(() => { expect(ids(screen)).toContain(testID); });
-    await act(async () => screen.findByTestId(testID).props.onPress());
+    await screen.pressByTestIdAsync(testID);
   }
 }
 
@@ -222,7 +238,7 @@ describe('HomeAdministrationEconomicsScreen', () => {
   it('labels current-plan fallback and add-on rows separately from recorded plan revenue', async () => {
     const home = await addHome();
     harness.answer(home, PERIOD_PATH, { body: JUNE });
-    const [sample] = ANALYSIS.byPlan.groups;
+    const sample = BY_PLAN_ANALYSIS.groups[0]!;
     harness.answer(home, ANALYSIS_PATH, { body: { view: 'byPlan', groups: [
       { ...sample, key: 'plus', attribution: 'paymentPlan' },
       { ...sample, key: 'plus', attribution: 'currentPlan' },
@@ -243,7 +259,7 @@ describe('HomeAdministrationEconomicsScreen', () => {
       { subject: 'account', planId: 'plus', started: 31, ended: 12, paying: 507 },
       { subject: 'team', planId: 'team', started: 3, ended: 1, paying: 48 },
     ];
-    harness.answer(home, ANALYSIS_PATH, { select: (input) => ({ body: { ...ANALYSIS.byPlan as object, subscriptions: {
+    harness.answer(home, ANALYSIS_PATH, { select: (input) => ({ body: { ...BY_PLAN_ANALYSIS, subscriptions: {
       recordedSince: '2027-06', months: (input as { fromDay: string }).fromDay === '2027-06-01' ? [{ month: '2027-06', plans: paying }] : [],
     } } }) });
     const screen = await renderEconomics(home);
@@ -286,7 +302,7 @@ describe('HomeAdministrationEconomicsScreen', () => {
     harness.answer(home, '/v1/home/economics/rates/apply', {
       status: 409, body: { error: 'operator_cost_rate_version_conflict' },
     });
-    await act(async () => screen.findByTestId(costField).props.onChangeText('4.5'));
+    await act(async () => typeInto(screen, costField, '4.5'));
     const { Modal } = await import('@/modal');
     vi.mocked(Modal.alert).mockImplementationOnce((_title, _message, buttons) => {
       buttons?.find((button) => button.style === 'cancel')?.onPress?.();
@@ -328,8 +344,8 @@ describe('HomeAdministrationEconomicsScreen', () => {
     await waitForHomeGovernance(() => {
       expect(ids(screen)).toContain('home-economics-rate:storageUsdPerGiBMonth');
     });
-    await act(async () => screen.findByTestId('home-economics-rate:storageUsdPerGiBMonth').props.onChangeText('4.5'));
-    await act(async () => screen.findByTestId('home-economics-rates-save').props.onPress());
+    await act(async () => typeInto(screen, 'home-economics-rate:storageUsdPerGiBMonth', '4.5'));
+    await screen.pressByTestIdAsync('home-economics-rates-save');
     await waitForHomeGovernance(() => {
       expect(ids(screen)).toContain('home-economics-rate-version:2');
     });
@@ -352,7 +368,7 @@ describe('HomeAdministrationEconomicsScreen', () => {
       await waitForHomeGovernance(() => {
         expect(harness.requestsFor(readPath)).toHaveLength(1);
       });
-      await act(async () => screen.findByTestId('home-economics-tab:overview').props.onPress());
+      await screen.pressByTestIdAsync('home-economics-tab:overview');
       await act(async () => { release(); await new Promise((resolve) => setTimeout(resolve, 50)); });
       expect(rejections).toEqual([]);
     } finally {
@@ -423,14 +439,14 @@ describe('HomeAdministrationEconomicsScreen', () => {
     expect(harness.requestsFor(readPath).map(request => request.input)).toEqual([{ monthKey: '2027-06' }]);
     const periodReads = harness.requestsFor(PERIOD_PATH).length;
 
-    await act(async () => screen.findByTestId('home-economics-fixed-cost-add').props.onPress());
+    await screen.pressByTestIdAsync('home-economics-fixed-cost-add');
     await waitForHomeGovernance(() => {
       expect(ids(screen)).toContain('home-economics-fixed-cost-body');
     });
     await act(async () => typeInto(screen, 'home-economics-fixed-cost-name', 'Domains'));
     await act(async () => typeInto(screen, 'home-economics-fixed-cost-amount', '12.50'));
     harness.answer(home, PERIOD_PATH, { status: 500, body: { error: 'internal' } });
-    await act(async () => screen.findByTestId('home-economics-fixed-cost-save').props.onPress());
+    await screen.pressByTestIdAsync('home-economics-fixed-cost-save');
     await waitForHomeGovernance(() => {
       expect(harness.requestsFor(applyPath)).toHaveLength(1);
     });
@@ -456,11 +472,11 @@ describe('HomeAdministrationEconomicsScreen', () => {
     });
     await press(screen, 'home-economics-tab:costs');
 
-    await act(async () => screen.findByTestId('home-economics-fixed-cost:hosting-1').props.onPress());
+    await screen.pressByTestIdAsync('home-economics-fixed-cost:hosting-1');
     await waitForHomeGovernance(() => {
       expect(ids(screen)).toContain('home-economics-fixed-cost-remove');
     });
-    await act(async () => screen.findByTestId('home-economics-fixed-cost-remove').props.onPress());
+    await screen.pressByTestIdAsync('home-economics-fixed-cost-remove');
     await waitForHomeGovernance(() => {
       expect(harness.requestsFor(applyPath)).toHaveLength(2);
     });
@@ -588,6 +604,24 @@ describe('HomeAdministrationEconomicsScreen', () => {
     expect(textUnder(screen.findByTestId('home-economics-account:known-zero'))).toContain('100%');
   });
 
+  it('shows refunds as negative net revenue and leaves zero revenue blank', async () => {
+    const home = await addHome();
+    harness.answer(home, PERIOD_PATH, { body: JUNE });
+    const accounts = [
+      { ...RANKED[1], accountId: 'refunded', netRevenueCents: -1234, costCents: 500, lossCents: 1734 },
+      { ...RANKED[1], accountId: 'zero', netRevenueCents: 0, costCents: 500, lossCents: 500 },
+    ];
+    harness.answer(home, ANALYSIS_PATH, { body: { view: 'accounts', accounts, incomparableAccounts: 0 } });
+    const screen = await renderEconomics(home);
+    await press(screen, 'home-economics-tab:accounts', 'home-economics-accounts-filter:all');
+    await waitForHomeGovernance(() => {
+      expect(textUnder(screen.findByTestId('home-economics-account:refunded'))).toContain('-$12.34');
+    });
+    const zero = textUnder(screen.findByTestId('home-economics-account:zero'));
+    expect(zero).not.toContain('$0.00');
+    expect(zero).toContain('$5.00');
+  });
+
   it('includes an Account whose fees absorbed all revenue in the Paying filter', async () => {
     const home = await addHome();
     harness.answer(home, PERIOD_PATH, { body: JUNE });
@@ -653,7 +687,7 @@ describe('HomeAdministrationEconomicsScreen', () => {
       await waitForHomeGovernance(() => {
         expect(ids(screen)).toContain('home-economics-export');
       });
-      await act(async () => screen.findByTestId('home-economics-export').props.onPress());
+      await screen.pressByTestIdAsync('home-economics-export');
       await waitForHomeGovernance(() => {
         expect(Modal.alert).toHaveBeenCalledTimes(1);
       });
@@ -690,6 +724,54 @@ describe('HomeAdministrationEconomicsScreen', () => {
     expect(ids(screen)).not.toContain(
       'home-economics-line:cost-analyticsCents',
     );
+  });
+
+  it('keeps USD revenue and gross profit when only the fixed bill is in another currency', async () => {
+    const home = await addHome();
+    harness.answer(home, PERIOD_PATH, { body: {
+      ...JUNE,
+      revenue: JUNE.revenue.map((revenue) => ({ ...revenue, feeEstimated: false })),
+      costs: { ...JUNE.costs, measuredMask: measuredStorageCost | measuredVoice },
+      fixedCosts: JUNE.fixedCosts.map((bill) => ({ ...bill, currency: 'eur' })),
+    } });
+    const screen = await renderEconomics(home);
+    await waitForHomeGovernance(() => {
+      expect(ids(screen)).toContain('home-economics-line:operating-profit');
+    });
+    expect(textUnder(screen.findByTestId('home-economics-line:gross-profit'))).toContain('$7,028.70');
+    expect(textUnder(screen.findByTestId('home-economics-facts'))).toContain('$8,343.20');
+    expect(textUnder(screen.findByTestId('home-economics-facts'))).toContain('75.9%');
+    const operating = textUnder(screen.findByTestId('home-economics-line:operating-profit'));
+    expect(operating).toContain('—');
+    expect(operating).toContain('homeGovernance.economics.mixedCurrencies');
+  });
+
+  it('keeps revenue in separate currency lines when accounts pay in more than one currency', async () => {
+    const home = await addHome();
+    harness.answer(home, PERIOD_PATH, { body: {
+      ...JUNE,
+      revenue: [...JUNE.revenue, { currency: 'eur', grossCents: 500, feeCents: 0, netCents: 500, feeEstimated: false }],
+      costs: { ...JUNE.costs, measuredMask: measuredStorageCost | measuredVoice },
+    } });
+    const screen = await renderEconomics(home);
+    await waitForHomeGovernance(() => {
+      expect(ids(screen)).toContain('home-economics-line:operating-profit');
+    });
+    const cards = textUnder(screen.findByTestId('home-economics-facts'));
+    expect(cards).not.toContain('$8,343.20');
+    expect(cards).toContain('homeGovernance.economics.mixedCurrencies');
+  });
+
+  it('describes an unranked account without assuming it paid in another currency', async () => {
+    const home = await addHome();
+    harness.answer(home, PERIOD_PATH, { body: JUNE });
+    harness.answer(home, ANALYSIS_PATH, { body: { ...ANALYSIS.alerts, incomparableAccounts: 1 } });
+    const screen = await renderEconomics(home);
+    await press(screen, 'home-economics-tab:alerts');
+    await waitForHomeGovernance(() => {
+      expect(textUnder(screen.findByTestId('home-economics-alert:incomparable'))).toContain('Costs are missing');
+    });
+    expect(textUnder(screen.findByTestId('home-economics-alert:incomparable'))).not.toContain('pays in another currency');
   });
 
   it.each([
@@ -769,16 +851,13 @@ describe('HomeAdministrationEconomicsScreen', () => {
     });
 
     harness.answer(home, PERIOD_PATH, { body: JUNE });
-    const retry = screen
-      .findByTestId('home-economics-failed')
-      .findAll(
+    const retry = screen.findByTestId('home-economics-failed')
+      ?.findAll(
         (node) =>
           typeof node.props.onPress === 'function' &&
           node.props.testID === 'home-economics-retry',
-      )[0]!;
-    await act(async () => {
-      retry.props.onPress();
-    });
+      )[0];
+    await pressTestInstanceAsync(retry, 'the economics failure Retry control');
     await waitForHomeGovernance(() => {
       expect(ids(screen)).toContain('home-economics-line:operating-profit');
     });

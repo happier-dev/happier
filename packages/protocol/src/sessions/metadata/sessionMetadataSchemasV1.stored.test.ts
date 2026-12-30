@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   addSessionShareRecipientsV1,
@@ -13,7 +13,13 @@ import {
   SessionSharedMetadataV1Schema,
 } from './sessionMetadataSchemasV1.js';
 import { readSessionModelsMetadata } from './sessionControlMetadataAliases.js';
+import { normalizeSessionMetadataForRead } from './terminalMetadata.js';
 import { SessionPermissionApprovalReviewerClaimV1Schema } from '../permissions/v1.js';
+import { mapAcpRegistryAgentToDefinitionV1 } from '../../acp/catalog/registry/mapAcpRegistryAgentV1.js';
+import { ACP_REGISTRY_V1_FIXTURE } from '../../registries/formats/fixtures/acpRegistryV1Fixture.js';
+import { acpRegistryAdapterV1 } from '../../registries/formats/acpRegistry.js';
+import { BUILT_IN_ACP_REGISTRY_SOURCE_V1, BUILT_IN_REGISTRY_SOURCES_V1 } from '../../registries/registrySourcesV1.js';
+import { buildConfiguredAcpAgentSelectionV1 } from '../../agents/executionTargetV1.js';
 
 describe('Session share statement', () => {
   it('survives the rewrite every metadata writer performs, and stays out of owner-private metadata', () => {
@@ -36,7 +42,57 @@ describe('Session share statement', () => {
   });
 });
 
+describe('Project Source metadata', () => {
+  it('survives the owner compatibility round trip as a shared opaque ID', () => {
+    const metadata = { projectSourceId: 'source-from-checkout', path: '/work' };
+    const shared = { v: 1, projectSourceId: metadata.projectSourceId } as const;
+    expect(projectSessionSharedMetadataV1({ metadata })).toEqual(shared);
+    expect(SessionSharedMetadataV1Schema.parse(shared)).toEqual(shared);
+    expect(SessionSharedMetadataV1Schema.safeParse({ ...shared, projectSourceName: 'Private name' }).success).toBe(false);
+
+    const owner = createSessionOwnerMetadataV1({ metadata });
+    if (!owner.ok) throw new Error('Expected owner metadata');
+    expect(owner.ownerMetadata).not.toHaveProperty('projectSourceId');
+    const rewritten = projectSessionOwnerCompatibilityViewV1({ sharedMetadata: shared, ownerMetadata: owner.ownerMetadata });
+    expect(projectSessionSharedMetadataV1({ metadata: rewritten })).toEqual(shared);
+  });
+
+  it('preserves the shared ID through the released 0.2.29 plain socket reader shape', () => {
+    const projectSourceId = 'source-from-checkout';
+    const wire = JSON.stringify(projectSessionSharedMetadataV1({ metadata: { projectSourceId } }));
+
+    // cli-v0.2.29 (c239aa8416) sessionStateUpdateHandling.ts reads plain socket metadata
+    // through tryParseJsonObject, then normalizeSessionMetadataForRead. The normalizer
+    // in the tag's sessionMetadata/terminalMetadata.ts has the same body as today's.
+    const decoded: unknown = JSON.parse(wire);
+    if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) throw new Error('Expected plain JSON object');
+    const normalized = normalizeSessionMetadataForRead(decoded as Record<string, unknown>);
+    expect(normalized).toEqual({ v: 1, projectSourceId });
+  });
+});
+
 describe('retained metadata projection', () => {
+  it('writes released configured ACP identity once and preserves it through the next owner write', () => {
+    const metadata = {
+      path: '/work',
+      flavor: 'acp:review-bot',
+      acpConfiguredBackendV1: { v: 1, updatedAt: 1, backendId: 'review-bot', title: 'Review Bot' },
+      customAcpSessionId: 'released-native-conversation',
+    };
+    const converted = createSessionOwnerMetadataV1({ metadata }, 'stored');
+    if (!converted.ok) throw new Error('Expected owner metadata');
+    expect(converted.ownerMetadata.nativeSession).toMatchObject({
+      nativeResumeIdentityV1: { v: 1, vendorResumeId: metadata.customAcpSessionId },
+      runtimeDescriptorV1: { agent: { definitionId: 'review-bot' } },
+    });
+
+    const sharedMetadata = projectSessionSharedMetadataV1({ metadata });
+    const projected = projectSessionOwnerCompatibilityViewV1({ sharedMetadata, ownerMetadata: converted.ownerMetadata });
+    const rewritten = createSessionOwnerMetadataV1({ metadata: projected }, 'stored');
+    if (!rewritten.ok) throw new Error('Expected owner metadata on rewrite');
+    expect(rewritten.ownerMetadata.nativeSession).toEqual(converted.ownerMetadata.nativeSession);
+  });
+
   it('reads the first present Session model alias, including an explicitly undefined primary', () => {
     const current = { currentModelId: 'native/current' };
     const legacy = { currentModelId: 'native/legacy' };
@@ -149,6 +205,15 @@ describe('retained metadata projection', () => {
     expect(SessionSharedMetadataV1Schema.safeParse({ v: 1, ...retained }).success).toBe(false);
   });
 
+  it('shows a recipient the current model of a Session that keeps an older applied-model record', () => {
+    const agentPresentation = { agentId: 'codex' };
+    const sessionAppliedModelV1 = { v: 1, provider: 'codex', updatedAt: 1, modelId: 'model-before' };
+    expect(projectSessionSharedMetadataV1({ metadata: { agentPresentation, sessionAppliedModelV1,
+      sessionModelsV1: { currentModelId: 'model-now' } } }).agentPresentation).toEqual({ ...agentPresentation, modelId: 'model-now' });
+    expect(projectSessionSharedMetadataV1({ metadata: { agentPresentation, sessionAppliedModelV1 } }).agentPresentation)
+      .toEqual({ ...agentPresentation, modelId: 'model-before' });
+  });
+
   it('separates retained legacy owner conversion from fresh metadata admission', () => {
     const metadata = { work: { memoryEnabled: true, viewPreferences: { toolCalls: 'shown' } },
       sessionModesV2: { v: 2, agentId: 'codex', updatedAt: 10, currentModeId: null,
@@ -175,5 +240,71 @@ describe('retained metadata projection', () => {
       metadata: { work: { viewPreferences: { toolCalls: 'hidden' } } },
     });
     expect(created).toMatchObject({ ok: true, ownerMetadata: { work: { viewPreferences: { toolCalls: 'hidden' } } } });
+  });
+});
+
+describe('released Goose Session metadata', () => {
+  it('does not rederive the fixed ACP Registry address on each retained Goose metadata read', () => {
+    const metadata = {
+      path: '/work', host: 'machine', flavor: 'goose',
+      acpTransportV1: { v: 1, provider: 'goose' }, gooseSessionId: 'native-goose-id',
+    };
+    const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+    try {
+      for (let index = 0; index < 64; index++) {
+        expect(createSessionOwnerMetadataV1({ metadata }, 'stored')).toMatchObject({
+          ok: true,
+          ownerMetadata: { nativeSession: { nativeResumeIdentityV1: { v: 1, vendorResumeId: 'native-goose-id' } } },
+        });
+      }
+      const addressEncodings = encode.mock.calls.filter(([value]) => value === BUILT_IN_ACP_REGISTRY_SOURCE_V1.url);
+      expect(addressEncodings.length).toBeLessThanOrEqual(1);
+    } finally {
+      encode.mockRestore();
+    }
+  });
+
+  it('retains the native Session id when the 0.2.29 record is brought into the owner layout', async () => {
+    // cli-v0.2.29 (c239aa8416e): createSessionMetadata and createVendorResumeIdMetadataPublisher.
+    const metadata = {
+      path: '/work',
+      host: 'machine',
+      homeDir: '/home/example',
+      happyHomeDir: '/home/example/.happier',
+      happyLibDir: '/opt/happier',
+      happyToolsDir: '/opt/happier/tools/unpacked',
+      flavor: 'goose',
+      acpTransportV1: { v: 1, provider: 'goose' },
+      gooseSessionId: '20261229_7',
+    };
+    const converted = createSessionOwnerMetadataV1({ metadata }, 'stored');
+    if (!converted.ok) throw new Error(JSON.stringify(converted.unsupportedFields));
+    expect(converted.ownerMetadata.nativeSession?.nativeResumeIdentityV1).toEqual({
+      v: 1, vendorResumeId: '20261229_7',
+    });
+    const source = BUILT_IN_REGISTRY_SOURCES_V1.find((entry) => entry.format === 'acp-registry')!;
+    const unused = async (): Promise<never> => { throw new Error('Unexpected registry transport'); };
+    const item = await acpRegistryAdapterV1.read({
+      http: { getJson: async () => ({ ok: true, value: ACP_REGISTRY_V1_FIXTURE, fetchedAt: 1 }),
+        getText: unused, getBytes: unused },
+    }, { source, kind: 'agent', itemId: 'goose' });
+    if (item.payload.kind !== 'agent') throw new Error('Missing Goose registry fixture');
+    const installed = mapAcpRegistryAgentToDefinitionV1({
+      agent: item.payload.agent,
+      provenance: { sourceId: source.id, sourceUrl: source.url, format: 'acp-registry',
+        itemId: item.summary.itemId, ref: { kind: 'version', version: item.payload.agent.version }, importedAt: 1 },
+      nowMs: 1,
+    });
+    if (!installed.ok) throw new Error('Goose registry fixture could not be added');
+    expect(converted.ownerMetadata.nativeSession?.runtimeDescriptorV1)
+      .toEqual(buildConfiguredAcpAgentSelectionV1(installed.definition.id).runtimeDescriptorV1);
+    expect(createSessionOwnerMetadataV1({ metadata })).toMatchObject({
+      ok: false, unsupportedFields: expect.arrayContaining(['gooseSessionId']),
+    });
+    const sharedMetadata = projectSessionSharedMetadataV1({ metadata });
+    const projected = projectSessionOwnerCompatibilityViewV1({ sharedMetadata, ownerMetadata: converted.ownerMetadata });
+    expect(createSessionOwnerMetadataV1({ metadata: projected }, 'stored')).toMatchObject({
+      ok: true, ownerMetadata: { nativeSession: converted.ownerMetadata.nativeSession },
+    });
   });
 });

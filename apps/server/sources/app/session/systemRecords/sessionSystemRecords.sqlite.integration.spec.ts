@@ -17,6 +17,7 @@ import { createPresentUserSessionAccessAuthentication } from "@/app/session/acce
 import { deriveSessionSystemRecordAddressKeys } from "./sessionSystemRecordAddressKeys";
 import { inTx } from "@/storage/inTx";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
+import { runSessionSystemRecordFinalContractBackfill } from "./sessionSystemRecordBackfillExecution";
 import { runSessionSystemRecordBackfillOperator } from "./sessionSystemRecordBackfillOperator";
 import { backfillSessionSystemRecordAddressesPage } from "./backfillSessionSystemRecordAddresses";
 import {
@@ -551,7 +552,7 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
         } finally { await app.close(); }
     });
 
-    it("keeps a Board feature disabled after route admission distinct from denied edit capability", async () => {
+    it("finishes an admitted Board write, then disables new writes until the Board is re-enabled", async () => {
         const { account, session } = await createAccountAndSession(`board-gate-race-${randomUUID()}`);
         await db.account.update({ where: { id: account.id }, data: { homeRole: "owner", status: "active" } });
         const outsider = await db.account.create({ data: { publicKey: `board-gate-outsider-${randomUUID()}`, encryptionMode: "plain" } });
@@ -582,10 +583,13 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
         try {
             // Leave the deployment switch unset so persisted Home settings decide.
             delete process.env.HAPPIER_FEATURE_SESSIONS_BOARD__ENABLED;
+            const admitted = await app.inject(request);
+            expect(admitted.statusCode).toBe(200);
+            expect(await db.sessionSystemRecord.count({ where: { sessionId: session.id } })).toBe(1);
+
             const disabled = await app.inject(request);
             expect(disabled.statusCode).toBe(404);
             expect(disabled.json()).toEqual({ error: "not_found" });
-            expect(await db.sessionSystemRecord.count({ where: { sessionId: session.id } })).toBe(0);
 
             expect((await setHomeSettings({ actorAccountId: account.id, write: {
                 expectedRevision: 1, values: { HAPPIER_FEATURE_SESSIONS_BOARD__ENABLED: true },
@@ -594,10 +598,7 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
             const denied = await app.inject(request);
             expect(denied.statusCode).toBe(403);
             expect(denied.json()).toEqual({ error: "session_board_forbidden" });
-            expect(await db.sessionSystemRecord.count({ where: { sessionId: session.id } })).toBe(0);
 
-            actorUserId = account.id;
-            expect((await app.inject(request)).statusCode).toBe(200);
             expect(await db.sessionSystemRecord.count({ where: { sessionId: session.id } })).toBe(1);
         } finally {
             if (previous === undefined) delete process.env.HAPPIER_FEATURE_SESSIONS_BOARD__ENABLED;
@@ -835,6 +836,21 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
         expect(names).toContain("SessionSystemRecord_account_namespace_kind_updated_idx");
         expect(names).not.toContain("SessionSystemRecord_accountId_sessionId_namespace_localId_key");
         expect(names).not.toContain("SessionSystemRecord_account_kind_updated_idx");
+    });
+
+    it("finishes the backfill of an upgrade that takes longer than five minutes", async () => {
+        let now = Date.now();
+        const clock = vi.spyOn(Date, "now").mockImplementation(() => now += 6 * 60_000);
+        try {
+            const result = await runSessionSystemRecordFinalContractBackfill({
+                provider: "sqlite",
+                databaseUrl: process.env.DATABASE_URL,
+            });
+            expect(result.outcome).toBe("drained");
+            expect(result.audit.processed).toBe(await db.sessionSystemRecord.count());
+        } finally {
+            clock.mockRestore();
+        }
     });
 
     it("reads a canonical stored host row whose local id predates the author-v1 bound", async () => {

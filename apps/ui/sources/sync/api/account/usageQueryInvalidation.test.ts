@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createMachineFixture as createUnansweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineActivity, type MachineActivityFacts } from '@/sync/domains/machines/machineActivity';
 import { isUsageQuotaHomeAccountChange, getUsageQueryMachineInvalidationKey, getUsageQueryPoolMachineSelection, observeUsageProjection, subscribeUsageQueryStateInvalidation } from './usageQueryInvalidation';
-import { clearMachineRequestReachabilityForScope, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForMachine, clearMachineRequestReachabilityForScope, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { installConnectedAccountDescriptorProjection } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { buildConnectedServicesAccountChangeV1 } from '@happier-dev/protocol/changes';
@@ -226,8 +226,8 @@ it.each(['presentation', 'read'] as const)('preserves a long %s deadline through
         serverId: 'long-usage-deadline.test', busy: () => false,
         read: async () => { reads++; if (reads > 1) readDeadline = Number.POSITIVE_INFINITY; },
         nextReadAtMs: () => kind === 'read' ? readDeadline : Number.POSITIVE_INFINITY,
-        presentationDeadlineMs: () => kind === 'presentation' ? deadline : undefined,
-        publish: () => { publications++; },
+        nextWake: () => kind === 'presentation' && deadline > Date.now()
+            ? { atMs: deadline, run: () => { publications++; } } : undefined,
     });
     try {
         await vi.advanceTimersByTimeAsync(100);
@@ -293,6 +293,31 @@ it('keys Session Work on the typed reachability observation even before inventor
         recordMachineRequestFailed({ ...scope, machineId: 'work-machine' });
         expect(key()).not.toBe(unanswered);
     } finally { clearMachineRequestReachabilityForScope(scope); }
+});
+
+it('invalidates mounted Session Work when its missing Machine reconnects before inventory arrives', () => {
+    const previous = storage.getState();
+    const scope = { serverId: 'usage-work-recovery.test', accountId: 'account-a' };
+    const machineId = 'archived-work-machine';
+    storage.setState({ profileScope: scope, settingsScope: scope, machines: {} });
+    recordMachineRequestFailed({ ...scope, machineId });
+    const invalidations: string[] = [];
+    const release = subscribeUsageQueryStateInvalidation(input => invalidations.push(input), () => ({
+        includeMachineNames: false, poolMachineFilters: [], sessionMachineIds: [machineId],
+    }));
+    try {
+        expect(release).not.toBeNull();
+        clearMachineRequestReachabilityForMachine({ ...scope, accountId: 'account-b' }, machineId);
+        clearMachineRequestReachabilityForMachine(scope, 'unrelated-machine');
+        expect(invalidations).toEqual([]);
+        clearMachineRequestReachabilityForMachine(scope, machineId);
+        expect(storage.getState().machines[machineId]).toBeUndefined();
+        expect(invalidations).toEqual(['session-evidence']);
+    } finally {
+        release?.();
+        clearMachineRequestReachabilityForScope(scope);
+        storage.setState({ profileScope: previous.profileScope, settingsScope: previous.settingsScope, machines: previous.machines });
+    }
 });
 
 it('ignores equivalent Profile and Settings refreshes but invalidates changed quota inputs', async () => {

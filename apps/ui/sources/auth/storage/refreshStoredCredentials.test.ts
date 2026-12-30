@@ -21,6 +21,13 @@ await import('@/auth/flows/getToken');
 const token = (expirySeconds: number, nonce: string) =>
     `e30.${Buffer.from(JSON.stringify({ sub: 'account-1', exp: expirySeconds, nonce })).toString('base64url')}.sig`;
 
+const asPasswordSignIn = (signed: string) => {
+    const claims = JSON.parse(Buffer.from(signed.split('.')[1]!, 'base64url').toString());
+    claims.provenance = { v: 2, kind: 'account', authority: 'present_user',
+        evidence: [{ kind: 'home_method', methodId: 'email_password' }] };
+    return `e30.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.sig`;
+};
+
 describe('refreshStoredCredentialsForServer', () => {
     it('treats a current signed bearer without expiry as due for silent renewal', () => {
         const signed = createAccountTokenForTests('account-1', {
@@ -84,9 +91,10 @@ describe('refreshStoredCredentialsForServer', () => {
     it.each([
         { name: 'renews a signed bearer after 45 days', oldAgeDays: 45, force: false },
         { name: 'renews a signed bearer after a 401', oldAgeDays: -1, force: true },
+        { name: 'renews a password sign-in by key after 45 days when it never got a refresh credential', oldAgeDays: 45, force: false, password: true },
         { name: 'leaves a released bearer for admitted exchange during eager renewal', oldAgeDays: null, force: false },
         { name: 'leaves a released bearer for admitted exchange during forced renewal', oldAgeDays: null, force: true },
-    ])('$name', async ({ oldAgeDays, force }) => {
+    ])('$name', async ({ oldAgeDays, force, password }) => {
         const serverUrl = 'https://refresh-keyed-app.test';
         const serverId = 'srv_refresh_keyed_app';
         const secret = new Uint8Array(32).fill(11);
@@ -95,7 +103,7 @@ describe('refreshStoredCredentialsForServer', () => {
         const oldToken = createAccountTokenForTests('account-1', oldAgeDays === null
             ? { expiresAtSeconds: null }
             : { ...signIn, expiresAtSeconds: now - oldAgeDays * 24 * 60 * 60 });
-        const old = { token: oldToken, secret: encodeBase64(secret) };
+        const old = { token: password ? asPasswordSignIn(oldToken) : oldToken, secret: encodeBase64(secret) };
         const nextToken = createAccountTokenForTests('account-1', {
             ...signIn, expiresAtSeconds: now + 30 * 24 * 60 * 60,
         });

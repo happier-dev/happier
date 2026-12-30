@@ -1,4 +1,5 @@
 import { makeAuthorizedHomeQrResponseForTests } from '@/auth/flows/homeQrTokenResponse.testkit';
+import * as React from 'react';
 import { randomFillSync } from 'node:crypto';
 import { act } from 'react-test-renderer';
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,7 +15,7 @@ import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/
 import { resolveHomeEnrollmentPresentation } from '@/auth/pairing/pairingPresentation';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
-import { createDeferred, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
@@ -181,6 +182,37 @@ afterEach(async () => {
 });
 
 describe('useReversePairingSession', () => {
+    it('saves the Home approved through the SSH App question beside a signed-in Home', async () => {
+        const { RemoteSshHomeAppSignIn } = await import('@/components/onboarding/checklists/remoteSsh/RemoteSshHomeAppSignIn');
+        const otherUrl = 'https://other-home.example.test';
+        const otherProfileId = await homes.addHome({
+            name: 'Other Home', serverUrl: otherUrl, serverIdentityId: 'srv_other_home', accountId: 'other-account', active: true,
+        });
+        expect(await TokenStorage.setCredentialsForServerUrl(otherUrl, { serverId: otherProfileId }, { token: 'other-token' })).toBe(true);
+        const respond = vi.fn<import('@/components/systemTasks/types').SystemTaskRunner['respond']>().mockResolvedValue(undefined);
+        const onProgress = vi.fn();
+        const screen = await renderScreen(React.createElement(RemoteSshHomeAppSignIn, {
+            taskId: 'remote-setup', descriptor, awaitingInput: true, runner: { respond }, onProgress,
+        }));
+        await vi.waitFor(() => expect(respond).toHaveBeenCalledOnce());
+        const [taskId, answer] = respond.mock.calls[0]!;
+        expect(taskId).toBe('remote-setup');
+        assert(answer && typeof answer === 'object' && 'link' in answer && typeof answer.link === 'string');
+        const code = parseHomeQrInviteDeepLink(answer.link, {
+            homeServerIdentityId: descriptor.homeServerIdentityId, direction: 'requester_displays',
+        });
+        assert(code);
+        expect(requestsFor('/v1/auth/pairing/request')).toEqual([expect.objectContaining({ origin: descriptor.canonicalServerUrl })]);
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'setup-account' })))}.signature`;
+        heldResponses[0]!.resolve(await authorized(code.invite, token));
+        await vi.waitFor(() => expect(onProgress).toHaveBeenLastCalledWith({
+            taskId, home: expect.objectContaining({ id: profileId }), pending: false,
+        }));
+        expect(await TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, { serverId: profileId })).toEqual({ token });
+        expect(await TokenStorage.getCredentialsForServerUrl(otherUrl, { serverId: otherProfileId })).toEqual({ token: 'other-token' });
+        await screen.unmount();
+    });
+
     it.each([
         { approval: 'same Account', material: 'dataKey', responseAccountId: 'original-account', phase: 'succeeded' },
         { approval: 'another Account', material: 'dataKey', responseAccountId: 'another-account', phase: 'invalid' },
@@ -361,7 +393,8 @@ describe('useReversePairingSession', () => {
 
         const hook = await mount();
         await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('ready'));
-        readyInvite(hook);
+        const invite = readyInvite(hook);
+        expect(invite.expiresAtMs - invite.issuedAtMs).toBe(120_000);
         expect(requestsFor('/v1/features')).toEqual([
             expect.objectContaining({ origin: homeDescriptor.canonicalServerUrl, token: null }),
         ]);
@@ -458,7 +491,7 @@ describe('useReversePairingSession', () => {
         const phase = 'rejected';
         await vi.waitFor(() => expect(hook.getCurrent().presentation).toEqual({ phase, descriptor }));
         expect(resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase }))
-            .toMatchObject({ primaryTranslationKey: 'connect.pairingRejectedBody', recoveryAction: 'create_new_qr' });
+            .toMatchObject({ primaryTranslationKey: 'connect.requesterPairingRejectedBody', recoveryAction: 'create_new_qr' });
         await expect(TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, { serverId: descriptor.homeServerIdentityId }))
             .resolves.toBeNull();
         await hook.unmount();

@@ -1,4 +1,4 @@
-import { ArtifactBodyEnvelopeV1StoredSchema, ArtifactPrivateRevisionMetadataV1StoredSchema, type ArtifactBodyEnvelopeV1, type ArtifactBodyV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { ArtifactBodyEnvelopeV1StoredSchema, readArtifactBodySavedByV1, ArtifactPrivateRevisionMetadataV1StoredSchema, type ArtifactBodyEnvelopeV1, type ArtifactBodyV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ArtifactPublicAudienceV1ReadSchema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { artifactKindRequiresTextBodyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -40,7 +40,7 @@ export function artifactStorageIdentity(artifact: Pick<Artifact, 'dataEncryption
 }
 
 export function artifactAccessProjection(artifact: Pick<Artifact, 'dataEncryptionKey' | 'provenanceDataEncryptionKey' | 'header'>
-    & Partial<Pick<Artifact, 'kind' | 'kindHint' | 'access' | 'owner' | 'ownerAccountId' | 'canManageGrants' | 'canDelete' | 'storedSizeBytes' | 'ownerDisplayName' | 'sharedTeamIds' | 'publicAudience' | 'bodyWrittenBy'>>, previous?: DecryptedArtifact) {
+    & Partial<Pick<Artifact, 'kind' | 'kindHint' | 'access' | 'owner' | 'ownerAccountId' | 'canManageGrants' | 'canDelete' | 'storedSizeBytes' | 'ownerDisplayName' | 'sharedTeamIds' | 'publicAudience' | 'sharedWithOthers' | 'hasOpenDesignPreviewLink' | 'hasOpenLinkedPublication' | 'bodyWrittenBy'>>, previous?: DecryptedArtifact) {
     const identity = previous?.storageIdentity;
     return { kind: artifact.kind, ...(Object.hasOwn(artifact, 'kindHint') ? { kindHint: artifact.kindHint } : {}),
         access: artifact.access, ...projectArtifactOwnerFacts(artifact),
@@ -49,6 +49,9 @@ export function artifactAccessProjection(artifact: Pick<Artifact, 'dataEncryptio
         ...(artifact.sharedTeamIds === undefined ? {} : { sharedTeamIds: artifact.sharedTeamIds }),
         ...(artifact.bodyWrittenBy === undefined ? {} : { bodyWrittenBy: artifact.bodyWrittenBy }),
         publicAudience: ArtifactPublicAudienceV1ReadSchema.parse(artifact.publicAudience),
+        sharedWithOthers: artifact.sharedWithOthers,
+        hasOpenDesignPreviewLink: artifact.hasOpenDesignPreviewLink,
+        hasOpenLinkedPublication: artifact.hasOpenLinkedPublication,
         storageIdentity: identity?.contentKeyEnvelope === artifact.dataEncryptionKey
             && identity.provenanceKeyEnvelope === (artifact.provenanceDataEncryptionKey ?? null)
             && identity.header === artifact.header ? identity : artifactStorageIdentity(artifact) };
@@ -92,9 +95,9 @@ export function normalizePlainArtifactRow(artifact: ArtifactRow & Partial<Artifa
 }> = {}): DecryptedArtifact {
     const rawHeader = options.retainedHeader?.rawHeader ?? decodePlainArtifactHeaderRaw(artifact.header);
     const header = options.retainedHeader?.header ?? projectArtifactHeaderForDisplay(rawHeader);
-    const body = options.includeBody === false ? undefined
-        : artifact.body ? decodePlainArtifactBody(artifact.body).body
-        : options.includeBody === true ? null : undefined;
+    const envelope = options.includeBody !== false && artifact.body ? decodePlainArtifactBody(artifact.body) : undefined;
+    const body = envelope ? envelope.body : options.includeBody === true ? null : undefined;
+    const bodySavedBy = readArtifactBodySavedByV1(envelope, artifact.owner);
     if (options.includeBody !== false) requireArtifactBodyKind(rawHeader, body ?? null);
     const provenance = options.includeProvenance === false ? {} : {
         provenance: decodePlainArtifactProvenance({
@@ -109,6 +112,7 @@ export function normalizePlainArtifactRow(artifact: ArtifactRow & Partial<Artifa
         sessions: options.previous?.header === header ? options.previous.sessions : header.sessions,
         draft: header.draft,
         body,
+        ...(bodySavedBy ? { bodySavedBy } : {}),
         ...provenance,
         headerVersion: artifact.headerVersion,
         bodyVersion: artifact.bodyVersion,

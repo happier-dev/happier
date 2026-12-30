@@ -37,40 +37,57 @@ describe('git repository clone operation', () => {
         const parent = createWorkspace();
         const remotePath = createBareRemoteRepository();
         const description = makeCloneTargetDescription(remotePath);
-        const clone = getRepositoryCloneOperation({ registry: makeProviderRegistry(description) });
+        let descriptions = 0;
+        const clone = getRepositoryCloneOperation({ registry: makeProviderRegistry(description, {
+            describeCloneTargets: async () => {
+                if (++descriptions > 1) throw new Error('Second target discovery unavailable');
+                return description;
+            },
+        }) });
+        const tryCheckout = async (input: Parameters<typeof clone>[0]) => {
+            descriptions = 0;
+            return cloneWithRealGitRuntime(clone, input);
+        };
         const request = makeRequest(parent, remotePath, 'managed-repository');
         const firstPath = join(parent, 'sessions', 'one');
         const secondPath = join(parent, 'sessions', 'two');
-        const unauthorized = await cloneWithRealGitRuntime(clone, { context: makeContext(parent), request: {
+        const unauthorized = await tryCheckout({ context: makeContext(parent), request: {
             ...request, confirmed: false,
             managedCheckout: { targetPath: firstPath, sessionBranchName: 'session-one', branch: 'main' },
         } as ScmRepositoryCloneInput });
         expect(unauthorized).toMatchObject({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST });
         expect(existsSync(join(parent, 'managed-repository'))).toBe(false);
-        const first = await cloneWithRealGitRuntime(clone, { context: makeContext(parent), request: {
+        const first = await tryCheckout({ context: makeContext(parent), request: {
             ...request, managedCheckout: { targetPath: firstPath, sessionBranchName: 'session-one', branch: 'main' },
         } as ScmRepositoryCloneInput });
         expect(first).toMatchObject({ success: true, destinationPath: firstPath, repositoryReused: false, worktreeReused: false });
+        expect(descriptions).toBe(1);
         const firstHead = runGit(firstPath, ['rev-parse', 'HEAD']);
         const source = join(dirname(remotePath), 'source');
         writeFileSync(join(source, 'README.md'), 'new upstream work\n');
         runGit(source, ['add', 'README.md']);
         runGit(source, ['commit', '-m', 'new upstream work']);
         runGit(source, ['push', remotePath, 'main']);
-        const second = await cloneWithRealGitRuntime(clone, { context: makeContext(parent), request: {
+        const cache = join(parent, 'managed-repository');
+        const origin = `file://${remotePath}`;
+        const rewrittenOrigin = `file://${dirname(remotePath)}/./remote.git`;
+        runGit(cache, ['config', `url.${rewrittenOrigin}.insteadOf`, origin]);
+        expect(runGit(cache, ['remote', 'get-url', 'origin'])).toBe(rewrittenOrigin);
+        const second = await tryCheckout({ context: makeContext(parent), request: {
             ...request, managedCheckout: { targetPath: secondPath, sessionBranchName: 'session-two', branch: 'main' },
         } as ScmRepositoryCloneInput });
         expect(second).toMatchObject({ success: true, destinationPath: secondPath, repositoryReused: true, worktreeReused: false });
+        expect(descriptions).toBe(1);
         expect(runGit(firstPath, ['rev-parse', 'HEAD'])).toBe(firstHead);
         expect(runGit(secondPath, ['rev-parse', 'HEAD'])).toBe(runGit(source, ['rev-parse', 'HEAD']));
         expect(runGit(firstPath, ['rev-parse', '--git-common-dir'])).toBe(runGit(secondPath, ['rev-parse', '--git-common-dir']));
         writeFileSync(join(firstPath, 'README.md'), 'first session work\n');
         expect(runGit(secondPath, ['status', '--porcelain'])).toBe('');
-        const retried = await cloneWithRealGitRuntime(clone, { context: makeContext(parent), request: {
+        const retried = await tryCheckout({ context: makeContext(parent), request: {
             ...request, managedCheckout: { targetPath: firstPath, sessionBranchName: 'session-one', branch: 'main' },
         } as ScmRepositoryCloneInput });
         expect(retried).toMatchObject({ success: true, repositoryReused: true, worktreeReused: true });
-        const refused = await cloneWithRealGitRuntime(clone, { context: makeContext(parent), request: {
+        const refused = await tryCheckout({ context: makeContext(parent), request: {
             ...request, managedCheckout: { targetPath: firstPath, sessionBranchName: 'session-three', branch: 'main' },
         } as ScmRepositoryCloneInput });
         expect(refused).toMatchObject({ success: false });
@@ -81,7 +98,7 @@ describe('git repository clone operation', () => {
         const sessionHead = runGit(firstPath, ['rev-parse', 'HEAD']);
         runGit(join(parent, 'managed-repository'), ['worktree', 'remove', firstPath]);
         runGit(remotePath, ['branch', '-m', 'main', 'moved']);
-        const restored = await cloneWithRealGitRuntime(clone, { context: makeContext(parent), request: {
+        const restored = await tryCheckout({ context: makeContext(parent), request: {
             ...request, managedCheckout: { targetPath: firstPath, sessionBranchName: 'session-one', branch: 'main' },
         } as ScmRepositoryCloneInput });
         expect(restored).toMatchObject({ success: true, destinationPath: firstPath, worktreeReused: false });
@@ -89,12 +106,15 @@ describe('git repository clone operation', () => {
         runGit(remotePath, ['branch', '-m', 'moved', 'main']);
         const otherRemote = createBareRemoteRepository();
         const otherClone = getRepositoryCloneOperation({ registry: makeProviderRegistry(makeCloneTargetDescription(otherRemote)) });
-        const foreign = await cloneWithRealGitRuntime(otherClone, { context: makeContext(parent), request: {
+        const tryForeignCheckout = () => cloneWithRealGitRuntime(otherClone, { context: makeContext(parent), request: {
             ...makeRequest(parent, otherRemote, 'managed-repository'),
             managedCheckout: { targetPath: join(parent, 'sessions', 'foreign'), sessionBranchName: 'session-foreign', branch: 'main' },
         } as ScmRepositoryCloneInput });
-        expect(foreign).toMatchObject({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_PATH });
-        expect(runGit(join(parent, 'managed-repository'), ['remote', 'get-url', 'origin'])).toBe(description.targets[0]?.url);
+        expect(await tryForeignCheckout()).toMatchObject({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_PATH });
+        expect(runGit(cache, ['config', '--get', 'remote.origin.url'])).toBe(origin);
+        runGit(cache, ['config', '--add', 'remote.origin.url', `file://${otherRemote}`]);
+        expect(runGit(cache, ['remote', 'get-url', 'origin'])).toBe(rewrittenOrigin);
+        expect(await tryForeignCheckout()).toMatchObject({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_PATH });
     });
     it('keeps connected clone credentials in the host transport and out of workspace processes and results', async () => {
         const parent = createWorkspace();
@@ -669,7 +689,8 @@ describe('git repository clone operation', () => {
         expect(cloneAttempts).toEqual([]);
     });
 
-    it('allows SSH clone targets with a URL username', async () => {
+    it.each(['git@github.com:happier-dev/happier.git', 'ssh://git@github.com:2222/happier-dev/happier.git'])(
+        'passes the advertised SSH clone target %s to Git under an HTTPS web policy', async (sshUrl) => {
         const parent = createWorkspace();
         const destination = resolve(parent, 'happier');
         const cloneArgs: string[][] = [];
@@ -681,13 +702,13 @@ describe('git repository clone operation', () => {
                     ...description.repository,
                     provider: {
                         ...description.repository.provider,
-                        urlSafety: { allowedSchemes: ['https:', 'ssh:'] },
+                        urlSafety: { allowedSchemes: ['https:'] },
                     },
                 },
                 targets: [
                     {
                         protocol: 'ssh',
-                        url: 'ssh://git@github.com/happier-dev/happier.git',
+                        url: sshUrl,
                         isDefault: true,
                     },
                 ],
@@ -716,9 +737,9 @@ describe('git repository clone operation', () => {
         expect(response).toMatchObject({
             success: true,
             cloneProtocol: 'ssh',
-            cloneUrl: 'ssh://git@github.com/happier-dev/happier.git',
+            cloneUrl: sshUrl,
         });
-        expect(cloneArgs).toHaveLength(1);
+        expect(cloneArgs).toEqual([expect.arrayContaining([sshUrl])]);
     });
 
 });

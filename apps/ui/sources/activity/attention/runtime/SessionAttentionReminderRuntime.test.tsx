@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 
 import { createReactNativeAppStateEmitter, renderHook, standardCleanup } from '@/dev/testkit';
+import { publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { createSessionListQueryHomeController } from '@/sync/domains/session/listing/sessionListQueryController';
 import {
@@ -275,6 +276,62 @@ describe('SessionAttentionReminderRuntime', () => {
         } finally {
             restoreAppState();
         }
+    });
+
+    it('re-reads only the connected secondary Home when it receives a reminder change', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(1_000);
+        const address = { serverId: 'home-b', sessionId: 'session-b' };
+        const connectedByServerId = { 'home-a': true, 'home-b': true };
+        let persistedRemindAt: number | null = null;
+        let reminders: { address: SessionAddress; remindAt: number }[] = [];
+        const refreshSession = vi.fn(async (address: SessionAddress) => ({ kind: 'available' as const, ...address }));
+        const refreshReminderInventory = vi.fn(async (serverId: string) => {
+            if (serverId === address.serverId) {
+                reminders = persistedRemindAt === null ? [] : [{ address, remindAt: persistedRemindAt }];
+            }
+            return { kind: 'loaded' as const };
+        });
+        const hook = await renderHook(() => useSessionAttentionReminderRefresh({
+            connectedByServerId,
+            catchUpServerId: 'home-a',
+            invalidateSessionListQueryHome: async () => undefined,
+            refreshReminderInventory,
+            refreshSession,
+            reminders,
+        }));
+        expect(refreshReminderInventory.mock.calls).toEqual([['home-a'], ['home-b']]);
+        refreshReminderInventory.mockClear();
+
+        const publishWake = (serverId: string, entityId: string) => publishHomeAccountChangeWake(serverId, {
+            t: 'account-change',
+            changeKinds: ['account'],
+            entityIds: [entityId],
+        }, 'socket');
+        await act(async () => {
+            publishWake('home-a', 'session-organization-attention-standings');
+            publishWake('home-b', 'session-organization-pins');
+        });
+        expect(refreshReminderInventory).not.toHaveBeenCalled();
+
+        const changeReminder = async (remindAt: number | null) => {
+            persistedRemindAt = remindAt;
+            await act(async () => { publishWake('home-b', 'session-organization-attention-standings'); });
+            await hook.rerender();
+        };
+        await changeReminder(2_000);
+        expect(refreshReminderInventory.mock.calls).toEqual([['home-b']]);
+        await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+        expect(refreshSession.mock.calls).toEqual([[address]]);
+
+        refreshSession.mockClear();
+        await changeReminder(3_000);
+        await changeReminder(4_000);
+        await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+        await changeReminder(null);
+        await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+        expect(refreshSession).not.toHaveBeenCalled();
+        expect(refreshReminderInventory.mock.calls).toEqual([['home-b'], ['home-b'], ['home-b'], ['home-b']]);
     });
 
     it('waits for launch usability before reading secondary Home inventories', async () => {

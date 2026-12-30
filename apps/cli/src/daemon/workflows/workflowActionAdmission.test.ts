@@ -7,7 +7,7 @@ import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1, EXTERNAL_ACTION_EFFECT_ACTION_HEA
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionExecutionAuthorizationV1Schema,
   type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { WorkflowAcceptedSnapshotV1Schema, type WorkflowAcceptedOriginV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
@@ -23,6 +23,8 @@ import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStore
   serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalActionTargetResolver } from '../externalActions/daemonExternalActionTargetResolver';
+import { executeExternalAction } from '../externalActions/executeExternalAction';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 import { createWorkflowActionAdmissionReader } from './workflowActionAdmission';
 import { buildWorkflowActionContext, readWorkflowActionPolicyContext } from './workflowActionContext';
 import { createWorkflowRunStorageClient, WORKFLOW_RUN_STORAGE_HTTP_PATH } from './workflowRunStorageClient';
@@ -34,6 +36,10 @@ import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/se
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { DeploymentTeardownInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
+import { DeploymentBackupRestorePrepareInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
+import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -41,20 +47,21 @@ async function pausedWorkflow(encrypted = false, dispatch = false, originalAutho
   preparedContent?: Readonly<{ contentArtifactId: string; contentHeaderVersion: number; contentBodyVersion: number }>,
   origin: WorkflowAcceptedOriginV1 = { kind: 'direct' },
   runOrigin?: Parameters<typeof createWorkflowRunStorageTestkit>[0]['origin'],
-  nativeSendArtifactId?: string) {
+  nativeSendArtifactId?: string, restoreInput?: Readonly<{ actionInput: JsonObject; storedInput: JsonObject }>) {
   const runId = '52bd37c4-99c6-41cf-90a5-3a1be2b1e031';
   const accountId = 'owner';
   const invocationId = 'exact-child';
   const localInputId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId, invocationRecordId: invocationId });
   const requestId = nativeSendArtifactId ? `${localInputId}:execution-run-send` : `${runId}/${invocationId}/0`;
-  const actionId = 'deployments.teardown' as const;
-  const actionInput = { serverId: 'identity', environmentId: 'environment', targetLinkId: 'target',
+  const actionId = restoreInput ? DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 : 'deployments.teardown';
+  const blockId = restoreInput ? 'restore' : 'teardown';
+  const actionInput = restoreInput?.actionInput ?? { serverId: 'identity', environmentId: 'environment', targetLinkId: 'target',
     expectedRevision: 1, expectedTargetLinkRevision: 1, requestKey: 'teardown', reason: 'manual' as const, ...preparedContent };
   const definition = { version: 1, inputs: [], defaults: {}, blocks: [
-    { kind: 'action', id: 'teardown', actionId, input: {} },
+    { kind: 'action', id: blockId, actionId, input: {} },
   ] };
   const accepted = WorkflowAcceptedSnapshotV1Schema.parse({ startedBy: 'user', authoredDefinition: definition, definition,
-    materializedLeaves: [{ sourceKey: '$root', blockId: 'teardown', kind: 'action', selection: {},
+    materializedLeaves: [{ sourceKey: '$root', blockId, kind: 'action', selection: {},
       authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'session' }, actionId, actionInput,
       actionContract: { inputSchema: { type: 'object' }, outputSchema: {} } }],
     frozenChildren: {}, workDepth: dispatch ? 3 : 0, metadata: null, inputs: {}, machineId: 'host', executionTarget: { kind: 'session' },
@@ -97,11 +104,11 @@ async function pausedWorkflow(encrypted = false, dispatch = false, originalAutho
       checkpointEnvelope: '{}', rootInvocation: { id: 'root', contentEnvelope: rootEnvelope } });
   }
   const progress = { kind: 'happier.workflow-progress.v1' as const, blockKind: nativeSendArtifactId ? 'step' as const : 'action' as const,
-    invocationPath: { blockId: 'teardown', scope: [] }, attempt: '0', logicalInvocationRecordId: invocationId,
+    invocationPath: { blockId, scope: [] }, attempt: '0', logicalInvocationRecordId: invocationId,
     execution: nativeSendArtifactId ? {
       kind: 'action' as const, actionId: 'execution.run.send', actionRequestId: requestId, localInputId, input: { runId: 'retained-conversation' },
       output: { kind: 'approval_request_created', artifactId: nativeSendArtifactId, actionId: 'execution.run.send' },
-    } : { kind: 'action' as const, actionId, actionRequestId: requestId, localInputId: 'local', input: actionInput } };
+    } : { kind: 'action' as const, actionId, actionRequestId: requestId, localInputId: 'local', input: restoreInput?.storedInput ?? actionInput } };
   const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ ...mode,
     binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: invocationId, sequence: '1',
       parentRecordId: 'root', memberOrdinal: '0', attempt: '0' }, progress }));
@@ -119,10 +126,14 @@ async function pausedWorkflow(encrypted = false, dispatch = false, originalAutho
     expect(url).toBe(`https://home.example${WORKFLOW_RUN_STORAGE_HTTP_PATH}`);
     return { status: 200, data: await storage.execute(body as WorkflowRunStorageOperation) };
   });
+  const target = { kind: 'machine', machineId: 'host' } as const;
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'issued-root', binding: {
     serverIdentityId: 'identity', accountId, custodianAccountId: accountId, machineId: 'host', installationId: 'installation',
     actionId, authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: encrypted ? 'e2ee' : 'plain', requestId,
-    requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'host' },
+    requestEnvelopeDigest: restoreInput ? computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input: actionInput }) : 'a'.repeat(43),
+    target,
+    ...(restoreInput ? { environmentId: actionInput.environmentId,
+      deploymentNativeAdmission: projectDeploymentNativeAdmissionV1(actionId, actionInput) } : {}),
     workflowActionOrigin: { runId, requestId },
   } });
   const context = { actionRequestId: requestId, externalActionExecutionAuthorization: authorization };
@@ -145,6 +156,23 @@ describe('accepted Workflow Action approval replay', () => {
     expect(await read({ runId: h.runId, context: { ...context, actionCaller: { ...context.actionCaller,
       authorization: { ...context.actionCaller.authorization, admittedPermissionCeiling: 'yolo' } } }, phase: 'approval_replay' })).toBeNull();
     expect(await read({ runId: h.runId, context: { ...context, runtimeAccountId: 'other-account' }, phase: 'approval_replay' })).toBeNull();
+  });
+  it('refuses an approved step of a Run whose key was only sealed to the Account', async () => {
+    const h = await pausedWorkflow(true);
+    const context = { actionRequestId: h.context.actionRequestId, runtimeAccountId: h.accountId,
+      executionRunWorkflowRunId: h.runId, actionCaller: { kind: 'workflowRun' as const, runId: h.runId,
+        authorization: { admittedPermissionCeiling: 'default' as const, principal: { kind: 'host' as const } } } };
+    // Whoever knows only the Account's public key can seal the same Run key to it.
+    const publicKey = await deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(new Uint8Array(32).fill(7)));
+    const sealedTo = (await prepareWorkflowRunDataKeyV1({ accountId: h.accountId, randomBytes: length => new Uint8Array(length).fill(3),
+      targetAccountRecipient: { recipientAccountId: h.accountId, publicKey, bindingFingerprint: computeContentPublicKeyFingerprint(publicKey) } }))
+      .recipientKeyEnvelopes[0].encryptedDataKey;
+    const read = createWorkflowActionAdmissionReader({ nativeAccountId: h.accountId, resolveEncryption: async () => h.encryption,
+      storage: { ...h.storage, execute: async (...args: Parameters<typeof h.storage.execute>) => {
+        const stored = await h.storage.execute(...args) as { keyCensus?: object };
+        return stored.keyCensus ? { ...stored, keyCensus: { ...stored.keyCensus, dataEncryptionKey: sealedTo, callerDataEncryptionKey: sealedTo } } : stored;
+      } } });
+    expect(await read({ runId: h.runId, context, phase: 'approval_replay' })).toBeNull();
   });
   it('admits a deployment leaf after its original PAT expires, while new admissions refuse it', async () => {
     const original = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-pat-root', binding: {
@@ -258,6 +286,56 @@ describe('accepted Workflow Action approval replay', () => {
       invocationRecordId: 'exact-child', workDepth: 3 });
     expect(await readWorkflowActionPolicyContext({ admission, actionId: h.actionId,
       input: { ...h.actionInput, environmentId: 'other' }, context: h.context })).toBeNull();
+  });
+
+  it('rehydrates redacted restore policy only for the exact verified Workflow input', async () => {
+    const actionInput = DeploymentBackupRestorePrepareInputV1Schema.parse({
+      mode: 'prepare', serverId: 'identity', environmentId: 'environment', targetLinkId: 'target',
+      machineId: 'host', installationId: 'installation', expectedRevision: 1,
+      source: { kind: 'upload', transferId: 'transfer' }, dataCheck: { fixture: 'private check' },
+    });
+    const storedInput = { ...actionInput, dataCheck: '[REDACTED]' };
+    const h = await pausedWorkflow(false, true, undefined, undefined, undefined, undefined, undefined, { actionInput, storedInput });
+    const { binding, token } = h.authorization;
+    const envelope = { v: 1 as const, requestId: binding.requestId, target: binding.target, input: actionInput };
+    const authorize = (request: typeof envelope) => ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token, binding: {
+      ...binding, deploymentNativeAdmission: projectDeploymentNativeAdmissionV1(h.actionId, request.input),
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request),
+    } });
+    const authorization = authorize(envelope);
+    const changedCheck = { ...actionInput, dataCheck: { fixture: 'different private check' } };
+    const verifyExecutionAuthorization = vi.fn(async () => true);
+    const receive = (request: typeof envelope, executionAuthorization: typeof authorization) => executeExternalAction({
+      receivingCustody: testAccountActionCustody, actionId: h.actionId, envelope: request, executionAuthorization,
+      principal: { accountId: h.accountId, authority: 'account_automation', authentication: { kind: 'account', tokenEpoch: 0 },
+        workflowActionOrigin: { runId: h.runId, requestId: binding.requestId } },
+      currentMachineId: 'host', currentAccountId: h.accountId, currentInstallationId: 'installation', currentServerId: 'identity',
+      verifyExecutionAuthorization, externalActionMachineRequestPrivateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).secretKey,
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'fixture', encryption: null } }),
+      // The native restore is beyond this fixture. The receiver opens the actual stored invocation and resolves its policy.
+      executor: { execute: async (actionId, input, context) => {
+        if (!context) throw new Error('Expected the receiver context');
+        const admission = await h.readAdmission({ runId: h.runId, context });
+        if (!admission) throw new Error('Expected the sealed dispatch');
+        expect((await admission.readActionInvocation('dispatch'))?.progress.execution).toMatchObject({ input: storedInput });
+        expect(await readWorkflowActionPolicyContext({ admission, actionId, input: changedCheck, context })).toBeNull();
+        expect(await readWorkflowActionPolicyContext({ admission, actionId, input: storedInput, context })).toBeNull();
+        const policy = await readWorkflowActionPolicyContext({ admission, actionId, input, context });
+        if (!policy) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+        expect(policy.actionCaller).toMatchObject({ kind: 'workflowRun', runId: h.runId });
+        return { ok: false, errorCode: 'deployment_unavailable', error: 'deployment_unavailable' };
+      } },
+    });
+
+    expect(await receive({ ...envelope, input: changedCheck }, authorization)).toMatchObject({ kind: 'invalid_request' });
+    expect(verifyExecutionAuthorization).not.toHaveBeenCalled();
+    const wrongTarget = { ...envelope, input: { ...actionInput, targetLinkId: 'different-target' } };
+    expect(await receive(wrongTarget, authorize(wrongTarget))).toMatchObject({ kind: 'response', response: {
+      execution: { ok: false, errorCode: 'admission_unavailable' },
+    } });
+    expect(await receive(envelope, authorization)).toMatchObject({ kind: 'response', response: {
+      execution: { ok: false, errorCode: 'deployment_unavailable' },
+    } });
   });
 
   it('restores Automation provenance only from the authenticated Workflow Run', async () => {

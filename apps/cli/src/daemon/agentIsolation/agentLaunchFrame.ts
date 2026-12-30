@@ -51,8 +51,6 @@ export type AgentLaunchPayload = Readonly<{
   unsetEnvKeys?: readonly string[];
   preserveEnvKeys?: readonly string[];
   selectedMaterials: readonly AgentLaunchSelectedMaterial[];
-  /** Ephemeral single-command operation launches may retire their own operation runtimeHome on clean exit. */
-  retireOperationRuntime?: true;
 }>;
 
 /** Operation lease retirement uses the same RunAs transport without executing a child. */
@@ -298,7 +296,6 @@ const SELECTED_MATERIAL_KEYS = new Set(['relativePath', 'contentBase64']);
 const PAYLOAD_KEYS = new Set([
   'v', 'nativeIdentity', 'nativeSocketDirectory', 'executable', 'args', 'cwd',
   'runtimeHome', 'accountSettingsApplication', 'environment', 'unsetEnvKeys', 'preserveEnvKeys', 'selectedMaterials',
-  'retireOperationRuntime',
 ]);
 const OPERATION_CLEANUP_KEYS = new Set(['v', 'action', 'runtimeHome', 'nativeIdentity']);
 const CWD_RESOLUTION_KEYS = new Set(['v', 'action', 'nativeIdentity', 'cwd', 'workspaceRoots']);
@@ -341,7 +338,6 @@ function tryParseLaunchPayload(input: unknown): AgentLaunchPayload | null {
     if (!parsed) return null;
     accountSettingsApplication = parsed;
   }
-  if (input.retireOperationRuntime !== undefined && input.retireOperationRuntime !== true) return null;
   const envEntries = readPlainRecordEntries(input.environment);
   if (!envEntries) return null;
   const environment: Record<string, string> = Object.create(null);
@@ -378,7 +374,6 @@ function tryParseLaunchPayload(input: unknown): AgentLaunchPayload | null {
     ...(unsetEnvKeys?.length ? { unsetEnvKeys } : {}),
     ...(preserveEnvKeys?.length ? { preserveEnvKeys } : {}),
     selectedMaterials,
-    ...(input.retireOperationRuntime === true ? { retireOperationRuntime: true as const } : {}),
   };
 }
 
@@ -504,14 +499,6 @@ export function transformAgentLaunchFrameEnvironment(
   return encodeAgentLaunchFrame({ ...payload, environment: transform(payload.environment) });
 }
 
-/** Marks a single-command operation launch frame to retire its ephemeral operation
- * runtimeHome in the same `agent-launch` process right after child exit. */
-export function withAgentLaunchOperationSelfRetirement(preamble: Uint8Array): Buffer | null {
-  const payload = decodeLaunchPayloadFromPreamble(preamble);
-  if (!payload) return null;
-  return encodeAgentLaunchFrame({ ...payload, retireOperationRuntime: true });
-}
-
 async function readExactly(input: Readable, length: number): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let remaining = length;
@@ -561,7 +548,6 @@ export async function readAgentLaunchFrame(input: Readable, transport?: 'termina
  * receiving shim has made that very terminal raw and emitted this marker. */
 export const AGENT_LAUNCH_TERMINAL_READY = '\x1b]777;happier-agent-launch-ready\x07';
 export const AGENT_LAUNCH_TERMINAL_ACCEPTED = '\x1b]777;happier-agent-launch-accepted\x07';
-export const AGENT_LAUNCH_OPERATION_RUNTIME_RETIRED = '\x1b]777;happier-agent-launch-operation-runtime-retired\x07';
 
 /** Preserve the binary frame over PtyProcess's UTF-8 string write boundary. */
 export function encodeAgentLaunchTerminalFrame(frame: Uint8Array): string {

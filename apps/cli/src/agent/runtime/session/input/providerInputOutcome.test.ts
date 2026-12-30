@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AgentInputImageUnavailableError, resolveVerifiedAgentInputImages } from '@happier-dev/plugin-sdk/agents/runtime';
 
-import { createSessionProviderInputOutcomeBinding, createSessionProviderInputOutcomeNormalizer, normalizeHostProviderInputOutcome, projectSessionProviderInputRuntimeIssue } from '@happier-dev/agent-session-host/providerInputOutcome';
+import { createSessionProviderInputOutcomeBinding, createSessionProviderInputOutcomeNormalizer, normalizeHostProviderInputOutcome, projectSessionProviderInputRuntimeIssue, resolveSessionProviderInputBlockReason } from '@happier-dev/agent-session-host/providerInputOutcome';
+import { resolveTrackedSessionRunnerActivity } from '@/daemon/sessionRunnerRuntime/resolveRuntimeState';
+import { applyTrackedSessionTurnLifecycle } from '@/daemon/sessions/applyTrackedSessionTurnLifecycle';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import type { TrackedSession } from '@/daemon/types';
 
 describe('normalizeHostProviderInputOutcome', () => {
   it.each([false, true])('preserves the SDK image refusal through Host settlement (model accepts images: %s)', async (acceptsImageInput) => {
@@ -28,6 +32,44 @@ describe('normalizeHostProviderInputOutcome', () => {
 });
 
 describe('createSessionProviderInputOutcomeNormalizer', () => {
+  it.each([false, true])('retires the exact refused turn before Pending settles (retryable: %s)', async retryable => {
+    const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(41), pid: 41,
+      startedBy: 'daemon', happySessionId: 'session-1', activeTurnId: 'refused-turn' };
+    const observeProviderInputSettlement = vi.fn<(outcome: unknown) => Promise<boolean>>(() => new Promise(() => {}));
+    const retireRejectedTurn = vi.fn(async (sessionId: string, turnId: string) => {
+      await applyTrackedSessionTurnLifecycle({ trackedSessions: [tracked], sessionId, turnId, event: 'turn_cancelled',
+        updateSessionMarkerActiveTurn: async () => true });
+    });
+    const options = {
+      getTarget: () => ({ sessionId: 'session-1', hasPendingProviderInput: () => true, observeProviderInputSettlement }),
+      retireRejectedTurn,
+    };
+    const binding = createSessionProviderInputOutcomeBinding(options);
+    binding.registerProviderAcceptedEffect('refused', () => {}, [{ localId: 'represented', userMessageSeq: 40 }]);
+    const code = retryable ? 'provider_temporarily_unavailable' : 'provider_signed_out';
+    binding.observeProviderInputOutcome({ type: 'input-rejected', localId: 'refused', userMessageSeq: 41,
+      diagnostic: { code, severity: 'error' },
+      rejectedTurnId: 'refused-turn', retryable });
+    expect(retireRejectedTurn.mock.calls).toEqual([['session-1', 'refused-turn']]);
+    await retireRejectedTurn.mock.results[0]!.value;
+    expect(resolveTrackedSessionRunnerActivity(tracked)).toBeNull();
+    expect(observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
+      localId: 'refused', kind: 'rejected_before_effect', retryable, diagnostic: expect.objectContaining({ code }),
+    }));
+
+    tracked.activeTurnId = 'next-turn';
+    binding.observeProviderInputOutcome({ type: 'input-accepted', localId: 'next', userMessageSeq: 42,
+      delivery: { kind: 'newTurn', turnId: 'next-turn' } });
+    expect(observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
+      localId: 'next', kind: 'accepted', providerTurnId: 'next-turn',
+    }));
+    binding.observeProviderInputOutcome({ type: 'input-custody-unknown', localInputId: 'unknown', userMessageSeq: 42,
+      issue: { code: 'provider_response_lost', severity: 'error' } });
+    expect(retireRejectedTurn.mock.calls).toEqual([['session-1', 'refused-turn']]);
+    expect(resolveTrackedSessionRunnerActivity(tracked)).toMatchObject({ reasonCode: 'turn_in_progress',
+      diagnostics: { turnId: 'next-turn' } });
+  });
+
   it('settles exactly represented retained inputs before their accepting primary without delaying replay acceptance', async () => {
     let release!: () => void;
     const quietWrite = new Promise<void>(resolve => { release = resolve; });
@@ -551,6 +593,23 @@ describe('createSessionProviderInputOutcomeNormalizer', () => {
       expect.objectContaining({ kind: 'rejected_before_effect', reason }),
       expect.objectContaining({ kind: 'accepted', localId: 'same-pending-local' }),
     ]);
+  });
+
+  it('keeps the reason of a withdrawn share for the person', () => {
+    const observeSettlement = vi.fn();
+    const observe = createSessionProviderInputOutcomeNormalizer({
+      getTarget: () => ({
+        sessionId: 'session-1',
+        hasPendingProviderInput: () => true,
+        observeProviderInputSettlement: observeSettlement,
+      }),
+    });
+
+    observe({ type: 'rejected_before_write', localIds: ['withdrawn-share'], userMessageSeq: 43, reason: 'team_access_removed' });
+
+    const [[outcome]] = observeSettlement.mock.calls;
+    expect(outcome).toMatchObject({ kind: 'rejected_before_effect', reason: 'team_access_removed', retryable: false });
+    expect(resolveSessionProviderInputBlockReason(outcome)).toBe('team_access_removed');
   });
 
   it('keeps a provider-reported retryable pre-effect rejection nonterminal for later exact acceptance', () => {

@@ -95,8 +95,9 @@ function createDiagnostic(params: Readonly<{
 export function resolveInstallablesRegistry(
   input: ResolveInstallablesRegistryInput,
 ): InstallablesRegistry {
-  const descriptorsByKey: Record<string, InstallableRegistryContribution> = {};
-  const descriptorsByCapabilityId: Record<string, InstallableRegistryContribution> = {};
+  // Plugins choose these keys, so the maps carry no inherited members such as `constructor`.
+  const descriptorsByKey: Record<string, InstallableRegistryContribution> = Object.create(null);
+  const descriptorsByCapabilityId: Record<string, InstallableRegistryContribution> = Object.create(null);
   const descriptors: InstallableRegistryContribution[] = [];
   const diagnostics: InstallableRegistryDiagnostic[] = [];
 
@@ -140,8 +141,8 @@ export function resolveInstallablesRegistry(
 
   return Object.freeze({
     descriptors: Object.freeze(descriptors),
-    descriptorsByKey: Object.freeze({ ...descriptorsByKey }),
-    descriptorsByCapabilityId: Object.freeze({ ...descriptorsByCapabilityId }),
+    descriptorsByKey: Object.freeze(descriptorsByKey),
+    descriptorsByCapabilityId: Object.freeze(descriptorsByCapabilityId),
     diagnostics: Object.freeze(diagnostics),
   });
 }

@@ -71,6 +71,7 @@ type ProductCopy = Readonly<{
       visitors: string; actors: string; conversion: string; change: string;
       beforeAfter: (p: Readonly<{ unit: string }>) => string;
     }>;
+    empty: Readonly<{ pages: string; sources: string; events: string; devices: string }>;
     all: Readonly<{
       top: (p: Shown) => string; entry: (p: Shown) => string; exit: (p: Shown) => string;
       referrers: (p: Shown) => string; utmSource: (p: Shown) => string; campaign: (p: Shown) => string;
@@ -112,6 +113,7 @@ type ProductCopy = Readonly<{
     deleteConfirm: (p: Name) => string;
   }>;
   retention: Readonly<{
+    identityCoverage: string;
     title: string;
     scope: string;
     dau: string;
@@ -200,6 +202,7 @@ export type Copy = Readonly<{
   recording: Readonly<{
     title: string;
     keptOn: (p: MachineName) => string;
+    collectorMissing: string;
     appCollector: (p: Name) => string;
     nextDeploy: string;
     vercelTracingIntegration: string;
@@ -220,6 +223,7 @@ export type Copy = Readonly<{
   /** While a recorded choice has kept nothing yet (lab p7Setup-waiting): each choice's own delivery. */
   readiness: Readonly<{ title: string; description: string; addVariables: (p: Readonly<{ services: string }>) => string }>;
   exceptionSummary: Readonly<{
+    ownerOpenEnvironment: string;
     openTriage: string;
     openCount: (p: Readonly<{ count: number }>) => string;
     lastSeen: (p: Readonly<{ time: string }>) => string;
@@ -416,6 +420,7 @@ const en: Copy = {
   recording: {
     title: 'Recording',
     keptOn: ({ machine }) => `Kept on ${machine}.`,
+    collectorMissing: 'The computer for this app’s telemetry is no longer available to you.',
     appCollector: ({ name }) => `Uses your own collector · ${name}`,
     nextDeploy: 'Changes apply at the next deploy.',
     vercelTracingIntegration: 'A configured Vercel tracing integration may receive your traces instead.',
@@ -439,6 +444,7 @@ const en: Copy = {
     description: 'Each choice starts as soon as its data arrives.',
   },
   exceptionSummary: {
+    ownerOpenEnvironment: 'The owner has to open this Environment, or choose its collector again.',
     openTriage: 'Open in PRs & Issues',
     openCount: ({ count }) => count === 1 ? '1 open exception issue' : `${count} open exception issues`,
     lastSeen: ({ time }) => `Last seen ${time}`,
@@ -521,7 +527,7 @@ const en: Copy = {
     releaseLive: ({ version }) => `${version} was live`,
     live: {
       count: ({ count }) => `${count} live now`,
-      lastEvent: ({ age }) => `last event ${age}`,
+      lastEvent: ({ age }) => `Last visit ${age}`,
       title: 'Live now',
       scope: ({ name }) => `${name} · last 30 min`,
       activeVisitors: 'active visitors',
@@ -571,6 +577,12 @@ const en: Copy = {
         browser: ({ count }) => `All ${count} browsers`,
         os: ({ count }) => `All ${count} systems`,
       },
+      empty: {
+        pages: 'Nobody opened a page in this period.',
+        sources: 'No visitor came from another site or a campaign in this period.',
+        events: 'Your site sent no events of its own in this period.',
+        devices: 'No visitors in this period.',
+      },
       deviceKinds: { desktop: 'Desktop', mobile: 'Mobile', tablet: 'Tablet' },
       search: 'Search',
       noMatch: 'Nothing matches',
@@ -607,6 +619,7 @@ const en: Copy = {
       deleteConfirm: ({ name }) => `Delete ${name}?`,
     },
     retention: {
+      identityCoverage: 'Visitors are counted by ID. IDs that stay the same can show return visits across days. Anonymous browser IDs change daily, so the same browser may count again on a different day.',
       title: 'Retention',
       scope: 'Last 30 days',
       dau: 'DAU',

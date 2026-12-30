@@ -1,10 +1,10 @@
 import type { z } from 'zod/mini';
 import type { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
-import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { canReadSessionConnectedAccountReferences, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { SESSION_ACCESS_SESSION_BATCH_SIZE, type SessionAccessOperationDecision } from '@/app/session/access/sessionAccess';
-import { readSessionTranscriptRowsInTx, type SessionTranscriptAccessWitness, type SessionTranscriptHeader } from '@/app/session/access/readSessionTranscriptRows';
-import { isExternalShareableSessionTurnVisible, isSessionTranscriptShareable, resolveSessionTranscriptNonOwnerRecencyMs, hasSessionTranscriptPublicationLiveFacts } from '@/app/session/sessionTranscriptPublicationPolicy';
-import { parseStoredSessionTurns, readStoredSessionTurnAuthorityInput } from '@/app/session/turns/parseSessionTurnState';
+import { readSessionTranscriptRowsInTx, sessionTranscriptReadDenial, type SessionTranscriptAccessWitness, type SessionTranscriptHeader } from '@/app/session/access/readSessionTranscriptRows';
+import { isExternalShareableSessionTurnVisible, isSessionTranscriptShareable, isSessionTurnVisibleWithinPublication, resolveSessionTranscriptNonOwnerRecencyMs, resolveSessionTurnPublicationCeiling, hasSessionTranscriptPublicationLiveFacts } from '@/app/session/sessionTranscriptPublicationPolicy';
+import { parseStoredSessionTurns, parseStoredSessionTurnUsageWaits, readStoredSessionTurnAuthorityInput, type SessionTurnStoredRow } from '@/app/session/turns/parseSessionTurnState';
 import { inReadSnapshot } from '@/storage/inTx';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
@@ -16,12 +16,7 @@ type TurnsInput = Readonly<{
 export type SessionTurnsReadResponse = {
     status: 200;
     body: z.infer<typeof SessionTurnsProjectionV1Schema>;
-} | {
-    status: 404;
-    body: {
-        error: 'Session not found';
-    };
-};
+} | ReturnType<typeof sessionTranscriptReadDenial>;
 type TranscriptRows = ReadonlyMap<string, SessionTranscriptHeader>;
 type TranscriptRow = Awaited<ReturnType<typeof readSessionTranscriptRowsInTx>>['rows'] extends ReadonlyMap<string, infer Row> ? Row : never;
 
@@ -33,13 +28,15 @@ export async function readSessionTurnsForRowsInTx(tx: Tx, input: TurnsInput & Re
     sessionIds: readonly string[];
     rows: ReadonlyMap<string, TranscriptRow>;
     decisions?: ReadonlyMap<string, SessionAccessOperationDecision>;
+    exactTurns?: readonly { sessionId: string; turnId: string }[];
 }>): Promise<ReadonlyMap<string, PromiseSettledResult<SessionTurnsReadResponse>>> {
     const rows = input.sessionIds.flatMap(id => { const row = input.rows.get(id); return row ? [row] : []; });
     const decisions = input.decisions ?? await resolveSessionAccessForRowsInTx(tx, {
         accountId: input.userId, authentication: input.authentication, capability: 'readTranscript',
     }, rows);
     return projectTurns(input.sessionIds, { rows: new Map(rows.map(row => [row.id, row])), decisions },
-        await readTurnRowsInTx(tx, { access: { decisions }, sessionIds: input.sessionIds }));
+        canReadSessionConnectedAccountReferences(input.authentication),
+        await readTurnRowsInTx(tx, { access: { decisions }, sessionIds: input.sessionIds, exactTurns: input.exactTurns }));
 }
 
 const SESSION_TURN_READ_SELECT = {
@@ -71,24 +68,34 @@ async function readTurnRowsInTx(tx: Tx, input: Readonly<{
     sessionIds: readonly string[];
     recentCommittedTurns?: number;
     turnIds?: readonly string[];
+    exactTurns?: readonly { sessionId: string; turnId: string }[];
+    includeUsageWaits?: boolean;
 }>) {
     const allowedIds = input.sessionIds.filter(id => input.access.decisions.get(id)?.status === 'allowed');
+    const select = input.includeUsageWaits ? { ...SESSION_TURN_READ_SELECT, usageWaitsJson: true as const }
+        : SESSION_TURN_READ_SELECT;
     const readTurns = (remaining?: number, cursor?: { sessionId: string; turnId: string }) => tx.sessionTurn.findMany({
         where: { sessionId: { in: allowedIds }, ...(remaining === undefined ? {} : { status: { not: 'in_progress' } }) },
         orderBy: remaining === undefined ? [{ updatedAt: 'asc' }, { createdAt: 'asc' }]
             : [{ startedAt: 'desc' }, { createdAt: 'desc' }, { turnId: 'desc' }],
         ...(remaining === undefined ? {} : { take: remaining }),
         ...(cursor ? { cursor: { sessionId_turnId: cursor }, skip: 1 } : {}),
-        select: SESSION_TURN_READ_SELECT,
+        select,
     });
-    const turns: Awaited<ReturnType<typeof readTurns>> = [];
+    const turns: (Awaited<ReturnType<typeof readTurns>>[number] & { usageWaitsJson?: string | null })[] = [];
     if (allowedIds.length) {
-        if (input.turnIds !== undefined) {
+        if (input.exactTurns !== undefined) {
+            const exact = input.exactTurns.filter(({ sessionId }) => input.access.decisions.get(sessionId)?.status === 'allowed');
+            for (const chunk of portableQueryChunks({ values: exact, bindingsPerValue: 2, fixedBindings: 0 })) {
+                turns.push(...await tx.sessionTurn.findMany({ where: { OR: [...chunk] }, select }));
+            }
+        }
+        else if (input.turnIds !== undefined) {
             for (const chunk of portableQueryChunks({ values: [...new Set(input.turnIds)], bindingsPerValue: 1, fixedBindings: allowedIds.length })) {
                 turns.push(...await tx.sessionTurn.findMany({
                     where: { sessionId: { in: allowedIds }, turnId: { in: [...chunk] } },
                     orderBy: [{ updatedAt: 'asc' }, { createdAt: 'asc' }],
-                    select: SESSION_TURN_READ_SELECT,
+                    select,
                 }));
             }
         }
@@ -97,21 +104,24 @@ async function readTurnRowsInTx(tx: Tx, input: Readonly<{
                 turns.push(...await tx.sessionTurn.findMany({
                     where: { sessionId: { in: [...chunk] } },
                     orderBy: [{ updatedAt: 'asc' }, { createdAt: 'asc' }],
-                    select: SESSION_TURN_READ_SELECT,
+                    select,
                 }));
             }
         }
-        else if (isSessionTranscriptShareable(input.access.rows!.get(allowedIds[0])!)) {
+        else {
+            const ceiling = resolveSessionTurnPublicationCeiling(input.access.rows!.get(allowedIds[0])!);
             // Select visible committed rows before limiting. A published
             // snapshot may have private rows beyond its publication frontier.
             let cursor: { sessionId: string; turnId: string } | undefined;
-            while (turns.length < input.recentCommittedTurns) {
-                const page = await readTurns(input.recentCommittedTurns - turns.length, cursor);
-                if (!page.length) break;
-                turns.push(...page.filter(row => isExternalShareableSessionTurnVisible({ row, publication: input.access.rows!.get(row.sessionId)! })));
-                cursor = { sessionId: page[page.length - 1].sessionId, turnId: page[page.length - 1].turnId };
+            if (ceiling !== undefined) {
+                while (turns.length < input.recentCommittedTurns) {
+                    const page = await readTurns(input.recentCommittedTurns - turns.length, cursor);
+                    if (!page.length) break;
+                    turns.push(...page.filter(row => isSessionTurnVisibleWithinPublication(row, ceiling)));
+                    cursor = { sessionId: page[page.length - 1].sessionId, turnId: page[page.length - 1].turnId };
+                }
+                turns.reverse();
             }
-            turns.reverse();
         }
     }
     const bySession = new Map<string, typeof turns>();
@@ -123,34 +133,59 @@ async function readTurnRowsInTx(tx: Tx, input: Readonly<{
     return bySession;
 }
 
+/** Project the same published Turn facts from portable and PostgreSQL reads. */
+export function projectSessionTurnsBody(
+    session: SessionTranscriptHeader,
+    rows: readonly SessionTurnStoredRow[],
+    canReadConnectedAccountReferences: boolean,
+    recentCommittedTurns?: number,
+): Extract<SessionTurnsReadResponse, { status: 200 }>['body'] {
+    const turns = parseStoredSessionTurns(recentCommittedTurns === undefined
+        ? rows.filter(row => isExternalShareableSessionTurnVisible({ row, publication: session })) : rows, canReadConnectedAccountReferences);
+    const latestTurnId = session.latestTurnId && turns.some(turn => turn.turnId === session.latestTurnId)
+        ? session.latestTurnId : undefined;
+    const activeRow = recentCommittedTurns === undefined && latestTurnId && hasSessionTranscriptPublicationLiveFacts(session)
+        ? rows.find(row => row.turnId === latestTurnId && row.status === 'in_progress')
+        : undefined;
+    const authorityInput = activeRow ? readStoredSessionTurnAuthorityInput(activeRow.transcriptAnchorsJson) : undefined;
+    return {
+        v: 1,
+        sessionId: session.id,
+        ...(latestTurnId ? { latestTurnId } : {}),
+        ...(authorityInput ? { latestTurnAuthorityInput: authorityInput } : {}),
+        updatedAt: isSessionTranscriptShareable(session) ? resolveSessionTranscriptNonOwnerRecencyMs(session, session.updatedAt) : 0,
+        turns,
+    };
+}
+
 function projectTurns(sessionIds: readonly string[], access: Readonly<{
-    rows: TranscriptRows; decisions: ReadonlyMap<string, { status: string }>;
-}>, bySession: Awaited<ReturnType<typeof readTurnRowsInTx>>, recentCommittedTurns?: number) {
+    rows: TranscriptRows; decisions: ReadonlyMap<string, SessionAccessOperationDecision>;
+}>, canReadConnectedAccountReferences: boolean, bySession: Awaited<ReturnType<typeof readTurnRowsInTx>>, recentCommittedTurns?: number,
+    usageWaitSessionIds?: ReadonlySet<string>) {
     const results = new Map<string, PromiseSettledResult<SessionTurnsReadResponse>>();
     for (const sessionId of sessionIds) {
         try {
             const session = access.rows.get(sessionId);
-            if (!session || access.decisions.get(sessionId)?.status !== 'allowed') {
-                results.set(sessionId, { status: 'fulfilled', value: { status: 404, body: { error: 'Session not found' } } });
+            const decision = access.decisions.get(sessionId);
+            if (!session || decision?.status !== 'allowed') {
+                results.set(sessionId, { status: 'fulfilled', value: sessionTranscriptReadDenial(decision) });
                 continue;
             }
             const rows = bySession.get(sessionId) ?? [];
-            const turns = parseStoredSessionTurns(recentCommittedTurns === undefined
-                ? rows.filter(row => isExternalShareableSessionTurnVisible({ row, publication: session })) : rows);
-            const visible = new Set(turns.map(turn => turn.turnId));
-            const activeRow = recentCommittedTurns === undefined && session.latestTurnId && visible.has(session.latestTurnId)
-                && hasSessionTranscriptPublicationLiveFacts(session)
-                ? rows.find(row => row.turnId === session.latestTurnId && row.status === 'in_progress')
-                : undefined;
-            const authorityInput = activeRow ? readStoredSessionTurnAuthorityInput(activeRow.transcriptAnchorsJson) : undefined;
-            results.set(sessionId, { status: 'fulfilled', value: { status: 200, body: {
-                        v: 1, sessionId, ...(session.latestTurnId && visible.has(session.latestTurnId) ? { latestTurnId: session.latestTurnId } : {}),
-                        ...(authorityInput ? {
-                            latestTurnAuthorityInput: authorityInput,
-                        } : {}),
-                        updatedAt: isSessionTranscriptShareable(session) ? resolveSessionTranscriptNonOwnerRecencyMs(session, session.updatedAt) : 0,
-                        turns,
-                    } } });
+            const body = projectSessionTurnsBody(session, rows, canReadConnectedAccountReferences && decision.access.level === 'owner', recentCommittedTurns);
+            if (usageWaitSessionIds?.has(sessionId)) {
+                const stored = new Map(rows.filter(row => row.usageWaitsJson != null).map(row => [row.turnId, row.usageWaitsJson!]));
+                // Only attach evidence for Turns admitted by the normal publication projection.
+                const turns = body.turns.map(turn => {
+                    const value = stored.get(turn.turnId);
+                    if (value === undefined) return turn;
+                    const usageWaits = parseStoredSessionTurnUsageWaits(value);
+                    return usageWaits === undefined ? turn : { ...turn, usageWaits };
+                });
+                results.set(sessionId, { status: 'fulfilled', value: { status: 200, body: { ...body, turns } } });
+            } else {
+                results.set(sessionId, { status: 'fulfilled', value: { status: 200, body } });
+            }
         }
         catch (reason) {
             results.set(sessionId, { status: 'rejected', reason });
@@ -161,14 +196,16 @@ function projectTurns(sessionIds: readonly string[], access: Readonly<{
 
 /** Scalar and batch reads share admission, publication and turn parsing. */
 export async function readSessionTurnsBatch(input: TurnsInput & (
-    Readonly<{ sessionIds: readonly string[]; recentCommittedTurns?: undefined; turnIds?: undefined; transcriptAccess?: ReadonlyMap<string, SessionTranscriptAccessWitness> }>
-    | Readonly<{ sessionIds: readonly [string]; recentCommittedTurns: number; turnIds?: undefined; transcriptAccess?: undefined }>
-    | Readonly<{ sessionIds: readonly [string]; turnIds: readonly string[]; recentCommittedTurns?: undefined; transcriptAccess?: undefined }>
+    Readonly<{ sessionIds: readonly string[]; recentCommittedTurns?: undefined; turnIds?: undefined; transcriptAccess?: ReadonlyMap<string, SessionTranscriptAccessWitness>;
+        usageWaitSessionIds?: ReadonlySet<string> }>
+    | Readonly<{ sessionIds: readonly [string]; recentCommittedTurns: number; turnIds?: undefined; transcriptAccess?: undefined; usageWaitSessionIds?: undefined }>
+    | Readonly<{ sessionIds: readonly [string]; turnIds: readonly string[]; recentCommittedTurns?: undefined; transcriptAccess?: undefined; usageWaitSessionIds?: undefined }>
 )): Promise<ReadonlyMap<string, PromiseSettledResult<SessionTurnsReadResponse>>> {
     const ids = [...new Set(input.sessionIds)];
     const results = new Map<string, PromiseSettledResult<SessionTurnsReadResponse>>();
     if (!ids.length)
         return results;
+    const canReadConnectedAccountReferences = canReadSessionConnectedAccountReferences(input.authentication);
     for (let offset = 0; offset < ids.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
         const batch = ids.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE);
         try {
@@ -194,9 +231,10 @@ export async function readSessionTurnsBatch(input: TurnsInput & (
                     });
                 }
                 return { access, bySession: await readTurnRowsInTx(tx, { access, sessionIds: batch,
-                    recentCommittedTurns: input.recentCommittedTurns, turnIds: input.turnIds }) };
+                    recentCommittedTurns: input.recentCommittedTurns, turnIds: input.turnIds,
+                    includeUsageWaits: batch.some(id => input.usageWaitSessionIds?.has(id)) }) };
             }, { singleStatementRead });
-            for (const [id, result] of projectTurns(batch, access, bySession, input.recentCommittedTurns)) results.set(id, result);
+            for (const [id, result] of projectTurns(batch, access, canReadConnectedAccountReferences, bySession, input.recentCommittedTurns, input.usageWaitSessionIds)) results.set(id, result);
         } catch (reason) {
             for (const sessionId of batch) results.set(sessionId, { status: 'rejected', reason });
         }

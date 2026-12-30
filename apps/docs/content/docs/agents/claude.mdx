@@ -72,6 +72,26 @@ Practical guidance:
 
 For service ids, security model, and environment overrides, see [Connected services](/accounts/connected-services).
 
+## Claude Code startup options
+
+On the 0.3 development line, pass Claude Code options when starting a terminal
+Session. For example, `happier claude --max-turns 3 --mcp-config ./mcp.json
+--strict-mcp-config "Review this change"` sends a first message and applies the
+options to Claude Code. Repeat `--mcp-config` for several files when providing
+a positional first message. Use Happier's `--model`, `--resume` and
+`--permission-mode` controls alongside Claude Code's options.
+
+Claude Code conversation selectors such as `--continue`, `--session-id`,
+`--fork-session` and `--from-pr` apply on the first launch. Happier uses the
+active conversation's ID when switching modes or restarting Claude within the
+Session. With an explicit Happier resume, that conversation takes precedence.
+If Claude has yet to confirm the conversation, Happier refuses to restart it.
+
+Use `-p` or `--print` to supply a first message. Use `--help` or `--version`
+to display information and exit. Happier manages the transport and refuses
+`--input-format`, `--output-format`, `--init-only` and `--maintenance` when
+starting a Session.
+
 ## Modes: local vs remote
 
 Happier supports two ways of running Claude:
@@ -88,6 +108,8 @@ Remote mode has **three runtimes**:
 | **Legacy remote** | Fallback | Happier’s older streaming shim that spawns `claude` with a streaming output format and uses hook forwarding for session info. |
 
 Selection order is: unified terminal when enabled, otherwise Agent SDK, otherwise legacy. Happier chooses the runtime when the Claude session starts and keeps it for the life of that session, so changing the setting affects the next Claude session you start rather than one already running.
+
+In unreleased 0.3 development builds, when a prompt hook blocks a message in Agent SDK remote mode, Happier marks the turn as failed and shows the hook’s reason. You can send another message in the same Session. A blocked prompt also fails the background Run turn or Workflow step that submitted it.
 
 The unified terminal runtime is a **remote** mode, not local mode: Happier drives it from the app, while still giving you a real Claude Code TUI to attach to and type in. Happier reads the composer before every write so an app message never lands on top of what you are typing.
 
@@ -118,9 +140,19 @@ In 0.3 development builds, Claude's native configuration determines the reasonin
 Happier uses:
 
 - an **Agent-agnostic permission intent** (**Read-only**, **Default**, **Auto**, **YOLO**)
-- a separate Claude **session mode** surface (including **Plan**)
+- a separate Claude **session mode** picker with **Build**, **Plan** and **Ask first**
 
 For CLI flags, UI pickers, defaults, and apply timing, see [Permissions](/sessions/permissions), [Session modes](/sessions/session-modes), and [Agent and model selection](/agents/model-and-engine-selection).
+
+In 0.3 development builds, choose **Ask first** to use Claude Code’s native
+`default` mode and get an approval request before a file edit. In Claude SDK
+sessions, **Allow all edits for this session** remembers approvals for ordinary
+edits in the working folder. Claude still asks about protected files and paths
+outside the folder. Choose **Ask first** again to restore ordinary edit prompts.
+**Ask first** and **Plan** take precedence over the native mode
+selected by **Permissions**.
+Workspace restrictions such as **Hands-off** still apply. Choose **Build** to
+return control of the native mode to **Permissions**.
 
 ### Claude plan mode
 
@@ -176,14 +208,16 @@ These are the control labels in 0.3 development.
 | --- | --- | --- |
 | **Discover models dynamically** | On | Asks Anthropic which models are available to the selected Connected Service or native Claude Code login. Turn it off to use Happier's built-in Claude catalog without reading those credentials or making the catalog request. |
 | **Use unified terminal mode** | Off | Runs Claude Code’s own TUI in a terminal session and drives it from the app. Takes precedence over the Agent SDK runner. See [Claude unified terminal](/sessions/claude-unified-terminal). |
-| **Terminal host** | Auto | Unified terminal only. **Auto** uses `tmux` when available, otherwise Happier’s bundled zellij. You can also force **tmux**, **zellij**, or **Herdr**. An already-active supported terminal host is reused. |
+| **Terminal host** | Auto | Unified terminal only. **Auto** uses `tmux` when available, otherwise Happier’s bundled zellij. You can also force **tmux**, **zellij**, or **Herdr**. On a computer that several people use, install tmux: with zellij, other users of that computer can see a prompt for a moment while it is sent. An already-active supported terminal host is reused. |
 | **Large-session resume** | Ask every time | Unified terminal only. How Happier answers Claude’s question about resuming a large session: ask, resume from summary, or resume the full session. |
 | **Workspace trust** | Ask every time | Unified terminal only. How Happier answers Claude’s workspace trust question: ask, always trust Happier workspaces, or always reject them. |
 | **Setting sources** | User + Project | Controls what Claude settings get loaded: **Project only** loads repo config (for example `CLAUDE.md`); **User + Project** includes user-global config too (including user-defined MCP servers); **None** ignores both for maximum determinism. |
 | **Force-enable Agent Teams** | Off | When enabled, Happier force-enables Claude Code experimental Agent Teams for all Claude starts (local + remote). When off, Claude uses its own defaults. |
 | **Experimental: local permission bridge** | On | In local mode, forwards Claude permission prompts into Happier so you can approve or deny from the app UI instead of only in the terminal. |
 | **File checkpointing + /rewind** | Off | Stable 0.2 only. Enables file checkpoint capture and remote Agent SDK rewind. |
-| **Max thinking tokens** | Default | Sets an upper bound on Claude’s internal thinking budget (remote Agent SDK only). |
+| **Keep requests open until answered** | On | In the 0.3 unified terminal, uses Claude’s seven-day hook window by default. Turn it off to set a shorter window. |
+| **Optional permission timeout (seconds)** | 600 | In the 0.3 unified terminal, applies when **Keep requests open until answered** is off. Ordinary permissions fall back to Claude’s terminal prompt when the window expires. |
+| **Max thinking tokens** | Default | In the remote Agent SDK, sets the thinking budget for models that use fixed thinking. Models that use adaptive thinking choose their own budget. [Claude Code environment variables](https://code.claude.com/docs/en/env-vars) |
 | **Disable TODOs** | Off | Adds a remote-mode system instruction that asks Claude not to create TODO items or lists in its output. |
 | **Strict MCP server config** | Off | Fails the remote start if any MCP server config is invalid (instead of trying to continue). |
 | **Advanced options (JSON)** | Empty | Power-user overrides for a limited allowlist of Agent SDK query options (remote Agent SDK only). Invalid JSON is ignored with a user-visible warning. |

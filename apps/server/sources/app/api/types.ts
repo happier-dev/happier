@@ -93,6 +93,10 @@ export type RestrictedCredentialRouteBinding =
         machineOptional?: true;
     }>;
 
+export type ApiTokenSessionActionQueryMode = Readonly<(
+    { field: 'withdraw'; equals: 'true' } | { field: 'relation'; equals: 'manager' }
+) & { actionId: ActionId }>;
+
 export type Fastify = FastifyInstance<
     RawServerDefault,
     RawRequestDefaultExpression<RawServerDefault>,
@@ -115,12 +119,12 @@ declare module 'fastify' {
         allowAdmittedRemoteMcpAction?: true | ActionId | readonly ActionId[];
         /** Session operation checked through the shared grant and effective-access admission owner. */
         apiTokenSessionAction?: ActionId;
-        /** Exact semantic mode on the existing pending-delete route; unknown/combined values fail closed. */
-        apiTokenSessionActionWhen?: Readonly<{ field: 'withdraw'; equals: 'true'; actionId: ActionId }>;
+        /** Exact semantic mode on a shared Session route; unknown/combined values fail closed. */
+        apiTokenSessionActionWhen?: ApiTokenSessionActionQueryMode;
         /** The batch route's Session operation, selected by `body.op.kind`; an unmapped kind names no operation and fails closed. */
         apiTokenSessionActionByBodyOp?: Readonly<Record<string, ActionId>>;
-        /** Account Directory tokens are denied unless a Directory route opts in. */
-        allowAccountDirectoryToken?: true;
+        /** Directory-only by default when enabled. Shared routes explicitly admit both token families. */
+        allowAccountDirectoryToken?: true | "alongsideHome";
         /** Cloud Publisher credentials are admitted by Community Index publication routes only. */
         allowCommunityIndexPublisherToken?: true;
         /** Released pre-provenance Home credentials are denied (403, never 401) when a route family opts out. */
@@ -187,12 +191,15 @@ declare module 'fastify' {
         authTokenAuthenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
         /** Request-local verified provenance for an admitted PAT; never a raw bearer. */
         apiTokenPrincipal?: VerifiedApiTokenPrincipal;
+        apiTokenSessionActions?: Map<string, Readonly<{ actionId: ActionId; targetMachineId?: string | null }>>;
         /** Exact server-revalidated Runner scope; Account ownership is not authorization. */
         sessionRuntimePrincipal?: VerifiedEphemeralSessionRunnerPrincipal;
         /** Action identity from a route-authorized, single-use internal dispatch. */
         admittedInternalActionId?: ActionId;
         /** Exact Machine-bound external Action proof admitted this request. */
         externalActionExecutionAuthorized?: true;
+        externalActionKeylessSessionStatusAdmitted?: true;
+        externalActionReviewFindingsInstallation?: VerifiedExternalActionExecutionRequest['reviewFindingsInstallation'];
         externalActionSessionCollectorAdmission?: Readonly<{
             source: NonNullable<VerifiedExternalActionExecutionRequest['sessionCollectorSource']>;
             principal: VerifiedExternalActionExecutionRequest['principal'];
@@ -203,6 +210,7 @@ declare module 'fastify' {
         externalActionSessionAccessAdmitted?: true;
         /** Exact immutable binding admitted by the installed execution proof. */
         externalActionExecutionAuthorizationBinding?: ExternalActionExecutionAuthorizationBindingV1;
+        externalActionManagedPersonStartDigest?: string;
         /** Exact native child packet already verified by the template HTTP purpose owner. */
         /** Exact native Apply consent consumed by the authorization issuer. */
         /** Immutable caller input ceiling from verified invocation admission, not a later PAT grant. */
@@ -233,6 +241,8 @@ declare module 'fastify' {
         externalActionDeploymentTargetRetentionAdmission?: VerifiedExternalActionExecutionRequest['deploymentTargetRetentionAdmission'];
         externalActionDeploymentChildArtifactRead?: VerifiedExternalActionExecutionRequest['deploymentChildArtifactRead'];
         externalActionApprovalArtifactAuthorized?: VerifiedExternalActionExecutionRequest['approvalArtifactAuthorized'];
+        externalActionHandoffDestinationHostFacts?: VerifiedExternalActionExecutionRequest['handoffDestinationHostFacts'];
+        externalActionArtifactPublicShare?: VerifiedExternalActionExecutionRequest['artifactPublicShare'];
         /** Exact HTTP read scope proven by this controller's accepted receipt. */
         externalActionAcceptedDeploymentRead?: NonNullable<VerifiedExternalActionExecutionRequest['acceptedDeploymentReceipt']>['read'];
         externalActionPlatformMaterialAdmission?: NonNullable<VerifiedExternalActionExecutionRequest['acceptedDeploymentReceipt']>['platformMaterial'];
@@ -263,12 +273,14 @@ declare module 'fastify' {
         ) => Promise<SessionServerStartDispatchResultV1>;
         forwardExternalActionToMachine: ExternalActionDaemonDispatcher;
         stopHomeCloudPublisher: ReturnType<typeof createHomeCloudPublisherHost>['stopPublisher'];
+        cancelHomeCloudTurn: ReturnType<typeof createHomeCloudPublisherHost>['cancelAdmittedTurn'];
         openHomeCloudPublisher: Parameters<typeof startAdmittedHomeCloudSession>[0]['openPublisher'];
         forwardExternalProviderBrokerRequest?: ExternalProviderBrokerDispatch;
         forwardTeamCredentialBrokerResourceTest?: TeamCredentialResourceTestBrokerDispatch;
         disconnectAccountSockets: (accountId: string) => void;
         machineDaemonPresence: MachineDaemonPresenceSocketServer;
         publishHostedAnalyticsChange?: (environmentId: string) => void;
+        bindMachineServiceWatchAccess?: ReturnType<typeof import('./socket/machineServiceWatchAccess').createMachineServiceWatchAccess>['bind'];
         createPeerTcpTunnelRelayTransport?: PeerTcpTunnelRelayTransportFactory;
         peerMediationObservability?: PeerMediationObservabilityEmitter;
         verifyPeerMediationViewerSocketOwnership?: PeerMediationViewerSocketOwnershipVerifier;

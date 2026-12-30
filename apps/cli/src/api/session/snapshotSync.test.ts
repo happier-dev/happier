@@ -11,6 +11,7 @@ import {
     fetchSessionSnapshotUpdateFromServer as fetchSessionSnapshotUpdateFromServerOwner,
 } from './snapshotSync';
 import { encodeBase64, encrypt } from '../encryption';
+import { syncSessionSnapshotFromServer } from './client/transport/syncSessionSnapshotFromServer';
 
 const ownerSecret = new Uint8Array(32).fill(7);
 const ownerCredentials: Credentials = {
@@ -158,6 +159,7 @@ describe('snapshotSync.fetchSessionSnapshotUpdateFromServer', () => {
             currentAgentStateVersion: 0,
         });
 
+        if (!res) throw new Error('Expected the plaintext Session snapshot');
         expect(res.metadata).toEqual({
             metadata: { path: '/tmp', host: 'localhost' },
             metadataVersion: 2,
@@ -194,6 +196,7 @@ describe('snapshotSync.fetchSessionSnapshotUpdateFromServer', () => {
       currentAgentStateVersion: 0,
     });
 
+    if (!res) throw new Error('Expected the Session snapshot with malformed content');
     expect(res.metadata).toBeUndefined();
     expect(res.agentState).toBeUndefined();
     expect(res.pendingQueueState).toEqual({ known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 0 });
@@ -401,6 +404,7 @@ describe('snapshotSync.fetchSessionSnapshotUpdateFromServer', () => {
       currentMetadata: createTestMetadata({ path: '/cached-private-path' }),
       currentAgentState: { controlledByUser: true },
     });
+    if (!result) throw new Error('Expected the owner Session snapshot');
     expect(result.metadataTuple?.value).toMatchObject({
       metadata: { ...ownerMetadata, summary: { text: 'Safe title', updatedAt: 10 } },
       agentState: { controlledByUser: false },
@@ -501,6 +505,7 @@ describe('snapshotSync.fetchSessionSnapshotUpdateFromServer', () => {
       currentAgentStateVersion: 999,
     });
 
+    if (!res) throw new Error('Expected the Session snapshot with the new pending queue version');
     expect(res.pendingQueueState).toEqual({ known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 9 });
   });
 
@@ -602,7 +607,7 @@ describe('snapshotSync.fetchSessionSnapshotUpdateFromServer', () => {
       currentAgentStateVersion: 999,
     });
 
-    expect(res).toEqual({});
+    expect(res).toBeNull();
     expect(getSpy).toHaveBeenCalledTimes(1);
     expect(String(getSpy.mock.calls[0]?.[0])).toContain('/v2/sessions/s1');
   });
@@ -624,9 +629,60 @@ describe('snapshotSync.fetchSessionSnapshotUpdateFromServer', () => {
             currentAgentStateVersion: 999,
         });
 
-    expect(res).toEqual({});
+    expect(res).toBeNull();
     expect(getSpy).toHaveBeenCalledTimes(1);
     expect(String(getSpy.mock.calls[0]?.[0])).toContain('/v2/sessions/s1');
+  });
+
+  it('refuses to refresh the baseline when the Session detail read returns 404', async () => {
+    vi.spyOn(axios, 'get').mockResolvedValueOnce({ status: 404, data: { error: 'Session not found' } });
+    const applyPendingQueueState = vi.fn();
+    await expect(syncSessionSnapshotFromServer({
+      token: 't', sessionId: 'previously-idle', mode: 'plain', ctx: null,
+      currentMetadataLayoutVersion: 0, currentMetadataVersion: 1, currentAgentStateVersion: 0,
+      currentMetadata: null, currentAgentState: null, sessionConnectionSupervisor: null,
+      accountEncryptionCurrentness: plainCurrentness, isClosed: () => false,
+      setMetadataSnapshot: vi.fn(), setAgentStateSnapshot: vi.fn(), setMetadataEnvelopeTupleSnapshot: vi.fn(),
+      applyPendingQueueState, applyLatestTurnStatus: vi.fn(), reason: 'session-query',
+    })).resolves.toBe(false);
+    expect(applyPendingQueueState).not.toHaveBeenCalled();
+  });
+
+  it('forgets a shared model once a signed read says that none is chosen, and keeps it after any other read', async () => {
+    const getSpy = vi.spyOn(axios, 'get');
+    const shared = { v: 1, slot: { kind: 'provider_model' }, teamId: 'team', resourceId: 'shared-model',
+      expectedResourceRevision: 1, deliveryMode: 'direct' };
+    const answer = (session: object, signed: boolean) => ({ status: 200, data: {
+      session: { ...createSessionRecordFixture({ id: 'shared-model-left' }), dataEncryptionKey: null, ...session },
+      accessKey: { machineEnvelope: null }, ...(signed ? { restrictedRuntimeAdmission: { v: 1 } } : {}),
+    } });
+    let remembered: unknown;
+    const read = () => syncSessionSnapshotFromServer({
+      token: 't', sessionId: 'shared-model-left', sessionDetailProof: { 'x-happier-machine-signature': 'signed' },
+      mode: 'e2ee', ctx: { encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy' },
+      currentMetadataLayoutVersion: 0, currentMetadataVersion: 999, currentAgentStateVersion: 999,
+      currentMetadata: null, currentAgentState: null, sessionConnectionSupervisor: null,
+      accountEncryptionCurrentness: null, isClosed: () => false,
+      setMetadataSnapshot: vi.fn(), setAgentStateSnapshot: vi.fn(), setMetadataEnvelopeTupleSnapshot: vi.fn(),
+      setAcceptedTeamCredentialBindingSnapshot: binding => { remembered = binding; },
+      applyPendingQueueState: vi.fn(), applyLatestTurnStatus: vi.fn(), reason: 'session-query',
+    });
+
+    getSpy.mockResolvedValueOnce(answer({ acceptedTeamCredentialBinding: shared }, true));
+    await read();
+    expect(remembered).toEqual(shared);
+    // Not admitted as this Session's computer, gone, or broken: none of them says what is chosen.
+    getSpy.mockResolvedValueOnce(answer({}, false));
+    await read();
+    getSpy.mockResolvedValueOnce({ status: 404, data: { error: 'Session not found' } });
+    await read();
+    getSpy.mockResolvedValueOnce({ status: 500, data: {} });
+    await expect(read()).rejects.toThrow();
+    expect(remembered).toEqual(shared);
+
+    getSpy.mockResolvedValueOnce(answer({}, true));
+    await read();
+    expect(remembered).toBeNull();
   });
 
   it('repairs same-version metadata divergence from the authoritative server snapshot', async () => {
@@ -657,6 +713,7 @@ describe('snapshotSync.fetchSessionSnapshotUpdateFromServer', () => {
       currentAgentState: null,
     });
 
+    if (!res) throw new Error('Expected the authoritative Session snapshot');
     expect(res.metadata).toEqual({
       metadata: serverMetadata,
       metadataVersion: 4,

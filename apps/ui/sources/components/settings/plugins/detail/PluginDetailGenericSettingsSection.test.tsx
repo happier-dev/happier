@@ -790,6 +790,7 @@ async function renderSection(
     options: Readonly<{
         accountSettingsDeclaration?: PluginPortableReleaseManifestV1 | null;
         daemonOperationsAvailable?: boolean;
+        accountOperationsAvailable?: boolean;
         isDaemonTargetCurrent?: (target: Readonly<{
             kind: 'daemon';
             machineId: string;
@@ -825,6 +826,7 @@ async function renderSection(
                 ? 'srv_settings'
                 : options.perActiveServerIdentityId}
             daemonOperationsAvailable={options.daemonOperationsAvailable ?? true}
+            accountOperationsAvailable={options.accountOperationsAvailable}
             isDaemonTargetCurrent={options.isDaemonTargetCurrent}
             presentation={options.presentation}
             policyContext={options.policyContext}
@@ -911,6 +913,24 @@ describe('PluginDetailGenericSettingsSection', () => {
         expect(screen.findAll((node) => node.props?.title === 'Acme hook settings')).toHaveLength(0);
     });
 
+    it.each([
+        { agentId: 'kiro', fields: [], unavailable: false },
+        { agentId: 'kilo', fields: [], unavailable: false },
+        { agentId: 'test', fields: SETTINGS_FIELDS, unavailable: true },
+    ])('only warns about unavailable Account settings when $agentId has fields', async ({ agentId, fields, unavailable }) => {
+        const pluginId = `happier.agent.${agentId}`;
+        const projection = createProjection(1, fields, 'account', pluginId);
+        const group = projection.editableSettingsGroups[0]!;
+        const { screen } = await renderSection({
+            ...projection,
+            editableSettingsGroups: [{
+                ...group, target: { kind: 'agent', agent: { pluginId, localId: agentId } },
+            }],
+        }, { accountOperationsAvailable: false });
+        const warning = screen.findByTestId(`settings.plugins.detail.${pluginId}.settings.unavailable`);
+        expect(warning !== null).toBe(unavailable);
+    });
+
     it('shows an unmet required setting in an installed listing', async () => {
         const projection = createProjection(1, [{ ...SETTINGS_FIELDS[0]!, required: true }]);
         await publishSettingsDeclaration(projection, true);
@@ -921,7 +941,7 @@ describe('PluginDetailGenericSettingsSection', () => {
             install: { mode: 'managed', manifestVersion: '2' }, compatibility: { status: 'ready', diagnostics: [] }, diagnostics: [],
         };
         function Listing() {
-            const state = usePluginSettingsScreenState({ focused: false });
+            const state = usePluginSettingsScreenState({ enabled: false });
             return <PluginListingView sourceId="marketplace:curated" pluginId={PLUGIN_ID} presentation="pane" state={{
                 ...state,
                 accountServerIdentityId: 'srv_settings', selectedServerIdentityId: 'srv_settings',
@@ -954,7 +974,7 @@ describe('PluginDetailGenericSettingsSection', () => {
             compatibility: { status: 'ready', diagnostics: [] }, diagnostics: [],
         } satisfies import('../model/pluginMarketplaceModel').InstalledPluginEntry;
         function Detail() {
-            const state = usePluginSettingsScreenState({ focused: false });
+            const state = usePluginSettingsScreenState({ enabled: false });
             return <PluginDetailView pluginId={PLUGIN_ID} presentation="page" machineQualified state={{
                 ...state,
                 executionMachineId: 'desk', daemonAdministrationAvailable: true, pluginTruthSettled: true,
@@ -977,7 +997,7 @@ describe('PluginDetailGenericSettingsSection', () => {
             install: { mode: 'managed', manifestVersion: '2' }, compatibility: { status: 'ready', diagnostics: [] }, diagnostics: [],
         } satisfies import('../model/pluginMarketplaceModel').InstalledPluginEntry;
         function Detail() {
-            const state = usePluginSettingsScreenState({ focused: false });
+            const state = usePluginSettingsScreenState({ enabled: false });
             return <PluginDetailView pluginId={PLUGIN_ID} presentation="pane" state={{
                 ...state,
                 accountServerIdentityId: 'srv_settings', selectedServerIdentityId: 'srv_settings',
@@ -1019,6 +1039,58 @@ describe('PluginDetailGenericSettingsSection', () => {
             expect(screen.findByTestId(ENDPOINT_INPUT_ID)).toBeNull();
             await act(async () => { response.resolve({ body: features }); });
             await vi.waitFor(() => expect(screen.findByTestId(ENDPOINT_INPUT_ID)).not.toBeNull());
+        } finally {
+            response.resolve({ body: features });
+        }
+    });
+
+    it.each([false, true])('evaluates a disabledWhen-only feature on installed detail when enabled: %s', async (enabled) => {
+        const { PluginDetailView } = await import('./PluginDetailScreen');
+        const { getCachedServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const response = createDeferred<HomeDomainAnswer>();
+        const features = createRootLayoutFeaturesResponse({ features: {
+            sessions: { enabled: true, codeMode: { enabled } },
+        } });
+        const endpoint = {
+            ...SETTINGS_FIELDS[0]!,
+            availability: {
+                disabledWhen: { fact: 'host.feature', operator: 'enabled', value: 'sessions.codeMode' },
+                disabledReason: 'Code mode is enabled.',
+            },
+        } satisfies PluginProjectionEditableSettingField;
+        const projection = createProjection(1, [endpoint]);
+        await publishSettingsDeclaration(projection, true);
+        machinePluginSettingsGetMock.mockResolvedValue(settingsResult({}, []));
+        const installed = {
+            pluginId: PLUGIN_ID, title: 'Acme hooks', description: null, version: '1.0.0', enabled: true,
+            source: { kind: 'localPath', locator: '/fixture/plugin' },
+            install: { mode: 'managed', manifestVersion: '2' }, compatibility: { status: 'ready', diagnostics: [] }, diagnostics: [],
+        } satisfies import('../model/pluginMarketplaceModel').InstalledPluginEntry;
+        function Detail() {
+            const state = usePluginSettingsScreenState({ enabled: false });
+            return <PluginDetailView pluginId={PLUGIN_ID} presentation="pane" state={{
+                ...state,
+                accountServerIdentityId: 'srv_settings', selectedServerIdentityId: 'srv_settings',
+                executionServerIdentityId: 'srv_settings', executionServerId: account.serverId, executionMachineId: 'machine-1',
+                daemonOperationsAvailable: true, isDaemonSettingsTargetCurrent: () => true,
+                installedPlugins: [installed], installedPluginById: new Map([[PLUGIN_ID, installed]]),
+                pluginProjectionV2: daemonProjection, pluginProjectionById: { [PLUGIN_ID]: projection },
+            }} />;
+        }
+        account.home.answer(account.serverId, '/v1/features', { select: () => response.promise });
+        account.home.answer(account.serverId, '/v1/features/authenticated', { select: () => response.promise });
+        resetServerFeaturesClientForTests();
+        try {
+            const screen = await renderScreen(<Detail />);
+            const field = () => screen.findByTestId(ENDPOINT_INPUT_ID);
+            expect(field()?.props.editable).toBe(false);
+            await act(async () => { response.resolve({ body: features }); });
+            await vi.waitFor(() => {
+                const snapshot = getCachedServerFeaturesSnapshot({ serverId: account.serverId });
+                expect(snapshot?.status === 'ready' && snapshot.features.features.sessions?.codeMode?.enabled).toBe(enabled);
+            });
+            await vi.waitFor(() => expect(field()?.props.editable).toBe(!enabled));
+            await screen.unmount();
         } finally {
             response.resolve({ body: features });
         }
@@ -1410,6 +1482,49 @@ describe('PluginDetailGenericSettingsSection', () => {
         expect(machinePluginSettingsSetMock).not.toHaveBeenCalled();
     });
 
+    it.each([false, true])('reads the password status from its contribution endpoint (separate sections: %s)', async (split) => {
+        const projection = createOpenCodeProjection();
+        const group = projection.editableSettingsGroups[0]!;
+        const endpoint = group.fields[0]!;
+        const otherGroup = {
+            ...group,
+            id: 'alternate-endpoint',
+            fields: [{
+                ...endpoint,
+                presentation: { control: 'text', binding: { kind: 'direct', settingId: 'alternateEndpoint' } } as const,
+            }],
+        };
+        const secretGroup = split ? {
+            ...group,
+            presentation: { ...group.presentation, sections: [
+                { id: 'connection', title: 'Connection', fields: [endpoint.key] },
+                { id: 'credentials', title: 'Credentials', fields: [OPENCODE_SERVER_PASSWORD_SETTING_ID] },
+            ] },
+        } : group;
+        const accountSettings = readyOpenCodeAccountSettings('https://configured.example.test/path');
+        scopedSettingsReadMock.mockResolvedValue({
+            ...accountSettings,
+            snapshot: {
+                ...accountSettings.snapshot,
+                values: { ...accountSettings.snapshot.values, alternateEndpoint: 'https://other.example.test' },
+            },
+        });
+        scopedDaemonSecretReadMock.mockImplementation((input: ScopedPluginDaemonSecretReadInput) => (
+            Promise.resolve(scopedDaemonSecretReady(input, input.canonicalOrigin === 'https://configured.example.test'
+                ? 'configured' : 'missing', 'origin-3'))
+        ));
+
+        const { screen } = await renderSection({ ...projection, editableSettingsGroups: [otherGroup, secretGroup] });
+        const groupId = split ? `${OPENCODE_GROUP_ID}/credentials` : OPENCODE_GROUP_ID;
+        const fieldId = `settings.plugins.detail.${OPENCODE_PLUGIN_ID}.settings.${groupId}.${OPENCODE_SERVER_PASSWORD_SETTING_ID}`;
+        expect(screen.findByTestId(`${fieldId}.input`)?.props.editable).toBe(true);
+        expect(screen.findByTestId(`${fieldId}.status`)).not.toBeNull();
+        expect(scopedDaemonSecretReadMock).not.toHaveBeenCalledWith(expect.objectContaining({
+            canonicalOrigin: 'https://other.example.test',
+        }));
+        await screen.unmount();
+    });
+
     it('routes the selected per-active-server OpenCode endpoint origin through the exact daemon secret owner', async () => {
         scopedSettingsReadMock.mockImplementation((input: Readonly<{ scope?: Readonly<{ kind?: string }> }>) => (
             input.scope?.kind === 'account'
@@ -1754,6 +1869,9 @@ describe('PluginDetailGenericSettingsSection', () => {
     });
 
     it('adopts a rejected Account-key CAS snapshot without replaying the selected reference', async () => {
+        // Give this CAS sequence its own Account and retained Settings revision.
+        const accountId = 'account-key-cas';
+        await restoreTestAccount(accountId);
         const { screen } = await renderSection(createProjection(1, [ACCOUNT_SECRET_FIELD], 'account'));
         const winner = applyAccountSettingsSavedSecretMutation(seededAccountSecrets(), { kind: 'unbindPluginSecret',
             target: { pluginId: PLUGIN_ID, localId: 'accountToken' }, expectedSecretId: 'saved-accountToken', expectedSecretUpdatedAt: 1,
@@ -1761,7 +1879,7 @@ describe('PluginDetailGenericSettingsSection', () => {
         // The competing write lands at the HTTP CAS boundary, after Action admission.
         accountSettingsPost = async (_input, next) => {
             accountSettingsPost = null;
-            accountSettingsHttp.replaceAccountSettings('account-a', { version: 2, content: { t: 'plain', v: winner } });
+            accountSettingsHttp.replaceAccountSettings(accountId, { version: 2, content: { t: 'plain', v: winner } });
             return next();
         };
         await chooseAccountKey(screen);

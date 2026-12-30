@@ -16,7 +16,7 @@ async function options(query:CoderOptions,desiredPrebuildInstances:number|null=1
     // Coder v2.39.0 codersdk/presets.go has no JSON tags: encoding/json
     // emits these exported field names, including nested parameters.
     :req.url?.endsWith('/presets')?[{ID:'preset',Name:'Team default',Parameters:[{Name:'project',Value:'preset-project'}],DesiredPrebuildInstances:desiredPrebuildInstances}]
-    :{id:'version',template_id:'template',organization_id:'org'};res.end(JSON.stringify(value));});
+    :{id:req.url?.split('/').at(-1),template_id:'template',organization_id:'org'};res.end(JSON.stringify(value));});
  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));const address=server.address();if(!address||typeof address==='string')throw new Error('Missing address');
  cleanup.push(async()=>{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));});
  const client=createCoderClient({request:(path,init)=>fetch(`http://127.0.0.1:${address.port}`+path,init),signal:new AbortController().signal,observedAt:1,waitForObservation:async()=>{}});
@@ -48,14 +48,13 @@ describe('Coder existing options/editor launch projection',()=>{
   const selected=projectMachineProvisionerSelectionV1({options:h.result,selection:{image:'remote-template'},launchSchema:CoderLaunchSchema.jsonSchema});
   expect(selected.kind).toBe('ready');
   if(selected.kind!=='ready')throw new Error('Missing remote launch');
-  expect(selected.launch).toMatchObject({templateId:'remote-template',workspaceHost:'unknown'});
+  expect(selected.launch).toMatchObject({templateId:'remote-template',templateVersionId:'remote-version',workspaceHost:'unknown'});
   expect(selected.nativeFacts.image?.id).toBe('remote-template');
   expect(readMachineProvisionerSessionPlacementV1({id:'coder',...MACHINE_PROVISIONER},selected.launch)).toBeNull();
  });
  it('keeps required values explicit, uses native template image choices and leaves inapplicable dimensions empty',async()=>{
   const h=await options({organizationId:'org',templateId:'template',agentName:'main'});
   expect(h.result.dimensions).toMatchObject({size:[],location:[],network:[],duration:[]});
-  expect(h.result.dimensions.image).toEqual(expect.arrayContaining([expect.objectContaining({id:'template',assignments:[{path:'templateId',value:'template'},{path:'templateVersionId',value:'version'}]})]));
   expect(h.result.base).toMatchObject({available:false,unavailableReason:{fieldPath:'parameterValues'}});
   expect(JSON.stringify(h.result.base?.launch)).not.toContain('"project","value":""');
  });
@@ -65,6 +64,15 @@ describe('Coder existing options/editor launch projection',()=>{
   const selected=projectMachineProvisionerSelectionV1({options:h.result,selection:{image:'template'},launchSchema:CoderLaunchSchema.jsonSchema});
   expect(selected).toMatchObject({kind:'ready',launch:{templateId:'template',templateVersionId:'version',presetId:'preset',agentName:'main',parameterValues:[{name:'region',value:'native-region'},{name:'project',value:project}]}});
   expect(h.paths.filter(path=>path.endsWith('/rich-parameters'))).toHaveLength(1);
+ });
+ it('keeps the version field editable for the selected template among multiple templates',async()=>{
+  const h=await options({organizationId:'org',templateId:'template',templateVersionId:'older-version',agentName:'main',presetId:'preset'});
+  expect(h.result.dimensions.image).toHaveLength(2);
+  expect(h.result.dimensions.image.find(row=>row.id==='template')?.assignments.map(entry=>entry.path)).not.toContain('templateVersionId');
+  const selected=projectMachineProvisionerSelectionV1({options:h.result,selection:{image:'template'},launchSchema:CoderLaunchSchema.jsonSchema});
+  expect(selected).toMatchObject({kind:'ready',launch:{templateId:'template',templateVersionId:'older-version'}});
+  const switched=projectMachineProvisionerSelectionV1({options:h.result,selection:{image:'remote-template'},launchSchema:CoderLaunchSchema.jsonSchema});
+  expect(switched).toMatchObject({kind:'ready',launch:{templateId:'remote-template',templateVersionId:'remote-version'}});
  });
  it('does not fabricate an agent or template version for an incomplete query',async()=>{
   const h=await options({organizationId:'org'});

@@ -8,36 +8,27 @@ import { isObject } from '../connectedAccounts/probe.js';
 import { failure, refuseCloudflareRole, request, requestTeardownResource, type CloudflareAccountIo, type DeploymentContext } from './deploymentHttp.js';
 import { findPagesPreviewDeployment, observePagesDeployment, pagesDeploymentResult } from './pages.js';
 import { pagesCommon, pagesIo } from './pagesPrepare.js';
-import { cloudflareRoleSchema, type CloudflareRoleInput, type PagesSelection } from './targetSelection.js';
+import { cloudflareRoleSchema, pagesBranch, type CloudflareRoleInput, type PagesSelection } from './targetSelection.js';
 
 export function pagesResult(value: DeploymentTargetRoleResultV1 | DeploymentTargetRoleFailureV1): DeploymentTargetRoleResultV1 {
   if ('code' in value) refuseCloudflareRole(value);
   return value;
 }
 
-/** The captured production branch or explicit Preview branch decides the native Pages environment. */
-export function pagesBranch(input: Pick<CloudflareRoleInput<DeploymentTargetDeployInputV1, PagesSelection>, 'providerEnvironment' | 'preparedNative'>): string | null {
-  const pages = input.preparedNative?.pages;
-  if (!pages) return null;
-  if (input.providerEnvironment.selection.kind === 'production') return pages.productionBranch;
-  if (input.providerEnvironment.selection.kind === 'preview'
-    && input.providerEnvironment.selection.gitBranch && input.providerEnvironment.selection.gitBranch !== pages.productionBranch) return input.providerEnvironment.selection.gitBranch;
-  return null;
-}
-
 export async function createPagesDeployment(input: CloudflareRoleInput<DeploymentTargetDeployInputV1 | DeploymentTargetUploadDeployInputV1, PagesSelection>,
   form: FormData, context: DeploymentContext): Promise<DeploymentTargetRoleResultV1 | DeploymentTargetRoleFailureV1> {
-  const branch = pagesBranch(input);
+  const pages = input.preparedNative?.pages;
+  const branch = pages ? pagesBranch(input.providerEnvironment.selection, pages.productionBranch) : null;
   const source = input.sourceIntent;
-  if (!branch || (source.kind !== 'repository' && source.kind !== 'repositoryRef')
+  if (!branch || (source.kind !== 'repository' && source.kind !== 'repositoryRef'
+    && !(source.kind === 'folder' && input.sourceMethod === 'upload'))
     || (source.kind === 'repositoryRef' && (source.commitSha || (source.branch && source.branch !== branch)))) {
     return failure('unsupported_action', 'admission');
   }
   form.set('branch', branch);
   // Git builds branch HEAD; commit_hash only labels the deployment. Uploads
   // contain the exact reviewed checkout and can truthfully carry that label.
-  if (input.sourceMethod === 'upload') {
-    if (source.kind !== 'repository') return failure('unsupported_action', 'admission');
+  if (input.sourceMethod === 'upload' && source.kind === 'repository') {
     form.set('commit_hash', source.sha);
     form.set('commit_dirty', 'false');
   }

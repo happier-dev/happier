@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CODEX_ACP_DEP_ID } from '@happier-dev/protocol/installables';
+import { CODEX_ACP_DEP_ID, GH_DEP_ID } from '@happier-dev/protocol/installables';
 import { flushHookEffects, renderSettingsView } from '@/dev/testkit';
 import type { InstallableDepInstallerProps } from './InstallableDepInstaller';
 import { installMachineComponentCommonModuleMocks } from './machineComponentTestHelpers';
@@ -74,7 +74,7 @@ const baseInstallerProps = {
 } satisfies Omit<InstallableDepInstallerProps, 'refreshLatestVersion' | 'extraItems'>;
 
 async function renderInstaller(
-    overrides: Partial<Pick<InstallableDepInstallerProps, 'depStatus' | 'capabilitiesStatus' | 'refreshStatus' | 'refreshLatestVersion' | 'extraItems'>> = {},
+    overrides: Partial<Pick<InstallableDepInstallerProps, 'depId' | 'depStatus' | 'capabilitiesStatus' | 'refreshStatus' | 'refreshLatestVersion' | 'extraItems'>> = {},
 ) {
     const { InstallableDepInstaller } = await import('./InstallableDepInstaller');
 
@@ -114,13 +114,38 @@ describe('InstallableDepInstaller', () => {
         const screen = await renderInstaller({ depStatus, refreshStatus });
 
         expect(screen.findRowByTitle(baseInstallerProps.depTitle)?.props.subtitle).toBe(subtitle);
-        expect(screen.findRowByTitle(installed ? installLabels.reinstall : installLabels.install)?.props.disabled).toBe(false);
+        expect(screen.findRowByTitle(installLabels.reinstall)).toBeFalsy();
+        if (installed) {
+            expect(screen.findRowByTitle(installLabels.install)).toBeFalsy();
+        } else {
+            expect(screen.findRowByTitle(installLabels.install)?.props.disabled).toBe(false);
+        }
         expect(screen.findRowByTitle('deps.ui.lastInstallLog')?.props.subtitle).toBe('/runtime/install.log');
 
         await act(async () => {
             screen.pressRowByTitle(baseInstallerProps.depTitle);
         });
         expect(refreshStatus).toHaveBeenCalled();
+        await screen.unmount();
+    });
+
+    it.each(['1.0.0', '2.0.0'])('shows system GitHub CLI %s without managed install actions', async (installedVersion) => {
+        const screen = await renderInstaller({
+            depId: GH_DEP_ID,
+            depStatus: {
+                installed: true,
+                installedVersion,
+                latestVersionCheck: { ok: true, latestVersion: '2.0.0', label: 'latest' },
+                sourceKind: 'github_release_binary',
+                resolvedSource: 'system',
+                lastInstallLogPath: null,
+                lastBackgroundUpdateCheckAtMs: null,
+            },
+        });
+
+        expect(screen.findRowByTitle(installLabels.update)).toBeFalsy();
+        expect(screen.findRowByTitle(installLabels.reinstall)).toBeFalsy();
+        expect(screen.findRowByTitle(baseInstallerProps.depTitle)?.props.subtitle).toBe('deps.ui.installedWithVersion');
         await screen.unmount();
     });
 

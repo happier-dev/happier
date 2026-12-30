@@ -7,6 +7,13 @@ import { deriveMachineResourceSuggestions, type MachineResourceSuggestionFacts }
 const machine = { serverId: 'home-1', machineId: 'machine-1', name: 'Studio', directory: '/Users/studio' };
 const calm: MachineResourceSuggestionFacts = { machine, online: true, memoryPressure: 'calm', calm: true };
 
+const retained: Pick<MachineResourceSuggestionFacts, 'lastReport' | 'lastStorageReportAt' | 'happierStorageBytes'> = {
+    lastReport: { sampledAt: 2, cpu: { busyPct: 20, tone: 'calm', series: [] },
+        memory: { availableBytes: null, totalBytes: null, tone: 'calm', pressure: 'not_reported', series: [] },
+        disk: { volumeId: null, volumeLabel: null, availableBytes: null, totalBytes: null, tone: 'calm', series: [] } },
+    lastStorageReportAt: 1, happierStorageBytes: 0,
+};
+
 describe('machine resource suggestions', () => {
     it('uses current pressure, disk severity and left-behind facts for the three slots', () => {
         const suggestions = deriveMachineResourceSuggestions({ ...calm, calm: false, memoryPressure: 'critical',
@@ -40,7 +47,7 @@ describe('machine resource suggestions', () => {
         const here = t('machine.thisMachineInSentence');
         const online = deriveMachineResourceSuggestions({ ...calm, calm: false, memoryPressure: 'critical', leftBehindCount: 2, guardOn: false });
         const setup = deriveMachineResourceSuggestions({ ...calm, subject: 'setup' });
-        const offline = deriveMachineResourceSuggestions({ ...calm, online: false, hasLastReport: true, happierStorageBytes: 0 });
+        const offline = deriveMachineResourceSuggestions({ ...calm, online: false, ...retained });
         for (const suggestion of [...online, ...setup, ...offline]) {
             expect(suggestion.title.includes(machine.name)).toBe(false);
             expect(suggestion.fill.text).toContain(machine.name);
@@ -80,7 +87,7 @@ describe('machine resource suggestions', () => {
 
     it('offers three last-report prompts offline without targeting the unreachable machine', () => {
         const suggestions = deriveMachineResourceSuggestions({ ...calm, online: false,
-            hasLastReport: true, happierStorageBytes: 0,
+            ...retained, canOfferOfflineAlert: true,
             memoryPressure: 'critical', leftBehindCount: 3, guardOn: false, automationsEnabled: true });
         expect(suggestions.map((suggestion) => suggestion.kind)).toEqual(['lastReport', 'lastStorageReport', 'notifyWhenBack']);
         expect(suggestions.every((suggestion) => suggestion.fill.placement === null && !suggestion.intent)).toBe(true);
@@ -92,13 +99,12 @@ describe('machine resource suggestions', () => {
     });
 
     it('keeps retained reports but offers no back-online notification for an unreachable Home path', () => {
-        expect(deriveMachineResourceSuggestions({ ...calm, online: false, unreachableFromHome: true,
-            hasLastReport: true, happierStorageBytes: 0 }).map(entry => entry.kind))
+        expect(deriveMachineResourceSuggestions({ ...calm, online: false, ...retained }).map(entry => entry.kind))
             .toEqual(['lastReport', 'lastStorageReport']);
     });
 
     it('asks to be told when an asleep machine wakes, not when it is back', () => {
-        const [notify] = deriveMachineResourceSuggestions({ ...calm, online: false, asleep: true });
+        const [notify] = deriveMachineResourceSuggestions({ ...calm, online: false, asleep: true, canOfferOfflineAlert: true });
         expect(notify.kind).toBe('notifyWhenBack');
         expect(notify.title).toBe(t('machineResources.askSuggestions.prompts.notifyWhenWakes'));
         // The prompt still names the machine for the agent, through its consent sentence.
@@ -121,7 +127,7 @@ describe('machine resource suggestions', () => {
     });
 
     it('offers no last-report prompt offline until that report has actually been observed', () => {
-        expect(deriveMachineResourceSuggestions({ ...calm, online: false, hasLastReport: false })
+        expect(deriveMachineResourceSuggestions({ ...calm, online: false, canOfferOfflineAlert: true })
             .map(suggestion => suggestion.kind)).toEqual(['notifyWhenBack']);
     });
 

@@ -299,7 +299,7 @@ describe('resolveExistingSessionSpawnPreGate', () => {
       onAlreadyRunning,
     });
 
-    expect(resolved).toEqual({ shortCircuitResult: null });
+    expect(resolved).toEqual({ shortCircuitResult: null, waitedForRunnerExit: true });
     expect(onAlreadyRunning).toHaveBeenCalledWith('sess-live');
     expect(probeSessionRunnerPresence).toHaveBeenCalledTimes(3);
   });
@@ -364,7 +364,7 @@ describe('reopening a Session of a person whose sign-in this Machine does not ho
     await new Promise(resolve => setTimeout(resolve, 200));
     expect(settled).toBe(false);
     runner.kill('SIGKILL');
-    expect(await result).toEqual({ shortCircuitResult: null });
+    expect(await result).toEqual({ shortCircuitResult: null, waitedForRunnerExit: true });
   });
 });
 
@@ -407,7 +407,7 @@ describe('pending fresh runner admission before its webhook', () => {
     const sessions = new Map([[tracked.trackingKey, tracked]]);
     const awaiters = new Map<SessionTrackingKey, (session: TrackedSession) => void>();
     const resolvers = new Map<SessionTrackingKey, (result: SpawnSessionResult) => void>();
-    const timeouts = new Map<SessionTrackingKey, ReturnType<typeof setTimeout>>();
+    const timeouts: Parameters<typeof waitForSessionWebhook>[0]['spawnWebhookTimeoutByKey'] = new Map();
     const completion = waitForSessionWebhook({
       trackingKey: tracked.trackingKey, pid: process.pid, trackedSessionsByKey: sessions, spawnAwaiterByKey: awaiters,
       spawnResultResolverByKey: resolvers, spawnWebhookTimeoutByKey: timeouts,

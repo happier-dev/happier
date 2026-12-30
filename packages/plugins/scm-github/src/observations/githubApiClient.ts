@@ -27,6 +27,8 @@ import { createGithubRequestHeaders } from './githubRequestHeaders.js';
 import { correlateGithubTransportError } from './githubResponseFailure.js';
 import { clearGithubConditionalReads } from './githubConditionalRead.js';
 
+type HttpStreamResponse = Awaited<ReturnType<PluginInvocationContext['services']['http']['requestStream']>>;
+
 export type GithubApiResponseV1 = Readonly<{
   requestId?: string;
   status: number;
@@ -73,6 +75,7 @@ export type GithubAccountRequestV1 = Readonly<{
 export type GithubAccountRequestOwnerV1 = Readonly<{
   request(input: GithubAccountRequestV1, options: Readonly<{
     signal?: AbortSignal;
+    shareRead?: false;
     transport(input: GithubAccountRequestV1, signal: AbortSignal): Promise<GithubApiResponseV1>;
     disposeTransport?(): void | Promise<void>;
   }>): Promise<GithubApiResponseV1>;
@@ -180,7 +183,7 @@ export function getGithubAccountRequestOwnerV1(scope: Readonly<{
         });
       }
       const method = input.method ?? 'GET';
-      const safe = isGithubSafeRead(input);
+      const safe = options.shareRead !== false && isGithubSafeRead(input);
       const readKey = safe ? JSON.stringify([
         method, input.url, input.redirect ?? 'error',
         Object.entries(input.headers ?? {}).map(([name, value]) => [name.toLowerCase(), value] as const).sort(([a], [b]) => a.localeCompare(b)),
@@ -288,11 +291,8 @@ export type GithubApiClientV1 = Readonly<{
     readOnlyGraphql?: boolean;
   }>): Promise<GithubApiResponseV1>;
   /**
-   * The single narrow manual-redirect read, for the documented GitHub issue `301`
-   * transfer contract only: a request configured with `redirect: 'error'` cannot
-   * inspect the `Location` it must validate. It returns the FIRST response without
-   * following it — the caller validates the destination and then issues one ordinary
-   * request. No caller supplies a redirect mode, and a second client is a defect.
+   * Returns the first response so Triage can validate an issue or pull request
+   * redirect's Location and make one ordinary request to the verified destination.
    */
   requestWithoutFollowingRedirects(input: Readonly<{
     url: string;
@@ -301,7 +301,8 @@ export type GithubApiClientV1 = Readonly<{
 
 /** The same admitted client, with private media required only by byte consumers. */
 export type GithubApiMediaClientV1 = GithubApiClientV1 & Readonly<{
-  requestMedia(input: Readonly<{ url: string; media: 'json' | 'binary' }>): Promise<GithubApiResponseV1>;
+  requestMedia(input: Readonly<{ url: string; media: 'json' }>): Promise<GithubApiResponseV1>;
+  requestMediaStream(url: string, signal: AbortSignal): Promise<HttpStreamResponse & Readonly<{ failureBody?: Uint8Array }>>;
 }>;
 
 /** GitHub requires at least one minute before retrying an unhinted limit response. */
@@ -462,7 +463,7 @@ const LISTED_ACCOUNT_AUTHORIZATION_REFUSALS: Readonly<Record<
 });
 
 function createGithubApiClientWithAuthorization(
-  context: GithubHttpInvocationContextV1,
+  context: GithubHttpInvocationContextV1 & Readonly<{ services: { logger?: PluginInvocationContext['services']['logger'] } }>,
   authorizationHeader: string | undefined,
   credentialRef?: ConnectedAccountRef,
 ): GithubApiMediaClientV1 {
@@ -475,7 +476,7 @@ function createGithubApiClientWithAuthorization(
     credentialScope: authorizationHeader ?? 'watcher-http',
     executionOrigin: GITHUB_API_ORIGIN,
   });
-  async function send(input: Readonly<{
+  type Request = Readonly<{
     url: string;
     method?: GithubApiMethodV1;
     headers?: Readonly<Record<string, string>>;
@@ -483,14 +484,16 @@ function createGithubApiClientWithAuthorization(
     readOnlyGraphql?: boolean;
     media?: 'json' | 'binary';
     redirect: 'error' | 'manual';
-  }>): Promise<GithubApiResponseV1> {
+  }>;
+
+  function buildRequest(input: Request) {
     assertGithubApiUrl(input.url);
     context.signal.throwIfAborted();
     const safeRead = isGithubSafeRead(input);
     if (authorizationHeader === undefined && (!safeRead || input.redirect !== 'error')) {
       throw new PluginError({ code: 'github_credential_mismatch', message: 'The watcher HTTP binding accepts finite GitHub reads' });
     }
-    const request = {
+    return {
       url: input.url,
       method: input.method ?? 'GET',
       headers: createGithubRequestHeaders({
@@ -502,6 +505,11 @@ function createGithubApiClientWithAuthorization(
       ...(input.body === undefined ? {} : { body: safeRead ? input.body.slice() : input.body }),
       redirect: input.redirect,
     };
+  }
+
+  async function send(input: Request): Promise<GithubApiResponseV1> {
+    const request = buildRequest(input);
+    const safeRead = isGithubSafeRead(input);
     const prepareExactRead = () => {
       return input.method === 'POST'
         ? context.services.http.prepareRead({ ...request, method: 'POST', intent: 'graphqlQuery' }, { signal: context.signal })
@@ -531,28 +539,67 @@ function createGithubApiClientWithAuthorization(
     });
   }
 
+  function mediaRedirect(url: string, headers: GithubApiResponseV1['headers']): string {
+    const location = readTriageResponseHeaderV1(headers, 'location');
+    let destination: URL;
+    try { destination = new URL(location ?? ''); } catch {
+      throw new PluginError({ code: 'github_media_redirect_invalid', message: 'GitHub did not provide an admitted download location.' });
+    }
+    if (destination.protocol !== 'https:' || destination.username || destination.password
+      || destination.origin === new URL(url).origin) {
+      throw new PluginError({ code: 'github_media_redirect_invalid', message: 'GitHub did not provide an admitted download location.' });
+    }
+    return destination.toString();
+  }
+
+  const releaseStream = (response: HttpStreamResponse) => response.dispose().catch(() => {
+    context.services.logger?.warn('GitHub download response cleanup failed');
+  });
+
   return Object.freeze({
     immutableDefinitionLifetime: owner,
     ...(context.requestId === undefined ? {} : { requestId: context.requestId }),
     async requestMedia(input): Promise<GithubApiResponseV1> {
       const response = await send({ url: input.url, method: 'GET', media: input.media, redirect: 'manual' });
       if (response.status !== 302) return response;
-      const location = readTriageResponseHeaderV1(response.headers, 'location');
-      let destination: URL;
-      try { destination = new URL(location ?? ''); } catch {
-        throw new PluginError({ code: 'github_media_redirect_invalid', message: 'GitHub did not provide an admitted download location.' });
-      }
-      // The storage hop carries no authorization, so it must be HTTPS without embedded
-      // credentials and must not lead back to the authorized API origin.
-      if (destination.protocol !== 'https:' || destination.username || destination.password
-        || destination.origin === new URL(input.url).origin) {
-        throw new PluginError({ code: 'github_media_redirect_invalid', message: 'GitHub did not provide an admitted download location.' });
-      }
+      const url = mediaRedirect(input.url, response.headers);
       context.signal.throwIfAborted();
-      const downloaded = await context.services.http.request({ url: destination.toString(), method: 'GET', headers: {}, redirect: 'error' }, { signal: context.signal });
+      const downloaded = await context.services.http.request({ url, method: 'GET', headers: {}, redirect: 'error' }, { signal: context.signal });
       context.signal.throwIfAborted();
-      // Never expose the API Location header or signed URL to an Action caller.
       return { status: downloaded.status, headers: {}, body: downloaded.body };
+    },
+    async requestMediaStream(url, signal) {
+      const request = buildRequest({ url, method: 'GET', media: 'binary', redirect: 'manual' });
+      let stream: HttpStreamResponse | undefined;
+      try {
+        const response = await owner.request(request, { signal, shareRead: false,
+          async transport(_request, openingSignal) {
+            stream = await context.services.http.requestStream({ url, method: 'GET', headers: request.headers, redirect: 'manual' },
+              { signal: AbortSignal.any([signal, openingSignal]) });
+            const { status, headers } = stream;
+            if (status < 400) return { status, headers, body: new Uint8Array() };
+
+            // The HTTP host bounds refusal bodies with the same reader as ordinary requests.
+            const chunks: Uint8Array[] = [];
+            for await (const chunk of stream.chunks) chunks.push(chunk);
+            const [first, second] = chunks;
+            return { status, headers, body: first && !second ? first : Buffer.concat(chunks) };
+          } });
+        if (response.status === 302) {
+          const storageUrl = mediaRedirect(url, response.headers);
+          if (stream) await releaseStream(stream);
+          stream = await context.services.http.requestStream({ url: storageUrl, method: 'GET', headers: {}, redirect: 'error' }, { signal });
+          return { ...stream, finalUrl: url, headers: {} };
+        }
+        if (stream) return response.status >= 400 ? { ...stream, failureBody: response.body } : stream;
+        // Account throttling can refuse before the stream is opened.
+        return { status: response.status, headers: response.headers, failureBody: response.body,
+          finalUrl: url, chunks: { async *[Symbol.asyncIterator]() {} }, async dispose() {} };
+      } catch (error) {
+        if (stream) await releaseStream(stream);
+        signal.throwIfAborted();
+        throw correlateGithubTransportError(error, context.requestId);
+      }
     },
     request(input): Promise<GithubApiResponseV1> {
       return send({ ...input, redirect: 'error' });

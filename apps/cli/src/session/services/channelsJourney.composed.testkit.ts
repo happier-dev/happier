@@ -1,14 +1,16 @@
-import axios from 'axios';
+import axios, { type AxiosRequestConfig } from 'axios';
 import { expect, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createNativeAgentSessionOperations } from '@happier-dev/agent-session-host/nativeSessionOperations';
+import { publishAgentSessionInputCustody, type AgentSessionRuntimeEvent, type AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   AccountEncryptionCurrentnessResponseSchema, V2SessionByIdResponseSchema, SessionOwnerMetadataV1Schema,
   createPlainSessionOwnerMetadataEnvelopeV1, FeaturesResponseSchema, accountSettingsParse,
   SessionInputRequestV1Schema, SessionMessageProvenanceV1Schema, settleSessionInputRequestV1,
   settleSessionMessageProvenanceV1, withSessionInputAuthorityV1,
   type SessionPendingEnqueueByMachineRequestV1, type SessionPendingExecutionRunEnqueueByMachineRequestV2,
-  SessionTurnV1Schema, type SessionTurnV1,
+  SessionTurnV1Schema, type SessionTurnV1, serializeSessionInputRequestEqualityIntentV1,
 } from '@happier-dev/protocol';
 import {
   ConversationPollResultV1Schema, ConversationDeliveryInputV1Schema, ConversationProvidersContributionProtocolV1,
@@ -20,7 +22,9 @@ import { createCliActionExecutorHarness } from '../actions/createCliActionExecut
 import { executePluginSessionMessageAction } from './executePluginSessionMessageAction';
 import { createPluginSessionsInventory, type PluginSessionsInventoryParams } from './pluginSessionsInventory';
 import { projectExternalShareableTranscriptPage } from './transcript/projectExternalShareableTranscriptPage';
+import { selectPendingProviderInvocation } from '../../../../server/sources/app/session/pending/selectPendingProviderInvocation';
 import { createChannelsJourneyFixture } from '../../../../../packages/plugins/channels/src/testkit/channelsJourney';
+import { channelsTargetedContributionServices } from '../../../../../packages/plugins/channels/src/testkit/operationOnlyTargetedContributionsFixture';
 import { createCurrentConversationConnectionFixture } from '../../../../../packages/plugins/channels/src/testkit/currentConnectionFixture';
 import { CHANNEL_STATE_COLLECTION, CHANNEL_DELIVERIES_COLLECTION } from '../../../../../packages/plugins/channels/src/collections';
 import { CHANNELS_PROVIDER_POINT_REF, PLUGIN_MANIFEST } from '../../../../../packages/plugins/channels/src/manifest';
@@ -55,10 +59,13 @@ function record(value: unknown): Record<string, unknown> {
 }
 
 export async function createCliChannelsJourney(input: {
+  beforeSessionDetailResponse?: (signal: AxiosRequestConfig['signal']) => Promise<void>;
   machineId?: string;
   sessionId?: string;
+  loseAdmissionResponseFor?: string;
   machineAdmissionTransport?: Parameters<typeof createCliActionExecutorHarness>[0]['machineAdmissionTransport'];
   settingsRecordStore?: StablePluginSettingsRecordStore;
+  allowedPrincipalIds?: string[];
   router?: boolean; socket?: boolean; wrongDelivery?: boolean; wrongSessionCaller?: boolean;
   ambiguousStart?: boolean; failedBirth?: boolean; refuseSecondCreation?: boolean;
   defaultApprovalProfileId?: string | null;
@@ -172,7 +179,7 @@ export async function createCliChannelsJourney(input: {
   // HTTP and authenticated machine transport are genuine process boundaries.
   // The Session handle, Action adapter/executor, admission envelope and
   // transcript producer beneath these boundaries are the production owners.
-  const http = vi.spyOn(axios, 'get').mockImplementation(async url => {
+  const http = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
     if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: currentness };
     const messages = new URL(String(url));
     const messageSessionId = decodeURIComponent(messages.pathname.split('/')[3] ?? '');
@@ -192,7 +199,10 @@ export async function createCliChannelsJourney(input: {
           .map(({ sidechainId: _sidechainId, ...row }) => ({ ...row, updatedAt: row.createdAt })) } }) };
     }
     const id = [...sessions.keys()].find(candidate => String(url).includes(`/v2/sessions/${candidate}`));
-    if (id) return { status: 200, data: { session: sessions.get(id) } };
+    if (id) {
+      await input.beforeSessionDetailResponse?.(config?.signal);
+      return { status: 200, data: { session: sessions.get(id) } };
+    }
     if (String(url).includes('/v1/access-keys/')) return { status: 200, data: { accessKey: 'existing' } };
     throw new Error(`Unexpected HTTP read ${String(url)}`);
   });
@@ -267,7 +277,14 @@ export async function createCliChannelsJourney(input: {
       }, resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) } },
     machineAdmissionTransport: async request => {
       const repeated = admissions.find(previous => previous.localId === request.localId);
-      if (repeated) return { status: 'alreadyAccepted', localId: request.localId };
+      if (repeated) {
+        const equalityIntent = (row: typeof request) => serializeSessionInputRequestEqualityIntentV1({
+          requestEnvelope: row.content, requestedAction: row.requestedAction,
+        });
+        return equalityIntent(repeated) === equalityIntent(request)
+          ? { status: 'alreadyAccepted', localId: request.localId }
+          : { status: 'rejected', code: 'session_input_idempotency_conflict' };
+      }
       admissions.push(request);
       if (input.machineAdmissionTransport) return await input.machineAdmissionTransport(request);
       if (request.content.t !== 'plain') throw new Error('Expected a plain fixture Account');
@@ -282,6 +299,9 @@ export async function createCliChannelsJourney(input: {
         messageRole: 'user', sidechainId: null, externalShareableActor: 'machine',
         content: { t: 'plain', v: { ...body, meta: { ...withSessionInputAuthorityV1(meta, authority), happierProvenanceV1: provenance } } } });
       rowSessions.set(rows.at(-1)!.id, request.sessionId);
+      if (input.loseAdmissionResponseFor !== undefined && record(body.content).text === input.loseAdmissionResponseFor) {
+        return { status: 'outcomeUnknown', localId: request.localId, code: 'session_input_action_execution_failed' };
+      }
       return { status: 'accepted', localId: request.localId };
     } });
   const unavailable = async (): Promise<never> => { throw new Error('This journey does not use external Session or system record boundaries'); };
@@ -305,7 +325,7 @@ export async function createCliChannelsJourney(input: {
   const inventory = createPluginSessionsInventory({ credentials: { token: 'journey-token', encryption: null }, signal: new AbortController().signal,
     currentSessionId: null, sessionScopes: [{ access: ['read', 'write'] }], isCurrent: isCoreCurrent,
     readStoragePolicy: async () => 'optional', readAccountEncryptionCurrentness: async () => currentness,
-    fetchById: async ({ sessionId }) => sessions.get(sessionId) ?? null,
+    ...(input.beforeSessionDetailResponse ? {} : { fetchById: async ({ sessionId }) => sessions.get(sessionId) ?? null }),
     external: { capabilities: unavailable, list: unavailable, closeList: unavailable, attach: unavailable,
       readTranscript: unavailable, followTranscript: unavailable, takeover: unavailable },
     createHandleCapabilities: () => ({ listSystemRecords: unavailable, upsertSystemRecord: unavailable,
@@ -343,7 +363,7 @@ export async function createCliChannelsJourney(input: {
           ...(input.failedBirth ? { permissionMode: 'read-only', allowedTools: [], unlistedTools: 'deny',
             configuration: { mode: { value: null, updatedAtMs: 1 }, model: { value: 'recipe-model', updatedAtMs: 1 },
               permissionIntent: { value: 'read-only', updatedAtMs: 1 }, options: {} } } : {}) } }] }
-        : { kind: 'session', sessionId: sessionId, policy }), allowedPrincipalIds: ['sender-1'], allowBotSenders: false,
+        : { kind: 'session', sessionId: sessionId, policy }), allowedPrincipalIds: input.allowedPrincipalIds ?? ['sender-1'], allowBotSenders: false,
       inputMode: 'allAllowedMessages', inboundDebounceMs: 0, linkPreviewPolicy: 'suppress', senderFeedback: 'off',
       ...(input.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: input.defaultApprovalProfileId }) } };
   const core = await createChannelsJourneyFixture({ provider, providerManifest: definition.manifest, connection, binding, sessions: inventory, actions,
@@ -370,15 +390,114 @@ export async function createCliChannelsJourney(input: {
   });
   if (!input.router) await core.state.put(createConversationSessionProjectionFrontierRow({ bindingId: binding.id,
     targetSessionId: sessionId, transcriptCursor: null, lastScannedSeq: 0, revision: 1, now: Date.now() }), { expectedRevision: 'absent' });
-  function answer(text: string) {
-    const user = rows.at(-1);
-    if (!user) throw new Error('Answer requires an admitted input');
+  function answer(text: string, consumedLocalIds?: readonly string[]) {
+    const users = consumedLocalIds
+      ? consumedLocalIds.map(localId => rows.find(row => row.localId === localId))
+      : [rows.at(-1)];
+    const [user] = users;
+    if (!user || users.some(row => !row)) throw new Error('Answer requires admitted inputs');
     const seq = rows.length + 1;
     rows.push({ id: `answer-${seq}`, seq, localId: null, createdAt: Date.now(), messageRole: 'agent', sidechainId: null,
       content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text } } } });
     rowSessions.set(rows.at(-1)!.id, rowSessions.get(user.id)!);
     turns.push(SessionTurnV1Schema.parse({ turnId: `turn-${seq}`, status: 'completed', startedAt: 1, updatedAt: 2,
-      transcriptAnchors: { startSeqInclusive: Number(user.seq), endSeqInclusive: seq, userMessageSeqs: [Number(user.seq)], finalAssistantMessageSeq: seq } }));
+      transcriptAnchors: { startSeqInclusive: Number(user.seq), endSeqInclusive: seq, userMessageSeqs: users.map(row => Number(row!.seq)), finalAssistantMessageSeq: seq } }));
+  }
+  async function answerQueuedInputs(afterFirstDispatch?: () => Promise<void>, options: {
+    startIndex?: number;
+    stopWithoutReply?: boolean;
+  } = {}) {
+    type RuntimeEvent = AgentSessionRuntimeEvent extends infer Event
+      ? Event extends AgentSessionRuntimeEvent ? Omit<Event, 'sessionId' | 'sequence' | 'emittedAtMs'> : never
+      : never;
+    let sequence = 0;
+    let observe: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+    const emit = (event: RuntimeEvent) => observe?.({
+      ...event, sessionId, sequence: ++sequence, emittedAtMs: Date.now(),
+    });
+    const dispatched: AgentSessionSendRequest[] = [];
+    const { operations: runtime } = createNativeAgentSessionOperations({
+      host: {
+        logger: { debug() {}, warn() {}, infoFile() {} },
+        classifyRuntimeIssue() { throw new Error('Unexpected Agent runtime exit'); },
+      },
+      expectedSessionId: sessionId,
+      conversation: {
+        signal: new AbortController().signal, delivery: ['newTurn', 'steer'], cancellation: { declared: false },
+      },
+      session: {
+        watch(listener) {
+          observe = listener;
+          return { dispose() { observe = undefined; } };
+        },
+        dispose() {},
+        async send(request) {
+          expect(request.causalPermissionAuthority?.sourceAuthority?.sourceRevisionOrEpoch).toBe('1:1');
+          dispatched.push(request);
+          publishAgentSessionInputCustody(request, { kind: 'accepted' }, emit);
+          return { status: 'admitted' };
+        },
+      },
+    });
+
+    const finish = async (turnId: string) => {
+      // The Agent echoes only messages the real host dispatched into this turn.
+      // The in-memory Home boundary records those committed inputs and output.
+      const inputs = dispatched.splice(0);
+      if (options.stopWithoutReply) {
+        const userMessageSeqs = inputs.flatMap(request => request.inputIds.map(localId =>
+          Number(rows.find(row => row.localId === localId)?.seq)));
+        turns.push(SessionTurnV1Schema.parse({ turnId, status: 'cancelled', startedAt: 1, updatedAt: 2,
+          transcriptAnchors: { startSeqInclusive: userMessageSeqs[0], endSeqInclusive: userMessageSeqs.at(-1), userMessageSeqs } }));
+        emit({ kind: 'turn-cancelled', turnId, cause: 'user' });
+        await runtime.waitForTurnCompletion();
+        return;
+      }
+      const text = inputs.map(request => request.input.text).join(' + ');
+      answer(text, inputs.flatMap(request => request.inputIds));
+      emit({ kind: 'transcript-message-committed', turnId, role: 'assistant', text, messageId: `agent-${turnId}` });
+      emit({ kind: 'turn-complete', turnId });
+      await runtime.waitForTurnCompletion();
+    };
+    let activeTurnId: string | undefined;
+    try {
+      const startIndex = options.startIndex ?? 0;
+      for (let index = startIndex; index < admissions.length; index += 1) {
+        const admission = admissions[index]!;
+        const row = rows.find(row => row.localId === admission.localId);
+        if (!row) throw new Error('Expected the committed input');
+        const envelope = record(row.content);
+        if (envelope.t !== 'plain') throw new Error('Expected a plain input envelope');
+        const body = record(envelope.v);
+        const meta = {
+          localId: admission.localId,
+          userMessageSeq: Number(row.seq),
+          causalPermissionAuthority: readSessionInputCausalPermissionAuthorityV1(record(body.meta), 'stored') ?? undefined,
+        };
+        const { text } = record(body.content);
+        if (typeof text !== 'string') throw new Error('Expected the stored prompt text');
+        const candidate = { localId: admission.localId, position: index, requestedAction: admission.requestedAction };
+        if (activeTurnId) {
+          const selection = selectPendingProviderInvocation({ rows: [candidate], foregroundState: 'active_steerable',
+            deliveryTiming: 'after_runtime_idle', readRuntimeActivity: () => 'active' });
+          if ('providerAction' in selection && selection.providerAction === 'steer') {
+            await runtime.steerInFlightTurn(text, meta);
+            continue;
+          }
+          await finish(activeTurnId);
+        }
+        expect(selectPendingProviderInvocation({ rows: [candidate], foregroundState: 'ready',
+          deliveryTiming: 'after_runtime_idle', readRuntimeActivity: () => 'idle' }))
+          .toEqual({ localId: admission.localId, providerAction: 'send' });
+        activeTurnId = `channel-turn-${index + 1}`;
+        await runtime.sendTurnPrompt(text, { ...meta, turnId: activeTurnId });
+        emit({ kind: 'turn-start', startedBy: 'host', turnId: activeTurnId });
+        if (index === startIndex) await afterFirstDispatch?.();
+      }
+      if (activeTurnId) await finish(activeTurnId);
+    } finally {
+      await runtime.resetOrDisposeRuntime('runtime_recovery');
+    }
   }
   function validateWrites() {
     for (const [collection, schema] of [[core.state, CHANNEL_STATE_COLLECTION.schema], [core.deliveries, CHANNEL_DELIVERIES_COLLECTION.schema]] as const) {
@@ -403,7 +522,10 @@ export async function createCliChannelsJourney(input: {
     if (!reference || 'ok' in reference) throw new Error('Expected the receiving Session Action profile');
     return { ...context, ...reference };
   }
-  return { ...core, pending, delivered, admissions, sessions, inventory, creations, spawnRequests, transcriptPages, diagnostics, answer, validateWrites, rpcRequests, readReceivingActionContext,
+  return { ...core, pending, delivered, admissions, sessions, inventory, creations, spawnRequests, transcriptPages, diagnostics, answer, answerQueuedInputs, validateWrites, rpcRequests, readReceivingActionContext,
+    pollWithSignal: (signal: AbortSignal) => core.kit.invokeAction('journey/poll', {}, {
+      surface: 'plugin', signal, services: channelsTargetedContributionServices(core.kit, [definition.manifest]),
+    }),
     async dispose() { await core.dispose(); await provider.dispose(); http.mockRestore(); writes.mockRestore(); rpcBoundary.mockRestore();
       exactMachineRpcBoundary.mockRestore(); machineRpcBoundary.mockRestore();
       activeCore = undefined;

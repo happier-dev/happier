@@ -83,9 +83,13 @@ export function createScopedHttpEntityTagOnSend<TRequest extends Pick<FastifyReq
  * `Cache-Control: private, no-cache`, preventing cross-principal or cross-resource 304 responses
  * even when two callers receive identical JSON bytes.
  */
-export function createAccountScopedHttpEntityTagOnSend(namespace: string) {
+export function createAccountScopedHttpEntityTagOnSend(
+    namespace: string,
+    extraVaryHeaders: readonly string[] = [],
+) {
+    const normalizedExtraHeaders = extraVaryHeaders.map(header => header.toLowerCase());
     return createScopedHttpEntityTagOnSend({
-        varyHeaders: ['Authorization'],
+        varyHeaders: ['Authorization', ...extraVaryHeaders],
         resolveScopeKey: (request) => {
             const authRequest = request as {
                 url?: string;
@@ -108,6 +112,7 @@ export function createAccountScopedHttpEntityTagOnSend(namespace: string) {
                 authRequest.apiTokenPrincipal?.credentialId ?? null,
                 authRequest.sessionRuntimePrincipal?.sessionId ?? null,
                 authRequest.sessionRuntimePrincipal?.machineId ?? null,
+                ...normalizedExtraHeaders.map(header => request.headers[header] ?? null),
             ]);
         },
     });

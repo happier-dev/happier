@@ -59,6 +59,35 @@ afterEach(() => {
 });
 
 describe('execution run start transcript custody', () => {
+  it('keeps the original Start refusal when Project cleanup fails', async () => {
+    const refusal = Object.assign(new Error('Requester is no longer current'), { code: 'provider_authorization_changed' });
+    const disposeNativeOperation = vi.fn(async () => { throw new Error('Project cleanup failed'); });
+    const runs = new Map<string, ExecutionRunState>();
+    const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => { throw new Error('Cannot open a runtime'); } });
+    try {
+      await expect(startExecutionRun({
+        params: {
+          sessionId: 'session-1', intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+          instructions: 'Work', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+          runClass: 'bounded', ioMode: 'request_response',
+          projectLaunchContext: {
+            isCurrent: () => false, resolveRuntime: async () => null,
+            prepareNativeOperation: async () => { throw refusal; }, disposeNativeOperation,
+          },
+        },
+        parentProvider: 'claude', sendAcp: async () => {}, streamedTranscriptSession: null,
+        createRuntime: () => { throw new Error('Cannot open a runtime'); }, getNowMs: Date.now,
+        runs, controllers: new Map(), voiceAgentManager, budgetRegistry: null,
+        enqueueMarkerWrite: async () => {}, writeActivityMarker: async () => {},
+        finishRun: async () => {}, executeBoundedRun: async () => {}, send: async () => ({ ok: true }),
+      })).rejects.toMatchObject({
+        code: 'provider_authorization_changed', details: { executionRunStart: { runCreation: 'noRunCreated' } },
+      });
+      expect(runs.size).toBe(0);
+      expect(disposeNativeOperation).toHaveBeenCalledOnce();
+    } finally { await voiceAgentManager.dispose(); }
+  });
+
   it('retires the exact retained input when Stop finds no live controller', async () => {
     const runId = 'stopped-retained-run';
     const localInputId = 'workflow-input';

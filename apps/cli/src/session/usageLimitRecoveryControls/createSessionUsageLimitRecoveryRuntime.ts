@@ -19,8 +19,8 @@ import { resolveRoutedUsageLimitRecoveryResumePromptMode } from './resolveRouted
 import type { CliActionMachineAdmissionTransport } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { logger } from '@/ui/logger';
 import { routeSessionUsageLimitRecoveryCheckNow } from './sessionUsageLimitRecoveryControlRouter';
-import { buildRecoveryIntentFromUsageLimitIssue } from './buildUsageLimitRecoveryIntent';
-import { readLatestUsageLimitFailureIssue } from './readLatestUsageLimitFailureIssue';
+import { buildRecoveryIntentFromUsageLimitIssue, shouldAutomaticallyWaitForUsageLimit } from './buildUsageLimitRecoveryIntent';
+import { readLatestUsageLimitFailureIssue, readUsageLimitWaitIssueMismatch } from './readLatestUsageLimitFailureIssue';
 import { readRuntimeAuthUsageLimitRecoveryAttemptId } from './runtimeAuthUsageLimitRecoveryControl';
 import { hasSameUsageLimitRecoveryIdentity, isPendingUsageLimitRecoveryStatus, mergeUsageLimitRecoveryExplicitRearm } from './mergeUsageLimitRecoveryIntent';
 import { mergeUsageLimitRecoveryFieldIntoMetadata } from './mergeUsageLimitRecoveryFieldIntoMetadata';
@@ -151,6 +151,8 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
     const currentIssue = readLatestUsageLimitFailureIssue(context.rawSession);
     if (!currentIssue) return { ok: false, errorCode: 'usage_limit_issue_unavailable' };
     if (readRuntimeAuthUsageLimitRecoveryAttemptId(context.metadata, currentIssue)) return daemonOwned;
+    const mismatch = readUsageLimitWaitIssueMismatch(currentIssue, request.issueFingerprint);
+    if (mismatch) return mismatch;
     const existing = read();
     const resumePromptMode = await resolveRoutedUsageLimitRecoveryResumePromptMode({ explicit: request.resumePromptMode,
       existingIntent: existing, accountSettings: deps.getAccountSettings() });
@@ -178,6 +180,11 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
     cancelUsageLimitWaitResume: async (request) => {
       if (request.sessionId !== deps.sessionId) return { ok: false, errorCode: 'invalid_input' };
       if (deps.daemonOwner?.keepsWait()) return daemonOwned;
+      if (request.issueFingerprint === undefined) {
+        const intent = await scheduler.cancel(request);
+        return intent ? { ok: true, status: 'cancelled', recovery: intent }
+          : { ok: false, status: 'inactive', errorCode: 'session_usage_limit_recovery_control_inactive' };
+      }
       if (request.runtimeAuthRecoveryAttemptId) return daemonOwned;
       const cancelled = await scheduler.cancelExact(request);
       return cancelled.status === 'cancelled' ? { ok: true, status: 'cancelled', recovery: cancelled.intent }
@@ -226,8 +233,7 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
         }
         return;
       }
-      if (issue.source !== 'usage_limit' || !issue.usageLimit
-        || issue.usageLimit.recoverability !== 'wait' || deps.getAccountSettings()?.usageLimitRecoverySettingsV1?.mode !== 'auto_wait') return;
+      if (!shouldAutomaticallyWaitForUsageLimit(issue, deps.getAccountSettings()?.usageLimitRecoverySettingsV1)) return;
       if (!await (deps.isFeatureEnabled ?? resolveUsageLimitRecoveryEnabled)() || disposed || acceptedFailure !== issue) return;
       const resumePromptMode = await resolveRoutedUsageLimitRecoveryResumePromptMode({ existingIntent: existing,
         accountSettings: deps.getAccountSettings() });

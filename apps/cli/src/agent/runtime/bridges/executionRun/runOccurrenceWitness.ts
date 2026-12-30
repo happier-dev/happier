@@ -94,7 +94,8 @@ export function readExecutionRunInputOccurrenceId(
  * Session-owned retained Run, or the detached/bounded controller's own
  * exact-result occurrence. Without a live labelled controller the Run's
  * retained `inputTurns` stands. The controller identity also labels a Run with
- * no exact-input turn; retaining that identity does not retain live authority.
+ * no exact-input turn, except when the previous occurrence still supplies the
+ * last settled turn. Retaining that turn does not retain live authority.
  */
 export function projectExecutionRunInputTurns(params: Readonly<{
     runId: string;
@@ -107,10 +108,14 @@ export function projectExecutionRunInputTurns(params: Readonly<{
     const occurrenceId = readExecutionRunInputOccurrenceId(controller, params.reader.readCurrentRunOccurrence(params.runId));
     if (!occurrenceId) return params.retained;
     const active = controller.kind === 'backend' ? controller.detachedReport?.turn ?? controller.currentInputTurn : undefined;
+    const last = controller.kind === 'backend' ? controller.lastInputTurn : undefined;
+    if (controller.kind === 'backend' && !active && !last && params.retained?.last && !params.retained.current) {
+        return params.retained;
+    }
     return {
         occurrenceId,
         ...(active ? { current: projectExecutionRunInputTurn(active) } : {}),
-        ...(controller.kind === 'backend' && controller.lastInputTurn ? { last: projectExecutionRunInputTurn(controller.lastInputTurn) } : {}),
+        ...(last ? { last: projectExecutionRunInputTurn(last) } : {}),
     };
 }
 

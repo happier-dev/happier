@@ -36,7 +36,7 @@ describe('ServerGroupsSection membership', () => {
                 updatedAt: 0,
                 lastUsedAt: 0,
             }],
-            onToggleGroupPresentation: vi.fn(),
+            onSelectGroupPresentation: vi.fn(),
             onToggleGroupServer,
         }));
 
@@ -51,14 +51,14 @@ describe('ServerGroupsSection membership', () => {
     });
 
     it('chooses how grouped Homes appear with a two-option control instead of a tap-to-cycle row', async () => {
-        const onToggleGroupPresentation = vi.fn();
+        const onSelectGroupPresentation = vi.fn();
         const { ServerGroupsSection } = await import('./ServerGroupsSection');
         const screen = await renderScreen(React.createElement(ServerGroupsSection, {
             groupSelectionPresentation: 'grouped',
             groupId: 'group-ab',
             selectedGroupServerIds: new Set<string>(),
             servers: [],
-            onToggleGroupPresentation,
+            onSelectGroupPresentation,
             onToggleGroupServer: vi.fn(),
         }));
 
@@ -69,8 +69,8 @@ describe('ServerGroupsSection membership', () => {
         expect(control.activeTabId).toBe('grouped');
 
         control.onSelectTab('grouped');
-        expect(onToggleGroupPresentation).not.toHaveBeenCalled();
+        expect(onSelectGroupPresentation).not.toHaveBeenCalled();
         control.onSelectTab('flat-with-badge');
-        expect(onToggleGroupPresentation).toHaveBeenCalledTimes(1);
+        expect(onSelectGroupPresentation.mock.calls).toEqual([['flat-with-badge']]);
     });
 });

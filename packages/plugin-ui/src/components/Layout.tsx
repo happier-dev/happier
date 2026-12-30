@@ -121,6 +121,8 @@ export type ScreenProps = Readonly<{
 export type ScrollAreaProps = Readonly<{
   children?: ReactNode;
   horizontal?: boolean;
+  /** `false` for a strip of short choices: the one cut at the edge says there is more. */
+  showsHorizontalScrollIndicator?: boolean;
   /** Keep overflow such as touch hit frames from extending the web scroll range beyond laid-out content. */
   clipContentOverflow?: boolean;
   /** Keep the viewport mounted while a bounded child owns scrolling. */

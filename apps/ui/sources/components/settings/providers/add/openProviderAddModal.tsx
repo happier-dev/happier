@@ -209,15 +209,13 @@ function ProviderAddModal({ params, onClose, registerDismissGuard, continueAfter
                         openDraft({ contributionKey: row.provider.contributionKey }, row.provider.name);
                         return null;
                     }
-                    foundLabel.current = title(row);
+                    const label = title(row);
+                    foundLabel.current = label;
                     const result = row.found.kind === 'candidate'
-                        ? await foundContinuation.connectDetectedCandidate(row.found.candidate)
+                        ? await foundContinuation.connectDetectedCandidate(row.found.candidate,
+                            params.onCreated ? connectionId => openConnection(connectionId, label) : undefined)
                         : await foundContinuation.startLocalInstallation(row.found.installation);
-                    if (result?.status !== 'success') return null;
-                    if (params.onCreated && 'connection' in result) {
-                        openConnection(result.connection.connectionId, foundLabel.current);
-                        return null;
-                    }
+                    if (result?.status !== 'success' || (params.onCreated && 'connection' in result)) return null;
                     return { itemId: row.key };
                 },
             },
@@ -264,11 +262,13 @@ function ProviderAddFrame({ customEditor, setupEditor, registerDismissGuard, onC
         if (customEditor.dirtyRef.current) customEditor.discard();
         if (setupEditor?.dirtyRef.current) setupEditor.discard();
     };
+    const dirtyEditor = customDirty === setupDirty ? undefined : customDirty ? customEditor : setupEditor;
     const { requestExit } = useAuthoringDraftExitGuard({
         isDirty: dirty,
         isDirtyRef: dirtyRef,
         onDiscard: discard,
-        onSave: customDirty === setupDirty ? undefined : customDirty ? customEditor.save : setupEditor?.save,
+        canSave: dirtyEditor?.canSave,
+        onSave: dirtyEditor?.save,
         onContinue: onClose,
         message: t('settingsProviders.authoring.unsavedDescription'),
     });

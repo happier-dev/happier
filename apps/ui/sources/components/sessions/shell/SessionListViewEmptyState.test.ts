@@ -50,6 +50,24 @@ describe('resolveSessionListViewEmptyState', () => {
             .toMatchObject({ mode: 'empty', titleKey: 'sessionsList.queryNoMatchesLoadedTitle', action: 'load_more' });
     });
 
+    it('offers to clear a changed view of a Needs you Space only', () => {
+        const defaults = { ...globalDefaults, attention: 'needs_my_attention' } as const;
+        const input = {
+            presentation: { kind: 'ready', complete: true },
+            visibleSessionCount: 0,
+            filters: defaults,
+            defaults,
+            viewContext: { kind: 'global' },
+            includeInactive: true,
+            hasHiddenInactiveSessions: false,
+            emptySpaceName: 'Needs you',
+        } as const;
+        expect.soft(resolveSessionListViewEmptyState(input)).toMatchObject({ mode: 'empty', action: null });
+        expect(resolveSessionListViewEmptyState({
+            ...input, filters: { ...defaults, searchQuery: 'missing work' },
+        })).toMatchObject({ mode: 'empty', action: 'clear_filters' });
+    });
+
     it('names the selected Space when it is empty, not the scope its filter happens to use', () => {
         const input = {
             presentation: { kind: 'ready', complete: true },

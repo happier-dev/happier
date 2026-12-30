@@ -108,7 +108,7 @@ it('reads the first entitled Team resource page while the controller projection 
         teamId: credentialTeamSelection.teamId,
     }).path;
     const scope = await home.restore({ currentAccount: true, machines: [machine], features: createRootLayoutFeaturesResponse({ features: {
-        providers: { enabled: true }, teams: { enabled: true, credentialResources: { enabled: true } },
+        providers: { enabled: true }, teams: { enabled: true, credentialResources: { enabled: true, externalApi: { enabled: false } } },
     } }), httpAnswers: {
         [teamPath]: { body: { resources: [], nextCursor: null } },
     } });

@@ -23,6 +23,8 @@ export type MediaStageItem = Readonly<{
     /** Caller-owned context, kept visible alongside the media's original name. */
     subtitle?: string;
     source: UseFilePreviewSourceInput;
+    /** A video opens at this moment: where its smaller player stood. */
+    startSeconds?: number;
     sizeBytes?: number | null;
     /** From the classifier (`alphaCapable`): the picture sits on its well's checkerboard or Background. */
     alphaCapable?: boolean;
@@ -43,6 +45,8 @@ export type MediaStageItem = Readonly<{
 export type MediaStageProps = Readonly<{
     items: readonly MediaStageItem[];
     initialIndex: number;
+    /** The modal owner asks this before Back closes the stage; `false` keeps it open. */
+    registerDismissGuard?: (guard: () => boolean) => void;
 }>;
 
 export function isMediaStageKind(kind: string): kind is MediaStageItem['kind'] {

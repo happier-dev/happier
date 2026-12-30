@@ -2,6 +2,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createMachineFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 
 import { useWorkspaceScopeForSession } from './resolveWorkspaceScopeForSession';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -56,6 +57,32 @@ describe('useWorkspaceScopeForSession', () => {
             });
             const hook = await renderHook(() => useWorkspaceScopeForSession('session-1', 'background-home'));
             expect(hook.getCurrent()).toMatchObject({ serverId: 'background-home', machineId: 'machine-1', rootPath: '/Users/alice/repo' });
+            await hook.unmount();
+        } finally {
+            storage.setState(previousState);
+        }
+    });
+
+    it('retains the exact cached workspace address when a read-only surface requests it offline', async () => {
+        const previousState = storage.getState();
+        try {
+            const offline = createMachineFixture({ id: 'machine-1', active: false, activeAt: 1, presenceProtocolVersion: 1 });
+            publishMachineActivityForTest([offline]);
+            storage.setState({
+                sessions: { 'session-1': buildSession({ serverId: 'background-home' }) },
+                machines: {}, sessionListRowsByServerId: {},
+                machineListByServerId: { 'background-home': [offline] },
+                getProjectForSession: () => null,
+            });
+            const options = { includeOffline: true };
+            const hook = await renderHook(() => ({
+                ordinary: useWorkspaceScopeForSession('session-1', 'background-home'),
+                cached: useWorkspaceScopeForSession('session-1', 'background-home', options),
+            }));
+            expect(hook.getCurrent().ordinary).toBeNull();
+            expect(hook.getCurrent().cached).toMatchObject({
+                serverId: 'background-home', machineId: 'machine-1', rootPath: '/Users/alice/repo',
+            });
             await hook.unmount();
         } finally {
             storage.setState(previousState);

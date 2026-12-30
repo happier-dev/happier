@@ -107,14 +107,9 @@ export function PublicProfileDetailsPanel(
 
   const projects = metadata.projectSelections ?? [];
   const [address, setAddress] = React.useState('');
-  const [privateRefusal, setPrivateRefusal] = React.useState(false);
   const repository = useProjectSourceAddress(
     props.scope,
     (selector: Selection) => {
-      if (selector.repository.visibility !== 'public') {
-        setPrivateRefusal(true);
-        return;
-      }
       setAddress('');
       change((current) => {
         const existing = current.projectSelections ?? [];
@@ -134,11 +129,7 @@ export function PublicProfileDetailsPanel(
     repository.resolution.kind === 'resolving' ||
     repository.resolution.kind === 'waiting_for_machines';
   const refusalText = useProjectSourceAddressRefusalText(props.scope.serverId, repository);
-  const refusal = privateRefusal
-    ? t('publicIdentity.details.repositoryPrivate')
-    : repository.refusal !== 'projects.sources.loading'
-      ? refusalText
-      : null;
+  const refusal = repository.refusal === 'projects.sources.loading' ? null : refusalText;
 
   return (
     <View testID="public-profile-details">
@@ -265,7 +256,7 @@ export function PublicProfileDetailsPanel(
                 value={address}
                 onChangeText={(text) => {
                   setAddress(text);
-                  setPrivateRefusal(false);
+                  repository.withdrawRefusal();
                 }}
                 placeholder={t('publicIdentity.details.repositoryPlaceholder')}
                 accessibilityLabel={t('publicIdentity.details.addRepository')}

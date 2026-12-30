@@ -23,9 +23,11 @@ import { runScmCommand as runHostScmCommand, runWithScmCommandRunner, ScmExecUna
 import type { ScmBackendContext } from '../types';
 import type { GitCheckpointBackendContext } from './types';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
+import { createScmRepositoryFileSystem } from '../repositoryFileSystem';
 
 export function createGitCheckpointRuntimeServices(): ScmBackendRuntimeServices {
     return {
+        get repositoryFileSystem() { return createScmRepositoryFileSystem(); },
         async runCommand(input) {
             if (input.command !== 'git') {
                 return {
@@ -39,6 +41,7 @@ export function createGitCheckpointRuntimeServices(): ScmBackendRuntimeServices 
             if (unauthorizedCommand) return unauthorizedCommand;
             return await runHostScmCommand({
                 bin: 'git',
+                installableKey: input.installableKey,
                 cwd: input.cwd,
                 args: [...input.args],
                 timeoutMs: input.timeoutMs,
@@ -61,6 +64,12 @@ async function runWithGitCheckpointRuntime<T>(context: GitCheckpointBackendConte
 }
 
 export const gitCheckpointAdapter = {
+    captureCommitSelectionTree: async (context: GitCheckpointBackendContext,
+        input: Omit<Parameters<typeof import('@happier-dev/plugins-scm-git').captureGitCommitSelectionTree>[0], 'cwd'>) =>
+        await runWithGitCheckpointRuntime(context, async () => {
+            const { captureGitCommitSelectionTree } = await import('@happier-dev/plugins-scm-git');
+            return captureGitCommitSelectionTree({ ...input, cwd: context.detection.rootPath ?? context.cwd });
+        }),
     capture: async (...args: Parameters<typeof captureGitRepositoryCheckpoint>) =>
         await runWithGitCheckpointRuntime(args[0].context, async () => await captureGitRepositoryCheckpoint(...args)),
     readTree: async (context: GitCheckpointBackendContext) =>

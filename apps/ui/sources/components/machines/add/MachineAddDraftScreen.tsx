@@ -30,7 +30,7 @@ import type { MachineAddPageLead } from './MachineAddPanes';
 import { machineAddLeadsWithCreate, readMachineAddRoutePath } from './machineAddPaths';
 import { readMachineAddDevice } from './useMachineAddPaths';
 import { useMachineAddFlow, useMachineAddFlowServerId } from './useMachineAddFlow';
-import { updateMachineAddFlowDraft } from './machineAddFlowStore';
+import { readMachineAddFlowDraft, updateMachineAddFlowDraft } from './machineAddFlowStore';
 import { useManagedMachineCreationPreference } from '@/components/settings/machines/managed/useManagedMachineAccountSettings';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
@@ -108,7 +108,7 @@ export const MachineAddDraftScreen = React.memo(function MachineAddDraftScreen()
     const { settings: creationEnabled, error: creationSettingsError } = useManagedMachineCreationPreference(accountScope.binding, accountScope.resolution);
     const canCreate = creationEnabled === true;
     // `?path=create` (Home's Machines widget, "Create one in the cloud") opens Create one, as its tab would. Without
-    // a path, a phone or a browser opens on it too (58d §D2), unless a setup is already running from this draft.
+    // a path, a phone or a browser opens on it too (58d §D2), unless this draft already has a way: it keeps its own.
     const pathParam = Array.isArray(params.path) ? params.path[0] : params.path;
     const intent = Array.isArray(params.intent) ? params.intent[0] : params.intent;
     const initialPath = routePath === 'create' ? undefined : routePath;
@@ -116,15 +116,19 @@ export const MachineAddDraftScreen = React.memo(function MachineAddDraftScreen()
     const pushesWays = useMachineAddPushesWays();
     const pushedWay = pushesWays ? routePath : undefined;
     const initialCreating = pathParam === 'create' ? true
-        : pathParam || intent === 'connect' || !machineAddLeadsWithCreate(readMachineAddDevice()) ? false
+        : pathParam || intent === 'connect' || !machineAddLeadsWithCreate(readMachineAddDevice()) || readMachineAddFlowDraft().path !== null ? false
         : creationEnabled === null && !creationSettingsError && (accountScope.resolution.kind === 'resolving' || accountScope.resolution.kind === 'bound') ? null
         : canCreate;
     const flow = useMachineAddFlow({ serverId: connectionServerId, initialPath, initialCreating,
         connectionPathVisible: !separateCreateHome && (!pushesWays || Boolean(routePath)),
         startedFrom: returning ? 'picker' : 'machines' });
     const navigate = React.useCallback((href: unknown, tag: string, replace: boolean) => {
-        const result = runGuardedNavigation(() => (replace ? router.replace(href as never) : router.push(href as never)));
-        if (result !== true) fireAndForget(result, { tag });
+        if (replace) {
+            const result = runGuardedNavigation(() => router.replace(href as never));
+            if (result !== true) fireAndForget(result, { tag });
+        } else {
+            router.push(href as never);
+        }
     }, [router]);
     // A phone pushes the chosen way as its own page; that page's `path` says which (58d §D2 phone push).
     const openWay = React.useCallback((way: MachineAddRoutePath) => navigate(returning
@@ -207,6 +211,7 @@ export const MachineAddDraftScreen = React.memo(function MachineAddDraftScreen()
                         initialPath={initialPath}
                         canCreate={canCreate}
                         creationServerId={serverId}
+                        accountBinding={accountScope.binding}
                         openedWay={routePath}
                         pageLead={pageLead}
                         onOpenWay={openWay}
@@ -231,7 +236,7 @@ export const MachineAddDraftScreen = React.memo(function MachineAddDraftScreen()
                 )}
             </SettingAnchor>
             {/* What leaves the machine stays beneath the ways (lab dConnect #2); a phone's ways list draws its own. */}
-            {pushesWays ? null : <MachineDataDisclosureSection testID="settings.machines.draft.form.disclosure" />}
+            {pushesWays ? null : <MachineDataDisclosureSection testID="settings.machines.draft.form.disclosure" binding={accountScope.binding} />}
         </ItemList>
     );
 });

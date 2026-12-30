@@ -1,10 +1,21 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
+import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { installUiListsCommonModuleMocks } from '@/components/ui/lists/uiListsTestHelpers';
 
+const nativePolicy = vi.hoisted(() => ({
+    read: vi.fn<() => Promise<string | null>>(),
+    onChange: undefined as (() => void) | undefined,
+}));
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    homeClientCertificateNative: {
+        readManagedOrganizationPolicy: nativePolicy.read,
+        addListener: (_event: string, listener: () => void) => { nativePolicy.onChange = listener; },
+    },
+}));
 installUiListsCommonModuleMocks({ text: () => vi.importActual('@/text') });
 afterEach(() => { standardCleanup(); vi.unstubAllGlobals(); });
 await import('./OrganizationPolicyFieldNotice');
@@ -74,5 +85,39 @@ describe('organization policy diagnostic', () => {
         const { OrganizationPolicyDiagnostic } = await import('./OrganizationPolicyFieldNotice');
         const screen = await renderScreen(<OrganizationPolicyDiagnostic />);
         expect(screen.findByTestId('organization-policy-invalid')).toBeNull();
+    });
+
+    it('updates the mounted app diagnostic after managed policy is delivered and corrected', async () => {
+        const previousOs = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+        Object.defineProperty(Platform, 'OS', { ...previousOs, value: 'android' });
+        const { initializeMobileOrganizationPolicy } = await import('@/sync/domains/organizationPolicy/organizationPolicy');
+        try {
+            const { OrganizationPolicyDiagnostic } = await import('./OrganizationPolicyFieldNotice');
+            nativePolicy.read.mockResolvedValue(null);
+            const screen = await renderScreen(<OrganizationPolicyDiagnostic />);
+            await act(async () => { await initializeMobileOrganizationPolicy(); });
+            expect(screen.findByTestId('organization-policy-invalid')).toBeNull();
+
+            nativePolicy.read.mockResolvedValue(JSON.stringify({ schemaVersion: 1 }));
+            await act(async () => {
+                nativePolicy.onChange?.();
+                await initializeMobileOrganizationPolicy();
+            });
+            expect(screen.findByTestId('organization-policy-invalid')).not.toBeNull();
+
+            nativePolicy.read.mockResolvedValue(JSON.stringify({ schemaVersion: 1, organization: 'Example Co' }));
+            await act(async () => {
+                nativePolicy.onChange?.();
+                await initializeMobileOrganizationPolicy();
+            });
+            expect(screen.findByTestId('organization-policy-invalid')).toBeNull();
+        } finally {
+            nativePolicy.read.mockResolvedValue(null);
+            await act(async () => {
+                nativePolicy.onChange?.();
+                await initializeMobileOrganizationPolicy();
+            });
+            Object.defineProperty(Platform, 'OS', previousOs);
+        }
     });
 });

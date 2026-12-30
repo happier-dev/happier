@@ -1,9 +1,12 @@
+import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
+import { ProjectStarterReceiptRetryV1Schema } from '@happier-dev/protocol/projects/starters/createV1';
 import { readForeignSessionCollectorRelaySourceV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import { logger } from '@/ui/logger';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { MACHINE_REACHABILITY_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
 import { ACTION_INVOKE_ACTION_ID_V1, isMachineAgentInventoryReadActionIdV1, REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
 import { readSessionOperationGetRpcMethodV1, resolveMachineRpcExternalActionEffectV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { projectSessionSpawnNewActionAuthoringInputV2 } from "@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2";
@@ -25,6 +28,7 @@ import { timeApprovalPhase, withApprovalActionTrace } from '@/daemon/externalAct
 import { createEndOwnerRemainder } from "@/daemon/processes/endOwnerRemainder";
 import { createApprovedApiTokenExecutionPreparer } from "@/daemon/externalActions/prepareApprovedApiTokenExecution";
 import { createDaemonApprovalExecutionAuthorizationPreparer } from "@/daemon/externalActions/approvalExecutionAuthorization";
+import { createInstalledAccountActionCustody } from "./installedAccountEncryption";
 import { join } from "node:path";
 import { createDaemonManagedMachineActionAdapter } from "@/daemon/startup/managedMachineActionAdapter";
 import type { RecordedApprovalExecutionObservationArgs } from '@/session/actions/createCliActionExecutorHarness';
@@ -54,7 +58,7 @@ import { runWithServerHttpBaseUrl } from "@/api/client/serverHttpBaseUrl";
 import { fetchChangesAccountId } from "@/api/changes";
 import type { RequesterSessionRuntimeContext } from "@/daemon/sessionEncryption/requesterSessionCredentials";
 import { isGuestApiTokenActionCustody, projectInstalledCredentialsForCall, readRequesterDeploymentArtifactStore, startsOnComputerSignIn } from "@/daemon/sessionEncryption/requesterAccountActionProjection";
-import { readRequesterAccountActionContext, rebindRequesterAccountActionContext, type RequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
+import { readRequesterAccountActionContext, readRestrictedProjectCopySourceSeal, rebindRequesterAccountActionContext, settleRequesterActionCleanup, type RequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { withAgentPreflightCatalog } from '@/capabilities/probes/withAgentPreflightCatalog';
 import { modelCatalogUnavailable, readNativeExecutionRunOfferedModel } from '@/agent/runtime/bridges/executionRun/structuredOutputAdmission';
 import { resolveExecutionRunRuntimeBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
@@ -712,7 +716,9 @@ resolveServerFeaturesSnapshot?: () =>
           && context.actionRequestId === admitted.actionRequestId ? admitted : undefined;
       };
       const resolveRequesterIngress = (context?: RpcActionExecutorContext): RpcHandlerContext | undefined => {
-        const workflowRequester = readWorkflowReplayRequester(context);
+        const approvedReview = context?.presentUserApproval?.actionId === 'review.apply' ? context.presentUserApproval : undefined;
+        const workflowRequester = readWorkflowReplayRequester(approvedReview && context
+          ? { ...context, actionRequestId: approvedReview.requestId } : context);
         if (workflowRequester) {
           const { requesterSessionBootstrap, machineAdmission, verifyMachineAdmissionCurrent } = workflowRequester;
           // The signed origin stays on the Action. Its Run custody is the
@@ -859,8 +865,8 @@ resolveServerFeaturesSnapshot?: () =>
           return observe ? (context: ActionExecutorContext) => observe(withDeploymentIngress(context)) : undefined;
         }, readOperation: (operationId: string, context: ActionExecutorContext) => apiMachineForSessions.readRestorePreparation({
           operationId, context: withDeploymentIngress(context),
-        }), readBackupOperations: (target, context) => apiMachineForSessions.readDeploymentBackupOperations({
-          target, context: withDeploymentIngress(context),
+        }), readBackupOperations: (target, context, admittedEnvironment) => apiMachineForSessions.readDeploymentBackupOperations({
+          target, context: withDeploymentIngress(context), admittedEnvironment,
         }), acquireUpload: (input, context) => apiMachineForSessions.acquireDeploymentRestoreUpload(input,
           withDeploymentIngress(context)) } : {}),
         ...(requesterAccountContext ? { savedSecretOperationContext: requesterAccountContext.savedSecretOperationContext }
@@ -914,10 +920,11 @@ resolveServerFeaturesSnapshot?: () =>
           && sameStoredCredentials(custodyCredentials, runtime.credentials) && await runtime.isCurrent?.());
       };
       const observeRecordedApprovalExecution = (args: RecordedApprovalExecutionObservationArgs): Promise<ActionExecuteResult> => executor.observeRecordedApprovalExecution(args);
-      const invocationApprovalCurrentness = requesterAccountContext
+      const invocationApprovalCurrentness = requesterAccountContext || (requesterRuntime && executionContext?.requesterApprovalDecision)
         ? createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
             credentials, machineId: params.machineId, serverId: params.serverId,
-            serverApiUrl: requesterAccountContext.serverHttpBaseUrl, isSessionCallerCurrent,
+            serverApiUrl: requesterAccountContext?.serverHttpBaseUrl ?? requesterRuntime?.bootstrap.serverHttpBaseUrl ?? params.serverBaseUrl,
+            isSessionCallerCurrent,
             ...(params.resolveServerFeaturesSnapshot
               ? { resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot } : {}),
           })
@@ -937,7 +944,7 @@ resolveServerFeaturesSnapshot?: () =>
                 serverHttpBaseUrl: params.serverBaseUrl, happyHomeDir: configuration.happyHomeDir,
                 installedCredentials: params.credentials, installationId: externalActionInstallationIdentity.installationId, ...(args.signal ? { signal: args.signal } : {}) });
             }
-            return true;
+            return !admitted?.workflowRoleReferences || workflowReplayRequester !== null;
           }
         : invocationApprovalCurrentness;
       const prepareRequesterApprovalExecutionAuthorization = createDaemonApprovalExecutionAuthorizationPreparer({
@@ -955,8 +962,8 @@ resolveServerFeaturesSnapshot?: () =>
         },
         resolveEncryption: externalActionIngressOwner?.resolveEncryption,
         installedAccountId: readPreviewAccountIdFromToken(params.credentials.token),
-        readInstalledAccountKeys: externalActionIngressOwner?.readInstalledAccountKeys,
-        admitPlainOwnAccount: externalActionIngressOwner?.admitPlainOwnAccount,
+        receivingCustody: externalActionIngressOwner?.receivingCustody
+          ?? createInstalledAccountActionCustody(params.credentials, readPreviewAccountIdFromToken(params.credentials.token)),
         readAdmittedRequesterActionsSettings: async ({ authorization, signal }) => {
           const workSignal = signal ?? shutdownCancellationDomains.daemonWorkSignal;
           const runtime = await resolveInstalledObservationRuntime({
@@ -977,7 +984,9 @@ resolveServerFeaturesSnapshot?: () =>
       // The deciding requester's own App carried this one Ask's key inside the call sealed to this installation.
       const openedAsk = actionId === 'approval.request.decide' && requesterAccountContext?.accountEncryptionCurrentness.mode === 'e2ee'
         ? readCarriedOpenedAsk(input) : undefined;
-      const decisionApprovalStore = actionId === 'approval.request.decide'
+      const retainedApprovalStore = !requesterAccountContext
+        ? await requesterRuntime?.bootstrap.readOwnApprovalStore?.(params.resolveServerFeaturesSnapshot) : undefined;
+      const decisionApprovalStore = retainedApprovalStore ?? (actionId === 'approval.request.decide'
         && (requesterAccountContext || externalActionContributedApprovalReplay)
         ? createCliApprovalsArtifactStore({ credentials, serverId: params.serverId,
             ...(openedAsk ? { openedAsk } : {}),
@@ -985,7 +994,7 @@ resolveServerFeaturesSnapshot?: () =>
             serverHttpBaseUrl: requesterAccountContext?.serverHttpBaseUrl ?? params.serverBaseUrl,
             operationContext: requesterAccountContext?.savedSecretOperationContext,
             resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
-            retainTargetDecisionBasis: true }) : undefined;
+            retainTargetDecisionBasis: true }) : undefined);
       const invocationContributedApprovalReplay = requesterAccountContext || externalActionContributedApprovalReplay
         ? createDaemonExternalActionContributedApprovalReplay({ credentials,
             ...(decisionApprovalStore ? { targetActionApprovals: decisionApprovalStore } : {}),
@@ -1385,6 +1394,8 @@ resolveServerFeaturesSnapshot?: () =>
         usageHistoryPort,
         consumeConnectedServiceRecoveryCredit,
         readHostedSessionMetadata,
+        ...(requesterRuntime?.resolveExactSessionEncryptionMaterial
+          ? { resolveExactSessionEncryptionMaterial: requesterRuntime.resolveExactSessionEncryptionMaterial } : {}),
         ...(observeGuardApprovalActivity ? { observeHostActionExecution: observeGuardApprovalActivity } : {}),
         ...(decisionApprovalStore ? { decisionApprovalStore } : {}),
         readRequesterWorkspaceScope: async () => {
@@ -1396,6 +1407,8 @@ resolveServerFeaturesSnapshot?: () =>
         openTeamCredentialQuotaTunnel: params.openTeamCredentialQuotaTunnel,
         resolveTransitionConnectedServiceAdmission: request => resolveTransitionConnectedServiceAdmission?.(
           credentials, requesterRuntime ?? null, request) ?? Promise.resolve(undefined),
+        readWorkflowApprovalRunCredentials: context => readWorkflowReplayRequester(context)
+          ? workflowReplayRequester?.credentials : undefined,
         registerWorkflowTriggerList: list => { workflowTriggerList = list; },
         ...(requesterAccountContext ? { workflowRequesterCustody: createWorkflowRequesterCustody({
           credentials: requesterAccountContext.credentials, happyHomeDir: configuration.happyHomeDir,
@@ -1519,6 +1532,15 @@ resolveServerFeaturesSnapshot?: () =>
           }, ...(moveExecutor ? { execute: operation => moveExecutor.execute('projects.service.relocate', request.input, operation) } : {}) });
         } } : {}),
         prepareHostReviewedChildren: async request => {
+          if (request.actionId === PROJECT_STARTER_CREATE_ACTION_ID_V1) {
+            const retry = ProjectStarterReceiptRetryV1Schema.safeParse(request.input).data;
+            if (retry) {
+              const ingress = resolveRequesterIngress(request.context);
+              const prepared = await apiMachineForSessions?.prepareStarterReceiptRetry(retry, ingress ?? request.context,
+                request.context.runtimeAccountId);
+              return prepared || { ok: false as const, errorCode: 'action_operation_unavailable', error: 'action_operation_unavailable' };
+            }
+          }
           if (request.actionId === 'localServices.actions.restartManaged') {
             const ingress = resolveRequesterIngress(request.context);
             await localServicesActionFeatureGate.refresh();
@@ -1892,20 +1914,13 @@ resolveServerFeaturesSnapshot?: () =>
                         verifyMachineAdmissionCurrent: ingress.verifyMachineAdmissionCurrent } : {}) } });
                 },
                 machineSetupApply: async request => {
-                  const target = request.input.targets[0];
-                  if (request.input.targets.length !== 1 || !target || target.machineId !== params.machineId
-                    || request.input.machineId !== target.machineId || request.input.homeId !== target.homeId) {
-                    return { ok: false as const, errorCode: 'target_mismatch', error: 'target_mismatch' };
-                  }
-                  const origin = await params.resolveCurrentMachineExecutionOriginContext?.(request.signal ?? request.context.signal);
-                  if (!origin || !externalActionInstallationIdentity || origin.machineId !== params.machineId)
-                    return { ok: false as const, errorCode: 'target_unavailable', error: 'target_unavailable' };
-                  const ingress = resolveRequesterIngress(request.context);
-                  const { createMachineSetupAction } = await import('@/machines/setup/machineSetupAction');
-                  return createMachineSetupAction({ apiMachine: apiMachineForSessions, machineId: params.machineId,
-                    homeId: origin.serverIdentityId, installation: externalActionInstallationIdentity, ownerRemainder, ingress })({ ...request, input: target,
-                      context: { ...request.context, ...(ingress?.machineAdmission ? { machineAdmission: ingress.machineAdmission,
-                        verifyMachineAdmissionCurrent: ingress.verifyMachineAdmissionCurrent } : {}) } });
+                  const { createInstalledMachineSetupApply } = await import('@/machines/setup/machineSetupAction');
+                  return createInstalledMachineSetupApply({ apiMachine: apiMachineForSessions, machineId: params.machineId,
+                    installation: externalActionInstallationIdentity, ownerRemainder, resolveIngress: resolveRequesterIngress,
+                    resolveHomeId: async signal => {
+                      const origin = await params.resolveCurrentMachineExecutionOriginContext?.(signal);
+                      return origin?.machineId === params.machineId ? origin.serverIdentityId : undefined;
+                    } })(request);
                 },
                 machineServiceAction: request => apiMachineForSessions.executeMachineServiceAction(request),
                 // Same receiving lifecycle owner as the startup factory; never re-enter Machine RPC,
@@ -1921,7 +1936,11 @@ resolveServerFeaturesSnapshot?: () =>
                   if (!ingress?.machineAdmission || !ingress.verifyMachineAdmissionCurrent) {
                     return { kind: 'refused', code: 'machine_admission_required' };
                   }
-                  return await apiMachineForSessions.callProjectOpen({ input, rpcContext: ingress,
+                  const authorization = context.externalActionExecutionAuthorization;
+                  const rpcContext = readRestrictedProjectCopySourceSeal(authorization)
+                    ? { ...ingress, callerInputAuthorization: authorization }
+                    : ingress;
+                  return await apiMachineForSessions.callProjectOpen({ input, rpcContext,
                     context: { ...context, machineAdmission: ingress.machineAdmission,
                       verifyMachineAdmissionCurrent: ingress.verifyMachineAdmissionCurrent } });
                 },
@@ -1933,8 +1952,10 @@ resolveServerFeaturesSnapshot?: () =>
                       // The step that asked is still waiting: its Agent's questions go to it, as without an Ask.
                       ...(approvedStep ? readHeldWorkflowStepInteraction(approvedStep) : {}),
                       ...(ingress ? { rpcContext: ingress } : {}),
-                      ...(options?.localActionContext ?? ingress?.localActionContext
-                        ? { localActionContext: options?.localActionContext ?? ingress?.localActionContext } : {}),
+                      ...(approvedStep?.workflowRoleReferences ? { localActionContext: { ...options?.localActionContext,
+                        workflowRoleReferences: approvedStep.workflowRoleReferences } }
+                        : options?.localActionContext ?? ingress?.localActionContext
+                          ? { localActionContext: options?.localActionContext ?? ingress?.localActionContext } : {}),
                     });
                 },
               },
@@ -1966,7 +1987,7 @@ resolveServerFeaturesSnapshot?: () =>
             && signedPersonInvocation.authority === 'present_user'
             ? signedPersonInvocation.defaultSessionId : undefined;
           if (acceptedContext && openRequesterSessionHere) {
-            if (requesterRuntime) {
+            if (requesterRuntime || actionId === SESSION_DELETE_ACTION_ID_V1) {
               acceptedContext = { ...acceptedContext, openRequesterSessionHere };
             } else if (signedSessionId && actionId === ACTION_INVOKE_ACTION_ID_V1) {
               acceptedContext = { ...acceptedContext, openRequesterSessionHere: async (sessionId, signal) =>
@@ -2010,9 +2031,16 @@ resolveServerFeaturesSnapshot?: () =>
               logger.warn('[DAEMON] Pool launch requester custody cleanup failed', { errorClass: error instanceof Error ? error.name : 'unknown' });
             });
           }
-          await composerAttachmentLease?.release();
-          await timeApprovalPhase('approval.daemon.requester_release', () => release?.());
-          await workflowReplayRequester?.release();
+          if (composerAttachmentLease) {
+            await settleRequesterActionCleanup('Composer attachment', () => composerAttachmentLease?.release());
+          }
+          if (release) {
+            await settleRequesterActionCleanup('Action Account custody', () =>
+              timeApprovalPhase('approval.daemon.requester_release', release));
+          }
+          if (workflowReplayRequester) {
+            await settleRequesterActionCleanup('Workflow replay Account custody', () => workflowReplayRequester?.release());
+          }
         }
       };
       // Native owners, including Project finite execution, attach observation

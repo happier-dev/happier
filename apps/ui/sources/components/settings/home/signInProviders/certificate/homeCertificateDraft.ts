@@ -46,6 +46,11 @@ function scopeKey(scope: ServerAccountScope): string {
   return serverAccountScopeKeySuffix(scope);
 }
 
+/** Whether leaving one editor still leaves this draft in a mounted editor. */
+export function hasOtherHomeCertificateDraftOwner(scope: ServerAccountScope): boolean {
+  return (drafts.get(scopeKey(scope))?.owners ?? 0) > 1;
+}
+
 /** The Home's draft, held while the calling page is mounted. */
 export function useHomeCertificateDraftStore(scope: ServerAccountScope): StoreApi<HomeCertificateDraftState> {
   const key = scopeKey(scope);

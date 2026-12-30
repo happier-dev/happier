@@ -5,7 +5,11 @@ import { buildCommittedLaunchMetadata, generateConnectedServiceMaterializationId
 import { sealSessionStoredContent } from '@happier-dev/sync-client';
 import { buildSessionCreationCorrespondence, buildSessionHostOnboardingInputV1, commitPreparedSessionBirthV1,
     normalizeSessionCreationOrganizationPlacementV1, sessionCreationCorrespondenceMatchesV1,
-    SessionInitialAccessEnvelopeHostError, SessionSpawnNewResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions';
+    SessionSpawnNewResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions';
+import {
+    WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_LIST_ACTION_ID,
+} from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import type { SessionPreparedBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionPreparedBirthV1';
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps, SessionCreationHostContinuationV1, WorkflowActionExecute, WorkflowActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
 import { readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
@@ -29,13 +33,21 @@ import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/
 import { buildSessionConfigOptionOverridesFromServerStart } from '@happier-dev/protocol/workflows/workflowSessionAuthoringV1';
 import { readDaemonMergedProjectionSummary } from '@/agents/backendCatalog/daemonMergedProjectionCache';
 import { readAccountE2eeCustody } from '@/auth/storage/tokenStorage';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { retainVisibleSessionListSurfaces } from '@/sync/domains/session/sessionSurfaceVisibility';
+import { observeServerScopedMachine } from '@/sync/domains/machines/observeServerScopedMachine';
+import { resolveMachineReachability, subscribeMachineRequestReachability } from '@/sync/domains/machines/reachability/machineReachability';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { storage } from '@/sync/domains/state/storage';
+import { sync } from '@/sync/sync';
 import { createSessionCreateOrLoad } from '@/sync/domains/session/hostedSystemSession';
 import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { resolveSessionOwnerContentForWrite } from '@/sync/encryption/sessionDisplayCrypto';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { createEnvelopeTransport } from '@/sync/api/session/sessionDataKeyEnvelopeTransport';
-import { prepareCurrentSessionDataKeyEnvelopes } from '@/sync/encryption/prepareCurrentSessionDataKeyEnvelopes';
-import { readTransferableSessionKey } from '@/sync/encryption/readTransferableSessionDataKey';
+import { assertSessionInitialAccessCanProceed, prepareCurrentSessionDataKeyEnvelopes } from '@/sync/encryption/prepareCurrentSessionDataKeyEnvelopes';
+import { readOpenedSessionKeyAuthorship, readTransferableSessionKey } from '@/sync/encryption/readTransferableSessionDataKey';
+import { sessionDataKeyAgreesWithServedOwnerMetadata } from '@/sync/api/session/refreshOwnSessionDataKey';
 import { MACHINE_PREPARED_BIRTH_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { readConfirmedOwnExecutorKeyPin, readOpenedExecutorKeyPin } from '@/sync/api/externalActionAccountTransport';
@@ -53,12 +65,14 @@ import { withActionAccountRequestSignal, type LazyActionAccountContext } from '.
 
 type SpawnArgs = Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0];
 type SpawnInput = NonNullable<SpawnArgs['admittedInput']>;
+type InitialTriggerActionId = typeof WORKFLOW_TRIGGER_ADD_ACTION_ID | typeof WORKFLOW_TRIGGER_LIST_ACTION_ID;
+type TriggerSessionBirth = Pick<SessionPreparedBirthV1<unknown>, 'sessionId' | 'disposition'>;
 
 /** The person's own ordinary Actions, for a computer that starts their Session without their sign-in. */
 export type UiOrdinarySessionStartV1<TStarted> = Readonly<{
     start(input: SpawnInput): Promise<TStarted>;
-    workflowAction(args: Readonly<{ [K in 'workflow.trigger.add' | 'workflow.trigger.list']:
-        Omit<WorkflowActionExecuteArgs<K>, 'context' | 'signal'> }['workflow.trigger.add' | 'workflow.trigger.list']>): ReturnType<WorkflowActionExecute>;
+    workflowAction(args: Readonly<{ [K in InitialTriggerActionId]:
+        Omit<WorkflowActionExecuteArgs<K>, 'context' | 'signal'> }[InitialTriggerActionId]>): ReturnType<WorkflowActionExecute>;
 }>;
 
 async function resolvePreparedBirthNativeSandbox(
@@ -148,12 +162,10 @@ export async function readUiPreparedBirthTarget(account: LazyActionAccountContex
     account.assertCurrent();
     if (!recipient) return null;
     if (machine.access?.sessionStart === 'scoped') return 'scoped';
-    // The person's own Full Cloud Machine takes the current format once the recovery key was replaced: nothing else
-    // opens a new Session key then. Before that its starts keep the format every supported Home accepts for it.
+    // The person's own encrypted Full Cloud Machine holds the Account content root, like an ordinary paired Machine.
     const ownContentRootTarget = machine.access?.custodian.accountId === account.accountId
         && machine.access?.resourceMode === 'e2ee' && machine.kind === 'persistent' && !machine.deploymentApp
-        && (!machine.managedMachineRef || (machine.accessClass === 'full'
-            && Boolean(accountEncryption.identity?.rotatedContentKeyFingerprint)));
+        && (!machine.managedMachineRef || machine.accessClass === 'full');
     const writesSessionSelf = accountMode === 'e2ee'
         && accountEncryption.pqEnrollmentAvailable === true && ownContentRootTarget;
     if (!writesSessionSelf) await requireMachineRequesterCustodyAccessV1({ requesterAccountId: account.accountId, accountEncryptionMode: accountMode, machine });
@@ -233,15 +245,15 @@ async function submitHostOnboarding(
 }
 
 /**
- * A template's Session on a computer that gets no sign-in: the ordinary start, then what only this App can add with the
+ * A template's ordinary Session start, followed by content only this App can add with the
  * person's own keys. A repeated start finds the same Session and adds only what is still missing.
  */
-async function startScopedTemplateSession<TStarted>(
+async function startOrdinaryTemplateSession<TStarted>(
     account: LazyActionAccountContext,
     args: SpawnArgs,
     input: SpawnInput,
     continuation: SessionCreationHostContinuationV1,
-    hostOnboarding: NonNullable<SessionCreationHostContinuationV1['hostOnboarding']>,
+    hostOnboarding: SessionCreationHostContinuationV1['hostOnboarding'],
     ordinary: UiOrdinarySessionStartV1<TStarted>,
 ): Promise<SessionSpawnNewResultV1 | TStarted> {
     const { initialTriggers = [], ...startInput } = input;
@@ -249,7 +261,6 @@ async function startScopedTemplateSession<TStarted>(
     const started = SessionSpawnNewResultV1Schema.safeParse(answer).data;
     if (started?.type !== 'success') return answer;
     const { sessionId, disposition } = started;
-    const lifetimeSession = { sessionId };
     const { initialInput } = await commitPreparedSessionBirthV1({
         commit: async () => {
             const { session, callerDataKeyEnvelope } = await runWithServerRequestAuthorityForServerAccountScope({
@@ -266,17 +277,12 @@ async function startScopedTemplateSession<TStarted>(
         bindMachine: async () => {},
         beforeLaunch: async birth => {
             await continuation.beforeLaunch(birth);
-            if (!initialTriggers.length) return;
-            const listed = disposition === 'rejoined'
-                ? readWorkflowResult(await ordinary.workflowAction({ actionId: 'workflow.trigger.list', input: { lifetimeSession }, triggerSetsOnly: true })) : undefined;
-            const present = listed && 'sets' in listed ? listed.sets : [];
-            for (const trigger of initialTriggers) {
-                if (present.some(set => 'target' in set && sameStrictJsonValue(set.target, trigger.target))) continue;
-                readWorkflowResult(await ordinary.workflowAction({ actionId: 'workflow.trigger.add', input: { ...trigger, lifetimeSession } }));
-            }
+            await attachPreparedSessionTriggers(birth, initialTriggers, ordinary.workflowAction);
         },
-        submitInitialInput: async birth => submitHostOnboarding(account, args, hostOnboarding, await account.resolveAccountEncryption(args.signal),
-            { sessionId, dataEncryptionKey: birth.value }, input.executionTarget.machineId),
+        submitInitialInput: async birth => hostOnboarding
+            ? submitHostOnboarding(account, args, hostOnboarding, await account.resolveAccountEncryption(args.signal),
+                { sessionId, dataEncryptionKey: birth.value }, input.executionTarget.machineId)
+            : started.initialInput,
     });
     return { ...started, initialInput };
 }
@@ -285,6 +291,83 @@ function readWorkflowResult(result: Awaited<ReturnType<WorkflowActionExecute>>) 
     const failure = parseActionExecuteFailure(result);
     if (failure) throw createActionExecuteFailureError(failure);
     return result;
+}
+
+async function attachPreparedSessionTriggers(
+    birth: TriggerSessionBirth,
+    initialTriggers: NonNullable<SpawnInput['initialTriggers']>,
+    execute: UiOrdinarySessionStartV1<unknown>['workflowAction'],
+): Promise<void> {
+    if (!initialTriggers.length) return;
+    const lifetimeSession = { sessionId: birth.sessionId };
+    const listed = birth.disposition === 'rejoined' ? readWorkflowResult(await execute({
+        actionId: WORKFLOW_TRIGGER_LIST_ACTION_ID, input: { lifetimeSession }, triggerSetsOnly: true,
+    })) : undefined;
+    const present = listed && 'sets' in listed ? listed.sets : [];
+    for (const trigger of initialTriggers) {
+        if (present.some(set => 'target' in set && sameStrictJsonValue(set.target, trigger.target))) continue;
+        readWorkflowResult(await execute({ actionId: WORKFLOW_TRIGGER_ADD_ACTION_ID, input: { ...trigger, lifetimeSession } }));
+    }
+}
+
+function preparedTriggerFailure(code: string, sessionId: string) {
+    return createActionExecuteFailureError({
+        ok: false, errorCode: code, error: code, effectAttempted: true, details: { sessionId },
+    });
+}
+
+function hasOwnSessionContentRoot(dataEncryptionKey: string | null | undefined): boolean {
+    return Boolean(dataEncryptionKey
+        && decodeEncryptedDataKeyEnvelopeV1Base64(dataEncryptionKey)?.[0] === ENCRYPTED_DATA_KEY_SELF_TAG);
+}
+
+/** Wait on the same addressed Session and Machine projections that the App uses for launch status. */
+async function waitForPreparedSessionFolder(
+    account: LazyActionAccountContext, sessionId: string, machineId: string, localId: string, signal?: AbortSignal,
+): Promise<void> {
+    const { serverId, accountLifetime } = account;
+    await withActionAccountRequestSignal(account, signal, async ended => {
+        let check = () => {};
+        const machine = observeServerScopedMachine(serverId, machineId, () => check());
+        const stopReachability = subscribeMachineRequestReachability(() => check(), { scope: accountLifetime.scope, machineId });
+        const stopSession = storage.subscribe(() => check(), { sessions: [sessionId] });
+        // Keep only this Session's metadata hydrated while the Bot copy still occupies the screen.
+        const releaseMetadata = retainVisibleSessionListSurfaces([{ serverId, sessionId }]);
+        try {
+            await new Promise<void>((resolve, reject) => {
+                let listed = machine.read() !== null;
+                check = () => {
+                    if (ended?.aborted) return reject(preparedTriggerFailure('cancelled', sessionId));
+                    const row = storage.getState().sessions[sessionId];
+                    const session = row && areServerProfileIdentifiersEquivalent(row.serverId, serverId) ? row : null;
+                    if (session && readSessionOwnerMetadataView(session)?.path?.trim()) return resolve();
+                    const start = session?.pendingActivationAuthorization;
+                    if (start?.status === 'failed' && start.requestId === localId) {
+                        return reject(preparedTriggerFailure(
+                            session?.pendingActivationFailureDetails?.spawnErrorCode ?? start.failureCode ?? 'spawn_failed', sessionId));
+                    }
+                    const computer = machine.read();
+                    if (!computer && listed) return reject(preparedTriggerFailure('target_unavailable', sessionId));
+                    listed ||= computer !== null;
+                    if (computer && resolveMachineReachability(accountLifetime.scope, computer) === 'unreachable') {
+                        reject(preparedTriggerFailure('machine_offline', sessionId));
+                    }
+                };
+                ended?.addEventListener('abort', check, { once: true });
+                check();
+                // Hydrate once for a rejoin or when the first push preceded this demand.
+                if (!ended?.aborted) void sync.ensureSessionVisibleForMessageRoute(sessionId, {
+                    serverId, hydrateMessages: false, signal: ended, scopeCurrentness: accountLifetime.isCurrent,
+                }).then(check, reject);
+            });
+        } finally {
+            ended?.removeEventListener('abort', check);
+            stopSession();
+            stopReachability();
+            machine.stop();
+            releaseMetadata();
+        }
+    });
 }
 
 /** Browser adapters for the same committed birth lifecycle consumed by the CLI. */
@@ -296,12 +379,14 @@ export async function createUiPreparedSessionBirthV1<TStarted = never>(
 ): Promise<SessionSpawnNewResultV1 | TStarted> {
     const input = args.admittedInput;
     const { hostOnboarding } = continuation;
-    if (!input || !hostOnboarding) {
-        return { type: 'error' as const, code: 'permission_denied' as const, retryable: false as const };
+    if (!input) {
+        return { type: 'error', code: 'permission_denied', retryable: false };
     }
     const target = await readUiPreparedBirthTarget(account, input.executionTarget.machineId, args.signal);
-    if (target === 'scoped' && ordinary) return startScopedTemplateSession(account, args, input, continuation, hostOnboarding, ordinary);
-    if (!target || target === 'scoped') return { type: 'error', code: 'target_unavailable', retryable: true };
+    if (target && ordinary && (target === 'scoped' || !hostOnboarding)) {
+        return startOrdinaryTemplateSession(account, args, input, continuation, hostOnboarding, ordinary);
+    }
+    if (!target || target === 'scoped' || !hostOnboarding) return { type: 'error', code: 'target_unavailable', retryable: true };
     const { machine, recipient, accountEncryption, ownContentRootTarget, writesSessionSelf } = target;
     const { installationId } = recipient;
     const { accountMode, encryption } = accountEncryption;
@@ -410,7 +495,15 @@ export async function createUiPreparedSessionBirthV1<TStarted = never>(
             if (accountMode === 'e2ee' && (input.primaryTeamId
                 || input.initialAccess?.grants.some(grant => grant.subject.kind !== 'account'))) {
                 const capturedEncryptionScope = encryption?.getCurrentEncryptionGenerationScope({ serverId: account.serverId, sessionId: birth.sessionId });
-                const sessionKey = await readTransferableSessionKey({ session: birth.value, encryption });
+                let sessionKey = await readTransferableSessionKey({ session: birth.value, encryption });
+                if (sessionKey && !await sessionDataKeyAgreesWithServedOwnerMetadata({
+                    envelope: birth.value.ownerMetadata, credentials: account.credentials, encryption,
+                    sessionId: birth.sessionId, dataKey: sessionKey.dataKey, signal: args.signal,
+                    metadataLayoutVersion: birth.value.metadataLayoutVersion, authoredBy: readOpenedSessionKeyAuthorship(sessionKey.envelope),
+                })) {
+                    sessionKey.dataKey.fill(0);
+                    sessionKey = null;
+                }
                 const prepared = await withActionAccountRequestSignal(account, args.signal, async signal => {
                     // A captured Account lifetime always supplies the merged cancellation signal.
                     const guard = { signal: signal!, check: account.assertCurrent,
@@ -426,20 +519,16 @@ export async function createUiPreparedSessionBirthV1<TStarted = never>(
                         isHostScopeCurrent: guard.isCurrent });
                 });
                 account.assertCurrent();
-                if (prepared.status === 'scope_changed') {
-                    throw Object.assign(new Error('Account scope changed'), { code: 'action_account_scope_changed' });
-                }
-                if (prepared.status === 'session_data_key_unavailable') {
-                    throw new SessionInitialAccessEnvelopeHostError('session_data_key_unavailable');
-                }
+                assertSessionInitialAccessCanProceed(prepared.status);
             }
-            return continuation.beforeLaunch(birth);
+            await continuation.beforeLaunch(birth);
+            if (ordinary && input.directory.kind === 'path' && hasOwnSessionContentRoot(birth.value.dataEncryptionKey)) {
+                await attachPreparedSessionTriggers(birth, input.initialTriggers ?? [], ordinary.workflowAction);
+            }
         },
         submitInitialInput: async birth => {
             account.assertCurrent();
-            const storedEnvelope = birth.value.dataEncryptionKey
-                ? decodeEncryptedDataKeyEnvelopeV1Base64(birth.value.dataEncryptionKey) : null;
-            const usesOwnRoot = storedEnvelope?.[0] === ENCRYPTED_DATA_KEY_SELF_TAG;
+            const usesOwnRoot = hasOwnSessionContentRoot(birth.value.dataEncryptionKey);
             if (usesOwnRoot && !ownContentRootTarget) {
                 return { status: 'rejected', code: 'session_input_target_unavailable', effectAttempted: false };
             }
@@ -464,6 +553,12 @@ export async function createUiPreparedSessionBirthV1<TStarted = never>(
             });
         },
     }).finally(() => accountOwnerContent.release?.());
+    if (ordinary && input.directory.kind === 'managed' && input.initialTriggers?.length
+        && hasOwnSessionContentRoot(result.birth.value.dataEncryptionKey)
+        && (result.initialInput.status === 'accepted' || result.initialInput.status === 'alreadyAccepted')) {
+        await waitForPreparedSessionFolder(account, result.birth.sessionId, machine.id, result.initialInput.localId, args.signal);
+        await attachPreparedSessionTriggers(result.birth, input.initialTriggers, ordinary.workflowAction);
+    }
     return { type: 'success' as const, sessionId: result.birth.sessionId, executionTarget: input.executionTarget,
         organizationPlacement: correspondence.recipe.organization,
         disposition: result.birth.disposition, initialInput: result.initialInput };

@@ -16,7 +16,9 @@ import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountSc
 import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
-import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowMutationV1Schema, McpServerCatalogV1Schema,
+    listMcpServerCatalogSavedSecretRefsV1, McpServerCatalogRowReadResponseV1Schema, type McpServerCatalogRowReadResponseV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { createCliMcpServerStore } from '@/settings/mcp/mcpServerStore';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
@@ -29,7 +31,10 @@ import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machine
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
+import { readAccountSettingsSecretReadCustody, readAccountSettingsSecretValue } from '@/settings/secrets/settingsSecretsKey';
+import { readCurrentAccountSettingsContentFingerprint } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { resealAccountSettingsSecretsForWrite } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { readSavedSecretCatalogForOperation } from '@/settings/secrets/savedSecretCatalogRead';
 import { createSharedSavedSecretForOperation } from '@/settings/secrets/createSharedSavedSecretForOperation';
 import type { StoredCredentials } from '@/persistence';
@@ -54,21 +59,36 @@ afterEach(() => { resetActiveAccountSettingsSnapshotForTests(); vi.resetAllMocks
 const KvMutateRequestSchema = z.strictObject({ mutations: z.array(z.strictObject({ key: z.string(), value: z.string(), version: z.number() })) });
 
 describe('plugin resource custody through real Account and resource wiring', () => {
-    it.each(['plain', 'e2ee'] as const)('sets, opens, replaces and unbinds after source migration: %s', async mode => {
+    it.each(['plain', 'e2ee', 'rotatedContent'] as const)('sets, opens, replaces and unbinds after source migration: %s', async credentialKind => {
+        const mode = credentialKind === 'plain' ? 'plain' : 'e2ee';
+        const rotated = credentialKind === 'rotatedContent';
         const token = `e30.${Buffer.from(JSON.stringify({ sub: 'plugin-owner' })).toString('base64url')}.signature`;
         const homeId = 'srv_fixture_home';
         const owner = mode === 'e2ee' ? await createEnrolledAccountFixture({ homeId, accountId: 'plugin-owner' }) : null;
         const member = mode === 'e2ee' ? await createEnrolledAccountFixture({ homeId, accountId: 'team-data-member' }) : null;
-        const credentials: StoredCredentials = { token, encryption: owner?.encryption ?? null };
+        const recoveryLocator = new Uint8Array(32).fill(17);
+        const credentials: StoredCredentials = { token, encryption: rotated && owner
+            ? { type: 'rotatedContent', contentRoot: owner.encryption.contentRoot, recoveryLocator }
+            : owner?.encryption ?? null };
         persistence.read.mockResolvedValue(credentials);
         const material = resolveCliAccountScopedCryptoMaterial(credentials);
-        if (material?.type === 'contentRoot') throw new Error('Expected predecessor encryption material');
-        const { data: currentness } = await createAccountEncryptionCurrentnessRequestFixture(credentials)();
+        const { data: enrollment } = await createAccountEncryptionCurrentnessRequestFixture({ token, encryption: owner?.encryption ?? null })();
+        const currentness = rotated && owner ? {
+            ...enrollment, accountScopedWriteV2At: 1,
+            signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recoveryLocator),
+            rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(owner.xWingPublicKey),
+        } : enrollment;
+        const randomBytes = (length: number) => new Uint8Array(length).fill(8);
+        const settingsWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: rotated ? 1 : null });
+        const retainedSecret = rotated && material ? resealAccountSettingsSecretsForWrite({
+            _isSecretValue: true as const, value: 'retained-current-value',
+        }, undefined, { material, writePolicy: settingsWritePolicy, randomBytes })! : null;
         const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
         let raw: Record<string, unknown> = { preferredLanguage: 'fr' };
         let version = 4;
         const resources = new Map<string, SavedSecretResourceMaterialV1>();
-        const absentCatalogs = new Set([PROFILE_TRANSFER_ROUTE_V1, MCP_SERVER_CATALOG_ROWS_ROUTE_V1, ACP_CATALOG_ROWS_ROUTE_V1,
+        let mcpRow: Extract<McpServerCatalogRowReadResponseV1, { status: 'absent' | 'present' }> = { status: 'absent' };
+        const absentCatalogs = new Set([PROFILE_TRANSFER_ROUTE_V1, ACP_CATALOG_ROWS_ROUTE_V1,
             PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/configurations`, `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`,
             `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/registry-sources`, REMOTE_HOST_ROWS_ROUTE_V1, NOTIFICATION_CHANNELS_ROUTE_V1,
             CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1]);
@@ -76,9 +96,10 @@ describe('plugin resource custody through real Account and resource wiring', () 
         let currentnessUnavailable = false;
         const repairedEnvelopes: ReturnType<typeof SavedSecretResourceEnvelopeRepairInputV1Schema.parse>[] = [];
         const resourcesWithTeamGrant = new Set<string>();
+        const sharedByOwner = new Set<string>();
         const kvRows = new Map<string, { key: string; value: string; version: number }>();
-        const stored = () => material ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material,
-            payload: raw, randomBytes: length => new Uint8Array(length).fill(8) }) } : { t: 'plain' as const, v: raw };
+        const stored = () => material ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: settingsWritePolicy, kind: 'account_settings', material,
+            payload: raw, randomBytes }) } : { t: 'plain' as const, v: raw };
         vi.stubGlobal('fetch', vi.fn(async () => Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_fixture_home' } } })));
         vi.mocked(axios.get).mockImplementation(async url => {
             const path = new URL(String(url)).pathname;
@@ -88,6 +109,7 @@ describe('plugin resource custody through real Account and resource wiring', () 
             if (path === '/v1/account/profile') return { status: 200, data: AccountProfileSchema.parse({ id: 'plugin-owner', connectedAccountsV4: [] }) };
             if (path === '/v1/account/encryption/currentness') return { status: 200, data: { ...currentness, version: 1, updatedAt: 1, settingsVersion: version } };
             if (path === '/v2/account/settings') return { status: 200, data: { content: stored(), version } };
+            if (path === '/v1/account/saved-secrets/resources') return { status: 200, data: { resources: [...resources.values()].map(row => row.entry) } };
             if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources: [...resources.values()] } };
             if (path === '/v1/account/saved-secrets/resources/envelope-census') {
                 const resourceId = new URL(String(url)).searchParams.get('resourceId')!;
@@ -104,6 +126,7 @@ describe('plugin resource custody through real Account and resource wiring', () 
                 const row = kvRows.get(decodeURIComponent(path.slice('/v1/kv/'.length)));
                 return row ? { status: 200, data: row } : { status: 404, data: { error: 'not_found' } };
             }
+            if (path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) return { status: 200, data: mcpRow };
             if (absentCatalogs.has(path)) return { status: 200, data: { status: 'absent' } };
             throw new Error(`Unexpected fixture read: ${path}`);
         });
@@ -120,6 +143,17 @@ describe('plugin resource custody through real Account and resource wiring', () 
                 expect(Array.isArray(raw.secrets) ? raw.secrets.length : 0).toBe(0);
                 return { status: 200, data: { success: true, version: ++version } };
             }
+            if (path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) {
+                const input = McpServerCatalogRowMutationV1Schema.parse(body);
+                expect(input.expectedRevision).toBe(mcpRow.status === 'absent' ? 'absent' : mcpRow.revision);
+                if (input.expectedRevision === 'absent') expect(input.sourceSettingsVersion).toBe(version);
+                const revision = input.expectedRevision === 'absent' ? 0 : input.expectedRevision + 1;
+                if (!input.content) throw new Error('Expected MCP catalog content');
+                const stored = McpServerCatalogRowReadResponseV1Schema.parse({ status: 'present', content: input.content, revision });
+                if (stored.status !== 'present') throw new Error('Expected to retain an MCP catalog');
+                mcpRow = stored;
+                return { status: 200, data: { status: 'updated', revision, cursor: revision + 1 } };
+            }
             if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create']) {
                 const input = SharedSavedSecretCreateInputV1Schema.parse(body);
                 expect(input.encryptionMode === mode && input.storedContent.t === (mode === 'plain' ? 'plain' : 'encrypted')).toBe(true);
@@ -129,7 +163,7 @@ describe('plugin resource custody through real Account and resource wiring', () 
                 const row = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{ resourceId: input.resourceId,
                     encryptionMode: mode, storedContent: input.storedContent, recipientEnvelope: envelope ? {
                         encryptedDataKey: envelope.encryptedDataKey, recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } : null,
-                    entry: { ref, source: 'shared_resource', relationship: 'owner', ownerAccountId: 'plugin-owner', name: input.displayName,
+                    entry: { ref, source: 'shared_resource', relationship: 'owner', ownerAccountId: 'plugin-owner', name: input.displayName ?? null,
                         kind: input.kind, revision: 1, materialStatus: 'ready', deploymentReferenceState: 'unreferenced',
                         capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] }).resources[0]!;
                 resources.set(input.resourceId, row);
@@ -140,6 +174,8 @@ describe('plugin resource custody through real Account and resource wiring', () 
             if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.delete']) {
                 const input = SharedSavedSecretDeleteInputV1Schema.parse(body);
                 expect(input.expectedSettingsVersion).toBe(version);
+                // The Home keeps a shared resource when the caller asked for that condition, and deletes it otherwise.
+                if (input.onlyIfUnshared && sharedByOwner.has(input.resourceId)) return { status: 409, data: { error: 'resource_in_use' } };
                 resources.delete(input.resourceId);
                 return { status: 200, data: { resourceId: input.resourceId } };
             }
@@ -165,7 +201,8 @@ describe('plugin resource custody through real Account and resource wiring', () 
             ? axios.get(String(config.url), config)
             : axios.post(String(config.url), config.data, config));
         setActiveAccountSettingsSnapshot({ source: 'network', scopeKey, settings: accountSettingsParse(raw), rawSettings: raw,
-            settingsVersion: version, loadedAtMs: 1, settingsSecretsReadKeys: deriveSettingsSecretsReadKeysForCredentials(credentials),
+            settingsVersion: version, loadedAtMs: 1, ...readAccountSettingsSecretReadCustody(credentials),
+            settingsCurrentContentFingerprint: readCurrentAccountSettingsContentFingerprint(credentials),
             savedSecretResources: [], savedSecretCatalogState: 'ready' });
         await runWithServerHttpBaseUrl('https://plugin-resource-fixture.test', async () => {
             const otherToken = `e30.${Buffer.from(JSON.stringify({ sub: 'other-owner' })).toString('base64url')}.signature`;
@@ -274,6 +311,20 @@ describe('plugin resource custody through real Account and resource wiring', () 
             creates = 0;
             const custody = router.resolve({ pluginId: 'acme.example', declaration: { id: 'token', custody: 'account' } });
             if (!custody) throw new Error('Fixture custody unavailable');
+            const expectRetainedSettings = () => {
+                if (!retainedSecret) return;
+                const current = getActiveAccountSettingsSnapshot();
+                if (!current) throw new Error('Fixture Account unavailable');
+                expect.soft(readAccountSettingsSecretValue(retainedSecret, current)).toBe('retained-current-value');
+                expect.soft(current.rawSettings?.preferredLanguage).toBe('fr');
+            };
+            expectRetainedSettings();
+            const expectExistingReader = async (ref: string, value: string) => {
+                if (!rotated) return;
+                await expect.soft(readCustody.withSecrets({ references: [{ ref }], signal: signal.signal },
+                    material => material.read(ref))).resolves.toBe(value);
+                expectRetainedSettings();
+            };
             const initialWrite = await custody.set({ secretId: 'token', value: 'fixture-material' });
             expect((await custody.status('token')).revision === initialWrite.revision).toBe(true);
             expect(creates).toBe(1);
@@ -281,6 +332,7 @@ describe('plugin resource custody through real Account and resource wiring', () 
             const created = [...resources.values()][0]!;
             if (!('resourceId' in created)) throw new Error('Fixture resource unavailable');
             expect((await custody.get('token'))?.value === 'fixture-material').toBe(true);
+            await expectExistingReader(created.entry.ref, 'fixture-material');
             if (mode === 'plain') {
                 const directory = await mkdtemp(join(tmpdir(), 'plugin-secret-vault-'));
                 const field = join(directory, 'field');
@@ -329,7 +381,9 @@ describe('plugin resource custody through real Account and resource wiring', () 
             expect(resources.size).toBe(1);
             expect((await custody.get('token'))?.value === 'replacement-fixture-material').toBe(true);
             const detachedRef = resolveAccountSettingsPluginSecretBinding(raw, { pluginId: 'acme.example', localId: 'token' })!.savedSecretId;
+            await expectExistingReader(detachedRef, 'replacement-fixture-material');
             await router.unbind({ pluginId: 'acme.example', secretId: 'token' });
+            await expectExistingReader(detachedRef, 'replacement-fixture-material');
             expect(resolveAccountSettingsPluginSecretBinding(raw, { pluginId: 'acme.example', localId: 'token' }) === null).toBe(true);
             expect(await custody.get('token')).toBeNull();
             // Removing the secret from the plugin keeps it as a Saved Secret, also when a later value is deleted.
@@ -341,6 +395,58 @@ describe('plugin resource custody through real Account and resource wiring', () 
             expect(resources.size).toBe(1);
             await expect(shared.readSavedSecret(detachedRef)).resolves.toBe('replacement-fixture-material');
             expect(await custody.get('token')).toBeNull();
+            // A value the owner has shared since stays for the others when the plugin gets a new value or another Saved Secret.
+            const boundRef = () => resolveAccountSettingsPluginSecretBinding(raw, { pluginId: 'acme.example', localId: 'token' })!.savedSecretId;
+            const shareBound = () => sharedByOwner.add(boundRef().slice('happier:shared-secret:v1:'.length));
+            await custody.set({ secretId: 'token', value: 'shared-before-replacement' });
+            const replacedRef = boundRef();
+            shareBound();
+            await custody.set({ secretId: 'token', value: 'shared-before-choice' });
+            const chosenOverRef = boundRef();
+            shareBound();
+            await router.bindExisting({ pluginId: 'acme.example', secretId: 'token', savedSecretId: detachedRef });
+            expect(boundRef()).toBe(detachedRef);
+            expect(resources.size).toBe(3);
+            await expect(shared.readSavedSecret(replacedRef)).resolves.toBe('shared-before-replacement');
+            await expect(shared.readSavedSecret(chosenOverRef)).resolves.toBe('shared-before-choice');
+            const mcp = createCliMcpServerStore({ credentials });
+            let expectedRevision: number | 'absent' = 'absent';
+            for (const operation of ['remove', 'replace', 'choose'] as const) {
+                const value = `fixture-before-${operation}`;
+                await custody.set({ secretId: 'token', value });
+                const ref = boundRef();
+                const catalog = McpServerCatalogV1Schema.parse({ v: 1, bindings: [], servers: [{ id: 'personal', name: 'personal',
+                    transport: 'stdio', stdio: { command: 'mcp-fixture', args: [] },
+                    env: { TOKEN: { t: 'savedSecret', secretId: ref } }, createdAt: 1, updatedAt: 1 }] });
+                const saved = await mcp.writeCatalog({ catalog, expectedRevision,
+                    ...(expectedRevision === 'absent' ? { sourceSettingsVersion: version } : {}) });
+                if (saved.status !== 'updated') throw new Error(`Fixture MCP write returned ${saved.status}`);
+                expectedRevision = saved.revision;
+                const readCredential = async () => {
+                    const opened = await mcp.readCatalogForOperation();
+                    if (opened.status !== 'ready') throw new Error(`Fixture MCP read returned ${opened.status}`);
+                    const refs = listMcpServerCatalogSavedSecretRefsV1(opened.catalog).map(entry => entry.secretId);
+                    expect(refs, operation).toEqual([ref]);
+                    return shared.readSavedSecret(refs[0]!);
+                };
+                await expect(readCredential(), operation).resolves.toBe(value);
+                if (operation === 'remove') {
+                    await custody.delete({ secretId: 'token' });
+                    expect(await custody.get('token')).toBeNull();
+                }
+                if (operation === 'replace') {
+                    await custody.set({ secretId: 'token', value: 'replacement-value' });
+                    expect((await custody.get('token'))?.value).toBe('replacement-value');
+                }
+                if (operation === 'choose') {
+                    await router.bindExisting({ pluginId: 'acme.example', secretId: 'token', savedSecretId: detachedRef });
+                    expect(boundRef()).toBe(detachedRef);
+                }
+                await expect(readCredential(), operation).resolves.toBe(value);
+                const cleared = await mcp.writeCatalog({ catalog: { ...catalog, servers: [] }, expectedRevision });
+                if (cleared.status !== 'updated') throw new Error(`Fixture MCP clear returned ${cleared.status}`);
+                expectedRevision = cleared.revision;
+            }
             resources.clear();
             redacted.length = 0;
             // Another owner grants the same schema-valid material to this Account.
@@ -353,7 +459,7 @@ describe('plugin resource custody through real Account and resource wiring', () 
             expect(resolveAccountSettingsPluginSecretBinding(raw, { pluginId: 'acme.example', localId: 'token' })?.createdForBinding).toBe(false);
             resources.set(created.resourceId, { ...created, storedContent: mode === 'plain'
                 ? { t: 'encrypted', c: 'AAAA' }
-                : { t: 'plain', v: { v: 1, name: created.entry.name!, kind: 'other', value: 'mismatched-fixture' } } });
+                : { t: 'plain', v: { v: 1, name: 'Mismatched fixture', kind: 'other', value: 'mismatched-fixture' } } });
             await expect(custody.get('token')).rejects.toMatchObject({ code: 'plugin_secret_custody_unavailable' });
             await expect(shared.readSavedSecret(created.entry.ref, { resourceRevision: 1 }))
                 .rejects.toBeDefined();

@@ -18,7 +18,7 @@ import { machinesRoutes } from '../../../../server/sources/app/api/routes/machin
 import { getOrCreateServerIdentityId } from '../../../../server/sources/app/serverIdentity/serverIdentity';
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '../../../../server/sources/app/api/socket/machineSocketInstallationProof';
 import { evaluateAccountStoredContentSocketCompatibility, writeAccountStoredContentCompatibilityForSocket } from '../../../../server/sources/app/clientCompatibility/accountStoredContentCompatibility';
-import { narrowCredentialAuthority } from '../../../../server/sources/app/auth/effectiveCredentialAuthority';
+import { narrowCredentialAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';

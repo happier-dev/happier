@@ -118,21 +118,21 @@ async function expandProgressDetails(screen: Awaited<ReturnType<typeof renderScr
  * subscription pushed through `Modal.update`.
  */
 async function renderObservedModal(operation: ActionOperationSnapshotV1) {
-    const shown = modalShowMock.mock.calls[0]?.[0] as {
+    const shown = modalShowMock.mock.calls.at(-1)?.[0] as {
         component: ProgressModalComponent;
         props?: Record<string, unknown>;
+        onRequestClose?: () => void;
     } | undefined;
     if (!shown) throw new Error('openObservedSessionHandoffProgressModal never showed the modal');
     const setChrome = vi.fn();
-    const screen = await renderScreen(
-        React.createElement(shown.component, {
-            ...(shown.props ?? {}),
-            operation,
-            onClose: () => {},
-            setChrome,
-        }),
-    );
-    return { screen, setChrome };
+    const view = (snapshot: ActionOperationSnapshotV1) => React.createElement(shown.component, {
+        ...(shown.props ?? {}),
+        operation: snapshot,
+        onClose: shown.onRequestClose,
+        setChrome,
+    });
+    const screen = await renderScreen(view(operation));
+    return { screen, setChrome, update: (snapshot: ActionOperationSnapshotV1) => screen.update(view(snapshot)) };
 }
 
 function runningSnapshot(overrides: Partial<ActionOperationSnapshotV1> = {}): ActionOperationSnapshotV1 {
@@ -160,6 +160,116 @@ function lastPushedOperation(): ActionOperationSnapshotV1 {
 }
 
 describe('observed session handoff progress presentation', () => {
+    it('restores an unseen failed handoff until Details presents it, including across a Session remount', async () => {
+        const { SessionHandoffFailureNotice } = await import('./SessionHandoffFailureNotice');
+        const { reconcileActionOperationsOnce } = await import('@/sync/domains/actionOperations/actionOperationRuntime');
+        const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+        const scope = { serverId: SERVER_ID, accountId: 'account-1' };
+        const sessionId = 'session-1';
+        const interrupted = runningSnapshot({
+            requestId: 'interrupted-before-handoff-id', revision: 2, state: 'failed',
+            settledAt: 3, progress: undefined,
+            error: { errorCode: 'handoff_prepare_failed', error: 'The target stopped during the workspace copy' },
+        });
+        actionOperationStore.reset();
+        try {
+            const restore = async (accountId: string, snapshots: ActionOperationSnapshotV1[]) => {
+                await reconcileActionOperationsOnce({
+                    scope: { serverId: SERVER_ID, accountId, machineId: 'machine-1' },
+                    list: async () => ({ items: snapshots, nextCursor: null }),
+                });
+            };
+            const screen = await renderScreen(React.createElement(SessionHandoffFailureNotice, { scope, sessionId }));
+            await React.act(() => restore('other-account', [{
+                ...interrupted, operationId: 'other-account-operation',
+                scope: { ...interrupted.scope, accountId: 'other-account' },
+            }]));
+            expect(screen.findByTestId('session-handoff-failure-notice')).toBeFalsy();
+            await React.act(() => restore(scope.accountId, [interrupted]));
+            expect(screen.findByTestId('session-handoff-failure-notice')).toBeTruthy();
+            await screen.pressByTestIdAsync('session-handoff-failure-details');
+            const failed = await renderObservedModal(lastPushedOperation());
+            expect(failed.setChrome).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'sessionHandoff.failure.title' }));
+            await expandProgressDetails(failed.screen);
+            expect(failed.screen.getTextContent()).toContain(interrupted.error?.error);
+            const chrome = failed.setChrome.mock.calls.at(-1)?.[0] as { footer?: React.ReactNode } | undefined;
+            if (!React.isValidElement(chrome?.footer)) throw new Error('Expected the observed handoff modal footer');
+            const footer = await renderScreen(chrome.footer);
+            await footer.pressByTestIdAsync('action-operation-done');
+            await failed.screen.unmount();
+            expect(screen.findByTestId('session-handoff-failure-notice')).toBeFalsy();
+            await screen.unmount();
+            const reopened = await renderScreen(React.createElement(SessionHandoffFailureNotice, { scope, sessionId }));
+            expect(reopened.findByTestId('session-handoff-failure-notice')).toBeFalsy();
+
+            await React.act(() => restore(scope.accountId, [{
+                ...interrupted, operationId: 'retry-operation', requestId: 'retry-request', createdAt: 4, startedAt: 5, settledAt: 6,
+            }]));
+            expect(reopened.findByTestId('session-handoff-failure-notice')).toBeTruthy();
+        } finally {
+            await React.act(() => actionOperationStore.reset());
+        }
+    });
+
+    it('acknowledges the failed handoff presented by a window already open and leaves another receipt unseen', async () => {
+        const { SessionHandoffFailureNotice } = await import('./SessionHandoffFailureNotice');
+        const { openObservedSessionHandoffProgressModal } = await import('./openSessionHandoffProgressModal');
+        const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+        const scope = { serverId: SERVER_ID, accountId: 'account-1' };
+        const requestId = 'presented-handoff-request';
+        const running = runningSnapshot({ requestId });
+        const failed = runningSnapshot({ requestId, revision: 2, state: 'failed', settledAt: 3, progress: undefined });
+        const other = runningSnapshot({
+            state: 'failed', settledAt: 3, progress: undefined, operationId: 'other-handoff-operation', requestId: 'other-handoff-request',
+            scope: { ...running.scope, sessionId: 'session-2' },
+        });
+        actionOperationStore.reset();
+        const presentation = openObservedSessionHandoffProgressModal({ ...scope, sessionId: 'session-1', requestId });
+        try {
+            merge(actionOperationStore, [running]);
+            const modal = await renderObservedModal(lastPushedOperation());
+            await React.act(() => merge(actionOperationStore, [failed, other]));
+            await modal.update(lastPushedOperation());
+            expect(modal.setChrome).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'sessionHandoff.failure.title' }));
+            presentation.close();
+            await modal.screen.unmount();
+
+            const screen = await renderScreen(React.createElement(SessionHandoffFailureNotice, { scope, sessionId: 'session-1' }));
+            expect(screen.findByTestId('session-handoff-failure-notice')).toBeFalsy();
+            const otherSession = await renderScreen(React.createElement(SessionHandoffFailureNotice, { scope, sessionId: 'session-2' }));
+            expect(otherSession.findByTestId('session-handoff-failure-notice')).toBeTruthy();
+        } finally {
+            presentation.close();
+            await React.act(() => actionOperationStore.reset());
+        }
+    });
+
+    it('uses the newest handoff even if the older attempt still shows as running', async () => {
+        const { SessionHandoffFailureNotice } = await import('./SessionHandoffFailureNotice');
+        const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+        const scope = { serverId: SERVER_ID, accountId: 'account-1' };
+        const older = runningSnapshot();
+        const failed = runningSnapshot({
+            operationId: 'failed-handoff', requestId: 'failed-handoff-request', createdAt: 4, startedAt: 5,
+            state: 'failed', settledAt: 6, progress: undefined,
+        });
+        const retry = runningSnapshot({ operationId: 'retry-handoff', requestId: 'retry-handoff-request', createdAt: 7, startedAt: 8 });
+        actionOperationStore.reset();
+        try {
+            merge(actionOperationStore, [older, failed]);
+            const screen = await renderScreen(React.createElement(SessionHandoffFailureNotice, { scope, sessionId: 'session-1' }));
+            expect(screen.findByTestId('session-handoff-failure-notice')).toBeTruthy();
+            await React.act(() => merge(actionOperationStore, [retry]));
+            expect(screen.findByTestId('session-handoff-failure-notice')).toBeFalsy();
+            await React.act(() => merge(actionOperationStore, [{ ...retry, state: 'succeeded', revision: 2, settledAt: 9, progress: undefined }]));
+            expect(screen.findByTestId('session-handoff-failure-notice')).toBeFalsy();
+            await React.act(() => { actionOperationStore.dismissRecent(); });
+            expect(screen.findByTestId('session-handoff-failure-notice')).toBeFalsy();
+        } finally {
+            await React.act(() => actionOperationStore.reset());
+        }
+    });
+
     it.each(['none', 'copied', 'relationship'] as const)('presents the returned terminal status without an Account push (%s)', async (kind) => {
         const { SessionHandoffActionResultV1Schema } = await import('@happier-dev/protocol/sessions/control/handoff/handoffSchemas');
         const { openObservedSessionHandoffProgressModal } = await import('./openSessionHandoffProgressModal');
@@ -274,7 +384,7 @@ describe('observed session handoff progress presentation', () => {
         });
     });
 
-    it('streams pushed operation revisions into the modal and detaches observation when collapsed', async () => {
+    it.each(['onRequestClose', 'onHostUnmount'] as const)('detaches observation on %s and reopens the running move', async (closeEvent) => {
         const { openObservedSessionHandoffProgressModal } = await import('./openSessionHandoffProgressModal');
         const store = createActionOperationStore();
         const presentation = openObservedSessionHandoffProgressModal({
@@ -306,8 +416,9 @@ describe('observed session handoff progress presentation', () => {
         });
         expect(presentation.isAttached()).toBe(true);
 
-        const config = modalShowMock.mock.calls[0]?.[0] as { onRequestClose?: () => void } | undefined;
-        config?.onRequestClose?.();
+        const config = modalShowMock.mock.calls[0]?.[0] as Partial<Record<typeof closeEvent, () => void>>;
+        expect(config[closeEvent]).toBeTypeOf('function');
+        config[closeEvent]?.();
         merge(store, [{
             ...store.getSnapshot().operationsByKey.get(actionOperationAddressKey({
                 serverId: SERVER_ID,
@@ -318,6 +429,16 @@ describe('observed session handoff progress presentation', () => {
 
         expect(presentation.isAttached()).toBe(false);
         expect(modalUpdateMock).toHaveBeenCalledTimes(1);
+
+        const reopened = openObservedSessionHandoffProgressModal({
+            requestId: 'handoff-request-1', sessionId: 'session-1', serverId: SERVER_ID,
+            accountId: 'account-1', store,
+        });
+        expect(reopened.isAttached()).toBe(true);
+        expect(modalUpdateMock).toHaveBeenLastCalledWith('handoff-progress-modal', {
+            operation: expect.objectContaining({ revision: 2, state: 'running' }),
+        });
+        reopened.close();
     });
 
     it('derives one terminal failure presentation from the live operation when no legacy status exists', async () => {

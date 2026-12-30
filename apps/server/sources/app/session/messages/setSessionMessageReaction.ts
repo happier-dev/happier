@@ -1,4 +1,4 @@
-import type { MessageReactionMutationV1, ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
+import type { ReactionFactV1, SessionMessageReactionMutationV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { buildSessionReactionWakeMessageV1, formatMessageReactionV1, readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { normalizeSessionStoredMessageContentForStorage } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 
@@ -20,7 +20,7 @@ import { getDbProviderFromEnv } from '@/storage/prisma';
 const targetUnavailable = { ok: false, error: 'session-not-found' } as const;
 
 function admittedReactionWakeContent(
-    request: MessageReactionMutationV1,
+    request: SessionMessageReactionMutationV1,
     fact: ReactionFactV1,
     replaced: ReactionFactV1 | undefined,
     target: { createdAt: Date; seq: number },
@@ -55,7 +55,7 @@ export async function setSessionMessageReaction(input: Readonly<{
     messageId: string;
     actorAccountId: string;
     authentication: SessionAccessAuthentication;
-    request: MessageReactionMutationV1;
+    request: SessionMessageReactionMutationV1;
 }>) {
     const { sessionId, messageId, actorAccountId, authentication, request } = input;
     try {

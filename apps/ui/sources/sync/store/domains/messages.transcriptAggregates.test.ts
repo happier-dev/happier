@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+
+import { buildChatListItemsCached } from '@/components/sessions/chatListItems';
+import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { ConcurrentSessionListCacheByServerId } from '../../domains/session/listing/concurrentSessionListCache';
 import type { SessionListIndexItem } from '../../domains/sessionList/sessionListIndex';
@@ -150,6 +154,52 @@ beforeEach(() => {
 });
 
 describe('messages domain: transcript renderable aggregates', () => {
+    it('shows one Workflow Run card when a start tool completes after its notice', async () => {
+        const { domain, get } = await createHarness();
+        const runId = 'aaaabbbb-abcd-4123-8901-000000000001';
+        const input = WorkflowRunStartRequestV1Schema.parse({
+            runId, source: { kind: 'inline', definition: createWorkflowDefinitionFixture() },
+        });
+        const result = WorkflowRunStartResultV1Schema.parse({
+            admission: 'created',
+            run: createWorkflowRunSummaryFixture({ id: runId, origin: { kind: 'direct', originSessionId: 's1' } }),
+        });
+        const message = (id: string, seq: number) => ({ id, seq, localId: null, createdAt: seq, isSidechain: false });
+        const read = () => get().sessionMessages.s1;
+        const items = (cache: ReturnType<typeof buildChatListItemsCached>['cache'] | null) => {
+            const { messageIdsOldestFirst, messagesById, latestWorkerUpdates } = read();
+            return buildChatListItemsCached({
+                cache, messageIdsOldestFirst, messagesById, pendingMessages: [],
+                workflowRunStarts: latestWorkerUpdates?.workflowRunStarts,
+            });
+        };
+        domain.applyMessages('s1', [{
+            ...message('start', 1), role: 'agent', content: [{
+                type: 'tool-call', id: 'tool-id', name: 'mcp__happier__workflow_run_start', input, description: null,
+                uuid: 'tool-uuid', parentUUID: null,
+            }],
+        }, {
+            ...message('notice', 2), role: 'event', content: { type: 'worker-update', update: {
+                v: 1, workerKind: 'workflow_run', workerId: runId, ownerState: 'succeeded', headline: 'Run finished',
+                canInspect: true, wake: 'finished', transcriptPointer: { kind: 'workflow_run', runId },
+            } },
+        }]);
+        const before = items(null);
+        expect(before.items).toHaveLength(2);
+
+        domain.applyMessages('s1', [{
+            ...message('result', 3), role: 'agent', content: [{
+                type: 'tool-result', tool_use_id: 'tool-id', content: result, is_error: false,
+                uuid: 'result-uuid', parentUUID: null,
+            }],
+        }]);
+
+        const toolId = read().messageIdsOldestFirst[0]!;
+        expect(read().messagesById[toolId]).toMatchObject({ kind: 'tool-call', tool: { state: 'completed' } });
+        expect(items(before.cache).items).toHaveLength(1);
+        expect(read().latestWorkerUpdates?.workflowRunStarts?.get(runId)).toBe(toolId);
+    });
+
     it.each(['empty', 'unchanged'] as const)('admits a missing WorkerUpdate projection on an %s owner update', async kind => {
         const { domain, get } = await createHarness();
         const notice: NormalizedMessage = { id: 'retained-update', seq: 20, localId: null, createdAt: 20,
@@ -200,7 +250,7 @@ describe('messages domain: transcript renderable aggregates', () => {
         // Another outcome is a new native occurrence; replaying one event id cannot rewrite its content.
         domain.applyMessages('s1', [notice('failed-outcome', 25, 'Latest result', 'failed')]);
         expect(get().sessionMessages.s1.latestWorkerUpdates?.session?.worker).toMatchObject({
-            headline: 'Latest result', ownerState: 'failed', wake: 'needs_you',
+            headline: 'Latest result', ownerState: 'failed', wake: 'needs_you', createdAt: 25,
         });
         const failedOutcome = get().sessionMessages.s1.latestWorkerUpdates;
         expect(get().sessionMessages.s1.messagesById[failedOutcome!.latestMessage!.messageId]).toMatchObject({

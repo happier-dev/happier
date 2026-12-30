@@ -5,7 +5,7 @@ import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import type { DeploymentDomainPageInputV1, DeploymentDataPageInputV1, DeploymentDomainPageSuccessV1, DeploymentDataPageSuccessV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { prismaRuntime, getDbProviderFromEnv } from '@/storage/prisma';
-import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { sqlTextSetSubquery } from '@/storage/storageSql';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import type { Tx } from '@/storage/inTx';
 import { SERVER_IDENTITY_CACHE_KEY, projectCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -128,28 +128,16 @@ async function capturePortablePage(
     const identifiers = (fragment: string) => prismaRuntime.raw(dialect === 'mysql' ? fragment.replaceAll('"', '`') : fragment);
     const sourceFilter = input.projectSourceId ? prismaRuntime.sql`AND ${identifiers('e."projectSourceId"')} = ${input.projectSourceId}` : prismaRuntime.empty;
     const domainIds = kind === 'domains' && 'domainIds' in input && input.domainIds !== undefined ? [...new Set(input.domainIds)] : undefined;
+    if (domainIds?.length === 0) return [];
     let ids: string[];
-    if (kind === 'domains' && domainIds !== undefined) {
-        if (domainIds.length === 0) return [];
-        const merged: string[] = [];
-        for (const chunk of portableQueryChunks({ values: domainIds, bindingsPerValue: 1, fixedBindings: sourceScopeWhere.values.length + 6 })) {
-            const rows = await tx.$queryRaw<Array<{ id: string }>>(prismaRuntime.sql`
-                ${identifiers('SELECT d."id" AS id FROM "DeploymentDomain" d JOIN "DeploymentEnvironment" e ON e."id" = d."environmentId" JOIN "ProjectSource" s ON s."id" = e."projectSourceId" WHERE d."deletedAt" IS NULL AND e."deletedAt" IS NULL AND ')}
-                ${sourceScopeWhere}
-                ${sourceFilter}
-                ${identifiers(' AND d."id" IN (')}${prismaRuntime.join([...chunk])})
-                ${cursor ? prismaRuntime.sql`AND ${identifiers('d."id"')} > ${cursor}` : prismaRuntime.empty}
-                ${identifiers(' ORDER BY d."id" ASC LIMIT ')}${limit + 1}
-            `);
-            for (const row of rows) merged.push(row.id);
-        }
-        merged.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-        ids = merged.slice(0, limit + 1);
-    } else if (kind === 'domains') {
+    if (kind === 'domains') {
+        const domainFilter = domainIds === undefined ? prismaRuntime.empty
+            : prismaRuntime.sql`AND ${identifiers('d."id"')} IN (${sqlTextSetSubquery(dialect, domainIds, 'utf8mb4_unicode_ci')})`;
         const rows = await tx.$queryRaw<Array<{ id: string }>>(prismaRuntime.sql`
             ${identifiers('SELECT d."id" AS id FROM "DeploymentDomain" d JOIN "DeploymentEnvironment" e ON e."id" = d."environmentId" JOIN "ProjectSource" s ON s."id" = e."projectSourceId" WHERE d."deletedAt" IS NULL AND e."deletedAt" IS NULL AND ')}
             ${sourceScopeWhere}
             ${sourceFilter}
+            ${domainFilter}
             ${cursor ? prismaRuntime.sql`AND ${identifiers('d."id"')} > ${cursor}` : prismaRuntime.empty}
             ${identifiers(' ORDER BY d."id" ASC LIMIT ')}${limit + 1}
         `);

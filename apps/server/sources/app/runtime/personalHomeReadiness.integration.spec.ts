@@ -45,7 +45,18 @@ describe("Personal Home H6 readiness composition", () => {
         if (harness) await harness.close();
     });
 
-    it("materializes the Personal Home governance preset and one owner-managed default Team before publishing readiness", async () => {
+    it.each([
+        { storage: "optional storage", env: PERSONAL_HOME_ENV },
+        {
+            storage: "installed Personal Home storage",
+            env: {
+                ...PERSONAL_HOME_ENV,
+                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "plaintext_only",
+                HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "0",
+                AUTH_ANONYMOUS_SIGNUP_ENABLED: "0",
+            },
+        },
+    ])("materializes the governance preset and one owner-managed default Team before readiness with $storage", async ({ env }) => {
         const account = await db.account.create({
             data: {
                 id: "personal-home-bootstrap-account",
@@ -55,7 +66,7 @@ describe("Personal Home H6 readiness composition", () => {
             },
         });
 
-        await expect(createPersonalHomeAuthenticatedReadiness(PERSONAL_HOME_ENV)).resolves.toMatchObject({
+        await expect(createPersonalHomeAuthenticatedReadiness(env)).resolves.toMatchObject({
             authenticated: true,
             homeServerIdentityId: "srv_personal_home_h6",
             accountCount: 1,
@@ -82,7 +93,7 @@ describe("Personal Home H6 readiness composition", () => {
             }),
         ]);
 
-        await expect(createPersonalHomeAuthenticatedReadiness(PERSONAL_HOME_ENV)).resolves.toMatchObject({
+        await expect(createPersonalHomeAuthenticatedReadiness(env)).resolves.toMatchObject({
             authenticated: true,
             accountCount: 1,
             teamsBootstrapStatus: "ready",
@@ -94,7 +105,7 @@ describe("Personal Home H6 readiness composition", () => {
         // Personal Home's default Team is a durable bootstrap fact, so a later
         // process restart must not depend on that transient retry window.
         await db.repeatKey.updateMany({ data: { expiresAt: new Date(0) } });
-        await expect(createPersonalHomeAuthenticatedReadiness(PERSONAL_HOME_ENV)).resolves.toMatchObject({
+        await expect(createPersonalHomeAuthenticatedReadiness(env)).resolves.toMatchObject({
             authenticated: true,
             accountCount: 1,
             teamsBootstrapStatus: "ready",

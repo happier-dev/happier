@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveUsageHowYouWork, UsageHowYouWorkSchema, UsageSessionEvidenceCoverageSchema } from './resolveUsageHowYouWork.js';
+import { projectUsagePrivateCollaborationSources, resolveUsageHowYouWork, UsageHowYouWorkSchema, UsageSessionEvidenceCoverageSchema } from './resolveUsageHowYouWork.js';
 import { normalizeUsageQuery, resolveUsageQueryPeriod } from '../inputs/usageQuery.js';
 
 const hour = 3_600_000;
@@ -10,6 +10,32 @@ const fact = (workId: string, startMs: number, endMs: number) => ({
 });
 
 describe('How-you-work admitted projection', () => {
+    it.each([2, 20])('checks one membership per uniquely matched fact with %i source turns', count => {
+        const turns = Array.from({ length: count }, (_, index) => ({ turnId: `turn-${index}`, agentId: 'claude',
+            startedAt: index * 100, terminalAt: index * 100 + 50, status: 'completed' as const, updatedAt: index * 100 + 50 }));
+        const parent = { id: 'parent', metadata: null, agentState: null,
+            sessionTurns: { v: 1 as const, sessionId: 'parent', updatedAt: 2_000, turns } };
+        const ambiguous = { ...parent, sessionTurns: { ...parent.sessionTurns,
+            turns: [...turns, { ...turns[0]!, turnId: 'overlapping' }] } };
+        const fact = (observedAtMs: number, targetId: string) => ({ relation: 'replay' as const, sourceSessionId: 'parent',
+            sourceAgentId: null, targetAgentId: 'codex', observedAtMs, targetId, evidenceId: targetId, workId: null });
+        const detail = { status: 'available' as const, collaboration: [fact(25, 'first'), fact(125, 'second'), fact(75, 'gap')] };
+        let checks = 0;
+        const admitted = new class extends Set<string> {
+            override has(key: string) { checks++; return super.has(key); }
+        }(['["parent","turn-0"]']);
+        const resolve = (source: typeof parent) => projectUsagePrivateCollaborationSources(detail, new Map([['parent', source]]), admitted);
+        const first = resolve(parent);
+        expect(first.map(row => row.sourceAgentId)).toEqual(['claude', null, null]);
+        expect(checks).toBe(2);
+        checks = 0;
+        const next = resolve(ambiguous);
+        expect(next.map(row => row.sourceAgentId)).toEqual([null, null, null]);
+        expect(checks).toBe(1);
+        admitted.add('["parent","turn-1"]');
+        expect(resolve(parent).map(row => row.sourceAgentId)).toEqual(['claude', 'claude', null]);
+    });
+
     it('reuses equal admitted periods and releases retired private projections across twenty rolling two-scope round trips', async () => {
         const { Session: InspectorSession } = await import('node:inspector');
         const detail: NonNullable<Parameters<typeof resolveUsageHowYouWork>[0]['detail']> = { status: 'available',

@@ -17,86 +17,49 @@ import {
   TextField,
   useExecutePluginAction,
   usePluginHostApi,
-  usePluginSurfaceActivity,
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import type { Site } from '../sites.js';
 import type { KeywordTracking } from '../keywordSearchEvidence.js';
 import type { readPlacedSiteKeywordTracking } from '../searchPerformance.js';
 import { keywordAdditionTermPrefix } from '../keywordAdditionIdentity.js';
-import { keywordLists } from '../keywords.js';
 import { useDataForSeoOffered } from './useDataForSeoResearch.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import { SeoKeywordLibrary, SeoSiteKeywords, type SeoPaidResearch } from './Keywords.js';
 import { KeywordGapSheet } from './KeywordGapSheet.js';
 import { BrokenBacklinksSheet } from './BrokenBacklinksSheet.js';
-import { useSeoAccountDataChanges } from './historyReads.js';
+import { AiMentionsSheet } from './AiMentionsSheet.js';
+import { keywordListChanges, useSeoAccountDataChanges, useSeoKeywordLists, useSeoReadRecovery } from './historyReads.js';
+import { useSeoRead } from './useSeoRead.js';
 import {
+  distinctLines,
   libraryRows,
   siteKeywordRows,
   type SeoKeywordList,
 } from './keywordModel.js';
 import { useSeoSites } from './siteReads.js';
 import { SeoReadFailure } from './SeoReadFailure.js';
-import { useSeoRead } from './useSeoRead.js';
-import type { SeoAgentIntent } from './model.js';
+import { clicksText, formatDay, impressionsText, type SeoAgentIntent } from './model.js';
 import { SOURCE_NAMES } from './sources.js';
 import { useSeoWords } from './useSeoWords.js';
 import type { SeoWords } from './words.js';
+import { formatSeoNumber } from './seoIntlCache.js';
 
 const action = (localId: string) => ({ pluginId: SEO_PLUGIN_ID, localId });
 const growthView = { pluginId: SEO_PLUGIN_ID, localId: 'growth' };
-const keywordListChanges = { kind: 'collection', collectionId: keywordLists.id } as const;
 
 type Page<T> = Readonly<{ items: readonly T[]; nextCursor: string | null }>;
-
-async function readAll<T>(
-  run: (
-    input: Record<string, unknown>,
-    signal: AbortSignal,
-  ) => Promise<unknown>,
-  signal: AbortSignal,
-): Promise<T[]> {
-  const items: T[] = [];
-  let cursor: string | null = null;
-  do {
-    const page = (await run(cursor ? { cursor } : {}, signal)) as Page<T>;
-    items.push(...page.items);
-    cursor = page.nextCursor;
-  } while (cursor);
-  return items;
-}
-
 export function SeoKeywordLibrarySurface(
   props: Readonly<{ listId: string | null }>,
 ) {
   const text = usePluginTranslation();
   const host = usePluginHostApi();
-  const { active } = usePluginSurfaceActivity();
-  const exec = React.useCallback(
-    (localId: string) =>
-      (input: Record<string, unknown>, signal: AbortSignal) =>
-        host.executeAction(action(localId), input as never, {
-          signal,
-        }) as Promise<unknown>,
-    [host],
-  );
   const [selectedId, setSelectedId] = React.useState(props.listId);
   const [creating, setCreating] = React.useState(false);
   const [prompt, setPrompt] = React.useState('');
   const [addition, setAddition] = React.useState<{ listId: string; id: string } | null>(null);
-  const [undoing, setUndoing] = React.useState(false);
-  const [read, retry] = useSeoRead(
-    (signal) => readAll<SeoKeywordList>(exec(SEO_ACTION_IDS.keywordsList), signal),
-    [exec],
-  );
-  useSeoAccountDataChanges(keywordListChanges, retry);
+  const [read, retry] = useSeoKeywordLists();
   const { value: siteInventory, refresh: refreshSites } = useSeoSites();
-  const wasActive = React.useRef(active);
-  React.useEffect(() => {
-    if (active && !wasActive.current && addition) retry();
-    wasActive.current = active;
-  }, [active, addition, retry]);
   const [discovery, retryDiscovery] = useDataForSeoOffered(host);
   const research: SeoPaidResearch = discovery.kind === 'ready'
     ? { kind: 'ready', estimate: null }
@@ -170,22 +133,9 @@ export function SeoKeywordLibrarySurface(
                   skills: ['seo-growth'],
                 });
               },
-              added: added?.length ? added : null,
-              undoing,
-              onUndo: async () => {
-                if (!addition || !added?.length) return;
-                setUndoing(true);
-                const outcome = await host
-                  .executeAction(
-                    action(SEO_ACTION_IDS.keywordsSave),
-                    { listId: addition.listId, operation: { kind: 'undo', id: addition.id } } as never,
-                  )
-                  .then(
-                    () => true,
-                    () => false,
-                  );
-                setUndoing(false);
-                if (outcome) setAddition(current => current === addition ? null : current);
+              addition: addition && added?.length ? { id: addition.id, terms: added } : null,
+              onUndoSettled: (id, succeeded) => {
+                if (succeeded) setAddition(current => current?.id === id ? null : current);
                 retry();
               },
               onResearchConnected: retryDiscovery,
@@ -215,7 +165,7 @@ function NewKeywordList({ onSave, onCancel }: Readonly<{ onSave: (list: SeoKeywo
   const [name, setName] = React.useState('');
   const [keywords, setKeywords] = React.useState('');
   const { execute, execution } = useExecutePluginAction(action(SEO_ACTION_IDS.keywordsSave));
-  const terms = [...new Set(keywords.split(/\r?\n/u).map(keyword => keyword.trim()).filter(Boolean))];
+  const terms = distinctLines(keywords);
   const pending = execution.status === 'pending';
   const failure = execution.status === 'error' || execution.status === 'outcomeUnknown' ? execution : undefined;
   const canSave = Boolean(name.trim() && terms.length > 0);
@@ -246,39 +196,38 @@ function NewKeywordList({ onSave, onCancel }: Readonly<{ onSave: (list: SeoKeywo
 }
 
 type Tracking = Awaited<ReturnType<typeof readPlacedSiteKeywordTracking>>;
-const formatChange = (value: number | null | undefined) => value == null ? ''
-  : ` (${value > 0 ? '+' : ''}${Math.round(value * 10) / 10})`;
+const formatChange = (value: number | null | undefined, locale: string) => value == null ? ''
+  : ` (${value > 0 ? '+' : ''}${formatSeoNumber(Math.round(value * 10) / 10, locale)})`;
 
-function keywordDetails(term: KeywordTracking['terms'][number], { text }: SeoWords) {
+function keywordDetails(term: KeywordTracking['terms'][number], words: SeoWords) {
+  const { text, locale } = words;
   const { current, delta } = term;
-  if (!current) return term.coverage === 'pending' ? text('plugins.seo.ui.awaitingSearchData', 'Awaiting search data') : text('plugins.seo.ui.notObserved', 'Not observed');
+  if (!current) return term.coverage === 'pending' ? text('plugins.seo.ui.awaitingSearchData', 'waiting for search data') : text('plugins.seo.ui.notObserved', 'not seen in search yet');
   const metrics = [
     current.position === null ? null
-      : `${text('plugins.seo.ui.position3', 'position {value}', { value: current.position.toFixed(1) })}${formatChange(delta?.position)}`,
-    `${text('plugins.seo.ui.clicks2', '{count} clicks', { count: current.clicks })}${formatChange(delta?.clicks)}`,
-    `${text('plugins.seo.ui.impressions2', '{count} impressions', { count: current.impressions })}${formatChange(delta?.impressions)}`,
+      : `${text('plugins.seo.ui.position3', 'position {value}', { value: formatSeoNumber(Number(current.position.toFixed(1)), locale) })}${formatChange(delta?.position, locale)}`,
+    `${clicksText(current.clicks, words)}${formatChange(delta?.clicks, locale)}`,
+    `${impressionsText(current.impressions, words)}${formatChange(delta?.impressions, locale)}`,
   ].filter(Boolean).join(', ');
-  return term.coverage === 'omitted' ? `${metrics} · ${text('plugins.seo.ui.priorPeriodNotObserved', 'Prior period not observed')}` : metrics;
+  return term.coverage === 'omitted' ? `${metrics} · ${text('plugins.seo.ui.priorPeriodNotObserved', 'not seen in the 28 days before')}` : metrics;
 }
 
 function KeywordTrackingPeriods({ source, result }: Readonly<{ source: keyof Tracking; result: Tracking[keyof Tracking] }>) {
-  const text = usePluginTranslation();
+  const { text, locale } = useSeoWords();
   if (!result) return null;
   const name = SOURCE_NAMES[source];
   if (result.status === 'unavailable') return <ErrorState title={text('plugins.seo.ui.keywordTrackingUnavailable', '{name} keyword tracking unavailable', { name })} details={result.code} />;
-  const { periods, cannibalization } = result.evidence;
-  return (
-    <>
-      {periods.current ? <Text tone="secondary" value={
-        `${name}: ${periods.prior
-          ? text('plugins.seo.ui.toVsTo', '{start} to {end} vs {priorStart} to {priorEnd}', { start: periods.current.startDate, end: periods.current.endDate,
-              priorStart: periods.prior.startDate, priorEnd: periods.prior.endDate })
-          : `${text('plugins.seo.ui.to', '{start} to {end}', { start: periods.current.startDate, end: periods.current.endDate })} · ${text('plugins.seo.ui.comparable28DayPeriodsUnavailable', 'Comparable 28-day periods unavailable')}`}`
-      } /> : <Text tone="secondary" value={`${name}: ${text('plugins.seo.ui.awaitingSearchData', 'Awaiting search data')}`} />}
-      {source === 'gsc' && cannibalization.status === 'unavailable'
-        ? <Text tone="secondary" value={text('plugins.seo.ui.competingPagesUnavailableUntilAn', 'Competing pages unavailable until an Audit observes query and page data.')} /> : null}
-    </>
-  );
+  const { periods: { current, prior }, cannibalization } = result.evidence;
+  const period = ({ startDate, endDate }: NonNullable<typeof current>) => `${formatDay(startDate, locale)} – ${formatDay(endDate, locale)}`;
+  // Bing's days can be here for weeks before its first keyword numbers: that is no wait for a sync.
+  const covered = !current ? source === 'bing' ? text('plugins.seo.ui.bingKeywordsNotYet', 'no keyword numbers yet')
+      : text('plugins.seo.ui.awaitingSearchData', 'waiting for search data')
+    : prior ? text('plugins.seo.ui.comparedWith3', '{before} compared with {after}', { before: period(current), after: period(prior) })
+    : `${period(current)} · ${text('plugins.seo.ui.comparable28DayPeriodsUnavailable', 'no earlier 28 days to compare with yet')}`;
+  return <Text variant="meta" tone="secondary" value={[`${name}: ${covered}`,
+    source === 'gsc' && cannibalization.status === 'unavailable'
+      ? text('plugins.seo.ui.competingPagesUnavailableUntilAn', 'Competing pages appear after the next Search Console sync.') : null,
+  ].filter(Boolean).join(' · ')} />;
 }
 
 export function SeoSiteKeywordsSurface(
@@ -293,7 +242,7 @@ export function SeoSiteKeywordsSurface(
   const { text } = words;
   const { site } = props;
   const host = usePluginHostApi();
-  const [research, setResearch] = React.useState<'gap' | 'backlinks' | null>(null);
+  const [research, setResearch] = React.useState<'gap' | 'backlinks' | 'mentions' | null>(null);
   const [read, retry] = useSeoRead(
     (signal) =>
       host.executeAction(action(SEO_ACTION_IDS.keywordsList), { siteId: site.id, includeTracking: true } as never, {
@@ -302,6 +251,7 @@ export function SeoSiteKeywordsSurface(
     [host, site.id, site.gscProperty, site.bingProperty, site.keywordAttachments, props.searchSyncedAt],
   );
   useSeoAccountDataChanges(site.keywordAttachments?.length ? keywordListChanges : null, retry);
+  useSeoReadRecovery(read.kind === 'failed', retry);
   if (read.kind === 'loading') return <LoadingState title={text('plugins.seo.ui.readingKeywords', 'Reading keywords')} rows={4} />;
   if (read.kind === 'failed') {
     return (
@@ -332,16 +282,21 @@ export function SeoSiteKeywordsSurface(
         <Row gap="small" wrap>
           <Button title={text('plugins.seo.ui.competitorKeywordGap', 'Competitor keyword gap')} variant="secondary" onPress={() => setResearch('gap')} />
           <Button title={text('plugins.seo.ui.brokenBacklinks', 'Broken backlinks')} variant="secondary" onPress={() => setResearch('backlinks')} />
+          <Button title={text('plugins.seo.ui.aiMentions', 'AI mentions')} variant="secondary" onPress={() => setResearch('mentions')} />
         </Row>
       </ContentInset>
       {research === 'gap' ? <KeywordGapSheet key={site.id} domain={site.baseUrl} lists={lists}
         onClose={() => setResearch(null)} onSaved={retry} /> : null}
       {research === 'backlinks' ? <BrokenBacklinksSheet key={site.id} site={site}
         onClose={() => setResearch(null)} /> : null}
-      {tracking ? <>
-        <KeywordTrackingPeriods source="gsc" result={tracking.gsc} />
-        <KeywordTrackingPeriods source="bing" result={tracking.bing} />
-      </> : null}
+      {research === 'mentions' ? <AiMentionsSheet key={site.id} domain={site.baseUrl}
+        onClose={() => setResearch(null)} /> : null}
+      {tracking?.gsc || tracking?.bing ? <ContentInset>
+        <Stack gap="small">
+          <KeywordTrackingPeriods source="gsc" result={tracking.gsc} />
+          <KeywordTrackingPeriods source="bing" result={tracking.bing} />
+        </Stack>
+      </ContentInset> : null}
       <SeoSiteKeywords
         rows={siteKeywordRows(lists, site.baseUrl)}
         lists={lists.map((list) => list.name)}

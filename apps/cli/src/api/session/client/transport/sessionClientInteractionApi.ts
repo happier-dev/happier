@@ -18,15 +18,16 @@ import type {
     Update,
     UserMessage,
 } from '../../../types';
-import { projectNativePendingPresentOwner } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+import { projectNativePendingPresentWriter } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import type { PendingClaimCustody } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
-import { UserMessageSchema } from '../../../types';
+import { claimedPendingInputOriginal, quietClaimedFollowReport, type ClaimedPendingInputOriginal, UserMessageSchema } from '../../../types';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT, SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT, SessionHumanPresenceSnapshotV1Schema, SessionHumanPresenceVisibleReplaceResultV1Schema } from '@happier-dev/protocol/sessions/presence/sessionHumanPresenceV1';
 import { buildSessionRunnerUnavailableRefusal } from '@happier-dev/protocol/rpcErrors';
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import {
+    blockPendingExecutionRunDelivery,
     blockPendingQueueV2Delivery,
     listPendingQueueV2LocalIdsFromServer,
     materializeNextPendingQueueV2Message,
@@ -61,9 +62,9 @@ import {
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { SessionCatchUpRequest } from '../../sessionChangesSyncOnConnect';
 import { coerceSessionUserPromptV1 } from '@happier-dev/protocol/sessions/messages/coerceSessionUserPromptV1';
-import { SessionInputAdmissionReceiptV1Schema, assertSessionInputAdmissionReceiptForRequest, SESSION_INPUT_REQUEST_META_KEY, SESSION_INPUT_AUTHORITY_META_KEY, readProtectedPendingInputAdmission, readSessionInputAuthority, readSessionInputSenderSessionIdV1, projectSettledSessionInputMeta, settleSessionInputRequest } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SessionInputAdmissionReceiptV1Schema, assertSessionInputAdmissionReceiptForRequest, assertSessionInputStartedWorkReturnV1, SESSION_INPUT_REQUEST_META_KEY, SESSION_INPUT_AUTHORITY_META_KEY, readProtectedPendingInputAdmission, readSessionInputAuthority, readSessionInputSenderSessionIdV1, projectSettledSessionInputMeta, settleSessionInputRequest } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { PENDING_INPUT_PROTOCOL_VERSION_V3, PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
+import { PENDING_INPUT_PROTOCOL_VERSION_V3, PENDING_INPUT_PROTOCOL_VERSION_V5, PENDING_INPUT_PROTOCOL_VERSION_V7, PENDING_INPUT_PROTOCOL_VERSION_V8 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { SessionBroadcastContainerSchema } from '@happier-dev/protocol/updates';
 import type { SessionInputRequest, SessionInputAuthority, SessionInputSettlementValidationV1, SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol';
 import { buildImmutableSessionInputEqualityEnvelopeV1 } from '@/session/services/sessionInputEqualityEnvelope';
@@ -77,6 +78,7 @@ import type { DiscussionAddressingV1, DiscussionAddressV1 } from '@happier-dev/p
 
 export type SessionInputProviderDispatchReconciliation = Readonly<{
     localId: string;
+    claimedOriginal?: ClaimedPendingInputOriginal;
     discussionAddressing?: DiscussionAddressingV1;
     signal: AbortSignal;
 }>;
@@ -95,6 +97,8 @@ export type ExecutionRunAdmittedPendingInputV1 = {
     inputAdmissionReceipt: PendingQueueMaterializedMessage['inputAdmissionReceipt'] | null;
     pendingProviderAction: PendingQueueMaterializedMessage['providerAction'] | null;
     pendingRequestedAction?: PendingQueueMaterializedMessage['requestedAction'];
+    pendingClaimUpdatedAt?: number;
+    isTogetherRunTurnCurrent?: () => boolean;
 }>;
 
 export type ExecutionRunPendingInputBinding = Readonly<{
@@ -102,17 +106,22 @@ export type ExecutionRunPendingInputBinding = Readonly<{
     sidechainId: string;
     isCurrent: () => boolean;
     foregroundState: () => PendingClaimForegroundState;
+    readWaitingSendNowLocalIds?: () => readonly string[];
+    readTogetherWithLocalId?: () => string | undefined;
     getMetadataSnapshot: () => Metadata | null;
     readPermissionCeiling?: (
         request: SessionInputRequest,
         receipt: ReturnType<typeof assertSessionInputAdmissionReceiptForRequest>,
     ) => AgentPermissionIntentV1 | undefined;
-    consume: (message: ExecutionRunAdmittedPendingInputV1) => boolean;
+    consume: (message: ExecutionRunAdmittedPendingInputV1, waitingSendNowLocalIds?: readonly string[]) => boolean;
+    /** Home refused this claim before it reached the consumer, and the row was given back. */
+    onClaimRefused?: (localId: string, code: SessionInputAdmissionRejectionCodeV1) => void;
     /** Existing Session pending-version wake, projected to this exact target. */
     wake?: () => void;
 }>;
 
 type ExecutionRunPendingMaterialization = ExecutionRunPendingInputBinding & Readonly<{
+    wasAcceptedDuringMaterialization: (localId: string) => boolean;
     hasCustody: (localId: string) => boolean;
     markCustody: (localId: string) => void;
 }>;
@@ -206,12 +215,18 @@ function readMaterializedPendingUserMessage(params: Readonly<{
     }
     if (!parsed.success) return null;
     const receipt = inputAdmissionReceipt.success ? inputAdmissionReceipt.data : undefined;
-    return { ...parsed.data, ...projectNativePendingPresentOwner(receipt) };
+    return {
+        ...parsed.data,
+        ...projectNativePendingPresentWriter({
+            receipt,
+            attribution: parsed.data.actionRequestAttributionV1,
+        }),
+    };
 }
 
 type ReconciledPendingInput =
     | Readonly<{ status: 'legacy'; message: PendingQueueMaterializedMessage }>
-    | Readonly<{ status: 'admitted'; message: PendingQueueMaterializedMessage }>
+    | Readonly<{ status: 'admitted'; message: PendingQueueMaterializedMessage; quietFollowReport?: true }>
     | Readonly<{ status: 'rejected'; code?: SessionInputAdmissionRejectionCodeV1 }>
     | Readonly<{ status: 'held' }>
     | Readonly<{ status: typeof REQUESTER_ADMITTED_FACTS_UNAVAILABLE; error: SessionInputDispatchAdmissionError }>
@@ -278,6 +293,7 @@ async function reconcileProtectedPendingInput(params: Readonly<{
     crypto: SessionStoredContentCryptoContext;
     executionRun?: boolean;
     readRunPermissionCeiling?: ExecutionRunPendingInputBinding['readPermissionCeiling'];
+    readEffectiveClaimedFollow?: (localId: string, signal?: AbortSignal) => Promise<'wake' | 'next_turn' | null>;
     signal?: AbortSignal;
     expectedDiscussionAddressing?: DiscussionAddressingV1;
     readCurrentAutonomousCheckIn?: (origin?: DiscussionAddressV1) => Promise<Readonly<{ afterTurns: number | null }> | null>;
@@ -364,6 +380,7 @@ async function reconcileProtectedPendingInput(params: Readonly<{
             request,
             inputAdmissionReceipt: createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).parse(params.message.inputAdmissionReceipt),
         });
+        assertSessionInputStartedWorkReturnV1(request.v === 1 ? request.returnedAnswer : undefined, inputAdmissionReceipt);
     } catch {
         const validation = buildInputSettlementValidation(request);
         const result = await settlePendingQueueV2Admission({
@@ -384,7 +401,10 @@ async function reconcileProtectedPendingInput(params: Readonly<{
 
     const senderSessionId = readSessionInputSenderSessionIdV1(request);
     const discussionAddressing = request.discussionAddressing;
-    if (!settledAuthority && (senderSessionId || discussionAddressing)) {
+    const follow = request.v === 1 ? request.followDeliveryV1 : undefined;
+    const sessionFollow = follow && 'sourceSessionId' in follow.original ? follow : undefined;
+    let quietFollowReport = false;
+    if ((!settledAuthority || sessionFollow) && (senderSessionId || discussionAddressing)) {
         const scopes = await readSessionDeliveryMutedScopes({
             receiver: { kind: 'session', sessionId: params.sessionId }, token: params.token,
             ...(params.signal ? { signal: params.signal } : {}),
@@ -393,13 +413,19 @@ async function reconcileProtectedPendingInput(params: Readonly<{
         if (scopes && isFollowDeliveryMutedV1(scopes, { ...(senderSessionId ? { senderSessionId } : {}),
             source: discussionAddressing ? { kind: 'discussion', discussionId: discussionAddressing.discussionId }
                 : { kind: 'session', sessionId: senderSessionId! } })) {
-            const validation = buildInputSettlementValidation(request);
-            const result = await settlePendingQueueV2Admission({
-                signal: params.signal, socket: params.socket, sessionId: params.sessionId, localId,
-                decision: { kind: 'reject', code: 'session_input_muted', ...(validation ? { validation } : {}) },
-            });
-            return result.status === 'outcomeUnknown' ? { status: 'outcomeUnknown' }
-                : { status: 'rejected', ...(result.status === 'rejected' ? { code: result.code } : {}) };
+            const effectiveDelivery = sessionFollow && !discussionAddressing && params.readEffectiveClaimedFollow
+                ? await params.readEffectiveClaimedFollow(localId, params.signal).catch(() => undefined)
+                : null;
+            if (effectiveDelivery === null && !settledAuthority) {
+                const validation = buildInputSettlementValidation(request);
+                const result = await settlePendingQueueV2Admission({
+                    signal: params.signal, socket: params.socket, sessionId: params.sessionId, localId,
+                    decision: { kind: 'reject', code: 'session_input_muted', ...(validation ? { validation } : {}) },
+                });
+                return result.status === 'outcomeUnknown' ? { status: 'outcomeUnknown' }
+                    : { status: 'rejected', ...(result.status === 'rejected' ? { code: result.code } : {}) };
+            }
+            quietFollowReport = effectiveDelivery === 'next_turn' && sessionFollow?.delivery === 'wake';
         }
     }
 
@@ -493,6 +519,7 @@ async function reconcileProtectedPendingInput(params: Readonly<{
     return {
         status: 'admitted',
         message: { ...params.message, content: finalContent },
+        ...(quietFollowReport ? { quietFollowReport: true as const } : {}),
     };
 }
 
@@ -530,7 +557,7 @@ export type SessionClientInteractionApi = Readonly<{
     listPendingMessageQueueV2LocalIds: () => Promise<string[]>;
     peekPendingMessageQueueV2Count: () => Promise<number>;
     reconcilePendingQueueState: (opts?: { force?: boolean }) => Promise<boolean>;
-    materializeNextPendingMessageSafely: (opts?: MaterializeNextPendingOptions) => Promise<MaterializeNextPendingResult>;
+    materializeNextPendingMessageSafely: (opts?: MaterializeNextPendingOptions, scope?: 'foreground_turn') => Promise<MaterializeNextPendingResult>;
     materializeNextExecutionRunPendingMessageSafely: (target: ExecutionRunPendingMaterialization, opts?: MaterializeNextPendingOptions) => Promise<MaterializeNextPendingResult>;
     popPendingMessage: () => Promise<boolean>;
 }>;
@@ -568,6 +595,7 @@ export function createSessionClientInteractionApi(
         getProviderInputBacklog: () => UserMessage[];
         setProviderInputConsumer: (callback: SessionProviderInputConsumer | null) => void;
         readRetainedContextLocalIds?: () => readonly string[];
+        readQuietReportLocalIds?: () => readonly string[];
         /** The host's held Pending localIds and their witnessed provider acceptances. */
         readPendingClaimCustody?: () => PendingClaimCustody;
         applyPendingCustodyDeliveryStatuses?: (
@@ -602,6 +630,7 @@ export function createSessionClientInteractionApi(
             providerAction: PendingQueueMaterializedMessage['providerAction'],
             requestedAction?: PendingQueueMaterializedMessage['requestedAction'],
         ) => boolean;
+        readEffectiveClaimedFollow?: (localId: string, signal?: AbortSignal) => Promise<'wake' | 'next_turn' | null>;
         /** Whether this publisher holds that input now, from its hand-over until its outcome is settled. */
         hasPendingProviderInput: (localId: string) => boolean;
         /** Held inputs Home has blocked. It only hands such an input over again once a person sent it again. */
@@ -612,6 +641,7 @@ export function createSessionClientInteractionApi(
         retireClaimedProviderInputIfClosing?: (localId: string) => Promise<boolean> | undefined;
         shouldAttemptPendingMaterialization: () => boolean;
         getPendingClaimForegroundState: () => PendingClaimForegroundState;
+        allowTogetherPendingDrain?: () => boolean;
         resolvePendingClaimDeliveryTiming?: (
             requested: PendingMaterializationDeliveryTiming | undefined,
         ) => PendingMaterializationDeliveryTiming | undefined;
@@ -644,12 +674,17 @@ export function createSessionClientInteractionApi(
     let lastPendingQueueStateReconcileAt = 0;
 
     /** Give a claimed input that this computer can't deliver back to the person, with its reason. */
-    const blockClaimedInput = async (localId: string, reason: PendingDeliveryBlockedReason): Promise<boolean> => {
+    const blockClaimedInput = async (
+        localId: string,
+        reason: PendingDeliveryBlockedReason,
+        runClaim?: Pick<Parameters<typeof blockPendingExecutionRunDelivery>[0], 'socket' | 'recipient'>,
+    ): Promise<boolean> => {
+        const input = { sessionId: deps.sessionId, localId, reason, signal: deps.signal ?? metadataWaitAbortController.signal };
         try {
-            const blocked = await runWithServerHttpBaseUrl(serverUrl, () => blockPendingQueueV2Delivery({
-                token: deps.token, sessionId: deps.sessionId, localId, reason,
-                signal: deps.signal ?? metadataWaitAbortController.signal }));
-            if (blocked.pendingQueueState && deps.applyPendingQueueState(blocked.pendingQueueState)) {
+            const blocked = runClaim
+                ? await blockPendingExecutionRunDelivery({ ...input, ...runClaim })
+                : await runWithServerHttpBaseUrl(serverUrl, () => blockPendingQueueV2Delivery({ ...input, token: deps.token }));
+            if (!runClaim && blocked.pendingQueueState && deps.applyPendingQueueState(blocked.pendingQueueState)) {
                 deps.onPendingQueueStateChanged();
             }
             return true;
@@ -661,7 +696,9 @@ export function createSessionClientInteractionApi(
         }
     };
 
-    const runMaterializeNextPendingMessageInner = async (opts: MaterializeNextPendingOptions = {}, target?: ExecutionRunPendingMaterialization): Promise<{
+    const runMaterializeNextPendingMessageInner = async (
+        opts: MaterializeNextPendingOptions = {}, target?: ExecutionRunPendingMaterialization, scope?: 'foreground_turn',
+    ): Promise<{
         didMaterialize: boolean;
         result: MaterializeNextPendingResult;
     }> => {
@@ -693,6 +730,7 @@ export function createSessionClientInteractionApi(
         const retainedContextLocalIds = target ? [] : [...new Set([
             ...deps.readRetainedContextLocalIds?.() ?? [], ...opts.retainedFollowWakeLocalIds ?? [],
         ])];
+        const quietReportLocalIds = deps.readQuietReportLocalIds?.().filter(localId => retainedContextLocalIds.includes(localId)) ?? [];
         if (retainedContextLocalIds.length > 0
             && (contractResult.pendingInputProtocolVersion ?? 0) < PENDING_INPUT_PROTOCOL_VERSION_V5) {
             return { didMaterialize: false, result: { type: 'unsupported', code: 'session_input_target_update_required' } };
@@ -711,6 +749,8 @@ export function createSessionClientInteractionApi(
             reportPendingMaterializationDiagnosticPhase(opts.onDiagnosticPhase, phase);
         };
         if (contractResult.pendingInput === 'released_server_v0_2_1') {
+            // This Home cannot distinguish a steer from the next ordinary turn.
+            if (scope === 'foreground_turn') return { didMaterialize: false, result: { type: 'no_pending' } };
             try {
                 const result = await runSupervisedRequest({
                     supervisor,
@@ -744,7 +784,11 @@ export function createSessionClientInteractionApi(
         }
         const deliveryTiming = target ? opts.deliveryTiming
             : deps.resolvePendingClaimDeliveryTiming?.(opts.deliveryTiming) ?? opts.deliveryTiming;
-        let materializeResult: PendingQueueMaterializeNextResult;
+        const togetherTurn = (contractResult.pendingInputProtocolVersion ?? 0) >= PENDING_INPUT_PROTOCOL_VERSION_V8
+            && !target && !retainedContextLocalIds.length && opts.togetherTurn?.signal.aborted === false
+            && scope !== 'foreground_turn' && deps.allowTogetherPendingDrain?.() ? opts.togetherTurn : undefined;
+        let togetherRunOpeningLocalId: string | undefined;
+        let materializeResult: PendingQueueMaterializeNextResult | null;
         let targetAuthorAccountId: string | null = null;
         let claimCustodyLocalIds: readonly string[] = [];
         const blockedBeforeClaimLocalIds = deps.readBlockedPendingProviderInputLocalIds?.() ?? [];
@@ -756,16 +800,29 @@ export function createSessionClientInteractionApi(
                 requireOnline: false,
                 request: async () => {
                     if (target) {
+                        const foregroundState = target.foregroundState();
+                        const supportsWaitingSendNow = (contractResult.pendingInputProtocolVersion ?? 0) >= PENDING_INPUT_PROTOCOL_VERSION_V7;
+                        togetherRunOpeningLocalId = foregroundState === 'active_steerable'
+                            && (contractResult.pendingInputProtocolVersion ?? 0) >= PENDING_INPUT_PROTOCOL_VERSION_V8
+                            ? target.readTogetherWithLocalId?.() : undefined;
                         const result = await materializeNextPendingExecutionRunMessage({
                             signal: deps.signal ?? metadataWaitAbortController.signal,
                             socket, sessionId: deps.sessionId, recipient: target.recipient,
                             sidechainId: target.sidechainId,
                             deliveryTiming: deliveryTiming ?? 'after_foreground_ready',
-                            foregroundState: target.foregroundState(),
+                            foregroundState,
+                            ...(togetherRunOpeningLocalId ? { togetherWithLocalId: togetherRunOpeningLocalId } : {}),
+                            ...(supportsWaitingSendNow && target.readWaitingSendNowLocalIds ? {
+                                waitingSendNowLocalIds: foregroundState === 'ready' ? [] : [...target.readWaitingSendNowLocalIds()],
+                            } : {}),
                         });
                         targetAuthorAccountId = result.authorAccountId;
                         return result;
                     }
+                    const foregroundState = deps.getPendingClaimForegroundState();
+                    // The terminal projection can become ready before the restart boundary receives
+                    // its receipt. A pass admitted for the current turn cannot open another one.
+                    if (scope === 'foreground_turn' && foregroundState === 'ready') return null;
                     const pendingQueueState = deps.getPendingQueueState();
                     const custody = retainedContextLocalIds.length ? undefined : deps.readPendingClaimCustody?.();
                     claimCustodyLocalIds = custody?.custodyLocalIds ?? [];
@@ -777,8 +834,10 @@ export function createSessionClientInteractionApi(
                         knownPendingVersion: pendingQueueState.known ? pendingQueueState.pendingVersion : undefined,
                         deliveryStateOptIn: true,
                         deliveryTiming: deliveryTiming ?? 'after_foreground_ready',
-                        foregroundState: deps.getPendingClaimForegroundState(),
-                        ...(retainedContextLocalIds.length ? { retainedContext: { localIds: retainedContextLocalIds } } : {}),
+                        foregroundState,
+                        ...(togetherTurn ? { togetherWithLocalId: togetherTurn.localId } : {}),
+                        ...(retainedContextLocalIds.length ? { retainedContext: { localIds: retainedContextLocalIds,
+                            ...(quietReportLocalIds.length ? { quietReportLocalIds } : {}) } } : {}),
                         ...custody,
                         ...(deliveryTiming === 'after_runtime_idle' && opts.expectedRuntimeActivityRevision !== undefined
                             ? { expectedRuntimeActivityRevision: opts.expectedRuntimeActivityRevision }
@@ -810,6 +869,7 @@ export function createSessionClientInteractionApi(
         if (!hasCurrentContractAuthority()) {
             return { didMaterialize: false, result: { type: 'retryable_transport' } };
         }
+        if (!materializeResult) return { didMaterialize: false, result: { type: 'no_pending' } };
         if (claimCustodyLocalIds.length && materializeResult.custodyDeliveryStatuses) {
             await deps.applyPendingCustodyDeliveryStatuses?.(claimCustodyLocalIds, materializeResult.custodyDeliveryStatuses);
         }
@@ -881,7 +941,7 @@ export function createSessionClientInteractionApi(
                 });
                 if (settled.status === 'rejected' && settled.code === 'session_input_cancelled' && hasCurrentContractAuthority()) {
                     // This claim is gone. Keep draining inputs already waiting behind it.
-                    return runMaterializeNextPendingMessageInner(opts);
+                    return runMaterializeNextPendingMessageInner(opts, target, scope);
                 }
                 return { didMaterialize: false, result: { type: 'retryable_transport' } };
             }
@@ -891,7 +951,20 @@ export function createSessionClientInteractionApi(
                 ? { ...materializeResult.message, localId: materializedLocalId }
                 : materializeResult.message;
         let materializedMessage: PendingQueueMaterializedMessage | null | undefined = materializedMessageWithLocalId;
+        let claimedOriginal: ClaimedPendingInputOriginal | undefined;
+        let quietFollowReport = false;
         if (materializedMessage) {
+            // Home rearms a refused input after saving the mode. Its metadata push may arrive after the claim.
+            if (!target && materializedMessage.sentAgainAfterRefusal && materializedMessage.inputAdmissionReceipt
+                && deps.isModeSealed?.() !== true) {
+                const refreshed = await deps.syncSessionSnapshotFromServer({ reason: 'pending-retry' });
+                if (!refreshed || !hasCurrentContractAuthority()) {
+                    return {
+                        didMaterialize: false,
+                        result: { type: 'retryable_transport', retryAfterMs: DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs },
+                    };
+                }
+            }
             reportDiagnosticPhase('materialize.input_admission');
             const messageToReconcile = materializedMessage;
             const reconciled = await runWithServerHttpBaseUrl(serverUrl, () => reconcileProtectedPendingInput({
@@ -907,7 +980,8 @@ export function createSessionClientInteractionApi(
                 crypto: deps.getStoredContentCryptoContext(),
                 ...(deps.readCurrentAutonomousCheckIn
                     ? { readCurrentAutonomousCheckIn: deps.readCurrentAutonomousCheckIn } : {}),
-                ...(target ? { executionRun: true, readRunPermissionCeiling: target.readPermissionCeiling } : {}),
+                ...(target ? { executionRun: true, readRunPermissionCeiling: target.readPermissionCeiling }
+                    : { readEffectiveClaimedFollow: deps.readEffectiveClaimedFollow }),
             }));
             if (reconciled.status === 'undecryptable') {
                 const crypto = deps.getStoredContentCryptoContext();
@@ -937,18 +1011,28 @@ export function createSessionClientInteractionApi(
                 };
             }
             if (reconciled.status === 'rejected' && reconciled.code === 'session_input_source_authority_mismatch'
-                && !target && materializedLocalId) {
-                // Home settled nothing and keeps the message claimed. Give it back, so the person can send it
-                // again or remove it; later messages wait until then.
+                && materializedLocalId) {
+                // Home left the message claimed. Give it back so the person can send it again or remove it.
                 logger.warn('[pendingQueue] Home could not confirm a claimed input', { sessionId: deps.sessionId, localId: materializedLocalId });
-                if (!await blockClaimedInput(materializedLocalId, 'provider_rejected_before_acceptance')) {
+                if (!await blockClaimedInput(materializedLocalId, 'provider_rejected_before_acceptance',
+                    target ? { socket, recipient: target.recipient } : undefined)) {
                     return { didMaterialize: false, result: { type: 'retryable_transport', retryAfterMs: DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs } };
                 }
+                if (target?.isCurrent()) target.onClaimRefused?.(materializedLocalId, reconciled.code);
             }
             if (reconciled.status === 'rejected' || reconciled.status === 'held') {
                 return { didMaterialize: false, result: { type: 'no_pending' } };
             }
             materializedMessage = reconciled.message;
+            quietFollowReport = reconciled.status === 'admitted' && reconciled.quietFollowReport === true;
+            const localId = materializedMessage.localId;
+            if (!target && reconciled.status === 'admitted' && localId && localId === materializedLocalId) {
+                const original = materializedMessage;
+                claimedOriginal = {
+                    localId,
+                    readOriginal: (currentSocket) => currentSocket === socket && hasCurrentContractAuthority() ? original : undefined,
+                };
+            }
         }
         if (!hasCurrentContractAuthority()) {
             return { didMaterialize: false, result: { type: 'retryable_transport' } };
@@ -959,6 +1043,9 @@ export function createSessionClientInteractionApi(
             ? deps.retireClaimedProviderInputIfClosing?.(materializedLocalId) : undefined;
         if (settleAfterAdmission) {
             await settleAfterAdmission;
+            return { didMaterialize: false, result: { type: 'no_pending' } };
+        }
+        if (target && materializedLocalId && target.wasAcceptedDuringMaterialization(materializedLocalId)) {
             return { didMaterialize: false, result: { type: 'no_pending' } };
         }
         const materializedUpdate = createMaterializedPendingQueueUpdate({
@@ -987,10 +1074,23 @@ export function createSessionClientInteractionApi(
                 inputAdmissionReceipt: materializedMessage?.inputAdmissionReceipt ?? null,
                 pendingProviderAction: materializedMessage?.providerAction ?? null,
                 pendingRequestedAction: materializedMessage?.requestedAction,
-            }))
+                pendingClaimUpdatedAt: materializedMessage?.updatedAt ?? undefined,
+                ...(togetherRunOpeningLocalId && materializedMessage?.providerAction === 'steer'
+                    && materializedMessage.requestedAction.kind === 'enqueue' ? {
+                        isTogetherRunTurnCurrent: () => target.isCurrent()
+                            && target.readTogetherWithLocalId?.() === togetherRunOpeningLocalId,
+                    } : {}),
+            }, materializeResult.waitingSendNowLocalIds))
             : materializedUserMessage
             ? (deps.deliverMaterializedUserMessageToAgentQueue?.(
-                { ...materializedUserMessage, sentAgainAfterRefusal: materializedMessage?.sentAgainAfterRefusal },
+                {
+                    ...materializedUserMessage, sentAgainAfterRefusal: materializedMessage?.sentAgainAfterRefusal,
+                    ...(claimedOriginal ? { [claimedPendingInputOriginal]: claimedOriginal } : {}),
+                    ...(quietFollowReport ? { [quietClaimedFollowReport]: true as const } : {}),
+                    ...(togetherTurn && materializedMessage?.providerAction === 'steer'
+                        && materializedMessage.requestedAction.kind === 'enqueue'
+                        ? { pendingTogetherTurnSignal: togetherTurn.signal } : {}),
+                },
                 materializedMessage?.providerAction ?? null,
                 materializedMessage?.requestedAction,
             ) ?? false)
@@ -1171,12 +1271,8 @@ export function createSessionClientInteractionApi(
             }
 
             const timeoutMs = typeof opts?.timeoutMs === 'number' ? opts.timeoutMs : 15_000;
-            if (deps.getMetadataVersion() < 0) {
-                void deps.syncSessionSnapshotFromServer({ reason: 'waitForMetadataUpdate' });
-            }
-
             activeAccountMetadataWaiters += 1;
-            return await new Promise((resolve) => {
+            return await new Promise((resolve, reject) => {
                 let cleanedUp = false;
                 const timer = setTimeout(() => {
                     cleanup();
@@ -1213,6 +1309,13 @@ export function createSessionClientInteractionApi(
                 deps.getUserSocket()?.on('disconnect', onDisconnect);
                 abortSignal?.addEventListener('abort', onAbort, { once: true });
                 onUpdate();
+                if (deps.getMetadataVersion() < 0) {
+                    void deps.syncSessionSnapshotFromServer({ reason: 'waitForMetadataUpdate' }).catch((error) => {
+                        if (cleanedUp) return;
+                        cleanup();
+                        reject(error);
+                    });
+                }
             });
         },
 
@@ -1286,12 +1389,14 @@ export function createSessionClientInteractionApi(
                 replacePendingMessageEditHoldIds(parsed.data.pendingMessageEditHoldIds);
             });
             socket.on('server:restarting', (payload: unknown) => {
-                deps.getSessionConnectionSupervisor()?.reportProbeResult?.({
+                if (!isCurrentSocket()) return;
+                const supervisor = deps.getSessionConnectionSupervisor();
+                supervisor?.reportProbeResult?.({
                     status: 'retry_later',
                     retryAfterMs: readPlannedServerRestartRetryAfterMs(payload),
                     reason: 'server_restarting',
                     errorMessage: 'Server restart in progress',
-                });
+                }, supervisor.captureProbeReportScope?.());
             });
 
             socket.on(SOCKET_RPC_EVENTS.REQUEST, async (data: { method: string; params: unknown }, callback: (response: unknown) => void) => {
@@ -1411,7 +1516,7 @@ export function createSessionClientInteractionApi(
             return await reconcile;
         },
 
-        async materializeNextPendingMessageSafely(opts: MaterializeNextPendingOptions = {}) {
+        async materializeNextPendingMessageSafely(opts: MaterializeNextPendingOptions = {}, scope?: 'foreground_turn') {
             const supervisorState = deps.getSessionConnectionSupervisor()?.getState();
             if (supervisorState?.phase === 'auth_failed') {
                 return { type: 'deferred', reason: 'supervisor_auth_failed' };
@@ -1441,6 +1546,7 @@ export function createSessionClientInteractionApi(
                 deliveryTiming: opts.deliveryTiming,
                 expectedRuntimeActivityRevision: opts.expectedRuntimeActivityRevision,
                 retainedFollowWakeLocalIds: opts.retainedFollowWakeLocalIds,
+                togetherTurn: opts.togetherTurn,
                 onDiagnosticPhase: opts.onDiagnosticPhase,
             };
             // An unread turn status says nothing about the queue. Nothing else re-wakes this claim, so
@@ -1471,7 +1577,7 @@ export function createSessionClientInteractionApi(
                 }
             }
 
-            const inner = await runMaterializeNextPendingMessageInner(materializeOpts);
+            const inner = await runMaterializeNextPendingMessageInner(materializeOpts, undefined, scope);
             return inner.result;
         },
 
@@ -1482,22 +1588,27 @@ export function createSessionClientInteractionApi(
             const connectionLost = () => deps.getSocket() !== socket || !socket.connected
                 || deps.getSessionConnectionEpoch() !== epoch;
             if (!socket.connected) throw SessionInputDispatchAdmissionError.homeUnreachable();
-            const original = await findTranscriptEncryptedMessageByLocalIdV2({ token: deps.token,
-                serverUrl, sessionId: deps.sessionId, localId: input.localId, includeClaimedInput: true, signal: input.signal });
-            if (original.type !== 'found') {
-                input.signal.throwIfAborted();
-                // A Home that can't be reached refused nothing: the input waits for it.
-                if (original.type === 'unhealthy') throw SessionInputDispatchAdmissionError.homeUnreachable(original.error);
-                if ('error' in original) throw new SessionInputDispatchAdmissionError('outcomeUnknown', { cause: original.error });
-                return 'outcomeUnknown';
+            let message = input.claimedOriginal?.localId === input.localId
+                ? input.claimedOriginal.readOriginal(socket) : undefined;
+            if (!message) {
+                const original = await findTranscriptEncryptedMessageByLocalIdV2({ token: deps.token,
+                    serverUrl, sessionId: deps.sessionId, localId: input.localId, includeClaimedInput: true, signal: input.signal });
+                if (original.type !== 'found') {
+                    input.signal.throwIfAborted();
+                    // A Home that can't be reached refused nothing: the input waits for it.
+                    if (original.type === 'unhealthy') throw SessionInputDispatchAdmissionError.homeUnreachable(original.error);
+                    if ('error' in original) throw new SessionInputDispatchAdmissionError('outcomeUnknown', { cause: original.error });
+                    return 'outcomeUnknown';
+                }
+                message = { ...original.message,
+                    messageRole: original.message.messageRole ?? null,
+                    inputAdmissionReceipt: original.message.inputAdmissionReceipt ?? null,
+                    providerAction: null, requestedAction: { v: 1, kind: 'enqueue' } };
             }
-            const message: PendingQueueMaterializedMessage = { ...original.message,
-                messageRole: original.message.messageRole ?? null,
-                inputAdmissionReceipt: original.message.inputAdmissionReceipt ?? null,
-                providerAction: null, requestedAction: { v: 1, kind: 'enqueue' } };
+            const original = message;
             const crypto = deps.getStoredContentCryptoContext();
             const result = await runWithServerHttpBaseUrl(serverUrl, () => reconcileProtectedPendingInput({
-                socket, serverId: deps.serverId, sessionId: deps.sessionId, token: deps.token, message, metadata: deps.getMetadata(), crypto,
+                socket, serverId: deps.serverId, sessionId: deps.sessionId, token: deps.token, message: original, metadata: deps.getMetadata(), crypto,
                 signal: input.signal, expectedDiscussionAddressing: input.discussionAddressing,
                 ...(deps.readCurrentAutonomousCheckIn
                     ? { readCurrentAutonomousCheckIn: deps.readCurrentAutonomousCheckIn } : {}),

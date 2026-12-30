@@ -1,4 +1,5 @@
 import { CurrentUiContextSnapshotV1Schema, type CurrentUiContextSnapshotV1 } from '@happier-dev/protocol/plugins/ui/currentUiContext';
+import { isActionApprovalDeclinedErrorCode, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildSessionInstructionsContextIntentV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { SessionPromptStackV1Schema, writeSessionContextIntentV1ToMetadata } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { PromptDocArtifactRefV1Schema, type PromptDocArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
@@ -92,9 +93,12 @@ export async function openAskHappierDraft(params: Readonly<{
                 guideRef = PromptDocArtifactRefV1Schema.parse({ kind: 'doc', serverId: lifetime.scope.serverId, artifactId });
             }
             account.assertCurrent();
-        } catch {
+        } catch (error) {
             const retired = retiredResult();
             if (retired) return retired;
+            if (isActionExecuteFailure(error) && isActionApprovalDeclinedErrorCode(error.errorCode)) {
+                return { kind: 'refused', errorCode: error.errorCode, guideRef };
+            }
             return { kind: 'documentUnavailable', reason: 'guide_unavailable', guideRef };
         }
         const retired = retiredResult();

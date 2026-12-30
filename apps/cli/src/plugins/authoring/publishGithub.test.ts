@@ -8,11 +8,12 @@ import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cl
 import { PluginPublicationGithubResultSchema, type PluginPublicationGithubInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { executeGithubReleaseOperationV1 } from '../../../../../packages/plugins/scm-github/src/releases/operations';
 import { createStubGithubTransport, readRecordedJsonBody } from '../../../../../packages/plugins/scm-github/src/triage/testkit/githubTriage.test-support';
-import { inspectPluginPublicationGithub, publishPluginGithub, type PluginGithubActionDependencies } from './publishGithub';
+import { pluginPublicationReviewedChildren } from '@happier-dev/protocol/actions/specs/pluginPublication';
+import { inspectPluginPublicationGithub, publishPluginGithub } from './publishGithub';
 import { createScmBackendRegistry } from '@/scm/registry';
 import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
 import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/plugins/scm-git/src/backend';
-import { executeScmActionOperation } from '@/scm/actions/executeScmActionOperation';
+import { executeScmActionOperation, type ExecuteScmActionOperationParams } from '@/scm/actions/executeScmActionOperation';
 import type { ScmCommandRunner } from '@/scm/runtime';
 import { createScmHostingProviderRegistry } from '@/scm/hostingProviders/registry';
 import { githubHostingProviderAdapter } from '../../../../../packages/plugins/scm-github/src/adapter';
@@ -26,6 +27,30 @@ const repository = { kind: 'github', deployment: 'https://github.com', repositor
 const selection: PluginPublicationGithubInput = { repository, release: {
     tagName: 'v7', targetCommitish: 'main', name: 'Release 7', body: 'Reviewed notes', prerelease: false, makeLatest: 'false',
 } };
+
+type PluginGithubFixtureOperations = Readonly<{
+    executeScm: (request: Pick<ExecuteScmActionOperationParams, 'actionId' | 'input'>) => Promise<unknown>;
+    invokeGithub: (request: Readonly<{ actionId: string; input: unknown }>) => Promise<unknown>;
+}>;
+
+function publishFixtureGithub({ directory, selection, signal, executeScm, invokeGithub }: PluginGithubFixtureOperations & Readonly<{
+    directory: string; selection: PluginPublicationGithubInput; signal?: AbortSignal;
+}>) {
+    return publishPluginGithub({ selection, signal, hostReviewedChild: {
+        preparedChildren: pluginPublicationReviewedChildren({ projectRoot: directory, github: selection })
+            .flatMap(child => child.input === undefined ? [] : [{ ...child, input: child.input }]),
+        async invoke({ action, input }) {
+            if (typeof action !== 'string') return { ok: true, result: await invokeGithub({ actionId: action.localId, input }) };
+            switch (action) {
+                case 'scm.hostingRepository.publish':
+                case 'scm.commit.create':
+                case 'scm.remote.push':
+                    return { ok: true, result: await executeScm({ actionId: action, input }) };
+                default: throw new Error('Unexpected publication effect');
+            }
+        },
+    } });
+}
 
 function harness(options: { changed?: boolean; assets?: boolean; lostReply?: boolean; rejectCreate?: boolean } = {}) {
     let published = false;
@@ -53,13 +78,14 @@ function harness(options: { changed?: boolean; assets?: boolean; lostReply?: boo
             return { status: 200, body: release() };
         },
     });
-    const dependencies: PluginGithubActionDependencies = {
+    const dependencies: PluginGithubFixtureOperations = {
         executeScm: async () => { throw new Error('Unexpected SCM effect'); },
         invokeGithub: async ({ actionId, input }) => {
             switch (actionId) {
                 case 'github/releases/draft-create': return executeGithubReleaseOperationV1('createReleaseDraft', input, transport.context);
                 case 'github/releases/release-read': return executeGithubReleaseOperationV1('readRelease', input, transport.context);
                 case 'github/releases/draft-publish': return executeGithubReleaseOperationV1('publishReleaseDraft', input, transport.context);
+                default: throw new Error('Unexpected GitHub release effect');
             }
         },
     };
@@ -102,7 +128,10 @@ async function sourceHarness(options: { failPush?: boolean; failSelectedAdd?: bo
     // runners. Its genuine OS spawn boundary is synthetic as well.
     const spawn = vi.mocked(childProcess.spawn).mockImplementation((command, args, options) => {
         const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
-        void runner({ bin: String(command), args: Array.isArray(args) ? [...args] : [],
+        const gitArgs = Array.isArray(args) ? [...args] : [];
+        // Process argv includes Git's optional-locks policy before the command.
+        if (gitArgs[0] === '--no-optional-locks') gitArgs.shift();
+        void runner({ bin: String(command), args: gitArgs,
             cwd: String(options?.cwd ?? directory), env: options?.env }).then(result => {
             child.stdout.emit('data', Buffer.from(result.stdout)); child.stderr.emit('data', Buffer.from(result.stderr));
             child.emit('close', result.exitCode);
@@ -113,10 +142,15 @@ async function sourceHarness(options: { failPush?: boolean; failSelectedAdd?: bo
     onTestFinished(() => { spawn.mockReset(); });
     const repositoryRequests: { url: string; method: string }[] = [];
     let repositoryCreated = false;
+    let publishTargetsAvailable = true;
     const repositoryPublishing = createGithubRepositoryProvisioningAdapter({ restAdapter: createGithubRepositoryRestAdapter({
         resolveToken: async () => ({ kind: 'available', token: 'synthetic-provisioning-fixture' }),
         fetcher: async (url, init) => {
             repositoryRequests.push({ url, method: init?.method ?? 'GET' });
+            if (url.endsWith('/user/orgs') && !publishTargetsAvailable) {
+                return { ok: false, status: 503, statusText: 'Service Unavailable',
+                    json: async () => ({}), text: async () => '' };
+            }
             if (init?.method === 'POST') repositoryCreated = true;
             const status = url.includes('/repos/') && !repositoryCreated ? 404 : init?.method === 'POST' ? 201 : 200;
             const body = url.endsWith('/user') ? { login: 'acme', name: 'Acme' }
@@ -136,8 +170,9 @@ async function sourceHarness(options: { failPush?: boolean; failSelectedAdd?: bo
     const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({ definition: { id: 'git', kind: 'git' },
         qualifiedId: 'happier.scm.backend.git/git', executableDefinition: registration.runtime!, registration, scmCommandRunner: runner,
         hostingProviderRuntimeServices: createScmHostingProviderRuntimeServicesForTest(hostingProviderRegistry) })]);
-    const executeScm: PluginGithubActionDependencies['executeScm'] = request => executeScmActionOperation({ ...request, workingDirectory: directory, registry, hostingProviderRegistry });
-    return { directory, commands, executeScm, registry, hostingProviderRegistry, repositoryRequests };
+    const executeScm: PluginGithubFixtureOperations['executeScm'] = request => executeScmActionOperation({ ...request, workingDirectory: directory, registry, hostingProviderRegistry });
+    return { directory, commands, executeScm, registry, hostingProviderRegistry, repositoryRequests,
+        disablePublishTargets: () => { publishTargetsAvailable = false; } };
 }
 
 describe('optional plugin GitHub publication through existing release owners', () => {
@@ -153,7 +188,7 @@ describe('optional plugin GitHub publication through existing release owners', (
     });
     it('publishes exactly the reviewed notes and exposes only public outcome facts', async () => {
         const h = harness();
-        const result = await publishPluginGithub({ directory: '/selected', selection, ...h.dependencies });
+        const result = await publishFixtureGithub({ directory: '/selected', selection, ...h.dependencies });
         expect(PluginPublicationGithubResultSchema.parse(result)).toMatchObject({ status: 'published', phase: 'release',
             pushed: false, releaseId: '7', releaseUrl: 'https://github.com/acme/widgets/releases/7' });
         expect(h.requests.filter(request => request.method === 'POST' || request.method === 'PATCH').map(readRecordedJsonBody))
@@ -161,10 +196,16 @@ describe('optional plugin GitHub publication through existing release owners', (
                 { draft: false, make_latest: 'false' }]);
     });
 
-    it('creates the selected public repository through SCM without an implicit source push', async () => {
+    it('creates the reviewed repository when owner listing becomes unavailable', async () => {
         const h = harness();
         const source = await sourceHarness();
-        const result = await publishPluginGithub({ directory: source.directory, selection: { repository,
+        const preview = await inspectPluginPublicationGithub({
+            directory: source.directory, registry: source.registry, hostingProviderRegistry: source.hostingProviderRegistry,
+        });
+        expect(preview.publishTargets?.targets).toContainEqual(expect.objectContaining({ owner: 'acme', ownerKind: 'user' }));
+        source.disablePublishTargets();
+
+        const result = await publishFixtureGithub({ directory: source.directory, selection: { repository,
             createRepository: { providerKind: 'github', owner: 'acme', ownerKind: 'user', repositoryName: 'widgets',
                 visibility: 'public', remoteName: 'published', remoteUrlKind: 'https' } },
             ...h.dependencies, executeScm: source.executeScm });
@@ -179,7 +220,7 @@ describe('optional plugin GitHub publication through existing release owners', (
     it('retains the created repository when attaching its remote needs explicit replacement consent', async () => {
         const h = harness();
         const source = await sourceHarness();
-        const result = await publishPluginGithub({ directory: source.directory, selection: { ...selection,
+        const result = await publishFixtureGithub({ directory: source.directory, selection: { ...selection,
             createRepository: { providerKind: 'github', owner: 'acme', ownerKind: 'user', repositoryName: 'widgets',
                 visibility: 'public', remoteName: 'origin', remoteUrlKind: 'https' } },
             ...h.dependencies, executeScm: source.executeScm });
@@ -192,7 +233,7 @@ describe('optional plugin GitHub publication through existing release owners', (
 
     it.each([{ changed: true }, { assets: true }])('lets the release owner refuse unreviewed provider changes %j', async options => {
         const h = harness(options);
-        const result = await publishPluginGithub({ directory: '/selected', selection, ...h.dependencies });
+        const result = await publishFixtureGithub({ directory: '/selected', selection, ...h.dependencies });
         expect(result).toMatchObject({ status: 'conflict', phase: 'release', releaseId: '7' });
         expect(h.requests.filter(request => request.method === 'PATCH')).toHaveLength(0);
     });
@@ -200,7 +241,7 @@ describe('optional plugin GitHub publication through existing release owners', (
     it('retains a pushed ref when GitHub rejects a draft, without retrying the write', async () => {
         const h = harness({ rejectCreate: true });
         const source = await sourceHarness();
-        const result = await publishPluginGithub({ directory: source.directory, selection: { ...selection, source: { remote: 'origin', branch: 'main' } },
+        const result = await publishFixtureGithub({ directory: source.directory, selection: { ...selection, source: { remote: 'origin', branch: 'main' } },
             ...h.dependencies, executeScm: source.executeScm });
         expect(result).toMatchObject({ status: 'partial', pushed: true, phase: 'release' });
         expect(h.requests.filter(request => request.method === 'POST')).toHaveLength(1);
@@ -213,7 +254,7 @@ describe('optional plugin GitHub publication through existing release owners', (
 
     it('preserves unknown publication outcome and never leaks the transport exception or replays it', async () => {
         const h = harness({ lostReply: true });
-        const result = await publishPluginGithub({ directory: '/selected', selection, ...h.dependencies });
+        const result = await publishFixtureGithub({ directory: '/selected', selection, ...h.dependencies });
         expect(result).toMatchObject({ status: 'outcome_unknown', phase: 'release', releaseId: '7' });
         expect(JSON.stringify(result)).not.toContain('synthetic-secret');
         expect(h.requests.filter(request => request.method === 'PATCH')).toHaveLength(1);
@@ -221,7 +262,7 @@ describe('optional plugin GitHub publication through existing release owners', (
 
     it('deliberately resumes the selected saved draft without creating another draft or replaying source effects', async () => {
         const h = harness();
-        const result = await publishPluginGithub({ directory: '/selected', selection: { ...selection,
+        const result = await publishFixtureGithub({ directory: '/selected', selection: { ...selection,
             release: { ...selection.release!, releaseId: '7' } }, ...h.dependencies,
             executeScm: async () => { throw new Error('Source must not be replayed'); } });
         expect(result.status).toBe('published');
@@ -232,7 +273,7 @@ describe('optional plugin GitHub publication through existing release owners', (
     it('stops at an uncertain source push and preserves the SCM code without calling GitHub', async () => {
         const h = harness();
         const source = await sourceHarness({ failPush: true });
-        const result = await publishPluginGithub({ directory: source.directory, selection: { ...selection, source: { remote: 'origin', branch: 'main' } },
+        const result = await publishFixtureGithub({ directory: source.directory, selection: { ...selection, source: { remote: 'origin', branch: 'main' } },
             ...h.dependencies, executeScm: source.executeScm });
         expect(result).toMatchObject({ status: 'outcome_unknown', phase: 'push', errorCode: 'REMOTE_NETWORK_FAILED', pushed: false });
         expect(h.requests).toHaveLength(0);
@@ -242,7 +283,7 @@ describe('optional plugin GitHub publication through existing release owners', (
     it('limits a failed commit to reviewed paths in a temporary index and preserves unrelated work', async () => {
         const h = harness();
         const source = await sourceHarness({ failSelectedAdd: true });
-        const result = await publishPluginGithub({ directory: source.directory, selection: { ...selection,
+        const result = await publishFixtureGithub({ directory: source.directory, selection: { ...selection,
             source: { remote: 'origin', branch: 'main', commit: { message: 'Reviewed source', paths: ['src/plugin.ts'] } } },
             ...h.dependencies, executeScm: source.executeScm });
         expect(result).toMatchObject({ status: 'failed', phase: 'commit', pushed: false });
@@ -257,7 +298,7 @@ describe('optional plugin GitHub publication through existing release owners', (
     it('preserves a confirmed push when only the repository refresh fails', async () => {
         const h = harness();
         const source = await sourceHarness({ failRefresh: true });
-        const result = await publishPluginGithub({ directory: source.directory, selection: { ...selection,
+        const result = await publishFixtureGithub({ directory: source.directory, selection: { ...selection,
             source: { remote: 'origin', branch: 'main' } }, ...h.dependencies, executeScm: source.executeScm });
         expect(result).toMatchObject({ status: 'partial', phase: 'push', pushed: true, errorCode: 'REPOSITORY_REFRESH_FAILED' });
         expect(h.requests).toHaveLength(0);
@@ -266,7 +307,7 @@ describe('optional plugin GitHub publication through existing release owners', (
     it('cancels before the first effect without requesting credentials or source writes', async () => {
         const h = harness();
         const controller = new AbortController(); controller.abort();
-        expect(await publishPluginGithub({ directory: '/selected', selection, signal: controller.signal, ...h.dependencies }))
+        expect(await publishFixtureGithub({ directory: '/selected', selection, signal: controller.signal, ...h.dependencies }))
             .toMatchObject({ status: 'cancelled' });
         expect(h.requests).toHaveLength(0);
         expect(h.materializeCount()).toBe(0);

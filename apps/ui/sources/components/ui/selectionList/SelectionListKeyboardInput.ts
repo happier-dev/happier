@@ -63,7 +63,7 @@ export type SelectionListKeyPressHandlerArgs = Readonly<{
  *      silently when the event has no key string.
  *   2. Trust the event's `isComposing` flag for THIS keystroke (state lags
  *      events by one render). When composing, the IME owns Enter / Tab /
- *      Backspace / ArrowRight — return early without dispatching to the hook.
+ *      Backspace / arrow keys / Escape — return early without dispatching to the hook.
  *   3. Stale-closure guard: when the event says composing=false but the
  *      mirrored React state still says true, Enter on a focused row would be
  *      refused by the hook. Override locally for the canonical activation
@@ -93,7 +93,7 @@ export function createSelectionListKeyPressHandler(
         // `keyboard` closure) lag the event by one render, so we short-circuit
         // IME-suppressed keys here BEFORE delegating to the hook.
         const eventComposing = Boolean(
-            event?.isComposing ?? event?.nativeEvent?.isComposing,
+            event?.isComposing ?? event?.nativeEvent?.isComposing ?? isComposing,
         );
         if (args.onFocusContent && !eventComposing && (nativeKey === 'ArrowDown' || nativeKey === 'ArrowUp')
             && !(event.metaKey ?? event.nativeEvent?.metaKey) && !(event.ctrlKey ?? event.nativeEvent?.ctrlKey)
@@ -104,10 +104,7 @@ export function createSelectionListKeyPressHandler(
             return;
         }
         if (eventComposing) {
-            // Mirrors the hook's IME guard — Enter / plain Tab / Backspace /
-            // ArrowRight / Escape are NOT consumed while composing so the IME
-            // machinery can process them (text commit, autocomplete acceptance,
-            // segment walk-up, candidate cancel).
+            // Leave text editing and candidate navigation to the IME.
             //
             // FR3-7: Shift+Tab is EXEMPT from the IME guard because it does
             // NOT commit text. It is reserved for the back/up shortcut and
@@ -123,6 +120,8 @@ export function createSelectionListKeyPressHandler(
                     || nativeKey === 'Tab'
                     || nativeKey === 'Backspace'
                     || nativeKey === 'ArrowRight'
+                    || nativeKey === 'ArrowUp'
+                    || nativeKey === 'ArrowDown'
                     || nativeKey === 'Escape'
                 )
             ) {

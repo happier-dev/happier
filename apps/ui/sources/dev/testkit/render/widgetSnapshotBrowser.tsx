@@ -17,16 +17,19 @@ let commits = 0;
 let refused = false;
 let refusalSample: { before: number; after: number } | null = null;
 
-function sampleTwoFrames(done: (sample: { before: number; after: number }) => void): void {
+/** Longer than the 90 ms after which an open popover places itself again, so a slow redraw cycle is seen as well. */
+const SAMPLE_MS = 250;
+
+function sampleCommits(done: (sample: { before: number; after: number }) => void): void {
     const before = commits;
-    requestAnimationFrame(() => requestAnimationFrame(() => { done({ before, after: commits }); }));
+    setTimeout(() => { done({ before, after: commits }); }, SAMPLE_MS);
 }
 
-/** The refusal's line may make the popover fit itself again; the sample starts once that has settled. */
+/** The refusal's line makes the popover draw twice more within some 40 ms; the sample starts after that. */
 function sampleOnceSettled(): void {
-    sampleTwoFrames(settling => {
+    sampleCommits(settling => {
         if (settling.after !== settling.before) { sampleOnceSettled(); return; }
-        sampleTwoFrames(sample => { refusalSample = sample; });
+        sampleCommits(sample => { refusalSample = sample; });
     });
 }
 

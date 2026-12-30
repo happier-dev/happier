@@ -1,6 +1,6 @@
 import axios from '@/api/client/credentialAxios';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
-import { SessionDraftListResponseV2Schema, SESSION_DRAFT_V2_ROUTE_LIST } from '@happier-dev/protocol/drafts/sessionDraftsV2';
+import { SESSION_DRAFT_PRESENCE_ROUTE, SessionDraftOwnerPresenceResponseSchema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 
 export type SessionDraftPresence = Readonly<
   | { status: 'present'; updatedAt: number }
@@ -16,30 +16,16 @@ export async function readSessionDraftPresence(input: Readonly<{
 }>): Promise<SessionDraftPresence> {
   const requester = input.requester;
   if (!requester || !input.sessionId) return { status: 'unknown' };
-  let after: string | undefined;
-  let updatedAt: number | undefined;
-  let present = false;
   try {
-    for (;;) {
-      if (input.signal?.aborted || !await requester.isCurrent()) return { status: 'unknown' };
-      const response = await axios.post(`${requester.serverHttpBaseUrl.replace(/\/$/u, '')}${SESSION_DRAFT_V2_ROUTE_LIST}`, {
-        addressKinds: ['session', 'run', 'discussion', 'newDiscussion'], ...(after !== undefined ? { after } : {}),
-      }, { headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${requester.token}` },
-        ...(input.signal ? { signal: input.signal } : {}) });
-      const page = SessionDraftListResponseV2Schema.safeParse(response.data);
-      if (!page.success || input.signal?.aborted || !await requester.isCurrent()) return { status: 'unknown' };
-      for (const record of page.data.items) {
-        if ('sessionId' in record.address && record.address.sessionId === input.sessionId) {
-          updatedAt = Math.max(updatedAt ?? 0, record.updatedAt);
-          if (record.content !== null) present = true;
-        }
-      }
-      const next = page.data.nextAfter;
-      if (next === undefined) return present && updatedAt !== undefined
-        ? { status: 'present', updatedAt } : { status: 'absent', ...(updatedAt !== undefined ? { updatedAt } : {}) };
-      // A repeated/backwards cursor is incomplete coverage, not an empty result.
-      if (after !== undefined && next <= after) return { status: 'unknown' };
-      after = next;
-    }
+    if (input.signal?.aborted || !await requester.isCurrent()) return { status: 'unknown' };
+    const path = SESSION_DRAFT_PRESENCE_ROUTE.replace(':sessionId', encodeURIComponent(input.sessionId));
+    const response = await axios.get(`${requester.serverHttpBaseUrl.replace(/\/$/u, '')}${path}`, {
+      headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${requester.token}` },
+      ...(input.signal ? { signal: input.signal } : {}),
+    });
+    const parsed = SessionDraftOwnerPresenceResponseSchema.safeParse(response.data);
+    if (!parsed.success || input.signal?.aborted || !await requester.isCurrent()) return { status: 'unknown' };
+    if (parsed.data.present) return { status: 'present', updatedAt: parsed.data.updatedAt };
+    return parsed.data.updatedAt === null ? { status: 'absent' } : { status: 'absent', updatedAt: parsed.data.updatedAt };
   } catch { return { status: 'unknown' }; }
 }

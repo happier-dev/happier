@@ -605,7 +605,24 @@ mod acquisition_tests {
             .args(["--conditions=happier-source", "--import", "../../packages/cli-common/registerSourceRuntime.mjs"])
             .arg("src/daemon/peer/iroh/homeCarrierAbandonment.fixture.mjs").arg(tunnel.local_origin().unwrap())
             .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
             .spawn().unwrap();
+        // Loading the CLI source is fixture startup. Measure native acquisition
+        // only after the real caller has started its upload.
+        let mut stdout = caller.stdout.take().unwrap();
+        let ready = tokio::task::spawn_blocking(move || {
+            use std::io::Read;
+            let mut marker = [0; 6];
+            stdout.read_exact(&mut marker).is_ok() && &marker == b"ready\n"
+        });
+        if !matches!(tokio::time::timeout(Duration::from_secs(15), ready).await, Ok(Ok(true))) {
+            let _ = caller.kill();
+            let _ = caller.wait();
+            tunnel.stop_and_wait().await;
+            client.shutdown().await;
+            server.shutdown().await;
+            panic!("real carrier fixture must start its upload");
+        }
         let queued = tokio::time::timeout(Duration::from_secs(5), async {
             while tunnel.state.streams_queued.load(Ordering::Relaxed) == 0 {
                 tokio::task::yield_now().await;

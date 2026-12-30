@@ -103,7 +103,7 @@ export async function runUpdateBatch(
             (async () => {
                 const appItem = plan.appItemId ? byId.get(plan.appItemId) : undefined;
                 if (!appItem || shouldStop()) return;
-                if (appItem.action.kind === 'run' && appItem.action.verb === 'update') await executeItem(appItem);
+                await executeItem(appItem);
                 settle();
             })(),
         ]);
@@ -188,7 +188,9 @@ export type RunRecord =
     | Readonly<{ status: 'accepted'; baseline: string }>
     | Readonly<{ status: 'finished' }>
     /** The runtime found the tool already current: nothing ran, and it is not an "Updated". */
-    | Readonly<{ status: 'alreadyCurrent' }>;
+    | Readonly<{ status: 'alreadyCurrent'; versions: NonNullable<UpdateRunObservation['alreadyCurrent']> }>;
+
+type UpdateCompletion = 'finished' | 'alreadyCurrent';
 
 type RunRecords = ReadonlyMap<string, RunRecord>;
 
@@ -275,7 +277,7 @@ export function observeMachineUpdateRecord(
     if (!record || record.status === 'finished') return IDLE;
     if (record.status === 'running') return { running: true, step: options.step ?? 'installing', errorMessage: null };
     if (record.status === 'failed') return { running: false, step: null, errorMessage: record.message, logPath: record.logPath ?? null };
-    if (record.status === 'alreadyCurrent') return { running: false, step: null, errorMessage: null, alreadyCurrent: true };
+    if (record.status === 'alreadyCurrent') return { ...IDLE, alreadyCurrent: record.versions };
     return record.baseline === (options.lastUpdateSignature ?? '')
         ? { running: true, step: 'reconnecting', errorMessage: null }
         : IDLE;
@@ -378,6 +380,15 @@ export async function refreshMachineUpdateFacts(serverId: string, machineId: str
         request: { ...buildMachineUpdateFactsRequest(), bypassCache: true } }).finally(() => retirement.dispose());
 }
 
+function settleMachineUpdate(scope: ServerAccountScope, item: UpdateItem, status: UpdateCompletion): void {
+    if (status === 'alreadyCurrent') {
+        setRecord(scope, item.id, { status, versions: { currentVersion: item.currentVersion, latestVersion: item.latestVersion } });
+        return;
+    }
+    setRecord(scope, item.id, { status });
+    recordUpdateCompleted(scope, item.id);
+}
+
 /** Admission starts the existing job store; its acknowledgement and row settlement stay separate. */
 export async function startMachineAgentItemUpdate(item: UpdateItem, scope: ServerAccountScope, options: AgentInstallJobStartOptions): Promise<MachineAgentJob> {
     if (!item.machineId || item.subject.kind !== 'agent-cli') throw new Error('update_target_unavailable');
@@ -396,9 +407,9 @@ export async function startMachineAgentItemUpdate(item: UpdateItem, scope: Serve
         // The Action returns the real job id immediately. The existing store keeps settlement
         // observable when the row closes, and the batch can wait on that very same admitted job.
         fireAndForget((async () => {
-            let completed: 'finished' | 'alreadyCurrent' | null = null;
+            let completed: UpdateCompletion | null = null;
             try {
-                const outcome = await waitForAgentInstallJob(target);
+                const outcome = await waitForAgentInstallJob(target, job.jobId);
                 if (outcome.kind === 'failed') {
                     setRecord(scope, item.id, { status: 'failed', message: presentAgentInstallJobFailure(outcome).body });
                 } else {
@@ -410,10 +421,7 @@ export async function startMachineAgentItemUpdate(item: UpdateItem, scope: Serve
                 try {
                     await refreshMachineUpdateFacts(scope.serverId, target.machineId, { accountScope: scope });
                 } finally {
-                    if (completed) {
-                        setRecord(scope, item.id, { status: completed });
-                        if (completed === 'finished') recordUpdateCompleted(scope, item.id);
-                    }
+                    if (completed) settleMachineUpdate(scope, item, completed);
                 }
             }
         })(), { tag: 'startMachineAgentItemUpdate.refreshFacts' });
@@ -440,8 +448,8 @@ export async function runMachineItemUpdate(
     if (readMachineUpdateRuns(scope).get(item.id)?.status === 'running') return;
     if (item.subject.kind === 'agent-cli') {
         try {
-            await startMachineAgentItemUpdate(item, scope, { consent: { vendorRecipe: true } });
-            await waitForAgentInstallJob({ ...scope, machineId, agentId: item.subject.agentId });
+            const { jobId } = await startMachineAgentItemUpdate(item, scope, { consent: { vendorRecipe: true } });
+            await waitForAgentInstallJob({ ...scope, machineId, agentId: item.subject.agentId }, jobId);
         } catch { /* The shared projection already retains the admitted job's failure. */ }
         return;
     }
@@ -453,32 +461,32 @@ export async function runMachineItemUpdate(
         setRecord(scope, item.id, { status: 'failed', message: t('updates.row.failedGeneric') });
         return;
     }
-    return observeMachineToolItemUpdate(item.id, scope, machineId, () =>
+    return observeMachineToolItemUpdate(item, scope, machineId, () =>
         machineCapabilitiesInvoke(machineId, { id: entry.capabilityId, method: 'upgrade' },
             { ...scope, timeoutMs: INSTALL_INVOKE_TIMEOUT_MS }));
 }
 
 /** Project an admitted Tool invocation into the Updates row. */
 export async function observeMachineToolItemUpdate(
-    itemId: string,
+    item: UpdateItem,
     scope: ServerAccountScope,
     machineId: string,
     invoke: () => Promise<MachineCapabilitiesInvokeResult>,
 ): Promise<MachineCapabilitiesInvokeResult> {
     const serverId = scope.serverId;
-    setRecord(scope, itemId, { status: 'running' });
-    let completed: 'finished' | 'alreadyCurrent' | null = null;
+    setRecord(scope, item.id, { status: 'running' });
+    let completed: UpdateCompletion | null = null;
     try {
         const result = await invoke();
         if (!result.supported) {
-            setRecord(scope, itemId, {
+            setRecord(scope, item.id, {
                 status: 'failed',
                 message: result.reason === 'not-supported' ? t('deps.installNotSupported') : t('updates.row.failedGeneric'),
             });
             return result;
         }
         if (!result.response.ok) {
-            setRecord(scope, itemId, {
+            setRecord(scope, item.id, {
                 status: 'failed',
                 message: readRuntimeSentence(result.response.error.message) ?? describeInstallFailure(result.response.error.code),
                 logPath: typeof result.response.logPath === 'string' ? result.response.logPath : null,
@@ -493,13 +501,10 @@ export async function observeMachineToolItemUpdate(
         completed = 'finished';
         return result;
     } catch (error) {
-        setRecord(scope, itemId, { status: 'failed', message: t('updates.row.failedGeneric') });
+        setRecord(scope, item.id, { status: 'failed', message: t('updates.row.failedGeneric') });
         return { supported: false, reason: 'error' };
     } finally {
         await refreshMachineUpdateFacts(serverId, machineId, { accountScope: scope });
-        if (completed) {
-            setRecord(scope, itemId, { status: completed });
-            if (completed === 'finished') recordUpdateCompleted(scope, itemId);
-        }
+        if (completed) settleMachineUpdate(scope, item, completed);
     }
 }

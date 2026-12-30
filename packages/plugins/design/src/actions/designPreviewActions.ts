@@ -113,7 +113,8 @@ export const designPreviewActions = {
                 contentBase64: encodeBase64(bytes),
                 ...(publishedAs === undefined ? {} : { publishedAs }),
             };
-        }, { invokingUi: true, settings: true, surfaces: ['ui'], returnsContent: 'files' }),
+        }, { invokingUi: true, settings: true, surfaces: ['ui', 'agent', 'plugin'], returnsContent: 'files',
+            description: 'Returns the file that publishing this Design would contain, as base64, without publishing it. To look at a Design, use work/read.' }),
     /** The frozen previews published from one Work, newest first: the association lives only in `preview-sources`. */
     [ids.previewList]: defineDesignAccountAction(ids.previewList, { key: 'plugins.design.actions.preview.list', fallback: 'List Design previews' }, z.strictObject({ ref: z.union([designArtifactRef, designRepoWorkRef]) }), false,
         async ({ ref }, context): Promise<DesignPreviewListResult> => {
@@ -241,8 +242,7 @@ export const designPreviewActions = {
                 { expectedRevision: 'absent', signal });
             const created = await createDesignSnapshotArtifact(context, header, snapshot, media, artifactId);
             return { ref: { serverId, artifactId: created.artifactId }, revision: created.revision, frozen };
-        }, { invokingUi: true, settings: true }),
-        changesAccount: true,
+        }, { invokingUi: true, settings: true, changesAccount: true }),
         confirmVerb: { key: 'plugins.design.text.publish', fallback: 'Publish' },
         confirmation: { title: { key: 'plugins.design.text.publishThisDesignPreviewQuestion', fallback: 'Publish this Design preview?' }, body: { key: 'plugins.design.text.saveAFrozenCopyOfThisVersion', fallback: 'Save a frozen copy of this version so you can create a public link.' },
             confirmLabel: { key: 'plugins.design.text.publish', fallback: 'Publish' }, variant: { when: { op: 'truthy' as const, path: 'existingPreviewRef.artifactId' },

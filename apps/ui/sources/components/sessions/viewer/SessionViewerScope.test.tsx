@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
@@ -12,6 +12,8 @@ import { useAppPaneScope, type AppPaneScopeApi } from '@/components/appShell/pan
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { resolveRightSidebarTabs } from '@/components/appShell/rightSidebar/rightSidebarTabRegistry';
 import { PanePresentationProvider } from '@/components/appShell/panes/panePresentation';
+import { deleteServerFeaturesSnapshot, primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -66,7 +68,22 @@ async function mount(sessionId: string) {
 }
 
 describe('SessionViewerScope presentable sources', () => {
-    beforeEach(() => { controller = null; deviceType = 'desktop'; presentPane.mockClear(); });
+    function setBrowserEnabled(enabled: boolean) {
+        primeServerFeaturesSnapshot({ serverId: 'server_1', snapshot: {
+            status: 'ready', features: createRootLayoutFeaturesResponse({ features: { browser: { enabled } } }),
+        } });
+    }
+    beforeEach(() => { controller = null; deviceType = 'desktop'; presentPane.mockClear(); setBrowserEnabled(true); });
+    afterEach(() => { deleteServerFeaturesSnapshot({ serverId: 'server_1' }); });
+
+    it('does not open Browser on a reachable Machine when its Home disables Browser', async () => {
+        setBrowserEnabled(false);
+        await mount('session_online');
+        expect(controller!.canPresentSource('computer')).toBe(true);
+        expect(controller!.canPresentSource('browser')).toBe(false);
+        await act(async () => { controller!.port.apply({ kind: 'viewer.open', source: 'browser' }); });
+        expect(pane!.scopeState?.right.isOpen ?? false).toBe(false);
+    });
 
     it('presents the Computer while the Session\'s Machine is unreachable, but not the Browser', async () => {
         await mount('session_offline');
@@ -110,6 +127,7 @@ describe('SessionViewerScope presentable sources', () => {
             expect(controller!.state).toMatchObject({ mode: 'docked', source });
             expect(source === 'computer' ? pane!.scopeState!.details.isOpen : pane!.scopeState!.right.isOpen).toBe(true);
             if (source === 'browser') expect(pane!.scopeState!.right.activeTabId).toBe('browser');
+            expect(source === 'computer' ? pane!.scopeState!.right.isOpen : pane!.scopeState!.details.isOpen).toBe(false);
         });
     });
 
@@ -151,6 +169,26 @@ describe('SessionViewerScope presentable sources', () => {
             await apply({ kind: 'viewer.float' });
             expect(pane?.scopeState?.details.isOpen).toBe(true);
             expect(pane?.scopeState?.details.tabs.map(tab => tab.key)).toEqual(['file:a']);
+        });
+
+        it('returns to the same qualified plugin pane and its prior built-in selection when Browser floats', async () => {
+            await mount('session_online');
+            const destination = {
+                kind: 'plugin',
+                destination: { pluginId: 'acme.review', localId: 'review' },
+                instanceKey: 'selected-review',
+            } as const;
+            await act(async () => {
+                pane!.openRight({ tabId: 'git', present: false });
+                pane!.selectRightDestination(destination);
+            });
+            presentPane.mockClear();
+            await open('browser');
+            await apply({ kind: 'viewer.dock' });
+            expect(pane?.scopeState?.right.selectedDestination).toEqual({ kind: 'builtin', id: 'browser' });
+            await apply({ kind: 'viewer.float' });
+            expect(pane?.scopeState?.right).toMatchObject({ isOpen: true, selectedDestination: destination, activeTabId: 'git' });
+            expect(presentPane).not.toHaveBeenCalled();
         });
 
         it.each([false, true])('returns the Browser dock to its previous right pane without navigating (previously open: %s)', async (previouslyOpen) => {

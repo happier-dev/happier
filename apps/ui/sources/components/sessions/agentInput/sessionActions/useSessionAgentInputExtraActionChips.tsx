@@ -47,7 +47,7 @@ export function useSessionAgentInputExtraActionChips(params: Readonly<{
     imageInputDisabledReason?: string;
     isReadOnly: boolean;
     isUploadingAttachments: boolean;
-    onPickAttachmentFile: () => void;
+    onPickAttachmentFile?: () => void;
     onPickAttachmentImage: () => void;
     onTakeAttachmentPhoto?: () => void;
     onAttachmentsPicked: AttachmentFilePickerProps['onAttachmentsPicked'];
@@ -56,10 +56,13 @@ export function useSessionAgentInputExtraActionChips(params: Readonly<{
     reviewCommentsEnabled: boolean;
     reviewScope: WorkspaceScopeBase | null;
     reviewCommentDrafts: readonly ReviewCommentDraft[];
+    editRetainedReviewComment?: (id: string, edit: (comment: ReviewCommentDraft) => ReviewCommentDraft | null) => boolean;
     defaultBackendTarget?: BackendTargetRefV2Input | null;
     defaultBackendId: string | null;
     /** The composer text, read when an action chip is pressed. */
     readInstructionsText: () => string;
+    openFork?: () => void;
+    openSideQuestion?: () => void;
     browserContext?: Readonly<{
         state: BrowserContextState;
         onAttachPageReference?: () => void;
@@ -105,6 +108,7 @@ export function useSessionAgentInputExtraActionChips(params: Readonly<{
             reviewScope: params.reviewScope,
             reviewCommentDrafts: params.reviewCommentDrafts,
             onSetDraftIncluded: (draftId, included) => {
+                if (params.editRetainedReviewComment?.(draftId, comment => ({ ...comment, includeInPrompt: included }))) return;
                 if (reviewWorkspaceCacheKey) {
                     storage.getState().setWorkspaceReviewCommentDraftIncluded(reviewWorkspaceCacheKey, draftId, included);
                 } else {
@@ -112,6 +116,7 @@ export function useSessionAgentInputExtraActionChips(params: Readonly<{
                 }
             },
             onUpdateDraft: (draft) => {
+                if (params.editRetainedReviewComment?.(draft.id, () => draft)) return;
                 if (reviewWorkspaceCacheKey) {
                     storage.getState().upsertWorkspaceReviewCommentDraft(reviewWorkspaceCacheKey, draft);
                 } else {
@@ -119,22 +124,16 @@ export function useSessionAgentInputExtraActionChips(params: Readonly<{
                 }
             },
             onDeleteDraft: (draftId) => {
+                if (params.editRetainedReviewComment?.(draftId, () => null)) return;
                 if (reviewWorkspaceCacheKey) {
                     storage.getState().deleteWorkspaceReviewCommentDraft(reviewWorkspaceCacheKey, draftId);
                 } else {
                     storage.getState().deleteSessionReviewCommentDraft(params.sessionId, draftId);
                 }
             },
-            onClearDrafts: () => {
-                if (reviewWorkspaceCacheKey) {
-                    storage.getState().clearWorkspaceReviewCommentDrafts(reviewWorkspaceCacheKey);
-                } else {
-                    storage.getState().clearSessionReviewCommentDrafts(params.sessionId);
-                }
-            },
         });
     }, [canOpenFile, openFile, params.reviewCommentsEnabled, params.reviewScope,
-        params.reviewCommentDrafts, params.sessionId, reviewWorkspaceCacheKey]);
+        params.reviewCommentDrafts, params.editRetainedReviewComment, params.sessionId, reviewWorkspaceCacheKey]);
     const attachmentRowItems = React.useMemo(() => {
         const items: AgentInputAttachmentsRowItem[] = [];
         if (browserContextPresentation?.attachmentRowItem) items.push(browserContextPresentation.attachmentRowItem);
@@ -153,7 +152,7 @@ export function useSessionAgentInputExtraActionChips(params: Readonly<{
                 disabled: params.isUploadingAttachments || params.attachmentsUploadsAvailable === false,
                 disabledReason: params.attachmentsUploadsAvailable === false ? t('files.transfers.uploadUnavailable') : undefined,
                 imageInputDisabledReason: params.imageInputDisabledReason,
-                screenCapture: params.sessionAddress && params.accountScope ? createScreenCaptureAttachmentActions({
+                screenCapture: params.onPickAttachmentFile && params.sessionAddress && params.accountScope ? createScreenCaptureAttachmentActions({
                     targetSession: { ...params.sessionAddress, accountId: params.accountScope.accountId },
                     execute: async (actionId, input) => (await import('@/sync/ops/actions/defaultActionExecutor'))
                         .createDefaultActionExecutor().execute(actionId, input, { surface: 'ui' }),
@@ -181,6 +180,8 @@ export function useSessionAgentInputExtraActionChips(params: Readonly<{
             defaultBackendId: params.defaultBackendId,
             readInstructionsText: params.readInstructionsText,
             openExecutionRunDraft,
+            openFork: params.openFork,
+            openSideQuestion: params.openSideQuestion,
         }));
         if (publishChip) chips.push(publishChip);
 
@@ -198,6 +199,8 @@ export function useSessionAgentInputExtraActionChips(params: Readonly<{
         params.defaultBackendId,
         params.defaultBackendTarget,
         params.readInstructionsText,
+        params.openFork,
+        params.openSideQuestion,
         params.isReadOnly,
         params.isUploadingAttachments,
         params.onAppendLinkedPath,

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { PixelRatio, Platform } from 'react-native';
+import { PixelRatio, Platform, type View } from 'react-native';
 import { Gesture, PointerType } from 'react-native-gesture-handler';
 import { cancelAnimation, runOnJS, useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 
@@ -14,11 +14,19 @@ import {
     type ZoomPoint, type ZoomSize, type ZoomState,
 } from './zoomGeometry';
 import type { WheelZoomHandlers } from './wheelZoom';
+import { useNativeMultiTouchCancellation } from './useNativeMultiTouchCancellation';
+
+/** A place in interactive content, measured from its top so content growing below never moves it. */
+export type ZoomableViewportPlace = Readonly<{ scale: number; x: number; fromTop: number }>;
 
 export type ZoomableViewportInput = Readonly<{
-    /** Intrinsic dimensions of the loaded image, before its fit transform. */
+    /** Intrinsic dimensions of the content, before its fit transform. */
     imageSize: ZoomSize;
     viewportSize: ZoomSize;
+    /** Keep content at its intrinsic layout size, open it at that size from its top, and leave taps to its controls. */
+    interactiveContent?: boolean;
+    /** Where the person last looked at interactive content, kept by an owner that outlives this viewport. */
+    keptView?: React.RefObject<ZoomableViewportPlace | null>;
     devicePixelRatio?: number;
     reducedMotion?: boolean;
     hasPrevious?: boolean;
@@ -39,6 +47,32 @@ export type ZoomableViewportInput = Readonly<{
 export function useZoomableViewport(input: ZoomableViewportInput) {
     const preferredReducedMotion = useReducedMotionPreference();
     const onePointerPan = input.onePointerPan ?? true;
+    const interactiveContent = input.interactiveContent === true;
+    const consumesWebClick = Platform.OS === 'web' && interactiveContent;
+    const interactiveContentRef = React.useRef<View>(null);
+    const webClickConsumed = React.useRef(false);
+    const consumeWebClick = React.useCallback(() => { webClickConsumed.current = true; }, []);
+    React.useEffect(() => {
+        if (!consumesWebClick) return;
+        const target = interactiveContentRef.current as unknown as HTMLElement | null;
+        if (!target?.addEventListener) return;
+        const pointerDown = (event: PointerEvent) => {
+            if (event.isPrimary) webClickConsumed.current = false;
+        };
+        const click = (event: MouseEvent) => {
+            if (!webClickConsumed.current || event.detail === 0) return;
+            webClickConsumed.current = false;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+        };
+        // The browser can deliver a click to a captured pointer's original card after an active gesture.
+        target.addEventListener('pointerdown', pointerDown, true);
+        target.addEventListener('click', click, true);
+        return () => {
+            target.removeEventListener('pointerdown', pointerDown, true);
+            target.removeEventListener('click', click, true);
+        };
+    }, [consumesWebClick]);
     const initialDpr = input.devicePixelRatio ?? PixelRatio.get();
     const initialBounds = resolveZoomBounds(input.imageSize, input.viewportSize, initialDpr);
     const image = useSharedValue(input.imageSize);
@@ -74,14 +108,28 @@ export function useZoomableViewport(input: ZoomableViewportInput) {
 
     const syncDimensions = React.useCallback(() => {
         const next = latest.current;
+        if (interactiveContent && (!next.imageSize.width || !next.imageSize.height ||
+            !next.viewportSize.width || !next.viewportSize.height)) return;
         const previous = viewport.value;
         const nextDpr = next.devicePixelRatio ?? PixelRatio.get();
         if (previous.width === next.viewportSize.width && previous.height === next.viewportSize.height
             && image.value.width === next.imageSize.width && image.value.height === next.imageSize.height && dpr.value === nextDpr) return;
         if ((panActive.value || pinchStarted.value) && previous.width === next.viewportSize.width) return;
         const previousScale = image.value.width === 0 || image.value.height === 0 ? 0 : scale.value;
-        const state = resizeZoom({ scale: previousScale, x: translationX.value, y: translationY.value }, next.imageSize, previous, next.viewportSize, nextDpr, false);
+        const wasAboveFit = previousScale > fitScale.value;
         const nextBounds = resolveZoomBounds(next.imageSize, next.viewportSize, nextDpr);
+        const kept = previousScale === 0 ? next.keptView?.current : null;
+        const fromTop = previousScale === 0 ? kept?.fromTop ?? 0 : panBounds(image.value, previous, previousScale).y - translationY.value;
+        let state = interactiveContent && previousScale === 0
+            ? { scale: kept ? clampZoom(kept.scale, nextBounds.min, nextBounds.max) : nextBounds.natural, x: kept?.x ?? 0, y: 0 }
+            // A turned phone lays the content out anew: what was fitted before is still fitted.
+            : interactiveContent && previousScale === fitScale.value && previous.width !== next.viewportSize.width
+                ? { scale: nextBounds.min, x: 0, y: 0 }
+            : resizeZoom({ scale: previousScale, x: translationX.value, y: translationY.value }, next.imageSize, previous, next.viewportSize, nextDpr, false);
+        if (interactiveContent) {
+            const reach = panBounds(next.imageSize, next.viewportSize, state.scale);
+            state = { scale: state.scale, ...clampPan({ x: state.x, y: reach.y - fromTop }, reach) };
+        }
         image.value = next.imageSize;
         viewport.value = next.viewportSize;
         dpr.value = nextDpr;
@@ -89,8 +137,16 @@ export function useZoomableViewport(input: ZoomableViewportInput) {
         scale.value = state.scale;
         translationX.value = state.x;
         translationY.value = state.y;
-    }, [dpr, fitScale, image, panActive, pinchStarted, scale, translationX, translationY, viewport]);
+        const aboveFit = state.scale > nextBounds.min;
+        if (aboveFit !== wasAboveFit) publishSettled(aboveFit);
+    }, [dpr, fitScale, image, interactiveContent, panActive, pinchStarted, publishSettled, scale, translationX, translationY, viewport]);
 
+    React.useEffect(() => () => {
+        const kept = latest.current.keptView;
+        if (!kept || image.value.height === 0 || viewport.value.height === 0) return;
+        kept.current = { scale: scale.value, x: translationX.value,
+            fromTop: panBounds(image.value, viewport.value, scale.value).y - translationY.value };
+    }, [image, scale, translationX, translationY, viewport]);
     React.useEffect(syncDimensions, [input.imageSize.width, input.imageSize.height, input.viewportSize.width, input.viewportSize.height, input.devicePixelRatio, syncDimensions]);
     React.useEffect(() => {
         reducedMotion.value = input.reducedMotion ?? preferredReducedMotion;
@@ -146,10 +202,12 @@ export function useZoomableViewport(input: ZoomableViewportInput) {
     const zoomIn = React.useCallback(() => zoomAt(scale.value * wheelZoomFactor(-100)), [scale, zoomAt]);
     const zoomOut = React.useCallback(() => zoomAt(scale.value * wheelZoomFactor(100)), [scale, zoomAt]);
 
+    const cancelNativePresses = useNativeMultiTouchCancellation(interactiveContent);
     const gesture = React.useMemo(() => {
         const pinch = Gesture.Pinch().withTestId('media-pinch')
             .onStart((event) => {
                 if (event.numberOfPointers !== 2) return;
+                if (consumesWebClick) consumeWebClick();
                 stopMotion();
                 pinchStarted.value = true;
                 pinchActive.value = true;
@@ -187,6 +245,7 @@ export function useZoomableViewport(input: ZoomableViewportInput) {
             .minDistance(motionTokens.gesture.slopPx).enableTrackpadTwoFingerGesture(false)
             .hitSlop(Platform.OS === 'web' ? {} : resolveSessionSwitcherEdgeHitSlop(Platform.OS))
             .onStart(() => {
+                if (consumesWebClick) consumeWebClick();
                 stopMotion();
                 panActive.value = true;
                 panStart.value = { x: translationX.value, y: translationY.value };
@@ -256,6 +315,11 @@ export function useZoomableViewport(input: ZoomableViewportInput) {
                 runOnJS(syncDimensions)();
             });
 
+        const movement = cancelNativePresses
+            ? Gesture.Simultaneous(cancelNativePresses, pinch, pan)
+            : Gesture.Simultaneous(pinch, pan);
+        if (interactiveContent) return movement;
+
         const doubleTap = Gesture.Tap().withTestId('media-double-tap').numberOfTaps(2)
             .maxDelay(motionTokens.gesture.doubleTapMs).maxDistance(motionTokens.gesture.slopPx)
             .onEnd((event, success) => {
@@ -275,13 +339,16 @@ export function useZoomableViewport(input: ZoomableViewportInput) {
                     zoomAt(scale.value > bounds.min ? bounds.min : bounds.natural, focal);
                 } else runOnJS(publishTap)();
             });
-        return Gesture.Race(Gesture.Simultaneous(pinch, pan), Gesture.Exclusive(doubleTap, tap));
-    }, [boundaryEmitted, onePointerPan, dismissEnabled, dismissX, dismissY, dpr, image, pageTranslation, paging, panActive, panMode, panStart, pinchActive, pinchFocal, pinchStart, pinchStarted, publishBoundary, publishDismiss, publishPage, publishTap, reducedMotion, scale, settle, stopMotion, syncDimensions, translationX, translationY, viewport, zoomAt]);
+        return Gesture.Race(movement, Gesture.Exclusive(doubleTap, tap));
+    }, [boundaryEmitted, cancelNativePresses, consumeWebClick, consumesWebClick, interactiveContent, onePointerPan, dismissEnabled, dismissX, dismissY, dpr, image, pageTranslation, paging, panActive, panMode, panStart, pinchActive, pinchFocal, pinchStart, pinchStarted, publishBoundary, publishDismiss, publishPage, publishTap, reducedMotion, scale, settle, stopMotion, syncDimensions, translationX, translationY, viewport, zoomAt]);
 
     const contentStyle = useAnimatedStyle(() => {
+        if (interactiveContent) {
+            return { transform: [{ translateX: translationX.value }, { translateY: translationY.value }, { scale: scale.value || 1 }] };
+        }
         const currentFit = fitScale.value;
         return { width: image.value.width * currentFit, height: image.value.height * currentFit, transform: [{ translateX: translationX.value }, { translateY: translationY.value }, { scale: currentFit === 0 ? 1 : scale.value / currentFit }] };
-    }, [fitScale, image, scale, translationX, translationY]);
+    }, [fitScale, image, interactiveContent, scale, translationX, translationY]);
     const dismissStyle = useAnimatedStyle(
         () => ({ transform: [{ translateX: dismissX.value }, { translateY: dismissY.value }, { scale: reducedMotion.value ? 1 : dismissPresentation(dismissY.value, viewport.value.height).scale }] }),
         [dismissX, dismissY, reducedMotion, viewport],
@@ -314,5 +381,5 @@ export function useZoomableViewport(input: ZoomableViewportInput) {
         },
     }), [dpr, image, publishSettled, scale, stopMotion, translationX, translationY, viewport]);
 
-    return { gesture, scale, translationX, translationY, dismissX, dismissY, pageTranslation, contentStyle, dismissStyle, backdropStyle, pageStyle, wheelHandlers, fit, actual, zoomIn, zoomOut, zoomAt };
+    return { gesture, interactiveContentRef, scale, translationX, translationY, dismissX, dismissY, pageTranslation, contentStyle, dismissStyle, backdropStyle, pageStyle, wheelHandlers, fit, actual, zoomIn, zoomOut, zoomAt };
 }

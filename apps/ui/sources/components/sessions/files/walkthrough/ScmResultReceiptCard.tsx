@@ -19,6 +19,12 @@ import { scmReviewComparisonOfCaptured } from '@/sync/domains/scm/diffSummary/se
 import type { ScmDiffSummaryPublishedResult } from '@/sync/domains/scm/diffSummary/publicationReceipt';
 import { t } from '@/text';
 
+const RECEIPT_FIND_BLOCK_IDS = {
+  verb: 'structured-scm-receipt:verb',
+  facts: 'structured-scm-receipt:facts',
+  title: 'structured-scm-receipt:title',
+};
+
 /** "2–3", "1, 3, 5–6": the stop numbers a reader sees in the walkthrough. */
 function formatStopNumbers(numbers: readonly number[]): string {
   const runs: string[] = [];
@@ -64,9 +70,9 @@ function buildReceiptContent(receipt: ScmDiffSummaryPublishedResult) {
   const walkthroughChange = receipt.publication.outputs.find(
     (output) => output.kind === 'walkthrough',
   )?.change;
-  const created = receipt.publication.outputs.every(
-    (output) => output.change === 'created',
-  );
+  const created = walkthroughChange
+    ? walkthroughChange === 'created'
+    : receipt.publication.outputs.every((output) => output.change === 'created');
   const walkthrough = walkthroughChange
     ? receipt.output.outputs?.walkthrough?.value
     : undefined;
@@ -86,16 +92,16 @@ function buildReceiptContent(receipt: ScmDiffSummaryPublishedResult) {
   return {
     comparison,
     isWalkthrough: Boolean(walkthroughChange),
-    created: walkthroughChange ? walkthroughChange === 'created' : created,
+    created,
     verb: walkthroughChange
-      ? walkthroughChange === 'created'
+      ? created
         ? t('walkthrough.receipt.wrote')
         : t('walkthrough.receipt.updated')
       : created
         ? t('walkthrough.receipt.savedAnalysis')
         : t('walkthrough.receipt.updatedAnalysis'),
-    facts: facts.join(' · '),
-    title: walkthrough?.title ?? null,
+    facts: `${created ? '· ' : ' · '}${facts.join(' · ')}`,
+    title: created ? walkthrough?.title ?? null : null,
   };
 }
 
@@ -105,10 +111,10 @@ export function projectScmResultReceiptFindText(
 ): readonly StructuredFindTextBlock[] {
   const content = buildReceiptContent(receipt);
   return [
-    { id: 'structured-scm-receipt:verb', text: content.verb },
-    { id: 'structured-scm-receipt:facts', text: content.facts },
+    { id: RECEIPT_FIND_BLOCK_IDS.verb, text: content.verb },
+    { id: RECEIPT_FIND_BLOCK_IDS.facts, text: content.facts },
     ...(content.title
-      ? [{ id: 'structured-scm-receipt:title', text: content.title }]
+      ? [{ id: RECEIPT_FIND_BLOCK_IDS.title, text: content.title }]
       : []),
   ];
 }
@@ -149,15 +155,12 @@ export function ScmResultReceiptCard(
         serverId,
         details: {
           kind: 'scmReview',
-          comparison: { ...comparison, savedResult: {
-            cwd: props.receipt.output.comparison.repository.rootPath,
-            resultId: props.receipt.output.resultId,
-          } },
+          comparison: { ...comparison, savedResult: props.receipt.address },
           view: isWalkthrough ? 'walkthrough' : 'files',
         },
       }),
     );
-  }, [comparison, isWalkthrough, navigate, serverId, sessionId, props.receipt.output]);
+  }, [comparison, isWalkthrough, navigate, serverId, sessionId, props.receipt.address]);
   const canOpen = props.canNavigate && Boolean(navigate) && comparison !== null;
   const openLink = canOpen ? (
     <TextLinkButton
@@ -174,14 +177,14 @@ export function ScmResultReceiptCard(
   const headerLine = (
     <View style={styles.headerText}>
       <StructuredFindText
-        blockId="structured-scm-receipt:verb"
+        blockId={RECEIPT_FIND_BLOCK_IDS.verb}
         text={content.verb}
-        style={content.created ? styles.verb : styles.updateVerb}
+        style={styles.verb}
         numberOfLines={1}
       />
       <StructuredFindText
-        blockId="structured-scm-receipt:facts"
-        text={`· ${content.facts}`}
+        blockId={RECEIPT_FIND_BLOCK_IDS.facts}
+        text={content.facts}
         style={styles.facts}
         numberOfLines={1}
       />
@@ -216,13 +219,13 @@ export function ScmResultReceiptCard(
           {/* One sentence that wraps on a phone, so what changed is never truncated away. */}
           <Text style={styles.updateSentence}>
             <StructuredFindText
-              blockId="structured-scm-receipt:verb"
+              blockId={RECEIPT_FIND_BLOCK_IDS.verb}
               text={content.verb}
               style={styles.updateVerb}
             />
             <StructuredFindText
-              blockId="structured-scm-receipt:facts"
-              text={` · ${content.facts}`}
+              blockId={RECEIPT_FIND_BLOCK_IDS.facts}
+              text={content.facts}
               style={styles.facts}
             />
           </Text>
@@ -255,7 +258,7 @@ export function ScmResultReceiptCard(
       </View>
       {content.title ? (
         <StructuredFindText
-          blockId="structured-scm-receipt:title"
+          blockId={RECEIPT_FIND_BLOCK_IDS.title}
           text={content.title}
           selectable
           style={styles.title}

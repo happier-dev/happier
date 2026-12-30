@@ -37,10 +37,9 @@ Use `.agents/skills/decompose-gates` when the plan needs lane decomposition. Map
 
 - independently verifiable consumed verticals and their material requirement/invariant IDs;
 - dependencies and the earliest check that can invalidate downstream work;
-- ready implementation, QA-preparation, deterministic migration, validation, and scheduled review work;
+- ready implementation, QA-preparation, deterministic migration, and validation;
 - shared conceptual seams and the lane responsible for integrating each decision;
-- actual collision surfaces: same edit hunk, incompatible live-contract decisions, destructive moves/rewrites, single-producer generated output, or exclusive mutable runtime resources;
-- the fewest substantial integrated boundaries that receive formal independent review.
+- actual collisions and review boundaries under root `AGENTS.md`.
 
 Name a precondition only when plan ordering cannot guarantee it: external authority/credentials, runtime/device availability, released artifacts, immutable external contracts, or other environment state. Verify it read-only before dependent work when practical. Do not create precondition ceremony for ordinary code dependencies.
 
@@ -50,7 +49,7 @@ Use maximum useful parallelism. Keep ready independent work moving when it short
 
 Delegate complete responsibilities, not tiny searches or isolated edits. Every meaningful implementation, review, or QA lane reads the approved plan's gate, its own unit and that unit's "Also read" sections once unless they are already active in that lane's context. Reference the on-disk plan rather than pasting it.
 
-For Codex, set `fork_turns` explicitly and default to `fork_turns="none"`; inherit only the minimal recent context that is indispensable. Each brief includes:
+Where supported, set `fork_turns` explicitly and default to `fork_turns="none"`; inherit only the minimal recent context that is indispensable. Each brief includes:
 
 - plan path/revision and requirement/gate IDs;
 - real intent, exact corridor, current evidence, and paths/symbols;
@@ -84,15 +83,13 @@ Follow root **Efficient execution and uncertainty resolution** for notification/
 
 As lanes finish, inspect their diffs and deciding evidence sufficiently for integration, update material state, and dispatch newly ready work. Reuse the same lane for context-local corrections when practical. Steer or reassign only for evidence of stall, wrong scope, missing context, repeated failure without new information, or an actual collision.
 
-QA design, environment checks, fixtures, and advisory inspection may run alongside implementation. Record PASS/FAIL only after the relevant consumed vertical is runnable. Formal independent review is normally batched at the plan's substantial integrated boundaries, explicit user-requested points, high-risk triggers that cannot safely wait, user-visible ship gates, and final plan completeness—not every unit or microchange. A QA-driven fix wave is a substantial boundary once it has landed about 10–15 fixes or run two days of active waves without an independent finding-delta review.
-
-When the same user-visible symptom returns after a fix by a different owner, stop routing it owner by owner. Start one joint diagnosis lane that traces the whole path, from its entry point through every owner to the output, before the next fix.
+Prepare QA alongside implementation. Record PASS/FAIL on the runnable journey and follow [happier-review](../happier-review/SKILL.md#7-review-verify-and-triage) for independent review.
 
 ## 8. Triage findings without surrendering plan authority
 
 Review findings are candidate claims. Reproduce or re-derive each claim, then separately adjudicate defect, impact, proposed response, and authority through `.agents/skills/happier-review`. A confirmed defect may still have an overengineered proposed fix.
 
-Cluster authorized fixes by originating failure layer, root cause, and canonical owner. A routine lane may diagnose, fix, and retest its accepted issue through `.agents/skills/happier-implement`. Re-review the accepted-finding delta and affected corridor; repeat a full round only when the approved contract, architecture, scope, boundary, or risk materially changed.
+Apply [happier-implement](../happier-implement/SKILL.md#9-review-and-correct-at-useful-boundaries) to accepted fixes, including recurring symptoms.
 
 ## 9. Amend only with user approval
 
@@ -114,8 +111,7 @@ Before declaring plan completion:
 - map every material requirement/invariant to `VERIFIED_COMPLETE`, approved supersession, or defensible `NOT_APPLICABLE`;
 - for each UI/feature lane, include a checklist of every plan row and lab element for its surface, marked built, ruled out (with authority), or owed; owed items keep the lane short of `DONE`;
 - verify canonical ownership, reachable wiring, required removals, RED/GREEN proof, broader validation, and material live QA;
-- preserve `IMPLEMENTED_NOT_VERIFIED` only where an executor-runnable check exists and has not been run; evidence that only release automation or human QA can produce (devices, tenants, mail, signing, packaging, production-like infrastructure) is recorded once as a named release check, not as `IMPLEMENTED_NOT_VERIFIED`, and a plan whose only open items are release checks is implementation-complete;
-- do not add gates, ledgers, evidence matrices, certification sections, or review rounds in order to reach completion; if the remaining work is release checks, declare implementation-complete and list them;
+- apply [root Validation](../../../AGENTS.md#validation) to outstanding live prerequisites and release-only checks;
 - use `.agents/skills/verify-claims` for decision-material delegated claims at the applicable boundary;
 - run final plan-completeness review through `.agents/skills/happier-review`;
 - run `.agents/skills/attack-conclusion` against omissions, neighboring cases, split-brains, environment gaps, and unsupported confidence;

@@ -40,7 +40,7 @@ export function projectCrewRows(crew: CrewArtifactV1) {
     }
     if (crew.lead) visit(crew.lead, 0);
     for (const row of children.get(undefined) ?? []) visit(row, 1);
-    return { ordered, byId, children };
+    return { ordered, byId, children, ...(crew.lead ? { lead: crew.lead } : {}) };
 }
 
 export type CrewRows = ReturnType<typeof projectCrewRows>;
@@ -53,8 +53,8 @@ export function crewRowStarters(rows: CrewRows, row: CrewRowV1): readonly CrewRo
         if (!parent || starters.includes(parent)) break;
         starters.push(parent);
     }
-    const lead = rows.ordered[0];
-    if (lead?.depth === 0 && lead.row.rowId !== row.rowId && !starters.includes(lead.row)) starters.push(lead.row);
+    const { lead } = rows;
+    if (lead && lead.rowId !== row.rowId && !starters.includes(lead)) starters.push(lead);
     return starters;
 }
 
@@ -88,7 +88,7 @@ export function deleteCrewBranch(crew: CrewArtifactV1, rowId: string): CrewArtif
 
 /** The drag owner supplies the same admission for pointer, grip and Move to. */
 export function resolveCrewMove(rows: CrewRows, rowId: string, targetId: string,
-    place: 'before' | 'inside' | 'after' | Readonly<{ bounds: WindowBounds; pointer: WindowPointer }>, depthLimit: number): TreeInstruction {
+    place: 'before' | 'inside' | 'after' | Readonly<{ bounds: WindowBounds; pointer: WindowPointer }>, depthLimit: number | null): TreeInstruction {
     const branch = crewBranch(rows, rowId);
     const root = branch[0];
     const target = rows.byId.get(targetId);
@@ -110,7 +110,7 @@ export function resolveCrewMove(rows: CrewRows, rowId: string, targetId: string,
         rules: {
             canNestInto: () => acceptsCrewChildren(target.row),
             canReorderAround: () => target.depth > 0,
-            maxDepth: depthLimit,
+            maxDepth: depthLimit ?? undefined,
         },
     }).instruction;
 }

@@ -1,12 +1,12 @@
 import * as React from 'react';
-import type { ComputerAccessV1, ComputerApprovalDisplayV1, ComputerTargetV1 } from '@happier-dev/protocol/computer/v1';
+import type { ComputerAccessV1, ComputerTargetV1 } from '@happier-dev/protocol/computer/v1';
 import { resolveComputerAccess } from '@happier-dev/protocol/computer/v1';
 
 import { noteSessionComputerMachine } from '@/sync/domains/computer/sessionComputerMachines';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 
-import { describeComputerActionApproval, type ComputerActionApproval } from './computerApprovalModel';
+import { describeComputerActionApproval, type ComputerActionApproval, type ComputerApprovalSelection } from './computerApprovalModel';
 
 type OpenComputerTargetPicker = typeof import('@/components/computer/openComputerTargetPickerForSession').openComputerTargetPickerForSession;
 
@@ -69,7 +69,7 @@ export function useComputerApprovalChoice(input: Readonly<{
     currentOwner.current = owner;
     const [choice, setChoice] = React.useState<Readonly<{
         owner: typeof owner;
-        display: ComputerApprovalDisplayV1;
+        display: ComputerApprovalSelection;
         target: ComputerTargetV1 | null;
         access: ComputerAccessV1 | null;
     }> | null>(null);
@@ -110,6 +110,7 @@ export function useComputerApprovalChoice(input: Readonly<{
             machineId: described.machineId,
             machineName: described.machineName,
             access: presentation?.access ?? described.access,
+            maxAccess: described.access,
             ...(share
                 ? {
                     requestedTarget: described.suggestion ?? null,

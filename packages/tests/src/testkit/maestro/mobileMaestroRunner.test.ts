@@ -129,6 +129,8 @@ describe('mobileMaestroRunner', () => {
       extraEnv: expect.objectContaining({
         HAPPIER_E2E_EXPO_NO_DEV: '1',
         EXPO_PUBLIC_HAPPIER_MOBILE_BUNDLE_REVISION: expect.stringMatching(/^mobile-row:/u),
+        // The probe screen is a /dev route, which a no-dev bundle opens only with this setting.
+        EXPO_PUBLIC_DEBUG: '1',
       }),
     }));
     expect(events).toEqual([

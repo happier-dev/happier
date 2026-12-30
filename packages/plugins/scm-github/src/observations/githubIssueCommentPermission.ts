@@ -1,5 +1,14 @@
+import { PluginError } from '@happier-dev/plugin-sdk';
+
 import type { GithubApiClientV1 } from './githubApiClient.js';
-import { GITHUB_API_ORIGIN, type GithubRepositorySourceConfigV1 } from './githubProviderContracts.js';
+import { GITHUB_API_ORIGIN, githubRepositoryApiPath, type GithubRepositorySourceConfigV1 } from './githubProviderContracts.js';
+import { classifyGithubResponseFailure, type GithubResponseFailureV1 } from './githubResponseFailure.js';
+
+export class GithubCommentPermissionUnavailableError extends PluginError {
+  constructor(readonly failure: GithubResponseFailureV1, readonly observedAtMs: number) {
+    super({ code: failure.code, retryable: true });
+  }
+}
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -13,11 +22,18 @@ export async function readCommenterRepositoryWriteAccess(
 ): Promise<boolean | null> {
   if (actor.id === null || actor.label === undefined) return null;
   const url = new URL(
-    `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/collaborators/${encodeURIComponent(actor.label)}/permission`,
+    `${githubRepositoryApiPath(repository.repositoryId)}/collaborators/${encodeURIComponent(actor.label)}/permission`,
     GITHUB_API_ORIGIN,
   ).toString();
   const response = await client.request({ url });
-  if (response.status !== 200) return null;
+  if (response.status !== 200) {
+    const observedAtMs = Date.now();
+    const failure = classifyGithubResponseFailure(response, observedAtMs);
+    if (failure.class === 'rateLimit' || failure.class === 'transient') {
+      throw new GithubCommentPermissionUnavailableError(failure, observedAtMs);
+    }
+    return null;
+  }
   let value: unknown;
   try { value = JSON.parse(new TextDecoder().decode(response.body)); } catch { return null; }
   if (!isRecord(value) || !isRecord(value.user)) return null;

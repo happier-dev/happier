@@ -1,4 +1,5 @@
 import { useHeaderHeight } from '@/utils/platform/responsive';
+import type { EmbeddedComposerKeyboardLayout } from '@/components/sessions/shell/embedded/embeddedSessionPresentation';
 import { ComposerKeyboardScaffold } from '@/components/sessions/keyboardAvoidance';
 import { useSessionCockpitComposerBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
@@ -16,9 +17,10 @@ interface AgentContentViewProps {
     corner?: React.ReactNode;
     /** Space kept under the composer (a Session's bottom gap), painted with the content's own surface. */
     bottomInsetPx?: number;
+    composerKeyboardLayout?: EmbeddedComposerKeyboardLayout;
 }
 
-export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({ input, content, placeholder, corner, bottomInsetPx = 0 }) => {
+export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({ input, content, placeholder, corner, bottomInsetPx = 0, composerKeyboardLayout }) => {
     const safeArea = useChromeSafeAreaInsets();
     const headerHeight = useHeaderHeight();
     const bottomChromeHeight = useSessionCockpitComposerBottomChromeHeight();
@@ -30,6 +32,7 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({ i
     return (
         <View style={{ flex: 1, minHeight: 0, paddingBottom: bottomChromeHeight + bottomInsetPx, backgroundColor: materialColor(theme.colors.surface.base, 'transparent') }}>
         <ComposerKeyboardScaffold
+            {...composerKeyboardLayout}
             testID="agent-content-keyboard-host"
             mode="session"
             contentTestID="agent-content-scroll-region"

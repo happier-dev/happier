@@ -85,6 +85,19 @@ When the file index spans pages, that projection reports the displayed and
 captured file counts. Patch bodies remain readable by the retained comparison
 identity.
 
+In unreleased 0.3, **All changes** opens the current comparison for the same
+admitted pull request. Replaying a Workflow request for that round opens its
+retained comparison by identity.
+
+In unreleased 0.3, a Review triggered by a completed turn's commit reads the
+Git commit recorded by that turn's final checkpoint. SCM compares that commit
+with its parent and retains the resolved comparison under the Review's existing
+identity. A missing checkpoint commit returns `CHECKPOINT_UNAVAILABLE` before
+creating a Review. Earlier Reviews remain available from their own retained
+comparisons. Prior checkpoints without an observed Git commit remain readable
+for other comparisons. Matching 0.3 hosts understand this checkpoint receipt
+field and the dedicated committed evidence selector.
+
 In unreleased 0.3, **Review new commits** resolves its stored path scope across
 all retained index pages before admitting the round. Missing page coverage or
 an incomplete Git path enumeration makes the baseline unavailable. Missing
@@ -572,8 +585,10 @@ static model membership alone does not establish executable credentials.
 The same catalog also considers the Agent's canonical connected-account default
 route, independently of native sign-in, and uses the canonical model probe when
 an executable Agent supplies no static model list.
-An unset UI preference leaves the generation model selector absent so this
-host owner can choose from that evidence without a client-side Agent/model pin.
+An invocation that omits both selectors inherits the Account choice. Choosing Auto
+for a single run sends `runnerChoice: { v: 1, mode: 'auto' }` so the executing
+machine chooses from its ready models and later runs can still inherit the saved
+Account choice. An invocation may supply either `runnerChoice` or `modelSelector`.
 In 0.3 development, the Summary picker and its Settings admission read this same
 executing-machine catalog through `agents.models.list` with
 `purpose: 'scm_diff_summary'` and the exact `machineId`. The observation separates
@@ -663,6 +678,9 @@ creation carries `noRunCreated`; a lost Start reply still cannot prove creation.
 Initial output admission and publication use the Run's existing initial input
 identity, including its host default when no explicit input id was supplied.
 Ordinary later discussion retains an empty output scope.
+If a structured regeneration returns unreadable output or names a change
+outside the captured comparison, the saved result keeps its prior values and
+records `invalid_output` for the outputs the turn was admitted to replace.
 A Machine-custodian request that names a Session derives that Session's backend target from
 its metadata, as the Session route does, so an unset model preference can inherit the attached
 parent there too. When Run start is refused before any Run exists, the failed output's reason carries
@@ -847,6 +865,12 @@ context, without giving prose or proposals Git authority.
 | `branch` | Resolved merge-base of base/head to the resolved head. Pending work is not included. |
 | `commit` | Selected parent to the immutable commit; a root uses the empty tree and a merge requires an explicit parent. |
 | `pullRequest` | Source-attested repository/PR identity and merge-base-to-head diff endpoints, with a separate base-tip freshness witness and paged evidence from the hosting source. |
+
+In unreleased 0.3 source, **Selected for commit** opens a retained `workingTree`
+comparison with `area: 'included'`. For atomic selection, the capture action
+accepts the selected paths and partial-file patches and applies the Git commit
+selection to a temporary index seeded from captured HEAD. Staging mode captures
+the Git index. Both modes reopen by comparison ID.
 
 In unreleased 0.3 source, the canonical Git checkpoint command owner ignores
 mutable replacement refs for immutable checkpoint/comparison reads. Captured
@@ -1422,7 +1446,8 @@ admission alone does not prove backend provisioning or saved linkage. Provenance
 changes only when the canonical host binds the new Run. Ask this session switches
 back to the Session Agent. There is no second composer or silent fresh reviewer.
 
-Source control settings retain `scm.diffSummary.*`. Explain changes defaults on;
+The Reviews page in Settings holds `scm.diffSummary.*` under its existing `sourceControl.*`
+anchors; a Source control link to one of them opens Reviews. Explain changes defaults on;
 Prepare after each turn defaults off and uses completed durable
 checkpoint receipts only, with the existing dedupe owner. It does not prefetch
 pending/PR sources. The machine result owner coalesces concurrent generation for

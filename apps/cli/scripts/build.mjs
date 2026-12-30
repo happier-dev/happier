@@ -19,7 +19,6 @@ import { callerHoldsWorkspaceBundleLock, resolveWorkspaceBundleLockPath } from '
 import { runWorkspaceBuildAdmission } from '../../stack/scripts/utils/proc/workspace_build_admission.mjs';
 
 import { resolveTypeScriptCliInvocation } from '../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs';
-import { resolveTypecheckCacheDirectory } from '../../../scripts/workspaces/workspaceSourceTypecheck.mjs';
 import { readHappyCliRuntimeInputFreshness } from '../../stack/scripts/utils/proc/cli_runtime_inputs.mjs';
 import { readCliNodeWorkspaceRuntimeIdentity } from '@happier-dev/cli-common/componentArtifacts/copyCliNodeRuntimePayload';
 import { resolveWorkspaceBundlesFromPackageJson } from '@happier-dev/cli-common/workspaces';
@@ -179,48 +178,6 @@ function createImmutableBuildSource({ packageRoot, repoRoot, outputDir, reuseCom
   };
 }
 
-function copyPreparedCliDeclarations(packageRoot, declarationSourceDir) {
-  // This explicit consumer is entered only after the same job's current-source
-  // compiler succeeded. Project references own the complete declaration graph;
-  // ordinary builds and publication still run their independent strict checker.
-  const visited = new Set();
-  let copied = 0;
-  const sourceRoot = resolve(packageRoot, 'src');
-  const copyProject = (configPath) => {
-    if (visited.has(configPath)) return;
-    visited.add(configPath);
-    const project = ts.getParsedCommandLineOfConfigFile(configPath, {}, {
-      ...ts.sys,
-      onUnRecoverableConfigFileDiagnostic(diagnostic) {
-        throw new Error(ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'));
-      },
-    });
-    if (project.errors.length) throw new Error(project.errors.map((diagnostic) =>
-      ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')).join('\n'));
-    for (const reference of project.projectReferences ?? []) {
-      copyProject(ts.resolveProjectReferencePath(reference));
-    }
-    for (const source of project.fileNames) {
-      const localPath = relative(sourceRoot, source);
-      if (localPath === '..' || localPath.startsWith(`..${sep}`) || isAbsolute(localPath)
-        || !/\.[cm]?tsx?$/u.test(source) || /\.d\.[cm]?ts$/u.test(source)) continue;
-      const declarationPath = ts.getOutputFileNames(project, source, !ts.sys.useCaseSensitiveFileNames)
-        .find((path) => /\.d\.[cm]?ts$/u.test(path));
-      if (!declarationPath || !existsSync(declarationPath)) {
-        throw new Error(`missing prepared CLI declaration ${declarationPath ?? source} from ${configPath}; run the current source compiler before this consumer`);
-      }
-      const target = join(declarationSourceDir, localPath.replace(/\.([cm]?)tsx?$/u, '.d.$1ts'));
-      mkdirSync(dirname(target), { recursive: true });
-      cpSync(declarationPath, target);
-      copied += 1;
-    }
-  };
-  // The public source compiler derives current membership into this project.
-  // Consume its exact references and file set, rather than the authored seed.
-  copyProject(join(resolveTypecheckCacheDirectory(packageRoot), 'tsconfig.source.json'));
-  if (!copied) throw new Error('missing prepared CLI declaration graph; run the current source compiler before this consumer');
-}
-
 export async function buildCliDist(options = {}) {
   const lexicalPackageRoot = resolve(String(options.packageRoot ?? process.cwd()));
   const packageJsonPath = realpathSync.native(join(lexicalPackageRoot, 'package.json'));
@@ -239,7 +196,7 @@ export async function buildCliDist(options = {}) {
     env = { ...env, HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD: heldLockValue };
   } else if (options.skipLock !== true && !String(env.HAPPIER_CLI_BUILD_OUTPUT_DIR ?? '').trim()
     && !Object.entries(options).some(([key, value]) => key.endsWith('Impl') && value !== undefined)) {
-    const workerOptions = { packageRoot, repoRoot, lockPath, preparedDeclarations: options.preparedDeclarations,
+    const workerOptions = { packageRoot, repoRoot, lockPath,
       lockTimeoutMs: options.lockTimeoutMs, lockPollIntervalMs: options.lockPollIntervalMs,
       lockStaleAfterMs: options.lockStaleAfterMs };
     const result = await runWorkspaceBuildAdmission({
@@ -352,26 +309,20 @@ async function buildCliDistUnlocked(options = {}) {
     // publication retains checking, including lifecycle-forced strict mode.
     if (buildMode === 'strict') {
       declarationSourceDir = mkdtempSync(join(immutableSource.packageRoot, '.tmp.hstack-cli-declarations.'));
-      // Only the named Gate build consumer accepts this same-job input.
-      // Other callers retain the shared lifecycle policy's strict source check.
-      if (options.preparedDeclarations === true && env.npm_lifecycle_event === 'build:prepared') {
-        await measure('prepared-declarations', () => copyPreparedCliDeclarations(packageRoot, declarationSourceDir));
-      } else {
-        const typeScriptInvocation = (options.resolveTypeScriptCliInvocationImpl ?? resolveTypeScriptCliInvocation)({
-          processExecPath: process.execPath,
-          invocationKind: 'build',
-          env,
-          args: options.effectiveCompilerArgs,
-          workspaceDir: packageRoot,
-        });
-        // Emit checked declarations with the canonical native compiler once.
-        // Pkgroll bundles those public types without another source program.
-        await measure('typecheck', () => (options.runTypecheckImpl ?? runNodeScript)(typeScriptInvocation.argsPrefix[0], [...typeScriptInvocation.argsPrefix.slice(1), ...options.effectiveCompilerArgs, '--outDir', declarationSourceDir], {
-          command: typeScriptInvocation.command,
-          cwd: immutableSource.packageRoot,
-          env,
-        }));
-      }
+      const typeScriptInvocation = (options.resolveTypeScriptCliInvocationImpl ?? resolveTypeScriptCliInvocation)({
+        processExecPath: process.execPath,
+        invocationKind: 'build',
+        env,
+        args: options.effectiveCompilerArgs,
+        workspaceDir: packageRoot,
+      });
+      // Emit checked declarations with the canonical native compiler once.
+      // Pkgroll bundles those public types without another source program.
+      await measure('typecheck', () => (options.runTypecheckImpl ?? runNodeScript)(typeScriptInvocation.argsPrefix[0], [...typeScriptInvocation.argsPrefix.slice(1), ...options.effectiveCompilerArgs, '--outDir', declarationSourceDir], {
+        command: typeScriptInvocation.command,
+        cwd: immutableSource.packageRoot,
+        env,
+      }));
     }
     await bundle();
     const finalWorkspaceRuntimeIdentity = readWorkspaceRuntimeIdentity({
@@ -428,8 +379,7 @@ const invokedAsMain = (() => {
 
 if (invokedAsMain) {
   try {
-    const options = process.argv[2] === CLI_DIST_WORKER_FLAG ? JSON.parse(process.argv[3] ?? '{}')
-      : { preparedDeclarations: process.argv.includes('--prepared-declarations') };
+    const options = process.argv[2] === CLI_DIST_WORKER_FLAG ? JSON.parse(process.argv[3] ?? '{}') : {};
     await buildCliDist(options);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

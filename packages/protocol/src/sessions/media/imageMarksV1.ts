@@ -10,21 +10,40 @@ export const ImageRectV1Schema = lazyZodSchema(() => z.strictObject({
 export const ImageMarksImageV1Schema = lazyZodSchema(() => z.strictObject({
   width: z.number().check(z.positive()), height: z.number().check(z.positive()), scale: z.number().check(z.positive()),
 }));
-export const ImageMarkV1Schema = lazyZodSchema(() => {
+const boxKinds = ['rectangle', 'ellipse'] as const;
+const strokeKinds = ['freehand', 'highlighter'] as const;
+
+function createImageMarkVariants() {
   const identity = { id: z.string().check(z.minLength(1)) };
   const style = { color: ImageMarkColorV1Schema, size: ImageMarkSizeV1Schema };
-  return z.discriminatedUnion('kind', [
-    z.strictObject({ ...identity, ...style, kind: z.literal('arrow'), from: ImagePointV1Schema, to: ImagePointV1Schema }),
-    z.strictObject({ ...identity, ...style, kind: z.literal('rectangle'), rect: ImageRectV1Schema }),
-    z.strictObject({ ...identity, ...style, kind: z.literal('ellipse'), rect: ImageRectV1Schema }),
-    z.strictObject({ ...identity, ...style, kind: z.literal('freehand'), points: z.array(ImagePointV1Schema).check(z.minLength(1)) }),
-    z.strictObject({ ...identity, ...style, kind: z.literal('highlighter'), points: z.array(ImagePointV1Schema).check(z.minLength(1)) }),
+  const arrow = z.strictObject({ ...identity, ...style, kind: z.literal('arrow'), from: ImagePointV1Schema, to: ImagePointV1Schema });
+  const box = z.strictObject({ ...identity, ...style, kind: z.enum(boxKinds), rect: ImageRectV1Schema });
+  const stroke = z.strictObject({ ...identity, ...style, kind: z.enum(strokeKinds), points: z.array(ImagePointV1Schema).check(z.minLength(1)) });
+  const other = [
     z.strictObject({ ...identity, ...style, kind: z.literal('text'), at: ImagePointV1Schema, text: z.string() }),
     // A numbered step may carry the person's note for the agent; numbers alone are fine.
     z.strictObject({ ...identity, ...style, kind: z.literal('step'), at: ImagePointV1Schema, note: z.optional(z.string()) }),
     z.strictObject({ ...identity, kind: z.literal('blur'), rect: ImageRectV1Schema, size: ImageMarkSizeV1Schema }),
     z.strictObject({ ...identity, kind: z.literal('element'), rect: ImageRectV1Schema, label: z.string(), color: ImageMarkColorV1Schema }),
+  ] as const;
+  return { arrow, box, stroke, other };
+}
+
+export const ImageMarkV1Schema = lazyZodSchema(() => {
+  const { arrow, box, stroke, other } = createImageMarkVariants();
+  return z.discriminatedUnion('kind', [
+    arrow,
+    z.strictObject({ ...box.shape, kind: z.literal(boxKinds[0]) }),
+    z.strictObject({ ...box.shape, kind: z.literal(boxKinds[1]) }),
+    z.strictObject({ ...stroke.shape, kind: z.literal(strokeKinds[0]) }),
+    z.strictObject({ ...stroke.shape, kind: z.literal(strokeKinds[1]) }),
+    ...other,
   ]);
+});
+
+export const ImageMarkVoiceV1Schema = lazyZodSchema(() => {
+  const { arrow, box, stroke, other } = createImageMarkVariants();
+  return z.discriminatedUnion('kind', [arrow, box, stroke, ...other]);
 });
 export const ImageMarksDocumentV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), image: ImageMarksImageV1Schema, crop: z.optional(ImageRectV1Schema), marks: z.array(ImageMarkV1Schema),
@@ -71,17 +90,21 @@ export function stepNumbers(document: ImageMarksDocumentV1): Readonly<Record<str
  * The agent's words for a picture's numbered steps: a lead line naming them ("Numbered marks:", or the caller's
  * label such as "Numbered marks on [Image #1]"), then "N. note" in number order from `firstNumber` (a video
  * frame may continue its message's numbering). A step without a note reads "N. (no note)" so the list matches
- * the picture; the list is sent whenever the picture has numbered steps ("Numbers alone are fine: the agent gets
- * them as steps, in order", lab ideas-1118-shell scene 5), and null only when it has none.
+ * the picture. When a caller supplies a visibility predicate, omitted steps keep their places in the numbering.
  */
-export function formatStepNotes(document: ImageMarksDocumentV1, options: Readonly<{ firstNumber?: number; label?: string }> = {}): string | null {
+export function formatStepNotes(document: ImageMarksDocumentV1, options: Readonly<{
+  firstNumber?: number;
+  label?: string;
+  includeStep?: (mark: Extract<ImageMarkV1, { kind: 'step' }>) => boolean;
+}> = {}): string | null {
   const lines: string[] = [];
   let next = options.firstNumber ?? 1;
   for (const mark of document.marks) {
     if (mark.kind !== 'step') continue;
+    const number = next++;
+    if (options.includeStep && !options.includeStep(mark)) continue;
     const note = mark.note?.trim() ?? '';
-    lines.push(`${next}. ${note ? note.split('\n').join('\n   ') : '(no note)'}`);
-    next += 1;
+    lines.push(`${number}. ${note ? note.split('\n').join('\n   ') : '(no note)'}`);
   }
   return lines.length > 0 ? [`${options.label ?? 'Numbered marks'}:`, ...lines].join('\n') : null;
 }

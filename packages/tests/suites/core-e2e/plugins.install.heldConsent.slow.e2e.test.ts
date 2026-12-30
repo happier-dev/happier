@@ -157,14 +157,13 @@ it('answers real held plugin installs through the Action and runs Allow in the r
     expect(result, result.ok ? undefined : JSON.stringify({ code: result.errorCode, cause: result.failureCause })).toMatchObject({ ok: true });
     if (!result.ok) throw new Error(result.errorCode);
     const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(result.result);
-    const pendingConsent = [expect.objectContaining({ ...check, decision: 'pending' })];
-    expect(await readApproval(artifactId)).toMatchObject({ status: 'open', actionId: installAction,
+    const receipt = await readApproval(artifactId);
+    expect(receipt).toMatchObject({ status: 'open', actionId: installAction,
       executionOriginV1: { machineId, target },
-      automaticChecks: { phase: 'consent', humanApprovalRequired: true, consents: pendingConsent } });
-    const approved = await installer.executeAsPerson('approval.request.decide', { artifactId, decision: 'approve' });
-    expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { ok: true } });
-    expect(await readApproval(artifactId)).toMatchObject({ status: 'open',
-      automaticChecks: { phase: 'consent', humanDecision: { kind: 'approve' }, consents: pendingConsent } });
+      automaticChecks: {
+        phase: 'consent', humanApprovalRequired: false, consents: [{ ...check, decision: 'pending' }],
+      },
+    });
     return artifactId;
   };
   const decide = async (artifactId: string, decision: 'allow' | 'skip') => {

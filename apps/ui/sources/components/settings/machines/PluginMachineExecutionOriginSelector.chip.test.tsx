@@ -4,7 +4,11 @@ import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { flattenTestStyle, renderScreen, reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit';
-import { composePluginMachineExecutionOriginV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
+import {
+    composePluginMachineExecutionOriginV1,
+    getPluginExecutionOriginCandidateOrigin,
+    resolvePluginMachineExecutionOriginState,
+} from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import type { PluginMachineExecutionOriginCandidateV1, PluginMachineSourceExecutionOriginCandidateV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import type { PluginMachineExecutionOriginSelectionV1 } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -28,6 +32,7 @@ vi.mock('@legendapp/list/react-native', async () => {
 
 installDisconnectedServerSocketBoundary();
 const { PluginMachineExecutionOriginSelectorView } = await import('./PluginMachineExecutionOriginSelector');
+const { Item } = await import('@/components/ui/lists/Item');
 const { storage } = await import('@/sync/domains/state/storageStore');
 // Either offline wording the shared picker row can use: its status line's word or the short state beside the name.
 const OFFLINE_WORD = /settingsOverview\.machineOffline|machineDetailPage\.offline/;
@@ -80,9 +85,38 @@ function createSelection(machineIds: readonly [string, string] = ['machine-a', '
         selectOrigin,
         clearOrigin: async () => ({ status: 'applied', settingsVersion: 8, value: undefined }),
         resolveExecutionOrigin: () => null,
+        readActionProjectionTarget: () => null,
     };
     return { selection, candidates, selectOrigin };
 }
+
+it('changes an offline saved Machine directly from the section chooser', async () => {
+    const fixture = createSelection();
+    const [available, offline] = fixture.candidates;
+    const offlineOrigin = getPluginExecutionOriginCandidateOrigin(offline!);
+    const availableOrigin = getPluginExecutionOriginCandidateOrigin(available!);
+    const storedTarget = { serverIdentityId: 'srv_picker_one', machineId: 'machine-b' };
+    const clearOrigin = vi.fn(fixture.selection.clearOrigin);
+    const selection = {
+        ...fixture.selection,
+        storedTarget,
+        state: resolvePluginMachineExecutionOriginState({
+            pluginId: 'acme.plugin', storedOrigin: null, storedTarget, candidates: fixture.candidates,
+        }),
+        clearOrigin,
+    };
+    expect(selection.state.kind).toBe('unavailable');
+    const screen = await renderScreen(<PluginMachineExecutionOriginSelectorView selection={selection} testIDPrefix="section.execution" />);
+    await screen.pressByTestIdAsync('section.execution.current');
+    const pinned = screen.findAllByType(Item).find((row) => row.props.testID === `section.execution-option:${JSON.stringify(offlineOrigin)}`);
+    expect(pinned?.props.selected).toBe(true);
+    expect(pinned?.props.disabled).toBe(true);
+    expect(fixture.selectOrigin).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync(`section.execution-option:${JSON.stringify(availableOrigin)}`);
+    expect(fixture.selectOrigin).toHaveBeenCalledExactlyOnceWith(availableOrigin);
+    expect(clearOrigin).not.toHaveBeenCalled();
+    await screen.unmount();
+});
 
 describe('PluginMachineExecutionOriginSelector header chip', () => {
     it('can clear a remembered Machine even when its current source candidates are absent', () => withPopoverWebGlobals(async () => {

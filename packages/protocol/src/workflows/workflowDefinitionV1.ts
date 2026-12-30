@@ -11,10 +11,13 @@ import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdent
 import { PluginSourceCustodyV1Schema } from '../plugins/runtime/sourceCustody.js';
 import { workflowDefinitionDisplayTitleV1 } from './workflowStepLabel.js';
 import { WorkflowDefinitionTitleV1Schema } from './workflowDefinitionTitleV1.js';
+import { WorkflowSessionCaptureProvenanceV1Schema } from './workflowSessionCaptureSourcesV1.js';
 import { ReviewScopeSchema } from '../reviews/scope.js';
+import { ArtifactOwnerV1Schema } from '../artifacts/artifactOwnerV1.js';
 
 import {
   WorkflowDefinitionBaseSchema,
+  WorkflowDefinitionPurposeV1Schema,
   WorkflowDefinitionV1Schema,
   type WorkflowDefinitionV1,
   walkWorkflowBlocks,
@@ -25,11 +28,13 @@ import {
   WorkflowSelectionBindingV1Schema,
   WorkflowStepSelectionV1Schema,
   WorkflowParticipantBindingV1Schema,
-  WorkflowLeafExecutionTargetV1Schema as WorkflowRunExecutionTargetV1Schema,
 } from './workflowV1.js';
+// From its own file: this one is also loaded while './workflowV1.js' is still loading, and gives the schema on.
+import { WorkflowLeafExecutionTargetV1Schema as WorkflowRunExecutionTargetV1Schema } from './workflowExecutionTargetV1.js';
 import { WorkflowArtifactRevisionV1Schema, WorkflowDefinitionIdV1Schema, WorkflowRunIdV1Schema, WorkflowRunSeedAddressV1Schema, type WorkflowArtifactRevisionV1 } from './workflowIdsV1.js';
 export { WorkflowArtifactRevisionV1Schema, type WorkflowArtifactRevisionV1 } from './workflowIdsV1.js';
 import { WorkflowInvocationPathV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema } from './workflowProgressV1.js';
+import { WorkflowAcceptedTestSelectionV1Schema } from './workflowTestSelectionV1.js';
 import { DiscussionAddressV1Schema, DiscussionMessageRefV1Schema } from '../discussions/references.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import { StrictJsonValueSchema, sameStrictJsonValue } from '../json/strictJsonValue.js';
@@ -41,6 +46,7 @@ import { resolvePermissionPrivilegeOrdinal } from '../actions/permissionPrivileg
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { AutomationIdV1Schema } from '../automations/automationIdV1.js';
 import { SessionInputSourceAuthorityV1Schema } from '../sessions/messages/sessionInputAdmission.js';
+import { SessionWorkStateIdentifierV1Schema } from '../sessions/work/state/sessionWorkStateV1.js';
 import { WorkflowBlockIdSchema, WorkflowInputNameSchema, WorkflowResolvedInputsV1Schema, WorkflowTriggerEventReferenceV1Schema } from './workflowReferenceV1.js';
 export { WorkflowResolvedInputsV1Schema, type WorkflowResolvedInputsV1 } from './workflowReferenceV1.js';
 export { WorkflowDefinitionContentUnavailableReasonV1Schema, type WorkflowDefinitionContentUnavailableReasonV1 } from './workflowDefinitionRefV1.js';
@@ -51,7 +57,7 @@ import { resolveWorkflowStepSelectionV1 } from './workflowStepSelectionV1.js';
 import { WorkflowRoleOverridesV1Schema } from './workflowRoleOverridesV1.js';
 export { WorkflowRoleOverridesV1Schema, type WorkflowRoleOverridesV1 } from './workflowRoleOverridesV1.js';
 import { ResolvedRoleV1Schema, RoleEngineUnavailableDisplayV1Schema } from '../prompts/roles/rolesV1.js';
-import { WorkflowDefinitionRefV1StringSchema, WorkflowRepositoryDigestV1Schema, WorkflowRepositoryRefV1Schema } from './workflowDefinitionRefV1.js';
+import { WorkflowAcceptedRepositorySourceV1Schema, WorkflowDefinitionRefV1StringSchema, WorkflowRepositoryDigestV1Schema, WorkflowRepositoryRefV1Schema } from './workflowDefinitionRefV1.js';
 import { ARTIFACT_EXCERPT_MAX_CHARS_V1 } from '../artifacts/artifactExcerptV1.js';
 import { ArtifactSavedByV1Schema } from '../artifacts/artifactBinaryV1.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
@@ -62,6 +68,7 @@ import { SessionSpawnNewSelectionV2Schema } from '../sessions/creation/sessionSp
 import { ActionRequestAttributionV1Schema, ActionRequestRequesterV1Schema } from '../actions/actionRequestAttributionV1.js';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { ActionsSettingsV1Schema } from '../actions/actionSettings.js';
+import { SessionApprovalProfilePolicyV1Schema } from '../actions/approvalProfileActionRowV1.js';
 import { ApprovalProfileIdV1Schema, OutsideWorkflowStartSourceKindV1Schema, WorkflowApprovalProfileSourceV1Schema } from '../actions/approvalProfileIdV1.js';
 import { ActionRequiredAuthoritySchema, ActionSurfaceSchema } from '../actions/metadata.js';
 import { WorkflowDiscussionOriginV1Schema, WorkflowResultDeliveryV1Schema } from './workflowDestinationsV1.js';
@@ -111,6 +118,7 @@ export const WorkflowDefinitionMetadataV1Schema = lazyZodSchema(() => z.strictOb
   title: WorkflowDefinitionTitleV1Schema,
   description: z.optional(z.string()),
   captureProvenance: z.optional(WorkflowDefinitionCaptureProvenanceV1Schema),
+  sessionCaptureProvenance: z.optional(WorkflowSessionCaptureProvenanceV1Schema),
   /** Recipient-owned provenance and recipes. These are never scheduler registrations. */
   storeCopy: z.optional(z.strictObject({
     lineage: RegistryCopyLineageV1Schema,
@@ -129,6 +137,7 @@ export const WorkflowDefinitionArtifactHeaderV1Schema = lazyZodSchema(() => z.st
   definitionId: WorkflowDefinitionIdV1Schema,
   revision: WorkflowArtifactRevisionV1Schema,
   metadata: WorkflowDefinitionMetadataV1Schema,
+  purpose: z.optional(WorkflowDefinitionPurposeV1Schema),
   publication: z.optional(z.literal(true)),
   /** Static authored step labels, written atomically with the definition for header-only cards. */
   previewSteps: z.optional(z.array(z.string())),
@@ -180,7 +189,12 @@ export type WorkflowAcceptedParticipantV1 = z.infer<typeof WorkflowAcceptedParti
 const MaterializedPresetBindings = () => z.optional(AdmittedPresetSecretBindingsV1Schema);
 
 export const WorkflowMaterializedLeafV1Schema = lazyZodSchema(() => z.strictObject({
+  authoredLocatorLeafFingerprint: z.optional(WorkflowRepositoryDigestV1Schema),
   approvalProfileSource: z.optional(WorkflowApprovalProfileSourceV1Schema),
+  /** Destination Environment owner saved on the trigger. */
+  automaticDeploymentOwner: z.optional(ArtifactOwnerV1Schema),
+  /** Source Environment owner saved on the trigger for a promotion. */
+  automaticDeploymentSourceOwner: z.optional(ArtifactOwnerV1Schema),
   sourceKey: z.string().check(z.minLength(1)), blockId: z.string().check(z.minLength(1)),
   kind: z.enum(['step', 'action', 'workflow', 'wait', 'code', 'finish']),
   selection: WorkflowAcceptedStepExecutionSelectionV1Schema,
@@ -260,7 +274,8 @@ export const WorkflowRunMockOutputsV1Schema = lazyZodSchema(() => z.array(z.stri
 })));
 
 const WorkflowRunOpenedSeedV1Schema = lazyZodSchema(() => {
-  const { invocationPath, attempt, blockKind, frame, container, result } = WorkflowProgressEnvelopeV1Schema.shape;
+  const { invocationPath, attempt, blockKind, frame, container, result, reading, reason, wait } = WorkflowProgressEnvelopeV1Schema.shape;
+  const { waitEndsAt, dateOnly } = wait._zod.def.innerType.shape;
   return z.strictObject({
     ...WorkflowRunSeedAddressV1Schema.shape,
     definition: WorkflowDefinitionV1Schema,
@@ -269,7 +284,12 @@ const WorkflowRunOpenedSeedV1Schema = lazyZodSchema(() => {
     triggerEventValues: z.optional(WorkflowTriggerEventValuesV1Schema),
     facts: z.array(z.strictObject({
       index: WorkflowRunInvocationIndexV1Schema,
-      progress: z.strictObject({ invocationPath, attempt, blockKind, frame, container, result }),
+      progress: z.strictObject({ invocationPath, attempt, blockKind, frame, container, result, reading,
+        wait: z.optional(z.strictObject({ waitEndsAt, dateOnly })),
+        /** Captured Goal revision from the completed Agent step's input. */
+        judgedGoalRevision: z.optional(z.nullable(SessionWorkStateIdentifierV1Schema)),
+        /** The reason code and, for quiet stops, the resolved explanation. */
+        reason: z.optional(z.pick(reason._zod.def.innerType, { code: true, message: true })) }),
     })),
   });
 });
@@ -286,6 +306,7 @@ export type WorkflowRunExecutionSeedV1 = z.infer<typeof WorkflowRunExecutionSeed
 const workflowRunSealedTeam = () => z.optional(z.string().check(z.minLength(1)));
 
 const workflowMaterializationFields = () => ({
+  testSelection: z.optional(WorkflowAcceptedTestSelectionV1Schema),
   triggerEventValues: z.optional(WorkflowTriggerEventValuesV1Schema),
   approvedOperation: z.optional(WorkflowApprovedOperationV1Schema),
   targetSessionIds: WorkflowAcceptedTargetSessionIdsV1Schema,
@@ -293,6 +314,7 @@ const workflowMaterializationFields = () => ({
   startedBy: WorkflowRunStartedByV1Schema,
   visibleTeamId: workflowRunSealedTeam(),
   workDepth: z.number().check(z.int(), z.nonnegative(), z.int()),
+  workCapacityShareV1: z.optional(z.number().check(z.int(), z.nonnegative())),
   roleOverrides: z.optional(WorkflowRoleOverridesV1Schema),
   authoredDefinition: WorkflowDefinitionV1Schema,
   materializedLeaves: z.array(WorkflowMaterializedLeafV1Schema),
@@ -308,6 +330,12 @@ export const WorkflowAcceptedOriginV1Schema = lazyZodSchema(() => z.strictObject
   originSessionId: zMini.optional(preservedBoundedNfcString(191, 'Session ids')),
   discussion: z.optional(WorkflowDiscussionOriginV1Schema),
   actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
+  /** The Review owner started this round with the accepted Workflow inputs. */
+  reviewRoundAdmitted: z.optional(z.literal(true)),
+  /** A continued Improve Run corrects the settled Review of this admitted source Run. */
+  reviewImproveSource: z.optional(z.strictObject({ runId: WorkflowRunIdV1Schema, reviewId: z.string().check(z.minLength(1)) })),
+  /** Root correction leaves in the host-generated Improve Workflow. */
+  reviewCorrectionStepIds: z.optional(z.array(WorkflowBlockIdSchema)),
   /** Authenticated direct starter; a participant supplies its real persona later. */
   authenticatedStarterV1: z.optional(z.strictObject({
     requestRef: ActionRequestAttributionV1Schema.shape.requestRef,
@@ -327,6 +355,7 @@ export const WorkflowAcceptedOriginV1Schema = lazyZodSchema(() => z.strictObject
     surface: z.optional(z.keyof(ActionSurfaceSchema)),
     authority: ActionRequiredAuthoritySchema,
     actionsSettings: z.optional(ActionsSettingsV1Schema),
+    pressedWorkflowApprovalProfiles: z.optional(z.array(SessionApprovalProfilePolicyV1Schema)),
     approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
     approvalProfileSource: z.optional(WorkflowApprovalProfileSourceV1Schema),
     approvalProfileTeamOrGroupDerived: z.optional(z.boolean()),
@@ -490,13 +519,14 @@ export function deriveWorkflowAcceptedPermissionCeilingV1(
 export const WorkflowAcceptedInlineSourceV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('inline'),
   sourceArtifactId: zMini.optional(WorkflowDefinitionIdV1Schema),
-  /** Who last saved the Workflow this draft was opened from. The draft itself is its starter's own request. */
+  /** Saver of a source Workflow, or null when source ownership did not qualify at admission.
+   * An inline draft without source provenance is its starter's own request. */
   sourceSavedBy: zMini.optional(zMini.nullable(WorkflowDefinitionSavedByV1Schema)),
 }));
 
 export const WorkflowAcceptedDirectSourceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   WorkflowAcceptedInlineSourceV1Schema,
-  z.strictObject({ kind: z.literal('repo'), workflow: WorkflowRepositoryRefV1Schema, digest: WorkflowRepositoryDigestV1Schema }),
+  WorkflowAcceptedRepositorySourceV1Schema,
   z.strictObject({
     kind: z.literal('saved'),
     definitionId: WorkflowDefinitionIdV1Schema,

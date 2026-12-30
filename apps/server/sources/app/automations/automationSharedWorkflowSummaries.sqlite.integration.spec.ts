@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { automationPullRequestWatchDeadlineId } from './automationPullRequestWatch';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER,
@@ -18,7 +19,7 @@ import { registerAutomationV3Routes } from '@/app/api/routes/automations/registe
 import { inTx } from '@/storage/inTx';
 import { getWorkflowPublicationAudienceInTx } from '@/app/workflows/workflowPublicationAudience';
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
-import { createAutomation, markAutomationChangedTx } from './automationCrudService';
+import { createAutomation, getAutomation, markAutomationChangedTx } from './automationCrudService';
 import { readAutomationActionIndex } from './automationSharedWorkflowSummaries';
 import { applyAutomationRunTerminalEffectsTx } from './automationRunSucceeded';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
@@ -27,6 +28,7 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { removeArtifactAccessGrantInTx, setArtifactAccessGrantInTx } from '@/app/artifacts/artifactAccessService';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
+import { runAutomationScheduleWorkerPass } from './automationScheduleWorker';
 
 function createActionTriggerRow(input: Readonly<{ automationId: string; triggerId: string;
     subject?: { kind: 'machine'; serverId: string; machineId: string } }>) {
@@ -87,6 +89,35 @@ describe('Team workflow schedule summaries', () => {
         } finally {
             await app.close();
         }
+    });
+
+    it('omits a private PR deadline from the public Session attachment page', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(),
+            metadata: '{}', encryptionMode: 'plain', currentStorageState: 'hosted' } });
+        const serverId = await getOrCreateServerIdentityId();
+        const automationId = randomUUID();
+        const triggerId = AutomationTriggerIdSchema.parse('watch-' + randomUUID());
+        const scheduledAt = new Date(Date.now() + 60_000);
+        await db.automation.create({ data: { id: automationId, accountId: owner.id, scopeSessionId: session.id,
+            name: 'Watch a pull request', enabled: true, templateVersion: 1, templateCiphertext: '{}',
+            triggers: { create: [
+                { id: triggerId, kind: 'ciFailed', enabled: true, sourceSessionId: session.id,
+                    definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+                        binding: { v: 1, automationId, triggerId, triggerRevision: 0, triggerKind: 'ciFailed' },
+                        definition: { kind: 'ciFailed', pullRequest: { repository: 'acme/widgets', number: 42 } } })) },
+                { id: automationPullRequestWatchDeadlineId(triggerId), kind: 'schedule', enabled: true, scheduleKind: 'once',
+                    scheduledAt, nextRunAt: scheduledAt, remainingOccurrences: 1 },
+            ] } } });
+        const app = createAuthenticatedTestApp();
+        try {
+            registerAutomationV3Routes(app);
+            const response = await app.inject({ method: 'POST', url: '/v3/automations/query',
+                headers: { 'x-test-user-id': owner.id },
+                payload: { subject: { kind: 'session', serverId, sessionId: session.id }, limit: 1 } });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ attached: [{ automationId, triggerId }], nextCursor: null });
+        } finally { await app.close(); }
     });
 
     it('lists the configured Backup stream directly on its Environment and as context on the Machine', async () => {
@@ -343,12 +374,71 @@ describe('Team workflow schedule summaries', () => {
                 { workflowDefinitionId: artifact.id, nextRunAt: nextRunAt.getTime() + 60_000,
                     triggers: [{ triggerId: sharedTrigger.id, nextRunAt: nextRunAt.getTime() + 60_000 }] },
             ]);
+            const newViewer = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const newTeam = await db.team.create({ data: { name: 'Destination Team' } });
+            await db.teamMembership.create({ data: { teamId: newTeam.id, accountId: newViewer.id, role: 'member' } });
+            await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: artifact.id,
+                teamId: newTeam.id, accessLevel: 'edit', createdByAccountId: owner.id } });
+            const previous = await getAutomation({ accountId: owner.id, automationId: shared.id });
+            if (!previous) throw new Error('Expected the source schedule');
+            const templateCiphertext = JSON.stringify({ ...JSON.parse(previous.templateCiphertext), visibleTeamId: newTeam.id });
+            await inTx(async tx => {
+                await tx.automation.update({ where: { id: shared.id }, data: { templateCiphertext } });
+                const current = { ...previous, templateCiphertext };
+                await markAutomationChangedTx(tx, { accountId: owner.id, automationId: shared.id,
+                    publication: { previous, current } });
+            });
+            expect((await query(viewer.id)).json().sharedWorkflowSummaries ?? []).toEqual([]);
+            expect((await query(newViewer.id)).json().sharedWorkflowSummaries).toMatchObject([
+                { workflowDefinitionId: artifact.id, triggers: [{ triggerId: sharedTrigger.id }] },
+            ]);
+            const selectWake = (accountId: string) => db.accountChange.findFirstOrThrow({
+                where: { accountId, kind: 'artifact', entityId: artifact.id },
+            });
+            expect(await selectWake(newViewer.id)).toHaveProperty('entityId', artifact.id);
+            expect((await selectWake(viewer.id)).cursor).toBeGreaterThan(advancedWake.cursor);
+            await db.automation.update({ where: { id: shared.id }, data: { templateCiphertext: previous.templateCiphertext } });
             await db.teamMembership.update({ where: { id: member.id }, data: { status: 'suspended' } });
             expect((await query(viewer.id)).json().sharedWorkflowSummaries ?? []).toEqual([]);
             await db.teamMembership.update({ where: { id: member.id }, data: { status: 'active' } });
             await db.artifactGrant.delete({ where: { principalKind: 'team', artifactId_teamId: { artifactId: artifact.id, teamId: team.id } } });
             expect((await query(viewer.id)).json().sharedWorkflowSummaries ?? []).toEqual([]);
         } finally { await app.close(); }
+    });
+
+    it('publishes the source and destination Workflow scopes to their own Action-index readers on retarget', async () => {
+        const [owner, oldOnly, newOnly, both] = await Promise.all([0, 1, 2, 3].map(() =>
+            db.account.create({ data: { encryptionMode: 'plain' } })));
+        const oldWorkflowId = randomUUID();
+        const newWorkflowId = randomUUID();
+        for (const [id, readers] of [[oldWorkflowId, [oldOnly!, both!]], [newWorkflowId, [newOnly!, both!]]] as const) {
+            await db.artifact.create({ data: { id, accountId: owner!.id,
+                header: Buffer.from(encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1' }), 'base64'),
+                body: Buffer.from(encodePlainArtifactStoredContent({}), 'base64'),
+                dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64') } });
+            await db.artifactGrant.createMany({ data: readers.map(reader => ({ principalKind: 'account', artifactId: id,
+                accountId: reader.id, accessLevel: 'view', createdByAccountId: owner!.id })) });
+        }
+        const automationId = randomUUID();
+        const subject = { kind: 'machine' as const, serverId: await getOrCreateServerIdentityId(), machineId: randomUUID() };
+        await db.automation.create({ data: { id: automationId, accountId: owner!.id, workflowDefinitionId: oldWorkflowId,
+            name: 'Retarget a shared Action', templateCiphertext: 'opaque', templateVersion: 1,
+            triggers: { create: createActionTriggerRow({ automationId, triggerId: randomUUID(), subject }) } } });
+        const previous = await getAutomation({ accountId: owner!.id, automationId });
+        if (!previous) throw new Error('Expected the source Automation');
+        await inTx(async tx => {
+            await tx.automation.update({ where: { id: automationId }, data: { workflowDefinitionId: newWorkflowId } });
+            await markAutomationChangedTx(tx, { accountId: owner!.id, automationId,
+                publication: { previous, current: { ...previous, workflowDefinitionId: newWorkflowId } } });
+        });
+        const scopesFor = async (accountId: string) => (await db.accountChange.findMany({
+            where: { accountId, kind: 'artifact' }, select: { entityId: true },
+        })).map(row => row.entityId).sort();
+        expect(await scopesFor(oldOnly!.id)).toEqual([oldWorkflowId]);
+        expect(await scopesFor(newOnly!.id)).toEqual([newWorkflowId]);
+        expect(await scopesFor(both!.id)).toEqual([oldWorkflowId, newWorkflowId].sort());
+        expect((await readAutomationActionIndex({ accountId: oldOnly!.id,
+            selection: { automationIds: [], workflowDefinitionIds: [oldWorkflowId] } })).rows).toEqual([]);
     });
 
     it('reads Action index seed and selected scopes with coalesced trigger/Artifact queries and zero unauthorized Automation rows', async () => {
@@ -423,6 +513,29 @@ describe('Team workflow schedule summaries', () => {
         expect(selected.index.rows.map(row => row.automationId).sort()).toEqual([consentId, ownId, sharedId].sort());
         expect(selected.calls.filter(c => c.model === 'Artifact' && c.action === 'findMany').length).toBeLessThanOrEqual(1);
         expect(selected.selectedWorkflows).toEqual(new Set([visibleWorkflowId]));
+    });
+
+    it('arms a PR watch deadline on the initial scoped Automation write', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(),
+            metadata: '{}', encryptionMode: 'plain', currentStorageState: 'hosted' } });
+        const machine = await db.machine.create({ data: { accountId: owner.id, id: randomUUID(), metadata: '{}' } });
+        const automationId = randomUUID();
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const deadline = new Date(Date.now() + 60_000);
+        const saved = await createAutomation({ accountId: owner.id, input: { automationId, scopeSessionId: session.id,
+            name: 'Watch a pull request', enabled: true,
+            executionRecipe: createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/repo',
+                prompt: 'Review the pull request', conversation: { kind: 'origin_session' } }),
+            assignments: [{ machineId: machine.id, enabled: true }],
+            triggers: [{ triggerId, trigger: { kind: 'ciFailed', enabled: true, pullRequest: { repository: 'acme/widgets', number: 42 },
+                deadline: { kind: 'once', scheduledAt: deadline.getTime() } } }],
+        } });
+        expect(saved.triggers).toMatchObject([{ id: triggerId,
+            watchDeadline: { scheduledAt: deadline, nextRunAt: deadline, remainingOccurrences: 1 } }]);
+        await runAutomationScheduleWorkerPass({ now: deadline });
+        await runAutomationScheduleWorkerPass({ now: deadline });
+        expect(await db.automationRun.count({ where: { automationId, causeTriggerKind: 'schedule', causeScheduledFor: deadline } })).toBe(1);
     });
 
     it('lists own and Team-owned Workflows together, and the Team-owned one only for its Team', async () => {

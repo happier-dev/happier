@@ -31,7 +31,7 @@ import type {
 import { TeamCredentialRecipientQuotaRows } from '@/components/settings/teams/credentials/TeamCredentialRecipientQuotaRows';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { ProviderErrorItems } from '@/components/settings/providers/ProviderErrorItems';
-import { presentProviderError } from '@/providers/connection/errorPresentation';
+import { isProviderRequesterSettingsWithheld, presentProviderError } from '@/providers/connection/errorPresentation';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import type { ProviderPendingApproval } from '@/providers/actions/useProviderActionClient';
@@ -52,6 +52,11 @@ import type {
     SessionConfigOptionValueId,
 } from '@/sync/domains/sessionControl/configOptionsControl';
 import { computeAcpConfigOptionControlsForProvider } from '@/sync/domains/sessionControl/configOptionsControl';
+import {
+    buildExtendedContextModelControl,
+    EXTENDED_CONTEXT_MODEL_TOGGLE_OPTION_ID,
+    resolveExtendedContextModelIdForToggle,
+} from '@/sync/domains/models/extendedContextModelControl';
 import type { SelectionListHeightBehavior } from '@/components/ui/selectionList';
 import { t } from '@/text';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
@@ -59,13 +64,14 @@ import { foldUnavailableRows } from '@/components/sessions/pickers/foldUnavailab
 import type { ProviderModelSelectionPurpose } from '@/providers/models/presentProviderModelRow';
 import {
     buildSessionModelPickerSections,
+    findConnectedAccountModelPickerOption,
+    findProviderExtendedContextModelRow,
     findSessionModelProjectionRow,
     resolveSessionModelSourceDescriptor,
     isSessionModelGatewaySlotSection,
     oneEndpointPerConnectedAccountModel,
     sessionModelConnectionTitle,
     sessionModelGroupsOfSameAccount,
-    type ConnectedAccountTitle,
     withSessionModelSourceSuffixes,
     type SessionModelPickerOption,
     type SessionModelPickerSection,
@@ -73,7 +79,7 @@ import {
     type SessionModelProjectionGroup,
     type SessionNativeModelOption,
 } from './buildSessionModelPickerSections';
-import { useGatewaySlotTitle } from './useGatewaySlotTitle';
+import { connectedAccountModelTargetKey, useConnectedAccountModelSourceTitle, useGatewaySlotTitle } from './useGatewaySlotTitle';
 import { openAddProviderForPicker, useAddProviderTargetForPicker } from './openAddProviderForPicker';
 import { useObservedAgentNeedsSignIn } from '@/agents/machineAgents/useObservedAgentNeedsSignIn';
 import { useKeepShownModelPickerRows, useNativeModelsWhileCatalogAnswers } from './keepShownModelPickerRows';
@@ -89,7 +95,7 @@ import type { SelectionListKeyboardHint, SelectionListQuickActionShortcut } from
 import { resolveModModifier } from '@/keyboard/bindings';
 import { resolveKeyboardPlatform } from '@/keyboard/runtime';
 import { useInlineLevelFocusReturn } from '@/keyboard/focusReturn';
-import { providerConnectionDetailRoute } from '@/components/settings/providers/collection/providerCollectionModel';
+import { providerConnectionDetailRoute, providerConnectionRouteTargetForAddress } from '@/components/settings/providers/collection/providerCollectionModel';
 import {
     SessionModelHiddenSources,
     type SessionModelBrowseScope,
@@ -159,7 +165,9 @@ function splitCombinedProjectionGroups(
     groups: readonly SessionModelProjectionGroup[],
     combinedProjection: DaemonProviderCombinedModelProjectionV1 | undefined,
 ) {
-    const savedGroupCount = combinedProjection?.savedConnections.status === 'success'
+    // While the combined read is pending, only completed saved sources supply rows.
+    if (!combinedProjection) return { savedGroups: groups, managedGroups: EMPTY_PROJECTION_GROUPS };
+    const savedGroupCount = combinedProjection.savedConnections.status === 'success'
         ? combinedProjection.savedConnections.groupCount
         : 0;
     return {
@@ -214,6 +222,7 @@ export type SessionModelPickerProps = Readonly<{
     selectedAttribution?: string | null;
     reportedModel?: Readonly<{
         ref: NonNullable<SessionModelPickerOptionValue>;
+        connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
         label?: string;
         status: ReportedModelStatus;
     }> | null;
@@ -349,10 +358,10 @@ function SessionAccountModelPickerSourceRead({ picker, accountSources, sourceBro
         ...(picker.selected && !('source' in picker.selected) ? { currentSelection: picker.selected } : {}) });
     if (projection.status === 'disabled') return <SessionModelPickerContent {...picker} />;
     return <SessionAccountModelPickerContent picker={picker}
-        accountGroups={projection.data?.groups ?? EMPTY_PROJECTION_GROUPS}
+        accountGroups={projection.shownData?.groups ?? EMPTY_PROJECTION_GROUPS}
         accountStatus={projection.status}
         accountError={projection.error}
-        accountFailures={projection.data?.refreshFailures}
+        accountFailures={projection.refreshFailures}
         accountRefresh={projection.refresh}
         accountLoading={projection.loading}
         accountApproval={projection.pendingApproval} />;
@@ -402,7 +411,7 @@ function SessionAccountModelPickerContent({ picker, accountGroups, accountStatus
         providerProjectionResolving={picker.providerProjectionResolving || accountStatus === 'pending'}
         projectionErrors={projectionErrors}
         projectionFailures={projectionFailures}
-        retryProjection={accountError && accountRefresh ? accountRefresh : picker.retryProjection}
+        retryProjection={(accountError || accountFailures?.length) && accountRefresh ? accountRefresh : picker.retryProjection}
         projectionApproval={accountApproval ?? picker.projectionApproval}
         probe={probe} />;
 }
@@ -486,17 +495,21 @@ function SessionModelPickerContent(input: SessionModelPickerRenderProps) {
             scope={browseScope} onExit={exitBrowse} attachEntry={attachEntry} />;
     }
     // Provider discovery is a separate catalog from the authored native probe. Its failures
-    // describe the selected Provider (or an empty picker), never the selected native catalog.
-    // Browsing a source above retains that source's own projection and recovery.
+    // describe the selected Provider (or an empty picker). A saved Provider that's off on
+    // this computer still has a named recovery while the Agent's own models are shown.
     const nativeCatalogSelected = !(props.selected && isSessionModelRefSourceBound(props.selected))
         && !props.selectedTeamCredentialModel
         && (Boolean(props.selected) || props.nativeModels.some((model) => model.value !== 'default'));
     const nativeCatalogReady = nativeCatalogSelected && !props.probe?.failed
         && props.nativeModels.some((model) => model.value !== 'default');
     return <SessionModelPickerPane {...props}
-        projectionError={nativeCatalogSelected && (props.projectionError?.connectionId || nativeCatalogReady)
+        projectionError={nativeCatalogSelected && !isProviderRequesterSettingsWithheld(props.projectionError)
+            && (props.projectionError?.connectionId || nativeCatalogReady)
             ? null : props.projectionError}
-        projectionFailures={nativeCatalogSelected ? undefined : props.projectionFailures}
+        projectionFailures={nativeCatalogSelected
+            ? props.projectionFailures?.filter(({ error }) => error.connectedAccountTarget !== undefined
+                || error.code === 'provider_not_enabled_on_machine' || isProviderRequesterSettingsWithheld(error))
+            : props.projectionFailures}
         onBrowseSource={props.sourceBrowse ? openHiddenSource : undefined}
         onAddProvider={addTarget ? addProvider : undefined}
         focusOrigin={focusOriginId === null ? undefined : { connectionId: focusOriginId, attachOrigin }} />;
@@ -677,10 +690,19 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
 }>) {
     const { declarationContext } = props;
     const router = useRouter();
+    const extendedContextRow = React.useMemo(() => props.selectedTeamCredentialModel
+        || (props.providerProtocols && !props.providerProtocols.includes('anthropic'))
+        ? null : findProviderExtendedContextModelRow(props.providerGroups, props.selected),
+    [props.providerGroups, props.providerProtocols, props.selected, props.selectedTeamCredentialModel]);
+    const selectedCatalogModel = extendedContextRow?.ref ?? props.selected;
+    const extendedContextModel = React.useMemo(() => extendedContextRow ? {
+        value: extendedContextRow.descriptor.id,
+        extendedContextModelId: extendedContextRow.descriptor.extendedContextModelId,
+    } : null, [extendedContextRow]);
     const selectedOptionControls = React.useMemo(() => {
         const selected = props.selectedTeamCredentialModel ?? props.selected;
         if (!selected) return undefined;
-        const descriptor = resolveSessionModelSourceDescriptor({
+        const descriptor = extendedContextRow?.descriptor ?? resolveSessionModelSourceDescriptor({
             selected, providerGroups: props.providerGroups, teamCredentialResources: props.teamCredentialResources,
             connectedAccountBinding: props.selectedConnectedAccountBinding,
         });
@@ -691,14 +713,18 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         }
         // A surface must supply editable intent before these declaration-only
         // controls can reflect changes. Runtime native controls retain their own state above.
-        if (!props.onSelectOptionControlValue || props.modelOptionOverrides === undefined) return undefined;
-        return computeAcpConfigOptionControlsForProvider({
-            providerId: props.agentTargetKey,
-            configOptions: descriptor?.modelOptions,
-            overrides: Object.fromEntries(Object.entries(props.modelOptionOverrides ?? {})
-                .map(([id, value]) => [id, { value }])),
-        }) ?? undefined;
-    }, [props.agentTargetKey, props.modelOptionOverrides, props.onSelectOptionControlValue,
+        const declared = props.onSelectOptionControlValue && props.modelOptionOverrides !== undefined
+            ? computeAcpConfigOptionControlsForProvider({
+                providerId: props.agentTargetKey,
+                configOptions: descriptor?.modelOptions,
+                modelScope: { modelId: selected.modelId },
+                overrides: Object.fromEntries(Object.entries(props.modelOptionOverrides ?? {})
+                    .map(([id, value]) => [id, { value }])),
+            }) ?? undefined
+            : undefined;
+        const extendedContext = buildExtendedContextModelControl({ model: extendedContextModel, effectiveModelId: selected.modelId });
+        return extendedContext ? [extendedContext, ...(declared ?? [])] : declared;
+    }, [extendedContextModel, extendedContextRow, props.agentTargetKey, props.modelOptionOverrides, props.onSelectOptionControlValue,
         props.providerGroups, props.selected, props.selectedConnectedAccountBinding, props.selectedOptionControls,
         props.selectedTeamCredentialModel, props.teamCredentialResources]);
     const sourceUsageApprovalHref = props.sourceUsage?.pendingApproval?.href ?? null;
@@ -712,13 +738,15 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     const hostNativeSourceLabel = React.useContext(SessionModelNativeSourceLabelContext);
     const hostApplyTiming = React.useContext(SessionModelApplyTimingContext);
     const nativeSourceLabel = props.nativeSourceLabel ?? hostNativeSourceLabel;
-    const connectedAccountGroups = React.useMemo(() => {
-        const connected = props.providerGroups.filter(group => group.connectedAccountTarget !== undefined);
-        return connected.length > 0 ? connected : EMPTY_PROJECTION_GROUPS;
-    }, [props.providerGroups]);
-    const connectedAccountSlotTitle = useGatewaySlotTitle(connectedAccountGroups, props.sourceBrowse?.serverId ?? null);
-    const connectedAccountTitle = React.useCallback<ConnectedAccountTitle>(group => group.connectedAccountTarget
-        ? connectedAccountSlotTitle?.({ target: group.connectedAccountTarget }) ?? null : null, [connectedAccountSlotTitle]);
+    const additionalAccountTargets = React.useMemo(() => [
+        ...(props.favoriteEntries ?? []).flatMap(entry => entry.connectedAccountBinding
+            ? [entry.connectedAccountBinding.target] : []),
+        ...(props.projectionFailures ?? []).flatMap(({ error }) => error.connectedAccountTarget
+            ? [error.connectedAccountTarget] : []),
+    ], [props.favoriteEntries, props.projectionFailures]);
+    const { groupTitle: connectedAccountTitle, slotTitle: connectedAccountSlotTitle, unavailableReason: connectedAccountUnavailableReason } = useConnectedAccountModelSourceTitle(
+        props.providerGroups, props.sourceBrowse?.serverId ?? null, additionalAccountTargets,
+    );
     const listedGroups = React.useMemo(() => oneEndpointPerConnectedAccountModel(props.providerGroups, {
         providerProtocols: props.providerProtocols,
         keptKeys: new Set([
@@ -743,7 +771,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         providerProtocols: props.providerProtocols,
         hiddenNativeModelKeys: props.hiddenNativeModelKeys ?? new Set<string>(),
         providerProjectionAuthoritative: props.providerProjectionAuthoritative,
-        selected: props.selected,
+        selected: selectedCatalogModel,
         allowAutomatic: props.allowAutomatic,
         clearOption: props.clearOption,
         selectedTeamCredentialModel: props.selectedTeamCredentialModel ?? undefined,
@@ -779,7 +807,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         listedGroups,
         props.providerProtocols,
         props.providerProjectionAuthoritative,
-        props.selected,
+        selectedCatalogModel,
         props.selectedTeamCredentialModel,
         props.teamCredentialResources,
         props.teamCredentialUsePrimaryTeamId,
@@ -796,10 +824,15 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             return { sections: baseSections, label: null };
         }
         const reportedKey = sessionModelSelectionKey(reportedModel.ref);
-        const reportedOption = baseSections
-            .flatMap((section) => section.options)
-            .find((option) => sessionModelSelectionKey(option.value) === reportedKey);
-        const label = reportedOption?.label ?? reportedModel.label ?? reportedModel.ref.modelId;
+        const options = baseSections.flatMap((section) => section.options);
+        const sameModel = (option: SessionModelPickerOption) => sessionModelSelectionKey(option.value) === reportedKey;
+        const isConnectedAccount = 'source' in reportedModel.ref && reportedModel.ref.source === 'connected_account';
+        const binding = reportedModel.connectedAccountBinding;
+        const reportedOption = isConnectedAccount
+            ? binding && options.find((option) => sameModel(option) && option.connectedAccountGroup
+                && findSessionModelProjectionRow([option.connectedAccountGroup], reportedKey, binding))
+            : undefined;
+        const label = reportedOption?.label ?? options.find(sameModel)?.label ?? reportedModel.label ?? reportedModel.ref.modelId;
         const summary = reportedModelSummary(reportedModel.status, label);
         // One mark per state (lab A2 review 4): the check marks the choice; "Running" lives in the header line
         // only. The running row still says so to assistive tech.
@@ -808,7 +841,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             sections: baseSections.map((section) => ({
                 ...section,
                 options: section.options.map((option) => (
-                    sessionModelSelectionKey(option.value) === reportedKey
+                    (isConnectedAccount ? option === reportedOption : sameModel(option))
                         ? { ...option, accessibilityLabel: `${option.accessibilityLabel ?? option.label}. ${summary}` }
                         : option
                 )),
@@ -839,8 +872,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             const key = favoriteModelPickerKey(value);
             const binding = entry.connectedAccountBinding;
             const projected = binding
-                ? projectedOptions.find(option => option.connectedAccountGroup && favoriteModelPickerKey(option.value) === key
-                    && findSessionModelProjectionRow([option.connectedAccountGroup], sessionModelSelectionKey(value), binding))
+                ? findConnectedAccountModelPickerOption(projectedOptions, value, binding)
                 : optionByKey.get(key);
             // An unbound favorite cannot replace rows from different Accounts or Pools.
             if (projected === null || favoriteKeys.has(key)) return [];
@@ -855,7 +887,8 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
                 ...(projected.standaloneDescription ? { description: projected.standaloneDescription } : {}) }];
             const unavailableReason = 'source' in entry.ref && entry.ref.source === 'team_resource'
                 ? retainedTeamModelUnavailableReason(entry.ref, props)
-                : undefined;
+                : binding ? connectedAccountUnavailableReason(binding.target) : undefined;
+            const sourceLabel = binding ? connectedAccountSlotTitle?.({ target: binding.target }) : entry.sourceLabel;
             return [{
                 ...saved,
                 ...(effort ? { labelSuffix: effort } : {}),
@@ -866,7 +899,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
                 accessibilityLabel: joinHappierFacts(entry.accessibilityLabel ?? entry.label ?? entry.ref.modelId, unavailableReason),
                 disabled: true,
                 // Its saved source still tells same-model rows apart; the shared suffix owner says "via <source>".
-                ...(entry.sourceLabel ? { source: { label: entry.sourceLabel, native: false } } : {}),
+                ...(sourceLabel ? { source: { label: sourceLabel, native: false } } : {}),
             }];
         });
         return [
@@ -882,7 +915,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
                 return options.length > 0 ? [{ ...section, options }] : [];
             }),
         ];
-    }, [props.favoriteEntries, props.teamCredentialResources, props.teamCredentialResourceStatusByKey, props.teamCredentialCatalogCondition, reportedModelPresentation.sections]);
+    }, [connectedAccountSlotTitle, connectedAccountUnavailableReason, props.favoriteEntries, props.teamCredentialResources, props.teamCredentialResourceStatusByKey, props.teamCredentialCatalogCondition, reportedModelPresentation.sections]);
     // "Built-in" only tells the agent's own models apart from provider and team groups; over the
     // only group it is noise (0.2 had none). A selected account/pool is identity and stays visible.
     // Browsing one source, the scope bar already names it, so
@@ -890,9 +923,9 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     // the list is.
     const browsing = props.scope !== undefined;
     // With no preference-clear row, the ordinary Session picker still displays null as Automatic.
-    const selectedValue = React.useMemo(() => props.selectedTeamCredentialModel ?? props.selected
+    const selectedValue = React.useMemo(() => props.selectedTeamCredentialModel ?? selectedCatalogModel
         ?? (props.clearOption ? null : { agentTargetKey: props.agentTargetKey, providerConnectionId: null, modelId: 'default' }),
-    [props.agentTargetKey, props.clearOption, props.selected, props.selectedTeamCredentialModel]);
+    [props.agentTargetKey, props.clearOption, selectedCatalogModel, props.selectedTeamCredentialModel]);
     const selectedKey = sessionModelSelectionKey(selectedValue);
     const labeledSections = React.useMemo((): ReadonlyArray<SessionModelPickerSection> => {
         // What can run reads first; every model that can't sits in one "Unavailable (n)" group last, each
@@ -910,10 +943,12 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             title: t('common.unavailable'),
             present: (option, _section, sharedReason) => ({
                 ...option,
-                description: sharedReason
-                    ? option.source?.label
-                    : joinHappierFacts(option.source?.label, option.unavailableReason) || option.description,
-                descriptionLines: undefined,
+                description: option.unavailableDetail
+                    ? joinHappierFacts(option.source?.label, option.unavailableDetail)
+                    : sharedReason ? option.source?.label
+                        : joinHappierFacts(option.source?.label, option.unavailableReason) || option.description,
+                // Why it can't be chosen here is the point of the row, also on a phone.
+                descriptionLines: option.refusedHere || option.unavailableDetail ? 0 : undefined,
                 ...(option.source ? { source: { ...option.source, inDescription: true } } : {}),
             }),
         });
@@ -1036,6 +1071,14 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         }
         return props.onSelect(!props.clearOption && ref && isNativeAutomaticModelSelectionInputV1(ref) ? null : ref);
     }, [props.clearOption, props.onSelect, props.onSelectTeamCredentialModel, props.providerGroups, readConnectedAccountBinding]);
+    const selectOptionControlValue = useEventCallback((id: string, value: SessionConfigOptionValueId) => {
+        if (id === EXTENDED_CONTEXT_MODEL_TOGGLE_OPTION_ID && extendedContextModel && props.selected) {
+            const modelId = resolveExtendedContextModelIdForToggle({ model: extendedContextModel, enabled: value === 'true' });
+            if (modelId) void commitSelection({ ...props.selected, modelId });
+            return;
+        }
+        props.onSelectOptionControlValue?.(id, value);
+    });
     const selectOption = useEventCallback((option: SessionModelPickerOption) => {
         const { value, connectedAccountGroup, savedConnectedAccountFavorite } = option;
         if (option.disabled) return;
@@ -1084,7 +1127,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         }));
     }, [presentedSections, selectOption]);
     const boundFavorites = React.useMemo(() => new Map(props.favoriteEntries?.flatMap(entry => entry.connectedAccountBinding
-        ? [[entry.key, entry.connectedAccountBinding] as const] : [])), [props.favoriteEntries]);
+        ? [[favoriteModelPickerKey(sessionModelPickerValueFromRef(entry.ref)), entry.connectedAccountBinding] as const] : [])), [props.favoriteEntries]);
     const favoriteOptions = React.useMemo<OptionPickerFavoriteOptions<SessionModelPickerOptionValue> | undefined>(() => {
         if (!props.favoriteKeys || !props.onToggleFavorite) return undefined;
         const favorites = props.favoriteKeys;
@@ -1185,6 +1228,10 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         }] : []),
         { id: 'close', label: 'esc', description: t('commandPalette.hints.close') },
     ], [bindsFavoriteDigits]);
+    const openProviderConnection = useEventCallback((connectionId: string) => {
+        router.pushRetainingCurrent(providerConnectionDetailRoute(connectionId,
+            providerConnectionRouteTargetForAddress(props.sourceBrowse)) as never);
+    });
     const pickSource = useEventCallback((source: SessionModelPickerSource, label: string) => {
         const option = source.state === 'ready'
             ? source.options.find(candidate => candidate.disabled !== true && candidate.availability !== 'unavailable')
@@ -1196,7 +1243,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             props.onBrowseSource({ connectionId: source.providerConnectionId, label });
             return;
         }
-        router.pushRetainingCurrent(providerConnectionDetailRoute(source.providerConnectionId) as never);
+        openProviderConnection(source.providerConnectionId);
     });
     const updateFavoriteEffort = useEventCallback((ref: PersonalSessionModelRef, effort: string) => {
         props.onUpdateFavoriteModelReasoningEffort?.(ref, effort);
@@ -1329,9 +1376,11 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     // them all; a recovery that opens one source keeps that source's own line.
     const sourceFailureLines: { key: string; error: ProviderErrorV1; subjects: string[] }[] = [];
     for (const failure of discoveryFailures) {
-        const subject = failureSubject(failure.connectionId);
+        const target = failure.error.connectedAccountTarget;
+        const subject = target ? connectedAccountSlotTitle?.({ target }) : failureSubject(failure.connectionId);
         const sharedRecovery = failure.error.action === 'retry' || failure.error.action === 'restart_probe';
-        const key = sharedRecovery ? `${failure.error.code}:${failure.error.action}` : `source:${failure.connectionId ?? ''}:${failure.error.code}`;
+        const sourceKey = target ? connectedAccountModelTargetKey(target) : failure.connectionId ?? '';
+        const key = sharedRecovery ? `${failure.error.code}:${failure.error.action}` : `source:${sourceKey}:${failure.error.code}`;
         const line = sourceFailureLines.find((candidate) => candidate.key === key);
         if (line) { if (subject && !line.subjects.includes(subject)) line.subjects.push(subject); }
         else sourceFailureLines.push({ key, error: failure.error, subjects: subject ? [subject] : [] });
@@ -1423,7 +1472,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             // Keep the handler stable even when a source declares no controls:
             // it owns the popup's ARIA pattern, independently of the selected row.
             selectedOptionControls={selectedOptionControls}
-            onSelectOptionControlValue={props.onSelectOptionControlValue}
+            onSelectOptionControlValue={extendedContextModel ? selectOptionControlValue : props.onSelectOptionControlValue}
             selectedOptionBand={selectedOptionBand}
             summary={reportedModelPresentation.label
                 || props.mixedSelection
@@ -1462,9 +1511,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
                         <SessionModelSourceUsage
                             usage={props.sourceUsage}
                             onOpenApproval={sourceUsageApprovalOpen}
-                            onOpenConnection={() => router.pushRetainingCurrent(
-                                providerConnectionDetailRoute(props.scope!.scope.connectionId!) as never,
-                            )}
+                            onOpenConnection={() => openProviderConnection(props.scope!.scope.connectionId!)}
                         />
                     ) : null}
                 </>
@@ -1493,7 +1540,8 @@ function SessionModelBandSourceUsage(props: Readonly<{
     const openApproval = React.useMemo(() => approvalHref
         ? () => router.pushRetainingCurrent(approvalHref as never) : null, [approvalHref, router]);
     const openConnection = React.useCallback(() => router.pushRetainingCurrent(
-        providerConnectionDetailRoute(props.connectionId) as never), [props.connectionId, router]);
+        providerConnectionDetailRoute(props.connectionId, providerConnectionRouteTargetForAddress(props.sourceBrowse)) as never),
+    [props.connectionId, props.sourceBrowse, router]);
     return <SessionModelSourceUsage usage={usage} onOpenApproval={openApproval} onOpenConnection={openConnection}
         comparisonLabel={props.comparisonLabel} />;
 }

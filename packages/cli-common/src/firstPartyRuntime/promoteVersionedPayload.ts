@@ -47,6 +47,7 @@ export async function promoteVersionedPayloadWithoutLock(params: Readonly<{
   versionId: string;
   stagedPayloadPath: string;
   stagedPayloadAlreadyFiltered?: boolean;
+  replaceIncompleteVersion?: boolean;
   channel?: PublicReleaseRingId;
   releaseRing?: PublicReleaseRingId;
   processEnv?: NodeJS.ProcessEnv;
@@ -85,7 +86,7 @@ export async function promoteVersionedPayloadWithoutLock(params: Readonly<{
     destinationPath: versionPath,
     consumeSourcePath: true,
     sourcePathAlreadyFiltered: params.stagedPayloadAlreadyFiltered === true,
-    existingDestinationPolicy: 'require-identical',
+    existingDestinationPolicy: params.replaceIncompleteVersion ? 'replace' : 'require-identical',
     onTempReady: async (tempPath) => {
       // Acquired payloads may be read-only, including their existing ring marker.
       if (process.platform !== 'win32') await publishRuntimePayloadPermissions(tempPath);

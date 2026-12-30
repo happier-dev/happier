@@ -72,7 +72,8 @@ export type CanonicalPluginSettingsRecord = Readonly<{
 
 const modelsByService = new WeakMap<ScopedSettingsService, StablePluginSettingsModel>();
 const validatorsByModel = new WeakMap<object, ReadonlyMap<string, PluginJsonSchemaValidator>>();
-const storedValueReadersByModel = new WeakMap<object, ReadonlyMap<string, ReturnType<typeof createPluginJsonSchemaZodValueAdapter>>>();
+type StoredValueReader = ReturnType<typeof createPluginJsonSchemaZodValueAdapter>;
+const storedValueReadersByModel = new WeakMap<object, ReadonlyMap<string, () => StoredValueReader>>();
 const perActiveServerMapFieldIdsByModel = new WeakMap<object, ReadonlySet<string>>();
 
 function isValidStablePluginSettingValue(
@@ -169,11 +170,16 @@ function attachSettingsRuntimeValidators(
         field.presentation?.binding?.kind === 'perActiveServer' ? [field.presentation.binding.byServerIdSettingId] : []
     ))));
     const validators = new Map<string, PluginJsonSchemaValidator>();
-    const storedValueReaders = new Map<string, ReturnType<typeof createPluginJsonSchemaZodValueAdapter>>();
+    const storedValueReaders = new Map<string, () => StoredValueReader>();
     const admittedFields = new Map(contributions.flatMap(contribution => contribution.fields.map(field => [field.id, field] as const)));
     for (const field of model.fields) {
         validators.set(field.id, compilePluginSettingFieldSchema(admittedFields.get(field.id)!));
-        storedValueReaders.set(field.id, createStoredReadSchema(createPluginJsonSchemaZodValueAdapter(field.descriptor.schema)));
+        // Declaration and default validation are already admitted. The legacy
+        // stored-value adapter is needed only if a record supplies this field.
+        let storedValueReader: StoredValueReader | undefined;
+        storedValueReaders.set(field.id, () => storedValueReader ??= createStoredReadSchema(
+            createPluginJsonSchemaZodValueAdapter(field.descriptor.schema),
+        ));
     }
     validatorsByModel.set(model, validators);
     storedValueReadersByModel.set(model, storedValueReaders);
@@ -651,7 +657,7 @@ function visibleValues(
 }
 
 function parseReleasedValue(model: StablePluginSettingsModel, id: string, released: unknown): JsonValue {
-    const parsed = storedValueReadersByModel.get(model)?.get(id)?.safeParse(released);
+    const parsed = storedValueReadersByModel.get(model)?.get(id)?.().safeParse(released);
     if (!parsed?.success || !validateStablePluginSettingValue(model, id, parsed.data)) {
         throw settingsError('plugin_settings_record_invalid', `Plugin settings record '${model.identity.qualifiedId}' contains an invalid field value`);
     }
@@ -769,7 +775,7 @@ function normalizeStoredRecordForModel(
     const readers = storedValueReadersByModel.get(model);
     for (const field of model.fields) {
         if (!Object.hasOwn(values, field.id)) continue;
-        const parsed = readers?.get(field.id)?.safeParse(values[field.id]);
+        const parsed = readers?.get(field.id)?.().safeParse(values[field.id]);
         if (!parsed?.success) {
             throw settingsError('plugin_settings_record_invalid', `Plugin settings record '${model.identity.qualifiedId}' contains an invalid field value`);
         }

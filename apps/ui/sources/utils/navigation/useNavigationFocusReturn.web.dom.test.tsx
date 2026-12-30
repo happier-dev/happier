@@ -36,6 +36,8 @@ const loadProduction = () => Promise.all([
     import('@/components/ui/panels/RetainedPanelSurface'),
     import('@/components/ui/layout/PageHeader'),
     import('@/components/sessions/presentation/sessionComposerPresentationTargets'),
+    import('@/auth/context/AuthContext'),
+    import('@/auth/storage/tokenStorage'),
 ]);
 const production = await (async () => {
     const locks = installBrowserStorageLockBoundary();
@@ -49,7 +51,7 @@ const production = await (async () => {
 const [{ WorkspaceProvider }, { DestinationInstanceHost }, { useLocalSearchParams, useRouter },
     { hrefForDestinationRef, resolveCompactAppDestinations }, { storage }, { FocusReturnProvider },
     { useNavigationFocusReturn }, { RetainedPanelSurface }, { PageHeaderActionButton },
-    { registerComposerFocusTarget, requestRegisteredComposerFocus }] = production;
+    { registerComposerFocusTarget, requestRegisteredComposerFocus }, { InjectedAuthProvider }, { TokenStorage }] = production;
 
 const sessionComposer = Symbol('focus-return-session');
 
@@ -117,6 +119,8 @@ async function mount(initialView: 'discover' | 'search' | 'session', width: numb
     cleanups.push(homes.dispose);
     const disconnect = await homes.restoreActiveConnection();
     cleanups.push(disconnect);
+    const credentials = await TokenStorage.getCredentialsForServerUrl(homes.homes.home!.serverUrl);
+    expect(credentials).not.toBeNull();
     const previous = storage.getState();
     cleanups.push(() => { storage.setState(previous, true); });
     storage.setState({ isDataReady: true });
@@ -127,7 +131,7 @@ async function mount(initialView: 'discover' | 'search' | 'session', width: numb
     const container = document.createElement('div'); document.body.append(container);
     const root = createRoot(container);
     cleanups.push(async () => { await act(async () => root.unmount()); container.remove(); });
-    await act(async () => { root.render(<FocusReturnProvider><WorkspaceProvider enabled={width !== 390} phone={width === 390} catalog={catalog}>
+    await act(async () => { root.render(<InjectedAuthProvider credentials={credentials}><FocusReturnProvider><WorkspaceProvider enabled={width !== 390} phone={width === 390} catalog={catalog}>
         {navigation => <>{Object.values(navigation.state.tabs).map(tab => {
             const group = navigation.state.groups[navigation.state.focusedGroupId];
             const active = tab.id === group.activeTabId;
@@ -138,7 +142,7 @@ async function mount(initialView: 'discover' | 'search' | 'session', width: numb
                     focused={active} visible={active} navigation={navigation.navigationForTab(tab.id)}><Page phone={width === 390} /></DestinationInstanceHost>
             </RetainedPanelSurface>;
         })}</>}
-    </WorkspaceProvider></FocusReturnProvider>); });
+    </WorkspaceProvider></FocusReturnProvider></InjectedAuthProvider>); });
     const element = (id: string) => {
         const nodes = Array.from(container.querySelectorAll<HTMLElement>(`[data-testid="${id}"]`));
         const visible = nodes.filter(node => !node.closest('[aria-hidden="true"]'));

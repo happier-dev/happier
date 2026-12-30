@@ -1,11 +1,10 @@
 import { voiceHeartbeatGraceMs, voiceHeartbeatIntervalMs } from "@happier-dev/protocol/voice/hostedVoice";
 import { completeVoiceSession } from "@/app/api/routes/voice/voiceSessionComplete";
 import { db } from "@/storage/db";
-import { getDbProviderFromEnv } from "@/storage/prisma";
-import { storageSql } from "@/storage/storageSql";
+import { sqlTimestampParam, storageSql, storedDateTimestamp } from "@/storage/storageSql";
 import { log } from "@/utils/logging/log";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
-import { hostedVoiceLeaseHeartbeatWhere, voiceReconnectWindowMs } from "./hostedVoiceLeaseLifecycle";
+import { hostedVoiceLeaseHeartbeatWhere, voiceReconnectWindowMs, wakeHostedVoiceConversationAfterCommit } from "./hostedVoiceLeaseLifecycle";
 import { inHostedVoiceWrite } from "./inHostedVoiceWrite";
 
 /** Bounded sweep batch size so stale/expired lease storms never hold Serializable locks across unbounded sets. */
@@ -27,22 +26,19 @@ export async function sweepHostedVoiceLeasesWithNextDeadline(now = new Date()): 
         where: { ...unsettled, endedAt: null, claimedAt: { not: null }, ...hostedVoiceLeaseHeartbeatWhere(now, "stale") },
         orderBy: [{ expiresAt: "asc" }, { id: "asc" }],
         take: HOSTED_VOICE_LEASE_SWEEP_BATCH_SIZE,
-        select: { id: true, providerConversationId: true, lastHeartbeatAt: true, claimedAt: true, expiresAt: true },
+        select: { id: true, providerConversationId: true, lastHeartbeatAt: true, claimedAt: true, expiresAt: true, accountId: true, purpose: true },
     });
+    const { sql, identifier: id, dialect } = storageSql();
     if (stale.length) {
-        const { sql, identifier: id } = storageSql();
-        const provider = getDbProviderFromEnv(process.env, 'postgres');
-        const timestamp = (date: Date) => provider === 'sqlite' ? date.getTime() : date;
         const matchesObservedValue = (column: string, value: string | Date | null) => value === null
             ? sql.sql`${id(column)} IS NULL`
-            : sql.sql`${id(column)} = ${value instanceof Date ? timestamp(value) : value}`;
+            : sql.sql`${id(column)} = ${value instanceof Date ? sqlTimestampParam(sql, dialect, value) : value}`;
         const candidates = stale.flatMap(lease => {
             const heartbeatAt = lease.lastHeartbeatAt ?? lease.claimedAt;
             if (!heartbeatAt) return [];
             const deadline = new Date(Math.min(lease.expiresAt.getTime(), heartbeatAt.getTime() + voiceHeartbeatGraceMs));
-            const storedDeadline = provider === 'postgres' ? sql.sql`CAST(${deadline} AS TIMESTAMP)` : sql.sql`${timestamp(deadline)}`;
             return [{
-                deadline: sql.sql`WHEN ${lease.id} THEN ${storedDeadline}`,
+                deadline: sql.sql`WHEN ${lease.id} THEN ${sqlTimestampParam(sql, dialect, deadline)}`,
                 unchanged: sql.sql`(${id('id')} = ${lease.id}
                     AND ${matchesObservedValue('providerConversationId', lease.providerConversationId)}
                     AND ${matchesObservedValue('lastHeartbeatAt', lease.lastHeartbeatAt)}
@@ -51,7 +47,7 @@ export async function sweepHostedVoiceLeasesWithNextDeadline(now = new Date()): 
         });
         // This cross-Account batch already compares the observed lease state in its UPDATE.
         if (candidates.length) await inHostedVoiceWrite(async tx => {
-            await tx.$executeRaw(sql.sql`
+            const ended = await tx.$executeRaw(sql.sql`
                 UPDATE ${id('VoiceSessionLease')}
                 SET ${id('endedAt')} = CASE ${id('id')} ${sql.join(candidates.map(candidate => candidate.deadline), ' ')} END
                 WHERE ${id('providerId')} = ${hostedRealtimeBridgeProviderId}
@@ -59,6 +55,8 @@ export async function sweepHostedVoiceLeasesWithNextDeadline(now = new Date()): 
                   AND (${sql.join(candidates.map(candidate => candidate.unchanged), ' OR ')})
                   AND NOT EXISTS (SELECT 1 FROM ${id('VoiceConversation')} completed
                       WHERE completed.${id('leaseId')} = ${id('VoiceSessionLease')}.${id('id')})`);
+            // A heartbeat can win against one candidate in the batch. The wake just re-reads current state.
+            if (ended > 0) wakeHostedVoiceConversationAfterCommit(tx, stale);
         }, { accountId: null });
     }
     const ready = await db.voiceSessionLease.findMany({
@@ -89,15 +87,10 @@ export async function sweepHostedVoiceLeasesWithNextDeadline(now = new Date()): 
     }
     // Unclaimed reservations can still be claimed before expiry (and /claim calls wake());
     // compute the exact earliest recovery deadline across all remaining leases in one SQL aggregate.
-    const { sql, identifier: id } = storageSql();
-    const provider = getDbProviderFromEnv(process.env, 'postgres');
-    const nowValue = provider === 'sqlite' ? now.getTime() : now;
+    const nowValue = sqlTimestampParam(sql, dialect, now);
     const parseTimestamp = (value: Date | number | bigint | string | null | undefined): number | null => {
         if (value === null || value === undefined) return null;
-        if (value instanceof Date) return value.getTime();
-        if (typeof value === 'bigint') return Number(value);
-        if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-        const parsed = Date.parse(value);
+        const parsed = storedDateTimestamp(value);
         return Number.isFinite(parsed) ? parsed : null;
     };
     const [remaining] = await db.$queryRaw<Array<{

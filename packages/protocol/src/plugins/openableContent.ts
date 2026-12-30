@@ -1,11 +1,10 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
-import {
-  decodeBase64,
-  encodeBase64,
-  readCanonicalPaddedBase64DecodedLength,
-} from '../crypto/base64.js';
+import { readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
+import { asProtocolZod } from './actions/internalProtocolZodAdapter.js';
+import { SessionIdSchema } from '../sessions/idsV1.js';
+import { WorkspaceManifestRelativePathSchema } from '../workspaces/manifestSchema.js';
 import {
   OpenableContentClassV1Schema,
   normalizeOpenableContentExactMimeTypeV1 as normalizedExactMimeType,
@@ -41,7 +40,35 @@ export type {
 export const DEFAULT_OPENABLE_CONTENT_MAX_BYTES_V1 = 256 * 1024;
 export const HARD_OPENABLE_CONTENT_MAX_BYTES_V1 = 10_000_000;
 
-const OPAQUE_WORKSPACE_FILE_HANDLE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/u;
+/**
+ * One revision that answers for bytes, not just for metadata.
+ *
+ * Size and modification time alone were not a content identity: a rewrite that
+ * preserves length and restores mtime — a formatter, a checkout, an rsync with
+ * `--times` — and any filesystem whose mtime granularity is coarser than the
+ * edit both produced the same revision for different bytes, so a viewer holding
+ * it saw no change and kept presenting stale content as current.
+ *
+ * The daemon's content hash closes that: it names the bytes themselves, even
+ * when a rewrite preserves size and every filesystem timestamp. An older
+ * daemon does not report it, so this owner refuses a revision-backed binding
+ * rather than presenting metadata as byte currentness.
+ */
+export function revisionFromWorkspaceStat(
+    sizeBytes: number,
+    contentHash: string,
+): string {
+    return `workspace-file:${sizeBytes}:${contentHash}`;
+}
+
+export function artifactOpenableContentRevision(bodyVersion: number, hash: string): string {
+    return `artifact:${bodyVersion}:${hash}`;
+}
+
+const OPAQUE_OPENABLE_CONTENT_HANDLE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/u;
+const OpenableContentHandleV1Schema = lazyZodSchema(() => z.string().check(
+  z.minLength(1), z.maxLength(256), z.regex(OPAQUE_OPENABLE_CONTENT_HANDLE, 'Openable content handles must be opaque URL-safe tokens.'),
+));
 const MAX_OPENABLE_CONTENT_REVISION_LENGTH_V1 = 256;
 const MAX_OPENABLE_CONTENT_BASE64_CHARS_V1 = Math.ceil(HARD_OPENABLE_CONTENT_MAX_BYTES_V1 / 3) * 4;
 
@@ -65,21 +92,22 @@ function utf8ByteLength(value: string): number {
 
 function isCanonicalBase64WithinOpenableContentHardLimit(value: string): boolean {
   const decodedLength = readCanonicalPaddedBase64DecodedLength(value);
-  if (decodedLength === null || decodedLength > HARD_OPENABLE_CONTENT_MAX_BYTES_V1) return false;
-  try {
-    return encodeBase64(decodeBase64(value, 'base64'), 'base64') === value;
-  } catch {
-    return false;
-  }
+  return decodedLength !== null && decodedLength <= HARD_OPENABLE_CONTENT_MAX_BYTES_V1;
 }
 
-export const OpenableContentRefV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('workspaceFile'),
-  handle: z.string().check(z.minLength(1), z.maxLength(256), z.regex(OPAQUE_WORKSPACE_FILE_HANDLE, 'Openable workspace-file handles must be opaque URL-safe tokens.')),
-}));
+export const OpenableContentRefV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('workspaceFile'),
+    handle: OpenableContentHandleV1Schema,
+  }),
+  z.strictObject({
+    kind: z.literal('artifact'),
+    handle: OpenableContentHandleV1Schema,
+  }),
+]));
 export type OpenableContentRefV1 = z.infer<typeof OpenableContentRefV1Schema>;
 
-/** Public stat input for one exact opaque openable-content reference. */
+/** Public stat input for one exact openable-content reference. */
 export const OpenableContentStatRequestV1Schema = lazyZodSchema(() => z.strictObject({
   ref: OpenableContentRefV1Schema,
 }));
@@ -89,7 +117,7 @@ export type OpenableContentStatRequestV1 = z.infer<typeof OpenableContentStatReq
 export const OpenableContentRevisionV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_OPENABLE_CONTENT_REVISION_LENGTH_V1)));
 export type OpenableContentRevisionV1 = z.infer<typeof OpenableContentRevisionV1Schema>;
 
-/** Normalized, exact MIME metadata returned only by the host workspace owner. */
+/** Normalized, exact MIME metadata returned by the host content owner. */
 export const OpenableContentMimeTypeV1Schema = lazyZodSchema(() => z.pipe(z.string().check(z.minLength(1), z.maxLength(256)), z.transform((value, context) => (
   normalizeWithSchemaError(
     value,
@@ -111,6 +139,8 @@ export const OpenableContentExtensionV1Schema = lazyZodSchema(() => z.pipe(z.str
 ))));
 export type OpenableContentExtensionV1 = z.output<typeof OpenableContentExtensionV1Schema>;
 
+const OpenableContentBase64V1Schema = lazyZodSchema(() => z.string().check(z.maxLength(MAX_OPENABLE_CONTENT_BASE64_CHARS_V1), z.refine(isCanonicalBase64WithinOpenableContentHardLimit, 'Openable binary content must be canonical base64 within the hard byte limit.')));
+
 /**
  * The only JSON-safe content representations. Byte arrays intentionally never
  * cross this public UI host boundary.
@@ -129,7 +159,7 @@ export const OpenableContentBodyV1Schema = lazyZodSchema(() => z.discriminatedUn
   }),
   z.strictObject({
     kind: z.literal('base64'),
-    base64: z.string().check(z.maxLength(MAX_OPENABLE_CONTENT_BASE64_CHARS_V1), z.refine(isCanonicalBase64WithinOpenableContentHardLimit, 'Openable binary content must be canonical base64 within the hard byte limit.')),
+    base64: OpenableContentBase64V1Schema,
   }),
 ]));
 export type OpenableContentBodyV1 = z.infer<typeof OpenableContentBodyV1Schema>;
@@ -151,6 +181,11 @@ const OpenableContentTooLargeResultV1Schema = lazyZodSchema(() => z.strictObject
   sizeBytes: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
 }));
 
+const OpenableContentUnavailableResultV1Schema = lazyZodSchema(() => z.strictObject({
+  status: z.literal('unavailable'),
+  errorCode: z.optional(z.string()),
+}));
+
 export const OpenableContentStatResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({
     status: z.literal('ready'),
@@ -161,7 +196,8 @@ export const OpenableContentStatResultV1Schema = lazyZodSchema(() => z.discrimin
     revision: OpenableContentRevisionV1Schema,
   }),
   OpenableContentTooLargeResultV1Schema,
-  z.strictObject({ status: z.enum(['unavailable', 'unsupported', 'cancelled']) }),
+  OpenableContentUnavailableResultV1Schema,
+  z.strictObject({ status: z.enum(['unsupported', 'cancelled']) }),
 ]));
 export type OpenableContentStatResultV1 = z.infer<typeof OpenableContentStatResultV1Schema>;
 export type OpenableContentStatReadyV1 = Extract<OpenableContentStatResultV1, { status: 'ready' }>;
@@ -173,7 +209,65 @@ export const OpenableContentReadResultV1Schema = lazyZodSchema(() => z.discrimin
     revision: OpenableContentRevisionV1Schema,
   }),
   OpenableContentTooLargeResultV1Schema,
-  z.strictObject({ status: z.enum(['unavailable', 'changed', 'unsupported', 'cancelled']) }),
+  OpenableContentUnavailableResultV1Schema,
+  z.strictObject({ status: z.enum(['changed', 'unsupported', 'cancelled']) }),
 ]));
 export type OpenableContentReadResultV1 = z.infer<typeof OpenableContentReadResultV1Schema>;
 export type OpenableContentReadReadyV1 = Extract<OpenableContentReadResultV1, { status: 'ready' }>;
+
+/** Save bytes through the owner of the file bound to this mount. */
+export const OpenableContentSaveRequestV1Schema = lazyZodSchema(() => {
+  const fields = {
+    ref: OpenableContentRefV1Schema,
+    expectedRevision: OpenableContentRevisionV1Schema,
+    base64: OpenableContentBase64V1Schema,
+  };
+  return z.discriminatedUnion('as', [
+    z.strictObject({ ...fields, as: z.literal('replace') }),
+    z.strictObject({ ...fields, as: z.literal('copy'), copyNameSuffix: z.optional(z.literal(', with changes')) }),
+  ]);
+});
+export type OpenableContentSaveRequestV1 = z.infer<typeof OpenableContentSaveRequestV1Schema>;
+
+export const OpenableContentSaveResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({
+    status: z.literal('saved'),
+    revision: OpenableContentRevisionV1Schema,
+    name: z.optional(z.string()),
+    latest: z.optional(OpenableContentRefV1Schema),
+  }),
+  z.strictObject({ status: z.literal('changed'), latest: z.optional(OpenableContentRefV1Schema), by: z.optional(z.string()) }),
+  z.strictObject({
+    status: z.literal('unconfirmed'),
+    current: z.enum(['original', 'unknown']),
+    canApplyAgain: z.boolean(),
+  }),
+  z.strictObject({ status: z.enum(['unavailable', 'unsupported', 'cancelled']) }),
+  z.strictObject({
+    status: z.literal('refused'),
+    errorCode: z.optional(z.string()),
+    approvalArtifactId: z.optional(z.string()),
+  }),
+]));
+export type OpenableContentSaveResultV1 = z.infer<typeof OpenableContentSaveResultV1Schema>;
+
+const OpenableContentSha256V1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[0-9a-f]{64}$/u)));
+
+/** Upload the mounted Artifact's exact opened edition as an ordinary attachment for this Session. Without a Session the host answers whether one has to be chosen. */
+export const AttachOpenableContentToSessionRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  ref: OpenableContentRefV1Schema,
+  expectedRevision: OpenableContentRevisionV1Schema,
+  sha256: OpenableContentSha256V1Schema,
+  name: z.string().check(z.minLength(1)),
+  sessionId: z.optional(asProtocolZod(SessionIdSchema)),
+}));
+export type AttachOpenableContentToSessionRequestV1 = z.infer<typeof AttachOpenableContentToSessionRequestV1Schema>;
+
+export const AttachOpenableContentToSessionResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('attached'), workspaceId: z.string().check(z.minLength(1)),
+    machineId: z.string().check(z.minLength(1)), path: WorkspaceManifestRelativePathSchema,
+    sha256: OpenableContentSha256V1Schema }),
+  z.strictObject({ status: z.enum(['ownComputer', 'chooseSession', 'changed', 'cancelled']) }),
+  OpenableContentUnavailableResultV1Schema,
+]));
+export type AttachOpenableContentToSessionResultV1 = z.infer<typeof AttachOpenableContentToSessionResultV1Schema>;

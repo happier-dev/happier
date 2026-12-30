@@ -3,14 +3,14 @@ import { canonicalAbsolutePathsEqual } from '@happier-dev/plugin-sdk/fs';
 import { classifyJsonRpcSubmissionFailure, readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import type { AgentExecutionRunConversationSendOptionsV1, AgentPermissionIntent, AgentRuntime, AgentSessionCatalogControl, AgentSessionConfigurationUpdate, AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext,
   AgentSessionHostServices, AgentSessionCompactResult, AgentSessionCancelResult, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1, AgentExecutionRunConversationRuntimeV1 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { AgentInputImageUnavailableError, AgentRuntimeJsonValueSchema, readDistinctNativeForkChildSessionId } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentInputImageUnavailableError, AgentRuntimeJsonValueSchema, readDistinctNativeForkChildSessionId, STEER_REQUIRES_OWN_TURN } from '@happier-dev/plugin-sdk/agents/runtime';
 import { ACTIVITY_SESSION_SYSTEM_RECORD_KINDS, SESSION_SYSTEM_RECORD_ACTIVITY_NAMESPACE,
   buildWorkflowRunSystemRecordLocalId, createWorkflowActivityPublisher, SessionWorkflowRunSnapshotV1Schema,
   type SessionWorkflowRunSnapshotV1 } from '@happier-dev/plugin-sdk/sessions/work-state';
 import { createMuseCatalog, type MuseCatalog } from './catalog.js';
 import { MUSE_AGENT } from './definition.js';
 import { createMuseEventProjection, readMuseRecord } from './events.js';
-import { openMuseMsp, type MuseMsp } from './msp.js';
+import { isMuseMspSessionNotFound, isMuseMspSteerTurnEnded, openMuseMsp, readMuseMspErrorKind, type MuseMsp } from './msp.js';
 import { createMuseInteractions } from './interactions.js';
 import { createMuseManagedHooks } from './managedHooks.js';
 import { museNativeSkillCatalogItem, readMuseNativeSkills, resolveMuseTurnInput } from './inputs.js';
@@ -409,6 +409,34 @@ async function openMuseConversation<SessionId extends string | undefined>(
     }
     catalogSessionId = nativeSessionId;
     projection.observeSession(opened.session);
+    async function stopTurnTasks(turnId: string): Promise<void> {
+      const signal = context.signal;
+      const logger = context.services.logger;
+      const method = 'task/list';
+      const result = await msp.client.request(method, { sessionId: nativeSessionId }, { signal })
+        .catch(error => {
+          logger.debug('Muse interrupted-turn task list', {
+            method, refusalCode: readJsonRpcApplicationRejection(error)?.providerErrorCode ?? 'unavailable',
+          });
+          return undefined;
+        });
+      const { tasks } = readMuseRecord(result);
+      if (!Array.isArray(tasks)) return;
+      const stop = 'task/stop';
+      for (const [taskId, task] of projection.readTurnTaskStopTargets(turnId, tasks)) {
+        // Each request proceeds independently of admission or terminal items for other tasks.
+        void msp.command(stop, { sessionId: nativeSessionId, taskId }, { signal }).then(result => {
+          logger.debug('Muse interrupted-turn task stop', { method: stop, ...task,
+            ...(readMuseRecord(result).status === 'accepted' ? { accepted: true } : { refusalCode: 'not_accepted' }),
+          });
+        }, error => {
+          logger.debug('Muse interrupted-turn task stop', { method: stop, ...task,
+            refusalCode: readJsonRpcApplicationRejection(error)?.providerErrorCode ?? 'unavailable',
+          });
+        });
+      }
+    }
+
     async function interruptTurn(hostTurnId?: string, options?: Readonly<{ signal?: AbortSignal }>,
       reason: Parameters<NonNullable<AgentSessionRuntime['cancel']>>[0]['reason'] = 'user'): Promise<AgentSessionCancelResult> {
         const turnId = projection.readOwningTurn(hostTurnId);
@@ -418,7 +446,11 @@ async function openMuseConversation<SessionId extends string | undefined>(
         try {
           const result = readMuseRecord(await msp.command('turn/interrupt', { sessionId: nativeSessionId, turnId },
             { signal: options?.signal }));
-          if (result.status === 'accepted') return { status: 'requested', turnId: hostTurnId ?? turnId };
+          if (result.status === 'accepted') {
+            // Stop and send abandons the same old turn. Only that turn's native item IDs are eligible.
+            void stopTurnTasks(turnId);
+            return { status: 'requested', turnId: hostTurnId ?? turnId };
+          }
           projection.setCancellationCause(turnId, undefined);
           return { status: 'unavailable', diagnostic: { code: 'PLUGIN_EXEC_PROTOCOL_ERROR', severity: 'error' } };
         } catch (error) {
@@ -579,7 +611,7 @@ async function openMuseConversation<SessionId extends string | undefined>(
         const method = input.delivery.kind === 'steer' ? 'turn/steer' : 'turn/start';
         const expectedTurnId = input.delivery.kind === 'steer' ? readSteerTurn(input.delivery.turnId) : undefined;
         if (input.delivery.kind === 'steer' && !expectedTurnId) return { status: 'rejected', retryable: true,
-          diagnostic: { code: 'native_steer_requires_turn_admission', severity: 'warning', message: 'The native Muse turn is no longer running.' } };
+          diagnostic: { code: STEER_REQUIRES_OWN_TURN, severity: 'warning', message: 'The native Muse turn is no longer running.' } };
         let commandId: string | undefined;
         try {
           const result = await msp.command(method, { sessionId: nativeSessionId,
@@ -599,6 +631,10 @@ async function openMuseConversation<SessionId extends string | undefined>(
           if (accepted) return { status: 'admitted' };
           const failure = classifyJsonRpcSubmissionFailure(error, { method, effectObserved: false });
           if (failure.kind === 'rejected_before_effect') {
+            if (method === 'turn/steer' && failure.details.providerErrorCode === -32030 && isMuseMspSteerTurnEnded(error)) {
+              return { status: 'rejected', retryable: true,
+                diagnostic: { code: STEER_REQUIRES_OWN_TURN, severity: 'warning' } };
+            }
             const diagnostic = { code: 'provider_request_rejected', severity: 'error' as const,
               details: { ...failure.details } };
             projection.publish({ kind: 'input-rejected', inputIds: input.inputIds, diagnostic, retryable: false });
@@ -650,6 +686,13 @@ async function openMuseConversation<SessionId extends string | undefined>(
     try { await msp.dispose(); }
     finally { await inputBinding?.dispose(); await modelsBinding?.dispose(); projection.dispose(); }
     const rejection = readJsonRpcApplicationRejection(error);
+    if (rejection?.method === 'session/resume' && isMuseMspSessionNotFound(readMuseMspErrorKind(error))) {
+      const code = 'AGENT_RESUME_PROVIDER_STATE_MISSING';
+      throw new PluginError({ code, retryable: false, message: 'Muse no longer has this conversation.',
+        details: { failureCause: { code, phase: 'thread_open', failureReason: 'unclassified_provider_error',
+          ...(rejection.providerErrorCode === undefined ? {} : { providerErrorCode: rejection.providerErrorCode }), retryable: false } },
+      });
+    }
     // Muse MSP's sessionInUse means an existing writer owns this native Session.
     if (rejection?.method === 'session/resume' && rejection.providerErrorCode === -32021) {
       const code = 'agent_resume_session_in_use';

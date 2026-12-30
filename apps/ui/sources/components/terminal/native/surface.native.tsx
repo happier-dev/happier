@@ -135,7 +135,19 @@ export const NativeTerminalSurface = React.forwardRef<EmbeddedTerminalRendererHa
     React.useImperativeHandle(
         ref,
         () => ({
-            write: () => false,
+            write: (text) => {
+                if (!nativeModule?.writeDisplayText || unavailableReason || !text) return false;
+                const surfaceId = props.surfaceId;
+                try {
+                    const result = nativeModule.writeDisplayText(surfaceId, text);
+                    void Promise.resolve(result).catch(() => {
+                        if (propsRef.current.surfaceId === surfaceId) propsRef.current.onUnavailable?.('renderer-unavailable');
+                    });
+                    return true;
+                } catch {
+                    return false;
+                }
+            },
             writeBytes: (input) => {
                 if (!nativeModule?.writeBytes || unavailableReason) return false;
                 if (input.bytes.byteLength === 0 || input.byteOffset < 0) return false;
@@ -196,10 +208,12 @@ export const NativeTerminalSurface = React.forwardRef<EmbeddedTerminalRendererHa
             focus: () => {
                 void nativeModule?.focusSurface?.(props.surfaceId);
             },
-            copySelection: () => {
-                if (unavailableReason) return;
-                void nativeModule?.copySelection?.(props.surfaceId);
-            },
+            copySelection: !unavailableReason && nativeModule?.copySelection ? () => {
+                void nativeModule.copySelection?.(props.surfaceId);
+            } : undefined,
+            sendArrow: !unavailableReason && nativeModule?.sendArrow ? (direction, modifiers) => {
+                void nativeModule.sendArrow?.(props.surfaceId, direction, modifiers.ctrl, modifiers.alt);
+            } : undefined,
         }),
         [nativeModule, props.surfaceId, unavailableReason],
     );

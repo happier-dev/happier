@@ -54,7 +54,9 @@ export type HappierReviewSummaryHostProps = Readonly<{
     roundOrdinal: number;
     observedHead?: string;
     /** The page's way to publish this Review; shown once it finished and while it is about the observed head. */
-    publish?: Readonly<{ title: string; onPress: () => void }>;
+    publish?: Readonly<{ title: string; onPress: () => void;
+      /** Findings the page can still post, from its own read; `more` when that read has pages left. Left out until it is known. */
+      unposted?: Readonly<{ count: number; more: boolean }> }>;
   }>;
 }>;
 
@@ -80,12 +82,11 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
   const presentationHost = useOptionalPluginUiPresentationHost();
   const { palette } = resolveHappierWorkTheme(usePluginTheme());
   const roundOrdinal = pullRequest?.roundOrdinal;
-  const includeWalkthrough = pullRequest ? false : undefined;
   const detailResource = useLivePluginResourceProjection(
-    reviewDetailResourceReference(reviewId, roundOrdinal, includeWalkthrough), reviewDetailProjection, select,
+    reviewDetailResourceReference(reviewId, roundOrdinal, false), reviewDetailProjection, select,
   );
   const publication = useHappierReviewPublicationEvidence(
-    reviewId, roundOrdinal, pullRequest?.observedHead, { includeWalkthrough },
+    reviewId, roundOrdinal, pullRequest?.observedHead, { includeWalkthrough: false },
   );
   const reviewedAt = publication.reviewedHead;
   // Where the host draws the Review page's own findings (decide, answer, page: FINALISE B3), that owner reads them; the
@@ -139,10 +140,17 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
     text('happier.plugin-ui.review.glance.reviewerScores', 'Reviewer scores: {scores}',
       { scores: quality.reviewers.map(({ displayName, score }) => displayName ? `${displayName} ${score}` : `${score}`).join(', ') }),
   ] } : glance;
+  const reviewState = visibleDetail?.review.state;
+  const publish = publication.status === 'current' && (reviewState === 'completed' || reviewState === 'partial')
+    ? pullRequest?.publish : undefined;
+  const unposted = publish?.unposted;
+  const cardGlance = qualityGlance && unposted && unposted.count > 0 ? { ...qualityGlance, facts: [...qualityGlance.facts,
+    text('happier.plugin-ui.review.glance.notPosted', '{count} not posted', { count: unposted.more ? `${unposted.count}+` : unposted.count }),
+  ] } : qualityGlance;
   const decisionWord = (decision: ReturnType<typeof readReviewFindingDecisionV1>) => {
     switch (decision) {
-      case 'accept': return text('happier.plugin-ui.review.decision.accept', 'Implement fix');
-      case 'reject': return text('happier.plugin-ui.review.decision.reject', 'Ignored');
+      case 'accept': return text('happier.plugin-ui.review.decision.accept', 'Fix it');
+      case 'reject': return text('happier.plugin-ui.review.decision.reject', 'Leave it');
       case 'defer': return text('happier.plugin-ui.review.decision.defer', 'Later');
       default: return text('happier.plugin-ui.review.decision.undecided', 'Undecided');
     }
@@ -158,14 +166,11 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
   // The findings owner's settled failure and Retry survive while the current verdict and rows are being read.
   const failure = findings.value?.failure;
   const findingsFailed = Boolean(findings.error || findings.value?.status === 'failed');
-  const showSummary = qualityGlance !== null && (!findingsFailed || Boolean(window?.rows.length));
+  const showSummary = cardGlance !== null && (!findingsFailed || Boolean(window?.rows.length));
   const showFailure = Boolean(detail.error || findingsFailed || window?.unavailableFindings.length);
   const row = window?.rows.find(value => value.rowId === opened);
   const findingsOrdinal = publication.roundOrdinal;
   const observedHead = pullRequest?.observedHead;
-  const reviewState = visibleDetail?.review.state;
-  const publish = publication.status === 'current' && (reviewState === 'completed' || reviewState === 'partial')
-    ? pullRequest?.publish : undefined;
   const showNewRoundOffer = detail.freshness === 'fresh' && publication.status !== 'current';
   // The card's buttons stand under the findings, so they wait for them: a button drawn first slides away from a press.
   const [settledReviewId, setSettledReviewId] = React.useState<string | null>(null);
@@ -173,7 +178,7 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
   // Stable across the card's own renders, so the summary's memo holds while nothing the findings depend on changed.
   const hostFindings = React.useMemo(() => presentationHost?.renderReviewRoundFindings?.({ reviewId, onSettled,
     ...(findingsOrdinal === undefined ? {} : { roundOrdinal: findingsOrdinal }),
-    ...(observedHead && showNewRoundOffer ? { renderNewRoundOffer: offer => (
+    ...(observedHead && showNewRoundOffer ? { observedHead, renderNewRoundOffer: offer => (
       <HappierReviewNewCommits key={`${reviewId}:${observedHead}`} {...offer} observedHead={observedHead} />
     ) } : {}),
   }),
@@ -187,7 +192,7 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
           revision={reviewedAt ? { label: text('happier.plugin-ui.review.at', 'at'),
             value: /^[0-9a-f]{40,64}$/i.test(reviewedAt) ? reviewedAt.slice(0, 7) : reviewedAt } : null}
           status={roundStatus === null ? null : { label: roundStatus, tone: 'quiet' }}
-          glance={qualityGlance} findings={hostFindings} rows={hostFindings ? [] : (window?.rows ?? []).map(value => {
+          glance={cardGlance} findings={hostFindings} rows={hostFindings ? [] : (window?.rows ?? []).map(value => {
             // Where it is, as the Review page's rows say it. The author here is only an id, never shown as a name.
             const location = formatHappierReviewFindingLocation(value.finding);
             return { rowId: value.rowId, severity: value.finding.severity, severityLabel: severityWord(value.finding.severity),

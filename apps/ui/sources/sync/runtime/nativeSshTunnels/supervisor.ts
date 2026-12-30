@@ -104,7 +104,7 @@ export function createNativeSshTunnelSupervisor(params: Readonly<{
     probeTimeoutMs?: number;
 }> = {}): NativeSshTunnelSupervisor {
     const adapter = params.adapter ?? DEFAULT_ADAPTER;
-    return createLoopbackTunnelSupervisor<NativeSshTunnelRequest, NativeSshTunnelLease, NativeSshTunnelLimitation>({
+    const supervisor = createLoopbackTunnelSupervisor<NativeSshTunnelRequest, NativeSshTunnelLease, NativeSshTunnelLimitation>({
         adapter,
         probe: params.probe ?? probeNativeSshTunnel,
         probeTimeoutMs: params.probeTimeoutMs ?? DEFAULT_NATIVE_SSH_TUNNEL_PROBE_TIMEOUT_MS,
@@ -134,6 +134,14 @@ export function createNativeSshTunnelSupervisor(params: Readonly<{
         limitationForStartError: limitationForStartError,
         limitationForProbeFailure: (reason) => limitationForFailureReason(reason),
     });
+
+    return {
+        ...supervisor,
+        async retireTunnel(leaseId) {
+            const lease = supervisor.listTunnels().leases.find(candidate => candidate.leaseId === leaseId);
+            if (lease) await supervisor.retireTunnel(lease.key);
+        },
+    };
 }
 
 export { buildNativeSshTunnelKey };

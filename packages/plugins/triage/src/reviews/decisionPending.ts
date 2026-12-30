@@ -1,5 +1,6 @@
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import {
+  reviewDetailResourceReference,
   useHappierReviewPublicationEvidence,
   useLivePluginResourceProjection,
   type PluginUiResourceProjection,
@@ -37,7 +38,7 @@ export function useReviewEntryWorkV1(
   reviewId: string | undefined,
 ): TriageReviewEntryWorkV1 | null {
   const work = useLivePluginResourceProjection(
-    { hostRead: 'review.get', input: { reviewId: reviewId ?? '' } },
+    reviewDetailResourceReference(reviewId ?? '', undefined, false),
     reviewRead,
     workOf,
     { enabled: reviewId !== undefined },
@@ -57,11 +58,7 @@ export function useShownReviewFoundNothingV1(review: TriageShownReviewV1 | undef
     review?.reviewId, review?.roundOrdinal, review?.observedHead, { includeWalkthrough: false },
   );
   const foundNothing = useLivePluginResourceProjection(
-    { hostRead: 'review.get', input: {
-      reviewId: review?.reviewId ?? '',
-      ...(review === undefined ? {} : { roundOrdinal: review.roundOrdinal }),
-      includeWalkthrough: false,
-    } },
+    reviewDetailResourceReference(review?.reviewId ?? '', review?.roundOrdinal, false),
     reviewRead,
     foundNothingOf,
     { enabled: review !== undefined },

@@ -7,6 +7,26 @@ function message(id: string, seq: number, text = id): Message {
 }
 
 describe('ordered transcript', () => {
+    it('merges a stored permission by sequence when a live request precedes stored permission rows', () => {
+        const permission = (id: string, createdAt: number, seq?: number): Message => ({
+            kind: 'tool-call', id, localId: null, realID: null, seq, createdAt, children: [],
+            tool: { name: 'Write', state: 'running', input: {}, createdAt, startedAt: null,
+                completedAt: null, description: null, permission: { id, status: 'pending' } },
+        });
+        const initial = applyReducedMessages({ messageIdsOldestFirst: [], messagesById: {} }, [
+            { ...message('before', 1), createdAt: 100 },
+            permission('stored', 180, 3),
+            { ...message('after', 5), createdAt: 200 },
+            permission('live', 150),
+        ]);
+        expect(initial.messageIdsOldestFirst).toEqual(['before', 'live', 'stored', 'after']);
+
+        const paged = applyReducedMessages(initial, [permission('backfilled', 140, 4)]);
+        expect(paged.messageIdsOldestFirst).toEqual(['before', 'live', 'stored', 'backfilled', 'after']);
+        expect(sortTranscriptMessagesOldestFirst(Object.values(paged.messagesById)).map(row => row.id))
+            .toEqual(paged.messageIdsOldestFirst);
+    });
+
     it.each(['pending', 'approved', 'canceled'] as const)('keeps an older %s question in history as new committed rows arrive', (status) => {
         const request = { tool: 'AskUserQuestion', kind: 'user_action', arguments: { questions: [] }, createdAt: 150 };
         const agentState: AgentState = status === 'pending'

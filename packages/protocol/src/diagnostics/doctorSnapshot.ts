@@ -4,10 +4,10 @@ import { readRpcErrorCode } from '../rpc/errorIdentity.js';
 
 import { sanitizeBugReportUrl } from '../bugs/reports/sanitize.js';
 import { MachineVitalsSampleV1Schema } from '../machines/vitals/machineVitalsSampleV1.js';
+import { MachineDaemonPublicReleaseChannelLabelSchema } from '../machines/ownership/daemonOwnership.js';
 import { MachineResourceAttentionV1Schema } from '../machines/resources/machineResourceSummaryV1.js';
 
 const NonEmptyString = z.string().check(z.trim(), z.minLength(1));
-const PublicReleaseChannelLabelSchema = lazyZodSchema(() => z.enum(['stable', 'preview', 'dev']));
 const HappierInstallationSourceSchema = lazyZodSchema(() => z.enum([
   'firstPartyManaged',
   'selfHostManaged',
@@ -96,7 +96,7 @@ export const DaemonHomeRouteObservationSchema = lazyZodSchema(() => z.union([
   z.object({ carrier: z.literal('iroh'), certificateReason: z.optional(z.literal('missing')) }),
   z.object({ carrier: z.null(), certificateReason: HomeClientCertificateFailureReasonSchema }),
   z.object({ carrier: z.null(), proxyReason: z.literal('invalid_home_proxy_configuration') }),
-  z.object({ carrier: z.null(), waitingReason: z.enum(['home_unreachable', 'home_identity_mismatch']) }),
+  z.object({ carrier: z.null(), waitingReason: z.enum(['home_unreachable', 'home_identity_mismatch', 'sign_in_refused']) }),
   z.object({ carrier: z.null(), readinessRefusal: z.object({ status: z.int().check(z.minimum(400), z.maximum(499)), retryable: z.boolean() }) }),
 ]));
 
@@ -194,7 +194,7 @@ export const DoctorSnapshotDaemonStatusSchema = lazyZodSchema(() => z.object({
     pid: z.nullable(z.number().check(z.int(), z.positive())),
     httpPort: z.nullable(z.number().check(z.int(), z.positive())),
     startedWithCliVersion: z.optional(NonEmptyString),
-    startedWithPublicReleaseChannel: z.optional(z.nullable(PublicReleaseChannelLabelSchema)),
+    startedWithPublicReleaseChannel: z.optional(z.nullable(MachineDaemonPublicReleaseChannelLabelSchema)),
     runtimeId: z.optional(NonEmptyString),
     startupSource: z.optional(NonEmptyString),
     serviceManaged: z.optional(z.nullable(z.boolean())),
@@ -227,7 +227,7 @@ export const HappierDoctorActiveInvocationSchema = lazyZodSchema(() => z.object(
   path: NonEmptyString,
   realPath: z.nullable(NonEmptyString),
   invokerName: z.nullable(NonEmptyString),
-  ring: z.nullable(PublicReleaseChannelLabelSchema),
+  ring: z.nullable(MachineDaemonPublicReleaseChannelLabelSchema),
   version: z.nullable(NonEmptyString),
   installationId: z.nullable(NonEmptyString),
 }));
@@ -236,7 +236,7 @@ export const HappierDoctorInstallationSchema = lazyZodSchema(() => z.object({
   id: NonEmptyString,
   source: HappierInstallationSourceSchema,
   components: z.array(NonEmptyString).check(z.minLength(1)),
-  ring: z.nullable(PublicReleaseChannelLabelSchema),
+  ring: z.nullable(MachineDaemonPublicReleaseChannelLabelSchema),
   version: z.nullable(NonEmptyString),
   path: NonEmptyString,
   realPath: z.nullable(NonEmptyString),
@@ -258,7 +258,7 @@ export const HappierDoctorServiceSchema = lazyZodSchema(() => z.object({
   label: NonEmptyString,
   verification: HappierServiceVerificationSchema,
   targetMode: z.optional(HappierServiceTargetModeSchema),
-  ring: z.nullable(PublicReleaseChannelLabelSchema),
+  ring: z.nullable(MachineDaemonPublicReleaseChannelLabelSchema),
   instanceId: z.nullable(NonEmptyString),
   scope: z.enum(['user', 'system']),
   definitionPath: NonEmptyString,
@@ -290,7 +290,7 @@ export const DoctorSnapshotRepairSummarySchema = lazyZodSchema(() => z.looseObje
 
 export const DoctorSnapshotLocalRelaySchema = lazyZodSchema(() => z.looseObject({
   id: NonEmptyString,
-  releaseChannel: PublicReleaseChannelLabelSchema,
+  releaseChannel: MachineDaemonPublicReleaseChannelLabelSchema,
   relayUrl: z.nullable(NonEmptyString),
   version: z.nullable(NonEmptyString),
   installed: z.boolean(),
@@ -308,7 +308,7 @@ export const DoctorSnapshotLocalRelayInventorySchema = lazyZodSchema(() => z.loo
 export const DoctorSnapshotAutomaticStartupEntrySchema = lazyZodSchema(() => z.looseObject({
   id: NonEmptyString,
   label: NonEmptyString,
-  releaseChannel: z.optional(z.nullable(PublicReleaseChannelLabelSchema)),
+  releaseChannel: z.optional(z.nullable(MachineDaemonPublicReleaseChannelLabelSchema)),
   targetMode: z.optional(DoctorSnapshotAutomaticStartupTargetModeSchema),
   scope: z.enum(['user', 'system']),
   installed: z.boolean(),
@@ -325,7 +325,7 @@ export const DoctorSnapshotAutomaticStartupSummarySchema = lazyZodSchema(() => z
 
 export const DoctorSnapshotActiveStackSummarySchema = lazyZodSchema(() => z.looseObject({
   activeServerId: NonEmptyString,
-  releaseChannel: z.optional(z.nullable(PublicReleaseChannelLabelSchema)),
+  releaseChannel: z.optional(z.nullable(MachineDaemonPublicReleaseChannelLabelSchema)),
   relayUrl: NonEmptyString,
   publicRelayUrl: z.optional(NonEmptyString),
   localRelayUrl: z.optional(z.nullable(NonEmptyString)),
@@ -338,7 +338,7 @@ export const DoctorSnapshotServiceHealthSchema = lazyZodSchema(() => z.looseObje
     running: z.boolean(),
     healthy: z.nullable(z.boolean()),
     serviceLabel: z.optional(z.nullable(NonEmptyString)),
-    releaseChannel: z.optional(z.nullable(PublicReleaseChannelLabelSchema)),
+    releaseChannel: z.optional(z.nullable(MachineDaemonPublicReleaseChannelLabelSchema)),
     relayUrl: z.optional(z.nullable(NonEmptyString)),
   })),
 }));

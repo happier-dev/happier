@@ -1,5 +1,9 @@
 /** Pure projection rendering; filesystem, preparation and publication stay in the generator. */
-import { createSourceFile, isIdentifier, isVariableStatement, ScriptTarget } from 'typescript';
+import {
+  createSourceFile, isArrayLiteralExpression, isAsExpression, isCallExpression, isIdentifier,
+  isPropertyAccessExpression, isSatisfiesExpression, isVariableStatement, ScriptTarget,
+} from 'typescript';
+import type { VariableStatement } from 'typescript';
 import {
   renderJsonLiteral,
 } from './literals.ts';
@@ -33,6 +37,7 @@ function renderBundledVoiceManifestProjectionConstant(
 
 export function renderBundledVoiceEntriesTs(
   sources: readonly BundledVoiceDeclarationSource[],
+  retainedPresentations?: string,
 ): string {
   const lines: string[] = [];
   lines.push('/**');
@@ -64,6 +69,10 @@ export function renderBundledVoiceEntriesTs(
   }
   lines.push(']) satisfies readonly BundledVoiceManifestContribution[];');
   lines.push('');
+  if (retainedPresentations !== undefined) {
+    lines.push(retainedPresentations, '');
+    return lines.join('\n');
+  }
   lines.push('export const BUNDLED_FIRST_PARTY_VOICE_PRESENTATIONS = createBundledVoiceProviderPresentations(');
   // Service marks are contribution semantics, supplied by the manifest owner.
   const presentations = sources.flatMap((source) => source.presentations)
@@ -77,28 +86,25 @@ export function renderBundledVoiceEntriesTs(
   return lines.join('\n');
 }
 
-/**
- * Scoped/aggregate publication refreshes admitted declarations, including new
- * membership, without reopening authored presentation leaves. Full publication
- * owns presentation and selection-option preparation; keep those published facts.
- */
-export function renderRetainedBundledVoiceEntriesTs(
-  source: string,
-  sources: readonly BundledVoiceDeclarationSource[],
-  outPath: string,
-): string {
-  const presentationStatement = (text: string) => {
-    const parsed = createSourceFile(outPath, text, ScriptTarget.Latest);
-    const statement = parsed.statements.find(statement => isVariableStatement(statement)
-      && statement.declarationList.declarations.some(declaration => isIdentifier(declaration.name)
-        && declaration.name.text === 'BUNDLED_FIRST_PARTY_VOICE_PRESENTATIONS'));
-    if (!statement) throw new Error(`Missing published Voice presentations: ${outPath}`);
-    return { start: statement.getStart(parsed), end: statement.end, text: statement.getText(parsed) };
-  };
-  const retained = presentationStatement(source);
-  const rendered = renderBundledVoiceEntriesTs(sources);
-  const current = presentationStatement(rendered);
-  return rendered.slice(0, current.start) + retained.text + rendered.slice(current.end);
+/** Read the membership and statement from full publication's generated JSON literal. */
+export function readPublishedBundledVoicePresentations(source: string, outPath: string): Readonly<{
+  statement: string;
+  providerIds: ReadonlySet<string>;
+}> {
+  const parsed = createSourceFile(outPath, source, ScriptTarget.Latest);
+  const statement = parsed.statements.find((statement): statement is VariableStatement =>
+    isVariableStatement(statement) && statement.declarationList.declarations.some(declaration =>
+      isIdentifier(declaration.name) && declaration.name.text === 'BUNDLED_FIRST_PARTY_VOICE_PRESENTATIONS'));
+  const declaration = statement?.declarationList.declarations[0]?.initializer;
+  const initializer = declaration && isSatisfiesExpression(declaration) ? declaration.expression : declaration;
+  const factory = initializer && isCallExpression(initializer) && isPropertyAccessExpression(initializer.expression)
+    ? initializer.expression.expression : undefined;
+  const argument = factory && isCallExpression(factory) ? factory.arguments[0] : undefined;
+  if (!statement || !argument || !isAsExpression(argument) || !isArrayLiteralExpression(argument.expression)) {
+    throw new Error(`Missing published Voice presentations: ${outPath}`);
+  }
+  const presentations: readonly { providerId: string }[] = JSON.parse(argument.expression.getText(parsed));
+  return { statement: statement.getText(parsed), providerIds: new Set(presentations.map(({ providerId }) => providerId)) };
 }
 
 /** Published selection semantics are the same data for UI controls and headless Actions. */
@@ -113,6 +119,25 @@ export function renderBundledVoiceSelectionOptionsTs(sources: readonly Pick<Bund
     'export const BUNDLED_FIRST_PARTY_VOICE_SELECTION_OPTIONS: Readonly<Record<string, readonly BundledVoiceProviderSelectionOptionV1[]>> = Object.freeze(',
     `${renderJsonLiteral(selectionOptions as JsonValue)} as const,`,
     ');',
+    '',
+  ].join('\n');
+}
+
+/** Bundled speech the App can use without a Machine, apart from the conversation runtimes the registry must not load. */
+export function renderBundledVoiceDirectSpeechTs(
+  sources: readonly Pick<BundledFirstPartyVoiceProjectionSource, 'pluginPackageId' | 'packageName' | 'manifest'>[],
+  excludedPackageNames: ReadonlySet<string> = new Set(),
+): string {
+  const speechSources = sources.filter(candidate => !excludedPackageNames.has(candidate.packageName)
+    && candidate.manifest.contributes.voiceProviders.some(provider => provider.kind === 'speech'));
+  return [
+    '/** GENERATED by apps/cli/scripts/build-owned/generateBundledPluginEntries.ts. Do not hand-edit. */',
+    ...speechSources.map(source =>
+      `import { DIRECT_SPEECH as ${toBundledVoiceImportPrefix(source.pluginPackageId)}_DIRECT_SPEECH } from '${source.packageName}/ui/voice';`),
+    '',
+    'export const BUNDLED_FIRST_PARTY_VOICE_DIRECT_SPEECH = Object.freeze([',
+    ...speechSources.map(source => `  ...${toBundledVoiceImportPrefix(source.pluginPackageId)}_DIRECT_SPEECH,`),
+    ']);',
     '',
   ].join('\n');
 }

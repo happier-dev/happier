@@ -109,8 +109,9 @@ async function probeAuthPing(
     fetchAtIssue: typeof fetch,
     followsAppliedBearer: boolean,
 ): Promise<AuthenticatedServerAuthPingProbeResult> {
+    let authResponse: Response | undefined;
     try {
-        const authResponse = await fetchWithCredentialRedirectRefusal(joinBaseAndPath(endpoint, '/v1/auth/ping'), {
+        authResponse = await fetchWithCredentialRedirectRefusal(joinBaseAndPath(endpoint, '/v1/auth/ping'), {
             method: 'GET',
             signal,
             headers: new Headers({ Accept: 'application/json', Authorization: `Bearer ${token}` }),
@@ -166,5 +167,9 @@ async function probeAuthPing(
             transient: true,
             errorMessage: error instanceof Error ? error.message : String(error),
         };
+    } finally {
+        if (authResponse && !authResponse.bodyUsed) {
+            void authResponse.body?.cancel().catch(() => undefined);
+        }
     }
 }

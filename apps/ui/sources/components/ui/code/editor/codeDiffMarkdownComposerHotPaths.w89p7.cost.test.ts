@@ -149,7 +149,7 @@ describe('W89-P7 code/diff, markdown, sync-conflict & composer/store hot-path co
             splitSpy.mockRestore();
         }
         expect(changed.length).toBe(1);
-        expect(changed[0]!.some((run) => run.changed && run.text.includes('Changed'))).toBe(true);
+        expect(changed[0]!.some((run) => run.kind === 'added' && run.text.includes('Changed'))).toBe(true);
         expect(splitCalls).toBe(0);
     });
 

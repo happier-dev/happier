@@ -36,7 +36,7 @@ const GITHUB_FORGE_PAGES_V1: Readonly<Record<string, (context: RenderContext) =>
 };
 
 function GithubReleasesWithSessionHelp({ context }: Readonly<{ context: RenderContext }>): React.ReactElement {
-    const sessionHelp = useReleaseSessionHelpV1(context);
+    const sessionHelp = useReleaseSessionHelpV1(context, { button: true });
     return <GithubReleasesPage context={context} sessionHelp={sessionHelp} />;
 }
 

@@ -31,13 +31,14 @@ it('prepares and links a direct upload without requiring provider Git access', a
   } finally { await kit.dispose(); }
 });
 
-it('adopts the exact existing Pages project, discloses native mode/build configuration and links without another provider read', async () => {
+it('adopts the exact existing Pages project, discloses native mode/build configuration and rechecks Git access', async () => {
   const requests: HttpRequest[] = [];
+  let source = { type: 'github', config: { owner: 'other', repo_name: 'provider-repo' } };
   const http = createPluginHttpFixture({ async request(request) {
     requests.push(request);
     return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true,
       result: { id: 'project-id', name: 'existing-pages', production_branch: 'main',
-        source: { type: 'github', config: { owner: 'other', repo_name: 'provider-repo' } },
+        source,
         build_config: { build_command: 'npm run build', destination_dir: 'dist', root_dir: 'web' },
         deployment_configs: { production: { env_vars: { PRIVATE: { value: 'private-provider-value' } } } } } })) };
   } });
@@ -50,7 +51,7 @@ it('adopts the exact existing Pages project, discloses native mode/build configu
     expect(prepared).toMatchObject({ credentialPrincipal: preparation.credentialPrincipal,
       providerIdentity: preparation.providerIdentity, repositoryAccess: { status: 'needsGitAccess', repository },
       preparedNative: { projectName: 'existing-pages', pages: { projectMode: 'gitIntegration', productionBranch: 'main',
-        buildCommand: 'npm run build', buildOutputDirectory: 'dist', rootDirectory: 'web' } } });
+        rootDirectory: 'web' } } });
     expect(JSON.stringify(prepared)).not.toContain('private-provider-value');
     if (!prepared || typeof prepared !== 'object' || Array.isArray(prepared)) throw new Error('Expected prepared Pages project');
     expect(await kit.invokeAction('pages-link', { ...preparation, ...prepared })).toEqual(prepared);
@@ -58,6 +59,15 @@ it('adopts the exact existing Pages project, discloses native mode/build configu
       ['GET', 'https://api.cloudflare.com/client/v4/accounts/account/pages/projects/existing-pages'],
     ]);
     expect(requests[0].credentialBinding).toMatchObject({ purpose: 'deploy.manage', method: 'GET' });
+
+    source = { type: 'gitlab', config: { owner: 'example', repo_name: 'app' } };
+    await expect(kit.invokeAction('pages-inspect', { ...preparation, repository })).resolves.toMatchObject({
+      repositoryAccess: { status: 'ready', repository },
+    });
+    expect(requests.map(request => [request.method, request.url])).toEqual([
+      ['GET', 'https://api.cloudflare.com/client/v4/accounts/account/pages/projects/existing-pages'],
+      ['GET', 'https://api.cloudflare.com/client/v4/accounts/account/pages/projects/existing-pages'],
+    ]);
   } finally { await kit.dispose(); }
 });
 
@@ -104,5 +114,31 @@ it('rejects a Workers Preview selector at Pages Action admission before a native
       providerEnvironment: { kind: 'native', selection: { kind: 'preview', scriptName: 'worker', previewName: 'branch' } },
     })).rejects.toMatchObject({ code: 'plugin_action_input_schema_invalid' });
     expect(requests).toHaveLength(1);
+  } finally { await kit.dispose(); }
+});
+
+it.each(['gitIntegration', 'upload'] as const)('admits only named nonproduction Pages previews during %s preparation', async sourceMethod => {
+  const requests: HttpRequest[] = [];
+  const http = createPluginHttpFixture({ async request(request) {
+    requests.push(request);
+    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true,
+      result: { id: 'project-id', name: 'existing-pages', production_branch: 'main' } })) };
+  } });
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
+  const draft = (gitBranch?: string) => ({ ...preparation, repository, sourceMethod,
+    providerEnvironment: { kind: 'native', selection: { kind: 'preview', ...(gitBranch ? { gitBranch } : {}) } } });
+  try {
+    const prepared = await kit.invokeAction('pages-inspect', draft('feature/upload'));
+    expect(prepared).toMatchObject({ providerIdentity: { providerEnvironment: 'preview:feature/upload' } });
+    if (!prepared || typeof prepared !== 'object' || Array.isArray(prepared)) throw new Error('Expected prepared Pages project');
+    const link = { ...preparation, ...prepared };
+    await expect(kit.invokeAction('pages-link', link)).resolves.toEqual(prepared);
+    for (const gitBranch of [undefined, 'main']) {
+      const invalid = draft(gitBranch);
+      await expect(kit.invokeAction('pages-inspect', invalid)).rejects.toMatchObject({ code: 'unsupported_action' });
+      await expect(kit.invokeAction('pages-link', { ...link, providerEnvironment: invalid.providerEnvironment }))
+        .rejects.toMatchObject({ code: 'unsupported_action' });
+    }
+    expect(requests.map(request => request.method)).toEqual(['GET', 'GET', 'GET']);
   } finally { await kit.dispose(); }
 });

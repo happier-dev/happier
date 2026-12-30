@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
 import { ConnectedServiceAuthGroupPolicyV2Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
+import { readConnectedServiceQuotaMeterExhaustion } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
 import { ConnectedServicePoolSelectionV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import type { ConnectedServiceQuotaMeterV1, ProviderAccountSubscriptionV1 } from '@happier-dev/protocol';
 import { mapCodexRateLimitSnapshotToUsageMeters } from '../../../../../../../packages/plugins/codex/src/agent/auth/services/quota/rateLimitSnapshot';
 import { buildConnectedServiceAuthGroupRuntimeStateFromMeters } from '../quotas/projection';
+import { buildConnectedServiceAuthGroupObservedFailureMemberState } from '../runtimeState/buildConnectedServiceAuthGroupObservedFailureMemberState';
+import { mergePersistedMemberRuntimeState } from '../switching/buildConnectedServiceAuthGroupSwitchState';
 import { resolveRuntimeAuthRecoveryResultDisposition } from '../../runtimeAuth/resolveRuntimeAuthRecoveryResultDisposition';
 
 import {
@@ -22,16 +25,85 @@ import {
 const basePolicy = DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2;
 
 describe('expiry-first selection', () => {
-  function state(left: number, reset: number | null, subscription?: ProviderAccountSubscriptionV1) {
+  function state(left: number, reset: number | null, subscription?: ProviderAccountSubscriptionV1, secondReset?: number | null) {
     return buildConnectedServiceAuthGroupRuntimeStateFromMeters({
       staleAfterMs: 60_000,
       capturedAtMs: 1_000,
       subscription,
       meters: [{ meterId: 'weekly', label: 'Weekly', used: null, limit: null, unit: 'unknown',
         remainingPct: left, utilizationPct: 100 - left, resetsAt: reset, status: 'ok', details: {},
-        windowDurationMs: 604_800_000 }],
+        windowDurationMs: 604_800_000 }, ...(secondReset === undefined ? [] : [{
+          meterId: 'session', label: 'Session', used: null, limit: null, unit: 'unknown' as const,
+          remainingPct: left, utilizationPct: 100 - left, resetsAt: secondReset, status: 'ok' as const,
+          details: {}, windowDurationMs: 18_000_000,
+        }])],
     });
   }
+
+  it.each([240_000, null])('waits for all blocking windows on each member (%s)', secondReset => {
+    const result = selectConnectedServiceAuthGroupCandidate({
+      nowMs: 2_000, activeProfileId: 'primary', allowCurrentProfileRetry: true, policy: basePolicy,
+      members: [member('primary', 1, 1), member('backup', 2, 2)],
+      memberStatesByProfileId: new Map([['primary', state(0, 120_000, undefined, secondReset)], ['backup', state(0, 180_000)]]),
+    });
+    expect(result.excluded).toContainEqual({ profileId: 'primary', reason: 'quota_exhausted', retryAtMs: secondReset });
+    expect(result.nextQuotaRetry).toEqual({ profileId: 'backup', retryAtMs: 180_000 });
+  });
+
+  it('reports the same pool reset when a refused current account has the first quota reset', () => {
+    const input = {
+      nowMs: 2_000, activeProfileId: 'primary', policy: basePolicy,
+      members: [member('primary', 1, 1), member('backup', 2, 2)],
+      memberStatesByProfileId: new Map([['primary', state(0, 120_000)], ['backup', state(0, 180_000)]]),
+    };
+    const refusal = selectConnectedServiceAuthGroupCandidate({ ...input, reason: 'usage_limit' });
+    expect(refusal.selected).toBeNull();
+    expect(refusal.nextQuotaResetAtMs).toBe(120_000);
+    const observation = selectConnectedServiceAuthGroupCandidate({ ...input, allowCurrentProfileRetry: true });
+    expect(observation.nextQuotaResetAtMs).toBe(refusal.nextQuotaResetAtMs);
+  });
+
+  it('uses the exhausted window for a pool reset and keeps Retry-After undated while that window is unknown', () => {
+    const nowMs = 1_798_000_000_000;
+    const retryAfterMs = 15 * 60_000;
+    const shortResetAtMs = nowMs + 60 * 60_000;
+    const weeklyResetAtMs = nowMs + 4 * 24 * 60 * 60_000;
+    const failure = buildConnectedServiceAuthGroupObservedFailureMemberState({
+      existing: {}, reason: 'usage_limit', retryAfterMs, resetsAtMs: null,
+      cooldownMs: basePolicy.cooldownMs, planType: null, observedAtMs: nowMs,
+    });
+    const usage = (includeShortWindow: boolean) => buildConnectedServiceAuthGroupRuntimeStateFromMeters({
+      capturedAtMs: nowMs - 1, staleAfterMs: 60_000,
+      meters: mapCodexRateLimitSnapshotToUsageMeters({ rateLimits: {
+        primary: includeShortWindow
+          ? { usedPercent: 100, windowDurationMins: 300, resetsAt: shortResetAtMs / 1_000 } : null,
+        secondary: { usedPercent: 40, windowDurationMins: 10_080, resetsAt: weeklyResetAtMs / 1_000 },
+      } }),
+    });
+    const select = (includeShortWindow: boolean, allowCurrentProfileRetry: boolean) => {
+      const reading = usage(includeShortWindow);
+      return selectConnectedServiceAuthGroupCandidate({
+        nowMs, activeProfileId: 'primary', reason: 'usage_limit', allowCurrentProfileRetry, policy: basePolicy,
+        members: [member('primary', 1, 1)],
+        memberStatesByProfileId: new Map([['primary', mergePersistedMemberRuntimeState(reading, failure)]]),
+      });
+    };
+
+    expect(select(true, false).nextQuotaResetAtMs).toBe(shortResetAtMs);
+    expect(select(true, true)).toMatchObject({
+      nextQuotaResetAtMs: shortResetAtMs,
+      nextQuotaRetry: { profileId: 'primary', retryAtMs: shortResetAtMs },
+    });
+
+    const refusal = select(false, false);
+    const observation = select(false, true);
+    expect([refusal.nextQuotaResetAtMs, observation.nextQuotaResetAtMs]).toEqual([undefined, undefined]);
+    expect(resolveRuntimeAuthRecoveryResultDisposition({
+      nowMs, classificationResetsAtMs: null, classificationRetryAfterMs: retryAfterMs,
+      classificationObservedAtMs: nowMs,
+      result: { status: 'pool_used_up', resetsAtMs: refusal.nextQuotaResetAtMs, preservePoolWait: true },
+    })).toMatchObject({ kind: 'durable_wait', nextRetryAtMs: nowMs + retryAfterMs });
+  });
 
   it('skips an observed exhausted account until its known reset even after the snapshot ages out', () => {
     const resolve = (nowMs: number) => selectConnectedServiceAuthGroupCandidate({
@@ -257,14 +329,14 @@ describe('a used-up account in a pool with hand-picked limits', () => {
     memberStatesByProfileId: new Map([['first', first], ['second', spent(5_000_000)]]),
   });
 
-  it('waits for the other member’s reset when the first still reads used up after its reset', () => {
+  it('schedules the first member’s next look while it still reads used up after its reset', () => {
     const { selected, excluded } = select(spent(99_500));
     expect(selected).toBeNull();
-    expect(excluded).toContainEqual({ profileId: 'first', reason: 'quota_exhausted', retryAtMs: 99_500 });
+    expect(excluded).toContainEqual({ profileId: 'first', reason: 'quota_exhausted', retryAtMs: 100_900 });
     expect(resolveRuntimeAuthRecoveryResultDisposition({ nowMs, classificationResetsAtMs: 99_500,
       classificationProfileId: 'first', classificationFailureKind: 'usage_limit',
       result: { status: 'no_eligible_member', groupExhausted: true, activeProfileId: 'first', generation: 1, excluded },
-    })).toMatchObject({ kind: 'durable_wait', nextRetryAtMs: 5_000_000 });
+    })).toMatchObject({ kind: 'durable_wait', nextRetryAtMs: 100_900 });
   });
 
   it('is free to use when that reading is older than its freshness and the reset has passed', () => {
@@ -1762,6 +1834,34 @@ describe('provider credits keep spent accounts usable', () => {
     expect(selection.decisionTrace.orderedEligibleCandidates.map((candidate) => candidate.profileId))
       .toEqual(['included', 'credits-only']);
     expect(select({ members: [member('credits-only', 1, 1), member('spent', 2, 2)] }).selected?.profileId).toBe('credits-only');
+  });
+
+  it.each([0, 100])('prefers healthy Codex quota over a refused allowance with %s credits', (balance) => {
+    const blocked = project(mapCodexRateLimitSnapshotToUsageMeters({
+      rate_limit: { allowed: false, limit_reached: true, primary_window: { used_percent: 20 } },
+      credits: { has_credits: balance > 0, unlimited: false, balance: String(balance) },
+    }));
+    const blockedMember = member('blocked', 1, 1);
+    const members = [blockedMember, member('included', 2, 2)];
+    const memberStatesByProfileId = new Map(states).set('blocked', blocked);
+
+    expect(select({ members, memberStatesByProfileId }).selected?.profileId).toBe('included');
+    expect(blocked.quotaSnapshot?.effectiveRemainingPercent).toBe(80);
+    expect(select({ members: [blockedMember], memberStatesByProfileId }).selected?.profileId)
+      .toBe(balance > 0 ? 'blocked' : undefined);
+  });
+
+  it('leaves the other window of a refused Codex account at its own measurement', () => {
+    const meters = mapCodexRateLimitSnapshotToUsageMeters({
+      rate_limit: {
+        allowed: false, limit_reached: true,
+        primary_window: { used_percent: 100, limit_window_seconds: 18_000 },
+        secondary_window: { used_percent: 40, limit_window_seconds: 604_800 },
+      },
+    });
+
+    expect(meters.map(meter => [meter.meterId, readConnectedServiceQuotaMeterExhaustion(meter)]))
+      .toEqual([['session', true], ['weekly', false]]);
   });
 
   it('keeps a working credits-only account instead of moving it to a spent account', () => {

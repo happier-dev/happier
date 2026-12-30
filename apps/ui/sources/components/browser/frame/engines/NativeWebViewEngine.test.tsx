@@ -32,6 +32,128 @@ vi.mock('react-native-webview', () => ({
 }));
 
 describe('NativeWebViewEngine', () => {
+    it.each([
+        ['external URL', 'ios'], ['external URL', 'android'],
+        ['local preview', 'ios'], ['local preview', 'android'],
+    ] as const)('leaves a failed %s failed on %s until a successful retry', async (adapter, platform) => {
+        const [{ ExternalUrlTarget }, { LocalPreviewTarget }, { createBrowserViewState, openBrowserTarget, resolveBrowserViewIdForTarget },
+            { browserViewLifecycleEvent, WEBVIEW_LOAD_FAILED_ERROR_CODE }, { applyBrowserControlEvent }] = await Promise.all([
+            import('../../adapters/ExternalUrlTarget.native'),
+            import('../../adapters/LocalPreviewTarget.native'),
+            import('@/sync/domains/browser/store'),
+            import('@/sync/domains/browser/control/lifecycle'),
+            import('@/sync/domains/browser/control/reducer'),
+        ]);
+        const url = 'http://127.0.0.1:48128/';
+        const target = { kind: 'externalUrl', targetId: 'external_1', url } as const;
+        let state = openBrowserTarget(createBrowserViewState(), target, { platform });
+        const viewId = resolveBrowserViewIdForTarget(target);
+        const view = state.viewsById[viewId];
+        const onLifecycle: NonNullable<React.ComponentProps<typeof ExternalUrlTarget>['onLifecycle']> = (signal) => {
+            const event = browserViewLifecycleEvent(view, signal);
+            if (event) state = applyBrowserControlEvent(state, event);
+        };
+        const onLoadEnd = vi.fn();
+        const screen = await renderScreen(adapter === 'external URL'
+            ? <ExternalUrlTarget view={view} testID="external" onLifecycle={onLifecycle} />
+            : <LocalPreviewTarget title="Preview" url={url} testID="preview" onLifecycle={onLifecycle} onLoadEnd={onLoadEnd} />);
+        const send = (callback: string, value: unknown) =>
+            (lastWebViewProps?.[callback] as ((value: unknown) => void) | undefined)?.(value);
+        const navigation = { url, loading: false, canGoBack: false, canGoForward: false };
+        const event = { nativeEvent: navigation };
+        const finish = () => {
+            send('onLoad', event);
+            send('onLoadEnd', event);
+            send('onNavigationStateChange', navigation);
+        };
+
+        try {
+            await act(async () => {
+                send('onLoadStart', event);
+                if (platform === 'android') finish();
+                const error = { nativeEvent: { ...navigation, code: -2, description: 'Load failed' } };
+                send('onError', error);
+                send('onLoadEnd', error);
+            });
+            expect.soft(state.viewsById[viewId]).toMatchObject({ loadingState: 'failed', lastError: WEBVIEW_LOAD_FAILED_ERROR_CODE });
+            if (adapter === 'local preview') expect(onLoadEnd).toHaveBeenCalledTimes(platform === 'ios' ? 1 : 2);
+            await act(async () => {
+                send('onLoadStart', event);
+                send('onLoad', event);
+            });
+            expect.soft(state.viewsById[viewId]).toMatchObject({ loadingState: 'ready', lastError: null });
+            await act(async () => {
+                send('onLoadEnd', event);
+                send('onNavigationStateChange', navigation);
+            });
+            expect(state.viewsById[viewId]).toMatchObject({ loadingState: 'ready', lastError: null });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each(['external URL', 'local preview'] as const)('names what a %s opens until its first page is laid out', async (adapter) => {
+        const [{ ExternalUrlTarget }, { LocalPreviewTarget }, { createBrowserViewState, openBrowserTarget, resolveBrowserViewIdForTarget }] = await Promise.all([
+            import('../../adapters/ExternalUrlTarget.native'),
+            import('../../adapters/LocalPreviewTarget.native'),
+            import('@/sync/domains/browser/store'),
+        ]);
+        const url = 'https://docs.example.test/guide';
+        const target = { kind: 'externalUrl', targetId: 'external_1', url } as const;
+        const view = openBrowserTarget(createBrowserViewState(), target, { platform: 'ios' }).viewsById[resolveBrowserViewIdForTarget(target)];
+        const screen = await renderScreen(adapter === 'external URL'
+            ? <ExternalUrlTarget view={view} testID="page" />
+            : <LocalPreviewTarget view={view} title="Vite app" url={url} testID="page" />);
+        const cover = () => screen.findHostByTestId('page-first-picture');
+        const progress = (value: number) => act(async () => {
+            (lastWebViewProps?.onLoadProgress as (event: unknown) => void)({ nativeEvent: { progress: value } });
+        });
+        expect(screen.getTextContent()).toContain(adapter === 'external URL' ? 'docs.example.test' : 'Vite app');
+        await progress(0.5);
+        expect(cover()?.props.pointerEvents).toBe('auto');
+        await progress(0.6);
+        expect(cover() === null || cover()?.props.pointerEvents === 'none').toBe(true);
+        await screen.unmount();
+    });
+
+    it.each([
+        ['external URL', 'slow'], ['external URL', 'failed'], ['local preview', 'slow'], ['local preview', 'failed'],
+    ] as const)('uncovers %s whose progress never passes the first layout once it is %s', async (adapter, outcome) => {
+        const [{ ExternalUrlTarget }, { LocalPreviewTarget }, { createBrowserViewState, openBrowserTarget, resolveBrowserViewIdForTarget },
+            { WEB_IFRAME_SLOW_HINT_MS }, { setReducedMotionPreferenceOverride }] = await Promise.all([
+            import('../../adapters/ExternalUrlTarget.native'),
+            import('../../adapters/LocalPreviewTarget.native'),
+            import('@/sync/domains/browser/store'),
+            import('./useWebIframeFramability'),
+            import('@/hooks/ui/useReducedMotionPreference'),
+        ]);
+        const url = 'https://docs.example.test/guide';
+        const target = { kind: 'externalUrl', targetId: 'external_1', url } as const;
+        const view = openBrowserTarget(createBrowserViewState(), target, { platform: 'ios' }).viewsById[resolveBrowserViewIdForTarget(target)];
+        vi.useFakeTimers();
+        setReducedMotionPreferenceOverride(true);
+        try {
+            const screen = await renderScreen(adapter === 'external URL'
+                ? <ExternalUrlTarget view={view} testID="page" />
+                : <LocalPreviewTarget view={view} title="Vite app" url={url} testID="page" />);
+            const covered = () => screen.findHostByTestId('page-first-picture') !== null;
+            await act(async () => {
+                (lastWebViewProps?.onLoadProgress as (event: unknown) => void)({ nativeEvent: { progress: 0.5 } });
+                if (outcome === 'slow') vi.advanceTimersByTime(WEB_IFRAME_SLOW_HINT_MS - 1);
+            });
+            expect(covered()).toBe(true);
+            await act(async () => {
+                if (outcome === 'slow') vi.advanceTimersByTime(1);
+                else (lastWebViewProps?.onError as (event: unknown) => void)({ nativeEvent: { code: -2, description: 'Load failed' } });
+            });
+            expect(covered()).toBe(false);
+            await screen.unmount();
+        } finally {
+            setReducedMotionPreferenceOverride(null);
+            vi.useRealTimers();
+        }
+    });
+
     it('keeps a local preview document address when its native load finishes', async () => {
         const { LocalPreviewTarget } = await import('../../adapters/LocalPreviewTarget.native');
         const lifecycle = vi.fn();
@@ -39,9 +161,16 @@ describe('NativeWebViewEngine', () => {
             testID="preview" onLifecycle={lifecycle} />);
         const navigate = lastWebViewProps?.onNavigationStateChange as (state: unknown) => void;
         const loadEnd = lastWebViewProps?.onLoadEnd as (event: unknown) => void;
-        await act(async () => navigate({ url: 'https://preview.example.test/a', loading: false, canGoBack: true, canGoForward: false }));
-        await act(async () => loadEnd({ nativeEvent: { url: 'https://preview.example.test/a' } }));
-        expect(lifecycle).toHaveBeenLastCalledWith({ kind: 'loadFinished' });
+        const load = lastWebViewProps?.onLoad as ((event: unknown) => void) | undefined;
+        const url = 'https://preview.example.test/a';
+        await act(async () => {
+            const event = { nativeEvent: { url } };
+            load?.(event);
+            loadEnd(event);
+            navigate({ url, loading: false, canGoBack: true, canGoForward: false });
+        });
+        expect(lifecycle).toHaveBeenCalledWith({ kind: 'loadFinished' });
+        expect(lifecycle).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'navigationStateChanged', url }));
         await screen.unmount();
     });
     it.each(['unmount', 'source replacement', 'navigation'] as const)('does not inject a pending reply after %s', async (retirement) => {
@@ -468,71 +597,87 @@ describe('NativeWebViewEngine', () => {
         const onReleaseObjectGroupResult = vi.fn();
         const onElementPickerResult = vi.fn();
 
-        await renderScreen(
+        const diagnostics = {
+            browserSessionId: 'browser_session_1',
+            viewId: 'view_1',
+            navigationGeneration: 5,
+            collectorId: 'collector_1',
+            nonce: 'nonce_1',
+            collectorVersion: '1.0.0',
+            evalRequest: {
+                v: 1,
+                evalRequestId: 'eval_1',
+                viewId: 'view_1',
+                navigationGeneration: 5,
+                tier: 'injectedPage',
+                expression: '({ ok: true })',
+
+                objectGroupId: 'group_1',
+                diagnosticsInteractionEnabled: true,
+            },
+            getPropertiesRequest: {
+                v: 1,
+                propertyRequestId: 'props_1',
+                viewId: 'view_1',
+                navigationGeneration: 5,
+                tier: 'injectedPage',
+                objectId: 'obj_1',
+                objectGroupId: 'group_1',
+                diagnosticsInteractionEnabled: true,
+            },
+            releaseObjectGroupRequest: {
+                v: 1,
+                releaseRequestId: 'release_1',
+                viewId: 'view_1',
+                navigationGeneration: 5,
+                tier: 'injectedPage',
+                objectGroupId: 'group_1',
+                diagnosticsInteractionEnabled: true,
+            },
+            elementPickerRequest: {
+                v: 1,
+                pickerRequestId: 'picker_1',
+                viewId: 'view_1',
+                navigationGeneration: 5,
+                tier: 'injectedPage',
+                action: 'start',
+                diagnosticsInteractionEnabled: true,
+            },
+            onEvents: vi.fn(),
+            onEvalResult,
+            onPropertiesResult,
+            onReleaseObjectGroupResult,
+            onElementPickerResult,
+        } satisfies NonNullable<React.ComponentProps<typeof NativeWebViewEngine>['diagnostics']>;
+        const render = (bridge: NonNullable<React.ComponentProps<typeof NativeWebViewEngine>['diagnostics']>) => (
             <NativeWebViewEngine
                 title="Preview"
                 url="https://preview.example.test/app"
                 testID="browser-native-frame"
                 originWhitelist={['https://preview.example.test']}
-                diagnostics={{
-                    browserSessionId: 'browser_session_1',
-                    viewId: 'view_1',
-                    navigationGeneration: 5,
-                    collectorId: 'collector_1',
-                    nonce: 'nonce_1',
-                    collectorVersion: '1.0.0',
-                    evalRequest: {
-                        v: 1,
-                        evalRequestId: 'eval_1',
-                        viewId: 'view_1',
-                        navigationGeneration: 5,
-                        tier: 'injectedPage',
-                        expression: '({ ok: true })',
-
-                        objectGroupId: 'group_1',
-                        diagnosticsInteractionEnabled: true,
-                    },
-                    getPropertiesRequest: {
-                        v: 1,
-                        propertyRequestId: 'props_1',
-                        viewId: 'view_1',
-                        navigationGeneration: 5,
-                        tier: 'injectedPage',
-                        objectId: 'obj_1',
-                        objectGroupId: 'group_1',
-                        diagnosticsInteractionEnabled: true,
-                    },
-                    releaseObjectGroupRequest: {
-                        v: 1,
-                        releaseRequestId: 'release_1',
-                        viewId: 'view_1',
-                        navigationGeneration: 5,
-                        tier: 'injectedPage',
-                        objectGroupId: 'group_1',
-                        diagnosticsInteractionEnabled: true,
-                    },
-                    elementPickerRequest: {
-                        v: 1,
-                        pickerRequestId: 'picker_1',
-                        viewId: 'view_1',
-                        navigationGeneration: 5,
-                        tier: 'injectedPage',
-                        action: 'start',
-                        diagnosticsInteractionEnabled: true,
-                    },
-                    onEvents: vi.fn(),
-                    onEvalResult,
-                    onPropertiesResult,
-                    onReleaseObjectGroupResult,
-                    onElementPickerResult,
-                }}
-            />,
+                diagnostics={bridge}
+            />
         );
+        const screen = await renderScreen(render(diagnostics));
 
         expect(injectJavaScriptSpy).toHaveBeenCalledWith(expect.stringContaining('__happierBrowserDiagnostics.evaluate'));
         expect(injectJavaScriptSpy).toHaveBeenCalledWith(expect.stringContaining('__happierBrowserDiagnostics.getProperties'));
         expect(injectJavaScriptSpy).toHaveBeenCalledWith(expect.stringContaining('__happierBrowserDiagnostics.releaseObjectGroup'));
         expect(injectJavaScriptSpy).toHaveBeenCalledWith(expect.stringContaining('__happierBrowserDiagnostics.elementPicker'));
+
+        const sentEvalCommands = () => injectJavaScriptSpy.mock.calls
+            .map(([command]) => command)
+            .filter(command => typeof command === 'string' && command.includes('__happierBrowserDiagnostics.evaluate('));
+        // The runtime republishes its bridge as other work queues but keeps the active eval.
+        await screen.update(render({ ...diagnostics }));
+        expect(sentEvalCommands()).toHaveLength(1);
+        await screen.update(render({ ...diagnostics, evalRequest: { ...diagnostics.evalRequest, action: 'cancel' } }));
+        expect(sentEvalCommands()).toHaveLength(2);
+        expect(sentEvalCommands().at(-1)).toContain('"evalRequestId":"eval_1"');
+        expect(sentEvalCommands().at(-1)).toContain('"action":"cancel"');
+        await screen.update(render({ ...diagnostics, evalRequest: { ...diagnostics.evalRequest, evalRequestId: 'eval_2', expression: '2 + 2' } }));
+        expect(sentEvalCommands()).toHaveLength(3);
+        expect(sentEvalCommands().at(-1)).toContain('"expression":"2 + 2"');
 
         const onMessage = lastWebViewProps?.onMessage as (event: { nativeEvent: { data: string } }) => void;
         onMessage({

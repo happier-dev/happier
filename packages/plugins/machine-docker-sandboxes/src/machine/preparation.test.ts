@@ -115,7 +115,11 @@ describe('Docker Sandboxes prepared templates', () => {
   it('retains the owned cleanup reference when setup fails and never saves the partial filesystem', async () => {
     const f = fixture({ fail: 'setup' });
     const built = await f.provider.buildPreparation({ operationId, input });
-    expect(built).toMatchObject({ kind: 'unknown', code: 'docker_sandbox_prepare_setup_failed', nativeOperationRef: { value: { operationId, launch } } });
+    expect(built).toMatchObject({ kind: 'unknown', code: 'docker_sandbox_prepare_setup_failed',
+      nativeCause: { command: 'run', exitCode: 17 }, nativeOperationRef: { value: { operationId, launch } } });
+    expect(await f.provider.inspectPreparation({ operationId, launch })).toMatchObject({
+      kind: 'failed', code: 'docker_sandbox_prepare_cleanup_required', nativeOperationRef: { value: { operationId, launch } },
+    });
     expect(f.templates.has(templateId)).toBe(false);
     expect(await f.provider.destroyPreparation({ nativeOperation: { operationId, launch } })).toEqual({ kind: 'confirmed' });
     expect(f.builders.size).toBe(0);

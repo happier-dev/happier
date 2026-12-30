@@ -110,10 +110,10 @@ describe('W30-B UI deployments Pass 3 cost contracts', () => {
         const lifetime = { scope: { serverId: 'srv-w30b', accountId: 'acct-1' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
 
         readHealthResultProjectionsForSourcesMock.mockImplementation(async () => new Map());
-        listWorkflowTriggerPageMock.mockImplementation(async (request: { healthSource?: { environmentId?: string; sourceInstanceIds?: readonly string[] } }) => {
+        listWorkflowTriggerPageMock.mockImplementation(async (request: { healthSource?: { environmentId?: string; environmentIds?: readonly string[] } }) => {
             const hs = request.healthSource;
-            if (hs?.sourceInstanceIds) {
-                return { healthSources: fixtures.filter(f => hs.sourceInstanceIds!.includes(f.sourceInstanceId)).map(f => f.source) };
+            if (hs?.environmentIds) {
+                return { healthSources: fixtures.filter(f => hs.environmentIds!.includes(f.environmentId)).map(f => f.source) };
             }
             if (hs?.environmentId) {
                 return { healthSources: fixtures.filter(f => f.environmentId === hs.environmentId).map(f => f.source) };
@@ -136,7 +136,7 @@ describe('W30-B UI deployments Pass 3 cost contracts', () => {
             expect(listWorkflowTriggerPageMock).toHaveBeenCalledTimes(1);
             expect(listWorkflowTriggerPageMock).toHaveBeenNthCalledWith(
                 1,
-                { healthSource: { sourceInstanceIds: fixtures.map(f => f.sourceInstanceId) } },
+                { healthSource: { environmentIds: fixtures.map(f => f.environmentId) } },
                 expect.objectContaining({ accountLifetime: lifetime }),
             );
         } finally {

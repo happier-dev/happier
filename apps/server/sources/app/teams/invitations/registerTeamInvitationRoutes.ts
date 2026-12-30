@@ -215,6 +215,7 @@ export function registerTeamInvitationRoutes(app: Fastify, deps: TeamInvitationR
             role: request.body.role,
             historyAccess: request.body.historyAccess,
             approveSeat: request.body.approveSeat,
+            purchaseShown: request.body.purchaseShown,
             recipientEmailNormalized: recipient?.normalizedEmail ?? null,
             emailDeliveryAvailable,
             linkDeliveryAvailable,

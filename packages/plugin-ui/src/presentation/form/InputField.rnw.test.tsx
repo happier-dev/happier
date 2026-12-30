@@ -41,6 +41,28 @@ describe('a confidential field the host declares multiline', () => {
   });
 });
 
+describe('a switch', () => {
+  it.each([
+    { options: undefined, off: false },
+    { options: [{ value: true, label: 'true' }], off: undefined },
+  ])('writes $off when it is switched off (options: $options)', async ({ options, off }) => {
+    const changes = vi.fn();
+    function Everything() {
+      const [value, setValue] = useState<unknown>(undefined);
+      return <HappierInputField field={{ path: 'all', title: 'Everything', widget: 'boolean', ...(options ? { options } : {}) }}
+        value={value} onChange={next => { changes(next); setValue(next); }} frame="none" theme={theme} />;
+    }
+    const view = mountThroughReactNativeWeb(<Everything />);
+    try {
+      const press = () => act(async () => { view.container.querySelector<HTMLElement>('[role="switch"]')?.click(); });
+      await press();
+      await press();
+      await press();
+      expect(changes.mock.calls).toEqual([[true], [off], [true]]);
+    } finally { view.unmount(); }
+  });
+});
+
 describe('a list typed into one text field', () => {
   it.each([
     { separator: undefined, typed: '22, 8088', items: ['22', '8088'] },
@@ -71,6 +93,49 @@ describe('a list typed into one text field', () => {
   });
 });
 
+describe('controlled typed values', () => {
+  it.each([
+    { widget: 'integer', unit: 'milliseconds', typed: '0.05', parsed: 180_000, replacement: 7_200_000, display: '2' },
+    { widget: 'json', typed: '[{"name":"size","value":"small"}]', parsed: [{ name: 'size', value: 'small' }],
+      replacement: ['updated'], display: '[\n  "updated"\n]' },
+  ] as const)('keeps $widget editing text and emits the parsed value', async ({ widget, typed, parsed, replacement, display, ...unit }) => {
+    const changes = vi.fn();
+    let replace: (next: unknown) => void = () => {};
+    function Editor() {
+      const [value, setValue] = useState<unknown>(widget === 'json' ? [] : undefined);
+      replace = setValue;
+      return <HappierInputField field={{ path: 'input', title: 'Input', widget, ...unit }}
+        value={value} onChange={next => { changes(next); setValue(next); }} frame="none" theme={theme} />;
+    }
+    const view = mountThroughReactNativeWeb(<Editor />);
+    try {
+      const box = view.container.querySelector<HTMLInputElement | HTMLTextAreaElement>('input, textarea')!;
+      await act(async () => box.focus());
+      for (let index = 0; index < typed.length; index += 1) {
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), 'value')!.set!.call(box, box.value + typed[index]);
+          box.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        expect(box.value).toBe(typed.slice(0, index + 1));
+      }
+      expect(changes).toHaveBeenLastCalledWith(parsed);
+      await act(async () => replace(structuredClone(parsed)));
+      expect(box.value).toBe(typed);
+      await act(async () => replace(replacement));
+      expect(box.value).toBe(display);
+      await act(async () => replace(parsed));
+      expect(box.value).toBe(widget === 'json' ? JSON.stringify(parsed, null, 2) : typed);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), 'value')!.set!.call(box, typed + ' ');
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(box.value).toBe(typed + ' ');
+      await act(async () => box.blur());
+      expect(box.value).toBe(widget === 'json' ? JSON.stringify(parsed, null, 2) : typed);
+    } finally { view.unmount(); }
+  });
+});
+
 describe('one typed field decides how a fixed choice is drawn, for every form', () => {
   it('keeps an authored short select segmented when it declares a placeholder', async () => {
     const render = (value?: string) => <HappierInputField field={{ ...metric, placeholder: 'Choose a metric' }}
@@ -85,7 +150,7 @@ describe('one typed field decides how a fixed choice is drawn, for every form', 
     } finally { view.unmount(); }
   });
 
-  it('lets a suggested string choice be selected or replaced with a new name', async () => {
+  it('emits a suggested or manually confirmed choice once, without emitting typed prefixes', async () => {
     const changes = vi.fn();
     function Profile() {
       const [value, setValue] = useState('work');
@@ -102,15 +167,33 @@ describe('one typed field decides how a fixed choice is drawn, for every form', 
       await act(async () => personal.click());
       expect(changes).toHaveBeenLastCalledWith('personal');
       await act(async () => trigger().click());
-      const input = view.container.querySelector<HTMLInputElement>('input[aria-label="Profile"]')!;
-      expect(input).not.toBeNull();
-      await act(async () => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'new-profile');
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-      });
-      expect(changes).toHaveBeenLastCalledWith('new-profile');
-      await act(async () => trigger().click());
+      const input = () => view.container.querySelector<HTMLInputElement>('input[aria-label="Profile"]')!;
+      const typeValue = async (value: string) => {
+        await act(async () => {
+          const field = input();
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        expect(input().value).toBe(value);
+      };
+      for (const prefix of ['n', 'new-', 'new-profile']) {
+        await typeValue(prefix);
+      }
+      expect(changes.mock.calls).toEqual([['personal']]);
+      await act(async () => input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+      expect(changes.mock.calls).toEqual([['personal'], ['new-profile']]);
       expect(trigger().textContent).toContain('new-profile');
+
+      await act(async () => trigger().click());
+      await typeValue('discarded');
+      await act(async () => trigger().click());
+      await act(async () => trigger().click());
+      expect(input().value).toBe('new-profile');
+      await typeValue('applied-profile');
+      const apply = [...view.container.querySelectorAll<HTMLElement>('[role="button"],button')]
+        .find(button => button.textContent === 'Apply')!;
+      await act(async () => apply.click());
+      expect(changes.mock.calls).toEqual([['personal'], ['new-profile'], ['applied-profile']]);
     } finally { view.unmount(); }
   });
   it('offers an empty inventory action only when there is nothing to choose', async () => {

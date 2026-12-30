@@ -5,12 +5,13 @@ import { SessionAuthoringValueV1Schema } from '@happier-dev/protocol/sessions/au
 import { SessionIdentityAdditionsV1Schema } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { projectDiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/participants';
 import type { ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
-import { SessionPromptStackV1Schema } from '@happier-dev/protocol/sessions/context/sessionContextV1';
+import { SessionPromptStackV1IngressSchema } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { readSessionInstructionsAuthoringDraft } from '@/sync/domains/state/sessionInstructionsDraft';
 import {
     hasConnectedServicesBindingsInAgentOptionState,
     parseConnectedServicesBindingsByServiceIdFromAgentOptionState,
 } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
+import { hasCollectiveSessionInitialAccessV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { SessionCreationKeyV1Schema, type SessionCreationKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionServerStartSpawnDraftV1Schema, projectSessionSpawnNewActionAuthoringInputV2, type SessionServerStartSpawnDraftV1, type SessionSpawnNewInputV2, type SessionSpawnNewTargetedAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { ManagedAcquireAgentStartV1Schema, type ManagedAcquireAgentStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
@@ -396,7 +397,7 @@ export function buildNewSessionAuthoringDraft(params: NewSessionAuthoringDraftPa
         ...(params.memoryEnabled === undefined ? {} : { memoryEnabled: params.memoryEnabled }),
         ...(params.isolationOverride === undefined ? {} : { isolationOverride: params.isolationOverride }),
         ...(params.sessionPlacement === undefined ? {} : { sessionPlacement: params.sessionPlacement }),
-        ...(params.promptStack === undefined ? {} : { promptStack: SessionPromptStackV1Schema.parse(params.promptStack) }),
+        ...(params.promptStack === undefined ? {} : { promptStack: SessionPromptStackV1IngressSchema.parse(params.promptStack) }),
         ...(params.instructionsDraft === undefined ? {} : { instructionsDraft: readSessionInstructionsAuthoringDraft(params.instructionsDraft) }),
         executionTarget: SessionAuthoringValueV1Schema.shape.executionTarget.parse(params.executionTarget ?? null),
         ...(params.temporaryComputerActivationRef !== undefined
@@ -1239,7 +1240,10 @@ function resolveSessionAuthoringSpawnInput(params: SessionServerStartSpawnDraftF
         ...(fields.sessionName ? { title: fields.sessionName } : {}),
         ...(fields.initialSessionFacts === undefined ? {} : { identity: fields.initialSessionFacts }),
         ...(fields.memoryEnabled === undefined ? {} : { memoryEnabled: fields.memoryEnabled }),
-        ...(params.draft.primaryTeamId ? { primaryTeamId: params.draft.primaryTeamId } : {}),
+        // Beside a shared Team, null is the person's choice. Without one, nothing was chosen.
+        ...(params.draft.primaryTeamId !== undefined && hasCollectiveSessionInitialAccessV1({
+            primaryTeamId: params.draft.primaryTeamId, initialAccess: params.draft.access ?? undefined,
+        }) ? { primaryTeamId: params.draft.primaryTeamId } : {}),
         ...(params.draft.projectContext ? { projectContext: params.draft.projectContext } : {}),
         ...buildSessionAuthoringCredentialOperands(params.draft),
         ...(params.draft.multiProviderPoolId === undefined ? {} : { multiProviderPoolId: params.draft.multiProviderPoolId }),
@@ -1466,15 +1470,15 @@ export function selectsHomeCloudSession(params: HomeCloudPlacementInput & Readon
 }
 
 export function buildHomeCloudSessionSpawnFromAuthoringDraft(
-    params: SessionSpawnNewInputFromAuthoringParams,
-): SessionSpawnNewHomeActionInputV2 | null {
+    params: SessionSpawnNewInputFromAuthoringParams & Readonly<{ hasInitialPictures?: boolean }>,
+): (Omit<SessionSpawnNewHomeActionInputV2, 'initialTriggers'> & Pick<SessionAuthoringDraft, 'initialTriggers'>) | null {
     const { draft } = params;
     const {
         sessionPlacement, directory, title, agentTarget, configuration, permissionMode, connectedServices,
         organizationPlacement, agentModeId, modelSelection, checkoutCreationDraft, multiProviderPoolId,
         transcriptStorage, capabilitySelection, approvalProfileId, ...otherAuthoring
     } = resolveSessionAuthoringSpawnInput(params);
-    const { creationKey, initialInput, ...otherCreation } = resolveSessionAuthoringCreationInput(params);
+    const { creationKey, initialInput, initialTriggers, ...otherCreation } = resolveSessionAuthoringCreationInput(params);
     if (sessionPlacement || checkoutCreationDraft || multiProviderPoolId || approvalProfileId
         || resolveNewSessionTranscriptStorageV1(transcriptStorage, agentTarget) === 'direct' || !areSessionCapabilitySelectionsEquivalentV1(capabilitySelection, undefined)
         || draft.automation?.enabled || draft.isolationOverride || Object.keys(draft.environmentVariables ?? {}).length
@@ -1485,12 +1489,15 @@ export function buildHomeCloudSessionSpawnFromAuthoringDraft(
     }
     const input = SessionSpawnNewHomeActionInputV2Schema.safeParse({
         sessionPlacement: { kind: 'home' },
-        directory, agentTarget, configuration, permissionMode, connectedServices, title, creationKey, initialInput,
+        directory, agentTarget, configuration, permissionMode, connectedServices, title, creationKey,
+        initialInput: initialInput ?? (params.hasInitialPictures ? { text: '' } : undefined),
         ...(organizationPlacement.folderId || organizationPlacement.tagIds.length ? { organizationPlacement: {
             sectionId: organizationPlacement.folderId, tagIds: organizationPlacement.tagIds,
         } } : {}),
     });
-    return input.success ? input.data : null;
+    if (!input.success) return null;
+    const { initialTriggers: _prepared, ...launch } = input.data;
+    return { ...launch, ...(initialTriggers ? { initialTriggers } : {}) };
 }
 
 type OrdinarySessionStartParams = SessionSpawnNewInputFromAuthoringParams & Pick<SessionSpawnNewInputV2, 'managedCreation'>
@@ -1574,11 +1581,12 @@ export function buildSessionSpawnNewInputV2FromAuthoringDraft(
 
 /** Managed acquire admits submitted Session authoring before a Machine exists. */
 export function buildManagedAcquireAgentStartV1FromAuthoringDraft(
-    params: SessionSpawnNewInputFromAuthoringParams,
+    params: SessionSpawnNewInputFromAuthoringParams & Pick<SessionSpawnNewInputV2, 'authoringOrigin'>,
 ): ManagedAcquireAgentStartV1 {
     return ManagedAcquireAgentStartV1Schema.parse({
         ...resolveSessionAuthoringSpawnInput(params),
         ...resolveSessionAuthoringCreationInput(params),
+        ...(params.authoringOrigin ? { authoringOrigin: params.authoringOrigin } : {}),
     });
 }
 

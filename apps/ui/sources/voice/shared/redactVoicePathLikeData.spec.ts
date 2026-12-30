@@ -23,6 +23,20 @@ describe('redactVoicePathLikeString', () => {
         expect(redactVoicePathLikeString('Open /Users/alice/SECRET')).toBe('Open <path_redacted>');
     });
 
+    it('redacts a short rooted folder while keeping single-part tokens and web addresses', () => {
+        expect(redactVoicePathLikeString('Open /srv/payroll, then try /compact, /repo or https://shop.example/orders/42.'))
+            .toBe('Open <path_redacted>, then try /compact, /repo or https://shop.example/orders/42.');
+    });
+
+    it.each(['Use // comments', 'Mark //TODO', 'Open /foo/', 'qualité/prix/délai', 'sí/no/quizá'])(
+        'keeps this slash text readable: %s',
+        text => expect(redactVoicePathLikeString(text)).toBe(text),
+    );
+
+    it('redacts a rooted path immediately after Chinese text', () => {
+        expect(redactVoicePathLikeString('打开/srv/payroll')).toBe('打开<path_redacted>');
+    });
+
     it('leaves a web address readable, and still takes a home folder out of one', () => {
         for (const address of ['https://shop.example/pay', 'https://shop.example/orders/42', 'http://localhost:3000/']) {
             expect(redactVoicePathLikeString(`Send to ${address} now`)).toBe(`Send to ${address} now`);

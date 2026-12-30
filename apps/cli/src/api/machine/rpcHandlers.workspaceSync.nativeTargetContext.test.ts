@@ -273,7 +273,7 @@ describe('workspace sync native target context projection', () => {
       targetWorkspaceRefId: 'workspace-target',
       endpointRole: 'beta',
       policyDigest: contentPolicy.policyDigest,
-      createIfMissing: true,
+      createIfMissing: true, seedRequestKey: 'a'.repeat(64),
       targetBootstrap: 'materialize_from_source_workspace',
     }, contextFor('prepare'))).resolves.toMatchObject({ state: 'ready', targetWorkspaceRefId: 'workspace-target' });
 
@@ -284,7 +284,7 @@ describe('workspace sync native target context projection', () => {
       targetWorkspaceRefId: 'workspace-target',
       endpointRole: 'beta',
       policyDigest: contentPolicy.policyDigest,
-      createIfMissing: true,
+      createIfMissing: true, seedRequestKey: 'a'.repeat(64),
     }, contextFor('prepare'))).resolves.toMatchObject({ state: 'ready', targetWorkspaceRefId: 'workspace-target' });
 
     await expect(handlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE)?.({

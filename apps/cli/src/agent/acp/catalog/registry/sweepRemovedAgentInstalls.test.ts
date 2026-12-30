@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { sweepRemovedAgentInstalls } from './sweepRemovedAgentInstalls';
-import { getAcpManagedInstallId } from '../configured/resolveAcpLaunch';
+import { managedAcpInstallId } from '@happier-dev/cli-common/agents';
 import { AcpBackendDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/settingsV1';
 
 const roots: string[] = [];
@@ -12,7 +12,7 @@ afterEach(async () => { await Promise.all(roots.splice(0).map(path => rm(path, {
 async function fixture() {
   const home = await mkdtemp(join(tmpdir(), 'happier-acp-sweep-')); roots.push(home);
   const env = { HAPPIER_HOME_DIR: home };
-  const managed = join(home, 'tools', `dep.${getAcpManagedInstallId({ id: 'removed', launch: { kind: 'npm', package: 'unused', version: '1.0', args: [] } }, 'alice')}`);
+  const managed = join(home, 'tools', `dep.${managedAcpInstallId({ accountId: 'alice', definitionId: 'removed', version: '1.0' })}`);
   await mkdir(join(managed, 'current'), { recursive: true });
   await writeFile(join(managed, 'current', '.happier-managed-version'), JSON.stringify({
     definitionId: 'removed', title: 'Removed fixture', version: '1.0', kind: 'archive',
@@ -28,9 +28,11 @@ describe('removed ACP definition install sweep', () => {
     const definition = { id: 'same', title: 'Same', launch: { kind: 'archive' as const, version: '1.0', args: [], assetsByPlatform: {
       'linux-x64': { archiveUrl: 'https://fixture.invalid/agent.zip', executableSubpath: 'agent' },
     } } };
-    const old = join(f.env.HAPPIER_HOME_DIR, 'tools', `dep.${getAcpManagedInstallId(definition, 'alice')}`);
-    const current = join(f.env.HAPPIER_HOME_DIR, 'tools', `dep.${getAcpManagedInstallId({ ...definition, launch: { ...definition.launch, version: '2.0' } }, 'alice')}`);
-    const foreign = join(f.env.HAPPIER_HOME_DIR, 'tools', `dep.${getAcpManagedInstallId(definition, 'bob')}`);
+    const installPath = (accountId: string, version: string) => join(f.env.HAPPIER_HOME_DIR, 'tools',
+      `dep.${managedAcpInstallId({ accountId, definitionId: definition.id, version })}`);
+    const old = installPath('alice', '1.0');
+    const current = installPath('alice', '2.0');
+    const foreign = installPath('bob', '1.0');
     for (const [path, version] of [[old, '1.0'], [current, '2.0'], [foreign, '1.0']]) {
       await mkdir(join(path!, 'current'), { recursive: true });
       await writeFile(join(path!, 'current', '.happier-managed-version'), JSON.stringify({ definitionId: 'same', title: 'Same', kind: 'archive', version }));

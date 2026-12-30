@@ -217,8 +217,7 @@ export function listExecutionRunPublicStatesFromHistoryRows(rows: readonly RawHi
 
     return Array.from(byRunId.values())
         .map(toExecutionRunPublicState)
-        .filter((run): run is ExecutionRunPublicState => run !== null)
-        .sort((left, right) => left.startedAtMs - right.startedAtMs);
+        .filter((run): run is ExecutionRunPublicState => run !== null);
 }
 
 export function findExecutionRunPublicStateInHistoryRows(

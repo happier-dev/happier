@@ -5,6 +5,32 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { pageCodeBuddyTranscript, readAfterCodeBuddyTranscript } from './transcript.js';
 
+const bytesRead = vi.hoisted(() => ({ byPath: new Map<string, number>() }));
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const handle = await actual.open(...args);
+      const path = String(args[0]);
+      const read = handle.read.bind(handle);
+      return new Proxy(handle, {
+        get(target, property) {
+          if (property === 'read') {
+            return async (...readArgs: Parameters<typeof read>) => {
+              const result = await read(...readArgs);
+              bytesRead.byPath.set(path, (bytesRead.byPath.get(path) ?? 0) + result.bytesRead);
+              return result;
+            };
+          }
+          const value = Reflect.get(target, property, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+    },
+  };
+});
+
 const roots: string[] = [];
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
@@ -22,6 +48,37 @@ function messageLine(id: string, parentId: string | null, role: 'user' | 'assist
 }
 
 describe('CodeBuddy external transcript W30-K cost contracts', () => {
+  it.each([2, 256])('continues a pending branched tail without rereading %i historical rows', async count => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-codebuddy-pending-'));
+    roots.push(dir);
+    const file = join(dir, 'session.jsonl');
+    const history = Array.from({ length: count }, (_, i) =>
+      messageLine(`history-${i}`, i === 0 ? null : `history-${i - 1}`, 'user', 'x'.repeat(512)));
+    const parentId = `history-${count - 1}`;
+    history.push(JSON.stringify({ type: 'resend-fork-notice', id: 'fork', parentId }) + '\n');
+    history.push(messageLine('before', parentId, 'assistant', 'before the append'));
+    await writeFile(file, history.join(''));
+    const request = { file, signal: new AbortController().signal, maxSerializedBytes: 16_384, maxItems: 1 };
+    const initial = await pageCodeBuddyTranscript(request);
+    const suffix = messageLine('first', 'before', 'user', 'first append')
+      + messageLine('second', 'first', 'assistant', 'second append');
+    await appendFile(file, suffix);
+    const first = await readAfterCodeBuddyTranscript({ ...request, cursor: initial.tailCursor });
+    expect(first).toMatchObject({ outcome: 'advanced', hasMore: true, items: [{ id: 'first' }] });
+    if (first.outcome !== 'advanced') throw new Error('Missing first append');
+    bytesRead.byPath.delete(file);
+    const second = await readAfterCodeBuddyTranscript({ ...request, cursor: first.nextCursor });
+    expect(second).toMatchObject({ outcome: 'advanced', hasMore: false, items: [{ id: 'second' }] });
+    const fileBytes = Buffer.byteLength(history.join('') + suffix);
+    // Backward reads can revisit a window to locate the preceding delivered item.
+    const backwardReadBytes = 2 * Math.min(fileBytes, request.maxSerializedBytes);
+    expect(bytesRead.byPath.get(file)).toBeLessThanOrEqual(backwardReadBytes);
+    if (second.outcome !== 'advanced') throw new Error('Missing second append');
+    expect(await readAfterCodeBuddyTranscript({ ...request, cursor: second.nextCursor }))
+      .toEqual({ outcome: 'already_current' });
+    bytesRead.byPath.delete(file);
+  });
+
   it('collects multi-page fallback tail appends without O(N²) Array.prototype.unshift() shifts', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-codebuddy-w30k-'));
     roots.push(dir);

@@ -8,6 +8,7 @@ import { ActionAutomationNoticesV1Schema } from '../../actions/actionExecutionRe
 import { AgentStartSessionCallerV1Schema } from '../../account/settings/admitAgentStartV1.js';
 import { AgentRuntimeJsonValueV1Schema } from '../../runtime/agentSessionV1.js';
 import { asProtocolZod } from './internalProtocolZodAdapter.js';
+import { PluginActionHandlerInvocationV1Schema } from './failureResponse.js';
 import { MessageActionReferenceV1Schema } from '../../sessions/messages/messageActionReferenceV1.js';
 
 /** Host-origin reverse RPC; the answering UI retains Action admission and execution. */
@@ -41,7 +42,7 @@ export const UiContributedActionExecuteResponseV1Schema = lazyZodSchema(() => z.
   z.strictObject({
     ok: z.literal(false), errorCode: z.string().check(z.trim(), z.minLength(1)), error: z.string(),
     retryable: z.optional(z.boolean()), data: z.optional(AgentRuntimeJsonValueV1Schema),
-    actionHandlerInvocation: z.optional(z.literal('notStarted')),
+    actionHandlerInvocation: PluginActionHandlerInvocationV1Schema,
     automationNotices: z.optional(ActionAutomationNoticesV1Schema),
   }),
 ]));

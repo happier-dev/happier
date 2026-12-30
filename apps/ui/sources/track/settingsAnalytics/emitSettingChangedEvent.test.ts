@@ -17,7 +17,9 @@ vi.mock('@/track', () => ({
     getTrackingAnonymousUserId: () => 'anon-user',
 }));
 
-import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
+import { applySettings, settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
+import { buildUiFeatureToggleChange } from '@/sync/domains/features/registry/uiFeatureToggles';
+import { buildFeatureAnalyticsSnapshot } from './buildFeatureAnalyticsSnapshot';
 import { localSettingsDefaults, localSettingsParse } from '@/sync/domains/settings/localSettings';
 import {
     readLocalConversationVoiceSettings,
@@ -36,6 +38,31 @@ describe('emitAccountSettingChangedEvents', () => {
         mocks.tracking.identify.mockReset();
         mocks.tracking.flush.mockReset();
         mocks.tracking.flush.mockResolvedValue(undefined);
+    });
+
+    it('reports the Workflows toggle once under the same ID in events and snapshot properties', () => {
+        const previousSettings = settingsParse({ analyticsOptOut: false, featureToggles: { automations: true } });
+        const nextSettings = applySettings(
+            previousSettings,
+            buildUiFeatureToggleChange(previousSettings, 'workflows', false),
+        );
+
+        emitAccountSettingChangedEvents({ previousSettings, nextSettings, source: 'ui' });
+        const workflowEvents = mocks.tracking.capture.mock.calls.filter(([, props]) =>
+            props.scope === 'feature_pref' && ['workflows', 'automations'].includes(props.setting_key),
+        );
+        expect.soft(workflowEvents).toEqual([[
+            'setting_changed',
+            expect.objectContaining({ setting_key: 'workflows', prev_value: true, next_value: false }),
+        ]]);
+
+        const { properties } = buildFeatureAnalyticsSnapshot({
+            settings: nextSettings,
+            mainSelectionSnapshot: { status: 'ready', serverIds: [], snapshotsByServerId: {} },
+        });
+        expect(Object.fromEntries(Object.entries(properties).filter(([key]) =>
+            /^feature_(pref|effective)__(workflows|automations)$/.test(key),
+        ))).toEqual({ feature_pref__workflows: false, feature_effective__workflows: false });
     });
 
     it('captures feature preference changes separately from account setting changes', () => {

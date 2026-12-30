@@ -1,9 +1,13 @@
 import type * as React from 'react';
+import type { WidgetInstanceV1, WidgetSizeV1 } from '@happier-dev/protocol/widgets';
 
 import type { IconName } from '@/components/ui/icons/Icon';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
+import type { WidgetSetupCommandResult } from '@/components/widgets/surface/widgetSurfaceSetup';
 
 import type { WidgetSetupStepModel, WidgetSetupSubmitResult } from './widgetSetupModel';
+
+export type WidgetAddWriter = (instance: WidgetInstanceV1, size?: WidgetSizeV1) => Promise<WidgetSetupCommandResult>;
 
 /**
  * The one Add surface's content model (lab `widget-add` wsplit A). Every placement — Home, a
@@ -13,7 +17,7 @@ import type { WidgetSetupStepModel, WidgetSetupSubmitResult } from './widgetSetu
  */
 export type WidgetAddEntry = WidgetAddEntryBase & (
     /** A widget: its pane is its setup, and its Add is the setup's canonical Action. */
-    | Readonly<{ setup: () => WidgetSetupStepModel; onPick?: never; renderPreview?: never; actionLabel?: never; closesOnPick?: never }>
+    | Readonly<{ setup: (addInstance?: WidgetAddWriter) => WidgetSetupStepModel; onPick?: never; renderPreview?: never; actionLabel?: never; closesOnPick?: never }>
     | WidgetAddPickEntry
 );
 

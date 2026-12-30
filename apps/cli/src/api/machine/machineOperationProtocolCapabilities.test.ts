@@ -1,12 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 
 import fastify, { type FastifyInstance } from 'fastify';
 import { createDeferred } from '@/testkit/async/deferred';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 
-vi.mock('@/api/client/serverHttpBaseUrl', () => ({
-  resolveServerHttpBaseUrl: () => 'https://api.example.test',
-}));
 
 import {
   readMachineOperationProtocolCapabilitiesV1,
@@ -80,12 +78,15 @@ describe('readMachineOperationProtocolCapabilitiesV1', () => {
   let app: FastifyInstance;
   let restoreAdapter: () => void;
 
+  let releaseHome: () => void;
   beforeEach(() => {
+    releaseHome = publishServerHttpRuntimeOrigin('https://api.example.test', 'https');
     app = fastify();
     restoreAdapter = installAxiosFastifyAdapter({ app, origin: 'https://api.example.test' });
   });
 
   afterEach(async () => {
+    releaseHome();
     restoreAdapter();
     await app.close();
   });

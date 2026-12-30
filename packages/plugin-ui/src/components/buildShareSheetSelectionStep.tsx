@@ -118,13 +118,14 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
             row?.operation.kind === 'error' ? row.operation.error.message : undefined].filter(Boolean).join(', ');
     const visual = (principal: SharePrincipalPresentation) => () => <SharePrincipalVisual host={host} principal={principal}
         testID={`${idPrefix}${ns}-principal-visual:${principal.key}`} />;
-    const excluded = new Set(model.grants.map((row) => row.principal.key));
+    const excluded = new Set(model.grants.map(({ principal }) => principal.directoryKey ?? principal.key));
     if (model.owner) excluded.add(model.owner.principal.key);
 
     // A sheet with one level for everyone (every level reads the same) says it once, in its description;
     // there a removable row's one control is Remove, visible at rest rather than behind opening the row.
     const singleLevel = new Set(Object.values(levels).flatMap(level => level ? [level.label] : [])).size <= 1;
     const current: SelectionListOption[] = [];
+    const upcoming: SelectionListOption[] = [];
     if (model.owner) current.push({ id: model.owner.principal.key, label: model.owner.principal.displayName,
         ...viewerMark(model.owner.principal), subtitle: subtitle(model.owner.principal), accessibilityLabel: accessiblePrincipal(model.owner.principal),
         icon: visual(model.owner.principal), rightAccessory: () => <host.SecondaryText>{host.text('shareSheet.owner')}</host.SecondaryText> });
@@ -136,7 +137,7 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
     const retryOnRow = model.editable && failure?.retryable === true;
     const retryLabel = host.text('common.retry');
     const described = subtitle(row.principal, row);
-    current.push({
+    (row.upcoming ? upcoming : current).push({
         id: row.principal.key, testID: `${idPrefix}${ns}-grant-${row.principal.key}`,
         label: row.principal.displayName, ...viewerMark(row.principal),
         subtitle: subtitle(row.principal, row, [failure?.message]),
@@ -152,14 +153,14 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
             ? () => <ShareRowAction useHost={host.useGrantRowPresentation} label={retryLabel} endsRow
                 testID={`${idPrefix}${ns}-retry:${row.principal.key}`}
                 accessibilityLabel={`${row.principal.accessibilityLabel}, ${retryLabel}`}
-                onPress={() => actions.retryMutation(row.grant)} />
+                onPress={() => actions.retryMutation(row.grant, row.principal.key)} />
             : removeOnRow
             ? () => <ShareRowAction useHost={host.useGrantRowPresentation} label={removeLabel} tone="destructive" endsRow
                 testID={`${idPrefix}${ns}-remove:${row.principal.key}`}
                 accessibilityLabel={`${row.principal.accessibilityLabel}, ${removeLabel}`}
                 disabled={row.operation.kind === 'saving' || row.operation.kind === 'removing'}
                 // Open the row so a removal that asks for confirmation shows it in place.
-                onPress={() => { input.onExpand(row.principal.key); actions.requestRemove(row.grant); }} />
+                onPress={() => { input.onExpand(row.principal.key); actions.requestRemove(row.grant, row.principal.key); }} />
             : () => <ShareLevelControl useHost={host.useGrantRowPresentation} row={row} adapter={adapter} actions={actions} editable={model.editable}
                 onExpand={() => input.onExpand(row.principal.key)} testID={`${idPrefix}${ns}-level:${row.principal.key}`} />,
         expandedContentInset: 'text',
@@ -209,13 +210,18 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
             }];
         });
     };
+    // On a directory step the rows stay in place while the person just added leaves them. The root lists that person
+    // under Who has access at once, so its suggestions start over instead.
+    const keepsRows = (source: ShareDirectorySectionModel) => input.directoryKind !== undefined && source.refreshKey !== undefined;
     // A directory says it is loading once: on its Browse row when it has one, otherwise in its own section.
     const sourceSection = (source: ShareDirectorySectionModel, browseSaysLoading: boolean): SelectionListSectionDescriptor => buildDirectorySelectionSection({
         ...(browseSaysLoading ? {} : { loadingLabel: host.text('common.loading') }),
         incompleteLabel: host.text('shareSheet.searchIncomplete'),
         source, id: `directory:${source.kind}`, title: input.directoryKind
             ? source.title : host.suggestions(source.title),
-        resolverKey: JSON.stringify([source.resolverKey ?? source.kind, [...excluded], source.resolveCandidates ? undefined : model.revision]),
+        resolverKey: JSON.stringify([source.resolverKey ?? source.kind, keepsRows(source) ? undefined : [...excluded],
+            source.resolveCandidates ? undefined : model.revision]),
+        ...(keepsRows(source) ? { refreshKey: JSON.stringify([source.refreshKey, [...excluded]]) } : {}),
         // A directory step is the section, so its first load shows a skeleton row. On the root, suggestions
         // whose existence is unknown stay out until they resolve: a heading that appears and then empties
         // moved everything below it twice on every open (RUX-11.2).
@@ -245,6 +251,7 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
         // Last-good rows keep their heading on a People tab too: it is the only word saying they may be out of date.
         roster.push({ kind: 'static', id: 'current', ...(model.stale ? { title: host.text('shareSheet.whoHasAccessStale') }
             : input.tabbed ? {} : { title: host.text('shareSheet.whoHasAccess') }), options: current });
+        if (upcoming.length > 0) roster.push({ kind: 'static', id: 'upcoming', title: host.text('shareSheet.folders.moveOut.gains'), options: upcoming });
         roster.push(...adapterSections.afterAccess ?? []);
         const publicLink = adapter.publicLink;
         if (publicLink) roster.push({ kind: 'static', id: 'public-link', options: [{
@@ -289,11 +296,14 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
         // else. A fixed people list already shown as suggestions needs Browse only for its next page.
         const browsable = !refusal && (source.resolveCandidates !== undefined || source.hasMore
             || (source.candidates.length > 0 && !(kind === 'account' && suggestionsShown)));
-        const teamSearchCanContinue = searching && kind === 'team' && source.hasMore;
-        const browseRow = !input.directoryKind && (!input.tabbed || teamSearchCanContinue) && browsable;
+        const searchCanContinue = searching && (kind === 'account' || kind === 'team') && source.hasMore;
+        const browseRow = !input.directoryKind && (!input.tabbed || searchCanContinue) && browsable;
         if (suggestionsShown && !refusal) suggestionSections.push(sourceSection(source, browseRow));
         const controls: SelectionListOption[] = [];
-        const failure = source.status === 'error' && source.error
+        // A next page that failed is said where the person is, at the end of the rows (the list's own pagination).
+        const saidAtEnd = input.directoryKind !== undefined && !refusal && source.hasMore
+            && (source.refreshKey !== undefined || source.candidates.length > 0);
+        const failure = source.status === 'error' && source.error && !saidAtEnd
             && (input.directoryKind !== undefined || failureOwner.get(source.error.message) === kind) ? source.error : undefined;
         const resolution = refusal?.action;
         // A settled refusal with its own way forward (signing in again) offers that one step beside it.
@@ -362,6 +372,7 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
         testID: `${idPrefix}${ns}-publish-to-store`, label: adapter.publishToStore.label, onSelect: adapter.publishToStore.onOpen });
     if (handoffs.length) sections.push({ kind: 'static', id: 'handoffs', options: handoffs });
 
-    return { id: shareSheetStepId(ns), ...(model.editable ? { inputPlaceholder: adapter.searchPlaceholder ?? host.text('shareSheet.addPlaceholder') } : {}),
+    return { id: shareSheetStepId(ns), // The field shows where the owner lists somebody to add, or the adapter answers it itself.
+        ...(model.editable && (model.directory.sections.length > 0 || adapter.searchPlaceholder) ? { inputPlaceholder: adapter.searchPlaceholder ?? host.text('shareSheet.addPlaceholder') } : {}),
         autoFocusFirstOption: false, disableInputFilter: true, emptyStateLabel: host.text('common.noMatches'), sections, helpInFooter };
 }

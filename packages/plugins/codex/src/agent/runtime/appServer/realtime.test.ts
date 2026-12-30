@@ -239,6 +239,26 @@ describe('Codex app-server realtime V3 adapter', () => {
     });
   });
 
+  it('refuses native start if the thread loses Realtime support after inspection', async () => {
+    let enabled = true;
+    const fixture = createClientFixture({
+      request: async (method) => method === 'experimentalFeature/list'
+        ? featurePage([{ name: 'realtime_conversation', enabled }])
+        : {},
+    });
+    const conversation = createConversation(fixture);
+
+    await expect(conversation.inspect()).resolves.toMatchObject({ status: 'available' });
+    enabled = false;
+
+    await expect(conversation.start({ transport: { kind: 'webrtc', offerSdp: 'offer' } }))
+      .resolves.toMatchObject({
+        status: 'unavailable',
+        diagnostic: { code: 'codex_realtime_feature_disabled' },
+      });
+    expect(fixture.request).not.toHaveBeenCalledWith('thread/realtime/start', expect.anything());
+  });
+
   it('fails readiness when the exact thread changes during the final feature page', async () => {
     let threadId: string | null = 'thread-1';
     const fixture = createClientFixture({

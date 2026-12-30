@@ -17,13 +17,14 @@ import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuc
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import type { ServerSelectionPresentation } from '@/sync/domains/server/selection/serverSelectionTypes';
-import { isSessionListShortcutOccurrence, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import { buildSessionListIndexNodeId, isSessionListShortcutOccurrence, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { buildSessionListIndexEntityId } from '@/sync/domains/sessionList/sessionListIndexIdentity';
 import { projectSessionListIndexGroupRollups,
     type SessionListGroupSubject, type SessionListIndexGroupRollupProjection } from '@/sync/domains/sessionList/sessionListGroupRollups';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import { reconcileSupplementalSessionListAttention } from './sessionListSupplementalAttention';
 import { inboxItemViewV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { resolveInboxItemAttentionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import type { SessionListStorageFilter } from '../sessionStorageKind';
 import { getSessionListRenderableStorageKind } from './sessionListRenderableSessionProjection';
 import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
@@ -1532,12 +1533,6 @@ function computeVisibleSessionListIndexUnmeasured(
         )
         : remainderAfterAttentionPruned;
 
-    const remainderPresented = applySessionListIndexPresentation(remainderFiltered, {
-        enabled: params.presentation.enabled,
-        presentation: resolveSessionListLayoutPresentation(layoutChoice, params.presentation.presentation),
-        selectedServerIds: params.presentation.selectedServerIds,
-    });
-
     // Placed rows left the remainder before it was filtered, so the same
     // hide-inactive filter has to run over the placed band too. Every earned
     // attention reason stamps `keepVisibleWhenInactive` and passes through
@@ -1557,7 +1552,7 @@ function computeVisibleSessionListIndexUnmeasured(
         ...attentionItems,
         ...(workingPlacement ? workingPlacement.workingItems : []),
         ...(pinnedHeader ? [pinnedHeader, ...pinnedOrdered] : []),
-        ...remainderPresented,
+        ...remainderFiltered,
     ];
     if (telemetrySink) {
         telemetrySink.projectionTelemetry = {
@@ -1672,7 +1667,7 @@ function projectWorkflowRunRows(
             const groupKey = projectKey ? projectGroupIdentityKey(projectKey) : fallback
                 ? sessionProjectGroupingIdentityKey(buildSessionProjectGroupingIdentity(serverId, resolveSessionProjectGroupingKeyParts(fallback))) : key;
             missingProjects.set(key, { type: 'header', headerKind: 'project', serverId, workspace, groupKey,
-                ...(projectKey ? { projectKey } : {}), title: projectDisplay.get(groupKey)?.title ?? fallback?.path ?? t('common.loading') });
+                ...(projectKey ? { projectKey, workspaceKey: groupKey } : {}), title: projectDisplay.get(groupKey)?.title ?? fallback?.path ?? t('common.loading') });
         }
         if (catalog && missingProjects.size > 0) {
             // A Project can have a filed Run before any of its Sessions have paged in.
@@ -1758,29 +1753,31 @@ function projectWorkflowRunRows(
         // A step belongs to its Run: once the Run is in Needs you, the step is shown under it there, never also as a
         // Needs-you row of its own (fix 5, ruling 2026-11-19). Its count stays: the nested row replaces the dropped one.
         const runKeys = new Set(attentionRuns.rows.map(row => encodeSessionPairKey(row.serverId, row.runId)));
+        const stepReasons = new Map<string, NonNullable<Extract<SessionListIndexItem, { type: 'session' }>['attentionPlacementReason']>>();
         const unpromotedItems = sessionItems.filter(item => {
             if (item.type !== 'session' || item.occurrenceRole !== 'needsYou') return true;
             const origin = params.resolveSessionRow(item.serverId ?? null, item.sessionId)?.origin;
-            return origin?.kind !== 'run_step' || !origin.runId || !runKeys.has(encodeSessionPairKey(item.serverId ?? '', origin.runId));
+            if (origin?.kind !== 'run_step' || !origin.runId || !runKeys.has(encodeSessionPairKey(item.serverId ?? '', origin.runId))) return true;
+            if (item.attentionPlacementReason !== undefined) {
+                stepReasons.set(encodeSessionPairKey(item.serverId ?? '', item.sessionId), item.attentionPlacementReason);
+            }
+            return false;
         });
         const headerIndex = unpromotedItems.findIndex(item => item.type === 'header' && item.headerKind === 'attention');
         if (headerIndex < 0) mergeItems = [{ ...attentionRuns.header, eligibleCount: attentionRuns.rows.length }, ...unpromotedItems];
-        else mergeItems = unpromotedItems.map((item, index) => index === headerIndex && item.type === 'header'
-            ? { ...item, eligibleCount: (item.eligibleCount ?? 0) + attentionRuns.rows.length } : item);
+        else mergeItems = unpromotedItems.map((item, index) => {
+            if (index === headerIndex && item.type === 'header') {
+                return { ...item, eligibleCount: (item.eligibleCount ?? 0) + attentionRuns.rows.length };
+            }
+            if (stepReasons.size === 0 || item.type !== 'session' || isSessionListShortcutOccurrence(item)) return item;
+            const reason = stepReasons.get(encodeSessionPairKey(item.serverId ?? '', item.sessionId));
+            return reason === undefined ? item : { ...item, attentionPlacementReason: reason };
+        });
     }
     const output = mergeWorkflowRunGroups(mergeItems, runGroups);
-    // Placement has already assigned these bands through the canonical Session
-    // owner. Adding Runs must not reclassify those rows into ordinary sections.
-    const placed: SessionListIndexItem[] = [];
-    const ordinary: SessionListIndexItem[] = [];
-    let inPlacedBand = false;
-    for (const item of output) {
-        if (item.type === 'header') inPlacedBand = item.headerKind === 'attention'
-            || item.headerKind === 'working' || item.headerKind === 'pinned';
-        (inPlacedBand ? placed : ordinary).push(item);
-    }
     let arranged = output;
-    if (params.sessionListLayoutChoice === 'recent_activity') {
+    if (params.sessionListLayoutChoice === 'recent_activity' && runs.length > 0) {
+        const ordinaryStart = findOrdinarySessionListStart(output);
         // Read each row's activity once per projection, not once per sort comparison.
         const activityByItem = new Map<Exclude<SessionListIndexItem, { type: 'header' }>, number>();
         const activity = (item: Exclude<SessionListIndexItem, { type: 'header' }>) => {
@@ -1793,11 +1790,17 @@ function projectWorkflowRunRows(
             }
             return value;
         };
-        const loading = ordinary.filter((item) => item.type === 'header'
-            ? item.headerKind === 'loading' : item.groupKind === 'loading');
-        const work = ordinary.filter((item): item is Exclude<SessionListIndexItem, { type: 'header' }> => item.type !== 'header' && item.groupKind !== 'loading')
-            .sort((a, b) => activity(b) - activity(a));
-        arranged = [...placed, ...buildSessionListDateGroups({ items: work, readMeaningfulActivityAt: activity, nowMs: params.nowMs })
+        const sections: SessionListIndexItem[] = [];
+        const loading: SessionListIndexItem[] = [];
+        const work: Array<Exclude<SessionListIndexItem, { type: 'header' }>> = [];
+        for (const item of output.slice(ordinaryStart)) {
+            const kind = item.type === 'header' ? item.headerKind : item.groupKind;
+            if (kind === 'folder') sections.push(item);
+            else if (kind === 'loading') loading.push(item);
+            else if (item.type !== 'header') work.push(item);
+        }
+        work.sort((a, b) => activity(b) - activity(a));
+        arranged = [...output.slice(0, ordinaryStart), ...sections, ...buildSessionListDateGroups({ items: work, readMeaningfulActivityAt: activity, nowMs: params.nowMs })
             .flatMap((group): SessionListIndexItem[] => [{ type: 'header', headerKind: 'date', groupKey: buildRecentSessionListDateGroupKey(group.dateKey), title: group.title },
                 ...group.items.map((item) => ({ ...item, groupKey: buildRecentSessionListDateGroupKey(group.dateKey), groupKind: 'date' as const }))]), ...loading];
     }
@@ -1845,14 +1848,15 @@ function admitSupplementalAttention(params: ComputeVisibleSessionListIndexParams
         else if (membership.followedLeads?.has(pairKey)) ordinaryKeys.add(key);
     }
     const supplementalKeys = new Set<string>();
-    for (const key of params.supplementalNeedsYouSessionKeys ?? []) {
-        if (sourceKeys.has(key) && !ordinaryKeys.has(key)) supplementalKeys.add(key);
-    }
-    if (params.attentionInteractionHeld) {
-        for (const item of params.previousPresentedIndex ?? []) {
+    if (params.sessionListAttentionPlacementV1 === 'inPlace' && params.attentionInteractionHeld && params.previousPresentedIndex) {
+        for (const item of params.previousPresentedIndex) {
             if (item.type !== 'session' || item.supplementalAttention !== true) continue;
             const key = normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey;
             if (key && sourceKeys.has(key)) supplementalKeys.add(key);
+        }
+    } else {
+        for (const key of params.supplementalNeedsYouSessionKeys ?? []) {
+            if (sourceKeys.has(key) && !ordinaryKeys.has(key)) supplementalKeys.add(key);
         }
     }
     // Filter before nesting: an outside shortcut cannot bring quiet relatives or
@@ -1890,6 +1894,13 @@ function seedRunsOnlyProjectGroups(items: readonly SessionListIndexItem[],
     return groups.sort((left, right) => left.rank - right.rank).map(group => group.header);
 }
 
+/** The global Needs you, Working and Pinned bands precede the ordinary list. */
+function findOrdinarySessionListStart(items: readonly SessionListIndexItem[]): number {
+    if (items[0]?.type !== 'header' || !isFlatSessionListBandHeader(items[0])) return 0;
+    const start = items.findIndex(item => item.type === 'header' && !isFlatSessionListBandHeader(item));
+    return start < 0 ? items.length : start;
+}
+
 function projectVisibleSessionListRows(visible: SessionListIndexItem[], params: ComputeVisibleSessionListIndexParams,
     membership: SessionListWorkMembershipProjection): SessionListIndexItem[] {
     const includesSessions = membership.filter.show.includes('sessions');
@@ -1900,13 +1911,25 @@ function projectVisibleSessionListRows(visible: SessionListIndexItem[], params: 
         keepSessionsHeader: includesSessions && !sessionListViewAdmitsRuns(params, membership.filter),
     };
     const withRuns = projectWorkflowRunRows(visible, params, membership, headerOptions);
-    const projected = (params.sessionListLayoutChoice ?? 'projects') === 'projects'
-        ? completeSessionProjectGroupOrder({ source: withRuns,
+    const layoutChoice = params.sessionListLayoutChoice ?? 'projects';
+    let presented = withRuns;
+    if (params.presentation.enabled) {
+        const ordinaryStart = findOrdinarySessionListStart(withRuns);
+        const ordinary = ordinaryStart === 0 ? withRuns : withRuns.slice(ordinaryStart);
+        const grouped = applySessionListIndexPresentation(ordinary, {
+            enabled: true,
+            presentation: resolveSessionListLayoutPresentation(layoutChoice, params.presentation.presentation),
+            selectedServerIds: params.presentation.selectedServerIds,
+        });
+        if (grouped !== ordinary) presented = [...withRuns.slice(0, ordinaryStart), ...grouped];
+    }
+    const projected = layoutChoice === 'projects'
+        ? completeSessionProjectGroupOrder({ source: presented,
             // Runs-only shows no Session: its folders are seeded by the Runs it shows, newest
             // first (the window's server order), not by a Sessions corpus it does not present.
-            creationSeed: !membership.filter.show.includes('sessions') ? seedRunsOnlyProjectGroups(withRuns, params.workflowRuns ?? []) : params.source ?? [],
+            creationSeed: !membership.filter.show.includes('sessions') ? seedRunsOnlyProjectGroups(presented, params.workflowRuns ?? []) : params.source ?? [],
             previousPresentedIndex: params.previousPresentedIndex, savedOrder: params.sessionWorkspaceOrderV1 ?? {} })
-        : withRuns;
+        : presented;
     if (params.sessionListAttentionPlacementV1 === 'top') {
         const promoted = new Set(projected.flatMap(item => item.type === 'session'
             && (item.occurrenceRole === 'needsYou' || item.occurrenceRole === 'working')
@@ -1995,7 +2018,8 @@ function readVisibleSessionListRowFacts(
         status, isSessionAwarenessContentReadableV1(facts.awareness.encryption ?? 'unknown'),
         ...readSessionListRowPlacementFacts({ session: row,
             sessionKey: normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey ?? '',
-            standingPolicy: params.attentionPlacement?.standingPolicy, nowMs }),
+            standingPolicy: params.attentionPlacement?.standingPolicy, nowMs,
+            backgroundWorkAttentionMode: params.backgroundWorkAttentionMode }),
         ordering.updated.bucket, ordering.updated.createdAtSecondary, ordering.createdAt, readSessionListMeaningfulActivityAt(row),
         row.active === true, row.keepVisibleWhenInactive === true, row.archivedAt != null, row.archiving === true,
         row.metadata == null, row.origin?.kind ?? null, row.origin?.kind === 'run_step' ? row.origin.runId ?? null : null,
@@ -2265,11 +2289,36 @@ function computeVisibleSessionListProjectionScoped(
         };
         // Admission follows the final arranged rows, including retained attention and
         // project/date ordering. Reuse payload facts, never infer grouping from inputs.
-        for (const item of items) {
-            if (item.type !== 'header') deriveSubject(item);
+        let runReports: Map<string, { index: number; count: number; needsYou: number; runNeedsYou: boolean }> | undefined;
+        for (let index = 0; index < items.length; index += 1) {
+            const item = items[index]!;
+            if (item.type === 'header') continue;
+            const { status } = deriveSubject(item);
+            if (item.type === 'workflow_run' && item.reportsParent) {
+                (runReports ??= new Map()).set(buildSessionListIndexNodeId(item), {
+                    index, count: 0, needsYou: 0, runNeedsYou: status !== null && isWorkStatusNeedsYou(status),
+                });
+            } else if (item.type === 'session' && item.reportsParentNodeId && runReports) {
+                const reports = runReports.get(item.reportsParentNodeId);
+                if (reports) {
+                    reports.count++;
+                    if (!reports.runNeedsYou && status?.attentionType
+                        && (status.hasCurrentRequest || status.attentionType === 'approval')
+                        && resolveInboxItemAttentionV1(status.attentionType).interrupt) reports.needsYou++;
+                }
+            }
+        }
+        let rowUpdates: Map<number, Extract<SessionListIndexItem, { type: 'workflow_run' }>> | undefined;
+        for (const { index, count, needsYou } of runReports?.values() ?? []) {
+            const run = items[index];
+            if (run?.type !== 'workflow_run') continue;
+            // Top placement can leave every step in its own shortcut.
+            (rowUpdates ??= new Map()).set(index, count > 0 ? {
+                ...run, reportsCount: count, reportsNeedYou: needsYou || undefined,
+            } : { ...run, reportsParent: undefined, reportsDefaultCollapsed: undefined });
         }
         const groupRollups = projectSessionListIndexGroupRollups({ items, subjects: derivedSubjects, changedSubjectKeys: [...changedSubjectKeys],
-            previous: previous?.groupRollups,
+            previous: previous?.groupRollups, rowUpdates,
             coverage: params.groupCoverage === 'unavailable' ? 'unavailable'
                 : unavailable ? matchedCount > 0 ? 'partial' : 'unavailable' : params.groupCoverage });
         items = groupRollups.items;

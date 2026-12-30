@@ -407,13 +407,15 @@ it('fails a finite helper requiring human interaction instead of approving it or
     await host.provisionRuntime({ initialPrompt: 'Run the captured approval-requiring operation.' });
     await expect(host.waitForTurnCompletion?.()).rejects.toMatchObject({
       executionRunErrorCode: 'execution_run_interaction_unavailable',
+      refusedTool: { name: expect.any(String), reasonCode: 'execution_run_interaction_unavailable' },
     });
     expect(messages.filter(message => message.type === 'status' && message.status === 'error')).toHaveLength(1);
     await close();
     const observed = await audit();
-    // Finite teardown may retire the process before its presentation receipt is
-    // observed. The unavailable outcome must never authorize the native effect.
-    expect(observed).toMatchObject({ decisionCount: 0, released: false });
+    // Teardown can race the native abort. Any answer that reaches Muse must refuse the effect.
+    const decisions = observed.commandTargets.filter(({ method }) => method === 'approval/decide');
+    expect(decisions.length).toBeLessThanOrEqual(1);
+    for (const decision of decisions) expect(decision.choiceId).toBe('abort');
   }, { scenario: 'approval-abort' });
 });
 

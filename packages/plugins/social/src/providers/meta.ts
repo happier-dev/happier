@@ -2,7 +2,7 @@ import { instagramConstraints, facebookConstraints, threadsConstraints } from '.
 import { finishContainer, waitForContainer } from '../providers.js';
 import { missingPostRequirement } from './partRequirements.js';
 import {
-    asObject, field, jsonBody, normalizePublicMediaDeliveryUrl, publication, refusal, request,
+    asObject, field, jsonBody, normalizePublicMediaDeliveryUrl, publication, refusal, request, unconfirmedPublication,
     type Adapter, type Container, type Grant, type Inspection, type Media, type Transport,
 } from './contract.js';
 
@@ -168,10 +168,9 @@ export function facebookProvider(io: Transport, { identity, token }: Grant): Ada
         try {
             const result = await waitForContainer(io, container, options, inspectPublication);
             return result.status === 'ready' ? { status: 'outcome_unknown' } as const : result;
-        } catch {
+        } catch (error) {
             // The upload already requested publication, so a failed observation cannot authorize a retry.
-            io.signal.throwIfAborted();
-            return { status: 'outcome_unknown' } as const;
+            return unconfirmedPublication(error, io.signal);
         }
     };
     return {

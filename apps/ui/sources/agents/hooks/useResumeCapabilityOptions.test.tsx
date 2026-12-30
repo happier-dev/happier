@@ -107,6 +107,6 @@ describe('useResumeCapabilityOptions', () => {
         }));
 
         expect(hook.getCurrent().resumeCapabilityOptions.linkedSessionCurrentAgent).toBeNull();
-        expect(hook.getCurrent().resumeCapabilityOptions.currentAgentCapabilities).toBeNull();
+        expect(hook.getCurrent().resumeCapabilityOptions.currentAgentCapabilities).toBeUndefined();
     });
 });

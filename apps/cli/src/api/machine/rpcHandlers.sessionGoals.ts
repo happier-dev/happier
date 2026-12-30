@@ -1,12 +1,14 @@
+import { SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { readLatestUsageLimitFailureIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
 import { DaemonSessionGoalClearRequestV1Schema, DaemonSessionGoalGetRequestV1Schema, DaemonSessionGoalSetRequestV1Schema, SessionUsageLimitCheckNowRequestV1Schema, SessionUsageLimitConsumeResetCreditRequestV1Schema, DaemonSessionSkillCatalogListRequestV1Schema, SessionUsageLimitWaitResumeCancelRequestV1Schema, SessionUsageLimitWaitResumeEnableRequestV1Schema, DaemonSessionVendorPluginCatalogListRequestV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { mergeUsageLimitRecoveryFieldIntoMetadata } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryFieldIntoMetadata';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import { SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionAddressV1';
-import { DaemonSessionGoalSetRequestV2Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import { DaemonSessionGoalSetConditionsRequestV1Schema, DaemonSessionGoalSetRequestV2Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 
@@ -62,11 +64,14 @@ import { isTemporaryThrottleRecoveryFingerprint, readRuntimeAuthUsageLimitRecove
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '../rpc/types';
 import { logger } from '@/ui/logger';
 import { cancelStoredSessionUsageLimitWait } from '@/daemon/connectedServices/usageLimitRecovery/explicitStop';
+import { configuration } from '@/configuration';
+import { projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveReceivedSessionRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { RequesterSessionAccountContextCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
+import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 
 type RegisterMachineSessionGoalRpcHandlersDeps = Readonly<{
@@ -95,7 +100,7 @@ type RegisterMachineSessionGoalRpcHandlersDeps = Readonly<{
     mutation: DaemonWorkStateFieldMutation;
     rawSession: RawSessionRecord;
     signal?: AbortSignal;
-  }>) => Promise<void>;
+  }>) => Promise<import('@/api/session/client/transport/mutations/sessionClientDurableMutationTypes').DaemonWorkStateWriteResult | void>;
   /** Machine core's Session custody: work that outlives a guest's request runs as their Session's own Account. */
   withSessionAccountContext?: RequesterSessionAccountContextCustody['withSessionAccountContext'];
 }>;
@@ -138,10 +143,11 @@ async function openSessionAsRequester(params: Readonly<{
   access: 'read' | 'control';
   deps?: RegisterMachineSessionGoalRpcHandlersDeps;
   context?: RpcHandlerContext;
+  requester: ReturnType<typeof resolveReceivedSessionRequester>;
   sessionAccount?: RequesterSessionRuntimeContext;
   expectedSessionAddress?: ActionSessionAddressV1;
 }>): Promise<
-  | Readonly<{ ok: true; credentials: StoredCredentials; accountSettings: AccountSettings | null; isGuest: boolean;
+  | Readonly<{ ok: true; credentials: StoredCredentials; accountSettings: AccountSettings | null; isGuest: boolean; projectOwnerCheckForGuest?: true;
       transport: Extract<ResolveSessionTransportContextResult, { ok: true }> }>
   | Readonly<{ ok: false; result: unknown }>
 > {
@@ -154,9 +160,8 @@ async function openSessionAsRequester(params: Readonly<{
     phaseStartedAt = now;
   };
   params.context?.signal.throwIfAborted();
-  const requester = params.sessionAccount?.bootstrap ?? resolveReceivedSessionRequester(params.context && { ...params.context,
-    externalActionExecutionAuthorization: params.context.localActionContext?.externalActionExecutionAuthorization });
-  if (requester === 'unavailable' || requester && !await requester.isCurrent()) return targetUnavailable();
+  const requester = params.sessionAccount?.bootstrap ?? params.requester;
+  if (requester === 'unavailable' || requester && !params.sessionAccount && !await requester.isCurrent()) return targetUnavailable();
   phase('requester_currentness');
   const credentials = requester?.credentials ?? await (params.deps?.readStoredCredentials ?? readStoredCredentials)();
   phase('credentials');
@@ -166,6 +171,7 @@ async function openSessionAsRequester(params: Readonly<{
     reason: 'session-control',
     credentials,
     idOrPrefix: params.sessionId,
+    ...(params.sessionAccount ? { exact: true } : {}),
     ...(params.expectedSessionAddress ? { expectedSessionAddress: params.expectedSessionAddress } : {}),
     ...(params.context ? { signal: params.context.signal } : {}),
   });
@@ -190,16 +196,16 @@ type SessionControlCustody = Pick<RegisterMachineSessionGoalRpcHandlersDeps,
  * Open the Session, then run the control while the Session's own Account custody is held. A guest's
  * control of a stopped Session is refused when that Account cannot be opened here: nothing could land later.
  */
-async function withOpenedSession<T>(params: Omit<Parameters<typeof openSessionAsRequester>[0], 'sessionAccount'> & Readonly<{
+async function withOpenedSession<T>(params: Omit<Parameters<typeof openSessionAsRequester>[0], 'requester' | 'sessionAccount'> & Readonly<{
   /** Background work has no requester: it opens a guest's Session as that Session's Account. */
   asSessionAccount?: boolean;
-  /** Turning a wait on or off, or checking it: this daemon does it for a live Session whose wait it keeps. */
-  usageLimitWaitControl?: boolean;
-  /** Moving the pool of the Session's Account: its owner's alone, whoever else may edit the Session. */
-  changesSessionAccount?: boolean;
+  usageLimitOperation?: UsageLimitOperation;
 }>, run: (opened: OpenedSession, custody: SessionControlCustody) => Promise<T>, refuse: (result: unknown) => T): Promise<T> {
+  const usageLimitOperation = params.usageLimitOperation;
+  const changesSessionAccount = usageLimitOperation === 'switchAccountNow';
+  const managesWait = usageLimitOperation === 'enable' || usageLimitOperation === 'cancel' || usageLimitOperation === 'checkNow';
   const ownsActiveRecovery = ({ rawSession, sessionId }: OpenedSession['transport']): boolean =>
-    params.usageLimitWaitControl === true && rawSession.active === true && params.deps?.ownsProtectedSessionUsageLimitRecovery?.(sessionId) === true;
+    managesWait && rawSession.active === true && params.deps?.ownsProtectedSessionUsageLimitRecovery?.(sessionId) === true;
   const runAsSessionAccount = async (session: RequesterSessionRuntimeContext, opened: OpenedSession, rawSession: RawSessionRecord) => {
     const mutations = session.daemonSessionMutationCustody;
     const resume = params.deps?.resumeInactiveSessionWhenUsageLimitReady;
@@ -211,29 +217,42 @@ async function withOpenedSession<T>(params: Omit<Parameters<typeof openSessionAs
   };
   const withAccount = params.deps?.withSessionAccountContext;
   const signal = params.context?.signal;
+  const context = params.context;
+  const externalActionExecutionAuthorization = context?.localActionContext?.externalActionExecutionAuthorization;
+  const requester = resolveReceivedSessionRequester(context && { ...context, externalActionExecutionAuthorization });
+  // An ordinary Machine call names the requester but carries no sign-in. Recover only the exact Session
+  // custody attributed to that requester by the host. A signed call still needs its admitted carrier.
+  const admittedCardRequester = (managesWait || changesSessionAccount) && requester === 'unavailable' && context?.machineAdmission
+    && !context.callerInputAuthorization && !externalActionExecutionAuthorization
+    ? projectRpcRequesterWorkAttribution(context, configuration.activeServerId) : undefined;
   try {
-    if (params.asSessionAccount) {
+    if (params.asSessionAccount || admittedCardRequester) {
       return withAccount ? await withAccount(params.sessionId, async session => {
         if (!session) return refuse(targetUnavailable().result);
         const opened = await runWithServerHttpBaseUrl(session.bootstrap.serverHttpBaseUrl,
-          () => openSessionAsRequester({ ...params, sessionAccount: session }));
-        return opened.ok ? await runAsSessionAccount(session, opened, opened.transport.rawSession) : refuse(opened.result);
-      }, undefined, signal) : refuse(targetUnavailable().result);
+          () => openSessionAsRequester({ ...params, requester, sessionAccount: session }));
+        if (!opened.ok) return refuse(opened.result);
+        const rawSession = opened.transport.rawSession;
+        if (admittedCardRequester && readSessionAccessProjectionRoleV1(rawSession) !== 'owner') {
+          return refuse({ ok: false, errorCode: 'permission_denied', error: 'permission_denied' });
+        }
+        return await runAsSessionAccount(session, opened, rawSession);
+      }, admittedCardRequester, signal) : refuse(targetUnavailable().result);
     }
-    const opened = await openSessionAsRequester(params);
+    const opened = await openSessionAsRequester({ ...params, requester });
     if (!opened.ok) return refuse(opened.result);
     const { rawSession } = opened.transport;
-    const runInstalled = (session: RawSessionRecord) => run(opened, { rawSession: session, isSessionAccount: false,
-      ownsActiveRecovery: ownsActiveRecovery(opened.transport),
+    const runInstalled = (session: RawSessionRecord, source = opened) => run(source, { rawSession: session, isSessionAccount: false,
+      ownsActiveRecovery: ownsActiveRecovery(source.transport),
       stageUsageLimitRecoveryMutation: params.deps?.stageUsageLimitRecoveryMutation,
       stageWorkStateMutation: params.deps?.stageWorkStateMutation,
       resumeInactiveSessionWhenUsageLimitReady: params.deps?.resumeInactiveSessionWhenUsageLimitReady });
     const ownsSession = readSessionAccessProjectionRoleV1(rawSession) === 'owner';
-    if (params.changesSessionAccount && !ownsSession) {
+    if (changesSessionAccount && !ownsSession) {
       return refuse({ ok: false, errorCode: 'permission_denied', error: 'permission_denied' });
     }
     // A live Session's own runner performs the control and its writes, unless this daemon keeps its wait or moves its pool. A shared Session's read changes nothing here.
-    if (!opened.isGuest || rawSession.active === true && !params.changesSessionAccount && !ownsActiveRecovery(opened.transport) || params.access === 'read' && !ownsSession) return await runInstalled(rawSession);
+    if (!opened.isGuest || rawSession.active === true && !changesSessionAccount && !ownsActiveRecovery(opened.transport) || params.access === 'read' && !ownsSession) return await runInstalled(rawSession);
     const runInCustody = async (session: RequesterSessionRuntimeContext | null) => {
       if (session && ownsSession) return await runAsSessionAccount(session, opened, rawSession);
       // The guest edits another person's Session, or their own has no custody here. Only its owner's row can land later work.
@@ -248,11 +267,27 @@ async function withOpenedSession<T>(params: Omit<Parameters<typeof openSessionAs
       if (!owned || !owned.ok || readSessionAccessProjectionRoleV1(owned.rawSession) !== 'owner') {
         return params.access === 'read' ? await runInstalled(rawSession) : refuse(targetUnavailable().result);
       }
-      return session ? await runAsSessionAccount(session, opened, owned.rawSession) : await runInstalled(owned.rawSession);
+      const source = usageLimitOperation === 'checkNow' ? {
+        ...opened,
+        credentials,
+        transport: owned,
+        projectOwnerCheckForGuest: true as const,
+        accountSettings: session
+          ? session.readAccountSettingsSnapshot().settings
+          : getActiveAccountSettingsSnapshot()?.settings ?? null,
+      } : opened;
+      return session ? await runAsSessionAccount(session, source, owned.rawSession)
+        : await runWithServerHttpBaseUrl(owner.home, () => runInstalled(owned.rawSession, source));
     };
     return withAccount ? await withAccount(opened.transport.sessionId, runInCustody, undefined, signal) : await runInCustody(null);
   } catch (error) {
-    if (isPluginError(error) && error.code === 'requester_session_not_current') return refuse(targetUnavailable().result);
+    if (isPluginError(error)) {
+      if (admittedCardRequester && (error.code === 'requester_session_not_current'
+        || error.code === refuseActionOnSessionWithoutRequesterSignInV1().errorCode)) {
+        return refuse({ ok: false, errorCode: error.code, error: error.code });
+      }
+      if (error.code === 'requester_session_not_current') return refuse(targetUnavailable().result);
+    }
     throw error;
   }
 }
@@ -365,6 +400,8 @@ async function executeGoalControl(params: Readonly<{
   raw: unknown;
   deps?: RegisterMachineSessionGoalRpcHandlersDeps;
   wakeEpoch?: boolean;
+  conditionsEpoch?: boolean;
+  guarded?: boolean;
   context?: RpcHandlerContext;
 }>): Promise<unknown> {
   if (params.operation === 'get') {
@@ -385,10 +422,17 @@ async function executeGoalControl(params: Readonly<{
       : { ok: false, errorCode: 'action_not_supported', error: 'action_not_supported' });
   }
 
-  const parsed = params.wakeEpoch
-    ? DaemonSessionGoalSetRequestV2Schema.safeParse(params.raw)
-    : DaemonSessionGoalSetRequestV1Schema.safeParse(params.raw);
+  const parsedConditions = params.conditionsEpoch ? DaemonSessionGoalSetConditionsRequestV1Schema.safeParse(params.raw) : null;
+  const parsed = parsedConditions ?? (params.wakeEpoch ? DaemonSessionGoalSetRequestV2Schema.safeParse(params.raw)
+    : DaemonSessionGoalSetRequestV1Schema.safeParse(params.raw));
   if (!parsed.success) return invalidParameters();
+  const conditionRequest = parsedConditions?.success ? parsedConditions.data : undefined;
+  if (conditionRequest?.conditionAnswer && (params.context?.callerAuthority !== 'present_user' || !params.context.actingAccountId)) {
+    return { ok: false, errorCode: SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON,
+      error: SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON };
+  }
+  const expectedRevision = 'expectedRevision' in parsed.data ? parsed.data.expectedRevision : undefined;
+  if (params.guarded && expectedRevision === undefined) return invalidParameters();
   return await withActionDeps({ sessionId: parsed.data.sessionId, access: 'control', deps: params.deps, context: params.context }, async resolved => {
     if (!resolved.actionDeps.sessionGoalSet) {
       return { ok: false, errorCode: 'action_not_supported', error: 'action_not_supported' };
@@ -397,8 +441,12 @@ async function executeGoalControl(params: Readonly<{
       sessionId: resolved.sessionId,
       ...(typeof parsed.data.objective === 'string' ? { objective: parsed.data.objective } : {}),
       ...(typeof parsed.data.status === 'string' ? { status: parsed.data.status } : {}),
+      ...(expectedRevision === undefined ? {} : { expectedRevision }),
       ...(Object.prototype.hasOwnProperty.call(parsed.data, 'tokenBudget') ? { tokenBudget: parsed.data.tokenBudget } : {}),
-      resumeInactiveWithInitialGoal: params.wakeEpoch === true,
+      ...(conditionRequest?.conditions === undefined ? {} : { conditions: conditionRequest.conditions }),
+      ...(conditionRequest?.conditionAnswer === undefined ? {} : { conditionAnswer: conditionRequest.conditionAnswer }),
+      ...(conditionRequest?.conditionChangeReason === undefined ? {} : { conditionChangeReason: conditionRequest.conditionChangeReason }),
+      resumeInactiveWithInitialGoal: params.wakeEpoch === true || conditionRequest?.resumeInactiveWithInitialGoal === true,
     };
     if (params.context) {
       const context = buildActionExecutorContextForRpc({ ...params.context, actionId: 'session.goal.set',
@@ -423,11 +471,10 @@ async function executeCatalogControl(params: Readonly<{
   if (!parsed.success) return invalidParameters();
 
   return await withActionDeps({ sessionId: parsed.data.sessionId, access: 'read', deps: params.deps, context: params.context }, async resolved => {
+    const cwd = readWorkspacePathSpellingV1(parsed.data.cwd);
     const request = {
       sessionId: resolved.sessionId,
-      ...(typeof parsed.data.cwd === 'string' && parsed.data.cwd.trim().length > 0
-        ? { cwd: parsed.data.cwd.trim() }
-        : {}),
+      ...(cwd ? { cwd } : {}),
     };
 
     if (params.operation === 'vendorPlugins') {
@@ -451,6 +498,8 @@ async function executeUsageLimitControl(params: Readonly<{
   result: ReturnType<typeof normalizeUsageLimitRecoveryOperationResult>;
   resolvedSessionId?: string;
   isSessionAccount?: boolean;
+  previousFingerprint?: string;
+  ownerCheckForGuest?: boolean;
 }>> {
   const parsed = params.operation === 'enable'
     ? SessionUsageLimitWaitResumeEnableRequestV1Schema.safeParse(params.raw)
@@ -495,8 +544,7 @@ async function executeUsageLimitControl(params: Readonly<{
     access: 'control', deps: params.deps, context: params.context,
     ...(expectedSessionAddress ? { expectedSessionAddress } : {}),
     asSessionAccount: params.asSessionAccount,
-    usageLimitWaitControl: operation !== 'consumeResetCredit' && operation !== 'switchAccountNow',
-    changesSessionAccount: operation === 'switchAccountNow' }, async (opened, custody) => {
+    usageLimitOperation: operation }, async (opened, custody) => {
     const resolved = resolveLocalUsageLimitContext({
       operation,
       opened,
@@ -516,8 +564,10 @@ async function executeUsageLimitControl(params: Readonly<{
         sessionId: resolved.sessionId,
       }) };
     }
+    let previousFingerprint: string | undefined;
     const stageUsageLimitRecoveryMutation = async (mutation: DaemonUsageLimitRecoveryFieldMutation) => {
       await stageDaemonMutation({ mutation, rawSession: custody.rawSession });
+      if (params.operation === 'checkNow' && mutation.op.kind === 'set') previousFingerprint = mutation.op.previousFingerprint;
     };
     const acceptedRecovery = params.deps?.readInactiveSessionUsageLimitRecovery?.({ sessionId: resolved.sessionId });
     const metadata = resolved.metadata && acceptedRecovery
@@ -584,26 +634,30 @@ async function executeUsageLimitControl(params: Readonly<{
       const request = SessionUsageLimitWaitResumeCancelRequestV1Schema.parse(params.raw);
       result = await routeSessionUsageLimitRecoveryWaitResumeCancel({ ...common, request });
       const normalized = normalizeUsageLimitRecoveryOperationResult(result, { sessionId: resolved.sessionId });
+      const accepted = normalized.ok
+        ? SessionUsageLimitRecoveryV1Schema.safeParse(normalized.metadata?.[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY])
+        : null;
+      const acceptedCancellation = accepted?.success && accepted.data.status === 'cancelled' ? accepted.data : undefined;
+      const identity = acceptedCancellation ?? request;
       if (
         normalized.ok
-        && request.issueFingerprint
-        && !isTemporaryThrottleRecoveryFingerprint(request.issueFingerprint)
-        && typeof request.armedAtMs === 'number'
+        && identity.issueFingerprint
+        && !isTemporaryThrottleRecoveryFingerprint(identity.issueFingerprint)
+        && typeof identity.armedAtMs === 'number'
       ) {
-        const accepted = SessionUsageLimitRecoveryV1Schema.safeParse(normalized.metadata?.[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]);
         await params.deps?.cancelInactiveSessionUsageLimitRecoveryCheck?.({
           sessionId: resolved.sessionId,
-          issueFingerprint: request.issueFingerprint,
-          armedAtMs: request.armedAtMs,
-          ...(accepted.success && accepted.data.status === 'cancelled' ? { acceptedCancellation: accepted.data } : {}),
-          ...(request.runtimeAuthRecoveryAttemptId
-            ? { runtimeAuthRecoveryAttemptId: request.runtimeAuthRecoveryAttemptId }
+          issueFingerprint: identity.issueFingerprint,
+          armedAtMs: identity.armedAtMs,
+          ...(acceptedCancellation ? { acceptedCancellation } : {}),
+          ...(identity.runtimeAuthRecoveryAttemptId
+            ? { runtimeAuthRecoveryAttemptId: identity.runtimeAuthRecoveryAttemptId }
             : {}),
         });
-        if (request.runtimeAuthRecoveryAttemptId) {
+        if (identity.runtimeAuthRecoveryAttemptId) {
           await params.deps?.cancelConnectedServiceRuntimeAuthRecovery?.({
             sessionId: resolved.sessionId,
-            attemptId: request.runtimeAuthRecoveryAttemptId,
+            attemptId: identity.runtimeAuthRecoveryAttemptId,
           });
         }
       }
@@ -623,10 +677,12 @@ async function executeUsageLimitControl(params: Readonly<{
           })
         : await routeSessionUsageLimitRecoveryCheckNow({
             ...common,
-            request: {
-              ...request,
-              ...(params.operation === 'consumeResetCredit' ? { operation: 'consume_reset_credit' as const } : {}),
-            },
+            request: opened.projectOwnerCheckForGuest
+              ? { sessionId: resolved.sessionId }
+              : {
+                ...request,
+                ...(params.operation === 'consumeResetCredit' ? { operation: 'consume_reset_credit' as const } : {}),
+              },
             ...(custody.resumeInactiveSessionWhenUsageLimitReady
               ? { resumeInactiveSessionWhenReady: custody.resumeInactiveSessionWhenUsageLimitReady }
               : {}),
@@ -637,6 +693,8 @@ async function executeUsageLimitControl(params: Readonly<{
       result: normalizeUsageLimitRecoveryOperationResult(result, { sessionId: resolved.sessionId }),
       resolvedSessionId: resolved.sessionId,
       isSessionAccount: custody.isSessionAccount,
+      previousFingerprint,
+      ownerCheckForGuest: opened.projectOwnerCheckForGuest,
     };
   }, result => ({ result: normalizeUsageLimitRecoveryOperationResult(result, { sessionId }) }));
 }
@@ -660,19 +718,25 @@ export function registerMachineSessionGoalRpcHandlers(params: Readonly<{
     return result;
   };
   const invokeUsageLimitControl = async (operation: UsageLimitOperation, raw: unknown, context?: RpcHandlerContext) => {
-    const { result, resolvedSessionId, isSessionAccount } = await executeUsageLimitControl({ operation, raw, deps: params.deps, context });
+    const { result, resolvedSessionId, isSessionAccount, previousFingerprint, ownerCheckForGuest } = await executeUsageLimitControl({ operation, raw, deps: params.deps, context });
     const recovery = SessionUsageLimitRecoveryV1Schema.safeParse(result.metadata?.sessionUsageLimitRecoveryV1);
     if (resolvedSessionId && recovery.success && recovery.data.status === 'waiting') {
       try {
         await params.deps?.scheduleInactiveSessionUsageLimitRecoveryCheck?.({
           sessionId: resolvedSessionId,
           recovery: recovery.data,
+          previousFingerprint,
           runCheckNow: () => probeInactiveUsageLimitRecovery(resolvedSessionId, recovery.data.resumePromptMode, isSessionAccount),
         });
       } catch (error) {
         if (operation !== 'consumeResetCredit') throw error;
         return reportResetLifecycleChange(result, 'session_usage_limit_recovery_schedule_failed', error);
       }
+    }
+    if (ownerCheckForGuest) {
+      // Recovery stays with the Session Account. An Editor receives the result and retry timing.
+      const { uxDiagnostic: _accountDiagnostic, multiProviderPoolRecoveryV1: _pool, diagnostics: _diagnostics, ...shared } = result;
+      return shared;
     }
     return result;
   };
@@ -684,6 +748,12 @@ export function registerMachineSessionGoalRpcHandlers(params: Readonly<{
   ));
   params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_GOAL_SET_V2, async (raw: unknown, context) => (
     await executeGoalControl({ operation: 'set', raw, deps: params.deps, wakeEpoch: true, context })
+  ));
+  params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_GOAL_SET_CONDITIONS, async (raw: unknown, context) => (
+    await executeGoalControl({ operation: 'set', raw, deps: params.deps, conditionsEpoch: true, context })
+  ));
+  params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_GOAL_SET_IF_CURRENT, async (raw: unknown, context) => (
+    await executeGoalControl({ operation: 'set', raw, deps: params.deps, guarded: true, context })
   ));
   params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_GOAL_CLEAR, async (raw: unknown, context) => (
     await executeGoalControl({ operation: 'clear', raw, deps: params.deps, context })
@@ -710,7 +780,7 @@ export function registerMachineSessionGoalRpcHandlers(params: Readonly<{
   /** A daemon start forgets the runner of a guest Session's wait, and only that Session's Account can read it. */
   const restoreSessionAccountUsageLimitRecovery = async (sessionId: string): Promise<void> => {
     await withOpenedSession({ sessionId, access: 'control', deps: params.deps, asSessionAccount: true,
-      usageLimitWaitControl: true }, async ({ credentials, transport }, custody) => {
+      usageLimitOperation: 'checkNow' }, async ({ credentials, transport }, custody) => {
       const { rawSession } = transport;
       if (rawSession.archivedAt != null) return;
       const metadata = tryDecryptSessionOwnerMetadataView({ credentials, rawSession,

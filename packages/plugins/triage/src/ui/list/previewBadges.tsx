@@ -13,7 +13,7 @@ import type { PluginUiHostReadReference } from '@happier-dev/plugin-sdk/ui';
 import { PullRequestPreviewSection, type PluginTranslate, type PullRequestPreviewChild } from '@happier-dev/plugin-ui';
 import { useLivePluginResourceProjection, type PluginUiResourceProjection } from '@happier-dev/plugin-ui/hostApi';
 
-import type { TriageListPreviewAddressV1, TriageListPreviewMemberV1, TriageListRowPreviewV1 } from '../../projection/listWindowPreview.js';
+import type { TriageListPreviewMemberV1, TriageListRowPreviewV1 } from '../../projection/listWindowPreview.js';
 import { planTriageListItemsV1 } from './sections.js';
 import { TRIAGE_PR_VIEW_INVENTORY_V1 } from './viewInventory.js';
 
@@ -24,7 +24,7 @@ export function planTriageListPreviewDemand(
   members: readonly TriageListPreviewMemberV1[],
   pinPlan: Pick<Parameters<typeof planTriageListItemsV1>[0], 'pins' | 'readRows' | 'workflowSubjectOf'>,
   filters: NonNullable<Parameters<typeof planTriageListItemsV1>[0]['lens']>['filters'],
-): readonly TriageListPreviewAddressV1[] {
+): readonly PreviewKey[] {
   const keys = members.flatMap(({ entryRef, address }) => TRIAGE_PR_VIEW_INVENTORY_V1.includesKind(entryRef) ? [address] : []);
   if (pinPlan.pins.length > 0) {
     const pins = planTriageListItemsV1({ ...pinPlan, rows: [], lens: { query: '', filters } });
@@ -119,9 +119,8 @@ function PreviewRepositoryDemand({ query }: Readonly<{ query: Query }>) {
   return null;
 }
 
-export function TriageListPreviewBadges({ demand, visibleItems, serverId, children }: React.PropsWithChildren<Readonly<{
-  demand: readonly TriageListPreviewAddressV1[];
-  visibleItems?: readonly Readonly<{ row: { preview?: PreviewKey } }>[];
+export function TriageListPreviewBadges({ demand, serverId, children }: React.PropsWithChildren<Readonly<{
+  demand: readonly PreviewKey[];
   serverId: string | null;
 }>>) {
   const previousRef = React.useRef<Readonly<{
@@ -136,28 +135,23 @@ export function TriageListPreviewBadges({ demand, visibleItems, serverId, childr
       return null;
     }
     const repositories = new Map<string, { repository: Repository; ids: Set<string> }>();
+    const nativeRefs = new Map<string, NativeRef[]>();
     for (const preview of demand) {
       const key = repositoryKey(preview.repository);
       const group = repositories.get(key);
+      if (group?.ids.has(preview.key)) continue;
       if (group) group.ids.add(preview.key);
       else repositories.set(key, { repository: preview.repository, ids: new Set([preview.key]) });
-    }
-    const nativeRefs = new Map<string, Map<string, NativeRef>>();
-    for (const { row: { preview } } of visibleItems ?? []) {
-      if (preview?.nativeHead === undefined) continue;
-      const repository = repositoryKey(preview.repository);
-      if (!repositories.get(repository)?.ids.has(preview.key)) continue;
+      if (preview.nativeHead === undefined) continue;
       const ref = { ...preview.nativeHead, key: preview.key, headSha: preview.headSha };
-      const refs = nativeRefs.get(repository);
-      if (refs) refs.set(ref.key, ref);
-      else nativeRefs.set(repository, new Map([[ref.key, ref]]));
+      const refs = nativeRefs.get(key);
+      if (refs) refs.push(ref);
+      else nativeRefs.set(key, [ref]);
     }
     const refsByRepo = new Map<string, string>();
-    const pullRequestsByRepo = new Map<string, NativeRef[]>();
     for (const [key, refs] of nativeRefs) {
-      const pullRequests = [...refs.values()].sort((left, right) => left.key.localeCompare(right.key));
-      pullRequestsByRepo.set(key, pullRequests);
-      refsByRepo.set(key, JSON.stringify(pullRequests));
+      refs.sort((left, right) => left.key.localeCompare(right.key));
+      refsByRepo.set(key, JSON.stringify(refs));
     }
     const previous = previousRef.current;
     const matchesPrevious = (key: string, ids: ReadonlySet<string>): boolean => {
@@ -189,7 +183,7 @@ export function TriageListPreviewBadges({ demand, visibleItems, serverId, childr
       } else {
         const sortedIds = [...ids].sort();
         idsByRepo.set(key, ids);
-        const pullRequests = pullRequestsByRepo.get(key);
+        const pullRequests = nativeRefs.get(key);
         next.set(key, {
           hostRead: 'deployments.environments.list',
           input: { ...buildDeploymentPreviewEnvironmentQueryV1(serverId, repository, sortedIds),
@@ -199,7 +193,7 @@ export function TriageListPreviewBadges({ demand, visibleItems, serverId, childr
     }
     previousRef.current = { serverId, idsByRepo, refsByRepo, queries: next };
     return next;
-  }, [demand, serverId, visibleItems]);
+  }, [demand, serverId]);
   return (
     <QueryContext.Provider value={queries}>
       {queries === null ? null : [...queries].map(([key, query]) => <PreviewRepositoryDemand key={key} query={query} />)}

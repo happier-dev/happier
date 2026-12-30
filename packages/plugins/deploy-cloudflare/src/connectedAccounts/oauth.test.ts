@@ -174,8 +174,19 @@ describe('Cloudflare OAuth through real plugin activation', () => {
     expect(h.request.mock.calls.some(([input]) => new URL(input.url).pathname === '/client/v4/accounts')).toBe(true);
   });
 
-  it('offers all authorized accounts after consent and resumes the selected account without another code exchange', async () => {
+  it('resumes the selected account with the identity verified during consent', async () => {
     const h = await harness('workers', { withoutAccount: true });
+    const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse(entry.manifest.contributes?.connectedAccountDescriptors?.[0]);
+    const permissions = descriptor.authentication.modes.flatMap(mode =>
+      mode.kind === 'oauthAuthorizationCode' ? mode.setup?.permissions?.flatMap(group => group.items) ?? [] : []);
+    const manualPermissions = descriptor.authentication.modes.flatMap(mode =>
+      mode.kind === 'manual' ? mode.setup?.permissions?.flatMap(group => group.items) ?? [] : []);
+    expect(manualPermissions).toContain('Workers Scripts Write');
+    expect(manualPermissions).not.toContain('Account Settings Read');
+    const registered = h.catalog.filter(item => permissions.includes(item.name)).map(item => item.id);
+    h.configuration.values.registeredScopes = registered.join(' ');
+    h.token({ token_type: 'Bearer', access_token: 'access-private', refresh_token: 'refresh-private', expires_in: 3600,
+      scope: ['openid', 'offline_access', ...registered].join(' ') });
     const secondId = 'b'.repeat(32);
     h.accounts([
       { success: true, result: [{ id: secondId, name: 'Second account' }], result_info: { page: 1, per_page: 1, total_count: 2 } },
@@ -186,10 +197,17 @@ describe('Cloudflare OAuth through real plugin activation', () => {
       schema: { type: 'string', enum: [secondId, accountId] },
       presentation: { options: [{ value: secondId, title: 'Second account' }, { value: accountId, title: 'Test account' }] } }] });
     expect(h.staged.values.get('token')).toBe('access-private');
+    h.identity(null);
     h.configuration.values.accountId = accountId;
     if (!h.mode.reconcile) throw new Error('Cloudflare must resume account selection');
-    await expect(h.mode.reconcile(h.context)).resolves.toMatchObject({ status: 'connected', providerIdentity: { organizationId: accountId } });
+    await expect(h.mode.reconcile(h.context)).resolves.toMatchObject({
+      status: 'connected',
+      providerIdentity: { accountId: 'user-identity', organizationId: accountId },
+    });
     expect(h.request.mock.calls.filter(([input]) => input.url.endsWith('/oauth2/token'))).toHaveLength(1);
+    expect(h.request.mock.calls.filter(([input]) => input.url.endsWith('/oauth2/userinfo'))).toHaveLength(1);
+    expect(h.request.mock.calls.filter(([input]) => input.url.endsWith('/oauth/scopes'))).toHaveLength(1);
+    expect([...h.staged.values.keys()]).not.toContain('scopeCatalog');
   });
 
   it('rejects an empty authorized-account list without staging credentials', async () => {

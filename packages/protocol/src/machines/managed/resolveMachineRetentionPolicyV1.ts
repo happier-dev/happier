@@ -31,6 +31,12 @@ export function isManagedMachineStartedOnlyByOwnDevicesV1(runtime: Readonly<{ ne
   return wake?.kind === 'unavailable' && wake.reason === 'no_controller';
 }
 
+/** Ordinary control needs a live, bound setup. Only Delete can admit a cleanup exception. */
+export function isManagedMachineActiveBoundV1(machine: Readonly<{ creationState: string }>, bound: boolean,
+  cleanup?: Readonly<{ canceled: boolean; pending: boolean }>): boolean {
+  return (machine.creationState === 'active' || cleanup?.canceled === true) && (bound || cleanup?.pending === true);
+}
+
 /** An immediate Delete is recorded, but nobody has begun to ask the provider for it. A refused one is `unavailable` instead. */
 export function isManagedMachineDeleteUnstartedV1(machine: Pick<ManagedMachineV1,
   'creationState' | 'desired' | 'desiredWhen' | 'archivedAt' | 'allocation' | 'cleanup' | 'submittedNativeEffect'>): boolean {
@@ -66,14 +72,13 @@ export function resolveManagedWakeAvailabilityV1(
     ? { kind: 'available' } : { kind: 'unavailable', reason: 'controller_unavailable' };
 }
 
-/** Controllerless accepted input uses Home custody even when finite new-Session wake is unavailable. */
+/** Accepted input can wait for an eligible executor even when a new Session cannot start here. */
 export function resolveManagedAsleepWakeV1(
   wakeOnAcceptedInput: boolean,
   availability: ManagedMachineNewSessionWakeV1,
 ): ManagedAsleepWakeV1 {
   if (!wakeOnAcceptedInput) return 'off';
-  return availability.kind === 'unavailable' && availability.reason === 'controller_unavailable'
-    ? 'waitsForController' : 'onSend';
+  return availability.kind === 'available' ? 'onSend' : 'waitsForController';
 }
 
 /** Both provider power states leave the computer asleep and available for a wake. */
@@ -121,14 +126,16 @@ export function resolveManagedMachineRuntimeV1(machine: ManagedMachineV1, enroll
   const retainedTarget = nativeTarget && machine.desired !== 'delete' && !machine.cleanup && machine.submittedNativeEffect?.intent !== 'delete';
   const pendingPower = resolveManagedMachinePendingPowerIntentV1(machine);
   const starting = retainedTarget && (homeStarting || pendingPower === 'start' || pendingPower === 'resume');
-  const retainedWake = retainedTarget && observation?.storage === 'retained'
+  // During a submitted Rebuild, the power observation can still be for the retired resource.
+  const rebuilding = machine.submittedNativeEffect?.intent === 'rebuild';
+  const retainedWake = retainedTarget && !rebuilding && observation?.storage === 'retained'
     && isMachineRetainedWakeEligibleV1(machine.retention, machine.reviewedFacts?.retentionCapabilities);
   const wakeState = starting ? 'starting' : retainedWake && parked ? 'asleep' : null;
   const stopping = retainedTarget && (pendingPower === 'stop' || pendingPower === 'suspend');
   // Current native lifecycle is presentation, independent of whether automatic wake is enabled or eligible.
   // One that is being deleted doesn't sleep: nothing wakes it, and its cleanup says what happens to it.
   // A rebuild swaps the resource: the old one is absent for a while, the computer is not gone.
-  const state = absent && machine.submittedNativeEffect?.intent !== 'rebuild' ? 'absent' : stopping ? 'stopping' : starting ? 'starting'
+  const state = absent && !rebuilding ? 'absent' : stopping ? 'stopping' : starting ? 'starting'
     : retainedTarget && parked ? 'asleep' : null;
   return { available: nativeRuntime ? retainedTarget : available,
     ready: nativeRuntime ? retainedTarget && observation?.power === 'running' : daemonReady,

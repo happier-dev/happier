@@ -22,6 +22,17 @@ Available models:
     ]);
   });
 
+  it('reports the signed-out placeholder as an unavailable catalog', () => {
+    expect(parseGrokModelsOutput([
+      'You are not logged in.',
+      '',
+      'Default model: default',
+      '',
+      'Available models:',
+      '  * default (default)',
+    ].join('\n'))).toBeNull();
+  });
+
   it('fails closed for missing, malformed, or duplicate model rows', () => {
     expect(parseGrokModelsOutput('Available models:\n')).toBeNull();
     expect(parseGrokModelsOutput('Available models:\n  * ../../bad (default)')).toBeNull();

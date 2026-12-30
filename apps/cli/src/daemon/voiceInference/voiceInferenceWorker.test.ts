@@ -317,7 +317,7 @@ describe('voiceInferenceWorker', () => {
             language: 'en',
             modelPackId: sttPackId,
         });
-        await expect(access(uploadedFilePath)).rejects.toThrow();
+        await expect(access(uploadedFilePath)).resolves.toBeUndefined();
 
         await worker.removeModel(ttsPackId);
         await expect(worker.getModelsStatus([ttsPackId, sttPackId])).resolves.toEqual([

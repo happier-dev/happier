@@ -113,7 +113,7 @@ export async function createConfiguredAcpProbeBackend(params: Readonly<{
   if (accountSnapshot.acpCatalog !== catalog) throw new AcpCatalogUnavailableError('catalog-stale');
   const processEnv = params.acquireEnvironment ? await params.acquireEnvironment(params.signal) : params.processEnv;
   params.signal?.throwIfAborted();
-  const launchEnv = materializeConfiguredAcpEnvironment({
+  const { env: launchEnv } = materializeConfiguredAcpEnvironment({
     backend,
     accountSettings: accountSnapshot.settings,
     credentials,
@@ -126,6 +126,7 @@ export async function createConfiguredAcpProbeBackend(params: Readonly<{
   return createConfiguredAcpBackend({
     accountId: credentials ? readAccountIdFromToken(credentials.token) ?? undefined : undefined,
     cwd: params.cwd,
+    passiveProbe: true,
     env: processEnv,
     backend,
     launchEnv,

@@ -125,7 +125,17 @@ describe('Shared Saved Secret Action contracts', () => {
         continue;
       }
       expect(spec.inputSchema).toBe(SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[id]);
-      expect(spec.outputSchema).toBe(SHARED_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1[id]);
+      if (id === 'secrets.shared.grants.set') {
+        const receipt = SHARED_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1[id].parse({ resourceId: 'secret-1', revision: 3 });
+        const pending = { ...receipt, preparation: { status: 'pending' } };
+        const outputSchema = spec.outputSchema;
+        if (!outputSchema) throw new Error('Missing Saved Secret grants Action output schema');
+        expect(outputSchema.parse(receipt)).toEqual(receipt);
+        expect(outputSchema.parse(pending)).toEqual(pending);
+        expect(outputSchema.safeParse({ ...receipt, preparation: {} }).success).toBe(false);
+      } else {
+        expect(spec.outputSchema).toBe(SHARED_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1[id]);
+      }
       expect(spec.executionPlacement).toBe('account');
       expect(spec.serverTransport?.path).toBe(SHARED_SAVED_SECRET_ACTION_PATHS_V1[id]);
       expect(spec.surfaces).toMatchObject({ ui: true, cli: true, agent: true, api: true, plugin: true });
@@ -342,6 +352,14 @@ describe('Shared Saved Secret Action contracts', () => {
       expect(JSON.stringify(projected)).not.toContain('sealed-settings-envelope');
       expect(JSON.stringify(projected)).not.toContain(keyEnvelope.encryptedDataKey);
     }
+
+    expect(getActionSpec('secrets.shared.promote').projectObservationInput?.({
+      ...common,
+      expectedSettingsVersion: 7,
+      nextSettings: { t: 'encrypted' },
+      referenceCensus: { accountMode: 'e2ee', profiles: { referenceGuardRevision: 0, rows: [] } },
+      profileMutations: [],
+    })).toEqual({});
 
     expect(getActionSpec('secrets.shared.create').projectObservationInput?.({
       ...common,

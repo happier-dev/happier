@@ -1,5 +1,5 @@
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -8,8 +8,9 @@ import { createPromptBundleInLibrary, readSkillInLibrary, type PromptLibraryArti
 import { createSkillActionExecuteV1 } from '@happier-dev/protocol/prompts/library/skills/skillActionOperations';
 import type { SkillRulesActionPortV1 } from '@happier-dev/protocol/prompts/library/skillRulesActionsV1';
 import { SkillFoundListResultV1Schema } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
-import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
+import { captureConsoleJsonOutput, captureStdout } from '@/testkit/logger/captureOutput';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import * as terminalPrompt from '@/terminal/prompts/promptInput';
 import type { ActionCliExecutionDeps } from './executeCommand';
 import { tryHandleSkillsCliCommand } from './skillsNameArgAdapter';
 import { createRegistryHostV1, RegistryProvenanceV1Schema, type RegistryHttpV1, type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
@@ -18,7 +19,7 @@ import { createSkillsUpdateTracker } from '@happier-dev/protocol/registries/upda
 
 afterEach(() => { vi.restoreAllMocks(); process.exitCode = 0; });
 
-async function fixture(options: Readonly<{ names?: readonly string[]; unavailable?: boolean; changed?: 'account' | 'home'; ambiguousFound?: boolean; deletable?: boolean }> = {}) {
+async function fixture(options: Readonly<{ names?: readonly string[]; unavailable?: boolean; changed?: 'account' | 'home'; ambiguousFound?: boolean; deletable?: boolean; signedOut?: boolean; ask?: 'account' | 'terminal' }> = {}) {
   const artifacts = new Map<string, PromptLibraryStoredArtifact>();
   // Artifact/row persistence, credentials, and machine RPC are the system boundaries.
   // The library projection, name adapter, compiler, binder, and Action admission stay real.
@@ -57,11 +58,11 @@ async function fixture(options: Readonly<{ names?: readonly string[]; unavailabl
   };
   const found = SkillFoundListResultV1Schema.parse({ scannedAt: 1, roots: [], items: [
     { name: 'native-review', description: null, path: '/native/review', digest: 'sha256:review', agents: ['claude'], scope: 'plugin',
-      inLibrary: null, masksLibrary: false, happierInstalled: false, pluginOwned: { pluginName: 'example' } },
+      inLibrary: null, masksLibrary: false, happierInstalled: false, managedSkillId: null, pluginOwned: { pluginName: 'example' } },
     { name: 'native-secondary', description: null, path: '/native/secondary', digest: 'sha256:secondary', agents: ['codex'], scope: 'user',
-      inLibrary: null, masksLibrary: false, happierInstalled: false, pluginOwned: null },
+      inLibrary: null, masksLibrary: false, happierInstalled: false, managedSkillId: null, pluginOwned: null },
     ...(options.ambiguousFound ? [{ name: 'native-review', description: null, path: '/native/other', digest: 'sha256:other', agents: ['codex'], scope: 'user',
-      inLibrary: null, masksLibrary: false, happierInstalled: false, pluginOwned: null }] : []),
+      inLibrary: null, masksLibrary: false, happierInstalled: false, managedSkillId: null, pluginOwned: null }] : []),
   ] });
   const nativeFiles = [{ path: 'SKILL.md', contentKind: 'utf8' as const,
     contentBase64: Buffer.from('---\nname: native-review\n---\nReview native changes.').toString('base64'), unixMode: 0o644 },
@@ -104,20 +105,79 @@ async function fixture(options: Readonly<{ names?: readonly string[]; unavailabl
   } satisfies Partial<ActionExecutorDeps>;
   const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...ports });
   const captured: Array<Parameters<ActionCliExecutionDeps['createExecutorFn']>[0]> = [];
+  const approvalClaims = options.ask === 'terminal' ? { session: 'paired-cli' } : {};
+  const approvalToken = `fixture.${Buffer.from(JSON.stringify(approvalClaims)).toString('base64url')}.fixture`;
   let credentialReads = 0, profileReads = 0;
   const deps = {
     readCredentialsFn: async () => { throw new Error('Unexpected ambient Account'); },
-    readCredentialsForServerIdFn: async () => ({ token: options.changed === 'account' && credentialReads++ > 0 ? 'changed-token' : 'selected-token', encryption: null }),
+    readCredentialsForServerIdFn: async () => options.signedOut ? null
+      : { token: options.ask ? approvalToken : options.changed === 'account' && credentialReads++ > 0 ? 'changed-token' : 'selected-token', encryption: null },
     getServerProfileFn: async () => ({ id: 'selected-home', name: 'Selected Home',
       serverUrl: options.changed === 'home' && profileReads++ > 0 ? 'https://changed.example.test' : 'https://selected.example.test',
       webappUrl: 'https://selected.example.test', createdAt: 1, updatedAt: 1, lastUsedAt: 1 }),
     createExecutorFn: async input => { captured.push(input); return { ...executor,
+      async execute(...args: Parameters<typeof executor.execute>) {
+        if (!options.ask || args[0] !== 'skills.delete') return executor.execute(...args);
+        const pending = { kind: 'approval_request_created', artifactId: 'delete-review', actionId: args[0] };
+        if (input.refuseUnansweredAsk) return { ok: false as const, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required' };
+        const decided = await input.onApprovalRequested?.(pending.artifactId, new AbortController().signal,
+          decision => decision === 'approve' ? executor.execute(...args)
+            : Promise.resolve({ ok: false as const, errorCode: 'approval_rejected', error: 'approval_rejected' }));
+        return decided ?? { ok: true as const, result: pending };
+      },
       async resolveSessionTarget(): Promise<never> { throw new Error('Unexpected Session target'); } }; },
   } satisfies Partial<ActionCliExecutionDeps>;
   return { run: (argv: readonly string[]) => tryHandleSkillsCliCommand({ argv, actionExecutionDeps: deps }), machineRequests, captured, artifacts, nativeReads };
 }
 
 describe('Skills machine CLI name resolution', () => {
+  it.each([
+    { ask: 'account', yes: false, deleted: false },
+    { ask: 'account', yes: true, deleted: true },
+    { ask: 'terminal', yes: true, deleted: false },
+  ] as const)('uses existing terminal approval authority for named delete ($ask, yes: $yes)', async ({ ask, yes, deleted }) => {
+    const owner = await fixture({ ask, deletable: true }), output = captureStdout();
+    vi.spyOn(terminalPrompt, 'isInteractiveTerminal').mockReturnValue(false);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(await owner.run(['skills', 'delete', 'review', '--server-id', 'selected-home', '--json', ...(yes ? ['--yes'] : [])])).toBe(true);
+      expect(owner.artifacts.has('skill-1')).toBe(!deleted);
+      expect(owner.artifacts.has('skill-2')).toBe(true);
+      if (ask === 'account' && !yes) {
+        expect(JSON.parse(output.text())).toMatchObject({ ok: false, error: { code: 'action_interactive_review_required' } });
+      }
+    } finally { output.restore(); }
+  });
+
+  it('emits one JSON refusal when a named show cannot authenticate its lookup', async () => {
+    const owner = await fixture({ signedOut: true }), output = captureStdout();
+    try {
+      expect(await owner.run(['skills', 'show', 'review', '--server-id', 'selected-home', '--json'])).toBe(true);
+      expect(output.text()).not.toBe('');
+      expect(JSON.parse(output.text())).toMatchObject({ ok: false, error: { code: 'not_authenticated' } });
+    } finally { output.restore(); }
+  });
+
+  it.each([false, true])('emits one JSON file-write result for named export (already exists: %s)', async alreadyExists => {
+    const owner = await fixture(), output = captureStdout();
+    const directory = await mkdtemp(join(tmpdir(), 'happier-skill-export-'));
+    const path = join(directory, 'skills.zip');
+    try {
+      if (alreadyExists) await writeFile(path, 'keep');
+      expect(await owner.run(['skills', 'export', 'review', '--out', path, '--server-id', 'selected-home', '--json'])).toBe(true);
+      const envelope = JSON.parse(output.text());
+      const bytes = await readFile(path);
+      if (alreadyExists) {
+        expect(envelope).toMatchObject({ ok: false, kind: 'skills_export' });
+        expect(bytes.toString()).toBe('keep');
+      } else {
+        expect(envelope).toMatchObject({ ok: true, kind: 'skills_export', data: { path } });
+        expect(envelope.data).not.toHaveProperty('bytes');
+        expect(bytes.subarray(0, 4)).toEqual(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
+      }
+    } finally { output.restore(); await rm(directory, { recursive: true, force: true }); }
+  });
+
   it('resolves Check now names and exact ids through the same library and one registered checker', async () => {
     const owner = await fixture(), output = captureConsoleJsonOutput<unknown>();
     try {

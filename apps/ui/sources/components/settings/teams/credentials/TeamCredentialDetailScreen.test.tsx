@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { ProviderConnectionSecurityFingerprintV1Schema } from '@happier-dev/protocol/providers/fingerprints';
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -123,6 +124,23 @@ describe('TeamCredentialDetailScreen', () => {
         }
     });
 
+    it('says that this Account cannot open the name of an encrypted share', async () => {
+        const serverId = await harness.addHome({
+            name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-ada',
+            teamsEnabled: true, credentialResourcesEnabled: true,
+        });
+        await harness.selectHomes([serverId]);
+        harness.answer(serverId, TEAM_GET_PATH, { body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture({}) }) });
+        harness.answer(serverId, GET_PATH, { body: teamCredentialResourceFixture({
+            custodianAccountId: 'account-grace', sourceOwnerDisplayName: 'Grace Hopper', source: null, sourcePresentation: null, readiness: { kind: 'broker_unavailable', reason: 'projection_unavailable' },
+            displayName: { content: { t: 'encrypted', c: encodeBase64(new Uint8Array(64).fill(1)) }, recipientEnvelope: null },
+        }) });
+        const screen = await renderScreen(<TeamCredentialDetailScreen serverId={serverId} teamId="team-1" resourceId="resource-1" />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('artifacts.browser.locked.plainTitle'));
+        expect(screen.getTextContent()).toContain('artifacts.browser.locked.plainHint');
+        expect(screen.getTextContent()).toContain('session.sharing.sharedBy(name=Grace Hopper)');
+    });
+
     it('renders a deep-linked administration resource that is absent from the first list page', async () => {
         const serverId = await harness.addHome({
             name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-ada',
@@ -187,6 +205,47 @@ describe('TeamCredentialDetailScreen', () => {
         await vi.waitFor(() => expect(screen.findByTestId('team-credential-state')).not.toBeNull());
 
         expect(screen.findByTestId('team-credential-open-external-api')).toBeNull();
+    });
+
+    it.each([
+        { name: 'offers', readOwnExternalApiKeys: true as const, available: true, shown: true },
+        { name: 'does not offer', readOwnExternalApiKeys: undefined, available: true, shown: false },
+        { name: 'does not offer deployment recovery in place of', readOwnExternalApiKeys: true as const, available: false, shown: false },
+    ])('$name the External API page to the member who shared the credential (use: $readOwnExternalApiKeys, available: $available)', async ({ readOwnExternalApiKeys, available, shown }) => {
+        const serverId = await harness.addHome({
+            name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-ada',
+            teamsEnabled: true, credentialResourcesEnabled: true,
+            credentialResourcesExternalApiEnabled: true,
+            credentialResourcesExternalApiAvailability: available
+                ? { available: true, baseUrl: 'https://home-a.example/api/provider-broker/v1', protocols: [...TEAM_CREDENTIAL_EXTERNAL_PROVIDER_PROTOCOLS_V1] }
+                : { available: false, reason: 'home_not_public_https' },
+        });
+        await harness.selectHomes([serverId]);
+        harness.answer(serverId, TEAM_GET_PATH, {
+            body: teamSummaryFixture({ viewerRole: 'member', capabilities: teamCapabilitiesFixture({}) }),
+        });
+        harness.answer(serverId, GET_PATH, { body: teamCredentialResourceFixture({
+            capabilities: {
+                manageAudience: false, managePolicy: false, manageLimits: false,
+                updateBrokerPlacement: true, narrowDisclosure: false, widenDisclosure: false,
+                refreshDirectMaterial: false, disable: true, enable: false, delete: true,
+                ...(readOwnExternalApiKeys ? { readOwnExternalApiKeys } : {}),
+            },
+        }) });
+
+        const { TeamCredentialDetailScreen } = await import('./TeamCredentialDetailScreen');
+        const screen = await renderScreen(
+            <TeamCredentialDetailScreen serverId={serverId} teamId="team-1" resourceId="resource-1" />,
+        );
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-state')).not.toBeNull());
+
+        if (!shown) {
+            expect(screen.findByTestId('team-credential-open-external-api')).toBeNull();
+            return;
+        }
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-open-external-api')).not.toBeNull());
+        await screen.pressByTestIdAsync('team-credential-open-external-api');
+        expect(routerPush).toHaveBeenCalledWith(`/settings/teams/${serverId}/team-1/credentials/resource-1/external-api`);
     });
 
     it('keeps the External API recovery destination visible when only public HTTPS is unavailable', async () => {
@@ -424,6 +483,8 @@ describe('TeamCredentialDetailScreen', () => {
         await vi.waitFor(() => expect(collectRenderedTestIds(screen.tree.toJSON()))
             .toContain('team-credential-not-found'));
         expect(screen.getTextContent()).toContain('teams.credentials.detail.notFound');
+        // The Team itself is still there.
+        expect(screen.getTextContent()).not.toContain('teams.errors.notFound');
     });
     it.each([
         { viewer: 'source owner', recoveryAction: 'retry' as const, rowAction: 'team-credential-test' },
@@ -517,10 +578,12 @@ describe('TeamCredentialDetailScreen', () => {
         const screen = await renderScreen(<TeamCredentialDetailScreen serverId={serverId} teamId="team-1" resourceId="resource-1" />);
         await vi.waitFor(() => expect(screen.findByTestId('team-credential-recovery')).not.toBeNull());
         await screen.pressByTestIdAsync('team-credential-recovery');
-        expect(routerPush).toHaveBeenCalledWith(expect.stringContaining('/settings/providers/pc_team-gateway'));
+        expect(routerPush).toHaveBeenCalledWith(`/(app)/settings/providers/pc_team-gateway?serverId=${encodeURIComponent(serverId)}`);
     });
 
-    it.each([true, false])('keeps unavailable broker guidance role-specific and names the saved machine consistently (custodian=%s)', async (custodian) => {
+    it.each([
+        { custodian: true, missing: false }, { custodian: false, missing: false }, { custodian: true, missing: true },
+    ])('keeps broker guidance role-specific (custodian=$custodian, no placement=$missing)', async ({ custodian, missing }) => {
         const serverId = await harness.addHome({
             name: 'Home A', serverUrl: `https://broker-${custodian ? 'custodian' : 'member'}.example`, accountId: 'account-ada',
             serverIdentityId: `srv_broker_location_${custodian ? 'custodian' : 'member'}`,
@@ -533,7 +596,7 @@ describe('TeamCredentialDetailScreen', () => {
             custodianAccountId: custodian ? 'account-ada' : 'account-rina',
             sourceOwnerDisplayName: 'Rina Okafor',
             readiness: { kind: 'broker_unavailable' }, recoveryAction: 'select_broker',
-            brokerPlacement: { kind: 'machine', machineId: 'e298-machine' },
+            brokerPlacement: missing ? null : { kind: 'machine', machineId: 'e298-machine' },
             brokerPresentation: { selectedTarget: null, selectedPool: null, eligiblePools: [],
                 eligibleTargets: [{ machineId: 'e298-machine', displayName: null, availability: 'offline' }] },
             allMembersAllowedRoutes: ['brokered'],
@@ -558,11 +621,11 @@ describe('TeamCredentialDetailScreen', () => {
             text: screen.getTextContent(), requests: harness.requests.map(request => request.path),
         })).not.toBeNull());
         const row = () => screen.findAllByType(Item).find(item => item.props.testID === 'team-credential-state');
-        expect(row()?.props.subtitle).toBe(custodian
+        expect(row()?.props.subtitle).toBe(missing ? t('teams.credentials.recovery.brokerPlacementMissing') : custodian
             ? t('teams.credentials.recovery.brokerUnavailableOwner')
             : t('teams.credentials.recovery.brokerUnavailableNamed', { name: 'Rina Okafor' }));
         if (custodian) {
-            await vi.waitFor(() => expect(screen.findAllByType(Item).find(item => item.props.testID === 'team-credential-broker')?.props.subtitle).toBe('Studio · e298'));
+            if (!missing) await vi.waitFor(() => expect(screen.findAllByType(Item).find(item => item.props.testID === 'team-credential-broker')?.props.subtitle).toBe('Studio · e298'));
             await screen.pressByTestIdAsync('team-credential-choose-broker');
             expect(routerPush).toHaveBeenCalledWith(`/settings/teams/${scopeServerId}/team-1/credentials/resource-1/edit`);
         } else {

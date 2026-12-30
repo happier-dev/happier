@@ -37,6 +37,7 @@ const navigatorState = vi.hoisted(() => ({
     registeredChrome: null as null | {
         activeSurface: string;
         switchSurface: (surface: SessionMobileSurface) => void;
+        returnToPreviousSurface: () => boolean | void;
     },
     navigationContainerRenderCount: 0,
     persistedSurfaces: [] as Array<Readonly<{ sessionId: string; surface: string }>>,
@@ -74,7 +75,9 @@ const BoardOwnerContext = React.createContext<Readonly<{
 
 const BottomTabNavigationContext = React.createContext<{
     navigate: (name: string) => void;
-}>({ navigate: () => {} });
+    goBack: () => void;
+    canGoBack: () => boolean;
+}>({ navigate: () => {}, goBack: () => {}, canGoBack: () => false });
 
 const navigationFocusState = vi.hoisted(() => {
     let focused = true;
@@ -223,7 +226,7 @@ vi.mock('@react-navigation/bottom-tabs', () => ({
                 : navigatorState.registeredChrome;
             return React.createElement(
                 BottomTabNavigationContext.Provider,
-                { value: { navigate } },
+                { value: { navigate, goBack, canGoBack: () => historyRef.current.length > 1 } },
                 React.createElement('BottomTabNavigator', { screenOptions }, [
                     React.createElement(React.Fragment, { key: 'screens' }, children),
                     React.createElement(React.Fragment, { key: 'tab-bar' }, tabBar?.({
@@ -264,7 +267,7 @@ vi.mock('./SessionCockpitSurfaceScreen', async () => {
         const owner = React.useContext(BoardOwnerContext);
         const surface = String(props.surface ?? '');
         if (navigation && surface === navigatorState.activeRouteName) {
-            navigatorState.registeredChrome = { activeSurface: surface, switchSurface: navigation.switchSurface };
+            navigatorState.registeredChrome = { activeSurface: surface, ...navigation };
         }
         if (owner && surface === navigatorState.activeRouteName) {
             navigatorState.activeBoardOwnerObservations.push({ surface, ...owner });
@@ -423,6 +426,7 @@ describe('SessionCockpitTabNavigator keyboard behavior', () => {
             sessionListIndexByServerId: {
                 'server-session': [{ type: 'session', sessionId: 's1', serverId: 'server-session', serverName: 'Test Home' }],
             },
+            ordinarySessionListMembershipByServerId: { 'server-session': ['s1'] },
         });
         await activatePersistenceRealm('server-session', 'account-a');
         await primeBoardFeature(false);
@@ -837,6 +841,39 @@ describe('SessionCockpitTabNavigator keyboard behavior', () => {
         })).toBe('git');
     });
 
+    it('shows Source Control in the phone cockpit only after its managed folder becomes a repository', async () => {
+        const { SessionCockpitTabNavigator } = await import('./SessionCockpitTabNavigator');
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { ScmWorkingSnapshotSchema, createScmCapabilities } = await import('@happier-dev/protocol/scm');
+        const serverId = 'server-session';
+        const path = '/managed/cockpit-source-control';
+        const session = createSessionFixture({ id: 's1', serverId, metadata: {
+            path, host: 'host', machineId: 'local-machine', sessionDirectoryV1: { v: 1, kind: 'managed' },
+        } });
+        storage.getState().applySessions([session]);
+        const publishRepository = (isRepo: boolean) => storage.getState().updateSessionProjectScmSnapshot(session.id,
+            ScmWorkingSnapshotSchema.parse({
+                projectKey: path, fetchedAt: 1, repo: isRepo
+                    ? { isRepo: true, rootPath: path, backendId: 'git', mode: '.git' }
+                    : { isRepo: false, rootPath: null, backendId: null, mode: null },
+                capabilities: createScmCapabilities({ readStatus: isRepo }),
+                branch: { head: isRepo ? 'main' : null, upstream: null, ahead: 0, behind: 0, detached: false },
+                hasConflicts: false, entries: [], totals: { includedFiles: 0, pendingFiles: 0, untrackedFiles: 0,
+                    includedAdded: 0, includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 },
+            }), serverId);
+        publishRepository(false);
+        const screen = await renderScreen(<SessionCockpitTabNavigator
+            initialSurface="chat" routeServerId={serverId} scopeId="session:s1" sessionId="s1" />);
+        try {
+            const tabs = () => screen.tree.findAllByType('BottomTabScreen' as never).map(node => node.props.name);
+            expect(tabs()).not.toContain('git');
+            await act(async () => publishRepository(true));
+            expect(tabs()).toContain('git');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('registers Navigation, Browser and Services as ordinary mobile cockpit screens', async () => {
         const { SessionCockpitTabNavigator } = await import('./SessionCockpitTabNavigator');
 
@@ -1072,6 +1109,30 @@ describe('SessionCockpitTabNavigator keyboard behavior', () => {
         }
     });
 
+    it('names the Files tab panel when cockpit navigation opens it on web', async () => {
+        const { Platform } = await import('react-native');
+        const { t } = await import('@/text');
+        const originalPlatform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+
+        try {
+            const { SessionCockpitTabNavigator } = await import('./SessionCockpitTabNavigator');
+            const screen = await renderScreen(
+                <SessionCockpitTabNavigator initialSurface="chat" scopeId="session:s1" sessionId="s1" terminalTabAvailable={false} />,
+            );
+
+            await act(async () => { navigatorState.registeredChrome?.switchSurface('browse'); });
+            expect(navigatorState.activeRouteName).toBe('browse');
+            expect(screen.findHostByTestId('session-cockpit-scene:browse')?.props).toMatchObject({
+                role: 'tabpanel',
+                accessibilityLabel: t('common.files'),
+                'aria-hidden': undefined,
+            });
+        } finally {
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
+        }
+    });
+
     it('hides inactive native scene descendants from accessibility and pointer interaction', async () => {
         const { Platform } = await import('react-native');
         const originalPlatform = Platform.OS;
@@ -1113,16 +1174,37 @@ describe('SessionCockpitTabNavigator keyboard behavior', () => {
     async function makeNavigator(serverId?: string) {
         const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
         const { SessionCockpitTabNavigator } = await import('./SessionCockpitTabNavigator');
-        const navigation = { push: vi.fn(), replace: vi.fn(), back: vi.fn(), setParams: vi.fn() };
-
         const { resolveCompactAppDestinations, resolveDestinationRefFromHref } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
         const { resolvePhoneWorkspaceTabHref } = await import('@/components/appShell/workspace/workspacePhoneProjection');
         const { buildSessionCollaborationRouteHref } = await import('@/components/sessions/collaboration/useOpenSessionCollaboration');
         const { resolveSessionCockpitRouteFromPathname, resolveSessionRoutePathForSurface } = await import('./sessionCockpitState');
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, friends: false, workflows: false } });
 
-        return (surface?: SessionMobileSurface, experience: 'cockpit' | 'classic' = 'cockpit', initialSurface?: SessionMobileSurface) => {
-            const route = { sessionId: 's1', serverId };
+        function HostedNavigator({ target, pathname, ...navigatorProps }: Readonly<{
+            target: NonNullable<ReturnType<typeof resolveDestinationRefFromHref>>;
+            pathname: string;
+        }> & Pick<React.ComponentProps<typeof SessionCockpitTabNavigator>,
+            'experience' | 'initialSurface' | 'terminalTabAvailable' | 'terminalDecisionPending'>) {
+            const [qualifiedHome, setQualifiedHome] = React.useState<string>();
+            const navigation = React.useMemo(() => ({
+                push: vi.fn(), replace: vi.fn(), back: vi.fn(), setParams: vi.fn(),
+                // Reflect the Home the hosted qualification owner publishes, as the retained tab does.
+                setCurrentParams: (_target: typeof target, values: Readonly<Record<string, string>>) => {
+                    setQualifiedHome(values.serverId);
+                },
+            }), []);
+            const routeServerId = target.params.serverId ?? qualifiedHome;
+            const committedTarget = routeServerId ? { ...target, params: { ...target.params, serverId: routeServerId } } : target;
+            return (
+                <DestinationInstanceHost tabId="session-test" pathname={pathname} focused visible navigation={navigation} ref={committedTarget}>
+                    <SessionCockpitTabNavigator routeServerId={routeServerId} scopeId="session:s1" sessionId="s1"
+                        {...navigatorProps} />
+                </DestinationInstanceHost>
+            );
+        }
+
+        return (surface?: SessionMobileSurface, experience: 'cockpit' | 'classic' = 'cockpit', initialSurface?: SessionMobileSurface, terminalTabAvailable = true, terminalDecisionPending = false, right?: 'terminal') => {
+            const route = { sessionId: 's1', serverId, query: { right } };
             const href = surface === 'collaboration'
                 ? buildSessionCollaborationRouteHref({ ...route, cockpitEnabled: experience === 'cockpit', focusTarget: 'access' })
                 : surface ? resolveSessionRoutePathForSurface(route.sessionId, surface, route)
@@ -1132,10 +1214,9 @@ describe('SessionCockpitTabNavigator keyboard behavior', () => {
             const pathname = projected!.split('?')[0];
             const routeSurface = resolveSessionCockpitRouteFromPathname(pathname, null, true, target.params.mobileSurface)?.surface;
             return (
-                <DestinationInstanceHost tabId="session-test" pathname={pathname} focused visible navigation={navigation} ref={target}>
-                    <SessionCockpitTabNavigator experience={experience} initialSurface={initialSurface ?? routeSurface ?? 'chat'}
-                        routeServerId="server-session" scopeId="session:s1" sessionId="s1" terminalTabAvailable />
-                </DestinationInstanceHost>
+                <HostedNavigator target={target} pathname={pathname} experience={experience}
+                    initialSurface={initialSurface ?? routeSurface ?? 'chat'}
+                    {...{ terminalTabAvailable, terminalDecisionPending }} />
             );
         };
     }
@@ -1156,6 +1237,31 @@ describe('SessionCockpitTabNavigator keyboard behavior', () => {
         expect(navigatorState.activeRouteName).toBe('git');
         await screen.update(body('collaboration'));
         expect(navigatorState.activeRouteName).toBe('collaboration');
+    });
+
+    it.each([true, false])('keeps an explicit Terminal link until the feature settles to %s', async available => {
+        const body = await makeNavigator('server-session');
+        const screen = await renderScreen(body('terminal', 'cockpit', 'chat', false, true));
+        expect(navigatorState.activeRouteName).toBe('chat');
+
+        await screen.update(body('terminal', 'cockpit', available ? 'terminal' : 'chat', available));
+        expect(navigatorState.activeRouteName).toBe(available ? 'terminal' : 'chat');
+    });
+
+    it('returns from a cold Terminal to Chat when the pane URL clears the mirrored sidebar', async () => {
+        const body = await makeNavigator('server-session');
+        const screen = await renderScreen(body('terminal', 'cockpit', undefined, true, false, 'terminal'));
+        expect(navigatorState.activeRouteName).toBe('terminal');
+
+        await act(async () => { expect(navigatorState.registeredChrome?.returnToPreviousSurface()).toBe(true); });
+        expect(navigatorState.activeRouteName).toBe('chat');
+
+        await screen.update(body('terminal'));
+        expect(navigatorState.activeRouteName).toBe('chat');
+
+        await screen.update(body('git'));
+        await screen.update(body('terminal'));
+        expect(navigatorState.activeRouteName).toBe('terminal');
     });
 
     it('opens explicit Collaboration on mount and keeps the selected tab across a plain Session open', async () => {

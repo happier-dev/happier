@@ -6,6 +6,10 @@ import type { BotTemplateSoftwareFactV1 } from '@happier-dev/protocol/bots/templ
 import {
     MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowMutationV1Schema, type McpServerCatalogV1,
 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { projectBotTemplateMcpDefinitionV1 } from '@happier-dev/protocol/mcp/servers/portableMcpDefinitionV1';
+import { McpServerCatalogEntryV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import { resolveValueRefPlaintextV1 } from '@happier-dev/protocol/valueRefs/valueRefV1';
 import { createMcpServerActionExecuteV1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
 import { PluginProjectedMachineRecipeEntryV1Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { getMachineSetupDesiredV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
@@ -96,6 +100,7 @@ it('uses current catalog inventory and Machine observations when projecting read
 });
 
 it('adds a reviewed MCP server, then reuses that installed entry under the copier’s own scope', async () => {
+    const regionRef = formatSharedSavedSecretRefV1('region');
     const catalogs = new Map<string, { revision: number; catalog: McpServerCatalogV1 }>();
     for (const accountId of ['recipient', 'other']) {
         catalogs.set(accountId, { revision: 1, catalog: { v: 1, servers: [], bindings: [] } });
@@ -103,6 +108,12 @@ it('adds a reviewed MCP server, then reuses that installed entry under the copie
     const served = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://crew-mcp-setup.example.test',
         accountId: 'recipient', currentAccount: true }],
         route(request) {
+            if (request.path === '/v1/account/saved-secrets/resources' && request.accountId === 'recipient') {
+                return Response.json({ resources: [{ ref: regionRef, source: 'shared_resource', relationship: 'owner',
+                    name: 'Region', kind: 'apiKey', encryptionMode: 'plain', ownerAccountId: 'recipient', revision: 1,
+                    materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+                }] });
+            }
             if (request.path !== MCP_SERVER_CATALOG_ROWS_ROUTE_V1) return;
             const row = catalogs.get(request.accountId ?? '');
             if (!row) return Response.json({ error: 'unauthorized' }, { status: 401 });
@@ -135,19 +146,27 @@ it('adds a reviewed MCP server, then reuses that installed entry under the copie
                 return execute({ actionId, input, context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } });
             },
         };
-        const need = needs.mcpServers[0]!;
-        const input = { target, needs: needs.mcpServers, needKey: need.key, execution, catalog: await readCatalog() };
+        const need = { ...needs.mcpServers[0]!, definition: projectBotTemplateMcpDefinitionV1(McpServerCatalogEntryV1Schema.parse({
+            id: 'source', name: 'search', transport: 'http', env: {}, createdAt: 0, updatedAt: 0,
+            remote: { url: 'https://mcp.example.test/mcp?team%2Bregion=original', headers: {} },
+        })) };
+        const inputs = { 'url:query:0': { t: 'savedSecret' as const, secretId: regionRef } };
+        const input = { target, needs: [need], needKey: need.key, execution, catalog: await readCatalog() };
         await expect(setCrewMcpNeed({ ...input, target: { ...target, scope: { ...target.scope, accountId: 'other' } },
-            selection: { kind: 'import', definition: need.definition, inputs: {} } })).rejects.toMatchObject({
+            selection: { kind: 'import', definition: need.definition, inputs } })).rejects.toMatchObject({
             errorCode: 'action_account_scope_changed',
         });
         await expect(setCrewMcpNeed({ ...input, selection: { kind: 'import', definition: { ...need.definition, name: 'changed' },
-            inputs: {} } })).rejects.toMatchObject({ errorCode: 'plan_changed' });
-        const result = await setCrewMcpNeed({ ...input, selection: { kind: 'import', definition: need.definition, inputs: {} } });
+            inputs } })).rejects.toMatchObject({ errorCode: 'plan_changed' });
+        const result = await setCrewMcpNeed({ ...input, selection: { kind: 'import', definition: need.definition, inputs } });
         const { serverId } = result.effect;
         expect(result).toEqual({ saved: true, effect: { serverId } });
         const catalog = await readCatalog();
-        expect(catalog.value).toMatchObject({ servers: [{ id: serverId, stdio: { command: 'search-mcp' } }], bindings: [] });
+        expect(catalog.value).toMatchObject({ servers: [{ id: serverId, transport: 'http' }], bindings: [] });
+        const template = catalog.value?.servers[0]?.remote?.urlTemplate;
+        if (!template) throw new Error('Expected a recipient address template');
+        const address = resolveValueRefPlaintextV1(template, id => id === regionRef ? 'west' : null);
+        expect(new URL(address!).searchParams.get('team+region')).toBe('west');
         const reopened = await readCrewRecipientChoices(target);
         expect(reopened).toEqual({ mcpServers: [{ key: need.key, serverId }] });
         const laterCopy = { ...target, crewId: 'copied-crew-again' };

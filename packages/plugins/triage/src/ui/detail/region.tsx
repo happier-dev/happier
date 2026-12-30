@@ -13,6 +13,7 @@ import {
   Button,
   DetailsPaneFooter,
   HAPPIER_PAGE_METRICS,
+  BrandMark,
   EmptyState,
   ErrorState,
   Form,
@@ -48,15 +49,21 @@ import type {
   TriageSourceFailureV1,
 } from '@happier-dev/triage-protocol/v1';
 import { isInternalTaskReferenceV1, isTriageSourceConnectedAccountInstanceV1 } from '@happier-dev/triage-protocol/v1';
-import { readInternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
+import { readInternalTaskDetailDataV1, withInternalTaskDiscussionQuoteAuthors } from '../../internalTasks/detailData.js';
 import { readTriageTaskClaimReleaseV1 } from '../../internalTasks/claimRelease.js';
+import { INTERNAL_TASK_STATES_V1 } from '../../internalTasks/source.js';
 import { projectTriageEntrySessionLinkDisplay } from '../../sessions/entrySessionLinks.js';
 import { selectTriageSendRecipientV1 } from '../../sessions/entryStartChoices.js';
+import { useTriageLinkEntryOnly } from './useLinkEntryOnly.js';
+import { useIssueTaskLinks } from './useIssueTaskLinks.js';
+import { TriageLinkedTasks } from './linkedTasks.js';
+import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/plugin-sdk/protocol';
+import { TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../../sourceResourceFailure.js';
 import { readTriageComparisonSource } from './readComparison.js';
 import type { PluginUiActionControlController, OpenAutomationEventRequest, PluginUiTargetedContributionOperationV1 } from '@happier-dev/plugin-sdk/ui';
 import { TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1 } from '../../actions/configuredActionRunProtocol.js';
 import { TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1, TriageReadSourceSessionLinksResultV1Schema, normalizeTriageSourceSessionLinksCoverageV1 } from '../../actions/sessionLinksProtocol.js';
-import { applyTriageActionLaunchModeV1, readTriageActionTitleKeyV1, type TriageActionV1 } from '../../settings/actions.js';
+import { applyTriageActionLaunchModeV1, readTriageActionButtonLaunchModeV1, readTriageActionTitleKeyV1, type TriageActionV1 } from '../../settings/actions.js';
 import { createReviewCommentLinkedIssueIdV1 } from '@happier-dev/plugin-sdk/reviews';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/plugin-sdk/sessions';
 import {
@@ -65,6 +72,9 @@ import {
   TriagePostMutationCompletionProvider,
   TriageDetailPanelNavigationProvider,
   TriageStoryLoadingLines,
+  useTriageAssigneeDirectory,
+  useTriageAssigneeNames,
+  useTriageSelfAssigneeLabel,
   type TriageDetailPanelNavigationV1,
   type TriageSourcePanelActionsV1,
   type TriageDetailPrimaryWriteV1,
@@ -72,6 +82,7 @@ import {
 } from '@happier-dev/triage-sources/ui';
 
 import {
+  triageEntryRowKey,
   type TriageListLaneV1,
   type TriageListRowV1,
 } from '../../projection/listWindow.js';
@@ -96,6 +107,8 @@ import {
 } from '../header/entryActionControls.js';
 import { describeTriageEntrySessionPhaseV1, readTriageEntrySessionNoticeSessionV1, type TriageEntrySessionNoticeV1 } from '../header/sessionStartOutcome.js';
 import {
+  isTriageReviewChooserBusyV1,
+  planTriageEntryTaskTakeV1,
   useTriageEntrySessionStart,
   type TriageEntrySessionStartRequestV1,
 } from '../header/useEntrySessionStart.js';
@@ -126,10 +139,28 @@ import { planTriageDetailTabsV1 } from './tabs.js';
 import { projectPullRequestStatusFactsV1 } from '../../sessions/pullRequestGlance/glanceModel.js';
 import { TRIAGE_DETAIL_ACTIONS_PANEL_V1, describeTriageSourceFailureV1, formatTriageTimestampV1 } from '@happier-dev/triage-protocol/v1';
 import { TriageEditTaskScope, type TriageEditTaskPlacementV1 } from './taskFields.js';
+import type { TriageDetailRefresh } from './useTriagePostMutationRow.js';
 import { TriageTaskStory } from './taskStory.js';
+import { createTriageTaskPersonTake } from './taskPersonTake.js';
+import type { TriageJobMenuItem } from './job/useJobStory.js';
+import { TriageTaskPauseBanner, TriageTaskPauseShareHint } from './taskPause.js';
+import { useTriageTaskPause } from './useTaskPause.js';
+import { useTriageTaskDeletion, TASK_ALLOW_ACTION, TASK_DELETE_ACTION, TASK_PAUSE_ACTION, taskLifecycleLabel, taskPauseSubtitle } from './useTaskLifecycle.js';
+import { openTriageLinkedEntry } from '../navigation/openLinkedEntry.js';
+import { TaskWriteNotice } from './TaskWriteNotice.js';
+import { isPersonalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { TriageTaskOrigin } from './taskOrigin.js';
+import { TriageTaskDiscussionLink } from './taskDiscussionLink.js';
 import { readTriageTaskShareRefV1 } from './taskProperties.js';
-import { useHostTaskShareSheet } from '@happier-dev/plugin-ui/hostApi';
+import { TriageJobPath } from './job/JobPath.js';
+import { TriageJobLead, TriageJobStartScope } from './job/JobStart.js';
+import { useTriageJob } from './job/useTriageJob.js';
+import { readTriageStartedTaskGroup, selectAgentState } from '../list/useListSessionActivity.js';
+import { TriageJobNoticeSeat } from './job/JobNotice.js';
+import { readTriageJobYes, type TriageJobYes } from './job/jobYes.js';
+import { TriageTaskYesNotice } from './job/TaskYesNotice.js';
+import type { TriageTaskInventory } from './job/useTriageTaskInventory.js';
+import { useHostTaskOwnWork, useHostTaskShareSheet } from '@happier-dev/plugin-ui/hostApi';
 import { TriageSourceMark } from '../list/sourceMark.js';
 import type { TriageListWindowErrorV1 } from '../../projection/listWindowStore.js';
 
@@ -156,8 +187,10 @@ import type { TriageListWindowErrorV1 } from '../../projection/listWindowStore.j
  */
 
 export type TriageDetailRegionProps = Readonly<{
+  takeCreatedTaskStart?: TriageEntryActionControlsPropsV1['takeCreatedTaskStart'];
   /** Opening and subsequent exact reads belong to the shell's one read owner. */
   exactRead?: import('./postMutationReobservation.js').TriageExactEntryReadV1 | null;
+  taskInventory?: TriageTaskInventory;
   exactReadFailure?: Readonly<{ failure?: PluginError }>;
   manageSources?: () => void;
   sourceBinding?: Readonly<{ sourceInstanceId: string; configurationRowId: string }>;
@@ -182,7 +215,8 @@ export type TriageDetailRegionProps = Readonly<{
   /** The selection remains, but its row is no longer in the current window. */
   lastKnown?: boolean;
   /** Reobserves the shell-owned selected snapshot used by both identity and body. */
-  completePostMutation(): Promise<void>;
+  completePostMutation: TriageDetailRefresh;
+  onTaskGraphChanged?: TriageDetailRefresh;
   /** Bumped once per press of the page's refresh; the open entry's Activity re-reads its source on each bump. */
   refreshGeneration?: number;
   onFixPullRequestsRetryChange?: (retry: (() => void) | null) => void;
@@ -253,11 +287,16 @@ const DETAIL_HEADER_SCROLL_STYLE_V1 = Object.freeze({ flexGrow: 0, flexShrink: 1
 export const TRIAGE_DETAIL_FOOTER_TEST_ID_V1 = 'triage-detail-footer';
 /** The open task (the task editor, or the source's own changes), shown in place of the entry's story. */
 export const TRIAGE_DETAIL_TASK_EDITOR_TEST_ID_V1 = 'triage-detail-task-editor';
+/** A task's story, which scrolls between the facts above it and the pinned actions below. */
+export const TRIAGE_DETAIL_TASK_SCROLL_TEST_ID_V1 = 'triage-detail-task-scroll';
 /** The story while a task holds its place: still mounted, so its tab, scroll and source state come back on Cancel. */
 const DETAIL_PARKED_STYLE_V1 = Object.freeze({ display: 'none' as const });
 /** The entry's reason leading the inline identity's facts line, when it adds information. */
 export const TRIAGE_DETAIL_REASON_TEST_ID_V1 = 'triage-detail-reason';
 const DETAIL_FILL_STYLE_V1 = Object.freeze({ flex: 1, minWidth: 0, minHeight: 0 });
+/** The story's clip stands in the page's gutter, so a fill or a focus ring that hangs over the page's edge is drawn whole. */
+const DETAIL_TASK_SCROLL_STYLE_V1 = Object.freeze({ ...DETAIL_FILL_STYLE_V1, marginLeft: -10 });
+const DETAIL_TASK_SCROLL_CONTENT_STYLE_V1 = Object.freeze({ paddingLeft: 10 });
 const DETAIL_TITLE_STYLE_V1 = Object.freeze({ flex: 1, minWidth: 0 });
 
 const EMPTY_SESSIONS: readonly TriageLinkedSessionProjectionV1[] = Object.freeze([]);
@@ -312,9 +351,10 @@ function renderEntrySessionNotice(
 ) {
   if (notice === null) return null;
   const label = text(notice.labelKey, notice.label, notice.labelParams);
-  if (notice.failureCode !== undefined && (notice.failureDetails !== undefined || notice.failure !== undefined)) {
-    return <ActionFailureDetails code={notice.failureCode} details={notice.failureDetails} requestId={failure?.requestId}
-      inline={{ fallback: label, diagnostics: failure?.codes }} />;
+  const code = notice.failureCode ?? (notice.retrySameStart ? failure?.codes[0] : undefined);
+  if (code !== undefined && (notice.retrySameStart || notice.failureDetails !== undefined || notice.failure !== undefined)) {
+    return <ActionFailureDetails code={code} details={notice.failureDetails} requestId={failure?.requestId}
+      showReason={!notice.retrySameStart} inline={{ fallback: label, diagnostics: failure?.codes }} />;
   }
   if (notice.failureCode !== undefined) return <ActionFailureDetails code={notice.failureCode} message={label} />;
   // A failure's codes sit behind the line's own quiet Details, so the sentence leads and nothing below outweighs it (N13).
@@ -375,6 +415,7 @@ function TriagePrSessionAutomations({ links, serverId, label, close }: Readonly<
 }
 
 function TriageEntryScopedActionRegion(props: Readonly<{
+  takeCreatedTaskStart?: TriageEntryActionControlsPropsV1['takeCreatedTaskStart'];
   target: TriageActionTargetV1;
   actions: TriageMountedActionsV1;
   workflowSubject: TriageSourceWorkflowSubjectV1 | null;
@@ -387,6 +428,9 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   sourceContributions?: TriageEntrySessionStartRequestV1['sourceContributions'];
   reviewPreparation: TriageReviewPreparationV1;
   review?: TriageEntryActionControlsPropsV1['review'];
+  agentAtWork: boolean;
+  leadInstead?: TriageEntryActionControlsPropsV1['leadInstead'];
+  startDisabledReason?: string | undefined;
   comparisonRead?: Readonly<{
     operation: PluginUiTargetedContributionOperationV1;
     instance: TriageDetailSurfaceInputV1['instance'];
@@ -397,6 +441,10 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   taskSessionId?: string;
   /** Whether the reader opened this entry; it decides which action leads. */
   viewerIsAuthor: boolean;
+  /** Whether the reader is Responsible for this entry. */
+  viewerIsResponsible: boolean;
+  /** The Task's own text, for somebody who takes it into a Session of their own. */
+  taskNotes?: string;
   /**
    * The source's own write controls (merge, close, reviewers…). They stay one visible press away beside Ask and open
    * as an inline section under the action row: a form never rides inside a menu.
@@ -408,6 +456,8 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   sourcePrimaryWrite?: TriageDetailPrimaryWriteV1;
   /** The exact PR and source connection across workspace approval navigation. */
   reviewKey?: string;
+  taskKey?: string;
+  taskWorkVersion?: number;
   /** What the source calls itself ("GitHub"), naming that control. */
   sourceLabel?: string | null;
   /** The entry's own state control leading the action row (a task's Status button). */
@@ -418,11 +468,17 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   withoutRepository?: boolean;
   /** Opens the task's title-and-notes editor from the row's ⋯ (where no Notes chapter offers it). */
   editTask?: TriageEditTaskPlacementV1['edit'];
+  pauseTaskId?: typeof TASK_ALLOW_ACTION | typeof TASK_PAUSE_ACTION;
+  pauseTask?: { label: string; subtitle?: string; disabled: boolean; onPress(): void };
+  jobMenu?: readonly TriageJobMenuItem[];
+  deleteTask?: { label: string; subtitle?: string; disabled: boolean; onPress(): void };
   /** Publishes the row's agent Start/Send for the story's agent chapter (one start controller, two places). */
   onAgentEntry?: (entry: TriageAgentEntryV1 | null) => void;
   onReviewEntry?: (entry: Readonly<{ start(): void }> | null) => void;
   /** A press here linked a Session the page has not read yet. */
   onSessionLinked: () => void;
+  /** Starts choosing a Happier Task to link; absent where the entry takes none. */
+  onLinkTask?: () => void;
   /** Opens the page's actions editor on one action (the start chevron's "Edit action…"). */
   onEditAction?: (actionId: string) => void;
   /** Place the controls without moving the selected entry's pending action owner. */
@@ -430,13 +486,19 @@ function TriageEntryScopedActionRegion(props: Readonly<{
 }>): React.ReactElement {
   const host = usePluginHostApi();
   const text = usePluginTranslation();
-  const controller = useTriageEntrySessionStart({ reviewKey: props.reviewKey });
+  const controller = useTriageEntrySessionStart({ reviewKey: props.reviewKey, taskKey: props.taskKey });
+  React.useLayoutEffect(() => {
+    if (props.taskWorkVersion !== undefined) controller.reconcileTaskStart(props.taskWorkVersion);
+  }, [controller, props.taskWorkVersion]);
   const startSession = React.useRef(controller.start);
   React.useLayoutEffect(() => { startSession.current = controller.start; }, [controller.start]);
   // A Happier task can be shared through the host's own ShareSheet; an older host without it offers nothing.
   const shareSheet = useHostTaskShareSheet();
+  const ownWork = useHostTaskOwnWork();
   const viewerScope = useSurfaceContext().accountScope;
   const shareRef = props.target.kind === 'entry' ? readTriageTaskShareRefV1(props.target.entryRef, viewerScope) : null;
+  // Only a colleague's Task has somebody to keep one's own agents from.
+  const ownWorkRef = props.viewerIsResponsible && shareRef !== null && shareRef.ownerAccountId !== shareRef.scope.accountId ? shareRef : null;
   const [orchestrationPrompt, setOrchestrationPrompt] = React.useState<string | null>(null);
   const promptFocus = usePluginUiFocusTarget();
   const editingOrchestration = orchestrationPrompt !== null;
@@ -547,14 +609,18 @@ function TriageEntryScopedActionRegion(props: Readonly<{
       ),
       prefetchedComparison,
     ]);
+    if (!mounted.current) return null;
     // Said beside the control that was pressed, never swallowed.
     if (executable.status === 'missing') return { kind: 'missing' as const };
     if (executable.status === 'unavailable') {
-      return { kind: 'unavailable' as const, failure: executable.failure };
+      return { kind: 'catalogUnavailable' as const, failure: executable.failure };
     }
     // The person's launch for this press (the split's Start now / Add instructions…) over the record's own delivery.
-    const action = request.launchMode === undefined ? executable.action
-      : applyTriageActionLaunchModeV1(executable.action, request.launchMode);
+    const namedAgent = request.action.profileId === executable.action.profileId ? request.fixButton?.agentTarget : undefined;
+    const launchMode = request.fixButton === undefined ? request.launchMode
+      : namedAgent === undefined ? 'review'
+      : readTriageActionButtonLaunchModeV1(executable.action, executable.shippedFix === true);
+    const action = launchMode === undefined ? executable.action : applyTriageActionLaunchModeV1(executable.action, launchMode);
     if (action === null) return { kind: 'missing' as const };
     // The link index's order carries no Session recency. Follow the reader's
     // selected Session, or the most recently active linked Session.
@@ -573,9 +639,22 @@ function TriageEntryScopedActionRegion(props: Readonly<{
       }
       if (!mounted.current) return null;
     }
+    const createdStart = request.createdStart;
+    const taskVersion = createdStart === undefined ? props.snapshot?.version : createdStart.expectedVersion;
     const startRequest = {
+      ...(createdStart === undefined ? {} : { finalOpen: 'suppressed' as const }),
+      ...(isInternalTaskReferenceV1(request.entryRef) ? { pageOwned: true as const } : {}),
+      ...(taskVersion === undefined ? {} : { taskVersion }),
+      ...(request.fixButton === undefined ? {} : { fixButton: true as const }),
+      ...(namedAgent === undefined ? {} : { resolvedAgentTarget: namedAgent }),
+      ...(createdStart?.participant.kind === 'agent' ? { resolvedAgentTarget: createdStart.participant.agentTarget } : {}),
+      ...(createdStart?.participant.kind === 'crew' ? { crew: {
+        crewId: createdStart.participant.crewId,
+        ...(createdStart.participant.crewRowId === undefined ? {} : { crewRowId: createdStart.participant.crewRowId }),
+      } } : {}),
       action,
       savedAction: executable.action,
+      workflowSubject,
       entryRef: request.entryRef,
       display: props.display,
       // The entry attachment's two halves. Identity is the connection this
@@ -598,21 +677,44 @@ function TriageEntryScopedActionRegion(props: Readonly<{
     };
     return { kind: 'ready' as const, request: startRequest };
   }, [props, readComparison]);
-  const [reviewBusy, setReviewBusy] = React.useState(false);
+  const reviewBusy = isTriageReviewChooserBusyV1(controller.reviewChooserPhase);
   const pendingReview = controller.review;
   const onAction = React.useCallback(async (request: TriageEntryActionRequestV1) => {
     // The Session for this Review is already made: only its form is asked for. New commits need new code.
     if (request.action.target.kind === 'reviewStart' && pendingReview?.actionId === request.action.actionId
       && (props.snapshot?.reviewRevision?.headSha ?? pendingReview.review.observed.headSha) === pendingReview.review.observed.headSha) {
-      if (!reviewBusy) controller.requestReviewForm();
+      controller.requestReviewForm();
       return null;
     }
-    const resolved = await resolveStartRequest(request);
-    if (resolved?.kind !== 'ready') return resolved;
-    controller.start(resolved.request);
-    return null;
-  }, [controller, pendingReview, props.snapshot, resolveStartRequest, reviewBusy]);
+    return controller.resolveAndStart(async () => {
+      const resolved = await resolveStartRequest(request);
+      if (resolved?.kind !== 'ready') return resolved;
+      if (resolved.request.action.target.kind === 'agent' && resolved.request.action.target.delivery === 'send'
+        && planTriageEntryTaskTakeV1(resolved.request.action, resolved.request) === null) return { kind: 'unavailable' as const };
+      // The page can be replaced during the read. Its present controller then owns the start.
+      if (startSession.current !== controller.start) {
+        startSession.current(resolved.request);
+        return null;
+      }
+      return resolved;
+    });
+  }, [controller, pendingReview, props.snapshot, resolveStartRequest]);
   const prepareSend: NonNullable<TriageEntryActionControlsPropsV1['sendControl']>['prepare'] = async (request, options) => {
+    if (isInternalTaskReferenceV1(request.entryRef) && planTriageEntryTaskTakeV1(request.action, {
+      entryRef: request.entryRef, workflowSubject: props.workflowSubject, presentation: props.presentation,
+      ...(props.snapshot?.version === undefined ? {} : { taskVersion: props.snapshot.version }),
+    }) !== undefined) {
+      const resolved = await resolveStartRequest(request);
+      if (options.signal.aborted || !mounted.current) return null;
+      if (resolved?.kind !== 'ready') return resolved;
+      if (planTriageEntryTaskTakeV1(resolved.request.action, resolved.request) === null) return { kind: 'unavailable' };
+      const action = resolved.request.action;
+      const titleKey = readTriageActionTitleKeyV1(action);
+      return controller.prepareAction({ ...resolved.request, destinationChoice: 'existingSession',
+        sendPresentation: { actionLabel: titleKey === null ? action.label : text(titleKey, action.label),
+          untitledSession: text('plugins.triage.surface.actions.untitledSession', 'Untitled Session') },
+      }, options);
+    }
     // The displayed action narrows the chooser. Resolve the executable action only once a person picks.
     const selected = await selectTriageSendRecipientV1(host, { action: request.action, repository: props.repository }, options)
       .catch((error: unknown) => ({ kind: 'unavailable' as const, ...(isPluginError(error) ? { failure: error } : {}) }));
@@ -664,9 +766,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
       }
     })();
   }, [props, readComparison]);
-  const retireReviewChooser = React.useCallback(() => {
-    controller.reset();
-  }, [controller]);
+
   const startedSessionId = controller.phase.kind === 'settled'
     && (controller.phase.result.type === 'linked' || controller.phase.result.type === 'opened')
     ? controller.phase.result.sessionId : null;
@@ -679,7 +779,11 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   // Asked once per started Session: a link beyond the first page of Sessions must not be read for again and again.
   React.useEffect(() => { reportSessionLinked.current(); }, [startedSessionId]);
   // A send names the Session it went to (N13), read through the host's one Session state owner.
-  const noticeSessionId = readTriageEntrySessionNoticeSessionV1(controller.phase)?.sessionId;
+  const linkOnly = useTriageLinkEntryOnly({
+    entry: props.target.kind === 'entry' ? { entryRef: props.target.entryRef, sourceInstanceId: props.target.sourceInstanceId } : null,
+    display: props.display, onLinked: props.onSessionLinked,
+  });
+  const noticeSessionId = linkOnly.outcome?.sessionId ?? readTriageEntrySessionNoticeSessionV1(controller.phase)?.sessionId;
   const noticeSessionIds = React.useMemo(() => noticeSessionId === undefined ? [] : [noticeSessionId], [noticeSessionId]);
   const noticeSessionState = useSessionStates(noticeSessionIds, { includeActivity: false }).sessions.get(noticeSessionId ?? '')?.state ?? null;
   const sessionName = noticeSessionState === null
@@ -691,29 +795,40 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   const sessionFailure = notice?.failure ?? (controller.phase.kind === 'unavailable'
     ? controller.phase.failure : controller.configuredResult?.failure);
   const retainedNotice = controller.phase.kind === 'unavailable'
-    && (controller.phase.reason === 'handoffOutcomeUnknown' || controller.phase.reason === 'priorHandoffOutcomeUnknown')
-    && controller.configuredResult !== null
-    ? describeTriageEntrySessionPhaseV1({ kind: 'handoffSettled', result: controller.configuredResult }) : null;
+    && controller.phase.reason === 'priorHandoffOutcomeUnknown'
+    && controller.configuredResult?.handoff.kind === 'uncertain'
+    ? describeTriageEntrySessionPhaseV1({ kind: 'handoffSettled', result: controller.configuredResult }, { sessionName }) : null;
 
   return props.children(
     <Stack gap="small">
       {props.workflowSubject === null ? null : orchestrationPrompt === null ? <TriageEntryActionControls
         target={props.target}
         actions={props.actions.actions}
+        accountCatalogReadable={props.actions.read.kind !== 'unreadable'}
+        retrySameStartNotice={notice?.retrySameStart === true || retainedNotice?.retrySameStart === true}
         workflowSubject={props.workflowSubject}
         viewerIsAuthor={props.viewerIsAuthor}
         reviewPreparation={props.reviewPreparation}
         {...(props.review === undefined ? {} : { review: props.review })}
+        agentAtWork={props.agentAtWork}
+        leadInstead={props.leadInstead}
+        startDisabledReason={props.startDisabledReason}
         {...(props.workflowSubject !== 'errorIssue' || props.target.kind !== 'entry' ? {} : {
           taskDraft: { title: props.presentation.label, originError: { entryRef: props.target.entryRef,
             display: { title: props.presentation.label, scopeLabel: props.display.scopeLabel } },
             ...(props.taskSessionId === undefined ? {} : { linkSession: props.taskSessionId }) },
         })}
         onAction={onAction}
+        takeCreatedTaskStart={props.takeCreatedTaskStart}
         starting={starting || reviewBusy}
         sendControl={{ prepare: prepareSend, onSettled: controller.settleAction }}
+        {...(props.workflowSubject === 'issue' ? { onLinkOnly: linkOnly.link } : {})}
+        {...(props.onLinkTask === undefined ? {} : { onLinkTask: props.onLinkTask })}
+        {...(ownWork === null || ownWorkRef === null ? {} : {
+          onWorkOnOwn: () => { ownWork.open({ taskRef: ownWorkRef, title: props.presentation.label,
+            ...(props.taskNotes ? { notes: props.taskNotes } : {}) }); },
+        })}
         {...(props.onEditAction === undefined ? {} : { onEditAction: props.onEditAction })}
-        {...(props.repository === undefined ? {} : { repository: props.repository })}
         {...(props.leading === undefined ? {} : { leading: props.leading })}
         {...(props.compact === true ? { compact: true } : {})}
         {...(props.withoutRepository === true ? { withoutRepository: true } : {})}
@@ -722,14 +837,18 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         overflowItems={[
           ...(props.editTask === undefined || props.editTask === null ? [] : [{
             id: 'edit-task',
-            label: text('plugins.triage.tasks.editText', 'Edit title and notes'),
+            label: props.editTask.label,
             disabled: props.editTask.disabled,
             onPress: props.editTask.open,
           }]),
+          ...(props.jobMenu ?? []),
           ...(shareSheet === null || shareRef === null ? [] : [{
             id: 'share-task',
             label: text('plugins.triage.tasks.share', 'Share…'),
             onPress: () => { shareSheet.open({ taskRef: shareRef, title: props.presentation.label }); },
+          }]),
+          ...(props.pauseTask === undefined ? [] : [{
+            id: props.pauseTaskId ?? TASK_PAUSE_ACTION, ...props.pauseTask,
           }]),
           ...(props.workflowSubject === 'issue' && props.snapshot !== undefined ? [{
             id: 'orchestrate',
@@ -759,6 +878,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
             disabled: false,
             onPress: props.sourceChangesOpen ? props.actionsNavigation.close : props.actionsNavigation.open,
           }]),
+          ...(props.deleteTask === undefined ? [] : [{ id: TASK_DELETE_ACTION, ...props.deleteTask }]),
         ]}
         {...(props.onAgentEntry === undefined ? {} : { onAgentEntry: props.onAgentEntry })}
         {...(props.onReviewEntry === undefined ? {} : { onReviewEntry: props.onReviewEntry })}
@@ -799,22 +919,31 @@ function TriageEntryScopedActionRegion(props: Readonly<{
           pending={controller.review}
           formRequest={controller.reviewFormRequest}
           takeFormRequest={controller.takeReviewFormRequest}
-          onBusyChange={setReviewBusy}
-          onFinished={retireReviewChooser}
+          phase={controller.reviewChooserPhase}
+          requestForm={controller.requestReviewForm}
+          onPhaseChange={controller.setReviewChooserPhase}
+          onFinished={controller.finishReview}
         />
       )}
       {/* The Review form is what comes next; an unopened Session is not a problem while it waits. */}
       {controller.review !== null && sessionFailure === undefined ? null : renderEntrySessionNotice(notice, text, sessionFailure, (signIn) => { void host.openConnectedAccounts(signIn); })}
       {renderEntrySessionNotice(retainedNotice, text)}
+      {linkOnly.outcome === null ? null : linkOnly.outcome.status === 'linked' ? <Status tone="muted"
+        label={text('plugins.triage.surface.session.linkedOnly', 'Linked to {session}. Nothing was sent.', { session: sessionName })} />
+        : renderEntrySessionNotice({ tone: 'warning', labelKey: 'plugins.triage.surface.session.linkOnlyFailed',
+          label: 'This could not be linked to {session}. Try again.', labelParams: { session: sessionName },
+          ...(linkOnly.outcome.failure === undefined ? {} : { failure: linkOnly.outcome.failure }) }, text)}
       {controller.phase.kind === 'waitingForApproval' ? <PendingApprovalLine /> : null}
-      {sessionFailure === undefined || (notice !== null && (notice.failureCode === undefined || notice.failureDetails !== undefined)) ? null : (
+      {sessionFailure === undefined || (notice !== null && (notice.retrySameStart || notice.failureCode === undefined || notice.failureDetails !== undefined)) ? null : (
         <PullRequestFailureDetails codes={sessionFailure.codes} requestId={sessionFailure.requestId} />
       )}
       {comparisonFailure === undefined ? null : comparisonFailure === null ? <Status tone="warning"
         labelKey="plugins.triage.surface.comparisonUnavailable"
         label="This source cannot open a comparison for this pull request." /> : <ActionFailureDetails
         requestId={comparisonFailure.requestId} inline={{
-          fallback: text('plugins.triage.surface.comparisonUnavailable', 'This source cannot open a comparison for this pull request.'),
+          fallback: comparisonFailure.codes.includes(TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1)
+            ? text('plugins.triage.internal.contentWithheld', TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1)
+            : text('plugins.triage.surface.comparisonUnavailable', 'This source cannot open a comparison for this pull request.'),
           diagnostics: comparisonFailure.codes,
         }} />}
     </Stack>
@@ -847,7 +976,7 @@ export function TriageDetailReadFailure(props: Readonly<{
   manageSources?: () => void;
 }>): React.ReactElement {
   const text = usePluginTranslation();
-  const { locale } = useSurfaceContext();
+  const { locale, accountEncryptionMode } = useSurfaceContext();
   const { failure, sourceFailure, rosterFailure, lastReadAtMs } = props;
   const code = sourceFailure?.code ?? failure?.code ?? rosterFailure?.code;
   // One message per failure code, from the one presenter: never a second, later read that rewords it (N29).
@@ -865,20 +994,23 @@ export function TriageDetailReadFailure(props: Readonly<{
       action={props.manageSources === undefined ? undefined
         : <Button titleKey="plugins.triage.surface.sources.manage" title="Manage sources" variant="secondary" onPress={props.manageSources} />} />;
   }
-  const refusal = presentInternalTaskReadFailure(code, text);
+  const refusal = presentInternalTaskReadFailure(code, text, accountEncryptionMode);
   const canRetry = (failure?.data.retryable ?? rosterFailure?.retryable) !== false;
   const recovery = canRetry
     ? text('plugins.triage.surface.detail.accountError.description', "This entry's details are unavailable right now. Try again when the connection is available.")
     : text('plugins.triage.surface.detail.accountError.permanent', "The source refused this entry's details. Details below say why.");
-  const description = sourceFailure === undefined ? recovery : describeTriageSourceFailureV1(sourceFailure, recovery, text);
+  // A Home answers a stranger to an app the same way as a removed app.
+  const description = code === 'deployment_unavailable' || code === 'deployment_access_denied'
+    ? text('plugins.triage.surface.detail.accountError.notShared', 'It may have been deleted, or it isn’t shared with you.')
+    : sourceFailure === undefined ? recovery : describeTriageSourceFailureV1(sourceFailure, recovery, text);
   const age = lastReadAtMs == null ? null : text('plugins.triage.surface.detail.lastRead', 'Last read {age}.', {
     age: formatTriageTimestampV1(locale, lastReadAtMs, 'relative', Date.now()),
   });
   return <Stack gap="small">
     <ErrorState
       titleKey={refusal === null ? 'plugins.triage.surface.detail.accountError.title' : undefined}
-      title={refusal ?? 'These details could not be read'}
-      description={refusal === null ? [age, description].filter(Boolean).join(' ') : undefined}
+      title={refusal?.title ?? 'These details could not be read'}
+      description={refusal === null ? [age, description].filter(Boolean).join(' ') : refusal.description}
       action={canRetry ? <Button titleKey="plugins.triage.surface.actions.retry" title="Retry" variant="secondary" onPress={props.retry} /> : undefined}
     />
     {sourceFailure !== undefined ? <ActionFailureDetails code={sourceFailure.code} requestId={sourceFailure.requestId}
@@ -999,7 +1131,7 @@ export function TriageDetailHeaderView(props: TriageDetailHeaderViewProps): Reac
   const identity = renderTriageDetailHeaderV1({ header, text, locale: surfaceContext.locale, nowMs: Date.now(), pin: props.pin });
   const presenceCopy = header.presence === 'absent'
     ? header.happierTask
-      ? text('plugins.triage.surface.detail.taskDeleted', 'This task was deleted.')
+      ? text('plugins.triage.surface.detail.taskDeleted', 'You can’t open this Task. It may be deleted, or not shared with you.')
       : text('plugins.triage.surface.detail.entryAbsent', 'This entry is no longer at the source.')
     : null;
   const controls = props.headerHosted ? null : (
@@ -1072,6 +1204,8 @@ function TriageDetailHeaderActions(props: Readonly<{ header: TriageDetailHeaderV
   );
 }
 
+const NO_JOB_MENU: readonly TriageJobMenuItem[] = [];
+
 type PublicationReport = NonNullable<TriageDetailPanelNavigationV1['publication']>['published'];
 
 export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactElement {
@@ -1083,6 +1217,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // revision-checked transaction the disclosed candidate becomes.
   const insertion = useTriageTierBEvidenceInsertion(props.originComposer);
   const row = props.row;
+  const rowKey = triageEntryRowKey(row.entryRef);
   const sessionSelection = props.sessionSelection;
   const selectedSessionId = sessionSelection.value;
   const tabSelection = props.tabSelection;
@@ -1157,6 +1292,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const observedDetail = useTriageEntryDetail(
     props.lastKnown === true || selection === null || observation === null ? null
       : { selection, observation, ...(props.exactRead?.detailData === undefined ? {} : { detailData: props.exactRead.detailData }) },
+    props.refreshGeneration,
   );
   const detail = props.exactReadFailure !== undefined
     ? { kind: 'unreachable' as const, ...props.exactReadFailure, retry: props.completePostMutation }
@@ -1189,10 +1325,14 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     statusOffered,
     pullRequestStatusReading: statusReading,
     pullRequestDetailFailed: detailFailed,
+    taskList: props.taskInventory?.list,
     text,
-  }), [detailFailed, detailSourceStatus, linkedSessions, linkedSessionsHasMore, props.connectionLabel, props.lanes, pullRequestStatus, row, sourceDescriptor, statusOffered, statusReading, text]);
+  }), [detailFailed, detailSourceStatus, linkedSessions, linkedSessionsHasMore, props.connectionLabel, props.lanes, props.taskInventory?.list, pullRequestStatus, row, sourceDescriptor, statusOffered, statusReading, text]);
 
   const completePostMutation = props.completePostMutation;
+  const onTaskGraphChanged = props.onTaskGraphChanged;
+  const refreshTask = React.useCallback(async () => { await Promise.all([completePostMutation(), onTaskGraphChanged?.()]); },
+    [completePostMutation, onTaskGraphChanged]);
   const refreshLinkedSessions = detail?.kind === 'ready' ? detail.refreshLinkedSessions : undefined;
   const rereadLinkedSessions = React.useCallback(() => { refreshLinkedSessions?.(); }, [refreshLinkedSessions]);
 
@@ -1226,11 +1366,29 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         start={observation && selection ? { sourceInstanceId: selection.sourceInstanceId,
           sourceInstanceRowId: selection.sourceInstanceRowId, lastKnownLocator: observation.locator } : undefined} /> : null;
   const snapshot = observation?.snapshot;
+  const job = useTriageJob({ entryRef: isInternalTaskReferenceV1(row.entryRef) ? row.entryRef : null,
+    inventory: props.taskInventory });
+  // The yes given on this page, with what the job looked like then: its card says what it did there.
+  const [yes, setYes] = React.useState<TriageJobYes | null>(null);
+  const accepted = () => {
+    const piece = job.job?.pieces.find(({ key }) => key === job.key);
+    if (job.job !== null && piece !== undefined) setYes(readTriageJobYes(text, job.job, piece));
+  };
   const locator = observation?.locator;
   // Which tabs this entry's kind declares, joined with its linked fix PR's
   // (r0.42). The link is owned by `useTriageFixPullRequests`; an issue or error
   // group retains the linked PR's declared tabs even while its mount is unavailable.
   const declaredKind = sourceDescriptor?.kinds.find((kind) => kind.id === row.entryRef.kindId);
+  // The Happier Tasks a tracker's issue belongs to; a Task itself has its own relations.
+  const taskLinks = useIssueTaskLinks({ entry: observation === null || isInternalTaskReferenceV1(row.entryRef) ? null
+    : { entryRef: row.entryRef, locator: observation.locator, workflowSubject } });
+  const linkSubjectKey = triageEntryRowKey(row.entryRef);
+  const [choosingTaskKey, setChoosingTaskKey] = React.useState<string | null>(null);
+  const canLinkTask = workflowSubject === 'issue' && observation?.locator.webUrl !== undefined && !isInternalTaskReferenceV1(row.entryRef);
+  const linkedTasksStep = !canLinkTask ? null : (
+    <TriageLinkedTasks key={linkSubjectKey} links={taskLinks} choosing={choosingTaskKey === linkSubjectKey}
+      onChoosingChange={(choosing) => setChoosingTaskKey(choosing ? linkSubjectKey : null)} />
+  );
   const fixDisplay = React.useMemo(() => (
     snapshot === undefined ? null : { title: snapshot.title, scopeLabel: snapshot.scopeLabel }
   ), [snapshot]);
@@ -1269,13 +1427,99 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // command titles. Only changed titles propagate back into the shell's commands.
   const liveSessionId = header.linkedSessions[0]?.sessionId ?? null;
   const linkedSessionIds = React.useMemo(() => header.linkedSessions.map((session) => session.sessionId), [header.linkedSessions]);
-  const linkedSessionStates = useSessionStates(linkedSessionIds, { includeActivity: tabSelection.value === 'activity' }).sessions;
+  const linkedSessionStates = useSessionStates(linkedSessionIds, {
+    includeActivity: tabSelection.value === 'activity',
+    includeWaitingAnswer: true,
+  }).sessions;
   const liveSession = linkedSessionStates.get(liveSessionId ?? '') ?? { status: 'unavailable' as const, state: null };
   // A Happier Task's own read (state, last Run, live claim); its claiming Session is one of its links, so a released
   // claim is read from the same Session states.
-  const taskReview = detail?.kind === 'ready' && isInternalTaskReferenceV1(row.entryRef) ? readInternalTaskDetailDataV1(detail.input.detailData) : null;
+  const taskDetailData = detail?.kind === 'ready' && isInternalTaskReferenceV1(row.entryRef) ? detail.input.detailData : undefined;
+  const taskReview = React.useMemo(() => readInternalTaskDetailDataV1(taskDetailData), [taskDetailData]);
+  const startedTaskReadyForReview = React.useMemo(() => {
+    if (taskReview?.state !== 'started' || taskReview.claim === undefined) return false;
+    const states = linkedSessionIds.flatMap(sessionId => {
+      const state = linkedSessionStates.get(sessionId)?.state;
+      return state == null ? [] : [selectAgentState(state)];
+    });
+    return readTriageStartedTaskGroup(taskReview.claim, states, snapshot?.taskReadiness) === 'ready_for_review';
+  }, [taskReview?.state, taskReview?.claim, linkedSessionIds, linkedSessionStates, snapshot?.taskReadiness]);
+  const pause = taskReview?.pause;
+  const pausePersonId = pause?.by.kind === 'person' ? pause.by.accountId : undefined;
+  const acceptedBy = taskReview?.acceptance?.by;
+  const acceptedPersonId = acceptedBy?.kind === 'person' && acceptedBy.accountId !== context.accountScope?.accountId ? acceptedBy.accountId : undefined;
+  const namedPersonIds = [pausePersonId, acceptedPersonId].filter((id): id is string => id !== undefined);
+  const pauseSelfName = useTriageSelfAssigneeLabel(context.accountScope?.accountId);
+  const pauseDirectory = useTriageAssigneeDirectory({
+    scope: context.accountScope, happier: namedPersonIds.length > 0,
+    ...(namedPersonIds.length === 0 ? {} : { assignedIds: namedPersonIds }),
+  });
+  const pauseNames = useTriageAssigneeNames(pauseSelfName, pauseDirectory);
+  const pauseByName = pausePersonId !== undefined ? pauseNames?.get(pausePersonId)
+    : pause?.by.kind === 'session' ? linkedSessionStates.get(pause.by.sessionId)?.state?.agent?.displayName : undefined;
+  const acceptedByName = acceptedPersonId !== undefined ? pauseNames?.get(acceptedPersonId)
+    : acceptedBy?.kind === 'session' ? linkedSessionStates.get(acceptedBy.sessionId)?.state?.agent?.displayName : undefined;
+  const startDisabledReason = snapshot?.taskReadiness?.ready === false && snapshot.taskReadiness.reason === 'on_hold'
+    ? text('plugins.triage.tasks.hold.startDisabled', 'New work is paused') : undefined;
+  const [pausedHereKey, setPausedHereKey] = React.useState<string | null>(null);
+  const ownsTask = taskReview !== null && (taskReview.access === 'owner'
+    || isPersonalTaskReferenceV1(row.entryRef, context.accountScope?.accountId));
+  const canWriteTask = ownsTask || taskReview?.access === 'edit' || taskReview?.access === 'admin';
+  const canAllowTask = canWriteTask && (pause?.taskId === row.entryRef.entryId || ownsTask
+    || taskReview?.pauseAccess === 'edit' || taskReview?.pauseAccess === 'admin');
+  const terminalTask = snapshot?.state.presentation === 'resolved' || snapshot?.state.presentation === 'closed'
+    || (snapshot?.taskReadiness?.ready === false && snapshot.taskReadiness.reason === 'task_terminal');
+  const settleJobDeletion = React.useRef<() => Promise<unknown>>(async () => {});
+  const taskPause = useTriageTaskPause({
+    before: () => settleJobDeletion.current(),
+    entryRef: row.entryRef, taskId: pause?.taskId ?? row.entryRef.entryId,
+    ...(snapshot?.version === undefined ? {} : { version: snapshot.version }),
+    onApplied: refreshTask,
+  });
+  const taskDeletion = useTriageTaskDeletion(row.entryRef, snapshot?.title ?? '', async parent => {
+    const opened = parent !== undefined
+      && (await openTriageLinkedEntry(hostApi, { ...row.entryRef, entryId: parent.taskId })).kind === 'opened';
+    if (!opened) props.onClose?.();
+    await props.onTaskGraphChanged?.();
+  });
+  const allowControl = {
+    action: taskPause.action, disabled: taskPause.busy,
+    controller: {
+      prepare: ({ signal }: Readonly<{ signal: AbortSignal }>) => taskPause.prepare({ hold: null }, signal),
+      onSettled: taskPause.onSettled,
+    },
+  };
+  const pauseContent = taskReview === null ? undefined : (workingInside: number) => (
+    <>
+      {pause === undefined ? null
+        : <TriageTaskPauseBanner at={pause.at} working={workingInside}
+          {...(pauseByName == null ? {} : { byName: pauseByName })}
+          {...(pause.reason === undefined ? {} : { reason: pause.reason })}
+          {...(pause.taskId === row.entryRef.entryId ? {} : { inheritedFrom: pause.title ?? null })}
+          {...(pausePersonId !== undefined && pausePersonId === context.accountScope?.accountId && pause.taskId === row.entryRef.entryId ? { onSayWhy: async (reason: string) =>
+            await taskPause.apply({ hold: { reason } }) === null } : {})}
+          {...(canAllowTask ? { allow: allowControl } : {})} />}
+      {pause !== undefined && pausedHereKey === rowKey && taskReview.access === 'owner' ? <TriageTaskPauseShareHint
+        unfinishedDescendantIds={props.taskInventory?.failed || props.taskInventory?.list === undefined ? undefined : job.unfinishedDescendantIds} /> : null}
+      <TaskWriteNotice result={taskPause.failure ?? taskDeletion.failure} />
+    </>
+  );
   const claimRelease = taskReview?.claim === undefined ? null : readTriageTaskClaimReleaseV1(taskReview.claim,
     linkedSessionStates.get(taskReview.claim.attemptBinding.sessionId)?.state?.taskClaimFacts);
+  const activeClaim = claimRelease === null ? taskReview?.claim?.attemptBinding : undefined;
+  const assignedSessionId = taskReview?.assignedAgent?.sessionId;
+  const questionSessionId = taskReview?.claim !== undefined
+    ? activeClaim?.sessionId ?? null
+    : assignedSessionId !== undefined && linkedSessionIds.includes(assignedSessionId) ? assignedSessionId : liveSessionId;
+  const assignedAgent = taskReview?.assignedAgent === undefined ? undefined
+    : linkedSessionStates.get(taskReview.assignedAgent.sessionId ?? '')?.state?.agent?.displayName ?? text('plugins.triage.surface.column.agent', 'Agent');
+  const assignedAgentBrand = linkedSessionStates.get(assignedSessionId ?? '')?.state?.agent?.brand?.pluginId;
+  // An Agent holds the task, or a linked Session is working or waiting for an answer.
+  const agentAtWork = activeClaim !== undefined
+    || [...linkedSessionStates.values()].some(({ state }) => {
+      const status = state === null ? null : describeTriageAgentStatusV1(state);
+      return status !== null && ['working', 'permission', 'action', 'input'].includes(status.kind);
+    });
   const liveState = liveSession.state;
   const titledLinkedSessions = React.useMemo(() => header.linkedSessions.map((session) => ({
     ...session,
@@ -1348,10 +1592,11 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     snapshot === undefined
       ? null
       : buildTriageEntryAttachmentPresentation({
+          entryRef: row.entryRef,
           title: snapshot.title,
           scopeLabel: snapshot.scopeLabel,
         })
-  ), [snapshot]);
+  ), [row.entryRef, snapshot]);
   const reviewWorkspace = React.useMemo(() => {
     if (
       prepareReviewWorkspaceOperation === undefined
@@ -1414,10 +1659,14 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // Keep the selected entry's controller in place; only its controls wait for the descriptor.
   const actionRegionAvailable = display !== null && actionPresentation !== null && selected !== null;
   const actionRegionShown = workflowSubject !== null && actionRegionAvailable;
-  const viewerIsAuthor = row.content?.outcome.viewer.involvement.includes('author') === true;
+  const viewerIsAuthor = observation?.viewer.involvement.includes('author') === true;
+  const viewerIsResponsible = observation?.viewer.involvement.includes('assignee') === true;
   // Pushed (the detail is the page), the actions pin to the foot; why the entry is here is a fact, so it stays with
   // the title and facts above the story rather than riding in the thumb bar.
-  const pinned = props.pushed === true && actionRegionAvailable;
+  // Somebody asked to take the Task answers at the foot, wide and phone; the other actions stay in the header then.
+  const [personFoot, setPersonFoot] = React.useState<React.ReactNode | null>(null);
+  const answering = personFoot !== null && tabSelection.value === 'overview' && !publishing;
+  const pinned = props.pushed === true && actionRegionAvailable && !answering;
   // A pushed phone detail on its Session tab gives the chat the page: the entry's facts step aside (the host band's
   // identity and the pinned actions stay), and return with any other tab.
   const sessionFocus = props.pushed === true && tabSelection.value === 'session';
@@ -1425,20 +1674,57 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // Sub-tasks, then the agent's work, which the header's Session list therefore leaves to it.
   const isTask = declaredKind?.task === true;
   // The action row's agent Start/Send, published by its one start controller, offered again in the empty agent chapter.
+  const [jobMenu, setJobMenu] = React.useState<readonly TriageJobMenuItem[]>(NO_JOB_MENU);
   const [agentEntry, setAgentEntry] = React.useState<TriageAgentEntryV1 | null>(null);
   // The action row's manual Review start, lent to the source's Overview for a pull request whose Review was skipped.
   const [manualReviewStart, setManualReviewStart] = React.useState<Readonly<{ start(): void }> | null>(null);
   // Action-local state (including prompt typing) must not rerender the source's detail body: the body is built here,
   // under the task's edit owner, and handed to the action region's placement as an already-made element.
+  const personTaskRef = readTriageTaskShareRefV1(row.entryRef, context.accountScope);
+  const hasAsk = taskReview?.ask !== undefined;
+  const sourceInstanceId = selected?.sourceInstanceId;
+  const taskTitle = snapshot?.title;
+  const attachmentTitle = actionPresentation?.label;
+  const takeAndDeliver = React.useMemo(() => (
+    !hasAsk || sourceInstanceId === undefined || display === null || taskTitle === undefined || attachmentTitle === undefined
+      ? undefined
+      : createTriageTaskPersonTake({ entryRef: row.entryRef, sourceInstanceId, display, title: attachmentTitle }, taskTitle)
+  ), [hasAsk, row.entryRef, sourceInstanceId, display, taskTitle, attachmentTitle]);
   const renderDetailBody = (task: TriageEditTaskPlacementV1) => {
     // A task's whole-body source detail becomes the story's Notes chapter; any other source keeps its whole detail.
-    const wrapWholeSurface = (notes: React.ReactElement) => !isTask ? notes : (
+    // The story scrolls in the room the facts and the pinned actions leave, however tall those are: a source that keeps
+    // its whole detail scrolls itself, but a task's chapters are Triage's own.
+    const wrapWholeSurface = (notes: React.ReactElement) => !isTask ? <>{notes}{subjectRuns}</> : (
+      <ScrollArea clipContentOverflow style={DETAIL_TASK_SCROLL_STYLE_V1} contentContainerStyle={DETAIL_TASK_SCROLL_CONTENT_STYLE_V1}
+        testID={TRIAGE_DETAIL_TASK_SCROLL_TEST_ID_V1}>
       <TriageTaskStory
         task={task}
         notes={<Stack gap="small"><TriageTaskOrigin entryRef={row.entryRef} refreshGeneration={props.refreshGeneration} />{notes}</Stack>}
         entryRef={row.entryRef}
+        {...(selected === null ? {} : { sourceInstanceId: selected.sourceInstanceId })}
+        jobRead={job}
+        narrow={props.pushed === true}
+        onJobMenu={setJobMenu}
+        settleJobDeletion={settleJobDeletion}
+        onApplied={completePostMutation}
         review={taskReview}
+        {...(pauseContent === undefined ? {} : { pause: pauseContent })}
+        agentAtWork={agentAtWork}
         claimRelease={claimRelease}
+        questionSessionId={questionSessionId}
+        {...(taskReview?.ask === undefined || personTaskRef === null || snapshot === undefined || props.exactRead?.taskVersion === undefined ? {} : { person: {
+          taskRef: personTaskRef, title: snapshot.title, state: INTERNAL_TASK_STATES_V1.find(state => state === taskReview.state),
+          done: taskReview.state === 'completed', version: props.exactRead.taskVersion,
+          responsible: props.exactRead.taskFields?.assigneeIds?.[0], ask: taskReview.ask,
+          hasAgentClaim: activeClaim !== undefined, canEdit: canWriteTask, onFoot: setPersonFoot,
+          ...(activeClaim === undefined ? {} : { claim: activeClaim }),
+          ...(taskReview.claim === undefined || activeClaim !== undefined ? {} : { releasedClaim: taskReview.claim.attemptBinding }),
+          linkedSessionIds,
+          ...(takeAndDeliver === undefined ? {} : { takeAndDeliver }),
+        } })}
+        {...(acceptedBy === undefined ? {} : { acceptedBy: { you: acceptedBy.kind === 'person' && acceptedPersonId === undefined,
+          ...(acceptedByName == null ? {} : { name: acceptedByName }) } })}
+        returnedBy={linkedSessionStates.get(taskReview?.claim?.attemptBinding.sessionId ?? taskReview?.earlierResult?.by.sessionId ?? '')?.state?.agent?.displayName}
         // The agent section holds a place only for work to show or an agent entry to offer, so the story draws no
         // hairline over an empty section.
         renderAgentStep={() => header.linkedSessions.length === 0 && agentEntry === null ? null : (
@@ -1458,6 +1744,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           />
         )}
       />
+      {subjectRuns}
+      </ScrollArea>
     );
     const reading = readTriageDetailReadingLineV1(text, header.kindLabel, header.sourceLabel, context.locale);
     return <Stack style={DETAIL_FILL_STYLE_V1}>
@@ -1574,6 +1862,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
                       onLoadMore: sessionSelection.onLoadMore,
                     } : {})}
                   />
+                  {linkedTasksStep}
                   {subjectRuns}
                 </>
               )}
@@ -1611,7 +1900,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           <TriageEvidenceDisclosureProvider disclosure={evidenceDisclosure}>
             <TargetedSurface
               surface={lookup.surface}
-              input={detail.input}
+              input={isInternalTaskReferenceV1(row.entryRef)
+                ? withInternalTaskDiscussionQuoteAuthors(detail.input, task.linkedDiscussion?.read?.quoteAuthorAccounts)
+                : detail.input}
               // A task's source detail is its Notes chapter: one reading line while it loads (delta check 38).
               {...(isTask ? { size: 'line' as const } : {})}
             // Remounts on entry and on connection, and on nothing else: a refresh
@@ -1639,7 +1930,6 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           </TriageEvidenceDisclosureProvider>
         </TriagePostMutationCompletionProvider>
         )}
-        {subjectRuns}
         </TriageDetailWholeBody>
       )}
       </Stack>;
@@ -1669,6 +1959,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const publishTask = publishing && openTask !== null;
   const headerContents = (
     <>
+      {headerInStory || headerInTask ? null : <TriageJobPath path={job.path} />}
       <TriageDetailHeaderView
         headerHosted={props.headerHosted}
         header={header}
@@ -1687,6 +1978,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           onLoadMoreLinkedSessions: sessionSelection.onLoadMore,
         } : {})}
       />
+      {task.linkedDiscussion === undefined ? null : <TriageTaskDiscussionLink discussion={task.linkedDiscussion} />}
 
       {pinned || publishTask ? null : actionRegion}
       {/* Without an action row (no workflow subject yet) the task's Status still leads its facts. */}
@@ -1697,7 +1989,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       {sessionFocus || actionRegionShown ? null : sourceActions}
     </>
   );
-  const headerLead = <Stack gap="small"><TriageDetailPageTitle />{headerContents}</Stack>;
+  const headerLead = <Stack gap="small"><TriageJobPath path={job.path} /><TriageDetailPageTitle />{headerContents}</Stack>;
   return props.lastKnown === true ? (
     <Stack gap="small">
       <TriageDetailHeaderView headerHosted={props.headerHosted} header={header} pin={props.pin}
@@ -1712,6 +2004,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     </Stack>
   ) : (
     <Stack style={DETAIL_FILL_STYLE_V1}>
+    <TriageJobNoticeSeat foot={answering && openTask === null ? <DetailsPaneFooter testID={TRIAGE_DETAIL_FOOTER_TEST_ID_V1}>{personFoot}</DetailsPaneFooter> : pinned && !publishTask ? <DetailsPaneFooter testID={TRIAGE_DETAIL_FOOTER_TEST_ID_V1}>{actionRegion}</DetailsPaneFooter> : null}>
+    {job.job === null || job.key === null || selected === null ? null : <TriageTaskYesNotice key={job.key} entryKey={job.key} job={job.job} activity={job.activity} yes={yes?.task.key === job.key ? yes : null}
+      lastRead={job.lastRead} sourceInstanceId={selected.sourceInstanceId} onApplied={refreshTask} />}
     {/* The Collection's detail body owns the edge (given `detailHeader`); the footer below spans the detail. */}
     <Stack gap="medium" style={DETAIL_FILL_STYLE_V1}>
       {headerInStory || headerInTask ? null : (
@@ -1733,7 +2028,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         </ScrollArea>
       )}
     </Stack>
-    {pinned && !publishTask ? <DetailsPaneFooter testID={TRIAGE_DETAIL_FOOTER_TEST_ID_V1}>{actionRegion}</DetailsPaneFooter> : null}
+    </TriageJobNoticeSeat>
     </Stack>
   );
   };
@@ -1742,21 +2037,34 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // story holds a second copy of its state.
   return (
     <TriageEditTaskScope key={`task-fields:${selected === null ? 'unavailable' : deriveTriageDetailMountInstanceKey(row.entryRef, selected.sourceInstanceId)}`}
+      startedTaskReadyForReview={startedTaskReadyForReview}
       taskFields={props.exactRead?.taskFields}
       taskVersion={props.exactRead?.taskVersion}
+      {...(taskReview === null ? {} : { reportDetail: taskReview })}
       taskFieldChoices={props.exactRead?.taskFieldChoices}
+      {...(assignedAgent === undefined ? {} : { assignedAgent })}
+      {...(assignedAgentBrand === undefined ? {} : { assignedAgentMark: <BrandMark pluginId={assignedAgentBrand} size="small" externallyLabelled /> })}
       row={row} {...(detail?.kind === 'ready' ? { instance: detail.input.instance } : {})}
       linkedSessionIds={linkedSessionIds} relationRows={props.rows} relationRowsLoading={props.rowsLoading === true}
+      taskInventory={props.taskInventory} readParentKeys={job.readParentKeys} parentNamed={job.path.length > 0} onAccepted={accepted}
       disabled={detail?.kind !== 'ready'} reading={detail?.kind === 'reading'} onApplied={completePostMutation}>{(task) => {
       const detailBody = renderDetailBody(task);
-      if (display === null || actionPresentation === null || selected === null) return renderDetail(null, task, detailBody);
+      const inJobStart = (page: React.ReactNode) => (
+        <TriageJobStartScope model={job.model} sourceInstanceId={selected?.sourceInstanceId ?? ''} canStart={selected !== null && task.edit !== null}
+          disabledReason={startDisabledReason} configuredActions={props.actions}>{page}</TriageJobStartScope>
+      );
+      if (display === null || actionPresentation === null || selected === null) return inJobStart(renderDetail(null, task, detailBody));
       const actionKey = deriveTriageDetailMountInstanceKey(row.entryRef, selected.sourceInstanceId);
       // Custody belongs to the selected entry, not the header/footer where its controls happen to be placed.
       // A key cannot retain a component moved between those parents during a resize.
-      return (
+      return inJobStart(
         <TriageEntryScopedActionRegion
           key={actionKey}
+          takeCreatedTaskStart={detail?.kind === 'ready' ? props.takeCreatedTaskStart : undefined}
           reviewKey={workflowSubject === 'pullRequest' ? actionKey : undefined}
+          taskKey={isInternalTaskReferenceV1(row.entryRef) ? actionKey : undefined}
+          taskWorkVersion={taskReview?.claim !== undefined || taskReview?.earlierResult !== undefined
+            ? props.exactRead?.taskVersion : undefined}
           target={props.target}
           actions={props.actions}
           workflowSubject={workflowSubject}
@@ -1765,6 +2073,11 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           presentation={actionPresentation}
           linkedSessionIds={linkedSessionIds}
           onSessionLinked={rereadLinkedSessions}
+          {...(canLinkTask && composition.kind === 'tabs' ? { onLinkTask: () => {
+            // The choice stands in the story, so a press from another tab goes there first.
+            tabSelection.onChange('overview');
+            setChoosingTaskKey(linkSubjectKey);
+          } } : {})}
           linkedSessions={header.linkedSessions}
           {...(snapshot?.pullRequestAutomation === undefined ? {} : { pullRequestAutomation: snapshot.pullRequestAutomation })}
           {...(selectedSessionId === null ? {} : { taskSessionId: selectedSessionId })}
@@ -1776,15 +2089,33 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           reviewPreparation={reviewPreparation}
           {...(admittedReview === undefined ? {} : { review: { ...admittedReview,
             ...(snapshot?.reviewRevision?.headSha === undefined ? {} : { observedHead: snapshot.reviewRevision.headSha }) } })}
+          agentAtWork={agentAtWork}
+          startDisabledReason={startDisabledReason}
+          leadInstead={task.complete != null || (isInternalTaskReferenceV1(row.entryRef) && terminalTask) ? null
+            : job.model !== null ? <TriageJobLead model={job.model} isPhase={job.path.length > 0} />
+              : isInternalTaskReferenceV1(row.entryRef) && task.relations.subTasks !== null ? null : undefined}
           sourceChangesOpen={sourceChangesOpen}
           actionsNavigation={actionsNavigation}
           {...(sourcePrimaryWrite === null ? {} : { sourcePrimaryWrite })}
           viewerIsAuthor={viewerIsAuthor}
+          viewerIsResponsible={viewerIsResponsible}
+          {...(props.exactRead?.taskFields?.body ? { taskNotes: props.exactRead.taskFields.body } : {})}
           {...(sourceActions === undefined ? {} : { sourceActions, sourceLabel: header.sourceLabel })}
           {...(pinned || task.lead === null ? {} : { leading: task.lead })}
           compact={pinned}
           withoutRepository={isTask && repository === undefined}
           editTask={isTask && composition.kind === 'whole' ? null : task.edit}
+          {...(pause === undefined
+            ? canWriteTask && !terminalTask ? { pauseTask: { label: taskLifecycleLabel(text, TASK_PAUSE_ACTION), subtitle: taskPauseSubtitle(text), disabled: taskPause.busy,
+              onPress: () => { setPausedHereKey(rowKey); void taskPause.apply({ hold: {} }); } } } : {}
+            : canAllowTask ? { pauseTaskId: TASK_ALLOW_ACTION,
+              pauseTask: { label: taskLifecycleLabel(text, TASK_ALLOW_ACTION), disabled: taskPause.busy,
+                onPress: () => { void taskPause.apply({ hold: null }); } } } : {})}
+          jobMenu={jobMenu}
+          {...(ownsTask ? { deleteTask: { ...(job.model?.root.groupTask === true || job.parent?.phases.some(phase => phase.task !== null && phase.key === job.key)
+            ? { label: job.path.length > 0 ? text('plugins.triage.tasks.job.deletePhase', 'Delete the phase') : text('plugins.triage.tasks.job.deleteJob', 'Delete the job'), subtitle: text('plugins.triage.tasks.job.tasksStay', 'Its Tasks stay') }
+            : { label: taskLifecycleLabel(text, TASK_DELETE_ACTION) }), disabled: taskDeletion.busy,
+            onPress: () => { void taskDeletion.remove(); } } } : {})}
           onAgentEntry={setAgentEntry}
           onReviewEntry={setManualReviewStart}
           {...(props.onEditAction === undefined ? {} : { onEditAction: props.onEditAction })}

@@ -1,10 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { AgentSessionConfigurationSnapshot, AgentSessionModel, AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol';
+import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1, type SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol';
 import { MetadataSchema } from '@happier-dev/session-core/state';
 import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
-import { createSessionActiveModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { createSessionActiveModelSelection, SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
 import { AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { applyAcpSessionModeIntentSessionMetadata, applyModelIntentSessionMetadata, createModelIntentV2MetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
@@ -19,25 +19,41 @@ import {
     createExternalContributionFixtures, createLease, createSessionHostServiceOwners,
 } from './nativeAgentSession.composed.testkit';
 
+import { readAcpConfigOptionIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import { setSessionModel } from '@/session/services/setSessionModel';
+
+const { fetchSessionById, patchSessionMetadataEnvelopeTuple, fetchAccountEncryptionCurrentness } = vi.hoisted(() => ({
+    fetchSessionById: vi.fn(), patchSessionMetadataEnvelopeTuple: vi.fn(), fetchAccountEncryptionCurrentness: vi.fn(),
+}));
+vi.mock('@/session/transport/http/sessionsHttp', async importOriginal => ({
+    ...await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>(),
+    fetchSessionById, fetchSessionByIdCompat: fetchSessionById, patchSessionMetadataEnvelopeTuple,
+}));
+vi.mock('@/api/client/accountEncryptionCurrentness', async importOriginal => ({
+    ...await importOriginal<typeof import('@/api/client/accountEncryptionCurrentness')>(), fetchAccountEncryptionCurrentness,
+}));
+
 const agentId = 'acme-model-choice';
 const selection = { agentTargetKey: `backend:${agentId}`, providerConnectionId: null, modelId: 'custom/unlisted' } as const;
 
 async function readOpenedConfiguration(metadata: Readonly<Record<string, unknown>>, launchSelection = false, providerBinding?: AgentSessionProviderBinding, delivery: 'factory' | 'late' | 'team' | 'attached-team' = 'factory', replaceTeamModel: boolean | 'revision' | 'clear' = false, modelObservation?: Readonly<{
     reported: AgentSessionModel;
     published: AgentSessionModel;
-}>) {
+}>, laterEffort?: string, carriedEffort?: string) {
     const contributions = createExternalContributionFixtures(agentId);
     const teamBinding: SessionTeamCredentialBindingIntentV1 = {
         v: 1, slot: { kind: 'provider_model' }, resourceId: 'shared-resource',
-        expectedResourceRevision: 3, deliveryMode: 'brokered', teamId: 'shared-team',
+        expectedResourceRevision: 3, deliveryMode: laterEffort ? 'direct' : 'brokered', teamId: 'shared-team',
     };
     // A Connected Account binding starts from the person's choice of that account; the launch handoff carries the same choice.
     const connectedAccountSelection = providerBinding?.source?.kind === 'connected_account' ? {
         source: 'connected_account' as const, purpose: providerBinding.source.purpose, endpointTemplateId: 'inference',
-        agentTargetKey: selection.agentTargetKey, modelId: selection.modelId,
+        agentTargetKey: selection.agentTargetKey, modelId: carriedEffort ? providerBinding.model.id : selection.modelId,
     } : undefined;
     const launchHandoff = connectedAccountSelection && providerBinding ? { v: 1 as const, selection: connectedAccountSelection,
         providerBinding, materialization: providerBinding.materialization } : undefined;
+    const effortId = PROVIDER_REASONING_EFFORT_OPTION_ID;
+    const sessionId = carriedEffort ? 'cmwdryqwk00inmcwxg5822z0k' : 'model-choice';
     const opens: AgentSessionOpenRequest[] = [];
     let acceptedBinding: SessionTeamCredentialBindingIntentV1 | null | undefined;
     let observedModelId = providerBinding?.model.id ?? selection.modelId;
@@ -59,6 +75,39 @@ async function readOpenedConfiguration(metadata: Readonly<Record<string, unknown
             return { status: 'applied', changed: ['model'] };
         },
     };
+    const sessionClient = createNativeSessionClientTestPort(sessionId, {
+        getAcceptedTeamCredentialBinding: () => acceptedBinding,
+    });
+    if (carriedEffort) await sessionClient.updateMetadata(existing => ({ ...existing, ...metadata }));
+    const changeModel = async () => {
+        const owner = createSessionOwnerMetadataV1({ metadata: sessionClient.getMetadataSnapshot() });
+        if (!owner.ok) throw new Error('Invalid Session metadata');
+        fetchSessionById.mockResolvedValue({
+            id: sessionId, active: delivery === 'team', activeAt: 1,
+            metadataLayoutVersion: 1, encryptionMode: 'plain', metadata: JSON.stringify({ v: 1 }), metadataVersion: 1,
+            ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata), ownerMetadataVersion: 1,
+            agentState: null, agentStateVersion: 0,
+        });
+        fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
+            signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+        patchSessionMetadataEnvelopeTuple.mockImplementation(async ({ patch }) => {
+            await sessionClient.updateMetadata(current => ({ ...current, ...projectSessionOwnerCompatibilityViewV1({
+                sharedMetadata: { v: 1 }, ownerMetadata: patch.ownerMetadata.v,
+            }) }));
+            acceptedBinding = patch.teamCredentialBindings?.[0];
+            return { success: true, sharedMetadata: { version: 2 }, ownerMetadata: { version: 2 }, agentState: { version: 1 } };
+        });
+        const result = await setSessionModel({ credentials: { token: 'fixture', encryption: null },
+            idOrPrefix: sessionId, modelId: 'standin-2', applyTiming: 'next_prompt',
+            ...(connectedAccountSelection ? { modelSelection: connectedAccountSelection } : {}) });
+        expect(result).toMatchObject({ status: 'intent_updated' });
+        observedModelId = 'standin-2';
+        if ('status' in result && result.status === 'intent_updated') return result.selection;
+    };
+    const savedSelection = carriedEffort && (delivery === 'attached-team' || delivery === 'late') ? await changeModel() : undefined;
+    const personalLaunchSelection = delivery === 'late' && savedSelection
+        ? SessionModelSelectionV2Schema.parse(savedSelection)
+        : undefined;
     const plan = await createNativeAgentRuntimeSessionPlanFixture({
         runtime: { sessions: { open: async (request, context) => {
             if (request.providerBinding && request.configuration?.model.value !== request.providerBinding.model.id) {
@@ -93,7 +142,13 @@ async function readOpenedConfiguration(metadata: Readonly<Record<string, unknown
         // Runner credential materialization crosses a process boundary; the native host path stays real.
         ...(providerBinding && (delivery === 'team' || delivery === 'attached-team') ? {
             prepareTeamCredentialProviderBinding: async request => ({
-                providerBinding: replaceTeamModel
+                providerBinding: carriedEffort && request.modelId !== providerBinding.model.id
+                    ? { ...providerBinding, model: { ...providerBinding.model, id: request.modelId, modelOptions: [{
+                        id: effortId, name: 'Thinking', type: 'select', currentValue: 'medium',
+                        options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }],
+                    }] }, source: { kind: 'team_resource', resourceId: request.resourceId,
+                        resourceRevision: request.expectedResourceRevision, reasoningEffortDefault: 'medium' } }
+                    : replaceTeamModel
                     ? { ...providerBinding, model: { ...providerBinding.model, id: request.modelId },
                         source: { kind: 'team_resource', resourceId: request.resourceId, resourceRevision: request.expectedResourceRevision } }
                     : providerBinding,
@@ -103,15 +158,18 @@ async function readOpenedConfiguration(metadata: Readonly<Record<string, unknown
         sessionInput: buildPluginSessionBindingInput({
             credentials: { token: 'test-token', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
             directory: '/tmp/model-choice', backendTarget: { kind: 'backend', backendId: agentId },
-            ...(launchSelection ? { modelSelection: connectedAccountSelection
+            ...(personalLaunchSelection ? { modelSelection: personalLaunchSelection } : launchSelection ? { modelSelection: connectedAccountSelection
                 ? { v: 2, updatedAt: 7, ref: connectedAccountSelection } : { v: 1, updatedAt: 7, ref: selection } } : {}),
             ...(delivery === 'team' ? { teamCredentialBindings: [teamBinding] } : {}),
             ...(delivery === 'attached-team' ? {
-                existingSessionId: 'model-choice', sessionAttachSecret: { encryptionMode: 'plain', snapshot: {
+                existingSessionId: sessionId, sessionAttachSecret: { encryptionMode: 'plain', snapshot: {
                     metadata: {}, metadataVersion: 1, agentState: null, agentStateVersion: 0,
                     acceptedTeamCredentialBinding: teamBinding,
                 } },
             } : {}),
+            ...(delivery === 'late' && carriedEffort ? { existingSessionId: sessionId, sessionAttachSecret: {
+                encryptionMode: 'plain', snapshot: { metadata: {}, metadataVersion: 1, agentState: null, agentStateVersion: 0 },
+            } } : {}),
             ...(delivery === 'late' && launchHandoff ? {
                 resolveLateEnvironment: async () => ({
                     environmentVariables: { [HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY]:
@@ -122,11 +180,8 @@ async function readOpenedConfiguration(metadata: Readonly<Record<string, unknown
         }),
     });
     if (!plan.config.createSessionRuntime) throw new Error('Expected native Session factory');
-    const sessionClient = createNativeSessionClientTestPort('model-choice', {
-        getAcceptedTeamCredentialBinding: () => acceptedBinding,
-    });
     const created = await plan.config.createSessionRuntime({
-        directory: '/tmp/model-choice', metadata, machineId: 'machine-1',
+        directory: '/tmp/model-choice', metadata: carriedEffort ? sessionClient.getMetadataSnapshot() : metadata, machineId: 'machine-1',
         session: sessionClient, transcriptSession: {}, messageBuffer: {},
         mcpServers: {}, permissionHandler: {}, getPermissionMode: () => 'default', setThinking: () => undefined,
         memoryRecallGuidanceEnabled: false,
@@ -134,6 +189,45 @@ async function readOpenedConfiguration(metadata: Readonly<Record<string, unknown
     } as never);
     try {
         expect(opens).toHaveLength(1);
+        if (laterEffort && providerBinding?.source.kind === 'team_resource') {
+            const effortId = PROVIDER_REASONING_EFFORT_OPTION_ID;
+            expect(opens[0]!.configuration?.options[effortId]?.value).toBe(providerBinding.source.reasoningEffortAtAdmission);
+            await sessionClient.updateMetadata(metadata => applyAcpConfigOptionIntentSessionMetadata(metadata, {
+                v: 1, configId: effortId, value: laterEffort, updatedAt: 9,
+            }));
+            const updated = await created.operations.updateSessionRuntimeConfig?.({ configOption: { id: effortId, value: laterEffort } });
+            expect(updated?.status).toBe('applied');
+            expect(appliedEffort).toBe(laterEffort);
+            const chosen = readAcpConfigOptionIntentFromMetadata(sessionClient.getMetadataSnapshot(), effortId);
+            expect(chosen?.value).toBe(laterEffort);
+            await created.operations.resetOrDisposeRuntime('runtime_recovery', { kind: 'create' });
+            expect(opens).toHaveLength(2);
+            expect(opens[1]?.configuration?.options[effortId]?.value).toBe(laterEffort);
+            expect(readAcpConfigOptionIntentFromMetadata(sessionClient.getMetadataSnapshot(), effortId)).toEqual(chosen);
+            return AgentSessionConfigurationSnapshotV1Schema.parse(opens[1]!.configuration);
+        }
+        if (carriedEffort) {
+            if (delivery === 'team') {
+                await changeModel();
+                await created.operations.resetOrDisposeRuntime('runtime_recovery', { kind: 'create' });
+            }
+            const expected = carriedEffort === 'high' ? 'medium' : 'low';
+            expect(opens.at(-1)?.configuration).toMatchObject({ model: { value: 'standin-2' },
+                options: { [effortId]: { value: expected } } });
+            const sync = createSessionConfigOptionOverrideSynchronizer({
+                session: { getMetadataSnapshot: () => MetadataSchema.parse(sessionClient.getMetadataSnapshot()),
+                    updateMetadataAsCurrentPublisher: sessionClient.updateMetadataAsCurrentPublisher },
+                models: created.operations.models,
+                runtime: { setSessionConfigOption: (id, value) => created.operations.updateSessionRuntimeConfig!({ configOption: { id, value } }) },
+                isStarted: () => true,
+            });
+            sync.syncFromMetadata();
+            await sync.flushPendingAfterStart();
+            expect(appliedEffort ?? opens.at(-1)?.configuration?.options[effortId]?.value).toBe(expected);
+            expect(readAcpConfigOptionIntentFromMetadata(sessionClient.getMetadataSnapshot(), effortId)?.value)
+                .toBe(carriedEffort === 'high' ? null : 'low');
+            return AgentSessionConfigurationSnapshotV1Schema.parse(opens.at(-1)?.configuration);
+        }
         if (replaceTeamModel) {
             const nextModelId = 'muse-spark-1.3';
             const expectedResourceRevision = replaceTeamModel === 'revision' ? 4 : 3;
@@ -262,6 +356,63 @@ async function readOpenedConfiguration(metadata: Readonly<Record<string, unknown
 }
 
 describe('native model selection provenance', () => {
+    it.each([
+        ['team', 'high'], ['attached-team', 'high'], ['team', 'low'],
+    ] as const)('carries only an offered choice after a CLI Team model change (%s, %s)', async (delivery, effort) => {
+        const binding: AgentSessionProviderBinding = {
+            source: { kind: 'team_resource', resourceId: 'shared-resource', resourceRevision: 3, reasoningEffortDefault: 'low' },
+            upstream: { protocol: 'openai-responses', normalizedUrl: 'http://127.0.0.1:8741/v1', credential: 'apiKey' },
+            model: { id: selection.modelId, name: 'First model', capabilities: { reasoningControls: 'supported' }, modelOptions: [{
+                id: PROVIDER_REASONING_EFFORT_OPTION_ID, name: 'Thinking', type: 'select', currentValue: 'low',
+                options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }],
+            }] }, materialization: { v: 1, kind: 'spawnEnv' },
+        };
+        const intent = createModelIntentV2MetadataCasCandidate({ selection: { v: 2, updatedAt: 1,
+            ref: { source: 'team_resource', resourceId: 'shared-resource', teamId: 'shared-team',
+                expectedResourceRevision: 3, deliveryMode: 'brokered', agentTargetKey: selection.agentTargetKey,
+                modelId: selection.modelId },
+        }, nowMs: () => 1 });
+        const metadata = applyAcpConfigOptionIntentSessionMetadata(intent.update({ runtimeDescriptorV1: { v: 1, agentId, agent: {} } }),
+            { v: 1, configId: PROVIDER_REASONING_EFFORT_OPTION_ID, value: effort, updatedAt: 2 });
+        await readOpenedConfiguration(metadata, true, binding, delivery, false, undefined, undefined, effort);
+    });
+
+    it('drops an unsupported choice on a stopped personal Provider Session', async () => {
+        const binding: AgentSessionProviderBinding = {
+            source: { kind: 'connected_account', purpose: { consumer: { pluginId: 'acme.agent', localId: 'agent' }, purpose: 'inference' },
+                account: { service: { pluginId: 'acme.accounts', localId: 'accounts' }, accountId: 'selected-account' } },
+            upstream: { protocol: 'openai-responses', normalizedUrl: 'http://127.0.0.1:8741/v1', credential: 'apiKey' },
+            model: { id: 'standin-2', name: 'Selected model', capabilities: { reasoningControls: 'supported' }, modelOptions: [{
+                id: PROVIDER_REASONING_EFFORT_OPTION_ID, name: 'Thinking', type: 'select', currentValue: 'medium',
+                options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }],
+            }] }, materialization: { v: 1, kind: 'spawnEnv' },
+        };
+        const intent = createModelIntentV2MetadataCasCandidate({ selection: { v: 2, updatedAt: 1,
+            ref: { source: 'connected_account', purpose: { consumer: { pluginId: 'acme.agent', localId: 'agent' }, purpose: 'inference' },
+                endpointTemplateId: 'inference', agentTargetKey: selection.agentTargetKey, modelId: selection.modelId },
+        }, nowMs: () => 1 });
+        const metadata = applyAcpConfigOptionIntentSessionMetadata(intent.update({ runtimeDescriptorV1: { v: 1, agentId, agent: {} } }),
+            { v: 1, configId: PROVIDER_REASONING_EFFORT_OPTION_ID, value: 'high', updatedAt: 2 });
+        await readOpenedConfiguration(metadata, false, binding, 'late', false, undefined, undefined, 'high');
+    });
+
+    it.each([
+        ['with levels', true],
+        ['without levels', false],
+    ] as const)('keeps the later Direct effort when the native runtime stops and reopens a model %s', async (_label, listsLevels) => {
+        const effortId = PROVIDER_REASONING_EFFORT_OPTION_ID;
+        const binding: AgentSessionProviderBinding = {
+            source: { kind: 'team_resource', resourceId: 'shared-resource', resourceRevision: 3, reasoningEffortAtAdmission: 'off' },
+            upstream: { protocol: 'openai-responses', normalizedUrl: 'http://127.0.0.1:8741/v1', credential: 'apiKey' },
+            model: { id: selection.modelId, name: 'Selected model', ...(listsLevels ? {
+                capabilities: { reasoningControls: 'supported' },
+                modelOptions: [{ id: effortId, name: 'Thinking', type: 'select', currentValue: 'off',
+                    options: [{ value: 'off', name: 'Off' }, { value: 'on', name: 'On' }] }],
+            } : {}) }, materialization: { v: 1, kind: 'spawnEnv' },
+        };
+        const reopened = await readOpenedConfiguration({}, true, binding, 'team', false, undefined, 'on');
+        expect(reopened.options[effortId]?.value).toBe('on');
+    });
     it.each(['factory', 'late'] as const)('delivers the admitted managed Connected Account binding through %s before native open', async delivery => {
         const binding: AgentSessionProviderBinding = {
             source: { kind: 'connected_account', purpose: { consumer: { pluginId: 'acme.agent', localId: 'agent' }, purpose: 'inference' },
@@ -403,10 +554,10 @@ describe('native model selection provenance', () => {
     });
 
     it.each([
-        ['offers no list', undefined, undefined],
-        ['offers others', ['low'], undefined],
-        ['offers it too', ['low', 'high'], 'high'],
-    ] as const)('leaves a carried-over effort out of a live change to a model that %s', (_label, offered, expected) => {
+        ['offers no list', undefined, undefined, undefined],
+        ['offers others', ['low'], 'low', undefined],
+        ['offers it too', ['low', 'high'], 'high', 'high'],
+    ] as const)('uses the new model’s options for Thinking during a live change (%s)', (_label, offered, expected, retained) => {
         const binding = (id: string, efforts?: readonly string[]) => ({
             connectionId: 'pc_gateway', upstream: { protocol: 'anthropic', normalizedUrl: 'https://gateway.example.test', credential: 'apiKey' },
             materialization: { v: 1, kind: 'spawnEnv' },
@@ -420,9 +571,52 @@ describe('native model selection provenance', () => {
         };
         const changed = applyNativeAgentConfigurationUpdate(current, { modelId: 'after', providerBinding: binding('after', offered) }, undefined, before);
         expect(changed.request.options.reasoning_effort?.value).toBe(expected);
+        expect(changed.snapshot.options.reasoning_effort?.value).toBe(retained);
         const chosen = applyNativeAgentConfigurationUpdate(changed.snapshot, { configOption: { id: 'reasoning_effort', value: 'high' } }, undefined, binding('after', offered));
         expect(chosen.request.options.reasoning_effort?.value).toBe('high');
     });
+});
+
+it('keeps the active model in configuration updates after recovering a saved choice', async () => {
+    const contributions = createExternalContributionFixtures(agentId);
+    const activeModelId = 'custom/active';
+    const plans = await createNativeAgentRuntimeSessionPlanFixture({
+        runtime: { sessions: { open: async request => ({
+            ...(request.restoreSavedModel ? { unavailableSavedModel: { requestedModelId: selection.modelId, activeModelId } } : {}),
+            send: async () => ({ status: 'admitted' }), watch: () => ({ dispose() {} }), dispose: async () => undefined,
+            updateConfiguration: async configuration => {
+                if (request.restoreSavedModel) expect(configuration.model.value).toBe(activeModelId);
+                return { status: 'applied', changed: ['permissionIntent'] };
+            },
+        }) } },
+        lease: createLease(agentId), backend: contributions.backend,
+        agent: { ...contributions.agent, richDefinition: { ...contributions.agent.richDefinition,
+            definition: { ...contributions.agent.richDefinition.definition,
+                capabilities: { sessions: { ...contributions.agent.richDefinition.definition.capabilities.sessions, configuration: true } },
+            },
+        } },
+        createSessionHostServiceOwners,
+        sessionInput: buildPluginSessionBindingInput({
+            credentials: { token: 'test-token', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
+            directory: '/tmp/model-choice', backendTarget: { kind: 'backend', backendId: agentId },
+            modelSelection: { v: 1, updatedAt: 7, ref: selection },
+        }),
+    });
+    const session = createNativeSessionClientTestPort('model-choice');
+    let restoredModel: AgentSessionRuntime['unavailableSavedModel'];
+    const created = await plans.config.createSessionRuntime({
+        directory: '/tmp/model-choice', metadata: {}, machineId: 'machine-1', session, transcriptSession: {},
+        messageBuffer: {}, mcpServers: {}, permissionHandler: {}, getPermissionMode: () => 'default',
+        setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
+        onUnavailableSavedModel: (fallback: typeof restoredModel) => { restoredModel = fallback; },
+    } as never);
+    try {
+        await created.operations.resetOrDisposeRuntime('runtime_recovery', { kind: 'create' });
+        expect(restoredModel).toEqual({ requestedModelId: selection.modelId, activeModelId });
+        await expect(created.operations.updateSessionRuntimeConfig({ permissionMode: 'yolo' })).resolves.toMatchObject({ status: 'applied' });
+    } finally {
+        await created.operations.resetOrDisposeRuntime();
+    }
 });
 
 describe('the Agent mode a reopened conversation gets', () => {

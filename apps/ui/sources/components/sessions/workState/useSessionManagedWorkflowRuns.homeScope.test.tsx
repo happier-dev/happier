@@ -1,4 +1,6 @@
+import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { confirmSessionWorkflowWorkCapacityV1, writeSessionWorkCapacityLimitV1ToMetadata } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     WorkflowRunRecipientCensusResponseV1Schema} from '@happier-dev/protocol/workflows/workflowRunKeyV1';
@@ -9,7 +11,7 @@ import {
     serializeWorkflowStoredContentEnvelopeV1,
 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 
-import { createDeferred, createRootLayoutFeaturesResponse, flushHookEffects, renderHook, standardCleanup, waitForTestEvent } from '@/dev/testkit';
+import { createDeferred, createRootLayoutFeaturesResponse, flushHookEffects, renderHook, renderScreen, standardCleanup, waitForTestEvent } from '@/dev/testkit';
 import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -26,7 +28,8 @@ const { getStorage } = await import('@/sync/domains/state/storageStore');
 const { publishAppliedActiveServerRuntimeAvailability, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { useSessionManagedWorkflowRuns } = await import('@/components/workflows/run/useContextManagedWorkflowRuns');
 const { resetWorkflowLibraryReadsForTests } = await import('@/components/workflows/library/workflowLibraryReads');
-const { useSessionWorkSourcesOwner } = await import('../work/sessionWorkSources');
+const { SessionWorkSourcesProvider, useSessionWorkSourcesOwner } = await import('../work/sessionWorkSources');
+const { WorkItemRow } = await import('../work/WorkItemRow');
 const { useSessionAgentActivity } = await import('@/hooks/session/useSessionAgentActivity');
 
 const accountId = 'managed-home-account';
@@ -49,19 +52,7 @@ async function activateHome(serverId: string): Promise<void> {
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
 }
 
-beforeEach(async () => {
-    previous = getStorage().getState();
-    previousSnapshot = getActiveServerSnapshot();
-    await home.reset();
-    resetWorkflowLibraryReadsForTests();
-    resetServerFeaturesClientForTests();
-    getStorage().getState().clearProfileScope();
-    getStorage().setState({
-        workflowRunsById: {}, workflowRunListWindows: {}, workflowRunInvocationsByRunId: {},
-        settings: { ...getStorage().getState().settings, experiments: true, featureToggles: { automations: true } },
-    });
-    homeA = await home.addHome({ name: 'Managed Home A', serverUrl: 'https://managed-home-a.test', accountId });
-    homeB = await home.addHome({ name: 'Managed Home B', serverUrl: 'https://managed-home-b.test', accountId, active: false });
+async function createRunStoragePage(run: ReturnType<typeof createWorkflowRunSummaryFixture>) {
     if (run.origin.kind !== 'direct') throw new Error('Managed Home fixture requires direct Run provenance');
     if (!run.machineId) throw new Error('Expected a Machine for the Workflow Run');
     const materialized = await materializeWorkflowAcceptedSnapshotV1({
@@ -76,11 +67,27 @@ beforeEach(async () => {
     });
     if (!materialized.ok) throw new Error(`fixture_materialization_failed:${materialized.error.code}`);
     const accepted = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-        binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: run.id }, acceptedSnapshot: materialized.snapshot }));
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: run.id }, acceptedSnapshot: { ...materialized.snapshot, startedBy: run.startedBy ?? materialized.snapshot.startedBy } }));
     const census = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: run.id, ownerAccountId: accountId,
         access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [], visibleTeamId: null,
         ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
-    listResponse = { runs: [run], acceptedEnvelopesByRunId: { [run.id]: accepted }, keyCensusByRunId: { [run.id]: census } };
+    return { runs: [run], acceptedEnvelopesByRunId: { [run.id]: accepted }, keyCensusByRunId: { [run.id]: census } };
+}
+
+beforeEach(async () => {
+    previous = getStorage().getState();
+    previousSnapshot = getActiveServerSnapshot();
+    await home.reset();
+    resetWorkflowLibraryReadsForTests();
+    resetServerFeaturesClientForTests();
+    getStorage().getState().clearProfileScope();
+    getStorage().setState({
+        workflowRunsById: {}, workflowRunListWindows: {}, workflowRunInvocationsByRunId: {},
+        settings: { ...getStorage().getState().settings, experiments: true, featureToggles: { automations: true } },
+    });
+    homeA = await home.addHome({ name: 'Managed Home A', serverUrl: 'https://managed-home-a.test', accountId });
+    homeB = await home.addHome({ name: 'Managed Home B', serverUrl: 'https://managed-home-b.test', accountId, active: false });
+    listResponse = await createRunStoragePage(run);
     for (const serverId of [homeA, homeB]) {
         primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse() } });
         home.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
@@ -132,6 +139,35 @@ describe('Session-managed Workflow exact Home reads through the real Account own
         expect(home.requestsFor(route).every(request => request.serverId === homeB)).toBe(true);
         expect(home.requestsFor(route)[0]?.input).toMatchObject({ operation: 'list', request: { originDiscussionId: 'discussion-1' } });
     });
+    it('offers Try again on the active Work row until the lead confirms lifting its share', async () => {
+        home.answer(homeA, route, { body: await createRunStoragePage({ ...run, startedBy: 'agent' }) });
+        const pending = writeSessionWorkCapacityLimitV1ToMetadata({
+            workCapacityV1: { v: 1, limit: 6, workflowShares: { [run.id]: 3 } },
+        }, null);
+        const confirmed = confirmSessionWorkflowWorkCapacityV1(pending, { runId: run.id, workCapacityShare: null });
+        function WorkRows({ ownerMetadata }: Readonly<{ ownerMetadata: unknown }>) {
+            const address = { sessionId: 'session-1', serverId: homeA };
+            const agentActivity = useSessionAgentActivity(address);
+            const sources = useSessionWorkSourcesOwner({ ...address, ownerMetadata, agentActivity });
+            return <SessionWorkSourcesProvider value={sources}>
+                {sources.projection.workflows.map(item => <WorkItemRow key={item.key} item={item} onOpen={() => {}} />)}
+            </SessionWorkSourcesProvider>;
+        }
+        const screen = await renderScreen(<WorkRows ownerMetadata={pending} />);
+        const row = `session-work-row:run:${run.id}`;
+        const retry = `session-work-capacity-retry:${run.id}`;
+        try {
+            await waitForTestEvent(screen.subscribe, () => expect(screen.findByTestId(row)).toBeTruthy());
+            expect(screen.findByTestId(retry)).toBeTruthy();
+
+            await screen.update(<WorkRows ownerMetadata={confirmed} />);
+            expect(screen.findByTestId(row)).toBeTruthy();
+            expect(screen.findByTestId(retry)).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('retains Work membership and attention after an offline consumer remount, then replaces them on recovery', async () => {
         const useWork = () => useSessionWorkSourcesOwner({
             sessionId: 'session-1', serverId: homeA, ownerMetadata: null,
@@ -210,12 +246,14 @@ describe('Session-managed Workflow exact Home reads through the real Account own
             await waitForTestEvent(hook.subscribe, () => expect(hook.getCurrent().managedRuns.phase).toBe('loaded'));
             expect(hook.getCurrent().projection.workflows.map(item => item.key)).toEqual([`run:${run.id}`]);
             const retained = hook.getCurrent().projection.workflows;
+            // What can be changed needs a current read; the row itself stays through one that failed.
+            const kept = retained.map(({ workflowPause: _pause, stopAddress: _stop, ...item }) => item);
             const asOf = 1_800_000_000_000;
             // A network failure is not a new Account or evidence that Work is empty.
             await act(async () => {
                 primeServerFeaturesSnapshot({ serverId: homeA, snapshot: { status: 'error', reason: 'network' } });
             });
-            expect(hook.getCurrent().projection.workflows).toBe(retained);
+            expect(hook.getCurrent().projection.workflows).toEqual(kept);
             expect(hook.getCurrent().managedRuns).toMatchObject({
                 phase: 'loaded', refreshFailed: true, lastSuccessfulReadAt: asOf,
             });
@@ -228,7 +266,7 @@ describe('Session-managed Workflow exact Home reads through the real Account own
                 hook.getCurrent().managedRuns.retry();
             });
             await flushHookEffects();
-            expect(hook.getCurrent().projection.workflows).toBe(retained);
+            expect(hook.getCurrent().projection.workflows).toEqual(retained);
             expect(hook.getCurrent().managedRuns).toMatchObject({ lastSuccessfulReadAt: asOf });
             await act(async () => { response.resolve(); });
             await waitForTestEvent(hook.subscribe, () => expect(hook.getCurrent().managedRuns.lastSuccessfulReadAt).toBe(1_800_000_060_000));
@@ -240,7 +278,7 @@ describe('Session-managed Workflow exact Home reads through the real Account own
             now.mockReturnValue(1_800_000_120_000);
             await act(async () => { hook.getCurrent().managedRuns.retry(); });
             await waitForTestEvent(hook.subscribe, () => expect(hook.getCurrent().managedRuns.refreshFailed).toBe(true));
-            expect(hook.getCurrent().projection.workflows).toBe(retained);
+            expect(hook.getCurrent().projection.workflows).toEqual(kept);
             expect(hook.getCurrent().managedRuns).toMatchObject({
                 phase: 'loaded', refreshFailed: true, lastSuccessfulReadAt: 1_800_000_060_000,
             });

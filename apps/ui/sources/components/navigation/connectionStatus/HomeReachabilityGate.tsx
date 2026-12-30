@@ -7,7 +7,7 @@ import { resolveHref } from 'expo-router/build/link/href';
 import { useAuth } from '@/auth/context/AuthContext';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { Modal } from '@/modal';
-import { persistAccountE2eeMaterialCustody } from '@/sync/ops/account/accountE2eeMaterialCustody';
+import { keepAccountE2eeMaterial } from '@/sync/ops/account/accountE2eeMaterialCustody';
 import { buildHomeRecoveryHref } from '@/components/settings/server/navigation/serverSettingsRouteParams';
 import { useAppUpdateStatus } from '@/updates/useAppUpdateStatus';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
@@ -42,7 +42,7 @@ import { selectSyncErrorForServer } from '@/sync/runtime/connectivity/syncErrorS
 import { resolveServerScopedMachineInventoryKeys } from '@/sync/domains/machines/resolveServerScopedMachines';
 
 import { resolveHomeAdmissionConnectionSummary, resolveHomeConnectionSummary, type HomeConnectionSummary } from './resolveHomeConnectionSummary';
-import { resolveConnectionHealth } from './resolveConnectionHealth';
+import { isHomeEndpointRestarting, resolveConnectionHealth } from './resolveConnectionHealth';
 import { HomeUnreachablePane } from './HomeUnreachablePane';
 import { useHomeCertificateProblem } from './useHomeCertificateProblem';
 import { resolveHomeAdmissionFailureCopy } from './homeAdmissionFailureCopy';
@@ -78,7 +78,7 @@ function readAppliedHomeEndpointReason(): string | null {
 function readAppliedHomeEndpointStatus() {
     if (!isAppliedActiveServerRuntimeAvailable()) return readUnappliedHomeEndpoint(getAppliedActiveServerSnapshot()).status;
     const { endpointStatus, endpointReason } = storage.getState();
-    return endpointStatus === 'offline' && endpointReason === 'server_restarting' ? 'connecting' : endpointStatus;
+    return isHomeEndpointRestarting(endpointStatus, endpointReason) ? 'connecting' : endpointStatus;
 }
 
 function subscribeAppliedHomeEndpoint(listener: () => void): () => void {
@@ -153,10 +153,10 @@ export function useScopedHomeEndpointStatus(serverId: string | null | undefined)
 }
 
 /** Why this saved Home's gateway turned this device's certificate away, while it is the Home in use. */
-export function useScopedHomeCertificateProblem(profile: ServerProfile) {
+export function useScopedHomeCertificateProblem(profile: ServerProfile, lifetime: 'reason' | 'saved' = 'reason') {
     const read = () => areServerProfileIdentifiersEquivalent(profile.id, getAppliedActiveServerSnapshot().serverId)
         ? readAppliedHomeEndpointReason() : null;
-    return useHomeCertificateProblem(profile, React.useSyncExternalStore(subscribeAppliedHomeSummary, read, read), retryHome);
+    return useHomeCertificateProblem(profile, React.useSyncExternalStore(subscribeAppliedHomeSummary, read, read), retryHome, lifetime);
 }
 
 /**
@@ -179,6 +179,18 @@ export function useActiveHomeSettling(homeServerId?: string): boolean {
         || areServerProfileIdentifiersEquivalent(homeServerId, settlingServerId));
 }
 
+function useReportedReadHomeServerId(homeServerIds: readonly string[]): string | null {
+    const serverId = useReportedHomeServerId(homeServerIds.length > 0);
+    return serverId !== null && homeServerIds.every((id) => areServerProfileIdentifiersEquivalent(id, serverId))
+        ? serverId : null;
+}
+
+export function useReportedReadHomeEndpoint(homeServerIds: readonly string[]) {
+    const serverId = useReportedReadHomeServerId(homeServerIds);
+    const status = React.useSyncExternalStore(subscribeAppliedHomeEndpoint, readAppliedHomeEndpointStatus, readAppliedHomeEndpointStatus);
+    return { serverId, status: serverId === null ? null : status };
+}
+
 /**
  * Whether a failed read that needed only these Homes is explained by the Home this device uses being
  * unreachable: every one of them is that Home, and its connection's verdict is that it doesn't
@@ -192,11 +204,8 @@ export function useFailureExplainedByUnreachableHome(homeServerIds: readonly str
     const readUnavailable = React.useCallback(() => enabled && readAppliedHomeUnavailable(), [enabled]);
     const subscribeUnavailable = React.useCallback((listener: () => void) => enabled ? subscribeAppliedHomeEndpoint(listener) : () => {}, [enabled]);
     const unavailable = React.useSyncExternalStore(subscribeUnavailable, readUnavailable, readUnavailable);
-    const reportedServerId = useReportedHomeServerId(enabled);
-    return unavailable
-        && reportedServerId !== null
-        && homeServerIds.length > 0
-        && homeServerIds.every((id) => areServerProfileIdentifiersEquivalent(id, reportedServerId));
+    const reportedServerId = useReportedReadHomeServerId(homeServerIds);
+    return unavailable && reportedServerId !== null;
 }
 
 /**
@@ -457,8 +466,8 @@ function HomeAccountNotEncryptedCard({ target, copy, secondaryAction }: Readonly
         try {
             const credentials = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId });
             // Saving the credential reconnects its Home.
-            const kept = credentials !== null && await persistAccountE2eeMaterialCustody({
-                credentials, custody: 'historical', captured: { target }, persistCredentials: auth.loginWithCredentials,
+            const kept = credentials !== null && await keepAccountE2eeMaterial({
+                credentials, captured: { target }, persistCredentials: auth.loginWithCredentials,
             });
             if (!kept) throw new Error('Account encryption key custody was not saved');
         } catch {

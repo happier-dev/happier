@@ -2,7 +2,17 @@ import { createTestApiSessionClient } from '@/testkit/backends/createTestApiSess
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 
-import { createPlainSessionFixture } from '@/testkit/backends/sessionFixtures';
+import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import {
+    SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1,
+    SESSION_PENDING_NATIVE_ANSWER_SETTLE_EVENT_V1,
+    type PendingNativeAnswerOutcomeV1,
+    type PendingNativeAnswerV1,
+} from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { decodeBase64, decrypt, encodeBase64, encrypt } from '@/api/encryption';
+import type { AgentState } from '@/api/types';
+import { createMockSession, createPlainSessionFixture } from '@/testkit/backends/sessionFixtures';
 import {
     type ApiSessionSocketStub,
     createApiSessionSocketStub,
@@ -56,6 +66,40 @@ afterEach(() => {
 });
 
 describe('ApiSessionClient Pending custody before a claim', () => {
+    it('reopens the pending Run under its owning Session when another hosted Session delivers the Home update', async () => {
+        vi.resetModules();
+        const socket = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+        sessionSocketStub = socket;
+        userSocketStub = createApiSessionSocketStub();
+        const { runAddedHostedSession, sessionProcessEnvironment } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
+        const { ApiSessionClient } = await import('./sessionClient');
+        const notices: { runId: string; authority: string | undefined }[] = [];
+        const client = runAddedHostedSession({
+            environment: { HAPPIER_TEST_RUN_AUTHORITY: 'run-owner' }, workingDirectory: '/run-owner', end() {},
+        }, () => {
+            const ownClient = createTestApiSessionClient(ApiSessionClient, 'fake-token', createPlainSessionFixture({ id: 'session-1' }));
+            ownClient.subscribeExecutionRunPendingTarget(runId => {
+                notices.push({ runId, authority: sessionProcessEnvironment().HAPPIER_TEST_RUN_AUTHORITY });
+            });
+            return ownClient;
+        });
+        try {
+            await runAddedHostedSession({
+                environment: { HAPPIER_TEST_RUN_AUTHORITY: 'second-session' }, workingDirectory: '/second-session', end() {},
+            }, async () => {
+                socket.trigger('update', {
+                    id: 'pending-run-wake', seq: 1, createdAt: 1,
+                    body: { t: 'pending-changed', sid: 'session-1', pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 1,
+                        recipient: { kind: 'execution_run', runId: 'run-1' }, pendingExecutionRunIds: ['run-1'] },
+                });
+                await Promise.resolve();
+            });
+            expect(notices).toEqual([{ runId: 'run-1', authority: 'run-owner' }]);
+        } finally {
+            await client.close();
+        }
+    });
+
     it('reads no delivery-status list before 3 claims while its held custody is settled, and keeps the archived outcome', async () => {
         vi.resetModules();
         sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
@@ -281,6 +325,294 @@ describe('ApiSessionClient Pending custody before a claim', () => {
             fixture.sessionConnectionEpoch += 1;
             await expect(client.reconcilePendingProviderInputCustodyBeforeMaterialization({ beforeClaim: true })).resolves.toBe(false);
             expect(pendingListReads()).toBe(3);
+        } finally {
+            await client.close();
+        }
+    });
+});
+
+describe('ApiSessionClient kept answers to an Agent request', () => {
+    async function drain(change: (rows: PendingNativeAnswerV1[]) => void, contentReady = true, failFirst = false,
+        refused?: Readonly<{ outcome: PendingNativeAnswerOutcomeV1; homeKnowsIt: boolean }>,
+        waiting?: Readonly<{ ids: readonly string[]; homeSkips: boolean; loseFirstSettlement?: true }>) {
+        vi.resetModules();
+        const session = createMockSession({ id: 'session-1' });
+        const content: SocketRpcContent = { mode: 'e2ee', cipher: {
+            encryptRaw: async value => encodeBase64(encrypt(session.encryptionKey, session.encryptionVariant, value)),
+            decryptRaw: async value => decrypt(session.encryptionKey, session.encryptionVariant, decodeBase64(value)),
+        } };
+        const rows = await Promise.all((waiting?.ids ?? ['aa', 'bb']).map(async (id, index): Promise<PendingNativeAnswerV1> => {
+            const localId = ['aa', 'bb', 'cc'][index]!.repeat(16);
+            return { localId, method: RPC_METHODS.SESSION_PERMISSION_RESPOND,
+                content: { t: 'encrypted', c: String(await socketRpcCodec.encodeParams(content, { id, approved: true },
+                    { method: `session-1:${RPC_METHODS.SESSION_PERMISSION_RESPOND}`, callId: localId })) },
+                authorization: { kind: 'session.permission.respond', sessionId: 'session-1',
+                    actor: { kind: 'accountUser', accountId: 'person', relationship: 'owner' } } };
+        }));
+        const [unopenable, good] = rows.map(row => row.localId);
+        change(rows);
+        const settled: unknown[] = [];
+        // The Home hands out its oldest row that isn't named as waiting, until that row is settled.
+        const emitWithAck = async (event: string, payload: any) => {
+            if (event === SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1) {
+                const skipped: string[] = payload.waitingLocalIds ?? [];
+                if (skipped.length > 0 && !waiting?.homeSkips) return { ok: false, error: 'invalid_request' };
+                return { ok: true, answer: rows.find(row => !skipped.includes(row.localId)) ?? null };
+            }
+            if (event !== SESSION_PENDING_NATIVE_ANSWER_SETTLE_EVENT_V1) return { ok: true };
+            settled.push([payload.localId, payload.outcome]);
+            if (waiting?.loseFirstSettlement && settled.length === 1) return { ok: false, error: 'unavailable' };
+            if (refused?.homeKnowsIt === false && payload.outcome === refused.outcome) return { ok: false, error: 'invalid_request' };
+            rows.splice(rows.findIndex(row => row.localId === payload.localId), 1);
+            return { ok: true };
+        };
+        sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAck });
+        userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+        const { ApiSessionClient } = await import('./sessionClient');
+        const client = createTestApiSessionClient(ApiSessionClient, 'fake-token', session);
+        (client as any).sessionSyncPendingInputServerContractResult = { pendingInputProtocolVersion: 6 };
+        if (!contentReady) client.rpcHandlerManager.retireEncryptionContext();
+        const applied: unknown[] = [];
+        const applyAnswer = async (_answer: PendingNativeAnswerV1, params: unknown): Promise<PendingNativeAnswerOutcomeV1> => {
+            applied.push(params);
+            if (failFirst && applied.length === 1) throw new Error('failed after the effect');
+            if (refused && applied.length === 1) return refused.outcome;
+            return 'applied';
+        };
+        // The first request has no waiting Agent until it is asked again.
+        let rejoined = !waiting;
+        client.bindPendingNativeAnswerHandler(async (answer: PendingNativeAnswerV1, params: unknown) => {
+            if (!rejoined && (params as { id: string }).id === 'aa') return 'waiting';
+            return await applyAnswer(answer, params);
+        });
+        await (client as any).wakePendingNativeAnswerDrain();
+        const beforeRejoin = { applied: [...applied], settled: [...settled] };
+        if (waiting) {
+            rejoined = true;
+            await (client as any).wakePendingNativeAnswerDrain();
+        }
+        await client.close();
+        return { applied, settled, unopenable, good, left: rows.length, beforeRejoin };
+    }
+
+    it('gives a later kept answer to its request while an older one still waits, and then the older one', async () => {
+        const result = await drain(() => {}, true, false, undefined, { ids: ['aa', 'bb'], homeSkips: true });
+        expect(result.beforeRejoin).toEqual({ applied: [{ id: 'bb', approved: true }], settled: [[result.good, 'applied']] });
+        expect(result.applied).toEqual([{ id: 'bb', approved: true }, { id: 'aa', approved: true }]);
+        expect(result.left).toBe(0);
+    });
+
+    it('keeps the order of the answers to one request while the first waits', async () => {
+        const result = await drain(() => {}, true, false, undefined, { ids: ['aa', 'aa', 'bb'], homeSkips: true });
+        expect(result.beforeRejoin.applied).toEqual([{ id: 'bb', approved: true }]);
+        expect(result.settled.map(row => (row as string[])[0]!.slice(0, 2))).toEqual(['cc', 'aa', 'bb']);
+    });
+
+    it('gives an answer only once when its settlement was lost and an older one is applied first', async () => {
+        const result = await drain(() => {}, true, false, undefined, { ids: ['aa', 'bb'], homeSkips: true, loseFirstSettlement: true });
+        expect(result.applied).toEqual([{ id: 'bb', approved: true }, { id: 'aa', approved: true }]);
+        expect(result.settled).toEqual([[result.good, 'applied'], [result.unopenable, 'applied'], [result.good, 'applied']]);
+        expect(result.left).toBe(0);
+    });
+
+    it('keeps an answer while the turns cannot be read, gives the one behind it, and gives it once when its Agent asks again', async () => {
+        vi.resetModules();
+        const pending = (createdAt: number) => ({ tool: 'Bash', kind: 'permission', arguments: { command: 'echo harmless' }, createdAt, turnId: 'asked' });
+        const session = createPlainSessionFixture({ id: 'session-1', agentState: { requests: { aa: pending(1) } } });
+        const rows = ['aa', 'bb'].map((id): PendingNativeAnswerV1 => ({ localId: id.repeat(16), method: RPC_METHODS.SESSION_PERMISSION_RESPOND,
+            content: { t: 'plain', v: { id, turnId: 'asked', approved: true, decision: 'approved' } },
+            authorization: { kind: 'session.permission.respond', sessionId: 'session-1',
+                actor: { kind: 'accountUser', accountId: 'person', relationship: 'owner' } } }));
+        const settled: unknown[] = [];
+        const emitWithAck = async (event: string, payload: any) => {
+            if (event === SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1) {
+                return { ok: true, answer: rows.find(row => !(payload.waitingLocalIds ?? []).includes(row.localId)) ?? null };
+            }
+            if (event === SESSION_PENDING_NATIVE_ANSWER_SETTLE_EVENT_V1) {
+                settled.push([payload.localId.slice(0, 2), payload.outcome]);
+                rows.splice(rows.findIndex(row => row.localId === payload.localId), 1);
+            }
+            return { ok: true };
+        };
+        sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAck });
+        userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+        const { default: axios } = await import('axios');
+        const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 503, data: {} });
+        const { ApiSessionClient } = await import('./sessionClient');
+        const { ProviderEnforcedPermissionHandler } = await import('@/agent/permissions/providerEnforced/handler');
+        const client = createTestApiSessionClient(ApiSessionClient, 'fake-token', session);
+        const fixture = client as unknown as {
+            agentState: AgentState;
+            sessionSyncPendingInputServerContractResult: { pendingInputProtocolVersion: number };
+            pendingNativeAnswerDrain: Promise<void> | null;
+        };
+        // The Home saves the Session's state here; only its answer about the turns fails.
+        vi.spyOn(client, 'updateAgentState').mockImplementation(async update => { fixture.agentState = update(fixture.agentState); });
+        const handler = new ProviderEnforcedPermissionHandler(client, { logPrefix: '[Kept answers]' });
+        const ask = (id: string) => handler.handleToolCall(id, 'Bash', { command: 'echo harmless' }, { turnId: 'asked' });
+        try {
+            const bb = ask('bb');
+            await vi.waitFor(() => expect(client.getAgentStateSnapshot()?.requests?.bb).toBeDefined());
+            fixture.sessionSyncPendingInputServerContractResult = { pendingInputProtocolVersion: 6 };
+            client.notifyPendingNativeAnswerRequestReady();
+            await expect(bb).resolves.toMatchObject({ decision: 'approved' });
+            await vi.waitFor(() => expect(fixture.pendingNativeAnswerDrain).toBeNull());
+            expect(get.mock.calls.some(([url]) => url.endsWith('/v1/sessions/session-1/turns'))).toBe(true);
+            expect(settled).toEqual([['bb', 'applied']]);
+
+            // The Agent asks again: nothing else wakes the answer. (The stubbed connection has no Home contract of its own.)
+            fixture.sessionSyncPendingInputServerContractResult = { pendingInputProtocolVersion: 6 };
+            await expect(ask('aa')).resolves.toMatchObject({ decision: 'approved' });
+            await vi.waitFor(() => expect(fixture.pendingNativeAnswerDrain).toBeNull());
+            expect(settled).toEqual([['bb', 'applied'], ['aa', 'applied']]);
+            expect(rows).toEqual([]);
+        } finally {
+            await handler.reset();
+            await client.close();
+        }
+    });
+
+    it('waits at the oldest answer on a Home that cannot skip it, and still applies both', async () => {
+        const result = await drain(() => {}, true, false, undefined, { ids: ['aa', 'bb'], homeSkips: false });
+        expect(result.beforeRejoin).toEqual({ applied: [], settled: [] });
+        expect(result.applied).toEqual([{ id: 'aa', approved: true }, { id: 'bb', approved: true }]);
+        expect(result.left).toBe(0);
+    });
+
+    it('looks again when the Home reports that a turn ended elsewhere', async () => {
+        vi.resetModules();
+        let reads = 0;
+        const emitWithAck = async (event: string) => {
+            if (event === SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1) reads += 1;
+            return { ok: true, answer: null };
+        };
+        sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAck });
+        userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+        const { ApiSessionClient } = await import('./sessionClient');
+        const client = createTestApiSessionClient(ApiSessionClient, 'fake-token', createPlainSessionFixture({ id: 'session-1' }));
+        const fixture = client as unknown as {
+            sessionSyncPendingInputServerContractResult: { pendingInputProtocolVersion: number };
+            updateRuntime: { handleUpdate(update: unknown, options: { source: 'session-scoped' }): void };
+            pendingNativeAnswerDrain: Promise<void> | null;
+        };
+        const report = async (seq: number, latestTurnStatus: 'in_progress' | 'failed') => {
+            fixture.sessionSyncPendingInputServerContractResult = { pendingInputProtocolVersion: 6 };
+            fixture.updateRuntime.handleUpdate({ id: `turn-${seq}`, seq, createdAt: 1, body: { t: 'update-session', id: 'session-1',
+                latestTurnId: 'turn-of-the-ended-process', latestTurnStatus, latestTurnStatusObservedAt: seq } }, { source: 'session-scoped' });
+            await vi.waitFor(() => expect(fixture.pendingNativeAnswerDrain).toBeNull());
+        };
+        try {
+            fixture.sessionSyncPendingInputServerContractResult = { pendingInputProtocolVersion: 6 };
+            client.bindPendingNativeAnswerHandler(async () => 'applied');
+            await vi.waitFor(() => expect(fixture.pendingNativeAnswerDrain).toBeNull());
+            reads = 0;
+            await report(1, 'in_progress');
+            expect(reads).toBe(0);
+            await report(2, 'failed');
+            expect(reads).toBe(1);
+        } finally {
+            await client.close();
+        }
+    });
+
+    it.each([
+        ['its content is damaged', (rows: PendingNativeAnswerV1[]) => { rows[0] = { ...rows[0]!, content: { t: 'encrypted', c: 'AAAA' } }; }],
+        ['the encryption of the Session changed', (rows: PendingNativeAnswerV1[]) => { rows[0] = { ...rows[0]!, content: { t: 'plain', v: { id: 'aa', approved: true } } }; }],
+        ['it belongs to another row', (rows: PendingNativeAnswerV1[]) => { rows[0] = { ...rows[0]!, content: rows[1]!.content }; }],
+    ])('ends an answer that cannot be opened because %s, and applies the next one', async (_what, change) => {
+        const result = await drain(change);
+        expect(result.settled).toEqual([[result.unopenable, 'permission_request_not_found'], [result.good, 'applied']]);
+        expect(result.applied).toEqual([{ id: 'bb', approved: true }]);
+    });
+
+    it('gives an answer to the Agent only once when that fails, and applies the next one', async () => {
+        const result = await drain(() => {}, true, true);
+        expect(result.applied).toEqual([{ id: 'aa', approved: true }, { id: 'bb', approved: true }]);
+        expect(result.settled).toEqual([[result.unopenable, 'permission_request_not_found'], [result.good, 'applied']]);
+    });
+
+    it.each([true, false])('says why an answer was refused, and an older Home still ends it (known there: %s)', async homeKnowsIt => {
+        const outcome = 'permission_exceeds_ceiling';
+        const result = await drain(() => {}, true, false, { outcome, homeKnowsIt });
+        expect(result.applied).toEqual([{ id: 'aa', approved: true }, { id: 'bb', approved: true }]);
+        expect(result.settled).toEqual([[result.unopenable, outcome],
+            ...(homeKnowsIt ? [] : [[result.unopenable, 'permission_request_not_found']]), [result.good, 'applied']]);
+        expect(result.left).toBe(0);
+    });
+
+    it('keeps the answers while the content of the Session is not ready', async () => {
+        expect(await drain(() => {}, false)).toMatchObject({ applied: [], settled: [], left: 2 });
+    });
+
+    it('fetches a kept answer once per pushed version, whichever feed is first', async () => {
+        vi.resetModules();
+        let reads = 0;
+        let hold: Promise<void> | null = null;
+        const emitWithAck = async (event: string) => {
+            if (event !== SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1) return { ok: true };
+            reads += 1;
+            await hold;
+            return { ok: true, answer: null };
+        };
+        const sessionSocket = sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAck });
+        const userSocket = userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+        const { ApiSessionClient } = await import('./sessionClient');
+        const client = createTestApiSessionClient(ApiSessionClient, 'fake-token', createPlainSessionFixture({ id: 'session-1' }));
+        const fixture = client as unknown as {
+            sessionSyncPendingInputServerContractResult: { pendingInputProtocolVersion: number };
+            materializationRuntime: { applyPendingQueueState(state: object): void };
+            updateRuntime: { handleUpdate(update: unknown, options: { source: 'session-scoped' | 'user-scoped' }): void };
+            pendingNativeAnswerDrain: Promise<void> | null;
+        };
+        const push = (pendingVersion: number, source: 'session-scoped' | 'user-scoped') => {
+            // The stubbed connection finishes its own start in between and offers no contract.
+            fixture.sessionSyncPendingInputServerContractResult = { pendingInputProtocolVersion: 6 };
+            fixture.updateRuntime.handleUpdate({
+                id: `${source}-${pendingVersion}`, seq: pendingVersion, createdAt: 1,
+                body: { t: 'pending-changed', sid: 'session-1', pendingCount: 0, pendingBlockedCount: 0, pendingVersion },
+            }, { source });
+        };
+        const idle = () => vi.waitFor(() => expect(fixture.pendingNativeAnswerDrain).toBeNull());
+        try {
+            expect([sessionSocket.connected, userSocket.connected]).toEqual([true, true]);
+            fixture.sessionSyncPendingInputServerContractResult = { pendingInputProtocolVersion: 6 };
+            client.bindPendingNativeAnswerHandler(async () => 'applied');
+            await idle();
+            reads = 0;
+
+            push(7, 'session-scoped');
+            await idle();
+            push(7, 'user-scoped');
+            await idle();
+            expect(reads).toBe(1);
+
+            push(8, 'user-scoped');
+            await idle();
+            push(8, 'session-scoped');
+            await idle();
+            expect(reads).toBe(2);
+
+            // A claim answer carried version 9 first: its push still fetches the kept answer.
+            fixture.materializationRuntime.applyPendingQueueState({ known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 9 });
+            push(9, 'session-scoped');
+            await idle();
+            push(9, 'user-scoped');
+            await idle();
+            expect(reads).toBe(3);
+
+            // Version 11 arrives while the read for version 10 still runs.
+            let release!: () => void;
+            hold = new Promise<void>(resolve => { release = resolve; });
+            push(10, 'session-scoped');
+            await vi.waitFor(() => expect(reads).toBe(4));
+            push(10, 'user-scoped');
+            push(11, 'session-scoped');
+            push(11, 'user-scoped');
+            hold = null;
+            release();
+            await idle();
+            expect(reads).toBe(5);
+
         } finally {
             await client.close();
         }

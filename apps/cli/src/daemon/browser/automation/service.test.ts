@@ -6,6 +6,8 @@ import {
 import type { BrowserCommandDispatchResultV1 } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
 
+import { registerTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
+
 import { createBrowserAutomationDaemonService } from './service';
 import type { BrowserAutomationAdapter } from './adapters/types';
 import { createBrowserAutomationCdpAdapter } from './adapters/cdp';
@@ -52,6 +54,119 @@ function request(
 }
 
 describe('browser automation daemon service', () => {
+  it('records only the withholding fact for a typed Browser operand', async () => {
+    const service = createBrowserAutomationDaemonService({ adapter: readOnlyAdapter() });
+    try {
+      const inputs = request({
+        automationRequestId: 'type-search',
+        actionKind: 'type',
+        payload: { locator: '#search', text: 'AC/DC?' },
+      });
+      await expect(service.execute(inputs, { callerSessionId: view.browserSessionId }, 'browser.automation.type'))
+        .resolves.toMatchObject({ status: 'succeeded' });
+      const [evidence] = service.readReviewActions(view);
+      expect(evidence).toMatchObject({ requestId: 'type-search', withheldOperand: { protection: 'unobserved' } });
+      expect(evidence?.input).toBeUndefined();
+      expect(JSON.stringify(evidence)).not.toContain('AC/DC?');
+    } finally { service.dispose(); }
+  });
+
+  it('withholds printable presses and preserves navigation keys and shortcuts', async () => {
+    const service = createBrowserAutomationDaemonService({ adapter: readOnlyAdapter() });
+    try {
+      for (const [automationRequestId, payload] of [
+        ['printable', { locator: '#entry', key: '7' }],
+        ['navigation', { locator: '#entry', key: 'Tab' }],
+        ['shortcut', { locator: '#entry', key: 'a', modifiers: ['control'] }],
+      ] as const) {
+        await service.execute(request({ automationRequestId, actionKind: 'press', payload }),
+          { callerSessionId: view.browserSessionId }, 'browser.automation.press');
+      }
+      const [printable, navigation, shortcut] = service.readReviewActions(view);
+      expect.soft(printable).toMatchObject({ withheldOperand: { protection: 'unobserved' } });
+      expect.soft(printable?.input).toBeUndefined();
+      expect(navigation?.input).toMatchObject({ payload: { key: 'Tab' } });
+      expect(shortcut?.input).toMatchObject({ payload: { key: 'a', modifiers: ['control'] } });
+      const entry = service.getTimeline(view).entries.find(entry => entry.automationRequestId === 'printable');
+      expect(entry).toBeDefined();
+      expect(entry?.targetSummary).not.toHaveProperty('key');
+    } finally { service.dispose(); }
+  });
+
+  it('carries a confirmed protected target into Review evidence without its text', async () => {
+    const service = createBrowserAutomationDaemonService({ adapter: {
+      ...readOnlyAdapter(),
+      execute: async () => ({ status: 'succeeded', fidelity: 'cdp', trustedInput: true, protectedOperand: true }),
+    } });
+    try {
+      await service.execute(request({
+        automationRequestId: 'type-password',
+        actionKind: 'type',
+        payload: { locator: '#password', text: 'sample field value' },
+      }), { callerSessionId: view.browserSessionId }, 'browser.automation.type');
+      expect(service.readReviewActions(view)).toContainEqual(expect.objectContaining({
+        requestId: 'type-password', withheldOperand: { protection: 'protected' },
+      }));
+      expect(JSON.stringify(service.readReviewActions(view))).not.toContain('sample field value');
+    } finally { service.dispose(); }
+  });
+
+  it('marks a typed operand containing a registered live secret as protected', async () => {
+    const service = createBrowserAutomationDaemonService({ adapter: readOnlyAdapter() });
+    const syntheticValue = 'fixture private value for Browser evidence';
+    const release = registerTranscriptSecret(syntheticValue);
+    try {
+      const inputs = request({
+        automationRequestId: 'type-protected',
+        actionKind: 'type',
+        payload: { locator: '#search', text: syntheticValue },
+      });
+      await expect(service.execute(inputs, { callerSessionId: view.browserSessionId }, 'browser.automation.type'))
+        .resolves.toMatchObject({ status: 'succeeded' });
+      expect(service.readReviewActions(view)).toContainEqual(expect.objectContaining({
+        requestId: 'type-protected', withheldOperand: { protection: 'protected' },
+      }));
+      expect(JSON.stringify(service.readReviewActions(view)).includes(syntheticValue)).toBe(false);
+    } finally { release(); service.dispose(); }
+  });
+
+  it('uses the Browser event as the chapter identity and withholds proof for a reused request ID', async () => {
+    const service = createBrowserAutomationDaemonService({ adapter: readOnlyAdapter() });
+    const chapters: string[] = [];
+    const unsubscribe = service.subscribeActionChapters(view, ({ chapter }) => chapters.push(chapter.chapterId));
+    try {
+      const inputs = request({ automationRequestId: 'reused' });
+      await expect(service.execute(inputs, { callerSessionId: view.browserSessionId }, 'browser.automation.snapshot'))
+        .resolves.toMatchObject({ status: 'succeeded' });
+      // The second event need not qualify as Review evidence to make its request ID ambiguous.
+      await expect(service.execute(inputs)).resolves.toMatchObject({ status: 'succeeded' });
+      const entries = service.getTimeline(view).entries;
+      expect(chapters).toEqual(entries.map(entry => entry.timelineEntryId));
+      expect(new Set(chapters).size).toBe(2);
+      expect(service.readReviewActions(view)).toEqual([
+        { requestId: 'reused', actionId: 'browser.automation.snapshot', status: 'succeeded', ambiguousRequestId: true },
+      ]);
+    } finally { unsubscribe?.(); service.dispose(); }
+  });
+
+  it('withholds Review evidence when an earlier occurrence of a request ID fell out of the timeline', async () => {
+    const service = createBrowserAutomationDaemonService({ adapter: readOnlyAdapter() });
+    try {
+      const inputs = request({ automationRequestId: 'reused' });
+      await service.execute(inputs);
+      const { maxEntries } = service.getTimeline(view);
+      if (maxEntries === undefined) throw new Error('Expected the Browser timeline to report its capacity.');
+      for (let index = 0; index < maxEntries - 1; index += 1) {
+        await service.execute(request({ automationRequestId: `filler_${index}` }));
+      }
+      await service.execute(inputs, { callerSessionId: view.browserSessionId }, 'browser.automation.snapshot');
+      expect(service.getTimeline(view).entries.filter(entry => entry.automationRequestId === 'reused')).toHaveLength(1);
+      expect(service.readReviewActions(view)).toEqual([
+        { requestId: 'reused', actionId: 'browser.automation.snapshot', status: 'succeeded', ambiguousRequestId: true },
+      ]);
+    } finally { service.dispose(); }
+  });
+
   it('leaves input admission to the input owner without a service preflight', async () => {
     const service = createBrowserAutomationDaemonService({ adapter: readOnlyAdapter() });
     try {
@@ -167,10 +282,14 @@ describe('browser automation daemon service', () => {
     const service = createBrowserAutomationDaemonService({ adapter: { ...readOnlyAdapter(), releaseInput: async () => {
       if (releaseFails) throw new Error('CDP acknowledgement lost');
     } } });
+    const [anna, ben] = [{ ...view, viewerId: 'anna' }, { ...view, viewerId: 'ben' }];
     try {
-      await service.recordHumanInput({ ...view, authority: 'present_user' });
+      service.registerViewer(anna);
+      service.registerViewer(ben);
+      await service.recordHumanInput({ ...anna, authority: 'present_user' });
       expect(await service.handBack({ ...view, authority: 'present_user' })).toEqual({ ok: false });
       expect(service.getStatus(view).controller).toBe('human');
+      expect(service.isViewerControlling(anna)).toBe(true);
       releaseFails = false;
       expect(await service.handBack({ ...view, authority: 'present_user' })).toEqual({ ok: true });
     } finally { service.dispose(); }

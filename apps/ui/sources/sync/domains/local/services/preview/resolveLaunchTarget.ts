@@ -21,10 +21,7 @@ import { resolveLocalServiceStartFailure } from '../serviceFailure';
 import { normalizeLocalServicePreviewSnapshotPayload } from './api';
 
 export type LocalServiceBrowserTargetResult =
-    | Readonly<{ status: 'succeeded'; target: BrowserViewTargetV1; currentUrl?: string;
-        /** The registration this call admitted: its preview id and exact Session or occurrence binding.
-         * `target` stays the browser locator Open uses (stable for declared services). */
-        registeredTarget?: BrowserLocalServicePreviewTargetV1 }>
+    | Readonly<{ status: 'succeeded'; target: BrowserViewTargetV1; registeredTarget?: BrowserLocalServicePreviewTargetV1 }>
     | Readonly<{ status: 'denied'; reasonCode: string }>
     | Extract<ActionExecuteResult, { ok: false }>
     | ActionApprovalRequestCreatedResult;
@@ -47,7 +44,7 @@ export function canRegisterLocalServicePreview(target: LocalServiceLaunchTargetV
     return target.state !== 'unavailable' && target.actions.includes('register_preview');
 }
 
-/** Use the current registration for sharing, with its exact Session or service occurrence. */
+/** Bind the view to the registration's exact Session or service occurrence. */
 export function projectRegisteredLocalServicePreviewTarget(resource: LocalServicePreviewResourceV1): BrowserLocalServicePreviewTargetV1 {
     return {
         kind: 'localServicePreview', targetId: resource.previewId, machineId: resource.machineId,
@@ -71,7 +68,8 @@ export async function resolveLocalServiceBrowserTarget(target: LocalServiceBrows
         // The stable locator selects a Home and declaration, never an access URL or process.
         if (!deps.accountLifetime || !areServerProfileIdentifiersEquivalent(target.serverId, deps.accountLifetime.scope.serverId))
             return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
-        request = { machineId: target.machineId, launchTargetId: target.targetId };
+        request = { machineId: target.machineId, launchTargetId: target.targetId,
+            ...(target.sessionId ? { sessionId: target.sessionId } : {}) };
     } else {
         const startFailure = resolveLocalServiceStartFailure(target);
         if (startFailure) return { status: 'denied', reasonCode: startFailure.reasonCode };
@@ -110,10 +108,7 @@ export async function resolveLocalServiceBrowserTarget(target: LocalServiceBrows
         return { status: 'denied', reasonCode: 'preview_registration_failed' };
     if (deps.accountLifetime && !deps.accountLifetime.isCurrent()) return { ok: false,
         errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
-    // The admitted runtime publishes through its captured Account owner. Open keeps the
-    // resource's browser locator; the registration keeps its own id and exact binding.
-    const preview = response.data.preview;
-    const registeredTarget = projectRegisteredLocalServicePreviewTarget(preview.resource);
-    return { status: 'succeeded', target: preview.resource.browserTarget ?? registeredTarget, registeredTarget,
-        ...(preview.accessUrl ? { currentUrl: preview.accessUrl } : {}) };
+    const resource = response.data.preview.resource;
+    const registeredTarget = projectRegisteredLocalServicePreviewTarget(resource);
+    return { status: 'succeeded', target: resource.browserTarget ?? registeredTarget, registeredTarget };
 }

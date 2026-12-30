@@ -1,9 +1,12 @@
+import { MACHINE_REPAIR_ACTION_IDS_V1 } from '../../machines/managed/repairActionIdsV1.js';
+import { MachineRepairDisabledV1Schema, MachineRepairEffectResultV1Schema,
+  MachineRepairInputV1Schema, MachineRepairStateV1Schema } from '../../machines/managed/repairCredentialV1.js';
 import { APP_ICON_LIST_ACTION_ID_V1, APP_ICON_SET_ACTION_ID_V1, SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1, SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1, SESSION_RETENTION_COPY_DELETE_ACTION_ID_V1, SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1 } from '../actionIds.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { AccountPlanResponseV1Schema, BillingCheckoutOpenResultV1Schema, BillingRefreshActionResultV1Schema, BillingRefreshInputV1Schema, BillingRestoreResultV1Schema,
-  BillingPlanChangeInputV1Schema, BillingPlanChangeResultV1Schema, BillingPlanCancelResultV1Schema, PLAN_INTERVALS_V1, AlwaysOnAddOnSetInputV1Schema, AlwaysOnAddOnSetResultV1Schema,
+  BillingPlanChangeInputV1Schema, BillingPlanChangeResultV1Schema, BillingPlanCancelInputV1Schema, BillingPlanCancelResultV1Schema, PLAN_INTERVALS_V1, AlwaysOnAddOnSetInputV1Schema, AlwaysOnAddOnSetResultV1Schema,
   AlwaysOnServerEnrollmentSetInputV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema,
   PlanResetRedeemByGrantInputV1Schema, PlanResetRedeemResultV1Schema, CUSTOMER_REFERRAL_LINK_PATH,
   CUSTOMER_REFERRAL_CLAIM_PATH, CustomerReferralLinkV1Schema, CustomerReferralClaimInputV1Schema,
@@ -32,14 +35,16 @@ import {
 } from '../../machines/maintenanceWindowV1.js';
 import { HomeMonitorPlacementSetInputV1Schema, HomeMonitorPlacementSetResultV1Schema } from '../../automations/automationApiV3.js';
 import { homeDomainActionRow } from './homeDomainRow.js';
-import { SUPPORTER_ASK_CLOSE_PATH_V1, SUPPORTER_RING_PATH_V1, SupporterAskCloseInputV1Schema, SupporterAskCloseResultV1Schema,
+import { SUPPORTER_CREDITS_PATH_V1, SUPPORTER_PROFILE_PATH_V1, SupporterProfileActionInputV1Schema,
+  SupporterProfileUpdateResultV1Schema, SUPPORTER_ASK_CLOSE_PATH_V1, SUPPORTER_RING_PATH_V1, SupporterAskCloseInputV1Schema, SupporterAskCloseResultV1Schema,
   SupporterCodeV1Schema, SupporterCreditsResultV1Schema, SupporterRingSetInputV1Schema, SupporterRingSetResultV1Schema } from '../../plans/supporterV1.js';
 import { GITHUB_STAR_ACTION_ID_V1, GITHUB_STAR_STATUS_ACTION_ID_V1, GithubStarResultV1Schema, GithubStarStatusResultV1Schema } from '../../plans/githubStarV1.js';
 import { SESSION_RETENTION_SUMMARY_PATH_V1, SessionRetentionSummaryV1Schema } from '../../retention/sessionRetentionSummaryV1.js';
 import { SESSION_RETENTION_COPY_DELETE_PATH_V1, SESSION_RETENTION_LEAVING_KEEP_PATH_V1, SessionLeavingKeepInputV1Schema, SessionLeavingKeepResultV1Schema, SessionRetentionCopyDeleteInputV1Schema, SessionRetentionCopyDeleteResultV1Schema } from '../../retention/sessionLeavingV1.js';
 import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
 import { TeamBillingCheckoutOpenedV1Schema, TeamBillingCheckoutOpenInputV1Schema } from '../../teams/teamSeatsV1.js';
-import { SUPPORTER_ASK_CLOSE_ACTION_ID_V1, SUPPORTER_GITHUB_LINK_ACTION_ID_V1, SUPPORTER_RING_SET_ACTION_ID_V1 } from '../actionIds.js';
+import { SUPPORTER_ASK_CLOSE_ACTION_ID_V1, SUPPORTER_GITHUB_LINK_ACTION_ID_V1, SUPPORTER_RING_SET_ACTION_ID_V1,
+  SUPPORTER_CREDITS_LIST_ACTION_ID_V1, SUPPORTER_PROFILE_GET_ACTION_ID_V1, SUPPORTER_PROFILE_UPDATE_ACTION_ID_V1 } from '../actionIds.js';
 import { TeamRefInputV1Schema } from '../../teams/team.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 
@@ -61,11 +66,6 @@ const BillingCheckoutOpenInputSchema = z.strictObject({
 });
 const BillingManageOpenInputSchema = z.strictObject({ target: z.optional(trimmed) });
 const SupporterCodeApplyInputSchema = lazyZodSchema(() => z.strictObject({ code: SupporterCodeV1Schema }));
-const SupporterProfileUpdateInputSchema = z.strictObject({
-  publicName: z.optional(z.nullable(trimmed)),
-  publicLink: z.optional(z.nullable(z.url().check(z.startsWith('https://')))),
-  label: z.optional(z.boolean()),
-});
 const AppIconSetInputSchema = z.strictObject({ iconId: trimmed });
 export const AppIconListOutputSchema = z.object({
   supported: z.boolean(),
@@ -116,6 +116,73 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
       { path: 'machineId', title: 'Machine', widget: 'text', required: true },
       { path: 'enabled', title: 'Enable Always-On', widget: 'boolean', required: true },
     ] },
+  }),
+  homeDomainActionRow({
+    id: MACHINE_REPAIR_ACTION_IDS_V1.get,
+    title: 'Get SSH repair status',
+    description: 'Read an enrolled Machine’s SSH repair and return status.',
+    approval: { result: 'required' },
+    safety: 'safe',
+    sideEffectClass: 'read',
+    returnsContent: 'none',
+    mcp: true,
+    mcpToolName: 'machines_repair_get',
+    cliPath: ['machines', 'repair', 'get'],
+    path: '/v1/machines/repair/get',
+    inputSchema: MachineRepairInputV1Schema,
+    outputSchema: MachineRepairStateV1Schema,
+    inputHints: { description: 'Read an enrolled Machine’s SSH repair and return status.', fields: [{ path: 'machineId', title: 'Machine', widget: 'text', required: true }] },
+  }),
+  homeDomainActionRow({
+    id: MACHINE_REPAIR_ACTION_IDS_V1.restart,
+    title: 'Restart Happier over SSH',
+    description: 'Restart the Happier service on an enrolled Machine.',
+    approval: { result: 'required' },
+    approvalPolicy: { agentDefault: 'authority', uiConfirmation: 'direct' },
+    changesAccount: true,
+    safety: 'danger',
+    sideEffectClass: 'write',
+    mcp: true,
+    mcpToolName: 'machines_repair_restart',
+    cliPath: ['machines', 'repair', 'restart'],
+    path: '/v1/machines/repair/restart',
+    inputSchema: MachineRepairInputV1Schema,
+    outputSchema: MachineRepairEffectResultV1Schema,
+    inputHints: { description: 'Restart the Happier service on an enrolled Machine.', fields: [{ path: 'machineId', title: 'Machine', widget: 'text', required: true }] },
+  }),
+  homeDomainActionRow({
+    id: MACHINE_REPAIR_ACTION_IDS_V1.reboot,
+    title: 'Reboot the computer over SSH',
+    description: 'Reboot an enrolled Machine.',
+    approval: { result: 'required' },
+    approvalPolicy: { agentDefault: 'authority', uiConfirmation: 'direct' },
+    changesAccount: true,
+    safety: 'danger',
+    sideEffectClass: 'write',
+    mcp: true,
+    mcpToolName: 'machines_repair_reboot',
+    cliPath: ['machines', 'repair', 'reboot'],
+    path: '/v1/machines/repair/reboot',
+    inputSchema: MachineRepairInputV1Schema,
+    outputSchema: MachineRepairEffectResultV1Schema,
+    inputHints: { description: 'Reboot an enrolled Machine.', fields: [{ path: 'machineId', title: 'Machine', widget: 'text', required: true }] },
+  }),
+  homeDomainActionRow({
+    id: MACHINE_REPAIR_ACTION_IDS_V1.disable,
+    title: 'Turn off SSH repair',
+    description: 'Immediately delete the Home’s SSH repair key and prepare removal of the computer’s SSH repair access.',
+    approval: { result: 'required' },
+    approvalPolicy: { agentDefault: 'authority', uiConfirmation: 'direct' },
+    changesAccount: true,
+    safety: 'danger',
+    sideEffectClass: 'write',
+    mcp: true,
+    mcpToolName: 'machines_repair_disable',
+    cliPath: ['machines', 'repair', 'disable'],
+    path: '/v1/machines/repair/disable',
+    inputSchema: MachineRepairInputV1Schema,
+    outputSchema: MachineRepairDisabledV1Schema,
+    inputHints: { description: 'Immediately delete the Home’s SSH repair key and prepare removal of the computer’s SSH repair access.', fields: [{ path: 'machineId', title: 'Machine', widget: 'text', required: true }] },
   }),
   homeDomainActionRow({
     id: MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
@@ -404,7 +471,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
   {
     id: BILLING_PLAN_CHANGE_ACTION_ID_V1,
     title: 'Change billed plan',
-    description: 'Change an active Polar plan or Backup Vault subscription. This changes billing directly and can incur an immediate prorated charge.',
+    description: 'Change an active Polar plan or Backup Vault subscription. This changes billing directly and can incur an immediate prorated charge. Moving the same plan between monthly and yearly needs intervalChange: reviewed after the person agreed to the price; intervalChange: keep only drops a waiting move. For a plan change, carry reviewedSource (subscriptionId, planId, interval, endsAt, renews) from the Polar payer in account.plan.get when asking for approval. Use month when interval is absent. If the plan changed, read it again before asking. For a Backup Vault change, carry vaultSubscriptionId from backupVaultSubscription.subscriptionId in account.plan.get. A plan set to end renews again only with renewalShown: true; ask the person first.',
     safety: 'danger',
     sideEffectClass: 'external',
     approval: { result: 'required' },
@@ -417,12 +484,15 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     cli: { acceptsServerId: true, commands: [{ path: ['billing', 'plan', 'change'], visibility: 'canonical' }] },
     inputSchema: BillingPlanChangeInputV1Schema,
     outputSchema: BillingPlanChangeResultV1Schema,
-    inputHints: { fields: [{ path: 'offerId', title: 'New plan or Vault offer', widget: 'text', required: true }] },
+    inputHints: { fields: [
+      { path: 'offerId', title: 'New plan or Vault offer', widget: 'text', required: true },
+      { path: 'renewalShown', title: 'Renew a plan that is set to end', widget: 'boolean' },
+    ] },
   },
   {
     id: BILLING_PLAN_CANCEL_ACTION_ID_V1,
     title: 'Cancel billed plan',
-    description: 'Cancel this Account’s own web plan at the end of its paid period. The plan stays on until then and does not renew.',
+    description: 'Cancel one of this Account’s own web subscriptions at the end of its paid period. The plan stays on until then and does not renew. Read the Account plan first and pass the subscriptionId it shows.',
     safety: 'danger',
     sideEffectClass: 'external',
     approval: { result: 'required' },
@@ -433,9 +503,9 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     surfaces: { ui: true, agent: true, mcp: true, cli: true, voice: false, rpc: false, api: false },
     bindings: { mcpToolName: 'billing_plan_cancel' },
     cli: { acceptsServerId: true, commands: [{ path: ['billing', 'plan', 'cancel'], visibility: 'canonical' }] },
-    inputSchema: EmptyObjectSchema,
+    inputSchema: BillingPlanCancelInputV1Schema,
     outputSchema: BillingPlanCancelResultV1Schema,
-    inputHints: { title: 'Cancel billed plan', fields: [] },
+    inputHints: { title: 'Cancel billed plan', fields: [{ path: 'subscriptionId', title: 'Subscription', widget: 'text', required: true }] },
   },
   {
     id: BILLING_MANAGE_OPEN_ACTION_ID_V1,
@@ -455,7 +525,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     inputHints: {
       description: 'Open the billing portal on this device. The provider asks for an email code.',
       title: 'Manage billing',
-      fields: [{ path: 'target', title: 'Target', widget: 'text' }],
+      fields: [{ path: 'target', title: 'Target', description: 'Choose app_store, play, or polar. Omit to use the Account’s default.', widget: 'text' }],
     },
   },
   {
@@ -521,39 +591,39 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
       fields: [{ path: 'code', title: 'Supporter code', widget: 'secret' }],
     },
   },
-  {
-    id: 'supporter.profile.get',
+  homeDomainActionRow({
+    id: SUPPORTER_PROFILE_GET_ACTION_ID_V1,
     title: 'Get supporter profile',
     description: 'Read the Supporter profile, including the public name, any saved legacy link and the issue label.',
     safety: 'safe',
     sideEffectClass: 'read',
     approval: { result: 'none' },
-    placements: [],
-    executionPlacement: 'client',
-    requiredAuthority: 'account_automation',
-    surfaces: { ...UI_SURFACES, agent: true, mcp: true, cli: true },
-    bindings: { mcpToolName: 'supporter_profile_get' },
-    cli: { acceptsServerId: true, commands: [{ path: ['supporter', 'profile', 'get'], visibility: 'canonical' }] },
-    outputSchema: SupporterProfileUpdateInputSchema,
+    mcpToolName: 'supporter_profile_get',
+    cliPath: ['supporter', 'profile', 'get'],
+    cliUsesActiveHome: true,
+    api: false,
+    method: 'GET',
+    path: SUPPORTER_PROFILE_PATH_V1,
+    outputSchema: SupporterProfileActionInputV1Schema,
     inputSchema: EmptyObjectSchema,
     inputHints: { title: 'Get supporter profile', fields: [] },
-  },
-  {
-    id: 'supporter.profile.update',
+  }),
+  homeDomainActionRow({
+    id: SUPPORTER_PROFILE_UPDATE_ACTION_ID_V1,
     title: 'Update supporter profile',
     description: 'Update the name shown on the Supporter wall and in Credits, or change the issue label. Set the name or saved legacy link to null to withdraw it. Agents ask for approval by default.',
     safety: 'safe',
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: true,
     approval: { result: 'required' },
     approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['agent', 'mcp'], uiConfirmation: 'direct' },
-    placements: [],
-    executionPlacement: 'client',
-    requiredAuthority: 'account_automation',
-    surfaces: { ...UI_SURFACES, agent: true, mcp: true, cli: true },
-    bindings: { mcpToolName: 'supporter_profile_update' },
-    cli: { acceptsServerId: true, commands: [{ path: ['supporter', 'profile', 'update'], visibility: 'canonical' }] },
-    outputSchema: AcknowledgedSchema,
-    inputSchema: SupporterProfileUpdateInputSchema,
+    mcpToolName: 'supporter_profile_update',
+    cliPath: ['supporter', 'profile', 'update'],
+    cliUsesActiveHome: true,
+    api: false,
+    method: 'PATCH',
+    path: SUPPORTER_PROFILE_PATH_V1,
+    outputSchema: SupporterProfileUpdateResultV1Schema,
+    inputSchema: SupporterProfileActionInputV1Schema,
     inputHints: {
       title: 'Update supporter profile',
       fields: [
@@ -562,25 +632,25 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
         { path: 'label', title: 'Supporter issue label', widget: 'boolean' },
       ],
     },
-  },
-  {
-    id: 'supporter.credits.list',
+  }),
+  homeDomainActionRow({
+    id: SUPPORTER_CREDITS_LIST_ACTION_ID_V1,
     title: 'List supporter credits',
     description: 'List the public supporter credits.',
     safety: 'safe',
     sideEffectClass: 'read',
     returnsContent: 'none',
     approval: { result: 'none' },
-    placements: [],
-    executionPlacement: 'client',
-    requiredAuthority: 'account_automation',
-    surfaces: { ...UI_SURFACES, agent: true, mcp: true, cli: true },
-    bindings: { mcpToolName: 'supporter_credits_list' },
-    cli: { acceptsServerId: true, commands: [{ path: ['supporter', 'credits', 'list'], visibility: 'canonical' }] },
+    mcpToolName: 'supporter_credits_list',
+    cliPath: ['supporter', 'credits', 'list'],
+    cliUsesActiveHome: true,
+    api: false,
+    method: 'GET',
+    path: SUPPORTER_CREDITS_PATH_V1,
     outputSchema: SupporterCreditsResultV1Schema,
     inputSchema: EmptyObjectSchema,
     inputHints: { title: 'List supporter credits', fields: [] },
-  },
+  }),
   homeDomainActionRow({
     id: SUPPORTER_RING_SET_ACTION_ID_V1,
     title: 'Show supporter ring',

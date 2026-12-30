@@ -1,4 +1,7 @@
-import { createExternalSessionNonTranscriptDiagnostic } from '@happier-dev/plugin-sdk/sessions/external';
+import {
+  createExternalSessionNonTranscriptDiagnostic,
+  fitAgentExternalSessionsTranscriptPage,
+} from '@happier-dev/plugin-sdk/sessions/external';
 import type {
   AgentExternalSessionTranscriptItem,
   AgentExternalSessionsManagedEndpointRead,
@@ -222,7 +225,7 @@ export async function readAfterOpenCodeTranscript(params: Readonly<{
     // A subIndex > 0 anchors INSIDE the exact native message: resume at that
     // semantic item; the legacy whole-message anchor resumes after it.
     const resumeSubIndex = Math.max(0, Math.trunc(decoded.subIndex ?? 0));
-    if (decoded.messageId !== null && anchorIndex === -1) {
+    if (decoded.messageId === null ? latest.nextCursor !== null : anchorIndex === -1) {
       return gap();
     }
     if (anchorIndex >= rawMessages.length) return { outcome: 'already_current' };
@@ -234,7 +237,7 @@ export async function readAfterOpenCodeTranscript(params: Readonly<{
 
     const knownNonTranscriptPositions: number[] = [];
     const unsupportedPositions: number[] = [];
-    const page = readOpenCodeTranscriptForwardWindow<AgentExternalSessionTranscriptItem>({
+    const page = readOpenCodeTranscriptForwardWindow({
       messages: rawMessages,
       startIndex,
       ...(resumeSubIndex > 0 ? { startSubIndex: resumeSubIndex } : {}),
@@ -247,10 +250,19 @@ export async function readAfterOpenCodeTranscript(params: Readonly<{
         } else if (projection.disposition === 'unsupported') {
           unsupportedPositions.push(index);
         }
-        return projection.items;
+        return projection.items.map((item, position) => ({
+          item, index, subIndex: position + 1 < projection.items.length ? position + 1 : 0,
+        }));
       },
-      measureItemBytes: measureOpenCodeTranscriptItemBytes,
+      measureItemBytes: ({ item }) => measureOpenCodeTranscriptItemBytes(item),
     });
+    const diagnosticsThrough = (index: number) => {
+      const known = knownNonTranscriptPositions.filter((position) => position <= index);
+      return [
+        ...(known.length > 0 ? [createExternalSessionNonTranscriptDiagnostic(known)] : []),
+        ...unsupportedOpenCodeRecordDiagnostics(unsupportedPositions.filter((position) => position <= index)),
+      ];
+    };
     const newestReadMessageId = readOpenCodeMessageId(rawMessages.at(page.nextIndex - 1))
       ?? decoded.messageId;
     // A mid-message stop anchors inside the exact native message that still
@@ -284,31 +296,36 @@ export async function readAfterOpenCodeTranscript(params: Readonly<{
         nextCursor,
         boundary: newestReadMessageId ?? `index:${page.nextIndex}`,
         hasMore: page.truncated,
-        diagnostics: [
-          ...(knownNonTranscriptPositions.length > 0
-            ? [createExternalSessionNonTranscriptDiagnostic(knownNonTranscriptPositions)]
-            : []),
-          ...unsupportedOpenCodeRecordDiagnostics(unsupportedPositions),
-        ],
+        diagnostics: diagnosticsThrough(rawMessages.length - 1),
       };
     }
-    return {
-      outcome: 'advanced',
-      items: page.items,
-      nextCursor,
-      boundary: page.items.at(-1)!.id,
-      hasMore: page.truncated,
-      ...(knownNonTranscriptPositions.length > 0 || unsupportedPositions.length > 0
-        ? {
-            diagnostics: [
-              ...(knownNonTranscriptPositions.length > 0
-                ? [createExternalSessionNonTranscriptDiagnostic(knownNonTranscriptPositions)]
-                : []),
-              ...unsupportedOpenCodeRecordDiagnostics(unsupportedPositions),
-            ],
-          }
-        : {}),
+    const build = (start: number, end: number): OpenCodeExternalReadAfterOutcome => {
+      const last = page.items[end - 1]!;
+      const trimmed = end < page.items.length;
+      const diagnostics = diagnosticsThrough(trimmed ? last.index : rawMessages.length - 1);
+      return {
+        outcome: 'advanced',
+        items: page.items.slice(start, end).map(({ item }) => item),
+        nextCursor: trimmed ? encodeOpenCodeExternalAfterCursor({
+          v: 3,
+          kind: 'opencodeAfter',
+          messageId: readOpenCodeMessageId(rawMessages[last.index]),
+          sessionCreatedAtMs,
+          subIndex: last.subIndex,
+        }) : nextCursor,
+        boundary: last.item.id,
+        hasMore: trimmed || page.truncated,
+        ...(diagnostics.length ? { diagnostics } : {}),
+      };
     };
+    // Keep an oversized item visible to the contribution's typed overflow check.
+    return await fitAgentExternalSessionsTranscriptPage({
+      start: 0,
+      end: page.items.length,
+      direction: 'newer',
+      maxSerializedBytes: params.maxBytes,
+      build,
+    }) ?? build(0, 1);
   } finally {
     await client.dispose().catch(() => {});
   }

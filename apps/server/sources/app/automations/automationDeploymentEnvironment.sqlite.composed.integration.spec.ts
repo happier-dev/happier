@@ -58,6 +58,39 @@ describe('Environment-owned Automation controller assignment', () => {
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
 
+    it('rejects cloud target fields in an ordinary Automation PATCH without changing its definition', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
+            ...publishedMachine, installationId: crypto.randomUUID(), active: false } });
+        const automationId = crypto.randomUUID();
+        const executionRecipe = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/workspace/app', prompt: 'Check' });
+        await createAutomation({ accountId: owner.id, input: AutomationDefinitionCreateRequestSchema.parse({
+            automationId, name: 'Ordinary Workflow', enabled: true, triggers: [],
+            assignments: [{ machineId: machine.id }], executionRecipe,
+        }) });
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const url = `/v3/automations/${automationId}`;
+            const headers = { 'x-test-user-id': owner.id };
+            const before = await app.inject({ method: 'GET', url, headers });
+            expect(before.statusCode, before.body).toBe(200);
+            for (const target of [
+                { cloudGrowth: { siteId: 'site', jobKind: 'seo_crawl', baseUrl: 'https://example.test' } },
+                { cloudDataView: { dataViewId: 'view', revision: 1 } },
+            ]) {
+                const patched = await app.inject({ method: 'PATCH', url, headers, payload: { expectedTemplateVersion: 1, ...target } });
+                expect(patched.statusCode, patched.body).toBe(400);
+            }
+            const after = await app.inject({ method: 'GET', url, headers });
+            expect(after.json()).toEqual(before.json());
+            const reconciled = await app.inject({ method: 'PUT', url, headers, payload: {
+                expectedTemplateVersion: 1, name: 'Renamed Workflow', description: null, enabled: true,
+                assignments: [{ machineId: machine.id }], triggers: [], removedTriggers: [],
+            } });
+            expect(reconciled.statusCode, reconciled.body).toBe(200);
+            expect(reconciled.json()).toMatchObject({ name: 'Renamed Workflow' });
+        });
+    });
+
     it('round-trips owner-qualified preview roles and keeps saved role and Environment immutable', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -272,11 +305,55 @@ describe('Environment-owned Automation controller assignment', () => {
             }
             for (const accountId of [outsider.id, member.id]) expect(await save(watch(), accountId)).toMatchObject({ status: 400, saved: null });
 
-            expect(await save(watch())).toMatchObject({ status: 200, saved: { accountId: requester.id,
+            const retained = watch();
+            expect(await save(retained)).toMatchObject({ status: 200, saved: { accountId: requester.id,
                 deploymentEnvironmentId: f.environment.environmentId, triggers: [{ watcherMachineId: f.controller.id }] } });
 
-            await db.machineGrant.deleteMany({ where: { machineId: f.controller.id, teamId: f.teamId } });
-            expect(await save(watch())).toMatchObject({ status: 400, body: { error: 'event_watcher_not_owned' }, saved: null });
+            const authorHeaders = { 'x-test-user-id': requester.id };
+            const detailUrl = `/v3/automations/${retained.automationId}`;
+            const detail = async () => {
+                const response = await app.inject({ method: 'GET', url: detailUrl, headers: authorHeaders });
+                expect(response.statusCode, response.body).toBe(200);
+                return AutomationDefinitionDetailSchema.parse(response.json());
+            };
+            expect((await detail()).triggers[0]).not.toHaveProperty('sourceSetupRequired');
+            await db.machine.update({ where: { id: f.controller.id }, data: { active: false } });
+            await db.machineGrant.create({ data: { machineId: f.replacement.id, principalKind: 'team',
+                teamId: f.teamId, accessLevel: 'admin', createdByAccountId: f.owner.id } });
+            const moved = await inTx(tx => setDeploymentEnvironmentControllerInTx(tx, f.owner.id, { serverId,
+                environmentId: f.environment.environmentId, expectedRevision: f.environment.revision,
+                controllerMachineId: f.replacement.id }));
+            expect(moved).toMatchObject({ ok: true });
+
+            const { triggerId } = retained.triggers[0]!;
+            const movedDetail = await detail();
+            expect(movedDetail.triggers).toMatchObject([{ id: triggerId, sourceSetupRequired: 'deploymentControllerChanged',
+                observation: { watcher: { machineId: f.controller.id } } }]);
+            const list = await app.inject({ method: 'POST', url: '/v3/automations/query', headers: authorHeaders, payload: {} });
+            expect(list.statusCode, list.body).toBe(200);
+            expect(AutomationDefinitionListResponseSchema.parse(list.json()).automations).toEqual(expect.arrayContaining([
+                expect.objectContaining({ id: retained.automationId, triggers: [
+                    expect.objectContaining({ id: triggerId, sourceSetupRequired: 'deploymentControllerChanged' }),
+                ] }),
+            ]));
+
+            const { enabled, ...replacementTrigger } = watch({ machineId: f.replacement.id }).triggers[0]!.trigger;
+            const editPayload = { triggerId, expectedRevision: movedDetail.triggers[0]!.revision,
+                enabled, trigger: replacementTrigger };
+            const denied = await app.inject({ method: 'PATCH', url: `${detailUrl}/triggers`,
+                headers: { 'x-test-user-id': f.owner.id }, payload: editPayload });
+            expect(denied.statusCode, denied.body).toBe(404);
+            const saved = await app.inject({ method: 'PATCH', url: `${detailUrl}/triggers`,
+                headers: authorHeaders, payload: editPayload });
+            expect(saved.statusCode, saved.body).toBe(200);
+            const rebound = (await detail()).triggers[0];
+            expect(rebound).toMatchObject({ id: triggerId, observation: { watcher: { machineId: f.replacement.id } } });
+            expect(rebound).not.toHaveProperty('sourceSetupRequired');
+
+            await db.machineGrant.deleteMany({ where: { machineId: f.replacement.id, teamId: f.teamId } });
+            const noGrant = watch({ machineId: f.replacement.id });
+            expect(await save({ ...noGrant, assignments: [{ machineId: f.replacement.id }] }))
+                .toMatchObject({ status: 400, body: { error: 'event_watcher_not_owned' }, saved: null });
         });
     });
 
@@ -1035,6 +1112,18 @@ describe('Environment-owned Automation controller assignment', () => {
                 headers: { 'x-test-user-id': member.id }, payload: { triggerId: check.triggerId, expectedRevision: check.triggerRevision } });
             expect(removed.statusCode, removed.body).toBe(404);
             expect(status(await list(f.owner.id))).toBeDefined();
+            const moved = await inTx(tx => setDeploymentEnvironmentControllerInTx(tx, f.owner.id, { serverId,
+                environmentId: f.environment.environmentId, expectedRevision: f.environment.revision,
+                controllerMachineId: f.replacement.id }));
+            expect(moved).toMatchObject({ ok: true });
+            const movedSummary = { kind: 'pluginEvent', sourceSetupRequired: 'deploymentControllerChanged' };
+            expect(status(await list(member.id))).toMatchObject({ summary: movedSummary, setUpBy: { accountId: f.owner.id } });
+            expect(status(await list(member.id))).not.toHaveProperty('sourceStatus');
+            const agent = await actionsFor(member.id).list({ subject }, { surface: 'agent', authority: 'account_automation' });
+            expect(agent.attached).toEqual(expect.arrayContaining([
+                expect.objectContaining({ triggerId: check.triggerId, summary: expect.objectContaining(movedSummary),
+                    setUpBy: expect.objectContaining({ accountId: f.owner.id }) }),
+            ]));
             expect((await list(outsider.id)).attached).toEqual([]);
         });
     });

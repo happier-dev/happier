@@ -4,6 +4,7 @@ import type { WorkspaceWorkerPreferenceV1 } from '@happier-dev/protocol/workspac
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { t } from '@/text';
+import type { WorkspaceWorkerPreferenceEdit } from './WorkspaceWorkerSettings';
 
 /**
  * "Allow explicit ad-hoc commands" (plan 30 copy): the one checkout setting agents have. Workers
@@ -15,7 +16,7 @@ export function WorkspaceAdHocCommandsItem(
     testID: string;
     preference: WorkspaceWorkerPreferenceV1 | null;
     disabled: boolean;
-    onSave: (next: WorkspaceWorkerPreferenceV1) => void;
+    onSave: (apply: WorkspaceWorkerPreferenceEdit) => void;
   }>,
 ) {
   const { preference } = props;
@@ -34,7 +35,7 @@ export function WorkspaceAdHocCommandsItem(
           disabled={disabled}
           accessibilityLabel={t('projectWorkers.adHoc')}
           onValueChange={(allowAdHoc) => {
-            if (preference) props.onSave({ ...preference, allowAdHoc });
+            if (preference) props.onSave(current => ({ ...current, allowAdHoc }));
           }}
         />
       }

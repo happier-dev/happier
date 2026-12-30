@@ -3,15 +3,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { startPairingForHome } from '@/auth/pairing/startPairingForHome';
+import { parseHomeQrInviteDeepLink } from '@/auth/pairing/pairingUrl';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
-import { refreshAuthenticatedServerFeaturesSnapshot, resetServerFeaturesClientForTests, verifyHomeEndpointIdentity } from '@/sync/api/capabilities/serverFeaturesClient';
+import { getServerFeaturesSnapshot, refreshAuthenticatedServerFeaturesSnapshot, resetServerFeaturesClientForTests, verifyHomeEndpointIdentity } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resetServerReachabilitySupervisors } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
+import { resolveServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import {
     adoptHomeProfile, getSavedHomeConnectionAddress, getServerProfileById, reconcileServerProfileHomeConnectionDescriptor,
-    removeServerProfile, resetServerProfilesRuntimeForTests,
+    removeServerProfile, resetServerProfilesRuntimeForTests, setActiveServerId,
 } from './serverProfiles';
 
 installTokenStorageWebPlatformMocks();
@@ -24,6 +28,7 @@ const KEPT = 'https://home.lan.example.test';
 const credentials = { token: createAccountTokenForTests('moving-account') };
 
 const LOCAL = 'http://localhost:3005';
+const PRIVATE = 'http://home.local:3005';
 const descriptorAt = (address: string, revision: number, canonicalServerUrl = address): HomeConnectionDescriptorV1 => ({
     v: 1, homeServerIdentityId: IDENTITY, canonicalServerUrl, revision, endpoints: [{ kind: 'https', url: address }] });
 
@@ -72,11 +77,14 @@ beforeEach(async () => {
         if (url.pathname.startsWith('/v1/features')) {
             const etag = `"${home}-${announced.revision}"`;
             if (headers.get('if-none-match') === etag) return new Response(null, { status: 304, headers: { etag } });
+            const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: home }, server: { canonicalServerUrl: announced.canonicalServerUrl } } });
+            tryWriteServerEnabledBitInPlace(features, 'auth.pairing.boundQrV2', true);
             return Response.json({
-                ...createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: home }, server: { canonicalServerUrl: announced.canonicalServerUrl } } }),
-                homeConnectionDescriptor: { ...announced, homeServerIdentityId: home },
+                ...features, homeConnectionDescriptor: { ...announced, homeServerIdentityId: home },
             }, { headers: { etag } });
         }
+        if (url.pathname === '/v1/auth/pairing/start') return Response.json({ pairId: 'proxy-home-pair', expiresAt: new Date(Date.now() + 60_000).toISOString() });
+        if (url.pathname === '/v1/auth/pairing/consume') return Response.json({ success: true });
         if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
         return Response.json({ error: 'refused' }, { status: 400 });
     });
@@ -90,6 +98,90 @@ afterEach(async () => {
 });
 
 describe('a Home that announces another address', () => {
+    it('saves and refreshes the exact record behind an HTTPS proxy, then makes an invite over that proxy', async () => {
+        await removeServerProfile(getServerProfileById(IDENTITY)!.id);
+        const profile = await adoptHomeProfile({ descriptor: { serverUrl: BEFORE, homeServerIdentityId: IDENTITY }, source: 'manual' });
+        await setActiveServerId(profile.id);
+        await TokenStorage.removeCredentialsForServerUrl(BEFORE, { serverId: IDENTITY });
+        announced = { ...descriptorAt(PRIVATE, 1), endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }] };
+        answering[PRIVATE] = IDENTITY;
+
+        expect(await getServerFeaturesSnapshot({ serverId: IDENTITY, force: true })).toMatchObject({ status: 'ready' });
+        expect(getServerProfileById(IDENTITY)?.homeConnectionDescriptor).toBeUndefined();
+        expect(signedInAt()).toEqual([]);
+        await TokenStorage.setCredentialsForServerUrl(BEFORE, { serverId: IDENTITY }, credentials);
+        expect(await connect()).toMatchObject({ status: 'ready' });
+        expect(getServerProfileById(IDENTITY)).toMatchObject({
+            homeConnectionDescriptor: announced,
+            addressSelection: { enteredUrl: BEFORE, canonicalServerUrl: PRIVATE, useCanonical: false },
+        });
+
+        await reload();
+        announced = { ...announced, revision: 2 };
+        const scopedTransport = await resolveServerScopedTransport({ profile: getServerProfileById(IDENTITY)!, credentials });
+        try {
+            expect(await refreshAuthenticatedServerFeaturesSnapshot({ credentials, serverId: IDENTITY, force: true, scopedTransport }))
+                .toMatchObject({ status: 'ready' });
+        } finally {
+            await scopedTransport.release();
+        }
+        expect(getServerProfileById(IDENTITY)?.homeConnectionDescriptor).toEqual(announced);
+        expect(address()).toBe(BEFORE);
+
+        const pairing = await startPairingForHome({ signal: new AbortController().signal });
+        try {
+            expect(pairing).toMatchObject({ kind: 'started' });
+            if (pairing.kind !== 'started') throw new Error('Expected an invite');
+            expect(parseHomeQrInviteDeepLink(pairing.link)?.invite).toMatchObject({
+                direction: 'trusted_home_displays', pairId: 'proxy-home-pair', home: announced,
+            });
+            expect(asked.filter(({ path }) => path === '/v1/auth/pairing/start')).toEqual([
+                { origin: BEFORE, path: '/v1/auth/pairing/start', bearer: true },
+            ]);
+        } finally {
+            if (pairing.kind === 'started') await pairing.cancel();
+        }
+        expect(signedInAt()).toEqual([BEFORE]);
+        expect(asked.some(({ origin }) => origin === PRIVATE)).toBe(false);
+    });
+
+    it('establishes an advisory-only private Home over its saved HTTPS selection', async () => {
+        await removeServerProfile(getServerProfileById(IDENTITY)!.id);
+        const advisory = descriptorAt(PRIVATE, 99);
+        const profile = await adoptHomeProfile({
+            descriptor: advisory,
+            source: 'account-directory',
+            descriptorAuthority: 'advisory',
+            addressSelection: { serverIdentityId: IDENTITY, enteredUrl: BEFORE, canonicalServerUrl: PRIVATE, useCanonical: false },
+        });
+        expect(profile.descriptorProvenance).toBe('advisory-only');
+        announced = descriptorAt(PRIVATE, 1);
+        answering[PRIVATE] = IDENTITY;
+
+        expect(await reconcileServerProfileHomeConnectionDescriptor({
+            serverUrl: BEFORE, observedServerIdentityId: IDENTITY, descriptor: announced,
+        })).toMatchObject({ kind: 'applied' });
+        expect(getServerProfileById(IDENTITY)?.descriptorProvenance).toBeUndefined();
+        expect(getServerProfileById(IDENTITY)?.homeConnectionDescriptor).toEqual(announced);
+        expect(address()).toBe(BEFORE);
+        expect(asked.some(({ origin }) => origin === PRIVATE)).toBe(false);
+    });
+
+    it('keeps an established HTTPS record against an exact announcement, a link and the Account directory', async () => {
+        const previous = getServerProfileById(IDENTITY)?.homeConnectionDescriptor;
+        announced = descriptorAt(PRIVATE, 2);
+        answering[PRIVATE] = IDENTITY;
+
+        await connect();
+        for (const source of ['qr', 'account-directory'] as const) {
+            await adoptHomeProfile({ descriptor: announced, source, descriptorAuthority: 'advisory' });
+        }
+
+        expect(getServerProfileById(IDENTITY)?.homeConnectionDescriptor).toEqual(previous);
+        expect(address()).toBe(BEFORE);
+        expect(asked.some(({ origin }) => origin === PRIVATE)).toBe(false);
+    });
+
     it('stays at the address that works while nobody answers at the announced one, also after a reload', async () => {
         announced = descriptorAt(ANNOUNCED, 2);
         await connect();
@@ -203,8 +295,8 @@ describe('a Home that announces another address', () => {
     });
 
     it('asks a changed public address too while the main address stays the same', async () => {
-        await adoptHomeProfile({ descriptor: descriptorAt(BEFORE, 2, LOCAL), source: 'manual', descriptorAuthority: 'current_connection_observation' });
-        announced = descriptorAt(ANNOUNCED, 3, LOCAL);
+        await adoptHomeProfile({ descriptor: descriptorAt(BEFORE, 2), source: 'manual', descriptorAuthority: 'current_connection_observation' });
+        announced = descriptorAt(ANNOUNCED, 3, BEFORE);
         await connect();
         await settled();
         await reload();

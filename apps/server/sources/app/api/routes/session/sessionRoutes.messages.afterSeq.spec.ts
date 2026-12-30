@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { execFile } from "node:child_process";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import type { RouteOptions } from "fastify";
 import type { Prisma } from "@prisma/client";
 import { SessionMessagesPageV1Schema } from "@happier-dev/protocol";
+import { EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_SERIALIZED_BYTES_V1 } from "@happier-dev/protocol/sessions/messages/sessionExternalShareableTranscriptV1";
 
 import {
     catchupFetchesInc,
@@ -25,6 +30,156 @@ describe("sessionRoutes v1 messages pagination", () => {
         txSessionTurnFindMany.mockClear();
         catchupFetchesInc.mockReset();
         catchupReturnedInc.mockReset();
+    });
+
+    it("pages a shareable transcript in both directions through the CLI wire reader", async () => {
+        const authority = {
+            v: 1, producer: "pluginSession",
+            caller: { kind: "plugin", pluginId: "com.example.channel", contributionLocalId: "channel" },
+            permission: { admittedPermissionCeiling: "read-only" },
+        };
+        const inputAdmissionReceipt = {
+            v: 1, issuer: "authenticatedAccount", actorAccountId: "u1", sessionRelationship: "owner",
+        };
+        const rows = Array.from({ length: 14 }, (_, index) => {
+            const seq = index + 1;
+            const user = seq % 2 === 1;
+            return {
+                id: `m${seq}`, seq, localId: `local-${seq}`, sidechainId: null,
+                messageRole: user ? "user" : "agent",
+                content: { t: "plain", v: {
+                    role: user ? "user" : "agent",
+                    content: { type: "text", text: `message ${seq}` },
+                    meta: user ? { happierInputAuthorityV1: authority } : { padding: "é".repeat(400_000) },
+                } },
+                inputAdmissionReceipt: user ? inputAdmissionReceipt : null,
+                createdAt: new Date(seq), updatedAt: new Date(seq),
+            };
+        });
+        const turns = rows.filter(row => row.messageRole === "agent").map(({ seq }) => ({
+            turnId: `turn-${seq}`, status: "completed", startedAt: BigInt(seq - 1), updatedAt: BigInt(seq),
+            terminalAt: BigInt(seq), lastRuntimeIssueJson: null, rollbackState: null,
+            transcriptAnchorProjectionVersion: 1, transcriptAnchorMinSeq: seq - 1, transcriptAnchorMaxSeq: seq,
+            transcriptAnchorsJson: JSON.stringify({
+                startUserMessageSeq: seq - 1, userMessageSeqs: [seq - 1],
+                startSeqInclusive: seq - 1, endSeqInclusive: seq, finalAssistantMessageSeq: seq,
+            }),
+        }));
+        sessionMessageFindMany.mockImplementation(async ({ where, take, orderBy }: Prisma.SessionMessageFindManyArgs) => {
+            const seq = typeof where?.seq === "object" ? where.seq : undefined;
+            const wanted = Array.isArray(seq?.in) ? seq.in : null;
+            const eligible = rows.filter(row => (!wanted || wanted.includes(row.seq))
+                && (typeof seq?.gt !== "number" || row.seq > seq.gt)
+                && (typeof seq?.lt !== "number" || row.seq < seq.lt));
+            if (!Array.isArray(orderBy) && orderBy?.seq === "desc") eligible.reverse();
+            return eligible.slice(0, take);
+        });
+        txSessionTurnFindMany.mockResolvedValue(turns);
+
+        const app = createAuthenticatedTestApp();
+        registerSessionMessageRoutes(app);
+        try {
+            const origin = await app.listen({ host: "127.0.0.1", port: 0 });
+            const headers = { "x-test-user-id": "u1" };
+            const small = await app.inject({ method: "GET", headers,
+                url: "/v1/sessions/s1/messages?afterSeq=13&projection=externalShareableV1" });
+            expect(small.statusCode).toBe(200);
+            expect(small.json()).toMatchObject({ messages: [{ seq: 14 }], hasMore: false,
+                nextAfterSeq: null, externalShareableSnapshot: { referencedUserRows: [{ seq: 13 }] } });
+            const first = await app.inject({ method: "GET", headers,
+                url: "/v1/sessions/s1/messages?afterSeq=0&projection=externalShareableV1" });
+            expect(first.statusCode).toBe(200);
+            expect(Buffer.byteLength(first.body)).toBeLessThanOrEqual(EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_SERIALIZED_BYTES_V1);
+
+            const root = fileURLToPath(new URL("../../../../../../../", import.meta.url));
+            const { stdout } = await promisify(execFile)(process.execPath, [
+                "--conditions=happier-source", "--import", "./packages/cli-common/registerSourceRuntime.mjs",
+                "--input-type=module", "-e", `
+                    import { fetchEncryptedTranscriptMessagesPage } from './apps/cli/src/session/replay/fetchEncryptedTranscriptMessages.ts';
+                    import { runWithServerHttpBaseUrl } from './apps/cli/src/api/client/serverHttpBaseUrl.ts';
+                    import { projectOpenedExternalShareableTranscriptPageV1 } from './packages/protocol/src/sessions/messages/sessionExternalShareableTranscriptV1.ts';
+                    const results = [];
+                    for (const forward of [true, false]) {
+                        let cursor = forward ? 0 : undefined;
+                        const pages = [];
+                        for (let count = 0; count <= 14; count++) {
+                            const page = await runWithServerHttpBaseUrl(process.argv[1], () =>
+                                fetchEncryptedTranscriptMessagesPage({ token: 'fixture', sessionId: 's1', limit: 100,
+                                    projection: 'externalShareableV1', scope: 'main', roles: ['user', 'agent'],
+                                    resolveAuthorizationHeaders: () => ({ 'x-test-user-id': 'u1' }),
+                                    ...(forward ? { afterSeq: cursor } : { beforeSeq: cursor }),
+                                }));
+                            const open = rows => rows.map(row => ({ ...row, content: row.content.v }));
+                            const projected = await projectOpenedExternalShareableTranscriptPageV1({
+                                sessionId: 's1', cursorSeq: 0, limit: 100, upstreamHasMore: page.hasMore,
+                                publicationBlocked: page.publicationBlocked,
+                                turns: page.externalShareableSnapshot.turns,
+                                rows: open(page.messages),
+                                referencedUserRows: open(page.externalShareableSnapshot.referencedUserRows ?? []),
+                            });
+                            pages.push({ rows: page.messages.map(row => row.seq),
+                                replies: projected.items.filter(item => item.kind === 'assistantText').map(item => item.seq) });
+                            if (!page.hasMore) break;
+                            const next = forward ? page.nextAfterSeq : page.nextBeforeSeq;
+                            if (next !== page.messages.at(-1)?.seq || next === cursor) throw Error('Invalid continuation');
+                            cursor = next;
+                        }
+                        results.push(pages);
+                    }
+                    process.stdout.write(JSON.stringify(results), () => process.exit(0));
+                `, origin,
+            ], { cwd: root, timeout: 45_000, env: { ...process.env, TSX_TSCONFIG_PATH: resolve(root, "apps/cli/tsconfig.json") } });
+            const [forward, backward] = JSON.parse(stdout.trim().split("\n").at(-1)!) as {
+                rows: number[]; replies: number[];
+            }[][];
+            expect(forward!.map(page => page.rows)).toEqual([[1, 2, 3, 4], [5, 6, 7, 8, 9], [10, 11, 12], [13, 14]]);
+            expect(forward!.flatMap(page => page.replies)).toEqual([2, 4, 6, 8, 10, 12, 14]);
+            expect(backward!.map(page => page.rows)).toEqual([[14, 13, 12, 11], [10, 9, 8], [7, 6, 5, 4], [3, 2, 1]]);
+            expect(backward!.flatMap(page => [...page.replies].reverse())).toEqual([14, 12, 10, 8, 6, 4, 2]);
+        } finally { await app.close(); }
+    }, 60_000);
+
+    it("reports an oversized required shareable row as stored content unavailable", async () => {
+        sessionMessageFindMany.mockResolvedValue([{
+            id: "m1", seq: 1, localId: null, sidechainId: null, messageRole: "agent",
+            content: { t: "encrypted", c: "x".repeat(EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_SERIALIZED_BYTES_V1) },
+            createdAt: new Date(1), updatedAt: new Date(1),
+        }]);
+        const app = createAuthenticatedTestApp();
+        registerSessionMessageRoutes(app);
+        try {
+            const headers = { "x-test-user-id": "u1" };
+            const url = "/v1/sessions/s1/messages?afterSeq=0";
+            const shareable = await app.inject({ method: "GET", headers, url: url + "&projection=externalShareableV1" });
+            expect(shareable.statusCode).toBe(503);
+            expect(shareable.json()).toEqual({ error: "session_transcript_stored_content_unavailable" });
+            const ordinary = await app.inject({ method: "GET", headers, url });
+            expect(ordinary.statusCode).toBe(200);
+            expect(ordinary.json().messages.map((row: { seq: number }) => row.seq)).toEqual([1]);
+        } finally { await app.close(); }
+    });
+
+    it("keeps the existing small shareable response byte for byte", async () => {
+        sessionMessageFindMany.mockResolvedValue([{
+            id: "m1", seq: 1, localId: null, sidechainId: null, messageRole: "agent",
+            content: { t: "encrypted", c: "sealed" }, createdAt: new Date(1), updatedAt: new Date(1),
+        }]);
+        const app = createAuthenticatedTestApp();
+        registerSessionMessageRoutes(app);
+        try {
+            const result = await app.inject({ method: "GET", headers: { "x-test-user-id": "u1" },
+                url: "/v1/sessions/s1/messages?afterSeq=0&projection=externalShareableV1" });
+            expect(result.statusCode).toBe(200);
+            expect(result.body).toBe(JSON.stringify({
+                messages: [{
+                    id: "m1", seq: 1, content: { t: "encrypted", c: "sealed" }, localId: null,
+                    messageRole: "agent", createdAt: 1, updatedAt: 1, surfaceItemReference: null,
+                    messageActionReference: { v: 1, sessionId: "s1", messageId: "m1", observedRevision: "message-updated-at:1" },
+                }],
+                hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+                publicationBlocked: false, externalShareableSnapshot: { turns: [] },
+            }));
+        } finally { await app.close(); }
     });
 
     it("returns retained message-backed terminal Follow receipts without losing transcript rows", async () => {
@@ -128,16 +283,20 @@ describe("sessionRoutes v1 messages pagination", () => {
         } finally { await app.close(); }
     });
 
-    it("serves detached bytes only on an admitted exact-message read", async () => {
-        const part = { t: "plain", v: { v: 1, fields: { stdout: "fixture" }, textBlocks: [] } };
-        const row = { id: "detached-result", seq: 1, localId: "result", sidechainId: null, messageRole: "agent",
-            content: { t: "plain", v: { role: "agent" } }, toolOutputExpiredAfterDays: null,
-            createdAt: new Date(1), updatedAt: new Date(1) };
+    it("loads the detached parts for one admitted history page in one query", async () => {
+        const partFor = (id: string) => ({ t: "plain", v: { v: 1, fields: { stdout: id }, textBlocks: [] } });
+        const rows = ["first", "expired", "second", "lookahead"].map((id, i) => ({
+            id, seq: 4 - i, localId: id, sidechainId: null, messageRole: "agent",
+            content: { t: "plain", v: { role: "agent" } }, toolOutputExpiredAfterDays: id === "expired" ? 30 : null,
+            createdAt: new Date(i), updatedAt: new Date(i),
+        }));
         sessionMessageFindMany.mockImplementation(async (query: Prisma.SessionMessageFindManyArgs) => {
-            if (query.select?.toolOutputBytes) {
-                return [{ id: row.id, toolOutputBytes: new TextEncoder().encode(JSON.stringify(part.v)) }];
+            if (query.where?.toolOutputBytes) {
+                const selector = query.where.id;
+                const ids = typeof selector === "string" ? [selector] : Array.isArray(selector?.in) ? selector.in : [];
+                return ids.map(id => ({ id, toolOutputBytes: new TextEncoder().encode(JSON.stringify(partFor(id).v)) }));
             }
-            return [row];
+            return rows.filter(row => typeof query.where?.seq !== "number" || row.seq === query.where.seq);
         });
         const app = createAuthenticatedTestApp();
         registerSessionMessageRoutes(app);
@@ -147,11 +306,29 @@ describe("sessionRoutes v1 messages pagination", () => {
             const page = await app.inject({ method: "GET", url, headers });
             expect(page.json().messages[0]).not.toHaveProperty("toolOutputPart");
             expect(sessionMessageFindMany.mock.calls.some(([q]) => q.select?.toolOutputBytes)).toBe(false);
-            const broad = await app.inject({ method: "GET", url: url + "?includeToolOutput=true", headers });
-            expect(broad.statusCode).toBe(400);
-            const exact = await app.inject({ method: "GET", url: url + "?messageId=detached-result&includeToolOutput=true", headers });
+            sessionMessageFindMany.mockClear();
+            const broad = await app.inject({ method: "GET", url: url + "?limit=3&includeToolOutput=true", headers });
+            expect(broad.statusCode).toBe(200);
+            expect(broad.json()).toMatchObject({ hasMore: true, nextBeforeSeq: 2, messages: [
+                { id: "first", toolOutputPart: partFor("first"), toolOutputAvailability: { status: "available" } },
+                { id: "expired", toolOutputAvailability: { status: "expired", days: 30 } },
+                { id: "second", toolOutputPart: partFor("second"), toolOutputAvailability: { status: "available" } },
+            ] });
+            expect(broad.json().messages[1]).not.toHaveProperty("toolOutputPart");
+            const outputQueries = sessionMessageFindMany.mock.calls.map(([q]) => q).filter(q => q.where?.toolOutputBytes);
+            expect(outputQueries).toMatchObject([{
+                where: { sessionId: "s1", id: { in: ["first", "second"] }, toolOutputExpiredAfterDays: null },
+                select: { id: true, toolOutputBytes: true },
+            }]);
+            const exact = await app.inject({ method: "GET", url: url + "?messageSeq=4&includeToolOutput=true", headers });
             expect(exact.statusCode).toBe(200);
-            expect(exact.json().messages[0]).toMatchObject({ id: row.id, toolOutputPart: part });
+            expect(exact.json()).toMatchObject({ selectedMessageSeq: 4, messages: [
+                { id: "first", toolOutputPart: partFor("first") },
+            ] });
+            for (const projection of ["turns", "activity", "externalShareableV1"]) {
+                const projected = await app.inject({ method: "GET", url: url + "?projection=" + projection + "&includeToolOutput=true", headers });
+                expect(projected.statusCode).toBe(400);
+            }
         } finally { await app.close(); }
     });
 

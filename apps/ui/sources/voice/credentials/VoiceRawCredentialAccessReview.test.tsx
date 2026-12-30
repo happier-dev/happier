@@ -61,7 +61,7 @@ function httpActions(responders: Readonly<Record<string, (input: never) => unkno
       if (!respond) throw new Error(`Unexpected permission request: ${path}`);
       // HTTP fixture dispatch is untyped; the real executor validates both wire sides.
       const response: unknown = await Reflect.apply(respond, undefined, [JSON.parse(String(init?.body))]);
-      return Response.json(response);
+      return response instanceof Response ? response : Response.json(response);
     },
   }) });
 }
@@ -403,8 +403,9 @@ describe('VoiceRawCredentialAccessReview', () => {
     expect(actions.revoke).not.toHaveBeenCalled();
   });
 
-  it('revokes the active Account subject grant supplied by the shared owner', async () => {
+  it('keeps the active Account subject grant retryable after a revoke refusal', async () => {
     const listed = createDeferred<void>();
+    const refused = createDeferred<void>();
     const revoked = createDeferred<void>();
     const client = {
       inspect: vi.fn(async () => ({ ok: true as const, authorization, review })),
@@ -415,16 +416,24 @@ describe('VoiceRawCredentialAccessReview', () => {
       list: vi.fn(async () => { listed.resolve(); return {
         grants: [
           { ...grant, id: 'grant-other-machine', authoritySource: otherMachine },
-          grant,
         ],
         pendingRequests: [],
       }; }),
       request: vi.fn(),
       grant: vi.fn(),
-      revoke: vi.fn(async () => { revoked.resolve(); return { grant: { ...grant, status: 'revoked' as const, revokedAt: 3 } }; }),
+      revoke: vi.fn(async (_input: { grantId: string }) => {
+        revoked.resolve();
+        return Response.json({ grant: { ...grant, id: 'grant-other-machine', authoritySource: otherMachine,
+          status: 'revoked', revokedAt: 3 } });
+      }).mockImplementationOnce(async () => {
+        refused.resolve();
+        return Response.json({ error: 'present_user_required' }, { status: 403 });
+      }),
       dismissRequest: vi.fn(),
     };
     const { VoiceRawCredentialAccessReview } = await import('./VoiceRawCredentialAccessReview');
+    const { Modal } = await import('@/modal');
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
     const screen = await renderScreen(
       <VoiceRawCredentialAccessReview
         contribution={contribution}
@@ -435,13 +444,23 @@ describe('VoiceRawCredentialAccessReview', () => {
       />,
     );
 
-    await act(async () => { await listed.promise; });
-    await waitForTestEvent(screen.subscribe, () => expect(screen.tree.findAll(node => node.props.testID === 'raw-access' && typeof node.props.title === 'string')[0]?.props.detail).toBe(t('common.applied')));
-    await act(async () => {
-      screen.tree.findByTestId('raw-access')?.props.onPress();
-    });
-    await act(async () => { await revoked.promise; });
-    expect(actions.revoke).toHaveBeenCalledWith({ grantId: 'grant-other-machine' });
+    const item = () => screen.tree.findAll(node => node.props.testID === 'raw-access' && typeof node.props.title === 'string')[0]?.props;
+    try {
+      await act(async () => { await listed.promise; });
+      await waitForTestEvent(screen.subscribe, () => expect(item()?.detail).toBe(t('common.applied')));
+      await act(async () => {
+        item()?.onPress();
+        await refused.promise;
+      });
+      expect(item()).toMatchObject({ detail: t('common.applied'), loading: false, disabled: false });
+      expect(alert).toHaveBeenCalledWith(t('common.error'), t('settingsActions.reasons.presentUserRequired'));
+      await act(async () => {
+        item()?.onPress();
+        await revoked.promise;
+      });
+      expect(actions.revoke.mock.calls).toEqual([[{ grantId: 'grant-other-machine' }], [{ grantId: 'grant-other-machine' }]]);
+      expect(item()).toMatchObject({ detail: t('settingsVoice.externalCredentials.reviewRequired'), loading: false, disabled: false });
+    } finally { alert.mockRestore(); }
   });
 
   it('re-inspects before deciding a captured request when account settings switch', async () => {

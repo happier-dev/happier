@@ -28,8 +28,6 @@ function pagesDeploymentState(value: Record<string, unknown>): DeploymentTargetR
   }
 }
 
-const MAX_PAGES_PREVIEW_SEARCH_PAGES = 20;
-
 function projectPagesPreviewMatch(matches: readonly Record<string, unknown>[]): DeploymentTargetFindPreviewMatchV1 {
   if (matches.length !== 1) return { v: 1, kind: 'unmatched' };
   const match = matches[0];
@@ -105,15 +103,13 @@ export async function findPagesPreviewDeployment(input: PagesFindPreviewInput, c
     const currentPage = reply.resultInfo.page;
     const totalPages = reply.resultInfo.total_pages;
     if (currentPage === undefined && totalPages === undefined) break;
-    if (typeof currentPage !== 'number' || !Number.isSafeInteger(currentPage) || currentPage < 1
+    if (typeof currentPage !== 'number' || currentPage !== page
       || typeof totalPages !== 'number' || !Number.isSafeInteger(totalPages) || totalPages < 0) {
       failedClosed = true;
       break;
     }
     if (currentPage >= totalPages || reply.value.length === 0) break;
-    const nextPage = currentPage + 1;
-    if (nextPage <= page || page >= MAX_PAGES_PREVIEW_SEARCH_PAGES) { failedClosed = true; break; }
-    page = nextPage;
+    page = currentPage + 1;
   }
 
   if (!isBatch) {

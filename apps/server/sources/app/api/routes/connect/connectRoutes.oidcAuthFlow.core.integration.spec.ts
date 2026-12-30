@@ -1,4 +1,7 @@
 import { signExternalOAuthFinalize } from "./testkit/externalOAuthFinalizeProof";
+import { createHash } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ZodTypeProvider } from "fastify-type-provider-zod";
@@ -16,6 +19,7 @@ import { startOidcStubServer, type OidcStubServer } from "../../testkit/oidcStub
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
 
 import { deleteAccountFixtures } from "@/testkit/deleteAccountFixtures";
+import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
@@ -287,6 +291,67 @@ describe("connectRoutes (OIDC callback) external auth flow (integration)", () =>
         expect(accounts.length).toBe(0);
 
         await app.close();
+    });
+
+    it("refuses a returning plain OIDC account when the deployment provider only allows keyed signup", async () => {
+        const configPath = join(harness.baseDir, "return-providers.json");
+        await writeFile(configPath, JSON.stringify([{
+            id: "okta", type: "oidc", displayName: "Acme Okta",
+            issuer: oidcIssuer, clientId: "oidc_client", clientSecret: "oidc_secret",
+            redirectUrl: "https://api.example.test/v1/oauth/okta/callback",
+        }]));
+        harness.resetEnv({
+            AUTH_SIGNUP_PROVIDERS: "okta",
+            AUTH_PROVIDERS_CONFIG_PATH: configPath,
+            HAPPIER_WEBAPP_URL: "https://app.example.test",
+            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_PROVIDERS: "github",
+        });
+        const keyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+        const account = await db.account.create({ data: {
+            encryptionMode: "plain",
+            publicKey: privacyKit.encodeHex(new Uint8Array(keyPair.publicKey)),
+        } });
+        await db.accountIdentity.create({ data: {
+            accountId: account.id, provider: "okta", providerUserId: "user_1", profile: {},
+        } });
+
+        const app = trackApp(Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>());
+        enableSchemaValidation(app);
+        enableAuthentication(app);
+        connectRoutes(app);
+        await app.ready();
+        const proof = "return-proof";
+        const proofHash = createHash("sha256").update(proof).digest("hex");
+        const paramsPath = `/v1/auth/external/okta/params?proofHash=${proofHash}`;
+        const keylessStart = await app.inject(`${paramsPath}&mode=keyless`);
+        expect(keylessStart.statusCode).toBe(403);
+        expect(keylessStart.json()).toEqual({ error: "keyless-disabled" });
+
+        const start = await app.inject(paramsPath);
+        expect(start.statusCode).toBe(200);
+        const authorize = await fetch(start.json().url, { redirect: "manual" });
+        expect(authorize.status).toBe(302);
+        const callback = new URL(authorize.headers.get("location")!);
+        const response = await app.inject(`${callback.pathname}${callback.search}`);
+        expect(response.statusCode).toBe(302);
+        const redirect = new URL(response.headers.location!);
+        expect(redirect.pathname).toBe("/oauth/okta");
+        expect(redirect.searchParams.get("accountMode")).toBe("plain");
+        expect(redirect.searchParams.get("provisioning")).toBeNull();
+        const pending = redirect.searchParams.get("pending");
+        expect(pending).toBeTruthy();
+
+        const result = await app.inject({
+            method: "POST",
+            url: "/v1/auth/external/okta/finalize-keyless",
+            payload: { pending, proof },
+        });
+        expect(result.statusCode).toBe(403);
+        expect(result.json()).toEqual({ error: "keyless-disabled" });
     });
 
     it("uses the generic OIDC callback to bind first-key step-up proof to the exact existing identity", async () => {

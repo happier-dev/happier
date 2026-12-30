@@ -1,4 +1,4 @@
-import { deploymentBackupTargetOperands } from '@happier-dev/deployments';
+import { deploymentBackupTargetOperands, type DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import * as React from 'react';
 import { View } from 'react-native';
 import { Button, ErrorState, Row, Stack, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
@@ -14,6 +14,7 @@ import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import {
     deploymentBackupAttention,
+    readCurrentDeploymentBackupInput,
     useDeploymentBackupFacts,
     useDeploymentBackupOperations,
 } from './DeploymentBackupControls';
@@ -60,18 +61,25 @@ function useReviewEnvironment(target: Pick<BackupTarget, 'environment'>, scope: 
 /** Finite, optional backup operations owned by the exact running native Environment. */
 export function DeploymentWorkbenchProductionBackup({ target, scope }: Readonly<{ target: BackupTarget; scope: DeploymentWorkbenchPresentationScope }>) {
     const unavailable = t(`${backupCopy}.unavailable`);
-    const { actions, detail, review, record, presented } = useReviewEnvironment(target, scope);
-    const configured = detail?.content?.backup;
-    const configuration = target.kind === 'deployment_service' && detail?.runtimeTargetLink?.id === target.targetLinkId
-        && detail.runtimeTargetLink.activeDeploymentId === target.deploymentId
-        && configured && 'configRevision' in configured
-        && configured.sources.some(source => source.kind === 'dump' && source.service === target.serviceId)
-        ? configured : null;
+    const { actions, detail, lifetime, review, record, presented } = useReviewEnvironment(target, scope);
+    function selectConfiguration(current: DeploymentEnvironmentReadDetailV1 | null) {
+        const configuration = current?.content?.backup;
+        return target.kind === 'deployment_service' && current?.runtimeTargetLink?.id === target.targetLinkId
+            && current.runtimeTargetLink.activeDeploymentId === target.deploymentId
+            && configuration && 'configRevision' in configuration
+            && configuration.sources.some(source => source.kind === 'dump' && source.service === target.serviceId)
+            ? configuration : null;
+    }
+    const configuration = selectConfiguration(detail);
     const input = configuration && detail ? deploymentBackupTargetOperands(detail, configuration) : null;
     const backup = useDeploymentBackupFacts(actions, input, presented, null, { includeMissedSchedules: false });
     const operations = useDeploymentBackupOperations({
         actions: detail?.environment.capabilities.manage ? actions : null,
-        configuration, detail: detail ?? null, review, onSettled: backup.reload,
+        configuration, detail: detail ?? null, lifetime, review, onSettled: backup.reload,
+        readCurrentRunInput: () => readCurrentDeploymentBackupInput(record, current => {
+            const configuration = selectConfiguration(current);
+            return configuration ? deploymentBackupTargetOperands(current, configuration) : null;
+        }),
     });
     const { lastGood } = deploymentBackupAttention(backup.facts, target.kind === 'deployment_service' ? target.serviceId : undefined);
     return <Stack gap="small">

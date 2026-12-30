@@ -7,9 +7,30 @@ import * as sessionPermissions from './v1.js';
 
 const NonemptyText = z.string().check(z.trim(), z.minLength(1));
 
-export const SessionQuestionHandlerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('person'), accountId: z.optional(sessionPermissions.SessionPermissionAccountIdV1Schema) }),
+/** The one ordinary message that gave this question away; the giver's own client makes the id before giving and posts it afterwards. */
+export const SessionQuestionHandoverMessageV1Schema = lazyZodSchema(() => z.strictObject({
+    localId: NonemptyText,
+    /** The Discussion the message goes to; absent for an ordinary Session message. */
+    discussionId: z.optional(NonemptyText),
+}));
+export type SessionQuestionHandoverMessageV1 = z.infer<typeof SessionQuestionHandoverMessageV1Schema>;
+
+const SessionQuestionHandoverV1Schema = lazyZodSchema(() => z.strictObject({
+    ...SessionQuestionHandoverMessageV1Schema.shape,
+    byAccountId: sessionPermissions.SessionPermissionAccountIdV1Schema,
+}));
+
+/** Whom a person may give a question to; the recorded giver comes from the authenticated caller. */
+export const SessionQuestionHandoverRecipientV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('person'), accountId: sessionPermissions.SessionPermissionAccountIdV1Schema }),
     z.strictObject({ kind: z.literal('session'), sessionId: NonemptyText }),
+]));
+export type SessionQuestionHandoverRecipientV1 = z.infer<typeof SessionQuestionHandoverRecipientV1Schema>;
+
+export const SessionQuestionHandlerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('person'), accountId: z.optional(sessionPermissions.SessionPermissionAccountIdV1Schema),
+        handover: z.optional(SessionQuestionHandoverV1Schema), retiredHandoverLocalId: z.optional(NonemptyText) }),
+    z.strictObject({ kind: z.literal('session'), sessionId: NonemptyText, handover: z.optional(SessionQuestionHandoverV1Schema) }),
     z.strictObject({
         kind: z.literal('automation'),
         accountId: z.optional(sessionPermissions.SessionPermissionAccountIdV1Schema),
@@ -19,12 +40,40 @@ export const SessionQuestionHandlerV1Schema = lazyZodSchema(() => z.discriminate
 ]));
 export type SessionQuestionHandlerV1 = z.infer<typeof SessionQuestionHandlerV1Schema>;
 
+export function readSessionQuestionHandoverV1(handler: SessionQuestionHandlerV1 | undefined):
+    z.infer<typeof SessionQuestionHandoverV1Schema> | undefined {
+    return handler?.kind === 'person' || handler?.kind === 'session' ? handler.handover : undefined;
+}
+
+/** The message the new giving replaces, including the last one a person took back. */
+export function readSessionQuestionHandoverPredecessorV1(handler: SessionQuestionHandlerV1 | undefined): string | undefined {
+    return readSessionQuestionHandoverV1(handler)?.localId ?? (handler?.kind === 'person' ? handler.retiredHandoverLocalId : undefined);
+}
+
+/** A manager holds a question through Follow. A question given away goes by its own message. */
+export function isSessionQuestionManagerHandlerV1(handler: SessionQuestionHandlerV1 | undefined):
+    handler is Extract<SessionQuestionHandlerV1, { kind: 'session' }> & { handover?: undefined } {
+    return handler?.kind === 'session' && !handler.handover;
+}
+
+export const SessionQuestionKindV1Schema = lazyZodSchema(() => z.enum([
+    'wording', 'pictures', 'money', 'customer_message',
+]));
+export type SessionQuestionKindV1 = z.infer<typeof SessionQuestionKindV1Schema>;
+
+export const SessionQuestionDelegationFactsV1Schema = lazyZodSchema(() => z.strictObject({
+    lasting: z.boolean(),
+    questionKind: z.catch(z.optional(SessionQuestionKindV1Schema), undefined),
+}));
+
+export type SessionQuestionDelegationFactsV1 = z.infer<typeof SessionQuestionDelegationFactsV1Schema>;
+
 export const SessionQuestionContextV1Schema = lazyZodSchema(() => z.strictObject({
+    lasting: z.boolean(),
     mode: z.enum(['wait', 'continue']),
     assumption: z.optional(NonemptyText),
     /** The agent's own recommendation, shown with the question; it never answers it. */
     recommendation: z.optional(NonemptyText),
-    lasting: z.boolean(),
     type: z.optional(z.enum(['decision', 'blocked'])),
     reason: z.optional(NonemptyText),
 }).check(z.superRefine((value, context) => {
@@ -33,6 +82,35 @@ export const SessionQuestionContextV1Schema = lazyZodSchema(() => z.strictObject
     }
 })));
 export type SessionQuestionContextV1 = z.infer<typeof SessionQuestionContextV1Schema>;
+
+export const AgentQuestionAnswerRefusalV1Schema = lazyZodSchema(() => z.enum([
+    'permission_requires_person', 'question_secret', 'question_lasting', 'question_kind_unknown', 'question_money', 'question_customer_message',
+]));
+export type AgentQuestionAnswerRefusalV1 = z.infer<typeof AgentQuestionAnswerRefusalV1Schema>;
+
+/** The hard boundaries shared by automatic answers and an explicit handover to an agent. */
+export function readAgentQuestionAnswerRefusalV1(request: Readonly<{
+    kind: 'permission' | 'user_action';
+    isSecret?: boolean;
+    questionKind?: SessionQuestionKindV1;
+    questionV1?: Pick<SessionQuestionContextV1, 'lasting'>;
+}>): AgentQuestionAnswerRefusalV1 | undefined {
+    if (request.kind === 'permission') return 'permission_requires_person';
+    if (request.isSecret) return 'question_secret';
+    if (request.questionV1?.lasting) return 'question_lasting';
+    if (!request.questionV1) return 'question_kind_unknown';
+    switch (request.questionKind) {
+        case 'wording':
+        case 'pictures':
+            return undefined;
+        case 'money':
+            return 'question_money';
+        case 'customer_message':
+            return 'question_customer_message';
+        default:
+            return 'question_kind_unknown';
+    }
+}
 // Routing and question identity remain closed beneath permissive stored reads.
 defineStoredReadProjection(SessionQuestionHandlerV1Schema, () => SessionQuestionHandlerV1Schema);
 defineStoredReadProjection(SessionQuestionContextV1Schema, () => SessionQuestionContextV1Schema);
@@ -41,6 +119,7 @@ const RaiseQuestionV1Schema = lazyZodSchema(() => z.strictObject({
     sessionId: z.optional(NonemptyText),
     mode: z.enum(['wait', 'continue']),
     type: z.enum(['decision', 'blocked']),
+    questionKind: z.optional(SessionQuestionKindV1Schema),
     assumption: z.optional(NonemptyText),
     recommendation: z.optional(NonemptyText),
     lasting: z.optional(z.boolean()),

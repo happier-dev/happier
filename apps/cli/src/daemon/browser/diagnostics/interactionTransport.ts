@@ -66,6 +66,7 @@ export type BrowserDiagnosticsInteractionContextCapture = Readonly<{
   resolvePageHandle(
     view: Readonly<{ browserSessionId: string; viewId: string }>,
   ): BrowserSidecarCdpPageHandle | null;
+  getNavigationState(view: DiagnosticView): Readonly<{ navigationGeneration: number }> | null;
   /** Session-scoped view ⇄ CDP page-handle binding lifecycle. */
   subscribeViewLifecycle(listener: BrowserSidecarViewLifecycleSubscriber): () => void;
   /** Live CDP event stream — required for the interactive element picker selection await. */
@@ -315,8 +316,7 @@ export function createBrowserDiagnosticsInteractionTransport(
     signal?: AbortSignal,
   ): Promise<unknown> {
     return contextCapture.transport.dispatchPageCommand({
-      targetId: handle.targetId,
-      ...(handle.sessionId ? { sessionId: handle.sessionId } : {}),
+      ...handle,
       method,
       ...(params ? { params } : {}),
       ...(signal ? { signal } : {}),
@@ -387,8 +387,7 @@ export function createBrowserDiagnosticsInteractionTransport(
   async function releaseTrackedObjectGroup(group: TrackedObjectGroup): Promise<void> {
     try {
       await contextCapture.transport.dispatchPageCommand({
-        targetId: group.handle.targetId,
-        ...(group.handle.sessionId ? { sessionId: group.handle.sessionId } : {}),
+        ...group.handle,
         method: 'Runtime.releaseObjectGroup',
         params: { objectGroup: group.objectGroupId },
       });
@@ -458,6 +457,9 @@ export function createBrowserDiagnosticsInteractionTransport(
       const enabled = await Promise.race([tryPageCommand(handle, 'Runtime.enable', undefined, controller.signal).then(() => ({ cancelled: false as const })), cancelled]);
       if (enabled.cancelled) return evalResult(request, 'cancelled');
       if (control?.isObservationHeld()) return evalResult(request, 'failed', { errorCode: 'collector_unavailable' });
+      if (contextCapture.getNavigationState(request)?.navigationGeneration !== request.navigationGeneration) {
+        return evalResult(request, 'failed', { errorCode: 'navigation_stale' });
+      }
       trackObjectGroup(request, handle);
       evaluationIssued = true;
       const outcome = await Promise.race([pageCommand(handle, 'Runtime.evaluate', {
@@ -655,7 +657,10 @@ export function createBrowserDiagnosticsInteractionTransport(
       let response: Record<string, unknown> | null;
       try {
         response = record(await pageCommand(handle, 'Runtime.evaluate', {
-          expression: buildBrowserElementAtPointExpression(request.point), returnByValue: true,
+          expression: buildBrowserElementAtPointExpression(
+            request.point, request.preview === true, request.includeSiblings === true,
+          ),
+          returnByValue: true,
         }));
       } catch (error) {
         if (!control?.isObservationHeld()) reportError(error, handle);

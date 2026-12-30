@@ -61,6 +61,7 @@ export function buildRemoteHostBootstrapSystemTaskSpec(params: Readonly<{
     remoteHostId: string;
     config: RemoteHostEffectiveSshConfig;
     homeTarget: ResolvedHomeTarget;
+    expectedAccountId?: string;
     shareableServerUrl: string | null;
 }>) {
     const shareableUrl = String(params.shareableServerUrl ?? '').trim();
@@ -70,6 +71,7 @@ export function buildRemoteHostBootstrapSystemTaskSpec(params: Readonly<{
         webappUrl: params.homeTarget.webappUrl,
         publicRelayUrl: shareableUrl || undefined,
         homeTarget: params.homeTarget,
+        expectedAccountId: params.expectedAccountId,
         channel: resolvePreferredPublicReleaseRingLabelForCurrentApp(),
         sshTarget: params.config.sshTarget,
         sshPort: params.config.sshPort ? String(params.config.sshPort) : '',

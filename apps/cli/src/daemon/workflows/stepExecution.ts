@@ -1,11 +1,12 @@
 import type { SessionInputAttention } from '@/session/services/sessionInputAttention';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { openSessionInputWaitDeadline } from '@/session/services/sessionInputWaitDeadline';
+import { logger } from '@/ui/logger';
 import type { StoredCredentials } from '@/persistence';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { sanitizeSessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import type { ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 export { readProjectSetupConsentHoldV1 as readWorkflowProjectSetupConsentHold } from '@happier-dev/protocol/actions/projectActionFamily';
@@ -21,6 +22,7 @@ import {
 import type { SessionMessageModelSelectionInput } from '@/session/services/resolveSessionMessageModel';
 import { containsTranscriptSecretMask } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
+import { createWorkflowRunUsageAccumulatorV1, type WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { SessionMessageReplyOutcomeV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import type { DiscussionAddressingV1 } from '@happier-dev/protocol/discussions/references';
 import { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
@@ -28,20 +30,22 @@ import {
   buildWorkflowSessionInputAdmissionV2,
 } from '@/session/services/sessionInputAdmissionIdentity';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseSchema, type ExecutionRunError } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { decodeExecutionRunResultObservation } from '@happier-dev/protocol/execution/runs/resultContract';
 import { resolveWorkflowStepResultContractV1, type WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 import { isWorkflowJsonObject } from './workflowValues';
 import { openEnrolledStepSession } from './enrolledStepSession';
 import { withWorkflowActionFailureRequestId } from './actionApproval';
+import { WORKFLOW_SESSION_QUOTA_WAIT_REASON } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { ReadSessionInputRecoveryContinuation } from '@/daemon/connectedServices/usageLimitRecovery/sessionInputUsageLimitRecovery';
 import { SESSION_REVIEW_INPUT_META_KEY, type SessionReviewInput } from '@/agent/reviews/normalize/sessionReviewAnswer';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import type { MentionRefV1, PortableComposerAttachmentV1, ExecutionRunResultContractV1, SessionInputAdmissionResultV1, SessionInputSourceAuthorityV1, SessionInputWorkflowV2 } from '@happier-dev/protocol';
 
 export type WorkflowSessionInputObservation = (
-  | Readonly<{ kind: 'pending' }>
+  | Readonly<{ kind: 'pending'; usage?: undefined }>
   | Readonly<{ kind: 'completed'; result: string; usage?: SessionInputUsageV1 }>
-  | Readonly<{ kind: 'failed'; code: string; message: string; runtimeIssueV1?: SessionRuntimeIssueV1; usage?: SessionInputUsageV1 }>
+  | Readonly<{ kind: 'failed'; code: string; message: string; partialText?: string; runtimeIssueV1?: SessionRuntimeIssueV1; usage?: SessionInputUsageV1 }>
   | Readonly<{ kind: 'cancelled'; usage?: SessionInputUsageV1 }>
   | Readonly<{ kind: 'needs_attention'; code: string; message?: string; runtimeIssueV1?: SessionRuntimeIssueV1; usage?: SessionInputUsageV1 }>
 ) & Readonly<{ replyOutcome?: SessionMessageReplyOutcomeV1 }>;
@@ -70,15 +74,29 @@ export function workflowRuntimeFailureKind(issue: SessionRuntimeIssueV1 | undefi
   return issue?.source === 'usage_limit' ? 'needs_attention' : 'failed';
 }
 
+export function isWorkflowAgentFailureTerminal(code: string | undefined): boolean {
+  return code !== 'project_requester_home_unavailable';
+}
+
+type DetachedRunError = ReturnType<typeof ExecutionRunGetResponseSchema.parse>['run']['error'];
+
+export function classifyWorkflowDetachedRunFailure(
+  turnError: DetachedRunError,
+  runError: DetachedRunError,
+): 'failed' | 'needs_attention' | 'outcome_uncertain' {
+  return isActionOutcomeUnknownErrorCodeV1(turnError?.code)
+    ? 'outcome_uncertain'
+    : workflowRuntimeFailureKind((turnError ?? runError)?.runtimeIssueV1);
+}
+
 function classifyWorkflowSessionInputFailure(
   runtimeIssueV1: SessionRuntimeIssueV1 | undefined,
   message: string,
 ): Extract<WorkflowSessionInputObservation, { kind: 'failed' | 'needs_attention' }> {
-  const providerCode = ProviderErrorCodeV1Schema.safeParse(runtimeIssueV1?.code).data;
   return {
     kind: workflowRuntimeFailureKind(runtimeIssueV1),
-    code: providerCode ?? 'session_input_failed',
-    message: providerCode ? runtimeIssueV1?.sanitizedPreview ?? message : message,
+    code: runtimeIssueV1?.code ?? 'session_input_failed',
+    message: runtimeIssueV1?.sanitizedPreview ?? message,
     ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}),
   };
 }
@@ -118,6 +136,7 @@ export function classifyWorkflowSessionInputResult(
     };
     case 'failed': return {
       ...classifyWorkflowSessionInputFailure(result.runtimeIssueV1, result.message),
+      ...(result.partialText ? { partialText: result.partialText } : {}),
       ...reply,
       ...(result.usage ? { usage: result.usage } : {}),
     };
@@ -129,13 +148,151 @@ export function classifyWorkflowSessionInputResult(
   }
 }
 
+export type ReadWorkflowSessionInputContinuation = ReadSessionInputRecoveryContinuation;
+
+export function isWorkflowSessionInputUsageLimit(observation: WorkflowSessionInputObservation): observation is
+  Extract<WorkflowSessionInputObservation, { kind: 'needs_attention' }> & { runtimeIssueV1: SessionRuntimeIssueV1 & { source: 'usage_limit' } } {
+  return observation.kind === 'needs_attention' && observation.runtimeIssueV1?.source === 'usage_limit';
+}
+
+export function workflowSessionQuotaWaitFact(issue: SessionRuntimeIssueV1) {
+  const reasonMessage = 'The Session reached its usage limit and is waiting for an account to become available.';
+  return { reason: WORKFLOW_SESSION_QUOTA_WAIT_REASON, reasonMessage,
+    runtimeIssueV1: { ...issue, sanitizedPreview: reasonMessage },
+  };
+}
+
+export function resolveWorkflowObservationDeadline(
+  current: WorkflowProgressEnvelopeV1['observationDeadline'],
+  timeoutMs: number | undefined,
+  acceptedAtMs: number | undefined,
+): WorkflowProgressEnvelopeV1['observationDeadline'] {
+  return current ?? (timeoutMs !== undefined && acceptedAtMs !== undefined
+    ? { kind: 'at', expiresAt: new Date(acceptedAtMs + timeoutMs).toISOString() }
+    : undefined);
+}
+
+/** Rejoin inputs already admitted by the local recovery owner. The Workflow's input correspondence stays fixed. */
+export async function followWorkflowSessionInputContinuation<Result extends { kind: string; usage?: SessionInputUsageV1 }>(params: Readonly<{
+  sessionId: string;
+  localId: string;
+  initial: WorkflowSessionInputObservation;
+  signal?: AbortSignal;
+  readDeadlineMs: () => number | undefined;
+  readContinuation: ReadWorkflowSessionInputContinuation;
+  observe: (localId: string) => Promise<WaitForSessionInputReplyResult>;
+  onWaiting?: (issue: SessionRuntimeIssueV1) => Promise<void>;
+  stopping?: boolean;
+  settle: (localId: string, observation: WorkflowSessionInputObservation) => Promise<Result>;
+  abort: (runningLocalId?: string) => Promise<Result>;
+  stopInput: (localId: string, failureIssue?: SessionRuntimeIssueV1) => Promise<void>;
+  shouldStopOnAbort: () => boolean;
+  ended: (reason: string, message?: string) => Result;
+  unavailable: (code: string) => Result;
+}>): Promise<Result> {
+  let { localId, initial: observed } = params;
+  let earlierUsage: ReturnType<typeof createWorkflowRunUsageAccumulatorV1> | undefined;
+  const finish = (result: Result, usage = result.usage): Result => {
+    if (!earlierUsage) return usage ? { ...result, usage } : result;
+    earlierUsage.addReport(usage);
+    const total = earlierUsage.read();
+    return total ? { ...result, usage: total } : result;
+  };
+  const readDeadline = () => params.stopping ? undefined : params.readDeadlineMs();
+  const expired = () => {
+    const deadlineMs = readDeadline();
+    return deadlineMs !== undefined && Date.now() >= deadlineMs;
+  };
+  const stop = async (failureIssue?: SessionRuntimeIssueV1) => {
+    try {
+      await params.stopInput(localId, failureIssue);
+    } catch {
+      logger.warn('[WORKFLOW] The Session input could not be stopped');
+    }
+  };
+  const timeOut = async (failureIssue?: SessionRuntimeIssueV1) => {
+    await stop(failureIssue);
+    return finish(params.ended('workflow_step_timeout'), failureIssue ? observed.usage : undefined);
+  };
+  while (isWorkflowSessionInputUsageLimit(observed)) {
+    const issue = observed.runtimeIssueV1;
+    const abortWaiting = async () => {
+      if (params.stopping || params.shouldStopOnAbort()) await stop(issue);
+      return finish(await params.abort(), observed.usage);
+    };
+    if (params.signal?.aborted) return await abortWaiting();
+    if (expired()) return await timeOut(issue);
+    const deadlineMs = readDeadline();
+    const deadline = deadlineMs === undefined ? undefined : openSessionInputWaitDeadline(deadlineMs, params.signal);
+    let continuation: Awaited<ReturnType<ReadWorkflowSessionInputContinuation>>;
+    try {
+      const query = {
+        sessionId: params.sessionId, inputLocalId: localId,
+        signal: deadline?.signal ?? params.signal ?? new AbortController().signal,
+        failureOccurredAt: issue.occurredAt, issue,
+      };
+      continuation = await params.readContinuation(query);
+      if (continuation.kind === 'waiting') {
+        if (params.stopping || params.signal?.aborted) return await abortWaiting();
+        await params.onWaiting?.(observed.runtimeIssueV1);
+        if (!params.signal?.aborted && expired()) return await timeOut(issue);
+        continuation = await params.readContinuation({ ...query, waitingKnown: true });
+      }
+    } catch (error) {
+      if (params.signal?.aborted) return await abortWaiting();
+      if (deadline?.expired()) return await timeOut(issue);
+      throw error;
+    } finally {
+      deadline?.dispose();
+    }
+    if (continuation.kind !== 'continued') {
+      if (params.signal?.aborted) return await abortWaiting();
+      if (expired()) return await timeOut(issue);
+    }
+    if (continuation.kind === 'ended') {
+      return finish(params.ended(continuation.reason), observed.usage);
+    }
+    if (continuation.kind !== 'continued') break;
+    if (continuation.localId !== localId) {
+      earlierUsage ??= createWorkflowRunUsageAccumulatorV1();
+      earlierUsage.addReport(observed.usage);
+    }
+    localId = continuation.localId;
+    if (params.signal?.aborted) return finish(await params.abort(localId));
+    if (expired()) return await timeOut();
+    let next: WaitForSessionInputReplyResult;
+    try {
+      next = await params.observe(localId);
+    } catch (error) {
+      if (!params.signal?.aborted) throw error;
+      return finish(await params.abort(localId));
+    }
+    if (!next.ok) {
+      if (next.code === 'cancelled') return finish(await params.abort(localId));
+      if (next.code === 'credential_scope_denied') {
+        return finish(params.ended(next.code, 'This Workflow step does not have access to the reply after the Session switched accounts.'));
+      }
+      if (next.code === 'session_reply_timeout') return await timeOut();
+      return finish(params.unavailable(next.code));
+    }
+    observed = classifyWorkflowSessionInputResult(next.result, next.replyOutcome);
+    if (observed.kind === 'pending' && expired()) return await timeOut();
+  }
+  return finish(await params.settle(localId, observed));
+}
+
 export type WorkflowDetachedExecutionRunObservation =
   | Readonly<{ kind: 'pending' }>
-  | Readonly<{ kind: 'completed'; result: string | import('@happier-dev/protocol').JsonValue; consumedWorkflowImageCount?: number }>
+  | Readonly<{ kind: 'completed'; result: string | import('@happier-dev/protocol').JsonValue; consumedWorkflowImageCount?: number; refusalNotice?: ExecutionRunError }>
   | Readonly<{ kind: 'failed'; code: string; message?: string; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: SessionRuntimeIssueV1 }>
   | Readonly<{ kind: 'needs_attention'; code: string; message?: string; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: SessionRuntimeIssueV1 }>
   | Readonly<{ kind: 'cancelled'; code?: string }>
-  | Readonly<{ kind: 'outcome_uncertain'; code: string; failureCause?: ActionFailureCauseV1 }>;
+  | Readonly<{ kind: 'outcome_uncertain'; code: string; failureCause?: ActionFailureCauseV1;
+      uncertainPriorEffects?: WorkflowProgressEnvelopeV1['uncertainPriorEffects'] }>;
+
+export function projectWorkflowRefusedToolNotice(notice: Pick<ExecutionRunError, 'code' | 'message'> | undefined) {
+  return notice ? { reason: notice.code, reasonMessage: notice.message } : {};
+}
 
 export type WorkflowPendingExecutionRunStopObservation = Readonly<{
   kind: 'unresolved';
@@ -252,14 +409,18 @@ export async function observeWorkflowDetachedExecutionRunInput(params: Readonly<
   if (turn.state === 'failed') {
     const error = turn.error ?? response.run.error;
     const failureCause = error?.failureCause ?? error?.providerError?.failureCause;
-    if (turn.error && isActionOutcomeUnknownErrorCodeV1(turn.error.code)) {
-      return { kind: 'outcome_uncertain', code: turn.error.code, ...(failureCause ? { failureCause } : {}) };
+    const kind = classifyWorkflowDetachedRunFailure(turn.error, response.run.error);
+    if (kind === 'outcome_uncertain' && turn.error) {
+      return { kind: 'outcome_uncertain', code: turn.error.code, ...(failureCause ? { failureCause } : {}),
+        // The exact input's history may be unknown even though its process has ended.
+        ...(turn.error.runtimeIssueV1?.source === 'agent_process_exit'
+          ? { uncertainPriorEffects: { activity: 'stopped' } } : {}) };
     }
     const teamRefusal = error?.details && SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse({
       code: error.code, reason: error.details.reason,
     });
     return {
-      kind: workflowRuntimeFailureKind(error?.runtimeIssueV1),
+      kind: kind === 'needs_attention' ? 'needs_attention' : 'failed',
       code: error?.code ?? 'execution_run_input_failed',
       ...(error?.message ? { message: error.message } : {}),
       ...(error?.runtimeIssueV1 ? { runtimeIssueV1: error.runtimeIssueV1 } : {}),
@@ -273,6 +434,7 @@ export async function observeWorkflowDetachedExecutionRunInput(params: Readonly<
     return { kind: 'outcome_uncertain', code: 'execution_run_result_not_observed' };
   }
   return { kind: 'completed', result: turn.result.value,
+    ...(turn.error?.refusedTool ? { refusalNotice: turn.error } : {}),
     ...(turn.consumedWorkflowImageCount !== undefined ? { consumedWorkflowImageCount: turn.consumedWorkflowImageCount } : {}) };
 }
 
@@ -413,16 +575,20 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
   credentials: StoredCredentials;
   sessionId: string;
   localId: string;
+  originalInputLocalId?: string;
   /** Read current state for recovery without expiring the reply obligation. */
   snapshotAtMs?: number;
   deadlineMs?: number;
   timeoutAfterInputMs?: number;
+  /** Server-hosted Sessions offer their own reply wake instead of a Machine subscription. */
+  observeThroughHomeReplyWait?: boolean;
   /** Physical cancellation custody is independent of original reply publication. */
   observeReply?: boolean;
   /** Same-invocation Session target already authorized by the caller. */
   resolvedSessionTarget?: ResolvedSessionTransportTarget;
+  onResolvedSessionTarget?: (target: ResolvedSessionTransportTarget) => void;
   beforeInputObservation?: () => Promise<void>;
-  onInputMaterialized?: (acceptedAtMs: number) => Promise<void>;
+  onInputMaterialized?: (acceptedAtMs: number) => Promise<number | void>;
   onObservedWorkflowTurn?: (turnId: string) => void;
   onAttentionRequired?: (attention: SessionInputAttention) => Promise<void>;
   signal?: AbortSignal;
@@ -441,9 +607,13 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
     idOrPrefix: params.sessionId,
     localId: params.localId,
     observeReply: params.observeReply !== false,
+    ...(params.observeThroughHomeReplyWait ? { observeThroughHomeReplyWait: true,
+      ...(resolvedSessionTarget?.accountEncryptionCurrentness !== null ? { reconnectAfterHeldReply: true } : {}) } : {}),
     observation,
     ...(resolvedSessionTarget ? { resolvedSessionTarget } : {}),
-    ...(resolvedSessionTarget?.accountEncryptionCurrentness === null ? { throughSignedStart: true as const } : {}),
+    ...(resolvedSessionTarget?.accountEncryptionCurrentness === null ? { throughSignedStart: true as const,
+      ...(params.originalInputLocalId !== undefined ? { originalInputLocalId: params.originalInputLocalId } : {}) } : {}),
+    ...(params.onResolvedSessionTarget ? { onResolvedSessionTarget: params.onResolvedSessionTarget } : {}),
     ...(params.beforeInputObservation ? { beforeInputObservation: params.beforeInputObservation } : {}),
     ...(params.onInputMaterialized ? { onInputMaterialized: params.onInputMaterialized } : {}),
     ...(params.onObservedWorkflowTurn ? { onObservedWorkflowTurn: params.onObservedWorkflowTurn } : {}),

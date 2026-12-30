@@ -1,11 +1,13 @@
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import type { Message } from '@happier-dev/session-core/messages';
 
 import {
     createDeferred,
     findSidechainTranscriptRenderer,
     flushHookEffects,
+    makeToolCall,
     renderScreen,
     SIDECHAIN_TRANSCRIPT_RENDERER_AXES,
     standardCleanup,
@@ -989,7 +991,105 @@ describe('ChainTranscriptList', () => {
         expect(loadOlder).not.toHaveBeenCalled();
     });
 
-    it('does not let the rendered older edge bypass the pinned short-transcript guard', async () => {
+    it.each(['web', 'ios'] as const)('loads older at the top of a slightly overflowing transcript on %s', async (platform) => {
+        const { Platform } = await import('react-native');
+        const originalPlatform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
+        try {
+            const loadOlder = vi.fn(async () => ({ loaded: 0, hasMore: false, status: 'no_more' as const }));
+            const screen = await renderChainTranscriptList({
+                sessionId: 's1',
+                messages: [{ kind: 'agent-text', id: 'm1', localId: null, createdAt: 1, text: 'hi', isThinking: false }],
+                metadata: null,
+                interaction: { canSendMessages: true, canApprovePermissions: true },
+                loadOlder,
+            });
+            const list = getLegendList(screen);
+            const scroller = { scrollTop: 100, scrollHeight: 600, clientHeight: 500 };
+
+            function scrollTo(y: number) {
+                scroller.scrollTop = y;
+                legendState.current = { ...legendState.current, scroll: y };
+                list.props.onScroll({ nativeEvent: {
+                    contentOffset: { y },
+                    contentSize: { height: scroller.scrollHeight },
+                    layoutMeasurement: { height: scroller.clientHeight },
+                    ...(platform === 'web' ? { target: scroller } : {}),
+                } });
+            }
+
+            await act(async () => {
+                fireShellLayout(screen, 500);
+                setShellContentHeight(list, 600);
+                scrollTo(100);
+                list.props.onStartReached();
+                scrollTo(40);
+                await settleListEffects();
+            });
+            expect(loadOlder).not.toHaveBeenCalled();
+
+            await act(async () => {
+                scrollTo(0);
+                if (platform !== 'web') list.props.onStartReached();
+                await settleListEffects();
+            });
+            expect(loadOlder).toHaveBeenCalledTimes(1);
+        } finally {
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
+        }
+    });
+
+    it('loads the answer behind folded tools from a cold sidechain layout without scrolling', async () => {
+        const { Platform } = await import('react-native');
+        const originalPlatform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+        try {
+            const tools = Array.from({ length: 75 }, (_, index): Message => ({
+                kind: 'tool-call',
+                id: `tool-${index}`,
+                localId: null,
+                createdAt: index + 10,
+                tool: makeToolCall({ name: 'Other', createdAt: index + 10 }),
+                children: [],
+            }));
+            const answer: Message = {
+                kind: 'agent-text', id: 'older-answer', localId: null, createdAt: 1, text: '1. The answer', isThinking: false,
+            };
+            const page = createDeferred<ChainTranscriptLoadResult>();
+            const loadOlder = vi.fn(() => page.promise);
+            const ChainTranscriptList = createChainTestRoot(ChainContent);
+            const props = {
+                sessionId: 'side-question',
+                datasetKey: 'side-question-cold',
+                metadata: null,
+                interaction: { canSendMessages: false, canApprovePermissions: false },
+                loadOlder,
+            };
+            const screen = await renderScreen(<ChainTranscriptList {...props} messages={tools} />);
+            const list = getLegendList(screen);
+            expect(list.props.data.length).toBeLessThan(tools.length);
+            expect(screen.findByTestId('transcript-message-older-answer')).toBeNull();
+
+            await act(async () => {
+                fireShellLayout(screen, 500);
+                setShellContentHeight(list, 100);
+                await settleListEffects();
+            });
+            expect(loadOlder).toHaveBeenCalledTimes(1);
+
+            await act(async () => {
+                await screen.update(<ChainTranscriptList {...props} messages={[answer, ...tools]} />);
+                page.resolve({ loaded: 1, hasMore: false, status: 'loaded' });
+                await settleListEffects();
+            });
+            expect(screen.findByTestId('transcript-message-older-answer')).not.toBeNull();
+            expect(loadOlder).toHaveBeenCalledTimes(1);
+        } finally {
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
+        }
+    });
+
+    it('does not page from the rendered older edge before layout is measured', async () => {
                 const loadOlder = vi.fn(async () => ({ loaded: 1, hasMore: true, status: 'loaded' as const }));
 
         const screen = await renderChainTranscriptList({
@@ -1003,7 +1103,6 @@ describe('ChainTranscriptList', () => {
         const list = getLegendList(screen);
         await act(async () => {
             fireShellLayout(screen, 500);
-            setShellContentHeight(list, 400);
             list.props.onEndReached();
             await settleListEffects();
         });

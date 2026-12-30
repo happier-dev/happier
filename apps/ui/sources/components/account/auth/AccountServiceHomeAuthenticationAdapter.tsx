@@ -18,6 +18,7 @@ export function AccountServiceHomeAuthenticationAdapter(props: Readonly<{
     homeServerIdentityId: string;
     returnTo: string;
     accountEntryReturnTo?: string;
+    oauthReturnNotice?: React.ReactNode;
     onResult: (result: AccountPostAuthResult) => void | Promise<void>;
     onBack: () => void;
 }>): React.ReactElement {
@@ -58,6 +59,7 @@ export function AccountServiceHomeAuthenticationAdapter(props: Readonly<{
         verifiedServerFeatures={catalog.verifiedServerFeatures}
         returnTo={props.returnTo}
         accountContinuation={continuation}
+        oauthReturnNotice={props.oauthReturnNotice}
         signal={props.input.signal}
         onAuthenticated={async (authenticatedHome) => {
             await props.onResult(await resumeAccountServicePostAuth(props.input, props.previous, authenticatedHome));

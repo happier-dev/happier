@@ -334,6 +334,28 @@ describe('machine resources subscription owner', () => {
     },
   );
 
+  it('recovers the only viewer after the relay and the first finite sample fail', async () => {
+    const h = harness();
+    const open = vi.fn(async () => ({ kind: 'closed' as const, reasonCode: 'live_stream_relay_start_failed' }));
+    h.snapshotClient.mockResolvedValueOnce({ ok: true, value: {
+      state: 'unavailable', reason: 'reader_failed', sample: null,
+      series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] },
+    } });
+    const store = createMachineResourceStore({ snapshotClient: h.snapshotClient, watchClient: h.watchClient, historyClient: h.historyClient, streamClient: open });
+    const release = store.demand(key);
+    try {
+      await settle();
+      expect(h.snapshotClient).toHaveBeenCalledOnce();
+      expect(h.watches).toHaveLength(1);
+      expect(h.watches[0]!.input.sinceSampledAt).toBeUndefined();
+      h.watches[0]!.answer.resolve({ ok: true, value: { changed: true, samples: [sample(75_000)] } });
+      await settle();
+      expect(store.getState(key).summary?.sampledAt).toBe(75_000);
+      expect(h.snapshotClient).toHaveBeenCalledOnce();
+      expect(open).toHaveBeenCalledOnce();
+    } finally { release(); store.reset(); }
+  });
+
   it('retains the live result without finite fallback when a later relay start fails', async () => {
     const outcome = { kind: 'closed' as const, reasonCode: 'live_stream_relay_start_failed' };
     const h = harness();
@@ -666,7 +688,10 @@ describe('machine resources subscription owner', () => {
     } }));
     await Promise.all([h.store.readHistory(a), h.store.readHistory(a), h.store.readHistory(b), h.store.readHistory(machine)]);
     expect(h.historyClient).toHaveBeenCalledTimes(3);
-    expect([a, b, machine].map(input => h.store.getHistory(input).history?.today.rxBytes)).toEqual([1, 2, 3]);
+    expect([a, b, machine].map(input => {
+      const { history } = h.store.getHistory(input);
+      return history && 'today' in history ? history.today.rxBytes : undefined;
+    })).toEqual([1, 2, 3]);
     expect([a, b, machine].map(input => h.store.getHistory(input).history?.service?.serviceId)).toEqual(['a', 'b', undefined]);
     h.historyClient.mockResolvedValueOnce({ ok: false, reason: 'request_failed' });
     await h.store.retryHistory(a);
@@ -684,14 +709,16 @@ describe('machine resources subscription owner', () => {
       today: { rxBytes: 2, txBytes: 4 } };
     h.historyClient.mockResolvedValue({ ok: true, value: history });
     await h.store.readHistory(input);
-    const before = h.store.getHistory(input);
+    const { history: before } = h.store.getHistory(input);
+    if (!before || !('today' in before)) throw new Error('Expected whole-machine history before refresh');
     h.historyClient.mockResolvedValueOnce({ ok: true, value: { ...structuredClone(history),
       points: [structuredClone(history.points[0]!), { ...history.points[1]!, cpu: 30 }] } });
     await h.store.readHistory(input);
-    const changed = h.store.getHistory(input);
-    expect(changed.history?.points[1]?.cpu).toBe(30);
-    expect(changed.history?.points[0]).toBe(before.history?.points[0]);
-    expect(changed.history?.today).toBe(before.history?.today);
+    const { history: changed } = h.store.getHistory(input);
+    if (!changed || !('today' in changed)) throw new Error('Expected whole-machine history after refresh');
+    expect(changed.points[1]?.cpu).toBe(30);
+    expect(changed.points[0]).toBe(before.points[0]);
+    expect(changed.today).toBe(before.today);
     h.store.reset();
   });
 
@@ -1322,7 +1349,8 @@ describe('machine resources subscription owner', () => {
       value: { changed: true, samples: [sample(120_000)] },
     });
     await settle();
-    expect(h.store.getHistory(historyKey).history?.today.rxBytes).toBe(50);
+    const { history } = h.store.getHistory(historyKey);
+    expect(history && 'today' in history ? history.today.rxBytes : undefined).toBe(50);
     expect(
       h.store.getState(overviewKey).samples.map((point) => point.sampledAt),
     ).toEqual([60_000, 75_000, 120_000]);

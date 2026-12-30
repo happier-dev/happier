@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { WorkflowDefinitionV1Schema, type WorkflowBlock, type WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowDefinitionBaseSchema, WorkflowDefinitionV1Schema, type WorkflowBlock, type WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
+import { createCompleteWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
 import {
   buildWorkflowEditorDraftFromDefinition,
@@ -52,15 +53,11 @@ function draftWith(blocks: readonly WorkflowBlock[]): WorkflowEditorDraft {
 }
 
 describe('draft validation through the canonical validator', () => {
-  it('preserves both workflow handler lists when loading and saving an unchanged definition', () => {
-    const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: { agentTarget: CLAUDE_AGENT_TARGET },
-      blocks: [step('work')], onRunFailure: [step('recover')], alwaysAtEnd: [step('cleanup')],
-    });
-    const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'handlers', name: 'Handlers', definition });
-    expect(draft.onRunFailure).toEqual(definition.onRunFailure);
-    expect(draft.alwaysAtEnd).toEqual(definition.alwaysAtEnd);
-    expect(buildWorkflowDefinitionCandidate({ ...draft, onRunFailure: definition.onRunFailure,
-      alwaysAtEnd: definition.alwaysAtEnd })).toEqual(definition);
+  it('preserves every Protocol definition field through the editor draft and save', () => {
+    const definition = createCompleteWorkflowDefinitionFixture();
+    expect(Object.keys(definition).sort()).toEqual(Object.keys(WorkflowDefinitionBaseSchema.shape).sort());
+    const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'complete-test', name: 'Test source files', definition });
+    expect(buildWorkflowDefinitionCandidate(draft)).toStrictEqual(definition);
     const saved = validateWorkflowEditorDraft(draft);
     expect(saved.issues.filter(issue => issue.severity === 'error')).toEqual([]);
     expect(saved.normalizedDefinition).toEqual(definition);

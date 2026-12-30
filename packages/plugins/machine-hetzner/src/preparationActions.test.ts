@@ -19,9 +19,10 @@ const input = { operationId: operation.operationId, input: {
 const response = (status: number, value: unknown) => ({ status, body: new TextEncoder().encode(JSON.stringify(value)) });
 const absent = () => response(404, { error: { code: 'not_found' } });
 
-function fixture(options: { lostCreate?: boolean; failCreateAction?: boolean; setupPending?: boolean; foreign?: boolean; foreignImage?: boolean; deletePending?: boolean; asyncServerDelete?: boolean; failSnapshot?: boolean; failSnapshotAction?: boolean; lostSnapshot?: boolean; error?: PluginError } = {}) {
+function fixture(options: { lostCreate?: boolean; refuseCreate?: boolean; failCreateAction?: boolean; setupPending?: boolean; foreign?: boolean; foreignImage?: boolean; deletePending?: boolean; asyncServerDelete?: boolean; failSnapshot?: boolean; failSnapshotAction?: boolean; lostSnapshot?: boolean; error?: PluginError } = {}) {
   let server = false, image = false, ip = false, snapshotting = false;
   let serverDeleteSettled = !options.asyncServerDelete;
+  let imageDeletePending = false;
   const calls: { path: string; method: string; body?: Record<string, unknown> }[] = [];
   const serverValue = () => ({ id: 41, status: options.setupPending ? 'running' : 'off', labels: options.foreign ? { 'happier-preparation': 'someone-else' } : labels,
     public_net: { ipv4: { id: 61, ip: '192.0.2.1' }, ipv6: null } });
@@ -37,6 +38,8 @@ function fixture(options: { lostCreate?: boolean; failCreateAction?: boolean; se
       calls.push({ path, method: request.method, ...(body ? { body } : {}) });
       let reply;
       if (path === '/v1/servers' && request.method === 'POST') {
+        if (options.refuseCreate) return { finalUrl: request.url, headers: {},
+          ...response(422, { error: { code: 'placement_error', message: 'No capacity in this location' } }) };
         server = ip = true;
         if (options.lostCreate) throw new TypeError('response lost');
         reply = response(201, { server: serverValue(), action: { id: 1, status: options.failCreateAction ? 'error' : 'success' } });
@@ -55,7 +58,7 @@ function fixture(options: { lostCreate?: boolean; failCreateAction?: boolean; se
           reply = response(200, { action: { id: 3, status: serverDeleteSettled ? 'success' : 'running' } });
         } else reply = server ? response(200, { server: serverValue() }) : absent();
       } else if (path === '/v1/images/71') {
-        if (request.method === 'DELETE' && !options.deletePending) image = false;
+        if (request.method === 'DELETE' && !options.deletePending && !imageDeletePending) image = false;
         reply = image ? response(200, { image: imageValue() }) : absent();
       } else if (path === '/v1/primary_ips/61') {
         if (request.method === 'DELETE' && !serverDeleteSettled) {
@@ -69,13 +72,25 @@ function fixture(options: { lostCreate?: boolean; failCreateAction?: boolean; se
       return { finalUrl: request.url, headers: {}, ...reply };
     } },
   } as unknown as PluginTestServicesFixture; // Only credential, transport and native-observation wait boundaries are replaced.
-  return { services, calls, settle: () => { snapshotting = false; }, resources: () => ({ server, image, ip }) };
+  return { services, calls, settle: () => { snapshotting = false; }, resources: () => ({ server, image, ip }),
+    deferImageDelete: (pending: boolean) => { imageDeletePending = pending; } };
 }
 async function kitFor(native: ReturnType<typeof fixture>) {
   return createPluginTestkit({ manifest: entry.manifest, module: entry.PLUGIN, services: native.services });
 }
 
 describe('Hetzner credential-free preparation through public Actions', () => {
+  it('returns the native capacity refusal when the build server creation is rejected', async () => {
+    const native = fixture({ refuseCreate: true });
+    const kit = await kitFor(native);
+    try {
+      expect(await kit.invokeAction('prepare-build', input, { surface: 'plugin' })).toEqual({
+        kind: 'refused', code: 'native_request_failed', nativeCause: { httpStatusClass: '4xx', code: 'placement_error' },
+      });
+      expect(native.calls.filter(call => call.method === 'POST').map(call => call.path)).toEqual(['/v1/servers']);
+      expect(native.resources()).toEqual({ server: false, image: false, ip: false });
+    } finally { await kit.dispose(); }
+  });
   it('produces a ready snapshot when the deleted builder disappears before its primary IP detaches', async () => {
     const native = fixture({ asyncServerDelete: true }), kit = await kitFor(native);
     try {
@@ -180,12 +195,26 @@ describe('Hetzner credential-free preparation through public Actions', () => {
     } finally { await kit.dispose(); }
   });
 
-  it('leaves unsuccessful setup pending, supports cancellation and deletes the exact owned build', async () => {
+  it('retains a running server for cleanup when its lost create never submitted an image', async () => {
+    const native = fixture({ lostCreate: true, setupPending: true }), kit = await kitFor(native);
+    try {
+      expect(await kit.invokeAction('prepare-build', input, { surface: 'plugin' })).toMatchObject({ kind: 'unknown' });
+      const recovered = await kit.invokeAction('prepare-inspect', { operationId: operation.operationId, launch }, { surface: 'plugin' });
+      expect(recovered).toMatchObject({ kind: 'failed', code: 'native_preparation_interrupted', nativeOperationRef: ref(operation) });
+      if (recovered.kind !== 'failed') throw new Error('Expected retained server cleanup');
+      expect(await kit.invokeAction('prepare-destroy', { nativeOperation: recovered.nativeOperationRef }, { surface: 'plugin' }))
+        .toEqual({ kind: 'confirmed' });
+      expect(native.resources()).toEqual({ server: false, image: false, ip: false });
+      expect(native.calls.filter(call => call.method === 'POST').map(call => call.path)).toEqual(['/v1/servers']);
+    } finally { await kit.dispose(); }
+  });
+
+  it('retains a cancelled setup for cleanup and deletes the exact owned build', async () => {
     const native = fixture({ setupPending: true }), kit = await kitFor(native);
     try {
       await expect(kit.invokeAction('prepare-build', input, { surface: 'plugin' })).rejects.toMatchObject({ data: { code: 'plugin_action_aborted' } });
       const inspected = await kit.invokeAction('prepare-inspect', { operationId: operation.operationId, launch }, { surface: 'plugin' });
-      expect(inspected).toMatchObject({ kind: 'pending', nativeOperationRef: ref(operation) });
+      expect(inspected).toMatchObject({ kind: 'failed', code: 'native_preparation_interrupted', nativeOperationRef: ref(operation) });
       expect(native.calls.some(call => call.path.endsWith('/create_image'))).toBe(false);
       expect(await kit.invokeAction('prepare-destroy', { nativeOperation: ref(operation) }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
       expect(native.resources()).toEqual({ server: false, image: false, ip: false });
@@ -229,6 +258,22 @@ describe('Hetzner credential-free preparation through public Actions', () => {
         .toMatchObject({ kind: 'unknown', code: 'native_action_failed', nativeOperationRef: ref(operation) });
       expect(native.calls.some(call => call.path.endsWith('/create_image'))).toBe(false);
       expect(await kit.invokeAction('prepare-destroy', { nativeOperation: ref(operation) }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
+    } finally { await kit.dispose(); }
+  });
+
+  it('replays pending cleanup of a prepared image through the public Action', async () => {
+    const native = fixture(), kit = await kitFor(native);
+    try {
+      const ready = await kit.invokeAction('prepare-build', input, { surface: 'plugin' });
+      if (ready.kind !== 'ready') throw new Error('Expected prepared image');
+      native.deferImageDelete(true);
+      const pending = await kit.invokeAction('prepare-destroy', { artifact: ready.artifact }, { surface: 'plugin' });
+      if (pending.kind !== 'pending') throw new Error('Expected pending image deletion');
+      expect(native.resources().image).toBe(true);
+      native.deferImageDelete(false);
+      expect(await kit.invokeAction('prepare-destroy', { nativeOperation: pending.nativeOperationRef }, { surface: 'plugin' }))
+        .toEqual({ kind: 'confirmed' });
+      expect(native.resources().image).toBe(false);
     } finally { await kit.dispose(); }
   });
 

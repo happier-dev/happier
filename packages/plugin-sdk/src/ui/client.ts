@@ -1,4 +1,10 @@
 /** @moduleRealm browser */
+import './configureZodLocale.js';
+import {
+    PLUGIN_UI_HOST_API_FILE_HEAD_RANGE_V1,
+    PLUGIN_UI_HOST_API_HOSTED_BASELINE_RANGE_V1,
+    PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_RANGE_V1,
+} from '@happier-dev/protocol/plugins/ui/client';
 import { PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
 import { createPluginUiHostApiClientFromTransport, PluginUiHostApiClientError } from './clientTransport.js';
 import {
@@ -12,7 +18,11 @@ import {
     PLUGIN_UI_PRIVATE_MOUNTED_COMPOSER_REF_KEY,
 } from './privateCarrierKeys.js';
 
-type CreatePluginUiHostApiClientOptions = Readonly<{ signal?: AbortSignal }>;
+type CreatePluginUiHostApiClientOptions = Readonly<{
+    signal?: AbortSignal;
+    /** Request the mounted file head when the host can supply it. */
+    preferFileHead?: boolean;
+}>;
 
 // Deliberately not exported through the public UI client entrypoint. The
 // artifact wrapper is the sole consumer and copies the public RenderContext
@@ -30,7 +40,9 @@ export const createPluginUiHostApiClient = async (
         identity: bootstrap.identity,
         ...(bootstrap.authorPlugin === undefined ? {} : { authorPlugin: bootstrap.authorPlugin }),
         transport: bootstrap.transport,
-        ...(bootstrap.apiRange === undefined ? {} : { apiRange: bootstrap.apiRange }),
+        apiRange: options.preferFileHead
+            ? PLUGIN_UI_HOST_API_FILE_HEAD_RANGE_V1
+            : hostedApiRange(bootstrap.apiRange),
         ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
 };
@@ -71,7 +83,9 @@ export const createPluginUiRenderContext = async (
         identity: bootstrap.identity,
         authorPlugin: bootstrap.authorPlugin,
         transport: bootstrap.transport,
-        ...(bootstrap.apiRange === undefined ? {} : { apiRange: bootstrap.apiRange }),
+        apiRange: options.preferFileHead
+            ? PLUGIN_UI_HOST_API_FILE_HEAD_RANGE_V1
+            : hostedApiRange(bootstrap.apiRange),
         ...(options.signal === undefined ? {} : { signal: options.signal }),
         onDisconnected: (reason) => { retirement.abort(reason); },
         onContextActivity: (next) => { active = next.active; },
@@ -122,3 +136,9 @@ export const createPluginUiRenderContext = async (
     }
     return Object.freeze(context);
 };
+
+function hostedApiRange(range: string | undefined): string {
+    return range === undefined || range === PLUGIN_UI_HOST_API_HOSTED_BASELINE_RANGE_V1
+        ? PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_RANGE_V1
+        : range;
+}

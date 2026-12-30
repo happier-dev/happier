@@ -12,15 +12,16 @@ import type {
   ScmPullRequestRunStackedProgressEvent,
   ScmPullRequestRunStackedResponse,
   ScmRemoteRequest,
+  ScmRemotePublishRequest,
   ScmRemotePublishResponse,
   ScmRemoteResponse,
   ScmWorkingSnapshot,
 } from '@happier-dev/plugin-sdk/scm';
-import { SCM_OPERATION_ERROR_CODES, normalizeScmOperationOutcome } from '@happier-dev/plugin-sdk/scm';
+import { SCM_OPERATION_ERROR_CODES, normalizeScmOperationOutcome, resolveScmReviewBranchPushTarget } from '@happier-dev/plugin-sdk/scm';
 
 import type { ScmBackendContext } from '../types.js';
 import { getGitSnapshot } from '../repository.js';
-import { readFollowedReviewBranch, resolvePullRequestHeadBranch } from '../reviewBranch.js';
+import { resolvePullRequestHeadBranch } from '../reviewBranch.js';
 import { gitBranchCreate } from './branchOperations.js';
 import { gitCommitCreate } from './commitOperations.js';
 import { gitRemotePublish } from './publishOperations.js';
@@ -56,7 +57,7 @@ type GitRunStackedPullRequestActionDeps = Readonly<{
     readSnapshot?: (input: Readonly<{ context: ScmBackendContext }>) => Promise<ScmWorkingSnapshot | null>;
     publishActiveBranch?: (input: Readonly<{
         context: ScmBackendContext;
-        request: { cwd?: string };
+        request: ScmRemotePublishRequest;
         headBranch: string;
         reason: 'missing_upstream' | 'upstream_points_at_base';
     }>) => Promise<Readonly<{
@@ -127,7 +128,7 @@ export function createGitRunStackedPullRequestAction(
     const publishActiveBranch = deps?.publishActiveBranch ?? (async (
         input: Readonly<{
             context: ScmBackendContext;
-            request: { cwd?: string };
+            request: ScmRemotePublishRequest;
         }>,
     ): Promise<ScmRemotePublishResponse> => gitRemotePublish(input));
     const now = deps?.now ?? Date.now;
@@ -162,8 +163,12 @@ export function createGitRunStackedPullRequestAction(
                 });
             }
             const requestedHeadBranch = requestedFeatureBranch ?? requestHeadBranch;
-            let effectiveHeadBranch = requestedHeadBranch;
             const workflowPhases = phasesForAction(request.action);
+            if (workflowPhases.includes('pr') && !requestedBaseBranch) {
+                const message = 'Base branch is required before opening a pull request';
+                append({ kind: 'action_failed', phase: 'pr', message });
+                return errorResponse({ error: message, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST, events });
+            }
             const mutatesCurrentBranch = workflowPhases.includes('commit');
             if (requestedBaseBranch && requestedHeadBranch && requestedBaseBranch === requestedHeadBranch) {
                 const message = 'Create a feature branch before opening a pull request from the default branch';
@@ -174,12 +179,11 @@ export function createGitRunStackedPullRequestAction(
                     events,
                 });
             }
-            const preflightSnapshot = (requestedBaseBranch || (requestedFeatureBranch && mutatesCurrentBranch))
-                && workflowPhases.some((phase) => phase === 'commit' || phase === 'push' || phase === 'pr')
+            const preflightSnapshot = requestedBaseBranch || (requestedHeadBranch && mutatesCurrentBranch)
                 ? await readSnapshot({ context })
                 : null;
             // A review folder's commits belong to the branch it follows; a pull request into that branch has no source.
-            if (requestedBaseBranch && preflightSnapshot && readFollowedReviewBranch(preflightSnapshot)
+            if (requestedBaseBranch && preflightSnapshot && resolveScmReviewBranchPushTarget(preflightSnapshot)
                 && resolvePullRequestHeadBranch(preflightSnapshot, requestedHeadBranch) === requestedBaseBranch) {
                 const message = 'Create a feature branch before opening a pull request into the branch this review follows';
                 append({ kind: 'action_failed', message });
@@ -193,6 +197,40 @@ export function createGitRunStackedPullRequestAction(
                     request.defaultBranchPushPolicy
                     ?? preflightSnapshot.capabilities.defaultBranchPushPolicy
                 ) === 'requires-feature-branch';
+            if (
+                mutatesCurrentBranch
+                && requestedHeadBranch
+                && !canCreateRequestedFeatureBranch
+                && preflightSnapshot?.branch.head !== requestedHeadBranch
+                && (!preflightSnapshot || resolvePullRequestHeadBranch(preflightSnapshot) !== requestedHeadBranch)
+            ) {
+                const message = 'Checkout the requested feature branch before committing pull request changes';
+                append({ kind: 'action_failed', message });
+                return errorResponse({
+                    error: message,
+                    errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST,
+                    events,
+                });
+            }
+            const preflightDefaultBranchPolicy = preflightSnapshot?.branch.head && requestedBaseBranch
+                ? evaluateDefaultBranchPullRequestPolicy({
+                    policy: request.defaultBranchPushPolicy ?? preflightSnapshot.capabilities.defaultBranchPushPolicy ?? 'deny',
+                    currentBranch: preflightSnapshot.branch.head,
+                    baseBranch: requestedBaseBranch,
+                    branchAhead: preflightSnapshot.branch.ahead,
+                    requestedHeadBranch,
+                })
+                : null;
+            if (preflightDefaultBranchPolicy?.kind === 'blocked') {
+                const message = 'Create a feature branch before opening a pull request from the default branch';
+                append({ kind: 'action_failed', message });
+                return errorResponse({
+                    error: message,
+                    errorCode: preflightDefaultBranchPolicy.errorCode,
+                    events,
+                });
+            }
+
             if (canCreateRequestedFeatureBranch) {
                 append({ kind: 'phase_started', phase: 'branch', message: requestedFeatureBranch });
                 const branch = await branchCreate({
@@ -212,40 +250,7 @@ export function createGitRunStackedPullRequestAction(
                         events,
                     });
                 }
-                effectiveHeadBranch = requestedFeatureBranch;
                 append({ kind: 'phase_finished', phase: 'branch' });
-            }
-            if (
-                mutatesCurrentBranch
-                && requestedFeatureBranch
-                && !canCreateRequestedFeatureBranch
-                && preflightSnapshot?.branch.head !== requestedFeatureBranch
-            ) {
-                const message = 'Checkout the requested feature branch before committing pull request changes';
-                append({ kind: 'action_failed', message });
-                return errorResponse({
-                    error: message,
-                    errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST,
-                    events,
-                });
-            }
-            const preflightDefaultBranchPolicy = preflightSnapshot?.branch.head && requestedBaseBranch
-                ? evaluateDefaultBranchPullRequestPolicy({
-                    policy: request.defaultBranchPushPolicy ?? preflightSnapshot.capabilities.defaultBranchPushPolicy ?? 'deny',
-                    currentBranch: preflightSnapshot.branch.head,
-                    baseBranch: requestedBaseBranch,
-                    branchAhead: preflightSnapshot.branch.ahead,
-                    requestedHeadBranch: effectiveHeadBranch,
-                })
-                : null;
-            if (preflightDefaultBranchPolicy?.kind === 'blocked') {
-                const message = 'Create a feature branch before opening a pull request from the default branch';
-                append({ kind: 'action_failed', message });
-                return errorResponse({
-                    error: message,
-                    errorCode: preflightDefaultBranchPolicy.errorCode,
-                    events,
-                });
             }
 
             for (const phase of workflowPhases) {
@@ -278,7 +283,7 @@ export function createGitRunStackedPullRequestAction(
 
                 if (phase === 'push') {
                     const baseBranch = request.base;
-                    const headBranch = effectiveHeadBranch;
+                    const headBranch = requestedHeadBranch;
                     const pushRequest = {
                         ...(request.cwd ? { cwd: request.cwd } : {}),
                         ...(headBranch ? { branch: headBranch } : {}),
@@ -310,7 +315,8 @@ export function createGitRunStackedPullRequestAction(
                             branch: requestedFeatureBranch,
                             reason: 'missing_upstream' as const,
                         }
-                        : !headBranch && snapshot?.branch.head && !snapshot.branch.detached && baseBranch
+                        : snapshot?.branch.head && (!headBranch || headBranch === snapshot.branch.head)
+                            && !snapshot.branch.detached && baseBranch
                         ? resolvePullRequestBranchPublishPlan({
                             activeBranch: snapshot.branch.head,
                             baseBranch,
@@ -322,6 +328,7 @@ export function createGitRunStackedPullRequestAction(
                             context,
                             request: {
                                 ...(request.cwd ? { cwd: request.cwd } : {}),
+                                ...(snapshot?.hostingProvider?.remoteName ? { remote: snapshot.hostingProvider.remoteName } : {}),
                             },
                             headBranch: publishPlan.branch,
                             reason: publishPlan.reason,
@@ -342,21 +349,13 @@ export function createGitRunStackedPullRequestAction(
                     continue;
                 }
 
-                if (!request.base) {
-                    append({ kind: 'action_failed', phase, message: 'Base branch is required before opening a pull request' });
-                    return errorResponse({
-                        error: 'Base branch is required before opening a pull request',
-                        errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST,
-                        events,
-                    });
-                }
-
                 const opened = await pullRequestOpenOrReuse({
                     context,
                     request: {
                         ...(request.cwd ? { cwd: request.cwd } : {}),
-                        base: request.base,
-                        ...(effectiveHeadBranch ? { head: effectiveHeadBranch } : {}),
+                        // A workflow with a PR phase has already required a base.
+                        base: requestedBaseBranch!,
+                        ...(requestedHeadBranch ? { head: requestedHeadBranch } : {}),
                         ...(request.title ? { title: request.title } : {}),
                         ...(request.body !== undefined ? { body: request.body } : {}),
                         ...(request.defaultBranchPushPolicy ? { defaultBranchPushPolicy: request.defaultBranchPushPolicy } : {}),
@@ -383,7 +382,7 @@ export function createGitRunStackedPullRequestAction(
                 success: true,
                 ...(openOrReuseResponse?.pullRequest !== undefined ? { pullRequest: openOrReuseResponse.pullRequest } : {}),
                 ...(openOrReuseResponse?.composeUrl ? { composeUrl: openOrReuseResponse.composeUrl } : {}),
-                branch: effectiveHeadBranch,
+                branch: requestedHeadBranch,
                 commitSha,
                 ...(commitPublication ? { commitPublication } : {}),
                 nextAction: openOrReuseResponse?.nextAction ?? { kind: 'none' },

@@ -76,6 +76,8 @@ For app-started sessions in 0.3 development builds, the [Session settings or Mac
 
 `happier attach <session-id>` opens the same tmux window, zellij pane, Herdr pane, Agent Manager terminal, or Herdr Core terminal that Happier is driving.
 
+If you start Claude from a zellij pane of your own, stopping the session leaves that pane open. When Happier opened zellij itself, stopping also closes that zellij session unless you opened other panes in it. On Windows, an empty shell can stay open there; type `exit` to close it. If Claude ends by itself, the zellij session can stay open too.
+
 <Callout type="info">
   Herdr support and same-pane Claude unified execution shipped in stable Happier CLI 0.2.16. They are also supported in the 0.3 development line.
 </Callout>

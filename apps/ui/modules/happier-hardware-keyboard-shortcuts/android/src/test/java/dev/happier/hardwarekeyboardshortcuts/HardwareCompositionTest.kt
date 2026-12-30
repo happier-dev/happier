@@ -2,6 +2,7 @@ package dev.happier.hardwarekeyboardshortcuts
 
 import android.view.InputDevice
 import android.app.Activity
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.inputmethod.BaseInputConnection
 import android.widget.EditText
@@ -39,7 +40,7 @@ class HardwareCompositionTest {
     }
     configure("hardwareKeyEventsEnabled", true)
     configure("hasHardwareKeyListener", true)
-    configure("nativeConsumableEventSignatures", setOf("Enter|shift=false|ctrl=false|meta=false|alt=false", "ArrowUp|shift=false|ctrl=false|meta=false|alt=false"))
+    configure("nativeConsumableEventSignatures", setOf("Enter|shift=false|ctrl=false|meta=false|alt=false", "ArrowUp|shift=false|ctrl=false|meta=false|alt=false", "outsideEditable:j|shift=false|ctrl=false|meta=false|alt=false"))
     HappierHardwareKeyboardShortcutsBridge.setModule(module)
     HappierHardwareKeyboardShortcutsBridge.setEnabled(true)
   }
@@ -67,6 +68,24 @@ class HardwareCompositionTest {
     HappierHardwareKeyboardShortcutsBridge.releaseFocusForward(editorHost)
     assertTrue(next.isFocused)
     activity.pause().stop().destroy()
+  }
+
+  @Test fun registeredNavigationLetterStaysWithTheFocusedEditor() {
+    val context = RuntimeEnvironment.getApplication()
+    val key = event(KeyEvent.KEYCODE_J)
+    assertTrue(HappierHardwareKeyboardShortcutsBridge.dispatchKeyEvent(key, Button(context)))
+    assertFalse(HappierHardwareKeyboardShortcutsBridge.dispatchKeyEvent(key, EditText(context)))
+  }
+
+  @Test fun printableHardwareCharactersKeepTheirCaseSpaceAndFullCodePoint() {
+    val printable = HappierHardwareKeyboardShortcutsBridge::printableCharacter
+    assertEquals("A", printable('A'.code))
+    assertEquals(" ", printable(' '.code))
+    assertEquals("é", printable('é'.code))
+    assertEquals("😀", printable(0x1F600))
+    assertNull(printable(0))
+    assertNull(printable('\n'.code))
+    assertNull(printable(KeyCharacterMap.COMBINING_ACCENT or '^'.code))
   }
 
   @Test fun registeredInputKeysStayWithTheImeUntilCompositionEnds() {

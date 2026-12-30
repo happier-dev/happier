@@ -31,6 +31,7 @@ export function createServiceExportMachineForward(input: Readonly<{
   resolveTrustRoots(): readonly DirectRouteGrantTrustRoot[];
   readTargetMachine(machineId: string, signal?: AbortSignal): Promise<Readonly<{
     id: string; operationProtocolCapabilities?: unknown; operationProtocolCapabilitiesRevision?: unknown;
+    expectedRemoteEndpointId?: string | null;
   }> | null>;
   mintGrant(request: DirectRouteGrantRequestV2, signal?: AbortSignal): Promise<unknown>;
   nowMs?: () => number;
@@ -96,7 +97,8 @@ export function createServiceExportMachineForward(input: Readonly<{
         const handshake = IrohMachineHandshakeV1Schema.parse({ v: 1, accountId: grant.payload.accountId, flow: 'tcp_tunnel',
           initiator: grant.payload.iroh?.initiator, target: grant.payload.iroh?.target, grant, proof });
         const verified = verifyMachineCarrierHandshakeV1({ handshake, accountId: input.accountId, machineId: input.localMachineId,
-          localEndpointId: input.runtime.endpoint.endpointId, role: 'initiator', trustRoots: input.resolveTrustRoots(), nowMs: (input.nowMs ?? Date.now)() });
+          localEndpointId: input.runtime.endpoint.endpointId, role: 'initiator', trustRoots: input.resolveTrustRoots(),
+          nowMs: (input.nowMs ?? Date.now)(), expectedRemoteEndpointId: target.expectedRemoteEndpointId });
         const descriptor: IrohEndpointDescriptorV1 = { endpointId: endpoint.endpointId,
           ...(endpoint.relayUrls ? { relayUrls: [...endpoint.relayUrls] } : {}),
           ...(endpoint.directAddresses ? { directAddresses: [...endpoint.directAddresses] } : {}) };
@@ -139,30 +141,34 @@ export function createServiceExportMachineForward(input: Readonly<{
           if (server.listening) notifyObserver(() => request.onFailure?.(machineCarrierUnavailableError()));
         });
         const send = (bytes: Uint8Array): Promise<void> => new Promise((resolve, reject) => transport.send(bytes, error => error ? reject(error) : resolve()));
-        let inbound = Promise.resolve();
-        socket.on('message', raw => {
-          const bytes = Array.isArray(raw) ? Buffer.concat(raw) : raw instanceof ArrayBuffer ? new Uint8Array(raw) : raw;
-          inbound = inbound.then(async () => {
-            const decoded = decodePeerTcpTunnelBinarySubstreamFrame({ frame: bytes, maxBinaryHeaderBytes: admitted.maxFrameBytes, maxRawPayloadBytes: admitted.maxFrameBytes });
-            if (disposing || signal.aborted) return;
-            if (!decoded.ok || decoded.frame.tunnelId !== tunnelId) { onAbort(); return; }
-            const active = sessions.get(decoded.substreamId);
-            if (active) {
-              if (decoded.frame.kind === 'abort') {
-                destinationFailed = decoded.frame.reasonCode === 'tcp_connect_failed';
+        const acceptFrame = async (bytes: Uint8Array): Promise<void> => {
+          const decoded = decodePeerTcpTunnelBinarySubstreamFrame({ frame: bytes, maxBinaryHeaderBytes: admitted.maxFrameBytes, maxRawPayloadBytes: admitted.maxFrameBytes });
+          if (disposing || signal.aborted) return;
+          if (!decoded.ok || decoded.frame.tunnelId !== tunnelId) { onAbort(); return; }
+          const active = sessions.get(decoded.substreamId);
+          if (active) {
+            if (decoded.frame.kind === 'abort') {
+              // Retire the child before a second terminal frame can change the diagnosis.
+              sessions.delete(decoded.substreamId);
+              if (decoded.frame.reasonCode === 'tcp_connect_failed') {
+                destinationFailed = true;
                 // Existing sibling traffic cannot prove a subsequent destination dial recovered.
                 for (const entry of sessions.values()) entry.recoveryEligible = false;
                 const failure = new MachineCarrierError(decoded.frame.reasonCode, 'The service connection failed.');
                 notifyObserver(() => request.onFailure?.(failure));
               }
-              const accepted = await active.session.acceptFrame(decoded.frame);
-              if (accepted.ok && destinationFailed && active.recoveryEligible && !disposing && !signal.aborted
-                && (decoded.frame.kind === 'data' || decoded.frame.kind === 'ack' && decoded.frame.nextSequence > 0)) {
-                destinationFailed = false;
-                notifyObserver(() => request.onRecovered?.());
-              }
             }
-          }).catch(onAbort);
+            const accepted = await active.session.acceptFrame(decoded.frame);
+            if (accepted.ok && destinationFailed && active.recoveryEligible && !disposing && !signal.aborted
+              && (decoded.frame.kind === 'data' || decoded.frame.kind === 'ack' && decoded.frame.nextSequence > 0)) {
+              destinationFailed = false;
+              notifyObserver(() => request.onRecovered?.());
+            }
+          }
+        };
+        socket.on('message', raw => {
+          const bytes = Array.isArray(raw) ? Buffer.concat(raw) : raw instanceof ArrayBuffer ? new Uint8Array(raw) : raw;
+          void acceptFrame(bytes).catch(onAbort);
         });
         const accept = (client: Socket): void => {
           if (disposing || signal.aborted || transport.readyState !== WebSocket.OPEN) { client.destroy(); return; }

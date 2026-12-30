@@ -157,7 +157,12 @@ describe('workflowFamily addressed repository definitions', () => {
       lastOpenedAtMs: 1,
       projectKey: 'project-repo-wf',
     };
-    const rowKey = { kind: 'workspace-ref' as const, serverId, id: workspaceRefId };
+    const second = { ...workspaceRef, id: 'ws-ref-2', projectKey: 'second-project', rootPath: join(rootPath, 'second') };
+    const empty = { ...workspaceRef, id: 'ws-ref-3', projectKey: 'empty-project', rootPath: join(rootPath, 'empty') };
+    const secondYaml = validYaml.replace('text: Review', 'text: Review the second Project');
+    await mkdir(join(second.rootPath, '.happier/workflows'), { recursive: true });
+    await mkdir(empty.rootPath);
+    await writeFile(join(second.rootPath, workflowPath), secondYaml);
 
     vi.spyOn(axios, 'get').mockImplementation(async (url) => {
       const target = String(url);
@@ -173,6 +178,9 @@ describe('workflowFamily addressed repository definitions', () => {
     vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
       const target = String(url);
       if (target.includes('/v1/account/project-rows/read')) {
+        const row = [workspaceRef, second, empty].find(ref => ref.id === (body as { key?: { id?: string } }).key?.id);
+        if (!row) return { status: 200, data: { status: 'absent' } };
+        const rowKey = { kind: 'workspace-ref' as const, serverId, id: row.id };
         return {
           status: 200,
           data: {
@@ -180,7 +188,7 @@ describe('workflowFamily addressed repository definitions', () => {
             row: {
               key: rowKey,
               revision: 1,
-              content: { t: 'plain', v: { v: 1, key: rowKey, value: workspaceRef } },
+              content: { t: 'plain', v: { v: 1, key: rowKey, value: row } },
             },
           },
         };
@@ -237,6 +245,13 @@ describe('workflowFamily addressed repository definitions', () => {
     expect(parsed.yaml).toBe(validYaml);
     expect(parsed.consent).toBe('review_required');
 
+    const contextFor = (ref: typeof workspaceRef) => ({ ...context, externalActionTarget: { ...context.externalActionTarget,
+      project: { machineId, directory: ref.rootPath, workspaceRefId: ref.id } } });
+    const sameName = await family.workflowActionPort({ actionId: 'workflow.definition.get', input: { workflow: workflowRef }, context: contextFor(second) });
+    expect(WorkflowRepositoryDefinitionGetResultV1Schema.parse(sameName)).toMatchObject({ workflow: workflowRef, yaml: secondYaml });
+    const emptyList = await family.workflowActionPort({ actionId: 'workflow.definition.list', input: { repositoryOnly: true }, context: contextFor(empty) });
+    expect(emptyList).toEqual({ definitions: [], repoWorkflows: [] });
+
     await writeFile(join(rootPath, workflowPath), 'not: [valid: yaml');
     const invalidResult = await family.workflowActionPort({
       actionId: 'workflow.definition.get',
@@ -291,9 +306,9 @@ describe('workflowFamily addressed repository definitions', () => {
       launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } } });
     /** One request of the guest's device: what they saved before, and the files they agreed to for this start. */
     const requestFor = async (actionId: WorkflowActionIdV1, input: unknown,
-      saved: Readonly<Record<string, string>> = {}, agreedWorkflowFiles?: Readonly<Record<string, string>>) => {
+      saved: Readonly<Record<string, string>> = {}, agreedWorkflowFiles?: Readonly<Record<string, string>>, selectedTarget = target) => {
       // The guest's device sends the yes to the file they start, and none of the others.
-      const projectRows = readsProjectRequestRowsV1(actionId, input) ? await addWorkflowFileConsentV1({ actionId, input, workspaceRefId: own.id,
+      const projectRows = readsProjectRequestRowsV1(actionId, input) ? await addWorkflowFileConsentV1({ actionId, input, workspaceRefId: selectedTarget.project.workspaceRefId,
         ...(agreedWorkflowFiles ? { agreedWorkflowFiles } : {}) }, selectProjectRequestRowsV1({ workspaceRefs: [own], organizations: [] }, machineId),
       async () => ({ ...saved, '.happier/workflows/other.yaml': 'c'.repeat(64) })) : undefined;
       expect(JSON.stringify(projectRows)).not.toContain('other.yaml');
@@ -301,14 +316,14 @@ describe('workflowFamily addressed repository definitions', () => {
         authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'guest-root', binding: {
           accountId: 'guest', custodianAccountId: 'owner', serverIdentityId: serverId, machineId, installationId: installation.installationId, actionId,
           accountEncryptionMode: 'e2ee', authentication: { kind: 'account', tokenEpoch: 0 }, requestId: 'guest-start',
-          requestEnvelopeDigest: 'a'.repeat(43), target } }),
+          requestEnvelopeDigest: 'a'.repeat(43), target: selectedTarget } }),
         invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' }, requesterPolicy: { actionId, requestId: 'guest-start',
           approvalRequired: false, ...(projectRows ? { projectRows } : {}) } },
         credentials, serverId, serverIdentityId: serverId, serverHttpBaseUrl, isCurrent: async () => true }));
       if (!guest) throw new Error('Expected the guest to be admitted');
       onTestFinished(() => guest.dispose());
       const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: guest.authorization, serverId,
-        serverIdentityId: serverId, serverHttpBaseUrl, target, installationId: installation.installationId,
+        serverIdentityId: serverId, serverHttpBaseUrl, target: selectedTarget, installationId: installation.installationId,
         privateKey: Buffer.from(installation.privateKeyBase64, 'base64url'), isCurrent: async () => true, rootAdmitted: true });
       if (!authorization) throw new Error('Expected the guest\'s signed requests');
       return authorization;
@@ -341,8 +356,9 @@ describe('workflowFamily addressed repository definitions', () => {
     };
 
     const read = async (args: Omit<WorkflowActionExecuteArgs<'workflow.definition.list'>, 'context'>
-      | Omit<WorkflowActionExecuteArgs<'workflow.definition.get'>, 'context'>) => {
-      const authorization = await requestFor(args.actionId, args.input);
+      | Omit<WorkflowActionExecuteArgs<'workflow.definition.get'>, 'context'>, workspaceRefId = own.id) => {
+      const selectedTarget = { ...target, project: { ...target.project, workspaceRefId } };
+      const authorization = await requestFor(args.actionId, args.input, {}, undefined, selectedTarget);
       const requesterFamily = createCliWorkflowFamily(
         { token: credentials.token, credentials, installedCredentials: owner, serverId, serverIdentityId: serverId,
           serverHttpBaseUrl, admittedAccountEncryptionMode: 'e2ee', sessionId: 'cli-global', mode: 'plain', ctx: null },
@@ -353,13 +369,13 @@ describe('workflowFamily addressed repository definitions', () => {
         { workflowRunServerHttpBaseUrl: serverHttpBaseUrl, createWorkflowRunStorage: () => storage, workflowRunStorage: storage });
       return runWithServerHttpBaseUrl(serverHttpBaseUrl, () => requesterFamily.workflowActionPort({
         ...args,
-        context: { ...context, externalActionExecutionAuthorization: authorization },
+        context: { ...context, externalActionTarget: selectedTarget, externalActionExecutionAuthorization: authorization },
       }));
     };
     return { start, press, read, runId, rootPath, storage };
   }
 
-  it('lists the checkout Workflow files for an encrypted guest with unreadable saved Workflows', async () => {
+  it('reads an encrypted guest’s checkout and refuses another person’s workspace address', async () => {
     const child = '.happier/workflows/child.yaml';
     const parent = workflowFile(`kind: workflow, id: child, workflowRef: 'repo:${child}', input: {}`);
     const guest = await startAsEncryptedGuest({ [workflowPath]: parent, [child]: validYaml });
@@ -378,6 +394,9 @@ describe('workflowFamily addressed repository definitions', () => {
     expect(WorkflowRepositoryDefinitionGetResultV1Schema.parse(opened)).toMatchObject({
       path: child, yaml: validYaml, consent: 'review_required',
     });
+    const refused = await guest.read({ actionId: 'workflow.definition.get', input: { workflow: `repo:${child}` } }, 'owners-folder');
+    expect(refused).toMatchObject({ ok: false, failureCause: { errorCode: 'target_unavailable' } });
+    expect(refused).not.toHaveProperty('yaml');
   });
 
   it('starts an encrypted guest\'s Workflow in their own Project folder on another person\'s computer', async () => {

@@ -333,7 +333,6 @@ function StoreScene() {
 }
 
 const BOBA = FIXTURES.find((item) => item.id === 'boba')!;
-const BOBA_WEAR = { kind: 'accountPet', accountPetId: 'specimen-boba', displayName: 'Boba' } as const;
 
 function BobaListing(props: Readonly<{ state: StorePetListingState }>) {
   const item = summary(BOBA);
@@ -355,7 +354,6 @@ function BobaListing(props: Readonly<{ state: StorePetListingState }>) {
         { key: 'published', value: '2 May 2026' },
       ]}
       onAdd={noop}
-      wearPet={BOBA_WEAR}
       onUndo={noop}
       onMakeCompanion={noop}
       onOpenSettingsPets={noop}
@@ -385,7 +383,7 @@ const STATES: readonly Readonly<{
   { label: 'Undone', state: { kind: 'removed' } },
   { label: "Couldn't add: the sheet fails the pet check", state: { kind: 'couldntAdd', reason: 'sheetCheck' } },
   { label: "Couldn't add: any other refusal", state: { kind: 'couldntAdd', reason: 'other' } },
-  { label: 'Library full', state: { kind: 'libraryFull', limit: 20 } },
+  { label: 'Library full', state: { kind: 'libraryFull' } },
   { label: 'Pet sync off', state: { kind: 'syncOff' } },
 ];
 

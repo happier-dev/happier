@@ -1,4 +1,6 @@
+import type { RemainingNativeRequestCountsV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 import type { PendingSessionRowChangeHintV1 } from '@happier-dev/protocol/sessions/board/changeHint';
+import { reportSessionPublicationFailure } from '@/app/session/publishSessionAfterCommit';
 import { buildPendingChangedUpdate, eventRouter } from '@/app/events/eventRouter';
 import {
     SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT,
@@ -17,6 +19,8 @@ import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readPendingManagedWakeTargetInTx } from '@/app/machines/managed/managedWake';
 import { PendingActivationRequestedEphemeralV1Schema, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { isPendingTerminalTeamRefusal } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { ordinaryPendingMessageWhere } from './pendingQueueVisibility';
 
 export function buildPendingActivationRequestHint(
     activationTarget: PendingActivationTarget | undefined,
@@ -89,17 +93,10 @@ async function readPendingActivationPublicationStatesInTx(tx: Tx, sessionIds: re
     return result;
 }
 
-const committedPendingListeners = new Set<(sessionId: string) => void>();
-
-/** Wake local publishers after the canonical Pending owner commits a change. */
-export function subscribeToCommittedPendingChanges(listener: (sessionId: string) => void): () => void {
-    committedPendingListeners.add(listener);
-    return () => { committedPendingListeners.delete(listener); };
-}
-
 export type PendingResetStartWakeTarget = Readonly<{ machineId: string; custodianAccountId: string }>;
 
-export async function emitPendingChanged(params: {
+type PendingChangedPublication = {
+    remainingNativeRequestCountsV1?: RemainingNativeRequestCountsV1;
     sessionId: string;
     changedByAccountId: string;
     pendingCount: number;
@@ -110,13 +107,21 @@ export async function emitPendingChanged(params: {
     recipientCursors: Array<{ accountId: string; cursor: number }>;
     activationTarget?: PendingActivationTarget;
     resetStartWakeTarget?: PendingResetStartWakeTarget;
-}): Promise<void> {
+};
+
+/** Publishes a committed Pending mutation without changing the writer's result. */
+export function emitPendingChanged(params: PendingChangedPublication): Promise<void> {
+    return publishPendingChanged(params).catch((error: unknown) =>
+        reportSessionPublicationFailure(params.sessionId, 'Pending changed', error));
+}
+
+async function publishPendingChanged(params: PendingChangedPublication): Promise<void> {
     if (typeof params.sessionId !== 'string' || !params.sessionId) return;
     // Held reply waits re-read their input's committed Pending delivery, e.g. a block.
-    eventRouter.announceSessionInputReplyChange({ sessionId: params.sessionId });
-    if (params.pendingCount > 0) {
-        for (const listener of committedPendingListeners) listener(params.sessionId);
-    }
+    eventRouter.announceSessionInputReplyChange({
+        sessionId: params.sessionId,
+        ...(params.pendingCount > 0 ? { queuedPending: true } : {}),
+    });
     if (params.recipientCursors.length === 0 && !params.activationTarget && !params.resetStartWakeTarget) return;
     // Capture publication facts, activation state, and queued Execution Run targets in one
     // single-statement read without pinning a second interactive transaction on the common
@@ -133,9 +138,9 @@ export async function emitPendingChanged(params: {
             pendingActivationFailureCode: true,
             pendingActivationManagedTarget: true,
             pendingMessages: {
-                where: { status: 'queued', OR: [{ targetExecutionRunId: { not: null } }, { authorAccountId: { not: null } }] },
+                where: { status: 'queued', AND: ordinaryPendingMessageWhere(), OR: [{ targetExecutionRunId: { not: null } }, { authorAccountId: { not: null } }] },
                 orderBy: [{ position: 'asc' }],
-                select: { targetExecutionRunId: true, authorAccountId: true },
+                select: { targetExecutionRunId: true, authorAccountId: true, deliveryState: true, deliveryBlockedReason: true },
             },
         }),
     }).then(decodeSessionStoredContent), {
@@ -154,7 +159,8 @@ export async function emitPendingChanged(params: {
     const pendingExecutionRunIds: string[] = [];
     let pendingFromOthersCount = 0;
     for (const row of session.pendingMessages ?? []) {
-        if (row.targetExecutionRunId === null && row.authorAccountId !== null && row.authorAccountId !== session.accountId) pendingFromOthersCount += 1;
+        if (row.targetExecutionRunId === null && row.authorAccountId !== null && row.authorAccountId !== session.accountId
+            && !isPendingTerminalTeamRefusal(row.deliveryState, row.deliveryBlockedReason)) pendingFromOthersCount += 1;
         const parsed = ExecutionRunIdSchema.safeParse(row.targetExecutionRunId);
         if (!parsed.success || seenRunIds.has(parsed.data)) continue;
         seenRunIds.add(parsed.data);
@@ -165,9 +171,11 @@ export async function emitPendingChanged(params: {
         ...(typeof params.pendingBlockedCount === 'number' ? { pendingBlockedCount: params.pendingBlockedCount } : {}),
         ...(params.recipient ? { recipient: params.recipient } : {}),
         pendingVersion: params.pendingVersion,
+        ...(params.remainingNativeRequestCountsV1 ? { remainingNativeRequestCountsV1: params.remainingNativeRequestCountsV1 } : {}),
         changedByAccountId: params.changedByAccountId,
         ...(params.meaningfulActivityAt ? { meaningfulActivityAt: params.meaningfulActivityAt } : {}),
         pendingActivationAuthorization,
+        pendingActivationFailureDetails,
     };
     const results = await Promise.allSettled(params.recipientCursors.map(async ({ accountId, cursor }) => {
         const projection = projectSessionTranscriptPublicationPendingProjection(rawProjection, session, accountId);
@@ -175,7 +183,7 @@ export async function emitPendingChanged(params: {
         await eventRouter.emitUpdate({
             userId: accountId,
             payload: buildPendingChangedUpdate(
-                { sessionId: params.sessionId, ...projection.value, pendingActivationFailureDetails,
+                { sessionId: params.sessionId, ...projection.value,
                     ...(accountId === session.accountId ? { pendingFromOthersCount } : {}),
                     ...(accountId === session.accountId && pendingExecutionRunIds.length > 0 ? { pendingExecutionRunIds } : {}) },
                 cursor,

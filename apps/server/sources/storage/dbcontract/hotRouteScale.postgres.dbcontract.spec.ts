@@ -103,7 +103,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("h
     let originalTransaction: typeof db.$transaction;
     let originalAccountRead: typeof db.account.findUnique;
     let resolveQueryBarrier: (() => void) | undefined;
-    let keepJitForComparison = false;
+    let forceJitOnForComparison = false;
     /** When set, each transaction records PostgreSQL's effective `jit` after its callback. */
     let observedJitSettings: string[] | undefined;
 
@@ -272,14 +272,15 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("h
         db.$transaction = new Proxy(originalTransaction, { apply(_target, _receiver, args: unknown[]) {
             const callback: unknown = args[0];
             if (typeof callback !== "function") return Reflect.apply(client.$transaction, client, args);
-            // A/B only: drop the listing's JIT setting at the database boundary so
-            // both variants run interleaved on one fixture, one process and one load window.
+            // The pool defaults to JIT off. Set JIT on only for the interleaved A/B control
+            // and keep the listing from overriding it on that connection.
             return Reflect.apply(client.$transaction, client, [async (tx: Prisma.TransactionClient) => {
+                if (forceJitOnForComparison) await tx.$executeRawUnsafe("SET LOCAL jit = on");
                 const result: unknown = await Reflect.apply(callback, undefined, [
                     new Proxy(tx, { get(target, property) {
                         const value: unknown = Reflect.get(target, property, target);
                         if (property !== "$executeRawUnsafe" || typeof value !== "function") return value;
-                        return (sql: string, ...rest: unknown[]) => keepJitForComparison && sql === JIT_OFF_STATEMENT
+                        return (sql: string, ...rest: unknown[]) => forceJitOnForComparison && sql === JIT_OFF_STATEMENT
                             ? Promise.resolve(0) : Reflect.apply(value, target, [sql, ...rest]);
                     } }),
                 ]);
@@ -414,7 +415,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("h
         const compareJit = async (label: string, candidates: ReadonlyArray<(typeof requests)[number]>) => {
             const samples = new Map<string, Record<"on" | "off", { cold: number[]; warm: number[] }>>();
             for (const variant of ["on", "off", "off", "on", "on", "off", "off", "on", "on", "off"] as const) {
-                keepJitForComparison = variant === "on";
+                forceJitOnForComparison = variant === "on";
                 try {
                     for (const request of candidates) {
                         await client.$disconnect();
@@ -428,7 +429,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("h
                             entry[variant][phase].push(Math.round(performance.now() - started));
                         }
                     }
-                } finally { keepJitForComparison = false; }
+                } finally { forceJitOnForComparison = false; }
             }
             await drainQueryEvents();
             statements.length = 0;
@@ -436,24 +437,22 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("h
                 medians: { on: { cold: median(entry.on.cold), warm: median(entry.on.warm) }, off: { cold: median(entry.off.cold), warm: median(entry.off.warm) } } })) }));
         };
         const listingRequests = requests.filter(({ name }) => ["sessions-active", "sessions-archived", "sessions-query", "sessions-query-all"].includes(name));
-        // Every listing transaction runs with JIT off in PostgreSQL itself, and an unrelated read
-        // keeps the server default. Dropping the listing's setting must leave JIT on, so the
-        // probe distinguishes the effect from its absence.
-        const readJitSettings = async (request: (typeof requests)[number], dropListingSetting = false) => {
+        // The probe checks the production default and verifies that the A/B control really runs with JIT on.
+        const readJitSettings = async (request: (typeof requests)[number], forceJitOn = false) => {
             observedJitSettings = [];
-            keepJitForComparison = dropListingSetting;
+            forceJitOnForComparison = forceJitOn;
             try {
                 const response = await app.inject({ ...request, headers });
                 expect(response.statusCode, response.body).toBe(200);
                 return observedJitSettings;
-            } finally { observedJitSettings = undefined; keepJitForComparison = false; }
+            } finally { observedJitSettings = undefined; forceJitOnForComparison = false; }
         };
         for (const request of listingRequests) {
             expect(await readJitSettings(request), request.name).toContain("off");
         }
-        expect(await readJitSettings(listingRequests[0]!, true)).not.toContain("off");
+        expect([...new Set(await readJitSettings(listingRequests[0]!, true))]).toEqual(["on"]);
         const currentness = await readJitSettings(requests.find(({ name }) => name === "currentness")!);
-        expect(currentness.every(setting => setting === "on"), JSON.stringify(currentness)).toBe(true);
+        expect(currentness.every(setting => setting === "off"), JSON.stringify(currentness)).toBe(true);
         await drainQueryEvents();
         statements.length = 0;
         await compareJit("no-team", listingRequests);

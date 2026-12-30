@@ -5,6 +5,7 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { useWebViewBridgeMessenger } from '@/components/ui/webview/bridge/useWebViewBridgeMessenger';
+import { useWebViewHtmlAfterSnapshot } from '@/components/ui/webview/bridge/useWebViewHtmlAfterSnapshot';
 import type { WebViewBridgeEnvelopeV1 } from '@/components/ui/webview/bridge/chunkedBridge';
 
 import type {
@@ -22,8 +23,9 @@ import type {
 import { resolveMarkdownEditorTheme, resolveMarkdownRichProseLayout } from '../markdownEditorTheme';
 import { buildTiptapWebViewHtml } from '../bridge/tiptapWebViewHtml';
 import { resolveNativeOpenableMarkdownHref } from '../core/tiptap/markdownLinkOpening';
-import type { CodeEditorCommand, CodeEditorFindHandle, CodeEditorFindSnapshot, CodeEditorHistory } from '@/components/ui/code/editor/codeEditorTypes';
-import { readCodeMirrorFindStatus } from '@/components/ui/code/editor/bridge/codeEditorFindBridge';
+import type { CodeEditorCommand, CodeEditorFindSnapshot, CodeEditorHistory } from '@/components/ui/code/editor/codeEditorTypes';
+import type { MarkdownEditorFindHandle, MarkdownFindMatch } from '../markdownEditorTypes';
+import { readCodeMirrorFindStatus, type CodeEditorFindSet } from '@/components/ui/code/editor/bridge/codeEditorFindBridge';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { readEditorDocumentReplacementResult, type EditorDocumentReplacement, type EditorDocumentReplacementResult } from '@/components/ui/code/editor/editorDocumentReplacement';
 
@@ -319,11 +321,12 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
             typeof props.bridgeMaxChunkBytes === 'number' ? props.bridgeMaxChunkBytes : DEFAULT_MAX_CHUNK_BYTES;
 
         const canvas = props.presentation === 'canvas';
-        const proseLayout = resolveMarkdownRichProseLayout(canvas ? 'canvas' : 'framed');
+        const proseLayout = resolveMarkdownRichProseLayout(props.presentation);
         const webViewTheme = React.useMemo(
-            () => resolveMarkdownEditorTheme(theme, canvas ? 'canvas' : 'framed'),
+            () => resolveMarkdownEditorTheme(theme, props.presentation),
             [
-                canvas,
+                props.presentation,
+                theme.colors.edge.fill,
                 theme.colors.surface.base,
                 theme.dark,
                 theme.colors.surface.inset,
@@ -346,13 +349,18 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
         // `ready`) and reset this flag on resetKey. The messenger owns only the
         // chunked transport + decode/dispatch (D8/R-A5).
         const readyRef = React.useRef(false);
+        const retryingRef = React.useRef(false);
+        const [reloadNonce, setReloadNonce] = React.useState<number | null>(0);
+        // Native messages already queued can arrive before React unmounts the dead WebView.
+        const page = React.useMemo(() => ({ retired: false }), [props.resetKey, reloadNonce]);
+        const onAcceptSeedRef = React.useRef(props.onAcceptSeed);
+        onAcceptSeedRef.current = props.onAcceptSeed;
         const onReadyRef = React.useRef(props.onReady);
         onReadyRef.current = props.onReady;
-        const findOpenRef = React.useRef(false);
+        const findRequestRef = React.useRef<(CodeEditorFindSet & { match?: MarkdownFindMatch }) | null>(null);
         const findSnapshotRef = React.useRef<CodeEditorFindSnapshot>({ query: '', options: { matchCase: false, regex: false }, status: { kind: 'idle' } });
         const [findListeners] = React.useState(() => new Set<() => void>());
         const findListenersRef = React.useRef(findListeners);
-        const pendingInitRef = React.useRef<null | { doc: string }>(null);
         // Synchronous mirror of the current document (R5) + the latest content the
         // fallback path hands to `onUnavailable` (R-A17).
         const lastDocRef = React.useRef(props.value);
@@ -393,6 +401,8 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
         const [historySubscribers] = React.useState(() => new Set<(state: CodeEditorHistory) => void>());
         const historySubscribersRef = React.useRef(historySubscribers);
         const onUnavailableRef = React.useRef(props.onUnavailable);
+        const isExternalValueEligibleRef = React.useRef(props.isExternalValueEligible);
+        isExternalValueEligibleRef.current = props.isExternalValueEligible;
         onChangeRef.current = props.onChange;
         onUnavailableRef.current = props.onUnavailable;
 
@@ -404,16 +414,16 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
                 buildTiptapWebViewHtml({
                     theme: webViewTheme,
                     proseInset: { vertical: proseVertical, horizontal: proseHorizontal },
-                    readOnly,
+                    // Not a dependency: a change reaches the living page through `init`.
+                    readOnly: latestReadOnlyRef.current,
                     sharedHistory,
                     changeDebounceMs,
                     maxChunkBytes,
                     uiFontScale,
                     osFontScale: typeof PixelRatio.getFontScale === 'function' ? PixelRatio.getFontScale() : 1,
                 }),
-            [webViewTheme, proseVertical, proseHorizontal, readOnly, changeDebounceMs, maxChunkBytes, uiFontScale, sharedHistory],
+            [webViewTheme, proseVertical, proseHorizontal, changeDebounceMs, maxChunkBytes, uiFontScale, sharedHistory],
         );
-        const webViewSource = React.useMemo(() => ({ html }), [html]);
 
         // Forward ref to `handleEnvelope` (defined below). The messenger reads its
         // `onEnvelope` callback fresh on every inbound message, so wiring through a
@@ -443,44 +453,51 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
             [messenger],
         );
 
-        const find = React.useMemo<CodeEditorFindHandle>(() => {
+        const find = React.useMemo<MarkdownEditorFindHandle>(() => {
             const publish = (next: CodeEditorFindSnapshot) => {
                 findSnapshotRef.current = next;
                 for (const listener of findListenersRef.current) listener();
             };
-            const set: CodeEditorFindHandle['set'] = (query, options) => {
-                findOpenRef.current = true;
+            const seedMatch: MarkdownEditorFindHandle['seedMatch'] = (query, options, match) => {
+                const request = { query, options, ...(match ? { match } : {}) };
+                findRequestRef.current = request;
                 publish({ query, options, status: query ? { kind: 'searching', total: 0 } : { kind: 'idle' } });
-                if (readyRef.current) postEnvelope({ v: 1, type: 'find.set', payload: { query, options } });
+                if (readyRef.current) postEnvelope({ v: 1, type: 'find.set', payload: request });
             };
             return {
                 presentation: 'shared',
-                open: () => { const { query, options } = findSnapshotRef.current; set(query, options); },
-                seed: set, set,
+                open: () => {
+                    if (!findRequestRef.current) {
+                        const { query, options } = findSnapshotRef.current;
+                        seedMatch(query, options);
+                    }
+                },
+                seed: (query, options) => seedMatch(query, options),
+                seedMatch,
+                set: (query, options) => seedMatch(query, options),
                 step: direction => { if (readyRef.current) postEnvelope({ v: 1, type: 'find.step', payload: { direction } }); },
                 close: () => {
-                    findOpenRef.current = false;
+                    findRequestRef.current = null;
                     publish({ ...findSnapshotRef.current, status: { kind: 'idle' } });
                     if (readyRef.current) postEnvelope({ v: 1, type: 'find.close', payload: {} });
                 },
                 getSnapshot: () => findSnapshotRef.current,
                 subscribe: listener => { findListenersRef.current.add(listener); return () => { findListenersRef.current.delete(listener); }; },
                 containsFocus: () => false,
-                isOpen: () => findOpenRef.current,
+                isOpen: () => findRequestRef.current !== null,
                 isInputFocused: () => false,
             };
         }, [postEnvelope]);
 
         const sendInit = React.useCallback(() => {
             if (!readyRef.current) return;
-            const doc = pendingInitRef.current?.doc ?? lastDocRef.current;
-            pendingInitRef.current = null;
-            lastDocRef.current = doc;
+            const doc = lastDocRef.current;
             postEnvelope({
                 v: 1,
                 type: 'init',
                 payload: { doc, readOnly: latestReadOnlyRef.current },
             });
+            onAcceptSeedRef.current?.();
         }, [postEnvelope]);
 
         const requestDocumentSnapshot = React.useCallback(async (replacement?: EditorDocumentReplacement, beforePublish?: () => void): Promise<EditorDocumentReplacementResult | undefined> => {
@@ -523,6 +540,11 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
             const replace = (doc: string, history?: 'undo' | 'redo') => {
                 beforeApply?.();
                 lastDocRef.current = doc;
+                if (isExternalValueEligibleRef.current?.(doc) === false) {
+                    if (history) onUnavailableRef.current?.(doc, { history });
+                    else onUnavailableRef.current?.(doc);
+                    return;
+                }
                 if (readyRef.current) postEnvelope({ v: 1, type: 'text.command', payload: { command: { replaceDocument: doc, ...(history ? { history } : {}) } } });
                 if (history) onChangeRef.current(doc, { history });
                 else onChangeRef.current(doc);
@@ -581,6 +603,10 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
             },
             [],
         );
+
+        const setActionableMenuTriggerKey = React.useCallback((triggerKey: string | null) => {
+            if (readyRef.current) postEnvelope({ v: 1, type: 'menu.actionable', payload: { triggerKey } });
+        }, [postEnvelope]);
 
         const subscribeMenuKeyDown = React.useCallback(
             (callback: (event: MenuTriggerKeyDownEvent) => boolean) => {
@@ -706,13 +732,14 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
                 },
                 subscribeSelection,
                 subscribeMenuTrigger,
+                setActionableMenuTriggerKey,
                 subscribeMenuKeyDown,
                 runMenuCommand,
                 subscribeEditorViewportLayout,
                 measureEditorViewportInWindow,
                 subscribeLinkBubble,
             }),
-            [find, flushPendingChange, replaceDocumentIfCurrent, runCommand, runTextCommand, subscribeSelection, subscribeMenuTrigger, subscribeMenuKeyDown, runMenuCommand, subscribeEditorViewportLayout, measureEditorViewportInWindow, subscribeLinkBubble],
+            [find, flushPendingChange, replaceDocumentIfCurrent, runCommand, runTextCommand, subscribeSelection, subscribeMenuTrigger, setActionableMenuTriggerKey, subscribeMenuKeyDown, runMenuCommand, subscribeEditorViewportLayout, measureEditorViewportInWindow, subscribeLinkBubble],
         );
 
         const clearPendingDocRequests = React.useCallback(() => {
@@ -723,13 +750,16 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
             pendingDocRequestRef.current.clear();
         }, []);
 
-        React.useEffect(() => {
+        const retirePage = React.useCallback(() => {
             readyRef.current = false;
             historyCommandRef.current = null;
-            lastDocRef.current = props.value;
-            pendingInitRef.current = { doc: props.value };
+            clearPendingDocRequests();
             lastSelectionStateRef.current = null;
-            const resetSelectionState = createNeutralSelectionState();
+            const history = historyRef.current?.getSnapshot() ?? { canUndo: false, canRedo: false };
+            if (!historyRef.current) {
+                for (const subscriber of historySubscribersRef.current) subscriber(history);
+            }
+            const resetSelectionState = { ...createNeutralSelectionState(), ...history };
             for (const subscriber of selectionSubscribersRef.current) {
                 subscriber(resetSelectionState);
             }
@@ -742,30 +772,77 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
             for (const subscriber of linkBubbleSubscribersRef.current) {
                 subscriber(null);
             }
-            clearPendingDocRequests();
-        }, [props.resetKey, clearPendingDocRequests]);
-
-        React.useEffect(() => {
-            return () => {
-                clearPendingDocRequests();
-            };
         }, [clearPendingDocRequests]);
 
-        // External value change while mounted: reseed (after ready) or stage it.
         React.useEffect(() => {
-            if (lastDocRef.current === props.value) return;
-            pendingInitRef.current = { doc: props.value };
+            lastDocRef.current = props.value;
+            retryingRef.current = false;
+            setReloadNonce(nonce => nonce ?? 0);
+            retirePage();
+        }, [props.resetKey, retirePage]);
+
+        const reportUnavailable = React.useCallback(() => {
+            onUnavailableRef.current?.(lastDocRef.current);
+        }, []);
+
+        const handleProcessGone = React.useCallback(() => {
+            if (page.retired || reloadNonce === null) return;
+            page.retired = true;
+            retirePage();
+            if (retryingRef.current) {
+                setReloadNonce(null);
+                reportUnavailable();
+            } else {
+                retryingRef.current = true;
+                setReloadNonce(reloadNonce + 1);
+            }
+        }, [page, reloadNonce, retirePage, reportUnavailable]);
+
+        // The WebView owns unflushed keystrokes. Read its existing snapshot before
+        // taking an incoming seed out of the usual setDoc conflict path.
+        React.useEffect(() => {
+            const previous = lastDocRef.current;
+            if (previous === props.value) {
+                if (readyRef.current) props.onAcceptSeed?.();
+                return;
+            }
+            if (isExternalValueEligibleRef.current?.(props.value) === false) {
+                const handoff = () => {
+                    props.onAcceptSeed?.();
+                    onUnavailableRef.current?.(props.value);
+                };
+                if (!readyRef.current) {
+                    handoff();
+                    return;
+                }
+                let cancelled = false;
+                void requestDocumentSnapshot().then(() => {
+                    if (!cancelled && lastDocRef.current === previous) handoff();
+                }).catch(() => {});
+                return () => { cancelled = true; };
+            }
             lastDocRef.current = props.value;
             if (readyRef.current) {
                 postEnvelope({ v: 1, type: 'setDoc', payload: { doc: props.value } });
+                props.onAcceptSeed?.();
             }
-        }, [props.value, postEnvelope]);
+        }, [props.onAcceptSeed, props.resetKey, props.value, postEnvelope, requestDocumentSnapshot]);
 
-        // Re-send init when readOnly toggles after ready (mirrors CodeMirror).
+        // After the effect above, so an outside value reaches the page before it is read.
+        const shownHtml = useWebViewHtmlAfterSnapshot(html, readyRef, requestDocumentSnapshot);
+        const webViewSource = React.useMemo(() => ({ html: shownHtml }), [shownHtml]);
+        // Other HTML reloads the page, which is not ready again until it says so.
+        React.useEffect(() => retirePage, [shownHtml, retirePage]);
+
+        // Re-send init when readOnly toggles after ready. Init replaces the page's
+        // document, so typed text the page hasn't reported yet is read first.
         React.useEffect(() => {
             if (!readyRef.current) return;
-            sendInit();
-        }, [readOnly, sendInit]);
+            let cancelled = false;
+            const send = () => { if (!cancelled) sendInit(); };
+            void requestDocumentSnapshot().then(send, send);
+            return () => { cancelled = true; };
+        }, [readOnly, requestDocumentSnapshot, sendInit]);
 
         const handleEnvelope = React.useCallback(
             (decoded: WebViewBridgeEnvelopeV1) => {
@@ -782,16 +859,17 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
                     }
                     case 'ready': {
                         readyRef.current = true;
+                        retryingRef.current = false;
+                        for (const subscriber of menuTriggerSubscribersRef.current) subscriber(null);
                         sendInit();
-                        onReadyRef.current?.();
-                        if (findOpenRef.current) {
-                            const { query, options } = findSnapshotRef.current;
-                            postEnvelope({ v: 1, type: 'find.set', payload: { query, options } });
+                        if (findRequestRef.current) {
+                            postEnvelope({ v: 1, type: 'find.set', payload: findRequestRef.current });
                         }
+                        onReadyRef.current?.();
                         return;
                     }
                     case 'find.status': {
-                        if (!findOpenRef.current) return;
+                        if (!findRequestRef.current) return;
                         const status = readCodeMirrorFindStatus(envelope.payload, findSnapshotRef.current);
                         if (status) {
                             findSnapshotRef.current = { ...findSnapshotRef.current, status };
@@ -817,7 +895,11 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
                         if (effect?.ok) pending.beforePublish?.();
                         if (lastDocRef.current !== envelope.payload.doc || (effect?.ok && pending.beforePublish)) {
                             lastDocRef.current = envelope.payload.doc;
-                            onChangeRef.current(envelope.payload.doc);
+                            if (effect?.ok && isExternalValueEligibleRef.current?.(envelope.payload.doc) === false) {
+                                onUnavailableRef.current?.(envelope.payload.doc);
+                            } else {
+                                onChangeRef.current(envelope.payload.doc);
+                            }
                         }
                         pendingDocRequestRef.current.delete(envelope.payload.requestId);
                         clearTimeout(pending.timeoutId);
@@ -880,16 +962,19 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
                         // D9/R-A4/R-A17: no CDN fallback. Hand the freshest markdown
                         // directly to the parent so it can seed raw mode synchronously
                         // — do NOT rely on a separate batched `onChange`.
-                        onUnavailableRef.current?.(lastDocRef.current);
+                        reportUnavailable();
                         return;
                     }
                 }
             },
-            [sendInit, postEnvelope, runTextCommand],
+            [sendInit, postEnvelope, runTextCommand, reportUnavailable],
         );
 
         // Keep the messenger's `onEnvelope` pointed at the latest handler.
         handleEnvelopeRef.current = handleEnvelope;
+        const handleWebViewMessage = React.useCallback((event: Parameters<typeof messenger.onMessage>[0]) => {
+            if (!page.retired) messenger.onMessage(event);
+        }, [page, messenger]);
 
         const containerStyle = React.useMemo(
             () => ({
@@ -910,13 +995,17 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
                 onLayout={handleViewLayout}
                 style={containerStyle}
             >
-                <MemoizedWebView
-                    key={props.resetKey}
-                    ref={messenger.webViewRef}
-                    source={webViewSource}
-                    style={TIPTAP_WEBVIEW_STYLE}
-                    onMessage={messenger.onMessage}
-                />
+                {reloadNonce !== null && (
+                    <MemoizedWebView
+                        key={`${props.resetKey}:${reloadNonce}`}
+                        ref={messenger.webViewRef}
+                        source={webViewSource}
+                        style={TIPTAP_WEBVIEW_STYLE}
+                        onMessage={handleWebViewMessage}
+                        onContentProcessDidTerminate={handleProcessGone}
+                        onRenderProcessGone={handleProcessGone}
+                    />
+                )}
             </View>
         );
     },

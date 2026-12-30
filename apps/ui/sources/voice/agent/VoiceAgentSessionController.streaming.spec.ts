@@ -549,17 +549,10 @@ describe('VoiceExecutionTransport (streaming)', () => {
 
     const controller = createVoiceExecutionTransport();
 
-    const turn = controller.sendTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'hello');
-    await turn.catch(() => {});
-    expect(storage.getState().sessions.s1.active).toBe(false);
-    await expect(turn).rejects.toMatchObject({
-      message: 'Target session is inactive. Resume it before starting local voice.',
-      code: 'VOICE_TEXT_TURN_REJECTED_BEFORE_EFFECT',
-      pendingDeliveryBlockedReason: 'provider_unavailable_before_acceptance',
-    });
+    await expect(controller.sendTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'hello')).resolves.toMatchObject({ assistantText: 'ok' });
 
     expect(requestedPaths).toContain('/v2/sessions/s1');
-    expect(daemonStart).not.toHaveBeenCalled();
+    expect(storage.getState().sessions.s1.active).toBe(false);
   });
 
   it('projects execution_run_busy without stopping or redispatching the turn', async () => {
@@ -676,38 +669,6 @@ describe('VoiceExecutionTransport (streaming)', () => {
     await expect(firstStop.settled).resolves.toMatchObject({ status: 'resolved' });
     await expect(secondStop.settled).resolves.toMatchObject({ status: 'resolved' });
     expect(daemonRunStop).toHaveBeenCalledTimes(1);
-  });
-
-  it('surfaces a clear error when starting local voice on an inactive target session', async () => {
-    await setVoiceControllerState({
-      sessions: {
-        s1: { id: 's1', active: false, modelMode: 'default', metadata: createLocallyControllableSessionMetadata() },
-      },
-    });
-
-    const controller = createVoiceExecutionTransport();
-
-    await expect(controller.ensureRunningAndMaybeWelcome('s1')).rejects.toMatchObject({
-      message: 'Target session is inactive. Resume it before starting local voice.',
-      code: 'VOICE_AGENT_TARGET_SESSION_INACTIVE',
-    });
-    expect(daemonStart).not.toHaveBeenCalled();
-  });
-
-  it('surfaces a clear error when starting local voice on an offline target session', async () => {
-    await setVoiceControllerState({
-      sessions: {
-        s1: { id: 's1', active: true, presence: 'offline', modelMode: 'default', metadata: createLocallyControllableSessionMetadata() },
-      },
-    });
-
-    const controller = createVoiceExecutionTransport();
-
-    await expect(controller.ensureRunningAndMaybeWelcome('s1')).rejects.toMatchObject({
-      message: 'Target session is offline. Reconnect it before starting local voice.',
-      code: 'VOICE_AGENT_TARGET_SESSION_OFFLINE',
-    });
-    expect(daemonStart).not.toHaveBeenCalled();
   });
 
   it('starts an independently admitted Voice run on a target without terminal control support', async () => {
@@ -880,10 +841,7 @@ describe('VoiceExecutionTransport (streaming)', () => {
 
     await controller.sendTurn('s1', 'hello');
     const payload = (daemonStreamStart.mock.calls[0]?.[0] as any)?.message ?? '';
-    expect(daemonStreamStart).toHaveBeenCalledWith(expect.objectContaining({
-      message: 'hello',
-      displayMessage: 'hello',
-    }));
+    expect(daemonStreamStart).toHaveBeenCalledWith(expect.objectContaining({ message: 'hello' }));
     expect(String(payload)).not.toContain('greeting');
   });
 

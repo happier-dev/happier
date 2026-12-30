@@ -6,6 +6,9 @@ import { createSessionFixture, waitForTestEvent } from '@/dev/testkit';
 import type { VoiceAdapterController } from '@/voice/session/types';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
+
+import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -84,6 +87,7 @@ let rejectBlock = false;
 let providerSendFailure: Error | null = null;
 let composerAssembly: Awaited<ReturnType<typeof createBuiltinVoiceAdapterAssembly>> | null = null;
 let account: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
+let sessionMetadata: ReturnType<typeof createSessionMetadataHttpBoundary>;
 let restoreRuntimeFetch: (() => void) | null = null;
 let byoSettingsDocument: Awaited<ReturnType<typeof createElevenLabsByoServerSettings>> | null = null;
 const currentnessHttpStatuses: number[] = [];
@@ -258,6 +262,7 @@ async function restorePendingHttpAccount() {
     const session = createSessionFixture({ id: 'carrier-s1', serverId: account.serverId });
     if (!session.metadata) throw new Error('Expected canonical Session fixture metadata');
     getStorage().getState().applySessions([{ ...session, metadata: { ...session.metadata, ...buildVoiceTranscriptHistorySessionMetadata() } }]);
+    return metadata;
 }
 
 function pendingRows() { return getStorage().getState().sessionPending['carrier-s1']?.messages ?? []; }
@@ -268,7 +273,7 @@ function hasTextTurn(adapter: VoiceAdapterController): adapter is VoiceAdapterCo
 
 describe('Voice composer through Sync HTTP custody', () => {
     beforeEach(async () => {
-        await restorePendingHttpAccount();
+        sessionMetadata = await restorePendingHttpAccount();
         if (!account) throw new Error('Actual composer Account fixture is unavailable');
         const settingsScope = getStorage().getState().settingsScope;
         if (!settingsScope || settingsScope.accountId !== 'composer-account') throw new Error('Restored composer settings Account is unavailable');
@@ -754,10 +759,17 @@ describe('Voice composer through Sync HTTP custody', () => {
                 ...(outcome === 'selection-unavailable' ? {} : { flavor: 'claude' }),
                 agentRuntimeCapabilitiesV1: { localControl: { supported: true } } } });
         const carrier = createSessionFixture({ id: 'carrier-s1', serverId: account.serverId, active: true, activeAt: Date.now(),
+            metadataVersion: (getStorage().getState().sessions['carrier-s1']?.metadataVersion ?? 0) + 1,
             metadata: writeVoiceConversationScopeMetadata({ path: '/voice/native', host: 'tester.local', machineId: 'machine-1', flavor: 'claude',
                 permissionMode: local.agent.permissionIntent, connectedServices: { v: 2, bindingsByServiceId: {} },
                 ...buildSystemSessionMetadataV1({ key: VOICE_CONVERSATION_SYSTEM_SESSION_KEY, hidden: true }) }, { kind: 'session_root', sessionRootId: root.id }) });
-        getStorage().getState().applySessions([root, carrier]);
+        // The previous Start read this carrier. Publish the newer scope at its Home.
+        sessionMetadata.replaceSession(carrier.id, SessionCurrentProjectionRecordV1Schema.parse(createPlainSessionByIdResponseFixture(carrier).session));
+        getStorage().getState().applySessions([root]);
+        await sync.ensureSessionVisibleForMessageRoute(carrier.id, { serverId: account.serverId, forceRefresh: true, hydrateMessages: false });
+        expect(readVoiceSessionOwnerMetadataFromState(getStorage().getState(), {
+            serverId: account.serverId, sessionId: carrier.id,
+        })).toMatchObject({ path: '/voice/native' });
         await sync.refreshMachines();
         for (const session of [root, carrier]) {
             const activity = EphemeralUpdateSchema.parse({ type: 'activity', id: session.id, active: true, activeAt: Date.now(), thinking: false });

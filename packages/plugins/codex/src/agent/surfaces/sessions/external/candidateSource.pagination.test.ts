@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import { ExternalSessionCandidateV1Schema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 
-type AppServerThread = { id: string; updatedAt: number; cwd?: string };
+type AppServerThread = { id: string; updatedAt: number; cwd?: string; name?: string };
 
 const appServerProbe = vi.hoisted(() => ({
   threads: [] as AppServerThread[],
@@ -783,6 +783,111 @@ afterEach(() => {
 });
 
 describe('Codex external-session candidate pagination', () => {
+  async function writeSearchRollout(root: string, date: string, id: string, title: string) {
+    const dir = join(root, 'sessions', ...date.split('-'));
+    await mkdir(dir, { recursive: true });
+    const timestamp = `${date}T10:00:00.000Z`;
+    const path = join(dir, `rollout-${date}T10-00-00-${id}.jsonl`);
+    await writeFile(path,
+      jsonl({ type: 'session_meta', timestamp, payload: { id, timestamp, cwd: '/repo' } })
+      + jsonl({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: title }] } }),
+    );
+    const mtime = new Date(timestamp);
+    await utimes(path, mtime, mtime);
+  }
+
+  function searchPages(root: string, searchTerm: string) {
+    const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: root } });
+    return (searchMode: 'fast' | 'full', cursor?: string) => contribution.listCandidates({
+      source: { kind: 'codexHome', home: 'user', homePath: root },
+      searchTerm,
+      searchMode,
+      cursor,
+      maxItems: 1,
+      exec: {} as ExecService,
+      signal: new AbortController().signal,
+    });
+  }
+
+  it('continues full metadata search past a filename preview hit', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-codex-filename-preview-'));
+    try {
+      const filenameHit = 'aaaaaaaa-1111-1111-1111-111111111111';
+      const titleHit = 'bbbbbbbb-1111-1111-1111-111111111111';
+      await writeSearchRollout(root, '2026-07-23', filenameHit, 'Daily notes');
+      await writeSearchRollout(root, '2026-06-23', titleHit, 'Planning for 2026-07');
+      const search = searchPages(root, '2026-07');
+
+      expect(await search('fast')).toMatchObject({ ok: true, value: {
+        candidates: [{ remoteSessionId: filenameHit }], searchIncomplete: true,
+      } });
+      const full = await search('full');
+      expect(full).toMatchObject({ ok: true, value: { nextCursor: expect.any(String), searchIncomplete: true } });
+      if (!full.ok || !full.value.nextCursor) throw new Error('Expected the next rollout window');
+      expect(await search('full', full.value.nextCursor)).toMatchObject({ ok: true, value: {
+        candidates: [{ remoteSessionId: titleHit }], nextCursor: null,
+      } });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('advances metadata windows and returns local hits with the native proxy unavailable', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-codex-native-search-unavailable-'));
+    try {
+      const titleHit = 'bbbbbbbb-1111-1111-1111-111111111111';
+      await writeSearchRollout(root, '2026-07-23', 'aaaaaaaa-1111-1111-1111-111111111111', 'Daily notes');
+      await writeSearchRollout(root, '2026-06-23', titleHit, 'Harbor notes');
+      rolloutFsProbe.nativeProxyAvailable = false;
+      const search = searchPages(root, 'harbor');
+
+      const first = await search('full');
+      expect(first).toMatchObject({ ok: true, value: {
+        candidates: [], nextCursor: expect.any(String), searchIncomplete: true,
+      } });
+      if (!first.ok || !first.value.nextCursor) throw new Error('Expected the next rollout window');
+      const second = await search('full', first.value.nextCursor);
+      expect(second).toMatchObject({ ok: true, value: {
+        candidates: [{ remoteSessionId: titleHit }], nextCursor: null, searchIncomplete: true,
+      } });
+      const missing = searchPages(root, 'nowhere');
+      const empty = await missing('full');
+      if (!empty.ok || !empty.value.nextCursor) throw new Error('Expected the next rollout window');
+      expect(await missing('full', empty.value.nextCursor)).toMatchObject({ ok: false, code: 'agent_unavailable', retryable: true });
+      expect(appServerProbe.transports).toEqual([]);
+    } finally {
+      rolloutFsProbe.nativeProxyAvailable = true;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reports skipped native titles as incomplete after a fast metadata search', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-codex-native-search-rename-'));
+    try {
+      const id = 'aaaaaaaa-1111-1111-1111-111111111111';
+      await writeSearchRollout(root, '2026-07-23', id, 'Daily notes');
+      appServerProbe.threads = [{ id, name: 'Harbor planning notes', updatedAt: Date.parse('2026-07-23T12:00:00Z') / 1000 }];
+
+      const exact = await searchPages(root, id)('fast');
+      expect(exact).toMatchObject({ ok: true, value: {
+        candidates: [{ remoteSessionId: id, title: 'Daily notes' }], nextCursor: null,
+      } });
+      if (!exact.ok) throw new Error('Expected an exact local match');
+      expect(exact.value.searchIncomplete).toBeUndefined();
+
+      const search = searchPages(root, 'harbor planning');
+      expect(await search('fast')).toMatchObject({ ok: true, value: {
+        candidates: [], nextCursor: null, searchIncomplete: true,
+      } });
+      expect(appServerProbe.transports).toEqual([]);
+      expect(await search('full')).toMatchObject({ ok: true, value: {
+        candidates: [{ remoteSessionId: id, title: 'Harbor planning notes' }], nextCursor: null,
+      } });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('drains a mixed app-server and rollout corpus exactly once', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-codex-candidate-pagination-'));
     try {

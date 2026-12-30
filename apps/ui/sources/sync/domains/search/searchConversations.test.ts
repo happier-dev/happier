@@ -127,6 +127,46 @@ describe('conversation search fan-out', () => {
             expect(reads('fresh-session')).toBe(1);
         } finally { peer.resolve(); await pending; }
     });
+    it('does not hydrate Home Session inventory for a Machine-filtered standard scan', async () => {
+        const { searchConversationsForAccount } = await import('@/sync/ops/searchConversations');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const accountLifetime = captureActiveServerAccountScopeLifetime()!;
+        homes.answer(input.serverId, '/v2/sessions/archived', { status: 403, body: { error: 'Forbidden' } });
+        list.mockResolvedValue({ ok: true, candidates: [{ remoteSessionId: 'native-match', updatedAtMs: 1,
+            match: { snippet: 'quartz', sourceItemId: 'message', messageIndex: 0 } }], contentCoverage: 'complete' });
+        const result = await searchConversationsForAccount({ query: input.query, machineIds: ['one'],
+            mode: 'standard', providers: { homeSessions: true, daemonEnabled: true }, accountLifetime,
+            retryUnreachableMachines: true, source: { agentId: 'acme.archive', sourceKey: 'archive',
+                source: { kind: 'archive' }, contentSearch: true } });
+        expect(result.machines).toMatchObject([{ machineId: 'one', status: 'ok' }]);
+        expect(result.hits).toMatchObject([{ machineId: 'one', mode: 'standard', candidate: { remoteSessionId: 'native-match' } }]);
+        expect(homes.requests.some(request => new URL(request.path, request.serverUrl).pathname === '/v2/sessions/archived')).toBe(false);
+    });
+
+    it('filters indexed Home matches to the selected Machine and explicitly eligible Sessions', async () => {
+        const { searchConversationsForAccount } = await import('@/sync/ops/searchConversations');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const accountLifetime = captureActiveServerAccountScopeLifetime()!;
+        const sessions = [['selected', 'one'], ['excluded-by-query', 'one'], ['other-machine', 'two']].map(([id, machineId]) =>
+            createPlainSessionWithDisplayRecordFixture({ id, seq: 2, metadata: { path: '/repo', host: machineId, machineId } }));
+        for (const session of sessions) homes.answer(input.serverId, `/v2/sessions/${session.id}`, { body: { session } });
+        homes.answer(input.serverId, '/v2/sessions', { body: { sessions, nextCursor: null, hasNext: false } });
+        for (const path of ['/v2/sessions/active', '/v2/sessions/archived']) {
+            homes.answer(input.serverId, path, { body: { sessions: [], nextCursor: null, hasNext: false } });
+        }
+        homes.answer(input.serverId, 'POST /v1/home/search', { body: {
+            v: 1, ok: true, hits: sessions.map(session => hit(session.id, 10)),
+        } });
+
+        const result = await searchConversationsForAccount({
+            query: { ...input.query, eligibleSessionIds: ['selected', 'other-machine'] }, machineIds: ['one'],
+            mode: 'indexed', providers: { homeSessions: true, daemonEnabled: false }, accountLifetime,
+        });
+        expect(result).toMatchObject({ homeStatus: 'ok', hits: [{ machineId: null, hit: { sessionId: 'selected' } }] });
+        expect(homes.requests.find(request => request.path === '/v1/home/search')?.input)
+            .toMatchObject({ eligibleSessionIds: ['selected'] });
+    });
+
     it('publishes native-only hits without a Session visibility request', async () => {
         const { searchConversationsForAccount } = await import('@/sync/ops/searchConversations');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -150,6 +190,28 @@ describe('conversation search fan-out', () => {
         expect(result.hits).toEqual([{ machineId: 'one', mode: 'indexed', hit: native }]);
         expect(pages.at(-1)?.hits).toEqual(result.hits);
         expect(homes.requests.filter(request => /\/v2\/sessions\/(?:read-batch|native-session)(?:\?|$)/.test(request.path))).toEqual([]);
+    });
+    it.each([['loaded', undefined], ['loaded', ['one', 'shared']], ['still unread', undefined]] as const)('leaves out somebody else\'s shared Machine, whose Memory is its owner\'s (Machines %s, chosen %s)', async (inventory, machineIds) => {
+        const { searchConversationsForAccount } = await import('@/sync/ops/searchConversations');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { createMachineFixture, createPlainSharedMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        if (inventory === 'loaded') storage.getState().applyMachines([createMachineFixture({ id: 'one' }), createMachineFixture({ id: 'shared', isShared: true })], true);
+        else {
+            storage.getState().applyMachines([], true);
+            homes.answer(input.serverId, '/v1/machines', { body: [createPlainMachineRowFixture({ id: 'one', accountId: 'account' }),
+                createPlainSharedMachineRowFixture({ id: 'shared', custodianAccountId: 'other' })] });
+        }
+        rpc.mockImplementation(async call => {
+            if (call.machineId === 'shared') throw new Error('forbidden');
+            return call.method === RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET ? { ...DEFAULT_MEMORY_SETTINGS, enabled: true }
+                : call.method === RPC_METHODS.DAEMON_MEMORY_STATUS ? status : { v: 1, ok: true, hits: [] };
+        });
+        const result = await searchConversationsForAccount({ query: input.query, machineIds, mode: 'indexed',
+            providers: { homeSessions: false, daemonEnabled: true }, accountLifetime: captureActiveServerAccountScopeLifetime()!,
+            retryUnreachableMachines: true, source: { agentId: 'acme.archive', sourceKey: 'archive', source: { kind: 'archive' }, contentSearch: true } });
+        expect(result.machines.map(machine => machine.machineId)).toEqual(['one']);
+        expect(rpc.mock.calls.filter(([call]) => call.machineId === 'shared')).toEqual([]);
     });
     it.each(['cancel', 'retire'] as const)('fences a pending Session admission when the captured operation is %s', async reason => {
         const { searchConversationsForAccount } = await import('@/sync/ops/searchConversations');
@@ -309,7 +371,18 @@ describe('conversation search fan-out', () => {
         expect(result).toMatchObject({ hits: [{ sourceKey: 'healthy' }], failures: [{ machineId: 'one', agentId: 'claude',
             sourceKey: 'failed', errorCode: 'agent_error', retryable: true }], machines: [{ status: 'partial' }] });
         list.mockClear().mockResolvedValue({ ok: true, candidates: [], contentCoverage: 'complete' });
-        const retried = await searchConversations({ ...request, retrySource: result.failures![0] });
+        const healthyRpc = rpc.getMockImplementation()!;
+        rpc.mockImplementationOnce(async call => {
+            expect(call.method).toBe(RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET);
+            throw new Error('Memory settings transport unavailable');
+        });
+        const failedRetry = await searchConversations({ ...request, retrySource: result.failures![0] });
+        expect(failedRetry.machines).toEqual([{ machineId: 'one', status: 'partial' }]);
+        expect(failedRetry.failures).toMatchObject([{ machineId: 'one', agentId: 'claude', sourceKey: 'failed',
+            errorCode: 'internal_error', retryable: true }]);
+        expect(list).not.toHaveBeenCalled();
+        rpc.mockImplementation(healthyRpc);
+        const retried = await searchConversations({ ...request, retrySource: failedRetry.failures![0] });
         expect(retried.failures).toBeUndefined();
         expect(retried.completedStandardSources).toEqual([{ machineId: 'one', agentId: 'claude', sourceKey: 'failed' }]);
         expect(list.mock.calls.map(([call]) => call.source.configDir)).toEqual(['/native/failed']);
@@ -339,6 +412,33 @@ describe('conversation search fan-out', () => {
         const result = await pending;
         expect(result.hits).toMatchObject([{ hit: { sessionId: 'known-session' } }]);
         expect(result.machines).toMatchObject([{ documents: 'unavailable', status: 'partial' }]);
+    });
+    it('finds saved facts before the transcript index is searchable while Memory is enabled', async () => {
+        const fact = {
+            type: 'artifact', ref: { kind: 'doc', artifactId: 'memory-facts', serverId: input.serverId },
+            revision: { headerVersion: 1, bodyVersion: 1 }, location: 'facts', factId: 'quartz',
+            summary: 'A saved fact about quartz', score: 0.9,
+        };
+        let enabled = true;
+        rpc.mockImplementation(async call => {
+            if (call.method === RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET) return { ...DEFAULT_MEMORY_SETTINGS, enabled };
+            if (call.method === RPC_METHODS.DAEMON_MEMORY_STATUS) return { ...status, hintsIndexReady: false, deepIndexReady: false,
+                activeIndexReady: false, activeIndexSearchable: false, documentSearchSupported: true };
+            expect(MemorySearchQueryV1Schema.parse(call.payload).corpora).toEqual(['documents']);
+            return { v: 1, ok: true, hits: [fact], documents: { state: 'ready' } };
+        });
+        const request = { ...input, machines: [input.machines[0]],
+            query: { ...input.query, corpora: ['sessions' as const, 'documents' as const] } };
+        const result = await searchConversations(request);
+        expect(result.hits).toEqual([{ machineId: 'one', mode: 'indexed', hit: fact }]);
+        expect(result.machines).toMatchObject([{ documents: 'ready', status: 'partial' }]);
+
+        enabled = false;
+        rpc.mockClear();
+        const disabled = await searchConversations(request);
+        expect(disabled.hits).toEqual([]);
+        expect(disabled.machines).toMatchObject([{ status: 'disabled-by-settings' }]);
+        expect(rpc.mock.calls.map(([call]) => call.method)).toEqual([RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET]);
     });
     it('keeps an explicit native scan reachable when the ready memory index fails', async () => {
         rpc.mockImplementation(async call => {

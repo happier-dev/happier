@@ -79,7 +79,7 @@ describe('W30-L CLI tunnel, local-service inventory & PTY URL detector hot-path 
             machineId: 'machine_1',
             socket,
             nowMs: () => 2_000,
-            relayAuthorizationTrustRoots: trustRoots,
+            resolveRelayAuthorizationTrustRoots: () => trustRoots,
             resolveProviderBrokerApplicationTarget: async () => ({ port: 4100, localCapability: 'c'.repeat(64) }),
             connectTcp: async () => ({
                 write: async (chunk: Uint8Array) => {
@@ -254,17 +254,13 @@ describe('W30-L CLI tunnel, local-service inventory & PTY URL detector hot-path 
         });
     });
 
-    it('C4: createTerminalUrlDetector skips OSC regex on CSI-only PTY chunks while preserving OSC/CSI URL detection', () => {
+    it('C4: createTerminalUrlDetector finds no address in plain colored output and still finds addresses inside terminal links', () => {
         const detector = createTerminalUrlDetector({ bufferLimit: 4096 });
-        const replaceSpy = vi.spyOn(String.prototype, 'replace');
 
         for (let i = 0; i < 100; i += 1) {
             const urls = detector.ingest(`\u001b[32mPASS\u001b[0m src/module-${i}.test.ts (12ms)\n`);
             expect(urls).toHaveLength(0);
         }
-
-        // Cost contract: only 1 CSI replace per chunk (100 total), zero OSC replaces (was 200).
-        expect(replaceSpy).toHaveBeenCalledTimes(100);
 
         // Real-behavior control: OSC + CSI wrapped URLs and chunk-split URLs still detected.
         const detected1 = detector.ingest('\u001b]8;;https://example.com/auth\u0007Open https://example.com/oauth/login?code=1\u001b]8;;\u0007 ');

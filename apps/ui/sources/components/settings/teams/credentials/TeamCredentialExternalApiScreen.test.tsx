@@ -21,7 +21,7 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
 
 const ENTITLED_PATH = '/v1/teams/credential-resources/entitled/list';
 const clipboardSet = vi.hoisted(() => vi.fn(async () => true));
-const modalConfirm = vi.hoisted(() => vi.fn<typeof import('@/modal')['Modal']['confirm']>(async () => true));
+const modalConfirm = vi.hoisted(() => vi.fn(async (_title: string) => true));
 const modalAlert = vi.hoisted(() => vi.fn<typeof import('@/modal')['Modal']['alert']>());
 const routerReplace = vi.hoisted(() => vi.fn());
 const routerPush = vi.hoisted(() => vi.fn());
@@ -259,6 +259,33 @@ describe('TeamCredentialExternalApiScreen', () => {
         await waitForHomeGovernance(() => expect(screen.findByTestId(`team-credential-external-authorize:${CREATED_KEY_ID}`)).toBeNull());
         expect(screen.findByTestId(`team-credential-external-key:${CREATED_KEY_ID}`)).not.toBeNull();
         expect(screen.findByTestId('team-credential-external-value:token')).toBeNull();
+    });
+
+    it('lets the member who shared the credential see and authorize their own key without manager controls', async () => {
+        const pendingKey = { ...key(CREATED_KEY_ID, 'resource-1', 'My CLI'), authenticationStatus: 'authentication_required' as const, canAuthorize: true };
+        const serverId = await addManagedHome([pendingKey]);
+        harness.answer(serverId, TEAM_GET_PATH, { body: teamSummaryFixture({ viewerRole: 'member', capabilities: teamCapabilitiesFixture({}) }) });
+        harness.answer(serverId, CREDENTIAL_GET_PATH, { body: teamCredentialResourceFixture({
+            id: 'resource-1',
+            capabilities: {
+                manageAudience: false, managePolicy: false, manageLimits: false,
+                updateBrokerPlacement: true, narrowDisclosure: false, widenDisclosure: false,
+                refreshDirectMaterial: false, disable: true, enable: false, delete: true,
+                readOwnExternalApiKeys: true,
+            },
+        }) });
+        harness.answer(serverId, EXTERNAL_KEY_AUTHORIZE_PATH, { body: { key: { ...pendingKey, authenticationStatus: 'satisfied' } } });
+        const screen = await renderScreen(<TeamCredentialExternalApiScreen serverId={serverId} teamId="team-1" resourceId="resource-1" />);
+
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`team-credential-external-authorize:${CREATED_KEY_ID}`)).not.toBeNull());
+        expect(screen.findByTestId('team-credential-external-create')).toBeNull();
+        expect(screen.findByTestId(`team-credential-external-revoke:${CREATED_KEY_ID}`)).toBeNull();
+        expect(screen.findByTestId(`team-credential-external-replace:${CREATED_KEY_ID}`)).toBeNull();
+        expect(harness.requestsFor(MEMBERS_LIST_PATH)).toHaveLength(0);
+        await screen.pressByTestIdAsync(`team-credential-external-authorize:${CREATED_KEY_ID}`);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`team-credential-external-authorize:${CREATED_KEY_ID}`)).toBeNull());
+        expect(harness.requestsFor(EXTERNAL_KEY_AUTHORIZE_PATH)[0]?.input).toEqual({ resourceId: 'resource-1', keyId: CREATED_KEY_ID });
+        expect(screen.findByTestId(`team-credential-external-key:${CREATED_KEY_ID}`)).not.toBeNull();
     });
 
     it('keeps another member’s pending qualification visible to a manager without offering authorization on their behalf', async () => {

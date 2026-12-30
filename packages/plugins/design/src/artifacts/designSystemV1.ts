@@ -1,6 +1,7 @@
 import { z } from 'zod/v4';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
-import { designCssCustomPropertyPattern, designId, DesignLayerTreeV1Schema, isDesignCssValue } from './designMarkup.js';
+import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+import { designCssCustomPropertyPattern, designId, DesignLayerTreeV1Schema, isDesignCssValue, sameDesignLayerTree } from './designMarkup.js';
 
 import { DesignParametersV1Schema, type DesignParameterV1 } from './designParameterSchema.js';
 
@@ -60,6 +61,10 @@ export const DesignBlockV1Schema = z.strictObject({
 });
 export type DesignBlockV1 = z.infer<typeof DesignBlockV1Schema>;
 
+export function hasDesignBlockUpdate(placedRevision: number, currentRevision: number): boolean {
+    return placedRevision !== currentRevision;
+}
+
 export function designBlockAssetIds(tree: DesignBlockV1['layerTree'], parameters?: readonly DesignParameterV1[]): string[] {
     const ids = new Set<string>();
     for (const layer of Object.values(tree.nodes)) {
@@ -97,9 +102,37 @@ export const DesignSystemV1Schema = z.strictObject({
 });
 export type DesignSystemV1 = z.infer<typeof DesignSystemV1Schema>;
 
+/** Store snapshots have independent block revisions. Preserve the revision history seen by local placements. */
+export function replaceDesignSystem(current: DesignSystemV1, incoming: DesignSystemV1): DesignSystemV1 {
+    if (!incoming.blocks || !current.blocks?.length) return incoming;
+    const previousBlocks = new Map(current.blocks.map(block => [block.id, block]));
+    return {
+        ...incoming,
+        blocks: incoming.blocks.map(block => {
+            const previous = previousBlocks.get(block.id);
+            if (!previous) return block;
+            const { revision, layerTree, ...details } = block;
+            const { revision: previousRevision, layerTree: previousTree, ...previousDetails } = previous;
+            const unchanged = sameDesignLayerTree(previousTree, layerTree) && pluginJsonValuesEqual(previousDetails, details);
+            return { ...block, revision: unchanged ? previousRevision : Math.max(revision, previousRevision + 1) };
+        }),
+    };
+}
+
 export function projectDesignTokenModeSelector(id: string): string {
     const escapedId = id.replace(/[\u0000-\u0020"\\]/gu, char => `\\${char.codePointAt(0)!.toString(16)} `);
     return `[data-design-mode="${escapedId}"]`;
+}
+
+export function readProjectedDesignTokenModeId(selector: string): string | undefined {
+    const encoded = /^\[data-design-mode="((?:[^"\\]|\\[0-9a-f]{1,6} )+)"\]$/iu.exec(selector)?.[1];
+    if (encoded === undefined) return undefined;
+    const id = encoded.replace(/\\([0-9a-f]{1,6}) /giu, (_, hex: string) => {
+        const code = Number.parseInt(hex, 16);
+        return code <= 0x10ffff ? String.fromCodePoint(code) : '\ufffd';
+    });
+    const parsed = designId.safeParse(id);
+    return parsed.success ? parsed.data : undefined;
 }
 
 export function projectDesignTokensCss(modes: readonly DesignTokenModeV1[]): string {

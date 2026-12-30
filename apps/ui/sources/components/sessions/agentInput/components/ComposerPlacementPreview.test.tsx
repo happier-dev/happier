@@ -6,6 +6,7 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 
 import type { AgentInputPlacementDescriptor } from '../controls/agentInputControlTypes';
+import { buildAgentInputPlacementCatalog } from '../controls/buildAgentInputPlacementDescriptors';
 import { ComposerPlacementPreview } from './ComposerPlacementPreview';
 
 const windowSize = vi.hoisted(() => ({ width: 390, height: 844 }));
@@ -38,6 +39,15 @@ describe('composer placement preview', () => {
         }
     });
 
+    it('keeps new-session location controls on their own scrolling line on a phone', async () => {
+        const controls = [chip('model', 'Model'), { ...chip('machine', 'Machine'), line: 'secondary' as const }];
+        const screen = await renderScreen(<ComposerPlacementPreview descriptors={controls} preferences={{ orderedIds: [], placements: {} }} />);
+        const rows = screen.findAllByType(ScrollView).filter(node => node.props.horizontal === true);
+        expect(rows).toHaveLength(2);
+        expect(rows[0]!.findAll(node => node.props.testID === 'composer-placement-preview.chip:model')).not.toHaveLength(0);
+        expect(rows[1]!.findAll(node => node.props.testID === 'composer-placement-preview.chip:machine')).not.toHaveLength(0);
+    });
+
     it('shows each chip as the real composer does: its value and mark, the shield alone, accessories in the field', async () => {
         windowSize.width = 1440;
         const permission = { ...chip('permissions', 'Permissions'), controlId: 'permission' } as AgentInputPlacementDescriptor;
@@ -67,6 +77,17 @@ describe('composer placement preview', () => {
         const oneRail = await renderScreen(<ComposerPlacementPreview descriptors={controls} preferences={{ orderedIds: [], placements: {} }} singleRow />);
         expect(lineOf(oneRail, 'secondary')).toBeFalsy();
         expect(lineOf(oneRail, 'primary')!.findAll((node) => node.props?.testID === 'composer-placement-preview.chip:machine').length).toBeGreaterThan(0);
+    });
+
+    it('shows the fixed Discussion recipient before the field', async () => {
+        const descriptors = buildAgentInputPlacementCatalog({ context: 'discussion' }).filter(control => control.id === 'recipient');
+        const screen = await renderScreen(<ComposerPlacementPreview descriptors={descriptors} preferences={{ orderedIds: [], placements: {} }} />);
+        const recipientId = 'composer-placement-preview.chip:recipient';
+        const fieldId = 'composer-placement-preview.field';
+        const recipient = screen.findHostByTestId(recipientId);
+        const field = screen.findHostByTestId(fieldId);
+        const nodes = screen.root.findAll(node => node === recipient || node === field);
+        expect(nodes.map(node => node.props.testID)).toEqual([recipientId, fieldId]);
     });
 
     it('leaves out a chip its composer does not draw now, however it is placed', async () => {

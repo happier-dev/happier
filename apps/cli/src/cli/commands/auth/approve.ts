@@ -1,18 +1,22 @@
 import { readFile } from 'node:fs/promises';
+import { addAbortSignal } from 'node:stream';
 
 import {
   approveTerminalAuthRequest,
+  checkSshApprovalAccount,
+  SshApprovalAccountError,
   TerminalPairingContextRequiredError,
 } from '@/auth/terminalAuthApproval';
 import { presentPhoneApprovalInTerminal } from '@/auth/presentUserApproval';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
-import { applyServerSelectionFromArgs } from '@/server/serverSelection';
+import { applyResolvedServerSelection, resolveServerSelectionFromArgs, type EphemeralResolvedServerSelection } from '@/server/serverSelection';
 import { parseHomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
-import { resolveCliHomeTarget } from '@/server/homeTarget';
-import { inspectHomeQrPairLink } from '@happier-dev/cli-common/homeEnrollment';
+import { resolveCliHomeTarget, resolveCurrentCliHomeTargetWithIroh } from '@/server/homeTarget';
+import { inspectHomeQrPairLink, PresentUserApprovalRequiredError } from '@happier-dev/cli-common/homeEnrollment';
 import { isInteractiveTerminal, promptInput } from '@/terminal/prompts/promptInput';
 import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 function fail(message: string, exitCode: 1 | 2): never {
   console.error(message);
@@ -56,10 +60,11 @@ async function readRequestPairingEnvelope(path: string): Promise<Record<string, 
   }
 }
 
-async function readRequestPairingEnvelopeFromStdin(): Promise<Record<string, unknown>> {
+async function readApprovalStdin(signal?: AbortSignal): Promise<string> {
   const chunks: Buffer[] = [];
   let totalBytes = 0;
-  for await (const chunk of process.stdin) {
+  const input = signal ? addAbortSignal(signal, process.stdin) : process.stdin;
+  for await (const chunk of input) {
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     totalBytes += bytes.length;
     if (totalBytes > 64 * 1024) {
@@ -67,8 +72,13 @@ async function readRequestPairingEnvelopeFromStdin(): Promise<Record<string, unk
     }
     chunks.push(bytes);
   }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function readRequestPairingEnvelopeFromStdin(signal?: AbortSignal): Promise<Record<string, unknown>> {
+  const raw = await readApprovalStdin(signal);
   try {
-    const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object');
     return parsed as Record<string, unknown>;
   } catch {
@@ -76,20 +86,33 @@ async function readRequestPairingEnvelopeFromStdin(): Promise<Record<string, unk
   }
 }
 
-export async function handleAuthApprove(argsRaw: string[], signal?: AbortSignal): Promise<void> {
+export async function handleAuthApprove(
+  argsRaw: string[],
+  signal?: AbortSignal,
+  explicitServerSelection?: EphemeralResolvedServerSelection,
+): Promise<void> {
   signal?.throwIfAborted();
   const authorizeUnattendedTeamAccess = argsRaw.includes('--authorize-unattended-team-access');
   const homeTargetFromRequestJson = argsRaw.includes('--home-target-from-request-json');
-  const args = homeTargetFromRequestJson ? argsRaw : await applyServerSelectionFromArgs(argsRaw);
+  const { rest: args, selection } = homeTargetFromRequestJson
+    ? { rest: argsRaw, selection: null }
+    : await resolveServerSelectionFromArgs(argsRaw);
+  if (selection) await applyResolvedServerSelection(selection);
 
   const json = args.includes('--json');
-  const inviteLinks = homeTargetFromRequestJson ? [] : args.filter(isCliHomeQrApprovalLink);
-  if (inviteLinks.length > 0) {
+  const deviceCodeOnStdin = usesStdinDeviceCode(args);
+  if (usesCliHomeQrApprovalInput(args)) {
     const { approveCliDirectHomeQr, CliHomeQrApprovalError } = await import('@/auth/directHomeQr/runCliDirectHomeQr');
-    const [link] = inviteLinks;
-    if (inviteLinks.length !== 1 || !link || args.some((arg) => arg !== link && arg !== '--confirm' && arg !== '--json')) {
-      throw new CliHomeQrApprovalError('HOME_QR_APPROVAL_INVALID_ARGUMENT', 'Pass one device code with optional --confirm and --json.');
+    const inviteLinks = args.filter(isCliHomeQrApprovalLink);
+    const [positionalLink] = inviteLinks;
+    if (deviceCodeOnStdin
+      ? (!json || !args.includes('--confirm') || args.some((arg) => arg !== '--request-json-stdin' && arg !== '--confirm' && arg !== '--json'))
+      : (inviteLinks.length !== 1 || args.some((arg) => arg !== positionalLink && arg !== '--confirm' && arg !== '--json'))) {
+      throw new CliHomeQrApprovalError('HOME_QR_APPROVAL_INVALID_ARGUMENT', deviceCodeOnStdin
+        ? 'To approve a device code on stdin, pass --request-json-stdin --confirm --json.'
+        : 'Pass one device code with optional --confirm and --json.');
     }
+    const link = deviceCodeOnStdin ? (await readApprovalStdin(signal)).trim() : positionalLink;
     const result = inspectHomeQrPairLink(link, (protocol) => protocol.startsWith('happier'));
     if (result?.kind !== 'valid' || result.invite.direction !== 'requester_displays') {
       throw new CliHomeQrApprovalError('HOME_QR_APPROVAL_INVALID_INVITE', 'Pass a fresh device code from the device you want to add.');
@@ -101,12 +124,13 @@ export async function handleAuthApprove(argsRaw: string[], signal?: AbortSignal)
     const approval = await approveCliDirectHomeQr({
       invite: result.invite,
       signal,
+      allowPhoneHandoff: !deviceCodeOnStdin,
       confirm: async ({ deviceLabel, homeUrl, accountLabel, accountId }) => {
         const show = (value: string) => JSON.stringify(value.replace(/[\p{Cc}\p{Cf}]/gu, ''));
         const account = accountLabel === accountId ? show(accountId) : `${show(accountLabel)} (${show(accountId)})`;
         const facts = `Device ${show(deviceLabel ?? 'Unknown device')}\nHome ${show(homeUrl)}\nAccount ${account}`;
         if (confirmed) {
-          console.error(facts);
+          if (!deviceCodeOnStdin) console.error(facts);
           return true;
         }
         return await promptConfirmYesNo(`${facts}\nApprove this device?`, {
@@ -128,9 +152,11 @@ export async function handleAuthApprove(argsRaw: string[], signal?: AbortSignal)
     fail('Missing required flag: --json', 2);
   }
 
+  const checkAccount = args.includes('--check-approval-account');
+  if (checkAccount && !homeTargetFromRequestJson) fail('SSH approval checks require a Home target on stdin.', 2);
   const keyIndex = args.findIndex((a) => a === '--public-key');
   const publicKeyRaw = keyIndex >= 0 ? (args[keyIndex + 1] ?? '') : '';
-  if (!publicKeyRaw || String(publicKeyRaw).startsWith('--')) {
+  if (!checkAccount && (!publicKeyRaw || String(publicKeyRaw).startsWith('--'))) {
     fail('Missing required flag: --public-key <base64>', 2);
   }
 
@@ -148,17 +174,24 @@ export async function handleAuthApprove(argsRaw: string[], signal?: AbortSignal)
     fail('SSH enrollment approval requires one non-persisted request envelope on stdin.', 2);
   }
 
+  let expectedAccountId: string | undefined;
   let pairing: unknown;
   let supportsTokenOnly = false;
   let target: ResolvedHomeTarget | undefined;
   if (requestJsonFile || requestJsonStdin) {
     const envelope = requestJsonStdin
-      ? await readRequestPairingEnvelopeFromStdin()
+      ? await readRequestPairingEnvelopeFromStdin(signal)
       : await readRequestPairingEnvelope(String(requestJsonFile));
     if (homeTargetFromRequestJson) {
-      const expectedKeys = new Set(['homeTarget', 'pairing', 'publicKey', 'supportsTokenOnly']);
+      const expectedKeys = new Set(['homeTarget', 'pairing', 'publicKey', 'supportsTokenOnly', 'expectedAccountId']);
       if (Object.keys(envelope).some((key) => !expectedKeys.has(key)) || envelope.homeTarget === undefined) {
         fail('The SSH enrollment request envelope has unexpected or missing fields.', 2);
+      }
+      if (envelope.expectedAccountId !== undefined) {
+        if (typeof envelope.expectedAccountId !== 'string' || !envelope.expectedAccountId.trim()) {
+          fail('The SSH enrollment request envelope contains an invalid Account.', 2);
+        }
+        expectedAccountId = envelope.expectedAccountId.trim();
       }
       try {
         target = await resolveCliHomeTarget(parseHomeTargetInput(envelope.homeTarget));
@@ -188,9 +221,20 @@ export async function handleAuthApprove(argsRaw: string[], signal?: AbortSignal)
   }
 
   try {
+    if (checkAccount) {
+      if (!target || !expectedAccountId) fail('SSH approval checks require an Account and Home target.', 2);
+      await checkSshApprovalAccount(target, expectedAccountId, signal);
+      await writeJsonStdout({ success: true });
+      return;
+    }
+    if (!homeTargetFromRequestJson && (requestJsonFile || requestJsonStdin)
+      && (selection ?? explicitServerSelection)?.homeTarget.authority !== 'manual_url') {
+      target = await resolveCurrentCliHomeTargetWithIroh();
+    }
     await approveTerminalAuthRequest({
       publicKey: String(publicKeyRaw),
       presentPhoneApproval: presentPhoneApprovalInTerminal,
+      ...(expectedAccountId ? { expectedAccountId } : {}),
       ...(pairing ? { pairing } : {}),
       ...(supportsTokenOnly ? { supportsTokenOnly: true } : {}),
       ...(target ? { target } : {}),
@@ -198,12 +242,20 @@ export async function handleAuthApprove(argsRaw: string[], signal?: AbortSignal)
       ...(signal ? { signal } : {}),
     });
   } catch (error) {
+    if (error instanceof SshApprovalAccountError
+      || (expectedAccountId && error instanceof PresentUserApprovalRequiredError)) {
+      const message = error instanceof PresentUserApprovalRequiredError
+        ? 'This computer has limited access. To add other computers from here, pair it again as Full, then retry.'
+        : error.message;
+      await writeJsonStdout({ ok: false, error: { code: error.code, message } });
+      process.exit(1);
+    }
     if (error instanceof TerminalPairingContextRequiredError) {
       console.error(error.message);
       if (!requestJsonFile && !requestJsonStdin) {
         console.error(
           'Save the remote `happier auth request --json` output to a file and re-run with '
-            + '--request-json-file <path>, or pair with `happier auth pair-remote --ssh <user@host>`.',
+            + `--request-json-file <path>, or pair with \`${readCliToolName()} auth pair-remote --ssh <user@host>\`.`,
         );
       } else {
         console.error(
@@ -219,6 +271,15 @@ export async function handleAuthApprove(argsRaw: string[], signal?: AbortSignal)
   await writeJsonStdout({ success: true });
 }
 
-export function isCliHomeQrApprovalLink(value: string): boolean {
+function isCliHomeQrApprovalLink(value: string): boolean {
   return /^happier[^:]*:/u.test(value);
+}
+
+function usesStdinDeviceCode(args: readonly string[]): boolean {
+  return args.includes('--request-json-stdin') && !args.includes('--public-key') && !args.includes('--home-target-from-request-json');
+}
+
+export function usesCliHomeQrApprovalInput(args: readonly string[]): boolean {
+  return !args.includes('--home-target-from-request-json')
+    && (usesStdinDeviceCode(args) || args.some(isCliHomeQrApprovalLink));
 }

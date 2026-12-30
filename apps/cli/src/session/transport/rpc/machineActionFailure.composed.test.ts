@@ -28,7 +28,7 @@ it('keeps an unregistered Run host temporarily unavailable rather than declaring
   const target = { id: 'run-daemon', connected: true, data: { clientType: 'user-scoped' },
     timeout: () => ({ emitWithAck: async (_event: string, request: Parameters<typeof manager.handleRequest>[0]) =>
       await manager.handleRequest(request) }) };
-  const forward = () => forwardRpcCall({ io, targetUserId: 'owner', method, callParams: {},
+  const forward = () => forwardRpcCall({ scope: 'machine', io, targetUserId: 'owner', method, callParams: {},
     isTargetUnavailable: async () => false });
   try {
     const unavailable = await forward();
@@ -66,7 +66,7 @@ it.each(['memory.status', 'search.settings.get'] as const)(
     const executor = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,
       sessionId: 'cli-global', mode: 'plain', ctx: null, machineActionDirectTargetTransport: {
         machineId, invoke: async (method, request) => {
-          const response = await forwardRpcCall({ io, targetUserId: 'owner', method: `${machineId}:${method}`, callParams: request });
+          const response = await forwardRpcCall({ scope: 'machine', io, targetUserId: 'owner', method: `${machineId}:${method}`, callParams: request });
           if (!response.ok) throw createRpcCallError(response);
           return response.result;
         },

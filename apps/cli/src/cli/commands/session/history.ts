@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { cmd, fail, ok, yellow } from '@happier-dev/cli-common/output';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
+import { readActionCliServerId, resolveActionCliCredentialTarget } from '@/cli/actions/actionServerTarget';
 import type { StoredCredentials } from '@/persistence';
 import { invalidCommandArguments, readIntFlagValue, readFlagValue, hasFlag, hasFlagValue, readCommandPositionals } from '@/cli/commands/shared/argvFlags';
 import { wantsJson, printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
@@ -20,7 +21,8 @@ import {
 } from './shared/normalizeActionExecuteResult';
 import { tryHandleApprovalRequestCreated } from './shared/tryHandleApprovalRequestCreated';
 import { assertSessionCommandArguments } from './shared/assertSessionCommandArguments';
-import { SESSION_HELP_LINES } from './shared/sessionCommandUsage';
+import { SESSION_HELP_LINES, SESSION_HISTORY_VALUE_FLAGS } from './shared/sessionCommandUsage';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 const SESSION_HISTORY_FOLLOW_POLL_MS = 250;
 const SESSION_HISTORY_USAGE = `Usage: ${SESSION_HELP_LINES.history}`;
@@ -34,6 +36,8 @@ type SessionHistoryDependencies = Readonly<{
   /** Internal creation-flow boundary; ordinary history follows from the current tail. */
   initialFollowCursor?: string;
 }>;
+
+import { readScopedSessionCommandExecutor } from './shared/createSessionCommandExecutor';
 
 type SessionActionExecutor = Pick<ReturnType<typeof createCliActionExecutorFromCredentials>, 'execute'>;
 
@@ -277,14 +281,14 @@ export async function cmdSessionHistory(
     usage: SESSION_HISTORY_USAGE,
     startIndex: 1,
     booleanFlags: ['--raw', '--include-meta', '--include-structured-payload', '--json', '--follow', '--jsonl'],
-    valueFlags: ['--tail', '--limit', '--format', '--machine-id'],
+    valueFlags: SESSION_HISTORY_VALUE_FLAGS,
     maxPositionals: 1,
   });
   const json = wantsJson(argv);
   const follow = hasFlag(argv, '--follow');
   const jsonl = hasFlag(argv, '--jsonl');
 
-  const [idOrPrefix = ''] = readCommandPositionals(argv, { startIndex: 1, valueFlags: ['--tail', '--limit', '--format', '--machine-id'] });
+  const [idOrPrefix = ''] = readCommandPositionals(argv, { startIndex: 1, valueFlags: SESSION_HISTORY_VALUE_FLAGS });
   if (!idOrPrefix) {
     throw invalidCommandArguments(SESSION_HISTORY_USAGE);
   }
@@ -323,34 +327,63 @@ export async function cmdSessionHistory(
     throw invalidCommandArguments('Usage: happier session history <session-id-or-prefix> --follow --jsonl');
   }
 
-  const credentials = await deps.readCredentialsFn();
-  if (!credentials) {
-    if (json || jsonl) {
-      await printJsonEnvelope({ ok: false, kind: 'session_history', error: { code: 'not_authenticated' } });
-      return;
-    }
-    console.error(fail(`Not signed in. Run ${cmd('happier auth login')} first.`));
-    process.exit(1);
-  }
-
+  const requestedServerId = readActionCliServerId(argv, true);
   const homeNotice = createHistoryHomeConnectionNotice(deps.signal);
-  const settledHistoryFollow = follow && deps.initialFollowCursor === undefined && machineId === null
-    ? (await import('@/api/session/createServerBackedSessionTranscriptStore')).createSettledTranscriptHistoryFollow(homeNotice.onConnectionChange)
-    : undefined;
-  const transcriptFollowLeaseRegistry = settledHistoryFollow
-    ? await import('@/api/session/followSessionTranscript').then(({ createSessionTranscriptFollowLeaseRegistry,
-      DEFAULT_SESSION_TRANSCRIPT_FOLLOW_LEASE_IDLE_TTL_MS }) => createSessionTranscriptFollowLeaseRegistry({
-      idleTtlMs: DEFAULT_SESSION_TRANSCRIPT_FOLLOW_LEASE_IDLE_TTL_MS,
-    }))
-    : undefined;
-  const actionExecutor = createCliActionExecutorFromCredentials({
-    credentials,
-    ...(!follow ? { includeInheritedHistory: true as const } : {}),
-    ...(follow && deps.initialFollowCursor === undefined ? { readCredentials: deps.readCredentialsFn } : {}),
-    ...(settledHistoryFollow ? { settledHistoryFollow, transcriptFollowLeaseRegistry } : {}),
-    ...(machineId !== null ? { machineId } : {}),
-  });
-  const executor = deps.signal ? actionExecutor.bindInvocation(deps.signal) : actionExecutor;
+  const scopedExecutor = readScopedSessionCommandExecutor(requestedServerId ? '--server-id' : machineId ? '--machine-id' : undefined);
+  const person = scopedExecutor ? undefined : await (async () => {
+    const readCredentialsForServerIdFn = async (serverId: string) =>
+      (await import('@/persistence')).readStoredCredentials({ serverId });
+    const selectedHome = requestedServerId === null ? null : await resolveActionCliCredentialTarget({
+      requestedServerId,
+      signal: deps.signal,
+      deps: {
+        readCredentialsFn: deps.readCredentialsFn,
+        readCredentialsForServerIdFn,
+        getServerProfileFn: (await import('@/server/serverProfiles')).getServerProfile,
+      },
+    });
+    const credentials = selectedHome ? selectedHome.credentials : await deps.readCredentialsFn();
+    if (!credentials) {
+      if (json || jsonl) {
+        await printJsonEnvelope({ ok: false, kind: 'session_history', error: { code: 'not_authenticated' } });
+        return undefined;
+      }
+      console.error(fail(`Not signed in. Run ${cmd(`${readCliToolName()} auth login`)} first.`));
+      process.exit(1);
+    }
+
+    const settledHistoryFollow = follow && deps.initialFollowCursor === undefined && machineId === null
+      ? (await import('@/api/session/createServerBackedSessionTranscriptStore')).createSettledTranscriptHistoryFollow(homeNotice.onConnectionChange)
+      : undefined;
+    const transcriptFollowLeaseRegistry = settledHistoryFollow
+      ? await import('@/api/session/followSessionTranscript').then(({ createSessionTranscriptFollowLeaseRegistry,
+        DEFAULT_SESSION_TRANSCRIPT_FOLLOW_LEASE_IDLE_TTL_MS }) => createSessionTranscriptFollowLeaseRegistry({
+        idleTtlMs: DEFAULT_SESSION_TRANSCRIPT_FOLLOW_LEASE_IDLE_TTL_MS,
+      }))
+      : undefined;
+    const fixedServer = selectedHome?.fixedServer;
+    const readCredentials = fixedServer ? () => readCredentialsForServerIdFn(fixedServer.serverId) : deps.readCredentialsFn;
+    // Named on its own: spread inline among this many options, TypeScript forgets that both parts come together.
+    const homeTarget: Readonly<{ serverId?: undefined; serverApiUrl?: undefined } | { serverId: string; serverApiUrl: string }> = fixedServer
+      ? { serverId: fixedServer.serverId, serverApiUrl: fixedServer.serverApiUrl } : {};
+    const actionExecutor = createCliActionExecutorFromCredentials({
+      credentials,
+      ...homeTarget,
+      ...(selectedHome?.serverIdentityId ? { serverIdentityId: selectedHome.serverIdentityId } : {}),
+      ...(!follow ? { includeInheritedHistory: true as const } : {}),
+      ...(follow && deps.initialFollowCursor === undefined ? { readCredentials } : {}),
+      ...(settledHistoryFollow ? { settledHistoryFollow, transcriptFollowLeaseRegistry } : {}),
+      ...(machineId !== null ? { machineId } : {}),
+    });
+    return { actionExecutor, transcriptFollowLeaseRegistry };
+  })();
+  const actionExecutor = scopedExecutor ?? person?.actionExecutor;
+  if (!actionExecutor) return;
+  const executor: SessionActionExecutor = deps.signal
+    ? person?.actionExecutor.bindInvocation(deps.signal) ?? {
+      execute: (actionId, input, context) => actionExecutor.execute(actionId, input, { ...context, signal: deps.signal }),
+    }
+    : actionExecutor;
   if (follow) {
     const followResult = await followSessionHistory({
       sessionId: idOrPrefix,
@@ -365,7 +398,7 @@ export async function cmdSessionHistory(
       executor,
       releaseExecutor: actionExecutor,
     }).finally(async () => {
-      await transcriptFollowLeaseRegistry?.dispose().catch((error: unknown) => {
+      await person?.transcriptFollowLeaseRegistry?.dispose().catch((error: unknown) => {
         console.error('Could not close the session history update connection.', error);
       });
     });
@@ -396,7 +429,6 @@ export async function cmdSessionHistory(
       includeEvents: true,
       includeRaw: true,
       maxRawPayloadChars: null,
-      ...(includeMeta ? { includeMeta: true } : {}),
       ...(includeStructuredPayload ? { includeStructuredPayload: true } : {}),
     },
     { surface: 'cli', defaultSessionId: null },
@@ -411,7 +443,7 @@ export async function cmdSessionHistory(
       });
       return;
     }
-    throw new Error(formatCliActionFailureText(normalized.errorCode, normalized));
+    throwNormalizedActionError(normalized);
   }
 
   if (await tryHandleApprovalRequestCreated({ envelopeKind: 'session_history', json, result: normalized.data })) {

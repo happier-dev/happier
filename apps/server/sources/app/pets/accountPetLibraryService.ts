@@ -6,6 +6,7 @@ import { admitAccountPetEncryptedCreateRequestV1, isAccountPetEncryptedCreateReq
 
 import type { PrivateFilesBackend } from "@/storage/privateFiles/privateFiles";
 import { PrivateStorageUnavailableError } from "@/storage/blob/files";
+import { log } from "@/utils/logging/log";
 
 import {
     inspectPetAtlasWithSharp,
@@ -499,7 +500,7 @@ export function createAccountPetLibraryServices(options: AccountPetLibraryServic
                 try {
                     await deletePrivateFileOrThrow(options.privateFiles, existingRecord.asset.objectKey);
                 } catch {
-                    return internalDeleteResponse();
+                    log({ module: "pets", level: "warn" }, "Could not remove deleted pet asset");
                 }
             }
             return {

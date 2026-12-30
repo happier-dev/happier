@@ -1,5 +1,5 @@
 import { isSameActionInputOptionValue } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
-import { mergeMachineSetupsV1, readMachineSetupAppIdentityV1, readMachineSetupCatalogAppIdentityV1, readMachineSetupRecipeIdentityV1, type MachinePresetItemV1, type MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
+import { isMachineSetupRecipeItemV1, mergeMachineSetupsV1, readMachineSetupAppIdentityV1, readMachineSetupCatalogAppIdentityV1, readMachineSetupRecipeIdentityV1, type MachinePresetItemV1, type MachineSetupRecipeItemV1, type MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import type { MachineRecipeReferenceV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import type { InputOptionValue } from '@happier-dev/protocol/inputs/inputFields';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -7,39 +7,36 @@ import { listMachineSetupAdaptersV1, type BuiltinNativeToolchainAdapterV1 } from
 import type { AgentId } from '@happier-dev/agents';
 
 type Items = readonly MachinePresetItemV1[];
-export type MachineSetupItemKind = MachinePresetItemV1['kind'];
+export type MachineSetupItemGroupKind = 'recipe' | Exclude<MachinePresetItemV1, MachineSetupRecipeItemV1>['kind'];
 
-/** Apply order the editor presents: setup, software, Agents, then Apps. */
-const GROUP_ORDER: readonly MachineSetupItemKind[] = [
-  'setupRecipe',
-  'softwareRecipe',
-  'agent',
-  'app',
-];
+/** Apply order the editor presents: recipes, Agents, then Apps. */
+const GROUP_ORDER: readonly MachineSetupItemGroupKind[] = ['recipe', 'agent', 'app'];
 
-/**
- * The preset's one ordered item list, shown by kind. Each row keeps its stored index so every edit
- * writes back to the same single array; nothing is copied into a second per-group list.
- */
+function machineSetupItemGroupKind(item: MachinePresetItemV1): MachineSetupItemGroupKind {
+  return isMachineSetupRecipeItemV1(item) ? 'recipe' : item.kind;
+}
+
+/** Present items in apply groups, retaining each row's position in the stored array for edits. */
 export function groupMachineSetupItems(items: Items | undefined) {
   return GROUP_ORDER.map((kind) => ({
     kind,
     rows: (items ?? []).flatMap((item, index) =>
-      item.kind === kind ? [{ item, index }] : [],
+      machineSetupItemGroupKind(item) === kind ? [{ item, index }] : [],
     ),
   })).filter((group) => group.rows.length > 0);
 }
 
-/** Swap with the nearest item of the same kind; other kinds keep their places. */
+/** Swap with the nearest item in the same apply group. */
 export function moveMachineSetupItem<T extends Items>(
   items: T,
   index: number,
   direction: -1 | 1,
 ): T | MachinePresetItemV1[] {
-  const kind = items[index]?.kind;
-  if (!kind) return items;
+  const item = items[index];
+  if (!item) return items;
+  const kind = machineSetupItemGroupKind(item);
   let target = index + direction;
-  while (target >= 0 && target < items.length && items[target]!.kind !== kind)
+  while (target >= 0 && target < items.length && machineSetupItemGroupKind(items[target]!) !== kind)
     target += direction;
   if (target < 0 || target >= items.length) return items;
   const next = [...items];
@@ -120,13 +117,14 @@ const sameRecipe = (value: InputOptionValue, ref: MachineRecipeReferenceV1) => !
 /**
  * An item's name and purpose. A recipe resolves against the offer with its identical native value; a retired revision
  * keeps the offered title and says it is no longer offered, an unknown ref keeps its recipe id. `offered: null` means
- * the offers are not known (not read yet, unreadable, or an App), so nothing is claimed about availability.
+ * the offers are not known (unreadable, or an App), so nothing is claimed about availability. While they are `loading`
+ * the name is `pending`: the recipe id then only identifies the row.
  */
 export function machineSetupItemPresentation(
   item: MachinePresetItemV1,
-  offers: readonly MachineSetupRecipeOffer[] | null,
+  offers: readonly MachineSetupRecipeOffer[] | 'loading' | null,
   agents: readonly MachineSetupAgentOffer[] | null = null,
-): Readonly<{ title: string; description?: string; icon?: string; markAgentId?: AgentId; offered: boolean | null }> {
+): Readonly<{ title: string; description?: string; icon?: string; markAgentId?: AgentId; offered: boolean | null; pending?: true }> {
   if (item.kind === 'app') return { title: item.definition.name, offered: null };
   if (item.kind === 'agent') {
     const offer = agents?.find(agent => agent.agentId === item.agentId);
@@ -135,6 +133,7 @@ export function machineSetupItemPresentation(
       : { title: item.agentId, offered: agents === null ? null : false };
   }
   const ref = item.selection.ref;
+  if (offers === 'loading') return { title: ref.recipeId, offered: null, pending: true };
   if (!offers) return { title: ref.recipeId, offered: null };
   const exact = offers.find((offer) => isSameActionInputOptionValue(offer.value, ref));
   if (exact) return { title: exact.label, ...(exact.description ? { description: exact.description } : {}), ...(exact.icon ? { icon: exact.icon } : {}), offered: true };
@@ -172,8 +171,4 @@ export function addMachineSetupItem(
   if (containsMachineSetupItem(setup, item)) return { ok: false, reason: 'contains' };
   const merged = mergeMachineSetupsV1([setup ?? {}, { items: [item] }]);
   return merged.ok ? { ok: true, setup: { ...setup, items: merged.setup.items } } : { ok: false, reason: 'conflict' };
-}
-
-export function addMachineSetupSoftware(setup: MachineSetupV1 | undefined, ref: MachineRecipeReferenceV1) {
-  return addMachineSetupItem(setup, { kind: 'softwareRecipe', selection: { ref, inputs: {} } });
 }

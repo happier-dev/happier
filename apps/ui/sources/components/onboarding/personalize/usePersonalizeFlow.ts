@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import type { ThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
 import { useApplyThemeSelection } from '@/components/settings/appearance/useApplyThemeSelection';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getThemeTryOnOwner } from '@/theme/profiles/themeTryOnRuntime';
@@ -20,7 +21,6 @@ import {
     nextPersonalizePage,
     normalizePersonalizeProgress,
     previousPersonalizePage,
-    readPersonalizeChoices,
     resolvePersonalizeResumePage,
     type PersonalizeChoices,
     type PersonalizePageId,
@@ -70,6 +70,7 @@ export function usePersonalizeFlow(params: Readonly<{ initialPage?: PersonalizeP
     const retired = React.useRef(false);
     const saving = React.useRef(false);
     const previewReceipt = React.useRef<string | null>(null);
+    const previewLeave = React.useRef<(() => void) | null>(null);
     const previewRead = React.useRef<AbortController | null>(null);
     const isCurrent = React.useCallback(() => {
         const current = storage.getState().settingsScope;
@@ -100,6 +101,7 @@ export function usePersonalizeFlow(params: Readonly<{ initialPage?: PersonalizeP
         if (!receipt) return;
         try { getThemeTryOnOwner().revert(receipt); }
         catch (error) { if (readActionErrorCodeV1(error) !== 'theme_preview_stale') throw error; }
+        finally { previewLeave.current?.(); previewLeave.current = null; }
     }, []);
     React.useEffect(() => {
         if (isCurrent()) return;
@@ -119,10 +121,13 @@ export function usePersonalizeFlow(params: Readonly<{ initialPage?: PersonalizeP
     const goTo = React.useCallback((next: PersonalizePageId | null, towards: 'forward' | 'backward') => {
         setStatus('idle');
         if (!next) return;
-        if (next === 'summary') setReturnToSummary(false);
+        if (next === 'summary') {
+            setDraft(actions.readCurrentChoices());
+            setReturnToSummary(false);
+        }
         setDirection(towards);
         setPage(next);
-    }, []);
+    }, [actions]);
 
     const update = React.useCallback((patch: Partial<PersonalizeChoices>) => {
         if (!isCurrent() || saving.current) return;
@@ -139,8 +144,17 @@ export function usePersonalizeFlow(params: Readonly<{ initialPage?: PersonalizeP
         const mode = resolveThemeRuntimeVisualTheme(theme, readSystemTheme());
         const reference = readThemeProfileReferenceSelection(storage.getState().localSettings.themeProfileSelection)[mode];
         const owner = getThemeTryOnOwner();
+        // This page shows the preview's controls itself, so the shared Keep/Revert bar stays away.
+        const hold = (document: ThemeProfileDocument | null) => {
+            const { previewRef } = owner.begin({ mode, origin: { kind: 'editor' },
+                ...(document ? { document, selection: reference } : { document: null, selection: null }) });
+            const leave = previewLeave.current;
+            previewReceipt.current = previewRef;
+            previewLeave.current = owner.present(previewRef);
+            leave?.();
+        };
         if (!reference) {
-            previewReceipt.current = owner.begin({ document: null, selection: null, mode, origin: { kind: 'editor' } }).previewRef;
+            hold(null);
             return;
         }
         const controller = new AbortController();
@@ -148,8 +162,8 @@ export function usePersonalizeFlow(params: Readonly<{ initialPage?: PersonalizeP
         void getSyncSingleton().withThemeProfileLibrary(async library => {
             const document = await library.get(reference);
             if (controller.signal.aborted) return;
-            if (!document) throw new Error('Theme not found');
-            previewReceipt.current = owner.begin({ document, selection: reference, mode, origin: { kind: 'editor' } }).previewRef;
+            // A deleted theme shows its mode's base, as everywhere else.
+            hold(document);
         }, { expectedScope: launchingScope, signal: controller.signal }).catch(() => {
             if (!controller.signal.aborted && isCurrent()) setStatus('failed');
         });
@@ -185,22 +199,28 @@ export function usePersonalizeFlow(params: Readonly<{ initialPage?: PersonalizeP
         return true;
     }, [actions, draft, goTo, isCurrent, page, restoreThemePreview, returnToSummary, style]);
 
-    const skip = React.useCallback(() => {
-        if (!isCurrent() || saving.current) return;
+    const discardStepEdits = React.useCallback(() => {
         if (isPersonalizeStep(page)) {
-            // Skipping keeps the current values: the step's draft returns to what is saved.
-            const current = readPersonalizeChoices(storage.getState().settings, storage.getState().localSettings);
-            setDraft((existing) => ({ ...existing, ...pickStepChoices(page, current) }));
+            const saved = pickStepChoices(page, actions.readCurrentChoices());
+            setDraft((existing) => ({ ...existing, ...saved }));
         }
         if (page === 'look') restoreThemePreview();
+    }, [actions, page, restoreThemePreview]);
+
+    const skip = React.useCallback(() => {
+        if (!isCurrent() || saving.current) return;
+        discardStepEdits();
         actions.skipPage(page);
         goTo(returnToSummary ? 'summary' : nextPersonalizePage(page), 'forward');
-    }, [actions, goTo, isCurrent, page, restoreThemePreview, returnToSummary]);
+    }, [actions, discardStepEdits, goTo, isCurrent, page, returnToSummary]);
 
     const back = React.useCallback(() => {
         if (!isCurrent() || saving.current) return;
-        goTo(previousPersonalizePage(page), 'backward');
-    }, [goTo, isCurrent, page]);
+        const previous = previousPersonalizePage(page);
+        if (!previous) return;
+        discardStepEdits();
+        goTo(previous, 'backward');
+    }, [discardStepEdits, goTo, isCurrent, page]);
     const open = React.useCallback((target: PersonalizePageId) => {
         if (!isCurrent() || saving.current) return;
         setReturnToSummary(page === 'summary');

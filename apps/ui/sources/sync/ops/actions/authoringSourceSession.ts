@@ -11,17 +11,20 @@ import { captureLazyActionAccountContext, type LazyActionAccountContext } from '
 
 /** The earlier Session a draft starts from, or null when this Account can't read what it ran with. */
 export async function readAuthoringSourceSession(account: LazyActionAccountContext,
-    source: Readonly<{ serverId: string; sessionId: string }>, signal?: AbortSignal) {
+    source: Readonly<{ serverId: string; sessionId: string }>,
+    options: Readonly<{ signal?: AbortSignal; requireCurrent?: boolean }> = {}) {
     const state = getStorage().getState();
     // Bare ids are not Account provenance. Only borrow a held detail from its owning scope.
-    const held = account.credentialAuthorityKind === 'account'
+    const held = !options.requireCurrent && account.credentialAuthorityKind === 'account'
         && areServerAccountScopesEqual(state.profileScope, account.accountLifetime.scope)
         ? selectSessionViewShellSessionForRouteState(state, source.sessionId, source.serverId)
         : null;
-    const session = held ?? (await runWithServerRequestAuthorityForServerAccountScope({
+    // A list row holds only what the list displays, not the accounts the Session ran with: read those from its Home.
+    const session = held && held.metadataProjection !== 'displayOnly' ? held : (await runWithServerRequestAuthorityForServerAccountScope({
         scope: account.accountLifetime.scope, activeRequest: account.request,
     }, authority => readSessionSnapshotForAuthority({ authority, sessionId: source.sessionId,
-        signal, isCurrent: account.accountLifetime.isCurrent }))).session;
+        signal: options.signal, ...(options.requireCurrent ? { includeTurns: false } : {}),
+        isCurrent: account.accountLifetime.isCurrent }))).session;
     account.assertCurrent();
     const metadata = readSessionOwnerMetadataView(session);
     return session.access?.capabilities.readTranscript === true
@@ -33,7 +36,7 @@ export async function readAuthoringSourceAccounts(scope: ServerAccountScope, ses
     Promise<NonNullable<NewSessionData['backendNewSessionOptionStateByTargetKey']>> {
     const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
     try {
-        const source = await readAuthoringSourceSession(account, { serverId: scope.serverId, sessionId }, signal);
+        const source = await readAuthoringSourceSession(account, { serverId: scope.serverId, sessionId }, { signal });
         if (!source) throw new Error('The earlier Session is not readable');
         return buildNewSessionTempDataFromSessionConfiguration({ session: source.session, machineId: null })
             .backendNewSessionOptionStateByTargetKey ?? {};

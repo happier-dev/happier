@@ -1,9 +1,12 @@
+import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SystemTaskJsonObject, SystemTaskJsonValue, SystemTaskSpec } from '@happier-dev/protocol/system/tasks/spec';
 import type { SystemTaskBridgeListenerSet } from '@/components/systemTasks/types';
+import { encodeBase64 } from '@/encryption/base64';
 import { installPersonalHomeBootstrapNetworkBoundary } from '@/dev/testkit/harness/personalHomeBootstrapNetworkBoundary';
 
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
+import { act } from 'react-test-renderer';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -228,11 +231,13 @@ vi.mock('expo-router', async () => {
     );
     const routerMock = createExpoRouterMock({
         router: { push: harness.routerPush },
+        params: () => Object.fromEntries(new URLSearchParams(globalThis.location?.search)),
         segments: ['(app)', 'index'],
     }).module;
     return {
         ...routerMock,
         useSegments: () => harness.segments(),
+        useGlobalSearchParams: () => Object.fromEntries(new URLSearchParams(globalThis.location?.search)),
     };
 });
 
@@ -507,6 +512,69 @@ describe('usePersonalHomeBootstrapRuntime production composition', () => {
         expect(profiles.getActiveServerSnapshot().serverId).toBe(home.id);
     });
 
+    it.each(['focused Home', 'route', 'admission'] as const)('preserves the mounted shell across a bootstrap %s change', async (boundary) => {
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        const { PersonalHomeBootstrapRuntimeMount } = await import('./usePersonalHomeBootstrapRuntime');
+        const { PersonalHomeBootstrapGateRuntime, usePersonalHomeBootReadiness } = await import('./PersonalHomeBootstrapGate');
+        const { PersonalHomeBootstrapAdmission } = await import('./PersonalHomeBootstrapAdmission');
+        const { useRequestPersonalHomeBootstrap } = await import('./personalHomeBootstrapRequest');
+        const ordinary = await profiles.upsertServerProfile({ serverUrl: 'https://existing-home.example', source: 'manual' });
+        const personal = boundary === 'focused Home' ? await profiles.adoptPersonalHomeProfileAndComplete({
+            source: 'desktop-personal-home',
+            descriptor: {
+                serverUrl: harness.canonicalServerUrl,
+                canonicalServerUrl: harness.canonicalServerUrl,
+                homeServerIdentityId: 'srv_home_b_identity',
+            },
+        }) : null;
+        if (personal) await profiles.setActiveServerId(personal.id, { scope: 'device' });
+
+        function Shell() {
+            const [count, setCount] = React.useState(0);
+            const { active } = usePersonalHomeBootReadiness();
+            const request = useRequestPersonalHomeBootstrap();
+            return <>
+                <button data-testid="shell-state" onClick={() => setCount(count + 1)}>{count}</button>
+                <div data-testid={active ? 'bootstrap-active' : 'bootstrap-bypassed'} />
+                <button data-testid="request-bootstrap" onClick={() => request?.()} />
+            </>;
+        }
+        const readFacts = async () => initialFacts;
+        function OfferedRuntime() {
+            return <PersonalHomeBootstrapGateRuntime isDesktopHost isDesktopMainWindow readFacts={readFacts} />;
+        }
+        const app = () => boundary === 'admission' ? (
+            <PersonalHomeBootstrapAdmission admission="offer" runtime={OfferedRuntime}><Shell /></PersonalHomeBootstrapAdmission>
+        ) : (
+            <PersonalHomeBootstrapRuntimeMount><Shell /></PersonalHomeBootstrapRuntimeMount>
+        );
+        const screen = await renderScreen(app());
+        const initiallyActive = boundary !== 'admission';
+        expect(screen.findByTestId(initiallyActive ? 'bootstrap-active' : 'bootstrap-bypassed')).not.toBeNull();
+        await screen.pressByTestIdAsync('shell-state');
+        if (personal) {
+            await act(() => profiles.setActiveServerId(ordinary.id, { scope: 'device' }));
+        } else if (boundary === 'route') {
+            harness.setSegments(['(app)', 'oauth', 'github']);
+            await screen.update(app());
+        } else {
+            await screen.pressByTestIdAsync('request-bootstrap');
+        }
+        expect(screen.findByTestId(initiallyActive ? 'bootstrap-bypassed' : 'bootstrap-active')).not.toBeNull();
+        expect(screen.findByTestId('shell-state')?.props.children).toBe(1);
+
+        if (personal) {
+            await act(() => profiles.setActiveServerId(personal.id, { scope: 'device' }));
+        } else if (boundary === 'route') {
+            harness.setSegments(['(app)', 'index']);
+            await screen.update(app());
+        } else {
+            return;
+        }
+        expect(screen.findByTestId('bootstrap-active')).not.toBeNull();
+        expect(screen.findByTestId('shell-state')?.props.children).toBe(1);
+    });
+
     it('keeps explicit recovery/callback routes reachable without bypassing the ordinary shell route', async () => {
         const { shouldBypassPersonalHomeBootstrapForSegments } = await import('./usePersonalHomeBootstrapRuntime');
 
@@ -632,6 +700,43 @@ describe('usePersonalHomeBootstrapRuntime production composition', () => {
         expect(profiles.listServerProfiles().filter((profile) => profile.source === 'desktop-personal-home')).toEqual([]);
     });
 
+    it.each([
+        ['personal-home-use-another', 'relay_select'],
+        ['personal-home-use-existing', 'connect_home'],
+    ])('hands the desktop index from automatic setup to %s', async (action, step) => {
+        harness.runtime.installed = true;
+        harness.runtime.healthy = true;
+        harness.runtime.purpose = { kind: 'generic' };
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
+        const { WelcomeHost } = await import('@/components/onboarding/preAuth/WelcomeHost');
+        const { Home } = await import('@/app/(app)/index');
+        const { PersonalHomeBootstrapRuntimeMount } = await import('./usePersonalHomeBootstrapRuntime');
+        const app = () => <InjectedAuthProvider credentials={null}>
+            <WelcomeHost><MainAppTabStateProvider>
+                <PersonalHomeBootstrapRuntimeMount><Home /></PersonalHomeBootstrapRuntimeMount>
+            </MainAppTabStateProvider></WelcomeHost>
+        </InjectedAuthProvider>;
+        const screen = await renderScreen(app());
+        await flushHookEffects({ cycles: 6, turns: 4 });
+        expect(screen.findByTestId(action)).not.toBeNull();
+        await screen.pressByTestIdAsync(action);
+        await flushHookEffects({ cycles: 6, turns: 4 });
+
+        const href = harness.routerPush.mock.calls.at(-1)?.[0];
+        expect(href).toBe(step === 'relay_select' ? '/?step=home' : `/?step=home&server=${encodeURIComponent(harness.canonicalServerUrl)}`);
+        window.history.replaceState(null, '', href);
+        await screen.update(app());
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('welcome-host')).not.toBeNull();
+            if (step === 'relay_select') {
+                expect(screen.findByTestId('relay-select-route-content')).not.toBeNull();
+            } else {
+                expect(screen.findByTestId('already-use-happier.home-address')?.props.value).toBe(harness.canonicalServerUrl);
+            }
+        });
+    });
+
     it("routes with 'Use another Home' without mutating the runtime, credentials, or profiles", async () => {
         harness.runtime.installed = true;
         harness.runtime.healthy = true;
@@ -715,7 +820,83 @@ describe('usePersonalHomeBootstrapRuntime production composition', () => {
         expect(harness.routerPush).not.toHaveBeenCalled();
     });
 
-    it('completes a verified-but-unadopted Personal Home automatically mutation-free after Home readiness', async () => {
+    it.each([
+        { scenario: 'token-only', material: {} },
+        { scenario: 'renewed bearer', material: { refreshCredential: 'hpr1.sign-in.renewed' } },
+        { scenario: 'retained recovery key', material: {
+            secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url'), custody: 'historical' as const,
+        } },
+    ])('retries profile persistence with $scenario credentials after verifying a converted Home', async ({ material }) => {
+        harness.runtime.installed = true;
+        harness.runtime.healthy = true;
+        harness.runtime.purpose = { kind: 'generic' };
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        const descriptor = harness.endpoint.homeConnectionDescriptor;
+        const matching = await profiles.adoptHomeProfile({ descriptor, source: 'manual' });
+        const focused = await profiles.upsertServerProfile({ serverUrl: 'https://home-a.example', source: 'manual' });
+        await profiles.setActiveServerId(focused.id);
+        const credentials = { token: harness.token, ...material };
+        expect(await network.seedCredentials({ serverId: 'srv_home_b_identity' }, credentials)).toBe(true);
+        harness.setCredentials(credentials);
+        const setItem = window.localStorage.setItem;
+        let refuseAdoption = true;
+        let committedAdoptions = 0;
+        let refusedAdoptions = 0;
+        vi.spyOn(window.Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+            const completing = key.endsWith(':server-state-v1') && value.includes('"personalHomeBootstrapCompleted":true')
+                && !this.getItem(key)?.includes('"personalHomeBootstrapCompleted":true');
+            if (completing && refuseAdoption) {
+                refusedAdoptions += 1;
+                throw new Error('Profile storage unavailable');
+            }
+            setItem.call(this, key, value);
+            if (completing) committedAdoptions += 1;
+        });
+
+        const { requestMountedPersonalHomeBootstrap } = await import('./personalHomeBootstrapRequest');
+        const { PersonalHomeBootstrapRuntimeMount } = await import('./usePersonalHomeBootstrapRuntime');
+        const screen = await renderScreen(
+            <PersonalHomeBootstrapRuntimeMount>
+                <button data-testid="request-personal-home" onClick={requestMountedPersonalHomeBootstrap} />
+                <PersonalHomeBootstrapContent><div data-testid="home-content" /></PersonalHomeBootstrapContent>
+            </PersonalHomeBootstrapRuntimeMount>,
+        );
+        await screen.pressByTestIdAsync('request-personal-home');
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(screen.findByTestId('personal-home-use-existing')).not.toBeNull();
+        });
+        await screen.pressByTestIdAsync('personal-home-use-existing');
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(screen.findByTestId('personal-home-recovery-strip')).not.toBeNull();
+        });
+        expect(harness.runtime.purpose).toEqual({ kind: 'personal-home', canonicalServerUrl: harness.canonicalServerUrl });
+        expect(harness.runtime.signupEnabled).toBe(false);
+        await vi.waitFor(() => expect(refusedAdoptions).toBe(1));
+        expect(profiles.getServerProfileById(matching.id)?.personalHomeBootstrapCompleted).toBeUndefined();
+        expect(screen.findByTestId('home-content')).not.toBeNull();
+        expect(screen.findByTestId('personal-home-setup-surface')).toBeNull();
+
+        const conversionTasks = harness.taskCalls.filter(call => call.kind === 'relay.runtime.installOrUpdate.v1');
+        refuseAdoption = false;
+        await screen.pressByTestIdAsync('personal-home-recovery-retry');
+        expect(screen.findByTestId('personal-home-setup-surface')).toBeNull();
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(profiles.getServerProfileById(matching.id)?.personalHomeBootstrapCompleted).toBe(true);
+        });
+        expect(committedAdoptions).toBe(1);
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        expect(await TokenStorage.getCredentialsForServerUrl(harness.canonicalServerUrl, { serverId: 'srv_home_b_identity' }))
+            .toEqual(credentials);
+        expect(harness.taskCalls.filter(call => call.kind === 'relay.runtime.installOrUpdate.v1')).toEqual(conversionTasks);
+        expect(profiles.getActiveServerSnapshot().serverId).toBe(focused.id);
+        expect(screen.findByTestId('home-content')).not.toBeNull();
+        expect(screen.findByTestId('personal-home-setup-surface')).toBeNull();
+    });
+
+    it('completes a verified-but-unadopted Personal Home automatically without changing the Home', async () => {
         harness.runtime.installed = true;
         harness.runtime.healthy = true;
         harness.runtime.signupEnabled = false;
@@ -739,8 +920,9 @@ describe('usePersonalHomeBootstrapRuntime production composition', () => {
             expect(Boolean(screen.findByTestId('personal-home-setup-surface'))).toBe(false);
         });
         expect(harness.routerPush).not.toHaveBeenCalled();
-        // Completion reuses the canonical caller mutation-free: read-only verification only.
-        expect(harness.mutations()).toEqual([]);
+        // Completion reuses the canonical caller and changes nothing of the Home. Only this computer, which has no
+        // background service yet, is then set up for it.
+        await vi.waitFor(() => expect(harness.mutations().map(spec => spec.kind)).toEqual(['setup.thisComputer.v1']));
         expect(harness.taskCalls.some(call => call.kind === 'relay.runtime.status.v1')).toBe(true);
         expect(harness.getCredentials()).toEqual({ token: harness.token });
         const profiles = await import('@/sync/domains/server/serverProfiles');

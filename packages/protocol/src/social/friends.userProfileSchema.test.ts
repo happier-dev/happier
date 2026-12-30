@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { encodeKeysetCursorV1 } from '../pagination/keysetCursorV1.js';
+import { POLICIES_SERVER_CONFIG } from '../serverConfig/entries/policiesEntries.js';
 import {
   UserProfileSchema,
   UserRecipientEnvelopeResponseSchema,
@@ -72,6 +74,13 @@ describe('user search pagination', () => {
     expect(UsersSearchResponseSchema.parse({ users: [] })).toEqual({ users: [] });
     expect(UsersSearchResponseSchema.parse({ users: [], nextCursor: null }))
       .toEqual({ users: [], nextCursor: null });
+  });
+
+  it('carries the longest username a Home can allow back unchanged', () => {
+    const { max } = POLICIES_SERVER_CONFIG.FRIENDS_USERNAME_MAX_LEN.bounds;
+    const cursor = encodeKeysetCursorV1({ queryKey: 'people', parts: ['\u9577'.repeat(max), 'account-id'] });
+    expect(UsersSearchResponseSchema.parse({ users: [], nextCursor: cursor }).nextCursor).toBe(cursor);
+    expect(UsersSearchQueryV1Schema.parse({ query: '', cursor }).cursor).toBe(cursor);
   });
 
   it('accepts the collaboration discovery purpose without widening arbitrary query fields', () => {

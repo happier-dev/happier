@@ -106,7 +106,9 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
         generation: routeGeneration,
         value: true,
     });
-    const [loadFailureState, setLoadFailureState] = React.useState<RouteScopedState<false | Readonly<{ code: string | null }>>>({
+    const [loadFailureState, setLoadFailureState] = React.useState<
+        RouteScopedState<false | Readonly<{ code: string | null }>> & Readonly<{ historyFailed?: boolean }>
+    >({
         generation: routeGeneration,
         value: false,
     });
@@ -147,10 +149,11 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
         || (directHome !== null && resolution.kind === 'resolving'));
     const loadFailure = loadFailureState.generation === routeGeneration ? loadFailureState.value : false;
     const loadFailed = loadFailure !== false;
+    const historyLoadFailed = loadFailureState.generation === routeGeneration && loadFailureState.historyFailed === true;
     const readinessHold = directDetailIsCurrent && directDetail.detail.state === 'queued'
         ? directDetail.detail.retainedReadinessHold : undefined;
     const heldMachineId = React.useRef<string | undefined>(undefined);
-    heldMachineId.current = readinessHold?.reason === 'machine_delivery_pending' ? readinessHold.machineId : undefined;
+    heldMachineId.current = readinessHold && 'machineId' in readinessHold ? readinessHold.machineId : undefined;
     const readNotCurrent = React.useRef(false);
     readNotCurrent.current = loadFailed || directDetail === null;
     const cancelling = cancellingState.generation === routeGeneration && cancellingState.value;
@@ -171,6 +174,17 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
         return () => retirement?.dispose();
     }, [accountLifetime]);
 
+    const refreshHistory = React.useCallback(() => {
+        if (!automationId || props.serverId || !isCurrentRoute(automationId, runId, routeGeneration)) return;
+        const settle = (historyFailed: boolean) => {
+            if (!isCurrentRoute(automationId, runId, routeGeneration)) return;
+            setLoadFailureState(current => current.generation === routeGeneration
+                ? { ...current, historyFailed }
+                : { generation: routeGeneration, value: false, historyFailed });
+        };
+        void sync.fetchAutomationRuns(automationId).then(() => settle(false), () => settle(true));
+    }, [automationId, isCurrentRoute, props.serverId, routeGeneration, runId]);
+
     const refresh = React.useCallback(() => {
         const request = {
             automationId,
@@ -182,6 +196,7 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
         const isCurrentRequest = () => (
             isCurrentRoute(request.automationId, request.runId, request.generation)
             && request.accountLifetime?.isCurrent() === true
+            && directReadEpochRef.current === request.directReadEpoch
         );
         if (!automationId || !runId || !request.accountLifetime?.isCurrent()) {
             if (isCurrentRoute(request.automationId, request.runId, request.generation)) {
@@ -196,18 +211,20 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
             return;
         }
 
-        const currentCachedRun = cachedRunRef.current;
-        setLoadFailureState({ generation: request.generation, value: false });
+        const settleDetail = (value: typeof loadFailure) => setLoadFailureState(current => ({
+            ...(current.generation === request.generation ? current : {}),
+            generation: request.generation,
+            value,
+        }));
+        settleDetail(false);
         setLoadingState({ generation: request.generation, value: true });
-        const directRead = sync.getAutomationRunDetailInspection(automationId, runId, {
+        void sync.getAutomationRunDetailInspection(automationId, runId, {
             ...(props.serverId ? { accountLifetime } : {}),
             ...(props.eventOnly ? { eventOnly: true } : {}),
         })
             .then((detail) => {
-                if (
-                    !isCurrentRequest()
-                    || directReadEpochRef.current !== request.directReadEpoch
-                ) return;
+                if (!isCurrentRequest()) return;
+                settleDetail(false);
                 setDirectDetailState({
                     generation: request.generation,
                     accountLifetime: request.accountLifetime,
@@ -220,24 +237,16 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
             // failure and never surface raw envelope bytes.
             .catch((error: unknown) => {
                 if (isCurrentRequest()) {
-                    setLoadFailureState({ generation: request.generation, value: { code: isDemoUnavailable(error) ? DEMO_UNAVAILABLE : null } });
+                    settleDetail({ code: isDemoUnavailable(error) ? DEMO_UNAVAILABLE : null });
                 }
-            });
-        const rootPageRefresh = currentCachedRun || props.serverId
-            ? Promise.resolve()
-            : sync.fetchAutomationRuns(automationId).catch((error: unknown) => {
-                if (isCurrentRequest()) {
-                    setLoadFailureState({ generation: request.generation, value: { code: isDemoUnavailable(error) ? DEMO_UNAVAILABLE : null } });
-                }
-            });
-
-        void Promise.all([directRead, rootPageRefresh])
+            })
             .finally(() => {
                 if (isCurrentRequest()) {
                     setLoadingState({ generation: request.generation, value: false });
                 }
             });
-    }, [accountLifetime, automationId, isCurrentRoute, props.eventOnly, props.serverId, routeGeneration, runId]);
+        if (!cachedRunRef.current) refreshHistory();
+    }, [accountLifetime, automationId, isCurrentRoute, props.eventOnly, props.serverId, refreshHistory, routeGeneration, runId]);
 
     React.useEffect(() => {
         if (props.active !== false) refresh();
@@ -342,5 +351,5 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
     return { accountLifetime, scopeUnavailable, run, runProblem, privateContent, conversationTrigger, readinessHold,
         currentDetail: directDetailIsCurrent ? directDetail : null,
         loading, loadFailed, loadFailureCode: loadFailure === false ? null : loadFailure.code, cancelling, retryingReplyHandoff, redeliveringResult,
-        refresh, handleCancel, handleRetryReplyHandoff, handleDeliverResultAgain };
+        historyLoadFailed, refreshHistory, refresh, handleCancel, handleRetryReplyHandoff, handleDeliverResultAgain };
 }

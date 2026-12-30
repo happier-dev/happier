@@ -1,8 +1,109 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 
+import { CLAUDE_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { ExecService } from '@happier-dev/plugin-sdk/exec';
+
+import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import * as daemonControl from '@/daemon/controlClient';
+import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
+import { createProtectedFirstInputHomeHarness } from '@/testkit/backends/protectedFirstInputHome.composed.testkit';
+
 import { withClaudeEngine } from './claude';
 import { openSession, startRun, withRuntimeObserver } from './host';
+
+const emptyModelResult = {
+  type: 'result', uuid: '$id', session_id: '$conversation', subtype: 'success', is_error: false,
+  api_error_status: null, stop_reason: 'end_turn', terminal_reason: 'completed', result: '',
+};
+
+it.each([
+  { name: 'delivers the input already waiting in Pending', connected: false },
+  { name: 'does not switch a connected account or retry the failed prompt', connected: true },
+])('Claude Session after an empty model result $name', ({ connected }) => withClaudeEngine(async engine => {
+  const serviceId = buildQualifiedPluginContributionKey(CLAUDE_CONNECTED_ACCOUNT_SERVICE);
+  const selection = { kind: 'group', serviceId, groupId: 'claude-pool',
+    activeProfileId: 'primary', fallbackProfileId: 'backup', generation: 1 };
+  const environment = connected ? {
+    [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([selection]),
+  } : {};
+  // Keep the real Session failure classifier and observe its daemon transport.
+  const reportFailure = vi.spyOn(daemonControl, 'notifyDaemonConnectedServiceRuntimeAuthFailure')
+    .mockResolvedValue(null);
+  const spawn = vi.spyOn((engine.services.exec as ExecService).clients, 'spawn');
+  try {
+    await runInHostedSessionScope({ environment }, async () => {
+      const home = await createProtectedFirstInputHomeHarness();
+      try {
+        const fixture = await home.createSession('First message', {
+          enqueueViaAccountHttp: true,
+          metadata: {
+            path: engine.cwd,
+            ...(connected ? { connectedServices: { v: 2, bindingsByServiceId: {
+              [serviceId]: { source: 'connected', selection: 'group', groupId: selection.groupId, profileId: selection.activeProfileId },
+            } } } : {}),
+          },
+        });
+        try {
+          const conversation = await openSession({ ...engine, env: environment }, null, undefined, undefined, fixture);
+          try {
+            const { vendor } = engine;
+            const prompts = () => vendor.prompts.map(({ text, conversation }) => ({ text, conversation }));
+            await vi.waitFor(() => expect(prompts()).toEqual([{ text: 'First message', conversation: expect.any(String) }]), { timeout: 5_000 });
+            const nativeConversation = vendor.prompts[0]!.conversation;
+            const startingTurn = await vi.waitFor(async () => {
+              const turn = (await fixture.client.readSessionTurnsProjection())?.turns[0];
+              expect(turn?.status).toBe('in_progress');
+              return turn!.turnId;
+            }, { timeout: 5_000 });
+            const queued = await fixture.enqueueOwnerInput('Already in Pending');
+            expect((await fixture.readPending()).find(row => row.localId === queued)).toMatchObject({ status: 'queued' });
+            expect(prompts()).toEqual([{ text: 'First message', conversation: nativeConversation }]);
+
+            await vendor.replay!([emptyModelResult]);
+            const expectedPrompts = [
+              { text: 'First message', conversation: nativeConversation },
+              { text: 'Already in Pending', conversation: nativeConversation },
+            ];
+            await vi.waitFor(() => expect(prompts()).toEqual(expectedPrompts), { timeout: 5_000 });
+            await vendor.say('Answer to the queued message');
+            await vendor.finishTurn();
+            const settled = await vi.waitFor(async () => {
+              const stored = await fixture.readTranscript();
+              expect(stored.filter(row => row.localId === queued)).toMatchObject([{ deliveryResolution: { kind: 'provider_accepted' } }]);
+              expect(stored.some(row => JSON.stringify(row.content).includes('Answer to the queued message'))).toBe(true);
+              const turns = (await fixture.client.readSessionTurnsProjection())?.turns ?? [];
+              expect(turns.find(turn => turn.turnId !== startingTurn)?.status).toBe('completed');
+              return turns.find(turn => turn.turnId === startingTurn);
+            }, { timeout: 5_000 });
+
+            if (connected) {
+              // The generic lookup can ask the daemon for a recorded refusal. The empty
+              // result must never request a switch or report a classified auth or limit failure.
+              expect(reportFailure.mock.calls.filter(([report]) =>
+                report.requestedSwitch || report.classification != null)).toEqual([]);
+              expect(settled?.usageWaits ?? []).toEqual([]);
+              expect(spawn).toHaveBeenCalledTimes(1);
+              expect(prompts()).toEqual(expectedPrompts);
+            }
+            expect(settled).toMatchObject({
+              status: 'failed',
+              lastRuntimeIssue: {
+                source: 'agent_session_error',
+                failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorCode: 'claude_empty_provider_response' },
+              },
+            });
+            expect(settled?.lastRuntimeIssue).not.toHaveProperty('usageLimit');
+          } finally { await conversation.dispose(); }
+        } finally { await fixture.close(); }
+      } finally { await home.close(); }
+    });
+  } finally {
+    spawn.mockRestore();
+    reportFailure.mockRestore();
+  }
+}), 30_000);
 
 describe.each([['Session', openSession], ['background Run', startRun]] as const)('Claude Code completion in a %s', (surface, start) => {
   // SDK 0.3.337 SDKModelRefusalFallbackMessage, as replayed in the evening audit.
@@ -19,6 +120,11 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
           message: { id: '$id', type: 'message', role: 'assistant', model: 'claude-opus-5-5',
             content: [{ type: 'text', text: 'Withdrawn half answer' }] },
         },
+      ]);
+      if (surface === 'Session') await vi.waitFor(() =>
+        expect(JSON.stringify(conversation.readAppTranscriptSources().rows)).toContain('Withdrawn half answer'),
+      );
+      await engine.vendor.replay!([
         {
           type: 'system', subtype: 'model_refusal_fallback', uuid: '$id', session_id: '$conversation',
           trigger: 'refusal', direction: 'retry', scope: 'session', original_model: 'claude-opus-5-5',
@@ -31,7 +137,13 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
       expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
       await vi.waitFor(() => {
         expect(conversation.shown()).toContain('Answer of Sonnet');
-        if (surface === 'Session') expect(conversation.shown()).toContain(notice);
+        if (surface === 'Session') {
+          expect(conversation.shown()).toContain(notice);
+          const rows = JSON.stringify(conversation.readAppTranscriptSources().rows);
+          expect(rows).toContain('Earlier retained answer.');
+          expect(rows).toContain('Answer of Sonnet');
+          expect(rows).not.toContain('Withdrawn half answer');
+        }
       });
       if ('readRun' in conversation) {
         const result = conversation.readRun()?.inputTurns?.last?.result;
@@ -42,22 +154,20 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
 
   // Claude Code 2.1.358 stream-json with a local Anthropic API stand-in. The CLI
   // writes a synthetic error row followed by a result with subtype "success".
-  it.each([
-    ['max_output_tokens', 'stop_sequence', "API Error: Claude's response exceeded the 32000 output token maximum."],
-    ['invalid_request', 'refusal', "API Error: Sonnet 4.5 can't help with this. Start a new session to continue."],
-  ])('shows the reason for %s and submits only once', (error, stopReason, message) => withClaudeEngine(async engine => {
+  it('shows the reason for a model refusal and submits only once', () => withClaudeEngine(async engine => {
     const conversation = await start(engine, 'First message');
+    const message = "API Error: Sonnet 4.5 can't help with this. Start a new session to continue.";
     try {
       await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
       await engine.vendor.replay!([
         {
-          type: 'assistant', error, uuid: '$id', session_id: '$conversation', parent_tool_use_id: null,
-          message: { id: '$id', type: 'message', role: 'assistant', model: '<synthetic>', stop_reason: stopReason,
+          type: 'assistant', error: 'invalid_request', uuid: '$id', session_id: '$conversation', parent_tool_use_id: null,
+          message: { id: '$id', type: 'message', role: 'assistant', model: '<synthetic>', stop_reason: 'refusal',
             content: [{ type: 'text', text: message }] },
         },
         {
           type: 'result', uuid: '$id', session_id: '$conversation', subtype: 'success', is_error: true,
-          api_error_status: null, stop_reason: stopReason, terminal_reason: 'api_error', result: message,
+          api_error_status: null, stop_reason: 'refusal', terminal_reason: 'api_error', result: message,
         },
       ]);
       expect(await conversation.outcome()).toMatchObject({ status: 'failed' });
@@ -66,20 +176,59 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
     } finally { await conversation.dispose(); }
   }));
 
-  it('shows that the model returned no answer when the result completed empty', () => withClaudeEngine(async engine => {
+  it('explains the empty failure and takes the next input', () => withClaudeEngine(async engine => {
     const conversation = await start(engine, 'First message');
     try {
       await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
-      await engine.vendor.replay!([{
-        type: 'result', uuid: '$id', session_id: '$conversation', subtype: 'success', is_error: false,
-        api_error_status: null, stop_reason: 'end_turn', terminal_reason: 'completed', result: '',
-      }]);
+      await engine.vendor.replay!([emptyModelResult]);
+      expect(await conversation.outcome()).toMatchObject({
+        status: 'failed', reason: expect.stringContaining('Claude finished without returning an answer.'),
+      });
+      if ('readRun' in conversation) {
+        expect(conversation.readRun()?.inputTurns?.last).toMatchObject({ state: 'failed' });
+      }
+      await conversation.send('Try again.');
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2), { timeout: 15_000 });
+      await engine.vendor.say('The next answer.');
+      await engine.vendor.finishTurn();
       expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
-      const notice = 'Claude finished without returning an answer.';
-      if (surface === 'Session') await vi.waitFor(() => expect(conversation.shown()).toContain(notice), { timeout: 15_000 });
-      // A Run's text is its result; whoever reads it must not take our sentence for the Agent's answer.
-      else expect(conversation.shown()).not.toContain(notice);
-      expect(engine.vendor.prompts).toHaveLength(1);
+    } finally { await conversation.dispose(); }
+  }));
+
+  it('fails a prompt refused by a hook and takes the next input', () => withClaudeEngine(async engine => {
+    const conversation = await start(engine, 'First message');
+    const reason = 'Blocked by policy.';
+    const notice = `UserPromptSubmit operation blocked by hook:\n${reason}`;
+    const result = `${notice}\n\nOriginal prompt: First message`;
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+      await engine.vendor.replay!([
+        {
+          type: 'system', subtype: 'informational', level: 'warning', content: notice,
+          prevent_continuation: true, prompt_submit_outcome: { kind: 'blocked_by_hook', prompt_kept: false, reason },
+          prompt_hook_notice: {
+            kind: 'blocked', event: 'UserPromptSubmit', reason_at: notice.indexOf(reason),
+            reason_end: notice.length, prompt_at: notice.length, content_length: notice.length,
+          },
+          uuid: '$id', session_id: '$conversation',
+        },
+        {
+          type: 'result', subtype: 'success', is_error: false, num_turns: 0, stop_reason: null,
+          result, prompt_ending: { kind: 'blocked_by_hook' }, uuid: '$id', session_id: '$conversation',
+        },
+      ]);
+      expect(await conversation.outcome()).toMatchObject({ status: 'failed', reason: expect.stringContaining(reason) });
+      if ('readRun' in conversation) {
+        expect(conversation.readRun()?.inputTurns?.last).toMatchObject({ state: 'failed' });
+      } else {
+        expect(conversation.readAppTranscriptSources().rows
+          .filter(row => JSON.stringify(row.content).includes('Original prompt:'))).toHaveLength(0);
+      }
+      await conversation.send('Try again.');
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2), { timeout: 15_000 });
+      await engine.vendor.say('The next answer.');
+      await engine.vendor.finishTurn();
+      expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
     } finally { await conversation.dispose(); }
   }));
 

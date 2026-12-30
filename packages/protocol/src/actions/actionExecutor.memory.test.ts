@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { createActionExecuteFailureError } from './actionExecutionResult.js';
+import { zodSchemaToJsonSchemaObject } from './actionInputJsonSchema.js';
 import { getActionSpec, PLUGIN_ACTION_INPUT_SCHEMAS, SearchConversationsResultV1Schema } from './actionSpecs.js';
 import { MemorySettingsV1Schema } from '../memory/memorySettings.js';
 import type { ApprovalRequest } from '../approvals/approvalRequestV1.js';
@@ -39,7 +40,6 @@ function createDeps(): ActionExecutorDeps {
     sessionTargetTrackedSet: unavailable,
     sessionList: unavailable,
     sessionActivityGet: unavailable,
-    sessionRecentMessagesGet: unavailable,
 
     resetGlobalVoiceAgent: unavailable,
 
@@ -101,6 +101,30 @@ describe('createActionExecutor (memory)', () => {
     });
     expect(await executor.execute('search.settings.set', replacement, context)).toEqual({ ok: true, result: settings });
     expect(await executor.execute('search.settings.get', { machineId: 'm1' }, context)).toEqual({ ok: true, result: settings });
+  });
+
+  it('advertises the full settings object to plugin authors', () => {
+    const input = zodSchemaToJsonSchemaObject(PLUGIN_ACTION_INPUT_SCHEMAS['search.settings.set']);
+    expect(input).toMatchObject({
+      properties: { settings: { type: 'object', properties: { embeddings: { type: 'object' } } } },
+    });
+  });
+
+  it('rejects an invalid replacement provider before running the Search settings Action', async () => {
+    const deps = createDeps();
+    let persisted: unknown;
+    deps.daemonMemorySettingsSet = async ({ request }) => { persisted = request; return request; };
+    const executor = createActionExecutor(deps);
+    const context = { surface: 'ui', authority: 'present_user', serverId: 'home-1' } as const;
+    const run = (dimensions: number, other = {}) => executor.execute('search.settings.set', {
+      machineId: 'm1',
+      settings: { v: 1, embeddings: { mode: 'custom', custom: { kind: 'openai_compatible', dimensions, ...other } } },
+    }, context);
+    expect(await run(30720)).toMatchObject({ ok: true, result: { embeddings: { custom: { dimensions: 30720 } } } });
+    const saved = persisted;
+    expect(await run(30721)).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    expect(await run(30720, { model: '' })).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    expect(persisted).toBe(saved);
   });
 
   it('keeps agent clear-index pending until the present user approves', async () => {

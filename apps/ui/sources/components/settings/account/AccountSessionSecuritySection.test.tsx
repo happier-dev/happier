@@ -132,13 +132,16 @@ describe('Account session Security confirmation', () => {
         }
     });
 
-    it.each([false, true])('signs out and submits the checkbox decision (%s)', async revokeApiTokens => {
+    it.each([false, true])('signs out after one confirmation with saved Ask and the checkbox decision (%s)', async revokeApiTokens => {
+        await homes.requireUiApproval(homeId, 'account.sessions.signOutEverywhere');
         const screen = await openConfirmation();
+        expect(screen.findHostByTestId('web-modal-confirm')).not.toBeNull();
         if (revokeApiTokens) await screen.pressByTestIdAsync('web-modal-confirm-toggle');
         await screen.pressByTestIdAsync('web-modal-confirm');
         await vi.waitFor(async () => expect(await TokenStorage.getCredentialsForServerUrl(account.home.serverUrl, { serverId: account.serverId })).toBeNull());
         expect(homes.requestsFor(ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1)).toEqual([
             expect.objectContaining({ input: revokeApiTokens ? { revokeApiTokens: true } : {} }),
         ]);
+        expect(screen.findAllByTestId('web-modal-confirm')).toHaveLength(0);
     });
 });

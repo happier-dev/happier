@@ -314,8 +314,8 @@ reads rather than policy outcomes.
 ### Management transfer
 
 `teams.members.management.set` is the deliberate conversion in both directions. Binding
-requires an exact provisioned identity in that source already resolving to this Account and
-not already owning another membership; without one there is nothing to manage through, which
+requires an exact provisioned identity in that source already resolving to this Account,
+not deleted by the directory and not already owning another membership; without one there is nothing to manage through, which
 is a conflict rather than a permission problem. The lifetime, role, status, and horizon are
 preserved throughout — only which owner may change them moves.
 

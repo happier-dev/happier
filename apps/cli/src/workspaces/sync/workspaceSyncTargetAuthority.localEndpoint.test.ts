@@ -52,7 +52,7 @@ it.each([
       relationships: [{ ...staged, enabled: false }], organizations: [], rows: [], graphRevision: 1, loadedAtMs: 1, scopeKey: 'owner' };
     const prepare = { v: 1 as const, bootstrapOperationId: relationshipId,
       owner: { kind: 'relationship' as const, relationshipId }, targetWorkspaceRefId: targetWorkspace.id,
-      endpointRole: 'beta' as const, policyDigest: contentPolicy.policyDigest, createIfMissing: true };
+      endpointRole: 'beta' as const, policyDigest: contentPolicy.policyDigest, createIfMissing: true, seedRequestKey: 'a'.repeat(64) };
     const admission = { actorAccountId: 'owner', custodianAccountId: 'owner', role: 'manage' as const, encryptionMode: 'plain' as const };
     // The Home-verified admission enters at the RPC boundary. The target writes READY itself.
     const callerInputAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-proof', binding: {
@@ -78,7 +78,10 @@ it.each([
       }, target: { ...routing.target, phase } },
     });
     const read = { relationshipId, workspaceRefId: targetWorkspace.id, path: 'payload.txt', maxBytes: 128 };
+    let publishedEndpointId = 'a'.repeat(64);
+    const readExpectedMachineEndpoint = vi.fn(async () => sourceCustodian === 'owner' ? publishedEndpointId : undefined);
     const createTarget = () => createWorkspaceSyncTargetAuthority({ localServerId: 'home', localMachineId: target.machineId,
+      readExpectedMachineEndpoint,
       localAccountId: 'owner', readScmRegistry: async () => createScmBackendRegistry([]), getProjectSnapshot: () => rows, callMachineRpc: async () => { throw new Error('Unexpected remote effect'); },
       resolutionMaterialDirectory: join(fixture, 'resolution'), bootstrap: {
         materializationDirectory: join(fixture, 'materialization'),
@@ -109,8 +112,21 @@ it.each([
       }
       await restarted.reconcileRetainedBootstraps();
       await expect(restarted.prepareBootstrapHere(prepare)).resolves.toMatchObject(recovered);
-      const ingress = { operationId: relationshipId, sourceMachineId: source.machineId, targetMachineId: target.machineId, actorAccountId: 'owner' };
+      const ingress = { operationId: relationshipId, sourceMachineId: source.machineId, targetMachineId: target.machineId,
+        actorAccountId: 'owner', authenticatedRemoteEndpointId: publishedEndpointId };
       await expect(restarted.authorizeWorkspaceSyncMachineAgent(ingress)).resolves.toMatchObject({ workspaceRefId: targetWorkspace.id });
+      readExpectedMachineEndpoint.mockClear();
+      await expect(restarted.authorizeWorkspaceSyncMachineAgent({ ...ingress, actorAccountId: 'unrelated' }))
+        .rejects.toMatchObject({ code: 'peer_unavailable' });
+      expect(readExpectedMachineEndpoint).not.toHaveBeenCalled();
+      publishedEndpointId = 'b'.repeat(64);
+      if (sourceCustodian === 'owner') {
+        await expect(restarted.authorizeWorkspaceSyncMachineAgent(ingress)).rejects.toMatchObject({ code: 'transport_identity_mismatch' });
+      } else {
+        await expect(restarted.authorizeWorkspaceSyncMachineAgent(ingress)).resolves.toMatchObject({ workspaceRefId: targetWorkspace.id });
+      }
+      await expect(restarted.authorizeWorkspaceSyncMachineAgent({ ...ingress, authenticatedRemoteEndpointId: publishedEndpointId }))
+        .resolves.toMatchObject({ workspaceRefId: targetWorkspace.id });
       await expect(restarted.readFileHere(read, undefined, writerContext('inspect')))
         .resolves.toMatchObject({ status: 'text', text: 'existing copy' });
       await expect(restarted.readFileHere(read, undefined, writerContext('inspect', 'unrelated')))
@@ -205,7 +221,7 @@ it.each(['taken in', 'outside the content rules', 'one-way from here'] as const)
     try {
       const prepared = authority.prepareBootstrapHere({ v: 1, bootstrapOperationId: relationshipId, owner: { kind: 'relationship', relationshipId },
         targetWorkspaceRefId: 'here', endpointRole: 'alpha', policyDigest: contentPolicy.policyDigest,
-        createIfMissing: true, transientRelationship: link, targetBootstrap: 'use_existing',
+        createIfMissing: true, seedRequestKey: 'a'.repeat(64), transientRelationship: link, targetBootstrap: 'use_existing',
       }, undefined, contextFor('workspace.sync.relationship.create', operationId, 'prepare', operationId));
       if (oneWayFromHere) await expect(prepared).rejects.toMatchObject({ code: 'bootstrap_definition_conflict' });
       else {
@@ -296,7 +312,7 @@ it.each([false, true])('retains signed native target admission at the carrier wh
     const request = { v: 1 as const, bootstrapOperationId: relationship.relationshipId,
       owner: { kind: 'relationship' as const, relationshipId: relationship.relationshipId }, transientRelationship: { ...relationship, enabled: true },
       targetWorkspaceRefId: target.id, endpointRole: 'beta' as const, policyDigest: contentPolicy.policyDigest,
-      createIfMissing: false, targetBootstrap: 'use_existing' as const };
+      createIfMissing: false, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'use_existing' as const };
     try {
       await expect(carrier.preflightHandoffTargetReplacementHere({ v: 1, serverId: 'home', machineId: 'carrier',
         operationId: relationship.relationshipId, targetPath: root, activatesExactMirror: false, destinationIntent: 'use_existing' },
@@ -392,7 +408,7 @@ it.each([
       provenance: { kind: 'worker_clean_copy' as const, sourceWorkspaceRefId: 'original', targetWorkspaceRefId: 'fresh' } };
     const prepare = { v: 1 as const, bootstrapOperationId: relationshipId,
       owner: { kind: 'relationship' as const, relationshipId }, targetWorkspaceRefId: 'fresh',
-      endpointRole: 'beta' as const, policyDigest: contentPolicy.policyDigest, createIfMissing: true };
+      endpointRole: 'beta' as const, policyDigest: contentPolicy.policyDigest, createIfMissing: true, seedRequestKey: 'a'.repeat(64) };
     const admissionFor = (actorAccountId: string) => ({
       ...target, actorAccountId, custodianAccountId: 'target-owner', role: 'manage' as const, encryptionMode: 'plain' as const,
     });
@@ -551,7 +567,7 @@ it.each(['keep_both_in_sync', 'mirror_exactly'] as const)('bootstraps a managed 
       if (mode === 'mirror_exactly' && preflight?.type !== 'approval_required') throw new Error('Mirror requires approval');
       await expect(authority.prepareBootstrapHere({ v: 1, bootstrapOperationId: relationshipId, owner: { kind: 'relationship', relationshipId },
         transientRelationship: snapshot.relationships[0]!, targetWorkspaceRefId: 'native', endpointRole: 'beta', policyDigest: snapshot.relationships[0]!.contentPolicy.policyDigest,
-        createIfMissing: false, targetBootstrap: 'use_existing',
+        createIfMissing: false, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'use_existing',
         ...(preflight?.type === 'approval_required' ? { targetReplacementApproval: preflight.approval,
           targetReplacementApprovalReceiptId: 'approved-native', targetReplacementApprovalActionInput: { targetMachineId: 'controller', targetPath: root } } : {}) })).resolves.toMatchObject({ state: 'ready' });
       await expect(authority.observeEntryHere({ relationshipId, workspaceRefId: 'native', path: 'reviewed.txt' }))

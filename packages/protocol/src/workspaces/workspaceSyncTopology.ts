@@ -5,6 +5,7 @@ import { isManagedDevcontainerChildProjectionCurrentV1,
   type DevcontainerChildProjectionV1 } from '../machines/managed/devcontainerV1.js';
 import type { ManagedMachineV1 } from '../machines/managed/managedMachineV1.js';
 import { RpcError } from '../rpc/errors.js';
+import { getPathRemainderWithinBase, normalizeSessionHandoffWorkspaceRootPath } from '../sessions/control/handoff/workspaceTransferSourcePathSafety.js';
 
 /** Native mapping from its current owner row or Home's authenticated relationship admission. */
 export type WorkspaceSyncChildMachineFacts = Readonly<{
@@ -130,6 +131,7 @@ export type WorkspaceSyncTopologyIssue = Readonly<{
 export type WorkspaceSyncTopology = Readonly<{
   sets: readonly DerivedWorkspaceSyncSet[];
   issues: readonly WorkspaceSyncTopologyIssue[];
+  setByWorkspaceRefId: ReadonlyMap<string, DerivedWorkspaceSyncSet>;
 }>;
 
 export type WorkspaceSyncTransferRoute =
@@ -194,7 +196,8 @@ export function resolveWorkspaceSyncRelationshipTransferDirection(input: Readonl
   return null;
 }
 
-function componentRelationships(
+/** Group definitions by connected WorkspaceRefs before resolving their endpoints. */
+export function groupWorkspaceSyncConnectedRelationships(
   relationships: readonly WorkspaceSyncRelationshipV1[],
 ): readonly (readonly WorkspaceSyncRelationshipV1[])[] {
   const byRef = new Map<string, WorkspaceSyncRelationshipV1[]>();
@@ -284,7 +287,8 @@ export function deriveWorkspaceSyncTopology(input: Readonly<{
   workspaceRefs: readonly WorkspaceRefV1[];
   relationships: readonly WorkspaceSyncRelationshipV1[];
 }>, resolveRef?: ReturnType<typeof createWorkspaceRefResolverV1<WorkspaceRefV1>>): WorkspaceSyncTopology {
-  if (input.relationships.length === 0) return { sets: [], issues: [] };
+  const setByWorkspaceRefId = new Map<string, DerivedWorkspaceSyncSet>();
+  if (input.relationships.length === 0) return { sets: [], issues: [], setByWorkspaceRefId };
   const lookup = resolveRef ?? createWorkspaceRefResolverV1(input.workspaceRefs, input.context);
   const refs = new Map<string, WorkspaceRefV1>();
   const unresolvedRefs = new Map<string, 'missing' | 'ambiguous' | 'invalid'>();
@@ -317,7 +321,7 @@ export function deriveWorkspaceSyncTopology(input: Readonly<{
     }
   }
 
-  for (const component of componentRelationships(input.relationships)) {
+  for (const component of groupWorkspaceSyncConnectedRelationships(input.relationships)) {
     const relationshipIds = component.map(({ relationshipId }) => relationshipId);
     const workspaceRefIds = [...new Set(component.flatMap((relationship) => [
       relationship.alphaWorkspaceRefId,
@@ -375,14 +379,16 @@ export function deriveWorkspaceSyncTopology(input: Readonly<{
       issues.push({ code: 'unsupported_component', relationshipIds, workspaceRefIds });
       continue;
     }
-    sets.push({
+    const set = {
       hubWorkspaceRefId,
       controllerMachineId: [...controllers][0]!,
       relationships: component,
-    });
+    };
+    sets.push(set);
+    for (const id of workspaceRefIds) setByWorkspaceRefId.set(id, set);
   }
 
-  return { sets, issues };
+  return { sets, issues, setByWorkspaceRefId };
 }
 
 function relationshipContainsRef(relationship: WorkspaceSyncRelationshipV1, workspaceRefId: string): boolean {
@@ -403,14 +409,17 @@ export function resolveWorkspaceSyncTransferRoute(input: Readonly<{
   sourceWorkspaceRefId: string;
   targetWorkspaceRefId: string;
   childMachines?: readonly WorkspaceSyncChildMachineFacts[];
-}>, computedTopology?: WorkspaceSyncTopology): WorkspaceSyncTransferRoute {
+}>, computedTopology?: WorkspaceSyncTopology,
+  resolveRef?: ReturnType<typeof createWorkspaceRefResolverV1<WorkspaceRefV1>>): WorkspaceSyncTransferRoute {
   let sourceWorkspaceRefId = input.sourceWorkspaceRefId.trim();
   let targetWorkspaceRefId = input.targetWorkspaceRefId.trim();
-  const source = resolveWorkspaceRefV1(input.workspaceRefs, { id: sourceWorkspaceRefId, serverId: input.serverId }, input.context);
+  const lookup: NonNullable<typeof resolveRef> = resolveRef
+    ?? (locator => resolveWorkspaceRefV1(input.workspaceRefs, locator, input.context));
+  const source = lookup({ id: sourceWorkspaceRefId, serverId: input.serverId });
   if (source.kind !== 'resolved') {
     return { ok: false, code: 'workspace_ref_not_ready', workspaceRefId: sourceWorkspaceRefId };
   }
-  const target = resolveWorkspaceRefV1(input.workspaceRefs, { id: targetWorkspaceRefId, serverId: input.serverId }, input.context);
+  const target = lookup({ id: targetWorkspaceRefId, serverId: input.serverId });
   if (target.kind !== 'resolved') {
     return { ok: false, code: 'workspace_ref_not_ready', workspaceRefId: targetWorkspaceRefId };
   }
@@ -442,14 +451,10 @@ export function resolveWorkspaceSyncTransferRoute(input: Readonly<{
   ));
   if (issue) return { ok: false, code: 'topology_invalid' };
 
-  const set = topology.sets.find((candidate) => {
-    const memberIds = new Set(candidate.relationships.flatMap((relationship) => [
-      relationship.alphaWorkspaceRefId,
-      relationship.betaWorkspaceRefId,
-    ]));
-    return memberIds.has(sourceWorkspaceRefId) && memberIds.has(targetWorkspaceRefId);
-  });
-  if (!set) return { ok: false, code: 'route_not_found' };
+  const set = topology.setByWorkspaceRefId.get(sourceWorkspaceRefId);
+  if (!set || set !== topology.setByWorkspaceRefId.get(targetWorkspaceRefId)) {
+    return { ok: false, code: 'route_not_found' };
+  }
 
   const direct = set.relationships.find((relationship) => (
     relationshipContainsRef(relationship, sourceWorkspaceRefId)
@@ -494,5 +499,112 @@ export function resolveWorkspaceSyncTransferRoute(input: Readonly<{
     hubWorkspaceRefId: set.hubWorkspaceRefId,
     controllerMachineId: set.controllerMachineId,
     relationships: ordered,
+  };
+}
+
+/** Resolve the saved link and the Session's cwd beneath its source endpoint. */
+export function resolveWorkspaceSyncHandoffRoute(input: Readonly<{
+  serverId: string;
+  sourceMachineId: string;
+  sourceSessionPath: string;
+  targetMachineId: string;
+  targetRootPath?: string;
+  relationshipId?: string;
+  workspaceRefs: readonly WorkspaceRefV1[];
+  relationships: readonly WorkspaceSyncRelationshipV1[];
+  childMachines?: readonly WorkspaceSyncChildMachineFacts[];
+  context?: WorkspaceRefResolutionContextV1;
+}>): Readonly<
+  | {
+      ok: true;
+      source: WorkspaceRefV1;
+      target: WorkspaceRefV1;
+      targetRootPath: string;
+      sessionRelativeCwd: string;
+      controllerMachineId: string;
+      route: Extract<WorkspaceSyncTransferRoute, { ok: true }>;
+    }
+  | {
+      ok: false;
+      code: 'workspace_ref_not_ready' | 'relationship_source_mismatch' | 'relationship_target_mismatch'
+        | 'workspace_sync_child_unavailable' | 'workspace_root_unsafe';
+    }
+> {
+  const { context, relationships } = input;
+  const normalizeServerId = (id: string) => context?.normalizeServerId?.(id.trim()) ?? id.trim();
+  const serverId = normalizeServerId(input.serverId);
+  const sourceMachineId = input.sourceMachineId.trim();
+  const targetMachineId = input.targetMachineId.trim();
+  if (!serverId || !sourceMachineId || !targetMachineId) return { ok: false, code: 'workspace_ref_not_ready' };
+
+  const workspaceRefs = input.workspaceRefs.filter((ref) => normalizeServerId(ref.serverId) === serverId);
+  const endpointContext = { workspaceRefs, childMachines: input.childMachines, context };
+  const relationshipId = input.relationshipId?.trim();
+  const selectedRelationship = relationships.find((relationship) => relationship.relationshipId === relationshipId);
+  const sourceCandidates = [];
+  for (const source of workspaceRefs) {
+    if (source.machineId?.trim() !== sourceMachineId) continue;
+    const sessionRelativeCwd = getPathRemainderWithinBase(input.sourceSessionPath, source.rootPath);
+    if (sessionRelativeCwd === null) continue;
+    const endpoint = resolveWorkspaceSyncEndpoint({ ...endpointContext, workspace: source });
+    if (!endpoint.ok) return endpoint;
+    if (selectedRelationship && endpoint.endpoint.id !== selectedRelationship.alphaWorkspaceRefId
+      && endpoint.endpoint.id !== selectedRelationship.betaWorkspaceRefId) continue;
+    sourceCandidates.push({ source, endpoint: endpoint.endpoint, sessionRelativeCwd });
+  }
+  if (sourceCandidates.length === 0) return { ok: false, code: 'relationship_source_mismatch' };
+
+  const requestedRoot = normalizeSessionHandoffWorkspaceRootPath(input.targetRootPath);
+  if (input.targetRootPath !== undefined && requestedRoot === null) return { ok: false, code: 'workspace_root_unsafe' };
+  const targetResolution = requestedRoot === null ? null : resolveWorkspaceRefV1(
+    workspaceRefs, { serverId, machineId: targetMachineId, rootPath: requestedRoot }, context,
+  );
+  const targetCandidates = targetResolution === null
+    ? workspaceRefs.filter((ref) => ref.machineId?.trim() === targetMachineId)
+    : targetResolution.kind === 'resolved' ? [targetResolution.ref] : [];
+  // Every candidate pair reads the same rows: index them once.
+  const resolveRef = createWorkspaceRefResolverV1(workspaceRefs, context);
+  const topology = deriveWorkspaceSyncTopology({ serverId, workspaceRefs, relationships, context }, resolveRef);
+  const routeCandidates = [];
+  for (const candidate of sourceCandidates) {
+    for (const target of targetCandidates) {
+      const route = resolveWorkspaceSyncTransferRoute({
+        ...endpointContext,
+        serverId,
+        relationships,
+        sourceWorkspaceRefId: candidate.source.id,
+        targetWorkspaceRefId: target.id,
+      }, topology, resolveRef);
+      if (!route.ok) {
+        if (route.code === 'workspace_sync_child_unavailable') return { ok: false, code: route.code };
+        continue;
+      }
+      if (relationshipId !== undefined && (route.kind !== 'direct' || route.relationships[0]?.relationshipId !== relationshipId)) continue;
+      routeCandidates.push({ ...candidate, target, route });
+    }
+  }
+  const firstRoute = routeCandidates[0];
+  const source = firstRoute?.source ?? sourceCandidates[0]!.source;
+  if ((!firstRoute && sourceCandidates.length > 1)
+    || routeCandidates.some((candidate) => candidate.source.id !== source.id)) {
+    return { ok: false, code: 'relationship_source_mismatch' };
+  }
+  const sourceRoot = normalizeSessionHandoffWorkspaceRootPath(source.rootPath);
+  if (sourceRoot === null) return { ok: false, code: 'workspace_root_unsafe' };
+  if (resolveWorkspaceRefV1(workspaceRefs, { serverId, machineId: sourceMachineId, rootPath: sourceRoot }, context).kind !== 'resolved') {
+    return { ok: false, code: 'relationship_source_mismatch' };
+  }
+  if (!firstRoute || routeCandidates.length !== 1) return { ok: false, code: 'relationship_target_mismatch' };
+
+  const { target, route, endpoint, sessionRelativeCwd } = firstRoute;
+  const targetRootPath = normalizeSessionHandoffWorkspaceRootPath(target.rootPath);
+  if (targetRootPath === null) return { ok: false, code: 'workspace_root_unsafe' };
+  // An inferred folder must still identify this endpoint when the picker submits it.
+  if (!targetResolution && resolveWorkspaceRefV1(
+    workspaceRefs, { serverId, machineId: targetMachineId, rootPath: targetRootPath }, context,
+  ).kind !== 'resolved') return { ok: false, code: 'relationship_target_mismatch' };
+  return {
+    ok: true, source, target, route, sessionRelativeCwd, targetRootPath,
+    controllerMachineId: route.kind === 'same_workspace' ? resolveWorkspaceSyncExecutionMachineIdV1(endpoint) : route.controllerMachineId,
   };
 }

@@ -1,9 +1,13 @@
+import { applyAccountSettingsSavedSecretMutation } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { KLIPY_MEDIA_SOURCE_PATHS_V1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import fastify from 'fastify';
 import * as undici from 'undici';
-import { afterEach, expect, it, vi } from 'vitest';
+import { beforeAll, afterEach, expect, it, vi } from 'vitest';
+import { prepareSourceCliPluginUiArtifacts } from '../../../scripts/prepareSourcePluginUiArtifacts.mjs';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -40,6 +44,14 @@ import { manifest } from '../../../../../packages/plugins/klipy/src/manifest';
 vi.mock('undici', async importOriginal => ({ ...await importOriginal<typeof import('undici')>(), fetch: vi.fn() }));
 afterEach(() => { vi.mocked(undici.fetch).mockReset(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); process.exitCode = 0; });
 
+beforeAll(async () => {
+    const prepared = await prepareSourceCliPluginUiArtifacts({
+        repoRoot: resolve(import.meta.dirname, '../../../../..'),
+        workspaceNames: ['plugins-klipy'],
+    });
+    expect(prepared?.pluginFailures).toEqual([]);
+});
+
 it.each([
     { ask: true, ingress: 'cli' }, { ask: false, ingress: 'cli' },
     { ask: true, ingress: 'session' }, { ask: false, ingress: 'session' },
@@ -62,19 +74,40 @@ it.each([
         manifest, projectRoot, entryPath: join(projectRoot, 'src/manifest.ts'),
     } });
     if (signedChild) release.setBundledFallback();
+    const resourceId = 'klipy-app-key';
+    const ref = formatSharedSavedSecretRefV1(resourceId);
+    const personalSetting = { pluginId: manifest.id, localId: 'app-key' };
+    const key = 'synthetic-personal-key';
+    const legacyValue = 'synthetic-legacy-key';
+    const binding = applyAccountSettingsSavedSecretMutation({}, {
+        kind: 'bindPluginSecret', target: personalSetting, secretId: ref, expectedSecretId: null, expectedSecretUpdatedAt: null,
+    }).settings;
     app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
     app.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1, settingsVersion: 1,
         signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
     app.get('/v2/account/settings', async request => {
         const bearer = request.headers.authorization;
         expect([`Bearer ${token}`, `Bearer ${custodianToken}`]).toContain(bearer);
-        return { content: { t: 'plain', v: { askBeforeLoadingExternalGifs: bearer === `Bearer ${token}` ? ask : !ask } }, version: 1 };
+        const requester = bearer === `Bearer ${token}`;
+        return { content: { t: 'plain', v: { ...(requester && !signedChild ? binding : {}),
+            askBeforeLoadingExternalGifs: requester ? ask : !ask } }, version: 1 };
     });
+    let serveLegacyValue = false;
     app.get('/v1/account/plugin-settings/happier.klipy', async () => ({ status: 'present', revision: 1,
-        content: { t: 'plain', v: { v: 1, values: signedChild ? {} : { 'app-key': 'synthetic-personal-key' } } } }));
+        content: { t: 'plain', v: { v: 1, values: serveLegacyValue ? { 'app-key': legacyValue } : {} } } }));
+    app.get('/v1/account/saved-secrets/resources/materials', async request => {
+        expect(request.headers.authorization).toBe(`Bearer ${token}`);
+        return { resources: [{
+            resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+            storedContent: { t: 'plain', v: { v: 1, name: 'KLIPY', kind: 'token', value: key } },
+            entry: { ref, source: 'shared_resource', relationship: 'owner', name: 'KLIPY', kind: 'token',
+                revision: 1, materialStatus: 'ready',
+                capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+        }] };
+    });
     let homeMediaRequests = 0;
     let requireChildPurpose = false;
-    app.post('/v1/media-sources/klipy/search', async (request, reply) => {
+    app.post(KLIPY_MEDIA_SOURCE_PATHS_V1.search, async (request, reply) => {
         homeMediaRequests++;
         if (requireChildPurpose) {
             const decoded = decodeExternalActionHttpBodyV1(request.body);
@@ -89,6 +122,10 @@ it.each([
             }
         }
         return { kind: 'results', items: [{ itemRef: 'hello', label: 'Hello' }] };
+    });
+    app.post(KLIPY_MEDIA_SOURCE_PATHS_V1.acquire, async () => {
+        homeMediaRequests++;
+        return { kind: 'link', url: 'https://static.klipy.com/home.gif', rights: { label: 'KLIPY API Terms' }, credit: null };
     });
     await app.ready();
     const restore = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
@@ -109,14 +146,34 @@ it.each([
         reloadConfiguration();
         const cli = createCliActionExecutor({ token, credentials, happyHomeDir, sessionId: 'cli-global', mode: 'plain', ctx: null,
             serverId: homeServerIdentityId, serverIdentityId: homeServerIdentityId, serverHttpBaseUrl });
+        if (ingress === 'cli' && !ask) {
+            const settings = { pluginId: manifest.id, scope: { kind: 'account' }, target: { kind: 'account' } };
+            const list = await cli.execute('plugins.settings.list', settings, { surface: 'ui' });
+            expect.soft(list).toMatchObject({ ok: true, result: { data: {
+                fields: [expect.objectContaining({ localId: personalSetting.localId, secret: true })],
+            } } });
+            serveLegacyValue = true;
+            const legacyList = await cli.execute('plugins.settings.list', settings, { surface: 'ui' });
+            const get = await cli.execute('plugins.settings.get', { ...settings, localId: personalSetting.localId }, { surface: 'ui' });
+            const output = JSON.stringify({ list, legacyList, get });
+            expect.soft([key, legacyValue].some(value => output.includes(value))).toBe(false);
+            expect.soft(get).toMatchObject({ ok: false, errorCode: 'plugin_settings_unknown_key' });
+        }
         const invoke = (surface: 'ui' | 'cli') => cli.execute('action.invoke', {
             action: { pluginId: manifest.id, localId: 'search' }, input: { kind: 'gif', query: 'hello' },
         }, { surface });
         // Owner-positive control traverses the same real admission and installed handler.
         const control = await invoke('ui');
         expect(control, JSON.stringify(control)).toMatchObject({ ok: true, result: { kind: 'results', items: [{ itemRef: 'hello' }] } });
-        expect(providerRequests).toHaveLength(signedChild ? 0 : 1);
-        expect(homeMediaRequests).toBe(signedChild ? 1 : 0);
+        const acquire = await cli.execute('action.invoke', {
+            action: { pluginId: manifest.id, localId: 'acquire' }, input: { itemRef: 'hello' },
+        }, { surface: 'ui' });
+        expect(acquire).toMatchObject({ ok: true, result: { kind: 'link',
+            url: signedChild ? 'https://static.klipy.com/home.gif' : 'https://static.klipy.com/hello.gif' } });
+        const usedPersonalKey = providerRequests.every(path => path.startsWith(`/api/v1/${key}/gifs/`));
+        expect(usedPersonalKey).toBe(true);
+        expect(providerRequests).toHaveLength(signedChild ? 0 : 2);
+        expect(homeMediaRequests).toBe(signedChild ? 2 : 0);
         providerRequests.length = 0;
         homeMediaRequests = 0;
         if (session) {

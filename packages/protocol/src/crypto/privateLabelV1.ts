@@ -58,9 +58,19 @@ const PrivateLabelEncryptedPayloadV1Schema = lazyZodSchema(() => z.strictObject(
   teamId: z.optional(z.string().check(z.minLength(1))),
 }));
 
-/** An Account's own label opens for that Account alone. Who is in the chosen Team, or manages it, stays the Home's answer. */
-export const admitPrivateLabelRecipientsV1 = (owner: PrivateLabelRecipientCensusOwnerV1): ItemRecipientAdmissionV1 =>
-  accountId => owner.kind !== 'account' || accountId === owner.accountId;
+/** Check explicit Account identities. Home selects the members and managers of a Team audience. */
+export function admitPrivateLabelRecipientsV1(
+  owner: PrivateLabelRecipientCensusOwnerV1,
+  authorAccountId?: string,
+): ItemRecipientAdmissionV1 {
+  if (owner.kind === 'account') return accountId => accountId === owner.accountId;
+  if (owner.kind === 'account_audience') {
+    const recipientAccountIds = new Set(owner.accountIds);
+    return accountId => authorAccountId !== undefined
+      && (accountId === authorAccountId || recipientAccountIds.has(accountId));
+  }
+  return () => true;
+}
 
 type SealPrivateLabelV1Params =
   | Readonly<{

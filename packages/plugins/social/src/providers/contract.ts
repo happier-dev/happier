@@ -50,16 +50,17 @@ export type Constraints = {
     mixedMediaSupported?: boolean;
 };
 export type PublicationFailure = { code: string; details?: JsonValue };
+export type UnconfirmedPublication = { status: 'outcome_unknown'; code?: 'reconnect_required' };
 export type PublicationResult =
     | { status: 'completed'; post: Post }
-    | { status: 'outcome_unknown' }
+    | UnconfirmedPublication
     | { status: 'failed'; cause: PublicationFailure; error?: PluginError };
 export type Container = { id: string; createdAt: number; expiresAt?: number; finalizing?: boolean };
 export type Inspection = PublicationResult | { status: 'processing'; retryAfterMs: number } | { status: 'ready' };
 export type OutcomeLookup =
     | { status: 'published'; post: Post }
     | { status: 'not_published' }
-    | { status: 'outcome_unknown' };
+    | UnconfirmedPublication;
 export type PublicationAttempt = {
     key?: string;
     resume?: Container;
@@ -69,6 +70,7 @@ export type PublicationAttempt = {
 export type PublicationOptions = Omit<PublicationAttempt, 'checkpoint'> & {
     signal?: AbortSignal;
     checkpoint?(container: Container, posts: readonly Post[]): Promise<void>;
+    onPost?(posts: readonly Post[]): Promise<void>;
 };
 export type Adapter = {
     info: Identity & { provider: Provider; constraints: Constraints };
@@ -82,6 +84,15 @@ export type Adapter = {
     listReplies?(postId: string, cursor?: string): Promise<Replies>;
     readPostMetrics?(postId: string): Promise<{ asOf: number; counts: Record<string, number> }>;
 };
+
+/** An observation error cannot establish whether a publication went out. */
+export function unconfirmedPublication(error: unknown, signal?: AbortSignal): UnconfirmedPublication {
+    signal?.throwIfAborted();
+    if (isPluginError(error) && error.code === 'reconnect_required') {
+        return { status: 'outcome_unknown', code: error.code };
+    }
+    return { status: 'outcome_unknown' };
+}
 
 export async function publication(send: () => Promise<Post>): Promise<PublicationResult> {
     try {

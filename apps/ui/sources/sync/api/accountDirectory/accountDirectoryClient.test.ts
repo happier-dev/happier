@@ -61,6 +61,48 @@ describe('account directory client', () => {
         vi.resetModules();
     });
 
+    it('keeps a bootstrap Home unnamed when adopting a directory response', async () => {
+        const { createAccountDirectoryClient } = await import('./accountDirectoryClient');
+        const { adoptDirectoryHome } = await import('@/sync/ops/accountDirectory/adoptDirectoryHome');
+        const { resolveDirectoryHomeDisplayLabel, resolveHomeDisplayLabel } = await import('@/components/settings/server/homeDisplayName');
+        const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+        const homeServerIdentityId = 'srv_unnamed_directory_home';
+        const canonicalServerUrl = 'https://a-long-home-address-from-the-account-directory.example.test';
+        endpointFetchMock.mockResolvedValue(json({
+            v: 1, preferredHomeServerIdentityId: null,
+            homes: [{
+                v: 1, homeServerIdentityId, canonicalServerUrl, label: null, preferred: false,
+                createdAtMs: 1, updatedAtMs: 1,
+                connectionDescriptor: {
+                    v: 1, homeServerIdentityId, canonicalServerUrl, revision: 1,
+                    endpoints: [{ kind: 'https', url: canonicalServerUrl }],
+                },
+            }],
+        }));
+        const directory = await createAccountDirectoryClient({
+            endpoint: 'https://directory.test', serverIdentityId: 'directory-new',
+        }).listHomes();
+        const entry = directory.homes[0]!;
+        const home = await adoptDirectoryHome(entry);
+        expect(resolveHomeDisplayLabel(home, home.id, 'focused')).toBe(canonicalServerUrl);
+        expect(entry.label).toBeNull();
+        expect(resolveDirectoryHomeDisplayLabel(entry)).toBe(canonicalServerUrl);
+
+        const savedUrl = 'https://previously-saved-home.example.test';
+        const savedIdentity = 'srv_previously_saved_directory_home';
+        await upsertServerProfile({ serverUrl: savedUrl, name: 'Home' });
+        const previouslyNamed = await adoptDirectoryHome({
+            ...entry,
+            homeServerIdentityId: savedIdentity,
+            canonicalServerUrl: savedUrl,
+            connectionDescriptor: {
+                v: 1, homeServerIdentityId: savedIdentity, canonicalServerUrl: savedUrl, revision: 1,
+                endpoints: [{ kind: 'https', url: savedUrl }],
+            },
+        });
+        expect(resolveHomeDisplayLabel(previouslyNamed, previouslyNamed.id, 'focused')).toBe('Home');
+    });
+
     it('scopes credential lookup and transport to the selected Account Service identity', async () => {
         endpointFetchMock.mockResolvedValue(json({ v: 1, homes: [], preferredHomeServerIdentityId: null }));
         const { createAccountDirectoryClient } = await import('./accountDirectoryClient');

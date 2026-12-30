@@ -190,7 +190,7 @@ test('Plan 2 F2 declines the unnormalized Traefik field and permits independent 
 
     // Both gateways verify the same leaf and forward client identity in their native formats.
     const supported = await nginx.requestJson<{ success?: boolean; token?: string }>(
-      `${nginxHome}/v1/auth/mtls`, signIn,
+      `${nginxHome}/v1/auth/mtls`, { ...signIn, body: JSON.stringify({ provisionPlain: true }) },
     );
     expect(supported.status).toBe(200);
     expect(supported.data.success).toBe(true);
@@ -298,6 +298,12 @@ test('a running Session finishes its turn once and uses the renewed certificate 
     await rename(`${files.chainPath}.new`, files.chainPath);
     await rename(`${files.keyPath}.new`, files.keyPath);
   };
+  const port = Number(new URL(protectedHome).port);
+  const observedSchema = z.object({ port: z.number(), peer: z.string(), transport: z.string(), status: z.number() });
+  const requests = async () => (await gateway.observations()).map(event => observedSchema.parse(event))
+    .filter(event => event.port === port && event.transport === 'http');
+  // The gateway serves the whole file: earlier tests sign in with certificate B on the same port.
+  const beforeJourney = (await requests()).length;
   await install(gateway.identities.A);
   const { auth, cli, machineDir, machineId, startDaemon } = await signInComputer('renewal-journey', files);
 
@@ -306,10 +312,6 @@ test('a running Session finishes its turn once and uses the renewed certificate 
     testDir: join(machineDir, 'agent'), logFullStdin: true, captureEnvironmentKeys: [],
     scenario: 'daemon-runtime-continuity', runtimeContinuityReleaseFile: releaseFile,
   });
-  const port = Number(new URL(protectedHome).port);
-  const observedSchema = z.object({ port: z.number(), peer: z.string(), transport: z.string(), status: z.number() });
-  const requests = async () => (await gateway.observations()).map(event => observedSchema.parse(event))
-    .filter(event => event.port === port && event.transport === 'http');
   const turnStatus = async (sessionId: string) =>
     (await fetchSessionV2(home.baseUrl, auth.token, sessionId)).latestTurnStatus;
 
@@ -331,7 +333,7 @@ test('a running Session finishes its turn once and uses the renewed certificate 
     expect(await cli('send-held-turn', ['session', 'send', sessionId, marker])).toMatchObject({ ok: true });
     await waitForFakeClaudeRuntimeContinuityEffect({ logPath: agent.logPath, promptMarker: marker });
     await waitFor(async () => await turnStatus(sessionId) === 'in_progress', { context: 'the held turn is running' });
-    expect(new Set((await requests()).filter(event => event.status !== 400).map(event => event.peer))).toEqual(new Set(['A']));
+    expect(new Set((await requests()).slice(beforeJourney).filter(event => event.status !== 400).map(event => event.peer))).toEqual(new Set(['A']));
 
     await install(gateway.identities.B);
     const beforeRelease = (await requests()).length;

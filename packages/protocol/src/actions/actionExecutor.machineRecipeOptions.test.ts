@@ -30,7 +30,7 @@ function createDeps(machineRecipesRead: NonNullable<ActionExecutorDeps['machineR
     agentsBackendsList: unavailable, agentsModelsList: unavailable, sessionSendMessage: unavailable,
     sessionPermissionRespond: unavailable, sessionUserActionAnswer: unavailable, sessionModeSet: unavailable,
     sessionModesList: unavailable, sessionTargetPrimarySet: unavailable, sessionTargetTrackedSet: unavailable,
-    sessionList: unavailable, sessionActivityGet: unavailable, sessionRecentMessagesGet: unavailable,
+    sessionList: unavailable, sessionActivityGet: unavailable,
     resetGlobalVoiceAgent: unavailable, machineRecipesRead,
   };
 }

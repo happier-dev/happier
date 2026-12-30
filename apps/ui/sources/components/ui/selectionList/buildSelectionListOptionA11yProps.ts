@@ -117,6 +117,8 @@ export type SelectionListContainerA11yProps = Readonly<{
     'aria-multiselectable'?: true;
     accessibilityLabel?: string;
     'aria-label'?: string;
+    tabIndex?: -1;
+    'aria-activedescendant'?: string;
 }>;
 
 export function buildSelectionListContainerA11yProps(params: Readonly<{
@@ -145,6 +147,8 @@ export function buildSelectionListContainerA11yProps(params: Readonly<{
     columnCount?: number;
     accessibilityLabel?: string;
     multiselectable?: boolean;
+    /** The active row of a list without a search field: the container stands in for it while the recycler has yet to draw it. */
+    rovingDescendantId?: string;
 }>): SelectionListContainerA11yProps {
     const accessibilityLabel = params.accessibilityLabel?.trim();
     const columnCount = Math.max(1, params.columnCount ?? 1);
@@ -154,6 +158,7 @@ export function buildSelectionListContainerA11yProps(params: Readonly<{
         ...(params.pattern === 'grid'
             ? { 'aria-rowcount': params.rowCount, 'aria-colcount': columnCount }
             : {}),
+        ...(params.rovingDescendantId ? { tabIndex: -1 as const, 'aria-activedescendant': params.rovingDescendantId } : {}),
         ...(params.multiselectable ? { 'aria-multiselectable': true as const } : {}),
         ...(accessibilityLabel
             ? {

@@ -13,7 +13,7 @@ import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 export function useSessionExecutionRunsSupported(
     sessionId: string,
     sessionServerId?: string | null,
-    options?: Readonly<{ observeRunHistory?: boolean }>,
+    options?: Readonly<{ observeRunHistory?: boolean; useMachineCapabilities?: boolean }>,
 ): boolean {
     const storedSessionServerId = useSessionServerId(sessionId);
     const explicitServerId = typeof sessionServerId === 'string' && sessionServerId.trim().length > 0
@@ -28,7 +28,7 @@ export function useSessionExecutionRunsSupported(
         'execution.runs',
         resolvedSessionServerId ? { scopeKind: 'spawn', serverId: resolvedSessionServerId } : undefined,
     );
-    const backends = useExecutionRunsBackendsForSession(sessionId, resolvedSessionServerId);
+    const backends = useExecutionRunsBackendsForSession(sessionId, resolvedSessionServerId, executionRunsEnabled === true && options?.useMachineCapabilities !== false);
     const transcriptScopeMatches = !resolvedSessionServerId || !storedSessionServerId
         || areServerProfileIdentifiersEquivalent(storedSessionServerId, resolvedSessionServerId);
     const transcriptHasExecutionRunSignals = useSessionHasExecutionRunSignals(sessionId, transcriptScopeMatches);

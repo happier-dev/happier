@@ -241,6 +241,15 @@ describe('hosted-web Collection UI-query bridge contract', () => {
     }).success).toBe(false);
   });
 
+  it.each(['collection.measureBatch', 'collection.batch'])('admits a sibling revision assertion for %s', operation => {
+    const request = Collections.PluginHostedWebAccountDataBridgeRequestV1Schema;
+    const assertion = { kind: 'assert', collectionId: 'task-metadata', rowId: 'task-1', expectedRevision: 7 };
+    expect(request.parse({
+      kind: 'request',
+      operation: { kind: 'data', operation, definition: tasksDeclaration, arguments: [[assertion]] },
+    })).toMatchObject({ operation: { arguments: [[assertion]] } });
+  });
+
   it('allows safe fixed-row responses but only a content-free query wakeup', () => {
     const response = requireSchema('PluginHostedWebAccountDataBridgeResponseV1Schema');
     const change = requireSchema('PluginHostedWebAccountDataBridgeChangeV1Schema');

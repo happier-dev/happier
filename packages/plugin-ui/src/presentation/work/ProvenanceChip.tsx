@@ -44,7 +44,7 @@ export function HappierProvenanceChip(props: HappierProvenanceChipProps) {
     border: colors.border === undefined ? undefined : resolveMaterialColor(colors.border, theme?.colors.divider ?? 'transparent'),
   };
   const content = <HappierBadge shape="capsule" color={materialColors.foreground} backgroundColor={materialColors.background}
-    borderColor={materialColors.border} leading={props.leading} trailing={props.trailing} style={props.badgeStyle}>
+    borderColor={materialColors.border} leading={props.leading} trailing={props.trailing} style={[{ maxWidth: '100%' }, props.badgeStyle]}>
     {props.labelContent ?? props.label}
   </HappierBadge>;
   if (!props.onPress) return <HappierBadge shape="capsule" testID={props.testID} accessibilityLabel={props.accessibilityLabel ?? props.label}

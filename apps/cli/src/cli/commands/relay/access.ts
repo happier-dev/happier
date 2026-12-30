@@ -2,11 +2,14 @@ import { readAvailableRelayAccessDescriptors, showRelayAccessHelp } from './acce
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 
 import type { SshAuth } from '@/capabilities/systemTasks/ssh/sshTransport';
-import type { RelayAccessConfig, RelayAccessExecutionContext, RelayAccessProviderId } from "@happier-dev/cli-common/relayAccess";
+import { isRecord } from '@happier-dev/protocol/common/records';
+import { getReleaseRingCatalogEntry } from '@happier-dev/release-runtime/releaseRings';
+import type { LocalRelayAccessConfig, RelayAccessConfig, RelayAccessExecutionContext, RelayAccessProviderId } from "@happier-dev/cli-common/relayAccess";
 import type * as systemTasks from '@happier-dev/cli-common/systemTasks';
 import type { FeatureId, SystemTaskJsonObject } from '@happier-dev/protocol';
 import type { getActiveServerProfile } from '@/server/serverProfiles';
 import type { ServerSelectionMutationMode } from '../backgroundServiceFollowUp';
+import { readCliProcessReleaseRing, readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 let relayAccessRuntimePromise: Promise<Readonly<{
     jsonEnvelope: typeof import('@/cli/output/jsonEnvelope');
@@ -34,7 +37,6 @@ function loadRelayAccessRuntime() {
 }
 
 let relayAccessSshRuntimePromise: Promise<Readonly<{
-    childProcess: typeof import('node:child_process');
     sshTransport: typeof import('@/capabilities/systemTasks/ssh/sshTransport');
     sshHostTrustPrompt: typeof import('@/cli/commands/sshHostTrustPrompt');
     promptInput: typeof import('@/terminal/prompts/promptInput');
@@ -43,13 +45,11 @@ let relayAccessSshRuntimePromise: Promise<Readonly<{
 
 function loadRelayAccessSshRuntime() {
     relayAccessSshRuntimePromise ??= Promise.all([
-        import('node:child_process'),
         import('@/capabilities/systemTasks/ssh/sshTransport'),
         import('@/cli/commands/sshHostTrustPrompt'),
         import('@/terminal/prompts/promptInput'),
         import('@happier-dev/cli-common/ssh'),
-    ]).then(([childProcess, sshTransport, sshHostTrustPrompt, promptInput, ssh]) => ({
-        childProcess,
+    ]).then(([sshTransport, sshHostTrustPrompt, promptInput, ssh]) => ({
         sshTransport,
         sshHostTrustPrompt,
         promptInput,
@@ -229,20 +229,6 @@ async function parseConfigFromArgs(providerId: RelayAccessProviderId, args: stri
     return selection;
 }
 
-async function parsePersistedConfigFromJson(raw: string): Promise<RelayAccessConfig | null> {
-    const { relayAccess } = await loadRelayAccessRuntime();
-    try { return relayAccess.parseRelayAccessConfig(JSON.parse(raw), relayAccess.relayAccessProviderDescriptors.filter(descriptor =>
-        descriptor.definition.targets.includes('homeRelay'))); }
-    catch { return null; }
-}
-
-async function readPersistedConfig(): Promise<RelayAccessConfig | null> {
-    const { agents, relayAccess } = await loadRelayAccessRuntime();
-    const record = await relayAccess.readLocalRelayAccessConfig(agents.resolveHappyHomeDirFromEnvironment(process.env));
-    return relayAccess.parseRelayAccessConfig(record?.selection, relayAccess.relayAccessProviderDescriptors.filter(descriptor =>
-        descriptor.definition.targets.includes('homeRelay')));
-}
-
 function normalizeRelayAccessSshAuthValue(value: string | null, identityFile: string | null): systemTasks.SystemTaskSshConnectionConfig['auth'] {
     const raw = String(value ?? '').trim();
     if (raw === 'agent' || raw === 'keyfile' || raw === 'password') {
@@ -255,7 +241,7 @@ function normalizeRelayAccessSshAuthValue(value: string | null, identityFile: st
 }
 
 async function resolveRelayAccessSshPassword(sshTarget: string): Promise<string> {
-    const envPassword = String(process.env.HAPPIER_SSH_PASSWORD ?? '').trim();
+    const envPassword = process.env.HAPPIER_SSH_PASSWORD ?? '';
     if (envPassword) {
         return envPassword;
     }
@@ -266,7 +252,7 @@ async function resolveRelayAccessSshPassword(sshTarget: string): Promise<string>
     if (!isInteractiveTerminal()) {
         throw new Error('Password SSH auth requires an interactive terminal or HAPPIER_SSH_PASSWORD.');
     }
-    return (await promptSecret(`SSH password for ${sshTarget}: `)).trim();
+    return promptSecret(`SSH password for ${sshTarget}: `);
 }
 
 async function resolveRelayAccessSshTarget(args: string[]): Promise<Readonly<{ target: systemTasks.RelayAccessTaskTarget; rest: string[] }>> {
@@ -352,6 +338,7 @@ async function resolveRelayAccessSshAuth(ssh: systemTasks.SystemTaskSshConnectio
 }
 
 type RelayAccessSshRunner = Readonly<{
+    configDirectory: string;
     runRemoteText: (remoteCommand: string) => Promise<Readonly<{ status: number; stdout: string; stderr: string }>>;
 }>;
 
@@ -360,9 +347,10 @@ async function createRelayAccessSshRunner(params: Readonly<{
     auth: SshAuth;
     assumeYes: boolean;
 }>): Promise<RelayAccessSshRunner> {
-    const [{ systemTasks: systemTasksMod }, sshRuntime] = await Promise.all([
+    const [{ systemTasks: systemTasksMod }, sshRuntime, { quoteRemotePathWithHomeExpansion }] = await Promise.all([
         loadRelayAccessRuntime(),
         loadRelayAccessSshRuntime(),
+        import('@happier-dev/cli-common/ssh/shellQuote'),
     ]);
     const interactive = sshRuntime.promptInput.isInteractiveTerminal();
     const ssh = params.ssh;
@@ -380,56 +368,6 @@ async function createRelayAccessSshRunner(params: Readonly<{
         });
     };
 
-    function resolveSshEndpointForKeyscan(): Readonly<{ host: string; port?: number }> {
-        const parsedTarget = systemTasksMod.parseSshTarget(ssh.target);
-        const explicitPort = typeof ssh.port === 'number' && Number.isFinite(ssh.port) && ssh.port > 0
-            ? Math.floor(ssh.port)
-            : undefined;
-        const baselinePort = explicitPort;
-
-        const sshConfigFile = String(ssh.sshConfigFile ?? '').trim();
-        if (!sshConfigFile) {
-            return {
-                host: parsedTarget.host,
-                ...(typeof baselinePort === 'number' ? { port: baselinePort } : {}),
-            };
-        }
-
-        const result = sshRuntime.childProcess.spawnSync('ssh', ['-G', '-F', sshConfigFile, ssh.target], { encoding: 'utf8', windowsHide: true });
-        if (result.error) {
-            throw result.error;
-        }
-        if ((result.status ?? 1) !== 0) {
-            const stderr = String(result.stderr ?? '').trim();
-            const stdout = String(result.stdout ?? '').trim();
-            const detail = stderr || stdout;
-            throw new Error(detail ? `SSH config resolution failed: ${detail}` : 'SSH config resolution failed');
-        }
-
-        const values = new Map<string, string>();
-        for (const line of String(result.stdout ?? '').split(/\r?\n/u)) {
-            const trimmed = line.trim();
-            if (!trimmed) continue;
-            const splitIndex = trimmed.indexOf(' ');
-            if (splitIndex < 0) continue;
-            const key = trimmed.slice(0, splitIndex).trim().toLowerCase();
-            const value = trimmed.slice(splitIndex + 1).trim();
-            if (key && value) {
-                values.set(key, value);
-            }
-        }
-
-        const resolvedPort = Number(values.get('port') ?? '');
-        return {
-            host: values.get('hostname')?.trim() || parsedTarget.host,
-            ...(explicitPort
-                ? { port: explicitPort }
-                : (Number.isFinite(resolvedPort) && resolvedPort > 0
-                    ? { port: Math.floor(resolvedPort) }
-                    : (typeof baselinePort === 'number' ? { port: baselinePort } : {}))),
-        };
-    }
-
     const ensureHostTrusted = (() => {
         let resolved = false;
         return async () => {
@@ -444,13 +382,7 @@ async function createRelayAccessSshRunner(params: Readonly<{
                 return;
             }
 
-            const parsedTarget = systemTasksMod.parseSshTarget(ssh.target);
-            const host = parsedTarget.host.trim();
-            if (!host) {
-                throw new Error('Missing required SSH host.');
-            }
-
-            const endpoint = resolveSshEndpointForKeyscan();
+            const endpoint = await systemTasksMod.resolveSshEndpoint({ ssh });
             const scannedOutput = sshRuntime.ssh.sshKeyscanSync({
                 host: endpoint.host,
                 ...(typeof endpoint.port === 'number' ? { port: endpoint.port } : {}),
@@ -500,7 +432,9 @@ async function createRelayAccessSshRunner(params: Readonly<{
         };
     })();
 
+    const homeDir = getReleaseRingCatalogEntry(readCliProcessReleaseRing()).defaultHomeDirName ?? '.happier';
     return {
+        configDirectory: quoteRemotePathWithHomeExpansion(`$HOME/${homeDir}/relay/access`),
         runRemoteText: async (remoteCommand: string) => {
             await ensureHostTrusted();
             return await sshRuntime.ssh.runOpenSshRemoteCommand({
@@ -529,27 +463,27 @@ async function runSshCapture(
     return runner.runRemoteText(remoteCommand);
 }
 
-async function readRelayAccessConfig(params: Readonly<{ target: systemTasks.RelayAccessTaskTarget; runner?: RelayAccessSshRunner }>): Promise<RelayAccessConfig | null> {
+async function readRelayAccessConfig(params: Readonly<{ target: systemTasks.RelayAccessTaskTarget; runner?: RelayAccessSshRunner }>) {
+    const { agents, relayAccess } = await loadRelayAccessRuntime();
     if (params.target.kind === 'ssh') {
         if (!params.runner) {
             throw new Error('Missing SSH runner for relay access config read');
         }
         const result = await runSshCapture(
             params.runner,
-            "test -f ~/.happier/relay/access/local.json && cat ~/.happier/relay/access/local.json || true",
+            // A file that is there but cannot be read has to fail, not to look absent.
+            `file=${params.runner.configDirectory}/local.json; if test -e "$file"; then cat "$file"; fi`,
         );
         if (result.status !== 0) {
             throw new Error(result.stderr.trim() || 'SSH command failed');
         }
-        const raw = result.stdout.trim();
-        if (!raw) return null;
-        return await parsePersistedConfigFromJson(raw);
+        return await relayAccess.parseHomeRelayAccessRecord(result.stdout);
     }
 
-    return await readPersistedConfig();
+    return await relayAccess.readHomeRelayAccessRecord(agents.resolveHappyHomeDirFromEnvironment(process.env));
 }
 
-async function writeRelayAccessConfig(params: Readonly<{ target: systemTasks.RelayAccessTaskTarget; config: RelayAccessConfig | null; runner?: RelayAccessSshRunner }>): Promise<void> {
+async function writeRelayAccessConfig(params: Readonly<{ target: systemTasks.RelayAccessTaskTarget; config: RelayAccessConfig | null; route?: LocalRelayAccessConfig['route']; runner?: RelayAccessSshRunner }>): Promise<void> {
     if (params.target.kind === 'ssh') {
         if (!params.runner) {
             throw new Error('Missing SSH runner for relay access config write');
@@ -557,7 +491,7 @@ async function writeRelayAccessConfig(params: Readonly<{ target: systemTasks.Rel
         if (!params.config) {
             const result = await runSshCapture(
                 params.runner,
-                'rm -f ~/.happier/relay/access/local.json',
+                `rm -f ${params.runner.configDirectory}/local.json`,
             );
             if (result.status !== 0) {
                 throw new Error(result.stderr.trim() || 'SSH command failed');
@@ -565,14 +499,19 @@ async function writeRelayAccessConfig(params: Readonly<{ target: systemTasks.Rel
             return;
         }
 
-        const payload = `${JSON.stringify(params.config, null, 2)}\n`;
+        const payload = `${JSON.stringify({ ...params.config, ...(params.route ? { route: params.route } : {}) }, null, 2)}\n`;
         const remoteCommand = [
-            'mkdir -p ~/.happier/relay/access',
-            'chmod 700 ~/.happier/relay/access || true',
-            "cat > ~/.happier/relay/access/local.json <<'HAPPIER_RELAY_ACCESS_EOF'",
+            'set -e',
+            `dir=${params.runner.configDirectory}`,
+            'mkdir -p "$dir"',
+            'chmod 700 "$dir" || true',
+            'draft="$(mktemp "$dir/.local-XXXXXXXX")"',
+            "trap 'rm -f -- \"$draft\" || :' EXIT",
+            'chmod 600 "$draft"',
+            "cat > \"$draft\" <<'HAPPIER_RELAY_ACCESS_EOF'",
             payload.trimEnd(),
             'HAPPIER_RELAY_ACCESS_EOF',
-            'chmod 600 ~/.happier/relay/access/local.json || true',
+            'mv -f -- "$draft" "$dir/local.json"',
         ].join('\n');
         const result = await runSshCapture(
             params.runner,
@@ -586,7 +525,7 @@ async function writeRelayAccessConfig(params: Readonly<{ target: systemTasks.Rel
 
     const { agents, relayAccess } = await loadRelayAccessRuntime();
     await relayAccess.writeLocalRelayAccessConfig(agents.resolveHappyHomeDirFromEnvironment(process.env),
-        params.config ? { selection: params.config } : null);
+        params.config ? { selection: params.config, ...(params.route ? { route: params.route } : {}) } : null);
 }
 
 function createRelayAccessExecutionContext(params: Readonly<{ target: systemTasks.RelayAccessTaskTarget; upstreamUrl: string | null; runner?: RelayAccessSshRunner }>): RelayAccessExecutionContext {
@@ -609,17 +548,18 @@ function createRelayAccessExecutionContext(params: Readonly<{ target: systemTask
                 throw new Error('Missing SSH runner for relay access remote execution');
             }
             const result = await runSshCapture(params.runner, shellCommand);
-            const exitCode = result.status;
-            if (exitCode !== 0) {
-                throw new Error(result.stderr.trim() || `Remote command failed: ${command}`);
-            }
-            return {
+            const commandResult = {
                 command,
                 args,
-                exitCode,
+                exitCode: result.status,
                 stdout: result.stdout,
                 stderr: result.stderr,
             };
+            if (commandResult.exitCode !== 0) {
+                const { TailscaleCommandError } = await import('@happier-dev/cli-common/tailscale');
+                throw new TailscaleCommandError(result.stderr.trim() || `Remote command failed: ${command}`, commandResult);
+            }
+            return commandResult;
         },
         resolveCommandOnPath: async (command) => {
             const { sshTransport } = await loadRelayAccessSshRuntime();
@@ -712,6 +652,8 @@ async function cmdStatus(args: string[]): Promise<void> {
         ],
         { indent: "  " },
     ));
+    const { details } = snapshot.status;
+    if (snapshot.status.state === 'error' && isRecord(details) && typeof details.message === 'string') console.log(output.warn(details.message));
 }
 
 async function cmdConfigure(args: string[]): Promise<void> {
@@ -743,8 +685,9 @@ async function cmdConfigure(args: string[]): Promise<void> {
         ? await resolveRelayAccessUpstreamUrl(upstream.value, target)
         : null;
     const kind = systemTasksMod.createRelayAccessConfigureTaskKind({
+        readConfig: async (params) => await readRelayAccessConfig({ ...params, ...(sshRunner ? { runner: sshRunner } : {}) }),
         writeConfig: async (params) => {
-            await writeRelayAccessConfig({ target: params.target, config: params.config, ...(sshRunner ? { runner: sshRunner } : {}) });
+            await writeRelayAccessConfig({ ...params, ...(sshRunner ? { runner: sshRunner } : {}) });
         },
         getProvider: (providerIdInner) => relayAccess.getRelayAccessProvider(providerIdInner),
         createExecutionContext: (params) => createRelayAccessExecutionContext({ ...params, ...(sshRunner ? { runner: sshRunner } : {}) }),
@@ -783,10 +726,13 @@ async function cmdConfigure(args: string[]): Promise<void> {
     }
 
     console.log(output.ok(`Saved relay access method: ${providerId}`));
-    if (snapshot.status.shareUrl) {
-        console.log(`  ${snapshot.status.shareUrl}`);
+    const { state, shareUrl, details } = snapshot.status;
+    if (state === 'needs_auth' && isRecord(details) && typeof details.approvalUrl === 'string') {
+        console.log(`  Approve access: ${details.approvalUrl}`);
+    } else if (shareUrl) {
+        console.log(`  ${shareUrl}`);
     } else {
-        console.log(output.warn("Share URL not available yet. Complete the required setup and retry `happier relay access status`."));
+        console.log(output.warn(`Share URL not available yet. Complete the required setup and retry \`${readCliToolName()} relay access status\`.`));
     }
 
 }

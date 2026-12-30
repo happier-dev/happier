@@ -55,3 +55,17 @@ test('the signed-out step limb clears the Approve ways at the first-launch deskt
   assert.equal(welcomePlanetPose('deep', { width: 1440, height: 900 }).limb, 684);
   assert.ok(welcomePlanetPose('deep', { width: 390, height: 844 }, { phone: true }).limb > 401);
 });
+
+test('the planet starts below the content over it in a low window and keeps its share in a taller one', () => {
+  const low = { width: 1280, height: 577 };
+  const share = welcomePlanetPose('welcome', low);
+  const clear = welcomePlanetPose('welcome', low, { minLimb: 460 });
+  assert.equal(clear.limb, 460);
+  assert.equal(clear.cy - clear.R, 460);
+  assert.equal(clear.R, share.R);
+  assert.equal(clear.cx, share.cx);
+  // With no height left the body leaves the window at the bottom.
+  assert.ok(welcomePlanetPose('welcome', { width: 1280, height: 400 }, { minLimb: 470 }).limb > 400);
+  const normal = { width: 1440, height: 900 };
+  assert.deepEqual(welcomePlanetPose('welcome', normal, { minLimb: 595 }), welcomePlanetPose('welcome', normal));
+});

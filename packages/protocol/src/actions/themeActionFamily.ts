@@ -1,6 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { lazyActionSpecArray } from './lazyActionSpecValue.js';
+import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { THEME_ACTION_IDS, THEME_ACTION_ID_LIST, type ThemeActionId } from './themeActionIdsV1.js';
 import { ThemeProfileSourceSchema, ThemeReferenceSchema, ThemeMiniatureDataSchema,
@@ -121,7 +122,8 @@ export const ThemeActionInputSchemas = {
     group: z.optional(z.string()), transition: z.optional(z.literal('none')) }),
   [THEME_ACTION_IDS.revert]: z.strictObject({ previewRef: identifier }),
   [THEME_ACTION_IDS.keep]: z.strictObject({ previewRef: identifier }),
-  [THEME_ACTION_IDS.save]: z.strictObject({ document: ThemeProfileDocumentSchema, ref: z.optional(ThemeReferenceSchema) }),
+  [THEME_ACTION_IDS.save]: z.strictObject({ document: ThemeProfileDocumentSchema, ref: z.optional(ThemeReferenceSchema),
+    expectedRevision: z.optional(ArtifactRevisionV1Schema), useInMode: z.optional(mode) }),
   [THEME_ACTION_IDS.duplicate]: referenceInput,
   [THEME_ACTION_IDS.apply]: z.strictObject({ ref: z.nullable(ThemeReferenceSchema), mode, clientId: z.optional(identifier) }),
   [THEME_ACTION_IDS.undo]: z.strictObject({ undoHandle: identifier }),
@@ -141,13 +143,13 @@ export const ThemeActionOutputSchemas = {
   [THEME_ACTION_IDS.list]: z.strictObject({ themes: z.array(ThemeLibraryEntrySchema),
     devices: z.optional(z.array(SocketRpcAnsweringClientCandidateV1Schema)) }),
   [THEME_ACTION_IDS.get]: z.strictObject({ entry: ThemeLibraryEntrySchema, document: z.optional(ThemeProfileDocumentSchema),
-    guide: z.optional(z.string()), coverage: z.optional(ThemeCssDetailedCoverageSchema),
+    revision: z.optional(ArtifactRevisionV1Schema), guide: z.optional(z.string()), coverage: z.optional(ThemeCssDetailedCoverageSchema),
     surfaceMap: z.optional(z.array(ThemeSurfacePaintDescriptorSchema)) }),
   [THEME_ACTION_IDS.tryOn]: z.strictObject({ previewRef: identifier, coverage: ThemeCssCoverageSchema,
     compatibility: ThemePresentationCompatibilitySchema }),
   [THEME_ACTION_IDS.revert]: restoredResult,
   [THEME_ACTION_IDS.keep]: z.strictObject({ entry: z.nullable(ThemeLibraryEntrySchema), applied, undoHandle: identifier }),
-  [THEME_ACTION_IDS.save]: z.strictObject({ entry: ThemeLibraryEntrySchema, undoHandle: z.optional(identifier) }),
+  [THEME_ACTION_IDS.save]: z.strictObject({ entry: ThemeLibraryEntrySchema, revision: z.optional(ArtifactRevisionV1Schema), undoHandle: z.optional(identifier) }),
   [THEME_ACTION_IDS.duplicate]: entryResult,
   [THEME_ACTION_IDS.apply]: z.strictObject({ applied, undoHandle: identifier }),
   [THEME_ACTION_IDS.undo]: restoredResult,
@@ -220,6 +222,12 @@ function themeImportCarriesCss(input: unknown): boolean {
   return envelope.success && hasThemeAuthorCss(envelope.data.profile);
 }
 
+/** Switching the stylesheet off adds nothing to the page, and it is the way back from CSS that hides it. */
+function customCssIsWrittenOrEnabled(input: unknown): 'authority' | false {
+  const { enabled, css } = readRecord(input);
+  return enabled === false && css === undefined ? false : 'authority';
+}
+
 function createThemeActionSpecs() {
   return THEME_ACTION_ID_LIST.map((id): Omit<PreNormalizedActionSpec, 'id'> & { id: ThemeActionId } => ({
     returnsContent: 'none',
@@ -228,7 +236,6 @@ function createThemeActionSpecs() {
       : 'Use the answering client’s shared theme library and temporary preview owner. Try on before Keep; immutable themes must be duplicated before editing. Connected client routing never queues offline effects.',
     approval: { result: 'required' },
     approvalPolicy: id === THEME_ACTION_IDS.delete || id === THEME_ACTION_IDS.uninstall || id === THEME_ACTION_IDS.sharePlugin
-      || id === THEME_ACTION_IDS.setCustomCss
       ? { agentDefault: 'authority', uiConfirmation: 'direct',
         // Installing the theme again brings it back.
         ...(id === THEME_ACTION_IDS.uninstall ? { directSurfaces: ['mcp'] as const } : {}) }
@@ -238,7 +245,9 @@ function createThemeActionSpecs() {
           ...(id === THEME_ACTION_IDS.tryOn || id === THEME_ACTION_IDS.save
             ? { agentDefaultForInput: themeDocumentCarriesCss } : {}),
           ...(id === THEME_ACTION_IDS.import
-            ? { agentDefaultForInput: themeImportCarriesCss } : {}) },
+            ? { agentDefaultForInput: themeImportCarriesCss } : {}),
+          ...(id === THEME_ACTION_IDS.setCustomCss
+            ? { agentDefaultForInput: customCssIsWrittenOrEnabled } : {}) },
     safety: 'safe',
     ...(id === THEME_ACTION_IDS.sharePlugin ? { hostReviewedChildren: themeSharePluginReviewedChildren } : {}),
     sideEffectClass: id === THEME_ACTION_IDS.list || id === THEME_ACTION_IDS.get || id === THEME_ACTION_IDS.storeGet

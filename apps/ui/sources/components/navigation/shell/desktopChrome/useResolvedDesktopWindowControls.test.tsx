@@ -77,7 +77,7 @@ describe('useResolvedDesktopWindowControls', () => {
         });
 
         expect(screen.findAllByTestId('desktop-window-controls-slot')).toHaveLength(0);
-        expect(desktopHostState.listen).not.toHaveBeenCalled();
+        expect(desktopHostState.listen.mock.calls.map(([event]) => event)).toEqual(['desktopWindow://chromePolicy']);
     });
 
     it('uses injected controls without consulting the bridge', async () => {
@@ -119,7 +119,8 @@ describe('useResolvedDesktopWindowControls', () => {
             : { isMaximized: false, isFullscreen: false });
         let updateState: ((state: unknown) => void) | undefined;
         const unlisten = vi.fn();
-        desktopHostState.listen.mockImplementation(async (_event: string, handler: (state: unknown) => void) => {
+        desktopHostState.listen.mockImplementation(async (event: string, handler: (state: unknown) => void) => {
+            if (event !== 'desktopWindow://state') return () => {};
             updateState = handler;
             return unlisten;
         });
@@ -133,6 +134,37 @@ describe('useResolvedDesktopWindowControls', () => {
         await screen.unmount();
         expect(unlisten).toHaveBeenCalledOnce();
     });
+    it('updates controls and drag regions when another window changes the applied title bar', async () => {
+        desktopHostState.invoke.mockImplementation(async (command: string) => command === 'desktop_get_window_chrome_policy'
+            ? { strategy: 'custom-controls', canSetNativeTitleBar: true }
+            : { isMaximized: false, isFullscreen: false });
+        const listeners = new Map<string, (payload: unknown) => void>();
+        desktopHostState.listen.mockImplementation(async (event: string, handler: (payload: unknown) => void) => {
+            listeners.set(event, handler);
+            return () => listeners.delete(event);
+        });
+
+        const screen = await renderScreen(<WindowsChromeHarness />);
+        try {
+            expect(screen.findByTestId('desktop-window-controls-minimize')).toBeTruthy();
+            expect(observedDrag.onMouseDown).toBeTypeOf('function');
+
+            await act(async () => listeners.get('desktopWindow://chromePolicy')?.({
+                strategy: 'native-windows-frame', canSetNativeTitleBar: true,
+            }));
+            expect(screen.findByTestId('desktop-window-controls-minimize')).toBeNull();
+            expect(observedDrag.onMouseDown).toBeUndefined();
+
+            await act(async () => listeners.get('desktopWindow://chromePolicy')?.({
+                strategy: 'custom-controls', canSetNativeTitleBar: true,
+            }));
+            expect(screen.findByTestId('desktop-window-controls-minimize')).toBeTruthy();
+            expect(observedDrag.onMouseDown).toBeTypeOf('function');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each([false, true])('projects the native owner after a change (restart required: %s)', async (restartRequired) => {
         let strategy = 'custom-controls';
         let useNativeTitleBar = false;

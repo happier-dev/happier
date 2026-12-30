@@ -194,6 +194,7 @@ export function createDirectTransferImportSessionManager(params?: Readonly<{
 }>): DirectTransferImportSessionManager {
   const store = new TransferSessionStore({
     ttlMs: params?.ttlMs ?? configuration.filesTransferSessionTtlMs,
+    expiryTrigger: 'owner',
   });
   const resolveTransferUploadInitTarget = createTransferUploadInitTargetResolver();
   const lifecycle = createTransferSessionLifecycle({
@@ -256,10 +257,19 @@ export function createDirectTransferImportSessionManager(params?: Readonly<{
   const trackActiveImportSession = (uploadId: string | Promise<unknown>, filesystemScope?: PreparedFilesystemTransferScope, nativeExpiresAt?: number, finiteImport?: FiniteImport): void => {
     let settle!: (result: PreparedImportTransferSettlement) => void;
     const settlement = new Promise<PreparedImportTransferSettlement>((resolve) => { settle = resolve; });
-    activeImportSessionIds.set(uploadId, { ...(filesystemScope ? { filesystemScope } : {}), settlement, settle,
+    const active = { ...(filesystemScope ? { filesystemScope } : {}), settlement, settle,
       ...(finiteImport ? { finiteImport } : {}),
-      ...(nativeExpiresAt !== undefined ? { nativeExpiry: { at: nativeExpiresAt } } : {}) });
-    if (typeof uploadId === 'string') publishActiveSessionCount(); else emitActivity();
+      ...(nativeExpiresAt !== undefined ? { nativeExpiry: { at: nativeExpiresAt } } : {}) };
+    activeImportSessionIds.set(uploadId, active);
+    if (typeof uploadId === 'string') {
+      // A dead worker can no longer finish this upload: end it now with an unknown outcome instead of at its expiry.
+      void filesystemScope?.nativeImport?.workerExit?.then(ended => {
+        if (!ended || activeImportSessionIds.get(uploadId) !== active) return;
+        settle({ success: false, error: 'Native import cleanup could not be confirmed', errorCode: 'indeterminate' });
+        untrackActiveImportSession(uploadId);
+      });
+      publishActiveSessionCount();
+    } else emitActivity();
   };
 
   const untrackActiveImportSession = (uploadId: string | Promise<unknown>): void => {
@@ -288,10 +298,10 @@ export function createDirectTransferImportSessionManager(params?: Readonly<{
           try {
             await native.abortImportTransferSession({ uploadId });
             active.settle({ success: false, error: 'Prepared import transfer expired', errorCode: 'indeterminate' });
-            untrackActiveImportSession(uploadId);
-          } catch (error) {
+          } catch {
             active.settle({ success: false, error: 'Native import cleanup could not be confirmed', errorCode: 'indeterminate' });
           }
+          untrackActiveImportSession(uploadId);
         })();
         continue;
       }

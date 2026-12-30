@@ -3,7 +3,7 @@ import axios from 'axios';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { NotificationChannelRecordV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 
-import { createWorkflowRunCommittedNotificationHandler } from './dispatchWorkflowRunUpdateNotification';
+import { createWorkflowRunCommittedNotificationHandler, createWorkflowRunReviewEntryNotificationHandler } from './dispatchWorkflowRunUpdateNotification';
 
 describe('createWorkflowRunCommittedNotificationHandler', () => {
   it.each([['disabled', 404, 'feature_unavailable', true], ['unavailable', 503, 'internal', false]] as const)(
@@ -24,13 +24,14 @@ describe('createWorkflowRunCommittedNotificationHandler', () => {
   );
   it('emits review required only for a durable held-entry event', async () => {
     const dispatch = vi.fn(async () => ({ attemptedChannels: 1, deliveredChannels: 1 }));
-    const handler = createWorkflowRunCommittedNotificationHandler({ getSettingsSnapshot: () => ({ settings: null }), dispatch });
-    await handler({ run: { id: 'run-1' }, result: { state: 'waiting_for_review' }, reviewEntry: true });
+    const params = { getSettingsSnapshot: () => ({ settings: null }), dispatch };
+    const review = { invocationId: 'invocation-1', attempt: '1' };
+    await createWorkflowRunReviewEntryNotificationHandler(params)({ runId: 'run-1', review });
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ event: {
-      topic: 'workflow_run_update', runId: 'run-1', updateKind: 'review_required',
+      topic: 'workflow_run_update', runId: 'run-1', updateKind: 'review_required', review,
     } }));
     dispatch.mockClear();
-    await handler({ run: { id: 'run-1' }, result: { state: 'waiting_for_review' } });
+    await createWorkflowRunCommittedNotificationHandler(params)({ run: { id: 'run-1' }, result: { state: 'waiting_for_review' } });
     expect(dispatch).not.toHaveBeenCalled();
   });
   it.each([

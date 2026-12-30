@@ -5,7 +5,7 @@ import { formatHappierDataShare } from '@happier-dev/plugin-ui/presentation';
 import { InboxWorkRow } from '../InboxWorkRow';
 import { InboxDismissRowMenu } from '../InboxRowMenu';
 import { InboxRelativeTime } from '../InboxRelativeTime';
-import type { OpenUsageNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
+import type { AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import { alertInboxNoticeDismissalFailure } from '../noticeDismissalFailure';
 import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
 import {
@@ -18,7 +18,7 @@ import { t } from '@/text';
 
 /** "Mon 07:05": when a window resets, a credit expires or a subscription ends, on the viewer's clock. */
 function formatNoticeMoment(atMs: number): string {
-    return formatWithCachedDateTimeFormatter(new Date(atMs), undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+    return formatWithCachedDateTimeFormatter(new Date(atMs), undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' });
 }
 
 /**
@@ -63,9 +63,10 @@ export function describeUsageNotice(
  * mark, a sentence naming it, the evidence and its time (GO 344 RI D11). Dismissing uses the private notice owner.
  */
 export const UsageNoticeInboxRow = React.memo(function UsageNoticeInboxRow(props: Readonly<{
-    entry: OpenUsageNoticeArtifact;
-    onOpen: (entry: OpenUsageNoticeArtifact) => void;
-    onDismiss: (entry: OpenUsageNoticeArtifact) => Promise<void>;
+    entry: AccountNoticeArtifact;
+    onOpen: (entry: AccountNoticeArtifact) => void;
+    onDismiss: (entry: AccountNoticeArtifact) => Promise<void>;
+    onSetReminder: (entry: AccountNoticeArtifact, remindAt: number | null, signal?: AbortSignal) => Promise<void>;
     /** A phone row gives the title the row's width (see `InboxWorkRow`). */
     narrow?: boolean;
 }>) {
@@ -75,7 +76,8 @@ export const UsageNoticeInboxRow = React.memo(function UsageNoticeInboxRow(props
         try { await props.onDismiss(props.entry); }
         catch (error) { alertInboxNoticeDismissalFailure(error); }
     }, [props.entry, props.onDismiss]);
-    const notice = props.entry.header.notice.topic === 'connected_service_usage' ? props.entry.header.notice : null;
+    const accountNotice = props.entry.header.notice;
+    const notice = accountNotice?.topic === 'connected_service_usage' ? accountNotice : null;
     const qualified = notice ? parseQualifiedPluginContributionKey(notice.serviceId) : null;
     const described = notice ? describeUsageNotice(notice, qualified
         ? resolveQualifiedConnectedServiceRegistryDisplayName(registry, qualified, t)
@@ -91,7 +93,8 @@ export const UsageNoticeInboxRow = React.memo(function UsageNoticeInboxRow(props
             } : {})}
             onPress={open}
             narrow={props.narrow}
-            trailingAccessory={<InboxDismissRowMenu testID={`inbox.usage-notice.dismiss.${props.entry.artifact.id}`} onDismiss={dismiss} />}
+            trailingAccessory={<InboxDismissRowMenu testID={`inbox.usage-notice.dismiss.${props.entry.artifact.id}`} onDismiss={dismiss}
+                reminder={{ entry: props.entry, onSetReminder: (remindAt, signal) => props.onSetReminder(props.entry, remindAt, signal) }} />}
         />
     );
 });

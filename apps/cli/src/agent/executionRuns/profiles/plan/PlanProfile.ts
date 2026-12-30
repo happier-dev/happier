@@ -1,6 +1,6 @@
 import { z } from 'zod/mini';
 
-import { PlanOutputV1Schema } from '@happier-dev/protocol/messages/structured/planOutputV1';
+import { PlanOutputChecksV1Schema, PlanOutputTasksV1Schema, PlanOutputV1Schema } from '@happier-dev/protocol/messages/structured/planOutputV1';
 import type { BackendTargetRefV1 } from '@happier-dev/protocol';
 
 import type {
@@ -23,12 +23,14 @@ function buildPlanGuidanceBlock(): string {
     '- End your response with a single JSON object (no markdown fences).',
     '- The JSON must be the last thing in the output.',
     '',
-    'JSON schema (required keys):',
+    'JSON format. Tasks, checks, and recommendedBackendId are optional. Use checks for observable success criteria.',
     '{',
     '  "summary": "string",',
     '  "sections": [{ "title": "string", "items": ["string", "..."] }],',
     '  "risks": ["string", "..."],',
     '  "milestones": [{ "title": "string", "details": "string (optional)" }],',
+    '  "tasks": [{ "id": "string", "title": "string", "details": "string (optional)", "blockedBy": ["earlier task id"], "baseFromTaskId": "blocker id (optional)" }],',
+    '  "checks": [{ "name": "string", "measure": "string (optional)" }],',
     '  "recommendedBackendId": "string (optional)"',
     '}',
   ].join('\n');
@@ -46,7 +48,7 @@ function normalizePlanBoundedCompletion(params: Readonly<{
   structuredOutputRecovery?: ExecutionRunStructuredOutputRecovery;
 }>): ExecutionRunProfileBoundedCompleteResult {
   const trimmed = params.rawText.trim();
-  const parsedJson: any = parseTrailingJsonObject(trimmed);
+  const parsedJson: unknown = parseTrailingJsonObject(trimmed);
   const ModelOutputSchema = z.looseObject({
     summary: z.string().check(z.minLength(1)),
     sections: z.array(z.looseObject({
@@ -58,56 +60,36 @@ function normalizePlanBoundedCompletion(params: Readonly<{
       title: z.string().check(z.minLength(1)),
       details: z.optional(z.string()),
     }))),
+    tasks: z.optional(PlanOutputTasksV1Schema),
+    checks: z.optional(PlanOutputChecksV1Schema),
     recommendedBackendId: z.optional(z.string()),
   });
   const parsedModel = ModelOutputSchema.safeParse(parsedJson);
-  if (!parsedModel.success) {
-    // Recovered sections are Agent prose, masked after they are derived from the exact text.
-    const loose =
-      params.structuredOutputRecovery?.plan === 'loose-sections'
-        ? redactTranscriptSecrets(deriveLoosePlanSections(trimmed))
-        : null;
-    if (loose) {
-      const payload = PlanOutputV1Schema.parse({
-        runRef: {
-          runId: params.runId,
-          callId: params.callId,
-          backendId: params.backendId,
-          backendTarget: params.backendTarget,
-        },
-        summary: loose.summary,
-        sections: loose.sections,
-        generatedAtMs: params.finishedAtMs,
-      });
-
-      const summary = payload.summary || 'Plan completed.';
-      const structuredMeta: ExecutionRunStructuredMeta = { kind: 'plan_output.v1', payload };
-
-      const sectionsDigest = payload.sections.slice(0, 10).map((s) => ({
-        title: s.title,
-        items: s.items.slice(0, 10),
-      }));
-
-      return {
-        status: 'succeeded',
-        summary,
-        toolResultOutput: {
-          status: 'succeeded',
-          summary,
-          runId: params.runId,
-          callId: params.callId,
-          sidechainId: params.sidechainId,
-          backendId: params.backendId,
-          intent: 'plan',
-          startedAtMs: params.startedAtMs,
-          finishedAtMs: params.finishedAtMs,
-          sectionsDigest,
-        },
-        toolResultMeta: { happier: structuredMeta } as any,
-        structuredMeta,
-      };
-    }
-
+  const runRef = {
+    runId: params.runId,
+    callId: params.callId,
+    backendId: params.backendId,
+    backendTarget: params.backendTarget,
+  };
+  const loose = !parsedModel.success && params.structuredOutputRecovery?.plan === 'loose-sections'
+    ? redactTranscriptSecrets(deriveLoosePlanSections(trimmed))
+    : null;
+  const model = parsedModel.success
+    ? redactTranscriptSecretsExcept(parsedModel.data, ['recommendedBackendId'])
+    : loose;
+  const recommendedBackendId = parsedModel.success ? parsedModel.data.recommendedBackendId?.trim() || undefined : undefined;
+  const parsed = model && PlanOutputV1Schema.safeParse({
+    runRef,
+    summary: model.summary,
+    sections: model.sections,
+    ...('risks' in model ? { risks: model.risks } : {}),
+    ...('milestones' in model ? { milestones: model.milestones } : {}),
+    ...('tasks' in model ? { tasks: model.tasks } : {}),
+    ...('checks' in model ? { checks: model.checks } : {}),
+    recommendedBackendId,
+    generatedAtMs: params.finishedAtMs,
+  });
+  if (!parsed || !parsed.success) {
     const summary = describeUnreadableAnswer('plan', trimmed);
     return {
       status: 'failed',
@@ -126,28 +108,7 @@ function normalizePlanBoundedCompletion(params: Readonly<{
       },
     };
   }
-
-  // Every model field is Agent prose except the backend it recommends, a reference.
-  const model = redactTranscriptSecretsExcept(parsedModel.data, ['recommendedBackendId']);
-  const recommendedBackendId =
-    typeof parsedModel.data.recommendedBackendId === 'string' && parsedModel.data.recommendedBackendId.trim().length > 0
-      ? parsedModel.data.recommendedBackendId.trim()
-      : undefined;
-
-  const payload = PlanOutputV1Schema.parse({
-    runRef: {
-      runId: params.runId,
-      callId: params.callId,
-      backendId: params.backendId,
-      backendTarget: params.backendTarget,
-    },
-    summary: model.summary,
-    sections: model.sections,
-    risks: model.risks,
-    milestones: model.milestones,
-    recommendedBackendId,
-    generatedAtMs: params.finishedAtMs,
-  });
+  const payload = parsed.data;
 
   const summary = payload.summary || 'Plan completed.';
   const structuredMeta: ExecutionRunStructuredMeta = { kind: 'plan_output.v1', payload };
@@ -172,7 +133,7 @@ function normalizePlanBoundedCompletion(params: Readonly<{
       finishedAtMs: params.finishedAtMs,
       sectionsDigest,
     },
-    toolResultMeta: { happier: structuredMeta } as any,
+    toolResultMeta: { happier: structuredMeta },
     structuredMeta,
   };
 }

@@ -137,12 +137,13 @@ export function searchExpressions(
   query: string,
   packs: readonly ExpressionInstalledPack[],
   limitPerGroup: number,
+  group: 'emoji' | 'stickers' | 'all' = 'all',
 ): ExpressionSearchResults {
   const needle = normalizeQuery(query);
   if (needle.length === 0) return EMPTY_RESULTS;
   return {
-    customEmoji: searchPacks(packs.filter(isEmojiPack), needle, limitPerGroup),
-    unicode: searchUnicodeEmoji(needle, limitPerGroup),
-    stickers: searchPacks(packs.filter(isStickerPack), needle, limitPerGroup),
+    customEmoji: group === 'stickers' ? EMPTY_RESULTS.customEmoji : searchPacks(packs.filter(isEmojiPack), needle, limitPerGroup),
+    unicode: group === 'stickers' ? EMPTY_RESULTS.unicode : searchUnicodeEmoji(needle, limitPerGroup),
+    stickers: group === 'emoji' ? EMPTY_RESULTS.stickers : searchPacks(packs.filter(isStickerPack), needle, limitPerGroup),
   };
 }

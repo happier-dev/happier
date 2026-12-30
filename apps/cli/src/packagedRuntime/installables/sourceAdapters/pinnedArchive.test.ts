@@ -277,6 +277,7 @@ else process.exit(2);
     const home = await makeTempHome();
     configurationState.happyHomeDir = home;
     const payload = Buffer.from('#!/bin/sh\necho registry-agent\n');
+    const sha256 = createHash('sha256').update(payload).digest('hex');
     const actual = await vi.importActual<typeof import('@happier-dev/cli-common/agents')>('@happier-dev/cli-common/agents');
     downloadMock.mockImplementation(actual.downloadGitHubReleaseAsset);
     const server = createServer((_request, response) => response.end(payload));
@@ -287,13 +288,13 @@ else process.exit(2);
       const mod = await import('./pinnedArchive');
       const adapter = mod.createPinnedArchiveRuntimeInstallableAdapter({
         installId: 'dep.registry-agent', version: '1', asset: {
-          archiveUrl: `http://127.0.0.1:${address.port}/agent`, sha256: createHash('sha256').update(payload).digest('hex'),
+          archiveUrl: `http://127.0.0.1:${address.port}/agent`, sha256,
           kind: 'executable', executableSubpath: 'agent',
         },
       });
       const managedAcpDefinition = { definitionId: 'definition-1', title: 'Registry agent', env: { PRIVATE_KEY: 'fixture-secret' } };
       await expect(adapter.installOrUpgrade({ managedAcpDefinition })).resolves.toMatchObject({ ok: true });
-      const receipt = { version: '1', definitionId: 'definition-1', title: 'Registry agent', kind: 'archive' };
+      const receipt = { version: '1', definitionId: 'definition-1', title: 'Registry agent', kind: 'archive', sha256 };
       const versionPath = join(home, 'tools', adapter.key, 'current', '.happier-managed-version');
       expect(JSON.parse(await readFile(versionPath, 'utf8'))).toEqual(receipt);
       await expect(mod.readPinnedArchiveManagedVersion({ installId: adapter.key })).resolves.toEqual(receipt);
@@ -508,13 +509,14 @@ else process.exit(2);
     if (!installedPath) return;
     const installedBytes = await readFile(installedPath);
 
-    extractRootMock.mockRejectedValueOnce(new Error('invalid archive'));
+    const cause = new Error('invalid archive');
+    extractRootMock.mockRejectedValueOnce(cause);
     await expect(mod.installPinnedArchive({
       installId,
       version: '1.1.1',
       asset: AGY_LINUX_ASSET,
       platform: 'linux',
-    })).resolves.toEqual({ ok: false, errorMessage: 'invalid archive', errorCode: 'verification-failed' });
+    })).resolves.toEqual({ ok: false, errorMessage: 'invalid archive', errorCode: 'verification-failed', cause });
 
     await expect(readFile(installedPath)).resolves.toEqual(installedBytes);
     const installRoot = join(configurationState.happyHomeDir, 'tools', installId);

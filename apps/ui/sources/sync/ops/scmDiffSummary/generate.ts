@@ -35,6 +35,7 @@ import {
     type CapturedScmRead,
 } from '@/sync/domains/scm/diffSummary/state';
 import type { ScmDiffSummaryHost } from './results';
+import { tryBuildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import type { ScmReviewComparisonSelector } from '@/sync/domains/scm/diffSummary/selection';
 import { invokeUiScmAction, readUiScmActionFailure, type UiScmActionFailure, type UiScmActionExecutor } from '@/sync/ops/scm/scmActionInvocation';
 import { sessionExecutionRunGet } from '@/sync/ops/sessionExecutionRuns';
@@ -61,7 +62,17 @@ export type ScmComparisonCaptureRpc = (
     opts?: Readonly<{ serverId?: string | null; scope?: ServerAccountScope; signal?: AbortSignal }>,
 ) => Promise<ScmComparisonCaptureResult>;
 
-export type CaptureScmComparisonParams<Input = ScmComparisonCaptureInput> = ScmDiffSummaryHost & Readonly<{
+export type ScmComparisonReadHost = ScmDiffSummaryHost & Readonly<{ workspace?: WorkspaceScopeBase['workspace'] }>;
+
+export function capturedScmWorkspaceKey(host: ScmComparisonReadHost | null): string | null {
+    if (!host?.workspace) return null;
+    const { workspace } = host;
+    return tryBuildWorkspaceCacheKey({
+        workspace, serverId: workspace.serverId, machineId: workspace.controller.machineId, rootPath: workspace.rootPath,
+    });
+}
+
+export type CaptureScmComparisonParams<Input = ScmComparisonCaptureInput> = ScmComparisonReadHost & Readonly<{
     /** Retained comparison owner when evidence is read from a different Machine. */
     comparisonSessionId?: string;
     serverId?: string | null;
@@ -89,6 +100,7 @@ export type GenerateScmDiffSummaryParams = ScmDiffSummaryHost & Readonly<{
     scope?: ServerAccountScope;
     signal?: AbortSignal;
     shouldContinue?: () => boolean;
+    isAccountCurrent?: () => boolean;
     /** Omitted lets host admission resolve the applied Session or executable default model. */
     backendTarget?: BackendTargetRefV2;
     input: ScmDiffSummaryGenerateInput;
@@ -183,8 +195,8 @@ function buildRequestKey(params: GenerateScmDiffSummaryParams): string {
     return params.scope ? `${serverAccountScopeKeySuffix(params.scope)}|${key}` : key;
 }
 
-function savedResultEntryKey(scopeKey: string, host: ScmDiffSummaryHost, rootPath: string, resultId: string): string {
-    return JSON.stringify([scopeKey, host.sessionId ?? null, host.machineId ?? null, rootPath, 'saved', resultId]);
+function savedResultEntryKey(scopeKey: string, host: ScmDiffSummaryHost, cwd: string, resultId: string): string {
+    return JSON.stringify([scopeKey, host.sessionId ?? null, host.machineId ?? null, cwd, 'saved', resultId]);
 }
 
 function hasDurableCheckpointHint(params: GenerateScmDiffSummaryParams): boolean {
@@ -210,16 +222,14 @@ function buildGenerateRequest(params: GenerateScmDiffSummaryParams): ScmDiffSumm
     const override = settings.modelOverride?.catalogId;
     const outputLanguage = params.input.outputLanguage ?? settings.outputLanguage;
     const { modelSelector: requestedSelector, ...input } = params.input;
-    // Auto (no stored runner, no per-run choice) is decided on the executing machine by the task-runner owner.
-    const followsAccountDefault = !requestedSelector && !override && !readScmDiffSummaryRunnerChoice(params.settings ?? {});
+    const inheritsModel = !input.runnerChoice && (override || readScmDiffSummaryRunnerChoice(params.settings ?? {}));
     return {
         ...input,
         ...(outputLanguage ? { outputLanguage } : {}),
         investigateSurroundingFiles: params.input.investigateSurroundingFiles ?? settings.investigateSurroundingFiles,
         ...(params.sessionId ? { sessionId: params.sessionId } : {}),
-        // An unset preference belongs to the host's executable default owner.
-        // A static picker target must not narrow its native sign-in evidence.
-        ...(!followsAccountDefault ? { modelSelector: {
+        // Explicit Auto and an unset preference leave model selection to the host.
+        ...(requestedSelector || inheritsModel ? { modelSelector: {
             ...(params.backendTarget ? { backendTargetKey: buildBackendTargetKeyV2(params.backendTarget) } : {}),
             ...(requestedSelector ?? settings.modelOverride?.modelSelector ?? (override?.startsWith('profile:') ? { profileId: override.slice('profile:'.length) } : override ? { backendTargetKey: override } : {})),
         } } : {}),
@@ -227,10 +237,10 @@ function buildGenerateRequest(params: GenerateScmDiffSummaryParams): ScmDiffSumm
     };
 }
 
-export function capturedScmFileReadKey(scope: ServerAccountScope | null, host: ScmDiffSummaryHost | null,
+export function capturedScmFileReadKey(scope: ServerAccountScope | null, host: ScmComparisonReadHost | null,
     cwd: string, comparisonId: string | undefined, comparisonSessionId?: string): string {
     return JSON.stringify([scope?.serverId, scope?.accountId, host?.sessionId ?? comparisonSessionId,
-        host?.sessionId ? undefined : host?.machineId, cwd, comparisonId]);
+        host?.sessionId ? undefined : host?.machineId, cwd, comparisonId, capturedScmWorkspaceKey(host)]);
 }
 
 export function createScmDiffSummaryOperations(deps: ScmDiffSummaryOperationsDeps = {}) {
@@ -299,6 +309,7 @@ export function createScmDiffSummaryOperations(deps: ScmDiffSummaryOperationsDep
         if (!current()) return retired();
         const sessionId = params.sessionId ?? params.comparisonSessionId;
         const request = { ...params.input, projection: params.input.projection ?? { kind: 'index' as const },
+            ...(params.workspace ? { workspace: params.workspace } : {}),
             ...(sessionId ? { sessionId } : {}) };
         const result = await invokeUiScmAction({ actionId: 'scm.diffSummary.capture', input: request,
             schema: ScmComparisonCaptureOutputSchema, context: actionContext(params), executor: deps.actionExecutor,
@@ -318,7 +329,8 @@ export function createScmDiffSummaryOperations(deps: ScmDiffSummaryOperationsDep
         const current = () => !params.signal?.aborted && params.shouldContinue?.() !== false;
         const sessionId = params.sessionId ?? params.comparisonSessionId;
         const result = await invokeUiScmAction({ actionId: 'scm.diff.file',
-            input: { cwd: params.input.cwd, captured: { comparisonId: params.input.comparisonId,
+            input: { cwd: params.input.cwd, ...(params.workspace ? { workspace: params.workspace } : {}),
+                captured: { comparisonId: params.input.comparisonId,
                 source: params.input.source, path: params.input.path,
                 ...(sessionId ? { sessionId } : {}) } },
             schema: ScmDiffFileResponseSchema, context: actionContext(params), executor: deps.actionExecutor,
@@ -335,22 +347,28 @@ export function createScmDiffSummaryOperations(deps: ScmDiffSummaryOperationsDep
     // Cards share the outstanding read even if one unmounts before its reply.
     const openCapturedFile = (lifetime: ServerAccountScopeLifetime, params: CaptureScmComparisonParams<Readonly<{
         cwd: string; comparisonId: string; source: ScmComparisonSource; path: string;
-    }>>): Promise<CapturedScmFileResponse> => {
+    }>>, deferredFile: ScmComparisonFile): Promise<CapturedScmFileResponse> => {
         const owner = readServerAccountScopeOwnerLifetime(lifetime);
         const { cwd, comparisonId, path } = params.input;
         const key = capturedScmFileReadKey(owner.scope, params, cwd, comparisonId, params.comparisonSessionId);
         const unavailable = { success: false as const, errorCode: 'result_unavailable' };
         if (!owner.isCurrent()) return Promise.resolve(unavailable);
         const existing = state.capturedFilesByKey?.[key]?.files.get(path);
-        if (existing) return Promise.resolve({ success: true, diff: existing.evidence.unifiedDiff ?? undefined, capturedFile: existing });
+        if (existing?.evidence.state === 'available') return Promise.resolve({ success: true, diff: existing.evidence.unifiedDiff, capturedFile: existing });
         const operationKey = JSON.stringify([key, path]);
         const pending = openingCapturedFiles.get(operationKey);
         if (pending?.isCurrent()) return pending.request;
         const request = readCapturedFile({ ...params, scope: owner.scope, signal: undefined, shouldContinue: owner.isCurrent })
             .then((result) => {
                 if (!owner.isCurrent()) return unavailable;
-                if (result.success && result.capturedFile?.path === path) {
+                if (!result.success) return result;
+                if (result.capturedFile?.path === path) {
                     retainCapturedFile(lifetime, { ...params, cwd }, key, result.capturedFile);
+                } else if (!result.capturedFile && typeof result.diff === 'string') {
+                    retainCapturedFile(lifetime, { ...params, cwd }, key,
+                        { ...deferredFile, evidence: { state: 'available', unifiedDiff: result.diff } });
+                } else {
+                    return unavailable;
                 }
                 return result;
             })
@@ -380,41 +398,39 @@ export function createScmDiffSummaryOperations(deps: ScmDiffSummaryOperationsDep
             actionId: SCM_DIFF_SUMMARY_GENERATE_ACTION_ID, input: params.input,
             runId: null, requestedAtMs, intent,
         }), [key]);
+        const startedEntry = state.entriesByKey[key];
         const generated = await invokeUiScmAction({ actionId: params.input.pullRequestDraft ? 'scm.diffSummary.draftPullRequest' : 'scm.diffSummary.generate', input: buildGenerateRequest(params),
             schema: ScmDiffSummaryGenerateOutputSchema, context: actionContext(params), executor: deps.actionExecutor,
             shouldContinue: current });
         const parsed = ScmDiffSummaryGenerateOutputSchema.safeParse(generated);
         const output = parsed.success ? parsed.data : null;
-        if (!current()) {
-            // The generator may have admitted a real Run before retirement. Its
-            // receipt stays truthful; this retired binding publishes no state.
-            if (output?.success) return { ok: true, key, resultId: output.resultId, runId: output.runId ?? null, state, viewModel: selectScmDiffSummaryViewModel(state, key) };
+        const viewCurrent = current();
+        const ownsEntry = state.entriesByKey[key] === startedEntry;
+        if (!output || (!output.success && !viewCurrent && !output.resultId)) {
             const error = readOperationError(generated) ?? { ok: false, error: 'Unsupported diff-summary generate response' };
+            if (ownsEntry && (viewCurrent || params.isAccountCurrent?.() === true)) {
+                setState(applyScmDiffSummaryEvent(state, {
+                    type: 'request_failed',
+                    key,
+                    sessionId: params.sessionId ?? null, ...(params.machineId ? { machineId: params.machineId } : {}),
+                    scopeKey: params.scope ? serverAccountScopeKeySuffix(params.scope) : undefined,
+                    actionId: SCM_DIFF_SUMMARY_GENERATE_ACTION_ID,
+                    input: params.input,
+                    error: error.error,
+                    ...(error.errorCode ? { errorCode: error.errorCode } : {}),
+                    failedAtMs: nowMs(),
+                    intent,
+                }), [key]);
+            }
             return { ok: false, key, error: error.error, ...(error.errorCode ? { errorCode: error.errorCode } : {}), state,
                 viewModel: selectScmDiffSummaryViewModel(state, key) };
         }
-        if (!output) {
-            const error = readOperationError(generated) ?? { ok: false, error: 'Unsupported diff-summary generate response' };
-            setState(applyScmDiffSummaryEvent(state, {
-                type: 'request_failed',
-                key,
-                sessionId: params.sessionId ?? null, ...(params.machineId ? { machineId: params.machineId } : {}),
-                scopeKey: params.scope ? serverAccountScopeKeySuffix(params.scope) : undefined,
-                actionId: SCM_DIFF_SUMMARY_GENERATE_ACTION_ID,
-                input: params.input,
-                error: error.error,
-                ...(error.errorCode ? { errorCode: error.errorCode } : {}),
-                failedAtMs: nowMs(),
-                intent,
-            }), [key]);
-            return {
-                ok: false,
-                key,
-                error: error.error,
-                ...(error.errorCode ? { errorCode: error.errorCode } : {}),
-                state,
-                viewModel: selectScmDiffSummaryViewModel(state, key),
-            };
+        // A retired view or an entry already updated by recovery keeps its own state.
+        if (!viewCurrent || !ownsEntry) {
+            const viewModel = selectScmDiffSummaryViewModel(state, key);
+            return output.success
+                ? { ok: true, key, resultId: output.resultId, runId: output.runId ?? null, state, viewModel }
+                : { ok: false, key, resultId: output.resultId, error: output.error, errorCode: output.errorCode, state, viewModel };
         }
 
         const scopeKey = params.scope ? serverAccountScopeKeySuffix(params.scope) : undefined;
@@ -431,7 +447,7 @@ export function createScmDiffSummaryOperations(deps: ScmDiffSummaryOperationsDep
             intent,
         });
         const restoredKey = scopeKey && output.comparison && output.resultId
-            ? savedResultEntryKey(scopeKey, params, output.comparison.repository.rootPath, output.resultId)
+            ? savedResultEntryKey(scopeKey, params, params.input.cwd, output.resultId)
             : null;
         const restored = restoredKey && restoredKey !== key ? next.entriesByKey[restoredKey] : undefined;
         // A saved-result hint can arrive before Start assigns its receipt to the request.
@@ -627,7 +643,7 @@ export function createScmDiffSummaryOperations(deps: ScmDiffSummaryOperationsDep
         },
         retainCapturedFile,
         openCapturedFile,
-        loadSavedResult: (params: ScmDiffSummaryHost & Readonly<{ scope: ServerAccountScope; result: ScmDiffSummaryResult;
+        loadSavedResult: (params: ScmDiffSummaryHost & Readonly<{ scope: ServerAccountScope; cwd: string; result: ScmDiffSummaryResult;
             /** Inventory recency, so independent output readers cannot reorder saved results by load time. */
             savedAtMs?: number }>): string | null => {
             const output = params.result.output;
@@ -636,12 +652,12 @@ export function createScmDiffSummaryOperations(deps: ScmDiffSummaryOperationsDep
             if (!output.comparison) return null;
             const scopeKey = serverAccountScopeKeySuffix(params.scope);
             const existing = Object.values(state.entriesByKey).find((entry) => entry.scopeKey === scopeKey
-                && entry.sessionId === (params.sessionId ?? null) && entry.machineId === params.machineId && entry.input.cwd === output.comparison?.repository.rootPath && (entry.savedResult?.resultId ?? entry.latestOutput?.resultId) === params.result.resultId);
-            const key = existing?.key ?? savedResultEntryKey(scopeKey, params, output.comparison.repository.rootPath, params.result.resultId);
+                && entry.sessionId === (params.sessionId ?? null) && entry.machineId === params.machineId && entry.input.cwd === params.cwd && (entry.savedResult?.resultId ?? entry.latestOutput?.resultId) === params.result.resultId);
+            const key = existing?.key ?? savedResultEntryKey(scopeKey, params, params.cwd, params.result.resultId);
             let next = state;
             if (!existing) next = applyScmDiffSummaryEvent(next, { type: 'request_started', key, scopeKey,
                 sessionId: params.sessionId ?? null, ...(params.machineId ? { machineId: params.machineId } : {}), actionId: SCM_DIFF_SUMMARY_GENERATE_ACTION_ID,
-                input: { cwd: output.comparison.repository.rootPath, source: output.comparison.source, outputs: output.requestedOutputs ?? ['walkthrough'] },
+                input: { cwd: params.cwd, source: output.comparison.source, outputs: output.requestedOutputs ?? ['walkthrough'] },
                 runId: output.runId ?? null, structuredOutput: output, requestedAtMs: params.savedAtMs ?? nowMs(), intent: 'generate' });
             setState(applyScmDiffSummaryEvent(next, { type: 'saved_result', key, result: params.result, observedAtMs: nowMs() }), [key]);
             return key;

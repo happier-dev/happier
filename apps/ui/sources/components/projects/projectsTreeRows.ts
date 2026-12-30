@@ -195,7 +195,7 @@ export function projectsTreeGlyphIcon(glyph: ProjectsTreeRow['glyph']): 'folder'
  * service the Environment declares as a database is that database, the join What runs makes by Compose service name.
  */
 export function buildProjectsTreeEnvironmentChildren(input: Readonly<{
-    services: readonly Readonly<{ serviceId: string; composeService: string | null; name: string }>[];
+    services: readonly Readonly<{ serviceId: string; composeService: string | null; name: string; usage?: string | null }>[];
     /** The Environment's declared databases, their engine already titled (`databaseEngineTitle`). */
     databases: readonly Readonly<{ service: string; engine: string }>[];
     serviceHref: (serviceId: string) => string;
@@ -203,11 +203,12 @@ export function buildProjectsTreeEnvironmentChildren(input: Readonly<{
     const databases = new Set(input.databases.map(database => database.service));
     const services = input.services.flatMap((service): ProjectsTreeEnvironmentChild[] => {
         const name = service.composeService ?? service.name;
-        return databases.has(name) ? [] : [{ key: service.serviceId, title: name, kind: 'service', subtitle: null,
+        return databases.has(name) ? [] : [{ key: service.serviceId, title: name, kind: 'service', subtitle: service.usage ?? null,
             opens: { kind: 'href', href: input.serviceHref(service.serviceId) } }];
     });
     return [...services, ...input.databases.map((database): ProjectsTreeEnvironmentChild => ({ key: `database:${database.service}`,
-        title: database.service, kind: 'database', subtitle: database.engine, opens: { kind: 'database', database: database.service } }))];
+        title: database.service, kind: 'database', subtitle: [database.engine,
+            input.services.find(service => (service.composeService ?? service.name) === database.service)?.usage].filter(Boolean).join(' · '), opens: { kind: 'database', database: database.service } }))];
 }
 
 /** Where a service or database row opens; `null` for every other row. */
@@ -817,11 +818,16 @@ export function buildProjectsPhoneTreeRows(input: Readonly<{
  * The Projects search: a Project stays when its name, its Team, an Environment's name, or any checkout's Machine, label or path holds the
  * query (case-insensitive). An empty query keeps the very same list, so the rows keep their identity.
  */
-export function filterProjectsTreeByQuery(projects: readonly ProjectsTreeProject[], query: string): readonly ProjectsTreeProject[] {
+export function filterProjectsTreeByQuery(
+    projects: readonly ProjectsTreeProject[],
+    query: string,
+    facts?: ReadonlyMap<string, ProjectsTreeCheckoutFacts>,
+): readonly ProjectsTreeProject[] {
     const needle = query.trim().toLocaleLowerCase();
     if (needle.length === 0) return projects;
     const holds = (text: string | null | undefined) => typeof text === 'string' && text.toLocaleLowerCase().includes(needle);
     return projects.filter((project) => holds(project.name) || holds(project.teamLabel)
-        || project.checkouts.some((checkout) => holds(checkout.machineName) || holds(checkout.label) || holds(checkout.path))
+        || project.checkouts.some((checkout) => holds(checkout.machineName) || holds(checkout.label) || holds(checkout.path)
+            || holds(facts?.get(projectsTreeCheckoutKey(checkout))?.branch))
         || (project.environments ?? []).some((environment) => holds(environment.title)));
 }

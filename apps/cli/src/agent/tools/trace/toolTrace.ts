@@ -2,6 +2,7 @@ import { appendFileSync, mkdirSync } from 'node:fs';
 import { parseBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { dirname, join, resolve } from 'node:path';
+import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { configuration } from '@/configuration';
 import { safeJsonStringify } from '@/utils/safeJson';
 import { ensureProtectedLocalStateDirectorySync, ensureProtectedLocalStateFileSync } from '@/utils/fs/protectedLocalState';
@@ -46,23 +47,29 @@ export class ToolTraceWriter {
     }
 }
 
+/** Registered secrets never reach the trace file. Masking follows the safe projection, which has no cycles left. */
+function stringifyMasked(event: ToolTraceEventV2 & { serializationError?: string }): string {
+    const { payload, serializationError, ...envelope }: Record<string, unknown> = JSON.parse(safeJsonStringify(event));
+    return JSON.stringify({ ...envelope, ...redactTranscriptSecrets({ payload, serializationError }) });
+}
+
 function safeJsonStringifyToolTraceEvent(event: ToolTraceEventV2): string {
     try {
-        return safeJsonStringify(event);
+        return stringifyMasked(event);
     } catch (error) {
         const details =
             error instanceof Error
                 ? (error.message || String(error))
                 : String(error);
         try {
-            return safeJsonStringify(
+            return stringifyMasked(
                 {
                     ...event,
                     payload: `[unserializable payload: ${details}]`,
                 } satisfies ToolTraceEventV2,
             );
         } catch {
-            return safeJsonStringify({
+            return stringifyMasked({
                 v: event.v,
                 ts: event.ts,
                 direction: event.direction,
@@ -108,6 +115,21 @@ let cachedFilePath: string | null = null;
 let cachedDefaultTraceFilePath: string | null = null;
 let cachedDefaultTraceDir: string | null = null;
 
+function getToolTraceWriter(): ToolTraceWriter | null {
+    if (!isToolTraceEnabled()) return null;
+
+    try {
+        const filePath = resolveToolTraceFilePath();
+        if (!cachedWriter || cachedFilePath !== filePath) {
+            cachedWriter = new ToolTraceWriter({ filePath });
+            cachedFilePath = filePath;
+        }
+        return cachedWriter;
+    } catch {
+        return null;
+    }
+}
+
 /**
  * Initialize the tool trace writer when tracing is enabled.
  *
@@ -115,25 +137,11 @@ let cachedDefaultTraceDir: string | null = null;
  * detect that tracing is enabled even if no tool events have been emitted yet.
  */
 export function initToolTraceIfEnabled(): void {
-    if (!isToolTraceEnabled()) return;
-
-    const filePath = resolveToolTraceFilePath();
-    if (!cachedWriter || cachedFilePath !== filePath) {
-        cachedFilePath = filePath;
-        cachedWriter = new ToolTraceWriter({ filePath });
-    }
+    getToolTraceWriter();
 }
 
 export function recordToolTraceEvent(params: Omit<ToolTraceEventV2, 'v' | 'ts'> & { ts?: number }): void {
-    if (!isToolTraceEnabled()) return;
-
-    const filePath = resolveToolTraceFilePath();
-    if (!cachedWriter || cachedFilePath !== filePath) {
-        cachedFilePath = filePath;
-        cachedWriter = new ToolTraceWriter({ filePath });
-    }
-
-    cachedWriter.record({
+    getToolTraceWriter()?.record({
         v: 2,
         ts: typeof params.ts === 'number' ? params.ts : Date.now(),
         direction: params.direction,

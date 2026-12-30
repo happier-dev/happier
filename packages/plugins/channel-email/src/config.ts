@@ -6,11 +6,14 @@ import {
 
 const text = defineProtocolString({ minLength: 1 });
 const transport = defineProtocolObject({ pluginId: text, contributionId: text }, { policy: 'closed' });
+const exchangeTrustFields = { kind: defineProtocolLiteral('exchangeOrganization'), authSource: text };
+const authenticationResultsTrustFields = { kind: defineProtocolLiteral('authenticationResults'), authservId: text };
+const inactiveTrustInput = defineProtocolString().optional();
 const configurationFields = {
   mailbox: text,
   trustStrategy: defineProtocolUnion([
-    defineProtocolObject({ kind: defineProtocolLiteral('exchangeOrganization'), authSource: text }, { policy: 'closed' }),
-    defineProtocolObject({ kind: defineProtocolLiteral('authenticationResults'), authservId: text }, { policy: 'closed' }),
+    defineProtocolObject(exchangeTrustFields, { policy: 'closed' }),
+    defineProtocolObject(authenticationResultsTrustFields, { policy: 'closed' }),
   ]),
   allowedDomains: defineProtocolArray(text).optional(),
   quotedHistory: defineProtocolUnion([
@@ -24,9 +27,14 @@ const configurationFields = {
 
 export const EMAIL_SETUP_INPUT_SCHEMA = defineProtocolObject({
   ...configurationFields,
+  trustStrategy: defineProtocolUnion([
+    defineProtocolObject({ ...exchangeTrustFields, authservId: inactiveTrustInput }, { policy: 'closed' }),
+    defineProtocolObject({ ...authenticationResultsTrustFields, authSource: inactiveTrustInput }, { policy: 'closed' }),
+  ]),
   transport: transport.optional(),
   transportConfig: defineProtocolJsonValue().optional(),
   credentialRef: QualifiedConnectedAccountRefSchema,
+  resendReceivingAddress: defineProtocolString().optional(),
 }, { policy: 'closed' });
 
 export const EMAIL_CONFIG_SCHEMA = defineProtocolObject({

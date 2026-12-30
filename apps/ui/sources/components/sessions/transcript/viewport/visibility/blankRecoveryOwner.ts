@@ -135,36 +135,35 @@ function planEmptyVisibleWindowRecovery(
         !observation.hasVisibleRows ||
         observation.viewportOutsideContent === true
     );
+    const recovered = state.recoveredEmptyVisibleWindowSessionId === observation.sessionId;
     if (!emptyVisibleWindow) {
-        const emptyVisibleWindowClearedSinceMs =
-            state.recoveredEmptyVisibleWindowSessionId === observation.sessionId
-                ? state.emptyVisibleWindowClearedSinceMs ?? observation.nowMs
-                : null;
-        const shouldRearmEmptyVisibleWindowRecovery =
-            emptyVisibleWindowClearedSinceMs !== null &&
-            observation.nowMs - emptyVisibleWindowClearedSinceMs >= BLANK_RECOVERY_REARM_QUIET_PERIOD_MS;
         return {
             effects: [],
             state: {
                 ...state,
-                emptyVisibleWindowClearedSinceMs: shouldRearmEmptyVisibleWindowRecovery
-                    ? null
-                    : emptyVisibleWindowClearedSinceMs,
+                emptyVisibleWindowClearedSinceMs: recovered
+                    ? state.emptyVisibleWindowClearedSinceMs ?? observation.nowMs
+                    : null,
                 emptyVisibleWindowSinceMs: null,
-                recoveredEmptyVisibleWindowSessionId: shouldRearmEmptyVisibleWindowRecovery
-                    ? null
-                    : state.recoveredEmptyVisibleWindowSessionId,
             },
         };
     }
-    if (state.recoveredEmptyVisibleWindowSessionId === observation.sessionId) {
-        return { effects: [], state };
+    const clearedSinceMs = state.emptyVisibleWindowClearedSinceMs;
+    if (recovered && (
+        clearedSinceMs === null ||
+        observation.nowMs - clearedSinceMs < BLANK_RECOVERY_REARM_QUIET_PERIOD_MS
+    )) {
+        return {
+            effects: [],
+            state: clearedSinceMs === null ? state : { ...state, emptyVisibleWindowClearedSinceMs: null },
+        };
     }
     const emptySinceMs = state.emptyVisibleWindowSinceMs ?? observation.nowMs;
     const nextState = {
         ...state,
         emptyVisibleWindowClearedSinceMs: null,
         emptyVisibleWindowSinceMs: emptySinceMs,
+        recoveredEmptyVisibleWindowSessionId: null,
     };
     if (observation.nowMs - emptySinceMs < EMPTY_VISIBLE_WINDOW_RECOVERY_DURATION_MS) {
         return { effects: [], state: nextState };

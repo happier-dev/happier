@@ -1,3 +1,5 @@
+import { normalizePluginAccountCollectionContractsV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { buildComposerReferenceMentionPayloadV1 } from '@happier-dev/protocol/runtime/input/composerReferenceProviderV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -43,17 +45,25 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { DATABASE_CAPTURE_PLUGIN } from '../../../../../packages/plugins/telemetry/src/manifest';
+import { createExceptionIssueWriter, type ExceptionIssueRow } from '../../../../../packages/plugins/telemetry/src/exceptions/issueWriter';
+import { telemetryPartition } from '../../../../../packages/plugins/telemetry/src/telemetry/assignments';
+import { TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1 } from '../../../../../packages/plugins/telemetry/src/exceptions/issueRecord';
+import { exceptionLocalRefV1, TELEMETRY_EXCEPTION_SOURCE_DESCRIPTOR_V1, TELEMETRY_EXCEPTION_SOURCE_V1 } from '../../../../../packages/plugins/telemetry/src/exceptions/source';
+import { TELEMETRY_ACCOUNT_EXECUTION } from '../../../../../packages/plugins/telemetry/src/exceptions/sourceActions';
+import { requestTriageNewSessionAuthoringV1 } from '../../../../../packages/plugins/triage/src/sessions/newSessionAuthoring';
 import { TRIAGE_PLUGIN } from '../../../../../packages/plugins/triage/src/manifest';
 import { planEntrySessionInput } from '../../../../../packages/plugins/triage/src/sessions/entrySessionDelivery';
 import { CORPUS_SESSION_LINKS_COLLECTION_ID, CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../../../../../packages/plugins/triage/src/corpus/collections/ids';
 import { readSessionInputForgeEvidenceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { admitSessionStructuredInputV1 } from '@/session/services/admitSessionStructuredInputV1';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability/actions';
-import { PLUGIN_COLLECTION_GET_HTTP_PATH_V1, PluginCollectionGetRequestV1Schema, PluginCollectionGetResultV1Schema,
+import { PLUGIN_COLLECTION_GET_HTTP_PATH_V1, PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, PluginCollectionGetRequestV1Schema, PluginCollectionGetResultV1Schema,
     PluginCollectionMutationRequestV1Schema, PluginCollectionMutationResultV1Schema,
     PluginCollectionQueryRequestV1Schema, type PluginCollectionRowV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 
-import type { AccountPluginDataStorageHostDependencies } from './context/accountPluginDataStorage';
+import { createAccountPluginDataStorageHost, type AccountPluginDataStorageHostDependencies } from './context/accountPluginDataStorage';
 import { readStoredCredentials } from '@/persistence';
 import type { StoredCredentials } from '@/persistence';
 import nacl from 'tweetnacl';
@@ -62,7 +72,10 @@ import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/upda
 import { sealPluginCollectionPrivatePayloadV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { projectSessionAccessCapabilitiesV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { encodeBase64 } from '@/api/encryption';
-import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
+import { encryptSessionPayload, openSessionMessageContent } from '@/session/transport/encryption/sessionEncryptionContext';
+import { sealSessionStoredContent, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
+import { enqueuePendingQueueV2MessageViaHttp, readPendingQueueV2MessageByLocalIdFromServer, type PendingQueueWriteBody } from '@/api/session/pendingQueueV2Transport';
+import { UserMessageSchema } from '@/api/types';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
 import { readCurrentAccountPluginExecutionSelection } from './accountPluginActivationSource';
@@ -423,6 +436,8 @@ describe('declared Composer callback services through admitted runtime compositi
         { kind: 'selectedForgeEvidence', sourceExecution: 'daemon', requester: 'owner', encryptionMode: 'plain' },
         { kind: 'entry', sourceExecution: 'accountNative', requester: 'owner', encryptionMode: 'plain' },
         { kind: 'entry', sourceExecution: 'accountNative', requester: 'owner', encryptionMode: 'e2ee' },
+        { kind: 'telemetry', sourceExecution: 'account', requester: 'owner', encryptionMode: 'plain' },
+        { kind: 'telemetry', sourceExecution: 'account', requester: 'owner', encryptionMode: 'e2ee' },
     ] as const)('dispatches the real Triage delivery producer through activation, Account storage and the admitted source ($kind/$sourceExecution/$requester/$encryptionMode/$credentialFailure)', async testCase => {
         const { kind, sourceExecution, requester, encryptionMode } = testCase;
         const credentialFailure = 'credentialFailure' in testCase ? testCase.credentialFailure : undefined;
@@ -489,6 +504,8 @@ describe('declared Composer callback services through admitted runtime compositi
                 }),
             } } },
         });
+        const telemetry = kind === 'telemetry';
+        const sourcePlugin = telemetry ? DATABASE_CAPTURE_PLUGIN : provider;
         const account = accountBoundary(true, encryptionMode);
         const ownerCredentials = await account.dependencies.readCredentials();
         vi.mocked(readStoredCredentials).mockResolvedValue(ownerCredentials);
@@ -514,6 +531,7 @@ describe('declared Composer callback services through admitted runtime compositi
         let published: Awaited<ReturnType<typeof registerAuthoredAccountActionRelease>> | undefined;
         // Every source reads the Account's mode from its Home.
         const accountHome = { accountId: 'composer-fixture-account', serverId: 'srv_composer_fixture' };
+        const machineId = 'composer-fixture-machine';
         if (encryptionMode === 'plain') registerAccountHomeHttp(app, accountHome);
         else {
             const sealRecipient = await createAccountSealCurrentnessFixture(requesterCredentials, accountHome.serverId);
@@ -521,7 +539,15 @@ describe('declared Composer callback services through admitted runtime compositi
                 contentKeyFingerprint: sealRecipient.contentKeyFingerprint!, settingsContent });
             vi.stubGlobal('fetch', async () => Response.json(features));
         }
-        if (sourceExecution !== 'daemon' || selectedOccurrence) {
+        if (telemetry) {
+            const projectRoot = resolve(import.meta.dirname, '../../../../../packages/plugins/telemetry');
+            published = await registerAuthoredAccountActionRelease(app, 'composer-fixture-account', { encryptionMode,
+                primary: {
+                    manifest: sourcePlugin.manifest, projectRoot, entryPath: join(projectRoot, 'src/exceptions/accountRuntime.ts'),
+                    artifactId: TELEMETRY_ACCOUNT_EXECUTION.account.artifactId, activateExport: 'activate', manifestExport: null,
+                },
+            });
+        } else if (sourceExecution !== 'daemon' || selectedOccurrence) {
             const entryPath = join(home, 'source-account.ts');
             await writeFile(entryPath, `import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 ${sourceExecution === 'accountNative' ? `import { GITHUB_ACCOUNT_READ_ACTIONS } from '${resolve(import.meta.dirname, '../../../../../packages/plugins/scm-github/src/triage/readActions.ts')}';` : ''}
@@ -540,13 +566,13 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
                 entryPath, artifactId: 'source-account-runtime', activateExport: 'activate', manifestExport: null,
             } });
         }
+        const sessionKey = nacl.randomBytes(32);
         {
             const keys = requesterCredentials.encryption;
-            const sessionKey = nacl.randomBytes(32);
             app.get('/v2/sessions/cmwircsyq0152mcnzs977nj4b', async () => ({ session: {
                 id: 'cmwircsyq0152mcnzs977nj4b', seq: 1, createdAt: 1, updatedAt: 1, active: false, activeAt: 1, encryptionMode,
                 metadata: keys ? encryptSessionPayload({ ctx: { encryptionKey: sessionKey, encryptionVariant: 'dataKey' },
-                    payload: { machineId: 'composer-fixture-machine' } }) : JSON.stringify({ machineId: 'composer-fixture-machine' }),
+                    payload: { machineId } }) : JSON.stringify({ machineId }),
                 metadataVersion: 1, dataEncryptionKey: keys?.type === 'dataKey' ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({
                     purpose: 'session',
                     suite: 'legacy',
@@ -554,6 +580,37 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
                 })) : null, agentState: null, agentStateVersion: 0, responsibleAccountId: null, responsibleAccount: null,
                 effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
             } }));
+        }
+        let exceptionRow: PluginCollectionRowV1 | null = null;
+        const issueReads: string[] = [];
+        let issueStoreUnavailable = false;
+        if (telemetry) {
+            let pendingInput: { localId: string; content: unknown } | undefined;
+            const pendingPath = '/v2/sessions/cmwircsyq0152mcnzs977nj4b/pending';
+            app.post<{ Body: PendingQueueWriteBody }>(pendingPath, async ({ body }) => {
+                pendingInput = { localId: body.localId,
+                    content: 'ciphertext' in body ? { t: 'encrypted', c: body.ciphertext } : body.content };
+                return { didWrite: true, message: { localId: body.localId } };
+            });
+            app.get(pendingPath, async () => ({ pending: pendingInput ? [pendingInput] : [] }));
+            app.post(PLUGIN_COLLECTION_GET_HTTP_PATH_V1, async (request, reply) => {
+                const input = PluginCollectionGetRequestV1Schema.parse(request.body);
+                expect(input.collectionId).toBe(TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1.id);
+                issueReads.push(input.rowId);
+                if (issueStoreUnavailable) return reply.code(503).send({ error: 'plugin_account_storage_unavailable' });
+                return { absenceEpoch: 0, row: exceptionRow?.rowId === input.rowId ? exceptionRow : null };
+            });
+            app.post(PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, async request => {
+                const input = PluginCollectionMutationRequestV1Schema.parse(request.body);
+                const [operation] = input.operations;
+                if (input.collectionId !== TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1.id
+                    || operation?.kind !== 'put' || operation.expectedRevision !== 'absent' || exceptionRow !== null) {
+                    throw new Error('Expected the collector to publish one new issue');
+                }
+                exceptionRow = { rowId: operation.rowId, content: operation.content, projection: operation.projection, revision: 1 };
+                return PluginCollectionMutationResultV1Schema.parse({ status: 'updated', changeCursor: 1,
+                    results: [{ rowId: exceptionRow.rowId, revision: 1, deleted: false }] });
+            });
         }
         if (selectedOccurrence) app.post('/v1/plugins/data/query', async () => ({ rows: [row], changeCursor: 0 }));
         await app.ready();
@@ -576,12 +633,12 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
         const requesterChannel = await createRequesterCurrentnessSocketHarness();
         const subject = await runWithServerHttpBaseUrl('https://composer-account.example.test', async () => createAuthoredAdmittedPluginRuntimeFixture({
             happyHomeDir: home,
-            plugins: await Promise.all([TRIAGE_PLUGIN, provider].map(async plugin => ({
+            plugins: await Promise.all([TRIAGE_PLUGIN, sourcePlugin].map(async plugin => ({
                 manifest: plugin.manifest,
                 files: { [plugin.manifest.entrypoints!.daemon!]: 'export function activate() {}', 'package.json': '{"type":"module"}',
                     ...Object.fromEntries(await Promise.all((plugin.manifest.contributes?.resources ?? [])
                         .filter(resource => resource.source !== 'dynamic')
-                        .map(async resource => [resource.path, await readFile(new URL(`../../../../../packages/plugins/triage/${resource.path}`, import.meta.url))]))),
+                        .map(async resource => [resource.path, await readFile(new URL(`../../../../../packages/plugins/${telemetry && plugin === sourcePlugin ? 'telemetry' : 'triage'}/${resource.path}`, import.meta.url))]))),
                 },
                 instantiateCommittedModule: () => ({ activate: plugin.activate }),
             }))),
@@ -594,10 +651,8 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
             },
             coldStart: true,
             runtimeOptions: {
-                resolveCurrentMachineId: () => 'composer-fixture-machine',
-                resolveCurrentMachineExecutionOriginContext: async () => ({
-                    serverIdentityId: 'srv_composer_fixture', machineId: 'composer-fixture-machine',
-                }),
+                resolveCurrentMachineId: () => machineId,
+                resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: accountHome.serverId, machineId }),
                 accountStorageDependencies: {
                     readCredentials: account.dependencies.readCredentials,
                     resolveBaseUrl: account.dependencies.resolveBaseUrl,
@@ -618,7 +673,7 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
                         if (url.endsWith('/v1/plugins/data/query')) {
                             const request = PluginCollectionQueryRequestV1Schema.parse(body);
                             return { status: 200, data: { rows: request.collectionId === CORPUS_SESSION_LINKS_COLLECTION_ID
-                                ? [...sessionLinkRows.values()] : [row], changeCursor: 0 } };
+                                ? [...sessionLinkRows.values()] : telemetry ? [] : [row], changeCursor: 0 } };
                         }
                         if (url.endsWith('/v1/plugins/data/mutate')) {
                             const request = PluginCollectionMutationRequestV1Schema.parse(body);
@@ -664,9 +719,62 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
                 display: { scopeLabel: source.getResult.snapshot.scopeLabel, locator: source.getResult.locator },
             }] : [], ...(kind === 'selectedForgeEvidence' ? { forgeEvidence } : {}) });
             if (delivery.kind !== 'input') throw new Error('Triage did not produce structured input');
+            let authored = delivery.attachments;
+            let issue: ExceptionIssueRow['value'] | undefined;
+            if (telemetry) {
+                if (!published) throw new Error('Expected the installed Telemetry release');
+                const collector = { machineId, environmentId: 'fixture-app-environment',
+                    partition: telemetryPartition('fixture-app-environment') };
+                const opened: ExceptionIssueRow[] = [];
+                const { http: _http, ...storageDependencies } = account.dependencies;
+                const storage = createAccountPluginDataStorageHost({ ...storageDependencies,
+                    contracts: normalizePluginAccountCollectionContractsV1({ pluginId: published.pluginId,
+                        contributions: published.manifest.contributes.accountCollections }),
+                }).bind({ pluginId: published.pluginId, occurrenceId: 'fixture-collector', signal: new AbortController().signal,
+                    isOccurrenceCurrent: () => true });
+                if (!storage) throw new Error('Expected installed Account storage on the collector');
+                const fingerprint = 'fixture-fingerprint';
+                const writer = createExceptionIssueWriter({
+                    issues: storage.collection(TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1),
+                    store: {
+                        async exceptionGroups(input) {
+                            expect(input.worktree).toBe(collector.partition);
+                            return [{ fingerprint, count: 3, firstAt: 1, lastAt: 3, lastId: 'occurrence-3',
+                                serviceName: 'fixture-app', lastServiceVersion: null, type: 'TypeError',
+                                message: 'native fixture exception', topFrame: null }];
+                        },
+                        async exceptionVersions() { throw new Error('An open issue has no resolution versions'); },
+                        async exceptionRecurrence() { throw new Error('An open issue has no resolution'); },
+                    },
+                    publicationBatch: () => async transition => { opened.push(transition.row); },
+                });
+                await runWithServerHttpBaseUrl('https://composer-account.example.test',
+                    () => writer.observe(collector, [fingerprint]));
+                expect(opened).toHaveLength(1);
+                issue = opened[0]!.value;
+                issueReads.length = 0;
+                const openNewSession = vi.fn<NonNullable<Parameters<typeof requestTriageNewSessionAuthoringV1>[0]['openNewSession']>>();
+                const result = await requestTriageNewSessionAuthoringV1({
+                    version: () => ({ methods: ['openNewSession'] }),
+                    openNewSession,
+                    async selectActionInput() { throw new Error('Unexpected placement picker'); },
+                }, {
+                    promptText: null, profileId: null, checkoutIntent: 'none',
+                    placement: { executionTarget: { serverId: accountHome.serverId, machineId: collector.machineId }, directory: home },
+                    entries: [{
+                        entryRef: { source: TELEMETRY_EXCEPTION_SOURCE_V1, ...exceptionLocalRefV1(issue.id, undefined, issue.environmentId) },
+                        sourceInstance: { source: TELEMETRY_EXCEPTION_SOURCE_V1,
+                            sourceInstanceId: TELEMETRY_EXCEPTION_SOURCE_DESCRIPTOR_V1.accountDataInstance!.sourceInstanceId },
+                        presentation: { label: 'Exception', description: issue.title },
+                    }],
+                });
+                expect(result.status).toBe('seeded');
+                authored = openNewSession.mock.calls[0]![0].attachments ?? [];
+                expect(authored).toHaveLength(1);
+            }
             const admission = await admitPluginSessionInputAttachmentsV1({
                 attachments: subject.registry.composerAttachments!, caller: { kind: 'plugin', pluginId: TRIAGE_PLUGIN.manifest.id },
-                sessionId: 'cmwircsyq0152mcnzs977nj4b', messageLocalId: 'triage-input', text: delivery.text, authored: delivery.attachments,
+                sessionId: 'cmwircsyq0152mcnzs977nj4b', messageLocalId: 'triage-input', text: delivery.text, authored,
             });
             expect(admission.status).toBe('admitted');
             if (admission.status !== 'admitted') throw new Error('Triage input was not admitted');
@@ -678,14 +786,42 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
                     meta: JSON.parse(JSON.stringify(admission.meta)), preparedComposerAttachments: admission.attachments });
                 expect(readSessionInputForgeEvidenceV1(retained.meta)).toEqual(forgeEvidence);
             } else expect(readSessionInputForgeEvidenceV1(admission.meta)).toBeNull();
-            const structuredInput = HappierStructuredInputV1Schema.parse(selectedOccurrence ? { v: 1, mentions: [{
-                kind: 'happier.composerReference', ref: `composerReference:${encodeURIComponent(selectedOccurrence.candidate.id)}`,
-                composerReference: { pluginId: sourceIdentity.pluginId, localId: 'occurrence' },
-                label: 'Occurrence', token: 'Occurrence',
-            }] } : { v: 1, composerAttachments: admission.attachments });
+            let text = delivery.text;
+            let structuredInput;
+            if (telemetry) {
+                const sessionCrypto: SessionStoredContentCryptoContext = encryptionMode === 'e2ee'
+                    ? { mode: 'e2ee', ctx: { encryptionKey: sessionKey, encryptionVariant: 'dataKey' } }
+                    : { mode: 'plain', ctx: null };
+                const content = sealSessionStoredContent({ ...sessionCrypto,
+                    payload: { role: 'user', content: { type: 'text', text }, meta: admission.meta } });
+                const pending = { token: requesterCredentials.token, sessionId: 'cmwircsyq0152mcnzs977nj4b', localId: 'triage-input' };
+                const stored = await runWithServerHttpBaseUrl('https://composer-account.example.test', async () => {
+                    const result = await enqueuePendingQueueV2MessageViaHttp({ ...pending, executionAuthority: 'present_user',
+                        body: { localId: pending.localId, messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' },
+                            ...(content.t === 'encrypted' ? { ciphertext: content.c } : { content }) } });
+                    expect(result.didWrite).toBe(true);
+                    return await readPendingQueueV2MessageByLocalIdFromServer(pending);
+                });
+                if (!stored) throw new Error('Expected the retained initial Session input');
+                const restored = UserMessageSchema.parse(openSessionMessageContent({ ...sessionCrypto, content: stored.content }));
+                text = restored.content.text;
+                structuredInput = readHappierStructuredInputV1FromMeta(restored.meta);
+                expect(structuredInput?.composerAttachments).toHaveLength(1);
+            } else {
+                structuredInput = HappierStructuredInputV1Schema.parse(selectedOccurrence ? { v: 1, mentions: [{
+                    ...buildComposerReferenceMentionPayloadV1({
+                        reference: { pluginId: sourceIdentity.pluginId, localId: 'occurrence' },
+                        candidate: { ...selectedOccurrence.candidate, label: 'Occurrence' },
+                    }),
+                    token: 'Occurrence',
+                }] } : { v: 1, composerAttachments: admission.attachments });
+            }
+            if (!structuredInput) throw new Error('Expected structured input for dispatch');
             expect(JSON.stringify(structuredInput)).not.toContain(source.getResult.snapshot.title);
-            const preparation = dispatchAccountReads.run(account.reads, () => prepareSessionInputForProviderDispatch({
-                prompt: { text: delivery.text, localId: 'triage-input', structuredInput }, transformedUserText: delivery.text,
+            let telemetryResolution: unknown;
+            let telemetryError: unknown;
+            const prepare = () => dispatchAccountReads.run(account.reads, () => prepareSessionInputForProviderDispatch({
+                prompt: { text, localId: 'triage-input', structuredInput }, transformedUserText: text,
                 providerNativeCommand: false, signal: new AbortController().signal, localId: 'triage-input',
                 services: { sessionId: 'cmwircsyq0152mcnzs977nj4b',
                     resolveComposerReference: async input => {
@@ -697,9 +833,21 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
                             throw createRunnerDaemonPluginServicesPreparationError(error, 'dispatch');
                         }
                     },
-                    resolveComposerAttachmentForDispatch: input => subject.registry.composerAttachments!.resolveForDispatch({ ...input, requesterAccount }),
+                    resolveComposerAttachmentForDispatch: async input => {
+                        try {
+                            const result = await runWithServerHttpBaseUrl('https://composer-account.example.test',
+                                () => subject.registry.composerAttachments!.resolveForDispatch({ ...input, requesterAccount }));
+                            if (telemetry) telemetryResolution = result;
+                            return result;
+                        } catch (error) {
+                            if (!telemetry) throw error;
+                            telemetryError = error;
+                            throw createRunnerDaemonPluginServicesPreparationError(error, 'dispatch');
+                        }
+                    },
                 },
             }));
+            const preparation = prepare();
             if (requester === 'guest') {
                 await expect(preparation).rejects.toMatchObject({ code: 'composer_attachment_resolution_failed',
                     preparationCause: { code: 'plugin_action_caller_unavailable', stage: 'dispatch' } });
@@ -722,8 +870,27 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
                 expect(JSON.stringify([error, warnings.mock.calls])).not.toContain('PRIVATE');
                 return;
             }
-            expect(await preparation.then(() => null, error => readStructuredInputPreparationFailure(error))).toBeNull();
+            const failure = await preparation.then(() => null, error => readStructuredInputPreparationFailure(error));
+            if (issue) expect({ failure, telemetryResolution, issueReads },
+                telemetryError instanceof Error ? telemetryError.stack : JSON.stringify(telemetryResolution)).toMatchObject({
+                failure: null, telemetryResolution: { attachments: [{ status: 'ready' }] }, issueReads: [issue.id],
+            });
+            else expect(failure).toBeNull();
             const prepared = await preparation;
+            if (issue) {
+                expect(prepared.requiredPrompt).toContain(issue.title);
+                issueStoreUnavailable = true;
+                const error = await prepare().catch((error: unknown) => error);
+                expect(issueReads).toEqual([issue.id, issue.id]);
+                expect(readStructuredInputPreparationFailure(error)).toMatchObject({
+                    code: 'composer_attachment_resolution_failed', retryable: true,
+                    preparationCause: { code: 'plugin_account_storage_unavailable', stage: 'dispatch' },
+                });
+                expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error, preparingPrompt: true }))
+                    .toMatchObject({ source: 'dependency_failure',
+                        failureCause: { preparationCause: { code: 'plugin_account_storage_unavailable', stage: 'dispatch' } } });
+                return;
+            }
             expect(prepared.requiredPrompt).toContain(kind === 'entry' ? source.getResult.snapshot.title : selectedOccurrence ? 'TypeError' : 'Retain this failing assertion');
             expect(reads).toEqual(kind === 'entry' && sourceExecution !== 'account' ? [source.getInput] : []);
         } finally {

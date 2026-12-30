@@ -84,7 +84,7 @@ describe('executeScmCommit (daemon unavailable)', () => {
       repoPath: '/repo',
       commitMessage: 'feat: test',
       scmCommitStrategy: 'atomic',
-      commitSelectionPaths: ['a.txt'],
+      commitSelectionPaths: [],
       commitSelectionPatches: [
         {
           path: 'a.txt',

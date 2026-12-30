@@ -19,6 +19,11 @@ import type { MachineLiveStreamCaptureAdapter, MachineLiveStreamCaptureStartInpu
 import { createDaemonMachineLiveStreamCaptureAdapter } from './captureAdapter';
 import { createMachineLiveStreamCaptureRegistry } from './captureRegistry';
 import { createMachineLiveStreamRelayTerminator } from './relay';
+import { demuxMachineLiveStreamAvccPayload } from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
+import { createAndroidScrcpyRawStreamFrameProducer } from '@/daemon/devices/simulator/android/capture';
+import { createSimulatorFrameProducerCaptureAdapter } from '@/daemon/devices/simulator/capture/adapter';
+import { createBrowserLiveStreamWebCodecsAdapter } from '../../../../../../ui/sources/sync/domains/machines/peer/mediation/stream/webCodecs';
+
 
 // Keep the existing test bodies concise while avoiding repeated dynamic
 // imports. Under shared executor load those imports can each consume a test's
@@ -96,6 +101,65 @@ function startRequestWithViewerSocket(viewerSocketId: string): MachineLiveStream
 }
 
 describe('createMachineLiveStreamRelayTerminator', () => {
+    it('decodes the latest buffered Android IDR when Relay drops the earlier startup frames', async () => {
+        const sourceId = 'android-screen';
+        const rawStream = (async function* () {
+            yield Uint8Array.of(
+                0, 0, 1, 0x67, 0x64, 0x00, 0x1f,
+                0, 0, 1, 0x68, 0xeb, 0xec,
+                0, 0, 1, 0x65, 0x80, 0x84,
+                0, 0, 1, 0x65, 0x80, 0x85,
+                0, 0, 1, 0x41, 0x80, 0x9a,
+                0, 0, 1, 0x41, 0x80, 0x9b,
+            );
+        })();
+        const registry = createMachineLiveStreamCaptureRegistry();
+        registry.register({
+            sourceId, streamFamily: 'screen',
+            adapter: createSimulatorFrameProducerCaptureAdapter({ sourceId, sourceCodecs: ['h264.avcc'],
+                producer: createAndroidScrcpyRawStreamFrameProducer({ rawStream }) }),
+            capabilities: { v: 1, sourceId, sourceKind: 'screen', supportedCodecs: ['h264.avcc'],
+                inputMode: 'none', sidebands: [], health: { status: 'available' } },
+        });
+        const frames: MachineLiveStreamFrameV1[] = [];
+        const relay = createMachineLiveStreamRelayTerminator({
+            machineId: 'machine_source', captureAdapter: createDaemonMachineLiveStreamCaptureAdapter(registry),
+            nowMs: () => 1_000,
+            emitEnvelope: ({ message }) => { if (message.kind === 'frame') frames.push(message.frame); },
+        });
+        const decoded = vi.fn();
+        const configured = vi.fn();
+        const viewer = createBrowserLiveStreamWebCodecsAdapter({ scope: {
+            VideoDecoder: class {
+                constructor(private callbacks: { output: (frame: { codedWidth: number }) => void }) {}
+                configure = configured;
+                decode(chunk: { data: Uint8Array }) {
+                    if (!configured.mock.calls.length) throw new Error('Decoder needs a description');
+                    decoded([...chunk.data]);
+                    this.callbacks.output({ codedWidth: 32 });
+                }
+                close() {}
+            },
+            EncodedVideoChunk: class {
+                data: Uint8Array;
+                constructor(input: { data: Uint8Array }) { this.data = input.data; }
+            },
+        } });
+        const request = startRequest();
+        try {
+            expect(await relay.start(request)).toMatchObject({ ok: true });
+            expect(frames).toHaveLength(1);
+            for (const chunk of demuxMachineLiveStreamAvccPayload(Buffer.from(frames[0]!.payloadBase64, 'base64')).chunks) {
+                if (chunk.type === 'description') await viewer.configure({ description: chunk.payload });
+                else if (chunk.type !== 'seed') await viewer.decode({ type: chunk.type, payload: chunk.payload });
+            }
+            expect(decoded).toHaveBeenCalledWith([0, 0, 0, 3, 0x65, 0x80, 0x85]);
+        } finally {
+            viewer.close();
+            await relay.dispose();
+        }
+    });
+
     it('verifies the Home-signed personal source before capture and binds capture to its admitted occurrence', async () => {
         const keys = tweetnacl.sign.keyPair();
         const registry = createMachineLiveStreamCaptureRegistry();

@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, expect, it, onTestFailed, vi } from 'vitest';
@@ -14,6 +14,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   };
 });
 
+import cliDistBuildManifest from '@happier-dev/cli-common/cliDistBuildManifest';
 import fastify from 'fastify';
 import { serializerCompiler } from 'fastify-type-provider-zod';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -53,7 +54,8 @@ it.each(['opencode', 'codex'] as const)('requires managed runtime bootstrap befo
     let acceptedMarkerFailure: unknown;
     onTestFailed(() => console.error('Native runner admission fixture failed', { phase, acceptedMarkerFailure }));
     await withTempDir('happier-route-native-admission-', async root => {
-        const stagingRoot = join(root, '.runner-snapshots', '.staging');
+        const homeDir = join(root, 'home');
+        const stagingRoot = join(homeDir, '.runner-snapshots', '.staging');
         const stagingEntrypoint = join(stagingRoot, 'package-dist', 'index.mjs');
         mkdirSync(dirname(stagingEntrypoint), { recursive: true });
         // The external native receiver consumes its own physical package; this is not a Happier domain replacement.
@@ -64,14 +66,16 @@ it.each(['opencode', 'codex'] as const)('requires managed runtime bootstrap befo
         writeFileSync(join(nativePackageRoot, 'index.js'), 'export const keepAlive = () => setInterval(() => {}, 1000);\n');
         const workspaceRuntime = readCliNodeWorkspaceRuntimeIdentityFromRuntimeRoot({ runtimeRoot: stagingRoot, packageNames });
         // A genuine child process exposes its received invocation and remains alive until its owning test closes it.
-        writeFileSync(stagingEntrypoint, `import { writeFileSync } from 'node:fs';\nimport { keepAlive } from '@happier-dev/route-native-fixture';\nwriteFileSync(process.env.ROUTE_FIXTURE_READY, JSON.stringify({ pid: process.pid, args: process.argv.slice(2) }));\nkeepAlive();\n`);
+        writeFileSync(stagingEntrypoint, `import { writeFileSync } from 'node:fs';\nimport { keepAlive } from '@happier-dev/route-native-fixture';\nwriteFileSync(process.env.ROUTE_FIXTURE_READY, JSON.stringify({ pid: process.pid, entrypoint: process.argv[1], args: process.argv.slice(2) }));\nkeepAlive();\n`);
         const closure = publishPinnedRunnerSnapshotFixture({
             stagingRoot, workspaceRuntimeIdentity: workspaceRuntime.fingerprint,
             workspaceRuntimePackages: workspaceRuntime.packageNames,
         });
         const runtimeStatePath = join(root, 'stack.runtime.json');
         writeFileSync(runtimeStatePath, JSON.stringify({ version: 1, stackName: 'session-spawn-test', daemon: {} }));
-        const homeDir = join(root, 'home');
+        const currentRuntimeRoot = join(root, 'current-runtime');
+        cpSync(closure.snapshotRoot, currentRuntimeRoot, { recursive: true });
+        const currentEntrypoint = join(currentRuntimeRoot, 'package-dist', 'index.mjs');
         const directory = join(root, 'project');
         mkdirSync(directory);
         const readyPath = join(root, 'native-ready.json');
@@ -91,7 +95,7 @@ it.each(['opencode', 'codex'] as const)('requires managed runtime bootstrap befo
             HAPPIER_CLI_SUBPROCESS_RUNTIME: 'node',
             HAPPIER_CLI_SUBPROCESS_RUNTIME_BACKED: '1',
             HAPPIER_CLI_SUBPROCESS_PREFER_TSX: '0',
-            HAPPIER_CLI_SUBPROCESS_DIST_ENTRYPOINT: closure.snapshotEntrypoint,
+            HAPPIER_CLI_SUBPROCESS_DIST_ENTRYPOINT: currentEntrypoint,
             HAPPIER_CLI_SUBPROCESS_DAEMON_DIST_CLOSURE_FINGERPRINT: closure.fingerprint,
             HAPPIER_CLI_SUBPROCESS_STACK_RUNTIME_STATE_PATH: runtimeStatePath,
         });
@@ -157,6 +161,7 @@ it.each(['opencode', 'codex'] as const)('requires managed runtime bootstrap befo
         let bootstrapFetches = 0;
         vi.stubGlobal('fetch', async () => { bootstrapFetches += 1; throw offline; });
         let launching: Promise<SpawnSessionResult> | undefined;
+        const manifestReads = vi.spyOn(cliDistBuildManifest, 'readCliDistBuildManifest');
         try {
             phase = 'refuse stale source dependencies before runtime bootstrap or child launch';
             const sourceRoot = join(root, 'source-bundle');
@@ -259,18 +264,20 @@ it.each(['opencode', 'codex'] as const)('requires managed runtime bootstrap befo
                     : `#!/bin/sh\nexec "${nodePath}" "$@"\n`,
             });
             phase = 'launch the native runner with the managed JavaScript runtime';
+            manifestReads.mockClear();
             launching = routeSpawnModeAndWaitForWebhook(params);
             let launchFailure: unknown;
             void launching.catch(error => { launchFailure = error; });
-            let native: { pid: number; args: string[] } | undefined;
+            let native: { pid: number; entrypoint: string; args: string[] } | undefined;
             await vi.waitFor(() => {
                 if (launchFailure) throw launchFailure;
                 const parsed: unknown = JSON.parse(readFileSync(readyPath, 'utf8'));
                 if (!parsed || typeof parsed !== 'object' || !('pid' in parsed) || typeof parsed.pid !== 'number'
+                    || !('entrypoint' in parsed) || typeof parsed.entrypoint !== 'string'
                     || !('args' in parsed) || !Array.isArray(parsed.args) || !parsed.args.every(arg => typeof arg === 'string')) {
                     throw new Error('Invalid native runner receipt');
                 }
-                native = { pid: parsed.pid, args: parsed.args };
+                native = { pid: parsed.pid, entrypoint: parsed.entrypoint, args: parsed.args };
                 expect(trackedSessionsByKey.size).toBe(1);
             });
             if (!native) throw new Error('Missing native runner receipt');
@@ -325,7 +332,11 @@ it.each(['opencode', 'codex'] as const)('requires managed runtime bootstrap befo
             })]));
             expect(spawnAwaiterByKey.size).toBe(0);
             expect(spawnWebhookTimeoutByKey.size).toBe(0);
+            expect(native.entrypoint).toBe(closure.snapshotEntrypoint);
+            const currentDistManifestChecks = manifestReads.mock.calls.filter(([entrypoint]) => entrypoint === currentEntrypoint);
+            expect(currentDistManifestChecks.length, 'current distribution manifest verifications per start').toBe(1);
         } finally {
+            manifestReads.mockRestore();
             for (const tracked of trackedSessionsByKey.values()) {
                 const child = tracked.childProcess;
                 if (child && child.exitCode === null && child.signalCode === null) {

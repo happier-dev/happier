@@ -28,7 +28,7 @@ import {
   removeProtectedLocalStateFile,
 } from '@/utils/fs/protectedLocalState';
 import { resolveCliHomeTarget, resolveCurrentCliHomeTarget, resolveRetainedCliHomeEnrollmentTarget } from '@/server/homeTarget';
-import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
+import { acquireTerminalAuthEnrollmentRuntime, closeTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
 import {
   claimTerminalAuthRequest,
   readTerminalAuthRequestStatus,
@@ -39,6 +39,7 @@ import { useServerProfile } from '@/server/serverProfiles';
 import { resolveApprovedMachineSignInRePair } from '@/ui/auth';
 import { readMachineRegistrationRefusal } from '@/api/machine/machineRegistrationErrors';
 import { retryHomeOperation, TERMINAL_AUTH_POLL_INTERVAL_MS, type HomeOperationRetry } from '@/api/client/retryHomeOperation';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type PendingAuthState = Readonly<{
   publicKey: string;
@@ -52,6 +53,7 @@ type PendingAuthState = Readonly<{
   pairingRequirement: 'v3';
   homeConnectionDescriptor?: HomeConnectionDescriptorV1;
   managedEnrollment?: MachineEnrollmentCorrelationV1;
+  hostedManagedPairingAccountId?: string;
   installationBindingCandidate?: MachineInstallationPairingCandidateV1;
   machineDisplayName?: string;
   initialMachineMetadata?: ManagedEnrollmentMachineMetadataV1;
@@ -62,7 +64,7 @@ type PendingAuthState = Readonly<{
 
 class AuthWaitError extends Error {
   constructor(readonly code: 'AUTH_WAIT_INVALID_ARGUMENT' | 'AUTH_WAIT_INVALID_STATE' | 'AUTH_WAIT_TRANSPORT_UNAVAILABLE'
-    | 'AUTH_REQUEST_EXPIRED' | 'AUTH_REQUEST_DECLINED' | 'AUTH_RESPONSE_HOME_MISMATCH' | 'AUTH_RESPONSE_INVALID' | 'AUTH_PAIRING_V3_REQUIRED', message: string) {
+    | 'AUTH_REQUEST_EXPIRED' | 'AUTH_RESPONSE_HOME_MISMATCH' | 'AUTH_RESPONSE_INVALID' | 'AUTH_PAIRING_V3_REQUIRED', message: string) {
     super(message);
     this.name = 'AuthWaitError';
   }
@@ -166,6 +168,12 @@ function parsePendingAuthState(raw: string): PendingAuthState {
   if (managedEnrollment && (!parsedDescriptor?.success || managedEnrollment.homeId !== normalizedServerIdentityId)) {
     throw new Error('Invalid auth state (managed enrollment Home)');
   }
+  const hostedManagedPairingAccountId = parsed.hostedManagedPairingAccountId;
+  if (hostedManagedPairingAccountId !== undefined && (typeof hostedManagedPairingAccountId !== 'string'
+    || !hostedManagedPairingAccountId || !managedEnrollment || !('managedId' in managedEnrollment)
+    || installationBindingCandidate?.supportsRestrictedMachine !== true)) {
+    throw new Error('Invalid auth state (hosted managed pairing)');
+  }
   const remoteProfileId = parsed.remoteProfileId;
   if (remoteProfileId !== undefined && (typeof remoteProfileId !== 'string' || !remoteProfileId.trim())) {
     throw new Error('Invalid auth state (remote profile)');
@@ -198,6 +206,7 @@ function parsePendingAuthState(raw: string): PendingAuthState {
     pairingRequirement: 'v3',
     ...(parsedDescriptor?.success ? { homeConnectionDescriptor: parsedDescriptor.data } : {}),
     ...(managedEnrollment ? { managedEnrollment } : {}),
+    ...(hostedManagedPairingAccountId ? { hostedManagedPairingAccountId } : {}),
     ...(installationBindingCandidate ? { installationBindingCandidate } : {}),
     ...(parsed.deploymentAppBinding !== undefined ? { deploymentAppBinding: DeploymentAppMachineBindingV1Schema.parse(parsed.deploymentAppBinding) } : {}),
     ...(parsed.initialMachineMetadata !== undefined ? { initialMachineMetadata: ManagedEnrollmentMachineMetadataV1Schema.parse(parsed.initialMachineMetadata) } : {}),
@@ -224,7 +233,7 @@ async function completeClaimedCredentialHandoff(params: Readonly<{
     if (readMachineRegistrationRefusal(cause)) throw cause;
     throw new Error(
       'Authentication credentials were saved, but machine registration is incomplete. '
-      + 'Run `happier auth login` to retry machine registration.',
+      + `Run \`${readCliToolName()} auth login\` to retry machine registration.`,
       { cause },
     );
   }
@@ -299,15 +308,12 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
     while (true) {
     signal?.throwIfAborted();
     if (Date.now() >= state.pairingExpiresAtMs) {
-      throw new AuthWaitError('AUTH_REQUEST_EXPIRED', 'Authentication request expired. Run `happier auth request --json` again.');
+      throw new AuthWaitError('AUTH_REQUEST_EXPIRED', `Authentication request expired. Run \`${readCliToolName()} auth request --json\` again.`);
     }
     const statusData = await readTerminalAuthRequestStatus({ runtime: acquired.runtime, publicKey: state.publicKey, ...(signal ? { signal } : {}) });
     const status = isRecord(statusData) ? statusData.status : undefined;
     if (status === 'not_found') {
-      if (isRecord(statusData) && statusData.declined === true) {
-        throw new AuthWaitError('AUTH_REQUEST_DECLINED', 'The request was declined in Happier. Run `happier auth request --json` again to ask once more.');
-      }
-      throw new AuthWaitError('AUTH_REQUEST_EXPIRED', 'Authentication request expired. Run `happier auth request --json` again.');
+      throw new AuthWaitError('AUTH_REQUEST_EXPIRED', `Authentication request expired. Run \`${readCliToolName()} auth request --json\` again.`);
     }
     if (status !== 'pending' && status !== 'authorized') {
       throw new AuthWaitError('AUTH_RESPONSE_INVALID', 'Unexpected authentication request status from server.');
@@ -352,6 +358,9 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
         supportsTokenOnly: true,
         ...(state.installationBindingCandidate?.supportsRestrictedMachine ? { supportsRestrictedMachine: true } : {}),
       });
+      if (state.hostedManagedPairingAccountId && opened.type !== 'restricted' && opened.type !== 'failure') {
+        throw new AuthWaitError('AUTH_RESPONSE_INVALID', 'The Home returned an unrequested sign-in.');
+      }
       // What a restricted answer signed names its Home, and its sign-in reads nothing there before the computer is registered.
       if (target.descriptor && opened.type !== 'restricted') {
         await retryHomeOperation(homeRetry, async () => {
@@ -365,7 +374,7 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
         });
       }
       if (Date.now() >= state.pairingExpiresAtMs) {
-        throw new AuthWaitError('AUTH_REQUEST_EXPIRED', 'Authentication request expired. Run `happier auth request --json` again.');
+        throw new AuthWaitError('AUTH_REQUEST_EXPIRED', `Authentication request expired. Run \`${readCliToolName()} auth request --json\` again.`);
       }
       if (opened.type === 'failure') {
         throw new AuthWaitError(opened.code, opened.message);
@@ -378,6 +387,7 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
         await removeProtectedLocalStateFile(statePath, PENDING_AUTH_STATE_PROTECTION);
         completion = await completeRestrictedPairing({ token, enrollment: managedMachineEnrollment, claimed: claimData,
           candidate: installationBindingCandidate, accountPqBindingDigest: opened.accountPqBindingDigest,
+          hostedManagedPairingAccountId: state.hostedManagedPairingAccountId,
           runtimeOrigin: acquired.runtime.runtimeOrigin, serverId: configuration.activeServerId, machineDisplayName, initialMachineMetadata,
           timeoutMs: () => Math.max(1, homeRetry.deadlineMs - Date.now()), signal });
       } else {
@@ -429,6 +439,6 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
     await waitForPollInterval(pollIntervalMs, signal);
     }
   } finally {
-    await acquired.close();
+    await closeTerminalAuthEnrollmentRuntime(acquired, 'waiting for terminal approval');
   }
 }

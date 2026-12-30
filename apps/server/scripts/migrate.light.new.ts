@@ -3,6 +3,7 @@ import { renderPrismaCompatibleSqliteDatabaseUrl } from '@happier-dev/cli-common
 import { runCommand } from './runCommand';
 import { resolveServerWorkspaceRoot } from './prismaCli';
 import { runPrismaMigrateCli } from './prismaMigrateCli';
+import { pathToFileURL } from 'node:url';
 
 function parseNameArg(argv: string[]): { name: string | null; passthrough: string[] } {
     const passthrough: string[] = [];
@@ -58,7 +59,9 @@ async function main() {
     });
 }
 
-main().catch((err) => {
-    console.error(err);
-    process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+    main().catch((err) => {
+        console.error(err);
+        process.exit(1);
+    });
+}

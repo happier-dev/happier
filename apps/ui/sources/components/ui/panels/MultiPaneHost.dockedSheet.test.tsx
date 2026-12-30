@@ -89,24 +89,28 @@ describe('MultiPaneHost docked sheet', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('paints an overlay that fills the whole region as the page, not a frosted sheet over a page no one can see', async () => {
-        // A phone's details overlay (an open pane retained across a resize to phone width) covers the page entirely.
-        const screen = await renderScreen(<GlassMaterialSettingsProvider value={{}}>
-            <MultiPaneHost main={null} rightPane={null} detailsPane={<Panel />} overlayFillsRegion
-                layout={{ main: 'docked', kind: 'twoPane', right: 'hidden', details: 'overlay' }}
-                rightDockWidthPx={360} detailsDockWidthPx={390} onCloseRight={() => {}} onCloseDetails={() => {}}
-                onCommitRightDockWidthPx={() => {}} onCommitDetailsDockWidthPx={() => {}} />
-        </GlassMaterialSettingsProvider>);
+    it.each(['details', 'right'] as const)('keeps the web %s overlay material and scrim when it fills the region', async (paneName) => {
+        const environment = { desktopWindow: true, nativeWindowMaterialLive: true, atmosphereBehind: 'wallpaper' as const };
+        const settings = { glassSurfaceMaterials: {
+            ...glassPresetMaterials('clear'), content: { blur: 'light' as const, opacity: 0.23 },
+        } };
+        const screen = await renderScreen(<GlassRuntimeEnvironmentProvider value={environment}>
+            <GlassMaterialSettingsProvider value={settings}>
+                <MultiPaneHost main={<div />} rightPane={paneName === 'right' ? <Panel /> : null}
+                    detailsPane={paneName === 'details' ? <Panel /> : null} overlayFillsRegion
+                    layout={{ main: 'docked', kind: 'twoPane', right: paneName === 'right' ? 'overlay' : 'hidden',
+                        details: paneName === 'details' ? 'overlay' : 'hidden' }}
+                    rightDockWidthPx={390} detailsDockWidthPx={390} onCloseRight={() => {}} onCloseDetails={() => {}}
+                    onCommitRightDockWidthPx={() => {}} onCommitDetailsDockWidthPx={() => {}} />
+            </GlassMaterialSettingsProvider>
+        </GlassRuntimeEnvironmentProvider>);
         try {
-            const pane = screen.findByTestId('multi-pane-details-overlay')!;
+            const pane = screen.findByTestId(`multi-pane-${paneName}-overlay`)!;
             const layers = pane.findAll(node => typeof node.type === 'string' && node.props.dataSet?.happyGlassBackdrop === 'true');
-            for (const layer of layers) {
-                const backdrop = styleOf(layer);
-                expect(String(backdrop.backdropFilter ?? backdrop.WebkitBackdropFilter ?? '')).not.toContain('blur(');
-            }
-            // No floating sheet corner either: the page it is has square edges.
-            const sheets = pane.findAll(node => typeof node.type === 'string' && Number(styleOf(node).borderTopLeftRadius ?? 0) > 0);
-            expect(sheets).toEqual([]);
+            expect(layers.length).toBeGreaterThan(0);
+            const variables = resolveGlassPresentationVariables(settings, environment);
+            expect(Color(resolveBrowserMaterialPaint(styleOf(layers[0]!).backgroundColor as string, variables)).alpha()).toBeCloseTo(0.23);
+            expect(screen.findByTestId(`multi-pane-${paneName}-scrim`)).toBeTruthy();
         } finally { await screen.unmount(); }
     });
 

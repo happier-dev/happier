@@ -23,6 +23,9 @@ export const CURSOR_CLOUD_UI = {
   },
   payer: { labelKey: key('consequence') },
   textOnlyKey: key('textOnly'),
+  // Cursor Cloud Agents API prompt.images limits.
+  // https://cursor.com/docs/cloud-agent/api/endpoints
+  inputPictures: { maxCount: 5, maxFileBytes: 15_000_000 },
   vendorLink: {
     labelKey: key('open'), url: CURSOR_CLOUD_AGENTS_URL, appendSessionId: true,
     idPattern: { source: CURSOR_CLOUD_AGENT_ID_PATTERN.source, ignoreCase: true },

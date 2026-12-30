@@ -2,7 +2,8 @@ import { parseBackendTargetKeyV2 } from '../../backends/targets/backendTargetRef
 import type { PluginProjectionV2 } from '../../daemon/contributionRegistryProjection.js';
 import { buildQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 import type { PluginContributionIdentityV1 } from '../../plugins/contributionIdentity.js';
-import type { ProviderBrokerApplicationBindingV1 } from '../../providers/brokerRouteGrantV1.js';
+import { matchesTeamCredentialProviderApplicationV1, projectCustomDirectTeamCredentialApplicationsV1, readSoleAvailableTeamCredentialProviderModelIdV1,
+  teamCredentialProviderApplicationKeyV1, type TeamCredentialProviderApplicationQueryV1 } from './providerModelCatalogV1.js';
 import type { AgentProviderRequirementsV1 } from '../../providers/compatibility/v1.js';
 import type { AccountProviderDeclarationV1 } from '../../providers/catalog/accountModelProjectionV1.js';
 import { projectAgentProviderBrokerApplications } from '../../providers/catalog/brokerApplicationProjectionV1.js';
@@ -46,8 +47,8 @@ export function readAgentConnectedAccountServiceKeysV1(
 export type AgentTeamCredentialDemandV1 = Readonly<{
   /** The Agent's declared Provider requirements; `null` is unknown and admits no model application. */
   requirements: AgentProviderRequirementsV1 | null;
-  /** Broker applications this Agent accepts from the admitted Provider declarations. */
-  applications: readonly ProviderBrokerApplicationBindingV1[];
+  /** Provider application queries narrowed to this Agent's accepted protocols. */
+  applications: readonly TeamCredentialProviderApplicationQueryV1[];
   /** Connected Account services the Agent declares (`null`: no declaration resolved, no filter). */
   connectedServiceKeys: readonly string[] | null;
 }>;
@@ -109,8 +110,12 @@ export function resolveAgentTeamCredentialDemandV1(input: Readonly<{
   });
   return {
     requirements: brokeredUse.requirements,
-    applications: projectAgentProviderBrokerApplications({ providers, agentTargetKey: input.agentTargetKey,
-      acceptedProtocols: brokeredUse.requirements.acceptsProtocols }),
+    applications: [
+      ...projectAgentProviderBrokerApplications({ providers, agentTargetKey: input.agentTargetKey,
+        acceptedProtocols: brokeredUse.requirements.acceptsProtocols }),
+      ...projectCustomDirectTeamCredentialApplicationsV1({ agentTargetKey: input.agentTargetKey,
+        acceptedProtocols: brokeredUse.requirements.acceptsProtocols }),
+    ],
     connectedServiceKeys,
   };
 }
@@ -130,9 +135,29 @@ function providerModelKey(model: TeamCredentialResourceCatalogEntryV1['providerM
   const selection = model.selection;
   return JSON.stringify([selection.teamId, selection.resourceId, selection.expectedResourceRevision,
     selection.agentTargetKey, selection.modelId, selection.deliveryMode,
-    model.application.agentTargetKey, model.application.implementationIdentity.pluginId,
-    model.application.implementationIdentity.localId, model.application.endpointTemplateId,
-    model.application.protocol, model.sourceRevision, model.nativeSource?.providerTicket]);
+    teamCredentialProviderApplicationKeyV1(model.application), model.sourceRevision, model.nativeSource?.providerTicket]);
+}
+
+/** Select the active shared account's offered model for this start. */
+export function selectActivePoolTeamModelV1(input: Readonly<{
+  resource: TeamCredentialResourceCatalogEntryV1;
+  agentTargetKey: string;
+  modelId?: string;
+  allowDirect: boolean;
+}>) {
+  const { resource, agentTargetKey, allowDirect } = input;
+  const deliveryMode = resource.mayBroker ? 'brokered' : allowDirect && resource.mayReceiveDirect ? 'direct' : null;
+  if (!deliveryMode) return { errorCode: resource.deliveryUnavailableReason ?? 'connected_account_not_lendable' };
+  const offerings = resource.providerModels.filter(({ selection }) => selection.teamId === resource.teamId
+    && selection.resourceId === resource.id && selection.expectedResourceRevision === resource.resourceRevision
+    && selection.agentTargetKey === agentTargetKey && selection.deliveryMode === deliveryMode);
+  const modelId = input.modelId ?? readSoleAvailableTeamCredentialProviderModelIdV1(offerings, deliveryMode);
+  const offered = modelId === undefined ? undefined : offerings.find(row => row.availability === 'available'
+    && row.selection.modelId === modelId);
+  return offered ? { selection: offered.selection } : { errorCode:
+    offerings.find(row => row.selection.modelId === modelId && row.deliveryUnavailableReason)?.deliveryUnavailableReason
+    ?? resource.deliveryUnavailableReason
+    ?? (modelId === undefined ? 'team_credential_model_selection_required' : 'provider_model_not_found') };
 }
 
 /**
@@ -142,30 +167,30 @@ function providerModelKey(model: TeamCredentialResourceCatalogEntryV1['providerM
  * Application/source alternatives stay with the Machine's canonical resolver.
  */
 export function mergeTeamCredentialCatalogResourcesV1(
-  pages: Iterable<readonly TeamCredentialResourceCatalogEntryV1[]>,
+  pages: Iterable<readonly TeamCredentialResourceCatalogEntryV1[]
+    | Readonly<{ unqualifiedResources: readonly TeamCredentialResourceCatalogEntryV1[] }>>,
   connectedServiceKeys: readonly string[] | null,
-  options?: Readonly<{ requireProviderModels: boolean; providerApplications?: readonly ProviderBrokerApplicationBindingV1[] }>,
+  options?: Readonly<{ requireProviderModels: boolean; providerApplications?: readonly TeamCredentialProviderApplicationQueryV1[] }>,
 ): Map<string, TeamCredentialResourceCatalogEntryV1> {
   const merged = new Map<string, TeamCredentialResourceCatalogEntryV1>();
+  const unqualifiedProjectionByKey = new Set<string>();
   for (const page of pages) {
-    for (const candidate of page) {
+    const unqualified = 'unqualifiedResources' in page;
+    for (const candidate of unqualified ? page.unqualifiedResources : page) {
       let resource = candidate;
       if (connectedServiceKeys !== null && resource.sourcePresentation?.kind === 'connected_service'
         && !connectedServiceKeys.includes(buildQualifiedPluginContributionKey(resource.sourcePresentation.service))) {
-        const providerModels = resource.providerModels.filter(model => options?.providerApplications?.some(application => (
-          model.selection.agentTargetKey === application.agentTargetKey
-          && model.application.agentTargetKey === application.agentTargetKey
-          && model.application.implementationIdentity.pluginId === application.implementationIdentity.pluginId
-          && model.application.implementationIdentity.localId === application.implementationIdentity.localId
-          && model.application.endpointTemplateId === application.endpointTemplateId
-          && model.application.protocol === application.protocol
-        )));
+        const providerModels = resource.providerModels.filter(model => options?.providerApplications?.some(application =>
+          matchesTeamCredentialProviderApplicationV1(application, model.application)));
         if (providerModels.length === 0) continue;
         resource = { ...resource, connectedServiceSelections: [], providerModels };
       }
       const key = `${resource.teamId}:${resource.id}`;
+      const unqualifiedProjection = unqualified && resource.readiness.kind === 'broker_unavailable'
+        && resource.readiness.reason === 'projection_unavailable';
       const previous = merged.get(key);
       if (!previous) {
+        if (unqualifiedProjection) unqualifiedProjectionByKey.add(key);
         merged.set(key, resource);
         continue;
       }
@@ -176,12 +201,17 @@ export function mergeTeamCredentialCatalogResourcesV1(
         modelKeys.add(modelKey);
         return true;
       });
-      // A usable application alternative wins. Generic discovery has no
-      // application observation, so its available/empty row cannot erase a
-      // refusal from an application catalog. Nor does an application this source
-      // never had: "incompatible" stands only when every application says so.
+      // Unqualified discovery can leave the projection unanswered. Application
+      // rows settle it. Among applications, prefer a usable alternative, then a
+      // concrete failure over an application this source never had.
+      const previousUnqualifiedProjection = unqualifiedProjectionByKey.has(key);
       let basis = previous;
-      if (resource.providerModels.some(model => model.availability === 'available')) {
+      if (previousUnqualifiedProjection !== unqualifiedProjection) {
+        if (previousUnqualifiedProjection) {
+          unqualifiedProjectionByKey.delete(key);
+          basis = resource;
+        }
+      } else if (resource.providerModels.some(model => model.availability === 'available')) {
         if (!previous.providerModels.some(model => model.availability === 'available')) basis = resource;
       } else if (previous.providerModels.length === 0 && (resource.providerModels.length > 0
         || (resource.readiness.kind !== 'available' && (previous.readiness.kind === 'available'

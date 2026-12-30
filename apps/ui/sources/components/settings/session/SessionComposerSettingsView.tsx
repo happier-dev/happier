@@ -21,6 +21,7 @@ import type { NewSessionAfterSendMode, NewSessionPresentationModeV1 } from '@/sy
 import {
     SESSION_INACTIVE_RESUME_POLICY_VALUES,
     type SessionInactiveResumePolicy,
+    type SessionPendingQueueDrainMode,
 } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { NonSteerableSendPrompt } from '@/sync/domains/session/control/submitMode';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
@@ -53,6 +54,7 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
     const busySteerSendPolicy = useSetting('sessionBusySteerSendPolicy');
     const [nonSteerableSendPrompt, setNonSteerableSendPrompt] = useSettingMutable('sessionNonSteerableSendPrompt');
     const [pendingQueueDeliveryTiming, setPendingQueueDeliveryTiming] = useSettingMutable('sessionPendingQueueDeliveryTiming');
+    const [pendingQueueDrainMode, setPendingQueueDrainMode] = useSettingMutable('sessionPendingQueueDrainMode');
     const [sessionInactiveResumePolicy, setSessionInactiveResumePolicy] = useSettingMutable('sessionInactiveResumePolicy');
     const agentInputEnterToSend = useSetting('agentInputEnterToSend');
     const agentInputEnterToSendNative = useSetting('agentInputEnterToSendNative');
@@ -131,17 +133,18 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
                     />
                 </SettingAnchor>
                 <SettingAnchor setting={settings.afterSend}>
-                    <SegmentedChoiceItem<NewSessionAfterSendMode>
+                    <SegmentedChoiceItem<NewSessionAfterSendMode | 'default'>
                         subtitleLines={0}
                         testID="settings-new-session-after-send"
                         testIDPrefix="settings-new-session-after-send"
                         title={t(settings.afterSend.titleKey)}
                         options={[
+                            { id: 'default', label: t('common.default'), description: t('settingsSession.newSessionAfterSend.defaultSubtitle') },
                             { id: 'open', label: t('settingsSession.newSessionAfterSend.openTitle'), description: t('settingsSession.newSessionAfterSend.openSubtitle') },
                             { id: 'startAnother', label: t('settingsSession.newSessionAfterSend.startAnotherTitle'), description: t('settingsSession.newSessionAfterSend.startAnotherSubtitle') },
                         ]}
-                        value={newSessionAfterSend ?? (newSessionPresentationMode === 'docked' ? 'startAnother' : 'open')}
-                        onChange={setNewSessionAfterSend}
+                        value={newSessionAfterSend ?? 'default'}
+                        onChange={(next) => setNewSessionAfterSend(next === 'default' ? null : next)}
                     />
                 </SettingAnchor>
                 <SettingAnchor setting={settings.presentation}>
@@ -276,6 +279,20 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
                         ]}
                         value={pendingQueueDeliveryTiming === 'after_runtime_idle' ? 'after_runtime_idle' : 'after_foreground_ready'}
                         onChange={setPendingQueueDeliveryTiming}
+                    />
+                </SettingAnchor>
+                <SettingAnchor setting={settings.pendingDrain}>
+                    <SegmentedChoiceItem<SessionPendingQueueDrainMode>
+                        subtitleLines={0}
+                        testID="settings-composer-pending-drain"
+                        testIDPrefix="settings-composer-pending-drain"
+                        title={t(settings.pendingDrain.titleKey)}
+                        options={[
+                            { id: 'one_at_a_time', label: t('settingsSession.messageSending.pendingDrainMode.oneAtATimeTitle'), description: t('settingsSession.messageSending.pendingDrainMode.oneAtATimeSubtitle') },
+                            { id: 'drain_all', label: t('settingsSession.messageSending.pendingDrainMode.drainAllTitle'), description: t('settingsSession.messageSending.pendingDrainMode.drainAllSubtitle') },
+                        ]}
+                        value={pendingQueueDrainMode}
+                        onChange={setPendingQueueDrainMode}
                     />
                 </SettingAnchor>
             </ItemGroup>

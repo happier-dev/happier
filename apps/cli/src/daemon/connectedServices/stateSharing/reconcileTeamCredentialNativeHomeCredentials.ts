@@ -4,6 +4,7 @@ import type { ActionExecutorDeps, TeamCredentialResourceCatalogEntryV1 } from '@
 import { readConnectedServiceHomeDirectoryNames } from '../homes/inventory';
 import { listConnectedServiceMaterializedIdentityRoots } from '../materialize/cleanup/ConnectedServiceMaterializedHomeCleanupScheduler';
 import { runSerializedMaterializationPromotion } from '../materialize/rootQueue';
+import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import { readSessionTeamCredentialResourceCatalog } from '@/session/services/sessionTeamCredentialCatalog';
 import { createCoalescedAsyncPass } from '@/utils/async/createCoalescedAsyncPass';
 import { readExistingConnectedServiceStateSharingManifest, writeConnectedServiceStateSharingManifest } from './connectedServiceStateSharingManifest';
@@ -55,6 +56,10 @@ async function reconcileTeamCredentialNativeHomeCredentials(input: WithdrawalSco
         homeDomainAction: input.homeDomainAction, applications: [], resourceId: delivery.resourceId,
         ...(delivery.teamId ? { teamIds: [delivery.teamId] } : {}),
         ...(input.signal ? { signal: input.signal } : {}),
+      }).catch((error: unknown) => {
+        // The Home answers a former member with this refusal instead of a list without the credential.
+        if (error instanceof SessionTeamCredentialBindingRejectedError && error.reason === 'access_removed') return [];
+        throw error;
       });
       resources.set(key, current);
     }

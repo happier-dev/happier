@@ -58,7 +58,9 @@ action lets you use a saved copy of the key to add that sign-in method.
 To get a new key, open **All sign-in & security settings** and choose **Replace key**
 when your Home offers it. Happier shows the new key first, so you can save it.
 Replacing the key signs you out everywhere and ends your API tokens and embeds. Sign
-in again with the new key or your password, then pair your Machines again.
+in again with the new key or your password, then pair your Machines again. You
+can still open and share the Team Documents you manage, even when you were the
+only person who could open them before replacing your key.
 
 ## Change email or password
 
@@ -151,10 +153,12 @@ email and effective security state. An ordinary API token and an installed
 built-in or external plugin can use that read when its Action surface is enabled;
 neither gets a privileged plugin-only path.
 
-Password enrollment, change, removal, and sign-in-email replacement stay on
-Happier's interactive UI and CLI hosts. They collect secrets locally and require
-present-user authority, so they are not published through the generic API, MCP,
-agent, or plugin Action catalogs.
+Password changes require present-user authority. An agent can request the
+password Action, and the password form opens in your signed-in App.
+
+Change your sign-in email in the App, under Account Security, then open the
+verification link at the new address. A computer signed in with the CLI can't
+change it: `happier auth email change-request` points you to the App.
 
 ## Recover access
 
@@ -163,12 +167,19 @@ Choose **Forgot password?** from email and password sign-in.
 For a Home-readable account, request a reset email, open its one-time link, and
 choose a new password. The response is deliberately neutral even when the
 address is not an active account, so do not use it to test whether somebody has
-an account.
+an account. If the password has changed since the link was sent, ask for a new
+link to open the form.
 
 For an E2EE account, choose **Use your recovery key**. The existing recovery key
 authenticates the Account and lets you wrap that same encrypted identity with a
 new password. If no signed-in device and no saved recovery key can open the
 Account, proving control of the email address cannot restore its encrypted data.
+
+If your Home offers **Reset account?** through your sign-in provider, it creates
+a new Account and links the provider to it. Your old encrypted items, including
+items you shared, stay with the old Account. A recipient can still open a shared
+item if they still have access and its key. An encrypted item nobody can open
+stays locked.
 
 ## When it goes wrong
 

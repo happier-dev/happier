@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social';
+import type { SignedBrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { buildAutomationRunSummaryChangeEntityIdV1 } from '@happier-dev/protocol/changes';
 import { db, initDbPostgres } from '@/storage/db';
@@ -11,8 +15,11 @@ import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerAutomationActionRoutes } from '@/app/api/routes/automations/registerAutomationActionRoutes';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { getWorkflowPublicationAudienceInTx } from '@/app/workflows/workflowPublicationAudience';
+import { createHostedGrowthStore } from '@/app/growth/growthStore';
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { admitAutomationRunsTx } from './automationRunAdmissionService';
+import { runAutomationNow } from './automationCrudService';
+import { readAdmittedSocialBrokerPress } from './automationRunPresetPlacement';
 
 describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Automation batch publication admission (PostgreSQL)', () => {
     let accountId: string | undefined;
@@ -44,6 +51,44 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Automation batc
         accountId = undefined;
     });
     afterAll(async () => { await db.$disconnect(); });
+
+    it('persists and rejoins a manual Social press under the Run cause constraint', async () => {
+        vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1));
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
+        accountId = account.id;
+        const scheduledSocialPostId = randomUUID();
+        const siteId = randomUUID();
+        expect(await createHostedGrowthStore(account.id).createPlacement(siteId, { kind: 'cloud' })).toMatchObject({ ok: true });
+        const automation = await db.automation.create({ data: {
+            accountId, name: 'Cloud Social', templateCiphertext: 'opaque-social-definition', templateVersion: 1,
+            cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: scheduledSocialPostId,
+        } });
+        // The SQLite Home/Broker journey verifies the signature. Here the press is an admission fixture.
+        const digest = Buffer.alloc(32).toString('base64url');
+        const issuedAt = Date.now();
+        const socialBrokerPress: SignedBrokerPressV1 = {
+            request: {
+                v: 1, brokerId: 'broker-test', homeId: 'home-test', issuedAt, expiresAt: issuedAt + 60_000,
+                operationId: randomUUID(), entries: [{ entryDigest: digest }], inputDigest: digest,
+                actionId: formatQualifiedPluginActionId({ pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.publish }),
+                requester: { accountId, sessionId: null },
+            },
+            signature: Buffer.from('admission-fixture').toString('base64url'),
+        };
+        const admit = () => runAutomationNow({
+            accountId: account.id, automationId: automation.id, invokedByOwner: true,
+            scheduledSocialPostId, socialBrokerPress,
+        });
+        const first = await admit();
+        expect(first).not.toBeNull();
+        const retained = await db.automationRun.findUniqueOrThrow({ where: { id: first!.id } });
+        expect(retained).toMatchObject({
+            causeKind: 'manual', triggerEvidenceEnvelope: null, admittedPresetPlacement: { kind: 'none' },
+        });
+        expect(readAdmittedSocialBrokerPress(retained.admittedPresetPlacement)).toEqual(socialBrokerPress);
+        expect(await admit()).toMatchObject({ id: first!.id });
+        expect(await db.automationRun.count({ where: { accountId, automationId: automation.id } })).toBe(1);
+    });
 
     it('reads one occurrence page for three matched triggers and rejoins the same Runs after trigger edits', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });

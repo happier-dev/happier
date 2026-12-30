@@ -79,7 +79,7 @@ describe('w29e scm-git concurrency & spawn budget cost contracts', () => {
         revListInFlight -= 1;
         return ok('2\n');
       }
-      if (args[0] === 'status' && args[1] === '--porcelain=v2') {
+      if (args.includes('status') && args.includes('--porcelain=v2')) {
         statusInFlight += 1;
         maxStatusInFlight = Math.max(maxStatusInFlight, statusInFlight);
         await new Promise((resolve) => setTimeout(resolve, 10));
@@ -144,7 +144,7 @@ describe('w29e scm-git concurrency & spawn budget cost contracts', () => {
       if (input.args.includes('-i')) {
         return ok(`${ignoredFiles.join('\0')}\0`);
       }
-      return ok('src/app.ts\0README.md\0');
+      return ok('? src/app.ts\0? README.md\0');
     });
 
     const fakeFs = {

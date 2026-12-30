@@ -14,16 +14,18 @@ import { t } from '@/text';
 import { teamMutationFailureLabel } from '../teamMutationPresentation';
 import type { TeamSectionContext } from '../teamSectionContext';
 
-export function useTeamSeatsCheckout(context: TeamSectionContext, onSettled?: () => void, recoverPayment = false) {
+export function useTeamSeatsCheckout(context: TeamSectionContext, reloadPlan?: () => void, recoverPayment = false) {
     const [busy, setBusy] = React.useState(false);
-    const [failure, setFailure] = React.useState<string | null>(null);
+    const [feedback, setFeedback] = React.useState<Readonly<{ message: string; tone: 'secondary' | 'danger' }> | null>(null);
     const [checkoutId, setCheckoutId] = React.useState<string>();
     const teamId = context.address.teamId;
+    // A declined approval has no failure to show.
+    const setFailure = (message: string | null) => setFeedback(message ? { message, tone: 'danger' } : null);
 
     const continueCheckout = async () => {
         if (busy) return;
         setBusy(true);
-        setFailure(null);
+        setFeedback(null);
         try {
             if (!checkoutId && !recoverPayment) {
                 const acceptCheckout = (result: { checkoutId?: string }) => setCheckoutId(result.checkoutId);
@@ -54,10 +56,14 @@ export function useTeamSeatsCheckout(context: TeamSectionContext, onSettled?: ()
                 else setFailure(teamMutationFailureLabel(result.failure));
                 return;
             }
-            const acceptReceipt = ({ checkoutReceipt }: ReturnType<typeof BillingRefreshResultV1Schema.parse>) => {
-                if (checkoutReceipt?.status === 'settled' || (!checkoutId && !checkoutReceipt)) {
+            const acceptReceipt = ({ checkoutReceipt, checkoutRefunded }: ReturnType<typeof BillingRefreshResultV1Schema.parse>) => {
+                if (checkoutRefunded) {
                     setCheckoutId(undefined);
-                    onSettled?.();
+                    setFeedback({ message: t('homeGovernance.billing.sheets.refundSucceededWithoutAmount'), tone: 'secondary' });
+                    reloadPlan?.();
+                } else if (checkoutReceipt?.status === 'settled' || (!checkoutId && !checkoutReceipt)) {
+                    setCheckoutId(undefined);
+                    reloadPlan?.();
                 } else if (checkoutReceipt?.status === 'refused') {
                     setCheckoutId(undefined);
                     setFailure(checkoutReceipt.reason === 'checkout_unavailable'
@@ -84,9 +90,9 @@ export function useTeamSeatsCheckout(context: TeamSectionContext, onSettled?: ()
     return {
         busy,
         awaitingPayment: checkoutId !== undefined,
-        failure,
+        feedback,
         continueCheckout,
-        dismiss: () => { setCheckoutId(undefined); setFailure(null); },
+        dismiss: () => { setCheckoutId(undefined); setFeedback(null); },
     };
 }
 
@@ -116,13 +122,13 @@ export function TeamSeatsCheckout({ context, teamFree, price, checkoutAvailable,
         if (wasFree && !teamFree && checkout.awaitingPayment) void checkout.continueCheckout();
     }, [checkout, teamFree]);
     if (!supportsHostedCheckout() || !context.canMutate) return null;
-    if (!checkoutAvailable && !full && !checkPayment && !checkout.failure) return null;
+    if (!checkoutAvailable && !full && !checkPayment && !checkout.feedback) return null;
 
     return (
         <SectionButtonRow
-            footnote={checkout.failure ?? (checkPayment ? t('planSurface.checkoutPendingTitle')
+            footnote={checkout.feedback?.message ?? (checkPayment ? t('planSurface.checkoutPendingTitle')
                 : full ? null : price ? t('teams.seats.checkoutHelp', { price }) : null)}
-            footnoteTone={checkout.failure ? 'danger' : 'secondary'}
+            footnoteTone={checkout.feedback?.tone ?? 'secondary'}
             footnoteTestID="team-seats-checkout-note"
         >
             {checkPayment ? (

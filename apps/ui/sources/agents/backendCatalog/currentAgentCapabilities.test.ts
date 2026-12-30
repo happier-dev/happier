@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
 import {
     readAgentControllerWorkspaceSupport,
@@ -196,20 +198,30 @@ describe('readAgentSessionUsageLimitRecoveryOperations', () => {
         ['one connected account waits', {}, ['checkNow']],
         ['the wait has ended', { status: 'cancelled' }, []],
         ['no daemon owns the wait', { runtimeAuthRecoveryAttemptId: undefined }, []],
-        ['a pool recovers by itself', { selectedAuth: { kind: 'group', serviceId, groupId: 'team', profileId: 'work' } }, []],
-    ])('offers Check now without an Agent declaration only while one account can be asked: %s', (_name, wait, operations) => {
-        expect(readAgentSessionUsageLimitRecoveryOperations({
+        ['a connected-account pool waits', { selectedAuth: { kind: 'group', serviceId, groupId: 'team', profileId: 'work' } }, ['checkNow']],
+    ])('offers Check now without an Agent declaration only while a daemon wait can be checked: %s', (_name, wait, operations) => {
+        const query = {
             agentId: 'claude', sessionActive: false,
             currentAgentCapabilities: readCurrentProjectedAgentCapabilities({ projection: projection as any, agentId: 'claude' }),
             metadata: { sessionUsageLimitRecoveryV1: { v: 1, status: 'waiting', resumePromptMode: 'standard',
                 issueFingerprint: 'usage-limit:claude:turn', armedAtMs: 1, runtimeAuthRecoveryAttemptId: 'attempt', resetAtMs: 5, nextCheckAtMs: 5,
                 attemptCount: 0, maxAttempts: 0, lastProbeError: null, selectedAuth: { kind: 'profile', serviceId, profileId: 'work' }, ...wait } },
-        })).toEqual(operations);
+        };
+        const storedAdmission = vi.spyOn(createStoredReadSchema(SessionUsageLimitRecoveryV1Schema)._zod, 'run');
+        const strictAdmission = vi.spyOn(SessionUsageLimitRecoveryV1Schema._zod, 'run');
+        try {
+            expect(readAgentSessionUsageLimitRecoveryOperations(query)).toEqual(operations);
+            expect(strictAdmission).toHaveBeenCalledTimes(1);
+            expect(storedAdmission).toHaveBeenCalledTimes(0);
+        } finally {
+            strictAdmission.mockRestore();
+            storedAdmission.mockRestore();
+        }
     });
 
     it.each([
         ['one account', { serviceId, profileId: 'work', groupId: null }, 'attempt', ['checkNow']],
-        ['a pool', { serviceId, profileId: 'work', groupId: 'team' }, 'attempt', []],
+        ['a pool', { serviceId, profileId: 'work', groupId: 'team' }, 'attempt', ['checkNow']],
         ['no daemon wait', { serviceId, profileId: 'work', groupId: null }, undefined, []],
     ])('reads the same answer for a guest from the shared wait and the limit they already see: %s', (_name, connectedService, runtimeAuthRecoveryAttemptId, operations) => {
         expect(readAgentSessionUsageLimitRecoveryOperations({

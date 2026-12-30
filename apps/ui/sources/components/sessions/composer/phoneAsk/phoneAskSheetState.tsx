@@ -14,7 +14,7 @@ export type PhoneAskSheetController = Readonly<{
   /** Dismissed without sending: the composer returns to the Session screen with its draft. */
   close: () => void;
   /** Sent: the sheet collapses to the working capsule. */
-  sent: () => void;
+  sent: (docked?: boolean) => void;
   /** The turn settled, or the person went to the Session: the capsule leaves. */
   finish: () => void;
 }>;
@@ -36,7 +36,7 @@ export function usePhoneAskSheetState(
     [],
   );
   const sent = React.useCallback(
-    () => setPhase((current) => (current === 'open' ? 'working' : current)),
+    (docked = false) => setPhase((current) => (docked || current === 'open' ? 'working' : current)),
     [],
   );
   const finish = React.useCallback(

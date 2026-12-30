@@ -3,6 +3,11 @@ import * as React from 'react';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
 
+import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
+import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
+import { ArtifactCopyRowMenu } from '@/components/artifacts/owner/ArtifactCopyRowMenu';
+import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
+import type { PopoverAnchor } from '@/components/ui/popover/_types';
 import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
 import { usePresetOwnerGroups } from '@/components/profiles/usePresetOwnerGroups';
 import { useProfilesListModel } from '@/components/profiles/useProfilesListModel';
@@ -25,10 +30,14 @@ import {
     resolveProfileCollectionSelection,
 } from './profileCollectionRoutes';
 import { useProfilesCollection } from './useProfilesCollection';
+import { showSessionPresetCopyTo } from './copySessionPreset';
+import { LaunchProfileSaveNotice } from './LaunchProfileSaveNotice';
+import type { LaunchProfileSaveRefusal } from '@/components/profiles/edit/useSaveLaunchProfile';
+import { View } from 'react-native';
 import { profileRailContext, profileRailStatus } from './profileColumnAdapter';
 import { CollectionStatusGlyph } from '@/components/ui/lists/collection/CollectionStatusGlyph';
 import { CollectionDraftRow, CollectionList, CollectionListGroupLabel, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
-import { HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
+import { HappierCollectionListMark, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
 import { useCollectionRowSelection } from '@/components/ui/lists/collection/useCollectionRowSelection';
@@ -41,8 +50,12 @@ import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionAc
 const SEARCH_THRESHOLD = 8;
 
 export function openProfileCollectionHref(router: ReturnType<typeof useRouter>, href: string, replace: boolean, tag: string) {
-    const result = runGuardedNavigation(() => (replace ? router.replace(href as never) : router.push(href as never)));
-    if (result !== true) fireAndForget(result, { tag });
+    if (replace) {
+        const result = runGuardedNavigation(() => router.replace(href as never));
+        if (result !== true) fireAndForget(result, { tag });
+    } else {
+        router.push(href as never);
+    }
 }
 
 function matchesQuery(profile: AIBackendProfile, query: string): boolean {
@@ -62,19 +75,21 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
     const addProfile = () => openProfileCollectionHref(router, newProfileRoute(), selection.kind !== 'none', 'ProfileCollectionRail.add');
     usePublishPageCreateAction({ label: t('profiles.addProfile'), testID: 'settings.profiles.rail.add', onPress: addProfile });
     const collection = useProfilesCollection();
+    const scope = useAccountSettingsScope();
     const model = useProfilesListModel({
         customProfiles: collection.profiles,
         favoriteProfileIds: collection.favoriteProfileIds,
         profileEnabledById: collection.profileEnabledById,
         includeDisabledProfiles: true,
         machineId: collection.executionTarget?.machine.id ?? null,
-        serverId: collection.executionTarget?.serverId ?? null,
+        serverId: collection.executionTarget?.serverId ?? scope?.serverId ?? null,
     });
     const owner = usePresetOwnerGroups(model.groups, true);
     const [query, setQuery] = React.useState('');
     const selectionStore = useProfileBulkSelection();
 
     const selectedProfileId = selection.kind === 'profile' ? selection.profileId : null;
+    const detailCanRetryCatalog = selectedProfileId !== null && !readBuiltInSessionPreset(selectedProfileId);
     React.useEffect(() => {
         if (selectedProfileId) recordProfileCollectionVisit(selectedProfileId);
     }, [selectedProfileId]);
@@ -103,9 +118,8 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
     React.useEffect(() => {
         selectionStore.updateScope({ scopeKey: selectionStore.getSnapshot().scopeKey,
             visibleOrderedKeys: visibleProfiles.map(profile => profile.id),
-            eligibleKeys: [...model.groups.favoriteProfiles, ...model.groups.customProfiles, ...model.groups.sharedProfiles]
-                .filter(profile => !profile.isBuiltIn).map(profile => profile.id) });
-    }, [model.groups, selectionStore, visibleProfiles]);
+            eligibleKeys: collection.deleteEligibleProfileIds });
+    }, [collection.deleteEligibleProfileIds, selectionStore, visibleProfiles]);
 
     return (
         <CollectionRowSelectionScope store={selectionStore}>
@@ -139,15 +153,14 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
             } : null}
         >
             {selection.kind === 'draft' ? <ProfileDraftRow /> : null}
-            {/* Saved profiles that never loaded are named once, above the built-in choices that still work. An open
-                profile's own page already explains the same failure and offers Retry, so the rail stays quiet then. */}
+            {/* Editable Preset detail offers its own Retry. Built-in detail opens independently of the catalog. */}
             {collection.isReadFailed ? (
                 <SurfaceStateCard
                     testID="settings.profiles.rail.readFailed"
                     size="line"
                     kind="unavailable"
                     title={t('profilesPage.listReadFailedTitle')}
-                    action={selection.kind !== 'profile' && collection.retryRead ? {
+                    action={!detailCanRetryCatalog && collection.retryRead ? {
                         label: t('common.retry'),
                         onPress: collection.retryRead,
                         testID: 'settings.profiles.rail.readFailed.retry',
@@ -183,18 +196,26 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
                     ) : null}
                     {section.profiles.map((profile) => {
                         const enabled = collection.isEnabled(profile);
+                        const saved = !profile.isBuiltIn && collection.resolveProfile(profile.id);
+                        const copy = scope && saved && isLaunchProfileV2(saved)
+                            ? (anchor: PopoverAnchor | undefined, onRefusal: (refusal: LaunchProfileSaveRefusal) => void) =>
+                                showSessionPresetCopyTo({
+                                    profile: saved, scope, anchor, onRefusal,
+                                    onCopied: id => openProfileCollectionHref(router, profileRoute(id), false, 'ProfileCollectionRail.copied'),
+                                }) : undefined;
                         const state = profileRailStatus({ enabled, migration: collection.migrationStatusOf(profile.id) });
                         const context = profileRailContext(model.describeProfile(profile), model.strings.anyAgentLabel);
                         return (
                             <ProfileRailRow
-                                store={selectionStore}
+                                store={collection.deleteEligibleProfileIds.has(profile.id) ? selectionStore : undefined}
                                 profile={profile}
+                                onCopy={copy}
                                 rowRole="catalogRow"
                                 key={`${section.id}:${profile.id}`}
                                 testID={`settings.profiles.row.${profile.id}`}
                                 title={getProfileDisplayName(profile)}
                                 dimmed={!enabled}
-                                subtitle={context}
+                                subtitle={joinHappierFacts(owner.describeOwner(profile, section.id), context) || undefined}
                                 rightElement={state ? <CollectionStatusGlyph status={state.status} label={state.label} /> : undefined}
                                 icon={(
                                     <HappierCollectionListMark rowRole="catalogRow" dimmed={!enabled}>
@@ -222,19 +243,34 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
     );
 });
 
-function ProfileRailRow({ store, profile, ...props }: React.ComponentProps<typeof Item> & Readonly<{
-    store: ListMultiSelectionStore;
+function ProfileRailRow({ store, profile, onCopy, ...props }: React.ComponentProps<typeof Item> & Readonly<{
+    store?: ListMultiSelectionStore;
     profile: AIBackendProfile;
+    onCopy?: (anchor: PopoverAnchor | undefined, onRefusal: (refusal: LaunchProfileSaveRefusal) => void) => void;
 }>) {
-    const selection = useCollectionRowSelection(profile.isBuiltIn ? undefined : store, profile.id);
-    return <Item {...props}
+    const selection = useCollectionRowSelection(store, profile.id);
+    const [refusal, setRefusal] = React.useState<LaunchProfileSaveRefusal>();
+    const copy = selection.isSelectionMode ? undefined : onCopy;
+    return <><Item {...props}
+        {...(copy ? {
+            rightElementOutsidePressable: true,
+            rightElement: <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                {props.rightElement}
+                <ArtifactCopyRowMenu testID={`${props.testID}.menu`} onCopy={anchor => {
+                    setRefusal(undefined);
+                    copy(anchor, setRefusal);
+                }} />
+            </View>,
+        } : {})}
         selected={selection.isSelectionMode ? selection.isSelected : props.selected}
         {...(selection.isSelectionMode ? { leftElement: <ListSelectionMark selected={selection.isSelected} /> } : {})}
         onPress={event => { if (!selection.selectOnPress(event)) props.onPress?.(event); }}
-        {...(!profile.isBuiltIn ? { onLongPress: selection.onLongPress, pressableRef: selection.pressableRef,
+        {...(store ? { onLongPress: selection.onLongPress, pressableRef: selection.pressableRef,
             onFocus: selection.onFocus, onKeyDown: selection.onKeyDown,
             accessibilityRole: selection.isSelectionMode ? 'checkbox' as const : 'button' as const,
-            accessibilityChecked: selection.isSelectionMode ? selection.isSelected : undefined } : {})} />;
+            accessibilityChecked: selection.isSelectionMode ? selection.isSelected : undefined } : {})} />
+        {refusal && <LaunchProfileSaveNotice testID={`${props.testID}.copyFailure`} refusal={refusal} />}
+    </>;
 }
 
 /** The profile being added, at the top of the rail while its editor is open. */

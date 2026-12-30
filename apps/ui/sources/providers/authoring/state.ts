@@ -2,6 +2,7 @@ import { CUSTOM_PROVIDER_AUTHORING_PROTOCOLS_V1, defaultCustomProviderCatalogPar
 import { isBundledProviderCatalogParserV1, type BundledProviderCatalogParserV1 } from '@happier-dev/protocol/providers/catalog/descriptorV1';
 import type { CustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/customTemplateV1';
 import type { ProviderReasoningEffortLevelV1 } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { hasOnlyAnthropicVersionHeader, normalizeProviderPublicHeaders, providerPublicHeaderValuesAreSendable, PROVIDER_PUBLIC_HEADER_VALUE_ENCODING_ERROR } from '@happier-dev/protocol/providers/credential-headers';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 } from '@happier-dev/protocol/providers/capabilities/v1';
 
@@ -11,7 +12,6 @@ export type CustomProviderAdvancedEndpointDraft = Readonly<{
     protocol: CustomProviderPreset;
     enabled: boolean;
     baseUrl: string;
-    requiresApiKey: boolean;
     credentialStyle: CustomProviderCredentialStyleV1;
     credentialHeader: string;
     publicHeadersText: string;
@@ -59,7 +59,6 @@ function endpointDraft(protocol: CustomProviderPreset, enabled: boolean, baseUrl
         protocol,
         enabled,
         baseUrl,
-        requiresApiKey: true,
         credentialStyle: defaults.credentialStyle,
         credentialHeader: '',
         publicHeadersText: protocol === 'anthropic' ? 'anthropic-version: 2023-06-01' : '',
@@ -131,7 +130,24 @@ export function updateCustomProviderDraftPreset(
     };
 }
 
-/** Switching presentation carries the selected endpoint's editable values with it. */
+function readProbePaths(value: string): string[] {
+    return value.split(/\r?\n/u).map((path) => path.trim()).filter(Boolean);
+}
+
+function simpleDraftForEndpoint(draft: CustomProviderDraft, endpoint: CustomProviderAdvancedEndpointDraft): CustomProviderDraft {
+    return {
+        ...draft,
+        advanced: false,
+        protocol: endpoint.protocol,
+        baseUrl: endpoint.baseUrl,
+        credentialStyle: endpoint.credentialStyle,
+        credentialHeader: endpoint.credentialHeader,
+        catalog: customProviderAdvancedEndpointHasProbe(endpoint) ? 'probe' : 'manual',
+        modelsPath: readProbePaths(endpoint.probePathsText ?? '')[0] ?? '',
+    };
+}
+
+/** Switch to Simple only when its saved template would keep the Advanced settings. */
 export function updateCustomProviderDraftAdvanced(
     draft: CustomProviderDraft,
     advanced: boolean,
@@ -141,30 +157,28 @@ export function updateCustomProviderDraftAdvanced(
         return {
             ...draft,
             advanced,
-            endpoints: draft.endpoints.map((endpoint) => endpoint.protocol === draft.protocol ? {
+            endpoints: draft.endpoints.map((endpoint) => endpoint.enabled && endpoint.protocol === draft.protocol ? {
                 ...endpoint,
-                enabled: true,
                 baseUrl: draft.baseUrl,
-                requiresApiKey: draft.requiresApiKey,
                 credentialStyle: draft.credentialStyle,
                 credentialHeader: draft.credentialHeader,
                 probePathsText: draft.catalog === 'probe' ? draft.modelsPath.trim() || null : '',
             } : endpoint),
         };
     }
-    const endpoint = draft.endpoints.find((candidate) => candidate.protocol === draft.protocol);
-    return {
+    const endpoint = draft.endpoints.find((candidate) => candidate.enabled);
+    if (!endpoint) return draft;
+    const simple = simpleDraftForEndpoint(draft, endpoint);
+    // Compare the shared fields with valid values so an unfinished draft can still change presentation.
+    const comparableEndpoint = { ...endpoint, baseUrl: 'https://example.invalid', credentialHeader: 'x-provider-key' };
+    const comparableAdvanced = {
         ...draft,
-        advanced,
-        ...(endpoint ? {
-            baseUrl: endpoint.baseUrl,
-            requiresApiKey: endpoint.requiresApiKey,
-            credentialStyle: endpoint.credentialStyle,
-            credentialHeader: endpoint.credentialHeader,
-            catalog: customProviderAdvancedEndpointHasProbe(endpoint) ? 'probe' as const : 'manual' as const,
-            modelsPath: endpoint.probePathsText ?? '',
-        } : {}),
+        name: 'Provider',
+        endpoints: draft.endpoints.map((candidate) => candidate === endpoint ? comparableEndpoint : candidate),
     };
+    return sameTemplate(simpleDraftForEndpoint(comparableAdvanced, comparableEndpoint), comparableAdvanced)
+        ? simple
+        : draft;
 }
 
 function parsePublicHeaders(value: string): Readonly<Record<string, string>> {
@@ -186,6 +200,29 @@ function parsePublicHeaders(value: string): Readonly<Record<string, string>> {
     return result;
 }
 
+export function customProviderDraftOffersClaudeSignIn(draft: CustomProviderDraft): boolean {
+    if (draft.requiresApiKey) return false;
+    if (!draft.advanced) return draft.protocol === 'anthropic';
+    return draft.endpoints.some(endpoint => {
+        if (!endpoint.enabled || endpoint.protocol !== 'anthropic') return false;
+        try {
+            const headers = normalizeProviderPublicHeaders(parsePublicHeaders(endpoint.publicHeadersText));
+            return hasOnlyAnthropicVersionHeader(headers) && providerPublicHeaderValuesAreSendable(headers);
+        } catch {
+            return false;
+        }
+    });
+}
+
+export function readCustomProviderPublicHeadersError(value: string): string | null {
+    if (!value) return null;
+    try {
+        return providerPublicHeaderValuesAreSendable(parsePublicHeaders(value)) ? null : PROVIDER_PUBLIC_HEADER_VALUE_ENCODING_ERROR;
+    } catch (error) {
+        return error instanceof TypeError ? error.message : null;
+    }
+}
+
 export function buildCustomProviderTemplate(draft: CustomProviderDraft): CustomProviderTemplateV1 {
     if (draft.advanced) {
         const endpoints = draft.endpoints.filter((endpoint) => endpoint.enabled);
@@ -197,18 +234,15 @@ export function buildCustomProviderTemplate(draft: CustomProviderDraft): CustomP
                 ...(endpoint.publicHeadersText.trim()
                     ? { publicHeaders: parsePublicHeaders(endpoint.publicHeadersText) }
                     : {}),
-                ...(endpoint.requiresApiKey ? {
+                ...(draft.requiresApiKey ? {
                     credentialStyle: endpoint.credentialStyle,
                     ...(endpoint.credentialStyle === 'custom-header' || endpoint.credentialStyle === 'custom-header-bearer'
                         ? { credentialHeader: endpoint.credentialHeader }
                         : {}),
                 } : {}),
             })),
-            probes: endpoints.flatMap((endpoint) => (endpoint.probePathsText
+            probes: endpoints.flatMap((endpoint) => readProbePaths(endpoint.probePathsText
                 ?? defaultCustomProviderModelsPathV1(endpoint.protocol, endpoint.baseUrl))
-                .split(/\r?\n/u)
-                .map((path) => path.trim())
-                .filter(Boolean)
                 .map((path) => ({ protocol: endpoint.protocol, path, parser: endpoint.probeParser }))),
         });
     }
@@ -245,9 +279,10 @@ function credentialStyleFromDestination(destination: Readonly<{ name: string; fo
     };
 }
 
-function sameTemplate(draft: CustomProviderDraft, template: CustomProviderTemplateV1): boolean {
+function sameTemplate(draft: CustomProviderDraft, expected: CustomProviderTemplateV1 | CustomProviderDraft): boolean {
     try {
-        return sameStrictJsonValue(buildCustomProviderTemplate(draft), template);
+        return sameStrictJsonValue(buildCustomProviderTemplate(draft),
+            'advanced' in expected ? buildCustomProviderTemplate(expected) : expected);
     } catch {
         return false;
     }
@@ -278,7 +313,6 @@ export function createCustomProviderDraftFromTemplate(template: CustomProviderTe
         if (!isBundledProviderCatalogParserV1(parser)) return null;
         endpointDrafts.push({
             ...endpointDraft(protocol, true, endpoint.baseUrl ?? ''),
-            requiresApiKey: transport !== undefined,
             ...(transport ? credentialStyleFromDestination(transport.destination) : {}),
             publicHeadersText: Object.entries(endpoint.publicHeaders ?? {}).map(([name, value]) => `${name}: ${value}`).join('\n'),
             probePathsText: ownProbes.map((probe) => probe.path).join('\n'),
@@ -288,11 +322,15 @@ export function createCustomProviderDraftFromTemplate(template: CustomProviderTe
     const advanced: CustomProviderDraft = {
         ...createCustomProviderDraft(first.protocol),
         name: template.name,
+        requiresApiKey: template.credential !== undefined,
         advanced: true,
         endpoints: endpointDrafts,
     };
-    if (template.endpointTemplates.length === 1) {
-        const simple = updateCustomProviderDraftAdvanced(advanced, false);
+    const onlyEndpoint = template.endpointTemplates.length === 1
+        ? endpointDrafts.find((endpoint) => endpoint.enabled)
+        : undefined;
+    if (onlyEndpoint) {
+        const simple = simpleDraftForEndpoint(advanced, onlyEndpoint);
         if (sameTemplate(simple, template)) return simple;
     }
     return sameTemplate(advanced, template) ? advanced : null;

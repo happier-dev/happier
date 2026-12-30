@@ -31,8 +31,13 @@ export function workflowChangesAccount(definition: unknown): boolean {
   return containsStartThatChangesAccount(definition) || containsSavedSecret(definition);
 }
 
+/** A Goal whose conditions a later check measures with the Account's saved values, such as a Project script that gets one of its Saved Secrets. */
+export function goalChangesAccount(goal: unknown): boolean {
+  return containsSavedSecret(readRecord(goal).conditions);
+}
+
 function containsSavedSecret(value: unknown): boolean {
   if (typeof value === 'string') return value.includes(SHARED_SAVED_SECRET_REF_V1_PREFIX);
   if (Array.isArray(value)) return value.some(containsSavedSecret);
-  return isRecord(value) && (value.environmentBindings != null || Object.values(value).some(containsSavedSecret));
+  return isRecord(value) && (value.environmentBindings != null || value.testSecrets != null || Object.values(value).some(containsSavedSecret));
 }

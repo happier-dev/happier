@@ -259,6 +259,52 @@ Conf bpftool (7.7.0+7.0.0-56.56 Ubuntu:26.04/resolute-updates [amd64])
         });
     });
 
+    it('explains a no-removal refusal while allowing a security subset from the same census', async () => {
+        let securityInstalled = false;
+        const native = aptRun([]);
+        const run: NativeRun = async (executable, args, env) => {
+            if (simulates(executable, args)) return ok(upgrades([ordinary, securityInstalled ? null : security]
+                .filter(pkg => pkg !== null)).replace('0 to remove', '1 to remove')
+                + 'Remv existing-package [1.0]\n');
+            const packages = [ordinary, security].filter(pkg => args.includes(pkg.name));
+            if (executable === 'dpkg-query') return ok([ordinary, security]
+                .filter(pkg => !args.includes('--') || packages.includes(pkg))
+                .map(pkg => `${pkg.name}\tinstall ok installed\t${pkg === security && securityInstalled ? pkg.version : '1.0'}\tamd64\n`)
+                .join(''));
+            if (executable === 'apt-cache' && args[0] === 'policy' && args.length > 1)
+                return ok(packages.map(pkg => `${pkg.name}:\n  Candidate: ${pkg.version}\n  ${pkg.version} 500\n`).join(''));
+            if (executable === 'apt-cache' && args[0] === 'show')
+                return ok([ordinary, security].filter(pkg => args.includes(`${pkg.name}=${pkg.version}`))
+                    .map(pkg => `Package: ${pkg.name}\nVersion: ${pkg.version}\nArchitecture: amd64\n\n`).join(''));
+            if (executable === 'lslocks') return ok('{"locks":[]}');
+            if (executable === 'apt-get' && args[0] === 'install') {
+                expect(args).toContain('--no-remove');
+                if (args.includes(`curl=${ordinary.version}`)) return {
+                    code: 100, stdout: 'private-test-output', stderr: 'E: Packages need to be removed but remove is disabled.\nprivate-test-stderr',
+                };
+                expect(args).toContain(`openssl=${security.version}`);
+                securityInstalled = true;
+                return ok();
+            }
+            return native(executable, args, env);
+        };
+        const { candidates } = await observeNativeUpdates({ platform: 'linux', run });
+        const backend = createMachineSetupNativeBackend({ run: command => run(command.executable, command.args, command.env) });
+        const apply = async (scope: 'all' | 'security') => {
+            const steps = createNativeUpdatesSteps({ scope, candidates: candidates! });
+            const plan = await checkMachineSetupEffectPlan({ basis: { kind: 'updates', machineId: 'guest', scope }, steps: [...steps], backend });
+            return applyMachineSetupEffectPlan({ plan, backend });
+        };
+        const refused = await apply('all');
+        expect(refused).toMatchObject({ status: 'failed', failure: {
+            remedy: expect.stringMatching(/remov.*Hold/i),
+            nativeCommand: { command: 'apt-get', exitCode: 100 },
+        } });
+        expect(JSON.stringify(refused)).not.toContain('private-test');
+        expect(await apply('security')).toMatchObject({ status: 'applied' });
+        expect(securityInstalled).toBe(true);
+    });
+
     it.each(['apt', 'dnf'] as const)('timestamps the completed %s check rather than a later read', async manager => {
         const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000);
         const native = manager === 'apt' ? aptRun([]) : dnf5Run('empty');

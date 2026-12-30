@@ -522,9 +522,19 @@ it.each([1440, 390])('replaces the cold Session prepaint with a single Home fail
     }
 });
 
-it.each(['/', '/settings', '/session/held-session'])(
-    'admits only Session detail prepaint before verification at %s',
-    async pathname => {
+it.each([
+    { pathname: '/' },
+    { pathname: '/settings' },
+    { pathname: '/settings', unfocusedSession: true },
+    { pathname: '/session/held-session' },
+    { pathname: '/session/held-session/file',
+        query: '?path=alpha.txt&source=file&anchor=fileLine&startLine=1#fileLine',
+        details: { details: 'file', path: 'alpha.txt', source: 'file', startLine: '1' }, hash: '#fileLine' },
+    { pathname: '/session/held-session/commit', query: '?sha=abc123',
+        details: { details: 'commit', sha: 'abc123' }, hash: '' },
+])(
+    'restores the opened address through Account verification at $pathname (unfocused Session: $unfocusedSession)',
+    async ({ pathname, query, details, hash, unfocusedSession }) => {
         const { loadAccountSettings, saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
         const { loadAccountProfile, saveAccountProfile } = await import('@/sync/domains/state/accountProfilePersistence');
         const { settingsDefaults } = await import('@/sync/domains/settings/settings');
@@ -551,18 +561,24 @@ it.each(['/', '/settings', '/session/held-session'])(
         const { createWorkspaceState, reduceWorkspaceState } = await import('./workspaceState');
         const isHome = pathname === '/';
         const isSession = pathname.startsWith('/session/');
-        if (isSession) {
+        const href = `${pathname}${query ?? ''}`;
+        const previousSettings = storage.getState().localSettings;
+        if (details) storage.getState().applyLocalSettings({ uiMultiPanePanelsEnabled: true, paneArrangement: 'session' }, { persist: false });
+        if (isSession || unfocusedSession) {
             await prepareSessionDraftPersistenceStorage();
             // Load the Session graph first: on a cold worker its transform alone outlasts the wait for the composer.
             await import('@/components/sessions/shell/SessionDestinationBody');
             await import('@/components/sessions/shell/SessionView');
-        } else if (!isHome) {
+        }
+        if (!isSession && !isHome) {
             await Promise.all([import('@/app/(app)/settings/index'), import('@/app/(app)/settings/_layout')]);
         }
         // ExpoRoot supplies the module context in production. Keep the real
         // destination modules, including the Settings layout wrapping its leaf.
         const routes: Readonly<Record<string, () => Promise<unknown>>> = {
             './(app)/index.tsx': () => import('@/app/(app)/index'),
+            './(app)/session/[id]/file.tsx': () => import('@/app/(app)/session/[id]/file'),
+            './(app)/session/[id]/commit.tsx': () => import('@/app/(app)/session/[id]/commit'),
             './(app)/settings/index.tsx': () => import('@/app/(app)/settings/index'),
             './(app)/settings/_layout.tsx': () => import('@/app/(app)/settings/_layout'),
         };
@@ -610,7 +626,7 @@ it.each(['/', '/settings', '/session/held-session'])(
         const release = createDeferred<void>();
         const previousHref = window.location.href;
         navigation.pathname = pathname;
-        window.history.replaceState(null, '', pathname);
+        window.history.replaceState(null, '', href);
         const account = await restoreServerAccountForTest({
             serverUrl: 'https://held-verification.example.test',
             accountId, credentials, serverIdentityId, retainFailedColdRestore: true,
@@ -624,8 +640,13 @@ it.each(['/', '/settings', '/session/held-session'])(
                     : { kind: 'settings', params: { pageId: '' } };
                 const withAddress = reduceWorkspaceState(homeTab, { type: 'openTab', groupId: homeTab.focusedGroupId,
                     tab: { id: 'saved-address', target: addressed, pinned: true, preview: false } });
-                const layout = isHome ? withAddress : reduceWorkspaceState(withAddress, { type: 'activateTab',
-                    groupId: homeTab.focusedGroupId, tabId: 'saved-home' });
+                const layout = unfocusedSession ? reduceWorkspaceState(reduceWorkspaceState(withAddress, {
+                    type: 'openSplitTab', groupId: homeTab.focusedGroupId, newGroupId: 'session-split',
+                    tab: { id: 'saved-split-session', target: { kind: 'session', params: { id: existingSession.id } }, pinned: true, preview: false },
+                    axis: 'row', placement: 'after', availableSizePx: 1440, minimumFirstSizePx: 320, minimumSecondSizePx: 320,
+                }), { type: 'focusGroup', groupId: homeTab.focusedGroupId })
+                    : isHome ? withAddress : reduceWorkspaceState(withAddress, { type: 'activateTab',
+                        groupId: homeTab.focusedGroupId, tabId: 'saved-home' });
                 workspaceLayoutsState.set(workspaceLayoutScopeKey({ ...scope, windowId: 'main' }), serializeWorkspaceLayout(layout));
             },
             async request(input, init) {
@@ -661,6 +682,7 @@ it.each(['/', '/settings', '/session/held-session'])(
                 {React.createElement('PrepaintProbe', {
                     chrome, inputPending: state?.inputPending, active: state?.active, requestNavigation: () => router.replace('/search'),
                     visibleTabId: tabId, visiblePathname, groupId: state?.state.focusedGroupId,
+                    splitTarget: state?.state.tabs['saved-split-session']?.target,
                 })}
                 {!isHome ? <WorkspaceShell catalog={liveCatalog} /> : null}
             </>;
@@ -684,7 +706,7 @@ it.each(['/', '/settings', '/session/held-session'])(
             </InjectedAuthProvider>);
             let firstPaintTabId: string | undefined;
             let firstPaintPane: ReturnType<typeof screen.findHostByTestId> = null;
-            if (isSession) {
+            if (isSession && !details) {
                 const probe = screen.root.findByType('PrepaintProbe');
                 expect(probe.props.chrome).toMatchObject({ profileId: accountId, displayName: 'Cached name', settings: { tabBarSize: 'large' } });
                 expect(probe.props.inputPending).toBe(true);
@@ -712,7 +734,36 @@ it.each(['/', '/settings', '/session/held-session'])(
                 expect(captureActiveServerAccountScopeLifetime()).toBeNull();
             }
 
-            await act(async () => { release.resolve(); });
+            const history = vi.spyOn(window.history, 'replaceState');
+            try {
+                await act(async () => { release.resolve(); });
+                if (details) {
+                    await vi.waitFor(() => {
+                        expect(screen?.root.findByType('PrepaintProbe').props.inputPending).toBe(false);
+                    });
+                    const probe = screen.root.findByType('PrepaintProbe');
+                    const layoutEvent = { nativeEvent: { layout: { x: 0, y: 0, width: 1440, height: 900 } } };
+                    await act(async () => {
+                        invokeTestInstanceHandler(screen!.findByTestId('split-canvas-host'), 'onLayout', layoutEvent);
+                        invokeTestInstanceHandler(screen!.findByTestId(`split-canvas-content-slot-${probe.props.groupId}`), 'onLayout', layoutEvent);
+                    });
+                    const readFirstSessionAddress = () => history.mock.calls
+                        .map(([, , address]) => typeof address === 'string' ? new URL(address, window.location.origin) : null)
+                        .find(address => address?.pathname === '/session/held-session');
+                    await vi.waitFor(() => expect(readFirstSessionAddress()).toBeDefined(), { timeout: 8000 });
+                    const expectAddress = (address: URL | undefined) => {
+                        expect(address?.searchParams.get('serverId')).toBe(serverIdentityId);
+                        expect(Object.fromEntries(address?.searchParams ?? [])).toMatchObject(details);
+                        expect(address?.hash).toBe(hash);
+                    };
+                    expectAddress(readFirstSessionAddress());
+                    await act(async () => { await vi.dynamicImportSettled(); });
+                    expectAddress(new URL(window.location.href));
+                    return;
+                }
+            } finally {
+                history.mockRestore();
+            }
             await vi.waitFor(() => {
                 expect(captureActiveServerAccountScopeLifetime()?.scope.accountId).toBe(accountId);
                 expect(screen?.root.findByType('PrepaintProbe').props.inputPending).toBe(false);
@@ -726,7 +777,23 @@ it.each(['/', '/settings', '/session/held-session'])(
                 await act(async () => {
                     invokeTestInstanceHandler(screen!.findByTestId('split-canvas-host'), 'onLayout', layoutEvent);
                     invokeTestInstanceHandler(screen!.findByTestId(`split-canvas-content-slot-${probe.props.groupId}`), 'onLayout', layoutEvent);
+                    if (unfocusedSession) {
+                        invokeTestInstanceHandler(screen!.findByTestId('split-canvas-content-slot-session-split'), 'onLayout', layoutEvent);
+                    }
                 });
+            }
+            if (unfocusedSession) {
+                const probe = () => screen!.root.findByType('PrepaintProbe');
+                const pane = screen.findByTestId('workspace-retained-saved-split-session');
+                expect(pane).toBeTruthy();
+                await vi.waitFor(() => expect(probe().props.splitTarget).toEqual({
+                    kind: 'session', params: { id: existingSession.id, serverId: serverIdentityId },
+                }));
+                await vi.waitFor(() => expect(pane.findAll(node => node.props.testID === 'session-composer-input').length).toBeGreaterThan(0),
+                    { timeout: 8000 });
+                expect(probe().props.visibleTabId).toBe('saved-address');
+                expect(probe().props.groupId).toBe('group:1');
+                expect(window.location.search).toBe('');
             }
             await act(async () => { await vi.dynamicImportSettled(); });
             await vi.waitFor(() => {
@@ -757,6 +824,7 @@ it.each(['/', '/settings', '/session/held-session'])(
         } finally {
             release.resolve();
             dimensions.mockRestore();
+            if (details) storage.setState({ localSettings: previousSettings });
             await screen?.unmount();
             await account.dispose();
             navigation.pathname = '/';

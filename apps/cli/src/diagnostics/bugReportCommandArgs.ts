@@ -37,6 +37,12 @@ export type ParsedBugReportArgs = {
 };
 
 
+/** An issue number as a person types it or as the issue list shows it (`#55`); null for anything else. */
+export function parseBugReportIssueNumber(value: string): number | null {
+  const number = Number(value.trim().replace(/^#/, ''));
+  return Number.isInteger(number) && number > 0 ? number : null;
+}
+
 export function parseBugReportArgs(args: string[]): ParsedBugReportArgs {
   const parsed: ParsedBugReportArgs = {
     sessionId: '',
@@ -173,8 +179,8 @@ export function parseBugReportArgs(args: string[]): ParsedBugReportArgs {
     if (arg === '--existing-issue-number') {
       let value = '';
       [value, index] = readValue(index, arg);
-      const parsedNumber = Number(value);
-      if (!Number.isFinite(parsedNumber) || !Number.isInteger(parsedNumber) || parsedNumber <= 0) {
+      const parsedNumber = parseBugReportIssueNumber(value);
+      if (parsedNumber === null) {
         throw new Error(`Invalid --existing-issue-number value: ${value}`);
       }
       parsed.existingIssueNumber = parsedNumber;

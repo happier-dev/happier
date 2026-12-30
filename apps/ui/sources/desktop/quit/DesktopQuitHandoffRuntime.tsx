@@ -5,9 +5,11 @@ import { refreshLocalDaemonStatus, type DesktopServiceAutostartMode, type LocalD
 import { getDefaultSystemTaskRunner, waitForSystemTaskResult } from '@/components/systemTasks';
 import { buildLocalDaemonServiceSystemTaskSpec } from '@/components/systemTasks/specs/localControl/buildLocalDaemonServiceSystemTaskSpec';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
+import { discardCapture } from '@/desktop/capture/nativeCapture';
 import { Modal } from '@/modal';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
 import { getStorage } from '@/sync/domains/state/storageStore';
+import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { desktopHostKind, invokeDesktopHost, isDesktopHost, listenDesktopHostEvent } from '@/utils/platform/desktopHost';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -28,16 +30,51 @@ function readQuitHandoff(payload: unknown): Readonly<{
     intent: DesktopQuitIntent;
     serviceAutostart: DesktopServiceAutostartMode | null;
     menuBarSupported: boolean;
+    recordingFailure: boolean;
+    recordingRef: string | null;
+    recordingCanRetry: boolean;
 }> {
     const record = payload && typeof payload === 'object'
-        ? payload as { stopServices?: unknown; serviceAutostart?: unknown; menuBarSupported?: unknown }
+        ? payload as Record<string, unknown>
         : {};
     return {
+        recordingFailure: typeof record.recordingFailure === 'string',
+        recordingRef: typeof record.recordingRef === 'string' ? record.recordingRef : null,
+        recordingCanRetry: record.recordingCanRetry === true,
         intent: record.stopServices === true ? 'stopServices' : 'quit',
         // A host without menu-bar mode says so; it then exits where Tauri would stay in the menu bar.
         menuBarSupported: record.menuBarSupported !== false,
         serviceAutostart: record.serviceAutostart === 'at-login' || record.serviceAutostart === 'on-demand' ? record.serviceAutostart : null,
     };
+}
+
+type RecordingQuitOutcome = 'recordingQuit' | 'recordingRetry' | 'recordingDiscard';
+
+async function recoverRecordingBeforeQuit(
+    captureRef: string | null,
+    canRetry: boolean,
+): Promise<RecordingQuitOutcome | null> {
+    let choice: RecordingQuitOutcome | null = null;
+    const buttons: NonNullable<Parameters<typeof Modal.alertAsync>[2]> = [
+        { text: t('settingsDesktop.tray.quit'), onPress: () => { choice = 'recordingQuit'; } },
+    ];
+    if (canRetry) buttons.push({ text: t('screenCapture.failed.tryAgain'), onPress: () => { choice = 'recordingRetry'; } });
+    if (captureRef) buttons.push({
+        text: t('screenCapture.window.discard'),
+        style: 'destructive',
+        onPress: () => { choice = 'recordingDiscard'; },
+    });
+    await invokeDesktopHost('desktop_show_main_window');
+    await Modal.alertAsync(t('screenCapture.recording.failedTitle'), t('screenCapture.recording.failedReason'), buttons);
+    if (choice === 'recordingDiscard' && captureRef) {
+        try {
+            await discardCapture(captureRef);
+        } catch {
+            await Modal.alertAsync(t('screenCapture.recent.operationFailed'));
+            return null;
+        }
+    }
+    return choice;
 }
 
 /** Cancelling or dismissing keeps the services: only an answer given on purpose ends someone's work. */
@@ -155,63 +192,79 @@ function TauriDesktopQuitHandoffRuntime(): null {
     React.useEffect(() => {
         let disposed = false;
         let unlisten: (() => void) | null = null;
+        let recoveringRecording = false;
+        const handleHandoff = async (payload: unknown) => {
+            if (disposed) return;
+            const handoff = readQuitHandoff(payload);
+            if (handoff.recordingFailure) {
+                // Both listener registration and the live event can deliver the pending failure.
+                if (recoveringRecording) return;
+                recoveringRecording = true;
+                let outcome: RecordingQuitOutcome | null;
+                try {
+                    outcome = await recoverRecordingBeforeQuit(handoff.recordingRef, handoff.recordingCanRetry);
+                } finally {
+                    recoveringRecording = false;
+                }
+                if (outcome && !disposed) await invokeDesktopHost('desktop_finish_shutdown', { outcome });
+                return;
+            }
+            let keepInMenuBar = false;
+            try {
+                const status = readLocalDaemonSharedState<LocalDaemonStatusData>(runner).status;
+                // The one login-start setting governs the quit (A13-02), never one scoped service's mode.
+                const serviceAutostart = status ? status.serviceAutostart ?? null : handoff.serviceAutostart;
+                const storage = getStorage().getState();
+                const activeServer = getActiveServerSnapshot();
+                const view = {
+                    status,
+                    activeServerId: activeServer.serverId,
+                    sessionListCoverage: sync?.readOrdinarySessionListCoverage(),
+                    appAccountId: storage.profile?.id?.trim() || null,
+                    activeRelayUrl: activeServer.serverUrl,
+                    activeLocalRelayUrl: activeServer.activeLocalRelayUrl ?? null,
+                };
+                const { noManagedServicesRunning, visibleSessionCount } = readManagedServiceQuitImpact(view);
+                const decision = resolveDesktopQuitDecision({
+                    intent: handoff.intent,
+                    serviceAutostart,
+                    noManagedServicesRunning,
+                    activeLocalSessionCount: visibleSessionCount ?? 0,
+                    canSeeDaemonSessions: visibleSessionCount !== null,
+                });
+                if (decision === 'leaveRunning') return;
+                // When services outlive this quit and start at login, the tray does too (C8 a).
+                keepInMenuBar = handoff.menuBarSupported && serviceAutostart === 'at-login';
+                if (decision === 'keepInMenuBar') return;
+                if (decision === 'ask' || decision === 'askUnknown') {
+                    // A tray Quit leaves the window hidden; ask where the person can see it.
+                    await invokeDesktopHost('desktop_show_main_window');
+                    if (!await confirmStopDespiteSessions(decision === 'ask' ? 'running' : 'unknown')) return;
+                }
+                const failure = await stopAppManagedServices(runner);
+                // A stop that failed keeps the app with the services it could not stop: in the
+                // menu bar, or — on a host without one — in its window (N-9).
+                keepInMenuBar = failure !== null;
+                if (failure !== null) await reportServicesStillRunning(failure);
+            } catch (error) {
+                // Keep the established handoff outcome if presenting the question or failure breaks.
+                console.error('[DesktopQuitHandoff] quit handoff failed', error);
+            } finally {
+                void (keepInMenuBar
+                    ? invokeDesktopHost('desktop_finish_shutdown', { outcome: 'menuBar' })
+                    : invokeDesktopHost('desktop_finish_shutdown')).catch((error) => {
+                    console.warn('[DesktopQuitHandoff] could not answer native quit', error);
+                });
+            }
+        };
         const publishListening = (listening: boolean) => {
             if (desktopHostKind() !== 'tauri') return;
-            fireAndForget(invokeDesktopHost('desktop_read_shutdown_state', { listening }), {
-                tag: 'DesktopQuitHandoff.setListening',
-            });
+            fireAndForget(invokeDesktopHost('desktop_read_shutdown_state', { listening }).then(async (pending) => {
+                if (listening && pending) await handleHandoff(pending);
+            }), { tag: 'DesktopQuitHandoff.setListening' });
         };
         void listenDesktopHostEvent<unknown>(DESKTOP_APP_EXIT_REQUESTED_EVENT, (payload) => {
-            void (async () => {
-                let keepInMenuBar = false;
-                try {
-                    const status = readLocalDaemonSharedState<LocalDaemonStatusData>(runner).status;
-                    const handoff = readQuitHandoff(payload);
-                    // The one login-start setting governs the quit (A13-02), never one scoped service's mode.
-                    const serviceAutostart = status ? status.serviceAutostart ?? null : handoff.serviceAutostart;
-                    const storage = getStorage().getState();
-                    const activeServer = getActiveServerSnapshot();
-                    const view = {
-                        status,
-                        isDataReady: storage.isDataReady,
-                        appAccountId: storage.profile?.id?.trim() || null,
-                        activeRelayUrl: activeServer.serverUrl,
-                        activeLocalRelayUrl: activeServer.activeLocalRelayUrl ?? null,
-                        sessions: storage.sessions ?? null,
-                    };
-                    const { noManagedServicesRunning, visibleSessionCount } = readManagedServiceQuitImpact(view);
-                    const decision = resolveDesktopQuitDecision({
-                        intent: handoff.intent,
-                        serviceAutostart,
-                        noManagedServicesRunning,
-                        activeLocalSessionCount: visibleSessionCount ?? 0,
-                        canSeeDaemonSessions: visibleSessionCount !== null,
-                    });
-                    if (decision === 'leaveRunning') return;
-                    // When services outlive this quit and start at login, the tray does too (C8 a).
-                    keepInMenuBar = handoff.menuBarSupported && serviceAutostart === 'at-login';
-                    if (decision === 'keepInMenuBar') return;
-                    if (decision === 'ask' || decision === 'askUnknown') {
-                        // A tray Quit leaves the window hidden; ask where the person can see it.
-                        await invokeDesktopHost('desktop_show_main_window');
-                        if (!await confirmStopDespiteSessions(decision === 'ask' ? 'running' : 'unknown')) return;
-                    }
-                    const failure = await stopAppManagedServices(runner);
-                    // A stop that failed keeps the app with the services it could not stop: in the
-                    // menu bar, or — on a host without one — in its window (N-9).
-                    keepInMenuBar = failure !== null;
-                    if (failure !== null) await reportServicesStillRunning(failure);
-                } catch (error) {
-                    // Keep the established handoff outcome if presenting the question or failure breaks.
-                    console.error('[DesktopQuitHandoff] quit handoff failed', error);
-                } finally {
-                    void (keepInMenuBar
-                        ? invokeDesktopHost('desktop_finish_shutdown', { outcome: 'menuBar' })
-                        : invokeDesktopHost('desktop_finish_shutdown')).catch((error) => {
-                        console.warn('[DesktopQuitHandoff] could not answer native quit', error);
-                    });
-                }
-            })();
+            fireAndForget(handleHandoff(payload), { tag: 'DesktopQuitHandoff.handleHandoff' });
         }).then((stop) => {
             if (disposed) {
                 stop();

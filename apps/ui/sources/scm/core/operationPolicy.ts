@@ -141,7 +141,8 @@ export function evaluateScmOperationPreflight(input: {
                 requireActiveHead: policy.changeSetModel === 'working-copy',
                 blockPushOnConflicts: true,
                 blockPushWhenBehind: policy.changeSetModel === 'index' && input.remotePolicy?.pushMode !== 'force_with_lease',
-                requireCleanPull: true,
+                // Policy-aware backends own the dirty-worktree refusal and recovery choices.
+                requireCleanPull: snapshot.capabilities?.writeRemotePolicies !== true,
             },
         });
         if (!remotePolicyResult.ok) {

@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from 'vitest';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { markRpcRequestDisposition } from '@happier-dev/sync-client';
-import { act, renderHook, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
 
 import { useFoundMachineScans, type FoundMachineScanOutcome } from './useFoundMachineScans';
 
@@ -19,6 +19,29 @@ async function scanOnce(scanOne: () => Promise<FoundMachineScanOutcome>) {
     await hook.unmount();
   }
 }
+
+it.each(['skill', 'mcp_server'] as const)('settles one %s retry per machine while different machines scan independently', async kind => {
+  const held = createDeferred<FoundMachineScanOutcome>();
+  const started: string[] = [];
+  const hook = await renderHook(() => useFoundMachineScans(kind, ['m1', 'm2'], async machineId => {
+    started.push(machineId);
+    if (machineId !== 'm1') return 'failed';
+    return started.filter(id => id === 'm1').length === 1 ? held.promise : 'failed';
+  }));
+  let first!: Promise<void>;
+  await act(async () => {
+    first = hook.getCurrent().scan('m1');
+    void hook.getCurrent().scan('m1');
+    await hook.getCurrent().scan('m2');
+  });
+  expect(hook.getCurrent().scans).toMatchObject([
+    { machineId: 'm1', scanning: true, failure: null },
+    { machineId: 'm2', scanning: false, failure: 'failed' },
+  ]);
+  expect(started).toEqual(['m1', 'm2']);
+  await act(async () => { held.resolve(null); await first; });
+  expect(hook.getCurrent().scans[0]).toMatchObject({ scanning: false, failure: null });
+});
 
 it('keeps the typed cause of a thrown RPC failure, the same code the Action refusal path carries', async () => {
   const unavailable = await scanOnce(async () => { throw Object.assign(new Error('transport down'), { rpcErrorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE }); });

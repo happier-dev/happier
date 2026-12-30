@@ -2,7 +2,10 @@ import type { ComposerTransactionResultV1 } from '@happier-dev/protocol/plugins/
 import type { ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachineTarget';
 import { admitComposerDraftItems, type AdmittedComposerDraftItems, type ComposerDraftAppendItem } from './admitComposerDraftItems';
 import { projectAttachmentDraftToAgentInputRowItem } from '../attachments/attachmentDraftPresentation';
-import { getAttachmentDraftsSnapshotForKey, loadAttachmentDraftsForKey, retainAttachmentDraftsForKey, writeAttachmentDraftsForKey } from '../attachments/attachmentDraftMemoryStore';
+import {
+    appendDurableAttachmentDraftsForKey, getAttachmentDraftsSnapshotForKey, loadAttachmentDraftsForKey,
+    retainAttachmentDraftsForKey, settleAttachmentDraftsForKey, writeAttachmentDraftsForKey,
+} from '../attachments/attachmentDraftMemoryStore';
 import { resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey } from '../attachments/sessionAttachmentDraftStore';
 import { insertComposerAttachmentReferences } from '../presentation/sessionComposerPresentationTargets';
 import { readAgentInputImageNumbers } from '../agentInput/agentInputContracts';
@@ -32,13 +35,21 @@ export type SessionDraftAppendResult = Exclude<ComposerTransactionResultV1, { st
 export async function appendToSessionDraft(input: SessionDraftAppendInput): Promise<SessionDraftAppendResult> {
     const admission = admitComposerDraftItems(input);
     if (admission.status !== 'admitted') return admission;
-    return appendAdmittedToSessionDraft(input, admission);
+    return appendComposerDraft(input, admission, 'stage');
 }
 
-/** Source adapters that retain an admitted occurrence use the same draft mutation and custody. */
-export async function appendAdmittedToSessionDraft(input: Pick<SessionDraftAppendInput, 'sessionBinding' | 'discussionSource'> & {
+type ComposerDraftAppendTarget = Pick<SessionDraftAppendInput, 'sessionBinding' | 'discussionSource'> & {
     sessionTarget: Pick<ExactSessionMachineTargetIdentity, 'serverId' | 'accountId' | 'sessionId'>;
-}, admission: AdmittedComposerDraftItems): Promise<SessionDraftAppendResult> {
+};
+
+/** An admitted handoff settles its media before publishing the document that refers to it. */
+export function appendAdmittedToSessionDraft(input: ComposerDraftAppendTarget, admission: AdmittedComposerDraftItems): Promise<SessionDraftAppendResult> {
+    return appendComposerDraft(input, admission, 'settle');
+}
+
+async function appendComposerDraft(
+    input: ComposerDraftAppendTarget, admission: AdmittedComposerDraftItems, delivery: 'stage' | 'settle',
+): Promise<SessionDraftAppendResult> {
     // Authorize the newly needed local byte read before binding a draft key.
     if (admission.drafts.length > 0) {
         const scope = input.sessionBinding ? input.sessionBinding.scope : getActiveServerAccountScope();
@@ -48,20 +59,31 @@ export async function appendAdmittedToSessionDraft(input: Pick<SessionDraftAppen
     }
     const key = admission.drafts.length > 0 ? sessionAttachmentDraftKey(resolveSessionAttachmentDraftScope(input.sessionTarget)) : null;
     const release = key ? retainAttachmentDraftsForKey(key) : undefined;
+    let published = false;
     try {
-        if (key) await loadAttachmentDraftsForKey(key);
+        if (key) {
+            if (delivery === 'settle') await appendDurableAttachmentDraftsForKey(key, admission.drafts);
+            else await loadAttachmentDraftsForKey(key);
+        }
         const result = insertComposerAttachmentReferences({ ref: { kind: 'session', sessionId: input.sessionTarget.sessionId },
             scope: input.sessionTarget, items: admission.items, placement: 'appendParagraph', sessionBinding: input.sessionBinding,
             discussionSource: input.discussionSource });
         if (result.status !== 'applied') return result;
+        published = true;
         if (!key) return { ...result, attachmentIds: [], imageNumbers: [] };
-        const drafts = [...getAttachmentDraftsSnapshotForKey(key), ...admission.drafts];
-        writeAttachmentDraftsForKey(key, drafts);
+        let drafts = getAttachmentDraftsSnapshotForKey(key);
+        if (delivery === 'stage') {
+            drafts = [...drafts, ...admission.drafts];
+            writeAttachmentDraftsForKey(key, drafts);
+        }
         const imageNumbers = readAgentInputImageNumbers(drafts.map(projectAttachmentDraftToAgentInputRowItem));
         return { ...result, attachmentIds: admission.drafts.map(draft => draft.id),
             imageNumbers: admission.drafts.flatMap(draft => {
                 const number = imageNumbers.get(draft.id);
                 return number === undefined ? [] : [number];
             }) };
-    } finally { release?.(); }
+    } finally {
+        if (key && delivery === 'settle' && !published) settleAttachmentDraftsForKey(key, admission.drafts);
+        release?.();
+    }
 }

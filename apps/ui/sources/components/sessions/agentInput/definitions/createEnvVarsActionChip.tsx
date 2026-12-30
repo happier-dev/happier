@@ -17,10 +17,12 @@ export function createEnvVarsActionChip(params: Readonly<{
     countTextStyle: any;
     onPress: () => void;
 }>): React.ReactNode {
+    const label = t('agentInput.envVars.title');
     return (
         <AgentInputRailChip
             ref={params.anchorRef}
             testID="agent-input-env-vars-chip"
+            accessibilityLabel={params.showLabel ? undefined : label}
             key="envVars"
             onPress={params.onPress}
             style={params.chipStyle}
@@ -28,7 +30,7 @@ export function createEnvVarsActionChip(params: Readonly<{
             <Icon name="list" size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={params.tint} style={AGENT_INPUT_CHIP_ICON_STYLE} />
             {params.showLabel ? (
                 <AgentInputChipLabel
-                    label={t('agentInput.envVars.title')}
+                    label={label}
                     count={params.count}
                     textStyle={params.textStyle}
                     countTextStyle={params.countTextStyle}

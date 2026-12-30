@@ -39,8 +39,8 @@ const NATIVE_SCOPE_ORDER: readonly SessionRollbackMode[] = [
   'workspace_only',
 ];
 
-function restoresWorkspace(mode: SessionRollbackMode): boolean {
-  return mode !== 'conversation_only';
+export function hasNativeWorkspaceRewindScope(modes: readonly SessionRollbackMode[] | null | undefined): boolean {
+  return NATIVE_SCOPE_ORDER.some((mode) => mode !== 'conversation_only' && modes?.includes(mode));
 }
 
 /** Whether a choice removes the selected turn and what followed it from the conversation. */
@@ -69,7 +69,7 @@ export function resolveRewindScopePlan(
   const modes = NATIVE_SCOPE_ORDER.filter(
     (mode) => input.rollbackModes?.includes(mode) === true,
   );
-  if (modes.some(restoresWorkspace)) {
+  if (hasNativeWorkspaceRewindScope(input.rollbackModes)) {
     return {
       kind: 'choose',
       choices: modes.map((mode) => ({

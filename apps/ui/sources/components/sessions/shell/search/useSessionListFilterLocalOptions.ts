@@ -5,7 +5,9 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/resolveBundledAgentIdFromContributionIdentity';
 import { buildSessionFolderSelectionListOption } from '@/components/sessions/organization/sessionFolderSelectionOptions';
-import { useSessionListRowsByServerId } from '@/sync/domains/state/storage';
+import { useSessionListRowsByServerId, useStorage } from '@/sync/domains/state/storage';
+import { isSessionListHomeOpening } from '@/sync/domains/session/listing/sessionListHomeObservation';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { projectSessionFolderPickerRows, projectSessionOrganizationSections } from '@/sync/domains/session/organization/sections';
 import { readSessionSectionChoiceLabels } from '@/sync/domains/session/organization/useSessionSectionChoiceLabels';
 import { useSessionListAgentTargetDemand } from '@/sync/domains/session/listing/useSessionListAgentTargetDemand';
@@ -57,24 +59,33 @@ export function buildSessionListFilterSectionOptions(homes: readonly SessionList
 }
 
 const EMPTY_ORGANIZATION_PROJECTIONS = Object.freeze({});
+const NO_HOMES: readonly string[] = Object.freeze([]);
 
 /** Agent choices demand current private target facts only while their value picker is open. */
 export function useSessionListFilterLocalOptions(homes: readonly SessionListFilterHomeOption[], openedFieldId: string | null,
     prepareSectionOptions: boolean, folderTree = false,
     organization: Readonly<Record<string, SessionOrganizationProjection>> = EMPTY_ORGANIZATION_PROJECTIONS): Readonly<{
     agents: readonly SessionListFilterAgentOption[];
-    /** No Agent choice has been read yet: the menu offers the property, and opening it reads them. */
+    /** Agent values are awaiting demand or the open picker is waiting for its Homes. */
     agentsLoading: boolean;
     sections: readonly SessionListFilterSectionOption[];
 }> {
-    const rowServerIds = React.useMemo(() => openedFieldId === 'agents' ? homes.map(home => home.serverId) : [], [homes, openedFieldId]);
-    useSessionListAgentTargetDemand(rowServerIds, openedFieldId === 'agents');
+    const agentsOpen = openedFieldId === 'agents';
+    const rowServerIds = React.useMemo(() => agentsOpen ? homes.map(home => home.serverId) : NO_HOMES, [homes, agentsOpen]);
+    useSessionListAgentTargetDemand(rowServerIds, agentsOpen);
     const agentKeys = useSessionListRowsByServerId(rowServerIds, selectAgentTargets);
+    const homesAwaitingOptions = agentKeys.length === 0 ? rowServerIds : NO_HOMES;
+    const openingScope = React.useMemo(() => {
+        const keys = resolveSessionListHomeSubscriptionKeys(homesAwaitingOptions);
+        return { concurrentSessionListCacheByServerId: keys, sessionListRowsByServerId: keys };
+    }, [homesAwaitingOptions]);
+    const homesOpening = useStorage(state => homesAwaitingOptions.some(serverId => isSessionListHomeOpening(state, serverId)), openingScope);
+    const agentsLoading = agentsOpen ? homesOpening : homes.length > 0;
     const sectionOrganization = openedFieldId === 'sections' || prepareSectionOptions ? organization : null;
     return React.useMemo(() => {
         const agents = agentKeys.map(key => ({ agentTargetKey: key, label: readSessionListFilterAgentLabel(key) }));
         const sections = sectionOrganization ? buildSessionListFilterSectionOptions(homes, sectionOrganization, folderTree) : [];
         return { agents: agents.sort((left, right) => left.label.localeCompare(right.label)),
-            agentsLoading: homes.length > 0 && agentKeys.length === 0, sections };
-    }, [agentKeys, homes, sectionOrganization, folderTree]);
+            agentsLoading, sections };
+    }, [agentKeys, agentsLoading, homes, sectionOrganization, folderTree]);
 }

@@ -37,9 +37,13 @@ export function useAgentInputActionMenuSubmenu(
   const rowElementsRef = React.useRef(rowElementsMap);
   const openRowIdRef = React.useRef<string | null>(null);
   const [openRowTitle, setOpenRowTitle] = React.useState<string | undefined>(undefined);
+  const activeRowId = params.submenuOpen ? openRowIdRef.current : null;
+  const hoverEnabled = params.menuOpen && !params.actions.some(action =>
+    action.id === activeRowId && action.openOnHover === false,
+  );
   const hover = useSubmenuHoverIntent({
-    activeItemId: params.submenuOpen ? openRowIdRef.current : null,
-    enabled: params.menuOpen,
+    activeItemId: hoverEnabled ? activeRowId : null,
+    enabled: hoverEnabled,
     closeSubmenu: params.returnToMenu,
   });
 
@@ -63,8 +67,8 @@ export function useAgentInputActionMenuSubmenu(
             else rowElementsRef.current.delete(action.id);
           },
           ...(action.onPress ? { onPress: activate } : {}),
-          onHover: () =>
-            hover.hoverItem(action.id, opensPicker ? activate : null),
+          onHover: hoverEnabled ? () =>
+            hover.hoverItem(action.id, opensPicker && action.openOnHover !== false ? activate : null) : undefined,
           ...(opensPicker
             ? {
                 onKeyDown: (event: unknown) => {
@@ -84,7 +88,7 @@ export function useAgentInputActionMenuSubmenu(
             : {}),
         };
       }),
-    [hover, params.actions, rowAnchorRef],
+    [hover, hoverEnabled, params.actions, rowAnchorRef],
   );
 
   const pressActions = React.useMemo(

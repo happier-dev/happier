@@ -65,6 +65,11 @@ export const TriageEntryRefV1Schema: ProtocolComposableSchema<TriageEntryRefV1> 
 );
 export const TriageEntryRefV1JsonSchema: PluginJsonSchemaV2 = /* @__PURE__ */ (() => TriageEntryRefV1Schema.jsonSchema)();
 
+export function sameTriageEntryReference(left: TriageEntryRefV1, right: TriageEntryRefV1): boolean {
+  return left.source.pluginId === right.source.pluginId && left.source.localId === right.source.localId
+    && left.kindId === right.kindId && left.collisionScope === right.collisionScope && left.entryId === right.entryId;
+}
+
 /** Personal aliases use the authenticated viewer; explicit owners remain stable across viewers. */
 export const INTERNAL_TASK_SOURCE_V1 = Object.freeze({ pluginId: 'happier.triage', localId: 'internal' });
 export function internalTaskLocalRefV1(taskId: string, ownerAccountId?: string): Omit<TriageEntryRefV1, 'source'> {

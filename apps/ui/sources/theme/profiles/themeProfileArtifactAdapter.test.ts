@@ -1,6 +1,7 @@
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { createStore } from 'zustand/vanilla';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { ThemeActionOutputSchemas } from '@happier-dev/protocol/actions/themeActionFamily';
 import { THEME_ACTION_IDS } from '@happier-dev/protocol/actions/themeActionIdsV1';
 import { mergeThemeProfileDocumentEdit, parseThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -80,6 +81,39 @@ describe('captured theme Artifact adapter', () => {
         expect(result).toMatchObject({ ok: true, result: { entry: { reference: ref }, document: { profile: { id: first } } } });
         expect(home.requests.slice(agentReadsBefore).filter(request => request.path.startsWith('/v1/artifacts')))
             .toMatchObject([{ method: 'GET', path: `/v1/artifacts/${first}` }]);
+        // A save names the theme it changes, also on a client that has not opened it. (An agent's save of CSS asks first.)
+        store.setState({ ...createArtifactsDomain({ set: store.setState, get: store.getState }) }, true);
+        const saveReads = home.requests.length;
+        const missing = '66666666-6666-4666-8666-666666666666';
+        expect(await agent.execute(THEME_ACTION_IDS.save, { ref: { kind: 'artifact', id: missing }, document: document(missing) },
+            { surface: 'ui' })).toMatchObject({ ok: false, errorCode: 'theme_not_found' });
+        expect(home.boundary.read(missing)).toBeNull();
+        if (!result.ok) throw new Error('Expected the opened theme');
+        const opened = ThemeActionOutputSchemas[THEME_ACTION_IDS.get].parse(result.result);
+        if (!opened.document) throw new Error('Expected the opened document');
+        const originalDocument = document(first);
+        const otherClient = createActionExecutor({ themeAction: createThemeActionExecute({
+            withLibrary: operation => operation(library(adapter())),
+            readSelection: () => ({ light: null, dark: null }), clientId: () => 'other-client',
+        }) });
+        expect(await otherClient.execute(THEME_ACTION_IDS.save, { ref,
+            document: mergeThemeProfileDocumentEdit(originalDocument, { name: 'Changed name' }),
+        }, { surface: 'ui' })).toMatchObject({ ok: true, result: { entry: { reference: ref, name: 'Changed name' } } });
+
+        expect(await agent.execute(THEME_ACTION_IDS.save, { ref, expectedRevision: opened.revision,
+            document: mergeThemeProfileDocumentEdit(opened.document, { css: '.surface { color: green; }' }),
+        }, { surface: 'ui' })).toMatchObject({ ok: false, errorCode: 'version_mismatch' });
+        expect(JSON.parse(home.boundary.readPlainBody(first)!)).toMatchObject({ name: 'Changed name', css: originalDocument.profile.css });
+
+        const reopened = await agent.execute(THEME_ACTION_IDS.get, { ref, include: ['document'] },
+            { surface: 'agent', authority: 'account_automation' });
+        if (!reopened.ok) throw new Error('Expected the latest theme');
+        const latest = ThemeActionOutputSchemas[THEME_ACTION_IDS.get].parse(reopened.result);
+        if (!latest.document || !latest.revision) throw new Error('Expected a versioned theme document');
+        expect(await agent.execute(THEME_ACTION_IDS.save, { ref, expectedRevision: latest.revision,
+            document: mergeThemeProfileDocumentEdit(latest.document, { name: first }),
+        }, { surface: 'ui' })).toMatchObject({ ok: true, result: { entry: { reference: ref, name: first } } });
+        expect(home.requests.slice(saveReads).some(request => request.method === 'POST' && request.path === '/v1/artifacts')).toBe(false);
         store.setState({ ...createArtifactsDomain({ set: store.setState, get: store.getState }) }, true);
 
         const fresh = adapter();

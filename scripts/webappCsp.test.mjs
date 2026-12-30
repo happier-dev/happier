@@ -41,6 +41,9 @@ test('webapp HTML enforces page script hashes and supports startup and manual fo
     await writeFile(join(htmlDir, 'embed', 'page.html'), `<!doctype html><head><script>${rawScript}</script></head><body>csp-route</body>`);
     const wrapper = '<!doctype html><head></head><body><script>window.guest = true;</script>sandbox-wrapper</body>';
     await writeFile(join(htmlDir, 'mcp-app-sandbox.html'), wrapper);
+    const launchPath = '/document-editor-start.html';
+    const launchHtml = await readFile(new URL('../apps/ui/public/document-editor-start.html', import.meta.url), 'utf8');
+    await writeFile(join(htmlDir, launchPath.slice(1)), launchHtml);
     await mkdir(join(htmlDir, 'assets'));
     const requireUi = createRequire(new URL('../apps/ui/package.json', import.meta.url));
     const { build } = requireUi('esbuild');
@@ -70,11 +73,12 @@ test('webapp HTML enforces page script hashes and supports startup and manual fo
     await writeFile(join(htmlDir, 'assets', 'ja.web.locale.bundle'), localeModule);
     await precompressUiWebAssets({ dir: join(htmlDir, 'assets'), encodings: ['gzip'] });
     execFileSync(process.execPath, ['--conditions=happier-source', '--import', fileURLToPath(new URL('../packages/cli-common/registerSourceRuntime.mjs', import.meta.url)),
-      fileURLToPath(new URL('../apps/ui/scripts/writeWebAppCsp.mjs', import.meta.url)), htmlDir, join(dir, 'happier-csp.conf')]);
+      fileURLToPath(new URL('../apps/ui/scripts/writeWebAppCsp.mjs', import.meta.url)), htmlDir, join(dir, 'happier-csp.conf'), join(dir, 'happier-standalone.conf')]);
     const image = process.env.HAPPIER_CSP_NGINX_TEST_IMAGE ?? 'nginxinc/nginx-unprivileged:alpine';
     container = execFileSync('docker', ['run', '--detach', '--pull=never', '--publish', '127.0.0.1::8080',
       '--mount', `type=bind,src=${join(dir, 'default.conf')},dst=/etc/nginx/conf.d/default.conf,readonly`,
       '--mount', `type=bind,src=${join(dir, 'happier-csp.conf')},dst=/etc/nginx/conf.d/happier-csp.conf,readonly`,
+      '--mount', `type=bind,src=${join(dir, 'happier-standalone.conf')},dst=/etc/nginx/happier-standalone.conf,readonly`,
       '--mount', `type=bind,src=${htmlDir},dst=/usr/share/nginx/html,readonly`,
       '--mount', `type=bind,src=${runtimeConfigPath},dst=/tmp/happier-runtime-config.js,readonly`,
       '--entrypoint', 'nginx', image, '-g', 'daemon off;'], { encoding: 'utf8' }).trim();
@@ -166,6 +170,108 @@ test('webapp HTML enforces page script hashes and supports startup and manual fo
     const missing = await fetch(`http://${port}/mcp-app-sandbox.html`, { redirect: 'manual' });
     assert.equal(missing.status, 404);
     assert.doesNotMatch(await missing.text(), /csp-route/);
+
+    const appOrigin = `http://${port}`;
+    const editorOrigin = 'https://editor.example.test';
+    const launchDocument = await fetch(appOrigin + launchPath);
+    assert.equal(launchDocument.status, 200);
+    assert.equal(await launchDocument.text(), launchHtml);
+    assert.equal(launchDocument.headers.get('content-security-policy-report-only'), null);
+    const launchHash = createHash('sha256').update(launchHtml.match(/<script>([\s\S]*?)<\/script>/u)[1]).digest('base64');
+    assert.equal(launchDocument.headers.get('content-security-policy'),
+      `default-src 'none'; script-src 'sha256-${launchHash}'; form-action https:; frame-ancestors 'self'; base-uri 'none'`);
+
+    const submissions = [];
+    await page.route(editorOrigin + '/**', async route => {
+      const request = route.request();
+      if (request.method() === 'POST') {
+        submissions.push({
+          url: request.url(),
+          referrer: request.headers().referer,
+          form: Object.fromEntries(new URLSearchParams(request.postData())),
+        });
+      }
+      await route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html><title>Editor</title><script>
+          parent.postMessage({ type: 'fixture-editor-loaded' }, ${JSON.stringify(appOrigin)});
+        </script>`,
+      });
+    });
+    const mount = (path, expectedOrigin) => page.evaluate(async ({ path, expectedOrigin }) => {
+      const frame = document.createElement('iframe');
+      frame.id = 'launch';
+      frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
+      frame.referrerPolicy = 'no-referrer';
+      frame.src = path;
+      const mounted = expectedOrigin
+        ? new Promise(resolve => {
+          const onReady = event => {
+            if (event.source !== frame.contentWindow || event.origin !== location.origin
+              || event.data?.type !== 'happier.document-editor.ready') return;
+            window.removeEventListener('message', onReady);
+            resolve();
+          };
+          window.addEventListener('message', onReady);
+          window.addEventListener('message', event => {
+            if (event.source !== frame.contentWindow) return;
+            if (event.origin === expectedOrigin && event.data?.type === 'fixture-editor-loaded') document.body.dataset.editor = 'loaded';
+            if (event.origin === location.origin && event.data?.type === 'happier.document-editor.returned') document.body.dataset.editor = 'returned';
+          });
+        })
+        : new Promise(resolve => { frame.onload = resolve; });
+      document.body.append(frame);
+      await mounted;
+    }, { path, expectedOrigin });
+    const payload = {
+      type: 'happier.document-editor.launch',
+      launch: {
+        editorUrl: editorOrigin + '/editor?document=example',
+        form: { access_token: 'fixture +&=%', access_token_ttl: '1893456000000' },
+      },
+    };
+    const startUrl = launchPath + '?editorUrl=' + encodeURIComponent(editorOrigin + '/unexpected');
+    await mount(startUrl, editorOrigin);
+    const launcher = page.frames().find(frame => frame.url().startsWith(appOrigin + launchPath));
+    const standby = editorOrigin + '/unexpected';
+    // Exercise source and origin independently. The CSP separately prevents
+    // a foreign parent from getting a runnable document in the first place.
+    await launcher.evaluate(({ payload, standby, editorOrigin }) => {
+      const invalid = { ...payload, launch: { ...payload.launch, editorUrl: standby } };
+      window.postMessage(invalid, location.origin);
+      window.dispatchEvent(new MessageEvent('message', { source: parent, origin: editorOrigin, data: invalid }));
+    }, { payload, standby, editorOrigin });
+    await page.evaluate(({ payload, standby }) => {
+      const launch = document.querySelector('#launch').contentWindow;
+      const send = data => launch.postMessage(data, location.origin);
+      const invalid = { ...payload.launch, editorUrl: standby };
+      send({ ...payload, launch: { ...invalid, form: { ...invalid.form, extra: 'unexpected' } } });
+      send({ ...payload, launch: { ...invalid, form: { ...invalid.form, access_token_ttl: 1 } } });
+      send({ ...payload, launch: { ...invalid, extra: true } });
+      send({ ...payload, launch: invalid, extra: true });
+      send({ ...payload, launch: { ...invalid, editorUrl: standby.replace('https:', 'http:') } });
+      send({ ...payload, launch: { ...invalid, editorUrl: standby.replace('https://', 'https://user:pass@') } });
+      send({ ...payload, launch: { ...invalid, editorUrl: '/relative' } });
+      send(payload);
+      send({ ...payload, launch: invalid });
+    }, { payload, standby });
+    await launcher.waitForURL(payload.launch.editorUrl);
+    await page.locator('body[data-editor="loaded"]').waitFor();
+    assert.deepEqual(submissions, [{ url: payload.launch.editorUrl, referrer: undefined, form: payload.launch.form }]);
+
+    await launcher.evaluate(() => history.back());
+    await launcher.waitForURL(appOrigin + startUrl, { timeout: 5000 });
+    await page.locator('body[data-editor="returned"]').waitFor({ timeout: 5000 });
+    assert.equal(submissions.length, 1);
+
+    await page.goto(editorOrigin);
+    await mount(appOrigin + launchPath);
+    assert.equal(page.frames().length, 2);
+    assert.equal(page.frames()[1].url(), 'chrome-error://chromewebdata/');
+    assert.equal(submissions.length, 1);
+
+    await rm(join(htmlDir, launchPath.slice(1)));
+    assert.equal((await fetch(appOrigin + launchPath, { redirect: 'manual' })).status, 404);
   } finally {
     try {
       await browser?.close();

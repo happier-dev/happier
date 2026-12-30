@@ -1,21 +1,29 @@
 import chalk from 'chalk';
+import { parseApplicationUrl } from '@happier-dev/cli-common/homeTarget';
+import { HomeApplicationOriginV1Schema, isHomeApplicationTransportDowngrade } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
+import { warnAboutPrivateHomeHttp } from '@/server/warnAboutPrivateHomeHttp';
 
 import { configuration, reloadConfiguration } from '@/configuration';
+import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import {
   addServerProfile,
   describeNoActiveHome,
   getActiveServerProfile,
   getServerProfile,
   listServerProfiles,
+  readSavedServerProfileCertificateTarget,
   removeServerProfile,
   setServerProfileEndpointsById,
   setServerProfileClientCertificate,
+  type ServerProfile,
   upsertServerProfileByUrl,
   useServerProfile,
 } from '@/server/serverProfiles';
+import type { EphemeralResolvedServerSelection } from '@/server/serverSelection';
 import { probeServerVersion, type ProbeServerVersionResult } from '@/server/serverTest';
 import {
   prepareHomeClientCertificateFiles,
+  readHomeHttpsOrigin,
 } from '@/server/homeClientCertificateFiles';
 import { prepareHomeCertificateTrial } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { logger } from '@/ui/logger';
@@ -34,7 +42,6 @@ import { wantsJson, printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 import { tailscaleServeHttpsUrlForInternalServerUrl } from '@/integrations/tailscale/tailscaleServe';
 import { fetchServerAdvertisedUrls } from '@/server/serverCapabilities';
 import {
-  isInsecureRemoteHttpServerUrl,
   isLocalishServerUrl,
   isLoopbackHttpServerUrl,
 } from '@/server/serverUrlClassification';
@@ -45,9 +52,11 @@ import {
   type ServerSelectionMutationMode,
 } from '../backgroundServiceFollowUp.js';
 import { ACCENT_HEX, cmd, definitionList, fail, neutral, ok, sectionTitle } from '@happier-dev/cli-common/output';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export type ServerSubcommandOptions = Readonly<{
   selectionMutationMode?: ServerSelectionMutationMode;
+  explicitServerSelection?: EphemeralResolvedServerSelection;
 }>;
 
 export async function runServerSubcommand(
@@ -70,10 +79,10 @@ export async function runServerSubcommand(
       await cmdUse(args.slice(1), options);
       return true;
     case 'remove':
-      await cmdRemove(args.slice(1));
+      await cmdRemove(args.slice(1), options);
       return true;
     case 'test':
-      await cmdTest(args.slice(1));
+      await cmdTest(args.slice(1), options.explicitServerSelection);
       return true;
     case 'set':
       await cmdSet(args.slice(1), options);
@@ -177,11 +186,12 @@ async function assertRelayUrlAnswersBeforePersisting(params: Readonly<{
   interactive: boolean;
   assumeYes: boolean;
   fetchImpl?: typeof fetch;
+  certificateOrigin?: string;
 }>): Promise<void> {
   const result = await probeServerVersion(params.probeUrl, params.fetchImpl);
   if (result.ok) return;
   if (result.unavailable && params.assumeYes) {
-    noteUncheckedHomeCertificate();
+    if (params.certificateOrigin) noteUncheckedHomeCertificate(params.certificateOrigin);
     return;
   }
 
@@ -207,8 +217,8 @@ async function assertRelayUrlAnswersBeforePersisting(params: Readonly<{
 }
 
 /** On stderr, so a JSON result on stdout stays one document. */
-function noteUncheckedHomeCertificate(): void {
-  console.error(chalk.yellow("The Home couldn't be checked yet because it didn't answer. The certificate and key files are saved anyway."));
+function noteUncheckedHomeCertificate(origin: string): void {
+  console.error(chalk.yellow(`The certificate and key files are saved for ${origin} without a check because the Home didn't answer.`));
 }
 
 function relayUnreachableError(message: string): Error {
@@ -314,7 +324,7 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
     if (!name || !serverUrlRaw) {
       throw new Error(
         [
-          'Non-interactive mode: missing required arguments for `happier server add`.',
+          `Non-interactive mode: missing required arguments for \`${readCliToolName()} server add\`.`,
           'Provide: --name <name> --server-url <home-url> [--local-server-url <url>] [--webapp-url <url>] [--use].',
           'Optional actions: --start-daemon, --install-service.',
         ].join(' '),
@@ -325,7 +335,7 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
       serverUrlRaw = (await promptInput('Home address (https://...): ')).trim();
     }
 
-    const serverUrlForDefaults = normalizeUrlOrThrow(serverUrlRaw, '--server-url');
+    const serverUrlForDefaults = parseApplicationUrl(serverUrlRaw);
     if (!name) {
       const defaultName = defaultNameFromUrl(serverUrlForDefaults);
       const answer = await promptInput(`Name for this Home [${defaultName}]: `);
@@ -350,8 +360,8 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
     }
   }
 
-  let serverUrl = normalizeUrlOrThrow(serverUrlRaw, '--server-url');
-  let localServerUrl = localServerUrlRaw ? normalizeUrlOrThrow(localServerUrlRaw, '--local-server-url') : '';
+  let serverUrl = parseApplicationUrl(serverUrlRaw);
+  let localServerUrl = localServerUrlRaw ? parseApplicationUrl(localServerUrlRaw) : '';
 
   if (!publicServerUrlRaw && shouldAutoInferPublicServerUrl() && isLoopbackHttpServerUrl(serverUrl) && !localServerUrl) {
     const inferred = await tailscaleServeHttpsUrlForInternalServerUrl({
@@ -373,6 +383,7 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
   const discoveryUrl = localServerUrl || serverUrl;
   const trial = await prepareHomeCertificateTrial(discoveryUrl, clientCertificate);
   const requiresCertificate = Boolean(trial);
+  let keepServerUrl = false;
 
   try {
     let verifiedCertificateTrial = false;
@@ -382,16 +393,20 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
       const advertisedCanonical = advertised?.canonicalServerUrl ?? null;
       const advertisedWebappUrl = advertised?.webappUrl ?? null;
 
-      if (advertisedCanonical && advertisedCanonical !== serverUrl) {
+      if (advertisedCanonical && advertisedCanonical !== serverUrl
+        && HomeApplicationOriginV1Schema.safeParse(advertisedCanonical).success
+        && !isHomeApplicationTransportDowngrade(serverUrl, advertisedCanonical)) {
         const shouldAdopt = canPrompt
           ? parseYesNoWithDefault(await promptInput(`Server reports canonical URL ${advertisedCanonical}. Use it? [Y/n]: `), true)
-          : (!localServerUrl && !requiresCertificate && (isLocalishServerUrl(serverUrl) || isInsecureRemoteHttpServerUrl(serverUrl)));
+          : (!localServerUrl && !requiresCertificate && isLocalishServerUrl(serverUrl));
 
         if (shouldAdopt) {
           if (!localServerUrl && (requiresCertificate || isLocalishServerUrl(serverUrl))) {
             localServerUrl = serverUrl;
           }
           serverUrl = advertisedCanonical;
+        } else if (!localServerUrl && readHomeHttpsOrigin(serverUrl)) {
+          keepServerUrl = true;
         }
       }
 
@@ -405,7 +420,9 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
     const probeUrl = localServerUrl || serverUrl;
     if (trial || !assumeYes) {
       if (!verifiedCertificateTrial || probeUrl !== discoveryUrl) {
-        await assertRelayUrlAnswersBeforePersisting({ probeUrl, interactive: canPrompt, assumeYes, fetchImpl: trial?.fetch });
+        await assertRelayUrlAnswersBeforePersisting({
+          probeUrl, interactive: canPrompt, assumeYes, fetchImpl: trial?.fetch, certificateOrigin: clientCertificate?.origin,
+        });
       }
     } else if (interactiveOutput) {
       console.log(chalk.gray('Saving the Home without checking whether it answers (--yes).'));
@@ -417,25 +434,32 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
     ? normalizeUrlOrThrow(webappUrlRaw, '--webapp-url')
     : defaultWebappUrlFromServerUrl(serverUrl);
 
-  const created = await addServerProfile({ name, serverUrl, ...(localServerUrl ? { localServerUrl } : {}), webappUrl, use: shouldUse, clientCertificate });
+  warnAboutPrivateHomeHttp(localServerUrl || serverUrl);
+  const previous = json && shouldUse ? await getActiveServerProfile({ required: false }) : null;
+  const created = await addServerProfile({
+    name, serverUrl, keepServerUrl, ...(localServerUrl ? { localServerUrl } : {}), webappUrl, use: shouldUse, clientCertificate,
+  });
+  if (shouldUse) reloadConfiguration();
 
   if (json) {
     const active = shouldUse ? created : await getActiveServerProfile({ required: false });
     await printJsonEnvelope({
       ok: true,
       kind: 'server_add',
-      data: { created: summarizeProfile(created), active: active ? summarizeProfile(active) : null, used: shouldUse },
+      data: {
+        created: summarizeProfile(created), active: active ? summarizeProfile(active) : null, used: shouldUse,
+        ...(shouldUse ? await readJsonSelectionFollowUp(options, previous, active) : {}),
+      },
     });
     return;
   }
 
-  if (shouldUse) reloadConfiguration();
   console.log(ok(`Saved Home: ${created.name} (${created.id})`));
   if (isLocalishServerUrl(created.serverUrl)) {
     const reach = isLoopbackHttpServerUrl(created.serverUrl) ? 'Only this computer' : 'Only devices on this network';
     console.log(chalk.gray(`  ${reach} can reach ${created.serverUrl}, so other devices can't open this Home there.`));
   }
-  const prefix = `happier --server ${created.id}`;
+  const prefix = `${readCliToolName()} --server ${created.id}`;
   if (shouldUse) {
     console.log(chalk.gray(`  Active Home is now: ${created.serverUrl}`));
     if (created.localServerUrl && created.localServerUrl !== created.serverUrl) {
@@ -471,8 +495,14 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
  * A `--json` caller that just changed the selection cannot be prompted, so it is told the
  * background-service follow-up instead of silently skipping it (absent when nothing is due).
  */
-async function readJsonSelectionFollowUp(options: ServerSubcommandOptions) {
-  if ((options.selectionMutationMode ?? 'standalone') !== 'standalone') return {};
+async function readJsonSelectionFollowUp(
+  options: ServerSubcommandOptions,
+  previous: ServerProfile | null,
+  active: ServerProfile | null,
+) {
+  if ((options.selectionMutationMode ?? 'standalone') !== 'standalone' || !active) return {};
+  if (previous?.id === active.id && previous.serverUrl === active.serverUrl
+    && resolveServerProfileApiUrl(previous) === resolveServerProfileApiUrl(active)) return {};
   const backgroundService = await readServerSelectionBackgroundServiceFollowUp();
   return backgroundService ? { backgroundService } : {};
 }
@@ -481,13 +511,14 @@ async function cmdUse(args: string[], options: ServerSubcommandOptions): Promise
   const json = wantsJson(args);
   const identifier = String(args[0] ?? '').trim();
   if (!identifier) throw new Error('Missing relay profile id/name');
+  const previous = json ? await getActiveServerProfile({ required: false }) : null;
   const active = await useServerProfile(identifier);
   reloadConfiguration();
   if (json) {
     await printJsonEnvelope({
       ok: true,
       kind: 'server_use',
-      data: { active: summarizeProfile(active), ...await readJsonSelectionFollowUp(options) },
+      data: { active: summarizeProfile(active), ...await readJsonSelectionFollowUp(options, previous, active) },
     });
     return;
   }
@@ -501,7 +532,7 @@ async function cmdUse(args: string[], options: ServerSubcommandOptions): Promise
   });
 }
 
-async function cmdRemove(args: string[]): Promise<void> {
+async function cmdRemove(args: string[], options: ServerSubcommandOptions): Promise<void> {
   const json = wantsJson(args);
   const identifier = String(args.find(arg => !arg.startsWith('-')) ?? '').trim();
   if (!identifier) throw new Error('Missing Home id or name');
@@ -520,7 +551,10 @@ async function cmdRemove(args: string[]): Promise<void> {
     await printJsonEnvelope({
       ok: true,
       kind: 'server_remove',
-      data: { removed: summarizeProfile(out.removed), active: out.active && summarizeProfile(out.active) },
+      data: {
+        removed: summarizeProfile(out.removed), active: out.active && summarizeProfile(out.active),
+        ...await readJsonSelectionFollowUp(options, wasActive, out.active),
+      },
     });
     return;
   }
@@ -538,13 +572,16 @@ async function cmdRemove(args: string[]): Promise<void> {
   }
 }
 
-async function cmdTest(args: string[]): Promise<void> {
+async function cmdTest(args: string[], selection?: EphemeralResolvedServerSelection): Promise<void> {
   const json = wantsJson(args);
   const nonFlagArgs = args.filter((a) => !String(a).startsWith('-'));
   const identifier = String(nonFlagArgs[0] ?? '').trim();
-  const profile = identifier ? await getServerProfile(identifier) : await getActiveServerProfile();
-  const url = profile.localServerUrl ?? profile.serverUrl;
-  const trial = await prepareHomeCertificateTrial(url, profile.clientCertificate, { savedFiles: true });
+  const selectedProfileId = selection?.homeTarget.profileId;
+  const saved = identifier ? await readSavedServerProfileCertificateTarget(identifier) : undefined;
+  const target = saved ?? (selectedProfileId ? await getServerProfile(selectedProfileId) : selection ?? await getActiveServerProfile());
+  const url = parseApplicationUrl(saved?.serverUrl
+    ?? resolveServerProfileApiUrl(target, 'homeTarget' in target ? target.homeTarget : undefined));
+  const trial = await prepareHomeCertificateTrial(url, 'clientCertificate' in target ? target.clientCertificate : undefined, { savedFiles: true });
   const result = await probeServerVersion(url, trial?.fetch).finally(() =>
     trial?.close().catch(() => logger.warn('Failed to release the Home connection trial.')),
   );
@@ -560,13 +597,13 @@ async function cmdTest(args: string[]): Promise<void> {
     return;
   }
   if (!result.ok) {
-    console.error(fail(`Relay test failed: ${profile.serverUrl}`));
+    console.error(fail(`Relay test failed: ${url}`));
     console.error(chalk.gray(`  url: ${result.url}`));
     if (result.status) console.error(chalk.gray(`  status: ${result.status}`));
     console.error(chalk.gray(`  error: ${result.error}`));
     process.exit(1);
   }
-  console.log(ok(`Relay reachable: ${profile.serverUrl}`));
+  console.log(ok(`Relay reachable: ${url}`));
   console.log(definitionList([
     { label: 'URL', value: result.url },
     ...(result.version ? [{ label: 'Version', value: result.version }] : []),
@@ -592,7 +629,7 @@ async function cmdSet(args: string[], options: ServerSubcommandOptions): Promise
         certificatePath: argvValue(args, '--client-certificate'), keyPath: argvValue(args, '--client-key'),
       },
     });
-    if (homeUnavailable) noteUncheckedHomeCertificate();
+    if (homeUnavailable && chosen.clientCertificate) noteUncheckedHomeCertificate(chosen.clientCertificate.origin);
     reloadConfiguration();
     if (wantsJson(args)) {
       const active = await getActiveServerProfile({ required: false });
@@ -634,8 +671,8 @@ async function cmdSet(args: string[], options: ServerSubcommandOptions): Promise
     }
   }
 
-  let serverUrl = normalizeUrlOrThrow(serverUrlRaw, '--server-url');
-  let localServerUrl = localServerUrlRaw ? normalizeUrlOrThrow(localServerUrlRaw, '--local-server-url') : '';
+  let serverUrl = parseApplicationUrl(serverUrlRaw);
+  let localServerUrl = localServerUrlRaw ? parseApplicationUrl(localServerUrlRaw) : '';
 
   if (!serverId && !publicServerUrlRaw && shouldAutoInferPublicServerUrl() && isLoopbackHttpServerUrl(serverUrl) && !localServerUrl) {
     const inferred = await tailscaleServeHttpsUrlForInternalServerUrl({
@@ -649,6 +686,7 @@ async function cmdSet(args: string[], options: ServerSubcommandOptions): Promise
     }
   }
 
+  let keepServerUrl = false;
   // Best-effort: ask the server what its canonical/share URL is.
   if (!serverId) {
     try {
@@ -656,14 +694,15 @@ async function cmdSet(args: string[], options: ServerSubcommandOptions): Promise
       const advertisedCanonical = advertised?.canonicalServerUrl ?? null;
       const advertisedWebappUrl = advertised?.webappUrl ?? null;
 
-      if (advertisedCanonical && advertisedCanonical !== serverUrl) {
+      if (advertisedCanonical && advertisedCanonical !== serverUrl
+        && HomeApplicationOriginV1Schema.safeParse(advertisedCanonical).success
+        && !isHomeApplicationTransportDowngrade(serverUrl, advertisedCanonical)) {
         // cmdSet is always non-interactive today; adopt only when the current serverUrl is unshareable or insecure.
-        const shouldAdopt = !localServerUrl && (isLocalishServerUrl(serverUrl) || isInsecureRemoteHttpServerUrl(serverUrl));
-        if (shouldAdopt) {
-          if (isLocalishServerUrl(serverUrl)) {
-            localServerUrl = serverUrl;
-          }
+        if (!localServerUrl && isLocalishServerUrl(serverUrl)) {
+          localServerUrl = serverUrl;
           serverUrl = advertisedCanonical;
+        } else if (!localServerUrl && readHomeHttpsOrigin(serverUrl)) {
+          keepServerUrl = true;
         }
       }
 
@@ -680,6 +719,7 @@ async function cmdSet(args: string[], options: ServerSubcommandOptions): Promise
   const webappUrl = webappUrlRaw
     ? normalizeUrlOrThrow(webappUrlRaw, '--webapp-url')
     : defaultWebappUrlFromServerUrl(serverUrl);
+  const previous = json && shouldUse ? await getActiveServerProfile({ required: false }) : null;
   const created = serverId
     ? await setServerProfileEndpointsById({
         id: serverId,
@@ -689,7 +729,9 @@ async function cmdSet(args: string[], options: ServerSubcommandOptions): Promise
         use: shouldUse,
         ...(homeIdentityRecordPath ? { homeIdentityRecordPath } : {}),
       })
-    : await upsertServerProfileByUrl({ name: 'custom', serverUrl, ...(localServerUrl ? { localServerUrl } : {}), webappUrl, use: shouldUse });
+    : await upsertServerProfileByUrl({
+        name: 'custom', serverUrl, keepServerUrl, ...(localServerUrl ? { localServerUrl } : {}), webappUrl, use: shouldUse,
+      });
   if (!shouldUse) {
     const active = await getActiveServerProfile({ required: false });
     if (json) {
@@ -710,7 +752,7 @@ async function cmdSet(args: string[], options: ServerSubcommandOptions): Promise
     await printJsonEnvelope({
       ok: true,
       kind: 'server_set',
-      data: { profile: summarizeProfile(created), active: summarizeProfile(created), used: true, ...await readJsonSelectionFollowUp(options) },
+      data: { profile: summarizeProfile(created), active: summarizeProfile(created), used: true, ...await readJsonSelectionFollowUp(options, previous, created) },
     });
     return;
   }

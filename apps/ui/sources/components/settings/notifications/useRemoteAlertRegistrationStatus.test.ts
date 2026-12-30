@@ -117,7 +117,8 @@ describe('remote alert registration status', () => {
             if (url.pathname === '/v1/push-tokens') {
                 pushReads++;
                 return Response.json({ v: 2, accountRemoteAlerts: { settingsVersion: version,
-                    status: deriveAccountRemoteAlertPolicyV1(raw) === null ? 'disabled' : policyVersion === version ? 'current' : 'stale' }, tokens: [] });
+                    status: deriveAccountRemoteAlertPolicyV1(raw) === null ? 'disabled' : policyVersion === version ? 'current' : 'stale' },
+                    tokens: [{ id: 'ios-token', token: 'ExponentPushToken[test]', createdAt: 1, updatedAt: 1, remoteAlerts: null }] });
             }
             return new Response(null, { status: 404 });
         });
@@ -146,7 +147,8 @@ describe('remote alert registration status', () => {
             expect(hook.getCurrent().registration.accountPolicy).toBe('current');
 
             await act(async () => { await account.mutateRawSettings(current => ({ ...current, sessionRemoteAlertsEnabled: false })); });
-            await waitForHomeGovernance(() => expect(hook.getCurrent().registration).toMatchObject({ accountPolicy: 'disabled', refreshing: false }));
+            await waitForHomeGovernance(() => expect(hook.getCurrent().registration).toMatchObject({ accountPolicy: 'disabled', refreshing: false,
+                deviceEnrollment: 'disabled' }));
             expect(pushReads).toBe(1);
             expect(readExpoPushTokenSpy).toHaveBeenCalledTimes(1);
             expect(posts).toHaveLength(2);
@@ -156,7 +158,8 @@ describe('remote alert registration status', () => {
             readExpoPushTokenSpy.mockClear();
             await act(async () => { await account.mutateRawSettings(current => ({ ...current,
                 machineOfflineAlertsV1: { machineIds: ['machine-enrolled'] } })); });
-            await waitForHomeGovernance(() => expect(hook.getCurrent().registration).toMatchObject({ accountPolicy: 'current', refreshing: false }));
+            await waitForHomeGovernance(() => expect(hook.getCurrent().registration).toMatchObject({ accountPolicy: 'current', refreshing: false,
+                deviceEnrollment: 'enrolling' }));
             expect(pushReads).toBe(1);
             expect(readExpoPushTokenSpy).toHaveBeenCalledTimes(1);
             expect(posts[2]?.remoteAlertPolicy).not.toBeNull();
@@ -236,6 +239,28 @@ describe('remote alert registration status', () => {
             await act(async () => { await deliver(version); });
             await waitForHomeGovernance(() => expect(hook.getCurrent().registration).toMatchObject({ accountPolicy: 'stale', refreshing: false }));
             expect(pushReads).toBe(1);
+
+            posts.length = 0;
+            const staleVersion = ++version;
+            await act(async () => { await deliver(staleVersion, 'stale'); });
+            expect(posts).toHaveLength(0);
+            await act(async () => { hook.getCurrent().refresh(); });
+            await waitForHomeGovernance(() => expect(hook.getCurrent().registration).toMatchObject({ accountPolicy: 'current', refreshing: false }));
+            expect(posts).toHaveLength(1);
+            expect(posts[0]).toMatchObject({ expectedVersion: staleVersion,
+                remoteAlertPolicy: deriveAccountRemoteAlertPolicyV1(raw) });
+            expect(policyVersion).toBe(version);
+
+            await act(async () => { await account.mutateRawSettings(current => ({ ...current,
+                machineOfflineAlertsV1: { machineIds: [] },
+            })); });
+            await waitForHomeGovernance(() => expect(hook.getCurrent().registration).toMatchObject({ accountPolicy: 'disabled', refreshing: false }));
+            posts.length = 0;
+            pushReads = 0;
+            await act(async () => { hook.getCurrent().refresh(); });
+            await waitForHomeGovernance(() => expect(pushReads).toBe(1));
+            await waitForHomeGovernance(() => expect(hook.getCurrent().registration).toMatchObject({ accountPolicy: 'disabled', refreshing: false }));
+            expect(posts).toHaveLength(0);
         } finally { account.dispose(); await hook.unmount(); }
     });
 
@@ -295,6 +320,45 @@ describe('remote alert registration status', () => {
         });
         expect(runtimeFetch).not.toHaveBeenCalled();
         await hook.unmount();
+    });
+
+    it('finishes a replacement status read while the retired response is still held', async () => {
+        const home = await restoreRemoteAlertHome('https://remote-alert-replacement.example', 'account-replacement', 8);
+        const scope = { serverId: home.id, accountId: 'account-replacement' };
+        getStorage().getState().activateProfileScope(scope);
+        getStorage().setState({
+            settingsScope: scope, settingsVersion: 8, settings: settingsParse({ sessionRemoteAlertsEnabled: true }),
+        });
+        let finishInitial!: (response: Response) => void;
+        const initial = new Promise<Response>(resolve => { finishInitial = resolve; });
+        let reads = 0;
+        const response = () => Response.json({
+            v: 2, accountRemoteAlerts: { settingsVersion: 8, status: 'current' }, tokens: [],
+        });
+        setRuntimeFetch(async (url, init) => {
+            const path = new URL(url instanceof Request ? url.url : String(url)).pathname;
+            if (path === '/v1/auth/ping') return Response.json({});
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v2/account/settings') return accountSettingsResponse(init, 8);
+            if (path !== '/v1/push-tokens') return new Response(null, { status: 404 });
+            reads += 1;
+            return reads === 1 ? initial : response();
+        });
+        let deviceEnabled = true;
+        const hook = await renderHook(() => useRemoteAlertRegistrationStatus({ enabled: true, serverId: home.id, deviceEnabled }));
+        try {
+            await waitForHomeGovernance(() => expect(reads).toBe(1));
+            deviceEnabled = false;
+            await hook.rerender();
+            await waitForHomeGovernance(() => expect(hook.getCurrent().registration).toMatchObject({
+                accountPolicy: 'current', supported: true, deviceEnrollment: 'disabled', refreshing: false,
+            }));
+            expect(reads).toBe(2);
+        } finally {
+            finishInitial(response());
+            await hook.unmount();
+        }
     });
 
     it('re-probes native capability on Refresh so a mounted screen can become enrollable', async () => {

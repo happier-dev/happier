@@ -1215,7 +1215,8 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
             }
             const frame = current.read(section.digest, section.offset,
                 section.includeDigests?.filter(digest => digest !== blocked));
-            if (section.digest === agentSection || frame?.bodies?.some(body => body.digest === agentSection)) agentSectionReads += 1;
+            const bodies = frame && DaemonProjectionSectionBodyResponseSchema.parse(frame).bodies;
+            if (section.digest === agentSection || bodies?.some(body => body.digest === agentSection)) agentSectionReads += 1;
             return { ok: true, result: frame };
         });
         const params = { ...projectionScope, accountLifetime: account.lifetime };
@@ -1297,7 +1298,7 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
             diagnostics: [{ plugin: { id: 'qa.catalog' }, data: { code: 'plugin_compatibility_projection_invalid' } }],
         } } });
         expect(withInvalidFamily?.kind === 'ready'
-            ? withInvalidFamily.inputs.pluginProjectionV2.familiesById.pluginUi?.entriesById : undefined).toEqual({});
+            ? withInvalidFamily.inputs.pluginProjectionV2?.familiesById.pluginUi?.entriesById : undefined).toEqual({});
         expect(manifests).toBe(1);
         expect(installedParses()).toBe(0);
     });
@@ -1585,10 +1586,11 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
         const response = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
             protocolVersion: 1, projectionDigest: 'a'.repeat(64), projection: { v: 2, generation: 7 },
         });
+        const malformedSource = { kind: 'local', locator: secret, [secret]: secret };
         const invalid = failure === 'parse'
             ? buildDeferredDaemonProjectionSections({ ...response, projection: { ...response.projection,
                 installedPackagesById: { [secret]: { id: secret, displayName: secret, enabled: true,
-                    source: { kind: 'local', locator: secret, [secret]: secret } } },
+                    source: malformedSource } },
             } })
             : buildDeferredDaemonProjectionSections(response);
         const manifest = failure === 'digest' ? { ...invalid.manifest, projectionDigest: 'b'.repeat(64) } : invalid.manifest;
@@ -1718,8 +1720,10 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
         const codes: unknown[] = [];
         const frames: number[] = [];
         const requests: Record<string, unknown>[] = [];
+        const rejectedPages: Array<{ digest: string; offset: number }> = [];
+        const sectionEnds = new Map<string, number>();
         network.setRpcAckResponder(async request => {
-            const payload = request.payload as Record<string, unknown>;
+            const payload = request.payload as Record<string, unknown> & { sectionRead?: { digest: string; offset: number } };
             requests.push(payload);
             // Exercise the daemon's real transport error serialization as well
             // as the UI socket codec, admission, hydration and loader.
@@ -1741,10 +1745,18 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
                         RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, payload);
                 }
             }
-            if (payload.sectionRead && !DaemonProjectionSectionBodyResponseSchema.safeParse(reply).success) {
-                codes.push(reply && typeof reply === 'object' && 'errorCode' in reply ? reply.errorCode : undefined);
-                if (scenario === 'cancelled') abort.abort();
-                if (scenario === 'retired') account.retire();
+            if (payload.sectionRead) {
+                const page = DaemonProjectionSectionBodyResponseSchema.safeParse(reply);
+                if (page.success) {
+                    if (page.data.nextOffset === null) {
+                        sectionEnds.set(page.data.digest, page.data.offset + page.data.chunk.length);
+                    }
+                } else {
+                    codes.push(reply && typeof reply === 'object' && 'errorCode' in reply ? reply.errorCode : undefined);
+                    rejectedPages.push(payload.sectionRead);
+                    if (scenario === 'cancelled') abort.abort();
+                    if (scenario === 'retired') account.retire();
+                }
             }
             return { ok: true, result: reply };
         });
@@ -1758,7 +1770,14 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
             }
             const result = await loadDaemonMergedProjectionCacheEntry({ ...params, reuseFreshReady: scenario === 'held-upgrade' });
             if (scenario === 'in-progress') {
-                expect(codes).toEqual([]);
+                // Speculative parallel stretches can start past EOF since
+                // the manifest estimates bytes but offsets count characters.
+                expect(codes.every(code => code === 'plugin_projection_section_stale')).toBe(true);
+                for (const { digest, offset } of rejectedPages) {
+                    const end = sectionEnds.get(digest);
+                    expect(end, digest).toBeDefined();
+                    expect(offset, digest).toBeGreaterThanOrEqual(end!);
+                }
                 expect(manifests).toHaveLength(1);
                 expect(result).toMatchObject({ kind: 'ready', inputs: { pluginProjectionV2: { generation: 41 } } });
                 if (result?.kind !== 'ready') throw new Error('Expected the advertised complete projection');

@@ -202,7 +202,9 @@ async function toggle(screen: SearchSettingsScreen, testID: string) {
 }
 
 function installActionSettings(actionsSettingsV1: unknown = { v: 1 }) {
-    homes.answer(serverId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: { actionsSettingsV1 } } } });
+    homes.answer(serverId, '/v2/account/settings', {
+        body: { version: 1, content: { t: 'plain', v: { experiments: true, featureToggles: { 'memory.search': true }, actionsSettingsV1 } } },
+    });
     homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
     storage.setState((state) => ({ settings: { ...state.settings, actionsSettingsV1: ActionsSettingsV1Schema.parse(actionsSettingsV1) } }));
 }
@@ -215,7 +217,7 @@ async function startClear(screen: SearchSettingsScreen) {
 async function settledClear(screen: SearchSettingsScreen) {
     await vi.waitFor(async () => {
         await flushHookEffects({ runOnlyPendingTimers: true });
-        expect(screen.findHostByTestId('search-settings-clear-approval')).toBeNull();
+        expect(screen.findHostByTestId('search-settings-approval')).toBeNull();
         expect(screen.findHostByTestId('search-settings-clear-index')?.props.accessibilityState?.busy).toBe(false);
     });
 }
@@ -228,7 +230,105 @@ async function enabledClearControl(screen: SearchSettingsScreen) {
     return screen.findHostByTestId('search-settings-clear-index')!;
 }
 
+const replacementPages = ['Memory', 'Search'] as const;
+
+async function renderReplacementPage(page: typeof replacementPages[number]) {
+    if (page === 'Search') return renderSearchSettings();
+    const { MemorySettingsView } = await import('../memory/MemorySettingsView');
+    return renderScreen(<MemorySettingsView />, { flushOptions: { runOnlyPendingTimers: true } });
+}
+
+async function changeReplacementPreference(page: typeof replacementPages[number], screen: SearchSettingsScreen) {
+    if (page === 'Search') return toggle(screen, 'search-settings-standard');
+    const control = () => screen.findByProps({ title: 'memorySearchSettings.enabled.title' }).props.rightElement;
+    await waitForHomeGovernance(async () => {
+        await flushHookEffects({ runOnlyPendingTimers: true });
+        expect(control()?.props.onValueChange).toBeTypeOf('function');
+    });
+    await act(async () => control().props.onValueChange(false));
+    await flushHookEffects({ runOnlyPendingTimers: true });
+}
+
+function savedPreference(page: typeof replacementPages[number], daemon: Daemon) {
+    return page === 'Memory' ? daemon.settings.enabled : daemon.settings.conversationSearch.standardSearch.enabled;
+}
+
 describe('SearchSettingsView', () => {
+    it.each(replacementPages)('refuses a %s settings replacement and explains when its Action is Off', async (page) => {
+        const daemons = installDaemons({ enabled: true }, { second: { enabled: true } });
+        await account.selectMachine(serverId, 'm2', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.memory);
+        installActionSettings({ v: 1, actions: { 'search.settings.set': { enabled: false } } });
+        const screen = await renderReplacementPage(page);
+        const { Modal } = await import('@/modal');
+
+        await changeReplacementPreference(page, screen);
+        expect(savedPreference(page, daemons.m2)).toBe(true);
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects({ runOnlyPendingTimers: true });
+            expect(Modal.alert).toHaveBeenCalledWith(expect.stringContaining('actionConfirmations.turnedOffTitle'),
+                'actionConfirmations.turnedOffMessage', expect.any(Array));
+        });
+        expect(savedPreference(page, daemons.m1)).toBe(true);
+        expect(savedPreference(page, daemons.m2)).toBe(true);
+    });
+
+    it.each(replacementPages)('waits for Ask before writing %s and changes only the selected Machine', async (page) => {
+        const initial = {
+            enabled: true,
+            conversationSearch: {
+                indexExternal: { enabled: true, agents: ['claude', 'codex'] },
+            },
+        };
+        const daemons = installDaemons(initial, { second: initial });
+        await account.selectMachine(serverId, 'm2', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.memory);
+        installActionSettings({ v: 1, actions: { 'search.settings.set': { approvalRequiredSurfaces: ['ui'] } } });
+        const declined = createDeferred<boolean>();
+        const approved = createDeferred<boolean>();
+        modalConfirm.mockReturnValueOnce(declined.promise).mockReturnValueOnce(approved.promise);
+        const screen = await renderReplacementPage(page);
+
+        await changeReplacementPreference(page, screen);
+        expect(savedPreference(page, daemons.m2)).toBe(true);
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects({ runOnlyPendingTimers: true });
+            expect(modalConfirm).toHaveBeenCalledTimes(1);
+        });
+        await act(async () => declined.resolve(false));
+        expect(savedPreference(page, daemons.m2)).toBe(true);
+
+        await changeReplacementPreference(page, screen);
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects({ runOnlyPendingTimers: true });
+            expect(modalConfirm).toHaveBeenCalledTimes(2);
+        });
+        expect(savedPreference(page, daemons.m2)).toBe(true);
+        await act(async () => approved.resolve(true));
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects({ runOnlyPendingTimers: true });
+            expect(savedPreference(page, daemons.m2)).toBe(false);
+        });
+        expect(savedPreference(page, daemons.m1)).toBe(true);
+
+        if (page === 'Search') {
+            const agentApproval = createDeferred<boolean>();
+            modalConfirm.mockReturnValueOnce(agentApproval.promise);
+            await toggle(screen, 'search-settings-agent:acme.archive');
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects({ runOnlyPendingTimers: true });
+                expect(modalConfirm).toHaveBeenCalledTimes(3);
+            });
+            expect(daemons.m2.settings.conversationSearch.indexExternal.agents).toEqual(['claude', 'codex']);
+            await act(async () => agentApproval.resolve(true));
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects({ runOnlyPendingTimers: true });
+                expect(daemons.m2.settings.conversationSearch.indexExternal.agents).toEqual(['claude', 'codex', 'acme.archive']);
+            });
+            expect(daemons.m1.settings.conversationSearch.indexExternal.agents).toEqual(['claude', 'codex']);
+            const reopened = await renderSearchSettings();
+            expect((await renderedControl(reopened, 'search-settings-agent:acme.archive')).props.value).toBe(true);
+        }
+    });
+
     it('explains when Account title runner and instructions apply', async () => {
         const { resolveCodingPromptBehaviorV1 } = await import('@happier-dev/protocol/prompts/codingPromptBehaviorV1');
         const { BackgroundTasksSettingsView } = await import('../llmTasks/BackgroundTasksSettingsView');
@@ -516,6 +616,81 @@ describe('SearchSettingsView', () => {
         expect(screen.findHostByTestId('search-settings-standard')!.props.value).toBe(false);
     });
 
+    it('preserves a concurrent index preference when Search saves a single toggle', async () => {
+        const daemons = installDaemons({ enabled: true, indexMode: 'deep' });
+        const screen = await renderSearchSettings();
+        await renderedControl(screen, 'search-settings-standard');
+        daemons.m1.settings = { ...daemons.m1.settings, backfillPolicy: 'all_history' };
+        await toggle(screen, 'search-settings-standard');
+
+        expect(daemons.m1.settings).toMatchObject({ backfillPolicy: 'all_history', conversationSearch: { standardSearch: { enabled: false } } });
+        expect(screen.findHostByTestId('search-settings-standard')!.props.value).toBe(false);
+    });
+
+    it('shows a refused save once and stays quiet when a later refusal belongs to the previous machine', async () => {
+        const { Modal } = await import('@/modal');
+        const pending = createDeferred<void>();
+        const lateSaveStarted = createDeferred<void>();
+        let first = true;
+        const daemons = installDaemons({ enabled: true }, {
+            second: { conversationSearch: { standardSearch: { enabled: false } } },
+            async settingsWrite() {
+                if (!first) {
+                    lateSaveStarted.resolve();
+                    await pending.promise;
+                }
+                first = false;
+                throw new Error('Search settings save refused');
+            },
+        });
+        const screen = await renderSearchSettings();
+        await toggle(screen, 'search-settings-standard');
+        expect(screen.findHostByTestId('search-settings-standard')?.props.value).toBe(true);
+        expect(Modal.alert).toHaveBeenCalledExactlyOnceWith('common.error', expect.any(String));
+
+        await toggle(screen, 'search-settings-standard');
+        await lateSaveStarted.promise;
+        await act(async () => account.selectMachine(serverId, 'm2', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.memory));
+        expect((await renderedControl(screen, 'search-settings-standard')).props.value).toBe(false);
+        await act(async () => pending.resolve());
+        await flushHookEffects();
+        expect(screen.findHostByTestId('search-settings-standard')?.props.value).toBe(false);
+        expect(daemons.m1.settings.conversationSearch.standardSearch.enabled).toBe(true);
+        expect(Modal.alert).toHaveBeenCalledTimes(1);
+    });
+
+    it('saves quick edits in order even when the first acknowledgement is held', async () => {
+        const pending = createDeferred<void>();
+        const firstSaveStarted = createDeferred<void>();
+        let first = true;
+        const daemons = installDaemons({ enabled: true, conversationSearch: { indexExternal: { enabled: true, agents: ['claude', 'codex'] } } }, {
+            async settingsWrite(request, daemon) {
+                if (first) {
+                    first = false;
+                    firstSaveStarted.resolve();
+                    await pending.promise;
+                }
+                daemon.settings = MemorySettingsV1Schema.parse(request.payload);
+                return daemon.settings;
+            },
+        });
+        const screen = await renderSearchSettings();
+        await toggle(screen, 'search-settings-standard');
+        await firstSaveStarted.promise;
+        await toggle(screen, 'search-settings-agent:claude');
+        await toggle(screen, 'search-settings-agent:codex');
+        await act(async () => pending.resolve());
+        await flushHookEffects({ runOnlyPendingTimers: true });
+
+        expect(daemons.m1.settings.conversationSearch).toMatchObject({
+            standardSearch: { enabled: false }, indexExternal: { enabled: true, agents: [] },
+        });
+        const reopened = await renderSearchSettings();
+        await renderedControl(reopened, 'search-settings-agent:acme.archive');
+        expect(reopened.findHostByTestId('search-settings-agent:claude')).toBeNull();
+        expect(reopened.findHostByTestId('search-settings-agent:codex')).toBeNull();
+    });
+
     it('keeps indexing unavailable while memory search is off without rewriting the stored choice', async () => {
         const daemons = installDaemons({ enabled: false, conversationSearch: { indexExternal: { enabled: true, agents: ['claude'] } } });
         const screen = await renderSearchSettings();
@@ -551,7 +726,7 @@ describe('SearchSettingsView', () => {
         await waitForHomeGovernance(() => expect(modalConfirm).toHaveBeenCalledTimes(1));
         expect(daemons.m1.cleared).toBe(0);
         expect(homes.artifacts(serverId).list()).toEqual([]);
-        expect(screen.findHostByTestId('search-settings-clear-approval')).toBeNull();
+        expect(screen.findHostByTestId('search-settings-approval')).toBeNull();
         const readsBefore = daemons.m1.statusReads;
         // Changing the page's selected machine cannot retarget admitted custody.
         await act(async () => storage.setState((state) => ({ settings: { ...state.settings,
@@ -640,11 +815,11 @@ describe('SearchSettingsView', () => {
         await act(async () => confirmation.resolve(true));
         await vi.waitFor(async () => {
             await flushHookEffects({ runOnlyPendingTimers: true });
-            expect(screen.findHostByTestId('search-settings-clear-approval')).toBeNull();
+            expect(screen.findHostByTestId('search-settings-approval')).toBeNull();
         });
         expect(daemons.m1.cleared).toBe(0);
         expect(daemons.m2.cleared).toBe(0);
-        expect(screen.findHostByTestId('search-settings-clear-approval')).toBeNull();
+        expect(screen.findHostByTestId('search-settings-approval')).toBeNull();
     });
 
     it('offers only daemon-declared Agents with browsable conversations alongside stored choices', async () => {
@@ -666,6 +841,16 @@ describe('SearchSettingsView', () => {
         expect(screen.findHostByTestId('search-settings-index-external')).toBeNull();
     });
 
+    it('asks for another machine instead of an error when the only one is somebody else\'s', async () => {
+        const shared = createMachineFixture({ id: 'm1', activeAt: Date.now(), isShared: true });
+        storage.getState().applyMachines([shared], true);
+        installDaemons({ enabled: true }, { unreachable: true });
+        const screen = await renderSearchSettings();
+        await flushHookEffects({ runOnlyPendingTimers: true });
+        expect(screen.getTextContent()).toContain('conversationSearch.chooseMachine');
+        expect(screen.getTextContent()).not.toContain('conversationSearch.unreachable');
+        expect(machineRpcSpy.mock.calls.filter(([call]) => call.method === RPC_METHODS.DAEMON_MEMORY_STATUS)).toEqual([]);
+    });
     it('keeps the first row describing itself, with its switch in place but disabled, while the machine is still answering', async () => {
         const pending = createDeferred<void>();
         installDaemons({ enabled: true }, { readFirstAfter: pending.promise });

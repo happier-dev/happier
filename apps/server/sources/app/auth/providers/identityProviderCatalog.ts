@@ -50,6 +50,7 @@ import {
 } from "@/app/home/governance/governancePolicy";
 import {
     computeTeamWorkosConnectionRuntimeFingerprint,
+    resolveWorkosBrokerSignInRuntime,
     resolveTeamWorkosConnectionRuntimeInTx,
     resolveTeamWorkosProviderInstanceFromRuntimeResult,
 } from "@/app/auth/providers/workos/teamWorkosConnectionRuntime";
@@ -368,6 +369,8 @@ export async function listEligibleTeamIdentityProvidersInTx(
             ? githubDrafts.get(provider.id) ?? null
             : null;
         if (provider.kind === "github_app_identity" && !githubDraft) {
+            // Keep the provider ID and registration owner for installation recovery.
+            // Deployment-wide setup refusals from the ceiling have no provider ID.
             return unavailableEligibleProvider(base, "provider_setup_unavailable");
         }
         const connectionDraft = provider.kind === "oidc"
@@ -687,6 +690,13 @@ function projectTeamManagedProviderDescriptor(input: Readonly<{
         && connection.externalReference.organizationId !== null
         && connection.externalReference.connectionId !== null
         && input.platform.available
+        && (!("mode" in input.platform) || resolveWorkosBrokerSignInRuntime({
+            env: input.env,
+            providerId: id,
+            teamId: input.context.kind === "team" ? input.context.teamId : null,
+            externalReference: connection.externalReference,
+            platform: input.platform,
+        }))
     ) {
         return {
             providerKind: provider.kind,
@@ -1109,9 +1119,10 @@ async function resolveTeamWorkosModuleWithReferenceInTx(
             providerInstanceId: runtime.provider.id,
             displayName: runtime.provider.displayName,
             enabled: runtime.provider.enabled && runtime.connection.enabled,
-            redirectUrl: managedIdentityProviderCallbackUrl(publicServerUrl, { id: runtime.provider.id, kind: "workos_sso" }),
+            redirectUrl: runtime.brokerSignIn?.returnUrl
+                ?? managedIdentityProviderCallbackUrl(publicServerUrl, { id: runtime.provider.id, kind: "workos_sso" }),
             externalReference: runtime.connection.externalReference,
-            platform: runtime.platform,
+            ...(runtime.brokerSignIn ? { brokerSignIn: runtime.brokerSignIn } : { platform: runtime.platform }),
             connectionBinding: { id: runtime.connection.id, revision: runtime.connection.revision },
             ...(context.kind === "team" ? { teamConnection: { teamId: context.teamId, connectionId: connection.id } } : {}),
         }),
@@ -1170,18 +1181,6 @@ async function resolveModuleWithReference(
     return await inReadSnapshot(async (tx) => await resolveModuleWithReferenceInTx(tx, env, id, context, purpose));
 }
 
-/** Resolves the whole provider module plus its current reference in the Home context. */
-export async function resolveProviderRuntimeById(
-    env: NodeJS.ProcessEnv,
-    id: string,
-    context: ProviderCatalogContext = HOME_PROVIDER_CONTEXT,
-    purpose: ProviderRuntimePurpose = "oauth_start",
-): Promise<ProviderRuntimeResolution<ProviderModule> | null> {
-    const resolved = await resolveModuleWithReference(env, id, context, purpose);
-    if (!resolved) return null;
-    return { provider: resolved.module, reference: resolved.reference };
-}
-
 /** Resolves the OAuth leaf of one provider instance plus the reference callers must bind. */
 export async function resolveOAuthRuntimeById(
     env: NodeJS.ProcessEnv,
@@ -1215,17 +1214,6 @@ export async function resolveIdentityRuntimeById(
     const resolved = await resolveModuleWithReference(env, id, context);
     if (!resolved?.module.identity) return null;
     return { provider: resolved.module.identity, reference: resolved.reference };
-}
-
-/** Resolves the auth-policy leaf of one provider instance plus its current reference. */
-export async function resolveAuthRuntimeById(
-    env: NodeJS.ProcessEnv,
-    id: string,
-    context: ProviderCatalogContext = HOME_PROVIDER_CONTEXT,
-): Promise<ProviderRuntimeResolution<AuthProviderResolver> | null> {
-    const resolved = await resolveModuleWithReference(env, id, context);
-    if (!resolved?.module.auth) return null;
-    return { provider: resolved.module.auth, reference: resolved.reference };
 }
 
 /**
@@ -1287,29 +1275,24 @@ export async function describeLinkedIds(input: {
 export async function describeLinkedIdsInTx(tx: Tx, input: {
     env: NodeJS.ProcessEnv;
     providerIds: readonly string[];
-    homeGovernancePolicy?: Awaited<ReturnType<typeof readHomeGovernancePolicyInTx>>;
 }, deploymentSnapshot?: DeploymentProviderSnapshot): Promise<ReadonlyMap<AuthProviderId, ProviderPresentation>> {
     const wanted = new Set(input.providerIds.map(normalizeProviderId).filter(Boolean));
     const presentation = new Map<AuthProviderId, ProviderPresentation>();
     if (wanted.size === 0) return presentation;
 
     const snapshot = deploymentSnapshot ?? resolveDeploymentProviderSnapshot(input.env);
-    const [descriptors, managed] = await Promise.all([
-        listProviderDescriptorsInTx(tx, input.env, HOME_PROVIDER_CONTEXT, input.homeGovernancePolicy, undefined, snapshot),
-        readIdentityProviderInstancePresentationsByIdsInTx(tx, { ids: [...wanted] }),
-    ]);
-    const moduleById = new Map(
-        snapshot.modules.map((candidate) => [normalizeProviderId(candidate.id), candidate] as const),
-    );
-    for (const { reference } of descriptors) {
-        const id = normalizeProviderId(reference.id);
-        if (!wanted.has(id) || reference.source === "managed") continue;
-        const module = moduleById.get(id) ?? null;
+    const managed = await readIdentityProviderInstancePresentationsByIdsInTx(tx, { ids: [...wanted] });
+    for (const module of snapshot.modules) {
+        const id = normalizeProviderId(module.id);
+        const reference = snapshot.references.get(id);
+        if (!wanted.has(id) || !reference || !module.auth) continue;
+        // A deployment provider whose id is also stored in this Home has no winner; see listProviderDescriptorsInTx.
+        if (reference.source === "deployment" && (managed.get(id)?.status ?? "not_found") !== "not_found") continue;
         presentation.set(id, {
             id,
-            extractLinkedProvider: module?.identity?.extractLinkedProvider,
-            extractProfileBadge: module?.identity?.extractProfileBadge,
-            extractSocialProfile: module?.identity?.extractSocialProfile,
+            extractLinkedProvider: module.identity?.extractLinkedProvider,
+            extractProfileBadge: module.identity?.extractProfileBadge,
+            extractSocialProfile: module.identity?.extractSocialProfile,
         });
     }
 

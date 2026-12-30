@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, readdir, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
@@ -123,10 +124,38 @@ it('does not return uploadable output after a failed container or malformed resu
   for (const options of [{ exitCode: 1 }, { corruptMetadata: true }]) {
     const h = boundary(options);
     await expect(preparePagesBuild({ rootPath: await source(), actionOperationId: 'pages-failed' }, { exec: h.exec, signal: new AbortController().signal }))
-      .rejects.toMatchObject({ code: 'deployment_failed', retryable: false,
+      .rejects.toMatchObject({ code: 'cloudflare_pages_build_failed', retryable: false,
         data: { details: { phase: 'build' }, failureCause: { phase: 'deployment.cloudflare.build', errorClass: 'Error' } } });
     expect(h.dispose).toHaveBeenCalledOnce();
   }
+});
+
+it.each([
+  { name: 'missing', files: {}, exitCode: 1, reason: 'dist does not exist' },
+  { name: 'empty', files: { 'dist/_headers': '/*' }, exitCode: 1, reason: 'dist is empty' },
+  { name: 'filled', files: { 'dist/index.html': '<h1>site</h1>' }, exitCode: 0, reason: '' },
+])('prepares a site only from an output folder with content ($name)', async ({ files, exitCode, reason }) => {
+  const h = boundary();
+  await preparePagesBuild({ rootPath: await source(), actionOperationId: 'pages-content', outputDirectory: 'dist' },
+    { exec: h.exec, signal: new AbortController().signal });
+  const program = new TextDecoder().decode(h.spawn.mock.calls[0]![0].stdin as Uint8Array);
+  const workspace = await mkdtemp(join(tmpdir(), 'pages-program-test-'));
+  roots.push(workspace);
+  await mkdir(join(workspace, 'project', 'dist'), { recursive: true });
+  if (Object.keys(files).length === 0) await rm(join(workspace, 'project', 'dist'), { recursive: true });
+  for (const [path, content] of Object.entries(files)) await writeFile(join(workspace, 'project', path), content);
+  // The downloaded Cloudflare tools are the boundary; everything after them runs as sent to the container.
+  const own = program.slice(program.indexOf("import { readFile, readdir"))
+    .replaceAll("'/workspace", `'${workspace}`);
+  const tools = `import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+const wrangler = { unstable_readConfig: () => ({}) };
+const createRequire = () => () => ({ hash: () => ({ toString: () => 'a'.repeat(64) }) });
+const require = Object.assign(() => ({ getType: () => 'text/html' }), { resolve: () => '' });
+`;
+  const run = spawnSync(process.execPath, ['--input-type=module'], { cwd: join(workspace, 'project'), input: tools + own, encoding: 'utf8' });
+  expect(run.status, run.stderr).toBe(exitCode);
+  expect(run.stderr).toContain(reason);
 });
 
 it('disposes the existing Exec handle and preserves cancellation before output is eligible for upload', async () => {
@@ -141,7 +170,7 @@ it.each([1, 0])('reports the deciding build or cleanup failure when the containe
   h.dispose.mockRejectedValueOnce(new PluginError({ code: 'plugin_exec_termination_incomplete', retryable: true }));
   await expect(preparePagesBuild({ rootPath: await source(), actionOperationId: 'pages-build-cleanup' },
     { exec: h.exec, signal: new AbortController().signal })).rejects.toMatchObject(exitCode === 1
-      ? { code: 'deployment_failed', data: { failureCause: { phase: 'deployment.cloudflare.build' } } }
+      ? { code: 'cloudflare_pages_build_failed', data: { failureCause: { phase: 'deployment.cloudflare.build' } } }
       : { code: 'plugin_exec_termination_incomplete' });
 });
 
@@ -152,7 +181,7 @@ it('refuses container-produced paths that would read host bytes outside the stag
   for (const options of [{ escapeAsset: true }, { escapeMultipart: true }, { escapeMetadata: true }]) {
     const h = boundary(options);
     await expect(preparePagesBuild({ rootPath: await source(), actionOperationId: 'pages-escape' }, { exec: h.exec, signal: new AbortController().signal }))
-      .rejects.toMatchObject({ code: 'deployment_failed', data: { details: { phase: 'build' } } });
+      .rejects.toMatchObject({ code: 'cloudflare_pages_build_failed', data: { details: { phase: 'build' } } });
     expect(h.dispose).toHaveBeenCalledOnce();
   }
 });

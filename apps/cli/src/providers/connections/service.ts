@@ -74,13 +74,14 @@ export function createProviderConnectionService(deps: ProviderConnectionServiceD
 
   const machine = Object.freeze({
     describe: (input: DaemonProviderConnectionsDescribeRequestV1, signal?: AbortSignal,
-      loadDescribeProjection?: LoadProviderConnectionDescribeProjection) =>
+      loadDescribeProjection?: LoadProviderConnectionDescribeProjection, onConnection?: (view: ProviderConnectionView) => void) =>
       normalizeMutationResult(input.connectionId ?? input.authoringPreview?.connectionId ?? '', async () => {
         const described = await context.describe({
           ...input,
           lifetime: createProviderOperationLifetime({ signal }),
-          admitSavedSecrets: true,
+          admitSavedSecrets: input.authoringPreview === undefined || input.connectionId !== undefined,
           loadDescribeProjection,
+          onConnection,
         });
         if (described.status === 'error' || !input.authoringPreview) return described;
         const preview = await previewCreateContribution({

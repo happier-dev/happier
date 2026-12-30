@@ -847,6 +847,47 @@ describe('plugin-ui Action family dispatches through the canonical host API', ()
     } finally { mount.unmount(); }
   });
 
+  it.each([undefined, 'failure-request'])('keeps the review refusal receipt and request reference (%s)', async failureId => {
+    const context = createSurfaceContext();
+    const identity = { instanceId: 'review-refusal', mountNonce: 'review-refusal-nonce' };
+    const code = 'execution_run_target_unavailable';
+    const failureCause = { phase: 'dispatch', errorClass: 'Error', errorCode: code, httpStatus: null } as const;
+    const review = { reviewId: 'review-1', roundOrdinal: 1 };
+    const details = {
+      review,
+      reviewResult: { reviewRound: review, results: [{ ok: false, errorCode: code }] },
+      ...(failureId === undefined ? {} : { requestId: failureId }),
+    };
+    let receive: ((value: unknown) => void) | undefined;
+    let issuedId: string | undefined;
+    const hostApi = await createPluginUiHostApiClientFromTransport({ identity, transport: {
+      subscribe(listener) { receive = listener; return { dispose() { receive = undefined; } }; },
+      send(message) {
+        if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
+          apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['context', 'watchContext', 'executeAction'] });
+        if (message.kind === 'subscribe') receive?.({ wireVersion: 1, kind: 'result', identity,
+          requestId: message.requestId, method: message.method, result: {} });
+        if (message.kind !== 'request') return;
+        const envelope = { wireVersion: 1, identity, requestId: message.requestId, method: message.method };
+        if (message.method === 'executeAction') {
+          issuedId = message.requestId;
+          receive?.({ ...envelope, kind: 'error', error: { name: 'PluginError', code, details, failureCause } });
+        } else {
+          receive?.({ ...envelope, kind: 'result', result: { surface: context, activity: { active: true } } });
+        }
+      },
+    } });
+    const onSettled = vi.fn();
+    const mount = mountSurface(<Action.Execute action="review.start" title="Start review" onSettled={onSettled} />, hostApi, context);
+    try {
+      await press(pressableByLabel(mount.container, 'Start review'));
+      expect(issuedId).toBeTruthy();
+      expect(onSettled.mock.calls[0]?.[0]).toMatchObject({
+        status: 'error', code, details, failureCause, requestId: failureId ?? issuedId,
+      });
+    } finally { mount.unmount(); }
+  });
+
   it('keeps a lost post-issue receipt outcome-unknown from the real SDK transport without replay', async () => {
     const context = createSurfaceContext();
     const identity = { instanceId: 'lost-receipt', mountNonce: 'lost-receipt-nonce' };

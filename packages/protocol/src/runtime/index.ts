@@ -32,6 +32,8 @@ export {
   AgentSessionCompactRequestV1Schema,
   AgentSessionConfigurationSnapshotV1Schema,
   AgentSessionConfigurationUpdateV1Schema,
+  AgentSessionSelectionV1Schema,
+  type AgentSessionSelectionV1,
   AgentSessionConversationRollbackReconciliationResultV1Schema,
   AgentSessionConversationRollbackRequestV1Schema,
   AgentSessionConversationRollbackResultV1Schema,

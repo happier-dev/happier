@@ -6,6 +6,8 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { act, Children, isValidElement, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
 import type { WorkflowSentenceEditorIntent } from '../authoring/workflowSentenceAuthoring';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
+import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { WORKFLOW_EFFECT_ACTION_IDS_V1 } from '@happier-dev/protocol/workflows';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -45,6 +47,7 @@ const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRu
 const { restoreConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
 const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
 const { resetScopedMachineTransportCacheForTests } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool');
+const { readWorkflowApprovalStarts, readWorkflowApprovalReading } = await import('./workflowApprovalStarts');
 const { useWorkflowActionCatalog } = await import('./useWorkflowActionCatalog');
 const { useWorkflowAuthoringHost } = await import('../screens/useWorkflowAuthoringHost');
 const { useWorkflowTriggerEventOptions } = await import('../triggers/useWorkflowTriggerEventOptions');
@@ -76,7 +79,7 @@ const projection = {
 
 function releaseEventProjection(nativePresence = false, deploymentFailure = false, watcher?: Readonly<{
     materializationId: string; generation: number;
-}>) {
+}>, strangersCanWrite?: true) {
     const { pluginId, localId } = deploymentFailure ? DEPLOYMENT_RECEIPT_EVENT_REFS_V1.failed : { pluginId: 'acme.deploy', localId: 'released' };
     const declared = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
         protocolVersion: 1, projection: watcher ? { ...projection, generation: watcher.generation } : projection,
@@ -88,6 +91,7 @@ function releaseEventProjection(nativePresence = false, deploymentFailure = fals
                 automation: { v: 1, eligible: true, subjectKinds: ['environment'],
                     ...(deploymentFailure ? { completesActionIds: [DEPLOYMENT_DEPLOY_ACTION_ID_V1], completionOutcome: 'failed' } : {}),
                     source: { sourceContractVersion: 1,
+                    ...(strangersCanWrite ? { strangersCanWrite } : {}),
                     ...(nativePresence ? { nativeActivity: { kind: 'machinePresence', transition: 'offline' } } : {}),
                     supportedObservationTransports: ['checkpointedPull'], sourceConfigSchema: { type: 'object' },
                     setupActionRef: { pluginId, localId: 'setup' } } } },
@@ -198,20 +202,56 @@ describe('useWorkflowActionCatalog', () => {
                 installedPackagesById: { ...projection.installedPackagesById, [shipped.id]: shipped },
                 actionsById: { ...projection.actionsById, 'first.party/ship': { ...projection.actionsById['acme.deploy/ship'],
                     pluginId: shipped.id, occurrenceId: 'occurrence-b', title: 'Ship everywhere' } } } }));
-        const hook = await renderHook((preset: boolean) => useWorkflowActionCatalog(useWorkflowAuthoringHost({ serverId, projectTarget: {
-            machineId: 'machine-1', directory: '/repo',
-            ...(preset ? { sessionPlacement: { kind: 'preset' as const, homeId: 'home-1', presetId: 'cloud' } } : {}) } }).composerScope), { initialProps: false });
-        const pluginActions = () => hook.getCurrent().specs.filter(spec => spec.plugin).map(spec => spec.title).sort();
-        try {
-            const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
-            await waitForHomeGovernance(() => expect(pluginActions()).toEqual(['Ship everywhere', 'Ship it']));
-            await hook.rerender(true);
-            await waitForHomeGovernance(() => {
-                expect(hook.getCurrent().phase).toBe('ready');
-                expect(pluginActions()).toEqual(['Ship everywhere']);
-            });
-            expect(hook.getCurrent().specs.some(spec => !spec.plugin)).toBe(true);
-        } finally { await hook.unmount(); }
+        const { WorkflowBlockListEditor } = await import('../editor/WorkflowBlockListEditor');
+        const { createWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowEditorDraft');
+        const { validateWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowAuthoring');
+        const { createWorkflowAuthoringComposerCustody } = await import('@/components/sessions/authoring/authoringComposerCustody');
+        const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+        const localAction = formatQualifiedPluginActionId({ pluginId: 'acme.deploy', localId: 'ship' });
+        const bundledAction = formatQualifiedPluginActionId({ pluginId: 'first.party', localId: 'ship' });
+        const draft = createWorkflowEditorDraft({ draftId: 'preset-actions', name: 'Release', blocks: [
+            { kind: 'action', id: 'local', actionId: localAction, input: {} },
+            { kind: 'action', id: 'bundled', actionId: bundledAction, input: {} },
+        ] });
+        const custody = createWorkflowAuthoringComposerCustody(draft.draftId);
+        const validation = validateWorkflowEditorDraft(draft);
+        function Steps({ preset }: { preset: boolean }) {
+            const { composerScope } = useWorkflowAuthoringHost({ serverId, projectTarget: {
+                machineId: 'machine-1', directory: '/repo',
+                ...(preset ? { sessionPlacement: { kind: 'preset' as const, homeId: 'home-1', presetId: 'cloud' } } : {}),
+            } });
+            return <WorkflowBlockListEditor draft={draft} list={{ kind: 'root' }} blocks={draft.blocks} depth={0}
+                composerScope={composerScope} composerCustody={custody} selectedBlockId="local" validation={validation}
+                onChange={() => {}} onSelect={() => {}} onCustomize={() => {}} />;
+        }
+        const screen = await renderScreen(<Steps preset={false} />);
+        const rowText = (id: string) => screen.findByTestId(`workflow-editor-action-${id}`)?.findAll(
+            node => typeof node.props.children === 'string').map(node => node.props.children).join(' ');
+        const available = (id: string) => screen.findAll(node => typeof node.props.testID === 'string'
+            && node.props.testID.endsWith(`:option:${id}`) && typeof node.props.onPress === 'function').at(-1)?.props.testID;
+        await waitForHomeGovernance(() => expect(rowText('local')).toContain('Ship it'));
+        expect(rowText('bundled')).toContain('Ship everywhere');
+        await screen.pressByTestIdAsync('workflow-editor-add-root');
+        const actions = await waitForHomeGovernance(() => {
+            const option = available('workflow-editor-add-root-action');
+            expect(option).toBeDefined();
+            return option!;
+        });
+        await screen.pressByTestIdAsync(actions);
+        await act(async () => screen.changeTextByTestId('selection-list:header:input', 'Ship'));
+        await waitForHomeGovernance(() => {
+            expect(available(`workflow-editor-add-root-action:${localAction}`)).toBeDefined();
+            expect(available(`workflow-editor-add-root-action:${bundledAction}`)).toBeDefined();
+        });
+        await screen.update(<Steps preset />);
+        await waitForHomeGovernance(() => {
+            expect(rowText('local')).not.toContain('Ship it');
+            expect(rowText('bundled')).toContain('Ship everywhere');
+            expect(available(`workflow-editor-add-root-action:${localAction}`)).toBeUndefined();
+            expect(available(`workflow-editor-add-root-action:${bundledAction}`)).toBeDefined();
+        });
+        await screen.unmount();
     });
 
     it('reads resource When choices once on demand, including settled Actions and Event setup declarations', async () => {
@@ -392,6 +432,37 @@ describe('useWorkflowActionCatalog', () => {
             expect(hook.getCurrent().events).toEqual(expect.arrayContaining([
                 expect.objectContaining({ eventRef: { pluginId: 'acme.deploy', localId: 'released' } }),
             ]));
+        } finally { await hook.unmount(); }
+    });
+
+    it('reopens an older outside Event without a saved approval profile as Restricted', async () => {
+        deferred = releaseEventProjection(false, false, undefined, true);
+        storage.getState().applySettingsForScope({ serverId, accountId: 'account-a' }, settingsParse({}), 2);
+        const hook = await renderHook(() => useWorkflowTriggerEventOptions({ machineId: 'machine-1', serverId, enabled: true }));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
+            const trigger = {
+                id: 'release', revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
+                kind: 'pluginEvent', sourceSelectorId: 'source-1', triggerDefinitionEnvelope: 'stored-definition',
+                eventRef: { pluginId: 'acme.deploy', localId: 'released' }, sourceContractVersion: 1,
+                observation: { kind: 'checkpointedPull', watcher: null }, sourceStatus: null, sourceCatalogStatus: null,
+            };
+            const reopen = (storedTrigger: object) => {
+                const saved = WorkflowTriggerSetV1Schema.parse({
+                    automationId: 'set-1', revision: 1, enabled: true, health: 'available',
+                    project: { machineId: 'machine-1', directory: '/src/project' }, triggers: [storedTrigger],
+                });
+                const inputs = [saved, EMPTY_WORKFLOW_TRIGGER_DRAFT, hook.getCurrent().events] as const;
+                return readWorkflowApprovalReading({ starts: readWorkflowApprovalStarts(...inputs) });
+            };
+            expect(reopen(trigger)).toEqual({
+                kind: 'byStart', outside: { profileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, from: 'outside_start' },
+                otherwise: { profileId: undefined, from: 'none' },
+            });
+            expect(reopen({ ...trigger, defaultApprovalProfileId: null })).toEqual({
+                kind: 'byStart', outside: { profileId: null, from: 'trigger' },
+                otherwise: { profileId: undefined, from: 'none' },
+            });
         } finally { await hook.unmount(); }
     });
 

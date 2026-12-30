@@ -85,7 +85,7 @@ export function CaptureSelectionRoute() {
             latest = state;
             setOperation((current) => current?.operationRef === state.operationRef
                 ? current.mode === state.mode ? current : { ...current, mode: state.mode }
-                : current);
+                : null);
             if (operationRef === state.operationRef) return;
             operationRef = state.operationRef;
             const display = state.inventory.displays.find((candidate) => String(candidate.displayId) === displayId);
@@ -115,11 +115,12 @@ export function CaptureSelectionRoute() {
     if (recordedArea) return <RecordingAreaMarks area={recordedArea} />;
     if (!operation) return null;
     const { display } = operation;
-    const commit = (selection: CaptureSelectionCommit) => void commitNativeCapture(operation.operationRef, selection.kind === 'window'
+    const commit = (selection: CaptureSelectionCommit) => commitNativeCapture(operation.operationRef, selection.kind === 'window'
         ? { kind: 'window', windowId: selection.window.windowId }
         : { kind: 'rect', displayId: display.displayId, rect: selection.rect });
     return (
         <CaptureSelectionLayer
+            key={operation.operationRef}
             display={{ width: display.frame.width, height: display.frame.height }}
             safeAreaTop={display.safeAreaTop}
             windows={windows}

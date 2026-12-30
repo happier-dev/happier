@@ -57,7 +57,7 @@ import { gitWorktreeRetire, gitWorktreeReinstate } from './operations/worktreeRe
 import { gitWorktreeRemoveArchivedClean } from './operations/archivedCleanWorktree.js';
 import { gitIgnoredPaths } from './operations/ignoredPaths.js';
 import { readGitWorktreePullRequestStatuses } from './operations/pullRequestStatusProjection.js';
-import { GIT_INSTALLABLE_DEP_ID } from './installables/gitInstallable.js';
+import { GIT_SCM_COMMAND } from './installables/gitInstallable.js';
 
 export function createGitBackend(): ScmBackend {
     const gitFeatures = createGitExecutionFeatureDetector();
@@ -222,7 +222,7 @@ export function createGitScmBackendRuntimeRegistration(): ScmBackendRuntimeRegis
         runtime: {
             repoModes: ['.git'],
             capabilities: GIT_SCM_BACKEND_CAPABILITIES,
-            commands: [{ installableKey: GIT_INSTALLABLE_DEP_ID, command: 'git' }],
+            commands: [GIT_SCM_COMMAND],
         },
         handlers: {
             detection: {

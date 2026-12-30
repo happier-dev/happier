@@ -206,6 +206,7 @@ export function createLoadingMarkScene(rhythm?: LoadingMarkRhythm, options?: Loa
     tone?: GlyphTone, pose?: LoadingMarkPose, readyS?: number,
 ) => readonly [PlanetGlyphLayer, ...GlyphLayer[]];
 export function frontGlyphLayer(options: FrontGlyphOptions): FrontGlyphLayer;
+export function frontGlyphCoversPoint(layer: FrontGlyphLayer, cell: readonly [number, number], dpr: number, point: GlyphPoint): boolean;
 /** Pre-positioned cells packed as CSS x, CSS y, atlas index, R, G, B, and opacity. */
 export function placedGlyphLayer(cells: Float32Array): PlacedGlyphLayer;
 export function inkMapFromBoxes(boxes: readonly (GlyphRect & { ink: GlyphInk })[], grid: GlyphGrid): GlyphInkMap;

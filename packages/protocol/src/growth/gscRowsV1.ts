@@ -17,13 +17,17 @@ export function growthGscSyncStateRowId(property: string): string {
     return `gsc-sync-state:${property}`;
 }
 
+export function growthGscDayRowPrefix(property: string): string {
+    return `${property}:`;
+}
+
 /** Legacy snapshots use property and dimension prefixes without observation dates. */
 export function growthGscLegacyDimensionRowPrefix(property: string, dimension?: 'query' | 'page'): string {
     return JSON.stringify(dimension ? [property, dimension] : [property]).slice(0, -1) + ',';
 }
 
 /** A prefix for one property's dimension or one exact provider observation. */
-export function growthGscDimensionRowPrefix(property: string, dimension: 'query' | 'page', window?: GrowthGscWindow): string {
+export function growthGscDimensionRowPrefix(property: string, dimension: 'query' | 'page' | 'query_page', window?: GrowthGscWindow): string {
     const scope = computeCanonicalDomainSeparatedDigest('growth-gsc-property:v1', [property]);
     const parts = window ? [scope, dimension, window.windowStart, window.windowEnd] : [scope, dimension];
     return 'gsc-dimension-v1:' + JSON.stringify(parts).slice(0, -1) + ',';
@@ -52,7 +56,7 @@ export const growthGscRowV1Schema = z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('gscDay'), id: z.string().min(1),
         value: z.strictObject({ property: z.string().min(1), date: z.iso.date(), syncedAt: z.number().int().nonnegative().optional(), ...metrics }) }),
     z.strictObject({ kind: z.literal('gscDimension'), id: z.string().min(1),
-        value: z.strictObject({ property: z.string().min(1), dimension: z.enum(['query', 'page']),
+        value: z.strictObject({ property: z.string().min(1), dimension: z.enum(['query', 'page', 'query_page']), incomplete: z.boolean().optional(),
             key: z.string(), windowStart: z.iso.date(), windowEnd: z.iso.date(), syncedAt: z.number().int().nonnegative().optional(), ...metrics }) }),
 ]);
 

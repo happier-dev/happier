@@ -11,6 +11,8 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import {
     acquirePluginSelectedPackageAssetLease,
+    sameSelectedPackageAsset,
+    type PluginSelectedPackageAssetIdentity,
     type PluginProtectedAccountPackageAssetSource,
 } from '@/sync/domains/plugins/availability/packageAssetLease';
 import { getActivePluginAccountPackageAssetSource } from '@/sync/api/plugins/availability/activePluginAccountPackageAssetRead';
@@ -346,24 +348,29 @@ type InstalledPluginBrandPresentationState = Readonly<{
     key: string;
     accountLifetime: ActiveServerAccountScopeLifetime | null | undefined;
     signal: AbortSignal;
-    packageAssets: InstalledPluginBrandPackageAssets | null | undefined;
+    packageAsset: PluginSelectedPackageAssetIdentity | null;
+    packageAssetSource: PluginProtectedAccountPackageAssetSource | undefined;
     presentation: InstalledPluginBrandPresentation | null;
 }>;
 
-function readDeclaredPortableBrandPath(input: Readonly<{
-    packageAssets: InstalledPluginBrandPackageAssets;
-    pluginId: string;
-    resourceId: string;
-    digest: string;
-}>): string | null {
-    const admission = input.packageAssets.reader.readCurrentPackageAsset({ pluginId: input.pluginId });
-    if (admission.kind !== 'available') return null;
-    const matches = admission.packageAsset.descriptor.resources.filter((resource) => (
-        resource.resourceId === input.resourceId
+function readSelectedBrandPackageAsset(input: InstalledPluginBrandPresentationInput): PluginSelectedPackageAssetIdentity | null {
+    const installedPackage = input.installedPackage;
+    if (!input.packageAssets || installedPackage?.enabled !== true || installedPackage.brand?.state !== 'available') return null;
+    const admission = input.packageAssets.reader.readCurrentPackageAsset({ pluginId: installedPackage.id });
+    return admission.kind === 'available' ? admission.packageAsset : null;
+}
+
+function findDeclaredPortableBrandPath(
+    packageAsset: PluginSelectedPackageAssetIdentity | null,
+    resourceId: string,
+    digest: string,
+): string | null {
+    const matches = packageAsset?.descriptor.resources.filter((resource) => (
+        resource.resourceId === resourceId
         && resource.mimeType === 'image/png'
-        && resource.digestSha256 === input.digest
+        && resource.digestSha256 === digest
     ));
-    return matches.length === 1 ? matches[0]!.path : null;
+    return matches?.length === 1 ? matches[0]!.path : null;
 }
 
 async function readPortableBrandPresentation(input: Readonly<{
@@ -371,17 +378,9 @@ async function readPortableBrandPresentation(input: Readonly<{
     packageAssets: InstalledPluginBrandPackageAssets;
     pluginId: string;
     displayName: string;
-    resourceId: string;
-    digest: string;
+    path: string;
     monochrome?: boolean;
 }>): Promise<InstalledPluginBrandPresentation | null> {
-    const path = readDeclaredPortableBrandPath({
-        packageAssets: input.packageAssets,
-        pluginId: input.pluginId,
-        resourceId: input.resourceId,
-        digest: input.digest,
-    });
-    if (!path) return neutralFallback(input.presentation);
     const acquired = await acquirePluginSelectedPackageAssetLease({
         reader: input.packageAssets.reader,
         pluginId: input.pluginId,
@@ -389,7 +388,7 @@ async function readPortableBrandPresentation(input: Readonly<{
     });
     if (acquired.kind !== 'available') return neutralFallback(input.presentation);
     try {
-        const bytes = await acquired.lease.readDeclaredAsset(path);
+        const bytes = await acquired.lease.readDeclaredAsset(input.path);
         if (!isCurrent(input.presentation)) return null;
         return admittedBrandPresentation(input.displayName, bytes, input.monochrome)
             ?? neutralFallback(input.presentation);
@@ -405,6 +404,7 @@ async function readPortableBrandPresentation(input: Readonly<{
  */
 async function resolveInstalledPluginBrandPresentation(
     input: InstalledPluginBrandPresentationInput,
+    portablePath: string | null,
 ): Promise<InstalledPluginBrandPresentation | null> {
     const fallback = neutralFallback(input);
     const installedPackage = input.installedPackage;
@@ -417,15 +417,14 @@ async function resolveInstalledPluginBrandPresentation(
     if (brand.resource.pluginId !== installedPackage.id) return fallback;
 
     if (input.packageAssets !== undefined) {
-        if (!input.packageAssets) return fallback;
+        if (!input.packageAssets || portablePath === null) return fallback;
         try {
             return await readPortableBrandPresentation({
                 presentation: input,
                 packageAssets: input.packageAssets,
                 pluginId: installedPackage.id,
                 displayName: installedPackage.displayName,
-                resourceId: brand.resource.localId,
-                digest: brand.digest,
+                path: portablePath,
                 monochrome: brand.monochrome,
             });
         } catch {
@@ -469,7 +468,8 @@ async function resolveInstalledPluginBrandPresentation(
 
 type SharedBrandRequest = Readonly<{
     key: string;
-    packageAssets: InstalledPluginBrandPackageAssets | null | undefined;
+    packageAsset: PluginSelectedPackageAssetIdentity | null;
+    packageAssetSource: PluginProtectedAccountPackageAssetSource | undefined;
     result: Promise<InstalledPluginBrandPresentation | null>;
 }>;
 
@@ -549,12 +549,10 @@ export async function readInstalledPluginBrandPresentation(
     }
     const brand = installedPackage.brand;
     if (brand?.state !== 'available') return fallback;
-    if (input.packageAssets && !readDeclaredPortableBrandPath({
-        packageAssets: input.packageAssets,
-        pluginId: input.installedPackage!.id,
-        resourceId: brand.resource.localId,
-        digest: brand.digest,
-    })) {
+    const packageAsset = readSelectedBrandPackageAsset(input);
+    const packageAssetSource = input.packageAssets?.source;
+    const portablePath = findDeclaredPortableBrandPath(packageAsset, brand.resource.localId, brand.digest);
+    if (input.packageAssets && portablePath === null) {
         readAccountBrandRequests(input, false)?.requests.delete(requestSlot(input));
         return fallback;
     }
@@ -567,19 +565,20 @@ export async function readInstalledPluginBrandPresentation(
     let request = requests.get(slot);
     if (!request
         || request.key !== key
-        || request.packageAssets?.reader !== input.packageAssets?.reader
-        || request.packageAssets?.source !== input.packageAssets?.source) {
+        || !sameSelectedPackageAsset(request.packageAsset, packageAsset)
+        || request.packageAssetSource !== packageAssetSource) {
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
         request = {
             key,
-            packageAssets: input.packageAssets,
+            packageAsset,
+            packageAssetSource,
             result: resolveInstalledPluginBrandPresentation({
                 ...input,
                 signal: controller.signal,
                 accountLifetime: lifetime,
                 isCurrent: () => lifetime.isCurrent(),
-            }).finally(() => retirement.dispose()),
+            }, portablePath).finally(() => retirement.dispose()),
         };
         // Replacement drops only the owner's retention. Captured pending callers
         // may still settle, and Account retirement still aborts every acquisition.
@@ -627,13 +626,20 @@ export function useInstalledPluginBrandPresentation(
     }, [availabilityReader, input, readsPackageAssets]);
     const key = presentationKey(effectiveInput);
     const fallback = resolvingFallback(effectiveInput);
-    const inputRef = React.useRef(effectiveInput);
-    inputRef.current = effectiveInput;
+    const selectedAsset = readSelectedBrandPackageAsset(effectiveInput);
+    const packageAssetSource = effectiveInput.packageAssets?.source;
+    const inputRef = React.useRef({ input: effectiveInput, key, packageAsset: selectedAsset, packageAssetSource });
+    // The availability observer also refreshes on inventory changes. Retain the selected
+    // asset's reference when only that wider observation changed.
+    const previousAsset = inputRef.current.packageAsset;
+    const packageAsset = sameSelectedPackageAsset(previousAsset, selectedAsset) ? previousAsset : selectedAsset;
+    inputRef.current = { input: effectiveInput, key, packageAsset, packageAssetSource };
     const [state, setState] = React.useState<InstalledPluginBrandPresentationState>(() => ({
         key,
         accountLifetime: effectiveInput.accountLifetime,
         signal: effectiveInput.signal,
-        packageAssets: effectiveInput.packageAssets,
+        packageAsset,
+        packageAssetSource,
         presentation: fallback,
     }));
 
@@ -649,20 +655,21 @@ export function useInstalledPluginBrandPresentation(
             key,
             accountLifetime: capturedInput.accountLifetime,
             signal: capturedInput.signal,
-            packageAssets: capturedInput.packageAssets,
+            packageAsset,
+            packageAssetSource,
         };
         const isLatestCapturedIdentity = (): boolean => {
             const latest = inputRef.current;
-            return latest.accountLifetime === capturedState.accountLifetime
-                && latest.signal === capturedState.signal
-                && latest.packageAssets?.reader === capturedState.packageAssets?.reader
-                && latest.packageAssets?.source === capturedState.packageAssets?.source
-                && presentationKey(latest) === capturedState.key;
+            return latest.input.accountLifetime === capturedState.accountLifetime
+                && latest.input.signal === capturedState.signal
+                && latest.packageAsset === capturedState.packageAsset
+                && latest.packageAssetSource === capturedState.packageAssetSource
+                && latest.key === capturedState.key;
         };
         const isCapturedCurrent = (): boolean => {
             return !retired
                 && isLatestCapturedIdentity()
-                && isCurrent(inputRef.current);
+                && isCurrent(inputRef.current.input);
         };
         const publish = (presentation: InstalledPluginBrandPresentation | null) => {
             setState((current) => {
@@ -672,8 +679,8 @@ export function useInstalledPluginBrandPresentation(
                 if (current.key === capturedState.key
                     && current.accountLifetime === capturedState.accountLifetime
                     && current.signal === capturedState.signal
-                    && current.packageAssets?.reader === capturedState.packageAssets?.reader
-                    && current.packageAssets?.source === capturedState.packageAssets?.source
+                    && current.packageAsset === capturedState.packageAsset
+                    && current.packageAssetSource === capturedState.packageAssetSource
                     && current.presentation?.displayName === presentation?.displayName
                     && current.presentation?.resolving === presentation?.resolving
                     && current.presentation?.bytes === presentation?.bytes
@@ -681,10 +688,7 @@ export function useInstalledPluginBrandPresentation(
                     && current.presentation?.dark === presentation?.dark
                     && current.presentation?.monochrome === presentation?.monochrome) return current;
                 return {
-                    key: capturedState.key,
-                    accountLifetime: capturedState.accountLifetime,
-                    signal: capturedState.signal,
-                    packageAssets: capturedState.packageAssets,
+                    ...capturedState,
                     presentation,
                 };
             });
@@ -698,10 +702,7 @@ export function useInstalledPluginBrandPresentation(
                 && current.signal === capturedState.signal
                 && current.presentation !== null
                     ? {
-                        key: capturedState.key,
-                        accountLifetime: capturedState.accountLifetime,
-                        signal: capturedState.signal,
-                        packageAssets: capturedState.packageAssets,
+                        ...capturedState,
                         presentation: null,
                     }
                     : current
@@ -730,13 +731,13 @@ export function useInstalledPluginBrandPresentation(
             retirement?.dispose();
             capturedInput.signal.removeEventListener('abort', retire);
         };
-    }, [effectiveInput.accountLifetime, effectiveInput.signal, effectiveInput.packageAssets?.reader, effectiveInput.packageAssets?.source, key]);
+    }, [effectiveInput.accountLifetime, effectiveInput.signal, key, packageAsset, packageAssetSource]);
 
     return state.key === key
         && state.accountLifetime === effectiveInput.accountLifetime
         && state.signal === effectiveInput.signal
-        && state.packageAssets?.reader === effectiveInput.packageAssets?.reader
-        && state.packageAssets?.source === effectiveInput.packageAssets?.source
+        && state.packageAsset === packageAsset
+        && state.packageAssetSource === packageAssetSource
         && isCurrent(effectiveInput)
         ? state.presentation
         : fallback;

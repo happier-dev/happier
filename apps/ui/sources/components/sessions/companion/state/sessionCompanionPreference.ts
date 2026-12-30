@@ -33,6 +33,7 @@ export type SessionCompanionRemovalGuard = Readonly<{
 
 export type SessionCompanionEdge = 'leading' | 'trailing';
 export type SessionCompanionDensity = 'compact' | 'comfortable';
+export type SessionCompanionPresentation = 'rail' | 'full';
 
 export type SessionCompanionPreferenceV1 = Readonly<{
     v: 1;
@@ -154,14 +155,15 @@ export function areSessionCompanionItemContentsEqual(first: SessionCompanionItem
 }
 
 /**
- * Resolves one stored entry to the preference this client can act on. An absent,
- * unreadable or newer-version entry resolves to the hidden implicit default.
- * Duplicate references keep their first occurrence so a stale write cannot
- * silently reorder the list.
+ * The full page projects the default composition until the first authored edit.
+ * Missing preferences leave the inset hidden, and unreadable entries stay hidden
+ * in either presentation. Duplicate references keep their first occurrence.
  */
 export function normalizeSessionCompanionPreference(
     stored: unknown,
+    presentation: SessionCompanionPresentation = 'rail',
 ): SessionCompanionPreferenceV1 {
+    if (stored === undefined && presentation === 'full') return DEFAULT_FULL_SESSION_COMPANION_PREFERENCE;
     const parsed = sessionCompanionPreferenceV1Schema.safeParse(stored);
     if (!parsed.success) return HIDDEN_SESSION_COMPANION_PREFERENCE_V1;
 
@@ -219,6 +221,10 @@ const DEFAULT_SHOWN_COMPANION_ITEMS: readonly SessionCompanionItemRefV1[] = Obje
     SESSION_SUMMARY_COMPANION_ITEM,
     ...(['environment', 'running', 'usage', 'links'] as const).map((id): SessionCompanionItemRefV1 => Object.freeze({ kind: 'builtin', id })),
 ]);
+const DEFAULT_FULL_SESSION_COMPANION_PREFERENCE: SessionCompanionPreferenceV1 = Object.freeze({
+    ...HIDDEN_SESSION_COMPANION_PREFERENCE_V1,
+    items: DEFAULT_SHOWN_COMPANION_ITEMS,
+});
 
 /** The header previews the same default content a bare Show will reveal. */
 export function resolveSessionCompanionItemCount(input: Readonly<{ visible: boolean; itemCount: number }>): number {

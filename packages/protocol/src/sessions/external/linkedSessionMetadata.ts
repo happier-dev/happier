@@ -69,6 +69,8 @@ export type ExternalSessionAttentionV1 = Readonly<{
   viewedAtMs?: number;
 }>;
 
+export type ExternalSessionReadPosition = Readonly<{ token?: string; atMs?: number }>;
+
 export type ExternalSessionObservedProgress = Readonly<{
   token: string;
   atMs: number;
@@ -797,11 +799,23 @@ export function applyObservedProgressToExternalSessionAttentionV1(
 
 export function markExternalSessionAttentionViewedV1(
   current: ExternalSessionAttentionV1 | null | undefined,
+  shown?: ExternalSessionReadPosition | null,
 ): ExternalSessionAttentionV1 | null {
   if (!current) return null;
+  if (shown === null) return current;
 
-  const nextViewedProgressToken = current.observedProgressToken ?? current.viewedProgressToken;
-  const nextViewedAtMs = current.observedAtMs ?? current.viewedAtMs;
+  const viewedAtMs = current.viewedAtMs;
+  const viewedToken = current.viewedProgressToken;
+  if (shown && viewedToken !== undefined && viewedToken !== shown.token
+    && shown.token !== current.observedProgressToken
+    && (shown.atMs === undefined || viewedAtMs === undefined || shown.atMs < viewedAtMs
+      || (shown.atMs === viewedAtMs && (!shown.token || compareProgressTokens(shown.token, viewedToken) <= 0)))) {
+    return current;
+  }
+  if (shown && viewedAtMs !== undefined && shown.atMs !== undefined && shown.atMs < viewedAtMs) return current;
+
+  const nextViewedProgressToken = shown === undefined ? current.observedProgressToken ?? viewedToken : shown.token;
+  const nextViewedAtMs = shown === undefined ? current.observedAtMs ?? viewedAtMs : shown.atMs ?? viewedAtMs;
 
   if (
     current.viewedProgressToken === nextViewedProgressToken

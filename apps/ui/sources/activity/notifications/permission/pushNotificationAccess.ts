@@ -9,12 +9,11 @@ import {
 import { withTimeout } from '@/utils/timing/time';
 
 /**
- * Canonical bounded access to the Expo notification runtime.
+ * Canonical access to the Expo notification runtime.
  *
  * Every call here crosses into a native module (and, in a development client, a lazily fetched
- * bundle). Those boundaries can stall indefinitely, so each call carries a deadline and returns a
- * typed outcome instead of throwing or hanging: callers must be able to distinguish "the runtime
- * could not be reached" from "the user declined" and surface something actionable.
+ * bundle). Module loading and passive calls carry a deadline. An interactive prompt waits for
+ * the person's answer. Both paths report runtime failures separately from declined permission.
  */
 export const PUSH_NOTIFICATION_NATIVE_CALL_TIMEOUT_MS = 8_000;
 
@@ -103,19 +102,21 @@ function runtimeFailureReason(error: unknown): PushNotificationRuntimeFailure {
 
 async function withNotificationRuntime<T>(
     opts: PushNotificationAccessOptions | undefined,
-    operationName: string,
+    operationName: string | null,
     run: (notifications: ExpoNotificationsModule) => Promise<T>,
 ): Promise<Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; reason: PushNotificationRuntimeFailure }>> {
     const timeoutMs = opts?.timeoutMs ?? PUSH_NOTIFICATION_NATIVE_CALL_TIMEOUT_MS;
     const loadModule = opts?.loadModule ?? loadExpoNotifications;
     try {
-        // The load and the native call each get the deadline; neither may strand the caller.
+        // Module loading is bounded even when the subsequent OS prompt is interactive.
         const notifications = await withTimeout(
             () => loadModule({ timeoutMs }),
             timeoutMs,
             'expo-notifications module load',
         );
-        const value = await withTimeout(() => run(notifications), timeoutMs, operationName);
+        const value = operationName === null
+            ? await run(notifications)
+            : await withTimeout(() => run(notifications), timeoutMs, operationName);
         return { ok: true, value };
     } catch (error) {
         return { ok: false, reason: runtimeFailureReason(error) };
@@ -146,7 +147,7 @@ export async function requestPushPermission(
     }
     const outcome = await withNotificationRuntime(
         opts,
-        'expo-notifications requestPermissionsAsync',
+        null,
         (notifications) => notifications.requestPermissionsAsync(),
     );
     return outcome.ok

@@ -1,9 +1,7 @@
 import * as React from 'react';
 
-import {
-  useIsFocused,
-  useLocalSearchParams,
-} from '@/components/appShell/workspace/destinationRoute';
+import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useStoreProjectScope } from '@/components/settings/plugins/model/useStoreProjectScope';
 import { StoreMachineSelectionProvider } from '@/components/settings/plugins/model/useStoreMachineScope';
 import { PluginSurfaceProjectionDemand } from '@/components/plugins/surfaces/PluginSurfaceProjectionDemand';
@@ -43,7 +41,7 @@ function isDirectoryKind(kind: unknown): kind is StoreDirectoryKind {
  * (S40-UI-B recomposes it); `view=installed` is S50-UI's Installed. A legacy `?plugin=` deep link and `view=browse` keep that page.
  */
 export const StoreScreen = React.memo(function StoreScreen() {
-  const focused = useIsFocused();
+  const presented = useLayoutPresentationActive();
   const accountScope = useAccountSettingsScope();
   const params = useLocalSearchParams<{
     view?: string;
@@ -66,14 +64,14 @@ export const StoreScreen = React.memo(function StoreScreen() {
     page = <StoreDiscoverPage project={project} storeRoot={view === undefined} />;
     hasOwnProjectionDemand = true;
   } else if (view === 'kind' && params.kind === 'software')
-    page = <LazyStoreSoftwarePage presented={focused} />;
+    page = <LazyStoreSoftwarePage presented={presented} />;
   else if (view === 'kind' && typeof params.kind === 'string' && (params.kind === 'app' || !isDirectoryKind(params.kind) && params.kind !== 'plugin'))
-    page = <StoreKindSurface kind={params.kind} mode="browse" presented={focused} />;
+    page = <StoreKindSurface kind={params.kind} mode="browse" presented={presented} />;
   else if (view === 'kind' && isDirectoryKind(params.kind)) {
-    page = <LazyStoreKindPage kind={params.kind} presented={focused} />;
+    page = <LazyStoreKindPage kind={params.kind} presented={presented} />;
     hasOwnProjectionDemand = true;
   } else if (view === 'search') {
-    page = <LazyStoreSearchPage presented={focused} />;
+    page = <LazyStoreSearchPage presented={presented} />;
     hasOwnProjectionDemand = true;
   // Installed is every kind Happier manages (S50-UI); Settings → Plugins keeps the plugin-only list.
   } else if (view === 'installed') page = <LazyInstalledPage projectKey={project?.projectKey ?? null} />;
@@ -94,8 +92,8 @@ export const StoreScreen = React.memo(function StoreScreen() {
   } else page = <LazyPluginSettingsHomeScreen />;
 
   return <>
-    {hasOwnProjectionDemand ? null : <PluginSurfaceProjectionDemand accountScope={accountScope} enabled={focused} />}
-    <StoreMachineSelectionProvider presented={focused} accountScope={accountScope}>
+    {hasOwnProjectionDemand ? null : <PluginSurfaceProjectionDemand accountScope={accountScope} enabled={presented} />}
+    <StoreMachineSelectionProvider presented={presented} accountScope={accountScope}>
       {discover ? page : <React.Suspense fallback={<SkeletonRows rows={5} accessibilityLabel={t('common.loading')} />}>{page}</React.Suspense>}
     </StoreMachineSelectionProvider>
   </>;

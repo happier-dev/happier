@@ -7,7 +7,7 @@
 
 import chalk from 'chalk'
 import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope'
-import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
+import { redactBugReportSensitiveText, trimBugReportTextHeadToMaxBytes } from '@happier-dev/protocol/bugs/reports/redaction';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { configuration } from '../configuration'
@@ -17,7 +17,7 @@ import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { inspect } from 'node:util'
-import { PluginInvocationLogRecordV1Schema } from '@happier-dev/protocol/daemon/plugin-invocation-logs'
+import { MAX_PLUGIN_INVOCATION_LOG_MESSAGE_BYTES_V1, PluginInvocationLogRecordV1Schema } from '@happier-dev/protocol/daemon/plugin-invocation-logs'
 import type { PluginInvocationLogRecord } from '@/plugins/runtime/invocation/services/logger'
 import { writeConsoleErrorBestEffort, writeConsoleLogBestEffort } from '../utils/writeConsoleBestEffort'
 import { BufferedFileAppender } from './logFileAppender'
@@ -32,7 +32,6 @@ import {
   resolveCrashedSessionLogKeepPaths,
   resolveLiveProcessLogKeepPaths,
   LOG_FILE_TAIL_WINDOW_BYTES,
-  LOG_TOTAL_BUDGET_BYTES,
   resolveDaemonLogKeepCount,
   resolveSessionLogKeepCount,
 } from '@/utils/logs/logRetention'
@@ -68,9 +67,9 @@ function readStringPropertyBestEffort(value: object, key: 'message' | 'name' | '
  * Errors are therefore described here, at the boundary, once, at any depth.
  */
 function isErrorLikeForLog(value: unknown): value is object {
-  if (value instanceof Error) return true
   if (!value || typeof value !== 'object') return false
   try {
+    if (value instanceof Error) return true
     // Cross-realm Errors fail `instanceof`, so shape is the only usable test.
     return 'stack' in value && 'message' in value
   } catch {
@@ -92,9 +91,14 @@ function describeErrorForLog(error: object): Record<string, unknown> | undefined
   const message = readStringPropertyBestEffort(error, 'message')
   // `stack` normally opens with `name: message`, but a cross-realm or trimmed
   // Error may carry only one of the three, so each is emitted on its own.
-  const stack = readStringPropertyBestEffort(error, 'stack')
+  let stack = readStringPropertyBestEffort(error, 'stack')
   const code = readUnknownPropertyBestEffort(error, 'code')
   const cause = readUnknownPropertyBestEffort(error, 'cause')
+  const causeStack = isErrorLikeForLog(cause) ? readStringPropertyBestEffort(cause, 'stack') : null
+  const repeatedCause = causeStack ? `\nCaused by: ${causeStack}` : null
+  if (stack && repeatedCause && stack.endsWith(repeatedCause)) {
+    stack = stack.slice(0, -repeatedCause.length)
+  }
   return {
     ...(name ? { name } : {}),
     ...(message ? { message } : {}),
@@ -102,6 +106,17 @@ function describeErrorForLog(error: object): Record<string, unknown> | undefined
     ...(typeof code === 'string' || typeof code === 'number' ? { code } : {}),
     ...(cause === undefined ? {} : { cause }),
     failureCause: readSessionRuntimeFailureCause(error) ?? projectActionFailureCauseV1(error, 'cli.log'),
+  }
+}
+
+function formatConsoleArgument(value: unknown, diagnostic: boolean): unknown {
+  if (typeof value === 'string') return diagnostic ? redactBugReportSensitiveText(value) : value
+  if (value === null || typeof value !== 'object') return value
+
+  try {
+    return redactBugReportSensitiveText(safeJsonStringify(value, 2, describeErrorForLog))
+  } catch {
+    return '[Unreadable log argument]'
   }
 }
 
@@ -222,26 +237,26 @@ function getSessionLogPath(): string {
 
 async function pruneCurrentProcessLogsBestEffort(currentLogPath: string): Promise<void> {
   const logsDir = resolveLogsDir()
-  const stderrLogPath = process.env[DAEMON_STDERR_LOG_PATH_ENV]
-  const stderrLogPaths = stderrLogPath ? [stderrLogPath] : []
-  const sessionKeepPaths = [...resolveCrashedSessionLogKeepPaths(logsDir), ...resolveLiveProcessLogKeepPaths(logsDir)]
-  const daemonKeepCount = configuration.isDaemonProcess ? resolveDaemonLogKeepCount() : undefined
-  if (daemonKeepCount !== undefined) {
-    await pruneLogs({ dir: logsDir, suffix: DAEMON_LOG_SUFFIX, keepCount: daemonKeepCount, keepPath: currentLogPath, keepPaths: stderrLogPaths })
-  }
-  const sessionKeepCount = configuration.isDaemonProcess ? undefined : resolveSessionLogKeepCount()
-  if (sessionKeepCount !== undefined) {
+  if (configuration.isDaemonProcess) {
+    // The total size of all logs belongs to the Storage cleanup, which knows the protected folders.
+    const keepCount = resolveDaemonLogKeepCount()
+    if (keepCount === undefined) return
+    const stderrLogPath = process.env[DAEMON_STDERR_LOG_PATH_ENV]
     await pruneLogs({
-      dir: logsDir, suffix: LOG_FILE_SUFFIX, excludeSuffix: DAEMON_LOG_SUFFIX,
-      keepCount: sessionKeepCount, keepPath: currentLogPath, keepPaths: sessionKeepPaths,
+      dir: logsDir, suffix: DAEMON_LOG_SUFFIX, keepCount, keepPath: currentLogPath,
+      keepPaths: stderrLogPath ? [stderrLogPath] : [],
+      resolveKeepPaths: names => resolveLiveProcessLogKeepPaths(logsDir, names),
     })
+    return
   }
-  // Install-wide budget across daemon and session logs; every live, crashed or current log stays.
-  // Only the daemon knows its launch-owned stderr capture, so only the daemon spends the budget.
-  if (!configuration.isDaemonProcess) return
+  const keepCount = resolveSessionLogKeepCount()
+  if (keepCount === undefined) return
   await pruneLogs({
-    dir: logsDir, suffix: LOG_FILE_SUFFIX, maxTotalBytes: LOG_TOTAL_BUDGET_BYTES,
-    keepPath: currentLogPath, keepPaths: [...stderrLogPaths, ...sessionKeepPaths],
+    dir: logsDir, suffix: LOG_FILE_SUFFIX, excludeSuffix: DAEMON_LOG_SUFFIX, keepCount, keepPath: currentLogPath,
+    resolveKeepPaths: names => [
+      ...resolveCrashedSessionLogKeepPaths(logsDir, process.env, names),
+      ...resolveLiveProcessLogKeepPaths(logsDir, names),
+    ],
   })
 }
 
@@ -551,10 +566,9 @@ export class Logger {
         while (index < bytesRead) {
           const newlineIndex = buffer.indexOf(0x0A, index)
           if (newlineIndex < 0 || newlineIndex >= bytesRead) {
-            // A full bounded window without a newline is an oversized generic
-            // line. Advance now; the next page recognizes its mid-line cursor
-            // and discards the remaining fragment before parsing another line.
-            if (discardLeadingFragment || bytesRead === MAX_PLUGIN_INVOCATION_LOG_READ_BYTES) {
+            // Skip a fragment only when the page made no progress through
+            // complete lines. Otherwise the next read can start at the line.
+            if (index === 0 && (discardLeadingFragment || bytesRead === MAX_PLUGIN_INVOCATION_LOG_READ_BYTES)) {
               cursor = startOffset + bytesRead
             }
             break
@@ -573,6 +587,10 @@ export class Logger {
             const { requesterAccountId, ...record } = parsed as Record<string, unknown>
             if (account && requesterAccountId !== account.accountId
               && !(requesterAccountId === undefined && account.includeUnattributed)) continue
+            if (typeof record.message === 'string' && Buffer.byteLength(record.message) > MAX_PLUGIN_INVOCATION_LOG_MESSAGE_BYTES_V1) {
+              const suffix = '…'
+              record.message = trimBugReportTextHeadToMaxBytes(record.message, MAX_PLUGIN_INVOCATION_LOG_MESSAGE_BYTES_V1 - Buffer.byteLength(suffix)) + suffix
+            }
             if (isPluginInvocationLogRecord(record) && recordMatchesPluginInvocationLogQuery(record, query)) {
               records.push(record)
               if (records.length >= limit) break
@@ -658,30 +676,35 @@ export class Logger {
   }
   
   private logToConsole(level: 'debug' | 'error' | 'info' | 'warn', prefix: string, message: string, ...args: unknown[]): void {
+    // Unprefixed info is also used for terminal output.
+    const diagnostic = level !== 'info' || prefix !== ''
+    const consolePrefix = diagnostic ? redactBugReportSensitiveText(prefix) : prefix
+    const consoleMessage = diagnostic ? redactBugReportSensitiveText(message) : message
+    const consoleArgs = args.map(arg => formatConsoleArgument(arg, diagnostic))
     switch (level) {
       case 'debug': {
-        writeConsoleLogBestEffort(chalk.gray(prefix), message, ...args)
+        writeConsoleLogBestEffort(chalk.gray(consolePrefix), consoleMessage, ...consoleArgs)
         break
       }
 
       case 'error': {
-        writeConsoleErrorBestEffort(chalk.red(prefix), message, ...args)
+        writeConsoleErrorBestEffort(chalk.red(consolePrefix), consoleMessage, ...consoleArgs)
         break
       }
 
       case 'info': {
-        writeConsoleLogBestEffort(chalk.blue(prefix), message, ...args)
+        writeConsoleLogBestEffort(chalk.blue(consolePrefix), consoleMessage, ...consoleArgs)
         break
       }
 
       case 'warn': {
-        writeConsoleErrorBestEffort(chalk.yellow(prefix), message, ...args)
+        writeConsoleErrorBestEffort(chalk.yellow(consolePrefix), consoleMessage, ...consoleArgs)
         break
       }
 
       default: {
         this.debug('Unknown log level:', level)
-        writeConsoleLogBestEffort(chalk.blue(prefix), message, ...args)
+        writeConsoleLogBestEffort(chalk.blue(consolePrefix), consoleMessage, ...consoleArgs)
         break
       }
     }
@@ -717,9 +740,7 @@ export class Logger {
       try {
         return safeJsonStringify(arg, undefined, describeErrorForLog)
       } catch {
-        // Circular references, BigInt, exotic getters, etc.
-        if (arg && typeof arg === 'object' && 'stack' in arg) return (arg as Error).stack || String(arg)
-        return String(arg)
+        return '[Unreadable log argument]'
       }
     }).join(' ')}${formatHostedSessionLogTag()}\n`
     const logLine = this.redactFileOutput || !allowRemote
@@ -745,7 +766,7 @@ export class Logger {
 
   private handleFileWriteError(error: unknown): void {
     if (!this.hasLoggedFileWriteError) {
-      writeConsoleErrorBestEffort('[DEV MODE ONLY] Failed to append to log file:', error)
+      this.logToConsole('error', '', '[DEV MODE ONLY] Failed to append to log file:', error)
       this.hasLoggedFileWriteError = true
     }
   }

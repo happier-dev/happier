@@ -20,7 +20,12 @@ import { Text } from '@/components/ui/text/Text';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 
-const route = vi.hoisted(() => ({ params: {} as Record<string, string> }));
+const route = vi.hoisted(() => ({
+    params: {} as Record<string, string>,
+    Outlet: null as React.ComponentType | null,
+    navigations: [] as string[],
+    resetParams: () => {},
+}));
 
 // Static imports reach transport consumers before the account harness is configured.
 vi.mock('socket.io-client', async (importOriginal) =>
@@ -29,7 +34,39 @@ vi.mock('socket.io-client', async (importOriginal) =>
 installSettingsViewCommonModuleMocks({
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-        return createExpoRouterMock({ pathname: '/settings/providers', params: () => route.params }).module;
+        const root = '/settings/providers';
+        const record = (path: string) => {
+            route.navigations.push(path);
+            if (route.navigations.length > 6) throw new Error(`Providers repeatedly navigated: ${route.navigations.join(' → ')}`);
+        };
+        const router = createExpoRouterMock({
+            pathname: root,
+            params: () => route.params,
+            router: {
+                push: (href) => {
+                    const path = String(href).replace('/(app)', '');
+                    record(path);
+                    router.module.router.setParams({ connectionId: path.slice(root.length + 1) || undefined });
+                },
+                back: () => {
+                    record(root);
+                    router.module.router.setParams({ connectionId: undefined });
+                },
+            },
+        });
+        route.resetParams = router.resetParams;
+        // Only Expo's outlet is substituted. It mounts the route inside the real measured detail pane.
+        const Stack = Object.assign(function Stack() {
+            return route.Outlet ? <route.Outlet /> : null;
+        }, { Screen: router.module.Stack.Screen });
+        return {
+            ...router.module,
+            Stack,
+            usePathname: () => {
+                const { connectionId } = router.module.useGlobalSearchParams();
+                return typeof connectionId === 'string' ? `${root}/${connectionId}` : root;
+            },
+        };
     },
     storage: 'real',
 });
@@ -46,6 +83,11 @@ const account = createProviderSettingsAccountHarness();
 const { ProviderSettingsIndex } = await import('./ProviderSettingsIndex');
 const { ProviderCollectionPane } = await import('./ProviderSettingsLayout');
 const { ProviderConnectionsSettingsScreen } = await import('./ProviderConnectionsSettingsScreen');
+const { default: ProviderSettingsLayoutRoute } = await import('@/app/(app)/settings/providers/_layout');
+const { default: ProviderSettingsIndexRoute } = await import('@/app/(app)/settings/providers/index');
+const { default: ProviderConnectionRoute } = await import('@/app/(app)/settings/providers/[connectionId]');
+const { useLocalSearchParams, router } = await import('expo-router');
+const { useHappierCollectionIndexView } = await import('@happier-dev/plugin-ui/presentation');
 const { invokeScopeAction } = await import('@/sync/ops/actions/scopeActionFamily');
 let currentAccountId = '';
 let releaseRead: (() => void) | null = null;
@@ -65,7 +107,88 @@ describe('ProviderSettingsIndex', () => {
         restoreCredentialRead = null;
         standardCleanup();
         route.params = {};
+        route.Outlet = null;
+        route.navigations.length = 0;
+        route.resetParams();
         await account.reset();
+    });
+
+    function answerPopulatedCollection() {
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connections: [{ v: 1, id: 'pc_a', source: { kind: 'custom', template: buildCustomProviderTemplate({
+                ...createCustomProviderDraft('openai-chat'), name: 'Acme', baseUrl: 'https://models.example.test/v1', requiresApiKey: false,
+            }) }, role: 'named', displayName: 'Acme', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+        });
+        account.home.answer(account.serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            body: { status: 'present', revision: 1, content: { t: 'plain', v: catalog } },
+        });
+    }
+
+    async function mountCollection() {
+        const views: string[] = [];
+        route.Outlet = function ProviderOutlet() {
+            const view = useHappierCollectionIndexView();
+            const { connectionId } = useLocalSearchParams();
+            React.useLayoutEffect(() => {
+                views.push(view);
+                // Bound the loop by committed view changes, including oscillation with no URL change.
+                if (views.length > 6) throw new Error(`Providers index repeatedly changed views: ${views.join(' → ')}`);
+            }, [view]);
+            return connectionId ? <ProviderConnectionRoute /> : <ProviderSettingsIndexRoute />;
+        };
+        const screen = await renderScreenWithHappierUi(<ProviderSettingsLayoutRoute />);
+        const resize = async (width: number) => {
+            await act(async () => {
+                screen.findHostByTestId('settings-providers-layout')!.props.onLayout({
+                    nativeEvent: { layout: { x: 0, y: 0, width, height: 800 } },
+                });
+            });
+        };
+        return { screen, resize, views };
+    }
+
+    it.each([600, 390])('keeps the populated provider list at %i px', async (width) => {
+        answerPopulatedCollection();
+        const { screen, resize, views } = await mountCollection();
+        await resize(width);
+        await vi.waitFor(() => expect(screen.findHostByTestId('settings-providers-page.providers')).not.toBeNull());
+        expect(screen.findHostByTestId('settings-providers-home.providers')).toBeNull();
+        expect(views).toEqual(['pending', 'list']);
+        expect(route.navigations).toEqual([]);
+    });
+
+    it('opens a deep-linked provider beside its rail and returns to a working list after resizing and going back', async () => {
+        answerPopulatedCollection();
+        route.params = { connectionId: 'pc_a' };
+        const { screen, resize } = await mountCollection();
+        await resize(1440);
+        await vi.waitFor(() => expect(screen.findHostByTestId('provider-connection-detail')).not.toBeNull());
+        expect(screen.findHostByTestId('settings-provider-connection:pc_a')).not.toBeNull();
+
+        await resize(600);
+        expect(screen.findHostByTestId('settings-provider-connection:pc_a')).toBeNull();
+        expect(screen.findHostByTestId('provider-connection-detail')).not.toBeNull();
+        await act(async () => router.back());
+        await vi.waitFor(() => expect(screen.findHostByTestId('settings-providers-page.providers')).not.toBeNull());
+        await screen.pressByTestIdAsync('settings-provider-connection:pc_a');
+        await vi.waitFor(() => expect(screen.findHostByTestId('provider-connection-detail')).not.toBeNull());
+
+        await resize(1440);
+        expect(screen.findHostByTestId('settings-provider-connection:pc_a')).not.toBeNull();
+        expect(screen.findHostByTestId('provider-connection-detail')).not.toBeNull();
+        expect(route.navigations).toEqual(['/settings/providers', '/settings/providers/pc_a']);
+    });
+
+    it('reserves the whole pane for a collection setting requested from search', async () => {
+        answerPopulatedCollection();
+        route.params = { setting: 'providers.custom' };
+        const { screen, resize } = await mountCollection();
+        await resize(1440);
+        await vi.waitFor(() => expect(screen.findHostByTestId('settings-providers-page.providers')).not.toBeNull());
+        expect(screen.findHostByTestId('settings-providers-all')).toBeNull();
+        await act(async () => router.setParams({ setting: undefined }));
+        expect(screen.findHostByTestId('settings-providers-all')).not.toBeNull();
+        expect(screen.findHostByTestId('settings-providers-home.providers')).not.toBeNull();
     });
 
     it('keeps a searched collection control on screen instead of landing on a detail in split layout', async () => {
@@ -115,7 +238,7 @@ describe('ProviderSettingsIndex', () => {
         expect(providerRpc.state.requests).toHaveLength(0);
     });
 
-    it('shows Account configuration while a selected machine becomes ready, then shows its Provider projection', async () => {
+    it('shows the Account and Machine Provider projections in a visible unfocused pane', async () => {
         route.params = { setting: 'providers.custom' };
         const machine = createMachineFixture({ id: 'machine-a', kind: 'persistent', activeAt: Date.now() });
         await account.publishMachines(account.serverId, [machine]);
@@ -142,7 +265,22 @@ describe('ProviderSettingsIndex', () => {
             await pending.promise;
             return machineProjection;
         });
-        const screen = await renderScreenWithHappierUi(<ProviderSettingsIndex />, 'split');
+        const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+        let setVisible: React.Dispatch<React.SetStateAction<boolean>> = () => { throw new Error('Providers pane is not mounted'); };
+        function ProvidersPane() {
+            const [visible, setPaneVisible] = React.useState(false);
+            setVisible = setPaneVisible;
+            return <DestinationInstanceContext.Provider value={{
+                tabId: 'providers', ref: { kind: 'settings', params: { setting: 'providers.custom' } },
+                pathname: '/settings/providers', stackOwned: true, visible, focused: false, isFocused: () => false,
+            }}><ProviderSettingsIndex /></DestinationInstanceContext.Provider>;
+        }
+        const priorReads = account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1).length;
+        const screen = await renderScreenWithHappierUi(<ProvidersPane />, 'split');
+        expect(account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)).toHaveLength(priorReads);
+        expect(providerRpc.state.requests).toHaveLength(0);
+        expect(screen.getTextContent()).not.toContain('Saved provider');
+        await act(async () => setVisible(true));
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Saved provider'));
         expect(screen.getTextContent()).not.toContain('Machine provider');
         await act(async () => { pending.resolve(); });

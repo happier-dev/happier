@@ -12,6 +12,7 @@ import type { ErrorObject } from 'ajv';
 import { z } from '../../zodRuntimePolicy.js';
 import { defineStoredReadProjection } from '../../json/storedReadSchema.js';
 
+import { expandDeclaredInputAlternatives, resolveLocalJsonSchemaReference } from './inputSchemaTraversal.js';
 import { compileProtocolJsonSchema } from './jsonSchemaCompiler.js';
 import { jsonSchemaContainsReference } from '../../actions/actionInputJsonSchema.js';
 
@@ -106,10 +107,11 @@ export function compilePluginJsonSchema(schema: object): PluginJsonSchemaValidat
 /** Projects the most recent AJV validation errors without exposing AJV in the public validator type. */
 export function describePluginJsonSchemaValueIssues(
   validate: PluginJsonSchemaValidator,
+  options?: Readonly<{ focusInputSchema: object }>,
 ): readonly PluginJsonSchemaValueIssue[] {
   // compilePluginJsonSchema returns an AJV callable; its error bag is an implementation boundary.
   const errors = (validate as PluginJsonSchemaValidator & { errors?: readonly ErrorObject[] | null }).errors;
-  return (errors ?? []).map((error) => {
+  const issues = (errors ?? []).map((error) => {
     const property = error.keyword === 'required'
       ? error.params.missingProperty
       : error.keyword === 'additionalProperties'
@@ -119,6 +121,56 @@ export function describePluginJsonSchemaValueIssues(
     return { pointer: `${error.instancePath}${suffix}`, schemaPath: error.schemaPath, keyword: error.keyword,
       message: error.message ?? error.keyword };
   });
+  if (!options) return issues;
+  const rootUnion = errors?.find((error) => error.instancePath === '' && (
+    error.schemaPath === '#/anyOf' || (error.schemaPath === '#/oneOf' && error.params.passingSchemas === null)
+  ));
+  if (!rootUnion) return issues;
+  const schema = options.focusInputSchema as PluginJsonSchemaV2;
+  const branches = rootUnion.keyword === 'oneOf' ? schema.oneOf : schema.anyOf;
+  if (!Array.isArray(branches)) return issues;
+  const unexpectedRootFields = new Set<string>();
+  for (const error of errors ?? []) {
+    if (error.keyword === 'additionalProperties' && error.instancePath === ''
+      && typeof error.params.additionalProperty === 'string') unexpectedRootFields.add(error.params.additionalProperty);
+  }
+  return focusUnionFieldIssues(issues, rootUnion.schemaPath, branches, schema, unexpectedRootFields);
+}
+
+function focusUnionFieldIssues(
+  issues: readonly PluginJsonSchemaValueIssue[], unionPath: string, branches: readonly PluginJsonSchemaV2[],
+  schema: PluginJsonSchemaV2, unexpectedRootFields: ReadonlySet<string>,
+): readonly PluginJsonSchemaValueIssue[] {
+  const branchPrefix = `${unionPath}/`;
+  const branchOf = (issue: PluginJsonSchemaValueIssue) => issue.schemaPath.startsWith(branchPrefix)
+    ? Number(issue.schemaPath.slice(branchPrefix.length).split('/', 1)[0]) : -1;
+  const fieldOf = (issue: PluginJsonSchemaValueIssue) => issue.pointer.split('/', 2)[1] ?? '';
+  if (unexpectedRootFields.size > 0) {
+    // A supplied field can identify an alternative even when a different required field is missing.
+    // Focus only when every other alternative explicitly excludes that identifying field.
+    const arms = branches.map(branch => expandDeclaredInputAlternatives(branch, schema));
+    const selected = branches.flatMap((branch, index) => branch.required?.some(field =>
+      unexpectedRootFields.has(field) && Object.hasOwn(branch.properties ?? {}, field)
+      && arms.every((alternatives, other) => other === index || alternatives.every(arm =>
+        arm.type === 'object' && arm.additionalProperties === false && !('patternProperties' in arm)
+        && !Object.hasOwn(arm.properties ?? {}, field)))) ? [index] : []);
+    if (selected.length === 1) return issues.filter(issue => issue.schemaPath !== unionPath
+      && (branchOf(issue) === -1 || branchOf(issue) === selected[0]));
+  }
+  // A referenced schema reports at its definition path, outside the union.
+  // Keep those field errors and do not guess which alternative originated them.
+  const referencedFields = issues.filter(issue => issue.schemaPath.startsWith('#/definitions/') || issue.schemaPath.startsWith('#/$defs/'))
+    .map(fieldOf).filter(Boolean);
+  const fieldsByBranch = Array.from({ length: branches.length }, () => new Set(referencedFields));
+  for (const issue of issues) {
+    fieldsByBranch[branchOf(issue)]?.add(fieldOf(issue));
+  }
+  // An alternative that only adds field errors obscures the smaller repair.
+  // Keep incomparable field sets and alternatives with only root-level errors.
+  const discarded = fieldsByBranch.map(fields => fieldsByBranch.some(alternative =>
+    alternative.size > 0 && !alternative.has('') && alternative.size < fields.size
+    && [...alternative].every(field => fields.has(field))));
+  return issues.filter(issue => !discarded[branchOf(issue)]);
 }
 
 /**
@@ -189,13 +241,9 @@ function createPluginJsonSchemaZodAdapter<Schema extends z.ZodMiniType>(schema: 
       return isValidPluginJsonSchemaValue(validator, value);
     };
     const reference = (pointer: string): PluginJsonSchemaV2 => {
-      let node: unknown = normalized;
-      for (const segment of pointer.slice(2).split('/').filter(() => pointer !== '#')) {
-        if (!node || typeof node !== 'object') throw new Error('Invalid stored schema reference');
-        node = Reflect.get(node, segment.replace(/~1/g, '/').replace(/~0/g, '~'));
-      }
-      if (!node || typeof node !== 'object' || Array.isArray(node)) throw new Error('Invalid stored schema reference');
-      return node as PluginJsonSchemaV2;
+      const node = resolveLocalJsonSchemaReference(normalized, pointer);
+      if (!node) throw new Error('Invalid stored schema reference');
+      return node;
     };
     // Projection changes only unknown-field handling. Every projected value
     // is re-admitted by the original portable compiler, including refinements.

@@ -1,3 +1,4 @@
+import { withPreparedIdentityConnection } from "@/app/auth/providers/accountIdentityLifecycle";
 import * as privacyKit from "privacy-kit";
 import { z } from "zod/mini";
 
@@ -157,7 +158,7 @@ export function registerExternalConnectFinalizeRoute(app: Fastify) {
                 preferredUsername: username,
                 usernamePolicyEnv: requestHomeEnv,
             });
-            const token = await inTx(async (tx) => {
+            const token = await withPreparedIdentityConnection(prepared, () => inTx(async (tx) => {
                 await acquireTeamOAuthAdmissionAccountsInTx(tx, {
                     accountIds: [request.userId], provider: parsedValue.securityBinding?.provider,
                     connection: parsedValue.securityBinding?.connection,
@@ -206,7 +207,7 @@ export function registerExternalConnectFinalizeRoute(app: Fastify) {
                     authority: "present_user",
                     ...(authenticationEvidence.length > 0 ? { authenticationEvidence } : {}),
                 });
-            }, { isolationLevel: "Serializable" /* Identity linking and Team admission must agree with the current provider/runtime binding. */ });
+            }, { isolationLevel: "Serializable" /* Identity linking and Team admission must agree with the current provider/runtime binding. */ }));
             if (!token) {
                 return reply.code(400).send({ error: "invalid-pending" });
             }

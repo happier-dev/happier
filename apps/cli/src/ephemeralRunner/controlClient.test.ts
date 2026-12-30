@@ -17,7 +17,7 @@ const claim = { payload: { installation: {
   installationXWingPublicKey: encodeBase64(installationXWing.publicKey, 'base64url') } } } as unknown as RunnerClaimV1;
 const sealManifest = (value: unknown) => sealRunnerPacketV1({ packet: 'launch-manifest', claim: claim.payload, value,
   randomBytes: (length) => new Uint8Array(length).fill(7) });
-const displayFacts = { v: 1, homeId: 'home-a', homeName: 'Acme Home', requesterId: 'account-a', requesterName: 'Alice', teamId: 'team-a', teamName: 'Platform' } as const;
+const displayFacts = { v: 1, homeId: 'home-a', homeName: 'Acme Home', requesterId: 'account-a', requesterName: 'Alice', credentialScope: { kind: 'team' as const, teamId: 'team-a', teamName: 'Platform' } } as const;
 const endpointFactsProof = {
   activationSignature: encodeBase64(new Uint8Array(64).fill(8), 'base64url'),
   installationSignature: encodeBase64(new Uint8Array(64).fill(9), 'base64url'),
@@ -247,14 +247,17 @@ describe('ephemeral Runner HTTP control client', () => {
     const launchManifestCommitment = encodeBase64(new Uint8Array(32).fill(9), 'base64url');
     const requests: Array<{ path: string; init: RequestInit }> = [];
     let projectionReads = 0;
+    let brokerReadiness = null as null | { credentialSelectionBinding: typeof credentialSelectionBinding;
+      target: { endpointId: string }; provider: { identity: { pluginId: string; localId: string }; definitionRevision: number };
+      readiness: { kind: 'available' } };
     const request = vi.fn(async (path: string, init: RequestInit) => {
       requests.push({ path, init });
       if (path.endsWith('/endpoint/projection')) {
         projectionReads += 1;
         if (projectionReads === 1) throw new EphemeralRunnerControlHttpError(429);
         return projectionReads === 2
-          ? { status: 'pending', activation: { review: null } }
-          : { status: 'pending', activation: { review: { sealedLaunchManifest, authoringCommitment, launchManifestCommitment, endpointFactsProof, agentTargetKey, machineContentKeyBinding: null, displayFacts, credentialSelectionBinding } } };
+          ? { status: 'pending', brokerReadiness, activation: { review: null } }
+          : { status: 'pending', brokerReadiness, activation: { review: { sealedLaunchManifest, authoringCommitment, launchManifestCommitment, endpointFactsProof, agentTargetKey, machineContentKeyBinding: null, displayFacts, credentialSelectionBinding } } };
       }
       return init.method === 'DELETE' ? { status: 'declined' } : { status: 'ok' };
     });
@@ -262,7 +265,7 @@ describe('ephemeral Runner HTTP control client', () => {
       activationId: '00000000-0000-4000-8000-000000000013',
       request,
       pollIntervalMs: 0,
-      createProjectionProof: () => ({ proof: true }),
+      createProjectionProof: (commitment) => ({ proof: true, commitment }),
       parseProjection: (value) => value as never,
       parseManifest: (value) => value as typeof manifest,
       computeManifestCommitment: () => launchManifestCommitment,
@@ -291,6 +294,15 @@ describe('ephemeral Runner HTTP control client', () => {
       '/v1/ephemeral-runners/activations/00000000-0000-4000-8000-000000000013/endpoint/projection',
     ]);
     expect(requests.every(({ init }) => !new Headers(init.headers).has('authorization'))).toBe(true);
+
+    expect(await connection.readBrokerReadinessProjection()).toBeNull();
+    brokerReadiness = { credentialSelectionBinding, target: { endpointId: 'd'.repeat(64) },
+      provider: { identity: { pluginId: 'happier.provider.openai', localId: 'openai' }, definitionRevision: 1 },
+      readiness: { kind: 'available' } };
+    const retrySignal = new AbortController().signal;
+    expect(await connection.readBrokerReadinessProjection({ signal: retrySignal })).toEqual(brokerReadiness);
+    expect(projectionReads).toBe(4);
+    expect(JSON.parse(String(requests.at(-1)?.init.body))).toEqual({ proof: true, commitment: review.launchManifestCommitment });
 
     await connection.decline({ claim: {} as never, signal: new AbortController().signal });
     expect(requests.at(-1)).toMatchObject({

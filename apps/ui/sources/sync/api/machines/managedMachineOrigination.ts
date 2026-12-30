@@ -152,7 +152,10 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
         account.assertCurrent();
         if (poolFailure) return poolFailure;
         if (bound.kind === 'refused') return failure(bound.code);
-        acquireInput = bound.input;
+        acquireInput = context.workflowComputerStart && isManagedPresetAcquireInputV1(bound.input) && !bound.input.selection.poolId
+            && bound.requestAtTeamPreset && bound.controllerAccess && bound.controllerAccess.custodian.accountId !== account.accountId
+            && await account.resolveAccountMode(params.signal) === 'e2ee' ? { ...bound.input, reuse: true } : bound.input;
+        account.assertCurrent();
         input = acquireInput;
         review = resolveManagedAcquireReviewV1(acquireInput);
         scopedControllerAccess = bound.controllerAccess;
@@ -322,6 +325,10 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
         return validateExecution({ ok: true, result: { machine: retainedMachine, guestDiagnostics: foreignManagedCustody
             ? unavailable('permission_denied') : !machineId ? unavailable('guest_not_enrolled') : !snapshot ? unavailable('machine_unreachable')
                 : { status: 'collected' as const, snapshot: { daemonState: snapshot.daemonState, sessionDiagnostics: snapshot.sessionDiagnostics } } } });
+    }
+    // The Home that rents this computer observes it; the row just read is the answer to Check now.
+    if (!controller && retainedMachine?.homeStop === true && actionId === 'machines.managed.inspect') {
+        return validateExecution({ ok: true, result: { machine: retainedMachine } });
     }
     if (!controller && retainedMachine && (actionId === 'machines.managed.inspect' || actionId === 'machines.managed.bootstrap.retry')) {
         try {

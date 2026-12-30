@@ -29,6 +29,7 @@ import { createLocalServiceEndpointEnricher } from '../local/services/inventory/
 import { LocalServicePreviewResourceV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -146,7 +147,7 @@ it('preserves a live Machine identity through Session-control runtime creation a
       } }), credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials), purpose: { kind: 'external_action' },
       ...await readOwnInstallationRecipient(installation), randomBytes: nacl.randomBytes,
     });
-    const dispatch = () => executeExternalAction({ actionId, envelope,
+    const dispatch = () => executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope,
       principal: { accountId: 'owner', authentication: actionBinding.authentication,
         authority: 'present_user' }, currentMachineId: registered.id,
       currentServerId: serverId, currentInstallationId: installation.installationId,

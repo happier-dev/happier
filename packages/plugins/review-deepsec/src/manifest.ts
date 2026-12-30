@@ -3,15 +3,20 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import type { AgentRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { AGENT_DEFINITION } from './agent/definition.js';
+import { countDeepSecAudit, DEEPSEC_COUNT_ACTION } from './agent/reviews/countAction.js';
 import { createDeepSecExecutionRunFactory } from './agent/reviews/execution.js';
 import { DEEPSEC_RUNNER_AGENTS } from './agent/reviews/modelAccess.js';
 import { createDeepSecReviewExecutionProfile } from './agent/reviews/profile.js';
 import { DEEPSEC_SYSTEM_TOOL_ID } from './agent/reviews/systemTool.js';
 import { DEEPSEC_PROVIDER_ENV_KEYS } from './agent/providerBinding.js';
 
+
 const createDeepSecRuntime: AgentRuntimeFactory = () => Object.freeze({
   executionRuns: createDeepSecExecutionRunFactory(),
 });
+
+const locales = ['en', 'ca', 'de', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'ru', 'zh-Hans', 'zh-Hant'] as const;
+const translations = locales.map(locale => ({ locale, resourceId: `i18n-${locale.toLowerCase()}` }));
 
 export const DEEPSEC_PLUGIN = definePlugin({
   id: 'happier.review.deepsec',
@@ -82,11 +87,42 @@ export const DEEPSEC_PLUGIN = definePlugin({
       factory: createDeepSecRuntime,
     },
   },
+  actions: {
+    [DEEPSEC_COUNT_ACTION]: {
+      title: { key: 'deepSec.options.count.title', fallback: 'Count files' },
+      description: { key: 'deepSec.options.count.description', fallback: 'Count files before applying the file limit or starting a paid investigation.' },
+      scopes: ['machine'],
+      surfaces: ['ui', 'agent', 'plugin'],
+      dangerLevel: 'safe',
+      readOnly: true,
+      hostAccess: ['deepsec-process', 'deepsec-workspace'],
+      operation: { version: 1, visibility: 'activity', progress: 'indeterminate', cancellation: 'supported', presentation: { onStart: 'current' } },
+      inputSchema: {
+        type: 'object', additionalProperties: false, required: ['cwd', 'options'],
+        properties: {
+          cwd: { type: 'string', minLength: 1 },
+          options: { type: 'object' },
+          reviewer: { type: 'object', additionalProperties: false, properties: {
+            agentId: { type: 'string', minLength: 1 }, modelId: { type: 'string', minLength: 1 },
+          } },
+        },
+      },
+      resultSchema: {
+        type: 'object', additionalProperties: false, required: ['count', 'unit'],
+        properties: { count: { type: 'integer', minimum: 0 }, unit: { type: 'string', const: 'files' } },
+      },
+      run: countDeepSecAudit,
+    },
+  },
   executionRunProfiles: {
     review: createDeepSecReviewExecutionProfile('review'),
     'repository-security-audit': createDeepSecReviewExecutionProfile('repository_security_audit'),
   },
+  ui: { translations },
   resources: {
+    ...Object.fromEntries(translations.map(({ locale, resourceId }) => [resourceId, {
+      kind: 'asset' as const, path: `resources/i18n/${locale}.json`, contentType: 'application/json',
+    }])),
     'review-prompt-resource': {
       kind: 'prompt',
       path: './resources/review-prompt.md',

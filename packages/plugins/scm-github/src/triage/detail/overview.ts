@@ -62,26 +62,20 @@ export function projectGithubPullRequestPreviewHead(pullRequestNumber: number, h
 export function readGithubNamedMembers(
   value: unknown,
   member: string,
-  mode: 'display' | 'exact' = 'display',
+  mode: 'display' | 'exact' | 'membership' = 'display',
 ): readonly string[] | null {
   if (!Array.isArray(value)) return null;
-  if (mode === 'exact') {
-    const names: string[] = [];
-    for (const entry of value) {
-      const name = typeof entry === 'string' ? entry : isRecord(entry) ? entry[member] : undefined;
-      // A replacement edit needs the entire collection, including significant
-      // whitespace. A malformed member makes this field unavailable, not empty.
-      if (typeof name !== 'string' || name.trim().length === 0) return null;
-      names.push(name);
+  const names: string[] = [];
+  for (const entry of value) {
+    const name = typeof entry === 'string' ? entry : isRecord(entry) ? entry[member] : undefined;
+    if (typeof name !== 'string' || name.trim().length === 0) {
+      // A replacement edit requires the entire provider collection.
+      if (mode === 'exact') return null;
+      continue;
     }
-    return Object.freeze(names);
+    names.push(mode === 'display' ? name.trim() : name);
   }
-  return Object.freeze(value.flatMap((entry) => {
-    if (typeof entry === 'string') return entry.trim().length > 0 ? [entry.trim()] : [];
-    if (!isRecord(entry)) return [];
-    const name = readTrimmed(entry[member]);
-    return name === null ? [] : [name];
-  }));
+  return Object.freeze(names);
 }
 
 /** One projection of the native operands shared by facts and the detail editor. */

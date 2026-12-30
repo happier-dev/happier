@@ -783,7 +783,7 @@ describe("local service preview WebSocket adapter", () => {
         expect(emitted).toEqual(expect.arrayContaining([
             expect.objectContaining({
                 flow: expect.objectContaining({
-                    flowId: "preview_tunnel_1",
+                    flowId: "preview_substream_1",
                     tunnelId: "preview_tunnel_1",
                     substreamId: "preview_substream_1",
                 }),

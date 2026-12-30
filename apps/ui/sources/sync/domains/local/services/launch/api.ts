@@ -1,4 +1,5 @@
 import {
+    type DaemonLocalServiceLauncherSnapshotRequestV1,
     DaemonLocalServiceLauncherSnapshotRequestV1Schema,
     LocalServiceLauncherSnapshotV1Schema,
 } from '@happier-dev/protocol/local/services/launcher/v1';
@@ -20,7 +21,7 @@ export type LocalServiceLauncherSnapshotClientInput = Readonly<{
     sessionId?: string | null;
     scope?: 'workspace' | 'machine' | null;
     workspaceRoot?: string | null;
-    projection?: 'managed_bindings';
+    projection?: DaemonLocalServiceLauncherSnapshotRequestV1['projection'];
     signal?: AbortSignal;
     request?: LocalServiceLauncherSnapshotRequest;
 }>;
@@ -62,7 +63,7 @@ export async function fetchLocalServiceLauncherSnapshot(
     }
     // The legacy HTTP route has no strict native-read ingress. Only the authenticated
     // exact Machine RPC can prove the explicit complete projection was understood.
-    if (input.projection === 'managed_bindings') return { ok: false, reason: 'unavailable' };
+    if (input.projection !== undefined) return { ok: false, reason: 'unavailable' };
 
     try {
         // Structural parity with the machine-RPC transport: the snapshot request carries the

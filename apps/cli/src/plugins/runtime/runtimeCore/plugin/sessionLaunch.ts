@@ -6,6 +6,7 @@ import type { TerminalRuntimeFlags } from '@/terminal/runtime/terminalRuntimeFla
 import type { SessionAttachSecret } from '@/agent/runtime/sessionAttach';
 import type { AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
 import { AgentSessionStartupInstructionsV1Schema } from '@happier-dev/protocol/runtime/agentSessionStartupInstructionsV1';
 import { BackendTargetRefV2Schema, normalizeBackendTargetRefV2InputToV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -18,6 +19,7 @@ import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creat
 import { SessionInitialAccessDraftV1Schema } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { BackendTargetRefV2Input, AcpConfigOptionOverridesV1, AgentSessionStartupInstructionsV1, MachinePoolSelectionOriginV1, SessionCreationCorrespondenceV1, SessionCreationTagV1, SessionInitialAccessDraftV1 } from '@happier-dev/protocol';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams';
@@ -48,6 +50,7 @@ export type PluginSessionBindingInput = Readonly<{
         target?: BackendTargetRefV2Input;
         source?: 'daemon' | 'terminal';
         accountSettingsContext?: AccountSettingsContext | null;
+        nativeArgs?: readonly string[];
         environmentVariables?: Readonly<Record<string, string>>;
         unsetEnvironmentVariables?: readonly string[];
         resolveLateEnvironment?: HostPrivateLateSessionEnvironmentResolver;
@@ -83,6 +86,7 @@ export type HostPrivateLateSessionEnvironmentResolver = (
     environmentVariables: Readonly<Record<string, string>>;
     unsetEnvironmentVariables: readonly string[];
     sensitiveEnvironmentVariableNames: readonly string[];
+    ordinaryNativeHome?: string;
     /** Names the Preset of a start in a terminal decides on: the terminal's own values never take their place. */
     presetEnvironmentVariableNames?: readonly string[];
     /** Launch secret values that are not environment values (runtime-home credentials). */
@@ -123,6 +127,7 @@ export type PluginHostSessionRuntimeOptions = Readonly<{
     resume?: string;
     nativeForkSource?: NativeForkSource;
     accountSettingsContext?: AccountSettingsContext | null;
+    nativeArgs?: readonly string[];
     environmentVariables?: Readonly<Record<string, string>>;
     unsetEnvironmentVariables?: readonly string[];
     resolveLateEnvironment?: HostPrivateLateSessionEnvironmentResolver;
@@ -142,9 +147,13 @@ function readStoredCredentials(value: unknown): StoredCredentials | null {
         return null;
     }
     if (value.encryption === null) {
+        const { accountXWingPublicKey } = value;
         return {
             token: value.token,
             encryption: null,
+            // A guest may lend a recipient key without lending any content keys.
+            ...(accountXWingPublicKey instanceof Uint8Array && accountXWingPublicKey.byteLength === XWING_DRAFT11_PUBLIC_KEY_BYTES
+                ? { accountXWingPublicKey } : {}),
         };
     }
     const custody = value.accountE2eeCustody === 'historical' ? { accountE2eeCustody: 'historical' as const } : {};
@@ -277,7 +286,13 @@ function readBoundAgentCliLaunchSpec(value: unknown): BoundAgentCliLaunchSpec | 
     }
     return bindAgentCliLaunchSpec({
         localAgentId,
-        spec: { source, resolvedPath, command, args },
+        spec: {
+            source,
+            resolvedPath,
+            command,
+            args,
+            ...(value.spec.selectedByLaunchEnvironment === true ? { selectedByLaunchEnvironment: true } : {}),
+        },
     });
 }
 
@@ -368,7 +383,11 @@ export function buildPluginSessionBindingInput(raw: unknown): PluginSessionBindi
     const modelSelection = readModelSelection(raw);
     const agentCliLaunch = readBoundAgentCliLaunchSpec(raw.agentCliLaunch);
     const nativeForkSource = readNativeForkSource(raw.nativeForkSource);
+    const nativeArgs = Array.isArray(raw.nativeArgs) && raw.nativeArgs.every((arg): arg is string => typeof arg === 'string')
+        ? Object.freeze([...raw.nativeArgs])
+        : undefined;
     const initialTitle = readOptionalString(raw.initialTitle);
+    const workingDirectory = readWorkspacePathSpellingV1(raw.directory);
     const placementOrigin = raw.placementOrigin === undefined
         ? undefined
         : MachinePoolSelectionOriginV1Schema.parse(raw.placementOrigin);
@@ -443,7 +462,8 @@ export function buildPluginSessionBindingInput(raw: unknown): PluginSessionBindi
         ...(primaryTeamId !== undefined ? { primaryTeamId } : {}),
         ...(teamCredentialBindings !== undefined ? { teamCredentialBindings } : {}),
         bootstrap: Object.freeze({
-            ...(readOptionalString(raw.directory) ? { workingDirectory: readOptionalString(raw.directory) } : {}),
+            ...(nativeArgs?.length ? { nativeArgs } : {}),
+            ...(workingDirectory ? { workingDirectory } : {}),
             ...(isRecord(raw.backendTarget) ? { target: raw.backendTarget as BackendTargetRefV2Input } : {}),
             ...(raw.startedBy === 'daemon' || raw.startedBy === 'terminal'
                 ? { source: raw.startedBy }
@@ -562,6 +582,7 @@ export function buildPluginHostSessionRuntimeOptions(
         ...(input.bootstrap.accountSettingsContext !== undefined
             ? { accountSettingsContext: input.bootstrap.accountSettingsContext }
             : {}),
+        ...(input.bootstrap.nativeArgs ? { nativeArgs: input.bootstrap.nativeArgs } : {}),
         ...(input.bootstrap.environmentVariables
             ? { environmentVariables: { ...input.bootstrap.environmentVariables } }
             : {}),

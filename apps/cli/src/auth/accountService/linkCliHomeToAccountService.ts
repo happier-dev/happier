@@ -4,20 +4,21 @@ import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } fr
 import { ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, ACCOUNT_DIRECTORY_ERROR_CODES_V1, AccountDirectoryHomeLabelV1Schema, AccountDirectoryHomePutRequestV1Schema, AccountDirectoryHomePutResponseV1Schema, AccountDirectoryLinkDeleteRequestV1Schema, AccountDirectoryLinkDeleteResponseV1Schema, AccountDirectoryLinkPutRequestV1Schema, AccountDirectoryLinkPutResponseV1Schema, AccountDirectoryMeResponseV1Schema, AccountDirectoryRouteErrorResponseV1Schema, buildAccountDirectoryHomeHttpPathV1, buildAccountDirectoryLinkHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { AccountDirectoryCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/accountDirectoryCapabilities';
 import { ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
-import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 
 import { CliPrivateLabelError, prepareCliPrivateLabel } from '@/api/privateLabels';
-import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
+import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 
 import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
-import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readStoredCredentialsForServerId } from '@/persistence';
 import { getActiveServerProfile, getServerProfile, type ServerProfile } from '@/server/serverProfiles';
 import { runWithServerProfileSelection } from '@/server/serverSelection';
+import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { createAccountServiceTransportFetch, fetchWithConfiguredHomeTransport, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 
+import { fetchExactCliAccountServiceFeatures } from './cliAccountServiceFeatures';
 import {
   createCliAccountServiceSessionOwner,
+  matchesCliAccountServiceAuthority,
   type CliAccountServiceRestrictedCredential,
   type CliAccountServiceSelectionAuthority,
 } from './cliAccountServiceSession';
@@ -38,7 +39,11 @@ export type CliHomeLinkResult =
       /** The selected sign-in service, when one is selected but not signed in. */
       selectedEndpoint?: string;
     }>
-  | Readonly<{ kind: 'cancelled' | 'failed' }>;
+  | Readonly<{ kind: 'cancelled' }>
+  | Readonly<{
+      kind: 'failed';
+      refusal?: CliAccountModeDowngradeUnverifiedError | CredentialRequestRedirectError;
+    }>;
 
 export type CliHomeUnlinkResult =
   | Readonly<{ kind: 'unlinked'; homeServerIdentityId: string; issuerServerIdentityId: string }>
@@ -102,12 +107,23 @@ function withDirectoryHomeProfile<T>(profile: ServerProfile, request: () => Prom
   return profile.clientCertificate ? runWithServerProfileSelection(profile.id, request) : request();
 }
 
-export async function linkCliHomeToAccountService(input: Readonly<{
+type CliHomeLinkInput = Readonly<{
   homeServerIdentityId?: string;
   relink: boolean;
   signal?: AbortSignal;
-  expectedAccountServiceSelection?: Readonly<{ endpoint: string; serverIdentityId: string }>;
-}>): Promise<CliHomeLinkResult> {
+  expectedAccountServiceSelection?: CliAccountServiceSelectionAuthority;
+}>;
+
+export async function linkCliHomeToAccountService(input: CliHomeLinkInput): Promise<CliHomeLinkResult> {
+  try {
+    return await publishCliHomeLink(input);
+  } catch (error) {
+    if (error instanceof CredentialRequestRedirectError) return { kind: 'failed', refusal: error };
+    throw error;
+  }
+}
+
+async function publishCliHomeLink(input: CliHomeLinkInput): Promise<CliHomeLinkResult> {
   const linked = await resolveExactHomeProfile(input.homeServerIdentityId);
   if (!linked) return { kind: 'unavailable', reason: 'home_profile_unavailable' };
   const { profile, descriptor } = linked;
@@ -124,10 +140,7 @@ export async function linkCliHomeToAccountService(input: Readonly<{
   if (!selection) return { kind: 'unavailable', reason: 'account_service_credentials_unavailable' };
   if (
     input.expectedAccountServiceSelection
-    && (
-      selection.endpoint !== input.expectedAccountServiceSelection.endpoint
-      || selection.serverIdentityId !== input.expectedAccountServiceSelection.serverIdentityId
-    )
+    && !matchesCliAccountServiceAuthority(selection, input.expectedAccountServiceSelection)
   ) {
     return { kind: 'failed' };
   }
@@ -143,6 +156,23 @@ export async function linkCliHomeToAccountService(input: Readonly<{
     return { kind: 'unavailable', reason: 'account_service_credentials_unavailable', selectedEndpoint: selection.endpoint };
   }
 
+  // The issuer must confirm the saved authority and Directory role before sign-in is used.
+  const snapshot = await fetchExactCliAccountServiceFeatures({
+    serverUrl: selection.endpoint,
+    fetchImpl: accountServiceFetch,
+    signal: input.signal,
+  });
+  if (snapshot.status !== 'ready') return { kind: 'failed' };
+  const { accountDirectory, server, serverIdentity } = snapshot.features.capabilities;
+  const capability = AccountDirectoryCapabilitiesSchema.safeParse(accountDirectory);
+  if (!capability.success || !capability.data.homeDirectory || !matchesCliAccountServiceAuthority(selection, {
+    endpoint: selection.endpoint,
+    serverIdentityId: serverIdentity.serverIdentityId,
+    canonicalServerUrl: server.canonicalServerUrl,
+  })) {
+    return { kind: 'failed' };
+  }
+
   const renewal = await renewAccountServiceCredential({
     requestOrigin: selection.endpoint,
     fetchImpl: createAccountServiceTransportFetch({ recheck: true }),
@@ -154,28 +184,15 @@ export async function linkCliHomeToAccountService(input: Readonly<{
     return { kind: 'unavailable', reason: 'account_service_credentials_unavailable', selectedEndpoint: selection.endpoint };
   }
   if (renewal.kind === 'rejected') {
-    await session.rejectCredential(selection);
+    await session.settleCredentialRefresh({ service: selection, previous: accountServiceCredential, credential: null });
     return { kind: 'unavailable', reason: 'account_service_credentials_unavailable', selectedEndpoint: selection.endpoint };
   }
   if (renewal.credential !== accountServiceCredential) {
-    await session.replaceCredential({ service: selection, credential: renewal.credential });
+    const saved = await session.settleCredentialRefresh({
+      service: selection, previous: accountServiceCredential, credential: renewal.credential,
+    });
+    if (!saved) return { kind: 'unavailable', reason: 'account_service_credentials_unavailable', selectedEndpoint: selection.endpoint };
     accountServiceCredential = renewal.credential;
-  }
-
-  // The issuer's identity and Directory capability come from its public feature projection.
-  const snapshot = await fetchServerFeaturesSnapshot({
-    serverUrl: selection.endpoint,
-    fetchImpl: accountServiceFetch,
-    signal: input.signal,
-  });
-  const capability = snapshot.status === 'ready'
-    ? AccountDirectoryCapabilitiesSchema.safeParse(snapshot.features.capabilities.accountDirectory)
-    : null;
-  const observedIdentity = snapshot.status === 'ready'
-    ? normalizeServerIdentityIdCapability(snapshot.features.capabilities.serverIdentity.serverIdentityId)
-    : null;
-  if (!capability?.success || !capability.data.homeDirectory || observedIdentity !== selection.serverIdentityId) {
-    return { kind: 'failed' };
   }
 
   const result = await publishAccountServiceHomeLink({
@@ -204,6 +221,7 @@ export async function linkCliHomeToAccountService(input: Readonly<{
           signal: input.signal,
         });
         const encryptionMode = await admitCliReportedAccountMode(me.encryptionMode, {
+          scope: 'account_service',
           encryption: credential.accountContentPrivateKey ?? null,
         });
         if (encryptionMode === 'e2ee' && !credential.accountContentPrivateKey) {
@@ -275,7 +293,12 @@ export async function linkCliHomeToAccountService(input: Readonly<{
   if (result.kind === 'linked') return result;
   if (result.kind === 'cancelled') return { kind: 'cancelled' };
   if (result.kind === 'unavailable') return { kind: 'unavailable', reason: result.reason };
-  if (result.error instanceof CredentialRequestRedirectError) throw result.error;
+  if (result.error instanceof HomeClientCertificateUnavailableError || result.error instanceof CredentialRequestRedirectError) {
+    throw result.error;
+  }
+  if (result.error instanceof CliAccountModeDowngradeUnverifiedError) {
+    return { kind: 'failed', refusal: result.error };
+  }
   if (result.error instanceof CliHomeRelinkConflictError && !input.relink) {
     return { kind: 'relink_required', homeServerIdentityId: descriptor.homeServerIdentityId };
   }

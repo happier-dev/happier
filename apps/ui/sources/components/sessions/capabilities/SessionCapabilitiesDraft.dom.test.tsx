@@ -165,10 +165,19 @@ it.each([390, 1440])('opens capabilities through the real /new route and recover
     await act(async () => root.render(renderRoute()));
     expect(document.querySelector('[data-testid="new-session-composer-input"]')).toBe(composer);
     expect(document.querySelector('[data-testid="session-capabilities"]')).not.toBeNull();
-    await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+    // Escape goes back one step at a time: from the submenu to the + menu, then to the composer.
+    const menuOpen = () => document.querySelector('[data-testid="agent-input-action-menu-overlay"]') !== null;
+    const pressEscape = () => act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
+    await pressEscape();
     await vi.waitFor(async () => {
       await act(async () => {});
       expect(document.querySelector('[data-testid="session-capabilities"]')).toBeNull();
+    });
+    expect(menuOpen()).toBe(true);
+    await pressEscape();
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(menuOpen()).toBe(false);
     });
     expect(document.querySelector('[data-testid="new-session-composer-input"]')).toBe(composer);
     await openCapabilities();

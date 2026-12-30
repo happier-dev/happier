@@ -579,7 +579,7 @@ Each `data.template` matches the top-level `template`. A point is `{"t":17960382
 | `meter` | `meter {used,limit,start,resetAt}` and optional `rows [{used,limit,start,resetAt,label}]` of up to 3 with 12-character labels. |
 | `steps` | Up to 12 `steps [{name?,state,startedAt?,endedAt?}]`. Names are 12 characters. Step state is `done`, `running`, `waiting`, `failed`, `skipped`, or `pending`. Optional aggregate fields are `total`, `fraction` and `startedAt`. Use an owner total when available. |
 | `status` | `status` (`ok`, `running`, `waiting`, `failed`, `unknown`), `detail` (40), `since`, and optional `history [{t,state}]` of up to 90 with state `ok`, `failed`, `running`, or `none`. |
-| `list` | `count {exact}` or `count {atLeast,coverage}` (40), and up to 6 `rows [{state,title,whisper?,since,needsYou?,share?}]`. Row state uses the status vocabulary. Title and whisper are each 40 characters. |
+| `list` | `count {exact}` or `count {atLeast,coverage}` (40), and up to 6 `rows [{state,title,whisper?,since,needsYou?,share?}]`. Fleet snapshots may include `reachable`, the number of online Machines across all groups. Row state uses the status vocabulary. Title and whisper are each 40 characters. |
 
 The caps follow the widget templates' minimum mark width and spacing. The largest point budget is six rows of 60 points. A point with two widest finite decimal numbers and its JSON punctuation is at most 65 bytes. JSON-escaped label text can take six bytes per code point. The fixture fills the largest forms with wide numbers and escaped text and measures UTF-8 bytes on the actual serialized output.
 

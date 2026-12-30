@@ -114,7 +114,7 @@ describe('SelectionListOptionRow expandedContent', () => {
     });
 
     it('preserves the plain accessible label while rendering a lazy rich title and suppresses a replaced snippet only when expanded', async () => {
-        const option: SelectionListOption = { id: 'file', label: 'src/file.ts:4', accessibilityLabel: 'src/file.ts:4',
+        const option: SelectionListOption = { id: 'file', label: 'src/file.ts:4',
             labelContent: () => <View testID="file-label" />, subtitleContent: () => <View testID="file-snippet" />,
             expandedContent: staticExpanded, hideSubtitleWhenExpanded: true };
         const screen = await renderScreen(<PlanOptionRow option={option} rootTestID="files" stepId="root"

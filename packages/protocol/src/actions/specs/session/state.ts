@@ -1,3 +1,4 @@
+import { goalChangesAccount } from '../accountChangingInput.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { SessionModelTransitionResultV1Schema } from '../../../sessions/control/modelTransitionV1.js';
 import { SessionIdRequiredInputSchema, SessionTargetRequiredInputSchema } from '../common.js';
@@ -7,15 +8,15 @@ import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { parseQualifiedPluginActionId } from '../../../plugins/actions/qualifiedActionId.js';
 import { SessionTargetV1Schema, SessionTargetPreviewV1Schema, withSessionTargetFanoutResultV1, type SessionTargetV1 } from '../../sessionTargetV1.js';
 import { SessionCoordinatorEnableInputV1Schema, SessionCoordinatorEnableResultV1Schema } from '../../../sessions/follow/sessionCoordinatorActionsV1.js';
-import { SessionStatusActionResultV1Schema, SessionArchiveActionInputV1Schema, SessionArchiveActionResultV1Schema, SessionDeleteResultSchema } from '../../../sessions/control/contract.js';
+import { SessionStatusActionResultV1Schema, SessionStatusPendingRequestSelectorV1Schema, SessionArchiveActionInputV1Schema, SessionArchiveActionResultV1Schema, SessionDeleteResultSchema } from '../../../sessions/control/contract.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../../../connect/connectedAccountPurposeIdentity.js';
 import { QualifiedConnectedAccountPurposeBindingV1Schema, QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema } from '../../../connect/connectedAccountPurposeBindings.js';
 import { SessionModelMutationExpectedV1Schema, SessionModelSetResultV1Schema } from '../../../sessions/control/modelTransitionV1.js';
 import { BotSetInputSchema, BotFaceSetInputSchema, BotFaceStyleSchema, BotFaceBodySchema, BotFacePaletteSchema } from '../../../sessions/identity/sessionBotV1.js';
 import { SessionTitleSetInputSchema, SessionStatusReasonSetInputSchema, SessionStatusReasonSetResultSchema, SessionToolCallsSetInputSchema, SessionMemorySetInputV1Schema, SessionVoicePreferenceSetInputV1Schema, SessionContextUpdateInputV1Schema, SessionInstructionsSetInputV1Schema } from '../../sessionStateFieldActions.js';
-import { SessionStatusClearInputSchema, SessionStatusProgressSetInputSchema, SessionStatusProgressSetResultSchema } from '../../sessionStateFieldActions.js';
+import { SessionStatusClearInputSchema, SessionStatusProgressSetInputSchema, SessionStatusProgressSetResultSchema, SessionWorkCapacitySetInputV1Schema, SessionWorkCapacitySetResultV1Schema } from '../../sessionStateFieldActions.js';
 import { SESSION_STATUS_CLEAR_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1, SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1 } from '../../actionIds.js';
-import { SESSION_TASKS_SET_ACTION_ID_V1 } from '../../actionIds.js';
+import { SESSION_TASKS_SET_ACTION_ID_V1, SESSION_WORK_CAPACITY_SET_ACTION_ID_V1 } from '../../actionIds.js';
 import { resolveSessionDriveMachineRuntimeDemandV1 } from '../../executor/sessionScope.js';
 import type { SessionStopIntent } from '../../../sessions/metadata/sessionExplicitStopV1.js';
 import { z } from '../../../zodRuntimePolicy.js';
@@ -29,6 +30,8 @@ import { ConnectedAccountSessionModelRefV2Schema } from '../../../providers/sele
 import { PERMISSION_INTENT_LIMITS_DESCRIPTION } from '../../executionRunActionPermissionMode.js';
 import { SESSION_PERMISSION_INTENT_INPUTS, SessionPermissionModeInputSchema } from '../../../sessions/metadata/sessionPermissionModes.js';
 import { SessionTasksSetInputV1Schema, SessionWorkStateStatusV1Schema, type SessionWorkStateStatusV1 } from '../../../sessions/work/state/sessionWorkStateV1.js';
+import { SessionGoalSetRequestV1Schema, sessionGoalMutationHasNativeField, hasSessionGoalConditionMutationV1 } from '../../../sessions/work/state/sessionWorkStateRpc.js';
+import { WorkflowTriggerRemoveRequestV1Schema } from '../../../workflows/triggers/workflowTriggerActionsV1.js';
 import { SESSION_RPC_METHODS } from '../../../rpc/methods.js';
 import { SessionSectionSetInputV1Schema, SessionSectionSetResultV1Schema } from '../../sessionFolders.js';
 import { TeamCredentialProviderModelSelectionV1Schema } from '../../../teams/credentials/resourceV1.js';
@@ -113,7 +116,9 @@ export const SessionModelSetInputSchema = lazyZodSchema(() => z.safeExtend(Sessi
 
 export const SessionStatusGetInputSchema = lazyZodSchema(() => z.looseObject({
   sessionId: SessionTargetV1Schema,
+  pendingRequest: z.optional(SessionStatusPendingRequestSelectorV1Schema),
   includeAcceptedWorkspace: z.optional(z.boolean()),
+  evaluateTriggeringQuestion: z.optional(z.boolean()),
   live: z.optional(z.boolean()),
   readiness: z.optional(z.boolean()),
   operation: z.optional(z.enum(['conversation', 'credential'])),
@@ -123,15 +128,15 @@ export const SessionStatusGetInputSchema = lazyZodSchema(() => z.looseObject({
 
 export const SessionGoalSetInputSchema = lazyZodSchema(() => z.looseObject({
   sessionId: SessionTargetV1Schema,
-  objective: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(4000))),
-  status: z.optional(SessionWorkStateStatusV1Schema),
-  tokenBudget: z.optional(z.nullable(z.number().check(z.positive()))),
+  ...SessionGoalSetRequestV1Schema.shape,
+  expectedContinuation: z.optional(z.strictObject({
+    automationId: WorkflowTriggerRemoveRequestV1Schema.shape.automationId,
+    triggerId: WorkflowTriggerRemoveRequestV1Schema.shape.triggerId._zod.def.innerType,
+    expectedRevision: WorkflowTriggerRemoveRequestV1Schema.shape.expectedRevision._zod.def.innerType,
+  })),
   resumeInactiveWithInitialGoal: z.optional(z.boolean()),
-}).check(z.refine((value) => (
-  typeof value.objective === 'string'
-  || typeof value.status === 'string'
-  || Object.prototype.hasOwnProperty.call(value, 'tokenBudget')
-), { message: 'At least one goal mutation field is required' })));
+}).check(z.refine(value => sessionGoalMutationHasNativeField(value) || hasSessionGoalConditionMutationV1(value),
+  { message: 'At least one goal mutation field is required' })));
 
 /** A goal's status in words, keyed by the work-state owner's statuses so a new status cannot go unnamed. */
 const SESSION_GOAL_STATUS_OPTION_LABELS: Readonly<Record<SessionWorkStateStatusV1, string>> = {
@@ -374,6 +379,19 @@ function createSessionStateActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'instructions', 'set'], positionals: ['sessionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
+    id: SESSION_WORK_CAPACITY_SET_ACTION_ID_V1,
+    title: 'Set Session work capacity',
+    description: 'Change how many workers can start or work at once in this Session’s job. Null restores unlimited capacity.',
+    safety: 'safe', sideEffectClass: 'write', changesAccount: true, executionPlacement: 'account', placements: [],
+    approval: { result: 'none' },
+    sessionTarget: { field: 'sessionId', cardinality: 'one' },
+    bindings: { mcpToolName: 'session_work_capacity_set' },
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
+    inputSchema: SessionWorkCapacitySetInputV1Schema,
+    outputSchema: SessionWorkCapacitySetResultV1Schema,
+    cli: { acceptsServerId: true, commands: [{ path: ['session', 'work-capacity', 'set'], positionals: ['sessionId'], visibility: 'canonical' }] },
+  } satisfies PreNormalizedActionSpec,
+  {
     id: 'session.view.toolCalls.set', approval: {result: 'none'}, title: 'Set Session tool-call visibility',
     approvalPolicy: { deciderRequirementForInput: () => 'person' },
     description: 'Set the Session transcript view. Null restores the default. Agent requests require a person’s approval each time.',
@@ -561,7 +579,14 @@ function createSessionStateActionSpecs() {
     serverTransport: { method: 'POST', path: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, sessionBatchOp: 'tags' },
     inputSchema: lazyZodSchema(() => z.union([
       z.extend(SetSessionTagAssignmentsRequestSchema, { sessionIds: SessionOrganizationBatchSessionIdsV1Schema }),
-      z.extend(PatchSessionTagAssignmentsRequestSchema, { sessionIds: SessionOrganizationBatchSessionIdsV1Schema }),
+      z.extend(PatchSessionTagAssignmentsRequestSchema, {
+        sessionIds: SessionOrganizationBatchSessionIdsV1Schema,
+        removeTagIds: z._default(PatchSessionTagAssignmentsRequestSchema.shape.removeTagIds, []),
+      }),
+      z.extend(PatchSessionTagAssignmentsRequestSchema, {
+        sessionIds: SessionOrganizationBatchSessionIdsV1Schema,
+        addTagIds: z._default(PatchSessionTagAssignmentsRequestSchema.shape.addTagIds, []),
+      }),
     ])),
     outputSchema: SessionOrganizationBatchResponseV1Schema,
     inputHints: { description: 'Choose the tags on sessions.', title: 'Assign session tags', fields: [
@@ -634,7 +659,7 @@ function createSessionStateActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'targets', 'resolve'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: SESSION_STATUS_GET_ACTION_ID_V1, returnsContent: 'none', executionPlacement: 'session', sideEffectClass: 'read', approval: {result: 'required'},
+    id: SESSION_STATUS_GET_ACTION_ID_V1, toolExposure: { mcp: 'direct' }, returnsContent: 'none', executionPlacement: 'session', sideEffectClass: 'read', approval: {result: 'required'},
     originalExecution: { daemonIngressSurfaces: [] },
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
     title: 'Get Session status',
@@ -669,6 +694,7 @@ function createSessionStateActionSpecs() {
     inputSchema: SessionStatusGetInputSchema,
     surfaceBindings: { voice: {
       inputSchema: lazyZodSchema(() => z.partial(SessionStatusGetInputSchema, { sessionId: true })),
+      toolDescription: 'Read Session status (what it is doing). Pass its exact sessionId or omit it for the bound Session. "self" gives Voice’s selection. Set live to refresh and readiness for prerequisites. Set includeAcceptedWorkspace:true for the exact accepted checkout address.',
     } },
     cli: SESSION_STATUS_GET_CLI_PROJECTION,
   } satisfies PreNormalizedActionSpec,
@@ -729,10 +755,10 @@ function createSessionStateActionSpecs() {
   {
     id: 'session.goal.set', executionPlacement: 'session', approval: {result: 'none'},
     originalExecution: { daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
-    sideEffectClass: 'write', changesAccount: false,
+    sideEffectClass: 'write', changesAccount: goalChangesAccount,
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Set Session goal',
-    description: 'Set or update the native session goal.',
+    description: 'Save or update a session goal. Saving leaves an idle session idle. Set resumeInactiveWithInitialGoal to true only when explicitly asked to start.',
     safety: 'safe',
         placements: [],
     bindings: { mcpToolName: 'session_goal_set', rpcMethod: SESSION_RPC_METHODS.SESSION_GOAL_SET },

@@ -10,6 +10,7 @@ import { AutomationEventActionHttpCallerV1Schema } from '../automations/automati
 import { QualifiedConnectedAccountPurposeV1Schema } from '../connect/connectedAccountPurposes.js';
 import type { ComparableQuotaFreshness } from '../connect/connectedServiceComparableQuota.js';
 import { ConnectedServiceQuotaLimitSelectionV1Schema } from '../connect/connectedServiceSchemas.js';
+import { RequesterAccountKeyProofV1Schema } from '../crypto/accountKeyProofCreationV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { IrohEndpointDescriptorV1Schema, IrohEndpointIdV1Schema } from '../connectivity/iroh/endpointDescriptorV1.js';
@@ -92,7 +93,7 @@ const providerBrokerRouteGrantCommonV1 = {
   aud: z.literal(PROVIDER_BROKER_ROUTE_AUDIENCE_V1),
   issuedAt: z.number().check(z.int(), z.nonnegative()),
   expiresAt: z.number().check(z.int(), z.positive()),
-  teamId: IdentitySchema,
+  teamId: z.nullable(IdentitySchema),
   resourceId: IdentitySchema,
   initiator: z.strictObject({ accountId: IdentitySchema, machineId: IdentitySchema, endpointId: IrohEndpointIdV1Schema }),
   target: z.strictObject({ custodianAccountId: IdentitySchema, machineId: IdentitySchema, endpointId: IrohEndpointIdV1Schema }),
@@ -478,14 +479,10 @@ export const ProviderBrokerRouteGrantPayloadV2Schema = lazyZodSchema(() => z.str
 export const SignedProviderBrokerRouteGrantV2Schema = lazyZodSchema(() => z.strictObject({
   payload: ProviderBrokerRouteGrantPayloadV2Schema,
   signature: DirectRouteGrantSignatureV2Schema,
-}).check(z.superRefine((authority, context) => {
-  const bytes = new TextEncoder().encode(createCanonicalJsonSigningInput(authority));
-  if (Math.ceil(bytes.byteLength * 8 / 6) > PROVIDER_BROKER_AUTHORITY_MAX_ENCODED_BYTES) {
-    context.addIssue({ code: 'custom', message: 'Encoded broker authority exceeds the native HTTP header budget' });
-  }
-})));
+}).check(checkProviderBrokerRouteGrantHeaderBudgetV1));
 export const IrohProviderBrokerHandshakeV2Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(2), kind: z.literal('provider_broker'), authority: SignedProviderBrokerRouteGrantV2Schema,
+  accountKeyProof: z.optional(RequesterAccountKeyProofV1Schema),
   // An unsigned intent may only narrow the signed authority to retirement.
   intent: z.optional(z.literal('release')),
 }));
@@ -530,6 +527,14 @@ export type ProviderBrokerAccountOpenResponseV2 = z.infer<typeof ProviderBrokerA
 export type ProviderBrokerAccountAdmissionV2 = z.infer<typeof ProviderBrokerAccountAdmissionV2Schema>;
 export type ProviderBrokerAccountAdmissionResponseV2 = z.infer<typeof ProviderBrokerAccountAdmissionResponseV2Schema>;
 
+/** The personal route the initiating computer agrees to open, independently of Home admission. */
+export function providerBrokerAccountKeyProofRequestV2({
+  homeId, accountId, source, consumer, executionRunOccurrenceId, application, initiator, target,
+}: ProviderBrokerRouteGrantPayloadV2) {
+  return { kind: 'provider_broker', v: 2, homeId, accountId, source, consumer, executionRunOccurrenceId,
+    application, initiator, target } as const;
+}
+
 export function createProviderBrokerRouteGrantSigningInputV2(payload: ProviderBrokerRouteGrantPayloadV2): string {
   return createCanonicalJsonSigningInput(ProviderBrokerRouteGrantPayloadV2Schema.parse(payload));
 }
@@ -552,7 +557,7 @@ export const ProviderBrokerActionOpenRequestV3Schema = lazyZodSchema(() => z.str
 export const ProviderBrokerActionRouteGrantPayloadV3Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(3), grantId: IdentitySchema, aud: z.literal(PROVIDER_BROKER_ACTION_ROUTE_AUDIENCE_V3),
   issuedAt: z.number().check(z.int(), z.nonnegative()), expiresAt: z.number().check(z.int(), z.positive()),
-  teamId: IdentitySchema, resourceId: IdentitySchema, source: TeamCredentialSourceBindingV1Schema,
+  teamId: z.nullable(IdentitySchema), resourceId: IdentitySchema, source: TeamCredentialSourceBindingV1Schema,
   consumer: TeamCredentialActionOperationConsumerV1Schema,
   inputDigest: IdentitySchema,
   declaration: z.strictObject({ version: z.string().check(z.trim(), z.minLength(1)), manifestDigestSha256: PluginUiArtifactDigestV1Schema }),
@@ -560,19 +565,16 @@ export const ProviderBrokerActionRouteGrantPayloadV3Schema = lazyZodSchema(() =>
   target: z.strictObject({ custodianAccountId: IdentitySchema, machineId: IdentitySchema, endpointId: IrohEndpointIdV1Schema }),
 }).check(z.superRefine((payload, context) => {
   if (payload.expiresAt <= payload.issuedAt) context.addIssue({ code: 'custom', path: ['expiresAt'], message: 'Expiry must follow issue time' });
-  if (payload.initiator.accountId === payload.target.custodianAccountId) context.addIssue({ code: 'custom', path: ['target'], message: 'Broker Accounts must be distinct' });
+  if (payload.teamId === null && payload.initiator.accountId === payload.target.custodianAccountId) {
+    context.addIssue({ code: 'custom', path: ['target'], message: 'Broker Accounts must be distinct for personal shares' });
+  }
   if ((payload.initiator.machineId === payload.target.machineId) !== (payload.initiator.endpointId === payload.target.endpointId)) {
     context.addIssue({ code: 'custom', path: ['target'], message: 'Broker Machine and endpoint identities must agree' });
   }
 })));
 export const SignedProviderBrokerActionRouteGrantV3Schema = lazyZodSchema(() => z.strictObject({
   payload: ProviderBrokerActionRouteGrantPayloadV3Schema, signature: DirectRouteGrantSignatureV2Schema,
-}).check(z.superRefine((authority, context) => {
-  const bytes = new TextEncoder().encode(createCanonicalJsonSigningInput(authority));
-  if (Math.ceil(bytes.byteLength * 8 / 6) > PROVIDER_BROKER_AUTHORITY_MAX_ENCODED_BYTES) {
-    context.addIssue({ code: 'custom', message: 'Encoded broker authority exceeds the native HTTP header budget' });
-  }
-})));
+}).check(checkProviderBrokerRouteGrantHeaderBudgetV1));
 export const IrohProviderBrokerActionHandshakeV3Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(3), kind: z.literal('provider_broker'), authority: SignedProviderBrokerActionRouteGrantV3Schema,
 }));
@@ -655,12 +657,7 @@ export const ProviderBrokerQuotaRouteGrantPayloadV4Schema = lazyZodSchema(() => 
 export const SignedProviderBrokerQuotaRouteGrantV4Schema = lazyZodSchema(() => z.strictObject({
   payload: ProviderBrokerQuotaRouteGrantPayloadV4Schema,
   signature: DirectRouteGrantSignatureV2Schema,
-}).check(z.superRefine((authority, context) => {
-  const bytes = new TextEncoder().encode(createCanonicalJsonSigningInput(authority));
-  if (Math.ceil(bytes.byteLength * 8 / 6) > PROVIDER_BROKER_AUTHORITY_MAX_ENCODED_BYTES) {
-    context.addIssue({ code: 'custom', message: 'Encoded broker authority exceeds the native HTTP header budget' });
-  }
-})));
+}).check(checkProviderBrokerRouteGrantHeaderBudgetV1));
 export const IrohProviderBrokerQuotaHandshakeV4Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(4), kind: z.literal('provider_broker'), authority: SignedProviderBrokerQuotaRouteGrantV4Schema,
 }));

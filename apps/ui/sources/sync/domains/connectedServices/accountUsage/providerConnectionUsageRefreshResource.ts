@@ -228,12 +228,12 @@ export function acquireProviderConnectionUsageRefreshResource(input: Omit<Resour
     } };
 }
 
-/** A committed request wakes only its exact connection's currently demanded observation. */
+/** A committed request wakes its connection's Account and spending Machine observations. */
 export function invalidateProviderConnectionUsage(input: Readonly<{ serverId: string; accountId: string; connectionId: string; machineId?: string }>): void {
     for (const entry of shared.values()) {
         if (!entry.input.connectedAccountSource && entry.input.serverId === input.serverId
             && entry.input.accountId === input.accountId && entry.input.connectionId === input.connectionId
-            && (!input.machineId || entry.input.machineId === input.machineId)) entry.resource.invalidate();
+            && (!input.machineId || entry.input.machineId === null || entry.input.machineId === input.machineId)) entry.resource.invalidate();
     }
 }
 

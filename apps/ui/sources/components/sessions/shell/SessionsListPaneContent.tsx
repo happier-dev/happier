@@ -227,20 +227,21 @@ function PhoneSessionsFirstRun(props: SessionsListPaneContentViewProps) {
         && props.sessionListPaneState.summary.sessionCount === 0
         && !props.sessionListPaneState.hasHiddenInactiveSessions;
     const gettingStarted = useSessionGettingStartedGuidanceBaseModel(presented && canShowHome);
-    if (canShowHome && (gettingStarted.kind === 'connect_machine' || gettingStarted.kind === 'start_daemon')) {
-        return (
+    const firstRunBody = canShowHome && (gettingStarted.kind === 'connect_machine' || gettingStarted.kind === 'start_daemon')
+        ? (
             <View style={stylesheet.loadingContainerWrapper}>
                 <React.Suspense fallback={<HomeHubLoading testID="home-hub.loading" />}>
                     <LazyHomeHub />
                 </React.Suspense>
             </View>
-        );
-    }
-    return <SessionsListPaneBody {...props} gettingStarted={gettingStarted} />;
+        )
+        : undefined;
+    return <SessionsListPaneBody {...props} gettingStarted={gettingStarted} firstRunBody={firstRunBody} />;
 }
 
 function SessionsListPaneBody(props: SessionsListPaneContentViewProps & Readonly<{
     gettingStarted?: SessionGettingStartedViewModel;
+    firstRunBody?: React.ReactNode;
 }>) {
     const styles = stylesheet;
     const phoneTabShell = usePhoneTabNavRow() !== null;
@@ -250,7 +251,7 @@ function SessionsListPaneBody(props: SessionsListPaneContentViewProps & Readonly
     const homeMayStandHere = props.gettingStarted?.kind === 'loading' && props.sessionListPaneState.summary.sessionCount === 0;
     // This tab stands instead of Home, and its launch may end, once it says what it holds or that its Home cannot be reached.
     const homeUnavailable = useActiveHomeUnavailable();
-    const tabDecided = phoneTabShell && presented && (homeUnavailable
+    const tabDecided = phoneTabShell && presented && !props.firstRunBody && (homeUnavailable
         || (!loading && !homeMayStandHere && props.sessionListPaneState.queryPresentation?.kind !== 'initial_loading'));
     useArrivalOnAnotherPage(tabDecided);
     useMarkLaunchDestinationBodyMounted(tabDecided);
@@ -275,7 +276,7 @@ function SessionsListPaneBody(props: SessionsListPaneContentViewProps & Readonly
     const show = props.filterController.displayFilters.show;
     const mixedSourceSelected = supportsMyWorkSources(props.filterController)
         && (show.includes('discussions') || show.includes('reviews'));
-    if (props.sessionListPaneState.showEmptyState && (props.fallbackGuidanceVariant === 'sidebar' || mixedSourceSelected)) {
+    if (props.firstRunBody || (props.sessionListPaneState.showEmptyState && (props.fallbackGuidanceVariant === 'sidebar' || mixedSourceSelected))) {
         // A desktop column keeps its title row (My work, its controls) and its own rows when it has no sessions yet:
         // the first-run state is the list's body, under them (owner 1208 #08).
         return (
@@ -287,7 +288,8 @@ function SessionsListPaneBody(props: SessionsListPaneContentViewProps & Readonly
                 pathname={props.pathname}
                 surfaceOwnership={props.surfaceOwnership}
                 leading={props.leading}
-                emptyBody={renderEmptyState({
+                firstRunBody={props.firstRunBody}
+                emptyBody={props.firstRunBody ? undefined : renderEmptyState({
                     inList: true,
                     fallbackGuidanceVariant: props.fallbackGuidanceVariant,
                     filterController: props.filterController,

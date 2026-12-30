@@ -1,9 +1,14 @@
 import { createHash } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { readFileSync, unlinkSync } from 'node:fs';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import {
+  readJsonOwnerFileLockSnapshot,
+  reclaimJsonOwnerFileLockSnapshot,
+  tryPublishJsonOwnerFileLockRecord,
+} from '@happier-dev/cli-common/fs/jsonOwnerFileLock';
 import { hashProcessCommand, readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
 
 import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
@@ -347,39 +352,19 @@ export async function acquireSessionRunnerLock(params: Readonly<{
   const serialized = JSON.stringify(payload, null, 2) + '\n';
   const processExitEmitter = params.processExitEmitter ?? process;
 
-  const tryCreate = async (): Promise<boolean> => {
-    try {
-      await writeFile(lockPath, serialized, { encoding: 'utf8', flag: 'wx' });
-      return true;
-    } catch (e: any) {
-      if (e?.code === 'EEXIST') return false;
-      throw e;
-    }
-  };
+  const tryCreate = async () => await tryPublishJsonOwnerFileLockRecord(lockPath, serialized);
+  const acquired = () => createAcquiredSessionRunnerLock({
+    happyHomeDir, lockPath, sessionId, pid, acquiredAtMs: nowMs, processExitEmitter,
+  });
 
   try {
-    const created = await tryCreate();
-    if (created) {
-      return createAcquiredSessionRunnerLock({
-        happyHomeDir,
-        lockPath,
-        sessionId,
-        pid,
-        acquiredAtMs: nowMs,
-        processExitEmitter,
-      });
-    }
+    if (await tryCreate()) return acquired();
   } catch (e) {
     return { ok: false, reason: 'io_error', errorMessage: e instanceof Error ? e.message : String(e) };
   }
 
-  // Existing lock. If it's held by a live servable Happy session process, deny; otherwise break stale and retry once.
-  let existing: LockPayload | null = null;
-  try {
-    existing = safeParseLockPayload(await readFile(lockPath, 'utf8'));
-  } catch {
-    existing = null;
-  }
+  const snapshot = await readJsonOwnerFileLockSnapshot(lockPath, 'content');
+  let existing = snapshot ? safeParseLockPayload(snapshot.raw) : null;
 
   const readProcessRunState = params.readProcessRunState ?? readProcessRunStateDefault;
   const killWedgedPid = params.killWedgedPid ?? killWedgedPidDefault;
@@ -436,29 +421,15 @@ export async function acquireSessionRunnerLock(params: Readonly<{
   }
 
   try {
-    await unlink(lockPath);
-  } catch (e) {
-    return { ok: false, reason: 'io_error', errorMessage: e instanceof Error ? e.message : String(e) };
-  }
-
-  try {
-    const createdAfterBreak = await tryCreate();
-    if (!createdAfterBreak) {
-      // Someone else raced us; best-effort read to report a PID.
-      const raced = await readSessionRunnerLockStatus({ happyHomeDir, sessionId }).catch(() => null);
-      if (raced && raced.ok) {
-        return { ok: false, reason: 'already_running', heldByPid: raced.lock.pid };
-      }
-      return { ok: false, reason: 'io_error', errorMessage: 'Lock acquisition raced and could not read existing lock' };
+    const reclaim = snapshot ? await reclaimJsonOwnerFileLockSnapshot(lockPath, snapshot) : null;
+    if (reclaim === 'ownership_unknown') {
+      return { ok: false, reason: 'io_error', errorMessage: 'Lock ownership could not be confirmed during recovery' };
     }
-    return createAcquiredSessionRunnerLock({
-      happyHomeDir,
-      lockPath,
-      sessionId,
-      pid,
-      acquiredAtMs: nowMs,
-      processExitEmitter,
-    });
+    if (reclaim !== 'successor_preserved' && await tryCreate()) return acquired();
+
+    const raced = await readSessionRunnerLockStatus({ happyHomeDir, sessionId });
+    if (raced.ok) return { ok: false, reason: 'already_running', heldByPid: raced.lock.pid };
+    return { ok: false, reason: 'io_error', errorMessage: 'Lock acquisition raced and could not read existing lock' };
   } catch (e) {
     return { ok: false, reason: 'io_error', errorMessage: e instanceof Error ? e.message : String(e) };
   }
@@ -483,25 +454,23 @@ export async function releaseSessionRunnerLock(params: Readonly<{
   const lockPath = sessionRunnerLockPathForSessionId({ happyHomeDir, sessionId });
   if (!lockPath) return { ok: false, reason: 'invalid_session_id' };
 
-  let existing: LockPayload | null = null;
   try {
-    existing = safeParseLockPayload(await readFile(lockPath, 'utf8'));
-  } catch (e: any) {
-    if (e?.code === 'ENOENT') return { ok: false, reason: 'not_found' };
-    return { ok: false, reason: 'io_error', errorMessage: e instanceof Error ? e.message : String(e) };
-  }
-
-  if (!existing) return { ok: false, reason: 'not_owner' };
-  if (existing.sessionId !== sessionId) return { ok: false, reason: 'not_owner' };
-  if (existing.pid !== params.pid) return { ok: false, reason: 'not_owner' };
-  if (existing.acquiredAtMs !== params.acquiredAtMs) return { ok: false, reason: 'not_owner' };
-
-  try {
-    await unlink(lockPath);
-    return { ok: true };
-  } catch (e: any) {
-    if (e?.code === 'ENOENT') return { ok: false, reason: 'not_found' };
-    return { ok: false, reason: 'io_error', errorMessage: e instanceof Error ? e.message : String(e) };
+    const snapshot = await readJsonOwnerFileLockSnapshot(lockPath, 'content');
+    if (!snapshot) {
+      await lstat(lockPath);
+      return { ok: false, reason: 'io_error', errorMessage: 'Lock could not be read for release' };
+    }
+    const existing = safeParseLockPayload(snapshot.raw);
+    if (existing?.sessionId !== sessionId || existing.pid !== params.pid || existing.acquiredAtMs !== params.acquiredAtMs) {
+      return { ok: false, reason: 'not_owner' };
+    }
+    const reclaim = await reclaimJsonOwnerFileLockSnapshot(lockPath, snapshot);
+    if (reclaim === 'reclaimed') return { ok: true };
+    if (reclaim === 'successor_preserved') return { ok: false, reason: 'not_owner' };
+    return { ok: false, reason: 'io_error', errorMessage: 'Lock ownership could not be confirmed during release' };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return { ok: false, reason: 'not_found' };
+    return { ok: false, reason: 'io_error', errorMessage: error instanceof Error ? error.message : String(error) };
   }
 }
 

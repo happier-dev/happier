@@ -3,6 +3,7 @@ import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { installBrowserClipboardBoundary } from '@/dev/testkit';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { hitAreaOverlap, readHitArea } from '@/dev/testkit/harness/hitFrameReach';
 import { SESSION_HEADER_ACTION_SIZE_PX } from './sessionHeaderIconMetrics';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -48,9 +49,7 @@ const preferredServerIdState = vi.hoisted(() => ({
 }));
 const fireAndForgetMock = vi.hoisted(() => vi.fn());
 const createSessionActionDraftMock = vi.hoisted(() => vi.fn());
-const buildActionDraftInputMock = vi.hoisted(() => vi.fn());
 const teleportVoiceAgentToSessionRootMock = vi.hoisted(() => vi.fn());
-const resolveSessionActionDefaultBackendMock = vi.hoisted(() => vi.fn());
 const machineRpcWithServerScopeMock = vi.hoisted(() => vi.fn());
 const sessionSetManualReadStateWithServerScopeMock = vi.hoisted(() => vi.fn(async (
   _sessionId: string,
@@ -305,10 +304,6 @@ vi.mock('@/components/ui/forms/dropdown/DropdownMenu', () => ({
   },
 }));
 
-vi.mock('@/sync/domains/actions/buildActionDraftInput', () => ({
-  buildActionDraftInput: buildActionDraftInputMock,
-}));
-
 vi.mock('@/utils/system/fireAndForget', () => ({
   fireAndForget: (promise: Promise<unknown>, _opts?: unknown) => {
     fireAndForgetMock(promise, _opts);
@@ -333,7 +328,8 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdFo
   },
 }));
 
-vi.mock('@/sync/domains/sessionFork/forkUiSupport', () => ({
+vi.mock('@/sync/domains/sessionFork/forkUiSupport', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/sync/domains/sessionFork/forkUiSupport')>(),
   canForkConversation: () => canForkConversationState.current,
 }));
 
@@ -363,6 +359,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
 
 vi.mock('@/sync/sync', () => ({
   sync: {
+    refreshMachines: async () => {},
     patchSessionMetadataWithRetry: (
       sessionId: string,
       updater: (metadata: any) => any,
@@ -412,17 +409,6 @@ vi.mock('@/sync/domains/scope/activeServerAccountScope', async (importOriginal) 
   }),
 }));
 
-vi.mock('@/sync/domains/session/resolveSessionActionDefaultBackend', async (importOriginal) => {
-  // Only the resolver itself is a test-controlled boundary; the target
-  // projection over its result stays real so callers keep the canonical
-  // agentTarget-before-backendTarget precedence.
-  const original = await importOriginal<typeof import('@/sync/domains/session/resolveSessionActionDefaultBackend')>();
-  return {
-    ...original,
-    resolveSessionActionDefaultBackend: (...args: unknown[]) => resolveSessionActionDefaultBackendMock(...args),
-  };
-});
-
 vi.mock('@/voice/session/voiceSession', () => ({
   useVoiceSessionSnapshot: () => voiceSessionSnapshotState.current,
 }));
@@ -459,9 +445,7 @@ describe('SessionHeaderActionMenu handoff', () => {
     preferredServerIdState.current = 'server_a';
     fireAndForgetMock.mockReset();
     createSessionActionDraftMock.mockReset();
-    buildActionDraftInputMock.mockReset();
     teleportVoiceAgentToSessionRootMock.mockReset();
-    resolveSessionActionDefaultBackendMock.mockReset();
     machineRpcWithServerScopeMock.mockReset();
     sessionSetManualReadStateWithServerScopeMock.mockReset();
     emitSessionResumeRequestMock.mockReset();
@@ -482,13 +466,8 @@ describe('SessionHeaderActionMenu handoff', () => {
     createDefaultActionExecutorMock.mockReturnValue({
       execute: vi.fn(),
     });
-    buildActionDraftInputMock.mockReturnValue({ draft: true });
     preferredServerIdState.current = 'server_a';
     runSessionHandoffPickerFlowMock.mockResolvedValue({ ok: true, handoffId: 'handoff_1' });
-    resolveSessionActionDefaultBackendMock.mockReturnValue({
-      backendTarget: { kind: 'agent', agentId: 'claude' },
-      defaultBackendId: 'claude',
-    });
     voiceSettingState.current = null;
     reachableMachineTargetState.current = null;
     daemonMergedProjectionState.current = { phase: 'ready', inputs: null };
@@ -960,6 +939,64 @@ describe('SessionHeaderActionMenu handoff', () => {
         checked: false,
         accessibilityLabel: 'sessionBoard.companion.a11y.show',
       })]));
+  });
+
+  it('offers the Project picker from the guest’s running Session on a shared Machine', async () => {
+    const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
+    const show = vi.mocked((await import('@/modal')).Modal.show);
+    show.mockClear();
+    const session = createSessionFixture({
+      id: 'sess_project', active: true, serverId: 'server_a', encryptionMode: 'e2ee',
+    });
+    const { storage: canonicalStorage } = await import('@/sync/domains/state/storageStore');
+    canonicalStorage.setState({
+      machineListByServerId: { server_a: [createMachineFixture({ isShared: true })] },
+    });
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
+      sessionId={session.id}
+      session={session}
+      actionAccountLifetime={{
+        scope: { serverId: 'server_a', accountId: 'account_a' },
+        isCurrent: () => true,
+        onRetire: () => ({ dispose() {} }),
+      }}
+    />);
+
+    const dropdown = screen.findByType('DropdownMenu' as React.ElementType);
+    expect(dropdown.props.items.map((item: { id: string }) => item.id)).toContain('header.changeProject');
+    expect(show).not.toHaveBeenCalled();
+
+    await act(async () => { dropdown.props.onSelect('header.changeProject'); });
+
+    expect(show).toHaveBeenCalledWith(expect.objectContaining({
+      chrome: expect.objectContaining({ testID: 'session-project-picker' }),
+    }));
+  });
+
+  it.each([false, undefined])('omits Change project when this Home records the Machine as shared = %s', async isShared => {
+    const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
+    const session = createSessionFixture({
+      id: 'sess_project', active: true, serverId: 'server_a', encryptionMode: 'e2ee',
+    });
+    const { storage: canonicalStorage } = await import('@/sync/domains/state/storageStore');
+    canonicalStorage.setState({
+      machineListByServerId: {
+        server_a: isShared === undefined ? [] : [createMachineFixture({ isShared })],
+        server_b: [createMachineFixture({ isShared: true })],
+      },
+    });
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
+      sessionId={session.id}
+      session={session}
+      actionAccountLifetime={{
+        scope: { serverId: 'server_a', accountId: 'account_a' },
+        isCurrent: () => true,
+        onRetire: () => ({ dispose() {} }),
+      }}
+    />);
+
+    const dropdown = screen.findByType('DropdownMenu' as React.ElementType);
+    expect(dropdown.props.items.map((item: { id: string }) => item.id)).not.toContain('header.changeProject');
   });
 
   it('offers one standalone resume request for an inactive resumable session', async () => {
@@ -2245,60 +2282,72 @@ describe('SessionHeaderActionMenu handoff', () => {
     expect(handoff.disabled).not.toBe(true);
   });
 
-  it('seeds configured ACP backend targets into non-handoff action drafts', async () => {
+  it.each([
+    ['subagents.plan.start', 'plan'],
+    ['subagents.delegate.start', 'delegate'],
+    ['review.start', 'review'],
+  ] as const)('keeps the unsent text and options when %s opens from the menu', async (actionId, draftKey) => {
     const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
     await prepareSessionDraftPersistenceStorage();
-    resolveSessionActionDefaultBackendMock.mockReturnValue({
-      backendTarget: { kind: 'configuredAcpBackend', backendId: 'acp-backend' },
-      defaultBackendId: 'claude',
-    });
+    const { getSessionDraftSnapshot, readSessionLauncherDraftPreviewFromDraft, executionRunLauncherDraftFieldPath, writeExistingSessionDraft } =
+      await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    const { getSessionDraftDocumentField } = await import('@/sync/ops/sessionDrafts/sessionDraftDocumentFields');
+    const scope = { serverId: 'server_a', accountId: 'account_a' };
+    const selection = {
+      identity: { correlationId: `kept-${draftKey}`, inputLocalId: `kept-input-${draftKey}` },
+      actionInput: { modelId: 'chosen-model' },
+    };
+    writeExistingSessionDraft({ scope, sessionId: 'sess_1', patch: {
+      executionRunLauncher: { key: draftKey, patch: { text: 'Keep what I typed', selection } },
+    } });
 
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
-
     const screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="sess_1"
-          session={{
-            id: 'sess_1',
-            metadata: {
-              flavor: 'customAcp',
-              acpConfiguredBackendV1: {
-                v: 1,
-                updatedAt: 1,
-                backendId: 'acp-backend',
-                title: 'Review Bot',
-              },
-            },
-          } as any}
-          // Draft-producing Session actions require the exact route Account
+          session={{ id: 'sess_1', metadata: { flavor: 'claude' } } as any}
+          // Opening an authoring form requires the exact route Account
           // authority the real header receives from `SessionView`.
-          actionAccountLifetime={{
-            scope: { serverId: 'server_a', accountId: 'account_a' },
-            isCurrent: () => true,
-            onRetire: () => ({ dispose() {} }),
-          }}
+          actionAccountLifetime={{ scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) }}
         />);
 
     const dropdown = screen.findByType('DropdownMenu' as any);
     await act(async () => {
-      dropdown.props.onSelect('subagents.plan.start');
+      dropdown.props.onSelect(actionId);
     });
     await flushHookEffects({ cycles: 1 });
 
-    expect(buildActionDraftInputMock).toHaveBeenCalledWith(expect.objectContaining({
-      actionId: 'subagents.plan.start',
-      sessionId: 'sess_1',
-      defaultBackendTarget: { kind: 'configuredAcpBackend', backendId: 'acp-backend' },
-      defaultBackendId: 'claude',
-      instructions: '',
-    }));
+    const document = getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 'sess_1' })?.document ?? null;
+    expect(readSessionLauncherDraftPreviewFromDraft(document ?? undefined, draftKey)).toBe('Keep what I typed');
+    expect(getSessionDraftDocumentField(document, executionRunLauncherDraftFieldPath(draftKey, 'selection'))?.value).toEqual(selection);
+  });
+
+  it('opens a single Try it step from Run QA', async () => {
+    const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+    await prepareSessionDraftPersistenceStorage();
     const { getSessionDraftSnapshot, executionRunLauncherDraftFieldPath } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
     const { getSessionDraftDocumentField } = await import('@/sync/ops/sessionDrafts/sessionDraftDocumentFields');
-    const document = getSessionDraftSnapshot({ serverId: 'server_a', accountId: 'account_a' }, { kind: 'session', sessionId: 'sess_1' })?.document ?? null;
-    expect(getSessionDraftDocumentField(document, executionRunLauncherDraftFieldPath('plan', 'selection'))?.value)
-      .toEqual(expect.objectContaining({ actionInput: { draft: true } }));
+    const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
+    const scope = { serverId: 'server_a', accountId: 'account_a' };
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu
+      sessionId="sess_1"
+      session={{ id: 'sess_1', metadata: { flavor: 'claude' } } as any}
+      actionAccountLifetime={{ scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) }}
+    />);
+
+    const dropdown = screen.findByType('DropdownMenu' as any);
+    const ids = dropdown.props.items.map((item: { id: string }) => item.id);
+    const reviewIndex = ids.indexOf('review.start');
+    expect(reviewIndex).toBeGreaterThanOrEqual(0);
+    expect(ids[reviewIndex + 1]).toBe('review.start:qa');
+    await act(async () => { dropdown.props.onSelect('review.start:qa'); });
+
+    const document = getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 'sess_1' })?.document ?? null;
+    expect(getSessionDraftDocumentField(document, executionRunLauncherDraftFieldPath('review', 'selection'))?.value)
+      .toMatchObject({ actionInput: { steps: [{ kind: 'try' }] } });
   });
 
   it('adds teleport only for the exact retained global binding, not a shared carrier alone', async () => {
+    preferredServerIdState.current = 'destination-home';
     const { voiceSettingsParse, readLocalConversationVoiceSettings, writeVoiceProviderSettingsConfig } = await import('@/sync/domains/settings/voiceSettings');
     const voice = voiceSettingsParse({ providerId: 'local_conversation', ui: { scopeDefault: 'global' } });
     const config = readLocalConversationVoiceSettings(voice);
@@ -2364,6 +2413,10 @@ describe('SessionHeaderActionMenu handoff', () => {
         }),
       ]),
     );
+    teleportVoiceAgentToSessionRootMock.mockResolvedValue({ ok: false, code: 'VOICE_TELEPORT_UNAVAILABLE' });
+    await act(async () => { screen.findByType('DropdownMenu' as any).props.onSelect('voice.teleport'); });
+    expect(teleportVoiceAgentToSessionRootMock).toHaveBeenCalledWith({ sessionId: 'sess_1', serverId: 'destination-home' });
+    expect(modalAlertMock).toHaveBeenCalledWith('voiceSurface.a11y.teleport', expect.stringContaining('settingsVoice.local.machineErrors.session_unavailable'));
   });
 
   it('does not surface background follow for a linked session without an explicit projected source opt-in', async () => {
@@ -2604,6 +2657,7 @@ describe('SessionHeaderActionMenu handoff', () => {
     await flushHookEffects({ cycles: 1 });
 
     dropdown = screen.findByType('DropdownMenu' as any);
+    expect(dropdown.props.items.map((item: { id: string }) => item.id)).not.toContain('review.start:qa');
     expect(dropdown.props.items).not.toEqual(
       expect.arrayContaining([
         expect.objectContaining({

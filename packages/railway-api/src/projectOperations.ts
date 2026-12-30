@@ -11,6 +11,8 @@ import {
 import { createRailwayGraphqlClient, NativeError } from './transport.js';
 
 export const RAILWAY_PROJECT_KEY = 'RAILWAY_PROJECT_ID';
+export const RAILWAY_WORKSPACE_KEY = 'RAILWAY_WORKSPACE_ID';
+export const railwayWorkflowStatuses = ['Running', 'Complete', 'Error', 'NotFound'] as const;
 
 const open = { policy: 'additive-open/drop' } as const;
 const text = defineProtocolString({ minLength: 1 });
@@ -113,6 +115,18 @@ function child(value: unknown, field: string): unknown {
   return value !== null && typeof value === 'object' && field in value
     ? (value as Record<string, unknown>)[field]
     : undefined;
+}
+
+export async function readRailwayWorkflowStatus(
+  graphql: ReturnType<typeof createRailwayGraphqlClient>, workflowId: string,
+) {
+  const { workflowStatus } = await graphql(
+    'query($workflowId: String!) { workflowStatus(workflowId: $workflowId) { status } }', { workflowId },
+  );
+  const value = child(workflowStatus, 'status');
+  const status = railwayWorkflowStatuses.find(candidate => candidate === value);
+  if (!status) throw new NativeError('railway_invalid_response');
+  return status;
 }
 
 /** Only Railway's explicit denial of the personal query selects the workspace-token query. */

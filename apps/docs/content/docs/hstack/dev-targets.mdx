@@ -953,17 +953,8 @@ Detached mode does not leave a Stack or Node wrapper running. Mutagen's daemon o
 sessions. `start` resumes and checks each configured synchronization session; it does not install
 dependencies or build outputs. Command and service preflight own executable/dependency readiness.
 
-In 0.3 development, prepare the routing producer's mirror before starting a named Stack
-from a private checkout on a dev target. Run this from the tooling checkout with the
-named Stack's source path and its selected worker names:
-
-```bash
-node ./apps/stack/scripts/repo_local.mjs dev-targets sync-service start --detached \
-  --stack=QA_STACK --repo=/absolute/path/to/checkout --targets=WORKER
-```
-
-Use the same scope with `sync-service status` to check readiness. If the Server and daemon
-are placed on different workers, pass both names as a comma-separated list.
+In 0.3 development, a named Stack that runs a committed revision on a dev target needs no
+synchronization: its start sends the revision and the tooling to the worker.
 
 In 0.3 development, command-only and captured-build workers synchronize on demand through the
 forced barrier before dispatch. Their source endpoints use Mutagen's `no-watch` mode. Runtime

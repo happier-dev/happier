@@ -178,11 +178,13 @@ Admin grant or create a separate execution grant. Presence and endpoint facts
 come from that Machine's actual custodian, while the signed initiator Account
 remains the recipient. Open, refresh, model disclosure and request admission
 recheck current authority; a retained AccessKey cannot preserve a revoked grant.
-The broker still requires distinct initiator and target Machine/endpoint
-identities, including for co-hosted daemons, and refuses self-custodian Team use.
-Recipient catalogs exclude resources held by the viewing Account before pagination;
-that person uses their own connection instead. Custodian administration still lists
-the resources they share with other members.
+Provider Session broker admission requires distinct initiator and target Machine
+and endpoint identities, including for co-hosted daemons. Session and generic
+recipient catalogs exclude resources held by the viewing Account before pagination.
+Finite Action forms can also list the person's own Through Happier Team share when
+the Team audience includes them and the broker route is available. The personal
+connection remains a separate choice. Custodian administration lists the resources
+the person shares with other members.
 
 The development New Session catalog qualifies entitled model reads with the selected
 Agent's admitted Provider applications. Generic resource discovery and each application
@@ -312,8 +314,10 @@ starts a fresh OAuth proof with the registered App, checks the returned GitHub u
 an installation token to prove that user administers the exact organization. The callback is
 bound to the actor, owner, registration revision, security revision, installation revision,
 network-policy fingerprint, installation id, and organization id. A changed fact makes the
-attempt fail closed. Successful verification records the observed organization identity,
-permissions, repository selection, suspension state, and events.
+attempt fail closed. A recognized browser callback includes the bound App registration ID
+on success and failure so the App can return to the initiating page. Successful verification
+records the observed organization identity, permissions, repository selection, suspension
+state, and events.
 
 Installation administration separates current access requirements from prospective setup and
 repair requirements. `requirements` includes enabled Home identity providers, enabled Team
@@ -395,7 +399,9 @@ authorize the guest's limited Team content access. Team Free admits at most thre
 active people in total, including guests. Self-hosted Teams keep their configured
 membership limit without Hosted seat billing.
 On a supported browser or desktop client, a Team owner can open paid-seat checkout from
-Seats or from the invitation sheet after the Home refuses an invitation for lack of seats.
+Seats or from the invitation sheet after the Home refuses an invitation for lack of seats
+and confirms checkout is available. To make room for a paid Team's guests, free a
+guest place or add a seated person through the normal seat request flow.
 The daily billing worker discovers missed first payments through the configured
 Polar Team product and reconciles each matching Team. An archived Team goes
 through the existing durable cancellation path.
@@ -405,11 +411,28 @@ owner and pooled usage as a Team administrator. A seat decision or a cancellatio
 requested through MCP requires the person's approval before the Home updates billing.
 The Home checks the Team role when the Action runs.
 
+Opening or returning to a Team screen that shows pooled usage refreshes the
+totals after the Home’s UTC month end. If refresh fails, the Usage screen shows
+the last reading and its freshness notice.
+
 A request to add or promote a paid member creates `TeamSeatRequest`. With
 `autoApproveSeats` off by default, the billing owner approves it; approval keeps
-the person pending until the existing Polar subscription confirms the increased
-quantity. In 0.3 development, someone joining through a directory or first sign-in sees
-that they are waiting for a seat in the Team sign-in page during both stages. The page
+the person pending until billing confirms the seat. A direct approval for an
+already-paid seat can only fill a paid place, including when billing continues
+the approval in the background. If the paid place is taken, the request goes
+back to the owner for a new price confirmation. Billing keeps the approved
+subscription when confirmation starts. After verifying a quote, it also keeps
+the currency, estimated immediate charge and monthly seat price for retries.
+When the Team changes subscriptions, a queued approval returns to the owner
+before billing fills a seat, even if the new subscription has a prepaid place
+available. A different currency or a higher
+price requires a new approval before buying. Invitation approval covers up to
+the monthly seat price shown for that subscription. When a Team opts into automatic
+seat purchases, the approval stays with the subscription that funded the Team
+when the request was made. A replacement subscription sends the request back to
+the owner.
+In 0.3 development, someone joining through a directory or first sign-in sees that
+they are waiting for a seat in the Team sign-in page during both stages. The page
 updates when the seat is confirmed and shows sign-in choices again if the request
 is declined. A failed provider update leaves the requested role ungranted. Removal,
 leave, suspension, or demotion releases the seat through the existing post-commit
@@ -579,20 +602,22 @@ implicit-Default behavior. Carried-over remembered placement, including older dr
 marker, ranks below Group, Team and Home defaults; without a managed default, the remembered
 target remains selected.
 
-The existing `teams.policy.set` replaces the document under `manageSettings`, or applies a
-scoped `managedGroupDefaults` change under existing Team/Group management authority. Omission
-preserves the document; `null` clears it. Point and directory projections expose only a
-member's applicable Group defaults unless that viewer holds the existing management
-authority. Denied Team readers receive no defaults. Malformed storage projects no defaults
+The `teams.policy.set` Action accepts a whole `managedDefaults` replacement under `manageSettings`;
+`null` clears the whole document. Scoped `managedTeamDefaults` and `managedGroupDefaults` saves
+replace one layer under its existing settings or Group management authority. The server keeps
+the other layers from the current document under the Team mutation lock. Point and directory
+projections expose only a member's applicable Group defaults unless that viewer holds the
+existing management authority. Denied Team readers receive no defaults. Malformed storage projects no defaults
 and `managedDefaultsStatus: 'repair_required'` for repair through the same writer.
 
 The person path is "Defaults for members" in Team settings (Team layer) and on the Group page
 (that Group's layer): `components/settings/teams/defaults/TeamMemberDefaultsSection.tsx`. It reuses
 New Session's Machine dropdown, permission options, exact-model picker and connected-account
 purpose chooser (Team resources only, since a Team default is chosen for other people), and saves
-through the same `teams.policy.set` Action; `memberDefaults.ts` builds the Team replacement or Group
-patch. Group disagreement shown there is read from `resolveManagedSessionDefaults`. Machine choices
-reuse New Session's preset reader and selectable-offer projection, including Team pool-backed
+through the same `teams.policy.set` Action. `memberDefaults.ts` builds the scoped edit or the whole
+replacement for an explicit Team repair. Group disagreement shown there is read from
+`resolveManagedSessionDefaults`. Machine choices reuse New Session's preset reader and
+selectable-offer projection, including Team pool-backed
 creation presets. Only saved presets can be defaults; one-off configurations are excluded. The menu
 loads presets while open, and a closed field reads only its selected preset for its name. Selecting
 a preset stores its existing Home/preset identity without acquiring a Machine; an unavailable stored
@@ -703,9 +728,8 @@ consumes that typed result and rejects an unavailable mode with
 from connection rows locally. The producer's presence does not certify the remaining mounted
 consumer and loaded-runtime journeys.
 
-Brokered Provider admission refuses the resource custodian's own Account with
-`resource_unavailable`; owners use their personal connection. Non-exportable
-Connected services can remain brokered: Muse sharing uses the Meta route in a
+Brokered Provider Session admission refuses the resource custodian's own Account
+with `resource_unavailable`. Non-exportable Connected services can remain brokered: Muse sharing uses the Meta route in a
 compatible Agent, while the Muse Agent itself requires a personal login.
 
 ### Personal Browser extension
@@ -734,12 +758,21 @@ route. A foreign Session receives the same refusal as a missing Session.
 
 ## Shared credential usage limits
 
+Current Direct grants affect usage coverage only while their credential is enabled.
+Recorded Direct deliveries still affect coverage after the credential is disabled,
+because recipients may use the material outside Happier.
+
 Team credential usage queries in 0.3 development use the canonical analytics
 token shape for totals, series and breakdowns. When reported token parts exist
 without a raw total, `tokens.measured` carries the derived total while
 `tokens.total` remains the provider's reported fact. Matching Protocol, server
 and client readers reload together; older strict development readers reject
 the optional analytics field.
+
+The shared credential reader pages recorded events and yields between pages and
+accounting slices. It includes earlier Session observations when they are needed
+to resolve running totals for the requested period. A disconnected request stops
+at the next page or accounting slice.
 
 In 0.3 development source, brokered, credential-test, and external API request
 admission read recorded spend under ReadCommitted isolation. Each applicable
@@ -763,9 +796,11 @@ uses the affected observations and Session extent to touch only overlapping
 periods; the canonical source fold remains on this producer path. First reconstruction and source
 corrections use the existing resource row's database lock so a concurrent initial
 read cannot leave stale spend behind. Immutable request admissions increment their
-request counters directly. No reservation, settlement ledger, timer, or migration
-is involved. Historical analytics and catalog projections remain read-only views
-of the same canonical measurement rule.
+request counters directly. A reconstructed Group request count uses the Group
+attribution recorded on each admission. Token and cost observations can inherit
+Group attribution from the corresponding turn or external request. No reservation,
+settlement ledger, timer, or migration is involved. Historical analytics and
+catalog projections remain read-only views of the same canonical measurement rule.
 
 ## Usage members share
 
@@ -792,7 +827,8 @@ amount is unknown and the Team's total says "at least". Records without proof of
 need the choice to include outside use. This is separate from `teams.usage.get`,
 which reports the Team's billed quota.
 
-For a whole-Team read through yesterday UTC, the same analytics batch also folds
+When a whole-Team read reaches the Home's finished-day cutoff, including when
+the requested end is later and the Home clamps it, the same analytics batch folds
 Agent totals for each of the latest two finished seven-day periods for every member
 who shares usage. Each sharing member adds up to two result rows per Agent, with no
 second API request or event sweep.
@@ -839,9 +875,15 @@ only when an amount is set and the page doesn't already show exactly those days.
 
 The Home's hourly maintenance also adds up the Team's and the members' amounts, once for each
 finished UTC day (`usageBudgetNotices.ts`), with the page's own functions
-(`teamSharedUsageCostV1.ts` in the protocol package). When one is passed, it writes an Account
+(`teamSharedUsageCostV1.ts` in the protocol package). It uses the totals already counted when
+the check runs. Usage counted afterward can trigger a notice at the next daily check. A threshold
+crossing counted after the last check for its month can miss that month's notice. When a budget
+is passed, the Home writes an Account
 notice with the topic `team_usage_budget`: to effective owners and admins, and for a member's
-amount also to that member. A marker for each month, subject and amount keeps it to one notice.
+amount also to that member. A marker for each month, subject and amount records successful
+deliveries so the next daily check retries only people still waiting for that month. Once the
+check moves to a new month, anyone who missed the previous month's notice can still see that
+amount on the Team Usage page.
 The notice holds facts, which the App words in the reader's language; its stored title is
 English. Where the Team asks for its own sign-in, it holds neither the amount nor a member's
 name, and each person gets at most one per check. Project amounts are left out, because the
@@ -912,9 +954,9 @@ erasure cannot select it.
 
 Replacement commits the new reference first and then deletes exactly the reference it
 displaced, read inside the committing transaction — so concurrent replacements can only
-delete the object they actually superseded. A refused or failed commit deletes only the
-candidate it just uploaded and never touches the current logo. Blob deletion is best-effort
-and idempotent; there is no cleanup queue.
+delete the object they actually superseded. A confirmed refusal deletes the candidate.
+A transaction error leaves the candidate in place because the Team may already reference
+it. This can leave an unused blob. Blob deletion remains best-effort and idempotent.
 
 Archive retains the logo, so restore needs no re-upload.
 

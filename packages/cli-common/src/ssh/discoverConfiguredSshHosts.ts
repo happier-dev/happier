@@ -130,6 +130,12 @@ async function discoverConfigHosts(params: Readonly<{
       continue;
     }
 
+    if (key === 'match') {
+      flushState();
+      state = null;
+      continue;
+    }
+
     if (!state || state.aliases.length === 0) continue;
     const value = directive.values[0]?.trim() ?? '';
     if (!value) continue;
@@ -180,20 +186,13 @@ async function discoverKnownHosts(params: Readonly<{
 }
 
 function parseSshConfigDirective(rawLine: string): Readonly<{ key: string; values: readonly string[] }> | null {
-  const line = stripInlineComment(rawLine).trim();
+  // OpenSSH takes `Key value`, `Key=value` and `Key = value` alike.
+  const line = stripInlineComment(rawLine).trim().replace(/^([^\s=]+)\s*=\s*/u, '$1 ');
   if (!line) return null;
   const tokens = tokenizeSshConfigLine(line);
   if (tokens.length === 0) return null;
   const [first, ...rest] = tokens;
   if (!first) return null;
-
-  const equalsIndex = first.indexOf('=');
-  if (equalsIndex > 0) {
-    const key = first.slice(0, equalsIndex).trim();
-    const firstValue = first.slice(equalsIndex + 1).trim();
-    const values = [firstValue, ...rest].filter((value) => value.length > 0);
-    return key ? { key, values } : null;
-  }
 
   return {
     key: first,

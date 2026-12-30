@@ -79,6 +79,16 @@ describe('splitMarkdownRenderSegments incremental streaming prefix reuse', () =>
         }
     });
 
+    it('keeps headings and rules separate from prose as an item streams in', () => {
+        const prefix = 'Intro\n\n- Start\n  continues\n\n  # Notes\n  Paragraph\n\n  ***\n  ';
+        for (const streamingMode of ['static', 'streaming'] as const) {
+            const segments = splitMarkdownRenderSegments({ markdown: prefix + 'After the rule', streamingMode });
+            expect(segments.map(segment => segment.type === 'enriched-markdown' ? segment.renderMarkdown ?? segment.markdown : segment.markdown).join('\n')).toContain(
+                '- Start continues\n\n  # Notes\n  Paragraph\n\n  ***\n  After the rule',
+            );
+        }
+    });
+
     it('falls back to a full parse when a newly appended tail introduces a link reference definition', () => {
         const prefix = [
             'Check the [guide][docs] for details.',

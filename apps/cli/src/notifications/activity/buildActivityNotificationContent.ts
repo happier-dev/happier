@@ -6,7 +6,7 @@ import { WORKFLOW_RUN_UPDATE_NOTIFICATIONS_V1, WorkflowRunUpdateNotificationV1Sc
 import type { AttentionPreviewBehavior } from '@happier-dev/protocol';
 import { GuardStopWarningNotificationV1Schema, GuardAttentionNotificationV1Schema, buildGuardStopWarningPushDataV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { MachineGuardActivityNotificationV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
-import { MachineVitalsNotificationV1Schema, MachineVitalsPushRoutingDataV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
+import { MachineVitalsNotificationV1Schema, MachineVitalsPushRoutingDataV1Schema, machineVitalsNotificationIdV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { resolveMachineVitalsNextStepsV1 } from '@happier-dev/protocol/machines/vitals/resolveMachineVitalsNextStepsV1';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation/formatBytes';
 import { ServiceHealthNoticeNotificationV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
@@ -21,7 +21,7 @@ const OAUTH_PROVIDER_ERROR_CODE_PATTERN =
 const MODULE_RESOLUTION_PATTERN =
   /\b(?:Cannot find module|MODULE_NOT_FOUND|Require stack|node_modules|ERR_MODULE_NOT_FOUND)\b/u;
 
-function redactNotificationText(value: string): string {
+export function redactNotificationText(value: string): string {
   return redactBugReportSensitiveText(value.replace(RAW_JSON_SECRET_KEY_PATTERN, '$1[redacted]$3'));
 }
 
@@ -157,7 +157,7 @@ export function buildActivityNotificationContent(
     }
     const descriptions = { finished: 'Session finished', failed_or_stopped: 'Session failed or stopped',
       stalled: 'Session stalled', update_posted: 'Session posted an update', person_wrote: 'A person wrote in the session',
-      goal_changed: 'Session goal changed', message: 'Session has a new message', needs_you: 'Session needs you' };
+      goal_changed: 'Session goal changed', message: 'Session has a new message', helper_quiet: 'A helper went quiet', needs_you: 'Session needs you' };
     return { title: descriptions[event.follow.event.kind], body: '', data: { sessionId: 'sessionId' in event ? event.sessionId : undefined,
       ...(event.follow.sourceMessage ? { activityEventLocalId: event.follow.sourceMessage.localId } : {}),
       ...(event.follow.sourceRequests?.requests.length === 1 ? { requestId: event.follow.sourceRequests.requests[0]!.requestId } : {}),
@@ -174,7 +174,7 @@ export function buildActivityNotificationContent(
       ? `The ${notice.evidence.level} memory alert condition ${recovered ? 'cleared' : 'held'} over ${window}.`
       : notice.kind === 'cpu_busy'
         ? `CPU stayed ${recovered ? 'at or below' : 'above'} ${notice.evidence.abovePct}% over ${window}; latest ${notice.evidence.busyPct}%.`
-        : `${notice.volumeLabel || 'Volume'} ${recovered ? 'has recovered from' : 'is below'} its free-space threshold over ${window}; ${notice.evidence.freeBytes} bytes free of ${notice.evidence.totalBytes}.`;
+        : `Disk alert for ${notice.volumeLabel || 'this volume'} ${recovered ? 'cleared' : 'held'} over ${window}; ${notice.evidence.freeBytes} bytes free of ${notice.evidence.totalBytes}.`;
     const working = notice.workingSessionCount === undefined ? ''
       : ` ${notice.workingSessionCount} ${notice.workingSessionCount === 1 ? 'session is' : 'sessions are'} currently working.`;
     return {
@@ -182,7 +182,7 @@ export function buildActivityNotificationContent(
       body: includePreview ? `${observation}${working} Nothing was stopped by this alert.` : '',
       data: MachineVitalsPushRoutingDataV1Schema.parse({ topic: notice.topic, kind: notice.kind, phase: notice.phase,
         machineId: notice.machineId,
-        notificationId: `machine-vitals:${JSON.stringify([notice.machineId, notice.kind, 'volumeId' in notice ? notice.volumeId : null])}`,
+        notificationId: machineVitalsNotificationIdV1(notice),
         nextSteps: resolveMachineVitalsNextStepsV1(notice, { guardEnabled: notice.guardEnabled }),
         ...(includePreview ? { machineVitals: notice } : {}),
       }),
@@ -262,6 +262,8 @@ export function buildActivityNotificationContent(
         topic: event.topic,
         ...(event.open?.kind === 'session' ? { sessionId: event.open.sessionId } : {}),
         ...(event.open?.kind === 'workflow_run' ? { runId: event.open.runId } : {}),
+        ...(event.open?.kind === 'data_view'
+          ? { dataView: { artifactId: event.open.artifactId, revision: event.open.revision } } : {}),
       },
     };
   }
@@ -276,6 +278,7 @@ export function buildActivityNotificationContent(
         runId: workflowEvent.runId,
         updateKind: workflowEvent.updateKind,
         ...(workflowEvent.reason ? { reason: workflowEvent.reason } : {}),
+        ...(workflowEvent.review ? { review: workflowEvent.review } : {}),
       },
     };
   }
@@ -462,6 +465,7 @@ export function buildActivityNotificationContent(
       agentDisplayName: event.agentDisplayName,
       requestId: event.requestId,
       turnId: event.turnId,
+      requestCreatedAt: event.liveActivityRequest && 'sinceMs' in event.liveActivityRequest ? event.liveActivityRequest.sinceMs : undefined,
       toolName: event.toolName,
       toolInput: event.toolInput,
       toolLabel: resolveRequestToolLabel(event.toolName, event.toolInput),

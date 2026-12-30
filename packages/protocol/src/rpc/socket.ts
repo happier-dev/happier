@@ -1,16 +1,17 @@
 import * as zMini from '../zodRuntimePolicy.js';
 import type { ManagedPluginWebhookOriginV1 } from '../plugins/webhooks/managedRepositoryWebhookRpcV1.js';
-import { AuthTokenAuthenticationEvidenceSnapshotV1Schema } from '../auth/authToken.js';
+import { AuthTokenAuthenticationEvidenceSnapshotV1Schema, RestrictedMachineCredentialScopeV1Schema } from '../auth/authToken.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SessionActionRpcOriginV1Schema, WorkspaceSyncSourceContextV1Schema, WorkspaceSyncTargetRoutingV1Schema, type SessionActionRpcOriginV1, type WorkspaceSyncTargetRoutingV1 } from './socketWorkspaceSyncRoutingV1.js';
 export { SessionActionRpcOriginV1Schema, WorkspaceSyncSourceContextV1Schema, WorkspaceSyncTargetRoutingV1Schema, type SessionActionRpcOriginV1, type WorkspaceSyncSourceContextV1, type WorkspaceSyncTargetRoutingV1 } from './socketWorkspaceSyncRoutingV1.js';
-import { SOCKET_RPC_TRANSPORT_RESPONSE_ENVELOPE_VERSION_V1, SocketRpcRequestIdSchema } from './socketTransport.js';
+import { SOCKET_RPC_TRANSPORT_RESPONSE_ENVELOPE_VERSION_V1, SOCKET_RPC_REQUEST_ID_MAX_LENGTH, SocketRpcRequestIdSchema } from './socketTransport.js';
 import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from './socketSessionAuthorization.js';
 export {
   SOCKET_RPC_EVENTS,
   SOCKET_RPC_TRANSPORT_RESPONSE_ENVELOPE_VERSION_V1,
   SocketRpcCancellationPayloadSchema,
   SocketRpcRequestIdSchema,
+  SOCKET_RPC_REQUEST_ID_MAX_LENGTH,
   SocketRpcTransportAcknowledgementV1Schema,
   SocketRpcTransportResponseEnvelopeV1Schema,
   projectSocketRpcTargetAcknowledgementV1,
@@ -59,6 +60,12 @@ import { AgentStartSessionCallerV1Schema } from '../account/settings/admitAgentS
 import { CREW_UPDATE_ACTION_ID_V1 } from '../sessions/crews/crewActionIdsV1.js';
 import { isRoleActionIdV1 } from '../prompts/roles/roleActionIdsV1.js';
 import { isSessionStopChildV1 } from '../actions/sessionFolderArchive.js';
+import { MachineInstallationIdentifierSchema } from '../machines/identity/installationKeySchemas.js';
+import { OpenProjectInputV1Schema } from '../projects/openProjectV1.js';
+import { WorkspaceContentPolicyV1Schema } from '../sessions/control/handoff/workspaceSyncSchemas.js';
+import { WorkflowRunIdV1Schema } from '../workflows/workflowIdsV1.js';
+import { readWorkspacePathSpellingV1, WorkspacePathSpellingV1Schema } from '../workspaces/workspacePathSpellingV1.js';
+import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 
 import type { ExternalActionMachineRpcExecutionV1, ExternalActionExecutionAuthorizationV1, ExternalActionRequestEnvelope } from '../actions/externalActionApi.js';
 import { ExternalActionMachineRpcExecutionV1Schema, ExternalActionRequestEnvelopeSchema } from '../actions/externalActionApi.js';
@@ -191,6 +198,7 @@ export const SocketRpcContinuationFrameV1Schema = lazyZodSchema(() => z.strictOb
   returnTo: z.optional(SocketRpcContinuationReturnV1Schema),
 }));
 export const SocketRpcContinuationDeliveryV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ requestId: SocketRpcRequestIdSchema, closed: z.literal(true) }),
   z.strictObject({ requestId: SocketRpcRequestIdSchema, selectedSocketId: z.string().check(z.minLength(1)) }),
   z.strictObject({ requestId: SocketRpcRequestIdSchema, senderSocketId: z.string().check(z.minLength(1)), params: z.unknown(),
     callId: z.string().check(z.regex(/^[0-9a-f]{32}$/u)), reply: z.optional(z.literal(true)), notification: z.optional(z.literal(true)) }),
@@ -220,6 +228,8 @@ export function isSessionActionRpcMethodV1(method: string): boolean {
     || unscoped === 'skills.read'
     || unscoped === SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE
     || unscoped === SESSION_RPC_METHODS.SESSION_GOAL_SET
+    || unscoped === SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT
+    || unscoped === SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS
     || unscoped === RPC_METHODS.SESSION_USER_ACTION_ANSWER
     || unscoped === SESSION_RPC_METHODS.SESSION_MESSAGE_REPLY
     || unscoped === SESSION_RPC_METHODS.SESSION_ROLES_CONFIGURATION_SET
@@ -241,6 +251,7 @@ export const SessionTransferRoutingV1Schema = lazyZodSchema(() => z.strictObject
   method: SessionTransferRpcMethodV1Schema,
   t: z.enum(['session_attachment_upload_v1', 'session_attachment_download_v1']),
   sessionId: asProtocolZod(SessionIdSchema),
+  machineId: z.optional(z.string().check(z.minLength(1))),
 }).check(z.refine(value => ([RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK,
   RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE, RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT] as readonly string[]).includes(value.method)
   ? value.t === 'session_attachment_upload_v1'
@@ -254,7 +265,7 @@ export const WorkspaceSyncSourceRoutingV1Schema: z.ZodMiniObject<{
     operationId: z.ZodMiniString<string>;
     accountServerId: z.ZodMiniString<string>;
     sourceMachineId: z.ZodMiniString<string>;
-    sourceRootPath: z.ZodMiniString<string>;
+    sourceRootPath: typeof WorkspacePathSpellingV1Schema;
     sourceSessionId: z.ZodMiniOptional<z.ZodMiniString<string>>;
     sourceContext: z.ZodMiniOptional<typeof WorkspaceSyncSourceContextV1Schema>;
     originalActionEnvelope: z.ZodMiniOptional<z.ZodMiniLazy<typeof ExternalActionRequestEnvelopeSchema>>;
@@ -264,7 +275,7 @@ export const WorkspaceSyncSourceRoutingV1Schema: z.ZodMiniObject<{
   operationId: z.string().check(z.trim(), z.minLength(1)),
   accountServerId: z.string().check(z.trim(), z.minLength(1)),
   sourceMachineId: z.string().check(z.trim(), z.minLength(1)),
-  sourceRootPath: z.string().check(z.trim(), z.minLength(1)),
+  sourceRootPath: WorkspacePathSpellingV1Schema,
   sourceSessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   sourceContext: z.optional(WorkspaceSyncSourceContextV1Schema),
   originalActionEnvelope: z.optional(z.lazy(() => ExternalActionRequestEnvelopeSchema)),
@@ -400,7 +411,7 @@ export function isHandoffTargetNamedByOriginalRequestV1(
   if (!input || typeof input !== 'object') return false;
   const { targetMachineId, targetPath } = input as Readonly<{ targetMachineId?: unknown; targetPath?: unknown }>;
   return typeof targetMachineId === 'string' && targetMachineId.trim() === target.targetMachineId
-    && typeof targetPath === 'string' && targetPath.trim() === target.targetRootPath;
+    && typeof targetPath === 'string' && readWorkspacePathSpellingV1(targetPath) === target.targetRootPath;
 }
 
 /** The installed physical source writer retains the original child root for exact target custody phases. */
@@ -501,6 +512,38 @@ export function isHandoffFiniteExportServerOrigin(value: unknown): value is type
     && Object.hasOwn(value, 'kind') && Reflect.get(value, 'kind') === HANDOFF_FINITE_EXPORT_SERVER_ORIGIN.kind;
 }
 
+const workflowProjectFilesCopyIdentity = () => ({
+  v: z.literal(1),
+  runId: WorkflowRunIdV1Schema,
+  attempt: z.number().check(z.int(), z.positive()),
+  operationId: preservedBoundedNfcString(160, 'Workflow Project Files copy operation ids'),
+});
+
+/** Content-free selectors on the receiver's call to Home. */
+export const SocketRpcWorkflowProjectFilesCopyV1Schema = lazyZodSchema(() => z.strictObject({
+  ...workflowProjectFilesCopyIdentity(),
+  carrierPublicKey: z.optional(PeerRouteEphemeralPublicKeyV2Schema),
+}));
+export type SocketRpcWorkflowProjectFilesCopyV1 = z.infer<typeof SocketRpcWorkflowProjectFilesCopyV1Schema>;
+
+/** Home's verified claim stamp on the call forwarded to the source computer. */
+export const SocketRpcWorkflowProjectFilesCopyAdmissionV1Schema = lazyZodSchema(() => z.strictObject({
+  ...workflowProjectFilesCopyIdentity(),
+  receiverMachineId: MachineInstallationIdentifierSchema,
+  receiverInstallationId: MachineInstallationIdentifierSchema,
+  receiverManagedId: z.optional(RestrictedMachineCredentialScopeV1Schema.shape.managedEnrollment._zod.def.innerType.shape.managedId),
+}));
+export type SocketRpcWorkflowProjectFilesCopyAdmissionV1 = z.infer<typeof SocketRpcWorkflowProjectFilesCopyAdmissionV1Schema>;
+
+/** Plain calls send this operand directly. E2EE calls only reveal it on the source computer. */
+export const SocketRpcWorkflowProjectFilesCopyOperandV1Schema = lazyZodSchema(() => z.strictObject({
+  source: OpenProjectInputV1Schema,
+  contentPolicy: z.optional(WorkspaceContentPolicyV1Schema),
+}).check(z.refine(({ source }) => source.source.kind === 'folder' && source.materialization.kind === 'attach'
+  && source.materialization.targetManaged === undefined && source.cloneSource === undefined
+  && source.ref === undefined && source.subdir === undefined)));
+export type SocketRpcWorkflowProjectFilesCopyOperandV1 = z.infer<typeof SocketRpcWorkflowProjectFilesCopyOperandV1Schema>;
+
 export type SocketRpcRequestPayload = Readonly<{
   method: string;
   answeringClient?: SocketRpcAnsweringClientV1;
@@ -531,12 +574,19 @@ export type SocketRpcRequestPayload = Readonly<{
   requestId?: string;
   /** Home stamp for admitted own-Machine Project Open observation, independent of cancellation. */
   projectOpenRequestId?: string;
+  /** Home-stamped caller request ID for presenting the admitted operation. */
+  operationPresentationRequestId?: string;
+  workflowProjectFilesCopyAdmission?: SocketRpcWorkflowProjectFilesCopyAdmissionV1;
   /** Opt-in finite bidirectional exchange during this call; never operation authority. */
   continuation?: true;
   /** Authenticated relay stamp; inbound caller fields are never forwarded here. */
   continuationReturn?: SocketRpcContinuationReturnV1;
   /** Home ends this continued Machine model read when the admitted grant is withdrawn. */
   modelInventoryAccessObserved?: true;
+  /** Opt into Home retention of this exact native answer if the Session publisher is unreachable. */
+  pendingAnswerLocalId?: string;
+  /** Caller-observed AgentState revision for an exact, settling answer. Home uses it only for request attention. */
+  pendingAnswerObservedAgentStateVersion?: number;
   /** Payload-free diagnostics only; never grants cancellation or execution custody. */
   traceId?: string;
   /** Optional initiator code metadata. Home consumes it locally without relaying it. */

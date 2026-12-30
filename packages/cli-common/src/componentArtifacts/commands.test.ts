@@ -573,4 +573,45 @@ describe('compileBunBinary', () => {
             rmSync(tempRoot, { recursive: true, force: true });
         }
     });
+
+    it.each([
+        ['Failed to extract executable: download may be incomplete', true],
+        ['compiler configuration is invalid', false],
+    ])('streams the compiler diagnostic and retries only extraction failures (%s)', async (diagnostic, retry) => {
+        const { spawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+        const root = mkdtempSync(join(tmpdir(), 'cli-common-bun-child-'));
+        const outfile = join(root, 'happier');
+        const attempts = join(root, 'attempts');
+        const script = join(root, 'compiler.cjs');
+        writeFileSync(script, `
+const fs = require('node:fs');
+if (fs.existsSync(${JSON.stringify(attempts)})) {
+    fs.appendFileSync(${JSON.stringify(attempts)}, 'attempt\\n');
+    fs.writeFileSync(${JSON.stringify(outfile)}, 'compiled');
+} else {
+    fs.writeFileSync(${JSON.stringify(attempts)}, 'attempt\\n');
+    console.error(${JSON.stringify(diagnostic)});
+    process.exitCode = 1;
+}
+`);
+        const stderr = vi.spyOn(process.stderr, 'write');
+        spawnMock.mockImplementation((_command, _args, options) => spawn(process.execPath, [script], options));
+        try {
+            const result = compileBunBinary({
+                entrypoint: script, outfile, bunTarget: 'bun-linux-x64-baseline', bunCommand: 'bun', maxAttempts: 2,
+            });
+            if (retry) {
+                await result;
+                expect(readFileSync(outfile, 'utf8')).toBe('compiled');
+            } else {
+                await expect(result).rejects.toThrow(diagnostic);
+            }
+            expect(readFileSync(attempts, 'utf8')).toBe(retry ? 'attempt\nattempt\n' : 'attempt\n');
+            expect(stderr.mock.calls.map(([chunk]) => String(chunk)).join('')).toContain(diagnostic);
+        } finally {
+            stderr.mockRestore();
+            spawnMock.mockReset();
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
 });

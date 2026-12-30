@@ -46,6 +46,69 @@ function sealRawPayload(payload: unknown, resourceDataKey: Uint8Array): string {
 }
 
 describe('savedSecretResourceContentV1', () => {
+  it('authenticates plain content and lets the owner replace an unavailable value', () => {
+    const resourceId = '01020304-0506-4708-8770-54eb82cf831a';
+    const ownerKeys = [new Uint8Array(32).fill(19)];
+    const options = { resourceId, mode: 'plain' as const };
+    const signed = sealSavedSecretResourceStoredContentV1({ ...options, content, ownerKeys });
+    expect(signed.t === 'plain' && signed.ownerProof).toEqual(expect.any(String));
+    const keylessEdit = sealSavedSecretResourceStoredContentV1({
+      ...options, content: { ...content, value: 'keyless edit' },
+    });
+    expect(openSavedSecretResourceStoredContentV1({ ...options, storedContent: signed, ownerKeys })).toEqual(content);
+    expect(openSavedSecretResourceStoredContentV1({
+      ...options, storedContent: { ...signed, v: { ...content, value: 'different value' } }, ownerKeys,
+    })).toBeNull();
+    expect(openSavedSecretResourceStoredContentV1({ ...options, storedContent: keylessEdit, ownerKeys })).toBeNull();
+    expect(openSavedSecretResourceStoredContentV1({ ...options, storedContent: keylessEdit })).toMatchObject({ value: 'keyless edit' });
+    const replaced = prepareSavedSecretResourceUpdateContentV1({
+      resourceId, resourceMode: 'plain', accountMode: 'e2ee', storedContent: keylessEdit, ownerKeys,
+      replacement: { name: content.name, kind: content.kind }, nextValue: 'new owner value', toMode: 'plain',
+    });
+    expect(replaced).toMatchObject({ content: { ...content, value: 'new owner value' }, mode: 'plain' });
+    if (!replaced) throw new Error('Expected owner replacement');
+    const storedContent = sealSavedSecretResourceStoredContentV1({ ...options, content: replaced.content, ownerKeys });
+    expect(openSavedSecretResourceStoredContentV1({ ...options, storedContent, ownerKeys })).toEqual(replaced.content);
+  });
+
+  it('authenticates the content of an Account-recognized ID across owner edits and key recovery', () => {
+    const resourceId = '01020304-0506-4708-8770-54eb82cf831a';
+    const resourceDataKey = new Uint8Array(32).fill(18);
+    const original = new Uint8Array(32).fill(19);
+    const current = new Uint8Array(32).fill(20);
+    const recipient = new Uint8Array(32).fill(21);
+    const options = { resourceId, mode: 'e2ee' as const, resourceDataKey };
+    const seal = (inner: typeof content | { v: 1; name: string; kind: 'token'; value: string }, ownerKeys?: Uint8Array[]) =>
+      sealSavedSecretResourceStoredContentV1({ ...options, content: inner, randomBytes: deterministicRandomBytes,
+        ...(ownerKeys ? { ownerKeys } : {}) });
+    const data = seal(content, [original]);
+    if (data.t !== 'encrypted') throw new Error('Expected encrypted content');
+    const combined = decodeBase64(data.c, 'base64');
+    const envelope = tweetnacl.secretbox.open(combined.subarray(24), combined.subarray(0, 24), resourceDataKey);
+    if (!envelope) throw new Error('Expected an open envelope');
+    const payload = JSON.parse(new TextDecoder().decode(envelope));
+    const updated = { ...content, name: 'Updated token', value: 'new-value' };
+    const replacement = { ...data, c: sealRawPayload({ ...payload, content: updated }, resourceDataKey) };
+    const read = (storedContent: unknown, ownerKeys: Uint8Array[]) =>
+      openSavedSecretResourceStoredContentV1({ ...options, storedContent, ...{ ownerKeys } });
+
+    expect(read(data, [original])).toEqual(content);
+    expect(read(replacement, [original])).toBeNull();
+    expect(read(seal(content), [original])).toBeNull();
+    expect(read(data, [current, original])).toEqual(content);
+    expect(read(seal(updated, [current]), [current, original])).toEqual(updated);
+    expect(read(data, [recipient])).toEqual(content);
+    expect(read(data, [])).toEqual(content);
+
+    const homeManaged = sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', content });
+    expect(openSavedSecretResourceStoredContentV1({
+      resourceId, mode: 'plain', storedContent: homeManaged, ownerKeys: [original],
+    })).toBeNull();
+    expect(openSavedSecretResourceStoredContentV1({
+      resourceId, mode: 'plain', storedContent: homeManaged,
+    })).toEqual(content);
+  });
+
   it('preserves the Home census refusal for a fresh Saved Secret key', async () => {
     const row = SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
       account: { kind: 'account', accountId: 'secret-owner', firstName: 'Owner', lastName: null, username: null, avatarUrl: null },
@@ -173,6 +236,40 @@ describe('savedSecretResourceContentV1', () => {
       mode: 'plain', toMode: 'plain', content: { ...content, hostedWorkerConsents: [other] },
     });
   });
+  it('retains the two Email endpoints of one Allow and removes both on withdrawal', () => {
+    const resourceId = 'cloud-email';
+    const cloud = { service: 'always_on', purpose: 'cloud_session' } as const;
+    const other = { service: 'always_on', purpose: 'growth_x_publish' } as const;
+    const first = 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA';
+    const second = 'wh_ep_BAAAAAAAAAAAAAAAAAAAAA';
+    const endpoints = {
+      [first]: { mailbox: 'first@example.test', receivingAddress: 'first@resend.example.test' },
+      [second]: { mailbox: 'second@example.test', receivingAddress: 'second@resend.example.test' },
+    };
+    const content = {
+      v: 3 as const, name: 'Email', kind: 'token' as const,
+      source: { kind: 'qualified-connected-account' as const,
+        ref: { service: { pluginId: 'happier.channel.email', localId: 'email-imap-smtp' }, accountId: 'mailbox' } },
+      hostedWorkerConsents: [cloud, other],
+    };
+    const storedContent = sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
+      content: { ...content, cloudSessionEmailEndpoints: endpoints } });
+    expect(storedContent).toMatchObject({ t: 'plain', v: { cloudSessionEmailEndpoints: endpoints } });
+    expect(SavedSecretResourceContentV1Schema.safeParse({
+      ...content, hostedWorkerConsents: [other], cloudSessionEmailEndpoints: endpoints,
+    }).success).toBe(false);
+    const before = { resourceId, resourceMode: 'plain' as const, accountMode: 'e2ee' as const, storedContent };
+    const renewed = { ...endpoints[first], receivingAddress: 'new@resend.example.test' };
+    expect(prepareSavedSecretResourceUpdateContentV1({ ...before,
+      cloudSessionEmailEndpoint: { endpointId: first, ...renewed },
+    })).toEqual({ mode: 'plain', toMode: 'plain', content: {
+      ...content, cloudSessionEmailEndpoints: { ...endpoints, [first]: renewed },
+    } });
+    expect(prepareSavedSecretResourceUpdateContentV1({ ...before, withdrawHostedWorkerConsent: cloud })).toEqual({
+      mode: 'plain', toMode: 'plain', content: { ...content, hostedWorkerConsents: [other] },
+    });
+  });
+
   it('admits one passkey source at the incumbent create Action without a scalar value', () => {
     const source = { kind: 'passkey' as const, rpId: 'example.com', credentialId: 'AQID', userHandle: 'BAUG',
       privateKey: 'BwgJ', algorithm: -7 as const, signCount: 0, backupEligibility: true, backupState: true };

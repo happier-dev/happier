@@ -37,6 +37,24 @@ and starts a new one.
 `happier pi --resume <pi-session-id>` opens a specific session and takes
 precedence if you supply both flags.
 
+## Use Pi’s native terminal
+
+In unreleased 0.3 development builds, enable **Use Pi’s native terminal** in
+**Settings → Agents → Pi** to open Pi’s own interface when you run
+`happier pi` in a terminal. The option is off by default and carries over
+your preference from 0.2.
+
+The App shows your conversation as you use the terminal. After sending a
+message in the App, keep the original terminal open. Run
+`happier attach <session-id>` from another terminal on the same machine, then
+continue in the original window. Quitting Pi in the foreground ends the
+Session. If the App says Pi is still open in the terminal, close Pi there
+before sending your waiting message. If the terminal closes before Pi connects
+to Happier, you can continue the conversation by sending a message in the App.
+
+Pi uses your configured agent directory in both views. Happier uses its own
+view with a connected sign-in or when you start without a terminal.
+
 ## Rewind a conversation
 
 In unreleased 0.3 development builds, use **Rewind** on a completed Pi turn

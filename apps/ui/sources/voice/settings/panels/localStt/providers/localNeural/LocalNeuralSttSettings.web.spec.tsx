@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { act } from 'react-test-renderer';
 import { t } from '@/text';
+import { getDefaultModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
 import { DaemonVoiceInferenceExecutionChoice } from '@/voice/settings/panels/daemonInference/DaemonVoiceInferenceExecutionChoice';
 import { SelectedDaemonModelPackRow } from '@/voice/settings/panels/modelCatalog/DaemonModelPackRow';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -36,6 +37,22 @@ describe('LocalNeuralSttSettings (web)', () => {
         await act(async () => { picker!.props.onSelect(june); });
         expect(setCfg).toHaveBeenCalledTimes(1);
         expect(setCfg).toHaveBeenCalledWith({ ...cfg, localNeural: { ...cfg.localNeural, assetId: june } });
+    });
+    it('offers a whole-utterance model for conversations after the live ones, and runs it on the computer', async () => {
+        const cfg = { provider: 'local_neural' as const, localNeural: {
+            assetId: 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17', language: 'en', execution: 'auto' as const,
+        } };
+        const setCfg = vi.fn();
+        const { tree } = await renderScreen(<LocalNeuralSttSettings cfg={cfg} setCfg={setCfg} />);
+        const picker = tree.root.findAllByType(DropdownMenu).find(node => node.props.selectedId === cfg.localNeural.assetId)!;
+        const items = picker.props.items;
+        const batch = 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8';
+        expect(items[0]?.id).toBe(getDefaultModelPackId('stt_sherpa'));
+        expect(items.map(item => item.id)).toContain(batch);
+        expect(items.find(item => item.id === batch)?.subtitle).toBe(t('settingsVoice.local.models.withoutHandsFree'));
+        await act(async () => { picker.props.onSelect(batch); });
+        // Automatic means "this phone" on a phone, where this model can't run.
+        expect(setCfg).toHaveBeenCalledWith({ ...cfg, localNeural: { ...cfg.localNeural, assetId: batch, execution: 'daemon' } });
     });
     it('changes the daemon recognizer language while retaining its pack and execution target', async () => {
         const cfg = { provider: 'local_neural' as const, localNeural: {
@@ -77,7 +94,7 @@ describe('LocalNeuralSttSettings (web)', () => {
         expect(daemonModelSection[0]?.props.kind).toBe('stt_sherpa');
     });
 
-    it('preserves stored web device authority while hiding device selection', async () => {
+    it('displays the stored device choice on web', async () => {
         const { LocalNeuralSttSettings } = await import('./LocalNeuralSttSettings.web');
 
         const { tree } = await renderScreen(
@@ -98,7 +115,7 @@ describe('LocalNeuralSttSettings (web)', () => {
         const executionDropdown = tree.root.findByType(DaemonVoiceInferenceExecutionChoice);
         expect(executionDropdown.props.execution).toBe('device');
         expect(executionDropdown.props.allowDeviceSelection).toBe(false);
-        expect(executionDropdown.findByType(SegmentedChoiceItem).props.value).toBe('daemon');
-        expect(tree.root.findAllByType(SelectedDaemonModelPackRow)).toHaveLength(1);
+        expect(executionDropdown.findByType(SegmentedChoiceItem).props.value).toBe('device');
+        expect(tree.root.findAllByType(SelectedDaemonModelPackRow)).toHaveLength(0);
     });
 });

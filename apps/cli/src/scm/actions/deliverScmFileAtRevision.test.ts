@@ -2,7 +2,6 @@ import { readFile, access } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
 import { ScmFileReadResponseSchema } from '@happier-dev/protocol/scm';
-import { isExternalActionResultWithinResponseEnvelopeLimitV1 } from '@happier-dev/protocol/actions/externalActionLimits';
 import { deliverScmFileAtRevision, prepareScmFileBytesExport } from './deliverScmFileAtRevision';
 
 describe('revision file delivery', () => {
@@ -26,10 +25,9 @@ describe('revision file delivery', () => {
     it('keeps small reads inline and publishes larger allowed reads with the existing disposable file source', async () => {
         const inline = { success: true as const, contentBase64: 'AP+A', sizeBytes: 3, sha256: 'a'.repeat(64) };
         expect(await deliverScmFileAtRevision({ request: { path: 'image.png', selector: { blobId: 'a'.repeat(40) } }, response: inline })).toBe(inline);
-        const bytes = Buffer.alloc(18_000_000, 0xff);
+        const bytes = Buffer.alloc(8 * 1024 * 1024, 0xff);
         const response = { success: true as const, contentBase64: bytes.toString('base64'), sizeBytes: bytes.length,
             sha256: createHash('sha256').update(bytes).digest('hex') };
-        expect(isExternalActionResultWithinResponseEnvelopeLimitV1(response)).toBe(false);
         let capturedPath: string | undefined;
         let dispose: (() => Promise<void> | void) | undefined;
         const delivered = await deliverScmFileAtRevision({ request: { path: 'image.png', selector: { blobId: 'a'.repeat(40) }, maxBytes: bytes.length }, response,

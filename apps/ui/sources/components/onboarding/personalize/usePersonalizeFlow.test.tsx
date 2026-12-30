@@ -126,6 +126,41 @@ describe('Personalize mounted visit', () => {
         } finally { standardCleanup(); await account.dispose(); }
     });
 
+    it('discards an abandoned Tools edit before returning to Tools and Review', async () => {
+        const hook = await renderHook(() => usePersonalizeFlow({ initialPage: 'tools', onExit: vi.fn() }));
+        const applied = readPersonalizeChoices(storage.getState().settings, storage.getState().localSettings);
+        await act(async () => { hook.getCurrent().update({ toolChrome: 'cards' }); });
+        await act(async () => { hook.getCurrent().back(); });
+        expect(hook.getCurrent().page).toBe('conversation');
+        await act(async () => { hook.getCurrent().skip(); });
+        expect(hook.getCurrent()).toMatchObject({ page: 'tools', draft: { toolChrome: applied.toolChrome } });
+        await act(async () => { hook.getCurrent().open('summary'); });
+        expect(hook.getCurrent()).toMatchObject({ page: 'summary', draft: applied });
+    });
+
+    it('preserves independent approval and preview preferences through Review and reopening', async () => {
+        const { readLocalNotificationPreference, resolveLocalNotificationPreferenceDelta } =
+            await import('@/components/settings/notifications/localNotificationPreferences');
+        const preferences = { permissionRequests: true, userActions: false, readyPreview: true, requestPreview: false } as const;
+        for (const id of ['permissionRequests', 'userActions', 'readyPreview', 'requestPreview'] as const) {
+            const local = storage.getState().localSettings;
+            storage.getState().applyLocalSettings(resolveLocalNotificationPreferenceDelta(local, id, preferences[id]));
+        }
+        const read = (id: Parameters<typeof readLocalNotificationPreference>[1]) =>
+            readLocalNotificationPreference(storage.getState().localSettings, id);
+        const hook = await renderHook(() => usePersonalizeFlow({ initialPage: 'notifications', onExit: vi.fn() }));
+        expect(hook.getCurrent().draft).toMatchObject({ notifyNeedsYou: false, notifyFinished: true, notifyPreview: false });
+        await act(async () => { hook.getCurrent().update({ notifyFinished: false }); });
+        await act(async () => { expect(await hook.getCurrent().next()).toBe(true); });
+        expect(hook.getCurrent().page).toBe('summary');
+        expect(read('ready')).toBe(false);
+        await hook.unmount();
+        const reopened = await renderHook(() => usePersonalizeFlow({ initialPage: 'notifications', onExit: vi.fn() }));
+        expect(reopened.getCurrent().draft).toMatchObject({ notifyFinished: false });
+        expect([read('permissionRequests'), read('userActions'), read('readyPreview'), read('requestPreview')])
+            .toEqual([true, false, true, false]);
+    });
+
     it('keeps a compound step pending until approval and keeps its draft after rejection', async () => {
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({ ...settingsDefaults,
             actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } } }) });
@@ -296,6 +331,40 @@ describe('Personalize mounted visit', () => {
         expect(hook.getCurrent().page).toBe('style');
         expect(storage.getState().localSettings.themePreference).toBe('dark');
         expect(readSavedProgress().savedSteps).toEqual(['look']);
+    });
+
+    describe('when this device cannot remember the progress', () => {
+        beforeEach(() => {
+            const deviceStorage = getPersistenceStorage();
+            const write = deviceStorage.set.bind(deviceStorage);
+            vi.spyOn(deviceStorage, 'set').mockImplementation((key, value) => {
+                if (key === 'ui-state:personalize-progress-v1:progress') throw new Error('device storage refused');
+                write(key, value);
+            });
+        });
+
+        it('advances after a saved choice', async () => {
+            const hook = await renderHook(() => usePersonalizeFlow({ initialPage: 'look', onExit: vi.fn() }));
+            await act(async () => { hook.getCurrent().update({ theme: 'dark' }); });
+            await act(async () => { expect(await hook.getCurrent().next()).toBe(true); });
+            expect(hook.getCurrent()).toMatchObject({ page: 'style', status: 'idle' });
+            expect(storage.getState().localSettings.themePreference).toBe('dark');
+        });
+
+        it('advances on Skip and on Next of the style page', async () => {
+            const hook = await renderHook(() => usePersonalizeFlow({ initialPage: 'look', onExit: vi.fn() }));
+            await act(async () => { hook.getCurrent().skip(); });
+            expect(hook.getCurrent().page).toBe('style');
+            await act(async () => { expect(await hook.getCurrent().next()).toBe(true); });
+            expect(hook.getCurrent().page).toBe('conversation');
+        });
+
+        it('finishes', async () => {
+            const onExit = vi.fn();
+            const hook = await renderHook(() => usePersonalizeFlow({ initialPage: 'summary', onExit }));
+            await act(async () => { expect(await hook.getCurrent().next()).toBe(true); });
+            expect(onExit).toHaveBeenCalledOnce();
+        });
     });
 
     it('rejects a theme mutation delayed until after its launching Account retires', async () => {

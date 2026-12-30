@@ -14,6 +14,7 @@ export type SessionRolePromptContextV1 = Readonly<{
   notes?: string;
   crewRows?: readonly SessionCrewRowV1[];
   retainedSessionCrewRowsAsRuns?: true;
+  retainedCrewRowFailures?: ReadonlyMap<string, import('../../actions/actionExecutionResult.js').ActionExecuteFailure | null>;
   retainedCrewRowRoles?: ResolvedRolesSnapshotV1;
   startedCrewRow?: StartedCrewRowV1;
   worker?: Readonly<{ leadSessionId: string; taskBoundary: string }>;
@@ -66,8 +67,7 @@ export function renderSessionRoleBlockV1(context: SessionRolePromptContextV1): s
         lines.push(`${actionId} ${data({ roleId: candidate.roleId })} — ${escape(candidate.name)}`);
       }
     }
-    if (!voice) lines.push('Use the current Agent\'s native subagent facility by default for generic delegation. Use Happier-managed work only when explicitly requested or when the requested Agent, model, account, or service cannot be served by native subagents. Do not silently substitute execution topology after a native failure.',
-      'Discover Actions through action.spec.search and action.spec.get before invoking them. Omit sessionId for current-session work. Use event-driven waits; a wait timeout does not imply the work stopped.');
+    if (!voice) lines.push('Discover Actions through action.spec.search and action.spec.get before invoking them. Omit sessionId for current-session work. Use event-driven waits; a wait timeout does not imply the work stopped.');
   }
   if (context.startedCrewRow) {
     const started = context.startedCrewRow;
@@ -78,10 +78,11 @@ export function renderSessionRoleBlockV1(context: SessionRolePromptContextV1): s
   if (!voice && context.crewRows?.length) {
     const availableRows: string[] = [];
     const unavailableRows: string[] = [];
-    let hasSessionRows = false;
     for (const row of context.crewRows) {
       const title = escape(readSessionCrewRowTitleV1(row));
-      const availability = context.retainedCrewRowRoles && readRetainedCrewRowStartV1(row, { roles: context.retainedCrewRowRoles });
+      const availability = context.retainedCrewRowFailures
+        ? context.retainedCrewRowFailures.get(row.rowId)
+        : context.retainedCrewRowRoles && readRetainedCrewRowStartV1(row, { roles: context.retainedCrewRowRoles });
       if (availability && !availability.ok) {
         const reason = availability.error === availability.errorCode
           ? retainedRowRefusalCopy[availability.errorCode] ?? availability.error : availability.error;
@@ -89,14 +90,12 @@ export function renderSessionRoleBlockV1(context: SessionRolePromptContextV1): s
         continue;
       }
       const startKind = resolveSessionCrewRowStartKindV1(row, context.retainedSessionCrewRowsAsRuns);
-      if (startKind === 'session') hasSessionRows = true;
       const actionId = startKind === 'session' ? SESSION_SPAWN_NEW_ACTION_ID_V1 : SUBAGENTS_DELEGATE_START_ACTION_ID_V1;
       availableRows.push(`${escape(row.job)} → ${title} on ${escape(describeRowSetup(row))} (${startKind}) → ${actionId} ${data({ crewRowId: row.rowId })}`);
     }
     if (availableRows.length) {
       lines.push('Available crew rows (discover the Action schema before calling):', ...availableRows);
-      lines.push('Give work that fits a row to that row, not to a native subagent.');
-      if (hasSessionRows) lines.push('After starting a session row, end your turn. Its report or question wakes you; a message to you waits until your turn ends, so do not sleep or poll.');
+      lines.push('Give work that fits a row to that row.');
     }
     lines.push(...unavailableRows);
   }
@@ -121,7 +120,11 @@ export function renderSessionRoleBlockV1(context: SessionRolePromptContextV1): s
     if (!voice) lines.push(`lead_session_id=${data(context.worker.leadSessionId)}`);
     lines.push(`Task boundary: ${escape(context.worker.taskBoundary)}`);
     if (!voice) lines.push(`Publish through ${publishAction} when finished, when a blocker needs the lead, or on failure. Report success or failure explicitly with outcome and evidence, then go idle; do not poll the lead.`,
+      ...(context.originKind === 'run_step' ? [] : ['List finished files as deliverables there: they are kept and stay open to the lead after you leave. Give each one checks for what you really tested.']),
       'Send lead-owned decisions to the lead and human decisions to the user. A direct user message is user-owned work.');
+    if (!voice && context.originKind !== 'run_step' && context.source !== 'execution_run') {
+      lines.push('At your next useful update, tell your lead about material changes of direction and include the input’s reportsOccurrence in session.update.post.');
+    }
     lines.push("Never approve your own request; approval decisions follow the Action's policy.");
   }
   lines.push('</happier_role>');

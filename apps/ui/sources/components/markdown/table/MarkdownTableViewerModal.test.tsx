@@ -36,6 +36,7 @@ describe('MarkdownTableViewerModal', () => {
                 rows={rows}
                 alignments={['left', 'default']}
                 selectable
+                workspaceFileLinks={false}
                 renderCell={(cell) => <Text style={cell.textStyle}>{cell.markdown}</Text>}
             />,
         );

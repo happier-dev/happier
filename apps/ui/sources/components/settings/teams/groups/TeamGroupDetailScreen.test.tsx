@@ -23,6 +23,9 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const groupRouterPush = vi.hoisted(() => vi.fn());
+const groupRouterReplace = vi.hoisted(() => vi.fn());
+const groupRouterBack = vi.hoisted(() => vi.fn());
+const history = vi.hoisted(() => ({ canGoBack: true }));
 
 vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
@@ -67,7 +70,7 @@ vi.mock('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts',
 installSettingsViewCommonModuleMocks({
     storage: 'real',
     router: async () => ({
-        useRouter: () => ({ push: groupRouterPush, back: vi.fn() }),
+        useRouter: () => ({ push: groupRouterPush, back: groupRouterBack, replace: groupRouterReplace, canGoBack: () => history.canGoBack }),
         useNavigation: () => ({ setOptions: vi.fn() }),
         useLocalSearchParams: () => ({}),
         usePathname: () => '/settings/teams',
@@ -168,6 +171,9 @@ beforeEach(async () => {
     await harness.reset();
     await harness.selectHomes([]);
     groupRouterPush.mockReset();
+    groupRouterReplace.mockReset();
+    groupRouterBack.mockReset();
+    history.canGoBack = true;
     groupDetailLegendListState.mock?.state.reset();
 });
 
@@ -178,6 +184,17 @@ afterEach(() => {
 });
 
 describe('TeamGroupDetailScreen', () => {
+    it('says why a reader with Home-managed storage can\'t open an encrypted Group on its own page', async () => {
+        const serverId = await addManagedHome();
+        const group = teamGroupFixture({ capabilities: MANAGED_GROUP_CAPABILITIES, name: { kind: 'available',
+            label: { content: { t: 'encrypted', c: encodeBase64(new Uint8Array(64).fill(1)) }, recipientEnvelope: null } } });
+        harness.answer(serverId, GROUP_GET_PATH, { body: group });
+        harness.answer(serverId, GROUP_MEMBERS_LIST_PATH, { body: { items: [], nextCursor: null } });
+        const screen = await renderGroupDetail(serverId);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('artifacts.browser.locked.plainHint'));
+        expect(screen.getTextContent()).toContain('artifacts.browser.locked.plainTitle');
+    });
+
     it('opens an E2EE description for the real editor and header, then clears it with explicit null', async () => {
         const secret = new Uint8Array(32).fill(52);
         const credentials = { token: createAccountTokenForTests('account-ada'), secret: encodeBase64(secret, 'base64url') };
@@ -670,8 +687,9 @@ describe('TeamGroupDetailScreen', () => {
         );
     });
 
-    it('sends the Group its own history intent, not the Team horizon', async () => {
+    it.each([false, true])('continues Group history with approval set to %s', async (requiresApproval) => {
         const serverId = await addManagedHome();
+        if (requiresApproval) await harness.requireUiApproval(serverId, 'teams.groups.members.add');
         harness.answer(serverId, GROUP_GET_PATH, {
             body: teamGroupFixture({ capabilities: MANAGED_GROUP_CAPABILITIES, memberCount: 0 }),
         });
@@ -722,7 +740,7 @@ describe('TeamGroupDetailScreen', () => {
         });
         expect(groupRouterPush).toHaveBeenCalledWith(
             `/settings/teams/${encodeURIComponent(serverId)}/team-1/members/membership-grace`
-            + '?groupId=group-1&accountId=account-grace&prepareHistory=1',
+            + '?groupId=group-1&accountId=account-grace',
         );
         expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
     });
@@ -1237,6 +1255,28 @@ describe('TeamGroupDetailScreen', () => {
         expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
     });
 
+    it('keeps looking when every person on the first Team roster page is already in the Group', async () => {
+        const serverId = await addManagedHome();
+        harness.answer(serverId, GROUP_GET_PATH, {
+            body: teamGroupFixture({ capabilities: MANAGED_GROUP_CAPABILITIES, memberCount: 1 }),
+        });
+        harness.answer(serverId, GROUP_MEMBERS_LIST_PATH, {
+            body: { items: [teamGroupMemberFixture()], nextCursor: null },
+        });
+        harness.answer(serverId, TEAM_MEMBERS_LIST_PATH, {
+            select: (input) => (input as { cursor?: string }).cursor
+                ? { body: { items: [teamMembershipFixture({ id: 'later', accountId: 'account-later' })], nextCursor: null } }
+                : { body: { items: [teamMembershipFixture()], nextCursor: 'cursor-2' } },
+        });
+        const screen = await renderGroupDetail(serverId);
+        await waitForTestId(screen, 'team-group-member:account-ada');
+        await screen.pressByTestIdAsync('team-group-add-member');
+        await waitForTestId(screen, 'team-group-candidates-load-more');
+        expect(screen.findByTestId('team-group-candidates-empty')).toBeNull();
+        await screen.pressByTestIdAsync('team-group-candidates-load-more');
+        await waitForTestId(screen, 'team-group-candidate:account-later');
+    });
+
     /**
      * KNOWN FAILING — a real defect in this screen, not in this case.
      *
@@ -1419,6 +1459,20 @@ describe('TeamGroupDetailScreen', () => {
             expect(destination).toMatch(groups ? /\/settings\/teams\/[^/]+\/team-1\/groups$/u : href);
         }
         expect(harness.requestsFor(GROUP_ARCHIVE_PATH)).toHaveLength(1);
+    });
+
+    it.each([true, false])('leaves for the Group list after archiving (page before it: %s)', async (canGoBack) => {
+        history.canGoBack = canGoBack;
+        const serverId = await addManagedHome();
+        const group = teamGroupFixture({ capabilities: MANAGED_GROUP_CAPABILITIES });
+        harness.answer(serverId, GROUP_GET_PATH, { body: group });
+        harness.answer(serverId, GROUP_MEMBERS_LIST_PATH, { body: { items: [], nextCursor: null } });
+        harness.answer(serverId, GROUP_ARCHIVE_PATH, { body: { ...group, archivedAt: 1_700_000_000_000 } });
+        const screen = await renderGroupDetail(serverId);
+        await waitForTestId(screen, 'team-group-archive');
+        await screen.pressByTestIdAsync('team-group-archive');
+        await vi.waitFor(() => expect(canGoBack ? groupRouterBack : groupRouterReplace).toHaveBeenCalledOnce());
+        expect(groupRouterReplace.mock.calls).toEqual(canGoBack ? [] : [[`/settings/teams/${encodeURIComponent(serverId)}/team-1/groups`]]);
     });
 
     it('says a refused Restore in the archived notice, and clears it when Restore succeeds', async () => {

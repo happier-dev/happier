@@ -5,6 +5,8 @@ import { type LayoutChangeEvent, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
+import { SessionSetupApprovalNotice } from '@/components/sessions/work/SessionSetupApprovalNotice';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { settleSessionRoleWrite } from '@/components/roles/session/sessionRole';
 import { WorkSection, WorkSectionEmptyLine } from '@/components/sessions/work/WorkSection';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -12,8 +14,10 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { useSessionSelector } from '@/sync/domains/state/storage';
+import { useHappyAction } from '@/hooks/ui/useHappyAction';
+import { storage, useSessionSelector } from '@/sync/domains/state/storage';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { resolveServerIdForSessionIdFromLocalState } from '@/sync/domains/session/resolveSessionAddressFromLocalState';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { roleActions } from '@/sync/ops/roles/roleActions';
 import { t } from '@/text';
@@ -39,6 +43,9 @@ export const SessionNotesSection = React.memo(function SessionNotesSection(props
 function SessionNotesContent(props: SessionNotesSectionProps) {
     const metadata = useSessionSelector(props.sessionId, props.serverId, session => session ? readSessionOwnerMetadataView(session) : null);
     const notes = React.useMemo(() => readSessionRolesV1(metadata)?.notes ?? '', [metadata]);
+    const serverId = props.serverId === undefined
+        ? resolveServerIdForSessionIdFromLocalState(storage.getState(), props.sessionId) : props.serverId;
+    const execution = useMountedActionExecution(serverId);
     const [editing, setEditing] = React.useState(false);
     const [draft, setDraft] = React.useState(notes);
 
@@ -47,10 +54,13 @@ function SessionNotesContent(props: SessionNotesSectionProps) {
         setEditing(true);
     }, [notes]);
     // The editor closes only once the notes are saved; a refusal keeps the draft for retry.
-    const save = async () => {
-        if (draft !== notes && !await settleSessionRoleWrite(await roleActions.setSessionNotes(props.sessionId, draft, { serverId: props.serverId }))) return;
+    const [saving, save] = useHappyAction(async () => {
+        if (draft !== notes) {
+            const result = await roleActions.setSessionNotes(props.sessionId, draft, { serverId }, execution.execute);
+            if (!execution.isCurrent() || !await settleSessionRoleWrite(result)) return;
+        }
         setEditing(false);
-    };
+    });
 
     // Unknown exact-Home content is not an empty note that can be overwritten.
     if (!metadata) return null;
@@ -74,11 +84,13 @@ function SessionNotesContent(props: SessionNotesSectionProps) {
                 />
             )}
         >
+            <SessionSetupApprovalNotice testID="session-work-notes.approval" approval={execution.approval} />
             {editing ? (
                 <View style={styles.inset}>
                     <FieldTextInput
                         testID="session-work-notes.field"
                         value={draft}
+                        editable={!saving}
                         onChangeText={setDraft}
                         accessibilityLabel={t('roles.session.notesTitle')}
                         placeholder={t('roles.session.notesPlaceholder')}
@@ -87,8 +99,8 @@ function SessionNotesContent(props: SessionNotesSectionProps) {
                         autoFocus
                     />
                     <View style={styles.actions}>
-                        <RoundButton size="small" display="secondary" title={t('common.cancel')} onPress={() => setEditing(false)} />
-                        <RoundButton testID="session-work-notes.save" size="small" title={t('common.save')} onPress={() => { void save(); }} />
+                        <RoundButton testID="session-work-notes.cancel" size="small" display="secondary" disabled={saving} title={t('common.cancel')} onPress={() => setEditing(false)} />
+                        <RoundButton testID="session-work-notes.save" size="small" title={t('common.save')} loading={saving} onPress={save} />
                     </View>
                 </View>
             ) : notes ? (

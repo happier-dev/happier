@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -41,6 +41,7 @@ vi.mock('node:net', async (importOriginal) => {
 
 const CANONICAL_SERVER_URL = 'http://127.0.0.1:43123';
 const PUBLIC_SERVER_URL = 'https://home.example.test';
+const HOME_ID = 'srv_home_test';
 const PERSONAL_HOME_PURPOSE = { kind: 'personal-home', canonicalServerUrl: CANONICAL_SERVER_URL } as const;
 
 describe('RelayHostEngine (Personal Home mutation seam)', () => {
@@ -48,6 +49,7 @@ describe('RelayHostEngine (Personal Home mutation seam)', () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    vi.useRealTimers();
     mockedLocalHost.homeDir = null;
     mockedLocalListener.state = 'actual';
     vi.resetModules();
@@ -64,6 +66,8 @@ describe('RelayHostEngine (Personal Home mutation seam)', () => {
     await mkdir(defaults.installRoot, { recursive: true });
     await mkdir(defaults.configDir, { recursive: true });
     await writeFile(join(defaults.installRoot, 'self-host-state.json'), JSON.stringify({
+      channel: 'preview',
+      mode: 'user',
       version: '0.3.0-test',
       purpose: PERSONAL_HOME_PURPOSE,
     }), 'utf8');
@@ -87,7 +91,7 @@ describe('RelayHostEngine (Personal Home mutation seam)', () => {
       const database = new DatabaseSync(join(defaults.dataDir, 'happier-server-light.sqlite'));
       database.exec('CREATE TABLE SimpleCache (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
       database.exec('CREATE TABLE _prisma_migrations (migration_name TEXT NOT NULL, checksum TEXT NOT NULL, finished_at TEXT, rolled_back_at TEXT)');
-      database.prepare('INSERT INTO SimpleCache (key, value) VALUES (?, ?)').run('server.identity.v1', 'home-test');
+      database.prepare('INSERT INTO SimpleCache (key, value) VALUES (?, ?)').run('server.identity.v1', HOME_ID);
       database.prepare('INSERT INTO _prisma_migrations (migration_name, checksum, finished_at) VALUES (?, ?, ?)')
         .run(migrationName, createHash('sha256').update(migrationSql).digest('hex'), '2026-09-03T00:00:00.000Z');
       database.close();
@@ -110,27 +114,29 @@ describe('RelayHostEngine (Personal Home mutation seam)', () => {
     return serverBinaryPath;
   }
 
-  function mockLinuxHost(homeDir: string, serviceState: 'missing' | 'active' = 'missing'): void {
+  function mockLinuxHost(
+    homeDir: string,
+    serviceState: 'missing' | 'active' | 'inactive' = 'missing',
+    startCommands: string[] = [],
+  ): void {
     Object.defineProperty(process, 'platform', { value: 'linux' });
     mockedLocalHost.homeDir = homeDir;
     vi.doMock('node:child_process', async () => {
       const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
       return {
         ...actual,
-        spawnSync: () => ({
-          status: 0,
-          stdout: serviceState === 'active'
-            ? 'LoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\n'
-            : 'LoadState=not-found\n',
-          stderr: '',
-        }),
-      };
-    });
-    vi.doMock('../service/index.js', async () => {
-      const actual = await vi.importActual<typeof import('../service/index.js')>('../service/index.js');
-      return {
-        ...actual,
-        resolveServiceBackend: () => 'systemd-user',
+        spawnSync: (command: string, args: string[]) => {
+          if (command === 'systemctl' && (args.includes('start') || args.includes('restart'))) {
+            startCommands.push(args.join(' '));
+          }
+          return {
+            status: 0,
+            stdout: serviceState === 'missing'
+              ? 'LoadState=not-found\n'
+              : `LoadState=loaded\nActiveState=${serviceState}\nUnitFileState=enabled\n`,
+            stderr: '',
+          };
+        },
       };
     });
   }
@@ -152,7 +158,7 @@ describe('RelayHostEngine (Personal Home mutation seam)', () => {
             port: 43123,
             personalHomeReadiness: {
               authenticated: true,
-              homeServerIdentityId: 'home-test',
+              homeServerIdentityId: HOME_ID,
               accountCount: 1,
               sessionCount: 0,
             },
@@ -220,6 +226,86 @@ describe('RelayHostEngine (Personal Home mutation seam)', () => {
       expect(envText).toContain('AUTH_ANONYMOUS_SIGNUP_ENABLED=0');
       const stateText = await readFile(join(runtime.defaults.installRoot, 'self-host-state.json'), 'utf8');
       expect(JSON.parse(stateText).purpose).toEqual(PERSONAL_HOME_PURPOSE);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('uses a fresh receipt to start a stopped Personal Home', { timeout: 45_000 }, async () => {
+    const runtime = await createInstalledPersonalHomeRuntime({ withInitializedHome: true });
+    const startCommands: string[] = [];
+    const receiptPath = join(runtime.defaults.dataDir, 'startup-receipt.json');
+    try {
+      vi.doUnmock('../firstPartyRuntime/personalHome/lock.js');
+      mockLinuxHost(runtime.homeDir, 'inactive', startCommands);
+      mockHealthyLocalHome();
+      await writeFile(receiptPath, JSON.stringify({ nonce: 'prior-start' }));
+
+      const engine = await createTestEngine();
+      await engine.control({
+        target: { kind: 'local' },
+        mode: 'user',
+        channel: 'preview',
+        action: 'start',
+      });
+
+      expect(startCommands).toEqual(['--user start happier-server-preview.service']);
+      const receipt = JSON.parse(await readFile(receiptPath, 'utf8'));
+      expect(receipt).toMatchObject({
+        nonce: expect.any(String),
+        personalHomeReadiness: { homeServerIdentityId: HOME_ID },
+      });
+      expect(receipt.nonce).not.toBe('prior-start');
+      const unit = await readFile(join(runtime.homeDir, '.config', 'systemd', 'user', 'happier-server-preview.env'), 'utf8');
+      expect(unit).toMatch(/^HAPPIER_SQLITE_AUTO_MIGRATE="0"$/mu);
+      const envText = await readFile(join(runtime.defaults.configDir, 'server.env'), 'utf8');
+      expect(envText).toContain('AUTH_ANONYMOUS_SIGNUP_ENABLED=0');
+      const stateText = await readFile(join(runtime.defaults.installRoot, 'self-host-state.json'), 'utf8');
+      expect(JSON.parse(stateText).purpose).toEqual(PERSONAL_HOME_PURPOSE);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it.each([
+    { scenario: 'healthy, with a receipt', hasReceipt: true, healthStatus: 200, homeId: HOME_ID, error: null },
+    { scenario: 'healthy, without a receipt', hasReceipt: false, healthStatus: 200, homeId: HOME_ID, error: null },
+    { scenario: 'unhealthy', hasReceipt: true, healthStatus: 503, homeId: HOME_ID, error: /did not become healthy/ },
+    { scenario: 'answering as another Home', hasReceipt: true, healthStatus: 200, homeId: 'srv_other_home', error: /expected Personal Home identity/ },
+  ])('checks an active Personal Home without changing its startup receipt ($scenario)', { timeout: 45_000 }, async ({ hasReceipt, healthStatus, homeId, error }) => {
+    const runtime = await createInstalledPersonalHomeRuntime({ withInitializedHome: true });
+    const receiptPath = join(runtime.defaults.dataDir, 'startup-receipt.json');
+    const existingReceipt = JSON.stringify({ nonce: 'previous-start' });
+    const startCommands: string[] = [];
+    try {
+      mockLinuxHost(runtime.homeDir, 'active', startCommands);
+      if (hasReceipt) await writeFile(receiptPath, existingReceipt);
+      mockedLocalListener.state = 'healthy';
+      if (healthStatus === 503) vi.useFakeTimers({ toFake: ['Date'] });
+      globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+        if (String(input) === `${CANONICAL_SERVER_URL}/health`) {
+          if (healthStatus === 503) vi.setSystemTime(Date.now() + 300_000);
+          return new Response('{}', { status: healthStatus });
+        }
+        if (String(input) === `${CANONICAL_SERVER_URL}/v1/features`) {
+          return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+        }
+        throw new Error(`Unexpected request: ${String(input)}`);
+      });
+
+      const engine = await createTestEngine();
+      const start = engine.control({ target: { kind: 'local' }, mode: 'user', channel: 'preview', action: 'start' });
+      if (error) {
+        await expect(start).rejects.toThrow(error);
+      } else {
+        await expect(start).resolves.toBeUndefined();
+      }
+      if (hasReceipt) {
+        expect(await readFile(receiptPath, 'utf8')).toBe(existingReceipt);
+      } else {
+        expect(existsSync(receiptPath)).toBe(false);
+      }
+      expect(startCommands).toEqual([]);
     } finally {
       await runtime.dispose();
     }
@@ -423,7 +509,7 @@ describe('RelayHostEngine (Personal Home mutation seam)', () => {
   }, 30_000);
 
   it('safe uninstall preserves the Personal Home classification for an omitted-purpose reinstall', async () => {
-    const runtime = await createInstalledPersonalHomeRuntime();
+    const runtime = await createInstalledPersonalHomeRuntime({ withInitializedHome: true });
     const lockEvents: string[] = [];
     try {
       mockLinuxHost(runtime.homeDir);
@@ -446,7 +532,15 @@ describe('RelayHostEngine (Personal Home mutation seam)', () => {
         '',
       ].join('\n');
       await writeFile(join(runtime.defaults.configDir, 'server.env'), customEnv, 'utf8');
-      await mkdir(customDataDir, { recursive: true });
+      await mkdir(dirname(customDatabasePath), { recursive: true });
+      await rename(join(runtime.defaults.dataDir, 'happier-server-light.sqlite'), customDatabasePath);
+      const retainedDatabase = await readFile(customDatabasePath);
+      const installedCatalog = join(runtime.defaults.installRoot, 'bin', 'prisma', 'sqlite', 'migrations');
+      const restorePointsDir = join(customDataDir, 'backups', 'restore-points');
+      await expect(readdir(restorePointsDir)).rejects.toMatchObject({ code: 'ENOENT' });
+      const preparedCatalog = join(dirname(serverBinaryPath), 'prisma', 'sqlite', 'migrations', '20260903000000_test');
+      await mkdir(preparedCatalog, { recursive: true });
+      await writeFile(join(preparedCatalog, 'migration.sql'), 'CREATE TABLE test_fixture (id TEXT);');
       await mkdir(customFilesDir, { recursive: true });
       await writeFile(join(customDataDir, 'handy-master-secret.txt'), 'preserved-home-secret');
       await writeFile(join(customFilesDir, 'preserved.txt'), 'preserved-home-file');
@@ -469,7 +563,11 @@ describe('RelayHostEngine (Personal Home mutation seam)', () => {
 
       const statePath = join(runtime.defaults.installRoot, 'self-host-state.json');
       const uninstalledState = JSON.parse(await readFile(statePath, 'utf8'));
-      expect(uninstalledState).toEqual({ retainedPersonalHomeVersion: '0.3.0-test', purpose: PERSONAL_HOME_PURPOSE });
+      expect(uninstalledState).toEqual({
+        channel: 'preview', mode: 'user', retainedPersonalHomeVersion: '0.3.0-test', purpose: PERSONAL_HOME_PURPOSE,
+      });
+      await expect(readFile(customDatabasePath)).resolves.toEqual(retainedDatabase);
+      await expect(readdir(installedCatalog)).rejects.toMatchObject({ code: 'ENOENT' });
       expect(await readFile(join(runtime.defaults.configDir, 'server.env'), 'utf8')).toBe(customEnv);
       expect(await readFile(join(customDataDir, 'handy-master-secret.txt'), 'utf8')).toBe('preserved-home-secret');
       expect(await readFile(join(customFilesDir, 'preserved.txt'), 'utf8')).toBe('preserved-home-file');
@@ -495,6 +593,9 @@ describe('RelayHostEngine (Personal Home mutation seam)', () => {
         channel: 'preview',
         selfHostRelayBinaryOverride: serverBinaryPath,
       })).resolves.toMatchObject({ purpose: PERSONAL_HOME_PURPOSE });
+      await expect(readFile(customDatabasePath)).resolves.toEqual(retainedDatabase);
+      // The verified restore point is created, then removed on successful activation.
+      await expect(readdir(restorePointsDir)).resolves.toEqual([]);
 
       const reinstalledState = JSON.parse(await readFile(statePath, 'utf8'));
       expect(reinstalledState.purpose).toEqual(PERSONAL_HOME_PURPOSE);

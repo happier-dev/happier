@@ -21,6 +21,7 @@ import {
 } from '@/sync/ops/machineContributionRegistryProjection';
 import { resolveScopedPluginSettingsServerIdentity } from '@/sync/domains/plugins/settings/scopedPluginSettingsRuntime';
 import type { ScopedPluginSettingsTarget } from '@/sync/domains/plugins/settings/scopedPluginSettingsAdapter';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { isActionApprovalDeclinedErrorCode, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -35,7 +36,7 @@ import { buildPluginCatalogInstallInput } from './buildPluginCatalogInstallInput
 import type { PluginGitSourceV1 } from '@happier-dev/protocol/plugins/source-spec';
 import { PluginGitPreviewActionOutputSchema } from '@happier-dev/protocol/actions/specs/pluginDevelopment';
 import type { z } from 'zod/mini';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useDestinationPresentation } from '@/components/appShell/workspace/destinationInstanceContext';
 import type { PluginListingRouteParams } from './pluginsSurfaceRoutes';
 import { type PluginProjectionV2} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { type PluginScaffoldUiMode } from '@happier-dev/protocol/actions';
@@ -46,8 +47,11 @@ import {
 import { t } from '@/text';
 import { presentActionTurnedOffNoticeIfOff } from '@/sync/ops/actions/actionTurnedOffNotice';
 import { Modal } from '@/modal';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 import {
+    matchesPluginMarketplaceListing,
+    pluginMarketplaceListingPointer,
     type PluginMarketplaceCatalogEntry,
     type PluginMarketplaceCatalogSourceKind,
     type PluginMarketplaceDiscoverDiagnostic,
@@ -115,9 +119,9 @@ export type PluginRoutineOperationSettlement = Readonly<{
     outcome?: 'withdrawn' | 'failed' | 'unknown';
     /** The Action or plugin mutation owner's cause, retained for per-plugin results. */
     errorCode?: string;
-    /** The catalog listing this install outcome belongs to. */
     pluginId?: string;
-    sourceId?: string;
+    /** The catalog listing this install outcome belongs to. */
+    listing?: PluginListingRouteParams;
 }>;
 
 export type DevelopmentCreateSettlement =
@@ -166,6 +170,7 @@ export type PluginSettingsScreenState = Readonly<{
     executionServerIdentityId: string | null;
     executionServerId: string | null;
     executionMachineId: string | null;
+    executionAccountScope: ServerAccountScope | null;
     /** The administration owner's exact Account/Machine lifetime for installed selection. */
     installedSelectionScopeKey: string | null;
     /**
@@ -202,7 +207,8 @@ export type PluginSettingsScreenState = Readonly<{
     discoverEntries: readonly PluginMarketplaceCatalogEntry[];
     /** The browsing Account owns local drafts from catalog suggestions. */
     catalogAccountLifetime: ReturnType<typeof usePluginCatalog>['execution']['binding'];
-    discoverNextCursor: string | null;
+    discoverHasNextPage: boolean;
+    resolveDiscoverRetry: PluginCatalogState['resolveDiscoverRetry'];
     /** Selectable source chips beside All: enabled configured sources plus community npm. */
     discoverSources: readonly Readonly<{ id: string; title: string; kind: PluginMarketplaceCatalogSourceKind }>[];
     /** Freshness from the Account Registry acquisition that supplied the shown page. */
@@ -228,7 +234,7 @@ export type PluginSettingsScreenState = Readonly<{
     routineOperationSettlement: PluginRoutineOperationSettlement | null;
     readOnlySnapshotNotice: PluginReadOnlySnapshotNoticeState | null;
     refreshPluginTruth: () => void;
-    isPluginActionInFlight: (pluginId: string, sourceId?: string) => boolean;
+    isPluginActionInFlight: (target: string | PluginMarketplaceCatalogEntry) => boolean;
     refreshDiscover: () => void;
     loadingDiscover: boolean;
     pluginProjectionById: ReturnType<typeof useDaemonMergedProjectionInputs>['inputs'] extends infer TInputs
@@ -256,7 +262,7 @@ export type PluginSettingsScreenState = Readonly<{
      * Browse's "+" ("Install on <machine>"): the press is the consent, as Install & Trust on the listing is (owner
      * 2026-11-19), so it installs this exact catalog release at once; its outcome settles inline on the card.
      */
-    installFromBrowse: (listing: Readonly<{ pluginId: string; sourceId: string }>) => void;
+    installFromBrowse: (listing: PluginListingRouteParams) => void;
     runDevelopmentCreate: (params: Readonly<{
         targetDir: string;
         displayName: string;
@@ -291,7 +297,7 @@ export type PluginGitSourcePreviewResult =
     | PluginGitPreviewFailure;
 
 type PluginListingActionExecution = Pick<ReturnType<typeof useMountedActionExecution>, 'execute' | 'isCurrent'>;
-export type PluginListingPaneState = Pick<PluginSettingsScreenState, 'discoverEntries' | 'loadingDiscover' | 'unresolvedListing'
+export type PluginListingPaneState = Pick<PluginSettingsScreenState, 'discoverEntries' | 'loadingDiscover' | 'discoverError' | 'unresolvedListing'
     | 'refreshDiscover' | 'canRunDiscoverActions' | 'canChooseDiscoverInstallMachines'> & Readonly<{
     runCatalogAction: (request: PluginMarketplaceActionRequest, execution: PluginListingActionExecution) => Promise<PluginRoutineOperationSettlement | null>;
     runCatalogInstallOnMachines: (listing: Parameters<PluginSettingsScreenState['runCatalogInstallOnMachines']>[0],
@@ -299,7 +305,7 @@ export type PluginListingPaneState = Pick<PluginSettingsScreenState, 'discoverEn
 }>;
 
 export function usePluginSettingsScreenState(params: Readonly<{
-    focused?: boolean;
+    enabled?: boolean;
     management?: boolean;
     initialView?: PluginSettingsViewId;
     listing?: PluginCatalogSelection;
@@ -308,8 +314,8 @@ export function usePluginSettingsScreenState(params: Readonly<{
     projectionSections?: DaemonProjectionSectionDemand;
     routeMachine?: PluginsRouteMachine;
 }> = {}): PluginSettingsScreenState & Pick<PluginCatalogState, 'selectedItem'> & { listingPane: PluginListingPaneState | null } {
-    const layoutPresented = useLayoutPresentationActive();
-    const presented = params.focused !== false && layoutPresented;
+    const routePresented = useDestinationPresentation();
+    const presented = params.enabled !== false && routePresented;
     const [activeView, setActiveView] = React.useState<PluginSettingsViewId>(params.initialView ?? 'installed');
     const catalog = usePluginCatalog({ enabled: presented && (activeView === 'discover' || params.listing !== undefined || params.paneListing !== undefined),
         browse: activeView === 'discover', selection: params.listing, paneSelection: params.paneListing, initialSourceId: params.initialCatalogSourceId });
@@ -328,6 +334,7 @@ export function usePluginSettingsScreenState(params: Readonly<{
         administration,
         selectedMachineScopeKey,
         daemonTransportOnline,
+        accountLifetime: executionAccountLifetime,
         daemonCacheFreshnessKey,
         machineCapabilities,
         capabilitiesAccountId,
@@ -370,7 +377,7 @@ export function usePluginSettingsScreenState(params: Readonly<{
     const { discoverEntries } = catalog;
     const installReviewSet = usePluginInstallReviewSet({ resolveInstallEntry: catalog.resolveInstallEntry,
         candidates: administrationTargetSelection.candidates, getSignal: installedExecution.getSignal });
-    const [pluginActionsInFlight, setPluginActionsInFlight] = React.useState<ReadonlyMap<string, string | null>>(() => new Map());
+    const [pluginActionsInFlight, setPluginActionsInFlight] = React.useState<ReadonlyMap<string, PluginListingRouteParams | null>>(() => new Map());
     const [routineOperationSettlement, setRoutineOperationSettlement] = React.useState<PluginRoutineOperationSettlement | null>(null);
     const pluginActionsInFlightRef = React.useRef(pluginActionsInFlight);
     const selectedMachineScopeKeyRef = React.useRef(selectedMachineScopeKey);
@@ -521,9 +528,9 @@ export function usePluginSettingsScreenState(params: Readonly<{
         : !catalog.current ? t('settingsPlugins.discover.status.stale') : null;
     const canRunDiscoverActions = discoverInstallDisabledReason === null;
 
-    const markPluginActionStarted = React.useCallback((scopeKey: string, pluginId: string, sourceId: string | null = null) => {
+    const markPluginActionStarted = React.useCallback((scopeKey: string, pluginId: string, listing: PluginListingRouteParams | null = null) => {
         setRoutineOperationSettlement(null);
-        const next = new Map(pluginActionsInFlightRef.current).set(pluginActionKey(scopeKey, pluginId), sourceId);
+        const next = new Map(pluginActionsInFlightRef.current).set(pluginActionKey(scopeKey, pluginId), listing);
         pluginActionsInFlightRef.current = next;
         setPluginActionsInFlight(next);
     }, []);
@@ -535,11 +542,13 @@ export function usePluginSettingsScreenState(params: Readonly<{
         setPluginActionsInFlight(next);
     }, []);
 
-    const isPluginActionInFlight = React.useCallback((pluginId: string, sourceId?: string) => {
+    const isPluginActionInFlight = React.useCallback((target: string | PluginMarketplaceCatalogEntry) => {
         if (selectedMachineScopeKey === null) return false;
-        const activeSource = pluginActionsInFlightRef.current.get(pluginActionKey(selectedMachineScopeKey, pluginId));
-        // Admission stays per plugin. A listing's progress also identifies its source.
-        return activeSource !== undefined && (sourceId === undefined || sourceId === activeSource);
+        const pluginId = typeof target === 'string' ? target : target.id;
+        const activeListing = pluginActionsInFlightRef.current.get(pluginActionKey(selectedMachineScopeKey, pluginId));
+        // Admission stays per plugin. Listing progress follows the exact admitted release.
+        return typeof target === 'string' ? activeListing !== undefined
+            : activeListing != null && matchesPluginMarketplaceListing(target, activeListing);
     }, [selectedMachineScopeKey, pluginActionsInFlight]);
     // Withdrawal hides a receipt from a different Account/view; it never aborts admitted daemon work.
     const captureMutationPublication = React.useCallback(() => {
@@ -599,13 +608,14 @@ export function usePluginSettingsScreenState(params: Readonly<{
             return null;
         }
 
+        const installListing = exactInstallEntry ? pluginMarketplaceListingPointer(exactInstallEntry) : null;
         let settlement: PluginRoutineOperationSettlement | null = null;
         const settle = (value: PluginRoutineOperationSettlement) => {
-            settlement = { ...value, pluginId: params.pluginId };
+            settlement = { ...value, pluginId: params.pluginId, ...(installListing ? { listing: installListing } : {}) };
             setRoutineOperationSettlement(settlement);
         };
         await (async () => {
-            markPluginActionStarted(selectedMachineScopeKey, params.pluginId, exactInstallEntry?.sourceId);
+            markPluginActionStarted(selectedMachineScopeKey, params.pluginId, installListing);
             try {
                 // An install's outcome reads inline under the Install that was pressed (and on its card), in one
                 // sentence with the next action, never as an alert carrying a raw code.
@@ -619,8 +629,6 @@ export function usePluginSettingsScreenState(params: Readonly<{
                         : t('settingsPlugins.surfaces.installFailedOn', { machine: installMachine }),
                     ...(detail ? { detail } : {}),
                     outcome,
-                    pluginId: params.pluginId,
-                    sourceId: exactInstallEntry?.sourceId,
                 });
                 const showMutationFailure = (outcome: string, reason: string | null) => {
                     if (params.method === 'install') {
@@ -761,7 +769,7 @@ export function usePluginSettingsScreenState(params: Readonly<{
                             machine: initialTarget.machine.id,
                             server: initialTarget.serverId,
                         },
-                        daemonOperationsAvailable: daemonAdministrationAvailable,
+                        daemonOperationsAvailable: administrationTargetSelection.canExecute,
                         targetSelection: administrationTargetSelection,
                     });
                     // The profile dialog owns source mutation and its existing revision publication.
@@ -808,9 +816,9 @@ export function usePluginSettingsScreenState(params: Readonly<{
             }
         })();
         return settlement;
-    }, [administrationTargetSelection, daemonAdministrationAvailable, catalog.resolveInstallEntry, executionTarget, installedExecution.execute, captureMutationPublication, isPluginActionInFlight, markPluginActionFinished, markPluginActionStarted, reportUnknownMutation, refreshPluginTruth, resolveCurrentExecutionTarget, selectedMachineScopeKey]);
+    }, [administrationTargetSelection, catalog.resolveInstallEntry, executionTarget, installedExecution.execute, captureMutationPublication, isPluginActionInFlight, markPluginActionFinished, markPluginActionStarted, reportUnknownMutation, refreshPluginTruth, resolveCurrentExecutionTarget, selectedMachineScopeKey]);
 
-    const installFromBrowse = React.useCallback((listing: Readonly<{ pluginId: string; sourceId: string }>) => {
+    const installFromBrowse = React.useCallback((listing: PluginListingRouteParams) => {
         if (!canRunDiscoverActions) return;
         const entry = catalog.resolveInstallEntry(listing);
         if (entry) runCatalogAction({ method: 'install', ...listing }, entry);
@@ -874,7 +882,7 @@ export function usePluginSettingsScreenState(params: Readonly<{
             if (!isAuthorityCurrent()) return false;
             if (!response.ok) {
                 if (isActionApprovalDeclinedErrorCode(response.errorCode)) return false;
-                Modal.alert(t('common.error'), response.error);
+                Modal.alert(t('common.error'), presentActionExecutionFailure(response).reason);
                 return false;
             }
             const result = response.result;
@@ -1138,6 +1146,7 @@ export function usePluginSettingsScreenState(params: Readonly<{
         executionServerIdentityId,
         executionServerId,
         executionMachineId,
+        executionAccountScope: executionAccountLifetime?.scope ?? null,
         installedSelectionScopeKey: selectedMachineScopeKey,
         executionMachineHomeDir,
         isDaemonSettingsTargetCurrent,

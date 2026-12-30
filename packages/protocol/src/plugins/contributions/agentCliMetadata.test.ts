@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { AgentDefinitionV1Schema } from '../agentDefinitionV1.js';
 import { ingestPluginManifestV2 } from '../manifest/ingest.js';
-import { isPluginAgentCliAuthBackgroundCheckSafe } from './agentCliMetadata.js';
+import { isPluginAgentCliAuthBackgroundCheckSafe, offersPluginCliDeviceCodeLogin, PluginAgentCliAuthMetadataSchema } from './agentCliMetadata.js';
 import { PluginAgentContributionV2Schema } from './v2.js';
 
 function nativeAgent(cli: unknown) {
@@ -57,6 +57,23 @@ function validCliMetadata() {
 }
 
 describe('native Agent CLI/auth metadata', () => {
+  it('offers device-code sign-in when the primary launch runs on a different target', () => {
+    const { loginLaunches } = PluginAgentCliAuthMetadataSchema.parse({ ...validCliMetadata().auth, loginLaunches: [
+      { kind: 'primary', target: 'agent_acp', args: [] },
+      { kind: 'device_code', args: [] },
+    ] });
+    expect(offersPluginCliDeviceCodeLogin(loginLaunches)).toBe(true);
+  });
+
+  it('offers a single sign-in for identical GitHub CLI launches', () => {
+    const args = ['auth', 'login', '--git-protocol', 'https', '--web'];
+    const { loginLaunches } = PluginAgentCliAuthMetadataSchema.parse({ ...validCliMetadata().auth, loginLaunches: [
+      { kind: 'primary', args },
+      { kind: 'device_code', target: 'provider_cli', args },
+    ] });
+    expect(offersPluginCliDeviceCodeLogin(loginLaunches)).toBe(false);
+  });
+
   it('rejects a vendor recipe as a managed destination while admitting ordinary recipes', () => {
     const cli = validCliMetadata();
     const configured = { ...cli, install: { ...cli.install, managed: {

@@ -323,7 +323,12 @@ export function SessionSwitcherBand(props: Readonly<{
             clearTimeout(closeTimerRef.current);
             closeTimerRef.current = null;
         }
-    }, []);
+        open.value = 0;
+        ghost.value = 0;
+        lift.value = 0;
+        index.value = -1;
+        scroll.value = 0;
+    }, [ghost, index, lift, open, scroll]);
 
     const phase = useSharedValue<SessionSwitcherPhase>('idle');
     const anchorY = useSharedValue(0);

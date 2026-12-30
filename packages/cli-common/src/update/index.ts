@@ -314,11 +314,16 @@ export function installRuntimeFromNpm(params: Readonly<{
       windowsHide: true,
       windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     });
-    if (typeof res.status === 'number' && res.status !== 0) {
-      return { ok: false, errorMessage: `npm install exited with status ${res.status}` };
-    }
     if (res.error) {
       return { ok: false, errorMessage: String(res.error.message || res.error) };
+    }
+    if (res.status !== 0) {
+      return {
+        ok: false,
+        errorMessage: res.status === null
+          ? `npm install was stopped by ${res.signal ?? 'an unknown cause'}`
+          : `npm install exited with status ${res.status}`,
+      };
     }
     return { ok: true };
   } catch (e) {

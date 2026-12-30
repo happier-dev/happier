@@ -12,6 +12,7 @@ import {
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SOCIAL_SCHEDULED_POST_ACTION_V1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
 import {
@@ -302,6 +303,14 @@ it('keeps active Cloud Social receipts worker-owned while allowing terminal manu
     const siteId = randomUUID();
     const postId = randomUUID();
     const scheduledAt = Date.now() - 1_000;
+    const other = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const hint = { pluginDomain: 'dataKv', pluginId: 'happier.social', full: true } as const;
+    const entityId = buildPluginDomainAccountChangeEntityId(hint);
+    const changes = () => db.accountChange.findMany({
+        where: { entityId, accountId: { in: [owner.id, other.id] } },
+        select: { accountId: true, cursor: true, hint: true },
+    });
+    const sequence = async () => (await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } })).seq;
     const store = createHostedGrowthStore(owner.id);
     await store.createPlacement(siteId, { kind: 'cloud' });
     const value = { id: postId, siteId, account: { service: { pluginId: 'happier.social', localId: 'x' },
@@ -355,34 +364,52 @@ it('keeps active Cloud Social receipts worker-owned while allowing terminal manu
         expect(deleted.statusCode).toBe(409);
         expect(deleted.json()).toEqual({ error: 'scheduled_post_active' });
         expect(await store.readScheduledSocialPost(postId)).toMatchObject({ value: linked, revision: 2 });
-        expect(await store.putScheduledSocialPost({ ...linked, outcome: { status: 'outcome_unknown',
-            code: 'publish_in_progress' } }, 2)).toMatchObject({ ok: true, revision: 3 });
+        const withResult = (outcome: { status: string; code: string; posts?: never[]; failedIndex?: number }) => ({ ...linked, outcome, activeDraftRevision: 1,
+            approvedDrafts: [{ triggerRevision: 1, parts: linked.parts, scheduledAt, cloudCredential: linked.cloudCredential, outcome }] });
+        const authored = await changes();
+        expect(await store.putScheduledSocialPost(withResult({ status: 'outcome_unknown',
+            code: 'publish_in_progress' }), 2)).toMatchObject({ ok: true, revision: 3 });
         await db.automationRun.update({ where: { id: run.id }, data: { leaseExpiresAt: new Date(Date.now() - 1) } });
         expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
         expect((await db.automationRun.findUniqueOrThrow({ where: { id: run.id } })).state).toBe('outcome_uncertain');
-        const reconciled = await put({ value: { ...linked, outcome: { status: 'failed', code: 'verified_unsent',
-            posts: [], failedIndex: 0 } }, expectedRevision: 3 });
+        expect(await changes()).toEqual(authored);
+        const beforeReconciliation = await sequence();
+        const published = { status: 'published', code: 'verified_published' };
+        const reconciled = await put({ value: withResult(published), expectedRevision: 3 });
         expect(reconciled.statusCode).toBe(200);
-        expect(reconciled.json()).toMatchObject({ revision: 4, value: { outcome: { code: 'verified_unsent' } } });
+        expect(reconciled.json()).toMatchObject({ revision: 4, value: { outcome: published } });
+        expect.soft(await changes()).toEqual([{ accountId: owner.id, cursor: beforeReconciliation + 1, hint }]);
 
         const cancelId = randomUUID();
         const cancellable = { ...value, id: cancelId };
         expect((await post({ value: cancellable, serverReadableApproved: true })).statusCode).toBe(201);
+        const sibling = { ...cancellable, id: randomUUID(), account: { ...value.account, accountId: 'sibling' } };
+        expect((await post({ value: sibling, serverReadableApproved: true })).statusCode).toBe(201);
         const cancelAutomation = await db.automation.create({ data: {
-            accountId: owner.id, name: 'Another scheduled post', templateCiphertext: 'sealed',
+            accountId: owner.id, name: 'Another scheduled post', templateCiphertext: 'sealed', enabled: true,
             cloudJobKind: 'social_publish', cloudSiteId: value.siteId, cloudScheduledPostId: cancelId,
+            cloudGrowthTarget: { additionalScheduledPostIds: [sibling.id] },
         } });
+        expect((await app.inject({ method: 'PUT', url: `${base}/${sibling.id}`, headers,
+            payload: { value: { ...sibling, automationId: cancelAutomation.id }, expectedRevision: 1 } })).statusCode).toBe(200);
         const cancelLinked = { ...cancellable, automationId: cancelAutomation.id };
         const cancelUrl = `${base}/${cancelId}`;
         const cancelPut = (body: InjectOptions["payload"]) => app.inject({ method: 'PUT', url: cancelUrl, headers, payload: body });
         expect((await cancelPut({ value: cancelLinked, expectedRevision: 1 })).statusCode).toBe(200);
         const cancelled = { ...cancelLinked, outcome: { status: 'cancelled' } };
+        const beforeCancellation = await sequence();
         const settledCancellation = await cancelPut({ value: cancelled, expectedRevision: 2 });
         expect(settledCancellation.statusCode, settledCancellation.body).toBe(200);
         expect(settledCancellation.json()).toMatchObject({ revision: 3, value: { outcome: { status: 'cancelled' } } });
+        expect.soft(await changes()).toEqual([{ accountId: owner.id, cursor: beforeCancellation + 1, hint }]);
+        expect(await db.automation.findUniqueOrThrow({ where: { id: cancelAutomation.id }, select: { enabled: true } }))
+            .toEqual({ enabled: true });
+        expect(await store.readScheduledSocialPost(sibling.id)).toMatchObject({ value: { outcome: null } });
+        const afterCancellation = await changes();
         const staleCancellation = await cancelPut({ value: cancelled, expectedRevision: 2 });
         expect(staleCancellation.statusCode).toBe(409);
         expect(staleCancellation.json()).toEqual({ error: 'plugin_collection_conflict' });
+        expect(await changes()).toEqual(afterCancellation);
 
         const editId = randomUUID();
         const editable = { ...value, id: editId };

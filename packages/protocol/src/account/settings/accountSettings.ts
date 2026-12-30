@@ -19,7 +19,7 @@ import { HomeAtmosphereSchema, DEFAULT_HOME_ATMOSPHERE, HOME_BACKGROUND_FIELD_MO
 import { FilesEditorAiSuggestionsV1Schema, DEFAULT_FILES_EDITOR_AI_SUGGESTIONS_V1 } from './filesEditorAiSuggestionsV1.js';
 export { FilesEditorAiSuggestionsV1Schema, DEFAULT_FILES_EDITOR_AI_SUGGESTIONS_V1, resolveFilesEditorAiSuggestionDelayMs, resolveFilesEditorAiSuggestionPolicy, resolveFilesEditorAiSuggestionModelId, type FilesEditorAiSuggestionsV1, type FilesEditorAiSuggestionOperation } from './filesEditorAiSuggestionsV1.js';
 export { ATMOSPHERE_PLACES, ATMOSPHERE_PLANET_INTENSITIES, HOME_BACKGROUND_FIELD_MODES, AtmosphereShowOnSchema, defaultAtmosphereShowOn, applyAtmosphereLayoutDefault, type AtmospherePlace, HomeAtmosphereSchema, ProjectAtmosphereSchema, AtmospherePresentationSchema, atmospherePresentation, DEFAULT_HOME_ATMOSPHERE, type HomeAtmosphere, type ProjectAtmosphere, type AtmospherePresentation, type AtmosphereLookOverride } from './homeAtmosphere.js';
-import { DEFAULT_MACHINE_RETENTION_DEFAULTS_V1, MachineRetentionDefaultsV1Schema } from './machineRetentionDefaultsV1.js';
+import { DEFAULT_MANAGED_MACHINE_DELETION_REMINDER_LEAD_TIME_MS, DEFAULT_MACHINE_RETENTION_DEFAULTS_V1, MachineRetentionDefaultsV1Schema } from './machineRetentionDefaultsV1.js';
 import { DeploymentCreationDefaultsV1Schema } from '../../projects/deploymentCreationDefaultsV1.js';
 import { DEFAULT_MACHINE_OFFLINE_ALERTS_V1, MachineOfflineAlertsV1Schema } from './machineOfflineAlertsV1.js';
 import { UsagePacingTargetsV1Schema, UsageQuotaNotificationsV1Schema, DEFAULT_USAGE_QUOTA_NOTIFICATIONS_V1 } from './usagePacingPreferencesV1.js';
@@ -57,6 +57,7 @@ import {
   DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
   SessionAgentSpawnPolicyV1Schema,
   SessionAgentSpawnPolicyV1StrictSchema,
+  WorkDepthLimitV1Schema,
   type SessionAgentSpawnPolicyV1,
 } from './sessionAgentSpawnPolicyV1.js';
 export {
@@ -153,7 +154,8 @@ import {
   DEFAULT_SESSION_PENDING_QUEUE_DELIVERY_TIMING,
   SessionPendingQueueDeliveryTimingSchema,
 } from './sessionPendingQueueDeliveryTiming.js';
-import { DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS } from '../../sessions/messages/autonomousExchangeV1.js';
+import { COORDINATOR_KEEP_DEFAULT_VALUES, COORDINATOR_KEEP_VALUES, LEVELED_SETTINGS_V1 } from '../../teams/leveledSettingsV1.js';
+export { COORDINATOR_KEEP_DEFAULT_VALUES, COORDINATOR_KEEP_VALUES } from '../../teams/leveledSettingsV1.js';
 import { SESSION_PERMISSION_MODES } from '../../sessions/metadata/sessionPermissionModes.js';
 import {
   DEFAULT_WORKSPACE_FILE_VIEWER_PREFERENCES_V1,
@@ -220,7 +222,7 @@ export type FavoriteBackendTargetKeysV1 = z.infer<typeof FavoriteBackendTargetKe
 
 /** The upload-folder control and its Action admit the same workspace-relative directory. */
 export function normalizeAttachmentsUploadsWorkspaceRelativeDir(input: string): string | null {
-  return normalizeAttachmentRelativePathV1(input);
+  return normalizeAttachmentRelativePathV1(input.trim());
 }
 
 function defaultAgentDisabledActionSettings(): ActionSettingsOverride {
@@ -726,6 +728,7 @@ export function accountCatalogDefinition<TSchema extends z.core.$ZodType, TMutat
         // missing input. Definitions may opt out of malformed-value recovery when their value is
         // authoritative state that must never be reinterpreted as the default.
         schema: lazyZodSchema(() => prepared.schema),
+        mutationSchema,
         parseMutationValue: (value: unknown) => parseValue(mutationSchema, value),
         resolveMutationChoices: () => {
             const { def, values } = mutationSchema._zod;
@@ -840,8 +843,6 @@ export const TRANSCRIPT_MESSAGE_TIMESTAMP_DISPLAY_MODE_VALUES = [
 export type TranscriptMessageTimestampDisplayMode =
   typeof TRANSCRIPT_MESSAGE_TIMESTAMP_DISPLAY_MODE_VALUES[number];
 
-export const COORDINATOR_KEEP_VALUES = ['list_pin', 'none'] as const;
-export const COORDINATOR_KEEP_DEFAULT_VALUES = ['suggest', ...COORDINATOR_KEEP_VALUES] as const;
 export type CoordinatorKeepDefault = typeof COORDINATOR_KEEP_DEFAULT_VALUES[number];
 
 export function resolveCoordinatorKeepDefault(preference: CoordinatorKeepDefault): typeof COORDINATOR_KEEP_VALUES[number] {
@@ -852,11 +853,16 @@ export const DEFAULT_TRANSCRIPT_TOOL_CALLS_COLLAPSED_PREVIEW_COUNT = 3;
 const MACHINE_NON_TMUX_TERMINAL_HOSTS = ['zellij', 'herdr', 'agent_manager', 'herdr_core'] as const;
 export const MACHINE_TERMINAL_HOSTS = ['none', 'tmux', ...MACHINE_NON_TMUX_TERMINAL_HOSTS] as const;
 
-export const SessionTmuxMachineOverrideSchema = lazyZodSchema(() => classicZ.pipe(z.looseObject({
-    useTmux: z.boolean(),
+const SessionTmuxOptionFieldsSchema = lazyZodSchema(() => z.object({
     sessionName: accountBoundedString(256),
     isolated: z.boolean(),
     tmpDir: z.nullable(accountBoundedString(16 * 1024)),
+}));
+const SessionTmuxOptionsPatchSchema = lazyZodSchema(() => z.partial(SessionTmuxOptionFieldsSchema));
+
+export const SessionTmuxMachineOverrideSchema = lazyZodSchema(() => classicZ.pipe(z.looseObject({
+    useTmux: z.boolean(),
+    ...SessionTmuxOptionFieldsSchema.shape,
 }), z.transform(({ terminalHost: _retiredDevelopmentHost, ...override }) => override)));
 const AccountInstallablePolicyOverrideSchema = lazyDefinition(() => z.looseObject({
     autoInstallWhenNeeded: z.optional(z.boolean()),
@@ -1392,7 +1398,6 @@ const ACCOUNT_CORE_CATALOG_DEFINITIONS = {
     // to serve. The same machinery is already default-on for the in-place Agent
     // switch. A user can still turn it off.
     sessionReplayEnabled: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'session replay'), trackAccountBoolean),
-    useProfiles: withAccountSettingAnalytics(accountPreference(z.boolean(), false, 'profile presentation'), trackAccountBoolean),
     sessionPermissionModeApplyTiming: withAccountSettingAnalytics(accountPolicy(z.enum(['immediate', 'next_prompt']), 'immediate', 'permission mediation'), trackAccountEnum),
     sessionUseTmux: withAccountSettingAnalytics(accountPreference(z.boolean(), false, 'session terminal defaults'), trackAccountBoolean),
     sessionTerminalHost: withAccountSettingAnalytics(accountPreference(z.enum(['legacy', ...MACHINE_TERMINAL_HOSTS]), 'legacy', 'session terminal defaults'), trackAccountEnum),
@@ -1400,7 +1405,6 @@ const ACCOUNT_CORE_CATALOG_DEFINITIONS = {
     sessionWindowsTerminalWindowName: accountPreference(z.string().check(z.maxLength(256)), 'happier', 'session terminal defaults'),
     // Machine lists run to dozens of machines; the picker leads with search (lab m-pick).
     useMachinePickerSearch: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'picker presentation'), trackAccountBoolean),
-    usePathPickerSearch: withAccountSettingAnalytics(accountPreference(z.boolean(), false, 'picker presentation'), trackAccountBoolean),
     agentInputEnterToSend: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'composer presentation'), trackAccountBoolean),
     agentInputEnterToSendNative: withAccountSettingAnalytics(accountPreference(z.boolean(), false, 'composer presentation'), trackAccountBoolean),
     alwaysShowContextSize: withAccountSettingAnalytics(accountPreference(z.boolean(), false, 'composer presentation'), trackAccountBoolean),
@@ -1411,6 +1415,7 @@ const ACCOUNT_CORE_CATALOG_DEFINITIONS = {
     agentInputHistoryScope: withAccountSettingAnalytics(accountPreference(z.enum(['perSession', 'global']), 'perSession', 'composer history presentation'), trackAccountEnum),
     agentInputActionBarLayout: withAccountSettingAnalytics(accountPreference(AgentInputActionBarLayoutSchema, 'auto', 'composer presentation'), trackAccountEnum),
     agentInputChipDensity: withAccountSettingAnalytics(accountPreference(z.enum(['auto', 'labels', 'icons']), 'auto', 'composer presentation'), trackAccountEnum),
+    inboxShowFirst: accountPreference(z.enum(['holding_up_work', 'oldest']), 'holding_up_work', 'Inbox presentation'),
     collectionSpacesV1: accountPreference(CollectionSpacesV1Schema, { v: 1, spaces: [] }, 'collection saved filters', ACCOUNT_SETTINGS_MAX_DOCUMENT_BYTES),
     // Presentation host owns column policy; Account storage carries its keyed JSON preferences.
     collectionColumnPreferencesV1: accountPreference(z.record(z.string(), StrictJsonValueSchema), {}, 'collection column presentation', ACCOUNT_SETTINGS_MAX_DOCUMENT_BYTES),
@@ -2249,6 +2254,8 @@ const ACCOUNT_RUNTIME_AND_WORKFLOW_CATALOG_DEFINITIONS = {
         identityScope: 'person',
         serializeCurrentProperties: buildSessionTmuxOverrideSummaryProperties,
     }),
+    // Sparse options can exist without making a host choice in the legacy record.
+    sessionTmuxOptionsByMachineId: accountPreference(z._default(z.record(accountBoundedString(1024), SessionTmuxOptionsPatchSchema), {}), {}, 'session terminal defaults', 64 * 1024),
     sessionTerminalHostByMachineId: accountPreference(z._default(z.record(accountBoundedString(1024), z.enum(MACHINE_NON_TMUX_TERMINAL_HOSTS)), {}), {}, 'session terminal defaults', 64 * 1024),
     sessionTmuxSessionName: accountPreference(accountBoundedString(256), 'happy', 'session terminal defaults'),
     sessionTmuxIsolated: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'session terminal defaults'), {
@@ -2426,17 +2433,15 @@ const ACCOUNT_SETTING_CANDIDATES = {
     }),
     sessionAgentStartAllowListsV1: accountCatalogDefinition(z._default(SessionAgentStartAllowListsV1Schema, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1), DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1, { semanticDomain: 'agent start allow-lists', classification: 'policy', maximumSerializedValueBytes: 8 * 1024, recoverMalformed: false, mutationSchema: SessionAgentStartAllowListsV1StrictSchema }),
     approvalReviewerEnabled: accountCatalogDefinition(z.catch(z._default(z.boolean(), false), false), false, { semanticDomain: 'approval reviewer', classification: 'policy', maximumSerializedValueBytes: 64 }),
-    coordinationAutonomousCheckIn: accountPreference(
-        z.strictObject({ afterTurns: z.nullable(z.number().check(z.int(), z.positive())) }),
-        { afterTurns: DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS },
-        'autonomous exchange check-in',
-    ),
-    coordinationCoordinatorRoleId: accountPreference(z.string().check(z.minLength(1)), 'orchestrator', 'new coordinator role'),
-    coordinationCoordinatorKeep: accountPreference(z.enum(COORDINATOR_KEEP_DEFAULT_VALUES), 'suggest', 'new coordinator placement'),
-    coordinationCoordinatorSuggestProjectRule: accountPreference(z.boolean(), true, 'new coordinator project rule suggestion'),
-    coordinationCoordinatorSuggestHomeRule: accountPreference(z.boolean(), true, 'new coordinator Home rule suggestion'),
-    coordinationCoordinatorAnswersWorkerQuestions: accountPreference(z.boolean(), true, 'new coordinator worker questions'),
-    workDepthLimit: accountCatalogDefinition(z.catch(z._default(z.number().check(z.int(), z.nonnegative()), 4), 4), 4, { semanticDomain: 'agent delegation depth', classification: 'policy', maximumSerializedValueBytes: 64 }),
+    automaticFixRounds: accountPreference(LEVELED_SETTINGS_V1.automaticFixRounds.schema, LEVELED_SETTINGS_V1.automaticFixRounds.defaultValue, 'automatic fix rounds'),
+    coordinationAutonomousCheckIn: accountPreference(LEVELED_SETTINGS_V1.coordinationAutonomousCheckIn.schema, LEVELED_SETTINGS_V1.coordinationAutonomousCheckIn.defaultValue, 'autonomous exchange check-in'),
+    coordinationHelperQuietReport: accountPreference(LEVELED_SETTINGS_V1.coordinationHelperQuietReport.schema, LEVELED_SETTINGS_V1.coordinationHelperQuietReport.defaultValue, 'report about a quiet helper'),
+    coordinationCoordinatorRoleId: accountPreference(LEVELED_SETTINGS_V1.coordinationCoordinatorRoleId.schema, LEVELED_SETTINGS_V1.coordinationCoordinatorRoleId.defaultValue, 'new coordinator role'),
+    coordinationCoordinatorKeep: accountPreference(LEVELED_SETTINGS_V1.coordinationCoordinatorKeep.schema, LEVELED_SETTINGS_V1.coordinationCoordinatorKeep.defaultValue, 'new coordinator placement'),
+    coordinationCoordinatorSuggestProjectRule: accountPreference(LEVELED_SETTINGS_V1.coordinationCoordinatorSuggestProjectRule.schema, LEVELED_SETTINGS_V1.coordinationCoordinatorSuggestProjectRule.defaultValue, 'new coordinator project rule suggestion'),
+    coordinationCoordinatorSuggestHomeRule: accountPreference(LEVELED_SETTINGS_V1.coordinationCoordinatorSuggestHomeRule.schema, LEVELED_SETTINGS_V1.coordinationCoordinatorSuggestHomeRule.defaultValue, 'new coordinator Home rule suggestion'),
+    coordinationCoordinatorAnswersWorkerQuestions: accountPreference(LEVELED_SETTINGS_V1.coordinationCoordinatorAnswersWorkerQuestions.schema, LEVELED_SETTINGS_V1.coordinationCoordinatorAnswersWorkerQuestions.defaultValue, 'new coordinator worker questions'),
+    workDepthLimit: accountCatalogDefinition(WorkDepthLimitV1Schema, null, { semanticDomain: 'agent delegation depth', classification: 'policy', maximumSerializedValueBytes: 64 }),
     multiProviderPoolsV1: accountPreference(MultiProviderPoolsV1Schema, [], 'multi-provider pool definitions', 64 * 1024),
     defaultMultiProviderPoolIdV1: accountPreference(z.nullable(MultiProviderPoolIdV1Schema), null, 'default multi-provider pool'),
     connectedServicesProviderStateSharingSettingsV1: withAccountSettingAnalytics(accountCatalogDefinition(z._default(ConnectedServicesProviderStateSharingSettingsV1Schema, DEFAULT_CONNECTED_SERVICES_PROVIDER_STATE_SHARING_SETTINGS_V1), DEFAULT_CONNECTED_SERVICES_PROVIDER_STATE_SHARING_SETTINGS_V1, { semanticDomain: 'connected service state sharing', classification: 'policy', maximumSerializedValueBytes: 16 * 1024 }), {
@@ -2466,7 +2471,7 @@ const ACCOUNT_SETTING_CANDIDATES = {
         identityScope: 'person',
     }),
     machineRetentionDefaultsV1: accountCatalogDefinition(MachineRetentionDefaultsV1Schema, DEFAULT_MACHINE_RETENTION_DEFAULTS_V1, { semanticDomain: 'managed machine category defaults', classification: 'preference', maximumSerializedValueBytes: ACCOUNT_SETTINGS_MAX_DOCUMENT_BYTES }),
-    managedMachineDeletionReminderLeadTimeMs: accountPreference(z.number().check(z.int(), z.nonnegative()), 2 * 24 * 60 * 60 * 1_000, 'managed machine deletion reminder lead time'),
+    managedMachineDeletionReminderLeadTimeMs: accountPreference(z.number().check(z.int(), z.nonnegative()), DEFAULT_MANAGED_MACHINE_DELETION_REMINDER_LEAD_TIME_MS, 'managed machine deletion reminder lead time'),
     // The person's own Allow. A Home's setting alone never counts: this copy is encrypted, so a Home can't write it.
     // Not a settings declaration: only the person-only `account.encryption.hostedWorkflows.set` Action changes it.
     hostedWorkflowCustodyAllowed: accountPolicy(z.boolean(), false, 'hosted encrypted Workflow consent'),
@@ -2486,6 +2491,17 @@ export const ACCOUNT_SETTING_DEFINITIONS: typeof ACCOUNT_SETTING_ARTIFACTS.defin
 export const ACCOUNT_SETTING_KEYS = Object.freeze(Object.keys(ACCOUNT_SETTING_CANDIDATES));
 export type AccountSettingKey = keyof typeof ACCOUNT_SETTING_DEFINITIONS;
 export type AccountSettingsDefaults = typeof ACCOUNT_SETTING_ARTIFACTS.defaults;
+/** A stored document with every choice under the name and shape it is read by now; reading and restoring share it. */
+export function projectStoredAccountSettingsV1(raw: Readonly<Record<string, unknown>>): Record<string, unknown> {
+    const source = migrateAccountSettingsFeaturePreferences(raw);
+    migrateLegacyScmCommitMessageRunner(source);
+    const effective = backfillClaudeUnifiedTerminalResponseLocations(
+        backfillLegacyTargetKeyedAccountSettings(projectSessionListPreferenceIngress(source)),
+    );
+    effective.transcriptToolCalls ??= migrateLegacyTranscriptToolCalls(effective.transcriptShowToolCalls);
+    return effective;
+}
+
 // This is the canonical, forward-compatible schema for the server-synced account settings blob.
 // It MUST preserve unknown keys so newer clients can add fields without breaking older ones.
 export const AccountSettingsSchema: z.ZodMiniPipe<
@@ -2494,11 +2510,7 @@ export const AccountSettingsSchema: z.ZodMiniPipe<
 > = lazyZodSchema(() => classicZ.pipe(z.transform((raw): unknown => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw))
         return {};
-    const source = migrateAccountSettingsFeaturePreferences(raw as Record<string, unknown>);
-    migrateLegacyScmCommitMessageRunner(source);
-    const effective = backfillClaudeUnifiedTerminalResponseLocations(
-        backfillLegacyTargetKeyedAccountSettings(projectSessionListPreferenceIngress(source)),
-    );
+    const effective = projectStoredAccountSettingsV1(raw as Record<string, unknown>);
     // Effective readers no longer own these values. Raw persisted baselines must
     // retain them until the destination-first reserved-row importer commits.
     for (const key of Object.keys(effective)) {
@@ -2509,7 +2521,6 @@ export const AccountSettingsSchema: z.ZodMiniPipe<
     delete effective.providerSettingsV1;
     delete effective.connectedAccountServiceConfigurationsV1;
     delete effective.petsDesktopOverlayDefaultVisibilityMode;
-    effective.transcriptToolCalls ??= migrateLegacyTranscriptToolCalls(effective.transcriptShowToolCalls);
     delete effective.transcriptShowToolCalls;
     return effective;
 }), z.looseObject(ACCOUNT_SETTING_ARTIFACTS.shape)));

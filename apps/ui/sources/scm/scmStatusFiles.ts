@@ -3,12 +3,17 @@
  * Uses the canonical working snapshot as single source of truth.
  */
 
+import type { ScmDiffArea } from '@happier-dev/protocol/scm';
 import type { ScmWorkingEntry, ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 
 import { isDirectoryLikeScmFileStatus } from './isDirectoryLikeScmFileStatus';
 import { normalizeScmChangeKind } from './scmChangeKind';
 import { normalizeRepoPathParts } from '@/utils/path/normalizeRepoPathParts';
 import { scmSnapshotLineTotals, type ScmSnapshotLineTotals } from './scmLineDelta';
+
+export function resolveScmBeforePath(path: string, previousPath: string | null | undefined, area: ScmDiffArea): string {
+    return area === 'pending' ? path : previousPath ?? path;
+}
 
 export interface ScmFileStatus {
     fileName: string;
@@ -47,7 +52,7 @@ export function scmFileStatusFromChange(change: Readonly<{ path: string; changeK
 }
 
 const snapshotStatusFilesCache = new WeakMap<ScmWorkingSnapshot, ScmStatusFiles>();
-const snapshotChangedFilesCache = new WeakMap<ScmWorkingSnapshot, {
+const changedFilesByEntries = new WeakMap<ScmWorkingSnapshot['entries'], {
     readonly files: readonly ScmFileStatus[];
     readonly byPath: ReadonlyMap<string, Readonly<{ file: ScmFileStatus; index: number }>>;
     readonly deletedPaths: ReadonlySet<string>;
@@ -180,7 +185,7 @@ export function compareScmPaths(left: string, right: string): number {
  * the Git and Files headers, the Changes tab and the phone cockpit (`ScmStatus.changedFileCount`).
  */
 export function selectScmChangedFiles(snapshot: ScmWorkingSnapshot): readonly ScmFileStatus[] {
-    const cached = snapshotChangedFilesCache.get(snapshot);
+    const cached = changedFilesByEntries.get(snapshot.entries);
     if (cached) return cached.files;
 
     const statusFiles = snapshotToScmStatusFiles(snapshot);
@@ -207,7 +212,7 @@ export function selectScmChangedFiles(snapshot: ScmWorkingSnapshot): readonly Sc
         const entry = snapshot.entries[i]!;
         if (entry.kind === 'deleted') deletedPaths.add(entry.path);
     }
-    snapshotChangedFilesCache.set(snapshot, { files: result, byPath, deletedPaths });
+    changedFilesByEntries.set(snapshot.entries, { files: result, byPath, deletedPaths });
     return result;
 }
 
@@ -221,10 +226,10 @@ export function selectScmChangedFileCount(snapshot: ScmWorkingSnapshot): number 
     return selectScmChangedFiles(snapshot).length;
 }
 
-/** The changed files' paths, one array per snapshot: consumers that key work on it (a File page's review rows) share it across opens. */
+/** Consumers such as a File page's review rows share the paths while the entries are held. */
 export function selectScmChangedPaths(snapshot: ScmWorkingSnapshot): readonly string[] {
     const files = selectScmChangedFiles(snapshot);
-    const projection = snapshotChangedFilesCache.get(snapshot)!;
+    const projection = changedFilesByEntries.get(snapshot.entries)!;
     return projection.paths ??= files.map(file => file.fullPath);
 }
 
@@ -238,20 +243,20 @@ export function selectScmSnapshotLineTotals(snapshot: ScmWorkingSnapshot): ScmSn
     return totals;
 }
 
-/** Path facts share the canonical changed-file projection and its snapshot lifetime. */
+/** Path facts share the canonical changed-file projection. */
 export function selectScmChangedFileByPath(snapshot: ScmWorkingSnapshot, path: string): ScmFileStatus | undefined {
     selectScmChangedFiles(snapshot);
-    return snapshotChangedFilesCache.get(snapshot)?.byPath.get(path)?.file;
+    return changedFilesByEntries.get(snapshot.entries)?.byPath.get(path)?.file;
 }
 
 export function selectScmDeletedPaths(snapshot: ScmWorkingSnapshot): ReadonlySet<string> {
     selectScmChangedFiles(snapshot);
-    return snapshotChangedFilesCache.get(snapshot)!.deletedPaths;
+    return changedFilesByEntries.get(snapshot.entries)!.deletedPaths;
 }
 
 export function selectScmChangedFilesForPaths(snapshot: ScmWorkingSnapshot, paths: readonly string[]): readonly ScmFileStatus[] {
     selectScmChangedFiles(snapshot);
-    const byPath = snapshotChangedFilesCache.get(snapshot)!.byPath;
+    const byPath = changedFilesByEntries.get(snapshot.entries)!.byPath;
     return [...new Set(paths)].flatMap(path => {
         const indexed = byPath.get(path);
         return indexed ? [indexed] : [];

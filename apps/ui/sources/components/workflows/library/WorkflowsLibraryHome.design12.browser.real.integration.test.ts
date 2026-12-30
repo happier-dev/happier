@@ -276,7 +276,8 @@ describe('real workspace workflow library row actions (DESIGN12)', () => {
                     await page.screenshot({ path: path.join(artifactDir, `collection-${process.env.HAPPIER_DESIGN12_CAPTURE_PHASE ?? 'after'}-${width}-${theme}.png`) });
                 }
                 const remove = menu.getByRole('button', { name: 'Delete', exact: true });
-                await expect.poll(async () => (await remove.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(36);
+                // A finger gets the taller row; a mouse menu is compact.
+                await expect.poll(async () => (await remove.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(width === 390 ? 36 : 30);
                 const rect = await menu.boundingBox();
                 expect(rect).not.toBeNull();
                 expect(rect!.x).toBeGreaterThanOrEqual(0);

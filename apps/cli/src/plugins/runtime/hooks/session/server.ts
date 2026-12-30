@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 
+import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { SESSION_PROVIDER_HOOK_EVENT_ID_V1, SessionProviderHookEventPayloadV1Schema } from '@happier-dev/protocol/plugins/events/session';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
@@ -106,6 +107,8 @@ export type StartSessionHookServerOptions = Readonly<{
     ) => number | null | undefined | Promise<number | null | undefined>;
     requestReadTimeoutMs?: number;
     publishHostEvent?: (name: string, payload?: unknown) => Promise<void>;
+    /** One proof per known hook secret; the hook looks for its own. */
+    proveQualifiedExternalSessionListener?: (challenge: string, signal: AbortSignal) => Promise<readonly string[]>;
     onQualifiedExternalSessionHook?: (
         request: QualifiedExternalSessionHookRequest,
     ) => Promise<QualifiedExternalSessionHookResponse>;
@@ -289,6 +292,29 @@ function readQualifiedExternalSessionHookBody(
     };
 }
 
+async function handleQualifiedExternalSessionProof(
+    req: IncomingMessage,
+    res: ServerResponse,
+    options: StartSessionHookServerOptions,
+): Promise<void> {
+    const challenge = req.headers['x-happier-hook-challenge'];
+    if (!options.proveQualifiedExternalSessionListener
+        || typeof challenge !== 'string' || !/^[A-Za-z0-9_-]{43}$/u.test(challenge)) {
+        res.writeHead(403).end('forbidden');
+        return;
+    }
+    req.resume();
+    const controller = new AbortController();
+    res.once('close', () => controller.abort());
+    try {
+        const proofs = await options.proveQualifiedExternalSessionListener(
+            `${req.socket.localPort}:${challenge}`, controller.signal);
+        res.writeHead(200, { 'Content-Type': 'text/plain' }).end(proofs.join('\n'));
+    } catch {
+        if (!res.destroyed) res.writeHead(403).end('forbidden');
+    }
+}
+
 async function handleQualifiedExternalSessionHook(
     req: IncomingMessage,
     res: ServerResponse,
@@ -392,6 +418,8 @@ async function publishSessionHookEvent(params: Readonly<{
     providerSessionId: string;
     data: SessionHookPayload;
 }>): Promise<void> {
+    const { publishHostEvent } = params.options;
+    if (!publishHostEvent) return;
     const session = resolveSessionIdentity(params.options);
     if (!session) return;
     const eventName = readHookEventName(params.data, 'SessionStart');
@@ -402,7 +430,7 @@ async function publishSessionHookEvent(params: Readonly<{
         eventName,
         providerPayload: params.data,
     });
-    await params.options.publishHostEvent?.(SESSION_PROVIDER_HOOK_EVENT_ID_V1, payload);
+    await publishHostEvent(SESSION_PROVIDER_HOOK_EVENT_ID_V1, payload);
 }
 
 function writeJson(res: ServerResponse, value: unknown): void {
@@ -493,17 +521,20 @@ async function handlePermissionHook(
     // The response timeout is created after the body is read so the per-tool resolver can see
     // the tool name. The read itself is bounded by the separate read timeout below.
     const controller = new AbortController();
-    const abort = () => controller.abort();
+    let disposeResponseTimeout: (() => void) | undefined;
+    const abort = () => {
+        disposeResponseTimeout?.();
+        controller.abort();
+    };
     const onResponseClose = () => {
         if (!res.writableEnded) abort();
     };
     req.once('aborted', abort);
     res.once('close', onResponseClose);
-    let responseTimeout: ReturnType<typeof setTimeout> | null = null;
     const armResponseTimeout = async (toolName: string | null): Promise<void> => {
         const effectiveTimeoutMs = await resolveEffectivePermissionRequestTimeoutMs(options, toolName);
-        if (effectiveTimeoutMs === null) return;
-        responseTimeout = setTimeout(() => {
+        if (effectiveTimeoutMs === null || controller.signal.aborted) return;
+        disposeResponseTimeout = armDeadlineTimer(Date.now() + effectiveTimeoutMs, () => {
             if (!res.headersSent) {
                 logger.debug('[sessionHookServer] Permission hook request timeout');
                 // Withdraw approval admission before retiring the native hook. Persistence of
@@ -511,8 +542,7 @@ async function handlePermissionHook(
                 abort();
                 res.writeHead(408).end('timeout');
             }
-        }, effectiveTimeoutMs);
-        responseTimeout.unref?.();
+        }, { unref: true });
     };
 
     let readTimedOut = false;
@@ -534,6 +564,7 @@ async function handlePermissionHook(
         data = read.data;
 
         await armResponseTimeout(readString(data.tool_name) ?? readString(data.toolName));
+        if (controller.signal.aborted) return;
 
         logger.debug('[sessionHookServer] Received permission hook', {
             providerId: resolveSessionIdentity(options)?.providerId ?? null,
@@ -560,11 +591,11 @@ async function handlePermissionHook(
             ? await options.onPermissionHook(data, { signal: controller.signal })
             : await resolveDefaultPermissionHookResponse(options, data);
 
-        if (responseTimeout) clearTimeout(responseTimeout);
+        disposeResponseTimeout?.();
         if (!res.headersSent) writeJson(res, response);
     } catch {
         clearTimeout(readTimeout);
-        if (responseTimeout) clearTimeout(responseTimeout);
+        disposeResponseTimeout?.();
         if (readTimedOut) return;
         logger.debug('[sessionHookServer] Error handling permission hook');
         if (!res.headersSent) {
@@ -663,6 +694,10 @@ export async function startSessionHookServer(
                 && req.url === QUALIFIED_EXTERNAL_SESSION_HOOK_PATH
             ) {
                 void handleQualifiedExternalSessionHook(req, res, options);
+                return;
+            }
+            if (req.method === 'GET' && req.url === `${QUALIFIED_EXTERNAL_SESSION_HOOK_PATH}/proof`) {
+                void handleQualifiedExternalSessionProof(req, res, options);
                 return;
             }
             res.writeHead(404).end('not found');

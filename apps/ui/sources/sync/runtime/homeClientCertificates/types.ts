@@ -34,12 +34,20 @@ export type HomeClientCertificateFailureCode = (typeof homeClientCertificateFail
 
 export type HomeClientCertificateFailure = Readonly<{ code: HomeClientCertificateFailureCode }>;
 
+export type HomeCertificateChangeFailure = HomeClientCertificateFailure
+    | Readonly<{ code: 'server_unreachable' | 'home_identity_mismatch' }>;
+
+export function readHomeCertificateChangeFailure(code: string | undefined): HomeCertificateChangeFailure | undefined {
+    if (code === 'server_unreachable' || code === 'home_identity_mismatch') return { code };
+    return readHomeClientCertificateFailureCode(code);
+}
+
 export type HomeClientCertificateRepair = Readonly<{ address: string; failure: HomeClientCertificateFailure }>;
 
 export class HomeClientCertificateTransportError extends Error implements HomeClientCertificateFailure {
     readonly retryable = false;
 
-    constructor(readonly code: HomeClientCertificateFailureCode) {
+    constructor(readonly code: HomeClientCertificateFailureCode, readonly address?: string) {
         super(code);
         this.name = 'HomeClientCertificateTransportError';
     }
@@ -85,6 +93,10 @@ export function readHomeCertificateConnectionFailure(error: unknown) {
 }
 
 export type NativeCertificateFailure = HomeClientCertificateFailure & Readonly<{ status: 'failed' }>;
+
+export type HomeClientCertificateBindingRead = HomeClientCertificateDisplay
+    | (NativeCertificateFailure & Readonly<{ binding?: null }>)
+    | null;
 
 export type NativeCertificateChoice =
     | NativeCertificateFailure

@@ -1,7 +1,8 @@
 import React from 'react';
 import renderer, { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installNavigationShellCommonModuleMocks } from './navigationShellTestHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -58,10 +59,10 @@ installNavigationShellCommonModuleMocks({
             ActivityIndicator: 'ActivityIndicator',
         });
     },
-    storage: async () => {
+    storage: async (importOriginal) => {
         const ReactModule = await import('react');
-        const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-        return createStorageModuleStub({
+        const { createPartialStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
+        return createPartialStorageModuleMock(importOriginal, {
             useAcceptedFriends: () => [],
             useFriendRequests: () => [],
             useRequestedFriends: () => [],
@@ -164,18 +165,13 @@ describe('FriendsView scroll owner stability', () => {
     });
 
     it('opens a shared Session through the canonical exact-Home navigator', async () => {
-        storage.setState({
-            isDataReady: true,
-            sessions: {
-                'session:shared': createSessionFixture({
-                    id: 'session:shared',
-                    serverId: 'https://home-a.example:8443',
-                    owner: 'friend-account',
-                    updatedAt: 1,
-                    metadata: { name: 'Shared work', path: '/shared', host: 'tester.local' },
-                }),
-            },
-        });
+        const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+        const { id: serverId } = await upsertAndActivateServer({ serverUrl: 'https://home-a.example:8443', scope: 'device' });
+        storage.setState({ isDataReady: true });
+        storage.getState().applyServerScopedSessionListRows(serverId, [
+            createSessionListRenderableSessionFixture({ id: 'session:shared', serverId, ownerAccountId: 'friend-account',
+                accessLevel: 'view', metadata: { summaryText: 'Shared work', path: '/shared', host: 'tester.local' } }),
+        ], { source: 'ordinary', mode: 'replace' });
 
         const tree = (await renderScreen(<FriendsView />)).tree;
         const sharedSession = tree.root.find((node) => (
@@ -184,8 +180,6 @@ describe('FriendsView scroll owner stability', () => {
 
         sharedSession.props.onPress();
 
-        expect(navigateToSessionSpy).toHaveBeenCalledWith('session:shared', {
-            serverId: 'https://home-a.example:8443',
-        });
+        expect(navigateToSessionSpy).toHaveBeenCalledWith('session:shared', { serverId });
     });
 });

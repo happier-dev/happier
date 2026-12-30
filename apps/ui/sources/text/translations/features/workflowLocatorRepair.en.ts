@@ -1,0 +1,47 @@
+import { createWorkflowLocatorRepairTranslations } from '../workflowLocatorRepairTranslations.shared';
+
+export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
+    notFound: ({ name }) => `“${name}” wasn’t found`,
+    notFoundUnnamed: 'The control wasn’t found',
+    ambiguous: ({ name }) => `There is more than one “${name}”`,
+    ambiguousUnnamed: 'More than one control fits',
+    stoppedTests: ({ count }) => count === 1 ? '1 test stopped here' : `${count} tests stopped here`,
+    stoppedPlaces: ({ count }) => count === 1 ? 'Stopped here once' : `Stopped here in ${count} places`,
+    onlyShown: 'Covers the steps loaded so far.',
+    before: 'When it was saved', now: 'Now', nothingFits: 'Nothing that fits',
+    inContext: ({ context }) => `in “${context}”`,
+    kind: {
+        button: 'Button', link: 'Link', field: 'Field', checkbox: 'Checkbox', choice: 'Choice', list: 'List', tab: 'Tab', heading: 'Heading',
+        menuItem: 'Menu item', picture: 'Picture', text: 'Text', testId: 'Marked in the page’s code', selector: 'Found by the page’s code', other: 'Control',
+    },
+    unsearched: { title: 'Find out what changed', body: 'QA looks at the page where it stopped. Only this part uses AI.' },
+    looking: { title: 'QA is looking for what changed', body: 'The Run is over. Only this part uses AI.' },
+    found: {
+        title: ({ name }) => `Use “${name}” instead`, titleUnnamed: 'QA found the control',
+        checksStay: 'What the test checks doesn’t change.',
+        partly: ({ count, total }) => `Found for ${count} of ${total} stops. The others stay as they are.`,
+    },
+    nothing: {
+        title: 'Nothing on this page does the same', body: 'The control may have been removed by mistake.',
+        undecided: 'No repair found',
+        unproven: 'QA had an idea but couldn’t prove it on the page.',
+        changedMeanwhile: 'The page changed while QA was looking.', noAnswer: 'QA ended without an answer.',
+    },
+    searchStopped: { title: 'The search didn’t finish', body: 'Nothing was changed. You can look again.' },
+    searchStoppedBy: ({ agent }) => `${agent} didn’t finish the search`,
+    changed: { title: 'This step was changed after the Run', body: 'Run the test again to see whether it still stops.' },
+    conflicting: { title: 'One step needs two different repairs', body: 'Change this one in the editor.' },
+    halfSaved: ({ total, done }) => `Saved in ${done} of ${total} tests`,
+    notStarted: 'Saved, but the new Run hasn’t started',
+    running: { title: 'Saved. Running again', body: 'It turns green only by passing.' },
+    passed: { title: 'The new Run passed', body: 'The new step is kept in the test. This Run stays red.' },
+    red: { title: 'The new Run didn’t pass', body: 'The new step is saved. Open the new Run to see where it stopped.' },
+    open: 'The repair is saved. Open the new Run to go on.',
+    notYours: 'Only the person who started this Run can repair it.',
+    offline: ({ machine }) => `${machine} is offline. The repair needs it.`,
+    action: {
+        find: 'Find a repair', again: 'Look again', accept: 'Accept and run again', saveRest: 'Save the rest',
+        start: 'Start the new Run', openRun: 'Open the new Run', openSearch: 'Open the search',
+    },
+    details: { title: 'How the test finds it', before: 'Saved locator', now: 'New locator' },
+});

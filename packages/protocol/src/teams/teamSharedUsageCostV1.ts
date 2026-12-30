@@ -1,6 +1,6 @@
 import { mergeUsageSelectedCosts } from '../usage/usageAggregation.js';
 import { readUsageCoverageTotalBound } from '../usage/usageAnalyticsContracts.js';
-import { projectUsageSelectedCostBucket, selectUsageCostBucket } from '../usage/usageCostFacts.js';
+import { projectUsageCostBucket, projectUsageSelectedCostBucket, selectUsageCostBucket } from '../usage/usageCostFacts.js';
 import type { TeamUsageBudgetSubjectV1, TeamUsageBudgetV1 } from './teamUsageBudgetV1.js';
 import type { TeamSharedUsageMemberV1, TeamSharedUsageV1 } from './teamUsageSharingV1.js';
 
@@ -17,11 +17,17 @@ export type TeamSharedUsageFigureV1 = Readonly<{
 }>;
 /** The amounts of one or more totals or breakdown rows together. */
 export type TeamSharedUsageAmountsV1 = Pick<TeamSharedUsageV1['totals'], 'eventCount' | 'tokens' | 'cost'>;
-type TeamSharedUsageEvidence = Pick<TeamSharedUsageV1, 'coverage'> & Readonly<{ totals: Pick<TeamSharedUsageAmountsV1, 'eventCount'> }>;
+type TeamSharedUsageEvidence = Pick<TeamSharedUsageV1, 'coverage'> & Readonly<{
+  totals: Pick<TeamSharedUsageAmountsV1, 'eventCount'> & Partial<Pick<TeamSharedUsageAmountsV1, 'cost'>>;
+}>;
+
+/** Whether an amount holds a cost: work, or a charge that settled on a day without new work. */
+export const hasTeamSharedUsageCostV1 = ({ eventCount, cost }: Pick<TeamSharedUsageAmountsV1, 'eventCount' | 'cost'>): boolean =>
+  eventCount > 0 || Boolean(projectUsageCostBucket(cost, 'auto').amountUsd);
 
 /** Adds up recorded costs. The cost kinds, currencies and "at least" follow each member's own usage page. */
 export function addTeamSharedUsageCostsV1(amounts: readonly TeamSharedUsageAmountsV1[]): TeamSharedUsageFigureV1 {
-  const recorded = amounts.filter((entry) => entry.eventCount > 0);
+  const recorded = amounts.filter(hasTeamSharedUsageCostV1);
   if (recorded.length === 0) return { value: 0, bound: 'exact', costKind: null, currency: 'USD' };
   const cost = projectUsageSelectedCostBucket(recorded.map((entry) => selectUsageCostBucket(entry.cost, 'auto'))
     .reduce((left, right) => mergeUsageSelectedCosts(left, right, 'auto')));
@@ -32,8 +38,8 @@ export function addTeamSharedUsageCostsV1(amounts: readonly TeamSharedUsageAmoun
 }
 
 /** Nothing recorded and nothing witnessed: the period is unknown. */
-export const hasTeamSharedUsageEvidenceV1 = (usage: TeamSharedUsageEvidence): boolean =>
-  usage.totals.eventCount !== 0 || usage.coverage.status !== 'unknown';
+export const hasTeamSharedUsageEvidenceV1 = ({ totals: { eventCount, cost }, coverage }: TeamSharedUsageEvidence): boolean =>
+  eventCount > 0 || coverage.status !== 'unknown' || (cost !== undefined && hasTeamSharedUsageCostV1({ eventCount, cost }));
 
 /** Qualifies a sum of the members' recorded amounts, including sums over only part of their usage. */
 export function applyTeamSharedUsageCoverageV1(
@@ -47,7 +53,8 @@ export function prepareTeamSharedUsageCoverageV1(usages: readonly TeamSharedUsag
   const witnessed = usages.filter(hasTeamSharedUsageEvidenceV1);
   const bounds = witnessed.map(({ coverage }) => readUsageCoverageTotalBound(coverage, metric));
   const missing = witnessed.length < usages.length || bounds.includes('at_least');
-  const partial = bounds.includes('partial');
+  // Something was recorded, but nothing says how complete its source is: the sum may be off either way.
+  const partial = bounds.includes('partial') || bounds.includes('unknown');
   return (sum: TeamSharedUsageFigureV1): TeamSharedUsageFigureV1 => ({ ...sum, value: witnessed.length === 0 ? null : sum.value,
     bound: partial ? 'partial' : missing || sum.bound === 'at_least' ? 'at_least' : 'exact' });
 }

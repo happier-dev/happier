@@ -88,11 +88,11 @@ export function createCliNotificationChannelStore(input: Readonly<{
     else commitActiveAccountSettingsSnapshot(next);
   };
   const writeRecord = async (value: Readonly<{
-    record: NotificationChannelCatalogRecordV1;
     expectedRevision: number | 'absent';
     preferences?: NotificationChannelConfigurationPatch;
-    signingSecret?: Readonly<{ resourceId: string; value: string; before: NotificationChannelCatalogRecordV1 }>;
-  }>) => {
+  }> & (Readonly<{ record: NotificationChannelCatalogRecordV1; signingSecret?: never }>
+    | Readonly<{ signingSecret: Readonly<{ attach(ref: string): NotificationChannelCatalogRecordV1;
+        value: string; before: NotificationChannelCatalogRecordV1 }> }>)) => {
     const storage = await readStorageContext();
     const source = value.preferences || value.expectedRevision === 'absent' ? await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
       resolveAccountEncryptionMode: async () => storage.mode,
@@ -104,14 +104,27 @@ export function createCliNotificationChannelStore(input: Readonly<{
     }
     const raw = source && value.preferences ? applyNotificationChannelPreferencePatchToRawSettings(source.raw, value.preferences) : undefined;
     const signingSecret = value.signingSecret;
-    const newRef = signingSecret ? formatSharedSavedSecretRefV1(signingSecret.resourceId) : undefined;
-    const references = listNotificationChannelSavedSecretRefsV1(value.record).filter(ref => ref !== newRef);
+    let resource: Awaited<ReturnType<typeof prepareSavedSecretResourceCreateForOperation>> | undefined;
+    let record: NotificationChannelCatalogRecordV1;
+    let newRef: string | undefined;
+    if (value.signingSecret) {
+      const accountId = readAccountIdFromToken(input.credentials.token);
+      if (!accountId) return { status: 'unauthorized' as const };
+      resource = await prepareSavedSecretResourceCreateForOperation({ credentials: input.credentials, accountId,
+        accountMode: storage.mode, serverHttpBaseUrl: base, signal: input.signal,
+        displayName: 'Webhook signing secret', kind: 'other', value: value.signingSecret.value });
+      newRef = formatSharedSavedSecretRefV1(resource.resourceId);
+      record = value.signingSecret.attach(newRef);
+    } else {
+      record = value.record;
+    }
+    const references = listNotificationChannelSavedSecretRefsV1(record).filter(ref => ref !== newRef);
     const capture = references.length > 0 ? await runWithServerHttpBaseUrl(base, () => captureSavedSecretReferencesForOperation({
       expectedScopeKey: scopeKey, operationContext: operation, references, signal: input.signal,
     })) : undefined;
     const mutation = NotificationChannelCatalogMutationV1Schema.parse({ expectedRevision: value.expectedRevision,
       ...(value.expectedRevision === 'absent' && source ? { sourceSettingsVersion: source.version } : {}),
-      content: sealNotificationChannelCatalogContentV1({ ...storage, writePolicy: storage.admittedWritePolicy, record: value.record }),
+      content: sealNotificationChannelCatalogContentV1({ ...storage, writePolicy: storage.admittedWritePolicy, record }),
       savedSecretRevisions: [
         ...(capture?.referencedSavedSecretIds.map((resourceRef, index) => ({ resourceRef, revision: capture.savedSecretRevisions[index]!.expectedRevision })) ?? []),
         ...(newRef ? [{ resourceRef: newRef, revision: 1 }] : []),
@@ -123,12 +136,7 @@ export function createCliNotificationChannelStore(input: Readonly<{
     });
     let revision: number;
     let settingsVersion: number | undefined;
-    if (signingSecret) {
-      const accountId = readAccountIdFromToken(input.credentials.token);
-      if (!accountId) return { status: 'unauthorized' as const };
-      const resource = await prepareSavedSecretResourceCreateForOperation({ credentials: input.credentials, accountId,
-        accountMode: storage.mode, serverHttpBaseUrl: base, signal: input.signal,
-        resourceId: signingSecret.resourceId, displayName: 'Webhook signing secret', kind: 'other', value: signingSecret.value });
+    if (signingSecret && resource) {
       const packet = SharedSavedSecretPromoteInputV1Schema.parse({ ...resource, nextSettings: null, profileMutations: [],
         referenceCensus: { scope: 'catalogs', accountMode: storage.mode, catalogs: {}, notificationChannels: {
           revision: value.expectedRevision, resourceRefs: value.expectedRevision === 'absent' ? []
@@ -153,7 +161,7 @@ export function createCliNotificationChannelStore(input: Readonly<{
     try {
       if (raw && settingsVersion !== undefined) await publishSource(raw, settingsVersion);
       const incumbent = readSnapshot();
-      const catalog = { status: 'ready' as const, revision, channels: value.record.channels, diagnostics: [] };
+      const catalog = { status: 'ready' as const, revision, channels: record.channels, diagnostics: [] };
       if (operation && incumbent) await operation.commitNotificationChannelCatalog({ expectedSettingsVersion: incumbent.settingsVersion,
         catalog, signal: input.signal });
       else if (!operation) commitActiveNotificationChannelCatalog({ scopeKey, lifetimeToken, catalog });

@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { normalizePluginProjectScopeV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import { PLUGIN_PROJECT_SCOPE_SET_ACTION_ID } from '@happier-dev/protocol/actions/pluginAccountAdministrationActionIds';
@@ -92,6 +93,9 @@ function responseMatchesRequest(input: Readonly<{
 }>): boolean {
     const { intent } = input.response;
     const requestedProjects = input.request.projectScope;
+    // On release-less Enable the Home can supply its bundled collection refs.
+    const asksHomeForCollections = input.request.enabled && input.request.desiredVersion === null
+        && requestedProjects === undefined && input.request.writableCollections.length === 0;
     return intent.pluginId === input.request.pluginId
         && intent.desiredVersion === input.request.desiredVersion
         && intent.enabled === input.request.enabled
@@ -101,7 +105,7 @@ function responseMatchesRequest(input: Readonly<{
             requestedProjects === null ? undefined : normalizePluginProjectScopeV1(requestedProjects),
             { omitUndefinedObjectMembers: true },
         ))
-        && (intent.writableCollections === input.request.writableCollections
+        && (asksHomeForCollections || intent.writableCollections === input.request.writableCollections
             || sameStrictJsonValue(intent.writableCollections, input.request.writableCollections, { omitUndefinedObjectMembers: true }));
 }
 
@@ -232,7 +236,7 @@ export function createActivePluginAccountAvailabilityIntentSetter(
                 });
                 return Object.freeze({ kind: 'updated', intent: output.data.intent });
             } finally {
-                await authority?.release?.();
+                await releaseCompletedServerRequest(authority);
                 retirement.dispose();
             }
         },

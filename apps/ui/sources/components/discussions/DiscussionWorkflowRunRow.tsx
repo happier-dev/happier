@@ -375,6 +375,8 @@ export const DiscussionWorkflowRoundRow = React.memo(function DiscussionWorkflow
   children: React.ReactNode;
   digest: React.ReactNode;
   rows: readonly Readonly<{ message: Readonly<{ id: string }> }>[];
+  /** The message this Discussion was opened at. A reply folded in this round opens it once. */
+  linkedMessageId?: string;
   onVisibleMessageIdsChange: (key: string, messageIds: readonly string[] | null) => void;
   resolveSessionLabel: (sessionId: string) => string | null;
 }>) {
@@ -382,7 +384,15 @@ export const DiscussionWorkflowRoundRow = React.memo(function DiscussionWorkflow
   // The round's band sits in the thread column like the Run band above it; its replies keep their own rows.
   const column = useLayoutMaxWidthStyle();
   const messageIds = React.useMemo(() => props.rows.map(row => row.message.id), [props.rows]);
-  const [choice, setChoice] = React.useState<boolean | null>(null);
+  // The digest is readable while the round is folded, so a link to it leaves the fold alone.
+  const linkedReplyId = props.linkedMessageId !== undefined && props.linkedMessageId !== props.round.digestMessageId
+    && messageIds.includes(props.linkedMessageId) ? props.linkedMessageId : null;
+  const [choice, setChoice] = React.useState<boolean | null>(linkedReplyId === null ? null : true);
+  const [openedReplyId, setOpenedReplyId] = React.useState(linkedReplyId);
+  if (openedReplyId !== linkedReplyId) {
+    setOpenedReplyId(linkedReplyId);
+    if (linkedReplyId !== null) setChoice(true);
+  }
   const expanded = !props.round.finished || props.round.digestMessageId === null || choice === true;
   const roundKey = JSON.stringify([props.round.runId, props.round.index, messageIds[0]]);
   const digestMessageId = props.round.digestMessageId;

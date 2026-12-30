@@ -8,6 +8,15 @@ import { AccountServiceContinuation } from '@/components/account/auth/AccountSer
 import { useAccountServiceDisplayName } from '@/components/account/auth/accountServiceDisplayName';
 import { AccountServiceHomeAuthenticationAdapter } from '@/components/account/auth/AccountServiceHomeAuthenticationAdapter';
 import { describeHomeAuthEntryRefusal } from '@/components/account/auth/homeAuthenticationActionPresentation';
+import { EmptyPersonalHomeOption, useEmptyPersonalHomeChoice } from '@/components/homes/journeys/reconcile/EmptyPersonalHomeOption';
+import {
+    areServerProfileIdentifiersEquivalent,
+    findPersonalHomeBootstrapCompletedProfile,
+    getActiveServerSnapshot,
+    listServerProfiles,
+    resolveServerProfileForPortableIdentity,
+    resolveServerProfileScopeId,
+} from '@/sync/domains/server/serverProfiles';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import { consumeAccountServiceOAuthReturn } from '@/sync/ops/accountDirectory/consumeAccountServiceOAuthReturn';
@@ -75,6 +84,7 @@ export function useAccountEntryFlow(props: Readonly<{
     request: AuthenticatedAccountEntryRequest;
     routeParams?: RouteParams;
     transport?: AccountDirectoryAuthTransport;
+    oauthReturnNotice?: React.ReactNode;
     /** Completed post-auth result is present only after success; Back supplies no completion. */
     onExit: (returnTo: string, completion?: CompletedAccountPostAuthResult) => void;
 }>): AccountEntryFlow {
@@ -98,15 +108,18 @@ export function useAccountEntryFlow(props: Readonly<{
         recoveryAbortRef.current?.abort();
         onExitRef.current(props.request.returnTo, result);
     }, [props.request.returnTo]);
-    // expo-router hands out a fresh params object on every render. The return is
-    // keyed on its marker value; the latest object is read only when consuming.
-    const routeParamsRef = React.useRef(routeParams);
+    const { request, transport } = props;
+    const effectInput = React.useRef({ routeParams, request, transport });
     React.useLayoutEffect(() => {
-        routeParamsRef.current = routeParams;
+        effectInput.current = { routeParams, request, transport };
     });
-    const accountServiceReturn = typeof routeParams.accountServiceReturn === 'string'
-        ? routeParams.accountServiceReturn
-        : undefined;
+    const returnMarker = routeParams.accountServiceReturn;
+    const returnPath = routeParams.accountEntryReturnTo;
+    const { endpointUrl, serverIdentityId } = request.service;
+    const intent = JSON.stringify(request.intent);
+    // A verified return owns the transport it acquired. Its own Home opening
+    // can change the active Home and the transport offered to a new journey.
+    const discoveryTransport = returnMarker === '1' ? undefined : transport;
 
     React.useEffect(() => () => recoveryAbortRef.current?.abort(), []);
 
@@ -117,15 +130,17 @@ export function useAccountEntryFlow(props: Readonly<{
         recoveryAbortRef.current?.abort();
         recoveryAbortRef.current = controller;
         setState({ kind: 'loading' });
+        const { routeParams, request, transport } = effectInput.current;
         void (async () => {
-            if (await moveAccountCredentialJourneyToMain({ kind: 'account_directory', request: props.request })) {
-                if (!controller.signal.aborted) onExitRef.current(props.request.returnTo);
+            if (await moveAccountCredentialJourneyToMain({ kind: 'account_directory', request })) {
+                if (!controller.signal.aborted) onExitRef.current(request.returnTo);
                 return;
             }
-            const returned = await consumeAccountServiceOAuthReturn(routeParamsRef.current, {
+            if (controller.signal.aborted) return;
+            const returned = await consumeAccountServiceOAuthReturn(routeParams, {
                 invokingSurface: AUTHENTICATED_ACCOUNT_ENTRY_ROUTE,
                 signal: controller.signal,
-                transport: props.transport,
+                transport,
             });
             if (controller.signal.aborted || operation !== activeOperationRef.current) return;
             if (returned.kind === 'retryable') {
@@ -145,9 +160,9 @@ export function useAccountEntryFlow(props: Readonly<{
                 return;
             }
             const discovery = await accountDirectoryAuthClient.discoverAuthenticationMethods({
-                endpointUrl: props.request.service.endpointUrl,
-                expectedServerIdentityId: props.request.service.serverIdentityId,
-                ...props.transport,
+                endpointUrl: request.service.endpointUrl,
+                expectedServerIdentityId: request.service.serverIdentityId,
+                ...transport,
                 signal: controller.signal,
             });
             if (controller.signal.aborted || operation !== activeOperationRef.current) return;
@@ -155,7 +170,7 @@ export function useAccountEntryFlow(props: Readonly<{
                 setState(accountServiceDiscoveryFailure(discovery));
                 return;
             }
-            setState({ kind: 'methods', discovery, intent: props.request.intent });
+            setState({ kind: 'methods', discovery, intent: request.intent });
         })().catch(() => {
             if (!controller.signal.aborted && operation === activeOperationRef.current) setState({ kind: 'unavailable' });
         });
@@ -163,7 +178,7 @@ export function useAccountEntryFlow(props: Readonly<{
             controller.abort();
             if (activeOperationRef.current === operation) activeOperationRef.current = 0;
         };
-    }, [accountServiceReturn, completeAndExit, props.request, props.transport, retryGeneration]);
+    }, [returnMarker, returnPath, completeAndExit, endpointUrl, serverIdentityId, intent, discoveryTransport, retryGeneration]);
 
     const showExactServiceMethods = React.useCallback(async (input: AccountPostAuthInput) => {
         recoveryAbortRef.current?.abort();
@@ -197,6 +212,23 @@ export function useAccountEntryFlow(props: Readonly<{
         advertisedName: discovery?.accountServiceDisplayName,
     }) ?? t('welcome.yourSignInService');
 
+    const serviceEnrollment = state.kind === 'continuation' && state.result.kind === 'home_enrolled'
+        && state.input.intent.kind === 'enroll'
+        && state.input.intent.homeServerIdentityId === state.input.service.serverIdentityId
+        && state.result.homeServerIdentityId === state.input.service.serverIdentityId
+        ? state.result : null;
+    const serviceHomeIdentity = serviceEnrollment?.homeServerIdentityId;
+    const personal = React.useMemo(() => {
+        if (!serviceHomeIdentity) return null;
+        const profile = findPersonalHomeBootstrapCompletedProfile(listServerProfiles());
+        return profile?.serverIdentityId === serviceHomeIdentity ? null : profile;
+    }, [serviceHomeIdentity]);
+    const removePersonal = useEmptyPersonalHomeChoice(personal, false);
+    const setRemovePersonal = removePersonal.setRemove;
+    React.useLayoutEffect(() => {
+        setRemovePersonal(false);
+    }, [serviceEnrollment, setRemovePersonal]);
+
     let content: React.ReactNode;
     if (state.kind === 'loading') {
         // Directory discovery, adoption, assertion mint and approval polling all
@@ -225,6 +257,7 @@ export function useAccountEntryFlow(props: Readonly<{
             homeServerIdentityId={state.homeServerIdentityId}
             returnTo={AUTHENTICATED_ACCOUNT_ENTRY_ROUTE}
             accountEntryReturnTo={props.request.returnTo}
+            oauthReturnNotice={props.oauthReturnNotice}
             onResult={async (result) => {
                 if (isTerminalResult(result)) {
                     completeAndExit(result);
@@ -236,7 +269,21 @@ export function useAccountEntryFlow(props: Readonly<{
         />;
     } else if (state.kind === 'continuation') {
         const currentResult = state.result;
+        const finishServiceEnrollment = serviceEnrollment ? async () => {
+            const signal = recoveryAbortRef.current?.signal;
+            const target = resolveServerProfileForPortableIdentity(serviceEnrollment.homeServerIdentityId);
+            const isCurrent = () => signal?.aborted !== true && target.kind === 'resolved'
+                && areServerProfileIdentifiersEquivalent(getActiveServerSnapshot().serverId, resolveServerProfileScopeId(target.profile));
+            try {
+                await removePersonal.commit(isCurrent);
+            } finally {
+                if (!signal?.aborted) completeAndExit(serviceEnrollment);
+            }
+        } : undefined;
         content = <AccountServiceContinuation input={state.input} result={state.result}
+            openHomeOption={serviceEnrollment ? <EmptyPersonalHomeOption choice={removePersonal}
+                detail={t('homesJourneys.removeEmptyOfferedDetail')} /> : undefined}
+            onHomeOpened={finishServiceEnrollment}
             onResult={async (result, input) => {
                 if (isTerminalResult(result)) {
                     completeAndExit(result);
@@ -256,6 +303,7 @@ export function useAccountEntryFlow(props: Readonly<{
             transport: props.transport,
         }} intent={state.intent} returnTo={AUTHENTICATED_ACCOUNT_ENTRY_ROUTE}
             accountEntryReturnTo={props.request.returnTo}
+            oauthReturnNotice={props.oauthReturnNotice}
             onResult={(result) => {
                 if (isTerminalResult(result)) completeAndExit(result);
             }}

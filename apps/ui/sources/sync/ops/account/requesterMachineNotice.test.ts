@@ -9,7 +9,8 @@ import { REQUESTER_MACHINE_NOTICE_PREFIX, requesterMachineNoticeKey } from '@hap
 import { dispatchKvBatchUpdate, dispatchKvFeedChanges } from '@/sync/engine/socket/kvUpdateDispatcher';
 import { observeRequesterMachineNotices } from './requesterMachineNotice';
 
-vi.mock('@/components/machines/managed/requesterDisclosureNotice', () => ({
+vi.mock('@/components/machines/managed/requesterDisclosureNotice', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/components/machines/managed/requesterDisclosureNotice')>(),
     presentRequesterMachineNotice: vi.fn(),
 }));
 
@@ -148,7 +149,6 @@ describe('observeRequesterMachineNotices pagination (B3A) and cross-key stabilit
             await dispatchKvBatchUpdate({
                 kvUpdate: { changes: [{ key: 'workspace:tabs:v1', value: null, version: 5 }] },
                 credentials, cursor: 10, shouldContinue: () => true,
-                applyTodoSocketUpdates: async () => {}, invalidateTodosSync: () => {}, log: { log: () => {} },
             });
             // Even if a coalesced /v2/changes KV row re-lists the already-claimed notice key alongside workspace:tabs:v1:
             dispatchKvFeedChanges({ credentials, keys: [noticeKey, 'workspace:tabs:v1'], cursor: 11 });

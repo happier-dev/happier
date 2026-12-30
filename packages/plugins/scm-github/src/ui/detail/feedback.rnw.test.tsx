@@ -4,6 +4,7 @@ import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { TriageActivityAgentProvider } from '@happier-dev/triage-sources/ui';
 import type { PluginUiActionControlEventV1, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit, PluginUiTestkitExecuteActionInput } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
@@ -21,6 +22,9 @@ import {
 } from '../../triage/contribution.js';
 
 import type { GithubFeedbackResultV1 } from '../../triage/detail/contracts.js';
+import { encodeGithubTriageConfiguration } from '../../triage/configuration.js';
+import { readGithubFeedback } from '../../triage/detailOperations.js';
+import { createStubGithubTransport } from '../../triage/testkit/githubTriage.test-support.js';
 import { renderSurface } from '../renderSurface.js';
 import { sendGithubGraphqlRequest } from '../../triage/mutations/graphql.js';
 
@@ -45,6 +49,10 @@ function launchInput(
   facts: readonly JsonValue[] = [],
   linkedSessions: readonly JsonValue[] = [],
 ): JsonValue {
+  const token = encodeGithubTriageConfiguration({
+    v: 1, scope: { kind: 'repository', repositoryKey: 'octo-org/example-app' },
+  });
+  if (token === null) throw new Error('Expected a valid fixture configuration');
   return {
     v: 1,
     instance: {
@@ -61,7 +69,7 @@ function launchInput(
         },
       },
       localInstanceKey: 'github.com',
-      configuration: { v: 1, token: 'github-configuration-token-v1' },
+      configuration: { v: 1, token },
     },
     observation: {
       entryRef: {
@@ -140,6 +148,9 @@ function withFeedbackPageEvidence(value: JsonValue): JsonValue {
 async function mountFeedback(
   input: JsonValue,
   platform: 'web' | 'ios' = 'web',
+  feedbackContext?: Parameters<typeof readGithubFeedback>[1],
+  readThreadReplies?: (cursor: string) => JsonValue,
+  commentReply: 'applied' | 'uncertain' = 'applied',
 ): Promise<PluginUiTestkit> {
   let fixture!: PluginUiTestkit;
   let refreshPage = () => {};
@@ -208,8 +219,13 @@ async function mountFeedback(
             } as JsonValue;
           }
           if (localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback) {
-            const connection = (actionInput as { connection: keyof typeof answers | 'all' }).connection;
+            const { connection, cursor } = actionInput as {
+              connection: keyof typeof answers | 'all' | 'threadReplies'; cursor?: string;
+            };
             dispatched.push(`${localId}:${connection}`);
+            if (feedbackContext !== undefined) {
+              return projectNativeJsonValueForTransport(await readGithubFeedback(actionInput, feedbackContext));
+            }
             if (connection === 'all') {
               const slice = (value: JsonValue) => {
                 const shaped = withFeedbackPageEvidence(value) as Record<string, JsonValue>;
@@ -224,6 +240,10 @@ async function mountFeedback(
                 reviews: slice(answers.reviews),
                 requests: slice(answers.requests),
               } as JsonValue;
+            }
+            if (connection === 'threadReplies') {
+              if (readThreadReplies === undefined || cursor === undefined) throw new Error('Unexpected thread reply request');
+              return withFeedbackPageEvidence(readThreadReplies(cursor));
             }
             return withFeedbackPageEvidence(answers[connection]);
           }
@@ -242,6 +262,10 @@ async function mountFeedback(
           if (localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestThreadResolution) {
             mutationInputs.push(actionInput);
             return { kind: 'applied', effect: 'changed' };
+          }
+          if (localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentDelete) {
+            mutationInputs.push({ localId, input: actionInput });
+            return { kind: 'applied', effect: 'alreadySatisfied' };
           }
           if (localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentEdit) {
             mutationInputs.push(actionInput);
@@ -336,9 +360,11 @@ async function mountFeedback(
           if (request.preparation === null) return;
           const actionInput = request.preparation.input;
           mutationInputs.push(actionInput);
-          publish({ kind: 'settled', requestId: request.requestId, execution: { ok: true, result: {
+          publish({ kind: 'settled', requestId: request.requestId, execution: { ok: true, result: commentReply === 'uncertain'
+            ? { kind: 'uncertain' } : {
             kind: 'applied', effect: 'changed', comment: {
               id: 'IC_posted', body: (actionInput as { body: string }).body, author: 'me', createdAtMs: OBSERVED_AT_MS,
+              deletable: true,
             },
           } } });
         },
@@ -480,30 +506,111 @@ describe('the mounted GitHub Feedback plane', () => {
     expect(document.body.textContent).not.toContain('Line-anchored review conversations');
   });
 
-  it('edits only the comments GitHub lets this viewer update, in place, through the confirmed edit Action', async () => {
-    answers.comments = {
-      kind: 'comments',
-      rows: [
-        { id: 'IC_mine', author: 'me', body: 'The tail is droped.', createdAtMs: OBSERVED_AT_MS - 20_000, editable: true },
-        { id: 'IC_theirs', author: 'hubber', body: 'Agreed.', createdAtMs: OBSERVED_AT_MS - 10_000 },
-      ],
-    };
-    const detail = await mountFeedback(launchInput('issue'));
-    await act(async () => {
-      await detail.press(await detail.getByRole('tab', { name: 'Comments' }));
+  it.each([
+    { target: { kind: 'issue-comment', id: 'mine' }, kindId: 'issue' },
+    { target: { kind: 'issue-comment', id: 'mine' }, kindId: 'pull-request' },
+    { target: { kind: 'review-comment', id: 'mine' }, kindId: 'pull-request' },
+  ] as const)('removes only the selected own GitHub $target.kind from $kindId', async ({ target, kindId }) => {
+    const launch = launchInput(kindId);
+    const binding = TriageDetailSurfaceInputV1Schema.parse(launch).instance.binding;
+    if (!binding) throw new Error('Expected a bound fixture account');
+    const pageInfo = { hasPreviousPage: false };
+    const nodes = [
+      { id: 'mine', body: 'My comment to remove', author: { login: 'me' }, viewerCanDelete: true, viewerDidAuthor: true },
+      { id: 'theirs', body: 'Another person’s comment', author: { login: 'someone' }, viewerCanDelete: true, viewerDidAuthor: false },
+    ];
+    const stub = createStubGithubTransport({
+      binding,
+      respond: request => new URL(request.url).pathname === '/graphql' ? {
+        status: 200, body: { data: { repository: {
+          databaseId: 1296269,
+          issue: { comments: { nodes, pageInfo } },
+          pullRequest: {
+            comments: { nodes: target.kind === 'issue-comment' ? nodes : [], pageInfo },
+            reviewThreads: { nodes: target.kind === 'review-comment' ? [{
+              id: 'thread', isResolved: false, path: 'src/pump.ts', line: 42,
+              firstComment: { nodes: nodes.slice(0, 1), totalCount: nodes.length },
+              comments: { nodes, pageInfo },
+            }] : [], pageInfo },
+            reviews: { nodes: [], pageInfo },
+            reviewDecision: null,
+            reviewRequests: { nodes: [], pageInfo: { hasNextPage: false } },
+          },
+        } } },
+      } : undefined,
     });
+    const detail = await mountFeedback(launch, 'web', stub.context);
+    if (kindId === 'issue') {
+      await act(async () => { await detail.press(await detail.getByRole('tab', { name: 'Comments' })); });
+    } else {
+      await openFeedback(detail);
+    }
+    const controls = githubControls.get(detail)!;
+    expect(document.body.textContent).toContain('My comment to remove');
+    expect(controls.getSnapshot().filter(control => control.presentation.title === 'Delete comment')).toHaveLength(1);
+    await act(async () => { await controls.press('Delete comment'); });
+    expect(mutationInputs).toEqual([{ localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentDelete, input: {
+      v: 1, instance: expect.any(Object), localRef: { kindId, collisionScope: 'github:1296269', entryId: '1284' },
+      routingToken: 'octo-org/example-app', target,
+    } }]);
+    expect(document.body.textContent).not.toContain('My comment to remove');
+    expect(document.body.textContent).toContain('Another person’s comment');
+  });
 
-    const names = (await detail.getAllByRole('button')).map((button) => button.name);
-    expect(names).toContain('Edit me · Commented');
-    expect(names.filter((name) => name?.startsWith('Edit ') === true)).toHaveLength(1);
+  it.each([
+    { target: { kind: 'issue-comment', id: 'IC_mine' }, kindId: 'issue', button: 'Edit me · Commented' },
+    { target: { kind: 'review', id: 'PRR_mine' }, kindId: 'pull-request', button: 'Edit me · Commented' },
+    { target: { kind: 'review-comment', id: 'PRRC_mine' }, kindId: 'pull-request', button: 'Edit me' },
+  ] as const)('preserves untouched Markdown when editing a GitHub $target.kind', async ({ target, kindId, button }) => {
+    const body = '    return value;\n\n```text\nfirst\n\n\nlast\n```\n\nThe tail is droped.';
+    const editedBody = body.replace('droped', 'dropped');
+    const editable = { author: { login: 'me' }, viewerCanUpdate: true, body };
+    const previousPage = { hasPreviousPage: false };
+    const reply = { ...editable, id: 'PRRC_mine' };
+    const launch = launchInput(kindId);
+    const parsed = TriageDetailSurfaceInputV1Schema.parse(launch);
+    const binding = parsed.instance.binding;
+    if (!binding) throw new Error('Expected a bound fixture account');
+    const stub = createStubGithubTransport({
+      binding,
+      respond: (request) => new URL(request.url).pathname === '/graphql' ? {
+        status: 200,
+        body: { data: { repository: {
+          databaseId: 1296269,
+          issue: { comments: { nodes: [
+            { ...editable, id: 'IC_mine', createdAt: new Date(OBSERVED_AT_MS - 20_000).toISOString() },
+            { id: 'IC_theirs', author: { login: 'hubber' }, body: 'Agreed.', createdAt: new Date(OBSERVED_AT_MS - 10_000).toISOString() },
+          ], pageInfo: previousPage } },
+          pullRequest: {
+            comments: { nodes: [], pageInfo: previousPage },
+            reviewThreads: { nodes: [{
+              id: 'PRRT_1', isResolved: false, path: 'src/pump.ts', line: 42,
+              firstComment: { nodes: [reply], totalCount: 1 },
+              comments: { nodes: [reply], pageInfo: previousPage },
+            }], pageInfo: previousPage },
+            reviews: { nodes: [{ ...editable, id: 'PRR_mine', state: 'COMMENTED',
+              submittedAt: new Date(OBSERVED_AT_MS - 5_000).toISOString() }], pageInfo: previousPage },
+            reviewDecision: null,
+            reviewRequests: { nodes: [], pageInfo: { hasNextPage: false } },
+          },
+        } } },
+      } : undefined,
+    });
+    const detail = await mountFeedback(launch, 'web', stub.context);
+    if (kindId === 'issue') {
+      await act(async () => { await detail.press(await detail.getByRole('tab', { name: 'Comments' })); });
+      const names = (await detail.getAllByRole('button')).map((control) => control.name);
+      expect(names.filter((name) => name?.startsWith('Edit ') === true)).toEqual([button]);
+    } else {
+      await openFeedback(detail);
+    }
 
-    await act(async () => { await detail.press(await detail.getByRole('button', { name: 'Edit me · Commented' })); });
+    await act(async () => { await detail.press(await detail.getByRole('button', { name: button })); });
     const textarea = editorField();
     if (!textarea) throw new Error('Expected the inline comment editor');
-    expect(textarea.value).toBe('The tail is droped.');
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
     await act(async () => {
-      setter.call(textarea, 'The tail is dropped.');
+      setter.call(textarea, textarea.value.replace('droped', 'dropped'));
       textarea.dispatchEvent(new Event('input', { bubbles: true }));
     });
     await act(async () => { await githubControls.get(detail)!.press('Save'); });
@@ -511,16 +618,48 @@ describe('the mounted GitHub Feedback plane', () => {
     expect(mutationInputs).toEqual([{
       v: 1,
       instance: expect.any(Object),
-      localRef: { kindId: 'issue', collisionScope: 'github:1296269', entryId: '1284' },
+      localRef: { kindId, collisionScope: 'github:1296269', entryId: '1284' },
       routingToken: 'octo-org/example-app',
-      target: { kind: 'issue-comment', id: 'IC_mine' },
-      body: 'The tail is dropped.',
+      target,
+      body: editedBody,
     }]);
-    await expect(detail.getByText('The tail is dropped.')).resolves.toMatchObject({ content: 'The tail is dropped.' });
     expect(editorField()).toBeUndefined();
-    // The other comments of this conversation are never re-read for an edit.
-    expect(dispatched.filter((action) => action.endsWith(':comments'))).toHaveLength(1);
+    if (kindId === 'issue') {
+      expect(document.body.textContent).toContain('The tail is dropped.');
+      expect(dispatched.filter((action) => action.endsWith(':comments'))).toHaveLength(1);
+    }
   });
+
+  it.each([['issue', 'Comments', 'comments'], ['pull-request', 'Feedback', 'all']] as const)(
+    'releases the %s comment after a successful page refresh following a lost reply', async (kind, tab, connection) => {
+      const detail = await mountFeedback(launchInput(kind), 'web', undefined, undefined, 'uncertain');
+      await act(async () => { await detail.press(await detail.getByRole('tab', { name: tab })); });
+      const field = [...document.querySelectorAll('textarea')]
+        .find(area => area.placeholder === 'Reply on GitHub…')!;
+      const control = () => publishControls.get(detail)!()!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'Keep this draft.');
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(control().presentation.disabled).not.toBe(true);
+      await act(async () => { control().publish({ kind: 'prepare', requestId: 'publish-comment' }); });
+      expect(control().presentation.disabled).toBe(true);
+      const conversationReads = () => dispatched.filter(action => action.endsWith(':' + connection));
+      const initialReads = conversationReads().length;
+
+      answers.comments = { kind: 'unavailable', failure: { class: 'transient', code: 'github_timeout' } };
+      await refreshPage(detail);
+      expect(conversationReads()).toHaveLength(initialReads + 1);
+      expect(control().presentation.disabled).toBe(true);
+
+      answers.comments = { kind: 'comments', rows: [] };
+      await refreshPage(detail);
+      expect(conversationReads()).toHaveLength(initialReads + 2);
+      expect(field.value).toBe('Keep this draft.');
+      expect(mutationInputs).toHaveLength(1);
+      expect(control().presentation.disabled).not.toBe(true);
+    },
+  );
 
   it('posts a new comment from the box at the end of Activity and shows it without re-reading', async () => {
     answers.comments = {
@@ -555,48 +694,12 @@ describe('the mounted GitHub Feedback plane', () => {
     }]);
     await expect(detail.getByText('Yes, merging after CI.')).resolves.toMatchObject({ content: 'Yes, merging after CI.' });
     expect(field()?.value).toBe('');
-    // The posted comment is the viewer's own, so it can be edited at once.
     await expect(detail.getByRole('button', { name: 'Edit me · Commented' })).resolves.toMatchObject({ role: 'button' });
+    const controls = githubControls.get(detail)!;
+    const deletion = controls.presentation('Delete comment');
+    expect(deletion).toBeDefined();
+    expect(deletion?.disabled).not.toBe(true);
     expect(dispatched.filter((action) => action.endsWith(':comments'))).toHaveLength(1);
-  });
-
-  it('edits a review summary and a line reply as their own GitHub kinds', async () => {
-    answers.reviews = {
-      kind: 'reviews',
-      rows: [{ id: 'PRR_mine', author: 'me', body: 'Looks good.', state: 'COMMENTED', submittedAtMs: OBSERVED_AT_MS - 5_000, editable: true }],
-    };
-    answers.threads = {
-      kind: 'threads',
-      rows: [{
-        id: 'PRRT_1',
-        isResolved: false,
-        path: 'src/pump.ts',
-        line: 42,
-        firstReply: { id: 'PRRC_mine', author: 'me', body: 'The tail is dropped.', editable: true },
-        replyCount: 1,
-        replies: [{ id: 'PRRC_mine', author: 'me', body: 'The tail is dropped.', editable: true }],
-      }],
-    };
-    const detail = await mountFeedback(launchInput('pull-request'));
-    await openFeedback(detail);
-
-    const save = async (button: string, next: string) => {
-      await act(async () => { await detail.press(await detail.getByRole('button', { name: button })); });
-      const textarea = editorField()!;
-      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
-      await act(async () => {
-        setter.call(textarea, next);
-        textarea.dispatchEvent(new Event('input', { bubbles: true }));
-      });
-      await act(async () => { await githubControls.get(detail)!.press('Save'); });
-    };
-    await save('Edit me · Commented', 'Looks good once the tail is kept.');
-    await save('Edit me', 'The tail is dropped at line 42.');
-
-    expect(mutationInputs.map((input) => (input as { target: unknown }).target)).toEqual([
-      { kind: 'review', id: 'PRR_mine' },
-      { kind: 'review-comment', id: 'PRRC_mine' },
-    ]);
   });
 
   it('dismisses a submitted review with the reason the reader wrote, and only a submitted one', async () => {
@@ -781,6 +884,33 @@ describe('the mounted GitHub Feedback plane', () => {
     expect(document.body.textContent).toContain('scm.suggestion.apply');
   });
 
+  it('offers overlapping suggestions separately and keeps compatible changes together', async () => {
+    const first = { path: 'src/pump.ts', commitOid: 'c'.repeat(40), startLine: 42, endLine: 42,
+      originalLines: ['drop(tail);'], replacement: 'keep(tail);', outdated: false };
+    const alternative = { ...first, replacement: 'save(tail);' };
+    const later = { ...first, startLine: 45, endLine: 45 };
+    const other = { ...first, path: 'src/tail.ts' };
+    const reply = { id: 'PRRC_s', author: 'octocat', body: 'Keep it.', suggestions: [first, alternative, later, other] };
+    answers.threads = { kind: 'threads', rows: [{
+      id: 'PRRT_s', isResolved: false, path: first.path, line: 42, firstReply: reply, replyCount: 1, replies: [reply],
+    }] };
+    const detail = await mountFeedback(launchInput('pull-request', [],
+      [{ sessionId: 'session-fix-1', displayTitle: 'Fix the pump' }]));
+    await openFeedback(detail);
+
+    const host = suggestionControls.get(detail)!;
+    for (const title of [
+      'Apply 1 suggestions in Fix the pump · keep(tail);',
+      'Apply 1 suggestions in Fix the pump · save(tail);',
+      'Apply 2 suggestions in Fix the pump',
+    ]) {
+      expect(host.presentation(title)).toBeDefined();
+      await act(async () => { await host.press(title); });
+    }
+    expect(mutationInputs).toEqual([[first], [alternative], [later, other]]
+      .map(suggestions => ({ localId: 'scm.suggestion.apply', input: { sessionId: 'session-fix-1', suggestions } })));
+  });
+
   it('renders envelope omissions and an unavailable continuation as partial evidence', async () => {
     answers.comments = {
       kind: 'comments',
@@ -795,7 +925,7 @@ describe('the mounted GitHub Feedback plane', () => {
     });
 
     await expect(detail.getByText(
-      '0 comment(s) read. 2 row(s) on the pages read could not be understood.',
+      'Entries that couldn’t be shown: 2.',
     )).resolves.toMatchObject({ content: expect.any(String) });
     await expect(detail.getByText(
       'GitHub offered another page in a form this build will not follow, so this list stops here.',
@@ -932,6 +1062,22 @@ describe('the mounted GitHub Feedback plane', () => {
     }]);
     await expect(detail.queryByRole('textbox', { label: 'Review thread ID' }))
       .resolves.toBeUndefined();
+  });
+
+  it('offers no reply control in a conversation without a proposed reply', async () => {
+    answers.threads = {
+      kind: 'threads',
+      rows: [{
+        id: 'PRRT_1', isResolved: false, path: 'src/pump.ts', line: 42,
+        firstReply: { id: 'PRRC_1', author: 'line-reviewer', body: 'The tail is dropped.' }, replyCount: 1,
+        replies: [{ id: 'PRRC_1', author: 'line-reviewer', body: 'The tail is dropped.' }],
+      }],
+    };
+    const detail = await mountFeedback(launchInput('pull-request'));
+    await openFeedback(detail);
+    await expect.poll(() => detail.queryByText('The tail is dropped.')).toBeDefined();
+    expect(githubControls.get(detail)!.presentation('Post selected reply')).toBeUndefined();
+    await expect(detail.queryByText('No proposed review comment is linked to this entry yet.')).resolves.toBeUndefined();
   });
 
   it('publishes one canonical proposal into the exact conversation from its row', async () => {
@@ -1167,6 +1313,38 @@ describe('the mounted GitHub Feedback plane', () => {
     )).resolves.toMatchObject({ content: expect.any(String) });
     await expect(detail.queryByText('This check suite is larger than GitHub will list'))
       .resolves.toBeUndefined();
+  });
+
+  it('keeps earlier replies when the preview cursor stays put and rereads them when it moves', async () => {
+    const threadId = 'PRRT_thread';
+    const [a, b, c, d, e] = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo'].map((name, index) => ({
+      id: `PRRC_${name}`, author: 'octocat', body: `Reply ${name}.`, createdAtMs: OBSERVED_AT_MS + index,
+    }));
+    const preview = (replies: JsonValue[], previousRepliesCursor: string) => ({
+      kind: 'threads', rows: [{ id: threadId, isResolved: false, path: 'src/pump.ts', line: 42,
+        firstReply: a!, replies, replyCount: 5, previousRepliesCursor }],
+    });
+    answers.threads = preview([b!, c!, d!], 'before-bravo');
+    const cursors: string[] = [];
+    const detail = await mountFeedback(launchInput('pull-request'), 'web', undefined, cursor => {
+      cursors.push(cursor);
+      return { kind: 'threadReplies', threadId, rows: cursor === 'before-bravo' ? [a!] : [a!, b!] };
+    });
+    await openFeedback(detail);
+    await expect(detail.getByText(a!.body)).resolves.toBeDefined();
+    expect(cursors).toEqual(['before-bravo']);
+
+    await refreshPage(detail);
+    await expect(detail.getByText(a!.body)).resolves.toBeDefined();
+    expect(cursors).toEqual(['before-bravo']);
+
+    answers.threads = preview([c!, d!, e!], 'before-charlie');
+    await refreshPage(detail);
+    for (const reply of [a!, b!, c!, d!, e!]) {
+      await expect(detail.getByText(reply.body)).resolves.toBeDefined();
+      expect(document.body.textContent?.split(reply.body)).toHaveLength(2);
+    }
+    expect(cursors).toEqual(['before-bravo', 'before-charlie']);
   });
 
   it('collapses a mobile review thread to its first reply and exact reply count', async () => {

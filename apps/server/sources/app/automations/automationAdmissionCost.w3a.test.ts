@@ -17,7 +17,7 @@ import { createMachineAdmissionPersistenceBoundary } from "@/app/api/testkit/mac
 const mockState = vi.hoisted(() => ({
     currentTx: null as unknown as Tx,
     afterTxCallbacks: [] as Array<() => void>,
-    publishAdmittedAutomationWorkflowRunChangeTx: vi.fn(async () => {}),
+    publishOwnedAutomationWorkflowRunSummaryChangeTx: vi.fn(async () => {}),
     publishManagedRunWakeInTx: vi.fn(async () => {}),
     publishWorkflowRunMachineWakeInTx: vi.fn(async () => {}),
     markAutomationRunSummaryChangedTx: vi.fn(async () => ({ resolveCursor: () => 1 })),
@@ -37,7 +37,7 @@ vi.mock("@/storage/db", () => ({
 
 vi.mock("@/app/workflows/workflowRunService", async (importOriginal) => ({
     ...await importOriginal<typeof import("@/app/workflows/workflowRunService")>(),
-    publishAdmittedAutomationWorkflowRunChangeTx: mockState.publishAdmittedAutomationWorkflowRunChangeTx,
+    publishOwnedAutomationWorkflowRunSummaryChangeTx: mockState.publishOwnedAutomationWorkflowRunSummaryChangeTx,
 }));
 
 vi.mock("@/app/machines/managed/managedWake", () => ({
@@ -184,6 +184,7 @@ function makeInsertedRunRow(data: Record<string, unknown>, id = "run-admitted-1"
         causeEventPluginId: data.causeEventPluginId ?? null,
         causeEventLocalId: data.causeEventLocalId ?? null,
         causeScheduledFor: data.causeScheduledFor ?? null,
+        causeScheduleTimezone: data.causeScheduleTimezone ?? null,
         causeSessionLifecycleEvent: data.causeSessionLifecycleEvent ?? null,
         causeSourceSessionId: data.causeSourceSessionId ?? null,
         causeSourceTurnId: data.causeSourceTurnId ?? null,
@@ -572,7 +573,7 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
         expect(scopedLockUpdateManyCalls).toBe(1);
     });
 
-    it("W3-03: parses templateCiphertext once per automation in a batch and omits 6 large blob columns on rejoin probe", async () => {
+    it("W3-03: parses templateCiphertext once per automation in a batch and omits large blob columns on rejoin probe", async () => {
         vi.stubEnv("HAPPIER_DB_PROVIDER", "sqlite");
         const templateCiphertext = makeWorkflowTemplateCiphertext();
         const machineBoundary = createMachineAdmissionPersistenceBoundary("acc-1");
@@ -651,6 +652,7 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
                 "triggerEvidenceEnvelope",
                 "executionInputEnvelope",
                 "resultEnvelope",
+                "resultEnvelopeBytes",
                 "replyContextEnvelope",
                 "summaryCiphertext",
             ]) {

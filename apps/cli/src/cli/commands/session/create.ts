@@ -1,5 +1,7 @@
 import chalk from 'chalk';
 import { randomUUID } from 'node:crypto';
+import { resolveSessionSpawnCreationKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { SessionInputResultGetResultV1Schema, type SessionInputResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputResultV1';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import {
   readSessionSpawnNewActionResultV1,
@@ -7,13 +9,15 @@ import {
   SessionSpawnNewMachineActionResultV1Schema,
 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { invalidCommandArguments, hasFlag } from '@/cli/commands/shared/argvFlags';
-import { printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
+import { printJsonEnvelope, writeJsonStdout, writeLineAndWaitForStdout } from '@/cli/output/jsonEnvelope';
 import { hasStoredSessionCredentialProvenance, type StoredCredentials } from '@/persistence';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { formatCliActionFailureText, normalizeActionExecuteResult, normalizeCliActionThrownError, projectCliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { resolveActionFailureMessage } from '@/cli/commands/session/shared/projectCliActionFailure';
 import { tryHandleApprovalRequestCreated } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
 import type { NormalizedCliActionExecuteResult } from './shared/normalizeActionExecuteResult';
+import { readScopedSessionCommandExecutor } from './shared/createSessionCommandExecutor';
+import { sessionCreateCliPlanFlag } from '@/cli/sessionStartArgs';
 import { resolveSessionCliPath } from './shared/readSessionTargetFlags';
 import { SESSION_HELP_LINES } from '@/cli/commands/session/shared/sessionCommandUsage';
 import { parseSessionCreateSpawnOptions } from './create/parseSessionCreateSpawnOptions';
@@ -21,12 +25,16 @@ import { normalizeSessionCreateSpawnRequest } from './create/normalizeSessionCre
 import {
   executeSessionWaitAction,
   printSessionWaitSuccess,
-  readSessionWaitTimeoutSecondsFlag,
 } from './shared/sessionWaitAction';
 import { cmd, fail } from '@happier-dev/cli-common/output';
 import { logger } from '@/ui/logger';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 const SESSION_CREATE_USAGE = `Usage: ${SESSION_HELP_LINES.create}`;
+
+type SessionCreateWaitResult = NormalizedCliActionExecuteResult & Readonly<{
+  initialTurn?: Extract<SessionInputResultV1, { kind: 'final_text' | 'terminal_no_result' }>;
+}>;
 
 function hasSpawnNonce(details: unknown): boolean {
   return Boolean(details && typeof details === 'object'
@@ -42,9 +50,17 @@ async function waitForInitialTurn(params: Readonly<{
   input: Exclude<SessionSpawnNewInitialInputDispositionV1, { status: 'notRequested' }>;
   timeoutSeconds: number;
   signal?: AbortSignal;
-}>): Promise<NormalizedCliActionExecuteResult> {
+}>): Promise<SessionCreateWaitResult> {
   const { input } = params;
   if (input.status === 'rejected') return { ok: false, errorCode: input.code };
+  if (params.credentials.credentialProvenance === 'api_token') {
+    if (input.status === 'outcomeUnknown') return { ok: false, errorCode: input.code };
+    return {
+      ok: false,
+      errorCode: 'not_authenticated',
+      errorMessage: 'The Session has started and has your message. This API token can’t read the reply: open the Session in Happier to see it.',
+    };
+  }
 
   const { waitForSessionInputResult } = await import('@/session/services/sendSessionMessage');
   const observed = await waitForSessionInputResult({
@@ -59,16 +75,23 @@ async function waitForInitialTurn(params: Readonly<{
   if (!observed.ok) {
     return { ok: false, errorCode: observed.code, candidates: observed.candidates };
   }
-  switch (observed.result.kind) {
+  return projectInitialTurn(input, observed.result);
+}
+
+function projectInitialTurn(
+  input: Exclude<SessionSpawnNewInitialInputDispositionV1, { status: 'notRequested' }>,
+  result: SessionInputResultV1,
+): SessionCreateWaitResult {
+  switch (result.kind) {
     case 'failed':
       return {
         ok: false,
         errorCode: 'session_input_turn_failed',
-        errorMessage: observed.result.runtimeIssueV1?.sanitizedPreview ?? observed.result.message,
-        ...(observed.result.runtimeIssueV1 ? { details: { runtimeIssueV1: observed.result.runtimeIssueV1 } } : {}),
+        errorMessage: result.runtimeIssueV1?.sanitizedPreview ?? result.message,
+        ...(result.runtimeIssueV1 ? { details: { runtimeIssueV1: result.runtimeIssueV1 } } : {}),
       };
     case 'cancelled':
-      return { ok: false, errorCode: 'session_input_turn_cancelled', errorMessage: observed.result.message };
+      return { ok: false, errorCode: 'session_input_turn_cancelled', errorMessage: result.message };
     case 'pending':
       return input.status === 'outcomeUnknown'
         ? { ok: false, errorCode: input.code }
@@ -79,7 +102,7 @@ async function waitForInitialTurn(params: Readonly<{
         };
     case 'final_text':
     case 'terminal_no_result':
-      return { ok: true, data: observed.result };
+      return { ok: true, initialTurn: result };
   }
 }
 
@@ -103,7 +126,7 @@ export async function cmdSessionCreate(
     throw new Error('--jsonl requires --follow.');
   }
   const parsedOptions = parseSessionCreateSpawnOptions(argv);
-  const { json, backendRaw, backendTargetKey, spawnAttemptId, resumeSpawnAttempt } = parsedOptions;
+  const { json, backendRaw, backendTargetKey, spawnAttemptId, resumeSpawnAttempt, waitTimeoutSeconds } = parsedOptions;
   const structuredCreationOutput = json || jsonl;
   const effectiveSpawnAttemptId = spawnAttemptId ?? randomUUID();
   const startupStartedAt = performance.now();
@@ -119,14 +142,17 @@ export async function cmdSessionCreate(
   };
   recordStartupPhase('entered');
 
-  const credentials = await deps.readCredentialsFn();
+  const scopedExecutor = readScopedSessionCommandExecutor(
+    parsedOptions.spawnRequest.serverId ? '--server-id' : parsedOptions.spawnRequest.machineId ? '--machine-id' : undefined,
+  );
+  const credentials = scopedExecutor ? null : await deps.readCredentialsFn();
   recordStartupPhase('credentials');
-  if (!credentials) {
+  if (!credentials && !scopedExecutor) {
     if (structuredCreationOutput) {
       await printJsonEnvelope({ ok: false, kind: 'session_create', error: { code: 'not_authenticated' } });
       return;
     }
-    console.error(fail(`Not signed in. Run ${cmd('happier auth login')} first.`));
+    console.error(fail(`Not signed in. Run ${cmd(`${readCliToolName()} auth login`)} first.`));
     process.exit(1);
   }
 
@@ -135,14 +161,15 @@ export async function cmdSessionCreate(
   }
 
   const spawnRequest = { ...parsedOptions.spawnRequest };
-  const executor = createCliActionExecutorFromCredentials({
+  const personExecutor = credentials ? createCliActionExecutorFromCredentials({
     credentials,
     externalActionClient: true,
     ...(spawnRequest.machineId ? { machineId: spawnRequest.machineId } : {}),
-  });
-  const useProjectPlacement = spawnRequest.projectContext !== undefined && hasStoredSessionCredentialProvenance(credentials);
-  if (!spawnRequest.machineId && !useProjectPlacement) {
-    const machineTarget = await executor.resolveMachineTarget();
+  }) : undefined;
+  const executor = scopedExecutor ?? personExecutor!;
+  const useProjectPlacement = spawnRequest.projectContext !== undefined && credentials && hasStoredSessionCredentialProvenance(credentials);
+  if (personExecutor && !spawnRequest.machineId && !useProjectPlacement) {
+    const machineTarget = await personExecutor.resolveMachineTarget();
     if (!machineTarget.ok) {
       if (structuredCreationOutput) {
         await printJsonEnvelope({
@@ -166,8 +193,10 @@ export async function cmdSessionCreate(
   }
   let actionRes;
   try {
-    const directory = await resolveSessionCliPath(spawnRequest.directory, parsedOptions.spawnRequest.machineId);
-    const normalizedSpawn = await normalizeSessionCreateSpawnRequest({ ...spawnRequest, directory });
+    const directory = await resolveSessionCliPath(spawnRequest.directory, scopedExecutor ? null : parsedOptions.spawnRequest.machineId);
+    const creationKey = scopedExecutor ? resolveSessionSpawnCreationKeyV1(undefined, effectiveSpawnAttemptId) : null;
+    const normalizedSpawn = await normalizeSessionCreateSpawnRequest({ ...spawnRequest, directory },
+      undefined, creationKey ? { creationKey } : { credentials, signal: deps.signal });
     recordStartupPhase('normalization');
     const start = () => executor.execute(
       'session.spawn_new',
@@ -176,11 +205,13 @@ export async function cmdSessionCreate(
         surface: 'cli',
         defaultSessionId: null,
         actionRequestId: effectiveSpawnAttemptId,
+        ...(personExecutor && normalizedSpawn.input.permissionMode === 'plan' ? { [sessionCreateCliPlanFlag]: true } : {}),
+        ...(deps.signal ? { signal: deps.signal } : {}),
         ...(resumeSpawnAttempt ? { resumeActionRequest: true } : {}),
       },
     );
     const target = normalizedSpawn.input.executionTarget;
-    actionRes = target?.machineId && credentials.credentialProvenance !== 'api_token' ? await (await import('@/cli/actions/projectSetupApprovalNotice')).withSessionStartSetupNotice({
+    actionRes = target?.machineId && credentials && credentials.credentialProvenance !== 'api_token' ? await (await import('@/cli/actions/projectSetupApprovalNotice')).withSessionStartSetupNotice({
       execute: (actionId, input, signal) => executor.execute(actionId, input, { surface: 'cli', defaultSessionId: null,
         actionRequestId: randomUUID(), ...(signal ? { signal } : {}) }),
       token: credentials.token, serverId: target.serverId, machineId: target.machineId, requestId: effectiveSpawnAttemptId,
@@ -237,7 +268,11 @@ export async function cmdSessionCreate(
   const created = readSessionSpawnNewActionResultV1(parsedCreated.data);
   if (created.type === 'error') {
     const { type: _type, code, retryable, ...cause } = created;
-    const error = { code, ...(retryable ? { retryable: true } : {}), ...cause };
+    const providerCode = 'providerError' in cause ? cause.providerError?.code : undefined;
+    const providerMessage = providerCode === 'provider_not_enabled_on_machine' || providerCode === 'provider_gateway_machine_offline'
+      ? resolveActionFailureMessage(undefined, undefined, code, cause) : undefined;
+    const error = { code, ...(retryable ? { retryable: true } : {}), ...cause,
+      ...(providerMessage ? { message: providerMessage } : {}) };
     if (structuredCreationOutput) {
       await printJsonEnvelope({
         ok: false,
@@ -250,13 +285,14 @@ export async function cmdSessionCreate(
     const launchMessage = code === 'agent_signed_out'
       || launchError?.code === 'server_unreachable'
       || launchError?.code === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE
+      || (launchError?.code === 'connected_account_session_binding_unavailable' && launchError.message !== launchError.code)
       || (launchError?.code === 'CHILD_EXITED_BEFORE_WEBHOOK' && launchError.childExit)
       ? launchError?.message ?? code : code;
     const message = code === 'session_access_authentication_required'
       ? 'Sign in with a method accepted by this Team, then try again.'
       : code === 'session_access_authentication_unavailable'
         ? 'This Team’s required sign-in methods are unavailable. Contact your Home administrator.'
-        : resolveActionFailureMessage(launchMessage, undefined, code, cause, { modelId: spawnRequest.modelId }) ?? code;
+        : providerMessage ?? resolveActionFailureMessage(launchMessage, undefined, code, cause, { modelId: spawnRequest.modelId }) ?? code;
     throw Object.assign(new Error(formatCliActionFailureText(message, { errorCode: code, errorMessage: message, ...cause })), error);
   }
   if (created.type === 'pending') {
@@ -292,19 +328,33 @@ export async function cmdSessionCreate(
     initialInput: created.initialInput,
   };
 
-  if (waitAfterCreation) {
+  if (waitTimeoutSeconds !== undefined) {
     const input = created.initialInput;
-    const timeoutSeconds = readSessionWaitTimeoutSecondsFlag(argv);
-    const wait = input.status === 'notRequested'
-      ? executeSessionWaitAction({ executor, sessionId: created.sessionId, timeoutSeconds })
-      : waitForInitialTurn({
-        credentials,
-        serverId: created.executionTarget.serverId,
-        sessionId: created.sessionId,
-        input,
-        timeoutSeconds,
-        signal: deps.signal,
-      });
+    const wait: Promise<SessionCreateWaitResult> = input.status === 'notRequested'
+      ? executeSessionWaitAction({ executor, sessionId: created.sessionId, timeoutSeconds: waitTimeoutSeconds })
+      : credentials
+        ? waitForInitialTurn({
+          credentials,
+          serverId: created.executionTarget.serverId,
+          sessionId: created.sessionId,
+          input,
+          timeoutSeconds: waitTimeoutSeconds,
+          signal: deps.signal,
+        })
+        : (async (): Promise<SessionCreateWaitResult> => {
+          if (input.status === 'rejected') return { ok: false, errorCode: input.code };
+          const waited = normalizeActionExecuteResult(await executor.execute(
+            'session.input.result.get',
+            { sessionId: created.sessionId, localId: input.localId, timeoutSeconds: waitTimeoutSeconds },
+            { surface: 'cli', ...(deps.signal ? { signal: deps.signal } : {}) },
+          ));
+          if (!waited.ok) return waited;
+          const parsed = SessionInputResultGetResultV1Schema.safeParse(waited.data);
+          if (!parsed.success) return waited; // The scoped host can ask for approval before exposing this result.
+          if (!parsed.data.ok) return { ok: false, errorCode: parsed.data.code, candidates: parsed.data.candidates };
+          if (!('result' in parsed.data)) return { ok: false, errorCode: 'invalid_action_output' };
+          return projectInitialTurn(input, parsed.data.result);
+        })();
     const waitResult = await wait.catch(error => ({ ok: false as const, ...normalizeCliActionThrownError(error).failure }));
     if (!waitResult.ok) {
       const failure = { ...projectCliActionFailure(waitResult), sessionId: created.sessionId };
@@ -328,11 +378,17 @@ export async function cmdSessionCreate(
     })) {
       return;
     }
+    const { initialTurn } = waitResult;
     if (json) {
-      await printJsonEnvelope({ ok: true, kind: 'session_create', data: output });
+      await printJsonEnvelope({
+        ok: true,
+        kind: 'session_create',
+        data: initialTurn ? { ...output, initialTurn } : output,
+      });
       return;
     }
     if (input.status === 'notRequested') printSessionWaitSuccess();
+    else if (initialTurn?.kind === 'final_text') await writeLineAndWaitForStdout(initialTurn.text);
     else console.log(chalk.green('✓'), 'initial turn completed');
     return;
   }

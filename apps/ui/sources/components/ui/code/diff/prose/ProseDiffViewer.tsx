@@ -42,7 +42,7 @@ export const ProseDiffViewer = React.memo(function ProseDiffViewer(
     [contextLines, props.newText, props.oldText],
   );
   if (props.prose?.by !== undefined) {
-    return <ProseBy testID={props.testID} by={props.prose.by} oldText={props.oldText} newText={props.newText} setAside={props.prose.kept === 'old'} />;
+    return <ProseBy testID={props.testID} by={props.prose.by} oldText={props.oldText} newText={props.newText} setAside={props.prose.kept === 'old'} before={props.prose.before} />;
   }
   if (props.prose?.words === true) {
     return <ProseWords testID={props.testID} oldText={props.oldText} newText={props.newText} prose={props.prose} />;
@@ -90,13 +90,16 @@ const ProseWords = React.memo(function ProseWords(
 
 /**
  * One person's version against the base: the name in a quiet column, then only the lines they changed, each in
- * the reading face with their changed words on the added band. Two of these, one per person, compare a line both
+ * the reading face with the corresponding addition or removal styling. Two of these, one per person, compare a line both
  * edited without line numbers or the rest of the document.
  */
 const ProseBy = React.memo(function ProseBy(
-  props: Readonly<{ testID?: string; by: string; oldText: string; newText: string; setAside: boolean }>,
+  props: Readonly<{ testID?: string; by: string; oldText: string; newText: string; setAside: boolean; before?: boolean }>,
 ) {
-  const lines = React.useMemo(() => buildProseChangedLines(props.oldText, props.newText), [props.newText, props.oldText]);
+  const lines = React.useMemo(() => {
+    const changed = buildProseChangedLines(props.oldText, props.newText);
+    return props.before ? changed.filter(line => line.some(run => run.kind === 'added')) : changed;
+  }, [props.before, props.newText, props.oldText]);
   if (lines.length === 0) return null;
   return (
     <View testID={props.testID} style={[styles.byRow, props.setAside ? styles.textAside : null]}>
@@ -105,8 +108,11 @@ const ProseBy = React.memo(function ProseBy(
         {lines.map((line, index) => (
           <Text key={index} variant="body" style={styles.byText}>
             {line.map((run, runIndex) => (
-              <Text key={runIndex} variant="body" testID={run.changed ? `${props.testID ?? 'prose'}.changed` : undefined}
-                style={run.changed ? styles.byChanged : styles.byUnchanged}>{run.text}</Text>
+              <Text key={runIndex} variant="body"
+                testID={run.kind === 'same' ? undefined : `${props.testID ?? 'prose'}.${run.kind === 'added' ? 'changed' : 'removed'}`}
+                style={run.kind === 'added' ? styles.wordAdded : run.kind === 'removed' ? styles.wordRemoved : styles.byUnchanged}>
+                {run.text}
+              </Text>
             ))}
           </Text>
         ))}
@@ -372,7 +378,6 @@ const styles = StyleSheet.create((theme) => ({
   byLines: { flexGrow: 1, flexShrink: 1, flexBasis: theme.space.s48 * 6, minWidth: 0, gap: theme.space.s4 },
   byUnchanged: { color: theme.colors.text.secondary },
   byText: { color: theme.colors.text.primary },
-  byChanged: { color: theme.colors.text.primary, backgroundColor: theme.colors.diff.added.background },
   wordSame: { color: theme.colors.text.primary },
   wordAdded: { color: theme.colors.text.primary, backgroundColor: theme.colors.diff.added.background },
   wordRemoved: {

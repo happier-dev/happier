@@ -127,7 +127,7 @@ it.each(['status report', 'admission'] as const)('preserves native %s refusal af
     expect(admissions).toHaveLength(2);
 });
 
-it.each([true, false])('uses Home-authenticated Account identity for native presence (owner already admitted: %s)', async (hasOwner) => {
+it.each([true, false, 'any-machine'] as const)('uses Home-authenticated Account identity for native presence (%s)', async (hasOwner) => {
     const admitted = ingestCanonicalPluginManifest(PLUGIN_MANIFEST, {
         manifestAuthority: 'bundled_first_party', sourceProvenance: 'registryCustodied',
     });
@@ -151,13 +151,21 @@ it.each([true, false])('uses Home-authenticated Account identity for native pres
         sourceContractVersion: 1, observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: caller },
         payloadSchema: { type: 'object', additionalProperties: true },
         storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain', binding,
-            definition: { v: 1, sourceInstanceId: 'presence-source', sourceConfig: { v: 1, serverId: 'home', machineId: 'producer', afterRevision: 1 },
+            definition: { v: 1, sourceInstanceId: 'presence-source', sourceConfig: hasOwner === 'any-machine' ? { v: 1 } : { v: 1, serverId: 'home', machineId: 'producer', afterRevision: 1 },
                 displayLabel: 'Producer', filter: null, maximumObservationAgeMs: null } }) };
     const admissions: unknown[] = [];
+    const reports: unknown[] = [];
+    let admissionUnavailable = hasOwner === 'any-machine';
+    let reportUnavailable = false;
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
-        if (String(url).endsWith('/source-status/report')) return { status: 200, data: {} };
+        if (String(url).endsWith('/source-status/report')) {
+            reports.push(body);
+            if (reportUnavailable) throw new Error('Status report HTTP unavailable');
+            return { status: 200, data: {} };
+        }
         if (String(url).endsWith('/events/admit')) {
             admissions.push(body);
+            if (admissionUnavailable) throw new Error('Admission HTTP unavailable');
             return { status: 200, data: { results: [{ kind: 'admitted', runId: 'presence-run', checkpointSafe: true }],
                 continuation: { kind: 'ready', accountCurrentness: { mode: 'plain', version: 0, contentKeyFingerprint: null } } } };
         }
@@ -183,12 +191,46 @@ it.each([true, false])('uses Home-authenticated Account identity for native pres
         revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
     });
     await assembly.refreshActivatedPlugin();
+    if (hasOwner === 'any-machine') {
+        expect(admissions).toHaveLength(0);
+        const observe = (...revisions: number[]) => assembly.admitMachinePresenceOccurrences(revisions.map(revision => ({ v: 1, serverId: 'home',
+            machineId: 'new-producer', transition: 'offline', revision, occurredAt: revision,
+            definitions: [{ automationId: binding.automationId, triggerId: binding.triggerId, triggerRevision: binding.triggerRevision,
+                sourceSelectorId: binding.sourceSelectorId }] })));
+        await observe(2);
+        expect(admissions).toHaveLength(1);
+        expect(reports.at(-1)).toMatchObject({ input: { triggerId: binding.triggerId,
+            state: 'attention', code: 'admissionUnavailable' } });
+        admissionUnavailable = false;
+        await observe(4);
+        expect(admissions).toHaveLength(2);
+        expect(reports.at(-1)).toMatchObject({ input: { triggerId: binding.triggerId,
+            state: 'observing', code: 'none' } });
+        expect(reports).toHaveLength(3);
+        reportUnavailable = true;
+        await observe(6, 8);
+        expect(admissions).toHaveLength(4);
+        expect(reports).toHaveLength(5);
+        return;
+    }
     expect(admissions).toHaveLength(1);
+    // The Home offers this trigger for every Machine: only the private definition names the chosen one.
+    const observe = (machineId: string, revision: number) => assembly.admitMachinePresenceOccurrences([{ v: 1, serverId: 'home', machineId,
+        transition: 'offline', revision, occurredAt: revision, definitions: [{ automationId: binding.automationId, triggerId: binding.triggerId,
+            triggerRevision: binding.triggerRevision, sourceSelectorId: binding.sourceSelectorId }] }]);
+    await observe('another-machine', 3);
+    await observe('producer', 1);
+    expect(admissions).toHaveLength(1);
+    await observe('producer', 3);
+    expect(admissions).toHaveLength(2);
     const profileCalls = getSpy.mock.calls.filter(([url]) => String(url).endsWith('/v1/account/profile'));
     expect(profileCalls.length > 0).toBe(!hasOwner);
 });
 
-it.each([['poll', true], ['push', true], ['poll', false]] as const)('offers an MCP event the Workflow could not accept yet again over %s and only then advances its cursor (server reachable at first: %s)', async (delivery, reachable) => {
+it.each([
+    ['poll', 'ready'], ['push', 'ready'], ['poll', 'peer'], ['poll', 'position'], ['push', 'position'],
+    ['push', 'assignment'], ['push', 'controller'], ['push', 'capacity'],
+] as const)('preserves the MCP %s startup outcome (%s) and replays an event the Workflow could not accept', async (delivery, startup) => {
     const sourceConfig = McpSep3415AutomationEventSourceConfigV1Schema.parse({ serverId: 'mcp-srv', eventName: 'issue.created' });
     const declared = declareMachineMcpEvents({
         sources: [{ id: sourceConfig.serverId, title: 'MCP Issues', descriptors: [{ name: sourceConfig.eventName, delivery: [delivery] }] }],
@@ -230,7 +272,9 @@ it.each([['poll', true], ['push', true], ['poll', false]] as const)('offers an M
                 status: 200,
                 data: {
                     results: transientUnavailable
-                        ? [{ kind: 'blocked', reason: 'temporarilyUnavailable', checkpointSafe: false }]
+                        ? [{ kind: 'blocked', reason: startup === 'assignment' ? 'noEnabledAssignment'
+                            : startup === 'controller' ? 'controller_unavailable'
+                                : startup === 'capacity' ? 'capacity' : 'temporarilyUnavailable', checkpointSafe: false }]
                         : [{ kind: 'admitted', runId: 'mcp-run-1', checkpointSafe: true }],
                     continuation: { kind: 'ready', accountCurrentness: { mode: 'plain', version: 0, contentKeyFingerprint: null } },
                 },
@@ -242,6 +286,7 @@ it.each([['poll', true], ['push', true], ['poll', false]] as const)('offers an M
     });
     const cursors = new Map<string, string | null>();
     let pollCalls = 0;
+    const pollCursors: Array<string | null | undefined> = [];
     const streamCursors: Array<string | null | undefined> = [];
     const transport = {
         openEventStream: async (params, handlers) => {
@@ -254,7 +299,8 @@ it.each([['poll', true], ['push', true], ['poll', false]] as const)('offers an M
             return { close() {} };
         },
         listEvents: async () => ({ events: [] }),
-        pollEvents: async () => {
+        pollEvents: async ({ cursor }) => {
+            pollCursors.push(cursor);
             pollCalls += 1;
             if (pollCalls === 1) {
                 return {
@@ -289,8 +335,13 @@ it.each([['poll', true], ['push', true], ['poll', false]] as const)('offers an M
         },
     } satisfies Sep3415ClientTransport;
     const transports = new Map<string, Sep3415ClientTransport>();
+    let positionAvailable = startup !== 'position';
+    const initialCursor = startup === 'position' ? 'cur-saved' : null;
     const checkpointStore = {
-        loadCursor: async (subId) => cursors.get(subId) ?? null,
+        loadCursor: async (subId) => {
+            if (!positionAvailable) throw new Error('checkpoint_store_read_failed');
+            return cursors.get(subId) ?? initialCursor;
+        },
         saveCursor: async (subId, cursor) => { cursors.set(subId, cursor); },
     } satisfies Sep3415CheckpointStore;
     const assembly = assembleAutomationRuntime({
@@ -306,7 +357,7 @@ it.each([['poll', true], ['push', true], ['poll', false]] as const)('offers an M
         mcpEventDemand: {
             connectServer: async () => {
                 connections += 1;
-                if (!reachable && connections === 1) throw new Error('connection refused');
+                if (startup === 'peer' && connections === 1) throw new Error('connection refused');
                 return { client: new Client({ name: 'event14-mcp-boundary', version: '1.0.0' }), transport, close: async () => {} };
             },
             registerTransport: (serverId, connected) => {
@@ -322,7 +373,14 @@ it.each([['poll', true], ['push', true], ['poll', false]] as const)('offers an M
     });
     try {
         await assembly.refreshActivatedPlugin();
-        if (!reachable) {
+        if (startup === 'position') {
+            await vi.waitFor(() => expect(reports[0]?.input).toMatchObject({
+                state: 'backingOff', code: 'admissionUnavailable',
+            }));
+            expect(connections).toBe(0);
+            positionAvailable = true;
+        }
+        if (startup === 'peer') {
             // The trigger says that nothing watches yet, until the next attempt connects.
             await vi.waitFor(() => expect(reports.map(({ input }) => [input.state, input.code]))
                 .toEqual([['attention', 'mcp_event_source_unavailable']]));
@@ -332,7 +390,7 @@ it.each([['poll', true], ['push', true], ['poll', false]] as const)('offers an M
         }
 
         // First read: Home returns checkpointSafe: false -> cursor MUST NOT advance and event MUST NOT be deduplicated.
-        await vi.waitFor(() => expect(admitCalls).toBeGreaterThanOrEqual(1));
+        await vi.waitFor(() => expect(admitCalls).toBeGreaterThanOrEqual(1), { timeout: 5_000 });
         if (admitCalls === 1) {
             expect([...cursors.values()]).toEqual(delivery === 'poll' ? [] : ['cur-0']);
         }
@@ -342,7 +400,8 @@ it.each([['poll', true], ['push', true], ['poll', false]] as const)('offers an M
             expect(admitCalls).toBe(2);
             expect([...cursors.values()]).toEqual(['cur-1']);
         }, { timeout: 5_000 });
-        if (delivery === 'push') expect(streamCursors).toEqual([null, 'cur-0']);
+        if (delivery === 'push') expect(streamCursors).toEqual([initialCursor, 'cur-0']);
+        else expect(pollCursors.slice(0, 2)).toEqual([initialCursor, initialCursor]);
     } finally {
         await assembly.disposeMcpEventObserver();
     }

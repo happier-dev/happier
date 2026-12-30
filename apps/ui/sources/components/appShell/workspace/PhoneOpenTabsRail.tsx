@@ -163,13 +163,17 @@ export const PhoneOpenTabsRail = React.memo(function PhoneOpenTabsRail() {
         const href = pane && currentCatalog ? hrefForDestinationRef(currentCatalog, pane.target) : null;
         if (tab && pane && !href) {
             Modal.alert(t('phoneNav.rail.notAvailableTitle'), t('phoneNav.rail.notAvailableUnknown'), [
-                { text: t('phoneNav.rail.closeTab'), onPress: () => closeTab(tab.id) },
+                { text: t('phoneNav.rail.closeTab'), onPress: () => closeTab(pane.id) },
                 { text: t('common.done'), style: 'cancel' },
             ]);
             return;
         }
-        activateTab(tabId);
+        if (pane) activateTab(pane.id);
     }, [activateTab, closeTab]);
+    const close = React.useCallback((tabKey: string) => {
+        const tab = liveRef.current.tabs.find((item) => item.id === tabKey);
+        if (tab) closeTab(tab.activeTabId);
+    }, [closeTab]);
     const activeTab = phoneTabs.tabs.find((tab) => tab.id === phoneTabs.activeTabId) ?? null;
     const scopeServerId = scope?.serverId ?? null;
     const scopeAccountId = scope?.accountId ?? null;
@@ -199,7 +203,7 @@ export const PhoneOpenTabsRail = React.memo(function PhoneOpenTabsRail() {
                 activeTabKey={phoneTabs.activeTabId}
                 accessibilityLabel={t('phoneNav.rail.label')}
                 onActivate={activate}
-                onClose={phoneTabs.close}
+                onClose={close}
                 onPin={noop}
                 onUnpin={noop}
                 renderLeadingIcon={renderLeadingIcon}

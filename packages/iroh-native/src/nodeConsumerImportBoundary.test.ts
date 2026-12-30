@@ -17,7 +17,7 @@ const NODE_BUNDLE_CONSUMERS = [
   'apps/server/sources/app/iroh/homeIrohEndpoint.ts',
   'apps/server/sources/app/iroh/homeIrohEndpointConfig.ts',
   'apps/server/sources/app/iroh/homeIrohNativeLifecycle.ts',
-  'apps/cli/src/ephemeralRunner/runtimeIntegrations.ts',
+  'apps/cli/src/ephemeralRunner/runnerBrokerReadinessClient.ts',
   'apps/cli/src/auth/terminalAuthEnrollmentRuntime.ts',
   'apps/cli/src/daemon/peer/iroh/daemonHomeIrohTransport.ts',
   'apps/cli/src/daemon/peer/iroh/machineCarrier.ts',

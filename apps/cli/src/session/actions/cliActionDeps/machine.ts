@@ -2,7 +2,7 @@ import { readMachineDoctorActionReply } from '@happier-dev/protocol/diagnostics/
 import type { CliActionDepsParams } from './types';
 import { MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1, MACHINE_CAPABILITIES_DETECT_ACTION_ID, MACHINE_DOCTOR_SNAPSHOT_ACTION_ID, MACHINE_RUN_MARKERS_LIST_ACTION_ID } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { MACHINE_HOME_CLIENT_CERTIFICATE_SET_ACTION_ID_V1, MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
-import type { CliMachineActionCall, CliMachineActionServerScopeCurrent } from './machineTransport';
+import { requiresWorkflowMachineActionAdmission, type CliMachineActionCall, type CliMachineActionServerScopeCurrent } from './machineTransport';
 import axios from '@/api/client/credentialAxios';
 import { MachineCapabilityInstallInputSchema, MachineCapabilityInstallOutputSchema, MachineHomeClientCertificateSetInputV1Schema, MachineReplacementSetInputSchema } from '@happier-dev/protocol/actions/specs/machineConnection';
 import { parseCapabilitiesDetectResponse } from '@happier-dev/protocol/capabilities';
@@ -14,7 +14,7 @@ import { MACHINE_TERMINAL_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/ac
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { MACHINE_AGENT_INSTALL_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DaemonAgentInstallListResponseSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
-import { isAcceptedCommandExitCodeV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
+import { isAcceptedCommandExitCodeV1, WorkflowMachineCommandRunnerOutputV1Schema } from '@happier-dev/protocol/workflows/commandOutputV1';
 import { MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -48,6 +48,9 @@ export function createCliMachineActionDeps(
       request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>>;
   }>,
 ): Pick<ActionExecutorDeps, 'machineCommandRun' | 'machineWorkSummaryGet' | 'actionOperationAction' | 'machinePageAction' | 'machineTerminalAction' | 'machineAgentInstallStart' | 'machineAgentInstallRead' | 'machineAgentInstallList' | 'machineAgentInstallCancel' | 'machineSetupPlan' | 'machineSetupApply' | 'machineSetupRemove' | 'machineSetupUpdatesApply'> {
+  // A Workflow step reaches Setup only through its signed request, also on this computer.
+  const readDirectSetup = (actionId: string, context: ActionExecutorContext) =>
+    requiresWorkflowMachineActionAdmission(actionId, context) ? undefined : params.machineActionDirectTargetTransport;
   return {
     machineCommandRun: async (input, context) => {
       context.signal?.throwIfAborted();
@@ -71,6 +74,7 @@ export function createCliMachineActionDeps(
         request: { command: input.command, ...(input.env ? { env: input.env } : {}),
           ...(input.stdin === undefined ? {} : { stdin: JSON.stringify(input.stdin) }),
           ...(input.successExitCodes !== undefined ? { successExitCodes: input.successExitCodes } : {}),
+          ...(input.report ? { report: input.report } : {}),
           cwd: project.directory, cwdMode: 'explicit', timeout: 0,
           ...(context.actionCaller?.kind === 'workflowRun'
             ? { outputTailMaxBytes: MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES } : {}) },
@@ -83,15 +87,15 @@ export function createCliMachineActionDeps(
       const response = raw as Record<string, unknown>;
       // Pre-process refusals may omit output; a successful command must carry
       // complete output rather than fabricating an empty result after an effect.
-      const output = WorkflowMachineCommandOutputV1Schema.safeParse({
+      const output = WorkflowMachineCommandRunnerOutputV1Schema.safeParse({
         exitCode: response.exitCode === undefined && !response.success ? -1 : response.exitCode,
         stdout: response.stdout === undefined && !response.success ? '' : response.stdout,
         stderr: response.stderr === undefined && !response.success ? '' : response.stderr,
         ...(response.stdoutTruncated === undefined ? {} : { stdoutTruncated: response.stdoutTruncated }),
         ...(response.stderrTruncated === undefined ? {} : { stderrTruncated: response.stderrTruncated }),
+        ...(input.report && response.report !== undefined ? { report: response.report } : {}),
       });
       if (!output.success) return { ok: false, errorCode: 'action_failed', error: 'Command result is invalid' };
-      if (response.success) return output.data;
       const cancelled = response.error === 'Command cancelled';
       const timedOut = response.error === 'Command timed out';
       const refusalCode = typeof response.errorCode === 'string' && response.errorCode.trim() ? response.errorCode : undefined;
@@ -409,9 +413,9 @@ export function createCliMachineActionDeps(
     },
     machineSetupUpdatesApply: async request => {
       const { input, context, signal } = request;
-      const direct = params.machineActionDirectTargetTransport;
+      const direct = readDirectSetup('machines.setup.updates.apply', context);
       if (direct?.machineId === input.machineId && direct.machineSetupUpdatesApply) return direct.machineSetupUpdatesApply(request);
-      if (!params.credentials && direct?.machineId !== input.machineId) {
+      if (!params.credentials && params.machineActionDirectTargetTransport?.machineId !== input.machineId) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       }
       return await callMachineAction({ machineId: input.machineId, serverId: context.serverId ?? params.serverId,
@@ -420,9 +424,9 @@ export function createCliMachineActionDeps(
     },
     machineSetupRemove: async request => {
       const { input, context, signal } = request;
-      const direct = params.machineActionDirectTargetTransport;
+      const direct = readDirectSetup('machines.setup.remove', context);
       if (direct?.machineId === input.machineId && direct.machineSetupRemove) return direct.machineSetupRemove(request);
-      if (!params.credentials && direct?.machineId !== input.machineId) {
+      if (!params.credentials && params.machineActionDirectTargetTransport?.machineId !== input.machineId) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       }
       return await callMachineAction({ machineId: input.machineId, serverId: context.serverId ?? params.serverId,
@@ -431,7 +435,7 @@ export function createCliMachineActionDeps(
     },
     machineSetupApply: async request => {
       const { input, context, signal } = request;
-      const direct = params.machineActionDirectTargetTransport;
+      const direct = readDirectSetup('machines.setup.apply', context);
       if (direct?.machineId === input.machineId && direct.machineSetupApply) return direct.machineSetupApply(request);
       if (!params.credentials && params.machineActionDirectTargetTransport?.machineId !== input.machineId) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };

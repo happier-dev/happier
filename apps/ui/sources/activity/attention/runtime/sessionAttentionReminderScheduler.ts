@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { SessionAttentionStanding } from '@happier-dev/protocol/sessions/organization/standings';
 
 import { useLaunchUsable } from '@/boot/launchCurtain';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { EnsureSessionVisibleForRouteResult } from '@/sync/domains/session/sessionRouteHydrationState';
 import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
@@ -135,6 +136,19 @@ export function useSessionAttentionReminderRefresh(params: Readonly<{
         });
         return subscription;
     }, []);
+
+    React.useEffect(() => {
+        if (!launchUsable) return;
+        return subscribeHomeAccountChange((event) => {
+            if (event.sessionAttentionStandingsChanged
+                && event.serverId !== params.catchUpServerId
+                && Object.hasOwn(params.connectedByServerId, event.serverId)) {
+                // Ingress advanced the Home read revision. A newer wake must
+                // trigger a read even when the previous inventory is in flight.
+                void params.refreshReminderInventory(event.serverId).catch(() => undefined);
+            }
+        });
+    }, [launchUsable, params.catchUpServerId, params.connectedByServerId, params.refreshReminderInventory]);
 
     React.useEffect(() => {
         const currentTokens = new Set(params.reminders.map(reminderToken));

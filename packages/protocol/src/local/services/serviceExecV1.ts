@@ -1,6 +1,7 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { WorkflowMachineCommandOutputV1Schema } from '../../workflows/commandOutputV1.js';
+import { ServiceSecretMaskingV1Schema } from './nativeLogsV1.js';
 
 const id = () => z.string().check(z.trim(), z.minLength(1));
 const literalArgument = () => z.string().check(z.refine(value => !value.includes('\0'), 'Arguments cannot contain NUL'));
@@ -25,9 +26,22 @@ export const MachineServiceExecInputV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type MachineServiceExecInputV1 = z.infer<typeof MachineServiceExecInputV1Schema>;
 
+/** Incomplete output travels on the live reply. Retained observers see the exit only. */
+export const MachineServiceCommandOutcomeV1Schema = lazyZodSchema(() => z.union([
+  z.extend(WorkflowMachineCommandOutputV1Schema, { secretMasking: z.optional(ServiceSecretMaskingV1Schema) }),
+  z.strictObject({ exitCode: WorkflowMachineCommandOutputV1Schema.shape.exitCode, secretMasking: ServiceSecretMaskingV1Schema }),
+]));
+export type MachineServiceCommandOutcomeV1 = z.infer<typeof MachineServiceCommandOutcomeV1Schema>;
+
+export function projectMachineServiceCommandObservation(output: unknown): unknown {
+  const parsed = MachineServiceCommandOutcomeV1Schema.safeParse(output);
+  if (parsed.data?.secretMasking !== 'incomplete') return output;
+  return { exitCode: parsed.data.exitCode, secretMasking: parsed.data.secretMasking };
+}
+
 /** A dispatched command with no authoritative exit must never look successful. */
 export const MachineServiceExecResultV1Schema = lazyZodSchema(() => z.union([
-  WorkflowMachineCommandOutputV1Schema,
+  MachineServiceCommandOutcomeV1Schema,
   z.strictObject({ kind: z.literal('outcome_unknown') }),
 ]));
 export type MachineServiceExecResultV1 = z.infer<typeof MachineServiceExecResultV1Schema>;

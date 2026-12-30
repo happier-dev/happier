@@ -75,11 +75,12 @@ it.each(['controlsWithoutCatalog', 'emptyControls'] as const)('reads the Codex A
 
 afterEach(() => vi.unstubAllEnvs());
 
-function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'absent' | 'auth' | 'authMissing' | 'exit' | 'ohmypi' | 'cursor' | 'antigravity' | 'authRequired' | 'copilotModels' | 'controlsWithoutCatalog' | 'emptyControls' | 'configControls' | 'declaredConfigControls' | 'fxControls' | 'fxScopeSwitch' | 'fxScopeAuthError' | 'fxCustomScopeSwitch' | 'scopeWithdraw' | 'scopeWithdrawThenError' | 'scopeLegacy' | 'scopeUnobserved' | 'scopeUnobservedError' | 'kimiWorkflow' | 'grokWorkflow' | 'grokWithoutSetter' | 'antigravityModels', agentVersion?: string) {
+function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'absent' | 'auth' | 'authMissing' | 'exit' | 'exitWithCommands' | 'closeRejected' | 'closeRejectedControls' | 'ohmypi' | 'cursor' | 'antigravity' | 'authRequired' | 'copilotModels' | 'controlsWithoutCatalog' | 'emptyControls' | 'configControls' | 'declaredConfigControls' | 'fxControls' | 'fxScopeSwitch' | 'fxScopeAuthError' | 'fxCustomScopeSwitch' | 'scopeWithdraw' | 'scopeWithdrawThenError' | 'scopeLegacy' | 'scopeUnobserved' | 'scopeUnobservedError' | 'kimiWorkflow' | 'grokWorkflow' | 'grokWithoutSetter' | 'antigravityModels', agentVersion?: string, sessionOpenError?: Readonly<{ code: number; message: string }>) {
   const evidencePath = join(dir, 'requests.jsonl');
   const script = writeAcpTestAgentScript({ dir, fileName: 'catalog-agent.mjs', source: `
     import { appendFileSync } from 'node:fs';
     const scenario = ${JSON.stringify(scenario)};
+    const sessionOpenError = ${JSON.stringify(sessionOpenError) ?? 'undefined'};
     if (scenario === 'ohmypi' && JSON.stringify(process.argv.slice(2)) !== JSON.stringify(['acp'])) process.exit(2);
     if (scenario === 'cursor' && JSON.stringify(process.argv.slice(2)) !== JSON.stringify(['-e', 'https://cursor.fixture.invalid', 'acp'])) process.exit(2);
     const record = (method, params) => appendFileSync(${JSON.stringify(evidencePath)}, JSON.stringify({ method, params }) + '\\n');
@@ -114,8 +115,9 @@ function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'abs
         } });
         else if (request.method === 'authenticate') send({ id: request.id, result: {} });
         else if (request.method === 'session/new') {
+          if (sessionOpenError) { send({ id: request.id, error: sessionOpenError }); continue; }
           if (scenario === 'authRequired') { send({ id: request.id, error: { code: -32000, message: 'Authentication required' } }); continue; }
-          send({ id: 'permission', method: 'session/request_permission', params: { sessionId: 'native-session', toolCall: { toolCallId: 'fixture' }, options: [] } });
+          if (!scenario.startsWith('exit')) send({ id: 'permission', method: 'session/request_permission', params: { sessionId: 'native-session', toolCall: { toolCallId: 'fixture' }, options: [] } });
           if (scenario === 'before' || scenario === 'empty' || scenario === 'auth' || scenario === 'ohmypi' || scenario === 'cursor' || scenario === 'antigravity') {
             publish('native-session', scenario === 'empty' ? [] : ${JSON.stringify(commands)});
             publish('different-session', [{ name: 'wrong', description: 'Wrong session' }]);
@@ -148,7 +150,7 @@ function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'abs
             ],
           } : scenario === 'cursor' ? {
             models: { currentModelId: 'fixture-cursor-model', availableModels: [{ modelId: 'fixture-cursor-model', name: 'Selected Endpoint Model' }] },
-          } : scenario === 'controlsWithoutCatalog' ? {
+          } : (scenario === 'controlsWithoutCatalog' || scenario === 'closeRejectedControls') ? {
             models: { currentModelId: 'selected-model', availableModels: [{ modelId: 'selected-model', name: 'Selected native model' }] },
             modes: { currentModeId: 'plan', availableModes: [{ id: 'plan', name: 'Plan', description: 'Native planning mode' }] },
           } : scenario === 'antigravityModels' ? {
@@ -172,7 +174,9 @@ function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'abs
             ],
           } : {}) } });
           if (scenario === 'after') setTimeout(() => { publish('different-session', []); publish('native-session', ${JSON.stringify(commands)}); }, 100);
-          if (scenario === 'exit') setTimeout(() => process.exit(7), 25);
+          if (scenario === 'exitWithCommands') publish('native-session', ${JSON.stringify(commands)});
+          if (scenario.startsWith('exit')) process.stdout.write('', () => process.exit(7));
+          if (scenario === 'closeRejected') publish('native-session', ${JSON.stringify(commands)});
         }
         else if (request.method === 'session/set_mode' && scenario.startsWith('grok')) {
           if (scenario === 'grokWithoutSetter' || request.params.sessionId !== 'native-session' || request.params.modeId !== 'default') {
@@ -207,6 +211,9 @@ function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'abs
             ] } });
           }
         }
+        else if (request.method === 'session/close' && scenario.startsWith('closeRejected')) {
+          send({ id: request.id, error: { code: -32601, message: 'Session close declined' } });
+        }
         else if (request.id !== undefined) send({ id: request.id, result: {} });
       }
     });
@@ -224,7 +231,12 @@ function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'abs
   return { script, evidencePath };
 }
 
-async function runProbe(dir: string, scenario: Parameters<typeof writeFixture>[1], configOptionOverrides?: Readonly<Record<string, string>>) {
+async function runProbe(
+  dir: string,
+  scenario: Parameters<typeof writeFixture>[1],
+  configOptionOverrides?: Readonly<Record<string, string>>,
+  resolveSessionModeIds?: Parameters<typeof probeAcpSessionControls>[0]['resolveSessionModeIds'],
+) {
   const fixture = writeFixture(dir, scenario);
   const controller = new AbortController();
   // The fixture owns this cancellation budget, as the preflight host does in production.
@@ -238,17 +250,33 @@ async function runProbe(dir: string, scenario: Parameters<typeof writeFixture>[1
     kind: 'jsonRpc', launch: { executable, cwd: { root: 'workspace', relativePath: '' } },
     framing: 'jsonLines', maxFrameBytes: 65_536, requestTimeoutMs: 10_000,
   }, { signal: controller.signal });
+  const disposers: Array<ReturnType<typeof vi.fn>> = [];
+  function track(registration: { dispose(): void | Promise<void> }) {
+    const dispose = vi.fn(() => registration.dispose());
+    disposers.push(dispose);
+    return { dispose };
+  }
+  const client: typeof handle.client = {
+    ...handle.client,
+    onNotification: (...args) => track(handle.client.onNotification(...args)),
+    onRequest: (...args) => track(handle.client.onRequest(...args)),
+  };
   try {
-    if (configOptionOverrides) return await probeAcpSessionControls({ client: handle.client, cwd: dir,
-      signal: controller.signal, modelConfigOptionId: 'model', configOptionOverrides,
+    if (configOptionOverrides || scenario === 'closeRejectedControls') return await probeAcpSessionControls({ client, cwd: dir,
+      signal: controller.signal, modelConfigOptionId: 'model', configOptionOverrides, resolveSessionModeIds,
       ...(scenario.startsWith('grok') ? { sessionModesWhenOmitted: GROK_PREFLIGHT_SESSION_CONTROLS.catalogs.sessionModesWhenOmitted } : {}) });
     return await probeAcpCatalogs({
-      client: handle.client, cwd: dir, signal: controller.signal,
+      client, cwd: dir, signal: controller.signal,
       ...((scenario === 'auth' || scenario === 'authMissing') ? { authenticationMethodId: 'fixture-native' } : {}),
     });
   } finally {
     clearTimeout(timer);
     await handle.dispose();
+    if (scenario.startsWith('closeRejected')) {
+      expect(disposers).toHaveLength(2);
+      for (const dispose of disposers) expect(dispose).toHaveBeenCalledTimes(1);
+      expect((await handle.wait()).termination.requestedBy).toEqual({ kind: 'dispose', reason: 'caller' });
+    }
   }
 }
 
@@ -297,6 +325,43 @@ describe('ACP preflight catalogs through the host JSON-RPC process owner', () =>
   });
 });
 
+
+it.each(['exit', 'exitWithCommands'] as const)('settles native command discovery on process completion (%s)', async scenario => {
+  await withTempDir('acp-catalog-completion-', async dir => {
+    const fixture = writeFixture(dir, scenario);
+    const ref = { kind: 'managedDependency' as const, id: 'codex-acp' };
+    const projected = projectAgentPreflightSessionControlsCatalogEntry({
+      agentId: 'codex',
+      preflightSessionControls: { catalogs: { kind: 'acp', command: { executable: ref, args: [] } } },
+      systemTools: [], managedExecutableRefs: [ref],
+      resolveReadyManagedExecutable: async () => ({ command: process.execPath, args: [fixture.script], release() {} }),
+      retirementSignal: new AbortController().signal, isCurrent: () => true,
+    });
+    const adapter = await projected.getPreflightSessionControlsProbeAdapter!();
+    const result = adapter!.probeCatalogsRaw!({ cwd: dir, timeoutMs: 4_000 });
+    if (scenario === 'exit') {
+      await expect(result).rejects.toMatchObject({ code: 'PLUGIN_EXEC_CLIENT_EXITED' });
+    } else {
+      await expect(result).resolves.toMatchObject({ commands });
+    }
+  });
+}, 10_000);
+
+it.each(['closeRejected', 'closeRejectedControls'] as const)('keeps observations when native Session close is declined (%s)', async scenario => {
+  await withTempDir('acp-preflight-close-', async dir => {
+    if (scenario === 'closeRejected') await expect(runProbe(dir, scenario)).resolves.toEqual({ commands, skills: null });
+    else await expect(runProbe(dir, scenario)).resolves.toMatchObject({ modes: [expect.objectContaining({ id: 'plan' })] });
+    expect(readFileSync(join(dir, 'requests.jsonl'), 'utf8')).toContain('"method":"session/close"');
+  });
+});
+
+it('keeps the original inspection failure when native Session close is declined', async () => {
+  await withTempDir('acp-preflight-close-error-', async dir => {
+    const refusal = new Error('Native mode inspection declined');
+    await expect(runProbe(dir, 'closeRejectedControls', undefined, () => { throw refusal; })).rejects.toBe(refusal);
+    expect(readFileSync(join(dir, 'requests.jsonl'), 'utf8')).toContain('"method":"session/close"');
+  });
+});
 
 describe('Oh My Pi preflight catalog registration through host execution', () => {
   it('discovers native commands using the declared ACP startup', async () => {
@@ -392,6 +457,43 @@ async function commitNativePluginFixture(params: Readonly<{ happyHomeDir: string
 }
 
 describe('admitted declarative ACP catalog producer', () => {
+  it.each([
+    { state: 'signed in', message: undefined, expected: { source: 'dynamic', availableModels: expect.arrayContaining([expect.objectContaining({ id: 'selected-model' })]) } },
+    { state: 'signed out', message: 'Authentication required', expected: {
+      source: 'unavailable', availableModels: [], failureCause: {
+        phase: 'authentication', code: 'agent_signed_out', failureReason: 'authentication_required',
+      },
+    } },
+    { state: 'unreadable configuration', message: 'Authentication required: Unable to read Kimi configuration', expected: {
+      source: 'unavailable', availableModels: [], failureCause: { phase: 'client_start', failureReason: 'unknown' },
+    } },
+  ])('lists Kimi models when $state', async ({ state, message, expected }) => {
+    await withTempDir('kimi-acp-model-sign-in-', async dir => {
+      const fixture = writeFixture(dir, 'kimiWorkflow', '2.9.0', message ? { code: -32000, message } : undefined);
+      const quote = (value: string) => "'" + value.replace(/'/g, "'\\''") + "'";
+      const executable = writeExecutableShimSync({
+        dir, fileName: process.platform === 'win32' ? 'kimi.cmd' : 'kimi',
+        contents: process.platform === 'win32'
+          ? '@echo off\r\n"' + process.execPath + '" "' + fixture.script + '" %*\r\n'
+          : '#!/bin/sh\nexec ' + quote(process.execPath) + ' ' + quote(fixture.script) + ' "$@"\n',
+      });
+      const projected = projectAgentPreflightSessionControlsCatalogEntry({
+        agentId: 'kimi', preflightSessionControls: KIMI_PREFLIGHT_SESSION_CONTROLS,
+        systemTools: [{ id: 'kimi-cli', title: 'Kimi Code CLI', executableNames: [executable] }],
+        retirementSignal: new AbortController().signal, isCurrent: () => true,
+      });
+      const result = await probeAgentModelsBestEffort({ agentId: 'kimi',
+        catalogEntry: { id: 'kimi', cliSubcommand: 'kimi', vendorResumeSupport: 'unsupported', ...projected },
+        cwd: dir, timeoutMs: 10_000 });
+      expect(AgentModelsProbeObservationSchema.parse(result)).toMatchObject(expected);
+      if (state === 'unreadable configuration') {
+        const adapter = await projected.getPreflightSessionControlsProbeAdapter?.();
+        await expect(adapter?.probeModelsRaw?.({ cwd: dir, timeoutMs: 10_000 }))
+          .rejects.toMatchObject({ code: -32000, message });
+      }
+    });
+  });
+
   it.each([
     ['2.9.0', ['default', 'plan']],
     ['2.8.1', ['default']],

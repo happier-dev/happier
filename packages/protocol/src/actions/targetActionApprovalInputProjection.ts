@@ -10,7 +10,8 @@ import { z } from '../zodRuntimePolicy.js';
  * Saved Secret bindings retain their exact identity like every other admitted
  * operand; diagnostic key spelling cannot decide what an effect may hide.
  */
-export function projectTargetActionApprovalInput(input: unknown, secretInputPaths: readonly string[] | undefined): Readonly<{
+export function projectTargetActionApprovalInput(input: unknown, secretInputPaths: readonly string[] | undefined,
+  isDeferredValue?: (value: JsonValue) => boolean): Readonly<{
   input: JsonValue;
   confidentialPaths: readonly string[];
 }> | null {
@@ -22,6 +23,7 @@ export function projectTargetActionApprovalInput(input: unknown, secretInputPath
   const confidentialPaths: string[] = [];
   const pending: Array<Readonly<{ source: JsonValue; destination: JsonValue[] | Record<string, JsonValue>; path: readonly string[] }>> = [];
   const project = (value: JsonValue, path: readonly string[]): JsonValue => {
+    if (isDeferredValue?.(value)) return value;
     if (secretPaths.some(secret => matchesConfidentialInputPath(secret, path))) {
       confidentialPaths.push(path.join('.'));
       return '[REDACTED]';

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DeploymentReadAdmissionV1Schema, DeploymentTelemetryReadFactsV1Schema, isEnvironmentIssuesReadAdmissionV1, isSessionDeploymentTelemetryReadAdmissionV1,
+import { DeploymentReadAdmissionV1Schema, DeploymentTelemetryReadFactsV1Schema, isDeploymentReadCarrierAdmissionV1, isEnvironmentIssuesReadAdmissionV1, isSessionDeploymentTelemetryReadAdmissionV1,
     isTerminalDeploymentTelemetryReadAdmissionV1, projectDeploymentReadAdmissionV1, readDeploymentReadAdmissionHomeIdV1 } from './deploymentReadAdmissionV1';
 import { DeploymentLogsReadInputV1Schema, DeploymentLogsReadSuccessV1Schema, DeploymentHealthReadInputV1Schema } from './deploymentReadsV1';
 import { PluginUiDeploymentStageLogsReadReferenceV1Schema } from '../daemon/machineServiceLogsResource';
@@ -8,8 +8,24 @@ import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_
     DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1,
     DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1,
     DATABASE_STATEMENT_RUN_ACTION_ID_V1, TELEMETRY_EVENTS_REFERRAL_CHANNELS_ACTION_ID_V1,
-    TELEMETRY_EVENTS_WEB_VITALS_ACTION_ID_V1, TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1, telemetryCollectorActionSourceV1 } from '../actions/actionIdsDatabaseV1';
+    TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1, TELEMETRY_EVENTS_WEB_VITALS_ACTION_ID_V1,
+    TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1, telemetryCollectorActionSourceV1 } from '../actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId';
+
+it('carries Environment database and link reads, excluding readiness and collector telemetry', () => {
+    const environment = { serverId: 'home', projectSourceId: 'project', environmentId: 'environment' };
+    const databaseAction = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1)!;
+    const collectorAction = parseQualifiedPluginActionId(TELEMETRY_EVENTS_WEB_VITALS_ACTION_ID_V1)!;
+    expect(isDeploymentReadCarrierAdmissionV1({ actionId: 'action.invoke', action: databaseAction,
+        environmentId: environment.environmentId, databaseEnvironment: environment })).toBe(true);
+    expect(isDeploymentReadCarrierAdmissionV1({ actionId: 'deployments.logs.read', environmentId: 'environment',
+        deploymentId: 'deployment', kind: 'runtime' })).toBe(true);
+    expect(isDeploymentReadCarrierAdmissionV1(DeploymentReadAdmissionV1Schema.parse({
+        actionId: 'projects.readiness.read', projectId: 'project', machineId: 'machine', environments: [],
+    }))).toBe(false);
+    expect(isDeploymentReadCarrierAdmissionV1({ actionId: 'action.invoke', action: collectorAction,
+        telemetryCollector: { serverId: 'home', environmentIds: ['environment'] } })).toBe(false);
+});
 
 describe('target-shaped deployment logs', () => {
     it.each(['build', 'runtime'] as const)('returns platform %s logs without inventing Machine coordinates', kind => {
@@ -105,6 +121,7 @@ describe('deployment current-health read admission', () => {
 
     it.each([
         [TELEMETRY_EVENTS_WEB_VITALS_ACTION_ID_V1, { serverId: 'home', environmentId: 'environment', since: 0, until: 1000, bucketMs: 100 }],
+        [TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1, { serverId: 'home', environmentId: 'environment', since: 0, until: 1000 }],
         [TELEMETRY_EVENTS_REFERRAL_CHANNELS_ACTION_ID_V1, { serverId: 'home', environmentId: 'environment', since: 0, until: 1000 }],
     ] as const)('projects collector telemetry read admission for %s', (actionId, operands) => {
         expect(telemetryCollectorActionSourceV1(actionId)).toBe('environment');

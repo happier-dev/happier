@@ -2,6 +2,12 @@ import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/proje
 import { MUTAGEN_ENGINE_VERSION } from '@happier-dev/cli-common/firstPartyRuntime';
 import type { ActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { MachineWorkSummaryV1Schema } from '@happier-dev/protocol/machines/machineWorkSummaryV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { registerMachineWorkspaceSyncRpcHandlers } from '@/api/machine/rpcHandlers.workspaceSync';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import { access, mkdir, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,6 +24,12 @@ import {
   createDaemonWorkspaceSyncRuntime,
   type DaemonWorkspaceSyncRuntimeDependencies,
 } from './createDaemonWorkspaceSyncRuntime';
+
+const accountSocket = vi.hoisted(() => ({ open: vi.fn() }));
+vi.mock('@/api/session/sockets', async importOriginal => ({
+  ...await importOriginal<typeof import('@/api/session/sockets')>(),
+  createUserScopedSocketConnection: accountSocket.open,
+}));
 
 const policyInput = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
 const relationship = {
@@ -184,6 +196,7 @@ function boundaries(options: Readonly<{
       listener?.(previous, next);
     },
     command, closeBroker, stopSidecar, spawnSidecar, createBroker, unsubscribeProjects,
+    exitSidecar: () => terminateActiveSidecar?.({ type: 'exited', code: 1 }),
     resolveInstalledComponentPaths, ensureInstalledComponent, resolveArtifactPaths, assertArtifactPayload, resolveDataLayout,
     readFileAtTarget, brokerBootstrapDescriptor,
     prepareRelationshipTarget,
@@ -191,6 +204,93 @@ function boundaries(options: Readonly<{
 }
 
 describe('createDaemonWorkspaceSyncRuntime', () => {
+  it('resumes a saved link when its unavailable target comes back online', async () => {
+    const harness = boundaries();
+    const socket = createApiSessionSocketStub({ connected: true });
+    accountSocket.open.mockReturnValue({ socket, transport: createSocketTransportAdapter(socket) });
+    const observation = acquireRequesterAccountEncryptionCurrentness({
+      accountId: 'account-1', token: 'sync-account-token', serverBaseUrl: 'http://home.test',
+    });
+    harness.prepareRelationshipTarget.mockRejectedValueOnce(
+      Object.assign(new Error('The target Machine is unavailable'), { code: 'target_unavailable' }),
+    );
+    harness.publishSnapshot(snapshot());
+    const dependencies = {
+      ...harness.deps,
+      subscribeMachineAvailable: (listener: (machineId: string) => void) => observation.subscribeMachineAvailable(listener),
+    };
+    const runtime = createDaemonWorkspaceSyncRuntime(dependencies);
+    try {
+      await runtime.start();
+      await expect(runtime.managedWorkspaceSync.get(relationship.relationshipId))
+        .resolves.toMatchObject({ state: 'error', errorCode: 'target_unavailable' });
+      await vi.waitFor(() => expect(accountSocket.open).toHaveBeenCalled());
+      socket.trigger('connect');
+
+      socket.trigger('ephemeral', { type: 'machine-activity', id: 'machine-3', active: true, activeAt: 1, reconnected: true });
+      socket.trigger('ephemeral', { type: 'machine-activity', id: 'machine-2', active: false, activeAt: 1 });
+      await runtime.whenProjectsSettled();
+      expect(harness.prepareRelationshipTarget).toHaveBeenCalledTimes(1);
+
+      socket.trigger('ephemeral', { type: 'machine-activity', id: 'machine-2', active: true, activeAt: 2, reconnected: true });
+      await runtime.whenProjectsSettled();
+      await expect(runtime.managedWorkspaceSync.get(relationship.relationshipId)).resolves.toMatchObject({ state: 'watching' });
+      expect(harness.prepareRelationshipTarget).toHaveBeenCalledTimes(2);
+    } finally {
+      await runtime.stop();
+      await observation.dispose();
+    }
+  });
+
+  it('recovers a saved link when the peer publishes its address after coming online', async () => {
+    const harness = boundaries();
+    const socket = createApiSessionSocketStub({ connected: true });
+    accountSocket.open.mockReturnValue({ socket, transport: createSocketTransportAdapter(socket) });
+    const observation = acquireRequesterAccountEncryptionCurrentness({
+      accountId: 'account-1', token: 'sync-account-token', serverBaseUrl: 'http://home.test',
+    });
+    let targetAddressPublished = false;
+    harness.prepareRelationshipTarget.mockImplementation(async () => {
+      if (!targetAddressPublished) {
+        throw Object.assign(new Error('The peer address has not been published'), { code: 'peer_unavailable' });
+      }
+    });
+    harness.publishSnapshot(snapshot());
+    const runtime = createDaemonWorkspaceSyncRuntime({
+      ...harness.deps,
+      subscribeMachineAvailable: listener => observation.subscribeMachineAvailable(listener),
+    });
+    try {
+      await runtime.start();
+      await vi.waitFor(() => expect(accountSocket.open).toHaveBeenCalled());
+      socket.trigger('connect');
+      socket.trigger('ephemeral', { type: 'machine-activity', id: 'machine-2', active: true, activeAt: 1, reconnected: true });
+      await runtime.whenProjectsSettled();
+      await expect(runtime.managedWorkspaceSync.get(relationship.relationshipId))
+        .resolves.toMatchObject({ state: 'error', errorCode: 'peer_unavailable' });
+
+      targetAddressPublished = true;
+      // Home sends this update after committing the peer's daemon state.
+      // An already-online peer does not send another presence edge on that write.
+      const publishDaemonState = (id: string, seq: number) => socket.trigger('update', {
+        id: `machine-change-${seq}`, seq, createdAt: seq,
+        body: { t: 'update-machine', machineId: id, daemonState: { value: 'YWJjZA==', version: 1 } },
+      });
+      publishDaemonState('machine-3', 2);
+      await runtime.whenProjectsSettled();
+      await expect(runtime.managedWorkspaceSync.get(relationship.relationshipId))
+        .resolves.toMatchObject({ state: 'error', errorCode: 'peer_unavailable' });
+
+      publishDaemonState('machine-2', 3);
+      await runtime.whenProjectsSettled();
+      await expect(runtime.managedWorkspaceSync.get(relationship.relationshipId))
+        .resolves.toMatchObject({ state: 'watching' });
+    } finally {
+      await runtime.stop();
+      await observation.dispose();
+    }
+  });
+
   it('holds recovery-paused links across unchanged Project snapshots and retries once after desired state changes', async () => {
     const harness = boundaries();
     harness.activateRelationships();
@@ -936,6 +1036,70 @@ describe('createDaemonWorkspaceSyncRuntime', () => {
     } finally {
       if (restartReconciled) await runtime.stop();
       else void runtime.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['restarting', 'lost after admission'] as const)('settles Sync now when the sidecar is %s', async (state) => {
+    vi.useFakeTimers();
+    const harness = boundaries();
+    harness.activateRelationships();
+    let authenticateReplacement!: () => void;
+    const authentication = new Promise<void>(resolve => { authenticateReplacement = resolve; });
+    const createBroker = harness.createBroker.getMockImplementation()!;
+    harness.createBroker.mockImplementation(async input => {
+      const broker = await createBroker(input);
+      return harness.createBroker.mock.calls.length === 1 ? broker : { ...broker, waitForReady: () => authentication };
+    });
+    let admit!: () => void;
+    const admission = new Promise<void>(resolve => { admit = resolve; });
+    const runtime = createDaemonWorkspaceSyncRuntime({
+      ...harness.deps,
+      admitRelationshipTransfer: async () => { if (state === 'lost after admission') await admission; },
+    });
+    const rpc = new RpcHandlerManager({ scopePrefix: 'machine-1', encryptionMode: 'plain', logger: () => {} });
+    const unused = async (): Promise<never> => { throw new Error('Unexpected RPC'); };
+    registerMachineWorkspaceSyncRpcHandlers({ rpcHandlerManager: rpc, service: {
+      controller: runtime.managedWorkspaceSync,
+      relationshipOwner: { create: unused, setEnabled: unused, stop: unused },
+      prepareBetween: unused, readFileAtTarget: unused, observeEntryAtTarget: unused,
+      preflightHandoffTargetReplacement: unused, prepareBootstrapAtTarget: unused,
+      releaseBootstrapAtTarget: unused, inspectRetiredState: unused,
+    } });
+
+    let settled = false;
+    try {
+      await runtime.start();
+      if (state === 'restarting') {
+        harness.exitSidecar();
+        await vi.advanceTimersByTimeAsync(600);
+        expect(harness.spawnSidecar).toHaveBeenCalledTimes(2);
+      }
+      const request = rpc.handleRequest({ method: `machine-1:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_FLUSH}`,
+        params: { relationshipId: relationship.relationshipId } });
+      let response: unknown;
+      void request.then(result => { response = result; });
+      await vi.advanceTimersByTimeAsync(0);
+      if (state === 'lost after admission') {
+        harness.exitSidecar();
+        await vi.advanceTimersByTimeAsync(0);
+        admit();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(response).toMatchObject({ errorCode: 'engine_unavailable' });
+        await vi.advanceTimersByTimeAsync(600);
+      }
+      authenticateReplacement();
+      await vi.advanceTimersByTimeAsync(0);
+      if (state === 'restarting') {
+        expect(response).toMatchObject({ status: { relationshipId: relationship.relationshipId } });
+      }
+      await runtime.whenProjectsSettled();
+      settled = true;
+    } finally {
+      admit();
+      authenticateReplacement();
+      if (settled) await runtime.stop();
+      else void runtime.stop().catch(() => undefined);
       vi.useRealTimers();
     }
   });

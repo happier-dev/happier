@@ -58,12 +58,13 @@ describe('AE approved trigger publication', () => {
         mode: 'wait' as const, onFailure: 'ask' as const, enabled: true },
     };
     let artifactId: string | undefined;
+    // A person's own press answers for itself; an automation of the Account asks.
     const saved = await actor.executeWithApproval('workflow.trigger.add', input, async requestedArtifactId => {
       artifactId = requestedArtifactId;
       const decision = await actor.executeAsPerson('approval.request.decide', { artifactId: requestedArtifactId, decision: 'approve' });
       expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true });
       return decision;
-    }, { actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+    }, { authority: 'account_automation', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
       actions: { 'workflow.trigger.add': { approvalRequiredSurfaces: ['cli'] } } }) });
     expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true });
     expect(artifactId).toEqual(expect.any(String));

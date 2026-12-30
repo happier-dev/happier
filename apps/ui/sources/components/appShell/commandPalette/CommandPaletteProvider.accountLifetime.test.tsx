@@ -2,11 +2,13 @@ import { act } from 'react-test-renderer';
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeResponseSchema, DaemonProjectionSectionBodyResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeResponseSchema, DaemonProjectionSectionBodyResponseSchema, PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { manifest as e2bManifest, MACHINE_PROVISIONER } from '@happier-dev/plugins-machine-e2b';
 
-import { createHydratedPlainMachineFixture, createSessionFixture, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createHydratedPlainMachineFixture, createSessionFixture, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { storage } from '@/sync/domains/state/storage';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -17,6 +19,11 @@ import type { PluginUiActionProjection } from '@/sync/domains/plugins/ui/project
 const machineRpc = vi.hoisted(() => vi.fn());
 // Only the machine transport leaves this deterministic palette/Action owner.
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: machineRpc }));
+
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock().module;
+});
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -169,11 +176,26 @@ it('localizes an Account release Action in Home Search and retires its removed f
         dangerLevel: 'safe', available: true,
         inputHints: { fields: [{ path: 'message', title: 'Message', widget: 'text', required: true }] },
     } satisfies PluginUiActionProjection;
+    const e2bOptions = e2bManifest.contributes.actions?.find(action => action.id === MACHINE_PROVISIONER.actions.options);
+    if (!e2bOptions) throw new Error('Expected the E2B options Action in the manifest');
+    const e2bCustody = { ...sourceCustody, pluginId: e2bManifest.id };
+    const e2bOrigin = { ...hostAccountOrigin, custodyId: 'machine-e2b-release', sourceCustody: e2bCustody };
+    const e2bAction = {
+        ...PluginProjectedActionV2Schema.parse({
+            id: e2bOptions.id, pluginId: e2bManifest.id, occurrenceId: e2bOrigin.custodyId,
+            title: e2bOptions.title, scopes: e2bOptions.scopes, surfaces: e2bOptions.surfaces,
+            placementBindings: e2bOptions.placementBindings, execution: e2bOptions.execution,
+            dangerLevel: e2bOptions.dangerLevel, available: true,
+        }),
+        hostAccountOrigin: e2bOrigin,
+    } satisfies PluginUiActionProjection;
     const declaration = normalizePluginUiProjection({ v: 2, generation: 1,
-        installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Account Search', enabled: true, version: '1.0.0',
+        installedPackagesById: { [e2bManifest.id]: { id: e2bManifest.id, displayName: 'E2B Machines',
+            enabled: true, version: e2bManifest.version, source: { kind: 'archive', locator: 'machine-e2b.tgz' },
+            occurrenceId: e2bOrigin.custodyId, sourceCustody: e2bCustody }, [pluginId]: { id: pluginId, displayName: 'Account Search', enabled: true, version: '1.0.0',
             source: { kind: 'archive', locator: 'account-search.tgz' }, occurrenceId: hostAccountOrigin.custodyId, sourceCustody } },
         agentsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [], familiesById: {},
-        actionsById: { [`${pluginId}/echo`]: action },
+        actionsById: { [`${pluginId}/echo`]: action, [`${e2bManifest.id}/${e2bOptions.id}`]: e2bAction },
     });
     let projection = { ...declaration, translationsByPluginId: { [pluginId]: {
         id: 'echo-translations', pluginId, contributionKind: 'translations' as const, locales: ['de'],
@@ -238,15 +260,18 @@ it('keeps an Action opened from Home Search current after the palette is dismiss
     const pluginId = 'qa.account-dismissed';
     const sourceCustody = { kind: 'account_release' as const, pluginId, version: '1.0.0', archiveDigestSha256: `sha256:${'b'.repeat(64)}` };
     const hostAccountOrigin = { serverId, accountId: lifetime.scope.accountId, custodyId: 'account-dismissed-release', sourceCustody };
+    const actionProjection = {
+        id: 'echo', pluginId, occurrenceId: hostAccountOrigin.custodyId,
+        hostAccountOrigin, title: 'Account Dismissed Echo', scopes: ['global'], surfaces: ['ui'], placementBindings: ['commandPalette'],
+        execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'echo' }, invokingUi: true },
+        dangerLevel: 'safe', available: true,
+        inputHints: { fields: [{ path: 'message', title: 'Message', widget: 'text', required: true }] },
+    } satisfies PluginUiActionProjection;
     const projection = normalizePluginUiProjection({ v: 2, generation: 1,
         installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Account Dismissed', enabled: true, version: '1.0.0',
             source: { kind: 'archive', locator: 'account-dismissed.tgz' }, occurrenceId: hostAccountOrigin.custodyId, sourceCustody } },
         agentsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [], familiesById: {},
-        actionsById: { [`${pluginId}/echo`]: { id: 'echo', pluginId, occurrenceId: hostAccountOrigin.custodyId,
-            hostAccountOrigin, title: 'Account Dismissed Echo', scopes: ['global'], surfaces: ['ui'], placementBindings: ['commandPalette'],
-            execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'echo' }, invokingUi: true },
-            dangerLevel: 'safe', available: true,
-            inputHints: { fields: [{ path: 'message', title: 'Message', widget: 'text', required: true }] } } satisfies PluginUiActionProjection },
+        actionsById: { [`${pluginId}/echo`]: actionProjection },
     });
     let paletteShown = true;
     function Wrapper({ children }: React.PropsWithChildren) {
@@ -281,9 +306,13 @@ afterEach(async () => {
     await homes.reset();
 });
 
-it('keeps a routed Session Action form on its Home through focused Account rotation, then retires it with its own credentials', async () => {
+it('keeps a routed Session Action form through Search dismissal and focused Account rotation, then retires it with its own credentials', async () => {
+    const { Modal } = await import('@/modal');
+    const { openPluginContributedAction } = await import('@/components/plugins/actions/openPluginContributedAction');
+    const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
     const focusedHome = await homes.addHome({ name: 'Focused A', serverUrl: 'https://palette-focused.test', accountId: 'account-a' });
-    const routedHome = await homes.addHome({ name: 'Session B', serverUrl: 'https://palette-routed.test', accountId: 'account-b', active: false });
+    const routedHome = await homes.addHome({ name: 'Session B', serverUrl: 'https://palette-routed.test',
+        serverIdentityId: 'srv_palette_routed', accountId: 'account-b', active: false, currentAccount: true });
     storage.setState({ profileScope: { serverId: focusedHome, accountId: 'account-a' } });
     publishAppliedActiveServerSnapshot({ serverId: focusedHome, serverUrl: 'https://palette-focused.test', generation: 1 });
     const focusedLifetime = captureActiveServerAccountScopeLifetime();
@@ -301,12 +330,19 @@ it('keeps a routed Session Action form on its Home through focused Account rotat
             actionsById: { 'acme.palette/review': { id: 'review', pluginId: 'acme.palette', occurrenceId: 'review-b',
                 title: 'Review B', scopes: ['session'], surfaces: ['ui'], placementBindings: ['commandPalette'],
                 dangerLevel: 'safe', execution: { target: 'daemon' }, available: true,
-                inputHints: { title: 'Review B', submitLabel: 'Review', fields: [{ path: 'reason', title: 'Reason', widget: 'textarea', required: true }] } } },
+                inputHints: { title: 'Review B', submitLabel: 'Review', fields: [
+                    { path: 'reason', title: 'Reason', widget: 'textarea', required: true },
+                    { path: 'credentialRef', title: 'Account', widget: 'select', connectedAccountOptions: true },
+                ] } } },
         } });
     const demandedSections = ['actionsById', 'familiesById.pluginUi', 'familiesById.inputTypes', 'resourcesById'];
     const sectionReads: string[] = [];
     let manifests = 0;
+    const optionsMethod = RPC_METHODS.DAEMON_PLUGIN_ACTION_FORM_CONNECTED_ACCOUNT_OPTIONS_RESOLVE;
+    const availableOptions = { ok: true, options: [] };
+    let optionsReply: Promise<unknown> = Promise.resolve(availableOptions);
     machineRpc.mockImplementation(async request => {
+        if (request.method === optionsMethod) return await optionsReply;
         if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
             const snapshot = buildDeferredDaemonProjectionSections({ ...projection,
                 projectionDigest: createHash('sha256').update(JSON.stringify(projection)).digest('hex') });
@@ -324,11 +360,15 @@ it('keeps a routed Session Action form on its Home through focused Account rotat
         }
         throw new Error(`Unexpected palette machine method: ${request.method}`);
     });
-    const rendered = await renderHook(({ presented }) => useCommandPalettePluginActionPresentation(session.id, presented, presented),
-        { initialProps: { presented: false } });
+    const rendered = await renderHook<
+        ReturnType<typeof useCommandPalettePluginActionPresentation>,
+        { presented: boolean; shortcutBound?: boolean }
+    >(({ presented, shortcutBound = false }) =>
+        useCommandPalettePluginActionPresentation(session.id, presented, presented || shortcutBound),
+    { initialProps: { presented: false } });
     await flushHookEffects();
-    expect(machineRpc).not.toHaveBeenCalled();
-    await rendered.rerender({ presented: true });
+    expect(machineRpc).toHaveBeenCalledTimes(0);
+    await rendered.rerender({ presented: false, shortcutBound: true });
     await vi.waitFor(() => expect(rendered.getCurrent()?.controller.list({ placement: 'commandPalette', scope: 'session' })).toHaveLength(1));
     expect([...sectionReads].sort()).toEqual(['base', 'installedPackagesById', 'actionsById', 'resourcesById'].sort());
     expect(manifests).toBe(1);
@@ -403,7 +443,84 @@ it('keeps a routed Session Action form on its Home through focused Account rotat
         } } },
     }));
     expect(form.isRetired()).toBe(true);
+
+    const executeAtHome = vi.fn(async (_input: unknown, _context: unknown) => ({ reviewed: true }));
+    await answerExternalActionAccountForHome(homes, routedHome, {
+        machineId: machine.id, sessionId: session.id, tokenEpoch: 0,
+        actionId: 'action.invoke', execute: executeAtHome,
+    });
+
+    await rendered.rerender({ presented: true });
+    const openWhileDismissing = async (reply: unknown) => {
+        await rendered.rerender({ presented: true });
+        await vi.waitFor(() => expect(rendered.getCurrent()?.descriptors).toHaveLength(1));
+        const current = rendered.getCurrent()!;
+        const options = createDeferred<unknown>();
+        optionsReply = options.promise;
+        const dismiss = vi.fn();
+        machineRpc.mockClear();
+        const opening = openPluginContributedAction({
+            controller: current.controller, action: current.descriptors![0]!, signal: current.signal, dismiss,
+        });
+        expect(dismiss).toHaveBeenCalledOnce();
+        await vi.waitFor(() => expect(machineRpc).toHaveBeenCalledWith(expect.objectContaining({
+            method: optionsMethod, machineId: machine.id, serverId: routedHome,
+        })));
+        await rendered.rerender({ presented: false });
+        await flushHookEffects();
+        options.resolve(reply);
+        const result = await opening;
+        optionsReply = Promise.resolve(availableOptions);
+        return { result, signal: current.signal };
+    };
+    const expectReleased = async (signal: AbortSignal) => {
+        await flushHookEffects();
+        expect(signal.aborted).toBe(true);
+        expect(rendered.getCurrent()).toBeUndefined();
+        machineRpc.mockClear();
+        await act(async () => publishMachineContributionRegistryProjectionInvalidation({ machineId: machine.id, serverId: routedHome }, 'authority'));
+        await flushHookEffects();
+        expect(machineRpc).not.toHaveBeenCalled();
+    };
+
+    const submitting = await openWhileDismissing(availableOptions);
+    expect(submitting.result.kind).toBe('form');
+    if (submitting.result.kind !== 'form') throw new Error('Form must appear after Search closes during preparation');
+    expect(Modal.show).toHaveBeenLastCalledWith(expect.objectContaining({
+        props: expect.objectContaining({ form: submitting.result.form }),
+    }));
+    expect(submitting.result.form.pickerContext).toMatchObject({ serverId: routedHome, machineId: machine.id, sessionId: session.id });
+    submitting.result.form.replaceInput({ reason: 'Submit for B' });
+    await expect(submitting.result.form.submit()).resolves.toMatchObject({ kind: 'settled', outcome: { ok: true } });
+    expect(executeAtHome).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ input: { reason: 'Submit for B' } }),
+        expect.objectContaining({ target: { kind: 'machine', machineId: machine.id },
+            invocation: expect.objectContaining({ defaultSessionId: session.id }) }));
+    // The form modal retires its owner when a successful submit closes it.
+    await act(async () => { submitting.result.kind === 'form' && submitting.result.form.retire(); });
+    await expectReleased(submitting.signal);
+
+    const cancelling = await openWhileDismissing(availableOptions);
+    if (cancelling.result.kind !== 'form') throw new Error('Form must reopen after Search closes');
+    expect(cancelling.result.form.pickerContext).toMatchObject({ sessionId: session.id });
+    const modal = vi.mocked(Modal.show).mock.lastCall?.[0];
+    await act(async () => { modal?.onRequestClose?.(); });
+    expect(cancelling.result.form.isRetired()).toBe(true);
+    expect(Modal.hide).toHaveBeenCalledWith('modal-id');
+    expect(executeAtHome).toHaveBeenCalledTimes(1);
+    await expectReleased(cancelling.signal);
+
+    const failing = await openWhileDismissing({ ok: false, code: 'plugin_occurrence_stale' });
+    expect(failing.result).toEqual({ kind: 'stale', reason: 'action_retired' });
+    await expectReleased(failing.signal);
+
+    // A configured shortcut still uses the Session catalog with Search closed.
+    await rendered.rerender({ presented: true });
+    await vi.waitFor(() => expect(rendered.getCurrent()?.descriptors).toHaveLength(1));
+    await rendered.rerender({ presented: false, shortcutBound: true });
+    await vi.waitFor(() => expect(rendered.getCurrent()?.controller.list({ placement: 'commandPalette', scope: 'session' })).toHaveLength(1));
+    const shortcutSignal = rendered.getCurrent()!.signal;
     form = await openCurrent();
+    await rendered.rerender({ presented: false });
 
     // Focus observation retirement is part of A's rotation, not B's credential lifetime.
     await act(async () => {
@@ -415,11 +532,11 @@ it('keeps a routed Session Action form on its Home through focused Account rotat
     await flushHookEffects();
     expect(form.isRetired()).toBe(false);
     expect(form.getInput()).toEqual({ reason: 'Private draft for B' });
-    expect(presentation.signal.aborted).toBe(false);
+    expect(shortcutSignal.aborted).toBe(false);
 
     await act(async () => { await homes.switchAccount(routedHome, 'account-b-next'); });
     await flushHookEffects();
     expect(form.isRetired()).toBe(true);
     expect(form.getInput()).toEqual({});
-    expect(presentation.signal.aborted).toBe(true);
+    expect(shortcutSignal.aborted).toBe(true);
 });

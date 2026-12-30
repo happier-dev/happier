@@ -182,17 +182,20 @@ it('protects a captured generation reowned during the final native identity read
         pid: 5101, start: { startTimeMs: 1100 }, live: true, ownerCreatedAtMs: 0 };
     const rows = new Map([[process.pid, { parent: 1, ticks: 10 }],
         [5101, { parent: 1, ticks: 110 }], [5102, { parent: 1, ticks: 120 }]]);
-    let rootReads = 0;
+    let inventoriedRoot = false;
     let reowned = false;
     const censusDependencies: ProcessCensusDependencies = { platform: 'linux', selfPid: process.pid, linuxBoundary: {
-        async readdir() { return [...rows.keys()].map(String); }, async readlink() { return '/fixture'; },
+        async readdir() { inventoriedRoot = false; return [...rows.keys()].map(String); }, async readlink() { return '/fixture'; },
         async readFile(path) {
             const pid = Number(path.split('/')[2]);
             const row = rows.get(pid);
             if (!row) throw Object.assign(new Error('absent'), { code: 'ENOENT' });
             if (path.endsWith('/status')) return 'Uid:\t1000\n';
             if (path.endsWith('/stat')) {
-                if (pid === root.pid && rootReads === 3) reowned = true;
+                if (pid === root.pid) {
+                    if (inventoriedRoot) reowned = true;
+                    inventoriedRoot = true;
+                }
                 return pid + ' (fixture) ' + ['S', String(row.parent), '5000', '1', '0', '0',
                     ...Array(13).fill('0'), String(row.ticks), '0', '0'].join(' ');
             }
@@ -200,7 +203,7 @@ it('protects a captured generation reowned during the final native identity read
         },
     } };
     const runtime = createProcessOwnershipRuntime({ platform: 'linux', daemonScopeKey: '123456789abc', censusDependencies,
-        listRoots: () => { rootReads++; return reowned ? [root] : []; } });
+        listRoots: () => reowned ? [root] : [] });
     const signals: number[] = [];
     const remainder = createEndOwnerRemainder({ platform: 'linux', processOwnershipRuntime: runtime,
         daemonScopeKey: '123456789abc', firstPass: () => {}, systemBoundary: { platform: 'linux', censusDependencies,
@@ -677,6 +680,41 @@ it.each(['alias_fences', 'retry_captured'] as const)('completes the native fence
     expect(result.status).toBe('complete');
     expect(result.outcomes).toContainEqual(expect.objectContaining({ pid: scenario === 'alias_fences' ? 4102 : 4101, outcome: 'ended' }));
     expect([...rows.keys()]).toEqual([process.pid]);
+});
+
+it('shares full inventories across a captured tree and ends descendants first', async () => {
+    const owner = { kind: 'session', sessionId: 'exiting-session' } as const;
+    const scope = '123456789abc';
+    async function endCapturedTree(pids: readonly number[]) {
+        const rows = new Map([[process.pid, 10], ...pids.map(pid => [pid, pid] as const)]);
+        const captured = pids.map(pid => ({ owner, pid, start: { startTimeMs: pid * 10 }, live: true, ownerCreatedAtMs: 0 }));
+        let fullReads = 0;
+        const censusDependencies: ProcessCensusDependencies = { platform: 'linux', selfPid: process.pid, linuxBoundary: {
+            async readdir() { fullReads++; return [...rows.keys()].map(String); },
+            async readlink() { return '/fixture'; },
+            async readFile(path) {
+                const pid = Number(path.split('/')[2]);
+                const ticks = rows.get(pid);
+                if (ticks === undefined) throw Object.assign(new Error('absent'), { code: 'ENOENT' });
+                if (path.endsWith('/status')) return 'Uid:\t1000\n';
+                if (!path.endsWith('/stat')) return '';
+                const parent = pid !== pids[0] && pids.includes(pid) ? pids[0] : 1;
+                return `${pid} (fixture) ${['S', String(parent), '5000', '1', '0', '0', ...Array(13).fill('0'), String(ticks), '0', '0'].join(' ')}`;
+            },
+        } };
+        const runtime = createProcessOwnershipRuntime({ platform: 'linux', daemonScopeKey: scope, censusDependencies, listRoots: () => [] });
+        const signals: number[] = [];
+        const remainder = createEndOwnerRemainder({ platform: 'linux', daemonScopeKey: scope, processOwnershipRuntime: runtime,
+            firstPass: () => {}, systemBoundary: { platform: 'linux', censusDependencies,
+                kill(pid) { signals.push(pid); rows.delete(pid); return true; } } });
+        const result = await remainder.end(owner, { scope: 'subtree', roots: captured, ownership: [] });
+        return { result, signals, fullReads };
+    }
+    const single = await endCapturedTree([4100]);
+    const several = await endCapturedTree([4100, 4101, 4102]);
+    expect(several.result.status).toBe('complete');
+    expect(several.signals).toEqual([4102, 4101, 4100]);
+    expect(several.fullReads).toBe(single.fullReads);
 });
 
 it.each(['resumed_during_cleanup', 'unrelated_process_ended'] as const)('ends a departed fenced runner as complete with %s', async scenario => {

@@ -98,6 +98,38 @@ it('refreshes new appearances at the same decision revision for every mounted re
     } finally { releases.forEach(release => release()); }
 });
 
+it('keeps the latest finding appearances in both windows after a stale reload', async () => {
+    const scope = { serverId: 'stale-appearance-home', accountId: 'reader' };
+    const firstWindow = { scope, reviewId: 'stale-appearance-review', sessionId: 'sess_1' };
+    const secondWindow = { ...firstWindow, runId: 'run_1' };
+    const older = comment('author', { reviewId: firstWindow.reviewId,
+        appearances: [{ roundOrdinal: 1, runId: 'run_1', reviewerId: 'reviewer' }] });
+    const latest = { ...older, appearances: [...older.appearances!, { roundOrdinal: 2, runId: 'run_2', reviewerId: 'reviewer' }] };
+    for (const window of [firstWindow, secondWindow]) {
+        await loadReviewRunComments({ ...window, execute: async () => ({ items: [older], cursor: null }) });
+    }
+    let completeReload!: () => void;
+    const pending = new Promise<void>(resolve => { completeReload = resolve; });
+    const reload = loadReviewRunComments({ ...firstWindow, execute: async () => {
+        await pending;
+        return { items: [older], cursor: null };
+    } });
+    const release = observeReviewCommentChanges({ ...secondWindow, execute: async () => ({ comment: latest }),
+        readComments: () => readReviewRunComments(secondWindow).comments,
+        reload: async () => { throw new Error('unexpected broad reload'); } });
+    try {
+        publishHomeAccountChange(scope.serverId, [firstWindow.reviewId], { changeKinds: ['artifact'],
+            reviewCommentChanges: [{ reviewId: firstWindow.reviewId, commentId: older.id, serverRevision: older.serverRevision,
+                state: older.state, appearanceCount: latest.appearances.length }] });
+        await vi.waitFor(() => expect(readReviewRunComments(secondWindow).comments[0]?.appearances).toEqual(latest.appearances));
+        completeReload();
+        await reload;
+        for (const window of [firstWindow, secondWindow]) {
+            expect(readReviewRunComments(window).comments[0]?.appearances).toEqual(latest.appearances);
+        }
+    } finally { completeReload(); release(); }
+});
+
 it('reads the later appearance when its push arrives during an earlier targeted response', async () => {
     const scope = { serverId: 'appearance-burst-home', accountId: 'reader' };
     const target = { scope, reviewId: 'appearance-burst-review' };

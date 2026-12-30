@@ -1,8 +1,13 @@
+import { cp, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
+
+import { packLocalPlugin } from '@/plugins/packaging/pack';
 
 import { runPackedPluginTest } from './packedTest';
 
@@ -54,7 +59,7 @@ type PackedCliResult = Readonly<{
   }>;
 }>;
 
-async function runPackedTargetedCliTest(prerequisiteArgs: readonly string[]): Promise<PackedCliResult> {
+async function runPackedTargetedCliTest(prerequisiteArgs: readonly string[], target = targetFixtureRoot): Promise<PackedCliResult> {
   const { handlePluginsCommand } = await import('@/cli/commands/plugins');
   const output = captureConsoleJsonOutput();
   const previousExitCode = process.exitCode;
@@ -62,13 +67,14 @@ async function runPackedTargetedCliTest(prerequisiteArgs: readonly string[]): Pr
   try {
     await handlePluginsCommand([
       'test',
-      targetFixtureRoot,
+      target,
       '--packed',
       ...prerequisiteArgs,
       '--json',
     ]);
-    expect(process.exitCode).toBe(0);
-    return output.json<PackedCliResult>();
+    const result = output.json<PackedCliResult>();
+    expect(process.exitCode, JSON.stringify(result)).toBe(0);
+    return result;
   } finally {
     output.restore();
     process.exitCode = previousExitCode;
@@ -115,6 +121,28 @@ describe('packed public targeted-contribution conformance', () => {
   it('exercises the packed target and contributor through the CLI', async () => {
     expectPackedTargetedCliResult(await runPackedTargetedCliTest([`--with-plugin=${contributorFixtureRoot}`]));
   }, 180_000);
+
+  it('installs a packed companion and its sidecar from the invoking directory', async () => {
+    const parent = await mkdtemp(join(tmpdir(), 'happier-packed-companion-'));
+    const cwd = process.cwd();
+    try {
+      await cp(targetFixtureRoot, join(parent, 'target'), { recursive: true });
+      const archive = 'companion.happier-plugin.tgz';
+      const packed = await packLocalPlugin({
+        locator: contributorFixtureRoot,
+        outPath: join(parent, archive),
+      });
+      if (!packed.ok) throw new Error(JSON.stringify(packed.diagnostics));
+
+      process.chdir(parent);
+      for (const locator of [packed.archivePath, `./${archive}`]) {
+        expectPackedTargetedCliResult(await runPackedTargetedCliTest(['--with-plugin', locator], './target'));
+      }
+    } finally {
+      process.chdir(cwd);
+      await rm(parent, { recursive: true, force: true });
+    }
+  }, 360_000);
 
   it('reports only contributors admitted at the target-owned point, not every installed prerequisite', async () => {
     const result = await runPackedPluginTest({

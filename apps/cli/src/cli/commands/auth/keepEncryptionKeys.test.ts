@@ -24,13 +24,24 @@ const { handleAuthCommand } = await import('../auth');
 const envKeys = ['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'HAPPIER_ACTIVE_SERVER_ID'] as const;
 const env = createEnvKeyScope(envKeys);
 const bearer = `e30.${Buffer.from(JSON.stringify({ sub: 'alice' })).toString('base64url')}.sig`;
+const signInUntil = (exp: number) => `e30.${Buffer.from(JSON.stringify({ sub: 'alice', sid: 'sign-in', exp })).toString('base64url')}.sig`;
+const expired = signInUntil(1);
+const renewed = signInUntil(Math.floor(Date.now() / 1000) + 86_400);
 const secret = new Uint8Array(32).fill(8);
 const HOME_ID = 'srv_keep_keys';
 afterEach(() => { env.restore(); reloadConfiguration(); answers.next = []; answers.asked = 0; });
 
-async function withHome(mode: 'plain' | 'e2ee', run: (output: ReturnType<typeof captureConsoleText>) => Promise<void>, encryptionOffStatement?: string): Promise<void> {
+async function withHome(mode: 'plain' | 'e2ee', run: (output: ReturnType<typeof captureConsoleText>) => Promise<void>, encryptionOffStatement?: string, saved: Parameters<typeof writeCredentialsLegacy>[0] = { token: bearer, secret }): Promise<void> {
   const server: Server = createServer((request, response) => {
     response.setHeader('content-type', 'application/json');
+    if (request.url === '/v1/auth/refresh-credential') {
+      response.end(JSON.stringify({ token: renewed, refreshCredential: 'hpr1.sign-in.next' }));
+      return;
+    }
+    if (request.headers.authorization === `Bearer ${expired}`) {
+      response.writeHead(401).end(JSON.stringify({ error: 'invalid_token' }));
+      return;
+    }
     if (request.url === '/v1/account/encryption/currentness') {
       response.end(JSON.stringify({ mode, version: 2, settingsVersion: 2, updatedAt: 2, signingKeyFingerprint: null,
         contentKeyFingerprint: mode === 'plain' ? null : 'content',
@@ -49,7 +60,7 @@ async function withHome(mode: 'plain' | 'e2ee', run: (output: ReturnType<typeof 
     await withTempDir('happier-keep-keys-', async home => {
       env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_SERVER_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}` });
       reloadConfiguration();
-      await writeCredentialsLegacy({ token: bearer, secret });
+      await writeCredentialsLegacy(saved);
       const output = captureConsoleText();
       try { await run(output); } finally { output.restore(); }
     });
@@ -68,6 +79,15 @@ describe('happier auth keep-encryption-keys', () => {
         .toMatchObject({ token: bearer, encryption: { type: 'legacy', secret }, accountE2eeCustody: 'historical' });
       expect(answers.asked).toBe(2);
     });
+  });
+
+  it('renews a sign-in that ran out and keeps its keys', async () => {
+    await withHome('plain', async () => {
+      answers.next = ['y'];
+      await handleAuthCommand(['keep-encryption-keys']);
+      expect(await readStoredCredentialCustodyForServerId(configuration.activeServerId))
+        .toMatchObject({ token: renewed, encryption: { type: 'legacy', secret }, accountE2eeCustody: 'historical' });
+    }, undefined, { token: expired, refreshCredential: 'hpr1.sign-in.first', secret });
   });
 
   it('says the keys were kept when the Home shows that the person turned encryption off', async () => {

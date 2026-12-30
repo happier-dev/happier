@@ -176,7 +176,7 @@ describe('WorkBoard Account Artifact save queue', () => {
         const instance = { v: 1, id: 'lost-ack', definition: { kind: 'builtin', id: 'changes' }, bindings: {} } as const;
         const ref = { surface: { serverId: 'home-a', accountId: 'owner', owner: { kind: 'workBoard', boardId: 'b1' } }, instanceId: instance.id } as const;
         expect(await store.queue.dispatch({ kind: 'widget_add', boardId: 'b1', ref, instance })).toMatchObject({ status: 'applied' });
-        expect(store.queue.getState()).toEqual({ pending: [], failure: null });
+        expect(store.queue.getState()).toEqual({ pending: [], failures: [] });
         expect(store.getBoard('b1')?.widgets?.map(item => item.instance.id)).toEqual(['lost-ack']);
         expect(b.rows.get('b1')?.revision.bodyVersion).toBe(2);
     });
@@ -204,7 +204,7 @@ describe('WorkBoard Account Artifact save queue', () => {
         readUnavailable = false;
         if (lateCommit === 'before_retry') await b.transport.update(original!);
         expect(await store.queue.retry()).toMatchObject({ status: 'applied' });
-        expect(store.queue.getState()).toEqual({ pending: [], failure: null });
+        expect(store.queue.getState()).toEqual({ pending: [], failures: [] });
         expect(store.getBoard('b1')?.widgets?.map(item => item.instance.id)).toEqual(['late-copy']);
         expect(b.rows.get('b1')?.revision.bodyVersion).toBe(2);
     });
@@ -259,7 +259,7 @@ describe('WorkBoard Account Artifact save queue', () => {
         try {
             expect(await b.store.queue.dispatch({ kind: 'widget_add', boardId: 'b1', ref: { surface, instanceId: instance.id }, instance })).toMatchObject({ status: 'applied' });
             expect(observed).toContain(1);
-            expect(b.store.queue.getState().failure).toBeNull();
+            expect(b.store.queue.getState().failures.at(-1)).toBeUndefined();
         } finally { release(); }
     });
     it('projects configured widgets, rolls back a failed input edit, retries and reloads without losing work', async () => {
@@ -300,7 +300,7 @@ describe('WorkBoard Account Artifact save queue', () => {
         const saving = b.store.queue.dispatch({ kind: 'update', boardId: 'b1', patch: { name: 'After navigation' } });
         releaseView(); releaseTransport(); await saving;
         expect(b.acknowledged().boards[0]!.name).toBe('After navigation');
-        expect(b.store.queue.getState()).toEqual({ pending: [], failure: null });
+        expect(b.store.queue.getState()).toEqual({ pending: [], failures: [] });
     });
 
     it('exposes an unavailable refresh with Retry while retaining the acknowledged record', async () => {
@@ -505,7 +505,7 @@ describe('WorkBoard Account Artifact save queue', () => {
         await b.store.queue.dispatch({ kind: 'update', boardId: 'b1', patch: { name: 'Before deletion' } });
         await b.store.queue.dispatch({ kind: 'delete', boardId: 'b1' });
         await b.store.queue.dispatch({ kind: 'create', board: { id: 'b1', name: 'Recreated' } });
-        expect(b.store.queue.getState().failure).toBeNull();
+        expect(b.store.queue.getState().failures.at(-1)).toBeUndefined();
         expect(b.store.getBoards().boards[0]?.name).toBe('Recreated');
     });
 
@@ -578,14 +578,14 @@ describe('WorkBoard Account Artifact save queue', () => {
         const saving = b.store.queue.dispatch({ kind: 'set_positions', boardId: 'b1', positionsByItemRef: { [key]: { x: 48, y: 96 } } });
         expect(projectDisplayedWorkBoards(b.store.getBoards(), b.store.queue.getState().pending).boards[0]!.positionsByItemRef).toEqual({ [key]: { x: 48, y: 96 } });
         release(); await saving;
-        expect(b.store.queue.getState()).toEqual({ pending: [], failure: null });
+        expect(b.store.queue.getState()).toEqual({ pending: [], failures: [] });
         expect(b.store.getBoards().boards[0]!.positionsByItemRef).toEqual({ [key]: { x: 48, y: 96 } });
     });
 
     it('saves membership larger than Account settings bounds without dropping valid items', async () => {
         const b = boundary();
         await b.store.queue.dispatch({ kind: 'add_items', boardId: 'b1', refs: Array.from({ length: 300 }, (_, i) => session(`extra-${i}`)) });
-        expect(b.store.queue.getState().failure).toBeNull();
+        expect(b.store.queue.getState().failures.at(-1)).toBeUndefined();
         expect(b.acknowledged().boards[0]!.source.picked).toHaveLength(301);
     });
 
@@ -593,11 +593,87 @@ describe('WorkBoard Account Artifact save queue', () => {
         const b = boundary();
         await readBoards(b.store); b.offline(true);
         await b.store.queue.dispatch({ kind: 'update', boardId: 'b1', patch: { mode: 'by_status' } });
-        expect(b.store.queue.getState().failure?.reason).toBe('unavailable');
+        expect(b.store.queue.getState().failures.at(-1)?.reason).toBe('unavailable');
         expect(b.store.getBoards().boards[0]!.mode).toBe('canvas');
         b.offline(false); await b.store.queue.retry();
-        expect(b.store.queue.getState().failure).toBeNull();
+        expect(b.store.queue.getState().failures.at(-1)).toBeUndefined();
         expect(b.store.getBoards().boards[0]!.mode).toBe('by_status');
+    });
+
+    it('replays both the offline move and rename on one Retry', async () => {
+        const b = boundary();
+        await readBoards(b.store);
+        b.offline(true);
+        const key = buildWorkBoardItemKeyV1(session('s1'));
+        const point = { x: 48, y: 96 };
+        await b.store.queue.dispatch({ kind: 'set_positions', boardId: 'b1', positionsByItemRef: { [key]: point } });
+        await b.store.queue.dispatch({ kind: 'update', boardId: 'b1', patch: { name: 'Renamed' } });
+        b.offline(false);
+        await b.store.queue.retry();
+        expect(b.acknowledged().boards[0]).toMatchObject({ name: 'Renamed', positionsByItemRef: { [key]: point } });
+        expect(b.store.queue.getState().failures.at(-1)).toBeUndefined();
+    });
+
+    it('does not replay a failed rename after a newer name was saved', async () => {
+        const b = boundary();
+        await readBoards(b.store);
+        b.offline(true);
+        const key = buildWorkBoardItemKeyV1(session('s1'));
+        const point = { x: 48, y: 96 };
+        await b.store.queue.dispatch({ kind: 'set_positions', boardId: 'b1', positionsByItemRef: { [key]: point } });
+        await b.store.queue.dispatch({ kind: 'update', boardId: 'b1', patch: { name: 'Offline name' } });
+        b.offline(false);
+        await b.store.queue.dispatch({ kind: 'update', boardId: 'b1', patch: { name: 'Latest name' } });
+        await b.store.queue.retry();
+        expect(b.acknowledged().boards[0]).toMatchObject({ name: 'Latest name', positionsByItemRef: { [key]: point } });
+    });
+
+    it('retries the newest of two offline renames', async () => {
+        const b = boundary();
+        await readBoards(b.store);
+        b.offline(true);
+        await b.store.queue.dispatch({ kind: 'update', boardId: 'b1', patch: { name: 'A' } });
+        await b.store.queue.dispatch({ kind: 'update', boardId: 'b1', patch: { name: 'B' } });
+        b.offline(false);
+
+        await b.store.queue.retry();
+
+        expect(b.acknowledged().boards[0]?.name).toBe('B');
+        expect(b.store.queue.getState().failures).toEqual([]);
+    });
+
+    it('keeps a newer saved card move when retrying an offline move', async () => {
+        const b = boundary();
+        await readBoards(b.store);
+        const key = buildWorkBoardItemKeyV1(session('s1'));
+        b.offline(true);
+        await b.store.queue.dispatch({ kind: 'set_positions', boardId: 'b1', positionsByItemRef: { [key]: { x: 48, y: 96 } } });
+        b.offline(false);
+        const latest = { x: 96, y: 144 };
+        await b.store.queue.dispatch({ kind: 'set_positions', boardId: 'b1', positionsByItemRef: { [key]: latest } });
+
+        await b.store.queue.retry();
+
+        expect(b.acknowledged().boards[0]?.positionsByItemRef[key]).toEqual(latest);
+        expect(b.store.queue.getState().failures).toEqual([]);
+    });
+
+    it.each([false, true])('keeps a distinct offline setting and the newest overlapping name after retry (fails again=%s)', async failsAgain => {
+        const b = boundary();
+        await readBoards(b.store);
+        b.offline(true);
+        await b.store.queue.dispatch({ kind: 'update', boardId: 'b1', patch: { name: 'A', pinnedInSessions: true } });
+        await b.store.queue.dispatch({ kind: 'update', boardId: 'b1', patch: { name: 'B' } });
+        if (failsAgain) {
+            expect(await b.store.queue.retry()).toMatchObject({ status: 'unknown' });
+            expect(b.acknowledged().boards[0]?.name).toBe('Overview');
+        }
+        b.offline(false);
+
+        await b.store.queue.retry();
+
+        expect(b.acknowledged().boards[0]).toMatchObject({ name: 'B', pinnedInSessions: true });
+        expect(b.store.queue.getState().failures).toEqual([]);
     });
 
     it('does not commit queued intents after their scope retires, including Retry', async () => {
@@ -606,7 +682,7 @@ describe('WorkBoard Account Artifact save queue', () => {
         const saving = b.store.queue.dispatch({ kind: 'create', board: { id: 'new', name: 'New' } });
         await Promise.resolve(); b.retire(); release(); await saving;
         expect(b.acknowledged()).toEqual(base);
-        expect(b.store.queue.getState().failure?.reason).toBe('unavailable');
+        expect(b.store.queue.getState().failures.at(-1)?.reason).toBe('unavailable');
         await b.store.queue.retry();
         expect(b.acknowledged()).toEqual(base);
     });

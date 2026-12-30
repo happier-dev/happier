@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ProfileCompatibilitySummary } from '@/sync/domains/profiles/profileCompatibility';
-import { getProfileBackendSubtitle, getProfileFacts, getProfileSubtitle, type ProfileListStrings } from '@/components/profiles/profileListModel';
+import { AIBackendProfileSchema } from '@/sync/domains/profiles/profileCompatibility';
+import { buildProfilesListGroups, getProfileBackendSubtitle, getProfileFacts, getProfileSubtitle, type ProfileListStrings } from '@/components/profiles/profileListModel';
+import { DEFAULT_SESSION_PRESET_ID } from '@happier-dev/protocol/profiles/visibilityV1';
 import type { AgentId } from '@/agents/catalog/catalog';
 import { installProfilesCommonModuleMocks } from './profilesTestHelpers';
 
@@ -106,6 +108,37 @@ describe('profileListModel', () => {
             ],
             strings,
         })).toBe('Custom Backend');
+    });
+
+    it('lists Code and Presets compatible only with configured or installed targets while honoring explicit refusals', () => {
+        const bundledKey = 'agent:happier.agent.claude/claude';
+        const configuredKey = 'agent:happier.agent.custom-acp/custom-acp:definition:custom-backend';
+        const installedKey = 'agent:acme.agent/native';
+        const backendEntries = [
+            { backendTargetKey: bundledKey, builtInAgentId: 'claude', title: 'Claude' },
+            { backendTargetKey: configuredKey, title: 'Custom Backend' },
+            { backendTargetKey: installedKey, title: 'Installed Agent' },
+        ];
+        const make = (id: string, compatibilityByTargetKey: Record<string, boolean>) => AIBackendProfileSchema.parse({
+            id, name: id, environmentVariables: [], compatibility: { claude: true }, compatibilityByTargetKey,
+            isBuiltIn: false, createdAt: 1, updatedAt: 1, version: '1.0.0',
+        });
+        const configured = make('configured', { [bundledKey]: false, [configuredKey]: true, [installedKey]: false });
+        const installed = make('installed', { [bundledKey]: false, [configuredKey]: false });
+        const refused = make('refused', { [bundledKey]: false, [configuredKey]: false, [installedKey]: false });
+        const code = { ...make(DEFAULT_SESSION_PRESET_ID, {}), isBuiltIn: true, compatibility: {} };
+        const candidates = { enabledAgentIds: ['claude'], backendEntries };
+        const params = { ...candidates, customProfiles: [configured, installed, refused], builtInProfiles: [code], favoriteProfileIds: [] };
+        const groups = buildProfilesListGroups(params);
+        expect(groups.customProfiles.map((profile) => profile.id)).toEqual(['configured', 'installed']);
+        for (const backendEntry of backendEntries.slice(1)) {
+            const soleTarget = { ...params, enabledAgentIds: [], backendEntries: [backendEntry] };
+            expect(buildProfilesListGroups(soleTarget).builtInProfiles.map((profile) => profile.id)).toEqual([code.id]);
+            expect(getProfileBackendSubtitle({ profile: code, ...soleTarget, strings })).toBe(backendEntry.title);
+        }
+        expect(getProfileSubtitle({ profile: configured, ...candidates, strings })).toBe('Custom Backend');
+        expect(getProfileSubtitle({ profile: installed, ...candidates, strings })).toBe('Installed Agent');
+        expect(getProfileBackendSubtitle({ profile: refused, ...candidates, strings })).toBe('');
     });
 
     it('builds custom subtitle without backend', () => {

@@ -28,7 +28,7 @@ function ScopedEditor(props: Readonly<{scope:ServerAccountScope;sessionId:string
         shareStatement:session?.metadata?session.metadata.teamShareStatementV1??null:undefined});
     return <SessionAccessEditor {...controller} presentation={props.presentation} maxHeight={props.maxHeight} onRequestClose={props.onRequestClose}
         templateSource={session ? { session, serverId: props.scope.serverId } : undefined}
-        onOpenFullSurface={props.onOpenFullSurface} linkPath={buildScopedSessionRouteHref({sessionId:props.sessionId})} testID={props.testID}/>;
+        onOpenFullSurface={props.onOpenFullSurface} linkServerId={props.scope.serverId} linkPath={buildScopedSessionRouteHref({ sessionId: props.sessionId, serverId: props.scope.serverId })} testID={props.testID}/>;
 }
 
 const RECHECKING = Object.freeze({ kind: 'resolving' } as const);

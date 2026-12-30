@@ -8,6 +8,7 @@ import {
   createExternalSessionContentSearchControl,
   ExternalSessionContentSearchYield,
   searchExternalSessionContent,
+  type ExternalSessionContentSearchPageProgress,
 } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { projectOpenCodeExternalSessionMessageForContentSearch } from './messages.js';
 
@@ -134,7 +135,34 @@ type OpenCodeContentCursor = Readonly<{
   candidateLimit: number;
   offset: number;
   pendingSessionId?: string;
+  pageProgress?: ExternalSessionContentSearchPageProgress & { partial: boolean };
 }>;
+
+function readContentPageProgress(raw: unknown): OpenCodeContentCursor['pageProgress'] {
+  if (!isRecord(raw) || typeof raw.partial !== 'boolean' || typeof raw.complete !== 'boolean'
+    || typeof raw.itemCount !== 'number' || !Number.isSafeInteger(raw.itemCount) || raw.itemCount < 0
+    || (raw.cursor !== undefined && typeof raw.cursor !== 'string')) return undefined;
+  let match: ExternalSessionContentSearchPageProgress['match'] = null;
+  if (raw.match !== null) {
+    const saved = raw.match;
+    if (!isRecord(saved) || typeof saved.id !== 'string'
+      || typeof saved.distanceFromEnd !== 'number' || !Number.isSafeInteger(saved.distanceFromEnd)
+      || saved.distanceFromEnd < 1 || saved.distanceFromEnd > raw.itemCount
+      || (saved.cursor !== undefined && typeof saved.cursor !== 'string')) return undefined;
+    match = {
+      id: saved.id,
+      distanceFromEnd: saved.distanceFromEnd,
+      ...(typeof saved.cursor === 'string' ? { cursor: saved.cursor } : {}),
+    };
+  }
+  return {
+    partial: raw.partial,
+    complete: raw.complete,
+    itemCount: raw.itemCount,
+    ...(typeof raw.cursor === 'string' ? { cursor: raw.cursor } : {}),
+    match,
+  };
+}
 
 function decodeContentCursor(raw: string): OpenCodeContentCursor | null {
   try {
@@ -145,8 +173,11 @@ function decodeContentCursor(raw: string): OpenCodeContentCursor | null {
       || typeof value.candidateLimit !== 'number' || !Number.isSafeInteger(value.candidateLimit) || value.candidateLimit < 1
       || typeof value.offset !== 'number' || !Number.isSafeInteger(value.offset) || value.offset < 0
       || (value.pendingSessionId !== undefined && typeof value.pendingSessionId !== 'string')) return null;
+    const pageProgress = readContentPageProgress(value.pageProgress);
+    if (value.pageProgress !== undefined && (!pageProgress || !value.pendingSessionId)) return null;
     return { v: 1, kind: 'opencodeContentSearch', query: value.query, source: value.source, candidateCursor: value.candidateCursor,
-      candidateLimit: value.candidateLimit, offset: value.offset, ...(typeof value.pendingSessionId === 'string' ? { pendingSessionId: value.pendingSessionId } : {}) };
+      candidateLimit: value.candidateLimit, offset: value.offset, ...(typeof value.pendingSessionId === 'string' ? { pendingSessionId: value.pendingSessionId } : {}),
+      ...(pageProgress ? { pageProgress } : {}) };
   } catch { return null; }
 }
 
@@ -174,46 +205,37 @@ async function listOpenCodeContentCandidates(params: Parameters<typeof listOpenC
     env: params.env, managedEndpointRead: params.managedEndpointRead });
   const candidates: OpenCodeExternalSessionCandidate[] = [];
   let partial = false;
-  let yielded = false;
+  let pendingProgress = cursor?.pageProgress;
+  const messagePageLimit = Math.max(cursor?.candidateLimit ?? params.limit, OPENCODE_CONTENT_SEARCH_MESSAGE_LIMIT);
   try {
     for (; offset < listed.candidates.length; offset += 1) {
       if (candidates.length >= params.limit) break;
       const candidate = listed.candidates[offset]!;
+      const progress = pendingProgress ?? { complete: false, itemCount: 0, match: null, partial: false };
       try {
-        const searched = await searchExternalSessionContent({ query, control, async decode(matchText) {
-          const pages: { id: string; snippet?: string }[][] = [];
-          const messagePageLimit = Math.max(params.limit, OPENCODE_CONTENT_SEARCH_MESSAGE_LIMIT);
-          let before: string | undefined;
-          let partial = false;
-          while (true) {
-            control.checkWork();
-            const page = await client.sessionMessagesList({ sessionId: candidate.remoteSessionId, limit: messagePageLimit,
-              ...(before ? { before } : {}), signal: params.signal });
-            control.checkWork();
-            const records: { id: string; snippet?: string }[] = [];
-            for (const message of page.items) {
-              control.checkWork();
-              const projected = projectOpenCodeExternalSessionMessageForContentSearch(message, candidate.remoteSessionId);
-              partial ||= projected.disposition === 'unsupported';
-              for (const item of projected.items) {
-                const snippet = item.text ? matchText(item.text) : null;
-                records.push({ id: item.id, ...(snippet === null ? {} : { snippet }) });
-              }
+        control.checkWork();
+        const searched = await searchExternalSessionContent({ query, control, pageProgress: progress, async decode(matchText, before) {
+          const page = await client.sessionMessagesList({ sessionId: candidate.remoteSessionId, limit: messagePageLimit,
+            ...(before ? { before } : {}), signal: params.signal });
+          if (page.nextCursor && page.nextCursor === before) throw new Error('OpenCode message continuation did not advance.');
+          const records: { id: string; snippet?: string }[] = [];
+          for (const message of page.items) {
+            params.signal?.throwIfAborted();
+            const projected = projectOpenCodeExternalSessionMessageForContentSearch(message, candidate.remoteSessionId);
+            progress.partial ||= projected.disposition === 'unsupported';
+            for (const item of projected.items) {
+              const snippet = item.text ? matchText(item.text) : null;
+              records.push({ id: item.id, ...(snippet === null ? {} : { snippet }) });
             }
-            pages.push(records);
-            if (!page.nextCursor) break;
-            if (before === page.nextCursor) throw new Error('OpenCode message continuation did not advance.');
-            before = page.nextCursor;
           }
-          pages.reverse();
-          return { records: pages.flat(), partial };
+          return { records, partial: false, nextCursor: page.nextCursor };
         } });
-        partial ||= searched.partial;
+        partial ||= searched.partial || progress.partial;
         if (searched.match) candidates.push({ ...candidate, match: searched.match });
+        pendingProgress = undefined;
       } catch (error) {
         if (!(error instanceof ExternalSessionContentSearchYield)) throw error;
-        yielded = true;
-        partial = true;
+        pendingProgress = progress;
         break;
       }
     }
@@ -222,10 +244,11 @@ async function listOpenCodeContentCandidates(params: Parameters<typeof listOpenC
     const nextCursor = unfinished || candidateCursor !== null
       ? Buffer.from(JSON.stringify({ v: 1, kind: 'opencodeContentSearch', query, source: sourceIdentity,
         candidateCursor, candidateLimit: cursor?.candidateLimit ?? params.limit, offset: unfinished ? offset : 0,
-        ...(unfinished ? { pendingSessionId: listed.candidates[offset]?.remoteSessionId } : {}) } satisfies OpenCodeContentCursor), 'utf8').toString('base64url')
+        ...(unfinished ? { pendingSessionId: listed.candidates[offset]?.remoteSessionId } : {}),
+        ...(pendingProgress ? { pageProgress: pendingProgress } : {}) } satisfies OpenCodeContentCursor), 'utf8').toString('base64url')
       : null;
     return { candidates, nextCursor, scanned: listed.scanned, ...(nextCursor ? { searchIncomplete: true } : {}),
-      contentCoverage: partial || nextCursor !== null || yielded ? 'partial' as const : 'complete' as const };
+      contentCoverage: partial || nextCursor !== null ? 'partial' as const : 'complete' as const };
   } finally { await client.dispose().catch(() => {}); }
 }
 

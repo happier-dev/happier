@@ -16,17 +16,18 @@ function groupByCategory(
     /** When given, only the groups named here are titled; every other key still keeps its own section. */
     titles?: Readonly<Record<string, string>>,
 ): SelectableMenuCategory[] {
-    const grouped = items.reduce((acc, item) => {
+    const grouped = new Map<string, SelectableMenuItem[]>();
+    for (const item of items) {
         const category = item.category || '';
-        if (!acc[category]) acc[category] = [];
-        acc[category]!.push(item);
-        return acc;
-    }, {} as Record<string, SelectableMenuItem[]>);
+        const group = grouped.get(category);
+        if (group) group.push(item);
+        else grouped.set(category, [item]);
+    }
 
-    return Object.entries(grouped).map(([title, groupedItems]) => ({
+    return Array.from(grouped, ([title, groupedItems]) => ({
         // The title is the grouping key above, so it is also the section's identity: no two sections can share a React key.
         id: title || '__uncategorized__',
-        title: titles ? titles[title] ?? '' : title,
+        title: titles ? (Object.hasOwn(titles, title) ? titles[title] ?? '' : '') : title,
         items: groupedItems,
     }));
 }
@@ -39,6 +40,7 @@ export function useSelectableMenu(params: {
     onRequestClose: () => void;
     initialSelectedId?: string | null;
     onCreateItem?: ((query: string) => void) | null;
+    shouldShowCreateItem?: (query: string) => boolean;
     createItemFactory?: ((query: string) => Omit<SelectableMenuItem, 'id'>) | null;
     /**
      * When true, the menu can start with no highlighted item (`selectedIndex = -1`).
@@ -54,12 +56,13 @@ export function useSelectableMenu(params: {
     /** Titles for the named category keys; other categories stay untitled sections. */
     categoryTitles?: Readonly<Record<string, string>>;
     /** The caller owns the query when searching a directory beyond the loaded rows. */
-    searchControl?: Readonly<{ value: string; onValueChange(value: string): void }>;
+    searchControl?: Readonly<{ value: string; onValueChange(value: string): void; filter?: false }>;
 }) {
     const [localSearchQuery, setLocalSearchQuery] = useState('');
     const [highlightOrigin, setHighlightOrigin] = useState<'opening' | 'keyboard' | 'pointer'>('opening');
     const searchQuery = params.searchControl?.value ?? localSearchQuery;
     const onSearchChange = params.searchControl?.onValueChange;
+    const filter = params.searchControl?.filter !== false;
     // A closed menu forgets its own query, so it reopens on the whole list (a caller-owned query stays the caller's).
     useEffect(() => {
         if (params.open === false) {
@@ -74,7 +77,7 @@ export function useSelectableMenu(params: {
     const filteredCategories = useMemo((): SelectableMenuCategory[] => {
         const query = searchQuery.trim().toLowerCase();
 
-        if (!query) {
+        if (!filter || !query) {
             return groupByCategory(allItemsRaw, params.categoryTitles);
         }
 
@@ -90,22 +93,20 @@ export function useSelectableMenu(params: {
         }
         const filtered = [...titleMatches, ...descriptionMatches, ...exits];
 
-        if (filtered.length === 0) {
-            if (params.onCreateItem) {
-                const queryText = searchQuery.trim();
-                const createItem = params.createItemFactory
-                    ? params.createItemFactory(queryText)
-                    : { title: `${t('dropdown.createItem.prefix')} "${queryText}"` };
-                return [{
-                    id: '__create_category__',
-                    title: '',
-                    items: [{ id: CREATE_ITEM_ID, ...createItem }],
-                }];
-            }
-            return [];
+        const categories = groupByCategory(filtered, params.categoryTitles);
+        const queryText = searchQuery.trim();
+        if (params.onCreateItem && (params.shouldShowCreateItem?.(queryText) ?? filtered.length === 0)) {
+            const createItem = params.createItemFactory
+                ? params.createItemFactory(queryText)
+                : { title: `${t('dropdown.createItem.prefix')} "${queryText}"` };
+            categories.push({
+                id: '__create_category__',
+                title: '',
+                items: [{ id: CREATE_ITEM_ID, ...createItem }],
+            });
         }
-        return groupByCategory(filtered, params.categoryTitles);
-    }, [allItemsRaw, params.categoryTitles, params.createItemFactory, params.onCreateItem, searchQuery]);
+        return categories;
+    }, [allItemsRaw, filter, params.categoryTitles, params.createItemFactory, params.onCreateItem, params.shouldShowCreateItem, searchQuery]);
 
     const { allItems, itemIndexById } = useMemo(() => {
         const allItems = filteredCategories.flatMap((c) => c.items);

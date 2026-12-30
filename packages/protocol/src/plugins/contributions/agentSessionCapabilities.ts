@@ -101,6 +101,11 @@ export const PluginAgentSessionCapabilitiesV2Schema = lazyZodSchema(() => z.stri
   /** Native fork keeps the source workspace and cannot open in a separate allocation. */
   forkWorkspace: z.optional(z.literal('source')),
   compaction: z.optional(PluginAgentSessionCompactionCapabilityV2Schema),
+  /** Observed survival when this Agent's Session stops. An omitted kind is unknown. */
+  stopScope: z.optional(z.strictObject({
+    smallHelpers: z.optional(z.enum(['ends', 'continues'])),
+    backgroundCommands: z.optional(z.enum(['ends', 'continues'])),
+  })),
   conversationRollback: z.optional(z.literal(true)),
   goals: z.optional(PluginAgentGoalsV2Schema),
   /** Publishes token usage to Happier's Session accounting. Omission is undeclared. */
@@ -110,6 +115,8 @@ export const PluginAgentSessionCapabilitiesV2Schema = lazyZodSchema(() => z.stri
   continuationVerification: z.optional(z.strictObject({ intents: z.array(z.enum(['resume', 'fork'])).check(z.minLength(1), z.refine((values) => new Set(values).size === values.length, 'Entries must be unique.')), requirement: z.enum(['required', 'advisory']) })),
   workStateSources: z.optional(z.array(z.strictObject({ id: asProtocolZod(PluginContributionLocalIdSchema), itemKinds: z.array(z.enum(['goal', 'task', 'todo'])).check(z.minLength(1), z.refine((values) => new Set(values).size === values.length, 'Entries must be unique.')) })).check(z.maxLength(32), z.refine((values) => new Set(values.map((value) => value.id)).size === values.length, 'Work-state source ids must be unique.'))),
   runtimeActivitySnapshots: z.optional(z.literal(true)),
+  /** Native tool the lead can use to forward a teammate or Broadcast message. */
+  agentTeamMessageTool: z.optional(z.string().check(z.trim(), z.minLength(1))),
   startupInstructions: z.optional(z.strictObject({
     versions: z.tuple([z.literal(1)]),
     /** Omission means native resume cannot be used to apply changed instructions. */
@@ -142,4 +149,15 @@ export function supportsAgentWorkspaceWriteDenial(
   capabilities: Readonly<{ workspaceWrites?: 'deny' }> | null | undefined,
 ): boolean {
   return capabilities?.workspaceWrites === 'deny';
+}
+
+/**
+ * Whether a background Run of this Agent can be kept from changing files. Such a Run uses the Session bridge when the
+ * Agent has a Session runtime. An Agent that declares nothing is let through; the computer decides when it opens.
+ */
+export function canKeepBackgroundRunFromWritingV1(
+  capabilities: Readonly<{ sessions?: Readonly<{ workspaceWrites?: 'deny' }> | null; executionRuns?: Readonly<{ workspaceWrites?: 'deny' }> | null }> | null | undefined,
+): boolean {
+  const run = capabilities?.sessions ?? capabilities?.executionRuns;
+  return !run || supportsAgentWorkspaceWriteDenial(run);
 }

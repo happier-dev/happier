@@ -162,10 +162,11 @@ export function createTriageReadFixPullRequestsActionHandler(): TriageDataAction
         const collections = bindCorpusCollections(requireTriageAccountStorage(context));
         let selected: Parameters<typeof createTriageSourceSessionRelations>[2];
         if (input.sourceContext !== undefined) {
-            const sources = await readTriageAdmittedSourceIndexV1(context);
-            const record = await readActiveConfiguredSourceRow(collections.sourceInstances, input.sourceContext.instance, {
-                signal: context.signal, accountDataSources: readAccountDataSourceRecordsV1(sources),
-            }).catch(() => { throwIfAborted(context.signal); return null; });
+            const { instance } = input.sourceContext;
+            const sources = readTriageAdmittedSourceIndexV1(context);
+            const record = sources.then(admitted => readActiveConfiguredSourceRow(collections.sourceInstances, instance, {
+                signal: context.signal, accountDataSources: readAccountDataSourceRecordsV1(admitted),
+            }).catch(() => { throwIfAborted(context.signal); return null; }));
             selected = { entryRef: input.entryRef, record, sources };
         }
         const sourceRelations = createTriageSourceSessionRelations(context, collections, selected);
@@ -174,7 +175,7 @@ export function createTriageReadFixPullRequestsActionHandler(): TriageDataAction
             return null;
         });
         const sources = sourceView?.sources ?? new Map<string, TriageAdmittedSourceV1>();
-        const configuredRows = sourceView?.configured.rows ?? [];
+        const configuredRecords = sourceView?.configured.records ?? [];
         const admitted = [...sources.values()];
         throwIfAborted(context.signal);
         const result = await readTriageFixPullRequests(input, {
@@ -189,29 +190,31 @@ export function createTriageReadFixPullRequestsActionHandler(): TriageDataAction
                     signal: context.signal,
                 }),
                 workflowSubjectOf: (entryRef) => workflowSubjectOf(sources, entryRef),
-                presentationOf: async (entryRef) => {
-                    const rows = selected !== undefined && renderSourceQualifiedId(entryRef.source) !== renderSourceQualifiedId(input.entryRef.source)
-                        ? (await sourceRelations.readSources({ entryRef })).configured.rows : configuredRows;
-                    const matchingRows = rows.filter(
-                        (row) => renderSourceQualifiedId(row.configured.instance.source) === renderSourceQualifiedId(entryRef.source),
+                observationOf: async (entryRef) => {
+                    const records = selected !== undefined && renderSourceQualifiedId(entryRef.source) !== renderSourceQualifiedId(input.entryRef.source)
+                        ? (await sourceRelations.readSources({ entryRef })).configured.records : configuredRecords;
+                    const matchingRecords = records.filter(
+                        ({ value }) => renderSourceQualifiedId(value.configured.instance.source) === renderSourceQualifiedId(entryRef.source),
                     );
-                    const results = await Promise.all(matchingRows.map((row) => reobserveTriageEntry({
-                        entryRef, sourceInstanceId: row.configured.instance.sourceInstanceId,
-                    }, {
-                        readConfiguredInstance: async (sourceInstanceId) =>
-                            (await sourceRelations.findConfiguredInstance(sourceInstanceId, entryRef))?.value.configured ?? null,
-                        readSourceSnapshot: async () => ({ contributions: admitted }),
-                        executeGet: async (operation, getInput, getOptions) => admitSourceFacts(await context.services.actions
-                            .executeAdmittedTargetedOperation(operation, getInput, getOptions ?? {})),
-                        nowMs: () => Date.now(),
-                        ...(context.signal ? { signal: context.signal } : {}),
-                    })));
-                    for (const result of results) {
-                        if (result.kind === 'observed' && result.observation.outcome.kind === 'present') {
-                            return result.observation.outcome.snapshot.state.presentation;
-                        }
-                    }
-                    return null;
+                    const results = await Promise.all(matchingRecords.map(async ({ rowId, value: { configured } }) => {
+                        const result = await reobserveTriageEntry({
+                            entryRef, sourceInstanceId: configured.instance.sourceInstanceId,
+                        }, {
+                            readConfiguredInstance: async () => configured,
+                            readSourceSnapshot: async () => ({ contributions: admitted }),
+                            executeGet: async (operation, getInput, getOptions) => admitSourceFacts(await context.services.actions
+                                .executeAdmittedTargetedOperation(operation, getInput, getOptions ?? {})),
+                            nowMs: () => Date.now(),
+                            ...(context.signal ? { signal: context.signal } : {}),
+                        });
+                        if (result.kind !== 'observed' || result.observation.outcome.kind !== 'present') return null;
+                        return {
+                            presentation: result.observation.outcome.snapshot.state.presentation,
+                            sourceContext: { sourceInstanceRowId: rowId, sourceInstanceId: result.observation.sourceInstanceId,
+                                lastKnownLocator: result.observation.outcome.locator },
+                        };
+                    }));
+                    return results.find(result => result !== null) ?? null;
                 },
             },
         });

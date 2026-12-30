@@ -112,19 +112,19 @@ describe("Discord Linked Roles on SQLite", () => {
             expect(authorizeUrl.href).not.toContain(code);
             const roleWrites = mockProviders(authorizeUrl);
             const callback = await app.inject(callbackUrl(authorizeUrl));
-            expect(callback.headers.location).toBe("https://happier.dev/supporters?linked=supporter");
+            expect(callback.headers.location).toBe("https://happier.dev/supporters?via=discord&linked=supporter");
             expect(roleWrites).toEqual([{ platform_name: "Happier", platform_username: "Supporter No. 12", metadata: { supporter: "1", contributor: "1" } }]);
             expect((await db.supporterRecord.findUniqueOrThrow({ where: { id: record.id } })).discordUserId).toBe(discordUserId);
 
             const menuUrl = new URL((await app.inject(startPath)).headers.location!);
             const menuWrites = mockProviders(menuUrl, { verified: false });
-            expect((await app.inject(callbackUrl(menuUrl))).headers.location).toBe("https://happier.dev/supporters?linked=supporter");
+            expect((await app.inject(callbackUrl(menuUrl))).headers.location).toBe("https://happier.dev/supporters?via=discord&linked=supporter");
             expect(menuWrites).toEqual([{ platform_name: "Happier", platform_username: "Supporter No. 12", metadata: { supporter: "1", contributor: "0" } }]);
 
             await db.supporterRecord.update({ where: { id: record.id }, data: { revokedAt: new Date() } });
             const reverifyUrl = new URL((await app.inject(startPath)).headers.location!);
             const reverifyWrites = mockProviders(reverifyUrl);
-            expect((await app.inject(callbackUrl(reverifyUrl))).headers.location).toBe("https://happier.dev/supporters?linked=contributor");
+            expect((await app.inject(callbackUrl(reverifyUrl))).headers.location).toBe("https://happier.dev/supporters?via=discord&linked=contributor");
             expect(reverifyWrites).toEqual([{ platform_name: "Happier", platform_username: "contributor", metadata: { supporter: "0", contributor: "1" } }]);
 
             const discordRequests = http.mock.calls.filter(([url]) => url.origin === "https://discord.com");
@@ -151,7 +151,7 @@ describe("Discord Linked Roles on SQLite", () => {
 
             const initial = await start();
             const initialWrites = mockProviders(initial);
-            expect((await app.inject(callbackUrl(initial))).headers.location).toBe("https://happier.dev/supporters?linked=supporter");
+            expect((await app.inject(callbackUrl(initial))).headers.location).toBe("https://happier.dev/supporters?via=discord&linked=supporter");
             const contributorRoles = { platform_name: "Happier", platform_username: "Supporter No. 12", metadata: { supporter: "1", contributor: "1" } };
             expect(initialWrites).toEqual([contributorRoles]);
 
@@ -159,11 +159,11 @@ describe("Discord Linked Roles on SQLite", () => {
             const outageWrites = mockProviders(outage, { githubStatus: 503 });
             const callback = await app.inject(callbackUrl(outage));
             expect.soft(outageWrites).toEqual([]);
-            expect(callback.headers.location).toBe("https://happier.dev/supporters?linked=none");
+            expect(callback.headers.location).toBe("https://happier.dev/supporters?via=discord&linked=none");
 
             const retry = await start();
             const retryWrites = mockProviders(retry);
-            expect((await app.inject(callbackUrl(retry))).headers.location).toBe("https://happier.dev/supporters?linked=supporter");
+            expect((await app.inject(callbackUrl(retry))).headers.location).toBe("https://happier.dev/supporters?via=discord&linked=supporter");
             expect(retryWrites).toEqual([contributorRoles]);
         }, realAuth);
     });
@@ -184,9 +184,9 @@ describe("Discord Linked Roles on SQLite", () => {
             const foreignCallback = await app.inject(callbackUrl(first).replace(callbackPath, "/v1/oauth/discord/callback"));
             expect(foreignCallback.headers.location).toContain("error=invalid_state");
             expect(http).not.toHaveBeenCalled();
-            expect((await app.inject(callbackUrl(second))).headers.location).toBe("https://happier.dev/supporters?linked=none");
+            expect((await app.inject(callbackUrl(second))).headers.location).toBe("https://happier.dev/supporters?via=discord&linked=none");
             expect(roleWrites).toEqual([]);
-            expect((await app.inject(callbackUrl(first))).headers.location).toBe("https://happier.dev/supporters?linked=contributor");
+            expect((await app.inject(callbackUrl(first))).headers.location).toBe("https://happier.dev/supporters?via=discord&linked=contributor");
             expect((await app.inject(callbackUrl(first))).statusCode).toBe(400);
             expect(roleWrites).toHaveLength(1);
         }, realAuth);
@@ -200,12 +200,12 @@ describe("Discord Linked Roles on SQLite", () => {
             expect(start.statusCode).toBe(200);
             const authorizeUrl = new URL(start.json().url);
             const roleWrites = mockProviders(authorizeUrl, { githubMatches: 0, discordWriteStatus: 503 });
-            expect((await app.inject(callbackUrl(authorizeUrl))).headers.location).toBe("https://happier.dev/supporters?linked=none");
+            expect((await app.inject(callbackUrl(authorizeUrl))).headers.location).toBe("https://happier.dev/supporters?via=discord&linked=none");
             expect(roleWrites).toEqual([{ platform_name: "Happier", platform_username: "Supporter No. 13", metadata: { supporter: "1", contributor: "0" } }]);
             expect((await db.supporterRecord.findUniqueOrThrow({ where: { id } })).discordUserId).toBe(discordUserId);
             const menu = new URL((await app.inject(startPath)).headers.location!);
             const retryWrites = mockProviders(menu, { verified: false });
-            expect((await app.inject(callbackUrl(menu))).headers.location).toBe("https://happier.dev/supporters?linked=supporter");
+            expect((await app.inject(callbackUrl(menu))).headers.location).toBe("https://happier.dev/supporters?via=discord&linked=supporter");
             expect(retryWrites).toEqual([{ platform_name: "Happier", platform_username: "Supporter No. 13", metadata: { supporter: "1", contributor: "0" } }]);
         }, realAuth);
     });
@@ -221,7 +221,7 @@ describe("Discord Linked Roles on SQLite", () => {
             expect(start.statusCode).toBe(200);
             const authorizeUrl = new URL(start.json().url);
             const roleWrites = mockProviders(authorizeUrl, { verified: false });
-            expect((await app.inject(callbackUrl(authorizeUrl))).headers.location).toBe("https://happier.dev/supporters?linked=none");
+            expect((await app.inject(callbackUrl(authorizeUrl))).headers.location).toBe("https://happier.dev/supporters?via=discord&linked=none");
             expect(roleWrites).toEqual([]);
             expect((await db.supporterRecord.findUniqueOrThrow({ where: { id } })).discordUserId).toBeNull();
             expect((await db.supporterRecord.findUniqueOrThrow({ where: { id: linkedId } })).discordUserId).toBe(discordUserId);
@@ -242,7 +242,7 @@ describe("Discord Linked Roles on SQLite", () => {
             const roleWrites = mockProviders(authorizeUrl, { verified: false });
             const transferTarget = destination === "Account" ? accountId : "f".repeat(32);
             expect(await inTx((tx) => transferSupporterRecordInTx(tx, code, transferTarget))).toBe(true);
-            expect((await app.inject(callbackUrl(authorizeUrl))).headers.location).toBe("https://happier.dev/supporters?linked=none");
+            expect((await app.inject(callbackUrl(authorizeUrl))).headers.location).toBe("https://happier.dev/supporters?via=discord&linked=none");
             expect(roleWrites).toEqual([]);
             expect((await db.supporterRecord.findUniqueOrThrow({ where: { id } })).discordUserId).toBeNull();
             expect((await db.supporterRecord.findUniqueOrThrow({ where: { id: linkedId } })).discordUserId).toBe(discordUserId);
@@ -257,7 +257,7 @@ describe("Discord Linked Roles on SQLite", () => {
                 const start = await app.inject({ method: "POST", url: startPath, payload: { code } });
                 const authorizeUrl = new URL(start.json().url);
                 http.mockImplementation(async () => Response.json({ error: "invalid_grant" }, { status: 400 }));
-                expect((await app.inject(callbackUrl(authorizeUrl))).headers.location).toBe("https://happier.dev/supporters?linked=none");
+                expect((await app.inject(callbackUrl(authorizeUrl))).headers.location).toBe("https://happier.dev/supporters?via=discord&linked=none");
             }, realAuth);
             const logged = JSON.stringify(warn.mock.calls);
             expect(logged).toContain("token exchange");

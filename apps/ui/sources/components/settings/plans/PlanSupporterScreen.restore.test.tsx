@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
-import { AccountSupporterPutRequestV1Schema, SupporterCodeV1Schema, type SupporterRecordFactsV1 } from '@happier-dev/protocol/plans/supporterV1';
+import { AccountSupporterPutRequestV1Schema, SUPPORTER_PROFILE_PATH_V1, SupporterCodeV1Schema, type SupporterRecordFactsV1 } from '@happier-dev/protocol/plans/supporterV1';
 
 import { renderScreen } from '@/dev/testkit';
 import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
@@ -319,7 +319,7 @@ describe('PlanSupporterScreen › Restore purchases', () => {
             endsAt: null, renews: true, graceEndsAt: null, overdue: false,
         } satisfies NonNullable<AccountPlanResponseV1['plan']>;
         let plan: AccountPlanResponseV1['plan'] = null;
-        let personalStorePlans: { id: string; source: 'app_store'; endsAt: number | null }[] | undefined;
+        let personalSubscriptions: { id: string; name: string; source: 'app_store'; endsAt: number | null; renews: boolean; overdue: boolean }[] | undefined;
         storeSdk.restorePurchases.mockResolvedValue({
             ...restoredCustomer, originalAppUserId: accountId, activeSubscriptions: ['plus.ios'], entitlements: { all: { plus: { isActive: true, identifier: 'plus' } } },
         });
@@ -328,7 +328,7 @@ describe('PlanSupporterScreen › Restore purchases', () => {
         let homeUnreadable = false;
         homes.answer(serverId, 'GET /v1/account/plan', { select: () => homeUnreadable
             ? { status: 503, body: { error: 'unavailable' } }
-            : { body: { ...free, plan, supporter, personalStorePlans } } });
+            : { body: { ...free, plan, supporter, personalSubscriptions } } });
         homes.answer(serverId, 'POST /v1/billing/refresh', { select: () => {
             homeUnreadable = failAfterRefresh;
             return { body: { ok: true } };
@@ -354,7 +354,7 @@ describe('PlanSupporterScreen › Restore purchases', () => {
 
             // Team Pro governs limits while the same personal purchase remains restorable and manageable.
             plan = { ...monthlyStorePlan, id: 'pro', name: 'Pro', via: 'team', source: 'team' };
-            personalStorePlans = [{ id: 'plus', source: 'app_store', endsAt: null }];
+            personalSubscriptions = [{ id: 'plus', name: 'Plus', source: 'app_store', endsAt: null, renews: true, overdue: false }];
             expect.soft(await restore()).toMatchObject({ ok: true, result: { restored: true } });
             await homes.setActionPolicy(serverId, BILLING_MANAGE_OPEN_ACTION_ID_V1, 'ui', 'allowed');
             const managementURL = 'https://apps.apple.com/account/subscriptions';
@@ -366,7 +366,7 @@ describe('PlanSupporterScreen › Restore purchases', () => {
                 expect.soft(openURL).toHaveBeenCalledWith(managementURL);
             } finally { openURL.mockRestore(); }
 
-            personalStorePlans = undefined;
+            personalSubscriptions = undefined;
             // The one-time Supporter pack has no plan: the Store and the Home each have to call it active.
             plan = null;
             const activePack = { active: true, since: 1000, number: 44, recurringSince: null };
@@ -495,6 +495,9 @@ describe('PlanSupporterScreen › Restore purchases', () => {
             offers: { ...plan.offers, billingReference: 'supporter_code' },
             supporter: { active: true, since: facts.grantedAt, number: facts.number, recurringSince: null },
         } });
+        homes.answer(serverId, `GET ${SUPPORTER_PROFILE_PATH_V1}`, {
+            status: 404, body: { error: 'Not found', path: SUPPORTER_PROFILE_PATH_V1, method: 'GET' },
+        });
         homes.answer(serverId, 'GET /v1/account/supporter', { body: { record: { ...facts, code } } });
         homes.answer(cloudId, 'POST /v1/supporter/lookup', { body: { ...facts, publicName: 'Ada Lovelace' } });
 
@@ -504,6 +507,7 @@ describe('PlanSupporterScreen › Restore purchases', () => {
             try {
                 await waitForHomeGovernance(() => expect(screen.findByTestId('plan-supporter-credits')).toBeTruthy());
                 expect(screen.findAllByTestId('plan-supporter-credits-switch')).toHaveLength(0);
+                expect(homes.requestsFor(SUPPORTER_PROFILE_PATH_V1)).toHaveLength(0);
                 expect(homes.requestsFor('/v1/account/supporter')).toHaveLength(0);
                 expect(homes.requestsFor('/v1/supporter/lookup')).toHaveLength(0);
 

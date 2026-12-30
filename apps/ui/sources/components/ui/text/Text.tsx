@@ -30,7 +30,7 @@ import { isUiTextScaleAppliedByStylesheet } from './uiTextScaleStylesheet';
 import { TextGrowthCapContext } from './textGrowthCap';
 import { scaleTextStyle } from './uiFontScale';
 
-const WEB_FONT_SCALING_DISABLED_PROPS = { 'data-happier-ui-font-scaling': 'disabled' } as const;
+const WEB_FONT_SCALING_DISABLED_DATA = { happierUiFontScaling: 'disabled' } as const;
 /** True below an app `Text`. A text nested in another inherits its ink on every host, so only the outermost one names a default. */
 const InsideAppTextContext = React.createContext(false);
 
@@ -70,6 +70,7 @@ export type AppTextProps = Omit<RNTextProps, 'style'> & Readonly<{
     style?: RNTextProps['style'];
     variant?: HappierTypeRole;
     emphasis?: HappierTypeEmphasis;
+    dataSet?: Readonly<Record<string, unknown>>;
     /** Web focus-order override forwarded to the underlying React Native Web text element. */
     tabIndex?: 0 | -1;
     /**
@@ -145,7 +146,9 @@ export const Text = React.memo(
                 style={mergedStyle}
                 selectable={presentation.selectable}
                 {...props}
-                {...(Platform.OS === 'web' && disableUiFontScaling ? WEB_FONT_SCALING_DISABLED_PROPS : null)}
+                {...(Platform.OS === 'web' && disableUiFontScaling
+                    ? { dataSet: { ...props.dataSet, ...WEB_FONT_SCALING_DISABLED_DATA } }
+                    : null)}
                 allowFontScaling={allowFontScaling ?? presentation.allowHostFontScaling}
                 maxFontSizeMultiplier={maxFontSizeMultiplier ?? growthCap}
             />
@@ -212,7 +215,15 @@ const AppTextInput = React.forwardRef<any, AppTextInputProps>(
         }, [defaultStyle, scaledStyle, uiFontScale, paintColor, metricScale, placeholderInk, themeFontFamily]);
 
         const webAccessibilityProps = Platform.OS === 'web'
-            ? { ...HAPPIER_TEXT_INPUT_WEB_MARKER, ...(props.multiline ? { dir: resolveHappierLongTextDirection(props.value) } : null), dataSet: { ...HAPPIER_TEXT_INPUT_WEB_MARKER.dataSet, ...props.dataSet }, ...(disableUiFontScaling ? WEB_FONT_SCALING_DISABLED_PROPS : null) }
+            ? {
+                ...HAPPIER_TEXT_INPUT_WEB_MARKER,
+                ...(props.multiline ? { dir: resolveHappierLongTextDirection(props.value) } : null),
+                dataSet: {
+                    ...HAPPIER_TEXT_INPUT_WEB_MARKER.dataSet,
+                    ...props.dataSet,
+                    ...(disableUiFontScaling ? WEB_FONT_SCALING_DISABLED_DATA : null),
+                },
+            }
             : {};
         const changeText = React.useCallback((text: string) => {
             settleStepMotionOnNativeInput();

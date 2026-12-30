@@ -78,15 +78,20 @@ describe('ApiSessionClient owner tuple writer snapshot', () => {
   let publisherChecks = 0;
   let row: ReturnType<typeof createOwnerSession>['row'];
 
-  function serve(currentness = createAccountEncryptionCurrentnessFixture()) {
+  function serve(currentness = createAccountEncryptionCurrentnessFixture(), readChangeCursor = () => 1) {
     vi.mocked(axios.get).mockImplementation(async url => {
-      const path = new URL(String(url)).pathname;
+      const request = new URL(String(url));
+      const path = request.pathname;
       if (path === '/v1/auth/ping') return { status: 200, data: {} };
-      if (path === '/v1/account/profile') return { status: 200, data: { id: 'tuple-writer-account' } };
-      if (path === '/v2/changes') return { status: 200, data: { changes: [
-        { cursor: 1, kind: 'session', entityId: row.id, changedAt: 1, hint: {} },
-      ], nextCursor: 1 } };
-      if (path === `/v2/sessions/${row.id}/messages`) return { status: 200, data: { messages: [], nextAfterSeq: null } };
+      if (path === '/v1/account/profile') return { status: 200, data: { id: `${row.id}-account` } };
+      if (path === '/v2/account/settings') return { status: 200, data: { content: null, version: 1 } };
+      if (path === '/v2/changes') {
+        const after = Number(request.searchParams.get('after'));
+        const cursor = readChangeCursor();
+        const changes = cursor > after ? [{ cursor, kind: 'session', entityId: row.id, changedAt: cursor, hint: {} }] : [];
+        return { status: 200, data: { changes, nextCursor: Math.max(cursor, after) } };
+      }
+      if (path === `/v1/sessions/${row.id}/messages`) return { status: 200, data: { messages: [], nextAfterSeq: null } };
       if (path === '/v1/account/encryption/currentness') {
         currentnessReads += 1;
         return { status: 200, data: currentness };
@@ -239,12 +244,17 @@ describe('ApiSessionClient owner tuple writer snapshot', () => {
   it('retains the accepted Project through the existing Session snapshot without reading on access', async () => {
     const owner = createOwnerSession('accepted-project-snapshot');
     row = { ...owner.row, projectKey: 'refreshed-project' };
-    serve(owner.currentness);
+    let changeCursor = 1;
+    serve(owner.currentness, () => changeCursor);
+    const initialSocketCount = mockIo.mock.results.length;
     const client = createClient({ ...owner.session, projectKey: 'initial-project' }, owner.credentials);
     expect(client.getProjectKey?.()).toBe('initial-project');
-    const socket = mockIo.mock.results.find(result => result.value?.getHandler('session'))?.value;
-    expect(socket).toBeDefined();
-    await vi.waitFor(() => expect(socket.connected).toBe(true));
+    const readChanges = () => vi.mocked(axios.get).mock.calls
+      .map(([url]) => new URL(String(url)))
+      .filter(url => url.pathname === '/v2/changes');
+    await vi.waitFor(() => expect(readChanges()).not.toHaveLength(0));
+    const socket = mockIo.mock.results.slice(initialSocketCount).find(result => result.value?.getHandler('session'))?.value;
+    if (!socket?.connected) throw new Error('Expected the connected Session socket');
     await client.refreshSessionSnapshotFromServerRequired({ reason: 'explicit-drain' });
     const reads = sessionReads;
     expect(client.getProjectKey()).toBe('refreshed-project');
@@ -264,8 +274,10 @@ describe('ApiSessionClient owner tuple writer snapshot', () => {
     expect(admittedProject).toBe('refreshed-project');
     expect(sessionReads).toBe(reads);
     // Existing reconnect snapshot recovery also carries an association missed offline.
-    row.projectKey = 'reconnected-project';
     socket.disconnect();
+    row.projectKey = 'reconnected-project';
+    changeCursor += 1;
+    await vi.waitFor(() => expect(readChanges().map(url => url.searchParams.get('after'))).toContain('1'));
     await vi.waitFor(() => expect(client.getProjectKey()).toBe('reconnected-project'), { timeout: 3_000 });
   });
 
@@ -472,6 +484,31 @@ describe('ApiSessionClient owner tuple writer snapshot', () => {
     expect(client.getMetadataSnapshot()?.path).toBe('/after-conflict');
   });
 
+  it('names the Direct model on a publisher change and omits the sidecar on a restatement', async () => {
+    const owner = createOwnerSession('tuple-writer-direct-publisher');
+    row = owner.row;
+    row.acceptedTeamCredentialBinding = null;
+    serve();
+    const client = createClient(owner.session);
+    const selection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 10, ref: {
+      source: 'team_resource', resourceId: 'resource-1', teamId: 'team-1',
+      expectedResourceRevision: 4, deliveryMode: 'direct', agentTargetKey: 'backend:codex', modelId: 'working-model',
+    } });
+    await client.updateMetadataAsCurrentPublisher(metadata => ({ ...metadata, modelSelectionIntentV2: selection }));
+    expect(axios.patch).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+      teamCredentialBindings: [expect.objectContaining({ providerModelSelection: {
+        agentTargetKey: selection.ref.agentTargetKey, modelId: selection.ref.modelId,
+      } })],
+    }), expect.anything());
+
+    await client.updateMetadataAsCurrentPublisher(metadata => ({
+      ...metadata, path: '/fresh-runtime', modelSelectionIntentV2: { ...selection, updatedAt: 20 },
+    }));
+    expect(axios.patch).toHaveBeenLastCalledWith(expect.anything(), expect.not.objectContaining({
+      teamCredentialBindings: expect.anything(),
+    }), expect.anything());
+  });
+
   it('exposes only the Team binding admitted with the committed metadata tuple without rereading Home', async () => {
     const owner = createOwnerSession('tuple-writer-team-binding');
     row = owner.row;
@@ -649,6 +686,26 @@ describe('ApiSessionClient owner tuple writer snapshot', () => {
     await expect(client.updateMetadataAsCurrentPublisher(metadata => ({ ...metadata, path: '/refused' })))
       .rejects.toMatchObject({ code: 'session_publisher_authority_lost' });
     expect(client.getMetadataSnapshot()?.path).toBe('/second');
+  });
+
+  it('names the process that alerts for a request, and still saves the request once another one took over', async () => {
+    const owner = createOwnerSession('tuple-writer-own-request-push');
+    row = owner.row;
+    serve();
+    const client = createClient(owner.session);
+    await client.updateMetadataAsCurrentPublisher(metadata => ({ ...metadata, path: '/first' }));
+    const ask = (id: string, ownRequestPush?: true) => client.updateAgentState(state => ({ ...state,
+      requests: { ...state.requests, [id]: { tool: 'bash', kind: 'permission', arguments: {}, createdAt: 1 } } } as AgentState), ownRequestPush);
+    const lastPatch = () => SessionMetadataTuplePatchV1Schema.parse(vi.mocked(axios.patch).mock.calls.at(-1)![1]);
+    await ask('home-alerts');
+    expect(lastPatch()).not.toHaveProperty('publisherPrecondition');
+    await ask('process-alerts', true);
+    expect(lastPatch()).toMatchObject({ publisherPrecondition: { machineId: 'machine-1', publisherGeneration: '1' } });
+
+    vi.mocked(axios.patch).mockResolvedValueOnce({ status: 409, data: { code: 'session_publisher_authority_lost' } });
+    await ask('taken-over', true);
+    expect(lastPatch()).not.toHaveProperty('publisherPrecondition');
+    expect(Object.keys(client.getAgentStateSnapshot()?.requests ?? {}).sort()).toEqual(['home-alerts', 'process-alerts', 'taken-over']);
   });
 
   // Blocker 23: an E2EE owner's reopened runner keeps owner Session authority, but launch

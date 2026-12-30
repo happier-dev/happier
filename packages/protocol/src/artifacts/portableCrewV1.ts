@@ -56,20 +56,19 @@ export type PortableCrewSourceReadsV1 = Readonly<{
   crew: (id: string) => Promise<CrewArtifactV1 | null>;
 }>;
 
+/** Author preview only. These rows are excluded from the portable artifact. */
+export type PortableCrewOmittedRoleRowV1 = Readonly<{
+  beforeIndex: number;
+  isLead: boolean;
+  row: Pick<CrewRowV1, 'rowId' | 'as' | 'job' | 'parentRowId'>;
+}>;
+
 const roleKey = (index: number) => `role-${index + 1}`;
 const presetKey = (index: number) => `preset-${index + 1}`;
 const rowKey = (index: number) => `row-${index + 1}`;
 
 function projectPreset(source: LaunchProfileV2, id: string, roleId: string | undefined) {
-  const { preset, removed } = projectPortablePresetV1({ ...source, id, createdAt: 0, updatedAt: 0 });
-  if (preset.startsAs?.kind === 'role') {
-    if (roleId) preset.startsAs = { kind: 'role', roleId };
-    else {
-      delete preset.startsAs;
-      removed.push('role');
-    }
-  }
-  return { preset, removed };
+  return projectPortablePresetV1({ ...source, id, createdAt: 0, updatedAt: 0 }, roleId);
 }
 
 function projectRowSetup(row: CrewRowV1) {
@@ -91,6 +90,7 @@ function appendSetupNeeds<T extends { key: string }>(target: T[], incoming: read
 /** The one author projection for Store publication and destination copy preparation. */
 export async function projectPortableCrewV1(source: CrewArtifactV1, reads: PortableCrewSourceReadsV1) {
   const roles: RoleArtifactV1[] = [];
+  const omittedRoleRows: PortableCrewOmittedRoleRowV1[] = [];
   const presets: LaunchProfileV2[] = [];
   const roleKeys = new Map<string, string | undefined>();
   const presetCopies = new Map<string, LaunchProfileV2 | undefined>();
@@ -180,7 +180,15 @@ export async function projectPortableCrewV1(source: CrewArtifactV1, reads: Porta
 
     const embeddedRole = roleId ? await embedRole(roleId) : undefined;
     // Unidentified rows are absent from this copy. Their setup grants no authority to copy a Preset.
-    if (!embeddedRole && !authored.label) return { row: null, branch: [] };
+    if (!embeddedRole && !authored.label) {
+      if (roleId) {
+        const isLead = authored === source.lead;
+        omittedRoleRows.push({ beforeIndex: nextRowIndex - Number(!isLead), isLead,
+          row: { rowId: `unavailable-${omittedRoleRows.length + 1}`, as: authored.as, job: authored.job,
+            ...(parentRowId ? { parentRowId } : {}) } });
+      }
+      return { row: null, branch: [] };
+    }
     const embeddedPreset = setup?.kind === 'preset' ? await embedPreset(setup.presetId) : undefined;
     const projected = projectRowSetup({
       ...base,
@@ -219,7 +227,7 @@ export async function projectPortableCrewV1(source: CrewArtifactV1, reads: Porta
   const members = await projectMembers(sourceMembers, undefined, ancestry);
   const copy: PortableCrewV1 = { v: 1, crew: { ...fields, ...(lead ? { lead } : {}), members, ...(needs ? { needs } : {}) }, roles, presets };
   // Only the author uses these choices to look up proposed needs in their Account catalog.
-  return { copy, removed: [...removed], mcpServerIds: [...mcpServerIds] };
+  return { copy, removed: [...removed], mcpServerIds: [...mcpServerIds], omittedRoleRows };
 }
 
 function isPortableCrewV1(copy: Readonly<{ crew: CrewArtifactV1; roles: RoleArtifactV1[]; presets: LaunchProfileV2[] }>): boolean {

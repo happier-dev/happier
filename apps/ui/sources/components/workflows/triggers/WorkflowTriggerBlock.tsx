@@ -9,6 +9,7 @@ import {
 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { AutomationActionOutcomeV1Schema } from '@happier-dev/protocol/automations/automationActionIdentityV1';
 import { automationSubjectKeyV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   joinHappierFacts,
@@ -16,12 +17,14 @@ import {
   HappierPressable,
   resolveHappierFieldBoxLabel,
   useHappierFieldValueDraft,
+  type HappierFieldValueDraftInput,
 } from '@happier-dev/plugin-ui/presentation';
 
 import { LocalDateTimeEditor } from '@/components/ui/dateTime/LocalDateTimeEditor';
 import { FIELD_BOX_METRICS, resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { FieldValueInput } from '@/components/ui/forms/FieldValueItem';
+import { SEARCHABLE_CANDIDATE_THRESHOLD } from '@/components/ui/forms/dropdown/MultiSelectField';
 import { Switch } from '@/components/ui/forms/Switch';
 import {
   ValueFieldSelect,
@@ -30,6 +33,7 @@ import {
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
+import { StartEllipsisText } from '@/components/ui/text/StartEllipsisText';
 import { Typography } from '@/constants/Typography';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import {
@@ -52,9 +56,9 @@ import { useAutomationSubjectPicker } from '@/sync/domains/workflows/useAutomati
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/actions';
-import { findWorkflowActionSpec } from '@/components/workflows/presentation/workflowActionCatalog';
+import { findWorkflowActionSpec, isActionOperandSubject } from '@/components/workflows/presentation/workflowActionCatalog';
 import { useWorkflowActionCatalog } from '@/components/workflows/presentation/useWorkflowActionCatalog';
-import { ActionSubjectSelect, formatActionOperand, isActionOperandSubject, readSubjectOperand } from './ActionSubjectSelect';
+import { ActionSubjectSelect, formatActionOperand, readSubjectOperand } from './ActionSubjectSelect';
 import { t } from '@/text';
 import { SessionLifecycleFilterFields } from './SessionLifecycleFilterFields';
 
@@ -87,6 +91,7 @@ import {
   type SpentOnceSchedulePresentation,
 } from './triggerSchedule';
 import { useProposedScheduleOccurrence } from './useProposedScheduleOccurrence';
+import { useScheduleNextDates } from './useScheduleNextDates';
 import { useTriggerScheduleCommands } from './useTriggerScheduleCommands';
 import { EventSourceApprovalProfile } from '@/components/automations/editor/EventSourceApprovalProfile';
 import { ScheduleTimeZoneField } from './ScheduleTimeZoneField';
@@ -216,10 +221,14 @@ export function WorkflowTriggerBlock(
     eventEdit?: Readonly<{ automationId: string; triggerId: string }>;
     eventSourceIssue?: string;
     retainedEvent?: React.ComponentProps<typeof TriggerPluginEventRows>['retainedEvent'];
+    readPreviewDefinition?: React.ComponentProps<typeof TriggerPluginEventRows>['readPreviewDefinition'];
     initialEventSeed?: React.ComponentProps<typeof TriggerPluginEventRows>['initialEventSeed'];
+    selectedStartLabel?: string;
     initialEventEditSeed?: React.ComponentProps<typeof TriggerPluginEventRows>['initialEventEditSeed'];
     /** An exact native occurrence already owns its source. Save completes its enrollment. */
     nativeSourceName?: string;
+    /** What starting this way means here, under the start's own rows. */
+    startNote?: string;
     /** A new Folder Watch starts with the shared source controls visible in its draft. */
     folderSetup?: boolean;
     onEditSeedApplied?: React.ComponentProps<
@@ -235,6 +244,12 @@ export function WorkflowTriggerBlock(
   const hostedStep = React.useContext(TriggerEventStepContext);
   const [stepping, setStepping] = React.useState<boolean | null>(null);
   const eventStep: TriggerEventStep = hostedStep ?? { editing: stepping ?? (props.folderSetup === true), onEditingChange: setStepping };
+  const eventMachineId = props.eventMachineId ?? props.machineId;
+  const setupNeedsMachine = when?.kind === 'pluginEvent' && when.value === null && props.eventEdit === undefined
+    && props.initialEventEditSeed === undefined && !props.initialEventSeed?.monitoringMachineId && !eventMachineId;
+  const editingEvent = eventStep.editing && !setupNeedsMachine;
+  const eventRef = when?.kind === 'pluginEvent' ? when.value?.eventRef ?? when.eventRef : undefined;
+  const folderEvent = eventRef !== undefined && isFolderFileArrivedEventRefV1(eventRef);
   const [namedSubject, setNamedSubject] = React.useState<Readonly<{ key: string; label: string }> | null>(null);
   const title = when?.kind === 'action' && isDeployFinishedTrigger(when)
     ? formatTriggerSummary(when, { subjectTitle: subject => namedSubject?.key === automationSubjectKeyV1(subject) ? namedSubject.label : undefined })
@@ -270,6 +285,7 @@ export function WorkflowTriggerBlock(
         id: option.id,
         title: option.title,
         subtitle: option.description,
+        searchText: option.searchText,
         category: option.group,
         icon: option.glyph ? (
           <Icon
@@ -286,15 +302,16 @@ export function WorkflowTriggerBlock(
       testID={props.testID}
       when={when}
       onChange={props.onChangeWhen}
-      machineId={props.eventMachineId ?? props.machineId}
+      machineId={eventMachineId}
       serverId={props.serverId}
       accountLifetime={props.accountLifetime}
       eventEdit={props.eventEdit}
       retainedEvent={props.retainedEvent}
+      readPreviewDefinition={props.readPreviewDefinition}
       initialEventSeed={props.initialEventSeed}
       initialEventEditSeed={props.initialEventEditSeed}
       onEditSeedApplied={props.onEditSeedApplied}
-      editing={eventStep.editing}
+      editing={editingEvent}
       onEditingChange={eventStep.onEditingChange}
       editorMaxHeight={eventStep.maxHeight}
       editorPresentation={hostedStep && !props.folderSetup ? 'floating' : 'inFlow'}
@@ -308,9 +325,11 @@ export function WorkflowTriggerBlock(
             <FieldButton
               testID={`${props.testID}-configure-event`}
               label={t('workflows.triggers.card.source')}
-              value={props.eventSourceIssue ? t('workflows.triggers.activity.history.sourceUnavailable')
-                : entry.detail ?? t(props.folderSetup ? 'session.composerBanners.promptLink.chooseFolder' : 'workflows.triggers.card.setUp')}
-              onPress={entry.onPress}
+              value={setupNeedsMachine ? t('automations.form.trigger.eventCatalogNeedsMachine')
+                : props.eventSourceIssue ? t('workflows.triggers.activity.history.sourceUnavailable')
+                  : entry.detail ?? t(props.folderSetup ? 'session.composerBanners.promptLink.chooseFolder' : 'workflows.triggers.card.setUp')}
+              valueIsPath={folderEvent && !setupNeedsMachine && !props.eventSourceIssue && entry.detail !== undefined}
+              onPress={setupNeedsMachine ? undefined : entry.onPress}
             />
           </View>
         </TrackRow>
@@ -341,7 +360,7 @@ export function WorkflowTriggerBlock(
     </View>
   );
   // The setup step stands alone: the When select above it would repeat the Event it sets up.
-  if (eventStep.editing && eventRows) {
+  if (editingEvent && eventRows) {
     return hostedStep ? eventRows : <View testID={props.testID} style={styles.block}>{eventRows}</View>;
   }
   return (
@@ -378,9 +397,10 @@ export function WorkflowTriggerBlock(
               label={t('workflows.triggers.card.when')}
               items={items}
               selectedId={startId}
+              selectedLabel={props.selectedStartLabel}
               placeholder={props.title || undefined}
               onSelect={props.onSelectStart}
-              searchPlaceholder={t('workflows.triggers.card.searchTriggers')}
+              searchPlaceholder={items.length > SEARCHABLE_CANDIDATE_THRESHOLD ? t('workflows.triggers.card.searchTriggers') : undefined}
               {...(props.onStartsOpenChange
                 ? { onOpenChange: props.onStartsOpenChange }
                 : {})}
@@ -406,6 +426,7 @@ export function WorkflowTriggerBlock(
           <Text testID={`${props.testID}-native-source`} style={styles.value}>{props.nativeSourceName}</Text>
         </TrackRow>
       ) : eventRows}
+      {props.startNote === undefined ? null : <Text testID={`${props.testID}-start-note`} style={styles.note}>{props.startNote}</Text>}
       {when?.kind === 'action' ? (
         <ActionTrackRows
           testID={props.testID}
@@ -652,6 +673,7 @@ export function ActionTriggerPolicyRows(
             ]}
             activeTabId={waits ? 'wait' : 'notify'}
             onSelectTab={(mode) => {
+              if (mode === (waits ? 'wait' : 'notify')) return;
               // Only a wait check has a failure decision (P02 schema).
               const { onFailure: _dropped, ...rest } = when;
               props.onChange({ ...rest, mode });
@@ -760,26 +782,28 @@ export function FieldButton(
     testID: string;
     label: string;
     value: string;
-    onPress: () => void;
+    valueIsPath?: boolean;
+    onPress?: () => void;
     fill?: boolean;
   }>,
 ) {
   const { theme } = useUnistyles();
   const colors = resolveFieldBoxColors(theme);
+  const valueStyle = [resolveHappierFieldBoxLabel({ value: props.value, placeholder: props.value, colors }).style, styles.fieldButtonValue];
   return (
     <HappierPressable
       testID={props.testID}
-      onPress={props.onPress}
+      onPress={() => props.onPress?.()}
+      disabled={!props.onPress}
       accessibilityRole="button"
       accessibilityLabel={`${props.label}: ${props.value}`}
       style={styles.fieldButton}
     >
       <HappierFieldBoxTrigger colors={colors} span={props.fill ? 'row' : 'content'}
         trailing={<Icon name="gear" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />}>
-        <Text numberOfLines={1} style={[resolveHappierFieldBoxLabel({ value: props.value, placeholder: props.value, colors }).style,
-          styles.fieldButtonValue]}>
-          {props.value}
-        </Text>
+        {props.valueIsPath
+          ? <StartEllipsisText style={valueStyle}>{props.value}</StartEllipsisText>
+          : <Text numberOfLines={props.onPress ? 1 : undefined} style={valueStyle}>{props.value}</Text>}
       </HappierFieldBoxTrigger>
     </HappierPressable>
   );
@@ -810,11 +834,13 @@ function ScheduleTrackRows(
     sessionId: null,
   });
   const proposed = useProposedScheduleOccurrence(
-    props.savedNextRunAt === undefined && trigger?.kind === 'schedule'
+    // A monthly rule names its next dates, so a saved one that is on is read too.
+    (props.savedNextRunAt === undefined || (props.enabled && schedule?.repeat === 'monthlyWeekday')) && trigger?.kind === 'schedule'
       ? trigger.schedule
       : null,
     props.accountLifetime,
   );
+  const nextDates = useScheduleNextDates(when, proposed);
   const nextRunAt =
     props.savedNextRunAt !== undefined
       ? props.savedNextRunAt
@@ -829,15 +855,14 @@ function ScheduleTrackRows(
     readNextRefresh,
     nextRunAt !== null,
   );
+  const scheduleError = proposed?.status === 'invalid_schedule' ? t('workflows.triggers.popover.invalidSchedule') : null;
   const next =
     nextRunAt !== null
       ? t('workflows.triggers.popover.nextOccurrence', {
           time: formatNextScheduledRunTime(nextRunAt, true, nowMs,
             props.savedNextRunAt !== undefined ? presentScheduleHold(props.savedScheduleHold, nextRunAt, nowMs) : null),
         })
-      : proposed?.status === 'invalid_schedule'
-        ? t('workflows.triggers.popover.invalidSchedule')
-        : null;
+      : scheduleError;
   return (
     <>
       <TrackRow
@@ -959,13 +984,18 @@ function ScheduleTrackRows(
           label={t('workflows.triggers.popover.expression')}
           trackKey={`${props.testID}-expression`}
         >
-          <TrackTextField
-            testID={`${props.testID}-expression`}
-            label={t('workflows.triggers.popover.expression')}
-            value={when.expression}
-            monospace
-            onCommit={commands.commitExpression}
-          />
+          <View style={styles.valueLine}>
+            <TrackTextField
+              testID={`${props.testID}-expression`}
+              label={t('workflows.triggers.popover.expression')}
+              value={when.expression}
+              monospace
+              error={scheduleError}
+              readDraftRef={commands.expressionDraftRef}
+              onCommit={commands.commitExpression}
+            />
+            {scheduleError === null && next !== null ? <Text style={styles.note}>{next}</Text> : null}
+          </View>
         </TrackRow>
       ) : (
         <TrackRow
@@ -998,6 +1028,15 @@ function ScheduleTrackRows(
           </View>
         </TrackRow>
       ) : null}
+      {nextDates !== null ? (
+        <TrackRow
+          label={t('workflows.triggers.popover.nextDates')}
+          trackKey={`${props.testID}-next-dates`}
+          labelAlign="center"
+        >
+          <Text testID={`${props.testID}-next-dates`} style={nextDates.failed ? styles.note : styles.value}>{nextDates.text}</Text>
+        </TrackRow>
+      ) : null}
     </>
   );
 }
@@ -1008,7 +1047,8 @@ function TrackTextField(
     testID: string;
     label: string;
     value: string;
-    onCommit: (value: string) => string | void;
+    onCommit: HappierFieldValueDraftInput['onCommit'];
+    readDraftRef?: React.Ref<() => string>;
     monospace?: boolean;
     clock?: boolean;
     error?: string | null;
@@ -1019,6 +1059,7 @@ function TrackTextField(
     onCommit: props.onCommit,
     kind: 'text',
   });
+  React.useImperativeHandle(props.readDraftRef, () => () => field.draft, [field.draft]);
   return (
     <FieldTextInput
       testID={props.testID}
@@ -1122,7 +1163,7 @@ function SessionEventTrackRows(
   ] : [
     { id: back, title: t('common.back') },
     ...(browse === 'session'
-      ? [...sessionMenu.leadingItems, ...sessionItems]
+      ? [...(sessionMenu.retryItem ? [sessionMenu.retryItem] : []), ...sessionItems]
       : resources.status === 'error' || accountReadFailed
         ? [{ id: retry, title: t('common.retry'), subtitle: t('common.requestFailed') }]
         : resources.status === 'ready'
@@ -1141,13 +1182,13 @@ function SessionEventTrackRows(
     if (nextKey === chosenKey) return;
     const { subject: _previous, ...rest } = when;
     const next = subject === undefined ? rest : { ...rest, subject };
-    if (next.kind === 'turnEnds' && next.sourceTurnId !== undefined) {
+    if (next.sourceTurnId !== undefined) {
       const { sourceTurnId: _turn, ...unbound } = next;
       props.onChange({ ...unbound, nextTimeOnly: true });
     } else props.onChange(next);
   };
 
-  const hasCurrentTurn = when.kind === 'turnEnds' && when.sourceTurnId !== undefined && when.subject?.kind === 'session';
+  const hasCurrentTurn = when.sourceTurnId !== undefined && when.subject?.kind === 'session';
   const policy = hasCurrentTurn ? 'currentTurn' : when.policy?.kind ?? (when.nextTimeOnly ? 'firstMatch' : 'everyMatch');
   const policyLabels = {
     currentTurn: 'thisTurn', firstMatch: 'nextTime', nextMatches: 'nextMatches', everyMatch: 'everyTime',
@@ -1205,10 +1246,7 @@ function SessionEventTrackRows(
           activeTabId={policyLabels[policy]}
           onSelectTab={next => {
             if (next === policyLabels[policy] || next === 'thisTurn') return;
-            const { nextTimeOnly: _once, policy: _policy, policyCountDraft: _count, ...rest } = when;
-            const unbound = rest.kind === 'turnEnds'
-              ? (({ sourceTurnId: _turn, ...draft }) => draft)(rest)
-              : rest;
+            const { nextTimeOnly: _once, policy: _policy, policyCountDraft: _count, sourceTurnId: _turn, ...unbound } = when;
             props.onChange(next === 'nextMatches' ? { ...unbound, policy: { kind: 'nextMatches', count: 2 } }
               : next === 'nextTime' ? { ...unbound, nextTimeOnly: true } : unbound);
           }}

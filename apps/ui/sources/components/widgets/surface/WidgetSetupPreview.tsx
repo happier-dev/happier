@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+import type { WidgetInstanceV1, WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 
 import { useAddressedWidgetAreaRuntime, useWidgetAreaRuntime } from './WidgetAreaPluginUi';
 import { UsageWidgetBatchBoundary } from '@/components/settings/usage/widgets/usageWidgetBatch';
@@ -12,6 +12,7 @@ import { WidgetSurface } from './WidgetSurface';
 import { widgetDefinitionOfCandidate } from './widgetSurfaceSetup';
 import { isPublicProfileWidgetSurfaceV1 } from '@happier-dev/protocol/widgets';
 import { PublicProfileWidgetPreviewBoundary } from '@/components/settings/account/publicProfile/PublicProfileWidgetSurface';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { ProjectWidgetAreaContextV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 
 /**
@@ -22,28 +23,38 @@ import type { ProjectWidgetAreaContextV1 } from '@/sync/domains/widgets/projectW
  */
 export function WidgetSetupPreview(props: Readonly<{
     scope: WidgetSurfaceRefV1;
+    admittedViewer?: ServerAccountScope;
     providedContext: Readonly<Record<string, readonly JsonValue[]>>;
     projectContext?: ProjectWidgetAreaContextV1 | null;
     candidate: WidgetCandidate;
     draft: WidgetSetupDraft;
+    /** The host card's fact: another person can write this content, so its preview runs under the card's limits. */
+    othersCanWrite?: boolean;
+    /** The placed copy's own network choice. */
+    networkOverride?: WidgetInstanceV1['networkOverride'];
     testID: string;
 }>): React.ReactElement {
     const appRuntime = useWidgetAreaRuntime();
     const addressed = useAddressedWidgetAreaRuntime();
     const { candidate, draft } = props;
+    // A public profile takes no network choice; its copy drops it too.
+    const networkOverride = isPublicProfileWidgetSurfaceV1(props.scope) ? undefined : props.networkOverride;
     const instance = React.useMemo(() => ({
         v: 1 as const,
         id: `setup-preview:${candidate.key}`,
         definition: widgetDefinitionOfCandidate(candidate),
         bindings: draft.bindings,
-    }), [candidate, draft.bindings]);
+        ...(networkOverride ? { networkOverride } : {}),
+    }), [candidate, draft.bindings, networkOverride]);
     const body = (
         <UsageWidgetBatchBoundary><WidgetSurface
             scope={props.scope}
+            admittedViewer={props.admittedViewer}
             providedContext={props.providedContext}
             projectContext={props.projectContext}
             descriptor={candidate}
             instance={instance}
+            othersCanWrite={props.othersCanWrite}
             appRuntime={appRuntime}
             accountLifetime={addressed?.accountLifetime ?? undefined}
             presentation="content"

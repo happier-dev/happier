@@ -1,8 +1,9 @@
-import { classifyManagedMachineAllocationV1, isManagedHomeOwnedControlV1, readManagedBootstrapRetryRefusalV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { HOSTED_BOOTSTRAP_LOGIN_RETIREMENT, classifyManagedMachineAllocationV1, isManagedHomeOwnedControlV1, readManagedBootstrapReasonV1, readManagedBootstrapRetryRefusalV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/managedResourceDependencyV1';
 import { resolveManagedConfigurationCost } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { resolveProviderDeletionNoticeV1, type RetentionCapabilitiesV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { DEFAULT_MACHINE_PRESENCE_TIMEOUT_MS } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { t } from '@/text';
 import { describeManagedLifecycleState, type ManagedLifecycleState } from './managedLifecyclePresentation';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
@@ -12,13 +13,19 @@ import { doesManagingComputerFinishDeleteV1, isManagedMachineDeleteUnstartedV1, 
 import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
 import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { isManagedInstallNotedOnConnectedGuest, isManagedMachineBootstrapIncomplete, isManagedMachineRetentionWaitOperation, managedMachineOperationMatchesResource, readManagedInstallationPromptSnapshot } from '@/sync/domains/actionOperations/managedMachineOperation';
+import { isManagedInstallNotedOnConnectedGuest, isManagedMachineBootstrapIncomplete, isManagedMachineRetentionWaitOperation, managedMachineOperationMatchesResource, readManagedInstallationPromptSnapshot, readManagedMachineBootstrapObservation } from '@/sync/domains/actionOperations/managedMachineOperation';
 import { readManagedMachineIncludedHours } from '@/sync/ops/machines/managedMachineReadBasis';
-import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { managedMachineSandboxController } from './hostMachineSandboxes';
 import { describeManagedProvisionerKind, readManagedProvisionerDescriptor } from './managedProvisionerKind';
 import { isManagedMachineResourceAbsent } from './managedMachineResource';
+import { managedControlRetentionIntents } from './managedRetentionPresentation';
+import { isManagedControllerCandidate } from '@/sync/domains/machines/identity/filterVisibleMachines';
 export { isManagedMachineResourceAbsent } from './managedMachineResource';
+
+export function controllerRequired(name: string | null | undefined): string {
+    return name == null ? t('managedMachines.controller.requiredUnnamed') : t('managedMachines.controller.required', { controller: name });
+}
 
 export function canPresentManagedMachineControl(
     accountId: string | undefined,
@@ -45,8 +52,6 @@ export function canStartManagedMachine(
             && Boolean(machine.controller || machine.homePower || machine.homeStop));
 }
 
-const BOOTSTRAP_FAILURE_PREFIX = 'bootstrap.';
-
 /** A creation's failure code in the app's words. A Home with no CLI to install reads as it does on Add machine. */
 export function describeManagedCreationFailureCode(
     error: Pick<Parameters<typeof resolveSystemTaskFailureMessage>[0], 'code' | 'details'>,
@@ -56,6 +61,7 @@ export function describeManagedCreationFailureCode(
     if (error.code === 'guest_payload_missing') return t('managedMachines.creation.homeFilesMissing');
     if (error.code === 'plan_changed') return t('managedMachines.creation.setupChanged');
     if (error.code === 'resource_absent_under_current_key') return t('managedMachines.creation.absentUnderCurrentKey', {});
+    if (error.code === 'resource_mismatch') return t('session.startFailure.cause.resource_mismatch');
     if (error.code === 'resource_absent') return t('managedPower.resourceAbsent');
     if (error.code === 'earlier_creation_not_ended') return t('managedMachines.creation.earlierNotEnded');
     if (error.code === 'daemon_not_running') return t('machineDetailPage.recovery.daemonDown');
@@ -73,11 +79,12 @@ export function describeManagedInstallationFailure(
     observation?: Pick<ProviderObservationV1, 'reason'>,
 ): string | null {
     const reason = observation?.reason;
-    if (observation && !reason?.startsWith(BOOTSTRAP_FAILURE_PREFIX)) {
+    const bootstrap = readManagedBootstrapReasonV1(reason);
+    if (observation && !bootstrap) {
         return resolveSystemTaskFailureMessage({ code: reason }) ?? null;
     }
 
-    const observedCode = reason?.slice(BOOTSTRAP_FAILURE_PREFIX.length);
+    const observedCode = bootstrap?.code;
     // Refusals outside the typed controller codes can arrive as action_failed with the cause as the message.
     const operationCode = error?.errorCode === 'action_failed' ? error.error : error?.errorCode;
     const cause = error?.failureCause;
@@ -100,7 +107,7 @@ export function describeManagedInstallationFailure(
     // The raw installer message stays behind Details.
     const code = observedCode ?? operationCode;
     return resolveActionExecutionFailureMessage({ ok: false, errorCode, details, failureCause: receipt?.failureCause },
-        (code && describeManagedAcquisitionRefusal(code)) ?? describeManagedCreationFailureCode({ code, details }) ?? '') || null;
+        (code && describeManagedAcquisitionRefusal(code, details)) ?? describeManagedCreationFailureCode({ code, details }) ?? '') || null;
 }
 
 /** Setup is observed on the admitted row; Join alone cannot complete this stage. */
@@ -120,7 +127,9 @@ export function managedCreationSetup(machine: ManagedMachineReadSnapshotV1, oper
     // The guest's existing Setup report admits the operation on the retained row before its effects.
     const retryPending = operation !== undefined && setup.state === 'pending' && !setup.operation && !activeCreation;
     const recoveryActions: readonly ('retrySetup' | 'continueWithoutSetup' | 'delete')[] = !canRecover ? []
-        : setup.state === 'failed' ? ['retrySetup', 'continueWithoutSetup', 'delete'] : retryPending ? ['retrySetup'] : [];
+        : setup.state === 'failed'
+            ? setup.operation?.operationId === HOSTED_BOOTSTRAP_LOGIN_RETIREMENT ? ['delete'] : ['retrySetup', 'continueWithoutSetup', 'delete']
+            : retryPending ? ['retrySetup'] : [];
     return { ...setup, recoveryActions };
 }
 
@@ -134,10 +143,37 @@ export function resolveManagedSetupMainStep(setup: ReturnType<typeof managedCrea
     return installation.canRetry && installation.guestOnline !== true ? 'installation' : 'setup';
 }
 
+type ManagedDeletionController = Readonly<{ kind: 'gone' | 'offline' | 'manager'; name?: string }>;
+
+type ObservedManagedController = Parameters<typeof isManagedControllerCandidate>[0] & Readonly<{ id: string }>;
+
+export function isAssignedManagedController<T extends ObservedManagedController>(
+    assignment: ManagedMachineReadSnapshotV1['controller'], observed: T | null | undefined,
+): observed is T {
+    return Boolean(observed && assignment && observed.id === assignment.machineId
+        && observed.installationId === assignment.installationId && isManagedControllerCandidate(observed));
+}
+
+/** A missing installation proves loss only after its own roster has answered. */
+export function readManagedDeletionController(
+    assignment: ManagedMachineReadSnapshotV1['controller'], observed: ObservedManagedController | null | undefined,
+    facts: Readonly<{ rosterKnown: boolean; name?: string | null; online?: boolean }>,
+): ManagedDeletionController | undefined {
+    if (!assignment) return undefined;
+    const name = facts.name || undefined;
+    if (isAssignedManagedController(assignment, observed)) {
+        return { kind: facts.online === false ? 'offline' : 'manager', name };
+    }
+    return observed || facts.rosterKnown ? { kind: 'gone', name } : undefined;
+}
+
 /** What the page knows beside the row: the controller's name and presence, and the provider's display name. */
 export type ManagedCreationContext = Readonly<{
     controller?: Readonly<{ name: string; online: boolean }>;
-    enrolledMachine?: Readonly<{ machineId: string; installationId: string; online: boolean; serviceManaged: boolean; activeAt?: number }>;
+    deletionController?: ManagedDeletionController;
+    offersMove?: boolean;
+    /** Null when it is missing from its own person's machines. */
+    enrolledMachine?: Readonly<{ machineId: string; installationId: string; online: boolean; serviceManaged: boolean; activeAt?: number }> | null;
     provider?: string;
     providerAvailable?: boolean;
     operation?: ActionOperationProjection | null;
@@ -145,6 +181,8 @@ export type ManagedCreationContext = Readonly<{
     guestPayloadStale?: boolean;
     /** Canonical presence supplied by the enrolled Machine page; null is unanswered. */
     guestOnline?: boolean | null;
+    /** When that Machine last answered. */
+    guestActiveAt?: number;
     /** What starts this machine again once asleep (the wake owner's answer), said on its state row. */
     asleepWake?: ManagedAsleepWake;
     /** A Start is already waiting for the person (`useOpenManagedMachineStartApprovalId`): asleep says so, never asks again. */
@@ -158,11 +196,6 @@ export function isManagedGuestPayloadStale(input: Readonly<{ installedVersion?: 
     const installed = typeof input.installedVersion === 'string' ? input.installedVersion.trim() : '';
     const payload = typeof input.payloadVersion === 'string' ? input.payloadVersion.trim() : '';
     return Boolean(installed && payload && installed !== payload);
-}
-
-/** A request canceled before any resource was bound never made anything: it did not end, it never began. */
-export function isManagedCreationCanceledBeforeMade(machine: Pick<ManagedMachineReadSnapshotV1, 'allocation' | 'creationState' | 'resource'>): boolean {
-    return machine.allocation === 'confirmed-absent' && managedConfirmedAbsenceState(machine).kind === 'creationCanceled';
 }
 
 /** A machine whose key Happier no longer has can only be ended at its provider, so this names both once they are known. */
@@ -184,12 +217,18 @@ function describeUnendedManagedMachine(machine: Partial<Pick<ManagedMachineReadS
         : describeManagedAcquisitionRefusal(code) ?? t('managedMachines.creation.computerKeyUnavailable');
 }
 
+export function readManagedStartRefusalCode(machine: Partial<Pick<ManagedMachineReadSnapshotV1, 'startRefusal' | 'homeCreation' | 'enrolledMachineId'>>): string | undefined {
+    // A machine that joined may have worked since; how its creation went says nothing about why it is off now.
+    return machine.startRefusal ?? (machine.enrolledMachineId ? undefined : machine.homeCreation?.errorCode);
+}
+
 /** Why the Home could not start this machine, or never got it ready: in the app's words, never as a code. */
 function managedStartRefusal(machine: Partial<Pick<ManagedMachineReadSnapshotV1, 'startRefusal' | 'homeCreation' | 'enrolledMachineId' | 'launch'>>, provider?: string): string | undefined {
-    // A machine that joined may have worked since; how its creation went says nothing about why it is off now.
-    const code = machine.startRefusal ?? (machine.enrolledMachineId ? undefined : machine.homeCreation?.errorCode);
+    const code = readManagedStartRefusalCode(machine);
+    if (code === undefined || code === 'creation_canceled') return undefined;
+    if (code === 'home_sign_in_address_missing') return t('managedMachines.creation.homeSignInAddressMissing');
     if (code === 'computer_key_unavailable') return describeManagedComputerKeyUnavailable(machine, provider);
-    return code === undefined ? undefined : describeManagedAcquisitionRefusal(code) ?? describeManagedCreationFailureCode({ code })
+    return describeManagedAcquisitionRefusal(code) ?? describeManagedCreationFailureCode({ code })
         ?? t('managedMachines.creation.startFailed', { name: machine.launch?.name ?? t('common.machine') });
 }
 
@@ -205,7 +244,9 @@ export function managedConfirmedAbsenceState(machine: Pick<ManagedMachineReadSna
             ...(machine.creationState === 'canceled' && !machine.enrolledMachineId && refusal ? { refusal } : {}) };
     }
     return machine.creationState === 'canceled'
-        ? { kind: 'creationCanceled', ...(refusal ? { refusal } : {}) } : { kind: 'notCreated', ...(refusal ? { refusal } : {}) };
+        ? { kind: 'creationCanceled', ...(machine.observation?.availability === 'absent' ? { observedAbsent: true } : {}),
+            ...(refusal ? { refusal } : {}) }
+        : { kind: 'notCreated', ...(refusal ? { refusal } : {}) };
 }
 
 function managedBilling(machine: ManagedMachineReadSnapshotV1) {
@@ -218,6 +259,10 @@ function managedBilling(machine: ManagedMachineReadSnapshotV1) {
  */
 export function isManagedMachineNotFound(machine: ManagedMachineReadSnapshotV1): boolean {
     return machine.allocation !== 'confirmed-absent' && isManagedMachineResourceAbsent(machine) && managedBilling(machine)?.location !== 'local';
+}
+
+export function isManagedMachineDefinitelyAbsent(machine: ManagedMachineReadSnapshotV1): boolean {
+    return isManagedMachineResourceAbsent(machine) && !isManagedMachineNotFound(machine);
 }
 
 /** A computer that runs in a cloud: the plan's included hours pay for it, or its provider bills an account. */
@@ -246,6 +291,24 @@ function isManagedDeleteRunning({ operation }: ManagedCreationContext): boolean 
         && (operation.snapshot.state === 'accepted' || operation.snapshot.state === 'running');
 }
 
+function readManagedDeletionWaiting(
+    machine: ManagedMachineReadSnapshotV1, context: ManagedCreationContext,
+): Extract<ManagedLifecycleState, { kind: 'deleting' }>['notStarted'] {
+    if (!isManagedMachineDeleteUnstartedV1(machine) || isManagedDeleteRunning(context)) return undefined;
+    if (readManagedMachineIncludedHours(machine)) return { kind: 'home' };
+    const location = managedBilling(machine)?.location;
+    if (isManagedHomeOwnedControlV1(machine, MANAGED_DELETE_ACTION_ID_V1, {})) {
+        return { kind: 'home', providerCharges: location === 'cloud' };
+    }
+    const controller = context.deletionController;
+    return {
+        kind: doesManagingComputerFinishDeleteV1(machine) ? controller?.kind ?? 'manager' : 'person',
+        name: controller?.name,
+        location: location === 'unknown' ? undefined : location,
+        canMove: context.offersMove === true && machine.allocation === 'bound',
+    };
+}
+
 /** Allocation/enrollment facts are independent from the install task's observed stages. */
 export function managedCreationState(machine: ManagedMachineReadSnapshotV1, context: ManagedCreationContext = {}): ManagedLifecycleState {
     const name = machine.launch?.name ?? t('common.machine');
@@ -263,10 +326,7 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
     if (stopped) return stopped;
     if (machine.cleanup) return machine.creationState === 'canceled' && machine.cleanup.disposition === 'pending'
         ? { kind: 'creationCanceledCleanup', cost: resolveManagedConfigurationCost({ ...machine.reviewedFacts, provider: context.provider ?? null }) }
-        : machine.cleanup.disposition === 'pending' ? { kind: 'deleting',
-            // Recorded, but nobody asked the provider yet, and no request that would do it is known to run. The Home deletes its own.
-            ...(isManagedMachineDeleteUnstartedV1(machine) && !isManagedHomeOwnedControlV1(machine, MANAGED_DELETE_ACTION_ID_V1, {}) && !isManagedDeleteRunning(context)
-                ? { notStarted: doesManagingComputerFinishDeleteV1(machine) ? 'manager' as const : 'person' as const } : {}) }
+        : machine.cleanup.disposition === 'pending' ? { kind: 'deleting', notStarted: readManagedDeletionWaiting(machine, context) }
         : machine.cleanup.reason === 'manual_responsibility' ? { kind: 'cleanupManual', ...(context.provider ? { provider: context.provider } : {}) }
             : machine.cleanup.reason === 'computer_key_unavailable' ? { kind: 'cleanupUnknown', keyUnavailable: describeManagedComputerKeyUnavailable(machine, context.provider) }
             : machine.cleanup.reason === 'connected_service_credential_reconnect_required' ? { kind: 'cleanupUnknown', keyUnavailable: t('managedMachines.creation.signInEnded') }
@@ -277,19 +337,27 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
         const acquire = operation?.observation === 'available' && !operation.isUnavailableProjection
             ? operation.snapshot : undefined;
         return classifyManagedMachineAllocationV1(machine, acquire) === 'creating'
-            ? { kind: 'creating', name } : { kind: 'mayExist', name };
+            ? { kind: 'creating', name }
+            : { kind: 'mayExist', name, ...(machine.nativeOperationRef && !machine.recovery ? { deletable: true } : {}) };
     }
     const operation = currentManagedCreationOperation(machine, context.operation, context);
     const observedOperation = operation?.observation === 'available' && !operation.isUnavailableProjection ? operation.snapshot : null;
-    const credentialRefused = observedOperation?.state === 'failed' && observedOperation.error?.errorCode === 'credential_unavailable';
+    const bootstrap = readManagedBootstrapReasonV1(readManagedMachineBootstrapObservation(machine)?.reason);
+    // Rebuild publishes its exact replacement resource before the ordinary installer runs.
+    if (!machine.enrolledMachineId && machine.creationState === 'active' && machine.allocation === 'bound'
+        && machine.desired !== 'delete' && machine.archivedAt === undefined && context.providerAvailable !== false
+        && (!machine.observation || bootstrap?.step === 'bootstrap' && bootstrap.code === 'incomplete')
+        && observedOperation?.actionId === MANAGED_REBUILD_ACTION_ID_V1
+        && (observedOperation.state === 'accepted' || observedOperation.state === 'running')) return { kind: 'joining', name };
+    const credentialRefused = bootstrap?.step !== 'policy' && observedOperation?.state === 'failed'
+        && observedOperation.error?.errorCode === 'credential_unavailable';
     if (machine.observation?.availability === 'unavailable'
         && !isManagedInstallNotedOnConnectedGuest(machine, context.enrolledMachine?.online)) {
         // Bootstrap retains its typed failure on the resource when operation history is unavailable.
         // A newer native read failure still owns the unavailable state.
-        if (isManagedMachineBootstrapIncomplete(machine)) {
+        if (bootstrap) {
             if (context.providerAvailable === false) return { kind: 'providerRemoved', provider: context.provider ?? t('common.machine') };
-            if (credentialRefused || !observedOperation && 'reason' in machine.observation
-                && machine.observation.reason === 'bootstrap.credential_unavailable') {
+            if (credentialRefused || !observedOperation && bootstrap.step === 'bootstrap' && bootstrap.code === 'credential_unavailable') {
                 return { kind: 'credentialRefused' };
             }
         }
@@ -299,7 +367,11 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
         const provider = context.provider ?? (machine.launch ? describeManagedProvisionerKind(machine.launch.provider)?.provider : undefined);
         return { kind: 'notFound', ...(provider ? { provider } : {}) };
     }
-    if (isManagedMachineResourceAbsent(machine)) return { kind: 'absent' };
+    if (isManagedMachineResourceAbsent(machine)) {
+        const capabilities = readManagedMachineRetentionCapabilities(machine);
+        const canDelete = machine.desired !== 'delete' && managedControlRetentionIntents(machine, capabilities).includes('delete');
+        return canDelete ? { kind: 'absent', deletable: true } : { kind: 'absent' };
+    }
     if (machine.observation?.storage === 'lost') return { kind: 'volumeLost' };
     if (context.providerAvailable === false) return { kind: 'providerRemoved', provider: context.provider ?? t('common.machine') };
     if (credentialRefused) return { kind: 'credentialRefused' };
@@ -343,7 +415,9 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
                 ...(diskDeletionAt === undefined ? {} : { diskDeletionAt }),
                 ...(deleteAt === undefined ? {} : { deleteAt }) } : { kind: 'storageUnknown' };
     }
-    if (machine.allocation !== 'unsubmitted') return { kind: 'resourceReady', ...(managedMachineSandboxController(machine) ? { sandbox: true as const } : {}) };
+    if (machine.allocation !== 'unsubmitted') return { kind: 'resourceReady',
+        ...(managedMachineSandboxController(machine) ? { sandbox: true as const } : {}),
+        ...(machine.enrolledMachineId && context.enrolledMachine === null ? { enrollmentMissing: true as const } : {}) };
     // Provider calls run where the account lives: an offline controller is what nothing waits on but the user.
     return context.controller && !context.controller.online && context.provider
         ? { kind: 'controllerWaiting', name, controller: context.controller.name, provider: context.provider }
@@ -365,6 +439,28 @@ export function isManagedMachineListArchived(machine: ManagedMachineReadSnapshot
     return kind === 'absent' || kind === 'notCreated' || kind === 'creationCanceled';
 }
 
+/**
+ * When a start stops counting as underway without an answer: the time after which any computer that says nothing is
+ * offline. Null when none is underway: the Home doesn't run it, it isn't on, or the start failed and has its reason.
+ * `observedAt` is when it came on; the Home writes it once per start.
+ */
+export function readManagedStartAnswerDueAt(machine: Pick<ManagedMachineReadSnapshotV1, 'homePower' | 'homeStop' | 'homeCreation' | 'startRefusal' | 'desired'
+    | 'creationState' | 'archivedAt' | 'cleanup' | 'observation'>): number | null {
+    const observation = machine.observation;
+    if (!machine.homePower && !machine.homeStop || machine.desired !== 'start' || machine.creationState !== 'active' || machine.archivedAt !== undefined
+        || machine.cleanup || machine.startRefusal !== undefined || machine.homeCreation?.errorCode !== undefined
+        || observation?.availability !== 'present' || observation.power !== 'running') return null;
+    // Its first start also installs Happier; the Home ends that one itself, with a reason when it fails.
+    return machine.homeCreation?.pending ? Number.POSITIVE_INFINITY : observation.observedAt + DEFAULT_MACHINE_PRESENCE_TIMEOUT_MS;
+}
+
+/** A computer the Home runs is on and its Happier has not answered since: it is starting, not broken. Ask only while it is not online. */
+export function isManagedMachineComingUp(machine: Parameters<typeof readManagedStartAnswerDueAt>[0], guestActiveAt: number | null | undefined, nowMs = Date.now()): boolean {
+    const dueAt = readManagedStartAnswerDueAt(machine);
+    if (dueAt === null || nowMs >= dueAt) return false;
+    return machine.homeCreation?.pending === true || typeof guestActiveAt === 'number' && guestActiveAt < machine.observation!.observedAt;
+}
+
 /** Enrollment is historical; the ordinary detail exists only after the canonical Machine projection arrives. */
 export function managedMachineEnrolledDetailId(machine: ManagedMachineReadSnapshotV1, enrolledMachinePresent: boolean): string | undefined {
     return enrolledMachinePresent && machine.archivedAt === undefined && !isManagedMachineResourceAbsent(machine) ? machine.enrolledMachineId : undefined;
@@ -381,6 +477,7 @@ export function isManagedCreationStateRowVisible(machine: Pick<ManagedMachineRea
     // A Start already waiting for the person is said here with its Review: it is what will wake the machine.
     if (state.kind === 'stoppedStorage' && (state.refusal !== undefined || state.diskDeletionAt !== undefined || state.deleteAt !== undefined || options?.offersStart === true || state.startWaiting === true
         || state.wake?.kind === 'waitsForController' || !canStartAsleepManagedMachine(state.wake))) return true;
+    if (state.kind === 'resourceReady' && state.enrollmentMissing) return true;
     return !machine.enrolledMachineId || state.kind !== 'resourceReady' && state.kind !== 'stoppedStorage'
         && state.kind !== 'powerPending' && state.kind !== 'stopPending';
 }
@@ -388,6 +485,12 @@ export function isManagedCreationStateRowVisible(machine: Pick<ManagedMachineRea
 /** Its Delete is still to be done. One that couldn't be done says so (`unavailable`), and its person may start it again. */
 export function isManagedMachineBeingDeleted(machine: Pick<ManagedMachineReadSnapshotV1, 'desired' | 'cleanup'>): boolean {
     return machine.desired === 'delete' && machine.cleanup?.disposition === 'pending';
+}
+
+/** What its provider can do to it, and what that does to its files: as reviewed when it was made, else as declared now. */
+export function readManagedMachineRetentionCapabilities(machine: Pick<ManagedMachineReadSnapshotV1, 'launch' | 'reviewedFacts'>): RetentionCapabilitiesV1 | undefined {
+    const provider = machine.launch?.provider;
+    return machine.reviewedFacts?.retentionCapabilities ?? (provider ? readManagedProvisionerDescriptor(provider)?.retention : undefined);
 }
 
 /**
@@ -418,7 +521,7 @@ export function managedReceiptPowerIntents(machine: Pick<ManagedMachineReadSnaps
 
 /** Retained resources whose installation is incomplete remain recoverable when controller history is lost. */
 export type ManagedInstallationRecoveryKind = 'retryInstallation' | 'update' | 'restartDaemon';
-type InstallationRecoveryContext = Pick<ManagedCreationContext, 'providerAvailable' | 'enrolledMachine' | 'guestPayloadStale' | 'guestOnline'>;
+type InstallationRecoveryContext = Pick<ManagedCreationContext, 'providerAvailable' | 'enrolledMachine' | 'guestPayloadStale' | 'guestOnline' | 'guestActiveAt'>;
 
 export function resolveManagedInstallationRecovery(machine: ManagedMachineReadSnapshotV1, operation?: ActionOperationProjection | null,
     context: InstallationRecoveryContext = {}): ManagedInstallationRecoveryKind | null {
@@ -428,12 +531,12 @@ export function resolveManagedInstallationRecovery(machine: ManagedMachineReadSn
     if (context.providerAvailable === false || machine.creationState !== 'active' || machine.archivedAt !== undefined || machine.desired === 'delete'
         || machine.allocation !== 'bound' || machine.cleanup
         || lifecycle.kind === 'cleanupPending' || lifecycle.kind === 'absent' || lifecycle.kind === 'notFound' || lifecycle.kind === 'volumeLost'
-        || lifecycle.kind === 'credentialRefused') return null;
+        || lifecycle.kind === 'credentialRefused' || lifecycle.kind === 'joining') return null;
     const guestOnline = context.guestOnline ?? context.enrolledMachine?.online;
     const recovery: ManagedInstallationRecoveryKind | null = !machine.enrolledMachineId || isManagedMachineBootstrapIncomplete(machine)
         ? 'retryInstallation' : guestOnline === false && machine.observation?.power === 'running' && (lifecycle.kind === 'resourceReady' || lifecycle.kind === 'stopRefused')
-            // The Broker of a computer with included hours only turns it on and off.
-            ? machine.homeStop ? null : 'restartDaemon' : context.guestPayloadStale === true ? 'update' : null;
+            // The Broker of a computer with included hours only turns it on and off. One that is still starting needs nothing.
+            ? machine.homeStop || isManagedMachineComingUp(machine, context.guestActiveAt ?? context.enrolledMachine?.activeAt) ? null : 'restartDaemon' : context.guestPayloadStale === true ? 'update' : null;
     // The Home keeps the provider's own record of a computer it runs: it installs there itself, and only starts Happier again when asked.
     // On an encrypted Account's computer it doesn't: its key there is only for turning it on and off.
     if (!machine.resource && !(machine.homePower === true && recovery === 'restartDaemon' && machine.preset?.contentEncryptionMode !== 'e2ee')) return null;
@@ -441,7 +544,8 @@ export function resolveManagedInstallationRecovery(machine: ManagedMachineReadSn
     operation = currentManagedCreationOperation(machine, operation, context);
     if (!operation) return null;
     const snapshot = operation.snapshot;
-    if (snapshot.error?.errorCode === 'credential_unavailable') return null;
+    if (snapshot.error?.errorCode === 'credential_unavailable'
+        && readManagedBootstrapReasonV1(readManagedMachineBootstrapObservation(machine)?.reason)?.step !== 'policy') return null;
     // A newer inspect or power receipt must not hide an unfinished installation.
     if (snapshot.actionId !== 'machines.managed.acquire'
         && snapshot.actionId !== 'machines.managed.bootstrap.retry') return recovery;

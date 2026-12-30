@@ -60,6 +60,7 @@ export async function createDeploymentMoveFixture({ attach, create, existingChec
   let source: ProjectSourceV1 = { id: 'source', revision: 2, name: 'App', owner: { kind: 'account', accountId: 'account' }, audience: [], createdByAccountId: 'account',
     ...(!attach ? { repository: sourceRepository } : {}) };
   const candidates = new Map<string, unknown>();
+  let workspaceAttachmentRefused = false;
   const reviewedDefinitionWrites: boolean[] = [];
   const storage: NonNullable<ActionExecutorDeps['deploymentAction']> = async (action, raw, childContext) => {
     expect(action).toBe('deployments.environments.update');
@@ -86,6 +87,9 @@ export async function createDeploymentMoveFixture({ attach, create, existingChec
       return { ok: true, source, canManage: true };
     },
     acceptWorkspace: async (_workspace, attached, identity) => {
+      if (workspaceAttachmentRefused) throw Object.assign(new Error('Workspace attachment refused'), {
+        code: 'project_account_rows_conflict',
+      });
       workspace.source = { sourceId: attached.id, revision: attached.revision };
       workspace.repositoryIdentity = identity;
     },
@@ -155,6 +159,7 @@ export async function createDeploymentMoveFixture({ attach, create, existingChec
   };
   return { git, remote, forge, repository, detail, initial, input, executeMove, sourceRepository, seedMergedPullRequest,
     reviewedDefinitionWrites, readSource: () => source,
+    setWorkspaceAttachmentRefused: (refused: boolean) => { workspaceAttachmentRefused = refused; },
     cleanup: async () => {
       await hostGit.cleanup();
       await rm(git.rootPath, { recursive: true, force: true });

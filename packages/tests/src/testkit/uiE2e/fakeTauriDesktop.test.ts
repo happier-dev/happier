@@ -15,9 +15,12 @@ async function installBrowserBridge() {
         __HAPPIER_FAKE_TAURI_DESKTOP__?: FakeTauriDesktopState;
     } = {};
     // Page is the external browser boundary; execute its serialized init script in an isolated realm.
+    const context = { window, initialState: undefined as FakeTauriDesktopState | undefined };
     const page = {
-        addInitScript: async (script: (state: FakeTauriDesktopState) => void, state: FakeTauriDesktopState) => {
-            runInNewContext(`(${script.toString()})(initialState)`, { window, initialState: state });
+        addInitScript: async (script: { content: string } | ((state: FakeTauriDesktopState) => void), state?: FakeTauriDesktopState) => {
+            context.initialState = state;
+            const code = typeof script === 'function' ? `(${script.toString()})(initialState)` : script.content;
+            runInNewContext(code, context);
         },
         url: () => 'about:blank',
     } as unknown as Page;
@@ -235,5 +238,13 @@ describe('fakeTauriDesktop', () => {
 
         expect(read.result).toEqual(windowState);
         expect(read.state.invokeLog.at(-1)?.command).toBe('desktop_pet_overlay_read_window_state');
+
+        const command = 'desktop_pet_overlay_show_main_window';
+        const args = { payload: { reason: 'tray-action', targetServerId: 'home', targetSessionId: 'session' } };
+        const shown = await applyFakeTauriDesktopCommand(read.state, command, args);
+        expect(shown.state.invokeLog.at(-1)).toEqual({ command, args });
+        const browser = await installBrowserBridge();
+        await expect(browser.__TAURI_INTERNALS__!.invoke(command, args)).resolves.toBeNull();
+        expect(browser.__HAPPIER_FAKE_TAURI_DESKTOP__?.invokeLog).toEqual([{ command, args }]);
     });
 });

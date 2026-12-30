@@ -5,7 +5,7 @@ import {
   TRIAGE_LIST_DEFAULT_LENS_V1,
   TRIAGE_LIST_NO_FILTERS_V1,
 } from '../../projection/listWindow.js';
-import { TRIAGE_SURFACE_INITIAL_STATE_V1 } from '../state/surface.js';
+import { reduceTriageSurfaceV1, TRIAGE_SURFACE_INITIAL_STATE_V1 } from '../state/surface.js';
 import { readTriageWindowLensV1 } from './lens.js';
 
 const SOURCE = { pluginId: 'acme.scm', localId: 'github' } as const;
@@ -56,4 +56,26 @@ describe('the window lens the shell reads from the one reducer', () => {
 it('carries a source-owned field sort from the surface into provider acquisition', () => {
   const sort = { field: 'created', direction: 'asc' } as const;
   expect(readTriageWindowLensV1({ ...TRIAGE_SURFACE_INITIAL_STATE_V1, sort }).sort).toEqual(sort);
+});
+
+it('uses the named order when clearing a source makes the field sort unavailable', () => {
+  const sources = [
+    { source: SOURCE, sourceInstanceId: 'one', sortFields: ['due', 'created'] as const },
+    { source: { pluginId: 'acme.tracker', localId: 'items' }, sourceInstanceId: 'two', sortFields: ['created'] as const },
+  ];
+  const narrow = reduceTriageSurfaceV1(TRIAGE_SURFACE_INITIAL_STATE_V1,
+    { kind: 'filterValueToggled', facet: 'sources', value: { source: SOURCE } });
+  const selected = reduceTriageSurfaceV1(narrow, { kind: 'sortChanged', sort: { field: 'due', direction: 'asc' } });
+  expect(readTriageWindowLensV1(selected, undefined, sources).sort).toEqual(selected.sort);
+
+  const widened = reduceTriageSurfaceV1(selected, { kind: 'filterFacetCleared', facet: 'sources' });
+  expect(readTriageWindowLensV1(widened, undefined, sources)).toMatchObject({
+    order: selected.order,
+    filters: TRIAGE_LIST_NO_FILTERS_V1,
+  });
+  expect(readTriageWindowLensV1(widened, undefined, sources)).not.toHaveProperty('sort');
+
+  const supported = reduceTriageSurfaceV1(widened, { kind: 'sortChanged', sort: { field: 'created', direction: 'asc' } });
+  expect(readTriageWindowLensV1(supported).sort).toEqual(supported.sort);
+  expect(readTriageWindowLensV1(supported, undefined, sources).sort).toEqual(supported.sort);
 });

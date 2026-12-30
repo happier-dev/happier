@@ -2,11 +2,13 @@ import { systemTasks } from '@happier-dev/cli-common';
 import type { FirstPartyAcquisitionOptions } from '@happier-dev/cli-common/firstPartyRuntime';
 import type { HappierService } from '@happier-dev/cli-common/happierRuntime';
 import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
+import { createRelayUrlComparableKeySafe } from '@happier-dev/protocol/server/relayDrift';
 import {
   createLocalHappierJsonExecutor,
   DEFAULT_HAPPIER_CLI_ENV_VAR_NAMES,
   disconnectHappierHomeService,
   readLocalCliUpdateFact,
+  readLocalHappierCliVersion,
   readCurrentHappierServices,
   isInstalledDaemonServiceOfHappierHomeAndRing,
   resolveExplicitOrInstalledLocalFirstPartyCommand,
@@ -120,15 +122,21 @@ export async function restartService(options: LocalDaemonCliOptions = {}): Promi
   await runScopedLocalHappierJsonCommand(['service', 'restart', '--json'], options);
 }
 
-export async function readDaemonStatus(options: LocalDaemonCliOptions = {}): Promise<DaemonStatusSnapshot> {
+export async function readDaemonStatus(options: LocalDaemonCliOptions = {}, installedPin?: HappierService): Promise<DaemonStatusSnapshot> {
   const onCommandReady = () => options.onProgress?.({ phase: 'checkingDaemon' });
-  const readCliUpdate = () => readLocalCliUpdateFact({ ...(options.releaseRing ? { releaseRing: options.releaseRing } : {}) });
+  const readCliUpdate = () => readLocalCliUpdateFact({
+    releaseRing: options.releaseRing,
+    probeVersion: readLocalHappierCliVersion,
+  });
   let parsed: unknown;
   let selectedService: HappierService | null = null;
-  if (options.relayUrl) {
+  if (installedPin) {
+    selectedService = installedPin;
+    parsed = await createInstalledServiceExecutor({ ...options, service: installedPin }).runHappierJson(['daemon', 'status', '--json']);
+  } else if (options.relayUrl) {
     const scoped = await createHomeScopedExecutor({ ...options, relayUrl: options.relayUrl, onCommandReady });
     if (!scoped) {
-      return { ...NO_HOME_DAEMON_STATUS, cliUpdate: readCliUpdate() };
+      return { ...NO_HOME_DAEMON_STATUS, cliUpdate: await readCliUpdate() };
     }
     selectedService = scoped.service;
     parsed = await scoped.executor.runHappierJson(['daemon', 'status', '--json']);
@@ -139,10 +147,10 @@ export async function readDaemonStatus(options: LocalDaemonCliOptions = {}): Pro
     });
     selectedService = (await (options.readServices ?? readCurrentHappierServices)()).find((service) =>
       service.targetMode === 'default-following' && isInstalledDaemonServiceOfHappierHomeAndRing(service, {
-        happierHomeDir: resolveHappyHomeDirFromEnvironment(process.env), releaseRing: options.releaseRing,
+        happierHomeDir: resolveHappyHomeDirFromEnvironment(process.env, options.releaseRing), releaseRing: options.releaseRing,
       })) ?? null;
   }
-  return parseDaemonStatus(parsed, selectedService, readCliUpdate());
+  return parseDaemonStatus(parsed, selectedService, await readCliUpdate());
 }
 
 function parseDaemonStatus(parsed: unknown, selectedService: HappierService | null, cliUpdate: LocalCliUpdateFact | null): DaemonStatusSnapshot {
@@ -156,7 +164,7 @@ function parseDaemonStatus(parsed: unknown, selectedService: HappierService | nu
   const record = parsed as {
     daemon?: { running?: unknown; serviceManaged?: unknown; startedWithCliVersion?: unknown };
     service?: { installed?: unknown; autostart?: unknown };
-    server?: { serverUrl?: unknown; comparableKey?: unknown };
+    server?: { serverUrl?: unknown; publicServerUrl?: unknown; comparableKey?: unknown };
     auth?: {
       needsAuth?: unknown;
       machineId?: unknown;
@@ -166,6 +174,9 @@ function parseDaemonStatus(parsed: unknown, selectedService: HappierService | nu
     };
   };
 
+  const daemonServerUrl = typeof record.server?.serverUrl === 'string' ? record.server.serverUrl.trim() || null : null;
+  const publicServerUrl = typeof record.server?.publicServerUrl === 'string' ? record.server.publicServerUrl : null;
+  const reportedComparableKey = typeof record.server?.comparableKey === 'string' ? record.server.comparableKey : null;
   return {
     serviceAutostart: record.service?.autostart === 'at-login' || record.service?.autostart === 'on-demand' ? record.service.autostart : null,
     serviceTargetMode: selectedService?.verification === 'verified' ? selectedService.targetMode ?? null : null,
@@ -177,12 +188,11 @@ function parseDaemonStatus(parsed: unknown, selectedService: HappierService | nu
     machineId: typeof record.auth?.machineId === 'string' && record.auth.machineId.trim()
       ? record.auth.machineId.trim()
       : null,
-    daemonServerUrl: typeof record.server?.serverUrl === 'string' && record.server.serverUrl.trim()
-      ? record.server.serverUrl.trim()
-      : null,
-    daemonComparableKey: typeof record.server?.comparableKey === 'string' && record.server.comparableKey.trim()
-      ? record.server.comparableKey.trim()
-      : null,
+    daemonServerUrl,
+    // Older CLIs reported only the origin in comparableKey, even when the URL carried a path.
+    daemonComparableKey: createRelayUrlComparableKeySafe(publicServerUrl)
+      ?? createRelayUrlComparableKeySafe(daemonServerUrl)
+      ?? createRelayUrlComparableKeySafe(reportedComparableKey),
     daemonAccountId: typeof record.auth?.accountId === 'string' && record.auth.accountId.trim()
       ? record.auth.accountId.trim()
       : null,
@@ -204,7 +214,7 @@ function parseDaemonStatus(parsed: unknown, selectedService: HappierService | nu
 export async function readInstalledDaemonStatus(options: LocalDaemonCliOptions & Readonly<{ service: HappierService }>): Promise<DaemonStatusSnapshot> {
   const scoped = createInstalledServiceExecutor(options);
   const parsed = await scoped.runHappierJson(['daemon', 'status', '--json']);
-  return parseDaemonStatus(parsed, options.service, readLocalCliUpdateFact({ ...(options.releaseRing ? { releaseRing: options.releaseRing } : {}) }));
+  return parseDaemonStatus(parsed, options.service, null);
 }
 
 function createInstalledServiceExecutor(options: LocalDaemonCliOptions & Readonly<{ service: HappierService }>): HappierJsonExecutor {

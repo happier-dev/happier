@@ -391,10 +391,11 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
         const missingByPid = new Map(partial.map(item => [item.pid, item.missing]));
         const commandPids = input.commandRoots ? new Set(input.commandRoots.flatMap(pid => [pid, ...ancestorsOf(index, pid).map(row => row.pid)])) : null;
         const cwdPids = input.cwdPids?.length ? new Set(input.cwdPids) : null;
-        // A process that ended during this census is in no cgroup any more; only a hidden one stays unknown.
+        // These procfs entries disappear with the process. Symlinks such as cwd
+        // can also disappear while the process still exists.
         const exitedPids = new Set<number>();
         const noteUnread = (pid: number, missing: string[], name: string, error: unknown): void => {
-            if (name === 'cgroup' && isProcessGone(error)) exitedPids.add(pid);
+            if ((name === 'cgroup' || name === 'cmdline') && isProcessGone(error)) exitedPids.add(pid);
             else missing.push(name);
         };
         const finishEnrichedRow = (

@@ -32,10 +32,10 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
-import { useActiveServerAccountScope, useStorage } from '@/sync/domains/state/storage';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useStorage } from '@/sync/domains/state/storage';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { UsagePooledValueDetails } from './plans/UsagePooledValueDetails';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
@@ -43,10 +43,11 @@ import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter, getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
-import { UsagePlanDisclosure, formatPlanResetPhrase } from './plans/UsagePlanParts';
+import { UsagePlanDisclosure, formatPlanCountdown } from './plans/UsagePlanParts';
 import { accountKeyOf, useUsagePlans, useUsagePlansNowMs } from './plans/useUsagePlans';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { UsageCoachSettingsGroup } from '../UsageCoachSettingsGroup';
+import { UsageWidgetPageAuthorityContext } from './usageWidgetPageContext';
 import { useMcpServerCatalogForServer } from '@/components/settings/mcpServers/useMcpServersSettings';
 import { mcpServerDisplayName } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
 import {
@@ -74,6 +75,7 @@ import { isUsageCoachGlance, isUsageCoachStrip } from './usageWidgetFirstRead';
 export { isUsageCoachStrip };
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useUsageDisclosureCommand } from './usageMountedControls';
+import { UsageCoachAllowanceSessionScope, UsageCoachAllowanceSessions } from './UsageCoachAllowanceSessions';
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const STRIP_FINDINGS = 3;
@@ -269,12 +271,12 @@ function useUsageCoachController(
 ): Readonly<{
   controller: UsageCoachController | null;
   snapshot: UsageCoachSnapshot;
+  lifetime: ServerAccountScopeLifetime | null;
 }> {
-  const viewer = useActiveServerAccountScope();
-  const lifetime = React.useMemo(
-    () => captureActiveServerAccountScopeLifetime(),
-    [viewer?.serverId, viewer?.accountId],
-  );
+  const pageAuthority = React.useContext(UsageWidgetPageAuthorityContext);
+  const focusedAuthority = useActiveServerAccountScopeLifetime(pageAuthority === undefined);
+  const lifetime = pageAuthority === undefined ? focusedAuthority : pageAuthority;
+  const viewer = lifetime?.scope;
   const settled = React.useRef(onSettled);
   settled.current = onSettled;
   const approvals = useActionApprovalContinuation({
@@ -308,7 +310,7 @@ function useUsageCoachController(
     [controller],
   );
   const snapshot = React.useSyncExternalStore(subscribe, read, read);
-  return { controller, snapshot };
+  return { controller, snapshot, lifetime };
 }
 
 /** A finding's own outcome line: a failed Action says so (announced), a waiting approval says it is waiting. */
@@ -348,7 +350,7 @@ export function UsageCoachWidget(props: UsageBodyProps) {
   const presentation = useWidgetPresentation();
   const coach = props.slice.coach;
   const { refresh } = props.model;
-  const { controller, snapshot } = useUsageCoachController(refresh);
+  const { controller, snapshot, lifetime } = useUsageCoachController(refresh);
   const openNewSession = useOpenNewSession();
   // Anywhere but its own view (size Large) the Coach is a glance: up to three findings, the rest of
   // the Coach (hidden, checks, digest, preferences) stays on the Coach view.
@@ -440,26 +442,34 @@ export function UsageCoachWidget(props: UsageBodyProps) {
   ];
   // On Overview the Coach is a strip of up to three findings (lab wgusage-CD); its own view lists all.
   const shown = glance ? visible.slice(0, STRIP_FINDINGS) : visible;
-  const row = (finding: UsageCoachFinding) => (
-    <UsageCoachFindingRow
-      key={finding.evidenceKey}
-      finding={finding}
-      layout={strip ? 'card' : 'row'}
-      evaluationAsOfMs={coach.asOfMs}
-      applied={
-        snapshot.applied.find(
-          (entry) => entry.evidenceKey === finding.evidenceKey,
-        ) ?? null
-      }
-      controller={controller}
-      snapshot={snapshot}
-      query={props.slice.requestedQuery}
-      slice={finding.allowance ? props.slice : undefined}
-      refresh={refresh}
-      serverId={props.serverId}
-      testID={`${props.testID}.finding.${finding.detectorId}`}
-    />
-  );
+  const allowanceLifetime = lifetime && areServerProfileIdentifiersEquivalent(props.serverId, lifetime.scope.serverId)
+    ? lifetime : undefined;
+  const appliedFinding = (finding: UsageCoachFinding) =>
+    snapshot.applied.find(entry => entry.evidenceKey === finding.evidenceKey) ?? null;
+  const allowanceScopeFor = (finding: UsageCoachFinding, applied: UsageCoachAppliedEntry | null) =>
+    finding.allowance && !applied && !(controller && canApplyUsageCoachFinding(finding, applied))
+      ? allowanceLifetime : undefined;
+  const readsAllowanceSessions = shown.some(finding => allowanceScopeFor(finding, appliedFinding(finding)));
+  const row = (finding: UsageCoachFinding) => {
+    const applied = appliedFinding(finding);
+    return (
+      <UsageCoachFindingRow
+        key={finding.evidenceKey}
+        finding={finding}
+        layout={strip ? 'card' : 'row'}
+        evaluationAsOfMs={coach.asOfMs}
+        applied={applied}
+        controller={controller}
+        snapshot={snapshot}
+        allowanceLifetime={allowanceScopeFor(finding, applied)}
+        query={props.slice.requestedQuery}
+        slice={finding.allowance ? props.slice : undefined}
+        refresh={refresh}
+        serverId={props.serverId}
+        testID={`${props.testID}.finding.${finding.detectorId}`}
+      />
+    );
+  };
   return (
     <View style={styles.body} testID={`${props.testID}.coach`}>
         {/* The facts band belongs to the Coach view; the Overview strip is the findings alone (lab wgusage-CD). */}
@@ -487,13 +497,16 @@ export function UsageCoachWidget(props: UsageBodyProps) {
           />
         ) : null}
         {/* No findings, no container: an empty one still takes the body's row gap, which grew the reading state past its settled height. */}
-        {shown.length > 0 || (!glance && appliedOnly.length > 0) ? <View style={strip ? styles.strip : styles.list}>
-          {strip ? shown.map((finding, index) => <React.Fragment key={finding.evidenceKey}>
-            {index > 0 ? <View style={styles.stripRule} /> : null}
-            {row(finding)}
-          </React.Fragment>) : shown.map(row)}
-          {glance ? null : appliedOnly.map((entry) => row(entry.finding))}
-        </View> : null}
+        {shown.length > 0 || (!glance && appliedOnly.length > 0) ? <UsageCoachAllowanceSessionScope
+          lifetime={readsAllowanceSessions ? allowanceLifetime : undefined}>
+          <View style={strip ? styles.strip : styles.list}>
+            {strip ? shown.map((finding, index) => <React.Fragment key={finding.evidenceKey}>
+              {index > 0 ? <View style={styles.stripRule} /> : null}
+              {row(finding)}
+            </React.Fragment>) : shown.map(row)}
+            {glance ? null : appliedOnly.map((entry) => row(entry.finding))}
+          </View>
+        </UsageCoachAllowanceSessionScope> : null}
         {glance && visible.length > shown.length ? <Text style={[styles.quiet, prose]}>
           {t('usage.board.coach.moreFindings', { count: visible.length - shown.length })}</Text> : null}
         {!glance && suppressed.length ? <UsagePlanDisclosure testID={`${props.testID}.hidden`}
@@ -629,6 +642,7 @@ function UsageCoachDigestSuggestionRow(props: Readonly<{
           hostComplete={project !== null && controller !== null && !snapshot.retired}
           setRows={<TriggerRunsOnRow target={project} onChange={setProject} testID={`${props.testID}.project`}
             currentUiContextCommandScope={`${props.testID}.project`}
+            copyOnceScheduleWarning
             description={t('workflows.triggers.editor.runsOnDescription')} />}
           onSubmit={async (_value, write, context) => {
             if (!controller || !project || write.trigger?.kind !== 'schedule') throw new Error(t('usage.board.coach.actionFailed'));
@@ -685,11 +699,16 @@ function UsageCoachMcpServerName(props: Readonly<{ homeServerId: string; mcpServ
 
 /** The plan an allowance finding speaks about, by the name Limits gives it, and when its window resets. */
 function UsageCoachAllowancePlan(props: Readonly<{ allowance: NonNullable<UsageCoachFinding['allowance']>; slice: UsageBodyProps['slice'];
-  refresh: UsageBodyProps['model']['refresh']; children: (name: string | null, reset: string | null) => React.ReactNode }>) {
+  refresh: UsageBodyProps['model']['refresh']; children: (name: string | null, reset: string | null, upcoming: boolean) => React.ReactNode }>) {
   const { account: { service, accountId }, resetAtMs } = props.allowance;
   const { projection, nameOf, nowMs } = useUsagePlans(props.slice, props.refresh);
   const account = projection.accounts.find(entry => entry.key === accountKeyOf(service, accountId));
-  return props.children(account ? nameOf(account).title : null, formatPlanResetPhrase(resetAtMs, nowMs));
+  return props.children(account ? nameOf(account).title : null, formatPlanCountdown(resetAtMs, nowMs), resetAtMs > nowMs);
+}
+
+function canApplyUsageCoachFinding(finding: UsageCoachFinding, applied: UsageCoachAppliedEntry | null) {
+  return finding.action !== null && finding.remedy !== null && finding.currentness === 'current'
+    && (!applied || applied.undone);
 }
 
 const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
@@ -702,6 +721,7 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
     applied: UsageCoachAppliedEntry | null;
     controller: UsageCoachController | null;
     snapshot: UsageCoachSnapshot;
+    allowanceLifetime?: ServerAccountScopeLifetime;
     query: UsageBodyProps['query'];
     /** Only a finding about a plan reads the page's plans. */
     slice?: UsageBodyProps['slice'];
@@ -748,11 +768,13 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
   // A remedy for one MCP server names it, in place of a count of one that only repeats the title (lab ucoach-C: the
   // body names where).
   const mcpServerId = finding.remedy?.kind === 'mcp_binding' ? finding.remedy.serverId : null;
-  const evidenceLine = (subjectName: string | null, reset: string | null = null) => [
+  const evidenceLine = (subjectName: string | null, reset: string | null = null, upcoming = false) => [
     ...(subjectName === null ? [] : [subjectName]),
     ...lineMeasurements.filter(measurement => subjectName === null || measurement.metric !== 'unused_mcp_bindings' || measurement.value !== 1)
-      .map(measurement => formatMeasurement(measurement)),
-    ...(reset === null ? [] : [reset]),
+      .map(measurement => measurement.metric === 'unused_allowance_share' && upcoming && reset
+        ? t('usage.board.coach.allowanceForecast', { percent: formatMeasurementValue(measurement), time: reset })
+        : formatMeasurement(measurement)),
+    ...(reset === null || upcoming ? [] : [reset]),
     ...(finding.currentness === 'stale' && ownAsOf !== null && ownAsOf !== pageAsOf
       ? [t('surfaceState.asOf', { time: ownAsOf })]
       : []),
@@ -783,11 +805,7 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
     ? <ChartDatum testID={`${props.testID}.model.detail`} datum={{ label: title,
       value: `${usageDimensionLabel('model', comparison.modelId)}: ${formatExactCoachValue(comparison.modelCost, 'currency', comparison.currency)} · ${usageDimensionLabel('model', comparison.candidateModelId)}: ${formatExactCoachValue(comparison.candidateCost, 'currency', comparison.currency)}`,
       subtitle: qualifiedModel ?? undefined }}>{visual}</ChartDatum> : visual;
-  const canApply =
-    finding.action !== null &&
-    finding.remedy !== null &&
-    finding.currentness === 'current' &&
-    (!applied || applied.undone);
+  const canApply = canApplyUsageCoachFinding(finding, applied);
   const glyphColor =
     finding.severity === 'warning'
       ? theme.colors.state.warning.foreground
@@ -799,7 +817,7 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
   const evidenceText = (line: string) => <Text style={[styles.evidence, text('subtitle')]} testID={`${props.testID}.meta`}>{line}</Text>;
   const evidenceInk = finding.allowance && props.slice
     ? <UsageCoachAllowancePlan allowance={finding.allowance} slice={props.slice} refresh={props.refresh}>
-      {(name, reset) => evidenceText(evidenceLine(name, reset))}
+      {(name, reset, upcoming) => evidenceText(evidenceLine(name, reset, upcoming))}
     </UsageCoachAllowancePlan>
     : mcpServerId === null ? evidenceText(evidence)
     : <UsageCoachMcpServerName homeServerId={props.serverId} mcpServerId={mcpServerId}>
@@ -876,6 +894,9 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
             subtitle: method }}>{evidenceInk}</ChartDatum> : evidenceInk : null}
         {/* A narrow row keeps its trend under the measured line (lab d2coach-P); the Overview strip stays text. */}
         {!wide && props.layout === 'row' ? <UsageCoachFindingTrend finding={finding} layout="below" testID={`${props.testID}.trend`} /> : null}
+        {finding.allowance && props.allowanceLifetime
+          ? <UsageCoachAllowanceSessions allowance={finding.allowance} lifetime={props.allowanceLifetime}
+            testID={`${props.testID}.sessions`} /> : null}
         {/* These have no Apply by design: the next step is the page where the person decides it. */}
         {(finding.detectorId === 'approval_friction' || finding.detectorId === 'unused_allowance') && !action
           ? <UsageCoachNextStep detectorId={finding.detectorId} testID={`${props.testID}.nextStep`} /> : null}
@@ -1057,7 +1078,7 @@ function UsageCoachFindingMethod({ finding, line, textStyle, testID, children }:
       {children}
       {records.rows.map(reference => <Text selectable key={`${reference.kind}:${reference.id}`} testID={`${testID}.${reference.id}`} style={[styles.evidence, textStyle]}>
         {`${t(`usage.board.coach.evidence_${reference.kind}`)} · ${formatWithCachedDateTimeFormatter(reference.observedAtMs, undefined, {
-          year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+          year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
         })}`}<Text style={styles.quiet}>{` · ${reference.id}`}</Text>
       </Text>)}
       <UsageShowAllRows label={t('usage.board.coach.observationsTitle')} testID={`${testID}.showAll`}

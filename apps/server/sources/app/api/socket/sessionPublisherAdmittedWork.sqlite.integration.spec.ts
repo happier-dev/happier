@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
-import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER,
+    VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG } from '@happier-dev/protocol';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ACCOUNT_VOICE_FOLLOW_ACKNOWLEDGE_EVENT_V1, ACCOUNT_VOICE_FOLLOW_OBSERVE_PENDING_EVENT_V1,
+    AccountVoiceFollowObservePendingResponseV1Schema } from '@happier-dev/protocol/sessions/follow/accountVoiceFollowTransportV1';
 import { SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { createAuthenticatedFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarness';
@@ -13,9 +16,10 @@ import { inTx, type Tx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
-import { canCallSessionScopedRpcMethod, canReadAccessKeyFromSessionScopedSocket, canRegisterSessionScopedRpcMethod,
+import { canCallSessionScopedRpcMethod, canRegisterSessionScopedRpcMethod,
     confirmSessionScopedMachineAccess, resolveSessionScopedSocketBinding, watchSessionScopedMachineAccess } from './sessionScopedBinding';
 import { deleteOwnedSession } from '@/app/session/delete/deleteOwnedSession';
+import { accessKeyHandler } from './accessKeyHandler';
 import { sessionUpdateHandler } from './sessionUpdateHandler';
 
 /**
@@ -96,6 +100,7 @@ describe('Admitted Session publisher after Machine grant withdrawal', () => {
         if (!admitted.ok) throw new Error('Publisher admission failed');
         // Socket.IO is the transport boundary; the guest's UI socket stays connected throughout.
         const socket = Object.assign(createAuthenticatedFakeSocket({ data: { clientType: 'session-scoped', userId: guest.id,
+            authTokenKind: 'account',
             sessionScopedBinding: admitted.binding } }), { disconnect: () => { socket.connected = false; } });
         const connection: ClientConnection = { connectionType: 'session-scoped', userId: guest.id,
             machineId: machine.id, sessionId: session.id, socket: socket as unknown as Socket };
@@ -104,6 +109,7 @@ describe('Admitted Session publisher after Machine grant withdrawal', () => {
             socket: uiSocket as unknown as Socket };
         const presence = createSessionPublisherPresence();
         sessionUpdateHandler(guest.id, connection.socket, connection, { presence, binding });
+        accessKeyHandler(guest.id, connection.socket, connection);
         eventRouter.clearIo();
         eventRouter.addConnection(guest.id, connection);
         // The connect owner's push subscription and post-join confirmation (api/socket.ts).
@@ -124,6 +130,8 @@ describe('Admitted Session publisher after Machine grant withdrawal', () => {
             createdAt: 1, updatedAt: 1, provenance: { kind: 'non_dependent', source: 'external' } });
         const observeFollow = () => emit(SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1, { v: 1, sessionId: session.id });
         try {
+            expect(await emit('access-key-get', { sessionId: session.id, machineId: machine.id }))
+                .toMatchObject([{ ok: true, accessKey: { data: 'guest-binding' } }]);
             expect(await activity('active')).toEqual([expect.objectContaining({ status: 'applied' })]);
             const counter = countAccessKeyReads();
             let publisherEventReads: number;
@@ -151,8 +159,8 @@ describe('Admitted Session publisher after Machine grant withdrawal', () => {
                     method: `${session.id}:execution.run.start` })).toBe(false);
                 expect(refusalCounter.count()).toBe(0);
             } finally { refusalCounter.restore(); }
-            expect(await canReadAccessKeyFromSessionScopedSocket({ socket: socket as unknown as Socket, connection,
-                sessionId: session.id, machineId: machine.id })).toBe(false);
+            expect(await emit('access-key-get', { sessionId: session.id, machineId: machine.id }))
+                .toEqual([{ ok: false, error: 'Forbidden' }]);
             // The admitted publisher's next events are accepted.
             expect(await reply('after-withdrawal', 'still finishing')).toEqual([expect.objectContaining({ ok: true })]);
             expect(await observeFollow()).toEqual([expect.not.objectContaining({ error: 'forbidden' })]);
@@ -162,6 +170,89 @@ describe('Admitted Session publisher after Machine grant withdrawal', () => {
             releaseAccessWatch();
             eventRouter.removeConnection(guest.id, connection);
             eventRouter.removeConnection(guest.id, uiConnection);
+        }
+    });
+
+    it('takes the publisher generation of a Voice Follow observation and acknowledgment from the authority read', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
+            metadata: encodePlainMachineStoredContent({ host: 'voice-follow', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' }),
+            daemonState: encodePlainMachineStoredContent({ status: 'running' }), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            installationId: randomUUID(), operationProtocolCapabilities: {
+                requesterExecutionIsolation: { protocolVersions: [1] },
+                sessionInputAdmission: { protocolVersions: [1, 2, 3] },
+                sessionFollow: { contextV1: true },
+            }, operationProtocolCapabilitiesRevision: 1 } });
+        const voiceSession = await db.session.create({ data: { accountId: owner.id, tag: VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG,
+            encryptionMode: 'plain', metadata: '{}', active: false } });
+        const source = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(),
+            encryptionMode: 'plain', metadata: '{}', seq: 10 } });
+        const followKey = { accountId: owner.id, sessionId: source.id };
+        await db.accountSessionFollow.create({ data: { ...followKey, includeInVoice: true } });
+        await db.accessKey.create({ data: { accountId: owner.id, machineId: machine.id, sessionId: voiceSession.id, data: 'owner-binding' } });
+        const binding = { accountId: owner.id, machineId: machine.id, sessionId: voiceSession.id };
+        const admitted = await resolveSessionScopedSocketBinding({ userId: owner.id, ...binding });
+        if (!admitted.ok) throw new Error('Publisher admission failed');
+        const socket = createAuthenticatedFakeSocket({ data: { clientType: 'session-scoped', userId: owner.id,
+            sessionScopedBinding: admitted.binding } });
+        const connection: ClientConnection = { connectionType: 'session-scoped', userId: owner.id,
+            machineId: machine.id, sessionId: voiceSession.id, socket: socket as unknown as Socket };
+        // The Run's currentness comes from the Machine's daemon over RPC.
+        sessionUpdateHandler(owner.id, connection.socket, connection, { presence: createSessionPublisherPresence(), binding }, undefined, {
+            resolveExecutionRunCurrentness: async () => ({ ok: true, parentSessionId: voiceSession.id,
+                occurrenceId: 'voice-occurrence', intent: 'voice_agent', runtimeState: 'active_turn' }),
+        });
+        eventRouter.clearIo();
+        eventRouter.addConnection(owner.id, connection);
+        const emit = async (event: string, payload: unknown) => {
+            const acks: unknown[] = [];
+            await getSocketHandler(socket, event)(payload, (ack: unknown) => acks.push(ack));
+            return acks[0];
+        };
+        let sessionReads = 0;
+        const stopObserving = observeSqliteRequests({ before: request => {
+            if (request.model === 'Session' && request.action === 'findUnique') sessionReads += 1;
+        } });
+        const readsOf = async <T>(run: () => Promise<T>) => {
+            sessionReads = 0;
+            const response = await run();
+            return { response, reads: sessionReads };
+        };
+        try {
+            expect(await emit('session-runtime-activity-snapshot', { sessionId: voiceSession.id, mutationId: randomUUID(),
+                snapshot: { state: 'active', activeCount: 1 } })).toMatchObject({ status: 'applied' });
+            const observed = await readsOf(() => emit(ACCOUNT_VOICE_FOLLOW_OBSERVE_PENDING_EVENT_V1,
+                { v: 1, voiceSessionId: voiceSession.id, executionRunId: 'voice-run' }));
+            const { publisherGeneration } = await db.session.findUniqueOrThrow({ where: { id: voiceSession.id } });
+            const pending = AccountVoiceFollowObservePendingResponseV1Schema.parse(observed.response);
+            if (!pending.ok) throw new Error(pending.error);
+            expect(pending).toMatchObject({ publisherGeneration: publisherGeneration.toString(),
+                executionRunOccurrenceId: 'voice-occurrence', observations: [{ sourceSessionId: source.id, expected: null }] });
+            await db.sessionMessage.create({ data: { sessionId: voiceSession.id, seq: 1, localId: 'accepted-voice', messageRole: 'user',
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Voice turn' } } },
+                inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: owner.id, sessionRelationship: 'owner' } } });
+            const frontier = pending.observations[0]!.observed;
+            const acknowledge = (expectedPublisherGeneration: string) => emit(ACCOUNT_VOICE_FOLLOW_ACKNOWLEDGE_EVENT_V1, {
+                v: 1, voiceSessionId: voiceSession.id, executionRunId: 'voice-run', expectedExecutionRunOccurrenceId: 'voice-occurrence',
+                sourceSessionId: source.id, expectedPublisherGeneration, expected: null, observed: frontier, consumed: frontier,
+                acceptance: { localInputId: 'accepted-voice', userMessageSeq: 1 },
+            });
+            const storedFrontier = async () => (await db.accountSessionFollow.findUniqueOrThrow({
+                where: { accountId_sessionId: followKey } })).voiceDeliveredFrontier;
+
+            const stale = await readsOf(() => acknowledge((publisherGeneration + 1n).toString()));
+            expect(stale.response).toMatchObject({ ok: false, error: 'stale_publisher_generation' });
+            expect(await storedFrontier()).toBeNull();
+            const accepted = await readsOf(() => acknowledge(publisherGeneration.toString()));
+            expect(accepted.response).toMatchObject({ ok: true, delivered: frontier });
+            expect(await storedFrontier()).not.toBeNull();
+            // The stale answer needs the authority read alone; the others add the Follow owner's own Session reads.
+            expect({ observe: observed.reads, stale: stale.reads, accepted: accepted.reads })
+                .toEqual({ observe: 2, stale: 1, accepted: 4 });
+        } finally {
+            stopObserving();
+            eventRouter.removeConnection(owner.id, connection);
         }
     });
 

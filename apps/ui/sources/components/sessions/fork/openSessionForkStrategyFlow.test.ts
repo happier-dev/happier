@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { canForkFromMessage, forksSessionByRecap, type SessionForkSupportSource } from '@/sync/domains/sessionFork/forkUiSupport';
 import type { OpenSessionForkStrategyModalParams } from './openSessionForkStrategyModal';
 
 /**
@@ -37,10 +38,8 @@ const SESSION_ID = 'session-1';
 
 const FORK_SOURCE = {
     metadata: { flavor: 'claude', machineId: 'machine-1', path: '/repo' },
-    metadataLayoutVersion: 1,
-    ownerMetadataView: null,
     serverId: 'server-1',
-} as never;
+} satisfies SessionForkSupportSource;
 
 function openFlow(agentSwitchingEnabled: boolean, replayEnabled = true,
     overrides: Partial<Parameters<typeof openSessionForkStrategyFlow>[0]> = {}) {
@@ -107,10 +106,44 @@ describe('openSessionForkStrategyFlow source-context gate', () => {
             sessionsRef.current = { [SESSION_ID]: { encryptionMode } };
             machinesRef.current = [createMachineFixture({ id: 'machine-1', access: { custodian: { accountId: 'ben', displayName: 'Ben' }, role: 'use',
                 resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' } })];
-            const { opened } = openFlow(false);
+            const { opened } = openFlow(false, true, { forkSupportSource: { ...FORK_SOURCE, encryptionMode } });
             expect(opened?.availability).toMatchObject({ native: false, replay: true, nativeUnavailableReason });
             expect(opened?.machineName).toBeTruthy();
         });
+
+    it('opens Replay at the offered cutoff for an encrypted Session on its scoped computer', () => {
+        const session = {
+            serverId: 'server-1',
+            encryptionMode: 'e2ee',
+            metadata: {
+                path: '/repo', host: 'server-1', machineId: 'machine-1', flavor: 'opencode', opencodeBackendMode: 'server',
+                agentRuntimeCapabilitiesV1: {
+                    sessionCapabilities: {
+                        sessionListing: 'supported',
+                        sessionFork: { conversation: 'supported', fromMessage: 'supported' },
+                        sessionRollback: { conversation: 'unsupported' },
+                    },
+                },
+            },
+        } satisfies SessionForkSupportSource;
+        const machine = createMachineFixture({
+            id: 'machine-1',
+            access: { custodian: { accountId: 'ben', displayName: 'Ben' }, role: 'use',
+                resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' },
+        });
+        machinesRef.current = [machine];
+        sessionsRef.current = { [SESSION_ID]: { encryptionMode: 'plain' } };
+        const target = { forkSupportSource: session, forkPoint: { type: 'seq', upToSeqInclusive: 5 } } as const;
+        const offer = { session, byRecap: forksSessionByRecap({ session, machine }), agentSwitchingEnabled: false, messageSeq: 5 };
+
+        expect(canForkFromMessage({ ...offer, replayEnabled: false })).toBe(false);
+        expect(openFlow(false, false, target).modalId).toBeNull();
+
+        expect(canForkFromMessage({ ...offer, replayEnabled: true })).toBe(true);
+        const { modalId, opened } = openFlow(false, true, target);
+        expect(modalId).toBe('modal-1');
+        expect(opened?.availability).toMatchObject({ native: false, replay: true, nativeUnavailableReason: 'goes_on_from_recap' });
+    });
 
     it('opens nothing only when no route exists at all', () => {
         const { modalId, opened } = openFlow(false, false);

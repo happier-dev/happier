@@ -123,7 +123,7 @@ describe('Devcontainer public-author declaration', () => {
     const kit = await createPluginTestkit({ manifest: DEVCONTAINER_PLUGIN.manifest, module: DEVCONTAINER_PLUGIN, services });
     try {
       await expect(kit.invokeAction('install-runtime', input, { surface: 'agent' })).resolves.toEqual({ operationId: 'docker-setup' });
-      expect(execute).toHaveBeenCalledWith('machines.setup.plan', { homeId: 'home', machineId: 'controller', sources }, expect.anything());
+      expect(execute).toHaveBeenCalledWith('machines.setup.plan', { homeId: 'home', machineId: 'controller', mode: 'effects', sources }, expect.anything());
       expect(execute).toHaveBeenCalledWith('machines.setup.apply', { homeId: 'home', machineId: 'controller', targets: [{
         homeId: 'home', machineId: 'controller', desiredRevision: 0, sources, exclusions: [], recipePlans: [],
       }] }, expect.anything());
@@ -158,7 +158,7 @@ describe('Devcontainer public-author declaration', () => {
       execute,
     } } } as unknown as PluginInvocationContext;
     await expect(installContainerRuntime(context, mode === undefined ? {} : { mode })).resolves.toEqual(approval);
-    expect(execute).toHaveBeenCalledExactlyOnceWith('machines.setup.plan', { homeId: 'home', machineId: 'controller',
+    expect(execute).toHaveBeenCalledExactlyOnceWith('machines.setup.plan', { homeId: 'home', machineId: 'controller', mode: 'effects',
       sources: [{ kind: 'direct', setup: { items: [{ kind: 'softwareRecipe', selection: {
         ref: DOCKER_ENGINE_RECIPE_REF_V1, inputs: { mode: mode ?? 'rootless', daemonConfig: {} },
       } }] } }],
@@ -180,7 +180,7 @@ describe('Devcontainer public-author declaration', () => {
     const kit = await createPluginTestkit({ manifest: DEVCONTAINER_PLUGIN.manifest, module: DEVCONTAINER_PLUGIN, services });
     try {
       await expect(kit.invokeAction('install-runtime', { mode: 'group' }, { surface: 'plugin' })).resolves.toEqual({ operationId: 'group-setup' });
-      expect(execute).toHaveBeenCalledWith('machines.setup.plan', { homeId: 'home', machineId: 'controller', sources }, expect.anything());
+      expect(execute).toHaveBeenCalledWith('machines.setup.plan', { homeId: 'home', machineId: 'controller', mode: 'effects', sources }, expect.anything());
     } finally { await kit.dispose(); }
   });
 

@@ -139,8 +139,29 @@ export async function resolveAppleReferralReward(input: Readonly<{
 }>): Promise<NativeReferralOfferV1> {
     const apple = input.catalog.apple;
     if (!apple?.rewards) return { kind: 'none' };
+    const pools = apple.rewards;
     const scope = { referrerId: input.accountId, state: 'qualified', polarDiscountId: null, playDeferralEndsAt: null };
-    if (!await db.customerReferralReward.findFirst({ where: scope, select: { firstOrderId: true } })) return { kind: 'none' };
+    const readRewards = (store: Pick<Tx, 'customerReferralReward'>) => store.customerReferralReward.findMany({
+        where: scope, orderBy: [{ earnedAt: 'asc' }, { firstOrderId: 'asc' }],
+        select: { firstOrderId: true, friendAmountMinor: true, appleCode: { select: { digest: true, productId: true, offerId: true } } },
+    });
+    const readIssuedCode = (rewards: Awaited<ReturnType<typeof readRewards>>): string | null => {
+        for (const { appleCode } of rewards) {
+            if (!appleCode) continue;
+            const issuedPool = pools[appleCode.productId];
+            if (issuedPool?.offerId !== appleCode.offerId) continue;
+            const code = codeByDigest(issuedPool.codes).get(appleCode.digest);
+            if (code) return code;
+        }
+        return null;
+    };
+    const toOffer = (code: string | null): NativeReferralOfferV1 =>
+        code ? { kind: 'apple_offer_code', appId: apple.appId, code } : { kind: 'none' };
+    const rewards = await readRewards(db);
+    const issued = readIssuedCode(rewards);
+    if (issued) return toOffer(issued);
+    if (rewards.every(reward => reward.appleCode)) return { kind: 'none' };
+
     const subscriber = await input.revenueCat.readSubscriber(input.accountId);
     const prices = new Map(input.plans.plans.flatMap(plan => plan.prices).flatMap(price => {
         const productId = readPlanStoreProductId(price, 'app_store');
@@ -154,19 +175,21 @@ export async function resolveAppleReferralReward(input: Readonly<{
     const productId = subscriptions[0]?.[0];
     const planAmountMinor = productId === undefined ? undefined : prices.get(productId);
     if (!productId || !planAmountMinor) return { kind: 'none' };
-    const pool = apple.rewards[productId];
+    const pool = pools[productId];
     if (!pool) return { kind: 'none' };
     const byDigest = codeByDigest(pool.codes);
+    const amount = pool.discountMinor ?? planAmountMinor;
     try {
         const code = await inTx(async tx => {
-            const reward = await tx.customerReferralReward.findFirst({
-                where: scope, orderBy: [{ earnedAt: 'asc' }, { firstOrderId: 'asc' }],
-                select: { firstOrderId: true, friendAmountMinor: true, appleCode: { select: { digest: true } } },
-            });
+            const rewards = await readRewards(tx);
+            const issued = readIssuedCode(rewards);
+            if (issued) return issued;
+            const reward = rewards.find(candidate =>
+                !candidate.appleCode && amount <= customerReferralRewardValue(planAmountMinor, candidate.friendAmountMinor));
             if (!reward) return null;
-            if (reward.appleCode) return byDigest.get(reward.appleCode.digest) ?? null;
-            const amount = pool.discountMinor ?? planAmountMinor;
-            if (amount > customerReferralRewardValue(planAmountMinor, reward.friendAmountMinor)) return null;
+            // Apple lets one person redeem one code of an offer, so another code of it would be refused.
+            if (await tx.customerReferralReward.count({ where: { referrerId: input.accountId, appleRedemptionTransactionId: { not: null },
+                appleCode: { productId, offerId: pool.offerId } } })) return null;
             const available = await availableAppleCodes(tx, byDigest);
             const first = available[0];
             if (!first) {
@@ -181,7 +204,7 @@ export async function resolveAppleReferralReward(input: Readonly<{
             reportCodeStock(available.length - 1, apple.lowStock);
             return code;
         }, { isolationLevel: 'Serializable' });
-        return code ? { kind: 'apple_offer_code', appId: apple.appId, code } : { kind: 'none' };
+        return toOffer(code);
     } catch (error) {
         if (!isPrismaErrorCode(error, 'P2002') && !isPrismaErrorCode(error, 'P2025')) throw error;
         return { kind: 'none' };
@@ -225,7 +248,8 @@ export async function settleAppleReferralCreditInTx(
         where: { referrerId, state: 'qualified', appleCode: {
             productId: receipt.productId, offerId: receipt.offerId, issuedAt: { lte: purchasedAt },
         } },
-        orderBy: [{ earnedAt: 'asc' }, { firstOrderId: 'asc' }],
+        // An older code of the same offer has left the pool: only then is a new one issued.
+        orderBy: { appleCode: { issuedAt: 'desc' } },
         select: { firstOrderId: true },
     });
     if (match) await tx.customerReferralReward.updateMany({

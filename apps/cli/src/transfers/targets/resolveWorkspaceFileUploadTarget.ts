@@ -76,7 +76,9 @@ export function resolveWorkspaceFileUploadTarget(input: Readonly<{
             details: { reason: 'upload_size_limit', maxBytes: serverRoutedMaxBytes } };
     }
     const machineMaxBytes = configuration.filesUploadMaxFileBytes;
-    if (sizeBytes > machineMaxBytes) {
+    // A guarded replacement is an editor save. Finalization still checks the
+    // current file's SHA-256 before publishing the replacement.
+    if (sizeBytes > machineMaxBytes && (typeof expectedHash !== 'string' || !/^[0-9a-f]{64}$/.test(expectedHash))) {
         return { success: false, error: 'File exceeds upload size limit', errorCode: 'request_too_large',
             details: { reason: 'upload_size_limit', maxBytes: machineMaxBytes } };
     }
@@ -87,8 +89,8 @@ export function resolveWorkspaceFileUploadTarget(input: Readonly<{
         input.additionalAllowedWriteDirs,
         input.accessPolicy ?? OS_USER_FILESYSTEM_ACCESS_POLICY,
     );
-    if (!validation.valid || !validation.resolvedPath) {
-        return { success: false, error: validation.error ?? 'Access denied' };
+    if (!validation.valid) {
+        return { success: false, error: validation.error, errorCode: validation.errorCode };
     }
     const destPath = validation.resolvedPath;
     // Finalize is a later phase; it publishes into the source admitted at init.

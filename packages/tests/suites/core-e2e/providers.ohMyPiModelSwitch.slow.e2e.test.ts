@@ -201,7 +201,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   const changed = SessionModelTransitionResultV1Schema.parse(await callSessionScopedRpc({ ...target,
     method: SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION, payload: { v: 1, applyTiming: 'next_prompt',
       selection: { agentTargetKey, providerConnectionId: connectionId, modelId: nextModel } } }));
-  expect(changed).toMatchObject({ ok: false, status: 'restart_required',
+  expect(changed).toMatchObject({ ok: true, status: 'armed',
     activeSelection: { modelId: oldModel }, requestedSelection: { modelId: nextModel } });
   await answer(original, nextModel);
   expect(await account.execute('session.stop', { sessionId: original })).toMatchObject({ ok: true });

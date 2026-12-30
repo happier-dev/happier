@@ -131,6 +131,43 @@ describe('History through the default Action composition', () => {
       expectedAccountId: account.scope.accountId,
     })).toMatchObject({ ok: false, errorCode: 'voice_history_load_failed' });
   });
+  it('keeps a Settings history inspection pending, failed, and then ready after a retry', async () => {
+    const account = await createVoiceSettingsAccountTestHarness(settingsParse({}));
+    onTestFinished(account.dispose);
+    const { getDefaultVoiceHistoryConsumer } = await import('./defaultVoiceHistoryConsumer');
+    const { invokeVoiceSettingsOperation } = await import('@/voice/settings/voiceSettingsOperationInvoker');
+    const initial = createDeferred<Response>();
+    const request = account.request.getMockImplementation()!;
+    account.request.mockImplementation((input, init) => {
+      const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+      if (path === '/v2/sessions') return initial.promise;
+      if (path === '/v2/sessions/archived') return Promise.resolve(Response.json({ sessions: [], nextCursor: null, hasNext: false }));
+      return request(input, init);
+    });
+    const inspect = () => invokeVoiceSettingsOperation('history_inspect', 'conversation', {
+      accountScope: account.scope,
+      isCurrent: () => true,
+      readSettings: async () => account.settings,
+      mutateSettings: async () => { throw new Error('unexpected history write'); },
+    });
+    const consumer = getDefaultVoiceHistoryConsumer();
+    try {
+      await expect(inspect()).resolves.toEqual({ status: 'unavailable', reason: 'voice_history_loading' });
+    } finally {
+      initial.resolve(Response.json({}, { status: 503 }));
+    }
+    await vi.waitFor(() => expect(consumer.getReadState()).toBe('error'));
+    await expect(inspect()).resolves.toEqual({ status: 'unavailable', reason: 'voice_history_load_failed' });
+    account.request.mockImplementation((input, init) => {
+      const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+      if (path === '/v2/sessions' || path === '/v2/sessions/archived') return Promise.resolve(Response.json({ sessions: [], nextCursor: null, hasNext: false }));
+      return request(input, init);
+    });
+    await consumer.search(undefined, true);
+    await vi.waitFor(() => expect(consumer.getReadState()).toBe('ready'));
+    await expect(inspect()).resolves.toMatchObject({ status: 'completed', value: { rows: [] } });
+  });
+
   it('reads only an exact conversation\'s canonical Pending localIds and reasons', async () => {
     const account = await createVoiceSettingsAccountTestHarness(settingsParse({}));
     onTestFinished(account.dispose);

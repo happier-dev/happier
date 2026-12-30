@@ -17,12 +17,13 @@ function buildDelegateOutputContent(payload: DelegateOutputV1, options: Readonly
 }>) {
     const block = (id: string, text: string) => ({ id: `structured-delegate-${id}`, text });
     const prose = (id: string, text: string) => ({ ...block(id, text), format: 'markdown' as const });
+    const deliverables = options.presentation === 'page' ? payload.deliverables : payload.deliverables.slice(0, 30);
     return {
         header: options.presentation === 'page' ? null : block('header', t('delegation.output.title')),
         summary: prose('summary', payload.summary),
-        deliverables: (payload.deliverables ?? []).length > 0 ? {
+        deliverables: deliverables.length > 0 ? {
             label: block('deliverables:label', t('delegation.output.deliverablesTitle')),
-            items: payload.deliverables.slice(0, 30).map((deliverable, index) => ({
+            items: deliverables.map((deliverable, index) => ({
                 key: deliverable.id,
                 title: block(`deliverable:${index}:title`, deliverable.title),
                 details: deliverable.details ? prose(`deliverable:${index}:details`, deliverable.details) : null,

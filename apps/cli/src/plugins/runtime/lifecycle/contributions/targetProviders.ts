@@ -19,6 +19,7 @@ import type {
 import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
 import type { PluginSourceCustody } from '@/plugins/runtime/sourceAuthority';
 import type { ContributionRuntimeRegistration } from '../../api/registrationRightsHost';
+import { deriveActivationTargetRegistrationRights } from '../activation/targets';
 
 type TargetRegistration = Readonly<{
     pluginId: string;
@@ -114,6 +115,9 @@ export function projectTargetProviderRuntimes(input: Readonly<{
         }
         const targets = activationTargets.filter((target) => (
             target.pluginId === entry.pluginId
+            && (!target.account || deriveActivationTargetRegistrationRights(target).some((right) => (
+                right.family === 'providers' && right.localId === entry.registration.localId
+            )))
         ));
         if (targets.length !== 1) {
             refuse(key, identity, `Provider runtime registration '${key}' has no exact current activation target`);
@@ -133,7 +137,8 @@ export function projectTargetProviderRuntimes(input: Readonly<{
             continue;
         }
         const registered = entry.registration.value;
-        if (provider.definition.batch !== undefined) {
+        // Account artifacts register catalog and usage parsers. The daemon owns Batch and request cost.
+        if (!target.account && provider.definition.batch !== undefined) {
             if (!registered.batch || !isDeepStrictEqual(provider.definition.batch, targetProvider.batch) || batchByKey.has(key)) {
                 refuse(key, identity, `Provider Batch registration '${key}' does not match its current declaration`);
                 continue;
@@ -143,7 +148,7 @@ export function projectTargetProviderRuntimes(input: Readonly<{
                 isCurrent: () => input.isRegistrationCurrent(entry),
             }));
         }
-        if (registered.requestCostParser !== undefined || provider.definition.requestCost !== undefined) {
+        if (!target.account && (registered.requestCostParser !== undefined || provider.definition.requestCost !== undefined)) {
             if (!registered.requestCostParser || !provider.definition.requestCost
                 || !isDeepStrictEqual(provider.definition.requestCost, targetProvider.requestCost)
                 || costParsersByKey.has(key)) {

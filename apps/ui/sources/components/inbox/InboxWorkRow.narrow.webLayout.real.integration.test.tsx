@@ -35,7 +35,7 @@ const NAME = 'NLDW4-5-40-40 is short on memory';
 
 it.each([true, false])('returns focus on pane close only while the Inbox row remains visible (%s)', async (retained) => {
     const focus = { kind: 'approval', serverId: 'home', id: 'approval-a' } as const;
-    const item = { key: 'approval-a', focus } satisfies Pick<InboxItem, 'key' | 'focus'>;
+    const item = { key: 'approval-a', focus, source: focus } satisfies Pick<InboxItem, 'key' | 'focus' | 'source'>;
     const store = createHappierListMultiSelectionStore({ scopeKey: 'inbox', visibleOrderedKeys: [item.key] });
     host = document.createElement('div');
     document.body.appendChild(host);

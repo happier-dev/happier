@@ -7,10 +7,11 @@ import { resolveEffectiveApiTokenPermissionModeV1 } from '@happier-dev/protocol/
 import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
-import type { AgentSessionInput, AgentSessionSendResult } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionInput } from '@happier-dev/plugin-sdk/agents/runtime';
 
-import type { ExecutionRunHostRuntime, ExecutionRunNativeInputContext } from './executionRunHostRuntime';
+import type { ExecutionRunHostInputResult, ExecutionRunHostRuntime, ExecutionRunNativeInputContext } from './executionRunHostRuntime';
 import type { ExecutionRunRequestedBy, ExecutionRunState } from './executionRunTypes';
+import { logger } from '@/ui/logger';
 
 /**
  * The person a Run's start or turn is recorded for; none means the Account owner's own work. A caller that names
@@ -60,24 +61,54 @@ export async function dispatchExecutionRunInput(params: Readonly<{
   operation: 'deliverInput' | 'steerInput';
   input: AgentSessionInput;
   context?: ExecutionRunNativeInputContext;
-}>): Promise<AgentSessionSendResult> {
-  const { backend, runtimeId, input } = params;
+  /** A coupled resume must keep the admitted work before the provider can act. */
+  checkpointInputWork?: () => Promise<void>;
+}>): Promise<ExecutionRunHostInputResult> {
+  const { backend, runtimeId, input, runs, runId, checkpointInputWork } = params;
   const { senderLimits, ...admittedContext } = params.context ?? {};
   const context = params.context && admittedContext;
+  const attribution = context?.actionRequestAttributionV1;
+  function projectInputWork(run: ExecutionRunState) {
+    return {
+      actionRequestAttributionV1: attribution
+        ? materializeActionRequestAttributionV1(attribution)
+        : run.launch?.actionRequestAttributionV1,
+      workPermissionAuthority: readExecutionRunWorkAuthority(run, context?.causalPermissionAuthority, senderLimits),
+    };
+  }
+
+  const previous = checkpointInputWork ? runs?.get(runId) : undefined;
+  const work = previous && projectInputWork(previous);
   // A lost acknowledgement may have taken effect. Definite refusals keep the
   // previous requester, as does an internal follow-up that names nobody.
-  let taken = true;
+  let taken = false;
   try {
+    if (previous && work && checkpointInputWork) {
+      runs?.set(runId, { ...previous, launch: { ...previous.launch, ...work } });
+      await checkpointInputWork();
+    }
     // The caller has already selected a supported operation.
+    taken = true;
     const outcome = await backend[params.operation]!(runtimeId, input, context);
     taken = outcome.status === 'admitted';
     return outcome;
   } finally {
-    const attribution = context?.actionRequestAttributionV1;
-    const run = taken ? params.runs?.get(params.runId) : undefined;
-    const workPermissionAuthority = run && readExecutionRunWorkAuthority(run, context?.causalPermissionAuthority, senderLimits);
-    if (run && (attribution || !isDeepStrictEqual(run.launch?.workPermissionAuthority, workPermissionAuthority))) params.runs!.set(params.runId, { ...run,
-      launch: { ...run.launch, workPermissionAuthority,
-        ...(attribution ? { actionRequestAttributionV1: materializeActionRequestAttributionV1(attribution) } : {}) } });
+    const run = runs?.get(runId);
+    if (run && work && !taken && checkpointInputWork
+      && run.launch?.actionRequestAttributionV1 === work.actionRequestAttributionV1
+      && run.launch?.workPermissionAuthority === work.workPermissionAuthority) {
+      runs?.set(runId, { ...run, launch: { ...run.launch,
+        actionRequestAttributionV1: previous?.launch?.actionRequestAttributionV1,
+        workPermissionAuthority: previous?.launch?.workPermissionAuthority,
+      } });
+      await checkpointInputWork().catch(error => {
+        logger.debug('[ExecutionRuns] Could not restore the previous input work checkpoint', error);
+      });
+    } else if (run && !work && taken) {
+      const updated = projectInputWork(run);
+      if (attribution || !isDeepStrictEqual(run.launch?.workPermissionAuthority, updated.workPermissionAuthority)) {
+        runs?.set(runId, { ...run, launch: { ...run.launch, ...updated } });
+      }
+    }
   }
 }

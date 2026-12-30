@@ -1,6 +1,7 @@
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
 
-import { isServerOwnerUserId, resolveServerOwnerUserIds } from "@/app/features/serverOwners";
+import { SERVER_CONFIG } from "@happier-dev/protocol/serverConfig/registry";
+import { readServerConfig, type ServerConfigEnv } from "@happier-dev/protocol/serverConfig/serverConfigCodec";
 import { db } from "@/storage/db";
 
 export type LegacyServerDiagnosticsEntitlement =
@@ -22,11 +23,12 @@ export type LegacyServerDiagnosticsEntitlement =
  * not keep reading server diagnostics.
  */
 export async function resolveLegacyServerDiagnosticsEntitlement(input: Readonly<{
-    env: NodeJS.ProcessEnv;
+    env: ServerConfigEnv;
     accountId: string;
 }>): Promise<LegacyServerDiagnosticsEntitlement> {
-    if (resolveServerOwnerUserIds(input.env).length === 0) return { status: "not_configured" };
-    if (!isServerOwnerUserId(input.env, input.accountId)) return { status: "denied" };
+    const owners = readServerConfig(input.env, SERVER_CONFIG.HAPPIER_SERVER_OWNER_USER_IDS) ?? [];
+    if (owners.length === 0) return { status: "not_configured" };
+    if (!owners.includes(input.accountId.trim())) return { status: "denied" };
     const account = await db.account.findUnique({
         where: { id: input.accountId },
         select: { status: true },

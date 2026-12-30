@@ -48,7 +48,7 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { changeDeliveryMute } from '@/app/session/follow/sessionDeliveryMuteService';
 import { resolveEffectiveSessionAccess } from '@/app/session/access/sessionAccess';
 import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
-import { enqueuePendingMessage, enqueuePendingMessageByAuthenticatedMachine, materializeNextPendingMessage, resolveAcceptedPendingDelivery, settlePendingInputAdmission } from '@/app/session/pending/pendingMessageService';
+import { blockPendingDelivery, enqueuePendingMessage, enqueuePendingMessageByAuthenticatedMachine, materializeNextPendingMessage, resolveAcceptedPendingDelivery, settlePendingInputAdmission } from '@/app/session/pending/pendingMessageService';
 import { isRetainedPendingContextForPublisherInTx } from '@/app/session/pending/retainedPendingContext';
 import { reconcileAutonomousExchangeAcceptedTurnInTx } from '@/app/session/pending/reconcileAutonomousExchangeAcceptedTurnInTx';
 import { updateAccountFollowCreationPreferencesInTx } from '@/app/session/follow/accountFollowCreationPreferences';
@@ -242,6 +242,23 @@ describe('First-class Discussions service (SQLite)', () => {
         expect(await db.discussionParticipant.count({ where: { discussion: { ownerAccountId: owner.id } } })).toBe(1);
         expect(await db.discussionMessage.count({ where: { discussion: { ownerAccountId: owner.id } } })).toBe(1);
         expect((await db.account.findUniqueOrThrow({ where: { id: owner.id } })).seq).toBe(cursor);
+
+        const actor = { authentication, actorAccountId: owner.id, discussionId: created.value.discussion.id };
+        expect(await setDiscussionParticipantPolicy({ ...actor,
+            request: { participant: { kind: 'session', sessionId: session.id }, answerPolicy: 'watches_and_speaks_up' },
+        })).toMatchObject({ ok: true });
+        const questionRequest = {
+            localId: buildDiscussionWorkflowQuestionLocalId('encrypted-round'),
+            content: { t: 'encrypted' as const, c: 'sealed-workflow-question' },
+            requestEqualityEvidenceV1: { kind: 'e2eeTag' as const, tag: 'C'.repeat(43) },
+            mentionedAccountIds: [], mentionedSessionIds: [],
+        };
+        const question = await postDiscussionMessage({ ...actor, request: questionRequest });
+        expect(question).toMatchObject({ ok: true, value: { message: { content: questionRequest.content,
+            addressingV1: { throughSeq: 2, participantSessionIds: [] } } } });
+        if (!question.ok) throw new Error(question.error);
+        expect(question.value.message.addressingV1?.watcherSessionIds ?? []).toEqual([]);
+        expect(await postDiscussionMessage({ ...actor, request: questionRequest })).toEqual(question);
     });
     async function fixture(input: Parameters<typeof createRequest>[0] = {}) {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -440,6 +457,39 @@ describe('First-class Discussions service (SQLite)', () => {
         await db.discussionMessage.update({ where: { id: watch.value.message.id }, data: { producerV1: { kind: 'agent' } } });
         expect((await observe()).observations).toEqual([]);
     });
+    it.each(['removed', 'archived'] as const)('keeps replies to a retained message from an Agent who was %s', async state => {
+        const { owner, discussionId } = await fixture();
+        const session = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        const participant = { kind: 'session' as const, sessionId: session.id };
+        const actor = { authentication, actorAccountId: owner.id, discussionId };
+        expect(await inviteDiscussionParticipant({ ...actor, request: { participant, answerPolicy: 'when_addressed' } })).toMatchObject({ ok: true });
+        const original = await postDiscussionMessage({ ...actor, request: postRequest('Original message'),
+            producer: { v: 1, kind: 'agent', sessionId: session.id } });
+        if (!original.ok) throw new Error(original.error);
+        const replyTarget = { kind: 'message' as const, messageId: original.value.message.id };
+        const reply = () => postDiscussionMessage({ ...actor, request: { ...postRequest('A reply'), replyTarget } });
+        const active = await reply();
+        expect(active).toMatchObject({ ok: true, value: { message: { replyTarget,
+            participantDeliveryV1: [{ participantSessionId: session.id, disposition: 'pending' }] } } });
+
+        if (state === 'removed') {
+            expect(await removeDiscussionParticipant({ ...actor, request: { participant } })).toMatchObject({ ok: true });
+        } else {
+            await withAuthenticatedTestApp(registerSessionArchiveRoutes, async app => {
+                const response = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/archive`,
+                    headers: { 'x-test-user-id': owner.id } });
+                expect(response.statusCode, response.body).toBe(200);
+            });
+        }
+        const retained = await reply();
+        expect(retained).toMatchObject({ ok: true, value: { message: { replyTarget } } });
+        if (!retained.ok) throw new Error(retained.error);
+        expect(retained.value.message).not.toHaveProperty('participantDeliveryV1');
+        expect(await postDiscussionMessage({ ...actor, request: { ...postRequest('Explicit mention'), replyTarget,
+            mentionedSessionIds: [session.id], content: { t: 'plain', v: { v: 1, parts: [{ t: 'mention', participant }] } } } }))
+            .toEqual({ ok: false, error: state === 'removed' ? 'discussion_invalid_mention' : 'discussion_subject_ineligible' });
+    });
+
     it.each([{ explicitNewAsk: false, requester: 'local', queue: 'none' }, { explicitNewAsk: true, requester: 'autonomous', queue: 'none' },
         { explicitNewAsk: false, requester: 'foreign', queue: 'none' },
         { explicitNewAsk: false, requester: 'local', queue: 'current' },
@@ -1535,38 +1585,80 @@ describe('First-class Discussions service (SQLite)', () => {
             request: { participant: { kind: 'session', sessionId: session.id } } })).toMatchObject({ ok: true });
         const { socket, machine } = await publisherSocket(owner.id, session.id);
         const request = postRequest('One trusted occurrence');
-        const publish = async () => {
+        const author = { id: session.id, socket };
+        const publish = async (input: Readonly<{
+            toolCallId: string; runId?: string; body?: typeof request; publisher?: typeof author;
+        }>) => {
+            const { toolCallId, runId = 'original-run', body = request, publisher = author } = input;
             let response: unknown;
-            await getSocketHandler(socket, DISCUSSION_AGENT_POST_EVENT_V1)({ v: 1, sessionId: session.id, discussionId, request },
-                (value: unknown) => { response = value; });
+            await getSocketHandler(publisher.socket, DISCUSSION_AGENT_POST_EVENT_V1)(
+                { v: 1, sessionId: publisher.id, discussionId, request: body, runId, toolCallId },
+                (value: unknown) => { response = value; },
+            );
             return DiscussionAgentPostResponseV1Schema.parse(response);
         };
-        const replies = await Promise.all([publish(), publish()]);
+        const originalInvocation = { toolCallId: 'original-invocation' };
+        const nextInvocation = { toolCallId: 'next-invocation' };
+        const replies = await Promise.all([publish(originalInvocation), publish(originalInvocation)]);
         expect(replies).toEqual([expect.objectContaining({ ok: true }), expect.objectContaining({ ok: true })]);
         if (!replies[0].ok || !replies[1].ok) throw new Error('Trusted append was not admitted');
-        expect(replies[1].value.message.id).toBe(replies[0].value.message.id);
-        expect(replies[0].value.message).toMatchObject({ seq: 2, localId: request.localId,
-            producerV1: { kind: 'agent', sessionId: session.id } });
+        const original = replies[0].value.message;
+        expect(replies[1].value.message.id).toBe(original.id);
+        const producer = { kind: 'agent', sessionId: session.id, runId: 'original-run', ...originalInvocation };
+        expect(original).toMatchObject({ seq: 2, localId: request.localId, producerV1: producer });
+        const retried = await publish(nextInvocation);
+        if (!retried.ok) throw new Error(retried.error);
+        expect(retried.value.message).toMatchObject({ id: original.id, seq: original.seq, producerV1: producer });
+        expect(await publish({ ...nextInvocation, body: { ...postRequest('Different content'), localId: request.localId } }))
+            .toMatchObject({ ok: false, error: 'discussion_idempotency_conflict' });
+        expect(await publish({ ...nextInvocation, runId: 'different-run' }))
+            .toMatchObject({ ok: false, error: 'discussion_idempotency_conflict' });
+        const other = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        expect(await inviteDiscussionParticipant({ authentication, actorAccountId: owner.id, discussionId,
+            request: { participant: { kind: 'session', sessionId: other.id } } })).toMatchObject({ ok: true });
+        const otherPublisher = await publisherSocket(owner.id, other.id);
+        expect(await publish({ ...nextInvocation, publisher: { id: other.id, socket: otherPublisher.socket } }))
+            .toMatchObject({ ok: false, error: 'discussion_idempotency_conflict' });
         expect(await db.discussion.findUniqueOrThrow({ where: { id: discussionId } })).toMatchObject({ messageSeq: 2 });
         await db.accessKey.deleteMany({ where: { accountId: owner.id, machineId: machine.id, sessionId: session.id } });
-        expect(await publish()).toMatchObject({ ok: false, error: 'discussion_post_denied' });
+        expect(await publish(originalInvocation)).toMatchObject({ ok: false, error: 'discussion_post_denied' });
         expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(2);
     });
-    it('atomically creates an Agent first post from actual Session custody and retains producer retry equality without enrolling it', async () => {
+    it('reuses an Agent Session’s first quote when the same Discussion creation comes from a later turn', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
         const other = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
-        const request = createRequest();
-        const producer = { v: 1 as const, kind: 'agent' as const, sessionId: session.id, toolCallId: 'create-tool' };
+        const quotedMessage = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1,
+            messageRole: 'agent', content: { t: 'plain', v: { text: 'Hello' } } } });
+        const request = createRequest({ anchor: { kind: 'session', sessionId: session.id, messageId: quotedMessage.id } });
+        const { socket } = await publisherSocket(owner.id, session.id);
+        // Every ask comes from the turn it was made in.
+        const turnOf = (toolCallId: string) => ({ via: 'action' as const, sourceSessionId: session.id, sourceTurnId: `${toolCallId}-turn` });
+        await db.sessionTurn.createMany({ data: ['first-invocation', 'next-invocation'].map(toolCallId => ({ sessionId: session.id,
+            turnId: turnOf(toolCallId).sourceTurnId, status: 'completed', startedAt: 1n, updatedAt: 2n })) });
+        const publish = async (toolCallId: string, body = request) => {
+            let response: unknown;
+            await getSocketHandler(socket, DISCUSSION_AGENT_POST_EVENT_V1)(
+                { v: 1, operation: 'create', sessionId: session.id, request: body, toolCallId, sourceSession: turnOf(toolCallId) },
+                (value: unknown) => { response = value; },
+            );
+            return DiscussionAgentPublisherResponseV1Schema.parse(response);
+        };
+        const producer = { v: 1 as const, kind: 'agent' as const, sessionId: session.id, toolCallId: 'first-invocation', sourceSession: turnOf('first-invocation') };
         const input = { authentication, actorAccountId: owner.id, request, producer };
-        const result = await createDiscussion(input);
+        const result = await publish(producer.toolCallId);
         expect(result).toMatchObject({ ok: true, value: { firstMessage: { seq: 1, producerV1: producer }, discussion: { messageSeq: 1 } } });
-        if (!result.ok) throw new Error(result.error);
+        if (!result.ok || !('firstMessage' in result.value)) throw new Error('Discussion creation did not return its first quote');
         const discussionId = result.value.discussion.id;
+        expect(await publish('next-invocation')).toMatchObject({ ok: true, value: {
+            discussion: { id: discussionId, messageSeq: 1 },
+            firstMessage: { id: result.value.firstMessage.id, producerV1: producer },
+        } });
+        expect(await publish('next-invocation', { ...request, titleContent: { t: 'plain', v: { v: 1, title: 'Different title' } } }))
+            .toMatchObject({ ok: false, error: 'discussion_idempotency_conflict' });
         expect(await db.discussionParticipant.count({ where: { discussionId } })).toBe(0);
         expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(1);
-        expect(await createDiscussion(input)).toMatchObject({ ok: true, value: { firstMessage: { id: result.value.firstMessage.id, producerV1: producer } } });
-        expect(await createDiscussion({ ...input, producer: { ...producer, sessionId: other.id } })).toEqual({ ok: false, error: 'discussion_idempotency_conflict' });
+        expect(await createDiscussion({ ...input, producer: { ...producer, sessionId: other.id, sourceSession: { ...producer.sourceSession, sourceSessionId: other.id } } })).toEqual({ ok: false, error: 'discussion_idempotency_conflict' });
         expect(await createDiscussion({ authentication, actorAccountId: owner.id, request })).toEqual({ ok: false, error: 'discussion_idempotency_conflict' });
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
         expect(await createDiscussion({ ...input, actorAccountId: outsider.id, request: createRequest() })).toEqual({ ok: false, error: 'discussion_post_denied' });
@@ -1599,6 +1691,60 @@ describe('First-class Discussions service (SQLite)', () => {
         expect(await db.session.findUnique({ where: { id: session.id } })).not.toBeNull();
         expect(await db.discussionParticipant.count({ where: { discussionId } })).toBe(0);
     });
+    it('names the missing Session reader on Discussion invite and post refusals only for the authorized sharer', async () => {
+        const { owner, invitee, outsider, discussionId } = await fixture();
+        const session = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        const participant = { kind: 'session' as const, sessionId: session.id };
+        const grantReader = () => db.sessionGrant.create({ data: {
+            principalKind: 'account', sessionId: session.id, createdByAccountId: owner.id, accountId: outsider.id, accessLevel: 'view',
+        } });
+        const question = { ...postRequest('Please review'),
+            content: { t: 'plain', v: { v: 1, parts: [{ t: 'mention', participant }] } },
+            mentionedSessionIds: [session.id] };
+        const refused = { error: 'discussion_access_forbidden', missingAccountIds: [outsider.id] };
+
+        await withAuthenticatedTestApp(registerDiscussionRoutes, async app => {
+            const send = (route: string, accountId: string, payload: object) => app.inject({
+                method: 'POST', url: route.replace(':discussionId', discussionId), headers: { 'x-test-user-id': accountId }, payload,
+            });
+            const invite = () => send(DISCUSSION_HTTP_PATHS_V1.invite, owner.id, { participant, answerPolicy: 'when_addressed' });
+            await grantReader();
+            const deniedInvite = await invite();
+            expect.soft(deniedInvite.statusCode).toBe(403);
+            expect.soft(deniedInvite.json()).toEqual(refused);
+            expect(await db.discussionParticipant.count({ where: { discussionId } })).toBe(0);
+            await db.sessionGrant.deleteMany({ where: { sessionId: session.id, accountId: outsider.id } });
+            expect((await invite()).statusCode).toBe(200);
+            await grantReader();
+            const deniedPost = await send(DISCUSSION_HTTP_PATHS_V1.messages, owner.id, question);
+            expect.soft(deniedPost.statusCode).toBe(403);
+            expect.soft(deniedPost.json()).toEqual(refused);
+            const editorPost = await send(DISCUSSION_HTTP_PATHS_V1.messages, invitee.id, question);
+            expect.soft(editorPost.statusCode).toBe(403);
+            expect(editorPost.json()).toEqual({ error: 'discussion_access_forbidden' });
+            expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(1);
+
+            const share = (accountId: string, accessLevel: 'admin' | 'view') => app.inject({
+                method: 'PUT', url: DISCUSSION_HTTP_PATHS_V1.grants.replace(':discussionId', discussionId),
+                headers: { 'x-test-user-id': owner.id },
+                payload: { principal: { kind: 'account', accountId }, accessLevel },
+            });
+            expect((await share(invitee.id, 'admin')).statusCode).toBe(200);
+            const adminPost = await send(DISCUSSION_HTTP_PATHS_V1.messages, invitee.id, question);
+            expect(adminPost.statusCode).toBe(403);
+            expect(adminPost.json()).toEqual({ error: 'discussion_access_forbidden' });
+
+            const shared = await share(outsider.id, 'view');
+            expect(shared.statusCode).toBe(200);
+            expect(shared.json().grants).toContainEqual(expect.objectContaining({
+                principal: { kind: 'account', accountId: outsider.id }, accessLevel: 'view',
+            }));
+            expect((await invite()).statusCode).toBe(200);
+            expect((await send(DISCUSSION_HTTP_PATHS_V1.messages, owner.id, question)).statusCode).toBe(200);
+            expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(2);
+        });
+    });
+
     it('lets an invited human address the consenting participant without gaining Session control', async () => {
         const { owner, invitee, discussionId } = await fixture();
         const target = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
@@ -1879,6 +2025,31 @@ describe('First-class Discussions service (SQLite)', () => {
             .toEqual([{ participantSessionId: receiver.id, disposition: 'held', code: 'session_input_target_unavailable' }]);
         expect(await inTx(tx => resolveEffectiveSessionAccess(tx, { accountId: invitee.id, sessionId: source.id, authentication }))).toBeNull();
         expect(JSON.stringify(page.value)).not.toContain('never disclose this source');
+
+        const queueState = () => db.session.findUniqueOrThrow({ where: { id: receiver.id },
+            select: { pendingCount: true, pendingBlockedCount: true, pendingVersion: true } });
+        const readPending = (id: string) => db.sessionPendingMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId: receiver.id, localId: id } },
+            select: { status: true, deliveryState: true, deliveryBlockedReason: true },
+        });
+        const held = { status: 'queued', deliveryState: 'blocked', deliveryBlockedReason: 'session_input_target_unavailable' };
+        const discussionState = await queueState();
+        const replacement = await publisherSocket(invitee.id, receiver.id);
+        expect(await readPending(localId)).toEqual(held);
+        expect(await queueState()).toEqual(discussionState);
+
+        const ordinaryId = crypto.randomUUID();
+        const ordinaryInput = { actorUserId: invitee.id, sessionId: receiver.id, localId: ordinaryId, authentication };
+        expect(await enqueuePendingMessage({ ...ordinaryInput, targetMachineId: replacement.machine.id,
+            requestedAction: DEFAULT_PENDING_REQUESTED_ACTION_V1, content })).toMatchObject({ ok: true });
+        expect(await blockPendingDelivery({ ...ordinaryInput, reason: 'session_input_target_unavailable' }))
+            .toMatchObject({ ok: true, didUpdate: true });
+        expect(await readPending(ordinaryId)).toEqual(held);
+        const bothHeld = await queueState();
+        await publisherSocket(invitee.id, receiver.id);
+        expect(await readPending(localId)).toEqual(held);
+        expect(await readPending(ordinaryId)).toEqual(held);
+        expect(await queueState()).toEqual(bothHeld);
     });
     it('does not replay a prior cross-Account question after the same Session is reinvited', async () => {
         const { owner, invitee, discussionId } = await fixture();
@@ -2528,7 +2699,7 @@ describe('First-class Discussions service (SQLite)', () => {
 
     it('asks only explicitly mentioned Sessions for a Workflow question', async () => {
         const { owner, discussionId } = await fixture();
-        const addSession = async (answerPolicy: 'every_message' | 'when_mentioned') => {
+        const addSession = async (answerPolicy: 'every_message' | 'watches_and_speaks_up') => {
             const session = await db.session.create({ data: {
                 accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}',
             } });
@@ -2537,25 +2708,28 @@ describe('First-class Discussions service (SQLite)', () => {
             return session.id;
         };
         const automatic = await addSession('every_message');
-        const mentioned = await addSession('when_mentioned');
+        const watcher = await addSession('watches_and_speaks_up');
         await withAuthenticatedTestApp(registerDiscussionRoutes, async app => {
             const post = async (request: ReturnType<typeof postRequest>) => {
                 const response = await app.inject({ method: 'POST',
                     url: DISCUSSION_HTTP_PATHS_V1.messages.replace(':discussionId', discussionId),
                     headers: { 'x-test-user-id': owner.id }, payload: request });
                 expect(response.statusCode).toBe(200);
-                return response.json().message;
+                return DiscussionPostResponseV1Schema.parse(response.json()).message;
             };
             const workflowQuestion = await post({ ...postRequest('What should we ship?'), localId: buildDiscussionWorkflowQuestionLocalId('round-one') });
             const addressedQuestion = await post({
                 ...postRequest('Please review'), localId: buildDiscussionWorkflowQuestionLocalId('round-two'),
-                content: { t: 'plain', v: { v: 1, parts: [{ t: 'mention', participant: { kind: 'session', sessionId: mentioned } }] } },
-                mentionedSessionIds: [mentioned],
+                content: { t: 'plain', v: { v: 1, parts: [{ t: 'mention', participant: { kind: 'session', sessionId: watcher } }] } },
+                mentionedSessionIds: [watcher],
             });
             const ordinaryQuestion = await post(postRequest('What is next?'));
-            expect.soft(workflowQuestion.addressingV1.participantSessionIds).toEqual([]);
-            expect.soft(addressedQuestion.addressingV1.participantSessionIds).toEqual([mentioned]);
-            expect(ordinaryQuestion.addressingV1.participantSessionIds).toEqual([automatic]);
+            expect.soft(workflowQuestion.addressingV1?.participantSessionIds).toEqual([]);
+            expect.soft(workflowQuestion.addressingV1?.watcherSessionIds ?? []).toEqual([]);
+            expect.soft(addressedQuestion.addressingV1?.participantSessionIds).toEqual([watcher]);
+            expect.soft(addressedQuestion.addressingV1?.watcherSessionIds ?? []).toEqual([]);
+            expect(ordinaryQuestion.addressingV1?.participantSessionIds).toEqual([automatic, watcher].sort());
+            expect(ordinaryQuestion.addressingV1?.watcherSessionIds).toEqual([watcher]);
         });
     });
 

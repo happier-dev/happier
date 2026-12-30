@@ -1,3 +1,5 @@
+import * as React from 'react';
+import { act, renderScreen } from '@/dev/testkit';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { WorkspaceFileEditorHeaderModel } from '@/components/workspaces/files/details/workspaceFileDetails/workspaceFileEditorHeaderModel';
@@ -7,6 +9,12 @@ vi.mock('@/text', async () => {
   const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
   return createTextModuleMock();
 });
+
+const refreshMachinesThrottled = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('@/sync/sync', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/sync/sync')>()),
+  sync: { refreshMachinesThrottled },
+}));
 
 function editor(
   patch: Partial<WorkspaceFileEditorHeaderModel> = {},
@@ -71,13 +79,13 @@ describe('file editor notice line', () => {
     const line = resolve(model, offline);
     expect(line?.key).toBe('conflict');
     expect(line?.tone).toBe('warning');
-    expect(line?.actions.map((action) => action.emphasis ?? null)).toEqual([
+    expect(line?.actions?.map((action) => action.emphasis ?? null)).toEqual([
       'primary',
       null,
       null,
     ]);
-    line?.actions[1]?.onPress();
-    line?.actions[2]?.onPress();
+    line?.actions?.[1]?.onPress();
+    line?.actions?.[2]?.onPress();
     expect(model.onResolve).toHaveBeenNthCalledWith(1, 'useMine');
     expect(model.onResolve).toHaveBeenNthCalledWith(2, 'useTheirs');
     // Without a known writer the copy names the disk, not a hard-coded agent.
@@ -93,7 +101,7 @@ describe('file editor notice line', () => {
     const back = resolve(editor({ refusal: { kind: 'unreachable' } }), online);
     expect(back?.key).toBe('back');
     expect(back?.actions).toHaveLength(1);
-    expect(back?.actions[0]?.emphasis).toBe('primary');
+    expect(back?.actions?.[0]?.emphasis).toBe('primary');
     // Nothing left to save: the back line has nothing to offer.
     expect(
       resolve(
@@ -101,6 +109,22 @@ describe('file editor notice line', () => {
         online,
       ),
     ).toBeNull();
+  });
+
+  it('offers the Machine retry only when the outage has not already been announced', async () => {
+    const { FileEditorNoticeLine } = await import('./FileEditorNoticeLine');
+    const props = { editor: editor(), editing: true, reachability: offline, agentName: null };
+    const screen = await renderScreen(React.createElement(FileEditorNoticeLine, props));
+    try {
+      const retry = screen.findHostByTestId('file-editor-offline-retry');
+      expect(retry).not.toBeNull();
+      await act(async () => retry!.props.onPress());
+      expect(refreshMachinesThrottled).toHaveBeenCalledWith({ staleMs: 0, force: true });
+      await screen.update(React.createElement(FileEditorNoticeLine, {
+        ...props, reachability: { ...offline, announced: true },
+      }));
+      expect(screen.findHostByTestId('file-editor-offline-retry')).toBeNull();
+    } finally { await screen.unmount(); }
   });
 
   it('says a save already pressed while the Machine is away goes through when it is back', () => {
@@ -124,7 +148,7 @@ describe('file editor notice line', () => {
       editing: true, reachability: online, agentName: 'Claude', onRetryReachability: vi.fn(), onOpenApproval,
     });
     expect(line?.actions).toHaveLength(1);
-    line?.actions[0]?.onPress();
+    line?.actions?.[0]?.onPress();
     expect(onOpenApproval).toHaveBeenCalledTimes(1);
     expect(resolve(editor({ refusal: { kind: 'awaitingApproval' } }))?.actions).toEqual([]);
   });

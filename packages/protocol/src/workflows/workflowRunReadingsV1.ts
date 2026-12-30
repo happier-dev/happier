@@ -1,0 +1,34 @@
+import { AutomationTriggerIdSchema } from '../automations/automationTriggerIdentity.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { z } from '../zodRuntimePolicy.js';
+import { WorkflowRunIdV1Schema } from './workflowIdsV1.js';
+import { WorkflowRunInvocationIndexV1Schema, WorkflowRunStoredEnvelopeStringSchema } from './workflowProgressV1.js';
+import { WorkflowCheckReadingV1Schema } from './workflowReadingV1.js';
+import { WorkflowRunRecipientCensusResponseV1Schema } from './workflowRunKeyV1.js';
+
+export const WorkflowRunReadingsRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  operation: z.literal('readings'),
+  triggerIds: z.array(AutomationTriggerIdSchema),
+}));
+export type WorkflowRunReadingsRequestV1 = z.input<typeof WorkflowRunReadingsRequestV1Schema>;
+
+const WorkflowRunReadingEntryV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    runId: WorkflowRunIdV1Schema,
+    reading: WorkflowCheckReadingV1Schema,
+  }),
+  z.strictObject({
+    runId: WorkflowRunIdV1Schema,
+    keyCensus: WorkflowRunRecipientCensusResponseV1Schema,
+    rootProgress: z.strictObject({
+      index: WorkflowRunInvocationIndexV1Schema,
+      contentEnvelope: WorkflowRunStoredEnvelopeStringSchema,
+    }),
+  }),
+]));
+export type WorkflowRunReadingEntryV1 = z.infer<typeof WorkflowRunReadingEntryV1Schema>;
+
+export const WorkflowRunReadingsResultV1Schema = lazyZodSchema(() => z.strictObject({
+  readingsByTriggerId: z.record(z.string(), z.array(WorkflowRunReadingEntryV1Schema)),
+}));
+export type WorkflowRunReadingsResultV1 = z.infer<typeof WorkflowRunReadingsResultV1Schema>;

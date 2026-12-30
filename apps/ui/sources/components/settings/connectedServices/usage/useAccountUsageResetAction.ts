@@ -16,8 +16,9 @@ import {
 import { readMachineAdministrationTargetObservation, readMachineAdministrationTargetPreferenceFromDevice } from '@/sync/domains/state/machineAdministrationUiState';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1, readSelectedMachineAdministrationTarget } from '@/sync/domains/machines/administration/selectionPreferences';
 import { doesMachineAdministrationTargetMatchActiveAccount, resolveFreshMachineAdministrationExecutionTarget } from '@/sync/domains/machines/administration/useTargetSelection';
+import { resolveMachineControlTargetForSessionFromState } from '@/sync/ops/sessionMachineTarget';
 import { storage } from '@/sync/domains/state/storageStore';
-import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
 export type AccountUsageResetAction = Readonly<{
@@ -31,10 +32,13 @@ export type AccountUsageResetAction = Readonly<{
     check: () => Promise<void>;
 }>;
 
-/** Spend a published reset on the account's Session Machine or the selected Connected Accounts Machine. */
+/** Spend a published reset on the account's Session Machine, the selected Connected Accounts Machine or the opened Session's Machine. */
 export function useAccountUsageResetAction(params: Readonly<{
     serviceId: string;
     accountId: string;
+    serverId?: string;
+    /** The Session whose page shows the reset; its Machine is known even before the Home's list has loaded. */
+    openedSessionId?: string;
     /** Detail admission: null refuses; a machine id must still be the fresh Account choice. */
     machineId?: string | null;
     snapshotFetchedAtMs: number | null;
@@ -43,12 +47,15 @@ export function useAccountUsageResetAction(params: Readonly<{
     /** Keep the invoked row visible if its credit inventory changes before the result. */
     onRetainRow?: (retain: boolean) => void;
 }>): AccountUsageResetAction {
-    const activeServer = useActiveServerSnapshot();
-    const { binding, execute, isCurrent } = useMountedActionExecution(activeServer.serverId);
+    const activeServerId = useActiveServerSnapshot().serverId;
+    const { serverId, openedSessionId } = params;
+    const { binding, execute, isCurrent } = useMountedActionExecution(serverId ?? activeServerId);
+    const openedScope = serverId === undefined ? undefined : binding?.scope ?? null;
     const sessionTarget = useConnectedServiceRecoveryCreditMachineTarget({
         serviceId: params.serviceId,
         profileId: params.accountId,
         enabled: params.machineId === undefined,
+        accountScope: openedScope,
     });
     const [activity, setActivity] = React.useState<AbortController | 'checking' | null>(null);
     const pending = activity !== null;
@@ -77,19 +84,26 @@ export function useAccountUsageResetAction(params: Readonly<{
     }, [onRetainRow, quotaUpdated]);
     const use = React.useCallback(async (providerCreditId: string | null) => {
         if (pending || outcome?.kind === 'unknown') return;
-        const state = storage.getState();
+        const selectionScope = openedScope === undefined ? storage.getState().settingsScope : openedScope;
+        const selectionKey = MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts;
         const selected = readSelectedMachineAdministrationTarget(
-            readMachineAdministrationTargetPreferenceFromDevice(state.settingsScope,
-                MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts),
-            readMachineAdministrationTargetObservation(state.settingsScope, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts),
+            readMachineAdministrationTargetPreferenceFromDevice(selectionScope, selectionKey),
+            readMachineAdministrationTargetObservation(selectionScope, selectionKey),
         );
         const selectedMachine = doesMachineAdministrationTargetMatchActiveAccount({
-            target: selected, activeAccountServerId: activeServer.serverId,
-        }) ? resolveFreshMachineAdministrationExecutionTarget(selected)?.machine.id ?? null : null;
+            target: selected, activeAccountServerId: openedScope === undefined ? activeServerId : openedScope?.serverId,
+        }) ? resolveFreshMachineAdministrationExecutionTarget(selected,
+            openedScope === undefined ? undefined : { accountScope: openedScope })?.machine.id ?? null : null;
+        let target = sessionTarget;
+        if (!target && selectedMachine === null && openedSessionId !== undefined && binding) {
+            const opened = resolveMachineControlTargetForSessionFromState(storage.getState(),
+                { serverId: binding.scope.serverId, sessionId: openedSessionId });
+            if (opened) target = { machineId: opened.machineId, sessionId: openedSessionId };
+        }
         // The distinct session usage surface retains its bound-session target;
         // Account detail must not substitute that target for its explicit choice.
         const machineId = admittedMachineId === undefined
-            ? sessionTarget?.machineId ?? selectedMachine
+            ? target?.machineId ?? selectedMachine
             : admittedMachineId !== null && admittedMachineId === selectedMachine ? admittedMachineId : null;
         if (!machineId) {
             await Modal.alert(t('common.error'), t('connectedServices.quota.recoveryCreditMachineUnavailable'));
@@ -103,7 +117,7 @@ export function useAccountUsageResetAction(params: Readonly<{
         try {
             const execution = await execute('connectedServices.quota.reset', {
                 machineId,
-                ...(sessionTarget ? { sessionId: sessionTarget.sessionId } : {}),
+                ...(admittedMachineId === undefined && target ? { sessionId: target.sessionId } : {}),
                 serviceId,
                 profileId: accountId,
                 sourceSnapshotFetchedAtMs: snapshotFetchedAtMs,
@@ -140,14 +154,17 @@ export function useAccountUsageResetAction(params: Readonly<{
             });
             else onRetainRow?.(false);
         }
-    }, [accountId, activeServer, admittedMachineId, binding, execute, isCurrent, serviceId, onApplied, onRetainRow, outcome, pending, sessionTarget, snapshotFetchedAtMs]);
+    }, [accountId, activeServerId, admittedMachineId, binding, execute, isCurrent, serviceId, onApplied, onRetainRow, openedScope, openedSessionId, outcome, pending, sessionTarget, snapshotFetchedAtMs]);
     const check = React.useCallback(async () => {
         if (pending || !outcome || !current || !isCurrent()) return;
         const input = getConnectedServiceQuotaRecoveryCreditCheckInput(serviceId, accountId, current.machineId);
         if (!input) return;
         setActivity('checking');
         try {
-            await execute('connectedServices.quota.refresh', input);
+            const result = await execute('connectedServices.quota.refresh', input);
+            if (!result.ok && isCurrent()) {
+                await Modal.alert(t('common.error'), presentActionExecutionFailure(result).reason);
+            }
         } finally {
             setActivity(null);
         }

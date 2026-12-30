@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vitest';
 
 import { EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID as pageActionId,
     EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID as actionId, SESSION_RUNTIME_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { createExternalActionDaemonDispatchResponseV1, ExternalActionExecutionAuthorizationV1Schema,
+import { createExternalActionDaemonDispatchResponse, createExternalActionDaemonDispatchResponseV1, ExternalActionExecutionAuthorizationV1Schema,
     ExternalActionRequestEnvelopeV2Schema,
     prepareExternalActionResponseEnvelopeV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, bindExternalActionExecutionAuthorizationHttpPathV1,
@@ -27,6 +27,7 @@ import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalA
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
 import { verifyCurrentExternalActionPrincipal } from '@/app/auth/externalActionExecutionAuthorization';
+import { executeExternalSessionHistoricalImportCommand } from '@/app/session/externalSessionHistoricalImportCommand';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { inTx } from '@/storage/inTx';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
@@ -210,6 +211,182 @@ it('continues a protected transcript page on the exact cold linked Session and s
         if (!deltaBinding) throw new Error('Expected the issued continuation binding');
         await db.session.update({ where: { id: linkedSession.id }, data: { currentStorageState: 'hosted' } });
         expect(await verifyCurrentExternalActionPrincipal(deltaBinding)).toBeNull();
+    } finally {
+        await app.close();
+        await harness.close();
+    }
+}, 120_000);
+
+it.each(['plain', 'e2ee'] as const)('delivers a Full guest’s retained transcript in %s mode', async mode => {
+    const harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-guest-retained-transcript-', initAuth: true,
+        env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+    const app = createAuthenticatedTestApp({ authentication: 'real' });
+    try {
+        const protectedGuest = mode === 'e2ee' ? await createRotatedE2eeAccount() : null;
+        const guest = protectedGuest
+            ? await db.account.findUniqueOrThrow({ where: { id: protectedGuest.accountId } })
+            : await db.account.create({ data: { encryptionMode: 'plain' } });
+        const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const machine = await db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId: custodian.id, active: true, lastActiveAt: new Date(),
+            metadata: encodePlainMachineStoredContent({ host: 'guest-retained-transcript', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            installationId: crypto.randomUUID(), installationPublicKey: nacl.sign.keyPair().publicKey,
+            operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+        } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id,
+            machineId: machine.id, principal: { kind: 'account', accountId: guest.id }, level: 'admin', accessClass: 'full',
+        }))).toMatchObject({ kind: 'saved' });
+        const homeId = await getOrCreateServerIdentityId();
+        const sessionId = crypto.randomUUID();
+        await db.session.create({ data: { id: sessionId, tag: crypto.randomUUID(), accountId: guest.id, active: false,
+            currentStorageState: 'machine_only', encryptionMode: mode, metadata: 'opaque',
+            runtimeMachineTarget: { homeId, machineId: machine.id, installationId: machine.installationId, sessionId, accountId: guest.id },
+        } });
+        await db.accessKey.create({ data: { accountId: guest.id, sessionId, machineId: machine.id, data: 'opaque-session-key' } });
+        const token = await auth.createToken(guest.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const authentication = { kind: 'account' as const, tokenEpoch: guest.tokenEpoch };
+        const target = { kind: 'session' as const, sessionId };
+        const material = { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) };
+        const pageResult = { ok: true, items: [{ id: 'initial', raw: { text: 'initial turn' } }], tailCursor: 'tail', hasMore: false };
+        const deltaResult = { ok: true, items: [{ id: 'added', raw: { text: 'appended turn' } }], nextCursor: 'next', truncated: false };
+        registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({
+            io: new Server(), forwardRpc: async ({ callParams }) => {
+                if (!callParams || typeof callParams !== 'object' || !('executionAuthorization' in callParams)
+                    || !('envelope' in callParams)) throw new Error('Expected the Home-issued Action authorization');
+                const admitted = ExternalActionExecutionAuthorizationV1Schema.parse(callParams.executionAuthorization).binding;
+                const { actionId, requestId } = admitted;
+                const binding = { serverIdentityId: homeId, accountId: guest.id, authentication, actionId, requestId, target };
+                const result = actionId === pageActionId ? pageResult : deltaResult;
+                const execution = { ok: true as const, result };
+                if (mode === 'plain') {
+                    return { ok: true, result: createExternalActionDaemonDispatchResponseV1(
+                        prepareExternalActionResponseEnvelopeV1({ v: 1, actionId, requestId, execution })) };
+                }
+                const request = ExternalActionRequestEnvelopeV2Schema.parse(callParams.envelope);
+                const opened = openExternalActionRequestV2({ material, envelope: request, binding,
+                    projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+                expect(opened?.input).toMatchObject({ machineId: machine.id, remoteSessionId: sessionId,
+                    ...(actionId === pageActionId ? { direction: 'older' } : { cursor: 'tail' }) });
+                return { ok: true, result: createExternalActionDaemonDispatchResponse(
+                    prepareExternalActionResponseV2({ binding, request, material, executedMachineId: machine.id, execution,
+                        randomBytes: nacl.randomBytes })) };
+            },
+        }) });
+        for (const id of [pageActionId, actionId]) {
+            const binding = { serverIdentityId: homeId, accountId: guest.id, authentication, actionId: id,
+                requestId: crypto.randomUUID(), target };
+            const input = { machineId: machine.id, agentId: 'opencode', remoteSessionId: sessionId, source: { kind: 'runningSession' },
+                ...(id === pageActionId ? { direction: 'older' } : { cursor: 'tail' }) };
+            const request = sealExternalActionRequestV2({ binding, input, material, writePolicy: 'invocation',
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes: nacl.randomBytes });
+            const envelope = mode === 'e2ee' ? request : { v: 1, requestId: binding.requestId, target, input };
+            const payload = { v: 1, machineId: machine.id, envelope };
+            const headers = { authorization: `Bearer ${token}` };
+            const issued = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(id), headers, payload });
+            expect(issued.statusCode, JSON.stringify({ action: id, code: issued.json().code, cause: issued.json().failureCause, diagnostic: issued.json().diagnostic })).toBe(200);
+            const executionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+            expect(executionAuthorization.binding).toMatchObject({ accountId: guest.id, custodianAccountId: custodian.id,
+                accountEncryptionMode: mode, machineId: machine.id, installationId: machine.installationId, target });
+            expect(executionAuthorization.requesterAccountContext).toBeUndefined();
+            expect(executionAuthorization.invocationTransportKey).toBeUndefined();
+            const response = await app.inject({ method: 'POST', url: `/v1/actions/${id}`, headers,
+                payload: { ...payload, executionAuthorization } });
+            const body = response.json();
+            expect(response.statusCode, JSON.stringify({ action: id, error: body.error, code: body.code })).toBe(200);
+            const execution = mode === 'e2ee' ? openExternalActionResponseV2({ binding, material, request, envelope: body }) : body.execution;
+            expect(execution).toEqual({ ok: true, result: id === pageActionId ? pageResult : deltaResult });
+        }
+    } finally {
+        await app.close();
+        await harness.close();
+    }
+}, 120_000);
+
+it.each(['plain', 'e2ee'] as const)('continues a published external Session by Replay on its source Machine in %s mode', async mode => {
+    const harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-external-replay-', initAuth: true,
+        env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+    const app = createAuthenticatedTestApp({ authentication: 'real' });
+    registerExternalActionRoutes(app);
+    try {
+        const protectedAccount = mode === 'e2ee' ? await createRotatedE2eeAccount() : null;
+        const account = protectedAccount
+            ? await db.account.findUniqueOrThrow({ where: { id: protectedAccount.accountId } })
+            : await db.account.create({ data: { encryptionMode: 'plain' } });
+        const machineKey = nacl.randomBytes(32);
+        const createMachine = async () => {
+            const signer = nacl.sign.keyPair();
+            return {
+                privateKey: signer.secretKey,
+                row: await db.machine.create({ data: {
+                    id: crypto.randomUUID(), accountId: account.id, active: true,
+                    metadata: protectedAccount ? 'opaque' : encodePlainMachineStoredContent({}),
+                    dataEncryptionKey: protectedAccount ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
+                        dataKey: machineKey, recipientPublicKey: protectedAccount.retiredContent.publicKey,
+                        randomBytes: nacl.randomBytes }) : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+                    installationId: crypto.randomUUID(), installationPublicKey: signer.publicKey,
+                    operationProtocolCapabilitiesRevision: 1,
+                    operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+                } }),
+            };
+        };
+        const source = await createMachine();
+        const other = await createMachine();
+        const session = await db.session.create({ data: {
+            accountId: account.id, tag: crypto.randomUUID(), metadata: 'opaque',
+            encryptionMode: mode, currentStorageState: 'machine_only',
+        } });
+        const token = await auth.createToken(account.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const actionId = 'session.fork';
+        const homeId = await getOrCreateServerIdentityId();
+        const verify = async ({ row, privateKey }: Awaited<ReturnType<typeof createMachine>>) => {
+            const requestId = crypto.randomUUID();
+            const target = { kind: 'machine' as const, machineId: row.id };
+            const input = { sessionId: session.id, strategy: 'replay', forkPoint: { type: 'latest' } };
+            const envelope = protectedAccount ? sealExternalActionRequestV2({
+                binding: { serverIdentityId: homeId, accountId: account.id,
+                    authentication: { kind: 'account', tokenEpoch: account.tokenEpoch }, actionId, requestId, target },
+                input, material: { type: 'dataKey', machineKey, contentRoot: protectedAccount.rotatedRoot },
+                writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: account.accountScopedWriteV2At?.getTime() ?? null }),
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes: nacl.randomBytes,
+            }) : { v: 1, requestId, target, input };
+            const issued = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: row.id, envelope } });
+            expect(issued.statusCode, issued.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+            const path = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId);
+            const resolvedTarget = { kind: 'session' as const, sessionId: session.id };
+            const body = { v: 1, admittedMachineRole: authorization.binding.admittedMachineRole };
+            if (!row.installationId) throw new Error('Expected the fixture Machine to have an installation');
+            return app.inject({ method: 'POST', url: path, payload: body, headers: {
+                [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(resolvedTarget),
+                [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                    authorizationToken: authorization.token, effectActionId: actionId, target: resolvedTarget, requestId,
+                    installationId: row.installationId, method: 'POST', path, body, privateKey,
+                }),
+            } });
+        };
+        const claim = { sessionId: session.id, operationId: crypto.randomUUID(), operationClaimId: crypto.randomUUID() };
+        const execute = (machineId: string, command: unknown) => executeExternalSessionHistoricalImportCommand({
+            actorUserId: account.id, transportMachineId: machineId, command,
+            limits: { maxItems: 200, maxSerializedBytes: 512 * 1024 },
+        });
+        expect(await execute(source.row.id, { v: 1, kind: 'begin', claim, expectedRevision: 0,
+            expectedPriorStableStorage: { state: 'machine_only' } })).toMatchObject({ kind: 'ready' });
+        const finalize = { v: 1, kind: 'finalize', claim, expectedRevision: 0, expectedAcceptedThroughServerSeq: 0 };
+        expect(await execute(other.row.id, finalize)).toMatchObject({ kind: 'error' });
+        expect(await execute(source.row.id, finalize)).toMatchObject({ kind: 'finalized' });
+        const accepted = await verify(source);
+        expect(accepted.statusCode, accepted.body).toBe(200);
+        const wrongMachine = await verify(other);
+        expect(wrongMachine.statusCode, wrongMachine.body).toBe(401);
+        expect(wrongMachine.json()).toMatchObject({ authorizationRefusal: 'original_target' });
     } finally {
         await app.close();
         await harness.close();

@@ -30,6 +30,7 @@ import {
 
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 
+import { readAgentSessionCapabilities } from './agentContributionDefinition';
 import { createResolvedContributionRegistry } from './createResolvedContributionRegistry';
 import { buildPluginProjectionV2 } from './projection/v2';
 import { resolveBuiltInContributions } from './resolveBuiltInContributions';
@@ -1016,7 +1017,7 @@ describe('resolveBuiltInContributions', () => {
     }));
   });
 
-  it('routes every bundled Agent session command through one projected builder carrying runtime authority and account-settings identity', async () => {
+  it('routes bundled Session commands with their Agent identity and omits commands for execution-only Agents', async () => {
     const contributes = resolveBuiltInContributions();
     const bundledAgentIds = getAllAgentDefinitionContracts().map((definition) => definition.id);
 
@@ -1025,7 +1026,12 @@ describe('resolveBuiltInContributions', () => {
     for (const agentId of bundledAgentIds) {
       runBackendSessionCliCommandMock.mockClear();
       const agent = contributes.agents.find((entry) => entry.id === agentId);
+      expect(agent?.richDefinition?.definition).toBeDefined();
       const handler = await agent?.catalogEntry?.getCliCommandHandler?.();
+      if (!readAgentSessionCapabilities(agent?.richDefinition?.definition)) {
+        expect(handler).toBeUndefined();
+        continue;
+      }
 
       expect(handler, `expected a session command handler for bundled Agent '${agentId}'`).toBeTypeOf('function');
       await handler?.({

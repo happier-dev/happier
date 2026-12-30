@@ -1,8 +1,11 @@
 import * as React from 'react';
 
+import type { ProjectStarterReceiptRetryV1 } from '@happier-dev/protocol/projects/starters/createV1';
 import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { Modal } from '@/modal';
+import { storage } from '@/sync/domains/state/storage';
+import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featureLocalPolicy';
 import { COMMAND_SURFACE_WEB_PLACEMENT } from '@/modal/components/card/commandSurfaceCard';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
@@ -41,8 +44,8 @@ export type NewAppSuggestionContext = Readonly<{
 }>;
 export type NewAppStarterReceipt = Readonly<{
   scope: ServerAccountScope;
-  outcome: Extract<StarterCreateOutcome, { kind: 'created' | 'outcomeUnknown' }>;
-}>;
+}> & (Readonly<{ outcome: Extract<StarterCreateOutcome, { kind: 'created' | 'outcomeUnknown' }>; retry?: undefined }>
+  | Readonly<{ outcome: Extract<StarterCreateOutcome, { kind: 'failed' }>; retry: ProjectStarterReceiptRetryV1 }>);
 
 export type NewAppContext = Readonly<{
   serverId?: string | null;
@@ -74,6 +77,7 @@ function NewAppDialog(props: CustomModalInjectedProps & NewAppContext & Readonly
  */
 export function useOpenNewApp(onClone?: (() => void) | null): (starter?: StarterReference | null, machine?: QualifiedMachineV1 | null, context?: NewAppContext) => void {
   return React.useCallback((starter?: StarterReference | null, machine?: QualifiedMachineV1 | null, context?: NewAppContext) => {
+    if (!context?.starterReceipt && !resolveLocalFeaturePolicyEnabled('deployments', storage.getState().settings)) return;
     Modal.show({
       component: NewAppDialog,
       props: { onClone: onClone ?? null, starter: starter ?? null, machine: machine ?? null,

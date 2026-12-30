@@ -20,12 +20,13 @@ import {
     getVoiceSessionPresentedBinding, recordVoiceSessionFirstSuccessInput,
 } from '@/voice/session/voiceSessionStore';
 import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { prepareMountedVoiceVisualTurn, type MountedVoiceVisualTurn, type VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
 import { readSafeVoiceRuntimeFailureCode, readSafeVoiceRuntimeFailureFacts, type VoiceRuntimeFailureCause } from '@/voice/runtime/voiceRuntimeFailureCode';
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { log } from '@/log';
 import { localVoiceRuntimeController } from '@/voice/local/localVoiceRuntimeController';
+import type { SubmitSessionUserMessageResult } from '@/sync/domains/session/input/types';
 
 export type VoiceTextTurnPendingPort = Readonly<{
     enqueuePendingMessage(params: Readonly<{
@@ -282,6 +283,13 @@ export async function submitDurableVoiceTextTurn(params: Readonly<{
     return { ok: true, localId, disposition: 'settled' };
 }
 
+type DirectVoiceAccepted = { ok: true; disposition: 'settled'; localId: string };
+export type DirectVoicePending = DirectVoiceAccepted & { directPendingTarget: SessionAddress;
+    wakeFailureReceipt?: SubmitSessionUserMessageResult['wakeFailureReceipt'] };
+
+// Keep the identity of the current Direct submission when the Home could already own it.
+let retainedDirectInput: { scope: ServerAccountScope; target: SessionAddress; text: string; localId: string } | undefined;
+
 export async function sendVoiceSessionComposerText(params: Readonly<{
     conversationSessionId?: string;
     text: string;
@@ -292,9 +300,10 @@ export async function sendVoiceSessionComposerText(params: Readonly<{
     pendingPort?: VoiceTextTurnPendingPort;
     visual?: Omit<MountedVoiceVisualTurn, 'turnId' | 'text' | 'audio'> & Readonly<{ attemptId: string }>;
     visualObservation?: Pick<MountedVoiceVisualTurn, 'accountScope'> & Readonly<{ label: string }>;
+    onDirectAcceptedLater?: (result: DirectVoiceAccepted | DirectVoicePending) => void;
 }>): Promise<
     | DurableVoiceTextTurnResult
-    | { ok: true; disposition: 'settled'; localId: string; directPendingTarget: SessionAddress }
+    | DirectVoicePending
     | { ok: false; reason: 'not_voice_session' | 'adapter_unavailable'; message?: string }
     | { ok: false; reason: 'direct_turn_refused'; errorCode?: string }
     | { ok: false; reason: 'visual_turn_refused'; errorCode: Extract<VoiceVisualMediaResult<never>, { status: 'refused' }>['code'] }
@@ -303,28 +312,44 @@ export async function sendVoiceSessionComposerText(params: Readonly<{
         ?? getVoiceSessionPresentedBinding()?.conversationSessionAddress?.sessionId;
     if (conversationSessionId === undefined) {
         const target = getLocalVoiceVisualSessionAddress();
-        if (!target) return { ok: false, reason: 'not_voice_session' };
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!target || !lifetime) return { ok: false, reason: 'not_voice_session' };
+        const previous = retainedDirectInput;
+        const retry = previous !== undefined && previous.text === params.text && areSessionAddressesEqual(previous.target, target)
+            && areServerAccountScopesEqual(previous.scope, lifetime.scope);
+        const input = { scope: lifetime.scope, target, text: params.text,
+            localId: retry ? previous.localId : params.localId ?? randomUUID() };
+        retainedDirectInput = input;
         const dispatch = localVoiceRuntimeController.prepareTypedTurn({
             controlSessionId: target.sessionId,
             text: params.text,
         });
         return new Promise(resolve => {
+            let unconfirmed = false;
+            const releaseIdentity = () => {
+                if (retainedDirectInput === input) retainedDirectInput = undefined;
+            };
+            const refuse = (errorCode?: string) => {
+                unconfirmed ||= isActionOutcomeUnknownErrorCodeV1(errorCode);
+                if (!unconfirmed && !retry) releaseIdentity();
+                resolve({ ok: false, reason: 'direct_turn_refused', errorCode });
+            };
             // The Session owns the submitted input from this point. Playback can
             // continue or fail independently after the composer clears the draft.
-            void dispatch({ onDirectSubmitted: submission => {
+            void dispatch({ directInput: { localId: input.localId, lifetime, retry }, onDirectSubmitted: submission => {
                 if (submission.localId && submission.persistence !== 'none') {
-                    resolve({ ok: true, localId: submission.localId, disposition: 'settled',
-                        ...(submission.persistence === 'pending' ? { directPendingTarget: target } : {}) });
+                    releaseIdentity();
+                    const result = { ok: true, localId: submission.localId, disposition: 'settled',
+                        ...(submission.persistence === 'pending' ? { directPendingTarget: target,
+                            wakeFailureReceipt: submission.wakeFailureReceipt } : {}) } as const;
+                    if (unconfirmed) params.onDirectAcceptedLater?.(result);
+                    resolve(result);
                 } else {
-                    resolve({ ok: false, reason: 'direct_turn_refused', errorCode: submission.errorCode });
+                    refuse(submission.errorCode);
                 }
             } }).then(
-                () => resolve({ ok: false, reason: 'direct_turn_refused' }),
-                error => resolve({
-                    ok: false,
-                    reason: 'direct_turn_refused',
-                    errorCode: readSafeVoiceRuntimeFailureCode(error) ?? undefined,
-                }),
+                () => refuse(),
+                error => refuse(readSafeVoiceRuntimeFailureCode(error) ?? undefined),
             );
         });
     }

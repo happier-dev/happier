@@ -10,6 +10,7 @@ import {
     writeConditionalHttpCache,
 } from '@/sync/api/httpConditionalCache';
 import { HappyError } from '@/utils/errors/errors';
+import { UserRecipientEnvelopeResponseSchema, type UserRecipientEnvelopeResponse } from '@happier-dev/protocol/social/friends';
 import {
     UserProfile,
     UserResponseSchema,
@@ -26,19 +27,7 @@ type UserSearchOptions = FriendsListOptions & Readonly<{
     purpose?: 'collaboration';
 }>;
 
-/**
- * Search for users by username (returns multiple results)
- */
-export async function searchUsersByUsername(
-    credentials: AuthCredentials,
-    username: string,
-    options?: FriendsListOptions,
-): Promise<UserProfile[]> {
-    return [...(await searchUsersPageByUsername(credentials, username, options)).users];
-}
-
-/** Pages the canonical username directory while keeping the released array
- * helper above for callers that deliberately consume only the first page. */
+/** One page of the username directory; `nextCursor` continues the same query. */
 export async function searchUsersPageByUsername(
     credentials: AuthCredentials,
     username: string,
@@ -91,6 +80,9 @@ export async function searchUsersPageByUsername(
     return options?.retry === 'none' ? await load() : await backoff(load);
 }
 
+/** `recipientEnvelopeReadiness`: whether something encrypted can be shared with them; an older Home doesn't say. */
+type ExactUserProfile = UserProfile & Partial<Pick<UserRecipientEnvelopeResponse['user'], 'recipientEnvelopeReadiness'>>;
+
 /**
  * Get a single user profile by ID
  */
@@ -98,7 +90,7 @@ export async function getUserProfile(
     credentials: AuthCredentials,
     userId: string,
     opts: FriendsListOptions = {},
-): Promise<UserProfile | null> {
+): Promise<ExactUserProfile | null> {
     const request = opts.request ?? createServerFetchForActiveServer();
     const path = `/v1/user/${userId}`;
     const scope = resolveHttpConditionalScope({
@@ -109,8 +101,8 @@ export async function getUserProfile(
     });
     const cacheKey = buildHttpConditionalCacheKey(scope, path);
 
-    const run = async (): Promise<UserProfile | null> => {
-        const cached = readConditionalHttpCache<UserProfile | null>(cacheKey);
+    const run = async (): Promise<ExactUserProfile | null> => {
+        const cached = readConditionalHttpCache<ExactUserProfile | null>(cacheKey);
         const response = await request(
             path,
             {
@@ -148,7 +140,8 @@ export async function getUserProfile(
         }
 
         const data = await response.json();
-        const parsed = UserResponseSchema.safeParse(data);
+        const exact = UserRecipientEnvelopeResponseSchema.safeParse(data);
+        const parsed = exact.success ? exact : UserResponseSchema.safeParse(data);
         if (!parsed.success) {
             throw new HappyError('Invalid user profile response', false, { kind: 'server' });
         }

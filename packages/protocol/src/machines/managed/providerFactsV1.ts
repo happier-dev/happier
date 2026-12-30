@@ -45,6 +45,13 @@ export {
   type ProviderObservationV1,
 } from './managedResourceDependencyV1.js';
 
+/** A different credential can prove presence. Its absence is indistinguishable from a hidden resource. */
+export function isManagedProviderResourceObservationAuthoritativeV1(
+  observation: Pick<ProviderObservationV1, 'availability'>, keyUnchanged: boolean,
+): boolean {
+  return observation.availability === 'present' || observation.availability === 'absent' && keyUnchanged;
+}
+
 const id = () => z.string().check(z.trim(), z.minLength(1));
 const instant = () => z.number().check(z.gte(0));
 export const SupportedNativeIntentSchema = lazyDefinition(() => z.enum(['start', 'stop', 'suspend', 'resume', 'delete', 'rebuild']));

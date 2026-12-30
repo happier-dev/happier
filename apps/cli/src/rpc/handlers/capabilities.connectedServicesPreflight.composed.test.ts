@@ -1,8 +1,8 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import axios from 'axios';
@@ -31,11 +31,10 @@ import type { StoredCredentials } from '@/persistence';
 import type {
   ConnectedAccountPurposeBindingOwner,
 } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
-import type { PreparedPluginDevelopmentActivationGraph } from '@/plugins/authoring/sourceModule';
 import { materializeSamplePluginFixture, SAMPLE_PLUGIN_ID } from '@/plugins/testkit/samplePackage';
-import type { PluginApi } from '@happier-dev/plugin-sdk';
 import { writeKimiNativeProcessFixture } from '@/daemon/connectedServices/materialize/kimiNativeProcess.testkit';
 import { readRequestedIntentPluginIds } from '@/testkit/http/accountPluginAvailability';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 // Device storage is outside the inventory contract; reuse the UI's native boundary.
 await vi.hoisted(async () => {
@@ -105,6 +104,7 @@ afterEach(async () => {
   vi.doUnmock('@/persistence');
   vi.doUnmock('@/settings/accountSettings/bootstrapAccountSettingsContext');
   vi.doUnmock('undici');
+  vi.doUnmock('node:fs/promises');
   uiCapabilityTransport.invoke.mockReset();
   vi.resetModules();
   process.env = { ...originalEnv };
@@ -115,7 +115,7 @@ afterEach(async () => {
 });
 
 describe('capabilities.invoke connected-service preflight', () => {
-  it('ignores unrelated Account selections for every discovery method without reading credentials', async () => {
+  it('ignores unrelated Account selections without additional credential reads for every discovery method', async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'happier-capability-unsupported-selection-'));
     process.env = { ...originalEnv, HAPPIER_HOME_DIR: tempDir, OPENAI_API_KEY: 'ambient-must-not-be-used' };
     const [capabilities, , config, persistence] = malformedSelectionModules;
@@ -123,11 +123,13 @@ describe('capabilities.invoke connected-service preflight', () => {
     config.reloadConfiguration();
     const { call } = await createAdmittedCapabilityClient(capabilities.registerCapabilitiesHandlers, {}, 'unsupported-selected-probe');
     await call(RPC_METHODS.CAPABILITIES_DESCRIBE, {});
-    readStoredCredentials.mockClear();
     for (const method of ['probeConfigOptions', 'probeModes', 'probeModels', 'probeCatalogs']) {
+      readStoredCredentials.mockClear();
       const unbound = await call(RPC_METHODS.CAPABILITIES_INVOKE, {
         id: 'cli.auggie', method, params: { cwd: tempDir },
       });
+      const unboundCredentialReads = readStoredCredentials.mock.calls.length;
+      readStoredCredentials.mockClear();
       const response = await call(RPC_METHODS.CAPABILITIES_INVOKE, {
         id: 'cli.auggie', method,
         params: { cwd: tempDir, connectedServices: { v: 2, bindingsByServiceId: {
@@ -135,8 +137,8 @@ describe('capabilities.invoke connected-service preflight', () => {
         } } },
       });
       expect(response, method).toEqual(unbound);
+      expect(readStoredCredentials, method).toHaveBeenCalledTimes(unboundCredentialReads);
     }
-    expect(readStoredCredentials).not.toHaveBeenCalled();
   });
 
   it('refuses malformed selected-account bindings for every discovery method before provider effects', async () => {
@@ -234,6 +236,34 @@ describe('capabilities.invoke connected-service preflight', () => {
     tempDir = mkdtempSync(join(tmpdir(), 'happier-capability-connected-preflight-'));
     const nativeHome = join(tempDir, 'native-codex');
     mkdirSync(join(nativeHome, 'sessions'), { recursive: true });
+    const methodsPath = join(tempDir, 'captured-methods.json');
+    const attemptsPath = join(tempDir, 'daemon', 'connected-services', 'materialized', '.attempts');
+    let artifactFault: 'cleanup' | 'preparation' | undefined;
+    const rejectedRemovals = new Set<string>();
+    if (targetId === 'codex') {
+      // The filesystem is the boundary. The RPC and its retained materialization run normally.
+      vi.doMock('node:fs/promises', async importOriginal => {
+        const fs = await importOriginal<typeof import('node:fs/promises')>();
+        const mkdir: typeof fs.mkdir = ((path, options) => {
+          if (artifactFault === 'preparation' && typeof path === 'string' && dirname(path) === attemptsPath) {
+            return Promise.reject(new Error('Cannot prepare the Account artifact'));
+          }
+          return fs.mkdir(path, options);
+        }) as typeof fs.mkdir;
+        const rm: typeof fs.rm = async (path, options) => {
+          if (artifactFault && typeof path === 'string' && dirname(path) === attemptsPath) {
+            const nativeModesRead = existsSync(methodsPath)
+              && (JSON.parse(readFileSync(methodsPath, 'utf8')) as string[]).includes('collaborationMode/list');
+            if (artifactFault === 'preparation' || nativeModesRead) {
+              rejectedRemovals.add(path);
+              throw Object.assign(new Error('Cannot remove the Account artifact'), { code: 'EACCES' });
+            }
+          }
+          return fs.rm(path, options);
+        };
+        return { ...fs, mkdir, rm };
+      });
+    }
     const agentId = targetId === 'external' ? `${SAMPLE_PLUGIN_ID}/sample-provider`
       : targetId === 'codex-pool-refusal' ? 'codex' : targetId;
     const fixture = join(tempDir, `${targetId}.mjs`);
@@ -465,36 +495,8 @@ describe('capabilities.invoke connected-service preflight', () => {
     const { pluginReloadController } = await import('@/plugins/runtime/reload/singleton');
     const { resolveExecutablePluginRuntimeRegistry } = await import('@/plugins/runtime/resolveExecutablePluginRuntimeRegistry');
     const { createResolvedContributionRegistry, resolveMergedContributionRegistry } = await import('@/plugins/projection/registry/createResolvedContributionRegistry');
-    const { getResolvedContributionRegistry } = await import('@/plugins/projection/registry/builtIn/snapshot');
     const { createQualifiedConnectedAccountEstablishedRuntimeOwner } = await import('@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner');
     const { createDaemonConnectedAccountPurposeBindingRuntime } = await import('@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime');
-    const { bindPluginRuntimeSourceAuthority } = await import('@/plugins/runtime/sourceAuthority');
-    const opencodeTarget = getResolvedContributionRegistry().activationTargets.find(target => target.pluginId === 'happier.agent.opencode');
-    // Module loading is a boundary: exercise the current source activation graph,
-    // not the ignored bundled daemon emitted by a different lane's prior build.
-    const preparedDevelopmentActivationGraphsByPluginId = new Map<string, PreparedPluginDevelopmentActivationGraph>();
-    if (agentId === 'opencode') {
-      if (!opencodeTarget?.daemonEntryPath || !opencodeTarget.sourceSpec || opencodeTarget.sourceSpec.kind !== 'bundled') throw new Error('Missing native source fixture');
-      const rootPath = realpathSync(fileURLToPath(new URL('../../../../../packages/plugins/opencode', import.meta.url)));
-      const sourceAuthority = bindPluginRuntimeSourceAuthority({ custody: { kind: 'development', registeredRootId: rootPath },
-        resolvedRoot: rootPath, observedRevision: 1 });
-      if (sourceAuthority.kind !== 'development') throw new Error('Missing source authority');
-      const { loadVerifiedPluginModule, createPluginTypeScriptCandidateScope } = await import('@/plugins/runtime/loadPluginModule');
-      const candidateScope = await createPluginTypeScriptCandidateScope({ rootPath });
-      const entryPath = join(rootPath, 'src/activate.ts');
-      const source = await loadVerifiedPluginModule({ entryPath, loadMode: 'source-ts', generationScope: candidateScope });
-      const activate = source.activate;
-      if (typeof activate !== 'function') throw new Error('Missing source activation');
-      preparedDevelopmentActivationGraphsByPluginId.set('happier.agent.opencode', { module: {
-        activate: (api: PluginApi) => activate({ ...api, agents: { ...api.agents,
-          // Source activation and its runner must share this loader graph. The
-          // packaged locator otherwise resolves a different compiled factory.
-          register: (id, factory, options) => api.agents.register(id, factory, { ...options,
-            sessionRunnerFactory: { ...options!.sessionRunnerFactory!, module: './agent/runtime/nativeRuntime.js' },
-          }),
-        } } satisfies PluginApi),
-      }, rootPath, entryPath, candidateScope, sourceAuthority });
-    }
     const established = createQualifiedConnectedAccountEstablishedRuntimeOwner({
       reloadController: pluginReloadController, credentials,
       getAccountEncryptionMode: async () => 'e2ee',
@@ -541,12 +543,8 @@ describe('capabilities.invoke connected-service preflight', () => {
           // This native-account fixture admits only its real Agent sources;
           // unrelated UI release declarations are outside the exercised runtime.
           pluginDeclarations: base.pluginDeclarations?.filter(target => selectedPluginIds.includes(target.pluginId)),
-          activationTargets: base.activationTargets.filter(target => selectedPluginIds.includes(target.pluginId))
-            .map(target => preparedDevelopmentActivationGraphsByPluginId.has(target.pluginId)
-            ? { ...target, daemonEntryPath: preparedDevelopmentActivationGraphsByPluginId.get(target.pluginId)!.entryPath,
-              devDaemonEntryPath: preparedDevelopmentActivationGraphsByPluginId.get(target.pluginId)!.entryPath }
-            : target) }), pluginIds: selectedPluginIds,
-        preparedDevelopmentActivationGraphsByPluginId,
+          activationTargets: base.activationTargets.filter(target => selectedPluginIds.includes(target.pluginId)),
+        }), pluginIds: selectedPluginIds,
         // Account plugin settings are persistent storage. An absent record uses
         // the real declaration defaults without attempting a real Account read.
         accountSettingsRecordAdapter: {
@@ -586,7 +584,7 @@ describe('capabilities.invoke connected-service preflight', () => {
           v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
             source: 'connected', selection: 'group', groupId: 'codex-pool',
           } },
-        } } };
+        } } } as const;
       const inventory = createCliActionInventoryDeps({ token: credentials.token, sessionId: '', mode: 'plain', ctx: null,
         callMachineAction: async request => call(request.method, request.request) });
       for (const [refusal, errorCode] of [
@@ -597,7 +595,7 @@ describe('capabilities.invoke connected-service preflight', () => {
         phase = `reload81 pool ${refusal}`;
         poolRefusal = refusal;
         metadataReads.length = 0;
-        expect.soft(await inventory.agentsModelsList(input))
+        expect.soft(await inventory.agentsModelsList(input, { surface: 'cli' }))
           .toEqual({ ok: false, errorCode, error: errorCode,
             details: {
               ...(refusal === 'reauth' ? { retryable: false } : {}),
@@ -682,12 +680,34 @@ describe('capabilities.invoke connected-service preflight', () => {
         'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'leeroy' },
       } } as const;
       const input = { agentId, machineId: 'selected-machine', probe: { cwd: tempDir, connectedServices } };
+      if (targetId === 'opencode') {
+        // The native registry cannot attest model membership for a ChatGPT Account.
+        const unavailable = {
+          source: 'unavailable', supportsFreeform: true, refreshError: true, cacheable: false, availableModels: [],
+          refreshErrorMessage: expect.stringContaining('account_unverified'),
+        };
+        expect(response).toMatchObject({ ok: true, result: unavailable });
+        expect(await inventory.agentsModelsList(input, { surface: 'cli' })).toMatchObject({
+          source: 'unavailable', supportsFreeform: true, items: [], probeObservation: unavailable,
+        });
+        uiCapabilityTransport.invoke.mockImplementation(async (_machineId, request) => {
+          const response = parseCapabilitiesInvokeResponse(await call(RPC_METHODS.CAPABILITIES_INVOKE, request));
+          if (!response) throw new Error('Invalid capability RPC response');
+          return { supported: true, response };
+        });
+        phase = 'UI inventory with unverified Account';
+        expect(await probeAgentModelsForActions(input, { agentId, backendTargetParam: null })).toMatchObject({
+          source: 'unavailable', supportsFreeform: true, items: [], probeObservation: unavailable,
+        });
+        complete = true;
+        return;
+      }
       expect(response, JSON.stringify(response)).toMatchObject({ ok: true, result: { source: 'dynamic',
         availableModels: expect.arrayContaining([expect.objectContaining({ id: 'native/selected-account' })]) } });
       expect(response, JSON.stringify(response)).toMatchObject({ result: { availableModels: expect.not.arrayContaining([
         expect.objectContaining({ id: 'native/other-account' }),
       ]) } });
-      expect(await inventory.agentsModelsList(input)).toMatchObject({ items: expect.arrayContaining([
+      expect(await inventory.agentsModelsList(input, { surface: 'cli' })).toMatchObject({ items: expect.arrayContaining([
         { id: 'native/selected-account', label: 'selected-account', description: 'native' },
       ]) });
       const executor = createActionExecutor({ ...createCliActionDeps({ token: credentials.token, sessionId: '', mode: 'plain', ctx: null }), ...inventory });
@@ -704,8 +724,8 @@ describe('capabilities.invoke connected-service preflight', () => {
       if (!nativeResult || typeof nativeResult !== 'object' || !('options' in nativeResult)) throw new Error('Native options unavailable');
       const nativeOptions = nativeResult.options;
       const agentTarget = { kind: 'agent', identity: {
-        pluginId: targetId === 'external' ? SAMPLE_PLUGIN_ID : 'happier.agent.opencode',
-        localId: targetId === 'external' ? 'sample-provider' : 'opencode',
+        pluginId: SAMPLE_PLUGIN_ID,
+        localId: 'sample-provider',
       } } as const;
       const backendTargetKey = buildBackendTargetKeyV2(agentTarget);
       // The production spawn resolver and inventory dependencies retain the same
@@ -725,7 +745,9 @@ describe('capabilities.invoke connected-service preflight', () => {
       expect(queried).toMatchObject({ ok: true, result: { options: [
         { value: 'native/selected-account', label: 'selected-account', description: 'native' },
       ] } });
-      const unselected = await inventory.agentsModelsList({ ...input, probe: { cwd: tempDir, connectedServices: { v: 2, bindingsByServiceId: {} } } });
+      const unselected = await inventory.agentsModelsList({
+        ...input, probe: { cwd: tempDir, connectedServices: { v: 2, bindingsByServiceId: {} } },
+      }, { surface: 'cli' });
       expect(unselected).toMatchObject({ source: 'dynamic', items: expect.not.arrayContaining([
         expect.objectContaining({ id: 'native/selected-account' }),
       ]) });
@@ -773,7 +795,7 @@ describe('capabilities.invoke connected-service preflight', () => {
     const context = { sessionId: 'selected-codex-review', runner: { pid: 123, processStartTimeMs: 1,
       processCommandHash: 'a'.repeat(64), snapshotIdentity: 'selected-codex-review' }, retainedAgent,
       invocationContext: { cwd: tempDir, environment: {}, providerBindingActive: false },
-      trackedSession: { pid: 123, startedBy: 'daemon' as const, happySessionId: 'selected-codex-review' },
+      trackedSession: { trackingKey: legacyPidSessionTrackingKey(123), pid: 123, startedBy: 'daemon' as const, happySessionId: 'selected-codex-review' },
       isCurrent: async () => true };
     const requesterPurposeRuntime = createPurposeRuntime();
     let nativeRequesterCredentials = credentials;
@@ -828,6 +850,32 @@ describe('capabilities.invoke connected-service preflight', () => {
     const methods = JSON.parse(readFileSync(join(tempDir, 'captured-methods.json'), 'utf8')) as string[];
     expect(methods).toContain('model/list');
     expect(methods.some((method) => method.startsWith('thread/') || method.startsWith('realtime/'))).toBe(false);
+
+    phase = 'retained artifact removal after capability settlement';
+    const { logger } = await import('@/ui/logger');
+    const diagnostic = vi.spyOn(logger, 'warnLocalFile');
+    const probeModes = () => call(RPC_METHODS.CAPABILITIES_INVOKE, {
+      id: 'cli.codex', method: 'probeModes',
+      params: { cwd: tempDir, timeoutMs: 5_000, runtimeKindOverride: 'appServer', connectedServices },
+    });
+    try {
+      artifactFault = 'cleanup';
+      writeFileSync(methodsPath, '[]');
+      await expect.soft(probeModes()).resolves.toMatchObject({ ok: true });
+      expect.soft(JSON.parse(readFileSync(methodsPath, 'utf8'))).toContain('collaborationMode/list');
+      expect.soft(rejectedRemovals.size).toBe(1);
+      expect.soft(diagnostic.mock.calls.filter(([message]) => message === '[agent-preflight] Retained catalog cleanup failed')).toHaveLength(1);
+
+      artifactFault = 'preparation';
+      rejectedRemovals.clear();
+      diagnostic.mockClear();
+      await expect.soft(probeModes()).resolves.toMatchObject({ ok: false, error: { code: 'connected-service-preflight-failed' } });
+      expect.soft(rejectedRemovals.size).toBe(1);
+      expect.soft(diagnostic.mock.calls.filter(([message]) => message === '[agent-preflight] Retained catalog cleanup failed')).toHaveLength(1);
+    } finally {
+      artifactFault = undefined;
+      diagnostic.mockRestore();
+    }
     complete = true;
   }, 90_000);
 

@@ -10,6 +10,27 @@ const rowOf = (container: HTMLElement, testID: string) =>
   container.querySelector<HTMLElement>(`[data-testid="${testID}"]`)!;
 
 describe('metadata presentations', () => {
+  it('sets facts in columns: every value on one edge, its quiet line under the value and not under the label', () => {
+    const view = mountThroughReactNativeWeb(
+      <HappierMetadata
+        presentation="columns"
+        theme={theme}
+        entries={[
+          { label: 'Agent', value: 'Claude', description: 'Your default', testID: 'agent' },
+          { label: 'Permission', value: 'Plan', testID: 'permission' },
+        ]}
+      />,
+    );
+    onTestFinished(() => view.unmount());
+    const [label, value] = [...rowOf(view.container, 'agent').children] as HTMLElement[];
+    expect(getComputedStyle(rowOf(view.container, 'agent')).flexDirection).toBe('row');
+    expect(label!.textContent).toBe('Agent');
+    expect(value!.textContent).toBe('ClaudeYour default');
+    expect(getComputedStyle(rowOf(view.container, 'permission').children[0]!).width)
+      .toBe(getComputedStyle(label!).width);
+    expect(getComputedStyle(label!).width).not.toBe('');
+  });
+
   it('lists purchase facts as leaders: glyph, key, a dotted leader, the value, and a sum row', () => {
     const view = mountThroughReactNativeWeb(
       <HappierMetadata

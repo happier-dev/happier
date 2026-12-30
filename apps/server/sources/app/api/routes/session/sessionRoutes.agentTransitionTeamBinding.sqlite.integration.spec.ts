@@ -250,22 +250,28 @@ describe("Agent transition cutover — Team binding (SQLite)", () => {
             intents: [{ ...current.binding, slot: { kind: "provider_model" } }],
             authentication: PRESENT_USER_AUTHENTICATION,
         }))).resolves.toEqual({ ok: true });
-        // The resource changed after the daemon resolved the target default.
-        await db.teamCredentialResource.update({
-            where: { id: current.resource.id },
-            data: { revision: { increment: 1 } },
-        });
-
         await withAuthenticatedTestApp(
             (app) => registerSessionAgentTransitionRoute(app),
             async (app: FastifyInstance) => {
+                const preflight = await app.inject({
+                    method: "POST",
+                    url: `/v2/sessions/${current.session.id}/agent-transition/team-bindings/validate`,
+                    headers: { "x-test-user-id": current.member.id },
+                    payload: { v: 1, bindings: [current.binding] },
+                });
+                expect(preflight.statusCode, preflight.body).toBe(200);
+                await db.teamCredentialResource.update({
+                    where: { id: current.resource.id },
+                    data: { revision: { increment: 1 } },
+                });
                 const response = await postCutover(
                     app,
                     current.session.id,
                     current.member.id,
                     current.cutoverBody([current.binding]),
                 );
-                expect(response.statusCode, response.body).toBe(400);
+                expect(response.statusCode, response.body).toBe(409);
+                expect(response.json()).toEqual({ code: "session_team_credential_binding_rejected", reason: "resource_changed" });
             },
         );
 

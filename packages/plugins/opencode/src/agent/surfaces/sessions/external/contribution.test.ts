@@ -105,10 +105,11 @@ describe('OpenCode public External Sessions contribution', () => {
     let now = clock();
     let yieldRead = true;
     stubV1ServerFetch(async (input) => {
-      const path = new URL(input).pathname;
+      const { pathname: path, searchParams } = new URL(input);
       if (path === '/experimental/session') return new Response(JSON.stringify([{ id: 'content-session', title: 'Unrelated', time: { updated: 3 } }]));
       if (yieldRead) now += 100;
-      return new Response(JSON.stringify([{ info: { id: 'answer', role: 'assistant', time: { created: 2, completed: 2 } }, parts: [{ type: 'text', text: 'body-only phrase' }] }]));
+      return Response.json(searchParams.has('before') ? [] : [{ info: { id: 'answer', role: 'assistant', time: { created: 2, completed: 2 } }, parts: [{ type: 'text', text: 'body-only phrase' }] }],
+        { headers: searchParams.has('before') ? {} : { 'x-next-cursor': 'older' } });
     });
     const contribution = createOpenCodeExternalSessionsContribution({ env });
     const bounds = { ...invocation(), scanDeadlineAtMs: now + 100 };
@@ -138,7 +139,11 @@ describe('OpenCode public External Sessions contribution', () => {
       if (url.pathname === '/api/session') return new Response(JSON.stringify({ data: url.searchParams.has('cursor') ? []
         : ['first-session', 'second-session'].map((id, index) => ({ id, title: 'Unrelated', time: { created: 1, updated: 3 - index }, location: { directory: '/tmp/project' } })), cursor: url.searchParams.has('cursor') ? {} : { next: 'vendor-next' } }));
       if (url.pathname.includes('second-session') && yieldSecond) now += 100;
-      return new Response(JSON.stringify({ data: [{ id: 'answer', type: 'user', text: 'body-only phrase', time: { created: 2 } }], cursor: {} }));
+      const before = url.searchParams.get('cursor');
+      return Response.json({
+        data: before ? [] : [{ id: 'answer', type: 'user', text: 'body-only phrase', time: { created: 2 } }],
+        cursor: !before && url.pathname.includes('second-session') ? { next: 'older' } : {},
+      });
     });
     const contribution = createOpenCodeExternalSessionsContribution({ env });
     const bounds = { ...invocation(), scanDeadlineAtMs: now + 100 };
@@ -155,6 +160,51 @@ describe('OpenCode public External Sessions contribution', () => {
       const end = await contribution.listCandidates({ ...invocation(), source, maxItems: 1, searchTarget: 'content', searchTerm: 'body-only phrase', cursor: resumed.value.nextCursor });
       expect(end).toMatchObject({ ok: true, value: { candidates: [], nextCursor: null, contentCoverage: 'complete' } });
     } finally { Date.now = clock; }
+  });
+
+  it('resumes content search across equal scan budgets at the older match ordinal', async () => {
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const reads: (string | null)[] = [];
+    stubV1ServerFetch(async (input) => {
+      const url = new URL(input);
+      if (url.pathname === '/experimental/session') {
+        return Response.json([{ id: 'content-session', title: 'Unrelated', time: { updated: 3 } }]);
+      }
+      const before = url.searchParams.get('before');
+      reads.push(before);
+      now += 100;
+      const next = before === null ? 'middle' : before === 'middle' ? 'oldest' : null;
+      const records = before === 'oldest'
+        ? [{ id: 'intro', text: 'opening' }, { id: 'match', text: 'older phrase' }]
+        : [{ id: before ?? 'newest', text: 'unrelated message' }];
+      return Response.json(records.map(({ id, text }) => ({
+        info: { id, role: 'user', time: { created: 1 } }, parts: [{ type: 'text', text }],
+      })), { headers: next ? { 'x-next-cursor': next } : {} });
+    });
+    try {
+      const contribution = createOpenCodeExternalSessionsContribution({ env });
+      const search = (cursor?: string) => contribution.listCandidates({
+        ...invocation(), scanDeadlineAtMs: now + 100, source, maxItems: 10,
+        searchTarget: 'content', searchTerm: 'older phrase', cursor,
+      });
+      const first = await search();
+      if (!first.ok || !first.value.nextCursor) throw new Error('Expected the first search continuation');
+      const second = await search(first.value.nextCursor);
+      if (!second.ok || !second.value.nextCursor) throw new Error('Expected the second search continuation');
+      expect(second.value.nextCursor).not.toBe(first.value.nextCursor);
+      const last = await search(second.value.nextCursor);
+      expect(last).toMatchObject({ ok: true, value: {
+        candidates: [{ remoteSessionId: 'content-session', match: {
+          sourceItemId: 'opencode:content-session:match', messageIndex: 1,
+        } }],
+        contentCoverage: 'complete',
+        nextCursor: null,
+      } });
+      expect(reads).toEqual([null, 'middle', 'oldest', 'oldest']);
+    } finally {
+      vi.mocked(Date.now).mockRestore();
+    }
   });
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -366,6 +416,144 @@ describe('OpenCode public External Sessions contribution', () => {
       'opencode:session-1:message-tools:tool-call:call-tools',
     ]);
     expect(second.value.hasMore).toBe(false);
+  });
+
+  it.each(['older', 'after'] as const)('fits several tool results losslessly into bounded %s replies', async (direction) => {
+    let messages: object[] = [];
+    stubV1ServerFetch(async (input) => Response.json(new URL(input).pathname === '/session/session-1'
+      ? { id: 'session-1', time: { created: 1 } }
+      : messages));
+    const contribution = createOpenCodeExternalSessionsContribution({ env });
+    const request = { ...invocation({ maxSerializedBytes: 1500 }), source, remoteSessionId: 'session-1', maxItems: 20 };
+    const baseline = await contribution.pageTranscript({ ...request, direction: 'older' });
+    if (!baseline.ok || !baseline.value.tailCursor) throw new Error('Expected an empty baseline cursor');
+    messages = [{
+      info: { id: 'tools', role: 'assistant', time: { created: 1, completed: 1 } },
+      parts: ['one', 'two', 'three'].map((callID) => ({
+        type: 'tool', sessionID: 'session-1', messageID: 'tools', callID, tool: 'bash',
+        state: { status: 'completed', input: { command: 'pwd' }, output: 'é'.repeat(280) },
+      })),
+    }];
+    const ids: string[] = [];
+    let cursor = direction === 'after' ? baseline.value.tailCursor : undefined;
+    for (let page = 0; page < 6; page += 1) {
+      const readAfter = direction === 'after';
+      const result = readAfter
+        ? await contribution.readAfterTranscript({ ...request, cursor: cursor! })
+        : await contribution.pageTranscript({ ...request, direction, cursor });
+      expect(result).toMatchObject({ ok: true });
+      if (!result.ok || !('items' in result.value)) throw new Error('Expected a bounded tool reply');
+      expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(request.maxSerializedBytes);
+      expect(result.value.items.length).toBeGreaterThan(0);
+      const pageIds = result.value.items.map((item) => item.id);
+      if (readAfter) ids.push(...pageIds);
+      else ids.unshift(...pageIds);
+      if (!result.value.hasMore) break;
+      cursor = result.value.nextCursor ?? undefined;
+      expect(cursor).toEqual(expect.any(String));
+    }
+    expect(ids).toEqual(['one', 'two', 'three'].flatMap((call) => [
+      `opencode:session-1:tools:tool-call:${call}`,
+      `opencode:session-1:tools:tool-result:${call}`,
+    ]));
+    const tiny = { ...request, maxSerializedBytes: 200 };
+    const overflow = direction === 'after'
+      ? await contribution.readAfterTranscript({ ...tiny, cursor: baseline.value.tailCursor })
+      : await contribution.pageTranscript({ ...tiny, direction });
+    expect(overflow).toMatchObject({ ok: false, code: 'agent_error', retryable: false });
+  });
+
+  it.each([201, 202])('returns a resumable older page for %i projected items at the import boundary', async (itemCount) => {
+    const text = itemCount % 2 === 1 ? [{ type: 'text', text: 'answer' }] : [];
+    const message = {
+      info: { id: 'tools', role: 'assistant', time: { created: 1, completed: 1 } },
+      parts: [...text, ...Array.from({ length: Math.floor(itemCount / 2) }, (_, index) => ({
+        type: 'tool', sessionID: 'session-1', messageID: 'tools', callID: String(index), tool: 'bash',
+        state: { status: 'completed', input: {}, output: 'done' },
+      }))],
+    };
+    stubV1ServerFetch(async (input) => Response.json(new URL(input).pathname === '/session/session-1'
+      ? { id: 'session-1', time: { created: 1 } }
+      : [message]));
+    const contribution = createOpenCodeExternalSessionsContribution({ env });
+    const request = { ...invocation({ maxSerializedBytes: 512_000 }), source, remoteSessionId: 'session-1', direction: 'older' as const, maxItems: 200 };
+    const first = await contribution.pageTranscript(request);
+    expect(first).toMatchObject({ ok: true, value: { hasMore: true, nextCursor: expect.any(String) } });
+    if (!first.ok || !first.value.nextCursor) throw new Error('Expected a resumable page');
+    expect(first.value.truncated).not.toBe(true);
+    const next = await contribution.pageTranscript({ ...request, cursor: first.value.nextCursor });
+    if (!next.ok) throw new Error('Expected the remaining items');
+    expect(next.value).toMatchObject({ hasMore: false, nextCursor: null });
+    expect(new Set([...next.value.items, ...first.value.items].map(({ id }) => id)).size).toBe(itemCount);
+  });
+
+  it('resumes at the fitted native boundary when cursor bytes shrink an older page', async () => {
+    const messages = ['first', 'second', 'last'].map((id, index) => ({
+      info: { id, role: 'user', time: { created: index + 1 } },
+      parts: [{ type: 'text', text: 'a'.repeat(220) }],
+    }));
+    stubV1ServerFetch(async (input) => {
+      const url = new URL(input);
+      if (url.pathname === '/session/session-1') return Response.json({ id: 'session-1', time: { created: 1 } });
+      const end = messages.length - Number(url.searchParams.get('before') ?? 0);
+      const start = Math.max(0, end - Number(url.searchParams.get('limit')));
+      return Response.json(messages.slice(start, end), {
+        headers: start > 0 ? { 'x-next-cursor': String(messages.length - start) } : {},
+      });
+    });
+    const contribution = createOpenCodeExternalSessionsContribution({ env });
+    const request = { ...invocation(), source, remoteSessionId: 'session-1', direction: 'older' as const, maxItems: 2 };
+    const full = await contribution.pageTranscript(request);
+    if (!full.ok) throw new Error('Expected the initial page');
+    const maxSerializedBytes = Buffer.byteLength(JSON.stringify(full.value.items));
+    const first = await contribution.pageTranscript({ ...request, maxSerializedBytes });
+    expect(first).toMatchObject({ ok: true, value: {
+      items: [{ id: 'opencode:session-1:last' }], hasMore: true, nextCursor: expect.any(String),
+    } });
+    if (!first.ok || !first.value.nextCursor) throw new Error('Expected the fitted cursor');
+    const older = await contribution.pageTranscript({ ...request, cursor: first.value.nextCursor });
+    expect(older).toMatchObject({ ok: true, value: {
+      items: [{ id: 'opencode:session-1:first' }, { id: 'opencode:session-1:second' }],
+      hasMore: false,
+    } });
+  });
+
+  it.each([201, 202])('reads from an empty baseline without skipping the prefix of %i new native messages', async (count) => {
+    let messages: object[] = [];
+    stubV1ServerFetch(async (input) => {
+      const url = new URL(input);
+      if (url.pathname === '/session/session-1') return Response.json({ id: 'session-1', time: { created: 1 } });
+      const end = Number(url.searchParams.get('before') ?? messages.length);
+      const start = Math.max(0, end - Number(url.searchParams.get('limit')));
+      return Response.json(messages.slice(start, end), {
+        headers: start > 0 ? { 'x-next-cursor': String(start) } : {},
+      });
+    });
+    const contribution = createOpenCodeExternalSessionsContribution({ env });
+    const request = { ...invocation(), source, remoteSessionId: 'session-1', maxItems: 200 };
+    const baseline = await contribution.pageTranscript({ ...request, direction: 'older' });
+    if (!baseline.ok || !baseline.value.tailCursor) throw new Error('Expected an empty baseline cursor');
+    messages = Array.from({ length: count }, (_, index) => ({
+      info: { id: `msg-${index}`, role: 'user', time: { created: index + 1 } },
+      parts: [{ type: 'text', text: `message ${index}` }],
+    }));
+    const result = await contribution.readAfterTranscript({ ...request, cursor: baseline.value.tailCursor });
+    if (count === 201) {
+      expect(result).toMatchObject({ ok: true, value: { outcome: 'advanced', hasMore: true } });
+      if (!result.ok || result.value.outcome !== 'advanced') throw new Error('Expected the complete native window');
+      expect(result.value.items).toHaveLength(200);
+      expect(result.value.items[0]?.id).toBe('opencode:session-1:msg-0');
+      return;
+    }
+    expect(result).toEqual({ ok: true, value: { outcome: 'gap_or_cursor_expired' } });
+    const latest = await contribution.pageTranscript({ ...request, direction: 'older' });
+    if (!latest.ok || !latest.value.nextCursor || !latest.value.tailCursor) throw new Error('Expected a recovery continuation');
+    const prefix = await contribution.pageTranscript({ ...request, direction: 'older', cursor: latest.value.nextCursor });
+    if (!prefix.ok) throw new Error('Expected the omitted prefix during recovery');
+    expect([...prefix.value.items, ...latest.value.items].map(({ id }) => id))
+      .toEqual(messages.map((_, index) => `opencode:session-1:msg-${index}`));
+    await expect(contribution.readAfterTranscript({ ...request, cursor: latest.value.tailCursor }))
+      .resolves.toEqual({ ok: true, value: { outcome: 'already_current' } });
   });
 
   it('uses bounded official list search and reports an honest incomplete top-N result', async () => {

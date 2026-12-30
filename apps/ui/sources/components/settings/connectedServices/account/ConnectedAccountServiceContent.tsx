@@ -14,7 +14,7 @@ import type {
     QualifiedConnectedAccountRef,
 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 
-import { buildCredentialsSecretRoute } from '../collection/connectedServicesCollectionRoutes';
+import { buildCredentialsSecretRoute, CONNECTED_SERVICES_COLLECTION_ROUTE } from '../collection/connectedServicesCollectionRoutes';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -29,6 +29,8 @@ import { QualifiedPoolDetail } from '../pools/QualifiedPoolDetail';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { QualifiedPoolDraft, type QualifiedPoolDraftSubmission, type QualifiedPoolSharedCandidate } from '../pools/QualifiedPoolDraftView';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
+import { resourceSharerLabel } from '@/components/settings/teams/credentials/teamCredentialPresentation';
+import { useLockedTeamLabel } from '@/components/settings/teams/useLockedTeamLabel';
 import { teamCredentialDetailPath } from '@/components/settings/teams/teamsRoutes';
 import type { QualifiedPoolDetailMutations } from '../pools/QualifiedPoolDetailView';
 import type {
@@ -46,6 +48,7 @@ import {
     buildConnectedAccountSettingsRoute,
     type ConnectedAccountSettingsRouteFocus,
 } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
+import { isConnectedAccountKeyCheckedAtFirstUse } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { getPreferredLanguage, t } from '@/text';
 import { resolveConnectedAccountModeTitle } from '../model/resolveConnectedAccountModeTitle';
 import { resolveConnectedAccountAccessMode } from '../model/resolveConnectedAccountAccessMode';
@@ -68,8 +71,10 @@ const EMPTY_GROUPS: UseQualifiedConnectedAccountGroupsResult = {
     source: null,
     groups: [],
     error: null,
+    observationError: null,
     mutating: false,
     refresh: async () => {},
+    refreshObservedGroup: async () => {},
     create: async () => null,
     patch: async () => null,
     delete: async () => false,
@@ -193,30 +198,28 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
         enabled: props.teamCredentialResourcesEnabled === true && poolsAvailable
             && (focus?.kind === 'group' || focus?.kind === 'newPool'),
     });
+    const lockedLabel = useLockedTeamLabel(sharedCatalog.scope, sharedCatalog.resources.map(resource => resource.displayName));
     const sharedPoolCandidates = React.useMemo<readonly QualifiedPoolSharedCandidate[]>(() =>
         sharedCatalog.resources.flatMap(resource => {
             const source = resource.sourcePresentation;
-            if (source?.kind !== 'connected_service' || source.service.pluginId !== service.pluginId
+            if (resource.teamId === null || source?.kind !== 'connected_service' || source.service.pluginId !== service.pluginId
                 || source.service.localId !== service.localId) return [];
             const key = `${resource.teamId}:${resource.id}`;
             return [{
                 teamCredential: { teamId: resource.teamId, resourceId: resource.id },
-                title: sharedCatalog.displayNames[resource.id] || t('teams.credentials.title'),
-                subtitle: sharedCatalog.teamNameById[resource.teamId],
+                title: sharedCatalog.displayNames[resource.id] || lockedLabel(resource.displayName)?.title || t('teams.credentials.title'),
+                subtitle: [sharedCatalog.teamNameById[resource.teamId], sharedCatalog.displayNames[resource.id] === null ? resourceSharerLabel(resource) : null]
+                    .filter(Boolean).join(' · ') || undefined,
                 eligible: resource.poolMemberEligible === true && sharedCatalog.resourceStatusByKey.get(key)?.kind === 'current',
             }];
-        }), [service.localId, service.pluginId, sharedCatalog.displayNames, sharedCatalog.resourceStatusByKey, sharedCatalog.resources, sharedCatalog.teamNameById]);
+        }), [lockedLabel, service.localId, service.pluginId, sharedCatalog.displayNames, sharedCatalog.resourceStatusByKey, sharedCatalog.resources, sharedCatalog.teamNameById]);
     /** Drill into an account or a pool as a real stack entry. */
     const openFocus = React.useCallback((next: ConnectedAccountSettingsRouteFocus) => {
         const route = buildConnectedAccountSettingsRoute(service, next);
         if (route) router.push(route);
     }, [router, service]);
 
-    /**
-     * Leave a focused screen whose entity no longer exists (deleted pool,
-     * disconnected account). A deep link may have no stack entry to pop, so the
-     * service detail is the deterministic fallback destination.
-     */
+    /** Return to the service after deleting a pool or discarding its draft. */
     const leaveFocusedScreen = React.useCallback(() => {
         if (router.canGoBack()) {
             router.back();
@@ -366,6 +369,7 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
                 accountLabels={accountLabels}
                 sharedCandidates={sharedPoolCandidates}
                 creating={creatingPool}
+                error={groups.error}
                 onCreate={(draft) => { void createPoolFromDraft(draft); }}
                 onDiscard={leaveFocusedScreen}
             />
@@ -419,6 +423,8 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
                 // Mutations here report failure by returning null and setting this;
                 // without it a rejected change just reconciles away silently.
                 error={groups.error}
+                observationError={groups.observationError}
+                onRetryObservation={groups.refreshObservedGroup}
                 {...(shareServerId && props.teamCredentialResourcesEnabled === true ? {
                     shareSource: {
                         kind: 'connected_pool',
@@ -490,6 +496,7 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
                 accessMode={resolveConnectedAccountAccessMode(account)}
                 includedApiKey={account.includesApiKey ? { keySuffix: null } : null}
                 authenticationModeTitle={authenticationMode ? resolveConnectedAccountModeTitle(authenticationMode, props.localize) : null}
+                keyCheckedAtFirstUse={isConnectedAccountKeyCheckedAtFirstUse(account.ref.service, account.authenticationModeId)}
                 lastUsedAt={account.lastUsedAt ?? null}
                 authenticationProvenance={account.authenticationProvenance}
                 lastRefreshSuccessAt={account.lastRefreshSuccessAt}
@@ -549,9 +556,8 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
                 onReconnect={onReconnect}
                 {...(accountIsRevisioned && props.onDisconnectAccount ? {
                     onDisconnect: async () => {
-                        // The account is gone once revoked; its detail screen is not.
                         if (await props.onDisconnectAccount?.(account)) {
-                            leaveFocusedScreen();
+                            router.dismissTo(`/(app)${CONNECTED_SERVICES_COLLECTION_ROUTE}`);
                         }
                     },
                 } : {})}

@@ -22,7 +22,7 @@ export function createPdfBridgeFindModel(injectJavaScript: (script: string) => v
         close() { publish({ open: false, status: { kind: 'idle' } }); injectJavaScript('window.__pdfFind("",false);true;'); },
         acceptMessage(message) {
             if (message.type !== 'find' || !snapshot.open || !snapshot.query) return;
-            publish({ status: message.complete ? { kind: 'results', current: message.current || null, total: message.total, coverage: 'complete' }
+            publish({ status: message.complete ? { kind: 'results', current: message.current || null, total: message.total, coverage: message.coverage ?? 'complete' }
                 : { kind: 'searching', current: message.current || null, total: message.total } });
         },
     };

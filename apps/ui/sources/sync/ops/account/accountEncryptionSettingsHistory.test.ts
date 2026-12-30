@@ -4,7 +4,7 @@ import { settingsParse } from '@/sync/domains/settings/settings';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createAccountEncryptionMigrateProofSigningInputV1 } from '@happier-dev/protocol/account/encryptionMigrate';
-import { deriveSettingsSecretsKeySetV1, encryptSecretStringForAccount, encryptSecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
+import { deriveSettingsSecretsKeySetV1, encryptSecretStringV1, resealAccountSettingsSecretsForWrite } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { buildAccountEncryptionMigrateToE2eeRequest } from './buildAccountEncryptionMigrateToE2eeRequest';
 import { buildAccountEncryptionMigrateToPlainRequest } from './buildAccountEncryptionMigrateToPlainRequest';
 
@@ -105,9 +105,10 @@ describe('Account encryption Settings history', () => {
     const randomBytes = (length: number) => new Uint8Array(length).fill(17);
     const oldRoot = new Uint8Array(32).fill(21);
     const oldMaterial = { type: 'contentRoot' as const, contentRoot: oldRoot };
-    const encryptedValue = encryptSecretStringForAccount('historical-test-value', { material: oldMaterial, writePolicy, randomBytes });
+    const retained = resealAccountSettingsSecretsForWrite({ _isSecretValue: true, value: 'historical-test-value' },
+      undefined, { material: oldMaterial, writePolicy, randomBytes })!;
     const content = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ material: oldMaterial,
-      kind: 'account_settings', payload: { retained: { _isSecretValue: true, encryptedValue } }, writePolicy, randomBytes }) };
+      kind: 'account_settings', payload: { retained }, writePolicy, randomBytes }) };
     const history = { legacyContentKey: new Uint8Array(32).fill(22), predecessorContentRoots: [oldRoot.slice()] };
     const sourceStorage = { mode: 'e2ee' as const,
       material: { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(23) }, writePolicy };

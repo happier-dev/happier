@@ -8,6 +8,7 @@ import { createTestAuth } from '../../src/testkit/auth';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { connectExternalMcp, parseToolJson } from '../../src/testkit/externalMcp';
 import { fetchJson } from '../../src/testkit/http';
+import { createPlainSession, currentSessionContentHeaders } from '../../src/testkit/sessions';
 import { resolveCliTestLaunchSpec, shouldUseCliSourceEntrypoint } from '../../src/testkit/process/cliLaunchSpec';
 import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportHook';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
@@ -39,47 +40,6 @@ type SessionEventsGetResponse = Readonly<{
   }>;
 }>;
 
-async function createPlainSession(params: Readonly<{
-  baseUrl: string;
-  token: string;
-}>): Promise<string> {
-  const patchMode = await fetchJson<{ mode?: unknown }>(`${params.baseUrl}/v1/account/encryption`, {
-    method: 'PATCH',
-    headers: {
-      Authorization: `Bearer ${params.token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ mode: 'plain' }),
-    timeoutMs: 15_000,
-  });
-  expect(patchMode.status).toBe(200);
-  expect(patchMode.data?.mode).toBe('plain');
-
-  const create = await fetchJson<{ session?: { id?: unknown; encryptionMode?: unknown } }>(`${params.baseUrl}/v1/sessions`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${params.token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      tag: `e2e-session-transcript-actions-${randomUUID()}`,
-      encryptionMode: 'plain',
-      metadata: JSON.stringify({ v: 1, path: '/tmp', flavor: 'codex', tag: 'e2e-session-transcript-actions' }),
-      agentState: null,
-      dataEncryptionKey: null,
-    }),
-    timeoutMs: 15_000,
-  });
-  expect(create.status).toBe(200);
-  expect(create.data?.session?.encryptionMode).toBe('plain');
-
-  const sessionId = create.data?.session?.id;
-  if (typeof sessionId !== 'string' || sessionId.length === 0) {
-    throw new Error('create session response did not include a session id');
-  }
-  return sessionId;
-}
-
 async function postPlainTranscriptRow(params: Readonly<{
   baseUrl: string;
   token: string;
@@ -93,6 +53,7 @@ async function postPlainTranscriptRow(params: Readonly<{
     headers: {
       Authorization: `Bearer ${params.token}`,
       'Content-Type': 'application/json',
+      ...currentSessionContentHeaders,
       'Idempotency-Key': params.localId,
     },
     body: JSON.stringify({
@@ -209,10 +170,16 @@ describe('core e2e: session transcript/events action role stamping', () => {
       extraEnv: {
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
         HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
+        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
       },
     });
     const auth = await createTestAuth(server.baseUrl);
-    const sessionId = await createPlainSession({ baseUrl: server.baseUrl, token: auth.token });
+    const sessionId = await createPlainSession({
+      baseUrl: server.baseUrl,
+      token: auth.token,
+      tag: `e2e-session-transcript-actions-${randomUUID()}`,
+      metadata: { path: '/tmp', flavor: 'codex' },
+    });
     await seedRealisticPlainTranscript({ baseUrl: server.baseUrl, token: auth.token, sessionId });
 
     const cliHome = resolve(join(testDir, 'cli-home'));
@@ -239,7 +206,7 @@ describe('core e2e: session transcript/events action role stamping', () => {
       const tools = await client.listTools();
       expect(tools.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining([
         'session_transcript_get',
-        'session_events_get',
+        'action_execute',
       ]));
 
       const transcript = parseToolJson<SessionTranscriptGetResponse>(await client.callTool({
@@ -269,8 +236,8 @@ describe('core e2e: session transcript/events action role stamping', () => {
       expect(assistantOnly.items?.map((item) => item.role)).toEqual(['assistant']);
 
       const events = parseToolJson<SessionEventsGetResponse>(await client.callTool({
-        name: 'session_events_get',
-        arguments: { sessionId, limit: 10, includeMeta: true },
+        name: 'action_execute',
+        arguments: { actionId: 'session.events.get', input: { sessionId, limit: 10, includeMeta: true } },
       }));
       expect(events.ok).toBe(true);
       expect(events.items?.map((item) => item.kind)).toEqual(expect.arrayContaining([
@@ -282,8 +249,8 @@ describe('core e2e: session transcript/events action role stamping', () => {
       expect(events.items?.every((item) => item.storedMessageRole === 'event')).toBe(true);
 
       const rawEvents = parseToolJson<SessionEventsGetResponse>(await client.callTool({
-        name: 'session_events_get',
-        arguments: { sessionId, limit: 10, includeRaw: true, maxPayloadChars: 256 },
+        name: 'action_execute',
+        arguments: { actionId: 'session.events.get', input: { sessionId, limit: 10, includeRaw: true, maxPayloadChars: 256 } },
       }));
       expect(rawEvents.ok).toBe(true);
       expect(rawEvents.items?.some((item) => item.raw !== undefined)).toBe(true);

@@ -91,8 +91,11 @@ export function createSessionSubagentActivityReads(params: Readonly<{
         subagentsGet: (operand, context) => params.withHome(async () => {
             const result = await read(operand.sessionId, operand.beforeSeq, context, SESSION_SUBAGENTS_GET_ACTION_ID);
             if (!result.ok) return result;
-            // The parent read scopes the provider tool handle. A headline can rename its row.
-            const match = result.rows.find(({ row }) => row.operand.toolId === operand.toolId);
+            const candidates = result.rows.filter(({ row }) => row.operand.toolId === operand.toolId);
+            // A late headline can rename a transcript child. Only its original transcript ID
+            // can follow that rename, and only while the handle identifies a single row.
+            const match = candidates.find(({ row }) => row.id === operand.entryId)
+                ?? (candidates.length === 1 && candidates[0]?.child?.id === operand.entryId ? candidates[0] : undefined);
             if (!match) return null;
             const { row, child } = match;
             if (!child?.transcript.toolMessageRouteId) return { ...row, detail: null };

@@ -202,6 +202,16 @@ describe('Runner Agent protocol', () => {
     ).toBe(false);
   });
 
+  it.each([
+    { kind: 'create' as const },
+    { kind: 'resume' as const, providerSessionId: 'native-session' },
+  ])('attests the identity of a returning $kind with a saved model', kind => {
+    const identity = { ...kind, sessionId: 'returning-session', cwd: '/workspace' };
+    const request = { ...identity, restoreSavedModel: true as const };
+    expect(AgentRuntimeDaemonSessionOpenRequestV1Schema.parse(request)).toEqual(request);
+    expect(projectAgentRuntimeDaemonSessionOpenAttestationRequestV1(request)).toEqual(identity);
+  });
+
   it('carries strict native-return identity to the runner but not durable open attestation', () => {
     const request = {
       kind: 'resume' as const,
@@ -580,5 +590,21 @@ describe('Runner Agent protocol', () => {
       kind: 'transformAgentRequest',
       payload,
     }).success).toBe(true);
+  });
+
+  it('carries an admitted ACP image intact through a turn contribution result', () => {
+    const data = Buffer.alloc(7 * 1024 * 1024, 17).toString('base64');
+    const result = {
+      kind: 'transformAgentRequest',
+      payload: {
+        sessionId: 'host-session-1', agentId: 'codex', runtimeFamily: 'acpSession',
+        method: 'session/prompt', timestampMs: 1,
+        request: { sessionId: 'provider-session-1', prompt: [{ type: 'image', data, mimeType: 'image/png' }] },
+      },
+    } as const;
+    expect(AgentRuntimeDaemonTurnContributionRequestV1Schema.safeParse(result).success).toBe(true);
+    const parsed = AgentRuntimeDaemonTurnContributionsResultV1Schema.safeParse(result);
+    expect(parsed.success).toBe(true);
+    if (parsed.success) expect(parsed.data).toEqual(result);
   });
 });

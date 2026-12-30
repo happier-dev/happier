@@ -8,10 +8,17 @@ import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/us
 import { useScopedPluginUiProjection } from '@/components/plugins/projection/useScopedPluginUiProjection';
 import { resolveBrowserSurfacePlatform, useBrowserSurfaceHostProps } from './useBrowserSurfaceHostProps';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
-import { useDestinationPaneScopeId } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { useDestinationPaneScopeId, useDestinationParamsSelector } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
+import { resolveBrowserViewTargetReplacementTab } from './openBrowserTargetInWorkspace';
 
 import { BrowserScopedWorkspace } from './BrowserScopedWorkspace';
 import { BrowserSurfacePaneHeader } from './browserSurfacePaneHeader';
+
+type DestinationParams = Readonly<Record<string, string | string[] | undefined>>;
+const selectRouteSessionId = (params: DestinationParams) => params.id;
+const selectRouteBrowserSessionId = (params: DestinationParams) => params.browserSessionId;
+const selectRouteBrowserViewId = (params: DestinationParams) => params.browserViewId;
 
 const BROWSER_MOBILE_PROJECTION_SECTIONS = Object.freeze([
     'familiesById.pluginUi',
@@ -62,6 +69,18 @@ export function BrowserMobileSurfaceScreen(props: Readonly<{
     const machineId = admitted ? props.pluginProjection?.machineId ?? null : machineTarget?.machineId ?? null;
     const destinationScopeId = useDestinationPaneScopeId(createSessionPaneScopeId(props.sessionId, serverId));
     const scopeId = props.scopeId ?? destinationScopeId;
+    const routeSessionId = useDestinationParamsSelector(selectRouteSessionId);
+    const routeBrowserSessionId = useDestinationParamsSelector(selectRouteBrowserSessionId);
+    const routeBrowserViewId = useDestinationParamsSelector(selectRouteBrowserViewId);
+    const destinationTab = React.useMemo(() => {
+        if (routeSessionId !== props.sessionId || typeof routeBrowserSessionId !== 'string' || !routeBrowserSessionId
+            || typeof routeBrowserViewId !== 'string' || !routeBrowserViewId) return null;
+        const daemonView = { browserSessionId: routeBrowserSessionId, viewId: routeBrowserViewId };
+        return resolveBrowserViewTargetReplacementTab({
+            ...daemonView,
+            target: { kind: 'streamedBrowser', targetId: routeBrowserViewId, streamId: browserViewKey(daemonView), daemonView },
+        });
+    }, [props.sessionId, routeSessionId, routeBrowserSessionId, routeBrowserViewId]);
     const scopedPluginProjection = useScopedPluginUiProjection({
         machineId,
         serverId,
@@ -102,6 +121,7 @@ export function BrowserMobileSurfaceScreen(props: Readonly<{
     return (
             <BrowserScopedWorkspace
                 scopeId={scopeId}
+                destinationTab={destinationTab}
                 presentation={props.presentation}
                 visible={props.visible}
                 presentationSlotId={props.presentationSlotId}

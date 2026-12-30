@@ -15,7 +15,7 @@ import type {
 } from '@happier-dev/plugin-sdk/database';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
-import { workbenchTargetKey } from '../targetIdentity.js';
+import { isOneTimeConnectionTarget, workbenchTargetKey } from '../targetIdentity.js';
 import { inspectCell } from './cellInspection.js';
 import { createConsoleState } from './consoleState.js';
 import { createConsole, createConsoleSavedState, type WorkbenchConsole } from './console.js';
@@ -28,7 +28,7 @@ import { createResource, type WorkbenchResource } from './resource.js';
 import { createKeyedState } from './state.js';
 import { createApplyControl, projectStagedApplyInput } from './apply.js';
 import { CONSOLE_RESULT_PAGE_ROWS } from './surface/pageSize.js';
-import { sameRelation, mergeWorkbenchLocation, foreignKeyNavigation, incomingForeignKeyNavigation, foreignKeyBack, keyEqualityFilter } from './location.js';
+import { sameRelation, sameWorkbenchRowQuery, mergeWorkbenchLocation, foreignKeyNavigation, incomingForeignKeyNavigation, foreignKeyBack, keyEqualityFilter } from './location.js';
 import type {
     DatabaseRelations, DatabaseTargets, WorkbenchApplyOutcome, WorkbenchChange, WorkbenchLocation,
     WorkbenchOptions, WorkbenchReview, WorkbenchCellState, WorkbenchActivityResource, WorkbenchControlBinding,
@@ -84,6 +84,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
     const consoleStores = new Map<string, ReturnType<typeof createConsoleState>>();
     const consoles = new Map<string, WorkbenchConsole>();
     const consoleSaved = createKeyedState(createConsoleSavedState);
+    let pageHistory: readonly WorkbenchLocation['page'][] = [];
     let closed = false;
     if (options.selectedTarget) targets.set(workbenchTargetKey(options.selectedTarget.target), options.selectedTarget);
     function retryReadDemand(targetKey: string) {
@@ -117,6 +118,9 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
             held.resource.invalidate(clearFailure);
         }
     }
+    function renewSavedStatisticsDemand(target: DatabaseTargetV1) {
+        if (!isOneTimeConnectionTarget(target)) client.releaseReadDemand?.(target);
+    }
     // Only edits.apply publishes an exact relation. SQL writes and lost revisions still refresh the target.
     const unsubscribe = client.subscribeOwnWrites(
         change => {
@@ -125,8 +129,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
                 const statistics = [...resources.values()].filter(held => held.targetKey === targetKey
                     && held.scope?.kind === 'stats' && (held.scope.group === 'statements' || held.scope.group === 'indexAdvice'));
                 if (statistics.length === 0) return;
-                // PostgreSQL discovers the statistics extension when the read demand opens.
-                client.releaseReadDemand?.(change.target);
+                renewSavedStatisticsDemand(change.target);
                 for (const held of statistics) held.resource.invalidate();
             } else invalidate(targetKey, change.relation, { ownWrite: true });
         },
@@ -196,13 +199,22 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         return outcome?.kind === 'unknown' || outcome?.kind === 'conflict';
     }
     /** A receipt belongs to one look at its table: going elsewhere takes it away. */
-    function moveTo(next: WorkbenchLocation) {
-        const { targetKey, relation, mode } = local.get('location');
+    function moveTo(next: WorkbenchLocation, history = pageHistory) {
+        const current = local.get('location');
+        const { targetKey, relation, mode } = current;
         if (relation && (next.targetKey !== targetKey || next.mode !== mode || !sameRelation(next.relation, relation))) {
             const outcomeKey = reviewKey({ targetKey, relation });
             if (applyOutcomes.get(outcomeKey)?.kind === 'applied') applyOutcomes.set(outcomeKey, undefined);
         }
+        pageHistory = sameWorkbenchRowQuery(current, next) ? history : [];
         local.set('location', next);
+    }
+    async function navigate(intent: Partial<WorkbenchLocation>, signal?: AbortSignal, history?: typeof pageHistory) {
+        const next = mergeWorkbenchLocation(local.get('location'), intent);
+        await client.navigate(next, signal);
+        signal?.throwIfAborted();
+        moveTo(next, history);
+        return next;
     }
     const instance = {
         scope: options.scope,
@@ -321,9 +333,9 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         renewStatisticsDemand(targetKey: string, group: DatabaseStatsReadV1['group'], hasAvailableSample = true) {
             if (group !== 'statements') return;
             const descriptor = target(targetKey);
-            // PostgreSQL discovers the statistics extension when the read demand opens.
+            // Saved targets can renew the read demand to refresh PostgreSQL setup facts.
             if (descriptor.engine === 'postgresql' || !hasAvailableSample) {
-                client.releaseReadDemand?.(descriptor.target);
+                renewSavedStatisticsDemand(descriptor.target);
             }
         },
         activity(targetKey: string, request: Extract<DatabaseStatsReadV1, { group: 'activity' }>): WorkbenchActivityResource<DatabaseStatsObservationV1> {
@@ -440,9 +452,11 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
                     },
                     exportInput(rowKeys: readonly string[], format: 'csv' | 'json') {
                         const selected = new Set(rowKeys);
-                        return { format, result: { columns: result.columns,
-                            rows: result.rows.filter((_row, index) => selected.has(projected.rows[index]!.rowKey)).map(({ cells }) => ({ cells })),
-                            completeness: result.completeness } };
+                        const rows = result.rows.filter((_row, index) => selected.has(projected.rows[index]!.rowKey)).map(({ cells }) => ({ cells }));
+                        const completeness = result.completeness.complete && rows.length < result.rows.length
+                            ? { complete: false as const, reason: 'page' as const }
+                            : result.completeness;
+                        return { format, result: { columns: result.columns, rows, completeness } };
                     },
                     capabilities: { edit: available, insert: available, delete: available,
                         ...(capability?.available === false ? { reason: capability.reason } : {}) },
@@ -475,12 +489,18 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
             if (!held) { held = createConsole(instance, targetKey, CONSOLE_RESULT_PAGE_ROWS); consoles.set(targetKey, held); }
             return held;
         },
-        async navigate(intent: Partial<WorkbenchLocation>, signal?: AbortSignal) {
-            const next = mergeWorkbenchLocation(local.get('location'), intent);
-            await client.navigate(next, signal);
-            signal?.throwIfAborted();
-            moveTo(next);
-            return next;
+        navigate(intent: Partial<WorkbenchLocation>, signal?: AbortSignal) {
+            return navigate(intent, signal);
+        },
+        hasPreviousRowsPage() {
+            return pageHistory.length > 0;
+        },
+        nextRowsPage(page: WorkbenchLocation['page']) {
+            return navigate({ page }, undefined, [...pageHistory, local.get('location').page]);
+        },
+        previousRowsPage() {
+            const page = pageHistory.at(-1);
+            if (page) return navigate({ page }, undefined, pageHistory.slice(0, -1));
         },
         /** Go to the database's root, where a link straight to a place reopens from, so Back reaches the rail. */
         async openRoot() {

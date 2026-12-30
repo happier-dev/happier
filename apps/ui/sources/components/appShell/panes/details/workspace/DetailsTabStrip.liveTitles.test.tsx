@@ -14,6 +14,7 @@ import { getDiscussionRepository, retireDiscussionRepository, clearDiscussionRep
 import { useDestinationInstanceTitles, type DestinationInstanceTitleEntry } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import type { DiscussionRepositoryClient } from '@/sync/ops/discussions/discussionRepository';
 import { createSessionDiscussionDetailsTab } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
+import { createArtifactDetailsTab } from '@/components/artifacts/artifactDetailsTab';
 import { DetailsTabGroupPanel } from './DetailsTabGroupPanel';
 import type { AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import type { DetailsTabState } from './detailsWorkspaceTypes';
@@ -70,6 +71,12 @@ describe('Details live instance titles', () => {
         await act(async () => storage.getState().applySessions([named('After rename')]));
         expect(text(screen)).toContain('After rename');
         expect(text(screen)).not.toContain('Before rename');
+    });
+
+    it('keeps the name an opened result was given: its address alone knows only the entry', async () => {
+        const tab = createArtifactDetailsTab({ artifactId: 'help', bodyVersion: 1 }, 'Help article');
+        const screen = await renderStrip({ ...tab, isPinned: true, isPreview: false }, 'titles-session');
+        expect(text(screen)).toContain('Help article');
     });
 
     it('observes the canonical discussion source even when it arrives after the strip, without mounting a watcher', async () => {

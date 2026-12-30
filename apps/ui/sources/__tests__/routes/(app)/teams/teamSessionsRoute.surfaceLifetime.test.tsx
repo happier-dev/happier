@@ -89,7 +89,16 @@ vi.mock('@/text', async () => {
 
 async function renderTeamSessionsRoute() {
     const TeamSessionsRoute = (await import('@/app/(app)/teams/[teamId]/sessions')).default;
-    return renderScreen(<TeamSessionsRoute />);
+    const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+    const page = (visible: boolean, focused: boolean) => <DestinationInstanceContext.Provider value={{
+        tabId: 'team-sessions', ref: { kind: 'teamSessions', params: routeParamsRef.current },
+        pathname: '/teams/team-1/sessions', visible, focused, isFocused: () => focused,
+    }}><TeamSessionsRoute /></DestinationInstanceContext.Provider>;
+    const screen = await renderScreen(page(true, true));
+    return { ...screen, present: (visible: boolean, focused: boolean) => {
+        isFocusedRef.current = focused;
+        return screen.update(page(visible, focused));
+    } };
 }
 
 describe('Team Sessions route', () => {
@@ -125,18 +134,22 @@ describe('Team Sessions route', () => {
         expect(props.pathname).toBe(`/teams/team-1/sessions?serverId=${serverId}`);
     });
 
-    it('goes noninteractive and data-inactive once the surface loses focus', async () => {
-        await renderTeamSessionsRoute();
+    it('keeps a shown Team list data-active without keyboard ownership and stops reads when hidden', async () => {
+        const screen = await renderTeamSessionsRoute();
         expect(capturedSessionsListProps.current.at(-1)?.surfaceOwnership).toMatchObject({
             visible: true,
             interactive: true,
             dataActive: true,
         });
 
-        capturedSessionsListProps.current = [];
-        isFocusedRef.current = false;
-        await renderTeamSessionsRoute();
+        await screen.present(true, false);
+        expect(capturedSessionsListProps.current.at(-1)?.surfaceOwnership).toMatchObject({
+            visible: true,
+            interactive: false,
+            dataActive: true,
+        });
 
+        await screen.present(false, false);
         expect(capturedSessionsListProps.current.at(-1)?.surfaceOwnership).toMatchObject({
             visible: false,
             interactive: false,

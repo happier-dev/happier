@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
@@ -6,6 +8,7 @@ import {
   SHARED_PACKAGE_TEST_COMMANDS,
   runSharedPackageTests,
 } from './runSharedPackageTests.ts';
+import { discoverWorkspaceManifests } from './lib/workspaceManifests.ts';
 
 test('the shared-package suite delegates every declared command to the aggregate owner', async () => {
   const executed: string[] = [];
@@ -22,6 +25,22 @@ test('the shared-package suite delegates every declared command to the aggregate
 
   assert.deepEqual(executed, ['alpha', 'beta']);
   assert.deepEqual(commands.map(({ id }) => id), ['alpha', 'beta']);
+});
+
+test('every package with test files is run by the shared-package job', async () => {
+  const testFiles = execFileSync('git', ['ls-files', 'packages'], { encoding: 'utf8', maxBuffer: 2 ** 26 })
+    .split('\n').filter((file) => /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(file));
+  const publicSdk: string = JSON.parse(readFileSync('package.json', 'utf8')).scripts['check:public-sdk:finite:local'];
+  const commands = SHARED_PACKAGE_TEST_COMMANDS.map(({ args }) => args.join(' ')).join('\n');
+  const left = (await discoverWorkspaceManifests())
+    // Plugins have a job that finds them by itself, and the journeys of `packages/tests` have their own jobs.
+    .filter(({ workspaceDirectory }) => /^packages\/[^/]+$/.test(workspaceDirectory)
+      && testFiles.some((file) => file.startsWith(`${workspaceDirectory}/`)))
+    .filter(({ packageName, workspaceDirectory }) => !commands.includes(`--filter ${packageName} `)
+      && !commands.includes(`--dir ${workspaceDirectory} `) && !publicSdk.split(' ').includes(`--filter=${packageName}`))
+    .map(({ workspaceDirectory }) => workspaceDirectory);
+
+  assert.deepEqual(left, []);
 });
 
 test('local selection omits only commands whose prerequisites are provisioned by CI', async () => {

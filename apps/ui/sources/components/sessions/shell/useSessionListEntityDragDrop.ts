@@ -23,7 +23,7 @@ import {
 import { projectActionOutcome } from './dropPreview/sessionListActionOutcome';
 export { projectActionOutcome } from './dropPreview/sessionListActionOutcome';
 import { resolvePutUnderEligibility } from '@/components/sessions/work/putUnderCandidates';
-import { selectSessionRelationRecords } from '@/components/sessions/work/reportSubtree';
+import { readSessionRelationRecord, selectSessionRelationRecords } from '@/components/sessions/work/reportSubtree';
 import { getStorage } from '@/sync/domains/state/storage';
 import { readSessionPresentationRecord, readSessionPresentationInputDisplay, readSessionPresentationInputSource, type SessionRelationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -91,7 +91,7 @@ export type UseSessionListEntityDragDropInput = Readonly<{
     getListBounds: () => WindowBounds | null;
     getSourceBounds?: (rowId: string) => WindowBounds | null;
     resolveKeyboardGeometry?: (visual: TreeInstructionVisual) => TreeDropVisualGeometry;
-    onKeyboardGeometry?: (geometry: TreeDropVisualGeometry) => void;
+    onDropGeometry?: (geometry: TreeDropVisualGeometry) => void;
     /** Release held presentation positions before the admitted effect publishes its mutation. */
     onCarryDispatched?: () => void;
     onCarryRetired?: () => void;
@@ -104,6 +104,7 @@ export type SessionListCarry = Readonly<{
     choose: (destination: SessionListDragIntent | SessionListFolderAssignmentDestination | SessionListSpaceMembershipDestination) => void;
     /** Settles with the drop's outcome, or `null` when nothing was released. */
     end: (success: boolean, pointer: WindowPointer | null) => Promise<EntityDropOutcomeV1 | null>;
+    release: () => Promise<EntityDropOutcomeV1 | null>;
     cancel: () => void;
 }>;
 
@@ -116,10 +117,15 @@ function sessionsRecord(serverId: string | null): Readonly<Record<string, Sessio
     return selectSessionRelationRecords(state.sessions, serverId, state.sessionListRowsByServerId);
 }
 
+function sessionRelationRecord(sessionId: string, serverId: string | null): SessionRelationRecord | undefined {
+    const state = getStorage().getState();
+    return readSessionRelationRecord(state.sessions, sessionId, serverId, state.sessionListRowsByServerId);
+}
+
 function rowName(metadata: SessionListTreeRowMetadata | undefined, readProjectTitle: ReadProjectTitle): string {
     if (!metadata) return '';
     if (metadata.kind === 'session' && metadata.sessionId) {
-        const session = sessionsRecord(metadata.serverId)[metadata.sessionId];
+        const session = sessionRelationRecord(metadata.sessionId, metadata.serverId);
         return session ? getSessionName(readSessionPresentationInputDisplay(session), metadata.serverId) : metadata.sessionId;
     }
     const item = metadata.item;
@@ -235,7 +241,12 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
             ...inputRef.current.getCommitContext(mutationScope),
             scope: current,
             resolvePutSessionUnder: ({ serverId, sessionId, managerSessionId }) => {
-                const verdict = resolvePutUnderEligibility(sessionsRecord(current.serverId), sessionId, managerSessionId, factsRef.current, {
+                const state = getStorage().getState();
+                const pair = {
+                    [sessionId]: readSessionRelationRecord(state.sessions, sessionId, current.serverId, state.sessionListRowsByServerId),
+                    [managerSessionId]: readSessionRelationRecord(state.sessions, managerSessionId, current.serverId, state.sessionListRowsByServerId),
+                };
+                const verdict = resolvePutUnderEligibility(pair, sessionId, managerSessionId, factsRef.current, {
                     serverId,
                     accountId: current.accountId,
                 });
@@ -254,7 +265,7 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
     React.useEffect(() => registerMountedSessionListOrganizationAction(createSessionListOrganizationActionAdapter(buildActionContext)), [buildActionContext]);
 
     const resolve = React.useCallback((context: EntityDropResolveContext): EntityDropAdmissionV1 => {
-        if (context.input === 'keyboard') inputRef.current.onKeyboardGeometry?.(NO_GEOMETRY);
+        if (context.input === 'keyboard') inputRef.current.onDropGeometry?.(NO_GEOMETRY);
         const current = context.item.scope;
         const refuse = (code: string): EntityDropAdmissionV1 => ({ status: 'refused', reason: describeSessionListDropReason(code) });
         const commitContext = buildContext(current);
@@ -267,12 +278,10 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
             const resolved = inputRef.current.resolvePointerGeometry(context.pointer);
             const instruction = resolved.result.instruction;
             if (instruction.kind === 'idle') {
-                pointerVisualRef.current = NO_GEOMETRY;
                 return refuse(SESSION_LIST_NO_TARGET_CODE);
             }
             if (instruction.kind === 'blocked') {
                 // Over its own place there is nothing to say; any other structural block says why.
-                pointerVisualRef.current = NO_GEOMETRY;
                 return refuse(instruction.reason === 'same-position' || instruction.reason === 'no-target'
                     ? SESSION_LIST_NO_TARGET_CODE
                     : resolved.result.sessionListBlockReason ?? instruction.reason);
@@ -316,7 +325,7 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
                 if (context.input === 'keyboard') {
                     const visual: TreeInstructionVisual = admitted.effect === 'manager'
                         ? { kind: 'outline', targetId: admitted.lead.rowId } : admitted.result.visual;
-                    inputRef.current.onKeyboardGeometry?.(inputRef.current.resolveKeyboardGeometry?.(visual) ?? NO_GEOMETRY);
+                    inputRef.current.onDropGeometry?.(inputRef.current.resolveKeyboardGeometry?.(visual) ?? NO_GEOMETRY);
                 }
                 return previewForPlacement(placement, inputRef.current.readProjectTitle);
             },
@@ -351,7 +360,13 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
                     folderPreview: previewForFolderAssignment, spacePreview: previewForSpaceMembership,
                     folderPlacementOnly: query?.purpose === 'folder-placement' }) : [];
             },
-            resolve,
+            resolve: context => {
+                if (context.input !== 'pointer') return resolve(context);
+                pointerVisualRef.current = NO_GEOMETRY;
+                const admission = resolve(context);
+                inputRef.current.onDropGeometry?.(pointerVisualRef.current);
+                return admission;
+            },
             getDestinationKey: (_context, admission) => destinationKeysRef.current.get(admission.effect) ?? null,
             execute,
         });
@@ -396,7 +411,7 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
                 return row?.kind === sourceMetadata.kind && row.serverId === sourceMetadata.serverId;
             },
             describe: () => {
-                const session = item.kind === 'session' ? sessionsRecord(item.address.serverId)[item.address.sessionId] : undefined;
+                const session = item.kind === 'session' ? sessionRelationRecord(item.address.sessionId, item.address.serverId) : undefined;
                 const display = session ? readSessionPresentationInputDisplay(session) : undefined;
                 const record = session ? readSessionPresentationRecord(session) : undefined;
                 const source = session ? readSessionPresentationInputSource(session) : undefined;
@@ -440,7 +455,7 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
                 factsRef.current?.dispose();
                 factsRef.current = null;
                 pointerVisualRef.current = NO_GEOMETRY;
-                inputRef.current.onKeyboardGeometry?.(NO_GEOMETRY);
+                inputRef.current.onDropGeometry?.(NO_GEOMETRY);
                 inputRef.current.onCarryRetired?.();
             }
             if (sourceRef.current === source) sourceRef.current = null;
@@ -484,6 +499,13 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
         const carry = runtime.begin(source.sourceId, mode);
         if (!carry) { source.dispose(); return null; }
         const adapter = createEntityDragGestureAdapter(carry);
+        const end: SessionListCarry['end'] = async (success, pointer) => {
+            inputRef.current.onDropGeometry?.(NO_GEOMETRY);
+            // A late refusal or an unknown result stays on the source row's line (lab ST4), not in an alert.
+            const outcome = await adapter.end(success, pointer);
+            source.dispose();
+            return outcome;
+        };
         if (mode === 'keyboard' && targetId) carry.choose(targetId);
         return {
             sourceId: source.sourceId,
@@ -500,13 +522,8 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
                 const { scope: _scope, ...semantic } = destination;
                 carry.choose(targetId, semantic as unknown as PluginUiJsonValueV1);
             },
-            end: async (success, pointer) => {
-                inputRef.current.onKeyboardGeometry?.(NO_GEOMETRY);
-                // A late refusal or an unknown result stays on the source row's line (lab ST4), not in an alert.
-                const outcome = await adapter.end(success, pointer);
-                source.dispose();
-                return outcome;
-            },
+            end,
+            release: () => end(true, null),
             cancel: () => adapter.cancel(),
         };
     }, [prepareSource, runtime, targetId]);

@@ -160,7 +160,7 @@ export function createDataProjectTeardownForHost(host: DataTeardownHost) {
                 } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.data_project_teardown.cleanup'); }
             } catch (error) { return projectDeploymentException(error, { signal: context.signal }); }
         },
-        async executeProject(request: DeploymentReceiptDispatchV1, receipt: DeploymentReceiptDetailV1, link: Link) {
+        async executeProject(request: DeploymentReceiptDispatchV1, receipt: DeploymentReceiptDetailV1, link: Link, resumed = false) {
             const parsed = DeploymentProviderTeardownContentV1Schema.safeParse(receipt.content);
             if (!parsed.success || request.actionId !== 'deployments.teardown' || link.role !== 'data') return failure('target_mismatch');
             const accepted = receipt.deployment.acceptedExecution;
@@ -172,7 +172,6 @@ export function createDataProjectTeardownForHost(host: DataTeardownHost) {
                 deploymentRevision: receipt.deployment.revision, state: receipt.deployment.state };
             const installation = readInstallationIdentityIfExistsSync();
             if (!installation || accepted.controller.installationId !== installation.installationId) return failure('machine_unavailable');
-            if (receipt.deployment.actionOperationId !== request.context.operationAcceptance?.operationId) return failure('operation_unavailable');
             if (request.context.signal?.aborted || receipt.deployment.cancelRequestedAtMs !== undefined) return failure('cancelled');
             const port = request.context.hostReviewedChild;
             if (!port) return failure('unsupported_action');
@@ -181,7 +180,8 @@ export function createDataProjectTeardownForHost(host: DataTeardownHost) {
             if (!isBranchDelete && content.platform.providerResourceOrigin !== 'created') {
                 return failure('deployment_target_role_unavailable');
             }
-            const deleting = receipt.deployment.state === 'queued';
+            if (isBranchDelete && receipt.deployment.state === 'outcome_unknown') return failure('outcome_unknown');
+            const deleting = receipt.deployment.state === 'queued' || resumed;
             let response: ActionExecuteResult;
             try {
                 const { lease, action, branchDeleteAction, observeAction } = await leaseDeclaration(link);
@@ -203,6 +203,8 @@ export function createDataProjectTeardownForHost(host: DataTeardownHost) {
                     ? observation?.success ? readProviderTeardownAbsenceFailure(observation.data)
                         : { ...failure('outcome_unknown'), effectAttempted: true }
                     : response;
+            // A refused observation leaves an earlier removal attempt uncertain.
+            if (childFailure && receipt.deployment.state === 'outcome_unknown') return childFailure;
             const state = childFailure ? isActionOutcomeUnknownErrorCodeV1(childFailure.errorCode) || childFailure.effectAttempted === true
                 ? 'outcome_unknown' as const : 'failed' as const
                 : isBranchDelete ? 'succeeded' as const : observation?.success ? observation.data.state : 'outcome_unknown' as const;
@@ -225,8 +227,17 @@ export function createDataProjectTeardownForHost(host: DataTeardownHost) {
                     ...(!deleting && !isBranchDelete ? { phase: 'observe' as const } : {}) } }
                     : retainedDeleteFailure ? { failure: retainedDeleteFailure } : {}) };
             try {
-                const written = await host.writeTransition({ environmentId: request.input.environmentId, deploymentId: receipt.deployment.id,
-                    receiptHeader: receipt.deployment, expectedRevision: receipt.deployment.revision, state, content: nextContent, context: request.context,
+                let header = receipt.deployment;
+                if (header.state === 'outcome_unknown' && state === 'succeeded') {
+                    // Once observation proves absence, settle through Home's existing receipt resumption.
+                    const resumedReceipt = await host.writeTransition({ environmentId: request.input.environmentId,
+                        deploymentId: header.id, receiptHeader: header, expectedRevision: header.revision,
+                        state: 'running', content, context: request.context });
+                    if (!resumedReceipt.ok) return resumedReceipt;
+                    header = { ...header, state: resumedReceipt.state, revision: resumedReceipt.deploymentRevision };
+                }
+                const written = await host.writeTransition({ environmentId: request.input.environmentId, deploymentId: header.id,
+                    receiptHeader: header, expectedRevision: header.revision, state, content: nextContent, context: request.context,
                     ...(state === 'succeeded' ? { teardownProof: { targetLinkRevision: request.input.expectedTargetLinkRevision,
                         machines: [accepted.controller], workloadAbsent: true, retainedProviderResource: isBranchDelete, steps: [...DEPLOYMENT_TEARDOWN_STEPS_V1] } } : {}) });
                 return childFailure ?? (written.ok ? written : { ...written, errorCode: 'outcome_unknown', effectAttempted: true });

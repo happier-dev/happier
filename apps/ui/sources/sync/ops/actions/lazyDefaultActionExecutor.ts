@@ -3,6 +3,7 @@ import type {
     createDefaultActionExecutor as CreateDefaultActionExecutorFn,
     executeBeforeDefaultActionCapture as ExecuteBeforeDefaultActionCaptureFn,
     executeDefaultActionInCapturedAccount as ExecuteDefaultActionInCapturedAccountFn,
+    readArtifactViewThroughAction as ReadArtifactViewThroughActionFn,
     withDefaultActionExecuteContext as WithDefaultActionExecuteContextFn,
 } from './defaultActionExecutor';
 
@@ -44,6 +45,13 @@ export async function executeDefaultActionInCapturedAccount(
 ): ReturnType<typeof ExecuteDefaultActionInCapturedAccountFn> {
     const mod = await import('./defaultActionExecutor');
     return await mod.executeDefaultActionInCapturedAccount(...args);
+}
+
+export async function readArtifactViewThroughAction(
+    ...args: Parameters<typeof ReadArtifactViewThroughActionFn>
+): ReturnType<typeof ReadArtifactViewThroughActionFn> {
+    const mod = await import('./defaultActionExecutor');
+    return await mod.readArtifactViewThroughAction(...args);
 }
 
 export async function withDefaultActionExecuteContext<TResult>(

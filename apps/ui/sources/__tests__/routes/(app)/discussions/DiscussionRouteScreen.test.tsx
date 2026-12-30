@@ -1,5 +1,6 @@
 import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 import * as React from 'react';
+import { Dimensions } from 'react-native';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFailed, vi } from 'vitest';
 
@@ -15,9 +16,10 @@ import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateS
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const routerReplaceSpy = vi.fn();
+const routerPushSpy = vi.fn();
 const viewport = vi.hoisted(() => ({ width: 800, height: 600, scale: 1, fontScale: 1 }));
 let routeFocused = true;
-let routeParams: { discussionId: string; serverId?: string; messageId?: string } = {
+let routeParams: { discussionId: string; serverId?: string; messageId?: string; returnArtifactId?: string } = {
     discussionId: 'discussion-1',
 };
 let navigationBoundary: ReturnType<typeof import('@/dev/testkit/mocks/reactNavigation').createReactNavigationNativeMock>;
@@ -33,13 +35,13 @@ installSessionRouteCommonModuleMocks({
     modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module,
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-        const boundary = createExpoRouterMock({ router: { replace: routerReplaceSpy } });
+        const boundary = createExpoRouterMock({ router: { replace: routerReplaceSpy, push: routerPushSpy } });
         return { ...boundary.module, useLocalSearchParams: () => routeParams };
     },
     nativeNavigation: async () => {
         const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
-        navigationBoundary = createReactNavigationNativeMock();
-        return { ...navigationBoundary, useIsFocused: () => routeFocused };
+        navigationBoundary = createReactNavigationNativeMock({ navigation: { isFocused: () => routeFocused } });
+        return navigationBoundary;
     },
 });
 
@@ -72,20 +74,35 @@ beforeEach(() => {
     routeParams = { discussionId: 'discussion-1', serverId: runtime.serverId };
     routeFocused = true;
     routerReplaceSpy.mockClear();
+    routerPushSpy.mockClear();
 });
 afterEach(async () => { await homes.reset(); });
 
-async function renderDiscussionRoute(kind: 'list' | 'discussion' | 'new' = 'discussion', columnVisible = false) {
+async function discussionRoute(kind: 'list' | 'discussion' | 'new' = 'discussion', columnVisible = false, presented?: boolean) {
     // The SDK context establishes a standalone screen. Its focus measurement is
     // the native boundary; Home qualification and the view are real.
     const { DiscussionRouteScreen } = await import('@/components/discussions/DiscussionRouteScreen');
-    return renderScreen(<runtime.Wrapper>
+    const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+    const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+    const route = <DiscussionRouteScreen kind={kind} />;
+    return <runtime.Wrapper>
         <navigationBoundary.NavigationContext.Provider value={navigationBoundary.useNavigation()}>
             <AppShellColumnContext.Provider value={{ present: columnVisible, columnVisible }}>
-                <DiscussionRouteScreen kind={kind} />
+                {presented === undefined ? route : <DestinationInstanceContext.Provider value={{
+                    tabId: 'discussion', ref: { kind: 'discussions', params: routeParams }, pathname: '/discussions/discussion-1', stackOwned: true,
+                    focused: false, visible: presented, isFocused: () => false,
+                }}>
+                    <PluginSurfaceFocusEligibilityProvider active={false} presentationActive={presented}>
+                        {route}
+                    </PluginSurfaceFocusEligibilityProvider>
+                </DestinationInstanceContext.Provider>}
             </AppShellColumnContext.Provider>
         </navigationBoundary.NavigationContext.Provider>
-    </runtime.Wrapper>);
+    </runtime.Wrapper>;
+}
+
+async function renderDiscussionRoute(...route: Parameters<typeof discussionRoute>) {
+    return renderScreen(await discussionRoute(...route));
 }
 
 /** Message bodies render as Markdown, so their text sits below the content host. */
@@ -95,7 +112,7 @@ function hostText(node: ReactTestInstance | string | null): string {
 }
 
 describe('DiscussionRouteScreen', () => {
-    it.each([true, false])('loads the full desktop thread with column visibility %s and stable external snapshots', async (columnVisible) => {
+    it.each([true, false])('loads the shown unfocused thread with column visibility %s and stable external snapshots', async (columnVisible) => {
         Object.assign(viewport, { width: 1440, height: 940 });
         const serverId = await homes.addHome({ name: 'Discussion Home', serverUrl: 'https://session-pane.test',
             serverIdentityId: runtime.serverIdentityId, accountId: runtime.accountScope!.accountId,
@@ -111,8 +128,12 @@ describe('DiscussionRouteScreen', () => {
         onTestFailed(() => console.error('Discussion snapshot phase:', phase,
             'requests:', homes.requests.map(request => request.path)));
         const errors = vi.spyOn(console, 'error');
-        const screen = await renderDiscussionRoute('discussion', columnVisible);
+        const before = homes.requests.length;
+        const screen = await renderDiscussionRoute('discussion', columnVisible, false);
         try {
+            await act(async () => { await flushHookEffects(); });
+            expect(homes.requests.slice(before).filter(request => request.path.startsWith('/v1/discussions/'))).toEqual([]);
+            await screen.update(await discussionRoute('discussion', columnVisible, true));
             expect(screen.findByType(SurfaceStateSizeProvider).props.size).toBe('page');
             phase = 'waiting for loaded detail';
             await waitForHomeGovernance(() => expect(screen.findByTestId('session-discussion-details')).not.toBeNull());
@@ -148,6 +169,45 @@ describe('DiscussionRouteScreen', () => {
         }
     });
 
+    it('says that the Discussions could not be read, and reads them again from there', async () => {
+        Object.assign(viewport, { width: 1440, height: 940 });
+        const serverId = await homes.addHome({ name: 'Discussion Home', serverUrl: 'https://session-pane.test',
+            serverIdentityId: runtime.serverIdentityId, accountId: runtime.accountScope!.accountId,
+            credentials: runtime.credentials, active: false });
+        const list = 'GET /v1/discussions';
+        homes.answer(serverId, list, { status: 500, body: { error: 'internal' } });
+        routeParams = { serverId } as typeof routeParams;
+        const screen = await renderDiscussionRoute('list', true);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('discussions-index-error')).not.toBeNull());
+            // Nothing is known to open yet, and nothing says that there is none.
+            expect(screen.findByTestId('discussions-index-idle')).toBeNull();
+            expect(screen.findByTestId('discussions-index-invite')).toBeNull();
+            homes.answer(serverId, list, { body: { discussions: [], nextCursor: null } });
+            await screen.pressByTestIdAsync('discussions-index-error-action');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('discussions-index-invite')).not.toBeNull());
+
+            answerDiscussionThreadForTests(homes, serverId, { accountId: 'account-a', loseCreate: false, loseFirstRejoin: false });
+            const { createDiscussionClient } = await import('@/sync/api/discussions/discussionActions');
+            const created = await createDiscussionClient({ scope: runtime.accountScope!, availability: 'available' }).create({
+                creationLocalId: 'index-create', messageLocalId: 'index-first-message',
+                title: 'Known conversation', content: { v: 1, parts: [{ t: 'text', text: 'Something to open' }] } });
+            expect(created.kind).toBe('succeeded');
+            const { readRegisteredDiscussionRepository } = await import('@/sync/ops/discussions/discussionRepositoryRegistry');
+            const repository = readRegisteredDiscussionRepository(runtime.accountScope!, { serverId: runtime.accountScope!.serverId })!;
+            await act(async () => { await repository.refreshList('active'); });
+            await waitForHomeGovernance(() => expect(screen.findByTestId('discussions-index-idle')).not.toBeNull());
+            // A failed refresh keeps what is known: there still is one to open.
+            homes.answer(serverId, list, { status: 500, body: { error: 'internal' } });
+            await act(async () => { await repository.refreshList('active'); });
+            expect(repository.getListSnapshot().lists.active.status).not.toBe('ready');
+            expect(screen.findByTestId('discussions-index-idle')).not.toBeNull();
+            expect(screen.findByTestId('discussions-index-error')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('leads to the Team\'s sign-in when only that keeps this person from the conversation', async () => {
         const serverId = await homes.addHome({ name: 'Discussion Home', serverUrl: 'https://session-pane.test',
             serverIdentityId: runtime.serverIdentityId, accountId: runtime.accountScope!.accountId,
@@ -168,6 +228,51 @@ describe('DiscussionRouteScreen', () => {
             expect(target.pathname).toBe('/teams/team-acme/sign-in');
             expect(target.searchParams.get('serverId')).toBe(runtime.serverIdentityId);
         } finally { await screen.unmount(); }
+    });
+
+    it('says only that a Discussion is not available to somebody who never had it, and that access ended to somebody who did', async () => {
+        Object.assign(viewport, { width: 1440, height: 940 });
+        const serverId = await homes.addHome({ name: 'Discussion Home', serverUrl: 'https://session-pane.test',
+            serverIdentityId: runtime.serverIdentityId, accountId: runtime.accountScope!.accountId,
+            credentials: runtime.credentials, active: false });
+        answerDiscussionThreadForTests(homes, serverId, { accountId: 'account-a', loseCreate: false, loseFirstRejoin: false });
+        const { createDiscussionClient } = await import('@/sync/api/discussions/discussionActions');
+        const created = await createDiscussionClient({ scope: runtime.accountScope!, availability: 'available' }).create({
+            creationLocalId: 'held-create', messageLocalId: 'held-first-message',
+            title: 'Held conversation', content: { v: 1, parts: [{ t: 'text', text: 'Content this device held' }] } });
+        expect(created.kind).toBe('succeeded');
+        const refuse = (discussionId: string) => {
+            for (const path of ['', '/messages']) homes.answer(serverId, `/v1/discussions/${discussionId}${path}`,
+                { status: 404, body: { error: 'discussion_not_found' } });
+        };
+        refuse('never-shared');
+        const { t } = await import('@/text');
+        const lost = t('sessionConversation.discussion.revokedTitle');
+        const neutral = t('embed.errors.unavailable');
+
+        routeParams = { discussionId: 'never-shared', serverId };
+        const outsider = await renderDiscussionRoute();
+        try {
+            await waitForHomeGovernance(() => expect(outsider.getTextContent()).toContain(neutral));
+            expect(outsider.getTextContent()).toContain(t('errors.sessionDeletedDescription'));
+            expect(outsider.getTextContent()).not.toContain(lost);
+            expect(outsider.getTextContent()).not.toContain(t('sessionConversation.discussion.revokedReason'));
+        } finally { await outsider.unmount(); }
+
+        routeParams = { discussionId: 'committed-thread', serverId };
+        const reader = await renderDiscussionRoute();
+        try {
+            await waitForHomeGovernance(() => expect(hostText(reader.findHostByTestId('session-discussion-message-content-committed-root'))).toContain('Content this device held'));
+            refuse('committed-thread');
+            const { readRegisteredDiscussionRepository } = await import('@/sync/ops/discussions/discussionRepositoryRegistry');
+            const repository = readRegisteredDiscussionRepository(runtime.accountScope!, { serverId: runtime.accountScope!.serverId })!;
+            // A second refused read must not forget what the first one withdrew.
+            for (let read = 0; read < 2; read += 1) {
+                await act(async () => { await repository.refreshDiscussion('committed-thread'); });
+                await waitForHomeGovernance(() => expect(reader.getTextContent()).toContain(lost));
+                expect(reader.getTextContent()).not.toContain(neutral);
+            }
+        } finally { await reader.unmount(); }
     });
 
     it('opens the committed Discussion at its captured Home without waiting for remote draft acknowledgement', async () => {
@@ -261,6 +366,23 @@ describe('DiscussionRouteScreen', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('returns to the Doc on the Home named by a cold Discussion link', async () => {
+        const otherHome = await homes.addHome({ name: 'Other Home', serverUrl: 'https://other-doc-home.test', active: false });
+        const returnArtifactId = 'shared-doc-id';
+
+        for (const serverId of [runtime.serverId, otherHome]) {
+            routeParams = { discussionId: '', serverId, returnArtifactId };
+            routerReplaceSpy.mockClear();
+            const screen = await renderDiscussionRoute();
+            try {
+                await screen.pressByTestIdAsync('unavailable-destination.back');
+                expect(routerReplaceSpy).toHaveBeenCalledExactlyOnceWith(
+                    `/artifacts/${returnArtifactId}?serverId=${encodeURIComponent(serverId)}`,
+                );
+            } finally { await screen.unmount(); }
+        }
+    });
+
     it('opens this Home\'s Discussions from a cold link without a Home once the Account is admitted', async () => {
         const { publishAppliedActiveServerRuntimeAvailability } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
         routeParams = {} as typeof routeParams;
@@ -275,6 +397,51 @@ describe('DiscussionRouteScreen', () => {
         } finally {
             publishAppliedActiveServerRuntimeAvailability(true);
             await screen?.unmount();
+        }
+    });
+
+    it('keeps Participants and management reachable on a Classic phone and retains the draft in Cockpit', async () => {
+        Object.assign(viewport, { width: 390, height: 844 });
+        const serverId = await homes.addHome({ name: 'Discussion Home', serverUrl: 'https://session-pane.test',
+            serverIdentityId: runtime.serverIdentityId, accountId: runtime.accountScope!.accountId,
+            credentials: runtime.credentials, active: false });
+        answerDiscussionThreadForTests(homes, serverId, { accountId: 'account-a', loseCreate: false, loseFirstRejoin: false });
+        const { createDiscussionClient } = await import('@/sync/api/discussions/discussionActions');
+        const client = createDiscussionClient({ scope: runtime.accountScope!, availability: 'available' });
+        const created = await client.create({ creationLocalId: 'classic-phone-create', messageLocalId: 'classic-phone-message',
+            title: 'Phone discussion', content: { v: 1, parts: [{ t: 'text', text: 'First message' }] } });
+        expect(created.kind).toBe('succeeded');
+        routeParams = { discussionId: 'committed-thread', serverId };
+        const { getStorage } = await import('@/sync/domains/state/storage');
+        getStorage().getState().applySettingsLocal({ mobileWorkspaceExperienceV1: 'classic' });
+        const restorePopoverWebGlobals = withPopoverWebGlobals();
+        const dimensions = vi.spyOn(Dimensions, 'get').mockImplementation(() => viewport);
+        const screen = await renderDiscussionRoute();
+        try {
+            await waitForHomeGovernance(() => expect(hostText(screen.findHostByTestId('session-discussion-message-content-committed-root'))).toContain('First message'));
+            expect(screen.findByType(SurfaceStateSizeProvider).props.size).toBe('phone');
+            await screen.pressByTestIdAsync('discussion-participants-toggle');
+            expect(screen.findByTestId('discussion-participants-panel')).not.toBeNull();
+            await screen.pressByTestIdAsync('discussion-participants-done');
+
+            const { PageHeaderMenu } = await import('@/components/ui/layout/PageHeaderEntityParts');
+            const menu = screen.findAllByType(PageHeaderMenu).find(node => node.props.triggerTestID === 'session-discussion-actions-menu');
+            expect(menu?.props.actions.map((action: { id: string }) => action.id)).toEqual(expect.arrayContaining(['rename', 'storage']));
+            await act(async () => menu!.props.actions.find((action: { id: string }) => action.id === 'storage').onSelect());
+            expect(routerPushSpy).toHaveBeenCalledWith(expect.stringContaining('/discussions/storage?serverId='));
+            await act(async () => screen.changeTextByTestId('new-session-composer-input', 'Keep this draft'));
+            await act(async () => getStorage().getState().applySettingsLocal({ mobileWorkspaceExperienceV1: 'cockpit' }));
+            expect(screen.findByTestId('new-session-composer-input')?.props.value).toBe('Keep this draft');
+            expect(screen.findAllByTestId('discussion-participants-toggle')).toHaveLength(0);
+            await act(async () => getStorage().getState().applySettingsLocal({ mobileWorkspaceExperienceV1: 'classic' }));
+            const classicMenu = screen.findAllByType(PageHeaderMenu).find(node => node.props.triggerTestID === 'session-discussion-actions-menu');
+            await act(async () => classicMenu!.props.actions.find((action: { id: string }) => action.id === 'rename').onSelect());
+            expect(screen.findByTestId('session-discussion-rename-input')?.props.value).toBe('Phone discussion');
+        } finally {
+            await screen.unmount();
+            dimensions.mockRestore();
+            restorePopoverWebGlobals();
+            getStorage().getState().applySettingsLocal({ mobileWorkspaceExperienceV1: 'classic' });
         }
     });
 
@@ -331,5 +498,24 @@ describe('DiscussionRouteScreen', () => {
             standaloneSurface: true,
             target: { address: { serverId: runtime.serverId } },
         });
+    });
+
+    it.each(['discussion', 'list'] as const)('leaves the page opened above a covered %s in place and names its Home once it is shown again', async (kind) => {
+        // A link without a Home keeps its native scene below the Team sign-in opened from it.
+        routeParams = (kind === 'list' ? {} : { discussionId: 'discussion-1' }) as typeof routeParams;
+        routeFocused = false;
+        const { t } = await import('@/text');
+        const screen = await renderDiscussionRoute(kind);
+        try {
+            await act(async () => { await flushHookEffects(); });
+            expect(screen.getTextContent()).not.toContain(t('common.unavailable'));
+            expect(routerReplaceSpy).not.toHaveBeenCalled();
+
+            routeFocused = true;
+            await screen.update(await discussionRoute(kind));
+            const query = `serverId=${encodeURIComponent(runtime.serverId)}`;
+            await waitForHomeGovernance(() => expect(routerReplaceSpy).toHaveBeenCalledWith(kind === 'list'
+                ? `/discussions?${query}` : `/discussions/discussion-1?${query}&sourceSurface=discussions`));
+        } finally { await screen.unmount(); }
     });
 });

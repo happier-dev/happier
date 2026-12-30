@@ -1,5 +1,5 @@
 import { createManagedNativeObservationWait, executeManagedMachinePowerIntent,
-    assertManagedPowerIntentConfirmed, ManagedMachineControllerError, settleManagedNativeIntent } from '@happier-dev/cli-common/machines/managed';
+    assertManagedPowerIntentConfirmed, ManagedMachineControllerError, settleManagedNativeIntent, withManagedControlConnections } from '@happier-dev/cli-common/machines/managed';
 import { ManagedAdmissionOutputV1Schema, ManagedControlAdmissionInputV1Schema, ManagedControllerCurrentnessV1Schema,
     ManagedControllerMachineOutputV1Schema, ManagedControllerSubmitOutputV1Schema,
     type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -9,7 +9,7 @@ import { ManagedIntentResultSchema } from '@happier-dev/protocol/machines/manage
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { readCurrentAccountPluginExecutionSelection } from '@/plugins/runtime/accountPluginActivationSource';
 import type { StoredCredentials } from '@/persistence';
-import { createCliManagedAccountNativeInvocation, resolveCliManagedAccountProvisioner } from './accountNative';
+import { createCliManagedAccountNativeInvocation, resolveCliManagedAccountProvisioner, resolveManagedControlConnections } from './accountNative';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
 import { createManagedPresetHydrator, openManagedPresetCarrier } from './presetHydration';
@@ -55,14 +55,14 @@ export async function executeCliManagedAccountPower(input: Readonly<{
     const submitted = await input.post('submit-intent', correlation, ManagedControllerSubmitOutputV1Schema);
     machine = hydrator.normalize(submitted.machine);
     if (!submitted.submitted) throw new ManagedMachineControllerError('native_intent_unconfirmed');
-    const invoke = createCliManagedAccountNativeInvocation({ machine, provisioner, selected,
-        context: input.context, signal: input.signal, requestId });
+    const invoke = withManagedControlConnections(createCliManagedAccountNativeInvocation({ machine, provisioner, selected,
+        context: input.context, signal: input.signal, requestId }), () => machine, resolveManagedControlConnections(machine, input));
     const power = await settleManagedNativeIntent({
         invoke: () => executeManagedMachinePowerIntent({ machine, invoke, io: { signal: input.signal },
             guestStartup: { transport: provisioner.bootstrapTransport },
             waitForObservation: createManagedNativeObservationWait(input.signal) }),
         report: async outcome => await input.post('report-intent',
-            await hydrator.prepareControllerReport('report-intent', { ...correlation, ...outcome }, input.signal),
+            await hydrator.prepareControllerReport('report-intent', { ...correlation, ...outcome }),
             ManagedControllerMachineOutputV1Schema, null),
         onReportFailure: reportError => logger.warn('[MANAGED MACHINE] Native outcome report failed',
             projectActionFailureCauseV1(reportError, 'machines.managed.power.set')),

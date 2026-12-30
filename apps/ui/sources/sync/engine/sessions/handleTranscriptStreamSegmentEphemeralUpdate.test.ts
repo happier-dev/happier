@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { DecryptedMessage, Session } from '@/sync/domains/state/storageTypes';
+import type { SessionToolOutputOpenResult } from '@/sync/encryption/sessionEncryption';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import { handleTranscriptStreamSegmentEphemeralUpdate } from './handleTranscriptStreamSegmentEphemeralUpdate';
 import { createTranscriptStreamSegmentAssembler } from '@happier-dev/session-core/live';
@@ -146,12 +147,13 @@ describe('handleTranscriptStreamSegmentEphemeralUpdate', () => {
     });
 
     it('skips hidden transcript stream segments before decrypting content', async () => {
-        const decryptMessage = vi.fn(async () => ({
+        const decryptMessage = vi.fn(async (): Promise<DecryptedMessage & { toolOutput: SessionToolOutputOpenResult }> => ({
             id: 'stream-1',
             seq: 0,
             localId: 'stream-1',
             createdAt: 1_000,
             content: { role: 'agent', content: { type: 'text', text: 'background token' } },
+            toolOutput: { status: 'inline' },
         }));
         const applyMessages = vi.fn();
         syncPerformanceTelemetry.configure({
@@ -216,7 +218,7 @@ describe('handleTranscriptStreamSegmentEphemeralUpdate', () => {
             getSessionEncryption: () => ({
                 decryptMessage: async () => {
                     decryptStarted();
-                    return await decryptedMessage;
+                    return { ...await decryptedMessage, toolOutput: { status: 'inline' as const } };
                 },
             }),
             getSession: () => session,

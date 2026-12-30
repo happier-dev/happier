@@ -8,6 +8,7 @@ import { materializeMcpServerConfigRecord } from './materializeMcpServerConfigRe
 export async function materializeRunnerMcpMaterial(input: Readonly<{
   material: RunnerMcpMaterialV1 | null;
   directory: string;
+  sessionId: string;
   processEnv: NodeJS.ProcessEnv;
   tmpDir: string;
 }>): Promise<Record<string, McpServerConfig>> {
@@ -25,6 +26,8 @@ export async function materializeRunnerMcpMaterial(input: Readonly<{
     // permits optional servers. Let the canonical materializer own refusal.
     resolved: { directory: input.directory, strictMode: true, serversByName },
     processEnv: input.processEnv,
+    expandLiteralValues: false,
+    session: { sessionId: input.sessionId },
     tmpDir: input.tmpDir,
     strictMode: true,
   });

@@ -20,6 +20,7 @@ import type { SettingsService } from '@happier-dev/plugin-sdk/settings';
 
 import { readCodexReasoningSummaries } from '../../agentSettings/reasoningSummaries.js';
 import { buildCodexNativeAcpRuntimeOptions } from '../acp/backend.js';
+import { CODEX_ACP_UNSET_ENV_KEYS } from '../acp/env.js';
 import { resolveCanonicalCodexBackendModeFromCompatInput } from '../lifecycle/backendMode.js';
 import { openCodexNativeAppServerConversation } from './appServer/native.js';
 import { prepareCodexConnectedAccountKeyRequest } from './connectedAccountKeys.js';
@@ -83,11 +84,23 @@ async function resolveCodexStartBackendMode(
   }
 }
 
-const openCodexAcpConversation = createAcpConversationOpener(async (request, context) => ({
-  options: buildCodexNativeAcpRuntimeOptions(
+const openCodexAcpConversation = createAcpConversationOpener(async (request, context) => {
+  if (Object.prototype.hasOwnProperty.call(request, 'providerBinding')) {
+    throw new Error('Codex Provider binding is unavailable in ACP mode.');
+  }
+  const options = buildCodexNativeAcpRuntimeOptions(
     request, context.services.exec, await readCodexReasoningSummaries(context.services.settings),
-  ),
-}));
+  );
+  return {
+    options,
+    request: {
+      launchEnvironment: {
+        values: options.transport.env,
+        unset: [...(request.launchEnvironment?.unset ?? []), ...CODEX_ACP_UNSET_ENV_KEYS],
+      },
+    },
+  };
+});
 
 function projectCodexSessionCapabilities(
   session: AgentSessionRuntime,
@@ -129,7 +142,12 @@ export const createCodexAgentRuntime = ((_context: Parameters<AgentRuntimeFactor
     host: AgentSessionRuntimeContext | AgentExecutionRunRuntimeContextV1,
   ): Promise<AgentSessionRuntime | AgentExecutionRunConversationRuntimeV1> {
     const request = prepareCodexConnectedAccountKeyRequest(incoming);
-    const backendMode = readCodexBackendMode(request);
+    const selectedBackendMode = readCodexBackendMode(request);
+    // A Run resumes with its admitted write ceiling. ACP cannot create a checkpoint under that ceiling.
+    // A resumed Session can have new settings, so its retained backend still owns routing.
+    const canRouteByWriteCeiling = request.kind === 'create' || ('runId' in request && request.kind === 'resume');
+    const backendMode = canRouteByWriteCeiling && request.configuration?.workspaceWrites === 'deny'
+      ? 'appServer' : selectedBackendMode;
     if ('runId' in request && 'executionRun' in host) {
       return backendMode === 'acp'
         ? await openCodexAcpConversation(request, host)
@@ -150,9 +168,6 @@ export const createCodexAgentRuntime = ((_context: Parameters<AgentRuntimeFactor
           message: 'Codex ACP does not support Agent session startup instructions. Switch the Codex routing mode to App Server.',
           remediation: { kind: 'openSettings', path: '/settings/agents/codex' },
         });
-      }
-      if (Object.prototype.hasOwnProperty.call(request, 'providerBinding')) {
-        throw new Error('Codex Provider binding is unavailable in ACP mode.');
       }
       return projectCodexSessionCapabilities(await openCodexAcpConversation(request, host), sessionMode);
     }

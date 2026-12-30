@@ -30,6 +30,7 @@ export function createCliBotTemplateActionDeps(
   host: Pick<CliSessionActionTransport, 'resolveTransportForSession' | 'readTransportSessionOwnerMetadata'> & Readonly<{
     artifactCallerContext(context: ActionExecutorContext): ActionExecutorContext;
     homeAccountId: string | null;
+    actionHomeId: string;
     isSameActionHomeId(serverId: string): boolean;
     roleArtifactStore: ReturnType<typeof createCredentialedAccountArtifactStore> | undefined;
     registryPort?: PromptLibraryStackActionPortV1;
@@ -115,6 +116,10 @@ export function createCliBotTemplateActionDeps(
           const { store, authorizationHeaders } = requireArtifactAccess();
           return store.update({ ...input, authorizationHeaders });
         },
+        delete: (artifactId, options) => {
+          const { store, authorizationHeaders } = requireArtifactAccess();
+          return store.delete(artifactId, { ...options, authorizationHeaders });
+        },
       }),
       randomId: randomUUID,
       resolvePluginRelease: async (source, _context, _signal, purpose) => {
@@ -135,18 +140,23 @@ export function createCliBotTemplateActionDeps(
       },
       isSameServerId: (left, right) => host.isSameActionHomeId(left) && host.isSameActionHomeId(right),
       recipient: { content: host.content,
+        allocateLibraryArtifactId: (caller, source) => {
+          const { store, authorizationHeaders } = requireArtifactAccess(caller);
+          return store.allocateLibraryArtifactId(source, { signal: caller.signal, authorizationHeaders });
+        },
         reportAcceptedVersion: async (input, reportContext) => {
           const { store, authorizationHeaders } = requireArtifactAccess(reportContext);
           await store.reportTemplateAcceptedVersion(input, reportContext.signal, { authorizationHeaders });
-        }, readSession: readOwnedSession, writeInstance: async (ref, instance, instanceContext) => {
+        }, readSession: readOwnedSession, writeInstance: async (ref, instance, instanceContext, settings) => {
         const credentials = params.credentials ?? refuse('not_authenticated');
         const { createSessionStateFieldMetadataUpdater } = await import('@happier-dev/agents/session/state/metadataWriters');
         const updater = createSessionStateFieldMetadataUpdater('intent.templateInstance', instance, undefined, null);
+        const { seedSessionBotSettingsV1 } = await import('@happier-dev/protocol/sessions/identity/sessionBotV1');
         const { updateSessionMetadataForTarget } = await import('@/session/services/updateSessionMetadataForTarget');
         const result = await updateSessionMetadataForTarget({ credentials, idOrPrefix: ref.sessionId,
           expectedSessionId: ref.sessionId,
           resolveAuthorizationHeaders: await metadataHeaders(instanceContext, 'template.instantiate'),
-          updater: (metadata, mutation) => updater(metadata, mutation?.metadataRevision),
+          updater: (metadata, mutation) => seedSessionBotSettingsV1(updater(metadata, mutation?.metadataRevision), settings),
           currentness: { signal: instanceContext.signal },
         });
         if (!result.ok) refuse(result.code);
@@ -166,7 +176,8 @@ export function createCliBotTemplateActionDeps(
       readDraftSource: async source => {
         const { metadata } = await readOwnedSession(source);
         const { readSessionStateFieldFromMetadata } = await import('@happier-dev/agents');
-        return { draftRef: readSessionStateFieldFromMetadata(metadata, 'intent.templateDraftRef') ?? null, metadata };
+        return { draftRef: readSessionStateFieldFromMetadata(metadata, 'intent.templateDraftRef') ?? null, metadata,
+          serverId: host.actionHomeId };
       },
       writeSourceDraftRef: async (source, ref) => {
         const credentials = params.credentials ?? refuse('not_authenticated');

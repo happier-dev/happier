@@ -120,8 +120,9 @@ describe.each(modes)('Personal %s Artifacts from the released Home through curre
     const { artifactId, accountId, secret } = retained;
     const { connectUiSignedInActionClient } = await import('@happier-tests/ui-action-client');
     const features = await fetchJson<unknown>(new URL('/v1/features', server.baseUrl).href);
-    const serverId = FeaturesResponseSchema.parse(features.data).capabilities.serverIdentity.serverIdentityId;
-    if (!serverId) throw new Error('The retained Home did not advertise its identity');
+    const advertisedServerId = FeaturesResponseSchema.parse(features.data).capabilities.serverIdentity.serverIdentityId;
+    if (!advertisedServerId) throw new Error('The retained Home did not advertise its identity');
+    const serverId = advertisedServerId;
     let proofSuite: KeyChallengeProofSuite = 'ed25519';
     const obtainCredential = async () => {
       const request = (path: string, input: object) => fetchJson<{ token?: string; error?: string }>(

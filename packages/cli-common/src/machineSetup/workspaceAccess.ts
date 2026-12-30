@@ -5,7 +5,7 @@ import { lstat, open, readdir, realpath } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { MachineSetupEffectError, readMachineSetupObservationFailureV1, type MachineRecipeStepV1, type MachineSetupStepObservationV1 } from './index.js';
 import { readLocalAccount, type NativeRun } from './nativeSystemBackend.js';
-import { MISSING_ACL_REMEDY, parsePosixAcl, posixAclEntryAllows } from './posixAcl.js';
+import { MISSING_ACL_REMEDY, parsePosixAcl, posixAclEntryAllows, posixAclMaskAdmittingTraversal } from './posixAcl.js';
 import { inspectNativeAncestors, isMissingNativeFile } from './nativeFileSafety.js';
 
 type WorkspaceStep = Extract<MachineRecipeStepV1, { kind: 'workspaceAccess' | 'pathTraversal' }>;
@@ -67,6 +67,8 @@ export function createWorkspaceAccessBackend(run: NativeRun) {
             const stat = await limit(() => lstat(path));
             if (stat.isSymbolicLink()) return null;
             if (!stat.isDirectory() && !stat.isFile()) throw new MachineSetupEffectError('foreign_effect_conflict');
+            // Sharing a hard link would share the same file outside the Workspace too.
+            if (stat.isFile() && stat.nlink > 1) return null;
             const entry: WorkspaceTreeEntry = { path, dev: stat.dev, ino: stat.ino, uid: stat.uid, gid: stat.gid, mode: stat.mode & 0o7777, directory: stat.isDirectory() };
             if (!stat.isDirectory()) return { entry, children: [] };
             const names = (await limit(() => readdir(path))).sort();
@@ -171,7 +173,16 @@ export function createWorkspaceAccessBackend(run: NativeRun) {
             const user = await readLocalAccount(run, 'passwd', step.agentUsername);
             if (!user) throw new MachineSetupEffectError('required_fact_unavailable');
             if (step.kind === 'pathTraversal') {
-                await checked('setfacl', ['-m', `u:${user[2]}:--x`, '--', step.path]);
+                const { status, facts } = await observeTraversal(step);
+                if (status === 'satisfied') return;
+                if (!Array.isArray(facts.acl)) throw new MachineSetupEffectError('required_fact_unavailable');
+                // setfacl would work the mask out again from every entry and so undo a chmod that shut others out.
+                const access = posixAclMaskAdmittingTraversal(facts.acl.map(String), `user:${user[2]}:`);
+                if ('shutOut' in access) throw new MachineSetupEffectError('foreign_effect_conflict', {
+                    kind: 'native_effect_failed', reason: 'foreign_effect_conflict', requiredFact: step.kind,
+                    remedy: `Letting the Agent through ${step.path} would also let others back in who are shut out now (${access.shutOut}). Remove that entry from the folder or allow it again, then try again.`,
+                });
+                await checked('setfacl', ['-n', '-m', `u:${user[2]}:--x,m::${access.mask}`, '--', step.path]);
                 return;
             }
             const group = await readLocalAccount(run, 'group', step.group);
@@ -189,6 +200,7 @@ export function createWorkspaceAccessBackend(run: NativeRun) {
                         || current.isDirectory() !== entry.directory || !current.isDirectory() && !current.isFile()) {
                         throw new MachineSetupEffectError('foreign_effect_conflict');
                     }
+                    if (current.isFile() && current.nlink > 1) return;
                     if (current.gid !== targetGid) await file.chown(entry.uid, targetGid);
                     const desiredMode = desiredWorkspaceEntryMode(entry);
                     if ((current.mode & 0o7777) !== desiredMode) await file.chmod(desiredMode);

@@ -81,7 +81,7 @@ import type { Disposable } from './lifecycle.js';
 import type { PluginInvocationContext } from './invocation.js';
 import type { HttpService } from './services/io.js';
 import type { ConnectedAccountAuthenticationModeRuntime as CommonAuthenticationModeRuntime } from '@happier-dev/cli-common/connectedAccounts/authenticationTypes';
-import type { ConnectedAccountEstablishedReadContext, ConnectedAccountEstablishedRuntime, ConnectedAccountScopeChangeRequest, ConnectedAccountScopeChangeResult } from '@happier-dev/cli-common/connectedAccounts/establishedRuntimeTypes';
+import type { ConnectedAccountEstablishedReadContext, ConnectedAccountEstablishedRuntime, ConnectedAccountQuotaRead, ConnectedAccountScopeChangeRequest, ConnectedAccountScopeChangeResult } from '@happier-dev/cli-common/connectedAccounts/establishedRuntimeTypes';
 import type { PluginConnectedAccountPortableAuthenticationContext } from './services/connectedAccounts.js';
 import type { ConnectedAccountMaterialization } from './connected-accounts/materialization.js';
 export type { ConnectedAccountMaterialization } from './connected-accounts/materialization.js';
@@ -99,7 +99,7 @@ export {
 } from './cloud/quotaTiming.js';
 /** @realm daemon */
 export { readConnectedAccountQuotaHttp } from './cloud/quotaHttp.js';
-export { parseProviderResetAt, type ProviderResetTextEvidenceParser } from './cloud/quotaReset.js';
+export { isLongProviderRateLimitWait, parseProviderResetAt, type ProviderResetTextEvidenceParser } from './cloud/quotaReset.js';
 
 
 export type ClaudeSubscriptionMaterializationContractV1 =
@@ -118,6 +118,7 @@ export { QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountListRe
 export { QualifiedConnectedAccountRefJsonSchema, QualifiedConnectedAccountRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 export { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 export {
+    ConnectedAccountActionFormOwnOrTeamSelectionProtocolV1Schema as ConnectedAccountActionFormOwnOrTeamSelectionV1Schema,
     ConnectedAccountActionFormSelectionProtocolV1Schema as ConnectedAccountActionFormSelectionV1Schema,
     connectedAccountActionFormSelectionV1JsonSchema,
     type ConnectedAccountActionFormSelectionV1,
@@ -382,6 +383,8 @@ export type ConnectedAccountBindingSummary = Readonly<{
         kind: 'account' | 'group';
         displayName: string;
     }>;
+    /** Host custody of the credential, available without reading secret material. */
+    secretLocation?: 'broker';
     /** Nonsecret metadata included only when observation is requested. */
     credentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
     configurationRevision?: string | null;
@@ -477,6 +480,8 @@ export interface ConnectedAccountRuntime {
             options?: Readonly<{ signal?: AbortSignal }>,
         ): Promise<Readonly<{
             status: 'consumed' | 'already_consumed' | 'not_available' | 'nothing_to_reset';
+            /** The limit ids confirmed cleared by the provider for this debit. */
+            clearedProviderLimitIds?: readonly string[];
         }>>;
     }>;
     /** Optional metadata-only credential enrichment; never substitutes a token refresh. */
@@ -518,7 +523,7 @@ export interface ConnectedAccountRuntime {
     quota?(
         context: PluginConnectedAccountReadContext,
         options?: Readonly<{ signal?: AbortSignal }>,
-    ): Promise<Readonly<{
+    ): Promise<ConnectedAccountQuotaRead<Readonly<{
         observedAtMs: number;
         /** Organization that supplied this observation; the account subject remains the provider user. */
         providerOrganizationId?: string;
@@ -533,7 +538,7 @@ export interface ConnectedAccountRuntime {
             remaining?: number | null;
             resetsAtMs?: number | null;
         }> & Partial<Pick<AgentAccountUsageMeter, 'label' | 'limit' | 'remainingPct' | 'utilizationPct' | 'unit' | 'status' | 'isExhausted' | 'details' | 'confidence' | 'windowDurationMs' | 'modelId' | 'scope' | 'limitScope'>>)[];
-    }>>;
+    }>>>;
     materialize: ConnectedAccountEstablishedRuntime<PluginConnectedAccountReadContext>['materialize'];
     readonly authentication: Readonly<{
         modes: Readonly<Record<string, PluginConnectedAccountAuthenticationModeRuntime>>;
@@ -542,6 +547,11 @@ export interface ConnectedAccountRuntime {
 
 /** The host-owned selection and materialization service exposed to a plugin. */
 export interface ConnectedAccountsService {
+    /** Executes the current Action with a Broker-held credential for its admitted account. */
+    runBrokerOperation?(
+        request: Readonly<{ purpose: string; account: ConnectedAccountRef; operationId: string; input?: JsonValue }>,
+        options?: Readonly<{ signal?: AbortSignal }>,
+    ): Promise<Readonly<{ kind: 'local' } | { kind: 'broker'; result: JsonValue }>>;
     /**
      * Resolves the host's credential source for this purpose. Only an
      * intentionally unselected purpose permits Machine login; unavailable or
@@ -561,7 +571,7 @@ export interface ConnectedAccountsService {
      */
     getBinding(
         purpose: string,
-        options?: Readonly<{ signal?: AbortSignal; observation?: true }>,
+        options?: Readonly<{ signal?: AbortSignal; observation?: true; expectedAccount?: ConnectedAccountRef }>,
     ): Promise<ConnectedAccountBindingSummary | null>;
     requestSelection(
         request: Readonly<{ purpose: string; reason: string }>,

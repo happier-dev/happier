@@ -41,13 +41,14 @@ it('keeps the comparison interactive when the published catalog has no Teams or 
   expect(document.querySelector('[data-plansheet]')?.classList.contains('is-all')).toBe(true);
 });
 
-function publicCatalogWithVoicePack(voicePack: unknown) {
+function publicCatalogWithVoicePack(voicePack: unknown, voiceLive = true) {
   return {
     v: 1,
     baseLimits: catalog.free.limits,
     graceDays: 30,
     plans: [],
     teams: null,
+    voiceFeatures: { voice: { happierVoice: { enabled: voiceLive } } },
     addOns: { voicePack },
   };
 }
@@ -61,6 +62,7 @@ it.each([
     amountMinor: catalog.addOns.voicePack.amountMinor + 1,
   }), false],
   ['published offer', publicCatalogWithVoicePack(catalog.addOns.voicePack), true],
+  ['published offer while hosted Voice is off', publicCatalogWithVoicePack(catalog.addOns.voicePack, false), false],
 ] as const)('renders the Voice Pack card for a valid publication only (%s)', async (_label, publication, offered) => {
   vi.stubGlobal('__HAPPIER_PUBLIC_PLANS__', publication);
   const { HTML } = await import('./html/plans');

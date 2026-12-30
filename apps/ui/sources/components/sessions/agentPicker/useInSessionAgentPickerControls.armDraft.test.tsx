@@ -1,4 +1,4 @@
-import { publishSessionDraftPickerFixture, useSessionDraftPickerPresentation } from '@/dev/testkit/harness/sessionDraftPickerPresentation';
+import { createSessionDraftPickerInspectionBoundary, publishSessionDraftPickerFixture, publishSessionDraftPickerMachine, useSessionDraftPickerPresentation } from '@/dev/testkit/harness/sessionDraftPickerPresentation';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -31,11 +31,14 @@ import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids'
 import 'fake-indexeddb/auto';
 import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
-import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storage';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
+import type { SessionAgentTransitionSelectionV1 } from '@happier-dev/protocol/sessions/agentTransition';
+import { writeExistingSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 
 vi.mock('socket.io-client', async (importOriginal) => (
@@ -88,7 +91,7 @@ vi.mock('@/agents/registry/registryUi', () => ({
 }));
 
 let SCOPE: ServerAccountScope = { serverId: 'server-1', accountId: 'account-1' };
-let accountConnection: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
+let accountConnection: Awaited<ReturnType<typeof serveAccountHomes>>;
 let syncBridge: Awaited<ReturnType<typeof loadSyncSingletonForTests>>;
 
 function entry(
@@ -133,6 +136,11 @@ const UNSUPPORTED = {
     sameSessionTransition: false,
 } as const;
 
+const inspect = vi.fn<(selections: readonly SessionAgentTransitionSelectionV1[]) =>
+    readonly { status: 'answered'; inspection: typeof AVAILABLE | typeof UNSUPPORTED }[]
+    | Promise<readonly { status: 'answered'; inspection: typeof AVAILABLE | typeof UNSUPPORTED }[]>>();
+const answered = (inspection: typeof AVAILABLE | typeof UNSUPPORTED) => ({ status: 'answered', inspection }) as const;
+
 type HookProps = Readonly<{
     currentAgentId?: string | null;
     entries?: readonly ResolvedBackendCatalogEntry[];
@@ -157,7 +165,7 @@ async function renderControls(props: HookProps = {}) {
         source: hookProps.source ?? supportedSource,
         machine: { ...(hookProps.machine ?? onlineMachine), serverId: SCOPE.serverId },
         detail: {
-            capabilityServerId: 'server-1',
+            capabilityServerId: SCOPE.serverId,
             machineId: 'machine-1',
             cwd: '/repo',
         },
@@ -177,15 +185,12 @@ async function armTarget(
     optionId: string,
 ): Promise<void> {
     await act(async () => { hook.getCurrent().onAgentPickerVisibilityChange(true); });
-    await act(async () => { await Promise.resolve(); });
-    await act(async () => { await Promise.resolve(); });
-    await act(async () => {
-        const option = hook.getCurrent()
-            .composeAgentPickerOptions([CURRENT_AGENT_ROW])
-            .find((candidate) => candidate.id === optionId);
-        if (!option?.onSelectImmediate) throw new Error(`Missing armable Agent row ${optionId}`);
-        await option.onSelectImmediate();
-    });
+    const readArm = () => hook.getCurrent()
+        .composeAgentPickerOptions([CURRENT_AGENT_ROW])
+        .find((candidate) => candidate.id === optionId)?.onSelectImmediate;
+    await vi.waitFor(() => expect(readArm(), `Arm action for ${optionId}`).toBeTypeOf('function'));
+    await act(async () => { await readArm()!(); });
+    expect(hook.getCurrent().armedContinuation, JSON.stringify(vi.mocked(Modal.alert).mock.calls)).not.toBeNull();
 }
 
 function readTargetOptionIds(hook: Awaited<ReturnType<typeof renderControls>>): string[] {
@@ -231,30 +236,31 @@ describe('useInSessionAgentPickerControls arm draft', () => {
         const http = createHomeHubArtifactHttpBoundary('account-1');
         const sessions = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
         const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, agentSwitching: { enabled: true } } } });
-        accountConnection = await restoreServerAccountForTest({
-            serverUrl: 'https://session-arm-draft.test', accountId: 'account-1',
-            request: async (input, init) => {
-                const path = new URL(String(input)).pathname;
+        const home = { serverUrl: 'https://session-arm-draft.test', serverIdentityId: 'srv_session_arm_draft', accountId: 'account-1' };
+        inspect.mockReset();
+        inspect.mockImplementation(selections => selections.map(() => answered(AVAILABLE)));
+        const action = await createSessionDraftPickerInspectionBoundary({ ...home, inspect: selections => inspect(selections) });
+        const sessionReads = createSessionReadBatchHttpBoundary(request => sessions.handle(request.url) ?? undefined);
+        accountConnection = await serveAccountHomes({
+            homes: [{ key: 'picker', ...home, currentAccount: true }],
+            route: async request => {
+                const { url, path, method, headers, body } = request;
                 if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
-                // Let the connection harness compose the real Session read-batch response.
-                if (path === '/v2/sessions/read-batch') return null;
-                return await purposes.handle(input, init) ?? sessions.handle(input, init) ?? http.request(input, init);
+                const init = { method, headers, ...(method === 'POST' ? { body: JSON.stringify(body) } : {}) };
+                return await action.handle(url, init) ?? await sessionReads.handle(request) ?? sessions.handle(url, init)
+                    ?? await purposes.handle(url, init) ?? await http.request(url, init) ?? undefined;
             },
         });
-        SCOPE = { serverId: accountConnection.home.id, accountId: 'account-1' };
+        SCOPE = { serverId: accountConnection.homes.picker!.id, accountId: home.accountId };
         const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
         primeServerFeaturesSnapshot({ serverId: SCOPE.serverId, snapshot: { status: 'ready', features } });
         await purposes.hydrate(SCOPE);
+        publishSessionDraftPickerMachine(SCOPE, action.machine);
         resetSessionDraftValueCachesForTests();
+        publishSessionDraftPickerFixture(SCOPE, 'session-1');
         announceAccessibilityMessage.mockClear();
         vi.mocked(Modal.alert).mockClear();
         machineRpcWithServerScope.mockReset();
-        machineRpcWithServerScope.mockImplementation((params: { payload: { selections: readonly unknown[] } }) => (
-            Promise.resolve({
-                v: 1,
-                inspections: params.payload.selections.map(() => AVAILABLE),
-            })
-        ));
     });
 
     afterEach(async () => {
@@ -265,6 +271,8 @@ describe('useInSessionAgentPickerControls arm draft', () => {
     });
 
     it('keeps the armed Agent across a remount, exactly as the draft text already survives one', async () => {
+        writeExistingSessionDraft({ scope: SCOPE, sessionId: 'session-1',
+            materializationIntent: 'userEdit', patch: { text: 'Keep my unsent message' } });
         const first = await renderControls();
         await armTarget(first, 'agent:happier.agent.codex/codex');
         expect(first.getCurrent().armedContinuation).toEqual(armedIntentFor('codex'));
@@ -314,9 +322,7 @@ describe('useInSessionAgentPickerControls arm draft', () => {
             })).toBe(true);
         });
         expect(readPersistedArm()?.intent.selection).toMatchObject({ modelSelection: teamRef });
-        expect(machineRpcWithServerScope).toHaveBeenCalledWith(expect.objectContaining({
-            payload: expect.objectContaining({ selections: [expect.objectContaining({ modelSelection: teamRef })] }),
-        }));
+        expect(inspect).toHaveBeenCalledWith([expect.objectContaining({ modelSelection: teamRef })]);
         await hook.unmount();
         const remounted = await renderControls();
         expect(remounted.getCurrent().armedContinuation?.selection.modelSelection).toEqual(teamRef);
@@ -342,9 +348,7 @@ describe('useInSessionAgentPickerControls arm draft', () => {
         }] });
         await armTarget(hook, pi.backendTargetKey);
 
-        expect(machineRpcWithServerScope).toHaveBeenCalledWith(expect.objectContaining({
-            payload: expect.objectContaining({ selections: [expect.objectContaining({ agentId })] }),
-        }));
+        expect(inspect).toHaveBeenCalledWith([expect.objectContaining({ agentId })]);
         expect(hook.getCurrent().armedContinuation?.selection.agentId).toBe(agentId);
         await hook.unmount();
     });
@@ -465,14 +469,14 @@ describe('useInSessionAgentPickerControls arm draft', () => {
 
         const hook = await renderControls();
 
-        expect(machineRpcWithServerScope).not.toHaveBeenCalled();
+        expect(inspect).not.toHaveBeenCalled();
         expect(hook.getCurrent().armedContinuation).toEqual(armedIntentFor('codex'));
     });
 
     it('leaves a closed unarmed Session idle', async () => {
         const hook = await renderControls();
 
-        expect(machineRpcWithServerScope).not.toHaveBeenCalled();
+        expect(inspect).not.toHaveBeenCalled();
         expect(hook.getCurrent().armedContinuation).toBeNull();
         expect(readPersistedArm()).toBeUndefined();
     });
@@ -499,13 +503,8 @@ describe('useInSessionAgentPickerControls arm draft', () => {
             backendTargetKey: 'agent:happier.agent.codex/codex',
             intent: armedIntentFor('codex'),
         });
-        machineRpcWithServerScope.mockImplementation((params: { payload: { selections: readonly { agentId: string }[] } }) => (
-            Promise.resolve({
-                v: 1,
-                inspections: params.payload.selections.map((selection) => (
-                    selection.agentId === 'codex' ? UNSUPPORTED : AVAILABLE
-                )),
-            })
+        inspect.mockImplementation(selections => selections.map(selection =>
+            answered(selection.agentId === 'codex' ? UNSUPPORTED : AVAILABLE),
         ));
 
         const hook = await renderControls({ entries: [entry('claude'), entry('codex'), entry('gemini')] });
@@ -711,11 +710,12 @@ describe('useInSessionAgentPickerControls arm draft', () => {
         await armTarget(hook, 'agent:happier.agent.codex/codex');
         const localId = hook.getCurrent().armedContinuationLocalId;
         expect(localId).toEqual(expect.any(String));
-        const reinspection = createDeferred<{ v: 1; inspections: readonly (typeof AVAILABLE)[] }>();
-        machineRpcWithServerScope.mockImplementationOnce(() => reinspection.promise);
+        const reinspection = createDeferred<readonly ReturnType<typeof answered>[]>();
+        inspect.mockImplementationOnce(() => reinspection.promise);
 
+        const before = inspect.mock.calls.length;
         await hook.rerender({ machine: { ...onlineMachine, daemonGeneration: 2 } });
-        await act(async () => { await Promise.resolve(); });
+        await vi.waitFor(() => expect(inspect.mock.calls.length).toBeGreaterThan(before));
 
         // A changed daemon invalidates the old answer, not the reader's choice.
         // The choice stays armed until the replacement answer establishes it is
@@ -725,7 +725,7 @@ describe('useInSessionAgentPickerControls arm draft', () => {
         expect(readPersistedArm()).toBeDefined();
 
         await act(async () => {
-            reinspection.resolve({ v: 1, inspections: [AVAILABLE] });
+            reinspection.resolve([answered(AVAILABLE)]);
             await Promise.resolve();
         });
         await act(async () => { await Promise.resolve(); });
@@ -740,11 +740,12 @@ describe('useInSessionAgentPickerControls arm draft', () => {
         await armTarget(hook, 'agent:happier.agent.codex/codex');
         const localId = hook.getCurrent().armedContinuationLocalId;
         expect(localId).toEqual(expect.any(String));
-        const reinspection = createDeferred<{ v: 1; inspections: readonly (typeof UNSUPPORTED)[] }>();
-        machineRpcWithServerScope.mockImplementationOnce(() => reinspection.promise);
+        const reinspection = createDeferred<readonly ReturnType<typeof answered>[]>();
+        inspect.mockImplementationOnce(() => reinspection.promise);
 
+        const before = inspect.mock.calls.length;
         await hook.rerender({ machine: { ...onlineMachine, connectionGeneration: 2 } });
-        await act(async () => { await Promise.resolve(); });
+        await vi.waitFor(() => expect(inspect.mock.calls.length).toBeGreaterThan(before));
 
         // `checking` is not evidence the arm is stale. Clearing here loses the
         // user's target while the new runtime pair is simply answering.
@@ -753,7 +754,7 @@ describe('useInSessionAgentPickerControls arm draft', () => {
         expect(readPersistedArm()).toBeDefined();
 
         await act(async () => {
-            reinspection.resolve({ v: 1, inspections: [UNSUPPORTED] });
+            reinspection.resolve([answered(UNSUPPORTED)]);
             await Promise.resolve();
         });
         await act(async () => { await Promise.resolve(); });

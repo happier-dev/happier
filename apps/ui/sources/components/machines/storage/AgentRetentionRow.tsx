@@ -4,6 +4,8 @@ import { PolicyValueSelect } from '@/components/machines/policy/PolicyValueSelec
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { Modal } from '@/modal';
+import { localHistoryCleanupNeedsReview, type LocalHistoryCleanupSetResultV1Schema } from '@happier-dev/protocol/storage/localHistoryV1';
+import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import type { MachineStorageFailure } from '@/sync/domains/machines/storage/machineRpc';
 import type { useMachineLocalHistory } from '@/sync/domains/machines/storage/useMachineLocalHistory';
 import { t } from '@/text';
@@ -18,13 +20,17 @@ import {
     readRetentionChoices,
     type LocalHistorySourceStatus,
 } from './localHistoryPresentation';
+import { AGENT_SESSION_CLEANUP_PRESET_DAYS } from './storageTidyChoices';
 
 type RetentionValue = Readonly<{ currentDays: number | null; never: boolean }>;
+export type AgentCleanupResult = ReturnType<typeof LocalHistoryCleanupSetResultV1Schema.parse>;
+const CLEANUP_OFF = 'off';
 
-export const AgentRetentionRow = React.memo(function AgentRetentionRow({ row, target, onRetentionChanged, onRetentionStale }: Readonly<{
+export const AgentRetentionRow = React.memo(function AgentRetentionRow({ row, target, onRetentionChanged, onCleanupChanged, onRetentionStale }: Readonly<{
     row: LocalHistorySourceStatus;
-    target: Pick<ReturnType<typeof useMachineLocalHistory>, 'previewRetention' | 'setRetention'>;
+    target: Pick<ReturnType<typeof useMachineLocalHistory>, 'previewRetention' | 'setRetention' | 'previewCleanup' | 'setCleanup'>;
     onRetentionChanged: (source: LocalHistorySourceStatus['source'], value: RetentionValue) => void;
+    onCleanupChanged: (agentId: string, result: AgentCleanupResult) => void;
     /** The period moved since it was shown: the page reads it again. */
     onRetentionStale: () => void;
 }>) {
@@ -66,6 +72,50 @@ export const AgentRetentionRow = React.memo(function AgentRetentionRow({ row, ta
         else showFailure(result);
     }
 
+    /** Off and a longer period move nothing and apply at once. Turning on or a shorter one shows what goes to Trash first. */
+    async function saveCleanup(selection: string): Promise<void> {
+        const { agentId } = row.source;
+        const expectedCurrentDays = row.olderThanDays;
+        const olderThanDays = selection === CLEANUP_OFF ? null : Number(selection);
+        if (olderThanDays === expectedCurrentDays) return;
+        let reviewedBatch: string | undefined;
+        if (olderThanDays !== null && localHistoryCleanupNeedsReview(olderThanDays, expectedCurrentDays)) {
+            const preview = await target.previewCleanup(agentId, olderThanDays);
+            if (!preview.ok) return showFailure(preview);
+            const { count, bytes } = preview.value;
+            reviewedBatch = preview.value.reviewedBatch;
+            if (!reviewedBatch) {
+                Modal.alert(t('machineStorage.localHistory.changeFailed'), t('machineStorage.localHistory.cleanupPreviewIncomplete'));
+                return;
+            }
+            const days = formatLocalHistoryDays(olderThanDays);
+            const confirmed = await Modal.confirm(
+                t('machineStorage.localHistory.cleanupTitle', { label: row.label }),
+                count === 0 ? t('machineStorage.localHistory.cleanupPreviewNone', { days })
+                    : t('machineStorage.localHistory.cleanupPreview', { count, size: formatMachineBytes(bytes, 'storage'), days }),
+                { confirmText: count === 0 ? t('common.save') : t('machineStorage.review.moveToTrash', { count }) },
+            );
+            if (!confirmed) return;
+        }
+        const result = await target.setCleanup({ agentId, olderThanDays, expectedCurrentDays,
+            ...(reviewedBatch ? { reviewedBatch } : {}) }, reviewedBatch !== undefined);
+        if (result.ok) {
+            onCleanupChanged(agentId, result.value);
+            if (result.value.applicationFailure) {
+                Modal.alert(t('common.warning'), t('machineStorage.localHistory.cleanupApplicationFailed'));
+            }
+            return;
+        }
+        // Other Sessions are due than the person saw: they see the new number before anything moves.
+        if (result.errorCode === 'local_history_batch_changed') return saveCleanup(selection);
+        showFailure(result);
+    }
+
+    const run = (change: Promise<void>) => {
+        setSaving(true);
+        fireAndForget(change.finally(() => setSaving(false)), { tag: 'AgentRetentionRow.save' });
+    };
+
     const accessory = choice ? (
         <PolicyValueSelect testID={`${id}-period`} label={t('machineStorage.localHistory.retentionLabel')}
             value={choice.never ? t('machineStorage.localHistory.never') : formatLocalHistoryDays(choice.currentDays)}
@@ -76,10 +126,16 @@ export const AgentRetentionRow = React.memo(function AgentRetentionRow({ row, ta
                     id: 'never', title: t('machineStorage.localHistory.never'), subtitle: describeNeverRetention(row.label, choice.neverDays),
                 }]),
             ]}
-            onSelect={selection => {
-                setSaving(true);
-                fireAndForget(save(selection).finally(() => setSaving(false)), { tag: 'AgentRetentionRow.save' });
-            }} />
+            onSelect={selection => run(save(selection))} />
+    ) : row.cleanup?.allowed ? (
+        <PolicyValueSelect testID={`${id}-cleanup`} label={t('machineStorage.localHistory.cleanupLabel')}
+            value={row.olderThanDays === null ? t('common.off') : formatLocalHistoryDays(row.olderThanDays)}
+            selectedId={row.olderThanDays === null ? CLEANUP_OFF : String(row.olderThanDays)} disabled={saving}
+            choices={[
+                { id: CLEANUP_OFF, title: t('common.off') },
+                ...AGENT_SESSION_CLEANUP_PRESET_DAYS.map(days => ({ id: String(days), title: formatLocalHistoryDays(days) })),
+            ]}
+            onSelect={selection => run(saveCleanup(selection))} />
     ) : null;
     return <Item testID={id} title={row.label} subtitle={subtitle} subtitleLines={3} mode="info"
         icon={<Icon name="chat" size={18} />} rightElement={accessory} />;

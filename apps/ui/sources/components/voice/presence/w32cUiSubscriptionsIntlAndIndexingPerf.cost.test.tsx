@@ -106,14 +106,15 @@ describe('W32-C UI Scoped Subscriptions, Intl Caching & O(N) Indexing Cost Contr
 
   it('prevents useVoiceTargetName re-renders on unrelated streaming session updates', async () => {
     const sessionId = 'w32c-voice-session';
+    const serverId = 'w32c-home';
     storage.setState({
-      sessions: { [sessionId]: createSessionFixture(sessionId) },
+      sessions: { [sessionId]: createSessionFixture(sessionId, { serverId }) },
     });
 
     let renders = 0;
     const hook = await renderHook(() => {
       renders += 1;
-      return useVoiceTargetName({ sessionId, serverId: undefined });
+      return useVoiceTargetName({ sessionId, serverId });
     });
 
     expect(hook.getCurrent()).toBe('Initial Session');

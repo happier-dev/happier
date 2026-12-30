@@ -1,3 +1,5 @@
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { readIndexedBundledDeclarationManifest } from '../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -5,7 +7,6 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
 import { connectUiActionClient, installBundledPluginUiDeclarationsForTests } from '@happier-tests/ui-action-client';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -14,7 +15,7 @@ import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/action
 import { ManagedAcceptedV1Schema, ManagedGetActionOutputV1Schema, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MachinePresetActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { ManagedMachinePresetRecipientCensusResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
-import { sealManagedMachinePresetContentV1, openManagedMachinePresetRecipientProjectionV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { sealManagedMachinePresetContentV1, openManagedMachinePresetRecipientProjectionWithDataKeyV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamCredentialSourceCandidateListOutputV1Schema } from '@happier-dev/protocol/teams/credentials/sourceCandidatesV1';
@@ -23,12 +24,11 @@ import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
 import { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountCredentialMutationV4';
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
-import { sealSavedSecretResourceRecipientEnvelopeV1, sealSavedSecretResourceStoredContentV1, openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealSavedSecretResourceRecipientEnvelopesV1, sealSavedSecretResourceStoredContentV1, openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { InternalTaskMutationOutputSchema, InternalTaskReadOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
@@ -37,7 +37,8 @@ import { encodePluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plug
 import { PluginCollectionSharingActionOutputSchemasV1 } from '@happier-dev/protocol/plugins/data/collectionSharingActionsV1';
 import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1 as collectionActions } from '@happier-dev/protocol/plugins/data/collectionSharingActionIdsV1';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
-import { openCliPrivateLabel } from '../../../../apps/cli/src/api/privateLabels';
+import { openResourceDataKeyEnvelope, readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
+import { openCliPrivateLabelForAccount, requestCliPrivateLabelRecipientCensus } from '../../../../apps/cli/src/api/privateLabels';
 import { guestCliExecutable } from '../../../../apps/cli/src/machines/managed/enrollmentPayload.testkit';
 import { packLocalPlugin } from '../../../../apps/cli/src/plugins/packaging/pack';
 import type { PluginChangeRequestResult } from '../../../../apps/cli/src/plugins/daemon/changeContract';
@@ -107,7 +108,7 @@ it('a late Team joiner opens existing encrypted shares; departed members and out
   const outsider = await home.createAccount('outsider');
   async function act(account: Account, actionId: ActionId, input: unknown) {
     const result = await account.execute(actionId, input, { presentUserConfirmation: { actionId } });
-    if (!result.ok) throw new Error(`${actionId}: ${result.errorCode}`);
+    if (!result.ok) throw new Error(`${actionId}: ${result.errorCode} ${result.error ?? ''}`);
     return result.result;
   }
   const request = async (account: Account, path: string, body?: unknown) => fetch(`${home.server.baseUrl}${path}`, {
@@ -178,17 +179,25 @@ it('a late Team joiner opens existing encrypted shares; departed members and out
     accountId: accountId(account), role: 'member', historyAccess: 'all_existing' }));
   const departedMembership = await joinTeam(departed);
 
+  const currentness = await request(owner, ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1);
+  expect(currentness.status).toBe(200);
+  const { mode, accountScopedWriteV2At } = AccountEncryptionCurrentnessResponseSchema.parse(await currentness.json());
+  const ownerMaterial = resolveCliAccountScopedCryptoMaterial(owner.credentials);
+  if (mode !== 'e2ee' || !ownerMaterial) throw new Error('Late-member sharing requires the owner’s Account content material');
+  const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: accountScopedWriteV2At ?? null });
+
   const ref = { service: { pluginId: 'happier.agent.muse', localId: 'muse-account' }, accountId: randomUUID() };
   const metadata = { displayName: 'Synthetic sharing credential', providerIdentity: { accountId: ref.accountId } };
   const credentialPayload = projectQualifiedConnectedAccountCredentialPlaintextV1({ ref, authenticationModeId: 'api-key',
     payload: { v: 1, values: { credentialMode: 'manual', inferenceKey: 'journey-only-synthetic-key' } }, metadata, now: Date.now() });
   const imported = await request(owner, '/v4/connect/qualified/credential', QualifiedConnectedAccountCredentialMutationV4Schema.parse({
     ref, authenticationModeId: 'api-key', metadata, expectedCredentialRevision: null,
-    content: sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee',
-      material: { type: 'dataKey', machineKey: owner.auth.accountMachineKey }, payload: credentialPayload, randomBytes }),
+    content: sealQualifiedConnectedAccountContentEnvelope({ writePolicy, kind: 'credential', accountMode: mode,
+      material: ownerMaterial, payload: credentialPayload, randomBytes }),
   }));
-  expect(imported.status).toBe(200);
-  QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(await imported.json());
+  const importedBody = await imported.json();
+  expect(imported.status, typeof importedBody?.error === 'string' ? importedBody.error : undefined).toBe(200);
+  QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(importedBody);
   const candidate = TeamCredentialSourceCandidateListOutputV1Schema.parse(await act(owner, 'teams.credentials.sources.list', { teamId }))
     .candidates.find(row => row.source.kind === 'connected_account' && row.source.target.account.accountId === ref.accountId);
   if (!candidate) throw new Error('Credential import did not produce a shareable source');
@@ -202,13 +211,17 @@ it('a late Team joiner opens existing encrypted shares; departed members and out
 
   const secretId = randomUUID();
   const secretKey = new Uint8Array(randomBytes(32));
+  // The Home names the Team's people and their current keys; the owner's device seals for each of them.
+  const teamAudience = await requestCliPrivateLabelRecipientCensus({ endpoint: home.server.baseUrl, token: owner.credentials.token,
+    owner: { kind: 'team', teamId }, recipientCensusPath: PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH });
+  expect(teamAudience.recipients.map(recipient => recipient.account.accountId).sort()).toEqual([accountId(owner), accountId(departed)].sort());
+  const sealingOwner = { accountId: accountId(owner), readXWingPublicKey: () => readOwnAccountXWingPublicKey(owner.credentials) };
   const secretContent = { v: 1 as const, name: 'Previously shared secret', kind: 'token' as const, value: 'journey-only-secret' };
   await act(owner, 'secrets.shared.create', { resourceId: secretId, displayName: secretContent.name, kind: secretContent.kind,
     encryptionMode: 'e2ee', teamGrants: [teamId], storedContent: sealSavedSecretResourceStoredContentV1({
       resourceId: secretId, mode: 'e2ee', resourceDataKey: secretKey, content: secretContent, randomBytes }),
-    keyEnvelopes: [owner, departed].map(account => ({ recipientAccountId: accountId(account),
-      ...sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey: secretKey,
-        recipientContentPublicKey: tweetnacl.box.keyPair.fromSecretKey(account.auth.accountMachineKey).publicKey, randomBytes }) })),
+    keyEnvelopes: await sealSavedSecretResourceRecipientEnvelopesV1({ recipients: teamAudience.recipients, resourceDataKey: secretKey,
+      purpose: 'saved-secret', homeId: home.serverId, freshKey: true, actor: sealingOwner, admits: () => true, randomBytes }),
   });
   const createdTask = InternalTaskMutationOutputSchema.parse(await act(owner, 'tasks.internal.create', {
     fields: { title: 'Previously shared Task' },
@@ -223,9 +236,9 @@ it('a late Team joiner opens existing encrypted shares; departed members and out
   const collectionRef = { pluginId, collectionId: contract.collectionId, schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest };
   const document = { id: 'before-join', note: 'Previously shared private Collection content' };
   const validateDocument = compilePluginJsonSchema(contract.schema);
-  const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), contract, value: document,
+  const encoded = encodePluginCollectionLogicalValueV1({ writePolicy, contract, value: document,
     isValidLogicalValue: (value): value is typeof document => validateDocument(value),
-    encryptionMode: 'e2ee', material: { type: 'dataKey', machineKey: owner.auth.accountMachineKey }, randomBytes });
+    encryptionMode: mode, material: ownerMaterial, randomBytes });
   if (encoded.status !== 'encoded') throw new Error('Collection producer did not encode');
   const initial = await request(owner, PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, { pluginId, collectionId: contract.collectionId,
     writerContext: { schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest },
@@ -244,8 +257,8 @@ it('a late Team joiner opens existing encrypted shares; departed members and out
     if (!result?.displayName) return null;
     expect(result.displayName.content.t).toBe('encrypted');
     expect(JSON.stringify(result.displayName)).not.toContain('Previously shared credential');
-    return openCliPrivateLabel({ binding: teamCredentialDisplayNamePrivateLabelBindingV1(resourceId), label: result.displayName,
-      readPolicy: { kind: 'team-resource' }, accountKey: account.auth.accountMachineKey });
+    return await openCliPrivateLabelForAccount({ binding: teamCredentialDisplayNamePrivateLabelBindingV1(resourceId), label: result.displayName,
+      readPolicy: { kind: 'team-resource' }, credentials: account.credentials });
   };
   const readSecret = async (account: Account) => {
     const listed = SharedSavedSecretListOutputV1Schema.parse(await act(account, 'secrets.shared.list', { sharedWithTeamId: teamId }));
@@ -255,8 +268,8 @@ it('a late Team joiner opens existing encrypted shares; departed members and out
     const material = SavedSecretResourceMaterialsResponseV1Schema.parse(await response.json()).resources
       .find(row => 'resourceId' in row && row.resourceId === secretId);
     if (!material || !('recipientEnvelope' in material) || !material.recipientEnvelope) return null;
-    const key = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(material.recipientEnvelope.encryptedDataKey),
-      recipientSecretKeyOrSeed: account.auth.accountMachineKey });
+    const key = await openResourceDataKeyEnvelope({ credentials: account.credentials,
+      dataEncryptionKey: material.recipientEnvelope.encryptedDataKey, purpose: 'saved-secret' });
     return key ? openSavedSecretResourceStoredContentV1({ resourceId: secretId, mode: 'e2ee', resourceDataKey: key,
       storedContent: material.storedContent }) : null;
   };
@@ -292,8 +305,8 @@ it('a late Team joiner opens existing encrypted shares; departed members and out
       kind: 'image', image: sandboxImage,
     } },
   } };
-  const originalPreset = sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee', content: presetContent,
-    recipientCensus: census.recipients, randomBytes });
+  const originalPreset = await sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee', content: presetContent, teamId,
+    homeId: home.serverId, actor: sealingOwner, recipientCensus: census.recipients, randomBytes });
   const saved = MachinePresetActionOutputSchemasV1['machines.presets.create'].parse(await act(owner, 'machines.presets.create', {
     id: presetId, homeId: home.serverId, owner: presetOwner, controller, retention: { kind: 'until-delete' },
     contentEncryptionMode: 'e2ee', ...originalPreset,
@@ -313,9 +326,9 @@ it('a late Team joiner opens existing encrypted shares; departed members and out
     const read = ManagedGetActionOutputV1Schema.parse(await act(account, 'machines.managed.get', managedAddress));
     if (!('presetContent' in read)) throw new Error('Managed Machine has no opaque preset snapshot');
     expect(read.presetContent.content.t).toBe('encrypted');
-    return { machine: unwrapManagedMachineReadV1(read), content: openManagedMachinePresetRecipientProjectionV1({
-      presetId, mode: 'e2ee', projection: read.presetContent,
-      accountId: accountId(account), accountKey: account.auth.accountMachineKey,
+    return { machine: unwrapManagedMachineReadV1(read), content: await openManagedMachinePresetRecipientProjectionWithDataKeyV1({
+      presetId, projection: read.presetContent,
+      openDataKey: dataEncryptionKey => openResourceDataKeyEnvelope({ credentials: account.credentials, dataEncryptionKey, purpose: 'machine-preset' }),
     }) };
   };
   if (acquired.operation) {
@@ -368,7 +381,7 @@ it('a late Team joiner opens existing encrypted shares; departed members and out
   });
   expect(await readPreset(outsider)).toEqual({ kind: 'refused', code: 'preset_not_found' });
 
-  const replacement = sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee',
+  const replacement = await sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee', teamId, homeId: home.serverId, actor: sealingOwner,
     content: { ...presetContent, name: 'Later source preset with another key' }, recipientCensus: census.recipients, randomBytes });
   const rotated = MachinePresetActionOutputSchemasV1['machines.presets.update'].parse(await act(owner, 'machines.presets.update', {
     homeId: home.serverId, id: presetId, expectedRevision: saved.preset.revision, patch: replacement,

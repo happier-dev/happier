@@ -28,7 +28,7 @@ export function EmbedRuntimeStateSurface(props: Readonly<{
     return (
         <View style={{ flex: 1, justifyContent: 'center' }}>
             {/* Opened without a chat where new chats are off: nothing to show, and no composer. */}
-            {error === 'create_not_granted' ? <EmbedNothingToShowState /> : <EmbedErrorState code={error} />}
+            {error === 'create_not_granted' || error === 'new_chat_disabled' ? <EmbedNothingToShowState /> : <EmbedErrorState code={error} />}
         </View>
     );
 }

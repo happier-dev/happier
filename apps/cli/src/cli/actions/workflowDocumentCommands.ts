@@ -88,13 +88,14 @@ export async function tryHandleWorkflowDocumentCliCommand(params: Readonly<{
   // Structured Action invocations need no local file adaptation.
   if (argv.some((arg) => arg === '--input-json' || arg.startsWith('--input-json='))) return false;
 
+  const fileOperands = params.argv.slice(argv.length + 1);
   const deps = { ...DEFAULT_DEPS, ...params };
   const kind = `workflow_definition_${operation}`;
   try {
     const command = await commandFor(['workflow', 'definition', operation]);
     const usage = operation === 'import'
       ? 'happier workflow definition import <file|-> [options]'
-      : 'happier workflow definition export <definition-id> [file|-] [options]';
+      : 'happier workflow definition export [<definition-id> [file|-]] [options] [-- <file|->]';
     if (argv.includes('--help') || argv.includes('-h')) {
       const { buildActionCliHelpModel, renderActionCliHelpModel } = await import('./singleCommandHelp');
       console.log(renderActionCliHelpModel({ ...buildActionCliHelpModel(command), usage }));
@@ -107,10 +108,14 @@ export async function tryHandleWorkflowDocumentCliCommand(params: Readonly<{
       import('./executeCommand'),
       import('@/utils/path/expandHomeDirPath'),
     ]);
+    if (fileOperands.length > 1 || fileOperands[0] === '') throw new TypeError(usage);
+    const literalFile = fileOperands[0];
     if (operation === 'import') {
-      const source = positionalAt(argv, 3);
+      const positionalFile = positionalAt(argv, 3);
+      if (positionalFile && literalFile !== undefined) throw new TypeError(usage);
+      const source = positionalFile ?? literalFile;
       if (!source) throw new TypeError('Import requires <file|->.');
-      const options = argv.slice(4);
+      const options = argv.slice(positionalFile ? 4 : 3);
       assertCommandArguments(options, { ...describeCompiledActionCliCommandArgvPolicy(command),
         startIndex: 0, maxPositionals: 0, usage });
       const raw = decodeUtf8(source === '-'
@@ -134,14 +139,13 @@ export async function tryHandleWorkflowDocumentCliCommand(params: Readonly<{
     }
 
     const definitionId = positionalAt(argv, 3);
-    if (!definitionId) throw new TypeError('Export requires <definition-id>.');
-    const target = positionalAt(argv, 4);
-    const options = argv.slice(target ? 5 : 4);
-    assertCommandArguments(options, { ...describeCompiledActionCliCommandArgvPolicy(command),
-      startIndex: 0, maxPositionals: 0, usage });
+    const positionalFile = definitionId ? positionalAt(argv, 4) : null;
+    if (positionalFile && literalFile !== undefined) throw new TypeError(usage);
+    const target = positionalFile ?? literalFile;
+    const options = argv.slice(positionalFile ? 5 : definitionId ? 4 : 3);
     await runCompiledActionCliCommand({
       command,
-      argv: [...command.path, '--input-json', JSON.stringify({ definitionId }), ...options],
+      argv: [...command.path, ...(definitionId ? [`--definition-id=${definitionId}`] : []), ...options],
       ...(deps.actionExecutionDeps ? { deps: deps.actionExecutionDeps } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
       consumeSuccess: async (payload) => {

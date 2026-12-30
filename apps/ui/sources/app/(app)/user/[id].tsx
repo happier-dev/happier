@@ -1,4 +1,3 @@
-import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -20,7 +19,6 @@ import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { trackFriendsConnect } from '@/track';
-import { useAllSessions } from '@/sync/domains/state/storage';
 import { useFriend, useProfile } from '@/sync/store/hooks';
 import { FRIENDS_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
@@ -30,10 +28,10 @@ import { isSafeBadgeUrl } from '@/utils/url/urlSafety';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { projectSessionAccessLevelLabel } from '@/components/sessions/access/projectSessionAccessLevelLabel';
-import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import { useReceivedSharedSessions } from '@/hooks/friends/useReceivedSharedSessions';
 import { useOptionalScreenFocusSignal } from '@/utils/navigation/useOptionalScreenIsFocused';
 
 
@@ -46,13 +44,13 @@ export default function UserProfileScreen() {
     const focus = useOptionalScreenFocusSignal();
     const navigateToSession = useNavigateToSession();
     const { theme } = useUnistyles();
-    const sessions = useAllSessions();
     const viewerAccountId = useProfile(profile => profile?.id ?? null, ['id']);
     const relationshipStatus = useFriend(id !== viewerAccountId ? id : undefined)?.status ?? 'none';
-    const isSessionVisible = useSessionRecordingVisibility();
     // This route is explicitly an active-Home social surface, so the runtime-
     // scoped decision is the exact one; a Session-qualified target is not known here.
-    const sharingSupported = useFeatureEnabled('sharing.session');
+    const sharingSupported = useFeatureEnabled('sharing.session', { scopeKind: 'runtime' });
+    const { sessions: sharedSessions, loadMore: loadMoreShares } = useReceivedSharedSessions({
+        ownerAccountId: id, enabled: Boolean(id) && relationshipStatus === 'friend' && sharingSupported });
     const [userProfile, setUserProfile] = useState<Omit<UserProfile, 'status'> | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const currentProfile = useRef<(() => boolean) | null>(null);
@@ -202,11 +200,6 @@ export default function UserProfileScreen() {
         }
     })();
 
-    const sharedSessions = relationshipStatus === 'friend' && sharingSupported
-        ? sessions.filter(session => session.owner === userProfile.id && typeof session.serverId === 'string'
-            && isSessionVisible({ sessionId: session.id, serverId: session.serverId }))
-        : [];
-
     const handle = formatAccountHandle(userProfile);
     const headerFacts: PageHeaderMetaFact[] = [
         ...(handle === null ? [] : [{ key: 'username', text: handle }]),
@@ -256,24 +249,23 @@ export default function UserProfileScreen() {
                     description={t('detailPages.person.sharedSessionsDescription')}
                 >
                     {sharedSessions.length > 0 ? (
-                        sharedSessions.map((session) => {
-                            const serverId = session.serverId;
-                            if (typeof serverId !== 'string') return null;
-                            return (
-                                <Item
-                                    key={sessionAddressKey({ serverId, sessionId: session.id })}
-                                    title={getSessionName(session)}
-                                    icon={<Icon name="chat-circle-dots" />}
-                                    subtitle={session.accessLevel ? projectSessionAccessLevelLabel(session.accessLevel) : undefined}
-                                    onPress={() => void navigateToSession(session.id, { serverId })}
-                                />
-                            );
-                        })
+                        sharedSessions.map(session => (
+                            <Item
+                                key={sessionAddressKey(session)}
+                                title={session.title ?? t('session.untitled')}
+                                icon={<Icon name="chat-circle-dots" />}
+                                subtitle={session.accessLevel ? projectSessionAccessLevelLabel(session.accessLevel) : undefined}
+                                onPress={() => void navigateToSession(session.sessionId, { serverId: session.serverId })}
+                            />
+                        ))
                     ) : (
                         <Item
                             title={t('friends.noSharedSessions')}
                             showChevron={false}
                         />
+                    )}
+                    {loadMoreShares && (
+                        <Item testID="person-shared-load-more" title={t('homeGovernance.loadMore')} onPress={loadMoreShares} showChevron={false} />
                     )}
                 </ItemGroup>
             )}

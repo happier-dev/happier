@@ -2,7 +2,8 @@
 import * as React from 'react';
 import { act } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { resolveAnchoredListMoveV1 } from '@happier-dev/protocol/actions/anchoredListOrderV1';
+import { AnchoredListPositionV1Schema, resolveAnchoredListMoveV1 } from '@happier-dev/protocol/actions/anchoredListOrderV1';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { createWebListDomHarness } from '@/dev/testkit/legend/webListDomHarness';
 import type { TestGestureChain } from '@/dev/testkit/mocks/gestureHandler';
@@ -10,7 +11,9 @@ import { installClampedWebScrollGeometry } from '@/dev/testkit/legend/webScrollG
 import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropHooks';
 import type { EntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropTypes';
 import { entityReorderPreview, entityReorderRefused, type EntityFlatReorderBinding } from '@/components/ui/treeDragDrop/ui/EntityFlatReorder';
+import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { CollectionSpacesSettingsList } from './CollectionSpacesSettingsList';
+import { collectionSpaceSettingRefs } from './collectionSpaceSettings';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
 const nativeGestures = vi.hoisted(() => new WeakMap<Element, TestGestureChain>());
@@ -42,6 +45,62 @@ let runtime: EntityDragDropRuntime;
 function Probe() { runtime = useEntityDragDropRuntime(); return null; }
 
 describe('Manage spaces viewport work', () => {
+    it('keeps the grip focused when a keyboard move enters and leaves first place', async () => {
+        const spaces = ['a', 'b', 'c'].map(id => ({ id, name: id, icon: { kind: 'icon', name: 'list' } as const }));
+        const setting = collectionSpaceSettingRefs('sessionWork').spaces;
+        let savedOrder = spaces.map(space => space.id);
+        const anchorRef = React.createRef<import('react-native').View>();
+        const renderList = () => {
+            const binding: EntityFlatReorderBinding = {
+                scope, kind: 'collection-space', items: savedOrder.map(id => ({ id, title: id })),
+                getItem: id => ({ kind: 'collection-space', scope, entityKind: 'sessionWork', spaceId: id }),
+                getSourceId: item => item.kind === 'collection-space' ? item.spaceId : null,
+                resolve: (source, position) => {
+                    const next = resolveAnchoredListMoveV1(savedOrder, source, position);
+                    return !next || next.every((id, index) => id === savedOrder[index]) ? entityReorderRefused('same-position')
+                        : { status: 'allowed', effect: { actionId: 'settings.invoke', input: { source, position }, preview: entityReorderPreview(position, binding.items) } };
+                },
+                execute: async ({ input }) => {
+                    if (!isJsonObject(input) || typeof input.source !== 'string') {
+                        throw new Error('Missing Space to move');
+                    }
+                    const next = resolveAnchoredListMoveV1(savedOrder, input.source, AnchoredListPositionV1Schema.parse(input.position));
+                    if (!next) throw new Error('Invalid Space order');
+                    savedOrder = [...next];
+                    renderList();
+                    return { status: 'applied' };
+                },
+            };
+            harness.root.render(<div id="virtualized-list-host" style={{ display: 'flex', flexDirection: 'column', height: 400 }}>
+                <CollectionSpacesSettingsList spaces={spaces} reorder={binding} header={<div>Manage spaces</div>} editingId={null}
+                    anchorRef={anchorRef} onEdit={() => {}} wrapSpaces={children => <SettingAnchor setting={setting}>{children}</SettingAnchor>} />
+            </div>);
+        };
+        await act(async () => { renderList(); });
+        await harness.flush();
+        const grip = harness.container.querySelector<HTMLElement>('[data-testid="collection-spaces-settings.move:b"]')!;
+        const searchAnchor = document.getElementById(`setting-${setting.anchor}`);
+        expect(searchAnchor).not.toBeNull();
+        await act(async () => { grip.focus(); });
+        const move = async (direction: 'ArrowUp' | 'ArrowDown') => {
+            for (const key of [' ', direction, 'Enter']) {
+                await act(async () => {
+                    document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+                });
+            }
+            await harness.flush();
+        };
+
+        expect(document.activeElement).toBe(grip);
+        await move('ArrowUp');
+        expect(savedOrder).toEqual(['b', 'a', 'c']);
+        expect(document.activeElement).toBe(grip);
+        await move('ArrowDown');
+        expect(savedOrder).toEqual(['a', 'b', 'c']);
+        expect(document.activeElement).toBe(grip);
+        expect(document.getElementById(`setting-${setting.anchor}`)).toBe(searchAnchor);
+    });
+
     it('mounts viewport rows, reaches the last Space, and retains an active drag and edit anchor while scrolling', async () => {
         // Large enough to distinguish viewport work from eager mounting; every Space remains addressable.
         const spaces = Array.from({ length: 192 }, (_, index) => ({ id: `space-${index}`, name: `Space ${index}`, icon: { kind: 'icon', name: 'list' } as const }));

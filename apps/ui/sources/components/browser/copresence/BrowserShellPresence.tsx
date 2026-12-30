@@ -1,5 +1,6 @@
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import type { HappierPresenceEnded, HappierPresenceTakeControlResult } from '@happier-dev/plugin-ui/presentation';
+import { BrowserAutomationActionResultV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { type ActionExecuteResult} from '@happier-dev/protocol/actions/actionExecutionResult';
 import { type BrowserCommandV1 } from '@happier-dev/protocol/browser/control/v1';
@@ -12,7 +13,7 @@ import { readSessionPresentationAgentId } from '@/sync/domains/session/presentat
 import { useSessionSelector } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { showActionFailureDetails } from '@/utils/errors/alertActionFailure';
+import { alertActionFailure, showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 import { readBrowserAgentPoint, selectBrowserAgentPoint, selectBrowserCopresence } from '@/sync/domains/browser/automation/copresence';
 import type { BrowserControlViewState } from '@/sync/domains/browser/control';
 import { isDaemonAuthoritativeBrowserView } from '@/sync/domains/browser/control/commands';
@@ -162,6 +163,9 @@ export function BrowserShellPresence(props: Readonly<{
         [identity.agentId, identity.name],
     );
 
+    // A streamed page has a rect only while its picture is up: without one the agent's hand has nothing to stand on.
+    const cursorShown = !props.ended && (!daemonOwned || Boolean(props.pageRect));
+
     const nowMs = props.nowMs;
     const takeControl = React.useCallback(async (): Promise<HappierPresenceTakeControlResult> => {
         const result = await props.onCommand?.({ kind: 'takeControl', commandId: `take-control:${view.viewId}:${nowMs?.() ?? Date.now()}`, ...viewKey });
@@ -183,16 +187,55 @@ export function BrowserShellPresence(props: Readonly<{
         const dispatched = BrowserCommandDispatchResultV1Schema.safeParse(result.result);
         return { status: dispatched.success && dispatched.data.status === 'dispatched' ? 'accepted' : 'failed' };
     }, [nowMs, props.onCommand, view.viewId, viewKey]);
+    // A refused hand back leaves the person in control, so its reason stands until they try again or control moves.
+    const [handBackFailure, setHandBackFailure] = React.useState<Readonly<{ reason: string | null }> | null>(null);
+    const personControls = presence.kind === 'human';
+    const otherViewerControls = personControls && props.viewerControlling === false;
+    const thisViewerControls = personControls && !otherViewerControls;
+    React.useEffect(() => { if (!thisViewerControls) setHandBackFailure(null); }, [thisViewerControls]);
     const handBack = React.useCallback(() => {
-        void props.onCommand?.({ kind: 'handBack', commandId: `hand-back:${view.viewId}:${nowMs?.() ?? Date.now()}`, ...viewKey });
+        setHandBackFailure(null);
+        void (async () => {
+            const result = await props.onCommand?.({ kind: 'handBack', commandId: `hand-back:${view.viewId}:${nowMs?.() ?? Date.now()}`, ...viewKey });
+            if (result?.ok) {
+                const dispatched = BrowserCommandDispatchResultV1Schema.safeParse(result.result);
+                if (dispatched.success && dispatched.data.status === 'dispatched') return;
+            }
+            const title = t('browserPresence.handBackFailed');
+            const reason = !result || result.ok ? title : presentActionExecutionFailure(result, title, { closedCodesOnly: true }).reason;
+            setHandBackFailure({ reason: reason === title ? null : reason });
+        })();
     }, [nowMs, props.onCommand, view.viewId, viewKey]);
     const canControl = Boolean(props.onCommand) && (daemonOwned || controlService !== null);
     const checkAgain = React.useCallback(async () => {
         if (!props.onCheckAgain) return;
         setChecking(true);
-        try { await props.onCheckAgain(viewKey); } catch {
-            // A failed fresh look does not change the owner's existing recovery evidence.
-        } finally { setChecking(false); }
+        const fallback = t('common.requestFailed');
+        try {
+            const result = await props.onCheckAgain(viewKey);
+            if (!result.ok) {
+                const failure = presentActionExecutionFailure(result, fallback, { closedCodesOnly: true });
+                alertActionFailure({
+                    reason: failure.reason,
+                    code: result.errorCode,
+                    context: Object.fromEntries(failure.technicalDetails.filter(line => line.key !== 'code')
+                        .map(line => [line.key, line.value])),
+                });
+                return;
+            }
+
+            const snapshot = BrowserAutomationActionResultV1Schema.safeParse(result.result);
+            if (snapshot.success && snapshot.data.status === 'succeeded') return;
+            const code = snapshot.success ? snapshot.data.errorCode : undefined;
+            const reason = code
+                ? presentActionExecutionFailure({ ok: false, errorCode: code, error: code }, fallback, { closedCodesOnly: true }).reason
+                : fallback;
+            alertActionFailure({ reason, code: code ?? null });
+        } catch {
+            alertActionFailure({ reason: fallback, code: null });
+        } finally {
+            setChecking(false);
+        }
     }, [props.onCheckAgain, viewKey]);
     // The source owner holds Agent reading and recording while a confidential entry stays on the page;
     // only closing the page ends it (navigating or handing back does not).
@@ -200,13 +243,14 @@ export function BrowserShellPresence(props: Readonly<{
 
     // A person drives the page, but from another screen: this viewer watches and may ask for control;
     // the hand back is theirs to give.
-    const otherViewerControls = presence.kind === 'human' && props.viewerControlling === false;
     const controls = React.useMemo(() => ({
         ...(otherViewerControls ? { humanTitle: t('browserPresence.interaction.otherViewerTitle'),
-            humanDetail: t('browserPresence.interaction.otherViewerDetail') } : {}),
+            humanDetail: t('browserPresence.interaction.otherViewerDetail') }
+            : handBackFailure ? { humanTitle: t('browserPresence.handBackFailed'),
+                ...(handBackFailure.reason ? { humanDetail: handBackFailure.reason } : {}) } : {}),
         onTakeControl: canControl ? takeControl : undefined,
         onHandBack: canControl && !otherViewerControls ? handBack : undefined,
-    }), [canControl, handBack, otherViewerControls, takeControl]);
+    }), [canControl, handBack, handBackFailure, otherViewerControls, takeControl]);
 
     // The Session viewer draws who acts below the picture and moves by the picture while it is only
     // watched; this leaf stays the one owner of the takeover it hands over.
@@ -235,8 +279,8 @@ export function BrowserShellPresence(props: Readonly<{
         <>
             <BrowserAgentCursor
                 testID={`${props.testID}-cursor`}
-                target={presence.kind === 'agent' && !props.ended ? presence.target : null}
-                point={props.ended ? null : agentPoint}
+                target={presence.kind === 'agent' && cursorShown ? presence.target : null}
+                point={cursorShown ? agentPoint : null}
                 pageRect={props.pageRect}
                 agentId={agent.agentId}
             />

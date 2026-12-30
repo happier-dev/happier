@@ -1,10 +1,12 @@
 import { readAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { fetchAccountEncryptionIdentity, fetchAccountEncryptionMode, type AccountEncryptionReadUsage } from '@/sync/api/account/apiAccountEncryptionMode';
+import { readHttpConditionalTransportScope } from '@/sync/api/httpConditionalCache';
 import { resolveAccountScopedCryptoMaterialFromCredentials, resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
-import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { ServerFetch } from '@/sync/http/client';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
+import { getAppliedActiveServerId } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { admitAccountWritePolicy, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterial,
@@ -128,6 +130,7 @@ export async function resolveAccountStorageContext(
     const sync = options.encryption === undefined ? getSyncSingleton() : null;
     const mountedEncryption = sync ? sync.encryption : options.encryption;
     const mountedCredentials = sync && mountedEncryption ? sync.getCredentials() : null;
+    const mountedServerId = sync ? getAppliedActiveServerId() : undefined;
     try {
         const currentness = await fetchAccountEncryptionIdentity(credentials, {
             request: options.request,
@@ -137,11 +140,15 @@ export async function resolveAccountStorageContext(
             usage: options.usage,
         });
         if (currentness.mode === 'plain') return { mode: 'plain', encryption: null };
-        const cacheServerId = options.serverId ?? options.readTransport?.serverId ?? (sync ? getActiveServerSnapshot().serverId : undefined);
+        const transportScope = readHttpConditionalTransportScope(options.readTransport);
+        const serverId = options.serverId ?? transportScope?.serverId ?? options.readTransport?.serverId;
+        const serverUrl = options.serverUrl ?? transportScope?.endpointUrl;
+        const cacheServerId = serverId ?? mountedServerId;
         const writePolicy = currentness.accountScopedWriteV2At === undefined
             ? {} : { accountScopedWriteV2At: currentness.accountScopedWriteV2At };
         const rotatedFingerprint = currentness.rotatedContentKeyFingerprint;
-        const matchesMountedScope = !sync || Boolean(mountedCredentials
+        const matchesMountedScope = !sync || Boolean((!serverId || (mountedServerId
+            && areServerProfileIdentifiersEquivalent(serverId, mountedServerId))) && mountedCredentials
             && resolveAuthCredentialsScopeKey(mountedCredentials) === resolveAuthCredentialsScopeKey(credentials));
         let encryption = matchesMountedScope ? mountedEncryption : null;
         if (options.includeAccountScopedMaterial && !rotatedFingerprint) {
@@ -149,9 +156,9 @@ export async function resolveAccountStorageContext(
             const material = requireAccountStorageMaterial(credentials, currentness, cacheServerId ?? undefined, true);
             return { mode: 'e2ee', encryption: encryption ?? null, ...writePolicy, accountScopedMaterial: material };
         }
-        if (options.includeAccountScopedMaterial && rotatedFingerprint && options.encryption === undefined
-            && options.serverId && options.serverUrl) {
-            encryption = await resolveScopedAccountEncryption({ serverId: options.serverId, serverUrl: options.serverUrl,
+        if (options.encryption === undefined && serverId && serverUrl
+            && (!encryption || (options.includeAccountScopedMaterial && rotatedFingerprint))) {
+            encryption = await resolveScopedAccountEncryption({ serverId, serverUrl,
                 credentials, observedIdentity: currentness });
         }
         if (!encryption) {
@@ -176,21 +183,6 @@ export async function resolveAccountStorageContext(
         const material = requireAccountStorageMaterial(credentials, currentness, cacheServerId ?? undefined, options.includeAccountScopedMaterial);
         return { mode: 'e2ee', encryption, ...writePolicy,
             ...(options.includeAccountScopedMaterial ? { accountScopedMaterial: material } : {}) };
-    } catch (error) {
-        throw toAccountStorageCurrentnessError(error);
-    }
-}
-
-/** Read-only Account object codecs consume the verified credential material directly. */
-export async function resolveAccountStorageOpeningMaterial(
-    credentials: AuthCredentials,
-    options: Readonly<{ serverId: string; readIdentity: () => Promise<AccountEncryptionIdentity> }>,
-): Promise<Readonly<{ mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null }>> {
-    try {
-        const currentness = await options.readIdentity();
-        if (currentness.mode === 'plain') return { mode: 'plain', material: null };
-        const material = requireAccountStorageMaterial(credentials, currentness, options.serverId);
-        return { mode: 'e2ee', material };
     } catch (error) {
         throw toAccountStorageCurrentnessError(error);
     }

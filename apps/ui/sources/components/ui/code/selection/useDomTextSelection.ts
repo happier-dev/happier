@@ -8,7 +8,7 @@ import { PIERRE_DIFF_HOST_SELECTOR } from '../diff/pierre/pierreDomLine';
 import type { LanguageIntelligenceRange } from '@happier-dev/protocol/machines/languageIntelligence';
 
 type DomNodeLike = Readonly<{ parentElement?: DomElementLike | null; nodeType?: number }>;
-type DomElementLike = DomNodeLike & Readonly<{ id?: string; contains?: (node: unknown) => boolean }>;
+type DomElementLike = DomNodeLike & Readonly<{ id?: string; contains?: (node: unknown) => boolean; closest?: (selector: string) => Element | null }>;
 
 /** Rendered code rows carry `<view id>-f:<line>`: the line of a DOM node is its row's. */
 export function readCodeLineFromDomNode(node: DomNodeLike | null | undefined): number | null {
@@ -21,19 +21,18 @@ export function readCodeLineFromDomNode(node: DomNodeLike | null | undefined): n
     return null;
 }
 
-/** A rendered (Markdown) selection's lines in its source: where its first and last lines first occur. */
-export function resolveSourceLinesForText(source: string, text: string): Readonly<{ startLine: number; endLine: number }> | null {
-    const selected = text.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
-    if (selected.length === 0) return null;
-    const lines = source.split(/\r?\n/u);
-    const find = (needle: string, from: number) => {
-        for (let index = from; index < lines.length; index += 1) if (lines[index]!.includes(needle)) return index;
-        return -1;
+/** Markdown block wrappers carry the source lines of the rendered content. */
+export function readMarkdownSourceLines(startNode: DomNodeLike | null, endNode: DomNodeLike | null) {
+    const sourceBlock = (node: DomNodeLike | null) => {
+        const element = node?.nodeType === 1 ? node as DomElementLike : node?.parentElement;
+        return element?.closest?.('[data-markdown-source-start][data-markdown-source-end]');
     };
-    const first = find(selected[0]!, 0);
-    if (first < 0) return null;
-    const last = selected.length === 1 ? first : find(selected[selected.length - 1]!, first);
-    return { startLine: first + 1, endLine: (last < 0 ? first : last) + 1 };
+    const startLine = Number(sourceBlock(startNode)?.getAttribute('data-markdown-source-start'));
+    const endLine = Number(sourceBlock(endNode)?.getAttribute('data-markdown-source-end'));
+    if (!Number.isInteger(startLine) || !Number.isInteger(endLine) || startLine < 1 || endLine < startLine) {
+        return { startLine: 1, endLine: 1 };
+    }
+    return { startLine, endLine, sourceLinesMapped: true };
 }
 
 type ComposedRange = Readonly<{ startContainer: Node; startOffset: number; endContainer: Node; endOffset: number; collapsed: boolean }>;
@@ -50,8 +49,9 @@ function composedContains(root: Node, node: Node | null): boolean {
 }
 
 /** The selection's real endpoints, reaching into the open shadow roots under `root` (StaticRange otherwise retargets to the host). */
-function readSelectionEndpoints(selection: Selection, root: Element, shadowHostSelector: string | undefined) {
-    const range = normalizeExclusiveRangeEnd(selection.getRangeAt(0));
+function readSelectionEndpoints(selection: Selection, root: Element, shadowHostSelector: string | undefined, normalizeLineEnd = true) {
+    const raw = selection.getRangeAt(0);
+    const range = normalizeLineEnd ? normalizeExclusiveRangeEnd(raw) : raw;
     const getComposedRanges = (selection as SelectionWithComposedRanges).getComposedRanges;
     const shadowRoots = shadowHostSelector && typeof getComposedRanges === 'function'
         ? Array.from(root.querySelectorAll(shadowHostSelector)).flatMap((host) => host.shadowRoot ? [host.shadowRoot] : [])
@@ -67,7 +67,7 @@ function readSelectionEndpoints(selection: Selection, root: Element, shadowHostS
     } catch {
         inner = null;
     }
-    const resolved = inner ? normalizeExclusiveRangeEnd(inner) : null;
+    const resolved = inner && normalizeLineEnd ? normalizeExclusiveRangeEnd(inner) : inner;
     return { start: resolved?.startContainer ?? composed.startContainer, end: resolved?.endContainer ?? composed.endContainer,
         collapsed: composed.collapsed, range: resolved ?? range };
 }
@@ -77,7 +77,7 @@ export function readDomCodeSelectionRange(root: unknown): LanguageIntelligenceRa
     if (typeof window === 'undefined' || typeof Element === 'undefined' || !(root instanceof Element)) return null;
     const selection = window.getSelection?.();
     if (!selection?.rangeCount) return null;
-    const endpoints = readSelectionEndpoints(selection, root, PIERRE_DIFF_HOST_SELECTOR);
+    const endpoints = readSelectionEndpoints(selection, root, PIERRE_DIFF_HOST_SELECTOR, false);
     if (!endpoints || endpoints.collapsed || !composedContains(root, endpoints.start) || !composedContains(root, endpoints.end)) return null;
     const position = (node: Node, offset: number) => {
         const line = readDiffLineFromDomNode(node)?.newLine;
@@ -103,7 +103,7 @@ export function useDomTextSelection(input: Readonly<{
     rootRef: React.RefObject<unknown>;
     active: boolean;
     shadowHostSelector?: string;
-    resolveLines: (range: Readonly<{ startNode: DomNodeLike | null; endNode: DomNodeLike | null; text: string }>) => Readonly<{ startLine: number; endLine: number; side?: 'before' | 'after' }> | null;
+    resolveLines: (range: Readonly<{ startNode: DomNodeLike | null; endNode: DomNodeLike | null }>) => Pick<AskSelection, 'startLine' | 'endLine' | 'side' | 'sourceLinesMapped'> | null;
 }>) {
     const latest = React.useRef(input);
     latest.current = input;
@@ -118,7 +118,7 @@ export function useDomTextSelection(input: Readonly<{
         const range = endpoints.range;
         const text = selection.toString() || range.toString();
         if (text.trim().length === 0) return null;
-        const lines = latest.current.resolveLines({ startNode: endpoints.start as DomNodeLike, endNode: endpoints.end as DomNodeLike, text });
+        const lines = latest.current.resolveLines({ startNode: endpoints.start as DomNodeLike, endNode: endpoints.end as DomNodeLike });
         if (!lines) return null;
         const bounds = range.getBoundingClientRect();
         // The toolbar rises from the selection's start: its first painted line box, not the union.

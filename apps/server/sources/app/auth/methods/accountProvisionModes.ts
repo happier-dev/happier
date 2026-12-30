@@ -1,21 +1,22 @@
 import type { AccountProvisionMode } from "@/app/auth/methods/types";
 
+import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { resolveKeylessAccountsAvailability } from "@/app/features/e2ee/resolveKeylessAccountsEnabled";
 
 /**
  * Account protection modes a Home currently admits for new Accounts, read from
  * the existing encryption/storage policy owner.
  *
- * E2EE is always admissible. Plain (keyless) is admissible only when keyless
- * accounts are enabled and the storage policy does not require E2EE. This is a
- * projection of that one owner, not a second or password-specific policy.
+ * Plain requires keyless accounts. Encrypted Account creation requires a
+ * storage policy that allows encryption.
  */
 export function resolveAllowedAccountProvisionModes(
     env: NodeJS.ProcessEnv,
 ): readonly AccountProvisionMode[] {
-    return resolveKeylessAccountsAvailability(env).ok
-        ? Object.freeze<AccountProvisionMode[]>(["plain", "e2ee"])
-        : Object.freeze<AccountProvisionMode[]>(["e2ee"]);
+    const modes: AccountProvisionMode[] = [];
+    if (resolveKeylessAccountsAvailability(env).ok) modes.push("plain");
+    if (readEncryptionFeatureEnv(env).storagePolicy !== "plaintext_only") modes.push("e2ee");
+    return Object.freeze(modes);
 }
 
 /**

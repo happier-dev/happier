@@ -18,8 +18,10 @@ export type StreamedTranscriptSegmentRuntime = {
   /** Captured when the segment starts; delayed writes keep that input's correlation. */
   meta?: Readonly<Record<string, unknown>>;
   sourceMessageId?: string;
+  streamMessageId?: string;
   startedAtMs: number;
   accumulatedText: string;
+  finishFromStream?: true;
   holderReplayRanges?: HolderReplayRange[];
   pendingHolderReplayCommits?: HolderReplayCommit[];
   textVersion: number;
@@ -45,6 +47,7 @@ export type StreamedTranscriptSegmentRuntime = {
   terminalIntent: {
     state: 'complete' | 'interrupted';
     interruptedReason?: string;
+    withdrawn?: true;
   } | null;
   isCommittingDurable: boolean;
   pendingDurableCommit: { state: StreamedTranscriptSegmentState; interruptedReason?: string } | null;

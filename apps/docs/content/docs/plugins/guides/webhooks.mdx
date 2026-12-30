@@ -131,8 +131,20 @@ input:
 Sentry's `Sentry-Hook-Timestamp` is not covered by its signature, so the host
 does not use it. A Sentry issue delivery's `action` (`created`, `resolved`,
 `assigned`, `archived`, `unresolved`) is in the raw body for the plugin to parse.
-Endpoint credentials are currently server-generated only; storing a Sentry
-integration's own Client Secret on an endpoint is not available yet.
+Create the Account endpoint, then use its URL as the Webhook URL in your
+[Sentry internal integration](https://docs.sentry.io/organization/integrations/integration-platform/internal-integration/)
+and subscribe to [Issue events](https://docs.sentry.io/integrations/integration-platform/webhooks/issues/).
+In Happier's **Settings → Plugins → Plugin webhooks**, choose **Configure signing
+credential** and paste the integration's **Client Secret**. To replace it, choose
+**Rotate signing credential**, paste the new Client Secret, and finish rotation
+after confirming delivery with the new credential. Happier stores the secret
+for verification and does not display it after entry. If you already configured a
+Happier-generated credential for Sentry, use **Rotate signing credential** to replace it.
+
+In the CLI, invoke `plugin.webhook.endpoint.credential.configure` or
+`plugin.webhook.endpoint.credential.rotate` with `--webhook-endpoint-id`,
+`--expected-revision`, and `--read-provider-signing-secret` to read the secret
+from a hidden prompt or stdin.
 
 ### Capability URL delivery (0.3 development source)
 
@@ -142,11 +154,13 @@ Providers without a signed webhook format can POST to an Account endpoint with
 the request. The host queues and seals its body through the ordinary webhook
 delivery path; the handler receives `verified.verifier: 'capabilityUrl_v1'` with
 no signing credential or selected provider header. Handler endpoints accept POST;
-GET returns 405.
+GET returns 405. A handler endpoint becomes Ready after its first accepted delivery. An address that
+Happier registers with an MCP server for a Trigger is Ready at once.
 
 For a heartbeat that needs only liveness, declare `delivery: 'recordReceiptOnly'`
 instead of a handler. That endpoint accepts GET and POST and stores only its
-accepted receipt time. It creates no body delivery or handler invocation.
+accepted receipt time. It creates no body delivery or handler invocation and is
+Ready as soon as its binding is available.
 
 Keep capability URLs in endpoint controls and provider configuration, outside
 Event payloads, logs and agent transcripts. Endpoint ensure/read observations and

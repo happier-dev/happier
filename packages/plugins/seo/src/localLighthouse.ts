@@ -1,63 +1,79 @@
-import childProcess from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/plugin-sdk/fs';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
+import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 
 export const LOCAL_LAB_PASSES = 3;
+export const lighthouseDependency = { kind: 'managedDependency', id: 'lighthouse' } as const;
 export type LabStrategy = 'desktop' | 'mobile';
 
 export type LocalLabMissing = 'lighthouse_missing' | 'chrome_missing';
 
-async function runPass(url: URL, strategy: LabStrategy, directory: string, pass: number, signal: AbortSignal) {
-    const report = join(directory, `report-${pass}.json`);
-    const binary = process.env.HAPPIER_SEO_LIGHTHOUSE_BINARY?.trim() || (process.platform === 'win32' ? 'lighthouse.exe' : 'lighthouse');
-    // Lighthouse discovers Chrome with its own launcher, including the host's CHROME_PATH override.
-    const child = childProcess.spawn(binary, [
-        url.href, '--output=json', '--output-path=' + report, '--only-categories=performance',
-        '--chrome-flags=--headless', '--quiet', '--no-enable-error-reporting',
-        ...(strategy === 'desktop' ? ['--preset=desktop'] : []),
-    ], { cwd: directory, signal, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+const lighthouseUnavailable = new Set([
+    'plugin_managed_dependency_install_failed',
+    'plugin_managed_dependency_install_unverified',
+    'plugin_managed_dependency_executable_unavailable',
+    'plugin_managed_dependency_platform_unsupported',
+    'plugin_managed_dependency_architecture_unsupported',
+    'plugin_managed_dependency_source_unsupported',
+    'plugin_managed_dependency_unsupported',
+]);
 
-    let launchError: NodeJS.ErrnoException | undefined;
-    let missingChrome = false;
-    let diagnosticTail = '';
-    child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
-        const diagnostic = diagnosticTail + chunk;
-        // Chrome launch failures are reported by Lighthouse on stderr. Never expose raw page or process output.
-        missingChrome ||= /ERR_LAUNCHER_(?:NOT_INSTALLED|PATH_NOT_SET)|No Chrome installations found|CHROME_PATH environment variable must be set/u.test(diagnostic);
-        diagnosticTail = diagnostic.slice(-128);
-    });
-    const exitCode = await new Promise<number | null>(resolve => {
-        child.on('error', (error: NodeJS.ErrnoException) => { launchError = error; });
-        child.once('close', resolve);
-    });
+async function runPass(exec: ExecService, browser: string, url: URL, strategy: LabStrategy,
+    directory: string, pass: number, signal: AbortSignal): Promise<unknown> {
+    const report = join(directory, `report-${pass}.json`);
+    const { termination } = await exec.run({
+        executable: lighthouseDependency,
+        args: [
+            url.href, '--output=json', '--output-path=' + report, '--only-categories=performance',
+            '--chrome-flags=--headless', '--quiet', '--no-enable-error-reporting',
+            ...(strategy === 'desktop' ? ['--preset=desktop'] : []),
+        ],
+        cwd: directory,
+        env: { CHROME_PATH: browser, TMPDIR: directory, TEMP: directory, TMP: directory },
+    }, { signal });
     signal.throwIfAborted();
-    if (missingChrome) return { missing: 'chrome_missing' } as const;
-    if (launchError?.code === 'ENOENT' || launchError?.code === 'EACCES') return { missing: 'lighthouse_missing' } as const;
-    if (exitCode !== 0 || launchError) throw new PluginError({ code: 'seo_local_lab_failed' });
+    if (termination.requestedBy.kind !== 'none' || termination.observed.kind !== 'exit'
+        || termination.observed.exitCode !== 0) {
+        throw new PluginError({ code: 'seo_local_lab_failed' });
+    }
     try {
-        return { report: JSON.parse(await readFile(report, { encoding: 'utf8', signal })) as unknown };
+        return JSON.parse(await readFile(report, { encoding: 'utf8', signal })) as unknown;
     } catch {
         signal.throwIfAborted();
         throw new PluginError({ code: 'invalid_provider_response' });
     }
 }
 
-export async function collectLocalLighthouse(url: URL, strategy: LabStrategy, signal: AbortSignal):
+export async function collectLocalLighthouse(url: URL, strategy: LabStrategy, signal: AbortSignal,
+    { exec, logger }: Pick<PluginServices, 'exec' | 'logger'>):
     Promise<{ reports: unknown[] } | { missing: LocalLabMissing }> {
-    const directory = await createHappierTempDir({ purpose: 'happier-seo-lighthouse' });
+    if (!exec.prepareManagedBrowser) return { missing: 'chrome_missing' };
+    let browser: string;
+    try {
+        browser = await exec.prepareManagedBrowser({ signal });
+    } catch (error) {
+        if (isPluginError(error) && error.code === 'plugin_exec_managed_browser_unavailable') return { missing: 'chrome_missing' };
+        throw error;
+    }
+
+    // Chrome creates a Unix socket under TMPDIR, so keep our part of that path short.
+    const directory = await createHappierTempDir({ purpose: 'seo-lab' });
     try {
         const reports: unknown[] = [];
         for (let pass = 0; pass < LOCAL_LAB_PASSES; pass++) {
             signal.throwIfAborted();
-            const result = await runPass(url, strategy, directory, pass, signal);
-            if (result.missing) return { missing: result.missing };
-            reports.push(result.report);
+            reports.push(await runPass(exec, browser, url, strategy, directory, pass, signal));
         }
         return { reports };
+    } catch (error) {
+        if (isPluginError(error) && lighthouseUnavailable.has(error.code)) return { missing: 'lighthouse_missing' };
+        throw error;
     } finally {
-        // A temporary-file cleanup failure must not replace the measurement or its typed error.
-        await removeHappierTempDirAsync(directory).catch(() => undefined);
+        // Exec settles only after process cleanup. The launcher's profiles are inside this directory.
+        await removeHappierTempDirAsync(directory).catch(() => {
+            logger.warn('Could not remove the temporary Local Chrome run directory.');
+        });
     }
 }

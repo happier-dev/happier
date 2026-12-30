@@ -18,6 +18,7 @@ import type { TeamInvitationAccountAdmissionV1 } from '@happier-dev/protocol/aut
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { HappyError } from '@/utils/errors/errors';
+import { isTokenExpired } from '@/utils/auth/parseToken';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 
@@ -63,6 +64,8 @@ type AuthTokenCoreParams = Readonly<{
     issuedChallenge?: KeyChallengeV2IssueResponse;
     proofSuite: KeyChallengeProofSuite | 'discover';
     credentialTarget: AuthCredentialTarget;
+    confirmAlternateAddress?: false;
+    onProofSent?: () => void;
     request: AuthRequest;
     probe: () => Promise<ServerFeaturesSnapshot>;
     resolveAudience: (features: ServerFeaturesSnapshot & { status: 'ready' }) => Readonly<{
@@ -142,7 +145,7 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
     const keyLoginDisabled = readNestedBoolean(
         serverFeaturesSnapshot.features,
         ['features', 'auth', 'login', 'keyChallenge', 'enabled'],
-    ) === false;
+    ) === false && !(offersKeyChallenge && params.issuedChallenge);
     if (!offersKeyChallenge && !keyLoginDisabled && !observedServerIdentityId) {
         // A Home that is still starting has no identity yet and can offer this a moment later.
         throw new HappyError('Authentication failed: this Home is still starting.', true, { kind: 'server' });
@@ -155,7 +158,10 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
         // refusal as a challenge from another identity, so sign-in names it instead of failing bare.
         throw createHomeIdentityMismatchFailure();
     }
-    if (keyLoginDisabled) {
+    const replacesBearer = params.credentialTarget === 'ordinary_home'
+        && params.requireExistingAccount && params.expectedAccountId ? params.replacesBearer : undefined;
+    // Switching key sign-in off stops new sign-ins. A current one may still renew; the Home decides.
+    if (keyLoginDisabled && !(offersKeyChallenge && replacesBearer && !isTokenExpired(replacesBearer))) {
         throw createKeySignInUnavailableFailure('Authentication failed: key-challenge login is disabled on this server.');
     }
     if (!offersKeyChallenge) {
@@ -196,7 +202,8 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
         }
         const { origin, serverIdentityId } = issuedChallenge.audience;
         const acceptAlternateOrigin =
-            origin !== null
+            params.confirmAlternateAddress !== false
+            && origin !== null
             && origin !== expectedAudience.origin
             && (origin === confirmedAlternateOrigin || await confirmAlternateIssuedHomeAddress({
                 issued: { origin },
@@ -244,13 +251,10 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
-            ...(params.credentialTarget === 'ordinary_home'
-                && params.requireExistingAccount && params.expectedAccountId && params.replacesBearer
-                ? { Authorization: `Bearer ${params.replacesBearer}` }
-                : {}),
+            ...(replacesBearer ? { Authorization: `Bearer ${replacesBearer}` } : {}),
         },
         body: JSON.stringify({ ...body, ...contentBinding }),
-    }, { includeAuth: false });
+    }, { includeAuth: false, ...(params.onProofSent ? { onIssued: params.onProofSent } : {}) });
     const redeemProof = async (proofSuite: KeyChallengeProofSuite) => await redeem(await prepareBody(proofSuite));
     const isProofRefusal = async (answer: Response): Promise<boolean> => {
         if (answer.status !== 401) return false;
@@ -286,6 +290,8 @@ export type AuthGetTokenAtEndpointParams = Readonly<{
      * response can rewrite it.
      */
     addressAnchorUrl?: string;
+    /** A background lookup may only use its established Home address. */
+    confirmAlternateAddress?: false;
     /** Semantic browser/native carrier for this exact Home request. */
     homeCarrier?: HomeCarrier;
     certificateEndpoint?: PreparedHomeCertificateEndpoint;
@@ -297,6 +303,7 @@ export type AuthGetTokenAtEndpointParams = Readonly<{
     serverIdentityId?: string;
     expectedAccountId?: string;
     admission?: TeamInvitationAccountAdmissionV1;
+    termsAcceptance?: HostedTermsAcceptance;
     /** Refuse to turn an unknown recovery key into a newly provisioned Account. */
     requireExistingAccount?: true;
     /** Existing Account bearer carried only on the Home proof redemption. */
@@ -305,6 +312,8 @@ export type AuthGetTokenAtEndpointParams = Readonly<{
     issuedChallenge?: KeyChallengeV2IssueResponse;
     proofSuite?: KeyChallengeProofSuite | 'discover';
     onRedeemedKeyProof?: (proof: RedeemedKeyProof) => void;
+    /** The proof left this device: without an answer the Home may still have made the Account. */
+    onProofSent?: () => void;
     /** What the invitation in `admission` came to: the joined Team, or `null` while its seat waits for approval. */
     onAdmittedTeam?: (teamId: string | null) => void;
     secret: Uint8Array;
@@ -403,12 +412,15 @@ export async function authGetTokenAtEndpoint(
         locator: params.locator,
         ...(params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {}),
         ...(params.admission ? { admission: params.admission } : {}),
+        ...(params.termsAcceptance ? { termsAcceptance: params.termsAcceptance } : {}),
         ...(rotated || params.requireExistingAccount ? { requireExistingAccount: true } : {}),
         ...(params.replacesBearer ? { replacesBearer: params.replacesBearer } : {}),
         ...(expectedServerIdentityId ? { expectedServerIdentityId } : {}),
         ...(params.issuedChallenge ? { issuedChallenge: params.issuedChallenge } : {}),
         proofSuite,
         credentialTarget,
+        confirmAlternateAddress: params.confirmAlternateAddress,
+        onProofSent: params.onProofSent,
         request,
         probe,
         resolveAudience: (snapshot) => {

@@ -15,6 +15,7 @@ import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1
 import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 
+import { buildEmbedParentGrantV1 } from '@happier-dev/protocol/embed/buildEmbedParentGrantV1';
 import { ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import { reloadConfiguration } from '@/configuration';
@@ -388,6 +389,16 @@ describe('trusted auth api-tokens commands', () => {
     const requests: string[] = [];
     let currentnessReads = 0;
     const tokenId = '12345678-1234-4234-8234-123456789abc';
+    const unavailableTokenId = '22345678-1234-4234-8234-123456789abc';
+    const embedTokenId = '32345678-1234-4234-8234-123456789abc';
+    const embedConfig = {
+      v: 1 as const, ui: { attachments: true }, newChat: null,
+      organization: { folderId: null, tagIds: [] }, style: null,
+    };
+    const embedGrant = buildEmbedParentGrantV1({
+      send: false, approve: false, changeModel: false, models: null, permissionModes: null,
+      sites: ['https://embed.example.test'], targets: { sessions: ['existing-session'], machines: [] }, create: null,
+    }, embedConfig);
     const baseSummary = {
       ...TOKEN_SCOPE_FIELDS,
       label: readPlainLabel('build'),
@@ -406,16 +417,33 @@ describe('trusted auth api-tokens commands', () => {
           { ...baseSummary, tokenId, hasUnattendedTeamAccess: false },
           {
             ...baseSummary,
-            tokenId: '22345678-1234-4234-8234-123456789abc',
+            tokenId: unavailableTokenId,
+            label: {
+              content: { t: 'encrypted', c: encodeBase64(new Uint8Array(64).fill(7), 'base64') },
+              recipientEnvelope: null,
+            },
             displayPrefix: 'hap_v1_22345678',
             hasUnattendedTeamAccess: true,
+            hasEncryptionAccess: true,
+            embedSessionRecipient: { publicKey: encodeBase64(new Uint8Array(1216).fill(1), 'base64url') },
             grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.transcript.get'] } },
+          },
+          {
+            ...baseSummary,
+            tokenId: embedTokenId,
+            label: readPlainLabel('Embed'),
+            displayPrefix: 'hap_v1_32345678',
+            hasUnattendedTeamAccess: false,
+            hasEncryptionAccess: true,
+            embedSessionRecipient: { publicKey: encodeBase64(new Uint8Array(1216).fill(2), 'base64url') },
+            embedConfig,
+            grant: embedGrant,
           },
         ],
       };
     });
     app.post('/v1/auth/api-tokens/revoke', async (request) => {
-      requests.push('revoke'); expect(request.body).toEqual({ tokenId }); return { revoked: true };
+      requests.push('revoke'); expect(request.body).toEqual({ tokenId: unavailableTokenId }); return { revoked: true };
     });
     app.post('/v1/auth/api-tokens/revoke-all', async () => { requests.push('revoke-all'); return { revokedCount: 1 }; });
     app.get('/v1/account/encryption/currentness', async () => {
@@ -434,14 +462,21 @@ describe('trusted auth api-tokens commands', () => {
     try {
       await writeCredentialsTokenOnly({ token: 'interactive' });
       await saveCliApprovalWaiver('account.apiTokens.revoke');
-      for (const command of [['list'], ['revoke', tokenId], ['revoke-all', '--yes']]) {
+      for (const command of [['list'], ['revoke', unavailableTokenId], ['revoke-all', '--yes']]) {
         output.lines.length = 0;
         await handleAuthCommand(['api-tokens', ...command, '--json']);
         const result = JSON.parse(output.text());
         expect(result.ok).toBe(true);
         if (command[0] === 'list') {
-          expect(result.data.tokens.map((item: { hasUnattendedTeamAccess: boolean }) => item.hasUnattendedTeamAccess))
-            .toEqual([false, true]);
+          expect(result.data.tokens).toMatchObject([
+            { tokenId, label: 'build', hasUnattendedTeamAccess: false },
+            { tokenId: unavailableTokenId, label: null, hasUnattendedTeamAccess: true },
+            { tokenId: embedTokenId, label: 'Embed', embedConfig, grant: embedGrant },
+          ]);
+        } else if (command[0] === 'revoke') {
+          expect(result.data).toEqual({ revoked: true });
+        } else {
+          expect(result.data).toEqual({ revokedCount: 1 });
         }
       }
       output.lines.length = 0;
@@ -449,6 +484,12 @@ describe('trusted auth api-tokens commands', () => {
       expect(output.text()).toContain('Access');
       expect(output.text()).toContain('Full access');
       expect(output.text()).toContain('Limited');
+      const limitedLine = output.text().split('\n').find((line) => line.includes(unavailableTokenId));
+      expect(limitedLine).toMatch(/label unavailable/i);
+      // A limited token has a key of its own, not the Account's.
+      expect(limitedLine).toContain('content of its own sessions');
+      const embedLine = output.text().split('\n').find((line) => line.includes(embedTokenId));
+      expect(embedLine).toContain('content of allowed sessions');
       env.patch({ HAPPIER_TOKEN: `hap_v1_${tokenId}_${'A'.repeat(43)}` });
       for (const command of [['create', '--label', 'denied'], ['list'], ['revoke', tokenId], ['revoke-all']]) {
         output.lines.length = 0;
@@ -470,13 +511,14 @@ describe('trusted auth api-tokens commands', () => {
     } finally { output.restore(); restore(); await app.close(); }
   });
 
-  it.each(['legacy', 'dataKey', 'reissue', 'reissueWrongHome', 'reissueRequiresPresentAccount', 'reissueAfterRotation', 'reissueStaleRotation', 'rootOnlyAfterRotation', 'plain', 'censusModeMismatch', 'stale', 'wrongPair', 'conflict', 'evidenceLimit', 'evidenceUnavailable', 'mismatch', 'malformed', 'noEffect503', 'lostAfterCommit', 'cancelled'] as const)('enforces content-key issuance and recovery with %s credentials', async (kind) => {
+  it.each(['legacy', 'dataKey', 'reissueBeforeWriteUpgrade', 'reissue', 'reissueWrongHome', 'reissueRequiresPresentAccount', 'reissueAfterRotation', 'reissueStaleRotation', 'rootOnlyAfterRotation', 'unreadableIssuedLabel', 'plain', 'censusModeMismatch', 'stale', 'wrongPair', 'conflict', 'evidenceLimit', 'evidenceUnavailable', 'mismatch', 'malformed', 'noEffect503', 'lostAfterCommit', 'cancelled'] as const)('enforces content-key issuance and recovery with %s credentials', async (kind) => {
     const app = fastify();
     const secret = new Uint8Array(32).fill(7);
     const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
     const rotated = kind === 'reissueAfterRotation' || kind === 'reissueStaleRotation' || kind === 'rootOnlyAfterRotation';
-    const reissuing = kind === 'reissue' || kind === 'reissueWrongHome' || kind === 'reissueRequiresPresentAccount' || rotated;
+    const beforeWriteUpgrade = kind === 'reissueBeforeWriteUpgrade';
+    const reissuing = beforeWriteUpgrade || kind === 'reissue' || kind === 'reissueWrongHome' || kind === 'reissueRequiresPresentAccount' || rotated;
     const incumbent = tweetnacl.sign.keyPair.fromSeed(secret);
     const contentRoot = deriveAccountContentRootV2(secret);
     const serverIdentityId = 'srv_cli_token_home';
@@ -520,6 +562,7 @@ describe('trusted auth api-tokens commands', () => {
     const signEnrollment = (homeId: string) => createFirstAccountPqEnrollmentFromRecoverySecretV1({
       homeId, accountId: 'account-one', recoverySecret: secret, randomBytes,
     });
+    const enrolledRecipient = beforeWriteUpgrade ? await signEnrollment(serverIdentityId) : undefined;
     let enrollmentReads = 0;
     app.patch('/v1/account/encryption', async (request, reply) => {
       enrollmentReads++;
@@ -540,7 +583,8 @@ describe('trusted auth api-tokens commands', () => {
       mode: kind === 'plain' ? 'plain' : 'e2ee',
       version: 1,
       updatedAt: 1,
-      ...(reissuing ? { accountScopedWriteV2At: 12 } : {}),
+      ...(enrolledRecipient ? { accountScopedWriteV2At: null, pqEnrollmentAvailable: true, signedXWingRecipient: enrolledRecipient }
+        : reissuing ? { accountScopedWriteV2At: 12 } : {}),
       ...(rotatedContentKeyFingerprint ? { rotatedContentKeyFingerprint } : {}),
       signingKeyFingerprint: kind === 'plain' ? null : reissuing
         ? computeAccountEncryptionMigrateKeyFingerprintV1(incumbent.publicKey) : 'signing',
@@ -588,7 +632,8 @@ describe('trusted auth api-tokens commands', () => {
           tokenId,
           label: {
             content: body.label.content,
-            recipientEnvelope: body.label.content.t === 'plain' ? null : body.label.recipients[0]!.envelope,
+            recipientEnvelope: body.label.content.t === 'plain' || kind === 'unreadableIssuedLabel'
+              ? null : body.label.recipients[0]!.envelope,
           },
           displayPrefix: `hap_v1_${tokenId.slice(0, 8)}`,
           createdAt: '2026-09-05T00:00:00Z',

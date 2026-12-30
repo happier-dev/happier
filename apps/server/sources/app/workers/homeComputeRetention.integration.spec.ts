@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MANAGED_RETENTION_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -39,7 +40,7 @@ async function openHome(entries: readonly HomeComputeProviderV1[], access?: obje
 }
 async function openHomeWith<Web extends Readonly<{ request: typeof fetch }>>(entries: readonly HomeComputeProviderV1[],
     openWeb: (now: () => number) => Web, access?: object,
-    /** 'all' also looks by itself, as a Home does. */ serverRole?: 'all') {
+    /** 'all' also looks by itself, as a Home does. */ serverRole?: 'all', withPresetRetention = true) {
     const configure = (next: readonly HomeComputeProviderV1[]) => { process.env.HAPPIER_COMPUTE_PROVIDERS = JSON.stringify(next); };
     configure(entries);
     process.env.HAPPIER_COMPUTE_PROVIDER_KEYS = JSON.stringify(Object.fromEntries(entries.map(({ id }) => [id, `key-of-${id}`])));
@@ -57,7 +58,8 @@ async function openHomeWith<Web extends Readonly<{ request: typeof fetch }>>(ent
     };
     const presetId = randomUUID();
     const saved = await post('/v1/machines/presets/create', { homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
-        contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60 * 60_000, effect: 'stop' }, wakeOnAcceptedMessage: true,
+        contentEncryptionMode: 'plain', wakeOnAcceptedMessage: true,
+        ...(withPresetRetention ? { retention: { kind: 'unused', afterMs: 60 * 60_000, effect: 'stop' } } : {}),
         content: { t: 'plain', v: { v: 1, name: 'Cloud computer', funding: { kind: 'home', size: 'small' } } }, recipients: [] });
     expect(saved.status, JSON.stringify(saved.body)).toBe(200);
     const { revision } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } });
@@ -72,9 +74,9 @@ async function openHomeWith<Web extends Readonly<{ request: typeof fetch }>>(ent
         const answer = await web.request(url, init);
         return net.answer?.(path, init) ?? answer;
     }, onError, now: () => new Date(Date.now() + clock.ahead) });
-    const press = async () => {
+    const press = async (retention?: { kind: 'deadline'; at: number; effect: 'delete' }) => {
         const requestId = randomUUID();
-        const input = { selection: { kind: 'preset', homeId, id: presetId, revision } };
+        const input = { selection: { kind: 'preset', homeId, id: presetId, revision }, ...(retention ? { retention } : {}) };
         const originalActionEnvelope = { v: 1 as const, requestId, input };
         return await post('/v1/machines/managed/controller/admit', { input, requestId, continuationPresent: false,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope), originalActionEnvelope });
@@ -96,6 +98,65 @@ async function openHomeWith<Web extends Readonly<{ request: typeof fetch }>>(ent
 }
 
 const day = 24 * 60 * 60_000;
+
+it('can Keep a Home-provided computer made with a personal delete deadline', async () => {
+    const { net, press, post, row, signedIn } = await openHomeWith([entry('first')], () => createE2bWeb(homeId),
+        undefined, undefined, false);
+    let createBody: unknown;
+    net.before = async (path, init) => {
+        if (path === '/v2/sandboxes' && init?.method === 'POST') createBody = await new Response(init.body).json();
+    };
+    const deadline = { kind: 'deadline', at: Date.now() + day, effect: 'delete' } as const;
+    const created = await press(deadline);
+    expect(created.status, JSON.stringify(created.body)).toBe(200);
+    const id = created.body.machine.id;
+    await signedIn(id);
+    await worker.settled();
+    expect(await row(id)).toMatchObject({ retention: deadline });
+    expect(createBody).toMatchObject({ autoPause: true, timeout: 3600 });
+
+    const keep = { kind: 'until-delete' } as const;
+    const updated = await post('/v1/machines/managed/controller/admit-control', {
+        action: MANAGED_RETENTION_UPDATE_ACTION_ID_V1, requestId: randomUUID(), input: { homeId, managedId: id,
+            expectedIntentRevision: (await row(id)).intentRevision, retention: keep, wakeOnAcceptedMessage: false },
+    });
+    expect(updated.status, JSON.stringify(updated.body)).toBe(200);
+    expect(await row(id)).toMatchObject({ retention: keep });
+}, 60_000);
+
+it.each(['before', 'after'] as const)('starts a Home-provided computer %s its fixed suspend time', async when => {
+    const { web, press, lease, signedIn, look, power, post, row } = await openHome([entry('first')]);
+    const { body: { machine: { id } } } = await press();
+    await signedIn(id);
+    await worker.settled();
+    const deadline = { kind: 'deadline', at: Date.now() + 60_000, effect: 'stop' } as const;
+    const retention = await post('/v1/machines/managed/controller/admit-control', {
+        action: MANAGED_RETENTION_UPDATE_ACTION_ID_V1, requestId: randomUUID(), input: { homeId, managedId: id,
+            expectedIntentRevision: (await row(id)).intentRevision, retention: deadline, wakeOnAcceptedMessage: true },
+    });
+    expect(retention.status, JSON.stringify(retention.body)).toBe(200);
+    expect(await power(id, 'stop')).toMatchObject({ status: 200 });
+    await worker.settled();
+    expect(await lease(id)).toMatchObject({ status: 'hibernated' });
+    expect(await row(id)).toMatchObject({ retention: deadline });
+
+    const passDeadline = () => vi.useFakeTimers({ toFake: ['Date'], now: deadline.at + 1 });
+    try {
+        if (when === 'after') passDeadline();
+        expect(await power(id, 'start')).toMatchObject({ status: 200 });
+        await worker.settled();
+        await look(id);
+        expect([...web.sandboxes.values()].map(({ state }) => state)).toEqual(['running']);
+        expect(await lease(id)).toMatchObject({ status: 'running' });
+        if (when === 'before') {
+            expect(await row(id)).toMatchObject({ retention: deadline });
+            passDeadline();
+            await look(id);
+            expect([...web.sandboxes.values()].map(({ state }) => state)).toEqual(['paused']);
+        }
+        expect(await row(id)).toMatchObject({ retention: { kind: 'unused', afterMs: 60 * 60_000, effect: 'stop' } });
+    } finally { vi.useRealTimers(); }
+}, 60_000);
 
 it('keeps the files of a stopped computer for 30 days, says so from the start, and then deletes it', async () => {
     const { web, press, lease, signedIn, clock, look, power, post, row } = await openHome([entry('first')]);
@@ -124,6 +185,8 @@ it.each(['took the provider away', 'has a key there that is refused'] as const)(
     const { configure, web, press, signedIn, control, look, row, onError } = await openHome([entry('first')]);
     const { body: { machine: { id } } } = await press();
     await signedIn(id);
+    // Enrollment is visible before the worker finishes the original Start.
+    await worker.settled();
     if (why === 'took the provider away') {
         configure([]);
         process.env.HAPPIER_COMPUTE_PROVIDER_KEYS = '{}';
@@ -158,6 +221,37 @@ it('ends the hold on credits once when Delete was pressed twice while the provid
     await look(id);
     expect(await lease(id)).toEqual(ended);
     expect(await db.sandboxCreditEntry.count()).toBe(booked);
+}, 60_000);
+
+it('retries a failed Boat renewal Stop without replacing the hold or deletion day', async () => {
+    const boat = { pluginId: 'happier.machine.boat', localId: 'boat' };
+    const { web, net, press, lease, signedIn, clock, look, power, row, onError } = await openHomeWith(
+        [entry('first', { provider: boat })], now => createBoatWeb(homeId, now));
+    const { body: { machine: { id } } } = await press();
+    await signedIn(id);
+    expect(await power(id, 'stop')).toMatchObject({ status: 200 });
+    await vi.waitFor(async () => { expect(await lease(id)).toMatchObject({ status: 'hibernated' }); });
+    await worker.settled();
+    const held = await lease(id);
+    const lifecycle = readManagedAdmissionState((await row(id)).admittedInput).hostedLifecycle;
+    let refused = false;
+    net.before = path => {
+        if (!refused && path.endsWith('/stop')) {
+            refused = true;
+            throw new TypeError('fetch failed');
+        }
+    };
+    onError.mockClear();
+    clock.ahead = 11 * day;
+    await look(id);
+    expect(refused).toBe(true);
+    expect(onError).toHaveBeenCalled();
+    expect(readManagedAdmissionState((await row(id)).admittedInput).hostedLifecycle).toEqual(lifecycle);
+    clock.ahead += 60_000;
+    await look(id);
+    expect([...web.sandboxes.values()].map(({ state }) => state)).toEqual(['archived']);
+    expect(await lease(id)).toEqual(held);
+    expect(readManagedAdmissionState((await row(id)).admittedInput).hostedLifecycle).toMatchObject({ deleteAt: lifecycle?.deleteAt });
 }, 60_000);
 
 it('keeps them as long at a provider that deletes a stopped computer earlier, at no cost to the person', async () => {

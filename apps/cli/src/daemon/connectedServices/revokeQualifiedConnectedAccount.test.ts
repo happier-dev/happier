@@ -16,7 +16,8 @@ import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolv
 import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import type { PreparedPluginDevelopmentActivationGraph } from '@/plugins/authoring/sourceModule';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { listQualifiedConnectedAccountsV4, QualifiedConnectedAccountCredentialConflictError, type deleteQualifiedConnectedAccountCredentialV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { ConnectedServiceGroupHomeCleanupScheduler } from './homes/ConnectedServiceGroupHomeCleanupScheduler';
@@ -77,6 +78,7 @@ async function createHarness(retireOnRelease = false, afterRelease?: () => void)
     },
   };
   const readConfiguration = vi.fn(async () => null);
+  const brokerMetadata: { secretLocation?: 'broker' } = {};
   const readCredential = vi.fn(async () => ({
     ref: account,
     authenticationModeId: 'api-key',
@@ -87,7 +89,7 @@ async function createHarness(retireOnRelease = false, afterRelease?: () => void)
       kind: 'credential', accountMode: 'plain', payload: { v: 1, values: { token: 'sk-current' } },
       randomBytes: length => new Uint8Array(length),
     }),
-    metadata: { scopes: [] },
+    metadata: { scopes: [], ...brokerMetadata },
   }));
   const owner = createQualifiedConnectedAccountEstablishedRuntimeOwner({
     reloadController: {
@@ -200,6 +202,78 @@ describe('revokeQualifiedConnectedAccount', () => {
         expect(await readFile(join(directory, 'trust.json'), 'utf8')).toBe('deliberate-trust');
       }
     });
+  });
+
+  it('revokes the credential in a qualified Agent home while preserving its history', async () => {
+    const pluginId = 'acme.agent.native';
+    const localId = 'native';
+    const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
+      controller: pluginReloadController,
+      plugins: [{
+        manifest: createPluginManifestV2Fixture({
+          id: pluginId,
+          hostAccess: {
+            required: [{
+              id: 'native-home',
+              capability: 'environment',
+              reason: 'Read the declared native home.',
+              scope: { keys: ['NATIVE_HOME'] },
+            }],
+            optional: [],
+          },
+          contributes: {
+            agents: [{
+              id: localId, title: 'Native', primary: 'sessions', runtime: { kind: 'custom' },
+              capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+            }],
+          },
+        }),
+        files: {
+          'runner.mjs': 'export async function createRuntime() { throw new Error("Unexpected Session open"); }',
+          'daemon.mjs': `
+            import { createRuntime } from './runner.mjs';
+            export function activate(api) {
+              api.agents.register('native', createRuntime, {
+                sessionRunnerFactory: { module: './runner.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+                connectedAccountLaunch: { stateSharingDescriptor: {
+                  nativeHome: { environmentKey: 'NATIVE_HOME', defaultRelativePath: '.native', materializedDirectoryName: 'native-home' },
+                  providerSupportStatus: 'supported',
+                  config: { supported: true, modes: ['isolated'], entries: [] },
+                  state: { supported: true, modes: ['isolated'], entries: [] },
+                  authIsolation: { mode: 'materialized_home', secretEntries: ['credential.json'] },
+                } },
+              });
+            }
+          `,
+        },
+      }],
+      runtimeOptions: { pluginIds: [pluginId] },
+    });
+    try {
+      const harness = await createHarness();
+      const root = await mkdtemp(join(tmpdir(), 'happier-revoke-qualified-agent-home-'));
+      createdDirectories.push(root);
+      const agentId = `${pluginId}/${localId}`;
+      const catalog = await fixture.registry.acquireAgentCatalogEntry!(agentId);
+      const descriptor = await catalog?.getConnectedServiceStateSharingDescriptor?.();
+      if (!descriptor?.nativeHome) throw new Error('The admitted Agent has no native home');
+      const home = resolveConnectedServiceNativeHomeTargetRoot({ activeServerDir: root, agentId,
+        nativeHome: descriptor.nativeHome, target: { kind: 'account', account } })!;
+      await mkdir(home, { recursive: true });
+      await materializeConnectedServiceNativeHomeCredentials({ targetRoot: home,
+        declaredSecretEntries: descriptor.authIsolation.secretEntries, files: { 'credential.json': Buffer.from('selected') } });
+      await writeFile(join(home, 'history.jsonl'), '{}');
+      const cleanup = new ConnectedServiceGroupHomeCleanupScheduler({
+        activeServerDir: root, runtimeRegistry: new ConnectedServiceRuntimeRegistry(), hasLiveTarget: () => false,
+      });
+      await expect(revokeQualifiedConnectedAccount({ account, cleanupGroupReferences: true, token: harness.credentials.token,
+        resolveV4Support: () => 'advertised', resolveRemovalReviewSupport: () => 'advertised',
+        establishedRuntimeOwner: harness.owner, deleteCredential: harness.deleteCredential,
+        cleanupAccountHomes: account => cleanup.scheduleDeletedAccountCleanup({ account }),
+      })).resolves.toMatchObject({ status: 'deleted' });
+      await expect(lstat(join(home, 'credential.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await readFile(join(home, 'history.jsonl'), 'utf8')).toBe('{}');
+    } finally { await fixture.dispose(); }
   });
 
   it.each(['timeout', 'internal', 'rollback'] as const)('preserves the actual credential-delete disposition after %s at the Home HTTP boundary', async failure => {
@@ -332,6 +406,19 @@ describe('revokeQualifiedConnectedAccount', () => {
       token: harness.credentials.token,
       deletion: { ref: account, expectedCredentialRevision: credentialRevision, cleanupGroupReferences: false, emergencyRevoke: true },
     });
+  });
+  it('requires a Broker withdrawal before emergency deletion of its Home credential', async () => {
+    const harness = await createHarness();
+    const current = await harness.readCredential();
+    harness.readCredential.mockResolvedValueOnce({ ...current,
+      metadata: { ...current.metadata, secretLocation: 'broker' } });
+
+    await expect(revokeQualifiedConnectedAccount({
+      account, cleanupGroupReferences: false, token: harness.credentials.token,
+      resolveV4Support: () => 'advertised', resolveRemovalReviewSupport: () => 'advertised',
+      emergencyRevoke: true, establishedRuntimeOwner: harness.owner, deleteCredential: harness.deleteCredential,
+    })).rejects.toMatchObject({ code: 'connected_account_credential_secret_unavailable' });
+    expect(harness.deleteCredential).not.toHaveBeenCalled();
   });
   it('retains newly reported native custody when exact credential CAS follows asynchronous preparation', async () => {
     const harness = await createHarness();

@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { TeamCredentialResourceCatalogEntryV1Schema } from '../teams/credentials/resourceV1.js';
+import { readSessionSetupConnectedResourceIdsV1 } from '../sessions/creation/sessionStartConnectedServicesV1.js';
 import { createActionExecutor, type ActionExecutorContext } from './actionExecutor.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
@@ -18,6 +20,13 @@ import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.
 import { BUILT_IN_ROLES_V1 } from '../prompts/roles/builtInRolesV1.js';
 import { ExecutionRunStartRequestSchema } from '../execution/runs/startRequest.js';
 import type { ResolvedRoleV1 } from '../prompts/roles/rolesV1.js';
+import type { SessionCrewRosterV1 } from '../prompts/roles/sessionRolesSnapshot.js';
+import { prepareRetainedCrewRunStartsV1 } from '../sessions/crews/crewRowStartAvailabilityV1.js';
+import { projectRunStartEnvironmentSelectorV1 } from '../workflows/workflowRunSignInsV1.js';
+import { AcpCatalogDefinitionV1Schema } from '../acp/catalog/catalogSchemasV1.js';
+import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '../agents/executionTargetV1.js';
+import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
+import { MachineSessionSecretGrantContentV1Schema } from '../deployments/machineSessionSecretGrantContentV1.js';
 
 const source = 'c123456789012345678901234';
 const target = 'c123456789012345678901235';
@@ -470,6 +479,104 @@ describe('Machine reach through existing Session Action targets', () => {
       expect(starts[0]).not.toHaveProperty('request.connectedServices.bindingsByServiceId.parent/auth');
     });
 
+  it('lends only the other own Agents its retained rows select and leaves an unavailable row behind', async () => {
+    const target = (definitionId: string) => ({ kind: 'agent' as const,
+      identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId });
+    const targetKey = (id: string) => buildBackendTargetKeyV2(target(id));
+    const baseRow = { as: 'session' as const, job: 'Read the diff' };
+    const customRow = (id: string) => ({ ...baseRow, rowId: id, roleId: 'assistant',
+      setup: { kind: 'custom' as const, setup: { preferredAgentTargetKey: targetKey(id) } } });
+    const crew: SessionCrewRosterV1 = { source: { kind: 'session_edit', sessionId: source }, rows: [
+      { ...baseRow, rowId: 'parent' },
+      { ...baseRow, rowId: 'role', roleId: 'assistant' },
+      { ...baseRow, rowId: 'preset', roleId: 'assistant',
+        setup: { kind: 'preset', presetId: 'saved', presetName: 'Saved' } },
+      customRow('custom'), customRow('missing'), customRow('unshareable'),
+      { ...customRow('unrelated'), parentRowId: 'parent' },
+    ] };
+    const definitionReads: string[] = [];
+    const borrowed = formatSharedSavedSecretRefV1('borrowed');
+    const owned = formatSharedSavedSecretRefV1('owned');
+    const { crewStarts, runOwnAgents } = await prepareRetainedCrewRunStartsV1({ crew, overrides: {}, sessionRoles: {}, notes: '' }, {
+      changes: { status: 'ready', overrides: { assistant: { roleId: 'assistant', engine: { agentTargetKey: targetKey('role') } } } },
+      own: { status: 'ready', entries: [] }, leftOut: [],
+    }, target('lead'), {
+      readAgentDefinition: async id => {
+        definitionReads.push(id);
+        if (id === 'missing') return null;
+        return AcpCatalogDefinitionV1Schema.parse({ id, name: id, title: id,
+          launch: { kind: 'command', command: '/guest/agent' }, createdAt: 1, updatedAt: 1, env:
+            id === 'unshareable' || id === 'custom' ? { TOKEN: { t: 'savedSecret', secretId: id === 'custom' ? owned : borrowed } } : {},
+        });
+      },
+      readSavedSecretValues: async refs => new Map(refs.map(ref => [ref, {
+        sendable: ref === owned, value: ref === owned ? 'own-value' : 'borrowed-value',
+      }])),
+    }, async ({ presetId, selectTarget }) => {
+      const profile = AiLaunchProfileV1Schema.parse({
+        v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Saved', createdAt: 1, updatedAt: 1,
+        preferredAgentTargetKey: targetKey('preset'),
+      });
+      const selected = selectTarget(profile);
+      if (!selected) throw new Error('Expected the Agent from the saved Preset');
+      return { agentTargetKey: selected.agentTargetKey, environment: {
+        selection: projectRunStartEnvironmentSelectorV1({ profileId: presetId }), values: {}, launchProfile: profile,
+      } };
+    });
+    const grant = MachineSessionSecretGrantContentV1Schema.parse({ kind: 'startEnvironment', values: {}, crewStarts, runOwnAgents });
+    expect(grant).toMatchObject({ runOwnAgents: [{ definition: { id: 'role' } }, { definition: { id: 'preset' } },
+      { definition: { id: 'custom', env: {} }, secretEnvironment: { TOKEN: 'own-value' } }],
+      crewStarts: [{ rowId: 'preset', start: { agentTargetKey: targetKey('preset') } }],
+    });
+    expect(definitionReads).toEqual(['role', 'preset', 'custom', 'missing', 'unshareable']);
+    expect(JSON.stringify(grant)).not.toContain('borrowed-value');
+  });
+
+  it('starts a retained Crew Preset on its prepared Agent after the lead changes Agents', async () => {
+    const { agentStartContext } = agent;
+    if (!agentStartContext) throw new Error('Expected the Agent caller fixture');
+    const changedAgent = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+    const crew: SessionCrewRosterV1 = { source: { kind: 'session_edit', sessionId: source }, rows: [{
+      rowId: 'review', label: 'Reviewer', as: 'session', job: 'Read the diff',
+      setup: { kind: 'preset', presetId: 'saved', presetName: 'Saved' },
+    }] };
+    const { crewStarts: retained } = await prepareRetainedCrewRunStartsV1({ crew, overrides: {}, sessionRoles: {}, notes: '' },
+      undefined, startHere.agentTarget, { readAgentDefinition: async () => null, readSavedSecretValues: async () => new Map() }, async ({ presetId, selectTarget }) => {
+        const profile = AiLaunchProfileV1Schema.parse({
+          v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Saved', createdAt: 1, updatedAt: 1,
+        });
+        const target = selectTarget(profile);
+        if (!target) throw new Error('Expected the Agent from the original lead');
+        return { agentTargetKey: target.agentTargetKey, environment: {
+          selection: projectRunStartEnvironmentSelectorV1({ profileId: presetId }), values: {}, launchProfile: profile,
+        } };
+      });
+    const starts: unknown[] = [];
+    const executor = createActionExecutor({
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'own' }),
+      executionRunStart: async (sessionId, request) => {
+        starts.push({ sessionId, request });
+        return { runId: 'crew-run', callId: 'crew-call', sidechainId: 'crew-call' };
+      },
+    });
+    const context: ActionExecutorContext = {
+      ...agent, retainedSessionCrewRowsAsRuns: true, readRetainedCrewRunStarts: async () => retained,
+      agentStartContext: { ...agentStartContext, crew,
+        baseline: { ...agentStartContext.baseline, configuration: { agentTarget: changedAgent } } },
+    };
+    const input = {
+      sessionId: source, crewRowId: 'review', instructions: 'Check the work', intent: 'delegate',
+      retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+    };
+
+    const started = await executor.execute('execution.run.start', input, context);
+    expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
+    expect(starts).toMatchObject([{ sessionId: source, request: { backendTarget: startHere.agentTarget, launchProfileId: 'saved' } }]);
+    await expect(executor.execute('execution.run.start', { ...input, backendTarget: changedAgent }, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable', details: { agentStartRefusal: { reason: 'selection_unavailable' } } });
+    expect(starts).toHaveLength(1);
+  });
+
   it.each(['execution.run.start', 'subagents.delegate.start'] as const)(
     'starts only a retained Crew row on the Session computer and within its permission through %s', async actionId => {
       const { agentStartContext } = agent;
@@ -681,6 +788,15 @@ describe('Machine reach through existing Session Action targets', () => {
         configuration: { model: unset, mode: unset, permissionIntent: unset, options: { reasoning_effort: { value: `${name}-effort`, updatedAtMs: 4 } } },
         envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }], secretBindings: { TOKEN: `${name}-secret` } };
     };
+    const searchPurpose = { consumer: codex.identity, purpose: 'search' };
+    const searchService = { pluginId: 'test.accounts', localId: 'search' };
+    const searchSelection = { source: 'team_resource', resourceId: 'search', deliveryMode: 'brokered' } as const;
+    const searchResource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+      id: 'search', teamId: 'studio', resourceRevision: 7, readiness: { kind: 'available' }, mayBroker: true, mayReceiveDirect: false,
+      displayName: null, sourceOwnerDisplayName: null, recoveryAction: null, directMaterialState: 'never_delivered',
+      sessionUsePolicy: 'personal_allowed', providerModels: [], connectedServiceSelections: [searchSelection],
+      sourcePresentation: { kind: 'connected_service', service: searchService },
+    });
     const starts: unknown[] = [];
     const saved: Record<string, object | null> = {};
     const crew = { source: { kind: 'session_edit' as const, sessionId: source }, rows: [
@@ -695,8 +811,14 @@ describe('Machine reach through existing Session Action targets', () => {
       },
       readPersonSessionCrewStart: async () => ({ roles: { v: 1, crew },
         parent: { agentTarget: codex, executionTarget: { serverId: 'home', machineId: 'own' } } }),
-      readCrewRunSetupConnectedServiceFacts: async ({ agentTarget }) => ({ purposes: [
-        { purpose: { consumer: agentTarget.identity, purpose: 'auth' }, service, teamResource: null, target: null }] }),
+      readCrewRunSetupConnectedServiceFacts: async ({ agentTarget, choices: accounts }) => {
+        const purposes = [
+          { purpose: { consumer: agentTarget.identity, purpose: 'auth' }, service, teamResource: null, target: null },
+          { purpose: searchPurpose, service: searchService, teamResource: null, target: null },
+        ];
+        return { purposes, resources: readSessionSetupConnectedResourceIdsV1(accounts, purposes).includes(searchResource.id)
+          ? [searchResource] : [] };
+      },
       executionRunCheckProtocolV2: async () => ({ ok: true }),
       executionRunStart: async (_sessionId, request, options) => {
         starts.push({ request, row: options?.startedCrewRow?.rowId });
@@ -724,6 +846,20 @@ describe('Machine reach through existing Session Action targets', () => {
       expect(JSON.stringify(starts)).not.toContain('row-');
     }
 
+    // The catalog exposes the Crew credential only when the start requests it.
+    starts.length = 0;
+    saved[rowPreset] = { ...choices('row', codex, 'default'), connectedAccounts: [{
+      purpose: searchPurpose, choice: { account: 'team', resourceId: searchResource.id },
+    }] };
+    saved[named] = choices('named', codex, 'read-only');
+    const layered = await start();
+    expect(starts, JSON.stringify(layered)).toEqual([{ row: 'check', request: expect.objectContaining({
+      connectedServices: { v: 2, bindingsByServiceId: {
+        'test.accounts/auth': { source: 'connected', selection: 'profile', profileId: 'named-account' },
+        'test.accounts/search': searchSelection,
+      } },
+    }) }]);
+
     // What the named Preset leaves open stays the row's, its limits included.
     starts.length = 0;
     Object.assign(saved, { [rowPreset]: choices('row', claude, 'read-only'), [named]: {} });
@@ -738,6 +874,70 @@ describe('Machine reach through existing Session Action targets', () => {
     expect(await start()).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
     expect(starts).toEqual([]);
   });
+  it('admits the effective Crew row Machine under the same reach policy as a named Machine', async () => {
+    const { agentStartContext } = agent;
+    if (!agentStartContext) throw new Error('Expected the Agent caller fixture');
+    const rowTarget = { serverId: 'home', machineId: 'review-machine' };
+    const births: unknown[] = [];
+    const executor = createActionExecutor({
+      readSessionStartAgentRouting: key => key === targetKey ? { key, target: startHere.agentTarget } : undefined,
+      sessionSpawnNew: async ({ admittedInput }) => {
+        births.push(admittedInput);
+        return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+      },
+    });
+    const context: ActionExecutorContext = {
+      ...agent, serverId: 'home', runtimeAccountId: 'account',
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'session.spawn_new': ['agent'] } }),
+      agentStartContext: {
+        ...agentStartContext,
+        baseline: { ...agentStartContext.baseline, configuration: { agentTarget: startHere.agentTarget } },
+        availableAgentTargetKeys: [targetKey],
+        crew: { source: { kind: 'session_edit', sessionId: source }, rows: [
+          { rowId: 'review', as: 'session', label: 'Review', job: 'Read the diff', setup: { kind: 'custom',
+            setup: SessionSetupBodyV1Schema.parse({ placement: { fixed: rowTarget, directory: '/review/work' } }) } },
+        ] },
+      },
+    };
+    const input = { creationKey: 'agent-crew-review', crewRowId: 'review' };
+    const ownMachine = { ...context, machineDriveReach: { kind: 'own_machine' as const } };
+    expect(await executor.execute('session.spawn_new', input, ownMachine))
+      .toMatchObject({ ok: false, errorCode: 'machine_reach_denied', details: { machineId: rowTarget.machineId } });
+    expect(births).toEqual([]);
+
+    const start = await executor.execute('session.spawn_new', input, { ...context, machineDriveReach: { kind: 'any' } });
+    expect(start, JSON.stringify(start)).toMatchObject({ ok: true });
+    const explicit = await executor.execute('session.spawn_new', { ...input, ...startHere }, ownMachine);
+    expect(explicit, JSON.stringify(explicit)).toMatchObject({ ok: true });
+    expect(births).toEqual([
+      expect.objectContaining({ executionTarget: rowTarget, directory: { kind: 'path', path: '/review/work' } }),
+      expect.objectContaining(startHere),
+    ]);
+  });
+
+  it('refuses a Workflow Session step that names a Crew row it does not open', async () => {
+    const births: unknown[] = [];
+    const executor = createActionExecutor({
+      readSessionStartAgentRouting: key => key === targetKey ? { key, target: startHere.agentTarget } : undefined,
+      sessionSpawnNew: async ({ admittedInput }) => {
+        births.push(admittedInput);
+        return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+      },
+    });
+    const step: ActionExecutorContext = { ...agentContext('execution.run.start'), serverId: 'home', runtimeAccountId: 'account',
+      defaultSessionId: undefined, bypassApprovals: true, machineDriveReach: { kind: 'any' },
+      executionRunWorkflowRunId: 'workflow', agentStartWorkDepth: 1,
+      actionCaller: { kind: 'workflowRun', runId: 'workflow', authorization: {
+        principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } };
+    const input = { ...startHere, creationKey: 'workflow-member' };
+    const plain = await executor.execute('session.spawn_new', input, step);
+    expect(plain, JSON.stringify(plain)).toMatchObject({ ok: true });
+    expect(births).toHaveLength(1);
+    expect(await executor.execute('session.spawn_new', { ...input, crewRowId: 'review' }, step))
+      .toMatchObject({ ok: false, errorCode: 'crew_row_unavailable', details: { crewRowId: 'review' }, effectAttempted: false });
+    expect(births).toHaveLength(1);
+  });
+
   it('names the omitted Role when an Agent starts its Crew member as a Session', async () => {
     const { agentStartContext } = agent;
     if (!agentStartContext) throw new Error('Expected the Agent caller fixture');

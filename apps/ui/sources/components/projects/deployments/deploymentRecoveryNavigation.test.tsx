@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { describe, expect, it, vi } from 'vitest';
 
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -108,7 +109,16 @@ describe('useOpenDeploymentRecoveryDestination', () => {
       openEnvironmentTab.mockReset();
       openRecovery!('source');
       expect(openEnvironmentTab).not.toHaveBeenCalled();
-      expect(routerPush).toHaveBeenCalledWith('/projects/sources?source=src_1');
+      expect(routerPush).toHaveBeenLastCalledWith('/projects/sources?source=src_1&serverId=srv_1');
+
+      routerPush.mockClear();
+      const pagesRecovery = readDeploymentFailureRecoveryV1('cloudflare_pages_build_failed');
+      openRecovery!(pagesRecovery.nextAction.destination);
+      expect(openEnvironmentTab).toHaveBeenCalledWith({ tab: 'settings', section: 'servers-build' });
+      expect(routerPush).not.toHaveBeenCalled();
+
+      openRecovery!('project');
+      expect(routerPush).toHaveBeenLastCalledWith('/projects/sources?source=src_1&serverId=srv_1');
     } finally {
       await screen.unmount();
       standardCleanup();

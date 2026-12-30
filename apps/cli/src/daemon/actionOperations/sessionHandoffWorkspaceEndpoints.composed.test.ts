@@ -6,7 +6,9 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
-import { SessionHandoffWorkspaceEndpointsHandbackV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
+import { SessionHandoffWorkspaceEndpointsHandbackV1Schema, type WorkspaceSyncRelationshipV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { buildWorkspaceSyncRelationshipV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { materializeWorkspaceSyncEndpointsV1 } from '@happier-dev/protocol/workspaces/workspaceRefMaterializationV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createSocketRpcContinuation, socketRpcCodec } from '@happier-dev/sync-client';
@@ -24,7 +26,7 @@ import { materializeLocalWorkspaceSyncSeed, materializeWorkspaceSyncSeedExport, 
 import type { WorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
 import { createProductionDaemonWorkspaceSyncRuntime, createWorkspaceDestinationApprovalAuthorizer } from '@/daemon/startup/createProductionDaemonWorkspaceSyncRuntime';
 import { createDaemonWorkspaceSyncRuntime, type DaemonWorkspaceSyncRuntimeDependencies } from '@/daemon/startup/createDaemonWorkspaceSyncRuntime';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { createHostActionOperationRuntime } from './createHostActionOperationRuntime';
 import { createActionOperationStore } from './actionOperationStore';
 import { prepareProjectOpenReceiptPersistence } from './projectOpenReceiptPersistence';
@@ -47,7 +49,7 @@ const copyOnce = { kind: 'copy_once' as const, contentPolicy: keepSynced.content
  */
 async function runJourney(
   scenario: 'keep_synced' | 'app_leaves' | 'copy_once',
-  replacement?: { mode: 'plain' | 'e2ee'; yes: boolean; changeActionId?: true; local?: true; changeRoot?: true; stopDuringCopy?: true; waitForCopy?: true },
+  replacement?: { mode: 'plain' | 'e2ee'; yes: boolean; changeActionId?: true; local?: true; changeRoot?: true; stopDuringCopy?: true; waitForCopy?: true; caller?: 'guest' | 'program'; omitTargetAuthority?: true },
 ) {
   return await withTempDir('handoff-endpoints-', async activeServerDir => {
     const order: string[] = [];
@@ -76,16 +78,17 @@ async function runJourney(
       await mkdir(sourcePath);
       await writeFile(join(sourcePath, 'source-only.txt'), 'copy this file');
     }
+    const relationships: WorkspaceSyncRelationshipV1[] = [];
     const getProjectSnapshot = () => createPlainProjectAccountRowsSnapshotFixture({
         workspaceRefs: replacement?.local ? [
           { id: 'source-ref', serverId: 'home-1', machineId: 'source', rootPath: sourcePath, createdAtMs: 1 },
           { id: 'target-ref', serverId: 'home-1', machineId: targetMachineId, rootPath: targetPath, createdAtMs: 1 },
         ] : [],
-        relationships: [], organizations: [], rows: [],
+        relationships, organizations: [], rows: [],
         graphRevision: 1, loadedAtMs: 1, scopeKey: 'account-1',
     });
     const target = createWorkspaceSyncTargetAuthority({
-      localServerId: 'home-1', localMachineId: targetMachineId, getProjectSnapshot,
+      localServerId: 'home-1', localMachineId: targetMachineId, localAccountId: 'account-1', getProjectSnapshot,
       callMachineRpc: async () => { throw new Error('Unexpected outbound target RPC'); },
       assertTargetReplacementAuthorized: createWorkspaceDestinationApprovalAuthorizer(),
       bootstrap: { materializationDirectory: join(activeServerDir, 'staging'),
@@ -122,7 +125,7 @@ async function runJourney(
       } };
     const appLeaves = new AbortController();
     const app = createSocketRpcContinuation({ socket: appSocket as never, requestId: appRequestId,
-      method: `source:${RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3}`, content: { mode: 'plain' }, signal: appLeaves.signal,
+      method: `source:${RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3}`, content, signal: appLeaves.signal,
       onRequest: async value => {
         const handback = SessionHandoffWorkspaceEndpointsHandbackV1Schema.parse(value);
         order.push('app_handback');
@@ -191,23 +194,36 @@ async function runJourney(
       if (replacement?.local) {
         if (!selectRelationshipOwner) throw new Error('Missing production Workspace Sync relationship owner');
         await selectRelationshipOwner(input, context);
+        const sync = scenario === 'keep_synced';
+        const relationshipId = deriveWorkspaceSyncRelationshipId(input.operationId);
+        const refs = getProjectSnapshot().workspaceRefs;
+        const relationship = sync ? buildWorkspaceSyncRelationshipV1({
+          relationshipId, controllerMachineId: 'source', source: refs[0]!, target: refs[1]!,
+          purpose: 'project_files', mode: keepSynced.mode, contentPolicy: keepSynced.contentPolicy, enabled: true, nowMs: 1,
+        }) : undefined;
+        // The relay's Account-row boundary exposes the disabled intent staged before target preparation.
+        if (relationship) relationships.push({ ...relationship, enabled: false });
+        const bootstrapOperationId = sync ? relationshipId : input.operationId;
+        // The relay can deliver installed Machine admission without attaching a caller authority.
+        const targetContext = replacement.omitTargetAuthority ? { ...context, callerAuthority: undefined } : context;
         await target.prepareBootstrapAtTarget({
-          v: 1, bootstrapOperationId: input.operationId, endpointRole: 'beta', targetWorkspaceRefId: 'target-ref',
-          targetMachineId, policyDigest: copyOnce.contentPolicy.policyDigest, createIfMissing: true,
-          owner: { kind: 'copy_once', operation: { v: 1, operationId: input.operationId,
+          v: 1, bootstrapOperationId, endpointRole: 'beta', targetWorkspaceRefId: 'target-ref',
+          targetMachineId, policyDigest: copyOnce.contentPolicy.policyDigest, createIfMissing: true, seedRequestKey: 'a'.repeat(64),
+          ...(relationship ? { transientRelationship: relationship } : {}),
+          owner: sync ? { kind: 'relationship', relationshipId } : { kind: 'copy_once', operation: { v: 1, operationId: input.operationId,
             controllerMachineId: 'source', alphaWorkspaceRefId: 'source-ref', betaWorkspaceRefId: 'target-ref',
             contentPolicy: copyOnce.contentPolicy } },
           targetBootstrap: 'materialize_from_source_workspace',
           targetReplacementApproval: input.targetReplacementApproval,
           targetReplacementApprovalActionInput: input.targetReplacementApprovalActionInput,
-        }, context);
+        }, targetContext);
         await target.releaseBootstrapAtTarget({
-          v: 1, bootstrapOperationId: input.operationId, targetWorkspaceRefId: 'target-ref',
-          targetMachineId, reason: 'copy_committed',
+          v: 1, bootstrapOperationId, targetWorkspaceRefId: 'target-ref',
+          targetMachineId, reason: sync ? 'relationship_committed' : 'copy_committed',
         }, context);
       }
       // The Sync owner reads both endpoint rows from the Account here.
-      if (scenario === 'keep_synced') {
+      if (scenario === 'keep_synced' && !replacement?.local) {
         expect(accountRows.map(ref => ref.id).sort()).toEqual([input.sourceWorkspaceRefId, input.targetWorkspaceRefId].sort());
       }
       throw Object.assign(new Error('Sync preparation reached'), { code: 'workspace_preparation_reached' });
@@ -244,10 +260,12 @@ async function runJourney(
       const params = await socketRpcCodec.encodeParams(content, input, { method, callId });
       // Home substitutes a relay-local request ID. The original Action ID
       // remains in the payload, which Home cannot read for an encrypted Account.
-      const raw = await daemon.handleRequest({ method, params, requestId: daemonRequestId, callerAuthority: 'present_user',
-        ...(replacement?.local ? { machineAdmission: { actorAccountId: 'account-1', custodianAccountId: 'account-1',
+      const raw = await daemon.handleRequest({ method, params, requestId: daemonRequestId,
+        callerAuthority: replacement?.caller === 'program' ? 'account_automation' : 'present_user',
+        ...(replacement?.local ? { machineAdmission: {
+          actorAccountId: replacement.caller === 'guest' ? 'guest-account' : 'account-1', custodianAccountId: 'account-1',
           installationId: installationId!, machineId: 'source', role: 'manage', encryptionMode } } : {}),
-        ...(replacement ? {} : { continuation: true, continuationReturn: { socketId: 'app-socket', requestId: appRequestId } }) });
+        ...(replacement && scenario === 'copy_once' ? {} : { continuation: true, continuationReturn: { socketId: 'app-socket', requestId: appRequestId } }) });
       return await socketRpcCodec.decodeResult(content, { ok: true, result: raw }, callId);
     });
     const confirm = vi.fn<NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>>(async () => {
@@ -263,7 +281,7 @@ async function runJourney(
     try {
       if (replacement?.local) {
         process.env.HAPPIER_HOME_DIR = activeServerDir;
-        ({ installationId } = readOrCreateInstallationIdentitySync());
+        ({ installationId } = await readOrCreateInstallationIdentity());
         const tokenBody = Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url');
         sourceRuntime = await createProductionDaemonWorkspaceSyncRuntime({
           releaseChannel: 'publicdev',
@@ -372,6 +390,43 @@ async function runJourney(
 }
 
 describe('App-issued kept-synced Handoff endpoints', () => {
+  it('starts preparing Keep updated after the person confirms the unchanged occupied destination', async () => {
+    const run = await runJourney('keep_synced', { mode: 'e2ee', yes: true, local: true });
+    expect(run.confirm).toHaveBeenCalledTimes(1);
+    expect(run.result, JSON.stringify(run.result)).toMatchObject({ ok: false, errorCode: 'workspace_preparation_reached' });
+    expect(run.copiedFile).toBe('copy this file');
+    expect(run.destinationFile).toBe('keep this file');
+  });
+
+  it('refuses the reviewed input when the target has Machine admission without caller authority', async () => {
+    const run = await runJourney('keep_synced', { mode: 'e2ee', yes: true, local: true, omitTargetAuthority: true });
+    expect(run.confirm).toHaveBeenCalledOnce();
+    expect(run.result).toMatchObject({ ok: false, errorCode: 'approval_stale' });
+    expect(run.copiedFile).toBeNull();
+    expect(run.destinationFile).toBe('keep this file');
+    expect(run.sourceStop).not.toHaveBeenCalled();
+  });
+
+  it('refuses Keep updated when the reviewed destination directory was replaced', async () => {
+    const run = await runJourney('keep_synced', { mode: 'e2ee', yes: true, local: true, changeRoot: true });
+    expect(run.result).toMatchObject({ ok: false, errorCode: 'approval_stale',
+      failureCause: { phase: 'workspace_sync.target_bootstrap.approval' } });
+    expect(run.copiedFile).toBeNull();
+    expect(run.destinationFile).toBe('keep this file');
+    expect(run.sourceStop).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { caller: 'guest', errorCode: 'target_unavailable' },
+    { caller: 'program', errorCode: 'approval_stale' },
+  ] as const)('refuses the native reviewed input from a $caller', async ({ caller, errorCode }) => {
+    const run = await runJourney('keep_synced', { mode: 'e2ee', yes: true, local: true, caller });
+    expect(run.result).toMatchObject({ ok: false, errorCode });
+    expect(run.copiedFile).toBeNull();
+    expect(run.destinationFile).toBe('keep this file');
+    expect(run.sourceStop).not.toHaveBeenCalled();
+  });
+
   it('returns the target capture to the issuing App, which commits the exact pair before Sync starts', async () => {
     const run = await runJourney('keep_synced');
     expect(run.order).toEqual(['target_capture', 'app_handback', 'app_rows_committed', 'sync_prepare']);

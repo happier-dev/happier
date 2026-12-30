@@ -106,13 +106,8 @@ export function createCliPromptsActionDeps(
     const read = async () => {
       const { createCliPromptLibraryStore } = await import("@/settings/prompts/promptLibraryStore");
       const store = createCliPromptLibraryStore({ credentials, signal });
-      const catalog = await store.readPromptLibraryCatalog(undefined, { maintainSource: false });
-      const absent = (catalog.status === 'ready' || catalog.status === 'partial')
-        && !catalog.rows.some(row => row.record.key === 'invocations')
-        && !catalog.tombstones.some(row => row.key === 'invocations')
-        && !catalog.diagnostics.some(row => row.key === 'invocations');
-      const source = absent ? await store.readSourceSnapshot() : null;
-      const current = readPromptLibraryCatalogRecordV1({ catalog, key: 'invocations', ...(source ? { rawSettings: source.raw } : {}) });
+      const projection = await store.readCatalog(signal, 'invocations');
+      const current = readPromptLibraryCatalogRecordV1({ ...projection, key: 'invocations' });
       store.assertCurrent();
       return current.status === 'ready' && current.record.key === 'invocations'
         ? { invocations: current.record.value, revision: current.revision, assertCurrent: store.assertCurrent } : null;
@@ -267,7 +262,7 @@ export function createCliPromptsActionDeps(
           return REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(await registry.execute('registries.items.read',
             { kind: 'skill', sourceId, itemId: normalizedItemId })).item;
         },
-        installLibrary: pointer => executeSkillAction({ actionId: 'skills.install', input: { source: { kind: 'registry', ...pointer } }, context }),
+        installLibrary: input => executeSkillAction({ actionId: 'skills.install', input, context }),
         request, signal,
       });
     },

@@ -5,15 +5,16 @@ import { HappyError } from '@/utils/errors/errors';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage } from '@/sync/domains/state/storage';
+import { readSessionResumeCapabilityOptions, type SessionResumeCapabilityScope } from './readSessionResumeCapabilityOptions';
 
 export const SESSION_MESSAGE_SEND_NOT_RESUMABLE_ERROR_CODE = 'SESSION_NOT_RESUMABLE';
 
-export type SessionMessageSendEligibilityOptions = Readonly<{
+export type SessionMessageSendEligibilityOptions = SessionResumeCapabilityScope & Readonly<{
     resumeCapabilityOptions?: ResumeCapabilityOptions;
 }>;
 
 export function canSendUserMessageToSession(
-    session: Pick<Session, 'active' | 'metadata' | 'metadataLayoutVersion' | 'ownerMetadataView' | 'serverId'>,
+    session: Pick<Session, 'id' | 'active' | 'metadata' | 'metadataLayoutVersion' | 'ownerMetadataView' | 'serverId'>,
     options?: SessionMessageSendEligibilityOptions,
 ): boolean {
     if (session.active === true) {
@@ -24,8 +25,8 @@ export function canSendUserMessageToSession(
     const ownerMetadata = readSessionOwnerMetadataView(session);
     return resolveSessionResumeEligibility(
         ownerMetadata,
-        options?.resumeCapabilityOptions,
-        ownerMetadata?.machineId ? resolveServerScopedMachine(storage.getState(), session.serverId, ownerMetadata.machineId) : null,
+        options?.resumeCapabilityOptions ?? (ownerMetadata ? readSessionResumeCapabilityOptions(session, options) : undefined),
+        ownerMetadata?.machineId ? resolveServerScopedMachine(storage.getState(), options?.serverId ?? session.serverId, ownerMetadata.machineId) : null,
     ) !== 'ineligible';
 }
 
@@ -38,7 +39,7 @@ export function createSessionMessageSendNotResumableError(): HappyError {
 }
 
 export function assertCanSendUserMessageToSession(
-    session: Pick<Session, 'active' | 'metadata' | 'metadataLayoutVersion' | 'ownerMetadataView' | 'serverId'>,
+    session: Pick<Session, 'id' | 'active' | 'metadata' | 'metadataLayoutVersion' | 'ownerMetadataView' | 'serverId'>,
     options?: SessionMessageSendEligibilityOptions,
 ): void {
     if (!canSendUserMessageToSession(session, options)) {

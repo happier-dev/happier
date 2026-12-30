@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Text } from 'react-native';
 import { Button, Stack } from '@happier-dev/plugin-ui';
 import { isLocalServiceStateRunningV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import type { WorktreeServiceDatabaseTarget } from '@happier-dev/plugin-ui/hostApi';
@@ -7,10 +8,14 @@ import { useLocalServiceLauncherStateController } from '@/sync/domains/local/ser
 import type { LocalServiceLaunchTarget } from '@/sync/domains/local/services/launch';
 import { isLocalServiceStarting } from '@/sync/domains/local/services/serviceRow';
 import { t } from '@/text';
+import { useServerScopedMachine } from '@/sync/domains/state/storage';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { LocalServiceActionFailureNotice } from './LocalServiceActionFailureNotice';
 import { useLocalServiceActionRunner } from './localServiceActionOutcome';
 import type { ServiceRowStartHandler } from './ServiceRowView';
 import { useLocalServiceEntryActions } from './useLocalServiceEntryActions';
+
+const selectCustodianId = (machine: Machine | null) => machine?.access?.custodian.accountId;
 
 /**
  * Start for the stopped dev server a worktree database comes from: the Services row's own Start, through the same
@@ -38,10 +43,12 @@ export function WorktreeServiceStart({
     onRefresh: launcher.refresh,
     testID: 'database-service-start',
   });
+  const custodianId = useServerScopedMachine(workspace?.serverId, workspace?.machineId, selectCustodianId);
+  const borrowed = Boolean(wiring.viewerAccountId && custodianId && wiring.viewerAccountId !== custodianId);
   const service = launcher.state.targetsById.get(target.source.serviceId);
   const start = wiring.handlers.onStartLauncherTarget;
   if (!service || !start) return null;
-  return <WorktreeServiceStartControl service={service} start={start} review={wiring.review} />;
+  return <WorktreeServiceStartControl service={service} start={start} review={wiring.review} borrowed={borrowed} />;
 }
 
 /**
@@ -53,10 +60,12 @@ export function WorktreeServiceStartControl({
   service,
   start,
   review,
+  borrowed,
 }: Readonly<{
   service: LocalServiceLaunchTarget;
   start: ServiceRowStartHandler;
   review?: React.ReactNode;
+  borrowed?: boolean;
 }>) {
   const runner = useLocalServiceActionRunner({
     presentation: 'inline',
@@ -97,6 +106,7 @@ export function WorktreeServiceStartControl({
           onDismiss={runner.dismissFailure}
         />
       ) : null}
+      {borrowed ? <Text>{t('workflows.problem.borrowedDatabaseServiceDisclosure')}</Text> : null}
       {review}
     </Stack>
   );

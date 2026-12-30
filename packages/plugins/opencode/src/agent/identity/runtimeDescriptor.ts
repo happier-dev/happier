@@ -21,6 +21,7 @@ export type {
   BuildOpenCodeAgentRuntimeDescriptorParams,
   CanonicalOpenCodeAgentRuntimeDescriptorV1,
   OpenCodeAgentRuntimeDescriptorV1,
+  OpenCodeNativeCliGeneration,
 } from '../../protocol/runtimeDescriptorV1.js';
 
 export type OpenCodeSessionAffinity = Readonly<{
@@ -75,6 +76,7 @@ function buildOpenCodeRuntimeHandle(
 ): Readonly<Record<string, unknown>> | null {
   const runtimeHandle: Record<string, unknown> = {};
   assignRuntimeHandleValue(runtimeHandle, 'backendMode', descriptor.backendMode);
+  assignRuntimeHandleValue(runtimeHandle, 'cliGeneration', descriptor.cliGeneration);
   assignRuntimeHandleValue(runtimeHandle, 'providerSessionId', descriptor.providerSessionId);
   assignRuntimeHandleValue(runtimeHandle, 'serverBaseUrl', descriptor.serverBaseUrl);
   if (descriptor.serverBaseUrlExplicit) {

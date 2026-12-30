@@ -4,6 +4,8 @@ import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cl
 import { captureWorkspaceSyncEntryAtRoot } from '@/workspaces/sync/workspaceSyncConflicts';
 import { observeWorkspaceSyncEntryAtRoot } from '@/workspaces/sync/workspaceSyncFileRead';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isVercelUploadCredentialEntry } from '@happier-dev/vercel-api';
+import { VERCEL_DEPLOYMENT_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import type { DeploymentSourceIntentV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import type { MachineWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { WorkspaceManifestEntry } from '@happier-dev/protocol/workspaces/manifestSchema';
@@ -37,6 +39,7 @@ const CAPTURE_CONCURRENCY = 16;
 export async function captureDeploymentFolderSourceForHost(input: Readonly<{
     workspace: MachineWorkspaceRefV1;
     selection: FolderSelection;
+    targetPluginId?: string;
     signal?: AbortSignal;
 }>) {
     const source = currentWorkspaceSource();
@@ -45,8 +48,22 @@ export async function captureDeploymentFolderSourceForHost(input: Readonly<{
         sourcePath: root,
         workspaceTransfer: { contentOnly: true, includeIgnoredMode: 'exclude', ignoredIncludeGlobs: [] },
     });
-    const unsupported = new Set(unsupportedFilePaths);
-    const reasons = new Map<string, ExclusionReason>((excludedPaths ?? []).map(path => [path, 'gitIgnore']));
+    const unsupported = new Set<string>();
+    const reasons = new Map<string, ExclusionReason>();
+    const vercelUpload = input.targetPluginId === VERCEL_DEPLOYMENT_PLUGIN_ID_V1;
+    const excludeLocalOnlyPath = (path: string) => {
+        const segments = path.split('/');
+        const index = segments.findIndex(name => name === 'node_modules' || (vercelUpload && isVercelUploadCredentialEntry(name)));
+        if (index === -1) return false;
+        reasons.set(segments.slice(0, index + 1).join('/'), segments[index] === 'node_modules' ? 'nodeModules' : 'providerCredentials');
+        return true;
+    };
+    for (const path of excludedPaths ?? []) {
+        if (!excludeLocalOnlyPath(path)) reasons.set(path, 'gitIgnore');
+    }
+    for (const path of unsupportedFilePaths ?? []) {
+        if (!excludeLocalOnlyPath(path)) unsupported.add(path);
+    }
     const captureDirectory = createHappierTempDir({ purpose: 'deployment-folder-source' });
     const dispose = () => removeHappierTempDirAsync(captureDirectory);
     let nextEntry = 0;
@@ -61,7 +78,8 @@ export async function captureDeploymentFolderSourceForHost(input: Readonly<{
     const readRules = async (absolutePath: string) => {
         const relativePath = relative(root, absolutePath).split(sep).join('/');
         const acquired = await acquire(relativePath, entry => entry.kind === 'file');
-        if (acquired.expectation.kind === 'missing') return undefined;
+        // Git ignores a linked .gitignore.
+        if (acquired.expectation.kind === 'missing' || acquired.expectation.kind === 'symlink') return undefined;
         if (!acquired.materialPath) return refuseSource();
         return await readFile(acquired.materialPath, 'utf8');
     };
@@ -95,6 +113,7 @@ export async function captureDeploymentFolderSourceForHost(input: Readonly<{
             // candidates here; the SCM selection still owns the files we send.
             const trackedParentDirs = new Set<string>();
             for (const entry of entries) {
+                if (excludeLocalOnlyPath(entry.relativePath)) continue;
                 const parts = entry.relativePath.split('/');
                 for (let index = 1; index < parts.length; index++) {
                     trackedParentDirs.add(parts.slice(0, index).join('/'));
@@ -112,6 +131,7 @@ export async function captureDeploymentFolderSourceForHost(input: Readonly<{
                     for (const entry of dirEntries) {
                         if (entry.isDirectory()) {
                             const childRel = relDir ? `${relDir}/${entry.name}` : entry.name;
+                            if (excludeLocalOnlyPath(childRel)) continue;
                             if (!trackedParentDirs.has(childRel) && await gitIgnored(childRel.split('/'), true)) continue;
                         }
                         kept.push(entry);
@@ -121,6 +141,7 @@ export async function captureDeploymentFolderSourceForHost(input: Readonly<{
             });
             await mapWithConcurrency(candidates, CAPTURE_CONCURRENCY, async (relativePath) => {
                 input.signal?.throwIfAborted();
+                if (excludeLocalOnlyPath(relativePath)) return;
                 const candidate = join(root, relativePath);
                 try {
                     if (relative(candidate, await source.realpath(candidate)) === '') unsupported.add(relativePath);
@@ -132,7 +153,7 @@ export async function captureDeploymentFolderSourceForHost(input: Readonly<{
         const toCapture: Array<{ relativePath: string; segments: string[] }> = [];
         for (const entry of entries) {
             input.signal?.throwIfAborted();
-            if (unsupported.has(entry.relativePath)) continue;
+            if (excludeLocalOnlyPath(entry.relativePath) || unsupported.has(entry.relativePath)) continue;
             const segments = entry.relativePath.split('/');
             if (segments.some(name => name.toLowerCase() === '.git')) {
                 reasons.set(entry.relativePath, 'repositoryMetadata');
@@ -174,11 +195,11 @@ export async function captureDeploymentFolderSourceForHost(input: Readonly<{
         const captured = await buildScmWorkspaceIntegrationWorkspaceExportArtifactsWithBlobProviderFromTransferEntries({ entries: retained });
         const manifest = captured.workspaceExportArtifacts.manifest;
         const manifestFingerprint = manifest.fingerprint!;
-        let fileCount = 0;
+        const includedPaths: string[] = [];
         let totalBytes = 0;
         for (const entry of manifest.entries) {
             if (entry.kind === 'directory') continue;
-            fileCount++;
+            includedPaths.push(entry.relativePath);
             totalBytes += entry.kind === 'file' ? entry.sizeBytes : Buffer.byteLength(entry.target);
         }
         const excluded = [...new Set([...reasons.keys(), ...unsupported])].sort();
@@ -186,8 +207,8 @@ export async function captureDeploymentFolderSourceForHost(input: Readonly<{
             const reason = reasons.get(path);
             return unsupported.has(path) || reason === undefined ? [] : [{ path, reason }];
         });
-        return { captured: { ...captured, dispose }, sourceIntent: { ...input.selection, manifestFingerprint, fileCount, totalBytes,
-            excludedPaths: excluded,
+        return { captured: { ...captured, dispose }, sourceIntent: { ...input.selection, manifestFingerprint, fileCount: includedPaths.length, totalBytes,
+            includedPaths, excludedPaths: excluded,
             ...(exclusionReasons.length ? { exclusionReasons } : {}),
             ...(unsupported.size ? { unsupportedFilePaths: [...unsupported].sort() } : {}) } satisfies FolderSource };
     } catch (error) {

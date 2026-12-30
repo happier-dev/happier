@@ -1,13 +1,9 @@
-import type { FeedItem } from '../../domains/social/feedTypes';
+import { type FeedItem, parseFeedCursorCounter } from '../../domains/social/feedTypes';
 import { loadSyncTuning } from '../../runtime/syncTuning';
 import type { StoreGet, StoreSet } from './_shared';
 import { areAccountSettingsJsonValuesEqual } from '../../domains/settings/accountSettingsStructuralEquality';
 
 const FEED_ITEMS_MAX_ENTRIES = loadSyncTuning().feedItemsMaxEntries;
-
-function parseFeedCursorCounter(cursor: string | null): number {
-  return cursor ? parseInt(cursor.substring(2), 10) : Number.NaN;
-}
 
 function areFeedItemScalarsEqual(previous: FeedItem, next: FeedItem): boolean {
   return previous.id === next.id
@@ -19,11 +15,12 @@ function areFeedItemScalarsEqual(previous: FeedItem, next: FeedItem): boolean {
 
 export type FeedDomain = {
   feedItems: FeedItem[];
+  /** The newest cursor covered by a completed feed read. */
   feedHead: string | null;
   feedTail: string | null;
   feedHasMore: boolean;
   feedLoaded: boolean;
-  applyFeedItems: (items: FeedItem[]) => void;
+  applyFeedItems: (items: FeedItem[], fetchedThrough?: string) => void;
   clearFeed: () => void;
 };
 
@@ -39,11 +36,15 @@ export function createFeedDomain<S extends FeedDomain & { friendsLoaded: boolean
     feedTail: null,
     feedHasMore: false,
     feedLoaded: false,
-    applyFeedItems: (items) =>
+    applyFeedItems: (items, fetchedThrough) =>
       set((state) => {
-        // Always mark feed as loaded even if empty
+        const head = fetchedThrough
+          && (!state.feedHead || parseFeedCursorCounter(fetchedThrough) > parseFeedCursorCounter(state.feedHead))
+          ? fetchedThrough
+          : state.feedHead;
+
         if (items.length === 0) {
-          return state.feedLoaded ? state : { ...state, feedLoaded: true };
+          return head === state.feedHead && state.feedLoaded ? state : { ...state, feedHead: head, feedLoaded: true };
         }
 
         // Fast path for single-item live pushes and unchanged echoes: avoid rebuilding
@@ -51,13 +52,6 @@ export function createFeedDomain<S extends FeedDomain & { friendsLoaded: boolean
         if (items.length === 1 && state.feedItems.length > 0) {
           const newItem = items[0]!;
           const currentItems = state.feedItems;
-          let head = state.feedHead;
-          let headCounter = parseFeedCursorCounter(head);
-          if (!head || newItem.counter > headCounter) {
-            head = newItem.cursor;
-            headCounter = newItem.counter;
-          }
-
           let existingIndex = -1;
           let repeatIndex = -1;
           for (let i = 0; i < currentItems.length; i += 1) {
@@ -113,10 +107,6 @@ export function createFeedDomain<S extends FeedDomain & { friendsLoaded: boolean
 
         // Process new items
         let changed = false;
-        let head = state.feedHead;
-        let headCounter = parseFeedCursorCounter(head);
-        let tail = state.feedTail;
-        let tailCounter = parseFeedCursorCounter(tail);
 
         for (let i = 0; i < items.length; i += 1) {
           const newItem = items[i]!;
@@ -140,15 +130,6 @@ export function createFeedDomain<S extends FeedDomain & { friendsLoaded: boolean
           }
           if (newItem.repeatKey) idByRepeatKey.set(newItem.repeatKey, newItem.id);
 
-          // Update head/tail cursors
-          if (!head || newItem.counter > headCounter) {
-            head = newItem.cursor;
-            headCounter = newItem.counter;
-          }
-          if (!tail || newItem.counter < tailCounter) {
-            tail = newItem.cursor;
-            tailCounter = newItem.counter;
-          }
         }
 
         // Sort by counter (desc - newest first)
@@ -159,7 +140,7 @@ export function createFeedDomain<S extends FeedDomain & { friendsLoaded: boolean
           && updatedItems.every((item, index) => item === state.feedItems[index])
           ? state.feedItems
           : updatedItems;
-        tail = retainedItems.length > 0
+        const tail = retainedItems.length > 0
           ? retainedItems[retainedItems.length - 1]!.cursor
           : null;
 

@@ -79,6 +79,7 @@ export type DropdownMenuItem = Readonly<{
     rightElement?: React.ReactNode;
     rowContainerStyle?: StyleProp<ViewStyle>;
     disabled?: boolean;
+    disabledReason?: string | undefined;
     /** The title is code (a statement, a path): the mono face, two lines at most. */
     identifier?: boolean;
     /** An irreversible operation (delete, clear): the row's title takes the danger tone. */
@@ -215,6 +216,8 @@ export type DropdownMenuProps = Readonly<{
     footerNote?: DropdownMenuFooterNote;
     /** Replace rows with a domain chooser inside this menu's existing overlay and dismissal lifecycle. */
     renderContent?: (layout: PopoverRenderProps) => React.ReactNode;
+    /** A custom chooser with its own scroll viewport. */
+    contentOwnsScroll?: boolean;
     /**
      * The trigger element.
      * Prefer the render-prop form so DropdownMenu can provide a consistent `toggle()` helper.
@@ -279,6 +282,8 @@ export type DropdownMenuProps = Readonly<{
     maxWidthCap?: number;
     /** Match the popover width to the trigger width in web portal mode (default true). */
     matchTriggerWidth?: boolean;
+    /** A menu that matches its trigger never opens narrower than this, where the window has the room. */
+    minWidth?: number;
     popoverBoundaryRef?: React.RefObject<any> | null;
     /**
      * The drawn field box of a page field select whose trigger the caller draws itself (`trigger`): its choices hang
@@ -740,7 +745,7 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
     // less its gutters, with submenus pushing inside it. A desktop width or a side placement left a plain menu
     // narrow, or at the top of the screen beside a trigger near the bottom (NATIVE-SWEEP L10).
     // `anchored` is the plain anchored popover path, which leaves `Popover` without a phone presentation.
-    const requestedPhonePresentation = props.popoverPhonePresentation ?? (phoneField && !statedFieldMenu ? 'anchored' : 'panel');
+    const requestedPhonePresentation = props.popoverPhonePresentation ?? (phoneField && !statedFieldMenu && !props.minWidth ? 'anchored' : 'panel');
     const phonePresentation = requestedPhonePresentation === 'anchored' ? undefined : requestedPhonePresentation;
 
     const rowVariant: SelectableRowVariant = props.variant ?? 'slim';
@@ -751,6 +756,8 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
     // reads at the field's own width, hanging flush from it (DESIGN-ACCEPT-WIZARD-1201 #10/#11).
     const describedFieldMenu = matchTriggerWidth && menuItems.some((item) => !item.prompt
         && typeof item.subtitle === 'string' && item.subtitle.length > SHORT_FIELD_MENU_SUBTITLE_CHARS);
+    const menuMinWidth = Math.max(props.minWidth ?? 0, describedFieldMenu ? DESCRIBED_FIELD_MENU_MIN_WIDTH_PX
+        : statedFieldMenu ? STATED_FIELD_MENU_MIN_WIDTH_PX : 0);
     // A menu is as tall as its content and the window allow (the Popover clamps to the room on its
     // side); it never cuts a list off at a fixed height. A caller's explicit cap still wins.
     const { height: windowHeight } = usePresentationWindowDimensions();
@@ -787,6 +794,7 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
             accessibilityLabel: item.accessibilityLabel,
             category: item.category,
             disabled: item.disabled,
+            disabledReason: item.disabledReason,
             checked: item.checked ?? (selectCheckedId === null ? undefined : item.id === selectCheckedId),
             multiSelect: item.multiSelect,
             swatch: item.swatch,
@@ -1187,6 +1195,8 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
         );
     };
 
+    const footer = props.footerNote ? <DropdownMenuFooterNoteLine note={props.footerNote} />
+        : typeof props.footer === 'function' ? props.footer(selection) : props.footer;
     const renderMenu = ({ maxHeight, maxWidth, placement, presentation, pushesSubmenus, requestClose }: PopoverRenderProps) => {
         requestPopoverCloseRef.current = requestClose;
         // A phone's menu pushes its submenus in place: no hover intent opens or closes them.
@@ -1222,9 +1232,9 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
             // The search field stays pinned above the scrolling results, so a long list scrolled to
             // its current choice never carries the field out of view.
             header={!contentInPlace && (props.header || props.search) ? <>{props.header}{searchField}</> : undefined}
-            footer={contentInPlace ? undefined : props.footerNote ? <DropdownMenuFooterNoteLine note={props.footerNote} />
-                : typeof props.footer === 'function' ? props.footer(selection) : props.footer}
+            footer={contentInPlace || (presentation === 'sheet' && !levelLayout) ? undefined : footer}
             maxHeight={maxHeight}
+            scrollEnabled={contentInPlace ? undefined : !props.contentOwnsScroll}
             edgeFades={{ top: true, bottom: true }}
             edgeIndicators={props.showEdgeIndicators === false ? false : { size: 14, opacity: 0.35 }}
             arrow={overlayArrowCfg ? { placement, size: overlayArrowCfg.size } : false}
@@ -1326,14 +1336,14 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
                 web: props.popoverPortalWebTarget ? { target: props.popoverPortalWebTarget } : true,
                 native: true,
                 matchAnchorWidth: matchTriggerWidth,
-                ...(describedFieldMenu ? { anchoredMinWidth: DESCRIBED_FIELD_MENU_MIN_WIDTH_PX }
-                    : statedFieldMenu ? { anchoredMinWidth: STATED_FIELD_MENU_MIN_WIDTH_PX } : {}),
-                anchorAlign: props.popoverAnchorAlign ?? (describedFieldMenu || statedFieldMenu ? 'auto' : undefined),
+                ...(menuMinWidth > 0 ? { anchoredMinWidth: menuMinWidth } : {}),
+                anchorAlign: props.popoverAnchorAlign ?? (menuMinWidth > 0 ? 'auto' : undefined),
                 anchorAlignVertical: props.popoverAnchorAlignVertical ?? 'start',
             }}
             boundaryRef={props.popoverBoundaryRef}
             phonePresentation={phonePresentation}
-            sheetFooter={props.popoverSheetFooter}
+            // The sheet body can scroll independently of the results. Its frame pins the footer outside both.
+            sheetFooter={footer == null ? props.popoverSheetFooter : <>{footer}{props.popoverSheetFooter}</>}
             accessibilityLabel={props.popoverAccessibilityLabel}
             sheetSubtitle={props.popoverSheetSubtitle}
             sheetHeader={props.popoverSheetHeader}

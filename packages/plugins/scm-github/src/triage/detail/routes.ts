@@ -34,6 +34,9 @@ export const GITHUB_TIMELINE_PAGE_SIZE_V1 = 50;
  */
 export const GITHUB_CHANGED_FILES_PAGE_SIZE_V1 = GITHUB_MAX_DETAIL_PAGE_SIZE_V1;
 
+/** GitHub Compare returns changed files only on its first page, up to this ceiling. */
+export const GITHUB_COMPARE_FILE_CEILING_V1 = 300;
+
 /**
  * One page of issue comments.
  *

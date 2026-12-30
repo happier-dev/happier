@@ -17,6 +17,7 @@
  * rejecting valid ones.
  */
 
+import { classifySentryFailure } from '../api/sentryFailure.js';
 import { SENTRY_FAILURE_CODES, type SentryFailureV1 } from '../sentryContracts.js';
 import { checkSentryRegionUrlConsistency, type SentryDeploymentV1 } from '../auth/sentryOrigin.js';
 
@@ -55,15 +56,13 @@ function readStringArray(value: unknown): readonly string[] | null {
 export function parseSentryOrganizationsPage(input: Readonly<{
   deployment: SentryDeploymentV1;
   body: unknown;
+  requestId?: string;
 }>): SentryOrganizationsPageV1 {
   if (!Array.isArray(input.body)) {
     return Object.freeze({
       organizations: Object.freeze([]),
       malformedRowCount: 0,
-      failure: Object.freeze({
-        class: 'unsupportedContract' as const,
-        code: SENTRY_FAILURE_CODES.responseUnparseable,
-      }),
+      failure: classifySentryFailure({ kind: 'unparseable', operation: 'organizations', response: input }),
     });
   }
 

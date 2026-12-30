@@ -204,7 +204,10 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
       ...(cap.nativeCause ? { nativeCause: cap.nativeCause } : {}) };
     if (launch.data.vcpus > cap.vcpus || launch.data.timeoutMs > cap.timeoutMs) return { kind: 'rejected', code: 'invalid_request' };
     // An existing name, even one carrying our tag, is never acquisition authority.
-    if (before.kind !== 'absent') return pending(operation.data);
+    if (before.kind === 'ok') return pending(operation.data);
+    if (before.kind !== 'absent') return { kind: 'rejected',
+      code: before.code === 'credential_unavailable' ? 'credential_unavailable' : 'provider_unavailable',
+      ...(before.nativeCause ? { nativeCause: before.nativeCause } : {}) };
     signal?.throwIfAborted();
     const created = await http('/v4/sandboxes', 'POST', { projectId: scope.projectId, name: operation.data.name,
       ...(launch.data.snapshotId ? { source: { type: 'snapshot', snapshotId: launch.data.snapshotId } } : { image: launch.data.image }),
@@ -217,7 +220,7 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
       ...(created.nativeCause ? { nativeCause: created.nativeCause } : {}) };
     if (created.kind === 'absent') return { kind: 'rejected', code: 'provider_unavailable',
       ...(created.nativeCause ? { nativeCause: created.nativeCause } : {}) };
-    if (created.kind === 'refused' && isMachineProvisionerCreateRefusal(created.httpStatus, [409])) return { kind: 'rejected',
+    if (created.kind === 'refused' && isMachineProvisionerCreateRefusal(created.httpStatus, [409, 429])) return { kind: 'rejected',
       code: created.code === 'vercel_http_400' || created.code === 'vercel_http_422' ? 'invalid_request' : 'provider_unavailable',
       ...(created.nativeCause ? { nativeCause: created.nativeCause } : {}) };
     const decoded = decodeNative(created, operation.data);
@@ -250,7 +253,7 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
       // Managed absence covers billed attachments too. Never let an absent VM
       // make the shared owner discard unknown or surviving snapshot custody.
       const owned = await snapshots(resource);
-      return owned.kind === 'present' && owned.ids.length === 0
+      return owned.kind === 'present' && owned.snapshots.length === 0
         ? observeMachineProvisionerNativeRead(observedAt, { kind: 'absent', storage: 'lost', billing: BILLING })
         : observeMachineProvisionerNativeRead(observedAt, { kind: 'unknown', reason: 'vercel_snapshot_cleanup_unqualified' });
     }
@@ -476,8 +479,10 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
       && decoded.data.snapshot.createdAt >= native.sandbox.createdAt
       ? { kind: 'present' as const, value: decoded.data.snapshot } : { kind: 'unknown' as const, code: 'vercel_snapshot_unconfirmed' };
   }
-  async function snapshots(resource: VercelResource): Promise<Readonly<{ kind: 'present'; ids: readonly string[] }> | Failure> {
-    const ids: string[] = [];
+  async function snapshots(resource: VercelResource): Promise<Readonly<{
+    kind: 'present'; snapshots: readonly ProtocolSchemaOutput<typeof snapshotSchema>[];
+  }> | Failure> {
+    const snapshotsById = new Map<string, ProtocolSchemaOutput<typeof snapshotSchema>>();
     const sources = new Map<string, ReturnType<typeof readSnapshotSource>>();
     const readSource = (id: string) => {
       const existing = sources.get(id);
@@ -501,13 +506,14 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
       for (const result of qualified) {
         if (result.status === 'rejected') throw result.reason;
         if (result.value.kind !== 'present') return result.value;
-        ids.push(result.value.value.id);
+        const snapshot = result.value.value;
+        if (!snapshotsById.has(snapshot.id)) snapshotsById.set(snapshot.id, snapshot);
       }
       cursor = parsed.data.pagination.next;
       if (cursor && seen.has(cursor)) return { kind: 'unknown', code: 'vercel_cleanup_unqualified' };
       if (cursor) seen.add(cursor);
     } while (cursor);
-    return { kind: 'present', ids: [...new Set(ids)] };
+    return { kind: 'present', snapshots: [...snapshotsById.values()] };
   }
   async function cleanupEvidence(input: VercelOperation): Promise<{ kind: 'confirmed' } | { kind: 'retryable' } | Failure> {
     const operation = VercelOperationSchema.parse(input);
@@ -553,10 +559,10 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
     if (native.kind !== 'present' && native.kind !== 'absent') return nativeFailureResult(native);
     if (operation.phase === 'stop') {
       if (native.kind === 'absent') {
-        const ids = await snapshots(operation.resource);
-        if (ids.kind !== 'present') return nativeFailureResult(ids);
-        return ids.ids.length === 0 ? { kind: 'confirmed' }
-          : accepted({ ...operation, phase: 'delete', snapshotIds: [...ids.ids] });
+        const owned = await snapshots(operation.resource);
+        if (owned.kind !== 'present') return nativeFailureResult(owned);
+        return owned.snapshots.length === 0 ? { kind: 'confirmed' }
+          : accepted({ ...operation, phase: 'delete', snapshotIds: owned.snapshots.map(snapshot => snapshot.id) });
       }
       if (native.value.sandbox.status === 'running') {
         const stopped = await http(sessionPath(native.value.session.id) + '/stop', 'POST');
@@ -567,9 +573,9 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
       }
       if (native.kind !== 'present' && native.kind !== 'absent') return nativeFailureResult(native);
       if (native.kind === 'absent' || native.value.sandbox.status !== 'stopped') return accepted(operation);
-      const ids = await snapshots(operation.resource);
-      if (ids.kind !== 'present') return nativeFailureResult(ids);
-      operation = { ...operation, phase: 'delete', snapshotIds: [...ids.ids] };
+      const owned = await snapshots(operation.resource);
+      if (owned.kind !== 'present') return nativeFailureResult(owned);
+      operation = { ...operation, phase: 'delete', snapshotIds: owned.snapshots.map(snapshot => snapshot.id) };
       // Publish the exact attachment closure to the existing row owner before
       // destroying native metadata. A lost later reply still has these IDs.
       return accepted(operation);

@@ -81,6 +81,10 @@ export async function withVideoFrameSource<Result>(
         lifetime.abort();
         video.dispose();
     };
+    if (signal?.aborted) {
+        release();
+        throw cancelled();
+    }
     signal?.addEventListener('abort', release);
     const durationMs = video.duration();
     const durationSeconds = Number.isFinite(durationMs) && durationMs > 0 ? durationMs / 1000 : undefined;

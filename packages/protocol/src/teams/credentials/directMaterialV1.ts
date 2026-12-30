@@ -1,6 +1,8 @@
+import { SignedBrokerPermissionV1Schema } from '../../broker/brokerPermissionV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { PlannedSessionTeamCredentialContextV1Schema } from './resourceV1.js';
 
 import {
   computeCanonicalDomainSeparatedDigest,
@@ -18,11 +20,14 @@ import {
   QualifiedConnectedAccountCredentialPayloadV1Schema,
   type QualifiedConnectedAccountCredentialPayloadV1,
 } from '../../connect/qualifiedConnectedAccountContentEnvelope.js';
+import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import { StrictJsonValueSchema, type JsonValue } from '../../json/strictJsonValue.js';
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '../../plugins/contributionIdentity.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { ProviderConnectionIdSchema, ProviderLocalIdSchema } from '../../providers/ids.js';
 import { ProviderCredentialTransportV1Schema } from '../../providers/credentials/v1.js';
+import { CustomProviderTemplateV1Schema } from '../../providers/connections/customTemplateV1.js';
+import { ProviderManualModelV1Schema } from '../../providers/settings/v1.js';
 import { ProviderEndpointUrlSyntaxSchema } from '../../providers/endpointUrlSchema.js';
 import { ProviderWireProtocolSchema } from '../../providers/capabilities/v1.js';
 import { ACCOUNT_SETTINGS_MAX_SAVED_SECRETS_BYTES } from '../../account/settings/catalog/accountSettingBounds.js';
@@ -157,6 +162,15 @@ const ConnectedAccountMaterialSchema = lazyZodSchema(() => z.strictObject({
   authenticationModeId: BoundedIdentitySchema,
 }));
 
+// Every address of the shared connection this one key serves; the start takes the chosen row's.
+const ProviderMaterialEndpointsSchema = lazyZodSchema(() => z.array(z.strictObject({
+  endpointTemplateId: BoundedIdentitySchema,
+  normalizedUrl: ProviderEndpointUrlSyntaxSchema,
+  protocol: ProviderWireProtocolSchema,
+  publicHeaders: z.record(z.string(), z.string()),
+  credentialTransport: ProviderCredentialTransportV1Schema,
+})).check(z.minLength(1)));
+
 const ProviderMaterialSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('provider_api_key'),
   value: z.string().check(z.minLength(1), z.superRefine((value, context) => {
@@ -164,29 +178,31 @@ const ProviderMaterialSchema = lazyZodSchema(() => z.strictObject({
       context.addIssue({ code: 'custom', message: 'Provider credential exceeds the Saved Secret size limit' });
     }
   })),
-  runtimeBinding: z.strictObject({
-    // Custom connections have a configured HTTP endpoint and transport but
-    // no plugin definition for an Agent application to match.
-    provider: z.nullable(z.strictObject({
-      identity: asProtocolZod(PluginContributionIdentityV1Schema),
-      definitionRevision: z.number().check(z.int(), z.nonnegative()),
-    })),
-    // Every address of the shared connection this one key serves; the start takes the chosen row's.
-    endpoints: z.array(z.strictObject({
-      endpointTemplateId: BoundedIdentitySchema,
-      normalizedUrl: ProviderEndpointUrlSyntaxSchema,
-      protocol: ProviderWireProtocolSchema,
-      publicHeaders: z.record(z.string(), z.string()),
-      credentialTransport: ProviderCredentialTransportV1Schema,
-    })).check(z.minLength(1)),
-  }),
+  runtimeBinding: z.union([
+    z.strictObject({
+      provider: z.strictObject({
+        identity: asProtocolZod(PluginContributionIdentityV1Schema),
+        definitionRevision: z.number().check(z.int(), z.nonnegative()),
+      }),
+      custom: z.optional(z.never()),
+      endpoints: ProviderMaterialEndpointsSchema,
+    }),
+    z.strictObject({
+      provider: z.null(),
+      custom: z.strictObject({
+        template: CustomProviderTemplateV1Schema,
+        manualModels: z.array(ProviderManualModelV1Schema),
+      }),
+      endpoints: ProviderMaterialEndpointsSchema,
+    }),
+  ]),
 }));
 
 export const TeamCredentialDirectMaterialPayloadV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   domain: z.literal('happier.team-credential-direct-material'),
   homeServerIdentityId: BoundedIdentitySchema,
-  teamId: BoundedIdentitySchema,
+  teamId: z.nullable(BoundedIdentitySchema),
   resourceId: BoundedIdentitySchema,
   resourceRevision: z.number().check(z.int(), z.nonnegative()),
   recipientAccountId: BoundedIdentitySchema,
@@ -195,6 +211,14 @@ export const TeamCredentialDirectMaterialPayloadV1Schema = lazyZodSchema(() => z
   material: z.union([ConnectedAccountMaterialSchema, ProviderMaterialSchema]),
 }));
 export type TeamCredentialDirectMaterialPayloadV1 = z.infer<typeof TeamCredentialDirectMaterialPayloadV1Schema>;
+
+export const TeamCredentialBrokerPermissionStoredV1Schema = lazyZodSchema(() => z.extend(SignedBrokerPermissionV1Schema, {
+  t: z.literal('broker_permission'),
+  ending: z.optional(z.literal(true)),
+  // Home-owned pin for a verified Plain source; the upsert rejects client-supplied values.
+  ownerSigningPublicKey: z.optional(z.string().check(z.minLength(1))),
+}));
+export type TeamCredentialBrokerPermissionStoredV1 = z.infer<typeof TeamCredentialBrokerPermissionStoredV1Schema>;
 
 export const TeamCredentialDirectMaterialStoredV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
   z.strictObject({
@@ -228,16 +252,36 @@ export const TeamCredentialDirectMaterialStoredV1Schema = lazyZodSchema(() => z.
       }
     }, 'Expected a canonical X-Wing box')),
   }),
-]));
+  TeamCredentialBrokerPermissionStoredV1Schema,
+]).check(z.refine(stored => stored.t !== 'broker_permission' || stored.permission.subject.kind === 'person')));
 export type TeamCredentialDirectMaterialStoredV1 = z.infer<typeof TeamCredentialDirectMaterialStoredV1Schema>;
+
+export const TEAM_CREDENTIAL_DIRECT_MATERIAL_HTTP_PATH_V1 = '/v2/teams/:teamId/credential-resources/:resourceId/direct-material';
+export const ACCOUNT_CREDENTIAL_DIRECT_MATERIAL_HTTP_PATH_V1 = '/v2/credential-resources/:resourceId/direct-material';
 
 export const TeamCredentialDirectMaterialRouteParamsV1Schema = lazyZodSchema(() => z.strictObject({
   teamId: BoundedIdentitySchema,
   resourceId: BoundedIdentitySchema,
 }));
 
+export const AccountCredentialDirectMaterialRouteParamsV1Schema = lazyZodSchema(() => z.strictObject({
+  resourceId: BoundedIdentitySchema,
+}));
+
+export function teamCredentialDirectMaterialPathV1(params: Readonly<{ teamId: string | null; resourceId: string }>): string {
+  const resourceId = encodeURIComponent(params.resourceId);
+  return params.teamId === null
+    ? ACCOUNT_CREDENTIAL_DIRECT_MATERIAL_HTTP_PATH_V1.replace(':resourceId', resourceId)
+    : TEAM_CREDENTIAL_DIRECT_MATERIAL_HTTP_PATH_V1.replace(':resourceId', resourceId).replace(':teamId', encodeURIComponent(params.teamId));
+}
+
 export const TeamCredentialDirectMaterialReadQueryV1Schema = lazyZodSchema(() => z.discriminatedUnion('view', [
   z.strictObject({ view: z.literal('readiness') }),
+  z.strictObject({
+    view: z.literal('broker-permission-preparation'),
+    cursor: z.optional(BoundedIdentitySchema),
+  }),
+  z.strictObject({ view: z.literal('broker-permission') }),
   z.strictObject({
     view: z.literal('preparation'),
     sourceMemberKey: SourceVersionSchema,
@@ -249,11 +293,39 @@ export const TeamCredentialDirectMaterialReadQueryV1Schema = lazyZodSchema(() =>
   }),
 ]));
 
+export const TeamCredentialBrokerPermissionPreparationV1Schema = lazyZodSchema(() => z.strictObject({
+  resourceRevision: z.number().check(z.int(), z.nonnegative()),
+  sourceMemberKey: SourceVersionSchema,
+  sourceVersion: SourceVersionSchema,
+  recipients: z.array(z.strictObject({
+    accountId: BoundedIdentitySchema,
+    signingPublicKey: z.string().check(z.minLength(1)),
+    fingerprint: SourceVersionSchema,
+    recipientMode: z.enum(['plain', 'e2ee']),
+    previous: z.nullable(TeamCredentialBrokerPermissionStoredV1Schema),
+    storedSourceVersion: z.nullable(SourceVersionSchema),
+  })),
+  nextCursor: z.nullable(BoundedIdentitySchema),
+}));
+
+export const TeamCredentialBrokerPermissionReadV1Schema = lazyZodSchema(() => z.strictObject({
+  account: asProtocolZod(QualifiedConnectedAccountRefSchema),
+  ownerSigningPublicKey: z.string().check(z.minLength(1)),
+  stored: TeamCredentialBrokerPermissionStoredV1Schema,
+}));
+
 export const TeamCredentialDirectMaterialConsumerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   TeamCredentialActionOperationConsumerV1Schema,
   z.strictObject({ kind: z.literal('platform_operation'), deploymentId: BoundedIdentitySchema,
     environmentId: BoundedIdentitySchema, operationId: BoundedIdentitySchema }),
   z.strictObject({ kind: z.literal('session'), sessionId: BoundedIdentitySchema }),
+  z.strictObject({
+    kind: z.literal('provider_model_catalog'),
+    machineId: BoundedIdentitySchema,
+    expectedResourceRevision: z.number().check(z.int(), z.nonnegative()),
+    plannedSession: z.optional(PlannedSessionTeamCredentialContextV1Schema),
+    sessionId: z.optional(BoundedIdentitySchema),
+  }),
   z.strictObject({
     kind: z.literal('execution_run'),
     executionRunId: BoundedIdentitySchema,
@@ -270,8 +342,15 @@ export const TeamCredentialDirectMaterialOpenRequestV1Schema = lazyZodSchema(() 
   })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(TeamCredentialConnectedServiceDirectMaterialUseV1Schema, {
     consumer: TeamCredentialDirectMaterialConsumerV1Schema,
+    requesterRunStart: z.optional(z.strictObject({
+      token: z.string().check(z.minLength(1)),
+      installationId: BoundedIdentitySchema,
+    })),
   })),
-]).check(z.refine(value => value.consumer.kind !== 'action_operation'
+]).check(z.refine(value => !('requesterRunStart' in value) || !value.requesterRunStart
+  || value.consumer.kind === 'execution_run'),
+  z.refine(value => value.consumer.kind !== 'provider_model_catalog' || value.slot.kind === 'provider_model'),
+  z.refine(value => value.consumer.kind !== 'action_operation'
   || value.slot.kind === 'connected_service_purpose'
     && value.slot.purpose.consumer.pluginId === value.consumer.purpose.consumer.pluginId
     && value.slot.purpose.consumer.localId === value.consumer.purpose.consumer.localId
@@ -283,7 +362,7 @@ export type TeamCredentialDirectMaterialOpenRequestV1 = z.infer<
 
 const TeamCredentialDirectMaterialExpectedV1Schema = lazyZodSchema(() => z.strictObject({
   homeServerIdentityId: BoundedIdentitySchema,
-  teamId: BoundedIdentitySchema,
+  teamId: z.nullable(BoundedIdentitySchema),
   resourceId: BoundedIdentitySchema,
   resourceRevision: z.number().check(z.int(), z.nonnegative()),
   recipientAccountId: BoundedIdentitySchema,
@@ -299,7 +378,7 @@ export const TeamCredentialDirectMaterialMineResponseV1Schema = lazyZodSchema(()
     expected: TeamCredentialDirectMaterialExpectedV1Schema,
     /** Admission-owned structural identity only; private labels never enter direct-material delivery. */
     admittedResource: z.optional(z.strictObject({
-      teamId: BoundedIdentitySchema,
+      teamId: z.nullable(BoundedIdentitySchema),
     })),
   }),
   z.strictObject({
@@ -330,7 +409,7 @@ export const TeamCredentialDirectMaterialPreparationRecipientV1Schema = lazyZodS
 
 export const TeamCredentialDirectMaterialPreparationResponseV1Schema = lazyZodSchema(() => z.strictObject({
   homeServerIdentityId: BoundedIdentitySchema,
-  teamId: BoundedIdentitySchema,
+  teamId: z.nullable(BoundedIdentitySchema),
   resourceId: BoundedIdentitySchema,
   resourceRevision: z.number().check(z.int(), z.nonnegative()),
   source: TeamCredentialSourceBindingV1Schema,
@@ -389,7 +468,7 @@ export const TeamCredentialDirectMaterialUpsertResponseV1Schema = lazyZodSchema(
       status: z.literal('unavailable'),
       recipientAccountId: BoundedIdentitySchema,
       sourceMemberKey: SourceVersionSchema,
-      reason: DirectMaterialUnavailableReasonSchema,
+      reason: z.union([DirectMaterialUnavailableReasonSchema, z.literal('broker_operation_unavailable')]),
     }),
   ])).check(z.maxLength(100)),
 }));

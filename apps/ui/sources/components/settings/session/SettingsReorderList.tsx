@@ -33,8 +33,8 @@ export function SettingsReorderList<TItem extends Readonly<{ id: string }>>(
       item: TItem,
       renderHandle: (testID: string) => React.ReactNode,
     ): React.ReactElement;
-    /** Wraps the first row (or the empty list) in the page's search anchor. */
-    wrapItems(children: React.ReactElement): React.ReactElement;
+    /** Anchors search to the header so the first row can move without remounting. */
+    wrapHeader(children: React.ReactElement): React.ReactElement;
     overlay?: React.ReactNode;
   }>,
 ) {
@@ -86,7 +86,7 @@ export function SettingsReorderList<TItem extends Readonly<{ id: string }>>(
             organizeControl={organizeControl}
             header={props.header}
             footer={props.footer}
-            wrapItems={props.wrapItems}
+            wrapHeader={props.wrapHeader}
             renderRow={props.renderRow}
             onScroll={onScroll}
             onContentSizeChange={onContentSizeChange}
@@ -108,12 +108,12 @@ function SettingsReorderVirtualizedBody<T extends Readonly<{ id: string }>>(prop
   organizeControl: React.ReactNode;
   header: React.ReactNode;
   footer?: React.ReactNode;
-  wrapItems: (children: React.ReactElement) => React.ReactElement;
+  wrapHeader: (children: React.ReactElement) => React.ReactElement;
   renderRow: (item: T, renderHandle: () => React.ReactNode) => React.ReactNode;
   onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
   onContentSizeChange: (width: number, height: number) => void;
 }>): React.ReactElement {
-  const { itemsById, order, retainedId, retainedItemKeys, organizeControl, header, footer, wrapItems, renderRow } = props;
+  const { itemsById, order, retainedId, retainedItemKeys, organizeControl, header, footer, wrapHeader, renderRow } = props;
   const items = React.useMemo(() => order.flatMap((id) => itemsById.get(id) ?? []), [itemsById, order]);
   const retained = React.useMemo(
     () =>
@@ -122,7 +122,7 @@ function SettingsReorderVirtualizedBody<T extends Readonly<{ id: string }>>(prop
         : retainedItemKeys,
     [itemsById, retainedId, retainedItemKeys],
   );
-  const listHeader = React.useMemo(() => <>{header}</>, [header]);
+  const listHeader = React.useMemo(() => wrapHeader(<>{header}</>), [header, wrapHeader]);
   const listFooter = React.useMemo(
     () => (
       <>
@@ -132,11 +132,10 @@ function SettingsReorderVirtualizedBody<T extends Readonly<{ id: string }>>(prop
     ),
     [footer, organizeControl],
   );
-  const listEmpty = React.useMemo(() => wrapItems(<ItemGroup>{null}</ItemGroup>), [wrapItems]);
   const itemCount = items.length;
   const renderItem = React.useCallback(
     ({ item, index }: Readonly<{ item: T; index: number }>) => {
-      const row = (
+      return (
         <ItemGroup
           virtualizedSegment={{
             first: index === 0,
@@ -148,9 +147,8 @@ function SettingsReorderVirtualizedBody<T extends Readonly<{ id: string }>>(prop
           </EntityFlatReorderRow>
         </ItemGroup>
       );
-      return index === 0 ? wrapItems(row) : row;
     },
-    [itemCount, renderRow, wrapItems],
+    [itemCount, renderRow],
   );
 
   return (
@@ -167,7 +165,6 @@ function SettingsReorderVirtualizedBody<T extends Readonly<{ id: string }>>(prop
       onContentSizeChange={props.onContentSizeChange}
       ListHeaderComponent={listHeader}
       ListFooterComponent={listFooter}
-      ListEmptyComponent={listEmpty}
       renderItem={renderItem}
     />
   );

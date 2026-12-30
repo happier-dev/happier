@@ -1,5 +1,10 @@
 import { readFile, symlink } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
+import { DaemonTerminalEnsureResponseSchema } from '@happier-dev/protocol/daemon/terminal';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import type { RpcHandler } from '@/api/rpc/types';
+import { registerMachineTerminalRpcHandlers } from '@/api/machine/rpcHandlers.terminal';
+import { resolveDaemonTerminalLaunch, type TerminalLaunchProcess } from '@/terminal/pty/launch';
 import { expect, it, vi } from 'vitest';
 
 import { LocalServicePreviewResourceV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
@@ -279,6 +284,235 @@ it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('publis
             manager.dispose();
             await runtime.stop();
             if (workerPid && isPidAlive(workerPid)) process.kill(workerPid, 'SIGKILL');
+            vi.unstubAllEnvs();
+        }
+    });
+});
+
+
+it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('publishes the restart key only for the owner’s real recorded worker', async () => {
+    await withTempDir('session-program-restart-', async cwd => {
+        if (process.platform === 'darwin') {
+            await symlink('/usr/sbin/lsof', join(cwd, 'lsof'));
+            vi.stubEnv('PATH', `${cwd}${delimiter}${process.env.PATH ?? ''}`);
+        }
+        const accountId = 'installed-program-account';
+        const sessionId = 'session-with-recorded-workers';
+        const terminalRegistry = createTerminalProcessRegistry();
+        const ptyProvider = createPythonPtyRelayProvider({ pythonExecutable: '/usr/bin/python3' });
+        if (!ptyProvider) throw new Error('POSIX PTY relay is unavailable');
+        const manager = createTerminalPtySessionManager({
+            config: readDaemonTerminalPtyConfig({}).sessionManager, ptyProvider, terminalRegistry,
+        });
+        const runtime = createLocalServicesDaemonRuntime({
+            machineId: 'machine-with-recorded-workers', accountId, terminalRegistry, inventoryEnabled: () => true, startLoop: false,
+        });
+        const workerPids = new Set<number>();
+        async function launchWorker(terminalKey: string, requesterAccountId: string) {
+            const pidFile = `${terminalKey}.pid`;
+            const terminal = await manager.ensure({ sessionId, terminalKey, cwd, requesterAccountId,
+                launchProcess: { file: process.execPath, recordedShellCommand: true, args: ['-e', `
+                    const worker = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+                    require('node:fs').writeFileSync(process.argv[1], String(worker.pid));
+                    process.stdin.resume();
+                `, pidFile] } });
+            if (!terminal.ok) throw new Error(terminal.errorCode);
+            const pid = await vi.waitFor(async () => {
+                const observed = Number(await readFile(join(cwd, pidFile), 'utf8'));
+                expect(observed).toBeGreaterThan(1);
+                return observed;
+            });
+            workerPids.add(pid);
+            return { pid, terminalId: terminal.terminalId };
+        }
+        try {
+            const owner = await launchWorker('owner-worker', accountId);
+            const guest = await launchWorker('guest-worker', 'other-program-account');
+            const snapshot = await runtime.refreshInventoryNow();
+            const { backgroundPrograms } = LocalServiceInventorySnapshotV1Schema.parse(projectLocalServiceInventorySnapshotV1(snapshot));
+            expect(backgroundPrograms?.find(program => program.pid === owner.pid)).toMatchObject({
+                terminalId: owner.terminalId, restartTerminalKey: 'owner-worker',
+            });
+            const guestProgram = backgroundPrograms?.find(program => program.pid === guest.pid);
+            expect(guestProgram).toMatchObject({ terminalId: guest.terminalId });
+            expect(guestProgram).not.toHaveProperty('restartTerminalKey');
+        } finally {
+            manager.dispose();
+            await runtime.stop();
+            for (const pid of workerPids) {
+                if (isPidAlive(pid)) process.kill(pid, 'SIGKILL');
+            }
+            vi.unstubAllEnvs();
+        }
+    });
+});
+
+it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin').each([
+    { savedListener: true, typedListeners: 0 },
+    { savedListener: false, typedListeners: 2 },
+    { savedListener: true, typedListeners: 1 },
+    { savedListener: false, typedListeners: 0, exitCase: { kind: 'later shell command', code: 0 } },
+    { savedListener: false, typedListeners: 0, exitCase: { kind: 'later shell command', code: 17 } },
+    { savedListener: false, typedListeners: 0, exitCase: { kind: 'saved shell command', code: 17 } },
+    { savedListener: false, typedListeners: 0, exitCase: { kind: 'direct program', code: 17 } },
+] as const)('replays only the saved launch (saved listener: $savedListener, later listeners: $typedListeners, exit: $exitCase)', async (scenario) => {
+    const { savedListener, typedListeners } = scenario;
+    const exitCase = 'exitCase' in scenario ? scenario.exitCase : undefined;
+    await withTempDir('session-program-replay-', async cwd => {
+        if (process.platform === 'darwin') {
+            await symlink('/usr/sbin/lsof', join(cwd, 'lsof'));
+            vi.stubEnv('PATH', `${cwd}${delimiter}${process.env.PATH ?? ''}`);
+        }
+        const machineId = 'machine-replay';
+        const sessionId = 'session-replay';
+        const accountId = 'owner';
+        const env = { ...process.env, HAPPIER_DAEMON_TERMINAL_SHELL: '/bin/sh', PS1: '' };
+        const terminalRegistry = createTerminalProcessRegistry();
+        const ptyProvider = createPythonPtyRelayProvider({ pythonExecutable: '/usr/bin/python3' });
+        if (!ptyProvider) throw new Error('POSIX PTY relay is unavailable');
+        const manager = createTerminalPtySessionManager({
+            config: readDaemonTerminalPtyConfig({}).sessionManager, ptyProvider, terminalRegistry, env,
+        });
+        const runtime = createLocalServicesDaemonRuntime({
+            machineId, accountId, terminalRegistry, inventoryEnabled: () => true, startLoop: false,
+            readRecordedProgramFailures: manager.readRecordedProgramFailures,
+        });
+        const execute = createLocalServicesDaemonRuntimeActionExecutor({
+            routes: runtime,
+            featureGate: { isEnabled: () => true, async refresh() {} },
+        });
+        const handlers = new Map<string, RpcHandler>();
+        const registration = registerMachineTerminalRpcHandlers({
+            rpcHandlerManager: { registerHandler(method, handler) { handlers.set(method, handler); } },
+            deps: { sessionManager: manager, env, requiredSessionId: sessionId,
+                serverId: 'home', resolveHostHomeServerIdentityId: async () => 'stable-home' },
+        });
+        const restart = async (recordedTerminalId: string) => DaemonTerminalEnsureResponseSchema.parse(await handlers.get(
+            RPC_METHODS.DAEMON_TERMINAL_RESTART,
+        )!({ recordedTerminalId, terminalKey: 'saved', sessionId }, {
+            signal: new AbortController().signal,
+            callerAuthority: 'present_user',
+            authorization: { kind: 'session.write', sessionId },
+            machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId, machineId,
+                installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
+            verifyMachineAdmissionCurrent: async () => true,
+        }));
+        const terminals = new Set<string>();
+        const children = new Set<number>();
+        const observed = (terminalId: string, marker: string) => {
+            const ready = Promise.withResolvers<string>();
+            const release = manager.observeOutput({ terminalId, maxLength: 4096, onOutput(line) {
+                if (line.startsWith(marker)) ready.resolve(line.slice(marker.length));
+            } });
+            return ready.promise.finally(release);
+        };
+        function listener(marker: string, background = false) {
+            const script = `const server = require('node:http').createServer((_request, reply) => reply.end('ready'));
+                server.listen(0, '127.0.0.1', () => console.log(${JSON.stringify(marker)} + JSON.stringify({
+                    pid: process.pid, port: server.address().port, cwd: process.cwd(), argv: process.argv.slice(1),
+                })));`;
+            const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+            return `${quote(process.execPath)} -e ${quote(script.replaceAll('\n', ' '))} saved-argument${background ? ' &' : ''}`;
+        }
+        function readReady(raw: string): { pid: number; port: number; cwd: string; argv: string[] } {
+            const ready = JSON.parse(raw);
+            children.add(ready.pid);
+            return ready;
+        }
+        try {
+            if (exitCase) {
+                const { kind, code } = exitCase;
+                const launchProcess: TerminalLaunchProcess = kind === 'direct program'
+                    ? { file: process.execPath, args: ['-e', `process.stdin.once('data', () => process.exit(${code}))`],
+                        recordedShellCommand: true }
+                    : await resolveDaemonTerminalLaunch({ kind: 'shell_command', command: kind === 'saved shell command'
+                        ? `exit ${code}` : 'echo DONE:' }, { env });
+                const saved = await manager.ensure({ sessionId, terminalKey: 'saved', cwd, requesterAccountId: accountId, launchProcess });
+                if (!saved.ok) throw new Error(saved.errorCode);
+                terminals.add(saved.terminalId);
+                if (kind === 'later shell command') {
+                    await observed(saved.terminalId, 'DONE:');
+                    expect(await manager.input({ terminalId: saved.terminalId, data: `exit ${code}\n` })).toEqual({ ok: true });
+                } else if (kind === 'direct program') {
+                    expect(await manager.input({ terminalId: saved.terminalId, data: 'continue\n' })).toEqual({ ok: true });
+                }
+                await expect(manager.waitForExit({ terminalId: saved.terminalId }))
+                    .resolves.toMatchObject({ kind: 'exited', exit: { exitCode: code } });
+                const { recordedProgramFailures = [] } = LocalServiceInventorySnapshotV1Schema.parse(
+                    projectLocalServiceInventorySnapshotV1(await runtime.refreshInventoryNow()),
+                );
+                expect.soft(recordedProgramFailures).toEqual(kind === 'later shell command' ? [] : [
+                    expect.objectContaining({ terminalId: saved.terminalId, cwd, exit: { exitCode: code, signal: null } }),
+                ]);
+                const replay = await restart(saved.terminalId);
+                if (replay.ok) terminals.add(replay.terminalId);
+                if (kind === 'later shell command') {
+                    expect(replay).toMatchObject({ ok: false, errorCode: 'terminal_not_found' });
+                } else {
+                    if (!replay.ok) throw new Error(replay.errorCode);
+                    expect(manager.get(replay.terminalId)).toMatchObject({ cwd });
+                    if (kind === 'direct program') {
+                        expect(await manager.input({ terminalId: replay.terminalId, data: 'continue\n' })).toEqual({ ok: true });
+                    }
+                    await expect(manager.waitForExit({ terminalId: replay.terminalId }))
+                        .resolves.toMatchObject({ kind: 'exited', exit: { exitCode: code } });
+                }
+                return;
+            }
+            const saved = await manager.ensure({
+                sessionId, terminalKey: 'saved', cwd, requesterAccountId: accountId,
+                launchProcess: await resolveDaemonTerminalLaunch({
+                    kind: 'shell_command', command: savedListener ? listener('SAVED:', typedListeners > 0) : 'echo DONE:',
+                }, { env }),
+            });
+            if (!saved.ok) throw new Error(saved.errorCode);
+            terminals.add(saved.terminalId);
+            const first = savedListener ? readReady(await observed(saved.terminalId, 'SAVED:')) : undefined;
+            if (!savedListener) await observed(saved.terminalId, 'DONE:');
+            const typed = [];
+            for (let i = 0; i < typedListeners; i++) {
+                const marker = `LATER-${i}:`;
+                const ready = observed(saved.terminalId, marker);
+                expect(await manager.input({ terminalId: saved.terminalId, data: `${listener(marker, true)}\n` })).toEqual({ ok: true });
+                typed.push(readReady(await ready));
+            }
+            const programs = LocalServiceInventorySnapshotV1Schema.parse(
+                projectLocalServiceInventorySnapshotV1(await runtime.refreshInventoryNow()),
+            ).backgroundPrograms ?? [];
+            expect(programs.map(program => program.pid).sort()).toEqual([...(first ? [first.pid] : []), ...typed.map(item => item.pid)].sort());
+            if (typed.length === 0 && first) {
+                expect(programs[0]).toMatchObject({ restartTerminalKey: 'saved', workspacePath: cwd, ports: [expect.objectContaining({ port: first.port })] });
+                const replay = await restart(saved.terminalId);
+                if (!replay.ok) throw new Error(replay.errorCode);
+                terminals.add(replay.terminalId);
+                const second = readReady(await observed(replay.terminalId, 'SAVED:'));
+                expect(second).toMatchObject({ cwd: first.cwd, argv: first.argv });
+                expect(second.pid).not.toBe(first.pid);
+                expect(await waitForProcessExit(first.pid)).toBe(true);
+                return;
+            }
+            expect.soft(programs.map(program => program.restartTerminalKey)).toEqual(programs.map(() => undefined));
+            const staleReplay = await restart(saved.terminalId);
+            if (staleReplay.ok) terminals.add(staleReplay.terminalId);
+            expect(staleReplay).toMatchObject({ ok: false, errorCode: 'terminal_not_found' });
+            for (const [index, item] of typed.entries()) {
+                const program = programs.find(program => program.pid === item.pid)!;
+                await expect(execute({
+                    actionId: 'localServices.actions.terminateDetected', context: { surface: 'ui', defaultSessionId: sessionId },
+                    input: { action: 'terminate_detected', requestId: program.id, target: { kind: 'inventory_entry', inventoryEntryId: program.id, machineId, sessionId } },
+                })).resolves.toMatchObject({ status: 'succeeded' });
+                expect(await waitForProcessExit(item.pid)).toBe(true);
+                for (const survivor of typed.slice(index + 1)) expect(isPidAlive(survivor.pid)).toBe(true);
+                if (first) expect(isPidAlive(first.pid)).toBe(true);
+            }
+        } finally {
+            for (const terminalId of terminals) {
+                const stopped = await manager.requestStop({ terminalId });
+                if (stopped.kind === 'requested') await manager.waitForExit({ terminalId });
+            }
+            await registration.dispose();
+            await runtime.stop();
+            for (const pid of children) if (isPidAlive(pid)) process.kill(pid, 'SIGKILL');
             vi.unstubAllEnvs();
         }
     });

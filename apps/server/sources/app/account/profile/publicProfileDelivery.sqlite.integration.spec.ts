@@ -7,6 +7,7 @@ import { loadSharp } from '@/storage/blob/sharpRuntime';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { changeUsernameInTx } from '@/app/social/usernameUpdate';
+import { accountAvatarObjectPrefix } from './accountAvatar';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '@happier-dev/protocol/account/publicProfile';
 import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfileOwnerReadV1Schema, PublicProfilePublishBodyV1Schema,
     PublicProfileReadResultV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
@@ -26,11 +27,179 @@ import { registerSupporterRoutes } from '@/app/billing/registerSupporterRoutes';
 
 describe('anonymous public-profile delivery', () => {
     let harness: LightSqliteHarness;
-    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-profile-delivery-', env: {
+    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-profile-delivery-', initFiles: true, env: {
         HAPPIER_PUBLIC_SERVER_URL: 'https://profiles.example/prefix', HAPPIER_PUBLIC_PROFILE_REPORT_URL: 'mailto:operator@example.test',
     } }); }, 120_000);
     afterAll(async () => { await harness?.close(); });
     afterEach(async () => { vi.restoreAllMocks(); harness.restoreEnv(); await db.account.deleteMany(); });
+
+    it('restores a hidden bio into the current edition without replacing a second device’s link', async () => {
+        const account = await db.account.create({ data: { publicKey: 'restore-bio-owner', username: 'restore_bio' } });
+        const policy = { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1,
+            fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields, bio: true, links: true } };
+        const candidate = PublicProfilePublishBodyV1Schema.parse({ policy, metadata: { bio: 'Former public bio' }, projectSelections: [],
+            query: normalizeUsageQuery({ population: 'public_eligible_personal', period: { startMs: 1000, endMs: 2000 }, timeZoneOffsetMinutes: 0 }),
+            snapshot: { v: 1, computedAtMs: 2000, period: { startMs: 1000, endMs: 2000, timeZoneOffsetMinutes: 0 },
+                coverage: { status: 'unknown', method: 'unknown' }, fieldCoverage: {}, facts: {} },
+            appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, layout: { v: 1, items: [] } });
+        await withAuthenticatedTestApp(app => { registerAccountPublicProfileRoutes(app); registerPublicProfileReadRoutes(app); }, async app => {
+            const headers = { 'x-test-user-id': account.id };
+            const path = '/v1/account/public-profile';
+            const update = (payload: Record<string, unknown>) => app.inject({ method: 'PUT', url: path + '/policy', headers, payload });
+            const read = async () => {
+                const result = PublicProfileReadResultV1Schema.parse((await app.inject('/v1/public/profiles/restore_bio')).json());
+                if (result.kind !== 'published') throw new Error('Expected published profile');
+                return result.view.metadata;
+            };
+            expect((await app.inject({ method: 'POST', url: path + '/publish', headers, payload: candidate })).json().kind).toBe('updated');
+            const prior = (await read()).bio;
+            expect(prior).toBe('Former public bio');
+            expect((await update({ policy: { fields: { bio: false } } })).json().kind).toBe('updated');
+            expect(await read()).not.toHaveProperty('bio');
+            const link = { label: 'B’s new link', url: 'https://link.test' };
+            expect((await update({ metadata: { links: [link] } })).json().kind).toBe('updated');
+            const restored = await update({ policy: { fields: { bio: true } }, restoreMetadata: { bio: prior } });
+            expect(restored.statusCode).toBe(200);
+            expect(await read()).toMatchObject({ bio: prior, links: [link] });
+            expect((await update({ metadata: { bio: 'B’s newer bio', links: [link] } })).json().kind).toBe('updated');
+            expect((await update({ policy: { fields: { bio: true } }, restoreMetadata: { bio: prior } })).json().kind).toBe('updated');
+            expect(await read()).toMatchObject({ bio: 'B’s newer bio', links: [link] });
+        });
+    });
+
+    it('preserves independent policy edits from two devices', async () => {
+        const account = await db.account.create({ data: {
+            publicKey: 'profile-policy-owner', username: 'policy_owner', name: 'Profile Owner',
+        } });
+        const candidate = PublicProfilePublishBodyV1Schema.parse({ policy: DEFAULT_PUBLIC_PROFILE_POLICY_V1,
+            metadata: {}, projectSelections: [],
+            query: normalizeUsageQuery({ population: 'public_eligible_personal', period: { startMs: 1000, endMs: 2000 }, timeZoneOffsetMinutes: 0 }),
+            snapshot: { v: 1, computedAtMs: 2000, period: { startMs: 1000, endMs: 2000, timeZoneOffsetMinutes: 0 },
+                coverage: { status: 'unknown', method: 'unknown' }, fieldCoverage: {}, facts: { tokens: 10, activeDays: 2 } },
+            appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, layout: { v: 1, items: [] } });
+        await withAuthenticatedTestApp(app => { registerAccountPublicProfileRoutes(app); registerPublicProfileReadRoutes(app); }, async app => {
+            const ownerPath = '/v1/account/public-profile';
+            const device = () => {
+                const headers = { 'x-test-user-id': account.id };
+                return {
+                    read: async () => PublicProfileOwnerReadV1Schema.parse((await app.inject({ url: ownerPath, headers })).json()),
+                    update: (policy: unknown) => app.inject({ method: 'PUT', url: ownerPath + '/policy', headers, payload: { policy } }),
+                };
+            };
+            const a = device();
+            const b = device();
+            const publish = (policy: unknown) => app.inject({ method: 'POST', url: ownerPath + '/publish',
+                headers: { 'x-test-user-id': account.id }, payload: { ...candidate, policy } });
+            const readPublic = async () => {
+                const result = PublicProfileReadResultV1Schema.parse((await app.inject('/v1/public/profiles/policy_owner')).json());
+                if (result.kind !== 'published') throw new Error('Expected published profile');
+                return result.view;
+            };
+            expect((await publish({ fields: { name: true } })).statusCode).toBe(400);
+            expect((await publish(candidate.policy)).json()).toMatchObject({ kind: 'updated' });
+            const copyA = await a.read();
+            const copyB = await b.read();
+            if (copyA.kind !== 'ready' || copyB.kind !== 'ready') throw new Error('Expected two copies of the profile');
+            const policyA = copyA.record.policy!;
+            const policyB = copyB.record.policy!;
+            expect((await readPublic()).identity.name).toBe('Profile Owner');
+
+            const hidden = await a.update({ fields: { name: !policyA.fields.name } });
+            expect(hidden.statusCode).toBe(200);
+            expect(hidden.json()).toMatchObject({ kind: 'updated' });
+            expect((await readPublic()).identity).not.toHaveProperty('name');
+
+            for (const change of [{ fields: { avatar: !policyB.fields.avatar } }, { indexable: !policyB.indexable }]) {
+                const response = await b.update(change);
+                expect(response.statusCode).toBe(200);
+                expect(response.json()).toMatchObject({ kind: 'updated' });
+                expect((await readPublic()).identity).not.toHaveProperty('name');
+            }
+
+            const simultaneous = await Promise.all([a.update({ fields: { tokens: !policyA.fields.tokens } }),
+                b.update({ fields: { activeDays: !policyB.fields.activeDays } })]);
+            for (const response of simultaneous) {
+                expect(response.statusCode).toBe(200);
+                expect(response.json()).toMatchObject({ kind: 'updated' });
+            }
+            expect((await b.update({ fields: { unrecognizedField: true } })).statusCode).toBe(400);
+
+            const undo = await a.update({ fields: { name: policyA.fields.name } });
+            expect(undo.json()).toMatchObject({ kind: 'updated', record: { policy: { indexable: true,
+                fields: { name: true, avatar: false, tokens: false, activeDays: false } } } });
+            const view = await readPublic();
+            expect(view.indexable).toBe(true);
+            expect(view.identity).toMatchObject({ name: 'Profile Owner' });
+            expect(view.identity).not.toHaveProperty('avatarUrl');
+
+            // A client sending complete policies still sets every choice.
+            const fullHide = { ...policyA, fields: { ...policyA.fields, name: false } };
+            expect((await a.update(fullHide)).json()).toMatchObject({ kind: 'updated' });
+            expect((await readPublic()).identity).not.toHaveProperty('name');
+            const olderApp = await b.update(policyB);
+            expect(olderApp.json()).toMatchObject({ kind: 'updated', record: { policy: policyB } });
+            expect((await readPublic()).identity.name).toBe('Profile Owner');
+        });
+    });
+
+    it('serves the selected Account photo or planet in JSON and cold HTML, including while paused', async () => {
+        const account = await db.account.create({ data: { publicKey: 'profile-selected-avatar', username: 'avatar_choice' } });
+        const avatarPath = `${accountAvatarObjectPrefix(account.id)}photo.png`;
+        await db.account.update({ where: { id: account.id }, data: { avatar: { path: avatarPath, width: 96, height: 96, thumbhash: '' } } });
+        const avatarUrl = `https://profiles.example/prefix/files/${avatarPath}`;
+        const policy = structuredClone(DEFAULT_PUBLIC_PROFILE_POLICY_V1);
+        const candidate = PublicProfilePublishBodyV1Schema.parse({ policy, metadata: { avatar: { kind: 'account' } }, projectSelections: [],
+            query: normalizeUsageQuery({ population: 'public_eligible_personal', period: { startMs: 1000, endMs: 2000 }, timeZoneOffsetMinutes: 0 }),
+            snapshot: { v: 1, computedAtMs: 2000, period: { startMs: 1000, endMs: 2000, timeZoneOffsetMinutes: 0 },
+                coverage: { status: 'unknown', method: 'unknown' }, fieldCoverage: {}, facts: {} },
+            appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, layout: { v: 1, items: [] } });
+        await withAuthenticatedTestApp(app => { registerAccountPublicProfileRoutes(app); registerPublicProfileReadRoutes(app); }, async app => {
+            const headers = { 'x-test-user-id': account.id };
+            const publish = () => app.inject({ method: 'POST', url: '/v1/account/public-profile/publish', headers, payload: candidate });
+            expect((await publish()).json().kind).toBe('updated');
+            const read = async () => PublicProfileReadResultV1Schema.parse((await app.inject('/v1/public/profiles/avatar_choice')).json());
+            const html = () => app.inject('/@avatar_choice');
+            const published = await read();
+            expect(published).toMatchObject({ kind: 'published', view: { identity: { avatarUrl } } });
+            const assertPhoto = async () => {
+                const page = await html();
+                expect(page.statusCode).toBe(200);
+                expect(page.body.includes(`src="${avatarUrl}"`), 'the Account photo is painted in the cold page').toBe(true);
+                expect(page.headers['content-security-policy']).toContain(`img-src 'self' data: ${new URL(avatarUrl).origin};`);
+            };
+            await assertPhoto();
+            expect((await app.inject({ method: 'POST', url: '/v1/account/public-profile/pause', headers, payload: {} })).json().kind).toBe('updated');
+            expect(await read()).toMatchObject({ kind: 'paused', identity: { avatarUrl } });
+            await assertPhoto();
+
+            candidate.metadata.avatar = { kind: 'planet' };
+            expect((await publish()).json().kind).toBe('updated');
+            const assertPlanet = async () => {
+                const profile = await read();
+                const identity = profile.kind === 'published' ? profile.view.identity : profile.kind === 'paused' ? profile.identity : null;
+                expect(identity).toMatchObject({ avatar: { kind: 'planet' } });
+                expect(identity).not.toHaveProperty('avatar.reason');
+                expect(identity).not.toHaveProperty('avatarUrl');
+                const page = await html();
+                expect(page.body.includes('public-profile-avatar')).toBe(true);
+                expect(page.body.includes(avatarUrl)).toBe(false);
+                expect(page.headers['content-security-policy']).toContain("img-src 'self' data:;");
+            };
+            await assertPlanet();
+            expect((await app.inject({ method: 'POST', url: '/v1/account/public-profile/pause', headers, payload: {} })).json().kind).toBe('updated');
+            await assertPlanet();
+
+            candidate.metadata.avatar = { kind: 'account' };
+            candidate.policy.fields.avatar = false;
+            expect((await publish()).json().kind).toBe('updated');
+            const hidden = await read();
+            expect(hidden.kind).toBe('published');
+            if (hidden.kind !== 'published') throw new Error('expected published profile');
+            expect(hidden.view.identity).not.toHaveProperty('avatar');
+            expect(hidden.view.identity).not.toHaveProperty('avatarUrl');
+            expect((await html()).body.includes('public-profile-avatar')).toBe(false);
+        });
+    });
 
     it('lets a verified contributor show and hide their public ring without a paid grant', async () => {
         const account = await db.account.create({ data: { publicKey: 'public-profile-contributor-owner', username: 'contributor_owner' } });

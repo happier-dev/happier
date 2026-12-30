@@ -40,10 +40,13 @@ const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mo
 const { createVoiceSettingsAccountTestHarness } = await import('./panels/voiceSettingsAccountTestHarness');
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
+const { voiceSettingsParse, readLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
+const { storage } = await import('@/sync/domains/state/storage');
 const initialLanguage = getPreferredLanguage();
 afterAll(() => { setPreferredLanguageFromSettings(initialLanguage); });
 
 const packId = 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17';
+const wholeUtterancePackId = 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8';
 const modelUri = () => `${filesystem.root}/${packId}/model.onnx`;
 const manifest = {
     packId, kind: 'stt_sherpa', model: 'zipformer', version: 'v2', buildId: 'build-2',
@@ -107,6 +110,39 @@ describe('native device model operations through the real installer', () => {
     });
     afterEach(async () => { vi.unstubAllGlobals(); await modelAccount?.dispose(); modelAccount = null; });
 
+    it('refuses to prepare or update a whole-utterance pack for device Voice and accepts a streaming pack', async () => {
+        const wholeUtterance = { ...input, packId: wholeUtterancePackId,
+            manifestUrl: 'https://example.test/manifest.json' };
+        for (const operation of ['prepare', 'update'] as const) {
+            const result = await invokeVoiceDeviceModelPackOperation({ ...wholeUtterance, operation });
+            expect(result).toEqual({ status: 'unavailable', reason: 'model_runtime_unsupported' });
+        }
+        expect(fetch).not.toHaveBeenCalled();
+        await expect(invokeVoiceDeviceModelPackOperation({ ...input, operation: 'prepare' }))
+            .resolves.toMatchObject({ status: 'completed', value: { packId } });
+    });
+
+    it.each(['device', 'auto'] as const)('leaves the selected whole-utterance pack unchanged when native %s preparation is unavailable', async (execution) => {
+        const account = await ensureModelAccount();
+        account.replaceVoice(voiceSettingsParse({ providerId: 'local_conversation', providers: {
+            local_conversation: { schemaVersion: 1, config: {
+                stt: { provider: 'local_neural', localNeural: { assetId: wholeUtterancePackId, execution } },
+            } },
+        } }));
+        const voice = await mountModelState({ ...input, packId: wholeUtterancePackId });
+        try {
+            await act(async () => { await voice.getCurrent().prepareModel(); });
+            expect(nativeDialogs.alert).toHaveBeenCalledWith(
+                t('common.unavailable'), t('settingsVoice.local.localNeuralStt.modelFiles.subtitle'), undefined,
+            );
+            expect(fetch).not.toHaveBeenCalled();
+            expect(readLocalConversationVoiceSettings(storage.getState().settings.voiceSettingsV1).stt.localNeural)
+                .toMatchObject({ assetId: wholeUtterancePackId, execution });
+        } finally {
+            await voice.unmount();
+        }
+    });
+
     it('picks a device model in Local models, prepares it in Voice and removes it', async () => {
         await ensureModelAccount();
         const { useDeviceLocalModelCatalogState } = await import('@/components/settings/localModels/useDeviceLocalModelCatalogState');
@@ -116,6 +152,7 @@ describe('native device model operations through the real installer', () => {
         try {
             await act(async () => { await shelf.getCurrent().refresh(); });
             expect(rows().available.find(model => model.row.packId === packId)?.row.canInstall).toBe(true);
+            expect(rows().available.some(model => model.row.packId === wholeUtterancePackId)).toBe(false);
             await act(async () => { await shelf.getCurrent().install(packId); });
             expect(rows().installed.some(model => model.row.packId === packId)).toBe(true);
 
@@ -219,7 +256,8 @@ describe('native device model operations through the real installer', () => {
             await act(async () => { await hook.getCurrent().prepareModel(); });
             expect(hook.getCurrent().modelStatus).toBe('error');
             const reason = t('settingsVoice.local.modelPackDownload.insufficientStorage', {
-                required: formatHappierDataBytes(1, { kind: 'storage' }), available: formatHappierDataBytes(0, { kind: 'storage' }),
+                // The transfer and the file it is written to need room at the same time.
+                required: formatHappierDataBytes(2, { kind: 'storage' }), available: formatHappierDataBytes(0, { kind: 'storage' }),
             });
             expect(nativeDialogs.alert.mock.calls.some(call => String(call[1]).includes(reason))).toBe(true);
             expect(filesystem.files.has(modelUri())).toBe(false);

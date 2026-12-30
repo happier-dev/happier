@@ -64,7 +64,7 @@ describe('OLLAMA_PROVIDER_CONTRIBUTION', () => {
   it('registers a cloud-only reader for included and purchased usage without pooling the two balances', async () => {
     const cloud = PLUGIN_MANIFEST.contributes.providers.find(provider => provider.id === 'ollama-cloud');
     expect(cloud?.usageSources).toEqual([
-      { id: 'balance', endpointTemplateId: 'ollama-native', path: '/api/balance', parser: 'ollama-cloud-balance' },
+      { id: 'balance', endpointTemplateId: 'ollama-native', path: '/api/balance', parser: 'ollama-cloud-balance', requiresMachineInBrowser: true },
     ]);
     expect(PLUGIN_MANIFEST.contributes.providers.find(provider => provider.id === 'ollama')?.usageSources).toBeUndefined();
     const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: plugin });

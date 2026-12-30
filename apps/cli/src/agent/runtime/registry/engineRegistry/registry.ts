@@ -18,6 +18,7 @@ import {
 } from './contributions';
 import {
     resolveEngineAdapterResolutionFromRegistry,
+    resolveEngineExecutionSurfacesFromRegistry,
 } from './resolution';
 import { AgentExecutionTargetV1Schema, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -127,6 +128,135 @@ export async function resolveCliEngineRegistry(
         });
     }
 
+    function resolveAgentTargetBackendId(target: AgentExecutionTargetV1): string | null {
+        const routingId = readAgentRoutingIdForContributionIdentity(agentRoutingIds, target.identity);
+        return routingId ? resolveEngineBackendIdForCatalogAgent(contributions, routingId) : null;
+    }
+
+    function assertAgentTargetMatchesBackend(backendId: string, agentTarget?: AgentExecutionTargetV1): void {
+        if (agentTarget && resolveAgentTargetBackendId(agentTarget) !== backendId) {
+            throw Object.assign(new Error('Selected Agent target does not match its contributed runtime'), {
+                code: 'AGENT_TARGET_CONTRIBUTION_MISMATCH',
+            });
+        }
+    }
+
+    async function resolveBackendContribution<T>(
+        backendId: string,
+        agentTarget: ResolveEngineRegistryParams['agentTarget'],
+        definitionAccount: ResolveEngineRegistryParams['savedSecretOperationContext'],
+        suppliedDefinition: ResolveEngineRegistryParams['suppliedAcpDefinition'],
+        resolve: (input: Parameters<typeof resolveEngineExecutionSurfacesFromRegistry>[0]) => Promise<T | null>,
+    ): Promise<T | null> {
+        let resolutionContributions = contributions;
+        const matchingRunnerSessionRuntimeSource =
+            runnerSources.find(source => source.identity.backendId === backendId) ?? null;
+        let backend = matchingRunnerSessionRuntimeSource
+            ? projectEngineRuntimeContributionFromAgent(
+                matchingRunnerSessionRuntimeSource.agentContribution,
+                backendId,
+            )
+            : resolveEngineRuntimeContribution(
+                resolutionContributions,
+                backendId,
+            );
+        let runtimeRegistry: ResolvedExecutablePluginRuntimeRegistry | null = null;
+        let runtimeRegistryHandle: RuntimeRegistryHandle | null = null;
+
+        const hasMatchingRunnerSessionRuntimeSource =
+            matchingRunnerSessionRuntimeSource !== null;
+        const requiresExecutablePluginRuntimeRegistry = Boolean(
+            backend
+            && !hasMatchingRunnerSessionRuntimeSource
+        );
+        if (
+            params?.requireRunnerAgentSessionRuntimeSource
+            && backend
+            && !hasMatchingRunnerSessionRuntimeSource
+        ) {
+            const error = new Error(
+                `Daemon-spawned native Agent backend '${backend.id}' is missing its runner-local runtime source`,
+            ) as Error & { code: string; failureCause: { code: string; phase: 'client_start'; failureReason: 'unknown' } };
+            error.code = 'RUNNER_AGENT_SESSION_RUNTIME_SOURCE_MISSING';
+            error.failureCause = { code: error.code, phase: 'client_start', failureReason: 'unknown' };
+            throw error;
+        }
+
+        try {
+            if (requiresExecutablePluginRuntimeRegistry && backend) {
+                runtimeRegistryHandle = await resolveRuntimeRegistry(backend.pluginId ?? null);
+                runtimeRegistry = runtimeRegistryHandle.registry;
+                resolutionContributions = runtimeRegistry.contributes;
+                backend = matchingRunnerSessionRuntimeSource
+                    ? projectEngineRuntimeContributionFromAgent(
+                        matchingRunnerSessionRuntimeSource.agentContribution,
+                        backendId,
+                    )
+                    : resolveEngineRuntimeContribution(
+                        resolutionContributions,
+                        backendId,
+                    );
+                if (!backend) {
+                    return null;
+                }
+                if (backend.pluginId) {
+                    await activateAgentRuntimeContributionOnDemand(
+                        runtimeRegistry,
+                        backend.agentId,
+                    );
+                }
+                resolutionContributions = runtimeRegistry.contributes;
+                backend = matchingRunnerSessionRuntimeSource
+                    ? projectEngineRuntimeContributionFromAgent(
+                        matchingRunnerSessionRuntimeSource.agentContribution,
+                        backendId,
+                    )
+                    : resolveEngineRuntimeContribution(
+                        resolutionContributions,
+                        backendId,
+                    );
+            }
+
+            if (!backend) {
+                return null;
+            }
+
+            return await resolve({
+                backendId,
+                agentTarget,
+                startupRuntimeDescriptorV1: params?.startupRuntimeDescriptorV1,
+                savedSecretOperationContext: definitionAccount,
+                suppliedAcpDefinition: suppliedDefinition,
+                contributions: resolutionContributions,
+                runtimeRegistry,
+                ...(runtimeRegistryHandle?.resolveCurrentPluginMaterializationRef
+                    ? {
+                        resolveCurrentPluginMaterializationRef:
+                            runtimeRegistryHandle.resolveCurrentPluginMaterializationRef,
+                    }
+                    : {}),
+                ...(runtimeRegistryHandle?.resolveCurrentMediatorContributionMaterializationRef
+                    ? {
+                        resolveCurrentMediatorContributionMaterializationRef:
+                            runtimeRegistryHandle
+                                .resolveCurrentMediatorContributionMaterializationRef,
+                    }
+                    : {}),
+                ...(params?.happyHomeDir ? { happyHomeDir: params.happyHomeDir } : {}),
+                runnerAgentSessionRuntimeSource:
+                    matchingRunnerSessionRuntimeSource,
+                ...(params?.prepareTeamCredentialProviderBinding
+                    ? {
+                        prepareTeamCredentialProviderBinding:
+                            params.prepareTeamCredentialProviderBinding,
+                    }
+                    : {}),
+            });
+        } finally {
+            await runtimeRegistryHandle?.release();
+        }
+    }
+
     const registry = Object.freeze({
         contributions,
         async resolveExecutionRunProfileCatalog(options = {}) {
@@ -138,7 +268,7 @@ export async function resolveCliEngineRegistry(
                 } = await import('@/agent/executionRuns/profiles/intentRegistry');
                 return buildExecutionRunProfileCatalog(
                     readRuntimeExecutionRunProfileContributions(runtimeRegistryHandle.registry),
-                    options,
+                    { ...options, agentRoutingIds },
                 );
             } finally {
                 await runtimeRegistryHandle.release();
@@ -147,24 +277,12 @@ export async function resolveCliEngineRegistry(
         async resolveForAgentTarget(target: AgentExecutionTargetV1, definitionAccount = params?.savedSecretOperationContext,
             suppliedDefinition = params?.suppliedAcpDefinition): Promise<EngineAdapterResolution | null> {
             const agentTarget = AgentExecutionTargetV1Schema.parse(target);
-            const routingId = readAgentRoutingIdForContributionIdentity(agentRoutingIds, agentTarget.identity);
-            if (!routingId) return null;
-            const backendId = resolveEngineBackendIdForCatalogAgent(contributions, routingId);
+            const backendId = resolveAgentTargetBackendId(agentTarget);
             return backendId ? await this.resolveForBackendId(backendId, agentTarget, definitionAccount, suppliedDefinition) : null;
         },
         async resolveForBackendId(backendId: string, agentTarget = params?.agentTarget,
             definitionAccount = params?.savedSecretOperationContext, suppliedDefinition = params?.suppliedAcpDefinition): Promise<EngineAdapterResolution | null> {
-            if (agentTarget) {
-                const routingId = readAgentRoutingIdForContributionIdentity(agentRoutingIds, agentTarget.identity);
-                const targetBackendId = routingId
-                    ? resolveEngineBackendIdForCatalogAgent(contributions, routingId)
-                    : null;
-                if (targetBackendId !== backendId) {
-                    throw Object.assign(new Error('Selected Agent target does not match its contributed runtime'), {
-                        code: 'AGENT_TARGET_CONTRIBUTION_MISMATCH',
-                    });
-                }
-            }
+            assertAgentTargetMatchesBackend(backendId, agentTarget);
             const cacheKey = agentTarget ? buildBackendTargetKeyV2(agentTarget) : backendId;
             // Two people's own Agents can have the same id, so work in progress for one is never handed to the other.
             const ownDefinition = agentTarget?.definitionId !== undefined && (definitionAccount !== params?.savedSecretOperationContext
@@ -173,115 +291,9 @@ export async function resolveCliEngineRegistry(
             if (existing) {
                 return await existing;
             }
-            const resolutionPromise = (async (): Promise<EngineAdapterResolution | null> => {
-                let resolutionContributions = contributions;
-                const matchingRunnerSessionRuntimeSource =
-                    runnerSources.find(source => source.identity.backendId === backendId) ?? null;
-                let backend = matchingRunnerSessionRuntimeSource
-                    ? projectEngineRuntimeContributionFromAgent(
-                        matchingRunnerSessionRuntimeSource.agentContribution,
-                        backendId,
-                    )
-                    : resolveEngineRuntimeContribution(
-                        resolutionContributions,
-                        backendId,
-                    );
-                let runtimeRegistry: ResolvedExecutablePluginRuntimeRegistry | null = null;
-                let runtimeRegistryHandle: RuntimeRegistryHandle | null = null;
-
-                const hasMatchingRunnerSessionRuntimeSource =
-                    matchingRunnerSessionRuntimeSource !== null;
-                const requiresExecutablePluginRuntimeRegistry = Boolean(
-                    backend
-                    && !hasMatchingRunnerSessionRuntimeSource
-                );
-                if (
-                    params?.requireRunnerAgentSessionRuntimeSource
-                    && backend
-                    && !hasMatchingRunnerSessionRuntimeSource
-                ) {
-                    const error = new Error(
-                        `Daemon-spawned native Agent backend '${backend.id}' is missing its runner-local runtime source`,
-                    ) as Error & { code: string; failureCause: { code: string; phase: 'client_start'; failureReason: 'unknown' } };
-                    error.code = 'RUNNER_AGENT_SESSION_RUNTIME_SOURCE_MISSING';
-                    error.failureCause = { code: error.code, phase: 'client_start', failureReason: 'unknown' };
-                    throw error;
-                }
-
-                try {
-                    if (requiresExecutablePluginRuntimeRegistry && backend) {
-                        runtimeRegistryHandle = await resolveRuntimeRegistry(backend.pluginId ?? null);
-                        runtimeRegistry = runtimeRegistryHandle.registry;
-                        resolutionContributions = runtimeRegistry.contributes;
-                        backend = matchingRunnerSessionRuntimeSource
-                            ? projectEngineRuntimeContributionFromAgent(
-                                matchingRunnerSessionRuntimeSource.agentContribution,
-                                backendId,
-                            )
-                            : resolveEngineRuntimeContribution(
-                                resolutionContributions,
-                                backendId,
-                            );
-                        if (!backend) {
-                            return null;
-                        }
-                        if (backend.pluginId) {
-                            await activateAgentRuntimeContributionOnDemand(
-                                runtimeRegistry,
-                                backend.agentId,
-                            );
-                        }
-                        resolutionContributions = runtimeRegistry.contributes;
-                        backend = matchingRunnerSessionRuntimeSource
-                            ? projectEngineRuntimeContributionFromAgent(
-                                matchingRunnerSessionRuntimeSource.agentContribution,
-                                backendId,
-                            )
-                            : resolveEngineRuntimeContribution(
-                                resolutionContributions,
-                                backendId,
-                            );
-                    }
-
-                    if (!backend) {
-                        return null;
-                    }
-
-                    return await resolveEngineAdapterResolutionFromRegistry({
-                        backendId,
-                        agentTarget,
-                        startupRuntimeDescriptorV1: params?.startupRuntimeDescriptorV1,
-                        savedSecretOperationContext: definitionAccount,
-                        suppliedAcpDefinition: suppliedDefinition,
-                        contributions: resolutionContributions,
-                        runtimeRegistry,
-                        ...(runtimeRegistryHandle?.resolveCurrentPluginMaterializationRef
-                            ? {
-                                resolveCurrentPluginMaterializationRef:
-                                    runtimeRegistryHandle.resolveCurrentPluginMaterializationRef,
-                            }
-                            : {}),
-                        ...(runtimeRegistryHandle?.resolveCurrentMediatorContributionMaterializationRef
-                            ? {
-                                resolveCurrentMediatorContributionMaterializationRef:
-                                    runtimeRegistryHandle
-                                        .resolveCurrentMediatorContributionMaterializationRef,
-                            }
-                            : {}),
-                        ...(params?.happyHomeDir ? { happyHomeDir: params.happyHomeDir } : {}),
-                        runnerAgentSessionRuntimeSource:
-                            matchingRunnerSessionRuntimeSource,
-                        ...(params?.prepareTeamCredentialProviderBinding
-                            ? {
-                                prepareTeamCredentialProviderBinding:
-                                    params.prepareTeamCredentialProviderBinding,
-                            }
-                            : {}),
-                    });
-                } finally {
-                    await runtimeRegistryHandle?.release();
-                }
-            })();
+            const resolutionPromise = resolveBackendContribution(
+                backendId, agentTarget, definitionAccount, suppliedDefinition, resolveEngineAdapterResolutionFromRegistry,
+            );
             if (!ownDefinition) resolutionPromises.set(cacheKey, resolutionPromise);
             try {
                 const resolution = await resolutionPromise;
@@ -300,11 +312,17 @@ export async function resolveCliEngineRegistry(
             }
         },
         async resolveExecutionSurfaces(backendId?: string | null): Promise<BackendExecutionSurfaces> {
-            if (!backendId) {
-                return createEmptyBackendExecutionSurfaces();
-            }
-            const resolution = await this.resolveForBackendId(backendId);
-            return resolution?.executionSurfaces ?? createEmptyBackendExecutionSurfaces();
+            const agentTarget = !backendId && params?.agentTarget
+                ? AgentExecutionTargetV1Schema.parse(params.agentTarget)
+                : params?.agentTarget;
+            const selectedBackendId = backendId || (agentTarget && resolveAgentTargetBackendId(agentTarget));
+            if (!selectedBackendId) return createEmptyBackendExecutionSurfaces();
+
+            assertAgentTargetMatchesBackend(selectedBackendId, agentTarget);
+            const surfaces = await resolveBackendContribution(
+                selectedBackendId, agentTarget, undefined, undefined, resolveEngineExecutionSurfacesFromRegistry,
+            );
+            return surfaces ?? createEmptyBackendExecutionSurfaces();
         },
     });
     await defaultRegistry.release?.();
@@ -332,6 +350,7 @@ export async function resolveBackendExecutionSurfaces(
         return createEmptyBackendExecutionSurfaces();
     }
     const backendId = typeof target === 'string' ? target : target?.backendId;
-    const resolution = await resolveBackendEngineAdapterResolution(backendId, params);
-    return resolution?.executionSurfaces ?? createEmptyBackendExecutionSurfaces();
+    if (!backendId && !params?.agentTarget) return createEmptyBackendExecutionSurfaces();
+    const registry = await resolveCliEngineRegistry({ ...params, backendId: backendId ?? undefined });
+    return await registry.resolveExecutionSurfaces(backendId);
 }

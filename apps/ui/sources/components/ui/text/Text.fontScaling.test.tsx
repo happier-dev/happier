@@ -158,7 +158,7 @@ describe('Text metric scaling ownership', () => {
         const screen = await renderTextHosts('web', true);
         for (const id of ['text', 'input']) {
             const host = screen.findByTestId(id)!;
-            expect(host.props['data-happier-ui-font-scaling']).toBe('disabled');
+            expect(host.props.dataSet?.happierUiFontScaling).toBe('disabled');
             expect(flattenTestStyle(host.props.style)).toMatchObject({ fontSize: 14, lineHeight: 20 });
         }
     });

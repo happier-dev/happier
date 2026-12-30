@@ -250,17 +250,12 @@ describe("sessionRoutes v2 sessions snapshot", () => {
             active: true,
             lastActiveAt: new Date(10_000),
         });
-        let returnedPageRow = false;
-        sessionFindMany.mockImplementation(async (args) => {
-            const orderBy = args.orderBy as ReadonlyArray<Record<string, unknown>> | undefined;
-            if (Array.isArray(orderBy) && orderBy[0]?.lastActiveAt === "desc") {
-                return [activeRow];
-            }
-            if (!returnedPageRow) {
-                returnedPageRow = true;
-                return [pageRow];
-            }
-            return [];
+        sessionFindMany.mockImplementation(async ({ orderBy, where }) => {
+            if (readWhereSessionIds(where)?.has(pageRow.id)) return [pageRow];
+            if (!Array.isArray(orderBy)) return [];
+            if (orderBy[0]?.lastActiveAt === "desc") return [activeRow];
+            const hosted = findWhereConjunct(where, clause => clause.currentStorageState === "hosted");
+            return hosted && orderBy[0]?.meaningfulActivityAt === "desc" ? [pageRow] : [];
         });
 
         const route = await createSessionRouteTestBuilder("GET", "/v2/sessions");
@@ -560,6 +555,7 @@ describe("sessionRoutes v2 sessions snapshot", () => {
                         authenticationPolicy: null,
                         memberships: [{
                             accountId: "recipient",
+                            role: "member",
                             sessionAccessStartsAt: null,
                         }],
                     },
@@ -1272,20 +1268,16 @@ describe("sessionRoutes v2 sessions snapshot", () => {
             { sessionId: "s_pinned_old", sortKey: "a", pinnedAt: new Date(1_000) },
             { sessionId: "s_pinned_older", sortKey: "b", pinnedAt: new Date(2_000) },
         ]);
-        txSessionFindMany.mockResolvedValue([readyAttention]);
-        sessionFindMany.mockImplementation(async (query) => {
-            const where = query.where as Record<string, unknown>;
-            const hosted = findWhereConjunct(where, (clause) => clause.currentStorageState === "hosted");
-            if (hosted?.meaningfulActivityAt) {
-                const ids = readWhereSessionIds(where);
-                return ids?.has(readyAttention.id)
-                    ? [readyAttention]
-                    : [normalFirstPageRow, normalSecondPageRow];
-            }
-            if (readWhereSessionIds(where)) {
-                return [secondPinned, firstPinned];
-            }
-            return [];
+        const rows = [normalFirstPageRow, normalSecondPageRow, firstPinned, secondPinned, readyAttention];
+        sessionFindMany.mockImplementation(async ({ where, orderBy }) => {
+            const ids = readWhereSessionIds(where);
+            if (!Array.isArray(orderBy)) return ids ? rows.filter(row => ids.has(row.id)) : [];
+            const hosted = findWhereConjunct(where, clause => clause.currentStorageState === "hosted");
+            if (!hosted || orderBy[0]?.meaningfulActivityAt !== "desc") return [];
+            if (ids) return rows.filter(row => ids.has(row.id));
+            const attention = findWhereConjunct(where, clause => Array.isArray(clause.OR)
+                && clause.OR.some(branch => branch !== null && typeof branch === "object" && "sessionAttentionStandings" in branch));
+            return attention ? [readyAttention] : [normalFirstPageRow, normalSecondPageRow];
         });
 
         const route = await createSessionRouteTestBuilder("GET", "/v2/sessions");
@@ -1300,10 +1292,13 @@ describe("sessionRoutes v2 sessions snapshot", () => {
         expect(sessionFindMany.mock.calls
             .map((call) => [...(readWhereSessionIds(call[0].where) ?? [])]))
             .toContainEqual(expect.arrayContaining([readyAttention.id]));
-        expect((response as { sessions: Array<{ id: string }> }).sessions.map((session) => session.id)).toEqual(expect.arrayContaining([
+        const listedIds = (response as { sessions: Array<{ id: string }> }).sessions.map(session => session.id);
+        expect(listedIds).toHaveLength(4);
+        expect(listedIds).toEqual(expect.arrayContaining([
             "s_pinned_old",
             "s_pinned_older",
             "s_ready_attention",
+            "s_normal_first_page",
         ]));
         expect(response).toEqual(expect.objectContaining({
             nextCursor: expect.any(String),

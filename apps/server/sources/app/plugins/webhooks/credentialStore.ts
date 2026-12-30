@@ -1,8 +1,10 @@
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { db, getDbProviderFromEnv } from "@/storage/db";
+import { createGeneratedPluginWebhookCredentialMaterialV1 } from "./credentialMaterial";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
+import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import {
     decryptPluginWebhookCredentialSecretV1,
     encryptPluginWebhookCredentialSecretV1,
@@ -209,10 +211,31 @@ export async function rotatePluginWebhookCredentialTxV1(tx: Tx, _params: Readonl
     })();
 }
 
+export async function reconcilePluginWebhookCredentialTxV1(tx: Tx, input: Readonly<{
+    routeId: string;
+    verifierKind: "github_hmac_sha256_v1" | "slack_events_hmac_v1";
+    currentCredentialId: string;
+    secret: string;
+}>): Promise<void> {
+    const { credentialVersionId, encryptedSecret } = await tx.pluginWebhookCredential.findUniqueOrThrow({
+        where: { id: input.currentCredentialId },
+        select: { credentialVersionId: true, encryptedSecret: true },
+    });
+    const currentSecret = decryptPluginWebhookCredentialSecretV1({
+        routeId: input.routeId, verifierKind: input.verifierKind, credentialVersionId, encryptedSecret,
+    });
+    if (currentSecret === input.secret) return;
+    await rotatePluginWebhookCredentialTxV1(tx, {
+        routeId: input.routeId, secret: input.secret,
+        credentialVersionId: createGeneratedPluginWebhookCredentialMaterialV1().credentialVersionId,
+    });
+}
+
 export async function readPluginWebhookVerificationCredentialsV1(_params: Readonly<{
     routeId: string;
     now?: Date;
 }>): Promise<ReadonlyArray<Readonly<{ credentialVersionId: string; secret: string }>>> {
+    if (isHappierCloudCredentialDeployment()) return [];
     const now = _params.now ?? new Date();
     const read = (tx: Tx) => tx.pluginWebhookRoute.findFirst({
         where: {
@@ -325,7 +348,7 @@ export async function readPluginWebhookVerificationCredentialsBatchV1(params: Re
     now?: Date;
 }>): Promise<ReadonlyMap<string, ReadonlyArray<Readonly<{ credentialVersionId: string; secret: string }>>>> {
     const uniqueRouteIds = [...new Set(params.routeIds)];
-    if (uniqueRouteIds.length === 0) return new Map();
+    if (uniqueRouteIds.length === 0 || isHappierCloudCredentialDeployment()) return new Map();
     const now = params.now ?? new Date();
     const routes = await inReadSnapshot(async (tx) => {
         const collected: Array<{

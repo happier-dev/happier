@@ -9,7 +9,10 @@ import { BugReportSubmitOutputSchema, type BugReportDraftInput } from '@happier-
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
-import { persistPreRestartBugReportSnapshot, peekPreRestartBugReportSnapshot } from '@/utils/system/preRestartBugReportSnapshot';
+import { clearPreRestartBugReportSnapshot, persistPreRestartBugReportSnapshot, peekPreRestartBugReportSnapshot } from '@/utils/system/preRestartBugReportSnapshot';
+import { clearBugReportLogBuffer, installBugReportConsoleCapture } from '@/utils/system/bugReportLogBuffer';
+import { clearBugReportUserActionTrail, recordBugReportUserAction } from '@/utils/system/bugReportActionTrail';
+import type { BugReportDiagnosticsPreviewArtifact } from '../BugReportDiagnosticsPreviewModal';
 
 vi.mock('socket.io-client', async importOriginal => (await import('@/dev/testkit/harness/serverAccountConnectionHarness'))
   .createSocketIoClientBoundary(importOriginal));
@@ -31,18 +34,19 @@ installHomeGovernanceBoundaries(homes);
 
 await import('@/sync/domains/state/storage');
 // Loads the App's dialogs and text, so it follows the boundaries above.
+const { Modal } = await import('@/modal');
 const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
 const { useBugReportComposerSubmit } = await import('./useBugReportComposerSubmit');
 const { useBugReportComposerModel } = await import('./useBugReportComposerModel');
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
 const feature = { enabled: true, providerUrl: 'https://reports.example.test', defaultIncludeDiagnostics: true,
-  maxArtifactBytes: 128_000, acceptedArtifactKinds: ['user-note'], uploadTimeoutMs: 10_000, contextWindowMs: 30_000 };
+  maxArtifactBytes: 128_000, acceptedArtifactKinds: ['user-note', 'ui-mobile', 'daemon'], uploadTimeoutMs: 10_000, contextWindowMs: 30_000 };
 const draft: BugReportDraftInput = { currentBehavior: 'Edited exception after review', title: 'Crash in private-project-q7z4', summary: 'Confidential steps n3k8.', reproductionStepsText: '1. Open app',
   whatChangedRecently: '', environment: { appVersion: '0.3', platform: 'web', deploymentType: 'self-hosted' },
   includeDiagnostics: false, acceptedPrivacyNotice: false };
 const snapshot = {
   v: 1, createdAtMs: Date.now(), reason: 'crash', platform: 'web', origin: 'https://reports-home.example.test',
-  isSecureContext: true, errorDetails: 'Private crash details', appLogs: 'Private log line', userActions: [],
+  isSecureContext: true, errorDetails: 'Private crash details', appLogs: 'Private log line', userActions: [{ timestamp: '2026-02-23T00:00:00.000Z', action: 'saved-crash-action' }],
 } as const;
 let serverId: string;
 let locks: ReturnType<typeof installWebLockManagerMock>;
@@ -75,11 +79,48 @@ function Composer({ value = draft, providerEnabled = true, collectDiagnosticsArt
   return React.createElement('Text', { testID: 'submit', onPress: handleSubmit, submitting });
 }
 
-function ModelComposer() {
+function ModelComposer({ providerEnabled = true }: { providerEnabled?: boolean }) {
   const model = useBugReportComposerModel({
-    feature, machines: [], profile: null, serverUrlDefault: 'https://reports-home.example.test', route: '/settings/report-issue',
+    feature: providerEnabled ? feature : disabledFeature, machines: [], profile: null,
+    serverUrlDefault: 'https://reports-home.example.test', route: '/settings/report-issue',
   });
-  return React.createElement('Text', { testID: 'model', model });
+  return React.createElement('Text', { testID: 'submit', onPress: model.handleSubmit, submitting: model.submitting },
+    React.createElement('Text', { testID: 'model', model }));
+}
+
+const disabledFeature = { ...feature, enabled: false };
+
+function modelFrom(screen: Awaited<ReturnType<typeof renderScreen>>) {
+  return () => screen.findByTestId('model')!.props.model as ReturnType<typeof useBugReportComposerModel>;
+}
+
+function latestPreview(): BugReportDiagnosticsPreviewArtifact[] {
+  const preview = vi.mocked(Modal.show).mock.calls
+    .filter(([config]) => config.chrome?.testID === 'bug-report-diagnostics-preview-modal')
+    .at(-1);
+  if (!preview) throw new Error('Expected the diagnostic preview');
+  return (preview[0].props as { artifacts: BugReportDiagnosticsPreviewArtifact[] }).artifacts;
+}
+
+const liveConsoleLine = 'Retain this live console line';
+const liveAction = 'retain-this-live-action';
+
+function captureLiveEvidence() {
+  installBugReportConsoleCapture();
+  console.info(liveConsoleLine);
+  recordBugReportUserAction(liveAction);
+}
+
+function expectLiveEvidence(artifacts: BugReportDiagnosticsPreviewArtifact[]) {
+  expect(artifacts.find(({ filename }) => filename === 'app-console.log')?.content).toContain(liveConsoleLine);
+  expect(artifacts.find(({ filename }) => filename === 'user-action-trail.json')?.content).toContain(liveAction);
+}
+
+function expectManualDraft(url: string) {
+  const opened = new URL(url);
+  expect(opened.pathname).toBe('/happier-dev/happier/issues/new');
+  expect(opened.searchParams.get('body')).toContain('- Diagnostics: not included');
+  expect(opened.searchParams.get('body')).not.toContain(liveConsoleLine);
 }
 
 async function presentSubmit(screen: Awaited<ReturnType<typeof renderScreen>>) {
@@ -106,6 +147,10 @@ describe('bug report Submit form through Action admission', () => {
     const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
     await loadSyncSingletonForTests();
     alerts.mockClear(); confirms.mockClear(); back.mockClear(); fetchReport.mockClear();
+    vi.mocked(Modal.show).mockClear();
+    clearBugReportLogBuffer();
+    clearBugReportUserActionTrail();
+    await clearPreRestartBugReportSnapshot();
     reportRequests.length = 0;
     serviceUnavailable = false;
     vi.stubGlobal('fetch', fetchReport);
@@ -250,7 +295,7 @@ describe('bug report Submit form through Action admission', () => {
     storage.getState().applySettingsForScope(scope, accountSettings, version);
     homes.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: accountSettings }, version } });
     const produced = await createDefaultActionExecutor().execute('bugreport.submit', {
-      draft: { ...draft, includeDiagnostics: true, acceptedPrivacyNotice: false },
+      draft: { ...draft, includeDiagnostics: true, diagnosticsKinds: ['user-note'], acceptedPrivacyNotice: false },
       destination: { providerUrl: feature.providerUrl, issueOwner: 'happier-dev', issueRepo: 'happier' },
     }, { surface: 'agent', authority: 'account_automation', serverId });
     expect(produced.ok).toBe(true);
@@ -265,25 +310,42 @@ describe('bug report Submit form through Action admission', () => {
     } });
   });
 
-  it('retains the original crash and exits submitting when the approved service request fails', async () => {
+  it.each(['cancel', 'open and abandon'] as const)('retains diagnostics after a provider failure and %s', async decision => {
+    const { Linking } = await import('react-native');
+    const open = vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
     await persistPreRestartBugReportSnapshot(snapshot);
     serviceUnavailable = true;
-    const screen = await renderScreen(React.createElement(Composer));
+    const screen = await renderScreen(<ModelComposer />);
+    const model = modelFrom(screen);
     try {
-      await approveSubmit(screen);
+      captureLiveEvidence();
+      await act(async () => model().handlePreviewDiagnostics());
+      const settle = await presentSubmit(screen);
+      confirms.mockResolvedValueOnce(decision === 'open and abandon');
+      await settle(true);
       expect(reportRequests).toHaveLength(1);
-      expect(reportRequests[0]).toMatchObject({ path: '/v1/reports/session', body: { form: { currentBehavior: draft.currentBehavior } } });
-      expect(JSON.stringify(reportRequests)).not.toContain(snapshot.errorDetails);
+      expect(reportRequests[0].path).toBe('/v1/reports/session');
+      expect(confirms).toHaveBeenLastCalledWith('bugReports.composer.alerts.submitFailedTitle', expect.any(String), expect.anything());
+      expect(open).toHaveBeenCalledTimes(decision === 'open and abandon' ? 1 : 0);
       await expect(peekPreRestartBugReportSnapshot()).resolves.toEqual(snapshot);
       expect(back).not.toHaveBeenCalled();
-      // One question for the submission, one offering the public issue instead.
-      expect(confirms).toHaveBeenCalledTimes(2);
-      expect(confirms).toHaveBeenLastCalledWith('bugReports.composer.alerts.submitFailedTitle', expect.any(String), expect.anything());
-      expect(screen.findByTestId('submit')!.props.submitting).toBe(false);
-    } finally { await screen.unmount(); }
+      expect(model().submitting).toBe(false);
+
+      await act(async () => model().setLogSelection({ ...model().logSelection, daemon: true }));
+      await act(async () => model().handlePreviewDiagnostics());
+      const preview = latestPreview();
+      expectLiveEvidence(preview);
+      if (decision === 'open and abandon') expectManualDraft(String(open.mock.calls[0]?.[0]));
+
+      serviceUnavailable = false;
+      await approveSubmit(screen);
+      expect(reportRequests.filter(({ path }) => path.startsWith('/uploads/')).map(({ body }) => body))
+        .toEqual(preview.map(({ content }) => content));
+      expect(back).toHaveBeenCalledOnce();
+    } finally { open.mockRestore(); await screen.unmount(); }
   });
 
-  it('retains the original crash when the approved provider-disabled fallback only opens a manual issue', async () => {
+  it('retains the original crash and live buffers when the approved provider-disabled fallback opens a manual draft', async () => {
     const { Linking } = await import('react-native');
     const open = vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
     const features = createRootLayoutFeaturesResponse({
@@ -295,17 +357,125 @@ describe('bug report Submit form through Action admission', () => {
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
     await persistPreRestartBugReportSnapshot(snapshot);
-    const screen = await renderScreen(React.createElement(Composer, { providerEnabled: false }));
+    const screen = await renderScreen(<ModelComposer providerEnabled={false} />);
+    const model = modelFrom(screen);
     try {
+      captureLiveEvidence();
       await approveSubmit(screen);
       expect(reportRequests).toEqual([]);
       expect(open).toHaveBeenCalledOnce();
-      expect(String(open.mock.calls[0]?.[0])).toContain('/issues/new');
-      expect(decodeURIComponent(String(open.mock.calls[0]?.[0]))).not.toContain(snapshot.errorDetails);
       await expect(peekPreRestartBugReportSnapshot()).resolves.toEqual(snapshot);
       expect(back).not.toHaveBeenCalled();
-      expect(screen.findByTestId('submit')!.props.submitting).toBe(false);
+      expect(model().submitting).toBe(false);
+
+      await act(async () => model().setLogSelection({ ...model().logSelection, daemon: true }));
+      await act(async () => model().handlePreviewDiagnostics());
+      expectLiveEvidence(latestPreview());
+      expectManualDraft(String(open.mock.calls[0]?.[0]));
     } finally { open.mockRestore(); await screen.unmount(); }
+  });
+
+  it('drops both saved crash files from the next preview and submits those exact reviewed bytes after text changes', async () => {
+    await persistPreRestartBugReportSnapshot(snapshot);
+    const screen = await renderScreen(<ModelComposer />);
+    const model = modelFrom(screen);
+    const crashFiles = ['pre-restart-app-console.log', 'pre-restart-user-action-trail.json'];
+    try {
+      await act(async () => model().setLogSelection({ ...model().logSelection, daemon: true }));
+      await act(async () => model().handlePreviewDiagnostics());
+      expect(latestPreview().map(({ filename }) => filename)).toEqual(expect.arrayContaining(crashFiles));
+      await act(async () => model().discardSavedCrash());
+      await act(async () => model().handlePreviewDiagnostics());
+      const preview = latestPreview();
+      for (const filename of crashFiles) expect(preview.map(artifact => artifact.filename)).not.toContain(filename);
+
+      captureLiveEvidence();
+      await act(async () => model().setSummary('Edited crash report summary'));
+      await approveSubmit(screen);
+      expect(reportRequests.filter(({ path }) => path.startsWith('/uploads/')).map(({ body }) => body))
+        .toEqual(preview.map(({ content }) => content));
+    } finally { await screen.unmount(); }
+  });
+
+  it('previews the pasted doctor report and sends those bytes with default log settings', async () => {
+    const screen = await renderScreen(<ModelComposer />);
+    const model = modelFrom(screen);
+    try {
+      await act(async () => {
+        model().setTitle('Doctor report');
+        model().setSummary('Details about the CLI.');
+        model().setPastedCliDoctorSnapshotJson(JSON.stringify({
+          capturedAt: '2026-02-23T00:00:00.000Z',
+          server: {
+            activeServerId: 'cloud',
+            serverUrl: 'https://api.happier.dev',
+            publicServerUrl: 'https://api.happier.dev',
+            webappUrl: 'https://app.happier.dev',
+          },
+          accountId: 'doctor-account',
+          settings: { activeServerId: 'cloud', servers: [], knownAccountIds: ['doctor-account'] },
+        }));
+      });
+
+      await act(async () => model().handlePreviewDiagnostics());
+      const preview = latestPreview();
+      expect(preview.find(({ filename }) => filename === 'pasted-cli-doctor-snapshot.json')).toMatchObject({
+        content: expect.stringContaining('doctor-account'),
+      });
+      expect(preview.map(({ filename }) => filename)).not.toContain('app-console.log');
+
+      await approveSubmit(screen);
+      expect(reportRequests.filter(({ path }) => path.startsWith('/uploads/')).map(({ body }) => body))
+        .toEqual(preview.map(({ content }) => content));
+    } finally { await screen.unmount(); }
+  });
+
+  it('submits freshly collected diagnostics without requiring a preview', async () => {
+    const screen = await renderScreen(<ModelComposer />);
+    const model = modelFrom(screen);
+    try {
+      await act(async () => {
+        model().setTitle('Diagnostic report');
+        model().setSummary('Details about the app.');
+      });
+
+      await approveSubmit(screen);
+      expect(reportRequests.find(({ path }) => path === '/v1/reports/session')).toMatchObject({
+        body: { artifacts: expect.arrayContaining([expect.objectContaining({ filename: 'app-context.json' })]) },
+      });
+      expect(reportRequests.some(({ path }) => path.startsWith('/uploads/'))).toBe(true);
+      expect(vi.mocked(Modal.show).mock.calls.some(([config]) =>
+        config.chrome?.testID === 'bug-report-diagnostics-preview-modal')).toBe(false);
+      expect(back).toHaveBeenCalledOnce();
+    } finally { await screen.unmount(); }
+  });
+
+  it('submits without either discarded crash file when the previous preview included both', async () => {
+    await persistPreRestartBugReportSnapshot(snapshot);
+    const screen = await renderScreen(<ModelComposer />);
+    const model = modelFrom(screen);
+    const crashFiles = ['pre-restart-app-console.log', 'pre-restart-user-action-trail.json'];
+    try {
+      await act(async () => model().setLogSelection({ ...model().logSelection, daemon: true }));
+      await act(async () => model().handlePreviewDiagnostics());
+      const preview = latestPreview();
+      expect(preview.map(({ filename }) => filename)).toEqual(expect.arrayContaining(crashFiles));
+      await act(async () => model().discardSavedCrash());
+
+      await approveSubmit(screen);
+      const session = reportRequests.find(({ path }) => path === '/v1/reports/session');
+      expect(session).toMatchObject({
+        body: { artifacts: expect.arrayContaining([expect.objectContaining({ filename: 'app-context.json' })]) },
+      });
+      for (const filename of crashFiles) expect(JSON.stringify(session?.body)).not.toContain(filename);
+      const uploaded = reportRequests.filter(({ path }) => path.startsWith('/uploads/')).map(({ body }) => body);
+      expect(uploaded.length).toBeGreaterThan(0);
+      for (const artifact of preview.filter(({ filename }) => crashFiles.includes(filename))) {
+        expect(uploaded).not.toContain(artifact.content);
+      }
+      expect(latestPreview()).toBe(preview);
+      expect(back).toHaveBeenCalledOnce();
+    } finally { await screen.unmount(); }
   });
 
   it('keeps captured and discarded crash text off automatic similar-issue requests while ordinary search still works', async () => {

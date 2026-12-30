@@ -435,7 +435,7 @@ describe('bootstrapAccountSettingsContext', () => {
       const options = { credentials: createCredentialsStub(), mode, refresh: 'force' as const,
         nowMs: 1_000_000, deps: { resolveCachePath: () => path } };
       if (mode === 'blocking') {
-        await expect(bootstrapAccountSettingsContext({ ...options, allowCacheFallback: false })).rejects.toBe(failure);
+        await expect(bootstrapAccountSettingsContext({ ...options, refresh: 'auto', allowCacheFallback: false })).rejects.toBe(failure);
         get.mockClear();
       }
       const result = await bootstrapAccountSettingsContext(options);
@@ -1545,6 +1545,28 @@ describe('bootstrapAccountSettingsContext', () => {
     await expect(result.whenRefreshed).rejects.toMatchObject({
       code: 'ACCOUNT_SETTINGS_ENCRYPTION_MATERIAL_UNAVAILABLE',
     });
+  });
+
+  it('keeps the fast Settings caller alive when it does not await a refused refresh', async () => {
+    const result = await bootstrapAccountSettingsContext({
+      credentials: createTokenOnlyCredentialsStub(),
+      mode: 'fast',
+      refresh: 'force',
+      nowMs: 1_000_000,
+      deps: {
+        resolveCachePath: () => '/tmp/server/account.settings.cache.json',
+        readCache: async () => null,
+        fetchFromServer: async () => ({
+          settingsContent: { t: 'encrypted', c: 'retained-e2ee-settings' },
+          settingsVersion: 14,
+        }),
+        writeCache: async () => {},
+        applySideEffects: () => {},
+      },
+    });
+    expect(result.source).toBe('none');
+    // Let the background rejection settle without attaching a handler in this caller.
+    await new Promise<void>(resolve => setImmediate(resolve));
   });
 
   it('does not replace unopenable encrypted settings with defaults', async () => {

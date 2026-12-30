@@ -110,7 +110,9 @@ describe('SessionListRow real web gesture', () => {
                 moveTreeRowToWorkspaceRoot: () => {},
                 readSectionMoveMenuItems: () => null,
                 moveTreeRowToSection: () => {},
-            readSpaceMembershipMenu: () => null,
+                readSpaceMembershipMenu: () => null,
+                isProjectListedForTreeRow: () => false,
+                goToProjectOfTreeRow: () => {},
                 moveTreeRowByKeyboard: (rowId, _label, direction) => { writes.push({ direction, key: rowId }); },
             });
             return (
@@ -211,7 +213,7 @@ describe('SessionListRow real web gesture', () => {
                 currentGroupOrderMap: {}, currentWorkspaceOrderMap: {}, sessionListLayoutV1: 'projects',
                 manualSessionOrderingEnabled: true,
                 setSessionListGroupOrderV1: async () => {}, setSessionWorkspaceOrderV1: async () => {},
-                pinnedKeySet: new Set(), sessionTags: {}, setSessionPinForKey: () => {}, setSessionTagsForKey: () => {},
+                pinnedKeySet: new Set(), setSessionPinForKey: () => {}, setSessionTagsForKey: () => {},
             });
             React.useEffect(() => {
                 interactions.handleTreeViewportMeasure({ measureInWindow: callback => callback(0, 0, 300, 900) });

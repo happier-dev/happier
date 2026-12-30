@@ -152,7 +152,6 @@ function createUnrelatedActionExecutorDeps(): ActionExecutorDeps {
     }),
     sessionList: async () => ({ sessions: [] }),
     sessionActivityGet: empty,
-    sessionRecentMessagesGet: empty,
     daemonMemorySearch: async () => ({ v: 1, ok: true, hits: [] }),
     daemonMemoryGetWindow: async () => ({ v: 1, snippets: [], citations: [] }),
     daemonMemoryEnsureUpToDate: empty,

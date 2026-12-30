@@ -25,7 +25,8 @@ function resourceRef<T>(value: T) { return { contributionRef: { pluginId: PLUGIN
 function pending(correlation: string, nativeCause?: MachineProvisionerNativeCauseV1) { return { kind: 'pending' as const, nativeOperationRef: resourceRef({ correlation }), ...(nativeCause ? { nativeCause } : {}) }; }
 function failureCause(error: unknown) { return error instanceof HetznerNativeError && error.nativeCause ? { nativeCause: error.nativeCause } : {}; }
 const billing = { location: 'cloud', stoppedBilling: 'billed' } as const;
-const defaults = { scopes: ['global'], surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'], hostAccess: ['native-api', ACCOUNT_PURPOSE],
+// People reach these through the machine form and page, not Search.
+const defaults = { scopes: ['global'], placementBindings: [], surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'], hostAccess: ['native-api', ACCOUNT_PURPOSE],
   execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
 } as const;
 async function nativeOptions(context: PluginAccountActionContext | PluginInvocationContext) {
@@ -117,7 +118,7 @@ export const createHetznerPlugin = (resolveSshBootstrap?: typeof resolveMachineP
         ...(input.artifact === undefined ? {} : { artifact: input.artifact.value }),
         ...(input.nativeOperation === undefined ? {} : { nativeOperation: input.nativeOperation.value }),
       }, () => context.services.machineProvisioners.waitForNativeObservation()); } },
-    snapshot: { ...defaults, scopes: ['machine'], execution: { target: 'daemon' },
+    snapshot: { ...defaults, placementBindings: ['commandPalette'], scopes: ['machine'], execution: { target: 'daemon' },
       title: { key: 'plugins.machine.hetzner.actions.snapshot', fallback: 'Snapshot Hetzner server disk' }, dangerLevel: 'externalSideEffect', changesAccount: true,
       confirmation: { title: { key: 'plugins.machineHetzner.text.snapshotThisHetznerServerQuestion', fallback: 'Snapshot this Hetzner Server?' }, body: { key: 'plugins.machineHetzner.text.thisCreatesABillableSnapshotOfThe', fallback: 'This creates a billable snapshot of the exact managed Server’s root disk. Attached volumes are not included.' } },
       inputSchema: ROLE_SCHEMAS.snapshotInput, resultSchema: MachineProvisionerSnapshotResultV1Schema,
@@ -237,7 +238,7 @@ export const createHetznerPlugin = (resolveSshBootstrap?: typeof resolveMachineP
         try {
           const continuing = !('resource' in input);
           const result = await (await runtime(context)).destroy(resource, continuing);
-          if (result.kind === 'confirmed') return { kind: 'confirmed' as const };
+          if (result.kind === 'confirmed' || result.kind === 'refused') return result;
           const code = 'code' in result ? result.code : undefined;
           const nativeCause = 'nativeCause' in result ? result.nativeCause : undefined;
           if (!code && !nativeCause) {

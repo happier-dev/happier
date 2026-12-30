@@ -5,6 +5,7 @@ import { expect, it } from 'vitest';
 import { resolveChromiumExecutable } from '@/dev/testkit/render/measureWebLayout';
 
 import { PDF_WEBVIEW_CSP, type PdfWebViewMessage } from './pdfNativeBridge';
+import { buildPdfPageCss } from './pdfPageCss';
 import { PDFJS_WEBVIEW_BUNDLE_JS } from './pdfjsWebViewBundle.generated';
 
 type Message = PdfWebViewMessage & { documentId: string };
@@ -23,11 +24,14 @@ it('unlocks the bundled PDF renderer on its locked, opaque origin without reques
         context.on('request', request => {
             if (/^https?:/.test(request.url())) outgoing.push(request.url());
         });
+        const styles = buildPdfPageCss('#pdf-pages', {
+            well: '#eee', paper: '#fff', hairline: '#aaa', matchAll: '#ff0', matchCurrent: '#f80',
+        }, { gap: 16 });
         const open = async (documentId: string) => {
             const page = await context.newPage();
             await page.setContent(
                 `<meta http-equiv="Content-Security-Policy" content="${PDF_WEBVIEW_CSP}">` +
-                '<div id="pdf-pages" style="position:absolute;inset:0;overflow:auto"></div>',
+                `<style>${styles}</style><div id="pdf-pages" style="position:absolute;inset:0"></div>`,
             );
             await page.evaluate(() => {
                 const messages: Message[] = [];
@@ -60,6 +64,26 @@ it('unlocks the bundled PDF renderer on its locked, opaque origin without reques
         await first.evaluate(() => window.__pdfUnlock('initial', 'read-page-one'));
         await expect.poll(() => snapshot(first)).toEqual([loading, required, incorrect, { type: 'ready', pages: 1, documentId: 'initial' }]);
         await first.locator('[data-pdf-page="1"] canvas').waitFor({ state: 'visible' });
+        await first.evaluate(() => window.__pdfFind('unlock'));
+        const mark = first.locator('[data-pdf-find-current]');
+        await mark.waitFor({ state: 'visible' });
+        const geometry = () => mark.evaluate(element => ({
+            width: element.getBoundingClientRect().width,
+            fontSize: Number.parseFloat(getComputedStyle(element).fontSize),
+            selectable: getComputedStyle(element.parentElement!).userSelect,
+            scale: Number.parseFloat(getComputedStyle(element).getPropertyValue('--total-scale-factor')),
+        }));
+        const fit = await geometry();
+        expect(fit.scale).toBeGreaterThan(0);
+        expect(fit.selectable).toBe('text');
+        await first.evaluate(() => window.__pdfZoom(2));
+        await expect.poll(async () => (await geometry()).scale).toBe(2);
+        const zoomed = await geometry();
+        expect(zoomed.width / fit.width).toBeCloseTo(2 / fit.scale, 1);
+        expect(zoomed.fontSize / fit.fontSize).toBeCloseTo(2 / fit.scale, 3);
+        await first.evaluate(() => window.__pdfStepZoom(-1));
+        await expect.poll(async () => (await geometry()).scale).toBe(1.5);
+        expect(await first.evaluate(() => window.__pdfTestMessages?.filter(message => message.type === 'zoom').at(-1))).toEqual({ type: 'zoom', zoom: 1.5, documentId: 'initial' });
         await first.evaluate(() => window.__pdfDispose('initial'));
         await first.close();
 

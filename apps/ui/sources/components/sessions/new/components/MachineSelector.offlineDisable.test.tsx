@@ -8,6 +8,8 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { MachineSizeColumns, MachineSizeFact, MachineSummaryColumnCaptions } from '@/components/machines/summary/MachineSummaryStrip';
+import { AGENT_INPUT_POPOVER_WIDTH_PX } from '@/components/sessions/agentInput/selection/useAgentInputPopoverLayout';
 import { buildServerScopedMachine } from '@/components/sessions/new/hooks/machines/useServerScopedMachineOptions';
 
 // The visible words are part of what these cases check, so the text stays real.
@@ -17,8 +19,11 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('react-native', async () =>
     (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+// The frame stands for the menu's measured room; its width is what the window leaves.
+const menu = vi.hoisted(() => ({ frame: { maxHeight: 320, maxWidth: 280, placement: 'bottom' as const }, minWidth: undefined as number | undefined }));
 vi.mock('@/components/ui/popover', async importOriginal =>
-    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal, menu.frame,
+        { onRender: props => { menu.minWidth = props.portal?.anchoredMinWidth; } }));
 
 // The list draws its rows after a layout pass this renderer has none of.
 vi.mock('@legendapp/list/react-native', async importOriginal => ({ ...(await importOriginal<Record<string, unknown>>()),
@@ -38,19 +43,23 @@ const rowFacts = (option: { titleAccessory?: unknown; subtitle?: string } | unde
     [(option?.titleAccessory as { props?: { word?: string } } | undefined)?.props?.word, option?.subtitle]
         .filter(Boolean).join(' · ').toLowerCase();
 
-async function renderMachineSelector(element: React.ReactElement<React.ComponentProps<typeof MachineSelector>>, page = false) {
+async function admitMachineSelectorMachines(machines: readonly Machine[]) {
     const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
     const { storage } = await import('@/sync/domains/state/storageStore');
     const { linkMachineActivity } = await import('@/sync/domains/machines/machineActivity');
     const scope = { serverId: home!.home.id, accountId: 'machine-selector-account' };
     await act(async () => {
-        await publishMachineInventoryForTest(scope, element.props.machines);
-        for (const machine of element.props.machines) {
+        await publishMachineInventoryForTest(scope, machines);
+        for (const machine of machines) {
             const admitted = storage.getState().machineRecordsByServerId[scope.serverId]?.[machine.id];
             if (!admitted) throw new Error('Expected an admitted Machine fixture');
             linkMachineActivity(admitted, machine);
         }
     });
+}
+
+async function renderMachineSelector(element: React.ReactElement<React.ComponentProps<typeof MachineSelector>>, page = false) {
+    await admitMachineSelectorMachines(element.props.machines);
     return renderScreen(page ? <ListPresentationProvider value="page">{element}</ListPresentationProvider> : element);
 }
 
@@ -61,6 +70,27 @@ function machine(id: string, active: boolean): Machine {
 }
 
 describe('MachineSelector', () => {
+    it('can add the first favorite in the Machine preview', async () => {
+        const { MachinePreviewModal } = await import('@/components/profiles/edit/MachinePreviewModal');
+        const selected = machine('preview-machine', true);
+        const onToggleFavorite = vi.fn();
+        const onSelect = vi.fn();
+        await admitMachineSelectorMachines([selected]);
+        const screen = await renderScreen(<MachinePreviewModal machines={[selected]} selectedMachineId={selected.id}
+            favoriteMachineIds={[]} onSelect={onSelect} onClose={vi.fn()} onToggleFavorite={onToggleFavorite} />);
+        expect(screen.getTextContent()).not.toContain(t('newSession.machinePicker.favoritesTitle'));
+        const root = screen.findAllByTestId('machine-selector-list').find(node => typeof node.props.onMouseMove === 'function')!;
+        const row = screen.findAllByTestId(`machine-selector-list:machine-root:option:${selected.id}`)
+            .find(node => typeof node.props.onHoverIn === 'function')!;
+        await act(async () => { root.props.onMouseMove(); row.props.onHoverIn(); });
+        const favorite = screen.findAll(node => node.props.accessibilityLabel === t('newSession.pathPicker.favoriteAdd')
+            && typeof node.props.onPress === 'function')[0];
+        expect(favorite).toBeDefined();
+        await act(async () => favorite?.props.onPress());
+        expect(onToggleFavorite).toHaveBeenCalledWith(selected.id);
+        expect(onSelect).not.toHaveBeenCalled();
+    });
+
     it.each(['owned', 'shared'] as const)('keeps the selected %s offline Machine on the open and closed trigger while its fold stays closed', async ownership => {
         const owned = [machine('Studio desktop', false), machine('Build desktop', false)];
         const shared = ['Shared workstation', 'Shared runner'].map(id => ({ ...machine(id, false), isShared: true, access: {
@@ -265,6 +295,28 @@ describe('MachineSelector', () => {
             await act(async () => { option?.onSelect?.(); });
         }
         expect(onSelect).toHaveBeenCalledWith(shared);
+    });
+    it.each([
+        { room: 1024, columns: true },
+        { room: 366, columns: false },
+    ])('opens the dropdown at New Session\'s picker width and leaves the size columns out where the window is narrower ($room)', async ({ room, columns }) => {
+        const online = machine('Build box', true);
+        const offline = machine('Studio', false);
+        menu.frame.maxWidth = room;
+        try {
+            const screen = await renderMachineSelector(<MachineSelector machines={[online, offline]} selectedMachine={null}
+                presentation="dropdown" disableOfflineMachines={false} onSelect={vi.fn()} showCliGlyphs={false}
+                showFavorites={false} showRecent={false} testIdPrefix="field" />);
+            await act(async () => { screen.tree.findByType(DropdownMenu).props.onOpenChange(true); });
+            expect(menu.minWidth).toBe(AGENT_INPUT_POPOVER_WIDTH_PX);
+            expect(screen.getTextContent()).toContain(online.id);
+            // The captions name the columns, so they stand and go with them.
+            expect(screen.tree.findAllByType(MachineSizeColumns).length > 0).toBe(columns);
+            expect(screen.tree.findAllByType(MachineSummaryColumnCaptions).length > 0).toBe(columns);
+            expect(screen.tree.findAllByType(MachineSizeFact).length > 0).toBe(!columns);
+            // As in New Session's picker, a row's values stay on its name's line, under the captions.
+            expect(screen.tree.findByType(SelectionList).props).toMatchObject({ roster: true, optionPresentation: 'menu' });
+        } finally { menu.frame.maxWidth = 280; }
     });
     it('names machines, not commands, when the dropdown has none to offer', async () => {
         const screen = await renderMachineSelector(<MachineSelector machines={[]} selectedMachine={null}

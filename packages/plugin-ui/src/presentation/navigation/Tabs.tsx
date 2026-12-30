@@ -41,7 +41,7 @@ import {
   type HappierRetainedScrollAnchorsInternal,
   type HappierRetainedScrollInternal,
 } from '../../presentationHost/scrollActivity.js';
-import { HappierScrollHeadContextInternal, type HappierScrollHeadInternal } from '../layout/scrollHead.js';
+import { HappierScrollHeadContextInternal, type HappierScrollHeadClaim, type HappierScrollHeadInternal } from '../layout/scrollHead.js';
 import { happierFocusRingStyle } from '../interaction/focusVisible.js';
 import { hasWebFocusableElement } from '../interaction/webFocusableElements.js';
 import { HappierPressable } from '../interaction/Pressable.js';
@@ -204,6 +204,17 @@ class RetainedTabScroll extends Component<RetainedTabScrollProps, object, SavedT
   }
 }
 
+export function resolveHappierTabPanelAccessibility(props: Readonly<{
+  labelledBy?: string;
+  accessibilityLabel?: string;
+}>) {
+  return {
+    role: props.labelledBy !== undefined || props.accessibilityLabel !== undefined ? 'tabpanel' as const : undefined,
+    accessibilityLabel: props.accessibilityLabel,
+    'aria-labelledby': props.labelledBy,
+  };
+}
+
 /**
  * One panel's mounted subtree and the single owner of its active interval.
  *
@@ -217,6 +228,7 @@ function HappierTabPanel(props: Readonly<{
   /** Absent when the strip naming this panel lives in another surface. */
   nativeID?: string;
   labelledBy?: string;
+  accessibilityLabel?: string;
   /**
    * Whether focus is inside this panel's own subtree.
    *
@@ -240,9 +252,11 @@ function HappierTabPanel(props: Readonly<{
     readers: new Set<HappierRetainedScrollAnchorReaderInternal>(),
   } : null, [retainedScroll]);
   const panelRef = useRef<View>(null);
+  const panelAccessibility = resolveHappierTabPanelAccessibility(props);
+  const named = panelAccessibility.role !== undefined;
   useLayoutEffect(() => {
     const panel: unknown = panelRef.current;
-    if (Platform.OS !== 'web' || !active || props.labelledBy === undefined
+    if (Platform.OS !== 'web' || !active || !named
       || typeof HTMLElement === 'undefined' || !(panel instanceof HTMLElement)) return;
     const updateTabStop = (): void => {
       const tabIndex = hasWebFocusableElement(panel) ? null : '0';
@@ -257,7 +271,7 @@ function HappierTabPanel(props: Readonly<{
     observer.observe(panel, { childList: true, subtree: true, attributes: true,
       attributeFilter: ['tabindex', 'disabled', 'aria-disabled', 'hidden', 'aria-hidden', 'inert', 'href', 'type', 'contenteditable', 'style', 'class'] });
     return () => { observer.disconnect(); panel.removeAttribute('tabindex'); };
-  }, [active, props.labelledBy]);
+  }, [active, named]);
   const [openInterval, setOpenInterval] = useState(() => new AbortController());
   let controller = openInterval;
   if (active && controller.signal.aborted) {
@@ -295,9 +309,8 @@ function HappierTabPanel(props: Readonly<{
       <HappierUiAnimationActivityProviderInternal active={props.active}>
       <View
         ref={panelRef}
-        role={props.labelledBy === undefined ? undefined : 'tabpanel'}
+        {...panelAccessibility}
         nativeID={props.nativeID}
-        aria-labelledby={props.labelledBy}
         // A retained panel keeps its subtree but must not occupy layout or be
         // reachable by assistive technology, or the surface would expose
         // several panels for one selected tab.
@@ -638,13 +651,13 @@ export function HappierTabs(props: Readonly<{
   // With its row drawn here, the lead and the row are offered to the selected panel's primary scroll area so they
   // scroll as one page (the row pinned); drawn above the panel only while no scroll area there claims them.
   const enclosingHead = useContext(HappierScrollHeadContextInternal);
-  const [headClaims, setHeadClaims] = useState(0);
-  const claimHead = useMemo(() => () => {
-    setHeadClaims((count) => count + 1);
-    return () => { setHeadClaims((count) => count - 1); };
+  const [headClaims, setHeadClaims] = useState<readonly HappierScrollHeadClaim[]>([]);
+  const claimHead = useCallback((scroll: HappierScrollHeadClaim) => {
+    setHeadClaims(claims => [...claims, scroll]);
+    return () => { setHeadClaims(claims => claims.filter(claim => claim !== scroll)); };
   }, []);
   const headOffered = !hideStrip && props.lead !== undefined;
-  const headClaimed = headOffered && headClaims > 0;
+  const headClaimed = headOffered && headClaims.length > 0;
   const stripNode = <View style={props.trailing === undefined ? undefined : { flexDirection: trailingBeforeTabs ? 'row-reverse' : 'row', alignItems: 'center', gap: props.theme.spacing.xsmall }}>
       {/* The strip's one hairline across the full width; the selected tab's underline lands on it (lab `.tabs`). */}
       {pageStrip ? null : <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 1, backgroundColor: props.theme.colors.divider }} />}
@@ -766,13 +779,19 @@ export function HappierTabs(props: Readonly<{
       {trailingBeforeTabs ? null : props.trailing}
       </View>;
   const panelHead: HappierScrollHeadInternal | null = headOffered
-    ? { lead: props.lead, strip: stripNode, selection: selectedValue ?? '', claim: claimHead } : enclosingHead;
+    ? { lead: props.lead, strip: stripNode, selection: selectedValue ?? '', claimed: headClaims[0], claim: claimHead } : enclosingHead;
   // A strip drawn over bounded panels is the band their content scrolls beneath: the panels' primary scrollers shade
   // the strip's foot, never the pane header above it (and the actions between). Elsewhere the strip scrolls with its
   // content, or is drawn by the host, and the enclosing scope keeps the shade.
   const bandScroll = useOptionalPluginUiPresentationHost()?.paneHeaderScroll;
   const stripShaded = fill && !hideStrip && !headClaimed;
   const panelGap = props.theme.spacing.medium;
+  const panelName = (tab: HappierTabDescriptor, index: number) => {
+    if (hideStrip) return {};
+    return stripTabs.includes(tab)
+      ? { labelledBy: `${instanceId}-tab-${index}` }
+      : { accessibilityLabel: tab.title };
+  };
   const body = (
     <View testID={props.testID} style={fill ? { ...fillStyle, gap: panelGap } : { gap: panelGap }}>
       {headOffered && !headClaimed ? props.lead : null}
@@ -792,7 +811,7 @@ export function HappierTabs(props: Readonly<{
         <HappierTabPanel
           active
           nativeID={`${instanceId}-panel-${tabs.indexOf(selected)}`}
-          labelledBy={hideStrip ? undefined : `${instanceId}-tab-${tabs.indexOf(selected)}`}
+          {...panelName(selected, tabs.indexOf(selected))}
           onFocusWithinChange={(focused) => { recordFocusWithin(selected.value, focused); }}
           fill={fill}
         >
@@ -803,7 +822,7 @@ export function HappierTabs(props: Readonly<{
           key={tab.value}
           active={tab.value === selectedValue}
           nativeID={`${instanceId}-panel-${tabIndex}`}
-          labelledBy={hideStrip ? undefined : `${instanceId}-tab-${tabIndex}`}
+          {...panelName(tab, tabIndex)}
           onFocusWithinChange={(focused) => { recordFocusWithin(tab.value, focused); }}
           retainedScroll={props.tabList === 'host' && tab.retention === 'retain' ? enclosingScroll : null}
           fill={fill}

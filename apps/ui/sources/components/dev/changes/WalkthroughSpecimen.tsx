@@ -278,7 +278,7 @@ export const WALKTHROUGH_SPECIMEN_FRAMES: readonly WalkthroughSpecimenFrame[] = 
                     update: {
                         title: 'Merged stops 2 and 3',
                         description: 'into “One key for the modal and the sheet”. Your title “Narrow windows, same modal” was kept; nothing else changed.',
-                        onUndo: noop,
+                        undo: { onPress: noop, disabled: false },
                     },
                 }}
             />

@@ -42,6 +42,7 @@ type ProjectionInput = Readonly<{
     phone?: boolean;
     newSession?: boolean;
     containedControlIds?: readonly AgentInputControlId[];
+    pinnedControlIds?: readonly AgentInputControlId[];
 }>;
 
 export function resolveAgentInputPlacementContext(
@@ -59,15 +60,23 @@ function projectDescriptors(params: ProjectionInput, definitions: readonly Admit
     const contained = params.containedControlIds ? new Set(params.containedControlIds) : null;
     const descriptors: AgentInputPlacementDescriptor[] = [];
     const seen = new Set<string>();
-    const add = (controlId: AgentInputControlId, placement: AgentInputControlPlacement, slot: AgentInputPlacementDescriptor['slot']) => {
+    const add = (
+        controlId: AgentInputControlId,
+        placement: AgentInputControlPlacement,
+        slot: AgentInputPlacementDescriptor['slot'],
+        fieldAllowedPlacements?: AgentInputPlacementDescriptor['allowedPlacements'],
+    ) => {
         if (controlId === 'actionMenu' || controlId === 'stop' || (contained && !contained.has(controlId))) return;
         const control = registry.find(entry => entry.id === controlId);
         if (!control && !isAgentInputPluginControlId(controlId)) return;
         if (seen.has(placement.id)) throw new Error(`Duplicate composer placement id: ${placement.id}`);
         seen.add(placement.id);
-        const allowedPlacements = params.newSession && (controlId === 'machine' || controlId === 'path')
+        const presetPlacement = params.pinnedControlIds
+            ? (params.pinnedControlIds.includes(controlId) ? 'pinned' as const : 'overflow' as const)
+            : undefined;
+        const allowedPlacements = presetPlacement ? [presetPlacement] : params.newSession && (controlId === 'machine' || controlId === 'path')
             ? ['pinned', 'overflow'] as const
-            : control?.allowedPlacements;
+            : fieldAllowedPlacements ?? control?.allowedPlacements;
         const menu = control?.menu || placement.menu ? { ...control?.menu, ...placement.menu } : undefined;
         descriptors.push({
             ...placement,
@@ -75,12 +84,12 @@ function projectDescriptors(params: ProjectionInput, definitions: readonly Admit
             controlId,
             line: placement.line ?? control?.line ?? 'primary',
             slot,
-            defaultPlacement: (params.phone ? control?.phoneDefaultPlacement : undefined)
+            defaultPlacement: presetPlacement ?? (params.phone ? control?.phoneDefaultPlacement : undefined)
                 ?? placement.defaultPlacement
                 ?? control?.defaultPlacement
                 ?? 'overflow',
             ...(allowedPlacements ? { allowedPlacements } : {}),
-            pending: placement.pending === true,
+            pending: placement.pending === true && presetPlacement !== 'overflow',
         });
     };
     for (const core of params.coreControls) {
@@ -94,7 +103,8 @@ function projectDescriptors(params: ProjectionInput, definitions: readonly Admit
     for (const accessory of params.accessories ?? []) {
         // Field accessories have their own physical slot; the generic shortcuts
         // group supplies capability admission without turning them into chips.
-        add('shortcuts', { ...getAgentInputFieldAccessoryPlacement(accessory.id, accessory.pending), ...accessory }, 'fieldAccessory');
+        const { allowedPlacements, ...field } = getAgentInputFieldAccessoryPlacement(accessory.id, accessory.pending);
+        add('shortcuts', { ...field, ...accessory }, 'fieldAccessory', allowedPlacements);
     }
     return orderDescriptors(descriptors, registry);
 }

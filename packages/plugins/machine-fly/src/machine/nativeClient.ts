@@ -38,7 +38,11 @@ export const FlyAppsResponseSchema = z.object({ total_apps: z.int().check(z.gte(
 })) }).check(z.refine(value => value.total_apps === value.apps.length));
 // Fly's official fly-go tokens.Tokens.FlapsHeader keeps FlyV1 macaroons intact.
 export const formatFlyAuthorization = (token: string): string => token.startsWith('FlyV1 ') ? token : `Bearer ${token}`;
-const discoveryInputSchema = z.strictObject({ organizationSlug: z.string().check(z.trim(), z.minLength(1)), appName: z.optional(z.string().check(z.trim(), z.minLength(1))) });
+const discoveryInputSchema = z.strictObject({
+  organizationSlug: z.string().check(z.trim(), z.minLength(1)),
+  appName: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  includeVolumes: z.optional(z.boolean()),
+});
 type Failure = Readonly<{ kind: 'unavailable' | 'unknown' | 'refused'; reason: 'authorization' | 'transport' | 'native-refusal' | 'native-error' | 'invalid-response' | 'cleanup-unconfirmed'; status?: number; nativeCause?: MachineProvisionerNativeCauseV1 }>;
 type HttpResult = Readonly<{ kind: 'ok'; value: unknown }> | Readonly<{ kind: 'absent'; nativeCause?: MachineProvisionerNativeCauseV1 }> | Failure;
 export type FlyInspection = Readonly<{
@@ -55,6 +59,7 @@ export type FlyCleanup = Readonly<{
   kind?: 'refused' | 'unknown' | 'pending'; nativeCause?: MachineProvisionerNativeCauseV1;
   /** The acquisition as the clean-up found it, for what still has to be observed. */
   operation?: FlyAcquireOperationV1;
+  resource?: FlyResourceV1;
 }>;
 export type FlyAcquireResult = Readonly<{ kind: 'bound'; resource: FlyResourceV1 }>
   | Readonly<{ kind: 'rejected'; reason: 'scope-mismatch' | 'launch-unavailable' | 'provider-unavailable' | 'credential_unavailable'; nativeCause?: MachineProvisionerNativeCauseV1 }>
@@ -77,7 +82,8 @@ const effectFailure = (result: Exclude<HttpResult, { kind: 'ok' }>) => result.ki
   ? { ...result, kind: 'refused' as const } : result;
 function cleanupFailure(cleanup: FlyCleanup, result: HttpResult, reason: string, effect = false): FlyCleanup {
   const failure = effect && result.kind !== 'ok' ? effectFailure(result) : result;
-  return { ...cleanup, kind: effect && failure.kind === 'refused' ? 'refused' : 'unknown', reason,
+  const credentialRefusal = 'status' in failure ? readMachineProvisionerCredentialRefusal(failure.status) : undefined;
+  return { ...cleanup, kind: effect && failure.kind === 'refused' ? 'refused' : 'unknown', reason: credentialRefusal ?? reason,
     ...('nativeCause' in failure && failure.nativeCause ? { nativeCause: failure.nativeCause } : {}) };
 }
 // Official Machines OpenAPI ErrorResponse/main.statusCode, fetched 2026-10-25:
@@ -142,7 +148,7 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
   }
 
   async function options(input: FlyOptionsInput): Promise<FlyOptionsResult> {
-    const { organizationSlug, appName } = discoveryInputSchema.parse(input);
+    const { organizationSlug, appName, includeVolumes } = discoveryInputSchema.parse(input);
     const platform = await requestJson(FLY_GRAPHQL_API, 'POST', { query: PLATFORM_QUERY });
     if (platform.kind !== 'ok') return platform.kind === 'absent' ? invalid() : platform;
     const parsed = platformSchema.safeParse(platform.value);
@@ -150,8 +156,8 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
     const apps = await listApps(organizationSlug);
     if (apps.kind !== 'available') return apps;
     let volumes: z.infer<typeof FlyVolumeSchema>[] = [];
-    if (appName) {
-      if (!apps.apps.some(app => app.name === appName)) return { kind: 'refused', reason: 'native-refusal' };
+    if (appName && !apps.apps.some(app => app.name === appName)) return { kind: 'refused', reason: 'native-refusal' };
+    if (appName && includeVolumes) {
       const native = await http(`${appPath(appName)}/volumes`);
       if (native.kind !== 'ok') return native.kind === 'absent' ? invalid() : native;
       const decoded = z.array(FlyVolumeSchema).safeParse(native.value);
@@ -168,7 +174,7 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
       return { kind: 'rejected', reason: 'scope-mismatch' };
     }
     const current = await options({ organizationSlug: context.organizationSlug,
-      ...(launch.app.ownership === 'existing' ? { appName: launch.app.name } : {}) });
+      ...(launch.app.ownership === 'existing' ? { appName: launch.app.name, includeVolumes: launch.volume.kind === 'attach' } : {}) });
     if (current.kind !== 'available') return { kind: 'rejected', reason: readMachineProvisionerCredentialRefusal(current.status)
       ?? (current.kind === 'refused' ? 'launch-unavailable' : 'provider-unavailable'),
       ...(current.nativeCause ? { nativeCause: current.nativeCause } : {}) };
@@ -177,11 +183,23 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
       app: { name: launch.app.name, ownership: launch.app.ownership === 'created' ? 'unknown' : 'existing' },
       requestId, phase: launch.app.ownership === 'created' ? 'app' : 'volume',
     };
-    const failed = (result: HttpResult): FlyAcquireResult => ({ kind: result.kind === 'absent' || result.kind === 'refused' && isMachineProvisionerCreateRefusal(result.status) ? 'refused' : 'unknown', reason: result.kind === 'absent' ? 'native-absent' : result.kind === 'ok' ? 'invalid-response' : result.reason, operation,
-      ...('nativeCause' in result && result.nativeCause ? { nativeCause: result.nativeCause } : {}) });
-    // Every successful stage's exact ids are returned even when a later stage
-    // is ambiguous. The host retains this native operation value on its row;
-    // this leaf has no private acquisition ledger or retry loop.
+    const hasPaidAttachment = () => operation.app.ownership === 'created' || operation.volume?.ownership === 'created';
+    const failed = (result: Exclude<HttpResult, { kind: 'ok' }>): FlyAcquireResult => {
+      const status = 'status' in result ? result.status : undefined;
+      const nativeCause = result.nativeCause ? { nativeCause: result.nativeCause } : {};
+      if (!hasPaidAttachment()) {
+        const credentials = readMachineProvisionerCredentialRefusal(status);
+        if (credentials) return { kind: 'rejected', reason: credentials, ...nativeCause };
+        if (result.kind === 'absent' || isMachineProvisionerCreateRefusal(status, [409, 429])) {
+          return { kind: 'refused', reason: result.kind === 'absent' ? 'native-absent' : result.reason, operation, ...nativeCause };
+        }
+      }
+      return { kind: 'unknown', reason: result.kind === 'absent' ? 'native-absent' : result.reason, operation, ...nativeCause };
+    };
+    // A thrown host failure after a paid attachment must carry its exact operation.
+    const createAfterAttachments = (request: Promise<HttpResult>) => hasPaidAttachment()
+      ? request.catch((): HttpResult => ({ kind: 'unknown', reason: 'transport' }))
+      : request;
     if (launch.app.ownership === 'created') {
       const created = await createApp(launch.app.name, requestId);
       if (created.kind !== 'ok') return failed(created);
@@ -190,7 +208,7 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
       operation = { ...operation, app: { name: launch.app.name, id: parsed.data.id, ownership: 'created' }, phase: 'volume' };
     }
     const volume = launch.volume.kind === 'create'
-      ? await http(`${appPath(launch.app.name)}/volumes`, 'POST', { name: await volumeName(requestId), region: launch.region, size_gb: launch.volume.sizeGb, encrypted: true })
+      ? await createAfterAttachments(http(`${appPath(launch.app.name)}/volumes`, 'POST', { name: await volumeName(requestId), region: launch.region, size_gb: launch.volume.sizeGb, encrypted: true }))
       : { kind: 'ok' as const, value: current.volumes.find(volume => launch.volume.kind === 'attach' && volume.id === launch.volume.volumeId) };
     if (volume.kind !== 'ok') return failed(volume);
     if (launch.volume.kind === 'create') {
@@ -201,12 +219,11 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
     const parsed = FlyVolumeSchema.safeParse(volume.value);
     if (!parsed.success || (launch.volume.kind === 'attach' && parsed.data.id !== launch.volume.volumeId)) return failed({ kind: 'unknown', reason: 'invalid-response' });
     const selectedVolume = { id: parsed.data.id, ownership: launch.volume.kind === 'create' ? 'created' as const : 'attached' as const };
-    // Record a successfully created volume before refusing any native placement
-    // mismatch: cleanup must still see the actual paid attachment.
-    if (launch.volume.kind === 'create') operation = { ...operation, volume: selectedVolume };
-    if (parsed.data.state !== 'created' || parsed.data.region !== launch.region || parsed.data.attached_machine_id !== null) return { kind: 'refused', reason: 'volume-unavailable', operation };
+    if (parsed.data.state !== 'created' || parsed.data.region !== launch.region || parsed.data.attached_machine_id !== null) {
+      return { kind: hasPaidAttachment() ? 'unknown' : 'refused', reason: 'volume-unavailable', operation };
+    }
     operation = { ...operation, volume: selectedVolume, phase: 'machine' };
-    const machine = await http(`${appPath(launch.app.name)}/machines`, 'POST', {
+    const machine = await createAfterAttachments(http(`${appPath(launch.app.name)}/machines`, 'POST', {
       region: launch.region,
       config: {
         image: launch.imageReference ?? FLY_DEFAULT_IMAGE,
@@ -216,7 +233,7 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
         rootfs: { persist: 'never' }, services: [], restart: { policy: 'no' }, auto_destroy: false,
         metadata: { 'happier.request': requestId },
       },
-    });
+    }));
     if (machine.kind !== 'ok') return failed(machine);
     // A paid resource's native identity is independent of readiness/config.
     // Retain it immediately; inspect can truthfully report invalid observation.
@@ -476,6 +493,11 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
       if (deletion.kind !== 'ok' && deletion.kind !== 'absent') return cleanupFailure(unknown, deletion, deletion.reason, true);
     }
     const machine = await http(machinePath(resource));
+    // Keep the accepted delete handle through transient confirmation failures.
+    if (machine.kind === 'unavailable'
+      && (machine.reason === 'native-error' || machine.reason === 'transport' || machine.status === 429)) {
+      return { ...unknown, kind: 'pending' };
+    }
     const observed = machine.kind === 'ok' ? FlyMachineSchema.safeParse(machine.value) : undefined;
     if (machine.kind !== 'absent' && !(observed?.success && observed.data.id === resource.machineId && observed.data.state === 'destroyed')) {
       if (observed?.success && observed.data.id === resource.machineId) return { ...unknown, kind: 'pending' };
@@ -522,7 +544,8 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
         if (candidates.length !== 1 || candidates[0].config.metadata?.['happier.request'] !== operation.requestId
           || !candidates[0].config.mounts.some(mount => mount.volume === operation.volume?.id)) return { ...unknown, reason: 'unqualified-recovery' };
         if (observeOnly) return { ...unknown, reason: 'machine-deletion-unconfirmed' };
-        return destroy({ app, machineId: candidates[0].id, volume: operation.volume });
+        const resource = { app, machineId: candidates[0].id, volume: operation.volume };
+        return { ...await destroy(resource), resource };
       }
     }
     return destroyAttachments({ app, ...(operation.volume ? { volume: operation.volume } : {}) }, observeOnly);
@@ -547,17 +570,25 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
   return { check, options, acquire, recover, inspect, power, exec, putFile, configureProcess, destroy, destroyPending, inspectCleanup, inspectPendingCleanup };
 }
 
+// These are the native catalog names in fly-go's MachineGuest.ToSize.
+export function flyGuestSizeName(cpuKind: FlyLaunchV1['guest']['cpuKind'], cpus: number): string {
+  return cpuKind === 'shared' ? `shared-cpu-${cpus}x` : `performance-${cpus}x`;
+}
+
+/** Whether Fly sells this size with this much memory. */
+export function offersFlyMemory(size: Readonly<{ memoryMb: number; maxMemoryMb: number }>, cpuKind: FlyLaunchV1['guest']['cpuKind'], memoryMb: number): boolean {
+  // docs.fly.io/machines/guides-examples/machine-sizing qualifies memory as
+  // multiples of 256 MB (shared) or 2048 MB (performance); range is current API.
+  return memoryMb >= size.memoryMb && memoryMb <= size.maxMemoryMb && memoryMb % (cpuKind === 'shared' ? 256 : 2048) === 0;
+}
+
 /** Current native catalog and scope admission, shared by review and acquisition. */
 export function isLaunchAvailable(launch: FlyLaunchV1, facts: Extract<FlyOptionsResult, { kind: 'available' }>, organizationSlug: string) {
   if (launch.app.organizationSlug !== undefined && launch.app.organizationSlug !== organizationSlug) return false;
   if (!facts.regions.some(region => region.code === launch.region && !region.deprecated)) return false;
-  // fly-go v0.9.4 MachineGuest.ToSize defines these native catalog names.
-  // docs.fly.io/machines/guides-examples/machine-sizing qualifies memory as
-  // multiples of 256 MB (shared) or 2048 MB (performance); range is current API.
-  const sizeName = launch.guest.cpuKind === 'shared' ? `shared-cpu-${launch.guest.cpus}x` : `performance-${launch.guest.cpus}x`;
+  const sizeName = flyGuestSizeName(launch.guest.cpuKind, launch.guest.cpus);
   const size = facts.sizes.find(value => value.name === sizeName && value.cpuCores === launch.guest.cpus);
-  if (!size || launch.guest.memoryMb < size.memoryMb || launch.guest.memoryMb > size.maxMemoryMb
-    || launch.guest.memoryMb % (launch.guest.cpuKind === 'shared' ? 256 : 2048) !== 0) return false;
+  if (!size || !offersFlyMemory(size, launch.guest.cpuKind, launch.guest.memoryMb)) return false;
   const app = facts.apps.find(value => value.name === launch.app.name);
   if (launch.app.ownership === 'created' ? app !== undefined : app === undefined) return false;
   if (launch.volume.kind === 'attach') {

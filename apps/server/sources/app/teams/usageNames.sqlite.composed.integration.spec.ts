@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
 import { registerPrivateLabelRecipientCensusRoute } from '@/app/api/routes/account/registerPrivateLabelRecipientCensusRoute';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { settleUsageCount } from '@/app/usage/counted/usageCount';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
@@ -139,6 +140,7 @@ describe('names of shared Team usage', () => {
             const response = await request('POST', '/v2/usage-events', person, event);
             expect(response.statusCode, response.body).toBe(200);
         }
+        await settleUsageCount(person.id);
         return { projectKey, inProject: inProject.id, alone: alone.id };
     }
 
@@ -271,7 +273,10 @@ describe('names of shared Team usage', () => {
         expect((await membership(teamId, member)).usageProjectNames).not.toContain(former.id);
         expect(await owed(member)).toEqual([]);
 
+        const audience = async () => (await request('POST', PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, member, { owner: { kind: 'team_managers', teamId } })).statusCode;
+        expect(await audience()).toBe(200);
         await db.teamMembership.update({ where: { teamId_accountId: { teamId, accountId: member.id } }, data: { status: 'suspended' } });
+        expect(await audience()).toBe(403);
         expect((await readNames(owner, teamId)).members).toEqual([]);
         expect(await owed(member)).toEqual([]);
         // Suspended, they can still take everything back.

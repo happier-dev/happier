@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 
-import tweetnacl from 'tweetnacl';
+import { ED25519_SECRET_KEY_BYTES } from '@happier-dev/protocol/crypto/ed25519';
 
 import { createPluginInstallationManifestPublisherSigningInputV1, stringifyPluginInstallationManifestCanonicalJsonV1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
+import { signCliEd25519Message } from '@/api/encryption/native25519';
 import { readCurrentMachineInstallation } from '@/daemon/identity/currentMachineInstallation';
 
 export type CreatePluginInstallationPublisherHeader = (request: Readonly<{
@@ -29,8 +30,8 @@ function decodeIdentityPrivateKey(identity: PublisherSigningIdentity): Uint8Arra
         return cached.bytes;
     }
     const bytes = decodeBase64(identity.privateKey, 'base64url');
-    if (bytes.length !== tweetnacl.sign.secretKeyLength) {
-        throw new Error(`Invalid plugin installation publisher private key length: expected ${tweetnacl.sign.secretKeyLength} bytes`);
+    if (bytes.length !== ED25519_SECRET_KEY_BYTES) {
+        throw new Error(`Invalid plugin installation publisher private key length: expected ${ED25519_SECRET_KEY_BYTES} bytes`);
     }
     decodedPrivateKeys.set(identity, { raw: identity.privateKey, bytes });
     return bytes;
@@ -74,7 +75,7 @@ export function signPluginInstallationPublisherHeader(params: Readonly<{
     return encodePublisherHeader({
         proof: {
             ...proof,
-            signatureBase64Url: Buffer.from(tweetnacl.sign.detached(signingInput, privateKey)).toString('base64url'),
+            signatureBase64Url: Buffer.from(signCliEd25519Message(signingInput, privateKey)).toString('base64url'),
         },
     });
 }

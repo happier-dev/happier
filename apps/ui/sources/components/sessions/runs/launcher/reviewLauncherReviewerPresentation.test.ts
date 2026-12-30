@@ -39,7 +39,7 @@ it('offers the shipped Reviewer on an unrestricted Agent and prefers one that ca
     const capabilities = claudeCatalog.capabilities!;
     const { workspaceWrites: _workspaceWrites, ...sessions } = capabilities.sessions!;
     const unrestricted = { ...claude!, agentCatalogEntry: { ...claudeCatalog, capabilities: { sessions } } };
-    const reviewer = { roleId: 'reviewer', name: 'Reviewer', purpose: '', handsOff: true };
+    const reviewer = { roleId: 'reviewer', name: 'Reviewer', purpose: '', handsOff: true as const };
 
     expect(resolveReviewLauncherRoleChoice(reviewer, [unrestricted], null)).toBe(unrestricted);
     expect(resolveReviewLauncherRoleChoice(reviewer, [unrestricted, codex!], unrestricted.targetKey)).toBe(codex);

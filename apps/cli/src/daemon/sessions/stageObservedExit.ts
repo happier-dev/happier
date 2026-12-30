@@ -1,7 +1,11 @@
+import { commitRuntimeTurnFailureMarker, type RuntimeTranscriptProjectionSession } from '@happier-dev/agent-session-host/projectRuntimeTranscriptEvent';
+import type { SessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { ExactSessionTurnEndMutationV1Schema, SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
-import type { ExactSessionTurnEndMutationV1 } from '@happier-dev/protocol';
+import type { ExactSessionTurnEndMutationV1, SessionTurnMutationV1 } from '@happier-dev/protocol';
 
 import { resolveDaemonObservedExitMutationId } from '@/api/session/client/transport/mutations/sessionClientDurableMutationTypes';
+
+import { logger } from '@/ui/logger';
 
 import type { TrackedSession } from '../types';
 import { resolveTrackedSessionActiveTurn } from './trackedSessionActiveTurn';
@@ -12,6 +16,15 @@ type MarkerEvidenceRelease = Readonly<{
   turnId: string | null;
 }>;
 
+export type WithObservedExitFailureTranscript = (
+  exit: Extract<ExactSessionTurnEndMutationV1, { action: 'fail' }>,
+  use: (transcript: Readonly<{
+    turns: SessionTurnsProjectionV1;
+    session: RuntimeTranscriptProjectionSession;
+    appendAnchors: (mutation: Extract<SessionTurnMutationV1, { action: 'append_transcript_anchors' }>) => Promise<void>;
+  }>) => Promise<void>,
+) => Promise<void>;
+
 export type StageObservedExitResult =
   | Readonly<{ status: 'staged'; markerPid: number }>
   | Readonly<{ status: 'no_exact_turn'; markerPid: number }>;
@@ -21,6 +34,7 @@ export async function stageObservedExit(params: Readonly<{
   hostLost: boolean;
   publisherDisconnected?: true;
   observedAt: number;
+  withFailureTranscript?: WithObservedExitFailureTranscript;
   enqueueExactTurnEnd: (mutation: ExactSessionTurnEndMutationV1) => Promise<void>;
   releaseMarkerEvidence: (evidence: MarkerEvidenceRelease) => Promise<void>;
 }>): Promise<StageObservedExitResult> {
@@ -57,6 +71,33 @@ export async function stageObservedExit(params: Readonly<{
     turnId: exactTurn.turnId,
     observedAt: params.observedAt,
   });
+  if (mutation.action === 'fail') {
+    try {
+      await params.withFailureTranscript?.(mutation, async ({ turns, session, appendAnchors }) => {
+        if (turns.latestTurnId !== mutation.turnId) return;
+        const turn = turns.turns.find(turn => turn.turnId === mutation.turnId);
+        if (!turn || turn.terminalAt !== undefined || turn.transcriptAnchors?.endSeqInclusive !== undefined) return;
+        const marker = await commitRuntimeTurnFailureMarker({
+          session,
+          provider: turn.agentId ?? 'runtime',
+          event: { turnId: turn.turnId, agentTurnId: turn.agentTurnId, emittedAtMs: mutation.observedAt },
+          meta: { runtimeIssueV1: mutation.issue },
+        });
+        if (marker.committedSequence === undefined) return;
+        await appendAnchors({
+          v: 1,
+          sessionId: mutation.sessionId,
+          turnId: mutation.turnId,
+          mutationId: `${mutation.mutationId}:anchor`,
+          observedAt: mutation.observedAt,
+          action: 'append_transcript_anchors',
+          transcriptAnchors: { endSeqInclusive: marker.committedSequence },
+        });
+      });
+    } catch {
+      logger.debug('[DAEMON] Could not publish the observed exit transcript marker', { sessionId: mutation.sessionId });
+    }
+  }
   await params.enqueueExactTurnEnd(mutation);
   await params.releaseMarkerEvidence({
     markerPid: exactTurn.markerPid,

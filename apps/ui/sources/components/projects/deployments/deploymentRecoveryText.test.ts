@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { MACHINE_OWNER_SHARE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import { DeploymentFailureRecoveryV1Schema, DEPLOYMENT_RECOVERY_SENTENCES_V1, projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { SUPPORTED_LANGUAGES, type SupportedLanguage } from '@/text/_all';
 import * as i18n from '@/text/i18n';
 import { readDeploymentRefusalRecovery } from './deploymentPresentation';
 import { readDeploymentFailureRecoveryText } from './deploymentRecoveryText';
+import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 
 const languages = Object.keys(SUPPORTED_LANGUAGES) as SupportedLanguage[];
 const ids = Object.keys(DEPLOYMENT_RECOVERY_SENTENCES_V1) as (keyof typeof DEPLOYMENT_RECOVERY_SENTENCES_V1)[];
@@ -22,6 +24,21 @@ describe('deployment refusals in the App language', () => {
             remedy: 'Happier kann diese Compose-Datei nicht lesen. Prüfe das YAML und versuche es dann erneut.',
             nextAction: { destination: 'review', label: 'Compose-Datei korrigieren' },
         });
+    });
+
+    it('offers another computer in words when the owner has to share this one again', () => {
+        expect(readDeploymentRefusalRecovery('target_unavailable', undefined, undefined, undefined,
+            { failureCause: { phase: 'rpc.admission', errorClass: 'RpcError', errorCode: MACHINE_OWNER_SHARE_REQUIRED, httpStatus: 409 } })).toMatchObject({
+            nextAction: { destination: 'machines', label: 'Choose a machine' },
+        });
+    });
+
+    it('says an unnamed failure of the computer in German, in the reason and in its details', async () => {
+        const details = projectDeploymentFailureRecoveryV1({}, 'action_failed');
+        await speak('de');
+        const outcome = presentActionFailureOutcome({ errorCode: 'action_failed', error: 'action_failed', details }, 'deployment');
+        expect(outcome.reason).toMatch(/^Happier konnte diese Änderung nicht abschließen/);
+        expect(outcome.technicalDetails.map(line => line.value)).not.toContain(details.remedy);
     });
 
     it('translates a sentence a receipt stored, and leaves words written elsewhere as they are', async () => {
@@ -83,7 +100,18 @@ describe('deployment refusals in the App language', () => {
 
     it.each(languages.filter(language => language !== 'en'))('says every sentence in %s', async language => {
         await speak(language);
-        const english = ids.filter(id => i18n.t(`deploymentRecovery.remedy.${id}`) === DEPLOYMENT_RECOVERY_SENTENCES_V1[id].remedy);
-        expect(english).toEqual([]);
+        const untranslated = ids.filter(id => {
+            const key = `deploymentRecovery.remedy.${id}` as const;
+            const remedy = i18n.t(key);
+            return remedy === key || remedy === DEPLOYMENT_RECOVERY_SENTENCES_V1[id].remedy;
+        });
+        expect(untranslated).toEqual([]);
+
+        const ownerRequired = 'broker_credential_owner_required';
+        const recovery = readDeploymentRefusalRecovery(ownerRequired);
+        expect(recovery?.nextAction.destination).toBe('review');
+        expect(recovery?.nextAction.label).toBeTruthy();
+        expect(recovery?.nextAction.label).not.toBe(`deploymentRecovery.action.${ownerRequired}`);
+        expect(recovery?.nextAction.label).not.toBe(DEPLOYMENT_RECOVERY_SENTENCES_V1[ownerRequired].nextAction.label);
     });
 });

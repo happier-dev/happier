@@ -1,3 +1,6 @@
+import type { ActionId } from './actionIds.js';
+import type { ActionSpec } from './specs/definition.js';
+
 /** Retain tuple row correlations when declaring a deferred array concatenation. */
 export type ActionSpecArrayConcat<TArrays extends readonly (readonly unknown[])[]> =
   TArrays extends readonly [
@@ -139,6 +142,22 @@ function lazyActionSpecValue<T extends object>(
       return Reflect.deleteProperty(t, key);
     },
   });
+}
+
+// Sync and family-lazy lookup share the same completed ActionSpec instance.
+const completedActionSpecs = new Map<ActionId, ActionSpec>();
+
+export function readCachedActionSpec(id: ActionId): ActionSpec | undefined {
+  return completedActionSpecs.get(id);
+}
+
+export function materializeCachedActionSpec(id: ActionId, create: () => ActionSpec): ActionSpec {
+  let spec = completedActionSpecs.get(id);
+  if (!spec) {
+    spec = create();
+    completedActionSpecs.set(id, spec);
+  }
+  return spec;
 }
 
 let cachedActionSpecsNodeModule: unknown;

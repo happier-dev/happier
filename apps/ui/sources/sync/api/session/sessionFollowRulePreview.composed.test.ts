@@ -3,6 +3,7 @@ import { encodeV2SessionListCursorV1 } from '@happier-dev/protocol/sessions/cont
 import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { createSessionFixture, createPlainSessionByIdResponseFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { readActivitySessionRuleMatches, type ActivitySessionRuleMatchSource } from '@/activity/source/readActivitySessionRulePolicies';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -19,6 +20,60 @@ const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/se
 const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 let restored: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 afterEach(async () => { await restored?.dispose(); restored = undefined; await homes.reset(); installDisconnectedServerSocketBoundary(); });
+
+it('uses comparison rules to read source facts for an unfiltered draft', async () => {
+    const accountId = 'overlap-preview-account';
+    const serverUrl = 'https://overlap-preview.test';
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+    const home = await homes.addHome({ name: 'Overlap preview', serverUrl, accountId, currentAccount: true, credentials });
+    const sessions = ['first', 'sibling'].map(id => createSessionFixture({
+        id, serverId: home, ownerAccountId: accountId, ...(id === 'sibling' ? { currentStorageState: 'machine_only' } : {}),
+    }));
+    const rows = sessions.map(session => ({ ...createPlainSessionByIdResponseFixture(session).session,
+        viewer: createSessionOwnerViewerFixture(session), currentStorageState: session.currentStorageState }));
+    homes.answer(home, '/v2/sessions', { body: { sessions: [], nextCursor: null, hasNext: false } });
+    homes.answer(home, '/v2/sessions/query', { body: createSessionListSourceFixture({ sessions: rows, nextCursor: null,
+        hasNext: false, attentionNextCursor: null, attentionHasNext: false }) });
+    const features = createRootLayoutFeaturesResponse({ features: { sessions: { following: { enabled: true }, filteredListing: { enabled: true } } } });
+    homes.answer(home, '/v1/features', { body: features });
+    homes.answer(home, '/v1/features/authenticated', { body: features });
+    restored = await restoreServerAccountForTest({ serverUrl, accountId, credentials, request: homes.request,
+        configureSocket: configureConnectedServerSocketBoundary });
+    const { sync } = await import('@/sync/sync');
+    await sync.awaitBootstrapForegroundAcquisition();
+    await vi.waitFor(() => expect(getStorage().getState().isDataReady).toBe(true));
+    const serverId = getStorage().getState().profileScope!.serverId;
+    const filter = normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible', homeServerIds: [serverId],
+        startedBy: ['you', 'other_account', 'triggers', 'agents'] });
+    homes.answer(home, '/v2/account/session-follow-rules', { body: { rules: [
+        { ruleId: 'persisted', receiver: { kind: 'session', sessionId: 'persisted-receiver' }, version: 1,
+            content: { t: 'plain', v: { v: 1, enabled: true, filter: { ...filter, source: 'persisted' }, policy: { preset: 'quiet' } } } },
+        { ruleId: 'section', receiver: { kind: 'session', sessionId: 'section-receiver' }, version: 1,
+            content: { t: 'plain', v: { v: 1, enabled: true,
+                filter: { ...filter, sections: { include: [{ serverId, sectionId: 'unknown-section' }], exclude: [] } }, policy: { preset: 'quiet' } } } },
+    ] } });
+    const rules = await readSessionFollowRuleInputs(serverId);
+    expect(rules).toMatchObject({ status: 'ready' });
+    const matches = rows.map(({ id }) => ({ serverId, source: { kind: 'session', sessionId: id } }));
+    const result = await executeSessionFollowAction({ actionId: 'follow.preview',
+        input: { receiver: { kind: 'account' }, filter }, serverId, expectedAccountId: accountId, readInputs: { rules } });
+    expect(result).toMatchObject({ kind: 'ok', value: { coverage: 'partial', matchCount: 2, matches, unavailable: [],
+        overlaps: [{ ruleId: 'persisted', matches: [matches[0]] }] } });
+    const storageSources = ['persisted', 'direct'] as const;
+    const activitySource = { personalFollowRulesByServerId: { [serverId]: { status: 'ready', accountId,
+        rules: storageSources.map(source => ({ ruleId: source, receiver: { kind: 'account' }, version: 1,
+            definition: { v: 1, enabled: true, filter: { ...filter, source }, policy: { preset: 'quiet' } } })),
+    } } } satisfies ActivitySessionRuleMatchSource;
+    for (const [index, source] of storageSources.entries()) {
+        expect(await executeSessionFollowAction({ actionId: 'follow.preview',
+            input: { receiver: { kind: 'account' }, filter: { ...filter, source } },
+            serverId, expectedAccountId: accountId, readInputs: { rules } }))
+            .toMatchObject({ kind: 'ok', value: { matchCount: 1, matches: [matches[index]] } });
+        const session = sessions[index]!;
+        expect(readActivitySessionRuleMatches(activitySource, { serverId, sessionId: session.id }, session, 1_000)
+            .map(match => match.rule.ruleId)).toEqual([source]);
+    }
+});
 
 it.each([true, false])('previews Project matches with bounded body reads and safe older-Home paging (selector: %s)', async supported => {
     await homes.reset();
@@ -102,4 +157,45 @@ it.each([true, false])('previews Project matches with bounded body reads and saf
         updatedAt: rows[4]!.updatedAt + 1 };
     publishHomeAccountChange(serverId, [rows[4]!.id], { changeKinds: ['session'], sessionListQueryAffects: 'structural' });
     expect(await read()).toMatchObject({ kind: 'ok', value: { coverage: 'complete', matchCount: 5 } });
+});
+
+it('keeps exact Home Section inclusion proof and distinguishes excluded and unknown assignments', async () => {
+    const accountId = 'section-preview-account';
+    const serverUrl = 'https://section-preview.test';
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+    const home = await homes.addHome({ name: 'Section preview', serverUrl, accountId, currentAccount: true, credentials });
+    const rows = ['included', 'excluded', 'unknown'].map(id => {
+        const session = createSessionFixture({ id, serverId: home, ownerAccountId: accountId });
+        return { ...createPlainSessionByIdResponseFixture(session).session, viewer: createSessionOwnerViewerFixture(session) };
+    });
+    homes.answer(home, '/v2/sessions', { body: { sessions: [], nextCursor: null, hasNext: false } });
+    homes.answer(home, '/v2/sessions/query', { body: createSessionListSourceFixture({ sessions: rows, nextCursor: null,
+        hasNext: false, attentionNextCursor: null, attentionHasNext: false }) });
+    homes.answer(home, '/v2/account/session-follow-rules', { body: { rules: [] } });
+    const features = createRootLayoutFeaturesResponse({ features: { sessions: { following: { enabled: true }, filteredListing: { enabled: true } } } });
+    homes.answer(home, '/v1/features', { body: features });
+    homes.answer(home, '/v1/features/authenticated', { body: features });
+    restored = await restoreServerAccountForTest({ serverUrl, accountId, credentials, request: homes.request,
+        configureSocket: configureConnectedServerSocketBoundary });
+    const { sync } = await import('@/sync/sync');
+    await sync.awaitBootstrapForegroundAcquisition();
+    await vi.waitFor(() => expect(getStorage().getState().isDataReady).toBe(true));
+    const serverId = getStorage().getState().profileScope!.serverId;
+    getStorage().getState().applySessionFolderAssignments(serverId, [
+        { sessionId: 'included', folderId: 'work' }, { sessionId: 'excluded', folderId: 'private' },
+    ]);
+    const rules = await readSessionFollowRuleInputs(serverId);
+    const include = [{ serverId, sectionId: 'work' }, { serverId, sectionId: 'private' }];
+    const read = (exclude: typeof include) => executeSessionFollowAction({ actionId: 'follow.preview',
+        input: { receiver: { kind: 'account' }, filter: normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible',
+            homeServerIds: [serverId], startedBy: ['you', 'other_account', 'triggers', 'agents'], sections: { include, exclude } }) },
+        serverId, expectedAccountId: accountId, readInputs: { rules } });
+    const source = (sessionId: string) => ({ serverId, source: { kind: 'session', sessionId } });
+    expect(await read([])).toMatchObject({ kind: 'ok', value: { coverage: 'complete',
+        matchCount: 3, matches: rows.map(row => source(row.id)), unavailable: [] } });
+    const query = homes.requests.find(request => request.path === '/v2/sessions/query' && Array.isArray(
+        (request.input as { folderIds?: unknown }).folderIds));
+    expect(query?.input).toMatchObject({ folderIds: ['work', 'private'] });
+    expect(await read([include[1]!])).toMatchObject({ kind: 'ok', value: { coverage: 'partial',
+        matchCount: 1, matches: [source('included')], unavailable: [source('unknown')] } });
 });

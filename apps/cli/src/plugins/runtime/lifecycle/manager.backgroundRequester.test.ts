@@ -1,3 +1,4 @@
+import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
 import { describe, expect, it } from 'vitest';
 
 import { ingestCanonicalPluginManifest } from '@/plugins/manifest/ingest';
@@ -42,8 +43,7 @@ async function runIngressService(readBackgroundServiceRequester?: () => typeof i
         createOrdinaryServiceBinding: () => createUnavailablePluginInvocationServiceBinding('1', 'channel-ingress'),
         createServices: (seed: PluginInvocationServicesSeed) => { seeds.push(seed); return createUnavailablePluginServices(); },
     } satisfies TargetInvocationServiceOwner;
-    let started!: () => void;
-    const serviceStarted = new Promise<void>(resolve => { started = resolve; });
+    const serviceStarted = Promise.withResolvers<BackgroundServiceContext>();
     generation += 1;
     const registry = await activatePluginRuntimeRegistry({
         contributes: createRegistry(), generation, invocationServices,
@@ -51,16 +51,16 @@ async function runIngressService(readBackgroundServiceRequester?: () => typeof i
         resolveActivationSource: () => ({
             kind: 'bundled', moduleId: '@example/channel-ingress',
             load: async () => ({
-                activate(api: { backgroundServices: { register(id: string, run: () => Promise<void>): void } }) {
-                    api.backgroundServices.register('ingress', async () => { started(); });
+                activate(api: { backgroundServices: { register(id: string, run: (context: BackgroundServiceContext) => Promise<void>): void } }) {
+                    api.backgroundServices.register('ingress', async context => { serviceStarted.resolve(context); });
                 },
             }),
         }),
     });
     try {
         registry.startAdoptedBackgroundServices();
-        await serviceStarted;
-        return seeds.filter(seed => seed.surface === 'background');
+        const context = await serviceStarted.promise;
+        return { seeds: seeds.filter(seed => seed.surface === 'background'), requesterAccount: context.requesterAccount };
     } finally {
         await registry.dispose();
     }
@@ -68,14 +68,16 @@ async function runIngressService(readBackgroundServiceRequester?: () => typeof i
 
 describe('background service invocation requester', () => {
     it('carries the installed daemon requester into the service invocation so its Actions enter Machine admission', async () => {
-        const seeds = await runIngressService(() => installedRequester);
+        const { seeds, requesterAccount } = await runIngressService(() => installedRequester);
         expect(seeds).toHaveLength(1);
         expect(seeds[0]!.approvalContext?.requesterWorkAttributionV1).toEqual(installedRequester);
+        expect(requesterAccount).toEqual({ accountId: installedRequester.accountId });
     });
 
     it('supplies no requester when the host has no installed daemon requester to read', async () => {
-        const seeds = await runIngressService(() => undefined);
+        const { seeds, requesterAccount } = await runIngressService(() => undefined);
         expect(seeds).toHaveLength(1);
         expect(seeds[0]!.approvalContext).toBeUndefined();
+        expect(requesterAccount).toBeUndefined();
     });
 });

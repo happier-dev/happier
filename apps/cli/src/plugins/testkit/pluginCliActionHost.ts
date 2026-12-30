@@ -31,6 +31,7 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionInputV1Schema,
   PluginAvailabilityIntentReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 /** Real CLI parser, Action admission and plugin owners beneath Account HTTP/daemon boundaries. */
 export async function createPluginCliActionHost(options: Readonly<{ happyHomeDir?: string;
@@ -131,7 +132,7 @@ export async function createPluginCliActionHost(options: Readonly<{ happyHomeDir
       ...(options.happyHomeDir ? { happyHomeDir: options.happyHomeDir } : {}),
       pluginActionExecutionOwner: 'current_process',
     }));
-    const response = await executeExternalAction({ actionId: request.params.actionId, envelope,
+    const response = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: request.params.actionId, envelope,
       principal: { authority: 'present_user' }, surface: 'cli', currentMachineId,
       currentAccountId: 'plugin-command-account', currentServerId: 'plugin-command-home',
       currentServerHttpBaseUrl: origin,

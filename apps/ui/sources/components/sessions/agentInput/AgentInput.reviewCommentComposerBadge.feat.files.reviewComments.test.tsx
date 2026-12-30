@@ -10,7 +10,6 @@ import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/pl
 const modalAlertSpy = vi.fn();
 const modalShowSpy = vi.fn((_config: unknown) => 'review-comments-modal');
 const setDraftIncludedSpy = vi.fn();
-const clearDraftsSpy = vi.fn();
 const deleteDraftSpy = vi.fn();
 const updateDraftSpy = vi.fn();
 
@@ -77,7 +76,6 @@ describe('AgentInput review comment composer badge', () => {
             } satisfies WorkspaceScopeBase,
             reviewCommentDrafts: [draft],
             onSetDraftIncluded: setDraftIncludedSpy,
-            onClearDrafts: clearDraftsSpy,
             onDeleteDraft: deleteDraftSpy,
             onUpdateDraft: updateDraftSpy,
         });
@@ -148,7 +146,6 @@ describe('AgentInput review comment composer badge', () => {
             const presentation = createReviewCommentsActionChip({
                 reviewCommentDrafts: drafts,
                 onSetDraftIncluded: setDraftIncludedSpy,
-                onClearDrafts: clearDraftsSpy,
                 onDeleteDraft: deleteDraftSpy,
                 onUpdateDraft: updateDraftSpy,
             });
@@ -196,9 +193,8 @@ describe('AgentInput review comment composer badge', () => {
             createdAt: 1,
         } satisfies ReviewCommentDraft;
         const reviewCommentsPresentation = createReviewCommentsActionChip({
-            reviewCommentDrafts: [draft],
+            reviewCommentDrafts: [draft, { ...draft, id: 'saved-for-later', includeInPrompt: false }],
             onSetDraftIncluded: setDraftIncludedSpy,
-            onClearDrafts: clearDraftsSpy,
             onDeleteDraft: deleteDraftSpy,
             onUpdateDraft: updateDraftSpy,
         });
@@ -212,7 +208,7 @@ describe('AgentInput review comment composer badge', () => {
 
         modalAlertSpy.mockClear();
         setDraftIncludedSpy.mockClear();
-        clearDraftsSpy.mockClear();
+        deleteDraftSpy.mockClear();
 
         const screen = await renderScreen(
             <AgentInput
@@ -246,10 +242,11 @@ describe('AgentInput review comment composer badge', () => {
         const discardButton = buttons.find((button) => button.style === 'destructive');
 
         detachButton.onPress();
-        expect(setDraftIncludedSpy).toHaveBeenCalledWith('draft-1', false);
+        expect(setDraftIncludedSpy.mock.calls).toEqual([['draft-1', false]]);
 
         discardButton.onPress();
-        expect(clearDraftsSpy).toHaveBeenCalled();
+        // A comment that was not ticked is not on the badge and stays saved.
+        expect(deleteDraftSpy.mock.calls).toEqual([['draft-1']]);
     });
 
     it('keeps the review comment badge inert while the composer is disabled', async () => {
@@ -265,7 +262,6 @@ describe('AgentInput review comment composer badge', () => {
         const reviewCommentsPresentation = createReviewCommentsActionChip({
             reviewCommentDrafts: [draft],
             onSetDraftIncluded: setDraftIncludedSpy,
-            onClearDrafts: clearDraftsSpy,
             onDeleteDraft: deleteDraftSpy,
             onUpdateDraft: updateDraftSpy,
         });

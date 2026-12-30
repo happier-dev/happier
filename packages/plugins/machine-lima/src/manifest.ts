@@ -5,7 +5,7 @@ import { machinePresentationLabel, machineCheckPresentation } from './ui/transla
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import {
-  observeMachineProvisionerNativeRead,
+  disposeMachineProvisionerProcess, observeMachineProvisionerNativeRead,
   projectMachineProvisionerActionFailure,
   defineMachineProvisionerSchemas,
   defineMachineProvisionerReconciliationSchemas,
@@ -279,7 +279,7 @@ export const LIMA_PLUGIN = definePlugin({
       inputSchema: LIMA_ROLE_SCHEMAS.streamInput, resultSchema: MachineProvisionerNativeStreamResultV1Schema,
       async run(input, context) {
         const channel = await (await provider(context)).stream(input.resource, input.argv);
-        try { return { termination: await channel.waitForExit() }; } finally { await channel.dispose(); }
+        try { return { termination: await channel.waitForExit() }; } finally { await disposeMachineProvisionerProcess(channel); }
       },
     },
     'put-file': {

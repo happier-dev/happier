@@ -1,8 +1,8 @@
 import { z } from 'zod/v4';
 import { computeSha256HexDigest, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreatedResult, type PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
+import { isPluginActionApprovalRequestCreated, REGISTRY_ITEMS_READ_ACTION_ID_V1, type ActionApprovalRequestCreatedResult, type PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, RegistryItemPointerV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { BrowserContextItemV1Schema, BrowserContextRouteFailureV1Schema } from '@happier-dev/plugin-sdk/browser';
 import type { BrowserEventV1 } from '@happier-dev/plugin-sdk/browser';
 import { SessionImageReadReferenceV1Schema, type SessionImageReadReferenceV1 } from '@happier-dev/plugin-sdk/sessions';
@@ -35,7 +35,7 @@ const repoExtractInput = z.strictObject({
 });
 const extractInput = z.union([
     repoExtractInput,
-    z.strictObject({ ...sessionOperand, kind: z.literal('registry'), sourceId: designId, itemId: z.string(), version: z.string().regex(/^[a-f0-9]{40}$/i) }),
+    z.strictObject({ ...sessionOperand, kind: z.literal('registry'), ...RegistryItemPointerV1Schema.shape }),
     z.strictObject({ ...sessionOperand, kind: z.literal('website'), url: z.url(), browserSessionId: z.optional(designId), viewId: designId }),
     z.strictObject({ ...sessionOperand, kind: z.literal('window'), machineId: designId, displayId: designId, pid: z.number().int().positive(),
         windowId: z.union([z.number().int().positive(), designId]) }),
@@ -166,15 +166,10 @@ async function extract(input: z.infer<typeof extractInput>, context: PluginInvoc
                 target: { kind: 'externalUrl', targetId: viewId, url: url.href }, retireOnAbort: true,
             }, captureOptions));
             if (opened.status !== 'dispatched') {
-                if ('error' in opened) unavailable(opened.error.code, 'Managed Browser could not open the website.');
+                if ('error' in opened) unavailable(opened.error.code, opened.error.message);
                 unavailable('design_website_loading', 'Wait for Managed Browser provisioning to finish, then retry.');
             }
-            let navigation = readReadyNavigation(opened.events, browserSessionId, viewId);
-            if (!navigation) {
-                const listed = completed(await context.services.actions.execute('browser.view.list', { browserSessionId }, captureOptions));
-                const view = listed.views.find(entry => entry.viewId === viewId);
-                navigation = readReadyNavigation(view?.events ?? [], browserSessionId, viewId);
-            }
+            const navigation = readReadyNavigation(opened.events, browserSessionId, viewId);
             if (!navigation) unavailable('design_website_loading', 'Wait for the Browser to finish opening the website, then retry.');
             const response = completed(await context.services.actions.execute('browser.context.captureScreenshot', {
                 browserSessionId, viewId, navigationGeneration: navigation.generation, includeDesignStyles: true,
@@ -191,7 +186,9 @@ async function extract(input: z.infer<typeof extractInput>, context: PluginInvoc
             lifetime.abort();
         }
     }
-    return readRegistryDesignEvidence(request => context.services.actions.execute('registries.items.read', request, options), input);
+    const { sourceId, itemId, version } = input;
+    return readRegistryDesignEvidence(request => context.services.actions.execute(REGISTRY_ITEMS_READ_ACTION_ID_V1, request, options),
+        { sourceId, itemId, version });
 }
 
 export const designSourceActions = {

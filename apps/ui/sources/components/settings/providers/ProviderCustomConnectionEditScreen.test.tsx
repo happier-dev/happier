@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
+import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import {
     DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
@@ -8,7 +10,8 @@ import {
     ProviderConnectionsCatalogV1Schema,
     ProviderConnectionsRowMutationV1Schema,
 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
-import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
+import { createProviderSettingsAccountHarness, installProviderConnectionsCatalogHttpBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
@@ -88,6 +91,54 @@ describe('ProviderCustomConnectionEditScreen', () => {
                 endpointTemplates: [{ baseUrl: 'https://corrected.example.test/v1' }] } },
         }));
         expect(catalog.manualModelsByConnectionId[ProviderConnectionIdSchema.parse('pc_account')]).toMatchObject([{ id: 'kept-model' }]);
+        expect(machineRpcWithServerScope).not.toHaveBeenCalled();
+    });
+
+    it('shows recovery after saving a local endpoint for the selected offline computer', async () => {
+        const connectionId = ProviderConnectionIdSchema.parse('pc_account');
+        let catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connections: [{ v: 1, id: connectionId, source: { kind: 'custom', template: customTemplate() },
+                role: 'named', displayName: 'Account source', displayNameMode: 'custom',
+                revision: 3, createdAt: 1, updatedAt: 1 }],
+        });
+        const enable = createAccountProviderActionExecuteV1({
+            assertCurrent() {}, now: () => 10, readDefinitions: async () => [],
+            readCatalog: async () => ({ status: 'ready', revision: 1, catalog }),
+            writeCatalog: async (input) => { catalog = input.catalog; return { status: 'updated' }; },
+        });
+        expect(await enable(parseProviderActionRequestV1('providers.connections.enabled.set', {
+            action: 'setEnabled', connectionId, scope: 'account', enabled: true,
+        }), {})).toMatchObject({ ok: true });
+
+        const machine = createAnsweredMachineFixture({ id: 'offline-computer', kind: 'persistent', active: false, activeAt: 0 });
+        const { serverId } = await account.restore({
+            catalog, machines: [machine], serverIdentityId: 'srv_provider_settings', waivedActions: [],
+        });
+        await account.selectMachine(serverId, machine.id);
+        const stored = installProviderConnectionsCatalogHttpBoundary({ home: account.home, serverId, catalog });
+        const [{ ProviderCustomConnectionEditScreen }, { FieldTextInput }, { useProviderActionClient }] = await Promise.all([
+            import('@/components/settings/providers/ProviderConnectionAuthoringScreen'),
+            import('@/components/ui/forms/FieldTextInput'),
+            import('@/providers/actions/useProviderActionClient'),
+        ]);
+        const screen = await renderScreen(<ProviderCustomConnectionEditScreen connectionId={connectionId} />);
+        const baseUrl = () => screen.findAllByType(FieldTextInput)
+            .find(field => field.props.testID === 'settings-provider-authoring-base-url');
+        await waitForHomeGovernance(() => expect(baseUrl()?.props.value).toBe('https://models.example.test/v1'));
+        await act(async () => { baseUrl()?.props.onChangeText('http://127.0.0.1:1234/v1'); });
+        const actions = await renderHook(() => useProviderActionClient(serverId));
+        await waitForHomeGovernance(() => expect(actions.getCurrent().ready).toBe(true));
+        const save = screen.findAllByTestId('settings-provider-authoring-save')
+            .find(node => typeof node.props.onPress === 'function');
+        expect(save).toBeDefined();
+        await act(async () => { await save?.props.onPress?.(); });
+        await waitForHomeGovernance(() => expect(stored.catalog.connections[0]).toMatchObject({
+            source: { template: { endpointTemplates: [{ baseUrl: 'http://127.0.0.1:1234/v1' }] } },
+        }));
+        expect(screen.getTextContent()).toContain('settingsProviders.authoring.endpointSaved');
+        expect(screen.findByTestId('provider-error:provider_machine_unavailable')).not.toBeNull();
+        expect(stored.writes).toBe(1);
+        expect(stored.catalog.machineGrants).toEqual([]);
         expect(machineRpcWithServerScope).not.toHaveBeenCalled();
     });
 });

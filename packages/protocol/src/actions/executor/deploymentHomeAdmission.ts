@@ -10,7 +10,7 @@ export function normalizeAdmittedHomeServerIdV1(serverId: string, context: Pick<
 
 /** Runs at target admission, before preparation, review, digests and signing. */
 export function admitDeploymentHomeInputV1(input: unknown, context: ActionExecutorContext,
-  resolveScopeId: ActionExecutorDeps['resolveServerProfileScopeId']): Readonly<{ input: unknown }> | ActionExecuteFailure {
+  resolveScopeId: ActionExecutorDeps['resolveServerProfileScopeId'], workspaceField = 'workspace'): Readonly<{ input: unknown }> | ActionExecuteFailure {
   if (!isRecord(input) || !context.serverId)
     return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
   const localProfileId = context.serverId.trim();
@@ -25,9 +25,10 @@ export function admitDeploymentHomeInputV1(input: unknown, context: ActionExecut
   if ('serverId' in input && !belongs(input.serverId)) return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
   const result: Record<string, unknown> = { ...input, ...('serverId' in input ? { serverId: serverIdentityId } : {}) };
   // Normalize declared workspace addresses, never arbitrary user configuration.
-  if (isRecord(result.workspace) && 'serverId' in result.workspace) {
-    if (!belongs(result.workspace.serverId)) return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
-    result.workspace = { ...result.workspace, serverId: serverIdentityId };
+  const workspace = result[workspaceField];
+  if (isRecord(workspace) && 'serverId' in workspace) {
+    if (!belongs(workspace.serverId)) return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
+    result[workspaceField] = { ...workspace, serverId: serverIdentityId };
   }
   if (isRecord(result.destination) && isRecord(result.destination.workspace)) {
     if (!belongs(result.destination.workspace.serverId)) return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };

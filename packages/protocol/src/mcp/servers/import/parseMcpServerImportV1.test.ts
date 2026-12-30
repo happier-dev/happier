@@ -6,7 +6,7 @@ import { McpServerCatalogEntryV1Schema } from '../settingsV1.js';
 describe('parseMcpServerImportV1', () => {
     it.each(['stdio', 'http', 'sse'] as const)('round trips a names-only %s install link without credentials or value references', transport => {
         const server = McpServerCatalogEntryV1Schema.parse({ id: 'one', name: 'one', title: '日本語 tools', transport,
-            ...(transport === 'stdio' ? { stdio: { command: 'tool', args: ['日本語'], cwd: { t: 'path', path: '/private/folder' } } }
+            ...(transport === 'stdio' ? { stdio: { command: 'tool', args: ['日本語'] } }
                 : { remote: { url: 'https://mcp.example.test/events', headers: {
                     Authorization: { t: 'template', template: 'Bearer {token}', vars: { token: { t: 'literal', v: 'private-header-token' } } },
                     'X-Tenant': { t: 'literal', v: 'private-tenant' },

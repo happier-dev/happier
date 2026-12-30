@@ -7,7 +7,7 @@ import { buildOpenCodeV2FormAnswer, projectOpenCodeV2Form } from './openCodeV2Fo
  * are opaque strings: whitespace and empty are valid and must survive verbatim. `when.key`
  * references an earlier field, so conditional evaluation follows declaration order even when a
  * hidden default depends on an earlier visible answer. `custom: true` alongside options is the
- * released freeform escape hatch and maps onto AskUserQuestion `freeform`, not a dropped field.
+ * released freeform escape hatch and maps onto the host question's `allowCustom`.
  */
 describe('openCodeV2Forms released contract', () => {
   it('preserves exact whitespace option values instead of treating them as unanswered', () => {
@@ -80,7 +80,7 @@ describe('openCodeV2Forms released contract', () => {
     expect(projection).not.toBeNull();
     expect(projection!.unrepresentable).toEqual([]);
     const question = projection!.request.questions[0] as Record<string, unknown>;
-    expect(question.freeform).toEqual({});
+    expect(question.allowCustom).toBe(true);
     const answer = buildOpenCodeV2FormAnswer(projection!.bindings, [['typed-beyond-options']], projection!.hiddenBindings);
     expect(answer).toEqual({ k: 'typed-beyond-options' });
   });

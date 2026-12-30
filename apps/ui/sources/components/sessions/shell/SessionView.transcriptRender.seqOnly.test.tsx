@@ -22,7 +22,6 @@ import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarne
 import type { Socket } from 'socket.io-client';
 import type { StorageState } from '@/sync/store/types';
 import { shallow } from 'zustand/vanilla/shallow';
-import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import { clearSessionSurfaceVisibilityForServerScopeReset } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
@@ -119,7 +118,6 @@ let transcriptIdsLoadedState = true;
 let transcriptLoadIssueState: any = null;
 let concurrentSessionListCacheByServerIdState: Record<string, any> = {};
 const fixtureSettings = {
-    ...settingsDefaults,
     experiments: true,
     sessionMessageSendMode: 'agent_queue' as const,
     sessionBusySteerSendPolicy: 'steer_immediately' as const,
@@ -435,9 +433,6 @@ vi.mock('@/sync/domains/artifacts/approvalArtifacts', async (importOriginal) => 
         return actual.listOpenApprovalArtifactsForSession(...args);
     } };
 });
-vi.mock('@/sync/domains/permissions/permissionModeApply', () => ({
-    applyPermissionModeSelection: async () => {},
-}));
 vi.mock('@/sync/domains/session/control/localControlSwitch', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/sync/domains/session/control/localControlSwitch')>();
     return { ...actual, shouldRenderChatTimelineForSession: (args: Parameters<typeof actual.shouldRenderChatTimelineForSession>[0]) => {
@@ -571,7 +566,7 @@ async function renderScreen(...args: Parameters<typeof renderCanonicalScreen>) {
 }
 
 function applyFixturePreferences() {
-    shellStorage.setState({ settings: fixtureSettings });
+    shellStorage.getState().applySettingsLocal(fixtureSettings);
     shellStorage.getState().applyLocalSettings({ uiMultiPanePanelsEnabled: false }, { persist: false });
 }
 
@@ -919,6 +914,27 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
         await settled.unmount();
     });
 
+    it.each([
+        { holds: 'only the note that its Goal was set', said: false },
+        { holds: 'something said as well', said: true },
+    ])('shows an empty chat as empty while it holds only a Goal note (it holds $holds)', async ({ said }) => {
+        const messages = [
+            { id: 'goal-note', kind: 'agent-event', role: 'agent', createdAt: 1, event: { type: 'goal-changed' } },
+            ...(said ? [{ id: 'said', kind: 'user-text', role: 'user', createdAt: 2, text: 'Hello' }] : []),
+        ];
+        sessionState.seq = messages.length;
+        committedMessagesState = messages;
+        committedMessagesLoadedState = true;
+        transcriptIdsState = messages.map((message) => message.id);
+        transcriptIdsLoadedState = true;
+        pendingLoadedState = true;
+
+        const screen = await renderSessionView();
+        expect(screen.findAllByType('EmptyMessages')).toHaveLength(said ? 0 : 1);
+        expect(screen.findAllByType('ChatList')).toHaveLength(said ? 1 : 0);
+        await screen.unmount();
+    });
+
     it('settles a seq-only transcript read failure on the retry banner instead of a second spinner', async () => {
         committedMessagesLoadedState = false;
         transcriptIdsLoadedState = false;
@@ -945,6 +961,35 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
         expect(ancestor?.props?.testID).toBe('session-notice-seat');
 
         await screen.unmount();
+    });
+
+    it.each([
+        [{ status: 'unavailable', code: 'provider_endpoint_auth_required' }, 'session.agentAuthRequired.message'],
+        [{ status: 'unavailable', code: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE }, 'externalSessions.cloudTranscriptDisconnected'],
+        [{ status: 'unsupported', code: 'cloud_transcript_unsupported' }, 'externalSessions.cloudTranscriptUnsupported'],
+    ] as const)('shows the specific Cloud refresh refusal over committed rows (%j)', async (observation, body) => {
+        sessionState = { ...sessionState, serverId: 'srv_transcript_primary', seq: 1 };
+        committedMessagesState = [{
+            id: 'm-retained', kind: 'agent-text', role: 'agent', createdAt: 1, text: 'Retained answer', content: [],
+        }];
+        transcriptIdsState = ['m-retained'];
+        routerPathnameState.current = '/session/s1';
+
+        const screen = await renderSessionView({ routeServerId: 'srv_transcript_primary' });
+        try {
+            await act(async () => shellStorage.getState().setSessionCloudTranscriptObservation('s1', observation));
+            const { WarningActionBanner } = await import('./view/WarningActionBanner');
+            const banner = screen.tree.root.findAllByType(WarningActionBanner)
+                .find(candidate => candidate.props.testID === 'session.externalTranscript.loadIssue');
+
+            expect(screen.findAllByType('ChatList')).toHaveLength(1);
+            expect(banner?.props.title).toBe('externalSessions.transcriptRetainedRefreshFailedTitle');
+            expect(banner?.props.body).toBe(body);
+            expect(banner?.props.actionLabel).toBe('common.refresh');
+        } finally {
+            await act(async () => shellStorage.getState().setSessionCloudTranscriptObservation('s1', null));
+            await screen.unmount();
+        }
     });
 
     it('does not call a pending-only failed transcript a retained transcript', async () => {
@@ -1802,7 +1847,11 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
         await flushHookEffects({ cycles: 5, turns: 5 });
 
         expect(chatListRenderSpy).not.toHaveBeenCalled();
-        expect(fetchPendingMessagesSpy).toHaveBeenCalledWith('s1', undefined, undefined, { reason: 'session_open' });
+        expect(fetchPendingMessagesSpy).toHaveBeenCalledWith('s1', undefined, undefined, {
+            reason: 'session_open', accountLifetime: expect.objectContaining({ scope: expect.objectContaining({
+                serverId: runtime.accountScope?.serverId,
+            }) }),
+        });
 
         await screen.unmount();
     });

@@ -72,26 +72,6 @@ const REFRESH_IF_SOCKET_ID_SCRIPT = [
     "return 1",
 ].join(" ");
 
-const REFRESH_BATCH_IF_SOCKET_ID_SCRIPT = [
-    "local count = #KEYS",
-    "local now = ARGV[1]",
-    "local instanceId = ARGV[2]",
-    "local ttl = ARGV[3]",
-    "local results = {}",
-    "for i = 1, count do",
-    "  local key = KEYS[i]",
-    "  local socketId = ARGV[3 + i]",
-    "  if redis.call('HGET', key, 'socketId') ~= socketId then",
-    "    results[i] = 0",
-    "  else",
-    "    redis.call('HSET', key, 'updatedAt', now, 'instanceId', instanceId)",
-    "    redis.call('EXPIRE', key, ttl)",
-    "    results[i] = 1",
-    "  end",
-    "end",
-    "return results",
-].join(" ");
-
 type MachineSocketOwnershipRedisPipeline = Readonly<{
     eval(...args: unknown[]): unknown;
     exec: () => Promise<Array<[Error | null, unknown]> | null>;
@@ -159,7 +139,7 @@ function resolveMachineSocketOwnerTtlSeconds(config: MachineSocketOwnershipRegis
 export function createMachineSocketOwnershipRegistry(params: Readonly<{
     io: Server;
     config: MachineSocketOwnershipRegistryConfig;
-    redis?: Pick<Redis, 'eval' | 'hmget'> & Partial<Readonly<{ pipeline: () => MachineSocketOwnershipRedisPipeline }>>;
+    redis?: Pick<Redis, 'eval' | 'hmget'> & Readonly<{ pipeline: () => MachineSocketOwnershipRedisPipeline }>;
 }>) {
     const localOwners = new Map<string, MachineSocketOwnerSnapshot>();
     const refreshEntries = new Map<string, { socketId: string; nextRefreshAtMs: number }>();
@@ -366,68 +346,42 @@ export function createMachineSocketOwnershipRegistry(params: Readonly<{
             return;
         }
 
-        const createPipeline = typeof redis.pipeline === "function" ? () => redis.pipeline!() : null;
         for (let offset = 0; offset < due.length; offset += REFRESH_PIPELINE_BATCH_SIZE) {
             const chunk = due.slice(offset, offset + REFRESH_PIPELINE_BATCH_SIZE);
-            if (createPipeline) {
-                const pipeline = createPipeline();
-                for (const entry of chunk) {
-                    pipeline.eval(
-                        REFRESH_IF_SOCKET_ID_SCRIPT,
-                        1,
-                        entry.key,
-                        entry.socketId,
-                        nowStr,
-                        instanceId,
-                        ttlStr,
-                    );
-                }
-                void pipeline.exec()
-                    .then((results) => {
-                        for (let i = 0; i < chunk.length; i += 1) {
-                            const entry = chunk[i]!;
-                            const tuple = results?.[i];
-                            if (!tuple) {
-                                handleRefreshFailure(redis, entry.key, entry.socketId, new Error("redis_pipeline_empty"));
-                                continue;
-                            }
-                            const [err, refreshed] = tuple;
-                            if (err) {
-                                handleRefreshFailure(redis, entry.key, entry.socketId, err);
-                            } else {
-                                handleRefreshResult(entry.key, entry.socketId, refreshed);
-                            }
-                        }
-                    })
-                    .catch((error: unknown) => {
-                        for (const entry of chunk) {
-                            handleRefreshFailure(redis, entry.key, entry.socketId, error);
-                        }
-                    });
-            } else {
-                void redis
-                    .eval(
-                        REFRESH_BATCH_IF_SOCKET_ID_SCRIPT,
-                        chunk.length,
-                        ...chunk.map((entry) => entry.key),
-                        nowStr,
-                        instanceId,
-                        ttlStr,
-                        ...chunk.map((entry) => entry.socketId),
-                    )
-                    .then((results) => {
-                        const list = Array.isArray(results) ? results : [];
-                        for (let i = 0; i < chunk.length; i += 1) {
-                            const entry = chunk[i]!;
-                            handleRefreshResult(entry.key, entry.socketId, list[i]);
-                        }
-                    })
-                    .catch((error: unknown) => {
-                        for (const entry of chunk) {
-                            handleRefreshFailure(redis, entry.key, entry.socketId, error);
-                        }
-                    });
+            const pipeline = redis.pipeline();
+            for (const entry of chunk) {
+                pipeline.eval(
+                    REFRESH_IF_SOCKET_ID_SCRIPT,
+                    1,
+                    entry.key,
+                    entry.socketId,
+                    nowStr,
+                    instanceId,
+                    ttlStr,
+                );
             }
+            void pipeline.exec()
+                .then((results) => {
+                    for (let i = 0; i < chunk.length; i += 1) {
+                        const entry = chunk[i]!;
+                        const tuple = results?.[i];
+                        if (!tuple) {
+                            handleRefreshFailure(redis, entry.key, entry.socketId, new Error("redis_pipeline_empty"));
+                            continue;
+                        }
+                        const [err, refreshed] = tuple;
+                        if (err) {
+                            handleRefreshFailure(redis, entry.key, entry.socketId, err);
+                        } else {
+                            handleRefreshResult(entry.key, entry.socketId, refreshed);
+                        }
+                    }
+                })
+                .catch((error: unknown) => {
+                    for (const entry of chunk) {
+                        handleRefreshFailure(redis, entry.key, entry.socketId, error);
+                    }
+                });
         }
     }
 

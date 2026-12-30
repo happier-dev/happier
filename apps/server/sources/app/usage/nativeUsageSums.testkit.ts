@@ -5,6 +5,8 @@ import { createUsageEventRetentionRule } from '@/app/retention/rules/usageEventR
 import { UsageAnalyticsQueryRequestSchema, UsageEventIngestRequestSchema, type UsageAnalyticsQueryRequest } from '@happier-dev/protocol';
 import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { db } from '@/storage/db';
+import { settleUsageCount } from './counted/usageCount';
+import { ingestNativeUsageEvents, ingestUsageEvent } from './ingestUsageEvent';
 import { readNativeUsageImportCoverage } from './query/readNativeUsageImportCoverage';
 import { startUsageAnalyticsBatch } from './query/queryUsageAnalyticsBatch';
 import { queryUsageAnalytics } from './usageQueryService';
@@ -105,6 +107,7 @@ async function reportFromSession(accountId: string, sessionId: string, { subject
 const readRows = (accountId: string) => db.usageEvent.findMany({ where: { accountId }, orderBy: { id: 'asc' } });
 
 async function readPage(accountId: string, request: Partial<UsageAnalyticsQueryRequest> = {}) {
+    await settleUsageCount(accountId);
     const { contributions: _contributions, generatedAtMs: _generatedAtMs, ...page } = await queryUsageAnalytics(accountId,
         UsageAnalyticsQueryRequestSchema.parse({ breakdowns: ['model', 'project', 'agent', 'source'], includeInsights: true, includeActivity: true,
             includeLeaders: true, includeModelTimeline: true, activityResolution: 'both', ...request })) as
@@ -211,6 +214,52 @@ export function registerNativeUsageSumTests(): void {
             await expectSamePages(owner, [reply('a', 1, 10), reply('b', 16, 30)]);
         });
 
+        it.each([
+            ['single', false],
+            ['batch', false],
+            ['batch', true],
+        ] as const)('keeps a corrected reply after an older capture through %s ingest (several replies: %s)', async (entry, severalReplies) => {
+            const { accountId, machineId } = owner;
+            const observation = observe(machineId, 'claude',
+                { conversation: 'corrected', key: 'newest', at: START + 2 * MINUTE, total: 200 });
+            const { asOfMs: _asOfMs, ...accounting } = observation.accounting!;
+            const reply = (total: number, asOfMs?: number): NativeEvent => ({ ...observation,
+                tokens: { ...observation.tokens, input: total - 2, total },
+                accounting: { ...accounting, ...(asOfMs === undefined ? {} : { asOfMs }) } });
+            const ingest = async (event: NativeEvent) => {
+                if (entry === 'single') {
+                    expect(await ingestUsageEvent(accountId, event)).toMatchObject({ status: 200, body: { success: true } });
+                } else {
+                    expect(await ingestNativeUsageEvents(accountId, [event], () => false)).toEqual({ acknowledgedCount: 1 });
+                }
+            };
+            const expectTotals = async (total: number, eventCount: number) => {
+                expect(await readRows(accountId)).toMatchObject([{ totalTokens: total }]);
+                expect((await readPage(accountId)).totals).toMatchObject({ eventCount, tokens: { total } });
+            };
+
+            const original = reply(200, START + 7 * MINUTE);
+            await ingest(original);
+            await expectTotals(200, 1);
+            await ingest(reply(500, START + 9 * MINUTE));
+            await expectTotals(500, 1);
+
+            if (severalReplies) {
+                // Ingesting an older reply later can change the sum's capture metadata.
+                const earlier = observe(machineId, 'claude',
+                    { conversation: 'corrected', key: 'earlier', at: START + MINUTE, total: 100 });
+                await ingest({ ...earlier, accounting: { ...earlier.accounting!, asOfMs: START + 5 * MINUTE } });
+                await expectTotals(600, 2);
+            }
+
+            await ingest(original);
+            await expectTotals(severalReplies ? 600 : 500, severalReplies ? 2 : 1);
+
+            // A producer can still correct amounts without reporting a capture frontier.
+            await ingest(reply(550));
+            await expectTotals(severalReplies ? 650 : 550, severalReplies ? 2 : 1);
+        });
+
         // The Runner reports some replies, then the conversation goes on outside Happier for hours. Its later running totals include them.
         it.each([
             ['claude', 'the old part is read before its Runner reports', [24, 60]],
@@ -295,6 +344,7 @@ export function registerNativeUsageSumTests(): void {
             expect(await readRows(accountId)).toHaveLength(3);
             // Two people share one running read, another reads by itself.
             const query = UsageAnalyticsQueryRequestSchema.parse({ granularity: 'day' });
+            await settleUsageCount(accountId);
             const start = () => startUsageAnalyticsBatch(accountId, { queries: [query], includeContributions: false }, [query], () => false).result;
             const answers = await Promise.all([start(), start()]);
             for (const { results } of answers) expect(results).toMatchObject([{ value: { totals: { eventCount: 2, tokens: { total: 200 } } } }]);

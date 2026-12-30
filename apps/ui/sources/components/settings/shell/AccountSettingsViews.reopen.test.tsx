@@ -2,6 +2,8 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { loadPendingAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
+import { storage } from '@/sync/domains/state/storage';
 import { renderHook, renderSettingsView, standardCleanup } from '@/dev/testkit';
 import { createAccountSettingsHttpBoundary } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import type { HomeDomainAnswer } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -21,6 +23,7 @@ await loadSyncSingletonForTests();
 await import('@/sync/ops/actions/defaultActionExecutor');
 const { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } =
     await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+const { useSessionListViewOptionWriter } = await import('@/components/sessions/shell/useSessionListViewOptionWriter');
 const { SubAgentSettingsView } = await import('../subAgent/SubAgentSettingsView');
 const { CoordinationSettingsView } = await import('../coordination/CoordinationSettingsView');
 const { Switch } = await import('@/components/ui/forms/Switch');
@@ -45,7 +48,9 @@ async function installSettingsBoundary(settings: Record<string, unknown>) {
     const http = createAccountSettingsHttpBoundary({ serverUrl, initialAccounts: [{
         accountId: 'account-a', snapshot: { version: 1, content: { t: 'plain', v: settings } },
     }] });
+    let offline = false;
     const answer: HomeDomainAnswer = { select: async (_input, request) => {
+        if (offline && request.init?.method?.toUpperCase() === 'POST') return { status: 503, body: {} };
         const response = http.handle(request.url, request.init);
         if (!response) throw new Error('Missing Account Settings HTTP response');
         return { status: response.status, body: await response.json() };
@@ -54,6 +59,7 @@ async function installSettingsBoundary(settings: Record<string, unknown>) {
     await restore();
     return {
         restore,
+        setOffline(value: boolean) { offline = value; },
         async expectPersisted(delta: Record<string, unknown>) {
             const token = account.home.findByServerUrl(serverUrl)?.token;
             if (!token) throw new Error('Expected the mounted Account to be signed in');
@@ -122,4 +128,30 @@ it('restores independent Coordination defaults after changing a mounted switch',
     expect(findSwitch(reopened, projectRule).props.value).toBe(false);
     expect(findSwitch(reopened, homeRule).props.value).toBe(true);
     expect(findSwitch(reopened, answersWorkerQuestions).props.value).toBe(true);
+});
+
+
+it('retains a waiting list layout across reopening and sends the newer choice on reconnect', async () => {
+    const home = await installSettingsBoundary({ sessionListLayoutV1: 'projects' });
+    const mount = () => renderHook(useSessionListViewOptionWriter);
+    const first = await mount();
+    const scope = storage.getState().settingsScope;
+    expect(scope).toMatchObject({ serverId: account.serverId, accountId: 'account-a' });
+    home.setOffline(true);
+    await act(async () => { await first.getCurrent()('layout:recent_activity'); });
+    expect(loadPendingAccountSettings(scope!)).toMatchObject({ sessionListLayoutV1: 'recent_activity' });
+
+    standardCleanup();
+    await home.restore();
+    const reopened = await mount();
+    expect(storage.getState().settings.sessionListLayoutV1).toBe('recent_activity');
+    await act(async () => { await reopened.getCurrent()('layout:projects'); });
+    expect(loadPendingAccountSettings(scope!)).toMatchObject({ sessionListLayoutV1: 'projects' });
+
+    standardCleanup();
+    home.setOffline(false);
+    await home.restore();
+    await home.expectPersisted({ sessionListLayoutV1: 'projects' });
+    await vi.waitFor(() => expect(loadPendingAccountSettings(scope!)).not.toHaveProperty('sessionListLayoutV1'));
+    expect(storage.getState().settings.sessionListLayoutV1).toBe('projects');
 });

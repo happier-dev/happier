@@ -1,3 +1,4 @@
+import '@/testkit/async/mockNodeTimers';
 import { describe, expect, it, vi } from 'vitest';
 import {
     CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES,
@@ -5,7 +6,7 @@ import {
 } from '@happier-dev/protocol';
 
 import { logger } from '@/ui/logger';
-import type { RuntimeAuthRecoveryScheduleResult } from './connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
+import { RuntimeAuthRecoveryScheduler, type RuntimeAuthRecoveryScheduleResult } from './connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
 import { createDaemonControlApp } from './controlServer';
 import { authorizeConnectedServiceRuntimeAuthFailureSource } from './connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from './connectedServices/connectedServiceChildEnvironment';
@@ -1103,19 +1104,94 @@ describe('createDaemonControlApp connected-service runtime auth handling', () =>
         }
     });
 
+    it.each([
+        ['generation application', {
+            status: 'switch_attempted' as const,
+            result: { status: 'generation_apply_failed' as const, errorCode: 'credential_revision_missing' },
+        }],
+        ['credential refresh', {
+            status: 'recovery_handler_failed' as const,
+            errorCode: CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialRefreshUnavailable,
+            uxDiagnostic: {
+                code: CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialRefreshUnavailable,
+                retryable: true,
+            },
+        }],
+    ] as const)('arms and retries the same report after a temporary %s failure', async (_label, result) => {
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        vi.setSystemTime(1_000);
+        const recover = vi.fn(async () => result);
+        const runtimeAuthRecoveryScheduler = new RuntimeAuthRecoveryScheduler({
+            nowMs: Date.now, baseBackoffMs: 100, maxBackoffMs: 1_000, jitterMs: () => 0, recover,
+        });
+        const handleConnectedServiceRuntimeAuthFailure = vi.fn(async () => result) as NonNullable<
+            Parameters<typeof createDaemonControlApp>[0]['handleConnectedServiceRuntimeAuthFailure']>;
+        const app = createDaemonControlApp({
+            getChildren: () => [],
+            machineId: 'machine',
+            stopSession: async () => ({ status: 'not_found' as const }),
+            spawnSession: async () => ({
+                type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused',
+            }),
+            requestShutdown: () => {},
+            onHappySessionWebhook: () => {},
+            controlToken: 'token',
+            handleConnectedServiceRuntimeAuthFailure,
+            runtimeAuthRecoveryScheduler,
+        });
+
+        try {
+            const reportId = 'runtime-auth-report:temporary-credential-failure';
+            const sessionId = 'sess_credential_failure';
+            const attemptId = 'runtime-auth-attempt:temporary-credential-failure';
+            const response = await app.inject({
+                method: 'POST',
+                url: '/connected-service-runtime-auth/failure',
+                headers: { 'x-happier-daemon-token': 'token' },
+                payload: {
+                    reportId, sessionId,
+                    classification: {
+                        kind: 'auth_expired', serviceId: 'openai-codex', profileId: 'primary',
+                        groupId: null, resetsAtMs: null, planType: null, rateLimits: null,
+                        source: 'structured_provider_error',
+                    },
+                },
+            });
+
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({
+                ok: true, recoveryReceipt: { reportId, attemptId },
+                result: { status: 'recovery_retry_scheduled', recovery: { nextRetryAtMs: 1_100 }, originalResult: result },
+            });
+            expect(runtimeAuthRecoveryScheduler.readForSession(sessionId)).toMatchObject([
+                { attemptId, nextRetryAtMs: 1_100 },
+            ]);
+            await vi.advanceTimersByTimeAsync(99);
+            expect(recover).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(1);
+            expect(recover).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                sessionId, recoveryInvocationSource: 'scheduler_retry',
+            }));
+            expect(runtimeAuthRecoveryScheduler.readForSession(sessionId)).toMatchObject([
+                { attemptId, status: 'waiting', nextRetryAtMs: 1_300 },
+            ]);
+        } finally {
+            runtimeAuthRecoveryScheduler.dispose();
+            vi.useRealTimers();
+            await app.close();
+        }
+    });
+
     it('schedules apply-time hot-apply retry and keeps local success awaiting provider outcome', async () => {
         const runtimeAuthRecoveryScheduler = {
             beginClassifiedFailure: vi.fn(async () => createScheduledRuntimeAuthRecoveryResult({
                 attemptId: 'runtime-auth-attempt:hot-apply',
             })),
             enqueueHandlerFailure: vi.fn(),
-            enqueueApplyFailure: vi.fn(async () => ({
-                status: 'scheduled' as const,
-                retryable: true as const,
+            enqueueApplyFailure: vi.fn<RuntimeAuthRecoveryScheduler['enqueueApplyFailure']>(async () => null).mockResolvedValueOnce({
+                ...createScheduledRuntimeAuthRecoveryResult(),
                 nextRetryAtMs: 2_500,
-                attemptCount: 0,
-                maxAttempts: 3,
-            })),
+            }),
             read: vi.fn(),
             readForSession: vi.fn(() => []),
             hydrate: vi.fn(() => []),
@@ -1348,7 +1424,7 @@ describe('createDaemonControlApp connected-service runtime auth handling', () =>
                 },
             });
             expect(warnSpy).toHaveBeenCalledWith(
-                '[CONTROL SERVER] Connected-service runtime auth recovery scheduling failed after apply failure',
+                '[CONTROL SERVER] Connected-service runtime auth recovery result retry scheduling failed',
                 expect.objectContaining({ sessionId: 'sess_1' }),
             );
             expect(runtimeAuthRecoveryScheduler.enqueueHandlerFailure).not.toHaveBeenCalled();

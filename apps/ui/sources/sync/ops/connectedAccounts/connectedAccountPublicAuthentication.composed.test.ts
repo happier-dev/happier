@@ -201,6 +201,7 @@ const manualProviderFixtures = {
 } as const;
 
 type ManualProvider = keyof typeof manualProviderFixtures;
+
 const manualProviders = Object.keys(manualProviderFixtures) as ManualProvider[];
 
 async function prepareManualProviderInventory(provider: ManualProvider) {
@@ -1059,6 +1060,27 @@ it.each([
             purposesReadable = false;
             await expect(readChoice()).rejects.toMatchObject({ code: 'plugin_connected_account_settings_unavailable', retryable: true });
         } finally { defaultAccount = selected; purposesReadable = true; }
+        const { readTriageSourceAccountListingV1 } = await import('../../../../../../packages/triage-sources/src/runtime');
+        const readSource = (signal?: AbortSignal) => readTriageSourceAccountListingV1({
+            connectedAccounts: capability.services.connectedAccounts, purpose: 'provision', signal,
+        });
+        try {
+            defaultAccount = { ...selected, accountId: 'removed' };
+            const beforeUnavailable = purposeCatalogReads;
+            expect.soft(await readSource()).toMatchObject({ kind: 'failed', reason: 'failed',
+                error: { code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'target_unavailable' } } });
+            expect.soft(purposeCatalogReads - beforeUnavailable).toBe(1);
+            defaultAccount = null;
+            const beforeUnselected = purposeCatalogReads;
+            expect.soft(await readSource()).toEqual({ kind: 'unbound' });
+            expect.soft(purposeCatalogReads - beforeUnselected).toBe(1);
+            purposesReadable = false;
+            expect.soft(await readSource()).toMatchObject({ kind: 'failed', reason: 'failed',
+                error: { code: 'plugin_connected_account_binding_unavailable' } });
+            const beforeCancellation = purposeCatalogReads;
+            expect.soft(await readSource(AbortSignal.abort())).toMatchObject({ kind: 'failed', reason: 'cancelled' });
+            expect.soft(purposeCatalogReads).toBe(beforeCancellation);
+        } finally { defaultAccount = selected; purposesReadable = true; }
         const { dispatchAppPageAction: dispatchPluginSurfaceAction } = await import('@/dev/testkit/harness/appPluginPage');
         const dispatch = (fail: boolean, list = false, account = selected, captured = true) => dispatchPluginSurfaceAction({ action: { pluginId: consumerPluginId, localId: 'inspect' },
             input: { account, fail, list }, clientAction: {}, pluginUiProjection: projection,
@@ -1101,21 +1123,46 @@ it.each([
 const manualProviderInventory = new Map(await Promise.all(manualProviders.map(async provider =>
     [provider, await prepareManualProviderInventory(provider)] as const)));
 
+const cloudAuthenticationHomes = ['https://api.happier.dev', 'https://api-alpha.happier.dev'].flatMap(url =>
+    [false, true].map(pinned => ({ url, pinned })));
+type CloudAuthenticationHome = (typeof cloudAuthenticationHomes)[number];
+
+async function installCloudAuthenticationPin(homeId: string, cloud: CloudAuthenticationHome) {
+    const appConfig = await import('@/sync/runtime/appConfig');
+    const config = appConfig.loadAppConfig();
+    const pin = cloud.pinned ? {
+        v: 1 as const, homeId, homeOrigin: cloud.url, brokerId: 'fixture-broker',
+        callbackUrl: 'https://broker.test/v1/broker/oauth/callback',
+        appCallbackUrl: 'https://app.test/oauth/connected-account/callback',
+        proofLifetimeMs: 55_000,
+        wrappingKey: { keyId: 'fixture-key', publicKey: encodeBase64(
+            (await (await import('@happier-dev/protocol/crypto/xWingDraft11'))
+                .createXWingDraft11Recipient(new Uint8Array(32).fill(42))).publicKey, 'base64url') },
+    } : undefined;
+    vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ ...config, happierCloudBrokerPin: pin });
+}
+
 async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConfiguration = false,
     provider: 'example' | 'vercel' | 'claude' | 'claude-oauth' | ManualProvider = 'example', discoverVercel = false,
-    remove?: 'unused' | 'unreadable-presets', browserAnthropic = false) {
+    remove?: 'unused' | 'unreadable-presets',
+    { browserAnthropic = false, cloud, typedBroker = false }: {
+        browserAnthropic?: boolean; cloud?: CloudAuthenticationHome; typedBroker?: boolean;
+    } = {}) {
     const actualProvider = provider in manualProviderFixtures ? manualProviderFixtures[provider as ManualProvider] : null;
     const probe = actualProvider && 'probe' in actualProvider ? actualProvider.probe : null;
     const storesOnConnection = actualProvider && 'custody' in actualProvider;
+    if (typedBroker) nativeHttpHost.available = true;
     if (provider === 'Anthropic') nativeHttpHost.available = !browserAnthropic;
     const isVercel = provider === 'vercel';
     const needsConfiguration = requireAccountConfiguration || discoverVercel;
     const isClaude = provider === 'claude' || provider === 'claude-oauth';
-    const modeId = actualProvider?.modeId ?? (isVercel ? 'token' : provider === 'claude-oauth' ? 'oauth' : isClaude ? 'setup-token' : 'manual');
-    const service = manualProviderInventory.get(provider as ManualProvider) ?? (isVercel ? inventories.vercel : isClaude ? inventories.claude
+    const hostedManual = otherProviderCases.find(item => item.provider === 'devto');
+    if (!hostedManual) throw new Error('Missing packaged manual mode');
+    const modeId = typedBroker ? hostedManual.defaultModeId : actualProvider?.modeId ?? (isVercel ? 'token' : provider === 'claude-oauth' ? 'oauth' : isClaude ? 'setup-token' : 'manual');
+    const service = typedBroker ? hostedManual.service : manualProviderInventory.get(provider as ManualProvider) ?? (isVercel ? inventories.vercel : isClaude ? inventories.claude
         : requireAccountConfiguration ? inventories.staging : inventories.public);
     const { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema,
-        QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountConfigurationPatchV4Schema } =
+        QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountConfigurationPatchV4Schema, QualifiedProviderAccountUsageWriteV4Schema } =
         await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4');
     const { SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretPromoteOutputV1Schema, SharedSavedSecretDeleteInputV1Schema,
         SHARED_SAVED_SECRET_ACTION_PATHS_V1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
@@ -1135,8 +1182,9 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
     const recoverySecret = new Uint8Array(32).fill(37);
     const credentials = { token: createAccountTokenForTests(accountId),
         ...(mode === 'e2ee' ? { secret: encodeBase64(recoverySecret, 'base64url') } : {}) };
-    const url = `https://${accountId}.test`;
+    const url = cloud?.url ?? `https://${accountId}.test`;
     const homeId = remove ? 'srv_public_auth_vercel_remove' : `srv_${accountId.replaceAll('-', '_')}`;
+    if (cloud) await installCloudAuthenticationPin(homeId, cloud);
     const { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusResponseV1Schema } =
         await import('@happier-dev/protocol/crypto/privateLabelRecipientCensusV1');
     const recipient = mode === 'e2ee'
@@ -1154,17 +1202,32 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
     const saved: { current: ReturnType<typeof QualifiedConnectedAccountCredentialSnapshotV4Schema.parse> | null;
         configuration: ReturnType<typeof QualifiedConnectedAccountConfigurationSnapshotV4Schema.parse> | null } =
         { current: null, configuration: null };
+    const { BrokerEntrySubmissionV1Schema, BrokerJobV1Schema, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1,
+        computeBrokerEntryDigestV1, createBrokerEntrySealContextV1, createBrokerEntrySigningInputV1,
+        createBrokerPressSigningInputV1, readBrokerEntryHeaderV1, verifyBrokerOwnerSignatureV1 } =
+        await import('@happier-dev/protocol/broker/brokerJobV1');
+    const { decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+    const { openXWingBoxV1WithPortableKem } = await import('@happier-dev/protocol/crypto/xWingBoxV1');
+    const brokerRecipient = typedBroker ? await (await import('@happier-dev/protocol/crypto/xWingDraft11'))
+        .createXWingDraft11Recipient(new Uint8Array(32).fill(42)) : null;
+    const enrolled: (ReturnType<typeof BrokerEntrySubmissionV1Schema.parse> & { digest: string })[] = [];
+    let brokerReplays = 0;
+    let lostHomeResponse = false;
+    const fixtureReplacement = 'public-auth-fixture-replacement-token';
     let promotions = 0;
     let directCredentialWrites = 0;
+    let recoveredCredentialRevision: string | null = null;
     let vendorCalls = 0;
     let machineReads = 0;
     let machineRpcs = 0;
     const bootstrapMachineRead = createDeferred<void>();
     const observations: unknown[][] = [];
+    const usageWrites: ReturnType<typeof QualifiedProviderAccountUsageWriteV4Schema.parse>[] = [];
     for (const method of ['log', 'info', 'warn', 'error'] as const) vi.spyOn(console, method).mockImplementation((...values) => { observations.push(values); });
     connection = await restoreServerAccountForTest({ serverUrl: url, accountId, credentials,
         serverIdentityId: homeId,
-        ...(isVercel || probe ? { additionalRequestOrigins: [probe?.origin ?? 'https://api.vercel.com'] } : {}),
+        ...(typedBroker ? { additionalRequestOrigins: ['https://dev.to'] }
+            : isVercel || probe ? { additionalRequestOrigins: [probe?.origin ?? 'https://api.vercel.com'] } : {}),
         configureSocket: socket => {
             configureConnectedServerSocketBoundary(socket);
             vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event: string) => {
@@ -1175,6 +1238,54 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
         request: async (input, init) => {
             const request = new URL(String(input));
             const method = init?.method ?? 'GET';
+            if (typedBroker && request.origin === 'https://dev.to') {
+                expect(request.pathname).toBe('/api/users/me');
+                expect(new Headers(init?.headers).get('api-key') === (vendorCalls === 0 ? sentinel : fixtureReplacement)).toBe(true);
+                vendorCalls += 1;
+                return Response.json({ id: 8, username: 'fixture-writer', name: 'Fixture writer' });
+            }
+            if (brokerRecipient && request.pathname === '/v4/connect/qualified/credential/health') {
+                const { QualifiedConnectedAccountCredentialHealthPatchV4Schema } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4');
+                const patch = QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse(await new Response(init?.body).json());
+                expect(patch).toMatchObject({ ref: saved.current?.ref, expectedCredentialRevision: saved.current?.credentialRevision,
+                    expectedConfigurationRevision: saved.current?.configurationRevision,
+                    health: { status: 'connected', reconnectRequired: false } });
+                recoveredCredentialRevision = patch.expectedCredentialRevision;
+                return Response.json({ success: true, credentialRevision: recoveredCredentialRevision, configurationRevision: null });
+            }
+            if (brokerRecipient && request.pathname === HOME_BROKER_ENTRIES_PATH_V1) {
+                const enrollment = BrokerEntrySubmissionV1Schema.parse(await new Response(init?.body).json());
+                const { entry, signature, sealedSecret } = enrollment;
+                const digest = computeBrokerEntryDigestV1(entry);
+                const previous = enrolled.find(item => item.digest === digest);
+                if (previous) {
+                    expect({ ...enrollment, digest }).toEqual(previous);
+                    brokerReplays += 1;
+                    return Response.json({ ok: true, entryDigest: digest });
+                }
+                if (!sealedSecret) throw new Error('Missing sealed typed credential');
+                expect(entry).toMatchObject({ ref: { service }, authenticationModeId: modeId });
+                expect(await verifyBrokerOwnerSignatureV1(entry.ownerSigningPublicKey, signature, createBrokerEntrySigningInputV1(entry))).toBe(true);
+                const opened = await openXWingBoxV1WithPortableKem({ recipient: brokerRecipient, purpose: 'private-deployment-broker',
+                    context: createBrokerEntrySealContextV1(readBrokerEntryHeaderV1(entry), sealedSecret.keyId),
+                    envelope: decodeBase64(sealedSecret.ciphertext, 'base64url') });
+                if (!opened) throw new Error('Broker could not open typed enrollment');
+                try {
+                    const values = JSON.parse(new TextDecoder().decode(opened)).credentialValues;
+                    expect(values.token === (enrolled.length === 0 ? sentinel : fixtureReplacement)).toBe(true);
+                } finally { opened.fill(0); }
+                enrolled.push({ ...enrollment, digest });
+                return Response.json({ ok: true, entryDigest: digest });
+            }
+            if (brokerRecipient && request.pathname === HOME_BROKER_JOBS_PATH_V1) {
+                const { press } = BrokerJobV1Schema.parse(await new Response(init?.body).json());
+                const current = enrolled.at(-1);
+                if (!current) throw new Error('No typed entry to use');
+                expect(press.request.entries).toEqual([{ entryDigest: current.digest }]);
+                expect(await verifyBrokerOwnerSignatureV1(current.entry.ownerSigningPublicKey, press.signature,
+                    createBrokerPressSigningInputV1(press.request))).toBe(true);
+                return Response.json({ ok: true, result: { status: 'published' } });
+            }
             if (probe && request.origin === probe.origin) {
                 expect(request.pathname).toBe(probe.path);
                 expect(method).toBe(probe.method);
@@ -1182,7 +1293,15 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
                 if (provider === 'Anthropic') expect(headers.get('x-api-key') === sentinel).toBe(true);
                 if (provider === 'OpenRouter') expect(headers.get('authorization') === `Bearer ${sentinel}`).toBe(true);
                 vendorCalls += 1;
-                return Response.json(probe.body);
+                return Response.json(provider === 'OpenRouter' && vendorCalls === 2
+                    ? { data: { usage: 1, limit: 10, limit_remaining: 9 } } : probe.body);
+            }
+            if (provider === 'OpenRouter') {
+                expect(new Headers(init?.headers).get('authorization') === `Bearer ${sentinel}`).toBe(false);
+                if (method === 'POST' && request.pathname === '/v4/connect/qualified/provider-account-usage') {
+                    usageWrites.push(QualifiedProviderAccountUsageWriteV4Schema.parse(await new Response(init?.body).json()));
+                    return Response.json({ success: true, source: { status: 'linked' } });
+                }
             }
             if (request.origin === 'https://api.vercel.com') {
                 expect(isVercel).toBe(true);
@@ -1239,16 +1358,27 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
                     saved.configuration = null;
                     return Response.json({ success: true });
                 }
-                directCredentialWrites += 1;
-                if (!storesOnConnection) throw new Error('Declared manual secrets must commit through atomic Saved Secret promotion');
+                if (!typedBroker && !storesOnConnection) throw new Error('Declared manual secrets must commit through atomic Saved Secret promotion');
                 expect(method).toBe('POST');
                 const credential = QualifiedConnectedAccountCredentialMutationV4Schema.parse(await new Response(init?.body).json());
                 expect(credential).toMatchObject({ ref: { service }, authenticationModeId: modeId,
-                    expectedCredentialRevision: null, savedSecretResourceIds: [] });
-                const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+                    expectedCredentialRevision: saved.current?.credentialRevision ?? null, savedSecretResourceIds: [] });
+                if (typedBroker) {
+                    expect(credential.metadata.secretLocation).toBe('broker');
+                    expect(JSON.stringify(credential).includes(sentinel) || JSON.stringify(credential).includes(fixtureReplacement)).toBe(false);
+                }
+                const loseResponse = typedBroker && saved.current !== null && !lostHomeResponse;
+                if (loseResponse) {
+                    lostHomeResponse = true;
+                    if (mode === 'e2ee') return Response.json({}, { status: 503 });
+                }
+                directCredentialWrites += 1;
+                const credentialRevision = directCredentialWrites === 1
+                    ? 'csr_0123456789ABCDEFGHJKMNPQRS' : 'csr_123456789ABCDEFGHJKMNPQRST';
                 saved.current = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref: credential.ref,
                     authenticationModeId: modeId, revisionSemantics: 'revisioned', credentialRevision, configurationRevision: null,
                     content: credential.content, metadata: credential.metadata });
+                if (loseResponse) return Response.json({}, { status: 503 });
                 return Response.json({ success: true, credentialRevision, configurationRevision: null });
             }
             if (request.pathname === '/v4/connect/qualified/configuration') {
@@ -1291,7 +1421,7 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
                         recipientEnvelope: envelope ? { encryptedDataKey: envelope.encryptedDataKey,
                             recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } : null,
                         entry: { ref: formatSharedSavedSecretRefV1(resource.resourceId), source: 'shared_resource', relationship: 'owner',
-                            name: resource.displayName, kind: resource.kind, encryptionMode: resource.encryptionMode,
+                            name: resource.displayName ?? null, kind: resource.kind, encryptionMode: resource.encryptionMode,
                             ownerAccountId: accountId, revision: 1, materialStatus: 'ready',
                             capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }));
                 }
@@ -1317,7 +1447,7 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
                 return Response.json(SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [...resources.values()]
                     .filter(row => !resourceId || ('resourceId' in row && row.resourceId === resourceId)) }));
             }
-            if (remove && request.pathname === '/v1/account/saved-secrets/resources') {
+            if ((remove || provider === 'OpenRouter') && request.pathname === '/v1/account/saved-secrets/resources') {
                 return Response.json({ resources: [...resources.values()].map(row => row.entry) });
             }
             if (remove && method === 'GET' && request.pathname === PROFILE_ROWS_ROUTE_V1) {
@@ -1346,7 +1476,7 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
     replacePluginAccountAvailabilityProjection({ scope: lifetime.scope,
         snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
     const reader = readPluginAccountAvailability(lifetime.scope);
-    if (!isClaude && !actualProvider) expect((await reader.ensureCurrentAccountExecution(service.pluginId)).kind).toBe('available');
+    if (!typedBroker && !isClaude && !actualProvider) expect((await reader.ensureCurrentAccountExecution(service.pluginId)).kind).toBe('available');
     const projection = reader.readAccountUiProjection();
     if (!projection) throw new Error('Missing Account projection');
     await reconcileProjectedPluginUiClientExecutables({ actionProjection: { projection }, platform: 'web',
@@ -1428,6 +1558,53 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
         { attemptId: begin.result.attemptId, fields: { token: sentinel } }, context);
     expect(complete, JSON.stringify({ complete, promotions, resourceCount: resources.size, directCredentialWrites }))
         .toMatchObject({ ok: true, result: { status: 'connected' } });
+    if (typedBroker) {
+        const { createUiConnectedAccountBroker } = await import('./connectedAccountBroker');
+        const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+        const { randomUUID } = await import('node:crypto');
+        const reopenAndUse = async () => {
+            const fresh = await captureLazyActionAccountContext(serverId);
+            try {
+                const persistence = createUiConnectedAccountCredentialPersistence(fresh);
+                if (!saved.current) throw new Error('Expected the Home credential pointer');
+                expect(saved.current.content.t).toBe(mode === 'plain' ? 'plain' : 'encrypted');
+                const kept = await persistence.readBrokerCredential(saved.current.ref);
+                const broker = createUiConnectedAccountBroker(fresh);
+                if (!kept || !broker) throw new Error('Could not reopen the saved Broker entry');
+                expect(kept.entryDigest).toBe(enrolled.at(-1)?.digest);
+                await expect(broker.press(kept, { actionId: formatQualifiedPluginActionId({ pluginId: service.pluginId,
+                    localId: 'post-publish' }), operationId: randomUUID(), input: {} })).resolves.toEqual({ status: 'published' });
+                return saved.current.ref;
+            } finally { fresh.dispose(); }
+        };
+        try {
+            expect(enrolled).toHaveLength(1);
+            const ref = await reopenAndUse();
+            const reconnect = await createDefaultActionExecutor(acceptedUserConfirmation).execute(
+                'connectedServices.authentication.beginReconnect', { account: ref }, context);
+            expect(reconnect).toMatchObject({ ok: true, result: { status: 'awaitingManual' } });
+            if (!reconnect.ok || !reconnect.result || typeof reconnect.result !== 'object'
+                || !('attemptId' in reconnect.result) || typeof reconnect.result.attemptId !== 'string') {
+                throw new Error('Missing reconnect attempt');
+            }
+            const replaced = await createDefaultActionExecutor(acceptedUserConfirmation).execute(
+                'connectedServices.authentication.submitManual', { attemptId: reconnect.result.attemptId,
+                    fields: { token: fixtureReplacement } }, context);
+            expect(replaced).toMatchObject({ ok: true, result: { status: 'outcomeUnknown' } });
+            const reconciled = await createDefaultActionExecutor(acceptedUserConfirmation).execute(
+                'connectedServices.authentication.reconcile', { attemptId: reconnect.result.attemptId }, context);
+            expect(reconciled).toMatchObject({ ok: true, result: { status: 'connected' } });
+            expect(brokerReplays).toBe(mode === 'plain' ? 0 : 1);
+            expect(enrolled).toHaveLength(2);
+            expect(enrolled[1]?.entry.replaces).toBe(enrolled[0]?.digest);
+            expect(enrolled[1]?.digest).not.toBe(enrolled[0]?.digest);
+            expect(await reopenAndUse()).toEqual(ref);
+            expect(recoveredCredentialRevision).toBe(saved.current?.credentialRevision);
+            expect({ promotions, resources: resources.size, directCredentialWrites, vendorCalls })
+                .toEqual({ promotions: 0, resources: 0, directCredentialWrites: 2, vendorCalls: 2 });
+        } finally { brokerRecipient?.secretKey.fill(0); }
+        return;
+    }
     expect({ promotions, resources: resources.size, directCredentialWrites }).toEqual(storesOnConnection
         ? { promotions: 0, resources: 0, directCredentialWrites: 1 }
         : { promotions: 1, resources: 1, directCredentialWrites: 0 });
@@ -1473,6 +1650,24 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
         expect(opened.ok).toBe(true);
         if (!opened.ok) throw new Error('Promoted Saved Secret could not be reopened');
         expect(opened.values.get(references[0]!)?.value === sentinel).toBe(true);
+        if (provider === 'OpenRouter') {
+            const refreshed = await createDefaultActionExecutor(acceptedUserConfirmation)
+                .execute('connectedServices.quota.refresh', { account: reopened.ref, scope: 'account' }, context);
+            expect(refreshed.ok ? 'accepted' : refreshed.errorCode, `OpenRouter requests: ${vendorCalls}`).toBe('accepted');
+            expect(refreshed).toMatchObject({ ok: true, result: { applied: true } });
+            expect(vendorCalls).toBe(2);
+            expect(machineReads).toBe(0);
+            expect(machineRpcs).toBe(0);
+            expect(usageWrites).toHaveLength(1);
+            expect(usageWrites[0]).toMatchObject({
+                source: { ref: reopened.ref, bindingKind: 'account' },
+                expectedCredentialRevision: reopened.credentialRevision,
+                expectedConfigurationRevision: reopened.configurationRevision,
+                payloadMode: 'plain_json_v1',
+                snapshot: { meters: [expect.objectContaining({ meterId: 'openrouter_key_limit', unit: 'usd', used: 1, limit: 10, remaining: 9 })] },
+            });
+            expect(JSON.stringify([refreshed, usageWrites, observations]).includes(sentinel)).toBe(false);
+        }
         if (requireAccountConfiguration) {
             const configuration = await persistence.readConfiguration(reopened.ref);
             if (!configuration) throw new Error('Staged account configuration was not committed');
@@ -1511,11 +1706,18 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
     } finally { fresh.dispose(); }
 }
 
+it.each(['plain', 'e2ee'] as const)('saves, reopens, uses and replaces a typed Broker credential (%s)',
+    async mode => runPublicManualJourney(mode, false, 'example', false, undefined,
+        { typedBroker: true, cloud: { url: 'https://api.happier.dev', pinned: true } }));
+
 it.each(manualProviders)('connects %s through its packaged validator with no Machine', async provider =>
     runPublicManualJourney('plain', false, provider));
 
+it.each(cloudAuthenticationHomes)('connects an encrypted OpenAI API key on $url (Broker pinned: $pinned)',
+    async cloud => runPublicManualJourney('e2ee', false, 'OpenAI', false, undefined, { cloud }));
+
 it('returns the typed native or Machine requirement for Anthropic on web before staging a key', async () =>
-    runPublicManualJourney('plain', false, 'Anthropic', false, undefined, true));
+    runPublicManualJourney('plain', false, 'Anthropic', false, undefined, { browserAnthropic: true }));
 
 it.each(['plain', 'e2ee'] as const)('activates the public author example and promotes its manual secret through fresh no-Machine Actions (%s)',
     async mode => runPublicManualJourney(mode));
@@ -1539,12 +1741,13 @@ it.each(['plain', 'e2ee'] as const)('refuses actual Claude browser OAuth without
     async mode => runPublicManualJourney(mode, false, 'claude-oauth'));
 
 it.each([
-    { mode: 'plain', surface: 'ui', askEachPoll: false },
-    { mode: 'e2ee', surface: 'ui', askEachPoll: false },
-    { mode: 'e2ee', surface: 'agent', askEachPoll: false },
-    { mode: 'plain', surface: 'agent', askEachPoll: true },
+    { mode: 'plain', surface: 'ui', askEachPoll: false, cloud: null },
+    { mode: 'e2ee', surface: 'ui', askEachPoll: false, cloud: null },
+    { mode: 'e2ee', surface: 'agent', askEachPoll: false, cloud: null },
+    { mode: 'plain', surface: 'agent', askEachPoll: true, cloud: null },
+    ...cloudAuthenticationHomes.map(cloud => ({ mode: 'e2ee' as const, surface: 'ui' as const, askEachPoll: false, cloud })),
 ] as const)(
-    'restores the device Account registration and refreshes quota with its stored credential ($mode, $surface, Ask chosen for each check: $askEachPoll)', async ({ mode, surface, askEachPoll }) => {
+    'restores the device Account registration and refreshes quota with its stored credential ($mode, $surface, Ask chosen for each check: $askEachPoll, Cloud: $cloud)', async ({ mode, surface, askEachPoll, cloud }) => {
     const service = inventories.device;
     const { DEVICE_AUTHENTICATION_VENDOR_ORIGIN } = await import('@/dev/testkit/fixtures/connectedAccountDeviceAuthentication');
     const { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema,
@@ -1560,8 +1763,9 @@ it.each([
     const recoverySecret = new Uint8Array(32).fill(41);
     const credentials = { token: createAccountTokenForTests(accountId),
         ...(mode === 'e2ee' ? { secret: encodeBase64(recoverySecret, 'base64url') } : {}) };
-    const url = `https://generic-device-${mode}.test`;
+    const url = cloud?.url ?? `https://generic-device-${mode}.test`;
     const homeId = `srv_generic_device_${mode}`;
+    if (cloud) await installCloudAuthenticationPin(homeId, cloud);
     const serverId = await homes.addHome({ name: 'Generic device', serverUrl: url, serverIdentityId: homeId,
         accountId, credentials, accountEncryptionMode: mode });
     const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
@@ -1576,6 +1780,7 @@ it.each([
     const saved: { current: ReturnType<typeof QualifiedConnectedAccountCredentialSnapshotV4Schema.parse> | null } = { current: null };
     const { QualifiedProviderAccountUsageWriteV4Schema } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4');
     const usageWrites: ReturnType<typeof QualifiedProviderAccountUsageWriteV4Schema.parse>[] = [];
+    let loseUsageAnswer = false;
     let vendorBegins = 0;
     let vendorPolls = 0;
     let credentialWrites = 0;
@@ -1650,6 +1855,7 @@ it.each([
             }
             if (method === 'POST' && request.pathname === '/v4/connect/qualified/provider-account-usage') {
                 usageWrites.push(QualifiedProviderAccountUsageWriteV4Schema.parse(await new Response(init?.body).json()));
+                if (loseUsageAnswer) throw new TypeError('network disconnected after recording usage');
                 return Response.json({ success: true, source: { status: 'linked' } });
             }
             return homes.request(input, init);
@@ -1794,6 +2000,24 @@ it.each([
             } });
         } else {
             expect(write).toMatchObject({ payloadMode: 'sealed_account_scoped_v1' });
+        }
+        if (mode === 'plain' && surface === 'ui') {
+            const { publishQualifiedAccountQuotaObservation } = await import('@/sync/api/account/apiProviderAccountUsage');
+            const { getStorage } = await import('@/sync/domains/state/storage');
+            const previousEndpointStatus = getStorage().getState().endpointStatus;
+            const onTransportIssued = vi.fn();
+            try {
+                await expect(publishQualifiedAccountQuotaObservation({ ...fresh, request: (path, init, options) => {
+                    getStorage().setState({ endpointStatus: 'offline' });
+                    return fresh.request(path, init, options);
+                } }, write, { onTransportIssued })).rejects.toMatchObject({ code: 'endpoint_offline', message: 'server_unreachable' });
+                expect(onTransportIssued).not.toHaveBeenCalled();
+                expect(usageWrites).toHaveLength(1);
+            } finally { getStorage().setState({ endpointStatus: previousEndpointStatus }); }
+            loseUsageAnswer = true;
+            const lost = await executor().execute('connectedServices.quota.refresh', { account: reopened.ref, scope: 'account' }, context);
+            expect(lost).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+            expect(usageWrites).toHaveLength(2);
         }
         expect(machinePaths.slice(machineReadsBeforeQuota)).toEqual([]);
         expect(machineRpcs).toBe(0);

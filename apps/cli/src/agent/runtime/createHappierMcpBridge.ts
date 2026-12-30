@@ -70,6 +70,7 @@ type HappierMcpBridgeOptions = {
   isCredentialCurrent?: () => boolean | Promise<boolean>
   authorityScope?: 'account' | 'session'
   sessionList?: ActionExecutorDeps['sessionList']
+  sessionRead?: ActionExecutorDeps['sessionRead']
   accountSettings?: AccountSettings | null
   getAccountSettings?: (() => AccountSettings | null) | null
   actionsSettingsProvider?: RuntimeActionSettingsProvider
@@ -139,6 +140,7 @@ export async function createHappierMcpBridgeWithOptions(
     savedSecretOperationContext: opts.savedSecretOperationContext,
     authorityScope: opts.authorityScope ?? 'account',
     ...(opts.sessionList ? { sessionList: opts.sessionList } : {}),
+    ...(opts.sessionRead ? { sessionRead: opts.sessionRead } : {}),
     accountSettings: opts.accountSettings ?? null,
     getAccountSettings: opts.getAccountSettings ?? null,
     ...(opts.actionsSettingsProvider

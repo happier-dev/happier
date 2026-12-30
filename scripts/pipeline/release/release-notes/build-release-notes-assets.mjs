@@ -21,6 +21,8 @@ import { copyFile, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/pro
 import { existsSync } from 'node:fs';
 import { join, resolve, relative, dirname } from 'node:path';
 
+import { collectReleaseMediaKeys } from '../../../../apps/ui/sources/changelog/releaseNotes/releaseMediaKeys.ts';
+
 const REPO_ROOT = resolve(new URL('../../../..', import.meta.url).pathname);
 const MANIFEST_PATH = join(REPO_ROOT, 'apps/ui/sources/changelog/releaseNotes/manifest.generated.json');
 const AUTHORED_ASSETS_DIR = join(REPO_ROOT, 'apps/ui/release-notes/assets');
@@ -79,26 +81,6 @@ async function sha256OfFile(filePath) {
     return createHash('sha256').update(buffer).digest('hex');
 }
 
-function collectManifestMediaRefs(manifest) {
-    const refs = new Set();
-    for (const release of Array.isArray(manifest?.releases) ? manifest.releases : []) {
-        const releaseId = String(release?.releaseId ?? '').trim();
-        if (!releaseId) continue;
-        for (const card of Array.isArray(release?.cards) ? release.cards : []) {
-            if (card?.kind === 'image') {
-                const key = String(card?.media?.key ?? '').trim();
-                if (key) refs.add(key.startsWith(`${releaseId}/`) ? key : `${releaseId}/${key}`);
-            } else if (card?.kind === 'video') {
-                for (const mediaKey of [card?.media?.key, card?.media?.posterKey]) {
-                    const key = String(mediaKey ?? '').trim();
-                    if (key) refs.add(key.startsWith(`${releaseId}/`) ? key : `${releaseId}/${key}`);
-                }
-            }
-        }
-    }
-    return refs;
-}
-
 async function main() {
     const flags = parseFlags(process.argv.slice(2));
     const manifestPath = resolve(flags.get('manifest') ?? MANIFEST_PATH);
@@ -116,7 +98,8 @@ async function main() {
     // Copy the generated manifest verbatim.
     const manifestRaw = await readFile(manifestPath, 'utf-8');
     const manifest = JSON.parse(manifestRaw);
-    const referencedAssets = collectManifestMediaRefs(manifest);
+    const releases = Array.isArray(manifest?.releases) ? manifest.releases : [];
+    const referencedAssets = new Set(releases.flatMap(collectReleaseMediaKeys));
     await writeFile(join(outDir, 'release-notes__manifest.json'), manifestRaw, 'utf-8');
 
     // Walk authored assets and emit prefixed copies + asset index.

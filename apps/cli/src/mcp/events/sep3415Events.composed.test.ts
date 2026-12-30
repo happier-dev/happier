@@ -2,6 +2,7 @@ import axios, { AxiosHeaders } from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { Server, InMemoryTransport, ProtocolError } from "@modelcontextprotocol/server";
 import { Client } from "@modelcontextprotocol/client";
+import { projectPluginEventAdmissionSourceStatusV1 } from '@happier-dev/plugin-sdk/events';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
@@ -309,6 +310,18 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
+  it('reports an incomplete event catalog as a discovery failure when a peer repeats a cursor', async () => {
+    const { discoverMcpEventsForTest } = await import('./mcpTestEventDiscovery');
+    const transport: Pick<Sep3415ClientTransport, 'listEvents'> = {
+      async listEvents(params) {
+        return params?.cursor === undefined
+          ? { events: [{ name: 'stock.high' }], nextCursor: 'second' }
+          : { events: [{ name: 'stock.low' }], nextCursor: 'second' };
+      },
+    };
+    expect(await discoverMcpEventsForTest({ transport })).toEqual({ eventListFailure: 'wrong_answer' });
+  });
+
   it('discovers events on every page of a large MCP catalog', async () => {
     const transport: Pick<Sep3415ClientTransport, 'listEvents'> = {
       async listEvents(params) {
@@ -379,6 +392,9 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       onStreamRequest: (params, id) => {
         requestIds.push(id);
         streamRequests.push({ name: params.name, cursor: params.cursor });
+        if (params.cursor !== null && params.cursor !== 'cursor-100') {
+          throw new Error('Cursor does not belong to pr.opened');
+        }
       },
     });
 
@@ -417,16 +433,6 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       expect(manager.getOpenConnectionCount()).toBe(1);
       expect(streamRequests).toEqual([{ name: 'pr.opened', cursor: null }]);
 
-      const cursorBeforeMatch = 'cursor-other';
-      await pair.emitEventNotification({
-        eventId: 'evt-pr-100', name: 'pr.merged', timestamp: '2026-12-06T23:09:00.000Z',
-        data: {}, cursor: cursorBeforeMatch,
-      }, { relatedRequestId: requestIds[0] });
-      await vi.waitFor(() => {
-        expect(checkpointStore.cursors.get('trig-stream-1')).toBe(cursorBeforeMatch);
-      });
-      expect(admitted).toEqual([]);
-
       // Deliver 1st event -> 1 canonical occurrence wrapped as untrusted external event.
       await pair.emitEventNotification({
         eventId: 'evt-pr-100',
@@ -448,6 +454,10 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       expect(firstPayload.data).toEqual({ pr: 100 });
       expect(checkpointStore.cursors.get('trig-stream-1')).toBe('cursor-100');
 
+      await pair.emitEventNotification({
+        eventId: 'evt-pr-100', name: 'pr.merged', timestamp: '2026-12-06T23:09:00.000Z',
+        data: {}, cursor: 'cursor-other',
+      }, { relatedRequestId: requestIds[0] });
       await pair.server.notification({
         method: 'notifications/events/terminated',
         params: { _meta: { relatedRequestId: requestIds[0] } },
@@ -483,7 +493,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       expect(admitted.map(item => [item.payload.name, item.eventId])).toEqual([
         ['pr.opened', 'evt-pr-100'], ['pr.opened', 'evt-pr-101'],
       ]);
-      expect(checkpointStore.cursors.get('trig-stream-1')).toBe('cursor-102');
+      expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual(['cursor-100', 'cursor-101', 'cursor-102']);
 
       // notifications/events/list_changed triggers catalog refresh.
       advertisedEvents = [
@@ -545,6 +555,67 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       finishFirstRead.resolve();
       await manager.dispose();
       await pair.close();
+    }
+  });
+
+  it('refreshes changed event definitions on the first acknowledged watch after an observer restart', async () => {
+    const original: McpEventDefinitionV1 = { name: 'task.updated', delivery: ['push'] };
+    const added: McpEventDefinitionV1 = { name: 'task.created', delivery: ['push'] };
+    const advertisedEvents = [original];
+    const catalogId = (name: string) => buildMcpEventContributionLocalId('tasks', name);
+    const catalogNames: string[][] = [];
+    const checkpointStore = createInMemoryCheckpointStore();
+    const demand = [{ serverId: 'tasks', subscriptionId: 'task-trigger', eventName: original.name, mode: 'stream' }] as const;
+    const restartObserver = async () => {
+      const firstListen = Promise.withResolvers<Parameters<OutboundMcpListen>[1]>();
+      const pair = await createStubSep3415McpPair({
+        listEvents: () => advertisedEvents,
+        listen: async (_params, options) => {
+          firstListen.resolve(options);
+          await new Promise<void>(resolve => options.signal.addEventListener('abort', () => resolve(), { once: true }));
+          return {};
+        },
+      });
+      const transport = createMcpClientSep3415Transport(pair.client);
+      const observer = createSep3415EventObserverManager({
+        resolveTransport: () => transport,
+        checkpointStore,
+        admitOccurrence: async () => {},
+        onCatalogRefreshed: (_serverId, catalog) => {
+          catalogNames.push(catalog.map(entry => entry.event.identity.localId));
+        },
+      });
+      return {
+        async acknowledge() {
+          await observer.reconcileSubscriptions(demand);
+          await (await firstListen.promise).onNotification({
+            method: 'notifications/subscriptions/acknowledged', params: { notifications: { eventsListChanged: true } },
+          });
+        },
+        announceChange: pair.emitListChangedNotification,
+        async close() {
+          await observer.dispose();
+          await pair.close();
+        },
+      };
+    };
+
+    const before = await restartObserver();
+    try {
+      await before.acknowledge();
+      await before.announceChange();
+      await vi.waitFor(() => expect(catalogNames.at(-1)).toEqual([catalogId(original.name)]));
+    } finally {
+      await before.close();
+    }
+
+    advertisedEvents.push(added);
+    const after = await restartObserver();
+    try {
+      await after.acknowledge();
+      await vi.waitFor(() => expect(catalogNames.at(-1)).toEqual(expect.arrayContaining([catalogId(original.name), catalogId(added.name)])));
+    } finally {
+      await after.close();
     }
   });
 
@@ -866,15 +937,90 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
+  it.each(['succeeds', 'fails', 'is cancelled'] as const)('keeps a new gap visible when the earlier acknowledgement %s', async (outcome) => {
+    let clock = 0;
+    let handlers: Sep3415EventStreamHandlers | undefined;
+    const statuses: Sep3415ObserverStatusEvent[] = [];
+    const manager = createSep3415EventObserverManager({
+      now: () => ++clock,
+      resolveTransport: () => ({
+        listEvents: async () => ({ events: [] }),
+        openEventStream: async (_request, current) => {
+          handlers = current;
+          return { close: async () => {} };
+        },
+      }),
+      checkpointStore: createInMemoryCheckpointStore(),
+      admitOccurrence: async () => {},
+      onStatus: (status) => { statuses.push(status); },
+    });
+    const initiatingRequest = new AbortController();
+    const laterRequest = new AbortController();
+    try {
+      await manager.reconcileSubscriptions([{ subscriptionId: 'sub-gaps', serverId: 'srv-gaps', eventName: 'issue.created', mode: 'stream' }]);
+      handlers!.onTruncated?.('cur-2');
+      await vi.waitFor(() => expect(statuses.at(-1)).toMatchObject({ code: 'historyGap' }));
+      const first = statuses.at(-1)!.observedAt!;
+      const baselineStarted = Promise.withResolvers<void>();
+      const releaseBaseline = Promise.withResolvers<void>();
+      const refusal = new Error('home_unavailable');
+      const acknowledged = manager.acknowledgeHistoryGap('sub-gaps', initiatingRequest.signal, async () => {
+        baselineStarted.resolve();
+        await releaseBaseline.promise;
+        if (outcome === 'fails') throw refusal;
+      });
+      await baselineStarted.promise;
+      const secondBaseline = vi.fn(async () => {});
+      const concurrent = manager.acknowledgeHistoryGap('sub-gaps', laterRequest.signal, secondBaseline);
+      handlers!.onTruncated?.('cur-3');
+      const results = Promise.allSettled([acknowledged, concurrent]);
+      if (outcome === 'is cancelled') initiatingRequest.abort();
+      releaseBaseline.resolve();
+      const [initiated, overlapping] = await results;
+      await handlers!.onHeartbeat?.({ cursor: 'cur-4' });
+
+      const last = statuses.at(-1)!;
+      expect(last).toMatchObject({ state: 'attention', code: 'historyGap' });
+      if (outcome === 'succeeds') {
+        expect(last.observedAt).toBeGreaterThan(first);
+        expect(initiated).toEqual({ status: 'fulfilled', value: { kind: 'baselined' } });
+      } else {
+        expect(last.observedAt).toBe(first);
+        expect(initiated).toMatchObject({ status: 'rejected' });
+        if (initiated?.status === 'rejected') {
+          expect(initiated.reason).toBe(outcome === 'fails' ? refusal : initiatingRequest.signal.reason);
+        }
+      }
+      expect(overlapping).toEqual({ status: 'fulfilled', value: { kind: 'stale' } });
+      expect(secondBaseline).not.toHaveBeenCalled();
+
+      await expect(manager.acknowledgeHistoryGap('sub-gaps', laterRequest.signal, secondBaseline))
+        .resolves.toEqual({ kind: 'baselined' });
+      expect(secondBaseline).toHaveBeenCalledOnce();
+      statuses.length = 0;
+      handlers!.onRecoverableError?.({ code: 'late', message: 'late' });
+      await vi.waitFor(() => expect(statuses).toHaveLength(1));
+      expect(statuses[0]!.code).toBe('recoverableEventError');
+    } finally {
+      await manager.dispose();
+    }
+  });
+
   it('skips an admitted poll replay after reconnect and preserves history-gap recovery', async () => {
     let replayPolls = 0;
+    let firstPoll = true;
     let reconnected = false;
     const pollCursorsSeen: Array<string | null | undefined> = [];
     const handlers: Parameters<typeof createStubSep3415McpPair>[0] = {
       listEvents: () => [{ name: 'job.completed', delivery: ['poll'] }],
       pollEvents: (params) => {
         if (!reconnected) {
-          if (params.cursor !== 'cur-other' && params.cursor !== 'cur-job-1') {
+          if (params.cursor !== null && params.cursor !== 'cur-job-1') {
+            pollCursorsSeen.push(params.cursor);
+            throw new Error('Cursor does not belong to job.completed');
+          }
+          if (params.cursor === null && firstPoll) {
+            firstPoll = false;
             pollCursorsSeen.push(params.cursor);
             return {
               events: [{ eventId: 'job-1', name: 'job.updated', timestamp: '2026-12-06T23:19:00.000Z',
@@ -882,12 +1028,11 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
               hasMore: true,
             };
           }
-          if (params.cursor === 'cur-other') {
+          if (params.cursor === null) {
             pollCursorsSeen.push(params.cursor);
             return {
               events: [{ eventId: 'job-1', name: 'job.completed', timestamp: '2026-12-06T23:20:00.000Z',
                 data: { jobId: 1 }, cursor: 'cur-job-1' }],
-              cursor: 'cur-job-1',
               hasMore: false,
             };
           }
@@ -920,7 +1065,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
                 cursor: 'cur-job-99',
               },
             ],
-            cursor: 'cur-job-99',
+            cursor: 'cur-job-batch-99',
             truncated: true,
             hasMore: false,
           };
@@ -978,6 +1123,8 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }] as const;
     try {
       await manager.reconcileSubscriptions(subscriptions);
+      await vi.waitFor(() => expect(pollCursorsSeen).toHaveLength(2));
+      expect(pollCursorsSeen).toEqual([null, null]);
       await vi.waitFor(() => {
         expect(checkpointStore.cursors.get('trig-poll-1')).toBe('cur-job-1');
       });
@@ -995,7 +1142,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
 
       expect(admitted.map(item => item.eventId)).toEqual(['job-1', 'job-99', 'job-emit-only']);
       expect(admitted.map(item => item.payload.name)).toEqual(['job.completed', 'job.completed', 'job.completed']);
-      expect(pollCursorsSeen).toEqual([null, 'cur-other', 'cur-job-1', 'cur-job-99']);
+      expect(pollCursorsSeen).toEqual([null, null, 'cur-job-1', 'cur-job-batch-99']);
 
       // The next successful poll must leave the reported gap available to the operator.
       expect(statusEvents.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' });
@@ -1017,7 +1164,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       await expect(manager.acknowledgeHistoryGap('trig-poll-1', recoverySignal, reportRefusal)).rejects.toBe(refusal);
       await expect(manager.acknowledgeHistoryGap('trig-poll-1', recoverySignal, reportBaseline))
         .resolves.toEqual({ kind: 'baselined' });
-      expect(checkpointStore.cursors.get('trig-poll-1')).toBe('cur-job-99');
+      expect(checkpointStore.cursors.get('trig-poll-1')).toBe('cur-job-batch-99');
       expect(reportBaseline).toHaveBeenCalledOnce();
 
       // Deleting the trigger (empty reconcile) closes the poller cleanly.
@@ -1856,35 +2003,58 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
-  it('MCP-02: halts push stream cursor persistence after an unsettled oversized event so later events and heartbeats never skip it', async () => {
-    const streamAttempts: Array<{ cursor: string | null | undefined }> = [];
-    let currentHandlers: Parameters<NonNullable<Sep3415ClientTransport['openEventStream']>>[1] | null = null;
-
-    const customTransport: Sep3415ClientTransport = {
-      async listEvents() {
-        return { events: [{ name: 'alert.fired', delivery: ['push'] }] };
+  it.each(['corrected event', 'later event', 'heartbeat watermark'] as const)('keeps the oversized push warning until replay progresses through a %s', async (recovery) => {
+    const sourceConfig = { serverId: 'pager-mcp', eventName: 'alert.fired' };
+    const descriptor = { name: sourceConfig.eventName, delivery: ['push'] } satisfies McpEventDefinitionV1;
+    const subscriptionId = 'trig-push-halt';
+    const [entry] = projectMcpEventsToAutomationCatalog({
+      serverId: sourceConfig.serverId, events: [descriptor],
+    });
+    const definition = {
+      automationId: 'automation-alert',
+      triggerId: subscriptionId,
+      triggerRevision: 1,
+      sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631',
+      eventRef: entry!.event.identity,
+      sourceContractVersion: 1,
+      sourceInstanceId: buildSep3415EventSourceInstanceIdV1(sourceConfig),
+      sourceConfig,
+      observationTransport: {
+        kind: 'socket',
+        watcherMaterializationRef: {
+          machineId: 'pager-machine',
+          materializationId: 'pager-materialization',
+          pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
+        },
       },
-      async pollEvents() {
-        return { events: [], cursor: null };
+      filter: null,
+      maximumObservationAgeMs: null,
+    } satisfies Parameters<typeof projectPluginEventAdmissionSourceStatusV1>[0]['definition'];
+    const streamAttempts: Array<{ cursor: string | null | undefined; requestId: string | number }> = [];
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [descriptor],
+      onStreamRequest: ({ cursor }, requestId) => {
+        streamAttempts.push({ cursor, requestId });
       },
-      async openEventStream(params, handlers) {
-        streamAttempts.push({ cursor: params.cursor });
-        currentHandlers = handlers;
-        return { close() {} };
-      },
-    };
-
-    const admitted: Sep3415AdmittedOccurrenceInput[] = [];
+    });
+    const transport = createMcpClientSep3415Transport(pair.client);
+    const admitted: string[] = [];
     const statuses: Sep3415ObserverStatusEvent[] = [];
     const checkpointStore = createInMemoryCheckpointStore();
-
     const manager = createSep3415EventObserverManager({
-      resolveTransport: () => customTransport,
+      resolveTransport: () => transport,
       checkpointStore,
       maxPayloadBytes: 512,
-      admitOccurrence: async (occurrence) => {
-        admitted.push(occurrence);
-        return { kind: 'checkpointSafe' };
+      admitOccurrence: async ({ eventId, observationReceivedAt }) => {
+        admitted.push(eventId);
+        return {
+          kind: 'checkpointSafe',
+          admissionStatus: projectPluginEventAdmissionSourceStatusV1({
+            definition,
+            result: { kind: 'admitted', runId: eventId, checkpointSafe: true },
+            observationReceivedAt,
+          }),
+        };
       },
       onStatus: (status) => {
         statuses.push(status);
@@ -1893,58 +2063,237 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
 
     try {
       await manager.reconcileSubscriptions([
-        {
-          subscriptionId: 'trig-push-halt',
-          serverId: 'pager-mcp',
-          eventName: 'alert.fired',
-          mode: 'stream',
-          enabled: true,
-          heartbeatTimeoutMs: 40,
-          initialBackoffMs: 10,
-          maxBackoffMs: 25,
-        },
+        { subscriptionId, ...sourceConfig, mode: 'stream', enabled: true, initialBackoffMs: 1 },
       ]);
-
-      // 1) Valid event advances cursor to cur-push-1.
-      await currentHandlers!.onEvent({
+      await vi.waitFor(() => expect(streamAttempts).toHaveLength(1));
+      const firstRequestId = streamAttempts[0]!.requestId;
+      const event = {
         eventId: 'push-1',
-        name: 'alert.fired',
+        name: sourceConfig.eventName,
         timestamp: '2026-12-09T07:10:00.000Z',
         data: { ok: true },
         cursor: 'cur-push-1',
-      });
-      expect(checkpointStore.cursors.get('trig-push-halt')).toBe('cur-push-1');
+      };
+      await pair.emitEventNotification(event, { relatedRequestId: firstRequestId });
+      await vi.waitFor(() => expect(checkpointStore.cursors.get(subscriptionId)).toBe(event.cursor));
+      const oversized = { ...event, eventId: 'push-oversized', cursor: 'cur-push-oversized', data: { huge: 'z'.repeat(1024) } };
+      await pair.emitEventNotification(oversized, { relatedRequestId: firstRequestId });
+      await vi.waitFor(() => expect(statuses.at(-1)).toMatchObject({
+        state: 'attention', code: 'mcp_event_payload_too_large', cursor: event.cursor,
+      }));
 
-      // 2) Oversized event returns unsettled -> halts cursor persistence for this stream.
-      await currentHandlers!.onEvent({
-        eventId: 'push-oversized',
-        name: 'alert.fired',
-        timestamp: '2026-12-09T07:10:01.000Z',
-        data: { huge: 'z'.repeat(1024) },
-        cursor: 'cur-push-oversized',
-      });
-      expect(statuses.some(s => s.code === 'mcp_event_payload_too_large')).toBe(true);
+      await pair.emitEventNotification(
+        { ...event, eventId: 'push-2', cursor: 'cur-push-2' },
+        { relatedRequestId: firstRequestId },
+      );
+      const _meta = { 'io.modelcontextprotocol/subscriptionId': String(firstRequestId) };
+      await pair.server.notification({ method: 'notifications/events/heartbeat', params: { cursor: 'cur-watermark', _meta } });
+      await vi.waitFor(() => expect(statuses.filter((status) => status.admissionStatus)).toHaveLength(2));
+      expect(admitted).toEqual(['push-1', 'push-2']);
+      const statusWhileHalted = statuses.at(-1);
+      const reconnectStatusStart = statuses.length;
 
-      // 3) Heartbeat + later valid push event must NOT advance saved cursor past cur-push-1.
-      currentHandlers!.onHeartbeat?.();
-      await currentHandlers!.onEvent({
-        eventId: 'push-2',
-        name: 'alert.fired',
-        timestamp: '2026-12-09T07:10:02.000Z',
-        data: { ok: true },
-        cursor: 'cur-push-2',
+      await pair.server.notification({ method: 'notifications/events/terminated', params: { _meta } });
+      await vi.waitFor(() => expect(streamAttempts).toHaveLength(2));
+      expect(streamAttempts[1]!.cursor).toBe(event.cursor);
+      const replayRequestId = streamAttempts[1]!.requestId;
+      const replayMeta = { 'io.modelcontextprotocol/subscriptionId': String(replayRequestId) };
+      await pair.server.notification({
+        method: 'notifications/events/active',
+        params: { cursor: event.cursor, truncated: false, _meta: replayMeta },
+      });
+      await pair.server.notification({
+        method: 'notifications/events/heartbeat',
+        params: { cursor: event.cursor, _meta: replayMeta },
       });
 
-      expect(checkpointStore.cursors.get('trig-push-halt')).toBe('cur-push-1');
-      expect(checkpointStore.saveCalls.map(c => c.cursor)).toEqual(['cur-push-1']);
-
-      // 4) Reconnect after heartbeat timeout resumes from cur-push-1, not cur-push-2.
-      await vi.waitFor(() => {
-        expect(streamAttempts.length).toBeGreaterThanOrEqual(2);
+      const recoveredEvent = recovery === 'corrected event'
+        ? { ...oversized, data: event.data }
+        : { ...event, eventId: 'push-3', cursor: 'cur-push-3' };
+      const recoveryCursor = recovery === 'heartbeat watermark' ? 'cur-replay-watermark' : recoveredEvent.cursor;
+      if (recovery === 'heartbeat watermark') {
+        await pair.server.notification({
+          method: 'notifications/events/heartbeat',
+          params: { cursor: recoveryCursor, _meta: replayMeta },
+        });
+      } else {
+        await pair.emitEventNotification(recoveredEvent, { relatedRequestId: replayRequestId });
+      }
+      await vi.waitFor(() => expect(statuses.at(-1)).toMatchObject({ state: 'observing', cursor: recoveryCursor }));
+      expect(statuses.slice(reconnectStatusStart)).toEqual([
+        expect.objectContaining({ state: 'observing', cursor: recoveryCursor }),
+      ]);
+      expect(admitted).toEqual(recovery === 'heartbeat watermark'
+        ? ['push-1', 'push-2']
+        : ['push-1', 'push-2', recoveredEvent.eventId]);
+      expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual([event.cursor, recoveryCursor]);
+      expect(statusWhileHalted).toMatchObject({
+        state: 'attention', code: 'mcp_event_payload_too_large', cursor: event.cursor,
+        admissionStatus: { observedDelta: 1, admittedDelta: 1 },
       });
-      expect(streamAttempts[1]!.cursor).toBe('cur-push-1');
     } finally {
       await manager.dispose();
+      await pair.close();
+    }
+  });
+
+  it.each(['stream', 'poll'] as const)('keeps the capacity refusal until the %s retry settles', async (mode) => {
+    const sourceConfig = { serverId: 'pager-mcp', eventName: 'alert.fired' };
+    const descriptor = { name: sourceConfig.eventName, delivery: [mode === 'stream' ? 'push' : 'poll'] } satisfies McpEventDefinitionV1;
+    const subscriptionId = 'trig-capacity-replay';
+    const [entry] = projectMcpEventsToAutomationCatalog({
+      serverId: sourceConfig.serverId, events: [descriptor],
+    });
+    const definition = {
+      automationId: 'automation-alert',
+      triggerId: subscriptionId,
+      triggerRevision: 1,
+      sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631',
+      eventRef: entry!.event.identity,
+      sourceContractVersion: 1,
+      sourceInstanceId: buildSep3415EventSourceInstanceIdV1(sourceConfig),
+      sourceConfig,
+      observationTransport: {
+        kind: 'socket',
+        watcherMaterializationRef: {
+          machineId: 'pager-machine',
+          materializationId: 'pager-materialization',
+          pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
+        },
+      },
+      filter: null,
+      maximumObservationAgeMs: null,
+    } satisfies Parameters<typeof projectPluginEventAdmissionSourceStatusV1>[0]['definition'];
+    const event = {
+      eventId: 'capacity-replay', name: sourceConfig.eventName, cursor: 'cur-after',
+      timestamp: '2026-12-09T07:10:00.000Z', data: { ok: true },
+    };
+    const attempts: Array<{ cursor: string | null | undefined; requestId: string | number }> = [];
+    const pollCursors: Array<string | null | undefined> = [];
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [descriptor],
+      onStreamRequest: ({ cursor }, requestId) => { attempts.push({ cursor, requestId }); },
+      pollEvents({ cursor }) {
+        pollCursors.push(cursor);
+        if (pollCursors.length === 1) return { events: [], cursor, hasMore: false };
+        return { events: [event], cursor: event.cursor, hasMore: false };
+      },
+    });
+    const transport = createMcpClientSep3415Transport(pair.client);
+    const checkpointStore = createInMemoryCheckpointStore();
+    await checkpointStore.saveCursor(subscriptionId, 'cur-before');
+    const statuses: Sep3415ObserverStatusEvent[] = [];
+    let capacityBlocked = true;
+    let pollAdmissions = 0;
+    const secondRefusal = Promise.withResolvers<void>();
+    const settledAdmission = Promise.withResolvers<void>();
+    const pollIntervalMs = 100;
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore,
+      maxPayloadBytes: 512,
+      admitOccurrence: async ({ eventId, observationReceivedAt }) => {
+        if (mode === 'poll') {
+          pollAdmissions += 1;
+          if (pollAdmissions === 2) await secondRefusal.promise;
+          if (pollAdmissions === 3) await settledAdmission.promise;
+        }
+        if (capacityBlocked && eventId === 'capacity-replay') {
+          const refusal = { kind: 'blocked', reason: 'capacity', checkpointSafe: false } as const;
+          return {
+            kind: 'unsettled', reason: 'temporarily_unavailable',
+            admissionStatus: projectPluginEventAdmissionSourceStatusV1({
+              definition, result: refusal, observationReceivedAt,
+            }),
+          };
+        }
+        return {
+          kind: 'checkpointSafe',
+          admissionStatus: projectPluginEventAdmissionSourceStatusV1({
+            definition, result: { kind: 'admitted', runId: eventId, checkpointSafe: true }, observationReceivedAt,
+          }),
+        };
+      },
+      onStatus: status => { statuses.push(status); },
+    });
+    if (mode === 'poll') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+
+    try {
+      await manager.reconcileSubscriptions([
+        { subscriptionId, ...sourceConfig, mode, enabled: true, initialBackoffMs: 1, pollIntervalMs },
+      ]);
+      if (mode === 'poll') {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(statuses.at(-1)).toMatchObject({ state: 'observing', cursor: 'cur-before' });
+
+        await vi.advanceTimersByTimeAsync(pollIntervalMs);
+        expect(statuses.at(-1)).toMatchObject({ state: 'backingOff', code: 'capacityBlocked' });
+        const firstRefusalIndex = statuses.length - 1;
+
+        await vi.advanceTimersByTimeAsync(pollIntervalMs);
+        expect(pollAdmissions).toBe(2);
+        expect.soft(statuses.at(-1)).toMatchObject({ state: 'backingOff', code: 'capacityBlocked' });
+        secondRefusal.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(statuses.at(-1)).toMatchObject({ state: 'backingOff', code: 'capacityBlocked' });
+
+        await vi.advanceTimersByTimeAsync(pollIntervalMs);
+        expect(pollAdmissions).toBe(3);
+        expect(pollCursors).toEqual(['cur-before', 'cur-before', 'cur-before', 'cur-before']);
+        expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual(['cur-before']);
+        expect.soft(statuses.slice(firstRefusalIndex).map(({ code }) => code)).toEqual(['capacityBlocked', 'capacityBlocked']);
+
+        capacityBlocked = false;
+        settledAdmission.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual(['cur-before', event.cursor]);
+        expect(statuses.at(-1)).toMatchObject({ state: 'observing' });
+        expect(statuses.flatMap(({ admissionStatus }) => admissionStatus ? [admissionStatus.admittedDelta] : [])).toEqual([0, 0, 1]);
+        return;
+      }
+
+      await vi.waitFor(() => expect(attempts).toHaveLength(1));
+      await pair.emitEventNotification(
+        { ...event, data: { huge: 'z'.repeat(1024) } },
+        { relatedRequestId: attempts[0]!.requestId },
+      );
+      await vi.waitFor(() => expect(statuses.at(-1)).toMatchObject({
+        state: 'attention', code: 'mcp_event_payload_too_large',
+      }));
+      const firstMeta = { 'io.modelcontextprotocol/subscriptionId': String(attempts[0]!.requestId) };
+      await pair.server.notification({ method: 'notifications/events/terminated', params: { _meta: firstMeta } });
+      await vi.waitFor(() => expect(attempts).toHaveLength(2));
+      expect(attempts[1]!.cursor).toBe('cur-before');
+      await pair.emitEventNotification(event, { relatedRequestId: attempts[1]!.requestId });
+      await vi.waitFor(() => expect(attempts).toHaveLength(3));
+      expect(attempts[2]!.cursor).toBe('cur-before');
+      expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual(['cur-before']);
+
+      const replayRequestId = attempts[2]!.requestId;
+      const _meta = { 'io.modelcontextprotocol/subscriptionId': String(replayRequestId) };
+      await pair.server.notification({ method: 'notifications/events/active', params: { cursor: 'cur-before', _meta } });
+      await pair.server.notification({ method: 'notifications/events/heartbeat', params: { cursor: 'cur-before', _meta } });
+      capacityBlocked = false;
+      await pair.emitEventNotification(event, { relatedRequestId: replayRequestId });
+      await vi.waitFor(() => expect(checkpointStore.cursors.get(subscriptionId)).toBe(event.cursor));
+
+      const refusalIndex = statuses.findIndex(({ code }) => code === 'capacityBlocked');
+      const admittedIndex = statuses.findIndex(({ state, admissionStatus }) => (
+        state === 'observing' && admissionStatus?.admittedDelta === 1
+      ));
+      expect(refusalIndex).toBeGreaterThanOrEqual(0);
+      expect(admittedIndex).toBeGreaterThan(refusalIndex);
+      expect(statuses[refusalIndex]?.state).toBe('backingOff');
+      expect(statuses.slice(refusalIndex, admittedIndex).map(({ code }) => code))
+        .toEqual(Array(admittedIndex - refusalIndex).fill('capacityBlocked'));
+      expect(statuses.at(-1)).toMatchObject({ state: 'observing', code: 'none' });
+      expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual(['cur-before', event.cursor]);
+    } finally {
+      secondRefusal.resolve();
+      settledAdmission.resolve();
+      await manager.dispose();
+      await pair.close();
+      if (mode === 'poll') vi.useRealTimers();
     }
   });
 
@@ -2085,6 +2434,138 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       }
     } finally {
       await Promise.allSettled([client.close(), server.close()]);
+    }
+  });
+
+  it('paces empty polls without progress and immediately follows an advancing backlog', async () => {
+    const pollIntervalMs = 100;
+    const peerDelayMs = 10_000;
+    const pollCursors: Array<string | null | undefined> = [];
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [{ name: 'stock.changed', delivery: ['poll'] }],
+      pollEvents({ cursor }) {
+        pollCursors.push(cursor);
+        if (pollCursors.length === 1) return { events: [], cursor, hasMore: false, nextPollMs: 0 };
+        if (pollCursors.length === 2) return { events: [], cursor, hasMore: true, nextPollMs: peerDelayMs };
+        if (pollCursors.length === 3) return { events: [], cursor: 'advanced', hasMore: true, nextPollMs: peerDelayMs };
+        return { events: [], cursor, hasMore: false, nextPollMs: peerDelayMs };
+      },
+    });
+    const checkpointStore = createInMemoryCheckpointStore();
+    await checkpointStore.saveCursor('stock', 'stalled');
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => createMcpClientSep3415Transport(pair.client),
+      checkpointStore,
+      admitOccurrence: async () => ({ kind: 'checkpointSafe' }),
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await manager.reconcileSubscriptions([
+        { subscriptionId: 'stock', serverId: 'warehouse', eventName: 'stock.changed', mode: 'poll', enabled: true, pollIntervalMs },
+      ]);
+      await vi.advanceTimersByTimeAsync(pollIntervalMs - 1);
+      expect(pollCursors).toEqual(['stalled']);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(pollCursors).toEqual(['stalled', 'stalled']);
+      await vi.advanceTimersByTimeAsync(peerDelayMs - 1);
+      expect(pollCursors).toEqual(['stalled', 'stalled']);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(pollCursors).toEqual(['stalled', 'stalled', 'stalled', 'advanced']);
+      expect(checkpointStore.cursors.get('stock')).toBe('advanced');
+    } finally {
+      await manager.dispose();
+      await pair.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { scenario: 'a replay at the same cursor', cursor: 'current', differentName: false },
+    { scenario: 'an unselected event from a cursorless peer', cursor: null, differentName: true },
+  ])('honors the peer delay after $scenario', async ({ cursor, differentName }) => {
+    const event = {
+      eventId: 'stock-1',
+      name: 'stock.changed',
+      timestamp: '2026-12-09T10:00:00.000Z',
+      data: { count: 3 },
+    };
+    const stalledEvent = differentName
+      ? { ...event, eventId: 'delivery-1', name: 'delivery.arrived' }
+      : event;
+    const pollCursors: Array<string | null | undefined> = [];
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [{ name: event.name, delivery: ['poll'] }],
+      pollEvents(request) {
+        pollCursors.push(request.cursor);
+        const events = pollCursors.length === 1 ? [event] : pollCursors.length === 2 ? [stalledEvent] : [];
+        return { events, ...(cursor === null ? {} : { cursor }), hasMore: events.length > 0, nextPollMs: 10_000 };
+      },
+    });
+    const checkpointStore = createInMemoryCheckpointStore();
+    if (cursor !== null) await checkpointStore.saveCursor('stock', cursor);
+    const admittedEventIds: string[] = [];
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => createMcpClientSep3415Transport(pair.client),
+      checkpointStore,
+      admitOccurrence: async ({ eventId }) => {
+        admittedEventIds.push(eventId);
+        return { kind: 'checkpointSafe' };
+      },
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await manager.reconcileSubscriptions([
+        { subscriptionId: 'stock', serverId: 'warehouse', eventName: event.name, mode: 'poll', enabled: true },
+      ]);
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(pollCursors).toEqual([cursor, cursor]);
+      expect(admittedEventIds).toEqual([event.eventId]);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(pollCursors).toEqual([cursor, cursor, cursor]);
+      expect(admittedEventIds).toEqual([event.eventId]);
+    } finally {
+      await manager.dispose();
+      await pair.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it('honors the peer delay when one page holds more events than it can remember', async () => {
+    const events = Array.from({ length: 10_001 }, (_, index) => ({
+      eventId: `stock-${index}`, name: 'stock.changed', timestamp: '2026-12-09T10:00:00.000Z', data: { count: 3 },
+    }));
+    let polls = 0;
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [{ name: 'stock.changed', delivery: ['poll'] }],
+      pollEvents() {
+        polls += 1;
+        return { events, hasMore: true, nextPollMs: 10_000 };
+      },
+    });
+    const admitted = new Set<string>();
+    const transport = createMcpClientSep3415Transport(pair.client);
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore: createInMemoryCheckpointStore(),
+      admitOccurrence: async ({ eventId }) => {
+        admitted.add(eventId);
+        return { kind: 'checkpointSafe' };
+      },
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await manager.reconcileSubscriptions([
+        { subscriptionId: 'stock', serverId: 'warehouse', eventName: 'stock.changed', mode: 'poll', enabled: true },
+      ]);
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(admitted.size).toBe(events.length);
+      expect(polls).toBe(1);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(polls).toBe(2);
+    } finally {
+      await manager.dispose();
+      await pair.close();
+      vi.useRealTimers();
     }
   });
 
@@ -2252,6 +2733,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       },
     });
 
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       await manager.reconcileSubscriptions([
         {
@@ -2278,7 +2760,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         params: {
           cursor: 'cur-active-1',
           truncated: false,
-          heartbeatMs: 35,
+          heartbeatMs: 1_000,
           _meta: { 'io.modelcontextprotocol/subscriptionId': reqId0 },
         },
       });
@@ -2309,6 +2791,21 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       });
       // Stream is STILL attempt 1 (not terminated or reconnected by recoverable error).
       expect(streamRequestIds).toHaveLength(1);
+
+      await server.notification({
+        method: 'notifications/events/event',
+        params: {
+          eventId: 'evt-other-event',
+          name: 'build.deleted',
+          timestamp: '2026-12-09T12:00:00.000Z',
+          data: { ok: true },
+          cursor: 'cur-other-event',
+          _meta: { 'io.modelcontextprotocol/subscriptionId': reqId0 },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'recoverableEventError' });
+      expect(checkpointStore.cursors.get('trig-amend-1')).toBe('cur-active-1');
 
       // A quiet stream recovers on a heartbeat while there is no event to admit.
       await server.notification({
@@ -2364,20 +2861,51 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
           _meta: { 'io.modelcontextprotocol/subscriptionId': reqId0 },
         },
       });
-      await new Promise((r) => setTimeout(r, 15));
+      await vi.advanceTimersByTimeAsync(0);
       expect(checkpointStore.saveCalls.length).toBe(savesBeforeHb + 1);
 
-      // 6. Silence past the server-granted heartbeatMs (35ms -> 70ms watchdog) triggers reconnect from 'cur-hb-3'.
-      await vi.waitFor(
-        () => {
-          expect(streamCursors.length).toBeGreaterThanOrEqual(2);
+      // Recoverable errors can be the only messages on an otherwise healthy stream.
+      for (let count = 0; count < 2; count += 1) {
+        await vi.advanceTimersByTimeAsync(900);
+        await server.notification({
+          method: 'notifications/events/error',
+          params: {
+            error: { code: -32603, message: 'A later unprocessed event' },
+            _meta: { 'io.modelcontextprotocol/subscriptionId': reqId0 },
+          },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+      }
+
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(streamRequestIds).toHaveLength(1);
+      expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'recoverableEventError' });
+      expect(checkpointStore.saveCalls).toHaveLength(savesBeforeHb + 1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(statuses.at(-1)).toMatchObject({ state: 'backingOff' });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(streamCursors).toEqual([null, 'cur-hb-3']);
+
+      // A late event from the expired stream cannot move the resumed position.
+      await server.notification({
+        method: 'notifications/events/event',
+        params: {
+          eventId: 'evt-late',
+          name: 'build.updated',
+          timestamp: '2026-12-09T12:00:00.000Z',
+          data: {},
+          cursor: 'cur-expired-stream',
+          _meta: { 'io.modelcontextprotocol/subscriptionId': reqId0 },
         },
-        { timeout: 1_500 },
-      );
-      expect(streamCursors[1]).toBe('cur-hb-3');
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(admitted.map(occurrence => occurrence.eventId)).toEqual(['evt-after-err-1']);
+      expect(checkpointStore.cursors.get('trig-amend-1')).toBe('cur-hb-3');
     } finally {
       await manager.dispose();
       await Promise.allSettled([client.close(), server.close()]);
+      vi.useRealTimers();
     }
   });
 
@@ -2392,12 +2920,31 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     await updateMachineRegistration(() => ({ machineId }));
     const accountId = 'mcp-event-account';
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`, encryption: null };
-    const sourceConfig = { serverId: 'release-server', eventName: 'release.published' };
-    const descriptor = { name: sourceConfig.eventName, delivery: [delivery] } satisfies McpEventDefinitionV1;
+    const sourceConfig = { serverId: 'release-server', eventName: 'release.published', input: { warehouse: 'west' } };
+    const inventorySchema = {
+      type: 'object', minProperties: 1, maxProperties: 1, required: ['warehouse'],
+      properties: { warehouse: { type: 'string', examples: ['west'] }, region: { type: 'string' } },
+    };
+    const descriptor = {
+      name: sourceConfig.eventName, delivery: [delivery], inputSchema: inventorySchema, payloadSchema: inventorySchema,
+    } satisfies McpEventDefinitionV1;
     const transportKind = delivery === 'poll' ? 'checkpointedPull' : 'socket';
-    const event = projectMcpEventsToAutomationCatalog({
+    const [entry] = projectMcpEventsToAutomationCatalog({
       serverId: sourceConfig.serverId, events: [descriptor],
-    })[0]!.event;
+    });
+    const event = entry!.event;
+    const { compilePluginJsonSchema } = await import('@happier-dev/protocol/plugins/actions/json-schema-validation');
+    const validateSource = compilePluginJsonSchema(event.automation.source.sourceConfigSchema);
+    const { input, ...sourceAddress } = sourceConfig;
+    for (const invalid of [{}, { input: {} }, { input: { region: 'north' } }]) {
+      expect.soft(validateSource({ ...sourceAddress, ...invalid })).toBe(false);
+    }
+    expect(validateSource({ ...sourceAddress, input })).toBe(true);
+    const payloadDataSchema = event.payloadSchema.properties?.data;
+    if (!payloadDataSchema) throw new Error('Missing declared payload data');
+    const validatePayload = compilePluginJsonSchema(payloadDataSchema);
+    expect.soft(validatePayload({ region: 'north' })).toBe(false);
+    expect(validatePayload({ warehouse: 'west' })).toBe(true);
     const pluginId = SEP3415_MCP_EVENTS_PLUGIN_ID_V1;
     const selector = {
       automationId: 'automation-release', triggerId: 'trigger-release', triggerRevision: 1,
@@ -2423,15 +2970,19 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     const firstStream = Promise.withResolvers<{ cursor?: string | null; requestId: string | number }>();
     const pair = await createStubSep3415McpPair({
       listEvents: () => [descriptor],
-      onStreamRequest: ({ cursor }, requestId) => firstStream.resolve({ cursor, requestId }),
-      pollEvents({ name, cursor }) {
+      onStreamRequest: ({ cursor, arguments: args }, requestId) => {
+        expect(args).toEqual(sourceConfig.input);
+        firstStream.resolve({ cursor, requestId });
+      },
+      pollEvents({ name, cursor, arguments: args }) {
+        expect(args).toEqual(sourceConfig.input);
         pollCursors.push(cursor);
-        if (pollCursors.length === 2) return { events: [], cursor, hasMore: true };
+        if (pollCursors.length === 2) return { events: [], cursor, hasMore: true, nextPollMs: 1 };
         if (pollCursors.length === 3) return secondGap.promise;
         if (pollCursors.length > 3) return { events: [], cursor, hasMore: false, nextPollMs: 60_000 };
         return {
           events: [{ eventId: 'release-1', name, timestamp: '2026-12-09T13:00:00.000Z',
-            data: { tag: 'v1.0.0' }, cursor: 'cur-release' }],
+            data: { warehouse: 'west' }, cursor: 'cur-release' }],
           truncated: true, cursor: 'cur-release', hasMore: true,
         };
       },
@@ -2522,7 +3073,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         await pair.server.notification({ method: 'notifications/events/active', params: { truncated: true, _meta } });
         await pair.server.notification({ method: 'notifications/events/event', params: {
           eventId: 'release-1', name: sourceConfig.eventName, timestamp: '2026-12-09T13:00:00.000Z',
-          data: { tag: 'v1.0.0' }, cursor: 'cur-release', _meta,
+          data: { warehouse: 'west' }, cursor: 'cur-release', _meta,
         } });
       }
       await vi.waitFor(() => {
@@ -2718,6 +3269,150 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       expect(checkpointStore.cursors.get('sub-hb-order')).toBe('cur-0');
     } finally {
       await manager.dispose();
+    }
+  });
+
+  it.each(['reconnects', 'is set up again'] as const)('never moves the saved position back when the source %s during a slow admission', async (change) => {
+    const events = [1, 2].map(n => ({
+      eventId: `evt-${n}`,
+      name: 'issue.created',
+      timestamp: '2026-12-28T06:00:00.000Z',
+      data: { n },
+      cursor: `cur-${n}`,
+    }));
+    const checkpointStore = createInMemoryCheckpointStore();
+    await checkpointStore.saveCursor('sub-slow', 'cur-0');
+    const saved: string[] = [];
+    const saveCursor = checkpointStore.saveCursor.bind(checkpointStore);
+    checkpointStore.saveCursor = async (subscriptionId, cursor) => {
+      saved.push(cursor);
+      await saveCursor(subscriptionId, cursor);
+    };
+    const streams: Sep3415EventStreamHandlers[] = [];
+    // The peer keeps its events. The second one happens while the source is away.
+    const transport: Sep3415ClientTransport = {
+      listEvents: async () => ({ events: [] }),
+      openEventStream: async ({ cursor }, handlers) => {
+        streams.push(handlers);
+        const available = streams.length === 1 ? events.slice(0, 1) : events;
+        for (const event of available.slice(cursor === 'cur-0' ? 0 : Number(cursor?.slice(4)))) void handlers.onEvent(event);
+        return { close: async () => {} };
+      },
+    };
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => { release = resolve; });
+    let admissions = 0;
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore,
+      admitOccurrence: async () => {
+        admissions += 1;
+        if (admissions === 1) await slow;
+        return { kind: 'checkpointSafe' };
+      },
+    });
+    const spec = {
+      subscriptionId: 'sub-slow',
+      serverId: 'srv-slow',
+      eventName: 'issue.created',
+      mode: 'stream',
+      initialBackoffMs: 1,
+    } as const;
+
+    try {
+      await manager.reconcileSubscriptions([spec]);
+      await vi.waitFor(() => expect(admissions).toBe(1));
+      if (change === 'reconnects') {
+        streams[0]!.onTerminated?.();
+      } else {
+        await manager.reconcileSubscriptions([]);
+        await manager.reconcileSubscriptions([spec]);
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+      release();
+      await vi.waitFor(() => expect(saved).toContain('cur-2'));
+      await new Promise(resolve => setTimeout(resolve, 25));
+      expect(saved).toEqual(['cur-1', 'cur-2']);
+      if (change === 'reconnects') expect(admissions).toBe(2);
+    } finally {
+      release();
+      await manager.dispose();
+    }
+  });
+
+  it('stops a source at once while an admission before its reconnect is still open', async () => {
+    let handlers: Sep3415EventStreamHandlers | undefined;
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => { release = resolve; });
+    const admitOccurrence = vi.fn(async () => { await slow; });
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => ({
+        listEvents: async () => ({ events: [] }),
+        openEventStream: async (_request, current) => {
+          handlers = current;
+          return { close: async () => {} };
+        },
+      }),
+      checkpointStore: createInMemoryCheckpointStore(),
+      admitOccurrence,
+    });
+    try {
+      await manager.reconcileSubscriptions([{ subscriptionId: 'sub-stop', serverId: 'srv-stop', eventName: 'issue.created', mode: 'stream' }]);
+      void handlers!.onEvent({ eventId: 'evt-1', name: 'issue.created', timestamp: '2026-12-28T06:00:00.000Z', data: {}, cursor: 'cur-1' });
+      await vi.waitFor(() => expect(admitOccurrence).toHaveBeenCalledOnce());
+      handlers!.onTerminated?.();
+      await new Promise(resolve => setTimeout(resolve, 10));
+      await manager.reconcileSubscriptions([]);
+      expect(manager.getOpenConnectionCount()).toBe(0);
+    } finally {
+      release();
+      await manager.dispose();
+    }
+  });
+
+  it('keeps the order of a source while another one with the same event is still admitting', async () => {
+    const requestIds: Array<string | number> = [];
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [{ name: 'issues.opened', delivery: ['push'] }],
+      onStreamRequest: (_params, requestId) => { requestIds.push(requestId); },
+    });
+    const transport = createMcpClientSep3415Transport(pair.client);
+    const checkpointStore = createInMemoryCheckpointStore();
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => { release = resolve; });
+    let slowSubscriptionId: string | undefined;
+    const admitted: Sep3415AdmittedOccurrenceInput[] = [];
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore,
+      admitOccurrence: async (occurrence) => {
+        admitted.push(occurrence);
+        slowSubscriptionId ??= occurrence.subscriptionId;
+        if (occurrence.subscriptionId === slowSubscriptionId) await slow;
+      },
+    });
+    const event = (n: number) => ({
+      eventId: `evt-${n}`, name: 'issues.opened', timestamp: '2026-12-28T06:00:00.000Z', data: { n }, cursor: `cur-${n}`,
+    });
+    try {
+      await manager.reconcileSubscriptions(['sub-A', 'sub-B'].map(subscriptionId => ({
+        subscriptionId, serverId: 'linear-mcp', eventName: 'issues.opened', mode: 'stream' as const,
+      })));
+      await vi.waitFor(() => expect(requestIds).toHaveLength(2));
+      await pair.emitEventNotification(event(1));
+      await vi.waitFor(() => expect(slowSubscriptionId).toBeDefined());
+      await pair.emitEventNotification(event(2), { relatedRequestId: requestIds[1]! });
+      const waiting = () => admitted.filter(item => item.subscriptionId !== slowSubscriptionId).map(item => item.eventId);
+      await vi.waitFor(() => expect(waiting()).toContain('evt-2'));
+      release();
+      await vi.waitFor(() => expect(waiting()).toHaveLength(2));
+      await new Promise(resolve => setTimeout(resolve, 25));
+      expect(waiting()).toEqual(['evt-1', 'evt-2']);
+      expect(checkpointStore.cursors.get(slowSubscriptionId === 'sub-A' ? 'sub-B' : 'sub-A')).toBe('cur-2');
+    } finally {
+      release();
+      await manager.dispose();
+      await pair.close();
     }
   });
 

@@ -4,6 +4,10 @@ import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { expect, it, vi } from 'vitest';
 import { buildMentionRefForKindV1, MENTION_KIND_V1, HappierStructuredInputV1Schema, StrictJsonValueSchema } from '@happier-dev/protocol';
+import { projectNativeSkillCatalog } from '@happier-dev/agent-session-host/nativeSkillCatalog';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import type { RpcHandler } from '@/api/rpc/types';
+import { registerSessionControlHandlers } from '@/rpc/handlers/sessionControls';
 import { SessionSkillCatalogListResponseV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import type { AgentSessionControlContext, AgentSessionRuntime, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createClaudeNativeRuntime } from '../../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
@@ -57,6 +61,62 @@ it.each(['create', 'resume'] as const)('submits the workspace path for uploads f
     expect(content).not.toContain(forged);
   } finally {
     await session.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('lists active Claude skills through Session RPC when an enabled plugin install is missing', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-claude-catalog-'));
+  const config = join(root, 'config');
+  const launchEnv = { HOME: root, USERPROFILE: root, CLAUDE_CONFIG_DIR: config };
+  const exec = createSdkExecFixture();
+  const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+  const sessionId = 'skill-session';
+  const operations = createClaudeAgentSdkTurnOperations({ ctx, permissionMode: 'default', directory: root, launchEnv, happierSessionId: sessionId });
+  const sessions = createClaudeNativeRuntime({ openSession: async () => operations,
+    resolveSupportsEffort: async () => false, resolveSupportsSystemPromptSnapshotOff: async () => false }).sessions!;
+  const known = { name: 'known', path: join(root, 'native', 'SKILL.md') };
+  const recoverable = { name: 'recoverable', path: join(config, 'skills', 'recoverable', 'SKILL.md') };
+  const unknown = { name: 'unknown' };
+  const allPaths = [known, recoverable, { ...unknown, path: join(root, 'other', 'SKILL.md') }];
+  let commands: ReadonlyArray<{ name: string; path?: string }> = allPaths;
+  // Only native command execution is substituted. Root discovery reads the actual files.
+  const controlContext = { session: { id: sessionId, cwd: root, activity: 'active', connectedAccounts: [] },
+    services: { exec: { readEnvironment: () => ({}), systemTools: { resolve: async () => ({ executable: { kind: 'system', path: '/fixture/claude' } }) },
+      run: async () => ({ stdout: new TextEncoder().encode(JSON.stringify({ type: 'control_response', response: {
+        subtype: 'success', request_id: 'happier-preflight-catalogs', response: { commands },
+      } })), stderr: new Uint8Array(), termination: { observed: { kind: 'exit', exitCode: 0 } } }) },
+      settings: { forScope: () => ({ snapshot: async () => ({ values: {} }) }) } },
+  } as unknown as AgentSessionControlContext;
+  const sessionContext = { services: controlContext.services,
+    session: { services: { activeInput: { bind: () => ({ dispose() {} }), publishStatus() {} }, models: { bind: () => ({ dispose() {} }) } } },
+  } as unknown as AgentSessionRuntimeContext;
+  let session: AgentSessionRuntime | undefined;
+  try {
+    await mkdir(join(config, 'skills', 'recoverable'), { recursive: true });
+    await writeFile(recoverable.path, '---\nname: recoverable\n---\nFixture skill\n');
+    await mkdir(join(config, 'plugins'), { recursive: true });
+    await writeFile(join(config, 'settings.json'), JSON.stringify({ enabledPlugins: { 'missing@fixture': true } }));
+    await writeFile(join(config, 'plugins', 'installed_plugins.json'), JSON.stringify({
+      version: 2, plugins: { 'missing@fixture': [{ scope: 'user', installPath: join(root, 'missing-install') }] },
+    }));
+    session = await sessions.open({ kind: 'create', sessionId, cwd: root,
+      launchEnvironment: { values: launchEnv, unset: [] } }, sessionContext);
+    const handlers = new Map<string, RpcHandler>();
+    registerSessionControlHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+      sessionRuntimeControls: { listSkills: async () => projectNativeSkillCatalog('claude',
+        await sessions.catalog!.list({ kind: 'skills' }, controlContext)) },
+    });
+    const read = async () => SessionSkillCatalogListResponseV1Schema.parse(
+      await handlers.get(SESSION_RPC_METHODS.SESSION_SKILL_CATALOG_LIST)!({}),
+    ).skills.map(({ name, path }) => path === undefined ? { name } : { name, path });
+
+    expect(await read()).toEqual(allPaths);
+    commands = [known, { name: recoverable.name }, unknown];
+    expect(await read()).toEqual([known, recoverable, unknown]);
+  } finally {
+    await session?.dispose();
+    await operations.disposeProviderSession();
     await rm(root, { recursive: true, force: true });
   }
 });

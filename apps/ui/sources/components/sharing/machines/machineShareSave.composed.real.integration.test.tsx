@@ -60,7 +60,7 @@ describe('Machine sharing save result through the real route and SQLite', () => 
     }, 180_000);
     afterAll(async () => { if (database) await database.close(); });
 
-    it.each(['current', 'earlier strict'] as const)('finds a Team from the second Home page in the share sheet on a %s Home', async version => {
+    it('finds a Team from the second Home page in the share sheet', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const teams = Array.from({ length: TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1 + 1 }, (_, index) => ({
             id: randomUUID(), name: index < TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1 ? `Ahead ${index}` : 'Yellow Horizon',
@@ -90,8 +90,6 @@ describe('Machine sharing save result through the real route and SQLite', () => 
             if (request.path !== '/v1/teams/list') return undefined;
             const searched = request.body != null && Object.hasOwn(request.body, 'query');
             if (searched) {
-                // Model the earlier Home's closed input at the network boundary.
-                if (version === 'earlier strict') return Response.json({ error: 'invalid_team_input' }, { status: 400 });
                 teamSearches += 1;
                 await delayedTeamSearch;
             }
@@ -128,32 +126,17 @@ describe('Machine sharing save result through the real route and SQLite', () => 
                 await act(async () => { searchField().props.onChangeText('Yellow Horizon'); });
                 const person = `team-share-candidate-account:${matchAccountId}`;
                 await vi.waitFor(() => expect(screen.findByTestId(person)).not.toBeNull());
-                if (version === 'current') {
-                    await screen.pressByTestIdAsync('team-share-invite');
-                    await vi.waitFor(() => expect(teamSearches).toBe(1));
-                    expect(screen.findByTestId(person)).not.toBeNull();
-                    expect(screen.findByTestId(target)).toBeNull();
-                    expect(added).toEqual([]);
-                    expect(browser.window.document.querySelector('[data-happier-live-region="true"]')?.textContent ?? '')
-                        .not.toContain(t('shareSheet.noMatchingPeople', { query: 'Yellow Horizon' }));
-                    await act(async () => { releaseTeamSearch(); });
-                } else {
-                    await vi.waitFor(() => expect(screen.findByTestId('team-share-browse:team')).not.toBeNull());
-                    await screen.pressByTestIdAsync('team-share-invite');
-                    await vi.waitFor(() => expect(screen.findByTestId(person)).not.toBeNull());
-                    expect(added).toEqual([]);
-                    const browse = screen.findByTestId('team-share-browse:team');
-                    expect(browse).not.toBeNull();
-                    await screen.pressByTestIdAsync('team-share-browse:team');
-                    const more = 'team-share-editor:list:pagination:more';
-                    await vi.waitFor(() => expect(screen.findByTestId(more)).not.toBeNull());
-                    expect(screen.findByTestId(target)).toBeNull();
-                    expect(screen.getTextContent()).not.toContain(t('common.noMatches'));
-                    await screen.pressByTestIdAsync(more);
-                }
+                await screen.pressByTestIdAsync('team-share-invite');
+                await vi.waitFor(() => expect(teamSearches).toBe(1));
+                expect(screen.findByTestId(person)).not.toBeNull();
+                expect(screen.findByTestId(target)).toBeNull();
+                expect(added).toEqual([]);
+                expect(browser.window.document.querySelector('[data-happier-live-region="true"]')?.textContent ?? '')
+                    .not.toContain(t('shareSheet.noMatchingPeople', { query: 'Yellow Horizon' }));
+                await act(async () => { releaseTeamSearch(); });
                 await vi.waitFor(() => expect(screen.findByTestId(target)).not.toBeNull());
                 expect(added).toEqual([]);
-                if (version === 'current') expect(teamSearches).toBe(1);
+                expect(teamSearches).toBe(1);
             } finally {
                 await screen.unmount();
             }
@@ -201,10 +184,13 @@ describe('Machine sharing save result through the real route and SQLite', () => 
         await app.ready();
         const browser = new BrowserDocument('<!doctype html><html><body></body></html>');
         vi.stubGlobal('document', browser.window.document);
+        let machineDetailUnavailable = false;
         const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-share-save.test', accountId: owner.id,
             settings: { actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: {} } },
         }], route: async request => {
-            if (request.path !== `/v1/machines/${machine.id}/access`) return undefined;
+            if (request.path === `/v1/machines/${machine.id}`) {
+                if (machineDetailUnavailable) return Response.json({ error: 'unavailable' }, { status: 503 });
+            } else if (request.path !== `/v1/machines/${machine.id}/access`) return undefined;
             const response = await app.inject({ method: request.method, url: request.path,
                 headers: { 'x-test-user-id': request.accountId ?? '', 'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) },
                 ...(request.body === undefined ? {} : { payload: request.body }) });
@@ -246,12 +232,28 @@ describe('Machine sharing save result through the real route and SQLite', () => 
             expect((await grant()).accessLevel).toBe('admin');
             expect(current?.response?.grants[0]?.level).toBe('admin');
             await db.$executeRawUnsafe('DROP TRIGGER reject_machine_share_downgrade');
+            machineDetailUnavailable = true;
             await screen.pressByTestIdAsync(`machine-share-retry:${principalKey}`);
+            await vi.waitFor(async () => expect((await grant()).accessLevel).toBe('view'));
+            await vi.waitFor(() => expect(current?.model.grants[0]?.operation).toMatchObject({
+                kind: 'error', error: { code: 'machine_owner_share_write_incomplete', retryable: true },
+            }));
+            await vi.waitFor(() => expect(announcement()).toBe(t('errors.machineOwnerShareWriteIncomplete')));
+            machineDetailUnavailable = false;
+            // The grant is already at view, so this retry goes through the normal confirmation.
+            const previousReview = review.confirm;
+            await screen.pressByTestIdAsync(`machine-share-retry:${principalKey}`);
+            await vi.waitFor(() => {
+                expect(review.confirm).toBeTypeOf('function');
+                expect(review.confirm).not.toBe(previousReview);
+            });
+            await act(async () => { review.confirm!(true); });
             await vi.waitFor(() => expect(current?.response?.grants[0]?.level).toBe('view'));
             await vi.waitFor(() => expect(announcement()).toBe(t('machines.sharing.saved')));
             expect((await grant()).accessLevel).toBe('view');
             expect(home.requests.filter(request => request.method === 'PUT').map(request => request.body)).toEqual([
                 { principal: grantPrincipal, level: 'admin' },
+                { principal: grantPrincipal, level: 'view' },
                 { principal: grantPrincipal, level: 'view' },
                 { principal: grantPrincipal, level: 'view' },
             ]);

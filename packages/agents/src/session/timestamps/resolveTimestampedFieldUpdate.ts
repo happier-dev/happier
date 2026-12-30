@@ -1,4 +1,4 @@
-export type TimestampedFieldStaleBehavior = 'drop' | 'bump-if-value-changed';
+export type TimestampedFieldStaleBehavior = 'drop' | 'bump-if-value-changed' | 'bump';
 
 export type TimestampedFieldValue<TValue> = Readonly<{
   value: TValue;
@@ -45,7 +45,7 @@ export function resolveTimestampedFieldUpdate<TValue>(params: Readonly<{
   }
 
   const isEqual = params.isEqual ?? Object.is;
-  if (params.current && isEqual(params.current.value, params.candidate.value)) {
+  if (params.staleBehavior === 'bump-if-value-changed' && params.current && isEqual(params.current.value, params.candidate.value)) {
     return { accepted: false, reason: 'unchanged' };
   }
 

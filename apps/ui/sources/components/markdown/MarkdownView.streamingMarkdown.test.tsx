@@ -69,6 +69,21 @@ describe('MarkdownView (streaming markdown)', () => {
         expect(screen.findByType(CodeBlockView).props.growing).toBeFalsy();
     }, 60_000);
 
+    it('settles an open fence when the reply finishes without a closing marker', async () => {
+        const { MarkdownView } = await import('./MarkdownView');
+        const markdown = ['```ts', 'const answer = 42;'].join('\n');
+        const screen = await renderScreen(<MarkdownView markdown={markdown} streamingMode="streaming" />);
+
+        const code = screen.findByType(CodeBlockView);
+        expect(code.props.growing).toBe(true);
+        await screen.update(<MarkdownView markdown={markdown} streamingMode="static" />);
+
+        expect(screen.findByType(CodeBlockView)).toBe(code);
+        expect(code.props.growing).toBeFalsy();
+        expect(visibleText(screen)).toContain('const answer = 42;');
+        await screen.unmount();
+    }, 60_000);
+
     it('reads an unfinished patch as code instead of re-parsing it as a diff on every chunk', async () => {
         const { DiffFilesListView } = await import('@/components/ui/code/diff/DiffFilesListView');
         const screen = await renderStreamingMarkdown(['```diff', '--- a/a.ts', '+++ b/a.ts', '@@ -1 +1 @@', '-const a = 1'].join('\n'));
@@ -116,7 +131,9 @@ describe('MarkdownView (streaming markdown)', () => {
         expect(onOptionPress).toHaveBeenCalledWith({ title: 'Review first' });
     }, 60_000);
 
-    it('keeps option tap and long-press copy handling separate', async () => {
+    it.each(['web', 'android'] as const)('copies a held reply and sends the next tap on %s', async (platform) => {
+        const { Platform } = await import('react-native');
+        const previousPlatform = Platform.OS;
         const { MarkdownView } = await import('./MarkdownView');
         const onOptionPress = vi.fn();
         const onOptionLongPress = vi.fn(async () => true);
@@ -126,8 +143,9 @@ describe('MarkdownView (streaming markdown)', () => {
             '</options>',
         ].join('\n');
 
+        Platform.OS = platform;
         const screen = await renderScreen(
-            React.createElement(MarkdownView as any, {
+            React.createElement(MarkdownView, {
                 markdown,
                 onOptionPress,
                 onOptionLongPress,
@@ -139,25 +157,31 @@ describe('MarkdownView (streaming markdown)', () => {
         const [optionButton] = screen.findAllByType('Pressable');
         expect(optionButton).toBeTruthy();
 
-        await act(async () => {
-            await optionButton!.props.onLongPress?.();
-        });
+        try {
+            await act(async () => {
+                optionButton!.props.onPressIn?.();
+                await optionButton!.props.onLongPress?.();
+                optionButton!.props.onPressOut?.();
+                // Native Pressability suppresses onPress when the hold is released.
+                if (platform === 'web') optionButton!.props.onPress?.();
+            });
 
-        expect(onOptionLongPress).toHaveBeenCalledWith({ title: 'Run command' });
-        expect(onOptionPress).not.toHaveBeenCalled();
-        expect(screen.findByTestId('markdown-option-copy-feedback:0')).toBeTruthy();
+            expect(onOptionLongPress).toHaveBeenCalledExactlyOnceWith({ title: 'Run command' });
+            expect(onOptionPress).not.toHaveBeenCalled();
+            expect(screen.findByTestId('markdown-option-copy-feedback:0')).toBeTruthy();
 
-        await act(async () => {
-            optionButton!.props.onPress?.();
-        });
+            await act(async () => {
+                if (platform === 'web') optionButton!.props.onPointerDown?.({});
+                optionButton!.props.onPressIn?.();
+                optionButton!.props.onPressOut?.();
+                optionButton!.props.onPress?.();
+            });
 
-        expect(onOptionPress).not.toHaveBeenCalled();
-
-        await act(async () => {
-            optionButton!.props.onPress?.();
-        });
-
-        expect(onOptionPress).toHaveBeenCalledWith({ title: 'Run command' });
+            expect(onOptionPress).toHaveBeenCalledExactlyOnceWith({ title: 'Run command' });
+        } finally {
+            await screen.unmount();
+            Platform.OS = previousPlatform;
+        }
     }, 60_000);
 
     it('passes web streaming animation to enriched prose without legacy outer run wrappers', async () => {

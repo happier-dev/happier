@@ -119,12 +119,15 @@ export function createConnectedAccountModelObserver(input: Readonly<{
 }
 
 /** Exact-membership consumers take observations. Presentation can also use native candidates. */
-export function observedConnectedAccountDescriptors(
+export function projectConnectedAccountObservation(
   observation: AgentProviderCatalogObservationResult | null,
   includeNativeCandidates = false,
-) {
+): Readonly<{ rows: readonly Pick<ProviderSourceModelCatalog['rows'][number], 'descriptor' | 'catalog'>[]; candidate: boolean }> | null {
   if (!observation || (observation.source === 'static' && !includeNativeCandidates)) return null;
-  return { descriptors: observation.models, stale: observation.stale, candidate: observation.source === 'static' };
+  const { stale, observedAt, staleAt } = observation;
+  const catalog = { stale, ...(observedAt === undefined ? {} : { observedAt }),
+    ...(staleAt === undefined ? {} : { staleAt }) };
+  return { rows: observation.models.map(descriptor => ({ descriptor, catalog })), candidate: observation.source === 'static' };
 }
 
 export type ManagedConnectedAccountCatalogObservation = Readonly<{

@@ -30,7 +30,8 @@ export function createBackupFreshnessObserver(
         }, async readBackupHistory(target) {
             const history = await executor.execute(DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1, target, context);
             if (!history.ok) throw createActionExecuteFailureError({ ok: false, errorCode: history.errorCode, error: history.errorCode });
-            return DeploymentBackupHistoryResultSchema.parse(history.result);
+            const result = DeploymentBackupHistoryResultSchema.parse(history.result);
+            return 'audience' in result ? undefined : result;
         } }, observation);
     };
 }

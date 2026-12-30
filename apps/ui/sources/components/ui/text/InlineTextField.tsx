@@ -10,7 +10,7 @@ export type InlineTextEditor = Readonly<{
     accessibilityLabel: string;
     accessibilityHint?: string;
     onChangeText: (next: string) => void;
-    onCommit?: () => void;
+    onCommit?: (value: string) => void;
     onFocus?: () => void;
     editable?: boolean;
     /** The field a new document starts in. */
@@ -50,13 +50,13 @@ export function InlineTextField(props: Readonly<{
     const [editingValue, setEditingValue] = React.useState(editor.value);
     // A change that doesn't answer typing was made elsewhere (another device, Undo). Show it, so the next key
     // doesn't write the old text over it.
-    const typedRef = React.useRef(false);
+    const typedRef = React.useRef<string | null>(null);
     React.useLayoutEffect(() => {
-        if (!typedRef.current) {
+        if (typedRef.current === null) {
             valueAtFocusRef.current = editor.value;
             setEditingValue(editor.value);
         }
-        typedRef.current = false;
+        typedRef.current = null;
     }, [editor.value]);
     const singleLine = props.multiline !== true;
     const [contentHeight, setContentHeight] = React.useState<number | null>(null);
@@ -92,20 +92,24 @@ export function InlineTextField(props: Readonly<{
         const key = event.nativeEvent.key;
         if (key === 'Escape') {
             event.preventDefault?.();
-            setEditingValue(valueAtFocusRef.current);
-            latestRef.current.onChangeText(valueAtFocusRef.current);
+            const restored = valueAtFocusRef.current;
+            // Web blur can run before React applies the restored draft.
+            typedRef.current = restored;
+            setEditingValue(restored);
+            latestRef.current.onChangeText(restored);
             inputRef.current?.blur?.();
             return;
         }
         if (singleLine && key === 'Enter' && event.nativeEvent.shiftKey !== true) {
             event.preventDefault?.();
-            latestRef.current.onCommit?.();
             inputRef.current?.blur?.();
         }
     }, [singleLine]);
     const restingLines = props.oneLine ? 1 : props.restingLines;
     const value = focused ? editingValue : editor.value;
-    const resting = restingLines !== undefined && !focused && value.length > 0;
+    // A placeholder that is the title a reader sees rests like one, so a narrow row ends it with an ellipsis.
+    const restingText = value.length > 0 ? value : props.placeholderTone === 'ink' ? editor.placeholder : '';
+    const resting = restingLines !== undefined && !focused && restingText.length > 0;
     // A field of one line keeps the clamped words' place while it is edited, so the bar doesn't move around it.
     const editingInPlace = props.oneLine === true && focused && value.length > 0;
     const field = (
@@ -122,24 +126,23 @@ export function InlineTextField(props: Readonly<{
             multiline={props.oneLine !== true}
             {...(Platform.OS === 'web' && !props.oneLine ? { numberOfLines: 1, onContentSizeChange: handleContentSizeChange, onLayout: handleLayout } : {})}
             submitBehavior={singleLine ? 'blurAndSubmit' : 'newline'}
-            onSubmitEditing={singleLine ? () => latestRef.current.onCommit?.() : undefined}
             onKeyPress={handleKeyPress as never}
             onFocus={() => {
-                typedRef.current = false;
+                typedRef.current = null;
                 valueAtFocusRef.current = latestRef.current.value;
                 setEditingValue(latestRef.current.value);
                 setFocused(true);
                 latestRef.current.onFocus?.();
             }}
-            onBlur={() => { setFocused(false); latestRef.current.onCommit?.(); }}
+            onBlur={() => { setFocused(false); latestRef.current.onCommit?.(typedRef.current ?? editingValue); }}
             onChangeText={(next) => {
                 const value = singleLine ? next.replace(/[\r\n]+/g, ' ') : next;
-                typedRef.current = true;
+                typedRef.current = value;
                 setEditingValue(value);
                 latestRef.current.onChangeText(value);
             }}
             scrollEnabled={false}
-            style={[props.style, contentHeight === null ? null : { height: contentHeight }, resting ? RESTING_FIELD_STYLE : editingInPlace ? EDITING_FIELD_STYLE : null]}
+            style={[props.style, restingLines === 1 ? NO_SCROLLBAR_STYLE : null, contentHeight === null ? null : { height: contentHeight }, resting ? RESTING_FIELD_STYLE : editingInPlace ? EDITING_FIELD_STYLE : null]}
         />
     );
     if (restingLines === undefined) return field;
@@ -153,13 +156,15 @@ export function InlineTextField(props: Readonly<{
                 importantForAccessibility="no-hide-descendants"
                 style={editingInPlace ? [props.style, INVISIBLE_STYLE] : props.style}
             >
-                {value}
+                {resting ? restingText : value}
             </Text> : null}
             {field}
         </View>
     );
 }
 
+/** A one-line name grows while it is edited, so a browser never draws scroll arrows in it. */
+const NO_SCROLLBAR_STYLE = Platform.OS === 'web' ? { overflow: 'hidden' } as const : null;
 /** Beside other parts of a row the clamped words give way, as the read-only title does. */
 const RESTING_FRAME_STYLE = { position: 'relative', flexShrink: 1, minWidth: 0 } as const;
 const IN_PLACE_FIELD_STYLE = { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, height: '100%' } as const;

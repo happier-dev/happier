@@ -4,7 +4,7 @@ import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { PluginJsonValueV2Schema } from '../plugins/contributions/publicTypes.js';
-import { AutomationEventSourceInstanceIdV1Schema } from '../automations/automationEventJsonBoundsV1.js';
+import { AutomationEventSourceInstanceIdV1Schema, AutomationSourceSelectorIdV1Schema } from '../automations/automationEventJsonBoundsV1.js';
 import { MachineTargetV1Schema } from '../machines/machineAccessV1.js';
 import { DeploymentIdentifierV1Schema as id } from './deploymentIdentifiersV1.js';
 import { EnvironmentHealthCheckSubjectV1Schema, HealthCheckSubjectV1Schema, type HealthCheckSubjectV1 } from './healthCheckSubjectV1.js';
@@ -16,6 +16,7 @@ import type { DeploymentDomainHealthCheckV1 } from './deploymentDomainHealthChec
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { MACHINE_STORAGE_DOCKER_PRUNE_ACTION_ID } from '../actions/specs/storageActionIdsV1.js';
 import { MACHINE_STORAGE_DOCKER_PRUNE_UNUSED_SELECTION } from '../storage/storageV1.js';
+import { HealthCheckFailureFactV1Schema } from './healthCheckFailureFactV1.js';
 
 /** A listener reads saved transitions; it does not enroll or execute a probe. */
 export const SavedHealthTransitionSourceV1Schema = lazyZodSchema(() => z.strictObject({
@@ -57,6 +58,10 @@ const httpEndpoint = lazyZodSchema(() => z.string().check(z.refine(value => {
         return (url.protocol === 'http:' || url.protocol === 'https:') && !url.username && !url.password;
     } catch { return false; }
 }, { abort: true })));
+
+function isCertificateCheckEndpoint(endpoint: string): boolean {
+    return new URL(endpoint).protocol === 'https:';
+}
 
 /** Domain identity lives on the binding; its path/status are read from that Domain. */
 export const HealthCheckDomainHttpConfigV1Schema = lazyZodSchema(() => z.strictObject({ keyword: z.optional(keyword) }));
@@ -245,7 +250,16 @@ export const HealthCheckSetupInputV1BaseSchema = lazyZodSchema(() => z.strictObj
 }));
 export const HealthCheckSetupInputV1Schema = lazyZodSchema(() => z.union([
     HealthCheckSetupInputV1BaseSchema.check(z.refine(hasConsistentChecks)), environmentNotificationSource,
-]));
+]).check(z.superRefine(({ checks }, context) => {
+    checks.forEach(({ kind, config }, index) => {
+        if (kind.pluginId === HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 && kind.localId === 'certificate'
+            && typeof config === 'object' && config !== null && 'endpoint' in config && typeof config.endpoint === 'string'
+            && !isCertificateCheckEndpoint(config.endpoint)) {
+            context.addIssue({ code: 'custom', path: ['checks', index, 'config', 'endpoint'],
+                message: 'A certificate check needs an https:// address.' });
+        }
+    });
+})));
 export type HealthCheckSetupInputV1 = z.infer<typeof HealthCheckSetupInputV1Schema>;
 export const HealthCheckSetupInputV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(HealthCheckSetupInputV1Schema));
 
@@ -306,6 +320,7 @@ export const HealthCheckTransitionV1Schema = lazyZodSchema(() => z.strictObject(
     sourceInstanceId: z.string(), subject: HealthCheckSubjectV1Schema, checkId: z.string(),
     transition: z.enum(['failed', 'recovered']), observedAt: z.number().check(z.int(), z.minimum(0)),
     failureStatus: z.optional(z.literal('degraded')),
+    failureFact: z.optional(HealthCheckFailureFactV1Schema),
     vantage: z.optional(HealthCheckProbeVantageV1Schema),
 }));
 export type HealthCheckTransitionV1 = z.infer<typeof HealthCheckTransitionV1Schema>;
@@ -360,7 +375,7 @@ function homeMonitorDefinitionSchema<Heartbeat extends z.ZodMiniType>(heartbeatT
     z.strictObject({ ...shared, kind: z.literal('http'), target: httpTarget }),
     z.strictObject({ ...shared, kind: z.literal('certificate'), target: z.extend(httpTarget, {
       minimumValidForMs: z.optional(z.int().check(z.minimum(0))),
-    }).check(z.refine(target => new URL(target.endpoint).protocol === 'https:')) }),
+    }).check(z.refine(target => isCertificateCheckEndpoint(target.endpoint))) }),
     z.strictObject({ ...shared, kind: z.literal('tcp'), target: HealthCheckTcpConfigV1Schema }),
     z.strictObject({ ...shared, kind: z.literal('dns'), target: HealthCheckDnsConfigV1Schema }),
     z.strictObject({ ...shared, kind: z.literal('heartbeat'), target: heartbeatTarget }),
@@ -376,12 +391,20 @@ export const HomeMonitorPlacementDefinitionV1Schema = lazyZodSchema(() =>
   homeMonitorDefinitionSchema(z.partial(HealthCheckHeartbeatConfigV1Schema, { webhookEndpointId: true })));
 export type HomeMonitorDefinitionV1 = z.infer<typeof HomeMonitorDefinitionV1Schema>;
 
+/** Identifies the Machine check independently of its editable probe settings. */
+export const HomeMonitorMachineOriginV1Schema = lazyZodSchema(() => z.strictObject({
+  sourceSelectorId: AutomationSourceSelectorIdV1Schema,
+  checkId: HealthCheckDefinitionV1Schema.shape.checkId,
+}));
+export type HomeMonitorMachineOriginV1 = z.infer<typeof HomeMonitorMachineOriginV1Schema>;
+
 /** The definition exposed by the private Automation detail, independent of worker progress. */
 export const HomeMonitorStoredDefinitionV1Schema = lazyZodSchema(() => z.object({
   v: z.literal(1),
   definition: HomeMonitorDefinitionV1Schema,
+  movedFrom: z.optional(HomeMonitorMachineOriginV1Schema),
   /** The Environment this check was added for, whose list and Health it belongs to. */
-  subject: z.optional(EnvironmentHealthCheckSubjectV1Schema),
+  subject: z.optional(HealthCheckSubjectV1Schema),
 }));
 
 /** Proposals carried in a Home-authored incident. The selected Action owns review and execution. */

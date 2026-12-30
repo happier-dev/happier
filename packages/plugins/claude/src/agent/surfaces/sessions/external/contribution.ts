@@ -29,7 +29,7 @@ import { lstat, open, readdir, realpath } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 import { discoverAgentAccountingJsonlSource } from '@happier-dev/plugin-sdk/sessions/file-stores';
-import { inspectClaudeProjectsRoot, isSafeClaudeJsonlPathSegment, listAuthorizedClaudeProjectIds, lookupClaudeJsonlSessionFileWithStats, readClaudeProjectTranscriptPath, resolveClaudeJsonlSessionFile, resolveClaudeLogCompanionPath } from './files.js';
+import { ClaudeBrowseProjectsLookupError, inspectClaudeProjectsRoot, isSafeClaudeJsonlPathSegment, listAuthorizedClaudeProjectIds, lookupClaudeJsonlSessionFileWithStats, readClaudeProjectTranscriptPath, resolveClaudeJsonlSessionFile, resolveClaudeLogCompanionPath } from './files.js';
 import { resolveClaudeManagedConfigDir } from '../../../environment.js';
 import {
     projectClaudeExternalSessionSource,
@@ -795,6 +795,9 @@ export function createClaudeExternalSessionsContribution(params: Readonly<{
                 const after = invocationFailure(request);
                 if (after) return after;
                 if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed('agent_error', error.message, false);
+                if (error instanceof ClaudeBrowseProjectsLookupError && error.failure.code === 'permission_denied') {
+                    return failed('not_authorized', error.message);
+                }
                 if (reader && error instanceof reader.ClaudeCandidateResultBudgetTooSmallError) {
                     return createAgentExternalSessionsProducerOverflowFailure(error.message);
                 }

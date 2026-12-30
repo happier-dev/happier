@@ -3,6 +3,8 @@ import { AccountPqModuleLoadError } from '@happier-dev/protocol/crypto/accountPq
 
 import { whenLaunchUsable } from '@/boot/launchCurtain';
 import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { readTokenAccountId } from '@/utils/auth/parseToken';
 import { areServerProfileIdentifiersEquivalent, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -23,32 +25,42 @@ function readEnrollmentFailureCode(error: unknown): string | undefined {
 
 /** The returned promise settles once this run is over, whatever came of it. */
 export function scheduleCreatedAccountPqEnrollment(
-    home: CreatedAccountHome,
+    target: CreatedAccountHome | Readonly<{
+        serverId: string;
+        resolveHome: () => Promise<CreatedAccountHome | null>;
+        recipientAlreadyAvailable?: true;
+    }>,
     token: string,
     acquireTransport?: () => Promise<EnrollmentTransportLease>,
 ): Promise<void> {
-    // This device enrolls the Account by itself; a Session waiting on that setup reads it here.
-    publishAccountPqSelfEnrollment(home.serverId, { status: 'enrolling' });
-    const run = whenLaunchUsable().then(async () => {
-        if (home.isCurrent?.() === false) {
-            publishAccountPqSelfEnrollment(home.serverId, null);
-            return;
-        }
-        const isActiveHome = () => areServerProfileIdentifiersEquivalent(home.serverId, getActiveServerSnapshot().serverId);
+    const scope = createServerAccountScope(target.serverId, readTokenAccountId({ token }));
+    const publish = (state: Parameters<typeof publishAccountPqSelfEnrollment>[1]) => {
+        if (scope) publishAccountPqSelfEnrollment(scope, state);
+    };
+    const run = Promise.resolve().then(async () => {
+        let home: CreatedAccountHome | null = null;
+        const isActiveSignIn = () => home?.isCurrent?.() !== false
+            && areServerProfileIdentifiersEquivalent(target.serverId, getActiveServerSnapshot().serverId);
         let acquired: EnrollmentTransportLease | undefined;
         try {
+            home = 'resolveHome' in target ? await target.resolveHome() : target;
+            if (home) await whenLaunchUsable();
+            if (!home || home.isCurrent?.() === false) {
+                publish(null);
+                return;
+            }
             const { enrollCreatedAccountPq } = await import('./enrollCreatedAccountPq');
             acquired = await acquireTransport?.();
             const enrolled = await enrollCreatedAccountPq({ ...home, ...acquired?.transport }, token);
-            publishAccountPqSelfEnrollment(home.serverId, enrolled ? { status: 'enrolled' } : null);
-            if (enrolled && isActiveHome()) {
+            publish(enrolled ? { status: 'enrolled' } : null);
+            if (enrolled && isActiveSignIn()) {
                 retirePresentationNotice(ENROLLMENT_NOTICE_KEY);
             }
         } catch (error) {
             const code = readEnrollmentFailureCode(error);
             // A sign-in that changed meanwhile owns its own enrollment; this run no longer speaks for the device.
-            publishAccountPqSelfEnrollment(home.serverId, home.isCurrent?.() === false ? null : { status: 'failed' });
-            if (code && isActiveHome()) {
+            publish(!home || home.isCurrent?.() === false ? null : { status: 'failed' });
+            if (code && home && isActiveSignIn()) {
                 publishPresentationNotice({
                     key: ENROLLMENT_NOTICE_KEY,
                     severity: 'warning',
@@ -61,6 +73,13 @@ export function scheduleCreatedAccountPqEnrollment(
             await acquired?.close();
         }
     });
+    const completion = run.catch(() => {});
+    // Publish before resolving the transport. An available recipient only needs background verification.
+    if (scope && !('recipientAlreadyAvailable' in target && target.recipientAlreadyAvailable)) {
+        publishAccountPqSelfEnrollment(scope, { status: 'enrolling' }, completion);
+    } else {
+        publish(null);
+    }
     fireAndForget(run, {
         onError: (error) => {
             // Report only codes owned by enrollment. Transport errors may contain sensitive details.
@@ -71,5 +90,5 @@ export function scheduleCreatedAccountPqEnrollment(
             });
         },
     });
-    return run.catch(() => {});
+    return completion;
 }

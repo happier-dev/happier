@@ -13,7 +13,8 @@ import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/ac
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { runningDeploymentDigestForEnvironment } from './environmentSecretAnchor';
+import { createEnvironmentSecretAnchorForHost, runningDeploymentDigestForEnvironment } from './environmentSecretAnchor';
+import { environmentSecretMarkV1 } from '@happier-dev/protocol/deployments/environmentSecretAnchorV1';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
@@ -28,6 +29,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { prepareEnvironmentSecretBindingsForLaunch } from './prepareEnvironmentSecretBindingsForLaunch';
+import { readEnvironmentSecretLaunchAdmissionForHost } from './readEnvironmentSecretLaunchAdmissionForHost';
 import { createPrepareDeploymentBindingsForHost } from './prepareDeploymentBindingsForHost';
 import { createDaemonDeploymentActionDeps } from '../createDaemonDeploymentActionDeps';
 import { createOwnServerDeploymentRuntimeForHost } from '../targets/ownServer/ownServerDeploymentHostRuntime';
@@ -65,6 +67,10 @@ afterEach(async () => {
 });
 
 it.each([
+    { placementChange: false, mode: 'plain' as const, external: false, preTarget: true, deferredBuild: true,
+        name: 'saves plain-account Build variables before placement and delivers them to the later builder' },
+    { placementChange: false, mode: 'e2ee' as const, external: false, preTarget: true, deferredBuild: true,
+        name: 'saves encrypted-account Build variables before placement and delivers them to the later builder' },
     { placementChange: false, mode: 'plain' as const, external: false, uncodedReadFailure: true,
         name: 'keeps an uncoded bindings read failure private and diagnosable through daemon preparation' },
     { placementChange: false, mode: 'e2ee' as const, external: false, removeOwnDataRole: true,
@@ -80,8 +86,8 @@ it.each([
         name: 'publishes the reviewed configure binding child with its distinct admitted artifact identity' },
     { placementChange: false, mode: 'plain' as const, external: false, preTarget: true, replay: true, configureChild: true, templateChild: true,
         name: 'publishes the reviewed template binding child with its distinct admitted artifact identity' },
-    { placementChange: false, mode: 'plain' as const, external: false, name: 'prepares plain authored and prepared bindings through the default daemon factory' },
-    { placementChange: false, mode: 'e2ee' as const, external: false, name: 'prepares E2EE authored and prepared bindings through the default daemon factory' },
+    { placementChange: false, mode: 'plain' as const, external: false, registrySignIn: true, name: 'prepares plain authored and prepared bindings through the default daemon factory' },
+    { placementChange: false, mode: 'e2ee' as const, external: false, registrySignIn: true, name: 'prepares E2EE authored and prepared bindings through the default daemon factory' },
     { placementChange: false, mode: 'plain' as const, external: false, replay: true, name: 'uses the reacquired root requester custody for approved copy bindings' },
     { placementChange: false, mode: 'e2ee' as const, external: false, replay: true, name: 'uses the reacquired E2EE root requester custody for approved copy bindings' },
     { placementChange: false, mode: 'plain' as const, external: false, replay: true, missingCustody: true,
@@ -108,7 +114,10 @@ it.each([
     { placementChange: false, mode: 'e2ee' as const, external: false, atomicMove: true, name: 'saves the reviewed database connection and ordinary secret bindings atomically for E2EE' },
     { placementChange: true, mode: 'plain' as const, external: false, name: 'refreshes exact shared-resource uses after the current placement writer moves builder C to runtime A' },
     { placementChange: true, mode: 'plain' as const, external: true, name: 'acquires one selected vault field for build and runtime through real deployment preparation' },
-])('$name', async ({ placementChange, mode, external, replay, atomicMove, preTarget, preTargetWithBuilder, configureChild, templateChild, missingCustody, managedDataRole, replaceManagedDataRole, readAccessChild, ownDataRole, removeOwnDataRole, unregisteredCli, uncodedReadFailure, providerRuntime, metadataRollback }) => {
+    { placementChange: false, mode: 'plain' as const, external: true, name: 'refreshes a linked vault value only on an explicit same-revision variable save' },
+    { placementChange: false, mode: 'e2ee' as const, external: true, name: 'keeps encrypted grants during a vault outage and reseals earlier grants on Variables save' },
+])('$name', async ({ placementChange, mode, external, replay, atomicMove, preTarget, preTargetWithBuilder, deferredBuild, configureChild, templateChild, missingCustody, managedDataRole, replaceManagedDataRole, readAccessChild, ownDataRole, removeOwnDataRole, unregisteredCli, uncodedReadFailure, providerRuntime, metadataRollback, registrySignIn }) => {
+    const linkedDeploy = external && !placementChange;
     const detail = createDeploymentEnvironmentDetailV1();
     if (ownDataRole) delete detail.targetLinks[0]!.targetLink.activeDeploymentId;
     if (atomicMove) detail.content.definition = await normalizeStoredComposeDefinitionInput({ from: 'compose',
@@ -133,13 +142,15 @@ it.each([
         : encodeBase64(encryptWithDataKey(value, resource.dataKey));
     const serverHttpBaseUrl = 'https://home.test';
     let nativeVaultReads = 0;
+    let vaultValue = linkedDeploy ? 'one' : 'private-runtime-value';
+    let vaultUnavailable = false;
     const sourcePlugin = definePlugin({ id: 'acme.deploy-vault', version: '1.0.0', displayName: 'Deployment vault',
         entrypoints: { daemon: './daemon.mjs' }, secretSources: { field: {
             declaration: { title: 'Deployment vault field' }, runtime: { async acquire(input) {
                 const response = await axios.get<{ value: string }>('https://vault.test/field', {
                     params: { account: input.account, reference: input.reference },
                 });
-                return { ok: true, value: response.data.value };
+                return response.status === 503 ? { ok: false, code: 'source_unavailable' } : { ok: true, value: response.data.value };
             } },
         } } });
     const sourceFixture = external ? await createAuthoredAdmittedPluginRuntimeFixture({
@@ -230,6 +241,20 @@ it.each([
     }
     if (placementChange) bindings.push({ purpose: 'variable', phase: 'build', name: 'BUILD_SECRET',
         grantRef: bindingGrantRef(3), source: { kind: 'secret', ref, resourceRevision: 1 } });
+    const otherRef = formatSharedSavedSecretRefV1('other-credential');
+    const secretAnchor = linkedDeploy && encrypted ? createEnvironmentSecretAnchorForHost({ credentials, mode,
+        owner: environment.owner, environmentId: environment.id }) : undefined;
+    if (secretAnchor) detail.content.secretAnchor = secretAnchor;
+    const secretMark = secretAnchor && environmentSecretMarkV1(secretAnchor, 'grant');
+    const otherGrant = linkedDeploy ? await sealMachineSecretGrant({ issuer: { ...machineSecretGrantTestIssuer, homeId: serverId },
+        subject: { v: 1, kind: 'secret', environmentId: environment.id, machineId: installation.machineId,
+            installationId: installation.installationId, resourceId: 'other-credential', resourceRevision: 1 },
+        installationXWingPublicKey: Buffer.from(installation.xWingPublicKey, 'base64url'),
+        environmentAnchor: secretAnchor, secretMark,
+        content: { kind: 'secret', value: 'other-prepared-value' },
+    }) : undefined;
+    if (otherGrant) detail.content.bindings.push({ purpose: 'variable', phase: 'runtime', name: 'OTHER_SECRET',
+        grantRef: bindingGrantRef(4), source: { kind: 'secret', ref: otherRef, resourceRevision: 1 } });
     const content = { ...detail.content, bindings };
     const incumbentOperationalGrants = atomicMove || preTargetWithBuilder ? await Promise.all((preTargetWithBuilder ? [installation] : [installation, builder]).map(async recipient => sealMachineSecretGrant({ issuer: { ...machineSecretGrantTestIssuer, homeId: serverId },
         subject: { v: 1, kind: 'secret', environmentId: environment.id, machineId: recipient.machineId,
@@ -237,7 +262,7 @@ it.each([
         installationXWingPublicKey: Buffer.from(recipient.xWingPublicKey, 'base64url'),
         content: { kind: 'secret', value: 'private-runtime-value' },
     }))) : [];
-    let grants: readonly MachineSecretGrantV1[] = incumbentOperationalGrants;
+    let grants: readonly MachineSecretGrantV1[] = otherGrant ? [...incumbentOperationalGrants, otherGrant] : incumbentOperationalGrants;
     const documents = new Map<string, unknown>();
     const put = (id: string, value: unknown) => documents.set(id, { id, ownerAccountId: 'owner', access: 'owner',
         publicAudience: 'none', encryptionMode: mode, dataEncryptionKey: resource.mode === 'plain'
@@ -248,6 +273,7 @@ it.each([
     put(detail.environment.contentArtifactId, detail.content);
     put('candidate', content);
     let materialReads = 0;
+    const requestedResourceIds: string[][] = [];
     let environmentReads = 0;
     const boundaryIssues: unknown[] = [];
     let bindingAdmissionReads = 0;
@@ -276,19 +302,36 @@ it.each([
         if (url === 'https://vault.test/field') {
             nativeVaultReads++;
             expect(options?.params).toEqual({ account: 'vault-owner', reference: 'op://selected/field' });
-            return { status: 200, data: { value: 'private-runtime-value' } };
+            return vaultUnavailable ? { status: 503, data: {} } : { status: 200, data: { value: vaultValue } };
         }
         if (new URL(url, serverHttpBaseUrl).pathname === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
         if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode, updatedAt: 0 } };
         if (url.endsWith('/v1/account/saved-secrets/resources/materials')) {
             materialReads++;
-            return { status: 200, data: { resources: [{ resourceId: 'credential', encryptionMode: mode,
+            const selected = { resourceId: 'credential', encryptionMode: mode,
                 recipientEnvelope: resource.mode === 'plain' ? null : { encryptedDataKey: resource.dataEncryptionKey,
                     recipientContentPublicKeyFingerprint: 'owner-content-key' },
                 entry: { ref, source: 'shared_resource', relationship: 'owner', name: 'Credential', kind: 'token',
                     ownerAccountId: 'owner', revision: 1, materialStatus: 'ready',
                     capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
-                storedContent: storedSecret }] } };
+                storedContent: storedSecret };
+            const unselected = linkedDeploy && secretContent.v === 2 ? (() => {
+                const resourceId = 'other-credential';
+                const content = { ...secretContent, source: { ...secretContent.source, reference: 'op://unselected/field' } };
+                const storedContent = resource.mode === 'plain'
+                    ? sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', content })
+                    : sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', content,
+                        resourceDataKey: resource.dataKey, randomBytes: getRandomBytes });
+                return [{ ...selected, resourceId, entry: { ...selected.entry, ref: otherRef }, storedContent }];
+            })() : [];
+            const params = options?.params;
+            const resourceIds = params && typeof params === 'object' && 'resourceIds' in params ? params.resourceIds : undefined;
+            if (resourceIds !== undefined && (!Array.isArray(resourceIds) || !resourceIds.every((id: unknown) => typeof id === 'string'))) {
+                throw new Error('Expected saved secret resource IDs');
+            }
+            if (resourceIds) requestedResourceIds.push(resourceIds);
+            return { status: 200, data: { resources: [selected, ...unselected]
+                .filter(row => !resourceIds || resourceIds.includes(row.resourceId)) } };
         }
         if (url.includes('/v1/artifacts/')) {
             const document = documents.get(decodeURIComponent(new URL(url).pathname.split('/').at(-1)!));
@@ -311,7 +354,13 @@ it.each([
     });
     vi.spyOn(axios, 'request').mockImplementation(async config => {
         if (config.method === 'POST' && config.url?.endsWith('/bindings')) {
-            writes.push(DeploymentBindingsSetStorageInputV1Schema.parse(config.data));
+            const written = DeploymentBindingsSetStorageInputV1Schema.parse(config.data);
+            writes.push(written);
+            if (linkedDeploy || deferredBuild) {
+                const { contentArtifactId, contentHeaderVersion, contentBodyVersion } = written;
+                environment = { ...environment, contentArtifactId, contentHeaderVersion, contentBodyVersion, revision: environment.revision + 1 };
+                grants = written.grants;
+            }
             return { status: 200, data: { ok: true, environmentId: environment.id, revision: environment.revision } };
         }
         if (config.method === 'PATCH') {
@@ -334,6 +383,10 @@ it.each([
             return { status: 404, data: EnvironmentSecretLaunchAdmissionResultV1Schema.parse({ ok: false, error: 'secret_missing' }) };
         if (config.url?.endsWith('/secret-launch-admission')) {
             const admission = EnvironmentSecretAdmissionRequestV1Schema.parse(config.data);
+            if (!('kind' in admission) && admission.materialization.kind === 'deployment') {
+                return { status: 200, data: { ok: true, grants: grants.filter(grant =>
+                    grant.machineId === admission.machineId && grant.installationId === admission.installationId) } };
+            }
             if (atomicMove && !('kind' in admission) && admission.materialization.kind === 'bindings'
                 && admission.materialization.domainIds?.length)
                 return { status: 403, data: { ok: false, error: 'deployment_access_denied' } };
@@ -484,6 +537,38 @@ it.each([
             expect(writes).toHaveLength(0);
             return;
         }
+        if (deferredBuild) {
+            const saved = await daemon.deploymentAction!('deployments.bindings.set', { serverId,
+                environmentId: environment.id, expectedRevision: environment.revision, remove: [], set: [
+                    { purpose: 'variable', phase: 'build', name: 'BUILD_MODE', source: { kind: 'value', value: 'production' } },
+                    { purpose: 'variable', phase: 'build', name: 'BUILD_TOKEN', source: { kind: 'secret', ref, resourceRevision: 1 } },
+                ] }, {});
+            expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true });
+            expect(writes).toHaveLength(1);
+            expect(grants).toEqual([]);
+            expect(materialReads).toBe(0);
+            const opened = readDeploymentEnvironmentArtifactV1(environment,
+                await createCredentialedAccountArtifactStore(credentials).read(environment.contentArtifactId,
+                    { prepareRecipients: false, includeSharedAudience: false }));
+            if (!opened.ok) throw new Error(opened.error);
+            const launch = async (buildGrants: readonly MachineSecretGrantV1[]) => prepareEnvironmentSecretBindingsForLaunch({
+                environmentId: environment.id, machineId: installation.machineId, installationId: installation.installationId,
+                installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed,
+                phase: 'build', bindings: opened.content.bindings, grants: buildGrants, async assertCurrent() {},
+            });
+            await expect(launch(grants)).rejects.toMatchObject({ code: 'secret_missing' });
+            const placed = await daemon.deploymentAction!('deployments.environments.update', { serverId,
+                environmentId: environment.id, expectedRevision: environment.revision,
+                contentArtifactId: environment.contentArtifactId, contentHeaderVersion: environment.contentHeaderVersion,
+                contentBodyVersion: environment.contentBodyVersion, patch: { buildMachineId: installation.machineId } }, {});
+            expect(placed, JSON.stringify(placed)).toMatchObject({ ok: true });
+            expect(placementWrites).toHaveLength(1);
+            const build = await launch(grants);
+            try {
+                expect(build.env).toEqual({ BUILD_MODE: 'production', BUILD_TOKEN: 'private-runtime-value' });
+            } finally { build.dispose(); }
+            return;
+        }
         if (preTarget) {
             if (replaceManagedDataRole) {
                 // Without an admitted controller the new login has no recipient: nothing is read or written,
@@ -628,6 +713,96 @@ it.each([
             referencedSavedSecretRevisions: [{ resourceId: 'credential', revision: 1 }] };
         const authored = { serverId: input.serverId, environmentId: input.environmentId,
             expectedRevision: input.expectedRevision, set: bindings, remove: [] };
+        if (linkedDeploy) {
+            const save = async () => {
+                expect(await prepare({ input: { ...authored, expectedRevision: environment.revision }, context: {} }))
+                    .not.toHaveProperty('errorCode');
+            };
+            const deploy = async (deploymentId: string, authority: 'account_automation' | 'present_user' = 'account_automation') => {
+                const artifact = await createCredentialedAccountArtifactStore(credentials)
+                    .read(environment.contentArtifactId, { prepareRecipients: false, includeSharedAudience: false });
+                const opened = readDeploymentEnvironmentArtifactV1(environment, artifact);
+                if (!opened.ok) throw new Error(opened.error);
+                const targetLinkId = environment.runtimeTargetLinkId;
+                if (!targetLinkId) throw new Error('Expected an own-server target');
+                const signal = new AbortController().signal;
+                const installationXWingSeed = (await machineSecretGrantTestKeys(seed)).xWingSeed;
+                const admitted = await readEnvironmentSecretLaunchAdmissionForHost({ credentials, serverId, serverHttpBaseUrl,
+                    machineId: installation.machineId, installationId: installation.installationId,
+                    environmentId: environment.id, environment: { content: opened.content, ...(!encrypted ? { plainContent: true } : {}) },
+                    materialization: { kind: 'deployment', deploymentId }, actionOperationId: `operation-${deploymentId}`,
+                    targetLinkId, context: { authority }, signal });
+                try {
+                    const launch = await prepareEnvironmentSecretBindingsForLaunch({ ...admitted,
+                        environmentId: environment.id, machineId: installation.machineId, installationId: installation.installationId,
+                        installationXWingSeed, phase: 'runtime', bindings: opened.content.bindings });
+                    try {
+                        expect(launch.env.OTHER_SECRET).toBe('other-prepared-value');
+                        return launch.env.SECRET;
+                    } finally { launch.dispose(); }
+                } finally { await admitted.release?.(); }
+            };
+            await save();
+            expect(await deploy('first')).toBe('one');
+            vaultValue = 'two';
+            expect(await deploy('second')).toBe('one');
+            expect(await prepare({ input: { ...authored, expectedRevision: environment.revision,
+                set: [{ purpose: 'variable', name: 'OTHER', phase: 'runtime', source: { kind: 'value', value: 'other' } }] }, context: {} }))
+                .not.toHaveProperty('errorCode');
+            expect(nativeVaultReads).toBe(1);
+            await save();
+            expect(await deploy('after-resave'), 'saving the same linked Saved Secret reads the changed vault value').toBe('two');
+            expect(nativeVaultReads).toBe(2);
+            expect(grants).toContainEqual(otherGrant);
+            vaultUnavailable = true;
+            const beforeFailure = { grants, writes: writes.length, artifacts: artifactWrites.length };
+            expect(await prepare({ input: { ...authored, expectedRevision: environment.revision }, context: {} })).toMatchObject({
+                ok: false, errorCode: 'secret_missing', failureCause: { phase: 'secrets.vault_read', errorCode: 'source_unavailable' },
+            });
+            expect({ grants, writes: writes.length, artifacts: artifactWrites.length }).toEqual(beforeFailure);
+            expect(await deploy('after-refused-save')).toBe('two');
+            expect(nativeVaultReads).toBe(3);
+            if (secretAnchor) {
+                const earlierGrant = await sealMachineSecretGrant({ issuer: { ...machineSecretGrantTestIssuer, homeId: serverId },
+                    subject: { v: 1, kind: 'secret', environmentId: environment.id, machineId: installation.machineId,
+                        installationId: installation.installationId, resourceId: 'credential', resourceRevision: 1 },
+                    installationXWingPublicKey: Buffer.from(installation.xWingPublicKey, 'base64url'), secretMark,
+                    content: { kind: 'secret', value: 'earlier-saved-value' } });
+                grants = grants.map(grant => grant.kind === 'secret' && grant.resourceId === 'credential' ? earlierGrant : grant);
+                expect(await deploy('pressed-with-earlier-grant', 'present_user')).toBe('earlier-saved-value');
+                await expect(deploy('unattended-with-earlier-grant')).rejects.toMatchObject({ errorCode: 'client_required',
+                    details: { requiredFact: 'environmentVariablesSavedForContent' } });
+                expect(await prepare({ input: { ...authored, expectedRevision: environment.revision }, context: {} })).toMatchObject({
+                    ok: false, errorCode: 'secret_missing', failureCause: { phase: 'secrets.vault_read', errorCode: 'source_unavailable' },
+                });
+                expect(grants).toContainEqual(earlierGrant);
+                vaultUnavailable = false;
+                await save();
+                expect(await deploy('unattended-after-saving-earlier-grant-again')).toBe('two');
+            }
+            const artifact = await createCredentialedAccountArtifactStore(credentials)
+                .read(environment.contentArtifactId, { prepareRecipients: false, includeSharedAudience: false });
+            const opened = readDeploymentEnvironmentArtifactV1(environment, artifact);
+            if (!opened.ok) throw new Error(opened.error);
+            put('candidate', opened.content);
+            const referencedSavedSecretRevisions = captureDeploymentBindingSavedSecretRevisionsV1(opened.content.bindings);
+            const preparedSave = { ...input, expectedRevision: environment.revision, referencedSavedSecretRevisions };
+            // Only the binding without a grant needs material from the native vault.
+            grants = grants.filter(grant => grant.kind !== 'secret' || grant.resourceId !== 'credential');
+            vaultUnavailable = true;
+            const beforePreparedFailure = { grants, writes: writes.length, artifacts: artifactWrites.length };
+            expect(await prepare({ input: preparedSave, context: {} })).toMatchObject({
+                ok: false, errorCode: 'secret_missing', failureCause: { phase: 'secrets.vault_read', errorCode: 'source_unavailable' },
+            });
+            expect({ grants, writes: writes.length, artifacts: artifactWrites.length }).toEqual(beforePreparedFailure);
+            vaultUnavailable = false;
+            vaultValue = 'three';
+            const saved = await prepare({ input: preparedSave, context: {} });
+            expect(saved).toMatchObject({ referencedSavedSecretRevisions, grants: expect.arrayContaining([otherGrant]) });
+            expect(await deploy('after-prepared-save')).toBe('three');
+            expect(requestedResourceIds.slice(-2)).toEqual([['credential'], ['credential']]);
+            return;
+        }
         if (readAccessChild && managedDataLink) {
             const parent = readSetupParent!;
             const child = { action: 'deployments.bindings.set' as const, role: 'database.readAccess.bindings', input: authored };
@@ -793,6 +968,26 @@ it.each([
             copied.dispose();
             expect(materialReads).toBe(beforeIncomplete);
             expect(JSON.stringify(authoredResult)).not.toContain('private-runtime-value');
+            if (registrySignIn) {
+                const targetLinkId = environment.runtimeTargetLinkId;
+                if (!targetLinkId) throw new Error('Expected the saved runtime link');
+                const registry = { purpose: 'registry', targetLinkId, registryOrigin: 'https://ghcr.io', access: 'pull',
+                    source: { kind: 'secret', ref, resourceRevision: 1 } } as const;
+                const written = await prepare({ input: { serverId, environmentId: environment.id,
+                    expectedRevision: environment.revision, set: [registry], remove: [] }, context: {} });
+                if ('errorCode' in written) {
+                    const phase = 'failureCause' in written ? written.failureCause?.phase : undefined;
+                    throw new Error(`${written.errorCode} (${phase ?? 'no phase'})`);
+                }
+                const artifact = await createCredentialedAccountArtifactStore(credentials).read(written.contentArtifactId,
+                    { prepareRecipients: false, includeSharedAudience: false });
+                expect(readDeploymentEnvironmentArtifactV1(written, artifact)).toMatchObject({
+                    ok: true, content: { bindings: expect.arrayContaining([registry]) },
+                });
+                expect(documents.get(written.contentArtifactId)).toMatchObject({ encryptionMode: mode,
+                    dataEncryptionKey: encrypted ? expect.not.stringMatching(ARTIFACT_PLAIN_DATA_KEY_MARKER) : ARTIFACT_PLAIN_DATA_KEY_MARKER });
+                expect(JSON.stringify(written)).not.toContain('private-runtime-value');
+            }
             const beforeRefusal = { artifacts: artifactWrites.length, writes: writes.length, materials: materialReads };
             expect(await prepare({ input: { ...exact, expectedRevision: environment.revision + 1 }, context: {} }))
                 .toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
@@ -940,7 +1135,7 @@ it('[R3]: overlaps platform link artifact read with environment read and overlap
         resolveRequestHeaders: () => ({ Authorization: 'Bearer test-token' }),
         preparePlatformBindings: async () => ({
             linkContent: { ...linkContent, ownedVariables: [{ key: 'APP_URL', providerId: 'env_app_url', desiredRevision: 2 }] },
-            providerVariables: { synchronized: ['APP_URL'], removed: [], retained: [], persisted: false } as never,
+            providerVariables: { v: 1, variables: [{ key: 'APP_URL', providerId: 'env_app_url', present: true, secret: false, owned: true, drift: 'current' }], failures: [], persisted: false },
         }),
     });
 
@@ -1513,7 +1708,8 @@ it.each(['another_environment', 'unencrypted_content'] as const)('does not save 
     const currentness = await createAccountSealCurrentnessFixture(credentials, serverId);
     const resource = await createResourceDataKey({ suite: 'self', purpose: 'artifact', credentials, mode: 'e2ee' });
     if (resource.mode === 'plain') throw new Error('Expected an encrypted fixture');
-    const environment = { ...detail.environment, serverId, buildMachineId: undefined, runtimeTargetLinkId: undefined,
+    const environment = { ...detail.environment, serverId, owner: { kind: 'account' as const, accountId: 'owner' },
+        buildMachineId: undefined, runtimeTargetLinkId: undefined,
         ...(answer === 'another_environment' ? { id: 'production' } : {}) };
     const encrypted = answer === 'another_environment';
     const encode = (value: unknown) => encrypted ? encodeBase64(encryptWithDataKey(value, resource.dataKey)) : encodePlainArtifactStoredContent(value);

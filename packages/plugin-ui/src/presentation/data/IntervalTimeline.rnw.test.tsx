@@ -1,8 +1,11 @@
+import { act } from 'react';
 import { describe, expect, it } from 'vitest';
 
 import { createSurfaceContextFixture, SURFACE_CONTEXT_THEME_FIXTURE as theme } from '../../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
 import { HappierUiEnvironmentProvider, projectHappierUiEnvironment } from '../../environment/index.public.js';
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
+import { HappierPageSheet } from '../layout/PageSection.js';
+import { resolveHappierUiPalette } from '../../environment/index.public.js';
 import { IntervalTimeline } from './IntervalTimeline.js';
 
 const query = (root: HTMLElement, id: string) =>
@@ -19,6 +22,34 @@ function ruledAncestor(node: HTMLElement | null): HTMLElement | null {
   }
   return null;
 }
+
+describe('a timeline laid among a page section\'s rows', () => {
+  // An exception's request at 390: a flat section reaches into the page's margin, so the timeline lost both its ends there.
+  it.each(['sheet', 'flat', 'none'] as const)('stands its rows and exact values on the section\'s text edge once (%s)', (surface) => {
+    const mount = mountThroughReactNativeWeb(
+      <HappierPageSheet testID="sheet" surface={surface} rowInsetPx={13} colors={resolveHappierUiPalette(theme)}>
+        <IntervalTimeline theme={theme} label="Request timeline" size="full" domain={{ start: 0, end: 3 }} testID="timeline"
+          geometry={{ width: 340, height: 400 }} intervals={[{ id: 'root', label: 'GET /repeat', start: 0, end: 3, value: '3 ms' }]} />
+      </HappierPageSheet>,
+    );
+    try {
+      act(() => query(mount.container, 'timeline-values-toggle')!.click());
+      const sheet = query(mount.container, 'sheet')!;
+      const insetTo = (from: HTMLElement | null) => {
+        let total = 0;
+        for (let node = from; node !== null && node !== sheet; node = node.parentElement) total += Number.parseFloat(getComputedStyle(node).paddingLeft) || 0;
+        return total;
+      };
+      const expected = surface === 'none' ? 0 : 13;
+      expect(insetTo(query(mount.container, 'timeline-plot'))).toBe(expected);
+      const value = [...query(mount.container, 'timeline-values')!.querySelectorAll<HTMLElement>('*')]
+        .find((node) => node.childElementCount === 0 && node.textContent === 'GET /repeat')!;
+      expect(insetTo(value)).toBe(expected);
+    } finally {
+      mount.unmount();
+    }
+  });
+});
 
 describe('a narrow rows timeline (a phone waterfall)', () => {
   // DBW review R4 #4: on a phone a span is two lines, its label and time, then its bar. Rows part by a rule, so a child's

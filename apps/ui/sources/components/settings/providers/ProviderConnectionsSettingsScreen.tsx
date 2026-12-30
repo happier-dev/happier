@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useIsFocused, useIsPresented } from '@/components/appShell/workspace/destinationRoute';
 import type { ProviderDiscoveryCandidateV1 } from '@happier-dev/protocol/providers/detection/v1';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { View } from 'react-native';
@@ -156,12 +157,15 @@ const ProviderConnectionHomeRow = React.memo(function ProviderConnectionHomeRow(
 export const ProviderConnectionsSettingsScreen = React.memo(function ProviderConnectionsSettingsScreen(props: Readonly<{
     variant?: 'rail' | 'page' | 'home';
     active?: boolean;
+    revealRequested?: boolean;
     selectedConnectionId?: string | null;
 }>) {
     const variant = props.variant ?? 'page';
     const rail = variant === 'rail';
     const home = variant === 'home';
-    const active = props.active ?? true;
+    const presented = useIsPresented();
+    const active = presented && props.active !== false;
+    const focused = useIsFocused() && props.active !== false;
     const router = useRouter();
     const pathname = usePathname().replace(/\/+$/, '');
     const { theme } = useUnistyles();
@@ -179,21 +183,22 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
         machineId,
         enabled: active && accountAddressAvailable && teamCredentialResourcesEnabled,
     });
-    const { data, error, machineError, loading, refresh, declarationContext } = useProviderConnections({
+    const { data, catalog, error, machineError, loading, refresh, declarationContext } = useProviderConnections({
         enabled: enabled && accountAddressAvailable, active, machineId, serverId,
     });
-    const catalogCounts = useProviderCatalogCounts(serverId, declarationContext, { enabled: enabled && active });
+    const catalogCounts = useProviderCatalogCounts(catalog, declarationContext);
     const captureNavigationFocusReturn = useNavigationFocusReturn({
-        ready: active && pathname === PROVIDERS_COLLECTION_ROUTE
+        ready: focused && pathname === PROVIDERS_COLLECTION_ROUTE
             && (!enabled || (!loading && (data !== null || error !== null || machineId === null))),
     });
     // Beside a detail, opening another item replaces the shown detail instead of stacking history.
     const besideDetail = rail && pathname.startsWith(`${PROVIDERS_COLLECTION_ROUTE}/`);
     const navigate = React.useCallback((href: string) => {
-        const result = runGuardedNavigation(() => captureNavigationFocusReturn(() => {
-            if (besideDetail) router.replace(href as never);
-            else router.push(href as never);
-        }));
+        if (!besideDetail) {
+            captureNavigationFocusReturn(() => router.push(href as never));
+            return;
+        }
+        const result = runGuardedNavigation(() => captureNavigationFocusReturn(() => router.replace(href as never)));
         if (result !== true) fireAndForget(result, { tag: 'ProviderConnectionsSettingsScreen.navigate' });
     }, [besideDetail, captureNavigationFocusReturn, router]);
     const refreshConnections = React.useCallback(async (scope?: ProviderConnectionRefreshScope): Promise<void> => {
@@ -235,7 +240,7 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
             source: { label: t('sessionsList.filtersSource'), icon: 'list' as const, valueLabel: (value: string) => sourceNames.get(value) ?? value },
         };
     }, [heldCollection.found, data]);
-    const filter = useSettingsColumnFilter({ column: 'providers', presented: active && !home,
+    const filter = useSettingsColumnFilter({ column: 'providers', presented: focused && !home,
         search: { value: searchQuery, set: setSearchQuery },
         testIDPrefix: 'settings-providers', adapter: providerColumnAdapter, fields: filterFields, facts: filterFacts });
     const shownConnections = React.useMemo(() => collection.connections.filter(row => filter.matches(row.connectionId)),
@@ -251,12 +256,12 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
         ? t('settingsProvidersCollection.onMachine', { machine: machineLabel })
         : t('settingsProvidersCollection.foundOnThisMachine');
 
-    const openTeamResource = React.useCallback((resource: Readonly<{ teamId: string; id: string }>) => {
-        if (!serverId) return;
-        const result = runGuardedNavigation(() => captureNavigationFocusReturn(() => {
-            router.push(teamCredentialDetailPath({ serverId, teamId: resource.teamId }, resource.id) as never);
-        }));
-        if (result !== true) fireAndForget(result, { tag: 'ProviderConnectionsSettingsScreen.openTeamResource' });
+    const openTeamResource = React.useCallback((resource: Readonly<{ teamId: string | null; id: string }>) => {
+        if (!serverId || resource.teamId === null) return;
+        const { teamId } = resource;
+        captureNavigationFocusReturn(() => {
+            router.push(teamCredentialDetailPath({ serverId, teamId }, resource.id) as never);
+        });
     }, [captureNavigationFocusReturn, router, serverId]);
 
     const openConnection = useEventCallback(navigate);
@@ -364,11 +369,18 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
         ? <ProviderFeatureAvailabilityNotice presentation={availabilityPresentation} />
         : null;
     const localScopeShown = (localDiscoveryEnabled || Boolean(machineError)) && !availabilityPresentation;
+    const targetChip = localScopeShown ? (
+        <MachineAdministrationTargetSelector
+            selection={providerTarget.selection}
+            presentation="chip"
+            testIDPrefix="settings.providers.administration.target"
+        />
+    ) : null;
     const machineState = providerTarget.selection.state;
     const firstLoad = !availabilityPresentation && loading && !data;
     const empty = !availabilityPresentation && data !== null && collection.total === 0;
-    // A revealed page owns its controls; populated homes retain the column's single filter owner.
-    useClaimProviderCollectionPane(rail ? null : !home || Boolean(availabilityPresentation) || empty || (!data && Boolean(error) && !loading));
+    // Reveal intent can claim the pane even in split mode. A stacked list keeps the rail in the width calculation.
+    useClaimProviderCollectionPane(rail ? null : props.revealRequested === true || Boolean(availabilityPresentation) || empty || (!data && Boolean(error) && !loading));
     const draftOpen = pathname === NEW_PROVIDER_ROUTE;
     const initialTarget = providerTarget.selection.initialTarget;
     const openAdd = () => { openProviderAddModal({ onAdd: navigate, initialTarget }); };
@@ -487,6 +499,8 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
     if (empty) {
         return (
             <ItemList testID="settings-providers-screen" containerStyle={styles.centeredPane}>
+                {localDiscoveryEnabled && (providerTarget.selection.candidates.length > 0 || providerTarget.selection.selectedTarget)
+                    ? <View style={styles.headerActions}>{targetChip}</View> : null}
                 <SettingSection section={PROVIDERS_SETTINGS.sectionRefs.connections}
                     answersFor={[PROVIDERS_SETTINGS.sectionRefs.local]}>
                     <ProviderCollectionInvitation available={data?.available ?? []} onAdd={openAdd} onAddCustom={openAddCustom} />
@@ -509,13 +523,7 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
         return (
             <ProviderSettingsHome
                 available={data.available}
-                targetChip={localScopeShown ? (
-                    <MachineAdministrationTargetSelector
-                        selection={providerTarget.selection}
-                        presentation="chip"
-                        testIDPrefix="settings.providers.administration.target"
-                    />
-                ) : null}
+                targetChip={targetChip}
                 onAdd={openAdd}
                 onConnect={connectContribution}
             >
@@ -605,13 +613,7 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
             machineDescription={localScopeShown ? presentProvidersPageDescription(providerTarget.selection.state) : undefined}
             actions={(
                 <View style={styles.headerActions}>
-                    {localScopeShown ? (
-                        <MachineAdministrationTargetSelector
-                            selection={providerTarget.selection}
-                            presentation="chip"
-                            testIDPrefix="settings.providers.administration.target"
-                        />
-                    ) : null}
+                    {targetChip}
                     {!home && collection.total > 0 && !searchable ? filter.filterButton : null}
                     {addMenu}
                 </View>

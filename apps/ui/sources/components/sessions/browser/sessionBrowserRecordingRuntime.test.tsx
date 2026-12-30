@@ -19,6 +19,14 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { installOwnMachineApprovalReplayBoundary } from '@/dev/testkit/harness/approvalInbox';
 import { resetMmkvStoresForTests } from '@/dev/reactNativeMmkvStub';
 import { t } from '@/text';
+import type { SimulatorPreviewViewModel } from '@/sync/domains/devices/simulator/types';
+import { resolveLiveStreamViewerCapabilities } from '@/sync/domains/machines/peer/mediation/stream/capabilities';
+import {
+    createSimulatorRelayStreamState,
+    mapSimulatorRelayEnvelopeToIngestionEvent,
+    reduceSimulatorRelayStreamState,
+    toSimulatorPreviewStreamState,
+} from '@/sync/domains/devices/simulator/relay/streamState';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 const daemonMock = vi.hoisted(() => ({
@@ -26,6 +34,7 @@ const daemonMock = vi.hoisted(() => ({
     stop: vi.fn(),
     cancel: vi.fn(),
     listForView: vi.fn(),
+    status: vi.fn(),
 }));
 const nativeCaptureDisposers: Array<() => void> = [];
 const modalSpies = vi.hoisted(() => ({ alert: vi.fn() }));
@@ -108,6 +117,32 @@ function recording(overrides: Partial<BrowserRecordingSessionV1> = {}): BrowserR
     };
 }
 
+function simulatorRecording(): BrowserRecordingSessionV1 {
+    return recording({
+        browserSessionId: 'session_1', viewId: 'source_1', targetKind: 'simulatorPreview', adapterKind: 'simulatorPreview',
+        renderEngineKind: 'streamedSurface', captureKind: 'streamFrameCapture', fidelity: 'streamFrame', mimeType: 'video/mp4',
+    });
+}
+
+function failedSimulatorRecording(active: BrowserRecordingSessionV1): BrowserRecordingSessionV1 {
+    return { ...active, status: 'failed', outcomeReason: 'media_persistence_failed', stoppedAtMs: 12_000 };
+}
+
+function simulatorViewModel(): SimulatorPreviewViewModel {
+    return {
+        kind: 'selected', viewerId: 'viewer_1', selectedSimulatorId: 'sim_1',
+        devices: [{ simulatorId: 'sim_1', label: 'Pixel 9', platformLabel: 'Android', selected: true, state: 'running',
+            canBoot: false, availability: { state: 'available' } }],
+        resource: { v: 1, simulatorId: 'sim_1', platform: 'android', deviceId: 'emulator-5554', displayName: 'Pixel 9',
+            capture: { status: 'available', sourceId: 'source_1', supportedCodecs: ['image.mjpeg'], inputMode: 'exclusive' } },
+        stream: { phase: 'playing', selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg', decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0 },
+        codec: { selected: 'image.mjpeg' }, lease: { state: 'available' }, activeLease: null,
+        controls: { canWatch: true, canControl: false, canRequestKeyframe: false, canSetQuality: false, canSetFps: false,
+            canSetScale: false, supportedInputKinds: [], hardwareButtons: ['home'], deviceOperations: ['hardware', 'power_off'] },
+        sidebands: {}, diagnostics: [], availability: { state: 'available' },
+    };
+}
+
 async function registerNativeCaptureHandler(machineId = 'machine_1'): Promise<void> {
     const { registerDesktopBrowserRecordingReverseCaptureHandler } = await import(
         '@/sync/domains/browser/recording/reverseCaptureAvailability'
@@ -132,7 +167,7 @@ describe('session browser recording runtime', () => {
         await installOwnMachineApprovalReplayBoundary({ harness: homes, serverId: homeId,
             accountId: 'owner', machineId: 'machine_1' });
         daemonMock.listForView.mockResolvedValue({ ok: true, result: [] });
-        for (const operation of ['start', 'stop', 'cancel', 'listForView'] as const) {
+        for (const operation of ['start', 'stop', 'cancel', 'listForView', 'status'] as const) {
             const actionId = `browser.recording.${operation}` as const;
             homes.answer(homeId, `/v1/actions/${actionId}`, { select: async (body, request) => {
                 const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
@@ -146,6 +181,419 @@ describe('session browser recording runtime', () => {
                         : response?.errorCode ? response : { ok: false, errorCode: 'rpc_unavailable', error: 'rpc_unavailable' } }) };
             } });
         }
+    });
+
+    it('discards a running phone recording from the viewer menu', async () => {
+        const { SessionSimulatorPreviewPane } = await import('@/components/sessions/simulator/SessionSimulatorPreviewPane');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const active = recording({
+            browserSessionId: 'session_1', viewId: 'source_1', targetKind: 'simulatorPreview', adapterKind: 'simulatorPreview',
+            renderEngineKind: 'streamedSurface', captureKind: 'streamFrameCapture', fidelity: 'streamFrame', mimeType: 'video/mp4',
+        });
+        daemonMock.listForView.mockResolvedValue({ ok: true, result: [active] });
+        const canceled = { ...active, status: 'canceled' as const, outcomeReason: 'user_canceled' as const, stoppedAtMs: 12_000 };
+        daemonMock.cancel.mockResolvedValue({ ok: true, result: { status: 'canceled', recording: canceled } });
+        const viewModel = simulatorViewModel();
+        const screen = await renderScreen(<SessionSimulatorPreviewPane sessionId="session_1" serverId="srv_recording"
+            machineId="machine_1" viewModel={viewModel} actions={{}} testID="phone" />);
+        const menu = () => screen.findAll(node => node.type === DropdownMenu)[0]!;
+        const discard = () => menu().props.items.find((item: { id: string }) => item.id === 'discard-recording');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('phone-preview-toolbar-recording-status-recording')).toBeTruthy());
+        expect(discard()).toMatchObject({ destructive: true });
+        await act(async () => { menu().props.onSelect('discard-recording'); });
+        await waitForHomeGovernance(() => expect(daemonMock.cancel).toHaveBeenCalledWith(
+            expect.objectContaining({ recordingId: active.recordingId, reason: 'user_canceled' })));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('phone-preview-toolbar-recording-status-recording')).toBeNull());
+        expect(discard()).toBeUndefined();
+        expect(daemonMock.stop).not.toHaveBeenCalled();
+        expect(modalSpies.alert).not.toHaveBeenCalled();
+    });
+
+    it('keeps two playing Simulator viewers in sync with recording actions', async () => {
+        const { SessionSimulatorPreviewPane } = await import('@/components/sessions/simulator/SessionSimulatorPreviewPane');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const sourceId = 'simulator:android:emulator-5554:screen';
+        const features = createRootLayoutFeaturesResponse({
+            features: { browser: { enabled: true, recording: { enabled: true, attachments: { enabled: true } } } },
+            capabilities: { serverIdentity: { serverIdentityId: 'srv_recording' }, browser: { recording: {
+                ...streamRecordingCapabilities, supportedMimeTypes: ['video/mp4'], supportedAdapterKinds: ['simulatorPreview'],
+            } } },
+        });
+        homes.answer(homeId, '/v1/features', { body: features });
+        homes.answer(homeId, '/v1/features/authenticated', { body: features });
+        primeServerFeaturesSnapshot({ serverId: 'srv_recording', snapshot: { status: 'ready', features } });
+        const active = recording({
+            browserSessionId: 'session_1', viewId: sourceId, targetKind: 'simulatorPreview', adapterKind: 'simulatorPreview',
+            renderEngineKind: 'streamedSurface', captureKind: 'streamFrameCapture', fidelity: 'streamFrame', mimeType: 'video/mp4',
+        });
+        let listed: BrowserRecordingSessionV1[] = [];
+        daemonMock.listForView.mockImplementation(async () => ({ ok: true, result: listed }));
+        daemonMock.stop.mockImplementation(async () => {
+            const saved: BrowserRecordingSessionV1 = { ...active, status: 'finalized', outcomeReason: 'user_stopped', stoppedAtMs: 12_000,
+                mediaRef: { refKind: 'sessionMedia', mediaId: 'media_1', mediaKind: 'video', mimeType: 'video/mp4', sizeBytes: 2048 } };
+            listed = [saved];
+            return { ok: true, result: { status: 'finalized', recording: saved } };
+        });
+        const agentRecording = { ...active, recordingId: 'agent_recording' };
+        daemonMock.cancel.mockImplementation(async () => {
+            const discarded: BrowserRecordingSessionV1 = { ...agentRecording, status: 'canceled', outcomeReason: 'user_canceled', stoppedAtMs: 15_000 };
+            listed = [discarded];
+            return { ok: true, result: { status: 'canceled', recording: discarded } };
+        });
+        const baseViewModel = simulatorViewModel();
+        if (baseViewModel.resource?.capture.status !== 'available') throw new Error('Expected an available Simulator');
+        const viewModel = { ...baseViewModel, resource: {
+            ...baseViewModel.resource, capture: { ...baseViewModel.resource.capture, sourceId },
+        } };
+        const entered = createDeferred<AbortSignal>();
+        const started = createDeferred<{ ok: true; result: { status: 'started'; recording: BrowserRecordingSessionV1 } }>();
+        daemonMock.start.mockImplementationOnce(({ signal }: { signal: AbortSignal }) => {
+            entered.resolve(signal);
+            return started.promise;
+        });
+        const streamId = 'simulator_stream';
+        const frame = {
+            v: 1, streamId, sequence: 1, timestampMs: 1_000, payloadKind: 'image_keyframe',
+            payloadEncoding: 'binary_base64', payloadBase64: 'AQID', payloadSizeBytes: 3,
+        } as const;
+        let state = reduceSimulatorRelayStreamState(createSimulatorRelayStreamState(streamId), {
+            type: 'open', sourceCodecs: ['image.mjpeg'],
+            capabilities: resolveLiveStreamViewerCapabilities({
+                platform: 'web', renderers: { mjpeg: true, webcodecs: false, mse: false, wasm: false, nativeVideo: false },
+            }),
+        });
+        state = reduceSimulatorRelayStreamState(state, { type: 'frame', frame });
+        const viewers = () => {
+            const { lastFrameUrl: _lastFrameUrl, ...stream } = toSimulatorPreviewStreamState(state);
+            return <>{['first', 'second'].map(viewerId => <SessionSimulatorPreviewPane
+                key={viewerId} testID={viewerId} sessionId="session_1" serverId="srv_recording" machineId="machine_1"
+                viewModel={{ ...viewModel, viewerId, stream }} actions={{}} />)}</>;
+        };
+        const screen = await renderScreen(viewers());
+        const running = (viewerId: string) => screen.findByTestId(`${viewerId}-preview-toolbar-recording-status-recording`);
+        await waitForHomeGovernance(() => expect(daemonMock.listForView.mock.calls.length).toBeGreaterThanOrEqual(2));
+        expect(running('second')).toBeNull();
+
+        let sequence = frame.sequence;
+        async function deliverMetadata(message: Readonly<{ v: number; kind: string }>) {
+            const payload = Buffer.from(JSON.stringify(message));
+            const event = mapSimulatorRelayEnvelopeToIngestionEvent({
+                streamId, sourceMachineId: 'machine_1', targetMachineId: 'viewer_machine',
+                envelope: { v: 1, sourceMachineId: 'machine_1', targetMachineId: 'viewer_machine',
+                    message: { kind: 'frame', frame: { ...frame, sequence: ++sequence, payloadKind: 'metadata',
+                        payloadBase64: payload.toString('base64'), payloadSizeBytes: payload.length } } },
+            });
+            if (event) state = reduceSimulatorRelayStreamState(state, event);
+            await screen.update(viewers());
+        }
+
+        // An unknown metadata frame keeps the playing viewer open.
+        await deliverMetadata({ v: 1, kind: 'futureMetadata' });
+        expect(toSimulatorPreviewStreamState(state).phase).toBe('playing');
+        await waitForHomeGovernance(() => expect(
+            screen.findByTestId('first-preview-toolbar-recording-start'),
+        ).not.toBeNull());
+        await screen.pressByTestIdAsync('first-preview-toolbar-recording-start');
+        await waitForHomeGovernance(() => expect(daemonMock.start).toHaveBeenCalledOnce());
+        listed = [active];
+        await deliverMetadata({ v: 1, kind: 'recordingChanged' });
+        await waitForHomeGovernance(() => expect(running('second')).not.toBeNull());
+
+        expect((await entered.promise).aborted).toBe(false);
+        await act(async () => { started.resolve({ ok: true, result: { status: 'started', recording: active } }); });
+        await waitForHomeGovernance(() => expect(running('first')).not.toBeNull());
+
+        await screen.pressByTestIdAsync('first-preview-toolbar-recording-stop');
+        await waitForHomeGovernance(() => expect(daemonMock.stop).toHaveBeenCalledOnce());
+        await deliverMetadata({ v: 1, kind: 'recordingChanged' });
+        await waitForHomeGovernance(() => expect(running('second')).toBeNull());
+
+        listed = [agentRecording];
+        await deliverMetadata({ v: 1, kind: 'recordingChanged' });
+        await waitForHomeGovernance(() => expect(running('second')).not.toBeNull());
+        const menu = screen.findAll(node => node.type === DropdownMenu)[0]!;
+        await act(async () => { menu.props.onSelect('discard-recording'); });
+        await waitForHomeGovernance(() => expect(daemonMock.cancel).toHaveBeenCalledOnce());
+        await deliverMetadata({ v: 1, kind: 'recordingChanged' });
+        await waitForHomeGovernance(() => expect(running('second')).toBeNull());
+        expect(toSimulatorPreviewStreamState(state).phase).toBe('playing');
+    });
+
+    it.each(['recordingChanged', 'stream reopen'] as const)(
+        'reports a previously active Simulator recording only in its own Session after %s',
+        async (refresh) => {
+            const { SessionSimulatorPreviewPane } = await import('@/components/sessions/simulator/SessionSimulatorPreviewPane');
+            const active = simulatorRecording();
+            const other = { ...active, browserSessionId: 'session_2', recordingId: 'recording_2' };
+            const otherHistory = failedSimulatorRecording({ ...other, recordingId: 'earlier_recording' });
+            let ownRecording = active;
+            daemonMock.listForView.mockImplementation(async ({ browserSessionId }: { browserSessionId: string }) => ({
+                ok: true, result: browserSessionId === active.browserSessionId ? [ownRecording] : [otherHistory, other],
+            }));
+            const viewModel = simulatorViewModel();
+            const viewers = (stream = viewModel.stream) => <>
+                <SessionSimulatorPreviewPane sessionId={active.browserSessionId} serverId="srv_recording" machineId="machine_1"
+                    viewModel={{ ...viewModel, stream }} actions={{}} testID="own" />
+                <SessionSimulatorPreviewPane sessionId={other.browserSessionId} serverId="srv_recording" machineId="machine_1"
+                    viewModel={{ ...viewModel, stream }} actions={{}} testID="other" />
+            </>;
+            const screen = await renderScreen(viewers());
+            const running = (viewer: string) => screen.findByTestId(`${viewer}-preview-toolbar-recording-status-recording`);
+            await waitForHomeGovernance(() => {
+                expect(running('own')).not.toBeNull();
+                expect(running('other')).not.toBeNull();
+            });
+
+            expect(modalSpies.alert).not.toHaveBeenCalled();
+            if (refresh === 'stream reopen') {
+                await screen.update(viewers({ ...viewModel.stream, phase: 'idle' }));
+            }
+            ownRecording = failedSimulatorRecording(active);
+            await screen.update(viewers(refresh === 'recordingChanged'
+                ? { ...viewModel.stream, recordingChangeSequence: 2 }
+                : viewModel.stream));
+            await waitForHomeGovernance(() => expect(running('own')).toBeNull());
+            expect(running('other')).not.toBeNull();
+            await waitForHomeGovernance(() => expect(modalSpies.alert).toHaveBeenCalledOnce());
+            expect(modalSpies.alert).toHaveBeenCalledWith(
+                t('browserRecording.failure.notSavedTitle'), expect.any(String), expect.any(Array),
+            );
+
+            await screen.update(viewers({ ...viewModel.stream, recordingChangeSequence: 3 }));
+            expect(modalSpies.alert).toHaveBeenCalledOnce();
+        },
+    );
+
+    it.each(['recordingChanged', 'stream reopen'] as const)('presents the standalone Simulator recording failure after %s', async (refresh) => {
+        const { BrowserShell } = await import('@/components/browser/BrowserShell');
+        const { buildBrowserAdapterCapabilities } = await import('@/sync/domains/browser/adapters/capabilities');
+        const { applyBrowserControlEvent, createBrowserControlState } = await import('@/sync/domains/browser/control/reducer');
+        const { useSessionBrowserRecordingRuntime } = await import('./sessionBrowserRecordingRuntime');
+        const viewModel = simulatorViewModel();
+        const active = simulatorRecording();
+        const session = applyBrowserControlEvent(createBrowserControlState(), {
+            eventId: 'session', kind: 'sessionCreated', browserSessionId: active.browserSessionId, profileId: active.profileId, occurredAt: 1,
+        });
+        const state = applyBrowserControlEvent(session, {
+            eventId: 'view', kind: 'viewOpened', browserSessionId: active.browserSessionId, viewId: active.viewId,
+            occurredAt: 2, platform: 'web',
+            target: { kind: 'simulatorPreview', targetId: 'sim_1', deviceId: 'emulator-5554', sourceId: active.viewId },
+            adapterKind: 'simulatorPreview', engineKind: 'streamedSurface',
+            adapterCapabilities: buildBrowserAdapterCapabilities({
+                adapterKind: 'simulatorPreview', supportedTargetKinds: ['simulatorPreview'],
+                supportedRenderEngines: ['streamedSurface'],
+            }),
+        });
+        function Standalone({ phase, sequence }: { phase?: 'idle'; sequence?: number }) {
+            const runtime = useSessionBrowserRecordingRuntime({
+                enabled: true, sessionId: 'session_1', serverId: 'srv_recording', machineId: 'machine_1',
+            });
+            return <BrowserShell state={state} browserSessionId={active.browserSessionId} viewId={active.viewId}
+                platform="web" onCommand={() => {}} browserRecording={runtime?.browserShellRecording}
+                simulatorPreviewRuntime={{ viewModel: {
+                    ...viewModel, stream: { ...viewModel.stream, phase: phase ?? viewModel.stream.phase, recordingChangeSequence: sequence },
+                } }}
+                testID="standalone" />;
+        }
+        daemonMock.listForView.mockResolvedValue({ ok: true, result: [active] });
+        const screen = await renderScreen(<Standalone />);
+        const running = () => screen.findByTestId('standalone-recording-status-recording');
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId('standalone-view-simulator-preview')).not.toBeNull();
+            expect(running()).not.toBeNull();
+        });
+
+        if (refresh === 'stream reopen') {
+            await screen.update(<Standalone phase="idle" />);
+        }
+        daemonMock.listForView.mockResolvedValue({ ok: true, result: [failedSimulatorRecording(active)] });
+        await screen.update(<Standalone sequence={refresh === 'recordingChanged' ? 2 : undefined} />);
+        await waitForHomeGovernance(() => {
+            expect(running()).toBeNull();
+            expect(modalSpies.alert).toHaveBeenCalledOnce();
+        });
+    });
+
+    it.each(['reload', 'Stop'] as const)('preserves the Simulator Stop answer when %s reports first', async (first) => {
+        const { SessionSimulatorPreviewPane } = await import('@/components/sessions/simulator/SessionSimulatorPreviewPane');
+        const active = simulatorRecording();
+        const failed = failedSimulatorRecording(active);
+        daemonMock.listForView.mockResolvedValue({ ok: true, result: [active] });
+        const stop = createDeferred<{
+            ok: true;
+            result: {
+                status: 'failed';
+                recording: BrowserRecordingSessionV1;
+                reason: 'media_persistence_failed';
+                saveFailure: 'transcript_attach_failed';
+            };
+        }>();
+        daemonMock.stop.mockImplementation(() => stop.promise);
+        const viewModel = simulatorViewModel();
+        const viewers = (recordingChangeSequence?: number) => <>{['stopping', 'watching'].map(viewer => (
+            <SessionSimulatorPreviewPane key={viewer} sessionId={active.browserSessionId}
+                serverId="srv_recording" machineId="machine_1" viewModel={{
+                    ...viewModel, stream: { ...viewModel.stream, recordingChangeSequence },
+                }} actions={{}} testID={viewer} />
+        ))}</>;
+        const screen = await renderScreen(viewers());
+        const running = (viewer: string) => screen.findByTestId(`${viewer}-preview-toolbar-recording-status-recording`);
+        await waitForHomeGovernance(() => {
+            expect(running('stopping')).not.toBeNull();
+            expect(running('watching')).not.toBeNull();
+        });
+
+        await screen.pressByTestIdAsync('stopping-preview-toolbar-recording-stop');
+        await waitForHomeGovernance(() => expect(daemonMock.stop).toHaveBeenCalledOnce());
+        const finishStop = () => act(async () => stop.resolve({
+            ok: true, result: { status: 'failed', recording: failed, reason: 'media_persistence_failed', saveFailure: 'transcript_attach_failed' },
+        }));
+        if (first === 'Stop') {
+            await finishStop();
+            await waitForHomeGovernance(() => {
+                expect(running('stopping')).toBeNull();
+                expect(running('watching')).not.toBeNull();
+                expect(modalSpies.alert).toHaveBeenCalledOnce();
+            });
+        }
+
+        daemonMock.listForView.mockResolvedValue({ ok: true, result: [failed] });
+        await screen.update(viewers(2));
+        await waitForHomeGovernance(() => {
+            expect(running('stopping')).toBeNull();
+            expect(running('watching')).toBeNull();
+        });
+        if (first === 'reload') {
+            expect(modalSpies.alert).toHaveBeenCalledOnce();
+            await finishStop();
+        }
+        daemonMock.listForView.mockResolvedValue({ ok: true, result: [failed, { ...active, recordingId: 'next_recording' }] });
+        await screen.update(viewers(3));
+        await waitForHomeGovernance(() => {
+            expect(running('stopping')).not.toBeNull();
+            expect(running('watching')).not.toBeNull();
+            expect(modalSpies.alert).toHaveBeenCalledTimes(2);
+        });
+        expect(modalSpies.alert).toHaveBeenCalledWith(
+            t('browserRecording.failure.notSavedTitle'), t('browserRecording.failure.notSavedBody'), expect.any(Array),
+        );
+        expect(modalSpies.alert).toHaveBeenCalledWith(
+            t('browserRecording.failure.notInConversationTitle'), t('browserRecording.failure.notSavedInFiles'), expect.any(Array),
+        );
+    });
+
+    it.each(['Action failure', 'transport rejection'] as const)(
+        'reports an observed Simulator save failure once when Stop ends with %s',
+        async (failure) => {
+            const { SessionSimulatorPreviewPane } = await import('@/components/sessions/simulator/SessionSimulatorPreviewPane');
+            const active = simulatorRecording();
+            const stop = createDeferred<{ ok: false; errorCode: 'rpc_unavailable'; error: 'rpc_unavailable' }>();
+            daemonMock.listForView.mockResolvedValue({ ok: true, result: [active] });
+            daemonMock.stop.mockImplementation(() => stop.promise);
+            const viewModel = simulatorViewModel();
+            const viewer = (recordingChangeSequence?: number) => (
+                <SessionSimulatorPreviewPane sessionId={active.browserSessionId} serverId="srv_recording"
+                    machineId="machine_1" viewModel={{
+                        ...viewModel, stream: { ...viewModel.stream, recordingChangeSequence },
+                    }} actions={{}} testID="phone" />
+            );
+            const screen = await renderScreen(viewer());
+            const running = () => screen.findByTestId('phone-preview-toolbar-recording-status-recording');
+            await waitForHomeGovernance(() => expect(running()).not.toBeNull());
+            await screen.pressByTestIdAsync('phone-preview-toolbar-recording-stop');
+            await waitForHomeGovernance(() => expect(daemonMock.stop).toHaveBeenCalledOnce());
+
+            daemonMock.listForView.mockResolvedValue({ ok: true, result: [failedSimulatorRecording(active)] });
+            await screen.update(viewer(2));
+            await waitForHomeGovernance(() => expect(running()).toBeNull());
+            expect(modalSpies.alert).not.toHaveBeenCalled();
+
+            await act(async () => {
+                if (failure === 'Action failure') {
+                    stop.resolve({ ok: false, errorCode: 'rpc_unavailable', error: 'rpc_unavailable' });
+                } else {
+                    stop.reject(new Error('Connection interrupted'));
+                }
+            });
+            await waitForHomeGovernance(() => expect(modalSpies.alert).toHaveBeenCalledWith(
+                t('browserRecording.failure.notSavedTitle'), t('browserRecording.failure.notSavedBody'), expect.any(Array),
+            ));
+            await screen.update(viewer(3));
+            expect(modalSpies.alert).toHaveBeenCalledOnce();
+        },
+    );
+
+    it.each(['Action failure', 'transport rejection'] as const)(
+        'reports a second Simulator Stop after an initial %s',
+        async (firstFailure) => {
+            const { SessionSimulatorPreviewPane } = await import('@/components/sessions/simulator/SessionSimulatorPreviewPane');
+            const active = simulatorRecording();
+            const rpcUnavailable = { ok: false, errorCode: 'rpc_unavailable', error: 'rpc_unavailable' } as const;
+            daemonMock.listForView.mockResolvedValue({ ok: true, result: [active] });
+            if (firstFailure === 'Action failure') {
+                daemonMock.stop.mockResolvedValueOnce(rpcUnavailable).mockResolvedValueOnce({
+                    ok: true,
+                    result: {
+                        status: 'failed', recording: failedSimulatorRecording(active), reason: 'media_persistence_failed',
+                        saveFailure: 'transcript_attach_failed',
+                    },
+                });
+            } else {
+                daemonMock.stop.mockRejectedValueOnce(new Error('Connection interrupted')).mockResolvedValueOnce(rpcUnavailable);
+            }
+            const screen = await renderScreen(<SessionSimulatorPreviewPane sessionId={active.browserSessionId}
+                serverId="srv_recording" machineId="machine_1" viewModel={simulatorViewModel()} actions={{}} testID="phone" />);
+            const running = () => screen.findByTestId('phone-preview-toolbar-recording-status-recording');
+            await waitForHomeGovernance(() => expect(running()).not.toBeNull());
+
+            await screen.pressByTestIdAsync('phone-preview-toolbar-recording-stop');
+            await waitForHomeGovernance(() => expect(modalSpies.alert).toHaveBeenCalledOnce());
+            expect(modalSpies.alert.mock.calls[0]?.[0]).toBe(t('browserRecording.failure.stopTitle'));
+            expect(running()).not.toBeNull();
+
+            await screen.pressByTestIdAsync('phone-preview-toolbar-recording-stop');
+            await waitForHomeGovernance(() => expect(modalSpies.alert).toHaveBeenCalledTimes(2));
+            if (firstFailure === 'Action failure') {
+                expect(modalSpies.alert.mock.calls[1]?.slice(0, 2)).toEqual([
+                    t('browserRecording.failure.notInConversationTitle'), t('browserRecording.failure.notSavedInFiles'),
+                ]);
+                expect(running()).toBeNull();
+            } else {
+                expect(modalSpies.alert.mock.calls[1]?.[0]).toBe(t('browserRecording.failure.stopTitle'));
+                expect(running()).not.toBeNull();
+            }
+        },
+    );
+
+    it('clears the active Simulator capsule when Session Stop saves its clip', async () => {
+        const { useSessionBrowserRecordingRuntime } = await import('./sessionBrowserRecordingRuntime');
+        const active = recording({
+            browserSessionId: 'session_1', targetKind: 'simulatorPreview', adapterKind: 'simulatorPreview',
+            renderEngineKind: 'streamedSurface', captureKind: 'streamFrameCapture', fidelity: 'streamFrame', mimeType: 'video/mp4',
+        });
+        daemonMock.listForView.mockResolvedValue({ ok: true, result: [active] });
+        daemonMock.status.mockResolvedValue({
+            ok: true, result: { ...active, status: 'finalized', outcomeReason: 'session_closed', stoppedAtMs: 12_000,
+                mediaRef: { refKind: 'sessionMedia', mediaId: 'media_1', mediaKind: 'video', mimeType: 'video/mp4', sizeBytes: 2048 } },
+        });
+        const hook = await renderHook(({ stopped }: { stopped: boolean }) => {
+            const options = {
+                enabled: true, sessionId: 'session_1', machineId: 'machine_1', serverId: 'srv_recording',
+                recordingCapabilities, simulatorSessionStopped: stopped,
+            };
+            const runtime = useSessionBrowserRecordingRuntime(options);
+            const attach = runtime?.browserShellRecording.onViewAttached;
+            React.useEffect(() => attach?.({ browserSessionId: 'session_1', viewId: 'view_1' }), [attach]);
+            return runtime;
+        }, { initialProps: { stopped: false } });
+        await waitForHomeGovernance(() => expect(hook.getCurrent()?.state.activeRecordingIdByViewId.view_1).toBe(active.recordingId));
+        expect(modalSpies.alert).not.toHaveBeenCalled();
+        await hook.rerender({ stopped: true });
+        await waitForHomeGovernance(() => expect(hook.getCurrent()?.state.sessionsById[active.recordingId]?.status).toBe('finalized'));
+        expect(hook.getCurrent()?.state.activeRecordingIdByViewId.view_1).toBeUndefined();
+        expect(modalSpies.alert).not.toHaveBeenCalled();
     });
 
     afterEach(async () => {
@@ -225,7 +673,6 @@ describe('session browser recording runtime', () => {
                 machineId: 'machine_1',
                 serverId: 'srv_recording',
                 recordingCapabilities,
-                nowMs: () => 10_000,
             });
             return (
                 <View>
@@ -296,7 +743,7 @@ describe('session browser recording runtime', () => {
         const { useSessionBrowserRecordingRuntime } = await import('./sessionBrowserRecordingRuntime');
         const hook = await renderHook(() => useSessionBrowserRecordingRuntime({
             enabled: true, sessionId: 'session_1', machineId: 'machine_1', serverId: 'srv_recording',
-            recordingCapabilities, nowMs: () => 10_000,
+            recordingCapabilities,
         }));
         await waitForHomeGovernance(() => expect(hook.getCurrent()).not.toBeNull());
 
@@ -325,7 +772,6 @@ describe('session browser recording runtime', () => {
                 machineId: 'machine_1',
                 serverId: 'srv_recording',
                 recordingCapabilities,
-                nowMs: () => 10_000,
             });
             const request = {
                 browserSessionId: 'browser_session_1',
@@ -380,7 +826,6 @@ describe('session browser recording runtime', () => {
                 machineId: 'machine_1',
                 serverId: 'srv_recording',
                 recordingCapabilities,
-                nowMs: () => 10_000,
             });
             return (
                 <View>
@@ -516,7 +961,6 @@ describe('session browser recording runtime', () => {
                 machineId: 'machine_1',
                 serverId: 'srv_recording',
                 recordingCapabilities: streamRecordingCapabilities,
-                nowMs: () => 10_000,
                 onUnavailable,
             });
             return (
@@ -574,7 +1018,6 @@ describe('session browser recording runtime', () => {
                 machineId: 'machine_1',
                 serverId: 'srv_recording',
                 recordingCapabilities,
-                nowMs: () => 10_000,
                 onUnavailable,
             });
             return (
@@ -642,7 +1085,6 @@ describe('session browser recording runtime', () => {
                     ...streamRecordingCapabilities,
                     supportedAdapterKinds: ['simulatorPreview', 'streamedBrowserSurface'],
                 },
-                nowMs: () => 10_000,
             });
             return (
                 <Pressable
@@ -712,7 +1154,6 @@ describe('session browser recording runtime', () => {
                 machineId: 'machine_1',
                 serverId: 'srv_recording',
                 recordingCapabilities,
-                nowMs: () => 10_000,
                 onUnavailable,
             });
             return (
@@ -773,7 +1214,6 @@ describe('session browser recording runtime', () => {
                 machineId: 'machine_1',
                 serverId: 'srv_recording',
                 recordingCapabilities,
-                nowMs: () => 10_000,
             });
             const active = runtime?.state.sessionsById.recording_1 ?? null;
             return (
@@ -847,7 +1287,7 @@ describe('session browser recording runtime', () => {
         });
         const hook = await renderHook(({ sessionId }) => useSessionBrowserRecordingRuntime({
             enabled: true, scopeKey: sessionId, sessionId, machineId: 'machine_1', serverId: 'srv_recording',
-            recordingCapabilities, nowMs: () => 10_000,
+            recordingCapabilities,
         }), { initialProps: { sessionId: 'session_1' } });
         await waitForHomeGovernance(() => expect(hook.getCurrent()).not.toBeNull());
         let pending: unknown;
@@ -880,7 +1320,7 @@ describe('session browser recording runtime', () => {
         function Probe() {
             const runtime = useSessionBrowserRecordingRuntime({
                 enabled: true, sessionId: 'session_1', machineId: 'machine_1', serverId: 'srv_recording',
-                recordingCapabilities, nowMs: () => 10_000,
+                recordingCapabilities,
             });
             return <View>
                 <Text testID="active-recording-id">{runtime?.state.activeRecordingIdByViewId.view_1 ?? 'none'}</Text>
@@ -908,7 +1348,7 @@ describe('session browser recording runtime', () => {
         const { useSessionBrowserRecordingRuntime } = await import('./sessionBrowserRecordingRuntime');
         const hook = await renderHook(({ sessionId }) => useSessionBrowserRecordingRuntime({
             enabled: true, scopeKey: sessionId, sessionId, machineId: 'machine_1', serverId: 'srv_recording',
-            recordingCapabilities, nowMs: () => 10_000,
+            recordingCapabilities,
         }), { initialProps: { sessionId: 'session_1' } });
         await waitForHomeGovernance(() => expect(hook.getCurrent()).not.toBeNull());
         let settled = false;
@@ -966,6 +1406,27 @@ describe('session browser recording runtime', () => {
         expect(disclosure).toContain('home.action.admission');
         expect(disclosure).toContain('false');
         expect(disclosure).not.toContain('/private/recording');
+        expect(screen.findByTestId('active-recording-id')?.props.children).toBe('recording_1');
+    });
+
+    it.each(['stop', 'cancel'] as const)('presents the daemon refusal when another terminal action wins over %s', async (operation) => {
+        const screen = await renderActiveRecordingProbe();
+        daemonMock[operation].mockResolvedValueOnce({
+            ok: true,
+            result: {
+                status: 'unavailable',
+                reason: { code: 'browser_recording_not_active', message: 'Another terminal action owns this recording.' },
+            },
+        });
+
+        await screen.pressByTestIdAsync(`${operation}-recording`);
+
+        const details = modalSpies.alert.mock.calls[0]?.[2]?.find(
+            (button: { text: string }) => button.text === t('approvals.technicalDetails'),
+        );
+        expect(details).toBeDefined();
+        details.onPress();
+        expect(modalSpies.alert.mock.calls[1]?.[1]).toContain('browser_recording_not_active');
         expect(screen.findByTestId('active-recording-id')?.props.children).toBe('recording_1');
     });
 

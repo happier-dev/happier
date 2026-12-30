@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { MachineSetupFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import {
   MachineAdminAccessMutationResultV1Schema,
   type MachineAdminAccessV1,
@@ -7,13 +8,14 @@ import {
 } from '@happier-dev/protocol/machines/adminAccessV1';
 
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
+import { t } from '@/text';
 import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import {
   createFrontDoorActionExecute,
   type FrontDoorActionExecute,
 } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
-import { buildAdminAccessSetInput } from './adminPower';
+import { adminAccessEqual, buildAdminAccessSetInput } from './adminPower';
 import { useScopedActionRun } from './useScopedActionRun';
 
 /**
@@ -24,11 +26,12 @@ import { useScopedActionRun } from './useScopedActionRun';
  */
 export type MachineAdminAccessSave =
   | Readonly<{ kind: 'idle' }>
-  | Readonly<{ kind: 'saving'; approval: ActionApprovalContinuation | null }>
+  | Readonly<{ kind: 'saving'; checkingAsk: boolean; approval: ActionApprovalContinuation | null }>
   /** A saved Preauthorized the Machine's sudo still refuses carries the Machine's typed issue for the section. */
   | Readonly<{ kind: 'saved'; preauthorizationIssue?: MachinePreauthorizationIssueV1 }>
   | Readonly<{ kind: 'conflict' }>
-  | Readonly<{ kind: 'withdrawalNeedsConsole' }>
+  | Readonly<{ kind: 'askNeedsConsole'; command?: string }>
+  | Readonly<{ kind: 'withdrawalNeedsConsole'; path?: string }>
   | Readonly<{ kind: 'failed'; code: string; message?: string }>;
 
 const defaultExecute = createFrontDoorActionExecute();
@@ -69,7 +72,8 @@ export function useMachineAdminAccessSave(
         saved,
         next,
       });
-      setSave({ kind: 'saving', approval: null });
+      const checkingAsk = saved.mode === 'ask' && adminAccessEqual(saved, next);
+      setSave({ kind: 'saving', checkingAsk, approval: null });
       const result = await run(
         'machines.setup.adminAccess.set',
         actionInput,
@@ -82,10 +86,11 @@ export function useMachineAdminAccessSave(
             expectedAccountId: bound.scope.accountId,
             signal,
           }),
-        (approval) => setSave({ kind: 'saving', approval }),
+        (approval) => setSave({ kind: 'saving', checkingAsk, approval }),
       );
       if (!result) return;
-      setSave(settleAdminAccessSave(result));
+      const settled = settleAdminAccessSave(result, next.mode);
+      setSave(checkingAsk && settled.kind === 'saved' ? { kind: 'idle' } : settled);
     },
     [execute, inFlight, input.machineId, input.serverId, run],
   );
@@ -98,8 +103,14 @@ export function useMachineAdminAccessSave(
   return { save, submit, reset };
 }
 
-export function settleAdminAccessSave(result: ActionExecuteResult): MachineAdminAccessSave {
+export function settleAdminAccessSave(result: ActionExecuteResult, requestedMode?: MachineAdminAccessV1['mode']): MachineAdminAccessSave {
   if (!result.ok) {
+    const parsed = MachineSetupFailureDetailsV1Schema.safeParse(result.details);
+    const failure = parsed.success ? parsed.data.failure : undefined;
+    if (failure?.kind === 'native_check_unavailable' && failure.requiredFact === 'managedAskSudoersInstallation')
+      return { kind: 'askNeedsConsole', command: failure.remedy };
+    if (requestedMode === 'ask' && result.errorCode === 'not_preauthorized')
+      return { kind: 'askNeedsConsole' };
     // Declining the confirmation is the person's choice, not a failure to show.
     return result.errorCode === 'approval_canceled' ||
       result.errorCode === 'approval_declined'
@@ -119,7 +130,18 @@ export function settleAdminAccessSave(result: ActionExecuteResult): MachineAdmin
   if (issue && (effect === undefined || (effect.outcome === 'not_applied' && effect.reasonCode === 'not_preauthorized')))
     return { kind: 'saved', preauthorizationIssue: issue };
   if (effect?.outcome === 'not_applied' && effect.failure?.requiredFact === 'managedSudoersWithdrawal')
-    return { kind: 'withdrawalNeedsConsole' };
+    return { kind: 'withdrawalNeedsConsole', path: effect.failure.remedy };
+  if (effect?.outcome === 'not_applied' && 'policy' in answer && answer.policy.mode === 'ask') {
+    if (effect.failure?.requiredFact === 'managedAskSudoersInstallation')
+      return { kind: 'askNeedsConsole', command: effect.failure.remedy };
+    if (effect.failure?.requiredFact === 'administratorPasswordRejected') return {
+      kind: 'failed', code: effect.reasonCode,
+      message: t('machineDetailPage.security.admin.passwordRejected', {
+        username: answer.policy.administratorUsername, checkAgain: t('machineDetailPage.security.checkAgain'),
+      }),
+    };
+    if (effect.reasonCode === 'not_preauthorized') return { kind: 'askNeedsConsole' };
+  }
   if (effect?.outcome === 'not_applied' || effect?.outcome === 'outcome_unknown') {
     const code = effect.outcome === 'not_applied' ? effect.reasonCode : effect.failure?.kind ?? 'action_outcome_unknown';
     return code === 'cancelled' ? { kind: 'idle' }

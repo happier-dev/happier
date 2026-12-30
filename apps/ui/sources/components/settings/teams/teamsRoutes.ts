@@ -96,15 +96,8 @@ export function teamMembersPath(address: TeamAddress): `/settings/teams/${string
 export function teamMemberDetailPath(
     address: TeamAddress,
     membershipId: string,
-    /**
-     * Set only by the add journey that explicitly chose to include existing
-     * history. It is why the destination may start preparing on arrival instead of
-     * waiting to be asked; opening the same detail any other way stays passive.
-     */
-    options?: Readonly<{ prepareHistory?: boolean }>,
 ): `/settings/teams/${string}/${string}/members/${string}` {
-    const path = `${teamMembersPath(address)}/${encodeURIComponent(membershipId)}` as const;
-    return options?.prepareHistory === true ? `${path}?prepareHistory=1` : path;
+    return `${teamMembersPath(address)}/${encodeURIComponent(membershipId)}`;
 }
 
 /**
@@ -117,10 +110,9 @@ export function teamGroupMemberDetailPath(
     membershipId: string,
     groupId: string,
     accountId: string,
-    options?: Readonly<{ prepareHistory?: boolean }>,
 ): `/settings/teams/${string}/${string}/members/${string}` {
     const query = `?groupId=${encodeURIComponent(groupId)}&accountId=${encodeURIComponent(accountId)}`;
-    return `${teamMemberDetailPath(address, membershipId)}${query}${options?.prepareHistory === true ? '&prepareHistory=1' : ''}`;
+    return `${teamMemberDetailPath(address, membershipId)}${query}`;
 }
 
 export function teamMemberAddPath(address: TeamAddress): `/settings/teams/${string}/${string}/members/add` {
@@ -137,6 +129,15 @@ export function teamInvitationsPath(address: TeamAddress): `/settings/teams/${st
 
 export function teamSettingsPath(address: TeamAddress): `/settings/teams/${string}/${string}/settings` {
     return `${teamDetailPath(address)}/settings`;
+}
+
+/** The Team's own cloud computer providers, their limits and what runs on them. */
+export function teamComputePath(address: TeamAddress): `/settings/teams/${string}/${string}/compute` {
+    return `${teamDetailPath(address)}/compute`;
+}
+
+export function teamComputeProviderPath(address: TeamAddress, providerId: string): `/settings/teams/${string}/${string}/compute/${string}` {
+    return `${teamComputePath(address)}/${encodeURIComponent(providerId)}`;
 }
 
 export function teamSeatsPath(address: TeamAddress): `/settings/teams/${string}/${string}/seats` {

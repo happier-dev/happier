@@ -3,7 +3,7 @@ import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import { WIDGET_SIZE_POLICY_V1, type WidgetSizeV1 } from '@happier-dev/protocol/widgets';
 
-import { HubAttentionList, type AttentionItem } from '@/components/hub/HubAttentionSection';
+import { HubAttentionList, HubHomeAttentionView, type AttentionItem } from '@/components/hub/HubAttentionSection';
 import { HomeHubReadingColumn, HomeHubSectionList, resolveHomeHubCardPresentation, resolveHomeHubFirstRunLeadId, type HomeHubSectionPlacement } from '@/components/hub/HomeHubSectionList';
 import { AgentInput } from '@/components/sessions/agentInput/AgentInput';
 import type { AgentInputContentPopoverConfig } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
@@ -16,6 +16,7 @@ import { useJourneyAccountService } from '@/components/homes/journeys/useJourney
 import { HubSetupGridView } from '@/components/hub/HubSetupSection';
 import { VOICE_SETUP_STEP_ID } from '@/voice/settings/setup/useVoiceSetupItem';
 import { buildVoiceSetupFixtureItem, LAB_BRIEF, type VoiceSetupFixtureFrame } from './voiceSetupFixtures';
+import { createHomeAttentionFixture, type HomeAttentionFixtureScene } from './homeAttentionFixtures';
 import { VoiceBriefList } from '@/components/voice/brief/VoiceBrief';
 import { VoiceBriefButtonView } from '@/components/voice/brief/VoiceBriefButton';
 import { View } from 'react-native';
@@ -326,7 +327,8 @@ function ShowcaseCard(props: Readonly<{ id: string; testID: string; size?: Widge
     return null;
 }
 
-export function HomeHubSpecimen(props: Readonly<{ machines: boolean; firstRun?: boolean; showcase?: boolean; voice?: VoiceSetupFixtureFrame | null; brief?: boolean; create?: HomeCreateFixtureFrame | null; createProvider?: string | null; agent?: string | null }>) {
+export function HomeHubSpecimen(props: Readonly<{ machines: boolean; firstRun?: boolean; showcase?: boolean; voice?: VoiceSetupFixtureFrame | null; brief?: boolean; create?: HomeCreateFixtureFrame | null; createProvider?: string | null; agent?: string | null; attention?: HomeAttentionFixtureScene }>) {
+    const attention = React.useMemo(() => props.attention ? createHomeAttentionFixture(props.attention, Date.now()) : null, [props.attention]);
     const { theme } = useUnistyles();
     const phone = !useIsTablet();
     const service = useJourneyAccountService();
@@ -393,6 +395,7 @@ export function HomeHubSpecimen(props: Readonly<{ machines: boolean; firstRun?: 
                         case 'start':
                             return <React.Fragment key={section.id}>{firstRunWorld ? <FirstRunComposer create={props.create} createProvider={props.createProvider} agent={props.agent ?? null} /> : <HubComposerSection suggestions="tiles" />}</React.Fragment>;
                         case 'attention':
+                            if (attention) return <HubHomeAttentionView key={section.id} {...attention} review={NEVER_OPENS} openMachine={NEVER_OPENS} />;
                             // Nothing needs a person who has nothing running yet: the section draws nothing, as on Home.
                             return firstRunWorld ? null : <React.Fragment key={section.id}><HubAttentionList items={labAttention(theme.colors.text.secondary)} /></React.Fragment>;
                         case 'setup':

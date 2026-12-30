@@ -7,7 +7,7 @@ import {
     resolveHappierFormPending,
 } from '@happier-dev/plugin-ui/presentation';
 
-import { readInputPath } from '@happier-dev/protocol/inputs';
+import { readInputPath, type InputWidget } from '@happier-dev/protocol/inputs';
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { CustomModalInjectedProps } from '@/modal';
 import { useAddMachineAction } from '@/components/settings/machines/collection/useAddMachineAction';
@@ -30,6 +30,7 @@ import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { readFailureSettingsRecovery } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { isDeferredApprovalResult, normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -56,6 +57,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     error: {
         marginTop: theme.space.s12,
+    },
+    errorAction: {
+        alignSelf: 'flex-start',
+        marginTop: theme.space.s8,
     },
     notice: {
         marginBottom: theme.space.s12,
@@ -96,14 +101,17 @@ function confirmSettledAction(settled: ActionInputFormSubmissionResult, title: s
     });
 }
 
+function isMissingInputValue(value: unknown, widget?: InputWidget): boolean {
+    // The JSON editor can deliberately supply null. The Action decides if it accepts that value.
+    return value === undefined || (value === null && widget !== 'json') || (typeof value === 'string' && value.trim() === '');
+}
+
 /** A required field the person left empty: its owner would refuse the input, so the form says so first. */
 function isMissingRequiredValue(
-    field: Readonly<{ path: string; required?: boolean }>,
+    field: Readonly<{ path: string; required?: boolean; widget: InputWidget }>,
     input: Readonly<Record<string, unknown>>,
 ): boolean {
-    if (field.required !== true) return false;
-    const value = readInputPath(input, field.path);
-    return value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
+    return field.required === true && isMissingInputValue(readInputPath(input, field.path), field.widget);
 }
 
 export type ReadSubmittedActionOption = (fieldPath: string) => Readonly<{ value: string; label: string }> | undefined;
@@ -115,11 +123,14 @@ function isMachineField(field: Readonly<{ inputType?: object }>): boolean {
 }
 
 /** A field the Action's schema refuses is said in the form's own words: missing or not acceptable. */
-function resolveSchemaIssueCopy(path: string, input: Readonly<Record<string, unknown>>): string {
-    const value = path === '' ? undefined : readInputPath(input, path);
-    const missing = value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
+function resolveSchemaIssueCopy(
+    path: string,
+    input: Readonly<Record<string, unknown>>,
+    widget: InputWidget | undefined,
+): string {
     if (path === '') return t('pluginRuntime.invalidParameters');
-    return missing ? t('pluginRuntime.requiredFieldMissing') : t('pluginRuntime.fieldInvalid');
+    return isMissingInputValue(readInputPath(input, path), widget)
+        ? t('pluginRuntime.requiredFieldMissing') : t('pluginRuntime.fieldInvalid');
 }
 
 export type ActionInputFormModalProps = Readonly<{
@@ -149,7 +160,8 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
     const [, refresh] = React.useReducer((value: number) => value + 1, 0);
     const onRetireRef = React.useRef(props.onRetire);
     onRetireRef.current = props.onRetire;
-    const [error, setError] = React.useState<ReturnType<typeof presentActionExecutionFailure> | null>(null);
+    const [error, setError] = React.useState<ReturnType<typeof presentActionExecutionFailure>
+        & Readonly<{ recovery?: ReturnType<typeof readFailureSettingsRecovery> }> | null>(null);
     // Set by a press the form could not send; each field it could not send then says why until it is fixed.
     const [submitAsked, setSubmitAsked] = React.useState(false);
 
@@ -172,7 +184,8 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
     const issue = missingAccountField ? undefined : props.validateInput?.(input);
     // Authored copy is said as it comes; a schema refusal waits until the person asks to send.
     const validationMessage = issue?.message
-        ?? (submitAsked && issue?.path !== undefined ? resolveSchemaIssueCopy(issue.path, input) : undefined);
+        ?? (submitAsked && issue?.path !== undefined ? resolveSchemaIssueCopy(issue.path, input,
+            props.form.presentation.inputHints.fields.find(field => field.path === issue.path)?.widget) : undefined);
     // Only an issue that says its reason holds the primary back; the rest explain themselves when it is pressed.
     const holdsPrimary = issue !== undefined && (issue.message !== undefined || issue.path === undefined);
     const fieldOptions = useInputFieldOptions({
@@ -278,7 +291,7 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
                     ok: false,
                     errorCode: code ?? 'action_failed',
                 }, message, pluginId ? { pluginId } : undefined);
-                setError({ ...presentation, technicalDetails: [...presentation.technicalDetails,
+                setError({ ...presentation, recovery: outcome.kind === 'settled' ? readFailureSettingsRecovery(outcome.outcome) : undefined, technicalDetails: [...presentation.technicalDetails,
                     ...(outcome.kind === 'settled' && outcome.outcome.phase ? [{ key: 'phase',
                         label: t('approvals.failureTechnicalLabels.causePhase'), value: outcome.outcome.phase }] : []),
                 ] });
@@ -382,6 +395,16 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
                         theme={pluginUiTheme}
                         accessibilityLiveRegion="polite"
                     />
+                    {error.recovery ? (
+                        <RoundButton
+                            testID="plugin-contributed-action-form-recovery"
+                            title={error.recovery.label}
+                            display="secondary"
+                            size="small"
+                            style={styles.errorAction}
+                            onPress={() => { close(); error.recovery?.onPress(); }}
+                        />
+                    ) : null}
                     <TechnicalDetailsDisclosure
                         testID="plugin-contributed-action-form-error-details"
                         title={t('approvals.technicalDetails')}

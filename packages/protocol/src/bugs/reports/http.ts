@@ -28,36 +28,33 @@ export async function postJson<TResponse>(input: {
   body: unknown;
   timeoutMs: number;
 }): Promise<TResponse> {
-  const response = await withAbortTimeout(input.timeoutMs, async (signal) =>
-    await fetch(input.url, {
+  return await withAbortTimeout(input.timeoutMs, async (signal) => {
+    const response = await fetch(input.url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(input.body),
       signal,
-    }),
-  );
-
-  if (!response.ok) {
-    const safeErrorText = await readSafeBugReportErrorText(response);
-    throw new Error(`Request failed (${response.status}): ${safeErrorText}`);
-  }
-
-  return await response.json() as TResponse;
+    });
+    return await readJsonResponse<TResponse>(response);
+  });
 }
 
 export async function getJson<TResponse>(input: { url: string; timeoutMs: number }): Promise<TResponse> {
-  const response = await withAbortTimeout(input.timeoutMs, async (signal) =>
-    await fetch(input.url, {
+  return await withAbortTimeout(input.timeoutMs, async (signal) => {
+    const response = await fetch(input.url, {
       method: 'GET',
       headers: {
         Accept: 'application/json',
       },
       signal,
-    }),
-  );
+    });
+    return await readJsonResponse<TResponse>(response);
+  });
+}
 
+async function readJsonResponse<TResponse>(response: Response): Promise<TResponse> {
   if (!response.ok) {
     const safeErrorText = await readSafeBugReportErrorText(response);
     throw new Error(`Request failed (${response.status}): ${safeErrorText}`);

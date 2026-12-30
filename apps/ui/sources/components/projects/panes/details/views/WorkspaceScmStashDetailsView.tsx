@@ -8,6 +8,7 @@ import {
     machineScmStashList,
     machineScmStashPop,
     machineScmStashShow,
+    managedWorkspaceSupportsScmWrite,
 } from '@/sync/ops/scm/machineScm';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 
@@ -34,6 +35,7 @@ export const WorkspaceScmStashDetailsView = React.memo((props: WorkspaceScmStash
     return (
         <ScmStashDetailsCore
             adapter={adapter}
+            supportsWrites={!props.workspace || managedWorkspaceSupportsScmWrite('writeStash')}
             scopeResetKey={`workspace:${props.workspaceCacheKey}`}
             rootTestId="workspace-scm-stash-details-root"
             folderLabel={props.rootPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? null}

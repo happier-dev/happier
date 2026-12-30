@@ -3,6 +3,7 @@ import {
     areCredentialsEqual,
     getHomeCredentialsUnderMutationAuthority,
     readEncryptionOffAtMs,
+    readHomeCredentialsBeforeAdoptionUnderMutationAuthority,
     removeHomeCredentialsUnderMutationAuthority,
     setHomeCredentialsWithRollbackUnderMutationAuthority,
 } from '@/auth/storage/tokenStorage';
@@ -14,9 +15,20 @@ import {
     preflightHomeProfileAdoption,
     type ServerProfile,
 } from './serverProfiles';
+import { invalidateAllServerReachabilitySupervisors } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { withHomeMutationAuthority, type HomeMutationAuthority } from './homeMutationLock';
 
 type HomeProfileAdoptionInput = Parameters<typeof adoptHomeProfile>[0];
+
+async function completeCommittedCredentialWrite(
+    complete: HomeCredentialWriteRollback['complete'],
+    serverUrl: string,
+): Promise<void> {
+    const notification = complete?.(serverUrl);
+    fireAndForget(notification, { tag: 'adoptHomeProfile.completeCredentialWrite' });
+    await notification?.catch(() => undefined);
+}
 
 export type AdoptHomeProfileWithCredentialsInput = HomeProfileAdoptionInput & Readonly<{
     credentials: AuthCredentials;
@@ -215,7 +227,7 @@ async function migrateExistingHomeCanonicalUrlUnderMutationAuthority(
             profile,
         );
     }
-    await credentialWrite.complete?.(toCanonicalServerUrl);
+    await completeCommittedCredentialWrite(credentialWrite.complete, toCanonicalServerUrl);
 
     // Cleanup targets the obsolete URL scope only. A Home that now occupies that URL
     // owns its own credentials, so the obsolete slot is left to its owner instead.
@@ -254,6 +266,18 @@ export async function adoptHomeProfileWithCredentials(
     );
 }
 
+/**
+ * The stored sign-in that adopting this Home replaces. A Home that announces a new address
+ * keeps its sign-in at the address saved here until the adoption moves both.
+ */
+export async function readHomeCredentialsBeforeAdoption(
+    target: Readonly<{ serverUrl: string; serverId?: string }>,
+): Promise<AuthCredentials | null> {
+    return await withHomeMutationAuthority(undefined, (authority) =>
+        readHomeCredentialsBeforeAdoptionUnderMutationAuthority(authority, target.serverUrl, { serverId: target.serverId }),
+    );
+}
+
 /** Finish the profile half of the same adoption while its credential still owns the target slot. */
 export async function finalizeRetainedHomeProfileAdoption(
     input: AdoptHomeProfileWithCredentialsInput,
@@ -261,7 +285,7 @@ export async function finalizeRetainedHomeProfileAdoption(
 ): Promise<ServerProfile | null> {
     if (!failure.canRetry || input.descriptor.homeServerIdentityId !== failure.serverIdentityId) return null;
     const { credentials, shouldCancel, ...adoption } = input;
-    return await withHomeMutationAuthority(undefined, async (authority) => {
+    const saved = await withHomeMutationAuthority(undefined, async (authority) => {
         const retained = await getHomeCredentialsUnderMutationAuthority(
             authority,
             failure.canonicalServerUrl,
@@ -269,9 +293,13 @@ export async function finalizeRetainedHomeProfileAdoption(
         );
         if (retained?.token !== credentials.token || shouldCancel?.()) return null;
         const profile = await adoptHomeProfileUnderMutationAuthority(adoption, authority);
-        await failure.completeCredentialWrite?.(profile.serverUrl);
+        await completeCommittedCredentialWrite(failure.completeCredentialWrite, profile.serverUrl);
         return profile;
     });
+    if (saved) {
+        fireAndForget(invalidateAllServerReachabilitySupervisors(), { tag: 'adoptHomeProfile.retry.reachability' });
+    }
+    return saved;
 }
 
 async function adoptHomeProfileWithCredentialsUnderAuthority(
@@ -281,6 +309,7 @@ async function adoptHomeProfileWithCredentialsUnderAuthority(
     const adoption = {
         descriptor: input.descriptor,
         ...(input.addressSelection ? { addressSelection: input.addressSelection } : {}),
+        ...(input.reachedApplicationOrigin ? { reachedApplicationOrigin: input.reachedApplicationOrigin } : {}),
         source: input.source,
         ...(input.preserveUserLabel !== undefined
             ? { preserveUserLabel: input.preserveUserLabel }
@@ -358,6 +387,6 @@ async function adoptHomeProfileWithCredentialsUnderAuthority(
         }
         throw adoptionError;
     }
-    await credentialWrite.complete?.(profile.serverUrl);
+    await completeCommittedCredentialWrite(credentialWrite.complete, profile.serverUrl);
     return profile;
 }

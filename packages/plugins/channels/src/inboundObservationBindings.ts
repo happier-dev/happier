@@ -74,9 +74,11 @@ export function projectInboundObservationBindings(input: Readonly<{
     const linked = target.kind === 'session' ? target.pullRequestLink !== undefined
       : target.kind === 'automation' && target.scopedTrigger !== undefined;
     const thread = binding.payload.endpoint.kind === 'thread' && target.kind !== 'threadRouter';
+    const directSession = binding.payload.enabled && target.kind === 'session'
+      && binding.payload.endpoint.kind === 'direct' && binding.payload.endpoint.audience === 'direct';
     const payload = own(row.value, 'payload');
     const birthMessageId = isJsonRecord(payload) ? own(payload, 'inboundBirthMessageId') : undefined;
-    return scoped === undefined && !linked && !thread ? [] : [{ endpoint: binding.payload.endpoint,
+    return scoped === undefined && !linked && !thread && !directSession ? [] : [{ endpoint: binding.payload.endpoint,
       ...(thread && typeof birthMessageId === 'string' ? { excludedMessageIds: [birthMessageId] } : {}),
       ...(binding.payload.enabled && target.kind === 'session' && target.pullRequestLink !== undefined
         && readSessionPullRequestWatchPolicy(binding.payload).mode !== 'off' ? { pullRequestUpdates: true as const } : {}),

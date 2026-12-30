@@ -165,7 +165,8 @@ function unavailable(
 export function commitBrowserAnnotationDraft(
     input: CommitBrowserAnnotationDraftInput,
 ): CommitBrowserAnnotationDraftResult {
-    const draft = input.draft ?? readFrozenBrowserAnnotationDraft(input.state, input.viewId);
+    const currentDraft = readFrozenBrowserAnnotationDraft(input.state, input.viewId);
+    const draft = input.draft ?? currentDraft;
     if (!draft) return unavailable(input.state, 'browser_context_annotation_inactive', 'No annotation draft to attach.');
     const contextId = `browser_context_${draft.annotationId}`;
     // An element's name and facts are read from the page, so they'd tell what the person covered.
@@ -180,9 +181,9 @@ export function commitBrowserAnnotationDraft(
             ? [{ markId: mark.id, ...draft.elements[mark.id] }] : []),
         ...(draft.pageUrl ? { pageUrl: draft.pageUrl } : {}), ...(draft.pageTitle ? { pageTitle: draft.pageTitle } : {}),
     });
-    const next = clearBrowserAnnotationDraft(
-        cancelBrowserAnnotationMode(upsertContextItem(input.state, item), { viewId: draft.viewId }),
-        { viewId: draft.viewId },
-    );
+    const withItem = upsertContextItem(input.state, item);
+    const next = currentDraft?.annotationId === draft.annotationId
+        ? clearBrowserAnnotationDraft(cancelBrowserAnnotationMode(withItem, { viewId: draft.viewId }), { viewId: draft.viewId })
+        : withItem;
     return { status: 'committed', annotationId: draft.annotationId, itemIds: [contextId], state: next };
 }

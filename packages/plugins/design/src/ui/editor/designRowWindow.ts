@@ -27,6 +27,13 @@ export function useDesignRowWindow(
         : { start, count },
     );
   }, [scrollRef, extent, axis]);
-  useLayoutEffect(onScroll, [onScroll]);
+  useLayoutEffect(() => {
+    onScroll();
+    const element = scrollRef.current;
+    if (!element || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(onScroll);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [onScroll, scrollRef]);
   return { range, onScroll };
 }

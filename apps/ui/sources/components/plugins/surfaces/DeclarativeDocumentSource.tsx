@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { DeclarativeTablePaging } from '@happier-dev/plugin-ui/declarative';
 import { isPluginUiResourceReadAuthorityLost } from '@happier-dev/plugin-ui/advanced';
 import { useWidgetFrameResourceActivity } from '@/components/widgets/frame/widgetFrameResourceActivity';
 
@@ -121,8 +122,11 @@ export type DeclarativeDocumentSourceResult = Readonly<{
     subscription: PluginUiResourceSnapshot['subscription'];
     /** The mounted Resource owner's bounded transport/protocol failure, if any. */
     resourceError?: PluginUiResourceError;
-    /** Re-read through the mounted L1 Resource owner. */
+    /** Reconcile the mounted Resource before capturing its document. */
+    refresh: () => Promise<void>;
+    /** Reacquire the Resource in response to the visible Retry control. */
     retry: () => Promise<void>;
+    readPage?: DeclarativeTablePaging['read'];
 }>;
 
 function resolveDeclarativeDocumentSourcePresentation(input: Readonly<{
@@ -437,6 +441,7 @@ export function useDeclarativeDocumentSource(input: DeclarativeDocumentSourceInp
     }
     const hostApi = usePluginHostApi();
     const { resource, refresh } = useLivePluginResource(sourceId);
+    const retry = React.useCallback(() => refresh({ fresh: true }), [refresh]);
     useWidgetFrameResourceActivity(resource.pending === 'refresh');
     const identity = readRecord(input.staticModel.identity);
     const occurrenceId = readString(identity?.occurrenceId);
@@ -581,8 +586,21 @@ export function useDeclarativeDocumentSource(input: DeclarativeDocumentSourceInp
         readsActive: input.readsActive !== false,
         resource,
     });
+    const readPage = React.useCallback<DeclarativeTablePaging['read']>(async (pageInput, signal) => {
+        const resource = await hostApi.readResource(sourceId, { input: pageInput, signal, fresh: true });
+        if (!sourceScope.occurrenceId || !isCurrentDocumentSourceScope(sourceScope)) throw new Error('stale_surface');
+        return normalizeLiveDocument({
+            pluginId: sourceScope.pluginId,
+            occurrenceId: sourceScope.occurrenceId,
+            staticModel: sourceScope.staticModel,
+            preparedTargetedSurfaces: sourceScope.preparedTargetedSurfaces,
+            resource,
+        }).root;
+    }, [hostApi, sourceId, sourceScope]);
+    const canReadPage = presentation === 'fresh' && currentSourceScopeIsCurrent && !readAuthorityLost;
     return React.useMemo(() => Object.freeze({
         readIdentity: sourceScope,
+        ...(canReadPage ? { readPage } : {}),
         readAuthorized: currentSourceScopeIsCurrent && !readAuthorityLost,
         model: currentState.model,
         digest: currentState.digest,
@@ -593,7 +611,8 @@ export function useDeclarativeDocumentSource(input: DeclarativeDocumentSourceInp
         pending: resource.pending,
         subscription: resource.subscription,
         ...(resource.error === undefined ? {} : { resourceError: resource.error }),
-        retry: refresh,
+        refresh,
+        retry,
     }), [
         sourceScope,
         currentSourceScopeIsCurrent,
@@ -603,6 +622,9 @@ export function useDeclarativeDocumentSource(input: DeclarativeDocumentSourceInp
         currentState.digest,
         presentation,
         refresh,
+        retry,
+        readPage,
+        canReadPage,
         resource.error,
         resource.freshness,
         resource.pending,

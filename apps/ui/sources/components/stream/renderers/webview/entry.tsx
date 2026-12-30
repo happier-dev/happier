@@ -11,7 +11,9 @@ const send = (type: string, payload: unknown = {}) => {
 };
 const root = createRoot(document.getElementById('root')!);
 const onDecoded = () => send('decoded');
+const onConsumed = () => send('consumed');
 const onDiagnostic: NonNullable<React.ComponentProps<typeof AvccWebCodecsRenderer>['onDiagnostic']> = (value) => send('diagnostic', value);
+const onFailure: NonNullable<React.ComponentProps<typeof AvccWebCodecsRenderer>['onFailure']> = (value) => send('failure', value);
 const onReconfigured: NonNullable<React.ComponentProps<typeof AvccWebCodecsRenderer>['onReconfigured']> = (value) => send('reconfigured', value);
 let stopped = false;
 let frameAccessibilityLabel: string | undefined;
@@ -27,22 +29,23 @@ function receive(event: MessageEvent<string>) {
         window.removeEventListener('message', receive);
         document.removeEventListener('message', receiveDocument);
     } else if (envelope.type === 'frames') {
-        const payload = envelope.payload as { chunks: readonly string[]; frameAccessibilityLabel?: string };
+        const payload = envelope.payload as { chunks: readonly string[]; frameAccessibilityLabel?: string; reportConsumption?: boolean };
         if (typeof payload.frameAccessibilityLabel === 'string' && payload.frameAccessibilityLabel.length > 0) {
             frameAccessibilityLabel = payload.frameAccessibilityLabel;
         }
         // A carrier batch must reach the shared renderer before the next batch;
         // React's automatic batching must not discard a decoder description.
-        renderFrames(payload.chunks.map((value) => decodeBase64(value)));
+        renderFrames(payload.chunks.map((value) => decodeBase64(value)), payload.reportConsumption === true);
     }
 }
 function receiveDocument(event: Event) {
     event.stopPropagation();
     if (event instanceof MessageEvent) receive(event);
 }
-function renderFrames(chunks: readonly Uint8Array[]) {
+function renderFrames(chunks: readonly Uint8Array[], reportConsumption: boolean) {
     flushSync(() => root.render(<AvccWebCodecsRenderer chunks={chunks} frameAccessibilityLabel={frameAccessibilityLabel}
-        onDecoded={onDecoded} onDiagnostic={onDiagnostic} onReconfigured={onReconfigured}
+        onDecoded={onDecoded} onDiagnostic={onDiagnostic} onFailure={onFailure} onReconfigured={onReconfigured}
+        onConsumed={reportConsumption ? onConsumed : undefined}
         style={{ width: '100%', height: '100%' }} testID="native-stream" />));
 }
 window.addEventListener('message', receive);

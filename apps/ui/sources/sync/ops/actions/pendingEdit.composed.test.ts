@@ -278,7 +278,9 @@ describe('Pending content edit Action composition', () => {
         expect(result).toMatchObject({ ok: true, result: { status: 'accepted' } });
         expect(patchBodies).toMatchObject([{ content: { t: 'plain', v: { meta: retained
             ? { happier: sibling, happierAttachments: envelope } : { happier: envelope } } } }]);
-        expect(settlement).toEqual(['queued-input']);
+        if (retained) expect(preparedLocalId).toBe('queued-input');
+        else expect(preparedLocalId).not.toBe('queued-input');
+        expect(settlement).toEqual([preparedLocalId]);
     });
 
     it.each([
@@ -550,9 +552,21 @@ describe('Pending content edit Action composition', () => {
         const result = await createDefaultActionExecutor().execute(ActionIdSchema.parse('session.pending.edit'), {
             sessionId: 'pending-edit-session', localId: 'queued-input', text: 'After', structuredInput: issuedAttachmentSelection,
         }, { surface: 'ui', authority: 'present_user', serverId });
-        expect(result).toMatchObject({ ok: true, result: { status: 'accepted', localId: 'queued-input', settlement: 'failed' } });
+        expect(result).toMatchObject({ ok: true, result: { status: 'accepted', localId: preparedLocalId, settlement: 'failed' } });
         expect(homes.requestsFor(path)).toHaveLength(1);
         expect(storage.getState().sessionPending['pending-edit-session']?.messages[0]?.text).toBe('After');
+    });
+
+    it('uses one successor for daemon preparation and the durable edit with a newly selected attachment', async () => {
+        await homes.setActionPolicy(serverId, 'session.pending.edit', 'ui', 'ask');
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+        const result = await createDefaultActionExecutor().execute(ActionIdSchema.parse('session.pending.edit'), {
+            sessionId: 'pending-edit-session', localId: 'queued-input', text: 'After', structuredInput: issuedAttachmentSelection,
+        }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId });
+        expect(Modal.confirm).toHaveBeenCalledOnce();
+        expect(result).toMatchObject({ ok: true, result: { status: 'accepted', localId: preparedLocalId } });
+        expect(preparedLocalId).not.toBe('queued-input');
+        expect(patchBodies).toMatchObject([{ replacementLocalId: preparedLocalId }]);
     });
 
     it('abandons prepared media when a mounted edit changes during daemon preparation', async () => {

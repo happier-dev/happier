@@ -1,7 +1,13 @@
-import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
-import type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { readDeploymentRuntimeLinkCollectorPinV1, readDeploymentTargetLinkArtifactV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
+import type { DeploymentTargetLinkHeaderV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkHeaderV1';
+import { readOwnMachineRecipientV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { hasDeploymentArtifactContentV1, readDeploymentArtifactHeaderV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
+import type { DeploymentEnvironmentHeaderV1, DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createActionExecuteFailureError, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { SavedHealthWatcherKeyPinV1, TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { refuseRuntimeLinkCollectorKeyV1, type InstallationKeyPinV1, type SavedHealthWatcherKeyPinV1, type TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { readSourceTelemetryCollectorGrantV1 } from './sourceCollectorGrant.js';
 import {
@@ -9,15 +15,21 @@ import {
   type DeploymentArtifactDocumentV1,
 } from '../artifacts/deploymentArtifacts.js';
 
+type EnvironmentKeyPinPage = Pick<
+  Extract<ReturnType<typeof DeploymentEnvironmentListResultV1Schema.parse>, { ok: true }>,
+  'items' | 'runtimeTargetLinks' | 'coverage' | 'nextCursor'
+>;
+
 export type TelemetryCollectorKeyPinPortsV1 = Readonly<{
-  /** The reader's own Home header read for these exact Environments. */
+  /** The reader's own Home page for these exact Environments, or headers from a reader without Link projections. */
   listEnvironments(
     environmentIds: readonly string[],
-  ): Promise<readonly DeploymentEnvironmentHeaderV1[]>;
+  ): Promise<EnvironmentKeyPinPage | readonly DeploymentEnvironmentHeaderV1[]>;
   /** The reader's own Account Artifact opener, in request order; null when unavailable. */
   readArtifacts(
     artifactIds: readonly string[],
   ): Promise<readonly (DeploymentArtifactDocumentV1 | null)[]>;
+  readRuntimeLink?(environmentId: string, linkId: string): Promise<DeploymentTargetLinkHeaderV1 | null>;
   readSourceGrantArtifact?(artifactId: string, projectSourceId: string): Promise<DeploymentArtifactDocumentV1 | null>;
   readArtifactWithKey?(artifactId: string): Promise<(DeploymentArtifactDocumentV1 & {
     encryptionMode: 'plain' | 'e2ee'; dataKey: Uint8Array | null;
@@ -62,8 +74,30 @@ export async function readTelemetryCollectorKeyPinsV1(
       environmentContent: { reference, contentKey: artifact.dataKey } }];
   }
   const openedGrants = new Map<string, ReturnType<NonNullable<TelemetryCollectorKeyPinPortsV1['readSourceGrantArtifact']>>>();
-  const environments = await readEnvironmentKeyPinContents(environmentIds, ports, 'deployment.telemetry.pin.list');
-  return Promise.all(environments.map(async ({ header, content }) => {
+  const { headers, runtimeTargetLinks } = await readEnvironmentKeyPinHeaders(environmentIds, ports, 'deployment.telemetry.pin.list');
+  const linksById = new Map(runtimeTargetLinks?.map(link => [link.id, link]));
+  const environments = await openEnvironmentKeyPinContents(headers.filter(header => !header.contentRedacted), ports,
+    'deployment.telemetry.pin.list');
+  const byId = new Map(environments.map(entry => [entry.header.id, entry.content]));
+  return Promise.all(headers.map(async header => {
+    if (header.contentRedacted) {
+      const linkId = header.runtimeTargetLinkId;
+      const link = linkId && (linksById.get(linkId) ?? await ports.readRuntimeLink?.(header.id, linkId));
+      if (!link || link.id !== header.runtimeTargetLinkId || link.environmentId !== header.id || !link.contentArtifactId)
+        refuseRuntimeLinkCollectorKeyV1(header.id);
+      const artifact = await ports.readArtifactWithKey?.(link.contentArtifactId);
+      if (artifact?.encryptionMode === 'plain') {
+        if (artifact.dataKey !== null) throw unavailable(pinPhase('deployment.telemetry.pin.key'));
+        const opened = readDeploymentTargetLinkArtifactV1(link, artifact);
+        if (!opened.ok) throw unavailable(opened.failureCause);
+        return { environmentId: header.id, runtimeLinkPin: 'plain' as const };
+      }
+      const runtimeLinkPin = artifact?.encryptionMode === 'e2ee' && artifact.dataKey !== null
+        ? readDeploymentRuntimeLinkCollectorPinV1(link, artifact, header.id) : undefined;
+      if (!runtimeLinkPin) refuseRuntimeLinkCollectorKeyV1(header.id);
+      return { environmentId: header.id, runtimeLinkPin };
+    }
+    const content = byId.get(header.id)!;
     if (!content.ok) {
       const grant = header.telemetryCollectorGrant;
       if (!grant || !ports.readSourceGrantArtifact) throw unavailable(content.failureCause);
@@ -100,16 +134,32 @@ export async function readSavedHealthWatcherKeyPinV1(
 async function readEnvironmentKeyPinContents(
   environmentIds: readonly string[], ports: TelemetryCollectorKeyPinPortsV1, listPhase: string,
 ) {
-  const headers = new Map(
-    (await ports.listEnvironments(environmentIds)).map((header) => [
-      header.id,
-      header,
-    ]),
-  );
-  const selected = environmentIds.map((environmentId) =>
-    headers.get(environmentId),
-  );
-  const readable = selected.flatMap(header => header && hasDeploymentArtifactContentV1(header) ? [header] : []);
+  const { headers } = await readEnvironmentKeyPinHeaders(environmentIds, ports, listPhase);
+  return openEnvironmentKeyPinContents(headers, ports, listPhase);
+}
+
+async function readEnvironmentKeyPinHeaders(
+  environmentIds: readonly string[], ports: TelemetryCollectorKeyPinPortsV1, listPhase: string,
+) {
+  const result = await ports.listEnvironments(environmentIds);
+  const items = 'items' in result ? result.items : result;
+  const headers = new Map(items.map(header => [header.id, header]));
+  const selected = environmentIds.flatMap(environmentId => {
+    const header = headers.get(environmentId);
+    return header ? [header] : [];
+  });
+  if (selected.length !== environmentIds.length) throw unavailable(pinPhase(listPhase));
+  const runtimeTargetLinks = 'items' in result && result.coverage === 'complete' && result.nextCursor === null
+    ? result.runtimeTargetLinks : undefined;
+  return { headers: selected, runtimeTargetLinks };
+}
+
+async function openEnvironmentKeyPinContents(
+  selected: readonly DeploymentEnvironmentHeaderV1[], ports: TelemetryCollectorKeyPinPortsV1, listPhase: string,
+) {
+  const readable = selected.filter(hasDeploymentArtifactContentV1);
+  if (!readable.length && !selected.length) return [];
+
   if (readable.length !== selected.length) throw unavailable(pinPhase(listPhase));
   const artifacts = await ports.readArtifacts(
     readable.map(header => header.contentArtifactId),
@@ -117,4 +167,26 @@ async function readEnvironmentKeyPinContents(
   return readable.map((header, index) => ({
     header, content: readDeploymentEnvironmentArtifactV1(header, artifacts[index] ?? null),
   }));
+}
+
+/** Own Machines use their Account self binding. Shared Machines use the fingerprint opened from the Environment. */
+export function prepareRuntimeLinkCollectorPinHeaderV1(input: Parameters<typeof readOwnMachineRecipientV1>[0] & Readonly<{
+  machineId: string; environmentId: string; link: DeploymentTargetLinkHeaderV1; artifact: DeploymentArtifactDocumentV1;
+  sharedCollector?: InstallationKeyPinV1;
+}>): Readonly<Record<string, unknown>> | undefined {
+  const { machine, machineId, environmentId, artifact, link } = input;
+  if (machine.id !== machineId || link.environmentId !== environmentId
+    || !readDeploymentArtifactHeaderV1(link, artifact, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1).ok) return undefined;
+  const { sharedCollector } = input;
+  if (sharedCollector && sharedCollector.machineId !== machineId) return undefined;
+  const recipient = sharedCollector ? null : readOwnMachineRecipientV1(input);
+  const installationId = recipient?.installationId ?? machine.installationId;
+  const installationKeyFingerprint = sharedCollector?.installationKeyFingerprint
+    ?? (recipient && computeMachineInstallationKeyFingerprintV1(decodeBase64(recipient.installationPublicKey, 'base64url')));
+  if (!installationId || !installationKeyFingerprint) return undefined;
+  const collector = { machineId, installationId, installationKeyFingerprint };
+  const existing = readDeploymentRuntimeLinkCollectorPinV1(link, artifact, environmentId);
+  if (existing?.machineId === machineId && existing.installationId === collector.installationId
+    && existing.installationKeyFingerprint === collector.installationKeyFingerprint) return undefined;
+  return { ...artifact.header, telemetryCollectorPin: { environmentId, collector } };
 }

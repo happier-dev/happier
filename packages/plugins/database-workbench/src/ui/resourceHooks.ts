@@ -12,7 +12,7 @@ export function useResource<T>(resource: WorkbenchResource<T> | null, options: R
     observeWithoutDemand?: boolean;
     readmissionRevision?: number;
 }> = {}) {
-    const { demand = true, observeWithoutDemand = false, readmissionRevision = 0 } = options;
+    const { demand = true, observeWithoutDemand = false, readmissionRevision } = options;
     const { active } = usePluginSurfaceActivity();
     const canDemand = active && demand;
     const observe = active && (canDemand || observeWithoutDemand);
@@ -22,7 +22,7 @@ export function useResource<T>(resource: WorkbenchResource<T> | null, options: R
     const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     useEffect(() => {
         if (!resource || !canDemand) return;
-        if (readmissionRevision > 0 && resource.get().status === 'failed') resource.invalidate();
+        if (readmissionRevision !== undefined && resource.get().status === 'failed') resource.invalidate(true);
         else void resource.demand({ borrow: false });
     }, [resource, canDemand, readmissionRevision]);
     return snapshot;
@@ -42,8 +42,10 @@ export function useTargetCatalogue(resource: WorkbenchResource<DatabaseTargets>,
     // Wait for the presented mount and drop a cached refusal on readmission.
     const snapshot = useResource(resource, { demand: !readiness.pending, readmissionRevision: readiness.revision });
     return useMemo(() => ({ targets: snapshot.data?.targets ?? emptyTargets, looked: snapshot.data?.looked ?? emptyTargets,
-        completeness: snapshot.data?.completeness,
         dotenvUnavailable: snapshot.data?.dotenvUnavailable,
-        status: projectWorkbenchStatus(snapshot, snapshot.data?.targets.length === 0), error: snapshot.error,
+        status: snapshot.status === 'ready' && snapshot.data?.completeness.complete === false
+            ? 'incomplete' as const
+            : projectWorkbenchStatus(snapshot, snapshot.data?.targets.length === 0),
+        error: snapshot.error,
         refresh: () => resource.invalidate() }), [snapshot, resource]);
 }

@@ -41,9 +41,9 @@ async function readSettings() {
   return HomeSettingsProjectionV1Schema.parse(response.data);
 }
 
-async function signIn(client: GatewayRequester) {
+async function signIn(client: GatewayRequester, provisionPlain?: true) {
   const response = await client.requestJson<{ success?: boolean; token?: string }>(
-    `${protectedHome}/v1/auth/mtls`, post({}),
+    `${protectedHome}/v1/auth/mtls`, post({ provisionPlain }),
   );
   expect(response.status, 'certificate sign-in reaches Account resolution').toBe(200);
   expect(response.data?.success).toBe(true);
@@ -130,8 +130,8 @@ test('Plan 2 F2 applies a safe certificate mapping, then refuses a missing claim
     expect.objectContaining({ key: forwardedFormat, source: 'home', fixed: false, value: nginxForwardedFormat }),
   ]));
 
-  const accountA = await signIn(a);
-  const accountB = await signIn(b);
+  const accountA = await signIn(a, true);
+  const accountB = await signIn(b, true);
   expect(accountA).not.toBe(accountB);
   const review = await write(before.revision, 'subject_cn');
   expect(review).toMatchObject({
@@ -181,7 +181,7 @@ test('Plan 2 F2 applies a safe certificate mapping, then refuses a missing claim
 
   // The trusted collision leaf has a distinct CN and the same SAN email as A.
   const collision = await connectToStrictHomeGateway(gateway, 'protected', 'mappingCollision');
-  const accountCollision = await signIn(collision);
+  const accountCollision = await signIn(collision, true);
   expect(new Set([accountA, accountB, accountCollision]).size).toBe(3);
   const backToEmail = await write(current.revision, 'san_email');
   expect(backToEmail).toMatchObject({

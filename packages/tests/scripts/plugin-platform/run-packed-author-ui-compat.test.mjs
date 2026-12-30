@@ -6354,7 +6354,6 @@ test('pre-run argument failures report cleanup as not applicable', () => {
 test('packed candidate callers do not select SDK versions through plugins create', async () => {
   const callers = [
     ['packed author', new URL('./run-packed-author-ui-compat.mjs', import.meta.url)],
-    ['plugins dev', new URL('../../src/plugin-platform/runPackedPluginsDev.ts', import.meta.url)],
     ['managed provider', new URL('../../src/plugin-platform/packedManagedProviderComposedRuntime.ts', import.meta.url)],
     ['native candidate', new URL('../../src/testkit/maestro/mobilePluginPlatformCandidateCli.ts', import.meta.url)],
     ['resources browser', new URL('../../suites/ui-e2e/plugins.resourcesBrowser.candidate.spec.ts', import.meta.url)],

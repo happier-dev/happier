@@ -83,6 +83,8 @@ describe('CLI direct Home QR descriptor reconciliation', () => {
       refusalCode?: string;
       inviteHome?: HomeConnectionDescriptorV1;
       transientModeFailure?: boolean;
+      /** The Home answers that this CLI's Account keys are outdated. */
+      relinkRequired?: boolean;
       redirectPath?: string;
       requests?: string[];
       redirectedRequests?: Array<{ authorizationPresent: boolean; bodyPresent: boolean }>;
@@ -163,6 +165,7 @@ describe('CLI direct Home QR descriptor reconciliation', () => {
       let resolveEmittedInvite!: (invite: HomeQrInviteV2) => void;
       const emittedInvite = new Promise<HomeQrInviteV2>((resolve) => { resolveEmittedInvite = resolve; });
       const accountResponseBodies: unknown[] = [];
+      const consumeBodies: unknown[] = [];
       const reverse = options.refuseApprovalAt ? await createHomeQrReverseInviteV2({
         home: options.inviteHome ?? stored, nowMs: Date.now(), recipientProfile: 'xwing-other',
       }) : null;
@@ -222,6 +225,9 @@ describe('CLI direct Home QR descriptor reconciliation', () => {
         }
         if (path === '/v1/auth/account/response') {
           accountResponseBodies.push(JSON.parse(String(init?.body)));
+          if (options.relinkRequired) {
+            return Response.json({ error: 'recipient_key_unavailable', reason: 'encryption_inconsistent' }, { status: 409 });
+          }
           return new Response(JSON.stringify({ success: true }), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
@@ -239,7 +245,10 @@ describe('CLI direct Home QR descriptor reconciliation', () => {
             else init?.signal?.addEventListener('abort', cancel, { once: true });
           });
         }
-        if (path === '/v1/auth/pairing/consume') return new Response(null, { status: 204 });
+        if (path === '/v1/auth/pairing/consume') {
+          consumeBodies.push(JSON.parse(String(init?.body)));
+          return new Response(null, { status: 204 });
+        }
         throw new Error(`Unexpected direct QR request: ${path}`);
       }));
 
@@ -272,6 +281,7 @@ describe('CLI direct Home QR descriptor reconciliation', () => {
         result,
         inviteDescriptor,
         accountResponseBodies,
+        consumeBodies,
         profile: await profiles.getServerProfile(profile.id),
       };
     });
@@ -371,6 +381,14 @@ describe('CLI direct Home QR descriptor reconciliation', () => {
         responseKind: 'tokenOnly',
       }),
     ]);
+  });
+
+  it('tells both devices that this CLI must be linked again before it can add one', async () => {
+    const stored = descriptor({ revision: 2 });
+    const outcome = await runCase(stored, stored, true, { completePairing: true, relinkRequired: true });
+
+    expect(outcome.result).toEqual({ kind: 're_link_required' });
+    expect(outcome.consumeBodies).toEqual([{ pairId: 'pair-1', intent: 're_link_required' }]);
   });
 
   it('reports cancellation when caller aborts during descriptor carrier acquisition', async () => {

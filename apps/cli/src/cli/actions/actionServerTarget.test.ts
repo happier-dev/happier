@@ -8,6 +8,9 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { admitWidgetActionSurfaceV1 } from '@happier-dev/protocol/widgets';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
+import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
+import { findCompiledActionCliCommand } from './compiledCommands';
+import { runCompiledActionCliCommand, type ActionCliExecutionDeps } from './executeCommand';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
@@ -107,6 +110,54 @@ it.each(['explicit', 'ambient'] as const)('qualifies a URL-only Home from authen
 
 const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL',
   'HAPPIER_TOKEN', 'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE']);
+
+it.each([
+  { path: ['machines', 'list'], args: [], actionId: 'machines.list' },
+  { path: ['machines', 'terminal', 'list'], args: ['--machine-id', 'machine'], actionId: 'machines.terminal.list' },
+])('uses the selected or active saved Home for $actionId', async ({ path, args, actionId }) => {
+  await withTempDir('happier-machine-action-home-', async homeDir => {
+    envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
+      HAPPIER_WEBAPP_URL: undefined, HAPPIER_TOKEN: undefined, HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: undefined });
+    reloadConfiguration();
+    const { getServerProfile, useServerProfile } = await import('@/server/serverProfiles');
+    for (const name of ['a', 'b']) {
+      await seedTestServerProfile({ id: `home-${name}`, homeId: `srv_home_${name}`, serverUrl: `https://home-${name}.example.test` });
+      await writeCredentialsTokenOnlyForServerId(`home-${name}`, { token: `fixture-token-${name}` });
+    }
+    await useServerProfile('home-a');
+    reloadConfiguration();
+    const command = findCompiledActionCliCommand(path);
+    if (!command) throw new Error('Expected the Machine command to be registered');
+    for (const selected of [undefined, 'b']) {
+      const previousExit = process.exitCode;
+      const stdout = captureStdoutJsonOutput();
+      const readInventory = vi.fn(async (_id: string, _input: unknown, token: string) => ({ ok: true as const,
+        result: actionId === 'machines.list' ? { items: [{ id: token === 'fixture-token-b' ? 'machine-b' : 'machine-a' }] }
+          : { ok: true, terminals: [] } }));
+      const createExecutorFn = vi.fn(({ credentials }: Parameters<ActionCliExecutionDeps['createExecutorFn']>[0]) => ({
+        execute: (id: string, input: unknown) => readInventory(id, input, credentials.token),
+        resolveSessionTarget: async (sessionId: string) => ({ ok: true as const, sessionId }),
+      }));
+      try {
+        await runCompiledActionCliCommand({ command, argv: [...path, ...args, ...(selected ? ['--server-id', 'home-b'] : []), '--json'],
+          deps: { readCredentialsFn: readStoredCredentials, readCredentialsForServerIdFn: readStoredCredentialsForServerId,
+            getServerProfileFn: getServerProfile, createExecutorFn } });
+        expect(stdout.json()).toMatchObject({ ok: true, data: actionId === 'machines.list'
+          ? { machines: [{ id: `machine-${selected ?? 'a'}` }] } : { terminals: [] } });
+        expect(createExecutorFn).toHaveBeenCalledWith(expect.objectContaining({
+          credentials: expect.objectContaining({ token: `fixture-token-${selected ?? 'a'}` }),
+        }));
+        expect(readInventory).toHaveBeenCalledWith(actionId, actionId === 'machines.list' ? {} : {
+          machineId: 'machine', serverId: `srv_home_${selected ?? 'a'}`,
+        }, `fixture-token-${selected ?? 'a'}`);
+        expect(configuration.activeServerId).toBe('home-a');
+      } finally {
+        stdout.restore();
+        process.exitCode = previousExit;
+      }
+    }
+  });
+});
 
 it('requires re-login for an obsolete credential even when the same saved Home is selected explicitly', async () => {
   await withTempDir('happier-action-relogin-', async homeDir => {

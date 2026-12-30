@@ -346,19 +346,33 @@ async function createSessionParticipationWhere(tx: Tx, accountId: string, authen
     ];
 }
 
-/** Lane 07 composes these personal relations with the independent access predicate. */
-export async function createSessionListScopeWhere(params: Readonly<{
+type SessionListScopeParams = Readonly<{
     accountId: string;
     authentication: SessionAccessAuthentication;
     scope: SessionListScopeV1;
+    /** Team and Group shares whose Follow default is on (`createAccountDefaultFollowWheres`). */
+    defaultFollowWheres?: readonly Prisma.SessionWhereInput[];
     tx?: Tx;
-}>): Promise<Prisma.SessionWhereInput> {
-    const { accountId, authentication, scope } = params;
+}>;
+
+/** Lane 07 composes these personal relations with the independent access predicate. */
+export async function createSessionListScopeWhere(params: SessionListScopeParams): Promise<Prisma.SessionWhereInput> {
+    return (await createSessionListScope(params)).where;
+}
+
+/** The scope as a union: the person's own relations, and one condition per share an enabled default adds. */
+export async function createSessionListScope(params: SessionListScopeParams): Promise<Readonly<{
+    where: Prisma.SessionWhereInput;
+    personalWhere: Prisma.SessionWhereInput;
+    sharedWheres: readonly Prisma.SessionWhereInput[];
+}>> {
+    const { accountId, authentication, scope, defaultFollowWheres = [] } = params;
     const tx = params.tx ?? db;
-    if (scope === "all_accessible") return {};
-    if (scope === "assigned_to_me") return { responsibleAccountId: accountId };
-    if (scope === "following") return sessionIdsWhere(await readActiveFollowSessionIds(tx, accountId));
-    if (scope === "involving_me") return { OR: [...await createSessionParticipationWhere(tx, accountId, authentication)] };
+    const personal = (where: Prisma.SessionWhereInput) => ({ where, personalWhere: where, sharedWheres: [] });
+    if (scope === "all_accessible") return personal({});
+    if (scope === "assigned_to_me") return personal({ responsibleAccountId: accountId });
+    if (scope === "following") return personal(sessionIdsWhere(await readActiveFollowSessionIds(tx, accountId)));
+    if (scope === "involving_me") return personal({ OR: [...await createSessionParticipationWhere(tx, accountId, authentication)] });
     // My work is any personal relevance reason: participation plus the personal
     // interest and organization facts. An explicit attention standing may add a
     // row; a negative one only removes its own contribution, and neither changes
@@ -370,23 +384,28 @@ export async function createSessionListScopeWhere(params: Readonly<{
             accountId,
             sessionId: { not: null },
             OR: [
-                { following: true, hasPersistentFollow: true },
+                { hasPersistentFollow: true, ...(defaultFollowWheres.length ? {} : { following: true }) },
                 { notifyOnce: { not: null } },
             ],
         },
-        select: { sessionId: true },
+        select: { sessionId: true, following: true, hasPersistentFollow: true, notifyOnce: true },
     });
     const pins = await tx.sessionPin.findMany({ where: { accountId }, select: { sessionId: true } });
     const standings = await tx.sessionAttentionStanding.findMany({
         where: { accountId, OR: [{ standing: true }, { remindAt: { not: null } }] }, select: { sessionId: true },
     });
-    return { OR: [
+    // Any persistent Follow row, an opt-out included, replaces the default.
+    const chosenByHand = followRows.flatMap(row => row.sessionId !== null && row.hasPersistentFollow ? [row.sessionId] : []);
+    const sharedWheres = defaultFollowWheres.map(where => ({ AND: [where, { id: { notIn: chosenByHand } }] }));
+    const personalWhere = { OR: [
         ...participation,
         mentions,
         sessionIdsWhere(
-            followRows.flatMap(row => row.sessionId === null ? [] : [row.sessionId]),
+            followRows.flatMap(row => row.sessionId !== null
+                && (row.hasPersistentFollow && row.following || row.notifyOnce !== null) ? [row.sessionId] : []),
             pins.map(row => row.sessionId),
             standings.map(row => row.sessionId),
         ),
     ] };
+    return { where: sharedWheres.length ? { OR: [personalWhere, ...sharedWheres] } : personalWhere, personalWhere, sharedWheres };
 }

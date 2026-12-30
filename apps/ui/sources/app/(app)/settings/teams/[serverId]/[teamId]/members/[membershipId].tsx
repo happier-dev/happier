@@ -12,13 +12,9 @@ export function TeamMemberDetailRoute() {
         membershipId?: string | string[];
         groupId?: string | string[];
         accountId?: string | string[];
-        prepareHistory?: string | string[];
     }>();
     const groupId = firstRouteParam(params.groupId);
     const groupAccountId = firstRouteParam(params.accountId);
-    // Only the add journey that explicitly chose to include existing history arrives
-    // with this. Every other way of opening a member waits to be asked.
-    const prepareHistory = firstRouteParam(params.prepareHistory) === '1';
     return (
         <TeamMemberDetailScreen
             serverId={firstRouteParam(params.serverId)}
@@ -27,7 +23,6 @@ export function TeamMemberDetailRoute() {
             renderEncryptionSection={(context) => (
                 <TeamMemberEncryptionSection
                     context={context}
-                    autoStartPreparation={prepareHistory}
                     target={groupId && groupAccountId
                         ? { kind: 'group', teamGroupId: groupId, accountId: groupAccountId }
                         : undefined}

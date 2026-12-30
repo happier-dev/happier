@@ -6,14 +6,12 @@ import { HappierPressable, happierPageTextMetrics } from '@happier-dev/plugin-ui
 import { useActivityOverviewSummary } from '@/activity/source/useActivityOverview';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { WorkStatusGlyph } from '@/components/work/status/WorkStatusGlyph';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Text } from '@/components/ui/text/Text';
 import { useSharedInboxSummary } from '@/hooks/inbox/useInboxSummary';
-import { openOnboardingTour } from '@/onboarding/showcase/openOnboardingTour';
+import { useOnboardingTourLauncher } from '@/onboarding/showcase/openOnboardingTour';
 import { useOnboardingShowcaseState } from '@/onboarding/showcase/useOnboardingShowcaseState';
 import { t } from '@/text';
-import { fireAndForget } from '@/utils/system/fireAndForget';
-
-const takeTour = () => fireAndForget(openOnboardingTour(), { tag: 'HubStatusLine.takeTour' });
 
 /**
  * Home's one line about the present, under the greeting: "◌ 2 sessions working · ● 8 in your Inbox",
@@ -27,6 +25,7 @@ export const HubStatusLine = React.memo(function HubStatusLine(props: Readonly<{
     /** Home holds no session yet, so it offers the tour until that was opened. */
     empty?: boolean;
 }>) {
+    const takeTour = useOnboardingTourLauncher();
     const tourUnread = useOnboardingShowcaseState().hasUnread;
     const summary = useActivityOverviewSummary();
     const inbox = useSharedInboxSummary(true, { exactArtifactCounts: !props.inboxPresented });
@@ -48,7 +47,7 @@ export function HubStatusLineView(props: Readonly<{
     inboxPresented?: boolean;
     onOpenInbox?: () => void;
     /** Offered while Home is empty, beside anything else the line says. */
-    onTakeTour?: () => void;
+    onTakeTour?: () => void | Promise<void>;
     isDataReady?: boolean;
     home: (detail: 'full' | 'name') => React.ReactNode;
 }>) {
@@ -60,7 +59,10 @@ export function HubStatusLineView(props: Readonly<{
         <View testID="home-hub.status" style={styles.line}>
             {props.onTakeTour ? (
                 <HappierPressable testID="home-hub.status.tour" accessibilityRole="button" onPress={props.onTakeTour} style={styles.fact}>
-                    <Text style={styles.link}>{t('settings.takeTour')}</Text>
+                    {({ busy }) => <>
+                        <Text style={[styles.link, busy ? styles.busyWords : null]}>{t('settings.takeTour')}</Text>
+                        {busy ? <View style={styles.busyMark}><ActivitySpinner size="small" /></View> : null}
+                    </>}
                 </HappierPressable>
             ) : idle && props.isDataReady !== false ? <Text style={styles.text} numberOfLines={1}>{t('homeIndex.nothingRunning')}</Text> : null}
             {working > 0 ? (
@@ -117,5 +119,16 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.text.primary,
         ...happierPageTextMetrics('pageDescription'),
         fontVariant: ['tabular-nums'],
+    },
+    // Loading, the words keep their room under the spinner, as a button's do.
+    busyWords: { opacity: 0 },
+    busyMark: {
+        position: 'absolute',
+        top: 0,
+        right: 0,
+        bottom: 0,
+        left: 0,
+        alignItems: 'center',
+        justifyContent: 'center',
     },
 }));

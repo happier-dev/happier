@@ -23,7 +23,7 @@ const SESSION_TMUX_BY_MACHINE_ID_READ_SCHEMA = z.record(z.string(), createStored
 const TRANSCRIPT_TIMESTAMP_DISPLAY_MODE_SET = new Set<unknown>(TRANSCRIPT_MESSAGE_TIMESTAMP_DISPLAY_MODE_VALUES);
 const PERMISSION_MODE_SET = new Set<string>(PERMISSION_MODE_OPTIONS);
 
-function isNormalizedFeatureToggles(value: unknown, inputSchemaVersion: number): boolean {
+function isNormalizedFeatureToggles(value: unknown): boolean {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
     const record = value as Record<string, unknown>;
     for (const key in record) {
@@ -31,7 +31,6 @@ function isNormalizedFeatureToggles(value: unknown, inputSchemaVersion: number):
         const entry = record[key];
         if (typeof entry !== 'boolean') return false;
         if (key === 'inbox.friends') return false;
-        if (inputSchemaVersion < 7 && key === 'files.editor' && entry === false) return false;
     }
     return true;
 }
@@ -184,15 +183,8 @@ export function applyAccountSettingsCompatibilityMigrations<TSettings extends Re
         setField('preferredLanguage', 'zh-Hans');
     }
 
-    const hasMachineSearch = 'useMachinePickerSearch' in input;
-    const hasPathSearch = 'usePathPickerSearch' in input;
-    if (!hasMachineSearch && !hasPathSearch && 'usePickerSearch' in input) {
-        // The 0.2 choice holds both ways: an explicit false keeps search off even where the current
-        // default turns it on (machine pickers).
-        if (typeof input.usePickerSearch === 'boolean') {
-            setField('useMachinePickerSearch', input.usePickerSearch);
-            setField('usePathPickerSearch', input.usePickerSearch);
-        }
+    if (!('useMachinePickerSearch' in input) && typeof input.usePickerSearch === 'boolean') {
+        setField('useMachinePickerSearch', input.usePickerSearch);
     }
 
     if (!('sessionUseTmux' in input) && 'terminalUseTmux' in input) {
@@ -288,14 +280,6 @@ export function applyAccountSettingsCompatibilityMigrations<TSettings extends Re
         setField('sessionThinkingInlineChrome', 'card');
     }
 
-    if (
-        inputSchemaVersion < 7
-        && Object.prototype.hasOwnProperty.call(input, 'filesDiffPresentationStyle')
-        && read().filesDiffPresentationStyle === 'split'
-    ) {
-        setField('filesDiffPresentationStyle', 'unified');
-    }
-
     // The tab-bar blur preference was generalized into a single "glass surfaces"
     // control governing every floating glass panel (tab bar, jump-to-bottom, …).
     if (!('glassBlurEnabled' in input) && 'tabBarBlurEnabled' in input) {
@@ -311,12 +295,8 @@ export function applyAccountSettingsCompatibilityMigrations<TSettings extends Re
     const currentForToggles = read();
     const hasFeatureToggles = Object.prototype.hasOwnProperty.call(currentForToggles, 'featureToggles');
     const currentFeatureToggles = currentForToggles.featureToggles;
-    if (!hasFeatureToggles || !isNormalizedFeatureToggles(currentFeatureToggles, inputSchemaVersion)) {
-        const migratedFeatureToggles = migrateAccountFeatureToggles({
-            featureToggles: currentFeatureToggles,
-            inputSchemaVersion,
-            supportedSchemaVersion,
-        });
+    if (!hasFeatureToggles || !isNormalizedFeatureToggles(currentFeatureToggles)) {
+        const migratedFeatureToggles = migrateAccountFeatureToggles(currentFeatureToggles);
         if (!hasFeatureToggles || !areAccountSettingsJsonValuesEqual(migratedFeatureToggles, currentFeatureToggles)) {
             setField('featureToggles', migratedFeatureToggles);
         }

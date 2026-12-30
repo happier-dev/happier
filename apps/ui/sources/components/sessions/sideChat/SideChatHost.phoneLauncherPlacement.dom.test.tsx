@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 
 const viewport = vi.hoisted(() => ({ width: 390, height: 844, scale: 1, fontScale: 1 }));
+const safeArea = vi.hoisted(() => ({ top: 0, right: 0, bottom: 0, left: 0 }));
 
 vi.mock('react-native', async () => ({
     ...await (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock(),
@@ -42,7 +43,7 @@ vi.mock('@/components/sessions/presentation/sessionComposerPresentationTargets',
     useSideChatBodyTakenOver: () => false,
 }));
 vi.mock('@/components/ui/layout/useChromeSafeAreaInsets', () => ({
-    useChromeSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+    useChromeSafeAreaInsets: () => safeArea,
 }));
 vi.mock('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry', async importOriginal => ({
     ...await importOriginal<typeof import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry')>(),
@@ -63,8 +64,9 @@ vi.mock('./useSideChatSwitcherShortcut', () => ({
 }));
 
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
+import { HorizontalSafeAreaProvider } from '@/components/navigation/safeArea/HorizontalSafeArea';
 import { SideChatHost } from './SideChatHost';
-import { SideChatTitleRowLauncherSlot, SideChatTitleStripLauncherSlot } from './sideChatLauncherReserve';
+import { SideChatTitleRowLauncherSlot, SideChatTitleStripLauncherSlot, useSideChatLauncherReservePx } from './sideChatLauncherReserve';
 import { PhoneTabNavRowLine, PhoneTabNavRowProvider } from '@/components/navigation/shell/phoneTabNavRow';
 
 const LAUNCHER = '[data-testid="side-chat-launcher"]';
@@ -157,6 +159,45 @@ describe('SideChatHost phone launcher placement', () => {
             expect(container.querySelectorAll(LAUNCHER)).toHaveLength(1);
             expect(container.querySelector('[data-testid="side-chat-launcher-slot"]')!.querySelectorAll(LAUNCHER)).toHaveLength(1);
         });
+    });
+
+    // A phone held sideways is as wide as a small desktop window but draws no title strip: the launcher floated over
+    // the header's last control, which kept no room for it.
+    it.each([[390, false, true], [844, false, true], [1440, true, false]])(
+        'keeps room for the launcher at %i px only where no title strip holds it', async (width, strip, room) => {
+            function HeaderEnd() { return <div data-testid="header-end">{useSideChatLauncherReservePx()}</div>; }
+            await withHost(width, <>{strip ? <SideChatTitleStripLauncherSlot /> : null}<HeaderEnd /></>, async (container) => {
+                expect(container.querySelectorAll(LAUNCHER)).toHaveLength(1);
+                expect(Number(container.querySelector('[data-testid="header-end"]')!.textContent) > 0).toBe(room);
+            });
+        });
+
+    // An iPhone held sideways: the App's root keeps the page column inside the side insets, and the launcher added them
+    // a second time, so it lay on the header's own button.
+    it('keeps the side inset of a phone held sideways once', async () => {
+        const launcherRight = async (padded: boolean) => {
+            let right: string | undefined;
+            const container = document.createElement('div');
+            const host = createRoot(container);
+            try {
+                await act(async () => host.render(<HorizontalSafeAreaProvider value={{ left: 62, right: 62, padded }}>
+                    <SideChatHost enabled><div /></SideChatHost>
+                </HorizontalSafeAreaProvider>));
+                for (let node = container.querySelector<HTMLElement>(LAUNCHER); node && !right; node = node.parentElement) right = node.style.right || undefined;
+            } finally {
+                await act(async () => host.unmount());
+            }
+            return Number.parseFloat(right ?? 'NaN');
+        };
+        viewport.width = 874;
+        Object.assign(safeArea, { left: 62, right: 62 });
+        try {
+            const inside = await launcherRight(true);
+            expect(inside).toBeLessThan(62);
+            expect(await launcherRight(false)).toBe(inside + 62);
+        } finally {
+            Object.assign(safeArea, { left: 0, right: 0 });
+        }
     });
 
     it('never stands it in a page title row on a desktop window', async () => {

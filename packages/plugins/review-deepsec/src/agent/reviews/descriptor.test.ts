@@ -26,11 +26,19 @@ describe('DeepSec review descriptor', () => {
       id: 'review',
       intent: 'review',
       promptAsset: 'review-prompt',
+      optionsSchema: { properties: {
+        mode: { enum: ['current_diff', 'staged', 'working_tree', 'selected_files'] },
+        profileId: { enum: ['happier.review.deepsec/review'] },
+      } },
     });
     expect(createDeepSecReviewExecutionProfile('repository_security_audit')).toMatchObject({
       id: 'repository-security-audit',
       intent: 'review',
       promptAsset: 'repository-security-audit-prompt',
+      optionsSchema: { properties: {
+        mode: { enum: ['repository_security_audit'] },
+        profileId: { enum: ['happier.review.deepsec/repository-security-audit'] },
+      } },
       defaults: { retention: 'ephemeral', runClass: 'bounded' },
     });
   });

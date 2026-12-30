@@ -117,11 +117,6 @@ vi.mock('@/activity/notifications/resolveNotificationSavedHome', () => ({
     resolveNotificationSavedHome: vi.fn(() => ({ id: 'home-1', serverUrl: 'https://home.example' })),
 }));
 
-vi.mock('@/sync/domains/server/serverProfiles', () => ({
-    resolveServerProfileScopeIdForIdentifier: vi.fn((id: string) => id),
-    areServerProfileIdentifiersEquivalent: vi.fn((a: string, b: string) => a === b),
-}));
-
 import { readAgentScopedPluginSettingsSnapshot } from '@/agents/registry/agentScopedPluginSettings';
 import { createHomeWidgetPublisher, type HomeWidgetStorage } from '@/activity/adapters/ios/widgets/homeWidgetPublisher';
 import { dismissSettledAgentRequestNotifications } from '@/activity/notifications/runtime/agentRequestNotificationSettlement';

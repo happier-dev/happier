@@ -16,6 +16,8 @@ const LocalNeuralProviderSettings: NonNullable<LocalSttProviderSpec['Settings']>
       popoverBoundaryRef={props.popoverBoundaryRef}
       daemonRouteDiagnosticReason={props.daemonRouteDiagnosticReason}
       hideLanguage={props.hideLanguage}
+      recognitionLanguage={props.hideLanguage ? props.voice.dictation.language : cfg.localNeural.language}
+      onInstalledChange={props.onInstalledChange}
     />
   );
 };

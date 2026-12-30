@@ -51,6 +51,7 @@ export async function publishLinkedSessionProject(input: Readonly<{
   await publishAcceptedSessionProject({ credentials: input.credentials, sessionId: input.rawSession.id,
     rawSession: input.rawSession, observedMetadata: input.metadata, serverId,
     workspaceRefs: observation.snapshot.workspaceRefs, workspaceId: accepted.ref.id,
+    homeFeatures: features.status === 'ready' ? features.features : undefined,
     accountEncryptionCurrentness: input.accountEncryptionCurrentness,
     ...(input.updateMetadata ? { updateMetadata: input.updateMetadata } : {}),
     currentness,

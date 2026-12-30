@@ -2,7 +2,7 @@ import { createFiniteAcpRunFixture } from '../../testkit/createFiniteAcpRunFixtu
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile, lstat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, join, win32 } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
 import { PluginAgentContributionV2Schema, PluginManifestV2Schema, type PluginAgentAcpSkillsSessionDeliveryV2 } from '@happier-dev/protocol';
@@ -16,11 +16,13 @@ import { activate as activateQwen } from '@happier-dev/plugins-qwen/manifest';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
 import { normalizePluginDeclarativeAcpRuntime } from '@/agent/acp/runtime/definition/plugin';
+import { prepareAcpSessionSkills } from '@/agent/acp/runtime/definition/skillsSessionDelivery';
 import { readBundledPluginManifest } from '@/plugins/projection/registry/builtIn/locators';
 import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { waitForCondition } from '@/testkit/async/waitFor';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
 import { createPublicAcpSession, createPublicAcpExecutionRunConversation, type PublicAcpComposerDependencies } from './createPublicAcpSession';
 
 const nativeConfig = {
@@ -148,6 +150,37 @@ describe('declarative ACP skills delivery through the production composer', () =
         expect(runtime.skillsDelivered).not.toBe(false);
       } finally { await runtime.dispose(); }
       expect(existsSync(overlay)).toBe(false);
+    });
+  });
+  it.each(knobs.filter(knob => knob.kind !== 'native_config_skills_dir'))('uses host case rules for inherited $envKey', async declaration => {
+    await withTempDir('happier-acp-skill-env-case-', async cwd => {
+      const skills = await skillFixture(cwd);
+      const userFile = join(cwd, 'defaults.json');
+      const original = { model: 'retained', skills: { directories: ['/user/extra'], disabled: ['already-off'] } };
+      await writeFile(userFile, JSON.stringify(original));
+      const mixedKey = declaration.envKey[0]!.toLowerCase() + declaration.envKey.slice(1);
+      const inherited = declaration.kind === 'defaults_file_env' ? userFile : join(cwd, 'user-skills');
+      const env = { HOME: cwd, USERPROFILE: cwd, [mixedKey]: inherited };
+
+      for (const platform of ['win32', 'linux'] as const) {
+        const params = { declaration, skills, cwd, env, platform };
+        const delivery = await prepareAcpSessionSkills(params);
+        try {
+          const launchEnv = buildScopedProcessEnv({ baseEnv: env, explicitEnv: delivery.env, platform });
+          const value = launchEnv[declaration.envKey];
+          if (declaration.kind === 'env_path_list') {
+            const root = declaration.value === 'skills_root' ? skills.skillsRoot : skills.pluginRoot;
+            const separator = declaration.separator === ',' ? ',' : win32.delimiter;
+            expect(value).toBe(platform === 'win32' ? `${inherited}${separator}${root}` : root);
+          } else {
+            const defaults: unknown = JSON.parse(await readFile(value!, 'utf8'));
+            expect(defaults).toEqual(platform === 'win32' ? { ...original, skills: {
+              directories: ['/user/extra', skills.skillsRoot], disabled: ['already-off', 'native-off'],
+            } } : { skills: { directories: [skills.skillsRoot], disabled: ['native-off'] } });
+          }
+          expect(launchEnv[mixedKey]).toBe(platform === 'win32' ? undefined : inherited);
+        } finally { delivery.cleanup(); }
+      }
     });
   });
   it('builds a real native skills directory without MCP, preserving the user map, siblings and HOME', async () => {

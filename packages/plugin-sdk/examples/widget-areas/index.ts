@@ -35,8 +35,9 @@ async function countDirectory(context: PluginResourceContextV1) {
 
 const observeDirectory = (invalidate: () => void, { context }: { context: PluginResourceContextV1 }) => {
     const { directory } = readDirectoryInputs(context);
-    const watcher = watch(directory, invalidate);
-    watcher.on('error', invalidate);
+    const onChange = () => invalidate();
+    const watcher = watch(directory, onChange);
+    watcher.on('error', onChange);
     return { dispose: () => watcher.close() };
 };
 const entityClient = { artifactId: 'entity-drag-drop', exportName: 'activate' };

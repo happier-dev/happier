@@ -136,6 +136,10 @@ field, the definition's reference is:
 }
 ```
 
+If the Code step can omit the field, add `"optional": true` to the reference.
+An omitted optional result or Workflow input lets later steps run without
+replacing the last saved reading.
+
 Validate with `workflow.validate` and save with `workflow.definition.create` or
 `workflow.definition.update`. Configure a trigger separately with
 `workflow.trigger.add`, using the Event declaration and source selected for
@@ -936,6 +940,7 @@ status read grants no control over tabs. Attaching an existing tab uses the
 host's separate Action and carries its custody and approval requirements.
 `happier browser bridge remove` undoes what `happier browser bridge install` set
 up on a Machine; the extension stays in the browser.
+If alpha and stable are installed on the same computer, the Happier Browser Bridge connects to whichever version you set up the extension with last.
 [Browser bridge status](/plugins/api/host-actions#browserbridgestatus) ·
 [Attach an existing tab](/plugins/api/host-actions#browserbridgeattachtab)
 
@@ -1018,6 +1023,7 @@ for what does and does not cross.
 For Session input, prefer the typed Session service when you need the trusted
 plugin authoring shape. Resolve the handle with
 `await context.services.sessions.get(sessionId)`, then call `session.send(...)`.
+Set `needsOwnTurn: true` on a user-text send to queue it for its own turn even when the Agent can accept a steer.
 It accepts the same optional Execution Run recipient as `session.message.send`,
 plus manifest-declared Composer attachments and host-stamped source metadata.
 The host qualifies the plugin identity and runs the ordinary attachment

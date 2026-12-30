@@ -494,6 +494,62 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         expect(transport.read()).toEqual({});
     });
 
+    it.each(['pending', 'retained'] as const)('opens an encrypted scheduled reply after a %s details-only read', async (detailsState) => {
+        const sessionId = `scheduled-reply-${detailsState}`;
+        const fixture = await createEncryptedSessionFixture(sessionId);
+        await applyEncryptedHomeForSessionListTest(fixture.credentials);
+        const { sync } = await import('./sync');
+        const { buildSessionTurnsProjectionV1 } = await import('@happier-dev/protocol/sessions/turns/sessionTurnV1');
+        const writer = fixture.encryption;
+        await writer.initializeSessions(new Map([[sessionId, fixture.dataKey]]));
+        const answer = 'Scheduled work is complete';
+        const encrypted = await writer.getSessionEncryption(sessionId)!.encryptRaw({
+            role: 'agent', content: { type: 'output', data: {
+                type: 'assistant', uuid: 'scheduled-answer',
+                message: { role: 'assistant', content: [{ type: 'text', text: answer }] },
+            } },
+        });
+        const row = { ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, seq: 3 }), ...fixture.row };
+        const detailsRequested = createDeferred<void>();
+        const releaseDetails = createDeferred<void>();
+        requestMock.mockImplementation(async (path: string) => {
+            if (path.split('?')[0] === `/v2/sessions/${sessionId}`) {
+                detailsRequested.resolve();
+                await releaseDetails.promise;
+                return Response.json({ session: row });
+            }
+            if (path === `/v1/sessions/${sessionId}/turns`) {
+                return Response.json(buildSessionTurnsProjectionV1({ sessionId, updatedAt: row.updatedAt, turns: [] }));
+            }
+            if (path.startsWith(`/v1/sessions/${sessionId}/messages`)) {
+                return Response.json({ messages: [{
+                    id: 'scheduled-answer', localId: null, sidechainId: null, seq: 3,
+                    content: { t: 'encrypted', c: encrypted }, createdAt: 2, updatedAt: 2,
+                }], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null });
+            }
+            return undefined;
+        });
+        const serverId = getActiveServerSnapshot().serverId;
+        const details = sync.ensureSessionVisibleForMessageRoute(sessionId, {
+            serverId, includeTurnsProjection: true, hydrateMessages: false,
+        });
+        onTestFinished(() => { releaseDetails.resolve(); });
+        await detailsRequested.promise;
+        if (detailsState === 'retained') {
+            releaseDetails.resolve();
+            await expect(details).resolves.toMatchObject({ kind: 'available' });
+        }
+        const open = sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, includeTurnsProjection: true });
+        releaseDetails.resolve();
+        await expect(details).resolves.toMatchObject({ kind: 'available' });
+        await expect(open).resolves.toMatchObject({ kind: 'available' });
+        const queues = Reflect.get(sync, 'messagesSync') as ReadonlyMap<string, { awaitQueue(): Promise<void> }>;
+        await queues.get(sessionId)?.awaitQueue();
+        expect(readStoredSessionMessages(storage.getState(), sessionId)).toEqual([
+            expect.objectContaining({ kind: 'agent-text', text: answer }),
+        ]);
+    });
+
     it.each(['title-first', 'title-settles-after-route'] as const)('reveals a deep-linked Session without re-reading it after its title read and route read (%s)', async (order) => {
         const sessionId = `deeplink-reveal-${order}`;
         const titleResponse = createDeferred<void>();
@@ -1836,8 +1892,8 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         expect(result).toMatchObject({
             ok: true,
             view: 'awareness', projectionVersion: 1, nextCursor: null, hasNext: false,
-            metadataUpgradeRequiredCount: 1,
-            sessions: [{ sessionId: 'voice-awareness', lifecycle: 'failed', address: { serverId: home.id, sessionId: 'voice-awareness' } }],
+            metadataUpgradeRequiredCount: 1, serverId: home.id,
+            sessions: [{ sessionId: 'voice-awareness', lifecycle: 'failed' }],
         });
         storage.setState({ socketStatus: 'connected' });
         const { acquireAdmittedSessionReferenceCorpusOptions } = await import('@/voice/tools/actionImpl/admittedSessionReferenceCorpus');
@@ -1948,6 +2004,149 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
             '/v2/sessions/uncached-awareness',
         ]);
         expect(result).not.toHaveProperty('messageCounts');
+    });
+
+    it('lets Voice read an unopened Session shared with view-only access', async () => {
+        const home = await upsertServerProfile({ serverUrl: 'https://voice-recipient.example.test', name: 'Recipient Home' });
+        await setActiveServerId(home.id, { scope: 'device' });
+        await applySelectedHomeForSessionListTest({ token: tokenForSub('voice-recipient') });
+        const sessionId = 'shared-voice-read';
+        const row = createPlainSessionByIdResponseFixture(createSessionFixture({
+            id: sessionId, accessLevel: 'view',
+            access: { ...createSessionAccessFixture('view'), sources: [{ kind: 'direct', shareId: 'owner-grant' }] },
+        }));
+        requestMock.mockImplementation(async (path: string) => {
+            if (path.split('?')[0] === `/v2/sessions/${sessionId}`) return Response.json(row);
+            if (path.split('?')[0] !== `/v1/sessions/${sessionId}/messages`) return undefined;
+            return Response.json({
+                messages: [{
+                    id: 'owners-message', seq: 1, localId: null, sidechainId: null, createdAt: 1, updatedAt: 1,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'The shared runbook is ready.' } } },
+                }],
+                hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+            });
+        });
+        expect(storage.getState().sessions[sessionId]).toBeUndefined();
+        const { createVoiceToolHandlers } = await import('@/voice/tools/handlers');
+        const tools = createVoiceToolHandlers({
+            resolveSessionId: explicit => explicit ?? sessionId,
+            currentSessionAddress: { serverId: home.id, sessionId },
+        });
+        const result = await tools.getSessionTranscript({ sessionId, limit: 1 }, { serverId: home.id });
+        expect(JSON.parse(result)).toMatchObject({
+            ok: true, sessionId, items: [{ id: 'owners-message', text: 'The shared runbook is ready.' }],
+        });
+        expect(requestMock.mock.calls.map(([path]) => path.split('?')[0])).toContain(`/v2/sessions/${sessionId}`);
+    });
+
+    it.each([true, false])('settles a cold activity recap with delivered worker update %s', async (hasUpdate) => {
+        const home = await upsertServerProfile({ serverUrl: 'https://activity-recap.example.test', name: 'Activity recap' });
+        await setActiveServerId(home.id, { scope: 'device' });
+        await applySelectedHomeForSessionListTest();
+        const sessionId = 'uncached-recap';
+        const row = createPlainSessionByIdResponseFixture(createSessionFixture({
+            id: sessionId, seq: hasUpdate ? 1 : 0,
+        }, { memoryEnabled: false }));
+        const messagesPath = `/v1/sessions/${sessionId}/messages`;
+        let bodyReads = 0;
+        requestMock.mockImplementation(async (path: string) => {
+            if (path.split('?')[0] === `/v2/sessions/${sessionId}`) return Response.json(row);
+            if (path.split('?')[0] !== messagesPath) return undefined;
+            bodyReads += 1;
+            return Response.json({
+                messages: hasUpdate ? [{
+                    id: 'worker-update', seq: 1, localId: null, sidechainId: null, createdAt: 1, updatedAt: 1,
+                    content: { t: 'plain', v: { role: 'agent', content: { type: 'event', id: 'worker-event',
+                        data: { type: 'worker-update', update: { v: 1, workerKind: 'session', workerId: 'worker',
+                            ownerState: 'settled', wake: 'finished', headline: 'Worker finished', canInspect: true,
+                            result: 'The runbook is ready.' } } } } },
+                }] : [],
+                hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+            });
+        });
+        expect(storage.getState().sessionMessages[sessionId]).toBeUndefined();
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const recap = () => createDefaultActionExecutor().execute('session.activity.get', { sessionId, view: 'recap' },
+            { surface: 'ui', serverId: home.id });
+        const expected = hasUpdate
+            ? { status: 'ready', recap: { source: 'worker_update', body: 'The runbook is ready.', workerSessionId: 'worker' } }
+            : { status: 'empty', recap: null };
+        const result = await recap();
+        expect(result).toMatchObject({ ok: true, result: expected });
+        if (hasUpdate) {
+            const { projectVoiceToolResultsForDelivery } = await import('@/voice/context/buildVoiceToolResultsFollowUp');
+            const args = { actionId: 'session.activity.get', input: { sessionId, view: 'recap' } } as const;
+            const [delivered] = projectVoiceToolResultsForDelivery([{ t: 'action_execute', args, result }], {
+                shareFilePaths: false, shareSessionSummary: true, sharePermissionRequests: false,
+            });
+            expect(delivered.result).toMatchObject({ summary: expect.stringMatching(/recent.*older/i) });
+        }
+        expect(bodyReads).toBe(1);
+        expect(storage.getState().sessionMessages[sessionId]).toBeUndefined();
+
+        const { sync } = await import('./sync');
+        await expect(sync.ensureSessionVisibleForMessageRoute(sessionId, {
+            serverId: home.id, forceRefresh: true, hydrateMessages: true, awaitMessageHydration: true,
+        })).resolves.toMatchObject({ kind: 'available' });
+        expect(storage.getState().sessionMessages[sessionId]?.isLoaded).toBe(true);
+        const readsAfterOpening = bodyReads;
+        await expect(recap()).resolves.toMatchObject({ ok: true, result: expected });
+        expect(bodyReads).toBe(readsAfterOpening);
+    });
+
+    it('tells Voice when an empty recap only covers recent transcript messages', async () => {
+        const home = await upsertServerProfile({ serverUrl: 'https://bounded-recap.example.test', name: 'Bounded recap' });
+        await setActiveServerId(home.id, { scope: 'device' });
+        await applySelectedHomeForSessionListTest();
+        const sessionId = 'bounded-recap';
+        const row = createPlainSessionByIdResponseFixture(createSessionFixture({
+            id: sessionId, seq: 101,
+        }, { memoryEnabled: false }));
+        requestMock.mockImplementation(async (path: string) => {
+            if (path.split('?')[0] === `/v2/sessions/${sessionId}`) return Response.json(row);
+            if (path.split('?')[0] !== `/v1/sessions/${sessionId}/messages`) return undefined;
+            return Response.json({
+                messages: Array.from({ length: 100 }, (_, i) => ({
+                    id: `message-${i + 2}`, seq: i + 2, localId: null, sidechainId: null, createdAt: i + 2, updatedAt: i + 2,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'A recent message' } } },
+                })),
+                hasMore: true, nextBeforeSeq: 2, nextAfterSeq: null,
+            });
+        });
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const { projectVoiceToolResultsForDelivery } = await import('@/voice/context/buildVoiceToolResultsFollowUp');
+        const args = { actionId: 'session.activity.get', input: { sessionId, view: 'recap' } } as const;
+        const result = await createDefaultActionExecutor().execute(args.actionId, args.input, { surface: 'ui', serverId: home.id });
+        expect(result).toMatchObject({ ok: true, result: { status: 'empty' } });
+        const [delivered] = projectVoiceToolResultsForDelivery([{ t: 'action_execute', args, result }], {
+            shareFilePaths: false, shareSessionSummary: true, sharePermissionRequests: false,
+        });
+        expect(delivered.result).toMatchObject({ summary: expect.stringMatching(/recent.*older/i) });
+    });
+
+    it('settles a cancelled cold recap while its transcript read waits', async () => {
+        const home = await upsertServerProfile({ serverUrl: 'https://cancel-recap.example.test', name: 'Cancel recap' });
+        await setActiveServerId(home.id, { scope: 'device' });
+        await applySelectedHomeForSessionListTest();
+        const sessionId = 'cancel-recap';
+        const row = createPlainSessionByIdResponseFixture(createSessionFixture({ id: sessionId, seq: 1 }, { memoryEnabled: false }));
+        let transcriptSignal: AbortSignal | null | undefined;
+        requestMock.mockImplementation(async (path: string, init?: RequestInit) => {
+            if (path.split('?')[0] === `/v2/sessions/${sessionId}`) return Response.json(row);
+            if (path.split('?')[0] !== `/v1/sessions/${sessionId}/messages`) return undefined;
+            transcriptSignal = init?.signal;
+            return await new Promise<Response>((_resolve, reject) => {
+                transcriptSignal?.addEventListener('abort', () => reject(transcriptSignal?.reason), { once: true });
+            });
+        });
+        const controller = new AbortController();
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const recap = createDefaultActionExecutor().execute('session.activity.get', { sessionId, view: 'recap' },
+            { surface: 'ui', serverId: home.id, signal: controller.signal });
+        await waitForAssertion(() => expect(transcriptSignal).toBeDefined());
+        controller.abort();
+        await expect(recap).rejects.toMatchObject({ name: 'AbortError' });
+        expect(transcriptSignal?.aborted).toBe(true);
     });
 
     it('returns the canonical marked awareness projection when activity explicitly requests it', async () => {
@@ -2701,6 +2900,81 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
             encryptedContentAvailability: 'encrypted_access_pending', metadata: null,
         });
         expect(encryption.getSessionEncryption(sessionId)).toBeNull();
+    });
+
+    it.each([
+        { scenario: 'encrypted Account', mode: 'e2ee', availability: 'encrypted_access_pending' },
+        { scenario: 'plain Account', mode: 'plain', availability: 'recipient_encryption_setup_required' },
+        { scenario: 'absent or inaccessible Session', mode: 'e2ee', availability: null },
+    ] as const)('settles a cold Team Session link for $scenario', async ({ mode, availability }) => {
+        const sessionId = availability ? `team-shared-pending-${mode}` : 'team-session-not-found';
+        const { buildSessionTurnsProjectionV1 } = await import('@happier-dev/protocol/sessions/turns/sessionTurnV1');
+        const { deleteServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { resolveSessionBlockedSurfaceState } = await import('@/components/sessions/shell/sessionBlockedSurfaceState');
+        const { useHydrateSessionForRoute } = await import('@/hooks/session/useHydrateSessionForRoute');
+        const fixture = await createEncryptedSessionFixture(sessionId);
+        if (mode === 'e2ee') {
+            await applyEncryptedHomeForSessionListTest(fixture.credentials);
+        } else {
+            const originalFetch = runtimeFetchMock.getMockImplementation()!;
+            runtimeFetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+                new URL(url).pathname === '/v1/account/encryption/currentness'
+                    ? Response.json(createPlainAccountEncryptionCurrentnessFixture({ updatedAt: 0 }))
+                    : originalFetch(url, init));
+            await applySelectedHomeForSessionListTest();
+        }
+        const { serverId, serverUrl } = getActiveServerSnapshot();
+        deleteServerFeaturesSnapshot({ serverId });
+        const originalFetch = runtimeFetchMock.getMockImplementation()!;
+        runtimeFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+            const target = new URL(url);
+            return target.origin === serverUrl && target.pathname === '/v1/features'
+                ? Response.json(createRootLayoutFeaturesResponse())
+                : originalFetch(url, init);
+        });
+        const capabilities = projectLegacySessionAccessCapabilitiesV1({ level: 'edit' });
+        const session = SessionCurrentProjectionRecordV1Schema.parse({
+            ...fixture.row, metadataLayoutVersion: 1, agentState: null, dataEncryptionKey: null,
+            responsibleAccountId: null, responsibleAccount: null,
+            share: { accessLevel: 'edit', canApprovePermissions: false },
+            effectiveAccess: {
+                v: 1, level: 'edit', capabilities,
+                sources: [{ kind: 'team', teamId: 'invited-team', requiredByTeamPolicy: false }],
+            },
+        });
+        requestMock.mockImplementation(async (path: string) => {
+            const target = new URL(path, serverUrl);
+            if (target.pathname === `/v1/sessions/${sessionId}/turns`) {
+                return Response.json(buildSessionTurnsProjectionV1({ sessionId, updatedAt: 2, turns: [] }));
+            }
+            if (target.pathname !== `/v2/sessions/${sessionId}`) return undefined;
+            // The Home's legacy owner/direct negotiation hides Team-only Sessions.
+            if (!availability || target.searchParams.get('accessProjectionVersion') !== '1') {
+                return Response.json({ error: 'Session not found' }, { status: 404 });
+            }
+            return Response.json({ session });
+        });
+
+        const hook = await renderHook(() => useHydrateSessionForRoute(sessionId, 'cold-team-link', { serverId }));
+        try {
+            await vi.waitFor(() => {
+                const route = hook.getCurrent();
+                const session = storage.getState().sessions[sessionId];
+                if (!availability) {
+                    expect(route).toMatchObject({ kind: 'missing', sessionId, cause: 'not_found' });
+                    expect(session).toBeUndefined();
+                    return;
+                }
+                expect(route).toMatchObject({ kind: 'available', sessionId });
+                expect(resolveSessionBlockedSurfaceState({
+                    authSurfaceState: null, routeHydrationState: route, sessionPresent: Boolean(session),
+                    contentAvailability: session?.encryptedContentAvailability,
+                })).toEqual({ kind: 'content_blocked', availability });
+                expect(session?.metadata).toBeNull();
+            });
+        } finally {
+            await hook.unmount();
+        }
     });
 
     it('settles a known locked recipient route and hook without a content cipher', async () => {
@@ -4195,21 +4469,42 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         expect(activeEncryption.getSessionEncryption(sessionId)).toBeNull();
     });
 
-    it('settles a Session its Team refuses to this sign-in with the Team that has the way in', async () => {
-        const sessionId = 'deep_link_team_sign_in';
+    it.each([
+        { cause: 'team_authentication_required', status: 403, signInTeamId: 'team-acme' },
+        { cause: 'team_authentication_unavailable', status: 503, signInTeamId: 'team-acme' },
+        { cause: 'client_e2ee_required', status: 200, signInTeamId: undefined },
+    ] as const)('settles a Session link after one read for $cause', async ({ cause, status, signInTeamId }) => {
+        const sessionId = `deep_link_${cause}`;
         const activeServer = await upsertServerProfile({ serverUrl: 'http://localhost:52753', name: 'Active' });
         await setActiveServerId(activeServer.id, { scope: 'device' });
         await applySelectedHomeForSessionListTest();
         const { sync } = await import('./sync');
-        (sync as any).credentials = { token: tokenForSub('account-a'), secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') };
-        (sync as any).encryption = await Encryption.create(new Uint8Array(32).fill(7));
-        const refusal = { error: 'team_authentication_required', signInTeamId: 'team-acme' };
+        Reflect.set(sync, 'credentials', { token: tokenForSub('account-a'), secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') });
+        Reflect.set(sync, 'encryption', await Encryption.create(new Uint8Array(32).fill(7)));
+        const settings = storage.getState().settings;
+        if (cause === 'client_e2ee_required') {
+            storage.setState({ settings: { ...settings, clientEncryptionRequirementV1: 'require_e2ee' } });
+            onTestFinished(() => storage.setState({ settings }));
+        }
+        const body = status === 200
+            ? { session: createPlainSessionCurrentProjectionRecordFixture({ id: sessionId }) }
+            : { error: cause, signInTeamId };
         requestMock.mockImplementation(async (path: string) => path.endsWith('/v2/sessions/read-batch')
-            ? Response.json({ results: [{ sessionId, detail: { status: 403, body: refusal } }] })
-            : Response.json(refusal, { status: 403 }));
+            ? Response.json({ results: [{ sessionId, detail: { status, body } }] })
+            : Response.json(body, { status }));
 
-        await expect(sync.ensureSessionVisibleForMessageRoute(sessionId, { forceRefresh: true, serverId: activeServer.id }))
-            .resolves.toMatchObject({ kind: 'missing', sessionId, cause: 'team_authentication_required', signInTeamId: 'team-acme' });
+        const { useHydrateSessionForRoute } = await import('@/hooks/session/useHydrateSessionForRoute');
+        const hook = await renderHook(() => useHydrateSessionForRoute(sessionId, 'settled-refusal', {
+            serverId: activeServer.id, hydrateMessages: false,
+        }));
+        try {
+            await waitForAssertion(() => expect(hook.getCurrent()).toMatchObject({
+                kind: 'missing', sessionId, cause, ...(signInTeamId ? { signInTeamId } : {}),
+            }));
+            expect(sessionReads()).toHaveLength(1);
+        } finally {
+            await hook.unmount();
+        }
     });
 
     it('fails closed on an unknown explicit route Home without requesting the active Home', async () => {

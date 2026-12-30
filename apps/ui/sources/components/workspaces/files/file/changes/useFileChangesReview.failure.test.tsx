@@ -1,18 +1,23 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { Dimensions } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { ScmComparisonSchema } from '@happier-dev/protocol/scm';
+import { buildReviewUnits, buildScmReviewScopeId } from '@happier-dev/protocol/scm/comparisonOccurrences';
+import { buildScmReviewedMarksKey } from '@happier-dev/protocol/scm/reviewedMarks';
 
 import { createDeferred, standardCleanup } from '@/dev/testkit';
-import { createSessionFilesViewFixture, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
+import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
+import { encodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
+import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import type { FileChangesReview } from './useFileChangesReview';
 
 installSessionFilesViewBoundaries();
 await prepareSessionFilesViewTestkit();
 const { useFileChangesReview } = await import('./useFileChangesReview');
-const { FileChangesBody } = await import('./FileChangesRegions');
+const { FileChangesBody, FileChangesStrip } = await import('./FileChangesRegions');
 const { useCapturedScmComparison } = await import('@/components/sessions/files/comparison/useCapturedScmComparison');
 const { CapturedComparisonFilesView } = await import('@/components/sessions/files/comparison/CapturedComparisonFilesView');
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>> | undefined;
@@ -32,6 +37,126 @@ function fileAtPath(path: string) {
         ...occurrence, path, id: `${path}:${occurrence.id}`, alias: `${path}:${occurrence.alias}`,
     })) };
 }
+
+describe('Implicit File changes scope', () => {
+    const liveDiff = '@@ -1 +1 @@\n-old\n+uncommitted\n';
+    const liveEntry = { path: 'a.ts', kind: 'modified', hasIncludedDelta: false } as const;
+
+    it.each([390, 1024])('resets the completed checkout review from the strip at width %i', async width => {
+        const getDimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 900, fontScale: 1, scale: 1 });
+        const source = { kind: 'workingTree' } as const;
+        const scopeId = buildScmReviewScopeId({ repositoryRootPath: '/repo', source });
+        const key = buildScmReviewedMarksKey(scopeId);
+        const record = { v: 1 as const, scopeId,
+            reviewedChangeKeys: ['a.ts', 'b.ts'].flatMap(path => buildReviewUnits(path, undefined, liveDiff).map(unit => unit.key)) };
+        const emptyRecord = { ...record, reviewedChangeKeys: [] };
+        const row = (value: typeof record, version: number) => ({
+            key, value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: value }), version,
+        });
+        const rows = new Map([[key, row(record, 1)]]);
+        const kv = createAccountKvHttpFixture({ rows });
+        try {
+            fixture = await createSessionFilesViewFixture({ rootPath: '/repo', request: kv.handleFetch, rpc: request => {
+                if (request.method !== RPC_METHODS.SCM_STATUS_SNAPSHOT) return undefined;
+                return { success: true, snapshot: fileViewSnapshot({ rootPath: '/repo' }) };
+            } });
+            const currentFixture = fixture;
+            let review!: FileChangesReview;
+            function Probe() {
+                review = useFileChangesReview({ scope: currentFixture.scope, sessionId: null, filePath: 'a.ts',
+                    liveEntry, liveDiff, liveDiffLoading: false, refreshLiveDiff: () => {},
+                    onChangesScopeChange: () => {}, active: true });
+                return <FileChangesStrip review={review} />;
+            }
+            const screen = await fixture.render(<Probe />);
+            await vi.waitFor(() => expect(review.controller.strip.fileComplete).toBe(true));
+
+            await screen.pressByTestIdAsync('review-strip-more');
+            await vi.waitFor(() => expect(screen.findAllHostsByTestId('review-strip-reset-review')).not.toHaveLength(0));
+            await screen.pressByTestIdAsync('review-strip-reset-review');
+
+            await vi.waitFor(() => {
+                expect(kv.read(key)).toEqual(row(emptyRecord, 2));
+                expect(review.controller.strip.fileComplete).toBe(false);
+                expect(review.controller.strip.canKeepAll).toBe(true);
+            });
+        } finally {
+            getDimensions.mockRestore();
+        }
+    });
+
+    it('opens the checkout diff when the session missed this file and stays there when it is committed', async () => {
+        const pending = createDeferred<void>();
+        const missing = ScmComparisonSchema.parse({ ...comparison, inventory: { ...comparison.inventory, files: [] } });
+        let reads = 0;
+        fixture = await createSessionFilesViewFixture({ rootPath: '/repo', rpc: async request => {
+            if (request.method !== RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) return undefined;
+            reads += 1;
+            await pending.promise;
+            return { success: true, comparison: missing, metadata: { sourceKey: missing.id, source: missing.source },
+                page: { totalFiles: 0, nextCursor: null } };
+        } });
+        const currentFixture = fixture;
+        const onChangesScopeChange = vi.fn();
+        let review!: FileChangesReview;
+        let commit!: () => void;
+        function Probe() {
+            const [changed, setChanged] = React.useState(true);
+            commit = () => setChanged(false);
+            review = useFileChangesReview({ scope: currentFixture.scope, sessionId: 's1', filePath: 'a.ts',
+                liveEntry: changed ? liveEntry : null, liveDiff: changed ? liveDiff : null, liveDiffLoading: false,
+                refreshLiveDiff: () => {}, onChangesScopeChange, active: true });
+            return <FileChangesBody review={review} keyboardActive={false}>{surface => <>{surface.unifiedDiff}</>}</FileChangesBody>;
+        }
+        const screen = await fixture.render(<Probe />);
+        expect(review.scopeKind).toBe('session');
+        await act(async () => pending.resolve());
+        expect(review.scopeKind).toBe('workingTree');
+        expect(screen.getTextContent()).toContain('+uncommitted');
+        expect(review.menuChanges.discardAll).toBeTypeOf('function');
+
+        await act(async () => commit());
+        expect(review.scopeKind).toBe('workingTree');
+        expect(screen.findByTestId('file-changes-empty')).not.toBeNull();
+        expect(review.menuChanges.discardAll).toBeUndefined();
+        expect(onChangesScopeChange).not.toHaveBeenCalled();
+        expect(reads).toBe(1);
+    });
+
+    it.each(['session-file', 'other-file-diff', 'stored-session', 'linked-session', 'read-only', 'unavailable', 'failed'] as const)(
+        'keeps This session for %s despite a checkout change', async scenario => {
+            const reason = 'Session comparison unavailable';
+            const selected = ScmComparisonSchema.parse({ ...comparison, inventory: {
+                state: scenario === 'unavailable' ? 'unavailable' : 'complete',
+                reasons: scenario === 'unavailable' ? [reason] : [],
+                files: scenario === 'session-file' ? comparison.inventory.files : [],
+            } });
+            fixture = await createSessionFilesViewFixture({ rootPath: '/repo', rpc: request => {
+                if (request.method !== RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) return undefined;
+                if (scenario === 'failed') throw new RpcError(reason, 'FORBIDDEN');
+                return { success: true, comparison: selected, metadata: { sourceKey: selected.id, source: selected.source } };
+            } });
+            const currentFixture = fixture;
+            let review!: FileChangesReview;
+            function Probe() {
+                review = useFileChangesReview({ scope: currentFixture.scope, sessionId: 's1', filePath: 'a.ts',
+                    ...(scenario === 'stored-session' ? { view: { changesScope: { kind: 'session' } } } : {}),
+                    ...(scenario === 'linked-session' ? { initialChanges: { kind: 'session' } } : {}),
+                    readOnly: scenario === 'read-only', liveEntry: scenario === 'other-file-diff' ? null : liveEntry, liveDiff,
+                    refreshLiveDiff: () => {}, onChangesScopeChange: () => {}, active: true });
+                return <FileChangesBody review={review} keyboardActive={false}>{surface => <>{surface.unifiedDiff}</>}</FileChangesBody>;
+            }
+            const screen = await fixture.render(<Probe />);
+            const failed = scenario === 'unavailable' || scenario === 'failed';
+            await vi.waitFor(() => expect(review.status).toBe(failed ? 'error' : scenario === 'session-file' ? 'ready' : 'empty'));
+            expect(review.scopeKind).toBe('session');
+            expect(screen.getTextContent()).not.toContain('+uncommitted');
+            if (scenario === 'unavailable') expect(screen.getTextContent()).toContain(reason);
+            if (scenario === 'failed') expect(screen.findByTestId('file-changes-error-action')).not.toBeNull();
+            if (scenario === 'session-file') expect(screen.getTextContent()).toContain('+new');
+        },
+    );
+});
 
 describe('File changes dependency settlement', () => {
     it.each(['turn', 'session'] as const)('shows the non-Git unavailable reason in %s scope instead of claiming no changes', async kind => {
@@ -56,6 +181,29 @@ describe('File changes dependency settlement', () => {
         expect(screen.getTextContent()).toContain(reason);
         expect(screen.findByTestId('file-changes-empty')).toBeNull();
         expect(screen.getTextContent()).not.toContain('unexpected-diff');
+    });
+
+    it('shows an unavailable pull-request file patch as an error', async () => {
+        const reason = 'The provider could not supply a patch for this file';
+        const unavailable = ScmComparisonSchema.parse({ ...comparison,
+            inventory: { ...comparison.inventory, files: [{ ...fileAtPath('a.ts'),
+                occurrences: [], evidence: { state: 'unavailable', reason } }] } });
+        fixture = await createSessionFilesViewFixture({ rootPath: '/repo', rpc: request => {
+            if (request.method !== RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) return undefined;
+            return { success: true, comparison: unavailable, metadata: { sourceKey: unavailable.id, source: unavailable.source } };
+        } });
+        const currentFixture = fixture;
+        function Probe() {
+            const review = useFileChangesReview({ scope: currentFixture.scope, sessionId: 's1', filePath: 'a.ts',
+                view: { changesScope: { kind: 'session' } }, liveDiff: null, refreshLiveDiff: () => {},
+                onChangesScopeChange: () => {}, active: true });
+            return <FileChangesBody review={review} keyboardActive={false}>{() => null}</FileChangesBody>;
+        }
+        const screen = await fixture.render(<Probe />);
+        await vi.waitFor(() => expect(screen.findByTestId('file-changes-loading')).toBeNull());
+        expect(screen.findByTestId('file-changes-error')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(reason);
+        expect(screen.findByTestId('file-changes-empty')).toBeNull();
     });
 
     it('keeps the capture refusal request id reachable through Technical details', async () => {

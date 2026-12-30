@@ -11,6 +11,7 @@ import type { PluginCancellationOptions, PluginInvocationContext } from '@happie
 import type { ManagedServiceNativeInstanceV1, ManagedServiceNativeLifecycleV1, ManagedServiceNativeLogReadV1,
     ManagedServiceNativeLogWatchV1, ManagedServiceNativeLogResultV1 } from '@happier-dev/plugin-sdk/managed-services';
 import type { Disposable } from '@happier-dev/plugin-sdk';
+import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ActivatedPluginRuntimeRegistry } from '../manager';
 import type { ResolvedActivationTarget } from '../../../projection/registry/types';
@@ -19,6 +20,8 @@ import { authorizePluginExecLaunchForHost, readPluginExecProcessCustodyForHost, 
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { isProjectNativeProcessUncertain } from '../../exec/errors';
 import { captureNativeComposeDefinition, type NativeComposeDefinitionCapture } from '@/daemon/local/services/launch/nativeComposeImport';
+import { bindDockerServiceCommandForHost } from '@/daemon/local/services/launch/serviceCommand';
+import type { ListenerInventory } from '@happier-dev/plugins-machine-services/manifest';
 
 export { isProjectNativeProcessUncertain };
 
@@ -47,6 +50,7 @@ export type ProjectNativeAdapterProductionInputV1 = Readonly<{
 export type ProjectNativeServiceLifecycleInputV1 = ProjectNativeAdapterProductionInputV1 | Readonly<{
     /** Exact host-admitted Machine, without a Project or Workspace root. */
     machine: Readonly<{ serverId: string; machineId: string }>;
+    listenerInventory?: ListenerInventory;
     root?: never;
     environment?: Readonly<Record<string, string>>;
     signal?: AbortSignal;
@@ -74,11 +78,12 @@ export type ProjectNativeAdapterProductionResultV1 = Readonly<{
     kind: 'ready'; production: ProjectNativeAdapterProductionV1;
 }> | PluginProjectNativeFailureV1;
 export type ProjectNativeServiceLifecycleCaptureV1 = Readonly<{ kind: 'ready'; lifecycle: ManagedServiceNativeLifecycleV1;
+    observe?: import('../../invocation/services/managedProcessSupervisor').ProjectBuiltinNativeLifecycle['observe'];
     /** Explicit adoption, bound to this exact retained watch and invocation. */
     captureComposeDefinition?(profiles: readonly string[], options?: PluginCancellationOptions): Promise<NativeComposeDefinitionCapture>;
     /** The plugin's exec/shell launch for this exact retained resource, authorized by its own invocation Exec. */
     launchServiceExec?(request: Parameters<NonNullable<ManagedServiceNativeLifecycleV1['serviceExec']>>[1],
-        options?: PluginCancellationOptions): Promise<HostAuthorizedPluginExecLaunch>;
+        options?: PluginCancellationOptions & Readonly<{ operationId?: string }>): Promise<HostAuthorizedPluginExecLaunch>;
     release(): Promise<void> }> | Readonly<{
     kind: 'refused';
     code: 'native_adapter_retired' | 'native_adapter_unsupported' | 'native_adapter_reference_mismatch';
@@ -128,8 +133,12 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
     if (initialOccurrenceId !== null && !registry.isPluginOccurrenceCurrent(reference.pluginId, initialOccurrenceId)) {
         return { kind: 'refused', code: 'native_adapter_retired' };
     }
+    let machineServices: typeof import('@happier-dev/plugins-machine-services/manifest') | undefined;
     try {
         await registry.activateContributionsOnDemand([{ ...reference, family: 'projectNativeAdapters' }]);
+        if (reference.pluginId === HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 && target?.source.kind === 'bundled') {
+            machineServices = await import('@happier-dev/plugins-machine-services/manifest');
+        }
     } catch {
         if (activationFailed()) return { kind: 'refused', code: 'native_adapter_activation_failed' };
         const retired = (params.isAdmitted && !params.isAdmitted())
@@ -304,6 +313,8 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
             const admittedInput: ProjectNativeServiceLifecycleInputV1 = input.machine
                 ? { ...input, machine: Object.freeze({ ...input.machine }) } : input;
             const machine = admittedInput.machine;
+            const listenerServices = machineServices?.isListenerAdapter(reference) ? machineServices : undefined;
+            const listenerInventory = machineServices && admittedInput.machine ? admittedInput.listenerInventory : undefined;
             const matchesInstance = (candidate: ManagedServiceNativeInstanceV1) => retained !== null && matches(candidate.adapter) && candidate.nativeResourceId === retained.nativeResourceId;
             let production: ProjectNativeAdapterProductionV1 | undefined;
             let released = false;
@@ -319,7 +330,9 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
                     if (acquired.kind !== 'ready') throw new PluginError({ code: acquired.code, details: { kind: acquired.kind } });
                     production = acquired.production;
                 }
-                return production.invocationContext;
+                if (!listenerInventory) return production.invocationContext;
+                return listenerServices ? { ...production.invocationContext, listenerInventory }
+                    : { ...production.invocationContext, correlateListeners: true };
             };
             const exactInstance = (candidate: ManagedServiceNativeInstanceV1) => {
                 if (!matchesInstance(candidate)) throw new ProjectNativeAdapterInvocationError('native_adapter_reference_mismatch');
@@ -351,6 +364,10 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
                 return subscription;
             }
             return { kind: 'ready', release: async () => { released = true; await production?.release(); },
+                ...(retained && listenerServices ? { async observe(emit, options) {
+                    assertAvailable(options);
+                    return listenerServices.observeListener(retained, emit, listenerInventory, options?.signal);
+                } } : {}),
                 ...(lifecycle.composeSource && retained ? { async captureComposeDefinition(profiles: readonly string[], options?: PluginCancellationOptions) {
                     assertAvailable(options);
                     const invocation = context();
@@ -362,7 +379,7 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
                     return result;
                 } } : {}),
                 ...(lifecycle.serviceExec && retained ? { async launchServiceExec(request: Parameters<NonNullable<ManagedServiceNativeLifecycleV1['serviceExec']>>[1],
-                    options?: PluginCancellationOptions) {
+                    options?: PluginCancellationOptions & Readonly<{ operationId?: string }>) {
                     assertAvailable(options);
                     const invocation = context();
                     const result = await lifecycle.serviceExec!(retained, request, options, invocation);
@@ -375,13 +392,22 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
                         ? { ...result.launch, cwd: process.cwd() } : result.launch;
                     const authorized = await authorizePluginExecLaunchForHost(invocation.services.exec, launch,
                         { agentIsolation: null, ...(options?.signal ? { signal: options.signal } : {}) });
-                    if (authorized.secretRedactionLease) return authorized;
                     // A watched resource Happier never deployed receives no service
                     // secrets; keep the ordinary output pipeline and lease lifetime.
-                    const redaction = createProviderRedactionLease({ values: [] });
-                    return { ...authorized, secretRedactionLease: redaction, async release() {
-                        try { await authorized.release(); } finally { redaction.close(); }
-                    } };
+                    const redaction = authorized.secretRedactionLease ?? createProviderRedactionLease({ values: [] });
+                    const retainedLaunch = authorized.secretRedactionLease ? authorized : {
+                        ...authorized, secretRedactionLease: redaction, async release() {
+                            try { await authorized.release(); } finally { redaction.close(); }
+                        },
+                    };
+                    if (reference.localId === machineServices?.composeAdapterLocalId && request.kind === 'command' && options?.operationId) {
+                        // Only the bundled Compose adapter lends this exact Docker exec member.
+                        const [verb, container] = result.launch.args ?? [];
+                        if (verb === 'exec' && container) return bindDockerServiceCommandForHost(retainedLaunch, {
+                            operationId: options.operationId, prefix: [], container, argv: request.argv,
+                        });
+                    }
+                    return retainedLaunch;
                 } } : {}), lifecycle: Object.freeze({
                 ...(lifecycle.discover ? { async discover(candidate: Readonly<{ serverId: string; machineId: string }>, options?: PluginCancellationOptions) {
                     assertAvailable(options);

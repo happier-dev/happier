@@ -451,6 +451,50 @@ afterEach(async () => {
 });
 
 describe('WorkflowRunScreen secondary failure-locator read ready gate', () => {
+    it('offers Retry without a key warning when an interrupted step read returns outdated details', async () => {
+        const run = createRunFixture({
+            id: RUN_A_ID,
+            ownerAccountId: 'account-a',
+            machineId: 'machine-1',
+            state: 'interrupted',
+            revision: 4,
+        });
+        const root = createInvocationFixture({ id: ROOT_A_ID, runId: run.id, parentRecordId: null, lifecycle: 'running' });
+        const step = createInvocationFixture({
+            id: FAILED_A_ID, runId: run.id, parentRecordId: root.id, sequence: '1', lifecycle: 'failed',
+        });
+        routeState.invocationId = step.id;
+        detailActions.getRun.mockResolvedValue(makeRunDetail(run, 'Nightly verification'));
+        detailActions.listRuns.mockResolvedValue({ runs: [run] });
+        detailActions.listInvocations.mockResolvedValue({ invocations: [root], parentRevision: run.revision, nextCursor: 'more-history' });
+        const read = createDeferred<WorkflowInvocationGetResultV1>();
+        detailActions.getInvocation.mockReturnValue(read.promise);
+
+        const screen = await mountRunScreen();
+        try {
+            await vi.waitFor(() => {
+                expect(readContentProps()?.run.revision).toBe(run.revision);
+                expect(screen.findByTestId('workflow-run-read-pending')).not.toBeNull();
+                expect(detailActions.getInvocation.mock.calls.map(([input]) => input))
+                    .toContainEqual({ runId: run.id, invocationId: step.id });
+            });
+            await act(async () => read.resolve({
+                invocation: {
+                    index: step,
+                    parentRevision: run.revision - 1,
+                    progress: makeFailedStepProgress(step.id, 'Outdated response'),
+                },
+            }));
+            await vi.waitFor(() => expect(screen.findByTestId('workflow-run-read-retry')).not.toBeNull());
+            const notice = readContentProps()?.selectedReadState;
+            if (!React.isValidElement<{ title: string; reason?: string }>(notice)) throw new Error('Expected the step read notice');
+            expect(notice.props.title).toBe('common.unavailable');
+            expect(notice.props.reason).toBeUndefined();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('becomes ready, renders history, and marks failure seen before failedPromise settles; late resolution activates the failure link', async () => {
         const failedAt = '2026-10-11T10:05:00.000Z';
         const run = createRunFixture({

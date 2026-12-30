@@ -83,7 +83,7 @@ type SkillAddDetailProps = Readonly<{
   }>;
 
 export type SkillAddDetailPlaces = Pick<ReturnType<typeof useSkillPlaces>,
-  'machines' | 'workspaceRefs' | 'agentIds' | 'placeMachines' | 'projects' | 'agentTakes'>;
+  'machines' | 'workspaceRefs' | 'agentIds' | 'placeMachines' | 'projects'>;
 
 export function SkillAddDetailBody(props: SkillAddDetailProps) {
   const places = useSkillPlaces();
@@ -159,7 +159,6 @@ export function SkillAddDetailView(props: SkillAddDetailProps & Readonly<{ place
           machines: places.placeMachines,
           projects: places.projects,
         }}
-        agentTakes={places.agentTakes}
         onChange={draftReach.onChange}
       />
       {installs === null && props.reading === true ? (
@@ -247,8 +246,6 @@ export function SkillAddDetailView(props: SkillAddDetailProps & Readonly<{ place
           readOnly={NO_NOTE}
           onSave={neverSaves}
           onDirtyChange={noDirty}
-          readTheirs={noTheirs}
-          adoptTheirs={noAdopt}
         />
       ) : null}
       <ItemGroup title={t('capabilities.skillAdd.detail.nextTitle')}>
@@ -296,8 +293,6 @@ export function SkillAddDetailView(props: SkillAddDetailProps & Readonly<{ place
 
 const NO_NOTE = {};
 const neverSaves = async () => ({ ok: true as const, revision: '' });
-const noTheirs = async () => null;
-const noAdopt = async () => {};
 const noDirty = () => {};
 
 /**

@@ -1,5 +1,8 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { t } from '@/text';
+import { describeBulkRowReason } from '../../bulkCompose/bulkSessionComposePresentation';
 import { afterEach, expect, it, vi } from 'vitest';
 import { WorkflowStepExecutionSelectionSchema, type WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 import { WorkflowReplayAgentOverrideV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -9,7 +12,8 @@ import { WorkflowRunAgentOverrideField, type WorkflowRunAgentChoice } from '@/co
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
 import { TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDiscoverInputV1Schema } from '@happier-dev/protocol/teams';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { matchesTeamCredentialProviderApplicationV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
+import { DaemonProviderModelProjectionRequestV1Schema, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { renderHook, renderScreen as renderAppScreen, standardCleanup, teamSummaryFixture, createRootLayoutFeaturesResponse, createMachineFixture } from '@/dev/testkit';
 import { installAgentInputCommonModuleMocks } from '@/components/sessions/agentInput/agentInputTestHelpers';
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness, createProviderModelProjectionFixture,
@@ -32,13 +36,16 @@ function renderScreen(element: React.ReactElement) {
     return renderAppScreen(<InjectedAuthProvider credentials={account.credentials}>{element}</InjectedAuthProvider>);
 }
 const { useSessionAuthoringEnginePicker } = await import('./useSessionAuthoringEnginePicker');
+const { useBulkSessionComposer } = await import('../bulk/useBulkSessionComposer');
 const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
+const { applySetupAuthoringSelection, EMPTY_SESSION_SETUP, readSetupAuthoringSelection } = await import('../customAgent/setupAuthoringSelection');
 afterEach(async () => { await standardCleanup(); await account.reset(); });
 
 async function restoreTeamModelContext(sessionUsePolicy: 'personal_allowed' | 'team_context_required' = 'personal_allowed',
-    deliveryMode: 'brokered' | 'vendor-native' = 'brokered') {
+    deliveryMode: 'brokered' | 'vendor-native' | 'direct' = 'brokered') {
+    const customDirect = deliveryMode === 'direct';
     const agentTargetKey = 'agent:happier.agent.codex/codex';
-    const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+    const pluginResource = TeamCredentialResourceCatalogEntryV1Schema.parse({
         id: 'qa-ent-1107-sd-muse', teamId: 'team-b', displayName: {
             content: { t: 'plain', v: 'Team Muse' }, recipientEnvelope: null, legacyPlaintext: true,
         }, resourceRevision: 1,
@@ -56,24 +63,39 @@ async function restoreTeamModelContext(sessionUsePolicy: 'personal_allowed' | 't
                 endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' },
             sourceRevision: 'catalog-228', availability: 'available' }],
     });
-    rpc.setResponse(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, createProviderModelProjectionFixture({
-        agentTargetKey, groups: [], teamCredentialResources: [resource],
-    }));
+    const pluginModel = pluginResource.providerModels[0]!;
+    const resource: typeof pluginResource = customDirect ? { ...pluginResource,
+        displayName: { content: { t: 'plain', v: 'Custom gateway' }, recipientEnvelope: null, legacyPlaintext: true },
+        mayBroker: false, mayReceiveDirect: true, directMaterialState: 'current',
+        sourcePresentation: { kind: 'provider', provider: null },
+        providerModels: [{ ...pluginModel, descriptor: { ...pluginModel.descriptor, name: 'Gateway model' },
+            application: { kind: 'custom_direct', agentTargetKey, endpointTemplateId: 'responses', protocol: 'openai-responses' },
+            direct: { sourceMemberKey: 'fixture-member', sourceVersion: 'fixture-source-version' },
+        }],
+    } : pluginResource;
+    const genericResource = customDirect ? { ...resource, providerModels: [] } : resource;
+    rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, async ({ payload }) => {
+        const request = DaemonProviderModelProjectionRequestV1Schema.parse(payload);
+        return createProviderModelProjectionFixture({ agentTargetKey, groups: [],
+            teamCredentialResources: customDirect ? request.teamCredentialResources ?? [] : [resource],
+        });
+    });
     rpc.setResponse(RPC_METHODS.CAPABILITIES_INVOKE, { ok: true, result: { availableModels: [{ id: 'gpt-6-luna', name: 'GPT 6 Luna' }],
         supportsFreeform: false, runtimeDescriptorV1Accepted: true, source: 'dynamic' } });
     const { serverId } = await account.restore({ accountId: 'account-b',
         machines: [createMachineFixture({ id: 'machine-a', activeAt: Date.now() })], features: createRootLayoutFeaturesResponse({ features: {
-        providers: { enabled: true, externalApi: { enabled: false } }, teams: { enabled: true, credentialResources: { enabled: true } },
+        providers: { enabled: true }, teams: { enabled: true, credentialResources: { enabled: true, externalApi: { enabled: false } } },
     } }), httpAnswers: {
         [ACP_CATALOG_ROWS_ROUTE_V1]: { body: { status: 'present', revision: 1,
             content: { t: 'plain', v: { v: 1, definitions: [] } } } },
         '/v1/teams/list': { body: { items: [teamSummaryFixture({ id: 'team-b' })], nextCursor: null } },
-        '/v1/teams/credential-resources/entitled/list': { body: { resources: [resource], nextCursor: null } },
+        '/v1/teams/credential-resources/entitled/list': { body: { resources: [genericResource], nextCursor: null } },
         '/v1/teams/credential-resources/entitled/discover': { select: value => {
-            const { application, applications } = TeamCredentialResourceDiscoverInputV1Schema.parse(value);
-            const page = (requested?: typeof resource.providerModels[number]['application']) => ({
-                resources: [{ ...resource, providerModels: resource.providerModels.filter(model =>
-                    JSON.stringify(model.application) === JSON.stringify(requested)) }],
+            const { application, applications, executionMachineId } = TeamCredentialResourceDiscoverInputV1Schema.parse(value);
+            const page = (requested?: typeof application) => ({
+                resources: [{ ...resource, providerModels: requested && (!customDirect || executionMachineId === 'machine-a')
+                    ? resource.providerModels.filter(model => matchesTeamCredentialProviderApplicationV1(requested, model.application))
+                    : [] }],
                 nextCursor: null,
             });
             return { body: { ...page(application), failures: [],
@@ -119,8 +141,8 @@ it.each(['personal_allowed', 'team_context_required'] as const)('offers a standa
     await vi.waitFor(() => expect(onChange.mock.lastCall?.[0]).toMatchObject({ modelSelection: { source: 'team_resource', ...ref } }));
 });
 
-it('offers a Team provider model on the authored Machine and round-trips its exact application without a native model carrier', async () => {
-    const { resource, serverId, entry, values, agentTargetKey } = await restoreTeamModelContext();
+it.each(['brokered', 'direct'] as const)('offers a %s Team provider model and round-trips its exact application', async deliveryMode => {
+    const { resource, serverId, entry, values, agentTargetKey } = await restoreTeamModelContext('personal_allowed', deliveryMode);
     const onChangeFields = vi.fn();
     const hook = await renderHook((authored: WorkflowStepExecutionSelection) => useSessionAuthoringEnginePicker({ values: authored, onChangeFields, facts: {
         agentPickerContext: { machineId: 'machine-a', serverId, directory: '/repo' },
@@ -130,7 +152,7 @@ it('offers a Team provider model on the authored Machine and round-trips its exa
     const detail = hook.getCurrent().options[0]?.renderDetailContent?.({ onRequestClose: () => {} });
     if (!React.isValidElement(detail)) throw new Error('missing_picker_detail');
     const screen = await renderScreen(detail);
-    const testID = 'model-picker-overlay-option:' + JSON.stringify(['team_resource', 'team-b', resource.id, 1, 'brokered', agentTargetKey, 'muse-spark-1.3-contributor']);
+    const testID = `model-picker-overlay-option:${sessionModelSelectionKey(resource.providerModels[0]!.selection)}`;
     await vi.waitFor(() => {
         const row = screen.findByTestId(testID);
         expect(row).not.toBeNull();
@@ -143,7 +165,7 @@ it('offers a Team provider model on the authored Machine and round-trips its exa
     expect(saved.modelSelection).toBeNull();
     expect(saved.sessionConfigOptionOverrides?.overrides.reasoning_effort?.value).toBe('minimal');
     expect(saved.teamCredentialBindings).toEqual([{ v: 1, slot: { kind: 'provider_model' }, resourceId: resource.id,
-        teamId: 'team-b', expectedResourceRevision: 1, deliveryMode: 'brokered', providerModelSelection: {
+        teamId: 'team-b', expectedResourceRevision: 1, deliveryMode, providerModelSelection: {
             agentTargetKey, modelId: 'muse-spark-1.3-contributor', application: resource.providerModels[0]!.application,
             executionMachineId: 'machine-a',
         } }]);
@@ -153,6 +175,86 @@ it('offers a Team provider model on the authored Machine and round-trips its exa
     if (!React.isValidElement(reopenedDetail)) throw new Error('missing_reopened_picker_detail');
     const reopened = await renderScreen(reopenedDetail);
     await vi.waitFor(() => expect(reopened.findByTestId(testID.replace('option:', 'option-selected-indicator:'))).not.toBeNull());
+});
+
+it.each(['team', 'default'] as const)('sends and retries the %s model chosen for Bulk Compose', async choice => {
+    const { resource, serverId, entry, values } = await restoreTeamModelContext();
+    const teamModel = resource.providerModels[0]!.selection;
+    const agentTarget = values.agentTarget!;
+    const agentId = 'happier.agent.codex/codex';
+    const addresses = ['first', 'second'].map(sessionId => ({ serverId, sessionId }));
+    const machineId = 'machine-a';
+    const targets = addresses.map(address => ({ address, agentId, agentTarget, machineId }));
+    const facts = { agentPickerContext: { machineId, serverId, directory: '/repo' },
+        agentTargets: [{ id: entry.backendTargetKey, label: 'Codex', target: agentTarget, agentId: 'codex', pickerEntry: entry }] };
+    const engineOptions = [{ id: entry.backendTargetKey, label: 'Codex' }];
+    const calls: unknown[] = [];
+    let retrying = false;
+    const executeConfirmed: NonNullable<Parameters<typeof useBulkSessionComposer>[0]['executeConfirmed']> = async (actionId, input) => {
+        calls.push({ actionId, input });
+        const recipients = (input as { sessionId: { addresses: typeof addresses } }).sessionId.addresses;
+        return { ok: true, result: { kind: 'fanout', results: recipients.map(target => ({
+            target,
+            result: actionId === SESSION_MODEL_SET_ACTION_ID_V1
+                ? !retrying && choice === 'team' && target.sessionId === 'second'
+                    ? { ok: false, errorCode: 'model_not_granted', error: 'model_not_granted' }
+                    : { ok: true, result: { status: 'intent_updated' } }
+                : !retrying && choice === 'default' && target.sessionId === 'second'
+                    ? { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }
+                    : { ok: true, result: { status: 'accepted', localId: target.sessionId } },
+        })) } };
+    };
+    const hook = await renderHook(() => {
+        const composer = useBulkSessionComposer({ targets, initialText: 'Hello', executeConfirmed });
+        const picker = useSessionAuthoringEnginePicker({ values: composer.selection, facts, engineOptions,
+            onChangeFields: fields => composer.setSelection({ ...composer.selection, ...fields }) });
+        return { composer, picker };
+    });
+    const openPicker = async () => {
+        const detail = hook.getCurrent().picker.options[0]?.renderDetailContent?.({ onRequestClose: () => {} });
+        if (!React.isValidElement(detail)) throw new Error('missing_picker_detail');
+        return renderScreen(detail);
+    };
+    const screen = await openPicker();
+    const teamRow = `model-picker-overlay-option:${sessionModelSelectionKey(teamModel)}`;
+    await vi.waitFor(() => expect(screen.findByTestId(teamRow)?.props.disabled).toBe(false));
+    await screen.pressByTestIdAsync(teamRow);
+    await screen.unmount();
+    if (choice === 'default') {
+        const selected = await openPicker();
+        await vi.waitFor(() => expect(selected.findByTestId('model-picker-native-source')).toBeTruthy());
+        await selected.pressByTestIdAsync('model-picker-native-source');
+        await selected.unmount();
+    }
+
+    const modelInput = choice === 'team' ? { teamCredentialModel: teamModel } : { modelId: 'default', providerConnectionId: null };
+    const sendInput = choice === 'team' ? {} : { modelOverride: null, providerConnectionId: null };
+    const sessionId = (recipients: typeof addresses) => ({ selector: 'sessions', addresses: recipients });
+    const message = (recipients: typeof addresses) => ({
+        actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+        input: { sessionId: sessionId(recipients), message: 'Hello', localId: expect.any(String), ...sendInput },
+    });
+    await act(async () => { await hook.getCurrent().composer.send(); });
+    const initialCalls = calls.splice(0);
+    const initialRows = hook.getCurrent().composer.rows;
+    retrying = true;
+    await act(async () => { await hook.getCurrent().composer.retryFailed(); });
+
+    expect(initialCalls).toEqual([
+        { actionId: SESSION_MODEL_SET_ACTION_ID_V1, input: { sessionId: sessionId(addresses), ...modelInput } },
+        message(choice === 'team' ? addresses.slice(0, 1) : addresses),
+    ]);
+    if (choice === 'team') {
+        const refused = initialRows.find(row => row.target.sessionId === addresses[1]?.sessionId);
+        expect(refused).toMatchObject({ target: addresses[1], state: 'failed',
+            code: 'model_not_granted', result: { ok: false, errorCode: 'model_not_granted' } });
+        expect(describeBulkRowReason(refused!)).toBe(t('session.pendingMessages.admissionRejected.modelNotGranted'));
+    }
+    expect(calls).toEqual([
+        { actionId: SESSION_MODEL_SET_ACTION_ID_V1, input: { sessionId: sessionId(addresses.slice(1)), ...modelInput } },
+        message(addresses.slice(1)),
+    ]);
+    expect(hook.getCurrent().composer.rows.map(row => row.state)).toEqual(['sent', 'sent']);
 });
 
 it.each([false, true])('lists a Team key the cloud provider sets in without offering it to a Workflow step (already saved: %s)', async alreadySaved => {
@@ -213,6 +315,39 @@ it('offers a Team model for a cloud preset with no computer awake, and ties the 
     expect(saved.teamCredentialBindings).toEqual([{ v: 1, slot: { kind: 'provider_model' }, resourceId: resource.id,
         teamId: 'team-b', expectedResourceRevision: 1, deliveryMode: 'brokered',
         providerModelSelection: { agentTargetKey, modelId: 'muse-spark-1.3-contributor' } }]);
+});
+
+it('keeps a Setup’s Team model when editing effort and replaces it on an explicit model choice', async () => {
+    const { resource, serverId, entry, values } = await restoreTeamModelContext();
+    const { kind: _kind, ...ref } = resource.providerModels[0]!.selection;
+    const teamModel = SessionModelSelectionSchema.parse({ v: 2, updatedAt: 1, ref: { source: 'team_resource', ...ref } });
+    let saved = applySetupAuthoringSelection(EMPTY_SESSION_SETUP, { ...values, modelSelection: teamModel }, 2);
+    const hook = await renderHook((authored: WorkflowStepExecutionSelection) => useSessionAuthoringEnginePicker({
+        values: authored,
+        onChangeFields: fields => { saved = applySetupAuthoringSelection(saved, fields, 3); },
+        facts: {
+            agentPickerContext: { machineId: 'machine-a', serverId, directory: '/repo' },
+            agentTargets: [{ id: entry.backendTargetKey, label: 'Codex', target: values.agentTarget!, agentId: 'codex', pickerEntry: entry }],
+        },
+    }), { initialProps: readSetupAuthoringSelection(saved) });
+    const open = async () => {
+        const detail = hook.getCurrent().options[0]?.renderDetailContent?.({ onRequestClose: () => {} });
+        if (!React.isValidElement(detail)) throw new Error('Missing engine details');
+        return renderScreen(detail);
+    };
+    const screen = await open();
+    const effort = 'model-picker-overlay-selected-option-control-option:reasoning_effort:max';
+    await vi.waitFor(() => expect(screen.findByTestId(effort)).not.toBeNull());
+    await screen.pressByTestIdAsync(effort);
+    expect(saved.configuration?.options.reasoning_effort?.value).toBe('max');
+    expect(saved.preferredModelSelection).toEqual(teamModel);
+
+    await screen.unmount();
+    await hook.rerender(readSetupAuthoringSelection(saved));
+    const reopened = await open();
+    await reopened.pressByTestIdAsync('model-picker-native-source');
+    const selection = saved.preferredModelSelection;
+    expect(selection?.v === 2 ? selection.ref.source : undefined).not.toBe('team_resource');
 });
 
 it.each(['native', 'team_resource'] as const)('keeps a %s model when reselected in a Workflow Run override', async source => {

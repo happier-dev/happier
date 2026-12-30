@@ -7,6 +7,8 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import {
     mutateQualifiedConnectedServiceCredential,
+    readQualifiedConnectedAccountCredentialCustodiesInTx,
+    readQualifiedConnectedAccountCredentialCustodyInTx,
     readQualifiedConnectedServiceCredentialsAccountEncryptionPostStateBatchInTx,
 } from './credentialRepository';
 import {
@@ -165,6 +167,10 @@ describe('Qualified connected account post-state batch cost contract (SQLite int
                 }),
             ),
         ).rejects.toThrow('Qualified Connected Account digest mismatch');
+        await expect(inReadSnapshot(tx => readQualifiedConnectedAccountCredentialCustodiesInTx(tx, [
+            { accountId: account.id, ref: { service: SERVICE, accountId: 'absent' } },
+            { accountId: account.id, ref: mismatchRef },
+        ]))).rejects.toThrow('Qualified Connected Account digest mismatch');
 
         const ambiguousRef = { service: SERVICE, accountId: 'corrupt-ambiguous' };
         for (let i = 0; i < 2; i += 1) {
@@ -190,5 +196,8 @@ describe('Qualified connected account post-state batch cost contract (SQLite int
                 }),
             ),
         ).rejects.toThrow('Ambiguous qualified Connected Account identity');
+        await expect(inReadSnapshot(tx => readQualifiedConnectedAccountCredentialCustodyInTx(tx, {
+            accountId: account.id, ref: ambiguousRef,
+        }))).rejects.toThrow('Ambiguous qualified Connected Account identity');
     });
 });

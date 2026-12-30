@@ -14,6 +14,17 @@ import { PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1 as CHILD } from './projectActionI
 import { bindPresentUserActionConfirmationV1 } from './executor/approvalReview.js';
 import type { z } from 'zod/mini';
 
+it('returns the revision a Project visibility change ran into', async () => {
+  const executor = createActionExecutor({
+    projectsVisibilitySet: async () => ({ ok: false, errorCode: 'project_visibility_conflict', currentRevision: 7 }),
+  } as Partial<ActionExecutorDeps> as ActionExecutorDeps);
+  expect(await executor.execute('projects.visibility.set', {
+    target: { serverId: 'home', projectKey: 'project' }, expectedRevision: 3, hidden: true,
+  }, { surface: 'ui', authority: 'present_user', serverId: 'home' })).toMatchObject({
+    ok: false, errorCode: 'project_visibility_conflict', details: { currentRevision: 7 },
+  });
+});
+
 describe('setup decision protected Artifact children', () => {
   const root: ProjectSetupSetInputV1 = { projectRef: { serverId: 'home', projectKey: 'project' },
     workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'checkout', rootPath: '/repo' },
@@ -28,7 +39,8 @@ describe('setup decision protected Artifact children', () => {
       .toContainEqual({ action: 'artifact.create', role: 'artifact.create',
         scopeInput: { header: { kind: 'project_setup.v1' } } });
   });
-  it.each(['cli', 'ui'] as const)('creates and reopens accepted detail under one reviewed %s setup decision', async surface => {
+  it.each(['cli', 'ui', 'mcp'] as const)('creates and reopens accepted detail under one reviewed %s setup decision', async surface => {
+    let invalidRepository = false;
     let organization = ProjectAccountOrganizationV1Schema.parse({});
     let revision = -1;
     let ownerRead = true;
@@ -77,7 +89,9 @@ describe('setup decision protected Artifact children', () => {
       isApprovalExecutionOriginCurrent: async () => true,
       readActionsSettings: context => context.actionsSettings ?? normalizeActionsSettingsV1({ v: 1 }),
       projectDefinitionAction: async () => ProjectDefinitionInspectOutputSchema.parse({
-        definition: { basis: { kind: 'absent' }, document: null },
+        definition: invalidRepository
+          ? { basis: { kind: 'present', hash: 'a'.repeat(64) }, document: { status: 'invalid', diagnostics: [] } }
+          : { basis: { kind: 'absent' }, document: null },
         detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [],
       }),
       projectsSetupSet: ({ input, context, executeCanonicalAction }) => setProjectSetupV1({
@@ -98,7 +112,7 @@ describe('setup decision protected Artifact children', () => {
       } }) };
     const controlId = '33333333-3333-4333-8333-333333333333';
     expect(await executor.execute('artifact.create', { artifactId: controlId, header: { title: 'Control' }, body: 'ordinary' },
-      { ...context, presentUserConfirmation: { actionId: 'artifact.create' } }))
+      { ...context, surface: 'ui', presentUserConfirmation: { actionId: 'artifact.create' } }))
       .toMatchObject({ ok: true, result: { artifactId: controlId } });
     expect(documents.get(controlId)?.body).toBe('ordinary');
     const executeSetup = async (input: ProjectSetupSetInputV1): Promise<ActionExecuteResult> => {
@@ -118,10 +132,15 @@ describe('setup decision protected Artifact children', () => {
     const first = await executeSetup(root);
     expect(first, JSON.stringify({ first, deferredApprovals })).toMatchObject({ ok: true,
       result: { ok: true, revision: 0, row: { setupContent: { artifactId: ids[0] } } } });
-    expect(await executeSetup({ ...root, expectedRevision: 0,
-      intent: { kind: 'personal', setupOverrides: { version: 1, workspace: { setup: [{ kind: 'command', command: 'echo changed' }] } } } }))
-      .toMatchObject({ ok: true, result: { ok: true, revision: 1, row: { setupContent: { artifactId: ids[1] } } } });
-    expect(deferredApprovals).toEqual(surface === 'cli' ? ['projects.setup.set', 'projects.setup.set'] : []);
+    invalidRepository = true;
+    const saved = await executeSetup({ ...root, expectedRevision: 0,
+      intent: { kind: 'personal', setupOverrides: { version: 1, workspace: { setup: [{ kind: 'command', command: 'echo changed' }] } } } });
+    if (!saved.ok) throw new Error(JSON.stringify(saved));
+    expect(getActionSpec('projects.setup.set').outputSchema!.parse(saved.result)).toMatchObject({
+      ok: true, revision: 1, row: { setupContent: { artifactId: ids[1] } },
+      effectiveDefinition: null, compositionUnavailable: { code: 'invalid_manifest' },
+    });
+    expect(deferredApprovals).toEqual(surface === 'ui' ? [] : ['projects.setup.set', 'projects.setup.set']);
     expect(acceptedIds).toEqual(ids);
     expect(documents.size).toBe(3);
     const changedBody = documents.get(ids[1])?.body;
@@ -130,7 +149,7 @@ describe('setup decision protected Artifact children', () => {
     const acceptedInput = { header: { kind: 'project_setup.v1' },
       body: JSON.stringify({ kind: 'project_setup.v1', setupOverrides: { version: 1 } }) };
     // A caller-supplied decoded root cannot manufacture host-child authority.
-    expect(await executor.execute('artifact.create', acceptedInput, { ...context, presentUserConfirmation: { actionId: 'artifact.create' }, projectSetupSetRootInput: root }))
+    expect(await executor.execute('artifact.create', acceptedInput, { ...context, surface: 'ui', presentUserConfirmation: { actionId: 'artifact.create' }, projectSetupSetRootInput: root }))
       .toMatchObject({ ok: false, errorCode: 'artifact_kind_internal' });
     expect(await executor.execute('artifact.get', { artifactId: ids[0] }, context))
       .toMatchObject({ ok: true, result: { artifact: { artifactId: ids[0], access: 'owner' } } });

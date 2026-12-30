@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CliUpdateFactsSchema } from '@happier-dev/protocol';
+import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
 import { readCliUpdateFacts } from './cliUpdateFacts';
 
@@ -134,22 +135,28 @@ describe('readCliUpdateFacts (K5)', () => {
     expect(read(previous, previousBinary).restartRequiredVersion).toBeUndefined();
   });
 
-  it('names the package manager\'s command for an npm install and never offers a remote update', () => {
-    const packageRoot = join(homeDir, 'global', 'node_modules', '@happier-dev', 'cli');
+  it.each<[PublicReleaseRingId, string, string]>([
+    ['alpha', '0.3.12-alpha.1', 'alpha'],
+    ['publicdev', '0.3.12-dev.1', 'dev'],
+    ['preview', '0.3.12-preview.1', 'next'],
+    ['stable', '0.3.12', 'latest'],
+  ])('names the npm command for the %s ring and never offers a remote update', (publicReleaseRing, currentVersion, tag) => {
+    const prefix = join(homeDir, 'global');
+    const packageRoot = join(prefix, ...(process.platform === 'win32' ? [] : ['lib']), 'node_modules', '@happier-dev', 'cli');
     mkdirSync(join(packageRoot, 'bin'), { recursive: true });
     writeFileSync(join(packageRoot, 'package.json'), JSON.stringify({ name: '@happier-dev/cli' }));
     writeFileSync(join(packageRoot, 'bin', 'happier.mjs'), '');
 
     expect(readCliUpdateFacts({
       homeDir,
-      publicReleaseRing: 'stable',
-      currentVersion: '0.3.12',
+      publicReleaseRing,
+      currentVersion,
       execPath: '/usr/bin/node',
       invokedPath: join(packageRoot, 'bin', 'happier.mjs'),
       npmPackageName: '@happier-dev/cli',
     })).toMatchObject({
       installSource: 'npm',
-      updateCommand: 'npm install -g @happier-dev/cli@latest',
+      updateCommand: expect.stringMatching(new RegExp(`^npm install -g (?:--prefix .+ )?@happier-dev/cli@${tag}$`, 'u')),
       canUpdateRemotely: false,
       lastUpdate: null,
       latestVersion: null,
@@ -177,7 +184,7 @@ describe('readCliUpdateFacts (K5)', () => {
     });
     expect(read(join(packageRoot, 'bin', 'happier.mjs'))).toMatchObject({
       installSource: 'npm',
-      updateCommand: 'npm install -g @happier-dev/cli@latest',
+      updateCommand: expect.stringMatching(/^npm install -g (?:--prefix .+ )?@happier-dev\/cli@latest$/u),
     });
     expect(read(checkout)).toMatchObject({ installSource: 'other', updateCommand: null });
   });

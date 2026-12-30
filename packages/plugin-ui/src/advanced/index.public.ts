@@ -18,6 +18,8 @@ export { useListSelectionBarPresence } from '../components/ListMultiSelection.js
 export { useHappierFocusableRef } from '../presentation/interaction/focusRef.js';
 /** Host overlays carry the originating surface values to their native render root. */
 export { usePluginUiSurfaceBridge } from '../components/surfaceBridge.js';
+/** The host place that takes bridged content (the details pane) says whether that place is on screen. */
+export { HappierUiAnimationActivityProviderInternal as PluginUiPresentationActivityProvider } from '../environment/context.js';
 export { resolveHappierRowTitleMetaPlacement } from '../presentation/layout/pageMetrics.js';
 export {
   PluginUiHostPresentationScope,
@@ -37,7 +39,7 @@ export type {
   PluginUiWaitingMachine,
   PluginUiWidgetAreaPresentation,
 } from '../presentationHost/context.js';
-export { useHomeChannelApps, useMachineRoleOff, useProjectFolderAudienceGroupNames, useWaitingMachine } from '../presentationHost/context.js';
+export { useChannelWakeRenderer, useHomeChannelApps, useMachineRoleOff, usePluginSettingsLink, useProjectFolderAudienceGroupNames, useWaitingMachine } from '../presentationHost/context.js';
 /** The same claim owner backs author-side suppression and host-side Session arrangements. */
 export {
   createSessionPartClaims,
@@ -105,3 +107,6 @@ export {
 /** Host-owned rows that share a physical page with authored Collections. */
 export { PageCollectionVirtualizer, type PageCollectionGeometry } from '../presentation/collection/pageCollectionVirtualizer.js';
 export type { CollectionVirtualizerRequest } from '../presentation/collection/collectionVirtualizer.js';
+
+export { useOptionalArtifactCoverPresenter } from '../presentationHost/context.js';
+export type { ArtifactCoverAddress, ArtifactCoverFrame, ArtifactCoverPresenter, ArtifactCoverRequest } from '../presentationHost/artifactCoverPresentation.js';

@@ -22,9 +22,10 @@ export function CodeReferencesPanel(props: Readonly<{
   controller: CodeIntelligenceController;
   position: CodeIntelligencePosition | null;
   supportsCalls: boolean;
-  references: CodeReferencesListProps;
+  references: CodeReferencesListProps & Readonly<{ failureReason?: string }>;
 }>): React.ReactElement {
   const [tab, setTab] = React.useState<'references' | 'calls'>('references');
+  const { position } = props;
   return (
     <View>
       {props.supportsCalls && props.position ? (
@@ -43,7 +44,28 @@ export function CodeReferencesPanel(props: Readonly<{
       ) : null}
       {tab === 'calls' && props.supportsCalls && props.position ? (
         <CodeCallsList controller={props.controller} position={props.position} onOpen={props.references.onOpen} />
+      ) : props.references.failureReason ? (
+        <CodeNavigationFailure
+          testIDPrefix="code-references"
+          title={t('common.requestFailed')}
+          onRetry={position ? () => { void props.controller.references(position); } : undefined}
+        />
       ) : <CodeReferencesList {...props.references} />}
+    </View>
+  );
+}
+
+function CodeNavigationFailure(props: Readonly<{ testIDPrefix: string; title: string; onRetry?: () => void }>): React.ReactElement {
+  return (
+    <View style={styles.controls}>
+      <SurfaceStateCard
+        testID={`${props.testIDPrefix}-failed`}
+        size="line"
+        kind="error"
+        title={props.title}
+        accessibilitySemantics="alert"
+        action={props.onRetry ? { label: t('common.retry'), onPress: props.onRetry, testID: `${props.testIDPrefix}-retry` } : undefined}
+      />
     </View>
   );
 }
@@ -125,17 +147,11 @@ function CodeCallsList(props: Readonly<{
         ) : null}
       </View>
       {failed ? (
-        // The one shared inline notice (OWNER-UI-1115B A2): the failed lookup with Retry inline, on the list's edge.
-        <View style={styles.controls}>
-          <SurfaceStateCard
-            testID="code-calls-failed"
-            size="line"
-            kind="error"
-            title={t('files.pane.intelligence.noInfo')}
-            accessibilitySemantics="alert"
-            action={{ label: t('common.retry'), onPress: () => setRetry(value => value + 1), testID: 'code-calls-retry' }}
-          />
-        </View>
+        <CodeNavigationFailure
+          testIDPrefix="code-calls"
+          title={t('files.pane.intelligence.noInfo')}
+          onRetry={() => setRetry(value => value + 1)}
+        />
       ) : (
         <CodeReferencesList
           rows={rows}

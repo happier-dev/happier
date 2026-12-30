@@ -20,9 +20,16 @@ export function materializeConfiguredAcpEnvironment(params: Readonly<{
   processEnv?: NodeJS.ProcessEnv;
   savedSecretResources?: readonly SavedSecretCatalogResourceInputV1[];
   savedSecretMaterializer: SavedSecretMaterializerV1;
-}>): Record<string, string> {
+}>): { env: Record<string, string>; secretValues: readonly string[] } {
   const processEnv = params.processEnv ?? sessionProcessEnvironment();
-  const savedSecretMaterializer = params.savedSecretMaterializer;
+  const secretValues = new Set<string>();
+  const savedSecretMaterializer = {
+    resolve(secretId: string) {
+      const resolved = params.savedSecretMaterializer.resolve(secretId);
+      if (resolved.status === 'ready') secretValues.add(resolved.value);
+      return resolved;
+    },
+  };
 
   const env: Record<string, string> = {};
   for (const [envKey, valueRef] of Object.entries(params.backend.env)) {
@@ -55,5 +62,5 @@ export function materializeConfiguredAcpEnvironment(params: Readonly<{
     }
     env[envKey] = resolved.value;
   }
-  return env;
+  return { env, secretValues: [...secretValues] };
 }

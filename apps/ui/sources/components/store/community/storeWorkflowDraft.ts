@@ -1,8 +1,10 @@
-import { buildStoreWorkflowCopyMetadataV1, materializeRegistryWorkflowV1, type RegistryItemPointerV1, type RegistryItemV1 } from '@happier-dev/protocol/registries';
-import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows';
+import { buildStoreWorkflowCopyMetadataV1, materializeRegistryWorkflowV1, readRegistryWorkflowSetupV1, type RegistryItemPointerV1, type RegistryItemV1 } from '@happier-dev/protocol/registries';
 
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
+import type { StorePublishDestination } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
+import { recordStoreUse } from './adoptStoreItem';
 
 export const STORE_WORKFLOW_SETUP_MESSAGE = {
   ready: 'capabilities.store.community.listing.useWorkflowCaution',
@@ -12,19 +14,37 @@ export const STORE_WORKFLOW_SETUP_MESSAGE = {
 
 /** Whether the frozen Workflow can be added as-is or finished in one recipient draft. */
 export function readStoreWorkflowSetup(payload: RegistryItemV1['payload']): keyof typeof STORE_WORKFLOW_SETUP_MESSAGE {
-  if (payload.kind !== 'workflow' || !('format' in payload)) return 'ready';
-  if (validateWorkflowDefinition(payload.definition).valid
-      && !(payload.members ?? []).some(member => !validateWorkflowDefinition(member.definition).valid)) return 'ready';
-  return payload.members?.length || payload.prompts?.length ? 'unavailable' : 'draft';
+  return payload.kind === 'workflow' && 'format' in payload ? readRegistryWorkflowSetupV1(payload) : 'ready';
 }
 
 /** Open the unsaved copy after the setup decision selects a recipient draft. */
-export function openStoreWorkflowDraft(item: RegistryItemV1, source: RegistryItemPointerV1, recipient: ServerAccountScopeLifetime) {
+export async function openStoreWorkflowDraft(item: RegistryItemV1, source: RegistryItemPointerV1, recipient: ServerAccountScopeLifetime,
+  destination?: StorePublishDestination) {
   const { payload } = item;
   if (payload.kind !== 'workflow' || !('format' in payload)) return null;
-  const copy = materializeRegistryWorkflowV1(payload, new Map());
+  const members = payload.members ?? [];
+  const prompts = payload.prompts ?? [];
+  const memberIds = new Map<string, string>();
+  const promptIds = new Map<string, string>();
+  let draftId: string | undefined;
+  if (members.length || prompts.length) {
+    const { scope } = recipient;
+    const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+    const allocate = (items: readonly { key: string }[], ids: Map<string, string>) =>
+      Promise.all(items.map(async ({ key }) => { ids.set(key, await account.allocateLibraryArtifactId()); }));
+    try {
+      [draftId] = await Promise.all([account.allocateLibraryArtifactId(), allocate(members, memberIds), allocate(prompts, promptIds)]);
+    } finally {
+      account.dispose();
+    }
+  }
+  const copy = materializeRegistryWorkflowV1(payload, memberIds, promptIds);
   if (!copy) return null;
+  const storeBundle = memberIds.size || promptIds.size
+    ? { source, memberIds: Object.fromEntries(memberIds), promptIds: Object.fromEntries(promptIds) }
+    : undefined;
   const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({ name: item.summary.title, definition: copy.definition,
-    storeCopy: buildStoreWorkflowCopyMetadataV1({ source, definition: copy.definition, automations: copy.automations }) }, recipient);
+    storeCopy: buildStoreWorkflowCopyMetadataV1({ source, definition: copy.definition, automations: copy.automations }),
+    ...(storeBundle ? { draftId, storeBundle } : destination ? { onStoreCopySaved: () => { recordStoreUse(destination, source); } } : {}) }, recipient);
   return { pathname: '/workflows/new' as const, params: { definitionDraftSeedId, serverId: recipient.scope.serverId } };
 }

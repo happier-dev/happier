@@ -1,6 +1,6 @@
-import { definePlugin, HealthCheckSubjectV1ProtocolSchema, HealthCheckResultV1ProtocolSchema,
+import { definePlugin, HealthCheckResultV1ProtocolSchema, PluginError, SavedHealthCheckSelectorV1ProtocolSchema,
     type HealthCheckSubjectV1, type HealthCheckResultV1 } from '@happier-dev/plugin-sdk';
-import { defineProtocolObject, defineProtocolString, type ProtocolComposableSchema } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import type { PluginActionDeclaration, PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 
@@ -12,8 +12,6 @@ export async function readEndpointMetadata(http: HttpService, url: string, signa
 }
 
 const config = defineProtocolObject({ expected: defineProtocolString() }, { policy: 'closed' });
-const input: ProtocolComposableSchema<{ subject: HealthCheckSubjectV1; config: { expected: string } }> =
-    defineProtocolObject({ subject: HealthCheckSubjectV1ProtocolSchema, config }, { policy: 'closed' });
 
 /** Unreleased source example. The adapter supplies a finite observation after
  * host subject/network admission; it owns no scheduling, cursor or registry. */
@@ -25,10 +23,14 @@ export function createExternalHealthKind(observe: (
     const observeHealth: PluginActionDefinition<Extract<PluginActionDeclaration, { execution?: { target: 'daemon' } }>> = {
         title: 'Observe external health', scopes: ['machine', 'global'], surfaces: ['plugin'],
         dangerLevel: 'safe', readOnly: true, execution: { target: 'daemon' },
-        inputSchema: input, resultSchema: HealthCheckResultV1ProtocolSchema,
+        inputSchema: SavedHealthCheckSelectorV1ProtocolSchema, resultSchema: HealthCheckResultV1ProtocolSchema,
         run: async (value, context) => {
-            const request = input.parse(value);
-            return HealthCheckResultV1ProtocolSchema.parse(await observe(request.subject, request.config.expected, context.signal));
+            const selector = SavedHealthCheckSelectorV1ProtocolSchema.parse(value);
+            const source = await context.services.healthChecks.readSource({ sourceInstanceId: selector.sourceInstanceId }, { signal: context.signal });
+            const check = source.checks.find(item => item.checkId === selector.checkId);
+            if (!check) throw new PluginError({ code: 'health_check_kind_unavailable' });
+            const { expected } = config.parse(check.config);
+            return HealthCheckResultV1ProtocolSchema.parse(await observe(source.subject, expected, context.signal));
         },
     };
     return definePlugin({

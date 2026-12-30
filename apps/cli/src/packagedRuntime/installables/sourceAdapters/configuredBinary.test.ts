@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { InstallableDependencyDescriptorSchema } from '@happier-dev/protocol/installables/descriptor';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+
+import { resolveCodexDaemonSpawnPrerequisites } from '../../../../../../packages/plugins/codex/src/agent/lifecycle/spawnHooks';
+import { resolveAcpTransportLaunch } from '@/agent/acp/runtime/launch/acpTransportLaunch';
 
 const roots: string[] = [];
 const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
@@ -47,9 +49,64 @@ function fixtureDescriptor(legacyExecutables?: readonly Readonly<{
 }
 
 describe('configured binary through the release source adapter', () => {
+  it.each(['win32', 'linux', 'darwin'])('uses a PATH install of Codex ACP for preflight and launch on %s', async platform => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-configured-codex-path-'));
+    roots.push(root);
+    const bin = join(root, 'system');
+    const name = platform === 'win32' ? 'codex-acp.exe' : 'codex-acp';
+    const system = join(bin, name);
+    const managed = join(root, 'tools', 'codex-acp', 'current', 'bin', name);
+    const override = join(root, 'override', name);
+    await executable(system);
+    await executable(managed);
+    await executable(override);
+    Object.defineProperty(process, 'platform', { ...platformDescriptor, value: platform });
+    const { CODEX_ACP_INSTALLABLE_DESCRIPTOR } = await import('@happier-dev/plugins-codex/agent/installables/codexAcp');
+    const { getGitHubReleaseBinaryRuntimeInstallableAdapter } = await import('./githubReleaseBinary');
+    const adapter = await getGitHubReleaseBinaryRuntimeInstallableAdapter(CODEX_ACP_INSTALLABLE_DESCRIPTOR);
+    const resolveLaunchCommand = adapter?.resolveLaunchCommand;
+    if (!adapter || !resolveLaunchCommand) throw new Error('Configured binary launch adapter is missing');
+    const pathKey = platform === 'win32' ? 'Path' : 'PATH';
+    const selected = { HAPPIER_HOME_DIR: root, [pathKey]: bin };
+    const missing = { HAPPIER_HOME_DIR: root, [pathKey]: join(root, 'missing') };
+    await expect(resolveLaunchCommand({ env: selected, sourcePreference: 'managed-first' })).resolves.toMatchObject({
+      ok: true, command: managed, source: 'managed',
+    });
+    await expect(resolveLaunchCommand({ env: selected, sourcePreference: 'system-first' })).resolves.toMatchObject({
+      ok: true, command: system, source: 'system',
+    });
+    await rm(managed);
+    await expect(adapter.detectLaunchResolution({ env: missing })).resolves.toMatchObject({
+      availability: { ok: false }, canAutoInstall: true,
+    });
+    await expect(resolveLaunchCommand({ env: { ...missing, HAPPIER_CODEX_ACP_BIN: override } })).resolves.toMatchObject({
+      ok: true, command: override, source: 'user_config',
+    });
+    await expect(adapter.detectLaunchResolution({ env: selected })).resolves.toMatchObject({
+      availability: { ok: true }, canAutoInstall: false,
+    });
+    await expect(resolveCodexDaemonSpawnPrerequisites({
+      agentId: 'codex', runtimeSelection: { agentRuntimeSelection: { codexBackendMode: 'acp' } },
+    }, {
+      tools: { resolveManagedInstallable: ({ sourcePreference }) => resolveLaunchCommand({ env: selected, sourcePreference }) },
+    })).resolves.toEqual({ decision: 'allow' });
+    await expect(resolveAcpTransportLaunch({
+      transport: { kind: 'stdio', executable: { kind: 'managedDependency', id: 'codex-acp' } },
+      pluginId: 'happier.agent.codex', purpose: 'Open Codex ACP', cwd: root,
+      signal: new AbortController().signal,
+      systemTools: { async resolve() { throw new Error('Unexpected system tool request'); } },
+      managedDependencies: { async resolve() {
+        const launch = await resolveLaunchCommand({ env: selected, sourcePreference: 'system-first' });
+        if (!launch.ok) throw new Error(launch.errorMessage);
+        return { ...launch, release() {} };
+      } },
+    })).resolves.toMatchObject({ kind: 'stdio', command: system });
+  });
+
   it('resolves relative overrides in each hosted Session directory', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-session-configured-binary-'));
     roots.push(root);
+    const { runAddedHostedSession } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
     const { getGitHubReleaseBinaryRuntimeInstallableAdapter } = await import('./githubReleaseBinary');
     const adapter = await getGitHubReleaseBinaryRuntimeInstallableAdapter(fixtureDescriptor());
     await Promise.all(['first', 'second'].map(async (name) => {
@@ -90,7 +147,7 @@ describe('configured binary through the release source adapter', () => {
       installed: true, binPath: managed, installedVersion: '1.2.3', lastInstallLogPath: 'fixture-install.log',
     });
     await expect(adapter?.resolveLaunchCommand?.({ env })).resolves.toEqual({
-      ok: true, command: 'fixture-runtime', args: ['--config', 'a=1', '--config', 'b=2'], source: 'system',
+      ok: true, command: system, args: ['--config', 'a=1', '--config', 'b=2'], source: 'system',
     });
     await expect(adapter?.resolveLaunchCommand?.({ env, sourcePreference: 'managed-first' })).resolves.toMatchObject({
       ok: true, command: managed, source: 'managed',

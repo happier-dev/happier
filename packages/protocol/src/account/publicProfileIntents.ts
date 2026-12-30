@@ -34,12 +34,16 @@ export const PublicProfilePublishIntentV1Schema = lazyZodSchema(() => z.strictOb
 }));
 export type PublicProfilePublishIntentV1 = z.infer<typeof PublicProfilePublishIntentV1Schema>;
 export const PublicProfileUpdateIntentV1Schema = lazyZodSchema(() => z.strictObject({
-  policy: z.optional(PublicProfilePolicyV1Schema),
+  policy: PublicProfileUpdateBodyV1Schema.shape.policy,
   metadataSelection: z.optional(PublicProfileMetadataSelectionV1Schema),
+  restoreMetadataSelection: z.optional(PublicProfileMetadataSelectionV1Schema),
   query: z.optional(UsageQuerySchema),
   layout: z.optional(PublicProfileLayoutSelectionV1Schema),
   appearance: PublicProfileUpdateBodyV1Schema.shape.appearance,
-}).check(z.refine(value => Object.values(value).some(member => member !== undefined))));
+}).check(
+  z.refine(value => Object.values(value).some(member => member !== undefined)),
+  z.refine(value => !value.metadataSelection || !value.restoreMetadataSelection),
+));
 export type PublicProfileUpdateIntentV1 = z.infer<typeof PublicProfileUpdateIntentV1Schema>;
 
 export const PublicProfileSnapshotUnavailableReasonV1Schema = z.enum([

@@ -4,8 +4,10 @@ import { StyleSheet } from 'react-native-unistyles';
 import { resolveAgentInputPanelLayoutStyle } from '@/components/sessions/agentInput/components/agentInputChromeStyles';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Typography } from '@/constants/Typography';
+import { shadowLevelStyle } from '@/shadowElevation';
+import { parseThemeColor } from '@/theme/parseThemeColor';
 import { MULTI_TEXT_INPUT_BASE_FONT_SIZE, MULTI_TEXT_INPUT_BASE_LINE_HEIGHT } from '@/components/ui/forms/multiTextInputTypography';
-import { HAPPIER_FILTER_CHIP_METRICS, HAPPIER_PAGE_METRICS, HAPPIER_SEGMENTED_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_FILTER_CHIP_METRICS, HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 /**
  * The document draws at its lab rhythm under every pointer; text-labelled authoring controls are
@@ -59,12 +61,6 @@ export const WORKFLOW_ORDINAL_GAP_PX = HAPPIER_PAGE_METRICS.pageHeaderMarkSlotPx
  */
 export const WORKFLOW_PAGE_MARK_EDGE_PX = HAPPIER_PAGE_METRICS.pageTextInsetPx
     + HAPPIER_PAGE_METRICS.pageHeaderMarkSlotPx / 2 - ORDINAL_SIZE / 2;
-
-/**
- * The editor's view tabs (lab rounds 1116b and 1116c): the first tab's glyph on the title's edge, its plain press
- * frame hanging into the gutter as a chip's does, so the title, the tabs and the cards read down one edge.
- */
-export const WORKFLOW_PAGE_TABS_EDGE_PX = WORKFLOW_PAGE_TITLE_EDGE_PX - HAPPIER_SEGMENTED_METRICS.plain.paddingHorizontalPx;
 
 /** The document's gutter: from a list's edge to its name column (the ordinal and the gap after it). */
 export const WORKFLOW_DOCUMENT_GUTTER_PX = ORDINAL_SIZE + WORKFLOW_ORDINAL_GAP_PX;
@@ -636,14 +632,20 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
      * always shown while authoring, centred on the point the map gives it.
      */
     connectionAdd: {
-        width: theme.space.s20,
-        height: theme.space.s20,
-        borderRadius: theme.space.s20,
+        width: theme.space.s24,
+        height: theme.space.s24,
+        borderRadius: theme.space.s24,
         alignItems: 'center',
         justifyContent: 'center',
         borderWidth: 1,
-        borderColor: theme.colors.border.default,
+        // Stands on the line it belongs to, so its edge is as strong as the line (lab `.wc-plus`).
+        borderColor: parseThemeColor(theme.colors.text.primary)?.alpha(0.2).rgb().string() ?? theme.colors.border.strong,
         backgroundColor: theme.colors.surface.base,
+        ...shadowLevelStyle(theme.colors.shadowLevels[1]),
+    },
+    /** The same inside a failure path: its rose, as its lines (lab `.wc-plus.err`). */
+    connectionAddFailure: {
+        borderColor: parseThemeColor(theme.colors.state.danger.foreground)?.alpha(0.35).rgb().string() ?? theme.colors.state.danger.border,
     },
     /** A connection that takes the block being moved: the same disc, in the ink of a choice. */
     connectionTarget: {
@@ -658,26 +660,32 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
         paddingVertical: theme.space.s6,
         borderRadius: theme.borderRadius.md,
     },
+    /** The retry count on a step: outlined, so it reads as a setting and never as a state (lab `.wc-rt`). */
+    retryPill: { borderWidth: 1, borderColor: theme.colors.border.divider, backgroundColor: 'transparent' },
     placeAddLabel: {
         ...Typography.variant('meta', 'semiBold'),
         color: theme.colors.text.secondary,
     },
-    /** A phone's Add between two steps: the same disc, on the spine in the middle of the gap. */
+    /** A phone's Add between two steps: the same disc (`connectionAdd`), on the spine in the middle of the gap. */
     spineAdd: {
         position: 'absolute',
-        left: ORDINAL_SIZE / 2 - theme.space.s20 / 2,
+        left: ORDINAL_SIZE / 2 - theme.space.s24 / 2,
         zIndex: 1,
     },
     /** A phone's Add at a lane's end: on the lane's line, a step clear of the card above it. */
     laneEndAdd: {
         top: theme.space.s4,
-        height: theme.space.s20,
-        marginLeft: ORDINAL_SIZE / 2 - theme.space.s20 / 2,
+        height: theme.space.s24,
+        marginLeft: ORDINAL_SIZE / 2 - theme.space.s24 / 2,
         alignItems: 'flex-start',
         zIndex: 1,
     },
     addLabel: {
         ...Typography.variant('label', 'semiBold'),
+        color: theme.colors.text.primary,
+    },
+    paletteName: {
+        ...Typography.variant('body', 'semiBold'),
         color: theme.colors.text.primary,
     },
     /**
@@ -1152,6 +1160,7 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
     numberValue: {
         flexGrow: 0,
         flexBasis: 'auto',
+        width: 88,
     },
 }));
 

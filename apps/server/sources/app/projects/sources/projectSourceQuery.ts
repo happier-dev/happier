@@ -8,6 +8,7 @@ import { resourceGrantMembershipSqlPredicate } from '@/app/teams/resourceGrantAc
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { sqlTextSetSubquery } from '@/storage/storageSql';
+import { SQLITE_UNICODE_LOWER_FUNCTION } from '@/storage/sqliteDriverAdapter';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { resolveProjectSourceAdmissionInTx } from './projectSourceService';
@@ -83,6 +84,19 @@ export async function readProjectSourceSetupIdsInTx(tx: Tx, artifactIds: readonl
         CROSS JOIN ${entries} WHERE ${purpose} = 'setup'
         AND ${artifact} IN (${sqlTextSetSubquery(provider, artifactIds, 'utf8mb4_unicode_ci')})`;
     return rows.map(({ id }) => id);
+}
+
+/** Every Source that carries one of these setups or telemetry collector pins itself. */
+export async function readProjectSourceDirectContentIdsInTx(tx: Tx, artifactIds: readonly string[]): Promise<string[]> {
+    if (artifactIds.length === 0) return [];
+    const provider = dialect();
+    const sql = prismaRuntime.sql;
+    const pins = provider === 'postgres' ? sql`${column('attachments')}->'telemetryCollectorGrant'->>'contentArtifactId'`
+        : provider === 'mysql' ? sql`JSON_UNQUOTE(JSON_EXTRACT(${column('attachments')}, '$.telemetryCollectorGrant.contentArtifactId')) COLLATE utf8mb4_unicode_ci`
+        : sql`json_extract(${column('attachments')}, '$.telemetryCollectorGrant.contentArtifactId')`;
+    const rows = await tx.$queryRaw<Array<{ id: string }>>`SELECT s.id FROM ${sourceTable()} s
+        WHERE ${pins} IN (${sqlTextSetSubquery(provider, artifactIds, 'utf8mb4_unicode_ci')})`;
+    return [...new Set([...await readProjectSourceSetupIdsInTx(tx, artifactIds), ...rows.map(({ id }) => id)])];
 }
 
 async function resolveSourceVisibilityInTx(tx: Tx, input: Readonly<{
@@ -273,19 +287,38 @@ async function readScopedTeamProjectSourceMatchesInTx(tx: Tx, input: ScopedTeamP
     return counts;
 }
 
+function projectSourceRepositoryNameSql(): Prisma.Sql {
+    const provider = dialect();
+    if (provider === 'postgres') return prismaRuntime.sql`${column('repository')} #>> '{repository,nameWithOwner}'`;
+    const name = prismaRuntime.sql`json_extract(${column('repository')}, '$.repository.nameWithOwner')`;
+    return provider === 'mysql' ? prismaRuntime.sql`JSON_UNQUOTE(${name})` : name;
+}
+
+export function readProjectSourceRepositorySetterCandidatesInTx(tx: Tx, normalizedName: string):
+    Promise<Array<{ id: string; repositorySetByAccountId: string }>> {
+    const name = projectSourceRepositoryNameSql();
+    const provider = dialect();
+    const trimmed = provider === 'sqlite' ? prismaRuntime.sql`trim(trim(${name}), '/')`
+        : prismaRuntime.sql`trim(BOTH '/' FROM trim(${name}))`;
+    return tx.$queryRaw`SELECT ${column('id')}, ${column('repositorySetByAccountId')}
+        FROM ${sourceTable()} s
+        WHERE ${column('deletedAt')} IS NULL AND ${column('repositorySetByAccountId')} IS NOT NULL
+            AND lower(${trimmed}) = ${normalizedName}`;
+}
+
 export function projectSourceListFiltersSql(input: ProjectSourcesListInputV1): Prisma.Sql {
     const filters: Prisma.Sql[] = [];
     if (input.cursor) filters.push(prismaRuntime.sql`${column('id')} > ${input.cursor}`);
     if (input.audience) filters.push(contains('audience', input.audience));
-    const query = input.query?.trim().toLocaleLowerCase();
+    const query = input.query?.trim();
     if (query) {
         const provider = dialect();
-        const repositoryName = provider === 'postgres' ? prismaRuntime.sql`${column('repository')} #>> '{repository,nameWithOwner}'`
-            : prismaRuntime.sql`json_extract(${column('repository')}, '$.repository.nameWithOwner')`;
-        const text = provider === 'mysql' ? prismaRuntime.sql`JSON_UNQUOTE(${repositoryName})` : repositoryName;
-        const needle = `%${query.replace(/[!%_]/g, value => `!${value}`)}%`;
+        const text = projectSourceRepositoryNameSql();
+        const lower = prismaRuntime.raw(provider === 'sqlite' ? SQLITE_UNICODE_LOWER_FUNCTION : 'LOWER');
+        const term = provider === 'sqlite' ? query.toLowerCase() : query.toLocaleLowerCase();
+        const needle = `%${term.replace(/[!%_]/g, value => `!${value}`)}%`;
         filters.push(either([column('name'), text, column('defaultRef'), column('subdir')]
-            .map(value => prismaRuntime.sql`LOWER(${value}) LIKE ${needle} ESCAPE '!'`)));
+            .map(value => prismaRuntime.sql`${lower}(${value}) LIKE ${needle} ESCAPE '!'`)));
     }
     return filters.length ? prismaRuntime.sql`${prismaRuntime.join(filters, ' AND ')}` : prismaRuntime.sql`1 = 1`;
 }

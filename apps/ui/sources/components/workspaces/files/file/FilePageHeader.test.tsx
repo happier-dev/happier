@@ -1075,7 +1075,7 @@ describe('FilePageHeader', () => {
     ]);
   });
 
-  it('names the diff areas after the index when staging is real, and keeps the selection names for a virtual selection', async () => {
+  it('names the diff areas after the index, also where the commit is picked by a virtual selection', async () => {
     const { FilePageHeader } = await import('./FilePageHeader');
     const baseProps = {
       theme,
@@ -1123,11 +1123,7 @@ describe('FilePageHeader', () => {
         virtualSelectionEnabled: true,
       }),
     );
-    expect(areaTitles(virtualScreen)).toEqual([
-      'files.diffModes.pending',
-      'files.diffModes.included',
-      'files.diffModes.combined',
-    ]);
+    expect(areaTitles(virtualScreen)).toEqual(areaTitles(indexScreen));
   });
 
   it('names the file and leads its facts with the folders it lives in', async () => {
@@ -1249,5 +1245,36 @@ describe('FilePageHeader', () => {
     expect(hitAreaOverlap(comment, find, { axis: 'horizontal', gap: 4 })).toBe(0);
     expect(hitAreaOverlap(find, expand, { axis: 'horizontal', gap: 4 })).toBe(0);
     expect(find.drawn).toEqual(drawn);
+  });
+});
+
+describe('hosted File header commands', () => {
+  it('places hosted file commands and notices after Download and before the connected editors', async () => {
+    const { buildFilePageMenuActions } = await import('./FilePageHeader');
+    const press = vi.fn();
+    const rows = buildFilePageMenuActions({
+      machineReachable: true, unavailableReason: '', hasCachedContent: false, platform: 'web',
+      download: () => {}, discardEdits: () => {},
+    }, 'page', {
+      connectedEditors: [
+        { id: 'one', editor: 'One', file: { name: 'letter.docx', format: 'docx', bytes: new Uint8Array() }, server: '', onOpen: () => {} },
+        { id: 'two', editor: 'Two', file: { name: 'letter.docx', format: 'docx', bytes: new Uint8Array() }, server: '', onOpen: () => {} },
+      ],
+      hostedHead: { head: { mode: 'view', menu: [
+        { id: 'copy', label: 'Copy with tracked changes', detail: 'Keep the original' },
+        { id: 'export', label: 'Making a copy', busy: true },
+        { id: 'gone', label: 'Earlier copy is gone', note: true },
+      ] }, press },
+    });
+    expect(rows.map(({ id }) => id)).toEqual([
+      'download', 'hosted-file-copy', 'hosted-file-export', 'hosted-file-gone', 'connected-editor-one', 'connected-editor-two', 'discardEdits',
+    ]);
+    expect(rows[1]).toMatchObject({ subtitle: 'Keep the original' });
+    expect(rows[2]).toMatchObject({ disabled: true, loading: true });
+    expect(rows[3]).toMatchObject({ disabled: true });
+    rows[1]?.onSelect();
+    rows[2]?.onSelect();
+    rows[3]?.onSelect();
+    expect(press.mock.calls).toEqual([[{ press: 'menu', id: 'copy' }]]);
   });
 });

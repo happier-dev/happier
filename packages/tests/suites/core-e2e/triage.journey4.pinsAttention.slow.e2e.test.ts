@@ -140,22 +140,23 @@ it('keeps pins across fresh clients and daemon restart, and reads them with the 
 
 it.each(['plain', 'e2ee'] as const)('publishes daemon Review attention into the %s person Inbox after another Account decides the shared findings', async mode => {
   const postgres = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
+  // The Home decides the mode of a new Account, so each mode has its own Home.
   const fixture = await startFinJourneyFixture({ testDir: run.testDir(`review-attention-${randomUUID()}`), dbProvider: 'postgres',
     serverEnv: { DATABASE_URL: postgres.homeDatabaseUrl, HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
-      HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1' } }).catch(async error => { await postgres.stop(); throw error; });
+      HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: mode } }).catch(async error => { await postgres.stop(); throw error; });
   let ui: Awaited<ReturnType<typeof connectUiPersonActionClient>> | undefined;
   let inbox: Awaited<ReturnType<typeof mountUiInboxJourney>> | undefined;
   try {
-    const actor = await fixture.createAccount('review-attention-owner');
+    // Only an encrypted Account enrolls recovery material; the plain one starts without it.
+    const enrollment = { enrollPqRecovery: mode === 'e2ee' };
+    const actor = await fixture.createAccount('review-attention-owner', enrollment);
     const credentialsFor = async (account: typeof actor) => {
+      const current = await fetchJson<unknown>(`${fixture.server.baseUrl}/v1/account/encryption`, {
+        headers: { Authorization: `Bearer ${account.auth.token}` } });
+      expect(current.status).toBe(200);
+      expect(AccountEncryptionModeResponseSchema.parse(current.data).mode).toBe(mode);
       if (mode === 'e2ee') return account.credentials;
-      // The existing plain-Account fixture uses the public mode-change owner;
-      // actual CLI/UI/daemon clients then receive no Account encryption material.
-      const changed = await fetchJson<unknown>(`${fixture.server.baseUrl}/v1/account/encryption`, { method: 'PATCH',
-        headers: { Authorization: `Bearer ${account.credentials.token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: 'plain' }) });
-      expect(changed.status).toBe(200);
-      expect(AccountEncryptionModeResponseSchema.parse(changed.data).mode).toBe('plain');
+      // CLI, UI and daemon clients of a plain Account receive no Account encryption material.
       return { ...account.credentials, encryption: null };
     };
     const ownerCredentials = await credentialsFor(actor);
@@ -181,7 +182,7 @@ it.each(['plain', 'e2ee'] as const)('publishes daemon Review attention into the 
       await records.settle({ ...round, outcome: 'completed', finishedAt: Date.now(), runs: [] });
     });
     const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const }, serverId: ui.serverId };
-    const peer = await fixture.createAccount('shared-review-editor');
+    const peer = await fixture.createAccount('shared-review-editor', enrollment);
     const peerActions = actionsFor(await credentialsFor(peer));
     await fixture.claimHomeOwner(actor);
     const team = await ui.executeConfirmed('teams.create', { v: 1, name: 'Review editors', requestKey: randomUUID(),
@@ -213,8 +214,8 @@ it.each(['plain', 'e2ee'] as const)('publishes daemon Review attention into the 
     expect(notices()[0]!.header).toMatchObject({ source: { kind: 'plugin', pluginId: 'happier.triage' },
       type: 'decision', resolved: false, reviewAttention: { requestedVerdict: false, subjectKind: 'repository' } });
     expect(inbox.getCurrent()!.items).toEqual(expect.arrayContaining([expect.objectContaining({ title, view: 'needs_you' })]));
-    const outsider = await fixture.createAccount('unshared-review-observer');
-    const outside = await outsider.execute('artifact.list', { artifactIds: [reviewId, noticeId] });
+    const outsider = await fixture.createAccount('unshared-review-observer', enrollment);
+    const outside = await actionsFor(await credentialsFor(outsider)).execute('artifact.list', { artifactIds: [reviewId, noticeId] }, cliContext());
     if (!outside.ok) throw new Error(`Unshared Account inventory refused (${outside.errorCode})`);
     expect(ArtifactActionOutputSchemasV1['artifact.list'].parse(outside.result).items).toEqual([]);
     const transition = async (comment: typeof first) => {
@@ -256,14 +257,17 @@ it.each(['plain', 'e2ee'] as const)('publishes daemon Review attention into the 
         comparisonCapture: { target, input: { cwd: machine.workspaceDir, source, comparisonId: captured.comparison.id } } });
       await records.settle({ ...round, outcome: 'completed', finishedAt: Date.now(), runs: [] });
     });
-    expect(await ui.executeConfirmed('artifact.access.grants.set', { artifactId: humanReviewId,
-      principal: { kind: 'account', accountId: readAccountIdFromToken(peer.credentials.token) }, accessLevel: 'edit' }, context))
-      .toMatchObject({ ok: true });
+    const grantPeer = async (accessLevel: 'view' | 'edit') => expect(await ui!.executeConfirmed('artifact.access.grants.set', {
+      artifactId: humanReviewId, principal: { kind: 'account', accountId: readAccountIdFromToken(peer.credentials.token) },
+      accessLevel }, context)).toMatchObject({ ok: true });
     const humanNotices = () => inbox!.getCurrent()?.openAccountNotices.filter(entry => entry.header.title === humanTitle) ?? [];
     const personContext = { ...cliContext(), presentUserConfirmation: { actionId: REVIEW_HUMAN_ACTION_IDS_V1.submitVerdict } };
     const verdictInput = { reviewId: humanReviewId, roundOrdinal: 1, verdict: 'comment' as const };
-    expect(await ownerActions.execute(REVIEW_HUMAN_ACTION_IDS_V1.submitVerdict, verdictInput, personContext))
+    // View without a request gives no verdict. Edit gives one unasked, so the peer starts with View.
+    await grantPeer('view');
+    expect(await peerActions.execute(REVIEW_HUMAN_ACTION_IDS_V1.submitVerdict, verdictInput, personContext))
       .toMatchObject({ ok: false, errorCode: 'review_reviewer_not_requested' });
+    await grantPeer('edit');
     const requested = await peerActions.execute(REVIEW_HUMAN_ACTION_IDS_V1.setReviewers, {
       reviewId: humanReviewId, roundOrdinal: 1, reviewers: [
         { principal: { kind: 'account', accountId: readAccountIdFromToken(actor.credentials.token) }, required: true },

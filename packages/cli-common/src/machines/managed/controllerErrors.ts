@@ -9,7 +9,7 @@ import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/cr
 import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import { PluginDiagnosticRemediationV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import { readMachineProvisionerOptionsRefusalV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
-import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_INSPECT_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { CLOUD_ACCOUNT_NOT_CONNECTED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { PluginError } from '../../plugins/errors.js';
@@ -39,8 +39,11 @@ export class ManagedMachineControllerError extends Error {
             new ManagedMachineControllerError(this.code, this.status, this.details, failureCause, this.cause), phase);
         return { ok: false, ...normalized, errorCode: this.code,
             ...(this.code === 'terms_acceptance_required' ? { error: HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE } : {}),
+            ...(this.code === 'provider_unavailable' ? { error: 'The provider is unavailable. Try again shortly.' } : {}),
             ...(phase === MANAGED_POWER_SET_ACTION_ID_V1 && this.code === 'controller_unavailable' && this.status === 409
                 ? { error: 'Power control needs an available controller. Re-attach a controller to this managed Machine and retry.' } : {}),
+            ...(phase === MANAGED_INSPECT_ACTION_ID_V1 && this.code === 'controller_unavailable' && this.status === 409
+                ? { error: 'Run this check from an unshared Happier Machine on this Account, or re-attach a controller and retry.' } : {}),
             ...(failureCause && 'nativeErrorReason' in failureCause && failureCause.nativeErrorReason === CLOUD_ACCOUNT_NOT_CONNECTED
                 ? { error: "This Preset has no cloud account connected, so it can't create a computer. Connect one in the Preset, or ask whoever manages it." } : {}),
         };

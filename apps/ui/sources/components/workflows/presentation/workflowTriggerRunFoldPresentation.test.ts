@@ -39,6 +39,17 @@ describe('trigger-run fold presentation (07 S15)', () => {
         expect(review({ kind: 'exhausted', rounds: 3 }).details).toEqual(['workflows.triggerRunFold.reviewDidNotConverge:{"count":3}']);
     });
 
+    it.each([
+        { result: { kind: 'decision', value: 'nothing_confirmed' }, turnCount: 2, says: 'reviewImprove.nothingConfirmed' },
+        { result: { kind: 'decision', value: 'confirmed_findings_fixed' }, turnCount: 0, says: 'reviewImprove.fixedConfirmed' },
+        { result: { kind: 'decision', value: 'unchanged_work' }, turnCount: 1, says: 'reviewImprove.changedNothing' },
+        { result: { kind: 'exhausted', rounds: 3 }, turnCount: 2, says: 'workflows.triggerRunFold.stoppedAfterRounds:{"count":3}' },
+    ])('says why a Review that fixes and reviews again ended: $says', ({ result, turnCount, says }) => {
+        expect(settled(result, { catalogRef: null, workflowTitle: 'Review: sync', turnCount }).details.at(-1)).toBe(says);
+        if (result.kind === 'decision') expect(settled(result, { catalogRef: 'builtin:review-and-converge', turnCount }))
+            .toMatchObject({ verb: 'workflows.triggerRunFold.reviewed', details: [says] });
+    });
+
     it('says "Reviewed" only for a recorded outcome; a failed or running review reads as its name and state (M1)', () => {
         const review = (state: 'failed' | 'running') => settled(undefined, { catalogRef: 'builtin:review-and-converge', turnCount: 0,
             run: { state, workflowCustodyState: state === 'failed' ? 'settled' : null } });

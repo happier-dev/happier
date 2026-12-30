@@ -21,10 +21,12 @@ import type { TrackedSession } from '../types';
 import type { SessionGuardNoticeStateV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import { evaluateSessionEligibility } from './sessionEligibility';
 import { createBrowserAutomationOwnerRegistry } from '../browser/automation/owners';
+import { createBrowserAutomationDaemonService } from '../browser/automation/service';
 import { waitForChangeOrDeadline } from '../lifecycle/waitForChangeOrDeadline';
 import type { SessionDraftPresence } from '@/session/drafts/readSessionDraftPresence';
 import { createGuardSessionRestoration } from './sessionRestoration';
 import { sessionStop } from './actuators/sessionStop';
+import { createGuardSessionStopReceipt } from './sessionStopReceipt';
 import { createGuardLeftBehindFixture, guardLeftBehindAttribution } from './actuators/leftBehind.testkit';
 import { planLeftBehind } from './actuators/leftBehind';
 import { createProcessActionExecutor } from '../processes/actions/processActionExecutor';
@@ -35,7 +37,7 @@ import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRu
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createSessionMemoryCeiling } from '../platform/linux/sessionMemoryCeiling';
 import { createHappierLinuxScopeName } from '../platform/linux/systemdUserResourceGovernor';
-import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { legacyPidSessionTrackingKey, mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
 beforeAll(async () => { runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
@@ -48,7 +50,7 @@ describe('memory guard episode on the incumbent minute sampler', () => {
   afterEach(async () => { vi.useRealTimers(); await rm(directory, { recursive: true, force: true }); });
 
   async function setup(kind: 'browser' | 'session' | 'service' = 'browser', initiallyEnabled = true, nativeLowMemorySignal?: boolean, sessionCount = 1, policyWork?: GuardPolicyWork, monitoringIntervalMs = 60_000, sharedSessionHost = false) {
-    let level: 'calm' | 'critical' | 'not_reported' = nativeLowMemorySignal === undefined ? 'critical' : 'not_reported';
+    let level: 'calm' | 'elevated' | 'critical' | 'not_reported' = nativeLowMemorySignal === undefined ? 'critical' : 'not_reported';
     let lowMemorySignal = nativeLowMemorySignal;
     const pressureSource = nativeLowMemorySignal === undefined ? 'events' as const : 'none' as const;
     let available = 100;
@@ -75,9 +77,11 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       } } });
     const summary = createMachineResourceSummary({ sampler, nowMs: Date.now, readNearlyFull: () => null, onError: error => { throw error; } });
     const activity = await createActivityLog({ activeServerDir: directory, nowMs: Date.now, resourceSummary: summary });
-    const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(10), pid: 10, happySessionId: 's', startedBy: 'daemon' };
+    const tracked: TrackedSession = { trackingKey: sharedSessionHost ? mintSessionTrackingKey() : legacyPidSessionTrackingKey(10),
+      pid: 10, happySessionId: 's', startedBy: 'daemon' };
     const sessions: TrackedSession[] = [tracked, ...Array.from({ length: sessionCount - 1 }, (_, index) => ({
-      trackingKey: legacyPidSessionTrackingKey(11 + index), pid: 11 + index, happySessionId: `s${index + 2}`, startedBy: 'daemon' }))];
+      trackingKey: sharedSessionHost ? mintSessionTrackingKey() : legacyPidSessionTrackingKey(11 + index),
+      pid: sharedSessionHost ? tracked.pid : 11 + index, happySessionId: `s${index + 2}`, startedBy: 'daemon' }))];
     let working = false;
     let otherSessionWorking = false;
     let settledAt = 0;
@@ -139,9 +143,9 @@ describe('memory guard episode on the incumbent minute sampler', () => {
         const rows: Extract<ProcessCensusSnapshot, { status: 'ok' }>['rows'] = [
           ...nativeRoots.map(root => ({ pid: root.pid, ppid: null, start: root.start, principal: { kind: 'uid' as const, value: '1' }, name: 'host',
             memory: footprint === undefined ? null : { bytes: footprint, kind: 'rss' as const }, cpuTimeUs: 0 })),
-          ...(sharedSessionHost && present ? [{ pid: 40, ppid: 10, start: { startTimeMs: 2 },
-            ownerTag: `v1.${scope}.session.s`, principal: { kind: 'uid' as const, value: '1' }, name: 'provider',
-            memory: { bytes: 80, kind: 'rss' as const }, cpuTimeUs: 0 }] : []),
+          ...(sharedSessionHost && present ? sessions.map((session, index) => ({ pid: 40 + index, ppid: session.pid, start: { startTimeMs: 2 },
+            ownerTag: `v1.${scope}.session.${session.happySessionId}`, principal: { kind: 'uid' as const, value: '1' }, name: 'provider',
+            memory: { bytes: index === 0 ? 80 : 40, kind: 'rss' as const }, cpuTimeUs: 0 })) : []),
         ];
         const snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }> = { status: 'ok', capturedAtMs: Date.now(), logicalCpus: 1, rows };
         const facts = await inventory.read();
@@ -203,6 +207,7 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       setLevel: (value: typeof level) => { level = value; }, setAvailable: (value: number) => { available = value; },
       setLowMemorySignal: (value: typeof lowMemorySignal) => { lowMemorySignal = value; },
       setDraft: (value: SessionDraftPresence) => { draft = value; changed(); },
+      setStopReceipt: (receipt: TrackedSession['guardStopReceipt']) => { tracked.guardStopReceipt = receipt; },
       setFootprint: (value: number | undefined) => { footprint = value; changed(); },
       setNoticeAvailable: (value: boolean) => { noticeAvailable = value; },
       setMissing: (value: boolean) => { missing = value; },
@@ -225,6 +230,7 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       duringActivityRead: (value: typeof duringActivityRead) => { duringActivityRead = value; },
       duringNativeRead: (value: typeof duringNativeRead) => { duringNativeRead = value; },
       abort: () => signal.abort(), finished: () => finished,
+      browserOwners, browserView,
       takeOverBrowser: () => { browserOwners.takeOver(browserView); },
       setPolicy: (patch: Partial<typeof policy.memoryGuard>) => { policy = { ...policy, memoryGuard: { ...policy.memoryGuard, ...patch } }; changed(); },
       setIdlePolicy: (patch: Partial<typeof policy.idleSessions>) => { policy = { ...policy, idleSessions: { ...policy.idleSessions, ...patch } }; changed(); },
@@ -470,6 +476,39 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       expect(fixture.notices.some(state => state.kind === 'stopping' && state.rule === 'idle_sessions')).toBe(false);
     } finally { await fixture.close(); }
   });
+  it('keeps the Browser during a pending agent read and considers it after settlement', async () => {
+    const fixture = await setup();
+    const entered = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const service = createBrowserAutomationDaemonService({ owners: fixture.browserOwners, adapter: {
+      adapterKind: 'chromiumSidecar',
+      async execute() {
+        entered.resolve();
+        await finish.promise;
+        return { status: 'failed', fidelity: 'cdp', trustedInput: true, errorCode: 'runtime_unavailable' };
+      },
+    } });
+    const reading = service.execute({
+      v: 1, automationRequestId: 'snapshot', ...fixture.browserView, navigationGeneration: 0,
+      requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'agent' },
+      actionKind: 'snapshot', payload: {}, timeoutMs: 120_000,
+    });
+    try {
+      expect(await Promise.race([entered.promise.then(() => true), reading.then(() => false)])).toBe(true);
+      await vi.advanceTimersByTimeAsync(60_000); await fixture.drain();
+      expect(fixture.stops).toBe(0);
+      expect(fixture.runtime.readPreview()?.excluded).toEqual(expect.arrayContaining([expect.objectContaining({ reason: 'browser_in_use' })]));
+      finish.resolve();
+      expect(await reading).toMatchObject({ status: 'failed', errorCode: 'runtime_unavailable' });
+      expect(fixture.browserOwners.readSessionIdle(fixture.browserView.browserSessionId)).toEqual({ idle: true, settledAt: Date.now() });
+      fixture.setLevel('calm'); fixture.setAvailable(900);
+      await vi.advanceTimersByTimeAsync(60_000); await fixture.drain();
+      fixture.setLevel('critical'); fixture.setAvailable(100);
+      await vi.advanceTimersByTimeAsync(120_000); await fixture.drain();
+      expect(fixture.stops).toBe(1);
+    } finally { finish.resolve(); await reading; service.dispose(); await fixture.close(); }
+  });
+
   it('observes an unannounced stop on the next live sample and verifies after its existing cooldown', async () => {
     const fixture = await setup('browser', true, undefined, 1, undefined, 2_000);
     let release: (() => void) | undefined;
@@ -508,6 +547,27 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       expect((await fixture.activity.list({ range: 'today' })).entries).toMatchObject([
         { kind: 'stopped_session', subject: { sessionId: 's' }, outcome: 'done', freedBytes: 80 },
       ]);
+    } finally { await fixture.close(); }
+  });
+
+  it('continues with the smaller Session when the larger Session cannot be warned on their shared host', async () => {
+    const fixture = await setup('session', true, undefined, 2, undefined, 60_000, true);
+    try {
+      const warned: Array<string | undefined> = [];
+      fixture.onNotice(async (state, sessionId) => {
+        if (state.kind === 'stopping') warned.push(sessionId);
+        fixture.setNoticeAvailable(state.kind !== 'stopping' || sessionId !== 's');
+      });
+      for (let minute = 0; minute < 6; minute++) {
+        await vi.advanceTimersByTimeAsync(60_000); await fixture.drain();
+      }
+      expect((await fixture.activity.list({ range: 'today' })).entries).toContainEqual(expect.objectContaining({
+        kind: 'stop_failed', note: 'warning_unavailable', subject: expect.objectContaining({ sessionId: 's' }),
+      }));
+      expect(warned).toEqual(['s', 's2']);
+      expect(fixture.stoppedIds).toEqual(['s2']);
+      expect(fixture.runtime.readPreview()?.excluded.filter(row => row.reason === 'stop_failed'))
+        .toEqual([expect.objectContaining({ footprintBytes: 80 })]);
     } finally { await fixture.close(); }
   });
 
@@ -770,6 +830,24 @@ describe('memory guard episode on the incumbent minute sampler', () => {
         expect.objectContaining({ rule: 'idle_sessions', outcome: 'failed', note: 'working' })]);
     } finally { await fixture.close(); }
   });
+  it('records the final draft refusal in Activity when the idle stop receipt cannot be settled', async () => {
+    const fixture = await setup('session', false);
+    try {
+      fixture.setIdlePolicy({ enabled: true, afterMs: 600000 }); await fixture.drain();
+      fixture.onNotice(async state => {
+        if (state.kind !== 'stopped') return;
+        fixture.setStopReceipt(createGuardSessionStopReceipt({ at: state.at, withAccess: async () => {
+          throw new Error('Receipt transport failed');
+        } }));
+        fixture.setDraft({ status: 'unknown' });
+      });
+      await vi.advanceTimersByTimeAsync(600000); await fixture.drain();
+      expect(fixture.stops).toBe(0);
+      expect((await fixture.activity.list({ range: 'today' })).entries.filter(entry => entry.kind === 'stop_failed')).toEqual([
+        expect.objectContaining({ rule: 'idle_sessions', outcome: 'failed', note: 'draft_unknown' }),
+      ]);
+    } finally { await fixture.close(); }
+  });
   it.each(['idle', 'memory'] as const)('uses only the final exact Session admission after an awaited %s stop notice', async rule => {
     const fixture = await setup('session', rule === 'memory', undefined, 5);
     let readsAtNotice = 0;
@@ -813,11 +891,14 @@ describe('memory guard episode on the incumbent minute sampler', () => {
     } finally { await fixture.close(); }
   });
   it('frees memory when Windows itself reports it is out of memory, though more than a tenth of physical memory is free', async () => {
-    const fixture = await setup('session', true, true);
+    const fixture = await setup('browser', true, true);
     fixture.setAvailable(400);
     try {
-      for (let minute = 0; minute < 8; minute++) { await vi.advanceTimersByTimeAsync(60000); await fixture.drain(); }
-      expect(fixture.stoppedIds).toEqual(['s']);
+      fixture.setPolicy({ sustainMs: 120_000 });
+      await vi.advanceTimersByTimeAsync(60_000); await fixture.drain();
+      expect(fixture.stops).toBe(0);
+      await vi.advanceTimersByTimeAsync(60_000); await fixture.drain();
+      expect(fixture.stops).toBe(1);
     } finally { await fixture.close(); }
   });
   it.each([
@@ -864,6 +945,23 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       expect((await fixture.activity.list({ range: 'today' })).entries).toEqual([
         expect.objectContaining({ kind: 'closed_browser', outcome: 'did_not_help', freedBytes: 0 })]);
       expect(fixture.runtime.readEpisode()).toBeUndefined();
+      expect(fixture.stops).toBe(1);
+    } finally { await fixture.close(); }
+  });
+  it('starts the sustain window at the first Elevated minute with scarce memory', async () => {
+    const fixture = await setup();
+    try {
+      fixture.setPolicy({ actAt: 'elevated', sustainMs: 120_000 });
+      fixture.setLevel('elevated');
+      fixture.setAvailable(600);
+      await vi.advanceTimersByTimeAsync(60_000); await fixture.drain();
+      expect(fixture.stops).toBe(0);
+
+      fixture.setAvailable(50);
+      await vi.advanceTimersByTimeAsync(60_000); await fixture.drain();
+      expect(fixture.stops).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(60_000); await fixture.drain();
       expect(fixture.stops).toBe(1);
     } finally { await fixture.close(); }
   });

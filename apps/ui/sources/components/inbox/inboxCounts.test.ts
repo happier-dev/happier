@@ -31,6 +31,14 @@ describe('Inbox counts', () => {
         expect(countInboxUpdates(model)).toBe(1);
         expect(countInbox(model)).toBe(2);
     });
+    it('counts one signed-out account for all the Sessions it stopped', () => {
+        const affected = (['tax', 'emails'] as const).map(id => ({ itemKey: id, address: { kind: 'session' as const, serverId: 'home', id },
+            titleSource: { serverId: 'home', sessionId: id }, standing: 'waiting' as const, turnId: id, groupId: null, held: true }));
+        const model = { ...source(), items: [], sharedCauses: [{ kind: 'account' as const, key: 'work', serverId: 'home',
+            serviceId: 'happier.agent.claude/claude-subscription', profileId: 'work', sinceMs: 1, affected }] };
+        expect(countInboxNeedsYou(model)).toBe(1);
+        expect(countInboxNeedsYouByKind(model).blocked).toBe(1);
+    });
     it('counts a pending machine sign-in in Needs you before the Inbox is open', () => {
         const model = source({ machineSignInItems: [{}] });
         expect(countInboxNeedsYou(model)).toBe(1);
@@ -61,11 +69,13 @@ describe('Inbox counts', () => {
     it('names each kind that needs you from the same count the tab shows', () => {
         const item = (key: string, type: InboxItem['type'], kind = 'session') => ({ key, type, view: 'needs_you', producer: 'live',
             source: { kind, id: key, serverId: 'home-a' } }) as unknown as InboxItem;
-        const model = source({
+        const model = {
+            ...source({
+                openApprovals: [{}],
+                actionOperationEntries: [{ reason: 'failed' }, { reason: 'failed' }, { reason: 'review_required' }],
+            }),
             items: [item('decision', 'decision'), item('run', 'approval', 'workflow_run'), item('approval-row', 'approval', 'approval')],
-            openApprovals: [{}],
-            actionOperationEntries: [{ reason: 'failed' }, { reason: 'failed' }, { reason: 'review_required' }],
-        });
+        };
         const kinds = countInboxNeedsYouByKind(model);
         expect(kinds).toEqual({ approvals: 2, decisions: 1, blocked: 0, alerts: 0, failedActions: 2, actions: 1 });
         expect(Object.values(kinds).reduce((sum, count) => sum + count, 0)).toBe(countInboxNeedsYou(model));
@@ -81,7 +91,7 @@ describe('Inbox counts', () => {
         const item = (key: string, kind: string) => ({ key, type: 'blocked', view: 'needs_you', producer: 'live',
             source: { kind, id: key, serverId: 'home-a' } }) as unknown as InboxItem;
         // A failing service's health notice and a Machine's removal reminder ask for the person, but no session is blocked.
-        const model = source({ items: [item('stuck', 'session'), item('health', 'account_notice'), item('removal', 'managed_machine')] });
+        const model = { ...source(), items: [item('stuck', 'session'), item('health', 'account_notice'), item('removal', 'managed_machine')] };
         const kinds = countInboxNeedsYouByKind(model);
         expect(kinds).toMatchObject({ blocked: 1, alerts: 2 });
         expect(Object.values(kinds).reduce((sum, count) => sum + count, 0)).toBe(countInboxNeedsYou(model));

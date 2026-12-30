@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { View } from 'react-native';
 import { HappierBreadcrumb } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -33,11 +32,12 @@ import { catalogReviewStatusLabel, formatCatalogEntryVersion, indexInstalledPlug
 import { usePluginSettingsScreenState, type PluginListingPaneState, type PluginSettingsScreenState } from '../model/usePluginSettingsScreenState';
 import { buildPluginDetailRoute, buildPluginsHomeRoute, readStoreProjectRoute } from '../model/pluginsSurfaceRoutes';
 import { usePluginsSurfaceHost } from '../model/usePluginsSurfaceHost';
+import { usePluginsRouteMachine } from '../model/usePluginsAdministrationTarget';
 import type { PluginListingRouteParams, PluginsSurfaceHost } from '../model/pluginsSurfaceRoutes';
 import { PluginMark } from '../PluginMark';
 import { PluginRoutineOperationSettlementRow } from '../PluginMarketplaceSections';
 import { PluginReadOnlySnapshotNotice } from '../PluginReadOnlySnapshotNotice';
-import type { PluginMarketplaceCatalogEntry } from '../readPluginMarketplaceCatalog';
+import { matchesPluginMarketplaceListing, pluginMarketplaceListingPointer, type PluginMarketplaceCatalogEntry } from '../readPluginMarketplaceCatalog';
 import { describePluginListingConsent, PluginListingAddsSection, PluginListingFacts, type PluginSuggestedAutomation } from './PluginListingFacts';
 import { usePluginInstallOnMachines } from './PluginInstallOnMachines';
 import { PluginProjectScopeItem } from '../detail/PluginProjectScopeItem';
@@ -46,7 +46,7 @@ import { StorePresetEditorHandoff, type StorePresetChoice } from '@/components/s
 import type { StorePresetDoorItem } from '@/components/store/presets/storePresetDoor';
 import { PluginDetailGenericSettingsSection } from '../detail/PluginDetailGenericSettingsSection';
 import { useInstalledPluginSetup, usePluginSettingSetupObservations, usePluginSetupSettingsDeclaration } from '../model/useInstalledPluginSetup';
-import { settledInstalledPluginSetupKinds, type InstalledPluginSettledSetupKind } from '../model/installedPluginSetup';
+import type { InstalledPluginSettledSetupKind } from '../model/installedPluginSetup';
 
 /**
  * A marketplace listing before install (lab PL4): identity, what it is for and what it adds; beside
@@ -56,10 +56,12 @@ import { settledInstalledPluginSetupKinds, type InstalledPluginSettledSetupKind 
  * The listing is re-read from its exact source and pin on arrival, so a
  * reload or a deep link shows current truth, and Install acts under the same authority as a card.
  */
-export const PluginListingScreen = React.memo(function PluginListingScreen(props: PluginListingRouteParams) {
-    const isFocused = useIsFocused();
-    const state = usePluginSettingsScreenState({ focused: isFocused, listing: props });
-    return <PluginListingView {...props} state={state} presentation="page" listingRequested />;
+export const PluginListingScreen = React.memo(function PluginListingScreen({ missingFallback, ...listing }: PluginListingRouteParams & {
+    missingFallback?: React.ReactNode;
+}) {
+    const routeMachine = usePluginsRouteMachine();
+    const state = usePluginSettingsScreenState({ listing, routeMachine });
+    return <PluginListingView {...listing} state={state} presentation="page" listingRequested missingFallback={missingFallback} />;
 });
 
 /** The visible pane shares its Home's administration state and exact listing read. */
@@ -94,8 +96,9 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
     version?: string;
     state: PluginSettingsScreenState;
     presentation: 'page' | 'pane';
-    /** The page has asked its source for this listing (a pane shows the page's loaded results). */
+    /** The surface has requested the exact listing from its source. */
     listingRequested?: boolean;
+    missingFallback?: React.ReactNode;
 }>) {
     const router = useRouter();
     const { project: projectParam } = useLocalSearchParams();
@@ -118,9 +121,7 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
     const showsMachineTarget = pluginPageShowsMachineChip(state.readOnlySnapshotNotice);
     const listingRequested = pane || props.listingRequested === true;
 
-    const entry = state.discoverEntries.find((candidate) => (
-        candidate.id === props.pluginId && candidate.sourceId === props.sourceId
-    )) ?? null;
+    const entry = state.discoverEntries.find(candidate => matchesPluginMarketplaceListing(candidate, props)) ?? null;
     const catalogAccountLifetime = state.catalogAccountLifetime;
     // One opener for the suggestion's Use control and its mounted agent command: a private, unsaved draft.
     const openSuggestedAutomation = React.useCallback(async (automation: PluginSuggestedAutomation) => {
@@ -148,8 +149,10 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
     const approvalReview = useInPlaceApprovalReview(state.pluginActionApproval);
     // Installing on several Machines is its own combined review, opened only by the person's tap.
     const installOnMachines = usePluginInstallOnMachines(state, entry);
-    const settlement = state.routineOperationSettlement;
-    const installOutcome = settlement?.scope === 'discover' && settlement.pluginId === props.pluginId
+    const latestSettlement = state.routineOperationSettlement;
+    const settlement = latestSettlement?.listing && (!entry || !matchesPluginMarketplaceListing(entry, latestSettlement.listing))
+        ? null : latestSettlement;
+    const installOutcome = settlement?.scope === 'discover' && settlement.listing
         && (settlement.outcome === 'failed' || settlement.outcome === 'unknown') ? settlement : null;
     const outcome = (
         <>
@@ -163,7 +166,7 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
             ) : null}
             {/* This listing's own install outcome reads on its install line, in place; other outcomes keep the row. */}
             <PluginRoutineOperationSettlementRow
-                settlement={installOutcome ? null : state.routineOperationSettlement} scope="discover" />
+                settlement={installOutcome ? null : settlement} scope="discover" />
         </>
     );
 
@@ -173,12 +176,12 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
             disabled={!state.canRunDiscoverActions || state.loadingDiscover || state.isPluginActionInFlight(entry.id)}
             installOnMachinesDisabled={!state.canChooseDiscoverInstallMachines || state.loadingDiscover
                 || state.isPluginActionInFlight(entry.id)}
-            pending={state.isPluginActionInFlight(entry.id, entry.sourceId)}
+            pending={state.isPluginActionInFlight(entry)}
             targetMachine={state.administrationTargetLabel?.machine ?? null}
             // The page's notice already asks for a Machine; the pane has none, so its consent says it.
             targetPrompt={pane || showsMachineTarget ? state.installTargetPrompt : undefined}
             outcome={installOutcome ? { message: installOutcome.detail ?? installOutcome.message } : null}
-            onInstall={() => state.runCatalogAction({ method: 'install', pluginId: entry.id, sourceId: entry.sourceId })}
+            onInstall={() => state.runCatalogAction({ method: 'install', ...pluginMarketplaceListingPointer(entry) })}
             onInstallOnMachines={installOnMachines.available ? installOnMachines.open : undefined}
             // The target is a row in the install block (lab scene 2, pane and page alike): the same Machine
             // selection the page chip owns, and left out with it when the Home has no Machine to choose.
@@ -220,6 +223,7 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
 
     // A phone's navigation bar already leads back; the crumb would say it twice (lab ideas-1118-platform R4 detail phone).
     const chromeShowsBack = useNavigationChromeShowsBack();
+    if (!entry && props.missingFallback !== undefined) return props.missingFallback;
     if (presetHandoff) {
         return <StorePresetEditorHandoff choice={presetHandoff.choice} item={presetHandoff.item} onReturn={closePresetHandoff} />;
     }
@@ -294,21 +298,6 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
                         <PluginListingFacts entry={entry} />
                     </ItemGroupColumn>
                 </ItemGroupColumns>
-            ) : pane && state.loadingDiscover ? (
-                <ItemGroup>
-                    <Item testID="settings.plugins.listing.loading" title={t('common.loading')} loading mode="info" showChevron={false} />
-                </ItemGroup>
-            ) : pane ? (
-                // Beside Browse the listing comes from the page's own results; when they no longer
-                // carry it (a new search, another source), say so rather than wait for it.
-                <SurfaceStateCard
-                    testID="settings.plugins.listing.missing"
-                    kind="unavailable"
-                    title={t('settingsPlugins.surfaces.listingNotFoundTitle')}
-                    reason={t('settingsPlugins.surfaces.listingNotFoundBody')}
-                    action={{ label: t('settingsPlugins.catalog.browse'),
-                        onPress: () => router.dismissTo(buildPluginsHomeRoute(host, { view: 'browse', sourceId: props.sourceId })) }}
-                />
             ) : state.loadingDiscover || !listingRequested ? (
                 <ItemGroup>
                     <Item testID="settings.plugins.listing.loading" title={t('common.loading')} loading mode="info" showChevron={false} />
@@ -316,9 +305,9 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
             ) : (
                 <SurfaceStateCard
                     testID="settings.plugins.listing.missing"
-                    kind="unavailable"
-                    title={t('settingsPlugins.surfaces.listingNotFoundTitle')}
-                    reason={t('settingsPlugins.surfaces.listingNotFoundBody')}
+                    kind={state.discoverError ? 'error' : 'unavailable'}
+                    title={state.discoverError ?? t('settingsPlugins.surfaces.listingNotFoundTitle')}
+                    reason={state.discoverError ? undefined : t('settingsPlugins.surfaces.listingNotFoundBody')}
                     action={{
                         label: state.unresolvedListing ? t('settingsPlugins.catalog.browse') : t('common.retry'),
                         onPress: state.unresolvedListing
@@ -355,7 +344,6 @@ function InstalledPluginListingSetup({ pluginId, title, host, project, state, on
         serverId: state.executionServerId,
         settings: projection || declaration ? setupSettings.settings : null,
     });
-    const settledSetupKinds = React.useMemo(() => settledInstalledPluginSetupKinds(setup.steps), [setup.steps]);
     return (
         <>
             <PluginDetailGenericSettingsSection
@@ -381,7 +369,7 @@ function InstalledPluginListingSetup({ pluginId, title, host, project, state, on
             />
             {/* Who can use it and Manage sit between Setup and what it adds. */}
             {children}
-            {renderAdds(settledSetupKinds)}
+            {renderAdds(setup.settledKinds)}
         </>
     );
 }

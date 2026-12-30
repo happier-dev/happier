@@ -12,7 +12,7 @@ const session: AgentSessionOpenRequest = { kind: 'create', cwd: '/repo', session
 const run: AgentExecutionRunOpenRequest = { kind: 'create', runId: 'run', cwd: '/repo', profile, input: { text: 'Work.' } };
 
 /** The host's ACP conversation: frozen, and it answers through live getters. */
-function createHost(refusal?: Error) {
+function createHost(refusal?: Error, closeFailure?: Error) {
   const seen: { doors: string[]; environments: unknown[]; steerSupported: boolean } = { doors: [], environments: [], steerSupported: false };
   const openAt = (door: string) => async (request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest) => {
     seen.doors.push(door);
@@ -22,7 +22,7 @@ function createHost(refusal?: Error) {
       get inFlightSteerSupported() { return seen.steerSupported; },
       async send() { return { status: 'admitted' as const }; },
       watch: () => ({ dispose() {} }),
-      async dispose() { seen.doors.push('closed'); },
+      async dispose() { seen.doors.push('closed'); if (closeFailure) throw closeFailure; },
     });
   };
   // This test reaches only the ACP service and the log of the host context.
@@ -71,6 +71,25 @@ describe('the conversation opener of an ACP Agent', () => {
     const open = createAcpConversationOpener(() => ({ options, dispose: () => { throw new Error('folder in use'); } }));
 
     await expect(open(run, host.run)).rejects.toThrow('exit 1');
-    expect(host.seen.doors).toEqual(['run', 'Could not release what the refused start had prepared']);
+    expect(host.seen.doors).toEqual(['run', 'Could not release what the failed conversation had prepared']);
+  });
+
+  it('closes the opened process of a Session and a Run when the members of the Agent cannot be added', async () => {
+    const host = createHost();
+    const open = createAcpConversationOpener(() => ({
+      options, overrides: () => { throw new Error('no catalog'); }, dispose: () => { host.seen.doors.push('released'); },
+    }));
+
+    await expect(open(session, host.session)).rejects.toThrow('no catalog');
+    await expect(open(run, host.run)).rejects.toThrow('no catalog');
+    expect(host.seen.doors).toEqual(['session', 'closed', 'released', 'run', 'closed', 'released']);
+  });
+
+  it('reports why the process did not close, not a release that fails after it', async () => {
+    const host = createHost(undefined, new Error('still running'));
+    const open = createAcpConversationOpener(() => ({ options, dispose: () => { throw new Error('folder in use'); } }));
+
+    await expect((await open(session, host.session)).dispose('session_closed')).rejects.toThrow('still running');
+    await expect((await open(run, host.run)).dispose()).rejects.toThrow('still running');
   });
 });

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { createClaudeUnifiedOwnInjectedTextLog } from '../ownInjectedTextLog.js';
 import { createClaudeUnifiedTuiControlController } from './controller.js';
 import { createFakeControlPort, type FakeControlPort } from './fakeControlPort.js';
 import { createClaudeSettingsGuard, type SettingsGuard } from './settingsGuard.js';
@@ -38,7 +39,7 @@ const IDLE = ['╭─────╮', '│ >   │', '╰─────╯', '
 const ACCEPT = ['╭─────╮', '│ >   │', '╰─────╯', '  ⏵⏵ accept edits on (shift+tab to cycle)'].join('\n');
 const MODEL_OK = ['Set model to Sonnet 4.6 and saved as your default', '╭─────╮', '│ >   │', '╰─────╯'].join('\n');
 const EFFORT_OK = ['Set reasoning effort to high', '╭─────╮', '│ >   │', '╰─────╯'].join('\n');
-const GENERATING = ['● working', '✶ Forging… (10s · esc to interrupt)', '  ⏸ manual'].join('\n');
+const GENERATING = ['● working', '✶ Forging… (10s · esc to interrupt)', '╭─────╮', '│ >   │', '╰─────╯', '  ⏸ manual'].join('\n');
 
 describe('createClaudeUnifiedTuiControlController — ordering and aggregation', () => {
   it('applies model → effort → permission mode in order and lets the prompt proceed', async () => {
@@ -69,6 +70,24 @@ describe('createClaudeUnifiedTuiControlController — ordering and aggregation',
     expect(port.sentLiteral.some((t) => t.startsWith('/permissions'))).toBe(false);
   });
 
+  it.each([true, false])('preserves the timing of effort when the model is already applied (effort deferred: %s)', async (deferred) => {
+    const port = createFakeControlPort({
+      captures: [IDLE, IDLE, MODEL_OK, ...(deferred ? [GENERATING] : [IDLE, IDLE, EFFORT_OK])],
+    });
+    const controller = await controllerFor(port);
+    const outcome = await controller.applyDesiredRuntimeConfig({
+      desired: { model: 'sonnet', reasoningEffort: 'high' }, reason: 'out_of_band',
+    });
+    expect(outcome).toMatchObject({
+      status: 'applied', timing: deferred ? 'next_idle' : 'current_window', promptMayProceed: !deferred,
+      changes: [
+        { key: 'model', timing: 'current_window', effective: 'Sonnet 4.6' },
+        deferred ? { key: 'reasoningEffort', timing: 'next_idle' }
+          : { key: 'reasoningEffort', timing: 'current_window', effective: 'high' },
+      ],
+    });
+  });
+
   it('maps plan mode onto the sessionMode change key', async () => {
     const port = createFakeControlPort({ captures: [['╭─╮', '│ >│', '╰─╯', '  ⏸ plan mode on (shift+tab to cycle)'].join('\n')] });
     const controller = await controllerFor(port);
@@ -78,7 +97,7 @@ describe('createClaudeUnifiedTuiControlController — ordering and aggregation',
   });
 
   it('applies metadata-only mode changes through the generating-safe mode-cycle window', async () => {
-    const GEN_ACCEPT = ['● working', '✶ Forging… (12s · esc to interrupt)', '  ⏵⏵ accept edits on (shift+tab to cycle)'].join('\n');
+    const GEN_ACCEPT = ['● working', '✶ Forging… (12s · esc to interrupt)', ACCEPT].join('\n');
     const port = createFakeControlPort({ captures: [GENERATING, GEN_ACCEPT] });
     const controller = await controllerFor(port);
 
@@ -232,9 +251,13 @@ describe('createClaudeUnifiedTuiControlController — prompt gating', () => {
   it('blocks the prompt when a required control fails (B7, C7)', async () => {
     // The command never leaves the slash picker (genuinely not delivered). A clean composer with a
     // missing confirmation is no longer a definitive failure (L2: delivered-but-unverified).
-    const STUCK = ['\u256d\u2500\u2500\u256e', '\u2502 > /model son \u2502', '\u2570\u2500\u2500\u256f', '  /model \u2014 switch the active model'].join('\n');
+    const STUCK = ['\u256d\u2500\u2500\u256e', '\u2502 > /model sonnet \u2502', '\u2570\u2500\u2500\u256f', '  /model \u2014 switch the active model'].join('\n');
     const port = createFakeControlPort({ captures: [IDLE, IDLE, STUCK] });
-    const controller = await controllerFor(port);
+    const ownComposerTexts = createClaudeUnifiedOwnInjectedTextLog();
+    const controller = await controllerFor(port, {
+      ownComposerTexts,
+      onControlCommandTextEntered: ownComposerTexts.record,
+    });
     const outcome = await controller.applyDesiredRuntimeConfig({ desired: { model: 'sonnet' } });
     expect(outcome.status).toBe('failed');
     expect(outcome.promptMayProceed).toBe(false);
@@ -262,6 +285,29 @@ describe('createClaudeUnifiedTuiControlController — prompt gating', () => {
     expect(busy.changes[0]).toMatchObject({ status: 'applied', timing: 'next_idle' });
     expect(busy.promptMayProceed).toBe(false);
     expect(port.sentLiteral).toHaveLength(0);
+  });
+
+  it.each([
+    { desired: { model: 'sonnet' }, key: 'model', old: 'Set model to Sonnet 4.6', fresh: 'Set model to Sonnet 4.6', effective: 'Sonnet 4.6' },
+    { desired: { model: 'sonnet' }, key: 'model', old: 'Set model to Sonnet 4.6', fresh: 'Set model to Haiku 5.5', effective: 'Haiku 5.5' },
+    { desired: { reasoningEffort: 'high' }, key: 'reasoningEffort', old: 'Set effort level to low', fresh: 'Set effort level to medium', effective: 'medium' },
+    { desired: { ultracode: true }, key: 'launchOption', old: 'Set effort level to xhigh', fresh: 'Set effort level to xhigh', effective: 'xhigh' },
+  ])('waits for new idle confirmation evidence for $key ($effective)', async (sample) => {
+    const stale = sample.old + '\n' + IDLE;
+    const updated = sample.old + '\n' + sample.fresh + '\n' + IDLE;
+    // The picker can temporarily clip scrollback and then restore it after Enter.
+    const captures = [stale, IDLE, stale];
+    const port = createFakeControlPort({ captures: [...captures, updated] });
+    const controller = await controllerFor(port);
+    const result = await controller.applyDesiredRuntimeConfig({ desired: sample.desired, reason: 'out_of_band' });
+    expect(port.captureCount()).toBe(4);
+    expect(result.changes).toMatchObject([{ key: sample.key, status: 'applied', timing: 'current_window', effective: sample.effective }]);
+
+    const stalePort = createFakeControlPort({ captures });
+    const staleController = await controllerFor(stalePort);
+    const pending = await staleController.applyDesiredRuntimeConfig({ desired: sample.desired, reason: 'out_of_band' });
+    expect(pending).toMatchObject({ timing: 'queued_until_safe_window', promptMayProceed: false });
+    expect(pending.changes).toMatchObject([{ key: sample.key, reason: 'delivered_unverified' }]);
   });
 
   it('re-applies a scheduled control on the next apply when the window is safe', async () => {
@@ -375,8 +421,8 @@ describe('createClaudeUnifiedTuiControlController — stuck-overlay escalation a
     expect(resolved.changes[0].effective).toBe('medium');
   });
 
-  it('skips a control whose requested value already matches the verified config (no TUI bytes)', async () => {
-    const port = createFakeControlPort({ captures: [IDLE] });
+  it('skips verified effort and checks the screen for the already-selected permission mode', async () => {
+    const port = createFakeControlPort({ captures: [ACCEPT] });
     const controller = await controllerFor(port);
     controller.reconcileAfterProviderPromptSubmit({ reasoningEffort: 'medium', permissionMode: 'acceptEdits' });
 
@@ -393,7 +439,7 @@ describe('createClaudeUnifiedTuiControlController — stuck-overlay escalation a
     ]);
     expect(port.sentLiteral).toHaveLength(0);
     expect(port.sentKeys).toHaveLength(0);
-    expect(port.captureCount()).toBe(0);
+    expect(port.captureCount()).toBe(1);
   });
 });
 
@@ -500,7 +546,7 @@ describe('createClaudeUnifiedTuiControlController — type-time own-text registr
 });
 
 describe('createClaudeUnifiedTuiControlController — applyPermissionModeInFlight (lane Q)', () => {
-  const GEN_ACCEPT = ['● working', '✶ Forging… (12s · esc to interrupt)', '  ⏵⏵ accept edits on (shift+tab to cycle)'].join('\n');
+  const GEN_ACCEPT = ['● working', '✶ Forging… (12s · esc to interrupt)', ACCEPT].join('\n');
   const GEN_TRUST_PROMPT = [
     '✶ Forging… (10s · esc to interrupt)',
     'Do you trust the files in this folder?',

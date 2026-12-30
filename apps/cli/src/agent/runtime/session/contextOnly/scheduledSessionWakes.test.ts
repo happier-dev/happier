@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import type { SessionInputAdmissionResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createScheduledSessionWakes } from './scheduledSessionWakes';
 
 let homeDir: string;
@@ -29,9 +30,10 @@ function testConnection() {
   };
 }
 
-function openWakes(sessionId = 'calling-session', connection = testConnection()) {
+function openWakes(sessionId = 'calling-session', connection = testConnection(),
+  onRefusal: (localId: string, refusal: Extract<SessionInputAdmissionResultV1, { status: 'rejected' }>) => Promise<void> = async () => {}) {
   return createScheduledSessionWakes({ homeDir, deviceKeyFile: join(homeDir, 'device-key.json'),
-    home: 'testing-home', accountId: 'owner-account', sessionId, connection, onError: vi.fn() });
+    home: 'testing-home', accountId: 'owner-account', sessionId, connection, onError: vi.fn(), onRefusal });
 }
 
 it('keeps the same due batch and exact Session across a restart after ambiguous admission', async () => {
@@ -55,17 +57,20 @@ it('keeps the same due batch and exact Session across a restart after ambiguous 
   };
   await first.flushDue(accept, signal);
   expect(attempted).toEqual([]);
+  await expect(first.hasScheduledWake()).resolves.toBe(true);
   vi.setSystemTime(new Date('2027-01-02T03:05:05.000Z'));
   await expect(first.waitForDue(signal)).resolves.toBe(true);
   await first.flushDue(accept, signal);
 
   const restarted = openWakes();
+  await expect(restarted.hasScheduledWake()).resolves.toBe(true);
   await expect(restarted.waitForDue(signal)).resolves.toBe(true);
   await restarted.flushDue(accept, signal);
   expect(attempted).toEqual([expect.objectContaining({ text: expect.stringContaining('One') }), attempted[0]]);
   expect(attempted[0]?.text).toContain('Two');
   expect(attempted[0]?.text).not.toContain('cancel-me');
   await expect(restarted.control({ actionId: 'session.wake.list', sessionId, input: {} })).resolves.toEqual({ wakes: [] });
+  await expect(restarted.hasScheduledWake()).resolves.toBe(false);
   await restarted.flushDue(accept, signal);
   expect(attempted).toHaveLength(2);
 });
@@ -89,9 +94,9 @@ it('delivers each person’s due wakes separately and names who scheduled them, 
   const delivered: Array<{ person?: string; wakes: string[] }> = [];
   while (delivered.length < 2) {
     await expect(restarted.waitForDue(signal)).resolves.toBe(true);
-    await restarted.flushDue(async ({ localId, text, actionRequestAttributionV1 }) => {
+    await restarted.flushDue(async ({ localId, text, inputAdmission }) => {
       expect(text).not.toContain('bob');
-      delivered.push({ person: actionRequestAttributionV1?.requester?.accountId,
+      delivered.push({ person: inputAdmission.request.actionRequestAttributionV1?.requester?.accountId,
         wakes: JSON.parse(text.split('\n')[1]!).map((wake: { wakeId: string }) => wake.wakeId) });
       return { status: 'accepted' as const, localId };
     }, signal);
@@ -151,7 +156,8 @@ it('reoffers a due wake with the same identity when the Session reconnects', asy
   await wakes.flushDue(admit, signal);
   const due = vi.fn();
   const waiting = wakes.waitForDue(signal).then(value => { due(value); });
-  await Promise.resolve();
+  await wakes.flushDue(admit, signal);
+  expect(admit).toHaveBeenCalledTimes(1);
   expect(due).not.toHaveBeenCalled();
   connection.reconnect();
   await waiting;
@@ -159,6 +165,29 @@ it('reoffers a due wake with the same identity when the Session reconnects', asy
   await wakes.flushDue(admit, signal);
   expect(admit.mock.calls).toEqual([admit.mock.calls[0], admit.mock.calls[0]]);
   await expect(wakes.control({ actionId: 'session.wake.list', sessionId, input: {} })).resolves.toEqual({ wakes: [] });
+});
+
+it('publishes the Home’s final refusal and retires the wake across reconnect and restart', async () => {
+  vi.setSystemTime(new Date('2027-01-02T03:04:05.000Z'));
+  const sessionId = 'calling-session';
+  const connection = testConnection();
+  const publishRefusal = vi.fn(async () => {});
+  const wakes = openWakes(sessionId, connection, publishRefusal);
+  await wakes.control({ actionId: 'session.wake.schedule', sessionId, requestId: 'refused-wake', input: { inMinutes: 1 } });
+  vi.setSystemTime(new Date('2027-01-02T03:05:05.000Z'));
+  const signal = new AbortController().signal;
+  await expect(wakes.waitForDue(signal)).resolves.toBe(true);
+  const refusal = { status: 'rejected', code: 'session_access_forbidden',
+    failureCause: { phase: 'session.message.send', errorClass: 'Error', errorCode: 'session_access_forbidden',
+      nativeErrorReason: 'session_shared_view_only', httpStatus: null } } as const;
+  const admit = vi.fn(async (_input: { localId: string }) => refusal);
+  await wakes.flushDue(admit, signal);
+  expect(publishRefusal).toHaveBeenCalledExactlyOnceWith(admit.mock.calls[0]?.[0].localId, refusal);
+  connection.reconnect();
+  const restarted = openWakes(sessionId, connection, publishRefusal);
+  await restarted.flushDue(admit, signal);
+  expect(admit).toHaveBeenCalledTimes(1);
+  await expect(restarted.control({ actionId: 'session.wake.list', sessionId, input: {} })).resolves.toEqual({ wakes: [] });
 });
 
 it('parks after a due batch cannot be persisted and recovers its wake on restart', async () => {

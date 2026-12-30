@@ -95,7 +95,7 @@ function buildDailySeries(history: UsageDailyQuotaHistorySeries, color: string, 
       const last = history.measure === 'amount' ? `${amount(values.used)}${meter.limit === null ? '' : ` / ${amount(meter.limit)}`}`
         : values.usedPct === null ? t('usage.board.plans.cellUnknown') : `${amount(values.usedPct)}%`;
       const when = (atMs: number | null) => atMs === null ? t('usage.board.plans.cellUnknown') : formatUsageCalendarDate(atMs, 0,
-        { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }, language);
+        { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }, language);
       return [t('usage.board.plans.dailyHistoryWindow', { window: `${when(window.windowStartAtMs)}–${when(window.resetAtMs)}`,
         last, peak: amount(window.peakUsed), first: when(window.firstObservedAtMs), latest: when(window.lastObservedAtMs) }),
       ...window.resets.map(reset => t('usage.board.plans.dailyHistoryReset', { time: when(reset.resetAtMs), value: amount(reset.usedBeforeReset) }))].join(' · ');

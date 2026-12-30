@@ -78,7 +78,7 @@ beforeEach(() => {
     activationBoundary.searchOpens = 0;
     storage.setState(initialStorageState, true);
     resetServerFeaturesClientForTests();
-    primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: { bots: { enabled: true }, search: { enabled: true } }, capabilities: {} }) } });
+    primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: { bots: { enabled: true }, search: { enabled: true }, deployments: { enabled: true } }, capabilities: {} }) } });
     storage.getState().applySettingsLocal({ featureToggles: { ...storage.getState().settings.featureToggles, bots: true } });
     storage.getState().applyLocalSettings({
         navigationSurfacePlacementsV1: { appRail: { orderedIds: ['settings', 'sessions'], placements: { sessions: 'hidden', personalize: 'pinned' } } },
@@ -124,6 +124,25 @@ describe('workspace route identity round trips', () => {
         expect(read().find(destination => destination.id === 'bots')).toBeUndefined();
         await act(async () => { storage.getState().applySettingsLocal({ featureToggles: { ...storage.getState().settings.featureToggles, bots: true } }); });
         expect(read().find(destination => destination.id === 'bots')).toBeDefined();
+    });
+    it('withdraws and restores Deployments for an empty Account without remounting', async () => {
+        primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: { deployments: { enabled: true } }, capabilities: {} }) } });
+        const toggle = async (enabled: boolean) => {
+            await act(async () => { storage.getState().applySettingsLocal({ featureToggles: { ...storage.getState().settings.featureToggles, deployments: enabled } }); });
+        };
+        await toggle(true);
+        const screen = await renderScreen(React.createElement(CompactCatalogProbe));
+        const read = () => screen.tree.findByType('CompactCatalogProbe' as never).props.destinations as ReturnType<typeof useCompactAppDestinations>;
+        const includesDeployments = () => read().some(destination => destination.id === 'deployments');
+        expect(includesDeployments()).toBe(true);
+        await toggle(false);
+        expect(includesDeployments()).toBe(false);
+        const href = buildDeploymentEnvironmentHref({ serverId: 'other-home', projectSourceId: 'source', environmentId: 'existing' });
+        const addressed = resolveDestinationRefFromHref(read(), href);
+        expect(addressed).toMatchObject({ kind: 'deployments', params: { deploymentEnvironment: 'existing', serverId: 'other-home' } });
+        expect(hrefForDestinationRef(read(), addressed!)).toBe(href);
+        await toggle(true);
+        expect(includesDeployments()).toBe(true);
     });
     it('omits Bots from primary destinations when its feature is off while retaining contextual management', () => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { ...ALL_BUILTINS, bots: false, botsRoster: true } });

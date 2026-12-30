@@ -39,7 +39,7 @@ export function createNewSessionWizardTestProps(): NewSessionWizardTestProps {
             useMachinePickerSearch: false, onRefreshMachines: () => {}, setSelectedMachineId: () => {},
             getBestPathForMachine: () => '/Users/alice/repo', setSelectedPath: () => {},
             favoriteMachines: [], selectedPath: '/Users/alice/repo', recentPaths: [],
-            usePathPickerSearch: false, favoriteDirectories: [], setFavoriteDirectories: () => {},
+            favoriteDirectories: [], setFavoriteDirectories: () => {},
         },
         footer: { promptStore: createNewSessionPromptStore(''), setSessionPrompt: () => {}, handleCreateSession: () => {},
             canCreate: true, isCreating: false, emptyAutocompleteKinds: [], emptyAutocompleteSuggestions: async () => [],

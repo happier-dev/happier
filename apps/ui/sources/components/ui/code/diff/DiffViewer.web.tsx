@@ -13,7 +13,7 @@ import { getLoadedPierreRenderer, loadPierreRenderer } from './pierre/pierreRend
 import { ProseDiffViewer } from './prose/ProseDiffViewer';
 import { useDiffHunkSlots } from './hunks/useDiffHunkSlots';
 import { renderDiffHunkRow } from './hunks/DiffHunkRow';
-import { usePierreAllowed } from './inlineDiffScrollOwner.web';
+import { usePierreAllowed } from './pierre/usePierreAllowed';
 
 const PierreDiffViewer = retryableLazy(async () => ({ default: (await loadPierreRenderer()).PierreDiffViewer }));
 

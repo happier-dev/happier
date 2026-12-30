@@ -1,7 +1,7 @@
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/plugin-sdk/errors';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { SessionMessageSendResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/sessions';
+import { openSessionInputDestinationV1, type SessionMessageSendResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/sessions';
 import { isPluginActionApprovalRequestCreated, type ActionExecuteResult, type PluginClientActionContext } from '@happier-dev/plugin-sdk/actions';
 import type { FailureActionOutcome, FailureAgentAction } from '@happier-dev/plugin-sdk/ui';
 import {
@@ -17,7 +17,6 @@ import { TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1, TriageConfiguredStartRecovery
 import { TriageNativeFailureInputV1Schema, type TriageNativeFailureInputV1 } from './nativeFailureProtocol.js';
 
 type Context = Extract<TriageNativeFailureInputV1, { kind: 'launch' }>['context'];
-type Placement = Extract<TriageNativeFailureInputV1, { kind: 'launch' }>['placement'];
 type Operation = { handoff: TriageSessionHandoffInputV1; recovery?: TriageConfiguredStartRecoveryV1;
   pending?: Promise<ActionExecuteResult>; placementRequired?: true };
 
@@ -80,12 +79,19 @@ export function createTriageNativeFailureOwner() {
     if (!parsed.success) return unavailable('invalid_result');
     return parsed.data.kind === 'unavailable' ? unavailable(parsed.data.reason) : parsed.data;
   }
-  function resume(subject: Context, placement: Placement, context: PluginClientActionContext): Promise<ActionExecuteResult> | null {
+  function resume({ context: subject, placement, delivery, actionId }: Extract<TriageNativeFailureInputV1, { kind: 'launch' }>,
+    context: PluginClientActionContext): Promise<ActionExecuteResult> | null {
     const key = subjectKey(subject);
     const operation = operations.get(key);
     if (!operation) return null;
     if (operation.pending) return operation.pending;
     if (operation.placementRequired) {
+      // Nothing started yet, so what the person presses while the computer is still open counts.
+      if (actionId !== undefined && actionId !== operation.handoff.configuredActionId && operation.recovery === undefined) {
+        operations.delete(key);
+        return null;
+      }
+      if (delivery && operation.recovery === undefined) operation.handoff = TriageSessionHandoffInputV1Schema.parse({ ...operation.handoff, delivery });
       if (placement) {
         const { agentTargetKey, ...where } = placement;
         operation.handoff = TriageSessionHandoffInputV1Schema.parse({ ...operation.handoff,
@@ -132,8 +138,8 @@ export function createTriageNativeFailureOwner() {
       const subject = input.context;
       if (subject.kind === 'entries' || subject.kind === 'repository' || subject.kind === 'databaseFinding')
         return { kind: 'presentation', outcome: unavailable('invalid_input') };
-      const retained = resume(subject, input.placement, context);
-      if (retained) return { kind: 'presentation', outcome: present(await retained) } as const;
+      const retained = resume(input, context);
+      if (retained) return { kind: 'presentation', outcome: await openStarted(present(await retained), context) } as const;
       const choices = await readChoices(input.context, context);
       if (choices.kind === 'unavailable') return { kind: 'presentation', outcome: choices } as const;
       const wanted = input.actionId ?? choices.defaultActionId;
@@ -149,7 +155,7 @@ export function createTriageNativeFailureOwner() {
       const operation = { handoff };
       const key = subjectKey(subject);
       operations.set(key, operation);
-      const outcome = present(await runOperation(key, operation, context));
+      const outcome = await openStarted(present(await runOperation(key, operation, context)), context);
       return { kind: 'presentation', outcome: outcome?.kind === 'unavailable'
         ? { ...outcome, configuredActionId: selection.configuredActionId } : outcome } as const;
     },
@@ -183,6 +189,16 @@ export function presentTriageNativeFailureResult(result: ActionExecuteResult): F
   }
 }
 const present = presentTriageNativeFailureResult;
+
+/** The configured handoff never navigates. A person's press opens what it started, as a composed draft already did. */
+async function openStarted(outcome: FailureActionOutcome | null, context: PluginClientActionContext): Promise<FailureActionOutcome | null> {
+  const handoff = outcome?.kind === 'started' ? TriageSessionHandoffResultV1Schema.safeParse(outcome.handoff) : null;
+  if (!handoff?.success || handoff.data.kind !== 'sendResult' || context.signal.aborted) return outcome;
+  const opened = await openSessionInputDestinationV1({ ...handoff.data.session, signal: context.signal,
+    execute: (id, input, options) => context.ui.executeAction(id, input, options) });
+  // The Session exists but could not be shown: the person is sent to their Sessions, never left without an answer.
+  return opened.status === 'opened' || context.signal.aborted ? outcome : { kind: 'uncertain' };
+}
 
 export async function handleTriageNativeFailure(input: unknown, context: PluginClientActionContext): Promise<JsonValue> {
   const parsed = TriageNativeFailureInputV1Schema.parse(input);

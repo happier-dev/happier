@@ -20,6 +20,7 @@ import {
   formatGuardGrace,
   guardCandidateKey,
   resolveMemoryGuardRowState,
+  type MemoryGuardRowState,
 } from '@/components/machines/guard/guardPresentation';
 import { ReadOnlyValue } from '@/components/machines/guard/guardRows';
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
@@ -249,7 +250,8 @@ function GuardBody(
         testID={props.testID}
       />
     );
-  if (view.state.episode?.state === 'out_of_steps') {
+  const memory = resolveMemoryGuardRowState(view.policy, view.state, Date.now());
+  if (memory.kind === 'out_of_steps') {
     return (
       <MachineWidgetColumn testID={`${props.testID}.outOfOptions`}>
         <ToneSentence
@@ -275,7 +277,7 @@ function GuardBody(
     <GuardOn
       size={size}
       view={view}
-      policy={view.policy}
+      memory={memory}
       target={props.target}
       facts={facts}
       open={open}
@@ -341,7 +343,7 @@ function GuardWarning(
               duration,
             })}
       </Text>
-      {props.facts.recipient ? (
+      {props.facts.recipient && pending.kind !== 'terminal' ? (
         <Text style={styles.detail}>
           {t('machines.widgets.body.common.recipient')}
         </Text>
@@ -387,24 +389,32 @@ function GuardOn(
   props: Readonly<{
     size: WidgetSizeV1;
     view: MachineGuardViewV1;
-    policy: MachineGuardPolicyV1;
+    memory: MemoryGuardRowState;
     target: MachineWidgetTarget;
     facts: MachineWidgetMachineFacts;
     open: GuardOpen;
     testID: string;
   }>,
 ) {
-  const { size, view, policy, facts, open } = props;
+  const { size, view, memory, facts, open } = props;
+  const { policy } = view;
   const activity = useMachineGuardActivity({
     ...props.target,
     ...DEFAULT_MACHINE_GUARD_ACTIVITY_QUERY,
     enabled: size !== 'small',
   });
   const entries = activity.list?.entries;
-  const candidates = (
+  const memoryStatus = memory.kind === 'off' || memory.kind === 'paused' || memory.kind === 'unavailable' ? (
+    <Text
+      style={styles.detail}
+      testID={memory.kind === 'unavailable' ? `${props.testID}.memoryUnavailable` : undefined}
+    >
+      {describeMemoryGuardRow(memory, policy, facts.name)}
+    </Text>
+  ) : null;
+  const candidates = memoryStatus ?? (
     <GuardCandidates
       view={view}
-      policy={policy}
       facts={facts}
       open={open}
       short={size === 'small'}
@@ -498,7 +508,7 @@ function GuardOn(
       />
     );
   }
-  const ladder = (
+  const ladder = memoryStatus ?? (
     <GuardLadder
       ladder={view.ladder}
       lead={t('machines.widgets.body.guard.ladderLead')}
@@ -539,7 +549,6 @@ function GuardOn(
 function GuardCandidates(
   props: Readonly<{
     view: MachineGuardViewV1;
-    policy: MachineGuardPolicyV1;
     facts: MachineWidgetMachineFacts;
     open: GuardOpen;
     short: boolean;
@@ -561,25 +570,6 @@ function GuardCandidates(
       )}
     />
   );
-  const memory = resolveMemoryGuardRowState(
-    props.policy,
-    props.view.state,
-    Date.now(),
-  );
-  if (memory.kind === 'unavailable') {
-    // Windows reports no pressure signal: the memory guard cannot act, the rest of the guard still does.
-    return (
-      <View style={styles.section}>
-        {label}
-        <Text
-          style={styles.detail}
-          testID={`${props.testID}.memoryUnavailable`}
-        >
-          {describeMemoryGuardRow(memory, props.policy, props.facts.name)}
-        </Text>
-      </View>
-    );
-  }
   const candidates = props.view.ladder.steps
     .filter((step) => step.enabled && step.status !== 'off')
     .flatMap((step) => step.candidates)

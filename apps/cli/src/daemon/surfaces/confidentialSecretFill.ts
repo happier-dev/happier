@@ -3,6 +3,7 @@ import type { ActionExecutorDeps, ActionExecuteResult } from '@happier-dev/proto
 import type { PrivateSecretChoiceV1 } from '@happier-dev/protocol/approvals/privateSecretContinuationV1';
 import { writeInputPath } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { ActionExecuteResultSchema, projectUnexpectedActionFailureV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { registerSensitiveDiagnosticValues, redactBugReportSensitiveText,
@@ -143,6 +144,11 @@ export function createConfidentialActionInputsExecutor(input: ConfidentialMateri
       diagnosticLease = registerSensitiveDiagnosticValues(values);
       issued = true;
       const result = await args.execute(privateInput);
+      if (commandRequest && result.ok) {
+        // The delivery owner returns only a generated file locator and the requested variable.
+        const receipt = getActionSpec(SECRET_REQUEST_ACTION_ID_V1).outputSchema!.parse(result.result);
+        return { ok: true, result: receipt };
+      }
       // Preserve the protocol's envelope keys even when a selected short value
       // matches one; all consumer data (including nested keys) is redacted.
       const envelope = projectNativeJsonValueForTransport(result);

@@ -25,9 +25,6 @@ import {
     type MachineAdministrationTargetSelectionV1,
 } from '@/sync/domains/machines/administration/useTargetSelection';
 import { isMachineAdministrationExecutionTargetCurrent } from '@/sync/domains/machines/administration/operationCurrentness';
-import {
-    machineNpmRegistryProfilesGet,
-} from '@/sync/ops/machineNpmRegistryProfiles';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { UiNpmRegistryProfileDelivery } from '@/sync/ops/actions/npmRegistryProfileActionDeps';
 import { t } from '@/text';
@@ -155,7 +152,10 @@ export function NpmRegistryProfilesSection({
     }, []);
 
     const delivery = React.useMemo((): UiNpmRegistryProfileDelivery => ({
-        resolveExecutionTarget: (target) => {
+        resolveExecutionTarget: (target, operation) => {
+            if (operation === 'list') {
+                return daemonOperationsAvailableRef.current ? resolveExactExecutionTarget(target) : null;
+            }
             const current = mutationDeliveryRef.current;
             return current && machineAdministrationTargetsEqual(target, current.executionTarget.target)
                 ? current.executionTarget : null;
@@ -169,7 +169,7 @@ export function NpmRegistryProfilesSection({
         },
         acquireCredential: async (mutationId) => mutationDeliveryRef.current?.mutationId === mutationId
             ? mutationDeliveryRef.current.credential : null,
-    }), [isExecutionTargetCurrent]);
+    }), [isExecutionTargetCurrent, resolveExactExecutionTarget]);
     const executorOptions = React.useMemo(() => ({ npmRegistryProfileDelivery: delivery }), [delivery]);
     const actions = useMountedActionExecution(selectedTarget?.serverIdentityId, { executorOptions, retainInvocation: true });
 
@@ -180,29 +180,25 @@ export function NpmRegistryProfilesSection({
         refreshControllerRef.current = controller;
         const requestedSelection = selectionKey;
         const requestedTarget = selectedTarget;
-        if (!requestedTarget || !daemonOperationsAvailable) {
+        if (!requestedTarget || !daemonOperationsAvailable || !targetSelection.canExecute || !actions.ready) {
             if (!requestedTarget) setLoaded(null);
             setLoadError(false);
             setLoading(false);
             return;
         }
-        const executionTarget = resolveExactExecutionTarget(requestedTarget);
-        if (!executionTarget) {
-            setLoadError(false);
-            setLoading(false);
-            return;
-        }
-        // The list stays true when the same Machine reports a newer state meanwhile, as it does right after it reconnects.
-        const isReadCurrent = () => generation === refreshGenerationRef.current
-            && resolveExactExecutionTarget(requestedTarget) !== null;
+        const isReadCurrent = () => generation === refreshGenerationRef.current;
         setLoading(true);
         setLoadError(false);
         try {
-            const result = await machineNpmRegistryProfilesGet(executionTarget.machine.id, {
-                serverId: executionTarget.serverId,
+            const outcome = await actions.execute('plugins.npm_registry_profiles.list', { target: requestedTarget }, {
                 signal: controller.signal,
             });
             if (!isReadCurrent()) return;
+            if (!outcome.ok) {
+                if (outcome.errorCode !== 'npm_registry_target_not_current') setLoadError(true);
+                return;
+            }
+            const result = NpmRegistryProfileActionOutputSchemasV1['plugins.npm_registry_profiles.list'].parse(outcome.result);
             if (result.status === 'success') {
                 setLoaded({ selectionKey: requestedSelection, snapshot: result.snapshot });
             } else {
@@ -213,7 +209,7 @@ export function NpmRegistryProfilesSection({
         } finally {
             if (generation === refreshGenerationRef.current) setLoading(false);
         }
-    }, [daemonOperationsAvailable, resolveExactExecutionTarget, selectedTarget, selectionKey]);
+    }, [actions.execute, actions.ready, daemonOperationsAvailable, selectedTarget, selectionKey, targetSelection.canExecute]);
 
     React.useEffect(() => {
         void refresh();
@@ -411,7 +407,7 @@ export function NpmRegistryProfilesSection({
                 testID="settings.plugins.registries.add"
                 title={t('settingsPlugins.registriesAdd')}
                 onPress={() => { void openProfileEditor(null); }}
-                disabled={!daemonOperationsAvailable || !targetSelection.canExecute || loading || busyProfileId !== null}
+                disabled={!daemonOperationsAvailable || !targetSelection.canExecute || !snapshot || loading || busyProfileId !== null}
                 showChevron={false}
             />
             {loading && !snapshot ? <Item title={t('common.loading')} mode="info" showChevron={false} /> : null}

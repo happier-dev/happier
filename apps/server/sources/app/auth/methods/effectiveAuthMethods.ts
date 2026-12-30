@@ -16,7 +16,6 @@ import {
 } from "@/app/auth/methods/accountProvisionModes";
 import { resolveDeploymentAuthProviderFeatures } from "@/app/auth/providers/deploymentProviderFeatures";
 import type { AuthProviderFeatures } from "@/app/auth/providers/types";
-import { resolveKeylessAutoProvisionEligibility } from "@/app/auth/keyless/resolveKeylessAutoProvisionEligibility";
 import { resolveKeylessAccountsEnabled } from "@/app/features/e2ee/resolveKeylessAccountsEnabled";
 import { readAuthOauthKeylessFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { applyHomeAuthenticationPolicyToEnv } from "@/app/home/governance/homeAuthenticationPolicyEnv";
@@ -74,6 +73,8 @@ export type EffectiveAuthMethodInputs = Readonly<{
      * would reject.
      */
     emailDeliveryReady?: boolean;
+    /** Mailbox proof already validated for this native email provisioning request. */
+    nativeEmailProvisionProof?: "verified";
     /** A server-validated bounded Team source may admit provisioning under a closed Home. */
     admission?: Readonly<{
         kind: "team_invitation" | "team_provisioned_identity" | "team_jit_identity";
@@ -82,20 +83,6 @@ export type EffectiveAuthMethodInputs = Readonly<{
 
 function normalizeId(value: unknown): string {
     return String(value ?? "").trim().toLowerCase();
-}
-
-function narrowForMailReadiness(
-    actions: readonly EffectiveAuthMethodAction[],
-    mailDependentActions: readonly AuthMethodActionId[] | undefined,
-    emailDeliveryReady: boolean | undefined,
-): readonly EffectiveAuthMethodAction[] {
-    if (!mailDependentActions || mailDependentActions.length === 0) return actions;
-    if (emailDeliveryReady === true) return actions;
-    return actions.map((action) =>
-        action.enabled && mailDependentActions.includes(action.id)
-            ? { ...action, enabled: false, reason: "email_delivery_unavailable" as const }
-            : action,
-    );
 }
 
 export type ProviderAuthMethodActionInput = Readonly<{
@@ -118,7 +105,6 @@ export function createProviderAuthMethodActionTable(
 ): (input: ProviderAuthMethodActionInput) => readonly EffectiveAuthMethodAction[] {
     const keyless = readAuthOauthKeylessFeatureEnv(env);
     const keylessAccountsEnabled = resolveKeylessAccountsEnabled(env);
-    const keylessAutoProvisionEligible = resolveKeylessAutoProvisionEligibility(env).ok;
     return (input) => {
         const available = input.enabled && input.configured;
         const keylessLoginEnabled = available
@@ -138,11 +124,21 @@ export function createProviderAuthMethodActionTable(
             { id: "login", enabled: keylessLoginEnabled, mode: "keyless" },
             {
                 id: "provision",
-                enabled: keylessLoginEnabled && keyless.autoProvision && keylessAutoProvisionEligible,
+                enabled: keylessLoginEnabled && keyless.autoProvision,
                 mode: "keyless",
             },
         ]);
     };
+}
+
+export function isAuthMethodActionEnabled(
+    decision: EffectiveAuthMethodDecision | undefined,
+    actionId: AuthMethodActionId,
+    mode?: EffectiveAuthMethodAction["mode"],
+): boolean {
+    return decision?.actions.some((action) => action.enabled
+        && action.id === actionId
+        && (mode === undefined || action.mode === mode || action.mode === "either")) === true;
 }
 
 function actionHasPermittedAccountMode(
@@ -173,7 +169,7 @@ export function isAccountProvisionModePermittedByHomePolicy(
 }
 
 /**
- * The narrowing half of the persisted Home policy (plan `2026-09-26-home-owner-console` §3.4).
+ * Narrows the action table to the deployment's storage policy and persisted Home rules.
  *
  * The widening half never reaches this function as a special case: a document value for a key the
  * deployment left unset is already in the env the decision was built from
@@ -198,8 +194,7 @@ export function applyHomePolicyToAuthMethodDecision(
                 : action),
         };
     }
-    if (!homePolicy || homePolicy.status === "inherited") return decision;
-    if (homePolicy.status === "unreadable") {
+    if (homePolicy?.status === "unreadable") {
         return {
             ...decision,
             actions: decision.actions.map((action) => ({
@@ -212,12 +207,12 @@ export function applyHomePolicyToAuthMethodDecision(
         };
     }
 
-    const policy = homePolicy.policy;
-    const enabledMethodIds = policy.enabledMethodIds?.map(normalizeId);
+    const policy = homePolicy?.status === "narrowed" ? homePolicy.policy : undefined;
+    const enabledMethodIds = policy?.enabledMethodIds?.map(normalizeId);
     const methodEnabled = !enabledMethodIds || enabledMethodIds.includes(normalizeId(decision.id));
     const allowedProvisionModes = decision.allowedProvisionModes
         .filter((mode) => isAccountProvisionModePermittedByHomePolicy(homePolicy, mode));
-    const recommendedProvisionMode = policy.recommendedProvisioningMode
+    const recommendedProvisionMode = policy?.recommendedProvisioningMode
         ? (allowedProvisionModes.includes(policy.recommendedProvisioningMode)
             ? policy.recommendedProvisioningMode
             : null)
@@ -230,15 +225,15 @@ export function applyHomePolicyToAuthMethodDecision(
         actions: decision.actions.map((action) => {
             if (!action.enabled) return action;
             if (!methodEnabled) return { ...action, enabled: false, reason: "method_not_enabled" as const };
-            // Persisted permitted Account modes govern construction of new
-            // Accounts only. Existing Accounts retain their stored mode, so
-            // applying this narrowing to login/connect would strand a valid
-            // Account merely because the Home later changed its provisioning
-            // policy.
-            if (action.id === "provision" && !actionHasPermittedAccountMode(action, allowedProvisionModes)) {
+            // The legacy Home key challenge authenticates with a signing key
+            // even when that Home creates a Plain Account. Directory key signup
+            // separately uses the allowed modes on this same decision.
+            const legacyHomeKeyProvision = decision.id === "key_challenge" && !policy?.permittedAccountModes;
+            if (action.id === "provision" && !legacyHomeKeyProvision
+                && !actionHasPermittedAccountMode(action, allowedProvisionModes)) {
                 return { ...action, enabled: false, reason: "account_mode_unavailable" as const };
             }
-            if (action.id === "provision" && policy.admission && policy.admission !== "self_service"
+            if (action.id === "provision" && policy?.admission && policy.admission !== "self_service"
                 && !(admission && policy.admission === "invitation_only")) {
                 return { ...action, enabled: false, reason: "provisioning_not_enabled" as const };
             }
@@ -262,7 +257,6 @@ export function applyHomePolicyToAuthMethodDecision(
 export function resolveEffectiveAuthMethodDecisions(
     inputs: EffectiveAuthMethodInputs,
 ): readonly EffectiveAuthMethodDecision[] {
-    const { emailDeliveryReady } = inputs;
     // Both directions: the document's values for keys the deployment left unset, then the narrowing.
     const env = inputs.homeAuthenticationPolicy
         ? applyHomeAuthenticationPolicyToEnv(inputs.env, inputs.homeAuthenticationPolicy)
@@ -275,15 +269,13 @@ export function resolveEffectiveAuthMethodDecisions(
         const resolved = module.resolveAuthMethod({
             env,
             policy,
+            ...(inputs.emailDeliveryReady === undefined ? {} : { emailDeliveryReady: inputs.emailDeliveryReady }),
+            ...(inputs.nativeEmailProvisionProof === undefined ? {} : { nativeEmailProvisionProof: inputs.nativeEmailProvisionProof }),
             ...(inputs.admission ? { admission: inputs.admission } : {}),
         });
         return applyHomePolicyToAuthMethodDecision({
             id: normalizeId(resolved.id),
-            actions: narrowForMailReadiness(
-                resolved.actions as readonly EffectiveAuthMethodAction[],
-                module.mailDependentActions,
-                emailDeliveryReady,
-            ),
+            actions: resolved.actions as readonly EffectiveAuthMethodAction[],
             allowedProvisionModes,
             recommendedProvisionMode,
             ...(resolved.ui ? { ui: resolved.ui } : {}),

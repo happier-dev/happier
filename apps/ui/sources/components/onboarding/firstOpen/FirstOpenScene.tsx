@@ -26,6 +26,8 @@ export function FirstOpenScene(props: Readonly<{
     warmup?: GlyphSurfaceWarmup;
     placement?: FirstOpenPlacement;
     destinationPose?: WelcomePlanetState;
+    /** The destination's highest place for the planet's upper edge, inside its window. */
+    minLimb?: number;
     /** A slow boot's launch curtain mark, which the opening carries on (`takeLaunchCurtainMark`). */
     continueFrom?: OpeningContinuation;
     onReady: (status: GlyphSurfaceReadiness) => void;
@@ -39,11 +41,12 @@ export function FirstOpenScene(props: Readonly<{
     const opening = useMemo(() => createOpeningTimeline({
         width, height, theme: appearance, ink, continueFrom,
         windowRect: props.placement?.windowRect,
+        minLimb: props.minLimb,
         cursor: props.placement?.cursor ? { x: props.placement.cursor[0], y: props.placement.cursor[1] } : undefined,
         // In-app, the Welcome draws the planet beneath its own text (`createOpeningPlanet`).
         planet: props.placement !== undefined,
         destinationPose: props.destinationPose,
-    }), [width, height, appearance, ink, continueFrom, props.placement, props.destinationPose]);
+    }), [width, height, appearance, ink, continueFrom, props.placement, props.destinationPose, props.minLimb]);
     const build = useOpeningBuildGlyphs();
     const { epoch, holding } = props;
     const buildStartS = build && epoch !== null ? (build.animation.epoch - epoch) / 1000 : 0;

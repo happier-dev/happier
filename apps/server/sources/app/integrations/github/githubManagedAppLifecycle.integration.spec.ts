@@ -1,5 +1,5 @@
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 
@@ -30,17 +30,27 @@ import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/action
 import { CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_MANAGEMENT_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
-import { deriveBoxSecretKeyFromSeed, openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
+import { openXWingBoxV1WithPortableKem } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { signMachineInstallationBindingV1, signMachineInstallationBindingV3 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createPluginAvailabilityOperations } from '@/app/plugins/availability/operations';
 import { registerTeamCredentialProviderBrokerRoutes } from '@/app/teams/credentials/providerBrokerRoutes';
+import { issueGitHubRepositoryCredentialToInstallation } from './githubRepositoryCredentialDelivery';
 import { registerGitHubAppCloneCredentialRoute } from './githubAppCloneCredentialRoute';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createSignedPluginInstallationPublisherHeader, createTrustedMachineInstallation } from '@/testkit/pluginInstallationPublisherTestkit';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { createProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { resolveMachineAdmission } from '@/app/machines/machineAccess';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { registerGitHubAppCloneSourcesRoute, registerManagedGitHubAppRoutes } from "./githubManagedAppRoutes";
 import * as githubAppCrypto from "./githubManagedApp";
+import * as outboundIdentityFetch from "@/app/net/outboundIdentityFetch";
+import { completeGitHubAppManifestSetup } from "./githubManagedAppManifest";
 
 import { resolveHomeGovernanceAuthority } from "@/app/home/governance/homeCapabilities";
 import { db } from "@/storage/db";
@@ -119,6 +129,7 @@ function serveGitHubRepositories(input: Readonly<{
     readers: Readonly<Record<string, readonly number[]>>;
     /** The account that now holds a login, where it isn't the one that was asked for. */
     answeredUserId?: number;
+    onRepositoryPage?: (page: number) => void;
 }>): string[] {
     const calls: string[] = [];
     const missing = () => Object.assign(new Error('Not Found'), { status: 404 });
@@ -136,7 +147,9 @@ function serveGitHubRepositories(input: Readonly<{
             if (route === 'GET /installation/repositories') {
                 const rows = input.repositories.filter(row => covered === 'all' || row.id === Number(covered));
                 const size = Number(request.per_page);
-                return { data: { repositories: rows.slice((Number(request.page) - 1) * size, Number(request.page) * size) } };
+                const page = Number(request.page);
+                input.onRepositoryPage?.(page);
+                return { data: { repositories: rows.slice((page - 1) * size, page * size) } };
             }
             if (route === 'GET /user/{account_id}') return { data: { id: request.account_id, login: `login-${request.account_id}` } };
             if (route === 'GET /repos/{owner}/{repo}/collaborators/{username}/permission') {
@@ -167,6 +180,127 @@ async function createVerifiedInstallation(input: Readonly<{ ownerTeamId: string 
 
 const PRIVATE_REPOSITORY = { id: 99, full_name: 'Acme/secret', default_branch: 'main', private: true };
 const PUBLIC_REPOSITORY = { id: 98, full_name: 'Acme/open', default_branch: 'main', private: false };
+
+it('opens an exact private repository through a current Project share and its linked setter', async () => {
+    const setter = await createAccount('owner');
+    const { accountId: requester } = await createRotatedE2eeAccount();
+    const installation = await createVerifiedInstallation({ ownerTeamId: null, createdByAccountId: setter });
+    const setterGitHub = await linkedGitHubUserId(setter);
+    const serverId = await getOrCreateServerIdentityId();
+    await makeShareEligibleForTest(setter, requester);
+    const audience = [{ principal: { kind: 'account', accountId: requester }, level: 'view' }];
+    const repository = (baseUrl: string) => ({
+        provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl },
+        repository: { nameWithOwner: 'acme/SECRET' }, protocol: 'https',
+    });
+    const share = (baseUrl: string) => inTx(tx => createProjectSourceInTx(tx, setter, {
+        name: 'Shared code', serverId, requestKey: randomUUID(), audience, repository: repository(baseUrl),
+    }, PRESENT_USER));
+    const setReaders = (readers: readonly number[]) => serveGitHubRepositories({
+        repositories: [PRIVATE_REPOSITORY], readers: { 'Acme/secret': readers },
+    });
+    const signal = new AbortController().signal;
+    const directory = (search = 'Acme/secret') => listGitHubAppCloneSources({
+        requesterAccountId: requester, authentication: PRESENT_USER, signal,
+        input: { kind: 'repositories', installationId: installation.id, search },
+    });
+    const token = () => issueGitHubAppCloneCredential({
+        requesterAccountId: requester, machineId: 'controller', installationId: installation.id,
+        repositoryId: PRIVATE_REPOSITORY.id, signal,
+    });
+    const expectRefused = async () => {
+        await expect(directory()).resolves.toMatchObject({ kind: 'repositories', repositories: [] });
+        await expect(token()).resolves.toEqual({ ok: false, code: 'github_account_access_required' });
+    };
+
+    setReaders([setterGitHub]);
+    const guest = await createAccount('member');
+    const session = await db.session.create({ data: {
+        accountId: setter, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain',
+    } });
+    await db.sessionGrant.create({ data: {
+        sessionId: session.id, principalKind: 'account', accountId: guest, createdByAccountId: setter, accessLevel: 'view',
+    } });
+    expect(await share('https://github.enterprise.example')).toMatchObject({ ok: true });
+    await expectRefused();
+    const shared = await share('https://github.com/');
+    if (!shared.ok) throw new Error(shared.error);
+    await expect(directory('Acme/sec')).resolves.toMatchObject({ kind: 'repositories', repositories: [] });
+    await expect(directory()).resolves.toMatchObject({ kind: 'repositories', repositories: [{ nameWithOwner: 'Acme/secret' }] });
+    await expect(token()).resolves.toMatchObject({ ok: true, credential: { token: 'covers:99' } });
+
+    await expect(listGitHubAppCloneSources({
+        requesterAccountId: guest, authentication: PRESENT_USER, signal,
+        input: { kind: 'repositories', installationId: installation.id, search: 'Acme/secret' },
+    })).resolves.toMatchObject({ kind: 'repositories', repositories: [] });
+    await expect(issueGitHubAppCloneCredential({
+        requesterAccountId: guest, machineId: 'controller', installationId: installation.id,
+        repositoryId: PRIVATE_REPOSITORY.id, signal,
+    })).resolves.toEqual({ ok: false, code: 'github_account_access_required' });
+
+    setReaders([]);
+    await expectRefused();
+    setReaders([setterGitHub]);
+    await db.accountIdentity.deleteMany({ where: { accountId: setter, provider: 'github' } });
+    await expectRefused();
+
+    await db.accountIdentity.create({ data: { accountId: setter, provider: 'github', providerUserId: String(setterGitHub),
+        providerLogin: 'relinked-setter', profile: { id: setterGitHub, login: 'relinked-setter' } } });
+    expect(await inTx(tx => updateProjectSourceInTx(tx, setter, {
+        sourceId: shared.source.id, serverId, expectedRevision: shared.source.revision, patch: { audience: [] },
+    }, PRESENT_USER))).toMatchObject({ ok: true });
+    await expectRefused();
+});
+
+it('uses the manager who selected the current repository and clears attribution when it is removed', async () => {
+    const creator = await createAccount('owner');
+    const manager = await createAccount('member');
+    const requester = await createAccount('member');
+    const installation = await createVerifiedInstallation({ ownerTeamId: null, createdByAccountId: creator });
+    const team = await db.team.create({ data: { name: 'Repository selection',
+        memberships: { create: [{ accountId: creator, role: 'owner' }, { accountId: manager, role: 'admin' },
+            { accountId: requester, role: 'member' }] } } });
+    const repository = (nameWithOwner: string) => ({
+        provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+        repository: { nameWithOwner }, protocol: 'https',
+    });
+    const serverId = await getOrCreateServerIdentityId();
+    const created = await inTx(tx => createProjectSourceInTx(tx, creator, {
+        serverId, requestKey: randomUUID(), name: 'Replaced code',
+        owner: { kind: 'team', teamId: team.id }, repository: repository('Acme/previous'),
+    }, PRESENT_USER));
+    if (!created.ok) throw new Error(created.error);
+    const update = (expectedRevision: number, patch: unknown) => inTx(tx => updateProjectSourceInTx(tx, manager, {
+        serverId, sourceId: created.source.id, expectedRevision, patch,
+    }, PRESENT_USER));
+    const replaced = await update(created.source.revision, { repository: repository('Acme/secret') });
+    if (!replaced.ok) throw new Error(replaced.error);
+    const token = () => issueGitHubAppCloneCredential({
+        requesterAccountId: requester, machineId: 'controller', installationId: installation.id,
+        repositoryId: PRIVATE_REPOSITORY.id, signal: new AbortController().signal,
+    });
+    const setReaders = async (accountId: string) => serveGitHubRepositories({
+        repositories: [PRIVATE_REPOSITORY], readers: { 'Acme/secret': [await linkedGitHubUserId(accountId)] },
+    });
+    await setReaders(creator);
+    await expect(token()).resolves.toEqual({ ok: false, code: 'github_account_access_required' });
+    await setReaders(manager);
+    await expect(token()).resolves.toMatchObject({ ok: true, credential: { token: 'covers:99' } });
+
+    const renamed = await update(replaced.source.revision, { name: 'Renamed' });
+    if (!renamed.ok) throw new Error(renamed.error);
+    await expect(token()).resolves.toMatchObject({ ok: true, credential: { token: 'covers:99' } });
+    const cleared = await update(renamed.source.revision, { repository: null });
+    if (!cleared.ok) throw new Error(cleared.error);
+    await expect(token()).resolves.toEqual({ ok: false, code: 'github_account_access_required' });
+
+    expect(await update(cleared.source.revision, { repository: repository('Acme/secret') })).toMatchObject({ ok: true });
+    await expect(token()).resolves.toMatchObject({ ok: true });
+    await db.account.delete({ where: { id: manager } });
+    await expect(db.projectSource.findUniqueOrThrow({ where: { id: created.source.id } }))
+        .resolves.toMatchObject({ repositorySetByAccountId: null, deletedAt: null });
+    await expect(token()).resolves.toEqual({ ok: false, code: 'github_account_access_required' });
+});
 
 it.each(['home', 'team'] as const)('opens a private repository of a %s App only to people whose own GitHub account reads it', async owner => {
     const administrator = await createAccount(owner === 'home' ? 'owner' : 'member');
@@ -213,6 +347,53 @@ it.each(['home', 'team'] as const)('opens a private repository of a %s App only 
     await expect(issue(administrator)).resolves.toEqual({ ok: false, code: 'github_account_access_required' });
     const events = await db.homeAdministrationEvent.findMany({ where: { targetId: installation.registrationId } });
     expect(events.map(event => event.actorAccountId).sort()).toEqual([stranger, unlinked, reader].sort());
+});
+
+it('stops reading GitHub when a filtered page and its next match are known', async () => {
+    const administrator = await createAccount('owner');
+    const member = await createAccount('member');
+    const installation = await createVerifiedInstallation({ ownerTeamId: null, createdByAccountId: administrator });
+    const publicRows = Array.from({ length: 205 }, (_, i) => ({
+        id: i + 1, full_name: `Acme/match-${i + 1}`, default_branch: 'main', private: false,
+    }));
+    const inaccessible = { ...PRIVATE_REPOSITORY, id: 1000, full_name: 'Acme/match-private' };
+    const gap = { ...PUBLIC_REPOSITORY, id: 1001, full_name: 'Acme/other' };
+    const pages: number[] = [];
+    let lastAvailablePage = 2;
+    serveGitHubRepositories({
+        repositories: [...publicRows.slice(0, 100), inaccessible, gap, ...publicRows.slice(100)],
+        readers: {},
+        onRepositoryPage: page => {
+            pages.push(page);
+            if (page > lastAvailablePage) throw new Error('Upstream page unavailable');
+        },
+    });
+    const list = (accountId: string, page: number, search: string) => listGitHubAppCloneSources({
+        requesterAccountId: accountId, authentication: PRESENT_USER,
+        input: { kind: 'repositories', installationId: installation.id, page, search },
+        signal: new AbortController().signal,
+    });
+    const names = (from: number, to: number) => publicRows.slice(from, to).map(row => expect.objectContaining({ id: row.id }));
+    const first = await list(member, 1, 'match');
+    expect(first).toMatchObject({ kind: 'repositories', repositories: names(0, 100), nextPage: 2 });
+    expect(pages).toEqual([1, 2]);
+
+    lastAvailablePage = 3;
+    pages.length = 0;
+    await expect(list(member, 2, 'match')).resolves.toMatchObject({
+        kind: 'repositories', repositories: names(100, 200), nextPage: 3,
+    });
+    expect(pages).toEqual([1, 2, 3]);
+
+    pages.length = 0;
+    await expect(list(member, 3, 'match')).resolves.toMatchObject({
+        kind: 'repositories', repositories: names(200, 205), nextPage: null,
+    });
+    expect(pages).toEqual([1, 2, 3]);
+    await expect(list(administrator, 2, 'match')).resolves.toMatchObject({
+        kind: 'repositories', repositories: [expect.objectContaining({ id: inaccessible.id }), ...names(100, 199)],
+        nextPage: 3,
+    });
 });
 
 it('gives a chat the key of one repository when its owner manages the App or reads the repository', async () => {
@@ -476,7 +657,8 @@ it('lists a verified Home installation from public metadata without opening its 
 
 it('hands a Team repository credential only to the proved daemon for the admitted requester', async () => {
     const installer = await createAccount('member');
-    const requester = (await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } })).id;
+    const publicKey = Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('hex');
+    const requester = (await db.account.create({ data: { publicKey, encryptionMode: 'plain' } })).id;
     const foreign = (await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } })).id;
     const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
     const team = await db.team.create({ data: { name: 'Channels App broker Team' } });
@@ -500,7 +682,9 @@ it('hands a Team repository credential only to the proved daemon for the admitte
     const installationId = randomUUID();
     const keyPair = tweetnacl.sign.keyPair();
     await createTrustedMachineInstallation({ accountId: custodian.id, machineId, installationId, keyPair });
+    const recipient = await createXWingDraft11Recipient(randomBytes(32));
     await db.machine.update({ where: { id: machineId }, data: {
+        installationXWingPublicKey: Uint8Array.from(recipient.publicKey),
         metadata: encodePlainMachineStoredContent({ host: 'channels', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/custodian', happyHomeDir: '/home/custodian/.happier' }),
         daemonState: encodePlainMachineStoredContent({ status: 'running' }),
@@ -520,7 +704,8 @@ it('hands a Team repository credential only to the proved daemon for the admitte
             machineId, pluginId, materializationId, version: '1.0.0', sourceClass: 'bundledFirstParty',
             portableRelease: false, uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: Date.now() }] },
     } });
-    const admittedOperation = async (accountId: string, operation: 'channel' | 'worktree' | 'clone' = 'channel') => {
+    const admittedOperation = async (accountId: string, operation: 'channel' | 'worktree' | 'clone' = 'channel',
+        operationHomeId = serverIdentityId) => {
         const grant = await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id,
             machineId, principal: { kind: 'account', accountId }, level: 'admin' }));
         expect(grant.kind).toBe('saved');
@@ -531,14 +716,15 @@ it('hands a Team repository credential only to the proved daemon for the admitte
         const target = { kind: 'machine' as const, machineId };
         const action = { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionCreate };
         const input: JsonValue = operation === 'channel' ? { action, input: {} } : operation === 'clone' ? {
-            serverId: serverIdentityId, machineId,
+            serverId: operationHomeId, machineId,
             source: { kind: 'repository', selector: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                 repository: { nameWithOwner: 'Acme/repository' }, protocol: 'https' } },
             materialization: { kind: 'clone', destinationParentPath: '/workspaces', destinationDirectoryName: 'repository',
                 authentication: 'connected_account', gitHubApp: { installationId: installation.id, repositoryId: 99 } },
         } : {};
         const authorization = await auth.mintExternalActionExecutionAuthorization({
-            serverIdentityId, accountId, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
+            serverIdentityId: operationHomeId, accountId, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch,
+                ...(operation === 'clone' ? { evidence: [{ kind: 'home_method', methodId: 'key_challenge' }] } : {}) },
             machineId, admittedMachineRole: admission.role, requestId, target,
             actionId: operation === 'channel' ? ACTION_INVOKE_ACTION_ID_V1 : operation === 'clone' ? 'projects.open' : 'scm.worktree.remove',
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input }),
@@ -588,11 +774,7 @@ it('hands a Team repository credential only to the proved daemon for the admitte
         expect(issued.body).not.toContain('covers:99');
         const result = GitHubChannelRepositoryCredentialResponseV1Schema.parse(issued.json());
         if (!result.ok) throw new Error(result.code);
-        const bundle = Buffer.from(result.sealedCredential, 'base64');
-        const opened = openBoxBundleWithSecretKey({ bundle,
-            recipientSecretKey: deriveBoxSecretKeyFromSeed(keyPair.secretKey.subarray(0, 32)) });
-        expect(JSON.parse(new TextDecoder().decode(opened!))).toMatchObject({ token: 'covers:99',
-            githubInstallationId: '1845', botLogin: 'channels-broker[bot]' });
+
         serveGitHubRepositories({ repositories: [{ id: 99, full_name: 'Acme/repository', default_branch: 'main', private: true }],
             readers: { 'Acme/repository': [8802] } });
         const cloneBody = { selection: { installationId: installation.id, repositoryId: 99 },
@@ -600,38 +782,135 @@ it('hands a Team repository credential only to the proved daemon for the admitte
         const unprovedClone = await app.inject({ method: 'POST', url: GITHUB_APP_CLONE_CREDENTIAL_PATH_V1,
             payload: cloneBody, headers: { authorization: `Bearer ${token}` } });
         expect(unprovedClone.json()).toMatchObject({ ok: false, code: 'requester_unavailable' });
-        const wrongTargetBody = { ...cloneBody, targetMachineId: randomUUID() };
-        const wrongTarget = await app.inject({ method: 'POST', url: GITHUB_APP_CLONE_CREDENTIAL_PATH_V1,
-            payload: wrongTargetBody, headers: { authorization: `Bearer ${token}`,
+        const requestClone = (body = cloneBody) => app.inject({ method: 'POST', url: GITHUB_APP_CLONE_CREDENTIAL_PATH_V1,
+            payload: body, headers: { authorization: `Bearer ${token}`,
                 [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
-                    keyPair, machineId, installationId, path: GITHUB_APP_CLONE_CREDENTIAL_PATH_V1, body: wrongTargetBody,
-                }) } });
-        expect(wrongTarget.json()).toMatchObject({ ok: false, code: 'target_unavailable' });
-        const requestClone = () => app.inject({ method: 'POST', url: GITHUB_APP_CLONE_CREDENTIAL_PATH_V1, payload: cloneBody,
-            headers: { authorization: `Bearer ${token}`,
-                [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
-                    keyPair, machineId, installationId, path: GITHUB_APP_CLONE_CREDENTIAL_PATH_V1, body: cloneBody,
+                    keyPair, machineId, installationId, path: GITHUB_APP_CLONE_CREDENTIAL_PATH_V1, body,
                 }) } });
         const withoutAccess = await requestClone();
         expect(withoutAccess.statusCode).toBe(403);
         expect(withoutAccess.json()).toEqual({ ok: false, code: 'github_account_access_required' });
-        await db.accountIdentity.updateMany({ where: { accountId: requester, provider: 'github' }, data: { providerUserId: '8802' } });
+        await db.accountIdentity.updateMany({ where: { accountId: installer, provider: 'github' }, data: { providerUserId: '8802' } });
+        const sharedProject = await inTx(tx => createProjectSourceInTx(tx, installer, {
+            serverId: serverIdentityId, requestKey: randomUUID(), name: 'Team repository for clone',
+            owner: { kind: 'team', teamId: team.id },
+            repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+                repository: { nameWithOwner: 'Acme/repository' }, protocol: 'https' },
+        }, PRESENT_USER));
+        expect(sharedProject).toMatchObject({ ok: true });
+        vi.stubEnv('HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED', '1');
+        await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: {
+            v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }],
+        } } });
+        const otherHomeBody = { ...cloneBody, requesterOperation: await admittedOperation(requester, 'clone', 'srv_otherCloneFixture') };
+        const otherHomeClone = await app.inject({ method: 'POST', url: GITHUB_APP_CLONE_CREDENTIAL_PATH_V1,
+            payload: otherHomeBody, headers: { authorization: `Bearer ${token}`,
+                [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                    keyPair, machineId, installationId, path: GITHUB_APP_CLONE_CREDENTIAL_PATH_V1, body: otherHomeBody,
+                }) } });
+        expect(otherHomeClone.json()).toMatchObject({ ok: false, code: 'requester_unavailable' });
         const clone = await requestClone();
         expect(clone.statusCode, clone.body).toBe(200);
-        const substitutedBody = { ...cloneBody, selection: { installationId: installation.id, repositoryId: 100 } };
-        const substituted = await app.inject({ method: 'POST', url: GITHUB_APP_CLONE_CREDENTIAL_PATH_V1,
-            payload: substitutedBody, headers: { authorization: `Bearer ${token}`,
-                [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
-                    keyPair, machineId, installationId, path: GITHUB_APP_CLONE_CREDENTIAL_PATH_V1, body: substitutedBody,
-                }) } });
-        expect(substituted.json()).toMatchObject({ ok: false, code: 'requester_unavailable' });
+        const otherRegistrationId = randomUUID();
+        await db.gitHubAppRegistration.create({ data: {
+            id: otherRegistrationId, ownerTeamId: team.id, createdByAccountId: installer, state: 'verified',
+            githubHost: 'https://github.com', githubAppId: 1944n, githubClientId: 'Iv1.other-app', githubAppSlug: 'other-app',
+            config: githubAppCrypto.createGitHubAppRegistrationConfigV1(secrets),
+            encryptedSecrets: githubAppCrypto.encryptGitHubAppRegistrationSecretsV1({
+                registrationId: otherRegistrationId, secrets,
+            }),
+        } });
+        const otherInstallation = await db.gitHubAppInstallation.create({ data: {
+            registrationId: otherRegistrationId, githubInstallationId: 1945n, githubOrganizationId: 1846n,
+            githubOrganizationLogin: 'Acme', repositorySelection: 'selected', state: 'verified',
+        } });
+        const substitutions = [
+            { body: { ...cloneBody, selection: { ...cloneBody.selection, installationId: otherInstallation.id } },
+                code: 'requester_unavailable' },
+            { body: { ...cloneBody, selection: { ...cloneBody.selection, repositoryId: 100 } },
+                code: 'requester_unavailable' },
+            { body: { ...cloneBody, targetMachineId: randomUUID() }, code: 'target_unavailable' },
+        ];
+        for (const { body, code } of substitutions) {
+            githubMocks.appRequest.mockClear();
+            const refusedClone = await requestClone(body);
+            expect(refusedClone.statusCode).toBe(403);
+            expect(refusedClone.json()).toEqual({ ok: false, code });
+            expect(githubMocks.appRequest).not.toHaveBeenCalled();
+        }
         expect(clone.body).not.toContain('covers:99');
         const cloneResult = GitHubAppCloneCredentialResponseV1Schema.parse(clone.json());
         if (!cloneResult.ok) throw new Error(cloneResult.code);
-        expect(JSON.parse(new TextDecoder().decode(openBoxBundleWithSecretKey({
-            bundle: Buffer.from(cloneResult.sealedCredential, 'base64'),
-            recipientSecretKey: deriveBoxSecretKeyFromSeed(keyPair.secretKey.subarray(0, 32)),
-        })!))).toMatchObject({ token: 'covers:99' });
+        const open = async (sealed: string, route: string) => {
+            const opened = await openXWingBoxV1WithPortableKem({
+                envelope: Buffer.from(sealed, 'base64'), recipient, purpose: 'team-credential', context: new TextEncoder().encode(route),
+            });
+            if (!opened) throw new Error(`Missing installation-sealed credential for ${route}`);
+            return JSON.parse(new TextDecoder().decode(opened));
+        };
+        await expect(open(cloneResult.sealedCredential, GITHUB_APP_CLONE_CREDENTIAL_PATH_V1)).resolves.toMatchObject({ token: 'covers:99' });
+        await expect(open(result.sealedCredential, GITHUB_CHANNEL_REPOSITORY_CREDENTIAL_PATH_V1)).resolves.toMatchObject({ token: 'covers:99',
+            githubInstallationId: '1845', botLogin: 'channels-broker[bot]' });
+        const recoverySecret = randomBytes(32);
+        const accountMlDsa65Pk = Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)))
+            .toString('base64url');
+        const receiver = await createXWingDraft11Recipient(randomBytes(32));
+        const target = { v: 1 as const, homeId: serverIdentityId, accountId: requester, machineId: randomUUID(),
+            installationId: randomUUID(), installationEd25519Pk: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url'),
+            installationXWingPk: Buffer.from(receiver.publicKey).toString('base64url') };
+        const targetBinding = await signMachineInstallationBindingV1({ payload: target, recoverySecret, accountMlDsa65Pk, randomBytes });
+        const controllerBinding = await signMachineInstallationBindingV1({
+            payload: { ...target, machineId, installationId, installationEd25519Pk: Buffer.from(keyPair.publicKey).toString('base64url'),
+                installationXWingPk: Buffer.from(recipient.publicKey).toString('base64url') },
+            recoverySecret, accountMlDsa65Pk, randomBytes,
+        });
+        if (!targetBinding || !controllerBinding) throw new Error('Failed to sign recipient fixture');
+        const restrictedBinding = signMachineInstallationBindingV3({ payload: target, approver: controllerBinding,
+            approverEd25519SecretKey: keyPair.secretKey });
+        const deliver = (purpose: 'clone' | 'channels', binding: unknown) =>
+            issueGitHubRepositoryCredentialToInstallation({
+                purpose,
+                recipient: { expected: target, accountMlDsa65Pk, binding },
+                issue: (machineId, credentialPurpose) => {
+                    const input = {
+                        requesterAccountId: requester, machineId, installationId: installation.id, repositoryId: 99,
+                        signal: new AbortController().signal,
+                    };
+                    return credentialPurpose === 'clone' ? issueGitHubAppCloneCredential({
+                        ...input, authentication: {
+                            authenticationAuthority: 'present_user',
+                            authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }],
+                        },
+                    }) : issueGitHubChannelRepositoryCredential(input);
+                },
+            });
+        serveGitHubRepositories({ repositories: [{ id: 99, full_name: 'Acme/repository', default_branch: 'main', private: true }],
+            readers: { 'Acme/repository': [8801] } });
+        const cloneContext = new TextEncoder().encode(GITHUB_APP_CLONE_CREDENTIAL_PATH_V1);
+        const channelContext = new TextEncoder().encode(GITHUB_CHANNEL_REPOSITORY_CREDENTIAL_PATH_V1);
+        for (const [purpose, context, otherContext] of [
+            ['clone', cloneContext, channelContext],
+            ['channels', channelContext, cloneContext],
+        ] as const) {
+            for (const binding of [targetBinding, restrictedBinding]) {
+                const delivered = await deliver(purpose, binding);
+                if (!delivered.ok) throw new Error(delivered.code);
+                expect(JSON.stringify(delivered)).not.toContain('covers:99');
+                const envelope = Buffer.from(delivered.sealedCredential, 'base64');
+                const opened = await openXWingBoxV1WithPortableKem({ envelope, recipient: receiver, purpose: 'team-credential', context });
+                if (!opened) throw new Error('The verified installation could not open the credential');
+                expect(JSON.parse(new TextDecoder().decode(opened))).toMatchObject({ token: 'covers:99' });
+                await expect(openXWingBoxV1WithPortableKem({ envelope, recipient, purpose: 'team-credential', context })).resolves.toBeNull();
+                await expect(openXWingBoxV1WithPortableKem({
+                    envelope, recipient: receiver, purpose: 'team-credential', context: otherContext,
+                })).resolves.toBeNull();
+            }
+        }
+        githubMocks.appRequest.mockClear();
+        await expect(deliver('clone', controllerBinding)).resolves.toEqual({ ok: false, code: 'target_unavailable' });
+        await expect(deliver('channels', { ...restrictedBinding, installationXWingPk: controllerBinding.installationXWingPk }))
+            .resolves.toEqual({ ok: false, code: 'target_unavailable' });
+        expect(githubMocks.appRequest).not.toHaveBeenCalled();
         const foreignBody = { ...cloneBody, requesterOperation: await admittedOperation(foreign, 'clone') };
         const foreignClone = await app.inject({ method: 'POST', url: GITHUB_APP_CLONE_CREDENTIAL_PATH_V1,
             payload: foreignBody, headers: { authorization: `Bearer ${token}`,
@@ -643,12 +922,130 @@ it('hands a Team repository credential only to the proved daemon for the admitte
         expect(events).toMatchObject([
             { actorAccountId: requester, action: 'github_app.installation.token_issue', summary: { machineId } },
             { actorAccountId: requester, action: 'github_app.installation.token_issue', summary: { machineId } },
+            { actorAccountId: requester, action: 'github_app.installation.token_issue', summary: { machineId: target.machineId } },
+            { actorAccountId: requester, action: 'github_app.installation.token_issue', summary: { machineId: target.machineId } },
+            { actorAccountId: requester, action: 'github_app.installation.token_issue', summary: { machineId: target.machineId } },
+            { actorAccountId: requester, action: 'github_app.installation.token_issue', summary: { machineId: target.machineId } },
         ]);
         expect(JSON.stringify(events)).not.toContain('covers:99');
     } finally {
+        vi.unstubAllEnvs();
         await app.close();
         await db.machine.delete({ where: { id: machineId } });
     }
+});
+
+it("returns a conflict when the same GitHub App is registered twice", async () => {
+    const actorAccountId = await createAccount();
+    const token = await auth.createToken(actorAccountId, undefined, { signIn: { none: "readiness" },
+        kind: "account", authority: "present_user" });
+    const app = Fastify();
+    enableSchemaValidation(app);
+    const typed = app as unknown as AppFastify;
+    enableAuthentication(typed);
+    registerManagedGitHubAppRoutes(typed);
+    try {
+        const create = () => app.inject({ method: "POST", url: "/v1/identity/github-apps/create",
+            headers: { authorization: `Bearer ${token}` },
+            payload: { owner: { kind: "home" }, githubHost: "https://github.com",
+                githubAppId: "440", githubClientId: "fixture-440", secrets: { privateKey: "fixture-key" } } });
+        const first = await create();
+        expect(first.statusCode).toBe(200);
+        const duplicate = await create();
+        expect(duplicate.statusCode).toBe(409);
+        expect(duplicate.json()).toEqual({ error: "github_app_already_registered" });
+        await expect(db.gitHubAppRegistration.count({ where: { githubAppId: 440n } })).resolves.toBe(1);
+    } finally {
+        await app.close();
+    }
+});
+
+it.each(["https://api.happier.dev", "https://api-alpha.happier.dev"])(
+    "refuses GitHub App key writes at %s before the manifest exchange",
+    async (origin) => {
+        vi.stubEnv("HAPPIER_CANONICAL_SERVER_URL", "https://own-home.example.test");
+        vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", "https://own-home.example.test");
+        const actorAccountId = await createAccount();
+        const token = await auth.createToken(actorAccountId, undefined, { signIn: { none: "readiness" },
+            kind: "account", authority: "present_user" });
+        const app = Fastify();
+        enableSchemaValidation(app);
+        const typed = app as unknown as AppFastify;
+        enableAuthentication(typed);
+        registerManagedGitHubAppRoutes(typed);
+        const fetch = vi.fn(async () => Response.json({
+            id: 443, slug: "fixture-443", client_id: "fixture-443", client_secret: "fixture-secret",
+            pem: "fixture-key", owner: { id: 69, login: "fixture-owner" },
+        }));
+        const outbound = vi.spyOn(outboundIdentityFetch, "createOutboundIdentityFetch")
+            .mockReturnValue({ fetch, close: async () => {} });
+        const owner = { kind: "home" } as const;
+        const create = (githubAppId: string) => app.inject({ method: "POST", url: "/v1/identity/github-apps/create",
+            headers: { authorization: `Bearer ${token}` },
+            payload: { owner, githubHost: "https://github.com", githubAppId,
+                githubClientId: "fixture-app", secrets: { privateKey: "fixture-key" } } });
+        const start = () => app.inject({ method: "POST", url: "/v1/identity/github-apps/manifest-setup/start",
+            headers: { authorization: `Bearer ${token}` },
+            payload: { owner, appName: "Fixture App", githubOwner: { kind: "account" } } });
+        try {
+            expect((await start()).statusCode).toBe(200);
+            const first = await create("440");
+            expect(first.statusCode).toBe(200);
+            const { id, revision } = first.json().registration;
+
+            vi.stubEnv("HAPPIER_CANONICAL_SERVER_URL", origin);
+            const update = await app.inject({ method: "POST", url: "/v1/identity/github-apps/update",
+                headers: { authorization: `Bearer ${token}` },
+                payload: { owner, registrationId: id, expectedRevision: revision,
+                    patch: { secrets: { privateKey: "replacement-key" } } } });
+
+            for (const response of [await start(), await create("441"), update]) {
+                expect.soft(response.statusCode).toBe(503);
+                expect.soft(response.json()).toEqual({ error: "broker_operation_unavailable" });
+            }
+            const completed = await completeGitHubAppManifestSetup({
+                actorAccountId, owner, code: "fixture-code", env: process.env,
+            });
+            expect.soft(completed).toEqual({ status: "broker_operation_unavailable" });
+            expect.soft(fetch).not.toHaveBeenCalled();
+            await expect(db.gitHubAppRegistration.findMany({
+                select: { githubAppId: true, revision: true },
+            })).resolves.toEqual([{ githubAppId: 440n, revision }]);
+        } finally {
+            outbound.mockRestore();
+            vi.unstubAllEnvs();
+            await app.close();
+        }
+    },
+);
+
+it("returns the same duplicate App result from the manifest callback owner", async () => {
+    const actorAccountId = await createAccount();
+    const outbound = vi.spyOn(outboundIdentityFetch, "createOutboundIdentityFetch").mockReturnValue({
+        fetch: async () => Response.json({
+            id: 443, slug: "fixture-443", client_id: "fixture-443", client_secret: "fixture-secret",
+            pem: "fixture-key", owner: { id: 69, login: "fixture-owner" },
+        }),
+        close: async () => {},
+    });
+    try {
+        const params = { actorAccountId, owner: { kind: "home" } as const, code: "fixture-code", env: {} };
+        await expect(completeGitHubAppManifestSetup(params)).resolves.toMatchObject({ status: "created" });
+        await expect(completeGitHubAppManifestSetup(params)).resolves.toEqual({ status: "github_app_already_registered" });
+    } finally {
+        outbound.mockRestore();
+    }
+});
+
+it("keeps a registration id collision distinct from a GitHub App conflict", async () => {
+    const actorAccountId = await createAccount();
+    const params = { actorAccountId, owner: { kind: "home" } as const, registrationId: randomUUID() };
+    const register = (githubAppId: bigint) => createGitHubAppRegistration({
+        ...params, input: { githubHost: "https://github.com", githubAppId, githubClientId: `fixture-${githubAppId}`,
+            secrets: { v: 1, privateKey: "fixture-key" } },
+    });
+    await expect(register(441n)).resolves.toMatchObject({ status: "created" });
+    await expect(register(442n)).rejects.toMatchObject({ code: "P2002" });
 });
 
 it("reads and decrypts only the selected registration through the authenticated App list route", async () => {
@@ -740,6 +1137,8 @@ afterEach(async () => {
     await db.identityProviderInstance.deleteMany({});
     await db.gitHubAppInstallation.deleteMany({});
     await db.gitHubAppRegistration.deleteMany({});
+    await db.session.deleteMany({});
+    await db.projectSource.deleteMany({});
     await db.teamMembership.deleteMany({});
     await db.team.deleteMany({});
     await db.accountIdentity.deleteMany({});
@@ -1653,6 +2052,7 @@ describe("managed GitHub App registration lifecycle", () => {
                 githubHost: "https://github.com",
                 githubAppId: 44n,
                 githubClientId: "Iv1.installation",
+                githubAppSlug: "acme",
                 secrets: { v: 1, clientSecret: "client-secret", privateKey: "private-key" },
             },
         });
@@ -1780,6 +2180,40 @@ describe("managed GitHub App registration lifecycle", () => {
             githubOrganizationId: 401n,
         })).resolves.toEqual({ status: "github_organization_mismatch" });
         await expect(db.gitHubAppInstallation.count()).resolves.toBe(1);
+
+        serveGitHubRepositories({ repositories: [PUBLIC_REPOSITORY], readers: {} });
+        const installation = await db.gitHubAppInstallation.findFirstOrThrow({ select: { id: true } });
+        const readUse = async () => {
+            const providers = await listHomeManagedIdentityProviders({ actorAccountId });
+            const provider = providers.status === "ready" ? providers.instances[0] : undefined;
+            if (provider?.status !== "ready") throw new Error("Missing GitHub sign-in");
+            const listed = await listGitHubAppCloneSources({ requesterAccountId: actorAccountId, authentication: PRESENT_USER,
+                input: { kind: "repositories", installationId: installation.id }, signal: new AbortController().signal });
+            return {
+                signIn: await inTx(async tx => await isManagedGitHubIdentityProviderAvailableForConnectionInTx(tx, {
+                    env: process.env, context: { kind: "home" }, provider: provider.instance,
+                })),
+                repositories: "repositories" in listed && listed.repositories ? listed.repositories.map(row => row.nameWithOwner) : null,
+            };
+        };
+        await expect(readUse()).resolves.toEqual({ signIn: true, repositories: ["Acme/open"] });
+        // The editor saves every field, so an unchanged client ID comes along with a new name.
+        await expect(updateHomeGitHubAppRegistration({
+            actorAccountId, registrationId: created.registration.id, expectedRevision: 2,
+            patch: { githubClientId: " Iv1.installation ", githubAppSlug: "acme-app", githubOwnerLogin: "Acme" },
+        })).resolves.toMatchObject({
+            status: "updated",
+            registration: { state: "verified", revision: 3, securityRevision: 1, githubClientId: "Iv1.installation", githubAppSlug: "acme-app" },
+        });
+        await expect(readUse()).resolves.toEqual({ signIn: true, repositories: ["Acme/open"] });
+        await expect(updateHomeGitHubAppRegistration({
+            actorAccountId, registrationId: created.registration.id, expectedRevision: 3,
+            patch: { githubClientId: "Iv1.replaced", githubAppSlug: "acme-app", githubOwnerLogin: "Acme" },
+        })).resolves.toMatchObject({
+            status: "updated",
+            registration: { state: "draft", revision: 4, securityRevision: 2, githubClientId: "Iv1.replaced" },
+        });
+        await expect(readUse()).resolves.toEqual({ signIn: false, repositories: null });
     });
 
     it("rejects installation binding when the initiating Account is not the observed GitHub organization administrator", async () => {

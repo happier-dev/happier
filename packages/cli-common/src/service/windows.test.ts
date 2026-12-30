@@ -15,6 +15,7 @@ import {
   buildSetWindowsScheduledTaskEnabledPowerShellCommand,
   buildStopWindowsScheduledTaskIfRunningPowerShellCommand,
   parseWindowsScheduledTaskStatusPowerShellJson,
+  parseWindowsScheduledTaskStatusesPowerShellJson,
   renderWindowsScheduledTaskWrapperPs1,
 } from './windows';
 
@@ -224,6 +225,34 @@ describe('Windows scheduled task lifecycle PowerShell helpers', () => {
     if (expectedStatus !== 0) expect(result.stderr).toContain('scheduler-query-sentinel');
   });
 
+  it.runIf(canRunPowerShell)('answers independently for readable, denied and missing task names', () => {
+    const command = buildReadWindowsScheduledTaskStatusPowerShellCommand({
+      taskNames: ['before', 'denied', 'missing', 'after'],
+      includeAutostart: true,
+    });
+    const fixture = [
+      'function Get-ScheduledTask { [CmdletBinding()] param($TaskPath, $TaskName)',
+      '  if ($TaskName -eq "denied") { Write-Error -Message "scheduler-query-denied" -Category PermissionDenied -ErrorId scheduler-denied }',
+      '  if ($TaskName -eq "missing") { Write-Error -Message "scheduler-missing" -Category ObjectNotFound -ErrorId CmdletizationQuery_NotFound_TaskName }',
+      '  [pscustomobject]@{ State = 4; Settings = @{ Enabled = $true }; Actions = @(); Triggers = @() }',
+      '}',
+      'function Get-ScheduledTaskInfo { [CmdletBinding()] param($TaskPath, $TaskName) @{ LastTaskResult = 267009 } }',
+      command,
+    ].join('\n');
+    const result = spawnSync(powerShell, ['-NoProfile', '-NonInteractive', '-Command', fixture], {
+      encoding: 'utf8', windowsHide: true, timeout: 30_000,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const rows = parseWindowsScheduledTaskStatusesPowerShellJson(result.stdout);
+    expect(rows.get('before')).toEqual({ status: expect.objectContaining({ exists: true, active: true, enabled: true, lastTaskResult: 267009, autostart: false }) });
+    expect(rows.get('denied')).toEqual({ error: 'scheduler-query-denied' });
+    expect(rows.get('missing')).toEqual({ status: {
+      exists: false, enabled: false, active: false, stateLabel: 'not_installed', stateValue: null,
+      lastRunTime: '', lastTaskResult: null, taskToRun: '',
+    } });
+    expect(rows.get('after')).toEqual(rows.get('before'));
+  });
+
   it('recognizes only the current and released 0.2.1 legacy action argument forms', () => {
     const definitionPath = 'C:\\Users\\test\\.happier\\services\\happier-daemon.default.ps1';
     const command = buildStopWindowsScheduledTaskIfRunningPowerShellCommand({
@@ -298,6 +327,15 @@ describe('Windows scheduled task lifecycle PowerShell helpers', () => {
     expect(wrapper).toContain(
       '$env:HAPPIER_IROH_RELAY_URL = "https://relay.example/`$tenant/`$()/back``tick/`"quoted`""',
     );
+  });
+
+  it('marks a finished wrapper as UTF-8 before any non-ASCII path', () => {
+    const wrapper = renderWindowsScheduledTaskWrapperPs1({
+      workingDirectory: 'C:\\Users\\Zoë',
+    });
+    expect([...Buffer.from(wrapper, 'utf8').subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    expect(wrapper.slice(1)).not.toContain('\uFEFF');
+    expect(wrapper).toContain('Zoë');
   });
 
   it('records wrapper startup errors and preserves the managed process exit code', () => {

@@ -9,7 +9,6 @@ import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import {
-    machineTerminalStreamAcknowledge,
     machineTerminalStreamReadBytes,
     machineTerminalStreamSendInput,
 } from '@/sync/ops/machineTerminal';
@@ -17,35 +16,20 @@ import {
 import { mapTerminalByteStreamReadResponse } from './frames';
 import type {
     TerminalInputEvent,
-    TerminalRendererAck,
     TerminalStreamCarrier,
     TerminalStreamReadRequest,
 } from './model';
 
-type TerminalStreamCarrierOperation = 'acknowledge' | 'input';
-
-export class TerminalStreamCarrierError extends Error {
+class TerminalStreamInputError extends Error {
     readonly code: string;
     readonly rpcErrorCode: string;
-    readonly operation: TerminalStreamCarrierOperation;
 
-    constructor(operation: TerminalStreamCarrierOperation, code: string, message?: string | null) {
-        const fallbackCode = operation === 'acknowledge'
-            ? 'terminal_ack_delivery_failed'
-            : 'terminal_input_failed';
-        const resolvedCode = code || fallbackCode;
+    constructor(code: string, message?: string | null) {
+        const resolvedCode = code || 'terminal_input_failed';
         super(message || resolvedCode);
-        this.name = 'TerminalStreamCarrierError';
-        this.operation = operation;
+        this.name = 'TerminalStreamInputError';
         this.code = resolvedCode;
         this.rpcErrorCode = resolvedCode;
-    }
-}
-
-export class TerminalStreamInputError extends TerminalStreamCarrierError {
-    constructor(code: string, message?: string | null) {
-        super('input', code, message);
-        this.name = 'TerminalStreamInputError';
     }
 }
 
@@ -73,6 +57,7 @@ type MachineTerminalStreamCarrierOptions = Readonly<{
     machineId: string;
     serverId?: string | null;
     accountId?: string | null;
+    sessionId?: string;
     timeoutMs?: number | null;
     signal?: AbortSignal;
 }>;
@@ -134,7 +119,7 @@ export function createMachineRpcTerminalStreamCarrier(
             execute ??= createFrontDoorActionExecute();
         }
         const response = await execute(actionId, input, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-            serverId: options.serverId, expectedAccountId: options.accountId, signal });
+            serverId: options.serverId, expectedAccountId: options.accountId, defaultSessionId: options.sessionId, signal });
         if (!response.ok) {
             const schema = actionId === 'machines.terminal.read' ? TerminalStreamReadResponseSchema : TerminalStreamInputResponseSchema;
             const refusal = schema.safeParse(response.details);
@@ -209,30 +194,6 @@ export function createMachineRpcTerminalStreamCarrier(
                 controlCursor = response.nextControlCursor;
             }
             return mapTerminalByteStreamReadResponse(response);
-        },
-        acknowledge: async (ack: TerminalRendererAck) => {
-            if (accountBound) {
-                // The canonical read request already applies renderer credit.
-                // Its returned frames do not advance this carrier's cursor;
-                // the next read still delivers every unconsumed byte/control.
-                const response = await readMachineBytes({ ...ack, byteOffset: ack.ackedByteOffset });
-                if (!response.ok) throw new TerminalStreamCarrierError('acknowledge', response.code, response.message);
-                return;
-            }
-            const response = await machineTerminalStreamAcknowledge(
-                options.machineId,
-                {
-                    terminalId: ack.terminalId,
-                    rendererId: ack.rendererId,
-                    surfaceEpoch: ack.surfaceEpoch,
-                    ackedByteOffset: ack.ackedByteOffset,
-                    creditBytes: ack.creditBytes,
-                },
-                rpcOptions,
-            );
-            if (!response.ok) {
-                throw new TerminalStreamCarrierError('acknowledge', response.code, response.message);
-            }
         },
         sendInput: enqueueInputSend,
     };

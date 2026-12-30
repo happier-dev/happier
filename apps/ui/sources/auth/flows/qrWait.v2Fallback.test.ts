@@ -6,10 +6,10 @@ import { sealHomeQrProvisioningResponseV2 } from '@happier-dev/protocol/crypto/q
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { XWING_DRAFT11_SEED_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { sealXWingBoxV1, type XWingDraft11Kem } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 
 import { encodeBase64 } from '@/encryption/base64';
-import { encryptBox } from '@/encryption/libsodium';
 import { generateAuthKeyPair } from './qrStart';
 import { authQRWait, type AuthQrWaitOptions, type HomeQrEnrollmentTarget } from './qrWait';
 import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
@@ -162,9 +162,11 @@ describe('authQRWait explicit-target enrollment', () => {
                 direction: 'home-to-requester',
                 homeId: scenario === 'wrong-home' ? 'srv_home_other' : context.homeServerIdentityId,
             }));
-            const tokenEncrypted = scenario === 'classical' ? encodeBase64(encryptBox(
-                new TextEncoder().encode('home-b-token'), tweetnacl.box.keyPair().publicKey,
-            )) : encodeBase64(sealXWingBoxV1({
+            const tokenEncrypted = scenario === 'classical' ? encodeBase64(sealBoxBundle({
+                plaintext: new TextEncoder().encode('home-b-token'),
+                recipientPublicKey: tweetnacl.box.keyPair().publicKey,
+                randomBytes: tweetnacl.randomBytes,
+            })) : encodeBase64(sealXWingBoxV1({
                 purpose: 'qr-token',
                 plaintext: new TextEncoder().encode('home-b-token'),
                 recipientPublicKey: scenario === 'wrong-recipient' ? otherRecipient.publicKey : keypair.publicKey,
@@ -383,6 +385,47 @@ describe('authQRWait explicit-target enrollment', () => {
         expect(requestSignals[0]?.aborted).toBe(true);
         await expect(resultPromise).resolves.toEqual({ ok: false, reason: 'expired' });
         expect(endpointFetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['expiry', 'cancel'] as const)('aborts a stalled status body on %s', async (stop) => {
+        vi.useFakeTimers();
+        const keypair = await generateAuthKeyPair();
+        const context = createV2Context({ expiresAtMs: Date.now() + 500 });
+        const controller = new AbortController();
+        const bodyStarted = vi.fn();
+        const bodyAborted = vi.fn();
+        endpointFetchMock.mockImplementationOnce(async (_path: string, init: RequestInit) => {
+            const response = new Response(null);
+            vi.spyOn(response, 'json').mockImplementation(() => new Promise((_resolve, reject) => {
+                bodyStarted();
+                init.signal?.addEventListener('abort', () => {
+                    bodyAborted();
+                    reject(init.signal?.reason);
+                }, { once: true });
+            }));
+            return response;
+        });
+
+        const result = authQRWait(keypair, HOME_B_TARGET, { v2Context: context, signal: controller.signal });
+        await vi.waitFor(() => expect(bodyStarted).toHaveBeenCalledOnce());
+        if (stop === 'cancel') controller.abort();
+        else await vi.advanceTimersByTimeAsync(500);
+        expect(bodyAborted).toHaveBeenCalledOnce();
+        await expect(result).resolves.toEqual({ ok: false, reason: stop === 'cancel' ? 'cancelled' : 'expired' });
+    });
+
+    it('retries a broken status body and fails closed on a malformed JSON reply', async () => {
+        vi.useFakeTimers();
+        const keypair = await generateAuthKeyPair();
+        const response = new Response(new ReadableStream({
+            start(controller) { controller.error(new TypeError('connection closed')); },
+        }));
+        endpointFetchMock.mockResolvedValueOnce(response).mockResolvedValueOnce(new Response('{'));
+        const result = authQRWait(keypair, HOME_B_TARGET, { v2Context: createV2Context() });
+
+        await vi.advanceTimersByTimeAsync(10_000);
+        await expect(result).resolves.toEqual({ ok: false, reason: 'malformed_response' });
+        expect(endpointFetchMock).toHaveBeenCalledTimes(2);
     });
 
     it.each([

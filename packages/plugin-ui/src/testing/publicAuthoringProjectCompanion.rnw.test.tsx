@@ -41,6 +41,74 @@ async function loadExternalAuthoringSemanticSurface(): Promise<RenderSurface> {
   return module.renderExternalAuthoringSemanticSurface;
 }
 
+const reviewPlugin = { id: 'examples.public-sdk-review-assistant', version: '0.1.0' };
+const reviewWidgetMount = { kind: 'embedded', role: 'widget', presentation: 'content' } as const;
+
+it.each(['overview', 'widget'] as const)('shows the returned summary and bullets in the portable %s', async (view) => {
+  const transcript = view === 'overview' ? 'Example review transcript' : 'Review the revised migration boundary.';
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: view, mountNonce: `${view}-summary` },
+    authorPlugin: reviewPlugin,
+    surface: renderSurface,
+    surfaceContext: createSurfaceContextFixture(view === 'widget' ? {
+      mount: reviewWidgetMount,
+      target: { kind: 'session', sessionId: 'session-1' },
+    } : {}),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: {
+      readResource: async () => ({ contentType: 'text/plain', digest: REVIEW_STATUS_DIGEST, bytes: new TextEncoder().encode(transcript) }),
+      executeAction: async ({ input }) => {
+        expect(input).toEqual({ transcript });
+        return { summary: 'The migration boundary is clear.', bullets: ['Review the rollout.', 'Verify the fallback.'] };
+      },
+    },
+  });
+  try {
+    await fixture.press(await fixture.findByRole('button', { name: 'Summarize review' }));
+    await vi.waitFor(() => fixture.getByText('The migration boundary is clear.'));
+    await fixture.getByText('Review the rollout.');
+    await fixture.getByText('Verify the fallback.');
+  } finally { await fixture.dispose(); }
+});
+
+it.each(['details', 'widget'] as const)('reports a failed refresh after an empty read in the portable %s', async (view) => {
+  let summary = '';
+  let unavailable = false;
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: view, mountNonce: `${view}-refresh` },
+    authorPlugin: reviewPlugin,
+    surface: renderSurface,
+    surfaceContext: createSurfaceContextFixture({
+      mount: view === 'widget' ? reviewWidgetMount : {
+        kind: 'destination', container: 'detailsTab',
+        destination: { pluginId: reviewPlugin.id, localId: 'review-session-status-details' },
+      },
+      target: { kind: 'session', sessionId: 'session-1' },
+    }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: {
+      readResource: async () => {
+        if (unavailable) throw new Error('Temporary Resource failure');
+        return {
+          contentType: 'text/plain',
+          digest: summary ? `sha256:${'b'.repeat(64)}` : REVIEW_STATUS_DIGEST,
+          bytes: new TextEncoder().encode(summary),
+        };
+      },
+    },
+  });
+  try {
+    await vi.waitFor(() => fixture.getByText('No review status'));
+    unavailable = true;
+    await fixture.press(await fixture.getByRole('button', { name: 'Refresh status' }));
+    await vi.waitFor(() => fixture.getByText('Review status is unavailable'));
+    unavailable = false;
+    summary = 'Review status recovered.';
+    await fixture.press(await fixture.getByRole('button', { name: 'Refresh status' }));
+    await vi.waitFor(() => fixture.getByText(summary));
+  } finally { await fixture.dispose(); }
+});
+
 describe('public authoring Project Companion activity surface', () => {
   let externalAuthoringSemanticSurface: RenderSurface;
 

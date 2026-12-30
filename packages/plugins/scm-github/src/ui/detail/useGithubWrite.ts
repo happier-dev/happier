@@ -24,6 +24,7 @@ export type GithubWriteControllerV1<T extends GithubMutationResultV1 = GithubMut
   action: PluginUiActionReference;
   outcome: GithubMutationOutcomeV1 | null;
   pending: boolean;
+  clearOutcome: () => void;
   controllerFor: (payload: JsonValue | (() => JsonValue | null) | null, onApplied?: (result: T) => void) => PluginUiActionControlController;
   /** Automation and binding consumers awaiting host-owned interaction support. */
   run: (payload: JsonValue, signal?: AbortSignal) => Promise<T | null>;
@@ -40,6 +41,7 @@ export function useGithubWrite<T extends GithubMutationResultV1>(
   const { execute } = useExecutePluginAction(action);
   const [outcome, setOutcome] = React.useState<GithubMutationOutcomeV1 | null>(null);
   const [pending, setPending] = React.useState(false);
+  const clearOutcome = React.useCallback(() => setOutcome(null), []);
   const inFlight = React.useRef(false);
   const prepare = React.useCallback((payload: JsonValue | null, signal?: AbortSignal) => {
     if (payload === null || inFlight.current || signal?.aborted) return null;
@@ -68,6 +70,6 @@ export function useGithubWrite<T extends GithubMutationResultV1>(
     if (prepare(payload, signal) === null) return null;
     return settle(await execute(payload, signal === undefined ? undefined : { signal }));
   }, [execute, prepare, settle]);
-  return React.useMemo(() => ({ action, outcome, pending, controllerFor, run }),
-    [action, outcome, pending, controllerFor, run]);
+  return React.useMemo(() => ({ action, outcome, pending, clearOutcome, controllerFor, run }),
+    [action, outcome, pending, clearOutcome, controllerFor, run]);
 }

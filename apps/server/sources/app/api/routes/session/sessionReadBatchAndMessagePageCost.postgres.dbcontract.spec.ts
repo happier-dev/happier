@@ -7,8 +7,11 @@ import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import { registerSessionMessageRoutes } from './registerSessionMessageRoutes';
+import { sessionPendingRoutes } from './pendingRoutes';
+import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { registerSessionReadBatchRoute } from './registerSessionReadBatchRoute';
+import { registerSessionTurnMutationRoute } from './registerSessionTurnMutationRoute';
 import { portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 import { SESSION_BATCH_MESSAGE_ROLES, SESSION_MESSAGE_PAGE_DEFAULT_LIMIT } from './sessionMessagePageProjection';
 
@@ -20,6 +23,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
                 || process.env.DATABASE_URL !== process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL) {
                 throw new Error('Run with the disposable PostgreSQL DB-contract harness');
             }
+            vi.stubEnv('HAPPIER_FEATURE_SHARING_SESSION__ENABLED', '1');
+            vi.stubEnv('HAPPIER_FEATURE_TEAMS__ENABLED', '1');
             vi.stubEnv('HAPPIER_SQL_TELEMETRY', '1');
             vi.stubEnv('HAPPIER_SQL_TELEMETRY_FINGERPRINTS', '1');
             vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
@@ -62,6 +67,75 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
                 await db.sessionMessage.deleteMany({ where: { session: { accountId: owner.id } } });
                 await db.session.deleteMany({ where: { accountId: owner.id } });
                 await db.account.delete({ where: { id: owner.id } });
+            }
+        });
+
+        it('defers Team and Group payloads until qualification on both pages', async () => {
+            const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+            const viewer = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+            const team = await db.team.create({ data: { name: randomUUID() } });
+            try {
+                const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: viewer.id, role: 'member' } });
+                const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Readers') } });
+                await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id, teamMembershipId: membership.id } });
+                await withAuthenticatedTestApp(app => {
+                    registerSessionMessageRoutes(app);
+                    sessionPendingRoutes(app);
+                }, async app => {
+                    for (const grant of [
+                        { principalKind: 'team' as const, teamId: team.id },
+                        { principalKind: 'group' as const, teamGroupId: group.id },
+                    ]) {
+                        const session = await db.session.create({ data: {
+                            accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', seq: 1,
+                        } });
+                        await db.sessionGrant.create({ data: { ...grant, sessionId: session.id, accessLevel: 'view', effectiveAt: new Date() } });
+                        const content = { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'page payload' } } };
+                        const message = await db.sessionMessage.create({ data: {
+                            sessionId: session.id, seq: 1, messageRole: 'user', content, authorAccountId: owner.id,
+                        } });
+                        const pending = await db.sessionPendingMessage.create({ data: {
+                            sessionId: session.id, localId: randomUUID(), position: 1, content, status: 'queued',
+                            requestedAction: { v: 1, kind: 'enqueue' }, authorAccountId: owner.id,
+                        } });
+                        for (const page of [
+                            { url: `/v1/sessions/${session.id}/messages?scope=main`, idColumn: 'msg_id', id: message.id, bodyKey: 'messages' },
+                            { url: `/v2/sessions/${session.id}/pending`, idColumn: 'pm_localId', id: pending.localId, bodyKey: 'pending' },
+                        ]) {
+                            const read = async (accountId: string) => {
+                                const firstStatementRows: Record<string, unknown>[][] = [];
+                                const stop = observePrismaRequests(db, { after: (request, rows) => {
+                                    if (request.rawSql?.startsWith('WITH session_access AS (')) {
+                                        expect(Array.isArray(rows)).toBe(true);
+                                        firstStatementRows.push(rows as Record<string, unknown>[]);
+                                    }
+                                } });
+                                try {
+                                    const { result, summary } = await captureSqlTelemetry(() => app.inject({
+                                        method: 'GET', url: page.url,
+                                        headers: { 'x-test-user-id': accountId, 'x-happier-account-stored-content-protocol': '4' },
+                                    }));
+                                    expect(result.statusCode, result.body).toBe(200);
+                                    expect(firstStatementRows).toHaveLength(1);
+                                    return { body: result.json()[page.bodyKey], firstRows: firstStatementRows[0]!, sql: summary?.sqlCount };
+                                } finally { stop(); }
+                            };
+                            const ownerPage = await read(owner.id);
+                            const viewerPage = await read(viewer.id);
+                            expect(ownerPage.sql).toBe(1);
+                            expect(ownerPage.firstRows).toMatchObject([{ [page.idColumn]: page.id, authorProfiles: [expect.any(Object)] }]);
+                            expect(ownerPage.body).toHaveLength(1);
+                            expect(viewerPage.body).toEqual(ownerPage.body);
+                            expect.soft(viewerPage.firstRows).toMatchObject([{ [page.idColumn]: null, authorProfiles: [] }]);
+                        }
+                    }
+                });
+            } finally {
+                await db.sessionMessage.deleteMany({ where: { session: { accountId: owner.id } } });
+                await db.sessionPendingMessage.deleteMany({ where: { session: { accountId: owner.id } } });
+                await db.session.deleteMany({ where: { accountId: owner.id } });
+                await db.team.delete({ where: { id: team.id } });
+                await db.account.deleteMany({ where: { id: { in: [owner.id, viewer.id] } } });
             }
         });
 
@@ -122,6 +196,46 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
                 await db.sessionMessage.deleteMany({ where: { session: { accountId } } });
                 await db.session.deleteMany({ where: { accountId } });
                 await db.account.deleteMany({ where: { id: accountId } });
+            }
+        });
+
+        it('returns the steered active Turn input in both Session read routes', async () => {
+            const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+            try {
+                const session = await db.session.create({
+                    data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' },
+                });
+                await withAuthenticatedTestApp(app => {
+                    registerSessionReadBatchRoute(app);
+                    registerSessionTurnMutationRoute(app);
+                }, async app => {
+                    const headers = { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' };
+                    const url = `/v1/sessions/${session.id}/turns`;
+                    const startingInputId = randomUUID();
+                    const steeredInputId = randomUUID();
+                    const base = { v: 1, sessionId: session.id, turnId: 'steered-turn' };
+                    for (const mutation of [
+                        { action: 'begin', mutationId: 'starting-turn', observedAt: 100, startingInputId, currentAuthorityInputId: startingInputId },
+                        { action: 'touch_active', mutationId: 'steering-turn', observedAt: 150, currentAuthorityInputId: steeredInputId },
+                    ]) {
+                        const reply = await app.inject({ method: 'POST', url: `${url}/mutations`, headers, payload: { ...base, ...mutation } });
+                        expect(reply.statusCode, reply.body).toBe(200);
+                        expect(reply.json()).toMatchObject({ applied: true });
+                    }
+                    const standalone = await app.inject({ method: 'GET', url, headers });
+                    expect(standalone.statusCode, standalone.body).toBe(200);
+                    expect(standalone.json()).toMatchObject({
+                        latestTurnAuthorityInput: { turnId: base.turnId, localId: steeredInputId, observedAt: 150 },
+                    });
+                    const batch = await app.inject({ method: 'POST', url: '/v2/sessions/read-batch', headers, payload: { sessionIds: [session.id] } });
+                    expect(batch.statusCode, batch.body).toBe(200);
+                    expect(SessionReadBatchResponseV1Schema.parse(batch.json()).results[0]?.turns).toEqual({
+                        status: 200, body: standalone.json(),
+                    });
+                });
+            } finally {
+                await db.session.deleteMany({ where: { accountId: owner.id } });
+                await db.account.delete({ where: { id: owner.id } });
             }
         });
 

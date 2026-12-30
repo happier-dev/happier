@@ -88,7 +88,7 @@ import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, requiresExplicitScmMachineTarget } from '@happier-dev/protocol/actions/actionSpecs';
 import { RPC_METHODS, type SocketRpcAuthorizationContext } from '@happier-dev/protocol/rpc';
 import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
-import { getScmRpcSideEffectClass, supportsManagedWorkspaceScmRpcMethod } from '@happier-dev/protocol/actions/scmGitActionSpecs';
+import { getScmRpcSideEffectClass, scmRpcAcceptsGitIdentity, supportsManagedWorkspaceScmRpcMethod } from '@happier-dev/protocol/actions/scmGitActionSpecs';
 import { ManagedWorkspaceScmRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { scmFallbackError, type ScmRpcFailure } from './scmRpcFailure';
@@ -143,11 +143,17 @@ const SCM_WRITE_CAPABILITY_METHODS = {
     worktreeCreate: RPC_METHODS.SCM_WORKTREE_CREATE,
 } as const satisfies Partial<Record<keyof ScmCapabilities, string>>;
 
+type ScmWriteCapability = keyof typeof SCM_WRITE_CAPABILITY_METHODS;
+
+export function managedWorkspaceSupportsScmWrite(capability: ScmWriteCapability): boolean {
+    return supportsManagedWorkspaceScmRpcMethod(SCM_WRITE_CAPABILITY_METHODS[capability]);
+}
+
 /** The repository can do more than a folder on a server is served; what `runMachineScmRpc` would refuse isn't offered. */
 function managedWorkspaceScmCapabilities(capabilities: ScmCapabilities): ScmCapabilities {
-    const unsupported = Object.entries(SCM_WRITE_CAPABILITY_METHODS)
-        .filter(([, method]) => !supportsManagedWorkspaceScmRpcMethod(method));
-    return { ...capabilities, ...Object.fromEntries(unsupported.map(([capability]) => [capability, false])) };
+    const unsupported = (Object.keys(SCM_WRITE_CAPABILITY_METHODS) as ScmWriteCapability[])
+        .filter((capability) => !managedWorkspaceSupportsScmWrite(capability));
+    return { ...capabilities, ...Object.fromEntries(unsupported.map((capability) => [capability, false])) };
 }
 
 export type MachineScmCallOptions = Readonly<{
@@ -187,8 +193,7 @@ type MachineScmRpcRequest = Readonly<{
 }>;
 
 async function withRequesterGitIdentity<T extends MachineScmRpcRequest>(method: string, request: T, options?: MachineScmCallOptions): Promise<T> {
-    // Comparison and analysis schemas have closed operands without an author identity.
-    if (method.startsWith('scm.diffSummary.')) return request;
+    if (!scmRpcAcceptsGitIdentity(method)) return request;
     const state = storage.getState();
     const serverId = resolveServerProfileScopeIdForIdentifier(options?.workspace?.serverId ?? options?.serverId ?? state.settingsScope?.serverId ?? '');
     let accountId = options?.accountId ?? (state.settingsScope && areServerProfileIdentifiersEquivalent(serverId, state.settingsScope.serverId)

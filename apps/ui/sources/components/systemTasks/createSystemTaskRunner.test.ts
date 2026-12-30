@@ -597,6 +597,37 @@ describe('createSystemTaskRunner', () => {
         expect(runner.listPromptContinuations?.()).toEqual([{ taskId, spec }]);
     });
 
+    it('answers a fresh relocation readback after Cancel even when its request repeats', async () => {
+        const { createSystemTaskRunner } = await import('./createSystemTaskRunner');
+        const manual = createManualBridge();
+        const runner = createSystemTaskRunner({ bridge: manual.bridge });
+        const taskId = await runner.start(createSpec({
+            kind: 'remote.ssh.manageHost.v1',
+            params: { action: 'personalHome.relocate' },
+        }));
+        let revision = 2;
+        runner.registerPromptContinuation?.(taskId, async () => ({ descriptor: { revision } }));
+        const prompt = {
+            protocolVersion: 1,
+            taskId,
+            tsMs: 100,
+            type: 'prompt',
+            data: { kind: 'personal_home.read_relocation_descriptor.v1', operationId: 'move-1' },
+        } satisfies SystemTaskEvent;
+        manual.emitEvent(taskId, prompt);
+        await vi.waitFor(() => expect(manual.respondMock).toHaveBeenCalledWith(taskId, { descriptor: { revision: 2 } }));
+
+        await runner.cancel(taskId);
+        revision = 3;
+        const readback = { ...prompt, tsMs: 200 };
+        manual.emitEvent(taskId, readback);
+        manual.emitEvent(taskId, readback);
+        await vi.waitFor(() => expect(manual.respondMock.mock.calls).toEqual([
+            [taskId, { descriptor: { revision: 2 } }],
+            [taskId, { descriptor: { revision: 3 } }],
+        ]));
+    });
+
     it('allows a failed prompt continuation to retry when the owner re-registers', async () => {
         const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
         const { createSystemTaskRunner } = await import('./createSystemTaskRunner');

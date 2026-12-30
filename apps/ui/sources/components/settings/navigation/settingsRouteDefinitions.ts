@@ -11,6 +11,14 @@ type SettingsRouteChromeDefinition = Readonly<{
     titleKey?: TranslationKeyNoParams;
 }>;
 
+export const PROFILE_QUALIFIED_DETAIL_SEGMENT = 'detail';
+export const PROFILE_SETTINGS_CHILD_ROUTES = {
+    draft: 'new',
+    defaultEnvironment: 'default-environment',
+    profile: '[profileId]',
+    qualifiedProfile: `${PROFILE_QUALIFIED_DETAIL_SEGMENT}/[profileId]`,
+} as const;
+
 export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefinition[] = [
     { name: 'index', titleKey: 'settings.title', headerBackTitleKey: 'common.home' },
     { name: 'account', titleKey: 'settings.account' },
@@ -168,9 +176,10 @@ export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefi
     { name: 'plugins/diagnostics', titleKey: 'settingsPlugins.views.diagnostics' },
     { name: 'profiles', titleKey: 'settings.profiles' },
     { name: 'index', navigator: 'profiles', titleKey: 'settings.profiles' },
-    { name: 'new', navigator: 'profiles', titleKey: 'profiles.addProfile' },
-    { name: 'default-environment', navigator: 'profiles', titleKey: 'profiles.noProfile' },
-    { name: '[profileId]', navigator: 'profiles', titleKey: 'profiles.editProfile' },
+    { name: PROFILE_SETTINGS_CHILD_ROUTES.draft, navigator: 'profiles', titleKey: 'profiles.addProfile' },
+    { name: PROFILE_SETTINGS_CHILD_ROUTES.defaultEnvironment, navigator: 'profiles', titleKey: 'profiles.noProfile' },
+    { name: PROFILE_SETTINGS_CHILD_ROUTES.profile, navigator: 'profiles', titleKey: 'profiles.editProfile' },
+    { name: PROFILE_SETTINGS_CHILD_ROUTES.qualifiedProfile, navigator: 'profiles', titleKey: 'profiles.editProfile' },
     { name: 'crews', titleKey: 'crews.title' },
     { name: 'index', navigator: 'crews', titleKey: 'crews.title' },
     { name: 'new', navigator: 'crews', titleKey: 'crews.newCrew' },
@@ -226,13 +235,14 @@ export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefi
     { name: 'new', navigator: 'remote-hosts', titleKey: 'settingsRemoteHostsPage.newHostTitle' },
     { name: 'access', navigator: 'remote-hosts', titleKey: 'settingsRemoteHostsPage.accessTitle' },
     { name: 'report-issue', titleKey: 'settings.reportIssue' },
+    { name: 'reviews', titleKey: 'settings.reviews' },
     { name: 'secrets', titleKey: 'settings.secrets' },
     { name: 'server', titleKey: 'settings.servers' },
     { name: 'index', navigator: 'server', titleKey: 'settings.servers' },
     { name: 'device', navigator: 'server', titleKey: 'addFlows.thisDeviceTitle' },
     { name: 'add', navigator: 'server', titleKey: 'addFlows.addHome' },
     { name: '[homeId]', navigator: 'server', titleKey: 'settings.servers' },
-    { name: 'groups/new', navigator: 'server', titleKey: 'addFlows.newGroup' },
+    { name: 'groups/draft/new', navigator: 'server', titleKey: 'addFlows.newGroup' },
     { name: 'groups/[groupId]', navigator: 'server', titleKey: 'addFlows.groupsTitle' },
     { name: 'session', titleKey: 'settings.sessions' },
     { name: 'session/composer', titleKey: 'settingsSession.composer.title' },
@@ -266,6 +276,8 @@ export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefi
     { name: '[serverId]/[teamId]/settings', navigator: 'teams', titleKey: 'teams.tabs.settings' },
     { name: '[serverId]/[teamId]/seats', navigator: 'teams', titleKey: 'teams.billing.title' },
     { name: '[serverId]/[teamId]/usage', navigator: 'teams', titleKey: 'teams.usage.title' },
+    { name: '[serverId]/[teamId]/compute/index', navigator: 'teams', titleKey: 'homeGovernance.compute.title' },
+    { name: '[serverId]/[teamId]/compute/[providerId]', navigator: 'teams', titleKey: 'homeGovernance.compute.title' },
     { name: '[serverId]/[teamId]/usage-sharing', navigator: 'teams', titleKey: 'teams.usage.shared.ownTitle' },
     { name: '[serverId]/[teamId]/new-members', navigator: 'teams', titleKey: 'teams.newMembers.title' },
     { name: '[serverId]/[teamId]/shared', navigator: 'teams', titleKey: 'teams.overview.shared.title' },

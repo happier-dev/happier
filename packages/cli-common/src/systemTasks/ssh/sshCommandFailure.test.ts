@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { OpenSshExecutionError } from '../../ssh/openSshRunner.js';
+import { OpenSshExecutionError, runOpenSshCommand } from '../../ssh/openSshRunner.js';
 import { readSshCommandFailure } from '@happier-dev/protocol/ssh/commandFailure';
 import { installRemoteDaemonLifecycle } from '../kinds/remoteDaemonLifecycle.js';
 import { sshCommandFailure } from './sshCommandFailure.js';
@@ -21,6 +21,24 @@ describe('SSH process failure projection', () => {
       installService: async () => { throw failure; } })).rejects.toMatchObject({
       details: { kind: 'managedService', step: 'install', exitStatus: 1, cause: { guestCliCode: 'service_command_failed' } },
     });
+  });
+
+  it('preserves the typed capture failure through the user-facing SSH projection', async () => {
+    const error = await runOpenSshCommand({
+      command: process.execPath,
+      args: ['-e', "process.stderr.write('PRIVATE_STDERR')"],
+      errorPrefix: 'SSH command failed',
+      maxStderrBytes: 4,
+    }).catch((failure: unknown) => failure);
+    expect(error).toBeInstanceOf(OpenSshExecutionError);
+    if (!(error instanceof OpenSshExecutionError)) throw new Error('Expected the SSH process to refuse capture');
+    const failure = sshCommandFailure(error, undefined, 'relay.runtime.install');
+    const projected = readSshCommandFailure(failure.code, failure.message);
+    expect(projected?.message).toContain('phase relay.runtime.install');
+    expect(projected?.message).toContain('exitStatus unknown');
+    expect(projected?.message).toContain('stderrPresent true');
+    expect(projected?.message).toContain('reason output_limit_exceeded');
+    expect(JSON.stringify(projected)).not.toContain('PRIVATE_STDERR');
   });
 
   it('retains the transfer exit status without publishing native output', () => {

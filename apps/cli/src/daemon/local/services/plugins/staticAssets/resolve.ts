@@ -32,7 +32,7 @@ function failure(code: HostedWebStaticAssetResolveFailureCode, status: number): 
     return Object.freeze({ ok: false, code, status });
 }
 
-async function resolveContainedFile(params: Readonly<{
+export async function resolveContainedFile(params: Readonly<{
     installedRoot: string;
     assetRootId: string;
     relativePath: string;

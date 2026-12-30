@@ -10,7 +10,6 @@ import { installBugReportComponentCommonModuleMocks } from './bugReportComponent
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const TRANSLATIONS: Record<string, string> = {
-    'bugReports.composer.consent.understandTitle': 'I understand what will be shared',
     'bugReports.composer.diagnostics.includeTitle': 'Include diagnostics',
     'bugReports.composer.diagnostics.kinds.app.title': 'App diagnostics',
     'bugReports.composer.diagnostics.kinds.daemon.title': 'Daemon diagnostics',
@@ -47,17 +46,12 @@ function switchNames(screen: RenderScreenResult): Array<string | undefined> {
 }
 
 describe('Bug report composer toggles (web)', () => {
-    it('names the privacy consent toggle so the agreement it records is announced', async () => {
+    it('shows the sharing disclosure without a second consent control', async () => {
         const { BugReportConsentSection } = await import('./BugReportComposerSections');
+        const screen = await renderScreen(<BugReportConsentSection />);
 
-        const screen = await renderScreen(
-            <BugReportConsentSection
-                acceptedPrivacyNotice={false}
-                onAcceptedPrivacyNoticeChange={() => {}}
-            />,
-        );
-
-        expect(switchNames(screen)).toEqual(['I understand what will be shared']);
+        expect(screen.findByTestId('bug-report-sharing-disclosure')).toBeTruthy();
+        expect(switchNames(screen)).toEqual([]);
     });
 
     it('names the independent log controls and keeps every exclusion usable', async () => {

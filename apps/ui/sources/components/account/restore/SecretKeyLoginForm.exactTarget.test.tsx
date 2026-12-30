@@ -328,6 +328,9 @@ it('reopens the original content key after redeeming a tagged backup on the sele
             expect(JSON.parse(String(init?.body))).toMatchObject({ challengeId: 'rotated-challenge', requireExistingAccount: true });
             return Response.json({ token: fixture.token });
         }
+        if (path === '/v1/account/encryption/currentness') {
+            return Response.json(createLegacyAccountEncryptionCurrentnessFixture({ secret: previous }));
+        }
         if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 0 });
         if (path === ACCOUNT_RECOVERY_HISTORY_PATH_V1) {
             expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${fixture.token}`);
@@ -524,7 +527,7 @@ it('refuses an unknown recovery key on a signup-enabled Home and creates an Acco
     await act(async () => { await vi.waitFor(() => expect(modal.confirm).toHaveBeenCalledTimes(1)); });
     // This device held no keys, so the question doesn't speak of keys or history on it.
     expect(modal.confirm).toHaveBeenCalledWith(t('server.homes.accountModeDowngradeUnverifiedTitle'),
-        t('server.homes.unencryptedAccountSignInDescription'), expect.anything());
+        t('server.homes.accountModeDowngradeUnverifiedDescription'), expect.anything());
     expect(provisioned).toHaveLength(1);
     expect(onAuthenticated).not.toHaveBeenCalled();
     expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: homeId })).toEqual(previous);

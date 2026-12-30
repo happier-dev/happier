@@ -5,11 +5,12 @@ import { DirectorySyncSettingsScreen } from '@/components/settings/teams/identit
 import { firstRouteParam } from '@/components/settings/teams/teamRouteParams';
 
 export function TeamDirectoryRoute() {
-    const params = useLocalSearchParams<{ serverId?: string | string[]; teamId?: string | string[] }>();
+    const params = useLocalSearchParams<{ serverId?: string | string[]; teamId?: string | string[]; purpose?: string | string[] }>();
     return (
         <DirectorySyncSettingsScreen
             serverId={firstRouteParam(params.serverId)}
             teamId={firstRouteParam(params.teamId)}
+            workosPortalReturn={firstRouteParam(params.purpose) === 'workos_admin_portal'}
         />
     );
 }

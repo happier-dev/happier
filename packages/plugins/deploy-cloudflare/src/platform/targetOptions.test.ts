@@ -231,7 +231,6 @@ it('offers the explicit Pages Preview branch already carried by the Inspect draf
     const page = JSON.parse(typeof bytes === 'string' ? bytes : new TextDecoder().decode(bytes));
     expect(page.options.map((option: { value: unknown }) => option.value)).toEqual([
       { kind: 'native', selection: { kind: 'production' } },
-      { kind: 'native', selection: { kind: 'preview' } },
       selected,
     ]);
   } finally { await kit.dispose(); }
@@ -348,7 +347,7 @@ it('discovers Accounts with provider paging and filters product and Pages enviro
     expect(await kit.invokeAction('target-options-read', { credentialRef, credentialPrincipal, fieldPath: 'product', query: 'Pages' }))
       .toEqual({ options: [{ value: 'pages', label: 'Pages' }] });
     expect(await kit.invokeAction('target-options-read', { ...draft, fieldPath: 'providerEnvironment', query: 'Preview' }))
-      .toEqual({ options: [{ value: { kind: 'native', selection: { kind: 'preview' } }, label: 'Preview', icon: 'preview' }] });
+      .toEqual({ options: [] });
     expect(requests).toHaveLength(1);
   } finally { await kit.dispose(); }
 });
@@ -361,7 +360,7 @@ it('answers Pages environment choices for a draft that names no Account yet', as
   try {
     await expect(kit.invokeAction('target-options-read', { credentialRef, credentialPrincipal, product: 'pages',
       fieldPath: 'providerEnvironment' })).resolves.toEqual({ options: [
-      { value: { kind: 'native', selection: { kind: 'production' } }, label: 'Production', icon: 'globe' }, { value: { kind: 'native', selection: { kind: 'preview' } }, label: 'Preview', icon: 'preview' }] });
+      { value: { kind: 'native', selection: { kind: 'production' } }, label: 'Production', icon: 'globe' }] });
   } finally { await kit.dispose(); }
 });
 
@@ -488,7 +487,7 @@ it('binds a draft Worker tag to the native script before producing Link content'
   } finally { await kit.dispose(); }
 });
 
-it('overlaps Worker script tag resolution and preview list reads in one wave', async () => {
+it('overlaps the Worker catalog and preview list reads in one wave', async () => {
   const gates: Array<() => void> = [];
   let inFlight = 0;
   let maxInFlight = 0;
@@ -498,6 +497,7 @@ it('overlaps Worker script tag resolution and preview list reads in one wave', a
     await new Promise<void>(resolve => { gates.push(resolve); });
     inFlight -= 1;
     const path = new URL(request.url).pathname;
+    if (path.endsWith('/workers/scripts')) return json([{ tag: 'tag-1', id: 'hello-worker' }]);
     if (path.endsWith('/workers/workers/hello-worker')) return json({ id: 'tag-1', name: 'hello-worker' });
     if (path.endsWith('/workers/workers/hello-worker/previews')) return json([{ id: 'preview-1', name: 'pr-1', slug: 'pr-1' }]);
     throw new Error(`Unexpected path: ${path}`);
@@ -519,5 +519,50 @@ it('overlaps Worker script tag resolution and preview list reads in one wave', a
     const result = await pending;
     expect(maxInFlight).toBe(2);
     expect(result).toHaveProperty('options.length', 2);
+  } finally { await kit.dispose(); }
+});
+
+it.each([true, false])('lists the other Worker with the selected Worker and its previews (selected listed %s)', async selectedListed => {
+  const paths: string[] = [];
+  const http = createPluginHttpFixture({ async request(request) {
+    const path = new URL(request.url).pathname;
+    paths.push(path.substring(path.indexOf('/workers')));
+    if (path.endsWith('/workers/scripts')) return json([
+      { id: 'other-worker', tag: 'other-tag' }, ...(selectedListed ? [{ id: 'chosen-worker', tag: 'chosen-tag' }] : []),
+    ]);
+    if (path.endsWith('/chosen-worker/previews')) return json([{ id: 'preview-id', name: 'chosen-preview' }], { page: 1, total_pages: 2 });
+    if (path.endsWith('/chosen-worker')) return json({ id: 'chosen-tag', name: 'chosen-worker' });
+    throw new Error(`Unexpected path: ${path}`);
+  } });
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
+  try {
+    const input = { ...draft, product: 'workers', scriptName: 'chosen-worker', fieldPath: 'providerEnvironment' };
+    await expect(kit.invokeAction('target-options-read', input)).resolves.toMatchObject({ options: expect.arrayContaining([
+      expect.objectContaining({ label: 'chosen-worker',
+        value: { kind: 'native', selection: { kind: 'script', scriptName: 'chosen-worker', workerTag: 'chosen-tag' } } }),
+      expect.objectContaining({ label: 'other-worker',
+        value: { kind: 'native', selection: { kind: 'script', scriptName: 'other-worker', workerTag: 'other-tag' } } }),
+      expect.objectContaining({ label: 'chosen-preview',
+        value: { kind: 'native', selection: { kind: 'preview', scriptName: 'chosen-worker', previewName: 'chosen-preview' } } }),
+    ]), nextCursor: '2' });
+    expect(paths.sort()).toEqual(['/workers/scripts', '/workers/workers/chosen-worker/previews',
+      ...(!selectedListed ? ['/workers/workers/chosen-worker'] : [])].sort());
+    paths.length = 0;
+    await expect(kit.invokeAction('target-options-read', { ...input, query: 'other' })).resolves.toMatchObject({
+      options: [{ value: { selection: { scriptName: 'other-worker', workerTag: 'other-tag' } } }],
+    });
+    expect(paths.sort()).toEqual(['/workers/scripts', '/workers/workers/chosen-worker/previews']);
+  } finally { await kit.dispose(); }
+});
+
+it.each([true, false])('offers only live Workers Builds triggers (live present %s)', async includeLive => {
+  const http = createPluginHttpFixture({ async request() {
+    return json([{ trigger_uuid: 'deleted', deleted_on: '2026-11-01' },
+      ...(includeLive ? [{ trigger_uuid: 'live', deleted_on: null }] : [])]);
+  } });
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
+  try {
+    await expect(kit.invokeAction('target-options-read', { ...draft, product: 'workers', workerTag: 'tag', fieldPath: 'triggerUuid' }))
+      .resolves.toEqual({ options: includeLive ? [{ value: 'live', label: 'live' }] : [] });
   } finally { await kit.dispose(); }
 });

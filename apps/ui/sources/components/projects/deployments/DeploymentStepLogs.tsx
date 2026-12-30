@@ -47,6 +47,7 @@ import {
   type DeploymentReadLogs,
 } from './useDeploymentStepLog';
 import { useReceiptRead } from './useDeploymentReads';
+import { deploymentStepLabel } from './deploymentPresentation';
 
 type Row = Readonly<{ id: string; label: string; step: DeploymentStepV1 | null; log: DeploymentLogReference | null }>;
 type Filter = 'all' | 'failed';
@@ -78,7 +79,7 @@ function deploymentStepLogRows(
   const recorded: Row[] = source.map((step) => {
     const stageLogs = step.stageLogs
       ?? facts.steps.find((candidate) => candidate.id === step.id && candidate.machineId === machineId)?.stageLogs;
-    return { id: step.id, label: step.label, step, log: stageLogs?.[0]?.reference ?? null };
+    return { id: step.id, label: deploymentStepLabel(step), step, log: stageLogs?.[0]?.reference ?? null };
   });
   return [...recorded, ...facts.logs.filter(({ reference }) =>
     (machineId === undefined || reference.machineId === machineId) &&
@@ -276,10 +277,12 @@ export function DeploymentStepLogs(
   const [chosen, setChosen] = React.useState<string | null | undefined>(
     undefined,
   );
-  // With no steps recorded, the first log is the page's content and opens on arrival.
-  const automatic = automaticStepLogRow(rows, props.running, stepless);
-  const openId = chosen === undefined ? (automatic?.id ?? null) : chosen;
-  const open = rows.find((row) => row.id === openId && row.log) ?? null;
+  const failedOnly = filter === 'failed' && hasFailed;
+  const visible = failedOnly ? rows.filter((row) => row.step && isFailedStep(row.step)) : rows;
+  // The chosen log stays selected when it is visible again. While filtered, the toolbar follows a visible step.
+  const selected = chosen === undefined ? undefined : visible.find((row) => row.id === chosen && row.log);
+  const open = chosen === null ? null : selected ?? automaticStepLogRow(visible, props.running && !failedOnly, stepless) ?? null;
+  const openId = open?.id ?? null;
   const openFailed = isFailedStep(open?.step);
   const machineName = facts.placement === 'machine' ? props.machineName : null;
   const logMachineId = machineName !== null && props.readLogs ? open?.log?.machineId : undefined;
@@ -287,10 +290,6 @@ export function DeploymentStepLogs(
   const offlineLogMachine = logMachine?.presenceOnline === false
     ? logMachine.sentenceName ?? (logMachineId ? machineNames[logMachineId] : undefined) ?? machineName
     : null;
-  const visible =
-    filter === 'failed' && hasFailed
-      ? rows.filter((row) => row.step && isFailedStep(row.step))
-      : rows;
   const growing = isGrowingLog(props.running, open);
   const followable = growing && props.followLog !== false;
 
@@ -364,12 +363,18 @@ export function DeploymentStepLogs(
       failedStep={openFailed} />,
     [logs, machineName, props.testID, offlineLogMachine, openFailed],
   );
-  // The failure banner above names what stopped the deploy with the line this log opens on, as the card's band does (R10 D8).
-  const viewerLines = logs.viewer?.lines ?? null;
-  const causeText = React.useMemo(() => openFailed && viewerLines ? settledLogCauseLine(viewerLines)?.plainText.trim() ?? null : null,
-    [openFailed, viewerLines]);
+  // Report only settled reads so closing the log keeps the last explanation.
+  const logLines = logs.index?.lines;
+  const logSettled = logs.projection?.kind === 'unavailable' || (logs.first.kind !== 'idle' && logs.first.kind !== 'reading');
+  const causeText = React.useMemo(() => {
+    if (!openFailed) return chosen === undefined ? null : undefined;
+    if (!logSettled) return undefined;
+    return (logLines && settledLogCauseLine(logLines)?.plainText.trim()) || null;
+  }, [openFailed, chosen, logSettled, logLines]);
   const { onCause } = props;
-  React.useEffect(() => { onCause?.(causeText); }, [onCause, causeText]);
+  React.useEffect(() => {
+    if (causeText !== undefined) onCause?.(causeText);
+  }, [onCause, causeText]);
   // Beside the steps, the whole deploy log is a link under them, never a step of its own with an unfinished glyph (R9 D6).
   const checklist = React.useMemo(() => ({
     items: visible.filter((row) => stepless || row.step !== null).map((row): PlanChecklistItem => ({
@@ -380,7 +385,7 @@ export function DeploymentStepLogs(
     })),
     execution: Object.fromEntries(visible.flatMap((row) => row.step ? [[row.id, stepExecution(row.step, props.running)]] : [])),
   }), [visible, renderLog, props.running, stepless]);
-  const logLinks = stepless ? NO_ROWS : rows.filter((row) => row.step === null && row.log !== null);
+  const logLinks = stepless ? NO_ROWS : visible.filter((row) => row.step === null && row.log !== null);
   if (!props.readLogs || !rows.some((row) => row.log)) {
     // A receipt that recorded no steps and no log has nothing here: the block is left out (lab d3).
     if (steps.length === 0) return null;
@@ -455,7 +460,7 @@ export function DeploymentStepLogs(
             executionById={checklist.execution}
             expandedIds={open ? [open.id] : NO_IDS}
             onToggleExpanded={(id) => {
-              if (rows.some((row) => row.id === id && row.log)) setChosen(open?.id === id ? null : id);
+              if (visible.some((row) => row.id === id && row.log)) setChosen(open?.id === id ? null : id);
             }}
             footer={logLinks.length > 0 ? (
               <View style={styles.links}>
@@ -504,7 +509,7 @@ function checklistStatus(step: DeploymentStepV1, running: boolean): PlanChecklis
 function stepChecklistItem(step: DeploymentStepV1): PlanChecklistItem {
   return {
     id: step.id,
-    title: step.label,
+    title: deploymentStepLabel(step),
     subtitle: stepStateNote(step),
     badge: step.durationMs !== undefined ? formatElapsedDuration(step.durationMs) : undefined,
     satisfied: false,

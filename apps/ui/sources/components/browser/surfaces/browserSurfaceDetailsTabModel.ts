@@ -114,6 +114,7 @@ export type BrowserViewDetailsResource = Readonly<{
     browserSessionId: string;
     viewId: string;
     target: BrowserViewTargetV1;
+    machineId?: string;
     engineOverride?: BrowserOpenEngineOverride;
     /** Previews retain only path/query/hash, never a credential or device-local listener origin. */
     currentUrl?: string;
@@ -146,6 +147,7 @@ export function createBrowserViewDetailsTab(params: Readonly<{
     browserSessionId?: string;
     viewId?: string;
     scope?: string;
+    machineId?: string;
     currentUrl?: string | null;
     engineOverride?: BrowserOpenEngineOverride;
 }>): DetailsTab {
@@ -167,6 +169,7 @@ export function createBrowserViewDetailsTab(params: Readonly<{
             browserSessionId,
             viewId,
             target: params.target,
+            ...(params.machineId ? { machineId: params.machineId } : {}),
             ...(params.engineOverride ? { engineOverride: params.engineOverride } : {}),
             ...(currentUrl ? { currentUrl } : {}),
         } satisfies BrowserViewDetailsResource,
@@ -200,6 +203,7 @@ export function readBrowserViewDetailsResource(value: unknown): BrowserViewDetai
         browserSessionId: resource.browserSessionId,
         viewId: resource.viewId,
         target: parsedTarget.data,
+        ...(typeof resource.machineId === 'string' && resource.machineId.trim() ? { machineId: resource.machineId } : {}),
         ...(engineOverride.success && engineOverride.data ? { engineOverride: engineOverride.data } : {}),
         ...(currentUrl ? { currentUrl } : {}),
     };

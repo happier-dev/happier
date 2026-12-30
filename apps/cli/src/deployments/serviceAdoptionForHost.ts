@@ -104,13 +104,17 @@ export async function prepareServiceAdoptionForHost(request: Parameters<NonNulla
                 let environmentId: string | undefined;
                 let revision: number | undefined;
                 let targetLinkId: string | undefined;
-                const partial = (refusal: ActionExecuteFailure) => {
+                const partial = (refusal: ActionExecuteFailure, bindingRefusal = false) => {
                     if (!prepared) return refusal;
                     const result = MachineServiceAdoptResultV1Schema.parse({
                         kind: 'partial', errorCode: refusal.errorCode, preparedCreate: prepared,
                         ...(environmentId ? { environmentId, revision } : {}), ...(targetLinkId ? { targetLinkId } : {}),
                     });
                     if (isActionOutcomeUnknownErrorCodeV1(refusal.errorCode)) return { ok: true as const, result };
+                    if (bindingRefusal && refusal.errorCode !== 'cancelled') {
+                        context.operationOwnerUpdate?.update({ outcome: { ok: true, result } });
+                        return refusal;
+                    }
                     return refusal.details === undefined ? { ...refusal, details: result } : refusal;
                 };
                 try {
@@ -124,7 +128,14 @@ export async function prepareServiceAdoptionForHost(request: Parameters<NonNulla
                     if (!prepared) {
                         const createdInput = await host.prepareCreate({ input: create, context, nativeOrigin: reviewed.origin });
                         if ('errorCode' in createdInput) return createdInput;
-                        if ('existingNative' in createdInput) return { ok: true, result: { kind: 'adopted', ...createdInput.existingNative } };
+                        if ('existingNative' in createdInput) {
+                            const existing = createdInput.existingNative;
+                            if (input.bindings.length) {
+                                const current = await host.readEnvironment({ environmentId: existing.environmentId, context });
+                                if (!sameBindingIntent(current.content.bindings, input.bindings)) return failure('deployment_conflict');
+                            }
+                            return { ok: true, result: { kind: 'adopted', ...existing } };
+                        }
                         prepared = createdInput.input;
                     }
                     if (!environmentId) {
@@ -150,10 +161,10 @@ export async function prepareServiceAdoptionForHost(request: Parameters<NonNulla
                         const applied = await context.hostReviewedChild!.invoke({ action: 'deployments.bindings.set', role: BINDINGS_ROLE,
                             input: normalizeStrictJsonValue({ serverId: input.serverId, environmentId, expectedRevision: revision,
                                 set: input.bindings, remove: [] }) });
-                        if (!applied.ok) return partial(applied);
+                        if (!applied.ok) return partial(applied, true);
                         const result = DeploymentBindingsSetResultV1Schema.safeParse(applied.result);
                         if (!result.success) return partial(deploymentOutputValidationFailure('machines.services.adopt', undefined, result.error));
-                        if (!result.data.ok) return partial(failure(result.data.error));
+                        if (!result.data.ok) return partial(failure(result.data.error), true);
                         revision = result.data.revision;
                     }
                     return { ok: true, result: MachineServiceAdoptResultV1Schema.parse({ kind: 'adopted', environmentId,

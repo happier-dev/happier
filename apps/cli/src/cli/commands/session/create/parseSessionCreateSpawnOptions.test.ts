@@ -5,6 +5,16 @@ import { readProviderConnectionFlag } from '../shared/readProviderConnectionFlag
 import { parseSessionCreateSpawnOptions } from './parseSessionCreateSpawnOptions';
 
 describe('parseSessionCreateSpawnOptions', () => {
+  it.each(['create', 'spawn'])('preserves explicit environment values for %s', verb => {
+    expect(parseSessionCreateSpawnOptions([
+      verb, '--env', ' WITH_SPACE =value  ', '--env=WITH_NEWLINE=first=second\n', '--env', 'EMPTY=',
+    ]).spawnRequest.environmentVariables).toEqual({
+      WITH_SPACE: 'value  ',
+      WITH_NEWLINE: 'first=second\n',
+      EMPTY: '',
+    });
+  });
+
     it.each([['--path', '/repo/project '], ['--path=/repo/project ']])(
         'preserves the directory spelling passed via argv %j',
         (...args) => {
@@ -45,12 +55,16 @@ describe('parseSessionCreateSpawnOptions', () => {
       .spawnRequest.capabilitySelection?.mcp).toMatchObject({ happierToolsEnabled: false });
   });
 
-  it('accepts repeated capability names for resolution at the Action transport boundary', () => {
+  it.each([
+    { spelling: 'spaced', options: ['--model', 'gpt-5', '--skill', 'review'] },
+    { spelling: 'inline', options: ['--model=gpt-5', '--skill=review'] },
+  ])('accepts a prefix model option and repeated capabilities in $spelling form', ({ options }) => {
     const parsed = parseSessionCreateSpawnOptions([
-      'create', '--path', '/workspace', '--skill', 'lint', '--skill', 'review',
+      'create', '--path', '/workspace', '--skill', 'lint', ...options,
       '--no-skill', 'native-helper', '--mcp', 'docs', '--no-mcp', 'linear',
     ]);
     expect(parsed.spawnRequest).toMatchObject({
+      modelId: 'gpt-5',
       capabilitySelectionNames: { skills: { include: ['lint', 'review'], exclude: ['native-helper'] }, mcp: { include: ['docs'], exclude: ['linear'] } },
     });
   });

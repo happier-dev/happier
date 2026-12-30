@@ -109,22 +109,29 @@ export function locateQuoteRangeInText(
     quote: MarkdownTextQuoteAnchorV1,
     position = 0,
 ): Readonly<{ start: number; end: number }> | null {
-    if (!quote.exact || !fullText) return null;
-    const candidates: number[] = [];
-    for (let cursor = fullText.indexOf(quote.exact); cursor !== -1; cursor = fullText.indexOf(quote.exact, cursor + 1)) {
-        candidates.push(cursor);
-    }
-    if (candidates.length === 0) return null;
-    let bestIndex = candidates[0]!;
+    const best = locateQuoteRangeInTextProjections([{ text: fullText, quote }], position);
+    return best ? { start: best.start, end: best.end } : null;
+}
+
+/** Rank alternate whitespace projections by the same context and position used for repeated quotes. */
+export function locateQuoteRangeInTextProjections(
+    projections: readonly Readonly<{ text: string; quote: MarkdownTextQuoteAnchorV1 }>[],
+    position: number,
+): Readonly<{ projection: number; start: number; end: number }> | null {
+    let best: { projection: number; start: number; end: number } | null = null;
     let bestScore = -1;
-    for (const candidate of candidates) {
-        const score = scoreOccurrence(fullText, candidate, quote.exact.length, quote);
-        // Repeats with the same text around them differ only in where the person selected.
-        const nearer = Math.abs(candidate - position * fullText.length) < Math.abs(bestIndex - position * fullText.length);
-        if (score > bestScore || (score === bestScore && nearer)) {
-            bestScore = score;
-            bestIndex = candidate;
+    let bestDistance = Infinity;
+    for (const [projection, { text, quote }] of projections.entries()) {
+        if (!quote.exact || !text) continue;
+        for (let start = text.indexOf(quote.exact); start !== -1; start = text.indexOf(quote.exact, start + 1)) {
+            const score = scoreOccurrence(text, start, quote.exact.length, quote);
+            const distance = Math.abs(start - position * text.length) / text.length;
+            if (score > bestScore || (score === bestScore && distance < bestDistance)) {
+                best = { projection, start, end: start + quote.exact.length };
+                bestScore = score;
+                bestDistance = distance;
+            }
         }
     }
-    return { start: bestIndex, end: bestIndex + quote.exact.length };
+    return best;
 }

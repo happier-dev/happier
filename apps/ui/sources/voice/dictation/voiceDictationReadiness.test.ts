@@ -18,7 +18,6 @@ import { saveAndUseAccountVoiceCredential } from '@/voice/credentials/accountVoi
 import { resolveVoiceProviderLocalAvailability } from '@/voice/settings/voiceProviderLocalAvailability';
 
 import {
-  resolveVoiceDictationExecutionMachineRequirement,
   resolveVoiceDictationNativeLocalNeuralPackId,
   resolveVoiceDictationReadiness,
 } from './voiceDictationReadiness';
@@ -245,7 +244,34 @@ describe('resolveVoiceDictationReadiness', () => {
     },
   );
 
-  it('fails an explicit OpenAI-compatible selection closed when its machine is missing', () => {
+  it.each([
+    ['another person\'s key, no Machine', 'recipient', null, 'none', 'execution_machine_missing', 'select_execution_machine'],
+    ['another person\'s key, chosen Machine away', 'recipient', null, 'selected_unreachable', 'execution_machine_incompatible', 'select_execution_machine'],
+    ['another person\'s key, Machine reachable, not approved', 'recipient', 'machine-a', 'resolved', 'credential_approval_required', 'review_credential_access'],
+    ['the person\'s own key, no Machine', 'owner', null, 'none', 'ready', 'none'],
+  ] as const)('names what is really missing for %s', (_case, relationship, executionMachineId, executionMachineSelectionKind, code, recoveryAction) => {
+    const ref = 'happier:shared-secret:v1:speech';
+    const contribution = { pluginId: 'happier.voice.google', localId: 'gemini-stt' };
+    const settings = settingsParse({ voiceSettingsV1: { credentialBindings: [{
+      contribution, credentialSlotId: 'api_key',
+      credentialSource: { kind: 'savedSecret' }, credentialBindings: { account: { api_key: ref } },
+    }] } });
+    expect(resolveVoiceDictationReadiness({
+      connectedPurposes: { v: 1, bindings: [] }, registry, platform: 'web',
+      settings: { ...settings, voice: { ...voiceSettingsDefaults, dictation: { ...voiceSettingsDefaults.dictation,
+        sttBinding: 'explicit', stt: { ...voiceSettingsDefaults.dictation.stt, provider: GOOGLE_STT_PROVIDER_ID } } } },
+      executionMachineId, executionMachineSelectionKind,
+      localAvailability: resolveVoiceProviderLocalAvailability({ platformOs: 'web', daemonFeatureEnabled: false, serverFeatures: null }),
+      ...(executionMachineId ? { rawCredentialAuthorization: { contribution, machineId: executionMachineId,
+        realm: 'daemon', phase: 'speech', status: 'approval_required' } } : {}),
+      resolveSavedSecret: () => ({ ref, kind: 'shared_resource', status: 'ready', secret: null, revision: 1, fingerprint: null,
+        entry: { ref, source: 'shared_resource', relationship, name: 'Speech', kind: 'apiKey', encryptionMode: 'plain',
+          owner: null, accessSources: [], audience: null, ownerAccountId: null, revision: 1, materialStatus: 'ready',
+          capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } } as never }),
+    })).toMatchObject({ code, recoveryAction });
+  });
+
+  it('admits a configured OpenAI-compatible endpoint for dictation without a Machine', () => {
     expect(resolveVoiceDictationReadiness({
       connectedPurposes: { v: 1, bindings: [] },
       registry,
@@ -281,8 +307,8 @@ describe('resolveVoiceDictationReadiness', () => {
       },
     })).toMatchObject({
       providerId: 'happier.voice.openai-compat/stt',
-      status: 'needs_setup',
-      code: 'execution_machine_missing',
+      status: 'ready',
+      code: 'ready',
     });
   });
 
@@ -398,14 +424,9 @@ describe('resolveVoiceDictationReadiness', () => {
       providerId: SETTINGS_MODE_DICTATION_PROVIDER_ID,
       ...expected,
     });
-    expect(resolveVoiceDictationExecutionMachineRequirement({
-      registry: settingsModeRegistry,
-      platform: 'web',
-      settings,
-    })).toBe(false);
   });
 
-  it('carries a ready settings mode into Dictation readiness and its execution-machine selector', () => {
+  it('carries a ready settings mode into Dictation readiness', () => {
     const settings = settingsParse({
       voice: {
         providers: {
@@ -432,11 +453,6 @@ describe('resolveVoiceDictationReadiness', () => {
       status: 'ready',
       code: 'ready',
     });
-    expect(resolveVoiceDictationExecutionMachineRequirement({
-      registry: settingsModeRegistry,
-      platform: 'web',
-      settings,
-    })).toBe(true);
   });
 
   it.each(['auto', 'device'] as const)(
@@ -479,11 +495,6 @@ describe('resolveVoiceDictationReadiness', () => {
         code: 'model_unknown',
         recoveryAction: 'retry',
       });
-      expect(resolveVoiceDictationExecutionMachineRequirement({
-        registry,
-        platform: 'ios',
-        settings,
-      })).toBe(false);
     },
   );
 
@@ -833,10 +844,16 @@ describe('resolveVoiceDictationReadiness', () => {
     });
   });
 
-  it('reports the exact disabled daemon feature before unknown runtime and model catalog facts', () => {
+  it.each([
+    [undefined, 'unavailable', 'server_feature_disabled', 'switch_provider'],
+    ['checking', 'unavailable', 'server_feature_unknown', 'switch_provider'],
+    ['unknown', 'unavailable', 'server_feature_unknown', 'switch_provider'],
+    ['policy_disabled', 'needs_setup', 'feature_policy_disabled', 'open_features'],
+  ] as const)('reports daemon feature %s before unknown runtime and model catalog facts', (availability, status, code, recoveryAction) => {
     const catalogUnknownAvailability = resolveVoiceProviderLocalAvailability({
       platformOs: 'web',
       daemonFeatureEnabled: false,
+      daemonFeatureAvailability: availability,
       serverFeatures: null,
       daemonDirectRouteAvailability: 'available',
       daemonPcmCapture: 'available',
@@ -865,9 +882,9 @@ describe('resolveVoiceDictationReadiness', () => {
       },
     })).toMatchObject({
       providerId: 'local_neural',
-      status: 'unavailable',
-      code: 'server_feature_disabled',
-      recoveryAction: 'switch_provider',
+      status,
+      code,
+      recoveryAction,
     });
   });
 });

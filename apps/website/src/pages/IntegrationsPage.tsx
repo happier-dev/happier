@@ -1,14 +1,18 @@
 import { Island } from '../islands';
+import { agentHref, CUSTOM_ACP_AGENT } from '../r11/agentRoster';
 import { R11Layout } from '../r11/components/R11Layout';
 import { R11PageBootIsland } from '../r11/components/R11PageBootIsland';
 import { R11PageClose } from '../r11/components/R11PageClose';
+import { markURL } from '../r11/engines/home-tree-html.js';
 import { INTEGRATION_COUNT, INTEGRATION_GROUPS } from '../r11/engines/integrations';
+import { choirHTML } from '../r11/scenes/integrations/choir.js';
 
 /** How many rows of a group a phone shows before “Show all” (public/r11/styles/integrations.css). */
 const PHONE_ROWS = 6;
 
 /**
- * /integrations: everything Happier works with (r11/engines/integrations.ts), one section per kind of work. Every name, line
+ * /integrations: everything Happier works with (r11/engines/integrations.ts): one choir with a singer for every name
+ * (scenes/integrations/choir.js), then one section per kind of work. Every name, line
  * and link is in the prerendered HTML; pages/integrations.js paints the marks as they come near and runs the filter.
  */
 export function IntegrationsPage() {
@@ -27,6 +31,7 @@ export function IntegrationsPage() {
                             </p>
                         </div>
                     </div>
+                    <div dangerouslySetInnerHTML={{ __html: choirHTML(INTEGRATION_GROUPS, markURL) }} />
                 </header>
 
                 <div className="wrap ig-body" data-ig="">
@@ -87,7 +92,7 @@ export function IntegrationsPage() {
                         <h2>Not on the list yet</h2>
                         <p>
                             It may still work. Add it as an <a href="/features/plugins">MCP server</a>, bring it as an{' '}
-                            <a href="/agents#agent-customAcp">ACP agent</a>, or <a href="/features/extensibility">build a plugin</a> for it.
+                            <a href={agentHref(CUSTOM_ACP_AGENT)}>ACP agent</a>, or <a href="/features/extensibility">build a plugin</a> for it.
                         </p>
                     </div>
                 </div>

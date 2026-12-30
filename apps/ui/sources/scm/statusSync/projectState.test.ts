@@ -233,7 +233,7 @@ describe('getRepoScopeSessionIds', () => {
       }),
     });
 
-    const scoped = getRepoScopeSessionIds('s1', '/repo').sort();
+    const scoped = getRepoScopeSessionIds(['s1'], '/repo').sort();
     expect(scoped).toEqual(['s1', 's2']);
   });
 
@@ -246,7 +246,7 @@ describe('getRepoScopeSessionIds', () => {
       }),
     });
 
-    const scoped = getRepoScopeSessionIds('s1', '/repo').sort();
+    const scoped = getRepoScopeSessionIds(['s1', 's2'], '/repo').sort();
     expect(scoped).toEqual(['s1', 's2']);
   });
 
@@ -271,7 +271,7 @@ describe('getRepoScopeSessionIds', () => {
       }),
     });
 
-    expect(getRepoScopeSessionIds('s1', '/repo').sort()).toEqual(['s1', 's2']);
+    expect(getRepoScopeSessionIds(['s1'], '/repo').sort()).toEqual(['s1', 's2']);
   });
 
   it('returns only the reference session when scope is unknown', () => {
@@ -282,7 +282,7 @@ describe('getRepoScopeSessionIds', () => {
       }),
     });
 
-    expect(getRepoScopeSessionIds('s1', '/repo')).toEqual(['s1']);
+    expect(getRepoScopeSessionIds(['s1'], '/repo')).toEqual(['s1']);
   });
 
   it('includes sessions using project workspace fallback when metadata path is missing', () => {
@@ -301,7 +301,7 @@ describe('getRepoScopeSessionIds', () => {
     }
     storage.setState({ sessions: withPaths(() => '') });
 
-    expect(getRepoScopeSessionIds('fallback-reference', '/repo').sort()).toEqual(['fallback-member', 'fallback-reference']);
+    expect(getRepoScopeSessionIds(['fallback-reference'], '/repo').sort()).toEqual(['fallback-member', 'fallback-reference']);
   });
 
   it('groups direct-session repo scopes by the linked direct machine id', () => {
@@ -346,7 +346,7 @@ describe('getRepoScopeSessionIds', () => {
       }),
     });
 
-    const scoped = getRepoScopeSessionIds('s1', '/repo').sort();
+    const scoped = getRepoScopeSessionIds(['s1'], '/repo').sort();
     expect(scoped).toEqual(['s1', 's2']);
   });
 });

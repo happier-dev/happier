@@ -1330,3 +1330,42 @@ exit 0
 
   await rm(root, { recursive: true, force: true });
 });
+
+for (const removed of ['stable', 'alpha']) {
+  test(`install.sh purges only ${removed} when both lines are installed`, async (t) => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-installer-cli-coexistence-'));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const shimDir = join(home, '.local', 'bin');
+    await mkdir(shimDir, { recursive: true });
+    const installs = {
+      stable: { home: join(home, '.happier'), root: 'cli', shim: 'happier', version: '0.2.28' },
+      alpha: { home: join(home, '.happier-alpha'), root: 'cli-alpha', shim: 'halpha', version: '0.3.0-alpha.1223' },
+    };
+    for (const install of Object.values(installs)) {
+      const currentDir = join(install.home, install.root, 'current');
+      await mkdir(currentDir, { recursive: true });
+      const bin = join(currentDir, 'happier');
+      await writeFile(bin, managedCliFixture(`printf '%s\\n' '${install.version}'`), { mode: 0o755 });
+      await symlink(bin, join(shimDir, install.shim));
+    }
+    const kept = installs[removed === 'alpha' ? 'stable' : 'alpha'];
+    const env = {
+      ...process.env,
+      HOME: home,
+      HAPPIER_HOME_DIR: join(home, 'state'),
+      HAPPIER_INSTALL_DIR: '',
+      HAPPIER_BIN_DIR: '',
+      HAPPIER_NONINTERACTIVE: '1',
+      HAPPIER_NO_PATH_UPDATE: '1',
+    };
+    const installer = join(repoRoot, 'scripts', 'release', 'installers', 'install.sh');
+    const result = spawnSync('bash', [installer, '--channel', removed, '--uninstall', '--purge', '--without-daemon'], { env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    await assert.rejects(stat(installs[removed].home), { code: 'ENOENT' });
+    await assert.rejects(stat(join(shimDir, installs[removed].shim)), { code: 'ENOENT' });
+    assert.ok((await stat(kept.home)).isDirectory());
+    const preserved = spawnSync(join(shimDir, kept.shim), ['--version'], { env, encoding: 'utf8' });
+    assert.equal(preserved.status, 0, preserved.stderr);
+    assert.equal(preserved.stdout.trim(), kept.version);
+  });
+}

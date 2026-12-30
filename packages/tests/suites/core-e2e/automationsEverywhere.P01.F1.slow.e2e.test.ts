@@ -17,6 +17,10 @@ import { healthResultProjectionPageSchema } from '../../../plugins/machine-servi
 import { HEALTH_RESULTS_ACTION_ID } from '../../../plugins/machine-services/src/actionIds';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import { encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { ProjectDeploymentDefaultsOutputV1Schema } from '@happier-dev/protocol/projects/projectDeploymentDefaultsV1';
+import { createEncryptedArtifactViaApi } from '../../src/testkit/artifactApi';
 import { fetchJson } from '../../src/testkit/http';
 import { waitFor } from '../../src/testkit/timing';
 import { readWorkflowChildSession, waitForWorkflowChildSession } from '../../src/testkit/workflowChildSession';
@@ -36,7 +40,7 @@ it('P01.F1 health failure opens diagnose Session', async () => {
   if (!address || typeof address === 'string') throw new Error('External health endpoint unavailable');
   const testDir = await mkdtemp(join(tmpdir(), 'automations-p01-f1-'));
   setup = await startAutomationsEverywhereDeploymentFixture(testDir);
-  const { fixture, actor, machine, deployInput } = setup;
+  const { fixture, actor, machine, deployInput, projectSourceId } = setup;
   await fixture.assertKnownGoodSessionControl(actor, machine);
   type Actor = typeof actor;
   type Machine = typeof machine;
@@ -72,6 +76,24 @@ it('P01.F1 health failure opens diagnose Session', async () => {
   };
   const invoke = async (localId: string, input: unknown, owner = actor, observer = machine) =>
     PluginEventAutomationSetupResultV1Schema.parse(await invokeResult(localId, input, owner, observer));
+  // The setup's Environment preview opens the Project's saved defaults.
+  const defaultsRequest = async (init?: Readonly<{ method: 'PUT'; body: string }>) => {
+    const response = await fetchJson<unknown>(`${fixture.server.baseUrl}/v1/projects/${projectSourceId}/deployment-defaults${init ? '' : `?serverId=${fixture.serverId}`}`,
+      { ...init, headers: { Authorization: `Bearer ${actor.auth.token}`, ...(init ? { 'Content-Type': 'application/json' } : {}) } });
+    const output = ProjectDeploymentDefaultsOutputV1Schema.parse(response.data);
+    if (!output.ok) throw new Error(`Project defaults: ${output.error}`);
+    return output;
+  };
+  if (!('encryption' in actor.uiCredentials)) throw new Error('Project defaults need the Account content keys');
+  const unsaved = await defaultsRequest();
+  const content = await createEncryptedArtifactViaApi({ baseUrl: fixture.server.baseUrl, token: actor.auth.token, homeId: fixture.serverId,
+    artifactId: randomUUID(), kind: encodeArtifactKindV1({ kind: 'other', kindHint: PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1 }),
+    headerJson: { kind: PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1, title: 'Project defaults' },
+    bodyJson: { body: JSON.stringify({ projectSourceId, deploymentDefaults: { retainPreviousDeployments: 1 } }) },
+    cliAccessKey: actor.uiCredentials });
+  expect(await defaultsRequest({ method: 'PUT', body: JSON.stringify({ serverId: fixture.serverId, projectSourceId,
+    expectedSourceRevision: unsaved.sourceRevision, expectedRevision: unsaved.revision, content: { contentArtifactId: content.id,
+      contentHeaderVersion: content.headerVersion, contentBodyVersion: content.bodyVersion } }) })).toMatchObject({ content: { contentArtifactId: content.id } });
   const saved = await invoke('health/setup', { v: 1, subject: { kind: 'environment', environmentId: deployInput.environmentId },
     checks: [{ checkId: 'external', kind: { pluginId: event.event.identity.pluginId, localId: 'http' },
       binding: { kind: 'healthCheck' }, config: { endpoint: `http://127.0.0.1:${address.port}/first`, expectStatus: 200 },

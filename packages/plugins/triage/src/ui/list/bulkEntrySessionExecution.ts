@@ -1,15 +1,18 @@
+import { admitSelectedTaskStartsV1 } from '@happier-dev/plugin-sdk/protocol';
+import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '@happier-dev/triage-protocol/v1';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiActionExecutionOptions, PluginUiHostApi, PluginUiSessionPlacementCandidateV1 } from '@happier-dev/plugin-sdk/ui';
 
-import type {
-    TriageStartEntrySessionInputV1,
-    TriageStartEntrySessionResultV1,
+import {
+    projectTriageTaskStartResumeV1,
+    type TriageStartEntrySessionInputV1,
+    type TriageStartEntrySessionResultV1,
 } from '../../actions/entrySessionProtocol.js';
 import { openLinkedSession } from '../../sessions/entrySessionOpen.js';
 import { mintTriageOpaqueIdV1 } from '../../opaqueId.js';
 import type { TriageActionV1 } from '../../settings/actions.js';
 import { projectTriageNewSessionDestinationV1 } from '../header/newSessionDestination.js';
-import { authorizeTriagePreparedReviewWorkspaceV1 } from '../../sessions/entrySessionStartController.js';
+import { authorizeTriagePreparedReviewWorkspaceV1, readTriageCreationResumeV1 } from '../../sessions/entrySessionStartController.js';
 import {
     submitTriageEntrySessionStart,
     type TriageSessionStartHostV1,
@@ -38,6 +41,7 @@ export function projectTriageBulkEntrySessionStartInputV1(input: Readonly<{
     destination: Exclude<TriageBulkSessionDestinationV1, 'attachAllToNewSession'>;
     sessionDestination: TriageStartEntrySessionInputV1['destination'];
     promptText: string | null;
+    take?: TriageStartEntrySessionInputV1['take'];
 }>): TriageStartEntrySessionInputV1 {
     const first = input.unit.entries[0];
     if (first === undefined) throw new Error('triage:bulk:emptyUnit');
@@ -46,6 +50,7 @@ export function projectTriageBulkEntrySessionStartInputV1(input: Readonly<{
         v: 1, workspaceMode: input.action.workspaceMode, entryRef: first.entryRef,
         sourceInstanceId: first.sourceInstance.sourceInstanceId,
         display: first.display, destination: input.sessionDestination,
+        ...(input.take === undefined ? {} : { take: input.take }),
         finalOpen: input.destination === 'oneSessionForAllEntries' ? 'deferred' : 'suppressed',
         // Direct bulk overrides a single-entry compose default. Author-first
         // Attach all to New Session never reaches this executor.
@@ -54,6 +59,7 @@ export function projectTriageBulkEntrySessionStartInputV1(input: Readonly<{
             attachments: input.unit.entries.map((entry) => ({ entryRef: entry.entryRef, display: entry.display,
                 sourceInstanceId: entry.sourceInstance.sourceInstanceId, title: entry.presentation.label })),
             idempotencyKey: input.unit.creationKey,
+            ...(input.take === undefined ? {} : { returnResult: true as const }),
         } } : {}),
     };
 }
@@ -83,14 +89,9 @@ function readTriageBulkStartResumeV1(
 ): TriageStartEntrySessionInputV1['resume'] {
     if (previous?.status !== 'settled') return undefined;
     const result = previous.outcome.start;
-    if (result.type === 'creationPending') {
-        return {
-            phase: 'creationPending',
-            ...(result.preparedReviewWorkspace === undefined
-                ? {}
-                : { preparedReviewWorkspace: result.preparedReviewWorkspace }),
-        };
-    }
+    const creationResume = readTriageCreationResumeV1(result);
+    if (creationResume !== undefined) return creationResume;
+    if (result.type === 'openPending' && result.restartRequired === true) return undefined;
     if (result.type === 'linkPending' || result.type === 'openPending') {
         return {
             phase: result.type,
@@ -100,8 +101,10 @@ function readTriageBulkStartResumeV1(
             // resume invokes the idempotent sender again; a settled answer is
             // carried so an open retry cannot send twice.
             ...(result.delivery === undefined || result.delivery === 'outcomeUnknown'
+                || (result.type === 'openPending' && result.retryDelivery === true)
                 ? {}
                 : { delivery: result.delivery }),
+            ...projectTriageTaskStartResumeV1(result),
             ...(result.preparedReviewWorkspace === undefined
                 ? {}
                 : { preparedReviewWorkspace: result.preparedReviewWorkspace }),
@@ -171,11 +174,41 @@ export async function runTriageBulkEntrySessionStartsV1(input: Readonly<{
     if (promptText === null || promptText.trim().length === 0) {
         throw new Error('triage:bulk:instructionRequired');
     }
+    const previousByKey = new Map(input.previousResults?.map(result => [result.unit.creationKey, result]));
+    const unitsToAdmit = input.units.filter(unit => {
+        const previous = previousByKey.get(unit.creationKey);
+        if (!previous || previous.status === 'notStarted') return true;
+        if (previous.status !== 'settled' || readTriageBulkStartResumeV1(previous)) return false;
+        const type = previous.outcome.start.type;
+        return type === 'creationFailed' || type === 'rejected' || type === 'workspacePreparationFailed';
+    });
+    const targets = unitsToAdmit.flatMap(unit => unit.entries.map(entry => entry.entryRef).filter(isInternalTaskReferenceV1));
+    const admission = targets.length ? await admitSelectedTaskStartsV1(
+        (action, request) => input.host.executeAction(action, request as unknown as JsonValue, { signal: input.signal }),
+        targets,
+    ) : undefined;
+    if (admission && admission.status !== 'ok') {
+        throw Object.assign(new Error('Task start admission failed'), { code: 'reason' in admission ? admission.reason : 'unavailable' });
+    }
+    const keyOf = (ownerAccountId: string, taskId: string) => JSON.stringify([ownerAccountId, taskId]);
+    const held = new Set(admission?.todos.flatMap(todo => todo.readiness?.ready === false && todo.readiness.reason === 'on_hold'
+        ? [keyOf(todo.ownerAccountId ?? admission.scope.accountId, todo.id)] : []));
+    const heldUnits = new Set(admission ? unitsToAdmit.filter(unit => unit.entries.some(entry => {
+        if (!isInternalTaskReferenceV1(entry.entryRef)) return false;
+        const owner = internalTaskOwnerAccountIdV1(entry.entryRef, admission.scope.accountId);
+        return owner !== null && held.has(keyOf(owner, entry.entryRef.entryId));
+    })).map(unit => unit.creationKey) : []);
     return await runTriageBulkEntrySessions<TriageBulkStartedSessionOutcomeV1, TriageBulkSelectedEntryV1>({
         units: input.units,
         signal: input.signal,
         isStopped: input.isStopped,
         start: async (unit) => {
+            if (heldUnits.has(unit.creationKey)) {
+                const start = { v: 1, type: 'creationFailed', failureCode: 'on_hold' } as const;
+                return { start, entries: projectTriageBulkEntryOutcomesV1({
+                    entries: unit.entries, start, secondaryLinks: [], compose: 'notRequested',
+                }) };
+            }
             const first = unit.entries[0];
             if (first === undefined) throw new Error('triage:bulk:emptyUnit');
             const settlement = input.settlementForUnit === undefined
@@ -191,12 +224,22 @@ export async function runTriageBulkEntrySessionStartsV1(input: Readonly<{
                 placementCandidates: input.placementCandidatesForUnit?.(unit) ?? [],
             }) : { status: 'settled' as const, destination: retained.destination };
             if (destination.status === 'refused') throw new Error('triage:bulk:destinationRefused');
-            const start = retained ?? projectTriageBulkEntrySessionStartInputV1({ action: input.action, unit,
+            const original = retained ?? projectTriageBulkEntrySessionStartInputV1({ action: input.action, unit,
                 destination: input.destination as Exclude<TriageBulkSessionDestinationV1, 'attachAllToNewSession'>,
                 sessionDestination: destination.destination, promptText });
-            const previous = input.previousResults?.find(
-                (candidate) => candidate.unit.creationKey === unit.creationKey,
-            );
+            const previous = previousByKey.get(unit.creationKey);
+            const previousStart = previous?.status === 'settled' ? previous.outcome.start : undefined;
+            let start = original;
+            if (previousStart?.type === 'openPending' && previousStart.restartRequired === true
+                && original.destination.kind !== 'existing') {
+                // A lost reply leaves the prior settled result in batch custody.
+                // The abandoned Session gives the next dispatch a repeatable, fresh identity.
+                const creationKey = `triage-restart-${previousStart.sessionId}`;
+                start = { ...original, destination: { ...original.destination, creationKey },
+                    ...(original.delivery === undefined ? {} : { delivery: { ...original.delivery, idempotencyKey: creationKey } }),
+                    ...(previousStart.takeExpectedVersion === undefined ? {} : { take: { expectedVersion: previousStart.takeExpectedVersion } }),
+                };
+            }
             const resume = readTriageBulkStartResumeV1(previous);
             let preparationSelection: TriageStartEntrySessionInputV1['prepareReviewWorkspaceSelection'];
             let startOptions: PluginUiActionExecutionOptions = { signal: input.signal };
@@ -226,8 +269,12 @@ export async function runTriageBulkEntrySessionStartsV1(input: Readonly<{
             if (input.isStopped?.() || input.signal.aborted) return undefined;
             const requestId = mintTriageOpaqueIdV1();
             input.onRequest?.(requestId);
+            // A linked start already holds its Task; only its delivery is asked again.
+            const { take, ...taken } = start;
+            const holdsTask = previous?.status === 'settled' && previous.outcome.start.type === 'linked';
             const result = await submitTriageEntrySessionStart(input.host, {
-                ...start,
+                ...taken,
+                ...(take === undefined || holdsTask ? {} : { take }),
                 ...(preparationSelection === undefined ? {} : { prepareReviewWorkspaceSelection: preparationSelection }),
                 ...(resume === undefined ? {} : { resume }),
             }, { ...startOptions, requestId }).finally(() => input.onRequest?.(null));
@@ -251,21 +298,16 @@ export async function runTriageBulkEntrySessionStartsV1(input: Readonly<{
                     sessionId: result.sessionId,
                     signal: input.signal,
                 });
-                completed = opened.status === 'opened'
-                    ? {
-                        v: 1,
-                        type: 'opened',
-                        sessionId: result.sessionId,
-                        disposition: result.disposition,
-                        delivery: result.delivery,
-                    }
-                    : {
-                        v: 1,
-                        type: 'openPending',
-                        sessionId: result.sessionId,
-                        disposition: result.disposition,
-                        delivery: result.delivery,
-                    };
+                completed = {
+                    v: 1,
+                    type: opened.status === 'opened' ? 'opened' : 'openPending',
+                    sessionId: result.sessionId,
+                    disposition: result.disposition,
+                    delivery: result.delivery,
+                    ...(result.preparedReviewWorkspace === undefined
+                        ? {}
+                        : { preparedReviewWorkspace: result.preparedReviewWorkspace }),
+                };
             }
             return {
                 start: completed,

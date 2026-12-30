@@ -14,7 +14,7 @@ export async function readProjectEffectiveDefinition(input: Readonly<{
     project: Readonly<{ serverId: string; projectId: string }>; signal?: AbortSignal;
     /** The Project's organization row when its caller already read it, null when there is none. */
     organization?: ProjectAccountOrganizationV1 | null;
-    repositorySnapshot?: ProjectManifestInspectionSnapshot;
+    repositorySnapshot?: ProjectManifestInspectionSnapshot | Promise<ProjectManifestInspectionSnapshot>;
     pendingSharedSetup?: PendingProjectSharedSetupInput;
 }> & (Readonly<{ acceptedSetup: ProjectSetupReadV1; account?: ProjectAccountRowsInput }>
     | Readonly<{ acceptedSetup?: undefined; account: ProjectAccountRowsInput }>)) {

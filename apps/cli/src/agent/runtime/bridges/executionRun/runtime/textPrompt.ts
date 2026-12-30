@@ -16,7 +16,8 @@ import { ExecutionRunErrorSchema } from '@happier-dev/protocol/execution/runs/re
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connectedServiceBindings';
 import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/metadataOverridesV1';
-import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
+import { createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { createRequesterSettingsUnavailableError, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
 type ExecutionRunStartAction = (
   input: Readonly<Record<string, unknown>>,
@@ -102,9 +103,18 @@ async function createCanonicalStartAction(params: Readonly<{
 
   // Profile/catalog loading must not construct the enclosing Action runtime.
   const { createCliActionExecutorFromCredentials } = await import('@/session/actions/createCliActionExecutorFromCredentials');
-  const options = { credentials,
+  const operation = params.requester?.savedSecretOperationContext;
+  if (operation && !operation.readSnapshot()) await operation.prepareSettings?.(params.signal);
+  const actionsSettingsProvider = operation && createSnapshotActionSettingsProvider(() => {
+    const snapshot = operation.readSnapshot();
+    if (!snapshot) throw createRequesterSettingsUnavailableError('requester_actions_policy');
+    return snapshot;
+  }, operation);
+  const options = {
+    credentials,
     machineId: params.requester?.machineId,
-    savedSecretOperationContext: params.requester?.savedSecretOperationContext,
+    savedSecretOperationContext: operation,
+    actionsSettingsProvider,
   };
   const executor = createCliActionExecutorFromCredentials(params.requester?.home
     ? { ...options, ...params.requester.home } : options);
@@ -152,7 +162,8 @@ export async function runEphemeralExecutionRunTextPrompt(params: Readonly<{
   const modelId = normalizeNonEmptyString(params.modelId);
   const waitTimeoutSeconds = normalizeWaitTimeoutSeconds(params.timeoutMs);
   const result = await executeStart({
-    ...(params.sessionId === null ? { sessionId: null } : {}),
+    // Requester-bound Actions may cross transport, which carries the explicit target.
+    ...(params.sessionId === null || params.requester ? { sessionId: params.sessionId } : {}),
     intent: params.intent,
     ...(params.intentInput ? { intentInput: params.intentInput } : {}),
     ...(params.backendTarget ? { backendTarget: params.backendTarget } : {}),

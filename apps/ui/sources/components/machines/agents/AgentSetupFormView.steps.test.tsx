@@ -187,6 +187,11 @@ describe('agent setup steps', () => {
         machineName="devbox" layout="full" handlers={HANDLERS} />);
       try {
         expect(screen.findByTestId(`setup.${primary}`), screen.getTextContent()).not.toBeNull();
+        if (connectedServices.length > 0) {
+          const choices = ['setup.way.native', 'setup.way.connected-service:openai-codex:profile:work'];
+          const renderedChoices = screen.findAll(node => choices.includes(node.props.testID)).map(node => node.props.testID);
+          expect([...new Set(renderedChoices)]).toEqual(choices);
+        }
       } finally { await screen.unmount(); }
     }
   });

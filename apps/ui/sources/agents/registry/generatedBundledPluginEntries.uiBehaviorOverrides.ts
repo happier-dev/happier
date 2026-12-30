@@ -676,6 +676,10 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
         "kind": "savedId"
       }
     },
+    "inputPictures": {
+      "maxCount": 5,
+      "maxFileBytes": 15000000
+    },
     "payer": {
       "labelKey": "newSession.cursorCloud.consequence"
     },
@@ -744,6 +748,7 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
     "environment": {
       "fields": [
         {
+          "defaultFromProviderIdentity": "organizationId",
           "key": "organizationId",
           "kind": "text",
           "labelKey": "newSession.devinCloud.organization",
@@ -820,6 +825,7 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
       ],
       "requiredKey": "newSession.factoryCloud.workspaceRequired",
       "selection": {
+        "choiceTestIdPrefix": "new-session-factory-cloud-target",
         "choices": [
           {
             "fieldLabelKey": "newSession.factoryCloud.environmentId",
@@ -832,7 +838,6 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
             "labelKey": "newSession.factoryCloud.computer"
           }
         ],
-        "choiceTestIdPrefix": "new-session-factory-cloud-target",
         "kind": "savedId"
       }
     },

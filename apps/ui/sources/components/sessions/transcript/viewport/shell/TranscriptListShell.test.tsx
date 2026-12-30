@@ -10,6 +10,7 @@ import { ComposerKeyboardProvider } from '@/components/sessions/keyboardAvoidanc
 import { StarAskCorner } from '@/components/sessions/shell/view/StarAskCorner';
 import { createWebDomScrollObservation } from '@/components/sessions/transcript/viewport/driver/webDomObservation';
 import { TranscriptListShell } from './TranscriptListShell';
+import { resolveTranscriptListShellEdgeSlots } from './transcriptListShellEdgeSlots';
 import { resolveConversationTranscriptListShellFrame, resolveMainTranscriptListShellFrame } from './transcriptListShellCapabilities';
 
 let capturedLegendListProps: any = null;
@@ -218,6 +219,26 @@ describe('TranscriptListShell', () => {
         expect(screen.findByType('FooterSlot' as any)).toBeTruthy();
         expect(screen.findByType('OlderOverlay' as any)).toBeTruthy();
         expect(screen.findByType('CatchUpOverlay' as any)).toBeTruthy();
+    });
+
+    it.each(['ios', 'android', 'web'])('keeps a conversation oldest first with its edges on %s', async (platformOS) => {
+        const rows = [{ id: 'first' }, { id: 'second' }, { id: 'last' }];
+        const frame = resolveConversationTranscriptListShellFrame({ platformOS });
+        const slots = resolveTranscriptListShellEdgeSlots({ frame, visualTopNode: 'load-older', visualBottomNode: 'composer-space' });
+        await renderScreen(
+            <TranscriptListShell<{ id: string }>
+                data={rows}
+                dataKey="conversation-order"
+                webDomObservation={createWebDomScrollObservation()}
+                keyExtractor={item => item.id}
+                renderItem={() => null}
+                frame={frame}
+                header={React.createElement('Edge', { id: slots.listHeaderNode })}
+                footer={React.createElement('Edge', { id: slots.listFooterNode })}
+            />,
+        );
+        expect(capturedLegendListProps).toMatchObject({ data: rows, initialScrollAtEnd: true });
+        expect(slots).toEqual({ listHeaderNode: 'load-older', listFooterNode: 'composer-space' });
     });
 
     it('owns the layout commit observer wrapper while preserving the host callback once per commit', async () => {

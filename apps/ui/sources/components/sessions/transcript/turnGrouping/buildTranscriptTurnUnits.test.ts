@@ -6,7 +6,7 @@ import type { ChatListItem } from '@/components/sessions/chatListItems';
 import { buildTranscriptTurnsCached } from './buildTranscriptTurns';
 import type { TranscriptTurnUnitListItem, TranscriptTurnUnitSourceItem } from './buildTranscriptTurnUnits';
 import { buildTranscriptTurnUnits } from './buildTranscriptTurnUnits';
-import { projectTranscriptPlanSteps } from '../planSteps/transcriptPlanSteps';
+import { projectTranscriptPlanSteps, toolMessageAwaitsApproval } from '../planSteps/transcriptPlanSteps';
 import { resolveTranscriptViewportAnchorIndex } from '../viewport/entryRestore/transcriptViewportAnchorResolution';
 
 function userMessage(id: string, createdAt: number, seq?: number): UserTextMessage {
@@ -995,6 +995,40 @@ describe('buildTranscriptTurnUnits plan steps', () => {
         ]);
         const header = units.find((unit) => unit.kind === 'transcript-plan-step' && unit.stepId === 's2');
         expect(header).toMatchObject({ title: 'Fix', position: 2, total: 3, expanded: true, toolMessageIds: ['t5'] });
+    });
+
+    it('keeps standalone approvals in the step header and visible inside a folded step', () => {
+        const approval = toolMessage('t5', 9_000, 5);
+        approval.tool.state = 'running';
+        approval.tool.permission = { id: 'permission-1', status: 'pending' };
+        const buildWithTool = (message: ToolCallMessage) => {
+            const byId = { ...messagesById, t5: message };
+            const { turns } = buildTranscriptTurnsCached({
+                cache: null, messageIdsOldestFirst: messages.map(({ id }) => id), messagesById: byId,
+                groupToolCalls: true, toolCallsGroupStrategy: 'by_plan_step', planSteps: steps,
+            });
+            return buildTranscriptTurnUnits({
+                items: turns.map(turn => ({ kind: 'turn', id: turn.id, turn })),
+                getMessageById: lookupIn(byId),
+                isGroupExpanded: () => false, collapsedPreviewCount: 0,
+                hasPendingToolApproval: (id, lookup) => {
+                    const item = lookup(id);
+                    return item?.kind === 'tool-call' && toolMessageAwaitsApproval(item);
+                },
+                planSteps: {
+                    steps, runningTurnId: turns[0]!.id,
+                    resolveDisclosure: ({ toolMessageIds }) => ({
+                        expanded: toolMessageIds.includes(message.id) && toolMessageAwaitsApproval(message),
+                        foldable: true,
+                    }),
+                },
+            });
+        };
+        const awaiting = buildWithTool(approval);
+        expect(awaiting.find(unit => unit.kind === 'transcript-plan-step' && unit.stepId === 's2'))
+            .toMatchObject({ expanded: true, toolMessageIds: ['t5'] });
+        expect(awaiting).toContainEqual(expect.objectContaining({ kind: 'message', messageId: 't5' }));
+        expect(buildWithTool(toolMessage('t5', 9_000, 5))).not.toContainEqual(expect.objectContaining({ messageId: 't5' }));
     });
 
     it('draws the folded step as its header alone, and shows step durations only while the turn runs', () => {

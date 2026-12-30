@@ -205,10 +205,10 @@ describe('detached exact Run output observation transport', () => {
   });
 
   it.each([
-    ['missing', undefined],
-    ['disabled', { version: 2, available: false, features: { detachedScope: true } }],
-    ['malformed', { version: 2, available: true, features: { detachedScope: 'true' } }],
-  ] as const)('keeps %s Run describe facts unsupported without falling back to discovery', async (_name, protocol) => {
+    ['missing', undefined, 'execution_run_protocol_unsupported'],
+    ['disabled', { version: 2, available: false, features: { detachedScope: true } }, 'execution_run_not_allowed'],
+    ['malformed', { version: 2, available: true, features: { detachedScope: 'true' } }, 'execution_run_protocol_unsupported'],
+  ] as const)('preserves %s Run support without falling back to discovery', async (_name, protocol, errorCode) => {
     const methods: string[] = [];
     const deps = createCliActionDeps({ token: ownerToken, credentials: { token: ownerToken, encryption: null },
       sessionId: 'cli-global', mode: 'plain', ctx: null,
@@ -221,7 +221,7 @@ describe('detached exact Run output observation transport', () => {
       detachedScope: true, startAndWait: false, exactInputResults: false,
       runScopedAgentBindings: false, secretReferenceOverlay: false,
     }, { exactMachineId: 'machine-1', authority: 'account_automation' })).resolves.toMatchObject({
-      ok: false, errorCode: 'execution_run_protocol_unsupported',
+      ok: false, errorCode,
     });
     expect(methods).toEqual([RPC_METHODS.CAPABILITIES_DESCRIBE]);
   });
@@ -1808,7 +1808,9 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       dataEncryptionKey: encryption ? Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy',
         dataKey: sessionKey, recipientPublicKey: encryption.publicKey, randomBytes: tweetnacl.randomBytes })).toString('base64') : null,
       share: { accessLevel: 'edit', canApprovePermissions: false } }));
-    const deps = createCliActionDeps({ token, credentials: { token, encryption }, sessionId: 'cli-global', mode, ctx: null });
+    const deps = createCliActionDeps(encryption
+      ? { token, credentials: { token, encryption }, sessionId: 'cli-global', mode: 'e2ee', ctx: null }
+      : { token, credentials: { token, encryption: null }, sessionId: 'cli-global', mode: 'plain', ctx: null });
     await expect(deps.executionRunStart('guest-shared-session', { instructions: 'Summarize.' },
       { exactMachineId: 'capable-machine' })).resolves.toMatchObject({ ok: false, code: 'session_machine_not_shared',
       message: 'This runs on the Session owner’s computer, which isn’t shared with you. Ask the Session owner to do it.',

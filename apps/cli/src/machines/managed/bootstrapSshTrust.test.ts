@@ -8,13 +8,16 @@ import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/live
 import { createMachineProvisionersInvocationService } from '@/plugins/runtime/invocation/services/machineProvisioners';
 import { createPluginInvocationLifetime } from '@/plugins/runtime/invocation/lifetime';
 import { prepareManagedSessionSshTrust, runManagedSessionSshTrust, runPreparedPresetSshHostTrust } from './enrollmentSshTrust';
+import { sshConfigArguments } from './sshConfigArguments.testkit';
 
 const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
 vi.mock('node:child_process', async original => {
     const actual = await original<typeof import('node:child_process')>();
     return { ...actual, spawn: (...[command, args, options]: Parameters<typeof actual.spawn>) => command === 'ssh-keyscan'
         ? actual.spawn(process.execPath, ['-e', `console.log(${JSON.stringify(`192.0.2.7 ${key}`)})`], options)
-        : actual.spawn(command, args, options) };
+        : command === 'ssh' && args?.includes('-G')
+            ? actual.spawn(process.execPath, sshConfigArguments(args), options)
+            : actual.spawn(command, args, options) };
 });
 const roots: string[] = [];
 afterEach(async () => {

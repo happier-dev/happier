@@ -4,8 +4,8 @@ import { createPortablePathCollisionRegistry, isPortableRelativePath } from '@ha
 import { z } from 'zod/v4';
 
 import type { DesignRepoMarkupDiagnostic } from '../actions/designRepoContracts.js';
-import { escapeDesignMarkupText, serializeDesignAttributes, serializeDesignInlineStyles } from './designCode.js';
-import { designId, designRepoMarkup, importDesignHtml, readDesignRepoStylesheet, type DesignStylesV1 } from './designMarkup.js';
+import { escapeDesignMarkupText, inlineDesignCascade, serializeDesignAttributes, serializeDesignInlineStyles } from './designCode.js';
+import { designId, designRepoMarkup, importDesignHtml, readDesignRepoStylesheet, repoPreservesBreaks, type DesignStylesV1 } from './designMarkup.js';
 import { DesignPackageFontFacesV1Schema } from './designPackageV1.js';
 import { DesignWorkV1Schema, type DesignFrameV1, type DesignWorkV1 } from './designWorkV1.js';
 
@@ -39,6 +39,10 @@ export const DesignRepoManifestSchema = z.strictObject({
 export type DesignRepoManifest = z.infer<typeof DesignRepoManifestSchema>;
 type FrameEntry = z.infer<typeof frameEntrySchema>;
 type Eol = '\n' | '\r\n';
+type RepoFrameLayout = Readonly<{
+    authoredText: ReadonlyMap<string, { text: string; source: string }>;
+    compact: boolean;
+}>;
 
 function invalidRepoFile(file: string, message: string): never {
     throw new PluginError({ code: 'design_repo_file_invalid', message, details: { file } });
@@ -104,20 +108,34 @@ function escapeRepoText(text: string): string {
     return escapeDesignMarkupText(text).replaceAll('\r', '&#13;').replaceAll('\n', '&#10;');
 }
 
-export function encodeDesignRepoFrame(frame: DesignFrameV1, eol: Readonly<{ html?: Eol; css?: Eol }> = {}) {
+export function encodeDesignRepoFrame(frame: DesignFrameV1, eol: Readonly<{ html?: Eol; css?: Eol }> = {}, layout?: RepoFrameLayout) {
     const { repoFrameAttribute, repoTextPrefix, layerIdAttribute, assetBindingAttribute, layerMetadataAttribute } = designRepoMarkup;
     const attributes = { [repoFrameAttribute]: '', ...(Object.keys(frame.styles).length ? { style: serializeDesignInlineStyles(frame.styles) } : {}) };
     const lines = [`<div${serializeDesignAttributes(attributes, escapeRepoText)}>`];
-    const pending = frame.layerTree.roots.slice().reverse().map(id => ({ id, depth: 1, close: false, parentNamespace: 'html' as 'html' | 'svg' }));
+    const { roots, nodes } = frame.layerTree;
+    // Pretty-printing is safe only when it cannot add to the frame's text layers.
+    const compact = layout?.compact || Boolean(layout?.authoredText.size)
+        || /\bwhite-space(?:-collapse)?\b/iu.test(frame.stylesheet)
+        || repoPreservesBreaks(frame.styles['white-space'], false)
+        || Object.values(nodes).some(node => node.kind === 'element'
+            && repoPreservesBreaks(node.styles['white-space'], false, node.namespace === 'html' && node.tag === 'pre'));
+    const appendLine = (line: string) => {
+        if (compact) lines[lines.length - 1] += line;
+        else lines.push(line);
+    };
+    const pending = roots.slice().reverse().map(id => ({ id, depth: 1, close: false, parentNamespace: 'html' as 'html' | 'svg' }));
     while (pending.length) {
         const { id, depth, close, parentNamespace } = pending.pop()!;
-        const node = frame.layerTree.nodes[id]!;
-        const indent = '  '.repeat(depth);
+        const node = nodes[id]!;
+        const indent = compact ? '' : '  '.repeat(depth);
         if (node.kind === 'text') {
             const identity = JSON.stringify(id).replaceAll('-', '\\u002d').replaceAll('>', '\\u003e');
-            lines.push(`${indent}<!--${repoTextPrefix}${identity}-->${escapeRepoText(node.text)}`);
+            const original = layout?.authoredText.get(id);
+            const source = original?.text === node.text ? original.source : undefined;
+            const content = source === undefined ? escapeRepoText(node.text) : source.replaceAll('<', '&lt;');
+            appendLine(`${indent}<!--${repoTextPrefix}${identity}-->${content}`);
         } else if (close) {
-            lines.push(`${indent}</${node.tag}>`);
+            appendLine(`${indent}</${node.tag}>`);
         } else {
             const { [layerIdAttribute]: originalId, [assetBindingAttribute]: originalBinding, [layerMetadataAttribute]: originalMetadata, ...visible } = node.attributes;
             const namespace = node.tag === 'svg' ? 'svg' : parentNamespace;
@@ -130,9 +148,9 @@ export function encodeDesignRepoFrame(frame: DesignFrameV1, eol: Readonly<{ html
                 ...(metadata === undefined ? {} : { [layerMetadataAttribute]: JSON.stringify(metadata) }),
                 ...(Object.keys(node.styles).length ? { style: serializeDesignInlineStyles(node.styles) } : {}) };
             const start = `${indent}<${node.tag}${serializeDesignAttributes(attrs, escapeRepoText)}`;
-            if (node.children.length === 0) lines.push(`${start} />`);
+            if (node.children.length === 0) appendLine(`${start} />`);
             else {
-                lines.push(`${start}>`);
+                appendLine(`${start}>`);
                 pending.push({ id, depth, close: true, parentNamespace });
                 for (const child of node.children.slice().reverse()) {
                     pending.push({ id: child, depth: depth + 1, close: false, parentNamespace: node.namespace });
@@ -140,7 +158,8 @@ export function encodeDesignRepoFrame(frame: DesignFrameV1, eol: Readonly<{ html
             }
         }
     }
-    lines.push('</div>', '');
+    appendLine('</div>');
+    lines.push('');
     return {
         html: utf8.encode(lines.join(eol.html ?? '\n')),
         css: frame.stylesheet ? utf8.encode(frame.stylesheet.replace(/\r?\n/gu, eol.css ?? '\n')) : undefined,
@@ -162,9 +181,22 @@ function sourceLineAt(source: string): (offset: number) => number {
     };
 }
 
-export function decodeDesignRepoFrame(entry: FrameEntry, html: Uint8Array, css?: Uint8Array) {
+export function decodeDesignRepoFrame(entry: FrameEntry, html: Uint8Array, css?: Uint8Array, preserveAuthoredText = false) {
     const markup = readText(entry.file, html);
     const diagnostics: Required<DesignRepoMarkupDiagnostic>[] = [];
+    const layout = preserveAuthoredText ? {
+        authoredText: new Map<string, { text: string; source: string }>(), compact: false,
+    } : undefined;
+    const cssPath = entry.stylesheetFile;
+    const stylesheetFile = css && cssPath ? readText(cssPath, css) : undefined;
+    let stylesheet: ReturnType<typeof readDesignRepoStylesheet> | undefined;
+    const readStylesheet = () => stylesheet ??= stylesheetFile && cssPath
+        ? readDesignRepoStylesheet(stylesheetFile.source, (line, message) => {
+            diagnostics.push({ code: 'unsupported_markup', file: cssPath, frameId: entry.id, line, message });
+        }) : { source: '', textLayout: undefined };
+    const identity = { frameId: entry.id, frameRevision: computeRepoFrameRevision(html, css),
+        ...(entry.viewportId === undefined ? {} : { viewportId: entry.viewportId }),
+        ...(entry.modeId === undefined ? {} : { modeId: entry.modeId }) };
     let styles: DesignStylesV1 = {};
     let sourceLine: ReturnType<typeof sourceLineAt> | undefined;
     const layerTree = importDesignHtml(markup.source, { repo: {
@@ -173,16 +205,18 @@ export function decodeDesignRepoFrame(entry: FrameEntry, html: Uint8Array, css?:
             diagnostics.push({ code: 'unsupported_markup', file: entry.file, frameId: entry.id, line: sourceLine(offset), message });
         },
         frameStyles(value) { styles = value; },
+        resolveTextLayout(layerTree) {
+            const { source: stylesheet, textLayout } = readStylesheet();
+            if (!textLayout) return undefined;
+            return { ...textLayout, styles: inlineDesignCascade({ ...identity, layerTree, styles, stylesheet }) };
+        },
+        ...(layout && {
+            authoredText(id, text, source) { layout.authoredText.set(id, { text, source }); },
+            compactFrame() { layout.compact = true; },
+        }),
     } });
-    const cssPath = entry.stylesheetFile;
-    const stylesheetFile = css && cssPath ? readText(cssPath, css) : undefined;
-    const stylesheet = stylesheetFile && cssPath ? readDesignRepoStylesheet(stylesheetFile.source, (line, message) => {
-        diagnostics.push({ code: 'unsupported_markup', file: cssPath, frameId: entry.id, line, message });
-    }) : '';
-    const frame: DesignFrameV1 = { frameId: entry.id, frameRevision: computeRepoFrameRevision(html, css),
-        ...(entry.viewportId === undefined ? {} : { viewportId: entry.viewportId }),
-        ...(entry.modeId === undefined ? {} : { modeId: entry.modeId }), layerTree, styles, stylesheet };
-    return { frame, diagnostics, eol: { html: markup.eol, ...(stylesheetFile ? { css: stylesheetFile.eol } : {}) } };
+    const frame: DesignFrameV1 = { ...identity, layerTree, styles, stylesheet: readStylesheet().source };
+    return { frame, diagnostics, layout, eol: { html: markup.eol, ...(stylesheetFile ? { css: stylesheetFile.eol } : {}) } };
 }
 
 export function decodeDesignRepoWork(manifest: DesignRepoManifest, files: ReadonlyMap<string, Uint8Array>) {

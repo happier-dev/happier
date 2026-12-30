@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { observeSqliteRequests, selectsField } from '@/testkit/observeSqliteRequests';
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { sessionRoutes } from "./sessionRoutes";
 import { deriveSessionSystemRecordAddressKeys } from '@/app/session/systemRecords/sessionSystemRecordAddressKeys';
@@ -112,6 +112,63 @@ describe("session historical transcript import route (SQLite integration)", () =
         expect(await db.accountSessionReadState.findFirstOrThrow({
             where: { accountId: account.id, sessionId: session.id }, select: { lastViewedSessionSeq: true, unreadSince: true },
         })).toEqual({ lastViewedSessionSeq: 0, unreadSince: rows[0].createdAt });
+    });
+
+    it('reads active followers once for a mixed batch and zero times on replay', async () => {
+        const { session, account } = await createFixture();
+        const follower = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' } });
+        const where = { accountId: follower.id, sessionId: session.id };
+        await db.sessionGrant.create({ data: {
+            ...where, principalKind: 'account', accessLevel: 'view', createdByAccountId: account.id,
+        } });
+        await db.accountSessionFollow.create({ data: where });
+        await db.accountSessionReadState.create({ data: { ...where, lastViewedSessionSeq: 0 } });
+
+        const silent = (id: string) => ({
+            localId: id,
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'event', id,
+                data: { type: 'context-compaction', phase: 'completed', trigger: 'idle' } } } },
+        });
+        const ordinary = (id: string) => ({
+            localId: id,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: id } } },
+        });
+        const items = [silent('silent-1'), silent('silent-2'), ordinary('first-unread'),
+            ordinary('later-unread'), silent('silent-3')];
+        let followerLookups = 0;
+        const stopObserving = observeSqliteRequests({ before: request => {
+            if (request.model === 'AccountSessionFollow' && request.action === 'findMany'
+                && selectsField(request, 'accountId')) followerLookups++;
+        } });
+        try {
+            await withAuthenticatedTestApp(sessionRoutes, async app => {
+                const post = () => app.inject({
+                    method: 'POST', url: `/v2/sessions/${session.id}/transcript/import`,
+                    headers: { 'x-test-user-id': account.id }, payload: { items },
+                });
+                const first = await post();
+                expect(first.statusCode, first.body).toBe(200);
+                expect(first.json()).toEqual({ imported: 5, cursor: 5 });
+                expect.soft(followerLookups).toBe(1);
+
+                followerLookups = 0;
+                const replay = await post();
+                expect(replay.statusCode, replay.body).toBe(200);
+                expect(replay.json()).toEqual(first.json());
+                expect(followerLookups).toBe(0);
+            });
+        } finally {
+            stopObserving();
+        }
+
+        const firstUnread = await db.sessionMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId: session.id, localId: 'first-unread' } },
+            select: { seq: true, createdAt: true },
+        });
+        expect(firstUnread.seq).toBe(3);
+        expect(await db.accountSessionReadState.findFirstOrThrow({
+            where, select: { lastViewedSessionSeq: true, unreadSince: true },
+        })).toEqual({ lastViewedSessionSeq: 2, unreadSince: firstUnread.createdAt });
     });
 
     it('binds every fork acknowledgement in one unchanged native row only to current child records', async () => {

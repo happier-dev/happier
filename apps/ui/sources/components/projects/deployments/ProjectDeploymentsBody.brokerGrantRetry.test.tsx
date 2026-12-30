@@ -2,6 +2,8 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { DeploymentBrokerCredentialWithdrawResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentBrokerGrantCloseV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { AccountNoticeInvestigationBoundary } from '@/hooks/inbox/AccountNoticeInvestigationProvider';
@@ -83,4 +85,27 @@ describe('Project deployments removal', () => {
             controller.retire();
         }
     });
+});
+
+it('carries a detailed withdrawal refusal through Retry, and leaves canceled review idle', async () => {
+    const { DeploymentBrokerGrantWithdrawRow } = await import('./DeploymentBrokerGrantWithdrawal');
+    const close: DeploymentBrokerGrantCloseV1 = { operation: 'grant.close', homeId: 'home', accountId: 'account-owner',
+        resourceId: 'broker:grant:6f1d0c52-8d3e-4b7a-9f61-2c4e5a7b8d90', projectSourceId: 'source-app',
+        environmentId: 'environment-staging', targetLinkId: 'target-link' };
+    const withdraw = vi.fn<React.ComponentProps<typeof DeploymentBrokerGrantWithdrawRow>['withdrawBrokerGrant']>()
+        .mockResolvedValue(DeploymentBrokerCredentialWithdrawResultV1Schema.parse({
+            status: 'withdrawn', resourceRevision: 2, localEnrollment: 'removed',
+        }))
+        .mockRejectedValueOnce(createActionExecuteFailureError({ ok: false, errorCode: 'approval_canceled', error: 'approval_canceled' }))
+        .mockRejectedValueOnce(createActionExecuteFailureError({ ok: false, errorCode: 'secret_missing', error: 'secret_missing',
+            details: { deployable: false, missingRequiredSecretNames: ['GRANT_KEY'] } }));
+    const screen = await renderScreen(<DeploymentBrokerGrantWithdrawRow close={close} withdrawBrokerGrant={withdraw} platform="Example" testID="withdraw" />);
+    try {
+        await screen.pressByTestIdAsync('withdraw');
+        expect(screen.getTextContent()).toContain(t('projects.deployments.platformLink.grantWithdraw'));
+        await screen.pressByTestIdAsync('withdraw');
+        expect(screen.getTextContent()).toContain('GRANT_KEY');
+        await screen.pressByTestIdAsync('withdraw');
+        expect(screen.findHostByTestId('withdraw.done')).not.toBeNull();
+    } finally { await screen.unmount(); }
 });

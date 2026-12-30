@@ -1,4 +1,10 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { describe, expect, it, vi } from 'vitest';
+
+import { createNpmRegistryProfileService } from '@/plugins/distribution/npm/profiles/service';
 
 import { handlePluginsRegistryCommand } from './pluginsRegistry';
 
@@ -37,6 +43,40 @@ describe('plugins registry CLI', () => {
       kind: 'plugins_registry_list',
       snapshot: { revision: 1, profiles: [expect.objectContaining({ profileId: 'registry_acme' })] },
     });
+  });
+
+  it('saves inline registry flags for profile lookup and scoped installs', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-registry-cli-'));
+    const service = createNpmRegistryProfileService({
+      happyHomeDir,
+      probe: async () => ({ status: 'available' }),
+    });
+    try {
+      await handlePluginsRegistryCommand([
+        'add', 'https://registry.example.test', '--id=registry_private', '--name=Private',
+        '--scope=@private', '--scope', '@partner',
+      ], {
+        service,
+        machineId: 'local-cli',
+        promptSecret: async () => '',
+        write: () => {},
+      });
+
+      const { profiles } = await service.snapshot();
+      const profile = profiles.find(({ profileId }) => profileId === 'registry_private');
+      expect(profile?.displayName).toBe('Private');
+      expect([...profile!.scopes].sort()).toEqual(['@partner', '@private']);
+      for (const packageName of ['@private/plugin', '@partner/plugin']) {
+        await expect(service.runArtifactRequest({ packageName }, async ({ request }) => request.selection))
+          .resolves.toMatchObject({
+            origin: 'https://registry.example.test',
+            profileId: 'registry_private',
+            reason: 'scopeMapping',
+          });
+      }
+    } finally {
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
   });
 
   it('reads login credentials only from the hidden prompt and never writes them', async () => {

@@ -12,6 +12,8 @@ import {
   createAgentExternalSessionsProducerOverflowFailure,
   createExternalSessionCandidateArrayByteCounter,
   createExternalSessionCandidateMetadataMatcher,
+  parseExternalSessionActivityPosition,
+  type ExternalSessionActivityPosition,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionUnsupportedTranscriptItem, hashOrderedChatRecordPrefix, isOrderedChatSnapshotTailCurrent, pageOrderedChatRecords, readAfterOrderedChatRecords, verifyOrderedChatRecordPrefix, type OrderedChatRecordSnapshot } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { isRecord } from '@happier-dev/plugin-sdk';
@@ -95,8 +97,14 @@ function previousMessages(previous: unknown, print: string): number | null | und
     ? previous.messages as number | null : undefined;
 }
 
-const hasAppConversation = `CASE WHEN json_valid(k.value)
-  THEN json_array_length(k.value, '$.fullConversationHeadersOnly') ELSE 0 END > 0`;
+// A present row with an unreadable conversation differs from a missing row or an empty tab.
+function appConversationCountSql(value: 'value' | 'k.value'): string {
+  return `CASE WHEN json_valid(${value}) THEN
+    CASE WHEN json_type(${value}, '$.fullConversationHeadersOnly') = 'array'
+      THEN json_array_length(${value}, '$.fullConversationHeadersOnly') ELSE -1 END
+    ELSE -1 END`;
+}
+const hasAppConversation = `${appConversationCountSql('k.value')} > 0`;
 const joinAppConversation = "JOIN cursorDiskKV k ON k.key = 'composerData:' || h.composerId";
 
 function readAppDisplay(header: Record<string, unknown>) {
@@ -128,7 +136,8 @@ export async function readCursorAppLocalHeaders(store: CursorAppStore, ids: read
   });
 }
 
-type ListCursor = Readonly<{ v: 1; kind: 'cursorAppCandidates'; dataDir: string; query: string; target: string; after: string; partial: boolean }>;
+type ListPosition = string | ExternalSessionActivityPosition;
+type ListCursor = Readonly<{ v: 1; kind: 'cursorAppCandidates'; dataDir: string; query: string; target: string; after: ListPosition; incomplete?: true }>;
 const encodeJson = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
 function decodeJson(raw: string | null | undefined): Record<string, unknown> | null {
   if (!raw) return null;
@@ -139,17 +148,23 @@ function decodeJson(raw: string | null | undefined): Record<string, unknown> | n
 export async function listCursorAppCandidates(store: CursorAppStore, request: AgentExternalSessionsListCandidatesRequest): Promise<AgentExternalSessionsResult<AgentExternalSessionsListCandidatesResult>> {
   const query = request.searchTerm ?? ''; const target = request.logFacts ? 'logFacts' : request.searchTarget ?? 'metadata';
   const raw = request.cursor ? decodeJson(request.cursor) : null;
-  const previous = raw && raw.v === 1 && raw.kind === 'cursorAppCandidates' && raw.dataDir === store.dataDir && raw.query === query
-    && raw.target === target && typeof raw.after === 'string' ? raw as unknown as ListCursor : null;
-  if (request.cursor && !previous) return { ok: false, code: 'invalid_request', message: 'Cursor app continuation does not match this source/query.' };
+  const after = request.logFacts
+    ? (typeof raw?.after === 'string' ? raw.after : null)
+    : parseExternalSessionActivityPosition(raw?.after);
+  if (request.cursor && (after === null || raw?.v !== 1 || raw.kind !== 'cursorAppCandidates'
+    || raw.dataDir !== store.dataDir || raw.query !== query || raw.target !== target)) {
+    return { ok: false, code: 'invalid_request', message: 'Cursor app continuation does not match this source/query.' };
+  }
   // A machine without the Cursor app (or before its first run) has no conversations.
   if (!await storeExists(store)) return { ok: true, value: { candidates: [], nextCursor: null } };
-  const scan: ListCursor = previous ?? { v: 1, kind: 'cursorAppCandidates', dataDir: store.dataDir, query, target, after: '', partial: false };
+  const continuation = (position: ListPosition | null) => position === null ? null
+    : encodeJson({ v: 1, kind: 'cursorAppCandidates', dataDir: store.dataDir, query, target, after: position,
+      ...(partial ? { incomplete: true as const } : {}) } satisfies ListCursor);
   // App conversations are listed by metadata; their bodies are not content-searched.
-  const partial = scan.partial || (target === 'content' && !!query);
+  let partial = raw?.incomplete === true || (target === 'content' && !!query);
   const candidates: AgentExternalSessionCandidate[] = [];
-  const result = (next: string | null): AgentExternalSessionsResult<AgentExternalSessionsListCandidatesResult> => ({ ok: true, value: {
-    candidates, nextCursor: next === null ? null : encodeJson({ ...scan, after: next, partial }),
+  const result = (next: ListPosition | null): AgentExternalSessionsResult<AgentExternalSessionsListCandidatesResult> => ({ ok: true, value: {
+    candidates, nextCursor: continuation(next),
     ...(target === 'content' ? { contentCoverage: partial || next !== null ? 'partial' : 'complete' } : {}),
     ...(!request.logFacts && (partial || next !== null) ? { searchIncomplete: true } : {}),
   } });
@@ -158,13 +173,13 @@ export async function listCursorAppCandidates(store: CursorAppStore, request: Ag
   const countCandidateBytes = createExternalSessionCandidateArrayByteCounter<AgentExternalSessionCandidate>(
     (candidate) => Buffer.byteLength(JSON.stringify(candidate), 'utf8'),
   );
-  const fitsWithProposed = (proposed: AgentExternalSessionCandidate, next: string | null): boolean => {
+  const fitsWithProposed = (proposed: AgentExternalSessionCandidate, next: ListPosition | null): boolean => {
     if (request.maxSerializedBytes === undefined) return true;
     const envelopeBytes = Buffer.byteLength(JSON.stringify({
       ok: true,
       value: {
         candidates: [],
-        nextCursor: next === null ? null : encodeJson({ ...scan, after: next, partial }),
+        nextCursor: continuation(next),
         ...(target === 'content' ? { contentCoverage: partial || next !== null ? 'partial' : 'complete' } : {}),
         ...(!request.logFacts && (partial || next !== null) ? { searchIncomplete: true } : {}),
       },
@@ -174,7 +189,7 @@ export async function listCursorAppCandidates(store: CursorAppStore, request: Ag
   try {
     return withStore(store, (db) => {
       if (request.logFacts) {
-        let last = scan.after;
+        let last = typeof after === 'string' ? after : '';
         const rows = db.prepare(`SELECT h.composerId, h.recency, h.isArchived FROM composerHeaders h
           ${joinAppConversation}
           WHERE h.composerId > ?${request.includeThreads ? '' : ' AND h.isSubagent = 0'} AND ${hasAppConversation}
@@ -201,14 +216,15 @@ export async function listCursorAppCandidates(store: CursorAppStore, request: Ag
       assertFormat(db);
       const batchSize = Math.max(64, Math.trunc(request.maxItems) * 2);
       const headerQuery = db.prepare(`SELECT composerId, createdAt, isArchived, isSubagent, recency, value FROM composerHeaders
-        WHERE composerId > ?${request.includeThreads ? '' : ' AND isSubagent = 0'} ORDER BY composerId LIMIT ?`);
-      const messages = db.prepare("SELECT json_array_length(value, '$.fullConversationHeadersOnly') AS n FROM cursorDiskKV WHERE key = ?");
+        WHERE recency <= ? AND (recency < ? OR composerId > ?)${request.includeThreads ? '' : ' AND isSubagent = 0'}
+        ORDER BY recency DESC, composerId ASC LIMIT ?`);
       const BATCH_MESSAGE_COUNT_KEYS = 100;
       const linkData = { cursorSource: CURSOR_APP_SOURCE };
-      let last = scan.after;
+      let last = typeof after === 'string' ? null : after;
       while (true) {
         const fetchLimit = candidates.length >= request.maxItems ? 1 : batchSize;
-        const rows = headerQuery.all(last, fetchLimit).map(readHeaderRow);
+        const recency = last?.updatedAtMs ?? Infinity;
+        const rows = headerQuery.all(recency, recency, last?.remoteSessionId ?? '', fetchLimit).map(readHeaderRow);
         if (rows.length === 0) return result(null);
         if (candidates.length >= request.maxItems) return result(last);
         const prints = rows.map(fingerprint);
@@ -220,26 +236,17 @@ export async function listCursorAppCandidates(store: CursorAppStore, request: Ag
           cachedCounts[i] = cached;
           if (cached === undefined) uncachedIds.push(row.composerId);
         }
-        const batchCounts = new Map<string, number | null>();
+        const batchCounts = new Map<string, number>();
         for (let i = 0; i < uncachedIds.length; i += BATCH_MESSAGE_COUNT_KEYS) {
           request.signal.throwIfAborted();
           const keys = uncachedIds.slice(i, i + BATCH_MESSAGE_COUNT_KEYS).map((id) => `composerData:${id}`);
           const placeholders = keys.map(() => '?').join(',');
-          try {
-            const foundRows = db.prepare(
-              `SELECT key, json_array_length(value, '$.fullConversationHeadersOnly') AS n FROM cursorDiskKV WHERE key IN (${placeholders})`,
-            ).all(...keys);
-            for (const found of foundRows) {
-              if (isRecord(found) && typeof found.key === 'string') {
-                batchCounts.set(found.key, typeof found.n === 'number' ? found.n : null);
-              }
-            }
-          } catch {
-            for (const key of keys) {
-              try {
-                const found: unknown = messages.get(key);
-                batchCounts.set(key, isRecord(found) && typeof found.n === 'number' ? found.n : null);
-              } catch { batchCounts.set(key, null); }
+          const foundRows = db.prepare(
+            `SELECT key, ${appConversationCountSql('value')} AS n FROM cursorDiskKV WHERE key IN (${placeholders})`,
+          ).all(...keys);
+          for (const found of foundRows) {
+            if (isRecord(found) && typeof found.key === 'string' && typeof found.n === 'number') {
+              batchCounts.set(found.key, found.n);
             }
           }
         }
@@ -253,7 +260,10 @@ export async function listCursorAppCandidates(store: CursorAppStore, request: Ag
           let header: Record<string, unknown>;
           try { const parsed: unknown = JSON.parse(row.value); if (!isRecord(parsed)) throw new Error('header'); header = parsed; }
           catch { throw new CursorAppStoreFormatError('header value'); }
-          const previousLast = last; last = row.composerId;
+          const previousLast = last;
+          last = { updatedAtMs: row.recency, remoteSessionId: row.composerId };
+          // One unreadable conversation is missing from the list, which says so; the others stay usable.
+          if (count === -1) { partial = true; continue; }
           // An empty conversation (a new-chat tab that never got a message) is not a session.
           if (!count) continue;
           const { title, cwd } = readAppDisplay(header);
@@ -264,7 +274,7 @@ export async function listCursorAppCandidates(store: CursorAppStore, request: Ag
             createdAtMs: row.createdAt, updatedAtMs: row.recency, ...(row.isArchived ? { archived: true } : {}),
             ...(row.isSubagent ? { thread: { kind: 'subagent' as const, parentRemoteSessionId: parent } } : {}),
             linkData, ...(request.readCandidateIndexState ? { candidateIndexState: state } : {}) };
-          if (!fitsWithProposed(proposed, row.composerId)) {
+          if (!fitsWithProposed(proposed, last)) {
             if (!candidates.length) return createAgentExternalSessionsProducerOverflowFailure('Cursor app candidate cannot fit the caller result budget.');
             return result(previousLast);
           }
@@ -283,7 +293,7 @@ type Conversation = Readonly<{ bubbleIds: readonly string[]; settled: number; cr
 function readConversation(db: SqliteDatabaseSync, id: string): Conversation | null {
   const row: unknown = db.prepare(`SELECT json_extract(value, '$.fullConversationHeadersOnly') AS headers,
     json_extract(value, '$.generatingBubbleIds') AS generating, json_extract(value, '$.createdAt') AS createdAt
-    FROM cursorDiskKV WHERE key = ?`).get(`composerData:${id}`);
+    FROM (SELECT CASE WHEN json_valid(value) THEN value END AS value FROM cursorDiskKV WHERE key = ?)`).get(`composerData:${id}`);
   if (!isRecord(row)) return null;
   let headers: unknown; let generating: unknown;
   try {

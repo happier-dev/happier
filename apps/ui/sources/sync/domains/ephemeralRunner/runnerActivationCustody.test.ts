@@ -9,10 +9,8 @@ import { signMachineInstallationProof } from '@happier-dev/protocol/machines/ide
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import {
     createRunnerActivationKeyCustody,
-    openRunnerActivationKeyCustody,
     readRunnerActivationSigningKey,
 } from './runnerActivationKeyCustody';
-import { retireRunnerActivationKeyCustodyAfterVerifiedClaim } from './runnerActivationCustody';
 import { acceptRunnerCreatorActivationBinding, writePreparedRunnerCreatorLaunchCustody } from './runnerCreatorLaunchCustody';
 import { createRunnerActivationClient } from '@/sync/api/ephemeralRunner/runnerActivationClient';
 import { renderScreen } from '@/dev/testkit';
@@ -38,8 +36,8 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-describe('Runner activation custody retirement', () => {
-    it('retains the exact signing key until the creator proof is published, then removes it', async () => {
+describe('Runner activation custody presentation', () => {
+    it('disables package export on the creator device after claim and shows guidance on another device', async () => {
         const custody = await createRunnerActivationKeyCustody(scope);
         const secretKey = decodeBase64(await readRunnerActivationSigningKey(scope, custody), 'base64url');
         const installation = tweetnacl.sign.keyPair();
@@ -115,8 +113,7 @@ describe('Runner activation custody retirement', () => {
                 homeName: 'Alice’s Home',
                 requesterId: scope.accountId,
                 requesterName: 'Alice',
-                teamId: 'team-a',
-                teamName: 'Acme',
+                credentialScope: { kind: 'team' as const, teamId: 'team-a', teamName: 'Acme' },
             },
         };
         const claimedProjection: RunnerActivationProjectionV1 = {
@@ -156,33 +153,6 @@ describe('Runner activation custody retirement', () => {
         });
         await acceptRunnerCreatorActivationBinding(scope, claimedProjection);
 
-        await expect(retireRunnerActivationKeyCustodyAfterVerifiedClaim({
-            scope,
-            expectedBinding: binding,
-            projection: {
-                ...projection,
-                claim: { ...claim, signature: encodeBase64(new Uint8Array(64), 'base64url') },
-            },
-        })).rejects.toThrow('runner_activation_invalid_claim');
-        await expect(openRunnerActivationKeyCustody(scope, custody.activationId)).resolves.toEqual(custody);
-
-        // The proof this key must still sign is not published yet, so the claim
-        // alone must not retire it.
-        await expect(retireRunnerActivationKeyCustodyAfterVerifiedClaim({
-            scope,
-            expectedBinding: binding,
-            projection: claimedProjection,
-        })).rejects.toThrow('runner_activation_review_unpublished');
-        await expect(openRunnerActivationKeyCustody(scope, custody.activationId)).resolves.toEqual(custody);
-
-        await retireRunnerActivationKeyCustodyAfterVerifiedClaim({ scope, expectedBinding: binding, projection });
-        await expect(openRunnerActivationKeyCustody(scope, custody.activationId)).rejects.toMatchObject({
-            code: 'runner_activation_key_unavailable',
-        });
-
-        // A fresh presentation mount has no process-local key handle. Retired
-        // signing authority must not turn retained creator custody into an
-        // observer, nor re-enable export after the endpoint claimed the package.
         const surface = React.createElement(NewSessionLaunchSurface, {
             children: React.createElement('View'),
             temporaryComputerLaunch: {

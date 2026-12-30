@@ -53,7 +53,7 @@ describe("W60-P4 resolveExistingSessionSpawnPreGate probe cost contract", () => 
       logWarn: vi.fn(),
     });
 
-    expect(res).toEqual({ shortCircuitResult: null });
+    expect(res).toEqual({ shortCircuitResult: null, waitedForRunnerExit: true });
     expect(probeSessionRunnerPresence).toHaveBeenCalledTimes(2);
   });
 });

@@ -8,7 +8,8 @@ import { ManagedServiceNativeStateV1Schema } from '../../../local/services/nativ
 import { MachineServiceNativeRuntimeFactsV1Schema, DeploymentReviewServiceV1Schema } from '../../../local/services/nativeRuntimeFactsV1.js';
 export { MachineServiceNativeRuntimeFactsV1Schema, DeploymentReviewServiceV1Schema,
   type MachineServiceNativeRuntimeFactsV1, type DeploymentReviewServiceV1 } from '../../../local/services/nativeRuntimeFactsV1.js';
-import { MachineServiceExecInputV1Schema, MachineServiceExecResultV1Schema } from '../../../local/services/serviceExecV1.js';
+import { MachineServiceExecInputV1Schema, MachineServiceExecResultV1Schema,
+  projectMachineServiceCommandObservation } from '../../../local/services/serviceExecV1.js';
 export { MachineServiceExecInputV1Schema, MachineServiceExecResultV1Schema,
   type MachineServiceExecInputV1, type MachineServiceExecResultV1 } from '../../../local/services/serviceExecV1.js';
 import { MACHINE_SERVICE_FRONTDOOR_ACTION_IDS } from '../../../local/services/actionIdsV1.js';
@@ -27,6 +28,8 @@ export type MachineServiceActionId = typeof MACHINE_SERVICE_FRONTDOOR_ACTION_IDS
 export const MachineServiceActionIdSchema = lazyZodSchema(() => z.enum(MACHINE_SERVICE_FRONTDOOR_ACTION_IDS));
 const id = () => z.string().check(z.trim(), z.minLength(1));
 const machineTarget = () => ({ serverId: id(), machineId: id() });
+export const MACHINE_SERVICE_USAGE_INTERVAL_MS = 60_000;
+export const MACHINE_SERVICE_USAGE_EXPIRY_MS = 2 * MACHINE_SERVICE_USAGE_INTERVAL_MS;
 const unavailable = lazyZodSchema(() => z.strictObject({ kind: z.literal('unavailable'), reason: ManagedServiceUnavailableReasonV1Schema }));
 
 /** Canonical Services projection. An unavailable retained definition grants no executable or native custody. */
@@ -41,8 +44,17 @@ export const MachineServiceRowV1Schema = lazyZodSchema(() => z.strictObject({
   /** Sanitized restoration evidence; no executable or native custody is implied. */
   failureCause: z.optional(ActionFailureCauseV1Schema),
   native: z.optional(ManagedServiceNativeStateV1Schema),
-  configuration: z.optional(z.nullable(z.pick(DeploymentReviewServiceV1Schema, { ports: true }))),
+  configuration: z.optional(z.nullable(z.extend(z.pick(DeploymentReviewServiceV1Schema, { ports: true, copiesUnavailable: true }), {
+    replicas: z.optional(DeploymentReviewServiceV1Schema.shape.replicas),
+  }))),
+  runningCopies: MachineServiceNativeRuntimeFactsV1Schema.shape.runningCopies,
+  lastCopyChange: MachineServiceNativeRuntimeFactsV1Schema.shape.lastCopyChange,
   accounting: MachineServiceNativeRuntimeFactsV1Schema.shape.accounting,
+  usage: z.optional(z.nullable(z.strictObject({
+    sampledAt: z.number().check(z.int(), z.nonnegative()),
+    cpuPercent: z.nullable(z.number().check(z.nonnegative())),
+    memoryBytes: z.nullable(z.number().check(z.nonnegative())),
+  }))),
   health: z.optional(z.strictObject({
     since: MachineServiceNativeRuntimeFactsV1Schema.shape.healthSince,
     status: HealthCheckStatusV1Schema,
@@ -88,7 +100,7 @@ export const MachineServiceDiscoveryCandidateV1Schema = lazyZodSchema(() => z.st
 }));
 export type MachineServiceDiscoveryCandidateV1 = z.infer<typeof MachineServiceDiscoveryCandidateV1Schema>;
 export const MachineServicesListInputV1Schema = lazyZodSchema(() => z.strictObject({
-  ...machineTarget(), environmentId: z.optional(id()), composeService: z.optional(id()),
+  ...machineTarget(), environmentId: z.optional(id()), composeService: z.optional(id()), includeUsage: z.optional(z.literal(true)),
   /** Advisory exact query over managed-service and available Machine-native facts. */
   preflight: z.optional(z.strictObject({
     ports: z.array(LocalServiceEndpointV1Schema.shape.port),
@@ -135,6 +147,7 @@ export const MachineServiceAccountingV1Schema = lazyZodSchema(() => z.discrimina
     networkReceivedBytes: z.optional(z.nullable(z.number())),
     networkSentBytes: z.optional(z.nullable(z.number())),
     restartCount: z.optional(z.nullable(z.number())),
+    replica: z.optional(z.number().check(z.int(), z.positive())),
   })) }), unavailable,
 ]));
 export type MachineServiceAccountingV1 = z.infer<typeof MachineServiceAccountingV1Schema>;
@@ -239,6 +252,7 @@ function createMachineServiceActionSpecs() {
   surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: false },
   bindings: { mcpToolName: 'machines_services_exec', rpcMethod: RPC_METHODS.MACHINES_SERVICE_EXEC },
   inputSchema: MachineServiceExecInputV1Schema, outputSchema: MachineServiceExecResultV1Schema,
+  projectObservationOutput: projectMachineServiceCommandObservation,
   cli: { acceptsServerId: true, commands: [{ path: ['machines', 'services', 'exec'], visibility: 'canonical' }] },
   inputHints: { description: 'Run a reviewed command on the selected service and see its redacted output.', fields: [
     { path: 'serverId', title: 'Home', widget: 'text', required: true },

@@ -94,9 +94,13 @@ describe("w83 serial->parallel & async-io server cost contracts", () => {
         expect(page.messages.map((m) => m.id)).toEqual(["msg-0006", "msg-0007", "msg-0008", "msg-0009"]);
     });
 
-    it("T2: prepareDiscussionAttachmentAccountEncryptionConversions overlaps chunked db queries and blob opens", async () => {
-        const payload = Buffer.from("w83-attachment-payload");
-        const sha = createHash("sha256").update(payload).digest("hex");
+    it("T2: prepares fresh Discussion attachment pairs serially, batches metadata, and reopens committed targets on replay", async () => {
+        const source = Buffer.from("w83-attachment-source");
+        const target = Buffer.from("w83-attachment-target");
+        const storedSource = Buffer.from(JSON.stringify({ t: "plain", v: source.toString("base64") }));
+        const sourceSha = createHash("sha256").update(source).digest("hex");
+        const targetSha = createHash("sha256").update(target).digest("hex");
+        let replay = false;
 
         let dbInFlight = 0;
         let maxDbInFlight = 0;
@@ -108,43 +112,80 @@ describe("w83 serial->parallel & async-io server cost contracts", () => {
             return args.where.blobId.in.map((blobId) => ({
                 blobId,
                 messageId: `m-${blobId}`,
-                storageKey: `discussions/${blobId}/u1`,
-                encryptionMode: "e2ee",
-                storedSizeBytes: BigInt(payload.byteLength),
+                storageKey: `discussions/${blobId}/${replay ? "target" : "source"}`,
+                encryptionMode: replay ? "e2ee" : "plain",
+                storedSizeBytes: BigInt((replay ? target : storedSource).byteLength),
                 message: { discussionId: "disc-1" },
             }));
         });
-        findManyUploadedFileMock.mockResolvedValue([]);
+        findManyUploadedFileMock.mockImplementation(async (args: { where: { path: { in: string[] } } }) =>
+            args.where.path.in.map(path => ({
+                path,
+                reuseKey: `discussion-attachment-conversion-v1:${path.split("/")[1]}:e2ee:${target.byteLength}`,
+            })),
+        );
 
         let openInFlight = 0;
         let maxOpenInFlight = 0;
-        readPrivateFileMock.mockImplementation(async () => {
+        readPrivateFileMock.mockImplementation(async (path: string) => {
             openInFlight += 1;
             maxOpenInFlight = Math.max(maxOpenInFlight, openInFlight);
-            await yieldAsync(2);
+            await Promise.resolve();
             openInFlight -= 1;
-            return new Uint8Array(payload);
+            return new Uint8Array(path.endsWith("/target") ? target : storedSource);
         });
 
         const blobCount = 960;
         const messages = Array.from({ length: blobCount }, (_, i) => ({
             id: `m-b${i}`,
+            expectedContent: { t: "plain" as const, v: { v: 1, parts: [{ t: "text", text: "Source" }] } },
+            content: { t: "encrypted" as const, c: "target-message" },
             attachments: [{
                 blobId: `b${i}`,
-                expectedContentSha256: sha,
-                content: { t: "encrypted" as const, uploadId: "u1", contentSha256: sha },
+                expectedContentSha256: sourceSha,
+                content: { t: "encrypted" as const, uploadId: "target", contentSha256: targetSha },
             }],
         }));
-
-        const prepared = await prepareDiscussionAttachmentAccountEncryptionConversions({
+        const prepare = () => prepareDiscussionAttachmentAccountEncryptionConversions({
             accountId: "acc-1",
-            directive: { items: [{ discussionId: "disc-1", messages }] } as never,
+            directive: { items: [{ discussionId: "disc-1",
+                expectedDataEncryptionKey: "source-key", dataEncryptionKey: "target-key",
+                expectedTitleContent: { t: "plain", v: { v: 1, title: "Source" } },
+                titleContent: { t: "encrypted", c: "target-title" },
+                recipientKeyEnvelopes: [], messages }] },
         });
+
+        const prepared = await prepare();
 
         expect(prepared.size).toBe(blobCount);
         expect(findManyDiscussionAttachmentMock).toHaveBeenCalledTimes(2);
         expect(maxDbInFlight).toBeGreaterThanOrEqual(2);
-        expect(maxOpenInFlight).toBeGreaterThanOrEqual(8);
+        expect(findManyUploadedFileMock).toHaveBeenCalledTimes(2);
+        expect(maxOpenInFlight).toBe(1);
+        const blobIds = messages.map(message => message.attachments[0]!.blobId);
+        expect(readPrivateFileMock.mock.calls.flat()).toEqual(blobIds.flatMap(blobId => [
+            `discussions/${blobId}/target`, `discussions/${blobId}/source`,
+        ]));
+        for (const blobId of blobIds) {
+            const sourceRow = { blobId, messageId: `m-${blobId}`, storageKey: `discussions/${blobId}/source`,
+                encryptionMode: "plain", storedSizeBytes: BigInt(storedSource.byteLength) };
+            const targetRow = { ...sourceRow, storageKey: `discussions/${blobId}/target`,
+                encryptionMode: "e2ee", storedSizeBytes: BigInt(target.byteLength) };
+            expect(prepared.get(`m-${blobId}/${blobId}`)).toEqual({
+                source: sourceRow, expectedContentSha256: sourceSha, sourceSizeBytes: source.byteLength,
+                target: { accountId: "acc-1", row: targetRow, candidate: true, contentSha256: targetSha, sizeBytes: target.byteLength },
+            });
+        }
+
+        replay = true;
+        readPrivateFileMock.mockClear();
+        const reopened = await prepare();
+        expect(findManyUploadedFileMock).toHaveBeenCalledTimes(2);
+        expect(readPrivateFileMock.mock.calls.flat()).toEqual(blobIds.map(blobId => `discussions/${blobId}/target`));
+        expect(reopened).toEqual(new Map([...prepared].map(([key, fresh]) => [key, {
+            ...fresh, source: fresh.target.row, sourceSizeBytes: target.byteLength,
+            target: { ...fresh.target, candidate: false },
+        }])));
     });
 
     it("T3: GET /v1/runtime/guest-cli/payloads/:os/:arch uses zero blocking statSync calls and probes archives asynchronously in parallel", async () => {

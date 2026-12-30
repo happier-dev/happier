@@ -63,6 +63,32 @@ describe("v2 session list publication privacy (SQLite integration)", () => {
         });
     });
 
+    it('pages tied machine-only Sessions in SQLite ID order', async () => {
+        const owner = await db.account.create({ data: {
+            publicKey: crypto.randomUUID(), encryptionMode: 'plain',
+        } });
+        for (const id of ['Z-session', 'a-session']) {
+            await db.session.create({ data: {
+                id, accountId: owner.id, tag: id, encryptionMode: 'plain',
+                metadata: SHARED_METADATA, metadataLayoutVersion: 1, ownerMetadata: PLAIN_OWNER_METADATA,
+                currentStorageState: 'machine_only', meaningfulActivityAt: new Date(9_000),
+            } });
+        }
+        await withApp(async app => {
+            const headers = { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' };
+            const first = await app.inject({ method: 'GET', url: '/v2/sessions?limit=1', headers });
+            expect(first.statusCode).toBe(200);
+            const firstPage = first.json();
+            expect(firstPage).toMatchObject({ hasNext: true, nextCursor: expect.any(String) });
+            const second = await app.inject({ method: 'GET', headers,
+                url: `/v2/sessions?limit=1&cursor=${encodeURIComponent(firstPage.nextCursor)}` });
+            expect(second.statusCode).toBe(200);
+            expect([firstPage.sessions.map(({ id }: { id: string }) => id),
+                second.json().sessions.map(({ id }: { id: string }) => id)]).toEqual([['a-session'], ['Z-session']]);
+            expect(second.json()).toMatchObject({ hasNext: false });
+        });
+    });
+
     it('pages only the Account owner’s waiting activation authorizations for reconnect recovery', async () => {
         const [owner, other] = await Promise.all(['owner', 'other'].map(label => db.account.create({ data: {
             publicKey: `pending-recovery-${label}-${crypto.randomUUID()}`, encryptionMode: 'plain',

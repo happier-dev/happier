@@ -1,4 +1,3 @@
-// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { unlinkSync, writeFileSync } from 'node:fs';

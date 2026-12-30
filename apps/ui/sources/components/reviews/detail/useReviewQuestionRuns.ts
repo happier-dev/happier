@@ -2,7 +2,7 @@ import * as React from 'react';
 import { ExecutionRunGetResponseSchema, type ExecutionRunGetResponse, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ReviewArtifactV1, ReviewRunReferenceV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 
-import { describeReviewFollowUpFailure, resolveReviewFollowUpAvailability } from '@/components/sessions/reviews/findings/reviewFollowUpAvailability';
+import { describeReviewFollowUpFailure, resolveReviewFollowUpAvailability, reviewFollowUpMachineUnavailable } from '@/components/sessions/reviews/findings/reviewFollowUpAvailability';
 import { normalizeReviewFindingsMessagePayload } from '@/components/sessions/reviews/messages/reviewFindingsMessageDisplay';
 import { resolveExecutionRunBackendLabel } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -18,8 +18,10 @@ import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAcc
 import type { ReviewFindingsMember } from '../finding/useReviewFindingsModel';
 import { reviewRoundReviewerName, reviewRoundRunReviewerId } from '../reviewRoundReviewers';
 
-type Reference = Extract<ReviewRunReferenceV1, { kind: 'execution' }>;
-type ReviewRunMember = ReviewFindingsMember & Readonly<{ overviewMarkdown: string }>;
+export type ReviewQuestionRunReference = Extract<ReviewRunReferenceV1, { kind: 'execution' }>
+    | Readonly<{ kind: 'execution'; runId: string; sessionId: string; machineId?: never }>;
+type Reference = ReviewQuestionRunReference;
+type ReviewRunMember = ReviewFindingsMember & Readonly<{ overviewMarkdown: string; reviewerContentKey: string }>;
 export type ReviewQuestionRunsUnavailableReason = 'temporarily_unavailable' | 'run_missing' | 'read_failed';
 export type ReviewQuestionRunsState =
     | Readonly<{ kind: 'loading' | 'no_questions' | 'ready' }>
@@ -66,7 +68,7 @@ const referenceKey = (reference: Reference) => JSON.stringify([reference.machine
  * (Findings for questions, Runs and Activity for who ran and how it ended): one read per run serves all three.
  */
 export function useReviewQuestionRuns(params: Readonly<{
-    runs: readonly ReviewRunReferenceV1[] | undefined;
+    runs: readonly (ReviewRunReferenceV1 | ReviewQuestionRunReference)[] | undefined;
     round?: ReviewArtifactV1['rounds'][number];
     /** The whole Review's roster (`reviewRosterOf`), so a reviewer keeps the name its round card gives it. */
     roster?: Parameters<typeof reviewRoundReviewerName>[2];
@@ -83,10 +85,12 @@ export function useReviewQuestionRuns(params: Readonly<{
     const storedMembers = React.useMemo((): readonly ReviewRunMember[] => {
         if (!params.enabled || summaries === undefined) return EMPTY_MEMBERS;
         return summaries.map(summary => {
-            const reference = round?.runs.find(run => run.kind === 'execution' && run.runId === summary.runRef.runId);
+            const { runId, callId, backendId } = summary.runRef;
+            const reference = round?.runs.find(run => run.runId === runId);
+            const reviewerContentKey = reference?.kind === 'workflow' ? JSON.stringify([runId, callId]) : runId;
             const sessionId = reference?.kind === 'execution' ? reference.sessionId ?? null : null;
             const machineId = reference?.kind === 'execution' ? reference.machineId : null;
-            return { runId: summary.runRef.runId, backendId: summary.runRef.backendId,
+            return { runId, backendId, reviewerContentKey,
                 reviewerLabel: round ? reviewRoundReviewerName(round, summary.reviewerId, roster) : summary.runRef.backendId,
                 sessionId, machineId, followUp: resolveReviewFollowUpAvailability(summary.runRef, { machineId }),
                 overviewMarkdown: summary.overviewMarkdown ?? '', questions: summary.questions, assumptions: summary.assumptions,
@@ -139,18 +143,19 @@ export function useReviewQuestionRuns(params: Readonly<{
                 const requested = [...pending]; pending.clear();
                 const next = await Promise.all(requested.map(async (reference): Promise<Read> => {
                     try {
+                        const { machineId } = reference;
                         const response = await callWorkflowAction({ actionId: 'execution.run.get',
                             input: { sessionId: reference.sessionId ?? null, runId: reference.runId, includeStructured, includeLatestToolResult: false },
-                            context: { executionRunTargetMachineId: reference.machineId }, accountLifetime: lifetime,
+                            context: reference.machineId ? { executionRunTargetMachineId: reference.machineId } : {}, accountLifetime: lifetime,
                             signal: controller.signal, parseResult: value => ExecutionRunGetResponseSchema.parse(value) });
                         const payload = response.reviewFindings;
                         const normalized = payload ? normalizeReviewFindingsMessagePayload(payload) : null;
                         const member: ReviewRunMember | null = normalized ? {
-                            runId: reference.runId, backendId: normalized.runRef.backendId,
+                            runId: reference.runId, backendId: normalized.runRef.backendId, reviewerContentKey: reference.runId,
                             reviewerLabel: resolveExecutionRunBackendLabel(response.run.backendTarget) ?? normalized.runRef.backendId,
-                            sessionId: reference.sessionId ?? null, machineId: reference.machineId,
+                            sessionId: reference.sessionId ?? null, machineId: reference.machineId ?? null,
                             followUp: resolveReviewFollowUpAvailability(normalized.runRef, {
-                                machineId: reference.machineId, lifecycle: response.run.lifecycle,
+                                machineId: reference.machineId ?? null, lifecycle: response.run.lifecycle,
                             }),
                             overviewMarkdown: normalized.overviewMarkdown,
                             questions: normalized.questions, assumptions: normalized.assumptions,
@@ -158,9 +163,9 @@ export function useReviewQuestionRuns(params: Readonly<{
                         } : null;
                         return { key: referenceKey(reference), runId: reference.runId, member, run: response.run,
                             findingsCount: normalized ? normalized.findings.length : null, unavailableReason: null,
-                            offers: response.questionOffers?.map(offer => ({
+                            offers: machineId === undefined ? undefined : response.questionOffers?.map(offer => ({
                                 key: JSON.stringify([referenceKey(reference), offer.requestId]),
-                                runId: reference.runId, machineId: reference.machineId, offer,
+                                runId: reference.runId, machineId, offer,
                             })),
                         };
                     } catch (error) {
@@ -193,9 +198,9 @@ export function useReviewQuestionRuns(params: Readonly<{
             schedule();
         };
         if (!reuseSettledRead) void load();
-        const activity = references.map(reference => subscribeExecutionRunActivity(reference.sessionId
+        const activity = references.map(reference => subscribeExecutionRunActivity(reference.sessionId !== undefined
             ? { serverId: lifetime.scope.serverId, sessionId: reference.sessionId }
-            : { serverId: lifetime.scope.serverId, machineId: reference.machineId }, event => {
+            : { serverId: lifetime.scope.serverId, machineId: reference.machineId ?? '' }, event => {
             if (event.runId === reference.runId || (running && event.runId === null)) {
                 const retained = snapshotRef.current;
                 const prior = retained.key === key ? retained.reads.find(read => read.key === referenceKey(reference)) : null;
@@ -232,9 +237,10 @@ export function useReviewQuestionRuns(params: Readonly<{
             if (!demanded.has(member.runId)) return member;
             const read = runReads.get(member.runId);
             return { ...member, questions: read?.member?.questions ?? member.questions,
-                followUp: !read?.unavailableReason && read?.member
-                    ? read.member.followUp : { available: false as const,
-                        reason: describeReviewFollowUpFailure('review_follow_up_resume_unavailable') } };
+                followUp: read?.unavailableReason === 'temporarily_unavailable'
+                    ? reviewFollowUpMachineUnavailable()
+                    : !read?.unavailableReason && read?.member ? read.member.followUp
+                        : { available: false as const, reason: describeReviewFollowUpFailure('review_follow_up_resume_unavailable') } };
         });
     }, [references, runReads, storedMembers, storedQuestions]);
     const visibleMembers = summaries === undefined ? members : settledMembers;

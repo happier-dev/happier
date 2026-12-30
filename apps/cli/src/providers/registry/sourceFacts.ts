@@ -68,8 +68,12 @@ export function indexManagedProviderFamilyModelFacts(
   return { read, modelIds: models.keys() };
 }
 
+type ProviderSourceFactsInput = Pick<ResolvedProviderConnectionRecord, 'source' | 'deployment'> & Readonly<{
+  endpoints: readonly Pick<ResolvedProviderConnectionRecord['endpoints'][number], 'endpointTemplateId' | 'normalizedUrl' | 'publicHeaders'>[];
+}>;
+
 /** Bound family declarations supply cold model facts until the Gateway observes membership. */
-export function resolveProviderSourceCatalog(record: ResolvedProviderConnectionRecord): ResolvedProviderSourceFacts['catalog'] {
+export function resolveProviderSourceCatalog(record: ProviderSourceFactsInput): ResolvedProviderSourceFacts['catalog'] {
   const catalog = record.source.kind === 'contribution' ? record.source.definition.catalog : record.source.template.catalog;
   if (record.deployment.kind !== 'managedLocal') {
     if (!('probes' in catalog) || !catalog.probes.some(providerCatalogProbeRequiresExternalEndpointV1)) return catalog;
@@ -100,7 +104,7 @@ export function resolveProviderSourceCatalog(record: ResolvedProviderConnectionR
 }
 
 /** One normalized, non-secret source-fact projection shared by spawn and catalog compatibility. */
-export function resolveProviderSourceFacts(record: ResolvedProviderConnectionRecord): ResolvedProviderSourceFacts {
+export function resolveProviderSourceFacts(record: ProviderSourceFactsInput): ResolvedProviderSourceFacts {
   const source = record.source;
   const rawEndpoints = source.kind === 'contribution'
     ? source.definition.endpointTemplates

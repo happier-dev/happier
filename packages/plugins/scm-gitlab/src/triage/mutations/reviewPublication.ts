@@ -23,10 +23,14 @@ import {
   type ReviewCommentPublicationPlanV1,
   type ReviewCommentPublicationResultV1,
 } from '@happier-dev/plugin-sdk/reviews';
-import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
+import {
+  MAX_TRIAGE_FAILURE_DETAIL_UTF8_BYTES_V1,
+  projectTriageDisplayTextV1,
+  type TriageSourceFailureV1,
+} from '@happier-dev/triage-protocol/v1';
 
 import { GITLAB_PLUGIN_ID } from '../contribution.js';
-import { listGitlabDiffVersions, readGitlabDiffVersionFiles } from '../detail/diffVersions.js';
+import { findPinnedGitlabDiffVersion, listGitlabDiffVersions, readGitlabDiffVersionFiles } from '../detail/diffVersions.js';
 import { projectGitlabPatchEvidence } from '../detail/projection.js';
 import { buildGitlabItemUrl } from '../detail/routes.js';
 import {
@@ -64,6 +68,7 @@ type PublicationPreflight = Extract<
 >;
 type PublicationObservedRow = GitlabMergeRequestStateRowV1 | GitlabIssueStateRowV1;
 type CollectionPreflight = Pick<PublicationPreflight, 'route' | 'dependencies'>;
+const GITLAB_PUBLICATION_DRAFT_PENDING = 'gitlab-publication-draft-pending';
 
 function record(value: unknown): RecordValue | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -269,19 +274,21 @@ async function readDiffVersionEvidence(preflight: PublicationPreflight, revision
   return version.value === null ? {} : { files: version.value.files };
 }
 
-async function projectEntry(
+type ReviewPosition = Readonly<Record<string, unknown>>;
+type ProjectedReviewPosition = Readonly<{ position: ReviewPosition }> | null | Readonly<{ failure: TriageSourceFailureV1 }>;
+
+async function projectPosition(
   entry: ReviewCommentPublicationEntryV1,
   plan: ReviewCommentPublicationPlanV1,
   startRevision: string,
-  correlationId: string,
   readEvidence: () => Promise<VersionEvidence>,
-): Promise<DraftSpec | null | Readonly<{ failure: TriageSourceFailureV1 }>> {
+): Promise<ProjectedReviewPosition> {
   const placement = readTriageReviewPublicationPlacementV1(entry, plan);
   if (placement.kind === 'none' || entry.snapshot.kind !== 'text' || entry.snapshot.diffContext === undefined) return null;
   const diff = entry.snapshot.diffContext;
   if (entry.anchor.kind !== 'line' && entry.anchor.kind !== 'range' && entry.anchor.kind !== 'file') return null;
   let oldPath = entry.anchor.filePath;
-  if (placement.kind === 'head' || diff.startSha !== startRevision) {
+  if (placement.kind === 'head' || (diff.startSha !== undefined && diff.startSha !== startRevision)) {
     const anchor = placement.kind === 'head' ? placement.anchor : readTriageReviewPublicationHeadAnchorV1(entry, plan.headRevision);
     if (anchor === null) return null;
     const evidence = await readEvidence();
@@ -324,14 +331,7 @@ async function projectEntry(
     ...(entry.anchor.kind === 'line' ? { [lineKey]: entry.anchor.line } : {}),
     ...(lineRange === undefined ? {} : { line_range: lineRange }),
   };
-  const marker = formatReviewCommentPublicationMarkerV1('entry', correlationId);
-  return {
-    kind: 'entry',
-    commentId: entry.happierCommentId,
-    marker,
-    body: bodyWithMarker(entry.body, marker),
-    position,
-  };
+  return { position };
 }
 
 /** A comment without a line of its own: part of the summary when this dispatch writes one, else a comment on the whole merge request. */
@@ -364,6 +364,68 @@ function rejected(
     reason,
     ...options,
   } as GitlabReviewPublicationResultV1;
+}
+
+async function preflightReviewPositions(
+  request: Pick<Parameters<typeof preflightGitlabItemMutation<GitlabMergeRequestStateRowV1>>[0],
+    'instance' | 'localRef' | 'routingToken'>,
+  plan: ReviewCommentPublicationPlanV1,
+  context: PluginAccountActionContext,
+): Promise<GitlabReviewPublicationResultV1 | Readonly<{
+  current: PublicationPreflight;
+  positionFor: (index: number) => Promise<ProjectedReviewPosition>;
+}>> {
+  const current = await preflightGitlabItemMutation({
+    instance: request.instance,
+    localRef: request.localRef,
+    routingToken: request.routingToken,
+    subject: GITLAB_MERGE_REQUEST_MUTATION_SUBJECT_V1,
+  }, context);
+  if (!current.ok) {
+    return current.refusal.kind === 'reconfirmationRequired'
+      ? rejected('head_advanced', { observed: current.refusal.observed })
+      : rejected('admission_failed', { failure: current.refusal.failure });
+  }
+  const revisions = rawReviewRevisions(current.body);
+  const headMoved = plan.headRevision !== null
+    && GITLAB_MERGE_REQUEST_MUTATION_SUBJECT_V1.observedPin(current.row) !== plan.headRevision;
+  if (!headMoved && current.row.state !== 'opened') return rejected('state_changed', { observed: current.row });
+  const changed = headMoved ? 'head_advanced'
+    : revisions.base !== plan.baseRevision ? 'base_advanced'
+    : revisions.head !== plan.headRevision ? 'head_advanced'
+    : null;
+  if (changed === null) {
+    if (revisions.start === null) return rejected('start_advanced', { observed: current.row });
+    const start = revisions.start;
+    let evidence: Promise<VersionEvidence> | undefined;
+    return {
+      current,
+      positionFor: (index) => projectPosition(plan.entries[index]!, plan, start,
+        () => evidence ??= readDiffVersionEvidence(current, revisions)),
+    };
+  }
+  // Votes and unpositioned comments address the merge request itself.
+  if (current.row.state !== 'opened' || plan.verdict !== null || plan.entries.length === 0
+    || plan.baseRevision === null || plan.headRevision === null) {
+    return rejected(changed, { observed: current.row });
+  }
+  const version = await findPinnedGitlabDiffVersion(
+    current.route, { baseOid: plan.baseRevision, headOid: plan.headRevision }, current.dependencies,
+  );
+  if (!version.ok) {
+    return rejected('admission_failed', { observed: current.row, failure: projectGitlabSourceFailure(version.failure) });
+  }
+  if (version.value === null || version.value.startOid === null) return rejected(changed, { observed: current.row });
+  const selected = version.value;
+  let evidence: Promise<VersionEvidence> | undefined;
+  const positions = await Promise.all(plan.entries.map((entry) => projectPosition(entry, plan, selected.startOid!,
+    () => evidence ??= readGitlabDiffVersionFiles(current.route, selected, current.dependencies).then((read) =>
+      read.ok ? { files: read.value?.files } : { failure: projectGitlabSourceFailure(read.failure) }))));
+  for (const position of positions) {
+    if (position === null) return rejected('unsupported_anchor', { observed: current.row });
+    if ('failure' in position) return rejected('admission_failed', { observed: current.row, failure: position.failure });
+  }
+  return { current, positionFor: async (index) => positions[index]! };
 }
 
 function outcomeFailure(result: Extract<GitlabRequestResult, { kind: 'failed' }>) {
@@ -549,6 +611,7 @@ async function ensureGitlabVerdictSummary(input: Readonly<{
   body: string;
   publishedRows: readonly RawCollectionRow[];
   pendingDraftRows: readonly RawCollectionRow[];
+  requireExistingDraft: boolean;
 }>): Promise<GitlabVerdictSummary> {
   const { preflight, marker } = input;
   const alreadyPublished = matchRawCollectionMarker(input.publishedRows, marker);
@@ -566,6 +629,14 @@ async function ensureGitlabVerdictSummary(input: Readonly<{
 
   let draftId = pendingDraft.kind === 'unique' ? pendingDraft.externalRef : null;
   if (draftId === null) {
+    // A retry admitted from a known draft must prove which summary to resume.
+    if (input.requireExistingDraft) {
+      return {
+        kind: 'unresolved',
+        failure: { class: 'unsupportedContract', code: 'gitlab-verdict-summary-unconfirmed' },
+        outcome: { kind: 'uncertain' },
+      };
+    }
     const created = await sendJson(preflight, {
       url: draftsCollectionUrl(preflight),
       method: 'POST',
@@ -633,23 +704,9 @@ export async function publishGitlabMergeRequestReview(
   const routing = preflightReviewCommentPublicationRoutingV1(plan);
   if (routing.kind === 'rejected') return rejected('unsupported_anchor');
 
-  const current = await preflightGitlabItemMutation({
-    instance: request.instance,
-    localRef: request.localRef,
-    routingToken: request.routingToken,
-    subject: GITLAB_MERGE_REQUEST_MUTATION_SUBJECT_V1,
-    expectedRevision: plan.headRevision ?? undefined,
-  }, context);
-  if (!current.ok) {
-    return current.refusal.kind === 'reconfirmationRequired'
-      ? rejected('head_advanced', { observed: current.refusal.observed })
-      : rejected('admission_failed', { failure: current.refusal.failure });
-  }
-  if (current.row.state !== 'opened') return rejected('state_changed', { observed: current.row });
-  const revisions = rawReviewRevisions(current.body);
-  if (revisions.base !== plan.baseRevision) return rejected('base_advanced', { observed: current.row });
-  if (revisions.head !== plan.headRevision) return rejected('head_advanced', { observed: current.row });
-  if (revisions.start === null) return rejected('start_advanced', { observed: current.row });
+  const comparison = await preflightReviewPositions(request, plan, context);
+  if ('kind' in comparison) return comparison;
+  const { current, positionFor } = comparison;
   // Read the complete pending-draft collection before the canonical claim. A
   // human draft has no Happier marker; surfacing it here prevents our claim from
   // becoming the reason a later retry can never dispatch.
@@ -683,7 +740,6 @@ export async function publishGitlabMergeRequestReview(
     preexistingDraftCount: preexistingDrafts.length,
     failure,
   });
-  let versionEvidence: Promise<VersionEvidence> | undefined;
   let discussions: Promise<RawCollectionRead> | undefined;
   const readDiscussions = () => discussions ??= readRawCollection(discussionsUrl(current), current);
   const found = await readTriageReviewPublicationThreadsV1(claim, routing.inlineEntryIndexes.filter(
@@ -700,13 +756,15 @@ export async function publishGitlabMergeRequestReview(
     if (found.failure !== undefined) return null;
     const threadId = found.threads.get(index);
     if (threadId !== undefined) return { ...wholeRequestEntry(entry, correlationId, entry.body, false), kind: 'entry', threadId };
-    const spec = await projectEntry(entry, plan, revisions.start!, correlationId,
-      () => versionEvidence ??= readDiffVersionEvidence(current, revisions));
-    if (spec !== null && 'failure' in spec) {
-      positionFailure ??= spec.failure;
+    const projected = await positionFor(index);
+    if (projected !== null && 'failure' in projected) {
+      positionFailure ??= projected.failure;
       return null;
     }
-    return spec ?? wholeRequestEntry(entry, correlationId,
+    if (projected !== null) {
+      return { ...wholeRequestEntry(entry, correlationId, entry.body, false), kind: 'entry', position: projected.position };
+    }
+    return wholeRequestEntry(entry, correlationId,
       buildTriageReviewPublicationUnplacedBodyV1(entry, plan.headRevision), claim.instructions.verdict === 'dispatch');
   }));
   if (positionFailure !== undefined) {
@@ -787,7 +845,7 @@ export async function publishGitlabMergeRequestReview(
       outcome: published.kind === 'unique'
         ? { kind: 'published', externalRef: published.externalRef }
         : pendingDraft.kind === 'unique'
-          ? { kind: 'failed', code: 'gitlab-publication-draft-pending' }
+          ? { kind: 'failed', code: GITLAB_PUBLICATION_DRAFT_PENDING }
           : { kind: 'uncertain' },
     };
   };
@@ -803,19 +861,19 @@ export async function publishGitlabMergeRequestReview(
             && claim.priorResult !== null && !('kind' in claim.priorResult.verdict)) {
             return claim.priorResult.verdict;
           }
-          const summary = matchRawCollectionMarker(
-            publishedBefore.rows,
-            formatReviewCommentPublicationMarkerV1('verdict', claim.verdict!.publicationCorrelationId),
-          );
+          const marker = formatReviewCommentPublicationMarkerV1('verdict', claim.verdict!.publicationCorrelationId);
+          const summary = matchRawCollectionMarker(publishedBefore.rows, marker);
+          const pendingDraft = summary.kind === 'absent' && matchRawCollectionMarker(initialDrafts.rows, marker).kind === 'unique';
           return {
             publicationCorrelationId: claim.verdict.publicationCorrelationId,
-            outcome: summary.kind !== 'unique'
-              ? { kind: 'uncertain' as const }
-              : plan.verdict!.kind === 'comment'
+            outcome: summary.kind === 'unique'
+              ? plan.verdict!.kind === 'comment'
                 ? { kind: 'published' as const, externalRef: summary.externalRef }
-                // The summary is exactly attributable; markerless approval is
-                // not. Preserve the proven half without guessing the approval.
-                : { kind: 'uncertain' as const, externalRef: summary.externalRef },
+                // The summary identifies the published note while approval remains unconfirmed.
+                : { kind: 'uncertain' as const, externalRef: summary.externalRef }
+              : pendingDraft
+                ? { kind: 'failed' as const, code: GITLAB_PUBLICATION_DRAFT_PENDING }
+                : { kind: 'uncertain' as const },
           };
         })(),
     });
@@ -964,6 +1022,7 @@ export async function publishGitlabMergeRequestReview(
       };
     } else {
       const marker = formatReviewCommentPublicationMarkerV1('verdict', claim.verdict.publicationCorrelationId);
+      const priorVerdict = claim.priorResult?.verdict;
       const summary = await ensureGitlabVerdictSummary({
         preflight: current,
         marker,
@@ -973,6 +1032,8 @@ export async function publishGitlabMergeRequestReview(
         ].join('\n\n'),
         publishedRows: publishedBefore.rows,
         pendingDraftRows: initialDrafts.rows,
+        requireExistingDraft: priorVerdict !== undefined && !('kind' in priorVerdict)
+          && priorVerdict.outcome.kind === 'failed' && priorVerdict.outcome.code === GITLAB_PUBLICATION_DRAFT_PENDING,
       });
       if (summary.kind !== 'published') {
         terminalFailure = summary.failure;
@@ -1016,16 +1077,21 @@ export async function publishGitlabMergeRequestReview(
             const unconfirmed = plan.verdict.kind === 'requestChanges'
               && externalId(record(payload?.mergeRequest)?.id) === null;
             if (messages.length > 0) {
-              terminalFailure = { class: 'unsupportedContract', code: 'gitlab-request-changes-rejected', detail: messages.join('\n') };
-            } else if (unconfirmed) {
-              terminalFailure = { class: 'unsupportedContract', code: 'gitlab-request-changes-unconfirmed' };
+              const detail = projectTriageDisplayTextV1(messages.join(' '), MAX_TRIAGE_FAILURE_DETAIL_UTF8_BYTES_V1).value;
+              terminalFailure = { class: 'unsupportedContract', code: 'gitlab-request-changes-rejected', ...(detail ? { detail } : {}) };
+              verdictOutcome = {
+                publicationCorrelationId: claim.verdict.publicationCorrelationId,
+                outcome: { kind: 'failed', code: terminalFailure.code, ...(detail ? { message: detail } : {}), externalRef: summary.externalRef },
+              };
+            } else {
+              if (unconfirmed) {
+                terminalFailure = { class: 'unsupportedContract', code: 'gitlab-request-changes-unconfirmed' };
+              }
+              verdictOutcome = {
+                publicationCorrelationId: claim.verdict.publicationCorrelationId,
+                outcome: { kind: unconfirmed ? 'uncertain' : 'published', externalRef: summary.externalRef },
+              };
             }
-            verdictOutcome = {
-              publicationCorrelationId: claim.verdict.publicationCorrelationId,
-              outcome: messages.length > 0
-                ? { kind: 'failed', code: terminalFailure!.code, message: terminalFailure!.detail, externalRef: summary.externalRef }
-                : { kind: unconfirmed ? 'uncertain' : 'published', externalRef: summary.externalRef },
-            };
           }
         }
       }
@@ -1190,38 +1256,21 @@ export async function publishGitlabMergeRequestReviewComment(
   if (routing.kind === 'rejected' || routing.inlineEntryIndexes.length !== 1) {
     return rejected('unsupported_anchor');
   }
-  const current = await preflightGitlabItemMutation({
-    instance: request.instance,
-    localRef: request.localRef,
-    routingToken: request.routingToken,
-    subject: GITLAB_MERGE_REQUEST_MUTATION_SUBJECT_V1,
-    expectedRevision: plan.headRevision ?? undefined,
-  }, context);
-  if (!current.ok) {
-    return current.refusal.kind === 'reconfirmationRequired'
-      ? rejected('head_advanced', { observed: current.refusal.observed })
-      : rejected('admission_failed', { failure: current.refusal.failure });
-  }
-  if (current.row.state !== 'opened') return rejected('state_changed', { observed: current.row });
-  const revisions = rawReviewRevisions(current.body);
-  if (revisions.base !== plan.baseRevision) return rejected('base_advanced', { observed: current.row });
-  if (revisions.head !== plan.headRevision) return rejected('head_advanced', { observed: current.row });
-  if (revisions.start === null) return rejected('start_advanced', { observed: current.row });
+  const comparison = await preflightReviewPositions(request, plan, context);
+  if ('kind' in comparison) return comparison;
+  const { current, positionFor } = comparison;
   return await publishSingleComment({
     plan,
     context,
     preflight: current,
     readUrl: discussionsUrl(current),
     responseKind: 'discussion',
-    buildWrite: async (_markedBody, correlationId) => {
-      const spec = await projectEntry(
-        plan.entries[0]!, plan, revisions.start!, correlationId,
-        () => readDiffVersionEvidence(current, revisions),
-      );
-      if (spec !== null && 'failure' in spec) return spec;
-      return spec === null ? null : {
+    buildWrite: async (markedBody) => {
+      const projected = await positionFor(0);
+      if (projected !== null && 'failure' in projected) return projected;
+      return projected === null ? null : {
         url: `${buildGitlabItemUrl(current.route)}/discussions`,
-        body: { body: spec.body, position: spec.position },
+        body: { body: markedBody, position: projected.position },
       };
     },
   });

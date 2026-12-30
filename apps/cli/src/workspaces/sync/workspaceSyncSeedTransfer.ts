@@ -36,6 +36,8 @@ import {
 import type { TransferPayloadFileResult } from '@/machines/transfer/transferPayloadFileSink';
 import { logger } from '@/ui/logger';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
+import { ensureProtectedLocalStateDirectory } from '@/utils/fs/protectedLocalState';
+import { daemonWorkspaceSyncSeedStagingRoot } from './workspaceSyncSeedStaging';
 
 // One receive plus one lookahead. Each keeps at most one chunk request and
 // staging sink active, independent of the number of files on the control channel.
@@ -61,6 +63,20 @@ const WORKSPACE_SYNC_SEED_MATERIALIZATION_NAMING = {
   backupDirectoryPrefix: '.happier-sync-backup',
   stagingIdPrefix: 'workspace-sync-seed',
 } as const;
+
+/** A copy from a shared Project source uses the seed admitted by that Open. */
+export function isSharedProjectSourceSeed(
+  selection: WorkspaceContentPolicyV1['selection'],
+  context: RpcHandlerContext | undefined,
+): boolean {
+  if (selection !== 'all_files') return false;
+  const binding = context?.callerInputAuthorization?.binding;
+  const source = context?.workspaceSyncSourceWriterTargetRouting?.source ?? context?.workspaceSyncSourceRouting;
+  const admission = source?.sourceContext?.machineAdmission;
+  return binding?.actionId === 'projects.open' && source?.phase === 'prepare'
+    && source.sourceMachineId !== binding.machineId
+    && admission !== undefined && admission.actorAccountId !== admission.custodianAccountId;
+}
 
 /** One content-policy projection for enrolled copy_once and managed Session seeds. */
 export function resolveWorkspaceSyncSeedTransfer(
@@ -160,6 +176,7 @@ export async function prepareAdmittedWorkspaceSyncTransfer(input: Readonly<{
   let result: unknown;
   const tunnel = await input.openTunnel({
     flow: 'file_transfer',
+    operationId: input.request.operationId,
     sourceMachineId: input.request.targetMachineId,
     targetMachineId: input.sourceMachineId,
     ...(input.signal ? { signal: input.signal } : {}),
@@ -195,6 +212,7 @@ export async function createWorkspaceSyncSeedExport(input: Readonly<{
   }>;
   blobTransferIds: readonly string[];
   excludedPaths?: readonly string[];
+  emptyAfterUnreadableSkips: boolean;
 }>> {
   const source = (await import('@/workspaces/source/workspaceSource')).currentWorkspaceSource();
   const built = await (await import('@/scm/workspace/workspaceTransferResolution')).buildWorkspaceExportArtifactsWithBlobProviderFromWorkspaceIntegration(input);
@@ -213,6 +231,7 @@ export async function createWorkspaceSyncSeedExport(input: Readonly<{
   const bufferSource = createBufferTransferPayloadSource(Buffer.from(JSON.stringify(envelope), 'utf8'));
   return {
     blobTransferIds: [...digestByTransferId.keys()],
+    emptyAfterUnreadableSkips: built.emptyAfterUnreadableSkips,
     ...(built.workspaceExportArtifacts.excludedPaths ? { excludedPaths: built.workspaceExportArtifacts.excludedPaths } : {}),
     payloadSource: built.blobProvider?.dispose ? { ...bufferSource, dispose: () => built.blobProvider?.dispose?.() } : bufferSource,
     onDemandScope: {
@@ -240,6 +259,7 @@ export async function createWorkspaceSyncSeedExport(input: Readonly<{
         }
         return createFileTransferPayloadSource({
           filePath,
+          manifestHash: digest,
           ...(built.blobProvider?.disposeBlobFilePath
             ? { dispose: async () => await built.blobProvider?.disposeBlobFilePath?.(digest) }
             : {}),
@@ -362,6 +382,7 @@ function parseEnvelope(raw: Buffer, operationId: string): WorkspaceSyncSeedEnvel
 export async function materializeWorkspaceSyncSeedExport(input: Readonly<{
   operationId: string;
   targetPath: string;
+  daemonLifecycleDir?: string;
   signal?: AbortSignal;
   materializationReceiptPath?: string;
   originalTargetExists?: boolean;
@@ -388,7 +409,9 @@ export async function materializeWorkspaceSyncSeedExport(input: Readonly<{
   const failure = new AbortController();
   const signal = input.signal ? AbortSignal.any([input.signal, failure.signal]) : failure.signal;
   signal.throwIfAborted();
-  const operationDirectory = await mkdtemp(join(tmpdir(), 'happier-workspace-sync-seed-'));
+  const stagingRoot = input.daemonLifecycleDir ? daemonWorkspaceSyncSeedStagingRoot(input.daemonLifecycleDir) : tmpdir();
+  if (input.daemonLifecycleDir) await ensureProtectedLocalStateDirectory(stagingRoot);
+  const operationDirectory = await mkdtemp(join(stagingRoot, 'happier-workspace-sync-seed-'));
   try {
     const manifestPath = join(operationDirectory, 'manifest.json');
     signal.throwIfAborted();

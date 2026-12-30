@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 
+import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+
 import { resolveHappyHomeDirFromEnvironment } from '../agents/resolveHappyHomeDir.js';
 import { normalizePathForComparison } from '../path/pathShape.js';
 import { validateDesktopBundleId } from './desktopResourceOwnership.js';
@@ -68,12 +70,16 @@ export async function readDesktopInstallations(context: DesktopInstallationConte
 }
 
 /** Record before acquisition so an OS-launched uninstaller can find custom homes without scanning. */
-export async function recordDesktopInstallation(processEnv: NodeJS.ProcessEnv = process.env, cliPath?: string): Promise<DesktopInstallationContext | null> {
+export async function recordDesktopInstallation(
+  processEnv: NodeJS.ProcessEnv = process.env,
+  cliPath?: string,
+  releaseRing: PublicReleaseRingId = 'stable',
+): Promise<DesktopInstallationContext | null> {
   const context = readDesktopInstallationContext(processEnv);
   if (!context) return null;
   const installation: DesktopInstallation = {
-    happyHomeDir: resolve(resolveHappyHomeDirFromEnvironment(processEnv)),
-    firstPartyInstallHome: resolve(resolveFirstPartyInstallLayout({ componentId: 'happier-cli', processEnv }).happyHomeDir),
+    happyHomeDir: resolve(resolveHappyHomeDirFromEnvironment(processEnv, releaseRing)),
+    firstPartyInstallHome: resolve(resolveFirstPartyInstallLayout({ componentId: 'happier-cli', processEnv, releaseRing }).happyHomeDir),
     ...(cliPath && isAbsolute(cliPath) ? { cliPath: resolve(cliPath) } : {}),
   };
   await mutateInstallations(context, (installations) => {

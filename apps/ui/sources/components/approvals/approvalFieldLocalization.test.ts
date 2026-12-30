@@ -45,7 +45,7 @@ function readApprovalWords(request: typeof requests[number]): ReadonlyMap<string
             field.entries.forEach((entry, index) => {
                 words.set(row.path + ':entry:' + index, nameApprovalReferenceLabel(entry.label, entry.source?.reference));
                 const presented = entry.value === null ? undefined : readable[leaf++];
-                if (entry.value !== null && (presented?.selectedOptions || presented?.valueFormat === 'boolean')) {
+                if (entry.value !== null && presented?.selectedOptions) {
                     words.set(row.path + ':choice:' + index, entry.value);
                 }
             });

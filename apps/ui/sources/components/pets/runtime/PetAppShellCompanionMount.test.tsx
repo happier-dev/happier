@@ -17,6 +17,8 @@ import type { Settings } from '@/sync/domains/settings/settings';
 import type { LocalSettings } from '@/sync/domains/settings/localSettings';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { storage } from '@/sync/domains/state/storageStore';
+import { getPersistenceStorage, getPersistenceStorageWebKey } from '@/sync/domains/state/persistenceStorage';
+import type { DesktopPetOverlaySyncPayload } from '@/components/pets/desktop/bridge/desktopPetOverlayBridge';
 import { petActivityDismissalsState } from '@/sync/domains/state/onboardingUiState';
 import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
@@ -39,6 +41,7 @@ let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefi
 type PetAppShellCompanionTestState = {
     account: {
         petsEnabled: boolean;
+        petsDesktopOverlayDefaultEnabled?: boolean;
         petsSelectedPetRef: Settings['petsSelectedPetRef'];
     };
     local: {
@@ -68,7 +71,7 @@ const settingsState = vi.hoisted((): PetAppShellCompanionTestState => ({
         petsCompanionSizeScale: 1,
     },
 }));
-const executePetCompanionActionSpy = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
+const executePetCompanionActionSpy = vi.hoisted(() => vi.fn(async () => ({ ok: true, result: { status: 'accepted', localId: 'reply-1' } })));
 const reducedMotionState = vi.hoisted(() => ({ enabled: false }));
 const activityState = vi.hoisted(() => ({
     sessions: [] as Session[],
@@ -195,9 +198,15 @@ vi.mock('react-native-unistyles', async () => {
     return createUnistylesMock();
 });
 
+const petOverlayNativeInvoke = vi.hoisted(() => vi.fn(async (_command: string, _args?: { payload: DesktopPetOverlaySyncPayload }) => {}));
+
 vi.mock('@/utils/platform/desktopHost', async original => ({
     ...await original<typeof import('@/utils/platform/desktopHost')>(),
     isDesktopHost: () => platformState.tauri,
+    useDesktopHostRoleAvailability: (role: string) => role === 'pet' && platformState.tauri ? { kind: 'available' } : null,
+    requireDesktopHostRole: async () => {},
+    invokeDesktopHost: petOverlayNativeInvoke,
+    listenDesktopHostEvent: async () => () => {},
 }));
 
 vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
@@ -267,6 +276,7 @@ describe('PetAppShellCompanionMount', () => {
         reducedMotionState.enabled = false;
         activityState.sessions = [];
         activitySourceState.source = createActivitySource([]);
+        petOverlayNativeInvoke.mockClear();
         executePetCompanionActionSpy.mockClear();
         vi.unstubAllGlobals();
     });
@@ -301,6 +311,39 @@ describe('PetAppShellCompanionMount', () => {
             saveAccountSettings({ serverId: homeB, accountId: 'owner-b' }, settingsParse({}), 3);
         });
         await vi.waitFor(() => expect(screen.findByTestId('desktop-pet-overlay-tray-item-restricted-ask')).toBeTruthy());
+    });
+
+    it('updates the native pet payload after a dismissal in the other window and shows a fresh Ask', async () => {
+        vi.spyOn(Date, 'now').mockReturnValue(12_000);
+        enableAccountPetsForTest();
+        settingsState.account.petsDesktopOverlayDefaultEnabled = true;
+        platformState.tauri = true;
+        const browser = Object.assign(new EventTarget(), { localStorage: {}, location: { href: 'https://app.test/' } });
+        vi.stubGlobal('window', browser);
+        const ask = (observedAt: number) => createSessionFixture({ id: 'dismissed-ask', serverId: homeA, active: true,
+            activeAt: observedAt, pendingPermissionRequestCount: 1, pendingRequestObservedAt: observedAt });
+        activitySourceState.source = createActivitySource([ask(11_000)]);
+        const { DesktopPetOverlayRuntimeMount } = await import('./DesktopPetOverlayRuntimeMount');
+        const screen = await renderScreen(<DesktopPetOverlayRuntimeMount />);
+        const payload = () => petOverlayNativeInvoke.mock.calls.filter(([command]) => command === 'sync_desktop_pet_overlay_state').at(-1)?.[1]?.payload;
+        await vi.waitFor(() => expect(payload()?.activity.trayItems).toHaveLength(1));
+        const firstAsk = payload()!.activity.trayItems[0];
+        expect(firstAsk.sessionId).toBe('dismissed-ask');
+
+        await act(async () => {
+            const key = 'ui-state:pet-activity-dismissals-v1:tray';
+            getPersistenceStorage().set(key, JSON.stringify([firstAsk.dismissKey]));
+            browser.dispatchEvent(Object.assign(new Event('storage'), {
+                key: getPersistenceStorageWebKey(key), storageArea: browser.localStorage,
+            }));
+        });
+        expect(payload()).toMatchObject({ expanded: false, activity: { trayItems: [] } });
+        activitySourceState.source = createActivitySource([ask(12_000)]);
+        await screen.update(<DesktopPetOverlayRuntimeMount />);
+        await vi.waitFor(() => expect(payload()).toMatchObject({ expanded: true, activity: { trayItems: [{
+            sessionId: 'dismissed-ask',
+        }] } }));
+        expect(payload()?.activity.trayItems[0]?.dismissKey).not.toBe(firstAsk.dismissKey);
     });
 
     it('does not render from default account settings while the companion feature gate is enabled', async () => {

@@ -29,7 +29,7 @@ import {
     RetainedPresentationFloatingLayerContext,
     RetainedPresentationSlotBinder,
     RetainedPresentationSlotsProvider,
-    RetainedPresentationNativeMotionContext,
+    RetainedPresentationFramePlacementContext,
     useRetainedPresentationFloatingBody,
     type RetainedPresentationNativeMotion,
 } from '@/components/ui/presentation/retainedPresentationSlots';
@@ -92,7 +92,7 @@ describe('native FloatingFrame binding', () => {
         const onRectChange = vi.fn();
         const motion: { current: RetainedPresentationNativeMotion | null } = { current: null };
         function Picture() {
-            motion.current = React.useContext(RetainedPresentationNativeMotionContext);
+            motion.current = React.useContext(RetainedPresentationFramePlacementContext)?.nativeMotion ?? null;
             return <View />;
         }
         const frame = (moveInput: 'surface' | 'chrome') => <FloatingFrame
@@ -144,7 +144,7 @@ describe('native FloatingFrame binding', () => {
         const grip = portal.findByProps({ testID: 'resize-frame-grip' });
         expect(grip).toBeDefined();
         const gesture = portal.findByType('GestureDetector').props.gesture as TestGestureChain;
-        const motion = store.getPortalSnapshot()[0].nativeMotion!;
+        const motion = store.getPortalSnapshot()[0].framePlacement!.nativeMotion!;
         const initialRenders = renders;
         await act(async () => {
             gesture.__handlers.onTouchesDown({ allTouches: [{ absoluteX: 50, absoluteY: 205 }] }, { fail: vi.fn() });
@@ -197,7 +197,7 @@ describe('native FloatingFrame binding', () => {
         }
         const screen = await renderScreen(<Harness />);
         const gesture = screen.findAllByType('GestureDetector')[0].props.gesture as TestGestureChain;
-        const motion = store.getPortalSnapshot()[0].nativeMotion!;
+        const motion = store.getPortalSnapshot()[0].framePlacement!.nativeMotion!;
         const initialRenders = renders;
         await act(async () => {
             gesture.__handlers.onTouchesDown({ allTouches: [{ absoluteX: 140, absoluteY: 130 }] }, { fail: vi.fn() });
@@ -213,7 +213,7 @@ describe('native FloatingFrame binding', () => {
             gesture.__handlers.onFinalize({}, true);
         });
         expect(onSettle).toHaveBeenCalledWith({ x: 610, y: 455, width: 200, height: 165 }, { kind: 'settle' });
-        expect(store.getPortalSnapshot()[0].nativeMotion?.x).toBe(motion.x);
+        expect(store.getPortalSnapshot()[0].framePlacement?.nativeMotion?.x).toBe(motion.x);
         expect(store.getPortalSnapshot()[0].geometry).toMatchObject({ x: 610, y: 495 });
         expect(mounts).toBe(1);
         await screen.unmount();
@@ -272,7 +272,7 @@ describe('native FloatingFrame binding', () => {
         const slot = screen.findByTestId('browser-presentation-portal-slot-viewer')!;
         const zIndex = (node: { props: { style?: unknown } }) => Number(StyleSheet.flatten(node.props.style as StyleProp<ViewStyle>)?.zIndex ?? 0);
         expect(zIndex(slot)).toBeGreaterThan(zIndex(layer()));
-        const motion = store.getPortalSnapshot()[0].nativeMotion!;
+        const motion = store.getPortalSnapshot()[0].framePlacement!.nativeMotion!;
         expect(motion).toBeTruthy();
         const gesture = layer().findAllByType('GestureDetector')[0].props.gesture as TestGestureChain;
         const initialRenders = renders;

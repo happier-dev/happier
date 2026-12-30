@@ -1,10 +1,10 @@
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { decodeSessionMessageContentFromStorage, decodeStoredSessionMessages } from "@/storage/sessionMessageContent";
-import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { canReadSessionConnectedAccountReferences, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Prisma } from "@prisma/client";
 import type { FastifyRequest } from "fastify";
 import { catchupFollowupFetchesCounter } from "@/app/monitoring/metrics/index";
-import { EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_PAGE_ROWS_V1, EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_REFERENCED_USER_ROWS_V1, EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_SNAPSHOT_TURNS_V1, ExternalShareableTranscriptSnapshotV1Schema } from '@happier-dev/protocol/sessions/messages/sessionExternalShareableTranscriptV1';
+import { EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_PAGE_ROWS_V1, EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_REFERENCED_USER_ROWS_V1, EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_SNAPSHOT_TURNS_V1, ExternalShareableTranscriptSnapshotShapeV1Schema, isExternalShareableTranscriptWirePayloadWithinLimitV1, type ExternalShareableTranscriptSnapshotV1 } from '@happier-dev/protocol/sessions/messages/sessionExternalShareableTranscriptV1';
 import { projectSessionMessageAccountActors } from "@/app/session/messages/projectSessionMessageAccountActors";
 import { parseSessionMessageSidechainId } from "@/app/session/parseSessionMessageSidechainId";
 import { buildSessionMessagePublicationWhere, buildShareableSessionMessagePublicationWhere, isExternalShareableSessionTurnVisible, isSessionTranscriptPublicationBlocked, hasSessionTranscriptPublicationLiveFacts, loadSessionTranscriptPublication, POSTGRES_MESSAGE_PUBLICATION_CEILING_CLAUSE, resolveExternalShareableTranscriptBlockedFromSeq, resolveExternalShareableTranscriptTurnSettlementBlockedFromSeq, resolveSessionTranscriptPublicationCeiling } from "@/app/session/sessionTranscriptPublicationPolicy";
@@ -15,7 +15,7 @@ import { resolveSessionTurnProjectionSeqs, type SessionTurnProjectionSeqs } from
 import { TEAM_PRINCIPAL_ROLES_V1 } from '@happier-dev/protocol/teams';
 import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
 import { postgresAccountDisplayProfileJsonSql, type AccountDisplayProfileRow } from "@/app/account/profile/accountDisplayProfile";
-import { isSessionCollaborationEnabled, parsePostgresSessionAccessRawRow, POSTGRES_SESSION_ACCESS_PROJECTION_SQL, readSessionAccessProjectionRowInTx, resolveSessionAccessForOperation, type PostgresSessionAccessRawRow } from '@/app/session/access/sessionAccess';
+import { isSessionCollaborationEnabled, parsePostgresSessionAccessRawRow, POSTGRES_SESSION_PAGE_ACCESS_PROJECTION_SQL, readSessionAccessProjectionRowInTx, resolveSessionAccessForOperation, type PostgresSessionPageAccessRawRow } from '@/app/session/access/sessionAccess';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import { db } from "@/storage/db";
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
@@ -41,7 +41,7 @@ function buildSingleStatementMessagePageCteSql(
     let sql = messagePageCteSqlCache.get(key);
     if (sql !== undefined) return sql;
     sql = `WITH session_access AS (
-${POSTGRES_SESSION_ACCESS_PROJECTION_SQL}
+${POSTGRES_SESSION_PAGE_ACCESS_PROJECTION_SQL}
 ),
 page_rows AS (
     SELECT
@@ -70,7 +70,7 @@ page_rows AS (
         (m."toolOutputBytes" IS NOT NULL) AS "msg_hasToolOutput"
     FROM session_access sa
     INNER JOIN "SessionMessage" m ON m."sessionId" = sa."id"
-    WHERE ${filterSql}
+    WHERE NOT sa."needsTeamAuthQualification" AND ${filterSql}
     ORDER BY m."seq" ${orderDirection}
     LIMIT ${limitParam}
 ),
@@ -91,7 +91,7 @@ SELECT
     sa."acceptedThroughServerSeq", sa."materializationPublicationId",
     sa."materializedThroughSourceAt", sa."publishedThroughServerSeq",
     sa."metadataLayoutVersion", sa."latestTurnId", sa."updatedAt",
-    sa."accountStatus",
+    sa."accountStatus", sa."needsTeamAuthQualification",
     CASE WHEN pr."__rn" IS NULL OR pr."__rn" = 1 THEN sa."grants" ELSE NULL END AS "grants",
     CASE WHEN pr."__rn" IS NULL OR pr."__rn" = 1 THEN ap."profiles" ELSE NULL END AS "authorProfiles",
     pr."msg_id", pr."msg_sessionId", pr."msg_seq", pr."msg_localId", pr."msg_sidechainId",
@@ -120,7 +120,7 @@ ORDER BY pr."__rn" ASC NULLS LAST`;
     return sql;
 }
 
-type PostgresSingleStatementMessagePageRow = PostgresSessionAccessRawRow & Readonly<{
+type PostgresSingleStatementMessagePageRow = PostgresSessionPageAccessRawRow & Readonly<{
     authorProfiles: readonly AccountDisplayProfileRow[] | string | null;
     reactionFacts: readonly unknown[] | string | null;
     msg_id: string | null;
@@ -165,7 +165,7 @@ export async function readSessionMessagePage(input: Readonly<{
     const externalShareableProjection = query?.projection === "externalShareableV1";
     const turnProjection = query?.projection === "turns";
     const activityProjection = query?.projection === "activity";
-    const { beforeSeq, afterSeq, messageSeq } = query ?? {};
+    const { beforeSeq, afterSeq, messageSeq, targetExecutionRunId } = query ?? {};
     const limit = messageSeq === undefined
         ? query?.limit ?? (externalShareableProjection
             ? EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_PAGE_ROWS_V1
@@ -197,6 +197,7 @@ export async function readSessionMessagePage(input: Readonly<{
         sessionId,
         ...(query?.messageId === undefined ? {} : { id: query.messageId }),
         ...(messageSeq === undefined ? {} : { seq: messageSeq }),
+        ...(targetExecutionRunId === undefined ? {} : { targetExecutionRunId }),
     };
     if (scope === "main")
         where.sidechainId = null;
@@ -220,7 +221,7 @@ export async function readSessionMessagePage(input: Readonly<{
     if (admittedAccessDecision?.status === 'allowed') {
         await ensureSessionTurnTranscriptAnchorProjection(sessionId);
     }
-    // On PostgreSQL, an ordinary transcript page (no turn/external/activity/exactToolOutput
+    // On PostgreSQL, an ordinary transcript page (no turn/external/activity/detached-output
     // projection, no runtime principal, no cross-session disclosure check) captures Session
     // access, publication ceiling, SessionMessage rows (+ inline hasToolOutput), and author
     // display profiles in ONE atomic MVCC CTE with 0 interactive TXs and 0 pool pinning.
@@ -245,6 +246,10 @@ export async function readSessionMessagePage(input: Readonly<{
         if (query?.messageId !== undefined) {
             params.push(query.messageId);
             filterClauses.push(`m."id" = $${params.length}`);
+        }
+        if (targetExecutionRunId !== undefined) {
+            params.push(targetExecutionRunId);
+            filterClauses.push(`m."targetExecutionRunId" = $${params.length}`);
         }
         if (scope === "main") {
             filterClauses.push('m."sidechainId" IS NULL');
@@ -287,10 +292,8 @@ export async function readSessionMessagePage(input: Readonly<{
             if (!firstRow) {
                 return { status: 404, body: { error: 'Session not found' } };
             }
-            const sessionAccessRow = parsePostgresSessionAccessRawRow(firstRow);
-            const needsTeamAuthQualification = sessionAccessRow.accountId !== userId
-                && sessionAccessRow.grants.some(grant => grant.team !== null || grant.teamGroup !== null);
-            if (!needsTeamAuthQualification) {
+            if (!firstRow.needsTeamAuthQualification) {
+                const sessionAccessRow = parsePostgresSessionAccessRawRow(firstRow);
                 const accessDecision = await resolveSessionAccessForOperation(db, {
                     accountId: userId,
                     sessionId,
@@ -419,6 +422,7 @@ export async function readSessionMessagePage(input: Readonly<{
                     ? groupStoredMessageReactionFacts(storedReactionFacts) : undefined;
                 return projectSessionMessagePage({
                     sessionId,
+                    isOwner: accessDecision.access.level === 'owner',
                     resultMessages,
                     hasMore,
                     publicationBlocked: false,
@@ -428,7 +432,6 @@ export async function readSessionMessagePage(input: Readonly<{
                     activity: undefined,
                     pendingOwnsTranscriptLocalIds: undefined,
                     availableToolOutputIds,
-                    exactToolOutput: undefined,
                     reactionFactsByTarget,
                     sessionListPreviewProjection,
                     externalShareableProjection: false,
@@ -466,6 +469,8 @@ export async function readSessionMessagePage(input: Readonly<{
                     ...(beforeSeq !== undefined
                         ? { transcriptAnchorMinSeq: { lt: beforeSeq } }
                         : {}),
+                    // PostgreSQL sorts a turn that has no range yet first; it holds no message to page.
+                    transcriptAnchorMaxSeq: { not: null },
                 },
                 // Uses SessionTurn_transcript_anchor_range_idx.
                 orderBy: { transcriptAnchorMaxSeq: 'desc' },
@@ -495,6 +500,10 @@ export async function readSessionMessagePage(input: Readonly<{
                 if (query?.messageId !== undefined) {
                     params.push(query.messageId);
                     clauses.push(`"id" = $${params.length}`);
+                }
+                if (targetExecutionRunId !== undefined) {
+                    params.push(targetExecutionRunId);
+                    clauses.push(`"targetExecutionRunId" = $${params.length}`);
                 }
                 if (scope === "main") {
                     clauses.push('"sidechainId" IS NULL');
@@ -624,7 +633,7 @@ export async function readSessionMessagePage(input: Readonly<{
             ? await readSessionMessagePageActivity(tx, { sessionId, messages,
                 includeActivity: beforeSeq === undefined && afterSeq === undefined })
             : undefined;
-        let externalShareableSnapshot: ReturnType<typeof ExternalShareableTranscriptSnapshotV1Schema.parse> | undefined;
+        let externalShareableSnapshot: ExternalShareableTranscriptSnapshotV1 | undefined;
         let turnSettlementBlockedFromSeq: number | null = null;
         let publicationBlockedFromSeq: number | null = null;
         if (externalShareableProjection) {
@@ -689,7 +698,10 @@ export async function readSessionMessagePage(input: Readonly<{
                 turnSnapshotExhausted,
                 hasInconsistentTurnProjection,
             });
-            const visibleTurns = parseStoredSessionTurns(consistentTurnRows.filter((row) => isExternalShareableSessionTurnVisible({ row, publication })));
+            const visibleTurns = parseStoredSessionTurns(
+                consistentTurnRows.filter((row) => isExternalShareableSessionTurnVisible({ row, publication })),
+                accessDecision.access.level === 'owner' && canReadSessionConnectedAccountReferences(authentication),
+            );
             const pageSeqSet = new Set(pageSeqs);
             const referencedUserSeqs = new Set<number>();
             let exactInputWitnessBlockedFromSeq: number | null = null;
@@ -754,33 +766,46 @@ export async function readSessionMessagePage(input: Readonly<{
                     || exactInputWitnessBlockedFromSeq < turnSettlementBlockedFromSeq)) {
                 turnSettlementBlockedFromSeq = exactInputWitnessBlockedFromSeq;
             }
-            externalShareableSnapshot = ExternalShareableTranscriptSnapshotV1Schema.parse({
+            externalShareableSnapshot = ExternalShareableTranscriptSnapshotShapeV1Schema.parse({
                 turns: visibleTurns,
                 ...(publicationBlockedFromSeq !== null ? { publicationBlockedFromSeq } : {}),
                 ...(turnSettlementBlockedFromSeq !== null ? { turnSettlementBlockedFromSeq } : {}),
                 ...(referencedUserRows.length > 0 ? { referencedUserRows } : {}),
             });
         }
-        const exactRow = query?.includeToolOutput === "true" && !externalShareableProjection && !sessionListPreviewProjection
-            ? messages.find(row => row.id === query.messageId && row.toolOutputExpiredAfterDays === null)
+        const outputRows = query?.includeToolOutput === "true" && query.projection === undefined && !sessionListPreviewProjection
+            ? new Map(messages.filter(row => row.localId !== null && row.toolOutputExpiredAfterDays === null)
+                .map(row => [row.id, row.content.t] as const))
             : undefined;
-        const exactOutput = exactRow ? (await tx.sessionMessage.findMany({
-            where: { sessionId, id: exactRow.id, toolOutputExpiredAfterDays: null, toolOutputBytes: { not: null } },
-            select: { id: true, toolOutputBytes: true },
-        })).find(row => row.id === exactRow.id) : undefined;
+        const toolOutputParts = outputRows && new Map<string, ReturnType<typeof decodeSessionMessageToolOutput> | undefined>();
+        if (outputRows?.size && toolOutputParts) {
+            // The unprojected page's row limit fits the portable DB binding budget.
+            const found = await tx.sessionMessage.findMany({
+                where: { sessionId, id: { in: [...outputRows.keys()] }, toolOutputExpiredAfterDays: null, toolOutputBytes: { not: null } },
+                select: { id: true, toolOutputBytes: true },
+            });
+            for (const { id, toolOutputBytes } of found) {
+                const mode = outputRows.get(id);
+                if (mode === undefined || toolOutputBytes === null) continue;
+                try {
+                    toolOutputParts.set(id, decodeSessionMessageToolOutput(toolOutputBytes, mode));
+                } catch (error) {
+                    if (mode !== "plain" || !(error instanceof SyntaxError || error instanceof TypeError)) throw error;
+                    // Keep the availability fact so the reader can mark the unreadable part.
+                    toolOutputParts.set(id, undefined);
+                }
+            }
+        }
         return {
             messages,
             hasMore,
             reactionFactsByTarget: externalShareableProjection || sessionListPreviewProjection
                 ? undefined : await readMessageReactionsForTargetsInTx(tx, 'session_message', messages.map(message => message.id)),
-            exactToolOutput: exactOutput?.toolOutputBytes && exactRow ? {
-                id: exactRow.id,
-                part: decodeSessionMessageToolOutput(exactOutput.toolOutputBytes, exactRow.content.t),
-            } : undefined,
+            toolOutputParts,
             activity: activitySnapshot?.activity,
             availableToolOutputIds: externalShareableProjection || sessionListPreviewProjection
                 ? undefined
-                : inlineAvailableToolOutputIds ?? await findAvailableSessionToolOutputs(tx, messages),
+                : toolOutputParts ?? inlineAvailableToolOutputIds ?? await findAvailableSessionToolOutputs(tx, messages),
             pendingOwnsTranscriptLocalIds: activitySnapshot?.pendingOwnsTranscriptLocalIds,
             publicationBlocked: externalShareableProjection
                 && isSessionTranscriptPublicationBlocked(publication),
@@ -798,7 +823,7 @@ export async function readSessionMessagePage(input: Readonly<{
         };
     };
     const { messages: resultMessages, hasMore, publicationBlocked, externalShareableSnapshot, accessDecision,
-        turnProjectionNextBeforeSeq, pageAccountActors, activity, pendingOwnsTranscriptLocalIds, availableToolOutputIds, exactToolOutput, reactionFactsByTarget,
+        turnProjectionNextBeforeSeq, pageAccountActors, activity, pendingOwnsTranscriptLocalIds, availableToolOutputIds, toolOutputParts, reactionFactsByTarget,
     } = await captureReadSnapshot(readPageInTx);
     if (accessDecision.status === "authentication_required") {
         return { status: 403, body: { error: "team_authentication_required" } };
@@ -812,6 +837,11 @@ export async function readSessionMessagePage(input: Readonly<{
     if (messageSeq !== undefined && resultMessages.length === 0) {
         return { status: 404, body: { error: SESSION_MESSAGE_NOT_FOUND_ERROR } };
     }
-    return projectSessionMessagePage({ sessionId, resultMessages, hasMore, publicationBlocked, externalShareableSnapshot,
-        turnProjectionNextBeforeSeq, pageAccountActors, activity, pendingOwnsTranscriptLocalIds, availableToolOutputIds, exactToolOutput, reactionFactsByTarget, sessionListPreviewProjection, externalShareableProjection, turnProjection, afterSeq, selectedMessageSeq: messageSeq });
+    const page = projectSessionMessagePage({ sessionId, isOwner: accessDecision.access.level === 'owner', resultMessages, hasMore, publicationBlocked, externalShareableSnapshot,
+        turnProjectionNextBeforeSeq, pageAccountActors, activity, pendingOwnsTranscriptLocalIds, availableToolOutputIds, toolOutputParts, reactionFactsByTarget, sessionListPreviewProjection, externalShareableProjection, turnProjection, afterSeq, selectedMessageSeq: messageSeq });
+    if (!externalShareableProjection || page.status !== 200 || isExternalShareableTranscriptWirePayloadWithinLimitV1(page.body)) return page;
+    // Its reader refuses a page this large, so read a shorter one, with that page's own witnesses and cursor.
+    return resultMessages.length > 1
+        ? await readSessionMessagePage({ ...input, query: { ...query, limit: Math.ceil(resultMessages.length / 2) } })
+        : { status: 503, body: { error: "session_transcript_stored_content_unavailable" } };
 }

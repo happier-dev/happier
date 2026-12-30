@@ -1462,7 +1462,7 @@ describe('runtime provider services', () => {
     expect(transport).toHaveBeenCalledTimes(switchAccount ? 2 : 1);
   });
 
-  it('detaches an aborted saved-probe caller while a second caller retains the shared transport', async () => {
+  it.each(['cancellation', 'write failure'] as const)('settles shared saved-probe callers after %s', async (outcome) => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-provider-runtime-saved-probe-cancellation-'));
     temporaryPaths.push(happyHomeDir);
     const settings = grantedSettings();
@@ -1489,16 +1489,37 @@ describe('runtime provider services', () => {
     const first = services.probe(identity, 'manual_refresh', { signal: firstController.signal });
     await vi.waitFor(() => expect(transport).toHaveBeenCalledOnce());
     const second = services.probe(identity);
+    const results = Promise.allSettled([first, second]);
     await vi.waitFor(() => expect(scheduled).toHaveBeenCalledTimes(2));
 
-    firstController.abort();
+    const writeError = new Error('catalog write unavailable');
+    if (outcome === 'write failure') {
+      vi.spyOn(services.runtimeStore, 'update').mockRejectedValueOnce(writeError);
+    } else {
+      firstController.abort();
+    }
     releaseTransport();
 
-    await expect(first).resolves.toMatchObject({
-      status: 'error', error: { code: 'provider_endpoint_unavailable' },
-    });
-    await expect(second).resolves.toMatchObject({ status: 'success' });
+    if (outcome === 'write failure') {
+      await expect(results).resolves.toEqual([
+        { status: 'rejected', reason: writeError },
+        { status: 'rejected', reason: writeError },
+      ]);
+    } else {
+      await expect(results).resolves.toEqual([
+        {
+          status: 'fulfilled',
+          value: expect.objectContaining({
+            status: 'error', error: expect.objectContaining({ code: 'provider_endpoint_unavailable' }),
+          }),
+        },
+        { status: 'fulfilled', value: expect.objectContaining({ status: 'success' }) },
+      ]);
+    }
     expect(transport).toHaveBeenCalledOnce();
+
+    await expect(services.probe(identity)).resolves.toMatchObject({ status: 'success' });
+    expect(transport).toHaveBeenCalledTimes(2);
   });
 
   it('gives each explicit Load its own fresh observation while cancellation retires its waiter', async () => {

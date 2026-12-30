@@ -797,6 +797,15 @@ describe('buildTargetActionInvocationRegistry', () => {
             expect(requests).toHaveLength(1);
             expect(acquisitions).toBe(1);
             expect(JSON.stringify(result).includes('options-fixture-secret')).toBe(false);
+            if (provider === 'vercel') {
+                const missingAccount = await executor.execute('action.options.resolve', {
+                    actionId: `${pluginId}/actions/targets-inspect-v1`,
+                    fieldPath, draftInput: { ...draftInput, providerIdentity: {} },
+                }, { surface: 'agent', runtimeAccountId: 'custody-account', signal: lifetime.signal });
+                expect(missingAccount).toMatchObject({ ok: false, errorCode: 'missing_option_dependency',
+                    details: { requiredDraftPath: 'providerAccountId' } });
+                expect(requests).toHaveLength(1);
+            }
         } finally {
             lifetime.abort(); resourceOwner?.retirePlugin(entry.manifest.id); target?.dispose(); await kit.dispose();
             if (previousSnapshot) setActiveAccountSettingsSnapshot(previousSnapshot); else resetActiveAccountSettingsSnapshotForTests();
@@ -954,6 +963,9 @@ describe('buildTargetActionInvocationRegistry', () => {
                                     ? { id: 'dpl-selected', projectId: 'prj-selected', readyState: request.method === 'POST' ? 'BUILDING' : 'READY' }
                                     : url.pathname.startsWith('/v9/projects/')
                                     ? { id: projectId, accountId: providerAccountId, name: 'Selected project',
+                                        ...(url.searchParams.get('rollbackInfo') === 'true' ? { targets: { production: {
+                                            id: 'dpl-selected', aliasAssigned: true,
+                                        } } } : {}),
                                         link: { type: 'github', org: repositoryOwner, repo: repositoryName, repoId: '42' } }
                                     : { repos: [{ id: 42, provider: 'github', namespace: repositoryOwner, slug: repositoryName }] };
                             } else if (url.pathname === '/client/v4/zones/zone-selected') {
@@ -1084,7 +1096,7 @@ describe('buildTargetActionInvocationRegistry', () => {
                 : provider === 'preview' ? [
                     { method: 'GET', path: '/client/v4/accounts' },
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/scripts` },
-                    { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/workers/app` },
+                    { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/scripts` },
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/workers/app/previews` },
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/workers/${'b'.repeat(32)}` },
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/workers/app/previews/${encodeURIComponent(previewName)}` },
@@ -1092,7 +1104,7 @@ describe('buildTargetActionInvocationRegistry', () => {
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/builds/workers/${'b'.repeat(32)}` }]
                 : provider === 'workers' ? [{ method: 'GET', path: '/client/v4/accounts' },
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/scripts` },
-                    { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/workers/app` },
+                    { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/scripts` },
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/workers/app/previews` },
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/builds/workers/${'b'.repeat(32)}/triggers` },
                     { method: 'GET', path: `/client/v4/accounts/${'a'.repeat(32)}/workers/workers/${'b'.repeat(32)}` },
@@ -1344,9 +1356,12 @@ describe('buildTargetActionInvocationRegistry', () => {
                     value: { state: provider === 'vercel' ? 'succeeded' : 'running', providerDeploymentId } });
                 expect(await invokeRole('deploy', { ...deployInput, providerDeploymentId }))
                     .toMatchObject({ status: 'executed', value: { state: provider === 'vercel' ? 'succeeded' : 'running', providerDeploymentId } });
-                expect(requests).toEqual(provider === 'vercel' ? [{ method: 'POST', path: '/v13/deployments' },
+                expect(requests).toEqual(provider === 'vercel' ? [{ method: 'GET', path: `/v9/projects/${projectId}` },
+                    { method: 'POST', path: '/v13/deployments' },
                     { method: 'GET', path: '/v13/deployments/dpl-selected' },
-                    { method: 'GET', path: '/v13/deployments/dpl-selected' }]
+                    { method: 'GET', path: `/v9/projects/${projectId}` },
+                    { method: 'GET', path: '/v13/deployments/dpl-selected' },
+                    { method: 'GET', path: `/v9/projects/${projectId}` }]
                     : [{ method: 'POST', path: provider === 'preview'
                         ? `/client/v4/accounts/${'a'.repeat(32)}/builds/workers/${'b'.repeat(32)}/previews/${previewId}/builds`
                         : `/client/v4/accounts/${'a'.repeat(32)}/builds/triggers/trigger-selected/builds` },
@@ -1491,7 +1506,10 @@ describe('buildTargetActionInvocationRegistry', () => {
                                 requests.push(request.url);
                                 expect(request.headers?.authorization === 'Bearer fixture-provider-credential').toBe(true);
                                 const branch = {
-                                    id: 'branch-native', project_ref: 'preview-ref', parent_project_ref: 'parent-ref', name: branchName, persistent: false,
+                                    id: 'branch-native', name: branchName, persistent: false,
+                                    ...(request.method === 'POST'
+                                        ? { project_ref: 'created-preview-ref', parent_project_ref: 'preview-ref' }
+                                        : { project_ref: 'preview-ref', parent_project_ref: 'parent-ref' }),
                                 };
                                 return { status: 200, finalUrl: request.url, headers: {}, body: new TextEncoder().encode(JSON.stringify(
                                     provider === 'Neon' ? { branches: [{ id: 'branch-native', project_id: 'parent-ref', name: branchName,
@@ -1514,11 +1532,12 @@ describe('buildTargetActionInvocationRegistry', () => {
                         sourceCustody: { kind: 'managed' as const, immutableGenerationId: 'immutable-alpha', installSource: 'archive' as const } } } : {}) });
                 if (variant === 'owner' || variant === 'mutation') {
                     expect(result, JSON.stringify(result)).toMatchObject({ status: 'executed', value: variant === 'mutation'
-                        ? { status: 'provisioned', branchId: 'branch-native', providerEnvironment: { kind: 'native', selection: { branchId: 'preview-ref' } } }
+                        ? { status: 'provisioned', branchId: 'branch-native', providerEnvironment: { kind: 'native', selection: { branchId: 'created-preview-ref' } } }
                         : { branches: [{ branchId: 'branch-native', ...(provider === 'Neon'
                             ? { providerProjectId: 'parent-ref' } : { projectRef: 'preview-ref' }) }] } });
                     expect(requests).toEqual([provider === 'Neon' ? 'https://console.neon.tech/api/v2/projects/parent-ref/branches'
-                        : 'https://api.supabase.com/v1/projects/parent-ref/branches']);
+                        : variant === 'mutation' ? 'https://api.supabase.com/v1/projects/preview-ref/branches'
+                            : 'https://api.supabase.com/v1/projects/parent-ref/branches']);
                     expect(acquisitions).toBe(1);
                     if (variant === 'mutation') return;
                 } else {
@@ -1952,15 +1971,17 @@ describe('buildTargetActionInvocationRegistry', () => {
         }
     });
 
-    it.each(['current', 'principal', 'target-machine', 'selector', 'group', 'group-mismatch', 'group-change'] as const)('admits only the stored deployment role custody before purpose materialization (%s)', async variant => {
+    it.each(['current', 'principal', 'target-machine', 'selector', 'group', 'group-mismatch', 'group-change', 'stale-revision'] as const)('admits only the stored deployment role custody before purpose materialization (%s)', async variant => {
         const group = variant.startsWith('group');
-        const stored = createDeploymentTargetRoleAdmissionFixture('inspect', group ? { target: {
+        const staleRevision = variant === 'stale-revision';
+        const stored = createDeploymentTargetRoleAdmissionFixture(staleRevision ? 'link' : 'inspect', group ? { target: {
             kind: 'group', service: { pluginId: 'acme.alpha', localId: 'account' }, groupId: 'fallbacks',
         } } : {});
         const resolvedAccount = structuredClone(stored.input.credentialRef);
         let groupGeneration = 1;
         const selectedLink = stored.state.environment.targetLinks[0]!.targetLink;
         selectedLink.machineId = 'controller'; selectedLink.installationId = 'installation-controller';
+        if (staleRevision) stored.state.environment.environment.revision = stored.input.expectedRevision + 1;
         if (variant === 'principal') stored.input.credentialPrincipal.accountId = 'other';
         if (variant === 'target-machine') selectedLink.machineId = 'other';
         if (variant === 'selector') stored.input.providerEnvironment = { kind: 'native', selection: { kind: 'preview', gitBranch: 'other' } };
@@ -1992,25 +2013,31 @@ describe('buildTargetActionInvocationRegistry', () => {
             selectTarget: async () => { throw new Error('No interactive selection'); }, resolveTarget, materializeAccount,
             projectTargetAccounts: async () => [], assertTargetAccountMaterializable: async () => undefined,
         });
+        const actionRef = { family: 'actions' as const, localId: staleRevision ? 'link' : 'run' };
         const target = buildRegistry({ contributes: registry({ pluginManifest }),
-            targetRegistrations: [{ pluginId: 'acme.alpha', occurrenceId: '7', registration: { family: 'actions', localId: 'run',
+            targetRegistrations: [{ pluginId: 'acme.alpha', occurrenceId: '7', registration: { ...actionRef,
                 value: async (_input: JsonValue, context: PluginInvocationContext) => {
                     if (variant === 'group-change') groupGeneration++;
                     await context.services.connectedAccounts.materialize('action-account', { kind: 'httpHeaders',
                         origin: 'https://api.github.com', headerNames: ['authorization'] }, { expectedAccount: stored.input.credentialRef });
                     return { v: 1, state: 'queued', observedAtMs: 1000 };
-                } } }], targetActivationFacts: [fact()],
+                } } }], targetActivationFacts: [fact({ required: [actionRef], bound: [actionRef] })],
             readDeploymentTargetRoleAdmissionHost: async () => stored.host,
             actionFormConnectedAccounts: owner,
             createServices: createPluginInvocationServicesFactory({ loggerSink: { write() {} }, connectedAccounts: createStablePluginConnectedAccountsHost(owner) }),
             resolveHostBinding: createTargetActionHostBindingResolver({ createServiceBinding: (generation, id) =>
                 createPluginInvocationServiceBinding(generation, id) }),
         });
-        const result = await target.invoke({ pluginId: 'acme.alpha', localId: 'run', input: stored.input, surface: 'plugin' });
+        const result = await target.invoke({ pluginId: 'acme.alpha', localId: actionRef.localId, input: stored.input, surface: 'plugin' });
         const succeeds = variant === 'current' || variant === 'group';
         const securityRefusal = variant === 'principal' || variant === 'selector';
         expect(result.status).toBe(succeeds ? 'executed' : variant === 'group-change' || securityRefusal ? 'failed' : 'unavailable');
         if (securityRefusal) expect(result).toMatchObject({ code: 'deployment_access_denied' });
+        if (staleRevision) {
+            const { readDeploymentFailureRecoveryV1 } = await import('@happier-dev/protocol/deployments/deploymentFailureRecoveryV1');
+            expect(result).toMatchObject({ code: 'deployment_conflict',
+                message: readDeploymentFailureRecoveryV1('deployment_conflict').remedy });
+        }
         if (succeeds) expect(materializeAccount).toHaveBeenCalledOnce();
         else {
             if (!group) expect(resolveTarget).not.toHaveBeenCalled();
@@ -3138,9 +3165,13 @@ describe('buildTargetActionInvocationRegistry', () => {
         const contributes = registry({ pluginManifest });
         let invoked = 0;
         let options = [{ value: 'one', label: 'One' }];
+        let resourceFailure: PluginError | undefined;
         const target = buildRegistry({ contributes,
-            readRuntimeRegistry: () => ({ contributes, readUiResource: async () => ({ kind: 'config', digest: 'resource-fixture', contentType: 'application/json',
-                bytes: new TextEncoder().encode(JSON.stringify(options)) }) }),
+            readRuntimeRegistry: () => ({ contributes, readUiResource: async () => {
+                if (resourceFailure) throw resourceFailure;
+                return { kind: 'config', digest: 'resource-fixture', contentType: 'application/json',
+                    bytes: new TextEncoder().encode(JSON.stringify(options)) };
+            } }),
             targetRegistrations: [{ pluginId: 'acme.alpha', occurrenceId: '7',
                 registration: { family: 'actions', localId: 'run', value: async () => { invoked++; return { accepted: true }; } } }],
             targetActivationFacts: [fact()],
@@ -3154,7 +3185,18 @@ describe('buildTargetActionInvocationRegistry', () => {
             .toMatchObject({ status: 'executed', value: { accepted: true } });
         options = [];
         expect(await target.invoke({ pluginId: 'acme.alpha', localId: 'run', input: { repository: 'one' }, surface: 'cli' }))
-            .toMatchObject({ status: 'invalid', code: 'input_type_option_invalid' });
+            .toMatchObject({ status: 'invalid', code: 'input_type_option_invalid', message: expect.stringMatching(/Repository.*choice.*available anymore/i) });
+        expect(invoked).toBe(1);
+        const failureCause = { phase: 'repositories.list', errorClass: 'HttpStatusError', errorCode: null, httpStatus: 403 };
+        resourceFailure = new PluginError({
+            code: 'deployment_access_denied', message: 'Reconnect the selected account',
+            details: { repository: 'one' }, failureCause,
+        });
+        expect(await target.invoke({ pluginId: 'acme.alpha', localId: 'run', input: { repository: 'one' }, surface: 'cli' }))
+            .toMatchObject({
+                status: 'unavailable', code: 'deployment_access_denied', message: 'Reconnect the selected account',
+                data: { details: { repository: 'one' }, failureCause }, actionHandlerInvocation: 'notStarted',
+            });
         expect(invoked).toBe(1);
     });
 

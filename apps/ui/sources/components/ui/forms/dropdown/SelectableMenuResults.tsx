@@ -59,6 +59,7 @@ const INTERACTIVE_DESCENDANT_SELECTOR = [
     '[role="button"]',
     '[role="link"]',
     '[role="checkbox"]',
+    '[role="radio"]',
 ].join(',');
 
 const useBrowserLayoutEffect = typeof window === 'undefined' ? React.useEffect : React.useLayoutEffect;
@@ -88,7 +89,9 @@ function installWebTrailingClickBlocker(): void {
         if (safetyTimer !== null) clearTimeout(safetyTimer);
         safetyTimer = null;
     };
-    const blockClick = (event: Event) => {
+    const blockClick = (event: MouseEvent) => {
+        // Only a pointer click belongs to the trailing gesture. An action can click a file input here.
+        if (event.detail === 0) return;
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation?.();
@@ -1005,6 +1008,7 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                                 presentation="menu"
                                 selected={isSelected}
                                 disabled={item.disabled}
+                                disabledReason={item.disabledReason}
                                 left={item.left ?? left}
                                 leftGap={item.leftGap}
                                 right={trailingOf(item)}

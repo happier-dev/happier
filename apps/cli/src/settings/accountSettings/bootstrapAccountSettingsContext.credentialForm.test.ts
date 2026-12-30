@@ -5,7 +5,7 @@ import { admitAccountWritePolicy,
   deriveAccountMachineKeyFromRecoverySecret,
   sealAccountScopedBlobCiphertext,
 } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { encryptSecretStringForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
+import { resealAccountSettingsSecretsForWrite, type SecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { getActiveAccountSettingsSnapshot } from './activeAccountSettingsSnapshot';
 import { refreshAccountSettingsForMinimumVersion } from './refreshAccountSettingsForMinimumVersion';
 import { readAccountSettingsSecretValue } from '@/settings/secrets/settingsSecretsKey';
@@ -195,14 +195,16 @@ it('opens a secret still kept in Settings with current Settings custody after ro
     token: `test.${Buffer.from(JSON.stringify({ sub: 'rotated-settings-secret', tokenEpoch: 2 })).toString('base64url')}.test`,
     encryption: { type: 'rotatedContent', contentRoot, recoveryLocator },
   };
-  const encryptedValue = encryptSecretStringForAccount('synthetic-current-secret', {
+  const encryptedValue = resealAccountSettingsSecretsForWrite<SecretStringV1>({
+    _isSecretValue: true, value: 'synthetic-current-secret',
+  }, undefined, {
     material, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), randomBytes: nacl.randomBytes,
-  });
-  expect(encryptedValue.t).toBe('enc-v2');
+  })!;
+  expect(encryptedValue.encryptedValue?.t).toBe('enc-v2');
   const settingsContent = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
     kind: 'account_settings', material, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), randomBytes: nacl.randomBytes,
     payload: { secrets: [{ id: 'personal_current', name: 'Current', kind: 'token', createdAt: 1, updatedAt: 1,
-      encryptedValue: { _isSecretValue: true, encryptedValue } }] },
+      encryptedValue }] },
   }) } as const;
   try {
     await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force',

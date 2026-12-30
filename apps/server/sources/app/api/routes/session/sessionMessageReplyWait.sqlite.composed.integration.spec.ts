@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
+import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { Agent, get } from 'node:http';
 import { io as connect } from 'socket.io-client';
 import { startApi } from '@/app/api/api';
@@ -11,11 +12,12 @@ import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { createSessionMessageFromPending } from '@/app/session/pending/pendingMessageTranscriptCommit';
 import { enqueuePendingMessage, discardPendingMessage } from '@/app/session/pending/pendingMessageService';
 import { bindSessionInputReplyAcceptedTurnInTx, readSessionMessageReplyInTx } from '@/app/session/messages/sessionMessageReply';
 import { expireSessionPublisherCandidates } from '@/app/presence/sessionPublisherPresence';
 import { transitionSessionArchiveStateInTx } from '@/app/session/archive/transitionSessionArchiveStateInTx';
-import { clearSessionSourceRuntimeProjectionsInTx, updateSessionAgentState } from '@/app/session/sessionWriteService';
+import { applySessionTurnMutation, clearSessionSourceRuntimeProjectionsInTx, updateSessionAgentState } from '@/app/session/sessionWriteService';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { registerSessionMessageRoutes } from './registerSessionMessageRoutes';
 import { sessionPendingRoutes } from './pendingRoutes';
@@ -51,14 +53,15 @@ describe('held settled reply wait', () => {
         ]);
         expect(first, 'the reply route answered before its original input settled').toBe('holding');
     };
-    const waitingInput = async (localId: string, encryptionMode: 'plain' | 'e2ee' = 'plain') => {
+    const waitingInput = async (localId: string, encryptionMode: 'plain' | 'e2ee' = 'plain', waitForReply = true) => {
         const account = await db.account.create({ data: { encryptionMode } });
         const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode, metadata: '{}' } });
+        const content = encryptionMode === 'e2ee' ? { t: 'encrypted', c: 'fixture-content' } as const
+            : { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Wait for me' } } } as const;
         expect(await enqueuePendingMessage({ actorUserId: account.id, sessionId: session.id, localId, authentication,
-            content: encryptionMode === 'e2ee' ? { t: 'encrypted', c: 'fixture-content' }
-                : { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Wait for me' } } },
-            requestedAction: { v: 1, kind: 'enqueue' }, reply: { mode: 'wait' } })).toMatchObject({ ok: true });
-        return { account, session, url: `/v2/sessions/${session.id}/messages/by-local-id/${localId}/reply` };
+            content, requestedAction: { v: 1, kind: 'enqueue' }, ...(waitForReply ? { reply: { mode: 'wait' } } : {}) }))
+            .toMatchObject({ ok: true });
+        return { account, session, content, url: `/v2/sessions/${session.id}/messages/by-local-id/${localId}/reply` };
     };
 
     it('keeps the ordinary read unchanged without the opt-in', async () => {
@@ -69,6 +72,59 @@ describe('held settled reply wait', () => {
             expect(response.json()).toEqual(await inTx(tx => readSessionMessageReplyInTx(tx, {
                 accountId: account.id, sessionId: session.id, localId: 'unchanged-read', authentication })));
             expect(response.json()).not.toHaveProperty('settled');
+        });
+    });
+
+    it.each(['complete', 'fail', 'cancel'] as const)('holds an admitted original with no reply custody through a late turn (%s)', async action => {
+        const open = openWaits();
+        const localId = 'bootstrap-without-reply';
+        const { account, session, content, url } = await waitingInput(localId, 'plain', false);
+        await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+            const read = (suffix = '') => app.inject({ method: 'GET', url: `${url}${suffix}`,
+                headers: { 'x-test-user-id': account.id } });
+            const none = { v: 1, status: 'none' };
+            expect((await read()).json()).toEqual(none);
+
+            const held = read('?wait=settled');
+            await expectHeld(held, open);
+            const input = await inTx(async tx => {
+                const pending = await tx.sessionPendingMessage.findUniqueOrThrow({
+                    where: { sessionId_localId: { sessionId: session.id, localId } },
+                });
+                const written = await createSessionMessageFromPending(tx, {
+                    sessionId: session.id, sessionEncryptionMode: 'plain', storagePolicy: 'optional',
+                    localId, content, messageRole: 'user', pendingRequestedAction: pending.requestedAction,
+                    inputAdmissionReceipt: SessionInputAdmissionReceiptV1Schema.parse(pending.inputAdmissionReceipt),
+                });
+                if (!written.ok || !written.message) throw new Error('Pending original was not materialized');
+                await tx.sessionPendingMessage.delete({ where: { id: pending.id } });
+                return written.message;
+            });
+            const turnId = 'late-primary-turn';
+            const turn = { v: 1, sessionId: session.id, turnId };
+            const observedAt = Date.now();
+            const mutate = (mutation: Record<string, unknown>) => applySessionTurnMutation({
+                actorUserId: account.id, authentication, mutation: { ...turn, mutationId: randomUUID(), ...mutation },
+            });
+            expect(await mutate({ action: 'begin', observedAt, startingInputId: localId,
+                transcriptAnchors: { userMessageSeqs: [input.seq] } })).toMatchObject({ ok: true, didApply: true });
+            await expectHeld(held, open);
+            const final = action === 'complete' ? await db.sessionMessage.create({ data: {
+                sessionId: session.id, seq: input.seq + 1, messageRole: 'agent',
+                content: { t: 'plain', v: { text: 'The exact late answer' } },
+            } }) : null;
+            expect(await mutate({ action, observedAt: observedAt + 1,
+                ...(action === 'cancel' ? { reason: 'explicit_stop' } : {}),
+                ...(action === 'fail' ? { issue: { v: 1, scope: 'primary_session', status: 'failed',
+                    source: 'stream_error', code: 'fixture_turn_failure', occurredAt: observedAt + 1 } } : {}),
+                ...(final ? { transcriptAnchors: { startSeqInclusive: input.seq, endSeqInclusive: final.seq,
+                    finalAssistantMessageSeq: final.seq } } : {}),
+            })).toMatchObject({ ok: true, didApply: true });
+            const settled = { v: 1, settled: 'reply', reply: none };
+            expect((await held).json()).toEqual(settled);
+            expect((await read('?wait=settled')).json()).toEqual(settled);
+            expect((await read()).json()).toEqual(none);
+            expect(open()).toBe(0);
         });
     });
 
@@ -166,12 +222,13 @@ describe('held settled reply wait', () => {
     });
 
     it('settles a live reply wait when Home shuts down with Socket.IO connected', async () => {
-        const open = openWaits();
         const { account, url } = await waitingInput('held-during-home-stop');
         const token = await auth.createToken(account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
         vi.stubEnv('PORT', '0');
+        vi.stubEnv('HAPPIER_SERVER_HOST', '127.0.0.1');
         const app = await startApi();
-        const client = connect(app.listeningOrigin, {
+        const origin = app.listeningOrigin;
+        const client = connect(origin, {
             path: '/v1/updates', transports: ['websocket'], auth: { token }, autoConnect: false, reconnection: false,
         });
         const agent = new Agent({ keepAlive: true });
@@ -182,26 +239,29 @@ describe('held settled reply wait', () => {
                 client.once('connect_error', reject);
                 client.connect();
             });
-            const held = new Promise((resolve) => {
-                get(`${app.listeningOrigin}${url}?wait=settled`, {
+            // Home startup subscribes its cloud publisher to the same reply-change stream.
+            const open = openWaits();
+            const held = new Promise<{ status: number | undefined; body: unknown } | { error: string }>(resolve => {
+                const completeWithError = (error: NodeJS.ErrnoException) => resolve({ error: error.code ?? error.message });
+                get(`${origin}${url}?wait=settled`, {
                     agent, headers: { authorization: `Bearer ${token}` },
                 }, async (response) => {
-                    const chunks = [];
-                    for await (const chunk of response) chunks.push(chunk);
-                    resolve({ status: response.statusCode, body: JSON.parse(Buffer.concat(chunks).toString()) });
-                }).on('error', () => resolve(null));
+                    try {
+                        const chunks = [];
+                        for await (const chunk of response) chunks.push(chunk);
+                        resolve({ status: response.statusCode, body: JSON.parse(Buffer.concat(chunks).toString()) });
+                    } catch (error) {
+                        if (error instanceof Error) completeWithError(error);
+                        else resolve({ error: String(error) });
+                    }
+                }).on('error', completeWithError);
             });
             await expectHeld(held, open);
 
-            let result: unknown;
-            let stopped = false;
-            void held.then(value => { result = value; });
-            shuttingDown = initiateShutdown('test').then(() => { stopped = true; });
-            await vi.waitFor(() => {
-                expect(result).toMatchObject({ status: 200, body: { settled: 'server_shutdown' } });
-                expect(client.connected).toBe(false);
-                expect(stopped).toBe(true);
-            });
+            const disconnected = new Promise<void>(resolve => { client.once('disconnect', () => resolve()); });
+            shuttingDown = initiateShutdown('test');
+            expect(await held).toMatchObject({ status: 200, body: { settled: 'server_shutdown' } });
+            await Promise.all([disconnected, shuttingDown]);
         } finally {
             client.close();
             agent.destroy();

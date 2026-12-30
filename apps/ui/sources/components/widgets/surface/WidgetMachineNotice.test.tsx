@@ -234,6 +234,21 @@ describe('WidgetMachineNoticeBoundary', () => {
         expect(routerMock.pushed.at(-1)).toBe('/settings/machines/add');
     });
 
+    it.each(['missing', 'refused'] as const)('adds a machine on the widget Home when the Machine is %s', async reason => {
+        const screen = await renderScreen(
+            <WidgetMachineNoticeBoundary testID="addressed-widget" serverId="other-home"
+                missingMachineReason={reason === 'missing' ? 'This widget needs a Machine.' : undefined}
+                machineMissing={reason === 'missing'}>
+                <Lending notice={() => ({ sentence: 'The Machine refused the request.', addMachine: true })} />
+            </WidgetMachineNoticeBoundary>,
+        );
+        try {
+            await flushHookEffects({ cycles: 2 });
+            await screen.pressByTestIdAsync('addressed-widget-machine-required-action');
+            expect(routerMock.pushed.at(-1)).toBe('/settings/machines/add?serverId=other-home');
+        } finally { await screen.unmount(); }
+    });
+
     it('says a refused plugin once when the whole body could not open: the host card takes the sentence and its Manage plugin (ACCEPT-B fix 8)', async () => {
         const { PluginReactNativeUnavailable } = await import('@/components/plugins/reactNative/PluginReactNativeUnavailable');
         const sentence = 'PRs & Issues is installed but isn’t ready to run on any of your machines.';

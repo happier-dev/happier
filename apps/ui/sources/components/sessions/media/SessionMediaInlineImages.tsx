@@ -23,38 +23,33 @@ import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScop
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import type {
     SessionMediaInlineImageAvailableSummary,
-    SessionMediaInlineMediaSummary,
-    SessionMediaInlineImageSummary,
     SessionMediaInlineImageUnavailableSummary,
     SessionMediaInlineVideoAvailableSummary,
 } from '@/sync/domains/session/media/sessionMediaMessageMeta';
 
+/** Stored file summaries know their size. An authenticated resource can supply it with the bytes. */
+export type SessionMediaInlinePicturePreview = Omit<SessionMediaInlineImageAvailableSummary, 'sizeBytes'> & Readonly<{
+    sizeBytes?: number;
+}>;
+
+type InlineImagePreview = SessionMediaInlinePicturePreview | SessionMediaInlineImageUnavailableSummary;
+
 /** One preview identity per tile, shared with its Media stage item so the stage reuses the loaded bytes. */
-function inlineImagePreviewInput(
-    media: SessionMediaInlineImageAvailableSummary,
+function inlinePreviewInput(
+    media: SessionMediaInlinePicturePreview | SessionMediaInlineVideoAvailableSummary,
     sessionId: string,
+    serverId: string | null | undefined,
     workspaceScope: WorkspaceScopeBase | null | undefined,
 ): UseFilePreviewSourceInput {
+    const inlineUri = !isInlineVideo(media) ? media.inlinePreviewUri : undefined;
     return {
-        source: media.inlinePreviewUri
-            ? { kind: 'uri', uri: media.inlinePreviewUri }
+        source: inlineUri
+            ? { kind: 'uri', uri: inlineUri }
             : media.attachmentHandle
                 ? { kind: 'attachment', handle: media.attachmentHandle, fileName: media.path }
                 : workspaceScope
                     ? { kind: 'workspace', scope: workspaceScope, filePath: media.path }
-                    : { kind: 'session', sessionId, filePath: media.path },
-        enabled: true,
-        cacheKey: media.sha256 ?? null,
-        mimeType: media.mimeType,
-        sizeBytes: media.sizeBytes,
-    };
-}
-
-function inlineVideoPreviewInput(media: SessionMediaInlineVideoAvailableSummary, sessionId: string): UseFilePreviewSourceInput {
-    return {
-        source: media.attachmentHandle
-            ? { kind: 'attachment', handle: media.attachmentHandle, fileName: media.path }
-            : { kind: 'session', sessionId, filePath: media.path },
+                    : { kind: 'session', sessionId, ...(serverId ? { serverId } : {}), filePath: media.path },
         enabled: true,
         cacheKey: media.sha256 ?? null,
         mimeType: media.mimeType,
@@ -64,12 +59,13 @@ function inlineVideoPreviewInput(media: SessionMediaInlineVideoAvailableSummary,
 
 /** Where an inline picture's bytes come from: the Session's files by default, or an owner's own resource read. */
 export type SessionMediaInlinePreviewSource = (
-    media: SessionMediaInlineImageAvailableSummary | SessionMediaInlineVideoAvailableSummary,
+    media: SessionMediaInlinePicturePreview | SessionMediaInlineVideoAvailableSummary,
 ) => UseFilePreviewSourceInput;
 
 type SessionMediaInlineRenderableSummary =
-    | SessionMediaInlineImageSummary
-    | SessionMediaInlineMediaSummary;
+    | InlineImagePreview
+    | (InlineImagePreview & Readonly<{ mediaKind: 'image' }>)
+    | SessionMediaInlineVideoAvailableSummary;
 
 const stylesheet = StyleSheet.create((theme) => ({
     container: {
@@ -127,11 +123,11 @@ function isInlineVideo(
 }
 
 /** A browser recording reads as what it is; its generated file name is never its title (RU2 J2). */
-function displayName(media: SessionMediaInlineImageAvailableSummary | SessionMediaInlineVideoAvailableSummary): string {
+function displayName(media: SessionMediaInlinePicturePreview | SessionMediaInlineVideoAvailableSummary): string {
     return isInlineVideo(media) && media.browserRecording ? t('screenCapture.recording.title') : media.name;
 }
 
-function recordingStatus(media: SessionMediaInlineImageAvailableSummary | SessionMediaInlineVideoAvailableSummary): string | undefined {
+function recordingStatus(media: SessionMediaInlinePicturePreview | SessionMediaInlineVideoAvailableSummary): string | undefined {
     switch (media.browserRecording?.outcomeReason) {
         case 'policy_revoked': return t('browserRecording.status.stoppedForPrivacy');
         case 'session_closed': return t('browserRecording.status.endedWithSource');
@@ -140,13 +136,13 @@ function recordingStatus(media: SessionMediaInlineImageAvailableSummary | Sessio
 }
 
 function RecordingStatusLabel({ media }: Readonly<{
-    media: SessionMediaInlineImageAvailableSummary | SessionMediaInlineVideoAvailableSummary;
+    media: SessionMediaInlinePicturePreview | SessionMediaInlineVideoAvailableSummary;
 }>): React.ReactElement | null {
     const status = recordingStatus(media);
     return status ? <Text variant="meta" style={stylesheet.recordingStatus}>{status}</Text> : null;
 }
 
-function resolveInlineImageAccessibilityLabel(media: SessionMediaInlineImageSummary): string {
+function resolveInlineImageAccessibilityLabel(media: InlineImagePreview): string {
     const status = media.status !== 'unavailable' ? recordingStatus(media) : undefined;
     const label = media.category === 'attachment'
         ? t('files.sessionMedia.attachmentImageA11y', { name: media.name })
@@ -214,7 +210,7 @@ function SessionMediaInlineVideoTile(props: Readonly<{
 
 function SessionMediaInlineImageTile(props: Readonly<{
     previewInput: UseFilePreviewSourceInput;
-    media: SessionMediaInlineImageAvailableSummary;
+    media: SessionMediaInlinePicturePreview;
     imageIndex: number;
     testIdPrefix: string;
     onOpenPath: (path: string) => void;
@@ -293,7 +289,7 @@ function SessionMediaInlineImageTile(props: Readonly<{
 }
 
 function SessionMediaInlineInertTile(props: Readonly<{
-    media: SessionMediaInlineImageAvailableSummary | SessionMediaInlineVideoAvailableSummary;
+    media: SessionMediaInlinePicturePreview | SessionMediaInlineVideoAvailableSummary;
     testIdPrefix: string;
 }>): React.ReactElement {
     const styles = stylesheet;
@@ -353,6 +349,7 @@ function SessionMediaUnavailableInlineImageTile(props: Readonly<{
 
 export const SessionMediaInlineImages = React.memo(function SessionMediaInlineImages(props: (Readonly<{
     sessionId: string;
+    serverId?: string | null;
     /**
      * Where the files live when it is not the Session's working directory (media the daemon stored
      * under its own home for this Session). Omitted, the Session's workspace is the root.
@@ -363,6 +360,7 @@ export const SessionMediaInlineImages = React.memo(function SessionMediaInlineIm
     /** A conversation that owns its files (a Discussion's message attachments) reads them itself. */
     previewSource: SessionMediaInlinePreviewSource;
     sessionId?: undefined;
+    serverId?: undefined;
     workspaceScope?: undefined;
 }>) & Readonly<{
     media: readonly SessionMediaInlineRenderableSummary[];
@@ -379,9 +377,9 @@ export const SessionMediaInlineImages = React.memo(function SessionMediaInlineIm
     const styles = stylesheet;
     const resolvePreviewInput = React.useMemo<SessionMediaInlinePreviewSource>(() => {
         if (props.previewSource !== undefined) return props.previewSource;
-        const { sessionId, workspaceScope } = props;
-        return (media) => isInlineVideo(media) ? inlineVideoPreviewInput(media, sessionId) : inlineImagePreviewInput(media, sessionId, workspaceScope);
-    }, [props.previewSource, props.sessionId, props.workspaceScope]);
+        const { sessionId, serverId, workspaceScope } = props;
+        return (media) => inlinePreviewInput(media, sessionId, serverId, workspaceScope);
+    }, [props.previewSource, props.sessionId, props.serverId, props.workspaceScope]);
     const testIdPrefix = props.testIdPrefix ?? 'message-session-media';
 
     const stage = useMediaStage();
@@ -428,7 +426,7 @@ export const SessionMediaInlineImages = React.memo(function SessionMediaInlineIm
     }, [props.fileOpenEnabled, props.media, props.onOpenPath, resolvePreviewInput]);
     const openStage = (stageIndex: number) => {
         const targetSession = props.sessionId ? { sessionId: props.sessionId,
-            serverId: props.workspaceScope?.serverId ?? getActiveServerSnapshot().serverId } : undefined;
+            serverId: props.workspaceScope?.serverId ?? props.serverId ?? getActiveServerSnapshot().serverId } : undefined;
         const items = images.flatMap((entry) => (entry.stageItem ? [{ ...entry.stageItem,
             ...(targetSession ? { targetSession } : {}), originRef: originRefFor(entry.key) }] : []));
         if (items.length > 0) stage.open(items, Math.min(stageIndex, items.length - 1));

@@ -2,6 +2,9 @@
 
 export const english = {
     eventAutomationComposer: {
+        existingTasks: ({ count }: { count: number }) => count === 1 ? `1 existing Task` : `${count} existing Tasks`,
+        openMatchingTasks: 'Open in Tasks',
+        alsoWorkOnThese: 'Include already labelled Tasks',
         payloadSample: 'Sample payload',
         technicalDetails: 'Technical details',
         addFilterClause: 'Filter',
@@ -15,10 +18,10 @@ export const english = {
         storedContentUnavailableTitle: 'Stored workflow content unavailable',
         storedContentUnavailableBody: 'This Event workflow cannot be saved because its stored content is unavailable.',
         historyGapRecoveryTitle: 'This workflow missed some events',
-        historyGapRecoverySubtitle: 'Catch up from the history the source still has.',
-        historyGapRecoveryAction: 'Catch up',
-        historyGapRecoveryUnavailable: 'Catch-up is unavailable for this source right now.',
-        historyGapRecoveryFailureTitle: 'Couldn’t catch up',
+        historyGapRecoverySubtitle: 'Missed events aren’t sent again. Continue with new ones from now on.',
+        historyGapRecoveryAction: 'Continue from now',
+        historyGapRecoveryUnavailable: 'This source can’t continue right now.',
+        historyGapRecoveryFailureTitle: 'Couldn’t continue',
         historyGapRecoveryFailureBody: 'The source still needs attention.',
         githubHomeApp: {
             tab: 'Home app',
@@ -51,6 +54,7 @@ export const english = {
             attention: 'Needs attention',
         },
         sourceStatusCode: {
+            deploymentControllerChanged: 'The Environment’s computer changed. The event’s author must choose the new computer in Edit Event and save.',
             credentialMissing: 'Credential required',
             credentialRevoked: 'Credential revoked',
             rateLimited: 'Rate limited',

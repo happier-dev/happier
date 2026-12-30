@@ -99,6 +99,8 @@ export type RepositoryCheckpointTurnMetadata = Readonly<{
   scopeId: string;
   startRef?: string;
   finalRef?: string;
+  /** Last commit recorded by the Session checkout’s reflog during the turn. */
+  turnCommitSha?: string;
   baseRefSource: 'turn_start' | 'message_start' | 'previous_final' | 'unavailable';
   contentConfidence: 'exact' | 'unavailable';
   attributionScope: CheckpointAttributionScope;

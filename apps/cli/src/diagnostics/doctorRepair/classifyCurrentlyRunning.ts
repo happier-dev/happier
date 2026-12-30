@@ -10,6 +10,7 @@ import type {
   RunningDaemonCliMismatch,
   RunningDaemonDuplicateProfile,
   RunningDaemonEntry,
+  RunningDaemonRecovery,
 } from './types';
 
 /**
@@ -35,7 +36,7 @@ function resolveRecoveryStrategy(params: Readonly<{
   currentCliReleaseChannel: PublicReleaseRingLabel;
   driftKind: 'version-only' | 'cross-channel';
   isOnActiveProfile: boolean;
-}>): Pick<RunningDaemonCliMismatch, 'recoveryStrategy' | 'serviceManagerName'> {
+}>): RunningDaemonRecovery {
   // Prefer a manager service when one exists for this profile on the current
   // channel — restarting it converges the daemon cleanly whether the drift is
   // version-only or cross-channel (the service template bakes in the CURRENT
@@ -51,7 +52,7 @@ function resolveRecoveryStrategy(params: Readonly<{
     return (e.managedServerIds ?? [e.serverId]).includes(params.daemon.serverId);
   });
   if (manager) {
-    return { recoveryStrategy: 'service-restart', serviceManagerName: manager.name };
+    return { recoveryStrategy: 'service-restart', serviceManagerName: manager.name, serviceManager: manager };
   }
   // Version-only drift with no manager → direct daemon takeover with the
   // current CLI (same channel). Same action when a cross-channel daemon is
@@ -141,7 +142,7 @@ export function classifyCurrentlyRunning(params: Readonly<{
       // when a manager service exists; daemon-takeover otherwise).
     }
 
-    const { recoveryStrategy, serviceManagerName } = resolveRecoveryStrategy({
+    const recovery = resolveRecoveryStrategy({
       daemon,
       automaticStartup: params.automaticStartup,
       currentCliReleaseChannel: params.currentCliReleaseChannel,
@@ -153,13 +154,12 @@ export function classifyCurrentlyRunning(params: Readonly<{
       severity: 'warning',
       autoApplyWithoutPrompt:
         (daemon.startedBy === 'automatic-startup' && driftKind === 'version-only')
-        || recoveryStrategy === 'service-restart',
+        || recovery.recoveryStrategy === 'service-restart',
       daemon,
       currentCliReleaseChannel: params.currentCliReleaseChannel,
       currentCliVersion: params.currentCliVersion,
       driftKind,
-      recoveryStrategy,
-      serviceManagerName,
+      ...recovery,
     };
     findings.push(mismatch);
   }

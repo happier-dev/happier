@@ -347,13 +347,6 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
                 }
                 return reply.send({ v: 1, ok: true, receivingMachineAdmission: cleanupAdmitted.receivingMachineAdmission });
             }
-            const writer = await resolveMachineAdmissionFromFactsInTx(db, prefetchedMachines.get(writerRouting.sourceWriter.machineId) ?? null, {
-                actorAccountId: writerRouting.source.sourceContext.machineAdmission.custodianAccountId,
-                machineId: writerRouting.sourceWriter.machineId, requiredRole: 'manage',
-            });
-            if (writer.kind !== 'admitted' || writer.installationId !== writerRouting.sourceWriter.installationId) {
-                return reply.code(403).send({ error: 'access_denied' });
-            }
             const admitted = callerInputAuthorization
                 && await readCurrentWorkspaceSyncHandoffWriterTarget(callerInputAuthorization, writerRouting,
                     workspaceSyncTargetRouting ? { routing: workspaceSyncTargetRouting, machineId: method.slice(0, method.indexOf(':')) } : undefined,
@@ -361,7 +354,7 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
             if (!admitted) {
                 return reply.code(403).send({ error: 'access_denied' });
             }
-            const { target } = admitted;
+            const { writer, target } = admitted;
             let destinationId = target.machineId;
             let destinationInstallationId = target.installationId;
             if (workspaceSyncTargetRouting) {

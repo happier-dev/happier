@@ -12,6 +12,7 @@ import { getMachinePoolCandidateSnapshot } from "@/app/machines/pools/machinePoo
 import { resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } from "../actorContext";
 import { resolveTeamCredentialCapabilities } from "../capabilities";
 import { readTeamCredentialBrokerPlacement, readTeamCredentialBrokerPoolCandidateMachineIds, validateTeamCredentialBrokerPlacementForSaveInTx } from "./brokerPlacementResolver";
+import { admitAccountCredentialResourceCustodianInTx } from './resourceAccess';
 import { qualifyTeamCredentialOperationInTx } from "./resourceRead";
 import { resolveTeamCredentialResourceSourceInTx } from "./resourceSourceResolver";
 import type { TeamCredentialResourceSourceCurrentness } from "./resourceSourceResolver";
@@ -22,7 +23,7 @@ import {
 
 export type TeamCredentialRequestPolicySupportPreparation = Readonly<{
     ok: true;
-    teamId: string;
+    teamId: string | null;
     custodianAccountId: string;
     source: TeamCredentialSourceBindingV1;
     brokerPlacement: TeamCredentialBrokerPlacementV1;
@@ -42,7 +43,7 @@ type SupportInput = Readonly<{
 }> & (
     | Readonly<{
         scope: "source_draft";
-        teamId: string;
+        teamId: string | null;
         source: TeamCredentialSourceBindingV1;
         brokerPlacement: TeamCredentialBrokerPlacementV1 | null;
     }>
@@ -137,7 +138,7 @@ export async function prepareTeamCredentialRequestPolicySupportInTx(
     input: SupportInput,
 ): Promise<TeamCredentialRequestPolicySupportPreparation> {
     type SourceTopology = Readonly<{ source: TeamCredentialSourceBindingV1; brokerPlacement: TeamCredentialBrokerPlacementV1 | null }>;
-    let teamId: string;
+    let teamId: string | null;
     let custodianAccountId: string;
     // Stored-row state is read only after the actor is authorized and qualified.
     let readSourceTopology: () => SourceTopology | null;
@@ -170,25 +171,23 @@ export async function prepareTeamCredentialRequestPolicySupportInTx(
         };
     }
 
-    const actor = await resolveTeamActorContextInTx(tx, {
-        teamId,
-        actorAccountId: input.actorAccountId,
-    });
-    if (!actor) return { ok: false, error: "not_found_or_not_visible" };
-    const capabilities = resolveTeamCredentialCapabilities({
-        ...actor,
-        teamArchivedAt: actor.team.archivedAt,
-    });
-    const isCurrentCustodian = custodianAccountId === input.actorAccountId
-        && capabilities.offerOwnCredential;
-    if (input.scope === "resource" && input.custodian !== undefined && !isCurrentCustodian) {
-        return { ok: false, error: "resource_forbidden" };
+    if (teamId === null) {
+        if (!await admitAccountCredentialResourceCustodianInTx(tx, {
+            custodianAccountId,
+            actorAccountId: input.actorAccountId,
+        })) return { ok: false, error: "not_found_or_not_visible" };
+    } else {
+        const actor = await resolveTeamActorContextInTx(tx, { teamId, actorAccountId: input.actorAccountId });
+        if (!actor) return { ok: false, error: "not_found_or_not_visible" };
+        const capabilities = resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt });
+        const isCurrentCustodian = custodianAccountId === input.actorAccountId && capabilities.offerOwnCredential;
+        if ((!isCurrentCustodian && input.scope === "resource" && input.custodian !== undefined)
+            || (!isCurrentCustodian && !capabilities.manageCredentials)) {
+            return { ok: false, error: "resource_forbidden" };
+        }
+        const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, input.authentication);
+        if (!qualification.ok) return qualification;
     }
-    if (!isCurrentCustodian && !capabilities.manageCredentials) {
-        return { ok: false, error: "resource_forbidden" };
-    }
-    const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, input.authentication);
-    if (!qualification.ok) return qualification;
 
     const topology = readSourceTopology();
     if (topology === null) return { ok: false, error: "resource_corrupt" };

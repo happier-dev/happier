@@ -73,7 +73,6 @@ export type SessionListViewFilterDefaultsInput = SessionListFilterDefaultsInputV
 
 export type SessionListFilterDeletedSelections = Readonly<{
     deletedHomeServerIds?: readonly string[];
-    deletedAudiences?: readonly QualifiedAudienceSelection[];
     deletedTagIds?: readonly QualifiedTagAddress[];
 }>;
 
@@ -295,41 +294,24 @@ function buildFastTagKey(tag: QualifiedTagAddress): string | null {
 export function removeUnavailableSessionListFilterSelections(
     filters: SessionListViewFilters,
     deleted: SessionListFilterDeletedSelections,
-    viewContext?: SessionListViewContext,
 ): SessionListViewFilters {
     const deletedHomes = new Set<string>();
     for (const raw of deleted.deletedHomeServerIds ?? []) {
         const value = normalizeId(raw);
         if (value) deletedHomes.add(value);
     }
-    const deletedAudiences = new Set<string>();
-    for (const audience of deleted.deletedAudiences ?? []) {
-        const key = buildFastAudienceKey(audience);
-        if (key !== null) deletedAudiences.add(key);
-    }
-    if (viewContext?.kind === 'team') {
-        // The route's fixed Team identity is not an optional catalog selection.
-        // Keeping it also makes repeated missing-Team publications a no-op.
-        const fixedTeamKey = buildFastAudienceKey({ ...viewContext.team, kind: 'team' });
-        if (fixedTeamKey !== null) deletedAudiences.delete(fixedTeamKey);
-    }
     const deletedTags = new Set<string>();
     for (const tag of deleted.deletedTagIds ?? []) {
         const key = buildFastTagKey(tag);
         if (key !== null) deletedTags.add(key);
     }
-    if (deletedHomes.size === 0 && deletedAudiences.size === 0 && deletedTags.size === 0) return filters;
+    if (deletedHomes.size === 0 && deletedTags.size === 0) return filters;
 
     const homeServerIds = deletedHomes.size > 0
         ? filters.homeServerIds.filter((serverId) => !deletedHomes.has(serverId))
         : filters.homeServerIds;
-    const audiences = deletedHomes.size > 0 || deletedAudiences.size > 0
-        ? filterSelection(filters.audiences, (audience) => {
-            if (deletedHomes.has(audience.serverId)) return false;
-            if (deletedAudiences.size === 0) return true;
-            const key = buildFastAudienceKey(audience);
-            return key === null || !deletedAudiences.has(key);
-        })
+    const audiences = deletedHomes.size > 0
+        ? filterSelection(filters.audiences, (audience) => !deletedHomes.has(audience.serverId))
         : filters.audiences;
     const tagIds = deletedHomes.size > 0 || deletedTags.size > 0
         ? filterSelection(filters.tagIds, (tag) => {
@@ -348,7 +330,7 @@ export function removeUnavailableSessionListFilterSelections(
     ) {
         return filters;
     }
-    return normalizeSessionListViewFilters({ ...filters, homeServerIds, audiences, tagIds }, viewContext);
+    return normalizeSessionListViewFilters({ ...filters, homeServerIds, audiences, tagIds });
 }
 
 export function buildSessionListFilterQueryHomes(

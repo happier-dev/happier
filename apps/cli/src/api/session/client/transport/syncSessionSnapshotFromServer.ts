@@ -35,6 +35,9 @@ export async function syncSessionSnapshotFromServer(
         setAgentStateSnapshot: (agentState: AgentState | null, version: number) => void;
         setArchivedAtSnapshot?: (archivedAt: number | null) => void | Promise<void>;
         setOrganizationSnapshot?: (organization: Pick<V2SessionByIdResponse['session'], 'manager' | 'origin'>) => void;
+        setAcceptedTeamCredentialBindingSnapshot?: (
+            binding: V2SessionByIdResponse['session']['acceptedTeamCredentialBinding'], metadataVersion: number,
+        ) => void;
         setProjectKeySnapshot?: (projectKey: V2SessionByIdResponse['session']['projectKey']) => void;
         setMetadataEnvelopeTupleSnapshot: (
             snapshot: SessionMetadataEnvelopeTupleSnapshot,
@@ -78,10 +81,14 @@ export async function syncSessionSnapshotFromServer(
         })
         : await request();
 
-    if (params.isClosed()) return false;
+    if (!update || params.isClosed()) return false;
     if (update.organization) params.setOrganizationSnapshot?.(update.organization);
     if ('projectKey' in update) params.setProjectKeySnapshot?.(update.projectKey);
 
+    if (update.acceptedTeamCredentialBinding) {
+        const { binding, metadataVersion } = update.acceptedTeamCredentialBinding;
+        params.setAcceptedTeamCredentialBindingSnapshot?.(binding, metadataVersion);
+    }
     if (update.metadataTuple) {
         params.setMetadataEnvelopeTupleSnapshot(update.metadataTuple, update.ownerTupleBasis);
     } else if (update.sharedMetadataTuple) {

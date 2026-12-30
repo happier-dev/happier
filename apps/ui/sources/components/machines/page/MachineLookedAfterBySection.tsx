@@ -8,11 +8,15 @@ import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workf
 import { normalizeWorkflowIngress } from '@happier-dev/protocol/workflows/workflowValidationV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { useMachineDeploymentRoleCensus, useMachineServiceEnvironments } from '@/components/machines/services/useMachineServiceEnvironments';
+import { useMachineDeploymentRoleCensus, useMachineServiceEnvironments, useMachineServiceSourceNames } from '@/components/machines/services/useMachineServiceEnvironments';
 import { useMachineServicesList } from '@/components/machines/services/useMachineServicesList';
 import { machineServiceDisplayName } from '@/components/machines/services/machineServicesPresentation';
+import { MachineRepairRow } from '@/components/machines/repair/MachineRepairRow';
+import { MachineWatchOffNotice } from '@/components/machines/security/MachineWatchOffNotice';
 import { useAlwaysOnLookAfter } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
+import { useServiceCheckPlacement } from '@/components/machines/services/useServiceCheckPlacement';
 import { showHealthCheckSetup } from '@/components/projects/deployments/AddCheckSetup';
+import { isSameDeploymentName } from '@/components/projects/deployments/DeploymentEnvironmentCollection';
 import { ServiceCheckList, type ServiceCheckSelection } from '@/components/projects/deployments/ServiceCheckList';
 import { servicesFamilyCoverage } from '@/components/projects/deployments/ServicesChecks';
 import { serviceCheckRowHref } from '@/components/projects/deployments/sharedServiceChecks';
@@ -22,15 +26,15 @@ import { isConfiguredCheckResultsPartial, type ManagedConfiguredCheckRow } from 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
-import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { Text } from '@/components/ui/text/Text';
 import { prepareWorkflowSentenceEditorEntry } from '@/components/workflows/authoring/workflowSentenceAuthoring';
 import { formatWorkflowMachineEventTitle } from '@/components/workflows/events/workflowEventFacts';
-import { buildTriggerTarget, readTriggerThen, type TriggerThenValue } from '@/components/workflows/triggers/sessionTriggerForm';
+import { buildTriggerTarget, readTriggerThen, type NotificationSendTo, type TriggerThenValue } from '@/components/workflows/triggers/sessionTriggerForm';
 import { subjectStarterEventSeed } from '@/components/workflows/triggers/subjectTriggerStarters';
 import { resolveTriggerEditorHref } from '@/components/workflows/triggers/triggerEditorDestination';
+import { formatNotificationSendTo } from '@/components/workflows/triggers/useNotificationSendToChoice';
 import { useResourceAutomationPreview } from '@/components/workflows/triggers/useResourceAutomationsSection';
 import { useNotifyMeChannelOptions } from '@/components/workflows/triggers/useTriggerThenOptions';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
@@ -39,9 +43,11 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { t } from '@/text';
-import { useDeviceType } from '@/utils/platform/responsive';
 
+import { MachineDownGroup, MachineLookedAfterHead } from './MachineCaretaking';
 import { MachineManagedInventorySection } from './MachineManagedInventorySection';
+import { MachineResponseRow } from './MachineResponseRow';
+import { useMachineCaretaking, type MachineCaretakingRead } from './useMachineCaretaking';
 
 const CHECK_KINDS = ['configuredCheck'] as const;
 const NO_OPEN = () => {};
@@ -56,13 +62,14 @@ export function MachineLookedAfterBySection(props: Readonly<{
     serverId: string;
     machineId: string;
     machineName: string;
-    online: boolean;
+    /** Whether it answers; null until that is known. */
+    online: boolean | null;
     /** The provider its managed record names, read by the page's managed-machine owner; null when Happier did not create it. */
     provider: MachinePowerProvider | null;
     accountScope: ServerAccountScope | null;
 }>) {
     const [busy, setBusy] = React.useState(false);
-    const machine = React.useMemo(() => ({ id: props.machineId, name: props.machineName, online: props.online, provider: props.provider }),
+    const machine = React.useMemo(() => ({ id: props.machineId, name: props.machineName, online: props.online === true, provider: props.provider }),
         [props.machineId, props.machineName, props.online, props.provider]);
     const alwaysOn = useAlwaysOnLookAfter({ serverId: props.serverId, machine, disabled: busy || props.accountScope === null,
         testID: 'machine-detail.alwaysOn', presentation: 'rows' });
@@ -71,6 +78,8 @@ export function MachineLookedAfterBySection(props: Readonly<{
     const presented = useLayoutPresentationActive();
     const query = React.useMemo(() => ({ scope: accountScope, machine: null, projectKey: null, presented,
         kinds: CHECK_KINDS, completeConfiguredChecks: true }), [accountScope, presented]);
+    const caretaking = useMachineCaretaking({ scope: accountScope, machineId: props.machineId, online: props.online,
+        enabled: presented && alwaysOn.current?.kind === 'home' });
     const onApply = React.useCallback(async () => {
         if (!accountScope) return;
         setBusy(true);
@@ -90,6 +99,7 @@ export function MachineLookedAfterBySection(props: Readonly<{
                 {state => (
                     <MachineChecksAndResponses serverId={props.serverId} machineId={props.machineId} machineName={props.machineName}
                         scope={accountScope} state={state} title={t('alwaysOnLookAfter.lookedAfterBy', { who: current.name })}
+                        online={props.online} caretaking={caretaking} homeName={current.kind === 'home' ? current.name : null}
                         line={t(`alwaysOnLookAfter.${line}`, { machine: props.machineName })} />
                 )}
             </MachineManagedInventorySection>
@@ -133,6 +143,11 @@ function MachineChecksAndResponses(props: Readonly<{
     state: ManagedInventorySectionsState;
     title: string;
     line: string;
+    online: boolean | null;
+    /** How the Home's watch goes; null while the Machine looks after itself, or an older Home doesn't say. */
+    caretaking: MachineCaretakingRead | null;
+    /** The Home that looks after the Machine; null while the Machine looks after itself. */
+    homeName: string | null;
 }>) {
     const { serverId, machineId, state } = props;
     const router = useRouter();
@@ -144,25 +159,33 @@ function MachineChecksAndResponses(props: Readonly<{
         return state.rows.filter((row): row is ManagedConfiguredCheckRow =>
             row.kind === 'configuredCheck' && watchesMachine(row, machineId, deployedHere));
     }, [state.rows, environmentIds, machineId]);
+    const checkedHere = rows.some(row => row.definitionFacts.kind === 'available' && row.definitionFacts.observerMachineId === machineId);
     const family = state.families.find(candidate => candidate.kind === 'configuredCheck');
     const selection = React.useMemo<ServiceCheckSelection>(() => ({ selectedKey: null,
         onSelect: row => router.push(serviceCheckRowHref(row) as never), onSelectedRow: NO_OPEN }), [router]);
     return (
         <>
-            <ItemGroup title={props.title} description={props.line} surface="none" testID="machine-detail.alwaysOn"
+            <MachineLookedAfterHead title={props.title} line={props.line} caretaking={props.caretaking} online={props.online}
                 action={<AddMachineCheck serverId={serverId} machineId={machineId} homeId={census.value?.homeId ?? null}
                     environmentIds={environmentIds} active={active} />} />
+            {checkedHere ? <ItemGroup surface="none" header="none">
+                <MachineWatchOffNotice testID="machine-detail.checks.roleOff" serverId={serverId} machineId={machineId} watches="checks" />
+            </ItemGroup> : null}
             {servicesFamilyCoverage(family, rows.length > 0, 'machine-detail.checks', isConfiguredCheckResultsPartial)}
             {rows.length > 0 ? (
                 <ServiceCheckList testID="machine-detail.checks" rows={rows} scope={props.scope} selection={selection}
                     accessibilityLabel={t('projects.deployments.monitoring.checks')} />
             ) : null}
-            <MachineDownResponses serverId={serverId} machineId={machineId} machineName={props.machineName} checks={rows} />
+            <MachineDownResponses serverId={serverId} machineId={machineId} machineName={props.machineName} checks={rows}
+                online={props.online} caretaking={props.caretaking} homeName={props.homeName} />
         </>
     );
 }
 
-type CheckSubject = Readonly<{ id: string; title: string; open: (lifetime: ServerAccountScopeLifetime) => void }>;
+type CheckSubject = Readonly<{ id: string; title: string }> & (
+    | { open: (lifetime: ServerAccountScopeLifetime) => void; disabled?: never; subtitle?: never }
+    | { open?: never; disabled: true; subtitle: string }
+);
 
 /**
  * Add a check for what runs here: an Environment deployed on this Machine, or a service the Machine watches by itself.
@@ -180,25 +203,50 @@ function AddMachineCheck(props: Readonly<{
     const [open, setOpen] = React.useState(false);
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
     const { headers } = useMachineServiceEnvironments({ serverId, environmentIds: props.environmentIds, active: props.active });
+    const sourceIds = React.useMemo(() => [...new Set([...headers.values()].map(header => header.projectSourceId))].sort(), [headers]);
+    const sourceNames = useMachineServiceSourceNames(serverId, sourceIds, props.active);
     const services = useMachineServicesList({ serverId, machineId, active: props.active }).rows;
+    const standaloneServices = React.useMemo(() => services?.filter(service =>
+        !service.environmentId && (service.watchId || service.authority === 'infrastructure')) ?? [], [services]);
+    const { place } = useServiceCheckPlacement(serverId, machineId, props.active && standaloneServices.length > 0);
     const subjects = React.useMemo<readonly CheckSubject[]>(() => {
-        const add = (subject: Parameters<typeof subjectStarterEventSeed>[1]['subject'], environmentName?: string,
-            deploymentEnvironment?: DeploymentEnvironmentRefV1) => (lifetime: ServerAccountScopeLifetime) => {
-            const seed = subjectStarterEventSeed('addCheck', { subject, environmentName, controllerMachineId: machineId });
+        const add = (subject: Parameters<typeof subjectStarterEventSeed>[1]['subject'], controllerMachineId?: string,
+            environmentName?: string, deploymentEnvironment?: DeploymentEnvironmentRefV1) => (lifetime: ServerAccountScopeLifetime) => {
+            const seed = subjectStarterEventSeed('addCheck', { subject, environmentName, controllerMachineId });
             if (seed) showHealthCheckSetup(lifetime, seed, deploymentEnvironment);
         };
+        // Environments of different Projects share names, so a subject says its Project first, as every Environment row does.
+        const named = (header: Readonly<{ title: string; projectSourceId: string }>) => {
+            const project = sourceNames.get(header.projectSourceId);
+            return project && !isSameDeploymentName(project, header.title) ? `${project} · ${header.title}` : header.title;
+        };
         return [
-            ...(homeId === null ? [] : [...headers].map(([environmentId, header]) => ({ id: `environment:${environmentId}`, title: header.title,
-                open: add({ kind: 'environment', environmentId, machineId }, header.title,
+            ...(homeId === null ? [] : [...headers].map(([environmentId, header]) => ({ id: `environment:${environmentId}`, title: named(header),
+                open: add({ kind: 'environment', environmentId, machineId }, machineId, header.title,
                     { serverId: homeId, projectSourceId: header.projectSourceId, environmentId }) }))),
-            ...(services ?? []).filter(service => !service.environmentId && (service.watchId || service.authority === 'infrastructure'))
-                .map(service => ({ id: `service:${service.serviceId}`, title: machineServiceDisplayName(service),
-                    open: add({ kind: 'service', machineId, serviceId: service.serviceId }) })),
+            ...standaloneServices.flatMap((service): CheckSubject[] => {
+                const placement = place(service.baseUrl, true);
+                const row = { id: `service:${service.serviceId}`, title: machineServiceDisplayName(service) };
+                if (placement.kind === 'refused') return [{ ...row, disabled: true, subtitle: placement.reason }];
+                if (placement.kind === 'unavailable') return [];
+                return [{ ...row, open: add({ kind: 'service', machineId, serviceId: service.serviceId }, placement.monitoringMachineId) }];
+            }),
         ];
-    }, [headers, homeId, machineId, services]);
+    }, [headers, homeId, machineId, standaloneServices, sourceNames, place]);
     const only = subjects.length === 1 ? subjects[0] : undefined;
-    const choose = (subject: CheckSubject | undefined) => { if (subject && binding?.isCurrent()) subject.open(binding); };
+    const choose = (subject: CheckSubject | undefined) => { if (binding?.isCurrent()) subject?.open?.(binding); };
     if (subjects.length === 0 || !binding) return null;
+    const reason = subjects.every(subject => subject.disabled) ? subjects.find(subject => subject.disabled)?.subtitle : undefined;
+    const button = (onPress?: () => void) => (
+        <RoundButton testID="machine-detail.checks.add" size="small" display="secondary"
+            title={t('projects.deployments.monitoring.addACheck')}
+            leading={<Icon name="plus" size={ICON_SIZE.sm} color={theme.colors.text.primary} />}
+            disabled={!onPress} onPress={onPress} />
+    );
+    if (reason) return <View style={styles.addCheckUnavailable}>
+        {button()}
+        <Text variant="meta">{reason}</Text>
+    </View>;
     return (
         <DropdownMenu
             open={open}
@@ -210,12 +258,7 @@ function AddMachineCheck(props: Readonly<{
             popoverAnchorAlign="end"
             popoverPhonePresentation="sheet"
             popoverAccessibilityLabel={t('projects.deployments.monitoring.addACheck')}
-            trigger={({ toggle }) => (
-                <RoundButton testID="machine-detail.checks.add" size="small" display="secondary"
-                    title={t('projects.deployments.monitoring.addACheck')}
-                    leading={<Icon name="plus" size={ICON_SIZE.sm} color={theme.colors.text.primary} />}
-                    onPress={() => { if (only) choose(only); else toggle(); }} />
-            )}
+            trigger={({ toggle }) => button(() => { if (only) choose(only); else toggle(); })}
         />
     );
 }
@@ -228,7 +271,7 @@ type SavedResponse = Readonly<{ automationId: string; triggerId: string; on: boo
 function useMachineDownAutomations(input: Readonly<{ serverId: string; machineId: string; checks: readonly ManagedConfiguredCheckRow[];
     lifetime: ServerAccountScopeLifetime | null }>) {
     const { serverId, machineId, checks, lifetime } = input;
-    const { selectedRows, status } = useResourceAutomationPreview({ kind: 'machine', serverId, machineId }, false);
+    const { selectedRows, status } = useResourceAutomationPreview({ kind: 'machine', serverId, machineId }, { readTitles: false });
     const saved = React.useMemo<readonly SavedResponse[]>(() => [
         ...selectedRows.flatMap(({ attachment, automationId, triggerId, off, yours }) => attachment?.summary.kind === 'pluginEvent' && yours && triggerId
             && attachment.summary.eventRef.pluginId === HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 && DOWN_EVENTS.has(attachment.summary.eventRef.localId)
@@ -273,13 +316,17 @@ function useMachineDownAutomations(input: Readonly<{ serverId: string; machineId
 
 /**
  * When it goes down (lab f-f1…f-f6): the responses an Automation can give for a Machine. A saved one says whether it is
- * on and opens where it is edited; the others open the same editor filled in for this Machine going offline.
+ * on and opens where it is edited; the others open the same editor filled in for this Machine going offline. While the
+ * Home looks after a Linux server, the last row is the Home's own way back in: repair over SSH.
  */
 function MachineDownResponses(props: Readonly<{
     serverId: string;
     machineId: string;
     machineName: string;
     checks: readonly ManagedConfiguredCheckRow[];
+    online: boolean | null;
+    caretaking: MachineCaretakingRead | null;
+    homeName: string | null;
 }>) {
     const { serverId, machineId, machineName } = props;
     const router = useRouter();
@@ -295,7 +342,8 @@ function MachineDownResponses(props: Readonly<{
     const channels = tell?.then?.kind === 'notifyMe' ? tell.then.channels : NO_CHANNELS;
     const channelOptions = useNotifyMeChannelOptions(channels.length > 0, lifetime).result;
     const channelNames = channelOptions?.kind === 'ready'
-        ? channelOptions.options.filter(option => channels.includes(option.value)).map(option => option.label).join(', ') : '';
+        ? channels.map(({ channelId, destination }) => formatNotificationSendTo(
+            channelOptions.options.find(option => option.value === channelId)?.label ?? channelId, destination)).join(', ') : '';
     const edit = (automation: SavedResponse | undefined, name: string, definition: WorkflowDefinitionV1 | null) => {
         if (automation) {
             router.push(resolveTriggerEditorHref({ serverId, automationId: automation.automationId, triggerId: automation.triggerId }) as never);
@@ -309,8 +357,7 @@ function MachineDownResponses(props: Readonly<{
     };
     const wentOffline = formatWorkflowMachineEventTitle({ event: 'offline' }, machineName);
     return (
-        <ItemGroup title={t('alwaysOnLookAfter.whenItGoesDown')} titleRole="label" description={t('alwaysOnLookAfter.whenItGoesDownLine')}
-            testID="machine-detail.responses">
+        <MachineDownGroup caretaking={props.caretaking} online={props.online}>
             <ResponseRow testID="machine-detail.response.tellYou" title={t('alwaysOnLookAfter.tellYou')}
                 line={channelNames || t('projects.deployments.monitoring.homeCheck.phoneAndDevices')}
                 on={automations === null ? null : tell?.on === true || offlineAlert.enabled === true}
@@ -319,10 +366,12 @@ function MachineDownResponses(props: Readonly<{
                 line={t('alwaysOnLookAfter.investigateLine')} on={automations === null ? null : investigate?.on === true}
                 onEdit={() => edit(investigate, t('projects.deployments.monitoring.homeCheck.investigateName', { name: machineName }),
                     promptDefinition(t('alwaysOnLookAfter.investigatePrompt', { machine: machineName })))} />
-        </ItemGroup>
+            {props.homeName === null ? null : <MachineRepairRow key={`${serverId}\u0000${machineId}`} serverId={serverId} machineId={machineId}
+                machineName={machineName} homeName={props.homeName} online={props.online === true} />}
+        </MachineDownGroup>
     );
 }
-const NO_CHANNELS: readonly string[] = [];
+const NO_CHANNELS: readonly NotificationSendTo[] = [];
 
 function notifyDefinition(message: string): WorkflowDefinitionV1 | null {
     const target = buildTriggerTarget({ kind: 'notifyMe', message, title: '', channels: [] }, 'account');
@@ -335,40 +384,20 @@ function promptDefinition(prompt: string): WorkflowDefinitionV1 | null {
     return outcome.kind === 'parsed' ? outcome.definition : null;
 }
 
-/** One response: what it does, whether it is on, and "Edit in Automations", on its own line on a phone. */
+/** A response an Automation gives. Until its Automations are known the row says neither; the Automations section below states a read that failed. */
 function ResponseRow(props: Readonly<{ testID: string; title: string; line: string; on: boolean | null; onEdit: () => void }>) {
-    const { theme } = useUnistyles();
-    const phone = useDeviceType() === 'phone';
-    const state = props.on === null ? null : t(props.on ? 'common.on' : 'common.off');
-    const editLabel = t('alwaysOnLookAfter.editInAutomations');
-    // Until its Automations are known the row says neither; the Automations section below states a read that failed.
-    const edit = props.on === null ? null : (
-        <View style={styles.edit}>
-            <Text variant="meta" style={styles.note}>{editLabel}</Text>
-            <Icon name="caret-right" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
-        </View>
-    );
     return (
-        <Item testID={props.testID} title={props.title} subtitle={props.line} onPress={props.on === null ? undefined : props.onEdit}
-            showChevron={false} accessibilityLabel={[props.title, state, state && editLabel].filter(Boolean).join(', ')}
-            bottomElement={phone ? edit ?? undefined : undefined} bottomElementInset="text"
-            rightElement={(
-                <View style={styles.response}>
-                    {state ? <Text variant="meta" style={props.on ? styles.on : styles.note}>{state}</Text> : null}
-                    {phone ? null : edit}
-                </View>
-            )} />
+        <MachineResponseRow testID={props.testID} title={props.title} line={props.line} tone={props.on ? 'on' : 'quiet'}
+            state={props.on === null ? null : t(props.on ? 'common.on' : 'common.off')}
+            open={props.on === null ? null : { label: t('alwaysOnLookAfter.editInAutomations'), onPress: props.onEdit }} />
     );
 }
 
 const styles = StyleSheet.create(theme => ({
-    response: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s16 },
-    edit: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
-    on: { color: theme.colors.text.primary, fontWeight: '500' },
     body: { gap: theme.space.s12 },
+    addCheckUnavailable: { gap: theme.space.s4, alignItems: 'flex-end', flexShrink: 1 },
     // The flow footer's anatomy: the quiet result note leads, Cancel, then the one primary naming the charge.
     footer: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     billed: { flex: 1, color: theme.colors.text.secondary },
-    note: { color: theme.colors.text.secondary },
     spacer: { flex: 1 },
 }));

@@ -86,8 +86,8 @@ it('reads the folders in use once for a whole page of Agent Session logs', async
         const one = await reads(rows.slice(0, 1)); const all = await reads(rows);
         expect(one.used).toBeGreaterThan(0);
         expect(all.used).toBe(one.used);
-        expect(all.items.map(row => row?.item.reason.code)).toEqual(['in_use', ...Array(5).fill('facts_unavailable')]);
-        expect(all.items.every(row => row?.item.verdict === 'forbidden' && !row.item.collectable)).toBe(true);
+        expect(all.items.map(row => row?.item.reason.code)).toEqual(['in_use', ...Array(5).fill('not_rebuildable')]);
+        expect(all.items.map(row => row?.item.collectable)).toEqual([false, ...Array(5).fill(true)]);
     } finally { service.dispose(); }
 });
 
@@ -250,6 +250,24 @@ it('retains a cold watch when a concurrent reader cancels', async () => {
         await published.promise;
         expect((await service.summary()).measurement).toEqual({ status: 'ready' });
     } finally { hold.release.resolve(); await watch; await anotherWatch; hold.restore(); off(); service.dispose(); }
+});
+
+it('finishes a sizing whose only reader lost its connection and serves it to the next reader', async () => {
+    const { service, cache } = await fixture('reader-disconnect');
+    const hold = await holdDirectory(cache); const controller = new AbortController();
+    const watch = service.waitForWatchMeasurement(true, true, controller.signal).catch(error => error);
+    try {
+        await hold.entered.promise;
+        controller.abort();
+        expect(await watch).toMatchObject({ name: 'AbortError' });
+        expect((await service.summary()).measurement).toEqual({ status: 'measuring', hasMeasured: false });
+        const revision = service.revision();
+        const reconnected = service.waitForWatchMeasurement(true, true);
+        expect(service.revision()).toBe(revision);
+        hold.release.resolve(); await reconnected;
+        expect((await service.summary()).measurement).toEqual({ status: 'ready' });
+        expect(await service.waitForWatchMeasurement(true, true)).toBe(false);
+    } finally { controller.abort(); hold.release.resolve(); await watch; hold.restore(); service.dispose(); }
 });
 
 it('returns typed first-measurement progress without publishing a measured zero', async () => {

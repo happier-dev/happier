@@ -2,8 +2,6 @@ import { type PatchSessionDataKeyEnvelopeRequestV1, type SessionDataKeyEnvelopeD
 import { runSessionDataKeyPreparationDetached } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyPreparationPass';
 import { sealCurrentSessionAccountRecipientV1, sealSessionEmbedRecipientEnvelopeV1 } from '@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1';
 
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { mapAsyncCryptoBatchWithYield } from '@/sync/encryption/cryptoBatchYield';
@@ -16,24 +14,21 @@ import {
     type CurrentSessionPreparationProgress,
 } from '@/sync/encryption/prepareCurrentSessionDataKeyEnvelopes';
 import { captureEncryptionGenerationCurrentness } from '@/sync/encryption/encryption';
-import { readTransferableSessionKey } from '@/sync/encryption/readTransferableSessionDataKey';
 import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import { migrateSessionForSharing } from '@/sync/ops/sessions/migrateSessionForSharing';
 import { updateSessionShareStatement } from '@/sync/ops/sessions/updateSessionShareStatement';
 import { isApiTokenGrantTargetMemberV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, type AccountApiTokensUpdateHttpInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
-import { verifyEmbedSessionRecipientBindingV1, type EmbedSessionTargetsV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
+import type { EmbedSessionTargetsV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingSchemasV1';
 import { isEmbedStatementV2, renewEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { readOwnApiTokenComputers } from '@/sync/ops/account/readOwnApiTokenComputers';
-import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
-import type { SessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { addRecipientsToShareStatementV1, shareStatementAdmitsAudienceAccountV1, shareStatementNamesRecipientV1, type ShareStatementV1 } from '@happier-dev/protocol/teams/shareStatementV1';
 import {
     SessionSnapshotReadError,
 } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { createOperationAccountCurrentnessSource, fetchSessionByIdWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope';
-import { readSessionBatchForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createTaskLimiter } from '@/sync/runtime/orchestration/runTasksWithLimit';
 import { isTerminalAuthError } from '@/sync/runtime/connectivity/authErrors';
 
@@ -41,8 +36,7 @@ import type { SessionAccessRequestOptions } from './sessionAccessApi';
 import { SessionAccessApiError } from './sessionAccessHttpFailure';
 import { readOwnTransferableSessionKey } from './refreshOwnSessionDataKey';
 import { createEnvelopeTransport, readSessionDataKeyEnvelopeDuePage, runWithSessionEnvelopeAuthority, type SessionEnvelopeAuthorityOptions, type BoundEnvelopeAuthority, type BoundEnvelopeCollection, type SessionDataKeyEnvelopeCollectionState } from './sessionDataKeyEnvelopeTransport';
-import { readServedSessionKeyRow } from './servedSessionKeyRow';
-import { readSessionDetailAccessProjectionVersion } from './sessionDetailAccessProjection';
+import { readServedSessionKeyRow, readServedSessionKeyRows } from './servedSessionKeyRow';
 export type { SessionDataKeyEnvelopeCollectionState } from './sessionDataKeyEnvelopeTransport';
 
 /**
@@ -74,47 +68,36 @@ async function runWithEnvelopeCollectionAuthority<TResult>(
     return await runWithSessionEnvelopeAuthority(options, bound => operation({ ...bound, sessionId: options.sessionId }));
 }
 
-/** From the owner metadata only this Account can seal, never from the Home's own row. */
+/**
+ * From the owner metadata only this Account can seal, never from the Home's own row. It has to be this Session's: a new
+ * Session is named by its id, one converted from 0.2 by its own key alone.
+ */
 function readOwnSessionMachineId(
     sessionId: string,
-    envelope: SessionOwnerMetadataEnvelopeV1 | null | undefined,
-    credentials: AuthCredentials | null | undefined,
-    contentRoot: Uint8Array | undefined,
+    ownerMetadata: SessionOwnerMetadataV1 | null,
 ): string | null {
-    if (envelope?.t !== 'encrypted' || !credentials) return null;
-    try {
-        const material = !envelope.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)
-            ? resolveAccountScopedCryptoMaterialFromCredentials(credentials)
-            : contentRoot ? { type: 'contentRoot' as const, contentRoot } : null;
-        const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope, material });
-        return opened.ok && opened.ownerMetadata.sessionId === sessionId
-            ? opened.ownerMetadata.workspace?.machineId ?? null : null;
-    } catch {
-        return null;
-    }
+    if (!ownerMetadata) return null;
+    const named = ownerMetadata.sessionId === undefined ? ownerMetadata.sessionKeyDigest !== undefined : ownerMetadata.sessionId === sessionId;
+    return named ? ownerMetadata.workspace?.machineId ?? null : null;
 }
 
 /** The keys of those Sessions this Account owns and that run on this Machine, read from what this device itself opens. */
 export async function readOwnSessionKeysOnMachine({ authority, sessionIds, machineId, signal, assertCurrent }: Readonly<{
     authority: BoundEnvelopeAuthority['authority']; sessionIds: readonly string[]; machineId: string; signal?: AbortSignal; assertCurrent: () => void;
 }>): Promise<Array<Readonly<{ sessionId: string; dataKey: Uint8Array }>>> {
-    const { encryption, credentials } = authority.context;
-    if (!encryption || sessionIds.length === 0) return [];
-    const rows = await readSessionBatchForAuthority({ authority, sessionIds, ownerMetadataOnly: true,
-        includeSnapshot: true, includeTurns: false, includeMessages: false, signal,
-        accessProjectionVersion: readSessionDetailAccessProjectionVersion(authority.scope.serverId), assertCurrent });
-    const contentRoot = await encryption.copyCurrentAccountContentRoot();
+    if (!authority.context.encryption || sessionIds.length === 0) return [];
+    const rows = await readServedSessionKeyRows({ authority, sessionIds, signal, assertCurrent });
     const keys: Array<Readonly<{ sessionId: string; dataKey: Uint8Array }>> = [];
-    try {
-        for (const [sessionId, { detail }] of rows) {
-            if (detail?.status !== 200 || detail.body.session.encryptionMode !== 'e2ee') continue;
-            const { session } = detail.body;
-            if (readOwnSessionMachineId(sessionId, session.ownerMetadata, credentials, contentRoot) !== machineId) continue;
-            const opened = await readTransferableSessionKey({ session, encryption });
-            if (opened) keys.push({ sessionId, dataKey: opened.dataKey });
+    for (const [sessionId, { detail }] of rows) {
+        if (detail?.status !== 200 || detail.body.session.encryptionMode !== 'e2ee') continue;
+        const { session } = detail.body;
+        const opened = await readOwnTransferableSessionKey({ authority, sessionId, session, signal, check: assertCurrent });
+        if (!opened) continue;
+        if (readOwnSessionMachineId(sessionId, opened.ownerMetadata) === machineId) {
+            keys.push({ sessionId, dataKey: opened.dataKey });
+        } else {
+            opened.dataKey.fill(0);
         }
-    } finally {
-        contentRoot?.fill(0);
     }
     assertCurrent();
     return keys;
@@ -129,7 +112,7 @@ function proveEmbed(embed: StoredEmbed, owner: Readonly<{ contentRoot: Uint8Arra
     const stated = verifyEmbedSessionRecipientBindingV2({ binding: embed.binding, contentRoot, expected: { homeId, accountId, tokenId: embed.embedTokenId } });
     if (stated) return { recipientPublicKey: stated.recipientPublicKey,
         targets: isEmbedStatementV2(stated) ? stated.grant.targets : { sessions: stated.grant.targets?.sessions ?? [], machines: [] } };
-    return verifyEmbedSessionRecipientBindingV1({ binding: embed.binding, contentRoot, expected: { ...embed, homeId, accountId } }) ? embed : null;
+    return null;
 }
 
 /** A statement lists the owner's computers. It is signed again when they changed, with the rules it already has. */
@@ -137,10 +120,9 @@ async function renewStatedComputers(bound: BoundEnvelopeAuthority, embeds: reado
     owner: Readonly<{ contentRoot: Uint8Array; homeId: string }>): Promise<void> {
     const { authority, guard } = bound;
     const { accountId } = authority.scope;
-    const limited = embeds.filter(embed => embed.binding.startsWith('v2.'));
-    if (limited.length === 0) return;
+    if (embeds.length === 0) return;
     const computers = await readOwnApiTokenComputers({ request: authority.request, accountId, ...owner, signal: guard.signal });
-    for (const { embedTokenId: tokenId, binding } of limited) {
+    for (const { embedTokenId: tokenId, binding } of embeds) {
         const embedSessionRecipientBinding = renewEmbedSessionRecipientBindingV2({ binding, computers, contentRoot: owner.contentRoot,
             expected: { homeId: owner.homeId, accountId, tokenId } });
         if (!embedSessionRecipientBinding || embedSessionRecipientBinding === binding) continue;
@@ -181,7 +163,7 @@ export function deliverDueSessionDataKeyEnvelopes(
     const key = serverAccountScopedResourceKey(options.scope, 'session-envelope-due', String(options.scopeGeneration));
     return runSessionDataKeyPreparationDetached(key, () => runWithSessionEnvelopeAuthority(options, async bound => {
         const { authority, guard } = bound;
-        const { encryption, credentials } = authority.context;
+        const { encryption } = authority.context;
         if (!encryption) return;
         const currentness = captureEncryptionGenerationCurrentness(encryption, authority.scope);
         const isCurrent = () => guard.isCurrent() && currentness.isCurrent();
@@ -200,14 +182,13 @@ export function deliverDueSessionDataKeyEnvelopes(
             check();
             if (page.items.length > 0 || page.embeds.length > 0) {
                 const sessionIds = [...new Set(page.items.map(item => item.sessionId))];
-                const rows = sessionIds.length > 0 ? await readSessionBatchForAuthority({ authority, sessionIds, ownerMetadataOnly: true,
-                    includeSnapshot: true, includeTurns: false, includeMessages: false, signal: guard.signal,
-                    accessProjectionVersion: readSessionDetailAccessProjectionVersion(authority.scope.serverId), assertCurrent: check }) : undefined;
+                const rows = sessionIds.length > 0 ? await readServedSessionKeyRows({
+                    authority, sessionIds, signal: guard.signal, assertCurrent: check,
+                }) : undefined;
                 const keys = new Map<string, ReturnType<typeof readOwnTransferableSessionKey>>();
                 const deliver = async (
                     items: SessionDataKeyEnvelopeDuePageV1['items'],
                     provenEmbeds?: ReadonlyMap<string, ProvenEmbed>,
-                    contentRoot?: Uint8Array,
                 ) => {
                     const prepared = await mapAsyncCryptoBatchWithYield(items, async (item): Promise<Readonly<{
                         sessionId: string;
@@ -230,9 +211,8 @@ export function deliverDueSessionDataKeyEnvelopes(
                         const opened = await pending;
                         if (opened === null || !isCurrent()) return null;
                         const { dataKey: sessionDataKey, sharedMetadata } = opened;
-                        const { ownerMetadata } = detail.body.session;
                         if (!isChosenByOwner(item, provenEmbeds, { shareStatement: sharedMetadata.teamShareStatementV1,
-                            readMachineId: () => readOwnSessionMachineId(sessionId, ownerMetadata, credentials, contentRoot) })) return null;
+                            readMachineId: () => readOwnSessionMachineId(sessionId, opened.ownerMetadata) })) return null;
                         switch (recipient.kind) {
                             case 'account': {
                                 const sealed = await sealCurrentSessionAccountRecipientV1({
@@ -287,7 +267,7 @@ export function deliverDueSessionDataKeyEnvelopes(
                         }));
                         await renewStatedComputers(bound, page.embeds, owner);
                         check();
-                        await deliver(page.items.filter(item => item.recipient.kind === 'embed'), provenEmbeds, contentRoot);
+                        await deliver(page.items.filter(item => item.recipient.kind === 'embed'), provenEmbeds);
                     } finally {
                         contentRoot.fill(0);
                     }
@@ -300,6 +280,35 @@ export function deliverDueSessionDataKeyEnvelopes(
                 ]);
                 const failure = results.find(result => result.status === 'rejected');
                 if (failure?.status === 'rejected') throw failure.reason;
+            }
+            if (page.teamMembers?.length) {
+                const { prepareMembershipHistoryEnvelopesDetached } = await import('../teams/membershipSessionDataKeyEnvelopesApi');
+                const prepared: string[] = [];
+                const results = await Promise.allSettled(page.teamMembers.map(member => limitRequest(async () => {
+                    check();
+                    try {
+                        const { preparedCount } = await prepareMembershipHistoryEnvelopesDetached({
+                            scope: authority.scope,
+                            availability: 'available',
+                            address: { serverId: authority.scope.serverId, teamId: member.teamId },
+                            target: { kind: 'team', teamMembershipId: member.teamMembershipId },
+                            recipientAccountId: member.recipientAccountId,
+                        });
+                        if (preparedCount > 0) prepared.push(member.teamMembershipId);
+                    } catch (error) {
+                        // A membership or its credential may have changed since discovery.
+                        if (!(error instanceof SessionAccessApiError) || (error.status !== 403 && error.status !== 404)) throw error;
+                    }
+                })));
+                // The Home wakes only the recipients; an open page of a prepared member reads again. Nothing else changed.
+                if (prepared.length > 0) publishHomeAccountChange(authority.scope.serverId, prepared, {
+                    changeKinds: ['account'], accountSettingsAffects: false, profileCatalogAffects: false,
+                    publicProfileAffects: false, connectedAccountProfileAffects: false, machineResourcesAffect: false,
+                    teamSharedResourcesAffect: false, workflowDefinitionsAffect: false, workflowTriggersAffect: false,
+                    workflowPluginSourcesAffect: false, sessionReadinessChanges: { sessionIds: [], machineIds: [] },
+                });
+                const failure = results.find(result => result.status === 'rejected');
+                if (failure?.status === 'rejected') firstKeyFailure ??= failure.reason;
             }
             cursor = page.nextCursor;
         } while (cursor !== null);
@@ -390,7 +399,7 @@ export async function readSessionDataKeyEnvelopeCollectionPage(
 async function openBoundSessionKey(
     bound: BoundEnvelopeCollection,
     isCurrent: () => boolean,
-): ReturnType<typeof readTransferableSessionKey> {
+): ReturnType<typeof readOwnTransferableSessionKey> {
     const check = () => {
         if (!isCurrent()) throw new SessionAccessApiError('scope_changed');
     };

@@ -14,7 +14,7 @@ import { t } from '@/text';
 import { HomeDeploymentFixedNote } from './HomeDeploymentFixedNote';
 import type { HomeAdministrationContext } from './homeAdministrationContext';
 import { homeGovernanceFailureNotice } from './homeGovernanceLabels';
-import { reachCanRetireIroh } from './homeReachPresentation';
+import { homeAdmitsStrangers, reachCanRetireIroh } from './homeReachPresentation';
 
 export function homeIrohStateCaption(reach: HomeReachabilityV1): string {
     if (reach.iroh.availability === 'not_available') return t('homeGovernance.reach.irohNotAvailable');
@@ -83,8 +83,13 @@ export const HomeIrohModeRow = React.memo(function HomeIrohModeRow(props: Readon
         }
     }, [adoptReach, context, reload]);
 
-    const canRetry = available && reach.iroh.state === 'failed' && !locked && context.mutationsAvailable && !props.blockedReason;
-    const caption = homeIrohStateCaption(reach);
+    // The Home keeps direct connections off while strangers could sign up through them.
+    const refusedForExposure = on && reach.iroh.failureReason === 'exposure_proof_missing';
+    const canRetry = available && (reach.iroh.state === 'failed' || refusedForExposure) && !locked && context.mutationsAvailable && !props.blockedReason;
+    const stateCaption = homeIrohStateCaption(reach);
+    const caption = refusedForExposure && homeAdmitsStrangers(context.projection)
+        ? `${stateCaption} · ${t('homeGovernance.reach.exposureOpenSignup')}`
+        : stateCaption;
     const subtitle = props.blockedReason
         ? `${caption} · ${props.blockedReason}`
         : !reach.iroh.modeFixed && cannotRetire && isOwner

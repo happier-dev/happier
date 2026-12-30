@@ -29,7 +29,7 @@ import type {
   PluginChangeRequestResult,
 } from '@/plugins/daemon/changeContract';
 import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
-import { resolveArchiveExpectedIntegrity } from '@/plugins/distribution/archive/integrity';
+import { resolveArchiveInstallSource } from '@/plugins/distribution/archive/integrity';
 import {
   packLocalPlugin,
   type PackLocalPluginResult,
@@ -991,14 +991,14 @@ export async function runPackedPluginTest(params: Readonly<{
         trackPrep((async (): Promise<PrerequisitePrepOutcome> => {
           const locator = rawPrerequisiteLocator.trim();
           if (isArchiveLocator(locator)) {
-            const archiveIntegrity = await resolveArchiveExpectedIntegrity({ locator });
+            const archive = await resolveArchiveInstallSource({ locator });
             return {
               ok: true,
               candidate: Object.freeze({
                 source: Object.freeze({ kind: 'archive', locator }),
-                archivePath: locator,
+                archivePath: archive.locator,
                 archiveDigest: null,
-                archiveIntegrity: archiveIntegrity ?? null,
+                archiveIntegrity: archive.expectedIntegrity ?? null,
               }),
             };
           }

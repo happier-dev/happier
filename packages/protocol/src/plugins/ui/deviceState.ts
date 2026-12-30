@@ -10,6 +10,7 @@ export const PluginUiDeviceStateRequestV1Schema = lazyZodSchema(() => z.discrimi
         operation: z.literal('update'), scope: z.optional(z.literal('plugin')), key: z.string().check(z.minLength(1)),
         initial: z.record(z.string(), PluginUiJsonValueV1Schema),
         set: z.optional(z.record(z.string(), PluginUiJsonValueV1Schema)),
+        unset: z.optional(z.array(z.string())),
         append: z.optional(z.strictObject({ field: z.string(), items: z.array(PluginUiJsonValueV1Schema) })),
     }),
     z.strictObject({ operation: z.literal('remove'), key: z.string().check(z.minLength(1)) }),

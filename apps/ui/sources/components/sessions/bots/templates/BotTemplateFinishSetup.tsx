@@ -2,11 +2,15 @@ import * as React from 'react';
 import { readSessionStateFieldFromMetadata } from '@happier-dev/agents';
 import { CHANNELS_PLUGIN_ID, CHANNELS_SESSION_CONVERSATIONS_RESOURCE_ID } from '@happier-dev/channels-protocol/v1';
 import type { BotTemplateInstance } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { bindBotTemplateMcpDefinitionV1 } from '@happier-dev/protocol/mcp/servers/portableMcpDefinitionV1';
+import { readMcpServerConnectionV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { readAppliedSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { readSessionCapabilityOverrideV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildSessionAutomationsRouteHref } from '@/components/workspaceCockpit/session/sessionCockpitNavigation';
+import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { useMobileWorkspaceExperienceState } from '@/components/workspaceCockpit/useMobileWorkspaceExperienceState';
 import { PluginContextualResourceState, PluginContextualResourceStoreProvider } from '@/components/plugins/surfaces/PluginContextualResourceStoreProvider';
 import { CONNECTED_SERVICES_AUTH_CHIP_KEY } from '@/components/sessions/agentInput/definitions/createConnectedServicesAuthActionChip';
@@ -18,6 +22,7 @@ import { WorkSection } from '@/components/sessions/work/WorkSection';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Item } from '@/components/ui/lists/Item';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
+import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
@@ -26,8 +31,10 @@ import { readPluginUiResourceProjection } from '@/sync/domains/plugins/ui/projec
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { useMcpServerCatalogForServer } from '@/components/settings/mcpServers/useMcpServersSettings';
 import { t } from '@/text';
 import { useBotTemplateRecipient } from './useBotTemplateRecipient';
+import { useBotTemplateSoftwareSetup } from './useBotTemplateSoftwareSetup';
 import { readBoundChannelProviders } from './botTemplateChannelSetup';
 import { BotTemplateSourceWorkflowNeeds } from './SessionTemplateSection';
 
@@ -52,6 +59,7 @@ function FinishSetupRows({ instance, session, serverId, metadata, onRevealCompos
     instance: BotTemplateInstance;
     metadata: ReturnType<typeof readSessionOwnerMetadataView>;
 }>) {
+    const router = useRouter();
     const [optionalDeferred, setOptionalDeferred] = React.useState(false);
     const { preview, execution } = useBotTemplateRecipient({ kind: 'artifact', ...instance.acceptedBase }, serverId);
     const accepted = preview?.release.version === instance.acceptedVersion ? preview.release.content : null;
@@ -71,16 +79,35 @@ function FinishSetupRows({ instance, session, serverId, metadata, onRevealCompos
         return !service || bindings?.bindingsByServiceId[service]?.source !== 'connected';
     }) ?? [];
     const applied = readAppliedSessionCapabilitySelectionFromMetadataV1(metadata);
+    const needsCatalog = applied.mcp.forceIncludeServerIds.length > 0 && Boolean(needs?.mcpServers.some(need => !instance.mcpServerIds[need.key]));
+    const catalog = useMcpServerCatalogForServer(serverId, needsCatalog, execution.binding?.scope ?? null);
     const mcp = needs?.mcpServers.filter(need => {
-        const serverId = instance.mcpServerIds[need.key];
-        return !serverId || readSessionCapabilityOverrideV1(applied, 'mcp_server', serverId) !== 'on';
+        const boundId = instance.mcpServerIds[need.key];
+        if (boundId) return readSessionCapabilityOverrideV1(applied, 'mcp_server', boundId) !== 'on';
+        // Send anyway leaves no binding. Connections can complete an input-free need with the same configuration.
+        if (catalog.stale || !catalog.value || need.definition.inputs.length > 0) return true;
+        const expected = bindBotTemplateMcpDefinitionV1({ definition: need.definition, inputs: {}, id: need.key, nowMs: 0 });
+        const connection = readMcpServerConnectionV1(expected);
+        return !catalog.value.servers.some(entry =>
+            readSessionCapabilityOverrideV1(applied, 'mcp_server', entry.id) === 'on'
+            && entry.name === expected.name
+            && sameStrictJsonValue(entry.stdio, expected.stdio)
+            && sameStrictJsonValue(readMcpServerConnectionV1(entry), connection));
     }) ?? [];
+    // Only the computer itself knows what is installed: a tool it reports as missing is listed, one nobody could look up is not.
+    const softwareNeeds = needs?.software ?? [];
+    const machineId = softwareNeeds.length > 0 ? metadata?.machineId ?? null : null;
+    const machineOnline = useMachinePresenceSummary(serverId, machineId, execution.binding).reachability === 'reachable';
+    const { facts: softwareFacts } = useBotTemplateSoftwareSetup({ needs: softwareNeeds, machineId, machineOnline, serverId, execution });
+    const software = softwareNeeds.filter((_need, index) => softwareFacts[index]?.status === 'missing');
+    const openMachine = machineId ? () => router.push(machinePageHref({ door: 'rail', target: { machineId, serverId }, tab: { id: 'setup', page: 'tools' } }) as never) : undefined;
     const channels = instance.channelNeeds ?? needs?.channels ?? [];
     const workflows = instance.sourceWorkflowNeeds ?? [];
     const render = (boundProviders: readonly string[]) => {
         const unboundChannels = channels.filter(need => !need.providerKinds.some(kind =>
             boundProviders.includes(kind) || boundProviders.includes(`happier.channel.${kind}`)));
         const rows = [
+            ...software.map(need => ({ kind: 'software', need, open: openMachine })),
             ...accounts.map(need => ({ kind: 'account', need, open: openAccounts })),
             ...mcp.map(need => ({ kind: 'mcp', need, open: openMcp })),
             ...unboundChannels.map(need => ({ kind: 'channel', need, open: onOpenConnections })),

@@ -6,6 +6,7 @@ import {
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import type { MachinePoolErrorV1, MachinePoolUpdateInputV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { TEAM_AUTHENTICATION_REQUIRED_MESSAGE } from '@happier-dev/protocol/teams';
 import fastify from 'fastify';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
@@ -63,6 +64,7 @@ import type { StoredCredentials } from '@/persistence';
 import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, createDeploymentCandidatePublicationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { logger } from '@/ui/logger';
 import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const credentialId = '00000000-0000-4000-8000-000000000001';
 const principal = { accountId: 'account-1', principalId: 'principal-1', credentialId,
@@ -104,6 +106,7 @@ function executionAuthorization(actionId: string, envelope: Parameters<typeof co
 
 function owner() {
   return {
+    receivingCustody: testAccountActionCustody,
     currentServerId: binding.serverIdentityId,
     resolveInstallationId: () => 'machine-installation-1',
     verifyExecutionAuthorization: async () => true,
@@ -112,10 +115,6 @@ function owner() {
     // The OS/Machine correspondence is a boundary; all Action logic stays real.
     resolveTarget: async () => target,
     executor: createCliActionExecutorHarness({ token: 'test-boundary-token', sessionId: '',
-      mode: 'plain', ctx: null,
-      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: {} }) },
-    }).executor,
-    resolvePatExecutor: () => createCliActionExecutorHarness({ token: 'test-boundary-token', sessionId: '',
       mode: 'plain', ctx: null,
       actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: {} }) },
     }).executor,
@@ -156,6 +155,7 @@ describe('private external Action origins with the real CLI executor', () => {
       });
       const restore = installAxiosFastifyAdapter({ app, origin: home });
       const prepare = createDaemonApprovalExecutionAuthorizationPreparer({
+        receivingCustody: testAccountActionCustody,
         machineId: target.machineId, serverId: binding.serverIdentityId, serverBaseUrl: home,
         daemonWorkSignal: new AbortController().signal,
         resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: target.machineId, serverIdentityId: binding.serverIdentityId }),
@@ -194,6 +194,7 @@ describe('private external Action origins with the real CLI executor', () => {
       });
       const restore = installAxiosFastifyAdapter({ app, origin: home });
       const prepare = createDaemonApprovalExecutionAuthorizationPreparer({
+        receivingCustody: testAccountActionCustody,
         machineId: target.machineId, serverId: binding.serverIdentityId, serverBaseUrl: home,
         daemonWorkSignal: new AbortController().signal,
         resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: target.machineId, serverIdentityId: binding.serverIdentityId }),
@@ -247,6 +248,7 @@ describe('private external Action origins with the real CLI executor', () => {
       });
       const restore = installAxiosFastifyAdapter({ app, origin: home });
       const prepare = createDaemonApprovalExecutionAuthorizationPreparer({
+        receivingCustody: testAccountActionCustody,
         machineId: target.machineId, serverId: binding.serverIdentityId, serverBaseUrl: home,
         daemonWorkSignal: new AbortController().signal,
         resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: target.machineId, serverIdentityId: binding.serverIdentityId }),
@@ -545,7 +547,7 @@ describe('private external Action origins with the real CLI executor', () => {
       expected: {
         ok: false,
         errorCode: 'team_authentication_required',
-        error: 'team_authentication_required',
+        error: TEAM_AUTHENTICATION_REQUIRED_MESSAGE,
       },
     },
   ])('RED: preserves credential-specific Team qualification when a $name', async ({
@@ -833,7 +835,7 @@ describe('private external Action origins with the real CLI executor', () => {
     });
     registerDaemonExternalActionRoute(ingress, { ...owner(), executor,
       currentServerId: 'home-profile-routing-id', currentServerHttpBaseUrl: homeUrl,
-      resolvePatExecutor: () => executor, currentMachineId: target.machineId,
+      currentMachineId: target.machineId,
       mintExecutionAuthorization: async ({ actionId, envelope }) => {
         const authorization = executionAuthorization(actionId, envelope, 'session-list-authorization');
         authorizedRequestId = authorization.binding.requestId;
@@ -965,7 +967,13 @@ describe('private external Action origins with the real CLI executor', () => {
       expect(frame?.body).toEqual(update);
       return reply.code(409).send(conflict);
     });
-    const host = { ...owner(), currentServerHttpBaseUrl: serverHttpBaseUrl, resolveEncryption: async () => projectedRoot(rootMaterial), executor: createCliActionExecutorHarness({
+    const encryption = projectedRoot(rootMaterial);
+    const host = { ...owner(), currentServerHttpBaseUrl: serverHttpBaseUrl, resolveEncryption: async () => encryption,
+      receivingCustody: {
+        ...testAccountActionCustody,
+        readInstalledAccountKeys: async () => ({ token: accountToken, encryption: encryption.accountContentEncryption }),
+      },
+      executor: createCliActionExecutorHarness({
       token: accountToken, serverId: binding.serverIdentityId, serverHttpBaseUrl, sessionId: '', mode: 'plain', ctx: null,
       actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: {} }) },
     }, { actionAutomations: createEmptyActionAutomationPort(principal.accountId), ...createAccountServerActionDeps({
@@ -985,7 +993,7 @@ describe('private external Action origins with the real CLI executor', () => {
       const envelope = await runWithServerHttpBaseUrl('http://unrelated-home.test', async () => {
         if (origin === 'http') {
           registerDaemonExternalActionRoute(ingress, { ...host,
-            resolvePatExecutor: () => host.executor, currentMachineId: target.machineId,
+            currentMachineId: target.machineId,
             mintExecutionAuthorization: async () => ({ ok: true, authorization: poolAuthorization }),
             verifyPat: async () => ({ ...principal, ok: true, expiresAt: null }) });
           const response = await ingress.inject({ method: 'POST', url: '/v1/actions/machines.pools.update', payload: request,

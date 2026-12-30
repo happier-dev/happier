@@ -35,9 +35,9 @@ function createStandingRouteBuilder() {
         },
     });
     return {
-        invoke: async (input: Readonly<{ userId: string; params: Readonly<{ sessionId: string }>; body: unknown }>) => {
+        invoke: async (input: Readonly<{ userId: string; params: Readonly<{ sessionId: string; besideSessionIds?: readonly string[] }>; body: unknown }>) => {
             const { reply, response } = await batch.invoke({ userId: input.userId,
-                body: { sessionIds: [input.params.sessionId], op: { kind: "attentionStanding", request: input.body } } });
+                body: { sessionIds: [input.params.sessionId, ...input.params.besideSessionIds ?? []], op: { kind: "attentionStanding", request: input.body } } });
             const entry = SessionOrganizationBatchResponseV1Schema.parse(response).results[0]!;
             return { reply, response: entry.ok ? entry.result : entry };
         },
@@ -207,7 +207,7 @@ describe("session attention standings on SQLite", () => {
         ).resolves.toBe(0);
     });
 
-    it("sets a reminder for an unfollowed reader with an inert retained cursor without re-enrolling tracking", async () => {
+    it.each(["alone", "beside a Session of their own"] as const)("sets a reminder for an unfollowed reader with an inert retained cursor without re-enrolling tracking, %s", async (selection) => {
         const owner = await db.account.create({
             data: { publicKey: `pk-${randomUUID()}` },
             select: { id: true },
@@ -217,6 +217,8 @@ describe("session attention standings on SQLite", () => {
             select: { id: true },
         });
         const sessionId = await createSession(owner.id);
+        const ownSessionId = await createSession(reader.id);
+        await db.session.updateMany({ where: { id: { in: [sessionId, ownSessionId] } }, data: { seq: 4 } });
         await db.sessionGrant.create({
             data: { principalKind: 'account',
                 sessionId,
@@ -229,7 +231,7 @@ describe("session attention standings on SQLite", () => {
             data: {
                 accountId: reader.id,
                 sessionId,
-                lastViewedSessionSeq: 0,
+                lastViewedSessionSeq: 1,
                 unreadSince: new Date(1_000),
             },
         });
@@ -237,7 +239,7 @@ describe("session attention standings on SQLite", () => {
         const remindAt = Date.now() + 60_000;
         const response = await createStandingRouteBuilder().invoke({
             userId: reader.id,
-            params: { sessionId },
+            params: { sessionId, ...(selection === "alone" ? {} : { besideSessionIds: [ownSessionId] }) },
             body: { remindAt },
         });
 
@@ -245,10 +247,12 @@ describe("session attention standings on SQLite", () => {
         expect(response.response).toEqual({
             standing: { sessionId, standing: false, remindAt, updatedAt: expect.any(Number) },
         });
-        await expect(db.accountSessionReadState.findUnique({
-            where: { accountId_sessionId: { accountId: reader.id, sessionId } },
+        const readCursor = (id: string) => db.accountSessionReadState.findUnique({
+            where: { accountId_sessionId: { accountId: reader.id, sessionId: id } },
             select: { lastViewedSessionSeq: true, unreadSince: true },
-        })).resolves.toEqual({ lastViewedSessionSeq: 0, unreadSince: new Date(1_000) });
+        });
+        await expect(readCursor(sessionId)).resolves.toEqual({ lastViewedSessionSeq: 1, unreadSince: new Date(1_000) });
+        if (selection !== "alone") await expect(readCursor(ownSessionId)).resolves.toEqual({ lastViewedSessionSeq: 4, unreadSince: null });
         await expect(db.accountSessionFollow.count({ where: { accountId: reader.id, sessionId } })).resolves.toBe(0);
     });
 
@@ -405,7 +409,7 @@ describe("session attention standings on SQLite", () => {
         ]);
     });
 
-    it("marks the attentionStandings scope and bumps the organization checkpoint", async () => {
+    it("publishes the standing change without sending a standalone badge push", async () => {
         const { accountId, sessionId } = await createAccountWithSession();
         const token = await createBadgePushToken(accountId);
         const unrelated = await createAccountWithSession();
@@ -432,13 +436,10 @@ describe("session attention standings on SQLite", () => {
             hint: { sessionOrganization: true, scope: "attentionStandings", sessionIds: [sessionId] },
         });
         await vi.runOnlyPendingTimersAsync();
-        await vi.waitFor(() => {
-            expect(deliveredMessages.filter((message) => message.to === token || message.to === unrelatedToken))
-                .toEqual([{ to: token, badge: 1, data: { type: "badge_refresh" } }]);
-        });
+        expect(deliveredMessages.filter((message) => message.to === token || message.to === unrelatedToken)).toEqual([]);
     });
 
-    it("does not schedule a badge refresh when the enclosing transaction rolls back", async () => {
+    it("rolls back the standing when the enclosing transaction fails", async () => {
         const { accountId, sessionId } = await createAccountWithSession();
         const token = await createBadgePushToken(accountId);
 
@@ -461,31 +462,26 @@ describe("session attention standings on SQLite", () => {
         expect(deliveredMessages.filter((message) => message.to === token)).toEqual([]);
     });
 
-    it("does not schedule a badge refresh for a standing write that changes nothing", async () => {
+    it("preserves the checkpoint on a repeated standing write", async () => {
         const { accountId, sessionId } = await createAccountWithSession();
         const token = await createBadgePushToken(accountId);
         const route = createStandingRouteBuilder();
 
         await route.invoke({ userId: accountId, params: { sessionId }, body: { standing: true } });
         await vi.runOnlyPendingTimersAsync();
-        await vi.waitFor(() => {
-            expect(deliveredMessages.filter((message) => message.to === token))
-                .toEqual([{ to: token, badge: 1, data: { type: "badge_refresh" } }]);
-        });
-
         const repeated = await route.invoke({ userId: accountId, params: { sessionId }, body: { standing: true } });
         expect(repeated.reply.statusCode).toBe(200);
         expect(repeated.response).toEqual({
             standing: { sessionId, standing: true, updatedAt: expect.any(Number) },
         });
         expect(vi.getTimerCount()).toBe(0);
-        expect(deliveredMessages.filter((message) => message.to === token)).toHaveLength(1);
+        expect(deliveredMessages.filter((message) => message.to === token)).toEqual([]);
         await expect(
             db.sessionOrganizationCheckpoint.findUnique({ where: { accountId }, select: { version: true } }),
         ).resolves.toEqual({ version: 1 });
     });
 
-    it("does not schedule a badge refresh when clearing a standing the account never declared", async () => {
+    it("keeps the checkpoint absent when clearing an undeclared standing", async () => {
         const { accountId, sessionId } = await createAccountWithSession();
         const token = await createBadgePushToken(accountId);
 

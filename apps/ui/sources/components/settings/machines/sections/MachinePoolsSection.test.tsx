@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 
 import { createMachineFixture, renderScreen, findTestInstanceByTypeWithProps } from '@/dev/testkit';
+import { createMachinePoolPrivateViewFixture } from '@/dev/testkit/fixtures/machinePoolFixtures';
+import { createPlainAccountReadHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { resolveItemSubtitleMaxLines } from '@/components/ui/lists/itemTextClamp';
@@ -16,6 +18,7 @@ import { getStorage, storage } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { resetMachinePoolSyncRuntimeForTests } from '@/sync/engine/machines/machinePoolSyncRuntime';
+import { invalidateMachinePoolProjection } from '@/sync/engine/machines/machinePoolProjection';
 
 import type { ActiveSelectionMachineGroup } from '../hooks/useActiveSelectionMachineGroups';
 
@@ -114,7 +117,7 @@ describe('MachinePoolsSection', () => {
         boundary.poolListFails = false;
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-a' })).toString('base64')}.signature`;
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
-        setRuntimeFetch(async (url) => {
+        setRuntimeFetch(async (url, init) => {
             boundary.requests.push(String(url));
             if (/\/v1\/features(?:\/authenticated)?$/.test(String(url))) {
                 if (boundary.featureFetchPending) return new Promise<Response>(() => {});
@@ -128,10 +131,11 @@ describe('MachinePoolsSection', () => {
                     },
                 });
             }
-            if (String(url).endsWith('/v1/account/encryption')) return Response.json({ mode: 'plain', updatedAt: 1 });
+            const admitted = createPlainAccountReadHttpResponse(new URL(String(url)).pathname, init);
+            if (admitted) return admitted;
             if (String(url).endsWith('/v2/account/settings')) return Response.json({ content: null, version: 0 });
             if (boundary.poolListFails) throw new Error('network_unreachable');
-            return Response.json({ pools: boundary.listedPools });
+            return Response.json({ pools: boundary.listedPools.map(createMachinePoolPrivateViewFixture) });
         });
         await publishPoolsFeature(true);
         retireActiveServerAccountScopeLifetime();
@@ -251,13 +255,10 @@ describe('MachinePoolsSection', () => {
     });
 
     it('reports a refresh failure truthfully with an explicit Retry instead of claiming the Home is offline', async () => {
-        // The read boundary fails, so the canonical projection records a failed status rather than
-        // an offline Home. Everything below it stays real.
-        boundary.poolListFails = true;
-        storage.getState().setMachinePoolListStatus(boundary.serverId, 'error');
         const { MachinePoolsSection } = await import('./MachinePoolsSection');
-
-        const screen = await renderScreen(<MachinePoolsSection groups={[group('idle')]} />);
+        const screen = await renderScreen(<MachinePoolsSection groups={[group('error')]} />);
+        boundary.poolListFails = true;
+        await act(async () => { await invalidateMachinePoolProjection(boundary.serverId).catch(() => {}); });
 
         await vi.waitFor(() => {
             expect(screen.findByTestId(`settings.machinePools.refreshFailed.${boundary.serverId}`)).toBeTruthy();
@@ -272,9 +273,13 @@ describe('MachinePoolsSection', () => {
         expect(row?.props.disabled).toBe(false);
         expect(findTestInstanceByTypeWithProps(screen, Item, { testID: `settings.machinePools.add.${boundary.serverId}` })?.props.disabled).toBe(false);
 
-        boundary.requests.length = 0;
+        boundary.poolListFails = false;
+        boundary.listedPools = [{ ...POOL_A, pool: { ...POOL_A.pool, name: 'Updated development', revision: 2 } }];
         await screen.pressByTestIdAsync(`settings.machinePools.retry.${boundary.serverId}`);
-        await vi.waitFor(() => expect(boundary.requests.some((url) => url.endsWith('/v1/machines/pools/list'))).toBe(true));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Updated development'));
+        expect(screen.findByTestId(`settings.machinePools.refreshFailed.${boundary.serverId}`)).toBeFalsy();
+        expect(findTestInstanceByTypeWithProps(screen, Item, { testID: `settings.machinePools.row.${boundary.serverId}.${POOL_A.pool.id}` })
+            ?.props.detail).not.toContain('machinePools.unavailable');
     });
 
     it('lists only the Pools a search matches, through the collection\'s own query match (TH MB-5)', async () => {

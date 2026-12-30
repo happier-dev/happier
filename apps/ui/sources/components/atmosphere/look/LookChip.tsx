@@ -47,17 +47,17 @@ export function LookPopover(
     & ({ target: LookTarget; children?: undefined } | { target?: undefined; children: React.ReactNode }),
 ) {
   if (!props.open) return null;
-  if (props.target && !props.target.editor) return <HomeLookPopover {...props} />;
+  if (props.target && !props.target.editor) return <HomeLookPopover {...props} surface={props.target.surface} />;
   const content = props.target
     ? <LookPanel editor={props.target.editor} testID="look-panel" />
     : props.children;
   return <LookPopoverSurface {...props} content={content} />;
 }
 
-function HomeLookPopover(props: LookPopoverAnchorProps) {
+function HomeLookPopover(props: LookPopoverAnchorProps & Readonly<{ surface: 'home' | 'new-session' }>) {
   // Bind the existing Settings writer while the panel code loads. The popover
   // can still start its focus and entry motion with the panel present.
-  const editor = useHomeAtmosphereEditor();
+  const editor = useHomeAtmosphereEditor(props.surface);
   return <LookPopoverSurface {...props} content={<LookPanel editor={editor} field testID="look-panel" />}
     accessibilityLabel={props.accessibilityLabel ?? t('settingsAppearance.glassControls.homeLook')} />;
 }
@@ -70,6 +70,7 @@ function LookPopoverSurface(props: LookPopoverAnchorProps & Readonly<{ content: 
         phonePresentation="sheet"
         // On a phone Home changes above the sheet as each choice applies (lab Home look sheet).
         sheetBackdrop="none"
+        sheetDismissOnClearBackdrop
         accessibilityLabel={props.accessibilityLabel ?? t('settingsAppearance.glassControls.look')}
         anchorRef={props.anchorRef}
         autoFocusOnOpen

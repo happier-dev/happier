@@ -1,5 +1,7 @@
 import { act } from 'react-test-renderer';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 
 /**
  * Imported from their own testkit modules rather than the `@/dev/testkit` barrel, for the reason
@@ -32,7 +34,7 @@ const modalState = vi.hoisted(() => ({
   alerts: [] as Array<{ title: string; body: string }>,
   /** What the operator types into the reason prompt; `null` cancels it. */
   promptResult: 'Copies the claimed template' as string | null,
-  promptResults: [] as Array<string | null>,
+  promptResults: [] as Array<string | null | Promise<string | null>>,
   prompts: [] as Array<{ title: string; body: string | undefined }>,
 }));
 const routerPush = vi.hoisted(() => vi.fn());
@@ -181,6 +183,12 @@ async function addHome(
     body: homeGovernanceProjectionFixture(projection),
   });
   harness.answer(home, `GET ${REPORTS_PATH}`, { body: { reports: REPORTS } });
+  const { listing } = reportedListingFixture();
+  for (const report of REPORTS) {
+    harness.answer(home, `GET ${REPORTS_PATH}?reportId=${report.id}`, { body: { reports: [], listing: {
+      ...listing, id: report.slug, status: report.listingOperation === 'restore' ? 'restricted' : 'live',
+    } } });
+  }
   return home;
 }
 
@@ -201,10 +209,53 @@ async function openReport(
 ) {
   await screen.pressByTestIdAsync(`home-community-reports-row:${reportId}`);
   await waitForHomeGovernance(() => {
-    expect(collectRenderedTestIds(screen.tree.toJSON())).toContain(
-      'home-community-report-pane',
-    );
+    expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-community-report-pane');
+    expect(screen.findByTestId('home-community-report-dismiss')
+      ?? screen.findByTestId('home-community-report-decision-unavailable')).not.toBeNull();
   });
+}
+
+const REPORT_LISTING_PATH = `${REPORTS_PATH}?reportId=${REPORTS[0].id}`;
+const REPORT_COMPARISON_PATH = `${REPORT_LISTING_PATH}&compareVersion=1.0.0`;
+
+function reportedListingFixture() {
+  const pack = (version: string, label: string) => ({
+    summary: { sourceId: 'community', kind: 'asset', itemId: REPORTS[0].slug, title: 'Pricing icons', version,
+      assetPackMetadata: { itemType: 'icon', itemCount: 1 } },
+    payload: { kind: 'asset', version, itemType: 'icon',
+      items: [{ id: 'pricing', label, mediaType: 'image/png',
+        contentBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZ1EAAAAASUVORK5CYII=' }] },
+    fetchedAt: REPORTS[0].createdAt,
+  });
+  const listing = {
+    id: 'listing-pricing',
+    status: 'restricted',
+    preview: pack('2.0.0', 'Updated pricing icon'),
+    comparison: null,
+    versions: [
+      { version: '2.0.0', changelog: 'Updated the pricing icon', createdAt: REPORTS[0].createdAt },
+      { version: '1.0.0', changelog: null, createdAt: REPORTS[0].createdAt - 1000 },
+    ],
+    history: {
+      items: [{
+        id: 'listing-restriction',
+        at: REPORTS[0].createdAt,
+        actor: { kind: 'account', accountId: 'account-ari', profile: null },
+        target: { kind: 'community_index_listing', id: 'listing-pricing', profile: null },
+        action: 'community_index.listing.restricted',
+        summary: { slug: REPORTS[0].slug, reason: 'Attribution review' },
+      }],
+      nextCursor: null,
+    },
+  };
+  return { listing, olderVersion: pack('1.0.0', 'Original pricing icon') };
+}
+
+async function openReportedListing(home: string) {
+  const screen = await renderReports(home);
+  await openReport(screen, REPORTS[0].id);
+  await screen.pressByTestIdAsync('home-community-report-listing');
+  return screen;
 }
 
 async function finishDecision(
@@ -242,6 +293,23 @@ afterEach(() => {
 });
 
 describe('HomeAdministrationCommunityReportsScreen', () => {
+
+  it('narrows the queue to listings that are restricted now, and back to everything open', async () => {
+    const screen = await renderReports(await addHome());
+    const rows = () => [...new Set(collectRenderedTestIds(screen.tree.toJSON()))].filter((id) => /^home-community-reports-row:[a-z-]+$/.test(id));
+    expect(rows()).toHaveLength(REPORTS.length);
+    // The queue leads: its filter first, and the decisions that need no report after it.
+    const order = collectRenderedTestIds(screen.tree.toJSON());
+    expect(order.indexOf('home-community-reports-filter:restricted')).toBeLessThan(order.indexOf(rows()[0]!));
+    expect(order.indexOf('home-community-verification-grant')).toBeGreaterThan(order.lastIndexOf(rows().at(-1)!));
+
+    await screen.pressByTestIdAsync('home-community-reports-filter:restricted');
+    expect(rows()).toEqual(['home-community-reports-row:report-appeal']);
+
+    await screen.pressByTestIdAsync('home-community-reports-filter:open');
+    expect(rows()).toHaveLength(REPORTS.length);
+  });
+
   it('explains why a direct link cannot open reports on an Index-disabled Home', async () => {
     const home = await addHome(undefined, false);
     harness.answer(home, `GET ${REPORTS_PATH}`, { status: 404, body: { error: 'not_found' } });
@@ -268,17 +336,77 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     expect(harness.requestsFor(REPORTS_PATH)).toHaveLength(1);
   });
 
+  it.each([
+    { reports: [], retained: 'home-community-reports-empty' },
+    { reports: REPORTS, retained: 'home-community-reports-row:report-spam' },
+  ])('keeps $retained visible after a failed refresh and retries the queue read', async ({ reports, retained }) => {
+    const home = await addHome();
+    harness.answer(home, `GET ${REPORTS_PATH}`, { body: { reports } });
+    resetHomeGovernanceEngineForTests();
+    const screen = await renderScreen(reportsPage(home));
+    await waitForHomeGovernance(() => expect(screen.findByTestId(retained)).not.toBeNull());
+
+    harness.answer(home, `GET ${REPORTS_PATH}`, { status: 503, body: { error: 'unavailable' } });
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    await act(async () => publishHomeAccountChange(home, [HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1]));
+    await waitForHomeGovernance(() => expect(screen.findByTestId('home-community-reports-stale')).not.toBeNull());
+    expect(screen.findByTestId(retained)).not.toBeNull();
+
+    harness.answer(home, `GET ${REPORTS_PATH}`, { body: { reports } });
+    await screen.pressByTestIdAsync('home-community-reports-retry');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('home-community-reports-stale')).toBeNull());
+    expect(screen.findByTestId(retained)).not.toBeNull();
+  });
+
+  it('offers an administrator decisions only for the publisher that Home permits them to moderate', async () => {
+    const home = await addHome({
+      viewer: { accountId: 'account-ari', homeRole: 'admin', status: 'active' },
+      capabilities: { ...homeGovernanceProjectionFixture().capabilities, manageHomeRoles: false },
+    });
+    const { listing } = reportedListingFixture();
+    harness.answer(home, `GET ${REPORT_LISTING_PATH}`, {
+      status: 403, body: { error: 'home_governance_forbidden' },
+    });
+    harness.answer(home, `GET ${REPORTS_PATH}?reportId=report-spam`, {
+      body: { reports: [], listing: { ...listing, status: 'live' } },
+    });
+    harness.answer(home, DISMISS_PATH, { body: { ok: true } });
+    const screen = await renderReports(home);
+    await openReport(screen, 'report-notice');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('home-community-report-decision-unavailable')).not.toBeNull());
+    for (const operation of ['restrict', 'restore', 'purge', 'dismiss']) {
+      expect(screen.findByTestId(`home-community-report-${operation}`)).toBeNull();
+    }
+    expect(modalState.prompts).toEqual([]);
+
+    await openReport(screen, 'report-spam');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('home-community-report-dismiss')).not.toBeNull());
+    await screen.pressByTestIdAsync('home-community-report-dismiss');
+    await finishDecision(screen, DISMISS_PATH);
+    await waitForHomeGovernance(() => expect(harness.requestsFor(DISMISS_PATH)).toHaveLength(1));
+    expect(harness.requestsFor(DISMISS_PATH)[0]?.input).toEqual({ reason: modalState.promptResult });
+  });
+
   it('purges the selected listing through its captured Home with one confirmation', async () => {
     const home = await addHome();
     const path = '/v1/community-index/operator/listings/pricing-page-kit/purge';
     harness.answer(home, path, { body: { ok: true } });
     const screen = await renderReports(home);
     await openReport(screen, 'report-notice');
+    // Removing the listing for good is the rare decision: it stands in the menu, not beside Restrict and Dismiss.
+    await waitForHomeGovernance(() => expect(screen.findByTestId('home-community-report-more')).not.toBeNull());
+    expect(screen.findByTestId('home-community-report-purge')).toBeNull();
+    const { ItemRowActions } = await import('@/components/ui/lists/ItemRowActions');
+    const choosePurge = async () => {
+      const purge = screen.findAllByType(ItemRowActions).flatMap((menu) => menu.props.actions)
+        .find((action: { id: string }) => action.id === 'home-community-report-purge');
+      await act(async () => { purge.onPress(); });
+    };
     modalState.promptResult = null;
-    await screen.pressByTestIdAsync('home-community-report-purge');
+    await choosePurge();
     expect(harness.requestsFor(path)).toHaveLength(0);
     modalState.promptResult = 'Court ordered removal';
-    await screen.pressByTestIdAsync('home-community-report-purge');
+    await choosePurge();
     await waitForHomeGovernance(() => {
       expect(screen.findByTestId('actions.confirmation-review.decision-approve')).toBeNull();
       expect(harness.requestsFor(path)).toHaveLength(1);
@@ -324,16 +452,60 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     });
   });
 
-  it.each(['grant', 'revoke'] as const)('can %s verification without an open report through the exact Home Action', async operation => {
+  it('grants the publication shown in the reason prompt and allows a fresh review after a change', async () => {
     const home = await addHome();
-    const path = `/v1/community-index/operator/listings/independent-kit/verification/${operation}`;
+    const lookup = `GET ${REPORTS_PATH}?slug=independent-kit`;
+    const path = '/v1/community-index/operator/listings/independent-kit/verification/grant';
+    const original = { version: '2.0.0', publisherByline: 'Original Publisher' };
+    const current = { version: '3.0.0', publisherByline: 'Current Publisher' };
+    const auditedReason = 'Publisher checked by operator';
+    harness.answer(home, `GET ${REPORTS_PATH}`, { body: { reports: [] } });
+    harness.answer(home, lookup, { body: { reports: [], reviewedPublication: original } });
+    harness.answer(home, path, { status: 409, body: { error: 'community_index_publication_changed' } });
+    const reason = createDeferred<string>();
+    modalState.promptResults = ['independent-kit', reason.promise];
+    resetHomeGovernanceEngineForTests();
+    const screen = await renderScreen(reportsPage(home));
+    await waitForHomeGovernance(() => expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-community-reports-empty'));
+
+    const firstGrant = screen.pressByTestIdAsync('home-community-verification-grant');
+    try {
+      await waitForHomeGovernance(() => expect(modalState.prompts[1]?.body).toContain(original.version));
+      expect(modalState.prompts[1]?.body).toContain(original.publisherByline);
+      harness.answer(home, lookup, { body: { reports: [], reviewedPublication: current } });
+    } finally {
+      reason.resolve(auditedReason);
+      await firstGrant;
+    }
+    await waitForHomeGovernance(() => {
+      expect(harness.requestsFor(path)[0]).toMatchObject({
+        serverId: home, input: { reason: auditedReason, reviewedPublication: original },
+      });
+      expect(modalState.alerts[0]?.body).toBe('homeGovernance.communityReports.changedElsewhere');
+    });
+
+    harness.answer(home, path, { body: { ok: true } });
+    modalState.promptResults = ['independent-kit', auditedReason];
+    await screen.pressByTestIdAsync('home-community-verification-grant');
+    await waitForHomeGovernance(() => {
+      expect(modalState.prompts[3]?.body).toContain(current.version);
+      expect(modalState.prompts[3]?.body).toContain(current.publisherByline);
+      expect(harness.requestsFor(path)[1]?.input).toEqual({ reason: auditedReason, reviewedPublication: current });
+    });
+    const { readPresentationNotices } = await import('@/components/sessions/presentation/presentationNotices');
+    await waitForHomeGovernance(() => expect(readPresentationNotices().at(-1)?.message).toContain('independent-kit'));
+  });
+
+  it('can revoke verification without an open report through the exact Home Action', async () => {
+    const home = await addHome();
+    const path = '/v1/community-index/operator/listings/independent-kit/verification/revoke';
     harness.answer(home, `GET ${REPORTS_PATH}`, { body: { reports: [] } });
     harness.answer(home, path, { body: { ok: true } });
     modalState.promptResults = ['independent-kit', 'Publisher checked by operator'];
     resetHomeGovernanceEngineForTests();
     const screen = await renderScreen(reportsPage(home));
     await waitForHomeGovernance(() => expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-community-reports-empty'));
-    await screen.pressByTestIdAsync(`home-community-verification-${operation}`);
+    await screen.pressByTestIdAsync('home-community-verification-revoke');
     await waitForHomeGovernance(() => expect(harness.requestsFor(path)).toHaveLength(1));
     expect(harness.requestsFor(path)[0]?.serverId).toBe(home);
     expect(harness.requestsFor(path)[0]?.input).toEqual({ reason: 'Publisher checked by operator' });
@@ -345,6 +517,9 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
   it('does not send a verification change when its audited reason is cancelled', async () => {
     const home = await addHome();
     const screen = await renderReports(home);
+    harness.answer(home, `GET ${REPORTS_PATH}?slug=independent-kit`, {
+      body: { reports: [], reviewedPublication: { version: '2.0.0', publisherByline: 'Original Publisher' } },
+    });
     modalState.promptResults = ['independent-kit', null];
     await screen.pressByTestIdAsync('home-community-verification-grant');
     expect(harness.requestsFor('/v1/community-index/operator/listings/independent-kit/verification/grant')).toHaveLength(0);
@@ -411,6 +586,8 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     const preview = textUnder(screen.findByTestId('home-community-report-restrict-preview'));
     expect(preview).toContain('Copies the claimed template');
     expect(preview).not.toContain('Initial reason');
+    // The preview is the notice its publisher gets, which names the listing by its title.
+    expect(preview).toContain('Pricing page kit');
     expect(harness.requestsFor(RESTRICT_PATH)).toHaveLength(0);
     await screen.pressByTestIdAsync('home-community-report-restrict-confirm');
     await finishDecision(screen, RESTRICT_PATH);
@@ -448,6 +625,189 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     ).toHaveLength(0);
   });
 
+  it('opens a restricted listing and compares a retained version from its report', async () => {
+    const home = await addHome();
+    const { listing, olderVersion } = reportedListingFixture();
+    harness.answer(home, `GET ${REPORT_LISTING_PATH}`, { body: { reports: [], listing } });
+    harness.answer(home, `GET ${REPORT_COMPARISON_PATH}`, {
+      body: { reports: [], listing: { ...listing, comparison: olderVersion } },
+    });
+    const screen = await openReportedListing(home);
+    await waitForHomeGovernance(() => {
+      expect(textUnder(screen.findByTestId('store.asset.gallery'))).toContain('Updated pricing icon');
+      expect(textUnder(screen.findByTestId('home-community-report-versions'))).toContain('Updated the pricing icon');
+      expect(screen.findByTestId('home-activity-row:listing-restriction')).not.toBeNull();
+    });
+    const listingReads = harness.requestsFor(REPORT_LISTING_PATH).length;
+    await screen.pressByTestIdAsync('home-community-report-version:1.0.0');
+    await waitForHomeGovernance(() => {
+      const text = textUnder(screen.root).replaceAll('|', '');
+      expect(text).toContain('Original pricing icon');
+    });
+    expect(harness.requestsFor(REPORT_LISTING_PATH)).toHaveLength(listingReads);
+  });
+
+  it('refreshes the current version and gallery after comparing a newer reported listing', async () => {
+    const home = await addHome();
+    const { listing, olderVersion } = reportedListingFixture();
+    const picture = (letter: string, contentBase64: string) => ({ key: letter.repeat(64), mediaType: 'image/png', contentBase64 });
+    const previousPicture = picture('a', 'QUFB');
+    const currentPicture = picture('b', 'QkJC');
+    harness.answer(home, `GET ${REPORT_LISTING_PATH}`, { body: { reports: [], listing: { ...listing, gallery: [previousPicture] } } });
+    const screen = await renderReports(home);
+    await openReport(screen, REPORTS[0].id);
+    const listingReads = harness.requestsFor(REPORT_LISTING_PATH).length;
+
+    const version = '3.0.0';
+    const current = {
+      ...listing,
+      preview: {
+        ...listing.preview,
+        summary: { ...listing.preview.summary, version },
+        payload: {
+          ...listing.preview.payload,
+          version,
+          items: listing.preview.payload.items.map(item => ({ ...item, label: 'Redrawn pricing icon' })),
+        },
+        listingDetails: { markdownDescription: '', tags: [], galleryKeys: [currentPicture.key] },
+      },
+      versions: [{ version, changelog: null, createdAt: REPORTS[0].createdAt + 1000 }, ...listing.versions],
+    };
+    const refresh = createDeferred<void>();
+    harness.answer(home, `GET ${REPORT_LISTING_PATH}`, {
+      respondAfter: refresh.promise,
+      body: { reports: [], listing: { ...current, gallery: [currentPicture] } },
+    });
+    harness.answer(home, `GET ${REPORT_COMPARISON_PATH}`, {
+      body: { reports: [], listing: { ...current, comparison: olderVersion } },
+    });
+    const galleryImages = () => screen.findAll(node => node.props.testID === 'store.listing.gallery.image' && typeof node.props.uri === 'string')
+      .map(node => node.props.uri);
+    try {
+      await screen.pressByTestIdAsync('home-community-report-listing');
+      expect(screen.findByTestId('home-community-report-version:2.0.0.current')).not.toBeNull();
+      expect(galleryImages()).toEqual(['data:image/png;base64,QUFB']);
+      await screen.pressByTestIdAsync('home-community-report-version:1.0.0');
+      await waitForHomeGovernance(() => {
+        expect(textUnder(screen.findByTestId('store.asset.comparison'))).toContain('Redrawn pricing icon');
+      });
+      await act(async () => Modal.hideAll());
+      expect(screen.findByTestId('store.asset.comparison')).toBeNull();
+      expect(galleryImages()).toEqual(['data:image/png;base64,QUFB']);
+    } finally {
+      refresh.resolve();
+    }
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId('home-community-report-version:3.0.0.current')).not.toBeNull();
+      expect(screen.findByTestId('home-community-report-version:2.0.0.current')).toBeNull();
+      expect(galleryImages()).toEqual(['data:image/png;base64,QkJC']);
+    });
+    expect(harness.requestsFor(REPORT_LISTING_PATH)).toHaveLength(listingReads + 1);
+  });
+
+  it('shows the pictures and the long description of a restricted listing as they are now', async () => {
+    const home = await addHome();
+    const { listing } = reportedListingFixture();
+    const picture = (letter: string, contentBase64: string) => ({ key: letter.repeat(64), mediaType: 'image/png', contentBase64 });
+    const gallery = [picture('b', 'QkJC'), picture('a', 'QUFB')];
+    harness.answer(home, `GET ${REPORT_LISTING_PATH}`, { body: { reports: [], listing: { ...listing, gallery,
+      preview: { ...listing.preview, listingDetails: { markdownDescription: 'Icons redrawn by hand.', tags: ['pricing'],
+        galleryKeys: gallery.map(({ key }) => key) } } } } });
+    const screen = await openReportedListing(home);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.gallery')).not.toBeNull());
+    const pictures = screen.findAll(node => node.props.testID === 'store.listing.gallery.image' && typeof node.props.uri === 'string');
+    expect(pictures.map(node => node.props.uri)).toEqual(['data:image/png;base64,QkJC', 'data:image/png;base64,QUFB']);
+    expect(textUnder(screen.root)).toContain('Icons redrawn by hand.');
+  });
+
+  it('shows two sticker versions as named pictures by what was added, removed and changed, never as encoded data', async () => {
+    const home = await addHome();
+    const { listing, olderVersion } = reportedListingFixture();
+    const [icon] = olderVersion.payload.items;
+    const older = { ...olderVersion, summary: { ...olderVersion.summary, assetPackMetadata: { itemType: 'icon', itemCount: 3 } }, payload: { ...olderVersion.payload, credit: { text: 'Drawn by Mira' },
+      items: [icon, { ...icon, id: 'gone', label: 'Old banner' }, { ...icon, id: 'same', label: 'Coin' }] } };
+    const newer = { ...listing.preview, summary: { ...listing.preview.summary, assetPackMetadata: { itemType: 'icon', itemCount: 3 } }, payload: { ...listing.preview.payload,
+      items: [...listing.preview.payload.items, { ...icon, id: 'same', label: 'Coin' }, { ...icon, id: 'new', label: 'Fake badge' }] } };
+    harness.answer(home, `GET ${REPORT_LISTING_PATH}`, { body: { reports: [], listing: { ...listing, preview: newer } } });
+    harness.answer(home, `GET ${REPORT_COMPARISON_PATH}`, {
+      body: { reports: [], listing: { ...listing, preview: newer, comparison: older } },
+    });
+    const screen = await openReportedListing(home);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('home-community-report-version:1.0.0')).not.toBeNull());
+    await screen.pressByTestIdAsync('home-community-report-version:1.0.0');
+
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.asset.comparison')).not.toBeNull());
+    const group = (name: string) => textUnder(screen.findByTestId(`store.asset.comparison.${name}`));
+    expect(group('added')).toContain('Fake badge');
+    expect(group('removed')).toContain('Old banner');
+    expect(group('changed')).toContain('Original pricing icon');
+    expect(group('changed')).toContain('Updated pricing icon');
+    expect(group('unchanged')).toContain('Coin');
+    expect(textUnder(screen.findByTestId('store.asset.comparison'))).toContain('Drawn by Mira');
+    expect(textUnder(screen.root)).not.toContain(icon.contentBase64.slice(0, 12));
+  });
+
+  it('keeps the listing and the open comparison visible while the report queue refreshes the listing', async () => {
+    const home = await addHome();
+    const { listing, olderVersion } = reportedListingFixture();
+    harness.answer(home, `GET ${REPORT_LISTING_PATH}`, { body: { reports: [], listing } });
+    harness.answer(home, `GET ${REPORT_COMPARISON_PATH}`, {
+      body: { reports: [], listing: { ...listing, comparison: olderVersion } },
+    });
+    const screen = await openReportedListing(home);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('home-community-report-version:1.0.0')).not.toBeNull());
+    await screen.pressByTestIdAsync('home-community-report-version:1.0.0');
+    const comparisonText = () => textUnder(screen.root).replaceAll('|', '');
+    await waitForHomeGovernance(() => expect(comparisonText()).toContain('Original pricing icon'));
+
+    const refreshed = { ...listing, versions: listing.versions.map(version => ({ ...version, changelog: 'Refreshed version note' })) };
+    const response = createDeferred<void>();
+    harness.answer(home, `GET ${REPORT_LISTING_PATH}`, { respondAfter: response.promise, body: { reports: [], listing: refreshed } });
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const previousReads = harness.requestsFor(REPORT_LISTING_PATH).length;
+    try {
+      await act(async () => publishHomeAccountChange(home, [HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1]));
+      await waitForHomeGovernance(() => expect(harness.requestsFor(REPORT_LISTING_PATH)).toHaveLength(previousReads + 1));
+      expect(comparisonText()).toContain('Original pricing icon');
+      expect(textUnder(screen.findByTestId('store.asset.gallery'))).toContain('Updated pricing icon');
+    } finally {
+      response.resolve();
+    }
+    await waitForHomeGovernance(() => {
+      expect(textUnder(screen.findByTestId('home-community-report-versions'))).toContain('Refreshed version note');
+      expect(comparisonText()).toContain('Original pricing icon');
+    });
+  });
+
+  it('alerts on a failed Compare and keeps the listing, versions, and activity available', async () => {
+    const home = await addHome();
+    const { listing, olderVersion } = reportedListingFixture();
+    harness.answer(home, `GET ${REPORT_LISTING_PATH}`, { body: { reports: [], listing } });
+    harness.answer(home, `GET ${REPORT_COMPARISON_PATH}`, { status: 503, body: { error: 'unavailable' } });
+    const screen = await openReportedListing(home);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('home-community-report-version:1.0.0')).not.toBeNull());
+    await screen.pressByTestIdAsync('home-community-report-version:1.0.0');
+    await waitForHomeGovernance(() => expect(modalState.alerts).toHaveLength(1));
+    expect(textUnder(screen.findByTestId('store.asset.gallery'))).toContain('Updated pricing icon');
+    expect(textUnder(screen.findByTestId('home-community-report-versions'))).toContain('Updated the pricing icon');
+    expect(screen.findByTestId('home-activity-row:listing-restriction')).not.toBeNull();
+
+    harness.answer(home, `GET ${REPORT_COMPARISON_PATH}`, {
+      body: { reports: [], listing: { ...listing, comparison: olderVersion } },
+    });
+    await screen.pressByTestIdAsync('home-community-report-version:1.0.0');
+    await waitForHomeGovernance(() => expect(textUnder(screen.root).replaceAll('|', '')).toContain('Original pricing icon'));
+  });
+
+  it('shows the existing older-Home message when the Home only returns the queue', async () => {
+    const home = await addHome();
+    harness.answer(home, `GET ${REPORT_LISTING_PATH}`, { body: { reports: REPORTS } });
+    const screen = await openReportedListing(home);
+    await waitForHomeGovernance(() => expect(textUnder(screen.root)).toContain('homeGovernance.unsupportedBody'));
+    expect(screen.findByTestId('home-community-report-restrict')).toBeNull();
+    expect(screen.findByTestId('home-community-report-dismiss')).toBeNull();
+  });
+
   it('lets an operator restore the listing from its original report without an appeal', async () => {
     const home = await addHome();
     harness.answer(home, RESTORE_PATH, { body: { ok: true } });
@@ -472,6 +832,30 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     });
   });
 
+  it('restores a restricted listing by address after its only report is dismissed', async () => {
+    const home = await addHome();
+    const dismissPath = '/v1/community-index/operator/reports/report-notice/dismiss';
+    harness.answer(home, `GET ${REPORTS_PATH}`, {
+      body: { reports: [{ ...REPORTS[0], listingOperation: 'restore' }] },
+    });
+    harness.answer(home, dismissPath, { body: { ok: true } });
+    harness.answer(home, RESTORE_PATH, { body: { ok: true } });
+    const screen = await renderScreen(reportsPage(home));
+    await waitForHomeGovernance(() => expect(screen.findByTestId('home-community-reports-row:report-notice')).not.toBeNull());
+    await openReport(screen, 'report-notice');
+    modalState.promptResult = 'Resolved report';
+    harness.answer(home, `GET ${REPORTS_PATH}`, { body: { reports: [] } });
+    await screen.pressByTestIdAsync('home-community-report-dismiss');
+    await finishDecision(screen, dismissPath);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('home-community-reports-empty')).not.toBeNull());
+
+    modalState.promptResults = ['pricing-page-kit', 'Confirmed restored rights'];
+    await screen.pressByTestIdAsync('home-community-listing-restore');
+    await finishDecision(screen, RESTORE_PATH);
+    await waitForHomeGovernance(() => expect(harness.requestsFor(RESTORE_PATH)).toHaveLength(1));
+    expect(harness.requestsFor(RESTORE_PATH)[0]).toMatchObject({ serverId: home, input: { reason: 'Confirmed restored rights' } });
+  });
+
   it('dismisses a report from a Home that omits its listing operation', async () => {
     const home = await addHome();
     const { listingOperation: _operation, ...report } = REPORTS[2];
@@ -482,7 +866,7 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     const actions = collectRenderedTestIds(screen.tree.toJSON());
     expect(actions).not.toContain('home-community-report-restore');
     expect(actions).not.toContain('home-community-report-restrict');
-    expect(actions).toContain('home-community-report-purge');
+    expect(actions).toContain('home-community-report-more');
     modalState.promptResult = 'Report names no problem';
 
     await screen.pressByTestIdAsync('home-community-report-dismiss');

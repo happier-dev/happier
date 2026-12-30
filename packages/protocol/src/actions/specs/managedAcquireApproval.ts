@@ -2,6 +2,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ManagedAcquireInputV1Schema, readReviewedManagedEnrollmentIdentityV1, resolveManagedAcquireReviewV1 } from '../../machines/managed/actionsV1.js';
 import { ManagedMachineEnrollmentIdentityV1Schema, type ManagedMachineEnrollmentIdentityV1 } from '../../machines/managed/enrollmentIdentityV1.js';
+import { ManagedCreationScopeRetentionChoiceV1Schema } from '../../machines/managed/managedMachineV1.js';
 import { ManagedAcquireStartV1Schema } from '../../machines/managed/agentStartV1.js';
 import { MachineSetupV1Schema } from '../../machines/managed/machineSetupV1.js';
 import { ProviderNativeOptionFactsV1Schema } from '../../machines/managed/providerFactsV1.js';
@@ -12,6 +13,7 @@ import { resolveMachineRetentionNativeIntentV1 } from '../../machines/managed/re
 import { resolvePluginLocalizedStringV2Text } from '../../plugins/contributions/publicTypes.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import type { ActionInputOption } from '../actionInputHintsRuntime.js';
+import { MANAGED_RETENTION_SCOPE_APPROVAL_FIELD } from './machineInputHints.js';
 import { ADMIN_ACCESS_OPTIONS } from './machine/adminAccess.js';
 import { selectTeamCredentialSourcesForApproval } from './teamCredentialApproval.js';
 import { readRecord } from '../../inputs/inputRecords.js';
@@ -19,6 +21,7 @@ import { readRecord } from '../../inputs/inputRecords.js';
 const reviewSchema = lazyZodSchema(() => z.strictObject({
   homeId: z.string(), provider: z.string(), name: z.optional(z.string()), size: z.string(),
   price: z.string(), lifetime: z.string(),
+  creationScopeRetention: z.optional(ManagedCreationScopeRetentionChoiceV1Schema.def.shape.effect),
   wakeOnAcceptedMessage: z.optional(z.boolean()), workspaceAttachment: z.optional(z.string()),
   // RELOAD 78 retained raw native facts. Read those through the same presenter as new reviews.
   nativeFacts: z.optional(z.pipe(z.union([z.string(), ProviderNativeOptionFactsV1Schema]),
@@ -82,7 +85,8 @@ function projectReview(value: unknown) {
       price.label === undefined ? null : resolvePluginLocalizedStringV2Text(price.label),
       `${formatProviderAmount(price)} ${formatPriceUnit(price.unit)}`, price.source,
     ].filter(Boolean).join(' · ')).join('; ') : presentManagedCost(cost).value,
-    lifetime, ...(facts?.nativeFacts ? { nativeFacts: describeNativeChoices(facts.nativeFacts) } : {}),
+    lifetime, ...(input.creationScopeRetention ? { creationScopeRetention: input.creationScopeRetention.effect } : {}),
+    ...(facts?.nativeFacts ? { nativeFacts: describeNativeChoices(facts.nativeFacts) } : {}),
     ...(effect.wakeOnAcceptedMessage === undefined ? {} : { wakeOnAcceptedMessage: effect.wakeOnAcceptedMessage }),
     ...(attachment ? { workspaceAttachment: 'Uses your existing workspace. Happier copies a small helper into ~/.happier.' }
       : oneOffInput ? { enrollmentIdentity: oneOffInput.enrollmentIdentity }
@@ -107,13 +111,14 @@ export const managedAcquireApprovalPresentation = {
     { path: 'size', title: 'Selected size', widget: 'text', required: true },
     { path: 'price', title: 'Provider price', widget: 'text', required: true },
     { path: 'lifetime', title: 'Keep and lifetime', widget: 'text', required: true },
+    MANAGED_RETENTION_SCOPE_APPROVAL_FIELD,
     { path: 'wakeOnAcceptedMessage', title: 'Wake on accepted message', widget: 'boolean' },
     { path: 'workspaceAttachment', title: 'Workspace attachment', widget: 'text' },
     { path: 'nativeFacts', title: 'Selected native choices', widget: 'text' },
     { path: 'enrollmentIdentity.role', title: 'Enrollment identity', widget: 'select', options: Object.values({
-      server: { value: 'server', label: 'Runs as a dedicated user on the machine.\nAgents share a Linux user until separate users are enabled in Security.',
+      server: { value: 'server', label: 'Runs as a dedicated user on the machine.\nSetup asks for a separate Linux user for each person\'s agents.',
         labelKey: 'managedMachines.identity.approvalServer' },
-      deployTarget: { value: 'deployTarget', label: 'Runs as a dedicated user on the machine.\nAgents share a Linux user until separate users are enabled in Security.',
+      deployTarget: { value: 'deployTarget', label: 'Runs as a dedicated user on the machine.\nSetup asks for a separate Linux user for each person\'s agents.',
         labelKey: 'managedMachines.identity.approvalDeployTarget' },
       personal: { value: 'personal', label: 'Runs as your existing account on your personal machine. No separate Happier user is set up.',
         labelKey: 'managedMachines.identity.approvalPersonal' },

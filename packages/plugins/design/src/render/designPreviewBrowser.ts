@@ -10,7 +10,7 @@ import { designStylesheetDataUri } from './stylesheetDataUri.js';
 import { designBrowserMedia } from './designBrowserMedia.js';
 import { clampDesignZoom, DESIGN_ZOOM_STEP, designZoomText } from './designCanvasStore.js';
 import { attachDesignFrameRenderer, DESIGN_FRAME_PAPER } from './renderDesignFrame.js';
-import { resolveDesignRenderScene } from './resolveDesignRenderScene.js';
+import { resolveDesignFrameModeId, resolveDesignRenderScene } from './resolveDesignRenderScene.js';
 
 const previewCss = `
 .design-preview__empty{color:var(--fg)}
@@ -25,7 +25,7 @@ const previewCss = `
 .design-preview__label b{margin-right:.375rem;color:var(--fg);font-weight:600}
 .design-preview__box{position:relative;overflow:hidden;border-radius:4px;background:${DESIGN_FRAME_PAPER};box-shadow:0 0 0 1px var(--line),0 8px 24px rgba(0,0,0,.06)}
 .design-preview__frame{position:absolute;inset:0 auto auto 0;transform-origin:top left}
-.design-preview__toolbar{position:absolute;left:50%;bottom:20px;transform:translateX(-50%);box-sizing:border-box;max-width:calc(100% - 24px);display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:4px;padding:4px;border-radius:12px;background:var(--bg);box-shadow:0 0 0 1px var(--line),0 8px 28px rgba(0,0,0,.14)}
+.design-preview__toolbar{position:absolute;left:50%;bottom:20px;transform:translateX(-50%);box-sizing:border-box;width:max-content;max-width:calc(100% - 24px);display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:4px;padding:4px;border-radius:12px;background:var(--bg);box-shadow:0 0 0 1px var(--line),0 8px 28px rgba(0,0,0,.14)}
 .design-preview__toolbar button{appearance:none;display:inline-flex;align-items:center;justify-content:center;min-height:2rem;min-width:2rem;gap:.375rem;padding:0 .625rem;border:0;border-radius:8px;background:transparent;color:var(--fg);font:inherit;font-size:.875rem;font-weight:500;cursor:pointer}
 .design-preview__toolbar button:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .design-preview__toolbar button:disabled{opacity:.4;cursor:default}
@@ -39,6 +39,7 @@ const previewCss = `
 .design-preview__seg button[aria-pressed=true]{background:var(--bg);box-shadow:0 0 0 1px var(--line),0 1px 2px rgba(0,0,0,.08)}
 .design-preview__seg[hidden],.design-preview__dv[hidden]{display:none}
 .design-preview__dv{width:1px;height:20px;margin:0 4px;background:var(--line)}
+.design-preview__zooms{display:flex;align-items:center;gap:inherit}
 .design-preview__zoom{min-width:3.5rem;font-variant-numeric:tabular-nums}
 .design-preview__stage[data-commenting]{cursor:crosshair}
 .design-preview__pins{position:absolute;inset:0;pointer-events:none}
@@ -46,7 +47,7 @@ const previewCss = `
 .design-preview__pin[aria-current=true]{background:var(--fg);color:var(--bg);transform:scale(1.12)}
 .design-preview__pin:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){.design-preview__pin{transition:none}}
-@container (max-width:639px){.design-preview__board{padding:24px 16px 96px}.design-preview__toolbar{left:8px;right:8px;bottom:8px;max-width:none;transform:none;gap:2px}.design-preview__toolbar select{max-width:7.5rem}.design-preview__dv,.design-preview__text{display:none}.design-preview__toolbar button{padding:0 .5rem}.design-preview__zoom{min-width:3rem}}
+@container (max-width:639px){.design-preview__board{padding:24px 16px 96px}.design-preview__toolbar{left:8px;right:8px;bottom:8px;width:auto;max-width:none;transform:none;gap:2px}.design-preview__toolbar select{max-width:7.5rem}.design-preview__dv,.design-preview__text{display:none}.design-preview__toolbar button{padding:0 .5rem}.design-preview__zoom{min-width:3rem}}
 .design-preview[data-mode=compare] .design-preview__board{width:100%;min-height:0;padding:0;justify-items:stretch}
 .design-preview[data-mode=compare] .design-preview__stage{flex:none;overflow:visible;background:none;cursor:default}
 `;
@@ -205,7 +206,9 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         const bySize = [...new Set(frameIds.flatMap(id => designFrameViewports(work, id, viewports)))].sort((left, right) => right.width - left.width);
         let viewportId = (bySize.find(viewport => viewport.width <= screenWidth) ?? bySize.at(-1))?.id;
         let frameId = frameIds.find(id => { const locked = work.frames[id]!.viewportId; return !locked || locked === viewportId; }) ?? frameIds[0]!;
-        let modeId = work.themeModes.find(mode => mode.kind === preferredTheme)?.id ?? work.themeModes[0]?.id;
+        const preferredModeId = work.themeModes.find(mode => mode.kind === preferredTheme)?.id ?? work.themeModes[0]?.id;
+        // Each frame opens in the mode it was saved with; the guest's own pick then holds for every frame.
+        let chosenModeId: string | undefined;
         let playing = false;
         let zoom: number | undefined;
         let dimensions = { width: 0, height: 0 };
@@ -225,13 +228,12 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
             return { id, label: locked ? `${work.nodes[id]!.title} · ${locked.name}` : work.nodes[id]!.title };
         }), frameId);
         framePicker.hidden = frameIds.length === 1;
-        function drawThemes() {
+        function drawThemes(modeId: string | undefined) {
             if (!themePicker) return;
             setSegments(themePicker, work.themeModes.map(mode => ({ id: mode.id, name: mode.name,
                 content: mode.kind === 'light' || mode.kind === 'dark' ? [icon(document, mode.kind === 'light' ? 'sun' : 'moon')] : [mode.name] })),
-            modeId, id => { modeId = id; drawThemes(); draw(); });
+            modeId, id => { chosenModeId = id; draw(); });
         }
-        drawThemes();
         // The share's review layer: a comment tool while the person may pin, and the pins of the comments it holds.
         const review = input.review;
         let commenting = false;
@@ -264,10 +266,14 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         play.setAttribute('data-toggle', '');
         play.setAttribute('aria-pressed', 'false');
         divider();
-        button(toolbar, 'Zoom out', [icon(document, 'minus')], () => { zoom = clampDesignZoom(currentZoom() / DESIGN_ZOOM_STEP); layout(); });
-        const fit = button(toolbar, 'Fit to screen', [], () => { zoom = undefined; layout(); });
+        // Zoom stays together when a narrow viewer wraps the toolbar.
+        const zooms = document.createElement('div');
+        zooms.className = 'design-preview__zooms';
+        toolbar.append(zooms);
+        button(zooms, 'Zoom out', [icon(document, 'minus')], () => { zoom = clampDesignZoom(currentZoom() / DESIGN_ZOOM_STEP); layout(); });
+        const fit = button(zooms, 'Fit to screen', [], () => { zoom = undefined; layout(); });
         fit.className = 'design-preview__zoom';
-        button(toolbar, 'Zoom in', [icon(document, 'plus')], () => { zoom = clampDesignZoom(currentZoom() * DESIGN_ZOOM_STEP); layout(); });
+        button(zooms, 'Zoom in', [icon(document, 'plus')], () => { zoom = clampDesignZoom(currentZoom() * DESIGN_ZOOM_STEP); layout(); });
         preview.append(stylesheet, stage);
         if (input.mode !== 'compare') preview.append(toolbar);
         root.replaceChildren(preview);
@@ -341,6 +347,9 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
                 viewportId, id => { viewportId = id; draw(); });
             viewportPicker.hidden = available.length === 1;
             viewportDivider.hidden = viewportPicker.hidden || framePicker.hidden;
+            const savedModeId = work.themeModes.some(mode => mode.id === frame.modeId) ? frame.modeId : undefined;
+            const modeId = resolveDesignFrameModeId(savedModeId, chosenModeId, preferredModeId);
+            drawThemes(modeId);
             const scene = resolveDesignRenderScene(work, { frameId, frameRevision: frame.frameRevision, viewportId, modeId });
             if (!scene.ok) return;
             dimensions = scene.viewport;
@@ -384,7 +393,8 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         if (input.mode !== 'compare') {
             let pan: { pointerId: number; x: number; y: number; left: number; top: number } | undefined;
             stage.addEventListener('pointerdown', event => {
-                if (playing || commenting || event.button !== 0 || event.pointerType !== 'mouse') return;
+                if (playing || commenting || event.button !== 0 || event.pointerType !== 'mouse'
+                    || (event.target instanceof Node && pinLayer.contains(event.target))) return;
                 pan = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, left: stage.scrollLeft, top: stage.scrollTop };
                 stage.setPointerCapture(event.pointerId);
                 stage.setAttribute('data-panning', '');

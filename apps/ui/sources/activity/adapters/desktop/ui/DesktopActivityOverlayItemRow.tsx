@@ -16,7 +16,7 @@ import {
   DESKTOP_ACTIVITY_OVERLAY_ROW_LEADING_SIZE,
   DesktopActivityOverlaySessionRow,
 } from './DesktopActivityOverlaySessionRow';
-import { NotchActivityQueue, NotchActivityQueueTail, NotchActivityRail, NotchActivitySeal } from './forms/NotchActivityForms';
+import { NotchActivityBranch, NotchActivityQueue, NotchActivityQueueTail, NotchActivityRail, NotchActivitySeal } from './forms/NotchActivityForms';
 import type { DesktopActivityOverlayVisualModeForTestID as DesktopActivityOverlayVisualMode } from './shared/desktopActivityOverlaySelectors';
 import type { DesktopActivityOverlayActionHandler } from './shared/desktopActivityOverlayUiModel';
 
@@ -29,6 +29,7 @@ import type { DesktopActivityOverlayActionHandler } from './shared/desktopActivi
 function resolveItemWords(item: DesktopActivityOverlayItemRowModel, form: ActivityItemForm | null): Readonly<{
   title: string;
   whisper: string | null;
+  identity: string | null;
   stateWord: string | null;
   detail: string | null;
 }> {
@@ -42,16 +43,18 @@ function resolveItemWords(item: DesktopActivityOverlayItemRowModel, form: Activi
     const title = ask ?? (statusOnly ? resolveActivityItemHeadline(item.glyph, form) : item.title);
     const measure = formWords !== title ? formWords : null;
     const countsWhatWaits = (form?.kind === 'seal' || form?.kind === 'queue') && measure !== null;
+    const identity = ask && !title.toLocaleLowerCase().includes(item.title.toLocaleLowerCase()) ? item.title : null;
     const whisper = ask
-      ? formatActivitySentence([title.toLocaleLowerCase().includes(item.title.toLocaleLowerCase()) ? null : item.title, measure])
+      ? formatActivitySentence([identity, measure])
       : formatActivitySentence([statusOnly || countsWhatWaits || ownerWord === title ? null : ownerWord, measure]);
-    return { title, whisper: whisper || null, stateWord: null, detail: null };
+    return { title, whisper: whisper || null, identity, stateWord: null, detail: null };
   }
   // At rest under status only the owner's word is the title; say it once. A queue's depth is its state at rest
   // ("25+ in your queue"), so a generic update word beside it says nothing (LA-NOTCH-ACCEPT #12).
   return {
     title: item.title,
     whisper: null,
+    identity: null,
     stateWord: ownerWord === item.title || (form?.kind === 'queue' && formWords) ? null : ownerWord,
     // The rest of the state line after the owner's word, as the island joins it ("Running · step 3 of 5 · Docs").
     detail: [formWords, item.subtitle].filter(Boolean).join(' · ') || null,
@@ -92,8 +95,9 @@ export function DesktopActivityOverlayItemRow(
     // Its words say the depth ("25+ in your queue"); the bars stand alone so it is said once.
     <NotchActivityQueue testID={`${testID}-queue`} form={form} showsCount={!form.words} />
   ) : null;
-  // The form takes its own line under the words when it is a rail, or when it stands beside the one action.
-  const formLine = form?.kind === 'rail' ? <NotchActivityRail testID={`${testID}-rail`} form={form} />
+  // Branches and rails sit under the words, beside the action when there is one.
+  const formLine = form?.kind === 'branch' ? <NotchActivityBranch testID={`${testID}-branch`} form={form} />
+    : form?.kind === 'rail' ? <NotchActivityRail testID={`${testID}-rail`} form={form} />
     : waiting ? glyphForm : null;
   const tail = form?.kind === 'queue' ? form.tail : [];
 
@@ -105,6 +109,7 @@ export function DesktopActivityOverlayItemRow(
         title={words.title}
         subtitle={null}
         whisper={words.whisper}
+        accessibilityIdentity={words.identity}
         statusText={words.stateWord}
         previewText={words.detail}
         tone={item.workStatus.tone}

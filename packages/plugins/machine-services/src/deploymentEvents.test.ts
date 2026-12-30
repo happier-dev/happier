@@ -39,7 +39,8 @@ const receipt = { v: 1, id: 'receipt-a', environmentId: config.environmentId, ta
 
 function fixture(periodMs?: number, eventId = 'deployment-failed', kindWide = false, targetKind = 'vercel', omitFailureSummary = false,
     investigationSource?: 'repository' | 'stored', previewChildren = false) {
-    let current: Omit<typeof receipt, 'id' | 'state' | 'revision' | 'operation' | 'targetLinkId' | 'environmentId' | 'acceptedExecution'> & {
+    let current: Omit<typeof receipt, 'id' | 'state' | 'revision' | 'operation' | 'targetLinkId' | 'environmentId' | 'acceptedExecution' | 'requestKey'> & {
+        requestKey: string;
         acceptedExecution?: typeof receipt.acceptedExecution;
         id: string;
         state: 'running' | 'running_unverified' | 'failed' | 'succeeded' | 'cancelled' | 'outcome_unknown'; revision: number; settledAtMs?: number;
@@ -690,7 +691,25 @@ it('keeps standard companion receipts out of preview status on adoption and tear
     }
 });
 
-it('admits one distinct preview occurrence per publication milestone across deploy and teardown invalidations', async () => {
+it('wakes for the preview application and skips the database provision receipt', async () => {
+    const h = fixture(undefined, DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1.localId, false, 'ownServer', false, undefined, true);
+    h.setReceipt({ requestKey: 'preview-42-provision-ownServer' });
+    const adapter = createDeploymentReceiptEventSourceAdapter(h.context.services.events.host, () => 1200);
+    const running = runCheckpointedPluginEventObserverV1({ context: h.context, source: adapter, now: () => 1200 });
+    try {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect.soft(h.admittedPreviewOccurrences.size).toBe(0);
+        h.setReceipt({ state: 'succeeded', revision: 3, settledAtMs: 1100 });
+        await h.previewReceiptChanged();
+        expect.soft(h.admittedPreviewOccurrences.size).toBe(0);
+        h.setReceipt({ id: 'preview-app', requestKey: 'preview-42-app', revision: 1 });
+        h.setDomain(2, 'active');
+        await h.previewReceiptChanged();
+        expect(h.admittedPreviewOccurrences.size).toBe(1);
+    } finally { h.controller.abort(); await running; }
+});
+
+it.each(['absent', 'failed', 'pending'] as const)('admits one preview occurrence per milestone when the domain is %s', async initialDomain => {
     const h = fixture(undefined, DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1.localId, false, 'ownServer', false, undefined, true);
     const adapter = createDeploymentReceiptEventSourceAdapter(h.context.services.events.host, () => 1200);
     expect(adapter.decode(h.definition)).toMatchObject({ previewChildren: true });
@@ -704,25 +723,26 @@ it('admits one distinct preview occurrence per publication milestone across depl
             h.setDomain(revision);
             await h.previewReceiptChanged();
         }
-        h.setDomain(9, 'absent');
+        h.setDomain(9, initialDomain);
         h.setReceipt({ state: 'succeeded', revision: 9, settledAtMs: 1100 });
         await h.previewReceiptChanged();
-        expect.soft(distinctOccurrences()).toBe(2);
+        const beforeReady = initialDomain === 'pending' ? 1 : 2;
+        expect.soft(distinctOccurrences()).toBe(beforeReady);
         h.setDomain(10, 'active');
         await h.previewReceiptChanged();
         h.setDomain(11, 'active');
         await h.previewReceiptChanged();
-        expect.soft(distinctOccurrences()).toBe(3);
+        expect.soft(distinctOccurrences()).toBe(beforeReady + 1);
 
         h.setReceipt({ id: 'teardown', operation: 'teardown', state: 'running', revision: 1, settledAtMs: undefined });
         await h.previewReceiptChanged();
         h.setDomain(12, 'removed');
         h.setReceipt({ revision: 2 });
         await h.previewReceiptChanged();
-        expect.soft(distinctOccurrences()).toBe(3);
+        expect.soft(distinctOccurrences()).toBe(beforeReady + 1);
         h.setReceipt({ state: 'succeeded', revision: 3, settledAtMs: 1150 });
         await h.previewReceiptChanged();
-        expect(distinctOccurrences()).toBe(4);
+        expect(distinctOccurrences()).toBe(beforeReady + 2);
     } finally { h.controller.abort(); await running; }
 });
 

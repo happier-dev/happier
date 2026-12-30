@@ -7,6 +7,7 @@ import { ScmCommitOidSchema } from '@happier-dev/protocol/scm/commitPublication'
 import type { ScmBranchCheckoutResponse } from '@happier-dev/protocol/scm/branches';
 import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { readScmHostingRepositoryIdentity, type ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import type { OpenProjectResultV1, WorkspaceActivationRequestV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import type { ProjectSourceRepositorySelectorV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -22,6 +23,7 @@ import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifes
 export type MaterializedProjectCheckout = Readonly<{
   /** Finite facts produced in the captured native checkout process, never a controller readback. */
   cloneSource?: import('@happier-dev/protocol/scm/repositoryClone').ScmRepositoryCloneSourceV1;
+  noRepository?: true;
   rootPath: string;
   directory: string;
   created?: boolean;
@@ -59,8 +61,12 @@ export type MaterializeProjectCheckoutInput = Readonly<{
 const ENCRYPTED_REQUESTER_CLONE_REFUSAL = 'Your Account is encrypted, so your Git account can’t be used on someone else’s computer. Use a computer of your own, or ask its owner to open this repository there.';
 
 function refused(code: string, message = code,
-  details?: Pick<Extract<OpenProjectResultV1, { kind: 'refused' }>, 'retryNotBeforeMs' | 'remediation' | 'failureCause'> & Readonly<{ destinationPath?: string }>): never {
-  throw Object.assign(new Error(message), { code, ...details });
+  failure?: Pick<Extract<OpenProjectResultV1, { kind: 'refused' }>, 'retryNotBeforeMs' | 'remediation' | 'failureCause'>): never {
+  const { failureCause, retryNotBeforeMs, remediation } = failure ?? {};
+  throw new PluginError({ code, message, failureCause,
+    ...(retryNotBeforeMs !== undefined || remediation !== undefined
+      ? { details: projectNativeJsonValueForTransport({ checkout: { retryNotBeforeMs, remediation } }) } : {}),
+  });
 }
 
 async function existingDirectory(path: string | undefined): Promise<string> {
@@ -149,8 +155,7 @@ export async function materializeProjectCheckout(input: MaterializeProjectChecko
         phase: 'projects.open', errorClass: 'Error' as const, errorCode: clone.errorCode, httpStatus: null,
       } : undefined);
       return refused(clone.errorCode ?? 'checkout_failed', clone.error,
-        { ...(clone.destinationPath ? { destinationPath: clone.destinationPath } : {}),
-          ...(failureCause ? { failureCause } : {}),
+        { failureCause,
           // Connecting an account doesn't help somebody whose account can't be read on this computer.
           ...(clone.errorCode === 'REMOTE_AUTH_REQUIRED' && isScmRequesterAccountWithheld()
             ? { remediation: { kind: 'auth_required' as const, label: ENCRYPTED_REQUESTER_CLONE_REFUSAL } }

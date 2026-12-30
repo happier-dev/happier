@@ -10,6 +10,7 @@ import { refreshActiveApprovalProfileCatalog, refreshDemandedActiveApprovalProfi
 import { resolveAccountSettingsScopeKey } from '../accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import * as persistence from '@/persistence';
+import { runSessionChangesSyncOnConnect } from '@/api/session/sessionChangesSyncOnConnect';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
@@ -233,18 +234,27 @@ it('refreshes one changed profile among 50 held rows and removes a withdrawn ope
     setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKey(credentials),
       settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1, loadedAtMs: 1,
       settingsSecretsReadKeys: [], approvalProfileCatalog: catalog });
+    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+    let cursor = 0;
+    let profileWhenAcknowledged: string | undefined;
     let available = true;
     let bodyReads = 0;
     let lists = 0;
     // The real Artifact reader/codec receives Home's HTTP response; unrelated rows stay held.
     vi.spyOn(axios, 'get').mockImplementation(async input => {
-      const path = new URL(String(input)).pathname;
+      const url = new URL(String(input));
+      const path = url.pathname;
+      if (path === '/v2/changes') return { status: 200, data: {
+        nextCursor: cursor + 1,
+        changes: [{ cursor: cursor + 1, kind: 'artifact', entityId: 'profile-25', changedAt: 2,
+          hint: { artifactKinds: ['v1:other:approval-profile.v1'] } }],
+      } };
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
         mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
       if (path === '/v1/artifacts') {
         lists++;
-        throw new Error('A known changed id must not reload the catalog');
+        return { status: 200, data: artifactListResponse(String(input), []) };
       }
       expect(path).toBe('/v1/artifacts/profile-25');
       bodyReads++;
@@ -256,17 +266,41 @@ it('refreshes one changed profile among 50 held rows and removes a withdrawn ope
         body: encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'approval-profile.v1', profile: { name: 'Updated policy' } }) }),
       } };
     });
-    const updated = await refreshActiveApprovalProfileCatalog({ credentials, artifactIds: ['profile-25'] });
+    const refresh = async (reason: 'live' | 'reconnect') => {
+      await runSessionChangesSyncOnConnect({
+        reason, token: credentials.token, sessionId: 'session', lastObservedMessageSeq: 0,
+        getAccountId: async () => 'owner', readChangesCursor: async () => cursor,
+        writeChangesCursor: async (_accountId, nextCursor) => {
+          profileWhenAcknowledged = getActiveAccountSettingsSnapshot()?.approvalProfileCatalog
+            ?.find(row => row.id === 'profile-25')?.profile.name;
+          cursor = nextCursor;
+        },
+        catchUpSessionMessages: async () => {}, syncSessionSnapshotFromServer: async () => true,
+        refreshDemandedAccountCatalogs: async (catalogs, artifactIds?: readonly string[]) => {
+          if (catalogs.includes('approvalProfiles')) await refreshDemandedActiveApprovalProfileCatalog({ token: credentials.token, artifactIds });
+        },
+        onDebug: () => {},
+      });
+      return getActiveAccountSettingsSnapshot()!.approvalProfileCatalog!;
+    };
+    const updated = await refresh('live');
+    expect(lists).toBe(0);
+    expect(cursor).toBe(1);
+    expect(profileWhenAcknowledged).toBe('Updated policy');
     expect(updated.find(row => row.id === 'profile-25')?.profile.name).toBe('Updated policy');
     expect(updated.find(row => row.id === 'profile-24')).toBe(catalog[24]);
     expect(bodyReads).toBe(1);
     expect(lists).toBe(0);
     available = false;
-    const withdrawn = await refreshActiveApprovalProfileCatalog({ credentials, artifactIds: ['profile-25'] });
+    const withdrawn = await refresh('live');
     expect(withdrawn.find(row => row.id === 'profile-25')).toBeUndefined();
     expect(withdrawn).toHaveLength(49);
     expect(bodyReads).toBe(2);
     expect(lists).toBe(0);
+
+    await refresh('reconnect');
+    expect(lists).toBe(1);
+    expect(bodyReads).toBe(2);
   });
 });
 

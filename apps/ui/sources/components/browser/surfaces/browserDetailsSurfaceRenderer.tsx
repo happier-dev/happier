@@ -38,6 +38,8 @@ import type { PluginBrowserProjectionModel } from '@/sync/domains/plugins/browse
 import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 
+import { browserSurfaceFeatureScope } from './browserSurfaceAvailability';
+
 import {
     BrowserSurfaceHost,
     mergeBrowserSurfaceProductModels,
@@ -144,7 +146,6 @@ function createInitialBrowserState(params: Readonly<{
     browserSessionId: string;
     viewId?: string;
     target: BrowserViewTargetV1 | null;
-    localServicePreviewState?: LocalServicePreviewState | null;
     browserFeatureDecision?: FeatureDecision | null;
     browserProfile?: BrowserProfileV1 | null;
     desktopWebViewAvailability?: DesktopWebViewNativeAvailability | null;
@@ -164,7 +165,6 @@ function createInitialBrowserState(params: Readonly<{
         browserSessionId: params.browserSessionId,
         ...(params.viewId ? { viewId: params.viewId } : {}),
         target,
-        localServicePreviewState: params.localServicePreviewState,
         browserFeatureDecision: params.browserFeatureDecision,
         browserProfile: params.browserProfile,
         desktopWebViewAvailability: params.desktopWebViewAvailability,
@@ -184,6 +184,7 @@ export function BrowserDetailsSurface(props: Readonly<{
     visible?: boolean;
     localServicePreviewState?: LocalServicePreviewState | null;
     localServicePreviewServerId?: string | null;
+    localServicePreviewAdmission?: Readonly<{ targetId: string; previewId: string }>;
     localServiceLauncherState?: LocalServiceLauncherState | null;
     /** Session launcher scope; project augmentation does not turn a workspace feed into a Session feed. */
     sessionId?: string | null;
@@ -209,6 +210,7 @@ export function BrowserDetailsSurface(props: Readonly<{
      */
     onOpenNewTab?: () => void;
     onCloseTab?: () => void;
+    onFocusTab?: React.ComponentProps<typeof BrowserSurfaceHost>['onFocusTab'];
     productModels?: BrowserSurfaceProductModels;
     browserFeatureDecision?: FeatureDecision | null;
     desktopWebViewAvailability?: DesktopWebViewNativeAvailability | null;
@@ -252,11 +254,8 @@ export function BrowserDetailsSurface(props: Readonly<{
         pluginUiProjection: props.pluginUiProjection,
         nowMs: props.nowMs,
     });
-    const localServicePreviewState = props.launchpadRows === undefined
-        ? liveFeed.localServicePreviewState
-        : props.localServicePreviewState;
-    const surfaceSessionId = readOptionalString(props.resource.browserSessionId)
-        ?? createBrowserSurfaceSessionId(['slot', props.presentationSlotId]);
+    const addressedBrowserSessionId = readOptionalString(props.resource.browserSessionId);
+    const surfaceSessionId = addressedBrowserSessionId ?? createBrowserSurfaceSessionId(['slot', props.presentationSlotId]);
     const borrowedAccountLifetime = useSessionViewerSourceAccountLifetime();
     const accountId = (props.pluginAccountLifetime ?? borrowedAccountLifetime ?? captureActiveServerAccountScopeLifetime())?.scope.accountId;
     const browserSessionId = bindBrowserSurfaceSessionIdToAccountV1(surfaceSessionId, accountId);
@@ -277,8 +276,10 @@ export function BrowserDetailsSurface(props: Readonly<{
         () => (target ? JSON.stringify(target) : 'launchpad'),
         [target],
     );
-    const runtimeBrowserFeatureDecision = useFeatureDecision('browser', { scopeKind: 'runtime' });
-    const browserFeatureDecision = props.browserFeatureDecision ?? runtimeBrowserFeatureDecision;
+    const addressedBrowserFeatureDecision = useFeatureDecision(props.browserFeatureDecision ? null : 'browser',
+        browserSurfaceFeatureScope(props.serverId ?? props.pluginAccountLifetime?.scope.serverId
+            ?? borrowedAccountLifetime?.scope.serverId ?? props.localServicePreviewServerId ?? liveFeed.localServicePreviewServerId));
+    const browserFeatureDecision = props.browserFeatureDecision ?? addressedBrowserFeatureDecision;
     const desktopWebViewAvailability = useDesktopWebViewNativeAvailability({
         platform,
         availability: props.desktopWebViewAvailability,
@@ -293,6 +294,7 @@ export function BrowserDetailsSurface(props: Readonly<{
         machineId: props.machineId,
         serverId: props.serverId,
         sessionId: props.sessionId ?? props.pluginBrowserActionSessionId,
+        browserSessionId: addressedBrowserSessionId ? browserSessionId : undefined,
         initialTarget: engineOverride === 'userBrowser' ? 'userBrowser' : 'managed',
     });
     const resolvedTargetSwitcher = props.targetSwitcher !== undefined ? props.targetSwitcher : liveTargetSwitcher;
@@ -319,7 +321,6 @@ export function BrowserDetailsSurface(props: Readonly<{
             browserSessionId,
             ...(viewId ? { viewId } : {}),
             target,
-            localServicePreviewState,
             browserFeatureDecision,
             browserProfile,
             desktopWebViewAvailability,
@@ -339,7 +340,6 @@ export function BrowserDetailsSurface(props: Readonly<{
             desktopWebViewAvailability,
             platform,
             props.allowExternalUrlBrowsing,
-            localServicePreviewState,
             target,
             viewId,
         ],
@@ -356,6 +356,7 @@ export function BrowserDetailsSurface(props: Readonly<{
             visible={props.visible ?? props.active ?? true}
             active={props.active ?? true}
             localServicePreviewState={props.localServicePreviewState}
+            localServicePreviewAdmission={props.localServicePreviewAdmission}
             localServicePreviewServerId={props.localServicePreviewServerId === undefined ? liveFeed.localServicePreviewServerId : props.localServicePreviewServerId}
             pluginUiProjection={props.pluginUiProjection}
             pluginAccountLifetime={props.pluginAccountLifetime}
@@ -378,6 +379,7 @@ export function BrowserDetailsSurface(props: Readonly<{
             onOpenTarget={props.onOpenTarget}
             onOpenNewTab={props.onOpenNewTab}
             onCloseTab={props.onCloseTab}
+            onFocusTab={props.onFocusTab}
             browserFeatureDecision={browserFeatureDecision}
             desktopWebViewAvailability={desktopWebViewAvailability}
             allowExternalUrlBrowsing={props.allowExternalUrlBrowsing}
@@ -442,6 +444,7 @@ export function createBrowserViewDetailsSurfaceRenderer(
                     currentUrl: viewResource!.currentUrl,
                     engineOverride: viewResource!.engineOverride,
                 };
+            const { focusTab } = input.callbacks;
             const handleViewTargetChange = (viewResource || launchpadResource) && input.callbacks.replaceTab
                 ? (change: BrowserDetailsSurfaceViewTargetChange) => {
                     input.callbacks.replaceTab?.(
@@ -450,6 +453,7 @@ export function createBrowserViewDetailsSurfaceRenderer(
                             target: change.target,
                             browserSessionId: change.browserSessionId,
                             viewId: change.viewId,
+                            machineId: viewResource?.machineId,
                         }),
                         {
                             intent: input.tab.isPinned
@@ -495,7 +499,7 @@ export function createBrowserViewDetailsSurfaceRenderer(
                     sessionId={options.sessionId}
                     workspaceRefId={workspace?.workspaceRefId}
                     workspaceRoot={workspace?.kind === 'project' ? workspace.activeRootPath ?? workspace.rootPath : workspace?.rootPath}
-                    machineId={options.machineId}
+                    machineId={viewResource?.machineId ?? options.machineId}
                     serverId={options.serverId}
                     pluginUiProjection={options.pluginUiProjection}
                     pluginAccountLifetime={options.pluginAccountLifetime}
@@ -516,6 +520,7 @@ export function createBrowserViewDetailsSurfaceRenderer(
                     onOpenNewTab={options.onOpenNewTab}
                     // A view-closed receipt removes the Details tab through its workspace owner.
                     onCloseTab={input.callbacks.closeTab ? () => input.callbacks.closeTab?.(input.tab.key) : undefined}
+                    onFocusTab={focusTab && (() => focusTab(input.tab.key))}
                     onViewTargetChange={handleViewTargetChange}
                     onViewStateChange={handleViewStateChange}
                     targetSwitcher={options.targetSwitcher}

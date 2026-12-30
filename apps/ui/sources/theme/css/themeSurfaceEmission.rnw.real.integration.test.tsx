@@ -80,9 +80,18 @@ const { ThemeLibrarySpecimen } = await import('@/components/dev/themes/ThemeLibr
 const { PresentationNoticeHost } = await import('@/components/sessions/presentation/PresentationNoticeHost');
 const { publishPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
 const { createThemeFixture } = await import('@/dev/testkit/fixtures/themeFixtures');
+const { ThemeSurfaceRows, useThemeSurfaceReference } = await import('@/components/settings/appearance/themeProfiles/ThemeSurfaceReference');
 const { applyThemeStylesheet } = await import('./themeStylesheet.web');
 const noop = () => {};
 let rowCommits = 0;
+const changeCss = vi.fn();
+
+function CssGuideFixture() {
+    const { surfaces, onInsertSelector } = useThemeSurfaceReference({
+        active: true, source: '', editorRef: React.useRef(null), onChange: changeCss, reveal: noop,
+    });
+    return <ThemeSurfaceRows surfaces={surfaces ?? []} onInsertSelector={onInsertSelector} />;
+}
 
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
@@ -201,8 +210,10 @@ describe('theme surface hooks on the rendered owning primitives', () => {
                 <ModalCardFrame title="Dialog" footer={<ModalCardFooterActions><RoundButton title="Done" onPress={() => {}} /></ModalCardFooterActions>}>
                     <Text>Body</Text>
                 </ModalCardFrame>
-                <DropdownMenu open onOpenChange={() => {}} onSelect={() => {}} separateCategories
-                    items={[{ id: 'one', title: 'One', category: 'First' }, { id: 'two', title: 'Two', category: 'Second' }]}
+                <CssGuideFixture />
+                <DropdownMenu open onOpenChange={() => {}} onSelect={() => {}} separateCategories selectedId="one"
+                    items={[{ id: 'one', title: 'One', category: 'First', checked: true },
+                        { id: 'two', title: 'Two', category: 'Second' }]}
                     trigger={({ toggle }) => <button onClick={toggle}>Menu</button>} />
                 <MarkdownView profile="assistant" markdown={'# Heading\n\nParagraph [link](https://example.com)\n\n> Quote\n\n- List\n\n1. Ordered'} />
                 <div data-fixture="thinking"><MarkdownView profile="thinking" markdown="Thought" /></div>
@@ -246,6 +257,52 @@ describe('theme surface hooks on the rendered owning primitives', () => {
         for (const fixture of ['bubble', 'attention']) {
             expect(emittedAddresses(mountedContainer.querySelector(`[data-fixture="${fixture}"]`)!)).toEqual(['user-bubble/root/default', 'user-bubble/text/default']);
         }
+    });
+
+    it('offers the actual surface addresses in the theme guide and inserts the checked menu row selector', async () => {
+        const { getThemeSurfacePaintMap } = await import('@happier-dev/plugin-sdk/ui');
+        const emitted = new Set(emittedAddresses(document.body));
+        const addressKey = ({ surface, part, state = 'default' }: Readonly<{
+            surface: string; part: string; state?: string;
+        }>) => `${surface}/${part}/${state}`;
+        const guide = getThemeSurfacePaintMap(() => ({ label: '', paintRoles: [] }));
+        const defaultOnly = new Set(['tab-bar/root', 'menu/root', 'menu/separator']);
+        for (const { id, parts } of getThemeSurfaceReference()) {
+            for (const part of parts) {
+                const offered = guide.filter(({ address }) => address.surface === id && address.part === part);
+                const mounted = [...emitted].filter(key => key.startsWith(`${id}/${part}/`));
+                expect(mounted.length, `${id}/${part}`).toBeGreaterThan(0);
+                const offeredKeys = offered.map(({ address }) => addressKey(address));
+                if (defaultOnly.has(`${id}/${part}`)) {
+                    expect(offeredKeys).toEqual(mounted);
+                } else {
+                    expect(offeredKeys).toEqual(expect.arrayContaining(mounted));
+                }
+            }
+        }
+        expect(isThemeSurfaceAddress('tab-bar', 'root', 'selected')).toBe(false);
+        expect(isThemeSurfaceAddress('menu', 'separator', 'checked')).toBe(false);
+        const checked = document.querySelector<HTMLElement>('[data-testid="dropdown-option-one"][data-surface="menu"]')!;
+        expect(checked).not.toBeNull();
+        await act(async () => checked.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true })));
+        expect.soft(checked.dataset.state).toBe('checked');
+
+        changeCss.mockClear();
+        const selectorFor = (testID: string) => `[data-testid="${testID}"]`;
+        const trigger = document.querySelector<HTMLElement>(selectorFor('settings-theme-surface-menu'))!;
+        const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 100, 300, 44));
+        try {
+            await act(async () => trigger.click());
+            const option = selectorFor('settings-theme-surface-menu-row-checked');
+            await vi.waitFor(() => expect(document.querySelector(option)).not.toBeNull());
+            expect(changeCss).not.toHaveBeenCalled();
+            await act(async () => document.querySelector<HTMLElement>(option)!.click());
+        } finally {
+            measure.mockRestore();
+        }
+        await vi.waitFor(() => expect(changeCss).toHaveBeenCalledOnce());
+        const selector = String(changeCss.mock.lastCall?.[0]).split('{')[0]!.trim();
+        expect(document.querySelector(selector)).toBe(checked);
     });
 
     it('emits every registered part from its real owner', () => {

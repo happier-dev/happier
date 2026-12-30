@@ -298,6 +298,7 @@ jobs:
           ref: ${{ needs.plan.outputs.source_sha }}
           path: release-source
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Project approved release notes from exact candidate
         id: release_notes

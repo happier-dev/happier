@@ -1,4 +1,6 @@
-export type DirectoryListingEntryType = 'file' | 'directory' | 'other'
+import type { FilesystemDirectoryContinuation } from '@happier-dev/protocol/actions/filesystemActionFamily'
+
+export type DirectoryListingEntryType = FilesystemDirectoryContinuation['type']
 
 export type DirectoryListingEntry = Readonly<{
   name: string
@@ -12,5 +14,6 @@ export type DirectoryListingEntry = Readonly<{
 export type DirectoryListingResult = Readonly<{
   entries: DirectoryListingEntry[]
   truncated: boolean
+  nextContinuation?: FilesystemDirectoryContinuation
   gitIgnoreAvailable?: boolean
 }>

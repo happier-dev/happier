@@ -1,6 +1,6 @@
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { scmUiBackendRegistry } from '@/scm/registry/scmUiBackendRegistry';
-import { normalizeScmRemoteRequest, parseScmUpstreamRef } from '@happier-dev/protocol/scm';
+import { normalizeScmRemoteRequest, readScmUpstreamTarget } from '@happier-dev/protocol/scm';
 
 export type ScmRemoteSelection = {
     remote: string;
@@ -27,7 +27,7 @@ export function resolvePublishRemoteFromSnapshot(snapshot: ScmWorkingSnapshot | 
 /** A rewrite can target only the remote ref whose object identity this snapshot actually observed. */
 export function resolveForceWithLeaseTarget(snapshot: ScmWorkingSnapshot | null | undefined) {
     if (!snapshot?.repo.isRepo || snapshot.branch.detached) return null;
-    const target = parseScmUpstreamRef(snapshot.branch.upstream);
+    const target = readScmUpstreamTarget(snapshot.branch);
     if (!target || !snapshot.branch.upstreamOid) return null;
     const normalized = normalizeScmRemoteRequest({
         ...target, branch: target.branch ?? undefined, pushMode: 'force_with_lease', expectedRemoteOid: snapshot.branch.upstreamOid,

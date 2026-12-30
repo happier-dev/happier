@@ -26,7 +26,6 @@ function baseInput(
     routeMode: 'pathFallback' as const,
     requestPath: '/assets/index.js',
     security,
-    sourceMaps: { enabled: false },
     ...overrides,
   };
 }
@@ -84,6 +83,30 @@ describe('hosted web native asset policy table', () => {
     ]));
     expect(JSON.stringify(built.table)).not.toContain('hosted-web/preview-web');
     expect(JSON.stringify(built.table)).not.toContain('relativePath');
+  });
+
+  it('walks the declared file list once when preparing a native mount', () => {
+    const input = baseInput();
+    const relativePaths = [
+      input.entryPath,
+      ...Array.from({ length: 64 }, (_, index) => `${input.assetRootId}/assets/chunk-${index}.js`),
+    ];
+    let visits = 0;
+    const files = relativePaths.map((file, index) => ({ index, file })).reduce<string[]>((list, { index, file }) => {
+      Object.defineProperty(list, index, { get: () => { visits += 1; return file; } });
+      return list;
+    }, []);
+    const built = createHostedWebAssetNativePolicyTableV1({ ...input, files });
+    if (!built.ok) throw new Error('Expected a renderable native asset policy table');
+    expect(built.resourceBindings).toHaveLength(files.length);
+    expect(resolveHostedWebAssetNativePolicyRequestV1(built.table, '/')).toMatchObject({ kind: 'content', contentType: 'text/html; charset=utf-8' });
+    expect(resolveHostedWebAssetNativePolicyRequestV1(built.table, '/assets/chunk-63.js'))
+      .toMatchObject({ kind: 'content', contentType: 'text/javascript; charset=utf-8' });
+    expect(resolveHostedWebAssetNativePolicyRequestV1(built.table, '/missing.js'))
+      .toEqual({ kind: 'rejected', code: 'asset_not_declared', status: 404 });
+    expect(resolveHostedWebAssetNativePolicyRequestV1(built.table, '/settings/team'))
+      .toMatchObject({ kind: 'content', fallback: 'spa' });
+    expect(visits).toBe(files.length);
   });
 
   it('is a generic fail-closed interpreter for normalized request paths, exact responses, and SPA fallback', () => {

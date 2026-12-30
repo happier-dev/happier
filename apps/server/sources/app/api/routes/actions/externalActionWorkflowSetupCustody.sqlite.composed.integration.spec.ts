@@ -31,6 +31,11 @@ import { DeploymentEnvironmentCreateIntentInputV1Schema } from '@happier-dev/pro
 import { createCliActionDeps } from '../../../../../../cli/src/session/actions/createCliActionDeps';
 import { buildWorkflowActionContext } from '../../../../../../cli/src/daemon/workflows/workflowActionContext';
 import { startWorkflowSharedMachineServer } from '@/testkit/workflowSharedMachineServer.testkit';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
+import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { hasCurrentExternalActionWorkflowOriginInTx } from '@/app/auth/externalActionExecutionAuthorization';
 import { inTx } from '@/storage/inTx';
 import { setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { readCurrentMachineWorkflowOriginInTx } from '@/app/auth/deploymentWorkflowOrigin';
@@ -528,4 +533,86 @@ it('lets a reviewed Setup child set and remove only its admitted connector grant
     const removed = await send(subject, 'remove');
     expect(removed.status, removed.body).toBe(200);
     expect(await count()).toBe(before);
+}, 120_000);
+
+it.each(['machines.setup.plan', 'machines.setup.apply'] as const)('lets a person’s Workflow on their own computer reach another person’s computer for %s with exactly their own right there', async actionId => {
+    const { accountId } = server;
+    const [publisher, target] = server.machines;
+    const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+    await makeShareEligibleForTest(owner.id, accountId);
+    await db.machine.update({ where: { id: target.id }, data: { accountId: owner.id } });
+    const share = (level: 'view' | 'admin') => inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: owner.id,
+        machineId: target.id, principal: { kind: 'account', accountId }, level }));
+    let deliveries = 0;
+    server.setReceiver(target.id, async packet => {
+        deliveries++;
+        return createExternalActionDaemonDispatchResponse(prepareExternalActionResponseEnvelopeV1({ v: 1, actionId,
+            requestId: packet.envelope.requestId!, execution: { ok: true, result: {} } }));
+    });
+    try {
+        const snapshot = await server.materialize({ version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'review',
+            document: { text: 'Review', references: [], attachments: [] }, result: { kind: 'text' } }] }, publisher.id);
+        const runId = randomUUID();
+        const accountCurrentness = await fetchAutomationAccountCurrentnessWitnessTx(db, accountId);
+        if (!accountCurrentness) throw new Error('account_currentness_unavailable');
+        await admitWorkflowRun({ accountId, machineId: publisher.id, runId, accountCurrentness, origin: { kind: 'direct' },
+            acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+                binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: snapshot })) });
+        await server.claim(publisher.id);
+        const place = { homeId: server.homeId, machineId: target.id };
+        const send = async (path: string, token = server.token, sentActionId: ActionId = actionId) => {
+            const requestId = `${runId}/${randomUUID()}/0`;
+            const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId, target: { kind: 'machine', machineId: target.id },
+                input: sentActionId === 'machines.setup.remove'
+                    ? { ...place, sources: [{ kind: 'direct', setup: { items: [] } }], removeItemKeys: [], desiredRevision: 0, removalPlans: [] }
+                    : sentActionId === 'machines.setup.plan' ? { ...place, mode: 'check' }
+                    : { ...place, targets: [{ ...place, desiredRevision: 0, recipePlans: [], sources: [{ kind: 'direct', setup: { items: [] } }] }] } });
+            const origin = { runId, requestId };
+            const response = await fetch(`${server.baseUrl}${path}`, { method: 'POST',
+                headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+                body: JSON.stringify({ v: 1, machineId: publisher.id, envelope, workflowActionOrigin: origin,
+                    installationProof: signMachineInstallationProof({ privateKey: publisher.keys.secretKey, payload: { version: 1, accountId,
+                        machineId: publisher.id, installationId: publisher.installationId, externalActionOrigin: { homeId: server.homeId, actionId: sentActionId,
+                            requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin } } }) }) });
+            const body = await response.json() as { token?: string; code?: string; error?: string;
+                failureCause?: { errorCode: string }; execution?: { ok: boolean; errorCode?: string } };
+            return body.execution ? body.execution.errorCode ?? 'delivered' : body.token ? 'admitted'
+                : body.failureCause?.errorCode ?? body.code ?? body.error;
+        };
+        const mint = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
+        const both = async () => [await send(mint), await send(`/v1/actions/${actionId}`)];
+
+        expect(await share('admin')).toMatchObject({ kind: 'saved' });
+        expect(await both(), 'Can manage').toEqual(['admitted', 'delivered']);
+        expect(deliveries).toBe(1);
+        // Only Setup's plan and apply reach the other computer this way, whatever else the person may do there by hand.
+        const remove = 'machines.setup.remove';
+        expect([await send(bindExternalActionExecutionAuthorizationHttpPathV1(remove), server.token, remove),
+            await send(`/v1/actions/${remove}`, server.token, remove)], 'another change').toEqual(['credential_scope_denied', 'credential_scope_denied']);
+        for (const embedConfig of [undefined, { v: 1 as const, ui: { attachments: false }, newChat: null,
+            organization: { folderId: null, tagIds: [] }, style: null }]) {
+            const { token } = await auth.createApiToken({ accountId, tokenId: randomUUID(), grant: API_TOKEN_FULL_GRANT_V1,
+                label: await preparePlainAccountApiTokenLabel(accountId, 'Setup'), ...(embedConfig ? { embedConfig } : {}) });
+            const name = embedConfig ? 'an Embed token' : 'an API token';
+            expect(await send(mint, token), name).toBe('credential_scope_denied');
+            expect(await send(`/v1/actions/${actionId}`, token), name).toBe('credential_scope_denied');
+        }
+        // A Run on somebody else's computer still reaches only the person's own computers.
+        const requestId = `${runId}/${randomUUID()}/0`;
+        const originOf = (targetMachineId: string, publisherInstallationId?: string) => hasCurrentExternalActionWorkflowOriginInTx(db, {
+            accountId, machineId: publisher.id, actionId, requestId, requestEnvelopeDigest: 'digest', publisherMachineId: publisher.id,
+            workflowActionOrigin: { runId, requestId }, target: { kind: 'machine', machineId: targetMachineId },
+            ...(publisherInstallationId ? { publisherInstallationId } : {}) });
+        expect(await originOf(target.id)).toBe(true);
+        expect(await originOf(target.id, publisher.installationId)).toBe(false);
+        // The Run is still going; its next step meets the right the person has left.
+        expect(await share('view')).toMatchObject({ kind: 'saved' });
+        expect(await both(), 'only Use is left').toEqual(['machine_manage_required', 'machine_manage_required']);
+        await db.machineGrant.deleteMany({ where: { machineId: target.id, accountId } });
+        expect(await both(), 'a stranger').toEqual(['target_unavailable', 'target_not_local']);
+        expect(deliveries).toBe(1);
+    } finally {
+        await db.machineGrant.deleteMany({ where: { machineId: target.id, accountId } });
+        await db.machine.update({ where: { id: target.id }, data: { accountId } });
+    }
 }, 120_000);

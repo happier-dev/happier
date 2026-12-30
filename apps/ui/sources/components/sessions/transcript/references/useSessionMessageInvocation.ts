@@ -4,11 +4,14 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import type { SessionMessageInvocationV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageInvocationV1';
 import type { SessionInputReturnedAnswerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { SessionMessageReplyReadResultV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/references';
 import { readSessionMessageReplies, sessionMessageReplyKey } from '@/sync/api/session/sessionMessageReplyApi';
+import { readReturnedAnswerRequestKey } from '@/sync/domains/session/input/returnedAnswer';
 import { subscribeSessionMessageReplyInvalidation } from '@/sync/runtime/sessionMessageReplyInvalidation';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readSessionMessageInvocation, type SessionMessageInvocationEntry } from './readSessionMessageInvocation';
+import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 
@@ -19,9 +22,11 @@ export type SessionMessageInvocationTarget = Readonly<{
     requestBound: boolean;
     status: 'queued' | 'held' | 'failed' | 'unknown' | 'answered' | 'passed' | 'cancelled' | 'terminal_no_result';
     code?: string;
+    runtimeIssueV1?: SessionRuntimeIssueV1;
     resultRef: CoordinationMessageRefV1 | null;
     replyStatus: SessionMessageReplyReadResultV1['status'] | 'not_requested' | 'loading';
     canWithdraw?: true;
+    answerWaitingForDelivery?: 'human' | 'agent';
 }>;
 
 export type InvocationReadState =
@@ -32,6 +37,16 @@ export type InvocationReadState =
 const EMPTY_RETURNS: readonly SessionInputReturnedAnswerV1[] = Object.freeze([]);
 function hasAdmittedRequest(row: SessionMessageInvocationV1['targets'][number]): boolean {
     return Boolean(row.localId) && row.immediate.status !== 'rejected' && row.immediate.status !== 'outcomeUnknown';
+}
+
+/** The send ended without a confirmation, yet the request can sit at the Home under this same id. An identity
+ * conflict can point at an older question with the same operation key, so it never does. */
+function mayHaveArrived(row: SessionMessageInvocationV1['targets'][number]): boolean {
+    const { status, code } = row.immediate;
+    return Boolean(row.localId) && (status === 'outcomeUnknown'
+        ? code !== 'session_input_admission_identity_mismatch' && code !== 'session_input_idempotency_conflict'
+        // A send cut off at the Home's database, as the failure dialog says.
+        : status === 'rejected' && readTransientAvailabilityFailure(code)?.effectMayHaveApplied === true);
 }
 
 function outcomeStatus(outcome: string): SessionMessageInvocationTarget['status'] {
@@ -52,7 +67,7 @@ export function useSessionMessageInvocation(input: Readonly<{
     [input.active, input.message, input.scope?.serverId, input.sessionId]);
     const invocation = entry?.invocation ?? null;
     const requests = React.useMemo(() => input.active && invocation && input.scope && invocation.reply !== 'none'
-        ? invocation.targets.filter(row => hasAdmittedRequest(row) && !row.immediate.outcome
+        ? invocation.targets.filter(row => (hasAdmittedRequest(row) || mayHaveArrived(row)) && !row.immediate.outcome
             && areServerProfileIdentifiersEquivalent(row.target.serverId, input.scope!.serverId))
             .map(row => ({ sessionId: row.target.sessionId, localId: row.localId! })) : [],
     [input.active, invocation, input.scope?.serverId]);
@@ -87,11 +102,11 @@ export function useSessionMessageInvocation(input: Readonly<{
     return React.useMemo((): InvocationReadState => {
         if (!input.active) return { status: 'inactive' };
         return projectSessionMessageInvocationRead({
-            entry, homeServerId: input.scope?.serverId ?? null, sourceRowId: input.message.id,
+            entry, homeServerId: input.scope?.serverId ?? null, sourceRowId: input.message.id, sourceSessionId: input.sessionId,
             replies: snapshot?.invocation === invocation && snapshot.scopeKey === scopeKey ? snapshot.replies : null,
             returnedAnswers: returns, refreshing: reading && requests.length > 0, refresh,
         });
-    }, [input.active, invocation, input.scope?.serverId, scopeKey, snapshot, returns, reading, requests, entry, input.message.id]);
+    }, [input.active, invocation, input.scope?.serverId, scopeKey, snapshot, returns, reading, requests, entry, input.message.id, input.sessionId]);
 }
 
 /**
@@ -102,6 +117,7 @@ export function projectSessionMessageInvocationRead(input: Readonly<{
     entry: SessionMessageInvocationEntry | null;
     /** The asker's Home; null means no account scope, so the record is unavailable. */
     homeServerId: string | null;
+    sourceSessionId?: string;
     sourceRowId: string;
     replies: ReadonlyMap<string, SessionMessageReplyReadResultV1> | null;
     returnedAnswers: readonly SessionInputReturnedAnswerV1[];
@@ -112,30 +128,43 @@ export function projectSessionMessageInvocationRead(input: Readonly<{
     const homeServerId = input.homeServerId;
     if (!invocation || !homeServerId) return { status: 'unavailable' };
     const returned = new Map<string, SessionInputReturnedAnswerV1>();
-    for (const answer of input.returnedAnswers) returned.set(sessionMessageReplyKey({ sessionId: answer.requestSessionId, localId: answer.requestLocalId }), answer);
+    for (const answer of input.returnedAnswers) {
+        const requestKey = readReturnedAnswerRequestKey(answer);
+        if (requestKey) returned.set(requestKey, answer);
+    }
     const replies = input.replies;
     const targets = invocation.targets.map((row): SessionMessageInvocationTarget => {
         const sameHome = areServerProfileIdentifiersEquivalent(row.target.serverId, homeServerId);
-        const requestBound = hasAdmittedRequest(row);
-        const key = requestBound && row.localId ? sessionMessageReplyKey({ sessionId: row.target.sessionId, localId: row.localId }) : null;
-        const reply = sameHome && key ? replies?.get(key) : undefined;
-        const answer = sameHome && key ? returned.get(key) : undefined;
+        const admitted = hasAdmittedRequest(row);
+        const key = sameHome && row.localId ? sessionMessageReplyKey({ sessionId: row.target.sessionId, localId: row.localId }) : null;
+        const unconfirmed = mayHaveArrived(row);
+        const reply = key && (admitted || unconfirmed) ? replies?.get(key) : undefined;
+        const answer = key && (admitted || unconfirmed) ? returned.get(key) : undefined;
+        // The Home's own reading, or a return in this transcript, settles a lost acknowledgement.
+        const requestBound = admitted || answer !== undefined || reply?.status === 'available';
         const outcome = reply?.status === 'available' ? reply.progress.outcome : undefined;
         const status = outcome ? outcomeStatus(outcome.kind) : answer ? outcomeStatus(answer.outcome)
             : row.immediate.outcome ? outcomeStatus(row.immediate.outcome)
-            : row.immediate.status === 'held' && !(reply?.status === 'available' && reply.progress.acceptedTurnId) ? 'held' : row.immediate.status === 'outcomeUnknown' ? 'unknown'
-            : row.immediate.status === 'rejected' || row.immediate.status === 'failed' ? 'failed'
+            : row.immediate.status === 'held' && !(reply?.status === 'available' && reply.progress.acceptedTurnId) ? 'held' : !requestBound && (unconfirmed || row.immediate.status === 'outcomeUnknown') ? 'unknown'
+            : !requestBound && row.immediate.status === 'rejected' || row.immediate.status === 'failed' ? 'failed'
             : row.immediate.status === 'cancelled' ? 'cancelled' : 'queued';
         const resultRef: CoordinationMessageRefV1 | null = outcome
             ? 'result' in outcome
                 ? { kind: 'session', session: { serverId: row.target.serverId, sessionId: outcome.result.sessionId }, messageId: outcome.result.messageId }
                 : 'publicationRef' in outcome ? outcome.publicationRef : null
             : answer?.sourceMessageRef ?? row.immediate.resultRef ?? null;
+        const pendingAnswer = !answer && outcome?.kind === 'answer' && reply?.status === 'available'
+            && reply.progress.disposition === 'return_pending' ? reply.progress : null;
+        const answerWaitingForDelivery = pendingAnswer?.humanOrigin ? 'human'
+            : pendingAnswer?.sourceSession && pendingAnswer.sourceSession.sourceSessionId === input.sourceSessionId ? 'agent' : undefined;
         return { target: row.target, localId: row.localId ?? null, requestBound, status,
+            ...(answerWaitingForDelivery ? { answerWaitingForDelivery } : {}),
             ...((status === 'queued' || status === 'held') && reply?.status === 'available' && !reply.progress.acceptedTurnId
                 ? { canWithdraw: true as const } : {}),
-            ...(row.immediate.code && !outcome && !answer && !row.immediate.outcome ? { code: row.immediate.code } : {}), resultRef,
-            replyStatus: row.immediate.status === 'outcomeUnknown' ? 'unavailable'
+            ...(row.immediate.code && !outcome && !answer && !row.immediate.outcome && (admitted || !requestBound) ? { code: row.immediate.code } : {}),
+            ...(outcome?.kind === 'failed' && outcome.runtimeIssueV1 ? { runtimeIssueV1: outcome.runtimeIssueV1 } : {}),
+            resultRef,
+            replyStatus: reply?.status === 'available' ? 'available' : row.immediate.status === 'outcomeUnknown' ? answer ? 'not_requested' : 'unavailable'
                 : invocation.reply === 'none' || row.immediate.outcome || row.immediate.status === 'rejected' ? 'not_requested'
                 : reply?.status ?? (sameHome && row.localId ? 'loading' : 'unavailable') };
     });

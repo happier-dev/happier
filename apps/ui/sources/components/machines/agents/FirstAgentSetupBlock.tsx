@@ -27,13 +27,15 @@ function describeChoice(agent: MachineAgent): string {
 
 /**
  * Home's "Set up your first agent" (lab H1, user ruling 2026-09-30: no tint on the outer block — only
- * the inner cards carry fill and border). Shown only while the composer's machine has no agent. A choice
- * grows into the compact setup form in place (H1f); the form is the caller's (`renderForm`).
+ * the inner cards carry fill and border). A choice grows into the caller's compact setup form in place.
  */
 export const FirstAgentSetupBlock = React.memo(function FirstAgentSetupBlock(props: Readonly<{
     machineName: string;
     agents: readonly MachineAgent[];
     phone: boolean;
+    chosen: MachineAgent | null;
+    onChoose: (agent: MachineAgent) => void;
+    onBack: () => void;
     renderMark: (agent: MachineAgent) => React.ReactNode;
     renderForm: (agent: MachineAgent) => React.ReactNode;
     onAllAgents: () => void;
@@ -41,8 +43,7 @@ export const FirstAgentSetupBlock = React.memo(function FirstAgentSetupBlock(pro
     testID: string;
 }>) {
     const { theme } = useUnistyles();
-    const [chosenId, setChosenId] = React.useState<string | null>(null);
-    const chosen = chosenId ? props.agents.find((agent) => buildMachineAgentInventoryKey(agent) === chosenId) ?? null : null;
+    const { chosen } = props;
     const { choices, more } = rankFirstAgentChoices(props.agents);
     return (
         <View testID={props.testID} style={styles.block}>
@@ -53,7 +54,7 @@ export const FirstAgentSetupBlock = React.memo(function FirstAgentSetupBlock(pro
                     <Text style={styles.lead}>{chosen ? t('machineAgents.onMachine', { machine: props.machineName }) : t('machineAgents.firstLead', { machine: props.machineName })}</Text>
                 </View>
                 {chosen ? (
-                    <IconButton testID={`${props.testID}.back`} iconName="arrow-left" variant="plain" size={28} iconSize={15} accessibilityLabel={t('machineAgents.allAgents')} onPress={() => setChosenId(null)} />
+                    <IconButton testID={`${props.testID}.back`} iconName="arrow-left" variant="plain" size={28} iconSize={15} accessibilityLabel={t('machineAgents.allAgents')} onPress={props.onBack} />
                 ) : null}
                 <IconButton
                     testID={`${props.testID}.dismiss`}
@@ -86,7 +87,7 @@ export const FirstAgentSetupBlock = React.memo(function FirstAgentSetupBlock(pro
                                         size="small"
                                         display={index === 0 ? 'default' : 'secondary'}
                                         title={t('machineAgents.setUp')}
-                                        onPress={() => setChosenId(buildMachineAgentInventoryKey(agent))}
+                                        onPress={() => props.onChoose(agent)}
                                     />
                                 </View>
                             </SetupBlockPaper>

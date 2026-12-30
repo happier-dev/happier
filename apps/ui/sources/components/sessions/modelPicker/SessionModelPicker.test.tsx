@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
-import { createProviderErrorV1} from '@happier-dev/protocol/providers/errors';
+import { mergeProviderCatalogV1, resolveProviderCatalogReferenceV1 } from '@happier-dev/protocol/providers/catalog/merge';
+import { BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
+import { createProviderErrorV1, providerErrorFromRpcFailure } from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 
@@ -110,6 +112,105 @@ function brokeredTeamModelFixture() {
 }
 
 describe('SessionModelPicker', () => {
+    it.each([
+        ['minimax', 'claude', 'anthropic'],
+        ['minimax-cn', 'claude', 'anthropic'],
+        ['minimax', 'codex', 'openai-responses'],
+        ['minimax-cn', 'codex', 'openai-responses'],
+    ] as const)('uses the %s model catalog in the %s picker', async (region, agent, protocol) => {
+        const contribution = BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS[`happier.provider.minimax/${region}`].definition;
+        const { rows, staleRows } = mergeProviderCatalogV1({
+            staticModels: 'staticModels' in contribution.catalog ? contribution.catalog.staticModels ?? [] : [], manualModels: [],
+            probeState: { snapshot: null, staleProbeModels: [] },
+        });
+        const { providerGroups: [fixture], connectionId } = experimentalProviderGroup(`pc_${region}`);
+        const target = `agent:happier.agent.${agent}/${agent}`;
+        const select = (modelId: string) => ({ agentTargetKey: target, providerConnectionId: connectionId, modelId });
+        const group = createProviderModelProjectionGroupFixture({
+            ...fixture!,
+            rows: rows.map(row => ({
+                ...fixture!.rows[0]!, descriptor: row.descriptor, sources: row.sources, confidence: row.confidence,
+                catalog: { stale: row.catalogStale }, ref: select(row.descriptor.id),
+                compatibility: {
+                    result: { status: 'verified', selectedProtocol: protocol, evidence: { sourceUrls: ['https://example.test'], verifiedAt: '2026-07-12' } },
+                    compatibilityFingerprint: 'compatibility:v1:minimax-fixture', confirmed: true,
+                },
+            })),
+        });
+        const baseId = 'MiniMax-M3.1-Flash';
+        const variantId = 'MiniMax-M3.1-Flash[1m]';
+        const toggle = 'model-picker-overlay-selected-option-control-switch:extended_context_model';
+        const onSelect = vi.fn();
+        const render = (modelId: string) => <SessionModelPicker agentTargetKey={target}
+            nativeModels={[]} providerGroups={[group]} providerProjectionAuthoritative providerProtocols={[protocol]}
+            selected={select(modelId)} onSelect={onSelect} />;
+        const screen = await renderScreen(render(baseId));
+        const assertCatalogRows = () => {
+            const sections = screen.findByType(SelectionList).props.rootStep.sections as readonly {
+                options: readonly { id: string }[];
+            }[];
+            expect(sections.flatMap(section => section.options.map(option => option.id))).toEqual(
+                rows.map(row => sessionModelSelectionKey(select(row.descriptor.id))),
+            );
+        };
+        try {
+            assertCatalogRows();
+            if (agent === 'codex') {
+                expect(screen.findByTestId(toggle)).toBeNull();
+                return;
+            }
+            expect(screen.findByTestId(toggle)?.props.value).toBe(false);
+            await act(async () => screen.findByTestId(toggle)?.props.onValueChange(true));
+            expect(onSelect).toHaveBeenLastCalledWith(select(variantId));
+            expect(resolveProviderCatalogReferenceV1({
+                modelId: onSelect.mock.lastCall?.[0].modelId,
+                activeRows: rows, staleRows, manualModelPolicy: contribution.catalog.manualModelPolicy, agentSupportsFreeformModelIds: true,
+            })).toMatchObject({
+                status: 'listed', row: { descriptor: { id: variantId, capabilities: { toolRoundTrips: 'supported' } } },
+            });
+            await screen.update(render(variantId));
+            expect(screen.findByTestId(toggle)?.props.value).toBe(true);
+            assertCatalogRows();
+            await act(async () => screen.findByTestId(toggle)?.props.onValueChange(false));
+            expect(onSelect).toHaveBeenLastCalledWith(select(baseId));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each(['known', 'unknown'] as const)('announces the running connected-account row when the account is %s', async (account) => {
+        const { selected, providerGroups } = experimentalProviderGroup('pc_brokered_running');
+        const connected = {
+            source: 'connected_account' as const, agentTargetKey: selected.agentTargetKey,
+            modelId: selected.modelId, endpointTemplateId: 'connected-responses',
+            purpose: { consumer: { pluginId: 'happier.provider.test', localId: 'test' }, purpose: 'model-inference' },
+        };
+        const target = { kind: 'group' as const, service: connected.purpose.consumer, groupId: 'work' };
+        const binding = { purpose: connected.purpose, target };
+        const personalBinding = { ...binding, target: { ...target, groupId: 'personal' } };
+        const groups = [binding, personalBinding].map((route) => ({
+            ...providerGroups[0]!,
+            connectionId: ProviderConnectionIdSchema.parse(`connected-source:${route.target.groupId}`),
+            connectionName: route.target.groupId, connectedAccountTarget: route.target,
+            rows: [{ ...providerGroups[0]!.rows[0]!, ref: connected, gatewaySlots: [route] }],
+        }));
+        const reportedModel = {
+            ref: connected,
+            status: 'running' as const,
+            connectedAccountBinding: account === 'known' ? binding : undefined,
+        };
+        const screen = await renderScreen(<SessionModelPicker agentTargetKey={connected.agentTargetKey}
+            nativeModels={[]} providerGroups={groups} providerProjectionAuthoritative selected={connected}
+            selectedConnectedAccountBinding={personalBinding} reportedModel={reportedModel} onSelect={vi.fn()} />);
+        const announcements = screen.findByType(SelectionList).props.rootStep.sections
+            .flatMap((section: { options: readonly { id: string; label: string; accessibilityLabel?: string }[] }) => section.options)
+            .filter((option: { label: string; accessibilityLabel?: string }) => option.accessibilityLabel
+                ?.includes(t('agentInput.model.running', { model: option.label })));
+        const workKey = JSON.stringify([sessionModelSelectionKey(connected), groups[0]!.connectionId]);
+        expect(announcements.map((option: { id: string }) => option.id)).toEqual(account === 'known' ? [workKey] : []);
+        await screen.unmount();
+    });
+
     it('recalls the exact connected-account favorite and keeps it unavailable when its pool disappears', async () => {
         const { selected, providerGroups } = experimentalProviderGroup('pc_brokered_favorite');
         const connected = { source: 'connected_account' as const, agentTargetKey: selected.agentTargetKey,
@@ -196,6 +297,27 @@ describe('SessionModelPicker', () => {
         await screen.pressByTestIdAsync(`model-picker-overlay-option:${sessionModelSelectionKey(selected)}`);
         expect(onSelect).toHaveBeenCalledExactlyOnceWith(selected);
     });
+    it('shows the friend who shared a model and selects it for a personal Session', async () => {
+        const { selection, active, resource } = brokeredTeamModelFixture();
+        const sharedModel = { ...active.teamCredentialModel, teamId: null };
+        const friendShare = TeamCredentialResourceCatalogEntryV1Schema.parse({
+            ...resource,
+            teamId: null,
+            sourceOwnerDisplayName: 'Grace Hopper',
+            providerModels: resource.providerModels.map(row => ({ ...row, selection: sharedModel })),
+        });
+        const onSelectSharedModel = vi.fn();
+        const screen = await renderScreen(<SessionModelPicker agentTargetKey={selection.agentTargetKey}
+            declarationContext={{ kind: 'account' }} nativeModels={[]} providerGroups={[]} providerProjectionAuthoritative
+            teamCredentialResources={[friendShare]} teamNameById={{}} selected={null}
+            onSelectTeamCredentialModel={onSelectSharedModel} onSelect={() => {}} />);
+        const row = screen.findByTestId(`model-picker-overlay-option:${sessionModelSelectionKey(sharedModel)}`);
+        expect(row?.props.accessibilityLabel).toContain(t('session.sharing.sharedBy', { name: 'Grace Hopper' }));
+        expect(row?.props.accessibilityLabel).not.toContain(t('teams.title'));
+        await screen.pressByTestIdAsync(`model-picker-overlay-option:${sessionModelSelectionKey(sharedModel)}`);
+        expect(onSelectSharedModel).toHaveBeenCalledExactlyOnceWith(sharedModel);
+    });
+
     it('stars and selects a brokered Team model and retains its withdrawal reason', async () => {
         const { selection, active, resource } = brokeredTeamModelFixture();
         const backend = { backendTargetKey: selection.agentTargetKey };
@@ -240,6 +362,41 @@ describe('SessionModelPicker', () => {
         expect(withdrawn?.props.accessibilityLabel).toContain(t('teams.credentials.detail.notFound'));
         await favoriteScreen.unmount();
     });
+    it('shows the full reason under a shared connection when its computer is offline', async () => {
+        const { selection, resource } = brokeredTeamModelFixture();
+        const screen = await renderScreen(<SessionModelPicker agentTargetKey={selection.agentTargetKey}
+            declarationContext={{ kind: 'account' }} nativeModels={[]} providerGroups={[]} providerProjectionAuthoritative
+            teamCredentialResources={[{ ...resource, readiness: { kind: 'broker_unavailable' }, providerModels: [],
+                sourceOwnerDisplayName: 'Grace Hopper' }]}
+            teamCredentialDisplayNames={{ [resource.id]: 'Shared connection' }} teamNameById={{ team: 'Studio' }}
+            selected={null} onSelect={() => {}} />);
+        await screen.pressByTestIdAsync('selection-list-section-disclosure:unavailable');
+        const reason = t('teams.credentials.errors.brokerUnavailable');
+        const visibleReason = findTestInstanceByTypeContainingText(screen.root, Text, reason);
+        expect(visibleReason).toBeTruthy();
+        expect(visibleReason?.props.numberOfLines).not.toBe(1);
+    });
+
+    it.each([
+        ['team_context_required', 'session.startFailure.teamCredentialBinding.runTeamContextRequired'],
+        ['team_visibility_required', 'session.startFailure.teamCredentialBinding.runTeamVisibilityRequired'],
+    ] as const)('renders the Team requirement %s when a shared connection returns no selectable models', async (reason, messageKey) => {
+        const { selection, resource } = brokeredTeamModelFixture();
+        const readiness = { kind: 'policy_denied', reason } as const;
+        const screen = await renderScreen(<SessionModelPicker agentTargetKey={selection.agentTargetKey}
+            declarationContext={{ kind: 'account' }} nativeModels={[]} providerGroups={[]} providerProjectionAuthoritative
+            teamCredentialResources={[{ ...resource, allowedRoutes: ['direct'], mayReceiveDirect: true,
+                mayBroker: false, directMaterialState: 'current', readiness, providerModels: [], recoveryAction: null }]}
+            onRecoverTeamCredentialResource={vi.fn()}
+            teamCredentialDisplayNames={{ [resource.id]: 'Shared connection' }} teamNameById={{ team: 'Studio' }}
+            selected={null} onSelect={() => {}} />);
+        await screen.pressByTestIdAsync('selection-list-section-disclosure:unavailable');
+        expect(screen.getTextContent()).toContain(t(messageKey));
+        const statusKey = JSON.stringify(['section-status', `team-resource:${resource.teamId}:${resource.id}`]);
+        const refusal = screen.findByTestId(`model-picker-overlay-option:${statusKey}`);
+        expect(refusal?.props.disabled).toBe(true);
+    });
+
     it('selects the runtime-applied Team row rather than a same-model Built-in row after a V1 launch', async () => {
         const { selection, active, resource } = brokeredTeamModelFixture();
         const metadata = MetadataSchema.parse({ path: '/workspace', host: 'test',
@@ -553,11 +710,14 @@ describe('SessionModelPicker', () => {
         expect(screen.getTextContent()).not.toContain(t('agentInput.model.unavailable'));
     });
 
-    it('says once that one of the person\'s own computers must be turned on', async () => {
-        const reason = t('settingsProviders.errors.ownComputerNeededDescription');
-        const error: ReturnType<typeof createProviderErrorV1> = { ...createProviderErrorV1('agent_error'), failureCause: { phase: 'requester.settings',
-            errorCode: 'requester_account_material_unavailable', errorClass: 'Error', httpStatus: null,
-            nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } };
+    it('explains why an encrypted Account cannot use its Provider on a shared machine', async () => {
+        const reason = "An encrypted Account can’t use this Provider on someone else’s machine.";
+        const error = providerErrorFromRpcFailure({
+            ok: false, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable',
+            details: { requirement: 'requester_account_settings' },
+            failureCause: { phase: 'requester.settings', errorCode: 'requester_account_material_unavailable',
+                errorClass: 'Error', httpStatus: null, nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 },
+        });
         const render = async (probe: React.ComponentProps<typeof SessionModelPicker>['probe']) => await renderScreen(
             <SessionModelPicker
                 agentTargetKey="agent:happier.agent.droid/droid"
@@ -566,7 +726,7 @@ describe('SessionModelPicker', () => {
                 providerProjectionAuthoritative={false}
                 projectionError={error}
                 probe={probe}
-                selected={null}
+                selected={{ agentTargetKey: 'agent:happier.agent.droid/droid', providerConnectionId: null, modelId: 'native' }}
                 onSelect={vi.fn()}
             />,
         );
@@ -576,7 +736,8 @@ describe('SessionModelPicker', () => {
         await failed.unmount();
 
         const listed = await render({ phase: 'idle' });
-        expect(listed.findByTestId('provider-error:agent_error')).toBeTruthy();
+        expect(listed.getTextContent()).toContain(reason);
+        expect(listed.findByTestId('provider-error-action:agent_error')).toBeNull();
     });
 
     it('emits an exact native structured ref for native freeform entry', async () => {

@@ -196,6 +196,26 @@ describe('hosted-web Collection UI-query guest pager', () => {
     expect(wire).toMatchObject({ operation: 'collection.sharing.put', arguments: [{ ownerAccountId: 'alice', expectedRevision: 4 }] });
   });
 
+  it('measures a sibling assertion and returns the sibling revision conflict through a hosted batch', async () => {
+    const harness = createTransportHarness();
+    const collection = createClient(harness).collection(taskCollectionDefinition);
+    const operations = [
+      { kind: 'assert', collectionId: 'projects', rowId: 'project-1', expectedRevision: 4 },
+      { kind: 'put', expectedRevision: 5, value: { id: 'task-1', title: 'Updated task' } },
+    ] as const;
+    const measurement = { overheadEncodedBytes: 20, operationEncodedBytes: [52, 105] };
+    const conflicts = [{ collectionId: 'projects', rowId: 'project-1', revision: 5, deleted: false }];
+    harness.request
+      .mockResolvedValueOnce({ kind: 'data', value: measurement })
+      .mockResolvedValueOnce({ kind: 'data', value: { status: 'conflict', conflicts } });
+    await expect(collection.measureBatch(operations)).resolves.toEqual(measurement);
+    await expect(collection.batch(operations)).resolves.toEqual({ status: 'conflict', conflicts });
+    expect(harness.request.mock.calls.map(([request]) => request)).toEqual([
+      expect.objectContaining({ operation: 'collection.measureBatch', arguments: [operations] }),
+      expect.objectContaining({ operation: 'collection.batch', arguments: [operations] }),
+    ]);
+  });
+
   it.each([
     'collection_index_not_ready', 'collection_update_required',
     'collection_content_mode_mismatch', 'collection_contract_inconsistent',

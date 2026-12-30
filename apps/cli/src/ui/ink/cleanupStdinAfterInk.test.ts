@@ -77,14 +77,12 @@ describe('cleanupStdinAfterInk', () => {
     }
   });
 
-  it('pauses immediately when drainMs is zero', async () => {
+  it('pauses without a drain listener when drainMs is zero', async () => {
     const stdin = createFakeStdin();
     await cleanupStdinAfterInk({ stdin, drainMs: 0 });
 
     const callNames = stdin.__calls.map((call) => call.name);
-    expect(callNames).toContain('pause');
-    expect(callNames).not.toContain('resume');
-    expect(callNames).not.toContain('on');
+    expect(callNames).toEqual(['setRawMode', 'resume', 'pause']);
   });
 
   it('is a no-op when stdin is not a TTY', async () => {

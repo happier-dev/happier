@@ -8,20 +8,26 @@ import { createTerminalPtySessionManager } from '../../../../apps/cli/src/termin
 import type { PtyProcess } from '../../../../apps/cli/src/terminal/pty/provider';
 import { createMachineRpcTerminalStreamCarrier } from '../../../../apps/ui/sources/sync/domains/terminal/stream/carrier';
 
-const transport = vi.hoisted(() => ({ receive: undefined as undefined | ((method: string, payload: unknown) => Promise<unknown>), reads: 0 }));
+const transport = vi.hoisted(() => ({
+    receive: undefined as undefined | ((method: string, payload: unknown) => Promise<unknown>),
+    reads: [] as Array<Pick<ReturnType<typeof TerminalStreamReadRequestSchema.parse>, 'rendererId' | 'byteOffset' | 'ackedByteOffset'>>,
+}));
 // Only the network hop is replaced; the UI producer, strict daemon handler,
 // session manager, byte ring and response mapping remain real.
 vi.mock('../../../../apps/ui/sources/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
     machineRpcWithServerScope: async (request: { method: string; payload: unknown }) => {
-        if (request.method === 'daemon.terminal.stream.readBytes') transport.reads++;
+        if (request.method === 'daemon.terminal.stream.readBytes') {
+            const { rendererId, byteOffset, ackedByteOffset } = TerminalStreamReadRequestSchema.parse(request.payload);
+            transport.reads.push({ rendererId, byteOffset, ackedByteOffset });
+        }
         if (!transport.receive) throw new Error('Terminal transport is not attached');
         return transport.receive(request.method, request.payload);
     },
 }));
 
-afterEach(() => { transport.receive = undefined; transport.reads = 0; });
+afterEach(() => { transport.receive = undefined; transport.reads.length = 0; });
 
-it('reads and acknowledges one terminal concurrently from two independent renderer cursors', async () => {
+it("acknowledges each renderer's output on its next concurrent read", async () => {
     const listeners = new Set<(data: Buffer | string) => void>();
     // The OS PTY is the other genuine boundary. No real shell is launched.
     const pty: PtyProcess = {
@@ -70,12 +76,16 @@ it('reads and acknowledges one terminal concurrently from two independent render
                 expect(result.ok).toBe(true);
                 if (!result.ok) throw new Error(`Terminal read refused: ${result.code}`);
                 viewer.cursor = result.nextCursor;
-                await viewer.carrier.acknowledge({ terminalId, rendererId: viewer.rendererId,
-                    ackedByteOffset: viewer.cursor, creditBytes: 8, surfaceEpoch: index });
             }));
         }
         expect(viewers.map(viewer => viewer.cursor)).toEqual([8, 4]);
-        expect(transport.reads).toBe(4);
+        expect(transport.reads).toHaveLength(4);
+        expect(transport.reads).toEqual(expect.arrayContaining([
+            { rendererId: 'rail', byteOffset: 0, ackedByteOffset: 0 },
+            { rendererId: 'companion', byteOffset: 0, ackedByteOffset: 0 },
+            { rendererId: 'rail', byteOffset: 4, ackedByteOffset: 4 },
+            { rendererId: 'companion', byteOffset: 2, ackedByteOffset: 2 },
+        ]));
         // A malformed ACK remains refused by the real daemon trust boundary.
         const malformed = { terminalId, byteOffset: 0, ackedByteOffset: 1 };
         const parsed = TerminalStreamReadRequestSchema.safeParse(malformed);

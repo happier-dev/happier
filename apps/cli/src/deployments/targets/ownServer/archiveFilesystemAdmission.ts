@@ -3,6 +3,8 @@ import { basename } from 'node:path';
 import { readDeploymentArchiveRpcEffectV1 } from '@happier-dev/protocol/deployments/deploymentArchiveRpcV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { FilesystemDownloadInputSchema, FilesystemPreparedCopyInputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import type { DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/deployments/deploymentChildExecutionProofV1';
+import type { DeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { filesystemPathComparisonKey } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
@@ -12,11 +14,18 @@ import { resolveOwnServerDeploymentIdentityForHost } from './paths';
 
 const forbidden = (): never => { throw createActionExecuteFailureError({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' }); };
 
+type DeploymentArchiveRpcAdmission = Readonly<{
+    proof: DeploymentChildExecutionProofV1;
+    routing: Extract<DeploymentChildRoutingV1, { kind: 'teardown' | 'build' | 'retention' | 'member' }>;
+    requesterAccountId: NonNullable<RpcHandlerContext['machineAdmission']>['actorAccountId'];
+    assertCurrent: () => Promise<void>;
+}>;
+
 /** Home and Machine RPC admission already verified both signatures. This one
  * host projection retains the actual finite requester separately from the root. */
 export async function readDeploymentArchiveRpcAdmission(context: Pick<RpcHandlerContext,
     'callerInputAuthorization' | 'workspaceSyncSourceExecution' | 'machineAdmission' | 'verifyMachineAdmissionCurrent'>
-    & Partial<Pick<RpcHandlerContext, 'signal'>>, method: string) {
+    & Partial<Pick<RpcHandlerContext, 'signal'>>, method: string): Promise<DeploymentArchiveRpcAdmission | null> {
     const packet = context.workspaceSyncSourceExecution;
     const proof = packet?.externalActionExecution.deploymentChildExecution;
     if (!proof) return null;
@@ -26,7 +35,7 @@ export async function readDeploymentArchiveRpcAdmission(context: Pick<RpcHandler
     const routing = root.deploymentChildRouting;
     const effect = readDeploymentArchiveRpcEffectV1(method);
     if (!authority || !admission || !routing || !effect || !proof.archiveOrigin || !context.verifyMachineAdmissionCurrent
-        || routing.kind === 'dataRole' || routing.kind === 'snapshot' || routing.kind === 'domainDns' || routing.kind === 'prepare' || routing.kind === 'review'
+        || routing.kind === 'dataRole' || routing.kind === 'snapshot' || routing.kind === 'serviceCopies' || routing.kind === 'domainDns' || routing.kind === 'prepare' || routing.kind === 'review'
         || routing.kind === 'domain' || routing.kind === 'domainTemporary' || routing.kind === 'domainDiscover' || routing.kind === 'domainReview'
         || routing.kind === 'member' && routing.phase === 'cleanup'
         || packet.method !== `${admission.machineId}:${method}` || packet.externalActionExecution.effectActionId !== effect
@@ -64,7 +73,7 @@ export async function admitDeploymentArchiveFilesystemForHost(input: Readonly<{
     actionId: string; value: unknown; context: RpcActionExecutorContext; machineId: string; happierHomeDir: string; serverId: string;
     /** Keep the checked file open for the transfer. Only a requester without rights of their own on this computer needs it. */
     retainReadFile: boolean;
-}>) {
+}>): Promise<(DeploymentArchiveRpcAdmission & Readonly<{ readFile?: PreparedFilesystemReadFile }>) | null> {
     const context = input.context;
     if (!context.signal) return context.workspaceSyncSourceExecution?.externalActionExecution.deploymentChildExecution ? forbidden() : null;
     const admission = await readDeploymentArchiveRpcAdmission({ ...context, signal: context.signal,

@@ -2,12 +2,14 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildBrowserCaptureComposerAttachment } from '@happier-dev/protocol/browser/context/composerAttachment';
+import { captureBrowserContext } from './captureBrowserContext';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createMockChrome } from './extension.testkit';
 import { createExtensionBridgeActionHandler } from './extensionBridgeActionHandler';
 import { createExtensionCdpControlTransport } from './extensionCdpControlTransport';
-import { createExtensionBridgeControlAdapter } from './extensionBridgeBrokerAdapter';
+import { createExtensionBridgeControlAdapter, redactExtensionBridgeCapturePayload } from './extensionBridgeBrokerAdapter';
 import { createBrowserDaemonControlBroker } from '../control/broker';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -178,7 +180,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     const mock = createMockChrome();
     mock.tabs.set(77, { id: 77, url: 'https://example.test/', title: 'Signed-in tab', groupId: -1, windowId: 1 });
     const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
-    const actions = createExtensionBridgeActionHandler({ bridge, custodianAccountId: accountId });
+    const actions = createExtensionBridgeActionHandler({ bridge, custodianAccountId: accountId, featureGate: { isEnabled: () => true } });
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
     const controller = createExtensionController(mock.chrome);
     const detached = bridge.attachBridgeWriter(mock.emitNativeMessage, { id: 'native-browser', close: () => {} });
@@ -383,7 +385,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     const mock = createMockChrome();
     for (const id of [77, 78]) mock.tabs.set(id, { id, url: 'https://example.test/', title: 'Page', groupId: -1, windowId: 1 });
     const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
-    const actions = createExtensionBridgeActionHandler({ bridge, custodianAccountId: accountId });
+    const actions = createExtensionBridgeActionHandler({ bridge, custodianAccountId: accountId, featureGate: { isEnabled: () => true } });
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
     const controller = createExtensionController(mock.chrome);
     const context = { authenticatedLocalRootCustody: {
@@ -425,7 +427,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: accountId });
     const broker = createBrowserDaemonControlBroker();
     const unregister = broker.registerAdapter(adapter);
-    const actions = createExtensionBridgeActionHandler({ bridge, adapter, custodianAccountId: accountId });
+    const actions = createExtensionBridgeActionHandler({ bridge, adapter, custodianAccountId: accountId, featureGate: { isEnabled: () => true } });
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
     const controller = createExtensionController(mock.chrome);
     const browserSessionId = 'browser-session';
@@ -472,6 +474,53 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     }
   });
 
+  it.each([[77, 78], [78, 77]])('gives two tabs of the same name back their own addresses at Hand back, Cancel heard for %i first', async (...cancelled) => {
+    const accountId = 'browser-owner';
+    const mock = createMockChrome();
+    for (const id of [77, 78]) mock.tabs.set(id, { id, url: 'https://example.test/', title: 'Page', groupId: -1, windowId: 1 });
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
+    const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: accountId,
+      featureGate: { isEnabled: () => true },
+      readSessionBrowserPolicy: async sessionId => ({ sessionId, userBrowserExtension: 'allow' }) });
+    const broker = createBrowserDaemonControlBroker();
+    const unregister = broker.registerAdapter(adapter);
+    const actions = createExtensionBridgeActionHandler({ bridge, adapter, custodianAccountId: accountId, featureGate: { isEnabled: () => true } });
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    const browserSessionId = 'browser-session';
+    const viewId = 'shared-view';
+    const requester = { actorAccountId: accountId, custodianAccountId: accountId };
+    const context = { authenticatedLocalRootCustody: {
+      accountId, machineId: 'browser-machine', installationId: 'browser-installation', serverIdentityId: 'browser-home',
+    } };
+    const send = mock.nativePort.postMessage.getMockImplementation()!;
+    mock.nativePort.postMessage.mockImplementation(frame => { bridge.handleIncomingBridgeMessage(frame); send(frame); });
+    const disconnect = bridge.attachBridgeWriter(mock.emitNativeMessage, { id: 'native-browser', close: () => {} });
+    try {
+      await controller.init();
+      await mock.sendPopupMessage({ kind: 'popup_connect' });
+      for (const tabId of [77, 78]) {
+        await expect(actions.execute('browser.bridge.attachTab', { browserSessionId, tabId, viewId }, context))
+          .resolves.toMatchObject({ status: 'attached' });
+      }
+      const views = broker.listViews(browserSessionId, { requester }).map(view => view.viewId);
+      expect(views).toHaveLength(2);
+      for (const tabId of cancelled) mock.emitDebuggerDetach(tabId, 'canceled_by_user');
+      await vi.waitFor(() => expect(views.some(id => broker.ownsView({ browserSessionId, viewId: id }))).toBe(false));
+      await expect(mock.sendPopupMessage({ kind: 'popup_handback', groupKey: browserSessionId })).resolves.toMatchObject({ ok: true });
+      const navigated = () => (mock.chrome.debugger.sendCommand.mock.calls as readonly (readonly unknown[])[])
+        .filter(([, method]) => method === 'Page.navigate').at(-1);
+      for (const [index, id] of [viewId, views.find(id => id !== viewId)!].entries()) {
+        const url = `https://example.test/${index}`;
+        await expect(broker.dispatchCommand({ kind: 'navigate', commandId: id, browserSessionId, viewId: id, url }, { requester }))
+          .resolves.toMatchObject({ status: 'dispatched' });
+        expect(navigated()).toEqual([{ tabId: 77 + index }, 'Page.navigate', expect.objectContaining({ url })]);
+      }
+    } finally {
+      controller.disconnect(); disconnect(); actions.dispose(); unregister(); adapter.dispose(); bridge.dispose();
+    }
+  });
+
   it('keeps the identity of unnamed attached tabs through new Native Messaging connections', async () => {
     const accountId = 'browser-owner';
     const browserSessionId = 'browser-session';
@@ -481,7 +530,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: accountId });
     const broker = createBrowserDaemonControlBroker();
     const unregister = broker.registerAdapter(adapter);
-    const actions = createExtensionBridgeActionHandler({ bridge, adapter, custodianAccountId: accountId });
+    const actions = createExtensionBridgeActionHandler({ bridge, adapter, custodianAccountId: accountId, featureGate: { isEnabled: () => true } });
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
     const controller = createExtensionController(mock.chrome);
     const requester = { actorAccountId: accountId, custodianAccountId: accountId };
@@ -520,7 +569,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     const sessionId = 'design-session';
     const mock = createMockChrome();
     const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
-    const actions = createExtensionBridgeActionHandler({ bridge, custodianAccountId: accountId });
+    const actions = createExtensionBridgeActionHandler({ bridge, custodianAccountId: accountId, featureGate: { isEnabled: () => true } });
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
     const controller = createExtensionController(mock.chrome);
     const status = () => actions.execute('browser.bridge.status', {}, {
@@ -573,7 +622,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     mock.tabs.set(77, { id: 77, url: 'file:///browser-fixture.html', title: 'Local fixture', groupId: -1, windowId: 1 });
     mock.tabs.set(78, { id: 78, url: 'https://example.test/', title: 'Ordinary page', groupId: -1, windowId: 1 });
     const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
-    const actions = createExtensionBridgeActionHandler({ bridge, custodianAccountId: accountId });
+    const actions = createExtensionBridgeActionHandler({ bridge, custodianAccountId: accountId, featureGate: { isEnabled: () => true } });
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
     const { BrowserBridgeAttachTabResultV1Schema } = await import('@happier-dev/protocol/actions/browserBridgeActions');
     const controller = createExtensionController(mock.chrome);
@@ -743,6 +792,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     await controller.handleNativeMessage({ kind: 'detach_all', requestId: 'withdraw' });
 
     expect(mock.postedNativeMessages).toEqual([
+      expect.objectContaining({ kind: 'tab_lifecycle', event: 'detached', targetId: 'tab-88', reason: 'group_exit' }),
       { kind: 'tab_groups', groups: [] },
       { kind: 'bridge_reply', requestId: 'withdraw', ok: true, result: { detached: true } },
     ]);
@@ -825,6 +875,8 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       url: 'https://example.com/a',
     });
 
+    expect(mock.postedNativeMessages).toContainEqual(expect.objectContaining({ kind: 'hello' }));
+    mock.emitNativeMessage({ kind: 'bridge_ready' });
     mock.emitDebuggerDetach(10, 'canceled_by_user');
     await expect(mock.sendPopupMessage({ kind: 'popup_status' })).resolves.toMatchObject({
       attachedCount: 0,
@@ -980,7 +1032,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(submit).toBeDefined();
     const payload = submit.payload as { errors: Array<{ text: string }> };
     expect(payload.errors).toHaveLength(50);
-    expect(payload.errors[payload.errors.length - 1]?.text).toContain('ReferenceError: boom');
+    expect(payload.errors[0]?.text).toContain('ReferenceError: boom');
     expect(payload.errors.some((e) => e.text.includes('ignored info log'))).toBe(false);
 
     // Navigation clears stored errors
@@ -1053,6 +1105,62 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       mock.emitNativeMessage({ __happierChunk: true, chunkId: 'bad-4', index: -1, total: 2, data: 'e30=' });
       mock.emitNativeMessage({ __happierChunk: true, chunkId: 'bad-5', index: 2, total: 2, data: 'e30=' });
     }).not.toThrow();
+  });
+
+  it.each([
+    { failures: 49, olderErrors: 0, latestConsole: true, truncated: false },
+    { failures: 50, olderErrors: 0, latestConsole: true, truncated: true },
+    { failures: 51, olderErrors: 0, latestConsole: false, truncated: true },
+    { failures: 0, olderErrors: 50, latestConsole: true, truncated: true },
+    { failures: 1, olderErrors: 20, latestConsole: true, truncated: true },
+  ])('keeps the latest console and HTTP failures with $failures HTTP failures and $olderErrors older errors', async ({ failures, olderErrors, latestConsole, truncated }) => {
+    const vm = await import('node:vm');
+    const mock = createMockChrome();
+    const tab = { id: 30, url: 'https://example.com/broken', title: 'Broken page', groupId: -1, windowId: 1 };
+    mock.tabs.set(tab.id, tab);
+    mock.chrome.scripting.executeScript.mockImplementation(async (...call: unknown[]) => {
+      const { func, args } = call[0] as { func: (...args: unknown[]) => unknown; args: unknown[] };
+      const result = vm.runInNewContext(`(${func.toString()})(...${JSON.stringify(args)})`, {
+        window: {}, document: { title: tab.title, body: {}, querySelectorAll: () => [] },
+        location: { href: tab.url },
+        performance: { getEntriesByType: () => Array.from({ length: failures }, (_, i) => ({
+          name: `https://example.com/failure-${i}`, initiatorType: 'fetch', responseStatus: 500,
+        })) },
+      });
+      return [{ result }];
+    });
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+    try {
+      await controller.handleNativeMessage({ kind: 'attach_tab', requestId: 'attach-console', tabId: tab.id });
+      for (let i = 0; i < olderErrors; i += 1) {
+        mock.emitDebuggerEvent(tab.id, 'Runtime.consoleAPICalled', {
+          type: 'error', args: [{ type: 'string', value: `Older failure ${i} ${'x'.repeat(failures === 1 ? 980 : 1)}` }],
+        });
+      }
+      if (latestConsole) mock.emitDebuggerEvent(tab.id, 'Runtime.consoleAPICalled', {
+        type: 'error', args: [{ type: 'string', value: 'Latest failure' }],
+      });
+      await expect(controller.triggerActiveTabCapture({ mode: 'console_errors', destination: 'active_session' }))
+        .resolves.toEqual({ ok: true });
+      const submitted = mock.postedNativeMessages.find((message): message is { kind: string; payload: { errors: { text: string; source: string }[] } } =>
+        !!message && typeof message === 'object' && 'kind' in message && message.kind === 'capture_submit');
+      expect(submitted?.payload.errors).toHaveLength(Math.min(50, failures + olderErrors + Number(latestConsole)));
+      if (latestConsole) expect(submitted?.payload.errors).toContainEqual(expect.objectContaining({ source: 'console', text: 'Latest failure' }));
+      if (failures) expect(submitted?.payload.errors).toContainEqual(expect.objectContaining({ source: 'resource', text: expect.stringContaining(`failure-${failures - 1}`) }));
+      const bridge = createExtensionCdpControlTransport();
+      try {
+        bridge.subscribeCaptures(capture => {
+          const context = captureBrowserContext(redactExtensionBridgeCapturePayload(capture));
+          const portable = buildBrowserCaptureComposerAttachment(context, 'console-test', 'Browser capture');
+          expect(portable.value).toMatchObject({ contexts: expect.arrayContaining([
+            expect.objectContaining({ kind: 'browserConsoleSummary', truncated }),
+          ]) });
+        });
+        await expect(bridge.handleCaptureSubmit(submitted)).resolves.toEqual({ captured: true });
+      } finally { bridge.dispose(); }
+    } finally { controller.disconnect(); }
   });
 
   it('capture.js collects recent performance resource failures (HTTP >= 400) for console_errors when unattached', async () => {
@@ -1354,7 +1462,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(mock.postedNativeMessages.filter(message => (message as { kind?: string }).kind === 'tab_groups'))
       .toEqual([{ kind: 'tab_groups', groups: [] }]);
     expect(mock.postedNativeMessages.filter(message => (message as { kind?: string }).kind === 'tab_lifecycle'))
-      .toEqual([51, 52].map(tabId => expect.objectContaining({ event: 'detached', targetId: `tab-${tabId}`, reason: 'user_revoked' })));
+      .toEqual([51, 52].map(tabId => expect.objectContaining({ event: 'detached', targetId: `tab-${tabId}`, reason: 'group_exit' })));
   });
 
   it('keys Chrome tab groups by stable sessionId so two independent unlabeled sessions create distinct groups', async () => {
@@ -1607,6 +1715,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
         this.children.push(child);
         return child;
       }
+      addEventListener() {}
       attachShadow() {
         return {
           adoptedStyleSheets: [] as unknown[],
@@ -1704,6 +1813,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       title: string;
       url: string;
     }>;
+    listeners.get('mousemove')![0]!({ target: pickedContainer });
     const clickHandlers = listeners.get('click') ?? [];
     expect(clickHandlers.length).toBeGreaterThan(0);
     clickHandlers[0]!({
@@ -1735,6 +1845,9 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       });
       port.postMessage = vi.fn((msg: unknown) => {
         mock.postedNativeMessages.push(msg);
+        if (msg && typeof msg === 'object' && 'kind' in msg && msg.kind === 'hello') {
+          queueMicrotask(() => onMessageCallback?.({ kind: 'bridge_ready' }));
+        }
         if (msg && typeof msg === 'object' && 'kind' in msg && msg.kind === 'drag_in_authorize'
             && 'requestId' in msg && typeof msg.requestId === 'string') {
           queueMicrotask(() => {
@@ -1863,6 +1976,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
         this.childNodes.push(child);
         return child;
       }
+      addEventListener() {}
       attachShadow() {
         return { adoptedStyleSheets: [] as unknown[], appendChild: () => {} };
       }
@@ -1929,6 +2043,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       outerHTML: string;
     }>;
     const elemPromise = runCapture('element');
+    listeners.get('mousemove')![0]!({ target: container });
     const clickHandlers = listeners.get('click') ?? [];
     clickHandlers[0]!({
       preventDefault: () => {},
@@ -1965,6 +2080,9 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       });
       port.postMessage = vi.fn((msg: unknown) => {
         mock.postedNativeMessages.push(msg);
+        if (msg && typeof msg === 'object' && 'kind' in msg && msg.kind === 'hello') {
+          queueMicrotask(() => extensionPort.deliver?.({ kind: 'bridge_ready' }));
+        }
         if (msg && typeof msg === 'object' && 'kind' in msg && msg.kind === 'drag_in_authorize'
             && 'requestId' in msg && typeof msg.requestId === 'string') {
           pendingDragInRequestId = msg.requestId;
@@ -2098,6 +2216,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       getBoundingClientRect() {
         return { left: 0, top: 0, width: 100, height: 40 };
       }
+      addEventListener() {}
       attachShadow() {
         return { adoptedStyleSheets: [] as unknown[], appendChild: () => {} };
       }
@@ -2156,6 +2275,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       outerHTML: string;
     }>;
     const elemPromise = runCapture('element');
+    listeners.get('mousemove')![0]!({ target: container });
     (listeners.get('click') ?? [])[0]!({
       preventDefault: () => {},
       stopPropagation: () => {},
@@ -2184,6 +2304,9 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       });
       port.postMessage = vi.fn((msg: unknown) => {
         mock.postedNativeMessages.push(msg);
+        if (msg && typeof msg === 'object' && 'kind' in msg && msg.kind === 'hello') {
+          queueMicrotask(() => onMessageCallback?.({ kind: 'bridge_ready' }));
+        }
         if (msg && typeof msg === 'object' && 'kind' in msg && msg.kind === 'drag_in_authorize'
             && 'requestId' in msg && typeof msg.requestId === 'string') {
           queueMicrotask(() => {

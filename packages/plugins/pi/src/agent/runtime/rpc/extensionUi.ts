@@ -56,9 +56,8 @@ export function parsePiBlockingExtensionUiRequest(value: unknown): PiBlockingExt
   if (method === 'select') {
     if (!Array.isArray(value.options)) return null;
     for (const option of value.options) {
-      const normalized = readString(option);
-      if (!normalized) return null;
-      options.push(normalized);
+      if (typeof option !== 'string' || !option.trim()) return null;
+      options.push(option);
     }
     if (options.length === 0) return null;
   }
@@ -87,8 +86,8 @@ export function buildPiExtensionUiQuestionRequest(request: PiBlockingExtensionUi
         type: 'singleChoice' as const,
         required: true,
         choices: [
-          { id: 'choice-0', label: first },
-          ...rest.map((label, index) => ({ id: `choice-${index + 1}`, label })),
+          { id: 'choice-0', label: first.trim() },
+          ...rest.map((option, index) => ({ id: `choice-${index + 1}`, label: option.trim() })),
         ],
       }],
     };

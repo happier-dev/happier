@@ -1,3 +1,4 @@
+import 'fake-indexeddb/auto';
 import React from 'react';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,7 +8,9 @@ import { lightTheme } from '@/theme';
 import type { SessionDraftConflictField } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { ComposerBannerCollapseProvider, useComposerBannerCollapse } from '@/components/sessions/composerBanners/ComposerBannerCollapseProvider';
 
-const repositoryMocks = vi.hoisted(() => ({ resolve: vi.fn(async () => undefined) }));
+const repositoryMocks = vi.hoisted(() => ({
+    resolve: vi.fn<typeof import('@/sync/ops/sessionDrafts/sessionDraftRepository')['resolveSessionDraftConflict']>(async () => undefined),
+}));
 const clipboardMocks = vi.hoisted(() => ({ copy: vi.fn(async (_text: string) => true) }));
 const viewport = vi.hoisted(() => ({ width: 1440, height: 900, scale: 1, fontScale: 1 }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
@@ -107,6 +110,83 @@ describe('SessionDraftConflictResolution', () => {
         await act(async () => screen.findByTestId('session-draft-conflict-action:composer.text:copy-mine')?.props.onPress());
         expect(clipboardMocks.copy).toHaveBeenCalledWith('Keep my local prompt');
         expect(repositoryMocks.resolve).not.toHaveBeenCalled();
+    });
+
+    it.each(['keep-device', 'use-synced'] as const)('compares computers from their own Homes and applies %s', async (action) => {
+        const { SessionDraftConflictResolution } = await import('./SessionDraftConflictResolution');
+        const drafts = await vi.importActual<typeof import('@/sync/ops/sessionDrafts/sessionDraftRepository')>('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { createSessionDraftCipher } = await import('@/sync/encryption/sessionDraftEncryption');
+        const { createSessionDraftAccountStorageFixture } = await import('@/dev/testkit/fixtures/sessionDraftFixtures');
+        const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const scope = { serverId: 'desk-home', accountId: 'account-a' };
+        const address = { kind: 'newSession' as const,
+            draftId: action === 'keep-device' ? 'a0cc9e5e-5982-4c35-906f-11842c54e68f' : '815c1f96-ffba-4064-861f-6a1e5c95cdd0' };
+        const machineId = 'shared-machine-id';
+        const machineTarget = (serverId: string) => ({ kind: 'machine' as const, target: { serverId, machineId } });
+        const mine = machineTarget(scope.serverId);
+        const synced = machineTarget('studio-home');
+        const patch = (executionTarget: typeof mine) => ({
+            scope, draftId: address.draftId, materializationIntent: 'userEdit' as const,
+            patch: { text: 'Plan the next release', authoring: { executionTarget } },
+        });
+        const cipher = createSessionDraftCipher({ accountStorage: createSessionDraftAccountStorageFixture('plain'),
+            getSessionContext: () => ({ mode: 'plain' }), randomBytes: length => new Uint8Array(length) });
+        const data = new Map<string, string>();
+        const remoteAuthor = drafts.createSessionDraftRepository({ cipher, syncEnabled: false,
+            storage: { getString: key => data.get(key), getAllKeys: () => [...data.keys()],
+                set: (key, value) => data.set(key, value), delete: key => data.delete(key) } });
+        const seal = async () => {
+            const document = remoteAuthor.getSessionDraftSnapshot(scope, address)?.document;
+            if (!document) throw new Error('Expected a draft from the other device');
+            return cipher.seal(address, document);
+        };
+        remoteAuthor.writeNewSessionDraft(patch(machineTarget('original-home')));
+        const initialContent = await seal();
+        let record = { address, content: initialContent, revision: 1, createdAt: 1, updatedAt: 1 };
+        const before = storage.getState();
+        drafts.resetSessionDraftRepositoryForTests();
+        try {
+            drafts.configureSessionDraftRepository({ scope, cipher, syncEnabled: true, transport: {
+                list: async () => ({ items: [] }),
+                read: async () => ({ status: 'present', record }),
+                mutate: async ({ content }) => ({
+                    status: 'updated', record: { ...record, content, revision: record.revision + 1 },
+                }),
+            } });
+            await drafts.materializeExactSessionDraft(scope, address);
+            drafts.writeNewSessionDraft(patch(mine));
+            remoteAuthor.writeNewSessionDraft(patch(synced));
+            record = { ...record, revision: 2, updatedAt: 2, content: await seal() };
+            await drafts.materializeExactSessionDraft(scope, address);
+            const conflict = drafts.getSessionDraftSnapshot(scope, address)?.conflict;
+            if (!conflict) throw new Error('Expected different computer choices to conflict');
+
+            const computer = (displayName: string) => createMachineFixture({
+                id: machineId, metadata: createMachineMetadataFixture({ displayName }),
+            });
+            storage.setState({
+                machineListByServerId: { [mine.target.serverId]: [computer('Desk computer')], [synced.target.serverId]: [computer('Studio computer')] },
+                machineListStatusByServerId: { [mine.target.serverId]: 'idle', [synced.target.serverId]: 'idle' },
+            });
+            const screen = await renderScreen(<SessionDraftConflictResolution scope={scope} address={address} conflict={conflict} />);
+            const text = screen.getTextContent();
+            expect(text).toContain('common.machine');
+            expect(text).toContain('Desk computer');
+            expect(text).toContain('Studio computer');
+
+            repositoryMocks.resolve.mockImplementationOnce(drafts.resolveSessionDraftConflict);
+            await act(async () => screen.findByTestId(`session-draft-conflict-action:${conflict.fields[0]!.fieldId}:${action}`)?.props.onPress());
+            const { readNewSessionDraftProjectionFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+            const reopened = readNewSessionDraftProjectionFromRepository({ scope, draftId: address.draftId });
+            expect(reopened?.conflict).toBeNull();
+            expect(reopened?.draft.executionTarget).toEqual(action === 'keep-device' ? mine : synced);
+            await screen.unmount();
+        } finally {
+            drafts.resetSessionDraftRepositoryForTests();
+            storage.setState({ machineListByServerId: before.machineListByServerId,
+                machineListStatusByServerId: before.machineListStatusByServerId });
+        }
     });
 
     it('reads both versions of every kind of field in words, never as data', async () => {

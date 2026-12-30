@@ -13,4 +13,8 @@ describe('resolveExecutionRunNotifyParentDefaultV1', () => {
     expect(resolveExecutionRunNotifyParentDefaultV1({ runClass: 'long_lived', accountDefault: false })).toBe(false);
     expect(resolveExecutionRunNotifyParentDefaultV1({ runClass: 'long_lived', accountDefault: true })).toBe(true);
   });
+
+  it('reports a long-lived conversation back to the Session that launched it', () => {
+    expect(resolveExecutionRunNotifyParentDefaultV1({ runClass: 'long_lived', accountDefault: false, launchedBySession: true })).toBe(true);
+  });
 });

@@ -1,11 +1,34 @@
 import * as React from 'react';
-import { ErrorState, Stack, TechnicalDetailsDisclosure, usePluginTranslation } from '@happier-dev/plugin-ui';
-import { describeTriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
+import { ErrorState, Stack, TechnicalDetailsDisclosure, usePluginTranslation, type PluginTranslate } from '@happier-dev/plugin-ui';
+import { describeTriageSourceFailureV1, type TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import type { GithubReadFailureV1 } from './readBoundary.js';
+
+/**
+ * The sentence a walk owes its reader when it stopped without finishing.
+ *
+ * Only the changed-file plane has a documented ceiling, so only it supplies a
+ * ceiling sentence. A plane with no ceiling never claims one — saying "GitHub
+ * caps this list" about a timeline would be a fact this product invented.
+ */
+export function incompleteDescription(
+  text: PluginTranslate,
+  incomplete: 'ceiling' | 'pagination' | null,
+  ceilingSentence: string | null,
+): string | null {
+  if (incomplete === 'pagination') {
+    return text(
+      'plugins.github.ui.incompletePagination',
+      'GitHub offered another page in a form this build will not follow, so this list'
+        + ' stops here.',
+    );
+  }
+  return incomplete === 'ceiling' ? ceilingSentence : null;
+}
 
 /** The source and dispatch owners' exact codes stay behind the shared disclosure. */
 export function GithubReadFailureDetails({ failures }: Readonly<{ failures: readonly (GithubReadFailureV1 | null)[] }>): React.ReactElement | null {
   const text = usePluginTranslation();
+  const requestIds = new Set(failures.flatMap(failure => failure?.requestId === undefined ? [] : [failure.requestId]));
   const lines = failures.flatMap(failure => failure === null ? [] : [{
     key: failure.code,
     label: text('plugins.github.ui.readFailure.code', 'Code'),
@@ -15,16 +38,33 @@ export function GithubReadFailureDetails({ failures }: Readonly<{ failures: read
     key: `${failure.code}:detail`,
     label: text('plugins.github.ui.readFailure.detail', 'Reason'),
     value: failure.detail,
-  }]), ...(failure.requestId === undefined ? [] : [{
-    key: `${failure.code}:requestId`,
-    label: text('plugins.github.ui.readFailure.requestId', 'Request ID'),
-    value: failure.requestId,
   }])]);
-  return <TechnicalDetailsDisclosure
-    title={text('plugins.github.ui.parity.details', 'Details')}
-    lines={lines.filter((line, index) => lines.findIndex(other => other.value === line.value) === index)
-      .map((line, index) => ({ ...line, key: `${index}:${line.key}` }))}
-  />;
+  const distinctLines = lines.filter((line, index) => lines.findIndex(other => other.value === line.value) === index)
+    .map((line, index) => ({ ...line, key: `${index}:${line.key}` }));
+  if (requestIds.size > 0) distinctLines.push({
+    key: 'requestIds',
+    label: text('plugins.github.ui.readFailure.requestId', 'Request ID'),
+    value: [...requestIds].join('\n'),
+  });
+  return <TechnicalDetailsDisclosure title={text('plugins.github.ui.parity.details', 'Details')} lines={distinctLines} />;
+}
+
+export function isRetryableGithubReadFailure(failure: GithubReadFailureV1 | null): boolean {
+  return failure !== null && (failure.retryable ?? failure.class === 'transient');
+}
+
+export function describeGithubReadFailure(
+  failure: TriageSourceFailureV1 | null,
+  fallback: string,
+  text: PluginTranslate,
+): string {
+  if (failure?.code === 'plugin_connected_account_native_unavailable') {
+    return text(
+      'plugins.scm.forge.github.failure.plugin_connected_account_native_unavailable',
+      'GitHub isn’t signed in on this Machine. Sign in there with the gh command.',
+    );
+  }
+  return describeTriageSourceFailureV1(failure, fallback, text);
 }
 
 /** One cold-read presentation shared by Activity, Overview, Files and Checks. */
@@ -37,10 +77,9 @@ export function GithubReadFailure(props: Readonly<{
   const text = usePluginTranslation();
   return <Stack gap="small">
     <ErrorState title={props.title} titleKey={props.titleKey}
-      description={describeTriageSourceFailureV1(props.failures[0] ?? null,
+      description={describeGithubReadFailure(props.failures[0] ?? null,
         text('plugins.github.ui.readFailed', 'GitHub could not complete this read.'), text)}
-      {...(props.failures.some(failure => failure !== null
-        && (failure.retryable ?? failure.class === 'transient')) && props.refresh !== undefined ? {
+      {...(props.failures.some(isRetryableGithubReadFailure) && props.refresh !== undefined ? {
         onRetry: props.refresh, retryLabel: text('forgeCi.state.retry', 'Retry'),
       } : {})}
     />

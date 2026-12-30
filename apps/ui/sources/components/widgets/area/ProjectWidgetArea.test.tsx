@@ -9,11 +9,16 @@ await vi.hoisted(async () => {
 });
 import { act } from 'react-test-renderer';
 import {
+  buildWidgetDefinitionArtifactHeaderV1,
+  WidgetDefinitionV1Schema,
   buildWidgetSurfaceArtifactHeaderV1,
   buildWidgetSurfaceArtifactIdV1,
   WidgetAreaLayoutV1Schema,
   WidgetSurfaceRefV1Schema,
   type WidgetAreaLayoutV1,
+  type WidgetInputBindingV1,
+  type WidgetInputBindingsV1,
+  type WidgetLayoutWidgetV1,
   type WidgetSurfaceRefV1,
 } from '@happier-dev/protocol/widgets';
 import * as React from 'react';
@@ -42,10 +47,15 @@ import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccou
 import { widgetProvidedContext } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
-import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { useWidgetAreaLayout } from './useWidgetAreaLayout';
+import { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } from '@/sync/runtime/orchestration/concurrentSessionCache';
 
 const windowSize = vi.hoisted(() => ({ width: 1024, height: 800 }));
 vi.mock('react-native', async () =>
@@ -84,6 +94,8 @@ await import('./useProjectWidgetAreaBinding');
 await import('@/sync/ops/actions/defaultActionExecutor');
 // Load the rendered Project corridor during collection, outside the timed Account journey.
 await import('@/components/projects/detail/ProjectOverviewWidgets');
+await import('@/components/machines/widgets/MachineWidgetBody');
+await import('@/components/projects/widgets/ProjectBuiltinWidgetBody');
 await import('@/components/appShell/plugins/AppShellPluginUiProjection');
 await import('@/components/ui/treeDragDrop/ui/EntityReleasePreview');
 
@@ -222,32 +234,168 @@ it('opens a foreign-Home Source dashboard as that Home viewer and refuses its re
   } finally { await disconnect(); await homes.dispose(); }
 });
 
-it('loads the addressed Project layout and dashboard list while another Home is active', async () => {
-  let document: ReturnType<typeof createLayoutArtifactHttpBoundary<WidgetAreaLayoutV1>> | undefined;
+it.each(['vitals', 'sessions', 'summary', 'changes', 'readme', 'usage', 'about', 'Home removal', 'controls', 'size'] as const)('uses the addressed Home for widget %s while another Home is active', async (flow) => {
+  const definition = WidgetDefinitionV1Schema.parse({ v: 1, id: 'release-health', name: 'Release health',
+    body: { kind: 'builtin', id: 'project_about' }, inputs: { fields: [{ path: 'label', title: 'Label', widget: 'text' }] },
+    inputSchema: { type: 'object', properties: { label: { type: 'string' } }, additionalProperties: false },
+    sizeDeclaration: { sizes: ['medium', 'full'], defaultSize: 'medium' }, provenance: { source: { kind: 'authored' } } });
+  const machineId = 'project-machine';
+  const projectKey = 'foreign-project';
+  const checkoutId = 'foreign-project-checkout';
+  const checkoutFor = (serverId: string, addressed: boolean) => ({
+    id: checkoutId, serverId, machineId, rootPath: addressed ? '/repo' : '/foreground',
+    projectKey, createdAtMs: 1,
+  });
+  const workspaceWidget = flow === 'sessions' || flow === 'changes' || flow === 'readme';
+  const sessionId = 'project-session';
+  const sessionNames = { project: 'Addressed project session', active: 'Foreground project session' };
+  const lastSeenAt = Date.now() - 3_600_000;
+  let revokedAt: number | null = null;
+  const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'project-viewer', encryptionMode: 'plain' });
+  artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id: definition.id, title: definition.name,
+    isDecrypted: true, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    rawHeader: buildWidgetDefinitionArtifactHeaderV1(definition), body: JSON.stringify(definition) }, 'project-viewer'));
   const homes = await serveActionHomes({ homes: [
-    { key: 'project', serverUrl: 'https://addressed-project-layout.test', accountId: 'project-viewer' },
+    { key: 'project', serverUrl: 'https://addressed-project-layout.test', accountId: 'project-viewer',
+      settings: { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
+        'widgets.item.inputs.set': ['ui'], 'widgets.item.size.set': ['ui'],
+      } }) } },
     { key: 'active', serverUrl: 'https://active-project-layout.test', accountId: 'active-viewer' },
   ], route: request => {
+    if (flow === 'vitals' && request.accountId && request.path === '/v1/machines') {
+      const project = request.home === 'project';
+      const machine = createMachineFixture({ id: machineId, active: !project,
+        activeAt: project ? lastSeenAt : Date.now() });
+      return Response.json([{
+        ...createPlainMachineRowFixture({ id: machineId, accountId: request.accountId, machine }),
+        revokedAt: project ? revokedAt : null,
+      }]);
+    }
+    if (workspaceWidget && request.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
+      const serverId = homes.homes[request.home]?.id;
+      if (!serverId) return undefined;
+      return Response.json(createPlainProjectAccountRowListFixture({
+        workspaceRefs: [checkoutFor(serverId, request.home === 'project')],
+      }));
+    }
+    if (flow === 'usage') {
+      if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+        return Response.json(createRootLayoutFeaturesResponse());
+      }
+      if (request.path === '/v2/usage/query') {
+        const total = request.home === 'project' ? 123 : 456;
+        return Response.json({ v: 1, totals: { eventCount: total,
+          tokens: { input: total, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total },
+          cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } } });
+      }
+    }
+    if (flow === 'sessions' || flow === 'summary') {
+      if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+        return Response.json(createRootLayoutFeaturesResponse({ features: { sessions: {
+          enabled: true, filteredListing: { enabled: true, projectSelectorVersion: 1 },
+        } } }));
+      }
+      if (request.home === 'project' || request.home === 'active') {
+        const model = createSessionFixture({ id: sessionId, projectKey });
+        const session = {
+          ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, projectKey,
+            metadata: { name: sessionNames[request.home], summary: { text: sessionNames[request.home], updatedAt: 1 },
+              path: '/repo', host: 'project-machine.local', machineId } }),
+          viewer: createSessionOwnerViewerFixture(model),
+        };
+        if (request.path === `/v2/sessions/${sessionId}`) return Response.json({ session });
+        if (request.path === '/v2/sessions' || request.path === '/v2/sessions/query') {
+          return Response.json({ sessions: [session], nextCursor: null, hasNext: false,
+            attentionNextCursor: null, attentionHasNext: false });
+        }
+      }
+    }
     if (request.home !== 'project' || request.accountId !== 'project-viewer'
       || !request.path.startsWith('/v1/artifacts')) return undefined;
-    return document?.request(request.url, { method: request.method, headers: request.headers,
-      ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) });
+    const url = new URL(request.url);
+    return artifacts.handle(`${url.pathname}${url.search}`, { method: request.method, headers: request.headers,
+      ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) }) ?? undefined;
   } });
   const disconnect = await homes.restoreActiveConnection();
   const restoreLoader = await installRealActionExecutorModuleLoader();
+  const showBody = flow === 'vitals' || workspaceWidget || flow === 'summary' || flow === 'usage';
+  if (showBody) startConcurrentSessionCacheSync();
   try {
     const serverId = homes.homes.project!.id;
-    const projectRef = { id: 'foreign-project-checkout', serverId, machineId: 'project-machine',
-      rootPath: '/repo', projectKey: 'foreign-project', createdAtMs: 1 };
+    const projectRef = checkoutFor(serverId, true);
+    if (flow === 'changes' || flow === 'readme') {
+      const { workspaceScopeFromProject, tryBuildWorkspaceCacheKey } = await import('@/sync/domains/workspaces/workspaceScope');
+      const { fileViewSnapshot } = await import('@/components/sessions/files/views/sessionFilesViewTestkit');
+      const { setCachedWorkspaceRepositoryDirectoryEntries } = await import('@/sync/domains/workspaces/files/workspaceRepositoryDirectory');
+      for (const [addressed, ref] of [[true, projectRef], [false, checkoutFor(homes.homes.active!.id, false)]] as const) {
+        const scope = workspaceScopeFromProject(ref, ref.rootPath);
+        if (flow === 'readme') {
+          setCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey: tryBuildWorkspaceCacheKey(scope)!, directoryPath: '',
+            entries: [{ name: addressed ? 'README.md' : 'notes.md', type: 'file' }] });
+        } else {
+          storage.getState().updateWorkspaceScmSnapshot(scope, fileViewSnapshot({
+            rootPath: scope.rootPath, fetchedAt: Date.now(),
+            entries: addressed ? [{ path: 'changed.ts', previousPath: null, kind: 'modified',
+              includeStatus: '', pendingStatus: 'M', hasIncludedDelta: false, hasPendingDelta: true,
+              stats: { includedAdded: 0, includedRemoved: 0, pendingAdded: 1, pendingRemoved: 0, isBinary: false } }] : [],
+          }));
+        }
+      }
+    }
+    const usageBindings: WidgetInputBindingsV1 = flow === 'usage' ? await (async () => {
+      const { normalizeUsageQuery } = await import('@happier-dev/protocol/inputs/usageQuery');
+      const { projectNativeJsonValueForTransport } = await import('@happier-dev/protocol/json/strictJsonValue');
+      const { readBuiltinWidgetDescriptorV1 } = await import('@happier-dev/protocol/widgets');
+      const fields = readBuiltinWidgetDescriptorV1({ kind: 'builtin', id: 'usage_period_summary' })!.inputs!.fields;
+      const query = normalizeUsageQuery({ period: { startMs: 1000, endMs: 2000 } });
+      return Object.fromEntries(fields.flatMap<[string, WidgetInputBindingV1]>(({ path }) => {
+        if (path === 'projects') return [[path, { kind: 'context', slot: 'projects' }]];
+        const value = query[path as keyof typeof query];
+        return value === undefined ? [] : [[path, { kind: 'value', value: projectNativeJsonValueForTransport(value) }]];
+      }));
+    })() : {};
     const surface: WidgetSurfaceRefV1 = { serverId, accountId: 'project-viewer',
       owner: { kind: 'project', projectId: projectRef.projectKey, layoutId: 'named' } };
-    const layout: WidgetAreaLayoutV1 = { v: 1, surface, name: 'Addressed dashboard', items: [] };
-    document = createLayoutArtifactHttpBoundary('project-viewer', {
-      artifactId: buildWidgetSurfaceArtifactIdV1(surface), kind: 'widget-area-layout.v1',
-      defaultLayout: layout, parseLayout: value => WidgetAreaLayoutV1Schema.parse(value),
-      buildHeader: buildWidgetSurfaceArtifactHeaderV1,
-    });
-    document.seed(layout);
+    const flowWidgets: WidgetLayoutWidgetV1[] = flow === 'vitals' ? [{
+      kind: 'widget', area: 'main', instance: { v: 1, id: 'vitals',
+        definition: { kind: 'builtin', id: 'machine_vitals' },
+        bindings: { machine: { kind: 'value', value: { serverId, machineId } } } },
+    }] : workspaceWidget ? [{
+      kind: 'widget', area: 'main', instance: { v: 1, id: flow,
+        definition: { kind: 'builtin', id: `project_${flow}` },
+        bindings: { checkout: { kind: 'context', slot: 'checkout' } } },
+    }] : flow === 'usage' ? [{
+      kind: 'widget', area: 'main', instance: { v: 1, id: 'usage',
+        definition: { kind: 'builtin', id: 'usage_period_summary' }, bindings: usageBindings },
+    }] : flow === 'summary' ? [{
+      kind: 'widget', area: 'main', instance: { v: 1, id: 'summary',
+        definition: { kind: 'builtin', id: 'session_summary' },
+        bindings: { session: { kind: 'value', value: { serverId, sessionId } } } },
+    }] : [];
+    const layout: WidgetAreaLayoutV1 = { v: 1, surface, name: 'Addressed dashboard', items: [
+      { kind: 'widget', area: 'main', instance: { v: 1, id: 'builtin-about', definition: { kind: 'builtin', id: 'project_about' }, bindings: {} } },
+      ...flowWidgets,
+      { kind: 'widget', area: 'main', instance: { v: 1, id: 'release', definition: flow === 'about' || flow === 'Home removal'
+        ? { kind: 'inline', definition } : { kind: 'artifact', artifactId: definition.id }, bindings: {} } },
+    ] };
+    const gridSurface: WidgetSurfaceRefV1 = { serverId, accountId: surface.accountId,
+      owner: { kind: 'corePage', pageId: 'usage', area: 'main' } };
+    const gridId = buildWidgetSurfaceArtifactIdV1(gridSurface);
+    if (flow === 'size') {
+      const gridLayout: WidgetAreaLayoutV1 = { v: 1, surface: gridSurface, items: [
+        { kind: 'widget', size: 'medium', instance: { v: 1, id: 'release',
+          definition: { kind: 'artifact', artifactId: definition.id }, bindings: {} } },
+      ] };
+      artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id: gridId, title: 'Usage', isDecrypted: true,
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        rawHeader: buildWidgetSurfaceArtifactHeaderV1(gridLayout), body: JSON.stringify(gridLayout) }, 'project-viewer'));
+    }
+    const id = buildWidgetSurfaceArtifactIdV1(surface);
+    const layoutBody = JSON.stringify(layout);
+    artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id, title: 'Addressed dashboard', isDecrypted: true,
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+      rawHeader: buildWidgetSurfaceArtifactHeaderV1(layout), body: layoutBody }, 'project-viewer'));
+    const readStoredLayout = () => WidgetAreaLayoutV1Schema.parse(JSON.parse(artifacts.readPlainBody(id)!));
     const { useProjectWidgetAreaBinding } = await import('./useProjectWidgetAreaBinding');
     const { useProjectDashboards } = await import('@/components/projects/overview/useProjectDashboards');
     const hook = await renderHook(() => ({
@@ -261,10 +409,195 @@ it('loads the addressed Project layout and dashboard list while another Home is 
     await vi.waitFor(() => expect(hook.getCurrent().dashboards.state).toMatchObject({
       status: 'ready', dashboards: expect.arrayContaining([expect.objectContaining({ name: 'Addressed dashboard', surface })]),
     }));
+    const { ProjectOverviewDocument, ProjectOverviewWidgets } = await import('@/components/projects/detail/ProjectOverviewWidgets');
+    const { ItemRowActions } = await import('@/components/ui/lists/ItemRowActions');
+    const { WidgetAboutPanel } = await import('@/components/widgets/definitions/WidgetAboutPanel');
+    const binding = hook.getCurrent().binding;
+    const { useCorePageWidgetAreaBinding } = await import('./useCorePageWidgetAreaBinding');
+    const { WidgetArea } = await import('./WidgetArea');
+    const gridContext = {};
+    function UsageGrid() {
+      const { port } = useCorePageWidgetAreaBinding({ serverId, pageId: 'usage', area: 'main',
+        authority: binding.port!.accountLifetime, context: gridContext });
+      return <WidgetArea port={port} context={gridContext} geometry="grid" title="Usage" surfaceName="Usage" testID="usage-grid" />;
+    }
+    const overview = flow === 'size' ? <UsageGrid /> : flow === 'Home removal' || showBody
+      ? <ProjectOverviewWidgets workspaceRef={projectRef} activeRootPath="/repo" projectName="Project"
+          layoutId="named" bar={<React.Fragment />} onSelectDashboard={() => {}} />
+      : <ProjectOverviewDocument port={binding.port!} context={binding.context} projectName="Project" />;
+    const prefix = flow === 'size' ? 'usage-grid' : 'project-overview-main';
+    const widgetID = `${prefix}.widget.${flow}`;
+    const contentNode = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 800 }) };
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+    const foregroundCredentials = flow === 'usage' || flow === 'readme'
+      ? await TokenStorage.getCredentialsForServerUrl(homes.homes.active!.serverUrl) : null;
+    const screen = await renderScreen(foregroundCredentials
+      ? <InjectedAuthProvider credentials={foregroundCredentials}><AppPaneProvider>{overview}</AppPaneProvider></InjectedAuthProvider>
+      : overview, showBody ? {
+      createNodeMock: element => element.type === 'ScrollView' ? { getInnerViewNode: () => contentNode }
+        : element.props.testID === widgetID
+          ? { getBoundingClientRect: () => ({ left: 0, top: 100, width: 600, height: 220 }) } : null,
+    } : undefined);
+    const actions = (view: typeof screen, id: string) => view.findAllByType(ItemRowActions)
+      .find(node => node.props.overflowTriggerTestID === `${prefix}.widget.${id}.menuTrigger`)?.props.actions ?? [];
+    const select = (view: typeof screen, id: string, action: string) => actions(view, id)
+      .find((entry: { id: string }) => entry.id === action);
+    if (showBody) {
+      await vi.waitFor(() => expect(screen.findHostByTestId(widgetID)).not.toBeNull());
+      await act(async () => { screen.findHostByTestId(widgetID)!.props.onLayout(); });
+    }
+    if (flow === 'changes') {
+      const { router } = await import('expo-router');
+      const push = vi.mocked(router.push);
+      push.mockClear();
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('projects.localChanges.filesNotCommitted(count=1)'));
+      await screen.pressByTestIdAsync(`${widgetID}.body-files`);
+      expect(push).toHaveBeenCalledWith(expect.stringContaining(`serverId=${encodeURIComponent(serverId)}`));
+      expect(captureActiveServerAccountScopeLifetime()?.scope.accountId).toBe('active-viewer');
+      await screen.unmount();
+      await hook.unmount();
+      return;
+    }
+    if (flow === 'usage') {
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('123'));
+      expect(screen.getTextContent()).not.toContain('456');
+      const readers = homes.httpRequests.filter(({ path }) => path.startsWith('/v2/usage/query'))
+        .map(({ home, accountId }) => `${home}:${accountId}`);
+      expect(new Set(readers)).toEqual(new Set(['project:project-viewer']));
+      expect(captureActiveServerAccountScopeLifetime()?.scope.accountId).toBe('active-viewer');
+      await screen.unmount();
+      await hook.unmount();
+      return;
+    }
+    if (flow === 'readme') {
+      const { WidgetFrame } = await import('@/components/widgets/frame/WidgetFrame');
+      const frame = screen.findAllByType(WidgetFrame).find(node => node.props.testID === `${widgetID}.frame`);
+      expect(frame?.props.disclosure?.collapsed).toBe(true);
+      await act(async () => frame!.props.disclosure!.onCollapsedChange(false));
+      const { WorkspaceFileDetailsView } = await import('@/components/workspaces/files/details/WorkspaceFileDetailsView');
+      await vi.waitFor(() => expect(screen.findAllByType(WorkspaceFileDetailsView).map(node => node.props), screen.getTextContent())
+        .toContainEqual(expect.objectContaining({ filePath: 'README.md', scope: expect.objectContaining({ serverId, rootPath: '/repo' }) })));
+      expect(captureActiveServerAccountScopeLifetime()?.scope.accountId).toBe('active-viewer');
+      await screen.unmount();
+      await hook.unmount();
+      return;
+    }
+    if (flow === 'sessions' || flow === 'summary') {
+      await vi.waitFor(() => {
+        const paths = homes.httpRequests
+          .filter(({ path }) => path.startsWith('/v2/sessions') || path.startsWith('/v1/features'))
+          .map(({ home, path }) => [home, path]);
+        expect(screen.getTextContent(), JSON.stringify(paths)).toContain(sessionNames.project);
+      });
+      expect(screen.getTextContent()).not.toContain(sessionNames.active);
+      expect(captureActiveServerAccountScopeLifetime()?.scope.accountId).toBe('active-viewer');
+      await screen.unmount();
+      await hook.unmount();
+      return;
+    }
+    if (flow === 'vitals') {
+      const { MachineWidgetState } = await import('@/components/machines/widgets/machineWidgetKit');
+      const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverProfiles');
+      await vi.waitFor(() => {
+        expect(screen.findAllByType(MachineWidgetState).map(node => node.props), screen.getTextContent())
+          .toContainEqual(expect.objectContaining({ kind: 'offline', lastSeenAt }));
+      });
+      expect(homes.httpRequests).toContainEqual(expect.objectContaining({
+        home: 'project', accountId: 'project-viewer', path: '/v1/machines',
+      }));
+      revokedAt = Date.now();
+      const { refreshConcurrentMachineList } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
+      await act(async () => { expect(await refreshConcurrentMachineList(serverId)).toBe(true); });
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('widgetAdd.chooseAnother'));
+      expect(getActiveServerSnapshot().serverId).toBe(homes.homes.active!.id);
+      await screen.unmount();
+      await hook.unmount();
+      return;
+    }
+    if (flow === 'Home removal') {
+      const project = homes.homes.project!;
+      const { removeServerProfile, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+      const openAbout = async () => {
+        await vi.waitFor(() => expect(select(screen, 'release', 'about')?.onPress).toBeTypeOf('function'));
+        await act(async () => select(screen, 'release', 'about').onPress());
+        await vi.waitFor(() => expect(screen.findAllByType(WidgetAboutPanel)[0]?.props.definition?.name).toBe(definition.name));
+      };
+      await openAbout();
+      const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+      const { probeServerReadiness } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+      setRuntimeFetch(async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.origin === new URL(project.serverUrl).origin) throw new TypeError('Failed to fetch');
+        return homes.fetch(input, init);
+      });
+      try {
+        await act(async () => {
+          await expect(probeServerReadiness({ endpoint: project.serverUrl, token: null }))
+            .resolves.toMatchObject({ status: 'server_unreachable' });
+        });
+        expect(screen.findAllByType(WidgetAboutPanel)[0]?.props.definition?.name).toBe(definition.name);
+
+        await act(async () => removeServerProfile(project.profileId));
+        await vi.waitFor(() => expect(screen.findAllByType(WidgetAboutPanel)).toHaveLength(0));
+      } finally {
+        setRuntimeFetch(homes.fetch);
+      }
+      await act(async () => {
+        await upsertServerProfile({ serverUrl: project.serverUrl });
+      });
+      await openAbout();
+      expect(artifacts.readPlainBody(id)).toBe(layoutBody);
+      await screen.unmount();
+    } else if (flow === 'about') {
+      await vi.waitFor(() => expect(select(screen, 'release', 'about')?.onPress).toBeTypeOf('function'));
+      await act(async () => select(screen, 'release', 'about').onPress());
+      await vi.waitFor(() => expect(screen.findAllByType(WidgetAboutPanel)[0]?.props.definition?.name).toBe(definition.name));
+      const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+      await act(async () => {
+        await TokenStorage.removeCredentialsForServerUrl(homes.homes.project!.serverUrl, { serverId });
+      });
+      await vi.waitFor(() => expect(screen.findAllByType(WidgetAboutPanel)).toHaveLength(0));
+      expect(artifacts.readPlainBody(id)).toBe(layoutBody);
+      await screen.unmount();
+    } else if (flow === 'size') {
+      await vi.waitFor(() => expect(select(screen, 'release', 'size-medium')?.selected).toBe(true));
+      await act(async () => select(screen, 'release', 'size-full').onPress());
+      await vi.waitFor(() => expect(WidgetAreaLayoutV1Schema.parse(JSON.parse(artifacts.readPlainBody(gridId)!)).items)
+        .toMatchObject([{ kind: 'widget', size: 'full', instance: { id: 'release' } }]));
+      await screen.unmount();
+      const reopened = await renderScreen(overview);
+      await vi.waitFor(() => expect(select(reopened, 'release', 'size-full')?.selected).toBe(true));
+      await reopened.unmount();
+    } else {
+      await vi.waitFor(() => expect(select(screen, 'builtin-about', 'about')?.onPress).toBeTypeOf('function'));
+      await vi.waitFor(() => expect(select(screen, 'release', 'editInputs')?.onPress).toBeTypeOf('function'));
+      const editorId = 'project-overview-main.widget.release.editInputs';
+      const inputId = `${editorId}.field.label.input`;
+      await act(async () => select(screen, 'release', 'editInputs').onPress());
+      await vi.waitFor(() => expect(screen.findByTestId(inputId)).not.toBeNull());
+      await act(async () => screen.changeTextByTestId(inputId, 'Ready for review'));
+      expect(screen.findByTestId(inputId)?.props.value).toBe('Ready for review');
+      await screen.pressByTestIdAsync(`${editorId}.submit`);
+      await vi.waitFor(() => expect(readStoredLayout().items.find(item => item.kind === 'widget' && item.instance.id === 'release'),
+        screen.getTextContent())
+        .toMatchObject({ instance: { bindings: { label: { kind: 'value', value: 'Ready for review' } } } }));
+      await screen.unmount();
+      const reopened = await renderScreen(overview);
+      await vi.waitFor(() => expect(select(reopened, 'release', 'editInputs')?.onPress).toBeTypeOf('function'));
+      await act(async () => select(reopened, 'release', 'editInputs').onPress());
+      await vi.waitFor(() => expect(reopened.findByTestId(inputId)?.props.value).toBe('Ready for review'));
+      await reopened.unmount();
+    }
     expect(captureActiveServerAccountScopeLifetime()?.scope.accountId).toBe('active-viewer');
-    expect(document.writes).toEqual([]);
     await hook.unmount();
-  } finally { restoreLoader(); await disconnect(); await homes.dispose(); }
+  } finally {
+    if (showBody) stopConcurrentSessionCacheSync();
+    restoreLoader();
+    await disconnect();
+    await homes.dispose();
+  }
 });
 
 it.each([false, true])(
@@ -975,16 +1308,103 @@ it.each(['owner', 'view'] as const)(
   },
 );
 
-it.each(['stacked', 'phone'] as const)(
-  'shares Project Organize with rendered grips and keyboard staging in %s composition',
-  async (composition) => {
+it('offers saved groups at the top level and adds only widgets into a Project group slot', async () => {
+  const { buildWidgetLayoutFragmentArtifactHeaderV1, WidgetLayoutFragmentV1Schema } = await import('@happier-dev/protocol/widgets');
+  const { WidgetAddSurface } = await import('../add/WidgetAddSurface');
+  const { useProjectWidgetAreaBinding } = await import('./useProjectWidgetAreaBinding');
+  const { ProjectOverviewDocument } = await import('@/components/projects/detail/ProjectOverviewWidgets');
+  const { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+  const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+  const fallback = createHomeHubArtifactHttpBoundary('viewer');
+  const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'viewer', encryptionMode: 'plain' });
+  let workspaceRefs: readonly WorkspaceRefV1[] = [];
+  const definition = { kind: 'builtin' as const, id: 'project_sessions' };
+  const existing = { v: 1 as const, definition, bindings: {} };
+  const fragment = WidgetLayoutFragmentV1Schema.parse({ v: 1, id: 'saved-project-group', name: 'Saved Project group',
+    inputs: { fields: [] }, inputSchema: { type: 'object' }, provenance: { source: { kind: 'authored' } },
+    group: { width: 'full', children: [{ kind: 'widget', instance: existing }] },
+  });
+  artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id: fragment.id, title: fragment.name,
+    isDecrypted: true, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    rawHeader: buildWidgetLayoutFragmentArtifactHeaderV1(fragment), body: JSON.stringify(fragment) }, 'viewer'));
+  const connection = await restoreServerAccountForTest({ serverUrl: 'https://project-slot.test', accountId: 'viewer',
+    request: async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
+        return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs }));
+      }
+      return url.pathname.startsWith('/v1/artifacts')
+        ? (await artifacts.handle(`${url.pathname}${url.search}`, init))! : fallback.request(input, init);
+    },
+  });
+  const restoreLoader = await installRealActionExecutorModuleLoader();
+  try {
+    const serverId = connection.home.id;
+    const projectRef = { id: 'slot-checkout', serverId, machineId: 'project-machine',
+      rootPath: '/repo', projectKey: 'slot-project', createdAtMs: 1 };
+    workspaceRefs = [projectRef];
+    applyProjectAccountRowsFixture(storage, { workspaceRefs });
+    const surface: WidgetSurfaceRefV1 = { serverId, accountId: 'viewer',
+      owner: { kind: 'project', projectId: projectRef.projectKey } };
+    const layout = WidgetAreaLayoutV1Schema.parse({ v: 1, surface, items: [
+      { kind: 'group', id: 'main-group', area: 'main', width: 'full', children: [
+        { kind: 'widget', instance: { ...existing, id: 'existing-widget' } },
+      ] },
+    ] });
+    const id = buildWidgetSurfaceArtifactIdV1(surface);
+    artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id, title: 'Dashboard', isDecrypted: true,
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+      rawHeader: buildWidgetSurfaceArtifactHeaderV1(layout), body: JSON.stringify(layout) }, 'viewer'));
+    function Overview() {
+      const binding = useProjectWidgetAreaBinding({ serverId, projectName: 'Project', activeCheckout: projectRef });
+      return binding.port ? <ProjectOverviewDocument port={binding.port} context={binding.context} projectName="Project" /> : null;
+    }
+    const screen = await renderScreen(<Overview />);
+    try {
+      const prefix = 'project-overview-main';
+      const picker = (id: string) => screen.findAllByType(WidgetAddSurface).find(node => node.props.testID === id);
+      const entries = (node: ReturnType<typeof picker>): import('../add/widgetAddModel').WidgetAddEntry[] =>
+        node?.props.sections.flatMap((section: import('../add/widgetAddModel').WidgetAddSection) => section.entries) ?? [];
+      await vi.waitFor(() => expect(screen.findByTestId(`${prefix}.add`)).not.toBeNull());
+      await screen.pressByTestIdAsync(`${prefix}.add`);
+      await vi.waitFor(() => expect(entries(picker(`${prefix}.addPopover`)).find(entry => entry.title === fragment.name)).toBeDefined());
+      await act(async () => picker(`${prefix}.addPopover`)!.props.onRequestClose());
+      await screen.pressByTestIdAsync(`${prefix}.organize`);
+      const groupId = `${prefix}.group.main-group`;
+      await screen.pressByTestIdAsync(`${groupId}.slot.add`);
+      await vi.waitFor(() => expect(picker(`${groupId}.slotAdd`)?.props.pendingSections).toEqual([]));
+      const slot = entries(picker(`${groupId}.slotAdd`));
+      expect(slot.find(entry => entry.title === fragment.name)).toBeUndefined();
+      const setup = slot.find(entry => entry.id === 'plugin-builtin:project_about')?.setup?.();
+      expect(setup).toBeDefined();
+      await act(async () => {
+        const outcome = await setup!.submit(setup!.initial);
+        expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true });
+      });
+      expect(WidgetAreaLayoutV1Schema.parse(JSON.parse(artifacts.readPlainBody(id)!)).items).toMatchObject([
+        { kind: 'group', id: 'main-group', children: [
+          { instance: { id: 'existing-widget' } }, { instance: { definition: { kind: 'builtin', id: 'project_about' } } },
+        ] },
+      ]);
+    } finally { await screen.unmount(); }
+  } finally { restoreLoader(); await connection.dispose(); }
+});
+
+it.each([
+  { composition: 'stacked', asideOnly: false },
+  { composition: 'phone', asideOnly: false },
+  { composition: 'stacked', asideOnly: true },
+  { composition: 'phone', asideOnly: true },
+] as const)(
+  'shares Project Organize in $composition composition (aside only: $asideOnly)',
+  async ({ composition, asideOnly }) => {
     const previous = storage.getState();
     const fallback = createHomeHubArtifactHttpBoundary('viewer');
     let area:
       | ReturnType<typeof createLayoutArtifactHttpBoundary<WidgetAreaLayoutV1>>
       | undefined;
     const connection = await restoreServerAccountForTest({
-      serverUrl: `https://project-organize-${composition}.test`,
+      serverUrl: `https://project-organize-${composition}-${asideOnly}.test`,
       accountId: 'viewer',
       request: (input, init) =>
         area?.request(input, init) ?? fallback.request(input, init),
@@ -999,7 +1419,7 @@ it.each(['stacked', 'phone'] as const)(
       const saved: WidgetAreaLayoutV1 = {
         v: 1,
         surface,
-        items: (['main', 'aside'] as const).map((column) => ({
+        items: (asideOnly ? ['aside'] as const : ['main', 'aside'] as const).map((column) => ({
           kind: 'group',
           id: `${column}-group`,
           area: column,
@@ -1092,7 +1512,7 @@ it.each(['stacked', 'phone'] as const)(
         );
       expect(screen.findAllByType(EntityDragGripTrigger)).toHaveLength(0);
       await act(async () =>
-        screen.findByTestId('project-overview-main.organize')!.props.onPress(),
+        screen.findByTestId('project-overview-main.organize')?.props.onPress(),
       );
       const mainPrefix =
         composition === 'phone'
@@ -1102,12 +1522,13 @@ it.each(['stacked', 'phone'] as const)(
         composition === 'phone'
           ? 'project-overview-merged'
           : 'project-overview-aside';
+      const gripTestId = asideOnly ? `${asidePrefix}.group.aside-group.move` : `${mainPrefix}.group.main-group.move`;
       const grip = () =>
         screen
           .findAllByType(EntityDragGripTrigger)
           .find(
             (node) =>
-              node.props.testID === `${mainPrefix}.group.main-group.move`,
+              node.props.testID === gripTestId,
           )!;
       expect(grip()).toBeDefined();
       expect(
@@ -1308,10 +1729,20 @@ it('keeps an attached shared Project dashboard owner distinct from its viewer un
     | undefined;
   let sourceRevoked = false;
   let attachedArtifactId = '';
+  const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+  const { createUsageQueryBatchFetchBoundary } = await import('@/dev/testkit/harness/usageQueryBatchHttpBoundary');
+  const usageAuthorizations: (string | null)[] = [];
   const connection = await restoreServerAccountForTest({
     serverUrl: 'https://project-widget-shared.test',
     accountId: 'viewer',
-    request: async (input, init) => {
+    request: createUsageQueryBatchFetchBoundary(async (input, init) => {
+      if (new URL(String(input)).pathname === '/v2/usage/query') {
+        usageAuthorizations.push(new Headers(init?.headers).get('authorization'));
+        const totals = { eventCount: 1,
+          tokens: { input: 10, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 15 },
+          cost: { reportedUsd: 1, estimatedUsd: 0, currency: 'USD' } };
+        return Response.json({ v: 1, totals, breakdowns: { agent: [{ key: 'codex', ...totals }] } });
+      }
       if (
         new URL(String(input)).pathname === '/v1/projects/sources/team-source'
       )
@@ -1368,7 +1799,7 @@ it('keeps an attached shared Project dashboard owner distinct from its viewer un
         });
       return new URL(String(input)).pathname.startsWith('/v1/artifacts') && area
         ? area.request(input, init) : fallback.request(input, init);
-    },
+    }),
   });
   const restoreLoader = await installRealActionExecutorModuleLoader();
   try {
@@ -1400,6 +1831,17 @@ it('keeps an attached shared Project dashboard owner distinct from its viewer un
       displayName: 'Owner dashboard About',
       bindings: { checkout: { kind: 'context' as const, slot: 'checkout' } },
     };
+    const usageInstance = {
+      v: 1 as const,
+      id: 'shared-usage',
+      definition: { kind: 'builtin' as const, id: 'usage_period_summary' },
+      bindings: {
+        period: { kind: 'value' as const, value: { startMs: 1000 } },
+        session: { kind: 'value' as const, value: null },
+        metric: { kind: 'value' as const, value: 'tokens' },
+        costBasis: { kind: 'value' as const, value: 'auto' },
+      },
+    };
     area = createLayoutArtifactHttpBoundary('owner', {
       artifactId,
       kind: 'widget-area-layout.v1',
@@ -1415,7 +1857,7 @@ it('keeps an attached shared Project dashboard owner distinct from its viewer un
       v: 1,
       surface: storedSurface,
       name: 'Owner release dashboard',
-      items: [{ kind: 'widget', instance, area: 'main' }],
+      items: [{ kind: 'widget', instance, area: 'main' }, { kind: 'widget', instance: usageInstance, area: 'main' }],
     });
     area.setCallerAccess('view');
     const { useProjectWidgetAreaBinding } = await import('./ProjectWidgetArea');
@@ -1485,6 +1927,7 @@ it('keeps an attached shared Project dashboard owner distinct from its viewer un
       await import('@/components/widgets/InstalledWidgetSurface');
     const { AppShellPluginUiProjectionValueProvider } =
       await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+    const { HappierDataMetric } = await import('@happier-dev/plugin-ui/presentation');
     const wrap = (content: React.ReactNode) => (
       <AppShellPluginUiProjectionValueProvider
         value={{
@@ -1501,7 +1944,7 @@ it('keeps an attached shared Project dashboard owner distinct from its viewer un
           reloadConnectedAccountProjection: () => {},
         }}
       >
-        {content}
+        <InjectedAuthProvider credentials={connection.credentials}>{content}</InjectedAuthProvider>
       </AppShellPluginUiProjectionValueProvider>
     );
     const contentNode = {
@@ -1529,6 +1972,7 @@ it('keeps an attached shared Project dashboard owner distinct from its viewer un
           const id = element.props.testID;
           if (
             id === 'project-overview-main.widget.shared-summary' ||
+            id === 'project-overview-main.widget.shared-usage' ||
             id === 'project-overview-aside.widget.shared-summary'
           ) {
             return {
@@ -1553,6 +1997,7 @@ it('keeps an attached shared Project dashboard owner distinct from its viewer un
     // The host renderer supplies geometry but does not dispatch the browser's layout event.
     await act(async () => {
       screen.findHostByTestId('project-overview-main.widget.shared-summary')!.props.onLayout();
+      screen.findHostByTestId('project-overview-main.widget.shared-usage')!.props.onLayout();
     });
     await vi.waitFor(() => {
       const bodyId = 'project-overview-main.widget.shared-summary.body';
@@ -1583,6 +2028,14 @@ it('keeps an attached shared Project dashboard owner distinct from its viewer un
       ).not.toBeNull(),
     );
     expect(screen.findByTestId('project-overview-main.widget.code')).toBeNull();
+    await vi.waitFor(() => {
+      const refusal = screen.findAllByType(ConfiguredWidgetRefusal)
+        .find(node => node.props.testID === 'project-overview-main.widget.shared-usage.body');
+      expect(refusal?.props.resolution ?? null).toBeNull();
+      expect(screen.findAllByType(HappierDataMetric).map(node => node.props.value)).toContain(15);
+    });
+    expect(usageAuthorizations.length).toBeGreaterThan(0);
+    expect(usageAuthorizations.every(value => value === `Bearer ${connection.credentials.token}`)).toBe(true);
     const { ItemRowActions } = await import('@/components/ui/lists/ItemRowActions');
     const { WidgetAboutPanel } = await import('@/components/widgets/definitions/WidgetAboutPanel');
     const menu = screen.findAllByType(ItemRowActions).find(node =>
@@ -1611,6 +2064,8 @@ it('keeps an attached shared Project dashboard owner distinct from its viewer un
         screen.findByTestId('project-overview-main.widget.shared-summary'),
       ).toBeNull(),
     );
+    expect(screen.findByTestId('project-overview-main.widget.shared-usage')).toBeNull();
+    expect(screen.findAllByType(HappierDataMetric)).toHaveLength(0);
     expect(
       await priorPublicationPort.execute({
         actionId: 'widgets.item.rename',

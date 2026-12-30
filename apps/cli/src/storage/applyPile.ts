@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { readFiniteCommandFailureDetailsV1 } from '@happier-dev/protocol/actions/operations/finiteCommandFailureV1';
 import type { PileApplyResultV1, PileItemRefV1, StorageActorV1 } from '@happier-dev/protocol/storage/storageV1';
+import { readWorktreeChangePaths } from '@/scm/readWorktreeChangeFingerprint';
 import type { StorageCategoryAdapter, StorageCleanupItem } from './categories/types';
 import type { PileReviewDeps } from './reviewPile';
 import type { createTrashStore } from './trash/trashStore';
@@ -36,9 +37,16 @@ export async function applyPile(input: PileApplyInput, deps: PileApplyDeps): Pro
             if (!preloadedFacts) await input.assertCurrent?.();
             const reviewedFacts = preloadedFacts ?? await readPileFacts(checked.ref, deps);
             if (reviewedFacts.classification.verdict === 'forbidden') throw new PileFactError('storage_forbidden', reviewedFacts.classification.reason);
-            if (!reviewedFacts.classification.collectable) throw new PileFactError('facts_unavailable',
-                reviewedFacts.classification.verdict === 'check' ? reviewedFacts.classification.reason : undefined);
+            if (reviewedFacts.refusal) throw reviewedFacts.refusal;
+            if (reviewedFacts.item.categoryId === 'agentSessions' && (input.mode === 'delete' || input.emptyAfter)) {
+                throw new PileFactError('storage_forbidden', { code: 'unsupported', detail: { cause: 'agent_session_trash_required' } });
+            }
             if (reviewedFacts.expect !== checked.expect) throw new PileFactError('changed_since_review');
+            const assertTrashAvailable = (facts: typeof reviewedFacts) => {
+                if (input.mode === 'trash' && !facts.trashAvailable) throw new PileFactError('storage_forbidden',
+                    { code: 'unsupported', detail: { cause: 'restore_unsupported' } });
+            };
+            assertTrashAvailable(reviewedFacts);
             const recheck = async () => {
                 await input.assertCurrent?.();
                 const facts = await readPileFacts(checked.ref, deps);
@@ -46,14 +54,19 @@ export async function applyPile(input: PileApplyInput, deps: PileApplyDeps): Pro
                 // A new/recreated child remains in current facts and fails comparison.
                 if (facts.classification.verdict === 'forbidden') throw new PileFactError('storage_forbidden', facts.classification.reason);
                 if (facts.children.some(child => completedChildren.has(child.ref.itemId))) throw new PileFactError('changed_since_review');
-                if (pileFactsExpect(facts, completedChildren, reviewedFacts) !== pileFactsExpect(reviewedFacts, completedChildren))
-                    throw new PileFactError('changed_since_review');
+                if (pileFactsExpect(facts, completedChildren, reviewedFacts) !== pileFactsExpect(reviewedFacts, completedChildren)) {
+                    const { item } = facts;
+                    const paths = (input.mode === 'delete' || input.emptyAfter) && item.categoryId === 'worktrees'
+                        && item.retirementKind !== 'common' && item.retirementKind !== 'orphan'
+                        ? await readWorktreeChangePaths(item.path).catch(() => []) : [];
+                    throw new PileFactError('changed_since_review', paths.length
+                        ? { code: 'changed_since_review', detail: { paths: paths.join('\n') } } : undefined);
+                }
+                if (facts.refusal) throw facts.refusal;
+                assertTrashAvailable(facts);
                 return facts;
             };
-            // SCM renames main/common authorities whole; contained facts are still in expect,
-            // but their bytes and original back-references must remain inside that one payload.
-            const separateChildren = reviewedFacts.item.retirementKind === 'main' || reviewedFacts.item.retirementKind === 'common'
-                ? [] : reviewedFacts.children;
+            const { separateChildren } = reviewedFacts;
             let childAttempted = false;
             for (const child of [...separateChildren].sort((left, right) => right.ref.path.length - left.ref.path.length)) {
                 if (completedChildren.has(child.ref.itemId)) continue;
@@ -84,7 +97,8 @@ export async function applyPile(input: PileApplyInput, deps: PileApplyDeps): Pro
                     restorable: adapter.restorable, payloadIdentityLeaf: adapter.payloadIdentityLeaf });
                 const entry = await prepared.commit(async ({ payloadPath, beforeEffect: trashBeforeEffect }) => {
                     const composedBeforeEffect = async () => { await trashBeforeEffect?.(); await beforeEffect(); };
-                    await adapter.retire({ payloadPath, beforeEffect: composedBeforeEffect, removalContext: input.removalContext });
+                    await adapter.retire({ payloadPath, beforeEffect: composedBeforeEffect, removalContext: input.removalContext && input.emptyAfter
+                        ? { ...input.removalContext, emptiesTrash: true } : input.removalContext });
                 });
                 movedEntries.push({ entryId: entry.entryId, itemId: checked.ref.itemId, payloadPath: prepared.payloadPath,
                     bytes: entry.size.allocatedBytes, item: facts.item });

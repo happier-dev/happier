@@ -222,6 +222,9 @@ export function createExternalSessionMaterializeStartActionExecutor(
           'Materialization operation record could not be read.',
         );
       }
+      if (admission.kind === 'session_operation_active') {
+        return failure('operation_conflict', 'Another external-session operation is active.');
+      }
       if (admission.kind === 'conflict') {
         return failure(
           'operation_conflict',
@@ -346,7 +349,6 @@ export function createDefaultExternalSessionMaterializeStartActionExecutor(
         remoteSessionId: linked.remoteSessionId,
         direction: 'older',
         maxBytes: 512 * 1024,
-        maxItems: 1,
       });
       const sourceSnapshotEvidenceRef = JSON.stringify({
         qualifiedIdentity,

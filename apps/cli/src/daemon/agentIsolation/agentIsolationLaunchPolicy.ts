@@ -150,8 +150,8 @@ function readHostRequesterInvocationSource(input: Pick<HostRequesterExecutionIde
         ?? input.actionContext?.externalActionExecutionAuthorization?.binding.sessionActionOrigin
         ?? localContexts.find(local => local?.externalActionExecutionAuthorization?.binding.sessionActionOrigin)
             ?.externalActionExecutionAuthorization?.binding.sessionActionOrigin;
-    const isSessionCaller = (caller: HostRequesterActionContext['actionCaller']) => caller?.kind === 'session'
-        || caller?.kind === 'workflowRun' && caller.authorization.principal.kind === 'session';
+    const callers = [input.actionContext?.actionCaller, ...localContexts.map(local => local?.actionCaller)];
+    const sessionAgent = !!sessionOrigin || callers.some(caller => caller?.kind === 'session');
     const bindings = [binding, input.actionContext?.externalActionExecutionAuthorization?.binding,
         ...localContexts.map(local => local?.externalActionExecutionAuthorization?.binding)];
     // Attribution also describes ordinary host work. Only an unsigned private
@@ -168,9 +168,9 @@ function readHostRequesterInvocationSource(input: Pick<HostRequesterExecutionIde
         || localContexts.some(local => local?.admittedHostWorkflowRequester));
     return {
         sessionOrigin,
-        agentSource: !!sessionOrigin
-            || localContexts.some(local => isSessionCaller(local?.actionCaller))
-            || isSessionCaller(input.actionContext?.actionCaller)
+        sessionAgent,
+        agentSource: sessionAgent
+            || callers.some(caller => caller?.kind === 'workflowRun' && caller.authorization.principal.kind === 'session')
             || !hostWorkflow && (!!input.sessionRequester || !!context?.requesterSessionBootstrap
                 || !localRoot && (localContexts.some(local => !!local?.requesterWorkAttributionV1)
                     || !!input.actionContext?.requesterWorkAttributionV1))
@@ -417,6 +417,12 @@ export function canReadRequesterCheckoutOnDaemonForHost(
     return isHostRequesterUnrestrictedOwner(identity) || isRequesterOwnWorkPlacedOnDaemonForHost(identity, readPolicy);
 }
 
+/** A Session Agent uses the custodian determination already carried by its verified host identity. */
+export function isHostCustodianSessionAgent(identity: HostRequesterExecutionIdentity, context: ActionExecutorContext): boolean {
+    return identity.kind === 'isolated' && !identity.separationRequired
+        && readHostRequesterInvocationSource({ actionContext: context }).sessionAgent;
+}
+
 /** The requester of one Action together with the Machine policy's answer for work in their own Project folders. */
 export function selectHostRequesterWorkspaceIdentity(
     input: HostRequesterExecutionIdentityInput,
@@ -509,8 +515,6 @@ export type HostAgentIsolationLaunchSnapshot = Readonly<{
         accountSettingsApplication?: import('./agentLaunchFrame').AgentLaunchAccountSettingsApplication;
         /** Live Session lease output; never Machine metadata or general env. */
         sessionMcpContext?: SessionMcpLocalContext;
-        /** Marks that a single-command operation launch retired its ephemeral runtimeHome on clean exit. */
-        onOperationRuntimeSelfRetired?: () => void;
     }>;
 }>;
 

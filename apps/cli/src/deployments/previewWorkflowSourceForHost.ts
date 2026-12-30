@@ -1,3 +1,7 @@
+import { expectedDeploymentContentOwner } from './deploymentContentOwner';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WORKFLOW_RUN_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
@@ -6,7 +10,7 @@ import type { createActionExecutor } from '@happier-dev/protocol/actions/actionE
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentListResultV1Schema,
     DeploymentDomainListResultV1Schema, hasDeploymentReceiptContentV1, type DeploymentEnvironmentListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { DeploymentTargetLinkProviderContentV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+import { DeploymentTargetLinkProviderContentV1Schema, DeploymentTargetProviderNativeBranchV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readDeploymentTargetLinkForHost } from './readTargetLinkForHost';
@@ -19,11 +23,12 @@ import { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { readDeploymentTargetV1 } from './targets/deploymentTargetCatalog';
 import { preparePreviewWatchEndForHost } from './previewEnrollment';
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
-import { startsOnlyPreviewDatabase } from './previewDataProvision';
+import { startsOnlyPreviewDatabase } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import { openDeploymentReceiptForHost, readDeploymentReceiptHistoryHeadersForHost } from './readReceiptForHost';
 import { resolvePreviewWorkflowForHost, type PreviewTemplateRefForHost, type PreviewWorkflowForHostInput } from './previewWorkflowForHost';
 import { readPreviewCloseWorkflowForHost } from './previewCloseWorkflowForHost';
 import { readPreviewCopyReadinessForHost, readPreviewUnfinishedCreationForHost } from './previewCopyReadinessForHost';
+import { readDeploymentManagedPreviewRuntimeV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import { preparePreviewNativeDataPlacementsForHost } from './templates/previewCreate';
 import { readPreviewDomainForHost } from './previewDomainForHost';
 import { readDeploymentDomainInventoryForHost } from './targets/ownServer/domainRouteSelection';
@@ -35,8 +40,9 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
     credentials: StoredCredentials; serverHttpBaseUrl: string;
     contributes: ResolvedContributionRegistry; signal?: AbortSignal;
 }>) {
+    const accountId = readAccountIdFromToken(input.credentials.token);
     const context: ActionExecutorContext = { surface: 'cli', authority: 'account_automation',
-        actionCaller: { kind: 'host' }, accountMadeRunContentOnly: true, ...(input.signal ? { signal: input.signal } : {}) };
+        actionCaller: { kind: 'host' }, accountMadeRunContentOnly: true, ...(accountId ? { runtimeAccountId: accountId } : {}), ...(input.signal ? { signal: input.signal } : {}) };
     const artifacts = createCredentialedAccountArtifactStore(input.credentials);
     const open = (artifactId: string, expectedOwner?: ArtifactOwnerV1) => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => artifacts.read(artifactId,
         { prepareRecipients: false, includeSharedAudience: false, allowHostedDeploymentRead: false, ...(expectedOwner ? { expectedOwner } : {}), ...(input.signal ? { signal: input.signal } : {}) }));
@@ -48,7 +54,7 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
             const detail = DeploymentEnvironmentGetResultV1Schema.parse(result.result);
             if (!detail.ok) throw createActionExecuteFailureError({ ok: false, errorCode: detail.error, error: detail.error });
             return detail;
-        }, open: artifactId => open(artifactId, expectedOwner), assertCurrent: async () => { input.signal?.throwIfAborted(); },
+        }, open: (artifactId, _context, selectedOwner) => open(artifactId, selectedOwner ?? expectedOwner), assertCurrent: async () => { input.signal?.throwIfAborted(); },
     });
     /** The Home lists candidates; only a child whose own content names this template and pull request is its preview. */
     const readPreviewChild = async (environmentId: string) => {
@@ -132,19 +138,28 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
         readTargetLink: async ({ targetLinkId }) => {
             const header = selectedTemplate?.targetLinks.find(link => link.id === targetLinkId);
             if (!selectedTemplate || !header) throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
-            const opened = readDeploymentTargetLinkForHost(header, header.contentArtifactId === null ? null : await open(header.contentArtifactId, input.expectedOwner), context,
+            const expectedOwner = expectedDeploymentContentOwner(context, selectedTemplate.environment.owner);
+            const opened = readDeploymentTargetLinkForHost(header, header.contentArtifactId === null ? null : await open(header.contentArtifactId, expectedOwner), context,
                 selectedTemplate.environment);
             if (!opened.ok) return refuseDeploymentArtifactRead(opened);
             return { header, provider: DeploymentTargetLinkProviderContentV1Schema.parse(opened.content) };
         },
         readTargetDeclaration: async source => readDeploymentTargetV1(source, input.contributes.deploymentTargets),
+        readProviderPreviewBranch: async ({ actionId, input: operand }) => {
+            const action = parseQualifiedPluginActionId(actionId);
+            if (!action) return { kind: 'refused', reason: 'deployment_target_role_unavailable' };
+            const result = await input.executor.execute('action.invoke', { action, input: operand }, context);
+            if (!result.ok) return { kind: 'refused', reason: result.errorCode };
+            const parsed = DeploymentTargetProviderNativeBranchV1Schema.safeParse(isRecord(result.result) ? result.result.nativeBranch : undefined);
+            return parsed.success ? { kind: 'found', branch: parsed.data } : { kind: 'refused', reason: 'provider_response_invalid' };
+        },
         readPreviewDomain: request => readPreviewDomainForHost(request, {
             readMetadata: async operand => {
                 const result = await input.executor.execute('deployments.domains.get', operand, context);
                 if (!result.ok) throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: result.errorCode, error: result.errorCode }), { cause: result });
                 return result.result;
             }, open,
-        }),
+        }, context),
         readNativeDataPlacements: request => preparePreviewNativeDataPlacementsForHost({ ...request, context }, {
             credentials: input.credentials, serverHttpBaseUrl: input.serverHttpBaseUrl,
         }),
@@ -171,11 +186,13 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
             ]);
             if (domains && domains.kind !== 'ready') throw createActionExecuteFailureError({ ok: false, errorCode: domains.reason, error: domains.reason });
             const domain = domains?.kind === 'ready' ? domains.domains.find(domain => domain.id === existing.id) : undefined;
+            const runtime = child.targetLinks.find(link => link.id === existing.runtimeTargetLinkId);
+            const hosted = runtime && readDeploymentManagedPreviewRuntimeV1(runtime) === 'vercel';
             const ready = (await readActiveChildren()).serving.some(receipt => servesApp(receipt, existing)) || await readPreviewCopyReadinessForHost(child, { readInvocations,
-                readCreationDefinition: async runId => (await readCreationRun(runId)).definition }, companion);
+                readCreationDefinition: async runId => (await readCreationRun(runId)).definition }, companion, hosted);
             const unfinished = ready ? undefined : await readPreviewUnfinishedCreationForHost(child, { readInvocations,
-                readCreationState: async runId => (await readCreationRun(runId)).run.state });
-            return { environment: existing, bindings: child.content.bindings,
+                readCreationState: async runId => (await readCreationRun(runId)).run.state }, hosted ? existing : undefined);
+            return { environment: existing, targetLinks: child.targetLinks, bindings: child.content.bindings,
                 dataVariables: [child, companion].flatMap(row => row?.content.template?.data ?? []).flatMap(data => Object.values(data.variables ?? {})),
                 ...(domain ? { domainRevision: domain.revision } : {}),
                 nativeData: ready ? 'ready' : 'incomplete', ...(unfinished ? { unfinished } : {}) };
@@ -199,7 +216,7 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
                         if (receipt.targetLinkId !== environment.runtimeTargetLinkId || !startsOnlyPreviewDatabase(receipt)
                             || !hasDeploymentReceiptContentV1(receipt)) continue;
                         const { content } = await openDeploymentReceiptForHost(receipt, context, {
-                            open: artifactId => open(artifactId, input.expectedOwner), assertCurrent: async () => { input.signal?.throwIfAborted(); } });
+                            open: artifactId => open(artifactId), assertCurrent: async () => { input.signal?.throwIfAborted(); } });
                         if (content.ownServer?.previewCleanup) return content.ownServer.previewCleanup;
                     }
                     return undefined;

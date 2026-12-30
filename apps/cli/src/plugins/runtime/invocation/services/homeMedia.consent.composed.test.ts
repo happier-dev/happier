@@ -53,11 +53,11 @@ async function setup(askBeforeLoadingExternalGifs: boolean, surface: NonUiSurfac
                 md: { gif: { url: 'https://static.klipy.com/media.gif' } },
             } }], current_page: 1, has_next: false },
         })) });
-    const unused = (): never => { throw new Error('Unexpected plugin settings operation'); };
+    const unused = (): never => { throw new Error('Unexpected plugin secret operation'); };
     const kit = await createPluginTestkit({ manifest: klipy.manifest, module: klipy, services: {
         homeMedia: bindHomeMedia(seed), http: createPluginHttpFixture({ request }),
-        settings: { forScope: () => ({ get: vi.fn().mockResolvedValue('synthetic-personal-key'),
-            snapshot: unused, describe: unused, set: unused, reset: unused, watch: unused }) },
+        secrets: { get: vi.fn().mockResolvedValue('synthetic-personal-key'),
+            status: unused, set: unused, delete: unused, saveShared: unused, readSavedSecret: unused },
     } });
     onTestFinished(() => kit.dispose());
     const source = klipy.manifest.contributes.mediaSource.find(candidate => candidate.kinds.includes('gif'));

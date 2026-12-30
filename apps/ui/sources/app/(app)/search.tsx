@@ -40,6 +40,8 @@ function UniversalSearchNativeRoute(): React.ReactElement {
     const readCommandIds = React.useCallback(() => JSON.stringify(currentUiContext?.readCurrentUiContext()?.commands.map(command => command.id) ?? []), [currentUiContext]);
     const commandIds = React.useSyncExternalStore(subscribeCommands, readCommandIds, readCommandIds);
     const [favoritesVersion, refreshFavorites] = React.useReducer((version: number) => version + 1, 0);
+    const [savedWorkflowVersion, refreshSavedWorkflows] = React.useReducer((version: number) => version + 1, 0);
+    React.useEffect(() => runtime.subscribeSavedWorkflowCommands?.(refreshSavedWorkflows), [runtime]);
     const [settingsPresentationVersion, refreshSettingsPresentation] = React.useReducer((version: number) => version + 1, 0);
     const subscribeModelFavorites = runtime.subscribeModelFavorites;
     const favoritesServerId = initialScope?.serverId;
@@ -51,7 +53,7 @@ function UniversalSearchNativeRoute(): React.ReactElement {
     React.useEffect(() => subscribeSettingsPagePresentation(refreshSettingsPresentation), []);
     const commands = React.useMemo(
         () => runtime.buildCommands(activeSessionId, initialScope ?? undefined, symbols),
-        [activeSessionId, commandIds, favoritesVersion, initialScope, runtime, settingsPresentationVersion, symbols],
+        [activeSessionId, commandIds, favoritesVersion, initialScope, runtime, savedWorkflowVersion, settingsPresentationVersion, symbols],
     );
     const close = React.useCallback(() => {
         if (router.canGoBack()) router.back();
@@ -69,6 +71,7 @@ function UniversalSearchNativeRoute(): React.ReactElement {
             initialReplace={initialReplace}
             activeSessionId={activeSessionId}
             initialScope={initialScope}
+            sessionDiscoveryScope={initialSource ? undefined : 'allHomes'}
             terminalJump={terminalJump}
             onDemandSavedWorkflows={runtime.demandSavedWorkflows}
             presentation="route"

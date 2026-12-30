@@ -1,16 +1,20 @@
 import * as React from 'react';
+import { LocalServiceMachineSummaryV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
 
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useHomeMachineReachability, type HomeMachineAvailability, type HomeMachineOutage } from '@/sync/domains/machines/reachability/useHomeMachineReachability';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { resolveMachineDaemonReadServerId } from '@/sync/domains/machines/useMachineDaemonReadTarget';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { storage } from '@/sync/domains/state/storageStore';
+import { subscribeMachineField } from '@/sync/store/machineFieldSubscription';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { getLocalServiceInventoryState, subscribeLocalServiceInventoryStore } from '@/sync/domains/local/services/inventory/sharedStore';
 import { selectLocalServiceInventoryPresentationRows } from '@/sync/domains/local/services/inventory/store';
 import { getLocalServiceLauncherState, subscribeLocalServiceLauncherStore,
     type LocalServiceLauncherStoreKeyInput } from '@/sync/domains/local/services/launch/sharedStore';
 import { selectLocalServiceLaunchTargets } from '@/sync/domains/local/services/launch/store';
-import { buildLocalServiceRows, selectLocalServiceRunningCount, type ServiceRowStatus } from '@/sync/domains/local/services/serviceRow';
+import { buildLocalServiceRows, selectLocalServiceRunningCount } from '@/sync/domains/local/services/serviceRow';
 import { readLocalServiceDiagnostics } from '@/sync/domains/local/services/presentation';
 import { resolveLocalServicesGlanceRows, type LocalServicesGlanceRow } from './glanceModels';
 
@@ -19,7 +23,7 @@ export type AppLocalServicesDegradedFact = Readonly<{ kind: 'machineOutage'; mac
 export type AppLocalServicesGlanceState = Readonly<{
     kind: 'loading' | 'ready';
     scope: 'app';
-    rows: readonly (LocalServicesGlanceRow & Readonly<{ machineId: string; machineName: string; status: ServiceRowStatus }>)[];
+    rows: readonly (LocalServicesGlanceRow & Readonly<{ machineId: string; machineName: string }>)[];
     runningCount: number;
     degraded: readonly AppLocalServicesDegradedFact[];
     /** Machines whose services were read: with none, an empty list is not known to be empty. */
@@ -44,9 +48,14 @@ export function useAppLocalServicesGlance(inputServerId: string, showsServices =
     const keys = React.useMemo<readonly LocalServiceLauncherStoreKeyInput[]>(() => binding
         ? onlineIdsRef.current.map(machineId => ({ machineId, serverId, scope: 'machine',
             accountId: binding.accountId, credentialKey: binding.credentialKey })) : [], [binding, onlineIdsKey, serverId]);
-    const needsLauncher = React.useCallback((inventory: MachineFeed['inventory']) => (
-        showsServices && inventory.summary?.state === 'ready' && inventory.summary.runningCount > 0
-    ), [showsServices]);
+    const needsLauncher = React.useCallback((key: LocalServiceLauncherStoreKeyInput, inventory: MachineFeed['inventory']) => {
+        if (!showsServices) return false;
+        if (inventory.summary?.state === 'ready' && inventory.summary.runningCount > 0) return true;
+        // The pushed Machine summary also counts workers with no native inventory row.
+        const machine = resolveServerScopedMachine(storage.getState(), key.serverId, key.machineId);
+        const summary = LocalServiceMachineSummaryV1Schema.safeParse(machine?.daemonState?.localServices);
+        return summary.success && summary.data.state === 'ready' && summary.data.runningCount > 0;
+    }, [showsServices]);
     const project = React.useCallback((feeds: readonly MachineFeed[]): AppLocalServicesGlanceState => {
         const rows: AppLocalServicesGlanceState['rows'][number][] = [];
         const degraded: AppLocalServicesDegradedFact[] = [];
@@ -68,11 +77,8 @@ export function useAppLocalServicesGlance(inputServerId: string, showsServices =
             }
             const services = buildLocalServiceRows({ inventoryRows: selectLocalServiceInventoryPresentationRows(feed.inventory),
                 launchTargets: feed.launcher ? selectLocalServiceLaunchTargets(feed.launcher) : [], sessionId: null, scope: 'machine' });
-            const projected = resolveLocalServicesGlanceRows(services, 'machine');
-            for (let rowIndex = 0; rowIndex < projected.length; rowIndex++) {
-                const row = projected[rowIndex]!;
-                rows.push({ ...row, id: JSON.stringify([machineId, row.id]), machineId, machineName,
-                    status: services[rowIndex]!.status });
+            for (const row of resolveLocalServicesGlanceRows(services, 'machine')) {
+                rows.push({ ...row, id: JSON.stringify([machineId, row.id]), machineId, machineName });
             }
             runningCount += selectLocalServiceRunningCount(services);
             const inventoryRefused = feed.inventory.refreshState === 'error' || feed.inventory.refreshState === 'unavailable';
@@ -102,7 +108,7 @@ export function useAppLocalServicesGlance(inputServerId: string, showsServices =
     const getSnapshot = React.useCallback(() => {
         const feeds = binding?.isCurrent() ? keys.map(key => {
             const inventory = getLocalServiceInventoryState(key);
-            return { machineId: key.machineId, inventory, launcher: needsLauncher(inventory) ? getLocalServiceLauncherState(key) : null };
+            return { machineId: key.machineId, inventory, launcher: needsLauncher(key, inventory) ? getLocalServiceLauncherState(key) : null };
         }) : [];
         const previous = snapshot.current;
         if (previous?.project === project && feeds.length === previous.feeds.length && feeds.every((feed, index) => {
@@ -119,7 +125,7 @@ export function useAppLocalServicesGlance(inputServerId: string, showsServices =
             let releaseLauncher: (() => void) | undefined;
             const changed = () => {
                 const inventory = getLocalServiceInventoryState(key);
-                if (needsLauncher(inventory)) {
+                if (needsLauncher(key, inventory)) {
                     if (!releaseLauncher) releaseLauncher = subscribeLocalServiceLauncherStore(key, notify);
                 } else if (releaseLauncher) {
                     releaseLauncher();
@@ -128,12 +134,17 @@ export function useAppLocalServicesGlance(inputServerId: string, showsServices =
                 notify();
             };
             const releaseInventory = subscribeLocalServiceInventoryStore(key, changed);
+            const releaseMachine = showsServices ? subscribeMachineField(storage, {
+                serverId, machineId: key.machineId, section: 'daemonState', field: 'localServices',
+            }, () => {
+                if (binding.isCurrent() && Boolean(releaseLauncher) !== needsLauncher(key, getLocalServiceInventoryState(key))) changed();
+            }) : undefined;
             changed();
-            return () => { releaseInventory(); releaseLauncher?.(); };
+            return () => { releaseInventory(); releaseMachine?.(); releaseLauncher?.(); };
         });
         const release = () => { for (const dispose of releases) dispose(); };
         const retirement = binding.onRetire(() => { release(); notify(); });
         return () => { retirement.dispose(); release(); };
-    }, [binding, keys, needsLauncher, presented]);
+    }, [binding, keys, needsLauncher, presented, serverId, showsServices]);
     return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

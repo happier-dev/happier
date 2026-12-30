@@ -1557,7 +1557,7 @@ describe('switchConnectionToActiveServer', () => {
         const endpoints = [
             currentnessPath, '/v1/features/authenticated', '/v2/cursor',
             '/v1/account/profile?includeDeploymentArrival=1&includeRepairCandidates=1',
-            '/v2/account/settings', '/v1/machines?includeRevoked=true&revokedProjection=compact&daemonStateScope=active',
+            '/v2/account/settings', '/v1/machines?includeRevoked=true&revokedProjection=compact&daemonStateScope=active&pairingStatus=1&includeRentalWakeOwner=1',
         ];
         await outcomes;
         await vi.waitFor(() => {
@@ -2188,6 +2188,68 @@ describe('switchConnectionToActiveServer', () => {
         expect(carried).toEqual([['/v1/features/authenticated', `Bearer ${entered.credentials.token}`]]);
     });
 
+    it.each([false, true])('applies Standard only to a native tunnel with HTTPS available: %s', async hasHttps => {
+        const home = await addHome('native-carrier');
+        const identity = 'srv_native_carrier';
+        const loopback = 'http://127.0.0.1:49180';
+        const endpointId = 'a'.repeat(64);
+        const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+        await adoptHomeProfile({ source: 'manual', descriptorAuthority: 'current_connection_observation',
+            descriptor: { v: 1, homeServerIdentityId: identity, canonicalServerUrl: home.serverUrl, revision: 1,
+                endpoints: [{ kind: 'iroh', endpointId }, ...(hasHttps ? [{ kind: 'https' as const, url: home.serverUrl }] : [])] } });
+        const desktop = (globalThis as typeof globalThis & {
+            __TAURI_INTERNALS__: ReturnType<typeof createDesktopSecureStorageBoundary>;
+        }).__TAURI_INTERNALS__;
+        const stopped: unknown[] = [];
+        vi.stubGlobal('__TAURI_INTERNALS__', {
+            async invoke(command: string, args?: Readonly<Record<string, unknown>>) {
+                if (command === 'iroh_ensure_home_tunnel') return {
+                    leaseId: 'native-home', runtimeOrigin: loopback, homeServerIdentityId: identity,
+                    homeEndpointId: endpointId, carrier: 'iroh', observedPath: 'direct', startedAtMs: 1,
+                };
+                if (command === 'iroh_release_home_tunnel') { stopped.push(args?.leaseId); return; }
+                if (command === 'iroh_get_tunnel_status') return { active: true, observedPath: 'direct' };
+                return desktop?.invoke(command, args);
+            },
+        });
+        for (const path of ['/v1/features', '/v1/features/authenticated']) {
+            homes.answer(home.serverId, path, { body: createRootLayoutFeaturesResponse({
+                capabilities: { serverIdentity: { serverIdentityId: identity } },
+            }) });
+        }
+        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        setRuntimeFetch((input, init) => homes.request(
+            typeof input === 'string' && input.startsWith(loopback) ? home.serverUrl + input.slice(loopback.length) : input, init,
+        ));
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { SERVERS_SETTINGS } = await import('@/components/settings/server/serverSettings');
+        const baseline = storage.getState().localSettings;
+        const setting = SERVERS_SETTINGS.settings.standardOnly.storage;
+        if (setting?.scope !== 'local' || !('kind' in setting) || setting.kind !== 'localOwner') {
+            throw new Error('Standard only needs its device Settings owner');
+        }
+        storage.getState().applyLocalSettings({ homeApplicationCarrierEligibility: 'automatic' });
+        try {
+            await restoreHome(home);
+            expect(runtime.getActiveServerSnapshot()).toMatchObject({ runtimeOrigin: loopback, carrier: 'iroh' });
+            expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(true);
+
+            await setting.commit(storage.getState().localSettings, true, delta => storage.getState().applyLocalSettings(delta));
+            const settled = connection.retryActiveServerConnection();
+            if (hasHttps) {
+                await settled;
+                expect(runtime.getActiveServerSnapshot()).toMatchObject({ runtimeOrigin: home.serverUrl, carrier: 'https' });
+            } else {
+                await expect(settled).rejects.toMatchObject({ code: 'transport_unavailable' });
+                expect(runtime.getActiveServerSnapshot().runtimeOrigin).toBeUndefined();
+            }
+            expect(stopped).toEqual(['native-home']);
+            expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(hasHttps);
+        } finally {
+            storage.getState().applyLocalSettings({ homeApplicationCarrierEligibility: baseline.homeApplicationCarrierEligibility });
+        }
+    });
+
     it('sends a features read over the prepared address it was given, not over the focused connection', async () => {
         const home = await addHome('prepared');
         if (!home.credentials) throw new Error('The Home needs a signed-in Account');
@@ -2308,6 +2370,51 @@ describe('switchConnectionToActiveServer', () => {
         expect(scope.getActiveServerAccountScope()).toEqual({ serverId: homeB.serverId, accountId: homeB.accountId });
     });
 
+    it.each(['Retry', 'switch'] as const)('cancels a held read on %s and lets only same-Home writes finish', async action => {
+        const home = await addHome('wallet-home');
+        const next = await addHome('next-home');
+        await restoreHome(home);
+        const readPath = '/v1/held-read';
+        const walletPath = '/v1/supporter/wallet/google';
+        const saveUrl = 'https://pay.google.com/gp/v/save/test-pass';
+        const reply = createDeferred<void>();
+        releases.add(() => reply.resolve());
+        const signals = new Map<string, AbortSignal>();
+        for (const [path, body] of [[readPath, { ok: true }], [walletPath, { saveUrl }]] as const) {
+            homes.answer(home.serverId, path, { select: (_input, request) => {
+                if (request.signal) signals.set(path, request.signal);
+                return { body, respondAfter: reply.promise };
+            } });
+        }
+        const { serverFetch, StaleServerGenerationError } = await import('@/sync/http/client');
+        const { postSupporterGooglePass } = await import('@/sync/api/account/apiAccountPlan');
+        const read = serverFetch(readPath, undefined, { retry: 'none' }).catch((error: unknown) => error);
+        const wallet = postSupporterGooglePass('supporter').catch((error: unknown) => error);
+        try {
+            await vi.waitFor(() => expect(signals.size).toBe(2));
+            if (action === 'Retry') {
+                await connection.retryActiveServerConnection();
+            } else {
+                await selectHome(next);
+                await connection.switchConnectionToActiveServer();
+            }
+            expect(signals.get(readPath)?.aborted).toBe(true);
+            expect.soft(signals.get(walletPath)?.aborted).toBe(action === 'switch');
+            reply.resolve();
+            if (action === 'Retry') {
+                expect(await wallet).toBe(saveUrl);
+            } else {
+                expect(await wallet).toBeInstanceOf(StaleServerGenerationError);
+            }
+            expect(homes.requestsFor(walletPath)).toEqual([
+                expect.objectContaining({ serverId: home.serverId, method: 'POST', input: { card: 'supporter' } }),
+            ]);
+        } finally {
+            reply.resolve();
+            await Promise.all([read, wallet]);
+        }
+    });
+
     it('applies latest server generation after a switch happens during an in-flight switch', async () => {
         const homeA = await addHome('a');
         const homeB = await addHome('b');
@@ -2424,6 +2531,36 @@ describe('switchConnectionToActiveServer', () => {
         await expect(connection.switchConnectionToActiveServer()).resolves.toEqual(credentials);
         expect(scope.captureActiveServerAccountScopeLifetime()).toBe(lifetime);
         expect(lifetime?.isCurrent()).toBe(true);
+    });
+
+    it('starts a sign-in that is still connecting over when its Home is opened again', async () => {
+        const home = await addHome('a', null);
+        const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+        const serverIdentityId = 'srv_signing_in';
+        await adoptHomeProfile({ source: 'manual', descriptorAuthority: 'current_connection_observation',
+            descriptor: { v: 1, homeServerIdentityId: serverIdentityId, canonicalServerUrl: home.serverUrl, revision: 1,
+                endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }, { kind: 'https', url: home.serverUrl }] } });
+        await selectHome(home);
+        await expect(connection.switchConnectionToActiveServer()).resolves.toBeNull();
+        await homes.switchAccount(home.serverId, 'account-a');
+        const firstRead = createDeferred<AbortSignal | null>();
+        const release = createDeferred<void>();
+        releases.add(() => release.resolve());
+        let reads = 0;
+        homes.answer(home.serverId, '/v1/features', {
+            select: (_input, request) => {
+                const body = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
+                if (reads++ > 0) return { body };
+                firstRead.resolve(request.signal ?? null);
+                return { body, respondAfter: release.promise };
+            },
+        });
+        const signIn = connection.switchConnectionToActiveServer();
+        const signal = await firstRead.promise;
+        const opened = connection.retryActiveServerConnection();
+        await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+        await Promise.all([signIn, opened]);
+        expect(scope.getActiveServerAccountScope()).toEqual({ serverId: serverIdentityId, accountId: 'account-a' });
     });
 
     it('retires Sync when the same Home signs out, and restarts it for the next credential', async () => {

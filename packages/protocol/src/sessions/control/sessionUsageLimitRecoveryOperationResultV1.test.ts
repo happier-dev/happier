@@ -185,6 +185,21 @@ describe('SessionUsageLimitRecoveryOperationResultV1', () => {
     });
   });
 
+  it('reports a deferred account quota probe as waiting and a confirmed exhausted pool as exhausted', () => {
+    const switchAccount = (status: string) => normalize({
+      ok: true,
+      result: { status: 'switch_attempted', uxDiagnostic: baseDiagnostic, result: { status } },
+    }, { sessionId: 'sess_123' });
+
+    expect.soft(switchAccount('quota_proof_unavailable')).toMatchObject({
+      ok: true, status: 'waiting', sessionId: 'sess_123', uxDiagnostic: normalizedDiagnostic,
+    });
+    expect(switchAccount('pool_used_up')).toMatchObject({
+      ok: false, status: 'exhausted', sessionId: 'sess_123',
+      errorCode: 'session_usage_limit_recovery_control_no_eligible_member',
+    });
+  });
+
   it('echoes the resume prompt mode on ok and error results', () => {
     expect(normalize({
       ok: true,

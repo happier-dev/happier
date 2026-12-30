@@ -39,7 +39,7 @@ export async function verifyDiscordHomeInstallation(input: Readonly<{
   bot: Pick<DiscordBotApi, 'getIdentity' | 'getChannel' | 'getGuildMember'>;
   request(url: string, init: RequestInit): Promise<Response>;
   signal: AbortSignal;
-}>): Promise<Readonly<{ scope: DiscordHomeInstallationScope; installerUserId?: string }> | null> {
+}>): Promise<Readonly<{ scope: DiscordHomeInstallationScope; installerUserId: string }> | null> {
   const bot = await input.bot.getIdentity({ signal: input.signal });
   if ('kind' in bot || bot.applicationId !== input.applicationId) return null;
 
@@ -80,9 +80,8 @@ export async function verifyDiscordHomeInstallation(input: Readonly<{
     input.bot.getGuildMember({ guildId: target.guildId, userId: bot.botUserId }, { signal: input.signal }),
     readInstallerId().catch(() => undefined),
   ]);
-  if (!channel || channel.kind === 'notReady' || channel.kind === 'direct' || channel.kind === 'permissionParent'
+  if (!installerUserId || !channel || channel.kind === 'notReady' || channel.kind === 'direct' || channel.kind === 'permissionParent'
     || channel.guildId !== target.guildId || channel.channelId !== target.channelId
     || !membership || 'kind' in membership || membership.guildJoinedAtMs === undefined) return null;
-  return { scope: { ...target, guildJoinedAtMs: membership.guildJoinedAtMs },
-    ...(installerUserId ? { installerUserId } : {}) };
+  return { scope: { ...target, guildJoinedAtMs: membership.guildJoinedAtMs }, installerUserId };
 }

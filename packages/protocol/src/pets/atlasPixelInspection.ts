@@ -64,31 +64,31 @@ export function inspectPetAtlasRgbaPixelsV1(input: Readonly<{
   for (let y = 0; y < input.height; y += 1) {
     const row = Math.floor(y / PET_ATLAS_V1.cellHeight);
     const localY = y % PET_ATLAS_V1.cellHeight;
-    for (let x = 0; x < input.width; x += 1) {
-      const frame = Math.floor(x / PET_ATLAS_V1.cellWidth);
+    for (let cellX = 0; cellX < input.width; cellX += PET_ATLAS_V1.cellWidth) {
+      const frame = cellX / PET_ATLAS_V1.cellWidth;
       const key = cellKey(row, frame);
-      const alpha = input.data[(y * input.width + x) * input.channels + 3] ?? 255;
       const isUsedCell = usedCellKeys.has(key);
       const isNeutralLookCell = row === PET_LOOK_TRACK_V2.neutral.row && frame === PET_LOOK_TRACK_V2.neutral.frame;
       const isLookCell = isV2 && (row >= PET_LOOK_TRACK_V2.firstDirectionRow || isNeutralLookCell);
-      const localX = x % PET_ATLAS_V1.cellWidth;
-      if (isUsedCell && alpha > 0) {
-        visibleUsedCells.add(key);
-      }
-      if (isV2 && isNeutralLookCell && alpha > 0) hasNeutralLookCell = true;
-      if ((isUsedCell || isLookCell) && alpha > 24) {
-        minX = Math.min(minX, localX);
-        minY = Math.min(minY, localY);
-        maxX = Math.max(maxX, localX);
-        maxY = Math.max(maxY, localY);
-      }
-      if (!isUsedCell && !isLookCell && alpha > 0) {
-        hasTransparentUnusedCells = false;
-        hasOpaqueBackground = true;
-      }
-      if ((localX === 0 || localX === PET_ATLAS_V1.cellWidth - 1) && (localY === 0 || localY === PET_ATLAS_V1.cellHeight - 1) && alpha > 0) {
-        hasTransparentCellCorners = false;
-        hasOpaqueBackground = true;
+      for (let localX = 0; localX < PET_ATLAS_V1.cellWidth; localX += 1) {
+        const alpha = input.data[(y * input.width + cellX + localX) * input.channels + 3] ?? 255;
+        if (alpha === 0) continue;
+        if (isUsedCell) visibleUsedCells.add(key);
+        if (isV2 && isNeutralLookCell) hasNeutralLookCell = true;
+        if ((isUsedCell || isLookCell) && alpha > 24) {
+          minX = Math.min(minX, localX);
+          minY = Math.min(minY, localY);
+          maxX = Math.max(maxX, localX);
+          maxY = Math.max(maxY, localY);
+        }
+        if (!isUsedCell && !isLookCell) {
+          hasTransparentUnusedCells = false;
+          hasOpaqueBackground = true;
+        }
+        if ((localX === 0 || localX === PET_ATLAS_V1.cellWidth - 1) && (localY === 0 || localY === PET_ATLAS_V1.cellHeight - 1)) {
+          hasTransparentCellCorners = false;
+          hasOpaqueBackground = true;
+        }
       }
     }
   }

@@ -1,15 +1,21 @@
+import { readPersonalConnectedAccountMachineRefusal } from '../connectedAccountMachinePlacement';
+import { readUnavailableBindingTarget } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { groupHasEnabledMember } from './groupHasEnabledMember';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES, ConnectedServiceUxDiagnosticCodeV1Schema } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
-import type { SessionConnectedServiceAuthSwitchErrorCode } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
+import type {
+  SessionConnectedServiceAuthSwitchContinuationV1,
+  SessionConnectedServiceAuthSwitchErrorCode,
+} from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { ConnectedAccountServiceKeySchema, ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { ConnectedServiceCredentialRevisionV1Schema, isConnectedServiceCredentialHealthStatusReconnectRequired, isConnectedServiceCredentialHealthStatusUsable, normalizeConnectedServiceCredentialHealthStatus } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { ConnectedServiceMaterializationIdentityV1Schema } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
 import type { ConnectedServiceUxDiagnosticV1, ConnectedServiceBindingsV2, ConnectedAccountServiceKey, ConnectedServiceMaterializationIdentityV1, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
-import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { resolveAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 
 import type { CatalogAgentId, ConnectedServiceResumeContinuityDiagnostics } from '@/agent/catalog/types';
@@ -17,7 +23,13 @@ import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { resolveTrackedSessionCatalogAgentId } from '@/daemon/sessions/resolveTrackedSessionCatalogAgentId';
 import type { TrackedSession } from '@/daemon/types';
 import type { PlannedRunnerRestartNotSignaledReason } from '@/daemon/plannedRunnerRestart/types';
+import {
+  SessionRunnerRestartAdmissionBusyError,
+  SessionRunnerRestartAdmissionUnsupportedError,
+  type SessionRunnerRestartAdmissionRelease,
+} from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import { SessionTranscriptRuntimeUnavailableError } from '@/session/transport/rpc/localSessionRpcChannel';
+import type { ConnectedServiceContinuationOutcome } from '../continuation/createConnectedServiceContinuationMessageDispatcher';
 import type { ConnectedServiceAccountTransitionVerificationResult } from '../runtimeAuth/types';
 import { buildConnectedServiceUxDiagnostic } from '@/daemon/connectedServices/diagnostics/connectedServiceUxDiagnostics';
 import {
@@ -46,10 +58,18 @@ import { sanitizeConnectedServiceDiagnosticString } from '../runtimeAuth/sanitiz
 import { isRetryableConnectedServiceCredentialApplyFailure, readConnectedServiceAuthGenerationApplyFailure } from '../runtimeAuth/connectedServiceAuthGenerationApplyFailure';
 import type { SessionConnectedServiceAuthSwitchServiceResult } from './sessionConnectedServiceAuthHotApply';
 import type { ConnectedServiceRuntimeTarget } from '../runtimeRegistry/target';
+import type { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import type { ConnectedServiceTransitionLockMode } from './locking/connectedServiceTransitionLockMode';
 import { runSerializedConnectedServiceTransition } from './locking/runSerializedConnectedServiceTransition';
 import { buildConnectedServiceSwitchContinuationAttemptId } from './buildConnectedServiceSwitchContinuationAttemptId';
 import { resolveTrackedConnectedServiceVendorResumeId } from './resolveTrackedConnectedServiceSwitchContinuityContext';
+import {
+  ConnectedServiceSwitchDeferralConflictError,
+  withConnectedServiceRunnerHold,
+  type ConnectedServiceSwitchDeferralQueue,
+} from './connectedServiceSwitchDeferralQueue';
+import { readConnectedServiceAccountSwitchTiming } from '../catalogHooks';
+import { normalizeSwitchTarget } from './targets';
 import { isConnectedServiceRestartSignalStaleProcessError } from './requestConnectedServiceSessionRestartSignal';
 import { resolveSwitchUxDiagnosticSource } from './resolveSwitchUxDiagnosticSource';
 import {
@@ -221,6 +241,8 @@ export type SessionConnectedServiceAuthSwitchResult =
       warnings: readonly string[];
       verificationByServiceId?: AcceptedConnectedServiceAccountVerificationByServiceId;
       materializedTargetByServiceId?: ConnectedServiceMaterializedTargetsByServiceId;
+      publishedAccountSwitchServiceIds?: readonly ConnectedServiceId[];
+      continuationV1?: SessionConnectedServiceAuthSwitchContinuationV1;
     }>
   | Readonly<{
       ok: false;
@@ -378,21 +400,25 @@ class ConnectedServiceRestartNotCompletedError extends Error {
 export function assertConnectedServiceRestartCompleted(
   restart: Awaited<ReturnType<SwitchSessionConnectedServiceAuthInput['restartSession']>>,
 ): void {
-  if (restart && (!restart.signaled || restart.completion?.ok === false)) {
-    throw new ConnectedServiceRestartNotCompletedError(!restart.signaled ? restart.notSignaledReason : undefined);
+  if (!restart) return;
+  if (!restart.signaled) throw new ConnectedServiceRestartNotCompletedError(restart.notSignaledReason);
+  if (restart.completion?.ok === false) {
+    throw new ConnectedServiceRestartNotCompletedError(
+      restart.completion.diagnostics?.respawnTerminalReason === 'daemon_shutdown' ? 'shutting_down' : undefined,
+    );
   }
 }
 
 export function buildConnectedServiceRestartFailureDiagnostics(
   error: unknown,
 ): Pick<SessionConnectedServiceAuthSwitchDiagnostics, 'restartRefusalReason' | 'retryable'> {
-  if (error instanceof ConnectedServiceRestartNotCompletedError && error.notSignaledReason) {
-    return {
-      restartRefusalReason: error.notSignaledReason,
-      // This attempt's captured executable is obsolete; replaying it cannot become safe.
-      ...(error.notSignaledReason === 'runner_identity_changed' ? { retryable: false } : {}),
-    };
-  }
+  const reason = error instanceof ConnectedServiceRestartNotCompletedError ? error.notSignaledReason
+    : error instanceof ConnectedServiceSwitchDeferralConflictError && error.code === 'daemon_shutdown' ? 'shutting_down'
+    : undefined;
+  if (reason === 'shutting_down') return { restartRefusalReason: reason, retryable: true };
+  // This attempt's captured executable is obsolete; replaying it cannot become safe.
+  if (reason === 'runner_identity_changed') return { restartRefusalReason: reason, retryable: false };
+  if (reason) return { restartRefusalReason: reason };
   return isConnectedServiceRestartSignalStaleProcessError(error) ? { retryable: true } : {};
 }
 
@@ -445,12 +471,14 @@ function partialAppliedPendingReconciliation(input: Readonly<{
  * result can still carry services whose Provider credential ALREADY changed. There is no rollback
  * API for those, which makes the operation post-effect: restoring the previous persisted bindings
  * and spawn options would leave the canonical record claiming the applied service still holds its
- * old account while its runtime holds the new one.
+ * old account while its runtime holds the new one. The service reporting the failure can itself
+ * have adopted the live credential before its native auth store was verified.
  */
 function hotApplyAlreadyAppliedAnyService(input: Readonly<{
+  liveApplied?: true;
   serviceResultsByServiceId?: Readonly<Record<string, SessionConnectedServiceAuthSwitchServiceResult>>;
 }>): boolean {
-  return Object.values(input.serviceResultsByServiceId ?? {})
+  return input.liveApplied === true || Object.values(input.serviceResultsByServiceId ?? {})
     .some((result) => result.status === 'applied');
 }
 
@@ -589,10 +617,12 @@ export type SessionConnectedServiceRuntimeAuthSelectionMaterializerInput = Reado
 }>;
 
 export type SwitchContinuationRecoveryInput = Readonly<{
-  /** Null for a stopped Session, whose switch ended `endedWait`. */
+  /** Null for a stopped Session. */
   tracked: TrackedSession | null;
   /** The usage-limit wait for the old account that this switch ended. */
   endedWait?: SessionUsageLimitRecoveryV1;
+  /** What the Session used until this change. */
+  previousBindings?: ConnectedServiceBindingsV2;
   sessionId: string;
   attemptId: string;
   normalizedBindings: ConnectedServiceBindingsV2;
@@ -610,7 +640,17 @@ type SwitchPostAuthRecoveryResult =
 export type SwitchSessionConnectedServiceAuthInput = Readonly<{
   core: ConnectedServiceSessionAuthSwitchCore;
   terminalPoolAccountChanged?: true;
+  ownMachine?: boolean;
   transitionLockMode?: ConnectedServiceTransitionLockMode;
+  confirmSavedChoice?: () => Promise<boolean>;
+  onSavedChoiceRefused?: () => void;
+  turnDeferral?: Readonly<{
+    queue: ConnectedServiceSwitchDeferralQueue;
+    signal?: AbortSignal;
+    prepareRunnerHold?(signal: AbortSignal, acknowledge: () => void,
+      tracked: TrackedSession): Promise<SessionRunnerRestartAdmissionRelease | null>;
+    onRunnerHoldReleaseFailure?: () => void;
+  }>;
   getChildren: () => ReadonlyArray<TrackedSession>;
   /**
    * Waits for resume spawns of this Session that were in flight when the inactive switch persisted
@@ -663,10 +703,15 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
     input: SessionConnectedServiceRuntimeAuthSelectionMaterializerInput,
   ): Promise<unknown | null>;
   /** Void means the restart completed; planned restarts retain admission/completion outcomes. */
-  restartSession(tracked: TrackedSession): Promise<void | Readonly<{
+  restartSession(
+    tracked: TrackedSession,
+    acknowledgeBoundary?: () => void,
+    switchSignal?: AbortSignal,
+    heldAdmission?: SessionRunnerRestartAdmissionRelease,
+  ): Promise<void | Readonly<{
     signaled: boolean;
     notSignaledReason?: PlannedRunnerRestartNotSignaledReason;
-    completion?: Readonly<{ ok: boolean }>;
+    completion?: Readonly<{ ok: boolean; diagnostics?: Record<string, unknown> }>;
   }>>;
 	  hotApply(input: Readonly<{
 	    tracked: TrackedSession;
@@ -683,6 +728,7 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
 	        ok: false;
 	        errorCode?: string;
 	        serviceId?: ConnectedServiceId;
+	        liveApplied?: true;
 	        serviceResultsByServiceId?: Readonly<Record<string, SessionConnectedServiceAuthSwitchServiceResult>>;
 	        underlyingError?: string;
 	        retryable?: true;
@@ -691,12 +737,17 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
   persistSessionBindings?(input: Readonly<{
     sessionId: string;
     normalizedBindings: ConnectedServiceBindingsV2;
+    rollback?: true;
     connectedServiceMaterializationIdentityV1?: ConnectedServiceMaterializationIdentityV1 | null;
     /** Only when a failed switch is undone: the wait it had ended. */
     restoredUsageLimitWait?: SessionUsageLimitRecoveryV1;
   }>): Promise<void | Readonly<{ endedUsageLimitWait: SessionUsageLimitRecoveryV1 | null }>>;
+  releaseReplacedUsageLimitWait?(input: Readonly<{
+    sessionId: string;
+    wait: SessionUsageLimitRecoveryV1;
+  }>): Promise<void>;
   recoverAfterRuntimeAuthSwitch?(input: SwitchPostAuthRecoveryInput): Promise<SwitchPostAuthRecoveryResult>;
-  continueAfterRuntimeAuthSwitch?(input: SwitchContinuationRecoveryInput): Promise<unknown>;
+  continueAfterRuntimeAuthSwitch?(input: SwitchContinuationRecoveryInput): Promise<ConnectedServiceContinuationOutcome | void>;
   verifyProviderAccountAdoption?(input: Readonly<{
     tracked: TrackedSession;
     sessionId: string;
@@ -722,7 +773,7 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
     acceptedConnectedServicesBindingsRaw: ConnectedServiceBindingsV2;
     acceptedConnectedServiceSelectionsEnv: Readonly<Record<string, string>>;
   }>): void | Promise<void>;
-  emitSessionEvent(sessionId: string, event: unknown): void | Promise<void>;
+  emitSessionEvent(sessionId: string, event: unknown, onAccountSwitchPublished?: () => void): void | Promise<void>;
   dryRun?: boolean;
   reason?: ConnectedServiceSessionAuthSwitchReason;
   runtimeAuthApplyReason?: ConnectedServiceRuntimeAuthApplyReason;
@@ -748,6 +799,7 @@ async function rollbackPersistedSessionBindings(input: Readonly<{
     await input.persistSessionBindings({
       sessionId: input.sessionId,
       normalizedBindings: input.previousBindings,
+      rollback: true,
       ...(input.endedWait ? { restoredUsageLimitWait: input.endedWait } : {}),
       ...(input.connectedServiceMaterializationIdentityV1 !== undefined
         ? { connectedServiceMaterializationIdentityV1: input.connectedServiceMaterializationIdentityV1 }
@@ -1098,26 +1150,31 @@ function continuationRecoveryFailed(input: Readonly<{
 async function runContinuationRecovery(input: SwitchContinuationRecoveryInput & Readonly<{
   continueAfterRuntimeAuthSwitch: SwitchSessionConnectedServiceAuthInput['continueAfterRuntimeAuthSwitch'];
   reason: ConnectedServiceSessionAuthSwitchReason;
-}>): Promise<readonly string[]> {
+  warnings: string[];
+}>): Promise<SessionConnectedServiceAuthSwitchContinuationV1 | undefined> {
   // Runtime-auth recovery continues only after coordinator settlement, with its
   // persisted identity and current-work admission. The primitive serves manual callers.
-  if (input.reason !== 'manual') return [];
-  if (!input.continueAfterRuntimeAuthSwitch) return [];
+  if (input.reason !== 'manual' || !input.continueAfterRuntimeAuthSwitch) return undefined;
   try {
-    await input.continueAfterRuntimeAuthSwitch({
+    const continuation = await input.continueAfterRuntimeAuthSwitch({
       tracked: input.tracked,
       sessionId: input.sessionId,
       attemptId: input.attemptId,
       ...(input.endedWait ? { endedWait: input.endedWait } : {}),
+      ...(input.previousBindings ? { previousBindings: input.previousBindings } : {}),
       normalizedBindings: input.normalizedBindings,
       serviceIds: input.serviceIds,
       action: input.action,
       switchReason: input.reason,
       ...(input.runtimeAuthSelectionsByServiceId ? { runtimeAuthSelectionsByServiceId: input.runtimeAuthSelectionsByServiceId } : {}),
     });
-    return [];
+    if (!continuation) return undefined;
+    return continuation.status === 'enqueued' && continuation.admittedLocalId
+      ? { status: 'admitted', localId: continuation.admittedLocalId }
+      : { status: 'not_admitted' };
   } catch {
-    return [CONNECTED_SERVICE_SWITCH_CONTINUATION_NOT_SENT_WARNING];
+    input.warnings.push(CONNECTED_SERVICE_SWITCH_CONTINUATION_NOT_SENT_WARNING);
+    return undefined;
   }
 }
 
@@ -1257,6 +1314,7 @@ function validateQualifiedConnectedProfile(input: Readonly<{
   serviceId: ConnectedServiceId;
   profileId: string;
   profiles: readonly QualifiedConnectedAccountProfileV4[];
+  ownMachine: boolean;
 }>): SessionConnectedServiceAuthSwitchFailure | null {
   const profile = input.profiles.find((candidate) => (
     candidate.ref.accountId === input.profileId
@@ -1264,6 +1322,8 @@ function validateQualifiedConnectedProfile(input: Readonly<{
   if (!profile) {
     return { ok: false, errorCode: 'profile_missing', serviceId: input.serviceId };
   }
+  const placementRefusal = readPersonalConnectedAccountMachineRefusal(profile.ref, profile.authenticationModeId, input.ownMachine);
+  if (placementRefusal) return { ok: false, errorCode: placementRefusal, serviceId: input.serviceId };
   const healthStatus = normalizeConnectedServiceCredentialHealthStatus(profile.status);
   if (isConnectedServiceCredentialHealthStatusReconnectRequired(healthStatus)) {
     return failureResult('profile_action_required', {
@@ -1287,6 +1347,8 @@ async function normalizeRequestedBindings(input: Readonly<{
   qualifiedConnectedAccountApi: ConnectedServiceQualifiedAuthGroupApi;
   agentId: CatalogAgentId;
   request: SessionConnectedServiceAuthSwitchRequest;
+  previousByServiceId: ReadonlyMap<ConnectedServiceId, EffectiveBinding>;
+  ownMachine: boolean;
   dryRun?: boolean;
 }>): Promise<
   | Readonly<{
@@ -1413,6 +1475,7 @@ async function normalizeRequestedBindings(input: Readonly<{
       };
     }
     try {
+      const previous = input.previousByServiceId.get(step.serviceId);
       if (step.kind === 'group') {
         const { serviceId, binding, qualifiedService } = step;
         const listedAccountsPromise = (() => {
@@ -1469,6 +1532,8 @@ async function normalizeRequestedBindings(input: Readonly<{
           serviceId,
           profileId: activeProfileId,
           profiles: listedAccounts.accounts,
+          ownMachine: input.ownMachine || (previous?.selection === 'group'
+            && previous.groupId === binding.groupId && previous.profileId === activeProfileId),
         });
         if (profileError) return { kind: 'error', failure: profileError };
         const fallbackProfileId = resolveGroupFallbackProfileId({
@@ -1509,6 +1574,7 @@ async function normalizeRequestedBindings(input: Readonly<{
         serviceId,
         profileId: binding.profileId,
         profiles: listedAccounts.accounts,
+        ownMachine: input.ownMachine || (previous?.selection === 'profile' && previous.profileId === binding.profileId),
       });
       if (profileError) return { kind: 'error', failure: profileError };
       return {
@@ -1602,6 +1668,20 @@ function previousEffectiveBindings(
   return out;
 }
 
+export function hasSavedSessionConnectedServiceChoiceChange(
+  tracked: TrackedSession,
+  bindings: ConnectedServiceBindingsV2,
+): boolean {
+  const environment = tracked.spawnOptions?.environmentVariables;
+  const previousByServiceId = previousEffectiveBindings(resolveTrackedConnectedServiceBindingsRaw(tracked), environment);
+  const nextByServiceId = resolveNextEffectiveBindings({
+    previousByServiceId,
+    requestedByServiceId: previousEffectiveBindings(bindings, environment),
+  });
+  return [...nextByServiceId].some(([serviceId, next]) =>
+    effectiveBindingChanged(previousByServiceId.get(serviceId) ?? null, next));
+}
+
 function resolveNextEffectiveBindings(input: Readonly<{
   previousByServiceId: ReadonlyMap<ConnectedServiceId, EffectiveBinding>;
   requestedByServiceId: ReadonlyMap<ConnectedServiceId, EffectiveBinding>;
@@ -1645,7 +1725,8 @@ async function admitSettledSwitchEvidence(admit: () => Promise<void>): Promise<b
 }
 
 async function emitSwitchEvents(input: Readonly<{
-  emitSessionEvent: (sessionId: string, event: unknown) => void | Promise<void>;
+  emitSessionEvent: SwitchSessionConnectedServiceAuthInput['emitSessionEvent'];
+  publishedAccountSwitchServiceIds: ConnectedServiceId[];
   sessionId: string;
   reason: ConnectedServiceSessionAuthSwitchReason;
   runtimeAuthApplyReason?: ConnectedServiceRuntimeAuthApplyReason;
@@ -1659,6 +1740,7 @@ async function emitSwitchEvents(input: Readonly<{
     const previous = input.previousByServiceId.get(serviceId) ?? null;
     if (!effectiveBindingChanged(previous, next)) continue;
     const groupId = next.groupId ?? previous?.groupId ?? null;
+    const fromGroupId = previous?.groupId !== next.groupId ? previous?.groupId : null;
     const generation = previous?.groupId === next.groupId
       ? input.groupMetadataByServiceId.get(serviceId)?.generation
       : undefined;
@@ -1666,6 +1748,7 @@ async function emitSwitchEvents(input: Readonly<{
       type: 'connected_service_account_switch',
       serviceId,
       groupId,
+      ...(fromGroupId ? { fromGroupId } : {}),
       fromProfileId: previous?.profileId ?? null,
       toProfileId: next.profileId,
       reason: input.runtimeAuthApplyReason ?? input.reason,
@@ -1673,7 +1756,9 @@ async function emitSwitchEvents(input: Readonly<{
       mode: input.mode,
     };
     if (!shouldCommitAutomaticGroupApplySessionEvent(event, { commitAccountSwitchEvents })) continue;
-    await input.emitSessionEvent(input.sessionId, event);
+    await input.emitSessionEvent(input.sessionId, event, () => {
+      input.publishedAccountSwitchServiceIds.push(serviceId);
+    });
   }
 }
 
@@ -1683,6 +1768,7 @@ async function emitFailedSwitchAttemptEvent(input: Readonly<{
   result: SessionConnectedServiceAuthSwitchResult;
   reason?: ConnectedServiceRuntimeAuthApplyReason;
   groupTarget?: Readonly<{ serviceId: ConnectedServiceId; groupId: string; groupGeneration: number }>;
+  unappliedSavedChoice?: boolean;
 }>): Promise<void> {
   if (input.result.ok) return;
   // A predictive soft-threshold switch is a background optimization with a fail-safe design: it
@@ -1699,6 +1785,7 @@ async function emitFailedSwitchAttemptEvent(input: Readonly<{
     errorCode: input.result.errorCode,
     attemptedAction: input.result.diagnostics?.attemptedAction,
     applicationPhase: input.result.diagnostics?.application?.phase,
+    unappliedSavedChoice: input.unappliedSavedChoice,
   });
   if (!projection) return;
   await input.emitSessionEvent(input.sessionId, {
@@ -1764,6 +1851,7 @@ export type ApplyConnectedServiceAuthGenerationToTrackedSessionInput =
 
 export async function applyConnectedServiceAuthGenerationToTrackedSession(
   input: ApplyConnectedServiceAuthGenerationToTrackedSessionInput,
+  runtimeRegistry?: Pick<ConnectedServiceRuntimeRegistry, 'getBySessionId'>,
 ): Promise<SessionConnectedServiceAuthSwitchResult> {
   const switchReason = input.reason ?? 'manual';
   const diagnosticSource = resolveSwitchUxDiagnosticSource(switchReason);
@@ -1778,23 +1866,26 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
       return failureResult('agent_mismatch', { failurePhase: 'agent_validation' });
     }
 
+    const previousByServiceId = previousEffectiveBindings(inactive.connectedServices);
     const normalized = await normalizeRequestedBindings({
       api: input.api,
       qualifiedConnectedAccountApi: input.qualifiedConnectedAccountApi,
       agentId: inactiveAgentId,
+      previousByServiceId, ownMachine: input.ownMachine ?? true,
       request: input.request,
       dryRun: input.dryRun === true,
     });
     if (!normalized.ok) return normalized;
 
-    const previousByServiceId = previousEffectiveBindings(inactive.connectedServices);
     const previousBindings = readConnectedServiceBindingsOrEmpty(inactive.connectedServices);
     const nextByServiceId = resolveNextEffectiveBindings({
       previousByServiceId,
       requestedByServiceId: normalized.effectiveByServiceId,
     });
+    // An account that was signed in again keeps its name; the request says that it is to be applied anew.
     const changedServiceIds = Array.from(nextByServiceId.entries())
-      .filter(([serviceId, next]) => effectiveBindingChanged(previousByServiceId.get(serviceId) ?? null, next))
+      .filter(([serviceId, next]) => effectiveBindingChanged(previousByServiceId.get(serviceId) ?? null, next)
+        || (next.source === 'connected' && input.request.rematerializeServiceId === serviceId))
       .map(([serviceId]) => serviceId);
 
     if (changedServiceIds.length === 0) {
@@ -1816,22 +1907,33 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
     for (const serviceId of changedServiceIds) {
       const next = nextByServiceId.get(serviceId);
       if (!next) continue;
-      const runtimeAuthSelection = await maybeMaterializeRuntimeAuthSelection({
-        materializeRuntimeAuthSelection: input.materializeRuntimeAuthSelection,
-        tracked: null,
-        cwd: inactive.cwd,
-        persistedSessionMetadata: inactive.metadata,
-        sessionId: input.request.sessionId,
-        agentId: inactiveAgentId,
-        serviceId,
-        previous: previousByServiceId.get(serviceId) ?? null,
-        next,
-        previousBindings,
-        normalizedBindings: normalized.normalized,
-        groupMetadataByServiceId: normalized.groupMetadataByServiceId,
-        mode: input.dryRun ? 'preflight' : 'apply',
-        runtimeAuthApplyReason: input.runtimeAuthApplyReason ?? switchReason,
-      });
+      let runtimeAuthSelection: unknown;
+      try {
+        runtimeAuthSelection = await maybeMaterializeRuntimeAuthSelection({
+          materializeRuntimeAuthSelection: input.materializeRuntimeAuthSelection,
+          tracked: null,
+          cwd: inactive.cwd,
+          persistedSessionMetadata: inactive.metadata,
+          sessionId: input.request.sessionId,
+          agentId: inactiveAgentId,
+          serviceId,
+          previous: previousByServiceId.get(serviceId) ?? null,
+          next,
+          previousBindings,
+          normalizedBindings: normalized.normalized,
+          groupMetadataByServiceId: normalized.groupMetadataByServiceId,
+          mode: input.dryRun ? 'preflight' : 'apply',
+          runtimeAuthApplyReason: input.runtimeAuthApplyReason ?? switchReason,
+        });
+      } catch (error) {
+        const target = readUnavailableBindingTarget(error);
+        if (!target) throw error;
+        return failureResult(target.kind === 'group' ? 'group_missing' : 'profile_missing', {
+          serviceId: buildQualifiedPluginContributionKey(target.service),
+          failurePhase: 'materialization',
+          diagnosticSource,
+        });
+      }
       const blockingMaterializationDiagnostics = readRuntimeAuthSelectionBlockingMaterializationDiagnostics(runtimeAuthSelection);
       if (blockingMaterializationDiagnostics.length > 0) {
         return buildRuntimeAuthMaterializationFailureResult({
@@ -1901,8 +2003,10 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
       return await applyConnectedServiceAuthGenerationToTrackedSession(input);
     }
 
+    const publishedAccountSwitchServiceIds: ConnectedServiceId[] = [];
     const metadataEvidenceAdmitted = await admitSettledSwitchEvidence(async () => await emitSwitchEvents({
       emitSessionEvent: input.emitSessionEvent,
+      publishedAccountSwitchServiceIds,
       sessionId: input.request.sessionId,
       reason: switchReason,
       runtimeAuthApplyReason: input.runtimeAuthApplyReason,
@@ -1912,24 +2016,24 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
       nextByServiceId,
     }));
 
-    // The person asked this Session to go on after the limit. With another account nothing is left to
-    // wait for: the work continues now, or the message that is already queued starts the Session instead.
-    if (endedWait) {
-      const serviceIds = new Set(changedServiceIds);
-      warnings.push(...await runContinuationRecovery({
-        continueAfterRuntimeAuthSwitch: input.continueAfterRuntimeAuthSwitch, reason: switchReason,
-        tracked: null, endedWait, sessionId: input.request.sessionId,
-        attemptId: buildConnectedServiceSwitchContinuationAttemptId({ action: 'restart_requested', serviceIds,
-          normalizedBindings: normalized.normalized }),
-        normalizedBindings: normalized.normalized, serviceIds, action: 'restart_requested',
-      }));
-    }
+    // Nothing is left to wait for once the account can work: what a limit or the account's missing
+    // sign-in stopped goes on now, or the message that is already queued starts the Session instead.
+    const serviceIds = new Set(changedServiceIds);
+    const continuationV1 = await runContinuationRecovery({
+      continueAfterRuntimeAuthSwitch: input.continueAfterRuntimeAuthSwitch, reason: switchReason, warnings,
+      tracked: null, ...(endedWait ? { endedWait } : {}), sessionId: input.request.sessionId,
+      attemptId: buildConnectedServiceSwitchContinuationAttemptId({ action: 'restart_requested', serviceIds,
+        normalizedBindings: normalized.normalized }),
+      previousBindings, normalizedBindings: normalized.normalized, serviceIds, action: 'restart_requested',
+    });
 
     return {
       ok: true,
       action: 'metadata_updated',
+      ...(continuationV1 ? { continuationV1 } : {}),
       normalizedBindings: normalized.normalized,
       continuityByServiceId,
+      ...(publishedAccountSwitchServiceIds.length > 0 ? { publishedAccountSwitchServiceIds } : {}),
       warnings: metadataEvidenceAdmitted
         ? warnings
         : [...warnings, CONNECTED_SERVICE_SWITCH_EVENT_ADMISSION_FAILED_WARNING],
@@ -1941,19 +2045,20 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
     return failureResult('agent_mismatch', { failurePhase: 'agent_validation' });
   }
 
+  const previousBindings = readConnectedServiceBindingsOrEmpty(
+    resolveTrackedConnectedServiceBindingsRaw(tracked),
+  );
+  const previousByServiceId = previousEffectiveBindings(previousBindings, tracked.spawnOptions?.environmentVariables);
   const normalized = await normalizeRequestedBindings({
     api: input.api,
     qualifiedConnectedAccountApi: input.qualifiedConnectedAccountApi,
     agentId: trackedAgentId,
+    previousByServiceId, ownMachine: input.ownMachine ?? true,
     request: input.request,
     dryRun: input.dryRun === true,
   });
   if (!normalized.ok) return normalized;
 
-  const previousBindings = readConnectedServiceBindingsOrEmpty(
-    resolveTrackedConnectedServiceBindingsRaw(tracked),
-  );
-  const previousByServiceId = previousEffectiveBindings(previousBindings, tracked.spawnOptions?.environmentVariables);
   const nextByServiceId = resolveNextEffectiveBindings({
     previousByServiceId,
     requestedByServiceId: normalized.effectiveByServiceId,
@@ -2105,6 +2210,23 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
     ...(runtimeAuthSelectionsByServiceId.size === 0 ? {} : { runtimeAuthSelectionsByServiceId }),
     groupMetadataByServiceId: normalized.groupMetadataByServiceId,
   });
+  const readAlreadyAppliedRestart = (replaced?: TrackedSession): SessionConnectedServiceAuthSwitchResult | null => {
+    const current = runtimeRegistry && findTrackedSession(input.getChildren(), input.request.sessionId);
+    if (!current || current === replaced || current.reportMarkerCustody?.retiring === true) return null;
+    const registered = runtimeRegistry?.getBySessionId(input.request.sessionId);
+    if (registered?.pid !== current.pid || registered.spawnTrackingKey !== current.trackingKey
+      || !registered.connectedServiceMaterializationIdentityV1) return null;
+    const requested = readMaterializedApplicationTargets(nextEnvironmentVariables, changedServiceIdSet);
+    if (Object.keys(requested.materializedTargetByServiceId ?? {}).length !== changedServiceIdSet.size
+      || !isDeepStrictEqual(requested, readMaterializedApplicationTargets(registered.connectedServiceSelectionsEnv, changedServiceIdSet))) return null;
+    return {
+      ok: true, action: 'unchanged', normalizedBindings: normalized.normalized, continuityByServiceId, warnings, ...requested,
+    };
+  };
+  if (action === 'restart_requested') {
+    const alreadyApplied = readAlreadyAppliedRestart();
+    if (alreadyApplied) return alreadyApplied;
+  }
   tracked.spawnOptions = {
     ...(tracked.spawnOptions ?? { directory: '' }),
     connectedServices: normalized.normalized,
@@ -2252,6 +2374,10 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
     if (action === 'restart_requested') {
       try {
         const restart = await input.restartSession(tracked);
+        if (restart?.signaled === false && restart.notSignaledReason === 'stale_owner') {
+          const alreadyApplied = readAlreadyAppliedRestart(tracked);
+          if (alreadyApplied) return alreadyApplied;
+        }
         assertConnectedServiceRestartCompleted(restart);
       } catch (error) {
         // Pure restart-rematerialize: no credential was ever hot-applied, so this attempt really is
@@ -2304,18 +2430,20 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
     );
   }
 
-  warnings.push(...await runContinuationRecovery({
-    continueAfterRuntimeAuthSwitch: input.continueAfterRuntimeAuthSwitch, reason: switchReason,
+  const continuationV1 = await runContinuationRecovery({
+    continueAfterRuntimeAuthSwitch: input.continueAfterRuntimeAuthSwitch, reason: switchReason, warnings,
     tracked, ...(endedWait ? { endedWait } : {}), sessionId: input.request.sessionId,
     attemptId: buildConnectedServiceSwitchContinuationAttemptId({ action, serviceIds: changedServiceIdSet,
       normalizedBindings: normalized.normalized,
       expectedGroupGenerationByServiceId: input.request.expectedGroupGenerationByServiceId }),
-    normalizedBindings: normalized.normalized, serviceIds: changedServiceIdSet, action,
+    previousBindings, normalizedBindings: normalized.normalized, serviceIds: changedServiceIdSet, action,
     ...(runtimeAuthSelectionsByServiceId.size === 0 ? {} : { runtimeAuthSelectionsByServiceId }),
-  }));
+  });
 
+  const publishedAccountSwitchServiceIds: ConnectedServiceId[] = [];
   const switchEvidenceAdmitted = await admitSettledSwitchEvidence(async () => await emitSwitchEvents({
     emitSessionEvent: input.emitSessionEvent,
+    publishedAccountSwitchServiceIds,
     sessionId: input.request.sessionId,
     reason: switchReason,
     runtimeAuthApplyReason: input.runtimeAuthApplyReason,
@@ -2330,6 +2458,8 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
     action,
     normalizedBindings: normalized.normalized,
     continuityByServiceId,
+    ...(continuationV1 ? { continuationV1 } : {}),
+    ...(publishedAccountSwitchServiceIds.length > 0 ? { publishedAccountSwitchServiceIds } : {}),
     warnings: switchEvidenceAdmitted
       ? warnings
       : [...warnings, CONNECTED_SERVICE_SWITCH_EVENT_ADMISSION_FAILED_WARNING],
@@ -2347,24 +2477,166 @@ export async function switchSessionConnectedServiceAuth(
   input: SwitchSessionConnectedServiceAuthInput,
 ): Promise<SessionConnectedServiceAuthSwitchResult> {
   const switchReason = input.reason ?? 'manual';
-  const { core, transitionLockMode, ...applyInput } = input;
-  const result = await runSerializedConnectedServiceTransition({
+  const { core, transitionLockMode, turnDeferral, confirmSavedChoice, onSavedChoiceRefused,
+    releaseReplacedUsageLimitWait, ...applyInput } = input;
+  const { sessionId } = input.request;
+  const apply = (signal?: AbortSignal, acknowledgeBoundary?: () => void,
+    heldAdmission?: SessionRunnerRestartAdmissionRelease,
+  ) => runSerializedConnectedServiceTransition({
     core,
     transitionLockMode,
-    sessionId: input.request.sessionId,
+    sessionId,
     reason: switchReason,
-    execute: async () => await applyConnectedServiceAuthGenerationToTrackedSession({
-      ...applyInput,
-      reason: switchReason,
-    }),
+    execute: async () => {
+      if (signal?.aborted) {
+        throw new ConnectedServiceSwitchDeferralConflictError({
+          code: 'switch_cancelled',
+          message: 'Connected-service deferred switch was cancelled before application',
+        });
+      }
+      if (confirmSavedChoice && !await confirmSavedChoice()) return failureResult('switch_cancelled');
+      const { persistSessionBindings } = applyInput;
+      let replacedWait = null as SessionUsageLimitRecoveryV1 | null;
+      try {
+        return await applyConnectedServiceAuthGenerationToTrackedSession({
+          ...applyInput,
+          reason: switchReason,
+          ...(releaseReplacedUsageLimitWait && persistSessionBindings
+            ? { persistSessionBindings: async (bindings) => {
+                const persisted = await persistSessionBindings(bindings);
+                if (bindings.rollback) return persisted;
+                if (persisted) replacedWait ??= persisted.endedUsageLimitWait;
+                return { endedUsageLimitWait: replacedWait };
+              } }
+            : {}),
+          ...(signal || acknowledgeBoundary
+            ? { restartSession: (tracked: TrackedSession) => input.restartSession(tracked, acknowledgeBoundary, signal, heldAdmission) }
+            : {}),
+        });
+      } finally {
+        if (replacedWait) await releaseReplacedUsageLimitWait?.({ sessionId, wait: replacedWait });
+      }
+    },
   });
-  if (!input.dryRun && (result.ok || result.errorCode !== 'restart_disallowed_by_execution_policy')) {
-    await admitSettledSwitchEvidence(async () => await emitFailedSwitchAttemptEvent({
-      emitSessionEvent: input.emitSessionEvent,
-      sessionId: input.request.sessionId,
-      result,
-      reason: input.runtimeAuthApplyReason,
-    }));
+
+  // Wait before taking the transition lock. A newer manual choice can replace the
+  // pending choice, and the active turn keeps its original materialized credentials.
+  if (turnDeferral && switchReason === 'manual' && !input.dryRun
+    && (turnDeferral.queue.isTurnInFlight(sessionId) || turnDeferral.queue.hasRunnerHeldSwitch(sessionId))) {
+    const tracked = findTrackedSession(input.getChildren(), sessionId);
+    const agentId = tracked ? resolveTrackedSessionCatalogAgentId(tracked) : null;
+    const parsed = ConnectedServiceBindingsV2IngressSchema.safeParse(input.request.bindings);
+    if (tracked && agentId && matchesSessionAgentId(input.request.agentId, agentId) && parsed.success) {
+      const prepareRunnerHold = turnDeferral.prepareRunnerHold;
+      const selection = Object.entries(parsed.data.bindingsByServiceId).find(([serviceId]) =>
+        prepareRunnerHold || readConnectedServiceAccountSwitchTiming(agentId, serviceId) === 'turn_end');
+      if (selection) {
+        const [serviceId, binding] = selection;
+        const admittedSelection = prepareRunnerHold ? await normalizeRequestedBindings({
+          api: input.api,
+          qualifiedConnectedAccountApi: input.qualifiedConnectedAccountApi,
+          agentId,
+          previousByServiceId: previousEffectiveBindings(
+            readConnectedServiceBindingsOrEmpty(resolveTrackedConnectedServiceBindingsRaw(tracked)),
+            tracked.spawnOptions?.environmentVariables,
+          ),
+          ownMachine: input.ownMachine ?? true,
+          request: input.request,
+        }) : undefined;
+        // A live choice may have taken the queue while the saved choice was being validated.
+        if (confirmSavedChoice && turnDeferral.queue.hasRunnerHeldSwitch(sessionId)) return failureResult('switch_cancelled');
+        if (admittedSelection && !admittedSelection.ok) return await settleEvidence(admittedSelection);
+        const receipt = admittedSelection && {
+          ok: true, action: 'restart_requested', normalizedBindings: admittedSelection.normalized,
+          continuityByServiceId: {}, warnings: [],
+        } satisfies SessionConnectedServiceAuthSwitchResult;
+        const runnerHold = prepareRunnerHold && admittedSelection && receipt ? {
+          receipt,
+          credentialRevision: JSON.stringify(admittedSelection.normalized),
+          run: (hold: Parameters<typeof withConnectedServiceRunnerHold>[0]) => withConnectedServiceRunnerHold(
+            hold, (signal, acknowledge) => prepareRunnerHold(signal, acknowledge, tracked), turnDeferral.onRunnerHoldReleaseFailure,
+          ),
+          keepOnShutdown: async (): Promise<SessionConnectedServiceAuthSwitchResult> => {
+            if (confirmSavedChoice) return receipt;
+            const { persistSessionBindings } = input;
+            if (!persistSessionBindings) return failureResult('metadata_update_failed');
+            try {
+              const persisted = await persistSessionBindings({
+                sessionId,
+                normalizedBindings: admittedSelection.normalized,
+                connectedServiceMaterializationIdentityV1: resolveMaterializationIdentityForAcceptedBindings({
+                  existingIdentity: tracked.spawnOptions?.connectedServiceMaterializationIdentityV1,
+                  normalizedBindings: admittedSelection.normalized,
+                }),
+              });
+              if (persisted?.endedUsageLimitWait) {
+                await releaseReplacedUsageLimitWait?.({ sessionId, wait: persisted.endedUsageLimitWait });
+              }
+              return { ok: true, action: 'restart_requested', normalizedBindings: admittedSelection.normalized,
+                continuityByServiceId: {}, warnings: [] };
+            } catch {
+              return failureResult('metadata_update_failed');
+            }
+          },
+          onSettledAfterAcknowledgement: async (result: unknown) => {
+            await settleEvidence(result && typeof result === 'object' && 'ok' in result && typeof result.ok === 'boolean'
+              ? result as SessionConnectedServiceAuthSwitchResult : failureResult('restart_failed'));
+          },
+        } : undefined;
+        const result = await turnDeferral.queue.requestSwitch({
+          sessionId,
+          source: 'manual',
+          policy: 'defer_until_turn_boundary',
+          target: normalizeSwitchTarget({
+            serviceId,
+            profileId: binding.source === 'connected' ? binding.profileId : undefined,
+            groupId: binding.source === 'connected' && binding.selection === 'group' ? binding.groupId : undefined,
+            generation: input.request.expectedGroupGenerationByServiceId?.[serviceId],
+          }),
+          requestIdentity: randomUUID(),
+          signal: turnDeferral.signal,
+          runnerHold,
+          runSwitch: apply,
+        }).catch((error: unknown): SessionConnectedServiceAuthSwitchResult => {
+          if (error instanceof ConnectedServiceSwitchDeferralConflictError && error.code === 'switch_cancelled') {
+            return { ok: false, errorCode: error.code, serviceId };
+          }
+          if (error instanceof SessionRunnerRestartAdmissionUnsupportedError) {
+            return failureResult('restart_failed', { serviceId, ...restartFailure(switchReason,
+              new ConnectedServiceRestartNotCompletedError('restart_admission_unsupported')) });
+          }
+          if (error instanceof SessionRunnerRestartAdmissionBusyError) {
+            return failureResult('restart_failed', { serviceId, ...restartFailure(switchReason,
+              new ConnectedServiceRestartNotCompletedError('turn_in_progress')) });
+          }
+          throw error;
+        });
+        if (result && typeof result === 'object' && 'ok' in result && typeof result.ok === 'boolean') {
+          const switchResult = result as SessionConnectedServiceAuthSwitchResult;
+          if (!switchResult.ok && switchResult.errorCode === 'switch_cancelled') return switchResult;
+          return await settleEvidence(switchResult);
+        }
+        return { ok: false, errorCode: 'switch_cancelled', serviceId };
+      }
+    }
   }
-  return result;
+  return await settleEvidence(await apply());
+
+  async function settleEvidence(result: SessionConnectedServiceAuthSwitchResult): Promise<SessionConnectedServiceAuthSwitchResult> {
+    const unappliedSavedChoice = !result.ok && onSavedChoiceRefused !== undefined;
+    if (unappliedSavedChoice) {
+      if (result.errorCode === 'switch_cancelled') return result;
+      onSavedChoiceRefused?.();
+    }
+    if (!input.dryRun && (unappliedSavedChoice || result.ok || result.errorCode !== 'restart_disallowed_by_execution_policy')) {
+      await admitSettledSwitchEvidence(async () => await emitFailedSwitchAttemptEvent({
+        emitSessionEvent: input.emitSessionEvent,
+        sessionId,
+        result,
+        reason: input.runtimeAuthApplyReason,
+        unappliedSavedChoice,
+      }));
+    }
+    return result;
+  }
 }

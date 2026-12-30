@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { router } from 'expo-router';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -20,6 +20,7 @@ import { resolveVoicePresenceContainer } from '@/components/voice/presence/useVo
 import { useDeviceType } from '@/utils/platform/responsive';
 
 export function VoiceAdvancedSettingsScreen() {
+  const router = useRouter();
   const [voice, setVoice] = useVoiceSettingsMutable();
   // The presence preference is device-local. This screen owns its storage access and the
   // presentational section receives only the current value and setter.
@@ -42,7 +43,7 @@ export function VoiceAdvancedSettingsScreen() {
           setVoiceHoldToTalkEnabled={setVoiceHoldToTalkEnabled}
           popoverBoundaryRef={popoverBoundaryRef}
         />
-        <VoiceExecutionMachineSection voice={voice} setVoice={setVoice} intent="advanced" popoverBoundaryRef={popoverBoundaryRef} />
+        <VoiceExecutionMachineSection voice={voice} intent="advanced" popoverBoundaryRef={popoverBoundaryRef} />
         <SettingSection section={VOICE_ADVANCED_SETTINGS.sectionRefs.models}>
           <SettingAnchor setting={VOICE_ADVANCED_SETTINGS.settings.speechModels}>
             <ItemGroup title={t(VOICE_ADVANCED_SETTINGS.settings.speechModels.titleKey)}>

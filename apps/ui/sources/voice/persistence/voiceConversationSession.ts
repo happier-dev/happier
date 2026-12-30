@@ -5,7 +5,7 @@ import { createSpawnAttemptKeyForSessionSpawnNewInput } from '@/sync/domains/ses
 import type { StrictSessionSpawnNewInput } from '@/sync/ops/actions/sessionSpawnNewAction';
 import type { VoiceAgentSelectionObserver } from '@/voice/binding/voiceConversationBindingTypes';
 import { readLastUsedBackendSelection } from '@/sync/domains/state/newSessionTargetUiState';
-import { buildBackendTargetKeyV2, readBackendTargetRefV2, type BackendTargetRefV2, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { backendTargetKeysMatch, buildBackendTargetKeyV2, readBackendTargetRefV2, type BackendTargetRefV2, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SessionModelSelectionV1Schema, type SessionModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
 import { SessionModelSelectionV2Schema, sessionModelSelectionV2TeamBindingIntent, type SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -545,21 +545,21 @@ async function spawnVoiceConversationSession(params: Readonly<{
     // Explicit Session inheritance wins; otherwise Home and Session carriers
     // consume the same configured Voice choice as ordinary Voice Agent turns.
     const configuredAgent = readLocalConversationVoiceSettings(params.voiceSettings ?? readCanonicalVoiceSettingsFromState(storage.getState())).agent;
+    const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
     const configuredModelId = configuredAgent.chatModelSource === 'custom' ? normalizeNonEmptyString(configuredAgent.chatModelId) : null;
-    const configuredSelection = configuredAgent.chatModelSource === 'custom' ? configuredAgent.chatModelSelection : null;
-    const configuredTeamModel = configuredSelection && 'kind' in configuredSelection ? configuredSelection : null;
-    const configuredModelRef = configuredSelection && !('kind' in configuredSelection)
-        ? configuredSelection : configuredAgent.providerChat?.status === 'configured'
-        ? configuredAgent.providerChat.chat
-        : configuredModelId && configuredModelId !== 'default'
-            ? { agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId: null, modelId: configuredModelId }
-            : null;
+    const configuredSelection = (configuredAgent.chatModelSource === 'custom' ? configuredAgent.chatModelSelection : null)
+        ?? (configuredAgent.providerChat?.status === 'configured' ? configuredAgent.providerChat.chat : null)
+        ?? (configuredModelId && configuredModelId !== 'default'
+            ? { agentTargetKey, providerConnectionId: null, modelId: configuredModelId }
+            : null);
     let modelSelection = params.modelSelection;
-    if (!modelSelection && configuredTeamModel) {
-        const { kind: _kind, ...ref } = configuredTeamModel;
-        modelSelection = SessionModelSelectionV2Schema.parse({ v: 2, ref: { source: 'team_resource', ...ref }, updatedAt: Date.now() });
-    } else if (!modelSelection && configuredModelRef) {
-        modelSelection = SessionModelSelectionV1Schema.parse({ v: 1, ref: configuredModelRef, updatedAt: Date.now() });
+    if (!modelSelection && configuredSelection && backendTargetKeysMatch(configuredSelection.agentTargetKey, agentTargetKey)) {
+        if ('kind' in configuredSelection) {
+            const { kind: _kind, ...ref } = configuredSelection;
+            modelSelection = SessionModelSelectionV2Schema.parse({ v: 2, ref: { source: 'team_resource', ...ref }, updatedAt: Date.now() });
+        } else {
+            modelSelection = SessionModelSelectionV1Schema.parse({ v: 1, ref: configuredSelection, updatedAt: Date.now() });
+        }
     }
     const teamBinding = modelSelection?.v === 2 && modelSelection.ref.source === 'team_resource'
         ? sessionModelSelectionV2TeamBindingIntent(modelSelection) : null;
@@ -824,11 +824,12 @@ async function finalizeSpawnedVoiceConversationSession(params: Readonly<{
             assertVoiceConversationAccountCurrent(params.accountLifetime);
             // Demand only this carrier's owner metadata through Sync's by-ID owner.
             if (!readVoiceSessionOwnerMetadataFromState(storage.getState(), address)) {
-                await sync.ensureSessionVisibleForMessageRoute(params.sessionId, {
+                const hydration = await sync.ensureSessionVisibleForMessageRoute(params.sessionId, {
                     serverId: address.serverId,
                     hydrateMessages: false,
                     scopeCurrentness: params.accountLifetime.isCurrent,
                 });
+                if (hydration.kind === 'missing' || hydration.kind === 'retryable_failure') throw hydration;
             }
         } catch (cause) {
             throw new VoiceConversationSessionMetadataCommitError(
@@ -926,10 +927,12 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
     }
     assertVoiceConversationAccountCurrent(accountLifetime);
     const implicitSelection = conversationSelection === undefined;
-    conversationSelection = resolveVoiceConversationSelection({
+    conversationSelection = await resolveVoiceConversationSelection({
         settings: storage.getState().settings,
         conversationSelection,
+        signal,
     });
+    assertVoiceConversationAccountCurrent(accountLifetime);
     onConversationSelection?.(conversationSelection);
     let retained = conversationSelection.kind === 'continue' ? conversationSelection.conversationSessionAddress : null;
     if (retained) {
@@ -1185,7 +1188,7 @@ export async function ensureVoiceConversationSessionForSessionRoot(params: Reado
     // has mounted. Two Homes can hold the same Session id, so an unmounted Home would silently
     // attach the conversation to a different Session instead of the requested root.
     if (!areServerProfileIdentifiersEquivalent(rootAddress.serverId, getActiveServerSnapshot().serverId)) {
-        throw new Error('voice_conversation_session_home_not_mounted');
+        throw Object.assign(new Error('voice_conversation_session_home_not_mounted'), { code: 'session_unavailable' });
     }
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     if (!accountLifetime) {

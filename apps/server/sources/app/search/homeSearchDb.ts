@@ -48,6 +48,9 @@ export type HomeSearchDb = Readonly<{
         query: string;
         sessionId?: string;
         sessionConstraints?: readonly SessionTranscriptPublicationConstraint[];
+        /** Inclusive bounds of the message time. */
+        createdAfterMs?: number;
+        createdBeforeMs?: number;
         maxResults?: number;
     }>): HomeSearchHit[];
     close(): void;
@@ -476,6 +479,7 @@ export async function openHomeSearchDb(params: Readonly<{ dbPath?: string; dataD
             JOIN home_search_scope a ON a.session_id = f.session_id
             JOIN home_search_messages m ON m.rowid = f.rowid
             WHERE home_search_fts MATCH ?
+            AND f.created_at_ms BETWEEN ? AND ?
             AND (a.maximum_seq IS NULL OR f.seq <= a.maximum_seq)
             ${hasSessionId ? 'AND f.session_id = ?' : ''}
             ORDER BY rank ASC, f.created_at_ms DESC, f.seq DESC, f.id ASC
@@ -500,6 +504,7 @@ export async function openHomeSearchDb(params: Readonly<{ dbPath?: string; dataD
             ${constraintCount > 0 ? 'JOIN authorized_sessions a ON a.session_id = f.session_id' : ''}
             JOIN home_search_messages m ON m.rowid = f.rowid
             WHERE home_search_fts MATCH ?
+            AND f.created_at_ms BETWEEN ? AND ?
             ${constraintCount > 0 ? 'AND (a.maximum_seq IS NULL OR f.seq <= a.maximum_seq)' : ''}
             ${hasSessionId ? 'AND f.session_id = ?' : ''}
             ORDER BY rank ASC, f.created_at_ms DESC, f.seq DESC, f.id ASC
@@ -629,12 +634,13 @@ export async function openHomeSearchDb(params: Readonly<{ dbPath?: string; dataD
             const parsedQuery = buildFtsQuery(input.query);
             if (!parsedQuery.match) return [];
             const limit = boundedLimit(input.maxResults);
+            const createdBetween = [input.createdAfterMs ?? 0, input.createdBeforeMs ?? Number.MAX_SAFE_INTEGER] as const;
             const queryBatch = (sessionConstraints?: readonly SessionTranscriptPublicationConstraint[]): Array<Record<string, unknown>> => {
                 const args: HomeSearchSqliteValue[] = [];
                 for (const constraint of sessionConstraints ?? []) {
                     args.push(constraint.sessionId, constraint.maximumSeq);
                 }
-                args.push(parsedQuery.match);
+                args.push(parsedQuery.match, ...createdBetween);
                 if (input.sessionId) args.push(input.sessionId);
                 args.push(limit);
                 return searchStatement(sessionConstraints?.length ?? 0, Boolean(input.sessionId)).all(...args) as Array<Record<string, unknown>>;
@@ -680,7 +686,7 @@ export async function openHomeSearchDb(params: Readonly<{ dbPath?: string; dataD
                         for (const constraint of constraints) snapshot.set(constraint.sessionId, constraint.maximumSeq);
                         loadedScopeConstraints = snapshot;
                     }
-                    const args: HomeSearchSqliteValue[] = [parsedQuery.match];
+                    const args: HomeSearchSqliteValue[] = [parsedQuery.match, ...createdBetween];
                     if (input.sessionId) args.push(input.sessionId);
                     args.push(limit);
                     rows = scopedSearchStatement(Boolean(input.sessionId)).all(...args) as Array<Record<string, unknown>>;

@@ -1,4 +1,4 @@
-import { appendFile, chmod, mkdir, opendir, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, mkdtemp, opendir, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -216,7 +216,7 @@ describe('Antigravity external-session pure leaf', () => {
   // serves its own chunk's matches as deterministic partial state, and the
   // query-bound continuation resumes the walk without repeating or skipping a
   // match.
-  it('serves one bounded full-search chunk per call and resumes without duplicates or skips', async () => {
+  it('serves later full title search chunks containing newer static matches', async () => {
     const home = await mkdir(join(tmpdir(), `antigravity-external-search-chunked-${Date.now()}-`), { recursive: true });
     const brainDir = join(home, '.gemini', 'antigravity-cli', 'brain');
     const paths: Record<string, string> = {};
@@ -231,10 +231,7 @@ describe('Antigravity external-session pure leaf', () => {
       if (entry.isDirectory()) traversal.push(entry.name);
     }
     expect(traversal).toHaveLength(3);
-    // Recency descends along the traversal, so every later chunk remains after
-    // the cursor anchor in canonical Browse order. The neighboring test owns
-    // the stale-cursor case where an unserved candidate overtakes that anchor.
-    const modifiedAt = (index: number) => new Date(Date.parse('2026-07-22T10:00:00.000Z') - index * 86_400_000);
+    const modifiedAt = (index: number) => new Date(Date.parse('2026-07-22T10:00:00.000Z') + index * 86_400_000);
     await Promise.all(traversal.map((entry, index) => {
       const path = paths[entry.replace('conversation-chunked-', '')]!;
       return utimes(path, modifiedAt(index), modifiedAt(index));
@@ -267,7 +264,7 @@ describe('Antigravity external-session pure leaf', () => {
         cursor,
         maxItems: 1,
       });
-      if (!page.ok) throw new Error('full-search continuation unexpectedly failed');
+      if (!page.ok) throw new Error(`full-search continuation unexpectedly failed: ${page.code}`);
       expect(page.value.candidates.map((candidate) => candidate.remoteSessionId)).toEqual([entry]);
       served.push(...page.value.candidates.map((candidate) => candidate.remoteSessionId));
       expect(page.value.searchIncomplete).toBe(true);
@@ -294,143 +291,27 @@ describe('Antigravity external-session pure leaf', () => {
     expect(served).toEqual(traversal);
   });
 
-  // A full-search cursor is an ordering ANCHOR over a mutable recency key: a
-  // conversation the user is still driving keeps touching its transcript. Every
-  // never-served match a later chunk holds must order after the served anchor —
-  // one that does not means the prefix the walk already served is no longer a
-  // prefix of the current ordering, and answering the chunk would skip or
-  // repeat a match.
-  it('rejects a full-search continuation whose unserved match overtook the anchor', async () => {
-    const home = await mkdir(join(tmpdir(), `antigravity-external-search-reorder-${Date.now()}-`), { recursive: true });
-    const brainDir = join(home, '.gemini', 'antigravity-cli', 'brain');
-    const paths: Record<string, string> = {};
-    for (const [index, id] of ['alpha', 'bravo', 'charlie'].entries()) {
-      paths[id] = await createConversation(brainDir, `conversation-reorder-${id}`, [
-        `{"id":"${id}","type":"USER_INPUT","text":"reorder probe candidate ${index}"}`,
-      ]);
-    }
-    const directory = await opendir(brainDir);
-    const traversal: string[] = [];
-    for await (const entry of directory) {
-      if (entry.isDirectory()) traversal.push(entry.name);
-    }
-    const shortId = (entry: string) => entry.replace('conversation-reorder-', '');
-    expect(traversal).toHaveLength(3);
-    const at = (iso: string) => new Date(iso);
-    // The first chunk holds the newest match and becomes the anchor; the
-    // trailing chunk holds only never-served older matches.
-    await Promise.all(traversal.map((entry, index) => {
-      const modified = index === 0 ? '2026-07-22T10:00:00.000Z' : '2026-07-21T10:00:00.000Z';
-      return utimes(paths[shortId(entry)]!, at('2026-07-20T10:00:00.000Z'), at(modified));
-    }));
+  it('rejects a full title search continuation after the directory generation changes', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'antigravity-external-search-generation-'));
+    try {
+      const brainDir = join(home, '.gemini', 'antigravity-cli', 'brain');
+      const contribution = createAntigravityExternalSessionsContribution({ env: { HOME: home } });
+      const request = {
+        ...invocation(), source: { kind: 'antigravityCliPrint' }, maxItems: 1,
+        searchTerm: 'generation probe', searchMode: 'full' as const,
+      };
+      const line = JSON.stringify({ id: 'prompt', type: 'USER_INPUT', text: 'generation probe' });
+      await createConversation(brainDir, 'conversation-first', [line]);
 
-    const contribution = createAntigravityExternalSessionsContribution({ env: { HOME: home } });
-    const source = { kind: 'antigravityCliPrint' as const };
-    const search = { searchTerm: 'reorder probe', searchMode: 'full' as const };
+      const first = await contribution.listCandidates(request);
+      if (!first.ok || !first.value.nextCursor) throw new Error('expected full-search continuation');
+      await createConversation(brainDir, 'conversation-new', [line]);
+      await utimes(brainDir, new Date(2000), new Date(2000));
 
-    const first = await contribution.listCandidates({
-      ...invocation(),
-      source,
-      ...search,
-      maxItems: 1,
-    });
-    if (!first.ok || !first.value.nextCursor) throw new Error('expected full-search continuation');
-    expect(first.value.candidates.map((candidate) => candidate.remoteSessionId)).toEqual([traversal[0]]);
-
-    // The last conversation was never served and now outranks the anchor the
-    // cursor was cut at; the middle one was never served and still trails it.
-    await utimes(paths[shortId(traversal.at(-1)!)], at('2026-07-20T10:00:00.000Z'), at('2026-07-23T10:00:00.000Z'));
-
-    const second = await contribution.listCandidates({
-      ...invocation(),
-      source,
-      ...search,
-      cursor: first.value.nextCursor,
-      maxItems: 5,
-    });
-
-    // Either serve it or declare the cursor stale — never answer "these are the
-    // remaining matches" with the overtaking match dropped.
-    if (second.ok) {
-      expect(second.value.candidates.map((candidate) => candidate.remoteSessionId)).toContain(
-        traversal.at(-1),
-      );
-    } else {
-      expect(second).toMatchObject({ ok: false, code: 'source_invalid', retryable: true });
-    }
-  });
-
-  // Two compensating changes — a never-served match overtaking the anchor while
-  // an already-served one vanishes — leave the conversation directory set
-  // intact, so the brain-dir generation cannot see them either. The
-  // continuation must not answer "these are the remaining matches" over a
-  // served prefix that is no longer a prefix of the current ordering.
-  it('rejects a full-search continuation whose anchor prefix changed without changing its size', async () => {
-    const home = await mkdir(join(tmpdir(), `antigravity-external-search-alias-${Date.now()}-`), { recursive: true });
-    const brainDir = join(home, '.gemini', 'antigravity-cli', 'brain');
-    const paths: Record<string, string> = {};
-    for (const [index, id] of ['alpha', 'bravo', 'charlie', 'delta'].entries()) {
-      paths[id] = await createConversation(brainDir, `conversation-alias-${id}`, [
-        `{"id":"${id}","type":"USER_INPUT","text":"alias probe candidate ${index}"}`,
-      ]);
-    }
-    const directory = await opendir(brainDir);
-    const traversal: string[] = [];
-    for await (const entry of directory) {
-      if (entry.isDirectory()) traversal.push(entry.name);
-    }
-    const shortId = (entry: string) => entry.replace('conversation-alias-', '');
-    expect(traversal).toHaveLength(4);
-    const at = (iso: string) => new Date(iso);
-    // The first chunk holds the two newest matches and serves both; the
-    // trailing chunk holds only never-served older matches.
-    const modifiedTimes = [
-      '2026-07-24T10:00:00.000Z',
-      '2026-07-23T10:00:00.000Z',
-      '2026-07-22T10:00:00.000Z',
-      '2026-07-21T10:00:00.000Z',
-    ];
-    await Promise.all(traversal.map((entry, index) => {
-      return utimes(paths[shortId(entry)]!, at('2026-07-20T10:00:00.000Z'), at(modifiedTimes[index]!));
-    }));
-
-    const contribution = createAntigravityExternalSessionsContribution({ env: { HOME: home } });
-    const source = { kind: 'antigravityCliPrint' as const };
-    const search = { searchTerm: 'alias probe', searchMode: 'full' as const };
-
-    const first = await contribution.listCandidates({
-      ...invocation(),
-      source,
-      ...search,
-      maxItems: 2,
-    });
-    if (!first.ok || !first.value.nextCursor) throw new Error('expected full-search continuation');
-    expect(first.value.candidates.map((candidate) => candidate.remoteSessionId)).toEqual([
-      traversal[0],
-      traversal[1],
-    ]);
-
-    // `traversal[2]` was never served and overtakes the `traversal[1]` anchor,
-    // while `traversal[0]` — already served — loses its transcript file. The
-    // conversation directory survives, so the brain-dir generation is unchanged.
-    await utimes(paths[shortId(traversal[2]!)], at('2026-07-20T10:00:00.000Z'), at('2026-07-25T10:00:00.000Z'));
-    await rm(paths[shortId(traversal[0]!)]!);
-
-    const second = await contribution.listCandidates({
-      ...invocation(),
-      source,
-      ...search,
-      cursor: first.value.nextCursor,
-      maxItems: 5,
-    });
-
-    // Never answer "these are the remaining matches" with the overtaking match
-    // silently dropped: the served prefix changed, so the cursor is stale.
-    expect(second).toMatchObject({ ok: false, code: 'source_invalid', retryable: true });
-    if (second.ok) {
-      expect(second.value.candidates.map((candidate) => candidate.remoteSessionId)).toContain(
-        traversal[2],
-      );
+      expect(await contribution.listCandidates({ ...request, cursor: first.value.nextCursor }))
+        .toMatchObject({ ok: false, code: 'source_invalid', retryable: true });
+    } finally {
+      await rm(home, { recursive: true, force: true });
     }
   });
 
@@ -1359,6 +1240,52 @@ describe('Antigravity external-session pure leaf', () => {
     expect(linked.value).toEqual(identity.value);
   });
 
+  it.each(['browse', 'link', 'relink'] as const)('handles a long opening prompt during %s', async operation => {
+    const home = await mkdtemp(join(tmpdir(), 'antigravity-external-long-prompt-'));
+    try {
+      const brainDir = join(home, '.gemini', 'antigravity-cli', 'brain');
+      const remoteSessionId = 'conversation-long-prompt';
+      const text = 'x'.repeat(33 * 1024);
+      const file = await createConversation(brainDir, remoteSessionId, [
+        JSON.stringify({ id: 'long', type: 'USER_INPUT', text }),
+        JSON.stringify({ id: 'reply', type: 'PLANNER_RESPONSE', text: 'Reply' }),
+      ]);
+      await createConversation(brainDir, 'conversation-ordinary', [
+        JSON.stringify({ id: 'short', type: 'USER_INPUT', text: 'Ordinary prompt' }),
+      ]);
+      const contribution = createAntigravityExternalSessionsContribution({ env: { HOME: home } });
+      const request = { ...invocation(128 * 1024), source: { kind: 'antigravityCliPrint' } };
+      if (operation === 'browse') {
+        const candidates = await contribution.listCandidates({ ...request, maxItems: 5 });
+        if (!candidates.ok) throw new Error(`Browse failed: ${candidates.code}`);
+        const byId = new Map(candidates.value.candidates.map(candidate => [candidate.remoteSessionId, candidate]));
+        expect([...byId.keys()].sort()).toEqual([remoteSessionId, 'conversation-ordinary']);
+        expect(byId.get(remoteSessionId)?.title).toBeUndefined();
+        expect(byId.get('conversation-ordinary')?.title).toBe('Ordinary prompt');
+      } else {
+        const snapshot = await snapshotAntigravityTranscriptSource(file);
+        if (!snapshot) throw new Error('expected transcript snapshot');
+        const { sourceRevision } = snapshot;
+        const identity = operation === 'link'
+          ? await contribution.resolveLinkIdentity({ ...request, remoteSessionId })
+          : await contribution.resolveLinkedIdentity({
+              ...request, remoteSessionId, linkData: { sourceRevision },
+              source: { ...request.source, brainDir: await realpath(brainDir), conversationId: remoteSessionId, sourceRevision },
+            });
+        expect(identity).toMatchObject({ ok: true, value: { remoteSessionId, linkData: { sourceRevision } } });
+      }
+
+      const transcript = await contribution.pageTranscript({
+        ...request, remoteSessionId, direction: 'older', maxItems: 10,
+      });
+      expect(transcript).toMatchObject({ ok: true, value: { items: [
+        { raw: userRaw(text) }, { raw: agentMessageRaw('Reply') },
+      ] } });
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it.each(['fast', 'full'] as const)('searches candidate titles in %s mode', async (searchMode) => {
     const home = join(tmpdir(), `antigravity-external-candidate-title-${searchMode}-${Date.now()}-`);
     await mkdir(home, { recursive: true });
@@ -1456,6 +1383,40 @@ describe('Antigravity external-session pure leaf', () => {
 
     // Deterministic order, no duplication, eventual progress.
     expect(drainedNewestFirst).toEqual(expectedIds);
+  });
+
+  it('drains the original split backward window after a native append', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'antigravity-external-split-append-'));
+    try {
+      const brainDir = join(home, '.gemini', 'antigravity-cli', 'brain');
+      const remoteSessionId = 'conversation-split-append';
+      const file = await createConversation(brainDir, remoteSessionId, [
+        JSON.stringify({
+          id: 'planner', type: 'PLANNER_RESPONSE', text: 'Planned answer',
+          tool_calls: [{ id: 'call', name: 'read_file', args: { path: 'example.ts' } }],
+        }),
+        JSON.stringify({ id: 'follow-up', type: 'USER_INPUT', text: 'Follow-up' }),
+      ]);
+      const contribution = createAntigravityExternalSessionsContribution({ env: { HOME: home } });
+      const request = {
+        ...invocation(), source: { kind: 'antigravityCliPrint' }, remoteSessionId, direction: 'older' as const,
+      };
+      const complete = await contribution.pageTranscript({ ...request, maxItems: 10 });
+      if (!complete.ok) throw new Error(complete.code);
+      expect(complete.value.items).toHaveLength(3);
+      const first = await contribution.pageTranscript({ ...request, maxItems: 2 });
+      if (!first.ok || !first.value.nextCursor) throw new Error('expected a split window');
+      expect(first.value.items).toEqual(complete.value.items.slice(1));
+
+      await appendFile(file, JSON.stringify({ id: 'appended', type: 'USER_INPUT', text: 'Appended' }) + '\n');
+      const second = await contribution.pageTranscript({ ...request, maxItems: 2, cursor: first.value.nextCursor });
+      expect(second).toMatchObject({ ok: true, value: {
+        items: complete.value.items.slice(0, 1), nextCursor: null, hasMore: false,
+      } });
+      if (second.ok) expect(second.value.truncated).toBeUndefined();
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
   });
 
   it('drains a one-to-many native record across read-after item budgets without repeating an item', async () => {

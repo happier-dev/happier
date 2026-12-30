@@ -1,6 +1,6 @@
 import {
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
-    DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1,
+    DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1,
     PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1,
     SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_STORED_KIND_V1,
 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
@@ -10,6 +10,9 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
+import type { canDeployDeploymentEnvironment } from '@/app/deployments/deploymentAdmission';
+import { deploymentEnvironmentPrincipalSelect } from '@/app/deployments/deploymentEnvironmentDeployers';
+
 export interface ProjectSourceContentReference {
     readonly projectSourceId: string;
     readonly contentArtifactId: string;
@@ -17,9 +20,20 @@ export interface ProjectSourceContentReference {
     readonly contentBodyVersion: number;
     readonly expectedStoredKind: string;
     readonly environmentId?: string;
+    readonly versionEnvironment?: Parameters<typeof canDeployDeploymentEnvironment>[1];
     readonly targetLinkId?: string;
     readonly receiptTargetLinkId?: string;
+    readonly deploymentReceiptState?: string;
     readonly hostedDeploymentAuthorAccountId?: string;
+}
+
+/** Source content is available only at its admitted revision. Header-only reads check the header pin. */
+export function matchesProjectSourceContentRevision(
+    reference: Pick<ProjectSourceContentReference, 'contentHeaderVersion' | 'contentBodyVersion'>,
+    part: 'header' | 'body',
+    version: number,
+): boolean {
+    return version === (part === 'header' ? reference.contentHeaderVersion : reference.contentBodyVersion);
 }
 
 const contentSelect = { contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } as const;
@@ -46,8 +60,12 @@ export function projectSourceDirectContentReference(source: ProjectSourceV1, sto
     return null;
 }
 
+export const projectSourceDirectContentStoredKinds: readonly string[] = [
+    PROJECT_SETUP_ARTIFACT_STORED_KIND_V1, SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_STORED_KIND_V1,
+];
+
 export function isProjectSourceDirectContentKind(storedKind: string | null): boolean {
-    return storedKind === PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 || storedKind === SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_STORED_KIND_V1;
+    return storedKind !== null && projectSourceDirectContentStoredKinds.includes(storedKind);
 }
 
 /** Defaults need durable write custody; deployment definitions and receipts require admin custody. */
@@ -61,13 +79,13 @@ export function projectSourceContentTeamCustodyLevels(storedKind: string): Resou
  */
 export async function readProjectSourceContentReferencesInTx(tx: Tx,
     input: Readonly<{ sourceIds: readonly string[] }>
-        | Readonly<{ artifactIds: readonly string[]; receiptStates?: readonly string[]; storedKind?: string }>,
+        | Readonly<{ artifactIds: readonly string[]; storedKind?: string }>,
 ): Promise<ProjectSourceContentReference[]> {
     const references: ProjectSourceContentReference[] = [];
-    const { receiptStates, storedKind } = 'artifactIds' in input ? input : {};
+    const { storedKind } = 'artifactIds' in input ? input : {};
     const includesKind = (kind: string) => storedKind === undefined || kind === storedKind;
     for (const ids of portableQueryChunks({ values: [...new Set('sourceIds' in input ? input.sourceIds : input.artifactIds)],
-        bindingsPerValue: 1, fixedBindings: 1 + (receiptStates?.length ?? 0) })) {
+        bindingsPerValue: 1, fixedBindings: 1 })) {
         const sourceWhere = 'sourceIds' in input ? { projectSourceId: { in: [...ids] } } : {};
         const artifactWhere = 'artifactIds' in input ? { contentArtifactId: { in: [...ids] } } : {};
         const environmentWhere = 'sourceIds' in input ? { environment: sourceWhere } : {};
@@ -85,10 +103,16 @@ export async function readProjectSourceContentReferencesInTx(tx: Tx,
                 select: { id: true, createdByAccountId: true, environment: { select: { projectSourceId: true } }, ...contentSelect } })
             : [];
         const receipts = includesKind(DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1)
-            ? await tx.deployment.findMany({ where: { ...environmentWhere, ...artifactWhere,
-                ...(receiptStates ? { state: { in: [...receiptStates] } } : {}) },
-                select: { environment: { select: { projectSourceId: true } },
-                    targetLinkId: true, requestedByAccountId: true, ...contentSelect } })
+            ? await tx.deployment.findMany({ where: { ...environmentWhere, ...artifactWhere },
+                select: { environment: { select: { projectSourceId: true } }, environmentId: true,
+                    state: true, targetLinkId: true, requestedByAccountId: true, ...contentSelect } })
+            : [];
+        const versions = includesKind(DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1)
+            ? await tx.deploymentVersion.findMany({
+                where: { ...artifactWhere, environment: { ...sourceWhere, ...('sourceIds' in input ? { deletedAt: null } : {}) } },
+                select: { environmentId: true, environment: { select: { projectSourceId: true, deletedAt: true,
+                    deployerMode: true, principals: deploymentEnvironmentPrincipalSelect } }, ...contentSelect },
+            })
             : [];
         const domains = includesKind(DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1)
             ? await tx.deploymentDomain.findMany({
@@ -102,11 +126,11 @@ export async function readProjectSourceContentReferencesInTx(tx: Tx,
         }
         for (const { id, createdByAccountId, ...row } of environments) if (row.contentArtifactId !== null) {
             references.push({ ...row, contentArtifactId: row.contentArtifactId, environmentId: id, expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
-                hostedDeploymentAuthorAccountId: createdByAccountId });
+                ...(createdByAccountId ? { hostedDeploymentAuthorAccountId: createdByAccountId } : {}) });
         }
-        for (const { environment, targetLinkId, requestedByAccountId, ...content } of receipts) if (content.contentArtifactId !== null) {
+        for (const { environment, environmentId, targetLinkId, state, requestedByAccountId, ...content } of receipts) if (content.contentArtifactId !== null) {
             references.push({ ...content, contentArtifactId: content.contentArtifactId, projectSourceId: environment.projectSourceId,
-                expectedStoredKind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, receiptTargetLinkId: targetLinkId,
+                expectedStoredKind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, environmentId, receiptTargetLinkId: targetLinkId, deploymentReceiptState: state,
                 ...(requestedByAccountId ? { hostedDeploymentAuthorAccountId: requestedByAccountId } : {}) });
         }
         for (const { id, environment, createdByAccountId, ...content } of links) {
@@ -114,6 +138,13 @@ export async function readProjectSourceContentReferencesInTx(tx: Tx,
                 references.push({ ...content, contentArtifactId: content.contentArtifactId, projectSourceId: environment.projectSourceId,
                     targetLinkId: id, expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
                     ...(createdByAccountId ? { hostedDeploymentAuthorAccountId: createdByAccountId } : {}) });
+            }
+        }
+        for (const { environment, environmentId, contentArtifactId, contentHeaderVersion, contentBodyVersion } of versions) {
+            if (contentArtifactId && contentHeaderVersion !== null && contentBodyVersion !== null) {
+                references.push({ projectSourceId: environment.projectSourceId, contentArtifactId, contentHeaderVersion,
+                    contentBodyVersion, environmentId, expectedStoredKind: DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1,
+                    versionEnvironment: environment });
             }
         }
         for (const { environment, ...content } of domains) {
@@ -129,7 +160,7 @@ export async function readProjectSourceContentReferencesInTx(tx: Tx,
 export const projectSourceDeploymentContentStoredKinds: readonly string[] = [
     PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
     DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1,
-    DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
+    DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1,
 ];
 
 export function isProjectSourceContentStoredKind(kind: string | null): boolean {

@@ -121,6 +121,7 @@ function buildPermissionActions(
             ...(label !== choice.label ? { accessibilityLabel: choice.label } : {}),
             actionIdentifier: choice.catalog ? 'overlay-mcp-always-allow' : 'session.permission.respond',
             data: withServerScope({ requestId: request.requestId,
+                ...(request.askSinceMs === undefined ? {} : { requestCreatedAt: request.askSinceMs }),
                 ...(request.turnId ? { turnId: request.turnId } : {}), sessionId: request.sessionId, ...response }, request.serverId),
             tone: choice.id === primaryId ? 'primary' as const
                 : isRefusingPermissionChoice(choice) ? 'danger' as const : 'quiet' as const,
@@ -146,6 +147,8 @@ function buildUserQuestionActions(
         data: withServerScope({
             requestId: request.requestId,
             sessionId: request.sessionId,
+            turnId: request.turnId,
+            requestCreatedAt: request.askSinceMs,
             answers: option.answers,
         }, request.serverId),
         // Choices are equal: none of them is the view's one primary action.
@@ -160,6 +163,8 @@ function buildUserQuestionActions(
             data: withServerScope({
                 requestId: request.requestId,
                 sessionId: request.sessionId,
+                turnId: request.turnId,
+                requestCreatedAt: request.askSinceMs,
             }, request.serverId),
             tone: 'secondary' as const,
             inputKind: 'inline_text' as const,
@@ -186,16 +191,6 @@ export function buildDesktopActivityOverlayExpandedCards(
     snapshot: DesktopActivityOverlaySnapshot,
     rows: readonly DesktopActivityOverlaySessionRowModel[],
 ): readonly DesktopActivityOverlayExpandedCard[] {
-    if (snapshot.state === 'idle') {
-        return [
-            {
-                id: 'idle',
-                kind: 'idle_state',
-                title: snapshot.labels.emptyTitle,
-            },
-        ];
-    }
-
     const cards: DesktopActivityOverlayExpandedCard[] = [];
     const sessionsByAddress = new Map(snapshot.sessions.map(session => [
         buildSessionScopedCardId('session', session.sessionId, session.serverId), session,
@@ -228,7 +223,6 @@ export function buildDesktopActivityOverlayExpandedCards(
             toolLabel: request.toolLabel,
             questionText: request.questionText,
             count: request.count,
-            risk: request.risk ?? 'low',
             ...(askHeadline && { askHeadline }),
             ...(request.askSinceMs !== undefined && { askSinceMs: request.askSinceMs }),
             openActionIdentifier: request.openActionIdentifier,
@@ -263,6 +257,16 @@ export function buildDesktopActivityOverlayExpandedCards(
         });
     }
 
+    if (snapshot.state === 'idle') {
+        return cards.length > 0 ? cards : [
+            {
+                id: 'idle',
+                kind: 'idle_state',
+                title: snapshot.labels.emptyTitle,
+            },
+        ];
+    }
+
     for (const summary of snapshot.quotaSummaries) {
         cards.push({
             id: `quota:${summary.id}`,
@@ -276,7 +280,7 @@ export function buildDesktopActivityOverlayExpandedCards(
     for (const completionState of snapshot.completionStates) {
         cards.push({
             id: buildSessionScopedCardId(
-                'completion',
+                `completion:${completionState.completedAtMs}`,
                 completionState.sessionId,
                 completionState.serverId,
             ),

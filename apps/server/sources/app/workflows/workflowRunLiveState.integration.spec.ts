@@ -181,6 +181,37 @@ describe("workflow Run live state", () => {
             .toEqual({ state: "interrupted", revision: 0 });
     });
 
+    it("accepts a recording outcome only on the exact completed root of the passed Run", async () => {
+        const seeded = await seed();
+        const { input } = await admit(seeded);
+        const rootId = randomUUID();
+        const envelope = (recordId: string, parentRecordId: string | null, count: number) =>
+            serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                mode: "plain", binding: { v: 1, purpose: "invocation_progress", accountId: seeded.accountId, runId: input.runId,
+                    recordId, sequence: parentRecordId ? "1" : "0", parentRecordId, memberOrdinal: "0", attempt: "0" },
+                progress: { kind: "happier.workflow-progress.v1", invocationPath: { blockId: parentRecordId ? "child" : "$root", scope: [] },
+                    blockKind: parentRecordId ? "step" : "root", attempt: "0", logicalInvocationRecordId: recordId,
+                    ...(parentRecordId ? {} : { observedAgentTurns: count }) },
+            }));
+        const childId = randomUUID();
+        for (const [id, parentRecordId] of [[rootId, null], [childId, rootId]] as const) {
+            await db.workflowRunInvocation.create({ data: { id, runId: input.runId, sequence: parentRecordId ? 1n : 0n,
+                parentRecordId, memberOrdinal: 0n, attempt: 0n, lifecycle: "completed", contentEnvelope: envelope(id, parentRecordId, 0) } });
+        }
+        const fact = { ...seeded, runId: input.runId, invocationAttempt: 0n, expectedRevision: 0,
+            expectedContentRevision: 0n, expectedLifecycle: "completed", lifecycle: "completed",
+            resolution: "root_answer_recording", invocationId: rootId, contentEnvelope: envelope(rootId, null, 2) };
+        await db.automationRun.update({ where: { id: input.runId }, data: { state: "cancelled", claimedByMachineId: seeded.machineId } });
+        const commit = (request: typeof fact) => Reflect.apply(service.commitWorkflowInvocationFact, undefined, [request]);
+        await expect(commit(fact)).rejects.toMatchObject({ code: "currentness_conflict" });
+        await db.automationRun.update({ where: { id: input.runId }, data: { state: "succeeded", workflowCustodyState: "settled" } });
+        await expect(commit({ ...fact, invocationId: childId, contentEnvelope: envelope(childId, rootId, 2) }))
+            .rejects.toMatchObject({ code: "invalid_input" });
+        await expect(commit(fact)).resolves.toMatchObject({ id: rootId, lifecycle: "completed", contentRevision: "1" });
+        await expect(service.getWorkflowRun({ accountId: seeded.accountId, runId: input.runId }))
+            .resolves.toMatchObject({ run: { state: "succeeded", revision: 0 }, rootProgress: { contentEnvelope: fact.contentEnvelope } });
+    });
+
     it("freezes the resolved Automation source once and rejoins after its trigger target changes", async () => {
         const seeded = await seed();
         const sourceArtifactId = randomUUID();
@@ -287,13 +318,13 @@ describe("workflow Run live state", () => {
         expect.soft(deniedPage.heldProgressByRunId).toEqual({});
     });
 
-    it("keeps Needs-you membership actionable and consistent across list, detail, wait and definition summaries", async () => {
+    it("keeps per-Run attention and ranks only actionable holds in definition summaries", async () => {
         const seeded = await seed();
         const sourceArtifactId = randomUUID();
         const cases = [
             { state: "cancelled", lifecycle: "cancel_requested", attention: false },
             { state: "cancelled", lifecycle: "waiting_for_review", attention: false },
-            { state: "interrupted", lifecycle: "failed", attention: false },
+            { state: "interrupted", lifecycle: "failed", attention: true },
             { state: "interrupted", lifecycle: "cancel_requested", attention: false },
             { state: "interrupted", lifecycle: "needs_attention", attention: true },
             { state: "interrupted", lifecycle: "outcome_uncertain", attention: true },
@@ -303,6 +334,8 @@ describe("workflow Run live state", () => {
             { state: "succeeded", lifecycle: "completed", attention: false },
         ] as const;
         const expectedAttentionIds = new Set<string>();
+        const expectedHoldIds: string[] = [];
+        let failedRunId: string | undefined;
         for (const [position, scenario] of cases.entries()) {
             const { input } = await admit(seeded, sourceArtifactId);
             await db.automationRun.update({ where: { id: input.runId }, data: {
@@ -313,6 +346,8 @@ describe("workflow Run live state", () => {
                 lifecycle: scenario.lifecycle, contentEnvelope: "unopened-private-progress",
             } });
             if (scenario.attention) expectedAttentionIds.add(input.runId);
+            if (scenario.attention && scenario.lifecycle !== "failed") expectedHoldIds.push(input.runId);
+            if (scenario.state === "failed") failedRunId = input.runId;
             const direct = await service.getWorkflowRun({ accountId: seeded.accountId, runId: input.runId });
             expect(direct.run.attentionRequired, JSON.stringify(scenario)).toBe(scenario.attention);
             expect(direct.run.heldCount).toBe(scenario.state !== "cancelled" && scenario.lifecycle === "waiting_for_review" ? 1 : 0);
@@ -325,9 +360,13 @@ describe("workflow Run live state", () => {
             attention: "required", pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
         expect(new Set(attention.runs.map(run => run.id))).toEqual(expectedAttentionIds);
         const summaries = await service.summarizeWorkflowRuns({ accountId: seeded.accountId, sourceArtifactIds: [sourceArtifactId],
-            recent: 1, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
-        expect(summaries.summaries[0]).toMatchObject({ needsYouCount: expectedAttentionIds.size,
-            needsYouRunId: attention.runs[0].id });
+            recent: 2, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
+        expect(summaries.summaries[0]).toMatchObject({
+            needsYouCount: expectedHoldIds.length,
+            needsYouRunId: expectedHoldIds.at(-1),
+            recent: [expect.objectContaining({ state: "succeeded" }),
+                expect.objectContaining({ runId: failedRunId, failureUnseen: true, invocationAttentionRequired: false })],
+        });
     });
 
     it("excludes unacknowledged origin delivery from attention and wait", async () => {

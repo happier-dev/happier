@@ -117,17 +117,20 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import serverIntegrationConfig from '../../../../../vitest.integration.config';
 import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '../../../../../../cli/src/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 describe('capability Actions through the production CLI host, HTTP, SQLite and Socket.IO', () => {
     let harness: LightSqliteHarness;
     let app: AppFastify;
+    const serverId = 'capabilities-test-home';
     let origin: string;
     let accountId: string;
     let token: string;
     let socket: Socket;
-    let executor: ReturnType<typeof createActionExecutor>;
+    let executor: Pick<ReturnType<typeof createActionExecutor>, 'execute'>;
+    const inHome = <T>(run: () => T): T => runWithServerHttpBaseUrl({ serverId, serverApiUrl: origin }, run);
     const updates: unknown[] = [];
     const forbiddenResponses: { path: string; body: unknown }[] = [];
     const context = { surface: 'cli', authority: 'present_user', bypassApprovals: true } as const;
@@ -179,15 +182,16 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         expect(policyWrite.json()).toMatchObject({ success: true });
         // Daemon construction follows Account bootstrap; the full CLI factory also
         // prepares its own Account before executing a compiled command.
-        const settings = await runWithServerHttpBaseUrl(origin, () => bootstrapAccountSettingsContext({
+        const settings = await runWithServerHttpBaseUrl({ serverId, serverApiUrl: origin }, () => bootstrapAccountSettingsContext({
             credentials: { token, encryption: null }, mode: 'blocking',
         }));
         expect(settings.source).toBe('network');
-        executor = runWithServerHttpBaseUrl(origin, () => createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null },
-            serverId: origin, serverHttpBaseUrl: origin, sessionId: '', mode: 'plain', ctx: null,
+        const accountExecutor = inHome(() => createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null },
+            serverId, serverHttpBaseUrl: origin, sessionId: '', mode: 'plain', ctx: null,
             resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
                 features: resolveServerFeaturePayload(process.env, serverFeatureRegistry) }),
         })));
+        executor = { execute: (...args) => inHome(() => accountExecutor.execute(...args)) };
         socket = ioClient(origin, { path: '/v1/updates/', transports: ['websocket'], autoConnect: false,
             reconnection: false, auth: { token, clientType: 'user-scoped', clientPurpose: 'sync',
                 ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) } });
@@ -242,18 +246,18 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         expect(refused.statusCode, refused.body).toBe(413);
         expect(ArtifactQuotaExceededV1Schema.parse(refused.json())).toMatchObject({ budget: 'account', limitBytes: usedBytes });
 
-        const home = { serverId: origin, serverIdentityId: await getOrCreateServerIdentityId(),
+        const home = { serverId, serverIdentityId: await getOrCreateServerIdentityId(),
             runtimeAccountId: accountId, actionCaller: { kind: 'host' } } as const;
         const credentials = { token, encryption: null };
         const resolveServerFeaturesSnapshot = () => fetchServerFeaturesSnapshot({ serverUrl: origin, token });
-        const approvalExecutor = runWithServerHttpBaseUrl(origin, () => createActionExecutor({
-            ...createCliActionDeps({ token, credentials, serverId: origin, serverHttpBaseUrl: origin,
+        const approvalExecutor = runWithServerHttpBaseUrl({ serverId, serverApiUrl: origin }, () => createActionExecutor({
+            ...createCliActionDeps({ token, credentials, serverId, serverHttpBaseUrl: origin,
                 sessionId: '', mode: 'plain', ctx: null, resolveServerFeaturesSnapshot }),
             isApprovalExecutionOriginCurrent: createHostApprovalOriginCurrentness({
-                credentials, serverId: origin, serverApiUrl: origin, resolveServerFeaturesSnapshot,
+                credentials, serverId, serverApiUrl: origin, resolveServerFeaturesSnapshot,
             }),
         }));
-        const requested = await runWithServerHttpBaseUrl(origin, () => approvalExecutor.execute('artifact.delete', { artifactId, expectedRevision: revision }, {
+        const requested = await runWithServerHttpBaseUrl({ serverId, serverApiUrl: origin }, () => approvalExecutor.execute('artifact.delete', { artifactId, expectedRevision: revision }, {
             ...home, surface: 'agent', authority: 'account_automation', actionRequestId: 'artifact-delete-at-limit',
         }));
         if (!requested.ok) throw new Error(JSON.stringify(requested));
@@ -265,7 +269,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         expect(inventory.totalBytes).toBeGreaterThan(usedBytes);
         expect(inventory).toMatchObject({ artifactBilledBytes: usedBytes, artifactLimitBytes: usedBytes });
 
-        const settled = await runWithServerHttpBaseUrl(origin, () => approvalExecutor.execute('approval.request.decide', { artifactId: approval.artifactId, decision: 'approve' }, {
+        const settled = await runWithServerHttpBaseUrl({ serverId, serverApiUrl: origin }, () => approvalExecutor.execute('approval.request.decide', { artifactId: approval.artifactId, decision: 'approve' }, {
             ...home, surface: 'cli', authority: 'present_user',
         }));
         expect(settled, JSON.stringify(settled)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
@@ -380,7 +384,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         if (read.status !== 'ready' || read.record.key !== 'skill-rules') throw new Error('Missing migrated rules');
         expect(read.record.value).toMatchObject({ consumedLegacyEntryIds: ['migrated-stack:account:skill-entry'],
             rules: expect.arrayContaining([expect.objectContaining({ skillId: 'session-control-skill' })]) });
-        expect(await removeSkillRulesV1({ serverId: origin, assertCurrent: () => {},
+        expect(await removeSkillRulesV1({ serverId, assertCurrent: () => {},
             readCatalog: async () => ({ catalog: await load() }), writeRecord,
         }, 'session-control-skill')).toBe(true);
         // Only the consumed skill is unavailable. Generic neighbors still classify.
@@ -400,7 +404,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
     it('keeps personal secrets and registry token bindings in the private resource and reference-census owners', async () => {
         vi.stubEnv('HAPPIER_FEATURE_TEAMS__ENABLED', 'false');
         const credentials = { token, encryption: null, credentialProvenance: 'stored_session' } as const;
-        const privateExecutor = await createCliActionExecutorFromCredentials({ credentials, serverId: origin, serverApiUrl: origin,
+        const privateExecutor = await createCliActionExecutorFromCredentials({ credentials, serverId, serverApiUrl: origin,
             readCredentials: async () => credentials, pluginActionExecutionOwner: 'current_process',
             resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
                 features: resolveServerFeaturePayload(process.env, serverFeatureRegistry) }),
@@ -538,18 +542,18 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
             const beforeMiswiring = await readCatalogRow();
             // Construct the same production MCP host without its Registry binding.
             // Only the unused Machine transport is guarded; the real store remains.
-            const misboundMcpHost = createCliMcpServerActionExecuteV1({ credentials: { token, encryption: null },
-                serverId: origin, serverHttpBaseUrl: origin, callMachineAction: async () => {
+            const misboundMcpHost = inHome(() => createCliMcpServerActionExecuteV1({ credentials: { token, encryption: null },
+                serverId, serverHttpBaseUrl: origin, callMachineAction: async () => {
                     throw new Error('Registry catalog authoring does not call a Machine');
-                } });
-            const misbound = runWithServerHttpBaseUrl(origin, () => createActionExecutor({
-                ...createCliActionDeps({ token, credentials: { token, encryption: null }, serverId: origin,
+                } }));
+            const misbound = runWithServerHttpBaseUrl({ serverId, serverApiUrl: origin }, () => createActionExecutor({
+                ...createCliActionDeps({ token, credentials: { token, encryption: null }, serverId,
                     serverHttpBaseUrl: origin, sessionId: '', mode: 'plain', ctx: null,
                     resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
                         features: resolveServerFeaturePayload(process.env, serverFeatureRegistry) }),
                 }), mcpServerAction: misboundMcpHost,
             }));
-            expect(await misbound.execute('mcp.servers.create', createInput, context))
+            expect(await inHome(() => misbound.execute('mcp.servers.create', createInput, context)))
                 .toMatchObject({ ok: false, errorCode: 'registry_unavailable' });
             expect(await readCatalogRow()).toEqual(beforeMiswiring);
             const created = await executor.execute('mcp.servers.create', createInput, context);
@@ -676,7 +680,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
             // The released add spelling must reach the compiled Action, its real
             // credential factory and the same Account CAS used by registry adds.
             const credentials = { token, encryption: null, credentialProvenance: 'stored_session' } as const;
-            const privateExecutor = await createCliActionExecutorFromCredentials({ credentials, serverId: origin, serverApiUrl: origin,
+            const privateExecutor = await createCliActionExecutorFromCredentials({ credentials, serverId, serverApiUrl: origin,
                 readCredentials: async () => credentials, pluginActionExecutionOwner: 'current_process',
                 resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
                     features: resolveServerFeaturePayload(process.env, serverFeatureRegistry) }),
@@ -689,7 +693,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
             const argvSecret = secretOutputs['secrets.create'].parse(createdSecret.result);
             const cliDeps: Partial<ActionCliExecutionDeps> = {
                 readCredentialsFn: async () => credentials,
-                readCredentialsForServerIdFn: async id => id === origin ? credentials : null,
+                readCredentialsForServerIdFn: async id => id === serverId ? credentials : null,
                 getServerProfileFn: async id => ({ id, name: 'Test Home', serverUrl: origin, webappUrl: origin,
                     createdAt: 0, updatedAt: 0, lastUsedAt: 0 }),
                 createExecutorFn: params => createCliActionExecutorFromCredentials({ ...params, pluginActionExecutionOwner: 'current_process' }),
@@ -708,7 +712,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
                     '--transport', 'stdio', '--command', 'mcp-fixture', '--arg', 'literal argument', '--arg=--read-only',
                     '--arg', '--server-id=not-a-selected-home', '--arg', '--',
                     '--env', `TOKEN=secret:${argvSecret.secretId}`, '--env', 'LITERAL=text:secret:not-a-reference',
-                    '--server-id', origin, '--json'], actionExecutionDeps: cliDeps })).toBe(true);
+                    '--server-id', serverId, '--json'], actionExecutionDeps: cliDeps })).toBe(true);
                 expect(process.exitCode ?? 0).toBe(0);
                 const envelope: unknown = JSON.parse(output.trim());
                 expect(envelope, JSON.stringify(envelope)).toMatchObject({ ok: true });
@@ -734,7 +738,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
                 if (!listCommand) throw new Error('Expected compiled MCP list');
                 output = '';
                 await runCompiledActionCliCommand({ command: listCommand,
-                    argv: ['mcp', 'servers', 'list', '--server-id', origin, '--json'], deps: cliDeps });
+                    argv: ['mcp', 'servers', 'list', '--server-id', serverId, '--json'], deps: cliDeps });
                 expect(process.exitCode ?? 0).toBe(0);
                 const listed: unknown = JSON.parse(output.trim());
                 expect(listed, JSON.stringify(listed)).toMatchObject({ ok: true });
@@ -804,7 +808,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         process.env.HAPPIER_HOME_DIR = root;
         const serverIdentityId = await getOrCreateServerIdentityId();
         await createPluginRegistryStateStore({ happyHomeDir: root }).initialize();
-        runtimeLease = await runWithServerHttpBaseUrl(origin, () => reloadController.acquireRuntimeRegistry());
+        runtimeLease = await runWithServerHttpBaseUrl({ serverId, serverApiUrl: origin }, () => reloadController.acquireRuntimeRegistry());
         const runtimeRegistry = runtimeLease.registry;
         const machineId = randomUUID();
         const installationId = randomUUID();
@@ -871,12 +875,12 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         });
         daemonSocket = machineSocket;
         machineSocket.on(SOCKET_RPC_EVENTS.REQUEST, (request, acknowledge) => {
-            void runWithServerHttpBaseUrl(origin, () => rpcManager.handleRequest(request)).then(acknowledge);
+            void runWithServerHttpBaseUrl({ serverId, serverApiUrl: origin }, () => rpcManager.handleRequest(request)).then(acknowledge);
         });
         machineSocket.on('connect', () => rpcManager.onSocketConnect(machineSocket));
         machineSocket.on('disconnect', () => rpcManager.onSocketDisconnect());
         const registryExecutor = createCliActionExecutorFromCredentials({
-            credentials, serverId: origin, serverApiUrl: origin, serverIdentityId,
+            credentials, serverId, serverApiUrl: origin, serverIdentityId,
             resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
                 features: resolveServerFeaturePayload(process.env, serverFeatureRegistry) }),
         });
@@ -925,9 +929,10 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
             if (!installed.ok) throw new Error('Expected registry admission and install');
             const result = AgentsAcpBackendsInstallFromRegistryOutputV1Schema.parse(installed.result);
             expect(result.jobs).toEqual([{ machineId, jobId: expect.any(String) }]);
-            expect(result.definition).toMatchObject({ launch: { kind: 'npm', package: '@agentclientprotocol/claude-agent-acp', version: npmEntry.version },
+            const definition = (await readCatalog()).record.definitions.find(entry => entry.id === result.definitionId);
+            if (!definition) throw new Error('Expected the saved Agent definition');
+            expect(definition).toMatchObject({ launch: { kind: 'npm', package: '@agentclientprotocol/claude-agent-acp', version: npmEntry.version },
                 origin: { kind: 'registry', provenance: { sourceId: source.id, itemId: npmEntry.id, ref: { kind: 'version', version: npmEntry.version } } } });
-            expect((await readCatalog()).record.definitions).toContainEqual(result.definition);
             const waitForJob = async (jobId: string, version: string, intent: 'install' | 'update') => {
                 let completed: unknown;
                 await vi.waitFor(async () => {
@@ -939,36 +944,36 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
                 }, { timeout: serverIntegrationConfig.test?.testTimeout });
                 expect(completed).toMatchObject({ outcome: { kind: 'succeeded', version } });
                 expect(owner.list(accountId)).toMatchObject({ ok: true,
-                    jobs: [expect.objectContaining({ jobId, definitionId: result.definition.id, intent })] });
+                    jobs: [expect.objectContaining({ jobId, definitionId: result.definitionId, intent })] });
             };
             await waitForJob(result.jobs[0]!.jobId, npmEntry.version, 'install');
-            const ready = await resolveAcpLaunch({ accountId, definition: result.definition, env, platform: process.platform, arch: process.arch });
+            const ready = await resolveAcpLaunch({ accountId, definition, env, platform: process.platform, arch: process.arch });
             expect(ready.kind).toBe('ready');
             if (ready.kind !== 'ready') throw new Error('Expected ready executable');
             expect((await promisify(execFile)(ready.command, ready.args, { env: { ...env, ...ready.env } })).stdout).toBe('registry-agent\n');
             const beforeEdit = await readCatalog();
             const edited = await registryExecutor.execute('agents.acp.backends.upsert', {
-                backend: { ...result.definition, env: { SEAM_ENV: { t: 'literal', v: 'personal-edit' } }, defaultModel: 'personal-model' },
+                backend: { ...definition, env: { SEAM_ENV: { t: 'literal', v: 'personal-edit' } }, defaultModel: 'personal-model' },
                 expectedRevision: beforeEdit.row.revision,
             }, context);
             expect(edited, JSON.stringify(edited)).toMatchObject({ ok: true });
             // An upstream change cannot silently replace the version the user reviewed.
             npmEntry.version = '0.89.2';
             npmEntry.distribution.npx.package = '@agentclientprotocol/claude-agent-acp@0.89.2';
-            const checked = await registryExecutor.execute('registries.updates.check', { kind: 'agent', keys: [result.definition.id] }, context);
+            const checked = await registryExecutor.execute('registries.updates.check', { kind: 'agent', keys: [result.definitionId] }, context);
             expect(checked, JSON.stringify(checked)).toMatchObject({ ok: true });
             if (!checked.ok) throw new Error('Expected Agent checker registration');
             const observation = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.updates.check'].parse(checked.result);
-            expect(observation.results).toEqual([{ kind: 'agent', key: result.definition.id,
+            expect(observation.results).toEqual([{ kind: 'agent', key: result.definitionId,
                 upstream: { state: 'update_available', latest: { kind: 'version', version: npmEntry.version } } }]);
             const observedCatalog = await readCatalog();
             expect(observedCatalog.record.definitions[0]).toMatchObject({ launch: { version: '0.89.1' },
                 env: { SEAM_ENV: { t: 'literal', v: 'personal-edit' } }, origin: { upstream: observation.results[0]!.upstream } });
-            expect(await registryExecutor.execute('registries.updates.check', { kind: 'agent', keys: [result.definition.id] }, context))
+            expect(await registryExecutor.execute('registries.updates.check', { kind: 'agent', keys: [result.definitionId] }, context))
                 .toMatchObject({ ok: true });
             expect((await readCatalog()).row.revision).toBe(observedCatalog.row.revision);
             expect(await registryExecutor.execute('agents.acp.backends.installFromRegistry', input, context)).toMatchObject({ ok: false });
-            expect((await readCatalog()).record.definitions.find(entry => entry.id === result.definition.id))
+            expect((await readCatalog()).record.definitions.find(entry => entry.id === result.definitionId))
                 .toMatchObject({ launch: { version: '0.89.1' }, env: { SEAM_ENV: { t: 'literal', v: 'personal-edit' } } });
             const updated = await registryExecutor.execute('agents.acp.backends.installFromRegistry', {
                 ...input, fromRegistry: { ...input.fromRegistry, version: npmEntry.version },
@@ -976,11 +981,12 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
             expect(updated, JSON.stringify(updated)).toMatchObject({ ok: true });
             if (!updated.ok) throw new Error('Expected registry pin update');
             const replacement = AgentsAcpBackendsInstallFromRegistryOutputV1Schema.parse(updated.result);
-            expect(replacement.definition).toMatchObject({ id: result.definition.id, launch: { version: npmEntry.version },
+            const updatedDefinition = (await readCatalog()).record.definitions.find(entry => entry.id === replacement.definitionId);
+            if (!updatedDefinition) throw new Error('Expected the updated Agent definition');
+            expect(updatedDefinition).toMatchObject({ id: result.definitionId, launch: { version: npmEntry.version },
                 env: { SEAM_ENV: { t: 'literal', v: 'personal-edit' } }, defaultModel: 'personal-model' });
             await waitForJob(replacement.jobs[0]!.jobId, npmEntry.version, 'update');
-            expect((await readCatalog()).record.definitions).toEqual([replacement.definition]);
-            const updatedReady = await resolveAcpLaunch({ accountId, definition: replacement.definition, env,
+            const updatedReady = await resolveAcpLaunch({ accountId, definition: updatedDefinition, env,
                 platform: process.platform, arch: process.arch });
             expect(updatedReady.kind).toBe('ready');
             if (updatedReady.kind !== 'ready') throw new Error('Expected updated executable');
@@ -1017,7 +1023,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
                 superseded = await original;
             }
             expect(superseded, JSON.stringify(superseded)).toMatchObject({ ok: false, errorCode: 'agent_install_partial', details: {
-                definition: { id: result.definition.id, launch: { version: '0.89.3' } }, jobs: [],
+                definitionId: result.definitionId, jobs: [],
                 failures: [{ machineId, errorCode: 'definition_version_changed' }],
             } });
             expect(owner.list(accountId)).toEqual(jobsBeforeRace);
@@ -1067,7 +1073,9 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
                     ok: true, done: true, outcome: { kind: 'succeeded', version: '0.10.1' },
                 });
             }, { timeout: serverIntegrationConfig.test?.testTimeout });
-            const uvLaunch = await resolveAcpLaunch({ accountId, definition: uvResult.definition, env,
+            const uvDefinition = (await readCatalog()).record.definitions.find(entry => entry.id === uvResult.definitionId);
+            if (!uvDefinition) throw new Error('Expected the saved uv Agent definition');
+            const uvLaunch = await resolveAcpLaunch({ accountId, definition: uvDefinition, env,
                 platform: process.platform, arch: process.arch });
             expect(uvLaunch.kind).toBe('ready');
             if (uvLaunch.kind !== 'ready') throw new Error('Expected uv executable');
@@ -1221,7 +1229,7 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
         // argv, binding, Session resolution, Action policy and every HTTP/storage owner stay real.
         const deps: Partial<ActionCliExecutionDeps> = {
             readCredentialsFn: async () => credentials,
-            readCredentialsForServerIdFn: async id => id === origin ? credentials : null,
+            readCredentialsForServerIdFn: async id => id === serverId ? credentials : null,
             getServerProfileFn: async id => ({ id, name: 'Test Home', serverUrl: origin, webappUrl: origin, createdAt: 0, updatedAt: 0, lastUsedAt: 0 }),
             createExecutorFn: createCliActionExecutorFromCredentials,
         };
@@ -1237,7 +1245,7 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
         const createArgv = async (name: string, extra: readonly string[]) => {
             output = '';
             const argv = ['skills', 'create', name, '--from', directory];
-            expect(await tryHandleSkillsCliCommand({ argv: [...argv, '--server-id', origin, '--json', ...extra], actionExecutionDeps: deps })).toBe(true);
+            expect(await tryHandleSkillsCliCommand({ argv: [...argv, '--server-id', serverId, '--json', ...extra], actionExecutionDeps: deps })).toBe(true);
             const envelope: unknown = JSON.parse(output.trim());
             expect(envelope, JSON.stringify(envelope)).toMatchObject({ ok: true });
             if (!envelope || typeof envelope !== 'object' || !('data' in envelope)) throw new Error('Expected a CLI success envelope');
@@ -1252,7 +1260,7 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
             // A Session bridge must obtain its authority and Home from Session MCP.
             // An Account credential plus CLI resource selectors cannot create that admission.
             expect(await tryHandleSkillsCliCommand({ argv: ['skills', 'create', '--input-json', JSON.stringify({ name: 'argv-raw-session', files }),
-                '--server-id', origin, '--json', '--agent-bridge', '--session-id', sessionId], actionExecutionDeps: deps })).toBe(true);
+                '--server-id', serverId, '--json', '--agent-bridge', '--session-id', sessionId], actionExecutionDeps: deps })).toBe(true);
             const refused: unknown = JSON.parse(output.trim());
             expect(refused).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
             const off = await createArgv('argv-off', ['--off']);
@@ -1335,7 +1343,7 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
                         privateKey: installation.secretKey, daemonToken: machineToken, serverHttpBaseUrl: origin }),
                 }),
             });
-            registerExternalActionRpcHandler(rpcManager, { machineId, currentServerId: origin, currentServerHttpBaseUrl: origin,
+            registerExternalActionRpcHandler(rpcManager, { receivingCustody: testAccountActionCustody, machineId, currentServerId: serverId, currentServerHttpBaseUrl: origin,
                 resolveAccountId: async () => accountId, resolveInstallationId: () => installationId,
                 externalActionMachineRequestPrivateKey: installation.secretKey,
                 verifyExecutionAuthorization: input => verifyExternalActionExecutionAuthorizationCurrent({ ...input,
@@ -1351,7 +1359,7 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
             });
             const daemonSocket = machineSocket;
             daemonSocket.on(SOCKET_RPC_EVENTS.REQUEST, (request, acknowledge) => {
-                void runWithServerHttpBaseUrl(origin, () => rpcManager.handleRequest(request)).then(acknowledge);
+                void runWithServerHttpBaseUrl({ serverId, serverApiUrl: origin }, () => rpcManager.handleRequest(request)).then(acknowledge);
             });
             daemonSocket.on('connect', () => rpcManager.onSocketConnect(daemonSocket));
             daemonSocket.on('disconnect', () => rpcManager.onSocketDisconnect());

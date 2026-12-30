@@ -12,7 +12,7 @@ import { SessionTranscriptSurfaceItemReferenceInputV1Schema, SessionTranscriptSu
 import { DiscussionLocalIdSchema, DiscussionMessageIdSchema, DiscussionTextMessageContentV1Schema } from '../discussions/content.js';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '../sessions/messages/sessionStoredMessageContent.js';
 import { SessionMessageRoleSchema } from '../sessions/messages/sessionMessageRole.js';
-import { OpenedMessageReactionV1Schema, ReactionFactV1Schema } from '../expressions/reactionsV1.js';
+import { DiscussionReactionFactV1Schema, OpenedDiscussionMessageReactionV1Schema, ReactionFactV1Schema } from '../expressions/reactionsV1.js';
 import { ArtifactJsonUpdateHttpInputV1Schema } from '../artifacts/artifactMutationHttpV1.js';
 import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import { ArtifactCreateIdV1Schema } from '../artifacts/artifactIdV1.js';
@@ -200,9 +200,8 @@ export const PublicShareReviewOpenV1Schema = lazyZodSchema(() => z.strictObject(
 }));
 export type PublicShareReviewOpenV1 = z.infer<typeof PublicShareReviewOpenV1Schema>;
 
-export const PublicShareReviewCommentReactionV1Schema = lazyZodSchema(() => z.extend(ReactionFactV1Schema, {
-  mine: z.boolean(),
-}));
+const OwnerReviewReactionAttributionV1 = { mine: z.boolean() };
+export const PublicShareReviewCommentReactionV1Schema = lazyZodSchema(() => z.extend(DiscussionReactionFactV1Schema, OwnerReviewReactionAttributionV1));
 export type PublicShareReviewCommentReactionV1 = z.infer<typeof PublicShareReviewCommentReactionV1Schema>;
 /** Guest responses retain anonymous guest identities, but never Account ids or their equality evidence. */
 const PublicShareGuestReactionV1Schema = lazyZodSchema(() => z.discriminatedUnion('author', [
@@ -246,6 +245,8 @@ export const PublicShareReviewCommentResultV1Schema = lazyZodSchema(() => z.stri
 }));
 export const PublicShareReviewOwnerCommentsV1Schema = lazyZodSchema(() => z.strictObject({
   discussionId: z.nullable(z.string().check(z.minLength(1))),
+  /** Present only when an exact own-reply lookup found this ID. */
+  matchedLocalId: z.optional(DiscussionLocalIdSchema),
   nextBeforeSeq: z.nullable(z.number().check(z.int(), z.positive())),
   comments: z.array(z.extend(PublicShareReviewCommentV1Schema, {
     email: z.optional(PublicShareReviewEmailV1Schema), hidden: z.boolean(), author: PublicShareReviewAuthorV1Schema,
@@ -269,7 +270,7 @@ export const PublicShareReviewOwnerOpenedCommentsV1Schema = lazyZodSchema(() => 
     guestActorId: z.optional(PublicShareGuestActorIdV1Schema),
     content: z.nullable(z.lazy(() => DiscussionTextMessageContentV1Schema)),
     email: z.optional(z.string().check(z.minLength(1))),
-    reactions: z.optional(z.array(z.extend(OpenedMessageReactionV1Schema, { mine: z.boolean() }))),
+    reactions: z.optional(z.array(z.extend(OpenedDiscussionMessageReactionV1Schema, OwnerReviewReactionAttributionV1))),
   })),
 }));
 export type PublicShareReviewOwnerOpenedCommentsV1 = z.infer<typeof PublicShareReviewOwnerOpenedCommentsV1Schema>;
@@ -311,11 +312,6 @@ export const StoredContentPublicShareCreateRequestV1Schema = lazyZodSchema(() =>
   ...StoredContentPublicShareCreateBaseV1Schema.shape,
   workflowCopyMutation: z.optional(WorkflowPublicShareCopyMutationV1Schema),
   workflowSourceArtifactId: z.optional(z.string().check(z.minLength(1))),
-  previousWorkflowLink: z.optional(z.strictObject({
-    artifactId: z.string().check(z.minLength(1)),
-    shareId: z.string().check(z.minLength(1)),
-    preserveBearer: z.optional(z.literal(true)),
-  })),
 }));
 export type StoredContentPublicShareCreateRequestV1 = z.infer<typeof StoredContentPublicShareCreateRequestV1Schema>;
 
@@ -335,6 +331,7 @@ export const StoredContentPublicShareV1Schema = lazyZodSchema(() => z.strictObje
   expiresAt: z.nullable(z.number().check(z.int(), z.nonnegative())), maxUses: z.nullable(z.number().check(z.int(), z.positive())),
   useCount: z.number().check(z.int(), z.nonnegative()), isConsentRequired: z.boolean(), networkOff: z._default(z.boolean(), false),
   createdAt: z.number().check(z.int(), z.nonnegative()), updatedAt: z.number().check(z.int(), z.nonnegative()),
+  addressRevision: z.optional(z.string().check(z.minLength(1))),
   keyDerivation: StoredContentPublicShareKeyDerivationV1Schema,
 }));
 export type StoredContentPublicShareV1 = z.infer<typeof StoredContentPublicShareV1Schema>;
@@ -404,10 +401,15 @@ export const CloudDesignPreviewPublicationUpdateV1Schema = lazyZodSchema(() => z
 }).check(z.refine(value => value.blob === undefined || value.body !== undefined)));
 export type CloudDesignPreviewPublicationUpdateV1 = z.infer<typeof CloudDesignPreviewPublicationUpdateV1Schema>;
 
-export const CloudDesignPreviewPublicationReadQueryV1Schema = lazyZodSchema(() => z.strictObject({
-  includeBody: z.optional(z.literal('true')),
-  previewBodyVersion: z.optional(z.coerce.number().check(z.int(), z.positive())),
-}));
+export const CloudDesignPreviewPublicationReadQueryV1Schema = lazyZodSchema(() => {
+  const artifactId = z.string().check(z.minLength(1));
+  return z.strictObject({
+    includeBody: z.optional(z.literal('true')),
+    previewBodyVersion: z.optional(z.coerce.number().check(z.int(), z.positive())),
+    additionalArtifactId: z.optional(z.union([artifactId, z.array(artifactId).check(z.minLength(1))])),
+  }).check(z.refine(value => value.additionalArtifactId === undefined
+    || value.includeBody === undefined && value.previewBodyVersion === undefined));
+});
 
 export const CloudDesignPreviewPublicationV1Schema = lazyZodSchema(() => z.strictObject({
   ...StoredContentPublicShareCreateResponseV1Schema.shape,
@@ -421,6 +423,10 @@ export const CloudDesignPreviewPublicationV1Schema = lazyZodSchema(() => z.stric
   discussionDataEncryptionKey: z.nullable(cloudDesignCiphertext),
 }));
 export type CloudDesignPreviewPublicationV1 = z.infer<typeof CloudDesignPreviewPublicationV1Schema>;
+
+export const CloudDesignPreviewPublicationsV1Schema = lazyZodSchema(() => z.strictObject({
+  publications: z.array(z.omit(CloudDesignPreviewPublicationV1Schema, { body: true, blob: true })),
+}));
 
 export const StoredContentPublicShareAccessLogV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.minLength(1)), accessedAt: z.number().check(z.int(), z.nonnegative()),

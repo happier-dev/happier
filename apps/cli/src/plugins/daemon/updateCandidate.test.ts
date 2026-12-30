@@ -1,4 +1,5 @@
 import { mkdtemp, mkdir, writeFile, readdir, readFile, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
@@ -29,7 +30,7 @@ it('reads the existing npm selector without downloading, installing or changing 
         happier: { compatibilityProjection: { version: 1, manifest: { schemaVersion: 2, id: 'acme.example', version: '1.1.0', displayName: 'Example', engines: { happier: '>=0.0.0' }, runtime: { apiVersion: 1 }, contributes: {} }, uiArtifacts: { version: 2, entries: [] } } },
         dist: { integrity: `sha512-${Buffer.alloc(64).toString('base64')}`, tarball: 'https://registry.npmjs.org/example.tgz' } } } };
     } }) });
-  expect(result).toEqual({ pluginId: 'acme.example', installedVersion: '1.0.0', state: 'resolved', candidateVersion: '1.1.0' });
+  expect(result).toEqual({ pluginId: 'acme.example', installedVersion: '1.0.0', state: 'resolved', candidateVersion: '1.1.0', candidateIntegrity: `sha512-${Buffer.alloc(64).toString('base64')}` });
   expect(requests).toEqual(['https://registry.npmjs.org/%40acme%2Fexample']);
   expect(JSON.stringify(installed)).toBe(before);
   await expect(readFile(resolvePluginStorePaths({ happyHomeDir }).registryCurrentFilePath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
@@ -60,15 +61,16 @@ it('reads an archive manifest without invoking its package scripts or preparing 
   const happyHomeDir = await home();
   const { createTestNpmTarball } = await import('@/plugins/distribution/testkit/npmTarball');
   const archivePath = join(happyHomeDir, 'source.tgz');
-  await writeFile(archivePath, await createTestNpmTarball([
+  const archive = await createTestNpmTarball([
     { name: 'package/package.json', body: JSON.stringify({ name: '@acme/example', version: '1.3.0', keywords: ['happier-plugin'], files: ['.happier-plugin'], happier: { manifest: '.happier-plugin/plugin.json' }, scripts: { preinstall: 'exit 1' } }) },
     { name: 'package/.happier-plugin/plugin.json', body: JSON.stringify({ schemaVersion: 2, id: 'acme.example', version: '1.3.0', displayName: 'Example', engines: { happier: '>=0.0.0' }, runtime: { apiVersion: 1 }, contributes: {} }) },
-  ]));
+  ]);
+  await writeFile(archivePath, archive);
   const installed = record('acme.example', {
     kind: 'archive',
     source: { kind: 'localFile', canonicalPath: archivePath },
     integrity: `sha512-${Buffer.alloc(64).toString('base64')}`,
   });
-  expect(await readInstalledPluginUpdateCandidate({ pluginId: 'acme.example', installed, happyHomeDir })).toEqual({ pluginId: 'acme.example', installedVersion: '1.0.0', state: 'resolved', candidateVersion: '1.3.0' });
+  expect(await readInstalledPluginUpdateCandidate({ pluginId: 'acme.example', installed, happyHomeDir })).toEqual({ pluginId: 'acme.example', installedVersion: '1.0.0', state: 'resolved', candidateVersion: '1.3.0', candidateIntegrity: `sha256-${createHash('sha256').update(archive).digest('base64')}` });
   expect(await readdir(happyHomeDir)).toEqual(['source.tgz']);
 });

@@ -684,6 +684,20 @@ describe('createPluginManifestJsonSchemaV2', () => {
     }
   });
 
+  it('describes a declarative renderer root to editors as strictly as the host reads it', () => {
+    const withRoot = (root: Readonly<Record<string, unknown>>) => ({
+      ...validManifest,
+      contributes: { ui: { renderers: [{ id: 'summary', kind: 'declarative', root }] } },
+    });
+    const nested = withRoot({ kind: 'stack', children: [{ kind: 'group', children: [{ kind: 'text', text: 'Ready' }] }] });
+    const misspelled = withRoot({ kind: 'stack', children: [{ kind: 'group', children: [{ kind: 'text', txt: 'Ready' }] }] });
+
+    expect(PluginManifestV2Schema.safeParse(nested).success).toBe(true);
+    expect(validateExternalManifest(nested)).toBe(true);
+    expect(PluginManifestV2Schema.safeParse(misspelled).success).toBe(false);
+    expect(validateExternalManifest(misspelled)).toBe(false);
+  });
+
   it('keeps the published happier.dev schema synchronized with the canonical owner', async () => {
     const published = JSON.parse(await readFile(
       new URL('../../../../../apps/website/public/schemas/plugin-manifest-v2.json', import.meta.url),

@@ -1,3 +1,5 @@
+import type { SessionContextUsageSnapshotV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { readClaudeContextTokens, type ClaudeResultContextEvidence } from './completedContextUsage.js';
 import type { ClaudeUsageModelSource, ClaudeUsageObservation } from './types.js';
 
 export const CLAUDE_SDK_RESULT_USAGE_SOURCE = 'claude-sdk-result';
@@ -52,14 +54,60 @@ function readLastMessageIterationContextTokens(usage: Record<string, unknown>): 
     for (let index = iterations.length - 1; index >= 0; index -= 1) {
         const iteration = asRecord(iterations[index]);
         if (iteration?.type !== 'message') continue;
-        const input = asFiniteNonNegativeNumber(iteration.input_tokens);
-        const output = asFiniteNonNegativeNumber(iteration.output_tokens);
-        const cacheRead = asFiniteNonNegativeNumber(iteration.cache_read_input_tokens);
-        const cacheCreation = asFiniteNonNegativeNumber(iteration.cache_creation_input_tokens);
-        if (input == null && output == null && cacheRead == null && cacheCreation == null) return null;
-        return (input ?? 0) + (output ?? 0) + (cacheRead ?? 0) + (cacheCreation ?? 0);
+        return readClaudeContextTokens(iteration);
     }
     return null;
+}
+
+export function buildClaudeTurnContextSnapshot(params: Readonly<{
+    modelId: string | null;
+    usedTokens: number;
+    windowTokens: number | null;
+    observedAtMs: number;
+    totalProcessedTokens?: number;
+}>): SessionContextUsageSnapshotV1 {
+    return {
+        v: 1,
+        modelId: params.modelId,
+        usedTokens: params.usedTokens,
+        windowTokens: params.windowTokens,
+        totalProcessedTokens: params.totalProcessedTokens ?? null,
+        baselineTokens: null,
+        isAutoCompactEnabled: null,
+        categories: null,
+        observedAtMs: params.observedAtMs,
+        source: 'provider_turn',
+    };
+}
+
+export function buildClaudeSdkResultContextSnapshot(params: Readonly<{
+    modelId: string | null;
+    result: unknown;
+    observedAtMs?: number;
+    totalProcessedTokens?: number;
+    contextEvidence?: ClaudeResultContextEvidence | null;
+}>): SessionContextUsageSnapshotV1 | null {
+    const result = asRecord(params.result);
+    if (!result || !isClaudeSdkUsageResult(result) || params.contextEvidence === null) return null;
+
+    const stream = params.contextEvidence?.stream;
+    const usage = asRecord(result.usage);
+    const iterations = !stream && !params.contextEvidence?.compacted && usage
+        ? readLastMessageIterationContextTokens(usage)
+        : null;
+    const reading = stream ?? (iterations !== null
+        ? { usedTokens: iterations, modelId: params.modelId }
+        : params.contextEvidence?.assistant);
+    if (!reading) return null;
+
+    const modelId = reading.modelId ?? params.modelId;
+    return buildClaudeTurnContextSnapshot({
+        modelId,
+        usedTokens: reading.usedTokens,
+        windowTokens: readContextWindowTokensFromModelUsage({ modelUsage: result.modelUsage, modelId }),
+        observedAtMs: params.observedAtMs ?? Date.now(),
+        ...(params.totalProcessedTokens === undefined ? {} : { totalProcessedTokens: params.totalProcessedTokens }),
+    });
 }
 
 export function buildClaudeSdkResultUsageObservation(params: Readonly<{
@@ -67,6 +115,7 @@ export function buildClaudeSdkResultUsageObservation(params: Readonly<{
     modelSource?: ClaudeUsageModelSource;
     result: unknown;
     observedAtMs?: number;
+    contextEvidence?: ClaudeResultContextEvidence | null;
 }>): ClaudeUsageObservation | null {
     const result = asRecord(params.result);
     if (!result || !isClaudeSdkUsageResult(result)) return null;
@@ -95,17 +144,16 @@ export function buildClaudeSdkResultUsageObservation(params: Readonly<{
     if (!Object.values(tokens).every(value => value === null || Number.isFinite(value))) return null;
     const modelId = modelIds.length === 1 ? modelIds[0]! : null;
     const total = tokens.total;
-    const usage = asRecord(result.usage);
     // The Claude SDK result does not establish what a provider-bound gateway charged.
     // Do not project its cost field as the selected Provider's reported billing amount.
     const reportedCost = params.modelSource === 'provider'
         ? null
         : asFiniteNonNegativeNumber(result.total_cost_usd);
-    const contextWindowTokens = readContextWindowTokensFromModelUsage({
+    const contextSnapshot = buildClaudeSdkResultContextSnapshot({ ...params, totalProcessedTokens: total });
+    const contextWindowTokens = contextSnapshot?.windowTokens ?? readContextWindowTokensFromModelUsage({
         modelUsage: result.modelUsage,
         modelId: params.modelId,
     });
-    const contextUsedTokens = usage ? readLastMessageIterationContextTokens(usage) : null;
     const cost = reportedCost != null
         ? {
             reportedUsd: reportedCost,
@@ -128,21 +176,8 @@ export function buildClaudeSdkResultUsageObservation(params: Readonly<{
         modelId,
         tokens,
         cost,
-        contextUsedTokens,
+        contextUsedTokens: contextSnapshot?.usedTokens ?? null,
         contextWindowTokens,
-        ...(contextUsedTokens != null ? {
-            contextSnapshot: {
-                v: 1,
-                modelId: params.modelId,
-                usedTokens: contextUsedTokens,
-                windowTokens: contextWindowTokens,
-                totalProcessedTokens: total,
-                baselineTokens: null,
-                isAutoCompactEnabled: null,
-                categories: null,
-                observedAtMs: params.observedAtMs ?? Date.now(),
-                source: 'provider_turn',
-            },
-        } : {}),
+        ...(contextSnapshot ? { contextSnapshot } : {}),
     };
 }

@@ -362,6 +362,73 @@ describe('Local History native keep', () => {
         }
     });
 
+    it.each(['retention', 'description'] as const)('returns healthy due rows and preserves refused reminders when %s is unavailable', async refusal => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-local-history-'));
+        const keptSessionsFile = join(directory, 'kept.json');
+        const nativeDir = join(directory, 'native');
+        const config = join(nativeDir, 'retention');
+        await mkdir(nativeDir);
+        await writeFile(config, '30');
+        const now = 100 * dayMs;
+        const unavailable = new ExternalSessionProviderFailureError({
+            code: 'agent_unavailable', operation: refusal, message: 'Provider is offline', retryable: true,
+        });
+        let online = true;
+        const publish = vi.fn<(notice: number | null) => void>();
+        const sources: LocalHistorySource[] = ['healthy', 'offline'].map(sourceKey => ({
+            key: { agentId: 'fixture', sourceKey }, label: sourceKey, storage: 'files',
+            async listMetadata() { throw new Error('Due must read kept locators only'); },
+            async describe(candidates) {
+                if (!online && sourceKey === 'offline' && refusal === 'description') throw unavailable;
+                return candidates.map(({ remoteSessionId }) => ({
+                    remoteSessionId, exists: true, paths: [],
+                    mtimeMs: now - (remoteSessionId.endsWith('expired') ? 31 : 27) * dayMs,
+                    sizeBytes: 10, subagentTranscripts: null,
+                }));
+            },
+            retention: {
+                async read() {
+                    if (!online && sourceKey === 'offline' && refusal === 'retention') throw unavailable;
+                    return { currentDays: sourceKey === 'offline' ? Number(await readFile(config, 'utf8')) : 30,
+                        never: false, defaultDays: 30, minDays: 1, neverDays: 36500, presets: [30], writable: true,
+                        ...(sourceKey === 'offline' ? { watchPaths: [config] } : {}) };
+                },
+            },
+        }));
+        const records = sources.flatMap(({ key }) => [27, 31].map(days => ({
+            ...key, remoteSessionId: key.sourceKey + (days === 31 ? '-expired' : ''),
+            activityMs: now - days * dayMs, touchedMtimeMs: now - days * dayMs,
+            keptMs: now - days * dayMs, noticeAtMs: now - (days - 23) * dayMs,
+        })));
+        await writeFile(keptSessionsFile, JSON.stringify({ v: 1, records }), { mode: 0o600 });
+        const service = createLocalHistoryService({
+            machineId: 'machine', activeServerDir: directory, keptSessionsFile,
+            discover: async () => sources, now: () => now, publishKeptDueAtMs: publish,
+        });
+        try {
+            await service.refreshKeptNotices();
+            await vi.waitFor(() => expect(vi.mocked(watch).mock.calls.some(([path]) => path === nativeDir)).toBe(true));
+            online = false;
+            await expect(service.due()).resolves.toMatchObject({
+                rows: [{ remoteSessionId: 'healthy' }], incomplete: true,
+            });
+            expect(JSON.parse(await readFile(keptSessionsFile, 'utf8')).records).toEqual([
+                expect.objectContaining({ remoteSessionId: 'healthy' }), ...records.filter(record => record.sourceKey === 'offline'),
+            ]);
+            online = true;
+            await writeFile(config, '20');
+            await vi.waitFor(() => expect(publish).toHaveBeenLastCalledWith(now - 18 * dayMs));
+            await writeFile(config, '30');
+            await vi.waitFor(() => expect(publish).toHaveBeenLastCalledWith(now - 8 * dayMs));
+            const recovered = await service.due();
+            expect(recovered.rows.map(row => row.remoteSessionId)).toEqual(['healthy', 'offline']);
+            expect(recovered).not.toHaveProperty('incomplete');
+        } finally {
+            service.dispose();
+            await rm(directory, { force: true, recursive: true });
+        }
+    });
+
     it('checks only due locators after restart and drops a keep after native activity', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-local-history-'));
         const logPath = join(directory, 'session.jsonl');

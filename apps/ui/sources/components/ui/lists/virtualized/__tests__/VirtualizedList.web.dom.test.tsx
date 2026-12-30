@@ -604,6 +604,20 @@ describe('VirtualizedList web DOM integration', () => {
         expect(document.activeElement).toBe(at(focusLeftOn === 'another control' ? 'elsewhere' : 'search:toggle'));
     });
 
+    it.each([
+        ['a sideways list', { horizontal: true, showsHorizontalScrollIndicator: false }, 'none'],
+        ['a list', { showsVerticalScrollIndicator: false }, 'none'],
+        ['a list that shows its scrollbar', {}, undefined],
+    ] as const)('hides the scrollbar of %s where the page styles scrollbars itself', async (_name, props, expected) => {
+        await act(async () => {
+            root.render(<VirtualizedList<Row> {...props} testID="bare-list" data={[{ id: 'a' }]} keyExtractor={(row) => row.id}
+                estimatedItemSize={56} renderItem={({ item }) => <div data-row-height="56">{item.id}</div>} />);
+        });
+        const scroller = container.querySelector<HTMLElement>('[data-testid="bare-list"]');
+        expect(scroller).not.toBeNull();
+        expect(scroller!.style.scrollbarWidth || undefined).toBe(expected);
+    });
+
     it('applies content padding with React Native array order and explicit-side precedence', async () => {
         const listRef = React.createRef<import('../virtualizedListTypes').VirtualizedListRef>();
         const styles = StyleSheet.create({

@@ -200,7 +200,7 @@ describe('Action before checks on the approval card', () => {
         results: [{ ...ref, runId, outcome: 'failed', reason: 'content_unavailable' }] })}
       actionTitle="Deploy" serverId={null} accountLifetime={null}
       onOpenRoute={() => undefined} testID="private-check" />);
-    expect(screen.findByTestId('private-check:reason').props.children).toBe('workflows.contentUnavailable');
+    expect(screen.findByTestId('private-check:reason')?.props.children).toBe('workflows.contentUnavailable');
     expect(screen.getTextContent()).not.toContain('workflows.triggers.checks.aCheckLead');
     expect(screen.getTextContent()).toContain('workflows.triggers.checks.openRun');
   });
@@ -270,7 +270,7 @@ describe('Action before checks on the approval card', () => {
     if (!changedBlockId) throw new Error('Expected the built-in check to have a reviewable step');
     const next = { ...selected, automationId: 'automation-next', triggerId: AutomationTriggerIdSchema.parse('trigger-next'), workflowId };
     const nextRef = { automationId: next.automationId, triggerId: next.triggerId };
-    const review = { reason: 'steps' as const, changedSteps: [{ sourceKey: 'workflow', blockId: changedBlockId }] };
+    const review = { reason: 'steps' as const, changedSteps: [{ sourceKey: '$root', blockId: changedBlockId }] };
     const initial = checks({ selected: [{ ...selected, workflowId }, next],
       consents: [{ ...ref, decision: 'pending', review }, { ...nextRef, decision: 'pending', review }] });
     const view = (value: ApprovalAutomaticChecksV1) => <ApprovalAutomaticChecks checks={value}

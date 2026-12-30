@@ -7,15 +7,17 @@ import { pictureStore } from '../pictureStore.web';
 import { useBuiltinThumbnail, useStoredPicture, useUserPictures } from './usePictureBytes';
 import { ATMOSPHERE_PICTURES } from '@happier-dev/brand/atmosphere';
 
+const pictureAccountScope = { serverId: 'home-a', accountId: 'account-a' };
+
 // Exercise the real browser persistence adapter instead of Node's native platform default.
 vi.mock('../pictureStore', () => import('../pictureStore.web'));
 
 it('keeps user picture readers and the user library asleep during builtin thumbnail writes', async () => {
     const localId = 'picker-locality-user';
-    await pictureStore.put({ localId, kind: 'user', data: new Blob(['user pixels']) });
+    await pictureStore.put({ localId, kind: 'user', accountScope: pictureAccountScope, data: new Blob(['user pixels']) });
     let current: { stored: ReturnType<typeof useStoredPicture>; users: ReturnType<typeof useUserPictures> } | undefined;
     function Probe() {
-        current = { stored: useStoredPicture(localId), users: useUserPictures() };
+        current = { stored: useStoredPicture(localId), users: useUserPictures(pictureAccountScope) };
         return null;
     }
     const screen = await renderScreen(<Probe />);
@@ -31,17 +33,40 @@ it('keeps user picture readers and the user library asleep during builtin thumbn
         }
         expect(get.mock.calls.filter(([id]) => id === localId)).toHaveLength(0);
         expect(cursor).toHaveBeenCalledTimes(0);
-        await act(async () => { await pictureStore.remove(localId); });
+        await act(async () => { await pictureStore.remove(localId, pictureAccountScope); });
         await vi.waitFor(() => expect(current?.stored.status).toBe('missing'));
         await vi.waitFor(() => expect(current?.users.some(value => value.localId === localId)).toBe(false));
     } finally {
         get.mockRestore(); cursor.mockRestore();
         await screen.unmount();
-        await pictureStore.remove(localId);
+        await pictureStore.remove(localId, pictureAccountScope);
         for (let index = 0; index < 19; index++) await pictureStore.remove(`builtin-thumb:picker-locality-${index}`);
     }
 });
 
+
+it('hides the old Account library on scope change while an exact picture reference still resolves', async () => {
+    const localId = 'retained-background';
+    await pictureStore.put({ localId, kind: 'user', accountScope: pictureAccountScope, data: new Blob(['retained pixels']) });
+    let current: { stored: ReturnType<typeof useStoredPicture>; users: ReturnType<typeof useUserPictures> } | undefined;
+    function Probe({ scope }: { scope: typeof pictureAccountScope | null }) {
+        current = { stored: useStoredPicture(localId), users: useUserPictures(scope) };
+        return null;
+    }
+    const screen = await renderScreen(<Probe scope={pictureAccountScope} />);
+    try {
+        await vi.waitFor(() => expect(current?.users.map(value => value.localId)).toContain(localId));
+        await screen.update(<Probe scope={{ ...pictureAccountScope, accountId: 'account-b' }} />);
+        expect(current).toMatchObject({ users: [], stored: { status: 'present' } });
+        await screen.update(<Probe scope={null} />);
+        expect(current).toMatchObject({ users: [], stored: { status: 'present' } });
+        await screen.update(<Probe scope={pictureAccountScope} />);
+        await vi.waitFor(() => expect(current?.users.map(value => value.localId)).toContain(localId));
+    } finally {
+        await screen.unmount();
+        await pictureStore.remove(localId, pictureAccountScope);
+    }
+});
 
 it('settles failed gallery thumbnails independently, stays quiet, and retries on the next visit', async () => {
     // HTTP, image decoding and browser encoding are the boundaries; acquisition and persistence are real.

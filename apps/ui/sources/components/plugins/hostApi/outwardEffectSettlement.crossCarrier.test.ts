@@ -33,10 +33,13 @@ import { createPluginEntityDragDropBinding } from '../surfaces/entityDragDrop/pl
 import { createHostedEntityDragDropHandlers } from './hostedEntityDragDrop';
 import { createPluginSurfaceActionControls } from '../surfaces/pluginSurfaceActionControls';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { createPluginActionInvocation } from '@happier-dev/protocol/plugins/actions/invocation';
+import { createPluginSurfaceActionFailurePayload, projectClientActionInvocationFailure } from '../surfaces/actionFailure';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createPluginSurfaceResourceReadHandler } from '@/components/plugins/surfaces/pluginSurfaceResourceRead';
 import { createPluginSurfaceDestinationNavigationBinding } from '../surfaces/pluginSurfaceDestinationNavigation';
+import { createPluginSurfaceOpenableContentHandlers } from '../surfaces/pluginSurfaceOpenableContent';
 
 /**
  * One settlement rule, two physical carriers.
@@ -231,6 +234,38 @@ function hostedRequest(
 }
 
 describe('outward-effect settlement across the React Native and hosted-web carriers', () => {
+    it.each(['native', 'hosted'] as const)('observes mounted content invalidations through %s until the guest closes the watch', async kind => {
+        const ref = { kind: 'workspaceFile', handle: 'opened-workbook' } as const;
+        const source = new EventTarget();
+        const release = vi.fn();
+        const handlers = createPluginSurfaceOpenableContentHandlers({ binding: {
+            ref,
+            stat: async () => ({ status: 'unsupported' }),
+            read: async () => ({ status: 'unsupported' }),
+            // The file observation is the system boundary. The owner and both carriers are real.
+            watch: listener => {
+                source.addEventListener('change', listener);
+                return () => {
+                    source.removeEventListener('change', listener);
+                    release();
+                };
+            },
+        } });
+        const mount = createMount({ handlers });
+        const carrier = await createAuthorCarrier(mount, kind);
+        try {
+            const receive = vi.fn();
+            const subscription = await carrier.api.watchOpenableContent(ref, receive);
+            source.dispatchEvent(new Event('change'));
+            expect(receive).toHaveBeenCalledOnce();
+
+            subscription.dispose();
+            await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
+            source.dispatchEvent(new Event('change'));
+            expect(receive).toHaveBeenCalledOnce();
+        } finally { carrier.dispose(); mount.host.dispose?.(); }
+    });
+
     it.each(['native', 'hosted'] as const)('delivers current UI Action results over %s until the mount unsubscribes', async kind => {
         let publish: ((event: PluginUiCurrentUiActionResultV1) => void) | undefined;
         const mount = createMount({ handlers: { watchCurrentUiAction: (_request, options) => {
@@ -272,6 +307,37 @@ describe('outward-effect settlement across the React Native and hosted-web carri
                 diagnostics: [{ code: 'plugin_surface_action_projection_unavailable', severity: 'error' }] });
         } finally { carrier.dispose(); mount.host.dispose?.(); }
     });
+    it.each(['native', 'hosted'] as const)('tells the %s SDK when a retired Action never entered its handler', async kind => {
+        let current = false;
+        const invocation = createPluginActionInvocation({
+            pluginId: surface.pluginId, localId: 'run', declaration: {},
+            occurrenceSignal: new AbortController().signal, isCurrent: () => current,
+        });
+        const handler = vi.fn(() => { throw new Error('handler failure'); });
+        const mount = createMount({ handlers: { executeAction: async () => {
+            const result = await invocation.invoke(null, { handler });
+            if (result.status === 'executed') throw new Error('Expected an Action refusal');
+            return createPluginSurfaceActionFailurePayload(projectClientActionInvocationFailure(result, false, null));
+        } } });
+        const carrier = await createAuthorCarrier(mount, kind);
+        try {
+            const execute = () => carrier.api.executeAction({ pluginId: surface.pluginId, localId: 'run' }, null);
+            const before = await execute().catch(error => error);
+            expect(handler).not.toHaveBeenCalled();
+            expect(before).toMatchObject({
+                actionHandlerInvocation: 'notStarted',
+                data: { actionHandlerInvocation: 'notStarted' },
+            });
+
+            current = true;
+            const after = await execute().catch(error => error);
+            expect(handler).toHaveBeenCalledTimes(1);
+            expect(isPluginError(after)).toBe(true);
+            expect(after).not.toHaveProperty('actionHandlerInvocation');
+            expect(after).not.toHaveProperty('data.actionHandlerInvocation');
+        } finally { carrier.dispose(); mount.host.dispose?.(); }
+    });
+
     it.each(['native', 'hosted'] as const)('finishes an admitted Resource read through %s before refusing the next request', async kind => {
         let release!: () => void;
         let started = false;

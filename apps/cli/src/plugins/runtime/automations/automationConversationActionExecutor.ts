@@ -1,6 +1,10 @@
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 
 import axios from '@/api/client/credentialAxios';
+import { listAutomationDefinitionDetails } from '@/api/automations';
+import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { sameAvailableAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+import { materializeAutomationDefinitionDisplaysV1 } from '@happier-dev/protocol/automations/automationDefinitionDisplayReaderV1';
 
 import { AutomationConversationActionHttpPathsV1, AutomationConversationActionHttpRequestSchemasV1, AutomationConversationAdmitEncryptedHttpRequestV1Schema } from '@happier-dev/protocol/automations/event';
 import { AutomationConversationActionInputSchemasV1, AutomationConversationActionOutputSchemasV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
@@ -31,7 +35,7 @@ import {
 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import type { StoredCredentials } from '@/persistence';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
-import { createAutomationTriggerInstallationEvidenceWriter } from './automationTriggerInstallationEvidence';
+import { createAutomationTriggerInstallationEvidenceWriter, writeAutomationKeptConversationEvidence } from './automationTriggerInstallationEvidence';
 import {
   readCurrentPluginWebhookInvocationReferenceV1,
   readCurrentPluginWebhookInvocationSignalV1,
@@ -110,6 +114,7 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
   /** Rechecks the exact host-stamped admitted bytes; it never substitutes one. */
   revalidateCallerOccurrence?: RevalidatePluginActionCallerOccurrence;
   resolveAccountId?: (signal?: AbortSignal) => Promise<string>;
+  resolveHomeId?: () => Promise<string | null>;
   resolveAccountEncryptionCurrentness?: (
     signal?: AbortSignal,
   ) => Promise<AccountEncryptionCurrentnessResponse>;
@@ -230,11 +235,32 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
     if (args.actionId === 'automation.conversation.targets.list') {
       const staleCaller = await callerNoLongerCurrent();
       if (staleCaller) return staleCaller;
-      return await transport.execute(args.actionId, {
+      const result = await transport.execute(args.actionId, {
         v: 1,
         caller,
         input: AutomationConversationActionInputSchemasV1[args.actionId].parse(args.input),
       }, args.signal);
+      const page = AutomationConversationActionOutputSchemasV1[args.actionId].safeParse(result);
+      if (!page.success) return result;
+      const automationIds = page.data.items.filter(item => item.label === AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1)
+        .map(item => item.automationId);
+      if (automationIds.length === 0) return result;
+      const encryption = await resolveAccountEncryption(args.signal);
+      if (!encryption) return result;
+      const details = await listAutomationDefinitionDetails({
+        token: params.credentials.token, automationIds, limit: automationIds.length, signal: args.signal,
+      }).catch(() => {
+        args.signal?.throwIfAborted();
+        return undefined;
+      });
+      if (!details) return result;
+      const rows = await materializeAutomationDefinitionDisplaysV1(details.automations, encryption);
+      const current = await resolveAccountEncryption(args.signal);
+      if (!current || !sameAvailableAutomationAccountContentIdentityV1(encryption, current)) return result;
+      const labels = new Map(rows.filter(row => row.displayUnavailable === undefined).map(row => [row.id, row.name]));
+      return (await callerNoLongerCurrent()) ?? { ...page.data, items: page.data.items.map(item => ({
+        ...item, label: item.label === AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1 ? labels.get(item.automationId) ?? item.label : item.label,
+      })) };
     }
     if (args.actionId === 'automation.conversation.target.verify') {
       const input = AutomationConversationActionInputSchemasV1[args.actionId].parse(args.input);
@@ -344,6 +370,22 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
       hostEvidence: input.hostEvidence,
     });
     const occurrenceKey = deriveAutomationOccurrenceKeyV1(evidence);
+    const accountEnvelope = sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({ material, writePolicy, evidence, randomBytes });
+    const executionEvidence = { ...evidence, observationReceivedAt: Date.now() };
+    let kept: Awaited<ReturnType<typeof writeAutomationKeptConversationEvidence>> | undefined;
+    if (input.hostEvidence === undefined && params.resolveHomeId) {
+      try {
+        const homeId = await params.resolveHomeId();
+        if (homeId) kept = await writeAutomationKeptConversationEvidence(params.credentials, {
+          homeId, accountId, automationId: input.automationId, occurrenceKey, accountEnvelope, material, randomBytes,
+          evidence: executionEvidence, signal: args.signal,
+        });
+      } catch {
+        args.signal?.throwIfAborted();
+      }
+      if (kept?.kind === 'keys_unavailable') return failure('automation_conversation_account_encryption_unavailable');
+      if (kept?.kind === 'unavailable') return failure('automation_rearm_required');
+    }
     const replyHandoff = input.resultDelivery.kind === 'none'
       ? undefined
       : {
@@ -353,7 +395,8 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
           material,
           writePolicy,
           randomBytes,
-          correspondence: { automationId: input.automationId, occurrenceKey },
+          correspondence: { automationId: input.automationId, occurrenceKey,
+            ...(kept?.kind === 'available' ? { keptStartPlacement: kept.placement } : {}) },
           opaqueContext: input.resultDelivery.opaqueContext,
         }),
       };
@@ -361,8 +404,6 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
       const { pullRequest: _privateSelection, ...correspondence } = input.hostEvidence;
       return correspondence;
     })();
-    const accountEnvelope = sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({ material, writePolicy, evidence, randomBytes });
-    const executionEvidence = { ...evidence, observationReceivedAt: Date.now() };
     const installationEvidence = scopedTrigger && await writeInstallationEvidence?.({
       accountId, automationId: input.automationId, material, writePolicy, randomBytes, accountEnvelope,
       evidence: executionEvidence, signal: args.signal,
@@ -379,8 +420,8 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
         occurrenceKey,
         occurredAt: input.occurredAt,
         ...(scopedTrigger === undefined ? {} : { scopedTrigger }),
-        triggerEvidenceEnvelope: installationEvidence ?? accountEnvelope,
-        executionTriggerEvidenceEnvelope: sealAutomationRunTriggerEvidenceEnvelopeV1({
+        triggerEvidenceEnvelope: kept?.kind === 'available' ? kept.envelope : installationEvidence ?? accountEnvelope,
+        executionTriggerEvidenceEnvelope: kept?.kind === 'available' ? kept.envelope : sealAutomationRunTriggerEvidenceEnvelopeV1({
           material,
           writePolicy,
           randomBytes,

@@ -1,4 +1,3 @@
-import { scheduleTrackedSessionBadgeRefresh } from '@/app/activity/refreshAccountActivityBadgePushes';
 import {
     buildPendingChangedUpdate, buildSessionActivityEphemeral, buildUpdateSessionUpdate, eventRouter, type ClientConnection,
 } from '@/app/events/eventRouter';
@@ -7,6 +6,7 @@ import {
     projectSessionTranscriptPublicationPendingProjection,
     projectSessionTranscriptPublicationRealtimeProjection,
 } from '@/app/session/sessionTranscriptPublicationPolicy';
+import { publishReplyRecoveryForReopenedPlainSession } from '@/app/session/messages/sessionMessageReply';
 import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
 
 import type { RegisterSessionPublisherResult, TouchSessionPublisherResult } from './sessionPublisherPresence';
@@ -73,21 +73,16 @@ export async function publishSessionPublisherReachability(params: Readonly<{
             }
         }),
     );
-    if (result.badgeAttentionChanged) {
-        scheduleTrackedSessionBadgeRefresh({
-            badgeAttentionChanged: true,
-            sessionId,
-        });
-    }
     // As at the close: on another person's Machine the publisher is that Machine's Account.
-    publishSessionOnline({ sessionId, accountId: session?.accountId ?? publisherAccountId, activeAt: result.activeAt.getTime() });
+    await publishSessionOnline({ sessionId, accountId: session?.accountId ?? publisherAccountId, activeAt: result.activeAt.getTime() });
 }
 
 /** Tell the Session's person that its runtime is there. */
-export function publishSessionOnline({ sessionId, accountId, activeAt }: Readonly<{ sessionId: string; accountId: string; activeAt: number }>): void {
+export async function publishSessionOnline({ sessionId, accountId, activeAt }: Readonly<{ sessionId: string; accountId: string; activeAt: number }>): Promise<void> {
     eventRouter.emitEphemeral({
         userId: accountId,
         payload: buildSessionActivityEphemeral(sessionId, true, activeAt, false),
         recipientFilter: { type: 'user-scoped-only' },
     });
+    await publishReplyRecoveryForReopenedPlainSession(sessionId, accountId);
 }

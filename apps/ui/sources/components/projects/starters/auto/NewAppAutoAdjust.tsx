@@ -56,15 +56,18 @@ export function NewAppAutoAdjust(
       catalog.targets.map((target) => ({ id: target.id, title: target.title })),
     [catalog.targets],
   );
+  const data = recommendation.data;
+  const dataApp = data.kind === 'catalogApp' ? catalog.apps.find(app => app.id === data.appId) : undefined;
   const dataItems = React.useMemo(
     (): ValueFieldSelectItem[] => [
       { id: 'none', title: t('newApp.auto.dataNone') },
+      ...(dataApp ? [{ id: `app:${dataApp.id}`, title: dataApp.title }] : []),
       ...catalog.stores.map((store) => ({
         id: `store:${store.id}`,
         title: [store.title, store.engine].filter(Boolean).join(' · '),
       })),
     ],
-    [catalog.stores],
+    [catalog.stores, dataApp],
   );
 
   const source = recommendation.source;
@@ -74,13 +77,8 @@ export function NewAppAutoAdjust(
       : source.kind === 'catalogApp'
         ? `app:${source.appId}`
         : 'scratch';
-  const data = recommendation.data;
-  const dataId =
-    data.kind === 'store'
-      ? `store:${data.storeId}`
-      : data.kind === 'none'
-        ? 'none'
-        : null;
+  const dataId = data.kind === 'store' ? `store:${data.storeId}`
+    : dataApp ? `app:${dataApp.id}` : 'none';
 
   const apply = (fact: Fact, change: Change) =>
     setRefused(props.adjust(change) ? null : fact);
@@ -98,9 +96,8 @@ export function NewAppAutoAdjust(
       (candidate) => `store:${candidate.id}` === id,
     );
     apply('data', {
-      data: store
-        ? { kind: 'store', storeId: store.id, engine: store.engine }
-        : { kind: 'none' },
+      data: store ? { kind: 'store', storeId: store.id, engine: store.engine }
+        : dataApp && id === `app:${dataApp.id}` ? { kind: 'catalogApp', appId: dataApp.id } : { kind: 'none' },
     });
   };
 

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { act, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRenderCommitCounter, useRenderCommitCounter } from '@/dev/testkit/performance/counts';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -9,6 +9,8 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
 const { environmentAfterDelete, useDeploymentEnvironmentRowParts } = await import('./DeploymentEnvironmentCollection');
+const { deploymentEnvironmentListFilterFacts } = await import('./useServicesListView');
+const { t } = await import('@/text');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
 const { storage } = await import('@/sync/domains/state/storageStore');
@@ -62,6 +64,43 @@ it('keeps every row model stable across a minute rollover and unrelated parent r
     await screen.unmount();
     vi.useRealTimers();
   }
+});
+
+it('says Deployed only while a version runs on the present link, as the Environment page does', async () => {
+  const item = (
+    id: string,
+    operation: 'deploy' | 'teardown',
+    runtimeTargetLink: { id: string; activeDeploymentId?: string } | null,
+    retainedLinkId?: string,
+  ) => ({
+    environment: createDeploymentEnvironmentHeaderV1({ id, runtimeTargetLinkId: runtimeTargetLink?.id ?? retainedLinkId }),
+    title: id,
+    runtimeTargetLink: runtimeTargetLink && { v: 1, revision: 1, environmentId: id, targetKind: 'ownServer', source: { kind: 'native' },
+      members: [{ machineId: 'machine-a', installationId: 'installation-a', role: 'runtime' }], ...runtimeTargetLink },
+    currentDeployment: createDeploymentReceiptHeaderV1({ id: `${id}-receipt`, state: 'succeeded', operation }),
+  }) as never;
+  const items = [
+    item('serving', 'deploy', { id: 'link', activeDeploymentId: 'serving-receipt' }),
+    // Stopped and removed, then linked again: the removal is the latest receipt and nothing runs on the new link.
+    item('linked-again', 'teardown', { id: 'link-new' }),
+    item('unlinked', 'teardown', null),
+    item('withdrawn', 'deploy', null, 'withdrawn-link'),
+    // An old link's removal can settle after the new link's deploy.
+    item('moved', 'teardown', { id: 'link-new', activeDeploymentId: 'moved-deploy' }),
+  ];
+  let parts: ReturnType<typeof useDeploymentEnvironmentRowParts> = [];
+  function Capture() {
+    parts = useDeploymentEnvironmentRowParts(items, 'environment');
+    return null;
+  }
+  const screen = await renderScreen(<Capture />);
+  const deployed = t('projects.deployments.stateSucceeded');
+  const none = t('projects.deployments.services.filterNotDeployed');
+  expect(parts.map(part => part.stateWord?.text)).toEqual([deployed, none, none, none, deployed]);
+  expect(parts.map(part => part.unlinked)).toEqual([false, false, true, true, false]);
+  expect(items.map(row => deploymentEnvironmentListFilterFacts(row).state))
+    .toEqual(['deployed', 'notDeployed', 'notDeployed', 'notDeployed', 'deployed']);
+  await screen.unmount();
 });
 
 it('keeps a Deployment row on the admitted Home when the same Machine id is published by the active Home', async () => {

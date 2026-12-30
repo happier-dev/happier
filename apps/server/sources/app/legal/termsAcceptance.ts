@@ -42,6 +42,7 @@ export async function acceptHostedTermsOptInInTx(tx: Tx, input: Readonly<{
     additionalContexts?: readonly HostedTermsOptInContext[];
     acceptance?: HostedTermsAcceptance;
     env: NodeJS.ProcessEnv;
+    validateOnly?: true;
 }>): Promise<void> {
     if (!requiresHappierCloudTerms(input.env)) return;
     const recorded = await tx.accountLegalAcceptance.findFirst({
@@ -52,6 +53,7 @@ export async function acceptHostedTermsOptInInTx(tx: Tx, input: Readonly<{
     if (input.acceptance?.version !== HAPPIER_CLOUD_TERMS_VERSION) {
         throw new HostedTermsOptInRequiredError([input.context, ...input.additionalContexts ?? []]);
     }
+    if (input.validateOnly) return;
     await recordTermsAcceptanceInTx(tx, {
         accountId: input.accountId,
         version: HAPPIER_CLOUD_TERMS_VERSION,

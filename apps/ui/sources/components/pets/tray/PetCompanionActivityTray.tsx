@@ -1,8 +1,14 @@
 import * as React from 'react';
 import {
-    I18nManager, Pressable, ScrollView, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+    I18nManager, Platform, Pressable, ScrollView, View, type StyleProp, type TextStyle, type ViewStyle,
+    type LayoutChangeEvent, type TextInput as NativeTextInput, type TextInputContentSizeChangeEvent, } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
+import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+
+import { alertComposerActionResultFailure } from '@/components/sessions/composer/alertComposerFailure';
+import { readSessionComposerMessageAdmission } from '@/components/sessions/composer/readSessionComposerMessageAdmission';
 import type { PetCompanionTrayItem } from '@/components/pets/activity';
 import { resolveVerticalScrollEdgeMaskStyle } from '@/components/ui/scroll/resolveScrollEdgeMaskStyle';
 import { SurfaceRim } from '@/components/ui/surfaces/SurfaceRim';
@@ -51,23 +57,15 @@ const webReplyInputControlStyle = {
     resize: 'none',
 } as unknown as TextStyle;
 
-function resolveReplyInputLineCount(draft: string): number {
-    const lineCount = Math.min(REPLY_INPUT_MAX_LINES, draft.split(/\r\n|\r|\n/).length);
-    return lineCount;
-}
-
-function resolveReplyInputHeight(draft: string): number {
-    const lineCount = resolveReplyInputLineCount(draft);
-    if (lineCount === 1) return REPLY_INPUT_MIN_VISUAL_HEIGHT_PX;
-    return REPLY_INPUT_VERTICAL_CHROME_PX + (lineCount * REPLY_INPUT_LINE_HEIGHT_PX);
-}
+const REPLY_INPUT_MAX_VISUAL_HEIGHT_PX = REPLY_INPUT_VERTICAL_CHROME_PX + REPLY_INPUT_MAX_LINES * REPLY_INPUT_LINE_HEIGHT_PX;
+const emptyReply = { text: '', measuredHeight: REPLY_INPUT_MIN_VISUAL_HEIGHT_PX };
 
 export type PetCompanionActivityTrayProps = Readonly<{
     items: readonly PetCompanionTrayItem[];
     open: boolean;
     onOpenItem: (item: PetCompanionTrayItem) => void | Promise<void>;
     onDismissItem: (item: PetCompanionTrayItem) => void;
-    onQuickReply: (item: PetCompanionTrayItem, message: string) => void | Promise<void>;
+    onQuickReply: (item: PetCompanionTrayItem, message: string) => Promise<ActionExecuteResult | null>;
     onInteractionLayoutChange?: () => void;
     externalActiveItemId?: string | null;
     /** The tray floats over an app page (not in the desktop overlay's own window), so its bubbles take the floating surface. */
@@ -97,10 +95,12 @@ function PetCompanionActivityTrayItemCard(props: Readonly<{
     onReplyOpenChange: (item: PetCompanionTrayItem, open: boolean) => void;
     onOpen: (item: PetCompanionTrayItem) => void | Promise<void>;
     onDismiss: (item: PetCompanionTrayItem) => void;
-    onQuickReply: (item: PetCompanionTrayItem, message: string) => void | Promise<void>;
+    onQuickReply: (item: PetCompanionTrayItem, message: string) => Promise<ActionExecuteResult | null>;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
-    const [draft, setDraft] = React.useState('');
+    const [{ text: draft, measuredHeight }, setDraft] = React.useState(emptyReply);
+    const inputRef = React.useRef<NativeTextInput>(null);
+    const measuredWidthRef = React.useRef<number | null>(null);
     const safeSessionId = toTestIdSafeValue(props.item.sessionId);
     const statusLabel = resolveStatusLabel(props.item.activity);
     const statusColor = resolveStatusColor(props.item.activity, theme);
@@ -119,9 +119,39 @@ function PetCompanionActivityTrayItemCard(props: Readonly<{
     const writingDirection = I18nManager.isRTL ? 'rtl' : 'ltr';
     const replyOpen = props.replyOpen;
     const active = props.active || replyOpen;
-    const replyInputHeight = resolveReplyInputHeight(draft);
-    const replyInputNumberOfLines = resolveReplyInputLineCount(draft);
-    const replyInputOverflowY = replyInputNumberOfLines >= REPLY_INPUT_MAX_LINES ? 'auto' : 'hidden';
+    const web = Platform.OS === 'web';
+    const replyInputHeight = Math.min(REPLY_INPUT_MAX_VISUAL_HEIGHT_PX, measuredHeight);
+    const replyScrollable = measuredHeight > REPLY_INPUT_MAX_VISUAL_HEIGHT_PX;
+    const updateReplyHeight = React.useCallback((height: number) => {
+        if (!Number.isFinite(height) || height <= 0) return;
+        const measuredHeight = Math.max(REPLY_INPUT_MIN_VISUAL_HEIGHT_PX, Math.ceil(height));
+        setDraft(current => current.measuredHeight === measuredHeight ? current : { ...current, measuredHeight });
+    }, []);
+    const measureWebReply = React.useCallback(() => {
+        const input = inputRef.current as unknown as HTMLTextAreaElement | null;
+        if (!input?.style || !Number.isFinite(input.offsetHeight)) return;
+        const borderHeight = input.offsetHeight - input.clientHeight;
+        const { height, minHeight } = input.style;
+        // The fixed minimum would otherwise make scrollHeight report the old size after deletion.
+        input.style.minHeight = '0px';
+        input.style.height = 'auto';
+        const contentHeight = input.scrollHeight;
+        input.style.height = height;
+        input.style.minHeight = minHeight;
+        updateReplyHeight(contentHeight + borderHeight);
+    }, [updateReplyHeight]);
+    React.useLayoutEffect(() => {
+        if (web && replyOpen && draft) measureWebReply();
+    }, [draft, measureWebReply, replyOpen, web]);
+    const handleReplyLayout = React.useCallback((event: LayoutChangeEvent) => {
+        const width = event.nativeEvent.layout.width;
+        if (width <= 0 || measuredWidthRef.current === width) return;
+        measuredWidthRef.current = width;
+        measureWebReply();
+    }, [measureWebReply]);
+    const handleReplyContentSizeChange = React.useCallback((event: TextInputContentSizeChangeEvent) => {
+        updateReplyHeight(event.nativeEvent.contentSize.height);
+    }, [updateReplyHeight]);
     const trayItemDragProps = React.useMemo(() => ({
         'data-pet-tray-session-id': props.item.sessionId,
         'data-pet-tray-server-id': props.item.address.serverId,
@@ -138,8 +168,18 @@ function PetCompanionActivityTrayItemCard(props: Readonly<{
     const handleSend = React.useCallback(async () => {
         const message = draft.trim();
         if (!message) return;
-        await props.onQuickReply(props.item, message);
-        setDraft('');
+        const result = await props.onQuickReply(props.item, message);
+        if (!result) return;
+        if (!result.ok) {
+            alertComposerActionResultFailure(result);
+            return;
+        }
+        const admission = readSessionComposerMessageAdmission(result.result);
+        if (admission.kind === 'unaccepted') {
+            alertComposerActionResultFailure({ ...admission.receipt, type: 'rejected', code: admission.code });
+            return;
+        }
+        setDraft(current => current.text === draft ? emptyReply : current);
     }, [draft, props]);
     const stopEventPropagation = React.useCallback((event?: StopPropagationEvent) => {
         event?.stopPropagation?.();
@@ -240,7 +280,7 @@ function PetCompanionActivityTrayItemCard(props: Readonly<{
                 onPress={(event) => {
                     event?.stopPropagation?.();
                     if (replyOpen) {
-                        setDraft('');
+                        setDraft(emptyReply);
                         props.onReplyOpenChange(props.item, false);
                         return;
                     }
@@ -317,14 +357,18 @@ function PetCompanionActivityTrayItemCard(props: Readonly<{
                         <TextInput
                             {...noDragProps}
                             {...webStopPropagationProps}
+                            ref={inputRef}
                             testID={`desktop-pet-overlay-tray-reply-input-${safeSessionId}`}
                             accessibilityLabel={t('settingsPets.overlayQuickReplyPlaceholder')}
                             placeholder={t('settingsPets.overlayQuickReplyPlaceholder')}
                             multiline={true}
-                            numberOfLines={replyInputNumberOfLines}
+                            numberOfLines={1}
+                            scrollEnabled={replyScrollable}
                             blurOnSubmit={false}
                             value={draft}
-                            onChangeText={setDraft}
+                            onChangeText={(text) => setDraft(current => text ? { ...current, text } : emptyReply)}
+                            onLayout={web ? handleReplyLayout : undefined}
+                            onContentSizeChange={web ? undefined : handleReplyContentSizeChange}
                             onKeyPress={handleReplyKeyPress}
                             onPress={stopEventPropagation}
                             onPressIn={stopEventPropagation}
@@ -344,7 +388,7 @@ function PetCompanionActivityTrayItemCard(props: Readonly<{
                                     height: replyInputHeight,
                                     minHeight: replyInputHeight,
                                     maxHeight: replyInputHeight,
-                                    overflowY: replyInputOverflowY,
+                                    overflowY: replyScrollable ? 'auto' : 'hidden',
                                     writingDirection,
                                 } as unknown as TextStyle,
                             ]}
@@ -389,6 +433,7 @@ function PetCompanionActivityTrayItemCard(props: Readonly<{
 }
 
 export function PetCompanionActivityTray(props: PetCompanionActivityTrayProps): React.ReactElement | null {
+    const touchPrimaryPointer = useHappierTouchPrimaryPointer(Platform.OS);
     const [activeItemId, setActiveItemId] = React.useState<string | null>(null);
     const [replyItemId, setReplyItemId] = React.useState<string | null>(null);
     const deactivateTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -464,7 +509,7 @@ export function PetCompanionActivityTray(props: PetCompanionActivityTrayProps): 
                     <PetCompanionActivityTrayItemCard
                         key={item.id}
                         item={item}
-                        active={activeItemId === item.id || props.externalActiveItemId === item.id}
+                        active={touchPrimaryPointer || activeItemId === item.id || props.externalActiveItemId === item.id}
                         insideApp={props.insideApp === true}
                         replyOpen={replyItemId === item.id}
                         onActiveChange={handleActiveChange}

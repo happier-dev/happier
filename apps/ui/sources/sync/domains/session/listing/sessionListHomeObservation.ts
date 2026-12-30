@@ -55,6 +55,13 @@ export function resolveOrdinarySessionListCoverage(input: Readonly<{
         : 'incomplete';
 }
 
+export function isExactSessionListQueryApplied(
+    state: Pick<SessionListQueryHomeState, 'appliedSourceKind' | 'appliedQueryKey'> | null | undefined,
+    queryKey: string,
+): boolean {
+    return state?.appliedSourceKind === 'query' && state.appliedQueryKey === queryKey;
+}
+
 export type SessionListObservationCacheByServerId = Readonly<Record<string, Readonly<{
     listObservation?: SessionListHomeObservation | null;
 }> | null | undefined>>;
@@ -66,6 +73,8 @@ export function isSessionListQueryHomeCoverageComplete(input: Readonly<{
     query?: SessionListQueryV1;
     /** Passive surfaces may read an exhausted, previously applied query during refresh or offline. */
     acceptRetained?: boolean;
+    /** The page an attention query answers first already carries what waits; its cursors only lead to the rest. */
+    acceptFirstPage?: boolean;
     bot?: SessionBotFilterV1;
     rowsBySessionId?: Readonly<Record<string, Readonly<{ metadata?: unknown }> | undefined>>;
 }>): boolean {
@@ -74,8 +83,7 @@ export function isSessionListQueryHomeCoverageComplete(input: Readonly<{
         state
         && state.appliedQueryKey === input.requestedQueryKey
         && (state.phase === 'ready' || input.acceptRetained === true)
-        && !state.hasNext
-        && !state.attentionHasNext
+        && (input.acceptFirstPage === true || (!state.hasNext && !state.attentionHasNext))
         && (state.metadataUpgradeRequiredCount ?? 0) === 0
         && state.membershipUnavailableReason === undefined
         && !state.selectionUnavailable

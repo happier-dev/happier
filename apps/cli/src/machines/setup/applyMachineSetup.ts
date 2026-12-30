@@ -8,7 +8,7 @@ import { createMachineSetupEffectPlan, createMachineSetupNativeBackend, applyMac
   runMachineSetupNativeCommand, buildUserManagerGroupRefreshStep,
   type MachineSetupApplyResultV1 } from '@happier-dev/cli-common/machineSetup';
 import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
-import { mergeMachineSetupsV1, isMachineSetupRecipeItemV1, type MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
+import { hasUnsupportedMachineSetupScriptCheckV1, mergeMachineSetupsV1, isMachineSetupRecipeItemV1, type MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import type { MachineSetupPlanResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { MachineSetupEffectPlanV1, MachineSetupBoundTargetBasisV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { selectMachineSetupRecipeItemsV1,
@@ -107,6 +107,7 @@ export type ApplyMachineSetupInput = Readonly<{
   /** Native first-presence belongs to the executor that observed it before mutation. */
   onSetupApplied?: (plans: readonly MachineSetupEffectPlanV1[], result: MachineSetupApplyResultV1) => void;
   /** Receiving metadata publication retains these confirmed completions if a later script fails. */
+  onScriptExecuted?: (index: number) => void;
   onScriptCompleted?: (index: number) => void;
   isCurrent(): Promise<boolean>;
 }>;
@@ -161,11 +162,11 @@ export function prepareMachineSetupStages(sources: readonly MachineSetupV1[], re
       return !entry || entry.sourceIndex !== item.sourceIndex || entry.itemIndex !== item.itemIndex;
     })) return { ok: false, errorCode: 'plan_changed', error: 'plan_changed' };
   }
-  if (execution.sources.some(setup => setup.scripts?.some(script => script.body && script.check?.requiredFacts?.length))) return {
+  if (hasUnsupportedMachineSetupScriptCheckV1(execution.sources)) return {
     ok: false, errorCode: 'machine_setup_script_check_unsupported', error: 'machine_setup_script_check_unsupported',
   };
   const selectedKeys = new Set(recipeItems.map(entry => machineSetupItemKeyV1(entry.item)));
-  const retainedToolchain = sourceChange?.candidateSourceIndex !== undefined && !execution.setup.toolchain
+  const retainedToolchain = !execution.setup.toolchain
     && execution.setup.scripts?.some(script => script.body) ? merged.setup.toolchain : undefined;
   return { ok: true, setup: execution.setup.items === undefined ? execution.setup : { ...execution.setup,
     items: execution.setup.items.filter(item => !isMachineSetupRecipeItemV1(item) || selectedKeys.has(machineSetupItemKeyV1(item))),
@@ -341,12 +342,13 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
   let refreshDaemonGroups: Parameters<NonNullable<ProjectSetupOperationContext['restartUserServices']>>[0] | undefined;
   if (input.plans.length) {
     const plans = input.plans.map(plan => ({ plan }));
+    const applied: { entries: typeof plans; result: MachineSetupApplyResultV1 }[] = [];
     let daemonRestartRequired = false;
     const requiresAdministrator = machineSetupPlansRequireAdministratorV1(input.plans);
-    const daemonUpdates = requiresAdministrator && input.plans.every(plan => plan.basis.kind === 'updates')
+    const daemonArchivePlans = requiresAdministrator && !input.boundTarget
       ? plans.filter(({ plan }) => plan.steps.every(isDaemonManagedArchive))
       : [];
-    const elevatedPlans = plans.filter(entry => !daemonUpdates.includes(entry));
+    const elevatedPlans = plans.filter(entry => !daemonArchivePlans.includes(entry));
     if ((requiresAdministrator || input.boundTarget)
       && elevatedPlans.some(({ plan }) => plan.steps.some(isDaemonManagedArchive))) {
       return fail('cloudflared_daemon_setup_required');
@@ -356,10 +358,12 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
       if (!input.elevation) return fail('admin_access_unavailable');
       const { elevation, readDaemonProof } = input;
       const refusedAdministrator = (reason: string, failure?: MachineElevationFailureV1): ActionExecuteFailure => {
-        const code = reason === 'plan_stale' ? 'plan_changed' : reason;
+        const code = reason === 'plan_stale' ? 'plan_changed'
+          : reason === 'required_fact_unavailable' && failure ? failure.kind : reason;
         return { ok: false, errorCode: code,
           error: code === 'mode_none'
-            ? 'Machine administrator access is disabled. Configure administrator access on this Machine, then review and retry.' : code,
+            ? 'Machine administrator access is disabled. Configure administrator access on this Machine, then review and retry.'
+            : failure?.remedy ?? code,
           ...(failure ? { details: { kind: 'machineSetup', failure } } : {}) };
       };
       const firewallPlans = elevatedPlans.filter(({ plan }) => changesFirewall(plan));
@@ -373,25 +377,24 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
         return given;
       });
       // Both parts report their steps at the place the reviewed list gives them.
-      const elevationFor = (part: typeof elevatedPlans): typeof elevation => part.length === elevatedPlans.length ? elevation : { ...elevation,
-        prompt: part === firewallPlans ? promptAgain : prompt,
+      const elevationFor = (part: typeof elevatedPlans): typeof elevation => part.length === plans.length ? elevation : { ...elevation,
+        prompt: firewallPlans.length && ordinaryPlans.length ? part === firewallPlans ? promptAgain : prompt : elevation.prompt,
         emit(event) {
           const data = event.data as { planIndex?: unknown } | undefined;
           elevation.emit?.(typeof data?.planIndex === 'number' && part[data.planIndex]
-            ? { ...event, data: { ...data, planIndex: elevatedPlans.indexOf(part[data.planIndex]!) } } : event);
+            ? { ...event, data: { ...data, planIndex: plans.indexOf(part[data.planIndex]!) } } : event);
         } };
-      const applied: MachineSetupApplyResultV1[] = [];
       const elevated = ordinaryPlans.length ? await runElevatedEffect({ machineId: input.machineId, operationId, signal,
         effect: { kind: 'setupOperation', plans: ordinaryPlans },
         ...(input.onTailnetMembershipDispatch ? { onTailnetMembershipDispatch: input.onTailnetMembershipDispatch } : {}),
-        onSetupApplied: result => { applied.push(result); },
+        onSetupApplied: result => { applied.push({ entries: ordinaryPlans, result }); },
       }, elevationFor(ordinaryPlans)) : { outcome: 'applied' as const };
       if (elevated.outcome === 'applied' && firewallPlans.length) {
         // The firewall is kept only while the Home reaches this computer, so it starts on a working connection.
         const reconnected = await input.settleTailnetReconnect?.();
         const changed = await executeRetainedSshTransition({ machineId: input.machineId, installationId: elevation.installationId,
           operationId, signal, native: native!, plans: firewallPlans, readDaemonProof: readDaemonProof!,
-          elevation: { ...elevationFor(firewallPlans), ...reconnected }, onSetupApplied: result => { applied.push(result); } });
+          elevation: { ...elevationFor(firewallPlans), ...reconnected }, onSetupApplied: result => { applied.push({ entries: firewallPlans, result }); } });
         if (changed.status !== 'applied' && changed.status !== 'unchanged') {
           const failure = changed.failure;
           if (failure?.kind !== 'daemon_reachability_unavailable') return refusedAdministrator(changed.errorCode ?? changed.status, failure);
@@ -402,25 +405,15 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
                 : 'With the firewall on, your Home could not reach this computer, and undoing the change is not confirmed. Check the firewall on this computer before you try again.' } };
         }
       }
-      if (elevated.outcome === 'applied' && applied.length) {
-        // The firewall comes last, so the ordinary programs keep their places in the one result.
-        const result = applied.reduce((first, last) => ({ ...first, daemonRestartRequired: first.daemonRestartRequired || last.daemonRestartRequired,
-          completedStepIds: [...first.completedStepIds, ...last.completedStepIds],
-          initialPresence: [...first.initialPresence ?? [], ...last.initialPresence ?? []] }));
-        daemonRestartRequired = result.daemonRestartRequired;
-        input.onSetupApplied?.([...ordinaryPlans, ...firewallPlans].map(({ plan }) => plan), result);
-      }
       if (elevated.outcome !== 'applied') {
         return refusedAdministrator(elevated.outcome === 'not_applied' ? elevated.reasonCode : elevated.outcome,
           'failure' in elevated ? elevated.failure : undefined);
       }
     }
-    const localPlans = requiresAdministrator && !input.boundTarget ? daemonUpdates : plans;
+    const localPlans = requiresAdministrator && !input.boundTarget ? daemonArchivePlans : plans;
     if (localPlans.length) {
-      // Elevated plans lead the update program, matching the operation's review.
-      const offset = localPlans === daemonUpdates ? elevatedPlans.length : 0;
       const onProgress: NonNullable<Parameters<typeof applyMachineSetupEffectPlans>[0]['onProgress']> = event => input.emit?.({ type: 'machine.setup.progress', stepId: event.stepId,
-        data: { phase: event.phase, status: event.status, planIndex: event.planIndex + offset,
+        data: { phase: event.phase, status: event.status, planIndex: plans.indexOf(localPlans[event.planIndex]!),
           ...(event.reason ? { reason: event.reason } : {}) } });
       if (input.boundTarget && !input.boundTarget.applyPlans) return fail('machine_setup_operation_unavailable');
       const result = input.boundTarget
@@ -437,7 +430,7 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
       });
       input.emit?.({ type: 'machine.setup.result', data: result });
       daemonRestartRequired ||= result.daemonRestartRequired;
-      if (result.status === 'applied') input.onSetupApplied?.(localPlans.map(({ plan }) => plan), result);
+      if (result.status === 'applied') applied.push({ entries: localPlans, result });
       if (result.status !== 'applied') {
         if (signal.aborted) return fail('cancelled');
         const code = result.status === 'plan_changed' ? 'plan_changed' : result.failure?.kind ?? result.reason ?? result.status;
@@ -446,6 +439,20 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
       }
     }
     if (signal.aborted) return fail('cancelled');
+    if (applied.length) {
+      daemonRestartRequired ||= applied.some(({ result }) => result.daemonRestartRequired);
+      const initialPresence: NonNullable<MachineSetupApplyResultV1['initialPresence']>[number][] = plans.map(() => 'unknown');
+      const sshHostKeys = applied.flatMap(({ entries, result }) => {
+        for (const [index, presence] of (result.initialPresence ?? []).entries()) {
+          initialPresence[plans.indexOf(entries[index]!)] = presence;
+        }
+        return (result.sshHostKeys ?? []).map(key => ({ ...key, planIndex: plans.indexOf(entries[key.planIndex]!) }));
+      });
+      input.onSetupApplied?.(input.plans, { ...applied[0]!.result, daemonRestartRequired,
+        completedStepIds: applied.flatMap(({ result }) => result.completedStepIds),
+        ...(applied.some(({ result }) => result.initialPresence) ? { initialPresence } : {}),
+        ...(sshHostKeys.length ? { sshHostKeys } : {}) });
+    }
     // There is no guest daemon in a bound target whose groups need refreshing.
     const requiredStep = input.boundTarget ? null
       : await readMachineSetupSessionRefreshRequirement(input.plans, input.groupRefreshNative, daemonRestartRequired);
@@ -478,6 +485,7 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
     if (input.boundTarget) {
       input.operation.operationProgress.update({ phase, label: phase === 'install' ? 'Installing machine tools' : 'Setting up machine' });
       const result = await input.boundTarget.run({ command, args, cwd: input.userHomeDirectory, env: launchEnv, signal });
+      if (phase === 'setup' && step !== undefined) input.onScriptExecuted?.(step);
       if (signal.aborted) return fail('cancelled');
       return result.exitCode === 0 ? { ok: true as const, result: { operationId } } : {
         ok: false as const, errorCode: failureCode, error: failureCode,
@@ -495,6 +503,7 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
         if (phase === 'install' || phase === 'setup') terminals[phase] = observation.terminalId;
         return { ...attachment, ...observation, terminals: { ...terminals } };
       } });
+    if (outcome.kind === 'process_settled' && phase === 'setup' && step !== undefined) input.onScriptExecuted?.(step);
     terminalId = outcome.terminalId;
     if (outcome.kind === 'outcome_uncertain') onUnsettledNativeProcess();
     return outcome.result;
@@ -530,7 +539,7 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
       if (signal.aborted) return fail('cancelled');
     }
     const produced = await prepareProjectNativeToolchain({ selection: { kind: 'toolchain', tool: adapter.id, configPath: targetPath.basename(configPath) },
-      ...(input.boundTarget ? { configurationContent: toolchain.config } : {}),
+      configurationContent: toolchain.config,
       root: targetPath.dirname(configPath), cwd: input.userHomeDirectory, env: hostEnv, platform, signal,
       io: { ...environmentIo, run: async request => {
         signal.throwIfAborted();

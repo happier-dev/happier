@@ -18,7 +18,7 @@ describe("W82-S3 warm-birth & newborn seq===0 cost contracts", () => {
         { type: "since_enabled" as const },
       ];
       for (const coveragePolicy of policies) {
-        const fetchRecentDecryptedRows = vi.fn(async () => []);
+        const fetchRecentIndexableItems = vi.fn(async () => ({ sessionEncryptionMode: 'plain' as const, items: [] }));
         await syncMemoryHintsForSessionsOnce({
           sessionIds: ["sess-newborn"],
           initialCursorSeqBySessionId: new Map([["sess-newborn", 0]]),
@@ -37,15 +37,15 @@ describe("W82-S3 warm-birth & newborn seq===0 cost contracts", () => {
               maxShardsPerSession: 250, failureBackoffBaseMs: 0, failureBackoffMaxMs: 0,
             },
           },
-          fetchRecentDecryptedRows,
+          fetchRecentIndexableItems,
           runSummarizer: async () => "{}",
           commitArtifacts: async () => {},
         });
-        expect(fetchRecentDecryptedRows).toHaveBeenCalledTimes(0);
+        expect(fetchRecentIndexableItems).toHaveBeenCalledTimes(0);
       }
 
       // Positive control 1: session with seq >= 1 still fetches under latest_messages
-      const activeFetch = vi.fn(async () => []);
+      const activeFetch = vi.fn(async () => ({ sessionEncryptionMode: 'plain' as const, items: [] }));
       await syncMemoryHintsForSessionsOnce({
         sessionIds: ["sess-active"],
         initialCursorSeqBySessionId: new Map([["sess-active", 2]]),
@@ -64,14 +64,14 @@ describe("W82-S3 warm-birth & newborn seq===0 cost contracts", () => {
             maxShardsPerSession: 250, failureBackoffBaseMs: 0, failureBackoffMaxMs: 0,
           },
         },
-        fetchRecentDecryptedRows: activeFetch,
+        fetchRecentIndexableItems: activeFetch,
         runSummarizer: async () => "{}",
         commitArtifacts: async () => {},
       });
       expect(activeFetch).toHaveBeenCalledTimes(1);
 
       // Positive control 2: forceSnapshot on seq===0 still fetches to invalidate edits
-      const forceFetch = vi.fn(async () => []);
+      const forceFetch = vi.fn(async () => ({ sessionEncryptionMode: 'plain' as const, items: [] }));
       await syncMemoryHintsForSessionsOnce({
         sessionIds: ["sess-newborn"],
         forceSnapshotSessionIds: ["sess-newborn"],
@@ -91,7 +91,7 @@ describe("W82-S3 warm-birth & newborn seq===0 cost contracts", () => {
             maxShardsPerSession: 250, failureBackoffBaseMs: 0, failureBackoffMaxMs: 0,
           },
         },
-        fetchRecentDecryptedRows: forceFetch,
+        fetchRecentIndexableItems: forceFetch,
         runSummarizer: async () => "{}",
         commitArtifacts: async () => {},
       });

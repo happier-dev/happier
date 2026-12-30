@@ -47,8 +47,8 @@ export function nodeToWebStreams(
         try {
             const stdinPath = join(captureDirectory, 'acp.stdin.raw');
             const stdoutPath = join(captureDirectory, 'acp.stdout.raw');
-            rawStdin = createWriteStream(stdinPath, { flags: 'a' });
-            rawStdout = createWriteStream(stdoutPath, { flags: 'a' });
+            rawStdin = createWriteStream(stdinPath, { flags: 'a', mode: 0o600 });
+            rawStdout = createWriteStream(stdoutPath, { flags: 'a', mode: 0o600 });
             return {
                 stdinStream: withCaptureErrorHandler(rawStdin, 'stdin'),
                 stdoutStream: withCaptureErrorHandler(rawStdout, 'stdout'),

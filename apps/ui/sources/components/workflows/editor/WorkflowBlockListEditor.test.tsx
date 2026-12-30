@@ -141,7 +141,7 @@ async function loadHarness() {
 
 type Harness = Awaited<ReturnType<typeof loadHarness>>;
 
-it('reads frozen Action choices by their saved names through the editor options owner', async () => {
+it.each(['main', 'end'])('reads frozen Action choices by their saved names through the editor options owner (%s)', async (section) => {
     const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
     const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
     const { WorkflowRunSteps } = await import('../run/WorkflowRunSteps');
@@ -149,10 +149,11 @@ it('reads frozen Action choices by their saved names through the editor options 
     const definitionId = '00000000-0000-4000-8000-000000000061';
     await createWorkflowDefinition({ definitionId, definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review release', references: [], attachments: [] } }] }),
         metadata: { title: 'Release rehearsal' }, context: { serverId: MACHINE_COMPOSER_SCOPE.serverId } });
-    const definition = createWorkflowDefinitionFixture({ blocks: Array.from({ length: 8 }, (_, index) => ({
+    const actions = Array.from({ length: section === 'main' ? 8 : 1 }, (_, index) => ({
         kind: 'action' as const, id: `saved-${index}`, actionId: 'workflow.definition.get',
         input: { definitionId: { kind: 'literal' as const, value: definitionId } },
-    })) });
+    }));
+    const definition = createWorkflowDefinitionFixture(section === 'main' ? { blocks: actions } : { alwaysAtEnd: actions });
     const requestsBeforeOpen = home.requests.length;
     const screen = await renderScreen(<WorkflowRunSteps runId="saved-names" machineId="machine-1" serverId={MACHINE_COMPOSER_SCOPE.serverId}
         definition={definition} invocations={[]} structure={new Map()} selectedInvocationId={null}
@@ -364,9 +365,9 @@ async function chooseAdd(screen: Awaited<ReturnType<typeof renderScreen>>, addTe
     }
 }
 
-async function renderList(harness: Harness, options: Readonly<{
+function buildListElement(harness: Harness, options: Readonly<{
     draft: ReturnType<typeof buildDraft>;
-    onChange?: (next: unknown) => void;
+    onChange?: React.ComponentProps<Harness['WorkflowBlockListEditor']>['onChange'];
     onSelect?: (id: string | null) => void;
     selectedBlockId?: string | null;
     composerScope?: React.ComponentProps<Harness['WorkflowBlockListEditor']>['composerScope'];
@@ -377,7 +378,7 @@ async function renderList(harness: Harness, options: Readonly<{
     /** The one prompt being edited: every other written prompt is its resting summary. */
     editingBlockId?: string | null;
 }>) {
-    const element = React.createElement(harness.WorkflowBlockListEditor, {
+    return React.createElement(harness.WorkflowBlockListEditor, {
         ...(options.presentation === undefined ? {} : { presentation: options.presentation as never }),
         ...(options.editingBlockId === undefined ? {} : { editingBlockId: options.editingBlockId, onRequestEditBlock: () => {} }),
         ...(options.resolveActionFieldOptions === undefined ? {} : { resolveActionFieldOptions: options.resolveActionFieldOptions }),
@@ -394,7 +395,10 @@ async function renderList(harness: Harness, options: Readonly<{
         onSelect: options.onSelect ?? (() => {}),
         onCustomize: () => {},
     });
-    return renderScreen(element, { createNodeMock: options.createNodeMock });
+}
+
+async function renderList(harness: Harness, options: Parameters<typeof buildListElement>[1]) {
+    return renderScreen(buildListElement(harness, options), { createNodeMock: options.createNodeMock });
 }
 
 it.each([8, 500])('keeps unaffected prompt content quiet for one keystroke in a %s-item editor', async count => {
@@ -501,13 +505,13 @@ it('authors a step\'s own failure handling and retries in Step options, never a 
     await reset.unmount();
     // An Agent step can repeat what it did: its retries stay off until the author allows them, in their own control.
     const off = await renderStepOptions(harness, { draft: updated, blockId: 'next', onChange: (next) => { updated = next; } });
-    expect(off.findByTestId('workflow-editor-inspector-retry')).toBeNull();
+    expect(off.findByTestId('workflow-editor-inspector-retry.increment')).toBeNull();
     await off.pressByTestIdAsync('workflow-editor-inspector-retry-allow');
     expect(updated.blocks[1]).toMatchObject({ retry: { maxAttempts: 2, allowSideEffects: true } });
     await off.unmount();
     // Changing the number keeps the consent the author gave; it never grants it.
     const retry = await renderStepOptions(harness, { draft: updated, blockId: 'next', onChange: (next) => { updated = next; } });
-    await act(async () => retry.changeTextByTestId('workflow-editor-inspector-retry', '3'));
+    await retry.pressByTestIdAsync('workflow-editor-inspector-retry.increment');
     expect(updated.blocks[1]).toMatchObject({ retry: { maxAttempts: 3, allowSideEffects: true } });
     await retry.unmount();
     const turnedOff = await renderStepOptions(harness, { draft: updated, blockId: 'next', onChange: (next) => { updated = next; } });
@@ -824,7 +828,8 @@ it('uses a binding-only Team model for the editable step prompt', async () => {
             teamCredentialBindings: [binding],
         },
     }]);
-    const screen = await renderList(harness, { draft, editingBlockId: 'analyze' });
+    const editor = buildListElement(harness, { draft, editingBlockId: 'analyze' });
+    const screen = await renderScreen(editor);
 
     expect(screen.getTextContent()).toContain(modelId);
     expect(findComposer(screen, harness, 'analyze').props.modelMode).toBe(modelId);
@@ -833,9 +838,11 @@ it('uses a binding-only Team model for the editable step prompt', async () => {
     const next = harness.setWorkflowStepExecutionField(draft, 'analyze', 'teamCredentialBindings', [{
         ...binding, providerModelSelection: { ...binding.providerModelSelection, modelId: nextModelId },
     }]);
-    const editorProps = screen.findByType<typeof harness.WorkflowBlockListEditor>(harness.WorkflowBlockListEditor).props;
-    await screen.update(<harness.WorkflowBlockListEditor {...editorProps} draft={next} blocks={next.blocks}
-        validation={harness.validateWorkflowEditorDraft(next)} />);
+    await screen.update(React.cloneElement(editor, {
+        draft: next,
+        blocks: next.blocks,
+        validation: harness.validateWorkflowEditorDraft(next),
+    }));
 
     expect(screen.getTextContent()).toContain(nextModelId);
     expect(findComposer(screen, harness, 'analyze').props.modelMode).toBe(nextModelId);
@@ -962,6 +969,20 @@ it('reads a compound condition as one compact sentence, and leaves an empty Othe
     expect(textOf(summary)).toContain('workflows.page.inspector.conditionMore:');
     expect(screen.findByTestId('workflow-editor-if-gate-summary-arms')).toBeNull();
     expect(screen.getTextContent()).not.toContain('workflows.editor.otherwise');
+});
+
+it('reads a named If\u2019s condition whole where its branch starts, and keeps an ordinary lane name to one line', async () => {
+    const harness = await loadHarness();
+    const screen = await renderList(harness, {
+        draft: buildDraft(harness, [
+            { kind: 'if', id: 'gate', name: 'If the second opinion disagrees',
+                when: { kind: 'exists', value: { kind: 'input', name: 'goal' } }, then: [],
+                otherwise: [{ kind: 'step', id: 'go', document: { text: 'Go', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] },
+        ]),
+        presentation: { editable: false },
+    });
+    expect(screen.findHostByTestId('workflow-editor-if-gate-then-label')!.props.numberOfLines).toBeUndefined();
+    expect(screen.findHostByTestId('workflow-editor-if-gate-otherwise-label')!.props.numberOfLines).toBe(1);
 });
 
 it('names a conditional container separately from its ordinal', async () => {
@@ -1297,7 +1318,7 @@ describe('workflow block list editor', () => {
             { kind: 'action', id: 'spawn', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input: {} },
         ]);
         const changes: Array<ReturnType<typeof buildDraft>> = [];
-        const onChange = (next: ReturnType<typeof buildDraft>) => changes.push(next);
+        const onChange = (next: ReturnType<typeof buildDraft>) => { changes.push(next); };
         const screen = await renderList(harness, { draft, selectedBlockId: 'spawn', onChange });
         const fieldId = 'workflow-editor-action-spawn-field-executionTarget';
         await screen.pressByTestIdAsync(`${fieldId}-set`);
@@ -1964,6 +1985,61 @@ describe('document anatomy (DESIGN-4)', () => {
         expect(reading.getTextContent()).not.toContain('“Read the changelog”');
     });
 
+    it('saves nested literals by the saved child input types and keeps its references', async () => {
+        const harness = await loadHarness();
+        const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const { createWorkflowDefinition, getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { bindWorkflowLeafInputsV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
+        const { resolveWorkflowRunStartInputsV1 } = await import('@happier-dev/protocol/workflows/workflowStartPreparationV1');
+        const { StrictJsonValueSchema } = await import('@happier-dev/protocol/json/strictJsonValue');
+        const definitionId = '00000000-0000-4000-8000-000000000062';
+        const child = createWorkflowDefinitionFixture({
+            blocks: [{ kind: 'wait', id: 'release', document: { text: 'Release rehearsal', references: [], attachments: [] } }],
+            inputs: [
+                { name: 'digits', valueType: 'string', required: true },
+                { name: 'answer', valueType: 'string', required: true },
+                { name: 'amount', valueType: 'number', required: true },
+                { name: 'approved', valueType: 'boolean', required: true },
+                { name: 'source', valueType: 'string', required: true },
+            ],
+        });
+        await createWorkflowDefinition({ definitionId, definition: child,
+            metadata: { title: 'Release rehearsal' }, context: { serverId: MACHINE_COMPOSER_SCOPE.serverId },
+        });
+        const source = { kind: 'input' as const, name: 'source', path: [] };
+        let draft: ReturnType<typeof buildDraft> = { ...buildDraft(harness, [{
+            kind: 'workflow', id: 'call', workflowRef: definitionId, input: { source },
+        }]), inputs: [{ name: 'source', valueType: 'string' as const, required: true }] };
+        const options = () => ({ draft, selectedBlockId: 'call', onChange: (next: typeof draft) => { draft = next; } });
+        const screen = await renderList(harness, options());
+        const field = (name: string) => `workflow-editor-workflow-call-input-${name}`;
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(`${field('digits')}-set`)).not.toBeNull());
+        for (const [name, text] of [['digits', '123'], ['answer', 'true'], ['amount', '123'], ['approved', 'true']]) {
+            await screen.pressByTestIdAsync(`${field(name)}-set`);
+            await screen.update(buildListElement(harness, options()));
+            await act(async () => screen.changeTextByTestId(`${field(name)}-input-0-literal`, text));
+            await screen.update(buildListElement(harness, options()));
+        }
+        const validation = harness.validateWorkflowEditorDraft(draft);
+        expect(validation.issues).toEqual([]);
+        const parentId = '00000000-0000-4000-8000-000000000064';
+        await createWorkflowDefinition({ definitionId: parentId, definition: validation.normalizedDefinition,
+            metadata: { title: draft.name }, context: { serverId: MACHINE_COMPOSER_SCOPE.serverId } });
+        const { definition: parent } = await getWorkflowDefinition({ definitionId: parentId });
+        const nested = parent.blocks[0];
+        if (nested?.kind !== 'workflow') throw new Error('Expected the normalized nested Workflow');
+        expect(nested.input).toEqual({
+            digits: { kind: 'literal', value: '123' }, answer: { kind: 'literal', value: 'true' },
+            amount: { kind: 'literal', value: 123 }, approved: { kind: 'literal', value: true }, source,
+        });
+        const [bound] = bindWorkflowLeafInputsV1(parent, nested, { inputs: { source: 'from the parent' } }, 'run');
+        const childInputs = Object.fromEntries(Object.entries(bound!).map(([name, value]) => [name, StrictJsonValueSchema.parse(value)]));
+        expect(resolveWorkflowRunStartInputsV1(child, childInputs)).toEqual({
+            digits: '123', answer: 'true', amount: 123, approved: true, source: 'from the parent',
+        });
+    });
+
     it('marks every container kind and keeps lane actions in the lane menu, never a destructive word at rest (M1)', async () => {
         const harness = await loadHarness();
         const draft = buildDraft(harness, [
@@ -2015,6 +2091,55 @@ describe('document anatomy (DESIGN-4)', () => {
         // One "+ Add" in the whole document: the root's.
         expect(screen.root.findAll((node) => (node.type as unknown) === 'Text' && node.children.includes('workflows.editor.add'))).toHaveLength(1);
     });
+
+    it.each(['loopBody', 'groupBody', 'parallelBranch', 'ifThen'] as const)(
+        'replaces a deleted last step in the required %s lane', async (kind) => {
+            const harness = await loadHarness();
+            const only = step('only', 'The only step');
+            const groups = {
+                loopBody: { kind: 'loop', id: 'container', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [only] },
+                groupBody: { kind: 'group', id: 'container', body: [only] },
+                parallelBranch: { kind: 'parallel', id: 'container', failurePolicy: 'fail_stop', branches: [
+                    { id: 'edited', blocks: [only] }, { id: 'other', blocks: [step('other-step', 'Another lane')] },
+                ] },
+                ifThen: { kind: 'if', id: 'container', when: { kind: 'exists', value: { kind: 'literal', value: true } }, then: [only], otherwise: [] },
+            } satisfies Record<typeof kind, NonNullable<Parameters<typeof buildDraft>[1]>[number]>;
+            const lists = {
+                loopBody: { kind: 'loopBody', loopId: 'container' },
+                groupBody: { kind: 'groupBody', groupId: 'container' },
+                parallelBranch: { kind: 'parallelBranch', parallelId: 'container', branchId: 'edited' },
+                ifThen: { kind: 'ifThen', ifId: 'container' },
+            } as const;
+            let draft = buildDraft(harness, [groups[kind]]);
+            const options = () => ({ draft, onChange: (next: typeof draft) => { draft = next; } });
+            const screen = await renderList(harness, options());
+            await chooseBlockAction(screen, 'workflow-editor-step-only-actions', 'workflow-editor-step-only-actions-remove',
+                () => expect(harness.getWorkflowBlockList(draft, lists[kind])).toEqual([]));
+            await screen.update(buildListElement(harness, options()));
+            const add = `workflow-editor-add-${kind}`;
+            const lane = screen.findAllHostsByTestId(`workflow-editor-list-${kind}`)
+                .find(node => node.findAll(child => child.props.testID === 'workflow-editor-step-other-step-actions').length === 0);
+            const trigger = lane?.findAll(node => node.props.testID === add && typeof node.props.onPress === 'function').at(-1);
+            const { pressTestInstanceAsync } = await import('@/dev/testkit');
+            await pressTestInstanceAsync(trigger, add);
+            await screen.pressByTestIdAsync(`selection-list:add-root:option:${add}-wait`);
+            const replacement = harness.getWorkflowBlockList(draft, lists[kind]);
+            expect(replacement).toEqual([expect.objectContaining({ kind: 'wait' })]);
+            const blockId = replacement![0]!.id;
+            await screen.update(buildListElement(harness, options()));
+            await act(async () => findComposer(screen, harness, blockId).props.onChangeText('Ready for the release?'));
+            const validation = harness.validateWorkflowEditorDraft(draft);
+            expect(validation.issues).toEqual([]);
+            const { createWorkflowDefinition, getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+            const definitionId = '00000000-0000-4000-8000-000000000063';
+            await createWorkflowDefinition({ definitionId, definition: validation.normalizedDefinition,
+                metadata: { title: draft.name }, context: { serverId: MACHINE_COMPOSER_SCOPE.serverId } });
+            const saved = await getWorkflowDefinition({ definitionId });
+            expect(harness.getWorkflowBlockList(saved.definition, lists[kind])).toEqual([
+                expect.objectContaining({ kind: 'wait', document: expect.objectContaining({ text: 'Ready for the release?' }) }),
+            ]);
+        },
+    );
 
     it('keeps inserters hidden while a block is selected under a precise pointer (P2)', async () => {
         const harness = await loadHarness();
@@ -2177,6 +2302,19 @@ describe('document anatomy (DESIGN-4)', () => {
         expect(selected.findByTestId('workflow-editor-first-selected')).toBeNull();
     });
 
+    it('shows readable inline labels in a resting prompt and keeps the following line', async () => {
+        const harness = await loadHarness();
+        const first = step('first', 'Find the cause');
+        const second = step('second', 'Review');
+        const draft = buildDraft(harness, [first, { ...second, document: {
+            ...second.document,
+            text: 'ECHO Prior result: [Check (JavaScript)](happier-ref:workflowInput:0)\nContinue.',
+        } }]);
+        const screen = await renderList(harness, { draft, editingBlockId: 'first' });
+        expect(screen.findHostByTestId('workflow-editor-step-second-summary-text')?.props.children)
+            .toBe('ECHO Prior result: Check (JavaScript)\nContinue.');
+    });
+
     it('edits a text Action field as words with values inside, and Insert puts a value in them (owner 2026-11-15)', async () => {
         const harness = await loadHarness();
         const { WorkflowValuePicker } = await import('./WorkflowValuePicker');
@@ -2229,6 +2367,21 @@ describe('document anatomy (DESIGN-4)', () => {
         let column = marker?.parent ?? null;
         while (column !== null && NativeStyleSheet.flatten(column.props.style)?.minWidth === undefined) column = column.parent;
         expect(NativeStyleSheet.flatten(column?.props.style)?.flexDirection).toBe('row');
+    });
+
+    it('opens an authored Goal revision comparison with its localized name', async () => {
+        const harness = await loadHarness();
+        const draft = buildDraft(harness, [{
+            kind: 'if', id: 'same-goal',
+            when: { kind: 'compare', operator: 'eq', left: { kind: 'session_context_field', field: 'goal.currentRevision' },
+                right: { kind: 'literal', value: 'revision-at-admission' } },
+            then: [step('continue', 'Continue')], otherwise: [],
+        }]);
+        const screen = await renderList(harness, { draft });
+        const text = screen.getTextContent();
+        expect(text).toContain('workflows.input.goalRevision');
+        expect(text).not.toContain('goal.currentRevision');
+        expect(text).not.toContain('workflows.input.goalTokenBudget');
     });
 
     it('reads a guarded comparison and a stop condition as sentences, not their guards (DESIGN-5 M4)', async () => {

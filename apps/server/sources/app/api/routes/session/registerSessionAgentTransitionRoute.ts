@@ -9,7 +9,6 @@ import { inReadSnapshot } from "@/storage/inTx";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 
 import { buildMessageUpdatedUpdate, buildNewMessageUpdate, eventRouter } from "@/app/events/eventRouter";
-import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
 import {
     appendSessionTransitionDivider,
@@ -19,14 +18,14 @@ import {
 import { publishSessionCurrentViewUpdates } from "@/app/session/metadata/publishSessionCurrentViewUpdates";
 import { publishSessionReadyProjectionUpdate } from "@/app/session/ready/publishSessionReadyProjectionUpdate";
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
-import { UsageSessionTimingV1Schema, UsageTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
+import { UsageSessionWriteTimingV1Schema, UsageWriteTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { type Fastify } from "../../types";
 
 const dividerSchema = z.strictObject({
     localId: z.string().check(z.minLength(1)),
     content: SessionStoredMessageContentSchema,
-    usageTimingV1: z.optional(z.nullable(UsageTimingBoundsV1Schema)),
+    usageTimingV1: UsageWriteTimingBoundsV1Schema,
 });
 
 async function publishDividerWrite(
@@ -68,12 +67,6 @@ async function publishDividerWrite(
             });
         }));
     }
-    if (write) {
-        scheduleTrackedSessionBadgeRefresh({
-            badgeAttentionChanged: write.badgeAttentionChanged,
-            sessionId,
-        });
-    }
 }
 
 /**
@@ -103,7 +96,7 @@ export function registerSessionAgentTransitionRoute(
             metadataCiphertext: z.string().check(z.minLength(1)),
             expectedAgentStateVersion: z.number().check(z.int(), z.minimum(0)),
             agentStateCiphertext: z.null(),
-            usageTimingV1: z.optional(UsageSessionTimingV1Schema),
+            usageTimingV1: UsageSessionWriteTimingV1Schema,
         }),
         z.strictObject({
             kind: z.literal("envelope_tuple_v1"),
@@ -166,14 +159,17 @@ export function registerSessionAgentTransitionRoute(
                     dividerSeq: z.number().check(z.int(), z.minimum(0)),
                 }),
                 400: z.strictObject({ error: z.literal("Invalid parameters") }),
-                403: z.strictObject({ error: z.literal("Forbidden") }),
+                403: z.union([
+                    z.strictObject({ error: z.literal("Forbidden") }),
+                    SessionTeamCredentialBindingMutationRejectionV1Schema,
+                ]),
                 404: z.union([
                     z.strictObject({ error: z.literal("Session not found") }),
                     // The server owner disabled `sessions.agentSwitching`. The
                     // shared gate answers before this handler runs.
                     z.strictObject({ error: z.literal("not_found") }),
                 ]),
-                409: z.strictObject({
+                409: z.union([z.strictObject({
                     effect: z.enum(["none", "current_view_committed"]),
                     error: z.enum([
                         "archived",
@@ -182,7 +178,7 @@ export function registerSessionAgentTransitionRoute(
                         "divider-conflict",
                         "divider-rejected",
                     ]),
-                }),
+                }), SessionTeamCredentialBindingMutationRejectionV1Schema]),
                 500: z.strictObject({
                     effect: z.enum(["none", "current_view_committed"]),
                     error: z.literal("internal"),
@@ -234,6 +230,13 @@ export function registerSessionAgentTransitionRoute(
 
         if (!result.ok) {
             if (result.effect === "none") {
+                if (result.error === "session_team_credential_binding_rejected") {
+                    if (result.reason === "session_missing" || result.reason === "session_owner_mismatch") {
+                        return reply.code(404).send({ error: "Session not found" });
+                    }
+                    return reply.code(result.reason === "team_seat_required" ? 403 : 409)
+                        .send({ code: result.error, reason: result.reason });
+                }
                 if (result.error === "invalid-params") {
                     return reply.code(400).send({ error: "Invalid parameters" });
                 }
@@ -308,6 +311,10 @@ export function registerSessionAgentTransitionRoute(
         },
     }, async (request, reply) => {
         const { sessionId } = request.params;
+        const signedRuntime = request.restrictedMachineSessionAdmission;
+        if (signedRuntime?.kind === "runtime-call" && signedRuntime.machineId !== request.body.publisher.machineId) {
+            return reply.code(403).send({ error: "session_publisher_authority_lost" });
+        }
         const written = await appendSessionTransitionDivider({
             actorUserId: request.userId,
             sessionId,

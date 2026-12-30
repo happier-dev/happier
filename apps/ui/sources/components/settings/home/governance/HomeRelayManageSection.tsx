@@ -111,6 +111,10 @@ function HomeRelayMachineControls(props: Readonly<{ serverId: string; machineId:
     const preparing = review.kind === 'preparing' || review.kind === 'applying';
     const busy = props.disabled || !lifetime || preparing;
 
+    const cancelReviewOnEdit = () => {
+        if (review.kind === 'review') cancel();
+    };
+
     const refresh = React.useCallback(async () => {
         if (!lifetime || inFlight()) return;
         setReadFailure(null);
@@ -156,6 +160,7 @@ function HomeRelayMachineControls(props: Readonly<{ serverId: string; machineId:
     const details = snapshot?.status.details;
     const approvalUrl = details && typeof details === 'object' && 'approvalUrl' in details && typeof details.approvalUrl === 'string'
         ? details.approvalUrl : null;
+    const addressIsPublic = details && typeof details === 'object' && 'code' in details && details.code === 'tailscale_funnel_open';
 
     return <ItemGroup testID="home-relay-selected-controls" surface="none">
         <ValueFieldSelect testID="home-relay-channel" label={t('homeGovernance.reach.relayChannel')} selectedId={channel}
@@ -167,9 +172,10 @@ function HomeRelayMachineControls(props: Readonly<{ serverId: string; machineId:
         {readFailure ? <SurfaceStateCard kind="error" size="line" title={readFailure} action={{ label: t('common.retry'), onPress: refresh }} /> : null}
         {!snapshot && !readFailure && !approval ? <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} /> : null}
         {snapshot ? <Item title={currentTitle ?? (snapshot.status.state === 'disabled' ? t('homeGovernance.reach.relayDisabled') : t('homeGovernance.reach.accessMethod'))}
-            subtitle={snapshot.status.state !== 'enabled' && (snapshot.configured || snapshot.status.state !== 'disabled')
+            subtitle={!addressIsPublic && snapshot.status.state !== 'enabled' && (snapshot.configured || snapshot.status.state !== 'disabled')
                 ? t(`homeGovernance.reach.relayStatus.${snapshot.status.state}`) : undefined}
             detail={snapshot.status.shareUrl ?? undefined} mode="info" showChevron={false} /> : null}
+        {addressIsPublic ? <SurfaceStateCard kind="error" size="line" title={t('homeGovernance.reach.relayAddressPublic')} /> : null}
         {approvalUrl ? <SectionActionButton title={t('homeGovernance.reach.relayAuthorize')}
             onPress={() => { void requestOpenExternalUrl(approvalUrl); }} /> : null}
         {approval ? <ActionApprovalPendingNotice message={t('machineDetailPage.network.approvalWaiting')} onOpenApproval={() => openApproval(approval)} /> : null}
@@ -187,9 +193,15 @@ function HomeRelayMachineControls(props: Readonly<{ serverId: string; machineId:
                 {choice.inputHints?.fields.length ? <SectionContentRow><ActionInputFields
                     fields={resolveEffectiveInputFields({ inputHints: choice.inputHints }, configuration)} input={configuration}
                     editable={!busy} resolveFieldOptions={configFieldOptions} resolveFieldTestID={field => `home-relay-config:${field.path}`}
-                    onPatch={patch => setConfiguration(value => ({ ...value, ...patch }))} /></SectionContentRow> : null}
+                    onPatch={patch => {
+                        cancelReviewOnEdit();
+                        setConfiguration(value => ({ ...value, ...patch }));
+                    }} /></SectionContentRow> : null}
                 {choice.descriptor ? <RelayAccessCredentialFields key={choice.id} descriptor={choice.descriptor} value={credentialRefs}
-                    accountScope={lifetime?.scope ?? null} disabled={busy} testIDPrefix="home-relay" onChange={setCredentialRefs} />
+                    accountScope={lifetime?.scope ?? null} disabled={busy} testIDPrefix="home-relay" onChange={refs => {
+                        cancelReviewOnEdit();
+                        setCredentialRefs(refs);
+                    }} />
                     : choice.definition.credentialPurposes.map(({ purpose }) => {
                         const selected = credentialRefs.find(entry => entry.purpose === purpose)?.credentialRef;
                         const secret = selected?.kind === 'savedSecret'
@@ -197,12 +209,18 @@ function HomeRelayMachineControls(props: Readonly<{ serverId: string; machineId:
                         return <ConnectedAccountConfigurationSecretField key={`${choice.id}:${purpose}`} testIDPrefix="home-relay-credential"
                             fieldId={purpose} title={purpose} description="" secretRef={secret?.ref ?? null} selection={secret}
                             accountLifetime={lifetime ?? undefined} disabled={busy} invalid={false} errorId={`home-relay-credential:${purpose}:error`}
-                            onChange={next => setCredentialRefs(refs => [...refs.filter(entry => entry.purpose !== purpose),
-                                ...(next ? [{ purpose, credentialRef: { kind: 'savedSecret' as const, ...next } }] : [])])} />;
+                            onChange={next => {
+                                cancelReviewOnEdit();
+                                setCredentialRefs(refs => [...refs.filter(entry => entry.purpose !== purpose),
+                                    ...(next ? [{ purpose, credentialRef: { kind: 'savedSecret' as const, ...next } }] : [])]);
+                            }} />;
                     })}
                 {!current && choice.definition.https?.hostname !== 'providerAssigned' && !choice.inputHints?.fields.some(field => field.path === 'hostname') ? <FieldTextInput
                     accessibilityLabel={t('settings.relayAccess.fields.hostnameLabel')} placeholder={t('settings.relayAccess.fields.hostnameLabel')}
-                    value={hostname} onChangeText={setHostname} autoCapitalize="none" editable={!busy} /> : null}
+                    value={hostname} onChangeText={value => {
+                        cancelReviewOnEdit();
+                        setHostname(value);
+                    }} autoCapitalize="none" editable={!busy} /> : null}
                 <SectionActionButton testID="home-relay-review" title={t('homeGovernance.overviewPage.review')} onPress={inspectConfiguration} disabled={busy} />
             </> : null}
             {current ? <SectionActionButton testID="home-relay-disable" title={t('homeGovernance.reach.relayDisable')}
@@ -214,6 +232,7 @@ function HomeRelayMachineControls(props: Readonly<{ serverId: string; machineId:
                 action={{ label: t('common.retry'), onPress: () => { cancel(); void refresh(); } }} /> : null}
         {review.kind === 'failed' ? <SurfaceStateCard kind="error" size="line" title={review.failure.errorCode === 'tailscale_root_slot_conflict'
             ? t('homeGovernance.reach.relayAddressShared')
+            : review.failure.errorCode === 'tailscale_funnel_open' ? t('homeGovernance.reach.relayAddressPublic')
             : review.failure.errorCode === 'tailscale_not_running' ? t('localServices.publicPreview.temporary.tailscaleNotRunning')
             : resolveActionExecutionErrorMessage(review.failure, t('homeGovernance.reach.relayUnavailable'))} /> : null}
         {review.kind === 'review' && review.plan.basis.change.kind === 'homeRelay' ? <>

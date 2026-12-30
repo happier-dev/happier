@@ -8,13 +8,14 @@ import { useUnistyles } from 'react-native-unistyles';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import { ExecutionRunRow } from '@/components/sessions/runs/ExecutionRunRow';
+import { WindowedExecutionRunRow } from '@/components/sessions/runs/ExecutionRunRow';
 import { executionRunStopInput } from '@/components/sessions/runs/executionRunStopInput';
 import { readExecutionRunSessionAssociation } from '@/components/sessions/runs/readExecutionRunSessionAssociation';
 import { aggregateMachineRunReads, executionRunMachineAddressKey, formatDaemonRunProcessFacts, selectMachineRunsForPresentation,
   summarizeRunListPresentation, machineRunReadFailureDetail, type MachineRunReadAggregate, type RunListUnavailableMachine } from '@/components/sessions/runs/runListPresentation';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { isAcceptedPendingSessionStop, readSessionStopActionResponse, resolveSessionStopFailureMessage, tryShowSessionStopDaemonUnavailable } from '@/components/sessions/sessionStopArchiveFlow';
+import { DetailsStartSheetHost } from '@/components/appShell/panes/panePresentation';
 import { ConstrainedScreenContent } from '@/components/ui/layout/ConstrainedScreenContent';
 import { Modal } from '@/modal';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -28,7 +29,7 @@ import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { machineExecutionRunsList, type MachineExecutionRunsListResult } from '@/sync/ops/machineExecutionRuns';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
-import { isExecutionRunMutationCancelled } from '@/sync/ops/sessionExecutionRuns';
+import { isExecutionRunMutationCancelled, isExecutionRunMutationForbidden } from '@/sync/ops/sessionExecutionRuns';
 import { isMachineReachable } from '@/sync/domains/machines/reachability/machineReachability';
 import { resolveMachinePresence } from '@/sync/domains/machines/reachability/machinePresence';
 import { isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
@@ -49,6 +50,9 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { subscribeMachineUpdates } from '@/sync/store/domains/machines';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
+
+const RunDetailsView = React.lazy(() => import('@/components/sessions/runs/details/SessionExecutionRunDetailsView')
+  .then(module => ({ default: module.SessionExecutionRunDetailsView })));
 
 type MachineRunsState =
   | { status: 'idle' }
@@ -72,30 +76,7 @@ function unavailableMachineDetail(machine: RunListUnavailableMachine | undefined
   return machine?.reason === 'read_failed' ? machineRunReadFailureDetail(machine.errorCode) : undefined;
 }
 
-/** Each collection row retains its own exact Home through admission and approval. */
-function RunStopButton(props: Readonly<{
-  serverId: string;
-  stopping: boolean;
-  stopColor: string;
-  onStop: (execution: ReturnType<typeof useMountedActionExecution>) => Promise<void>;
-}>) {
-  const execution = useMountedActionExecution(props.serverId);
-  const router = useRouter();
-  return (<>
-    <IconButton icon={<Icon name="stop-circle" size={20} color={props.stopColor} />} variant="plain"
-      accessibilityLabel={t('runs.stop.stopRunA11y')} tooltip={t('runs.stop.stopRunA11y')}
-      onPress={() => props.onStop(execution)} disabled={props.stopping} busy={props.stopping} />
-    {execution.approval.approvalPending && execution.approval.approvalId ? (
-      <ActionApprovalPendingNotice message={t('approvals.status.open')}
-        onOpenApproval={() => router.push(buildApprovalHref(execution.approval.approvalId!, props.serverId))} />
-    ) : null}
-  </>);
-}
-
 export default function RunsScreen() {
-  const { theme } = useUnistyles();
-  const router = useRouter();
-  const openRunDetails = useOpenExecutionRunDetails();
   const routeParams = useLocalSearchParams<{
     serverId?: string | string[];
     machineId?: string | string[];
@@ -104,20 +85,48 @@ export default function RunsScreen() {
   const routeServerId = readExactRouteIdentity(routeParams.serverId);
   const routeMachineId = readExactRouteIdentity(routeParams.machineId);
   const routeRunId = readExactRouteIdentity(routeParams.runId);
-  // A full address scopes the read. A bare Run id resolves through this
-  // collection's admitted reads, and opens only when exactly one row matches.
-  // Other partial or malformed addresses remain ordinary collection navigation.
-  const requestedTarget = routeServerId && routeMachineId && routeRunId
-    ? { serverId: routeServerId, machineId: routeMachineId, runId: routeRunId }
-    : null;
-  const requestedServerId = requestedTarget?.serverId ?? null;
-  const requestedMachineId = requestedTarget?.machineId ?? null;
-  const requestedRunId = requestedTarget?.runId
-    ?? (routeParams.serverId === undefined && routeParams.machineId === undefined ? routeRunId : null);
+  if (routeServerId && routeMachineId && routeRunId) {
+    return <ExactRunScreen serverId={routeServerId} machineId={routeMachineId} runId={routeRunId} />;
+  }
+  // Old links resolve through the collection only when exactly one row matches.
+  return <RunsCollection requestedRunId={
+    routeParams.serverId === undefined && routeParams.machineId === undefined ? routeRunId : null
+  } />;
+}
+
+function ExactRunScreen({ serverId, machineId, runId }: Readonly<{ serverId: string; machineId: string; runId: string }>) {
+  const router = useRouter();
+  const closeRun = React.useCallback(() => router.replace('/runs'), [router]);
+  return (
+    <View style={{ flex: 1 }}>
+      <Stack.Screen options={{ headerShown: true, headerTitle: t('session.subagents.panel.title') }} />
+      <React.Suspense fallback={<ActivitySpinner size="small" />}>
+        <DetailsStartSheetHost>
+          <RunDetailsView
+            key={executionRunRowAddressKey(serverId, machineId, runId)}
+            serverId={serverId}
+            sessionId={null}
+            workspace={{ machineId }}
+            runId={runId}
+            presentation="screen"
+            onRequestClose={closeRun}
+          />
+        </DetailsStartSheetHost>
+      </React.Suspense>
+    </View>
+  );
+}
+
+function RunsCollection({ requestedRunId }: Readonly<{ requestedRunId: string | null }>) {
+  const { theme } = useUnistyles();
+  const router = useRouter();
+  const openRunDetails = useOpenExecutionRunDetails();
   const authoringScope = useActiveServerAccountScope();
   const recentMachinePaths = useAuthoringMemoryField('recentMachinePaths');
   const recentMachineIds = React.useMemo(() => new Set(recentMachinePaths.map(({ machineId }) => machineId)), [recentMachinePaths]);
   const shouldContinue = useMountedShouldContinue();
+  const stopExecution = useMountedActionExecution(null);
+  const { approvalId: pendingApprovalId, serverId: pendingApprovalServerId } = stopExecution.approval;
   const presentedSignal = useLayoutPresentationSignal();
   const inventory = useAllProfileMachineInventorySnapshots();
   const machineScopeBindings = useServerCredentialAccountScopeBindings(inventory.flatMap(snapshot =>
@@ -136,21 +145,17 @@ export default function RunsScreen() {
   const serverEntries = React.useMemo(() => {
     const entries = inventory.flatMap(snapshot => snapshot.kind === 'resolved'
       && snapshot.inventoryStatus !== 'signedOut'
-      && (requestedServerId === null || snapshot.serverIdentityId === requestedServerId || snapshot.profileId === requestedServerId)
-      ? [[
-        snapshot.serverIdentityId,
-        filterVisibleMachines(snapshot.machines).filter(machine => requestedMachineId === null || machine.id === requestedMachineId),
-      ] as const] : []);
+      ? [[snapshot.serverIdentityId, filterVisibleMachines(snapshot.machines)] as const] : []);
     entries.sort(([a], [b]) => a.localeCompare(b));
     return entries;
-  }, [inventory, requestedMachineId, requestedServerId]);
+  }, [inventory]);
 
   const nextReadTargets = serverEntries.flatMap(([serverId, machines]) => {
     const binding = machineScopeBindings.get(serverId);
     const snapshot = inventory.find(snapshot => snapshot.kind === 'resolved' && snapshot.serverIdentityId === serverId);
     if (!binding?.isCurrent() || snapshot?.kind !== 'resolved' || snapshot.observation !== 'live'
       || snapshot.accountId !== binding.scope.accountId) return [];
-    const prioritizeRecent = requestedRunId !== null && requestedTarget === null
+    const prioritizeRecent = requestedRunId !== null
       && authoringScope?.accountId === binding.scope.accountId
       && areServerProfileIdentifiersEquivalent(authoringScope.serverId, serverId);
     return machines.flatMap(machine => {
@@ -159,8 +164,7 @@ export default function RunsScreen() {
         || resolveMachinePresence(machine) === 'offline') return [];
       return [{
         serverId, machineId, accountId: binding.scope.accountId, role: machine.access?.role,
-        // Exact navigation and Refresh can retry a prior request failure.
-        automatic: requestedTarget !== null || isMachineReachable(binding.scope, machine),
+        automatic: isMachineReachable(binding.scope, machine),
         recent: prioritizeRecent && recentMachineIds.has(machineId),
       }];
     });
@@ -187,7 +191,7 @@ export default function RunsScreen() {
     if (!controller || controller.signal.aborted) return;
     if (!changedMachine) {
       loadControllerRef.current = controller;
-      setState({ status: 'loading' });
+      setState(previous => intent === 'retry' && 'unavailableMachines' in previous ? previous : { status: 'loading' });
     }
     const addresses = changedMachine ? [changedMachine] : machineAddresses;
 
@@ -355,7 +359,7 @@ export default function RunsScreen() {
     headerTitle: t('runs.title'),
     headerRight,
   }), [headerRight]);
-
+  let runIndex = 0;
   return (
     <View style={{ flex: 1 }}>
       <Stack.Screen options={screenOptions} />
@@ -378,6 +382,10 @@ export default function RunsScreen() {
               </View>
             )}
           />
+          {stopExecution.approval.approvalPending && pendingApprovalId && pendingApprovalServerId ? (
+            <ActionApprovalPendingNotice message={t('approvals.status.open')}
+              onOpenApproval={() => router.push(buildApprovalHref(pendingApprovalId, pendingApprovalServerId))} />
+          ) : null}
           {state.status === 'loading' ? (
             <ItemGroup>
               <Item
@@ -425,27 +433,29 @@ export default function RunsScreen() {
                       />
                     )}
                   >
-                    {runs.slice(0, 50).map((run) => {
+                    {runs.map((run) => {
                         const sessionId = readExecutionRunSessionAssociation(run);
                         const canStop = run.status === 'running';
                         const runAddressKey = executionRunRowAddressKey(serverId, machineId, run.runId);
-                        const onStop = async (execution: ReturnType<typeof useMountedActionExecution>) => {
-                          if (!canStop) return;
+                        const onStop = async () => {
+                          const binding = machineScopeBindings.get(serverId);
+                          if (!canStop || !binding?.isCurrent()) return;
+                          const isCurrent = () => shouldContinue() && binding.isCurrent();
                           setStoppingRunAddressKey(runAddressKey);
                           let issued = false;
                           let refreshRuns = false;
                           const stopSessionProcess = async () => {
                             if (!sessionId) return;
-                            if (!execution.isCurrent()) return;
-                            const stopResult = await execution.execute('session.stop', { sessionId });
-                            if (!execution.isCurrent() || isExecutionRunMutationCancelled(stopResult)) return;
+                            if (!isCurrent()) return;
+                            const stopResult = await stopExecution.executeCaptured(binding, 'session.stop', { sessionId });
+                            if (!isCurrent() || isExecutionRunMutationCancelled(stopResult)) return;
                             const response = stopResult.ok ? readSessionStopActionResponse(stopResult.result) : null;
                             if (response && (response.success || isAcceptedPendingSessionStop(response))) return;
                             const error = stopResult.ok ? (response ? resolveSessionStopFailureMessage(response, t('runs.stop.failedToStopSession')) : undefined) : stopResult.error;
                             const retryPresentation = {
                               machine,
                               onRetry: () => { void stopSessionProcess(); },
-                              shouldContinue: () => shouldContinue() && execution.isCurrent(),
+                              shouldContinue: isCurrent,
                             };
                             const failure = stopResult.ok ? response : { ...stopResult, code: stopResult.errorCode };
                             if (failure && tryShowSessionStopDaemonUnavailable(failure, retryPresentation)) return;
@@ -461,10 +471,10 @@ export default function RunsScreen() {
                                   : resolveActionExecutionErrorMessage(stopResult, t('runs.stop.failedToStopSession')));
                             }
                           };
-                          const showStopFailure = async (error: string) => {
-                            if (!execution.isCurrent()) return;
-                            if (!issued || sessionId === null) {
-                              Modal.alert(t('common.error'), error);
+                          const showStopFailure = async (failure: unknown) => {
+                            if (!isCurrent()) return;
+                            if (!issued || sessionId === null || isExecutionRunMutationForbidden(failure)) {
+                              Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(failure, t('runs.stop.failedToStopRun')));
                               return;
                             }
                             let stopSessionRequested = false;
@@ -476,43 +486,49 @@ export default function RunsScreen() {
                                 { text: t('runs.stop.stopSession'), onPress: () => { stopSessionRequested = true; } },
                               ],
                             );
-                            if (!execution.isCurrent()) return;
+                            if (!isCurrent()) return;
                             if (stopSessionRequested) await stopSessionProcess();
                           };
                           try {
-                            const res = await execution.execute('execution.run.stop', executionRunStopInput(sessionId, run),
+                            const res = await stopExecution.executeCaptured(binding, 'execution.run.stop', executionRunStopInput(sessionId, run),
                               { ...(sessionId === null ? { executionRunTargetMachineId: machineId } : {}),
                                 onTransportIssued: () => { issued = true; } });
                             refreshRuns = res.ok || issued;
-                                    if (!res.ok && !isExecutionRunMutationCancelled(res)) {
-                              await showStopFailure(resolveActionExecutionErrorMessage(res, t('runs.stop.failedToStopRun')));
+                            if (!res.ok && !isExecutionRunMutationCancelled(res)) {
+                              await showStopFailure(res);
                             }
                           } catch (error) {
                             refreshRuns = issued;
-                                    if (!isExecutionRunMutationCancelled(error)) {
-                                        await showStopFailure(resolveActionExecutionErrorMessage(error, t('runs.stop.failedToStopRun')));
-                                    }
+                            if (!isExecutionRunMutationCancelled(error)) {
+                              await showStopFailure(error);
+                            }
                           } finally {
-                            setStoppingRunAddressKey(null);
-                            if (refreshRuns && execution.isCurrent()) await load(undefined, { serverId, machineId });
+                            setStoppingRunAddressKey(current => current === runAddressKey ? null : current);
+                            if (refreshRuns && isCurrent()) await load(undefined, { serverId, machineId });
                           }
                         };
 
                         return (
-                          <ExecutionRunRow
-                            key={run.runId}
-                            run={run as any}
+                          <WindowedExecutionRunRow
+                            key={runAddressKey}
+                            index={runIndex++}
+                            addressKey={runAddressKey}
+                            run={run}
+                            sessionId={sessionId}
                             serverId={serverId}
                             machineId={machineId}
                             selected={run.runId === requestedRunId}
                             subtitle={formatDaemonRunProcessFacts(run)}
                             onPress={() => openRunDetails({ sessionId, serverId, machineId, runId: run.runId })}
                             rightAccessory={canStop ? (
-                              <RunStopButton
-                                serverId={serverId}
-                                onStop={onStop}
-                                stopping={stoppingRunAddressKey === runAddressKey}
-                                stopColor={theme.colors.accent.orange}
+                              <IconButton
+                                icon={<Icon name="stop-circle" size={20} color={theme.colors.accent.orange} />}
+                                variant="plain"
+                                accessibilityLabel={t('runs.stop.stopRunA11y')}
+                                tooltip={t('runs.stop.stopRunA11y')}
+                                onPress={onStop}
+                                disabled={stoppingRunAddressKey === runAddressKey}
+                                busy={stoppingRunAddressKey === runAddressKey}
                               />
                             ) : null}
                           />

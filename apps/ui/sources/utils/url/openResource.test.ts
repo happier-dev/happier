@@ -25,7 +25,8 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 // Normalized like a daemon-admitted manifest, so `contributes.ui` carries its parsed defaults.
 const PLUGIN_MANIFEST = PluginManifestV2Schema.parse(AUTHORED_TRIAGE_MANIFEST);
 const initialSettings = storage.getState().settings;
-afterEach(() => storage.setState({ settings: initialSettings }));
+const initialLocalSettings = storage.getState().localSettings;
+afterEach(() => storage.setState({ settings: initialSettings, localSettings: initialLocalSettings }));
 
 function triageResourceProjection(contributor?: typeof PLUGIN_MANIFEST) {
   const pluginId = PLUGIN_MANIFEST.id;
@@ -107,6 +108,14 @@ describe('open resource intent', () => {
     pluginId: PLUGIN_MANIFEST.id, contributionId: 'triage', surfaceId: 'triage-surface',
     placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [],
   };
+  it('opens a Discussion from a plugin page using the link Home', async () => {
+    const surface = openResourceSurface;
+    const host = createPluginSurfaceLocalHostHandlers({ surfaceContext: surface,
+      deviceScope: { serverId: 'task-home', accountId: 'person' } });
+    expect(await host.openResource!({ version: 1, requestId: 'open-discussion', surface, method: 'openResource',
+      payload: { kind: 'discussion', serverId: 'discussion-home', discussionId: 'thread/one' } })).toBeNull();
+    expect(router.push).toHaveBeenCalledWith('/discussions/thread%2Fone?serverId=discussion-home');
+  });
   it('opens an Artifact in the bound Home through the canonical Artifact viewer', async () => {
     const surface = openResourceSurface;
     const host = createPluginSurfaceLocalHostHandlers({ surfaceContext: surface,
@@ -193,6 +202,11 @@ describe('open resource intent', () => {
     const context = { navigation, openExternal: async (url: string) => { external.push(url); return true; } };
     expect(await requestOpenResource(resource, context)).toBe(true);
     const personOpened = [...opened]; const personExternal = [...external];
+    opened.length = 0; external.length = 0;
+    storage.setState({ localSettings: { ...initialLocalSettings, chatLinkOpenLocation: 'browser' } });
+    expect(await requestOpenResourceUrl(resource.url, { ...context, chatLink: true })).toBe(true);
+    expect(opened).toEqual(personOpened);
+    expect(external).toEqual(personExternal);
     opened.length = 0; external.length = 0;
     const state = createWorkspaceState({ id: 'session', target: { kind: 'session', params: { id: 's' } }, pinned: false, preview: false });
     const workspace = createWorkspaceNavigationAdapter({ getState: () => state, getCatalog: () => [],

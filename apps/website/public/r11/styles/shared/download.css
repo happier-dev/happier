@@ -1,0 +1,57 @@
+/* /download (src/pages/R11DownloadPage.tsx): pd is the square after the rain, dl the page's own lists. */
+.pd { --sky: #0d1230; --sky2: #323a78; --ground: #20233d; --stone: #2a2e4d; --house: #171a33; --water: #3b4691; --rim: #12142a; --post: #575d8a; padding-bottom: clamp(20px, 3vw, 44px); }
+:root[data-theme="light"] .pd { --sky: #8f8fd0; --sky2: #f3c6bd; --ground: #a49fc4; --stone: #b3aed0; --house: #6d6a9e; --water: #6f73c0; --rim: #87829f; --post: #35344f; }
+.pd__s { position: relative; height: 440px; overflow: clip; }
+.pd__w { position: absolute; left: 50%; top: 0; display: block; margin-left: -1200px; overflow: visible; }
+.pd-c0 { stop-color: var(--sky); } .pd-c1 { stop-color: var(--sky2); } .pd-ground { fill: var(--ground); } .pd-kerb, .pd-rim { fill: var(--rim); } .pd-stones { fill: none; stroke: var(--stone); stroke-width: 1.5; }
+.pd-house { fill: var(--house); } .pd-lit { fill: #ffd27d; } .pd-out { fill: #000; opacity: .16; } .pd-dot, .pd-star { fill: #fff; opacity: .75; }
+.pd-water { fill: var(--water); } .pd-ring { fill: none; stroke: #fff; stroke-opacity: .22; stroke-width: 3; }
+.pd-post { stroke: var(--post); } .pd-post--f { fill: var(--post); stroke: none; }
+.pd-up { transform: translate(300px, 50px); } .pd-p { transform: translate(var(--x), var(--y)) scale(var(--s)); } .pd-p[data-p] { cursor: pointer; } .pd-drops { fill: #c9d2ff; }
+.pd-kid__in { transform-origin: 0 0; }
+.pd__k { display: flex; justify-content: center; gap: 4px; width: fit-content; max-width: calc(100% - 2 * var(--gutter)); margin: 26px auto 0; padding: 4px; border-radius: 16px; background: var(--fill); }
+.pd__k button { min-height: 44px; padding: 0 20px; border: 0; border-radius: 12px; background: none; font: 500 16px/1.2 var(--sans, inherit); color: var(--fg-2); cursor: pointer; transition: background-color .2s, color .2s; }
+.pd__k button[aria-pressed="true"] { background: var(--fg); color: var(--bg); } .pd__k button:focus-visible { outline: 2px solid var(--fg); outline-offset: 3px; }
+.ed .pd__n { max-width: none; margin: 18px auto 0; padding-inline: var(--gutter); text-align: center; font-size: 18px; line-height: 1.5; color: var(--fg-2); } .pd__n b { font-weight: 500; color: var(--fg); }
+
+.ed--download { --hero-gap: clamp(36px, 4.6svh, 56px); } @media (min-width: 1100px) { .ed--download .ed-hero h1 { max-width: none; white-space: nowrap; } }
+.ed--download .ed-hero__scene { margin-inline: calc(-1 * var(--out)); }
+.ed--download .ed-acts--dl { flex-direction: column; gap: 18px; }
+/* The store badges, without small capitals */
+.dl-badges .uppercase { font-size: 11.5px; letter-spacing: 0; text-transform: none; }
+.dl-badges > * > div { justify-content: center; }
+.dl-badges a:only-child, .dl-badges > * > div > a { min-height: 48px; }
+.dl-count { font-size: 14px; color: var(--fg-3); }
+
+/* What it runs on */
+.dl-on { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 clamp(32px, 4vw, 64px); margin: 0; padding: 0; list-style: none; }
+.dl-on > li { min-width: 0; padding-top: 22px; border-top: 1px solid var(--line); }
+.dl-on h3 { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; font-size: var(--t3, 22px); line-height: 1.2; letter-spacing: -.024em; } .dl-on h3 canvas { flex: none; width: 28px; height: 28px; }
+.dl-on dl { margin: 0; } .dl-on dl > div { padding: 11px 0; } .dl-on dt { font-size: 16.5px; font-weight: 500; color: var(--fg); } .dl-on dd { margin: 2px 0 0; font-size: 15px; line-height: 1.5; color: var(--fg-2); }
+
+/* The files: the desktop app first and largest, then phones and the web side by side */
+.dl-files { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(44px, 5vw, 72px) clamp(32px, 4vw, 64px); }
+.dl-files > :first-child { grid-column: 1 / -1; }
+.dl-files h3 { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; font-size: var(--t3, 22px); line-height: 1.2; letter-spacing: -.024em; } .dl-files h3 canvas { flex: none; width: 28px; height: 28px; }
+.dl-files > :first-child h3 { font-size: var(--t2, 36px); }
+.dl-list { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); } .dl-files > :first-child .dl-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: clamp(32px, 4vw, 64px); }
+.dl-list li { border-bottom: 1px solid var(--line); }
+.dl-list a { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 76px; padding: 12px 0; color: var(--fg); text-decoration: none; }
+.dl-list b { display: block; font-size: 18px; font-weight: 500; line-height: 1.3; letter-spacing: -.015em; } .dl-list small { display: block; margin-top: 2px; font-size: 15px; line-height: 1.4; color: var(--fg-2); }
+.dl-list i { flex: none; font-size: 15px; font-style: normal; font-weight: 500; color: var(--fg-2); transition: color .2s; } .dl-list a:hover i { color: var(--sun-ink); } .dl-list a:focus-visible { outline: 2px solid var(--fg); outline-offset: 3px; border-radius: 6px; }
+.ed .dl-note { margin-top: 20px; font-size: 15px; line-height: 1.6; color: var(--fg-2); }
+.dl-end { padding-bottom: 88px; text-align: center; } .dl-end h2 { max-width: none; font-size: var(--t1); line-height: 1.08; letter-spacing: -.042em; } .ed .dl-end p { max-width: 52ch; margin: 16px auto 0; font-size: 18px; line-height: 1.5; color: var(--fg-2); } .dl-end .ed-acts { justify-content: center; }
+.ed--download :is(.dl-note, .dl-cli-box, .ed-bn__item, .ed-qa__a) a:not([class]) { color: var(--fg); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
+
+/* The command line */
+.dl-cli-box { display: flex; flex-direction: column; align-items: flex-start; gap: 18px; padding: clamp(24px, 3vw, 36px); border: 1px solid var(--sheet-edge); border-radius: var(--r-4); background: var(--sheet); }
+.dl-cli-box > p { max-width: 64ch; font-size: 16px; line-height: 1.6; color: var(--fg-2); }
+@media (min-width: 820px) and (max-width: 1199px) { .pd__s { height: 308px; } .pd__w { transform: scale(.7); transform-origin: 50% 0; } }
+@media (max-width: 1023px) { .dl-on { grid-template-columns: minmax(0, 1fr); gap: 32px; } }
+@media (max-width: 819px) {
+  .pd-p[data-p] { transform: translate(var(--px), var(--py)) scale(var(--ps)); } .pd-far { display: none; } .pd-p:not([data-p]) { display: none; } .pd-up { transform: translate(16px, 47px); }
+  .pd__k button { padding: 0 14px; } .pd__n { min-height: 3em; }
+  .dl-files, .dl-files > :first-child .dl-list { grid-template-columns: minmax(0, 1fr); }
+}
+/* The line to 0.2 is short: no room is kept for a block below it */
+#cli .ed-head:last-child { margin-bottom: 0; }

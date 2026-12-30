@@ -178,7 +178,7 @@ export type TriageListWindowV1 = Readonly<{
      */
     facetCensus: TriageListFacetCensusV1;
     /** Blocked Tasks matching this Ready lens within the observed source window. */
-    notReadyReasonCounts?: Readonly<{ blocker_not_terminal: number; blocker_unreadable: number }>;
+    notReadyReasonCounts?: Readonly<TriageListNotReadyReasonCountsV1>;
     /**
      * `complete` only when every lane reported exhaustion and the row bound did
      * not truncate. A zero-row `partial` window is not an empty result.
@@ -264,7 +264,7 @@ export type SurfaceFilterSelectionV1 = Readonly<{
     states: readonly CorpusStateFilterValueV1[];
     attention: readonly CorpusAttentionFilterValueV1[];
     labels?: readonly string[];
-    ready?: boolean;
+    ready?: boolean | 'unstarted';
 }>;
 
 export const TRIAGE_LIST_NO_FILTERS_V1: SurfaceFilterSelectionV1 = Object.freeze({
@@ -283,8 +283,6 @@ export type TriageListOrderV1 = (typeof TRIAGE_LIST_ORDERS_V1)[number];
 export type TriageListLensV1 = Readonly<{
     /** The Tasks page supplies its calendar boundary; no source chooses a retention policy. */
     tasks?: Readonly<{ completedSinceMs: number }>;
-    /** Exact Task revisions whose mounted Session join observed release. Local to this window. */
-    releasedClaimVersions?: Readonly<Record<string, number>>;
     order: TriageListOrderV1;
     /** Explicit source ordering is acquired before paging, never locally re-ranked. */
     sort?: TriageListSortV1;
@@ -590,9 +588,11 @@ function compileTriageListFilterMatcherV1(
 }
 
 /** Pins retain identity and display text, but cannot claim unread status, attention or connection facts. */
+type TriageListNotReadyReasonCountsV1 = { blocker_not_terminal: number; blocker_unreadable: number; on_hold: number };
+
 export function createTriageListLensMatcherV1(
-    lens: Pick<TriageListLensV1, 'query' | 'filters' | 'releasedClaimVersions'>,
-    notReadyReasonCounts?: { blocker_not_terminal: number; blocker_unreadable: number },
+    lens: Pick<TriageListLensV1, 'query' | 'filters'>,
+    notReadyReasonCounts?: TriageListNotReadyReasonCountsV1,
 ) {
     const terms = parseTriageSearchQuery(lens.query);
     const matchesCompiledFilters = compileTriageListFilterMatcherV1(lens.filters);
@@ -607,13 +607,14 @@ export function createTriageListLensMatcherV1(
         if (!('presence' in entry) || entry.presence.kind !== 'present') return false;
         const snapshot = entry.content?.outcome.snapshot;
         const readiness = snapshot?.taskReadiness;
+        if (lens.filters.ready === 'unstarted') {
+            return snapshot?.state.presentation === 'active' && snapshot.state.stage === 'unstarted' && readiness?.ready === true;
+        }
         if (notReadyReasonCounts && readiness?.ready === false
-            && (readiness.reason === 'blocker_not_terminal' || readiness.reason === 'blocker_unreadable')) {
+            && (readiness.reason === 'blocker_not_terminal' || readiness.reason === 'blocker_unreadable' || readiness.reason === 'on_hold')) {
             notReadyReasonCounts[readiness.reason] += 1;
         }
-        const released = readiness?.ready === false && readiness.reason === 'task_claimed' && snapshot?.version !== undefined
-            && lens.releasedClaimVersions?.[triageEntryRowKey(entry.entryRef)] === snapshot.version;
-        return (released ? true : readiness?.ready) === lens.filters.ready;
+        return readiness?.ready === lens.filters.ready;
     };
 }
 
@@ -738,7 +739,7 @@ export function foldTriageListWindow(input: Readonly<{
     const unfilteredRows: TriageListRowV1[] = [];
     const rows: TriageListRowV1[] = [];
     const notReadyReasonCounts = input.lens.filters.ready === true
-        ? { blocker_not_terminal: 0, blocker_unreadable: 0 } : undefined;
+        ? { blocker_not_terminal: 0, blocker_unreadable: 0, on_hold: 0 } : undefined;
     const previewMembers: TriageListPreviewMemberV1[] | undefined = input.includePreviewMembers ? [] : undefined;
     const previousWindow = baseline?.window;
     const matchesLens = createTriageListLensMatcherV1(
@@ -797,8 +798,11 @@ export function foldTriageListWindow(input: Readonly<{
                 if (preview !== undefined) {
                     const previousMember = previousWindow?.previewMembers?.[previewMembers.length];
                     previewMembers.push(previousMember?.entryRef === row.entryRef
-                        && sameTriagePreviewAddressV1(previousMember.address, preview) ? previousMember
-                        : { entryRef: row.entryRef, address: { key: preview.key, repository: preview.repository } });
+                        && sameTriagePreviewAddressV1(previousMember.address, preview)
+                        && previousMember.address.headSha === preview.headSha
+                        && previousMember.address.nativeHead?.headBranch === preview.nativeHead?.headBranch
+                        && previousMember.address.nativeHead?.pullRequestNumber === preview.nativeHead?.pullRequestNumber
+                        ? previousMember : { entryRef: row.entryRef, address: preview });
                 }
             }
             if (searchTerms === undefined || triageEntryMatchesSearch(searchText, searchTerms)) rows.push(row);
@@ -935,7 +939,8 @@ function keepPriorSelectionFacts(input: Readonly<{
         (candidate) => candidate.sourceInstanceId === input.observation.sourceInstanceId,
     )?.outcome;
     if (read.kind !== 'present' || prior?.kind !== 'present') return input.observation;
-    const viewer = read.viewer.involvement.length === 0 ? prior.viewer : read.viewer;
+    const viewer = read.viewer.involvement.length > 0 ? read.viewer
+        : read.viewer.accountName === undefined ? prior.viewer : { ...prior.viewer, accountName: read.viewer.accountName };
     const oldHead = prior.snapshot.reviewRevision?.headSha;
     const newHead = read.snapshot.reviewRevision?.headSha;
     // A newly observed head invalidates a prior head's check/review summary.

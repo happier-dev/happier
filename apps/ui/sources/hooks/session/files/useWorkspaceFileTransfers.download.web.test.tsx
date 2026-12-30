@@ -235,6 +235,7 @@ describe('useWorkspaceFileTransfers web download cleanup', () => {
         expect(click).toHaveBeenCalledTimes(1);
         expect(write).toHaveBeenCalledExactlyOnceWith(new Uint8Array([1, 2, 3, 4]));
         expect(close).toHaveBeenCalledTimes(1);
+        expect(hook.getCurrent().downloadState).toMatchObject({ status: 'done', completion: 'unobservable' });
         expect(createObjectURL).toHaveBeenCalledWith(diskFile);
         expect(remove).not.toHaveBeenCalled();
         expect(removeEntry).not.toHaveBeenCalled();
@@ -246,6 +247,55 @@ describe('useWorkspaceFileTransfers web download cleanup', () => {
         expect(revokeObjectURL).toHaveBeenCalledWith('blob:test-download');
         expect(removeEntry).toHaveBeenCalledTimes(1);
         expect(abort).not.toHaveBeenCalled();
+    });
+
+    it('reports an OPFS write failure and releases the temporary file without a browser download', async () => {
+        const quotaError = new DOMException('Storage quota exceeded', 'QuotaExceededError');
+        const write = vi.fn(async () => { throw quotaError; });
+        const removeEntry = vi.fn(async () => {});
+        const click = vi.spyOn(browser.window.HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+        Object.defineProperty(browser.window.navigator, 'storage', {
+            configurable: true,
+            value: {
+                getDirectory: async () => ({
+                    getFileHandle: async () => ({
+                        createWritable: async () => ({ write, close: async () => {}, abort: async () => {} }),
+                    }),
+                    removeEntry,
+                }),
+            },
+        });
+        const hook = await renderTransfers();
+        let result: Awaited<ReturnType<ReturnType<typeof useWorkspaceFileTransfers>['startDownload']>> | undefined;
+        await act(async () => {
+            result = await hook.getCurrent().startDownload({ path: 'report.txt', asZip: false });
+        });
+
+        expect(write).toHaveBeenCalled();
+        expect(removeEntry).toHaveBeenCalledTimes(1);
+        expect(click).not.toHaveBeenCalled();
+        expect(result).toEqual({ ok: false, error: quotaError.message });
+        expect(hook.getCurrent().downloadState).toEqual({ status: 'error', error: quotaError.message, reason: 'other' });
+    });
+
+    it('reports an explicit cancel while a browser download is receiving bytes', async () => {
+        const chunk = harness.deferNextChunk();
+        const click = vi.spyOn(browser.window.HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+        const hook = await renderTransfers();
+        let pending!: ReturnType<ReturnType<typeof useWorkspaceFileTransfers>['startDownload']>;
+        await act(async () => {
+            pending = hook.getCurrent().startDownload({ path: 'report.txt', asZip: false });
+            await chunk.entered;
+        });
+
+        await act(async () => {
+            hook.getCurrent().cancelDownload();
+            chunk.release();
+            await expect(pending).resolves.toEqual({ ok: false, error: 'Download canceled', canceled: true });
+        });
+
+        expect(hook.getCurrent().downloadState).toEqual({ status: 'canceled' });
+        expect(click).not.toHaveBeenCalled();
     });
 
     it('rejects a prepared file above the configured web maximum before publishing any bytes', async () => {
@@ -261,7 +311,7 @@ describe('useWorkspaceFileTransfers web download cleanup', () => {
             });
         });
 
-        expect(hook.getCurrent().downloadState).toEqual({ status: 'error', error: 'File exceeds the web download size limit' });
+        expect(hook.getCurrent().downloadState).toEqual({ status: 'error', error: 'File exceeds the web download size limit', reason: 'tooLarge' });
         expect(harness.rpcRequests.some(request => request.method === RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK)).toBe(false);
         expect(click).not.toHaveBeenCalled();
         expect(createObjectURL).not.toHaveBeenCalled();
@@ -283,12 +333,12 @@ describe('useWorkspaceFileTransfers web download cleanup', () => {
             });
         });
 
-        expect(hook.getCurrent().downloadState).toEqual({ status: 'error', error: 'Downloaded size exceeded expected size' });
+        expect(hook.getCurrent().downloadState).toEqual({ status: 'error', error: 'Downloaded size exceeded expected size', reason: 'other' });
         expect(createObjectURL).not.toHaveBeenCalled();
         expect(click).not.toHaveBeenCalled();
     });
 
-    it('does not publish a browser download when unmounted while OPFS materializes the completed file', async () => {
+    it.each(['cancel', 'unmount'] as const)('does not publish a browser download after %s while OPFS materializes the completed file', async (withdrawal) => {
         const fileRequested = createDeferred<void>();
         const materializedFile = createDeferred<File>();
         const diskFile = new File([new Uint8Array([1, 2, 3, 4])], 'report.txt');
@@ -321,12 +371,14 @@ describe('useWorkspaceFileTransfers web download cleanup', () => {
         expect(getFile).toHaveBeenCalledTimes(1);
         expect(harness.rpcRequests.some(request => request.method === RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_FINALIZE)).toBe(true);
 
-        await hook.unmount();
+        if (withdrawal === 'unmount') await hook.unmount();
         await act(async () => {
+            if (withdrawal === 'cancel') hook.getCurrent().cancelDownload();
             materializedFile.resolve(diskFile);
             await expect(pending).resolves.toEqual({ ok: false, error: 'Download canceled', canceled: true });
         });
 
+        if (withdrawal === 'cancel') expect(hook.getCurrent().downloadState).toEqual({ status: 'canceled' });
         expect(removeEntry).toHaveBeenCalledTimes(1);
         expect(createObjectURL).not.toHaveBeenCalled();
         expect(appendChild).not.toHaveBeenCalled();

@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
-import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { create as createTar } from 'tar';
 
 import {
   SYSTEM_TASK_PROTOCOL_VERSION,
@@ -23,8 +24,6 @@ import {
   cleanupPersonalHomeRelocationUpload,
   PersonalHomeRelocationTransferCleanupError,
 } from '@happier-dev/cli-common/firstPartyRuntime';
-import { reloadConfiguration } from '@/configuration';
-import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { captureConsoleText, captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 
 import { handleHomeCliCommand, handleHomeCommand, type HomeCommandDeps } from './home';
@@ -92,8 +91,11 @@ function expectJsonSafeSshTaskWithoutTrustedHostKey(spec: unknown): void {
 
 const selectedAccountServicePresentation = {
   displayName: 'Work Accounts',
-  endpoint: 'https://accounts.example.test',
-  serverIdentityId: 'srv_accounts',
+  selection: {
+    endpoint: 'https://accounts.example.test',
+    serverIdentityId: 'srv_accounts',
+    canonicalServerUrl: 'https://accounts.example.test',
+  },
 } as const;
 
 function erasePrompt(result: SystemTaskResult): ScriptedTaskResult {
@@ -243,7 +245,7 @@ const relocationInspectionNone = success('inspect', {
   relocationRecovery: { status: 'none' },
 });
 
-function createRelocationOutcomeDeps(personalHome: SystemTaskJsonObject): HomeCommandDeps {
+function createRelocationOutcomeDeps(personalHome: SystemTaskJsonObject, beforeResult?: () => void): HomeCommandDeps {
   const descriptor = {
     v: 1 as const,
     homeServerIdentityId: 'srv_home1',
@@ -251,7 +253,7 @@ function createRelocationOutcomeDeps(personalHome: SystemTaskJsonObject): HomeCo
     revision: 4,
     endpoints: [{ kind: 'iroh' as const, endpointId: 'a'.repeat(64) }],
   };
-  return createDeps([
+  const { deps, poll } = createDeps([
     homeStatus,
     relocationInspectionNone,
     success('relocation-task', { action: 'personalHome.relocate', personalHome }),
@@ -260,7 +262,23 @@ function createRelocationOutcomeDeps(personalHome: SystemTaskJsonObject): HomeCo
     readRelocationSourceProfile: async () => ({ profileId: 'home-profile', name: 'My Home', descriptor }),
     publishRelocationDescriptor: async ({ descriptor: next }) => next,
     readRelocationDescriptor: async () => descriptor,
-  }).deps;
+  });
+  if (!beforeResult) return deps;
+  const defaultPoll = poll.getMockImplementation()!;
+  const createRunner = deps.createRunner;
+  return { ...deps, createRunner: (...args) => {
+    const runner = createRunner(...args);
+    return { ...runner, poll: async request => {
+      if (request.taskId !== 'task-3') return await defaultPoll();
+      if (request.cursor === 0) return {
+        events: [{ protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION, taskId: request.taskId, tsMs: 1, type: 'progress', stepId: 'ssh.payload.transfer', message: 'Transferring the remote Happier payload' },
+          { protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION, taskId: request.taskId, tsMs: 2, type: 'progress', stepId: 'personal_home.stopping_source' }],
+        nextCursor: 1, result: null, pendingPrompt: null,
+      };
+      beforeResult();
+      return await defaultPoll();
+    } };
+  } };
 }
 
 const emptyInspection = success('inspect', {
@@ -310,20 +328,6 @@ describe('handleHomeCommand', () => {
     expect(text).toContain('Work Accounts (https://accounts.example.test)');
     expect(createPersonalHome).toHaveBeenCalledOnce();
     expect(promptInput).not.toHaveBeenCalled();
-  });
-
-  it('refuses an alpha CLI before it prepares a Home', async () => {
-    const env = createEnvKeyScope(['HAPPIER_PUBLIC_RELEASE_CHANNEL']);
-    env.patch({ HAPPIER_PUBLIC_RELEASE_CHANNEL: 'alpha' });
-    reloadConfiguration();
-    try {
-      // The refusal comes before the real default deps can install anything.
-      await expect(handleHomeCommand(['create', '--json'])).rejects.toMatchObject({ code: 'unsupported' });
-      await expect(handleHomeCommand(['create', '--json', '--channel', 'alpha'])).rejects.toMatchObject({ code: 'unsupported' });
-    } finally {
-      env.restore();
-      reloadConfiguration();
-    }
   });
 
   it('leaves it to the linking step when no sign-in service answers before creation', async () => {
@@ -387,10 +391,7 @@ describe('handleHomeCommand', () => {
       homeServerIdentityId: 'srv_personal_home',
       relink: false,
       signal: undefined,
-      expectedAccountServiceSelection: {
-        endpoint: selectedAccountServicePresentation.endpoint,
-        serverIdentityId: selectedAccountServicePresentation.serverIdentityId,
-      },
+      expectedAccountServiceSelection: selectedAccountServicePresentation.selection,
     });
     expect(process.exitCode).toBeUndefined();
   });
@@ -447,6 +448,58 @@ describe('handleHomeCommand', () => {
       });
     } finally {
       output.restore();
+    }
+  });
+
+  it('reports the account-mode refusal for explicit linking and keeps Home creation successful', async () => {
+    const { CliAccountModeDowngradeUnverifiedError } = await import('@/api/client/accountModeAdmission');
+    const refusal = new CliAccountModeDowngradeUnverifiedError('account_service');
+    const { code, message } = refusal;
+    const { deps } = createDeps([], {
+      linkAccount: async () => ({ kind: 'failed', refusal }),
+      createPersonalHome: async () => ({
+        profileId: 'personal-home',
+        homeServerIdentityId: 'srv_personal_home',
+        canonicalServerUrl: 'http://127.0.0.1:43123',
+        accountCreated: true,
+      }),
+      reconcileCreatedHome: async () => undefined,
+    });
+    const output = captureStdoutJsonOutput();
+    const previousExitCode = process.exitCode;
+    process.exitCode = undefined;
+
+    try {
+      await handleHomeCliCommand({
+        args: ['home', 'link-account', '--home', 'srv_personal_home', '--json'],
+        rawArgv: [],
+        terminalRuntime: null,
+      }, deps);
+      expect(output.json()).toMatchObject({ ok: false, error: { code, message } });
+      expect(process.exitCode).toBe(1);
+    } finally {
+      output.restore();
+      process.exitCode = previousExitCode;
+    }
+
+    const created = captureStdoutJsonOutput();
+    try {
+      await handleHomeCommand(['create', '--yes', '--json', '--link-account', 'auto'], deps);
+      expect(created.json()).toMatchObject({
+        ok: true,
+        data: { status: 'complete', accountServiceLink: { kind: 'failed', refusal: { code, message, retryable: false } } },
+      });
+    } finally {
+      created.restore();
+    }
+
+    const consoleOutput = captureConsoleText();
+    try {
+      await handleHomeCommand(['create', '--yes', '--link-account', 'auto'], deps);
+      expect(consoleOutput.text()).toContain('Personal Home ready');
+      expect(consoleOutput.text()).toContain(message);
+    } finally {
+      consoleOutput.restore();
     }
   });
 
@@ -523,6 +576,15 @@ describe('handleHomeCommand', () => {
     expect(pairDevice).toHaveBeenCalledOnce();
   });
 
+  it('says how to recover when this CLI needs the current Account keys to pair a device', async () => {
+    const pairDevice = vi.fn(async () => ({ kind: 're_link_required' as const }));
+    const { deps } = createDeps([], { pairDevice, isInteractiveTerminal: () => true });
+
+    await expect(handleHomeCommand(['pair-device'], deps)).rejects.toMatchObject({
+      code: 're_link_required', message: expect.stringContaining('recovery key'),
+    });
+  });
+
   it('preserves explicit Account Service relink conflict semantics', async () => {
     const linkAccount = vi.fn(async (input: Readonly<{ relink: boolean }>) => input.relink
       ? ({ kind: 'linked' as const, homeServerIdentityId: 'srv_home' })
@@ -593,10 +655,7 @@ describe('handleHomeCommand', () => {
 
   it('admits the selected artifact before starting local Personal Home bootstrap, then reconciles the adopted Home', async () => {
     const order: string[] = [];
-    const createPersonalHome = vi.fn(async (input: Readonly<{
-      channel: 'stable' | 'preview' | 'dev';
-      mode: 'user' | 'system';
-    }>) => {
+    const createPersonalHome = vi.fn<NonNullable<HomeCommandDeps['createPersonalHome']>>(async input => {
       order.push('create');
       expect(input).toEqual({ channel: 'preview', mode: 'system' });
       return {
@@ -623,7 +682,11 @@ describe('handleHomeCommand', () => {
     expect(start).not.toHaveBeenCalled();
   });
 
-  it('uses the current CLI release ring when --channel is omitted', async () => {
+  it.each([
+    { currentChannel: 'dev', args: [], expectedChannel: 'dev' },
+    { currentChannel: 'alpha', args: [], expectedChannel: 'alpha' },
+    { currentChannel: 'stable', args: ['--channel', 'alpha'], expectedChannel: 'alpha' },
+  ] as const)('creates a Home on $expectedChannel from $currentChannel with $args', async ({ currentChannel, args, expectedChannel }) => {
     const controller = new AbortController();
     const createPersonalHome = vi.fn(async () => ({
       profileId: 'personal-home',
@@ -634,14 +697,14 @@ describe('handleHomeCommand', () => {
     const { deps } = createDeps([], {
       createPersonalHome,
       reconcileCreatedHome: async () => undefined,
-      resolveDefaultChannel: () => 'dev',
+      resolveDefaultChannel: () => currentChannel,
       isInteractiveTerminal: () => false,
     });
 
-    await handleHomeCommand(['create', '--yes'], deps, controller.signal);
+    await handleHomeCommand(['create', '--yes', ...args], deps, controller.signal);
 
     expect(createPersonalHome).toHaveBeenCalledWith(
-      { channel: 'dev', mode: 'user' },
+      { channel: expectedChannel, mode: 'user' },
       { allowErasedRuntimeRecreate: true, signal: controller.signal },
     );
   });
@@ -725,7 +788,10 @@ describe('handleHomeCommand', () => {
     expect(process.exitCode).toBeUndefined();
   });
 
-  it('reports an optional post-create pairing failure without failing or claiming Home rollback', async () => {
+  it.each<{ pairing: SystemTaskJsonObject; message: string }>([
+    { pairing: { kind: 'failed', status: 503 }, message: 'pairing is incomplete' },
+    { pairing: { kind: 'features_failed', cause: { status: 'error', reason: 'response_status', httpStatus: 401 } }, message: 'HTTP 401' },
+  ])('reports optional post-create pairing failure $pairing.kind', async ({ pairing, message }) => {
     const remoteCreated = success('remote-create-pair-failed', {
       action: 'personalHome.create',
       personalHome: {
@@ -736,7 +802,7 @@ describe('handleHomeCommand', () => {
         channel: 'stable',
         mode: 'user',
         descriptor: { v: 1, homeServerIdentityId: 'srv_remote_home', canonicalServerUrl: 'http://127.0.0.1:43123', revision: 1, endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }] },
-        pairing: { kind: 'failed', status: 503 },
+        pairing,
         invokingClientEnrollment: { kind: 'not_requested' },
       },
     });
@@ -747,7 +813,7 @@ describe('handleHomeCommand', () => {
 
     const text = output.mock.calls.flat().join('\n');
     expect(text).toContain('Remote Personal Home ready');
-    expect(text).toContain('pairing is incomplete');
+    expect(text).toContain(message);
     expect(text).not.toMatch(/rolled back|removed|creation failed/i);
     expect(process.exitCode).toBeUndefined();
   });
@@ -788,10 +854,7 @@ describe('handleHomeCommand', () => {
       homeServerIdentityId: descriptor.homeServerIdentityId,
       relink: false,
       signal: undefined,
-      expectedAccountServiceSelection: {
-        endpoint: selectedAccountServicePresentation.endpoint,
-        serverIdentityId: selectedAccountServicePresentation.serverIdentityId,
-      },
+      expectedAccountServiceSelection: selectedAccountServicePresentation.selection,
     });
   });
 
@@ -1161,6 +1224,34 @@ describe('handleHomeCommand', () => {
     } });
   });
 
+  it.each([
+    ['recover-restore', 'personalHome.recoverRestore', 'rolled_back', true],
+    ['restore', 'personalHome.restore', 'rolled_back', false],
+    ['recover-restore', 'personalHome.recoverRestore', 'recovery_required', false],
+  ] as const)('reports SSH %s outcome %s once in JSON', async (command, action, outcome, ok) => {
+    const result = remoteResult('remote-operation', action, { outcome });
+    const { deps } = createDeps([result]);
+    const output = captureStdoutJsonOutput();
+    const previousExitCode = process.exitCode;
+    process.exitCode = undefined;
+    try {
+      await handleHomeCliCommand({
+        args: ['home', command, '--ssh', 'dev@example.test', '--yes', '--json',
+          ...(command === 'restore' ? ['./backup.tar'] : [])],
+        rawArgv: [],
+        terminalRuntime: null,
+      }, deps);
+
+      expect(output.json()).toMatchObject(ok
+        ? { ok, data: { personalHome: { outcome } } }
+        : { ok, error: { code: 'personal_home_restore_incomplete', outcome } });
+      expect(process.exitCode).toBe(ok ? 0 : 1);
+    } finally {
+      process.exitCode = previousExitCode;
+      output.restore();
+    }
+  });
+
   it('omits an absent trusted host key from every remote Home task spec and keeps the payload JSON-safe', async () => {
     const createHarness = createDeps([
       failure('remote-create', 'payload_captured', 'Stop after capturing the task payload.'),
@@ -1376,6 +1467,22 @@ describe('handleHomeCommand', () => {
       expect(output.text()).toContain('Personal Home relocation is pending');
       expect(output.text()).toContain('--recovery-action return_to_source');
       expect(process.exitCode).toBe(1);
+    } finally {
+      output.restore();
+    }
+  });
+
+  it('prints SSH install progress during a text relocation before the result settles', async () => {
+    const output = captureConsoleText();
+    try {
+      await handleHomeCommand(['relocate', '--target', 'dev@example.test', '--yes'], createRelocationOutcomeDeps({
+        operationId: 'relocation-fixed', status: 'committed',
+        destinationMachineId: 'dev@example.test', sourceDescriptorRevision: 4,
+      }, () => {
+        expect(output.text()).toContain('Transferring the remote Happier payload');
+        expect(output.text()).toContain('Stopping the Home on this computer');
+        expect(output.text()).not.toContain('personal_home.');
+      }));
     } finally {
       output.restore();
     }
@@ -1971,6 +2078,7 @@ describe('handleHomeCommand', () => {
     } as const;
     const runPersonalHomeCommand = async ({ args }: { args: readonly string[] }): Promise<SystemTaskJsonObject> => {
       destinationArgs.push([...args]);
+      if (args[0] === 'relay') return { ok: true, kind: 'relay_host_status', data: { installed: false, relayUrl: null } };
       if (!args.includes('--prepare-upload')) return stagedFacts;
       const output = captureStdoutJsonOutput<{
         result: { data: SystemTaskJsonObject };
@@ -2205,6 +2313,31 @@ describe('handleHomeCommand', () => {
     }) });
   });
 
+  it.each([
+    ['prepared', 'rollback_available', ['/data/home.restore-stage-123']],
+    ['preserving', 'rollback_available', ['/data/home']],
+    ['promoting', 'rollback_available', ['/data/home']],
+    ['applying_configuration', 'rollback_available', ['/data/home']],
+    ['activating', 'rollback_available', ['/data/home']],
+    ['completed', 'finalization_available', ['/data/home']],
+    ['rolling_back', 'rollback_available', ['/data/home']],
+  ] as const)('points status at the interrupted %s restore recovery for the selected runtime', async (phase, status, affectedTargets) => {
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const inspection = success('inspect', {
+      ...nonEmptyInspectionData,
+      running: false,
+      restoreRecovery: { status, phase, affectedTargets: [...affectedTargets] },
+    });
+    const { deps } = createDeps([homeStatus, inspection]);
+
+    await handleHomeCommand(['status', '--channel', 'preview', '--mode', 'system'], deps);
+
+    const message = output.mock.calls.flat().join('\n');
+    expect(message).toContain('happier home recover-restore --channel preview --mode system');
+    expect(message).toContain(phase === 'prepared' ? 'clear the staged restore' : phase === 'completed' ? 'finish recovery' : 'roll it back');
+    expect(message).not.toContain('Owned erase path');
+  });
+
   it('returns a stable no-op without starting recovery when no restore recovery is needed', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const { deps, start } = createDeps([homeStatus, nonEmptyInspection]);
@@ -2218,14 +2351,14 @@ describe('handleHomeCommand', () => {
     await expect(handleHomeCommand(['recover-restore', '--yes'], deps)).rejects.toMatchObject({ code: 'restore_recovery_ambiguous' });
     expect(start).toHaveBeenCalledTimes(2);
   });
-  it('rejects completed restore finalization facts through recover-restore', async () => {
+  it('runs recovery when a completed restore needs finalization', async () => {
     const finalization = success('inspect', { ...nonEmptyInspectionData, restoreRecovery: { status: 'finalization_available', affectedTargets: ['/data/home', '/data/home.rollback'] } });
-    const { deps, start } = createDeps([homeStatus, finalization]);
-
-    await expect(handleHomeCommand(['recover-restore', '--yes'], deps))
-      .rejects.toMatchObject({ code: 'personal_home_inspection_incomplete' });
-
-    expect(start).toHaveBeenCalledTimes(2);
+    const { deps, start } = createDeps([homeStatus, finalization, success('recover', { outcome: 'restored' })]);
+    await handleHomeCommand(['recover-restore', '--yes'], deps);
+    expect(start).toHaveBeenLastCalledWith({ spec: expect.objectContaining({
+      kind: PERSONAL_HOME_SYSTEM_TASK_KINDS.restore,
+      params: expect.objectContaining({ action: 'recover' }),
+    }) });
   });
 
   it('does not expose the removed finalize-restore command', async () => {
@@ -2266,11 +2399,25 @@ describe('handleHomeCommand', () => {
     expect(output.mock.calls.flat().join('\n')).toMatch(/Home needs attention: true/iu);
   });
 
+  it('tells the person what their backup contains', async () => {
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const backup = success('backup', { path: '/work/backup.tar', sha256: 'abc' });
+    const { deps } = createDeps([homeStatus, backup]);
+
+    await handleHomeCommand(['backup'], deps);
+
+    expect(output.mock.calls.flat().join('\n')).toContain(
+      'It contains readable conversations, Home data, the Home master secret, and trusted-device state.',
+    );
+  });
+
   it('rejects home status for a generic managed runtime before starting inspect', async () => {
     const genericStatus = success('status', { installed: true, purpose: { kind: 'generic' } });
     const { deps, start } = createDeps([genericStatus]);
 
-    await expect(handleHomeCommand(['status'], deps)).rejects.toThrow(/not a Personal Home/i);
+    await expect(handleHomeCommand(['status'], deps)).rejects.toMatchObject({
+      code: 'purpose_not_personal_home', message: expect.stringContaining('self-host-runtime#moving-a-managed-home-to-another-computer'),
+    });
     expect(start).toHaveBeenCalledOnce();
   });
 
@@ -2412,6 +2559,68 @@ describe('handleHomeCommand', () => {
         expectedHomeServerIdentityId: 'home-from-backup',
       },
     } });
+  });
+
+  it('installs an absent runtime at the verified backup address and restores its Home identity', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'home-replacement-'));
+    const archivePath = join(root, 'backup.tar');
+    const canonicalServerUrl = 'http://127.0.0.1:41234';
+    const homeServerIdentityId = 'home-from-backup';
+    const output = captureConsoleText();
+    try {
+      const secret = 'fixture-secret';
+      const files = {
+        'configuration/home.env.json': JSON.stringify({
+          homeServerIdentityId,
+          canonicalServerUrl,
+          encryptionStoragePolicy: 'plaintext_only',
+          defaultAccountMode: 'plain',
+          plainAccountSettingsAtRest: 'none',
+          plainAccountCredentialsAtRest: 'none',
+          plainAccountArtifactsAtRest: 'none',
+          anonymousSignupPhase: 'loopback-bootstrap-then-disabled',
+          homeDeviceApprovalRequired: true,
+        }),
+        'database/home.sqlite': 'fixture-database',
+        'secrets/handy-master-secret.txt': secret,
+      };
+      const entries = await Promise.all(Object.entries(files).map(async ([path, data]) => {
+        await mkdir(join(root, path, '..'), { recursive: true });
+        await writeFile(join(root, path), data);
+        return { path, size: Buffer.byteLength(data), sha256: createHash('sha256').update(data).digest('hex') };
+      }));
+      await writeFile(join(root, 'manifest.json'), JSON.stringify({
+        format: 'happier-personal-home-backup', version: 1, createdAt: new Date(0).toISOString(),
+        happierVersion: '0.0.0', schemaVersion: '1', homeServerIdentityId,
+        databaseProvider: 'sqlite', filesProvider: 'local', sourcePlatform: 'linux', sourceRuntimeMode: 'user',
+        masterSecretFingerprint: createHash('sha256').update(secret).digest('hex'), entries,
+      }));
+      await createTar({ cwd: root, file: archivePath }, ['manifest.json', ...Object.keys(files)]);
+      const { deps, start } = createDeps([
+        success('status', { installed: false, dataPresent: false }),
+        success('install', { relayUrl: canonicalServerUrl, mode: 'user' }),
+        success('restore', { outcome: 'restored' }),
+      ]);
+
+      await handleHomeCommand(['restore', archivePath], deps);
+
+      const purpose = { kind: 'personal-home', canonicalServerUrl };
+      expect(start.mock.calls.map(([{ spec }]) => spec.kind)).toEqual([
+        'relay.runtime.status.v1', 'relay.runtime.installOrUpdate.v1', PERSONAL_HOME_SYSTEM_TASK_KINDS.restore,
+      ]);
+      expect(start.mock.calls[1]?.[0].spec.params).toMatchObject({
+        purpose,
+        expectedPersonalHomeState: { installed: false, canonicalServerUrl: null, dataPresent: false },
+      });
+      expect(start.mock.calls[2]?.[0].spec.params).toMatchObject({
+        purpose, expectedHomeServerIdentityId: homeServerIdentityId,
+      });
+      expect(start.mock.calls[2]?.[0].spec.params).not.toHaveProperty('confirmOverwrite');
+      expect(output.text()).toContain(`the backup address ${canonicalServerUrl}`);
+    } finally {
+      output.restore();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('keeps a verified identity mismatch fail-closed even when the destination is empty', async () => {

@@ -52,6 +52,7 @@ type VisibleAutomationsSlice = Readonly<{
     automations: readonly AutomationDefinition[];
 }>;
 
+const DEFINITION_READ_SCOPE: StorageSubscriptionScope = Object.freeze({ automationDefinitionRead: true });
 const EMPTY_AUTOMATION_DEFINITIONS: readonly AutomationDefinition[] = Object.freeze([]);
 const EMPTY_VISIBLE_AUTOMATIONS: VisibleAutomationsSlice = Object.freeze({
     hasAny: false,
@@ -190,27 +191,26 @@ function AutomationsLatestRunsWidget(props: HubSectionProps) {
         return projectLatestAutomationRuns({ automations: EMPTY_AUTOMATION_DEFINITIONS, runs, count: runs.length });
     }, [runWindow.rows]);
 
-    const [definitions, setDefinitions] = React.useState<'loading' | 'loaded' | 'failed'>('loading');
+    const definitions = useStorage(state => lifetime && state.automationDefinitionRead?.lifetime === lifetime
+        ? state.automationDefinitionRead.result.kind : null, presented ? DEFINITION_READ_SCOPE : EMPTY_STORAGE_SCOPE);
     const [retryRevision, retryDefinitions] = React.useReducer((revision: number) => revision + 1, 0);
     const lastRetryRevisionRef = React.useRef(0);
     React.useEffect(() => {
         if (!lifetime?.isCurrent()) return;
         const release = retainAutomationCatalogDemand(lifetime);
-        let current = true;
         const forceRefresh = retryRevision !== lastRetryRevisionRef.current;
         lastRetryRevisionRef.current = retryRevision;
-        void (forceRefresh ? sync.refreshAutomations() : sync.ensureAutomationsRead()).then(
-            () => { if (current) setDefinitions('loaded'); },
-            () => { if (current) setDefinitions('failed'); },
-        );
-        return () => { current = false; release(); };
+        void sync.ensureAutomationsRead({ forceRefresh, settleOnFirstAttempt: true }).catch(() => {
+            // The definition reader publishes the outcome and any subsequent recovery.
+        });
+        return release;
     }, [lifetime, retryRevision]);
     const retryRuns = runWindow.retry;
     const refresh = React.useCallback(() => {
         retryDefinitions();
         retryRuns();
     }, [retryRuns]);
-    const failed = definitions === 'failed' || runWindow.status === 'failed';
+    const failed = definitions === 'unavailable' || runWindow.status === 'failed';
 
     const openAutomations = React.useCallback(() => {
         router.push(AUTOMATIONS_ROUTE as never);
@@ -237,7 +237,7 @@ function AutomationsLatestRunsWidget(props: HubSectionProps) {
         };
     } else if (failed) {
         body = latestRunsErrorBody(refresh);
-    } else if (runWindow.knownAt === null || (definitions === 'loading' && !automationSlice.hasAny)) {
+    } else if (runWindow.knownAt === null || (definitions === null && !automationSlice.hasAny)) {
         // First load only. Automations this device already knows, or an answered read that found none,
         // answer at once; the refresh behind them (each return to Home) never puts a known answer back into a skeleton.
         body = { kind: 'loading', accessibilityLabel: t('homeWidgets.latestRunsLoading') };
@@ -302,12 +302,12 @@ const LatestRunsGlance = React.memo(function LatestRunsGlance(props: Readonly<{ 
     const { theme } = useUnistyles();
     const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
     const nowMs = Date.now();
-    const summary = summarizeLatestAutomationRuns(props.rows, nowMs, -new Date(nowMs).getTimezoneOffset(), props.historyComplete);
-    // The ribbon draws the runs the summary counted (from `sinceMs`), a Run still going hollow.
-    const sinceMs = summary.sinceMs;
+    const summary = summarizeLatestAutomationRuns(props.rows, nowMs, props.historyComplete);
+    // The ribbon draws the summary's window, with a hollow tick for a Run still going.
+    const { sinceMs, untilMs } = summary;
     const ticks = React.useMemo(() => props.rows.flatMap((row): TickRibbonTick[] =>
-        row.startedAt === null || (sinceMs !== null && row.startedAt < sinceMs) ? []
-            : [{ at: row.startedAt, magnitude: (row.durationMs ?? 0) / MINUTE_MS, marked: true, outlined: row.tone === 'active' }]), [props.rows, sinceMs]);
+        row.startedAt === null || (sinceMs !== null && row.startedAt < sinceMs) || (untilMs !== null && row.startedAt >= untilMs) ? []
+            : [{ at: row.startedAt, magnitude: (row.durationMs ?? 0) / MINUTE_MS, marked: true, outlined: row.tone === 'active' }]), [props.rows, sinceMs, untilMs]);
     const first = ticks.reduce((earliest, tick) => Math.min(earliest, tick.at), nowMs);
     // Only a day's time line has room for what is still to come: older Runs would squeeze into its edge.
     const next = summary.period === 'today' && props.nextRunAt !== null && props.nextRunAt > nowMs ? props.nextRunAt : null;

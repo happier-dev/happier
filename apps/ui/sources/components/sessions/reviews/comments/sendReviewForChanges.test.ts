@@ -4,6 +4,8 @@ import { buildReviewCommentsOutboundMessage } from '@/sync/domains/input/reviewC
 import type { ReviewCommentDraft } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
 import {
     getExistingSessionDraftProjection,
+    getSessionDraftSnapshot,
+    readSessionScmDraftFromDraft,
     resetSessionDraftRepositoryForTests,
     writeExistingSessionDraft,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
@@ -33,6 +35,8 @@ function draft(id: string, includeInPrompt = true): ReviewCommentDraft {
         createdAt: 1,
     } as ReviewCommentDraft;
 }
+
+const prKey = 'repo:feature';
 
 describe('sendReviewForChanges', () => {
     afterEach(() => {
@@ -75,6 +79,45 @@ describe('sendReviewForChanges', () => {
         expect(getExistingSessionDraftProjection(SCOPE, 's1')?.text ?? '').toBe('');
         expect(clearSentDrafts).toHaveBeenCalledTimes(1);
         expect(clearSentDrafts).toHaveBeenCalledWith([drafts[0], drafts[1]]);
+    });
+
+    it("leaves the Session's other unsent drafts alone, also one edited while the message is on its way", async () => {
+        const { sendReviewForChanges } = await import('./sendReviewForChanges');
+        const write = (patch: Parameters<typeof writeExistingSessionDraft>[0]['patch']) =>
+            writeExistingSessionDraft({ scope: SCOPE, sessionId: 's1', patch });
+        write({
+            text: 'Address these.',
+            scmCommitMessageV1: 'My unsent commit',
+            executionRunLauncher: { key: 'review', patch: { text: 'My unsent Run' } },
+        });
+        submitMessageSpy.mockImplementation(async (_sessionId, _text, _display, _meta, options) => {
+            write({ scmPullRequestV1: { key: prKey, value: { title: 'My unsent pull request', body: '', base: 'main', draft: true } } });
+            options?.onOutboundHandoff?.({ localId: 'local-1', persistence: 'direct' });
+        });
+
+        await expect(sendReviewForChanges({
+            sessionId: 's1', accountLifetime: lifetime, drafts: [draft('a')], reviewScope: null, clearSentDrafts: vi.fn(),
+        })).resolves.toBe('sent');
+
+        const document = getSessionDraftSnapshot(SCOPE, { kind: 'session', sessionId: 's1' })?.document;
+        expect(getExistingSessionDraftProjection(SCOPE, 's1')?.text ?? '').toBe('');
+        expect(readSessionScmDraftFromDraft(document, prKey)).toMatchObject({
+            commitMessage: 'My unsent commit', pullRequest: { title: 'My unsent pull request' },
+        });
+        expect(document).toMatchObject({ extensions: { happier: { 'executionRunLauncherV1:review:text': { value: 'My unsent Run' } } } });
+    });
+
+    it('keeps text typed while the message is on its way', async () => {
+        const { sendReviewForChanges } = await import('./sendReviewForChanges');
+        writeExistingSessionDraft({ scope: SCOPE, sessionId: 's1', patch: { text: 'Address these.' } });
+        submitMessageSpy.mockImplementation(async (_sessionId, _text, _display, _meta, options) => {
+            writeExistingSessionDraft({ scope: SCOPE, sessionId: 's1', patch: { text: 'And one more thing' } });
+            options?.onOutboundHandoff?.({ localId: 'local-1', persistence: 'direct' });
+        });
+        await expect(sendReviewForChanges({
+            sessionId: 's1', accountLifetime: lifetime, drafts: [draft('a')], reviewScope: null, clearSentDrafts: vi.fn(),
+        })).resolves.toBe('sent');
+        expect(getExistingSessionDraftProjection(SCOPE, 's1')?.text).toBe('And one more thing');
     });
 
     it('keeps the draft and the comments when the send is refused', async () => {
@@ -122,6 +165,39 @@ describe('sendReviewForChanges', () => {
             sessionId: 's1', accountLifetime: lifetime, drafts: [draft('a')], reviewScope: null, clearSentDrafts,
         })).resolves.toBe('failed');
         expect(getExistingSessionDraftProjection(SCOPE, 's1')?.text).toBe('Please fix.');
+        expect(clearSentDrafts).not.toHaveBeenCalled();
+    });
+
+    it('hands off a review addressed to an attached Run without sending to the Session', async () => {
+        const { sendReviewForChanges } = await import('./sendReviewForChanges');
+        writeExistingSessionDraft({
+            scope: SCOPE, sessionId: 's1',
+            patch: { text: 'Please revise this.', routing: {
+                recipient: { mode: 'manual', recipient: { kind: 'execution_run', runId: 'run-1' } },
+            } },
+        });
+        const clearSentDrafts = vi.fn();
+
+        await expect(sendReviewForChanges({
+            sessionId: 's1', accountLifetime: lifetime, drafts: [draft('a')], reviewScope: null, clearSentDrafts,
+        })).resolves.toBe('handoff');
+        expect(submitMessageSpy).not.toHaveBeenCalled();
+        expect(clearSentDrafts).not.toHaveBeenCalled();
+        expect(getSessionDraftSnapshot(SCOPE, { kind: 'session', sessionId: 's1' })?.document).toMatchObject({
+            target: { routing: { recipient: { value: { recipient: { kind: 'execution_run', runId: 'run-1' } } } } },
+        });
+    });
+
+    it('hands off a review while the saved text is meant for another Session', async () => {
+        const { sendReviewForChanges } = await import('./sendReviewForChanges');
+        writeExistingSessionDraft({ scope: SCOPE, sessionId: 's1',
+            patch: { text: 'What do you think?', sessionMessaging: { kind: 'ask', target: { selector: 'manager' } } } });
+        const clearSentDrafts = vi.fn();
+
+        await expect(sendReviewForChanges({
+            sessionId: 's1', accountLifetime: lifetime, drafts: [draft('a')], reviewScope: null, clearSentDrafts,
+        })).resolves.toBe('handoff');
+        expect(submitMessageSpy).not.toHaveBeenCalled();
         expect(clearSentDrafts).not.toHaveBeenCalled();
     });
 

@@ -51,12 +51,15 @@ export type SelectableRowProps = Readonly<{
      */
     value?: string;
     right?: React.ReactNode;
+    /** A choice's icon and mark stand in the middle of its two lines (the page editor's Publish); otherwise beside its title. */
+    accessoriesCentered?: boolean;
     /** Renders the right accessory beside, rather than inside, the row activation target. */
     rightElementOutsidePressable?: boolean;
     leftGap?: number;
 
     selected?: boolean;
     disabled?: boolean;
+    disabledReason?: string | undefined;
     /**
      * When `disabled`, the row will not be pressable. Set this to true when the row
      * contains nested interactive elements (e.g. menu buttons) that must remain
@@ -191,6 +194,7 @@ const stylesheet = StyleSheet.create((theme) => {
     subtitle: {
         ...Typography.default(),
         flexShrink: 1,
+        minWidth: 0,
         color: paint.secondary.color,
         fontSize: HAPPIER_MENU_ROW_TEXT.subtitle.fontSize,
         lineHeight: HAPPIER_MENU_ROW_TEXT.subtitle.lineHeight,
@@ -312,11 +316,12 @@ export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>
     const webRole = Platform.OS === 'web' && props.onPress && (!disabled || explicitWebRole)
         ? (explicitWebRole ?? 'button')
         : undefined;
-    const isRadio = props.accessibilityRole !== undefined || webRole === 'radio' || webRole === 'checkbox';
+    const role = Platform.OS === 'web' ? webRole : props.accessibilityRole;
+    const isCheckable = role === 'radio' || role === 'checkbox' || role === 'menuitemradio' || role === 'menuitemcheckbox';
     const accessibilityLabel = props.accessibilityLabel ?? (
         webRole ? buildActionRowAccessibilityLabel([props.title, props.value, props.subtitle]) : undefined
     );
-    const accessibilityState = isRadio
+    const accessibilityState = isCheckable
         ? {
             checked: props.accessibilityChecked ?? selected,
             ...(disabled ? { disabled: true } : {}),
@@ -363,8 +368,8 @@ export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>
         accessibilityRole: Platform.OS === 'web' ? undefined : (props.accessibilityRole ?? (props.onPress ? 'button' : undefined)),
         accessibilityLabel,
         ...(webRole ? { role: webRole } : undefined),
-        ...(isRadio && Platform.OS === 'web' ? { 'aria-checked': props.accessibilityChecked ?? selected } : undefined),
-        ...(Platform.OS === 'web' && props.accessibilityButtonSelected !== undefined
+        ...(isCheckable && Platform.OS === 'web' ? { 'aria-checked': props.accessibilityChecked ?? selected } : undefined),
+        ...(webRole === 'button' && props.accessibilityButtonSelected !== undefined
             ? { 'aria-pressed': props.accessibilityButtonSelected }
             : undefined),
         ...(Platform.OS === 'web' && props.tabIndex !== undefined ? { tabIndex: props.tabIndex } : undefined),
@@ -375,7 +380,11 @@ export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>
     };
 
     return <HappierOptionRow
-        themeSurface={isMenu ? resolveThemeSurfaceAddress({ surface: 'menu', part: 'row' }, { disabled, selected }) : undefined}
+        themeSurface={isMenu ? resolveThemeSurfaceAddress({ surface: 'menu', part: 'row' }, {
+            disabled,
+            checked: props.accessibilityChecked,
+            selected: selected && props.accessibilityChecked !== true,
+        }) : undefined}
         ref={ref as React.Ref<HappierFocusable>}
         title={props.title}
         subtitle={props.subtitle}
@@ -394,6 +403,7 @@ export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>
         leftGap={props.leftGap}
         rightElementOutsidePressable={props.rightElementOutsidePressable}
         disabled={disabled}
+        disabledReason={props.disabledReason}
         onSelect={props.onPress}
         controlProps={semanticProps}
         textComponent={Text}
@@ -401,6 +411,7 @@ export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>
         splitPressOpacity={motionTokens.press.opacity}
         styles={{
             ...styles,
+            ...(props.accessoriesCentered ? { accessoryTitleAligned: undefined } : undefined),
             left: isMenu ? [styles.left, styles.leftMenu] as HappierStyleProp : styles.left,
             // A menu row's trailing controls sit on its one line and never grow it (MENU_ROW_TRAILING).
             right: [styles.right, isMenu ? MENU_ROW_TRAILING : null, props.value ? styles.rightWithValue : null] as HappierStyleProp,

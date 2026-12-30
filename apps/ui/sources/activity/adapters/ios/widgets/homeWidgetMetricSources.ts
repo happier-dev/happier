@@ -68,7 +68,7 @@ async function readTelemetryAndWorkbenchMetrics(input: Inventory): Promise<HomeW
     };
     const deploymentReads = environments.flatMap(environment => {
         const pending: Promise<HomeWidgetMetricPin[]>[] = [];
-        if (telemetryAction && environment.telemetryMachineId) {
+        if (telemetryAction && environment.telemetryMachineId && environment.contentRedacted !== true) {
             const machineId = environment.telemetryMachineId;
             const target = { serverId: environment.serverId, environmentId: environment.id };
             pending.push(invoke(telemetry, { ...target, view: 'overview', since: now - TELEMETRY_REQUESTS_WINDOW_MS_V1, until: now }, machineId)

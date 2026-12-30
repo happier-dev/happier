@@ -14,6 +14,7 @@ import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, CURRENT_ACCOU
   SessionSharedMetadataV1Schema, type SessionSharedMetadataV1 } from '@happier-dev/protocol';
 import { ActionIdSchema, ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema, getActionSpec } from '@happier-dev/protocol/actions';
 import { SessionMessageV1Schema } from '@happier-dev/protocol';
+import { SessionUserActionAnswerRpcParamsV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { projectSessionSummaryV1 } from '@happier-dev/protocol/sessions/control/contract';
 
 import { connect } from '../index.js';
@@ -53,7 +54,8 @@ function durableIds(controller: HappierSessionController) {
 }
 
 async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCredential = false,
-  initial?: Readonly<{ metadata?: unknown; agentState?: AgentState; mountPath?: string; messageTexts?: readonly string[] }>, pq: 'reissued' | 'predecessor' | null = null,
+  initial?: Readonly<{ metadata?: unknown; agentState?: AgentState; mountPath?: string; messageTexts?: readonly string[]; stoppedMachineOnly?: boolean }>,
+  pq: 'reissued' | 'predecessor' | null = null,
   protectedSuite: 'self' | 'other' = 'self') {
   const mountPath = initial?.mountPath ?? '';
   let rows = initial?.messageTexts?.map((message, index) => row(index + 1, message)) ?? [row(1, 'first')];
@@ -63,11 +65,12 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
   let unrelatedChangePage = false;
   let cursorGone = false;
   let rejectRpc = false;
+  let rpcResult: unknown = { ok: true };
   let offline = false;
   let requireScopedTransport = false;
   let requireScopedPolling = false;
   let scopedSocketPorts = new Set<number>();
-  let active = true;
+  let active = initial?.stoppedMachineOnly !== true;
   let archivedAt: number | null = null;
   let questionTurnCancelled = false;
   let inactiveEmptyReads = 0;
@@ -76,6 +79,7 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
   let changeHint: Record<string, unknown> = {};
   let deactivateAtInitialCursor = false;
   let holdHistory = false;
+  let olderPageSize = Infinity;
   let failNextFirstRowRead: (() => Promise<void>) | undefined;
   let requireCompatibility = false;
   let sharedMetadata: SessionSharedMetadataV1 | null = null;
@@ -147,6 +151,7 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
         response.statusCode = 426; response.end(JSON.stringify({ error: 'client-update-required' })); return;
       }
       response.end(JSON.stringify({ session: { id: 'session-1', encryptionMode: reportedMode, active, archivedAt,
+        ...(initial?.stoppedMachineOnly ? { currentStorageState: 'machine_only' } : {}),
         latestTurnId: 'other-turn', latestTurnStatus: 'in_progress',
         seq: rows.at(-1)?.seq ?? 0, createdAt: 1, updatedAt: 1, activeAt: 1,
         dataEncryptionKey: encryptionMode === 'e2ee' ? dataEncryptionKey : null,
@@ -191,8 +196,8 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
         return;
       }
       const before = Number(url.searchParams.get('beforeSeq') ?? Infinity);
-      const limit = Number(url.searchParams.get('limit') ?? 150);
       const forward = url.searchParams.has('afterSeq');
+      const limit = Math.min(Number(url.searchParams.get('limit') ?? 150), forward ? Infinity : olderPageSize);
       const matching = rows.filter((entry) => entry.seq > after && entry.seq < before);
       if (!forward) matching.reverse();
       const selected = await Promise.all(matching.slice(0, limit).map(wireRow));
@@ -232,13 +237,15 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
         }
         const previousRevision = actionRevisions.get(leaseId) ?? revision;
         actionRevisions.set(leaseId, revision);
-        const items = rows.filter((entry) => entry.seq > after).map((entry) => openedFailure && entry.seq === 1
+        const matching = rows.filter((entry) => entry.seq > after);
+        const pageSize = body.input.waitForChanges === true ? Infinity : olderPageSize;
+        const items = matching.slice(0, pageSize).map((entry) => openedFailure && entry.seq === 1
           ? { ...entry, content: { t: 'plain', v: null }, openFailure: 'corrupt_or_unopenable' } : entry);
         followReads.push({ cursor: after, leaseId: typeof body.input.leaseId === 'string' ? body.input.leaseId : null,
           ids: items.map((entry) => entry.id), nextCursor: String(items.at(-1)?.seq ?? after), at: Date.now() });
         if (!active && items.length === 0) inactiveEmptyReads++;
         result = { ok: true, leaseId: body.input.leaseId, projection: 'openedMessagesV1', items,
-          nextCursor: String(items.at(-1)?.seq ?? after), truncated: false,
+          nextCursor: String(items.at(-1)?.seq ?? after), truncated: matching.length > pageSize,
           agentState: stateVersion > Number(body.input.agentStateVersion ?? -1) ? { version: stateVersion, value: sharedMetadata ? null : state } : null,
           sharedMetadata: sharedMetadata && sharedMetadataVersion > Number(body.input.sharedMetadataVersion ?? -1)
             ? { version: sharedMetadataVersion, value: sharedMetadata } : null,
@@ -282,8 +289,12 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
         ? { mode: 'e2ee', cipher: createSessionContentEncryption(dataKey) } : { mode: 'plain' };
       const request = await socketRpcCodec.decodeRequestParams(content, value.params, value.method);
       openedRpc.push(request.params);
+      // The computer validates the answer and returns a refusal as the call's result; an applied answer has no value.
+      const answered = value.method.endsWith(`:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`)
+        && !SessionUserActionAnswerRpcParamsV1Schema.safeParse(request.params).success
+        ? { ok: false, errorCode: 'permission_response_invalid', requestId: '' } : rpcResult;
       ack(rejectRpc ? { ok: false, error: 'permission_denied', errorCode: 'PERMISSION_DENIED' }
-        : { ok: true, result: await socketRpcCodec.encodeResponse(content, { ok: true }, request.callId) });
+        : { ok: true, result: await socketRpcCodec.encodeResponse(content, answered, request.callId) });
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -342,6 +353,14 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
     inactiveEmptyReads: () => inactiveEmptyReads,
     setStoredFailure(value: 'corrupt' | 'mode_mismatch') { storedFailure = value; },
     setSparseHistory() { rows = [row(8, 'sparse canonical history')]; },
+    pageOlderOneAtATime() { olderPageSize = 1; },
+    reviseHistoryRow(seq: number, text: string) {
+      const updated = row(seq, text, 100 + seq);
+      rows[seq - 1] = updated;
+      revision++;
+      changeHint = { updatedMessageId: updated.id, updatedMessageSeq: seq, updatedMessageUpdatedAt: updated.updatedAt };
+      update({ t: 'message-updated', delivery: 'full' as const, sid: 'session-1', message: updated });
+    },
     reportPlain() { reportedMode = 'plain'; },
     corruptDataKey() { dataEncryptionKey = encodeBase64(new Uint8Array(81), 'base64'); },
     holdFirstRowReadFailure() {
@@ -357,12 +376,19 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
     revise(text: string) { rows[0] = row(1, text, 100); revision++; changeHint = { updatedMessageId: 'row-1', updatedMessageSeq: 1 }; update({ t: 'message-updated', delivery: 'full' as const, sid: 'session-1', message: rows[0] }); },
     reviseLive(text: string, updatedAt: number) { rows[0] = row(1, text, updatedAt); revision++; changeHint = { updatedMessageId: 'row-1', updatedMessageSeq: 1, updatedMessageUpdatedAt: updatedAt }; update({ t: 'message-updated', delivery: 'full' as const, sid: 'session-1', message: rows[0] }); },
     reviseAfterUnrelatedAccountPage(text: string) { rows[0] = row(1, text, 100); unrelatedChangePage = true; revision = 201; changeHint = { updatedMessageId: 'row-1', updatedMessageSeq: 1 }; },
+    reviseThenAppend(text: string, appended: string) {
+      // The Home keeps one change per Session: the append's Message replaces the revised one, whose cursor stays.
+      rows[0] = row(1, text, 100); const transcriptRevisedAtCursor = ++revision;
+      const entry = row(rows.length + 1, appended); rows.push(entry); revision++;
+      changeHint = { lastMessageId: entry.id, lastMessageSeq: entry.seq, transcriptRevisedAtCursor };
+    },
     hideFirstAndReviseNeighbor(text: string) {
       rows.shift();
       rows[0] = row(rows[0]!.seq, text, 200);
     },
     removeFirst() { rows = rows.slice(1); cursorGone = true; },
     rejectPermission() { rejectRpc = true; },
+    answerRpcWith(result: unknown) { rpcResult = result; },
     clearPending() {
       const request = state.requests?.permission;
       // The real permission store removes the outstanding request and writes
@@ -375,6 +401,12 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
 }
 
 describe('SDK live Session over real HTTP and Socket.IO', () => {
+  it.each(['auto', 'action'] as const)('reports unavailable history for a stopped Direct Session over %s', async transport => {
+    const server = await fixture('plain', false, { stoppedMachineOnly: true, messageTexts: [] });
+    await expect(server.client.sessions.get('session-1').live({ transport }))
+      .rejects.toMatchObject({ code: 'session_transcript_stored_content_unavailable' });
+  });
+
   it.each([false, true])('uses the supplied HTTP and socket transport through a reconnect (explicit polling: %s)', async (explicitPolling) => {
     const mountPath = '/home';
     const server = await fixture('plain', false, { mountPath });
@@ -750,6 +782,29 @@ describe('SDK live Session over real HTTP and Socket.IO', () => {
     expect(controller.getSnapshot().connection).toBe('closed');
   });
 
+  it.each([['plain', false], ['e2ee', true]] as const)('settles an answered question and keeps a refused one open with its cause (%s)', async (mode, contentCredential) => {
+    const server = await fixture(mode, contentCredential, { metadata: { path: '/work', host: 'test' },
+      agentState: { requests: { question: { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: 1 } } } });
+    const controller = await server.client.sessions.get('session-1').live();
+    expect(controller.transport).toBe('socket');
+    await expect.poll(() => controller.getSnapshot().pendingRequests.map((request) => request.id)).toEqual(['question']);
+
+    server.answerRpcWith(undefined);
+    await expect(controller.answerUserAction('question', { Color: ['Blue'] })).resolves.toBeUndefined();
+    expect(server.openedRpc.at(-1)).toMatchObject({ id: 'question', answers: { Color: ['Blue'] } });
+
+    server.answerRpcWith({ ok: false, errorCode: 'permission_request_not_found', requestId: 'question' });
+    await expect(controller.answerUserAction('question', { Color: ['Blue'] }))
+      .rejects.toMatchObject({ name: 'HappierActionError', code: 'permission_request_not_found' });
+    await expect(controller.respondToPermission({ id: 'question', approved: true }))
+      .rejects.toMatchObject({ name: 'HappierActionError', code: 'permission_request_not_found' });
+    server.answerRpcWith({ error: 'The Agent has ended.', errorCode: 'session_ended' });
+    await expect(controller.answerUserAction('question', { Color: ['Blue'] }))
+      .rejects.toMatchObject({ name: 'HappierActionError', code: 'session_ended' });
+    expect(controller.getSnapshot().pendingRequests.map((request) => request.id)).toEqual(['question']);
+    await controller.close();
+  });
+
   it('reflects every credential operation from the real server projection', async () => {
     const server = await fixture();
     const controller = await server.client.sessions.get('session-1').live();
@@ -991,6 +1046,41 @@ describe('SDK live Session over real HTTP and Socket.IO', () => {
     expect(olderReads(sparse.requests)).toEqual([{ scope: 'all', beforeSeq: '8', limit: '1' }]);
   });
 
+  it.each(['socket', 'action'] as const)('loads the gap after an older revision arrives over %s', async (transport) => {
+    const server = await fixture('plain', false, { messageTexts: ['first', 'second', 'third'] });
+    const controller = await server.client.sessions.get('session-1').live({ transport, history: { afterSeq: 2 } });
+    await expect.poll(() => durableIds(controller)).toEqual(['row-3']);
+
+    server.reviseHistoryRow(1, 'revised first');
+    const texts = () => durableRows(controller).map((message) => 'text' in message && message.text);
+    await expect.poll(texts).toEqual(['revised first', 'third']);
+    await expect(controller.loadOlder()).resolves.toEqual({ hasMore: false });
+    expect(texts()).toEqual(['revised first', 'second', 'third']);
+  });
+
+  it.each(['socket', 'action'] as const)('loads past an older page containing only an already received revision over %s', async (transport) => {
+    const server = await fixture('plain', false, { messageTexts: ['first', 'second', 'third', 'fourth'] });
+    server.pageOlderOneAtATime();
+    const controller = await server.client.sessions.get('session-1').live({ transport, history: { afterSeq: 3 } });
+    await expect.poll(() => durableIds(controller)).toEqual(['row-4']);
+
+    const texts = () => durableRows(controller).map((message) => 'text' in message && message.text);
+    server.reviseHistoryRow(1, 'revised first');
+    await expect.poll(texts).toEqual(['revised first', 'fourth']);
+    server.reviseHistoryRow(3, 'revised third');
+    await expect.poll(texts).toEqual(['revised first', 'revised third', 'fourth']);
+
+    if (transport === 'socket') {
+      await expect(controller.loadOlder()).resolves.toEqual({ hasMore: true });
+      expect(texts()).toEqual(['revised first', 'revised third', 'fourth']);
+      await expect(controller.loadOlder()).resolves.toEqual({ hasMore: true });
+      expect(texts()).toEqual(['revised first', 'second', 'revised third', 'fourth']);
+    }
+    await expect(controller.loadOlder()).resolves.toEqual({ hasMore: false });
+    expect(texts()).toEqual(['revised first', 'second', 'revised third', 'fourth']);
+    await expect(controller.loadOlder()).resolves.toEqual({ hasMore: false });
+  });
+
   it.each(['corrupt', 'mode_mismatch'] as const)('keeps a visible canonical unsupported row for %s stored content', async (status) => {
     const server = await fixture('e2ee', true); server.setStoredFailure(status);
     const controller = await server.client.sessions.get('session-1').live();
@@ -1062,6 +1152,17 @@ describe('SDK live Session over real HTTP and Socket.IO', () => {
     expect(reads.filter((read) => read.afterSeq !== 0 && read.rows.length > 0)).toEqual([
       { afterSeq: retainedCount, scope: 'all', rows: [`row-${retainedCount + 1}`] },
     ]);
+  }, 20_000);
+
+  it('repairs a missed revision whose Message a later append replaced in the change feed', async () => {
+    const server = await fixture();
+    const controller = await server.client.sessions.get('session-1').live();
+    await expect.poll(() => durableIds(controller)).toEqual(['row-1']);
+    server.sessions[0]!.conn.close();
+    server.reviseThenAppend('revised', 'while disconnected');
+    await expect.poll(() => durableRows(controller).map((message) => 'text' in message && message.text), { timeout: 10_000 })
+      .toEqual(['revised', 'while disconnected']);
+    expect(durableIds(controller)).toEqual(['row-1', 'row-2']);
   }, 20_000);
 
   it('retains the transcript when a missed revision is no longer visible', async () => {

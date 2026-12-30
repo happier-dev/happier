@@ -95,12 +95,13 @@ export function registerRestrictedRunnerExternalActions(rpc: RpcHandlerRegistrar
     // request against, so it is the only material that opens it.
     ...(machineContentKey
       ? {
+          receivingCustody: { kind: 'encrypted-runner' as const },
           resolveEncryption: async () => ({
             serverIdentityId: binding.homeServerIdentityId,
             material: { type: 'dataKey' as const, machineKey: machineContentKey },
           }),
         }
-      : {}),
+      : { receivingCustody: { kind: 'plain-runner' as const } }),
     externalActionMachineRequestPrivateKey: installationPrivateKey,
   });
 }

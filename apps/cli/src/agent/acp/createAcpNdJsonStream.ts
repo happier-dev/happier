@@ -1,10 +1,8 @@
 import type { AnyMessage, Stream } from '@agentclientprotocol/sdk/unstable';
-import { createWriteStream, type WriteStream } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 
 import type { SessionHolderAdoption } from '@/subprocess/supervision/sessionHolderAdoption';
 import { getHolderReplayRange, joinHolderReplayRanges, setHolderReplayRange, type HolderReplayRange } from '@happier-dev/agent-session-host/sessionHolderReplayPosition';
+import { stringifyWellFormedJson } from '@/utils/text';
 import { takePreparsedAcpFrame } from './createAcpFilteredStdoutReadable';
 
 export class AcpNdJsonProtocolError extends Error {
@@ -20,11 +18,9 @@ export function createAcpNdJsonStream(
   output: WritableStream<Uint8Array>,
   input: ReadableStream<Uint8Array>,
   options?: Readonly<{
-    captureMessages?: true;
     onMessageReading?: (message: AnyMessage) => void;
     onMessageWriting?: (message: AnyMessage) => void;
     onMessageWritten?: (message: AnyMessage) => void;
-    onHolderRecord?: (message: AnyMessage, range: HolderReplayRange) => void;
     /**
      * A held Agent's adopt contract, applied below the ACP SDK (which owns its
      * own request ids): handshake answers, id shifting and held requests.
@@ -37,10 +33,6 @@ export function createAcpNdJsonStream(
 ): Stream & Readonly<{ sessionHolderAdoption: SessionHolderAdoption | null }> {
   const textEncoder = new TextEncoder();
   const textDecoder = new TextDecoder();
-  const messageCapture: WriteStream | null =
-    options?.captureMessages
-      ? createWriteStream(join(tmpdir(), 'acp.client.messages.raw'), { flags: 'a' })
-      : null;
 
   let adoption: SessionHolderAdoption | null = null;
   // A held request's answer settles when the SDK reads past every frame before it, the
@@ -64,7 +56,6 @@ export function createAcpNdJsonStream(
           setHolderReplayRange(message, range);
           const params = 'params' in message ? message.params : undefined;
           if (params && typeof params === 'object') setHolderReplayRange(params, range);
-          options?.onHolderRecord?.(message, range);
         }
         options?.onMessageReading?.(message);
         const routed = adoption ? adoption.incoming(message as Record<string, unknown>) : message;
@@ -183,8 +174,7 @@ export function createAcpNdJsonStream(
         options?.onMessageWritten?.(original);
         return;
       }
-      const content = JSON.stringify(message) + '\n';
-      messageCapture?.write(content);
+      const content = stringifyWellFormedJson(message) + '\n';
       options?.onMessageWriting?.(message);
       await getOutputWriter().write(textEncoder.encode(content));
       options?.onMessageWritten?.(original);
@@ -194,7 +184,6 @@ export function createAcpNdJsonStream(
       try {
         await writer.close();
       } finally {
-        messageCapture?.end();
         releaseOutputWriter();
       }
     },
@@ -203,7 +192,6 @@ export function createAcpNdJsonStream(
       try {
         await writer.abort(reason);
       } finally {
-        messageCapture?.end();
         releaseOutputWriter();
       }
     },

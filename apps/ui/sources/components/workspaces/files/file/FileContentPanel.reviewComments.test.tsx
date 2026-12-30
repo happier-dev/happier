@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { standardCleanup } from '@/dev/testkit';
 import { createThemeFixture } from '@/dev/testkit/fixtures/themeFixtures';
@@ -10,6 +11,9 @@ import type { ReviewCommentDraft } from '@/sync/domains/input/reviewComments/rev
 installSessionFilesViewBoundaries();
 await prepareSessionFilesViewTestkit();
 const { FileContentPanel } = await import('./FileContentPanel');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+const { ReviewCommentInlineComposer } = await import('@/components/ui/code/reviewComments/ReviewCommentInlineComposer');
+const { buildReviewCommentDraftFromMarkdownRange } = await import('@/components/ui/code/reviewComments/buildReviewCommentDraftFromCodeLine');
 const { ReviewFindingAnchorContext } = await import('@/components/reviews/ReviewFindingAnchor');
 
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>> | undefined;
@@ -65,4 +69,34 @@ it.each([{ renamed: false, authoring: true }, { renamed: true, authoring: true }
     await screen.pressByTestIdAsync('review-finding-anchor:finding-file');
     expect(onOpen.mock.calls).toEqual([['finding-line'], ['finding-file']]);
     await screen.unmount();
+});
+
+it.each(['file', 'markdown'] as const)('edits only the body of an excluded range in %s', async (displayMode) => {
+    fixture = await createSessionFilesViewFixture();
+    const filePath = 'notes.md';
+    const markdown = 'First line\nSecond line\n\nAfter';
+    const original = {
+        ...buildReviewCommentDraftFromMarkdownRange({
+            filePath, markdown, sourceRange: { startLine: 1, endLine: 2 },
+            body: 'Original comment', contextRadius: 2, id: 'existing-range', nowMs: 42,
+        }),
+        includeInPrompt: false,
+    };
+    const persist = vi.fn<(draft: ReviewCommentDraft) => void>();
+    const screen = await fixture.render(
+        <FileContentPanel theme={createThemeFixture()} displayMode={displayMode} sessionId="" workspaceScope={fixture.scope}
+            filePath={filePath} diffContent={null} fileContent={markdown} language={null}
+            selectedLineKeys={new Set()} lineSelectionEnabled={false} onToggleLine={() => {}}
+            reviewCommentsEnabled reviewCommentDrafts={[original]} onUpsertReviewCommentDraft={persist} />,
+    );
+    try {
+        const menu = screen.findAllByType(DropdownMenu).find((node) =>
+            node.props.items?.some((item: { testID?: string }) => item.testID === 'review-comment-draft-edit:existing-range'));
+        const item = menu?.props.items.find((item: { testID?: string }) => item.testID === 'review-comment-draft-edit:existing-range');
+        expect(item).toBeDefined();
+        await act(async () => menu!.props.onSelect(item!.id));
+        await act(async () => screen.findByType(ReviewCommentInlineComposer).props.onChange('Revised comment'));
+        await screen.pressByTestIdAsync('review-comment-composer-save');
+        expect(persist.mock.calls).toEqual([[{ ...original, body: 'Revised comment' }]]);
+    } finally { await screen.unmount(); }
 });

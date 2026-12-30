@@ -18,7 +18,9 @@ import { decodeExternalActionHttpBodyV1 } from '@happier-dev/protocol/actions/ex
 import { ApiClient } from '@/api/api';
 import { openTeamCredentialProviderBroker } from '@/api/client/providerBrokerApi';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { logger } from '@/ui/logger';
 import { executeTeamCredentialBrokerAction } from './teamCredentialActionClient';
+import { providerBrokerApplicationFailureBody } from './providerBrokerApplicationFailure';
 
 const actionInput = {
   teamId: 'team', selection: { source: 'team_resource', resourceId: 'resource', deliveryMode: 'brokered' },
@@ -82,7 +84,8 @@ describe('finite Team broker Action client', () => {
       if (!address || typeof address === 'string') throw new Error('Missing Home listener');
       const api = await ApiClient.create({ token: 'daemon-token', encryption: null });
       const parseOpenResponse = vi.spyOn(ProviderBrokerActionOpenResponseV3Schema, 'parse');
-      const close = vi.fn(async () => {});
+      const close = vi.fn(async () => { throw new Error('test carrier teardown failure'); });
+      const diagnostic = vi.spyOn(logger, 'warnLocalFile');
       try {
         await expect(runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () =>
           executeTeamCredentialBrokerAction({ ...actionInput, signal: new AbortController().signal,
@@ -94,8 +97,10 @@ describe('finite Team broker Action client', () => {
             fetchImpl: async () => Response.json({ ok: true, execution: { ok: true, result: {} } }),
           }))).resolves.toEqual({ ok: true, result: {} });
         expect(close).toHaveBeenCalledOnce();
+        expect(diagnostic).toHaveBeenCalledWith('[provider-broker-action]', { stage: 'close', outcome: 'failed' });
         expect(parseOpenResponse).toHaveBeenCalledTimes(1);
       } finally {
+        diagnostic.mockRestore();
         parseOpenResponse.mockRestore();
       }
       expect(requests).toEqual([{
@@ -132,9 +137,23 @@ describe('finite Team broker Action client', () => {
     await expect(executeTeamCredentialBrokerAction({ ...actionInput, signal: new AbortController().signal,
       openBroker: async () => phase === 'open' ? refusal : opened(),
       openTunnel: async () => ({ localPort: 1234, localCapability: 'capability', observedPath: 'direct',
-        retire: async () => {}, close: async () => {} }),
+        retire: async () => {}, close: async () => { throw new Error('test carrier teardown failure'); } }),
       fetchImpl: async () => Response.json(refusal, { status: 503 }),
     })).rejects.toMatchObject({ code: 'broker_unavailable', data: { failureCause } });
+  });
+
+  it('carries the shared credential cap and reset time from Home before opening a carrier', async () => {
+    const usageLimit = { metric: 'inference_requests', remaining: '0', resetsAtUtc: '2027-01-01T00:00:00.000Z' } as const;
+    const refusal = { ok: false, reasonCode: 'team_credential_usage_limit', usageLimit } as const;
+    const openTunnel = vi.fn(async () => { throw new Error('unexpected tunnel'); });
+    await expect(executeTeamCredentialBrokerAction({ ...actionInput, signal: new AbortController().signal,
+      openBroker: async () => refusal, openTunnel,
+    })).rejects.toMatchObject({
+      code: refusal.reasonCode,
+      message: providerBrokerApplicationFailureBody(refusal, actionInput.selection.resourceId).error.message,
+      data: { details: { usageLimit } },
+    });
+    expect(openTunnel).not.toHaveBeenCalled();
   });
 
   it('keeps a Home refusal typed and never opens a credential fallback', async () => {

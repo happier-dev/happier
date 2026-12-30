@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { isPluginError } from '@happier-dev/plugin-sdk';
+import { createCoalescedScheduler } from '@happier-dev/plugin-sdk/async';
 import type { PluginUiHostApi, SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
 
 import { usePluginHostApi, usePluginHostApiResourceActive } from './context.js';
@@ -31,7 +32,7 @@ export type SessionStatesReadV1<T = SessionStateV1> = Readonly<{
   refresh(): void;
 }>;
 
-type SessionActivityOptions = Pick<NonNullable<Parameters<PluginUiHostApi['readSession']>[1]>, 'includeActivity'>;
+type SessionProjectionOptions = Pick<NonNullable<Parameters<PluginUiHostApi['readSession']>[1]>, 'includeActivity' | 'includeWaitingAnswer'>;
 const selectSessionState = (state: SessionStateV1) => state;
 
 /**
@@ -46,16 +47,17 @@ const selectSessionState = (state: SessionStateV1) => state;
  * activity re-reads it. Providers without an activity fact remain live. A host
  * that serves reads but not watches yields a truthful one-shot snapshot.
  */
-export function useSessionState(sessionId: string | null, options?: SessionActivityOptions): SessionStateReadV1;
+export function useSessionState(sessionId: string | null, options?: SessionProjectionOptions): SessionStateReadV1;
 export function useSessionState<T>(
-  sessionId: string | null, options: SessionActivityOptions & Readonly<{ select(state: SessionStateV1): T }>,
+  sessionId: string | null, options: SessionProjectionOptions & Readonly<{ select(state: SessionStateV1): T }>,
 ): SessionStateReadV1<T>;
 export function useSessionState<T>(
-  sessionId: string | null, options?: SessionActivityOptions & Readonly<{ select?(state: SessionStateV1): T }>,
+  sessionId: string | null, options?: SessionProjectionOptions & Readonly<{ select?(state: SessionStateV1): T }>,
 ): SessionStateReadV1<T | SessionStateV1> {
   const ids = React.useMemo(() => sessionId === null ? [] : [sessionId], [sessionId]);
   return useSessionStates<T | SessionStateV1>(ids, {
-    includeActivity: options?.includeActivity, select: options?.select ?? selectSessionState,
+    includeActivity: options?.includeActivity, includeWaitingAnswer: options?.includeWaitingAnswer,
+    select: options?.select ?? selectSessionState,
   }).sessions.get(sessionId ?? '') ?? MISSING;
 }
 
@@ -68,12 +70,12 @@ export function useSessionState<T>(
  * Set `includeActivity: false` when that projection does not need latestActivity;
  * the host then skips transcript-tail reads and transcript-only invalidations.
  */
-export function useSessionStates(sessionIds: readonly string[], options?: SessionActivityOptions): SessionStatesReadV1;
+export function useSessionStates(sessionIds: readonly string[], options?: SessionProjectionOptions): SessionStatesReadV1;
 export function useSessionStates<T>(
-  sessionIds: readonly string[], options: SessionActivityOptions & Readonly<{ select(state: SessionStateV1): T }>,
+  sessionIds: readonly string[], options: SessionProjectionOptions & Readonly<{ select(state: SessionStateV1): T }>,
 ): SessionStatesReadV1<T>;
 export function useSessionStates<T>(
-  sessionIds: readonly string[], options?: SessionActivityOptions & Readonly<{ select?(state: SessionStateV1): T }>,
+  sessionIds: readonly string[], options?: SessionProjectionOptions & Readonly<{ select?(state: SessionStateV1): T }>,
 ): SessionStatesReadV1<T | SessionStateV1> {
   const host = usePluginHostApi();
   const active = usePluginHostApiResourceActive();
@@ -91,6 +93,7 @@ export function useSessionStates<T>(
   const ids = stableIdsRef.current;
   const select = options?.select;
   const includeActivity = options?.includeActivity;
+  const includeWaitingAnswer = options?.includeWaitingAnswer;
   type Read = SessionStateReadV1<T | SessionStateV1>;
   const [reads, setReads] = React.useState<ReadonlyMap<string, Read>>(() => new Map());
   const snapshots = React.useRef(new Map<string, Read>());
@@ -120,7 +123,7 @@ export function useSessionStates<T>(
       for (const stop of activeReaders.values()) stop();
       activeReaders.clear();
     };
-  }, [active, canRead, canWatch, demand, host, includeActivity, select]);
+  }, [active, canRead, canWatch, demand, host, includeActivity, includeWaitingAnswer, select]);
 
   React.useEffect(() => {
     const activeReaders = readers.current;
@@ -144,10 +147,6 @@ export function useSessionStates<T>(
       if (activeReaders.has(sessionId)) continue;
       const cancellation = new AbortController();
       let subscription: Readonly<{ dispose(): void }> | undefined;
-      activeReaders.set(sessionId, () => {
-        cancellation.abort();
-        subscription?.dispose();
-      });
       const publish = (read: Read): void => {
         if (cancellation.signal.aborted) return;
         // A watch can invalidate on fields the selector omits. Keep the published
@@ -160,20 +159,26 @@ export function useSessionStates<T>(
       const refresh = async (): Promise<void> => {
         if (cancellation.signal.aborted) return;
         try {
-          const state = await host.readSession(sessionId, { signal: cancellation.signal, includeActivity });
+          const state = await host.readSession(sessionId, { signal: cancellation.signal, includeActivity, includeWaitingAnswer });
           publish(state ? Object.freeze({ status: 'ready', state: select === undefined ? state : select(state) }) : MISSING);
         } catch (error) {
           publish(isPluginError(error) && !error.retryable ? NON_RETRYABLE : UNAVAILABLE);
         }
       };
+      const scheduler = createCoalescedScheduler({ drain: refresh });
+      activeReaders.set(sessionId, () => {
+        cancellation.abort();
+        scheduler.dispose();
+        subscription?.dispose();
+      });
       void (async () => {
         if (canWatch) {
           try {
             const established = await host.watchSession(sessionId, () => {
               // A terminated watch establishes no snapshot fact. Read once to distinguish
               // terminal absence from a failed read, without reopening the watch or polling.
-              void refresh();
-            }, { signal: cancellation.signal, includeActivity });
+              scheduler.trigger();
+            }, { signal: cancellation.signal, includeActivity, includeWaitingAnswer });
             if (cancellation.signal.aborted) {
               established.dispose();
               return;
@@ -183,13 +188,13 @@ export function useSessionStates<T>(
             // An unreachable Session refuses its watch; the read below reports it.
           }
         }
-        await refresh();
+        scheduler.trigger();
       })();
     }
 
     // The key encodes the deduplicated set, so equivalent input arrays do not
     // retire and recreate the host subscriptions.
-  }, [active, canRead, canWatch, demand, host, ids, includeActivity, select]);
+  }, [active, canRead, canWatch, demand, host, ids, includeActivity, includeWaitingAnswer, select]);
 
   const sessions = React.useMemo(() => new Map(ids.map((id) => [
     id, reads.get(id) ?? (canRead ? LOADING : UNSUPPORTED),

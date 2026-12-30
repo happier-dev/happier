@@ -7,9 +7,8 @@ import type { SharePrincipalPresentation } from './shareSheetTypes';
 /** Call only after the audience owner acknowledges the write, including when its editor closes. */
 export function announceShareGrantRemovals(previous: readonly SharePrincipalPresentation[], next: readonly PrincipalRefV1[]): void {
     const retained = new Set(next.map(sharePrincipalKey));
-    for (const principal of previous) {
-        if (!retained.has(principal.key)) {
-            announceAccessibilityMessage(t('shareSheet.removedAnnouncement', { name: principal.displayName }));
-        }
-    }
+    const removals = previous
+        .filter(principal => !retained.has(principal.key))
+        .map(principal => t('shareSheet.removedAnnouncement', { name: principal.displayName }));
+    if (removals.length > 0) announceAccessibilityMessage(removals.join('. '));
 }

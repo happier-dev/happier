@@ -1,3 +1,4 @@
+import { resolveWebDeploymentBaseUrl } from '@/utils/web/resolveWebDeploymentBaseUrl';
 import { passwordDerivationAborted, preparePasswordKdfInput, type PasswordEnvelopeKeyInput } from './passwordKdfInput';
 
 /** One disposable worker per captured attempt: cancellation drops its memory and late output. */
@@ -6,7 +7,7 @@ export async function derivePasswordEnvelopeKey(input: PasswordEnvelopeKeyInput)
     let worker: Worker;
     try {
         if (typeof Worker !== 'function') throw new Error('password_kdf_unavailable');
-        worker = new Worker('/happier-password-kdf-worker.js');
+        worker = new Worker(`${resolveWebDeploymentBaseUrl()}/happier-password-kdf-worker.js`);
     } catch {
         prepared.password.fill(0);
         throw new Error('password_kdf_unavailable');

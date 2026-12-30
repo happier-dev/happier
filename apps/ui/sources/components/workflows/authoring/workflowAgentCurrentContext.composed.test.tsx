@@ -320,6 +320,46 @@ async function connectAgentToApp() {
     } } });
 }
 
+it.each([
+    { event: 'started', changedFiles: false },
+    { event: 'parentTurnCompleted', changedFiles: true },
+] as const)('offers lifecycle filters and adds a launch profile for $event', async ({ event, changedFiles }) => {
+    route.width = 1440;
+    route.pathname = `/workflows/${savedId}`;
+    route.params = { id: savedId };
+    window.history.replaceState(null, '', route.pathname);
+    const { renderHook } = await import('@/dev/testkit/hooks/renderHook');
+    const { useWorkflowEventsFeed } = await import('../events/WorkflowEventsList');
+    const events = await renderHook(() => useWorkflowEventsFeed(true));
+    const screen = await renderScreen(<App hosted={false} editor />);
+    await vi.waitFor(() => expect(screen.findAllByType(WorkflowCompanionNavigation)).toHaveLength(1));
+    await act(async () => screen.findByType(WorkflowCompanionNavigation).props.onSelect('events'));
+    const pane = 'workflow-editor-live-events';
+    const key = `lifecycle-${event}`;
+    const fact = { kind: 'session', sessionId: createdSessionId, sourceRevision: 1,
+        key, occurredAt: Date.now(), coverage: 'live' } as const;
+    await act(async () => events.getCurrent().feed.projection.apply([
+        event === 'started' ? { ...fact, event } : { ...fact, event, turnId: 'turn-1' },
+    ]));
+    await vi.waitFor(() => expect(screen.findHostByTestId(`${pane}:events:row:${key}`)).not.toBeNull());
+    await screen.pressByTestIdAsync(`${pane}:events:row:${key}`);
+    await screen.pressByTestIdAsync(`${pane}:only-when`);
+    await screen.pressByTestIdAsync('automation-event-filter-add-clause');
+    const clause = 'automation-event-filter-clause-draft-0';
+    await screen.pressByTestIdAsync(`${clause}-field-picker`);
+    expect(screen.findByTestId(`${clause}-field-option-/changedFiles`) !== null).toBe(changedFiles);
+    await screen.pressByTestIdAsync(`${clause}-field-option-/launchProfileId`);
+    await act(async () => screen.changeTextByTestId(`${clause}-value`, 'work-profile'));
+    await screen.pressByTestIdAsync(`${pane}:add`);
+    const section: unknown = screen.findByType(WorkflowEditorBody).props.triggersSection;
+    if (!React.isValidElement<React.ComponentProps<typeof WorkflowTriggerSection>>(section))
+        throw new Error('Missing trigger editor');
+    expect(section.props.draft.adds).toEqual([expect.objectContaining({
+        trigger: expect.objectContaining({ kind: 'sessionLifecycle', events: [event === 'started' ? 'sessionStarted' : event],
+            filter: expect.objectContaining({ all: [expect.objectContaining({ field: '/launchProfileId', value: 'work-profile' })] }) }),
+    })]);
+});
+
 it('lets an Agent add the selected live Machine event to the workflow draft and Undo the same trigger', async () => {
     route.width = 1440;
     route.pathname = `/workflows/${savedId}`;

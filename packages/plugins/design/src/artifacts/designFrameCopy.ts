@@ -11,7 +11,7 @@ import { DESIGN_TARGET_ATTRIBUTE } from './designMarkup.js';
 import { includeDesignWorkAssetIds, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from './designPackageV1.js';
 import { designCopiedFrameParameters } from './designParameters.js';
 import type { DesignWorkV1 } from './designWorkV1.js';
-import { designViewports, designWithFrameViewport, frameIdsUnder } from '../ui/editor/designWorkProjection.js';
+import { designWithFrameViewport, frameIdsUnder } from '../ui/editor/designWorkProjection.js';
 
 type Media = Readonly<{ assets: ReadonlyMap<string, DesignPackageAssetV1>; fontFaces: readonly DesignPackageFontFaceV1[] }>;
 
@@ -19,48 +19,56 @@ function invalid(message: string): never {
     throw new PluginError({ code: 'design_invalid_edit', message });
 }
 
-export function copyDesignFrames(
-    target: DesignWorkV1,
-    source: Readonly<{ work: DesignWorkV1; media?: Media }>,
-    input: Readonly<{ frameIds?: readonly string[]; parentId?: string | null; frameRevision: number }>,
-) {
+type Source = Readonly<{ work: DesignWorkV1; media?: Media }>;
+type CopyInput = Readonly<{ frameIds?: readonly string[]; parentId?: string | null; frameRevision: number }>;
+
+export function prepareDesignFrameCopy(source: Source, input: CopyInput) {
     const selected = input.frameIds ? [...new Set(input.frameIds)] : source.work.roots.flatMap(id => frameIdsUnder(source.work, id));
     if (!selected.length) invalid('This design has no frames to insert.');
+    const shared = source.work.viewports.filter(item => !item.frameOnly);
+    const frames = selected.map(id => {
+        const frame = Object.hasOwn(source.work.frames, id) ? source.work.frames[id] : undefined;
+        if (!frame) invalid('The selected frame is missing.');
+        const handoff = projectDesignFrameHandoff(source.work, frame);
+        // A design drawn in one size keeps it; one that draws at several widths takes the receiving Work's.
+        const viewport = handoff.bundle.viewport ?? (shared.length === 1 ? shared[0] : undefined);
+        return { id, ...handoff, viewport };
+    });
+    return {
+        hasFixedViewport: frames.some(frame => frame.viewport !== undefined),
+        copyTo: (target: DesignWorkV1) => copyDesignFrames(target, source, input, shared, frames),
+    };
+}
+
+function copyDesignFrames(
+    target: DesignWorkV1,
+    source: Source,
+    input: CopyInput,
+    shared: DesignWorkV1['viewports'],
+    frames: readonly (ReturnType<typeof projectDesignFrameHandoff> & { id: string; viewport: DesignWorkV1['viewports'][number] | undefined })[],
+) {
     const work = structuredClone(target);
     const parent = input.parentId == null ? null : work.nodes[input.parentId];
     if (parent === undefined) invalid('The parent Design page is missing.');
-    const ids = new Map(selected.map(id => [id, globalThis.crypto.randomUUID()]));
-    const sourceBundles = new Map(selected.map(id => {
-        const frame = Object.hasOwn(source.work.frames, id) ? source.work.frames[id] : undefined;
-        if (!frame) invalid('The selected frame is missing.');
-        return [id, projectDesignFrameHandoff(source.work, frame)] as const;
-    }));
+    const ids = new Map(frames.map(({ id }) => [id, globalThis.crypto.randomUUID()]));
     const sourceParameters = new Map(source.work.parameters?.map(parameter => [parameter.key, parameter]));
     const copiedParameters = designCopiedFrameParameters(source.work.parameters,
-        Array.from(sourceBundles.values(), ({ bundle, tokenNames }) => ({ frame: bundle.frame, tokenNames })));
+        frames.map(({ bundle, tokenNames }) => ({ frame: bundle.frame, tokenNames })));
     const assetIds = new Set<string>();
     const fontFaces = new Map<string, DesignPackageFontFaceV1>();
     const parameters = new Map(work.parameters?.map(parameter => [parameter.key, parameter]));
-    const shared = source.work.viewports.filter(item => !item.frameOnly);
     // An empty design takes the sizes its first frames are drawn at.
     if (!work.viewports.length && !Object.keys(target.frames).length && shared.length > 1) work.viewports = structuredClone(shared);
     const addViewport = (viewport: DesignWorkV1['viewports'][number]) => {
         const same = work.viewports.find(item => item.width === viewport.width && item.height === viewport.height);
         if (same) return same.id;
-        // A Work without its own viewports draws at inherited widths; keep those before adding a fixed one.
-        if (!work.viewports.length && Object.keys(target.frames).length) {
-            work.viewports = designViewports(target).map(({ id, name, width, height }) => ({ id, name, width, height }));
-            return addViewport(viewport);
-        }
         const id = work.viewports.some(item => item.id === viewport.id) ? globalThis.crypto.randomUUID() : viewport.id;
         work.viewports = designWithFrameViewport(work.viewports, { ...viewport, id });
         return id;
     };
 
-    for (const [sourceId, frameId] of ids) {
-        const { frame: original, tokens, assetIds: used, viewport: pinned } = sourceBundles.get(sourceId)!.bundle;
-        // A design in one size (a square post) keeps it; one that draws at several widths takes the receiving Work's.
-        const viewport = pinned ?? (shared.length === 1 ? shared[0] : undefined);
+    for (const { id: sourceId, bundle: { frame: original, tokens, assetIds: used }, viewport } of frames) {
+        const frameId = ids.get(sourceId)!;
         const { modeId: sourceModeId, viewportId: _viewportId, ...frame } = structuredClone(original);
         for (const id of used) assetIds.add(id);
         for (const face of collectDesignFontFaces(source.media?.fontFaces, [frame], tokens.map(mode => mode.tokens))) {

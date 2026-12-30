@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { useUnistyles } from 'react-native-unistyles';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 
 import { renderHook, standardCleanup } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -28,8 +32,36 @@ describe('useNewSessionBackgroundLaunchStatus', () => {
   afterEach(() => {
     standardCleanup();
     newSessionBackgroundLaunches.resetForTests();
+    actionOperationStore.reset();
     storage.setState(initialState, true);
     resetTeamsSnapshotsForTests();
+  });
+
+  it('offers to open a launch waiting for approval on its own Home', async () => {
+    const serverId = 'home-b';
+    const sessionId = 's1';
+    const href = buildScopedSessionRouteHref({ serverId, sessionId });
+    storage.setState({ profileScope: { serverId: 'home-a', accountId: 'account-a' } });
+    newSessionBackgroundLaunches.begin();
+    newSessionBackgroundLaunches.presented(href);
+    const openSession = vi.fn();
+    const hook = await renderHook(() => useNewSessionBackgroundLaunchStatus({ ...actions, openSession }));
+    expect(hook.getCurrent()?.text).toBe(t('sessionDrafts.startingInBackground'));
+
+    act(() => {
+      actionOperationStore.mergeSnapshots({ serverId, snapshots: [{
+        version: 1, operationId: 'background-start', revision: 1, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+        state: 'running', scope: { accountId: 'account-b', machineId: 'computer-b' },
+        title: 'Create session', createdAt: 1, startedAt: 2, cancellation: 'supported',
+        domainRef: { kind: 'projectCommand', purpose: 'setup', serverId, machineId: 'computer-b',
+          workspaceRefId: 'checkout', cwd: '/repo', destinationSessionId: sessionId },
+        setupReview: { kind: 'pendingApproval', code: 'project_setup_consent_required',
+          reviewedEffectDigest: 'reviewed', reviewedEffect: {} },
+      }] });
+    });
+    expect(hook.getCurrent()?.text).toBe(t('approvals.waitingForYou'));
+    act(() => { hook.getCurrent()?.action?.onPress(); });
+    expect(openSession).toHaveBeenCalledWith(href);
   });
 
   it('recovers the retained draft when a presented Session later fails to start', async () => {

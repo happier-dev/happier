@@ -27,7 +27,7 @@ export function useWorkspaceFileEditorCommands(input: Readonly<{
 }>): WorkspaceFileEditorHeaderModel {
     const navigationKey = useDetailsTabNavigationKey(input.tabKey);
     // A pending Action or departure retains its admitted Home/Account binding.
-    const latest = React.useMemo(() => ({ current: input }), [input.serverId, input.accountId, input.tabKey]);
+    const latest = React.useMemo(() => ({ current: input }), [input.serverId, input.accountId, input.tabKey, input.editor.documentId]);
     latest.current = input;
     const dirty = React.useMemo(() => ({ current: input.editor.editorDirty }), [latest]);
     dirty.current = input.editor.editorDirty;
@@ -39,7 +39,8 @@ export function useWorkspaceFileEditorCommands(input: Readonly<{
     React.useEffect(() => {
         if (!input.editor.isEditingFile && !input.file) return;
         return registerFileEditorActionOwner(() => ({
-            tabId: input.tabKey,
+            tabId: input.editor.documentId,
+            legacyTabId: input.tabKey,
             serverId: input.serverId,
             accountId: input.accountId,
             editing: latest.current.editor.isEditingFile,
@@ -74,7 +75,7 @@ export function useWorkspaceFileEditorCommands(input: Readonly<{
                 return { status: 'resolved', ...(snapshot.hash ? { hash: snapshot.hash } : {}) };
             },
         }));
-    }, [input.editor.isEditingFile, input.tabKey, input.serverId, input.accountId,
+    }, [input.editor.isEditingFile, input.editor.documentId, input.tabKey, input.serverId, input.accountId,
         input.file?.scope.serverId, input.file?.scope.machineId, input.file?.scope.rootPath, input.file?.path, latest]);
     React.useEffect(notifyFileEditorActionOwnersChanged, [input.editor.editorDirty, input.editor.editorOriginalHash]);
     const tabId = useDestinationInstanceKey();
@@ -83,10 +84,8 @@ export function useWorkspaceFileEditorCommands(input: Readonly<{
         preparePresentationTransfer: () => latest.current.editor.prepareEditorTransition(),
         prepareGuard: async () => {
             const editor = latest.current.editor;
-            await editor.editorHandleRef.current?.flushPendingChange();
-            const value = editor.editorHandleRef.current?.getValue() ?? editor.getEditorText();
-            editor.onEditorChange(value);
-            dirty.current = editor.isEditingFile && value !== editor.editorOriginalText;
+            if (!await editor.flushEditor()) throw new Error('Cannot flush the file editor');
+            dirty.current = editor.readSnapshot().dirty;
         },
         requestDecision: () => promptUnsavedChangesAlert((title, message, buttons) => Modal.alert(title, message, buttons), {
             title: t('common.discardChanges'), message: t('common.unsavedChangesWarning'), discardText: t('common.discardChanges'),

@@ -175,6 +175,7 @@ describe('W34-F Discussions, Reviews & Review-Comment Migration Pass 4 SQL & Par
         harness = await createLightSqliteHarness({
             tempDirPrefix: 'happier-w34f-reviews-disc-cost-',
             initAuth: false,
+            initFiles: true,
             env: {
                 HAPPIER_SQL_TELEMETRY: '1',
                 HAPPIER_SQL_TELEMETRY_FINGERPRINTS: '1',
@@ -452,6 +453,10 @@ describe('W34-F Discussions, Reviews & Review-Comment Migration Pass 4 SQL & Par
         expect(deleted).toBe(true);
         expect(summary).not.toBeNull();
         expect(countTableVerb(summary!, 'SELECT', 'DiscussionMessage')).toBe(0);
+        expect(countTableVerb(summary!, 'INSERT', 'UploadedFile')).toBe(1);
         expect(await db.discussion.findUnique({ where: { id: discussionId } })).toBeNull();
+        await vi.waitFor(async () => {
+            expect(await db.uploadedFile.count({ where: { accountId: owner.id } })).toBe(0);
+        });
     });
 });

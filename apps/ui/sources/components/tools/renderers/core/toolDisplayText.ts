@@ -8,6 +8,12 @@ import { toolTextBlock, type ToolDisplayTextBlock, type ToolDisplayTextContext }
 import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 import type { Settings } from '@/sync/domains/settings/settings';
 import { deriveToolMessageDisplay } from '@/components/sessions/transcript/toolCalls/deriveToolMessageDisplay';
+import { applyLoadedToolOutput } from '@/components/tools/shell/views/useDetachedToolOutput';
+import type { SessionToolOutputRead } from '@/sync/api/session/sessionToolOutput';
+import {
+    formatTranscriptProjectCommandStartTitle,
+    readTranscriptProjectCommandCall,
+} from '@/components/sessions/transcript/references/transcriptProjectCommandReference';
 import { projectTurnChangesCardDisplayText } from '@/components/sessions/files/turnChanges/turnChangesCardDisplayText';
 
 export type ToolFindTextContext = ToolDisplayTextContext & Readonly<{
@@ -17,16 +23,30 @@ export type ToolFindTextContext = ToolDisplayTextContext & Readonly<{
     toolViewTimelineChromeMode?: Settings['toolViewTimelineChromeMode'];
     canOpenFiles?: boolean;
     canNavigate?: boolean;
+    loadedToolOutput?: Extract<SessionToolOutputRead, { status: 'available' }>;
 }>;
 
 /** Project the transcript display owner: a turn recap, or the normalized tool shell and body. */
 export function projectToolFindText(tool: ToolCall, context: ToolFindTextContext = {}): readonly ToolDisplayTextBlock[] {
     const { turnChanges } = deriveToolMessageDisplay({ tool });
     if (turnChanges) return projectTurnChangesCardDisplayText(turnChanges.files);
-    const normalized = normalizeToolCallForRendering(tool);
-    const header = resolveToolHeaderTextPresentation({ tool: normalized, metadata: context.metadata ?? null });
-    const blocks: ToolDisplayTextBlock[] = [{ id: 'tool-title', text: header.title, format: 'plain', kind: 'toolTitle' }];
-    if (header.subtitle) blocks.push({ id: 'tool-subtitle', text: header.subtitle, format: 'plain', kind: 'toolTitle' });
+    const normalized = normalizeToolCallForRendering(applyLoadedToolOutput(tool, context.loadedToolOutput));
+    const header = resolveToolHeaderTextPresentation({
+        tool: normalized,
+        metadata: context.metadata ?? null,
+        messages: context.messages,
+    });
+    const projectCommand = context.toolViewTimelineChromeMode === 'activity_feed'
+        ? readTranscriptProjectCommandCall(normalized)
+        : null;
+    const title = projectCommand?.kind === 'start'
+        ? formatTranscriptProjectCommandStartTitle(projectCommand)
+        : header.title;
+    const blocks: ToolDisplayTextBlock[] = [{ id: 'tool-title', text: title, format: 'plain', kind: 'toolTitle' }];
+    // Question and answer matches reveal their body blocks, including when a title-only tool is closed.
+    if (header.normalizedToolName !== 'AskUserQuestion' && header.subtitle) {
+        blocks.push({ id: 'tool-subtitle', text: header.subtitle, format: 'plain', kind: 'toolTitle' });
+    }
     if (header.statusText) blocks.push({ id: 'tool-status', text: header.statusText, format: 'plain', kind: 'toolTitle' });
     const errors = resolveToolInlineErrorDisplay({
         tool: normalized,

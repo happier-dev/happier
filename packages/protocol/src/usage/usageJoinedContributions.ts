@@ -1,9 +1,9 @@
 import type { UsageAccountingSessionMembership } from './usageAccountingMembership.js';
+import type { UsageAnalyticsContribution } from './usageAnalyticsContracts.js';
 
 /**
- * A Home adds up contributions of one quarter of an hour that agree in everything the pages tell apart, so that a long
- * history stays small. The row then stands for several. It keeps the id and time of the first, and says the rest here.
- * This part never leaves the Home: JSON leaves it out, and a request for single contributions gets single ones.
+ * A Home adds up contributions that agree in everything the pages tell apart. The row keeps the first id and time,
+ * and this symbol keeps the rest of the evidence in memory. An opted-in Work response carries its count and last time.
  */
 export const joinedUsageContributions = Symbol('joinedUsageContributions');
 export type JoinedUsageContributions = Readonly<{
@@ -15,16 +15,26 @@ export type JoinedUsageContributions = Readonly<{
     withoutTurn: boolean;
 }>;
 
-type MaybeJoined = Readonly<{ [joinedUsageContributions]?: JoinedUsageContributions }>;
+type MaybeJoined = Readonly<{ [joinedUsageContributions]?: JoinedUsageContributions; representedCount?: number }>;
 
 export function readJoinedUsageContributions(row: object): JoinedUsageContributions | undefined {
     return (row as MaybeJoined)[joinedUsageContributions];
 }
 
+export function readUsageContributionCount(row: object): number {
+    return (row as MaybeJoined).representedCount ?? readJoinedUsageContributions(row)?.count ?? 1;
+}
+
+/** Work keeps the first row's identity and reports the last activity for the whole group. */
+export function projectJoinedUsageWorkContribution(row: UsageAnalyticsContribution,
+    joined: Pick<JoinedUsageContributions, 'count' | 'lastAtMs'>): UsageAnalyticsContribution {
+    return joined.count === 1 ? row : { ...row, observedAtMs: joined.lastAtMs, representedCount: joined.count };
+}
+
 /** How many contributions these rows stand for. */
 export function countUsageContributions(rows: readonly object[]): number {
     let count = 0;
-    for (const row of rows) count += readJoinedUsageContributions(row)?.count ?? 1;
+    for (const row of rows) count += readUsageContributionCount(row);
     return count;
 }
 

@@ -20,11 +20,11 @@ import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { createProjectSourceInTx } from './projectSourceService';
-import { readProjectSourceOwnerContinuityFailureInTx } from './projectSourceOwnerContinuity';
+import { readProjectSourceOwnerContinuityInTx } from './projectSourceOwnerContinuity';
 
 const serverId = `srv_${'e'.repeat(32)}`;
 
-describe('readProjectSourceOwnerContinuityFailureInTx query batching (SQLite)', () => {
+describe('readProjectSourceOwnerContinuityInTx query batching (SQLite)', () => {
     let harness: LightSqliteHarness;
 
     beforeAll(async () => {
@@ -235,9 +235,9 @@ describe('readProjectSourceOwnerContinuityFailureInTx query batching (SQLite)', 
                 requests.push({ model: request.model, action: request.action });
             },
         });
-        let result: Awaited<ReturnType<typeof readProjectSourceOwnerContinuityFailureInTx>>;
+        let result: Awaited<ReturnType<typeof readProjectSourceOwnerContinuityInTx>>;
         try {
-            result = await inTx(tx => readProjectSourceOwnerContinuityFailureInTx(tx, owner.id, {
+            result = await inTx(tx => readProjectSourceOwnerContinuityInTx(tx, owner.id, {
                 source: created.source,
                 owner: { kind: 'team', teamId: team.id },
             }));
@@ -258,7 +258,7 @@ describe('readProjectSourceOwnerContinuityFailureInTx query batching (SQLite)', 
 
         // Negative case: deleting one required grant fails continuity cleanly.
         await db.machineSecretGrant.deleteMany({ where: { environmentId: createdEnvIds[0]! } });
-        const missingGrantResult = await inTx(tx => readProjectSourceOwnerContinuityFailureInTx(tx, owner.id, {
+        const missingGrantResult = await inTx(tx => readProjectSourceOwnerContinuityInTx(tx, owner.id, {
             source: created.source,
             owner: { kind: 'team', teamId: team.id },
         }));

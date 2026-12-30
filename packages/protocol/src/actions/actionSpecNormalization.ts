@@ -37,6 +37,8 @@ import {
   isPluginSurfaceExcludedActionId,
 } from './pluginActionSurface.js';
 import { completeActionInputHints } from './schemaInputHints.js';
+import { materializeCachedActionSpec } from './lazyActionSpecValue.js';
+export { readCachedActionSpec } from './lazyActionSpecValue.js';
 import { resolveActionPluginCallerPolicy } from './specs/callerPolicy.js';
 import { resolveBuiltInActionContextualDefaults } from './specs/context.js';
 import type {
@@ -61,6 +63,13 @@ export const AGENT_ACTION_EXCLUSION_REASONS = Object.freeze({
   'github.star': 'Starring requires a direct user interaction.',
   [ACCOUNT_TERMINALS_APPROVE_ACTION_ID_V1]: 'Terminal pairing requires the person’s Approve press on an authenticated client.',
   'account.apiTokens.create': 'Token creation is human-only: the new bearer secret must never enter an Agent or MCP flow (owner ruling 2026-11-07).',
+  'account.password.enroll': 'It carries the password a person types; an Agent asks with account.password.request.',
+  'account.password.change': 'It carries the password a person types; an Agent asks with account.password.request.',
+  'account.password.remove': 'It carries the password a person types; an Agent asks with account.password.request.',
+  'identity.githubApps.create': 'Its input carries a secret a person types; it must never enter an Agent or MCP flow.',
+  'identity.githubApps.update': 'Its input carries a secret a person types; it must never enter an Agent or MCP flow.',
+  'plugin.webhook.endpoint.credential.configure': 'Its input carries a secret a person types; it must never enter an Agent or MCP flow.',
+  'plugin.webhook.endpoint.credential.rotate': 'Its input carries a secret a person types; it must never enter an Agent or MCP flow.',
   [ACCOUNT_DEVICES_APPROVE_ACTION_ID_V1]: 'Adding a device to an Account requires the person’s Approve press on a trusted device.',
   [ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1]: 'The approved device plan opens list, single sign-out and Sign out everywhere to agents; the older-sign-ins group is not in it (PLAN 2026-11-27 §Actions).',
   [ACCOUNT_HOSTED_WORKFLOWS_SET_ACTION_ID_V1]: 'Letting a Home read encrypted Workflows requires the person’s own choice in the app.',
@@ -209,9 +218,10 @@ export function matchesRequesterAppReview(
   spec: Pick<ActionSpec, 'approvalPolicy'>,
   input: unknown,
   caller: Readonly<{ kind: string }> | undefined,
+  surface?: keyof ActionSurfaces | null,
 ): boolean {
   const review = spec.approvalPolicy?.requesterAppReview;
-  return review === true || review?.(input, caller) === true;
+  return review === true || review?.(input, caller, surface) === true;
 }
 
 export function canRouteRequesterAppReview(
@@ -227,7 +237,7 @@ export function requiresRequesterAppReview(
   caller: Readonly<{ kind: string }> | undefined,
   surface: keyof ActionSurfaces | null | undefined,
 ): boolean {
-  return canRouteRequesterAppReview(spec, surface) && matchesRequesterAppReview(spec, input, caller);
+  return canRouteRequesterAppReview(spec, surface) && matchesRequesterAppReview(spec, input, caller, surface);
 }
 
 export function isSignedRootActionSpec<TSpec extends Pick<NormalizedActionSpec, 'id' | 'outputSchema'>>(
@@ -346,7 +356,6 @@ export function completeActionSpec(spec: NormalizedActionSpec): ActionSpec {
 // entrypoints return the identical ActionSpec instance.
 const ACTION_SPEC_DECLARATIONS_BY_ID = new Map<string, PreNormalizedActionSpec>();
 const ACTION_SPECS_WITH_PUBLIC_EXPOSURE_BY_ID = new Map<ActionId, NormalizedActionSpec>();
-const ACTION_SPECS_BY_ID = new Map<ActionId, ActionSpec>();
 
 export function cacheActionSpecDeclarations(declarations: readonly PreNormalizedActionSpec[]): void {
   for (const declaration of declarations) {
@@ -369,15 +378,6 @@ export function readActionSpecWithPublicExposure(spec: PreNormalizedActionSpec):
   return normalized;
 }
 
-export function readCachedActionSpec(id: ActionId): ActionSpec | undefined {
-  return ACTION_SPECS_BY_ID.get(id);
-}
-
 export function materializeActionSpec(declaration: PreNormalizedActionSpec): ActionSpec {
-  let spec = ACTION_SPECS_BY_ID.get(declaration.id);
-  if (!spec) {
-    spec = completeActionSpec(readActionSpecWithPublicExposure(declaration));
-    ACTION_SPECS_BY_ID.set(declaration.id, spec);
-  }
-  return spec;
+  return materializeCachedActionSpec(declaration.id, () => completeActionSpec(readActionSpecWithPublicExposure(declaration)));
 }

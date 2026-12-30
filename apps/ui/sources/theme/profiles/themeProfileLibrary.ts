@@ -1,5 +1,7 @@
-import { mergeThemeProfileDocumentEdit, type ThemeProfileDocument, type ThemeLibraryEntry, type ThemeProfileLibrary, type ThemeLibraryMutationResult, type ThemeProfileMode, type ThemeProfileSource, type ThemeReference, type ThemeUndoContext, type ThemeUndoHandle } from '@happier-dev/protocol/account/settings/themeProfiles';
+import { mergeThemeProfileDocumentEdit, type ThemeProfileDocument, type ThemeLibraryEntry, type ThemeProfileLibrary, type ThemeLibraryMutationResult, type ThemeLibrarySaveResult, type ThemeProfileMode, type ThemeProfileSource, type ThemeReference, type ThemeUndoContext, type ThemeUndoHandle } from '@happier-dev/protocol/account/settings/themeProfiles';
+import type { THEME_ACTION_IDS, ThemeActionOutput } from '@happier-dev/protocol/actions/themeActionFamily';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { ArtifactCreateIdV1Schema } from '@happier-dev/protocol/artifacts/artifactIdV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { getBuiltInThemeLibraryEntries, getBuiltInThemeProfileDocument } from './builtInThemeProfiles';
@@ -14,29 +16,33 @@ export interface ThemeProfileArtifactAdapter {
     list(): readonly ThemeProfileArtifactSummary[];
     get(id: string): Promise<ThemeProfileArtifactRecord | null>;
     getSummary(id: string): Promise<ThemeProfileArtifactSummary | null>;
-    save(document: ThemeProfileDocument, expectedRevision?: number): Promise<Readonly<{ id: string; revision: number; headerVersion: number; document: ThemeProfileDocument; created?: boolean }>>;
+    save(document: ThemeProfileDocument, expectedRevision?: ArtifactRevisionV1): Promise<Readonly<{ id: string; revision: number; headerVersion: number; document: ThemeProfileDocument; created?: boolean }>>;
     delete(id: string, expectedRevision?: number): Promise<void>;
 }
 /** One current operation on this client, retained by the captured Account's Sync owner. */
 type ThemeProfileSelectionUndo = ThemeUndoContext & Readonly<{
     preferenceChange?: Readonly<{ previous: ThemePreference; applied: ThemePreference }>;
 }>;
-export type ThemeProfileCardRedo = Readonly<{ cardId: string; optionId: string | null }>;
+type ThemeProfileCard = Readonly<{ cardId: string; optionId: string | null }>;
+type ThemeProfileKeptCard = ThemeProfileCard & Readonly<{ kind: 'kept'; output: ThemeActionOutput<typeof THEME_ACTION_IDS.keep> }>;
+type ThemeProfileUndoneCard = ThemeProfileCard & Readonly<{ kind: 'undone' }>;
+export type ThemeProfileCardOperation = ThemeProfileKeptCard | ThemeProfileUndoneCard;
 export type ThemeProfileUndoState = {
-    current: Readonly<{ kind: 'undoable'; handle: ThemeUndoHandle; context: ThemeProfileSelectionUndo }>
-        | Readonly<{ kind: 'undone'; handle: ThemeUndoHandle; card?: ThemeProfileCardRedo }>
+    current: Readonly<{ kind: 'undoable'; handle: ThemeUndoHandle; context: ThemeProfileSelectionUndo; card?: ThemeProfileKeptCard }>
+        | Readonly<{ kind: 'undone'; handle: ThemeUndoHandle; card?: ThemeProfileUndoneCard }>
         | null;
 };
 
-/** The completed Undo retains a single card recipient until the next selection operation. */
-export function retainThemeProfileCardRedo(state: ThemeProfileUndoState | null, handle: ThemeUndoHandle, card: ThemeProfileCardRedo): void {
+/** The current selection operation can restore its transcript card after a remount. */
+export function retainThemeProfileCardOperation(state: ThemeProfileUndoState | null, handle: ThemeUndoHandle, card: ThemeProfileCardOperation): void {
     const operation = state?.current;
-    if (state && operation?.kind === 'undone' && operation.handle === handle) state.current = { ...operation, card };
+    if (!state || operation?.handle !== handle) return;
+    if (operation.kind === 'undoable' && card.kind === 'kept') state.current = { ...operation, card };
+    if (operation.kind === 'undone' && card.kind === 'undone') state.current = { ...operation, card };
 }
 
-export function readThemeProfileCardRedo(state: ThemeProfileUndoState | null, cardId: string): ThemeProfileCardRedo | null {
-    const operation = state?.current;
-    const card = operation?.kind === 'undone' ? operation.card : null;
+export function readThemeProfileCardOperation(state: ThemeProfileUndoState | null, cardId: string): ThemeProfileCardOperation | null {
+    const card = state?.current?.card;
     return card?.cardId === cardId ? card : null;
 }
 
@@ -50,6 +56,9 @@ export type ThemeProfileLibraryContext = Readonly<{
     undoState?: ThemeProfileUndoState;
     pluginProfiles?: Readonly<{ list(): readonly ThemeLibraryEntry[]; get(reference: Extract<ThemeReference, { kind: 'plugin' }>): Promise<ThemeProfileDocument | null> }>;
 }>;
+function artifactRevision(record: Pick<ThemeProfileArtifactRecord, 'revision' | 'headerVersion'>): ArtifactRevisionV1 {
+    return { headerVersion: record.headerVersion, bodyVersion: record.revision };
+}
 const unchanged = (entry: ThemeLibraryEntry | null = null): ThemeLibraryMutationResult => ({ entry, change: { changedIds: [], removedIds: [], selectionChangedModes: [] } });
 function assertYours(source: ThemeProfileSource): void {
     if (source.kind !== 'yours') throw createActionExecuteFailureError({ ok: false, errorCode: 'theme_immutable_source', error: 'Duplicate this theme before editing' });
@@ -66,8 +75,9 @@ function assertAcknowledgedContent(requested: ThemeProfileDocument, acknowledged
 }
 
 export type ThemeProfileLibraryWithRead = ThemeProfileLibrary & Readonly<{
+    clearSelection(reference: ThemeReference): Promise<void>;
     read(reference: ThemeReference, includeDocument: boolean): Promise<Readonly<{
-        entry: ThemeLibraryEntry; document?: ThemeProfileDocument;
+        entry: ThemeLibraryEntry; document?: ThemeProfileDocument; revision?: ArtifactRevisionV1;
     }> | null>;
 }>;
 
@@ -83,34 +93,38 @@ export function createThemeProfileLibrary(context: ThemeProfileLibraryContext): 
         undoState.current = { kind: 'undoable', handle, context: undo };
         return handle;
     };
-    const select = async (mode: ThemeProfileMode, reference: ThemeReference | null) => {
+    const select = async (mode: ThemeProfileMode, reference: ThemeReference | null, updateAppearance = true) => {
         const previousSelection = context.readSelection()[mode];
-        const previousPreference = context.readThemePreference?.();
+        const previousPreference = updateAppearance ? context.readThemePreference?.() : undefined;
         const preferenceChange = previousPreference && previousPreference !== 'adaptive' && previousPreference !== mode
             ? { previous: previousPreference, applied: mode } : undefined;
         const changed = !sameStrictJsonValue(previousSelection, reference);
         if (changed || preferenceChange) await context.writeSelection(mode, reference, preferenceChange?.applied);
         return { changed, undo: { mode, previousSelection, appliedSelection: reference, ...(preferenceChange ? { preferenceChange } : {}) } };
     };
-    const save = async (document: ThemeProfileDocument, operation: 'save' | 'keep' = 'save') => {
+    const save = async (document: ThemeProfileDocument, operation: 'save' | 'keep', expectedRevision?: ArtifactRevisionV1) => {
         assertYours(document.profile.source ?? { kind: 'yours' });
         const reference: ThemeReference = { kind: 'artifact', id: document.profile.id };
         const summary = find(reference);
         if (summary) assertYours(summary.source);
-        const current = summary ? await artifacts.get(document.profile.id) : null;
-        if (summary && !current) throw createActionExecuteFailureError({ ok: false, errorCode: 'theme_not_found', error: 'Theme not found' });
-        if (current && sameContent(current.document, document)) return { result: unchanged(summary), createdRecord: undefined };
-        if (current && operation === 'keep') throw new Error('Save deliberate edits before applying this theme');
+        const isUpdate = summary !== null || expectedRevision !== undefined;
+        const current = isUpdate ? await artifacts.get(document.profile.id) : null;
+        if (isUpdate && !current) throw createActionExecuteFailureError({ ok: false, errorCode: 'theme_not_found', error: 'Theme not found' });
+        if (current && !summary) assertYours(current.document.profile.source ?? { kind: 'yours' });
+        if (current && !expectedRevision && sameContent(current.document, document)) return { result: unchanged(summary), createdRecord: undefined };
+        if (current && operation === 'keep') throw createActionExecuteFailureError({ ok: false, errorCode: 'theme_already_saved',
+            error: 'This theme is already saved with other content. Save the change with its ref, then apply it.' });
         const id = current || ArtifactCreateIdV1Schema.safeParse(document.profile.id).success ? document.profile.id : context.createId();
         const next = mergeThemeProfileDocumentEdit(document, { id, ...(current ? { updatedAt: new Date(context.now()).toISOString() } : {}) });
-        const written = await artifacts.save(next, current?.revision);
+        const written = await artifacts.save(next, expectedRevision ?? (current ? artifactRevision(current) : undefined));
         if (!current && operation === 'keep' && written.created === undefined) {
             throw createActionExecuteFailureError({ ok: false, errorCode: 'artifact_content_unavailable', error: 'This server did not acknowledge whether the theme was created; open the saved theme before applying it' });
         }
         if (!current) assertAcknowledgedContent(next, written.document);
         const entry = projectThemeLibraryEntry(written.document);
-        const result: ThemeLibraryMutationResult = !current && written.created === false ? unchanged(entry)
-            : { entry, change: { changedIds: [written.id], removedIds: [], selectionChangedModes: [] } };
+        const result: ThemeLibrarySaveResult = !current && written.created === false ? unchanged(entry)
+            : { entry, change: { changedIds: [written.id], removedIds: [], selectionChangedModes: [] },
+                ...(expectedRevision ? { revision: artifactRevision(written) } : {}) };
         return { result, createdRecord: !current && written.created === true ? { id: written.id, revision: written.revision } : undefined };
     };
     const library: ThemeProfileLibraryWithRead = {
@@ -132,12 +146,13 @@ export function createThemeProfileLibrary(context: ThemeProfileLibraryContext): 
                 const document = await library.get(reference);
                 return document ? { entry: projectThemeLibraryEntry(document), ...(includeDocument ? { document } : {}) } : null;
             }
-            const document = includeDocument ? (await artifacts.get(reference.id))?.document : undefined;
-            if (includeDocument && !document) return null;
+            const record = includeDocument ? await artifacts.get(reference.id) : null;
+            if (includeDocument && !record) return null;
             const summary = await artifacts.getSummary(reference.id);
-            return summary ? { entry: summary.entry, ...(document ? { document } : {}) } : null;
+            return summary ? { entry: summary.entry,
+                ...(record ? { document: record.document, revision: artifactRevision(record) } : {}) } : null;
         },
-        save: async ({ document }) => (await save(document)).result,
+        save: async ({ document, expectedRevision }) => (await save(document, 'save', expectedRevision)).result,
         keep: async ({ document, mode }) => {
             const saved = await save(document, 'keep');
             const reference: ThemeReference = { kind: 'artifact', id: saved.result.entry!.id };
@@ -173,6 +188,13 @@ export function createThemeProfileLibrary(context: ThemeProfileLibraryContext): 
             return { entry, change: { changedIds: [], removedIds: [], selectionChangedModes: changed ? [mode] : [] },
                 undo: recordUndo(undo) };
         },
+        clearSelection: async reference => {
+            for (const mode of ['light', 'dark'] as const) {
+                if (!sameStrictJsonValue(context.readSelection()[mode], reference)) continue;
+                const { undo } = await select(mode, null, false);
+                recordUndo(undo);
+            }
+        },
         lastUndo: () => undoState.current?.kind === 'undoable' ? undoState.current.handle : null,
         undo: async handle => {
             const operation = undoState.current;
@@ -193,7 +215,11 @@ export function createThemeProfileLibrary(context: ThemeProfileLibraryContext): 
                         change: { ...result.change, selectionChangedModes: selectionChanged ? [undo.mode] : [] } };
                 }
             }
-            if (undoState.current === operation) undoState.current = { kind: 'undone', handle };
+            if (undoState.current === operation) {
+                const card = operation.card;
+                undoState.current = { kind: 'undone', handle,
+                    ...(card ? { card: { kind: 'undone', cardId: card.cardId, optionId: card.optionId } } : {}) };
+            }
             return result;
         },
     };
@@ -237,7 +263,7 @@ export function createThemeProfileSourceAdapter(context: ThemeProfileLibraryCont
                 if (sameContent(current.document, comparable)) return unchanged(currentSummary!.entry);
                 next = mergeThemeProfileDocumentEdit(next, { updatedAt: new Date(context.now()).toISOString() });
             }
-            const result = await context.artifacts.save(next, current?.revision);
+            const result = await context.artifacts.save(next, current ? artifactRevision(current) : undefined);
             if (!current) assertAcknowledgedContent(next, result.document);
             const entry = projectThemeLibraryEntry(result.document);
             index().set(keyOf(source), { entry, revision: result.revision, headerVersion: result.headerVersion });

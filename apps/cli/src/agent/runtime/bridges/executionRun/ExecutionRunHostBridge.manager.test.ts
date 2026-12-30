@@ -5,7 +5,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import axios from 'axios';
+import axios, { AxiosHeaders, type AxiosRequestConfig } from 'axios';
 import type { ExecutionRunPublicState } from '@happier-dev/protocol';
 import { PLUGIN_MANIFEST as deepSecManifest } from '@happier-dev/plugins-review-deepsec/manifest';
 import tweetnacl from 'tweetnacl';
@@ -91,7 +91,13 @@ import { ReviewCommentMutationBatchRequestV1Schema } from '@happier-dev/protocol
 import { createReviewRecordPortV1, type ReviewArtifactTransportV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { runWithScmAccountScope } from '@/scm/accountScope';
-import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
+import { bindRequesterReviewRunPorts, createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
+import { rebindRequesterAccountActionContext, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
+import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review/reviewRole';
 import { SessionInputRequestV1Schema, SessionMessageProvenanceV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { renderSessionInputContextBlockV1, renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
@@ -1012,7 +1018,7 @@ function createDelayedJsonRuntime(responseText: string, delayMs: number): Native
   );
 }
 
-function createReviewResumeRuntime(): Readonly<{
+function createReviewResumeRuntime(repairFollowUp = false): Readonly<{
   createRuntime: () => NativePromptRuntimeFactory;
   prompts: string[];
   loadSessionCalls: string[];
@@ -1041,13 +1047,22 @@ function createReviewResumeRuntime(): Readonly<{
                 summary: 'One paragraph.',
               },
             ],
-            questions: [],
+            questions: [{ id: 'q1', text: 'Does the example affect correctness?', findingIds: ['f1'], status: 'open' }],
             assumptions: [],
           }),
         });
         return;
       }
 
+      if (repairFollowUp && prompts.length === 2) {
+        promptRuntime.emitMessage({ type: 'model-output', fullText: 'Clarified answer.' });
+        return;
+      }
+      if (repairFollowUp && !prompt.includes('"answerMarkdown"')) {
+        // This provider follows the schema in the prompt without native schema enforcement.
+        promptRuntime.emitMessage({ type: 'model-output', fullText: JSON.stringify({ summary: 'A new review.', findings: [] }) });
+        return;
+      }
       promptRuntime.emitMessage({
         type: 'model-output',
         fullText: JSON.stringify({
@@ -1083,7 +1098,8 @@ function createReviewResumeRuntime(): Readonly<{
 }
 
 describe('ExecutionRunManager (review intent)', () => {
-  it('carries a Team verifier from the detached Run launch into native MCP', async () => {
+  it.each([{ mode: 'round', checkFix: false }, { mode: 'fix', checkFix: true }])(
+    'carries the Team $mode verifier from the detached Run launch into native MCP', async ({ checkFix }) => {
     vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
     onTestFinished(() => { vi.unstubAllEnvs(); });
     const [
@@ -1116,7 +1132,7 @@ describe('ExecutionRunManager (review intent)', () => {
     const record = ReviewCommentV1Schema.parse({ v: 1, id: 'finding', accountId, reviewId,
       findingIdentity: 'a'.repeat(64), body: 'A finding requiring a decision', bodyVersion: 1, edits: [],
       anchor: { kind: 'file', filePath: 'review.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
-      author: { kind: 'workflow', runId: workflowRunId }, state: 'open', flags: {}, dispositions: {},
+      author: { kind: 'workflow', runId: workflowRunId }, state: checkFix ? 'resolved' : 'open', flags: {}, dispositions: {},
       threadId: 'finding', transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1 });
     const { structural, sensitive } = reviewComments.splitReviewCommentV1(record);
     let finding = { v: 1 as const, structural,
@@ -1214,7 +1230,15 @@ describe('ExecutionRunManager (review intent)', () => {
                 reviewId, commentId: 'finding', expectedServerRevision: 1, expectedState: 'open', toState: 'dismissed',
                 reason: suggestion.reason, clientMutationId: 'refused-transition',
               } })).resolves.toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
-              observations.push(await execute({ actionId: 'reviews.comments.setDisposition', input: suggestion }));
+              if (checkFix) {
+                const transition = { reviewId, commentId: 'finding', expectedServerRevision: 1, expectedState: 'resolved',
+                  toState: 'open', reason: 'The committed guard misses an input.', clientMutationId: 'reopen-checked-finding' };
+                await expect(execute({ actionId: 'reviews.comments.transition', input: { ...transition, commentId: 'unassigned' } }))
+                  .resolves.toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+                observations.push(await execute({ actionId: 'reviews.comments.transition', input: transition }));
+              } else {
+                observations.push(await execute({ actionId: 'reviews.comments.setDisposition', input: suggestion }));
+              }
             } catch (error) { nativeFailure = error; }
             publish?.({ kind: 'message-delta', turnId: input.delivery.turnId, channel: 'assistant', text: '{"summary":"Verified","findings":[]}' });
             publish?.({ kind: 'turn-complete', turnId: input.delivery.turnId });
@@ -1274,7 +1298,7 @@ describe('ExecutionRunManager (review intent)', () => {
     const allowed = createTransport(admission);
     const foreign = createTransport({ ...admission, actorAccountId: custodianAccountId });
     const unassigned = createTransport({ ...admission, installationId: '00000000-0000-4000-8000-000000000a12' });
-    const reviewVerification = { reviewId, verify: true } as const;
+    const reviewVerification = { reviewId, verify: true, ...(checkFix ? { commentIds: ['finding'] } : {}) } as const;
     const workflow = buildWorkflowActionContext({
       runId: workflowRunId,
       authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' },
@@ -1282,8 +1306,9 @@ describe('ExecutionRunManager (review intent)', () => {
     const start = (transport: typeof allowed, admitted: boolean) => {
       const deps = createCliActionDeps({ credentials: home.bootstrap.credentials, token: home.bootstrap.credentials.token,
         sessionId: 'cli-global', mode: 'plain', ctx: null, serverId, serverIdentityId, serverHttpBaseUrl, machineActionDirectTargetTransport: transport.transport });
-      const publicRequest = { intent: 'review', backendTarget: { kind: 'agent', identity },
-        intentInput: { scope: 'repository', reviewRound: { reviewId, roundOrdinal: 1 }, reviewReviewerId: 'verify' },
+      const publicRequest = { backendTarget: { kind: 'agent', identity },
+        ...(checkFix ? { intent: 'agent' } : { intent: 'review',
+          intentInput: { scope: 'repository', reviewRound: { reviewId, roundOrdinal: 1 }, reviewReviewerId: 'verify' } }),
         instructions: 'Verify the selected finding.', cwd: home.directory,
         permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming',
         ...(!admitted ? { reviewVerification } : {}),
@@ -1321,10 +1346,14 @@ describe('ExecutionRunManager (review intent)', () => {
       await expect(reread.execute('reviews.comments.list', { reviewId, includeHistory: true }, { surface: 'cli', authority: 'present_user' }))
         .resolves.toMatchObject({ ok: true, result: { items: [{
           id: 'finding', state: 'open', serverRevision: 2,
-          dispositions: { [`workflow:${workflowRunId}:executionRun:${executionRunId}`]: 'suggest_ignore' },
-          dispositionNotes: { [`workflow:${workflowRunId}:executionRun:${executionRunId}`]: {
-            reason: 'Existing guard handles this path.', by: { kind: 'workflow', runId: workflowRunId, executionRunId },
-          } },
+          ...(checkFix ? { transitions: [expect.objectContaining({ fromState: 'resolved', toState: 'open',
+            reason: 'The committed guard misses an input.', transitionedBy: { kind: 'workflow', runId: workflowRunId, executionRunId },
+          })] } : {
+            dispositions: { [`workflow:${workflowRunId}:executionRun:${executionRunId}`]: 'suggest_ignore' },
+            dispositionNotes: { [`workflow:${workflowRunId}:executionRun:${executionRunId}`]: {
+              reason: 'Existing guard handles this path.', by: { kind: 'workflow', runId: workflowRunId, executionRunId },
+            } },
+          }),
         }] } });
       expect(readFileSync(workspaceFile, 'utf8')).toBe('const reviewed = true;');
     } finally {
@@ -1733,6 +1762,33 @@ describe('ExecutionRunManager (review intent)', () => {
     expect(manager.get(started.runId)?.status).toBe('succeeded');
   });
 
+  it('tells the readers of a detached Review when its tool moves on, as a Session is told about its own', async () => {
+    const transport = await import('@/daemon/controlHttp');
+    const post = vi.spyOn(transport, 'daemonPost').mockResolvedValue({ status: 'ok' });
+    const finish = Promise.withResolvers<void>();
+    const working = Promise.withResolvers<void>();
+    const runtime = createTestExecutionRunHostRuntime({ onSendPrompt: async () => working.resolve(), onWaitForTurnCompletion: () => finish.promise });
+    const manager = createExecutionRunManager({ ...createReviewManagerAccountFixture(), parentProvider: TEST_PRIMARY_BACKEND_ID,
+      cwd: process.cwd(), createRuntime: () => runtime, sendAcp: async () => {} });
+    const told = (runId: string) => post.mock.calls.filter(([path, body]) => path === '/session-activity-changed'
+      && (body as { executionRunId?: string }).executionRunId === runId).length;
+    try {
+      const { runId } = await manager.start({ sessionId: null, intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        instructions: 'Review it.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' });
+      await working.promise;
+      const before = told(runId);
+      runtime.emitMessage({ type: 'status', status: 'running', reviewProgress: { kind: 'scan', index: 3, total: 12 } });
+      // A heartbeat says nothing new.
+      runtime.emitMessage({ type: 'status', status: 'running' });
+      expect(manager.getPublic(runId)).toMatchObject({ status: 'running', reviewProgress: { index: 3, total: 12 } });
+      expect(told(runId)).toBe(before + 1);
+    } finally {
+      finish.resolve();
+      await manager.dispose();
+      post.mockRestore();
+    }
+  });
+
   it('returns start() before backend session provisioning completes (UI can dismiss draft immediately)', async () => {
     const sent: Array<{ provider: string; body: unknown; meta?: Record<string, unknown> }> = [];
 
@@ -1972,9 +2028,185 @@ describe('ExecutionRunManager (review intent)', () => {
     expect(prompts[1]).toContain('Do not wrap it in markdown code fences');
   });
 
-  it('starts a resumable review follow-up child run that reuses the original vendor session', async () => {
+  it.each([
+    { mode: 'plain', sessionId: null },
+    { mode: 'plain', sessionId: 'guest-review-session' },
+    { mode: 'e2ee', sessionId: null },
+    { mode: 'e2ee', sessionId: 'guest-review-session' },
+  ] as const)('saves a $mode guest’s follow-up answer when they reopen the finding', async ({ mode, sessionId }) => {
+    const accountId = 'guest-review-account';
+    const serverId = configuration.activeServerId;
+    const serverHttpBaseUrl = configuration.apiServerUrl;
+    const machineId = 'manager-fixture-machine';
+    const installationId = 'manager-fixture-installation';
+    const reviewId = 'guest-review';
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null };
+    const dataKey = new Uint8Array(32).fill(28);
+    const dataEncryptionKey = mode === 'e2ee' ? 'review-key-wrapped-for-guest' : ARTIFACT_PLAIN_DATA_KEY_MARKER;
+    const reviewRunKey = mode === 'e2ee' ? { discussionId: reviewId, reviewDataKey: encodeBase64(dataKey), dataEncryptionKey } : undefined;
+    const seal = (value: unknown) => mode === 'e2ee' ? encodeBase64(encryptWithDataKey(value, dataKey)) : encodePlainArtifactStoredContent(value);
+    const attribution = { accountId, serverId, machineId, installationId };
+    const reviewRound = { reviewId, roundOrdinal: 1 };
+    const artifact = {
+      id: reviewId, access: 'owner', ownerAccountId: accountId, publicAudience: 'none', encryptionMode: mode,
+      dataEncryptionKey, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+      header: seal({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId, title: 'Review' }),
+      body: seal({ body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, startedAt: 1, state: 'running', reviewerIds: ['first'], runs: [] }] }) }),
+    };
+    const commentSource = (structural: ReviewCommentPreparedRecordV1['structural'], envelope: unknown) =>
+      ({ structural, source: { v: 1 as const, layout: 'canonical_v1' as const, envelope } });
+    const rows = new Map<string, ReturnType<typeof commentSource>>();
+    const receipts = new Map<string, ReviewCommentPreparedRecordV1['structural']>();
+    let sequence = 0;
+    const { REVIEW_COMMENT_PRINCIPAL_HEADER_V1 } = await import('@happier-dev/protocol/reviews/comments/actions');
+    const guest = (headers: AxiosRequestConfig['headers']) =>
+      (headers instanceof AxiosHeaders ? headers.get('Authorization') : headers?.Authorization) === `Bearer ${token}`;
+    const accountEncryptionCurrentness = createAccountEncryptionCurrentnessFixture({ mode });
+    const parsePrincipal = (value: unknown) =>
+      ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(String(value), 'base64url').toString('utf8')));
+    // Exercise the real transport and content codec against a two-Account Home boundary.
+    const previousGet = vi.mocked(axios.get).getMockImplementation()!;
+    const previousPost = vi.mocked(axios.post).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, opts) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/reviews/comments') return { status: 200, data: { items: guest(opts?.headers) ? [...rows.values()] : [], cursor: null } };
+      if (!guest(opts?.headers)) return previousGet(url, opts);
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: accountEncryptionCurrentness };
+      if (path === `/v1/artifacts/${reviewId}`) return { status: 200, data: artifact };
+      if (path.startsWith('/v1/reviews/comments/')) return { status: 200, data: { comment: rows.get(path.split('/').at(-1)!) } };
+      return previousGet(url, opts);
+    });
+    const prepare = (body: unknown, principal: unknown) => {
+      const request = ReviewCommentPrepareMutationRequestV1Schema.parse(body);
+      const { actor } = parsePrincipal(principal);
+      const derived = deriveReviewCommentStructuralMutationV1({ mutation: request.mutation, accountId, actor,
+        current: Array.from(rows.values(), row => row.structural), runtime: { now: () => 1, createId: prefix => `${prefix}-${++sequence}` } });
+      const receipt = `guest-prepare-${++sequence}`;
+      const records = derived.records.map(record => {
+        receipts.set(receipt, record.structural);
+        const previous = request.mutation.actionId === 'reviews.comments.reply' ? rows.get(request.mutation.input.parentCommentId) : undefined;
+        return { ...record, ...(previous ? { previous } : {}) };
+      });
+      return { v: 1, receipt, request, ...derived, records, replayed: false };
+    };
+    const commit = (body: unknown) => {
+      const request = ReviewCommentCommitMutationRequestV1Schema.parse(body);
+      const structural = receipts.get(request.receipt)!;
+      const [record] = request.records;
+      expect(record?.commentId).toBe(structural.id);
+      receipts.delete(request.receipt);
+      const stored = commentSource(structural, record?.sensitiveEnvelope);
+      rows.set(structural.id, stored);
+      return { v: 1, comments: [stored], replayed: false, failed: [] };
+    };
+    vi.mocked(axios.post).mockImplementation(async (url, body, opts) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/artifacts/read' && guest(opts?.headers)) return artifactReadResponse(body, id => id === reviewId ? artifact : null);
+      if (!path.startsWith('/v1/reviews/comments/mutations/')) return previousPost(url, body, opts);
+      expect(guest(opts?.headers)).toBe(true);
+      if (path.endsWith('Batch')) {
+        const batch = ReviewCommentMutationBatchRequestV1Schema.parse(body);
+        return { status: 200, data: { items: batch.items.map(item => ({ ok: true, value: path.endsWith('/prepareBatch')
+          ? prepare(item.input, item.principalHeader) : commit(item.input) })) } };
+      }
+      return { status: 200, data: path.endsWith('/prepare') ? prepare(body, opts?.headers?.[REVIEW_COMMENT_PRINCIPAL_HEADER_V1]) : commit(body) };
+    });
+    const snapshot = { ...getActiveAccountSettingsSnapshot()!, scopeKey: resolveAccountSettingsScopeKeyForToken(token) };
+    const role = resolveExecutionRunRoleV1({ roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} } })!;
+    const isCurrent = async () => true;
+    const serverIdentityId = 'srv_manager_fixture';
+    const verified = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-follow-up', binding: {
+      accountId, custodianAccountId: managerFixtureAccountId, authentication: { kind: 'account', tokenEpoch: 0 },
+      accountEncryptionMode: mode, machineId, installationId, serverIdentityId, actionId: 'execution.run.action',
+      requestId: 'guest-follow-up', requestEnvelopeDigest: 'A'.repeat(43),
+      target: sessionId ? { kind: 'session', sessionId } : { kind: 'machine', machineId },
+    } });
+    const projected = await projectRequesterAccountActionAuthorization({
+      authorization: verified, serverIdentityId,
+      bootstrap: { credentials, attribution, serverHttpBaseUrl, isCurrent },
+      ...(mode === 'e2ee' ? { accountMaterialWithheld: true } : {}),
+    });
+    if (!projected) throw new Error('Expected the guest Review requester projection');
+    const requesterContext: RequesterAccountActionContext = {
+      authorization: projected, credentials, serverHttpBaseUrl, accountEncryptionCurrentness,
+      savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl, isCurrent }),
+      accountSettingsContext: null, isCurrent, resolveEncryption: async () => null, refreshAccountSettings: isCurrent,
+      subscribeEnvironmentAccess: () => () => undefined, retain: () => async () => undefined, dispose: async () => undefined,
+    };
+    const authorization = rebindRequesterAccountActionContext(projected, projected, { ...requesterContext, reviewRunKey });
+    const ports = () => bindRequesterReviewRunPorts({ authorization })!;
+    const accountFixture = createReviewManagerAccountFixture();
+    const manager = createExecutionRunManager({ ...accountFixture,
+      resolveAccountSettingsSnapshot: Object.assign(accountFixture.resolveAccountSettingsSnapshot, {
+        captureForDetachedRun: async () => ({ authorization, read: async () => snapshot, release: async () => {} }),
+      }),
+      parentProvider: TEST_PRIMARY_BACKEND_ID,
+      cwd: defaultExecutionRunManagerTestCwd, createRuntime: createReviewResumeRuntime().createRuntime, sendAcp: async () => {} });
+    try {
+      const { runId } = await manager.start({
+        sessionId, intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        instructions: 'Review.', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming',
+        intentInput: { instructions: 'Review.', scope: 'repository', reviewers: [{ kind: 'engine', engineId: TEST_PRIMARY_BACKEND_ID }],
+          reviewRound, reviewReviewerId: 'first', reviewRoundSettlement: 'workflow' },
+        admittedAccountId: accountId, requesterWorkAttributionV1: attribution, requesterReviewPorts: ports(), installedReviewCustody: 'refused',
+        roleId: 'reviewer', resolvedRole: role,
+      });
+      await manager.waitForTerminal(runId);
+      expect(manager.get(runId)?.status, JSON.stringify(manager.getStructuredMeta(runId))).toBe('succeeded');
+      await vi.waitFor(async () => {
+        const settled = await manager.getForRequest(runId, sessionId, attribution, { scopedWorkProof: undefined });
+        expect(settled?.status).toBe('succeeded');
+        expect(settled?.requesterReviewPorts).toBeUndefined();
+      });
+      const list = (execute: ReturnType<typeof ports>['execute']) => execute('reviews.comments.list', { reviewId, allPages: true });
+      const first = [...rows.keys()];
+      expect(first).toHaveLength(1);
+      const { executionRunAction } = createExecutionRunRpcActionDeps({
+        manager, context: { sessionId, serverId, machineId, cwd: defaultExecutionRunManagerTestCwd, runtimeAccountId: managerFixtureAccountId,
+          projectLaunchContext: { ...(sessionId === null ? { ingress: {
+            signal: new AbortController().signal,
+            callerInputAuthorization: rebindRequesterAccountActionContext(projected, projected, requesterContext),
+          } } : {}),
+            isCurrent: () => true, resolveRuntime: async () => null },
+          resolveAgentStartContext: async () => ({ initiator: 'user', caller: { kind: 'host' },
+            baseline: { machineId, directory: defaultExecutionRunManagerTestCwd }, roles: { reviewer: role },
+            ledSubtreeSessionIds: [], workDepthLimit: null, callerPermissionCeiling: 'read-only' }),
+        },
+        policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+        isExecutionRunsEnabled: () => true,
+      });
+      const request = { runId, actionId: 'review.follow_up', input: { findingIds: ['f1'], messageMarkdown: 'Why does this matter?' } };
+      const caller: RpcActionExecutorContext = {
+        surface: 'rpc', authority: 'present_user', callerInputAuthorization: authorization,
+        externalActionExecutionAuthorization: authorization,
+      };
+      const followUp = await executionRunAction!(sessionId, request, {
+        authority: 'present_user', requesterWorkAttributionV1: attribution, externalActionExecutionAuthorization: authorization,
+        runtimeAccountContext: caller,
+      });
+      expect(followUp, JSON.stringify(followUp)).toMatchObject({ ok: true, result: { runId: expect.any(String) } });
+      const replyRunId = (followUp as { result: { runId: string } }).result.runId;
+      await manager.waitForTerminal(replyRunId);
+      expect(manager.get(replyRunId)?.status, JSON.stringify(manager.get(replyRunId)?.error)).toBe('succeeded');
+      expect(await list(ports().execute)).toMatchObject({ items: expect.arrayContaining([
+        expect.objectContaining({ parentCommentId: first[0], body: '> Why does this matter?\n\nClarified answer.' }),
+      ]) });
+      if (sessionId === null) {
+        const unrelated = await executionRunAction(sessionId, request, { authority: 'present_user',
+          requesterWorkAttributionV1: { ...attribution, accountId: managerFixtureAccountId } });
+        expect(unrelated).toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
+      }
+    } finally {
+      await manager.dispose();
+    }
+  });
+
+  it.each([{ mode: 'direct output', repair: false }, { mode: 'prompt repair', repair: true }])(
+    'starts a resumable review follow-up child run that reuses the original vendor session with $mode', async ({ repair }) => {
     const sent: Array<{ provider: string; body: unknown; meta?: Record<string, unknown> }> = [];
-    const { createRuntime, prompts, loadSessionCalls, providerSessionId } = createReviewResumeRuntime();
+    const { createRuntime, prompts, loadSessionCalls, providerSessionId } = createReviewResumeRuntime(repair);
     const manager = createExecutionRunManager({
       ...createReviewManagerAccountFixture(),
       parentProvider: TEST_PRIMARY_BACKEND_ID,
@@ -2004,6 +2236,7 @@ describe('ExecutionRunManager (review intent)', () => {
       actionId: 'review.follow_up',
       input: {
         findingIds: ['f1'],
+        replyToQuestionId: 'q1',
         messageMarkdown: 'Please clarify why this matters.',
       },
     }, { effectiveCallerPermissionMode: 'yolo', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' } });
@@ -2017,9 +2250,26 @@ describe('ExecutionRunManager (review intent)', () => {
     expect(manager.get(followUpRunId)?.status, JSON.stringify(manager.get(followUpRunId)?.error)).toBe('succeeded');
 
     expect(loadSessionCalls).toEqual([providerSessionId]);
-    expect(prompts.at(-1)).toContain('Please clarify why this matters.');
-    expect(manager.getStructuredMeta(followUpRunId)?.kind).toBe('review_follow_up.v1');
-    expect((manager.getStructuredMeta(followUpRunId) as any)?.payload?.requestMarkdown).toBe('Please clarify why this matters.');
+    expect(prompts).toHaveLength(repair ? 3 : 2);
+    expect(prompts[1]).toContain('Please clarify why this matters.');
+    expect(manager.getStructuredMeta(followUpRunId)).toMatchObject({
+      kind: 'review_follow_up.v1',
+      payload: { requestMarkdown: 'Please clarify why this matters.', answerMarkdown: 'Clarified answer.', replyToQuestionId: 'q1' },
+    });
+
+    expect(prompts[1]).toContain('"summary": "One paragraph."');
+    expect(prompts[1]).toContain('"status": "open"');
+    const second = await manager.applyAction(started.runId, {
+      actionId: 'review.follow_up',
+      input: { findingIds: ['f1'], messageMarkdown: 'What should we do about it?' },
+    }, { effectiveCallerPermissionMode: 'yolo', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' } });
+    if (!second.ok) throw new Error(JSON.stringify(second));
+    const secondRunId = (second.result as { runId: string }).runId;
+    await manager.waitForTerminal(secondRunId);
+    expect(manager.get(secondRunId)?.status, JSON.stringify(manager.get(secondRunId)?.error)).toBe('succeeded');
+    expect(prompts.at(-1)).toContain('What should we do about it?');
+    expect(prompts.at(-1)).toContain('"summary": "Updated summary."');
+    expect(prompts.at(-1)).toContain('"status": "answered"');
   });
 
   it.each([
@@ -2059,7 +2309,7 @@ describe('ExecutionRunManager (review intent)', () => {
         sessionId: 'parent_session_1', intent: 'review',
         backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
         instructions: 'Review.', permissionMode: 'read_only',
-        intentInput: { instructions: 'Review.', reviewers: [{ kind: 'engine', engineId: TEST_PRIMARY_BACKEND_ID }],
+        intentInput: { instructions: 'Review.', scope: 'repository', reviewers: [{ kind: 'engine', engineId: TEST_PRIMARY_BACKEND_ID }],
           reviewRound, reviewReviewerId: 'first', reviewRoundSettlement: 'execution' },
         retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming',
       });
@@ -2169,7 +2419,7 @@ describe('ExecutionRunManager (review intent)', () => {
         sessionId: 'parent_session_1', intent: 'review',
         backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
         instructions: 'Review.', permissionMode: 'read_only', modelId: 'first-model',
-        intentInput: { instructions: 'Review.', reviewers: [{ kind: 'engine', engineId: TEST_PRIMARY_BACKEND_ID }],
+        intentInput: { instructions: 'Review.', scope: 'repository', reviewers: [{ kind: 'engine', engineId: TEST_PRIMARY_BACKEND_ID }],
           reviewRound, reviewReviewerId: 'first', reviewRoundSettlement: 'execution' },
         retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming',
       });
@@ -3994,12 +4244,160 @@ describe('ExecutionRunManager (long-lived runs)', () => {
             inputTurns: { last: { state: 'completed', inputIds: [inputId] } },
           });
         });
-        expect(await Promise.all(observed)).toEqual(replies.slice(0, index + 1).map(reply => ({
+        await vi.waitFor(async () => expect(await Promise.all(observed)).toEqual(replies.slice(0, index + 1).map(reply => ({
           body: { sessionId: null, executionRunId: started.runId }, result: reply,
-        })));
+        }))));
       }
     } finally {
       post.mockRestore();
+      await manager.dispose();
+    }
+  });
+
+  it.each([
+    { sessionId: null, access: 'owner' },
+    { sessionId: null, access: 'guest' },
+    { sessionId: 'parent_session_1', access: 'owner' },
+    { sessionId: 'parent_session_1', access: 'guest' },
+  ] as const)('keeps the $access Run idle after shutdown with Session $sessionId', async ({ sessionId, access }) => {
+    const requesterAccountId = access === 'owner' ? managerFixtureAccountId : 'guest-account';
+    const attribution = { accountId: requesterAccountId, machineId: 'machine', serverId: 'home', installationId: 'installation' };
+    const openHost = () => createExecutionRunManager({
+      parentProvider: TEST_PRIMARY_BACKEND_ID,
+      cwd: process.cwd(),
+      runtimeAccountId: managerFixtureAccountId,
+      createRuntime: () => createPromptEchoResumeRuntime(),
+      ...(sessionId ? { sessionInteractionHost: createManagerParentHost() } : {}),
+      sendAcp: async () => {},
+    });
+
+    const manager = openHost();
+    const successor = openHost();
+    try {
+      const { runId } = await manager.start({
+        sessionId, intent: 'agent',
+        backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        instructions: '', permissionMode: 'read_only', retentionPolicy: 'resumable',
+        runClass: 'long_lived', ioMode: 'streaming', bootstrapMode: 'none',
+        requesterWorkAttributionV1: attribution, admittedAccountId: requesterAccountId,
+      });
+      await expect(manager.send(runId, { message: 'first question', localInputId: 'first-input' })).resolves.toMatchObject({ ok: true });
+      const before = await vi.waitFor(async () => {
+        const record = await readRetainedExecutionRunRecord(runId);
+        expect(record).toMatchObject({
+          requesterWorkAttributionV1: attribution,
+          state: { sessionId, status: 'running', turnInFlight: false,
+            inputTurns: { last: { state: 'completed' } },
+            publishedTurn: { status: 'succeeded' },
+            resumeHandle: { providerSessionId: 'vendor_echo_session' } },
+        });
+        return record;
+      });
+
+      expect(before?.ownerPid).toBe(process.pid);
+      await expect(successor.getForRequest(runId, sessionId, attribution, { scopedWorkProof: undefined })).resolves.toBeNull();
+      await manager.dispose('host_shutdown');
+
+      await expect(successor.getForRequest(runId, sessionId, attribution, { scopedWorkProof: undefined })).resolves.toMatchObject({
+        runId, sessionId, status: 'running', latestToolResult: before?.state.latestToolResult,
+        inputTurns: before?.state.inputTurns,
+      });
+    } finally {
+      await successor.dispose();
+      await manager.dispose();
+    }
+  });
+
+  it.each([
+    { sessionId: null, now: 'resting' }, { sessionId: null, now: 'working' },
+    { sessionId: 'parent_session_1', now: 'resting' }, { sessionId: 'parent_session_1', now: 'working' },
+  ] as const)('leaves a $now Run of Session $sessionId alone when another Session closes', async ({ sessionId, now }) => {
+    let finishTurn!: () => void;
+    const turnStillInFlight = new Promise<void>(resolve => { finishTurn = resolve; });
+    const openHost = (hostSessionId: string | null, working = false) => createExecutionRunManager({
+      parentProvider: TEST_PRIMARY_BACKEND_ID,
+      cwd: process.cwd(),
+      runtimeAccountId: managerFixtureAccountId,
+      createRuntime: () => createPromptRuntime((runtime, _sessionId, prompt) => {
+        runtime.emitMessage({ type: 'model-output', fullText: `reply:${prompt}` });
+      }, { resumeSupported: true, providerSessionId: 'vendor_echo_session',
+        ...(working ? { onWaitForTurnCompletion: () => turnStillInFlight } : {}) }),
+      ...(hostSessionId ? { sessionInteractionHost: createManagerParentHost(hostSessionId) } : {}),
+      sendAcp: async () => {},
+    });
+    const first = openHost(sessionId);
+    let other: ReturnType<typeof openHost> | undefined;
+    let successor: ReturnType<typeof openHost> | undefined;
+    try {
+      const { runId } = await first.start({
+        sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        instructions: '', permissionMode: 'read_only', retentionPolicy: 'resumable',
+        runClass: 'long_lived', ioMode: 'streaming', bootstrapMode: 'none',
+        requesterWorkAttributionV1: { accountId: managerFixtureAccountId, machineId: 'machine', serverId: 'home', installationId: 'installation' },
+        admittedAccountId: managerFixtureAccountId,
+      });
+      await expect(first.send(runId, { message: 'first question', localInputId: 'first-input' })).resolves.toMatchObject({ ok: true });
+      await vi.waitFor(async () => expect((await readRetainedExecutionRunRecord(runId))?.state)
+        .toMatchObject({ status: 'running', turnInFlight: false, inputTurns: { last: { state: 'completed' } } }), { timeout: 15_000 });
+      await first.dispose('host_shutdown');
+      other = openHost('other_session');
+      await other.recoverRetainedRuns();
+      expect(other.get(runId)).toMatchObject({ status: 'running' });
+      if (now === 'working') {
+        successor = openHost(sessionId, true);
+        await successor.recoverRetainedRuns();
+        await expect(successor.send(runId, { message: 'second question', localInputId: 'second-input' })).resolves.toMatchObject({ ok: true });
+        await vi.waitFor(async () => expect((await readRetainedExecutionRunRecord(runId))?.state)
+          .toMatchObject({ status: 'running', turnInFlight: true }), { timeout: 15_000 });
+      }
+      const before = await readRetainedExecutionRunRecord(runId);
+
+      await other.dispose('session_closed');
+
+      expect(await readRetainedExecutionRunRecord(runId)).toEqual(before);
+    } finally {
+      finishTurn();
+      await Promise.all([first.dispose(), other?.dispose(), successor?.dispose()]);
+    }
+  });
+
+  it.each(['shutdown', 'stop'] as const)('keeps the partial words when %s ends an in-flight turn', async (ending) => {
+    let finishTurn!: () => void;
+    const turnStillInFlight = new Promise<void>(resolve => { finishTurn = resolve; });
+    const manager = createExecutionRunManager({
+      parentProvider: TEST_PRIMARY_BACKEND_ID,
+      cwd: process.cwd(),
+      createRuntime: () => createPromptRuntime(runtime => {
+        runtime.emitMessage({ type: 'model-output', fullText: 'Some of the answer' });
+      }, { resumeSupported: true, providerSessionId: 'vendor_echo_session', onWaitForTurnCompletion: () => turnStillInFlight }),
+      sendAcp: async () => {},
+    });
+
+    try {
+      const { runId } = await manager.start({
+        sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        instructions: '', permissionMode: 'read_only', retentionPolicy: 'resumable',
+        runClass: 'long_lived', ioMode: 'streaming', bootstrapMode: 'none',
+      });
+      await expect(manager.send(runId, { message: 'question', localInputId: 'in-flight-input' })).resolves.toMatchObject({ ok: true });
+      await vi.waitFor(async () => expect((await readRetainedExecutionRunRecord(runId))?.state).toMatchObject({
+        status: 'running', turnInFlight: true, inputTurns: { current: { state: 'active' } },
+      }));
+
+      if (ending === 'stop') await expect(manager.stop(runId)).resolves.toMatchObject({ ok: true, status: 'cancelled' });
+      await manager.dispose('host_shutdown');
+
+      const record = await readRetainedExecutionRunRecord(runId);
+      const state = ending === 'shutdown' ? 'failed' : 'cancelled';
+      expect(record?.state).toMatchObject({
+        status: state,
+        ...(ending === 'shutdown' ? { error: { code: 'execution_run_host_lost' } } : {}),
+        inputTurns: { last: { state, result: { kind: 'text', value: 'Some of the answer' } } },
+      });
+      const recovered = await reconcileRetainedExecutionRunRecord(runId, { nowMs: Date.now(), isPidAlive: () => false });
+      expect(recovered).toEqual(record);
+    } finally {
+      finishTurn();
       await manager.dispose();
     }
   });
@@ -4644,10 +5042,16 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       expect(manager.getPublic(started.runId)).toMatchObject({
         runId: started.runId,
         status: 'cancelled',
+        error: { code: 'execution_run_idle_ended' },
       });
 
       await expect(manager.ensure(started.runId, { resume: true })).resolves.toEqual({ ok: true });
       expect(manager.get(started.runId)?.status).toBe('running');
+      expect(manager.getPublic(started.runId)?.error).toBeUndefined();
+
+      await manager.stop(started.runId);
+      expect(manager.getPublic(started.runId)).toMatchObject({ status: 'cancelled' });
+      expect(manager.getPublic(started.runId)?.error).toBeUndefined();
     } finally {
       await manager.dispose();
       vi.useRealTimers();
@@ -5023,7 +5427,7 @@ describe('ExecutionRunManager (long-lived runs)', () => {
         .toMatchObject({ status: 'failed', error: { code: 'VOICE_AGENT_START_FAILED' } });
       expect(disposed).toBe(true);
       expect(rpc.getInFlightRequestCount()).toBe(0);
-      expect(captured.manager?.listPublicForRequest({}, sessionId)?.some(run => run.status === 'running')).toBe(false);
+      expect(captured.manager?.listPublicForRequest({}, sessionId, undefined, undefined, undefined)?.runs.some(run => run.status === 'running')).toBe(false);
     } finally {
       await native?.dispose();
       await captured.manager?.dispose();
@@ -5136,7 +5540,11 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       const result = await rpc.handleRequest({ method: `${sessionId}:execution.run.start`, callerAuthority: 'present_user',
         params: { intent, instructions: 'Why?',
           ...(intent === 'agent' ? { backendTarget: { kind: 'builtInAgent', agentId: 'codex' } } : {}),
-          permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } });
+          permissionMode: 'read_only', runClass: 'bounded',
+          ...(intent === 'side_question'
+            ? { retentionPolicy: 'resumable', ioMode: 'streaming' }
+            : { retentionPolicy: 'ephemeral', ioMode: 'request_response' }),
+        } });
       expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_parent_selection_unavailable',
         details: { executionRunStart: { runCreation: 'noRunCreated' } } });
       expect(result).toHaveProperty('failureCause', failureCause);
@@ -5289,6 +5697,114 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       (row) => (row.body as any)?.type === 'message' && (row.body as any)?.sidechainId === started.sidechainId,
     );
     expect(sidechainCommits.length).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('Run file returns through the registered host', () => {
+  it.each(['stop', 'session_closed', 'host_shutdown'] as const)('ends pending file publication according to %s', async ending => {
+    const sessionId = `run-return-${ending}`;
+    const publishing = Promise.withResolvers<AbortSignal>();
+    const requester = { accountId: managerFixtureAccountId, machineId: 'machine', serverId: 'home', installationId: 'installation' };
+    const kept = new Set<string>();
+    const manager = createExecutionRunManager({
+      parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: process.cwd(), sendAcp: async () => {},
+      sessionInteractionHost: createManagerParentHost(sessionId),
+      createRuntime: () => createStaticJsonRuntime(JSON.stringify({ summary: 'Work complete', deliverables: [], evidence: [
+        { kind: 'workspace_file', path: 'already.md' }, { kind: 'workspace_file', path: 'waiting.md' },
+      ] })),
+      reportArtifacts: () => ({ recordReturn: async () => ({ ok: true }), publish: async (file, _returned, signal) => {
+        if (file.path === 'already.md') {
+          kept.add(file.path);
+          return { artifactId: 'already-kept', revision: { bodyVersion: 1 } };
+        }
+        if (!signal) throw new Error('Expected the Run lifecycle signal');
+        publishing.resolve(signal);
+        return await new Promise(() => {});
+      } }),
+    });
+    try {
+      const { runId } = await manager.start({ sessionId, intent: 'delegate', instructions: 'Return both files',
+        backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID }, permissionMode: 'read_only',
+        retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+        requesterWorkAttributionV1: requester, admittedAccountId: requester.accountId });
+      const signal = await publishing.promise;
+      if (ending === 'stop') {
+        await expect(manager.stop(runId)).resolves.toMatchObject({ ok: true, status: 'cancelled' });
+      } else {
+        await manager.dispose(ending);
+      }
+      expect(signal.aborted).toBe(true);
+      const returned = {
+        status: 'succeeded', structuredMeta: { payload: { workerReport: {
+          summary: 'Work complete', deliverables: [
+            { kind: 'artifact', artifactId: 'already-kept', bodyVersion: 1 },
+            { kind: 'workspace_file', path: 'waiting.md', notKept: { code: 'cancelled' } },
+          ],
+        } } },
+      };
+      expect(manager.get(runId)).toMatchObject(ending === 'stop' ? { status: 'cancelled' } : returned);
+      expect([...kept]).toEqual(['already.md']);
+      if (ending === 'host_shutdown') {
+        const successor = createExecutionRunManager({
+          parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: process.cwd(), sendAcp: async () => {},
+          sessionInteractionHost: createManagerParentHost(sessionId),
+          createRuntime: () => createStaticJsonRuntime('Unexpected provider output'),
+          reportArtifacts: () => ({ recordReturn: async () => ({ ok: true }), publish: async file => {
+            kept.add(`successor:${file.path}`);
+            return { artifactId: 'duplicate', revision: { bodyVersion: 1 } };
+          } }),
+        });
+        try {
+          await expect(successor.getForRequest(runId, sessionId, requester, { scopedWorkProof: undefined }))
+            .resolves.toMatchObject(returned);
+          expect([...kept]).toEqual(['already.md']);
+        } finally {
+          await successor.dispose();
+        }
+      }
+    } finally {
+      await manager.dispose();
+    }
+  });
+
+  it('delivers the result with a typed file refusal when no requester was admitted', async () => {
+    const sessionId = 'file-return-session';
+    const admission = vi.spyOn(daemonControlHttp, 'daemonPost').mockResolvedValue({ admitted: true });
+    const readOwner = vi.fn(async () => defaultVoiceAccountCredentials);
+    const captured: { manager?: ExecutionRunManager } = {};
+    runtimeFactoryRef.current = () => createStaticJsonRuntime(JSON.stringify({ summary: 'Work complete',
+      deliverables: [], evidence: [{ kind: 'workspace_file', path: 'return.md' }] }));
+    try {
+      registerExecutionRunRpcHandlers({ registerHandler: () => {} }, {
+        sessionId, cwd: defaultExecutionRunManagerTestCwd, parentProvider: TEST_PRIMARY_BACKEND_ID,
+        resolveRunReportPolicy: async () => ({ preset: 'important' }),
+        sessionInteractionHost: createManagerParentHost(sessionId),
+        readPromptCredentials: readOwner, sendAcp: async () => {},
+        reportArtifactSession: { sessionId, token: defaultVoiceAccountCredentials.token, mode: 'plain', ctx: null },
+        executionRunProfileCatalog: buildExecutionRunProfileCatalog(),
+        resolveExecutionRunProfileCatalog: async () => ({ profileCatalog: buildExecutionRunProfileCatalog(),
+          engineRegistry: defaultExecutionRunManagerEngineRegistry,
+          readNativeOfferedModel: async ({ modelId }) => ({
+            id: modelId, name: modelId, capabilities: { structuredOutput: 'supported' },
+          }) }),
+        onManagerCreated: manager => { captured.manager = manager; },
+      });
+      if (!captured.manager) throw new Error('Production RPC factory did not publish its manager');
+      const manager = captured.manager;
+      const { runId } = await manager.start({ sessionId, intent: 'delegate', instructions: 'Return the file',
+        backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID }, permissionMode: 'read_only',
+        retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' });
+      await manager.waitForTerminal(runId);
+      expect(manager.get(runId)).toMatchObject({ status: 'succeeded',
+        structuredMeta: { payload: { workerReport: { summary: 'Work complete', deliverables: [
+          { kind: 'workspace_file', path: 'return.md', notKept: { code: 'permission_denied' } },
+        ] } } } });
+      expect(readOwner).not.toHaveBeenCalled();
+    } finally {
+      await captured.manager?.dispose();
+      runtimeFactoryRef.current = null;
+      admission.mockRestore();
+    }
   });
 });
 

@@ -21,7 +21,7 @@ describe('captured comparison result selection', () => {
     });
     it('selects each saved output by inventory recency rather than the order its consumers restored it', () => {
         const save = (resultId: string, savedAtMs: number, failedReading: boolean) => {
-            const input = { sessionId: 's', scope, savedAtMs,
+            const input = { cwd: '/repo', sessionId: 's', scope, savedAtMs,
                 result: ScmDiffSummaryResultSchema.parse({ resultId, revision: 1, canUndo: false,
                     output: { success: true, resultId, revision: 1, sourceKey: 'captured',
                         metadata: { sourceKey: 'captured', source: { kind: 'workingTree' } },
@@ -62,7 +62,7 @@ describe('captured comparison result selection', () => {
     it('selects the saved PR by its base-tip witness when the diff begins at a different merge base', () => {
         const source = { kind: 'pullRequest' as const, locator: { providerId: 'github', repository: 'owner/repo', number: 17,
             baseOid: 'a'.repeat(40), headOid: 'b'.repeat(40) } };
-        loadSavedScmDiffSummaryResult({ sessionId: 's', scope,
+        loadSavedScmDiffSummaryResult({ cwd: '/repo', sessionId: 's', scope,
             result: ScmDiffSummaryResultSchema.parse({ resultId: 'pr-result', revision: 1, canUndo: false,
                 output: { success: true, resultId: 'pr-result', revision: 1, sourceKey: 'pr-comparison', metadata: { sourceKey: 'pr-comparison', source },
                     comparison: { id: 'pr-comparison', source, repository: { rootPath: '/repo' },
@@ -94,7 +94,7 @@ describe('captured comparison result selection', () => {
         expect(scmReviewComparisonMatchesSource({ kind: 'turnCheckpoint' }, source)).toBe(false);
     });
     it('opens the captured result even after another result of that source is saved', () => {
-        const save = (id: string) => loadSavedScmDiffSummaryResult({ sessionId: 's', scope,
+        const save = (id: string) => loadSavedScmDiffSummaryResult({ cwd: '/repo', sessionId: 's', scope,
             result: ScmDiffSummaryResultSchema.parse({ resultId: id, revision: 1, canUndo: false,
                 output: { success: true, resultId: id, revision: 1, sourceKey: id, metadata: { sourceKey: id, source: { kind: 'session', sessionId: 's' } },
                     comparison: { id, source: { kind: 'session', sessionId: 's' }, repository: { rootPath: '/repo' }, endpoints: {},

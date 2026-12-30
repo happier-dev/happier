@@ -6,7 +6,7 @@ import { readProviderConnectionFlag } from '@/cli/commands/session/shared/readPr
 import type { AgentId } from '@happier-dev/agents';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
-import { countClaudeCliOptionValues } from '@happier-dev/agents/cli/claude-argv';
+import { readBundledAgentNativeCliOptionGrammar } from '@/plugins/projection/registry/bundledAgentNativeCliOptions';
 import type { AgentCliSessionCommandBuildInputV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
 import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -26,6 +26,27 @@ import {
   deserializeNativeForkSourceV1,
   type NativeForkSource,
 } from '@/session/shared/spawnSessionContract';
+
+import { parseConnectedServicesLaunchAuth } from './connectedServicesLaunchAuth';
+import { isRootPromptFlag, ROOT_PROMPT_FLAG } from './processArgs';
+
+export type RootPrompt = Readonly<{ index: number; argumentCount: number; text: string }>;
+
+export function readRootPrompt(args: readonly string[], controlArgs: readonly string[]): RootPrompt | undefined {
+  let prompt: RootPrompt | undefined;
+  for (const [index, flag] of controlArgs.entries()) {
+    if (!isRootPromptFlag(flag)) continue;
+    if (prompt) throw new Error('--prompt can only be given once');
+    const separate = flag === ROOT_PROMPT_FLAG;
+    const text = separate ? args[index + 1] : flag.slice(ROOT_PROMPT_FLAG.length + 1);
+    if (!text?.trim()) throw new Error('Missing value for --prompt (expected first message text)');
+    if (text.startsWith('-')) {
+      throw new Error('The prompt cannot start with a dash. Type dash-prefixed text after --.');
+    }
+    prompt = { index, argumentCount: separate ? 2 : 1, text };
+  }
+  return prompt;
+}
 
 /**
  * Partitions raw provider command arguments into Happier-owned session options
@@ -66,6 +87,8 @@ export interface ProviderSessionArgPartitionResult {
   readonly startingMode: string | undefined;
   readonly directory: string | undefined;
   readonly providerArgs: string[];
+  readonly nativeArgs: readonly string[];
+  readonly nativeOptionRefusal: string | undefined;
   /** What a person typed beside the options: the Session's first message. */
   readonly typedText: string | undefined;
   /** Options neither Happier nor the Agent's Session start reads. */
@@ -81,6 +104,7 @@ export interface ProviderSessionArgPartitionOptions {
   readonly args: readonly string[];
   readonly providerSubcommand?: AgentId | string | null;
   readonly explicitProviderSubcommand?: boolean;
+  readonly rootPrompt?: RootPrompt;
   /** Declared in the Agent's manifest (`cli.commandPolicy.sessionFlags`). */
   readonly agentSessionFlags?: readonly string[];
   readonly directoryFlags?: readonly string[];
@@ -110,7 +134,7 @@ export function buildAgentCliSessionCommandBuildInput(params: Readonly<{
       ...(params.parsed.resume === undefined
         ? {}
         : { resume: params.parsed.resume }),
-      agentArgs: Object.freeze([...params.parsed.providerArgs]),
+      agentArgs: Object.freeze([...(params.parsed.nativeArgs.length ? params.parsed.agentSessionFlags : params.parsed.providerArgs)]),
     }),
     settings: params.settings,
     // The daemon/catalog owner resolves the exact scope-qualified Agent
@@ -126,6 +150,12 @@ export function buildAgentCliSessionCommandBuildInput(params: Readonly<{
   });
 }
 
+const PERMISSION_MODE_FLAG = '--permission-mode';
+const AGENT_MODE_FLAG = '--agent-mode';
+const MODEL_FLAG = '--model';
+const AUTH_FLAG = '--auth';
+const AUTO_PERMISSION_FLAG = '--auto';
+const YOLO_PERMISSION_FLAG = '--yolo';
 const HELP_FLAGS = new Set(['-h', '--help']);
 // A real terminal starts an Agent from its manifest, before any plugin runtime can add to these.
 const DEFAULT_DIRECTORY_FLAGS = ['-C', '--cd'] as const;
@@ -167,9 +197,9 @@ function parseSessionControlTimestamp(raw: string, flag: string): number {
 }
 
 function splitEqualsFlag(raw: string): { flag: string; value: string } | null {
-  if (!raw.startsWith('--')) return null;
+  if (!raw.startsWith('-')) return null;
   const equalsIndex = raw.indexOf('=');
-  if (equalsIndex <= 2) return null;
+  if (equalsIndex < (raw.startsWith('--') ? 3 : 2)) return null;
   return {
     flag: raw.slice(0, equalsIndex),
     value: raw.slice(equalsIndex + 1),
@@ -200,6 +230,37 @@ function readOpaqueIdentifierFlagValue(raw: unknown): string | undefined {
   return readOpaqueIdentifierValue(raw);
 }
 
+/**
+ * Only host options that keep a fresh terminal Session on foreground admission.
+ * Positional text, native syntax, and context overrides need full discovery.
+ */
+export function areForegroundSessionOptions(args: readonly string[]): boolean {
+  let hasAuth = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === AUTO_PERMISSION_FLAG || arg === YOLO_PERMISSION_FLAG) continue;
+
+    const equals = splitEqualsFlag(arg);
+    const flag = equals?.flag ?? arg;
+    if (flag !== PERMISSION_MODE_FLAG && flag !== AGENT_MODE_FLAG && flag !== MODEL_FLAG && flag !== AUTH_FLAG) return false;
+
+    const raw = equals ? equals.value : args[index + 1];
+    if (typeof raw !== 'string' || !normalizeOptionalFlagValue(raw)) return false;
+    if (flag === PERMISSION_MODE_FLAG && !parsePermissionModeAlias(raw)) return false;
+    if (flag === AUTH_FLAG) {
+      if (hasAuth) return false;
+      try {
+        if (parseConnectedServicesLaunchAuth(raw).kind !== 'native') return false;
+      } catch {
+        return false;
+      }
+      hasAuth = true;
+    }
+    if (!equals) index += 1;
+  }
+  return true;
+}
+
 export function partitionProviderSessionArgs(
   opts: ProviderSessionArgPartitionOptions,
 ): ProviderSessionArgPartitionResult {
@@ -211,7 +272,7 @@ export function partitionProviderSessionArgs(
   const directoryFlags = new Set<string>(opts.directoryFlags ?? DEFAULT_DIRECTORY_FLAGS);
   const yoloFlags = new Set<string>(opts.yoloProviderArgs ?? DEFAULT_YOLO_FLAGS);
   const versionFlags = new Set(opts.versionFlags ?? DEFAULT_VERSION_FLAGS);
-  const isClaude = areSameAgentRoutingIdentity(opts.providerSubcommand ?? DEFAULT_AGENT_ID, 'claude');
+  const nativeOptions = readBundledAgentNativeCliOptionGrammar(opts.providerSubcommand ?? DEFAULT_AGENT_ID);
 
   let startedBy: 'daemon' | 'terminal' | undefined;
   let refreshSettings = false;
@@ -242,11 +303,17 @@ export function partitionProviderSessionArgs(
   let helpRequested = false;
   let versionFlag: string | undefined;
   const providerArgs: string[] = [];
+  const nativeArgs: string[] = [];
+  let nativeOptionRefusal: string | undefined;
   const typedWords: string[] = [];
   const unsupportedOptions: string[] = [];
   const agentSessionFlags: string[] = [];
 
   for (let i = 0; i < input.length; i += 1) {
+    if (i === opts.rootPrompt?.index) {
+      i += opts.rootPrompt.argumentCount - 1;
+      continue;
+    }
     const arg = input[i];
     if (arg === '--') {
       providerArgs.push(...input.slice(i));
@@ -273,7 +340,7 @@ export function partitionProviderSessionArgs(
       continue;
     }
 
-    if (arg === '--auto') {
+    if (arg === AUTO_PERMISSION_FLAG) {
       permissionMode = parsePermissionModeAlias('auto')!;
       continue;
     }
@@ -284,7 +351,7 @@ export function partitionProviderSessionArgs(
       continue;
     }
 
-    if (arg === '--yolo') {
+    if (arg === YOLO_PERMISSION_FLAG) {
       permissionMode = 'yolo';
       providerArgs.push(...(opts.yoloProviderArgs ?? []));
       continue;
@@ -308,7 +375,7 @@ export function partitionProviderSessionArgs(
       continue;
     }
 
-    if (flag === '--auth' || flag === '--connected-services') {
+    if (flag === AUTH_FLAG || flag === '--connected-services') {
       if (connectedServicesAuthRaw !== undefined) {
         console.error(chalk.red('Choose only one of --auth or --connected-services.'));
         process.exit(1);
@@ -366,9 +433,9 @@ export function partitionProviderSessionArgs(
       continue;
     }
 
-    if (flag === '--permission-mode' || arg === '--auto') {
-      const raw = arg === '--auto' ? 'auto' : equalsValue ?? readRequiredNext(input, i, '--permission-mode', SESSION_PERMISSION_INTENT_INPUTS.join('|'));
-      if (arg !== '--auto' && !equalsValue) i += 1;
+    if (flag === PERMISSION_MODE_FLAG || arg === AUTO_PERMISSION_FLAG) {
+      const raw = arg === AUTO_PERMISSION_FLAG ? 'auto' : equalsValue ?? readRequiredNext(input, i, PERMISSION_MODE_FLAG, SESSION_PERMISSION_INTENT_INPUTS.join('|'));
+      if (arg !== AUTO_PERMISSION_FLAG && !equalsValue) i += 1;
       const parsed = parsePermissionModeAlias(raw);
       if (!parsed) {
         console.error(
@@ -391,8 +458,8 @@ export function partitionProviderSessionArgs(
       continue;
     }
 
-    if (flag === '--agent-mode') {
-      const raw = equalsValue ?? readRequiredNext(input, i, '--agent-mode', 'ACP session mode id');
+    if (flag === AGENT_MODE_FLAG) {
+      const raw = equalsValue ?? readRequiredNext(input, i, AGENT_MODE_FLAG, 'ACP session mode id');
       if (!equalsValue) i += 1;
       const normalized = normalizeOptionalValue(raw);
       if (!normalized) {
@@ -410,8 +477,8 @@ export function partitionProviderSessionArgs(
       continue;
     }
 
-    if (flag === '--model') {
-      const raw = equalsValue ?? readRequiredNext(input, i, '--model', 'model id');
+    if (flag === MODEL_FLAG) {
+      const raw = equalsValue ?? readRequiredNext(input, i, MODEL_FLAG, 'model id');
       if (!equalsValue) i += 1;
       if (!raw.trim()) {
         console.error(chalk.red('Invalid --model value: empty'));
@@ -467,10 +534,10 @@ export function partitionProviderSessionArgs(
       continue;
     }
 
-    if (flag === '--resume' || arg === '-r') {
+    if (flag === '--resume' || flag === '-r') {
       const raw = equalsValue ?? input[i + 1];
       const hasValue = typeof raw === 'string' && !raw.startsWith('-');
-      if (!equalsValue && hasValue) i += 1;
+      if (equalsValue === undefined && hasValue) i += 1;
       resume = equalsValue !== undefined ? readOpaqueIdentifierValue(raw) : readOpaqueIdentifierFlagValue(raw);
       if (resume === undefined) unsupportedOptions.push(flag);
       if (opts.forwardResumeFlag) {
@@ -635,6 +702,20 @@ export function partitionProviderSessionArgs(
       continue;
     }
 
+    if (flag === '--agent-args-v1') {
+      const raw = equalsValue ?? readRequiredNext(input, i, flag, 'Agent argument JSON array');
+      if (equalsValue === undefined) i += 1;
+      try {
+        const args: unknown = JSON.parse(raw);
+        if (!Array.isArray(args) || args.some(arg => typeof arg !== 'string')) throw new Error('Expected Agent arguments');
+        providerArgs.push(...args);
+      } catch {
+        console.error(chalk.red('Invalid --agent-args-v1 value'));
+        process.exit(1);
+      }
+      continue;
+    }
+
     if (flag === '--happy-starting-mode') {
       const raw = equalsValue ?? input[i + 1];
       if (!equalsValue && typeof raw === 'string' && !raw.startsWith('-')) i += 1;
@@ -661,11 +742,30 @@ export function partitionProviderSessionArgs(
       continue;
     }
 
-    const operandCount = isClaude ? countClaudeCliOptionValues(input, i, 'terminalPositionalPrompt') : 0;
-    if (arg.startsWith('-')) unsupportedOptions.push(flag);
-    else typedWords.push(arg);
-    providerArgs.push(...input.slice(i, i + operandCount + 1));
-    i += operandCount;
+    if (arg.startsWith('-') && arg !== '-') {
+      if (!nativeOptions) {
+        unsupportedOptions.push(flag);
+      } else {
+        const operandCount = equalsValue === undefined ? nativeOptions.countValues(input, i, !opts.rootPrompt) : 0;
+        const operands = input.slice(i + 1, i + 1 + operandCount);
+        const refusal = nativeOptions.refusal?.(flag);
+        if (refusal) {
+          nativeOptionRefusal ??= refusal;
+          providerArgs.push(arg, ...operands);
+        } else if (nativeOptions.isInitialPromptFlag?.(flag)) {
+          if (equalsValue !== undefined) typedWords.push(equalsValue);
+          else typedWords.push(...operands);
+        } else {
+          nativeArgs.push(arg, ...operands);
+          providerArgs.push(arg, ...operands);
+        }
+        i += operandCount;
+        continue;
+      }
+    } else {
+      typedWords.push(arg);
+    }
+    providerArgs.push(arg);
   }
 
   if (providerConnectionId !== undefined && !modelId) {
@@ -732,6 +832,10 @@ export function partitionProviderSessionArgs(
   const secretReferenceOverlay = parsedSecretReferenceOverlay?.success
     ? parsedSecretReferenceOverlay.data
     : undefined;
+  const positionalText = normalizeOptionalValue(typedWords.join(' '));
+  const typedText = opts.rootPrompt
+    ? [opts.rootPrompt.text, positionalText].filter(Boolean).join(' ')
+    : positionalText;
   return {
     startedBy,
     refreshSettings,
@@ -760,7 +864,9 @@ export function partitionProviderSessionArgs(
     startingMode,
     directory,
     providerArgs,
-    typedText: normalizeOptionalValue(typedWords.join(' ')),
+    nativeArgs,
+    nativeOptionRefusal,
+    typedText,
     unsupportedOptions,
     agentSessionFlags,
     helpRequested,

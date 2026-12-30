@@ -12,6 +12,8 @@ import { runGitCheckpointCommand } from './gitCheckpointCommands';
 import { buildRepositoryCheckpointScopePrefix, encodeRepositoryCheckpointScope, parseRepositoryCheckpointRef } from './refs';
 import type { RepositoryCheckpointCaptureResult, RepositoryCheckpointRef } from './types';
 
+const StoredTurnChangeSetSchema = createStoredReadSchema(TurnChangeSetSchema);
+
 const InitialEvidenceSchema = z.discriminatedUnion('state', [
     z.strictObject({ state: z.literal('available'), ref: z.string(), originalRef: z.string(), commitSha: z.string(), treeSha: z.string() }),
     z.strictObject({ state: z.literal('unavailable'), reason: z.string(), recoverable: z.optional(z.literal(true)) }),
@@ -227,7 +229,7 @@ export async function readRepositoryCheckpointCommitEvidence(input: Readonly<{
     for (const entry of entries.sort()) {
         if (!entry.endsWith('.json')) continue;
         input.signal?.throwIfAborted();
-        const turn = createStoredReadSchema(TurnChangeSetSchema).parse(JSON.parse((await currentWorkspaceSource().readFile(join(directory, entry))).toString('utf8')));
+        const turn = await readRetainedTurnEvidence(join(directory, entry));
         const checkpoint = turn.repositoryCheckpoint;
         if (turn.sessionId !== input.sessionId || checkpoint?.scopeId !== scopeId || checkpoint.contentConfidence !== 'exact') continue;
         const readEndpoint = (ref: string | undefined, phase: 'turn-start' | 'turn-final') => {
@@ -344,26 +346,37 @@ export async function retainRepositoryCheckpointTurnEvidence(input: Readonly<{ c
     await writeEvidenceJson(join(await evidenceDirectory(input.cwd, input.scopeId, undefined, input.evidenceRoot), 'turns', `${encodeRepositoryCheckpointScope(parsed.turnId)}.json`), parsed);
 }
 
+async function readRetainedTurnEvidence(path: string): Promise<TurnChangeSet> {
+    return StoredTurnChangeSetSchema.parse(JSON.parse((await currentWorkspaceSource().readFile(path)).toString('utf8')));
+}
+
 export async function readRepositoryCheckpointTurnEvidence(input: Readonly<{ cwd: string; scopeId: string; turnId: string }>): Promise<TurnChangeSet | null> {
     try {
-        return createStoredReadSchema(TurnChangeSetSchema).parse(JSON.parse((await currentWorkspaceSource().readFile(join(await evidenceDirectory(input.cwd, input.scopeId), 'turns', `${encodeRepositoryCheckpointScope(input.turnId)}.json`))).toString('utf8')));
+        return await readRetainedTurnEvidence(join(await evidenceDirectory(input.cwd, input.scopeId), 'turns', `${encodeRepositoryCheckpointScope(input.turnId)}.json`));
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
         throw error;
     }
 }
 
-export async function findRepositoryCheckpointTurnEvidenceByReceipt(input: Readonly<{
-    cwd: string; scopeId: string; receiptId: string;
-}>): Promise<TurnChangeSet | null> {
+export async function* iterateRepositoryCheckpointTurnEvidence(input: Readonly<{
+    cwd: string; scopeId: string; excludeTurnId?: string;
+}>): AsyncGenerator<TurnChangeSet, void> {
     const directory = join(await evidenceDirectory(input.cwd, input.scopeId), 'turns');
     let entries: string[];
     try { entries = (await currentWorkspaceSource().readdir(directory)).map(entry => entry.name); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
-    const matches: TurnChangeSet[] = [];
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+    const excluded = input.excludeTurnId === undefined ? undefined : `${encodeRepositoryCheckpointScope(input.excludeTurnId)}.json`;
     for (const entry of entries) {
-        if (!entry.endsWith('.json')) continue;
-        const turn = createStoredReadSchema(TurnChangeSetSchema).parse(JSON.parse((await currentWorkspaceSource().readFile(join(directory, entry))).toString('utf8')));
+        if (entry.endsWith('.json') && entry !== excluded) yield await readRetainedTurnEvidence(join(directory, entry));
+    }
+}
+
+export async function findRepositoryCheckpointTurnEvidenceByReceipt(input: Readonly<{
+    cwd: string; scopeId: string; receiptId: string;
+}>): Promise<TurnChangeSet | null> {
+    const matches: TurnChangeSet[] = [];
+    for await (const turn of iterateRepositoryCheckpointTurnEvidence(input)) {
         if (turn.repositoryCheckpoint?.scopeId === input.scopeId
             && turn.repositoryCheckpoint.receipts.some((receipt) => receipt.id === input.receiptId || receipt.ref === input.receiptId)) matches.push(turn);
     }

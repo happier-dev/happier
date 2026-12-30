@@ -24,6 +24,7 @@ import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externa
 import { projectInstalledCredentialsForCall } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { executeExternalAction } from './executeExternalAction';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -135,6 +136,10 @@ async function sendCatalogRead(
     }),
   });
   const result = await executeExternalAction({
+    receivingCustody: {
+      ...testAccountActionCustody,
+      readInstalledAccountKeys: async () => ({ token: 'installed-sign-in', encryption: installedEncryption }),
+    },
     actionId: read.actionId, envelope, executionAuthorization: authorization,
     principal: { accountId, principalId: accountId, credentialId, authority: 'account_automation', grant: API_TOKEN_FULL_GRANT_V1 },
     currentAccountId: custodianAccountId, currentMachineId: machineId, currentServerId: serverIdentityId,

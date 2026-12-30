@@ -438,6 +438,9 @@ async function runPkgrollBuildInStage(options = {}) {
       } else if (runtimeConfigPath) {
         pkgrollArgs.push('--tsconfig', runtimeConfigPath);
       }
+      if (!declarationGroup && env.HAPPIER_CONTROLLER_BUILD_ORIGIN === 'official') {
+        pkgrollArgs.push('--define.__HAPPIER_CONTROLLER_BUILD_ORIGIN__="official"');
+      }
       if (inputGroup.kind === 'runtime-esm') {
         // Inlined sodium uses CommonJS's module-local directory. Pkgroll
         // already shims require, but leaves this global unresolved in ESM.

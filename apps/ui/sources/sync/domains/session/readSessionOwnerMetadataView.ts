@@ -1,6 +1,7 @@
 import { type Metadata } from '@happier-dev/session-core/state';
 import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import { SessionOwnerMetadataV1Schema, type SessionOwnerMetadataEnvelopeV1, type SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readRestrictedSpawnConnectedServiceSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -30,6 +31,20 @@ export type SessionOwnerMetadataProjection = Readonly<{
     ownerMetadataEnvelope: unknown;
   }>) => boolean;
 }>;
+
+/** What this person's own device sealed about an encrypted Session: the computer it runs on, the accounts it was lent and the secrets it was sent. */
+export function readAccountSealedSessionStart({ sessionId, start }: Readonly<{
+  sessionId: string;
+  start?: SessionOwnerMetadataProjection | null;
+}>) {
+  if (start?.ownerMetadataEnvelope.t !== 'encrypted' || start.ownerMetadata.sessionId !== sessionId) return null;
+  const named = readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: start.ownerMetadata.connectedServices?.connectedServices });
+  const machineId = start.ownerMetadata.workspace?.machineId;
+  const { scopedInstallation, sentSecrets } = start.ownerMetadata;
+  const onGuestComputer = !!machineId && (scopedInstallation?.machineId === machineId || sentSecrets?.machineId === machineId);
+  return { named: [...(named ?? []).map(({ credential }) => credential), ...start.ownerMetadata.sentSecrets?.connectedAccounts ?? []],
+    machineId, sentSecrets, onGuestComputer };
+}
 
 type SessionOwnerMetadataViewInput = Readonly<{
   metadataLayoutVersion?: number;
@@ -62,6 +77,9 @@ const UNSUPPORTED_LAYOUT_VERSION: SessionOwnerMetadataViewRead = Object.freeze({
 const ownerViewPreferencesReadSchema = createStoredReadSchema(
   SessionOwnerMetadataV1Schema.shape.work._zod.def.innerType.shape.viewPreferences,
 );
+const ownerStartProvenanceReadSchema = createStoredReadSchema(
+  SessionOwnerMetadataV1Schema.shape.work._zod.def.innerType.shape.sessionStartProvenanceV1,
+);
 
 function readMetadataView(value: unknown): SessionOwnerMetadataViewRead {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -92,13 +110,22 @@ export function readSessionOwnerMetadataView(
   return read.kind === 'available' ? read.metadata : null;
 }
 
+function readOwnerWorkField(metadata: unknown, key: keyof NonNullable<SessionOwnerMetadataV1['work']>): unknown {
+  if (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata)) return undefined;
+  const work: unknown = Reflect.get(metadata, 'work');
+  if (work === null || typeof work !== 'object' || Array.isArray(work)) return undefined;
+  return Reflect.get(work, key);
+}
+
 /** Read only the canonical preference leaf; retained plugin work remains untouched. */
 export function readSessionOwnerMetadataViewPreferences(
   metadata: unknown,
 ): NonNullable<NonNullable<SessionOwnerMetadataV1['work']>['viewPreferences']> | null {
-  if (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
-  const work: unknown = Reflect.get(metadata, 'work');
-  if (work === null || typeof work !== 'object' || Array.isArray(work)) return null;
-  const parsed = ownerViewPreferencesReadSchema.safeParse(Reflect.get(work, 'viewPreferences'));
+  const parsed = ownerViewPreferencesReadSchema.safeParse(readOwnerWorkField(metadata, 'viewPreferences'));
+  return parsed.success ? parsed.data ?? null : null;
+}
+
+export function readSessionOwnerMetadataStartProvenance(metadata: unknown) {
+  const parsed = ownerStartProvenanceReadSchema.safeParse(readOwnerWorkField(metadata, 'sessionStartProvenanceV1'));
   return parsed.success ? parsed.data ?? null : null;
 }

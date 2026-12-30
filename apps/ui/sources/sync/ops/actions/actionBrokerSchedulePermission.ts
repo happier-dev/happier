@@ -1,0 +1,284 @@
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
+import type { BrokerSealedSecretV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import type { BrokerPrivateAnalyticsAddressV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import {
+    BROKER_PERSON_JOB_ANSWER_KIND_V1, BrokerPersonJobV1Schema, BrokerPersonJobSealedAnswerV1Schema,
+    createBrokerPersonPressSigningInputV1, createBrokerPersonInputContextV1,
+    BrokerEventPermissionV1Schema, BrokerPermissionEnrollmentV1Schema, BrokerPermissionV1Schema, BrokerPermissionWithdrawalReceiptV1Schema, BrokerPermissionWithdrawalV1Schema,
+    SignedBrokerPermissionV1Schema, type SignedBrokerPermissionV1,
+    type BrokerEventPermissionV1, type BrokerPermissionEnrollmentV1,
+    computeBrokerPermissionDelegateDigestV1, computeBrokerPermissionDigestV1, createBrokerPermissionDelegateContextV1,
+    createBrokerPermissionSigningInputV1, createBrokerPermissionWithdrawalReceiptSigningInputV1,
+    createBrokerPermissionWithdrawalSigningInputV1, type BrokerPermissionRefV1, type BrokerPermissionV1,
+    type BrokerPersonPermissionSubjectV1, type BrokerScheduledPermissionSubjectV1,
+} from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { BrokerPressV1Schema, SignedBrokerEntryV1Schema, verifyBrokerOwnerSignatureV1, type BrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { openBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
+
+import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/acquireActionIdV1';
+
+import { getRandomBytes } from '@/platform/cryptoRandom';
+import { randomUUID } from '@/platform/randomUUID';
+import {
+    verifySelectedBrokerEntry, withInstalledBrokerJobSigningSeed,
+    type InstalledBrokerJobAuthority, type SelectedBrokerEntry,
+} from './actionAccountAutomationArming';
+
+type PermissionScope = Pick<BrokerPermissionV1, 'v' | 'homeId' | 'brokerId'>;
+type PermissionReceiptPin = BrokerPermissionRefV1 & PermissionScope & Pick<BrokerPermissionV1, 'receiptPublicKey'>;
+
+type PreparePermission = Readonly<{
+    brokerId: string;
+    wrappingKey: Readonly<{ keyId: string; publicKey: string }>;
+    entries: readonly SelectedBrokerEntry[];
+    replaces?: BrokerPermissionRefV1;
+}> & (Readonly<{
+    subject: Omit<BrokerScheduledPermissionSubjectV1, 'requester'>;
+    actionId: BrokerPressV1['actionId'];
+    input: JsonValue;
+    withdrawsPredecessor?: true;
+    permissionId?: string;
+    startsAt?: number;
+    endsAt: number;
+    privateAnalytics?: Readonly<{ address: BrokerPrivateAnalyticsAddressV1; sealedInput: BrokerSealedSecretV1 }>;
+    computer?: Readonly<{ permissionId: string; startsAt?: number; withdrawalPublicKey: string }>;
+    sessionId?: BrokerScheduledPermissionSubjectV1['requester']['sessionId'];
+}> | Readonly<{
+    subject: Omit<BrokerPersonPermissionSubjectV1, 'rule'>;
+}> | Readonly<{
+    event: Omit<BrokerEventPermissionV1['subject'], 'requester' | 'kind'>;
+    actionId: BrokerPressV1['actionId'];
+    target: JsonValue;
+}>);
+
+type PrepareEventPermission = Extract<PreparePermission, { event: unknown }>;
+type PreparedPermission<Permission extends BrokerPermissionEnrollmentV1['permission'] = BrokerPermissionEnrollmentV1['permission']> = {
+    enrollment: Omit<BrokerPermissionEnrollmentV1, 'permission'> & { permission: Permission };
+    ref: BrokerPermissionRefV1;
+    receiptPublicKey: string;
+    withdrawalSeed?: string;
+};
+
+export function prepareInstalledBrokerPermission(
+    authority: InstalledBrokerJobAuthority, input: PrepareEventPermission,
+): Promise<PreparedPermission<BrokerEventPermissionV1> | null>;
+export function prepareInstalledBrokerPermission(
+    authority: InstalledBrokerJobAuthority, input: Exclude<PreparePermission, PrepareEventPermission>,
+): Promise<PreparedPermission<BrokerPermissionV1> | null>;
+export function prepareInstalledBrokerPermission(
+    authority: InstalledBrokerJobAuthority, input: PreparePermission,
+): Promise<PreparedPermission | null>;
+export async function prepareInstalledBrokerPermission(
+    authority: InstalledBrokerJobAuthority, input: PreparePermission,
+): Promise<PreparedPermission | null> {
+    const { keyId, publicKey } = input.wrappingKey;
+    const recipientPublicKey = decodeCanonicalBase64UrlFixedLength(publicKey, XWING_DRAFT11_PUBLIC_KEY_BYTES);
+    const schedule = 'actionId' in input && !('event' in input) ? input : undefined;
+    const computer = schedule?.computer;
+    if (!recipientPublicKey || (computer && 'actionId' in input && input.actionId !== MANAGED_ACQUIRE_ACTION_ID_V1)) return null;
+    const terms = (() => {
+        if ('event' in input) {
+            return {
+                subject: { ...input.event, kind: 'event' as const, requester: { accountId: authority.accountId, sessionId: null } },
+                actions: [{ actionId: input.actionId, rule: { kind: 'event' as const,
+                    targetDigest: computeActionInputApprovalDigestV1(input.actionId, input.target) } }],
+            };
+        }
+        if (!('actionId' in input)) {
+            return { subject: { ...input.subject, rule: 'entry_hosted_operations' as const } };
+        }
+        const body = StrictJsonValueSchema.safeParse(input.input);
+        if (!body.success) return null;
+        return {
+            subject: { ...input.subject, requester: { accountId: authority.accountId, sessionId: input.sessionId ?? null } },
+            actions: [{ actionId: input.actionId, rule: { kind: 'exact' as const, inputDigest: computeActionInputApprovalDigestV1(input.actionId, body.data) } }],
+            endsAt: input.endsAt,
+            ...(input.withdrawsPredecessor ? { withdrawsPredecessor: input.withdrawsPredecessor } : {}),
+        };
+    })();
+    if (!terms) return null;
+    const privateAnalytics = schedule?.privateAnalytics;
+    if ((input.entries.length === 0) !== Boolean(privateAnalytics)) return null;
+    return withInstalledBrokerJobSigningSeed(authority, Boolean(privateAnalytics), async (homeId, signingSeed) => {
+        const { brokerId } = input;
+        const accountId = authority.accountId;
+        const accountPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url');
+        const verified = await Promise.all(input.entries.map(selected => {
+            if (!computer) return verifySelectedBrokerEntry(selected, { homeId, brokerId, accountId }, accountPublicKey);
+            const signed = SignedBrokerEntryV1Schema.safeParse(selected.signedEntry);
+            if (!signed.success) return null;
+            const entry = signed.data.entry;
+            return verifySelectedBrokerEntry(selected, { homeId, brokerId, accountId: entry.accountId }, entry.ownerSigningPublicKey);
+        }));
+        if (verified.some(entry => entry === null)) return null;
+        const digests = [...new Set(verified.flatMap(entry => entry ? [entry.entryDigest] : []))].sort();
+        const receiptSeed = getRandomBytes(32);
+        const withdrawalSeed = !computer && !('event' in input) ? getRandomBytes(32) : undefined;
+        try {
+            const issuedAt = 'event' in input ? Math.floor(Date.now() / 1000) * 1000 : Date.now();
+            const header = {
+                v: 1 as const, brokerId, homeId, permissionId: computer?.permissionId ?? ('permissionId' in input ? input.permissionId : undefined) ?? randomUUID(), ownerAccountId: accountId,
+                entries: digests.map(entryDigest => ({ entryDigest })),
+                ...terms,
+                ...(input.replaces ? { replaces: input.replaces } : {}),
+                ...(computer ? { computer: { renterSigningPublicKey: accountPublicKey } } : {}),
+                ...(privateAnalytics ? { privateAnalytics: { ...privateAnalytics.address, signingPublicKey: accountPublicKey } } : {}),
+                issuedAt, startsAt: computer?.startsAt ?? schedule?.startsAt ?? issuedAt,
+                withdrawalPublicKey: withdrawalSeed
+                    ? encodeBase64(await deriveAccountMlDsa65PublicKey(withdrawalSeed), 'base64url')
+                    : computer?.withdrawalPublicKey ?? accountPublicKey,
+                receiptPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(receiptSeed), 'base64url'),
+            };
+            const kem = await loadXWingDraft11();
+            const plaintext = new TextEncoder().encode(createCanonicalJsonSigningInput({
+                receiptSeed: encodeBase64(receiptSeed, 'base64url'),
+                ...('event' in input ? { target: input.target } : {}),
+            }));
+            let ciphertext: string;
+            try {
+                ciphertext = encodeBase64(sealXWingBoxV1({ plaintext, recipientPublicKey, purpose: 'private-deployment-broker',
+                    context: createBrokerPermissionDelegateContextV1(header, keyId), kem, randomBytes: getRandomBytes }), 'base64url');
+            } finally {
+                plaintext.fill(0);
+            }
+            const sealedDelegate = { keyId, ciphertext };
+            const permissionResult = ('event' in input ? BrokerEventPermissionV1Schema : BrokerPermissionV1Schema).safeParse({
+                ...header, sealedDelegateDigest: computeBrokerPermissionDelegateDigestV1(sealedDelegate),
+            });
+            if (!permissionResult.success) return null;
+            const permission = permissionResult.data;
+            const signature = encodeBase64(await signAccountMlDsa65(
+                createBrokerPermissionSigningInputV1(permission), signingSeed, getRandomBytes), 'base64url');
+            const parsed = BrokerPermissionEnrollmentV1Schema.safeParse({ permission, signature, sealedDelegate,
+                ...(privateAnalytics ? { privateAnalyticsInput: privateAnalytics.sealedInput } : {}) });
+            if (!parsed.success) return null;
+            return {
+                enrollment: parsed.data,
+                ref: { permissionId: permission.permissionId, permissionDigest: computeBrokerPermissionDigestV1(permission) },
+                receiptPublicKey: permission.receiptPublicKey,
+                ...(withdrawalSeed ? { withdrawalSeed: encodeBase64(withdrawalSeed, 'base64url') } : {}),
+            };
+        } finally {
+            receiptSeed.fill(0);
+            withdrawalSeed?.fill(0);
+        }
+    });
+}
+
+export async function prepareInstalledBrokerPersonPress(authority: InstalledBrokerJobAuthority, input: Readonly<{
+    enrollment: SignedBrokerPermissionV1;
+    ownerSigningPublicKey: string;
+    wrappingKey: Readonly<{ keyId: string; publicKey: string }>;
+    actionId: BrokerPressV1['actionId'];
+    operationId: string;
+    sessionId: BrokerPressV1['requester']['sessionId'];
+    input: JsonValue;
+    expiresAt: number;
+}>) {
+    const parsed = SignedBrokerPermissionV1Schema.safeParse({
+        permission: input.enrollment.permission, signature: input.enrollment.signature,
+    });
+    const recipientPublicKey = decodeCanonicalBase64UrlFixedLength(input.wrappingKey.publicKey, XWING_DRAFT11_PUBLIC_KEY_BYTES);
+    const body = StrictJsonValueSchema.safeParse(input.input);
+    if (!parsed.success || !recipientPublicKey || !body.success) return null;
+    const { permission, signature } = parsed.data;
+    const { subject, entries, brokerId } = permission;
+    if (subject.kind !== 'person' || subject.accountId !== authority.accountId
+        || !await verifyBrokerOwnerSignatureV1(input.ownerSigningPublicKey, signature, createBrokerPermissionSigningInputV1(permission))) {
+        return null;
+    }
+
+    const answerKey = getRandomBytes(32);
+    let returned = false;
+    try {
+        const prepared = await withInstalledBrokerJobSigningSeed(authority, false, async (homeId, signingSeed) => {
+            const now = Date.now();
+            const publicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url');
+            const inputDigest = computeActionInputApprovalDigestV1(input.actionId, body.data);
+            if (homeId !== permission.homeId || publicKey !== subject.signingPublicKey
+                || now < permission.startsAt || now >= input.expiresAt) return null;
+            const request = BrokerPressV1Schema.safeParse({
+                v: 1, brokerId, homeId, entries, inputDigest, actionId: input.actionId,
+                operationId: input.operationId, requester: { accountId: authority.accountId, sessionId: input.sessionId },
+                issuedAt: now, expiresAt: input.expiresAt,
+            });
+            if (!request.success) return null;
+            const ref = { permissionId: permission.permissionId, permissionDigest: computeBrokerPermissionDigestV1(permission) };
+            const { keyId } = input.wrappingKey;
+            const kem = await loadXWingDraft11();
+            const plaintext = new TextEncoder().encode(createCanonicalJsonSigningInput({
+                input: body.data, answerKey: encodeBase64(answerKey, 'base64url'),
+            }));
+            let ciphertext: string;
+            try {
+                ciphertext = encodeBase64(sealXWingBoxV1({
+                    plaintext, recipientPublicKey, purpose: 'private-deployment-broker',
+                    context: createBrokerPersonInputContextV1(request.data, keyId), kem, randomBytes: getRandomBytes,
+                }), 'base64url');
+            } finally {
+                plaintext.fill(0);
+            }
+            const sealedInput = { keyId, ciphertext };
+            const memberSignature = encodeBase64(await signAccountMlDsa65(
+                createBrokerPersonPressSigningInputV1(request.data, ref, sealedInput), signingSeed, getRandomBytes,
+            ), 'base64url');
+            const job = BrokerPersonJobV1Schema.safeParse({
+                press: { request: request.data, signature: memberSignature }, permission: ref,
+                teamId: subject.teamId, resourceId: subject.resourceId, sealedInput,
+            });
+            if (!job.success || Date.now() >= input.expiresAt) return null;
+            return {
+                job: job.data,
+                openResult(result: unknown) {
+                    const answer = BrokerPersonJobSealedAnswerV1Schema.safeParse(result);
+                    return answer.success ? openBrokerAnswerV1(answerKey, input.operationId,
+                        BROKER_PERSON_JOB_ANSWER_KIND_V1, answer.data.sealedAnswer, {
+                            safeParse(value) {
+                                const parsed = StrictJsonValueSchema.safeParse(value);
+                                return parsed.success ? { success: true, data: { result: parsed.data } } : { success: false };
+                            },
+                        }) : null;
+                },
+                close() { answerKey.fill(0); },
+            };
+        });
+        returned = prepared !== null;
+        return prepared;
+    } finally {
+        if (!returned) answerKey.fill(0);
+    }
+}
+
+export async function signInstalledBrokerPermissionWithdrawal(
+    scope: PermissionScope & BrokerPermissionRefV1 & Pick<BrokerPermissionV1, 'ownerAccountId'>,
+    withdrawalSeed: string,
+) {
+    const request = BrokerPermissionWithdrawalV1Schema.safeParse({ ...scope, issuedAt: Date.now() });
+    if (!request.success) return null;
+    const seed = decodeCanonicalBase64UrlFixedLength(withdrawalSeed, 32);
+    if (!seed) return null;
+    try {
+        const signature = await signAccountMlDsa65(createBrokerPermissionWithdrawalSigningInputV1(request.data), seed, getRandomBytes);
+        return { request: request.data, signature: encodeBase64(signature, 'base64url') };
+    } finally {
+        seed.fill(0);
+    }
+}
+
+export async function verifyInstalledBrokerPermissionWithdrawal(pin: PermissionReceiptPin, input: unknown): Promise<boolean> {
+    const parsed = BrokerPermissionWithdrawalReceiptV1Schema.safeParse(input);
+    if (!parsed.success) return false;
+    const { receiptSignature, ...receipt } = parsed.data;
+    const { permissionId, permissionDigest, homeId, brokerId, v } = pin;
+    return receipt.permissionId === permissionId && receipt.permissionDigest === permissionDigest
+        && receipt.homeId === homeId && receipt.brokerId === brokerId && receipt.v === v
+        && await verifyBrokerOwnerSignatureV1(pin.receiptPublicKey, receiptSignature, createBrokerPermissionWithdrawalReceiptSigningInputV1(receipt));
+}

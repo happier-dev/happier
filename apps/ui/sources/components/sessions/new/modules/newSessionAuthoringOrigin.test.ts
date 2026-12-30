@@ -13,6 +13,13 @@ import { updateSessionMetadataWithRetry } from '@/sync/domains/session/metadata/
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { log } from '@/log';
+import { buildManagedAcquireAgentStartV1FromAuthoringDraft, buildNewSessionAuthoringDraftFromResolvedInputs } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
+import { createCreatedNewSessionCompletion } from '../navigation/completeCreatedNewSession';
+import { projectManagedAgentStartActionInputV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
+import { admitSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 
 installDisconnectedServerSocketBoundary();
 const { persistCreatedSessionAuthoringOrigin } = await import('./newSessionAuthoringOrigin');
@@ -20,13 +27,13 @@ const { persistCreatedSessionAuthoringOrigin } = await import('./newSessionAutho
 afterEach(() => resetSessionDraftRepositoryForTests());
 
 describe('created Session authoring origin', () => {
-    it.each([0, 7, 8, 'forbidden', 'unavailable', 'birth', 'birth-missing', 'birth-mismatch', 'unknown', 'unknown-missing'] as const)('settles a cold encrypted origin checkpoint with %s concurrent tuple advances or refusal through real Sync', async contention => {
+    it.each([0, 7, 8, 'forbidden', 'unavailable', 'birth', 'birth-missing', 'birth-mismatch', 'managed-birth', 'unknown', 'unknown-missing'] as const)('settles a cold encrypted origin checkpoint with %s concurrent tuple advances or refusal through real Sync', async contention => {
         const conflicts = typeof contention === 'number' ? contention : 0;
         const { Encryption } = await import('@/sync/encryption/encryption');
         const { encodeBase64 } = await import('@/encryption/base64');
         const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
         const { createLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
-        const { sealSessionOwnerMetadataEnvelopeV1, openSessionOwnerMetadataEnvelopeV1 } =
+        const { nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1, openSessionOwnerMetadataEnvelopeV1 } =
             await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
         const { SessionCurrentProjectionRecordV1Schema} = await import('@happier-dev/protocol/sessions/listing/response');
         const [{ projectSessionDisplayV1, sealSessionOwnerDisplayEnvelopeV1, sealSessionSharedDisplayEnvelopeV1}, { SessionSharedMetadataV1Schema}] = await Promise.all([import('@happier-dev/protocol/sessions'), import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1')]);
@@ -38,7 +45,13 @@ describe('created Session authoring origin', () => {
         // A Session's version identifies immutable bytes in the real decrypt cache.
         // Different parameter fixtures therefore need different Session identities.
         const sessionId = `cold-encrypted-authoring-${contention}`;
-        await encryption.initializeSessions(new Map([[sessionId, null]]));
+        const managedBirth = contention === 'managed-birth';
+        // Each fixture owns its Account currentness and connection generation.
+        const homeId = `srv_qf48b_encrypted_${contention}`;
+        const contentRoot = deriveAccountContentRootV2(secret);
+        const sessionKey = managedBirth ? new Uint8Array(32).fill(41) : null;
+        const material = { type: 'legacy' as const, secret, contentRoot };
+        await encryption.initializeSessions(new Map([[sessionId, sessionKey]]));
         const sessionEncryption = encryption.getSessionEncryption(sessionId);
         if (!sessionEncryption) throw new Error('Expected fixture Session encryption');
         const metadata = { path: '/checkout', host: 'worker', work: { memoryEnabled: false } };
@@ -79,10 +92,13 @@ describe('created Session authoring origin', () => {
         };
         const logStart = log.getCount();
         const homes = await serveAccountHomes({ homes: [{ key: 'origin',
-            serverUrl: 'https://qf48b-encrypted-origin.test', serverIdentityId: 'srv_qf48b_encrypted',
+            serverUrl: `https://qf48b-encrypted-${contention}.test`, serverIdentityId: homeId,
             accountId: 'account-a', accountMode: 'e2ee',
             credentials: { token: createAccountTokenForTests('account-a'), secret: encodeBase64(secret) },
-            encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret }),
+            encryptionCurrentness: () => ({
+                ...createLegacyAccountEncryptionCurrentnessFixture({ secret }),
+                ...(managedBirth ? { accountScopedWriteV2At: 1 } : {}),
+            }),
         }], route: async request => {
             if (request.path === `/v2/sessions/${sessionId}`) {
                 if (request.method === 'PATCH') {
@@ -138,7 +154,7 @@ describe('created Session authoring origin', () => {
             }
             if (request.path === '/v1/account/project-rows/authoring-session') {
                 const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee',
-                    envelope: record.ownerMetadata, material: { type: 'legacy', secret } });
+                    envelope: record.ownerMetadata, material });
                 expect(opened.ok && opened.ownerMetadata.work?.authoringOriginV1).toEqual(origin);
                 relationshipWrites += 1;
                 return Response.json({ status: 'absent' });
@@ -167,25 +183,64 @@ describe('created Session authoring origin', () => {
             }
             await sealCurrentDisplayProjection();
         };
-        // Session birth includes the current display projection. This checkpoint
-        // exercises origin custody, not a separate missing-display backfill.
-        await sealCurrentDisplayProjection();
+        if (managedBirth && sessionKey) {
+            const draft = buildNewSessionAuthoringDraftFromResolvedInputs({
+                directory: '/checkout', prompt: '',
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                permissionMode: 'default', connectedServices: null,
+            });
+            const authored = {
+                draft, creationKey: 'managed-private-birth', permissionMode: 'default' as const,
+                configurationUpdatedAtMs: 1, authoringOrigin: origin,
+            };
+            const heldStart = buildManagedAcquireAgentStartV1FromAuthoringDraft(authored);
+            const start = admitSessionSpawnNewActionInputV2(projectManagedAgentStartActionInputV1(heldStart, {
+                executionTarget: { serverId: homeId, machineId: 'enrolled-container' },
+                managedCreation: { homeId, managedId: 'managed-container' },
+            }));
+            const born = buildScopedSessionBirthMetadata(start.executionTarget.machineId, start);
+            const owner = createSessionOwnerMetadataV1({ metadata: born });
+            if (!owner.ok) throw new Error('Expected admitted scoped birth');
+            // Birth is committed before the App starts its read and has no display projection.
+            // These are distinct from the original Project Machine and Account key.
+            const randomBytes = (length: number) => new Uint8Array(length).fill(7);
+            record = SessionCurrentProjectionRecordV1Schema.parse({ ...record,
+                dataEncryptionKey: encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
+                    purpose: 'session', contentRoot, dataKey: sessionKey, randomBytes,
+                })),
+                metadata: await sessionEncryption.encryptRaw(projectSessionSharedMetadataV1({ metadata: born })),
+                ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material, randomBytes,
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+                    ownerMetadata: { ...owner.ownerMetadata, ...nameSessionInOwnerMetadataV1(sessionId, sessionKey) } }),
+            });
+        } else {
+            await sealCurrentDisplayProjection();
+        }
         try {
             const { sync } = await import('@/sync/sync');
             const checkpoint = persistCreatedSessionAuthoringOrigin({ sessionId, serverId: homes.homes.origin!.id, origin,
                 ...(contention === 'birth' || contention === 'birth-missing' || contention === 'birth-mismatch'
                     ? { originPersistence: 'daemon-birth' as const }
-                    : contention === 'unknown' || contention === 'unknown-missing' ? { originPersistence: 'unknown' as const } : {}),
+                    : contention === 'unknown' || contention === 'unknown-missing' || managedBirth ? { originPersistence: 'unknown' as const } : {}),
                 shouldContinue: () => true, updateSessionMetadataWithRetry: sync.patchSessionMetadataWithRetry });
             if (contention === 'birth-missing' || contention === 'birth-mismatch' || contention === 'unknown-missing') {
-                await expect(checkpoint).rejects.toMatchObject({ code: 'authoring_origin_birth_unconfirmed', phase: 'authoring_origin' });
+                const completed: string[] = [];
+                const completion = createCreatedNewSessionCompletion({
+                    followUp: async () => { await checkpoint; completed.push('follow-up'); },
+                    present: async () => { completed.push(sessionId); return 'opened'; },
+                    clearCapturedDraft: async () => { completed.push('draft-cleared'); },
+                });
+                await expect(completion.complete()).resolves.toBe('opened');
+                expect(completed).toEqual(['follow-up', sessionId, 'draft-cleared']);
+                expect(log.getLogs().slice(logStart).filter(line => line.startsWith('[SessionAuthoringOrigin]'))).toEqual([
+                    expect.stringContaining('"phase":"authoring_origin","code":"authoring_origin_birth_unconfirmed"'),
+                ]);
                 expect(tupleWrites).toBe(0);
                 expect(relationshipWrites).toBe(0);
                 expect(sessionReads).toBe(1);
             } else if (contention === 'forbidden' || contention === 'unavailable') {
                 const code = contention === 'unavailable' ? 'service_temporarily_unavailable' : 'forbidden';
-                await expect(checkpoint).rejects.toMatchObject({ code, phase: 'authoring_origin',
-                    ...(contention === 'unavailable' ? { name: 'HappyError', canTryAgain: true, status: 503 } : {}) });
+                await expect(checkpoint).resolves.toBeUndefined();
                 const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee',
                     envelope: record.ownerMetadata, material: { type: 'legacy', secret } });
                 expect(opened.ok && opened.ownerMetadata.work?.authoringOriginV1).toBeUndefined();
@@ -199,7 +254,11 @@ describe('created Session authoring origin', () => {
             } else {
                 await checkpoint;
                 expect(relationshipWrites).toBe(1);
-                expect(tupleWrites).toBe(contention === 'birth' || contention === 'unknown' ? 0 : conflicts + 1);
+                expect(tupleWrites).toBe(contention === 'birth' || contention === 'unknown' || managedBirth ? 0 : conflicts + 1);
+                if (managedBirth) {
+                    expect(sessionReads).toBe(1);
+                    expect(log.getLogs().slice(logStart).filter(line => line.startsWith('[SessionAuthoringOrigin]'))).toEqual([]);
+                }
                 if (conflicts > 0) {
                     expect(await sessionEncryption.decryptRaw(record.metadata)).toMatchObject({ summary: { text: `Concurrent title ${conflicts}` } });
                 }

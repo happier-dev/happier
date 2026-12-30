@@ -7,6 +7,7 @@ import type { PathSelectionListProps } from '@/components/sessions/new/component
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { CustomModalChromeConfig } from '@/modal';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
+import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { createAccountSettingsHttpBoundary } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -66,7 +67,7 @@ const { t } = await import('@/text');
 const { MachineSelector } = await import('@/components/sessions/new/components/MachineSelector');
 const { PathSelectionList } = await import('@/components/sessions/new/components/PathSelectionList');
 const initialStorage = storage.getState();
-let settingsPostCount: number;
+let savedFavorites: unknown;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
 
 async function renderScreen(...args: Parameters<typeof renderActualScreen>) {
@@ -85,7 +86,7 @@ function pathProps(screen: Awaited<ReturnType<typeof renderActualScreen>>): Path
 describe('VoiceSessionSpawnPickerModal', () => {
   beforeEach(async () => {
     network.resetRequests();
-    settingsPostCount = 0;
+    savedFavorites = undefined;
     const home = await network.addHome('https://voice-picker.example.test', 'picker-account');
     const settings = createAccountSettingsHttpBoundary({ serverUrl: home.serverUrl, initialAccounts: [{
       accountId: 'picker-account',
@@ -97,8 +98,17 @@ describe('VoiceSessionSpawnPickerModal', () => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
       if (path === '/v2/account/settings') {
-        if (init?.method === 'POST') settingsPostCount++;
-        return settings.handle(url, init) ?? null;
+        const response = settings.handle(url, init);
+        if (init?.method === 'POST' && response?.ok) {
+            const update = AccountSettingsV2UpdateResponseSchema.parse(await response.clone().json());
+            if (update.success) {
+                const saved = settings.handle(url, { method: 'GET', headers: init.headers });
+                if (!saved) throw new Error('Expected the Home to serve saved settings');
+                const { content } = AccountSettingsV2GetResponseSchema.parse(await saved.json());
+                savedFavorites = content?.t === 'plain' ? content.v.favoriteMachines : undefined;
+            }
+        }
+        return response ?? null;
       }
       if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
       if (path === '/v2/cursor') return Response.json({ cursor: 0, changesFloor: 0 });
@@ -106,7 +116,7 @@ describe('VoiceSessionSpawnPickerModal', () => {
     };
     network.setHttpResponder(request);
     connection = await restoreServerAccountForTest({ serverUrl: home.serverUrl, accountId: 'picker-account', credentialScope: 'restored-home', request });
-    storage.getState().applySettingsLocal({ useMachinePickerSearch: false, usePathPickerSearch: false, favoriteMachines: [], favoriteDirectories: [] });
+    storage.getState().applySettingsLocal({ useMachinePickerSearch: false, favoriteMachines: [], favoriteDirectories: [] });
     recentMachinePathsState = [];
     machinesState = [createMachine()];
   });
@@ -138,14 +148,14 @@ describe('VoiceSessionSpawnPickerModal', () => {
             await vi.waitFor(() => expect(storage.getState().settings.favoriteMachines).toEqual([firstMachine.id, secondMachine.id]));
         });
 
-        expect(settingsPostCount).toBe(2);
+        await vi.waitFor(() => expect(savedFavorites).toEqual([firstMachine.id, secondMachine.id]));
 
         await act(async () => {
             starFirst(firstMachine);
             starSecond(secondMachine);
             await vi.waitFor(() => expect(storage.getState().settings.favoriteMachines).toEqual([]));
         });
-        expect(settingsPostCount).toBe(4);
+        await vi.waitFor(() => expect(savedFavorites).toEqual([]));
     });
 
     it('passes machine browse config to PathSelectionList after choosing a machine', async () => {

@@ -56,6 +56,8 @@ import {
 import { readWorkflowEventsVacancy, useWorkflowEventsFeed, type WorkflowEventsFeed } from './WorkflowEventsList';
 import { useWatchFolderAction } from './useWatchFolderAction';
 import { WorkflowEventMark } from './WorkflowEventMark';
+import { WorkflowPluginEventAutomateButton } from './WorkflowPluginEventAutomateButton';
+export { WorkflowPluginEventAutomateButton };
 import { WorkflowEventActionBar, WorkflowEventMoreMenu, type WorkflowEventMenuItem } from './WorkflowEventActionBar';
 import { WorkflowEventStartedRuns } from './WorkflowEventStartedRuns';
 import { useSelectedWorkflowEventSourceTitle } from './useWorkflowEventSourceTitles';
@@ -278,7 +280,8 @@ export function useWorkflowEventIntents(
   const linkSource = options?.addTo === false ? null
     : draftIntent?.eventSeed ? { kind: 'eventSeed' as const, seed: draftIntent.eventSeed }
     : linkWhen ? { kind: 'when' as const, when: linkWhen } : null;
-  const title = presentation?.title ?? '';
+  // A Workflow made from an event is about that kind of event, not the one file that arrived.
+  const title = presentation?.kindTitle ?? presentation?.title ?? '';
   const readPlacement = React.useCallback(() => {
     // Read on the person's press: placing the draft on the event's Machine needs no live Machine/history subscription.
     const state = getStorage().getState();
@@ -372,15 +375,6 @@ export function useWorkflowEventIntents(
     automatePluginEvent: pluginEvent ? automatePluginEvent : null,
     addTo: automatable && linkSource !== null ? addTo : null,
   };
-}
-
-export function WorkflowPluginEventAutomateButton(props: Readonly<{
-  testID: string;
-  size: 'normal' | 'small';
-  automate: () => Promise<void>;
-}>) {
-  return <RoundButton testID={props.testID} size={props.size} action={props.automate}
-    title={t('workflows.events.automatePluginEvent')} />;
 }
 
 /**

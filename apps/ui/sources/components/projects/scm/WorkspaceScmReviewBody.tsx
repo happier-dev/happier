@@ -48,6 +48,7 @@ export type WorkspaceScmReviewBodyProps = Readonly<{
     scopeLabel: string;
     scopeDetail?: string | null;
     scopeOptions: readonly FilesComparisonScopeOption[];
+    onLoadMoreEvidenceSessions?: () => void;
     evidenceSessionId?: string;
     onSelectComparison: (comparison: SessionScmReviewComparison, evidenceSessionId?: string) => void;
     onSelectView: (view: SessionScmReviewView) => void;
@@ -57,7 +58,7 @@ export type WorkspaceScmReviewBodyProps = Readonly<{
     changeCount?: number | null;
     reading?: WalkthroughReading | null;
     readingSummary?: WalkthroughReadingSummary | null;
-    explainEvidence?: Readonly<{ present: (path: string) => void; matches: (path: string, unifiedDiff: string) => boolean }>;
+    explainEvidence?: Readonly<{ present?: (path: string) => void; matches: (path: string, unifiedDiff: string) => boolean }>;
     modelLabel?: string | null;
     /** The writing Agent's mark beside "Opus 5.5 read all 14", when its run names one. */
     analysisMark?: React.ReactNode;
@@ -203,7 +204,7 @@ export const WorkspaceScmReviewBody = React.memo(function WorkspaceScmReviewBody
                 divided={!hosted} />
             {hosted ? null : <ScmComparisonScopePicker options={props.scopeOptions} current={props.comparison} currentLabel={props.scopeLabel}
                 currentEvidenceSessionId={props.evidenceSessionId}
-                fileCount={countShown(fileCount)} onSelect={props.onSelectComparison} />}
+                fileCount={countShown(fileCount)} onSelect={props.onSelectComparison} onLoadMoreEvidenceSessions={props.onLoadMoreEvidenceSessions} />}
         </>;
         // A comparison with no changes has nothing to review or to commit: no action is offered for it.
         const noChanges = props.fileCount === 0;
@@ -227,7 +228,8 @@ export const WorkspaceScmReviewBody = React.memo(function WorkspaceScmReviewBody
         const renderPhoneHeader = (fileCount: number | null, actions?: React.ReactNode, sections?: readonly ScmComparisonMenuSection[], fileActions = true) => <ScmComparisonPhoneHeader
             view={props.view} views={views} scope={{ options: props.scopeOptions, current: props.comparison,
                 currentEvidenceSessionId: props.evidenceSessionId,
-                currentLabel: props.scopeLabel, fileCount: countShown(fileCount), onSelect: props.onSelectComparison }}
+                currentLabel: props.scopeLabel, fileCount: countShown(fileCount), onSelect: props.onSelectComparison,
+                onLoadMoreEvidenceSessions: props.onLoadMoreEvidenceSessions }}
             onSelectView={props.onSelectView}
             onStartReview={noChanges ? null : onStartReview ?? (() => {})} reviewDisabled={props.reviewDisabled || !onStartReview || !fileActions}
             reviewDisabledReason={props.reviewDisabledReason} onProposeCommits={fileActions ? onProposeCommits : null} extraActions={actions} sections={sections} />;
@@ -262,7 +264,7 @@ export const WorkspaceScmReviewBody = React.memo(function WorkspaceScmReviewBody
                     unavailableCount={readingHeader.source.unavailableCount} mark={props.analysisMark} /> : null}
                 reviewed={<>{readingHeader && (props.marksAvailable || props.marksPending) ? <WalkthroughReviewedFact count={readingHeader.reviewedCount} total={stopCount} pending={!props.marksAvailable} /> : null}
                     {facts?.viewed ?? null}</>}
-                changedSinceViewedCount={facts?.changedSinceViewedCount}
+                changedSinceViewedCount={facts?.changedSinceViewedCount} notShown={facts?.notShown}
                 stacked={stacked} accessoryPlacement={stacked || !rail ? 'below' : 'trailing'} accessory={<>
                     {readingHeader ? <ScmComparisonExplainToggle value={props.explain} onChange={props.onExplainChange} /> : null}
                     {facts?.viewedFilter ?? null}
@@ -295,7 +297,7 @@ export const WorkspaceScmReviewBody = React.memo(function WorkspaceScmReviewBody
         return { chrome, renderBar, renderStateBar };
     }, [stacked, hosted, rail, views, reading, readingHeader, stopCount, readInWalkthrough, props.hostSwitch, props.view, props.onSelectView,
         props.commitsCount, props.scopeOptions, props.comparison, props.scopeLabel, props.evidenceSessionId,
-        props.onSelectComparison, props.fileCount, props.onStartReview, props.proposeCommits, props.onProposeCommits,
+        props.onSelectComparison, props.onLoadMoreEvidenceSessions, props.fileCount, props.onStartReview, props.proposeCommits, props.onProposeCommits,
         props.reviewDisabled, props.reviewDisabledReason, props.barMenuSection, props.barActions, props.barPanel,
         props.scopeDetail, props.changeCount, props.modelLabel, props.analysisMark, props.marksAvailable,
         props.marksPending, props.explain, props.explainEvidence, props.onExplainChange, props.onExplainDraft, props.rootPath, captioned, captionFocus]);

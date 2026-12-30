@@ -1,7 +1,7 @@
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import * as nodeFs from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, normalize } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { McpServer, InMemoryTransport } from "@modelcontextprotocol/server";
 import { Client } from "@modelcontextprotocol/client";
@@ -9,6 +9,11 @@ import { MCP_EVENTS_EXTENSION_ID } from '@happier-dev/protocol/mcp/protocol2026V
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { buildConnectedServiceAuthGroupCommittedGenerationFact } from './connectedServices/sessionAuthSwitch/connectedServiceAuthSwitchOutcome';
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, readdir: vi.fn(actual.readdir) };
+});
 
 const cleanupDirs: string[] = [];
 async function makeTempDir(prefix: string): Promise<string> {
@@ -248,49 +253,46 @@ describe('W80 Daemon, Storage & MCP cost contracts', () => {
 
   it('T7: listNativeHomeCredentialTargets scans selections concurrently and deduplicates catalog hook reads per agentId', async () => {
     const serverDir = await makeTempDir('w80-native-homes-');
-    const inventoryMod = await import('./connectedServices/homes/inventory');
     const runtimeEntryMod = await import('@/agent/catalog/runtimeEntry');
-    const resolutionMod = await import('@/agent/catalog/resolution');
+    const { pluginReloadController } = await import('@/plugins/runtime/reload/singleton');
+    const { createAdmittedPluginRuntimeFixture } = await import('@/plugins/testkit/admittedRuntime');
+    const { resolveConnectedServiceHomeDir, resolveConnectedServiceGroupHomeDir } = await import('./connectedServices/homes/resolveConnectedServiceHomeDir');
     const { listNativeHomeCredentialTargets } = await import('./connectedServices/homes/listNativeHomeCredentialTargets');
 
-    vi.spyOn(resolutionMod, 'resolveCatalogAgentId').mockImplementation((name) => (name === 'codex' ? ('codex' as any) : null));
-
-    let dirInFlight = 0;
-    let dirMax = 0;
-    const dirGates: Array<() => void> = [];
-    vi.spyOn(inventoryMod, 'readConnectedServiceHomeDirectoryNames').mockImplementation(async (dir) => {
-      if (dir.endsWith('/__groups')) return ['g1', 'g2', 'g3', 'g4'];
-      dirInFlight += 1;
-      dirMax = Math.max(dirMax, dirInFlight);
-      await new Promise<void>((resolve) => {
-        dirGates.push(resolve);
-        if (dirGates.length >= 5) {
-          for (const done of dirGates) done();
-        } else {
-          setTimeout(resolve, 60);
-        }
-      });
-      dirInFlight -= 1;
-      return ['codex'];
-    });
-
-    const hookSpy = vi.spyOn(runtimeEntryMod, 'readCurrentCatalogHook').mockImplementation(async () => ({
-      providerId: 'codex',
-      nativeHome: { environmentKey: 'CODEX_HOME', materializedDirectoryName: '.codex' },
-      authIsolation: { mode: 'materialized_home', secretEntries: ['auth.json'] },
-      config: { supported: false, entries: [] },
-      state: { entries: [] },
-    }) as any);
-
-    const targets = await listNativeHomeCredentialTargets({
-      activeServerDir: serverDir,
-      account: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'acct-1' },
-    });
-
-    expect(targets).toHaveLength(5);
-    expect(dirMax).toBeGreaterThanOrEqual(5);
-    // 5 homes all using agentId 'codex' should read catalog hook ONCE, not 5 times!
-    expect(hookSpy).toHaveBeenCalledTimes(1);
+    const account = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'acct-1' };
+    const home = { activeServerDir: serverDir, serviceId: 'happier.agent.codex/openai-codex', agentId: 'codex' } as const;
+    const homes = [
+      resolveConnectedServiceHomeDir({ ...home, profileId: account.accountId }),
+      ...['g1', 'g2', 'g3', 'g4'].map(groupId => resolveConnectedServiceGroupHomeDir({ ...home, groupId })),
+    ];
+    await Promise.all(homes.map(directory => mkdir(directory, { recursive: true })));
+    const selections = new Set(homes.map(directory => normalize(dirname(directory))));
+    const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+      runtimeOptions: { pluginIds: [account.service.pluginId] } });
+    const { readdir: readDirectory } = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    let inFlight = 0;
+    let peak = 0;
+    vi.mocked(readdir).mockImplementation((async (...args: Parameters<typeof readdir>) => {
+      if (typeof args[0] !== 'string' || !selections.has(normalize(args[0]))) return readDirectory(...args);
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      try {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        return await readDirectory(...args);
+      } finally {
+        inFlight -= 1;
+      }
+    }) as typeof readdir);
+    const hookSpy = vi.spyOn(runtimeEntryMod, 'readCurrentCatalogHook');
+    try {
+      const targets = await listNativeHomeCredentialTargets({ activeServerDir: serverDir, account });
+      expect(targets.map(target => target.groupId).sort()).toEqual(['g1', 'g2', 'g3', 'g4', null]);
+      expect(peak).toBe(5);
+      expect(hookSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.mocked(readdir).mockImplementation(readDirectory);
+      await runtime.dispose();
+    }
   });
 
   it('T8: browser profile store purgeProfiles purges independent profiles concurrently', async () => {

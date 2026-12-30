@@ -185,7 +185,10 @@ function filterIdsByCutoffSeqInclusive(params: Readonly<{
   return out;
 }
 
-export function getForkedTranscriptSnapshotCached(state: MinimalState, childSessionId: string, options?: Readonly<{ textUpdates?: boolean }>): ForkedTranscriptSnapshot | null {
+export function getForkedTranscriptSnapshotCached(state: MinimalState, childSessionId: string, options?: Readonly<{
+  textUpdates?: boolean;
+  childWindowHasMoreOlder?: boolean | null;
+}>): ForkedTranscriptSnapshot | null {
   const segmentsRaw = readForkedTranscriptLineage(state, childSessionId);
   if (!segmentsRaw) return null;
 
@@ -194,6 +197,14 @@ export function getForkedTranscriptSnapshotCached(state: MinimalState, childSess
   const sharedVisuals = parseForkVisuals(childSession?.metadata?.forkVisualsV1);
   const ownerVisuals = sharedVisuals === null ? parseOwnerVisualCopies(ownerFork?.visualCopies) : null;
   const visualCopies = sharedVisuals ?? ownerVisuals ?? EMPTY_VISUAL_COPIES;
+
+  const isHistoryStartLoaded = (segment: typeof segmentsRaw[number]): boolean => {
+    if (segment.cutoffSeqInclusive === 0) return true;
+    if (segment.sessionId === childSessionId && options?.childWindowHasMoreOlder !== undefined) {
+      return options.childWindowHasMoreOlder === false;
+    }
+    return state.sessionMessagesHistoryStartLoaded?.[segment.sessionId] === true;
+  };
 
   const keyParts: string[] = [];
   const reducers: Array<MinimalState['sessionMessages'][string]['reducerState'] | undefined> = [];
@@ -209,7 +220,7 @@ export function getForkedTranscriptSnapshotCached(state: MinimalState, childSess
       ? sessionMessages?.transcriptStructureVersion ?? sessionMessages?.messagesVersion ?? 0
       : sessionMessages?.messagesVersion ?? 0;
     const idsLen = sessionMessages?.messageIdsOldestFirst?.length ?? 0;
-    const historyStartLoaded = state.sessionMessagesHistoryStartLoaded?.[seg.sessionId] === true;
+    const historyStartLoaded = isHistoryStartLoaded(seg);
     keyParts.push(`${state.sessions[seg.sessionId]?.serverId ?? state.sessionLocalStateScope?.serverId ?? ''}:${seg.sessionId}:${seg.cutoffSeqInclusive ?? 'full'}:${version}:${idsLen}:${historyStartLoaded}:${sessionMessages?.isLoaded === true}:${rollbackRangesBySegment[index]!.map(range => `${range.startSeqInclusive}-${range.endSeqInclusive}`).join()}`);
   }
   const visualCopiesKey = visualCopies.length === 0 ? '[]' : JSON.stringify(visualCopies);
@@ -262,7 +273,7 @@ export function getForkedTranscriptSnapshotCached(state: MinimalState, childSess
   let firstVisibleSegmentIndex = segmentDrafts.length - 1;
   while (firstVisibleSegmentIndex > 0) {
     const segment = segmentDrafts[firstVisibleSegmentIndex]!;
-    if (segment.cutoffSeqInclusive !== 0 && state.sessionMessagesHistoryStartLoaded?.[segment.sessionId] !== true) break;
+    if (!isHistoryStartLoaded(segment)) break;
     firstVisibleSegmentIndex -= 1;
   }
   for (let index = 0; index < firstVisibleSegmentIndex; index += 1) {
@@ -424,7 +435,7 @@ export function getForkedTranscriptSnapshotCached(state: MinimalState, childSess
       sessionId: seg.sessionId,
       isReadOnlyContext: seg.isReadOnlyContext,
       cutoffSeqInclusive: seg.cutoffSeqInclusive,
-      isHistoryStartLoaded: seg.cutoffSeqInclusive === 0 || state.sessionMessagesHistoryStartLoaded?.[seg.sessionId] === true,
+      isHistoryStartLoaded: isHistoryStartLoaded(seg),
       messageIdsOldestFirst: seg.messageIdsOldestFirst,
       ...(rollbackRanges.length > 0 ? { rollbackRanges } : {}),
     });

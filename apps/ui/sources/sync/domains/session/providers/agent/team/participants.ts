@@ -11,6 +11,7 @@ import type { AgentTeamMessage, AgentTeamSessionProviderDescriptor, AgentTeamToo
 
 export type AgentTeamParticipantSnapshot = Readonly<{
     teamId: string | null;
+    isMemberTerminated: (teamId: string | null, memberId: string) => boolean;
     members: ReadonlyArray<Readonly<{ memberId: string; memberLabel?: string; memberColor?: string }>>;
 }>;
 
@@ -239,6 +240,10 @@ function readLowerCase(value: string): string {
     return value.trim().toLowerCase();
 }
 
+function readMemberLifecycleKey(teamId: string | null, memberId: string): string {
+    return readLowerCase(teamId && !memberId.includes('@') ? `${memberId}@${teamId}` : memberId);
+}
+
 function findMemberIdCaseInsensitive(
     membersById: ReadonlyMap<string, { memberId: string; memberLabel?: string; memberColor?: string }>,
     candidate: string,
@@ -390,12 +395,14 @@ function extractAgentIdsFromJsonLikeText(text: string): string[] {
 function deriveRemovedTeamMemberIdsFromConfigMutation(params: Readonly<{
     descriptor: AgentTeamSessionProviderDescriptor;
     toolName: string | null | undefined;
+    toolState: AgentTeamToolCallMessage['tool']['state'];
     toolInput: unknown;
     toolResult: unknown;
     teamIdFallback: string | null;
 }>): { teamId: string | null; removedMemberIds: string[] } | null {
     const toolName = params.toolName ?? null;
-    if (!isAgentTeamConfigMutationToolName(params.descriptor, toolName)) return null;
+    if (!isAgentTeamConfigMutationToolName(params.descriptor, toolName) || params.toolState !== 'completed') return null;
+    if (hasAgentTeamDeleteFailureSignal(params.toolResult)) return null;
 
     const input = params.toolInput && typeof params.toolInput === 'object' && !Array.isArray(params.toolInput)
         ? params.toolInput as Record<string, unknown>
@@ -406,6 +413,9 @@ function deriveRemovedTeamMemberIdsFromConfigMutation(params: Readonly<{
     const toolUseResult = result?.tool_use_result && typeof result.tool_use_result === 'object' && !Array.isArray(result.tool_use_result)
         ? result.tool_use_result as Record<string, unknown>
         : null;
+
+    if (!readStringField(result, 'message') && !coerceTextFromToolResult(params.toolResult)?.trim()
+        && !toolUseResult && !hasAgentTeamDeleteSuccessSignal(result)) return null;
 
     const filePath =
         (typeof input?.file_path === 'string' ? input.file_path : null)
@@ -569,10 +579,6 @@ export function deriveAgentTeamParticipants(params: Readonly<{
 
             return left.index - right.index;
         });
-    const hasCompleteSeqSignal = orderedToolMessages.length > 0
-        && orderedToolMessages.every(
-            (entry) => typeof entry.message.seq === 'number' && Number.isFinite(entry.message.seq),
-        );
     const deferredConfigRemovals: Array<{ teamId: string | null; memberId: string }> = [];
 
     for (const { message: toolMsg } of orderedToolMessages) {
@@ -598,7 +604,7 @@ export function deriveAgentTeamParticipants(params: Readonly<{
             const deletedTeamId = readTeamIdFromAgentTeamCreateInput(toolMsg.tool.input) ?? teamId;
             const deletedMemberId = readMemberIdFromAgentTeamDeleteInput(toolMsg.tool.input, deletedTeamId);
             if (deletedMemberId) {
-                terminatedMemberIdsLower.add(readLowerCase(deletedMemberId));
+                terminatedMemberIdsLower.add(readMemberLifecycleKey(deletedTeamId, deletedMemberId));
                 membersById.delete(deletedMemberId);
                 continue;
             }
@@ -616,7 +622,7 @@ export function deriveAgentTeamParticipants(params: Readonly<{
 
             const memberId = readMemberIdFromAgentTeamDeleteInput(toolMsg.tool.input, candidateTeamId ?? teamId);
             if (memberId) {
-                if (terminatedMemberIdsLower.has(readLowerCase(memberId))) continue;
+                if (terminatedMemberIdsLower.has(readMemberLifecycleKey(candidateTeamId, memberId))) continue;
                 const existing = membersById.get(memberId);
                 if (!existing) {
                     const label = readMemberLabelFromAgentTeamSendMessageInput(toolMsg.tool.input);
@@ -628,6 +634,7 @@ export function deriveAgentTeamParticipants(params: Readonly<{
         const removedFromConfigMutation = deriveRemovedTeamMemberIdsFromConfigMutation({
             descriptor: params.descriptor,
             toolName,
+            toolState: toolMsg.tool.state,
             toolInput: toolMsg.tool.input,
             toolResult: toolMsg.tool.result,
             teamIdFallback: teamId,
@@ -640,11 +647,11 @@ export function deriveAgentTeamParticipants(params: Readonly<{
             for (const removedMemberId of removedFromConfigMutation.removedMemberIds) {
                 const normalizedRemovedMemberId = String(removedMemberId).trim();
                 if (!normalizedRemovedMemberId) continue;
-                terminatedMemberIdsLower.add(readLowerCase(normalizedRemovedMemberId));
-                deferredConfigRemovals.push({
-                    teamId: effectiveTeamId ?? null,
-                    memberId: normalizedRemovedMemberId,
-                });
+                terminatedMemberIdsLower.add(readMemberLifecycleKey(effectiveTeamId, normalizedRemovedMemberId));
+                // Legacy edits without a sequence may arrive ahead of the spawn they remove.
+                if (!Number.isFinite(toolMsg.seq)) {
+                    deferredConfigRemovals.push({ teamId: effectiveTeamId, memberId: normalizedRemovedMemberId });
+                }
 
                 const resolvedByExact =
                     resolveTeammateIdFromShutdownNotification(normalizedRemovedMemberId, effectiveTeamId, membersById)
@@ -656,19 +663,20 @@ export function deriveAgentTeamParticipants(params: Readonly<{
                         )
                         : null);
                 if (resolvedByExact) {
-                    terminatedMemberIdsLower.add(readLowerCase(resolvedByExact));
+                    terminatedMemberIdsLower.add(readMemberLifecycleKey(effectiveTeamId, resolvedByExact));
                     membersById.delete(resolvedByExact);
                 }
             }
         }
 
         if (isAgentTeamSubagentSpawnToolName(params.descriptor, toolName)) {
-            const spawned =
-                deriveAgentTeamSpawnedTeammateFromTaskToolResult(toolMsg.tool.result) ??
-                deriveAgentTeamSpawnedTeammateFromTaskToolInput(toolMsg.tool.input);
+            const spawnResult = deriveAgentTeamSpawnedTeammateFromTaskToolResult(toolMsg.tool.result);
+            const spawned = spawnResult ?? deriveAgentTeamSpawnedTeammateFromTaskToolInput(toolMsg.tool.input);
             if (spawned) {
                 teamId = teamId ?? spawned.teamId;
-                terminatedMemberIdsLower.delete(readLowerCase(spawned.memberId));
+                const memberKey = readMemberLifecycleKey(spawned.teamId, spawned.memberId);
+                if (spawnResult && toolMsg.tool.state === 'completed') terminatedMemberIdsLower.delete(memberKey);
+                if (terminatedMemberIdsLower.has(memberKey)) continue;
                 if (!membersById.has(spawned.memberId)) {
                     membersById.set(spawned.memberId, {
                         memberId: spawned.memberId,
@@ -695,31 +703,33 @@ export function deriveAgentTeamParticipants(params: Readonly<{
                 membersById,
             );
             if (shutdownMemberId) {
-                terminatedMemberIdsLower.add(readLowerCase(shutdownMemberId));
+                terminatedMemberIdsLower.add(readMemberLifecycleKey(teamId ?? spawned?.teamId ?? null, shutdownMemberId));
                 membersById.delete(shutdownMemberId);
             }
         }
     }
 
-    if (!hasCompleteSeqSignal) {
-        for (const removal of deferredConfigRemovals) {
-            const removedMemberId = removal.memberId;
-            const resolvedByExact =
-                resolveTeammateIdFromShutdownNotification(removedMemberId, removal.teamId ?? teamId, membersById)
-                ?? (removedMemberId.includes('@')
-                    ? resolveTeammateIdFromShutdownNotification(
-                        String(removedMemberId.split('@')[0] ?? '').trim(),
-                        removal.teamId ?? teamId,
-                        membersById,
-                    )
-                    : null);
-            if (resolvedByExact) {
-                terminatedMemberIdsLower.add(readLowerCase(resolvedByExact));
-                membersById.delete(resolvedByExact);
-            }
+    for (const removal of deferredConfigRemovals) {
+        const removedMemberId = removal.memberId;
+        const resolvedByExact =
+            resolveTeammateIdFromShutdownNotification(removedMemberId, removal.teamId ?? teamId, membersById)
+            ?? (removedMemberId.includes('@')
+                ? resolveTeammateIdFromShutdownNotification(
+                    String(removedMemberId.split('@')[0] ?? '').trim(),
+                    removal.teamId ?? teamId,
+                    membersById,
+                )
+                : null);
+        if (resolvedByExact) {
+            terminatedMemberIdsLower.add(readMemberLifecycleKey(removal.teamId ?? teamId, resolvedByExact));
+            membersById.delete(resolvedByExact);
         }
     }
 
     const members = Array.from(membersById.values());
-    return { teamId, members };
+    return {
+        teamId,
+        members,
+        isMemberTerminated: (memberTeamId, memberId) => terminatedMemberIdsLower.has(readMemberLifecycleKey(memberTeamId, memberId)),
+    };
 }

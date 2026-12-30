@@ -185,17 +185,17 @@ describe('CLI version reuse', () => {
     });
   });
 
-  it.each([true, false, 'mixed'] as const)('does not persist a version banner from a failed native process (failure=%s)', async interrupted => {
+  it.each(['exit', 'mixed'] as const)('does not persist a version banner from a failed native process (failure=%s)', async failure => {
     await withNativeCli(async ({ binary, detect }) => {
       processBoundary.beforeProbe = async () => {
-        if (interrupted === 'mixed') {
+        if (failure === 'mixed') {
           // Later argument variants execute successfully without a version;
           // their install fact cannot certify this failed command's banner.
           processBoundary.beforeProbe = null;
           processBoundary.version = '';
         }
         throw Object.assign(new Error('Version process failed'), {
-          stdout: 'opencode 1.2.3\n', stderr: '', ...(interrupted ? { killed: true } : { code: 1 }),
+          stdout: 'opencode 1.2.3\n', stderr: '', code: 1,
         });
       };
       // Existing inventory keeps best-effort banners, but a failed process must
@@ -209,6 +209,43 @@ describe('CLI version reuse', () => {
       expect(processBoundary.calls).toBe(calls);
       const later = new Date(Date.now() + 60_000);
       await utimes(binary, later, later);
+      expect((await detect(request)).clis.opencode.version).toBe('2.0.0');
+    });
+  });
+
+  it('ignores a partial deadline banner and retries the same native executable on the next read', async () => {
+    await withNativeCli(async ({ detect }) => {
+      processBoundary.beforeProbe = async () => {
+        throw Object.assign(new Error('Version process timed out'), {
+          stdout: 'opencode 1.2.3\n', stderr: '', killed: true,
+        });
+      };
+      const { opencode } = (await detect(request)).clis;
+      expect(opencode).toMatchObject({ available: true, installed: true });
+      expect(opencode.version).toBeUndefined();
+      expect(processBoundary.calls).toBe(1);
+
+      processBoundary.beforeProbe = null;
+      processBoundary.version = '2.0.0';
+      expect((await detect(request)).clis.opencode.version).toBe('2.0.0');
+      expect(processBoundary.calls).toBe(2);
+    });
+  });
+
+  it('drops an earlier negative observation when explicit refresh times out', async () => {
+    await withNativeCli(async ({ detect }) => {
+      processBoundary.version = '';
+      expect((await detect(request)).clis.opencode.version).toBeUndefined();
+
+      processBoundary.beforeProbe = async () => {
+        throw Object.assign(new Error('Version process timed out'), { stdout: '', stderr: '', killed: true });
+      };
+      expect((await detect({ ...request, bypassCache: true })).clis.opencode.version).toBeUndefined();
+
+      processBoundary.beforeProbe = null;
+      processBoundary.version = '2.0.0';
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.now() + 31_000);
       expect((await detect(request)).clis.opencode.version).toBe('2.0.0');
     });
   });

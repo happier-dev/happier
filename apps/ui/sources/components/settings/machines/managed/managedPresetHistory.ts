@@ -5,13 +5,14 @@ import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { formatMachineDisplayNameParts, resolveMachineDisplayNameParts } from '@/utils/sessions/machineDisplayNames';
 
 import { machineCollectionHref } from '../collection/machineCollectionModel';
-import { describeManagedCreation } from './managedCreationPresentation';
+import { describeManagedCreation, managedCreationState } from './managedCreationPresentation';
 
 export type ManagedPresetHistoryRow = Readonly<{
     managedId: string;
     presetRevision: number;
     title: string;
-    subtitle: string;
+    /** Its lifecycle's words; null for one that joined and is on, which only its presence can describe. */
+    subtitle: string | null;
     href: string;
     machine: ManagedMachineV1;
 }>;
@@ -33,7 +34,7 @@ export function buildManagedPresetHistory(input: Readonly<{
         const creation = describeManagedCreation(machine);
         const parts = names.get(machine.id);
         return [{ managedId: machine.id, presetRevision: machine.preset.revision,
-            title: parts ? formatMachineDisplayNameParts(parts) : machine.launch?.name ?? t('common.machine'), subtitle: creation.word ?? creation.line,
+            title: parts ? formatMachineDisplayNameParts(parts) : machine.launch?.name ?? t('common.machine'), subtitle: machine.enrolledMachineId && managedCreationState(machine).kind === 'resourceReady' ? null : creation.word ?? creation.line,
             href: machineCollectionHref({ kind: 'managed', managedId: machine.id, serverId: input.serverId }), machine }];
     });
 }

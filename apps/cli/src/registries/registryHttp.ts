@@ -1,5 +1,5 @@
-import type { RegistryHttpV1,RegistryHttpResultV1,RegistrySourceV1 } from '@happier-dev/protocol/registries';
-import { isCommunityIndexExactReadUrlV1, isGitHubRegistryRepositoryRequestV1, readCommunityIndexCatalogFailureV1, readCommunityIndexHttpRefusalV1, readCommunityIndexUpdatePostRefusalV1, readGitHubRepositoryV1, readRegistryHttpRateLimitV1, registryTokenHeaderV1 } from '@happier-dev/protocol/registries';
+import type { RegistryHttpV1,RegistryHttpResultV1,RegistryHttpReadOptionsV1,RegistrySourceV1 } from '@happier-dev/protocol/registries';
+import { isCommunityIndexExactReadUrlV1, isGitHubRegistryRepositoryRequestV1, readCommunityIndexCatalogFailureV1, readCommunityIndexHttpRefusalV1, readCommunityIndexUpdatePostRefusalV1, readRegistryGitHubRepositoryV1, readRegistryHttpRateLimitV1, registryTokenHeaderV1 } from '@happier-dev/protocol/registries';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/release-runtime/httpRedirects';
 import { createHash } from 'node:crypto';
 type Memo=Readonly<{bytes:Uint8Array;etag?:string;lastModified?:string;fetchedAt:number}>;
@@ -11,11 +11,12 @@ const rateLimitedUntil=new Map<string,number>();
 export function createRegistryHttpV1(input:Readonly<{signal?:AbortSignal;fetch?:typeof fetch;
   resolveToken?:(source:RegistrySourceV1)=>Promise<RegistryHttpCredentialResolutionV1>}>={}):RegistryHttpV1 {
   const memo=new Map<string,Memo>();
-  const request=async(url:string,source?:RegistrySourceV1, method='GET', body?:string, contentType?:string):Promise<RegistryHttpResultV1<Uint8Array>>=>{
+  const request=async(url:string,opts?:RegistryHttpReadOptionsV1, method='GET', body?:string, contentType?:string):Promise<RegistryHttpResultV1<Uint8Array>>=>{
     const jsonPost = method === 'POST' && contentType === 'application/json';
+    const source = opts?.source;
     const requested = new URL(url);
     const sourceOrigin=source?new URL(source.url).origin:null;
-    const githubSource=source?readGitHubRepositoryV1(source.url):null;
+    const githubSource=source?readRegistryGitHubRepositoryV1(source):null;
     const repo=githubSource?`/${encodeURIComponent(githubSource.owner)}/${encodeURIComponent(githubSource.repo)}`:null;
     const credential=source?await input.resolveToken?.(source)??null:null;
     const scopedCredential=credential && typeof credential==='object' && 'value' in credential ? credential : null;
@@ -39,9 +40,10 @@ export function createRegistryHttpV1(input:Readonly<{signal?:AbortSignal;fetch?:
       const headers=new Headers();const credentialHeaderNames=new Set<string>();
       if (rawPath && target.href === original.href) headers.set('accept', 'application/vnd.github.raw+json');
       const githubTarget=githubSource && isGitHubRegistryRepositoryRequestV1(target,githubSource);
-      const allowed=scopedCredential
-        ?target.origin===scopedCredential.origin&&(target.origin===sourceOrigin||githubTarget)
-        :target.origin===sourceOrigin||githubTarget;
+      const marketplace = source?.format === 'claude-marketplace';
+      const sourceTarget = marketplace ? (githubSource ? githubTarget : target.href === new URL(source.url).href)
+        : target.origin === sourceOrigin || githubTarget;
+      const allowed=sourceTarget && (!scopedCredential || target.origin===scopedCredential.origin);
       const quotaKey=JSON.stringify([target.origin,token&&allowed?credentialKey:'anonymous']);
       const retryAt=rateLimitedUntil.get(quotaKey);if(retryAt&&retryAt>Date.now())return {ok:false,status:{state:'rate_limited',retryAt}};
       if(token&&allowed&&source){try{const header=registryTokenHeaderV1(source,token);headers.set(header.name,header.value);credentialHeaderNames.add(header.name.toLowerCase());}catch{return {ok:false,status:{state:'auth_failed'}};}}
@@ -50,7 +52,9 @@ export function createRegistryHttpV1(input:Readonly<{signal?:AbortSignal;fetch?:
       let response:Response;
       try{
         const init:RequestInit={method,headers,redirect:jsonPost?'error':'manual',signal:input.signal,...(body===undefined?{}:{body})};
-        response=token&&allowed
+        // The catalog binding is narrower than an origin. Resolve each hop here so
+        // an origin-level redirect can't carry this credential to another repository.
+        response=token&&allowed&&!marketplace
           ?await fetchWithCredentialRedirectRefusal(target.href,init,input.fetch??fetch,credentialHeaderNames)
           :await (input.fetch??fetch)(target,init);
       }
@@ -69,8 +73,10 @@ export function createRegistryHttpV1(input:Readonly<{signal?:AbortSignal;fetch?:
         if (refusal) return { ok: false, status: refusal };
       }
       // GitHub also returns 404 for private repositories read anonymously.
-      if(anonymousStatus&&githubTarget&&target.origin==='https://api.github.com'
-        &&(response.status===401||response.status===403||response.status===404))return {ok:false,status:anonymousStatus};
+      if((anonymousStatus || !token && opts?.marketplaceChild) && githubTarget && target.origin==='https://api.github.com'
+        && (response.status===401 || response.status===403 || response.status===404)) {
+        return {ok:false,status:anonymousStatus ?? {state:'github_account_required'}};
+      }
       const catalogFailure = readCommunityIndexCatalogFailureV1(response.status, target.href, source);
       if (catalogFailure) return { ok: false, status: catalogFailure };
       if(response.status===401||response.status===403)return {ok:false,status:{state:'auth_failed'}};
@@ -80,8 +86,8 @@ export function createRegistryHttpV1(input:Readonly<{signal?:AbortSignal;fetch?:
       return {ok:true,value:bytes,fetchedAt};
     }
   };
-  const textResult=async(url:string,opts:{source?:RegistrySourceV1}|undefined, method='GET', body?:string, contentType?:string):Promise<RegistryHttpResultV1<string>>=>{
-    const r=await request(url,opts?.source,method,body,contentType);
+  const textResult=async(url:string,opts:RegistryHttpReadOptionsV1|undefined, method='GET', body?:string, contentType?:string):Promise<RegistryHttpResultV1<string>>=>{
+    const r=await request(url,opts,method,body,contentType);
     return r.ok?{...r,value:new TextDecoder().decode(r.value)}:r;
   };
   const jsonResult = async (result: Promise<RegistryHttpResultV1<Uint8Array>>): Promise<RegistryHttpResultV1<unknown>> => {
@@ -90,9 +96,9 @@ export function createRegistryHttpV1(input:Readonly<{signal?:AbortSignal;fetch?:
     try { return { ...response, value: JSON.parse(new TextDecoder().decode(response.value)) as unknown }; }
     catch { return { ok: false, status: { state: 'invalid_source' } }; }
   };
-  return {getBytes:(url,opts)=>request(url,opts?.source),getText:(url,opts)=>textResult(url,opts),
+  return {getBytes:(url,opts)=>request(url,opts),getText:(url,opts)=>textResult(url,opts),
     postForm:(url,body,opts)=>textResult(url,opts,'POST',body,'application/x-www-form-urlencoded'),
-    getJson:(url, opts) => jsonResult(request(url, opts?.source)),
-    postJson:(url, body, opts) => jsonResult(request(url, opts?.source, 'POST', JSON.stringify(body), 'application/json')),
+    getJson:(url, opts) => jsonResult(request(url, opts)),
+    postJson:(url, body, opts) => jsonResult(request(url, opts, 'POST', JSON.stringify(body), 'application/json')),
   };
 }

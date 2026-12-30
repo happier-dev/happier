@@ -1,10 +1,32 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { renderHook } from '@/dev/testkit';
 import { t } from '@/text';
-import { useDiscussionAttachmentDrafts, useDiscussionAttachmentSettlement } from './useDiscussionAttachmentDrafts';
+import { installImageAnnotationCanvasBoundary } from '@/dev/testkit/mocks/imageAnnotationCanvas';
+import { useDiscussionAttachmentDrafts } from './useDiscussionAttachmentDrafts';
 
 describe('Discussion shared attachment intake', () => {
+    it.each([{ kind: 'newDiscussion' as const }, { kind: 'discussion' as const, discussionId: 'marked' }])('marks the second of two identical pictures in a $kind and takes the marks off again', async address => {
+        installImageAnnotationCanvasBoundary();
+        const hook = await renderHook(() => useDiscussionAttachmentDrafts({
+            scope: { serverId: 'marking-home', accountId: 'marking-account' }, address, enabled: true, maxFileBytes: 5000,
+        }));
+        try {
+            const picture = { kind: 'memory' as const, name: 'same.png', mimeType: 'image/png', bytes: new Uint8Array([1]), previewUri: 'data:image/png;base64,AQ==' };
+            act(() => { hook.getCurrent().addWebFiles([], { sources: [picture, { ...picture }] }); });
+            const edit = () => hook.getCurrent().agentInputAttachments[1]!.stageEdit!;
+            const image = { width: 100, height: 60, scale: 1 };
+            const marks = [{ id: 'mark', kind: 'blur' as const, rect: { x: 0, y: 0, width: 20, height: 20 }, size: 's' as const }];
+            await act(async () => { expect(await edit().commit({ source: { uri: picture.previewUri, ...image }, document: { v: 1, image, marks } })).toEqual({ ok: true, status: 'replaced' }); });
+            expect(hook.getCurrent().drafts.map(draft => draft.edit?.document.marks.length)).toEqual([undefined, 1]);
+            await act(async () => { expect(await edit().revert()).toEqual({ ok: true, status: 'reverted' }); });
+            expect(hook.getCurrent().drafts.map(draft => draft.edit)).toEqual([undefined, undefined]);
+        } finally {
+            act(() => hook.getCurrent().clearDrafts());
+            await hook.unmount();
+            vi.unstubAllGlobals();
+        }
+    });
     it('settles and patches only the captured Home when a retained manager binds a new key with the same source', async () => {
         const initial = { scope: { serverId: 'old-home', accountId: 'key-account' },
             address: { kind: 'discussion' as const, discussionId: 'key-discussion' }, enabled: true, maxFileBytes: 50 };
@@ -92,31 +114,5 @@ describe('Discussion shared attachment intake', () => {
         expect(restored.getCurrent().drafts[0]?.source).toMatchObject({ name: 'next.txt' });
         act(() => restored.getCurrent().clearDrafts());
         await restored.unmount();
-    });
-    it('settles a tracked send through every later mutation transition, including a Retry that commits', async () => {
-        const calls: Array<readonly [string, string | undefined]> = [];
-        const submission = { sources: [], settle: (status: string, errorCode?: string) => { calls.push([status, errorCode]); } };
-        type Mutations = Parameters<typeof useDiscussionAttachmentSettlement>[0];
-        const hook = await renderHook((mutations: Mutations) => useDiscussionAttachmentSettlement(mutations), { initialProps: {} as Mutations });
-        let committed: (value: { kind: string }) => void = () => {};
-        act(() => { void hook.getCurrent()('post-1', submission, new Promise<{ kind: string }>(resolve => { committed = resolve; })); });
-        expect(calls).toEqual([]);
-        await hook.rerender({ 'post-1': { status: 'sending' } });
-        await hook.rerender({ 'post-1': { status: 'failed', errorCode: 'offline' } });
-        await hook.rerender({ 'post-1': { status: 'failed', errorCode: 'offline' } });
-        await hook.rerender({ 'post-1': { status: 'sending' } });
-        await hook.rerender({ 'post-1': { status: 'observed_success' } });
-        // Acknowledged and gone: nothing more to settle, and an unrelated send is not this tray's.
-        await hook.rerender({ 'post-2': { status: 'failed', errorCode: 'offline' } });
-        expect(calls).toEqual([['sending', undefined], ['failed', 'offline'], ['sending', undefined], ['observed_success', undefined]]);
-        await act(async () => { committed({ kind: 'failed' }); });
-        await hook.unmount();
-    });
-    it('settles a committed send even when its mutation is acknowledged before a render observes it', async () => {
-        const calls: string[] = [];
-        const hook = await renderHook(() => useDiscussionAttachmentSettlement({}));
-        await act(async () => { await hook.getCurrent()('post-2', { sources: [], settle: (status: string) => { calls.push(status); } }, Promise.resolve({ kind: 'succeeded' })); });
-        expect(calls).toEqual(['observed_success']);
-        await hook.unmount();
     });
 });

@@ -1,3 +1,4 @@
+import { artifactHtmlBundleFromBodyV1, ARTIFACT_HTML_BUNDLE_MIME_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { renderWithSessionTranscriptSource, createTestSessionTranscriptSource, createActionExecutorBoundaryFixture, expandDisclosureAsync } from '@/dev/testkit';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -22,11 +23,12 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createRpcCallError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineMetadataFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
+import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { deriveTranscriptInteraction, deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -42,6 +44,8 @@ import { SECRET_REQUEST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@h
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/executor/approvalPreparation';
+import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
+import { createDefaultWorkspaceExecutionSettingsV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 import { t } from '@/text';
 import { UserProfileSchema } from '@happier-dev/protocol/social/friends';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
@@ -104,12 +108,21 @@ vi.mock('@/text', async () => {
             if (key === 'actionPresentation.title' && params?.actionId === SECRET_REQUEST_ACTION_ID_V1) {
                 return actualText.t(key, params as Parameters<typeof actualText.t<'actionPresentation.title'>>[1]);
             }
+            if (key === 'sessionRemotePermissionGrants.consent.onTarget' && typeof params?.target === 'string') {
+                return actualText.t(key, { target: params.target });
+            }
+            if (key === 'approvals.readResultDestination' && params && 'sessionName' in params) {
+                return actualText.t(key, { sessionName: String(params.sessionName), machineName: String(params.machineName) });
+            }
             if (key === 'managedWake.starting') {
                 return actualText.t(key, params as Parameters<typeof actualText.t<'managedWake.starting'>>[1]);
             }
             if (key === 'workflows.triggers.checks.consentFacts' && params && 'name' in params) return `Set up by ${params.name}`;
             if (key === 'workflows.triggers.checks.consentTitle' && params && 'workflow' in params) return String(params.workflow);
             if (key === 'approvals.failureNotRun' && params && 'action' in params) return `approvals.failureNotRun:${String(params.action)}`;
+            if (key === 'projects.scripts.adhocFilesCopy' && typeof params?.machine === 'string') {
+                return actualText.t(key, { machine: params.machine });
+            }
             return key;
         },
     });
@@ -117,6 +130,7 @@ vi.mock('@/text', async () => {
 
 vi.mock('@/components/ui/text/Text', () => ({
     Text: (props: any) => React.createElement('Text', props, props.children),
+    TextSelectabilityScope: (props: any) => props.children,
 }));
 
 vi.mock('@/modal', async () => {
@@ -359,6 +373,52 @@ describe('ApprovalPromptCard', () => {
         />, createApprovalTestSource());
     }
 
+    it.each(['projects.compute.exec', 'projects.script.run'] as const)('shows the saved worker and source checkout for %s after preferences change', async actionId => {
+        const source = createMachineFixture({ id: 'checkout-source', metadata: createMachineMetadataFixture({ displayName: 'Source laptop' }) });
+        const worker = createMachineFixture({ id: 'saved-worker', metadata: createMachineMetadataFixture({ displayName: 'Saved build worker' }) });
+        storage.getState().applyMachines([source, worker], true, { sourceServerId: homeId });
+        const workspace = { serverId: homeId, machineId: source.id, workspaceId: 'checkout', rootPath: '/work/repo' };
+        const address = { serverId: homeId, refId: workspace.workspaceId };
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { openWorkspaceExecutionConfigClient } = await import('@/sync/api/workspaces/workspaceExecutionConfigClient');
+        const account = await captureLazyActionAccountContext(homeId);
+        onTestFinished(() => account.dispose());
+        const preferences = await openWorkspaceExecutionConfigClient(account, 'identity');
+        if ('status' in preferences) throw new Error(`Workspace preferences are ${preferences.status}`);
+        const primary = { ...createDefaultWorkspaceExecutionSettingsV1(), allowAdHoc: true };
+        const enabled = { ...primary, enabled: true as const, destination: { kind: 'machine' as const, machineId: worker.id } };
+        home.answer(homeId, '/v1/projects/execution/config/read', { body: { status: 'present', revision: 1, content: { t: 'plain', v: enabled } } });
+        const selected = await preferences.get({ workspace: address });
+        if (selected.status !== 'ready' || selected.preference.destination?.kind !== 'machine') throw new Error('Expected the saved worker preference');
+        const prior = localUiApprovalRequest(homeId);
+        const actionArgs = actionId === 'projects.compute.exec'
+            ? { workspace, executable: 'tool', argv: [], cwd: workspace.rootPath }
+            : { workspace, selection: { kind: 'named', name: 'check' } };
+        const approval = ApprovalRequestV2Schema.parse({ ...prior, actionId,
+            actionArgs,
+            executionOriginV1: buildApprovalExecutionOriginV1({
+                actionId, input: actionArgs, targetSessionId: null,
+                context: { serverId: homeId, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                    executionRunTargetMachineId: selected.preference.destination.machineId, actionRequestId: 'project-command-review' },
+            }),
+        });
+        await seedApproval(approval);
+        home.answer(homeId, '/v1/projects/execution/config/read', { body: { status: 'present', revision: 2, content: { t: 'plain', v: primary } } });
+        expect(await preferences.get({ workspace: address })).toMatchObject({ status: 'ready', revision: 2, preference: { enabled: false } });
+        const { ApprovalDetailScreen } = await import('@/components/approvals/ApprovalDetailScreen');
+        const prompt = await renderWithSessionTranscriptSource(<ApprovalPromptCard
+            artifact={approvalArtifact(homeId)} approval={readApproval()} sessionId="session-1" canApprove
+        />, createApprovalTestSource());
+        const review = await renderScreen(<ApprovalDetailScreen artifactId="approval-1" serverId={homeId} />);
+        expect(prompt.getTextContent()).toContain('Saved build worker');
+        const copy = 'A fresh copy of Source laptop’s checkout. Nothing copies back.';
+        expect(prompt.getTextContent()).toContain(copy);
+        await vi.waitFor(() => {
+            expect(review.getTextContent()).toContain('Saved build worker');
+            expect(review.getTextContent()).toContain(copy);
+        });
+    });
+
     it('withdraws from the mounted Home when the saved Home also has that approval', async () => {
         const saved = localUiApprovalRequest(homeId);
         const approval = ApprovalRequestV2Schema.parse({
@@ -390,7 +450,7 @@ describe('ApprovalPromptCard', () => {
         await screen.pressByTestIdAsync('permission-prompt-view-tool');
 
         expect(routerPushSpy).toHaveBeenCalledWith(
-            `/session/session-1?jumpSeq=7&serverId=${encodeURIComponent(headerHomeId)}`,
+            `/session/session-1?serverId=${encodeURIComponent(headerHomeId)}&jumpSeq=7`,
         );
     });
 
@@ -840,14 +900,17 @@ describe('ApprovalPromptCard', () => {
             await screen.unmount();
         });
 
-        it('says it is still not sent and can be pressed again', async () => {
+        it.each([
+            ['machine_offline', 'session.machineOfflineNoticeTitle'],
+            ['agent_signed_out', 'approvals.deliveryAgentSignedOut'],
+        ] as const)('says it is still not sent, why (%s), and can be pressed again', async (errorCode, reason) => {
             const approval = await producerSettledApproval('rejected');
             daemonRpc.mockResolvedValue({ ok: true, result: { ok: true, status: 'executed', execution: approval.execution,
                 delivery: { status: 'rejected', code: 'session_input_target_unavailable', effectAttempted: false, failureCause: {
-                    phase: 'approval.result.delivery', errorClass: 'Error', errorCode: 'machine_offline', httpStatus: null } } } });
+                    phase: 'approval.result.delivery', errorClass: 'Error', errorCode, httpStatus: null } } } });
             const screen = await renderCard(approval, { chrome: 'inline' });
             await screen.pressByTestIdAsync('approval-prompt-send-again');
-            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.machineOfflineNoticeTitle')));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t(reason)));
             expect(daemonRpc.mock.calls.map(([request]) => request)).toEqual([expect.objectContaining({ method: RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED })]);
             expect(screen.findByTestId('approval-prompt-delivery')?.props.accessibilityLabel).toBe(t('session.askRecord.notSent'));
             expect(screen.findByTestId('approval-prompt-send-again')?.props.disabled).not.toBe(true);
@@ -1162,6 +1225,29 @@ describe('ApprovalPromptCard', () => {
             expect(ids).not.toContain('approval-prompt-card');
         });
 
+        it('says on which computer what the Agent reads ends up', async () => {
+            const computer = createMachineFixture({ id: 'machine-friend', metadata: createMachineMetadataFixture({ displayName: 'Studio laptop' }) });
+            storage.setState({ sessions: {} });
+            storage.getState().applySessions([createSessionFixture({ id: 'session-1', serverId: homeId,
+                metadata: { name: 'Asking session', host: 'studio.local', path: '/work/repo', machineId: undefined } })]);
+            storage.getState().applyMachines([computer], true, { sourceServerId: homeId });
+            const actionArgs = { sessionId: 'session-2' };
+            const request = (status: 'open' | 'rejected') => ApprovalRequestV2Schema.parse({
+                v: 2, status, createdAtMs: 1, updatedAtMs: 1, ...(status === 'rejected' ? { decision: { kind: 'reject', decidedAtMs: 1 } } : {}),
+                createdBy: { surface: 'agent', sessionId: 'session-1' }, requestedSurface: 'agent',
+                approval: { flow: 'deferred', result: 'required' }, deciderRequirement: 'person',
+                executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: homeId, serverIdentityId: 'srv_stable-home-a', accountId: 'account-1',
+                    caller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 }, requesterSessionMachineId: computer.id,
+                    sessionId: 'session-2', target: { kind: 'session', sessionId: 'session-2' },
+                    actionId: 'session.transcript.get', requestId: 'read-1' },
+                actionId: 'session.transcript.get', actionArgs, summary: 'Read session', preview: { requesterAppSessionAccess: true },
+            });
+            const text = (screen: Awaited<ReturnType<typeof renderCard>>) => JSON.stringify(screen.tree.toJSON());
+            expect(text(await renderCard(request('open')))).toContain(
+                t('approvals.readResultDestination', { sessionName: 'Asking session', machineName: 'Studio laptop' }));
+            expect(text(await renderCard(request('rejected')))).not.toContain('Studio laptop');
+        });
+
         it('keeps the request at its call while it waits, with its decision', async () => {
             const screen = await renderCard(visualApproval(), { chrome: 'inline' });
             const ids = collectRenderedTestIds(screen.tree.toJSON());
@@ -1169,6 +1255,19 @@ describe('ApprovalPromptCard', () => {
             expect(ids).toContain('approval-prompt-approve');
             expect(ids).not.toContain('transcript-board-item-visual-1');
         });
+    });
+
+    it('offers the Session owner Ask again by default for a non-Browser approval', async () => {
+        storage.setState({ sessions: { 'session-1': createSessionFixture({
+            id: 'session-1', serverId: homeId, access: createSessionAccessFixture('owner'),
+        }) } });
+        const screen = await renderCard(approvalRequest(), { chrome: 'inline' });
+        try {
+            expect(screen.findByTestId('approvals.session-consent:ask')?.props.accessibilityState?.checked).toBe(true);
+            expect(screen.findByTestId('approvals.session-consent:always')?.props.accessibilityState?.checked).toBe(false);
+        } finally {
+            await screen.unmount();
+        }
     });
 
     describe('an Agent asking for the Browser', () => {
@@ -1182,6 +1281,74 @@ describe('ApprovalPromptCard', () => {
         } satisfies ApprovalRequestV1);
         const inSessionOf = (role: 'owner' | 'editor') => storage.setState({ sessions: { 'session-1': createSessionFixture({
             id: 'session-1', serverId: homeId, access: { role } } as never) } });
+
+        it('offers one exact Machine sandbox Allow after an accepted open fails, only in an eligible transcript', async () => {
+            inSessionOf('owner');
+            const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+            const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
+            const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+            const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+            const machineId = 'machine-exact';
+            const accountId = 'account-1';
+            const sessionId = 'session-1';
+            const operationId = 'open-recovery';
+            const open = openPage();
+            const approval = ApprovalRequestV2Schema.parse({
+                ...open, v: 2, status: 'executed',
+                executionOriginV1: {
+                    v: 1, authority: 'account_automation', surface: 'agent',
+                    caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+                    serverId: homeId, machineId, accountId, sessionId, actionId: open.actionId, requestId: 'open-recovery',
+                },
+                decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user' },
+                execution: { executedAtMs: 3, ok: true, result: { v: 1, status: 'in_progress', phase: 'browser_runtime_provisioning',
+                    commandId: 'c1', browserSessionId: sessionId, viewId: 'v1', operationId } },
+            });
+            home.answer(homeId, '/v1/features', { body: createRootLayoutFeaturesResponse({
+                features: { browser: { enabled: true, automation: { enabled: true } } },
+                capabilities: { serverIdentity: { serverIdentityId: 'srv_stable-home-a' } },
+            }) });
+            const sandboxPath = '/v1/actions/browser.sandbox.install';
+            home.answer(homeId, sandboxPath, { select: body => {
+                const request = ExternalActionRequestEnvelopeV1Schema.parse(body);
+                return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'browser.sandbox.install',
+                    requestId: request.requestId, execution: { ok: false, errorCode: 'action_forbidden', error: 'Forbidden' } }) };
+            } });
+            const serverId = resolveServerProfileScopeIdForIdentifier(homeId);
+            const operation = { version: 1, operationId, revision: 1, actionId: open.actionId, state: 'running',
+                title: 'Open Browser', createdAt: 1, startedAt: 2, cancellation: 'unsupported', scope: { accountId, machineId, sessionId } };
+            const allowId = 'approval-prompt-allow-sandbox';
+            onTestFinished(() => { actionOperationStore.reset(); });
+            actionOperationStore.mergeSnapshots({ serverId, snapshots: [ActionOperationSnapshotV1Schema.parse(operation)] });
+            const owner = await renderCard(approval, { chrome: 'inline' });
+            const interaction = deriveReadOnlyTranscriptInteraction(deriveTranscriptInteractionFromSession({
+                active: true, access: createSessionAccessFixture('owner', { approveRuntimePermissions: true }),
+            }), true);
+            const readOnly = await renderWithSessionTranscriptSource(<ApprovalPromptCard
+                artifact={approvalArtifact(homeId)} approval={approval} sessionId={sessionId} chrome="inline"
+                canApprovePermissions={interaction.canApprovePermissions} disabledReason={interaction.permissionDisabledReason}
+            />, { ...createApprovalTestSource(), useInteraction: () => interaction });
+            try {
+                expect(owner.findByTestId('approval-prompt-browser-open')).not.toBeNull();
+                expect(owner.findAllByTestId(allowId)).toHaveLength(0);
+                await act(async () => actionOperationStore.mergeSnapshots({ serverId, snapshots: [ActionOperationSnapshotV1Schema.parse({
+                    ...operation, state: 'succeeded', revision: 2, settledAt: 4,
+                    result: { v: 1, commandId: 'c1', status: 'failed', adapterKind: 'chromiumSidecar',
+                        error: { code: 'sandbox_unavailable', message: 'Managed Chromium sandbox is unavailable.' } },
+                })] }));
+                expect(readOnly.findByTestId('approval-prompt-browser-open')).not.toBeNull();
+                expect(readOnly.findAllByTestId(allowId)).toHaveLength(0);
+                expect(collectRenderedTestIds(owner.tree.toJSON()).filter(id => id === allowId)).toHaveLength(1);
+                await owner.pressByTestIdAsync(allowId);
+                await vi.waitFor(() => expect(home.requestsFor(sandboxPath)).toHaveLength(1));
+                expect(home.requestsFor(sandboxPath)[0]).toMatchObject({
+                    serverId: homeId, input: { target: { kind: 'machine', machineId }, input: { machineId } },
+                });
+            } finally {
+                await owner.unmount();
+                await readOnly.unmount();
+            }
+        });
 
         it('offers one yes for this Session where the person answers', async () => {
             inSessionOf('owner');
@@ -1241,27 +1408,43 @@ describe('ApprovalPromptCard', () => {
         });
     });
 
-    it('keeps a public-link request open when its confirmation is closed', async () => {
+    it.each(['signed_in', 'anonymous'] as const)('offers visual Network settings only for anonymous publication (%s)', async (audience) => {
         const { Modal } = await import('@/modal');
         vi.mocked(Modal.show).mockClear();
-        vi.mocked(Modal.alert).mockClear();
-        const ui = localUiApprovalRequest();
-        const actionId = 'session.public_link.create';
-        const screen = await renderCard({ ...ui, actionId, actionArgs: { sessionId: 'session-1', isConsentRequired: true },
-            summary: 'Create a public link', executionOriginV1: { ...ui.executionOriginV1, actionId } }, { chrome: 'inline' });
-        const pressed = screen.pressByTestIdAsync('approval-prompt-approve');
-        await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledTimes(1));
-        vi.mocked(Modal.show).mock.calls[0]![0].onRequestClose?.();
-        await pressed;
-        // Nothing was decided, so the card still asks and the same press can be given again.
-        expect(screen.findByTestId('approval-prompt-approve')).not.toBeNull();
-        expect(readApproval()).toMatchObject({ status: 'open' });
-        expect(Modal.alert).not.toHaveBeenCalled();
-        await vi.waitFor(() => {
-            screen.pressByTestId('approval-prompt-approve');
-            expect(Modal.show).toHaveBeenCalledTimes(2);
+        const artifactId = 'approval-visual';
+        const html = { ...artifactHtmlBundleFromBodyV1('<p>Saved visual</p>'), requestedCapabilities: { network: 'open' } };
+        const seeded = await home.artifacts(homeId).handle('/v1/artifacts', {
+            method: 'POST', body: JSON.stringify({ id: artifactId,
+                header: encodePlainArtifactStoredContent({ kind: 'html', title: 'Saved visual', mime: ARTIFACT_HTML_BUNDLE_MIME_V1 }),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify(html) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }),
         });
-        vi.mocked(Modal.show).mock.calls[1]![0].onRequestClose?.();
+        expect(seeded?.ok).toBe(true);
+        const ui = localUiApprovalRequest();
+        const actionId = 'artifact.public_link.create';
+        const screen = await renderCard({ ...ui, actionId,
+            actionArgs: { artifactId, audience, ...(audience === 'anonymous' ? { networkOff: false } : {}) },
+            summary: 'Create a document link', executionOriginV1: { ...ui.executionOriginV1, actionId } }, { chrome: 'inline' });
+        const toggle = () => screen.findByTestId('session-public-link-network-off');
+        try {
+            if (audience === 'signed_in') {
+                expect(toggle()).toBeNull();
+                await screen.pressByTestIdAsync('approval-prompt-approve');
+                await vi.waitFor(() => expect(readApproval().status).not.toBe('open'));
+                const decided = readApproval();
+                expect(decided.actionArgs).toEqual({ artifactId, audience });
+                expect(decided.decision).toMatchObject({ kind: 'approve' });
+                expect(decided.decision).not.toHaveProperty('narrowedInput');
+            } else {
+                expect(toggle()?.props.value).toBe(false);
+                expect(screen.getTextContent()).not.toContain('approvals.publicLinkFields.networkOff');
+                await act(async () => toggle()?.props.onValueChange(true));
+                expect(toggle()?.props.value).toBe(true);
+                expect(readApproval().status).toBe('open');
+            }
+            expect(Modal.show).not.toHaveBeenCalled();
+        } finally {
+            await screen.unmount();
+        }
     });
 
     describe('a first Computer click at Ask (lab computer CS)', () => {
@@ -1351,6 +1534,7 @@ describe('ApprovalPromptCard', () => {
             const picker = pickerOf();
             if (!picker) throw new Error('Expected the window picker of a request');
             if (actionId === 'computer.target.select') {
+                expect(picker.maxAccess).toBe('see');
                 const { onChosen } = picker;
                 if (!onChosen) throw new Error('Expected a choice to narrow the sharing request');
                 await act(async () => { onChosen({ target, title: 'Sign in to Lumen' }, 'see'); });
@@ -1523,6 +1707,9 @@ describe('ApprovalPromptCard', () => {
     });
 
     it.each(['open', 'failed', 'detached UI'] as const)('renders a contributed Action approval for %s', async (scenario) => {
+        storage.setState({ sessions: { 'session-1': createSessionFixture({
+            id: 'session-1', serverId: homeId, access: createSessionAccessFixture('owner'),
+        }) } });
         const status = scenario === 'failed' ? 'failed' : 'open';
         const approval = TargetActionApprovalRequestV1Schema.parse({
             v: 1, kind: 'plugin_target_action', status, createdAtMs: 1, updatedAtMs: 1,
@@ -1543,20 +1730,30 @@ describe('ApprovalPromptCard', () => {
             ...(status === 'failed' ? {
                 decision: { kind: 'approve', decidedAtMs: 2 },
                 execution: { executedAtMs: 3, ok: false, errorCode: 'approval_execution_failed' },
+                delivery: { status: 'rejected', code: 'session_input_target_unavailable', effectAttempted: false },
             } : {}),
         });
         const screen = await renderWithSessionTranscriptSource(<ApprovalPromptCard
             artifact={{ id: 'target-approval', header: { title: approval.summary, kind: 'target_action_approval.v1',
                 approvalStatus: status, sessionId: 'session-1', serverId: homeId } }}
             approval={approval} sessionId="session-1" canApprove chrome="inline"
-        />, createApprovalTestSource());
+        />, { ...createApprovalTestSource(), serverId: homeId });
         expect(screen.findByTestId('approval-prompt-card')).toBeTruthy();
         // The card says what the press does, in the author's words, never the Action's id; a failure says that it failed.
         for (const asked of ['Update this lead’s stage?', 'The lead moves in your pipeline.']) {
             if (status === 'open') expect(screen.getTextContent()).toContain(asked);
         }
-        if (status === 'failed') expect(screen.getTextContent()).toContain('approvals.failureNamed');
+        if (status === 'failed') {
+            expect(screen.getTextContent()).toContain('approvals.failureNamed');
+            expect(screen.findByTestId('approval-prompt-delivery')?.props.accessibilityLabel).toBe(t('session.askRecord.notSent'));
+            expect(screen.findByTestId('approval-prompt-send-again')).not.toBeNull();
+        }
         expect(screen.getTextContent()).not.toContain('dev.leads-fixture/actions/update-stage');
+        if (scenario === 'open') {
+            expect(screen.findByTestId('approvals.session-consent:ask')?.props.accessibilityState?.checked).toBe(true);
+        } else {
+            expect(screen.findByTestId('approvals.session-consent')).toBeNull();
+        }
         if (scenario === 'detached UI') {
             expect(screen.findByTestId('approval-prompt-approve')).toBeNull();
             expect(screen.getTextContent()).toContain('approvals.cannotRun');
@@ -1570,20 +1767,88 @@ describe('ApprovalPromptCard', () => {
         }
     });
 
+    it('saves On this Design when the Session owner approves a contributed Action', async () => {
+        const status = 'open';
+        const approval = TargetActionApprovalRequestV1Schema.parse({
+            v: 1, kind: 'plugin_target_action', status, createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'agent', sessionId: 'session-1' }, requestedSurface: 'agent',
+            qualifiedActionId: 'happier.design/actions/work/update',
+            input: { ref: { serverId: 'srv_stable-home-a', artifactId: 'design-artifact' },
+                title: 'Revised pricing', expectedRevision: { headerVersion: 1, bodyVersion: 1 } },
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'fixture-generation', installSource: 'npm' },
+            policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), approvalInputCustody: 'live_only',
+            replayPlacement: { serverId: homeId, machineId: 'machine-exact' },
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
+                caller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 },
+                serverId: homeId, serverIdentityId: 'srv_stable-home-a', accountId: 'account-1', machineId: 'machine-exact',
+                sessionId: 'session-1', actionId: 'action.invoke', requestId: 'request-1' },
+            summary: 'Save the Design?', artifactApprovalScope: { kind: 'artifact', artifactId: 'design-artifact' },
+        });
+        const header = buildTargetActionApprovalArtifactHeaderV1(approval);
+        const seeded = await home.artifacts(homeId).handle('/v1/artifacts', {
+            method: 'POST', body: JSON.stringify({
+                id: 'approval-1', header: encodePlainArtifactStoredContent(header),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify(approval) }),
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            }),
+        });
+        expect(seeded?.ok).toBe(true);
+        home.answer(homeId, '/v1/actions/approval.request.decide', { select: body => ({
+            body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'approval.request.decide',
+                requestId: ExternalActionRequestEnvelopeV1Schema.parse(body).requestId,
+                execution: { ok: true, result: { status: 'executed', execution: { executedAtMs: 2, ok: true } } } }),
+        }) });
+        storage.setState({ sessions: { 'session-1': createSessionFixture({
+            id: 'session-1', serverId: homeId, access: createSessionAccessFixture('owner'),
+        }) } });
+        const previous = getAppliedActiveServerSnapshot();
+        const available = isAppliedActiveServerRuntimeAvailable();
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        onTestFinished(() => publishAppliedActiveServerSnapshot(previous, available));
+        storage.setState({ profileScope: { serverId: homeId, accountId: 'account-1' } });
+        storage.getState().addArtifact({
+            id: 'design-artifact', title: 'Pricing Design', header: { title: 'Pricing Design' },
+            isDecrypted: true, ownerAccountId: 'account-1', access: 'owner', sourceServerId: homeId,
+            storageMode: 'plain', bodyVersion: 1, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        });
+        const screen = await renderWithSessionTranscriptSource(<ApprovalPromptCard
+            artifact={{ id: 'approval-1', header: { ...header, serverId: homeId } }}
+            approval={approval} sessionId="session-1" canApprove chrome="inline"
+        />, { ...createApprovalTestSource(), serverId: homeId });
+        const option = 'approvals.session-consent:scoped';
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('approvals.session-consent:ask')?.props.accessibilityState?.checked,
+                screen.getTextContent()).toBe(true);
+            expect(screen.getTextContent()).toContain('On Pricing Design');
+            expect(screen.findByTestId(option)).toBeTruthy();
+            expect(screen.findByTestId(option)?.props.disabled).toBeFalsy();
+        });
+        await screen.pressByTestIdAsync(option);
+        expect(screen.findByTestId(option)?.props.accessibilityState?.checked).toBe(true);
+        expect(screen.findByTestId('approval-prompt-approve')?.props.disabled).toBe(false);
+        await screen.pressByTestIdAsync('approval-prompt-approve');
+        await vi.waitFor(() => expect(home.requestsFor('/v1/actions/approval.request.decide')).toHaveLength(1));
+        await vi.waitFor(() => {
+            const row = home.artifacts(homeId).list().find(row => row.kindHint === SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1);
+            expect(JSON.parse(row ? home.artifacts(homeId).readPlainBody(row.id) ?? 'null' : 'null'))
+                .toMatchObject({ rows: [{ actionId: approval.qualifiedActionId, audience: 'agent',
+                    scope: { kind: 'artifact', artifactId: 'design-artifact' }, mode: 'allowed' }] });
+        });
+    });
+
     it.each([
         { name: 'engine refusal', execution: { errorCode: 'database_engine_error', error: 'violates check constraint "orders_status_check"',
             details: { databaseChange: 'not_applied' } },
-            says: ['violates check constraint "orders_status_check"', 'plugins.database.console.nothingChanged'], never: [] },
-        // MySQL SQL may have committed part of its statements: the reason alone, never "Nothing was changed".
+            says: ['violates check constraint "orders_status_check"', 'plugins.database.console.transactionNotCommitted'], never: [] },
+        // MySQL SQL may have committed part of its statements: the reason alone, with no assurance about the transaction.
         { name: 'refusal without proof', execution: { errorCode: 'database_engine_error', error: 'Unknown column' },
-            says: ['Unknown column'], never: ['plugins.database.console.nothingChanged'] },
-        { name: 'refusal by the Workbench', execution: { errorCode: 'database_edit_row_count', error: 'The edit did not affect exactly one row',
-            details: { databaseChange: 'not_applied' } },
-            says: ['The edit did not affect exactly one row', 'plugins.database.console.nothingChanged'], never: ['approvals.failureNoReason'] },
+            says: ['Unknown column'], never: ['plugins.database.console.transactionNotCommitted'] },
+        { name: 'refusal by the Workbench', execution: { errorCode: 'database_edit_row_count', error: 'The edit did not affect exactly one row' },
+            says: ['The edit did not affect exactly one row'], never: ['plugins.database.console.transactionNotCommitted', 'approvals.failureNoReason'] },
         { name: 'refusal by any plugin, in its own words', execution: { errorCode: 'design_invalid_edit', error: 'This design has no frame "home".' },
             says: ['This design has no frame "home".'], never: ['approvals.failureNoReason'] },
-        { name: 'row conflict', execution: { errorCode: 'database_edit_conflict', error: 'row_changed', details: { databaseChange: 'not_applied' } },
-            says: ['approvals.conflictFailure'], never: ['row_changed'] },
+        { name: 'row conflict', execution: { errorCode: 'database_edit_conflict', error: 'row_changed' },
+            says: ['approvals.databaseConflictFailure'], never: ['row_changed', 'approvals.conflictFailure'] },
     ])('says on the approved card why a database change did not land: $name', async ({ execution, says, never }) => {
         const approval = TargetActionApprovalRequestV1Schema.parse({
             v: 1, kind: 'plugin_target_action', status: 'failed', createdAtMs: 1, updatedAtMs: 3,
@@ -1934,7 +2199,7 @@ describe('ApprovalPromptCard', () => {
             expect(screen.getTextContent()).not.toContain('approvals.staleFailure');
             expect(screen.findByTestId('approval-prompt-dismiss')).toBeTruthy();
             await screen.pressByTestIdAsync('approval-prompt-view-tool');
-            expect(routerPushSpy).toHaveBeenCalledWith('/session/session-1?jumpSeq=10');
+            expect(routerPushSpy).toHaveBeenCalledWith(`/session/session-1?serverId=${encodeURIComponent(homeId)}&jumpSeq=10`);
         } finally { await screen.unmount(); }
         // With nowhere to open, a line would hide the cause: the failure reads in full.
         const unplaced = await renderCard(approval, { chrome: 'inline', settledPresentation: 'line' });
@@ -2020,6 +2285,26 @@ describe('ApprovalPromptCard', () => {
         const answer = readDiscussionDraftApproval(approval)?.answer ?? '';
         expect(answer.length).toBeGreaterThan(0);
         expect(text.split(answer)).toHaveLength(2);
+    });
+
+    it('shows whom an Agent\'s Discussion draft would mention', async () => {
+        const { createWorkflowPublicationApprovalArtifact } = await import('@/dev/testkit/fixtures/workflowPublicationApprovalFixture');
+        const reviewer = createSessionFixture();
+        storage.getState().applySessions([createSessionFixture({
+            id: 'reviewer', serverId: homeId, metadata: { ...reviewer.metadata!, name: 'Release reviewer' },
+        })]);
+        const request = JSON.parse(createWorkflowPublicationApprovalArtifact({
+            id: 'approval-1', runId: 'run-1', scope: { serverId: homeId, accountId: 'account-1' },
+        }).body);
+        const approval = ApprovalRequestSchema.parse({ ...request, actionArgs: { ...request.actionArgs,
+            content: { ...request.actionArgs.content, parts: [
+                { t: 'mention', participant: { kind: 'session', sessionId: 'reviewer' } },
+                { t: 'text', text: ' please check this.' },
+            ] } } });
+        const screen = await renderCard(approval, { chrome: 'inline' });
+        const text = screen.getTextContent();
+        expect(text).toContain('@Release reviewer');
+        expect(text).toContain('please check this.');
     });
 
     it('folds a long Discussion draft behind Show more', async () => {
@@ -2172,7 +2457,7 @@ describe('ApprovalPromptCard', () => {
             location: { kind: 'top', messageId: 'tool:tool-1', seq: 10 },
         });
         await screen.pressByTestIdAsync('approval-prompt-view-tool');
-        expect(routerPushSpy).toHaveBeenCalledWith('/session/session-1?jumpSeq=10');
+        expect(routerPushSpy).toHaveBeenCalledWith(`/session/session-1?serverId=${encodeURIComponent(homeId)}&jumpSeq=10`);
     });
 
     it('places the primary approve action last, after the reject action', async () => {

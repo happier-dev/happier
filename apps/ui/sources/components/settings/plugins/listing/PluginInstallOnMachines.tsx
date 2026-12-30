@@ -28,7 +28,7 @@ import type {
   PluginInstallReviewSet,
 } from '../model/usePluginInstallReviewSet';
 import type { PluginSettingsScreenState } from '../model/usePluginSettingsScreenState';
-import type { PluginMarketplaceCatalogEntry } from '../readPluginMarketplaceCatalog';
+import { pluginMarketplaceListingPointer, type PluginMarketplaceCatalogEntry } from '../readPluginMarketplaceCatalog';
 
 type Decision = 'approve' | 'reject' | 'cancel';
 type ConsentFact = ReturnType<typeof listPluginInstallConsentFacts>[number];
@@ -112,13 +112,11 @@ export function usePluginInstallOnMachines(
       ? null
       : state.administrationTargetSelection.state.target;
   const pluginId = entry?.id ?? null;
-  const sourceId = entry?.sourceId ?? null;
   const run = React.useCallback(
     async (targets: readonly MachineAdministrationTargetV1[]) => {
-      if (pluginId && sourceId)
-        await runCatalogInstallOnMachines({ pluginId, sourceId }, targets);
+      if (entry) await runCatalogInstallOnMachines(pluginMarketplaceListingPointer(entry), targets);
     },
-    [pluginId, runCatalogInstallOnMachines, sourceId],
+    [entry, runCatalogInstallOnMachines],
   );
   const input = React.useMemo(
     (): PluginInstallOnMachinesSheetInput => ({

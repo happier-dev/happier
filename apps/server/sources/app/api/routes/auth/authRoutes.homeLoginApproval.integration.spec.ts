@@ -5,7 +5,7 @@ import { HOME_LOGIN_APPROVAL_DECISION_HTTP_PATH_V1, HOME_LOGIN_APPROVALS_HTTP_PA
 
 import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
 
-import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
+import { observeSqliteRequests, selectsField } from "@/testkit/observeSqliteRequests";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { auth } from "@/app/auth/auth";
@@ -352,9 +352,25 @@ describe("Home login approval (gate + routes) (integration)", () => {
         });
     });
 
+    it("prevents caching both admitted and refused readiness probes", async () => {
+        const account = await ensurePrimaryAccount();
+        const token = await auth.createToken(account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const app = createTestApp();
+        authRoutes(app);
+        await app.ready();
+
+        const ready = await app.inject({ method: "GET", url: "/v1/auth/ping", headers: { authorization: `Bearer ${token}` } });
+        const refused = await app.inject({ method: "GET", url: "/v1/auth/ping" });
+        expect(ready.statusCode).toBe(200);
+        expect(ready.json()).toEqual({ ok: true });
+        expect(refused.statusCode).toBe(401);
+        expect.soft(ready.headers["cache-control"]).toBe("no-store");
+        expect(refused.headers["cache-control"]).toBe("no-store");
+    });
+
     describe("approval routes admission", () => {
         it.each(["approve", "reject"] as const)(
-            "refuses an admitted %s decision after suspension and allows fresh approval after re-enable",
+            "refuses an admitted %s decision after suspension and uses only the signed credential status read after re-enable",
             async (decision) => {
                 const account = await ensurePrimaryAccount();
                 const owner = await db.account.create({
@@ -412,14 +428,25 @@ describe("Home login approval (gate + routes) (integration)", () => {
                 }))).resolves.toEqual({ status: "applied" });
                 expect(await auth.verifyToken(token)).toBeNull();
                 const freshToken = await auth.createToken(account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
-                const fresh = await app.inject({
-                    method: "POST",
-                    url: `/v1/auth/home-login/approvals/${pending.id}/decision`,
-                    headers: { authorization: `Bearer ${freshToken}` },
-                    payload: { decision: "approve" },
-                });
-                expect(fresh.statusCode).toBe(200);
-                expect(fresh.json()).toEqual({ status: "approved" });
+                let accountStatusReads = 0;
+                const stop = observeSqliteRequests({ before: (request) => {
+                    if (!request.transactionId) return;
+                    if ((request.model === "Account" && request.action === "findUnique" && selectsField(request, "status"))
+                        || (request.rawSql?.includes('FROM "AccountSignIn"') && request.rawSql.includes('a.status'))) accountStatusReads++;
+                } });
+                try {
+                    const fresh = await app.inject({
+                        method: "POST",
+                        url: `/v1/auth/home-login/approvals/${pending.id}/decision`,
+                        headers: { authorization: `Bearer ${freshToken}` },
+                        payload: { decision },
+                    });
+                    expect(fresh.statusCode).toBe(200);
+                    expect(fresh.json()).toEqual({ status: decision === "approve" ? "approved" : "rejected" });
+                    expect(accountStatusReads).toBe(1);
+                } finally {
+                    stop();
+                }
             },
         );
 

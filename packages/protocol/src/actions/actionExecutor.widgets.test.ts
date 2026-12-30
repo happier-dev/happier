@@ -903,6 +903,47 @@ describe('configured widget Actions', () => {
     expect(isApprovalRequiredByActionsSettings(spec.id, normalizeActionsSettingsV1({ v: 1,
       approvalWaivedSurfaces: { [spec.id]: ['mcp'] } }), { surface: 'mcp' })).toBe(false);
   });
+  it.each([['widget_add', 'widget_inputs', 'widget_size'], ['add', 'inputs', 'size']] as const)(
+    'checks %s, %s and %s before the Home Artifact write', async (add, inputs, size) => {
+      const boundary = createWorkBoardArtifactBoundary();
+      const homeHubArtifacts = createHomeHubArtifactPortV1(boundary.forAccount(surface.accountId), { accountId: surface.accountId });
+      const descriptor = { sizeDeclaration: { sizes: ['medium', 'tall'] as const, defaultSize: 'medium' as const },
+        inputs: { fields: [{ path: 'count', title: 'Count', widget: 'integer' as const }] },
+        inputSchema: { type: 'object' as const, properties: { count: { type: 'integer' as const } }, required: ['count'] } };
+      const executor = createActionExecutor({ homeHubArtifacts,
+        widgetAccountScope: () => ({ serverId: surface.serverId, accountId: surface.accountId }),
+        widgetInputs: createWidgetActionInputResolverV1({ readDescriptor: async () => ({ ...descriptor,
+          sizeDeclaration: { ...descriptor.sizeDeclaration, sizes: [...descriptor.sizeDeclaration.sizes] } }),
+          readContext: async () => ({}), readViewerValues: async () => ({ values: {} }), resolveOptions: async () => [], validateValue: async () => ({ status: 'valid' }),
+        }),
+      });
+      const bindings = { count: { kind: 'value' as const, value: 1 } };
+      const invalid = { count: { kind: 'value' as const, value: 'wrong type' } };
+      const instance = { v: 1 as const, id: 'added', definition: { kind: 'installed' as const,
+        surface: { pluginId: 'com.acme.sizes', localId: 'checks' } }, bindings };
+      const run = (intent: unknown) => executor.execute('home.hub.layout.update', { intent }, { surface: 'mcp', bypassApprovals: true });
+      await homeHubArtifacts.apply({ kind: 'group_add', group: { kind: 'group', id: 'checks', width: 'half',
+        frameStyle: 'plain', dividers: 'none', children: [{ kind: 'widget', instance: { ...instance, id: 'seed' } }] } });
+      await homeHubArtifacts.apply({ kind: 'widget_add', instance: { ...instance, id: 'edit' }, groupId: 'checks' });
+      const before = await homeHubArtifacts.read();
+      const writesBefore = boundary.updates.length;
+      const placement = add === 'add' ? { toIndex: 0 } : { position: { nativeIndex: 0 } };
+      expect.soft(await run({ kind: add, instance: { ...instance, id: 'invalid-add', bindings: invalid }, groupId: 'checks', ...placement }))
+        .toMatchObject({ ok: false, errorCode: 'widget_inputs_invalid' });
+      expect.soft(await run({ kind: inputs, instanceId: 'edit', bindings: invalid }))
+        .toMatchObject({ ok: false, errorCode: 'widget_inputs_invalid' });
+      expect.soft(await run({ kind: size, instanceId: 'edit', size: 'full' }))
+        .toMatchObject({ ok: false, errorCode: 'widget_size_unsupported' });
+      expect.soft(boundary.updates).toHaveLength(writesBefore);
+      expect.soft(await homeHubArtifacts.read()).toEqual(before);
+      const revised = { count: { kind: 'value' as const, value: 2 } };
+      expect(await run({ kind: add, instance, groupId: 'checks', ...placement })).toMatchObject({ ok: true });
+      expect(await run({ kind: inputs, instanceId: instance.id, bindings: revised })).toMatchObject({ ok: true });
+      expect(await run({ kind: size, instanceId: instance.id, size: 'tall' })).toMatchObject({ ok: true });
+      const reopened = (await homeHubArtifacts.read()).items.find(item => item.kind === 'group' && item.id === 'checks');
+      expect(reopened).toMatchObject({ children: [{ instance: { ...instance, bindings: revised }, size: 'tall' },
+        { instance: { id: 'seed' } }, { instance: { id: 'edit' } }] });
+    });
   it('discovers the target size choices and default through the catalog Action', async () => {
     // The catalog port is supplied by the answering UI/daemon's installed projection.
     const boundary = createWorkBoardArtifactBoundary();

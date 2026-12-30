@@ -1,7 +1,11 @@
-import { BACKABLE_SIMULATOR_STREAM_CONTROLS_V1, classifySimulatorRuntimeActionBackingV1, isSimulatorRuntimeActionIdV1 } from '@happier-dev/protocol/devices/simulator/runtimeActionBacking';
+import { classifySimulatorRuntimeActionBackingV1, isSimulatorRuntimeActionIdV1 } from '@happier-dev/protocol/devices/simulator/runtimeActionBacking';
 import { createUnavailableRuntimeActionExecutor, resolveRuntimeActionExecutionFamily } from '@happier-dev/protocol/actions/executor/dispatch';
 import { SIMULATOR_RUNTIME_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/simulator';
-import { isSimulatorDeviceOperationRuntimeActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import {
+    isSimulatorDeviceOperationRuntimeActionIdV1,
+    isSimulatorQualityScalarRuntimeActionIdV1,
+    SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1,
+} from '@happier-dev/protocol/actions/actionIds';
 import type { SimulatorDeviceOperationV1 } from '@happier-dev/protocol/devices/simulator/operationsV1';
 import { isBackedSimulatorSidebandKindV1 } from '@happier-dev/protocol/devices/simulator/actionBuilders';
 import { isPooledSimulatorResourceIdV1 } from '@happier-dev/protocol/devices/simulator/v1';
@@ -12,7 +16,6 @@ import { randomUUID } from 'node:crypto';
 import type { SimulatorDaemonFeatureGate } from '../featureGate';
 import type { SimulatorPreviewRoutes } from '../previewRoutes.types';
 import {
-    isSimulatorQualityScalarRuntimeActionId,
     translateSimulatorQualityScalarRuntimeAction,
     type SimulatorQualityScalarInput,
 } from './qualityScalarTranslator';
@@ -66,28 +69,16 @@ const SCRCPY_CONTROL_RUNTIME_ACTION_KINDS: ReadonlySet<MachineLiveStreamInputCon
     'rotate',
 ]);
 
-// Resource-gated encoder/stream-control action ids → the `streamControls` capability bit each one
-// requires. Both the prefilter here and the runtime's `dispatchEncoderStreamControl` gate on the
-// same bit, governed by the canonical `BACKABLE_SIMULATOR_STREAM_CONTROLS_V1` set, so the public
-// action boundary can never diverge from the live-dispatch capability truth. An advertised control
-// flows through to the runtime (lease validation + the wired `applySidebandControl` dispatch); an
-// unadvertised one is fail-closed here without ever reaching dispatch.
+// Each encoder-control Action requires the corresponding bit on the target resource.
 const STREAM_CONTROL_RUNTIME_ACTION_REQUIRED_BIT: Readonly<Partial<Record<
     SimulatorRuntimeActionIdV1,
     keyof SimulatorStreamControlsV1
 >>> = {
     'devices.simulator.stream.keyframe': 'requestKeyframe',
     'devices.simulator.stream.quality.set': 'setQuality',
-    'devices.simulator.stream.fps.set': 'setFps',
-    'devices.simulator.stream.scale.set': 'setScale',
+    [SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1.fps]: 'setFps',
+    [SIMULATOR_QUALITY_SCALAR_ACTION_IDS_V1.scale]: 'setScale',
 };
-
-function requiredStreamControlBitForAction(
-    actionId: RuntimeActionExecuteArgs['actionId'],
-): keyof SimulatorStreamControlsV1 | null {
-    const bit = STREAM_CONTROL_RUNTIME_ACTION_REQUIRED_BIT[actionId as SimulatorRuntimeActionIdV1];
-    return bit && BACKABLE_SIMULATOR_STREAM_CONTROLS_V1.has(bit) ? bit : null;
-}
 
 function classifySimulatorActionBacking(actionId: RuntimeActionExecuteArgs['actionId']) {
     return isSimulatorRuntimeActionIdV1(actionId)
@@ -208,16 +199,17 @@ export function createSimulatorDaemonRuntimeActionExecutor(
 
         if (isSimulatorDeviceOperationRuntimeActionIdV1(args.actionId)) {
             const operation = parsed.input as SimulatorDeviceOperationV1;
-            return input.routes.dispatchDeviceOperation
+            const result = input.routes.dispatchDeviceOperation
                 ? await input.routes.dispatchDeviceOperation(operation, args.context)
-                : { ok: false, errorCode: 'simulator_device_operations_unavailable', step: operation.operation };
+                : { ok: false as const, errorCode: 'simulator_device_operations_unavailable', step: operation.operation };
+            return result.ok ? result : { ...result, details: result };
         }
 
         if (isUnbackedSimulatorRuntimeAction(args.actionId)) {
             return unbackedSimulatorActionResult;
         }
         if (classifySimulatorActionBacking(args.actionId) === 'resource-gated') {
-            const requiredStreamBit = requiredStreamControlBitForAction(args.actionId);
+            const requiredStreamBit = STREAM_CONTROL_RUNTIME_ACTION_REQUIRED_BIT[args.actionId as SimulatorRuntimeActionIdV1];
             if (requiredStreamBit) {
                 // Encoder stream control (keyframe / snapshot / quality / fps / scale): backed only
                 // when the live resource advertises the corresponding `streamControls` bit. When it
@@ -256,7 +248,7 @@ export function createSimulatorDaemonRuntimeActionExecutor(
         // Fold them into the single `set_quality` sideband the producer actually backs (X3) before
         // dispatch, so the resource-gated controls reach the encoder reconfiguration path instead of
         // failing `invalid_simulator_action` at the runtime.
-        if (isSimulatorQualityScalarRuntimeActionId(args.actionId)) {
+        if (isSimulatorQualityScalarRuntimeActionIdV1(args.actionId)) {
             const event = translateSimulatorQualityScalarRuntimeAction({
                 actionId: args.actionId,
                 scalar: parsed.input as SimulatorQualityScalarInput,

@@ -38,6 +38,7 @@ describe("S2: directApnsLiveActivityProvider expired JWT cache pruning", () => {
         now: new Date(issuedAtMs),
         deviceToken: "device-token-1",
       });
+      if (!req) throw new Error("Expected the rotated-key payload to fit");
       if (i < 50) {
         originalTokens.push({ keyId, token: req.headers.authorization!, issuedAtMs, sha });
       }
@@ -64,6 +65,7 @@ describe("S2: directApnsLiveActivityProvider expired JWT cache pruning", () => {
         now: new Date(probe.issuedAtMs + 10_000),
         deviceToken: "device-token-1",
       });
+      if (!req) throw new Error("Expected the cached-key payload to fit");
       if (req.headers.authorization === probe.token) {
         staleCacheHits += 1;
       }

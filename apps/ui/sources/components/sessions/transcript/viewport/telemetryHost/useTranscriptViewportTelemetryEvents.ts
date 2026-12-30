@@ -176,7 +176,7 @@ export function useTranscriptViewportTelemetryEvents(
         if (deps.platformOS === 'web') return;
         const invalidNativeOffset = observationReason === 'invalid-native-offset';
         const viewportOutsideContent = source.viewportOutsideContentObserved === true;
-        if (!invalidNativeOffset && source.emptyVisibleWindowObserved !== true && !viewportOutsideContent) return;
+        if (!invalidNativeOffset && source.emptyVisibleWindowObserved === undefined && !viewportOutsideContent) return;
         const rawOffsetY = source.rawOffsetY ?? (
             invalidNativeOffset ? readNativeAbsoluteScrollOffset(deps.listRef.current) ?? undefined : undefined
         );
@@ -409,9 +409,15 @@ export function useTranscriptViewportTelemetryEvents(
         if (deps.nativeVisibleWindowSnapshotRef.current.hasVisibleRows) {
             deps.lastNativeVisibleRowsSnapshotRef.current = deps.nativeVisibleWindowSnapshotRef.current;
         }
-        if (result.observeBlankRecovery) {
+        const recovery = blankRecoveryStateRef.current;
+        if (result.observeBlankRecovery || (
+            result.snapshot.hasVisibleRows && recovery.sessionId === deps.sessionId &&
+            (recovery.emptyVisibleWindowSinceMs !== null || (
+                recovery.recoveredEmptyVisibleWindowSessionId !== null && recovery.emptyVisibleWindowClearedSinceMs === null
+            ))
+        )) {
             observeNativeBlankRecovery('observed', {
-                emptyVisibleWindowObserved: true,
+                emptyVisibleWindowObserved: result.observeBlankRecovery,
             });
         }
         recordNativeVisibleWindowTelemetry('observed');
@@ -422,6 +428,7 @@ export function useTranscriptViewportTelemetryEvents(
         deps.nativeVisibleWindowSnapshotRef,
         deps.observeTranscriptNavigationVisibilityRef,
         deps.platformOS,
+        deps.sessionId,
         observeNativeBlankRecovery,
         recordNativeVisibleWindowTelemetry,
     ]);

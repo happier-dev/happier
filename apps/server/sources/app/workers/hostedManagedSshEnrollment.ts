@@ -17,17 +17,18 @@ import { log } from '@/utils/logging/log';
 type SshTask = NonNullable<ManagedMachineEnrollmentDependencies['runSshTask']>;
 type SshTaskInput = Parameters<SshTask>[0];
 
-/** The Home's one way into a computer over SSH: it proves the retained host key first and pins it for every command. */
+/**
+ * The Home's one way into a computer over SSH: it proves a retained host key first, pins it for every command and signs in with
+ * the login key that belongs to it.
+ */
 export async function openHostedManagedSsh(input: Readonly<{
     carrier: SshTaskInput['carrier'];
-    trustedHostKey: string | undefined;
+    identities: readonly Readonly<{ trustedHostKey: string; privateKey: string; publicKey?: string }>[];
     channel: PublicReleaseRingLabel;
-    privateKey: string;
     signal: AbortSignal;
-    homeFetchImpl?: typeof fetch;
+    homeFetchImpl?: Parameters<typeof createOpenSshRemoteCliTransport>[0]['homeFetchImpl'];
 }>) {
-    const { carrier, trustedHostKey, channel, signal } = input;
-    if (!trustedHostKey) throw new SystemTaskExecutionError('credential_unavailable', 'The retained guest host key is required.');
+    const { carrier, channel, signal } = input;
     const scan = buildSshKeyscanInvocation({ host: carrier.address, port: carrier.port, keyType: 'ed25519' });
     const observed = await runOpenSshCommand({ command: scan.command, args: scan.args,
         signal, timeoutMs: null, rejectOnNonZero: false, errorPrefix: 'SSH readiness probe failed' });
@@ -35,16 +36,17 @@ export async function openHostedManagedSsh(input: Readonly<{
         throw new SystemTaskExecutionError('native_ssh_host_key_unavailable', 'The guest has not presented its SSH host key.');
     }
     const scannedHostKeyLine = extractFirstScannedSshKnownHostLine(observed.stdout).line;
-    if (resolveSshKnownHostTrust({ trustedHostKey, scannedHostKeyLine }).status !== 'trusted') {
+    const identity = input.identities.find(({ trustedHostKey }) => resolveSshKnownHostTrust({ trustedHostKey, scannedHostKeyLine }).status === 'trusted');
+    if (!identity) {
         throw new SystemTaskExecutionError('ssh_host_key_changed', 'The guest did not present its retained SSH host key.');
     }
-    const key = await materializeSshIdentityPrivateKeyToTempFile({ privateKey: input.privateKey, prefix: 'hosted-managed-ssh' });
+    const key = await materializeSshIdentityPrivateKeyToTempFile({ privateKey: identity.privateKey, prefix: 'hosted-managed-ssh' });
     const close = async () => {
         await key.cleanup().catch(() => { log({ module: 'hosted-managed-ssh' }, 'SSH identity cleanup failed'); });
     };
     try {
         const knownHostsPath = join(dirname(key.identityFilePath), 'known_hosts');
-        await writeFile(knownHostsPath, `${trustedHostKey}\n`, { mode: 0o600 });
+        await writeFile(knownHostsPath, `${identity.trustedHostKey}\n`, { mode: 0o600 });
         const ssh = {
             target: `${carrier.user}@${carrier.address}`,
             ...(carrier.port === undefined ? {} : { port: carrier.port }),
@@ -63,7 +65,7 @@ export async function openHostedManagedSsh(input: Readonly<{
                     timeoutMs: request.timeoutMs, onStdoutChunk: request.onStdoutChunk,
                 }),
             });
-        return { ssh, transport, createExecutor, close };
+        return { ssh, transport, createExecutor, close, publicKey: identity.publicKey };
     } catch (error) {
         await close();
         throw error;
@@ -72,15 +74,16 @@ export async function openHostedManagedSsh(input: Readonly<{
 
 /** Runs the ordinary managed SSH task with a per-invocation, provider-installed host pin. */
 export function createHostedManagedSshTask(input: Readonly<{
-    channel: PublicReleaseRingLabel;
     privateKey: string;
     signal: AbortSignal;
     onInstalled(): Promise<void>;
 }>): SshTask {
     return async task => {
-        const { channel } = input;
-        const { ssh, transport, createExecutor, close } = await openHostedManagedSsh({ carrier: task.carrier,
-            trustedHostKey: task.trustedHostKey, channel, privateKey: input.privateKey, signal: input.signal });
+        const { privateKey } = input;
+        const { carrier, trustedHostKey, configuration: { channel } } = task;
+        if (!trustedHostKey) throw new SystemTaskExecutionError('credential_unavailable', 'The retained guest host key is required.');
+        const { ssh, transport, createExecutor, close } = await openHostedManagedSsh({ carrier,
+            identities: [{ trustedHostKey, privateKey }], channel, signal: input.signal });
         try {
             const bootstrap = createRemoteSshBootstrapMachineTaskKind({
                 resumeMachineId: task.resumeMachineId,

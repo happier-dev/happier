@@ -49,7 +49,7 @@ type UseExternalSessionTakeoverParams = Readonly<{
 type TakeoverPreflightOptions = Readonly<{
     importOnly?: () => unknown;
     initialChoice?: 'import';
-    nativeImport?: ExternalSessionTakeoverNativeImport;
+    nativeImport?: ExternalSessionTakeoverNativeImport & Readonly<{ openSession(sessionId: string): void }>;
 }>;
 
 type UseExternalSessionTakeoverResult = Readonly<{
@@ -244,7 +244,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
             }
 
             // A transcript catch-up failure cannot undo the takeover.
-            await sync.refreshSessionMessages(normalizedSessionId).catch(() => {});
+            await sync.refreshSessionMessages(normalizedSessionId, { awaitQueue: false }).catch(() => {});
 
             return result.presentation;
         } catch (error) {
@@ -337,7 +337,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
         if (!resolution.action) {
             return false;
         }
-        if (resolution.action === 'recheck' || resolution.action === 'import') {
+        if (resolution.action !== 'direct' && resolution.action !== 'persisted') {
             return false;
         }
 
@@ -459,6 +459,10 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                     || resolution.action === 'recheck'
                     || !resolution.action
                 ) {
+                    return false;
+                }
+                if (resolution.action === 'nativeImport') {
+                    nativeImport?.openSession(resolution.sessionId);
                     return false;
                 }
                 if (resolution.action === 'import') {

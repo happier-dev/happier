@@ -2,6 +2,7 @@ import { basename, join } from 'path';
 
 import { logger } from '@/ui/logger';
 import type { ActionId } from '@happier-dev/protocol';
+import type { FilesystemDirectoryContinuation } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
 import { listDirectoryEntries } from './directoryListing/listDirectoryEntries';
@@ -10,9 +11,9 @@ import { authorizeFilesystemPathWithinRoot } from './accessPolicy/filesystemPath
 import type { FilesystemAccessPolicy } from './accessPolicy/filesystemAccessPolicy';
 import type { RpcActionExecutor } from '../_actionDispatchAdapter';
 import { assertFilesystemEffectCurrent } from './accessPolicy/filesystemEffectAdmission';
-import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
+import { currentWorkspaceSource, type WorkspaceDirent } from '@/workspaces/source/workspaceSource';
 
-type ListDirectoryRequest = Readonly<{ rootPath?: string; path: string; includeGitIgnore?: boolean }>;
+type ListDirectoryRequest = Readonly<{ rootPath?: string; path: string; includeGitIgnore?: boolean; continuation?: FilesystemDirectoryContinuation | null }>;
 
 type DirectoryEntry = Readonly<{
   name: string;
@@ -23,7 +24,7 @@ type DirectoryEntry = Readonly<{
 }>;
 
 type ListDirectoryResponse =
-  | Readonly<{ success: true; entries: DirectoryEntry[]; truncated?: boolean; gitIgnoreAvailable?: boolean }>
+  | Readonly<{ success: true; entries: DirectoryEntry[]; truncated?: boolean; gitIgnoreAvailable?: boolean; nextContinuation?: FilesystemDirectoryContinuation }>
   | Readonly<{ success: false; error: string; errorCode?: string }>;
 
 type GetDirectoryTreeRequest = Readonly<{ rootPath?: string; path: string; maxDepth: number }>;
@@ -91,6 +92,7 @@ async function listDirectoryForRpc(
       includeFiles: true,
       maxEntries: normalizePositiveInt(deps.limits.listMaxEntries, 500),
       statConcurrency: 16,
+      continuation: data?.continuation,
       includeGitIgnore: data?.includeGitIgnore === true,
     });
     await deps.assertCurrentAuthority?.();
@@ -105,6 +107,7 @@ async function listDirectoryForRpc(
     return {
       success: true,
       entries: directoryEntries,
+      ...(listed.nextContinuation ? { nextContinuation: listed.nextContinuation } : {}),
       ...(listed.truncated ? { truncated: true } : {}),
       ...(listed.gitIgnoreAvailable !== undefined ? { gitIgnoreAvailable: listed.gitIgnoreAvailable } : {}),
     };
@@ -143,24 +146,31 @@ async function getDirectoryTreeForRpc(
   let truncated = false;
   const source = currentWorkspaceSource();
 
-  async function buildTree(nodePath: string, name: string, currentDepth: number): Promise<TreeNode | null> {
+  async function buildTree(nodePath: string, name: string, currentDepth: number, listed?: WorkspaceDirent): Promise<TreeNode | null> {
     if (visitedNodes >= maxNodes) {
       truncated = true;
       return null;
     }
     visitedNodes += 1;
     try {
-      await deps.assertCurrentAuthority?.();
-      const stats = await source.stat(nodePath);
+      // A listing that brought the facts along needs no read of its own.
+      let kind: Pick<WorkspaceDirent, 'isDirectory'> | undefined = listed;
+      let stats = listed?.stats;
+      if (!kind || !stats) {
+        await deps.assertCurrentAuthority?.();
+        const read = await source.stat(nodePath);
+        kind = read;
+        stats = read;
+      }
       const node: TreeNode = {
         name,
         path: nodePath,
-        type: stats.isDirectory() ? 'directory' : 'file',
+        type: kind.isDirectory() ? 'directory' : 'file',
         size: stats.size,
         modified: stats.mtime.getTime(),
       };
 
-      if (stats.isDirectory() && currentDepth < maxDepth) {
+      if (kind.isDirectory() && currentDepth < maxDepth) {
         await deps.assertCurrentAuthority?.();
         const entries = (await source.readdir(nodePath)).sort((a, b) => {
           if (a.isDirectory() && !b.isDirectory()) return -1;
@@ -179,7 +189,7 @@ async function getDirectoryTreeForRpc(
             continue;
           }
           const childPath = join(nodePath, entry.name);
-          const childNode = await buildTree(childPath, entry.name, currentDepth + 1);
+          const childNode = await buildTree(childPath, entry.name, currentDepth + 1, entry);
           if (childNode) children.push(childNode);
         }
 

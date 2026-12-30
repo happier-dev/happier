@@ -34,6 +34,10 @@ export type StorageCleanupItem = Omit<StorageItemV1, 'size'> & Readonly<{
     /** Intrinsic facts before descendant presentation is folded into a container. */
     ownVerdict?: Readonly<Pick<StorageItemV1, 'verdict' | 'reason' | 'collectable' | 'loses'>>;
     fingerprintRequired?: boolean;
+    /** The owner's own size for the pile before Review measures it; never projected into the public item. */
+    indexedSize?: StorageItemV1['size'];
+    /** The category owner can permanently delete this item but cannot restore it. */
+    trashAvailable?: false;
     nestedWorktreePaths?: readonly string[];
     /** A main checkout/common directory is moved whole, retaining its contained SCM bytes. */
     retirementKind?: 'main' | 'common' | 'orphan';
@@ -81,11 +85,12 @@ export type StorageCategoryCatalogDeps = Readonly<{
     readSessionDraftPresence?: (sessionId: string) => Promise<SessionDraftPresence>;
     trashRoots?: () => readonly string[];
     readTrackedSessions?: () => readonly StorageTrackedSession[];
+    readStoppedSessions?: (sessionIds: readonly string[]) => Promise<ReadonlyMap<string, StorageTrackedSession>>;
     agentSessions?: Pick<AgentSessionsInventory, 'roots' | 'find'> & Partial<Pick<AgentSessionsInventory, 'invalidate'>>;
     readAcpCatalog?: () => AcpCatalogSnapshotV1 | undefined;
     acpAccountId?: string;
     isAcpDefinitionInUse?: (definitionId: string) => boolean | Promise<boolean>;
-    managedSessionDirectories?: Pick<ReturnType<typeof createManagedSessionDirectories>, 'listRecords'> & Partial<Pick<ReturnType<typeof createManagedSessionDirectories>, 'retireToTrash' | 'reinstateFromTrash' | 'discardFromTrash' | 'removeAllocation'>>;
+    managedSessionDirectories?: Pick<ReturnType<typeof createManagedSessionDirectories>, 'listRecords'> & Partial<Pick<ReturnType<typeof createManagedSessionDirectories>, 'retireToTrash' | 'reinstateFromTrash' | 'discardFromTrash' | 'removeAllocation' | 'hasRecord'>>;
     modelPackRuntime?: Pick<DaemonPublicVoiceModelPackRuntime, 'list' | 'resolve' | 'remove' | 'adopt'>;
     recordingRuntime?: Pick<BrowserRecordingDaemonService, 'discardStorageRecording'>;
     readModelPackRuntime?: () => Promise<Pick<DaemonPublicVoiceModelPackRuntime, 'list' | 'resolve' | 'remove' | 'adopt'> | null>;
@@ -110,9 +115,12 @@ export type StorageCategoryAdapter = Readonly<{
     payloadIdentityLeaf?: string;
     /** Git-touching maintenance waits for the daemon's existing idle boundary. */
     requiresIdle?: boolean;
+    /** Targeted ownership check for an entry whose Trash payload disappeared. */
+    hasOwnerRecord?: () => Promise<boolean>;
     /** Return payload already moved during an interrupted retirement. */
     rollbackPrepared?: import('../trash/trashStore').TrashRollbackPrepared;
-    retire(input: Readonly<{ payloadPath: string; beforeEffect?: () => Promise<void>; removalContext?: StorageWorktreeRemovalContext }>): Promise<void>;
+    retire(input: Readonly<{ payloadPath: string; removalContext?: StorageWorktreeRemovalContext }>
+        & import('../trash/trashStore').TrashRetirementGuard): Promise<void>;
     reinstate(input: Readonly<{ payloadPath: string; restorePath: string; beforeEffect?: () => Promise<void>;
         assertRestorePath?: (path: string) => Promise<void> }>): Promise<void>;
     discard(input: Readonly<{ payloadPath?: string; beforeEffect?: () => Promise<void>; removalContext?: StorageWorktreeRemovalContext }>): Promise<void>;
@@ -132,6 +140,7 @@ export type StorageCategoryContext = Readonly<{
     discoveryPaths?: readonly string[];
     requestedPaths?: readonly string[];
     agentSessionRoots?: readonly string[];
+    findAgentSessions?: AgentSessionsInventory['find'];
     deps: StorageCategoryCatalogDeps;
     now: number;
     unusedBefore: number;

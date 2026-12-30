@@ -4,6 +4,7 @@ import { Modal } from '@/modal';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import type { AccountProfile } from '@happier-dev/protocol/account/profile';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { ConnectedServiceCredentialKind } from '@happier-dev/protocol/connect/connectedServiceCredentialKind';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
@@ -15,10 +16,13 @@ import { t } from '@/text';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ConnectSheetKeyBindingTarget } from './connectSheetKeyBindings';
 import type { DaemonNpmRegistryProfileSnapshotV1 } from '@happier-dev/protocol/rpc/npmRegistryProfiles';
 import type { PluginUiOpenConnectedAccountsResultV1 } from '@happier-dev/protocol/plugins/ui/client';
 
+import type { ConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import type { ConnectedServiceSetupPanelProps } from './ConnectedServiceSetupPanel';
 import { createConnectSheetChrome } from './connectSheetChrome';
 import { resolveConnectSheetBodyScroll } from './connectSheetOpening';
 import type { ConnectedAccountSetupFacts } from '../account/useConnectedAccountSetupCompletion';
@@ -31,6 +35,11 @@ export type ConnectSheetAccountRequest = Readonly<{
     service?: PluginContributionIdentityV1;
     purpose?: QualifiedConnectedAccountPurposeV1;
     account?: QualifiedConnectedAccountRef;
+    /** Account inventory supplied by a host that owns its own presentation data. */
+    accountInventory?: Readonly<AccountProfile['connectedAccountsV4']>;
+    /** A host that owns setup supplies the flow in the sheet's setup panel. */
+    registry?: ConnectedServiceRegistrySnapshot;
+    renderServiceFlow?: ConnectedServiceSetupPanelProps['renderServiceFlow'];
     /**
      * Why the caller opens the sheet, decided by its entry point: `add` (Credentials' and a service's "+") offers
      * only the new-account form; `link` (a setting, Agent or binding that needs a credential) offers existing
@@ -59,6 +68,8 @@ export type ConnectSheetKeyRequest = Readonly<{
     scope?: AccountSettingsScope | null;
     current?: string;
     bindingTarget?: ConnectSheetKeyBindingTarget;
+    /** A key consumer may require a durable binding before the sheet reports success. */
+    commitBinding?: (secretRef: string) => Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; error?: ProviderErrorV1 }>>;
 }>;
 export type ConnectSheetNpmRegistryRequest = Readonly<{
     service: Readonly<{ kind: 'npm-registry-profile' }>;

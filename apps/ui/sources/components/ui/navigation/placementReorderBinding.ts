@@ -31,6 +31,7 @@ export function buildPlacementReorderBinding(input: Readonly<{
         scope,
         kind: 'navigation-item',
         items,
+        moveIdsOf: input.moveIdsOf,
         getItem: id => scope && items.some(item => item.id === id)
             ? { kind: 'navigation-item', scope, surfaceId: input.dragSurfaceId, itemId: id } : null,
         getSourceId: item => item.kind === 'navigation-item' && item.surfaceId === input.dragSurfaceId ? item.itemId : null,

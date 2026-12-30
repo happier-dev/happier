@@ -1,11 +1,12 @@
 import { z } from '../zodRuntimePolicy.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
+import { ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
 import { DeploymentTemplateV1Schema } from '../plugins/contributions/deploymentTemplates.js';
 import { DeploymentReviewServiceV1Schema } from '../local/services/nativeRuntimeFactsV1.js';
 import { DeploymentIngressV1Schema, DeploymentOnFailureV1Schema, DeploymentRailpackOverridesV1Schema, EnvironmentVariableBindingV1Schema } from './storedAppInputV1.js';
 import { DeploymentRetainPreviousDeploymentsV1Schema } from '../projects/deploymentCreationDefaultsV1.js';
 import { EnvVarRequirementSchema } from '../profiles/environmentVariables.js';
-import { DeploymentReferenceAddressV1Schema } from './deploymentReadsV1.js';
+import { DeploymentReferenceRouteV1Schema } from './deploymentReadsV1.js';
 import { DeploymentReviewRevisionV1Schema } from './deploymentSourceLabelV1.js';
 import { DeploymentRemovalProviderScopeV1Schema, DeploymentVolumeRemovalPreviewV1Schema } from './deploymentVolumeRemovalV1.js';
 export { DeploymentReviewRevisionV1Schema, projectDeploymentReviewRevisionV1, areDeploymentSourceLabelsEqualV1,
@@ -116,8 +117,10 @@ const machineReview = {
   /** Resolved review inputs that differ from exact serving launch evidence. Values stay host-private. */
   /** `route` is the resolver's observed Happier network path for the reviewed address, when it has one. */
   referenceChanges: z.optional(z.array(z.strictObject({ name: z.string(), phase: EnvironmentVariableBindingV1Schema.shape.phase,
-    route: DeploymentReferenceAddressV1Schema.shape.route }))),
+    route: z.optional(DeploymentReferenceRouteV1Schema) }))),
   onFailure: z.optional(DeploymentOnFailureV1Schema),
+  /** The receiving Machine's typed refusal to recreate the serving release. The candidate can still deploy. */
+  automaticRecoveryUnavailable: z.optional(ActionExecuteFailureSchema),
   /** A recreate replaces an existing serving generation; no estimated duration. */
   downtime: z.optional(z.literal('stopThenStart')),
   /** Configured retention policy, not an observed kept count or disk measurement. */

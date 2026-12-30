@@ -109,7 +109,7 @@ function ScmPullRequestCardBody(props: Readonly<{
   const navigationSession = React.useMemo(() => homeServerId !== null && sessionId !== null ? { serverId: homeServerId, sessionId } : null, [homeServerId, sessionId]);
   const navigation = usePullRequestGlanceNavigationV1(navigationSession, props.signal);
   const [link, setLink] = React.useState<LinkState>({ kind: 'idle' });
-  const linkAttempted = React.useRef(false);
+  const creationLink = controller.linkCreatedHere || (controller.createdHere && link.kind !== 'idle');
   const { pullRequest } = card;
   const number = pullRequest.number ?? null;
   const provider = pullRequest.provider.displayName;
@@ -122,7 +122,6 @@ function ScmPullRequestCardBody(props: Readonly<{
         });
 
   const onLink = React.useCallback(async () => {
-    linkAttempted.current = true;
     setLink({ kind: 'linking' });
     try {
       const result = await controller.link(props.signal);
@@ -146,11 +145,10 @@ function ScmPullRequestCardBody(props: Readonly<{
   }, [controller.link, props.onAttached, props.signal]);
 
   React.useEffect(() => {
-    // One attempt per mounted hint; after success the Resource projects a bound card, including on remount.
-    if (controller.linkCreatedHere && card.kind === 'branchHint' && !linkAttempted.current && !props.signal.aborted) {
+    if (card.kind === 'branchHint' && !props.signal.aborted && controller.claimCreationLink()) {
       void onLink();
     }
-  }, [card.kind, controller.linkCreatedHere, onLink, props.signal]);
+  }, [card.kind, controller.claimCreationLink, onLink, props.signal]);
 
   if (card.kind === 'branchHint') {
     const { pullRequest } = card;
@@ -162,18 +160,18 @@ function ScmPullRequestCardBody(props: Readonly<{
         mark={<Icon name="change-open" size="small" tone="secondary" />}
         title={text('plugins.triage.prCard.title', 'Pull request')}
         source={source}
-        {...(controller.createdHere ? {} : {
+        {...(creationLink ? {} : {
           meta: <Badge variant="tinted" value={text('plugins.triage.prCard.branchHint', 'Branch hint')} />,
         })}
       >
         <Stack gap="small">
           <Text variant="label" value={pullRequest.title} numberOfLines={2} />
-          {controller.createdHere && (link.kind === 'failed' || link.kind === 'approval') ? null : <Text
+          {creationLink && (link.kind === 'failed' || link.kind === 'approval') ? null : <Text
             variant="meta"
             tone="secondary"
             value={
               // A PR created from this pane is linked automatically: say so instead of calling it an unwatched hint.
-              controller.createdHere
+              creationLink
                 ? text('plugins.triage.prCard.createdHere', 'Created from this session. Linking it here…')
                 : sessionId === null
                 ? text(
@@ -224,7 +222,7 @@ function ScmPullRequestCardBody(props: Readonly<{
                     )
                   : text('plugins.triage.prCard.link', 'Link this PR')
               }
-              onPress={onLink}
+              onPress={() => { controller.claimCreationLink(); void onLink(); }}
               testID="pr-card.link"
             />
             <Button

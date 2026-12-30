@@ -61,6 +61,7 @@ import {
 import {
     buildActiveTerminalHostHandleFromMetadata,
     resolveExistingTerminalHostLifecycle,
+    type CurrentTerminalMetadata,
 } from '@/terminal/runtime/terminalMetadata';
 import type { Metadata } from '@/api/types';
 import { logger } from '@/ui/logger';
@@ -146,7 +147,7 @@ export type CreateDefaultPluginTerminalHostServiceParams = Readonly<{
     hasCapability: (capability: string) => boolean;
     readSessionId?: () => string | null;
     readSessionMetadata?: () => Readonly<Pick<Metadata, 'terminal' | 'startedBy'>> | null;
-    currentTerminalMetadata?: Readonly<Pick<Metadata, 'terminal' | 'startedBy'>>;
+    currentTerminalMetadata?: CurrentTerminalMetadata;
     herdrRuntime?: Readonly<Pick<TerminalRuntimeFlags, 'herdrSessionName' | 'herdrSocketPath'>>;
     resolvePromptSubmitVerification?: (() => Promise<TerminalPromptSubmitVerificationPolicy | null>) | undefined;
     platform?: NodeJS.Platform;
@@ -163,7 +164,7 @@ type ActiveTerminalHost = Readonly<{
     exitState?: {
         exited: boolean;
         result?: TerminalHostExit;
-        listeners: Set<(exit: TerminalHostExit) => void>;
+        listeners: Set<(exit: TerminalHostExit) => void | Promise<void>>;
         observer?: ReturnType<typeof createNativeProcessExitObserver>;
     };
     launch?: TerminalLaunchSpec;
@@ -336,13 +337,13 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
         if (previous?.exitState !== active.exitState) previous?.exitState?.observer?.stop();
         activeHosts.set(handle, active);
     };
-    const publishExit = (state: NonNullable<ActiveTerminalHost['exitState']>, result: TerminalHostExit) => {
+    const publishExit = async (state: NonNullable<ActiveTerminalHost['exitState']>, result: TerminalHostExit) => {
         if (state.exited) return;
         state.exited = true;
         state.result = result;
         state.observer?.stop();
         for (const listener of state.listeners) {
-            try { listener(result); }
+            try { await listener(result); }
             catch { logger.infoFile('[terminal-host] Exit observer failed (terminal_exit_observer_failed)'); }
         }
         state.listeners.clear();
@@ -427,6 +428,10 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
                 });
             }
         })() : undefined;
+        let installedAgentIsDirectChild = false;
+        const heldExitState: ActiveTerminalHost['exitState'] = !currentHandle
+            && request.providerExitOwnership === 'direct' && resolution.adapter.observesHeldReplacementExit
+            ? { exited: false, listeners: new Set() } : undefined;
         let submitted = false;
         let currentHostProcess: BorrowedTerminalProcess | undefined;
         let createdHandle: TerminalHostHandle;
@@ -449,6 +454,12 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
                 ...(request.unsetEnvKeys ? { unsetEnvKeys: request.unsetEnvKeys } : {}),
                 isolatedEnv: request.isolatedEnv,
                 gracefulRootExitGraceMs: request.gracefulRootExitGraceMs,
+                ...(heldExitState ? { onReplacementExit: async ({ exitCode, signal }) => {
+                    if (installedAgentIsDirectChild) await publishExit(heldExitState, {
+                        code: exitCode, signal: signal === null ? null : String(signal),
+                        nativeExited: true, plannedReplacement: true,
+                    });
+                } } : {}),
                 ...(request.preparedLaunch ? { preparedLaunch: request.preparedLaunch } : {}),
                 ...(prepareLaunch ? { prepareLaunch } : {}),
             });
@@ -467,11 +478,11 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
                 && active.handle.sessionName === createdHandle.sessionName);
             if (incumbent) return incumbent.handle;
         }
-        const installedAgentIsDirectChild = request.providerExitOwnership === 'direct'
+        installedAgentIsDirectChild = request.providerExitOwnership === 'direct'
             && (!nativeLaunch || matchesTerminalClientInvocation(request.spawnArgv, nativeLaunch));
         const exitState: ActiveTerminalHost['exitState'] = currentHostProcess
             || (installedAgentIsDirectChild && resolution.adapter.captureProcessObservations)
-            ? { exited: false, listeners: new Set() } : undefined;
+            ? { exited: false, listeners: new Set() } : installedAgentIsDirectChild ? heldExitState : undefined;
         const active = {
             adapter: resolution.adapter, handle: createdHandle, lifecycle,
             ...(currentHostProcess ? { currentHostProcess } : {}),
@@ -509,7 +520,7 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
                     ...(result.nativeExited === true && installedAgentIsDirectChild
                         ? { nativeExited: true as const } : {}),
                 };
-                publishExit(exitState, qualifiedResult);
+                return publishExit(exitState, qualifiedResult);
             };
             void currentHostProcess.whenExited.then(notifyExit, () => notifyExit({ code: null, signal: null }));
         }
@@ -523,7 +534,7 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
                 captureProcessObservations: () => captureProcessObservations(handle),
                 onExit: () => {
                     if (activeHosts.get(handle)?.exitState === exitState) {
-                        publishExit(exitState, { code: null, signal: null, nativeExited: true });
+                        void publishExit(exitState, { code: null, signal: null, nativeExited: true });
                     }
                 },
             });
@@ -613,20 +624,21 @@ function createPluginTerminalHostOwner(params: CreatePluginTerminalHostServicePa
         },
         async subscribeExit(
             handle: Parameters<NonNullable<AgentTerminalHostService['subscribeExit']>>[0],
-            listener: (exit: TerminalHostExit) => void,
+            listener: (exit: TerminalHostExit) => void | Promise<void>,
         ) {
             const active = resolveActiveHost(activeHosts, handle);
             const state = active.exitState;
             if (!state) return null;
             let disposed = false;
             const notify = (result: TerminalHostExit) => {
-                if (!disposed && activeHosts.get(handle)?.exitState === state) listener(result);
+                if (!disposed && activeHosts.get(handle)?.exitState === state) return listener(result);
             };
             if (state.result) {
                 const result = state.result;
                 queueMicrotask(() => {
-                    try { notify(result); }
-                    catch { logger.infoFile('[terminal-host] Exit observer failed (terminal_exit_observer_failed)'); }
+                    void Promise.resolve().then(() => notify(result)).catch(() => {
+                        logger.infoFile('[terminal-host] Exit observer failed (terminal_exit_observer_failed)');
+                    });
                 });
             } else {
                 state.listeners.add(notify);

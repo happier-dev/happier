@@ -31,6 +31,7 @@ export type ElevenLabsConversationHandleEvent =
     | Readonly<{ type: 'error'; error: Parameters<NonNullable<Callbacks['onError']>>[0]; context?: unknown }>
     | Readonly<{ type: 'status'; data: { status: Status } }>
     | Readonly<{ type: 'mode'; data: { mode: Mode } }>
+    | Readonly<{ type: 'interruption' }>
     | Readonly<{ type: 'debug'; message: Parameters<NonNullable<Callbacks['onDebug']>>[0] }>
     | Readonly<{ type: 'tool_call'; call: VoiceRealtimeToolCall }>;
 
@@ -73,6 +74,10 @@ async function endConversationQuietly(conversation: ElevenLabsConversation): Pro
 
 function normalizeOutputVolume(volume: number): number {
     return Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 0));
+}
+
+function audioConversation(conversation: ElevenLabsConversation | null) {
+    return conversation?.type === 'text' ? null : conversation;
 }
 
 export function createElevenLabsConversationHandle(params: Readonly<{
@@ -187,6 +192,11 @@ export function createElevenLabsConversationHandle(params: Readonly<{
             if (!isCurrentStartSequence(startSequence)) return;
             emit({ type: 'mode', data });
         },
+        // The mode alone turns to listening the same way after a reply that was heard and one that was cut off.
+        onInterruption: () => {
+            if (!isCurrentStartSequence(startSequence)) return;
+            emit({ type: 'interruption' });
+        },
         onDebug: (message) => {
             if (!isCurrentStartSequence(startSequence)) return;
             emit({ type: 'debug', message });
@@ -234,14 +244,15 @@ export function createElevenLabsConversationHandle(params: Readonly<{
             }
 
             try {
+                const audio = audioConversation(conversation);
                 // A focus change can precede the SDK session resolving. Retain
                 // it above and apply it before exposing this conversation as
                 // active, so a late provider output cannot briefly play.
-                if (outputVolume !== 1) conversation.setVolume({ volume: outputVolume });
+                if (outputVolume !== 1) audio?.setVolume({ volume: outputVolume });
                 // Mute has the same late-start custody requirement. The host
                 // can suspend input while the SDK is still negotiating; apply
                 // the latest desired value before publishing the handle.
-                if (micMuted !== null) conversation.setMicMuted(micMuted);
+                if (micMuted !== null) audio?.setMicMuted(micMuted);
             } catch (error) {
                 await endConversationQuietly(conversation);
                 throw error;
@@ -263,11 +274,11 @@ export function createElevenLabsConversationHandle(params: Readonly<{
         },
         setMicMuted(muted: boolean): void {
             micMuted = muted;
-            activeConversation?.setMicMuted(muted);
+            audioConversation(activeConversation)?.setMicMuted(muted);
         },
         setOutputVolume(volume: number): void {
             outputVolume = normalizeOutputVolume(volume);
-            activeConversation?.setVolume({ volume: outputVolume });
+            audioConversation(activeConversation)?.setVolume({ volume: outputVolume });
         },
         sendUserMessage(message: string): void {
             activeConversation?.sendUserMessage(message);

@@ -73,32 +73,32 @@ async function ensureVoiceHomeConversationSessionIdWithRecovery(params: Readonly
     }
 }
 
-function resolveHiddenCarrierLogicalTarget(conversationSessionAddress: SessionAddress, metadata: unknown): SessionAddress | null {
+export function resolveHiddenCarrierLogicalTarget(conversationSessionAddress: SessionAddress, metadata: unknown): SessionAddress | null {
+    const scope = readVoiceConversationScopeMetadata(metadata);
+    const rootAddress = scope?.kind === 'session_root'
+        ? normalizeSessionAddress(conversationSessionAddress.serverId, scope.sessionRootId) : null;
+    if (scope?.kind === 'session_root' && (!rootAddress || areSessionAddressesEqual(rootAddress, conversationSessionAddress))) {
+        throw Object.assign(new Error('session_unavailable'), { code: 'session_unavailable' });
+    }
+    if (rootAddress && !resolveRetainedVoiceTarget(rootAddress, { allowInactive: true })) {
+        throw Object.assign(new Error('VOICE_AGENT_TARGET_SESSION_INACTIVE'), { code: 'VOICE_AGENT_TARGET_SESSION_INACTIVE' });
+    }
+
     const existing = readPreferredVoiceConversationBindingMetadata({
         conversationSessionId: conversationSessionAddress.sessionId,
         preferredMetadata: metadata,
         sourceServerId: conversationSessionAddress.serverId,
     });
-    let target: SessionAddress | null;
     if (existing && !areSessionAddressesEqual(existing.targetSessionAddress, conversationSessionAddress)) {
-        target = existing.targetSessionAddress;
-    } else {
-        const scope = readVoiceConversationScopeMetadata(metadata);
-        if (scope?.kind === 'voice_home') return null;
-        const rootAddress = scope?.kind === 'session_root'
-            ? normalizeSessionAddress(conversationSessionAddress.serverId, scope.sessionRootId) : null;
-        if (rootAddress && !areSessionAddressesEqual(rootAddress, conversationSessionAddress)) {
-            target = rootAddress;
-        } else {
-            // Existing self targets came from treating the carrier as a coding Session.
-            // Only its recorded scope can recover that lost target; never chase carriers.
-            if (existing || scope?.kind === 'session_root') {
-                throw Object.assign(new Error('session_unavailable'), { code: 'session_unavailable' });
-            }
-            return null;
-        }
+        const target = existing.targetSessionAddress;
+        return areSessionAddressesEqual(target, rootAddress) ? rootAddress : resolveRetainedVoiceTarget(target);
     }
-    return resolveRetainedVoiceTarget(target);
+    // Existing self targets came from treating the carrier as a coding Session.
+    // Only its recorded scope can recover that lost target; never chase carriers.
+    if (existing && !scope) {
+        throw Object.assign(new Error('session_unavailable'), { code: 'session_unavailable' });
+    }
+    return rootAddress;
 }
 
 export async function ensureVoiceConversationBindingResolution(params: Readonly<{
@@ -106,6 +106,7 @@ export async function ensureVoiceConversationBindingResolution(params: Readonly<
     controlSessionId: string;
     requestedTargetSessionId?: string | null;
     requestedTargetServerId?: string | null;
+    continueAtRequestedRoot?: boolean;
     settings: any;
     signal?: AbortSignal;
     conversationSelection?: VoiceConversationSelection;
@@ -167,10 +168,12 @@ export async function ensureVoiceConversationBindingResolution(params: Readonly<
                 : providerOwnedResolution.targetSessionAddress,
         };
     }
-    const conversationSelection = resolveVoiceConversationSelection({
+    const conversationSelection = await resolveVoiceConversationSelection({
         settings: params.settings ?? {},
         conversationSelection: params.conversationSelection,
         requestedConversationSessionAddress: requestedCarrierAddress,
+        requestedSessionRootAddress: params.continueAtRequestedRoot ? targetSessionAddress : null,
+        signal: params.signal,
     });
     params.onConversationSelection?.(conversationSelection);
     if (conversationSelection.kind === 'continue') {

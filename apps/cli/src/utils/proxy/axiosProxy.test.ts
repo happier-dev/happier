@@ -4,6 +4,7 @@ import { connect, type Socket } from 'node:net';
 import axios from 'axios';
 import { describe, it, expect, vi } from 'vitest';
 
+import { validateStoredAuthTokenAgainstServer } from '@/auth/validateStoredAuthTokenAgainstActiveServer';
 import { getAxiosProxyOptionsForUrl } from './axiosProxy';
 import { getDirectHttpAgents, getHttpsProxyAgent } from './agents';
 import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -16,7 +17,13 @@ async function withProxyProbe(check: (probe: {
 }) => Promise<void>): Promise<void> {
   const sockets = new Set<Socket>();
   const authorities: string[] = [];
-  const target = createServer((_request, response) => response.end('from-target'));
+  const target = createServer((request, response) => {
+    if (request.url === '/v1/account/profile?projection=self' && request.headers.authorization === 'Bearer fixture-sign-in') {
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ id: 'fixture-account' }));
+      return;
+    }
+    response.end('from-target');
+  });
   const proxy = createServer((_request, response) => response.writeHead(405).end());
   for (const server of [target, proxy]) {
     server.on('connection', (socket) => {
@@ -95,6 +102,24 @@ describe('getAxiosProxyOptionsForUrl', () => {
         expect(await (await fetchHomeConnectionObservation(targetUrl)).text()).toBe('from-target');
         expect((await get()).data).toBe('from-target');
         expect(authorities).toEqual([target.host, target.host, target.host]);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+  });
+
+  it('validates a stored sign-in when the Home is reachable only through CONNECT', async () => {
+    await withProxyProbe(async ({ targetUrl, proxyUrl, authorities }) => {
+      vi.stubEnv('HTTP_PROXY', proxyUrl);
+      vi.stubEnv('NO_PROXY', '');
+      vi.stubEnv('no_proxy', '');
+      vi.stubEnv('NODE_USE_ENV_PROXY', '0');
+      const home = new URL(targetUrl);
+      home.hostname = 'fixture-home.invalid';
+      try {
+        expect(await validateStoredAuthTokenAgainstServer({ baseUrl: home.origin, token: 'fixture-sign-in' }))
+          .toMatchObject({ state: 'valid', accountId: 'fixture-account' });
+        expect(authorities).toEqual([home.host]);
       } finally {
         vi.unstubAllEnvs();
       }

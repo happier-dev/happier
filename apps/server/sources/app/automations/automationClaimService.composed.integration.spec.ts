@@ -10,29 +10,51 @@ import {
     serializeAutomationRunExecutionRecipeV1,
     AutomationRunExecutionInputV1Schema,
     AutomationV3WorkerClaimResponseSchema,
+    AutomationKeptStartGrantV1Schema,
     deriveAccountMachineKeyFromRecoverySecret,
     encodePlainMachineStoredContent,
     MACHINE_PLAIN_DATA_KEY_MARKER,
+    AccountSettingsSchema,
+    PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
 } from "@happier-dev/protocol";
 import { decodeBase64 } from 'privacy-kit';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AUTOMATION_TEMPLATE_V02_EXISTING_PLAIN, AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED,
     AUTOMATION_TEMPLATE_V02_PLAIN, AUTOMATION_TEMPLATE_V02_ENCRYPTED } from '../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
 
 import { eventRouter, type ClientConnection, type UpdatePayload } from "@/app/events/eventRouter";
 import { getDbProviderFromEnv } from "@/config/databaseProvider";
+import { createProjectSourceInTx, readProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { setTeamPolicyInTx } from '@/app/teams/policy';
+import { resolveLeveledSettingV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import { HELPER_QUIET_REPORT_SETTING_ID } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { removeTeamMemberForActorInTx } from '@/app/teams/memberships/memberAdministration';
+import { cancelWorkflowRunTx, failUninitializedWorkflowRunForPrivateRefusal } from '@/app/workflows/workflowRunService';
+import { readWorkflowRunRecipientCensusInTx } from '@/app/workflows/workflowRunAccess';
+import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
-import { AutomationV3WorkerExactAssignmentsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
+import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { AUTOMATION_WORKER_CLAIM_HTTP_PATH } from '@/app/api/routes/automations/automationWorkerPublisher';
+import { AutomationV3RunMutationResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { AutomationValidationError } from "./automationValidation";
-import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from "@/testkit/accountEncryption";
+import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding, enrollE2eeFixtureAccount } from "@/testkit/accountEncryption";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
+import { createSignedPluginInstallationPublisherHeader } from '@/testkit/pluginInstallationPublisherTestkit';
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
+import { mutateProjectAccountRows } from '@/app/projects/projectAccountRowService';
+import { PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1, WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 import { admitAutomationRunTx } from './automationRunAdmissionService';
-import { deleteAutomationTrigger, inspectAutomationAccountEncryptionTransitionInTx } from './automationCrudService';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { openAutomationKeptStartMaterialV1, prepareAutomationKeptStartGrantV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import { projectNativeJsonValueForTransport } from "@happier-dev/protocol/json/strictJsonValue";
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
@@ -57,9 +79,13 @@ import {
     deriveAutomationAccountCurrentnessWitness,
 } from "./automationAccountCurrentness";
 import {
+    AutomationTemplateMutationConflictError,
+    createAutomation,
     deleteAutomation,
+    deleteAutomationTrigger,
     setAutomationEnabled,
     updateAutomation,
+    updateAutomationTrigger,
 } from "./automationCrudService";
 import {
     cancelAutomationRun,
@@ -292,6 +318,591 @@ async function claimAtReceiptLookupDeadline(params: Parameters<typeof claimAutom
 describe("automationClaimService (integration)", () => {
     let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
 
+    it("does not give a foreign Restricted computer a manual Workflow without an admitted kept start", async () => {
+        const machineId = randomUUID();
+        const { accountId: custodianAccountId } = await createAccountWithMachine(machineId, "plain");
+        const { accountId } = await createAccountWithMachine(randomUUID(), "plain");
+        await publishInstalledTestMachine(machineId);
+        await db.machineGrant.create({ data: { machineId, accountId, principalKind: "account", accessLevel: "view", accessClass: "restricted",
+            createdByAccountId: custodianAccountId } });
+        const rule = await createAutomationWithAssignments({ accountId, machineIds: [machineId], name: "Private Workflow" });
+        await db.automation.update({ where: { id: rule.id }, data: {
+            targetType: null, workflowDefinitionId: "builtin:keep-going",
+            templateCiphertext: JSON.stringify(createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Work" })),
+        } });
+        const now = new Date();
+        await expect(inTx(tx => admitAutomationRunTx({ tx, accountId, automationId: rule.id, now,
+            cause: { kind: "manual", invokedAt: now.getTime() } }))).resolves.toMatchObject({ kind: "ineligible" });
+        expect(await db.automationRun.count({ where: { automationId: rule.id } })).toBe(0);
+    });
+
+    it.each([
+        ["plain", false], ["e2ee", false], ["plain", true], ["e2ee", true],
+    ] as const)("opens saved and renewed %s Workflows across claim and reclaim (guest removed: %s)", async (mode, removeGuest) => {
+        const machineId = randomUUID();
+        const { accountId: custodianAccountId } = await createAccountWithMachine(machineId, "plain");
+        const encrypted = mode === "e2ee" ? await createEnrolledE2eeFixtureAccount() : null;
+        const { id: accountId } = encrypted ?? await db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } });
+        const homeId = await getOrCreateServerIdentityId(process.env);
+        await publishInstalledTestMachine(machineId);
+        const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
+        if (!installationId) throw new Error("Expected an installed computer");
+        const keyPair = tweetnacl.sign.keyPair();
+        const installationXWingSeed = tweetnacl.randomBytes(32);
+        const recipient = await createXWingDraft11Recipient(installationXWingSeed);
+        recipient.secretKey.fill(0);
+        await db.machine.update({ where: { id: machineId }, data: {
+            installationPublicKey: new Uint8Array(keyPair.publicKey),
+            installationXWingPublicKey: new Uint8Array(recipient.publicKey),
+            active: false,
+        } });
+        const team = await db.team.create({ data: { name: "Schedule access", memberships: {
+            create: [{ accountId: custodianAccountId, role: "owner" }],
+        } } });
+        const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId, role: "guest" } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("Schedule operators") } });
+        await db.teamGroupMembership.create({ data: {
+            teamId: team.id, teamGroupId: group.id, teamMembershipId: membership.id, nativeContribution: true,
+        } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: custodianAccountId, machineId,
+            principal: { kind: "group", teamId: team.id, groupId: group.id }, level: "view", accessClass: "restricted",
+        }))).toMatchObject({ kind: "saved" });
+
+        const projectTeam = await db.team.create({ data: { name: "Workflow Project Team", memberships: { create: [
+            { accountId: custodianAccountId, role: "owner" }, { accountId, role: "member" },
+        ] } } });
+        const source = await inTx(tx => createProjectSourceInTx(tx, custodianAccountId, {
+            serverId: homeId, requestKey: randomUUID(), name: "Shared Workflow Project", owner: { kind: "team", teamId: projectTeam.id },
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const sharedProjectId = source.source.id;
+        const savedWorkSettings = { member: { [HELPER_QUIET_REPORT_SETTING_ID]: { afterMinutes: null } } };
+        const setFixed = (fixed: boolean, expectedRevision: number) => inTx(tx => setTeamPolicyInTx(tx, {
+            actorAccountId: custodianAccountId, teamId: projectTeam.id,
+            managedFixedSetting: fixed
+                ? { settingId: HELPER_QUIET_REPORT_SETTING_ID, mode: "fixed", value: { afterMinutes: 9 }, expectedRevision }
+                : { settingId: HELPER_QUIET_REPORT_SETTING_ID, mode: "member_choice", expectedRevision },
+        }));
+        const automationId = randomUUID();
+        const computer = { homeId, accountId, machineId, installationId };
+        const firstTrigger = AutomationTriggerIdSchema.parse(randomUUID());
+        const secondTrigger = AutomationTriggerIdSchema.parse(randomUUID());
+        const disabledTrigger = AutomationTriggerIdSchema.parse(randomUUID());
+        const retainedPrompt = "Private content prepared at Save";
+        const writePolicy = encrypted ? admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At:
+            (await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { accountScopedWriteV2At: true } }))
+                .accountScopedWriteV2At?.getTime() ?? null,
+        }) : null;
+        const settings = AccountSettingsSchema.parse({});
+        const runKeyCensus = encrypted ? await inTx(tx => readWorkflowRunRecipientCensusInTx(tx, {
+            actorAccountId: accountId, runId: randomUUID(),
+        })) : null;
+        const prepareSave = async (templateVersion: number, keepStartContent: boolean, prompt: string, startPrompt: string) => {
+            const source = createAutomationWorkflowRecipeFixture({ templateVersion, directory: "/repo", prompt });
+            if (source.workflow.t !== "plain") throw new Error("Expected the Save source definition");
+            const definition = source.workflow.v;
+            const startContent = { kind: "workflow" as const,
+                steps: [{ leafPath: ["step"], content: { prompts: { inheritedBlocks: [startPrompt], sessionBlocks: [] } } }],
+            };
+            const input = {
+                armingGrantId: randomUUID(), keepStartContent, settings,
+                start: { automationId, templateVersion, content: definition, workflowCopy: { children: {} },
+                    ...(!removeGuest ? { sharedProjectId, savedWorkSettings } : {}),
+                    signIns: { accounts: [], defaultsByAgentTargetKey: {}, startContent },
+                },
+            };
+            const grant = encrypted && runKeyCensus
+                ? await prepareAutomationKeptStartGrantV1({ ...input, mode: "e2ee",
+                    computer: { ...computer, installationXWingPublicKey: encodeBase64(recipient.publicKey, "base64url") },
+                    contentRoot: encrypted.cliEncryption.contentRoot, runKeyCensus, randomBytes: tweetnacl.randomBytes,
+                })
+                : await prepareAutomationKeptStartGrantV1({ ...input, mode: "plain", computer });
+            const recipe = encrypted && writePolicy ? { ...source, workflow: { t: "encrypted" as const, c: sealAccountScopedBlobCiphertext({
+                kind: "automation_template_payload", writePolicy,
+                material: encrypted.cliEncryption, payload: definition, randomBytes: tweetnacl.randomBytes,
+            }) } } : source;
+            return { grant, recipe, definition, startContent };
+        };
+        const prompt = "Private Workflow definition";
+        const initial = await prepareSave(1, false, prompt, retainedPrompt);
+        await createAutomation({ accountId, input: { automationId, name: "Guest Workflow", enabled: true,
+            workflowDefinitionId: "builtin:keep-going", executionRecipe: initial.recipe, maxConcurrentRuns: 2,
+            assignments: [{ machineId }], restrictedArmingGrant: initial.grant,
+            triggers: [{ triggerId: firstTrigger, trigger: { kind: "schedule", enabled: true,
+                schedule: { kind: "interval", everyMs: 60_000, scheduleExpr: null, timezone: null } } },
+            { triggerId: disabledTrigger, trigger: { kind: "schedule", enabled: true,
+                schedule: { kind: "interval", everyMs: 65_000, scheduleExpr: null, timezone: null } } },
+            { triggerId: secondTrigger, trigger: { kind: "schedule", enabled: true,
+                schedule: { kind: "interval", everyMs: 70_000, scheduleExpr: null, timezone: null } } }],
+        } });
+        const readSavedGrant = async () => AutomationKeptStartGrantV1Schema.parse(
+            (await db.automation.findUniqueOrThrow({ where: { id: automationId }, select: { armedWorkflowGrant: true } })).armedWorkflowGrant,
+        );
+        const saved = await readSavedGrant();
+        expect(saved.keptMaterial).toMatchObject({ mode, partA: expect.any(String), partB: expect.any(String) });
+        expect(JSON.stringify(saved.keptMaterial)).not.toContain(retainedPrompt);
+        if (!removeGuest) {
+            expect(saved.sharedProjectId).toBe(sharedProjectId);
+            expect(JSON.stringify(saved)).not.toContain("Shared Workflow Project");
+        }
+
+        const wake = () => db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date() } });
+        const queue = async (triggerId: string) => {
+            const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId }, select: { nextRunAt: true } });
+            if (!trigger.nextRunAt) throw new Error("Expected an active schedule");
+            vi.setSystemTime(trigger.nextRunAt);
+            await runAutomationScheduleWorkerPass({ now: trigger.nextRunAt });
+            const run = await db.automationRun.findFirstOrThrow({ where: { automationId, triggerId, state: "queued" } });
+            expect(run).toMatchObject({ state: "queued", attempt: 0 });
+            return run;
+        };
+
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+            await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+                const path = AUTOMATION_WORKER_CLAIM_HTTP_PATH;
+                const body = { machineId, scope: "execution", leaseDurationMs: 30_000 };
+                const claim = (signedInstallationId = installationId, supportsSettings = true) => app.inject({ method: "POST", url: path, payload: body, headers: {
+                    "x-test-user-id": custodianAccountId, "x-test-auth-token-kind": "terminal", "x-test-auth-machine-id": machineId,
+                    ...(supportsSettings ? { "x-happier-kept-work-settings": "1" } : {}),
+                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                        keyPair, machineId, installationId: signedInstallationId, path, body, nonce: randomUUID(),
+                    }),
+                } });
+
+                const admitted = await queue(firstTrigger);
+                const move = await app.inject({
+                    method: "POST", url: `/v3/automations/runs/${admitted.id}/move`,
+                    headers: { "x-test-user-id": accountId }, payload: { machineId: randomUUID(), expectedRevision: 0 },
+                });
+                expect(move.statusCode, move.body).toBe(409);
+                expect(move.json()).toMatchObject({ error: "automation_rearm_required" });
+                const renewed = await prepareSave(2, true, prompt, "Unreviewed prompt");
+                const renew = () => updateAutomation({ accountId, automationId, expectedTemplateVersion: 1,
+                    input: { restrictedArmingGrant: renewed.grant } });
+                await renew();
+                await expect(renew()).rejects.toBeInstanceOf(AutomationTemplateMutationConflictError);
+                expect(await readSavedGrant()).toMatchObject({ templateVersion: 2, keptMaterial: { partB: saved.keptMaterial.partB } });
+                const withdrawn = await queue(disabledTrigger);
+                await updateAutomationTrigger({ accountId, automationId, triggerId: disabledTrigger, expectedRevision: 0, enabled: false });
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: withdrawn.id }, select: { state: true, errorCode: true } }))
+                    .toEqual({ state: "failed", errorCode: "automation_rearm_required" });
+
+                if (!removeGuest) expect(await setFixed(true, 0)).toMatchObject({ ok: true });
+                await wake();
+                expect((await claim(randomUUID())).statusCode).toBe(401);
+                const response = await claim();
+                expect(response.statusCode, response.body).toBe(200);
+                const first = AutomationV3WorkerClaimResponseSchema.parse(response.json());
+                expect(first).toMatchObject({
+                    run: { id: admitted.id, triggerId: firstTrigger, attempt: 1,
+                        machineAdmission: { actorAccountId: accountId, custodianAccountId } },
+                    keptStart: { encryptionMode: mode, templateVersion: 2, armingGrantId: renewed.grant.armingGrantId },
+                });
+                if (!first.keptStart) throw new Error("Expected the installed computer's kept start");
+                const open = (claim: NonNullable<typeof first.keptStart>) => openAutomationKeptStartMaterialV1({
+                    keptMaterial: claim.keptMaterial, sharedProjectId: claim.sharedProjectId,
+                    holder: { ...computer, automationId }, installationXWingSeed,
+                });
+                const firstMaterial = await open(first.keptStart);
+                expect(firstMaterial).toMatchObject({ mode, material: {
+                    scope: { homeId, accountId, automationId, templateVersion: 2, armingGrantId: renewed.grant.armingGrantId },
+                    definition: initial.definition,
+                    signIns: { startContent: initial.startContent },
+                } });
+                if (!removeGuest) {
+                    expect(first.keptStart.sharedProjectId).toBe(sharedProjectId);
+                    expect(firstMaterial?.savedWorkSettings).toEqual(savedWorkSettings);
+                    expect(resolveLeveledSettingV1({ ...first.keptStart.sharedWorkSettings, id: HELPER_QUIET_REPORT_SETTING_ID,
+                        memberDefaults: { settings: firstMaterial?.savedWorkSettings?.member } })).toMatchObject({
+                        status: "available", source: "team", value: { afterMinutes: 9 },
+                    });
+                    await expect(open({ ...first.keptStart, sharedProjectId: randomUUID() })).resolves.toBeNull();
+                } else {
+                    expect(first.keptStart).not.toHaveProperty("sharedProjectId");
+                    expect(first.keptStart).not.toHaveProperty("sharedWorkSettings");
+                    expect(first.keptStart.keptMaterial).not.toHaveProperty("workSettings");
+                }
+                const assignment = await db.automationRunAssignment.findFirstOrThrow({ where: { runId: admitted.id } });
+                expect(JSON.stringify(assignment.restrictedRunGrant)).not.toContain(retainedPrompt);
+                expect(JSON.stringify(assignment.restrictedRunGrant)).not.toContain("sharedWorkSettings");
+                if (encrypted) expect(response.body).not.toContain(prompt);
+
+                await db.machine.update({ where: { id: machineId }, data: { active: false } });
+                const waiting = await queue(secondTrigger);
+                const { templateVersion } = await db.automation.findUniqueOrThrow({
+                    where: { id: automationId }, select: { templateVersion: true },
+                });
+                const edited = await prepareSave(templateVersion + 1, false, "Edited Workflow definition", "Edited saved prompt");
+                await updateAutomation({ accountId, automationId, expectedTemplateVersion: templateVersion,
+                    input: { restrictedArmingGrant: edited.grant, executionRecipe: edited.recipe } });
+                const editedGrant = await readSavedGrant();
+                expect(editedGrant.templateVersion).toBe(templateVersion + 1);
+                expect(editedGrant.keptMaterial.partB).not.toEqual(saved.keptMaterial.partB);
+                if (removeGuest) {
+                    expect(await inTx(tx => removeTeamMemberForActorInTx(tx, {
+                        teamId: team.id, actorAccountId: custodianAccountId, membershipId: membership.id,
+                        authentication: { authenticationAuthority: "present_user" },
+                    }))).toEqual({ ok: true, value: { status: "removed", membershipId: membership.id } });
+                    await wake();
+                    const denied = await claim();
+                    expect(denied.statusCode, denied.body).toBe(200);
+                    expect(AutomationV3WorkerClaimResponseSchema.parse(denied.json())).toMatchObject({ run: null });
+                    const beforeRecovery = await db.automationRun.findUniqueOrThrow({ where: { id: admitted.id },
+                        select: { state: true, attempt: true, workflowCheckpointEnvelope: true },
+                    });
+                    expect(beforeRecovery).toEqual({ state: "claimed", attempt: 1, workflowCheckpointEnvelope: null });
+                    await db.automationRun.update({ where: { id: admitted.id }, data: { leaseExpiresAt: new Date(Date.now() - 1) } });
+                    const recovery = await claim();
+                    expect(recovery.statusCode, recovery.body).toBe(200);
+                    expect(AutomationV3WorkerClaimResponseSchema.parse(recovery.json()).run?.attempt ?? null).toBeNull();
+
+                    const refusals = await db.automationRun.findMany({ where: { id: { in: [waiting.id, admitted.id] } },
+                        orderBy: { attempt: "asc" }, select: { id: true, state: true, attempt: true, errorCode: true },
+                    });
+                    expect(refusals).toEqual([
+                        { id: waiting.id, state: "failed", attempt: 0, errorCode: "target_unavailable" },
+                        { id: admitted.id, state: "failed", attempt: 1, errorCode: "target_unavailable" },
+                    ]);
+                    return;
+                } else {
+                    expect(await setFixed(false, 1)).toMatchObject({ ok: true });
+                    await wake();
+                    const nextResponse = await claim();
+                    expect(nextResponse.statusCode, nextResponse.body).toBe(200);
+                    const next = AutomationV3WorkerClaimResponseSchema.parse(nextResponse.json());
+                    expect(next.run?.id).toBe(waiting.id);
+                    if (!next.keptStart) throw new Error("Missing edited kept start");
+                    const nextMaterial = await open(next.keptStart);
+                    expect(resolveLeveledSettingV1({ ...next.keptStart.sharedWorkSettings, id: HELPER_QUIET_REPORT_SETTING_ID,
+                        memberDefaults: { settings: nextMaterial?.savedWorkSettings?.member } })).toMatchObject({
+                        status: "available", source: "member", value: { afterMinutes: null },
+                    });
+                    expect(nextMaterial).toMatchObject({ mode, material: {
+                        scope: { templateVersion: editedGrant.templateVersion, armingGrantId: editedGrant.armingGrantId },
+                        definition: edited.definition,
+                        signIns: { startContent: edited.startContent },
+                    } });
+                    const refusal = { restrictedMachine: true, keptStart: true, errorCode: "invalid_input", accountId,
+                        runId: waiting.id, machineId, installationId, attempt: next.run!.attempt,
+                        accountCurrentness: next.accountCurrentness!,
+                    } as const;
+                    expect(await failUninitializedWorkflowRunForPrivateRefusal(refusal)).toBe(true);
+                    expect(await db.automationRun.findUniqueOrThrow({ where: { id: waiting.id },
+                        select: { state: true, errorCode: true, workflowCustodyState: true },
+                    })).toEqual({ state: "failed", errorCode: "invalid_input", workflowCustodyState: "settled" });
+                }
+
+                await db.automationRun.update({ where: { id: admitted.id }, data: { leaseExpiresAt: new Date(Date.now() - 1) } });
+                const recovered = await claim(installationId, false);
+                expect(recovered.statusCode, recovered.body).toBe(200);
+                const reclaimed = AutomationV3WorkerClaimResponseSchema.parse(recovered.json());
+                expect(reclaimed).toMatchObject({ run: { id: admitted.id, attempt: 2 },
+                    keptStart: { armingGrantId: first.keptStart.armingGrantId } });
+                expect(reclaimed.keptStart).not.toHaveProperty("sharedProjectId");
+                expect(reclaimed.keptStart).not.toHaveProperty("sharedWorkSettings");
+                expect(reclaimed.keptStart?.keptMaterial).not.toHaveProperty("workSettings");
+                if (!reclaimed.keptStart) throw new Error("Missing legacy compatible kept start");
+                await expect(open(reclaimed.keptStart)).resolves.toMatchObject({ mode });
+                const projectMembership = await db.teamMembership.findFirstOrThrow({ where: { accountId, teamId: projectTeam.id } });
+                expect(await inTx(tx => removeTeamMemberForActorInTx(tx, {
+                    teamId: projectTeam.id, actorAccountId: custodianAccountId, membershipId: projectMembership.id,
+                    authentication: { authenticationAuthority: "present_user" },
+                }))).toMatchObject({ ok: true });
+                const plainRead = await inTx(tx => readProjectSourceInTx(tx, accountId, { serverId: homeId, sourceId: sharedProjectId }));
+                expect(plainRead).toMatchObject({ ok: false, error: "source_unavailable" });
+
+                await inTx(tx => cancelWorkflowRunTx(tx, { accountId, runId: admitted.id, expectedRevision: 0,
+                    accountEncryptionMode: mode }));
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted.id },
+                    select: { state: true, workflowCustodyState: true } })).toEqual({ state: "cancelled", workflowCustodyState: "settled" });
+                const settled = await db.automationRunAssignment.findUniqueOrThrow({ where: { runId_machineId: { runId: admitted.id, machineId } } });
+                expect(settled.restrictedRunGrant).toMatchObject({ keptStart: { v: 1, machineId, installationId, automationId } });
+                expect(settled.restrictedRunGrant).not.toHaveProperty("keptStart.frozen");
+
+                await db.machine.update({ where: { id: machineId }, data: { active: false } });
+                const afterLeaving = await queue(firstTrigger);
+                await wake();
+                const afterLeavingResponse = await claim();
+                expect(afterLeavingResponse.statusCode, afterLeavingResponse.body).toBe(200);
+                const afterLeavingClaim = AutomationV3WorkerClaimResponseSchema.parse(afterLeavingResponse.json());
+                expect(afterLeavingClaim.run?.id).toBe(afterLeaving.id);
+                expect(afterLeavingClaim.keptStart?.sharedWorkSettings).toMatchObject({
+                    projectDefaults: null,
+                    readFailures: { project: { errorCode: plainRead.ok ? "unexpected_success" : plainRead.error } },
+                });
+                expect(afterLeavingClaim.keptStart?.sharedWorkSettings).not.toHaveProperty("teamDefaults");
+            });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it.each(["portable", "session"] as const)("moves one scheduled occurrence only when it has no Session binding (%s)", async binding => {
+        const firstMachine = randomUUID();
+        const newMachine = randomUUID();
+        const { accountId } = await createAccountWithMachine(firstMachine, "plain");
+        const otherMachine = randomUUID();
+        const { accountId: otherAccount } = await createAccountWithMachine(otherMachine, "plain");
+        const session = binding === "session"
+            ? await db.session.create({ data: { accountId, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } })
+            : null;
+        await db.machine.create({ data: { id: newMachine, accountId, metadata: "{}" } });
+        await Promise.all([publishInstalledTestMachine(firstMachine), publishInstalledTestMachine(newMachine)]);
+        const rule = await createAutomationWithAssignments({ accountId, machineIds: [firstMachine], name: "One movable occurrence" });
+        await db.automation.update({ where: { id: rule.id }, data: {
+            targetType: null, workflowDefinitionId: "builtin:keep-going", scopeSessionId: session?.id ?? null,
+            templateCiphertext: JSON.stringify(createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Work" })),
+        } });
+        const now = new Date();
+        const latestCause = scheduleRunCause(rule.triggerId);
+        const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId, automationId: rule.id, now,
+            cause: AutomationRunCauseSchema.parse({
+                kind: "trigger", triggerId: rule.triggerId, triggerRevision: 0, triggerKind: "schedule",
+                occurredAt: now.getTime(), occurrenceKey: latestCause.occurrenceKey, evidence: { scheduledFor: now.getTime() },
+            }),
+        }));
+        if (admitted.kind !== "admitted") throw new Error("Expected admitted Workflow Run");
+        const runId = admitted.run.id;
+        const before = await db.automationRun.findUniqueOrThrow({ where: { id: runId } });
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const move = (machineId: string, expectedRevision = before.revision, userId = accountId) => app.inject({
+                method: "POST", url: `/v3/automations/runs/${runId}/move`,
+                headers: { "x-test-user-id": userId }, payload: { machineId, expectedRevision },
+            });
+            if (session) {
+                const bound = await move(newMachine);
+                expect(bound.statusCode, bound.body).toBe(409);
+                expect(bound.json()).toMatchObject({ error: "ineligible_state" });
+                return;
+            }
+            const foreign = await move(newMachine, before.revision, otherAccount);
+            expect.soft(foreign.statusCode).toBe(404);
+            expect.soft(foreign.json()).toMatchObject({ error: "automation_run_not_found" });
+            const unavailable = await move(otherMachine);
+            expect.soft(unavailable.json()).toMatchObject({ error: "target_unavailable" });
+            const stale = await move(newMachine, before.revision + 1);
+            expect.soft(stale.json()).toMatchObject({ error: "currentness_conflict" });
+            const moved = await move(newMachine);
+            expect(moved.statusCode, moved.body).toBe(200);
+            const replayed = await move(newMachine);
+            expect(replayed.statusCode, replayed.body).toBe(200);
+            expect(replayed.json()).toEqual(moved.json());
+            const after = await db.automationRun.findUniqueOrThrow({ where: { id: runId }, include: { assignments: true } });
+            expect(after).toMatchObject({ id: runId, automationId: before.automationId, dueAt: before.dueAt,
+                occurrenceKey: before.occurrenceKey, executionInputEnvelope: before.executionInputEnvelope, revision: before.revision + 1, assignments: [{ machineId: newMachine }],
+            });
+            const claim = (machineId: string) => claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000, scope: "workflow" });
+            await expect(claim(firstMachine)).resolves.toMatchObject({ run: null });
+            const claimResult = await claim(newMachine);
+            expect(claimResult).toMatchObject({ run: { id: runId, state: "claimed" } });
+            const claimedReplay = await move(newMachine);
+            expect.soft(claimedReplay.statusCode, claimedReplay.body).toBe(200);
+            expect.soft(claimedReplay.json()).toMatchObject({ run: { id: runId, state: "claimed",
+                revision: claimResult.run!.revision } });
+            const claimed = await move(firstMachine, claimResult.run!.revision);
+            expect(claimed.json()).toMatchObject({ error: "ineligible_state" });
+        });
+    });
+
+    it("undoes an untaken Skip under its reviewed revision and the original computer claims the same date", async () => {
+        const machineId = randomUUID();
+        const { accountId } = await createAccountWithMachine(machineId, "plain");
+        const { accountId: otherAccount } = await createAccountWithMachine(randomUUID(), "plain");
+        await publishInstalledTestMachine(machineId);
+        const automation = await createAutomationWithAssignments({ accountId, machineIds: [machineId], name: "One skipped date" });
+        await db.automation.update({ where: { id: automation.id }, data: {
+            targetType: null, workflowDefinitionId: "builtin:keep-going",
+            templateCiphertext: JSON.stringify(createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Work" })),
+        } });
+        const now = new Date();
+        const cause = AutomationRunCauseSchema.parse({ kind: "trigger", triggerId: automation.triggerId, triggerRevision: 0,
+            triggerKind: "schedule", occurredAt: now.getTime(), occurrenceKey: scheduleRunCause(automation.triggerId).occurrenceKey,
+            evidence: { scheduledFor: now.getTime() } });
+        const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId, automationId: automation.id, now, cause }));
+        if (admitted.kind !== "admitted") throw new Error("Expected admitted Workflow Run");
+        const { id: runId, revision } = admitted.run;
+        await withAuthenticatedTestApp(app => {
+            registerAutomationV3Routes(app);
+            registerWorkflowRunStorageRoutes(app);
+        }, async app => {
+            const headers = { "x-test-user-id": accountId };
+            const storage = (payload: object) => app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", headers, payload });
+            const stop = (expectedRevision: number) => storage({ operation: "cancel", runId, expectedRevision });
+            const read = async () => {
+                const response = await storage({ operation: "list", request: { runId }, pageByteLimit: 64_000 });
+                expect(response.statusCode, response.body).toBe(200);
+                return WorkflowRunSummaryV1Schema.parse(response.json().runs[0]);
+            };
+            const undo = (expectedRevision: number, userId = accountId) => app.inject({
+                method: "POST", url: `/v3/automations/runs/${runId}/undo-skip`,
+                headers: { "x-test-user-id": userId }, payload: { expectedRevision },
+            });
+            const claim = () => claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000, scope: "workflow" });
+            const before = await read();
+            expect(before).toMatchObject({ id: runId, revision, state: "queued", machineId });
+            const stopped = await stop(revision);
+            expect(stopped.statusCode, stopped.body).toBe(200);
+            const skipped = await read();
+            expect(skipped).toMatchObject({ id: runId, state: "cancelled", origin: before.origin });
+            expect.soft(skipped).toMatchObject({ wasTaken: false });
+            await expect(claim()).resolves.toMatchObject({ run: null });
+            expect.soft((await undo(skipped.revision, otherAccount)).json()).toEqual({ error: "automation_run_not_found" });
+            expect.soft((await undo(revision)).json()).toEqual({ error: "currentness_conflict" });
+            const restored = await undo(skipped.revision);
+            expect(restored.statusCode, restored.body).toBe(200);
+            expect(AutomationV3RunMutationResponseSchema.parse(restored.json()).run).toMatchObject({
+                id: runId, revision: skipped.revision + 1, state: "queued", dueAt: now.getTime(), finishedAt: null,
+            });
+            expect((await undo(skipped.revision)).json()).toEqual({ error: "currentness_conflict" });
+            expect(await read()).toMatchObject({ id: runId, state: "queued", origin: before.origin, machineId, finishedAt: null });
+            const claimed = await claim();
+            expect(claimed).toMatchObject({ run: { id: runId, state: "claimed", attempt: 1, claimedByMachineId: machineId } });
+            const stoppedAfterClaim = await stop(claimed.run!.revision);
+            expect(stoppedAfterClaim.statusCode, stoppedAfterClaim.body).toBe(200);
+            const cancelled = await read();
+            expect(cancelled).toMatchObject({ state: "cancelled", wasTaken: true });
+            expect((await undo(cancelled.revision)).json()).toEqual({ error: "ineligible_state" });
+        });
+    });
+
+    it("returns the current Run when a Move is repeated after the chosen computer starts", async () => {
+        const original = randomUUID();
+        const destination = randomUUID();
+        const { accountId } = await createAccountWithMachine(original, "plain");
+        await db.machine.create({ data: { id: destination, accountId, metadata: "{}" } });
+        await Promise.all([publishInstalledTestMachine(original), publishInstalledTestMachine(destination)]);
+        const automation = await createAutomationWithAssignments({ accountId, machineIds: [original], name: "One scheduled Session" });
+        const cause = scheduleRunCause(automation.triggerId);
+        const before = await db.automationRun.create({ data: {
+            accountId, automationId: automation.id, ...cause, state: "queued",
+            scheduledAt: cause.causeScheduledFor, dueAt: cause.causeScheduledFor,
+            automationScopeCaptured: true, executionInputEnvelope: strictPlainRecipeForAssignments([original]),
+            assignments: frozenRunAssignments([original]),
+        } });
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const move = () => app.inject({
+                method: "POST", url: `/v3/automations/runs/${before.id}/move`,
+                headers: { "x-test-user-id": accountId }, payload: { machineId: destination, expectedRevision: before.revision },
+            });
+            const moved = await move();
+            expect(moved.statusCode, moved.body).toBe(200);
+            const claim = await claimAutomationRun({ accountId, machineId: destination, leaseDurationMs: 30_000 });
+            expect(claim.run?.id).toBe(before.id);
+            expect(claim.accountCurrentness).not.toBeNull();
+            const started = await startAutomationRun({ accountId, runId: before.id, machineId: destination,
+                attempt: claim.run!.attempt, accountCurrentness: claim.accountCurrentness!,
+            });
+            expect(started?.run.state).toBe("running");
+
+            const repeated = await move();
+            expect(repeated.statusCode, repeated.body).toBe(200);
+            expect(repeated.json()).toMatchObject({ run: { id: before.id, state: "running", revision: started!.run.revision } });
+        });
+    });
+
+    it.each([
+        { mode: "plain", kind: "repository" },
+        { mode: "e2ee", kind: "repository" },
+        { mode: "plain", kind: "inline" },
+        { mode: "e2ee", kind: "inline" },
+    ] as const)("moves and claims a Project occurrence with a recoverable missing checkout ($mode $kind)", async ({ mode, kind }) => {
+        const original = randomUUID();
+        const destination = randomUUID();
+        const encrypted = mode === "e2ee" ? await createEnrolledE2eeFixtureAccount() : null;
+        const accountId = encrypted?.id ?? (await createAccountWithMachine(original, "plain")).accountId;
+        if (encrypted) await db.machine.create({ data: { id: original, accountId, metadata: "{}" } });
+        await db.machine.create({ data: { id: destination, accountId, metadata: "{}" } });
+        await Promise.all([publishInstalledTestMachine(original), publishInstalledTestMachine(destination)]);
+        const homeId = await getOrCreateServerIdentityId(process.env);
+        const workflow = 'repo:.happier/workflows/nightly.yaml';
+        const rule = await createAutomationWithAssignments({ accountId, machineIds: [original], name: "Project occurrence" });
+        const template = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/source", prompt: "Work" });
+        if (template.workflow.t !== "plain") throw new Error("Expected plain fixture");
+        const workspace = { directory: "/source", workspaceRefId: "source" };
+        const definition = kind === "repository" ? { workspace, executionTarget: { kind: "session" },
+            workflowTarget: { workflowDefinitionId: workflow, owner: null } } : { ...template.workflow.v, workspace };
+        const content = encrypted ? { t: "encrypted", c: sealAccountScopedBlobCiphertext({
+            kind: "automation_template_payload", material: encrypted.cliEncryption, payload: definition,
+            writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At:
+                (await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { accountScopedWriteV2At: true } }))
+                    .accountScopedWriteV2At?.getTime() ?? null,
+            }), randomBytes: tweetnacl.randomBytes,
+        }) } : { t: "plain", v: definition };
+        await db.automation.update({ where: { id: rule.id }, data: {
+            targetType: null, workflowDefinitionId: kind === "inline" ? null : encrypted ? PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 : workflow,
+            templateCiphertext: JSON.stringify({ ...template, workflow: content }),
+        } });
+        const now = new Date();
+        const cause = AutomationRunCauseSchema.parse({
+            kind: "trigger", triggerId: rule.triggerId, triggerRevision: 0, triggerKind: "schedule",
+            occurredAt: now.getTime(), occurrenceKey: scheduleRunCause(rule.triggerId).occurrenceKey, evidence: { scheduledFor: now.getTime() },
+        });
+        const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId, automationId: rule.id, now, cause }));
+        if (admitted.kind !== "admitted") throw new Error("Expected admitted Workflow Run");
+        const runId = admitted.run.id;
+        const before = await db.automationRun.findUniqueOrThrow({ where: { id: runId } });
+        const graph = { kind: "relationship-graph" } as const;
+        let graphRevision: 'absent' | number = 'absent';
+        const addCheckout = async (id: string, machineId: string, rootPath: string, projectKey: string) => {
+            const key = { kind: "workspace-ref", serverId: homeId, id } as const;
+            const result = await mutateProjectAccountRows({ accountId, request: { topologyChange: true, expectedRefs: [], mutations: [{
+                key, expectedRevision: "absent", content: { t: "plain", v: {
+                    key, value: { id, serverId: homeId, machineId, rootPath, projectKey, createdAtMs: 1 },
+                } },
+            }, { key: graph, expectedRevision: graphRevision, content: {
+                t: "plain", v: { key: graph, value: { relationships: [] } },
+            } }] } });
+            expect(result).toMatchObject({ status: "updated" });
+            if (result.status === "updated") graphRevision = result.rows.find(row => row.key.kind === "relationship-graph")!.revision;
+        };
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const move = (machineId = destination, expectedRevision = before.revision) => app.inject({
+                method: "POST", url: `/v3/automations/runs/${runId}/move`,
+                headers: { "x-test-user-id": accountId }, payload: { machineId, expectedRevision },
+            });
+            if (!encrypted) {
+                await addCheckout("source", original, "/source", "nightly");
+                await addCheckout("unrelated", destination, "/source", "other-project");
+                const refused = await move();
+                expect(refused.statusCode, refused.body).toBe(422);
+                expect(refused.json()).toMatchObject({ error: "target_unavailable",
+                    details: { reason: WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } });
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId }, include: { assignments: true } }))
+                    .toMatchObject({ revision: before.revision, assignments: [{ machineId: original }] });
+                await addCheckout("destination", destination, "/destination", "nightly");
+            }
+            const moved = await move();
+            expect(moved.statusCode, moved.body).toBe(200);
+            expect((await move()).json()).toEqual(moved.json());
+            const claim = (machineId: string) => claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000, scope: "workflow" });
+            await expect(claim(original)).resolves.toMatchObject({ run: null });
+            const claimed = await claim(destination);
+            expect(claimed).toMatchObject({ run: { id: runId, executionInputEnvelope: before.executionInputEnvelope } });
+            if (encrypted) {
+                const failed = await failAutomationRun({ accountId, runId, machineId: destination, attempt: claimed.run!.attempt,
+                    accountCurrentness: claimed.accountCurrentness!, errorCode: WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 });
+                expect(failed).toMatchObject({ state: "failed", errorCode: WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 });
+                const retry = await move(original, failed!.revision);
+                expect(retry.statusCode, retry.body).toBe(200);
+                expect((await move(original, failed!.revision)).json()).toEqual(retry.json());
+                await expect(claim(destination)).resolves.toMatchObject({ run: null });
+                const recovered = await claim(original);
+                expect(recovered).toMatchObject({ run: {
+                    id: runId, attempt: claimed.run!.attempt + 1, executionInputEnvelope: before.executionInputEnvelope,
+                } });
+                const claimedReplay = await move(original, failed!.revision);
+                expect.soft(claimedReplay.statusCode, claimedReplay.body).toBe(200);
+                expect.soft(claimedReplay.json()).toMatchObject({ run: { id: runId, state: "claimed",
+                    revision: recovered.run!.revision } });
+                const different = await move(destination, recovered.run!.revision);
+                expect(different.statusCode, different.body).toBe(409);
+                expect(different.json()).toMatchObject({ error: "ineligible_state" });
+            }
+        });
+    });
+
     it("claims High before older Normal runs and releases a capped rule's queued work after settlement", async () => {
         const machineId = randomUUID();
         const { accountId } = await createAccountWithMachine(machineId, "plain");
@@ -325,7 +936,7 @@ describe("automationClaimService (integration)", () => {
         const urgentFirst = await admit(urgent, new Date(recent.getTime() - 1_000));
         const urgentSecond = await admit(urgent, recent);
         const claim = () => claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
-            scope: "workflow", recipeFeaturePolicy: { workflowsEnabled: true } });
+            scope: "workflow" });
         await expect(claim()).resolves.toMatchObject({ run: { id: urgentFirst } });
         const normalClaims = await Promise.all([claim(), claim()]);
         expect(normalClaims.map(result => result.run?.id)).toEqual(expect.arrayContaining([normalFirst, normalSecond]));
@@ -358,7 +969,7 @@ describe("automationClaimService (integration)", () => {
             return result.run.id;
         };
         const claim = (machineId: string) => claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
-            scope: "workflow", recipeFeaturePolicy: { workflowsEnabled: true } });
+            scope: "workflow" });
         const active = await admit();
         await expect(claim(firstMachine)).resolves.toMatchObject({ run: { id: active } });
         await db.automationAssignment.update({ where: { automationId_machineId: { automationId: rule.id, machineId: firstMachine } },
@@ -485,22 +1096,22 @@ describe("automationClaimService (integration)", () => {
             }) }));
         expect((await admit()).kind).toBe('admitted');
         const first = await claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
-            scope: 'workflow', recipeFeaturePolicy: { workflowsEnabled: true } });
+            scope: 'workflow' });
         if (!first.run?.leaseExpiresAt) throw new Error('Expected real Workflow claim');
         const pending = await admit();
         if (pending.kind !== 'admitted') throw new Error('Expected scoped pending occurrence');
         expect((await listDaemonAssignments({ accountId, machineId }))[0]?.nextClaimAt)
             .toEqual(first.run.leaseExpiresAt);
         await db.automationRun.update({ where: { id: first.run.id }, data: { state: 'pause_requested' } });
-        expect((await listDaemonAssignments({ accountId, machineId }))[0]?.nextClaimAt).toBeNull();
-        await db.automationRun.update({ where: { id: first.run.id }, data: { state: 'claimed' } });
+        expect((await listDaemonAssignments({ accountId, machineId }))[0]?.nextClaimAt).toEqual(first.run.leaseExpiresAt);
         await expect(claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
-            scope: 'workflow', recipeFeaturePolicy: { workflowsEnabled: true } }))
+            scope: 'workflow' }))
             .resolves.toMatchObject({ run: null });
+        await db.automationRun.update({ where: { id: first.run.id }, data: { state: 'claimed' } });
         await expect(cancelAutomationRun({ accountId, runId: first.run.id })).resolves.toMatchObject({ state: 'cancelled' });
         expect((await listDaemonAssignments({ accountId, machineId }))[0]?.nextClaimAt).toEqual(now);
         await expect(claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
-            scope: 'workflow', recipeFeaturePolicy: { workflowsEnabled: true } }))
+            scope: 'workflow' }))
             .resolves.toMatchObject({ run: { id: pending.run.id } });
     });
 
@@ -530,8 +1141,7 @@ describe("automationClaimService (integration)", () => {
                         policy: { kind: "everyMatch" } },
                 })),
             } });
-            const result = await claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
-                recipeFeaturePolicy: { workflowsEnabled: true } });
+            const result = await claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000 });
             expect(toAutomationV3WorkerClaimResponse(result).run).toMatchObject({ id: run.id, causeWorkDepth: workDepth });
             await db.automationRun.update({ where: { id: run.id }, data: { state: "succeeded" } });
         }
@@ -541,8 +1151,7 @@ describe("automationClaimService (integration)", () => {
             executionInputEnvelope: strictPlainRecipeForAssignments([machineId]),
             assignments: frozenRunAssignments([machineId]), ...scheduleRunCause(automation.triggerId),
         } });
-        const result = await claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
-            recipeFeaturePolicy: { workflowsEnabled: true } });
+        const result = await claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000 });
         expect(toAutomationV3WorkerClaimResponse(result).run).toMatchObject({ id: scheduled.id, causeWorkDepth: 0 });
         await db.automationRun.update({ where: { id: scheduled.id }, data: { state: "succeeded" } });
         const missingSource = await db.automationRun.create({ data: {
@@ -560,15 +1169,14 @@ describe("automationClaimService (integration)", () => {
                     sourceTurnId: randomUUID(), policy: { kind: "everyMatch" } },
             })),
         } });
-        await expect(claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
-            recipeFeaturePolicy: { workflowsEnabled: true } })).resolves.toMatchObject({ run: null });
+        await expect(claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000 })).resolves.toMatchObject({ run: null });
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: missingSource.id },
             select: { state: true, attempt: true, errorCode: true, startedAt: true, producedSessionId: true } }))
             .toEqual({ state: "failed", attempt: 1, errorCode: "source_unavailable", startedAt: null, producedSessionId: null });
     });
 
     beforeAll(async () => {
-        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "happier-automation-claim-service-" });
+        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "happier-automation-claim-service-", initEncrypt: true });
     }, 120_000);
 
     afterAll(async () => {
@@ -585,6 +1193,7 @@ describe("automationClaimService (integration)", () => {
             () => db.automation.deleteMany(),
             () => db.session.deleteMany(),
             () => db.machine.deleteMany(),
+            () => db.team.deleteMany(),
             () => db.account.deleteMany(),
         ]);
     });
@@ -610,7 +1219,7 @@ describe("automationClaimService (integration)", () => {
         const readableRun = await due(readable, Date.now() - 1_000);
 
         await expect(claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
-            scope: 'workflow', recipeFeaturePolicy: { workflowsEnabled: true } })).resolves.toMatchObject({ run: { id: readableRun.id } });
+            scope: 'workflow' })).resolves.toMatchObject({ run: { id: readableRun.id } });
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: lockedRun.id },
             select: { state: true, errorCode: true, attempt: true, startedAt: true, finishedAt: true, executionInputEnvelope: true } }))
             .toEqual({ state: 'failed', errorCode: 'automation_rearm_required', attempt: 0, startedAt: null,
@@ -664,7 +1273,7 @@ describe("automationClaimService (integration)", () => {
         } });
         const claim = async (claimant = machineId) => AutomationV3WorkerClaimResponseSchema.parse(toAutomationV3WorkerClaimResponse(
             await claimAutomationRun({ accountId, machineId: claimant, leaseDurationMs: 30_000,
-                scope: 'workflow', recipeFeaturePolicy: { workflowsEnabled: true } }),
+                scope: 'workflow' }),
         ));
         expect((await claim(otherMachineId)).run).toBeNull();
         const first = await claim();
@@ -719,7 +1328,7 @@ describe("automationClaimService (integration)", () => {
         const claim = async (claimant: string) => {
             const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: claimant }, select: { installationId: true } });
             return AutomationV3WorkerClaimResponseSchema.parse(toAutomationV3WorkerClaimResponse(await claimAutomationRun({
-                accountId, machineId: claimant, leaseDurationMs: 30_000, scope: 'workflow', recipeFeaturePolicy: { workflowsEnabled: true },
+                accountId, machineId: claimant, leaseDurationMs: 30_000, scope: 'workflow',
                 claimRequest: { machineInstallationId: installationId!, nonce: randomUUID(), expiresAt: new Date(Date.now() + 300_000) },
             })));
         };
@@ -731,7 +1340,7 @@ describe("automationClaimService (integration)", () => {
             actorAccountId: accountId, custodianAccountId: accountId, machineId, installationId, role: 'manage', encryptionMode: 'e2ee' } });
     });
 
-    it("claims a workflow occurrence from its opaque definition envelope only for a current worker", async () => {
+    it("claims an admitted opaque definition from a current worker even with Workflows off", async () => {
         const machineId = "machine-workflow-definition-claim";
         const { accountId } = await createAccountWithMachine(machineId, "plain");
         const automation = await createAutomationWithAssignments({
@@ -770,54 +1379,14 @@ describe("automationClaimService (integration)", () => {
             },
             select: { id: true },
         });
-        const oneShot = await db.automationRun.create({
-            data: {
-                automationId: automation.id,
-                ...scheduleRunCause(automation.triggerId),
-                accountId, linkedAccountId: accountId,
-                state: "queued",
-                scheduledAt: new Date(Date.now() - 500),
-                dueAt: new Date(Date.now() - 500),
-                executionInputEnvelope: strictPlainRecipeForAssignments([machineId]),
-                assignments: frozenRunAssignments([machineId]),
-            },
-            select: { id: true },
-        });
-
-        await expect(claimAutomationRun({
-            accountId,
-            machineId,
-            leaseDurationMs: 30_000,
-            recipeFeaturePolicy: { workflowsEnabled: false },
-        })).resolves.toMatchObject({ run: { id: oneShot.id, recipeKind: "legacy" } });
-        await expect(db.automationRun.findUniqueOrThrow({
-            where: { id: run.id },
-            select: { state: true, claimedAt: true },
-        })).resolves.toEqual({ state: "queued", claimedAt: null });
-
-        await expect(claimAutomationRun({
-            accountId,
-            machineId,
-            leaseDurationMs: 30_000,
-            recipeFeaturePolicy: { workflowsEnabled: true },
-        })).resolves.toMatchObject({
-            run: {
-                id: run.id,
-                recipeKind: "workflow-v2",
-                executionInputEnvelope: definitionEnvelope,
-            },
-        });
-
-        await db.automationRun.update({
-            where: { id: run.id },
-            data: { state: "queued", claimedAt: null, claimedByMachineId: null, leaseExpiresAt: null },
-        });
-        await expect(claimAutomationRun({
-            accountId,
-            machineId,
-            leaseDurationMs: 30_000,
-            recipeFeaturePolicy: { workflowsEnabled: false },
-        })).resolves.toEqual({ run: null, accountCurrentness: null });
+        vi.stubEnv("HAPPIER_FEATURE_WORKFLOWS__ENABLED", "0");
+        try {
+            await expect(claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000 })).resolves.toMatchObject({
+                run: { id: run.id, recipeKind: "workflow-v2", executionInputEnvelope: definitionEnvelope },
+            });
+        } finally {
+            vi.unstubAllEnvs();
+        }
     });
 
     it("uses the queued Workflow trigger definition after an edit and on receipt replay after retirement", async () => {
@@ -866,32 +1435,11 @@ describe("automationClaimService (integration)", () => {
         if (admitted.kind !== 'admitted') throw new Error(`Fixture admission returned ${admitted.kind}`);
         const skipped = await admitOccurrence('overlap_coalesced');
         expect(skipped).toMatchObject({ kind: 'admitted', run: { state: 'skipped' } });
-        const migration = await inTx(tx => inspectAutomationAccountEncryptionTransitionInTx({ tx, accountId, sourceMode: 'plain' }));
-        expect(migration).toMatchObject({ status: 'complete' });
-        if (migration.status !== 'complete') throw new Error('Expected the Account transition inventory');
-        expect(migration.page.items).toContainEqual(expect.objectContaining({ kind: 'run', runId: admitted.run.id,
-            source: expect.objectContaining({ triggerDefinitionEnvelope: original }) }));
-        // Only an occurrence that was never accepted may lack its input.
-        const inspectAdmittedWith = async (data: Readonly<{ workflowCustodyState?: 'settled';
-            workflowAcceptedSnapshotEnvelope?: string; executionInputEnvelope?: null }>) => {
-            const saved = await db.automationRun.findUniqueOrThrow({ where: { id: admitted.run.id }, select: {
-                workflowCustodyState: true, workflowAcceptedSnapshotEnvelope: true, executionInputEnvelope: true } });
-            await db.automationRun.update({ where: { id: admitted.run.id }, data });
-            const inspected = await inTx(tx => inspectAutomationAccountEncryptionTransitionInTx({ tx, accountId, sourceMode: 'plain' }));
-            await db.automationRun.update({ where: { id: admitted.run.id }, data: saved });
-            return inspected.status;
-        };
-        const accepted = { workflowCustodyState: 'settled' as const, workflowAcceptedSnapshotEnvelope: await sealAutomationClaimSnapshotFixture({
-            accountId, machineId, runId: admitted.run.id, text: 'Work', mode: 'plain' }) };
-        await expect(inspectAdmittedWith(accepted)).resolves.toBe('complete');
-        await expect(inspectAdmittedWith({ ...accepted, executionInputEnvelope: null })).resolves.toBe('invalid_content');
-        await expect(inspectAdmittedWith({ executionInputEnvelope: null })).resolves.toBe('invalid_content');
         await db.automationTrigger.update({ where: { id: triggerId }, data: {
             revision: 1, definitionEnvelope: definition(1, 'replacement-approval-profile'),
         } });
         const request = {
             accountId, machineId, leaseDurationMs: 30_000, scope: 'workflow' as const,
-            recipeFeaturePolicy: { workflowsEnabled: true },
             claimRequest: { machineInstallationId: installationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 300_000) },
         };
         expect.soft(toAutomationV3WorkerClaimResponse(await claimAutomationRun(request))).toMatchObject({ run: {
@@ -922,8 +1470,7 @@ describe("automationClaimService (integration)", () => {
             workflowCustodyState: "pending", assignments: frozenRunAssignments([machineId]),
         } });
         const claimRequest = { machineInstallationId, nonce: "workflow-reclaim-nonce", expiresAt: new Date(Date.now() + 300_000) };
-        const claim = (workflowsEnabled = true) => claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
-            recipeFeaturePolicy: { workflowsEnabled }, claimRequest });
+        const claim = () => claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000, claimRequest });
         expect(toAutomationV3WorkerClaimResponse(await claim())).toMatchObject({ run: {
             id: run.id, workflowAcceptedSnapshotEnvelope: acceptedEnvelope,
         } });
@@ -932,20 +1479,21 @@ describe("automationClaimService (integration)", () => {
         // Receipt replay reads the canonical sidecar, not a private receipt copy.
         const currentEnvelope = await sealAutomationClaimSnapshotFixture({ accountId, machineId, runId, text: "Current admitted snapshot" });
         await db.automationRun.update({ where: { id: run.id }, data: { workflowAcceptedSnapshotEnvelope: currentEnvelope } });
-        expect(toAutomationV3WorkerClaimResponse(await claim(false))).toMatchObject({ run: {
-            id: run.id, attempt: 1, workflowAcceptedSnapshotEnvelope: currentEnvelope,
-        } });
-        await db.automationRun.update({ where: { id: run.id }, data: {
-            state: "queued", claimedAt: null, claimedByMachineId: null, leaseExpiresAt: null,
-        } });
-        expect(toAutomationV3WorkerClaimResponse(await claimAutomationRun({ accountId, machineId,
-            leaseDurationMs: 30_000, recipeFeaturePolicy: { workflowsEnabled: false },
-            claimRequest: { ...claimRequest, nonce: "workflow-disabled-new-claim" },
-        }))).toMatchObject({ run: null, accountCurrentness: null });
-        expect(toAutomationV3WorkerClaimResponse(await claimAutomationRun({ accountId, machineId,
-            leaseDurationMs: 30_000, recipeFeaturePolicy: { workflowsEnabled: true },
-            claimRequest: { ...claimRequest, nonce: "workflow-reclaim-nonce-2" },
-        }))).toMatchObject({ run: { id: run.id, attempt: 2, workflowAcceptedSnapshotEnvelope: currentEnvelope } });
+        vi.stubEnv("HAPPIER_FEATURE_WORKFLOWS__ENABLED", "0");
+        try {
+            expect(toAutomationV3WorkerClaimResponse(await claim())).toMatchObject({ run: {
+                id: run.id, attempt: 1, workflowAcceptedSnapshotEnvelope: currentEnvelope,
+            } });
+            await db.automationRun.update({ where: { id: run.id }, data: {
+                state: "queued", claimedAt: null, claimedByMachineId: null, leaseExpiresAt: null,
+            } });
+            expect(toAutomationV3WorkerClaimResponse(await claimAutomationRun({ accountId, machineId,
+                leaseDurationMs: 30_000,
+                claimRequest: { ...claimRequest, nonce: "workflow-reclaim-nonce-2" },
+            }))).toMatchObject({ run: { id: run.id, attempt: 2, workflowAcceptedSnapshotEnvelope: currentEnvelope } });
+        } finally {
+            vi.unstubAllEnvs();
+        }
     });
 
     it.each([
@@ -993,7 +1541,6 @@ describe("automationClaimService (integration)", () => {
         } });
         const claim = async (nonce = randomUUID()) => AutomationV3WorkerClaimResponseSchema.parse(toAutomationV3WorkerClaimResponse(
             await claimAutomationRun({ accountId, machineId, scope: "workflow", leaseDurationMs: 30_000,
-                recipeFeaturePolicy: { workflowsEnabled: true },
                 claimRequest: { machineInstallationId, nonce, expiresAt: new Date(Date.now() + 300_000) } }),
         ));
         vi.useFakeTimers({ toFake: ["Date"] });
@@ -1073,7 +1620,6 @@ describe("automationClaimService (integration)", () => {
             machineId,
             scope,
             leaseDurationMs: 30_000,
-            recipeFeaturePolicy: { workflowsEnabled: true },
             claimRequest,
         });
         const claimed = toAutomationV3WorkerClaimResponse(await claim());
@@ -1100,7 +1646,7 @@ describe("automationClaimService (integration)", () => {
         // the lease boundary even without an Automation assignment row.
         const reclaim = async () => toAutomationV3WorkerClaimResponse(await claimAutomationRun({
             accountId, machineId, scope, leaseDurationMs: 30_000,
-            recipeFeaturePolicy: { workflowsEnabled: true }, claimRequest: { ...claimRequest, nonce: randomUUID() },
+            claimRequest: { ...claimRequest, nonce: randomUUID() },
         }));
         const leaseExpiresAt = initialLease.leaseExpiresAt!;
         vi.useFakeTimers({ toFake: ["Date"] });
@@ -1552,7 +2098,12 @@ describe("automationClaimService (integration)", () => {
             const account = await db.account.findUniqueOrThrow({
                 where: { id: accountId }, select: automationAccountCurrentnessSelect,
             });
-            expect(response.accountCurrentness).toEqual(deriveAutomationAccountCurrentnessWitness(account));
+            const current = deriveAutomationAccountCurrentnessWitness(account);
+            if (!response.accountCurrentness || !current) throw new Error("Expected admitted Account content identities");
+            // Either of the two concurrent requests can be the one that claims. It answers with the Account
+            // version it was admitted at; publishing the claim then moves that version.
+            expect(sameAutomationAccountContentIdentityV1(response.accountCurrentness, current)).toBe(true);
+            return current;
         };
         await expectClaimReplay(concurrentResponse);
         const claimedRunId = firstResponse.run!.id;
@@ -1592,7 +2143,8 @@ describe("automationClaimService (integration)", () => {
             leaseDurationMs: 30_000,
             claimRequest,
         });
-        await expectClaimReplay(toAutomationV3WorkerClaimResponse(advancedStateReplay));
+        const advancedStateResponse = toAutomationV3WorkerClaimResponse(advancedStateReplay);
+        expect(advancedStateResponse.accountCurrentness).toEqual(await expectClaimReplay(advancedStateResponse));
         await expect(db.automationRun.findUnique({
             where: { id: claimedRunId },
             select: { attempt: true, revision: true, leaseExpiresAt: true },

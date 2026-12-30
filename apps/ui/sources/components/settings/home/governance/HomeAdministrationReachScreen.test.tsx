@@ -61,6 +61,17 @@ const REACH_GET = '/v1/home/reachability/get';
 const IROH_SET = '/v1/home/reachability/iroh/set';
 const PUBLIC_ADDRESS = 'HAPPIER_PUBLIC_SERVER_URL';
 const SUBPATH_LINKS = 'HAPPIER_PUBLIC_SHARES_ALLOW_SUBPATH';
+const RELAY_POLICY = 'HAPPIER_IROH_RELAY_POLICY';
+
+function relaySettings(revision: number, policy: 'automatic' | 'disabled' = 'automatic') {
+    const settings = reachSettings(revision);
+    settings.entries.push(homeSettingEntryFixture(RELAY_POLICY, {
+        value: policy,
+        apply: 'restart',
+        declaration: { type: 'enum', section: 'reach', group: 'iroh', default: 'automatic', bounds: { values: ['automatic', 'disabled'] } },
+    }));
+    return settings;
+}
 
 function reachSettings(revision = 2) {
     return homeSettingsProjectionFixture({
@@ -75,6 +86,8 @@ function reachSettings(revision = 2) {
         ],
     });
 }
+
+const configuredReach = () => homeReachabilityFixture({ publicAddress: { url: 'https://home-a.example', source: 'home' } });
 
 async function addHome(projection = homeGovernanceProjectionFixture()): Promise<string> {
     const home = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example', currentAccount: true });
@@ -269,7 +282,7 @@ describe('HomeAdministrationReachScreen', () => {
     ] as const)('presents the direct connection refusal $code without repeating the change', async ({ code, title, body }) => {
         const home = await addHome();
         harness.answer(home, SETTINGS_GET, { body: reachSettings() });
-        harness.answer(home, REACH_GET, { body: homeReachabilityFixture() });
+        harness.answer(home, REACH_GET, { body: configuredReach() });
         harness.answer(home, IROH_SET, { status: homeGovernanceErrorHttpStatusV1(code), body: { error: code } });
         const screen = await renderReach(home);
         const { Modal } = await import('@/modal');
@@ -283,6 +296,26 @@ describe('HomeAdministrationReachScreen', () => {
         expect(Modal.alertAsync).toHaveBeenCalledTimes(1);
         expect(harness.requestsFor(IROH_SET)).toHaveLength(1);
         expect(screen.findByTestId('home-reach-iroh-switch')?.props.value).toBe(true);
+    });
+
+    it.each(['inferred', 'home', 'deployment'] as const)('uses the %s address source to decide whether direct connections can be turned off', async (source) => {
+        const home = await addHome();
+        if (source !== 'inferred') await harness.setActionPolicy(home, 'home.reachability.iroh.set', 'ui', 'allowed');
+        const reach = homeReachabilityFixture({ publicAddress: { url: 'https://home.example.com', source } });
+        harness.answer(home, SETTINGS_GET, { body: reachSettings() });
+        harness.answer(home, REACH_GET, { body: reach });
+        const screen = await renderReach(home);
+        const control = screen.findByTestId('home-reach-iroh-switch');
+        expect(control?.props.disabled).toBe(source === 'inferred');
+        if (source !== 'inferred') {
+            harness.answer(home, IROH_SET, { body: { ...reach, iroh: { ...reach.iroh, mode: 'disabled', state: 'retired', endpointId: null } } });
+            await act(async () => { await control?.props.onValueChange(false); });
+            await waitForHomeGovernance(() => expect(harness.requestsFor(IROH_SET).map(({ input }) => input)).toEqual([{ mode: 'disabled' }]));
+            expect(screen.findByTestId('home-reach-iroh-switch')?.props.value).toBe(false);
+        } else {
+            expect(screen.getTextContent()).toContain('homeGovernance.reach.irohNeedsAddressHint');
+            expect(harness.requestsFor(IROH_SET)).toHaveLength(0);
+        }
     });
 
     it('shows a failed shutdown and can retry the saved off mode', async () => {
@@ -306,13 +339,35 @@ describe('HomeAdministrationReachScreen', () => {
         expect(harness.requestsFor(IROH_SET).map(({ input }) => input)).toEqual([{ mode: 'disabled' }]);
     });
 
+    it('names open sign-up as what keeps direct connections off and can start them again', async () => {
+        const projection = homeGovernanceProjectionFixture();
+        const home = await addHome({ ...projection, authenticationOptions: { ...projection.authenticationOptions, methods: [
+            { id: 'key_challenge', actions: [{ id: 'provision', enabled: true, mode: 'keyed' }] },
+        ] } });
+        const reach = homeReachabilityFixture();
+        const local = { publicAddress: { url: null, source: 'none' }, hostAccess: null } as const;
+        harness.answer(home, SETTINGS_GET, { body: reachSettings() });
+        harness.answer(home, REACH_GET, { body: homeReachabilityFixture({ ...local,
+            iroh: { ...reach.iroh, mode: 'enabled', state: 'unavailable', failureReason: 'exposure_proof_missing', endpointId: null },
+        }) });
+        harness.answer(home, IROH_SET, { body: homeReachabilityFixture({ ...local, iroh: { ...reach.iroh, mode: 'enabled', state: 'active' } }) });
+        const screen = await renderReach(home);
+
+        expect(screen.getTextContent()).toContain('homeGovernance.reach.exposureOpenSignup');
+        await screen.pressByTestIdAsync('home-reach-iroh-retry');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.reach.irohActive'));
+        expect(screen.getTextContent()).not.toContain('homeGovernance.reach.exposureOpenSignup');
+        expect(harness.requestsFor(IROH_SET).map(({ input }) => input)).toEqual([{ mode: 'enabled' }]);
+    });
+
     it('confirms an explicit Ask policy locally before retiring direct connections', async () => {
         const home = await addHome();
         await harness.requireUiApproval(home, 'home.reachability.iroh.set');
         harness.answer(home, SETTINGS_GET, { body: reachSettings() });
-        harness.answer(home, REACH_GET, { body: homeReachabilityFixture() });
+        const reach = configuredReach();
+        harness.answer(home, REACH_GET, { body: reach });
         harness.answer(home, IROH_SET, {
-            body: homeReachabilityFixture({ iroh: { ...homeReachabilityFixture().iroh, mode: 'disabled', state: 'retired', endpointId: null } }),
+            body: { ...reach, iroh: { ...reach.iroh, mode: 'disabled', state: 'retired', endpointId: null } },
         });
         const screen = await renderReach(home);
         const { Modal } = await import('@/modal');
@@ -336,12 +391,12 @@ describe('HomeAdministrationReachScreen', () => {
 
     it('keeps the current Reach snapshot when a write admitted by retired credentials answers late', async () => {
         const home = await addHome();
-        const reach = homeReachabilityFixture();
+        const reach = configuredReach();
         const pending = createDeferred<void>();
         harness.answer(home, SETTINGS_GET, { body: reachSettings() });
         harness.answer(home, REACH_GET, { body: reach });
         harness.answer(home, IROH_SET, {
-            body: homeReachabilityFixture({ iroh: { ...reach.iroh, mode: 'disabled', state: 'retired', endpointId: null } }),
+            body: { ...reach, iroh: { ...reach.iroh, mode: 'disabled', state: 'retired', endpointId: null } },
             respondAfter: pending.promise,
         });
         const screen = await renderReach(home);
@@ -408,25 +463,55 @@ describe('HomeAdministrationReachScreen', () => {
         expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-reach-exposure:internet');
     });
 
+    it('keeps Automatic selected on a stale relay policy write, shows the conflict, and clears it on retry', async () => {
+        const home = await addHome();
+        harness.answer(home, SETTINGS_GET, { body: relaySettings(2) });
+        harness.answer(home, REACH_GET, { body: homeReachabilityFixture() });
+        harness.answer(home, SETTINGS_SET, { status: 409, body: { error: 'home_settings_revision_conflict' } });
+        const screen = await renderReach(home);
+        const off = 'home-reach-relay-policy:disabled';
+        const automatic = 'home-reach-relay-policy:automatic';
+        const refreshed = relaySettings(3);
+        refreshed.entries = refreshed.entries.map(entry => entry.key === SUBPATH_LINKS
+            ? { ...entry, value: true, source: 'home' as const }
+            : entry);
+        harness.answer(home, SETTINGS_GET, { body: refreshed });
+
+        await screen.pressByTestIdAsync(off);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('home-reach-public-subpath.switch')?.props.value).toBe(true));
+        expect(screen.findByTestId(automatic)?.props.accessibilityState.checked).toBe(true);
+        expect(screen.getTextContent()).toContain('homeGovernance.reach.conflict');
+
+        const refusal = 'HAPPIER_IROH_RELAY_POLICY=disabled cannot be combined with HAPPIER_IROH_RELAY_URLS';
+        harness.answer(home, SETTINGS_SET, {
+            status: 400,
+            body: { error: 'home_settings_invalid', key: RELAY_POLICY, reason: 'out_of_bounds', message: refusal },
+        });
+        await screen.pressByTestIdAsync(off);
+        expect(screen.findByTestId(automatic)?.props.accessibilityState.checked).toBe(true);
+        expect(screen.getTextContent()).toContain(refusal);
+
+        harness.answer(home, SETTINGS_SET, { body: relaySettings(4, 'disabled') });
+        await screen.pressByTestIdAsync(off);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(off)?.props.accessibilityState.checked).toBe(true));
+        expect(screen.getTextContent()).not.toContain(refusal);
+        expect(harness.requestsFor(SETTINGS_SET).map(request => request.input)).toEqual([
+            { expectedRevision: 2, values: { [RELAY_POLICY]: 'disabled' } },
+            { expectedRevision: 3, values: { [RELAY_POLICY]: 'disabled' } },
+            { expectedRevision: 3, values: { [RELAY_POLICY]: 'disabled' } },
+        ]);
+    });
+
     it('edits custom relay servers entry by entry, naming a refused entry before asking the Home', async () => {
-        const RELAY_POLICY = 'HAPPIER_IROH_RELAY_POLICY';
         const RELAY_URLS = 'HAPPIER_IROH_RELAY_URLS';
         const withRelays = (revision: number, urls: string[] | null) => {
-            const settings = reachSettings(revision);
-            settings.entries = [
-                ...settings.entries,
-                homeSettingEntryFixture(RELAY_POLICY, {
-                    value: 'automatic',
-                    apply: 'restart',
-                    declaration: { type: 'enum', section: 'reach', group: 'iroh', default: 'automatic', bounds: { values: ['automatic', 'disabled'] } },
-                }),
-                homeSettingEntryFixture(RELAY_URLS, {
-                    value: urls,
-                    source: urls ? 'home' : 'default',
-                    apply: 'restart',
-                    declaration: { type: 'list', section: 'reach', group: 'iroh', bounds: { scheme: 'https' } },
-                }),
-            ];
+            const settings = relaySettings(revision);
+            settings.entries.push(homeSettingEntryFixture(RELAY_URLS, {
+                value: urls,
+                source: urls ? 'home' : 'default',
+                apply: 'restart',
+                declaration: { type: 'list', section: 'reach', group: 'iroh', bounds: { scheme: 'https' } },
+            }));
             return settings;
         };
         const home = await addHome();
@@ -448,6 +533,31 @@ describe('HomeAdministrationReachScreen', () => {
             expectedRevision: 2,
             values: { [RELAY_URLS]: ['https://relay.northwind.example'] },
         });
+    });
+
+    it('applies the same address rules to Enter as to Save', async () => {
+        const home = await addHome();
+        harness.answer(home, SETTINGS_GET, { body: reachSettings(2) });
+        harness.answer(home, REACH_GET, { body: homeReachabilityFixture({ publicAddress: { url: null, source: 'none' } }) });
+        harness.answer(home, SETTINGS_SET, { body: reachSettings(3) });
+        const screen = await renderReach(home);
+        await screen.pressByTestIdAsync('home-reach-public-address-change');
+
+        const input = 'home-reach-public-address-input';
+        const submit = () => act(async () => { screen.findByTestId(input)?.props.onSubmitEditing?.(); });
+
+        await submit();
+        expect(harness.requestsFor(SETTINGS_SET)).toHaveLength(0);
+        await act(async () => { screen.changeTextByTestId(input, 'http://home.example.com'); });
+        await submit();
+        expect(screen.findByTestId(input + '.error')).not.toBeNull();
+        expect(harness.requestsFor(SETTINGS_SET)).toHaveLength(0);
+
+        await act(async () => { screen.changeTextByTestId(input, 'https://home.example.com'); });
+        await submit();
+        await waitForHomeGovernance(() => expect(harness.requestsFor(SETTINGS_SET).map(({ input }) => input)).toEqual([
+            { expectedRevision: 2, values: { [PUBLIC_ADDRESS]: 'https://home.example.com' } },
+        ]));
     });
 
     it('refuses a plain http public address before asking the Home, and stores an https one', async () => {

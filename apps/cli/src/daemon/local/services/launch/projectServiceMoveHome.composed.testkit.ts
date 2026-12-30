@@ -30,6 +30,7 @@ import { registerExternalActionRoutes } from '../../../../../../../apps/server/s
 import { registerMachineAdmissionRoutes } from '../../../../../../../apps/server/sources/app/api/routes/machines/registerMachineAdmissionRoutes';
 import { resolveMachineAdmission } from '../../../../../../../apps/server/sources/app/machines/machineAccess';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 /** The same real Home issuer and installed requester ingress used by the composed approval fixture. */
 export async function createProjectServiceMoveHome(input: Readonly<{
@@ -167,6 +168,7 @@ export async function createProjectServiceMoveHome(input: Readonly<{
             // Root ingress and requester custody share this one executor, so it admits every Action id.
             const admittedExecutor: Pick<ReturnType<typeof createActionExecutor>, 'execute'> = { execute: (id, value, admitted) => {
                 prepareReplay = createDaemonApprovalExecutionAuthorizationPreparer({
+                    receivingCustody: testAccountActionCustody,
                     machineId: 'machine', serverId: 'home', serverBaseUrl: 'https://home.example',
                     resolveCurrentMachineExecutionOriginContext: resolveOrigin,
                     requesterAccountContext: readRequesterAccountActionContext(admitted?.externalActionExecutionAuthorization) ?? undefined,
@@ -184,7 +186,7 @@ export async function createProjectServiceMoveHome(input: Readonly<{
             const binding = authorization.binding;
             if (!('authentication' in binding)) throw new Error('Move Home root must retain Account authentication');
             const principal = ExternalActionServerPrincipalV1Schema.parse({ accountId: binding.accountId, authority, authentication: binding.authentication });
-            const result = await executeExternalAction({ actionId, envelope, principal, surface,
+            const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, principal, surface,
                 executionAuthorization: authorization, currentMachineId: 'machine', currentServerId: 'home',
                 currentServerHttpBaseUrl: 'https://home.example', currentInstallationId: 'source-installation',
                 externalActionMachineRequestPrivateKey: privateKey, signal: context.signal,

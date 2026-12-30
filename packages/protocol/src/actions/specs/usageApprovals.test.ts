@@ -35,15 +35,17 @@ describe.each(['open', 'executed'] as const)('an %s usage approval', status => {
         ]);
     });
 
+    const from = Date.UTC(2026, 11, 1, 10, 5);
+    const until = Date.UTC(2026, 11, 1, 11, 9);
     it.each([
-        ['both dates', { startMs, endMs }, [['From', startMs], ['Until', endMs]]],
-        ['a start only', { startMs }, [['From', startMs]]],
-        ['an end only', { endMs }, [['Until', endMs]]],
-    ] as const)('limits the deletion to %s', (_name, dateRange, dates) => {
+        ['both dates inside a quarter hour', { startMs: from, endMs: until }, [['From', from], ['Until', until]]],
+        ['a start only', { startMs: from }, [['From', from]]],
+        ['an end only', { endMs: until }, [['Until', until]]],
+    ] as const)('discloses the deletion at the edge of a range with %s', (_name, dateRange, dates) => {
         const described = describeRequest(DELETE, { ...source, dateRange }, status);
         expect(described.unrepresentable).toBeNull();
         expect(readable(described.rows).slice(2)).toEqual([
-            { title: 'Deletes', value: 'Only usage from these dates.' + fileLoss },
+            { title: 'Deletes', value: expect.stringMatching(/either end.*full 15-minute total.*outside the range.*can't be read again/u) },
             ...dates.map(([title, at]) => ({ title, value: String(at), valueFormat: 'timestamp' })), keeps, collection,
         ]);
     });
@@ -130,6 +132,20 @@ describe.each(['openai-codex', 'claude-subscription'])('a settled %s reset', ser
         expect(rows.flatMap(row => row.reference?.kind === 'usageResetLimits' ? [row.reference.used] : []))
             .toEqual(serviceId === 'claude-subscription' && keepsLimit ? [text ? true : undefined] : []);
     });
+});
+
+it.each(['selected', 'first available'])('shows actual cleared limits for a %s Claude reset', choice => {
+    const actionArgs = { ...accountReset, serviceId: 'claude-subscription',
+        providerCreditId: choice === 'selected' ? accountReset.providerCreditId : undefined };
+    const execution = receipt('consumed');
+    const rows = settledRows('connectedServices.quota.reset', actionArgs, 'executed', {
+        ...execution, result: { ...execution.result, receipt: { ...execution.result.receipt,
+            clearedProviderLimitIds: ['five_hour', 'seven_day_opus'] } },
+    });
+    expect(rows.find(row => row.title === 'Limit')).toMatchObject({
+        reference: { kind: 'usageResetLimits', used: true, clearedProviderLimitIds: ['five_hour', 'seven_day_opus'] },
+    });
+    expect(rows.find(row => row.path === 'spends')?.value).toBe('This reset was used.');
 });
 
 it.each(['usage.sources.consent.set', 'usage.sources.stop', 'usage.sources.history.delete'])(

@@ -52,7 +52,11 @@ describe('local command acquisition lifecycle', () => {
     const progress: unknown[] = [];
     try {
       const options = {
-        processEnv: { HAPPIER_HOME_DIR: join(rootDir, 'home'), HAPPIER_STACK_REPO_DIR: rootDir },
+        processEnv: {
+          HAPPIER_HOME_DIR: join(rootDir, 'home'), HAPPIER_STACK_REPO_DIR: rootDir,
+          HAPPIER_DESKTOP_BUNDLE_ID: 'dev.happier.app', HAPPIER_DESKTOP_STATE_DIR: join(rootDir, 'desktop'),
+          HOME: rootDir, PATH: join(rootDir, 'bin'),
+        },
         signal: outcome === 'cancel' ? undefined : controller.signal,
         onProgress: (event: Readonly<{ phase: string }>) => { progress.push(event); },
         onCommandReady: () => { progress.push({ phase: 'checkingDaemon' }); },
@@ -63,6 +67,9 @@ describe('local command acquisition lifecycle', () => {
       expect(error).toMatchObject(outcome === 'cancel' ? { name: 'AbortError' } : { code: `cli_acquisition_${phase}_failed` });
       expect(progress).toContainEqual({ phase: 'resolvingRelease' });
       expect(progress).not.toContainEqual({ phase: 'checkingDaemon' });
+      expect(await readDesktopInstallations({
+        bundleId: 'dev.happier.app', stateDir: options.processEnv.HAPPIER_DESKTOP_STATE_DIR,
+      })).toEqual([]);
       if (outcome !== 'cancel') {
         expect(progress).toContainEqual({ phase, failure: { cause: 'HTTP_403' } });
         expect(String(error)).toContain('403');
@@ -300,7 +307,7 @@ describe('resolveExplicitOrInstalledLocalFirstPartyCommand provenance', () => {
           HAPPIER_HOME_DIR: happierHomeDir,
           HAPPIER_STACK_REPO_DIR: join(rootDir, 'elsewhere'),
         },
-      })).toEqual({ command: managedPath, provenance: 'managed' });
+      })).toEqual({ command: managedPath, provenance: 'managed', versionId: '0.3.0' });
 
       // The binary alone is not enough: with the install record removed the very same runnable
       // payload is `override`, because nothing here recorded an install that was verified.
@@ -350,7 +357,7 @@ describe('resolveExplicitOrInstalledLocalFirstPartyCommand provenance', () => {
         releaseRing: 'stable',
         processEnv,
       });
-      expect(resolve()).toEqual({ command: managedPath, provenance: 'managed' });
+      expect(resolve()).toEqual({ command: managedPath, provenance: 'managed', versionId: '0.3.0' });
 
       // "Keep my own": that CLI wins even over a managed copy still on disk.
       await writeHappierCliChoice({ choice: { mode: 'own', command: npmHappier }, processEnv });

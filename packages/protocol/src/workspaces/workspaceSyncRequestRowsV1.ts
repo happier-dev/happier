@@ -11,7 +11,7 @@ import {
   type WorkspaceSyncRelationshipV1, type WorkspaceSyncRelationshipWriteActionInputV1,
 } from '../sessions/control/handoff/workspaceSyncSchemas.js';
 import { materializeWorkspaceSyncEndpointsV1 } from './workspaceRefMaterializationV1.js';
-import { resolveWorkspacePathBasenameV1, resolveWorkspaceRefV1, workspaceAddressFromRefV2 } from './workspaceRefResolutionV1.js';
+import { resolveWorkspaceRefV1, workspaceAddressFromRefV2 } from './workspaceRefResolutionV1.js';
 import { isManagedWorkspaceRefV2, WorkspaceRefV1Schema, type WorkspaceRefV1 } from './workspaceRefV1.js';
 import { deriveWorkspaceSyncRelationshipId } from './workspaceSyncRelationshipIdentity.js';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from './workspaceSyncTopology.js';
@@ -159,8 +159,7 @@ export async function prepareWorkspaceSyncRequestV1(input: Readonly<{
         sourceWorkspaceRefId: action.sourceWorkspaceRefId, sourceRootPath: action.checkout.rootPath,
         targetRootPath: action.targetPath, purpose: 'project_files_copy_once',
         ...(action.targetManaged ? { targetManaged: action.targetManaged } : { targetMachineId: action.targetMachineId }),
-      }, { nowMs: input.device.nowMs,
-        createId: () => resolveWorkspacePathBasenameV1(action.targetPath) ?? input.device.createId() });
+      }, { nowMs: input.device.nowMs, createId: input.device.createId });
       return { rows: WorkspaceSyncRequestRowsV1Schema.parse({ workspaceRefs: [pair.source, pair.target] }), async settle(result) { return result; } };
     }
     return await prepareCreation(action, input, true);
@@ -211,7 +210,7 @@ async function prepareCreation(action: WorkspaceSyncRelationshipWriteActionInput
       targetMachineId: action.targetMachineId, targetRootPath: action.targetPath,
       ...(action.purpose ? { purpose: action.purpose } : {}) }, {
       nowMs: device.nowMs,
-      createId: projectOpen ? () => resolveWorkspacePathBasenameV1(action.targetPath) ?? device.createId() : device.createId,
+      createId: device.createId,
     });
     if (action.purpose === 'worker_clean_copy'
       && (pair.target.projectKey ?? pair.target.id) !== (pair.source.projectKey ?? pair.source.id)) {
@@ -276,7 +275,7 @@ async function prepareCreation(action: WorkspaceSyncRelationshipWriteActionInput
       }));
     }
     // A refusal or a review the person still has to answer leaves no link behind. The answer itself stays the result.
-    const refused = projectResult?.kind === 'refused' && projectResult.effectAttempted !== true || projectResult?.kind === 'ambiguous';
+    const refused = projectResult?.kind === 'refused' || projectResult?.kind === 'ambiguous';
     if (staged && (refused || isDeferredReview(result) || isDefiniteRefusal(result))) await withdraw().catch(() => undefined);
     return result;
   } };

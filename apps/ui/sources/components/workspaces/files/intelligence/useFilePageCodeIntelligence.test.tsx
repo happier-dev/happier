@@ -76,6 +76,7 @@ vi.mock('@/sync/ops/machineLanguageIntelligence', () => ({
   machineLanguageIntelligenceApplyAction: machine.apply,
 }));
 
+const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
 const { AppPaneProvider } =
   await import('@/components/appShell/panes/AppPaneProvider');
 const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
@@ -794,9 +795,11 @@ describe('File-page intelligence composition', () => {
     { width: 390, count: 1, hasMore: true },
     { width: 1440, count: 0, hasMore: false },
     { width: 390, count: 0, hasMore: false },
+    { width: 1440, count: 0, hasMore: false, failed: true },
+    { width: 390, count: 0, hasMore: false, failed: true },
   ])(
-    'preserves semantic reference completeness in the presentation ($width px, $count rows, hasMore=$hasMore)',
-    async ({ width, count, hasMore }) => {
+    'distinguishes semantic reference failures from complete and partial answers ($width px, $count rows, hasMore=$hasMore, failed=$failed)',
+    async ({ width, count, hasMore, failed }) => {
       const { Dimensions } = await import('react-native');
       const dimensions = vi
         .spyOn(Dimensions, 'get')
@@ -815,6 +818,7 @@ describe('File-page intelligence composition', () => {
           acceptsExternalChanges: false,
         },
       });
+      if (failed) machine.query.mockResolvedValueOnce({ status: 'error', errorCode: 'request_failed' });
       machine.query.mockResolvedValue({
         status: 'ok',
         kind: 'references',
@@ -856,6 +860,11 @@ describe('File-page intelligence composition', () => {
             .getCurrent()
             .controller?.references({ line: 0, character: 7 });
         });
+        if (failed) {
+          expect(screen.findHostByTestId('code-references-failed')).not.toBeNull();
+          expect(screen.findAllByType(CodeReferencesList)).toHaveLength(0);
+          await screen.pressByTestIdAsync('code-references-retry');
+        }
         await vi.waitFor(() =>
           expect(screen.findAllByType(CodeReferencesList)).toHaveLength(1),
         );
@@ -1471,7 +1480,16 @@ describe('File-page intelligence composition', () => {
     expect(machine.query).not.toHaveBeenCalled();
   });
 
-  it('shows schema documentation from Info at cursor inside a JSON property string', async () => {
+  it.each(['menu', 'keyboard'] as const)('shows schema documentation from Info at cursor via %s', async (entryPoint) => {
+    const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
+    const settings = storage.getState().settings;
+    function Wrapper({ children }: React.PropsWithChildren) {
+      return (
+        <KeyboardShortcutProvider handlers={{}}>
+          <PageWrapper>{children}</PageWrapper>
+        </KeyboardShortcutProvider>
+      );
+    }
     const text = '{"$schema":"./schema.json","flavour":12}\n';
     let cursorCharacter = 30;
     const liveValue = { get: () => text };
@@ -1523,15 +1541,42 @@ describe('File-page intelligence composition', () => {
             editorHandleRef,
           }),
         ),
-      { wrapper: PageWrapper },
+      { wrapper: Wrapper },
     );
     const layer = hook.getCurrent().layer;
-    if (!layer)
-      throw new Error('Expected the existing intelligence card layer');
+    if (!layer) throw new Error('Expected the existing intelligence card layer');
     const screen = await renderScreen(layer);
-    await act(async () => {
-      hook.getCurrent().menuCommands?.['code.showInfo']();
-    });
+    const editor = document.createElement('textarea');
+    if (entryPoint === 'keyboard') {
+      document.body.append(editor);
+      editor.focus();
+    }
+    try {
+      expect(screen.findAllByType(CodeIntelligenceCard)[0]?.props.open).toBe(false);
+      if (entryPoint === 'keyboard') await act(async () => storage.getState().applySettingsLocal({
+        keyboardShortcutOverridesV1: { 'code.showInfo': [{ binding: 'Mod+Alt+i' }] },
+      }));
+      await act(async () => {
+        if (entryPoint === 'menu') {
+          hook.getCurrent().menuCommands?.['code.showInfo']();
+          return;
+        }
+        expect(document.activeElement).toBe(editor);
+        const typing = new window.KeyboardEvent('keydown', { key: 'i', code: 'KeyI', bubbles: true, cancelable: true });
+        expect(editor.dispatchEvent(typing)).toBe(true);
+        expect(machine.query).not.toHaveBeenCalled();
+        const info = new window.KeyboardEvent('keydown', {
+          key: 'i', code: 'KeyI', ctrlKey: true, altKey: true, bubbles: true, cancelable: true,
+        });
+        expect(editor.dispatchEvent(info)).toBe(false);
+      });
+      expect(screen.findAllByType(CodeIntelligenceCard)[0]?.props.open).toBe(true);
+    } finally {
+      editor.remove();
+      if (entryPoint === 'keyboard') await act(async () => storage.getState().applySettingsLocal({
+        keyboardShortcutOverridesV1: settings.keyboardShortcutOverridesV1,
+      }));
+    }
     await vi.waitFor(() =>
       expect(
         screen.findAllByType(CodeIntelligenceCard)[0]?.props.model.hover,
@@ -1552,6 +1597,7 @@ describe('File-page intelligence composition', () => {
     expect(screen.findAllByType(CodeIntelligenceCard)[0]?.props.open).toBe(
       true,
     );
+    expect(machine.query).toHaveBeenCalledTimes(1);
     expect(machine.fallback).not.toHaveBeenCalled();
 
     let finishHover!: (result: LanguageIntelligenceQueryResult) => void;
@@ -1620,14 +1666,25 @@ describe('File-page intelligence composition', () => {
     });
   });
 
+  it('marks the reference at its source offsets when tabs precede it', async () => {
+    const screen = await renderScreen(
+      <CodeReferencesList rows={[{
+        path: 'src/a.ts', line: 0, startCharacter: 8, endCharacter: 14,
+        lineText: '\tlet x=\tneedle();',
+      }]} textMatches={false} partial={false} searching={false} progress={null} onOpen={() => {}} />,
+    );
+    expect(screen.findAll((node) => node.props.children === 'needle').length).toBeGreaterThan(0);
+  });
+
   it.each(['modifier', 'cursor', 'card'] as const)(
     'opens the existing explanation only when an outside-only definition settles (%s)',
     async (entry) => {
+      const markdown = '```ts\nfunction resolve(): Promise<number>\n```\n\nResolves the requested value.';
       let settle!: (result: LanguageIntelligenceQueryResult) => void;
       machine.query.mockImplementation(
         (_machine, request: LanguageIntelligenceQueryInput) =>
           request.kind === 'hover'
-            ? Promise.resolve({ status: 'ok', kind: 'hover', sections: [] })
+            ? Promise.resolve({ status: 'ok', kind: 'hover', sections: [{ serverId: 'ts', label: 'TS', markdown }] })
             : new Promise((resolve) => {
                 settle = resolve;
               }),
@@ -1650,14 +1707,14 @@ describe('File-page intelligence composition', () => {
       const before = hook.getCurrent().layer;
       expect(before).not.toBeNull();
       if (!before) throw new Error('Expected the existing card layer');
+      const card = await renderScreen(before);
       const interaction = before.props.interaction as { getState(): unknown };
       if (entry === 'card') {
-        const screen = await renderScreen(before);
         await act(async () => {
           hook.getCurrent().menuCommands?.['code.showInfo']();
         });
         await act(async () => {
-          screen.findAllByType(CodeIntelligenceCard)[0]?.props.onDefinition();
+          card.findAllByType(CodeIntelligenceCard)[0]?.props.onDefinition();
         });
       } else
         await act(async () => {
@@ -1692,6 +1749,14 @@ describe('File-page intelligence composition', () => {
         via: 'command',
         references: false,
       });
+      await vi.waitFor(() => expect(card.findAllByType(CodeIntelligenceCard)[0]?.props.model).toMatchObject({
+        outsidePath: '/managed/lib.d.ts',
+        hover: {
+          signature: { language: 'ts', code: 'function resolve(): Promise<number>' },
+          documentation: 'Resolves the requested value.',
+        },
+      }));
+      expect(navigation.push).not.toHaveBeenCalled();
     },
   );
 
@@ -2078,7 +2143,6 @@ describe('File-page intelligence composition', () => {
   );
 
   it('quotes current saved bytes after Format restores the version preceding an editor save', async () => {
-    await prepareSessionDraftPersistenceStorage();
     const formatted = '  const total: string = lineTotal(item);';
     const unformatted = '            const total:string=lineTotal(item);';
     const formattedHash = 'a'.repeat(64);
@@ -2132,16 +2196,6 @@ describe('File-page intelligence composition', () => {
           );
         }),
     );
-    const settingsScope = { serverId: scope.serverId, accountId: 'account-a' };
-    const previous = loadAccountSettings(settingsScope);
-    saveAccountSettings(
-      settingsScope,
-      {
-        ...settingsParse(previous.settings),
-        filesAskWithoutSessionTarget: 'session',
-      },
-      previous.version ?? 0,
-    );
     const hook = await renderHook(
       ({ text, hash }) => {
         const editor = useRetainedEditor('a', text, true, 'file', hash);
@@ -2156,6 +2210,7 @@ describe('File-page intelligence composition', () => {
         return {
           editor,
           page,
+          pane: useAppPaneScope('intelligence-page'),
           producer: useCodeIntelligencePaneProducer('intelligence-page'),
         };
       },
@@ -2225,24 +2280,22 @@ describe('File-page intelligence composition', () => {
       await act(async () => {
         expect(await hook.getCurrent().producer?.ask?.run()).toBe(true);
       });
-      const draftId = navigation.push.mock.calls[0]?.[0].params.draftId;
-      const draft = readNewSessionDraftFromRepository({
-        scope: settingsScope,
-        draftId,
+      const draft = hook.getCurrent().pane.scopeState?.details.tabs
+        .find((tab) => tab.kind === 'executionRunLauncher');
+      expect(draft?.resource).toMatchObject({
+        kind: 'executionRunLauncher',
+        mode: 'conversation',
+        initialInstructions: expect.stringContaining(formatted),
       });
-      expect(draft?.input).toContain(formatted);
-      expect(draft?.input).not.toContain(unformatted);
+      expect(draft?.resource).not.toMatchObject({
+        initialInstructions: expect.stringContaining(unformatted),
+      });
       expect(hook.getCurrent().editor.readSnapshot()).toMatchObject({
         savedText: formatted,
         dirty: false,
       });
     } finally {
       await hook.unmount();
-      saveAccountSettings(
-        settingsScope,
-        settingsParse(previous.settings),
-        previous.version ?? 0,
-      );
     }
   });
 

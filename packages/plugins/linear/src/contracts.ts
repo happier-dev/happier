@@ -30,6 +30,7 @@ export const LINEAR_ACTIONS = {
   transition: 'linear/transition', comment: 'linear/comment',
   listScopeUnits: 'linear/list-scope-units',
   automationSetup: 'linear/automation-setup',
+  automationAssignmentSetup: 'linear/automation-assignment-setup',
   automationIssueRead: 'linear/automation-issue-read',
   automationWebhook: 'linear/automation-webhook',
 } as const;
@@ -57,6 +58,12 @@ export const LinearIssueSchema = defineProtocolObject({
 export type LinearIssue = ReturnType<typeof LinearIssueSchema.parse>;
 export const LINEAR_CREATE_FIELDS = ['title', 'body', 'assigneeIds', 'labelIds', 'scopeId', 'projectId', 'priority', 'dueDate', 'estimate', 'parent'] as const;
 export const LINEAR_EDIT_FIELDS = LINEAR_CREATE_FIELDS.filter((field) => field !== 'scopeId');
+
+// Triage cannot offer a label picker until Linear provides a directory of native label IDs.
+export const LINEAR_TRIAGE_TASK_FIELDS = {
+  createFields: LINEAR_CREATE_FIELDS.filter(field => field !== 'labelIds'),
+  editFields: LINEAR_EDIT_FIELDS.filter(field => field !== 'labelIds'),
+};
 
 const involvement = defineProtocolUnion([
     defineProtocolLiteral('mine'), defineProtocolLiteral('assignee'), defineProtocolLiteral('author'),

@@ -277,6 +277,7 @@ function StreamedBrowserView(props: Readonly<{
     runtime: BrowserStreamedSurfaceRuntime | null;
     agent: BrowserShellAgentPresence | null;
     onPageRectChange?: (rect: BrowserStreamedPageRect | null) => void;
+    onPagePress?: React.ComponentProps<typeof BrowserStreamedTarget>['onPagePress'];
     onOpenPageHere?: () => void;
     onClosePage?: () => void;
     pageHost: string | null;
@@ -287,7 +288,7 @@ function StreamedBrowserView(props: Readonly<{
     const identity = useBrowserSessionAgentIdentity(props.agent);
     const runtime = useBrowserStreamedPicture(props.runtime);
     return <BrowserStreamedTarget runtime={runtime} agentName={identity.name} agentless={identity.agentless} onPageRectChange={props.onPageRectChange}
-        onOpenPageHere={props.onOpenPageHere} onClosePage={props.onClosePage} pageHost={props.pageHost}
+        onPagePress={props.onPagePress} onOpenPageHere={props.onOpenPageHere} onClosePage={props.onClosePage} pageHost={props.pageHost}
         humanInControl={props.humanInControl} chromeTabEnd={props.chromeTabEnd} testID={props.testID} />;
 }
 
@@ -311,10 +312,12 @@ function LocalPreviewView(props: Readonly<{
     target: Extract<BrowserControlViewState['target'], { kind: 'localServicePreview' }>;
     preview: LocalServicePreviewRow | null;
     previewSnapshotComplete: boolean;
+    admittedPreviewId?: string;
     serverId?: string | null;
     profileId?: string | null;
     lifecycleState?: BrowserSurfaceLifecycleState;
     occlusionProbe?: () => boolean;
+    onHoveredLinkChange?: (destination: string | null) => void;
     diagnostics?: BrowserDiagnosticsEngineBridgeConfig;
     automation?: BrowserAutomationEngineBridgeConfig;
     navigationKey?: string;
@@ -337,7 +340,7 @@ function LocalPreviewView(props: Readonly<{
         && preview.nativeDirect.machineId === preview.resource.machineId);
     const access = useNativeDirectPreview({
         // These are routing identities. The selected Home resolves the actual current registration.
-        previewId: preview?.previewId ?? target.targetId,
+        previewId: preview?.previewId ?? props.admittedPreviewId ?? target.targetId,
         machineId: preview?.resource.machineId ?? target.machineId,
         serverId: props.serverId,
         enabled: !ended && lifecycleAllowsLease && (view.engineKind === 'webIframe' || view.engineKind === 'nativeWebView' || view.engineKind === 'desktopWebView'),
@@ -351,6 +354,11 @@ function LocalPreviewView(props: Readonly<{
             ?? (props.navigationCommand?.kind === 'reload' ? props.navigationCommand.commandId : undefined),
     });
     const onLifecycle = props.onLifecycle;
+    const previewOrigin = access.serverOrigin;
+    // Before paint, so the address never names the Home's relay host while its page is loading.
+    React.useLayoutEffect(() => {
+        if (previewOrigin && previewOrigin !== view.previewOrigin) onLifecycle?.({ kind: 'previewAdmitted', origin: previewOrigin });
+    }, [previewOrigin, view.previewOrigin, onLifecycle]);
     const reasonCode = ended ? 'preview_ended' : access.reasonCode;
     // The Home has no private preview route: its registration said so, or its access refusal does.
     const privateRouteUnavailable = noServerRoute || access.reasonCode === 'preview_private_route_unavailable';
@@ -399,6 +407,7 @@ function LocalPreviewView(props: Readonly<{
             profileId={props.profileId}
             lifecycleState={props.lifecycleState}
             occlusionProbe={props.occlusionProbe}
+            onHoveredLinkChange={props.onHoveredLinkChange}
             testID={`${testID}-frame`}
             navigationKey={props.navigationKey}
             navigationCommand={props.navigationCommand}
@@ -420,14 +429,17 @@ export function BrowserViewHost(props: Readonly<{
      */
     onViewLifecycle?: (target: BrowserViewLifecycleTarget, signal: BrowserViewLifecycleSignal) => void;
     lifecycleState?: BrowserSurfaceLifecycleState;
+    onHoveredLinkChange?: (destination: string | null) => void;
     /** The app draws over the page: a native child view would otherwise paint above that drawing. */
     occlusionProbe?: () => boolean;
     navigationEffect?: BrowserControlCommandEffect | null;
     localServicePreviewState?: LocalServicePreviewState | null;
     localServicePreviewServerId?: string | null;
+    localServicePreviewAdmission?: Readonly<{ targetId: string; previewId: string }>;
     pluginUiProjection?: PluginUiProjectionModel | null;
     projectionInteractionEnabled?: boolean;
     simulatorPreviewRuntime?: SimulatorPreviewSurfaceRuntime | null;
+    onSimulatorRecordingViewAttached?: NonNullable<React.ComponentProps<typeof SimulatorPreviewTarget>['recordingView']>['onViewAttached'];
     diagnosticsBridge?: BrowserDiagnosticsEngineBridgeConfig | null;
     browserAutomation?: Readonly<{
         controlService: BrowserAutomationControlService;
@@ -444,6 +456,7 @@ export function BrowserViewHost(props: Readonly<{
     agent?: BrowserShellAgentPresence | null;
     /** Where a streamed view's page is drawn inside this host, for the agent cursor. */
     onStreamedPageRectChange?: (rect: BrowserStreamedPageRect | null) => void;
+    onPagePress?: React.ComponentProps<typeof BrowserStreamedTarget>['onPagePress'];
     onOpenStreamedPageHere?: () => void;
     /** The shown Chrome tab ended: what it says, over its last picture. */
     chromeTabEnd?: React.ComponentProps<typeof BrowserStreamedTarget>['chromeTabEnd'];
@@ -485,12 +498,15 @@ export function BrowserViewHost(props: Readonly<{
             view={view}
             target={view.target}
             preview={localPreview}
+            admittedPreviewId={props.localServicePreviewAdmission?.targetId === view.target.targetId
+                ? props.localServicePreviewAdmission.previewId : undefined}
             previewSnapshotComplete={props.localServicePreviewState?.generatedAt != null
                 && props.localServicePreviewState.refreshState === 'idle'}
             serverId={props.localServicePreviewServerId}
             profileId={props.browserProfile?.profileId}
             lifecycleState={props.lifecycleState}
             occlusionProbe={props.occlusionProbe}
+            onHoveredLinkChange={props.onHoveredLinkChange}
             testID={testID}
             navigationKey={frameNavigationKey}
             navigationCommand={frameNavigationCommand}
@@ -537,6 +553,7 @@ export function BrowserViewHost(props: Readonly<{
                 navigationCommand={frameNavigationCommand}
                 onLifecycle={onViewLifecycle}
                 lifecycleState={props.lifecycleState}
+                onHoveredLinkChange={props.onHoveredLinkChange}
                 occlusionProbe={props.occlusionProbe}
                 nowMs={props.nowMs}
                 reasonCode={resolveBrowserViewUnavailableReasonCode(view)}
@@ -550,6 +567,7 @@ export function BrowserViewHost(props: Readonly<{
                     runtime={props.streamedBrowserRuntime ?? null}
                     agent={props.agent ?? null}
                     onPageRectChange={props.onStreamedPageRectChange}
+                    onPagePress={props.onPagePress}
                     onOpenPageHere={props.onOpenStreamedPageHere}
                     onClosePage={props.onClosePage}
                     pageHost={readBrowserPageHost(view?.currentUrl ?? null)}
@@ -570,6 +588,9 @@ export function BrowserViewHost(props: Readonly<{
                         nowMs: props.nowMs,
                     })}
                     actions={props.simulatorPreviewRuntime?.actions ?? EMPTY_SIMULATOR_PREVIEW_ACTIONS}
+                    recordingView={props.onSimulatorRecordingViewAttached ? {
+                        browserSessionId: view.browserSessionId, viewId: view.viewId, onViewAttached: props.onSimulatorRecordingViewAttached,
+                    } : undefined}
                     testID={`${testID}-simulator`}
                 />
             </View>

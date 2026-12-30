@@ -34,6 +34,11 @@ export function resolveUniversalSearchInvocationScope(input: Readonly<{
 /** What Search opens on: everything (default), or one session's terminals (Jump, terminal lab B4). */
 export type UniversalSearchSourceFocus = 'files' | 'fileContent' | 'symbols';
 
+export type UniversalSearchFileSearchMode = Readonly<{
+    source: UniversalSearchSourceFocus;
+    replace?: boolean;
+}>;
+
 export type UniversalSearchOpenOptions = Readonly<{
     terminals?: TerminalJumpTarget;
     source?: UniversalSearchSourceFocus;
@@ -46,6 +51,8 @@ export type UniversalSearchOpenOptions = Readonly<{
 export type UniversalSearchRuntime = Readonly<{
     open(query?: string, scope?: UniversalSearchScopeSeed, options?: UniversalSearchOpenOptions): void;
     buildCommands(activeSessionId?: string | null, scope?: UniversalSearchScopeSeed, symbols?: WorkspaceSymbolSearchInput): readonly Command[];
+    ownsOpenModal?(modalId: string): boolean;
+    subscribeSavedWorkflowCommands?(onChange: () => void): () => void;
     subscribeModelFavorites?(sessionId: string | null, serverId: string | null | undefined, onChange: () => void): (() => void) | undefined;
     /** Retained only while the native Search route owns this invocation. */
     routeSymbols?: WorkspaceSymbolSearchInput;

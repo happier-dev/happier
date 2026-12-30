@@ -40,6 +40,7 @@ type McpResourceSubscriptionRecord = {
     chain: Promise<void>;
     disposed: boolean;
     disposePromise: Promise<void> | null;
+    retire(): void;
     dispose(): Promise<void>;
 };
 
@@ -251,7 +252,21 @@ export function createStableDeclaredMcpTransportConnector(params?: Readonly<{
         const lifetimeSignal = composeSignals(seed.signal, signal);
         const clientInfo = { name: 'happier-plugin-mcp', version: '1.0.0' };
         const capabilities = elicitation.mode === 'hostMediated' ? { elicitation: { form: {} } } : {};
-        const peer = { clientInfo, capabilities, signal: lifetimeSignal };
+        const subscriptions = new Map<string, {
+            ready: Promise<void>;
+            listeners: Set<McpResourceSubscriptionRecord>;
+        }>();
+        const retireResourceWatch = (uri: string) => {
+            const watch = subscriptions.get(uri);
+            if (!watch) return;
+            subscriptions.delete(uri);
+            for (const subscription of watch.listeners) {
+                subscription.retire();
+                subscription.disposePromise ??= Promise.resolve();
+            }
+            watch.listeners.clear();
+        };
+        const peer = { clientInfo, capabilities, signal: lifetimeSignal, onResourceWatchEnded: retireResourceWatch };
         let preparedStdio: PreparedMcpStdioTransport | undefined;
         let releaseExecutable: (() => void) | null = null;
         const release = () => {
@@ -292,19 +307,10 @@ export function createStableDeclaredMcpTransportConnector(params?: Readonly<{
                 finally { release(); }
             }
         };
-        const subscriptions = new Map<string, {
-            ready: Promise<void>;
-            listeners: Set<McpResourceSubscriptionRecord>;
-        }>();
-        client.onclose = () => {
-            for (const watch of subscriptions.values()) {
-                for (const subscription of watch.listeners) {
-                    subscription.disposed = true;
-                    subscription.disposePromise ??= Promise.resolve();
-                }
-            }
-            subscriptions.clear();
+        const retireSubscriptions = () => {
+            for (const uri of subscriptions.keys()) retireResourceWatch(uri);
         };
+        client.onclose = retireSubscriptions;
         const dispatchSubscriptionUpdate = async (uri: string) => {
             await Promise.all([...(subscriptions.get(uri)?.listeners ?? [])].flatMap((subscription) => {
                 if (subscription.disposed) return [];
@@ -457,10 +463,13 @@ export function createStableDeclaredMcpTransportConnector(params?: Readonly<{
                     chain: Promise.resolve(),
                     disposed: false,
                     disposePromise: null,
-                    dispose() {
-                        if (subscription.disposePromise !== null) return subscription.disposePromise;
+                    retire() {
                         subscription.disposed = true;
                         options.signal?.removeEventListener('abort', onAbort);
+                    },
+                    dispose() {
+                        if (subscription.disposePromise !== null) return subscription.disposePromise;
+                        subscription.retire();
                         currentWatch.listeners.delete(subscription);
                         if (currentWatch.listeners.size === 0) {
                             subscriptions.delete(uri);
@@ -505,14 +514,8 @@ export function createStableDeclaredMcpTransportConnector(params?: Readonly<{
             },
             dispose() {
                 if (connectionDisposePromise !== null) return connectionDisposePromise;
-                connectionDisposePromise = (async () => {
-                    try {
-                        await Promise.allSettled([...subscriptions.values()].flatMap((watch) =>
-                            [...watch.listeners].map((subscription) => subscription.dispose())));
-                    } finally {
-                        await close();
-                    }
-                })();
+                retireSubscriptions();
+                connectionDisposePromise = close();
                 return connectionDisposePromise;
             },
         });

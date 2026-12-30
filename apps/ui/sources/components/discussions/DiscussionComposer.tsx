@@ -1,3 +1,7 @@
+import { useNewSessionDockBlocksComposerFocus } from '@/components/sessions/new/navigation/newSessionEntry';
+import { registerLocalDraftComposerFocus } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
+import { discussionDraftFocusKey } from './useDiscussionDraft';
+
 import type { DiscussionParticipantRoster } from './useDiscussionParticipantManagement';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import * as React from 'react';
@@ -16,9 +20,10 @@ import type { AutocompleteSuggestion } from '@/components/autocomplete/autocompl
 import { matchesComposerSuggestionQuery, type ComposerSuggestionCatalogs } from '@/components/autocomplete/composerSuggestionCatalogs';
 import type { TranscriptAccountActor } from '@happier-dev/session-core/messages';
 import { resolveAccountActorName } from '@/sync/domains/account/accountActorPresentation';
-import type { DiscussionInitialParticipantV1, DiscussionModelParticipantV1 } from '@happier-dev/protocol/discussions/participants';
+import type { DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
 import type { SessionResponsibilityCandidateV1 } from '@happier-dev/protocol/sessions/access/sessionResponsibilityV1';
 import type { ExpressionAttachmentHandler } from '@/components/expressions/ExpressionComposerControl';
+import type { ExpressionAttachmentDelivery } from '@/components/expressions/expressionChoice';
 import { AgentInput } from '@/components/sessions/agentInput';
 import { ComposerAuxiliaryFrame } from '@/components/sessions/shell/view/ComposerAuxiliaryFrame';
 import type { AgentInputSendOptions } from '@/components/sessions/agentInput/agentInputSendOptions';
@@ -53,14 +58,14 @@ import { DiscussionComposerMount } from './DiscussionComposerMount';
 import { DiscussionComposerPluginContributions } from './DiscussionComposerPluginContributions';
 import { createMentionActionChip } from '@/components/sessions/agentInput/definitions/createMentionActionChip';
 import { createRecipientMultiSelectActionChip } from '@/components/sessions/agentInput/definitions/createRecipientActionChip';
+import { describeUnstartedMember, readDiscussionAddressing, type DiscussionRecipientSelection } from './useDiscussionRecipientSelection';
 import type { RecipientMultiSelectModel } from '@/components/sessions/agentInput/routing/recipientMultiSelectModel';
 import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { readComposerSessionSuggestionDisplay } from '@/sync/domains/input/suggestionSession';
-import { getStorage } from '@/sync/domains/state/storage';
-import { resolveExecutableModelParticipantDisplay } from '@/components/sessions/authoring/useExecutableParticipantLabel';
+import { discussionParticipantSessionId, labelDiscussionAgentMentions, resolveDiscussionParticipantPresentations } from './discussionParticipantPresentation';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import { parseComposerSuggestionQuery } from '@/components/autocomplete/composerSuggestionGrammar';
 
@@ -175,6 +180,7 @@ export function DiscussionComposer(props: Readonly<{
     onChange: (value: DiscussionComposerValue) => void;
     disabled: boolean;
     isSendDisabled?: boolean;
+    expressionMediaDelivery?: ExpressionAttachmentDelivery;
     /** The repository is still settling this submission; AgentInput owns its pending affordance. */
     isSending?: boolean;
     onSend: (content: ReturnType<typeof buildDiscussionContent>, attachments?: DiscussionAttachmentSendSubmission) => void;
@@ -185,7 +191,7 @@ export function DiscussionComposer(props: Readonly<{
     /** The page's own composer controls after `@` (a running Discussion's Run…). */
     extraActionChips?: readonly AgentInputExtraActionChip[];
     /** Who this draft addresses by default (C3 DISC-18): the session Send to chip, leading the rail. */
-    recipients?: RecipientMultiSelectModel<unknown>;
+    recipients?: RecipientMultiSelectModel<unknown> & Partial<Pick<DiscussionRecipientSelection, 'withMentions'>>;
     /**
      * A New Discussion's chosen invitees: before a roster exists they are who `@` can address in the
      * first message (C3 §6.1), with the names the page already resolved for them.
@@ -193,6 +199,8 @@ export function DiscussionComposer(props: Readonly<{
     invited?: Readonly<{ participants: readonly DiscussionInitialParticipantV1[]; accounts: ReadonlyMap<string, TranscriptAccountActor> }>;
     /** What this draft is about (the passage it comments on, the message it answers), in the composer's badge row. */
     contextItems?: readonly AgentInputAttachmentsRowItem[];
+    /** Whether the draft holds files or other added material beside its words. */
+    onCarriesMaterialChange?: (carries: boolean) => void;
     /** Opened for writing (a comment just started): the field takes the caret once, when it can. */
     focusOnOpen?: boolean;
 } & DiscussionComposerPresentation>): React.ReactElement {
@@ -200,8 +208,8 @@ export function DiscussionComposer(props: Readonly<{
     const disabled = externalComment === undefined && props.disabled;
     const controlsDisabled = disabled || (externalComment?.disabled ?? props.isSendDisabled === true);
     const recordingVisibility = useSessionRecordingVisibility(availability === 'available' && !disabled);
-    const currentContext = React.useRef({ accountLifetime, discussionId: props.discussionId, disabled, availability, roster: props.roster, invited: props.invited });
-    currentContext.current = { accountLifetime, discussionId: props.discussionId, disabled, availability, roster: props.roster, invited: props.invited };
+    const currentContext = React.useRef({ accountLifetime, discussionId: props.discussionId, disabled, availability, roster: props.roster, invited: props.invited, recordingVisibility });
+    currentContext.current = { accountLifetime, discussionId: props.discussionId, disabled, availability, roster: props.roster, invited: props.invited, recordingVisibility };
     const mounted = React.useRef(true);
     React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
     const sending = React.useRef<Readonly<{ accountLifetime: ServerAccountScopeLifetime; discussionId: string | undefined }> | null>(null);
@@ -317,12 +325,15 @@ export function DiscussionComposer(props: Readonly<{
         const roster = props.discussionId && candidateRoster?.discussionId === props.discussionId ? candidateRoster : null;
         const sessions: Array<NonNullable<ComposerSuggestionCatalogs['sessions']>[number]> = [];
         const sessionIds = new Set<string>();
-        const modelParticipants: DiscussionModelParticipantV1[] = [];
+        const rosterParticipants = roster?.participants ?? [];
+        const presentations = resolveDiscussionParticipantPresentations(rosterParticipants, scope.serverId, [], recordingVisibility);
+        const rosterSessions = new Map<string, typeof presentations[number]>();
         if (roster) {
-            for (const participant of roster.participants) {
-                if (participant.participant.kind === 'session') sessionIds.add(participant.participant.sessionId);
-                else if ('sessionId' in participant && participant.sessionId) sessionIds.add(participant.sessionId);
-                else if ('launch' in participant) modelParticipants.push(participant);
+            for (const [index, participant] of rosterParticipants.entries()) {
+                const sessionId = discussionParticipantSessionId(participant);
+                if (sessionId === null) continue;
+                sessionIds.add(sessionId);
+                rosterSessions.set(sessionId, presentations[index]!);
             }
         } else if (invited) {
             for (const participant of invited.participants) {
@@ -336,33 +347,43 @@ export function DiscussionComposer(props: Readonly<{
             }
         }
         for (const sessionId of sessionIds) {
-            if (!recordingVisibility({ serverId: scope.serverId, sessionId })) continue;
-            const display = readComposerSessionSuggestionDisplay({ serverId: scope.serverId, sessionId });
+            const presentation = rosterSessions.get(sessionId);
+            if (presentation ? presentation.privateSession : !recordingVisibility({ serverId: scope.serverId, sessionId })) continue;
+            const display = presentation?.sessionDisplay === undefined
+                ? readComposerSessionSuggestionDisplay({ serverId: scope.serverId, sessionId })
+                : presentation.sessionDisplay;
             const neutralLabel = t('session.collaboration.discussion.participants.session');
             sessions.push({
                 id: sessionId,
-                title: display?.title || neutralLabel,
+                title: presentation?.label ?? display?.title ?? neutralLabel,
                 serverId: scope.serverId,
                 workspaceLabel: display?.workspaceLabel ?? null,
-                agentLabel: display?.agentLabel ?? neutralLabel,
-                agentId: display?.agentId ?? null,
-                machineId: display?.machineId ?? null,
+                agentLabel: display?.agentLabel ?? presentation?.label ?? neutralLabel,
+                agentId: presentation?.agentId ?? display?.agentId ?? null,
+                machineId: presentation?.machineId ?? display?.machineId ?? null,
                 lastActivityAt: display?.lastActivityAt ?? null,
             });
         }
         const accountMentions: ComposerAccountMentionSource = {
             search: async ({ query, limit }) => {
                 const people = new Map<string, SessionResponsibilityCandidateV1>();
+                const addMatchingLocalAccount = (actor: Parameters<typeof projectAccountMentionCandidate>[0]) => {
+                    const candidate = projectAccountMentionCandidate(actor, scope.accountId);
+                    if (matchesComposerSuggestionQuery(candidate.profile.name ?? '', query)
+                        || matchesComposerSuggestionQuery(candidate.profile.username ?? '', query)) {
+                        people.set(candidate.accountId, candidate);
+                    }
+                };
                 if (invited) {
                     for (const participant of invited.participants) {
                         if (participant.kind !== 'account' || participant.accountId === scope.accountId) continue;
                         const actor = invited.accounts.get(participant.accountId);
-                        if (actor) people.set(participant.accountId, projectAccountMentionCandidate(actor, scope.accountId));
+                        if (actor) addMatchingLocalAccount(actor);
                     }
                 } else if (roster) {
                     for (const actor of roster.accountActors ?? []) {
                         if (actor.accountId === scope.accountId) continue;
-                        people.set(actor.accountId, projectAccountMentionCandidate(actor, scope.accountId));
+                        addMatchingLocalAccount(actor);
                     }
                 }
                 if (peopleCandidates?.kind === 'succeeded') {
@@ -375,7 +396,7 @@ export function DiscussionComposer(props: Readonly<{
                         } });
                     }
                 } else if (!roster && !invited) throw new Error('Discussion candidates unavailable');
-                const matches = [...people.values()].filter((person) => !query || matchesComposerSuggestionQuery(person.profile.name ?? person.profile.username ?? '', query));
+                const matches = [...people.values()];
                 return { candidates: matches.slice(0, limit), hasMore: matches.length > limit
                     || (peopleCandidates?.kind === 'succeeded' && peopleCandidates.value.nextCursor !== null) };
             },
@@ -397,19 +418,27 @@ export function DiscussionComposer(props: Readonly<{
         if (roster && parsedQuery?.trigger === '@') {
             const scoped = resolveComposerSuggestionScope('@', parsedQuery.query);
             if (scoped.kind === null || scoped.kind === 'session') {
-                const machines = getStorage().getState().machineListByServerId[scope.serverId] ?? [];
                 const limit = resolveComposerSuggestionKind('session').limit;
+                const readInviterName = (accountId: string | null | undefined) => {
+                    const actor = accountId ? roster.accountActors?.find(entry => entry.accountId === accountId) : undefined;
+                    const profile = actor && projectAccountMentionCandidate(actor, scope.accountId).profile;
+                    return profile?.name ?? profile?.username ?? null;
+                };
                 let sessionCount = suggestions.filter(suggestion => suggestion.kind === 'session').length;
-                for (const participant of modelParticipants) {
-                    const display = resolveExecutableModelParticipantDisplay(participant.launch, machines);
-                    if (!matchesComposerSuggestionQuery(display.displayLabel, scoped.scopedQuery)) continue;
+                for (const [index, participant] of rosterParticipants.entries()) {
                     if (sessionCount >= limit) break;
-                    const payload = buildDiscussionModelSlotMentionPayload(participant.participant.participantSlotId, display.displayLabel);
+                    if (!('sessionId' in participant) || participant.sessionId !== null) continue;
+                    const display = presentations[index]!;
+                    if (!matchesComposerSuggestionQuery(display.label, scoped.scopedQuery)) continue;
+                    const payload = buildDiscussionModelSlotMentionPayload(participant.participant.participantSlotId, display.label);
                     suggestions.push({ kind: 'session', key: `${DISCUSSION_MODEL_SUGGESTION_KEY_PREFIX}${participant.participant.participantSlotId}`,
-                        text: formatInlineReferenceTokenV1(payload), label: display.displayLabel,
+                        text: formatInlineReferenceTokenV1(payload), label: display.label,
                         structuredInput: payload,
+                        // Only whoever invited it can start it; the others see it with that reason.
+                        ...('launch' in participant ? {} : { disabled: true as const,
+                            description: describeUnstartedMember(readInviterName(participant.invitedByAccountId)) }),
                         ...(display.agentId ? { icon: <SessionAgentCatalogIdentityIcon agentId={display.agentId}
-                            machineId={participant.launch.executionTarget.machineId} serverId={scope.serverId} size={16} /> } : {}),
+                            machineId={display.machineId} serverId={scope.serverId} size={16} /> } : {}),
                     });
                     sessionCount++;
                 }
@@ -421,6 +450,11 @@ export function DiscussionComposer(props: Readonly<{
                 : (invited?.participants ?? []).flatMap(participant => participant.kind === 'account' ? [participant.accountId] : [])),
             sessionIds: hereSessionIds,
             group: t('session.collaboration.discussion.participants.hereGroup'),
+            ...(roster ? { agentKeys: rosterParticipants.map(participant => {
+                const sessionId = discussionParticipantSessionId(participant);
+                return sessionId !== null ? `session-${sessionId}`
+                    : participant.participant.kind === 'model' ? `${DISCUSSION_MODEL_SUGGESTION_KEY_PREFIX}${participant.participant.participantSlotId}` : '';
+            }) } : {}),
         });
     }, [accountLifetime, availability, candidateRetry, props.discussionId, props.invited, props.roster, props.onRefreshParticipants, props.ensureParticipantRoster, recordingVisibility, scope.serverId, scope.accountId]);
 
@@ -452,8 +486,15 @@ export function DiscussionComposer(props: Readonly<{
         const mentions = reconcileStructuredInputMentionsWithText({ previousText: latest.text, nextText: text,
             mentions: latest.mentions });
         const needsModelSessions = mentions.some(mention => readDiscussionMentionParticipant(mention)?.kind === 'model');
+        const buildContent = (attachments?: Parameters<typeof buildDiscussionContent>[3]) => {
+            const context = currentContext.current;
+            const content = buildDiscussionContent(text, mentions, undefined, attachments, entryParts);
+            return context.discussionId && context.roster?.discussionId === context.discussionId
+                ? labelDiscussionAgentMentions(content, context.roster.participants, scope.serverId, context.recordingVisibility)
+                : content;
+        };
         if (!needsModelSessions && !hasFiles) {
-            onSendProp(buildDiscussionContent(text, mentions, undefined, undefined, entryParts));
+            onSendProp(buildContent());
             return;
         }
         if (needsModelSessions && !prepareParticipantMentions) return;
@@ -471,7 +512,7 @@ export function DiscussionComposer(props: Readonly<{
             if ((needsModelSessions && !resolved) || !isCurrent()) return;
             if (!hasFiles) {
                 onSendProp(resolved ? { ...resolved, parts: [...resolved.parts, ...entryParts] }
-                    : buildDiscussionContent(text, mentions, undefined, undefined, entryParts));
+                    : buildContent());
                 return;
             }
             // The tray shows these files uploading until the page settles them from its mutation status.
@@ -483,19 +524,28 @@ export function DiscussionComposer(props: Readonly<{
             try {
                 content = resolved
                     ? { ...resolved, parts: [...resolved.parts, ...submission.attachments.map(attachment => ({ t: 'attachment' as const, attachment })), ...entryParts] }
-                    : buildDiscussionContent(text, mentions, undefined, submission.attachments, entryParts);
+                    : buildContent(submission.attachments);
             } catch (error) {
                 settleSubmission(submission.drafts, 'failed', 'discussion_invalid_content');
                 throw error;
             }
             onSendProp(content, { sources: submission.sources, settle: (status, errorCode) => settleSubmission(submission.drafts, status, errorCode) });
         } finally { if (sending.current === attempt) sending.current = null; }
-    }, [accountLifetime, disabled, externalComment, getDraftsSnapshot, onSendProp, prepareSubmission, presenceTarget, prepareParticipantMentions, props.discussionId, scope.accountId, settleSubmission, write]);
+    }, [accountLifetime, disabled, externalComment, getDraftsSnapshot, onSendProp, prepareSubmission, presenceTarget, prepareParticipantMentions, props.discussionId, scope.accountId, scope.serverId, settleSubmission, write]);
 
-    const placeholder = externalComment?.placeholder ?? props.placeholder ?? t('session.collaboration.discussion.messagePlaceholder');
     // `@` as a control and the one-line addressing rule beside send (lab T2-A): the trigger is written into
     // the document and the field focused, so the composer's own suggestions open on it.
     const focusRequestRef = React.useRef<(() => void) | null>(null);
+    const draftFocusKey = discussionDraftFocusKey(scope, props.draftAddress);
+    const dockBlocksComposerFocus = useNewSessionDockBlocksComposerFocus();
+    React.useEffect(() => registerLocalDraftComposerFocus(draftFocusKey, {
+        isCurrent: () => accountLifetime.isCurrent(),
+        focusComposer() {
+            if (dockBlocksComposerFocus || disabled || availability !== 'available' || !focusRequestRef.current) return false;
+            focusRequestRef.current();
+            return true;
+        },
+    }), [accountLifetime, availability, disabled, dockBlocksComposerFocus, draftFocusKey]);
     const focusOnOpen = React.useRef(props.focusOnOpen === true);
     const captureFocusRequest = React.useCallback((request: (() => void) | null) => {
         focusRequestRef.current = request;
@@ -523,7 +573,11 @@ export function DiscussionComposer(props: Readonly<{
         requestAnimationFrame(() => focusRequestRef.current?.());
     }, [write]);
     const pageChips = props.extraActionChips;
-    const recipients = props.recipients;
+    const recipients = React.useMemo(() => props.recipients?.withMentions?.(composerMentions) ?? props.recipients,
+        [composerMentions, props.recipients]);
+    const addressing = readDiscussionAddressing(recipients);
+    const placeholder = externalComment?.placeholder ?? props.placeholder ?? (addressing.namedLabel === null
+        ? t('session.collaboration.discussion.messagePlaceholder') : t('session.collaboration.discussion.controls.writeTo', { name: addressing.namedLabel }));
     const attachChip = React.useMemo(() => createAttachmentActionChip({
         onPickFile: () => openAttachmentFilePickerFiles(filePickerRef.current),
         onPickImage: () => openAttachmentFilePickerImages(filePickerRef.current),
@@ -549,7 +603,7 @@ export function DiscussionComposer(props: Readonly<{
         const latest = latestRef.current;
         write({ ...latest, attachments: latest.attachments?.filter(attachment => attachment.instanceId !== instanceId) ?? [] });
     }, [accountLifetime, disabled, write]);
-    // A custom emoji joins the draft; a sticker or GIF is its own message, sent at once with only that part.
+    // Inline emoji and media retained for the first message share the draft attachment tray.
     const addExpression = React.useCallback<ExpressionAttachmentHandler>((attachment, delivery) => {
         if (disabled || !accountLifetime.isCurrent()) return;
         if (delivery === 'send') {
@@ -576,8 +630,11 @@ export function DiscussionComposer(props: Readonly<{
     // A new Discussion's page says how addressing works itself, so the line beside send is for a running thread.
     // A host's own placeholder already tells the person how to address someone.
     const documentPanel = props.panelPresentation === 'document';
-    const addressingHint = phone || !hintFits || !props.discussionId || props.placeholder !== undefined ? undefined : <Text testID="session-discussion-composer-hint" style={styles.hint} numberOfLines={1}>{t('session.collaboration.discussion.composer.mentionHint')}</Text>;
+    // To already says who answers (a named agent, the default, or nobody); the line would contradict it.
+    const addressingHint = phone || !hintFits || !props.discussionId || props.placeholder !== undefined || addressing.agentDecided ? undefined : <Text testID="session-discussion-composer-hint" style={styles.hint} numberOfLines={1}>{t('session.collaboration.discussion.composer.mentionHint')}</Text>;
     const externalDraftHasPrivateContent = hasEntryDrafts || attachments.agentInputAttachments.length > 0;
+    const { onCarriesMaterialChange } = props;
+    React.useEffect(() => { onCarriesMaterialChange?.(externalDraftHasPrivateContent); }, [externalDraftHasPrivateContent, onCarriesMaterialChange]);
     // Internal | <source>, at the footer's small control size just before Send (lab polish-1130 §5).
     const audienceChoice = props.audienceChoice;
     const externalAudienceLabel = audienceChoice?.externalLabel;
@@ -611,6 +668,7 @@ export function DiscussionComposer(props: Readonly<{
                 onAttachmentsAdded={externalComment === undefined && availability === 'available' && !controlsDisabled ? attachments.addWebFiles : undefined}
                 hasSendableAttachments={externalComment === undefined && (attachments.hasSendableAttachments || (entries?.length ?? 0) > 0)}
                 expressionAccountLifetime={accountLifetime}
+                expressionMediaDelivery={props.expressionMediaDelivery}
                 onExpressionAttachment={externalComment === undefined && availability === 'available' && !controlsDisabled ? addExpression : null}
                 value={props.value.text}
                 placeholder={placeholder}
@@ -625,7 +683,7 @@ export function DiscussionComposer(props: Readonly<{
                 onComposerFocusChange={(focused) => { onFocusChange(focused); focusChanged?.(focused); }}
                 onSend={send}
                 disabled={disabled}
-                isSendDisabled={externalComment ? externalComment.disabled || externalDraftHasPrivateContent : props.isSendDisabled || entries === null}
+                isSendDisabled={externalComment ? externalComment.disabled || externalDraftHasPrivateContent : (props.isSendDisabled && !(props.discussionId && props.isSending)) || entries === null}
                 isSending={externalComment?.pending ?? props.isSending}
                 autocompleteKinds={DISCUSSION_COMPOSER_SUGGESTION_KINDS}
                 autocompleteSuggestions={binding.autocompleteSuggestions ?? suggestParticipants}

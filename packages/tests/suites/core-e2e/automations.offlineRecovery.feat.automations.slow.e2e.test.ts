@@ -1,21 +1,19 @@
-import { mkdir } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import {
   AutomationDefinitionDetailSchema,
   AutomationV3RunListResponseSchema,
+  AutomationV3RunMutationResponseSchema,
   buildAccountStoredContentCompatibilityHttpHeadersV1,
   CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
 } from '@happier-dev/protocol';
 
-import { createTestAuth } from '../../src/testkit/auth';
-import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
-import { startTestDaemon, stopDaemonFromHomeDir, type StartedDaemon } from '../../src/testkit/daemon/daemon';
+import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { fakeClaudeFixturePath, waitForFakeClaudeInvocation } from '../../src/testkit/fakeClaude';
-import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { waitFor } from '../../src/testkit/timing';
+import { readWorkflowChildSession } from '../../src/testkit/workflowChildSession';
 
 const run = createRunDirs({ runLabel: 'core' });
 
@@ -47,152 +45,94 @@ async function requestJson<T>(params: {
 }
 
 describe('core e2e: automation daemon restart recovery', () => {
-  let server: StartedServer | null = null;
-  let daemon: StartedDaemon | null = null;
-  let daemonHomeDir: string | null = null;
-
-  afterEach(async () => {
-    if (daemonHomeDir) {
-      await stopDaemonFromHomeDir(daemonHomeDir).catch(() => {});
-      daemonHomeDir = null;
-    }
-    await daemon?.stop().catch(() => {});
-    daemon = null;
-    await server?.stop().catch(() => {});
-    server = null;
-  });
-
-  afterAll(async () => {
-    if (daemonHomeDir) {
-      await stopDaemonFromHomeDir(daemonHomeDir).catch(() => {});
-    }
-    await daemon?.stop().catch(() => {});
-    await server?.stop().catch(() => {});
-  });
-
   it('recovers a queued run through a real daemon after it comes back online', async () => {
     const testDir = run.testDir('automations-offline-recovery');
-    server = await startServerLight({
-      testDir,
-      dbProvider: 'sqlite',
-      extraEnv: {
-        HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
-        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only',
-      },
-    });
-    const serverBaseUrl = server.baseUrl;
-    const auth = await createTestAuth(serverBaseUrl);
-
-    daemonHomeDir = resolve(join(testDir, 'daemon-home'));
-    const workspaceDir = resolve(join(testDir, 'workspace'));
-    await Promise.all([
-      mkdir(daemonHomeDir, { recursive: true }),
-      mkdir(workspaceDir, { recursive: true }),
-    ]);
-
-    const seeded = await seedCliAuthForTestAccount({
-      cliHome: daemonHomeDir,
-      serverUrl: serverBaseUrl,
-      auth,
-      mode: 'tokenOnly',
-    });
-    const fakeLogPath = resolve(join(testDir, 'fake-claude.jsonl'));
-    const daemonEnv: NodeJS.ProcessEnv = {
-      ...process.env,
-      CI: '1',
-      HAPPIER_VARIANT: 'dev',
-      HAPPIER_DISABLE_CAFFEINATE: '1',
-      HAPPIER_HOME_DIR: daemonHomeDir,
-      HAPPIER_SERVER_URL: serverBaseUrl,
-      HAPPIER_WEBAPP_URL: serverBaseUrl,
-      HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath(),
-      HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeLogPath,
-      HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
+    const features = {
       HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
+      HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1',
       HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only',
     };
-
-    const initialDaemon = await startTestDaemon({
+    const fixture = await startProjectDaemonFixture({
       testDir,
-      happyHomeDir: daemonHomeDir,
-      env: daemonEnv,
-      startupTimeoutMs: 180_000,
+      dbProvider: 'sqlite',
+      daemonAuthentication: 'existing-terminal',
+      serverEnv: features,
+      daemonEnv: features,
     });
-    daemon = initialDaemon;
-    await waitFor(async () => {
-      const machine = await requestJson<{ id: string }>({
-        baseUrl: serverBaseUrl,
-        token: auth.token,
-        path: `/v1/machines/${encodeURIComponent(seeded.machineId)}`,
-      });
-      expect(machine.id).toBe(seeded.machineId);
-      return true;
-    }, { timeoutMs: 60_000, context: 'daemon machine registration' });
-
-    const initialDaemonPid = initialDaemon.state.pid;
-    await initialDaemon.stop();
-    daemon = null;
+    onTestFinished(() => fixture.stop());
+    const serverBaseUrl = fixture.server.baseUrl;
+    const owner = await fixture.createAccount('offline-recovery-owner', { encryptionMode: 'plain' });
+    const fakeLogPath = join(testDir, 'fake-claude.jsonl');
+    const machine = await fixture.enrollDaemon(owner, {
+      env: {
+        HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath(),
+        HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeLogPath,
+      },
+    });
 
     const automationId = 'e2e-v3-triggerless-manual-offline-recovery';
+    const blockId = 'recover';
     const prompt = 'AUTOMATION_V3_OFFLINE_RECOVERY';
-    const automation = AutomationDefinitionDetailSchema.parse(await requestJson<unknown>({
-      baseUrl: serverBaseUrl,
-      token: auth.token,
-      path: '/v3/automations',
-      method: 'POST',
-      body: {
-        automationId,
-        name: 'Offline recovery automation',
-        enabled: true,
-        // A triggerless Automation remains runnable manually. This is the
-        // current V3 shape: manual invocation is a Run cause, never a fake
-        // persisted trigger.
-        triggers: [],
-        executionRecipe: {
-          v: 1,
-          templateVersion: 1,
-          template: { t: 'plain', v: { v: 1, prompt } },
-          triggerEvidence: null,
-          target: {
-            kind: 'newSession',
-            spawn: {
-              executionTarget: {
-                serverId: seeded.serverId,
-                machineId: seeded.machineId,
-              },
-              directory: workspaceDir,
-              agentTarget: {
-                kind: 'agent',
-                identity: {
-                  pluginId: 'happier.agent.claude',
-                  localId: 'claude',
+    const initialDaemonPid = machine.daemon.state.pid;
+    let queuedRunId: string | undefined;
+    await machine.restart(async () => {
+      const automation = AutomationDefinitionDetailSchema.parse(await requestJson<unknown>({
+        baseUrl: serverBaseUrl,
+        token: owner.auth.token,
+        path: '/v3/automations',
+        method: 'POST',
+        body: {
+          automationId,
+          name: 'Offline recovery automation',
+          enabled: true,
+          // A triggerless Automation remains runnable manually. This is the
+          // current V3 shape: manual invocation is a Run cause, never a fake
+          // persisted trigger.
+          triggers: [],
+          executionRecipe: {
+            v: 2,
+            templateVersion: 1,
+            workflow: {
+              t: 'plain',
+              v: {
+                workspace: { directory: machine.workspaceDir },
+                executionTarget: { kind: 'session' },
+                inlineDefinition: {
+                  version: 1,
+                  inputs: [],
+                  defaults: {
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+                  },
+                  blocks: [{
+                    id: blockId,
+                    kind: 'step',
+                    document: { text: prompt, references: [], attachments: [] },
+                    input: [],
+                    result: { kind: 'text' },
+                  }],
                 },
               },
             },
+            triggerEvidence: null,
           },
+          assignments: [{ machineId: machine.target.machineId, enabled: true, priority: 1 }],
         },
-        assignments: [{ machineId: seeded.machineId, enabled: true, priority: 1 }],
-      },
-    }));
-    expect(automation.id).toBe(automationId);
-    expect(automation.triggers).toEqual([]);
+      }));
+      expect(automation.id).toBe(automationId);
+      expect(automation.triggers).toEqual([]);
 
-    const runNow = await requestJson<{ run: { id: string; state: string; cause: { kind: string } } }>({
-      baseUrl: serverBaseUrl,
-      token: auth.token,
-      path: `/v3/automations/${encodeURIComponent(automation.id)}/run-now`,
-      method: 'POST',
+      const { run: queued } = AutomationV3RunMutationResponseSchema.parse(await requestJson<unknown>({
+        baseUrl: serverBaseUrl,
+        token: owner.auth.token,
+        path: `/v3/automations/${encodeURIComponent(automation.id)}/run-now`,
+        method: 'POST',
+      }));
+      expect(queued.state).toBe('queued');
+      expect(queued.cause.kind).toBe('manual');
+      queuedRunId = queued.id;
     });
-    expect(runNow.run.state).toBe('queued');
-    expect(runNow.run.cause.kind).toBe('manual');
-
-    daemon = await startTestDaemon({
-      testDir: resolve(join(testDir, 'daemon-after-restart')),
-      happyHomeDir: daemonHomeDir,
-      env: daemonEnv,
-      startupTimeoutMs: 180_000,
-    });
-    expect(daemon.state.pid).not.toBe(initialDaemonPid);
+    expect(machine.daemon.state.pid).not.toBe(initialDaemonPid);
+    if (!queuedRunId) throw new Error('Expected the manual Run to queue before restart');
 
     await waitForFakeClaudeInvocation(
       fakeLogPath,
@@ -202,15 +142,22 @@ describe('core e2e: automation daemon restart recovery', () => {
     await waitFor(async () => {
       const history = AutomationV3RunListResponseSchema.parse(await requestJson<unknown>({
         baseUrl: serverBaseUrl,
-        token: auth.token,
-        path: `/v3/automations/${encodeURIComponent(automation.id)}/runs?limit=20`,
+        token: owner.auth.token,
+        path: `/v3/automations/${encodeURIComponent(automationId)}/runs?limit=20`,
       }));
-      const recoveredRun = history.runs.find((entry) => entry.id === runNow.run.id);
+      const recoveredRun = history.runs.find((entry) => entry.id === queuedRunId);
       expect(recoveredRun?.state).toBe('succeeded');
-      expect(recoveredRun?.claimedByMachineId).toBe(seeded.machineId);
-      expect(recoveredRun?.producedSessionId).toBeTruthy();
+      expect(recoveredRun?.claimedByMachineId).toBe(machine.target.machineId);
       expect(recoveredRun?.cause).toMatchObject({ kind: 'manual' });
       return true;
     }, { timeoutMs: 120_000, context: 'automation daemon restart recovery' });
+    const session = await readWorkflowChildSession({
+      execute: owner.execute,
+      serverBaseUrl,
+      token: owner.auth.token,
+      runId: queuedRunId,
+      blockId,
+    });
+    expect(session?.id).toBeTruthy();
   }, 240_000);
 });

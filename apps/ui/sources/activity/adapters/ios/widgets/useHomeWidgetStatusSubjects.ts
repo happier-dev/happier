@@ -49,7 +49,7 @@ export function useHomeWidgetStatusSubjects(binding: ServerCredentialAccountScop
             }),
             ...checks.rows.flatMap((row): HomeWidgetSubject[] => {
                 if (row.definitionFacts.kind !== 'available') return [];
-                const id = activityItemInstanceKey(scope, JSON.stringify(['status', 'check', row.automationId, row.triggerId]));
+                const id = activityItemInstanceKey(scope, row.key);
                 const facts = readServiceCheckFacts(row.lastResults);
                 const recency = facts.checks.reduce((latest, check) => Math.max(latest, check.result.observedAt), 0);
                 const check = facts.checks.length === 1 ? facts.checks[0] : undefined;

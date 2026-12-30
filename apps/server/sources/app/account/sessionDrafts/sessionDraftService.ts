@@ -1,7 +1,7 @@
 import type { ReadyAccountEncryptionTransitionFence } from '@/app/encryption/accountEncryptionTransition';
 import { readAccountScopedTargetWritesRejectionInTx, readAccountScopedWritesRejectionInTx, type AccountScopedWritePolicyChanged } from '@/app/encryption/accountScopedWritePolicy';
 import { SESSION_DRAFT_NEW_SESSION_ADDRESS_PREFIX_V1, SESSION_DRAFT_SOCKET_EVENT, canonicalSessionDraftAddressV1, type SessionDraftExpectedRevisionV1 } from '@happier-dev/protocol/drafts/sessionDrafts';
-import { SESSION_DRAFT_V2_SOCKET_EVENT, SessionDraftStoredContentEnvelopeV2StoredSchema, buildSessionDraftAccountChangeEntityIdV2, canonicalSessionDraftAddressV2, isSessionDraftAddressV1, isSessionDraftContentV1, isAccountOwnedDraftAddressV2, type SessionDraftAddressKindV2, type SessionDraftAddressV2, type SessionDraftListResponseV2, type SessionDraftMutateResponseV2, type SessionDraftReadResponseV2, type SessionDraftRecordV2, type SessionDraftStoredContentEnvelopeV2, type AccountOwnedDraftAddressV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
+import { SESSION_DRAFT_V2_SOCKET_EVENT, SessionDraftStoredContentEnvelopeV2StoredSchema, buildSessionDraftAccountChangeEntityIdV2, canonicalSessionDraftAddressV2, isSessionDraftAddressV1, isSessionDraftContentV1, isAccountOwnedDraftAddressV2, type SessionDraftAddressKindV2, type SessionDraftAddressV2, type SessionDraftListResponseV2, type SessionDraftMutateResponseV2, type SessionDraftOwnerPresenceResponse, type SessionDraftReadResponseV2, type SessionDraftRecordV2, type SessionDraftStoredContentEnvelopeV2, type AccountOwnedDraftAddressV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { type AccountEncryptionMigrateSessionDraftsDirective } from '@happier-dev/protocol/account/encryptionMigrate';
 import * as privacyKit from "privacy-kit";
@@ -59,11 +59,6 @@ const SESSION_DRAFT_ROW_SELECT = {
     version: true,
     createdAt: true,
     updatedAt: true,
-} as const;
-
-const SESSION_DRAFT_ACCOUNT_ROW_SELECT = {
-    accountId: true,
-    ...SESSION_DRAFT_ROW_SELECT,
 } as const;
 
 const UTF8_ENCODER = new TextEncoder();
@@ -174,7 +169,7 @@ function buildDraftMutationPublication(
     params: Readonly<{
         accountId: string;
         address: SessionDraftAddressV2;
-        record: SessionDraftRecordV2;
+        record: Pick<SessionDraftRecordV2, "content" | "revision">;
     }>,
 ) {
     const status = params.record.content === null ? "deleted" as const : "present" as const;
@@ -215,7 +210,7 @@ export async function publishDraftMutationInTx(
     params: Readonly<{
         accountId: string;
         address: SessionDraftAddressV2;
-        record: SessionDraftRecordV2;
+        record: Pick<SessionDraftRecordV2, "content" | "revision">;
     }>,
 ): Promise<void> {
     const publication = buildDraftMutationPublication(params);
@@ -239,7 +234,7 @@ async function publishDraftMutationsBatchInTx(
     mutations: readonly Readonly<{
         accountId: string;
         address: SessionDraftAddressV2;
-        record: SessionDraftRecordV2;
+        record: Pick<SessionDraftRecordV2, "content" | "revision">;
     }>[],
 ): Promise<void> {
     if (mutations.length === 0) return;
@@ -299,24 +294,35 @@ function sessionBoundDraftKeys(sessionId: string) {
     ];
 }
 
-export async function hasSessionBoundDraft(input: Readonly<{
+export async function readSessionBoundDraftPresence(input: Readonly<{
     accountId: string;
     sessionId: string;
     access: { kind: "admitted-runtime" } | { kind: "owner"; authentication: SessionAccessAuthentication };
-}>): Promise<boolean | null> {
+}>): Promise<SessionDraftOwnerPresenceResponse | { present: boolean } | null> {
+    const where = { accountId: input.accountId, OR: sessionBoundDraftKeys(input.sessionId) };
     return await inReadSnapshot(async tx => {
-        if (input.access.kind === "owner") {
-            const readable = await buildSessionDraftReadAccessWhere(tx, input.accountId, input.access.authentication);
-            const session = await tx.session.findFirst({
-                where: { id: input.sessionId, accountId: input.accountId, encryptionMode: "plain", AND: [readable] },
-                select: { id: true },
+        if (input.access.kind === "admitted-runtime") {
+            const live = await tx.userKVStore.findFirst({
+                where: { ...where, value: { not: null } },
+                select: { key: true },
             });
-            if (!session) return null;
+            return { present: live !== null };
         }
-        return (await tx.userKVStore.findFirst({
-            where: { accountId: input.accountId, value: { not: null }, OR: sessionBoundDraftKeys(input.sessionId) },
-            select: { key: true },
-        })) !== null;
+
+        const readable = await buildSessionDraftReadAccessWhere(tx, input.accountId, input.access.authentication);
+        const session = await tx.session.findFirst({
+            where: { id: input.sessionId, AND: [readable] },
+            select: { id: true },
+        });
+        if (!session) return null;
+
+        const { _count, _max } = await tx.userKVStore.aggregate({
+            where,
+            _count: { value: true },
+            _max: { updatedAt: true },
+        });
+        const updatedAt = _max.updatedAt?.getTime() ?? null;
+        return { present: _count.value > 0, updatedAt };
     });
 }
 
@@ -349,7 +355,7 @@ export async function tombstoneSessionDraftsForSessionsInTx(
             values: [...new Set(accountIds)], bindingsPerValue: 1, fixedBindings: keyMatchers.length + 2,
         }).map(accountChunk => ({ accountChunk, keyMatchers }));
     });
-    const targetsByAccount = new Map<string, Array<{ row: SessionDraftKvRow; address: SessionDraftAddressV2 }>>();
+    const targetsByAccount = new Map<string, Array<{ key: string; version: number; address: SessionDraftAddressV2 }>>();
     for (const chunk of portableQueryChunks({
         values: scopes,
         bindingsPerValue: ({ accountChunk, keyMatchers }) => accountChunk.length + keyMatchers.length,
@@ -364,62 +370,35 @@ export async function tombstoneSessionDraftsForSessionsInTx(
                 })),
             },
             orderBy: [{ accountId: "asc" }, { key: "asc" }],
-            select: SESSION_DRAFT_ACCOUNT_ROW_SELECT,
+            select: { accountId: true, key: true, version: true },
         });
         for (const row of rows) {
             const address = parseSessionDraftPhysicalKey(row.key);
             if (!address || isAccountOwnedDraftAddressV2(address)
                 || !accountIdsBySession.get(address.sessionId)?.includes(row.accountId)) continue;
             const list = targetsByAccount.get(row.accountId) ?? [];
-            list.push({ row, address });
+            list.push({ key: row.key, version: row.version, address });
             targetsByAccount.set(row.accountId, list);
         }
     }
     if (targetsByAccount.size === 0) return false;
 
-    const allTargets: Array<{ accountId: string; row: SessionDraftKvRow; address: SessionDraftAddressV2 }> = [];
+    const publications: Parameters<typeof publishDraftMutationsBatchInTx>[1][number][] = [];
     for (const [accountId, targets] of targetsByAccount) {
         const application = await applyUserKvMutationsInTx(
             tx,
             { uid: accountId },
-            targets.map(({ row }) => ({ key: row.key, value: null, version: row.version })),
+            targets.map(({ key, version }) => ({ key, value: null, version })),
         );
         if (!application.success) {
             throw new Error("Session draft lifecycle tombstone lost its transactional revision");
         }
-        for (const target of targets) {
-            allTargets.push({ accountId, ...target });
-        }
-    }
-
-    // The KV CAS result has revisions but not persisted timestamps. Read those
-    // facts together across matching accounts while retaining census order for publication.
-    const updatedByAccountAndKey = new Map<string, SessionDraftKvRow>();
-    const compositeKey = (accountId: string, key: string) => `${accountId}\u0000${key}`;
-    for (const chunk of portableQueryChunks({
-        values: allTargets,
-        bindingsPerValue: 2,
-        fixedBindings: 1, // Prisma offset bind.
-    })) {
-        const updated = await tx.userKVStore.findMany({
-            where: {
-                OR: chunk.map(({ accountId, row }) => ({ accountId, key: row.key })),
-            },
-            select: SESSION_DRAFT_ACCOUNT_ROW_SELECT,
-        });
-        for (const row of updated) {
-            updatedByAccountAndKey.set(compositeKey(row.accountId, row.key), row);
-        }
-    }
-    const publications = allTargets.map(({ accountId, row, address }) => {
-        const updated = updatedByAccountAndKey.get(compositeKey(accountId, row.key));
-        if (!updated) throw new Error("Session draft lifecycle tombstone row disappeared");
-        return {
+        publications.push(...targets.map(({ address }, index) => ({
             accountId,
             address,
-            record: mapRow(updated, address),
-        };
-    });
+            record: { content: null, revision: application.results[index]!.version },
+        })));
+    }
     await publishDraftMutationsBatchInTx(tx, publications);
     return true;
 }

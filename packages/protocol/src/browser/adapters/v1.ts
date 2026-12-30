@@ -3,7 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 
 import { BrowserAutomationActionCapabilityMapV1Schema } from '../automation/v1.js';
 import { BrowserContextKindV1Schema } from '../context/v1.js';
-import { BrowserDiagnosticFidelityV1Schema } from '../diagnostics/v1.js';
+import { BrowserDiagnosticFamilyV1Schema, BrowserDiagnosticFidelityV1Schema } from '../diagnostics/kinds.js';
 import { BrowserViewTargetKindV1Schema } from '../target/v1.js';
 import {
   BrowserRenderEngineKindV1Schema,
@@ -30,18 +30,9 @@ export type BrowserAdapterNavigationCapabilitiesV1 = z.infer<
 export const BrowserAdapterInputRoutingV1Schema = lazyZodSchema(() => z.enum(['none', 'native', 'pmsControlSideband']));
 export type BrowserAdapterInputRoutingV1 = z.infer<typeof BrowserAdapterInputRoutingV1Schema>;
 
-const DiagnosticsFidelityByFamilySchema = lazyZodSchema(() => z.strictObject({
-    console: z.optional(BrowserDiagnosticFidelityV1Schema),
-    pageError: z.optional(BrowserDiagnosticFidelityV1Schema),
-    network: z.optional(BrowserDiagnosticFidelityV1Schema),
-    elements: z.optional(BrowserDiagnosticFidelityV1Schema),
-    resources: z.optional(BrowserDiagnosticFidelityV1Schema),
-    storage: z.optional(BrowserDiagnosticFidelityV1Schema),
-    pageInfo: z.optional(BrowserDiagnosticFidelityV1Schema),
-    performance: z.optional(BrowserDiagnosticFidelityV1Schema),
-    screenshot: z.optional(BrowserDiagnosticFidelityV1Schema),
-    proxyTunnel: z.optional(BrowserDiagnosticFidelityV1Schema),
-  }));
+const DiagnosticsFidelityByFamilySchema = lazyZodSchema(() =>
+  z.partialRecord(BrowserDiagnosticFamilyV1Schema, BrowserDiagnosticFidelityV1Schema),
+);
 
 const DEFAULT_BROWSER_ADAPTER_NAVIGATION_CAPABILITIES: BrowserAdapterNavigationCapabilitiesV1 = {
   canNavigate: false,

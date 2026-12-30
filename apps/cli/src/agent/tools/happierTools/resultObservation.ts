@@ -57,7 +57,7 @@ function resolveObservationCall(toolName: string, input: unknown) {
     if (localName === 'action_execute') {
         const rawActionId = asRecord(args)?.actionId;
         if (typeof rawActionId !== 'string' || rawActionId.length === 0) return null;
-        const spec = findActionSpec(rawActionId);
+        const spec = findActionSpec(rawActionId.trim());
         return spec ? { spec, args, wrapped: true } : null;
     }
     const actionId = readBuiltInMcpToolActionIds().get(localName);

@@ -280,7 +280,8 @@ export async function generateIrohNativeReleaseEvidence({ packageRoot, manifestP
   const cargo = spawnSync(
     'cargo',
     ['metadata', '--locked', '--format-version', '1', '--manifest-path', manifest],
-    { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
+    // rustup reads the pinned toolchain from the working folder, not from the manifest's.
+    { cwd: dirname(manifest), encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
   );
   if (cargo.status !== 0) {
     throw new Error(`cargo metadata --locked failed: ${String(cargo.stderr || cargo.error || '').trim()}`);

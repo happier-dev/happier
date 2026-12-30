@@ -124,6 +124,39 @@ it.each(['2 selected', 'More actions'])('hides the %s tooltip throughout its ope
     }
 });
 
+it('keeps the named destination and selection count when Send moves into More', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+        x: 100, y: 100, width: 150, height: 44, top: 100, left: 100, right: 250, bottom: 144, toJSON: () => ({}),
+    });
+    try {
+        await act(async () => {
+            root.render(<HappierSelectionActionBar visible reducedMotion label="2 selected" moreLabel="More actions"
+                colors={{ foreground: '#111', primary: { background: '#111', foreground: '#fff' } }}
+                host={{ Text: (props) => <Text style={props.style as never}>{props.children}</Text>, OverflowMenu: CoreSelectionBarOverflowMenu, renderGlyph: () => null }}
+                actions={[
+                    { id: 'ask', label: 'Ask Agent', emphasis: 'primary', renderIcon: () => null, onPress() {} },
+                    { id: 'send', label: 'Send', accessibilityLabel: 'Send 2 messages to a session', testID: 'send-messages', placement: 'menu', renderIcon: () => null, onPress() {} },
+                ]} />);
+        });
+        const more = container.querySelector<HTMLElement>('[aria-label="More actions"]')!;
+        await act(async () => { more.click(); });
+        const send = await vi.waitFor(() => {
+            const row = document.body.querySelector<HTMLElement>('[data-testid="send-messages"]');
+            expect(row).not.toBeNull();
+            return row;
+        });
+        expect(send?.textContent).toBe('Send');
+        expect(send?.getAttribute('aria-label')).toBe('Send 2 messages to a session');
+    } finally {
+        await act(async () => { root.unmount(); });
+        container.remove();
+        vi.restoreAllMocks();
+    }
+});
+
 it('replaces a focused tooltip with held-key badges and restores help after releasing the modifier', async () => {
     const container = document.createElement('div');
     document.body.appendChild(container);

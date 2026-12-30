@@ -7,7 +7,7 @@ import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows
 import { readWorkflowActionApprovalSettlement } from './actionApproval';
 import type { WorkflowSessionConversation } from './sessionStepExecutor';
 import type { WorkflowActionExecutor, WorkflowStepExecutionResult, WorkflowStepExecutor } from './coordinator';
-import { readWorkflowSessionReviewStep } from './reviewSessionStep';
+import type { enqueueWorkflowSessionInput } from './stepExecution';
 
 type StepParams = Parameters<WorkflowStepExecutor>[0];
 type HeldAsk = Extract<NonNullable<WorkflowProgressEnvelopeV1['execution']>, { kind: 'action' }>;
@@ -25,7 +25,7 @@ export function readHeldSessionStepAsk(params: StepParams): HeldAsk | null {
  * "Ask me" at a trigger rules the work its Run starts. A Session this Run didn't create keeps its own mode, so where that
  * mode changes things by itself nobody would be asked: there the person sees each step's message first.
  */
-export function sessionStepAsksFirst(params: StepParams, existing: WorkflowSessionConversation, mode: string | undefined): boolean {
+export function sessionStepAsksFirst(params: StepParams, existing: Pick<WorkflowSessionConversation, 'origin'>, mode: string | undefined): boolean {
   const policy = params.origin?.actionPolicy;
   const { origin } = existing;
   const createdByThisRun = origin?.kind === 'run_step' ? origin.runId === params.runId
@@ -39,12 +39,13 @@ export function sessionStepAsksFirst(params: StepParams, existing: WorkflowSessi
 }
 
 /** What the person allows: the exact text, and by name everything that travels beside it. */
-export function describeSessionStepAsk(params: StepParams, sessionId: string, text: string): { sessionId: string; message: string } {
-  const review = readWorkflowSessionReviewStep(params.input);
+export function describeSessionStepAsk(sessionId: string, text: string,
+  sidecars?: Pick<Parameters<typeof enqueueWorkflowSessionInput>[0], 'attachments' | 'mentions' | 'review'>,
+): { sessionId: string; message: string } {
   const beside = [
-    ['Attached', params.input.attachments.map(({ presentation }) => presentation.label)],
-    ['Mentioned', params.input.references.map(({ label, token }) => label ?? token)],
-    ['Review', review ? [review.prepared.reviewRound.reviewId] : []],
+    ['Attached', sidecars?.attachments?.map(({ presentation }) => presentation.label) ?? []],
+    ['Mentioned', sidecars?.mentions?.map(({ label, token }) => label ?? token) ?? []],
+    ['Review', sidecars?.review ? [sidecars.review.reviewId] : []],
   ] as const;
   const lines = beside.flatMap(([title, names]) => names.length ? [`${title}: ${names.join(', ')}`] : []);
   return { sessionId, message: lines.length ? `${text}\n\n${lines.join('\n')}` : text };

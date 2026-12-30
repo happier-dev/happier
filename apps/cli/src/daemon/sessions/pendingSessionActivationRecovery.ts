@@ -1,14 +1,16 @@
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import type { SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
-import { fetchSessionById, fetchSessionListPage, type RawCompactSessionListRow } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionById, fetchSessionListPage, type RawCompactSessionListRow, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
 import type { AdmittedRequesterSessionBootstrap, RequesterSessionCredentialBinding, RequesterSessionRuntimeContext,
   ResolveRequesterSessionRuntimeContext, ReleaseRequesterSessionRuntimeContext, RequesterSessionRecoveryRefusal,
   RequesterPendingSessionBootstrapRecovery } from '../sessionEncryption/requesterSessionCredentials';
+import { retainRequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionRuntimeContextLifetime';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
-import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, type AwaitSourceHandoff, type PendingInactiveSessionActivationRejected, type PendingSessionResumePort } from './activatePendingInactiveSession';
+import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, type AwaitSourceHandoff, type PendingInactiveSessionActivationRejected, type PendingInactiveSessionActivationResult, type PendingSessionResumePort } from './activatePendingInactiveSession';
 import { logger } from '@/utils/logger';
 
 export type PendingSessionActivationInput = Readonly<{
@@ -34,22 +36,24 @@ export async function activateRequesterPendingSession(params: Readonly<{
   awaitSourceHandoff?: AwaitSourceHandoff;
   waitForStartupAgentIsolation?: () => Promise<boolean>;
   retryAfterEndpointPublication?: Promise<boolean>;
-}>): Promise<void> {
+}>): Promise<PendingInactiveSessionActivationResult | Readonly<{ status: 'requester-sign-in-unavailable' }>> {
   const { binding, hint } = params;
-  if (binding.attribution.machineId !== params.machineId) return;
+  const stale = { status: 'not-needed', reason: 'authorization-stale' } as const;
+  if (binding.attribution.machineId !== params.machineId) return stale;
   const handoff = await params.awaitSourceHandoff?.(binding.sessionId);
   if (handoff === 'aborted' || handoff === 'unavailable') {
-    if (hint?.source === 'changes') assertPendingActivationReceiptApplied({ status: 'not-needed', reason: 'spawn-retryable' });
-    return;
+    const result = { status: 'not-needed', reason: 'spawn-retryable' } as const;
+    if (hint?.source === 'changes') assertPendingActivationReceiptApplied(result);
+    return result;
   }
-  const activate = async (context: RequesterSessionRuntimeContext) => {
+  const activate = async (context: RequesterSessionRuntimeContext): Promise<PendingInactiveSessionActivationResult> => {
     const { bootstrap } = context;
     const isCurrent = () => context.isCurrent();
-    if (!await isCurrent()) return;
+    if (!await isCurrent()) return stale;
     const current = await readRequesterPendingSessionActivation({ sessionId: binding.sessionId, bootstrap,
       resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext });
     if (!await isCurrent() || !current || hint && (hint.requestId !== current.requestId
-      || hint.requestedAt !== undefined && hint.requestedAt !== current.requestedAt)) return;
+      || hint.requestedAt !== undefined && hint.requestedAt !== current.requestedAt)) return stale;
     const result = await activatePendingInactiveSession({ credentials: bootstrap.credentials,
       machineId: params.machineId, sessionId: current.sessionId, requestId: current.requestId,
       pendingVersion: hint?.pendingVersion ?? current.pendingVersion, requester: bootstrap,
@@ -59,20 +63,28 @@ export async function activateRequesterPendingSession(params: Readonly<{
       resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext,
       onActivationRejected: params.onActivationRejected,
       spawnSessionForInternalResume: (options, pendingActivation) => params.spawnSessionForInternalResume({ ...options, requesterSessionBootstrap: bootstrap,
-        requesterSessionRuntimeContext: context }, pendingActivation) });
+        requesterSessionRuntimeContext: context }, pendingActivation) }, current.session);
     if (hint?.source === 'changes') assertPendingActivationReceiptApplied(result);
     if (result.status === 'rejected') logger.warn('[DAEMON RUN] Requester Pending activation rejected; custody retained', {
       sessionId: current.sessionId, requestId: current.requestId, reason: result.reason, failureDetails: result.failureDetails,
     });
+    return result;
   };
+  let signInUnavailable = false;
   const context = await params.resolveRequesterSessionRuntimeContext(binding.sessionId, binding.attribution, undefined,
     async refusal => {
       if (refusal.sessionId !== binding.sessionId) return;
-      await settleRequesterPendingSessionPreparationRefusal({ refusal, hint, onActivationRejected: params.onActivationRejected });
+      const settlement = await settleRequesterPendingSessionPreparationRefusal({ refusal, hint, onActivationRejected: params.onActivationRejected });
+      signInUnavailable = settlement === 'requester-sign-in-unavailable';
     }, params.pendingBootstrap);
-  if (!context) return;
-  try { await activate(context); }
-  finally { await params.releaseRequesterSessionRuntimeContext(context); }
+  if (!context) return signInUnavailable ? { status: 'requester-sign-in-unavailable' } : stale;
+  // Failure settlement uses the same admitted requester even when no runner took custody.
+  const releaseOperation = retainRequesterSessionRuntimeContext(context);
+  try { return await activate(context); }
+  finally {
+    releaseOperation();
+    await params.releaseRequesterSessionRuntimeContext(context);
+  }
 }
 
 /** Every cold requester recovery settles an existing Pending refusal through its original owner. */
@@ -80,27 +92,31 @@ export async function settleRequesterPendingSessionPreparationRefusal(params: Re
   refusal: RequesterSessionRecoveryRefusal;
   hint?: PendingSessionActivationInput;
   onActivationRejected?: (event: PendingInactiveSessionActivationRejected) => Promise<void>;
-}>): Promise<void> {
+}>): Promise<'requester-sign-in-unavailable' | void> {
   const { refusal, hint } = params;
-  await runWithServerHttpBaseUrl(refusal.serverHttpBaseUrl, async () => {
-    // A stamped live hint needs no executable admission to report failure.
-    // Reconnect scans obtain the stamp through the same retained owner bearer.
-    const authorization = hint?.requestedAt !== undefined ? hint
-      : (await fetchSessionById({ reason: 'session-control', token: refusal.credentials.token,
-        sessionId: refusal.sessionId, serverUrl: refusal.serverHttpBaseUrl }))?.pendingActivationAuthorization;
-    if (refusal.signal?.aborted || !authorization || authorization.requestedAt === undefined) return;
+  return await runWithServerHttpBaseUrl(refusal.serverHttpBaseUrl, async (): Promise<'requester-sign-in-unavailable' | void> => {
+    let authorization: Pick<PendingSessionActivationInput, 'requestId' | 'requestedAt'> | undefined;
     let didFail: boolean | null = null;
     try {
+      // A stamped hint needs no executable admission to report failure.
+      // Reconnect recovery can read the stamp through the retained bearer.
+      authorization = hint?.requestedAt !== undefined ? hint
+        : (await fetchSessionById({ reason: 'session-control', token: refusal.credentials.token,
+          sessionId: refusal.sessionId, serverUrl: refusal.serverHttpBaseUrl }))?.pendingActivationAuthorization;
+      if (refusal.signal?.aborted || !authorization || authorization.requestedAt === undefined) return;
       ({ didFail } = await reportPendingSessionActivationFailure({ token: refusal.credentials.token,
         sessionId: refusal.sessionId, requestId: authorization.requestId, requestedAt: authorization.requestedAt,
         failureCode: 'runtime_start_failed', failureDetails: { reason: 'identity-unavailable' } }));
-      if (didFail) await params.onActivationRejected?.({ sessionId: refusal.sessionId,
-        reason: 'identity-unavailable', requester: refusal.attribution });
+    } catch (error) {
+      if (classifyServerEndpointError(error).statusCode === 401) return 'requester-sign-in-unavailable';
+      throw error;
     } finally {
-      logger.infoFile('[DAEMON RUN] Requester Pending preparation refused', {
+      if (authorization) logger.infoFile('[DAEMON RUN] Requester Pending preparation refused', {
         sessionId: refusal.sessionId, requestId: authorization.requestId, code: 'session_input_target_unavailable', didFail,
       });
     }
+    if (didFail) await params.onActivationRejected?.({ sessionId: refusal.sessionId,
+      reason: 'identity-unavailable', requester: refusal.attribution });
   });
 }
 
@@ -108,7 +124,7 @@ export async function settleRequesterPendingSessionPreparationRefusal(params: Re
 export async function readRequesterPendingSessionActivation(params: Readonly<{
   sessionId: string; bootstrap: AdmittedRequesterSessionBootstrap;
   resolveCurrentMachineExecutionOriginContext(): Promise<CurrentMachineExecutionOriginContext | null>;
-}>): Promise<PendingSessionActivationInput | null> {
+}>): Promise<(PendingSessionActivationInput & Readonly<{ session: RawSessionRecord }>) | null> {
   const { bootstrap, sessionId } = params;
   const origin = await params.resolveCurrentMachineExecutionOriginContext();
   if (!origin || origin.machineId !== bootstrap.attribution.machineId
@@ -126,7 +142,7 @@ export async function readRequesterPendingSessionActivation(params: Readonly<{
   const finalOrigin = await params.resolveCurrentMachineExecutionOriginContext();
   if (finalOrigin?.serverIdentityId !== target.homeId || finalOrigin.machineId !== target.machineId) return null;
   return { sessionId, target, requestId: authorization.requestId, requestedAt: authorization.requestedAt,
-    pendingVersion: session.pendingVersion ?? 0, source: 'scan' };
+    pendingVersion: session.pendingVersion ?? 0, source: 'scan', session };
 }
 
 /**

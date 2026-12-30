@@ -3,12 +3,13 @@ import type { ThemeActionId, ThemeActionInput, ThemeActionOutput, ThemeActionReq
 import type { ThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
 import { storage } from '@/sync/domains/state/storageStore';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { darkTheme, lightTheme, type Theme } from '@/theme';
+import { createNativeThemePreferenceTransitionController } from '@/components/settings/appearance/nativeThemePreferenceTransitionController';
 import { registerNativeThemePreferenceTransitionController } from '@/components/settings/appearance/themePreferenceTransition';
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 
@@ -171,6 +172,33 @@ describe('Theme runtime synchronization', () => {
             expect(sectionReads).toHaveLength(sectionReadsBeforeUninstall);
             expect(storage.getState().localSettings.themeProfileSelection?.light).toEqual(reference);
         } finally { await cold.unmount(); }
+    });
+
+    it('keeps Light on screen when an earlier Dark capture finishes late', async () => {
+        await setup();
+        const screen = await renderScreen(<ThemeProfileRuntimeSync />);
+        const capture = createDeferred<string>();
+        const releaseSurface = vi.fn();
+        const showOverlay = vi.fn();
+        const captureSurface = vi.fn(() => capture.promise);
+        const unregister = registerNativeThemePreferenceTransitionController(createNativeThemePreferenceTransitionController({
+            captureSurface, releaseSurface, showOverlay, hideOverlay() {}, waitForFrame() {}, animateOverlay() {},
+        }));
+        setReducedMotionPreferenceOverride(false);
+        onTestFinished(() => { unregister(); setReducedMotionPreferenceOverride(null); });
+        shared.setTheme.mockClear();
+
+        await act(async () => { storage.getState().applyLocalSettings({ themePreference: 'dark' }); });
+        expect(captureSurface).toHaveBeenCalledOnce();
+        expect(shared.setTheme).not.toHaveBeenCalled();
+        await act(async () => { storage.getState().applyLocalSettings({ themePreference: 'light' }); });
+        await act(async () => { capture.resolve('old appearance'); });
+
+        expect(storage.getState().localSettings.themePreference).toBe('light');
+        expect(shared.setTheme).not.toHaveBeenCalledWith('dark');
+        expect(showOverlay).not.toHaveBeenCalled();
+        expect(releaseSurface.mock.calls).toEqual([['old appearance']]);
+        await screen.unmount();
     });
 
     it('applies each mode press once when its settings publication flushes synchronously', async () => {

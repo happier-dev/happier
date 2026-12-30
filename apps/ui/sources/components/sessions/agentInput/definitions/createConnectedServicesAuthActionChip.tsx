@@ -75,6 +75,7 @@ export function createConnectedServicesAuthActionChip(params: Readonly<{
             <AgentInputRailChip
                 ref={chipAnchorRef}
                 testID={params.testID ?? 'new-session-connected-services-auth-chip'}
+                accessibilityLabel={params.label}
                 webAttributes={webAuthSourceProps}
                 onPress={() => toggleCollapsedPopover?.(CONNECTED_SERVICES_AUTH_CHIP_KEY)}
                 style={chipStyle}

@@ -48,8 +48,11 @@ export type ActiveServerAuthReadiness = Readonly<{
 type ActiveServerAuthReadinessDeps = Readonly<{
   readCredentialsFn?: typeof readStoredCredentials;
   readMachineRegistrationFn?: typeof readMachineRegistration;
-  validateTokenFn?: (token: string, signal?: AbortSignal) => Promise<ActiveServerStoredTokenValidationResult>;
+  validateTokenFn?: typeof validateStoredAuthTokenAgainstActiveServer;
   signal?: AbortSignal;
+  /** Reads the facts only: the saved sign-in is neither renewed nor reconciled with the Home. */
+  preview?: boolean;
+  forSignIn?: true;
 }>;
 
 export async function resolveActiveServerAuthReadiness(
@@ -62,17 +65,14 @@ export async function resolveActiveServerAuthReadiness(
   // An obsolete stored bearer reads as signed out with its typed reason, so
   // status reports it and login proceeds to replace the file.
   let credentialReadReason: CliReloginRequiredError['code'] | null = null;
-  const [credentials, registration] = await Promise.all([
-    readCredentialsFn().then(async (stored) => {
-      if (!stored) return stored;
-      // A sign-in that only ran out while the computer was idle isn't a rejected one.
-      const { renewStoredProfileCredential } = await import('./refreshStoredCredentials');
-      return await renewStoredProfileCredential(configuration.activeServerId, stored, { signal: deps.signal });
-    }).catch((error: unknown) => {
-      if (!(error instanceof CliReloginRequiredError)) throw error;
-      credentialReadReason = error.code;
-      return null;
-    }),
+  const handleCredentialReadError = (error: unknown): null => {
+    if (!(error instanceof CliReloginRequiredError)) throw error;
+    credentialReadReason = error.code;
+    return null;
+  };
+  const serverId = configuration.activeServerId;
+  const [stored, registration] = await Promise.all([
+    readCredentialsFn(deps.forSignIn ? { forSignIn: true } : undefined).catch(handleCredentialReadError),
     readMachineRegistrationFn(),
   ]);
   deps.signal?.throwIfAborted();
@@ -89,7 +89,20 @@ export async function resolveActiveServerAuthReadiness(
   const machineRegistered = machineRegistrationState === 'server-confirmed';
   const machineRegistrationReason = registration.signInRefusal ?? null;
 
-  if (!credentials) {
+  let signIn: { credentials: StoredCredentials; validation: ActiveServerStoredTokenValidationResult } | null = null;
+  if (stored) {
+    let credentials: StoredCredentials | null = stored;
+    const validation = await validateTokenFn(stored.token, deps.signal, deps.preview ? undefined : async (serverHttpBaseUrl) => {
+      const { renewStoredProfileCredential } = await import('./refreshStoredCredentials');
+      credentials = await renewStoredProfileCredential(serverId, stored, { serverHttpBaseUrl, signal: deps.signal })
+        .catch(handleCredentialReadError);
+      return credentials?.token ?? '';
+    });
+    deps.signal?.throwIfAborted();
+    if (credentials) signIn = { credentials, validation };
+  }
+
+  if (!signIn) {
     return {
       credentials: null,
       credentialState: 'missing',
@@ -104,17 +117,23 @@ export async function resolveActiveServerAuthReadiness(
     };
   }
 
-  const validation = await validateTokenFn(credentials.token, deps.signal);
-  deps.signal?.throwIfAborted();
-  const credentialState: CredentialReadinessState = validation.state;
+  const { credentials, validation } = signIn;
+  let credentialState: CredentialReadinessState = validation.state;
+  if (deps.preview && credentialState === 'invalid' && credentials.refreshCredential) {
+    // A real run renews this sign-in before the Home sees it, so its ended token is no refusal.
+    const { storedSignInNeedsRenewal } = await import('./refreshStoredCredentials');
+    if (storedSignInNeedsRenewal(credentials)) credentialState = 'valid';
+  }
   if (
-    credentialState === 'valid'
+    !deps.preview
+    && credentialState === 'valid'
     && credentials.credentialProvenance === 'stored_session'
     && credentials.encryption?.type === 'legacy'
   ) {
     const { fetchAccountEncryptionCurrentness } = await import('@/api/client/connectedServiceCredentialApi');
     await fetchAccountEncryptionCurrentness({
-      credentials: credentials, token: credentials.token,
+      credentials, token: credentials.token,
+      ...(validation.state === 'valid' && validation.keptApplicationUrl ? { serverBaseUrl: validation.keptApplicationUrl } : {}),
       ...(deps.signal ? { signal: deps.signal } : {}),
     }).catch(() => {
       deps.signal?.throwIfAborted();
@@ -127,7 +146,7 @@ export async function resolveActiveServerAuthReadiness(
     credentialState,
     authenticated: credentialState === 'valid',
     unusableReason: rejected ? 'credentials-rejected' : null,
-    credentialReason: validation.state === 'valid' ? null : validation.reasonCode,
+    credentialReason: credentialState === 'valid' || validation.state === 'valid' ? null : validation.reasonCode,
     accountLabel: validation.state === 'valid' ? validation.accountLabel ?? null : null,
     machineId,
     machineRegistrationState,

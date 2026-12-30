@@ -98,7 +98,7 @@ describe('a failing check of the Home (real SQLite)', () => {
         let next = 0;
         expect(await setHomeMonitor({ accountId: saved.accountId, now: new Date(clock), input: { placement: 'server',
             automationId: saved.automationId, triggerId, expectedRevision: null, ...added, definition: { kind: 'http',
-                target: { endpoint: 'https://private-shop.example.com/health', expectStatus: 200 }, ...(unnamed ? {} : { name: 'Private checkout' }),
+                target: { endpoint: 'https://private-shop.example.com/health?token=private', expectStatus: 200 }, ...(unnamed ? {} : { name: 'Private checkout' }),
                 intervalSeconds: 60, timeoutMs: 1_000, consecutiveFailuresBeforeAlerting: 2 } } })).toMatchObject({ ok: true });
         const worker = startHomeMonitorWorker({ now: () => clock, http: async () => found[next++]!, arm: (at, wake) => {
             timers.set(at, wake);
@@ -128,7 +128,7 @@ describe('a failing check of the Home (real SQLite)', () => {
         const noticeIds: string[] = [];
         vi.stubEnv('HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED', 'false');
         try {
-            await look(saved, [200, 503, 503, 503, 200, 200, 503, 503], { startsNothing: true }, async (reading, triggerId) => {
+            await look(saved, [200, 503, 503, 404, 200, 200, 503, 503], { startsNothing: true }, async (reading, triggerId) => {
                 const rows = await activeArtifacts(accountId);
                 if (reading < 3) {
                     expect(rows).toHaveLength(0);
@@ -152,7 +152,8 @@ describe('a failing check of the Home (real SQLite)', () => {
                 const update = headers.findIndex(header => header.healthPhase === 'recovered');
                 if (!recovered || reopened) {
                     expect(headers[open]).toMatchObject({ type: 'update', source: { kind: 'host', topic: 'home_check' },
-                        homeCheck: { automationId, triggerId, name: 'Private checkout' }, title: 'Private checkout is failing' });
+                        homeCheck: { automationId, triggerId, name: 'Private checkout' }, title: 'Private checkout is failing',
+                        body: 'Answers 503, expected 200.' });
                     if (reading === 3) {
                         noticeIds.push(rows[open]!.id);
                         const { automations } = await listAutomationDefinitionsPage({ accountId, limit: 10, details: true });
@@ -168,6 +169,7 @@ describe('a failing check of the Home (real SQLite)', () => {
                 } else expect(open).toBe(-1);
                 if (recovered) {
                     expect(headers[update]).toMatchObject({ type: 'update', title: 'Private checkout is passing again' });
+                    expect(headers[update]).not.toHaveProperty('body');
                     if (reading === 5) noticeIds.push(rows[update]!.id);
                     expect(rows[update]!.id).toBe(noticeIds[1]);
                 }
@@ -276,7 +278,7 @@ describe('a failing check of the Home (real SQLite)', () => {
         await save({});
         const triggerId = await look(saved, [200, 503, 503, 503, 200]);
         expect(sent()).toHaveLength(1);
-        expect(sent()[0]).toMatchObject({ to: saved.token, title: 'Happier', body: 'A check your Home runs is failing.', priority: 'normal',
+        expect(sent()[0]).toMatchObject({ to: saved.token, title: 'Happier', body: 'A check your Home runs is failing. Answers 503, expected 200.', priority: 'normal',
             data: { v: 1, topic: 'home_check', serverId: 'srv_check_home', accountId: saved.accountId, automationId: saved.automationId, triggerId } });
         expect(sent()[0]).not.toHaveProperty('sound');
         expect(JSON.stringify(sent())).not.toMatch(/private/i);
@@ -347,9 +349,9 @@ describe('a failing check of the Home (real SQLite)', () => {
             const bytes = openArtifactStoredContentBytes({ accountId: waiting.accountId, artifactId: row.id, field: 'header',
                 mode: 'plain', content: row.header, dataEncryptionKey: row.dataEncryptionKey })!;
             expect(AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(bytes))).toMatchObject({
-                homeCheck: { automationId: waiting.automationId, triggerId },
+                homeCheck: { automationId: waiting.automationId, triggerId, name: 'private-shop.example.com/health' },
                 healthPhase: reading < 5 ? 'open' : 'recovered',
-                title: reading < 5 ? 'Check is failing' : 'Check is passing again',
+                title: `private-shop.example.com/health ${reading < 5 ? 'is failing' : 'is passing again'}`,
             });
         });
         expect(sent()).toHaveLength(1);

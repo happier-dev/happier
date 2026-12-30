@@ -61,15 +61,96 @@ describe('applyPermissionModeControl — verified ShiftTab cycling (B11)', () =>
     expect(port.sentKeys).toEqual([]);
   });
 
+  it.each(['a draft', '/effort low'])('keeps waiting to change modes while the composer contains %s', async (draft) => {
+    const port = createFakeControlPort({ captures: [DEFAULT.replace('>   ', `> ${draft} `), DEFAULT, ACCEPT] });
+
+    expect(await applyPermissionModeControl(ctxFor(port), { permissionMode: 'acceptEdits' })).toMatchObject({
+      kind: 'scheduled', reason: 'user_draft',
+    });
+    expect(port.sentKeys).toEqual([]);
+
+    expect(await applyPermissionModeControl(ctxFor(port), { permissionMode: 'acceptEdits' })).toMatchObject({
+      kind: 'applied', effective: 'acceptEdits',
+    });
+    expect(port.sentKeys).toEqual(['ShiftTab']);
+  });
+
+  it.each([
+    { screen: ['Do you trust the files in this folder?', '❯ 1. Yes', '  2. No', '  ? for shortcuts'].join('\n'), reason: 'trust_prompt' },
+    { screen: DEFAULT.replace('>   ', '> a draft ').replace('? for shortcuts', 'Opus 5.6'), reason: 'user_draft' },
+  ])('does not verify Ask first from a screen without a mode-bearing composer ($reason)', async ({ screen, reason }) => {
+    const port = createFakeControlPort({ captures: [screen] });
+
+    expect(await applyPermissionModeControl(ctxFor(port), { agentModeId: 'ask-first' })).toMatchObject({
+      kind: 'scheduled', timing: 'queued_until_safe_window', reason,
+    });
+    expect(port.sentKeys).toEqual([]);
+  });
+
   it('does not infer default or continue cycling when the footer disappears after a press', async () => {
     const cropped = ['────────────────────', '❯ ', '────────────────────', '  Opus 5.5'].join('\n');
     const port = createFakeControlPort({ captures: [DEFAULT, cropped] });
 
     expect(await applyPermissionModeControl(ctxFor(port), { permissionMode: 'acceptEdits' })).toMatchObject({
-      kind: 'scheduled', reason: 'permission_mode_not_visible',
+      kind: 'scheduled', reason: 'delivered_unverified',
     });
     expect(port.sentKeys).toEqual(['ShiftTab']);
   });
+  it.each(['capture', 'key', 'throw'])('keeps the mode choice pending after a %s failure mid-cycle', async (failure) => {
+    const port = createFakeControlPort({ captures: failure === 'capture' ? [DEFAULT, ACCEPT, PLAN] : [DEFAULT, ACCEPT, ACCEPT, PLAN] });
+    let captureAttempts = 0;
+    let pressAttempts = 0;
+    const context = ctxFor({
+      ...port,
+      async captureScreen() {
+        captureAttempts += 1;
+        if (failure === 'capture' && captureAttempts === 2) return { status: 'failed', reason: 'capture unavailable' };
+        return port.captureScreen();
+      },
+      async sendSpecialKey(key) {
+        pressAttempts += 1;
+        if (pressAttempts === 2 && failure === 'key') return { status: 'failed', reason: 'key unavailable' };
+        if (pressAttempts === 2 && failure === 'throw') throw new Error('terminal unavailable');
+        return port.sendSpecialKey(key);
+      },
+    });
+
+    const first = await applyPermissionModeControl(context, { permissionMode: 'plan' });
+    expect(first).toMatchObject({ kind: 'scheduled', timing: 'queued_until_safe_window' });
+    expect(port.sentKeys).toEqual(['ShiftTab']);
+    if (first.kind !== 'scheduled') throw new Error('Expected the mode choice to be pending');
+
+    const resumed = await applyPermissionModeControl(
+      { ...context, pendingCycle: first.modeCycle },
+      { permissionMode: 'plan' },
+    );
+    expect(resumed).toMatchObject({ kind: 'applied', effective: 'plan' });
+    expect(port.sentKeys).toEqual(['ShiftTab', 'ShiftTab']);
+  });
+
+  it('keeps the mode choice pending when the retry capture throws', async () => {
+    const port = createFakeControlPort({ captures: [DEFAULT, ACCEPT, PLAN] });
+    let captures = 0;
+    const context = ctxFor({
+      ...port,
+      async captureScreen() {
+        captures += 1;
+        if (captures === 2) return { status: 'failed', reason: 'capture unavailable' };
+        if (captures === 3) throw new Error('terminal unavailable');
+        return port.captureScreen();
+      },
+    });
+    const desired = { permissionMode: 'plan' };
+
+    const first = await applyPermissionModeControl(context, desired);
+    if (first.kind !== 'scheduled') throw new Error('Expected the mode choice to be pending');
+    const retry = await applyPermissionModeControl({ ...context, pendingCycle: first.modeCycle }, desired);
+    if (retry.kind !== 'scheduled') throw new Error('Expected the mode choice to remain pending');
+    const resumed = await applyPermissionModeControl({ ...context, pendingCycle: retry.modeCycle }, desired);
+    expect(resumed).toMatchObject({ kind: 'applied', effective: 'plan' });
+    expect(port.sentKeys).toEqual(['ShiftTab', 'ShiftTab']);
+  });
+
   it('cycles with raw ShiftTab until the target marker, verifying after each press (B4)', async () => {
     const port = createFakeControlPort({ captures: [DEFAULT, ACCEPT, PLAN] });
 
@@ -160,13 +241,6 @@ describe('applyPermissionModeControl — in_flight_steer window (lane Q, probe Q
     '1. Yes',
     '  ? for shortcuts',
   ].join('\n');
-  const GENERATING_PERMISSION_PROMPT_ACCEPT = [
-    '✶ Forging… (10s · esc to interrupt)',
-    'Do you want to proceed?',
-    '1. Yes',
-    '  ⏵⏵ accept edits on (shift+tab to cycle)',
-  ].join('\n');
-
   it('cycles and verifies the marker mid-generation when the steer window is allowed', async () => {
     const port = createFakeControlPort({ captures: [GENERATING_DEFAULT, GENERATING_ACCEPT] });
 
@@ -179,17 +253,20 @@ describe('applyPermissionModeControl — in_flight_steer window (lane Q, probe Q
     expect(port.sentKeys).toEqual(['ShiftTab']);
   });
 
-  it('allows mode cycling through a permission prompt in the mode-cycle window', async () => {
+  it('defers mode cycling while a permission prompt replaces the composer', async () => {
     const port = createFakeControlPort({
-      captures: [GENERATING_PERMISSION_PROMPT_DEFAULT, GENERATING_PERMISSION_PROMPT_ACCEPT],
+      captures: [GENERATING_PERMISSION_PROMPT_DEFAULT, GENERATING_DEFAULT, GENERATING_ACCEPT],
     });
+    const context = { ...ctxFor(port), window: 'in_flight_steer' } as const;
 
-    const result = await applyPermissionModeControl(
-      { ...ctxFor(port), window: 'in_flight_steer' },
-      { permissionMode: 'acceptEdits' },
-    );
+    expect(await applyPermissionModeControl(context, { permissionMode: 'acceptEdits' })).toMatchObject({
+      kind: 'scheduled', reason: 'permission_mode_not_visible',
+    });
+    expect(port.sentKeys).toEqual([]);
 
-    expect(result).toMatchObject({ kind: 'applied', effective: 'acceptEdits', timing: 'current_window' });
+    expect(await applyPermissionModeControl(context, { permissionMode: 'acceptEdits' })).toMatchObject({
+      kind: 'applied', effective: 'acceptEdits',
+    });
     expect(port.sentKeys).toEqual(['ShiftTab']);
   });
 

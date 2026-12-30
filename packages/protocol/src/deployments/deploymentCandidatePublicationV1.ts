@@ -17,6 +17,8 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { DeploymentBackupRestoreInputV1Schema, DeploymentBackupRestorePrepareInputV1Schema,
   DeploymentBackupRestoreConfirmInputV1Schema, DeploymentBackupRestoreRecoverInputV1Schema } from './deploymentBackupRestoreV1.js';
+import { DeploymentServiceCopiesInputV1Schema } from './deploymentServiceCopiesV1.js';
+import { DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 } from './deploymentActionIdsV1.js';
 import { DeploymentRestartInputV1Schema } from './deploymentRestartV1.js';
 import { MACHINE_SERVICE_ADOPT_ACTION_ID } from '../local/services/actionIdsV1.js';
 import { defineStoredReadProjection } from '../json/storedReadSchema.js';
@@ -41,6 +43,10 @@ export const DeploymentDomainDnsNativeAdmissionV1Schema = lazyZodSchema(() => z.
   temporaryOriginMachineId: z.optional(id),
 }));
 export type DeploymentDomainDnsNativeAdmissionV1 = z.infer<typeof DeploymentDomainDnsNativeAdmissionV1Schema>;
+export const DeploymentServiceCopiesNativeAdmissionV1Schema = lazyZodSchema(() => z.strictObject({
+  ...z.omit(DeploymentServiceCopiesInputV1Schema, { serverId: true }).shape,
+  kind: z.literal('serviceCopies'), actionId: z.literal(DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1),
+}));
 export const DeploymentRestartNativeAdmissionV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('restart'), actionId: z.literal('deployments.restart'), environmentId: id,
   deploymentId: id, targetLinkId: id, machineId: id, installationId: id,
@@ -109,7 +115,7 @@ export const DeploymentEnvironmentUpdateNativeAdmissionV1Schema = lazyZodSchema(
 export const DeploymentNativeAdmissionV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ environmentId: id }),
   z.strictObject({ kind: z.literal('promote'), environmentId: id, sourceEnvironmentId: id, sourceDeploymentId: id }),
-  DeploymentEnvironmentUpdateNativeAdmissionV1Schema,
+  DeploymentEnvironmentUpdateNativeAdmissionV1Schema, DeploymentServiceCopiesNativeAdmissionV1Schema,
   DeploymentDomainNativeAdmissionV1Schema, DeploymentDomainDnsNativeAdmissionV1Schema, DeploymentRestartNativeAdmissionV1Schema, DeploymentRestoreNativeAdmissionV1Schema,
   DeploymentBackupNativeAdmissionV1Schema, DeploymentBackupConfigureNativeAdmissionV1Schema, DeploymentTelemetryNativeAdmissionV1Schema,
 ]));
@@ -170,8 +176,9 @@ export function projectDeploymentNativeAdmissionV1(actionId: string, input: unkn
     return DeploymentNativeAdmissionV1Schema.parse({ environmentId: value.environmentId,
       ...(value.mode === 'preview' ? { mode: 'preview' } : {}),
       ...(value.defaultsFor === undefined ? {} : { defaultsFor: DeploymentConfigurationDefaultsForV1Schema.parse(value.defaultsFor) }),
-      ...(builds ? { expectedRevision: revision.parse(value.expectedRevision),
-        workerBuilds: { targetLinkId: builds.targetLinkId, expectedTargetLinkRevision: builds.expectedTargetLinkRevision } } : {}),
+      ...(builds || value.mode === 'preview' && value.defaultsFor === 'backups'
+        ? { expectedRevision: revision.parse(value.expectedRevision) } : {}),
+      ...(builds ? { workerBuilds: { targetLinkId: builds.targetLinkId, expectedTargetLinkRevision: builds.expectedTargetLinkRevision } } : {}),
       ...(previewTemplate.runtimeTargetLinkId === undefined && patch.buildMachineId === undefined ? {} : {
         previewPlacement: {
           ...(previewTemplate.runtimeTargetLinkId === undefined ? {} : { runtimeTargetLinkId: previewTemplate.runtimeTargetLinkId }),
@@ -200,6 +207,10 @@ export function projectDeploymentNativeAdmissionV1(actionId: string, input: unkn
     return DeploymentRestoreNativeAdmissionV1Schema.parse({ ...routing, kind: 'restore', actionId,
       inputDigest: computeCanonicalDomainSeparatedDigest('happier-deployment-restore-input-v1',
         [createCanonicalJsonSigningInput(value)]) });
+  }
+  if (actionId === DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1) {
+    const { serverId: _serverId, ...settings } = DeploymentServiceCopiesInputV1Schema.parse(input);
+    return { kind: 'serviceCopies', actionId, ...settings };
   }
   if (actionId === 'deployments.restart') {
     const value = DeploymentRestartInputV1Schema.parse(input);

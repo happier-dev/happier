@@ -1,3 +1,19 @@
+import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { createExternalActionContinuationCipherV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import type { ExternalActionRequestEnvelopeV2 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readRequestPluginCollectionQuery, retainApprovedAskPluginData, retainRequestPluginCollectionQuery } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol/v1';
+import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { databaseConnections } from '../../../../../../packages/plugins/database-workbench/src/connectionRecords.js';
+import { PLUGIN_MANIFEST as workbenchManifest } from '@happier-dev/plugins-database-workbench/manifest';
+import { PLUGIN_MANIFEST as telemetryManifest } from '../../../../../../packages/plugins/telemetry/src/manifest.js';
+import { listSavedCatalogue } from '../../../../../../packages/plugins/database-workbench/src/savedCatalogue.js';
+import { TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1 } from '../../../../../../packages/plugins/telemetry/src/exceptions/issueRecord.js';
+import { scanTelemetryExceptions } from '../../../../../../packages/plugins/telemetry/src/exceptions/source.js';
+import { instance, record } from '../../../../../../packages/plugins/telemetry/src/testing/exceptionSourceFixture.js';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { PLUGIN_COLLECTION_LIMITS_V1 } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
@@ -7,7 +23,9 @@ import {
 } from '@happier-dev/protocol/plugins/availability/actions';
 import tweetnacl from 'tweetnacl';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { CHANNEL_DELIVERIES_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1,
@@ -205,6 +223,7 @@ function createAccountKvWireStore(initialRow?: unknown) {
 }
 
 function bindHost(params: Readonly<{
+    pluginId?: string;
     contracts?: readonly NormalizedPluginAccountCollectionContractV1[];
     credentials?: StoredCredentials;
     get?: (url: string, config: Readonly<Record<string, unknown>>) => Promise<Readonly<{ status: number; data: unknown }>>;
@@ -263,7 +282,7 @@ function bindHost(params: Readonly<{
     });
     const controller = new AbortController();
     const account = host.bind({
-        pluginId: PLUGIN_ID,
+        pluginId: params.pluginId ?? PLUGIN_ID,
         occurrenceId: '1',
         signal: params.signal ?? controller.signal,
         isOccurrenceCurrent: params.isOccurrenceCurrent ?? (() => true),
@@ -273,6 +292,45 @@ function bindHost(params: Readonly<{
 }
 
 describe('Account plugin Data storage host', () => {
+    it('preserves authenticated key-copy authorship when reading encrypted delivery rows', async () => {
+        const { createResourceDataKey } = await import('@/api/encryption/resourceDataKey');
+        const accountId = 'delivery-account';
+        const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`;
+        const credentials = { token, encryption: { ...encryptedCredentials.encryption, contentRoot: new Uint8Array(32).fill(8) } };
+        const pluginId = CONVERSATION_CORE_PLUGIN_ID_V1;
+        const definition = { ...collectionDefinition, id: CHANNEL_DELIVERIES_COLLECTION_ID };
+        const contract = normalizePluginAccountCollectionContractV1({ pluginId, contribution: { ...definition, migrations: [] } });
+        const rows = await Promise.all((['self', 'legacy'] as const).map(async suite => {
+            const key = await createResourceDataKey({ credentials, mode: 'e2ee', suite, purpose: 'collection' });
+            if (key.mode !== 'e2ee') throw new Error('Expected an encrypted Collection key');
+            const encoded = collectionCodec.encodePluginCollectionLogicalValueV1({
+                contract, isValidLogicalValue: compilePluginJsonSchema(contract.schema),
+                value: { id: suite, status: 'open', privateNote: 'retained' },
+                encryptionMode: 'e2ee', material: null, writePolicy: null,
+                resourceDataKey: key.dataKey, ownerAccountId: accountId, randomBytes: tweetnacl.randomBytes,
+            });
+            if (encoded.status !== 'encoded') throw new Error('Expected an encrypted Collection row');
+            return { rowId: encoded.rowId, content: encoded.content, projection: encoded.projection,
+                revision: 1, encryptedDataKey: key.dataEncryptionKey };
+        }));
+        const collection = bindHost({
+            pluginId, contracts: [contract], credentials,
+            post: async (_url, body) => {
+                const request = JSON.parse(body) as { rowId?: string };
+                const data = request.rowId === undefined ? { rows, changeCursor: 1 }
+                    : { row: rows.find(row => row.rowId === request.rowId) ?? null, absenceEpoch: 0 };
+                return { status: 200, data };
+            },
+            get: async () => ({ status: 200, data: { row: rows[1], absenceEpoch: 0 } }),
+        }).collection(definition);
+        const result = await collection.query({ index: 'by-status', prefix: ['open'], order: 'asc' });
+        expect(result.rows).toHaveLength(2);
+        expect(result.rows[0]).not.toHaveProperty('keyCopyNotAccountMade');
+        expect(result.rows[1]).toMatchObject({ keyCopyNotAccountMade: true, value: { privateNote: 'retained' } });
+        await expect(collection.get('legacy')).resolves.toMatchObject({
+            keyCopyNotAccountMade: true, value: { privateNote: 'retained' },
+        });
+    });
     it('preserves a terminal Collection update refusal with a Machine recovery step', async () => {
         const account = bindHost({
             get: async url => url.endsWith('/v1/plugins/data/get')
@@ -1228,18 +1286,26 @@ describe('Account plugin Data storage host', () => {
             const previous = row('previous', previousRoot);
             const sharingResource = historyResult === 'sharing-resource' || historyResult === 'sharing-resource-401';
             const sharedResource = async (stored: typeof current, root: Uint8Array, ownerAccountId: string): Promise<PluginCollectionSharingResourceV1> => {
-                const wrappingRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(root));
-                wrappingRecipient.secretKey.fill(0);
                 const dataKey = tweetnacl.randomBytes(32);
                 const encrypted = collectionCodec.encodePluginCollectionLogicalValueV1({ contract: admitted,
                     isValidLogicalValue: (value): value is typeof value => true,
                     value: { id: stored.rowId, status: 'open', privateNote: stored.rowId }, encryptionMode: 'e2ee',
                     material: null, writePolicy: null, resourceDataKey: dataKey, ownerAccountId, randomBytes: tweetnacl.randomBytes });
                 if (encrypted.status !== 'encoded') throw new Error('Expected the sharing row writer to encode the fixture');
-                const { encryptedDataKey } = await sealAccountRecipientDataKey({ purpose: 'collection', dataKey,
-                    randomBytes: tweetnacl.randomBytes, recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1({
-                        ...binding, xWingDraft11Pk: wire(wrappingRecipient.publicKey),
-                    }) } });
+                let encryptedDataKey: string;
+                if (ownerAccountId === accountId) {
+                    const envelope = sealOwnResourceDataKeyEnvelopeV1({ purpose: 'collection', dataKey,
+                        contentRoot: root, randomBytes: tweetnacl.randomBytes });
+                    encryptedDataKey = Buffer.from(envelope).toString('base64');
+                } else {
+                    const wrappingRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(root));
+                    wrappingRecipient.secretKey.fill(0);
+                    const sealed = await sealAccountRecipientDataKey({ purpose: 'collection', dataKey,
+                        randomBytes: tweetnacl.randomBytes, recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1({
+                            ...binding, xWingDraft11Pk: wire(wrappingRecipient.publicKey),
+                        }) } });
+                    encryptedDataKey = sealed.encryptedDataKey;
+                }
                 dataKey.fill(0);
                 return { ownerAccountId, pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, rowId: stored.rowId,
                     access: ownerAccountId === accountId ? 'owner' : 'edit', encryptionMode: 'e2ee', encryptedDataKey,
@@ -2049,6 +2115,88 @@ describe('Account plugin Data storage host', () => {
             };
         }
 
+        it('holds a signed own-Account read until the installed writer registers at its Home', async () => {
+            const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+            const accountId = 'installed-owner';
+            const token = (id: string, signature: string) =>
+                `header.${Buffer.from(JSON.stringify({ sub: id })).toString('base64url')}.${signature}`;
+            const installed = { ...encryptedCredentials, token: token(accountId, 'installed') };
+            const requester = { ...encryptedCredentials, token: token(accountId, 'requester') };
+            const guest = { ...plainCredentials, token: token('another-person', 'guest') };
+            const home = 'https://data.example.test';
+            const claimStarted = Promise.withResolvers<void>();
+            const releaseClaim = Promise.withResolvers<void>();
+            const reads: string[] = [];
+            let registered = false;
+            const currentness = vi.spyOn(axios, 'get').mockImplementation(async (_url, config) => ({
+                status: 200, data: currentnessFor(config?.headers?.Authorization === `Bearer ${guest.token}` ? guest : requester),
+            }));
+            const host = createAccountPluginDataStorageHost({
+                contracts: [admitted],
+                readCredentials: async () => installed,
+                resolveAccountScopeKey: () => resolveAccountSettingsScopeKey(installed),
+                resolveBaseUrl: () => home,
+                isCurrentAccount: credentials => credentials === installed,
+                resolveAccountEncryptionCurrentness: async credentials => currentnessFor(credentials),
+                resolveReleaseLessDeclaration: () => declaredManifest,
+                http: {
+                    get: async () => ({ status: 200, data: currentnessFor(installed) }),
+                    post: async (url, _body, config) => {
+                        const headers = config.headers;
+                        const authorization = typeof headers === 'object' && headers !== null && 'Authorization' in headers
+                            ? headers.Authorization : undefined;
+                        if (url === CLAIM_URL) {
+                            expect(authorization === `Bearer ${installed.token}`).toBe(true);
+                            claimStarted.resolve();
+                            await releaseClaim.promise;
+                            registered = true;
+                            return { status: 200, data: {} };
+                        }
+                        reads.push(authorization === `Bearer ${guest.token}` ? 'guest'
+                            : authorization === `Bearer ${requester.token}` ? 'requester' : 'unexpected bearer');
+                        return registered ? { status: 200, data: { row: null, absenceEpoch: 0 } }
+                            : { status: 404, data: { error: 'collection_unavailable' } };
+                    },
+                },
+            });
+            const lifetime = new AbortController();
+            const binding = { pluginId: PLUGIN_ID, occurrenceId: 'fresh-pairing', signal: lifetime.signal,
+                isOccurrenceCurrent: () => !lifetime.signal.aborted };
+            const requesterCollection = (id: string, credentials: StoredCredentials) => {
+                const authorization = {
+                    binding: { accountId: id, custodianAccountId: accountId, authentication: { kind: 'account' } },
+                    requesterAccountProjection: { [requesterActionContext]: {
+                        credentials, serverHttpBaseUrl: home, isCurrent: async () => true,
+                    } },
+                };
+                return host.bind({ ...binding, requester: { accountId: id,
+                    approvalContext: { externalActionExecutionAuthorization: authorization } as never,
+                } })!.collection(collectionDefinition);
+            };
+            const publication = host.claimReleaseLessDeclaration(binding);
+            try {
+                await claimStarted.promise;
+                const collection = requesterCollection(accountId, requester);
+                const read = collection.get('task-1').catch((error: unknown) => error);
+                const operation = new AbortController();
+                const cancelled = collection.get('cancelled-row', { signal: operation.signal }).catch((error: unknown) => error);
+                await expect(requesterCollection('another-person', guest).get('task-1')).rejects
+                    .toMatchObject({ code: 'collection_unavailable' });
+                await new Promise<void>(resolve => setImmediate(resolve));
+                expect(reads).toEqual(['guest']);
+                operation.abort();
+                expect(await cancelled).toMatchObject({ code: 'plugin_collection_cancelled' });
+                releaseClaim.resolve();
+                await expect(read).resolves.toBeNull();
+                expect(reads).toEqual(['guest', 'requester']);
+            } finally {
+                releaseClaim.resolve();
+                await publication;
+                lifetime.abort();
+                currentness.mockRestore();
+            }
+        });
+
         it('waits once for a shared writer attempt across concurrent demand and reuses its settled result', async () => {
             vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
             let release!: () => void;
@@ -2611,16 +2759,14 @@ describe('Account plugin Data storage host', () => {
                 env.patch({ HAPPIER_HOME_DIR: directory, ...Object.fromEntries(CLI_HOME_SELECTION_ENV_KEYS.map(key => [key, undefined])),
                     HAPPIER_SERVER_URL: home.origin });
                 config.reloadConfiguration();
-                const { createResourceDataKey, requireOwnAccountSealRecipient } = await import('@/api/encryption/resourceDataKey');
+                const { createResourceDataKey } = await import('@/api/encryption/resourceDataKey');
                 const { persistTerminalEnrollmentCredential } = await import('@/auth/persistTerminalEnrollmentCredential');
                 const { readStoredCredentialsForServerId } = await import('@/persistence');
                 await persistTerminalEnrollmentCredential({ token, runtimeOrigin: home.origin,
                     opened: { type: 'rotatedContent', contentRoot: account.contentRoot, recoveryLocator: account.locator, authenticated: true } });
                 const credentials = (await readStoredCredentialsForServerId(config.configuration.activeServerId))!;
                 const original = { token, encryption: { type: 'legacy' as const, secret: account.original } };
-                const accountRecipient = await requireOwnAccountSealRecipient({ credentials: original, homeId, accountId,
-                    signedXWingRecipient: account.originalCurrentness.signedXWingRecipient });
-                const key = await createResourceDataKey({ credentials: original, mode: 'e2ee', accountRecipient, purpose: 'collection' });
+                const key = await createResourceDataKey({ credentials: original, mode: 'e2ee', suite: 'self', purpose: 'collection' });
                 if (key.mode !== 'e2ee') throw new Error('Expected the original Collection resource key');
                 const encoded = collectionCodec.encodePluginCollectionLogicalValueV1({ contract: admitted,
                     isValidLogicalValue: (value): value is typeof value => true,
@@ -4314,5 +4460,190 @@ describe('Account plugin Data storage host', () => {
                 code: 'plugin_account_storage_outcome_unknown',
                 retryable: false,
             } satisfies Partial<PluginError>);
+    });
+});
+
+describe('bundled Collection queries in a guest Session', () => {
+    const accountId = 'guest-account';
+    const telemetry = 'happier.telemetry';
+    const machine = { machineId: 'host-machine', installationId: 'host-installation' };
+
+    function openGuestStorage(pluginId: string, definition: PluginAccountCollectionDefinition,
+        signal: AbortSignal, mode: 'plain' | 'e2ee', approved?: 'open' | 'closed' | 'ends') {
+        const post = vi.fn(async (): Promise<never> => { throw new Error('The installed Account has no guest rows'); });
+        const manifest = pluginId === DATABASE_PLUGIN_ID_V1 ? workbenchManifest : telemetryManifest;
+        const contribution = normalizePluginManifestV2(manifest).contributes.accountCollections.find(contract => contract.id === definition.id);
+        if (!contribution) throw new Error('Expected the bundled Collection contribution');
+        const contract = normalizePluginAccountCollectionContractV1({ pluginId, contribution });
+        const guestCredentials = { encryption: null, token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.guest` } satisfies StoredCredentials;
+        const guestHome = 'https://requester.example.test';
+        const foundPage = (cursor?: string, fromApp = false) => {
+            const workbench = pluginId === DATABASE_PLUGIN_ID_V1;
+            const rowId = cursor === 'guest-page-2' ? 'guest-connection-2'
+                : workbench ? 'guest-connection' : approved === 'ends' && fromApp ? 'guest-approved-issue' : 'guest-issue';
+            const value = workbench ? {
+                connectionId: rowId, ownerAccountId: accountId, engine: 'sqlite', label: rowId,
+                savedSecretRef: 'guest-secret', placement: 'machine', agentAccess: 'read', projectKey: 'guest-project',
+                originScope: { kind: 'machine', serverId: 'guest-home', accountId }, originMachine: machine,
+            } : record(rowId, 'open', 40);
+            return { rows: [{ rowId, value, revision: 1 }], changeCursor: 3,
+                ...(cursor ? {} : { nextCursor: 'guest-page-2' }) };
+        };
+        const validate = compilePluginJsonSchema(contract.schema);
+        const host = createAccountPluginDataStorageHost({
+            contracts: [contract],
+            readCredentials: async () => encryptedCredentials,
+            isCurrentAccount: () => true,
+            resolveAccountScopeKey: () => ACCOUNT_SCOPE_KEY,
+            resolveBaseUrl: () => 'https://installed.example.test',
+            http: {
+                get: post,
+                post: async (url, body, config) => {
+                    if (mode !== 'plain' || url !== guestHome + PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1
+                        || !isRecord(config.headers) || config.headers.Authorization !== `Bearer ${guestCredentials.token}`) {
+                        return await post();
+                    }
+                    const query = PluginCollectionQueryRequestV1Schema.parse(JSON.parse(body));
+                    const page = foundPage(query.cursor);
+                    const rows = page.rows.map(row => {
+                        const encoded = collectionCodec.encodePluginCollectionLogicalValueV1({
+                            contract, ownerAccountId: accountId, value: row.value, isValidLogicalValue: validate,
+                            encryptionMode: 'plain', material: null, writePolicy: null, randomBytes: tweetnacl.randomBytes,
+                        });
+                        if (encoded.status !== 'encoded') throw new Error('Expected the Home Collection row');
+                        return { rowId: encoded.rowId, content: encoded.content, projection: encoded.projection, revision: row.revision };
+                    });
+                    return { status: 200, data: { ...page, rows } };
+                },
+            },
+        });
+        if (mode === 'plain') {
+            const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+                if (url !== guestHome + '/v1/account/encryption/currentness'
+                    || config?.headers?.Authorization !== `Bearer ${guestCredentials.token}`) return await post();
+                return { status: 200, data: currentnessFor(guestCredentials) };
+            });
+            onTestFinished(() => get.mockRestore());
+        }
+        const proof = (guest = accountId, home = 'guest-home', withData = false) => ({
+            binding: { accountId: guest, custodianAccountId: 'installed', accountEncryptionMode: mode,
+                serverIdentityId: home, authentication: { kind: 'account' } },
+            requesterAccountProjection: { [requesterActionContext]: {
+                savedSecretOperationContext: {}, credentials: guestCredentials, serverHttpBaseUrl: guestHome,
+                isCurrent: async () => true,
+                ...(withData ? { invocation: { requesterPolicy: { pluginData: [{ pluginId, kv: [], queries: [definition.id] }] } } } : {}),
+            } },
+        }) as unknown as ExternalActionExecutionAuthorizationV1;
+        const authorization = proof(accountId, 'guest-home', mode === 'e2ee' && !approved);
+        const agent = approved === 'ends' ? {
+            credentials: guestCredentials, attribution: { accountId },
+            homeServerIdentityId: 'guest-home', accountEncryptionMode: 'plain',
+        } as AdmittedRequesterSessionBootstrap : undefined;
+        let appClosed = false;
+        let finishApproval: (() => void) | undefined;
+        if (mode === 'e2ee' || approved) {
+            const decision = approved ? proof(accountId, 'guest-home', true) : authorization;
+            finishApproval = retainRequestPluginCollectionQuery(decision, async operation => {
+                if (mode === 'e2ee') {
+                    const cipher = createExternalActionContinuationCipherV2({ payload: { c: 'predecessor' } } as ExternalActionRequestEnvelopeV2,
+                        { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) }, tweetnacl.randomBytes);
+                    const encoded = await cipher.encryptRaw(operation);
+                    expect(await cipher.decryptRaw(encoded)).toEqual(JSON.parse(JSON.stringify(operation)));
+                }
+                if (operation.collectionId !== definition.id) throw new Error('Expected the guest Collection query');
+                if (appClosed || approved === 'closed') throw new DOMException('The App closed', 'AbortError');
+                if (operation.kind === 'query') return foundPage(operation.query.cursor, true);
+                const page = foundPage();
+                const ownerAccountId = 'different-owner';
+                return { rows: page.rows.map(row => ({ ...row, ownerAccountId, access: 'view',
+                    value: { ...row.value, ownerAccountId } })) };
+            });
+            if (approved) {
+                for (const foreign of [proof('another-account'), proof(accountId, 'another-home')]) {
+                    retainApprovedAskPluginData(foreign, decision);
+                    expect(readRequestPluginCollectionQuery(foreign)).toBeUndefined();
+                }
+                retainApprovedAskPluginData(agent ?? authorization, decision);
+            }
+        }
+        const bind = () => {
+            const account = host.bind({ pluginId, occurrenceId: 'guest-collection', signal,
+                isOccurrenceCurrent: () => !signal.aborted,
+                requester: agent ? { accountId, agentCaller: true,
+                    sessionAccount: { credentials: guestCredentials, serverHttpBaseUrl: guestHome,
+                        isCurrent: async () => true } as AdmittedRequesterSessionBootstrap['savedSecretOperationContext'],
+                    approvalContext: { requesterSessionBootstrap: agent } as never,
+                } : { accountId, approvalContext: { externalActionExecutionAuthorization: authorization } as never },
+            });
+            if (!account) throw new Error('Expected the guest Account binding');
+            return account;
+        };
+        return { account: bind(), post, bind, closeApp() {
+            appClosed = true;
+            finishApproval?.();
+        } };
+    }
+
+    it.each(['plain', 'e2ee'] as const)('opens the Workbench catalogue with the %s guest Account', async mode => {
+        const signal = new AbortController().signal;
+        const { account, post } = openGuestStorage(DATABASE_PLUGIN_ID_V1, databaseConnections, signal, mode);
+        const context = {
+            signal, agentCaller: false, authority: 'present_user', invokedAtMs: 1,
+            chosenMachine: machine, requesterAccount: { accountId, serverId: 'guest-home' },
+            services: { storage: { account } },
+        } as Parameters<typeof listSavedCatalogue>[2];
+        await expect(listSavedCatalogue({ kind: 'catalog', projectKey: 'guest-project' }, accountId, context))
+            .resolves.toMatchObject({ targets: [{ target: { kind: 'connection', ownerAccountId: accountId, connectionId: 'guest-connection' } }],
+                nextCursor: 'guest-page-2' });
+        await expect(listSavedCatalogue({ kind: 'catalog', projectKey: 'guest-project', cursor: 'guest-page-2' }, accountId, context))
+            .resolves.toMatchObject({ targets: [{ target: { kind: 'connection', ownerAccountId: accountId, connectionId: 'guest-connection-2' } }] });
+        expect(post).not.toHaveBeenCalled();
+    });
+
+    it.each(['plain', 'e2ee'] as const)('lists the approved Agent’s shared Workbench rows (%s)', async mode => {
+        const signal = new AbortController().signal;
+        const { account, post } = openGuestStorage(DATABASE_PLUGIN_ID_V1, databaseConnections, signal, mode, 'open');
+        const context = {
+            signal, agentCaller: true, authority: 'account_automation', invokedAtMs: 1,
+            chosenMachine: machine, requesterAccount: { accountId, serverId: 'guest-home' },
+            services: { storage: { account } },
+        } as Parameters<typeof listSavedCatalogue>[2];
+        await expect(listSavedCatalogue({ kind: 'catalog', teamId: 'guest-team' }, accountId, context))
+            .resolves.toMatchObject({ targets: [{ target: { kind: 'connection', ownerAccountId: 'different-owner', connectionId: 'guest-connection' } }] });
+        expect(post).not.toHaveBeenCalled();
+    });
+
+    it('reports the requester’s Account data unavailable when the App closes during the replay', async () => {
+        const signal = new AbortController().signal;
+        const { account, post } = openGuestStorage(DATABASE_PLUGIN_ID_V1, databaseConnections, signal, 'e2ee', 'closed');
+        await expect(account.collection(databaseConnections).sharing.sharedWithMe())
+            .rejects.toMatchObject({ code: 'requester_account_material_unavailable' });
+        expect(post).not.toHaveBeenCalled();
+    });
+
+    it('lets the same plain guest Agent scan again after its approved App scan ends', async () => {
+        const signal = new AbortController().signal;
+        const { account, bind, closeApp, post } = openGuestStorage(telemetry, TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1,
+            signal, 'plain', 'ends');
+        const { actions } = createUnavailablePluginServices();
+        const scan = (storage: typeof account) => scanTelemetryExceptions({ v: 1, instance, page: { kind: 'initial', limit: 1 } }, {
+            signal, accountScope: { serverId: 'guest-home', accountId },
+            services: { storage: { account: storage }, actions },
+        });
+        await expect(scan(account)).resolves.toMatchObject({ kind: 'page', observations: [{ localRef: { entryId: 'guest-approved-issue' } }] });
+        closeApp();
+        await expect(scan(bind())).resolves.toMatchObject({ kind: 'page', observations: [{ localRef: { entryId: 'guest-issue' } }] });
+        expect(post).not.toHaveBeenCalled();
+    });
+
+    it.each(['plain', 'e2ee'] as const)('opens the Telemetry Exceptions feed with the %s guest Account', async mode => {
+        const signal = new AbortController().signal;
+        const { account, post } = openGuestStorage(telemetry, TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1, signal, mode);
+        const context = { signal, accountScope: { serverId: 'guest-home', accountId },
+            services: { storage: { account }, actions: createUnavailablePluginServices().actions },
+        } satisfies Parameters<typeof scanTelemetryExceptions>[1];
+        await expect(scanTelemetryExceptions({ v: 1, instance, page: { kind: 'initial', limit: 1 } }, context))
+            .resolves.toMatchObject({ kind: 'page', observations: [{ localRef: { entryId: 'guest-issue' } }] });
+        expect(post).not.toHaveBeenCalled();
     });
 });

@@ -74,14 +74,18 @@ export function subscribeLocalSettingsChanges(listener: (delta: Partial<LocalSet
             };
             const previous = parse(event.oldValue);
             const next = parse(event.newValue);
+            const stored = getPersistenceStorage().getString(localSettingsKey()) ?? null;
+            // Another write can reach storage before this event reaches the tab.
+            const current = stored === event.newValue ? next : parse(stored);
             const delta: Partial<LocalSettings> = {};
             for (const key of Object.keys(next) as Array<keyof LocalSettings>) {
-                if (!areAccountSettingsJsonValuesEqual(previous[key], next[key])) {
+                if (!areAccountSettingsJsonValuesEqual(previous[key], next[key])
+                    && (current === next || areAccountSettingsJsonValuesEqual(current[key], next[key]))) {
                     Object.assign(delta, { [key]: next[key] });
                 }
             }
             if (Object.keys(delta).length === 0) return;
-            publishLocalAttentionSettingsChange(previous, next);
+            publishLocalAttentionSettingsChange(previous, { ...previous, ...delta });
             for (const onChange of localSettingsChangeListeners) onChange(delta);
         };
         eventTarget.addEventListener('storage', onStorage);
@@ -113,6 +117,22 @@ export function loadSettings(): { settings: unknown; version: number | null } {
 }
 
 export function saveSettings(settings: Settings, version: number) {
+    try {
+        persistSettings(settings, version);
+    } catch (cause) {
+        throw new Error('Settings could not be saved on this device.', { cause });
+    }
+}
+
+export function cacheAcceptedSettings(settings: Settings, version: number): void {
+    try {
+        persistSettings(settings, version);
+    } catch {
+        // The Home already holds the accepted version.
+    }
+}
+
+function persistSettings(settings: Settings, version: number): void {
     const mmkv = getPersistenceStorage();
     // Retained bootstrap memory must be durably admitted before a parsed
     // preference snapshot can replace its legacy Settings envelope.
@@ -208,7 +228,7 @@ export class LocalSettingsPersistenceError extends Error {
     readonly cause: unknown;
 
     constructor(cause: unknown) {
-        super(cause instanceof Error ? cause.message : 'Failed to write local settings');
+        super('Settings could not be saved on this device.');
         this.name = 'LocalSettingsPersistenceError';
         this.cause = cause;
     }
@@ -246,6 +266,7 @@ function persistLocalSettings(settings: LocalSettings, storedValue: unknown, pre
     for (const legacyKey of ['mainAppTab', 'sessionMruOrderV1', 'sessionComposerCollapsedBannerKinds',
         'sessionLastMobileSurfaceBySessionId', 'collapsedGroupKeysV1', 'brandHeroSeenAt', 'hasCompletedAuthOnce',
         'acknowledgedCliVersions', 'petsDismissedCompanionTrayItemKeys', 'petsCompanionPosition', 'sidebarCollapsed',
+        'voiceSummonShare', 'voiceDefaultAccess', 'voicePointOnScreenEnabled',
         retainedNewSessionProjectAgentMemoryKey, retainedMachineStorageViewKey,
         ...retainedPaneGeometryKeys]) {
         if (storedValue && typeof storedValue === 'object' && Object.hasOwn(storedValue, legacyKey)) {

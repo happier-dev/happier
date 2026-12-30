@@ -1,4 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi, type TestContext } from 'vitest';
+import { reloadConfiguration } from '@/configuration';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
+import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import type { StoredCredentials } from '@/persistence';
 import type { TranscriptMessageAppendMutationV1 } from '@/api/session/client/transport/mutations/sessionClientDurableMutationTypes';
@@ -10,8 +14,6 @@ const mocks = vi.hoisted(() => ({
   ) => Promise<Readonly<{ persisted: boolean; delivered: boolean }>>>(
     async () => ({ persisted: true, delivered: false }),
   ),
-  awaitReady: vi.fn(async () => undefined),
-  flush: vi.fn(async () => undefined),
   close: vi.fn(async () => undefined),
   createDaemonSessionClientDurableMutationOutbox: vi.fn(),
   commitSessionStoredMessage: vi.fn(async () => ({
@@ -71,13 +73,36 @@ const mutation = {
   },
 };
 
+async function createJournalRecoveryFixture(
+  { onTestFinished }: TestContext,
+  resolveTransport: typeof resolveSessionTransportContext,
+) {
+  const { createDaemonSessionClientDurableMutationOutbox } = await vi.importActual<
+    typeof import('@/api/session/client/transport/mutations/createDaemonSessionClientDurableMutationOutbox')
+  >('@/api/session/client/transport/mutations/createDaemonSessionClientDurableMutationOutbox');
+  const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+  const homeDir = await createTempDir('happier-session-mutation-recovery-');
+  const custody = createDaemonSessionMutationCustody({ credentials, resolveSessionTransportContext: resolveTransport });
+  onTestFinished(async () => {
+    try {
+      await custody.close();
+    } finally {
+      env.restore();
+      reloadConfiguration();
+      await removeTempDir(homeDir);
+    }
+  });
+  env.patch({ HAPPIER_HOME_DIR: homeDir });
+  reloadConfiguration();
+  mocks.createDaemonSessionClientDurableMutationOutbox.mockImplementation(createDaemonSessionClientDurableMutationOutbox);
+  return custody;
+}
+
 describe('createDaemonSessionMutationCustody', () => {
   beforeEach(() => {
     mocks.enqueueUsageLimitRecovery.mockClear();
     mocks.enqueueTranscriptMessage.mockClear();
     mocks.close.mockClear();
-    mocks.awaitReady.mockClear();
-    mocks.flush.mockClear();
     mocks.updateSessionMetadataWithRetry.mockClear();
     mocks.commitSessionStoredMessage.mockClear();
     mocks.createDaemonSessionClientDurableMutationOutbox.mockReset();
@@ -85,8 +110,6 @@ describe('createDaemonSessionMutationCustody', () => {
       enqueueUsageLimitRecovery: mocks.enqueueUsageLimitRecovery,
       enqueueTranscriptMessage: mocks.enqueueTranscriptMessage,
       close: mocks.close,
-      flush: mocks.flush,
-      awaitReady: mocks.awaitReady,
       enqueueExactTurnEnd: vi.fn(async () => undefined),
       deliver: params.deliverUsageLimitRecovery,
       deliverTranscript: params.deliverTranscriptMessage,
@@ -116,7 +139,7 @@ describe('createDaemonSessionMutationCustody', () => {
     }));
   });
 
-  it('binds usage-capable custody after exact raw-session resolution without starting a second scan or engine', async () => {
+  it('binds one usage-capable outbox after exact raw-session resolution', async (context) => {
     const resolveTransport = vi.fn(async () => ({
       ok: true as const,
       sessionId: 'session-1',
@@ -137,10 +160,7 @@ describe('createDaemonSessionMutationCustody', () => {
         recipientEnvelopeReadiness: { status: 'unavailable' as const, reason: 'plain_account' as const },
       },
     }));
-    const custody = createDaemonSessionMutationCustody({
-      credentials,
-      resolveSessionTransportContext: resolveTransport,
-    });
+    const custody = await createJournalRecoveryFixture(context, resolveTransport);
 
     await expect(custody.bindRecoveredJournals(['session-1'])).resolves.toEqual({
       boundSessionIds: ['session-1'],
@@ -148,11 +168,8 @@ describe('createDaemonSessionMutationCustody', () => {
     });
 
     expect(resolveTransport).toHaveBeenCalledWith({ credentials, idOrPrefix: 'session-1', reason: 'session-control', exact: true });
-    expect(mocks.awaitReady).not.toHaveBeenCalled();
-    expect(mocks.flush).not.toHaveBeenCalled();
-
-    await custody.close();
-    expect(mocks.close).toHaveBeenCalledTimes(1);
+    expect(mocks.createDaemonSessionClientDurableMutationOutbox).toHaveBeenCalledTimes(1);
+    expect(mocks.updateSessionMetadataWithRetry).not.toHaveBeenCalled();
   });
 
   it('truthfully retains a discovered journal whose exact raw session cannot be resolved', async () => {
@@ -171,7 +188,7 @@ describe('createDaemonSessionMutationCustody', () => {
     expect(mocks.createDaemonSessionClientDurableMutationOutbox).not.toHaveBeenCalled();
   });
 
-  it('retries retained startup journals on reconnect and binds each session at most once', async () => {
+  it('retries retained startup journals on reconnect and binds each session at most once', async (context) => {
     let transportAvailable = false;
     const resolveTransport = vi.fn(async () => transportAvailable
       ? {
@@ -198,10 +215,7 @@ describe('createDaemonSessionMutationCustody', () => {
           ok: false as const,
           code: 'session_not_found' as const,
         });
-    const custody = createDaemonSessionMutationCustody({
-      credentials,
-      resolveSessionTransportContext: resolveTransport,
-    });
+    const custody = await createJournalRecoveryFixture(context, resolveTransport);
 
     await expect(custody.bindRecoveredJournals(['session-1'])).resolves.toEqual({
       boundSessionIds: [],

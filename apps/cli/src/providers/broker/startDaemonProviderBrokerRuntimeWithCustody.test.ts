@@ -396,7 +396,7 @@ it('keeps personal gateway custody after transport closes and retires it on daem
       resolveTrustRoots: () => trustRoots,
       sourceOwner: createTeamCredentialBrokerSourceOwner({ machineId: fixture.machineId, custody,
         selectConnectedServicesSourceMember: unused, openConnectedServicesSource: unused, openProviderConnectionSource: unused }),
-      accountConnection: { homeId: 'home', accountId: 'account', open: unused, retire: unused },
+      accountConnection: { homeId: 'home', accountId: 'account', readAccountMode: unused, readAccountProofKeys: unused, open: unused, retire: unused },
       resolveRequestPolicy: unused, admitRequest: unused, authorizeModelCatalog: unused,
     } });
     try {

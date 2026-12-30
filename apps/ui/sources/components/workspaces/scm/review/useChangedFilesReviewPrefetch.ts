@@ -27,9 +27,10 @@ export type ChangedFilesReviewPrefetchState = Readonly<{
     maxDiffLoadConcurrency: number;
 }>;
 
-const SCM_REVIEW_PREFETCH_CONCURRENCY = 3;
+export const SCM_REVIEW_PREFETCH_CONCURRENCY = 3;
 
 export function useChangedFilesReviewPrefetch(input: Readonly<{
+    active?: boolean;
     sessionId: string;
     snapshotSignature: string | null;
     diffArea: ScmDiffArea;
@@ -51,7 +52,8 @@ export function useChangedFilesReviewPrefetch(input: Readonly<{
     const viewabilityEnabled = input.rows.length > 0;
 
     const prefetchEnabled = (
-        Boolean(input.sessionId)
+        input.active !== false
+        && Boolean(input.sessionId)
         && Boolean(input.snapshotSignature)
         && viewabilityConfig.enabled
     );
@@ -79,7 +81,7 @@ export function useChangedFilesReviewPrefetch(input: Readonly<{
         if (viewableRowIndices.length > 0) return out;
 
         const initialRequested = Array.isArray(input.initialRequestedPaths)
-            ? input.initialRequestedPaths.map((p) => (typeof p === 'string' ? p.trim() : '')).filter((p) => p.length > 0)
+            ? input.initialRequestedPaths.filter((p) => typeof p === 'string' && p.length > 0)
             : [];
         if (initialRequested.length > 0) return initialRequested.slice(0, 1);
 

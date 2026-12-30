@@ -324,9 +324,13 @@ const SharedWithTeamsSourceAdministration = React.memo(function SharedWithTeamsS
     // The state most shares have is said once; a share that stands differently keeps its own line.
     const sharedState = commonCount > 1 && commonCount * 2 > stateLabels.length ? commonLabel : null;
 
+    const displayNameFor = (row: TeamCredentialSourceResourceAdministrationV1) => {
+        const name = openedDisplayNames[row.id] ?? t('teams.credentials.title');
+        return row.team ? `${name} · ${row.team.name}` : name;
+    };
     const renderRow = (row: TeamCredentialSourceResourceAdministrationV1) => {
         const busy = !rowsCurrent || pendingId === row.id || approval.approvalPending;
-        const displayName = openedDisplayNames[row.id] ?? t('teams.credentials.title');
+        const displayName = displayNameFor(row);
         // A row's operations live in its ⋯ menu; the row itself names the Team share and its state.
         const team = row.team;
         const actions: ItemAction[] = [
@@ -392,7 +396,7 @@ const SharedWithTeamsSourceAdministration = React.memo(function SharedWithTeamsS
                 key={editing.id}
                 scope={scope}
                 row={editing}
-                displayName={openedDisplayNames[editing.id] ?? t('teams.credentials.title')}
+                displayName={displayNameFor(editing)}
                 pending={pendingId === editing.id || approval.approvalPending}
                 disabled={!rowsCurrent || pendingId === editing.id || approval.approvalPending}
                 onSave={(brokerPlacement, expectedRevision) => update(editing, { brokerPlacement }, expectedRevision)}
@@ -412,7 +416,7 @@ const SharedWithTeamsSourceAdministration = React.memo(function SharedWithTeamsS
         return (
             <>
                 {nextCursor ? <Item testID="shared-with-teams:load-more" title={t('common.next')} disabled={!rowsCurrent || loadingMore} loading={loadingMore} onPress={() => void loadMore()} showChevron={false} /> : null}
-                {error && rows === null ? (
+                {error && !rowsCurrent ? (
                     <Item testID="shared-with-teams:retry" title={t('common.retry')} onPress={() => void reload()} showChevron={false} />
                 ) : null}
             </>

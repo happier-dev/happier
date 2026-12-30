@@ -99,7 +99,16 @@ describe('browser context annotation adapter', () => {
         expect(readFrozenBrowserAnnotationDraft(state, view.viewId)?.source.uri).toBe('blob:viewport');
         expect(await adapter.dispatch({ kind: 'start' })).toMatchObject({ status: 'started' });
         expect(captureViewport).toHaveBeenCalledTimes(1);
-        expect(await adapter.dispatch({ kind: 'cancel' })).toMatchObject({ status: 'cancelled' });
+        const target = { browserSessionId: view.browserSessionId, viewId: view.viewId, navigationGeneration: view.navigationGeneration };
+        const comment = { kind: 'setDraftComment', comment: 'Check the heading' } as const;
+        expect(await adapter.dispatch(comment, target)).toMatchObject({ status: 'draftUpdated' });
+        const edited = state;
+        expect(await adapter.dispatch(comment, target)).toEqual({ status: 'draftUpdated', state: edited });
+        expect(state).toBe(edited);
+        expect(await adapter.dispatch({ kind: 'cancel' }, target)).toMatchObject({ status: 'cancelled' });
+        expect(await adapter.dispatch(comment, target)).toMatchObject({
+            status: 'unavailable', reason: 'browser_context_annotation_inactive',
+        });
         expect(readFrozenBrowserAnnotationDraft(state, view.viewId)).toBeNull();
         expect(dispose).toHaveBeenCalledTimes(1);
     });

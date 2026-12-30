@@ -9,7 +9,11 @@ export function useDaemonScmContributionCatalog(params: Readonly<{
     serverId?: string | null;
 }>): ScmContributionCatalog {
     const daemonProjection = useDaemonMergedProjectionInputs({ ...params,
-        sections: ['familiesById.scmBackends', 'familiesById.scmHostingProviders'] });
+        sections: [
+            'familiesById.scmBackends',
+            'familiesById.scmHostingProviders',
+            'familiesById.connectedAccounts',
+        ] });
 
     return React.useMemo(() => {
         const catalog = createScmContributionCatalog(

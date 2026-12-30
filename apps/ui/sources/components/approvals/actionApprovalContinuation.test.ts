@@ -42,7 +42,7 @@ import { createActionApprovalContinuationObserver } from './actionApprovalContin
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { ManagedMachineBirthResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { getHomeAccountChangeDemandedServerIds, publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { waitForDeferredActionResult } from './observeActionApprovalContinuation';
 
 await initializeRealAppRuntimeForTests();
@@ -231,10 +231,13 @@ describe('exact deferred Action settlement', () => {
             actionId: machineAction, requestId, lifetime, fetchArtifact,
         });
         await firstRead.promise;
+        const demanded = getHomeAccountChangeDemandedServerIds();
         recorded = artifact;
         publishHomeAccountChange(lifetime.scope.serverId, [artifact.id]);
         expect(await settlement).toEqual(matchingRequest ? { ok: true, result }
             : { ok: false, errorCode: 'approval_binding_mismatch', error: 'approval_binding_mismatch' });
+        expect(demanded).toContain(lifetime.scope.serverId);
+        expect(getHomeAccountChangeDemandedServerIds()).not.toContain(lifetime.scope.serverId);
         expect(fetchArtifact.mock.calls).toEqual([
             [artifact.id, expect.any(AbortSignal)], [artifact.id, expect.any(AbortSignal)],
         ]);

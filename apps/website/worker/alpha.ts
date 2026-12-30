@@ -90,9 +90,9 @@ async function submitEmail(request: Request, url: URL, env: AlphaEnv): Promise<R
     }
 }
 
-function linkResult(state: EmailLinkResult, oneClick: boolean): Response {
-    if (oneClick) {
-        const status = state === 'unsubscribed' ? 200 : state === 'unavailable' ? 503 : 400;
+function linkResult(state: EmailLinkResult, post: boolean): Response {
+    if (post) {
+        const status = state === 'confirmed' || state === 'unsubscribed' ? 200 : state === 'expired' ? 410 : state === 'unavailable' ? 503 : 400;
         return new Response(null, { status, headers: noStore });
     }
     return new Response(null, {
@@ -102,41 +102,40 @@ function linkResult(state: EmailLinkResult, oneClick: boolean): Response {
 }
 
 async function handleEmailLink(request: Request, url: URL, env: AlphaEnv, purpose: 'confirm' | 'unsubscribe') {
-    const oneClick = request.method === 'POST';
+    const post = request.method === 'POST';
     const { ALPHA_DB: db, ALPHA_LIST_SIGNING_KEY: secret } = env;
     if (!db || !secret) {
         console.warn('alpha email not configured', { db: Boolean(db), signingKey: Boolean(secret) });
-        return linkResult('unavailable', oneClick);
+        return linkResult('unavailable', post);
     }
 
     try {
         const now = Date.now();
         const token = await verifyListToken(secret, url.searchParams.get('t') ?? '', purpose, now);
-        if (token.state !== 'valid') return linkResult(token.state, oneClick);
-        if (purpose === 'unsubscribe' && !oneClick) {
-            // Link scanners and prefetchers open links with GET. Ask on the page instead; its button
-            // posts the same RFC 8058 one-click form a mail provider sends.
-            const step = new URLSearchParams({ alpha: 'email-unsubscribe', t: url.searchParams.get('t') ?? '' });
+        if (token.state !== 'valid') {
+            return linkResult(post && purpose === 'unsubscribe' ? 'invalid' : token.state, post);
+        }
+        if (!post) {
+            // Mail scanners open links with GET. Only the button submits the change.
+            const step = new URLSearchParams({ alpha: `email-${purpose}`, t: url.searchParams.get('t') ?? '' });
             return new Response(null, {
                 status: 302,
                 headers: { ...noStore, Location: `/?${step}#alpha`, 'Referrer-Policy': 'no-referrer' },
             });
         }
-        if (oneClick) {
-            const form = await request.formData().catch(() => null);
-            if (form?.get('List-Unsubscribe') !== 'One-Click') return linkResult('invalid', true);
-        }
         const timestamp = new Date(now).toISOString();
         if (purpose === 'unsubscribe') {
+            const form = await request.formData().catch(() => null);
+            if (form?.get('List-Unsubscribe') !== 'One-Click') return linkResult('invalid', true);
             const contact = await unsubscribeAlphaContact(db, token.id, timestamp);
-            return linkResult(contact ? 'unsubscribed' : 'invalid', oneClick);
+            return linkResult(contact ? 'unsubscribed' : 'invalid', true);
         }
         const issuedAt = new Date(token.expiry - CONFIRM_LIFETIME_MS).toISOString();
         const contact = await confirmAlphaContact(db, token.id, issuedAt, timestamp);
-        return linkResult(contact ? 'confirmed' : 'invalid', false);
+        return linkResult(contact ? 'confirmed' : 'invalid', true);
     } catch (error) {
         console.warn('alpha email link threw', error instanceof Error ? error.name : 'unknown');
-        return linkResult('unavailable', oneClick);
+        return linkResult('unavailable', post);
     }
 }
 
@@ -200,10 +199,10 @@ export function handleAlpha(request: Request, url: URL, env: AlphaEnv): Response
     }
     if (url.pathname === CONFIRM_PATH || url.pathname === UNSUBSCRIBE_PATH) {
         const confirmed = url.pathname === CONFIRM_PATH;
-        if (request.method === 'GET' || (!confirmed && request.method === 'POST')) {
+        if (request.method === 'GET' || request.method === 'POST') {
             return handleEmailLink(request, url, env, confirmed ? 'confirm' : 'unsubscribe');
         }
-        return new Response(null, { status: 405, headers: { ...noStore, Allow: confirmed ? 'GET' : 'GET, POST' } });
+        return new Response(null, { status: 405, headers: { ...noStore, Allow: 'GET, POST' } });
     }
     for (const [provider, handler] of alphaOAuthHandlers) {
         if (url.pathname !== alphaOAuthRoutes[provider] && url.pathname !== oauthCallbackPath(provider)) continue;

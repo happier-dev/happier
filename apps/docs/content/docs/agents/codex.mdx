@@ -78,7 +78,7 @@ Happier can run Codex using different runtimes depending on what is available an
 
 Important Codex behavior:
 
-- In 0.3 development, your choice between App Server and ACP applies to every new Session, also one that another Agent, a Workflow or the terminal starts. If Happier can't read your settings at that moment, the start is refused with that reason instead of using the default. One exception: on somebody else's computer the settings of an encrypted Account stay closed, so a start that names no mode uses App Server there. Runs and Reviews use App Server whatever you choose here, because only there can they be kept from changing files.
+- In 0.3 development, new Sessions follow your App Server or ACP preference, including those started by another Agent, a Workflow or the terminal. Happier uses App Server when a new Session, Run or Review must be kept from changing files. If Happier can't read your settings, it refuses the start and explains why. On somebody else's computer the settings of an encrypted Account stay closed, so a start that names no mode uses App Server there.
 - Happier defaults Codex to **App Server**; legacy MCP resume behavior has been removed.
 - If App Server is unavailable for a **new** session, the default Codex launch fails instead of silently falling back; choose ACP or MCP explicitly if you want another runtime.
 - Local/remote switching and normal Codex resume work on the default App Server path.
@@ -109,15 +109,29 @@ Plain local folders are unsupported. To use a published Codex environment,
 enter its saved ID.
 
 Send text in Happier to start the Cloud thread or follow up in the same thread.
-Use Codex for approvals, requested input and remote cancellation. If the Happier
-controller disconnects, check Codex for the current turn state before sending
-the prompt again. Happier keeps the transcript it received before disconnecting.
+Use Codex for approvals and requested input. On a macOS or Linux Machine, choose
+**Stop** to ask Codex to interrupt the active turn. If Happier shows that the
+turn's outcome is unknown, open Codex to check whether it is still running and
+stop it there if needed. On a Windows Machine, stop the turn in Codex.
+
+If the Happier controller disconnects, check Codex for the current turn state
+before sending the prompt again. Happier keeps the transcript it received before
+disconnecting.
 
 The Session header opens Codex Cloud and shows the thread ID after Codex
 allocates it. Copy the CLI continuation command to open that exact thread in
 Codex on a Machine signed in to the same ChatGPT account.
 
 See [Start a new session](/sessions/start-a-session) for the placement workflow.
+
+## Codex App Server configuration overrides
+
+On the 0.3 development line, `happier codex -c key=value "First message"`
+passes a Codex configuration override when Happier launches App Server for the
+Session. Repeat `-c` or `--config` to supply multiple overrides in order.
+They apply only to that Session's own local App Server. Happier refuses
+overrides for existing daemon App Server connections and Codex Cloud.
+Happier also refuses other Codex startup options that it cannot pass to App Server.
 
 ## Start in Happier, continue in the terminal
 
@@ -158,6 +172,8 @@ An inactive Codex session can be resumed when:
 - the session has valid Codex resume metadata
 - the current runtime and machine support resume for that session (App Server by default, or ACP when explicitly selected)
 - any required machine dependency for the selected resume path is already installed
+
+In the 0.3 development build, App Server can unarchive and resume the selected thread when its rollout is present in the selected Connected Account's Codex history.
 
 From the CLI, use:
 
@@ -205,7 +221,7 @@ Codex enforcement combines **Happier tool-approval gating** (what Happier auto-a
 - **Read-only** is enforced by Happier by denying write-like actions (edits, patches, exec) when Happier is the approver.
 - In 0.3 development, Codex App Server Read-only uses a native read-only sandbox unless the native sandbox is off. With the sandbox off, command and write requests go through Happier’s approval owner. This also applies to read-only ceilings imposed by a source Session, workflow, or channel sender. Happier reapplies the policy when starting or resuming a Session and before each prompt.
 - In 0.3 development, **Default** and **Auto** keep the extra writable folders and network access you set in Codex under `sandbox_workspace_write`. Read-only ignores both.
-- **Auto** and **YOLO** select the closest supported automatic approval policy for the active Codex runtime.
+- In 0.3 development, when an action requires approval in **Default**, **Plan**, or **Read-only**, Codex App Server asks you. In **Auto**, Codex reviews them when its runtime and managed policy allow it. Otherwise, you review them. **YOLO** skips approval prompts.
 - Codex runtimes may have sandbox policies **fixed at session start**. Changing permission mode mid-session updates Happier’s approval behavior, but may not change Codex’s internal sandbox until you start a new session.
 
 ### Plan mode

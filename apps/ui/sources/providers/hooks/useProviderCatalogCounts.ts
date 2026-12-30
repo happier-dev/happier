@@ -7,34 +7,33 @@ import type { DaemonProviderModelRowV1 } from '@happier-dev/protocol/rpc';
 
 import { readAccountProviderDeclaration, readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
 import { readProviderCatalogConnection, type ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
-import { useProviderCatalogForServer } from '@/sync/store/useProviderCatalog';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { useProviderCatalogSelection } from '@/sync/store/useProviderCatalog';
 
 /** Counts follow Account rows; admitted declarations supply their portable model facts. */
-export function useProviderCatalogCounts(serverId: string | null, declarationContext: ProviderDeclarationContext,
-    options?: Readonly<{ enabled?: boolean }>) {
-    const catalog = useProviderCatalogForServer(serverId, undefined, options);
-    return React.useMemo(() => catalog?.data
-        ? projectAccountProviderCatalogCountsV1({ catalog: catalog.data, definitions: readAccountProviderDeclarations(declarationContext) })
-        : null, [catalog?.data, declarationContext]);
+export function useProviderCatalogCounts(catalog: ProviderCatalogSnapshot['data'], declarationContext: ProviderDeclarationContext) {
+    return React.useMemo(() => catalog
+        ? projectAccountProviderCatalogCountsV1({ catalog, definitions: readAccountProviderDeclarations(declarationContext) })
+        : null, [catalog, declarationContext]);
 }
 
 export function useProviderConnectionCatalogCount(input: Readonly<{
-    serverId: string | null;
+    scope: ServerAccountScope | null;
     declarationContext: ProviderDeclarationContext;
     connectionId: string;
     enabled: boolean;
     models: readonly DaemonProviderModelRowV1[];
     retainedModelCount?: number | null;
 }>) {
-    const { serverId, declarationContext, connectionId, enabled, models, retainedModelCount } = input;
+    const { scope, declarationContext, connectionId, enabled, models, retainedModelCount } = input;
     const needsAccountCount = models.length === 0 && retainedModelCount == null;
-    const [selectedId, source, manualModels, visibility] = useProviderCatalogForServer(serverId,
+    const [selectedId, source, manualModels, visibility] = useProviderCatalogSelection(
         useShallow((snapshot: ProviderCatalogSnapshot | null) => {
             const connection = needsAccountCount ? readProviderCatalogConnection(snapshot?.scope, connectionId) : null;
             return [connection?.id, connection?.source,
                 connection ? readOwnRecordValue(snapshot?.data?.manualModelsByConnectionId, connection.id) : undefined,
                 connection ? snapshot?.data?.modelVisibilityByRef : undefined] as const;
-        }), { enabled: enabled && needsAccountCount });
+        }), scope, { enabled: enabled && needsAccountCount });
     // The Account projection cannot count a Machine's discovered membership.
     return React.useMemo(() => {
         if (models.length > 0) return {

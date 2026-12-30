@@ -24,6 +24,7 @@ import type {
   HostExternalTranscriptFollowEvent,
 } from '@/session/external/privateContract';
 import {
+  bindRunnerDaemonFollowDispatchAuthority,
   dispatchCurrentAgentRuntimeDaemonServiceRequest,
   isCurrentRunnerAgentRuntimeDaemonServiceAuthorityTransition,
 } from './agentRuntimeDaemonServiceAuthorityClient';
@@ -271,16 +272,20 @@ export async function createRunnerAgentDaemonFacets(input: Readonly<{
     operation: RunnerAgentDaemonFacetOperationV1,
     signal?: AbortSignal,
     timeoutMs?: number | null,
+    bindAuthority?: ReturnType<typeof bindRunnerDaemonFollowDispatchAuthority>,
   ) => await dispatch({
     authority: input.authority,
-    createRequest: (capability) => ({
-      v: 1,
-      context: {
-        token: capability,
-        sessionId: input.authority.sessionId,
-      },
-      operation,
-    }),
+    createRequest: (capability, httpPort) => {
+      bindAuthority?.(capability, httpPort);
+      return {
+        v: 1,
+        context: {
+          token: capability,
+          sessionId: input.authority.sessionId,
+        },
+        operation,
+      };
+    },
     ...(signal ? { signal } : {}),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
   });
@@ -409,78 +414,76 @@ export async function createRunnerAgentDaemonFacets(input: Readonly<{
             lifetime.signal,
             ...(callerSignal ? [callerSignal] : []),
           ]);
-          const provisionalFollow = createProvisionalFollow(
-            operation.followId,
-          );
-          let response;
-          try {
-            response = await dispatchOperation(
-              operation,
-              openSignal,
-            );
-            while (
-              response.ok
-              && (
-                response.result.kind
-                  === 'external_session.follow.provider_request'
-                || response.result.kind
-                  === 'external_session.follow.event'
-              )
-            ) {
-              if (response.result.followId !== operation.followId) {
-                await provisionalFollow.close().catch(() => undefined);
-                return {
-                  status: 'unavailable' as const,
-                  code: 'plugin_external_follow_response_invalid',
-                };
+          let currentCursor = operation.cursor ?? null;
+          const acceptEvent = (event: RunnerAgentDaemonExternalSessionFollowEventV1): void => {
+            if (event.kind === 'data') currentCursor = event.nextCursor;
+            if (event.kind === 'resyncRequired') currentCursor = event.cursor;
+          };
+          const replacementOperation = (duringAdmission: boolean): typeof operation => {
+            const { initialReplay, cursor: _cursor, admissionDeadlineAtMs, witness: _witness, ...original } = operation;
+            const witness = readWitness();
+            return {
+              ...original,
+              requestId: randomUUID(),
+              followId: randomUUID(),
+              ...(currentCursor ? { cursor: currentCursor } : {}),
+              ...(!currentCursor && initialReplay ? { initialReplay } : {}),
+              ...(admissionDeadlineAtMs !== undefined && (duringAdmission || (!currentCursor && initialReplay))
+                ? { admissionDeadlineAtMs }
+                : {}),
+              ...(witness ? { witness } : {}),
+            };
+          };
+          const openOnCurrentDaemon = async (duringAdmission: boolean) => {
+            let candidate = duringAdmission ? operation : replacementOperation(false);
+            while (true) {
+              const provisional = createProvisionalFollow(candidate.followId);
+              const bindAuthority = bindRunnerDaemonFollowDispatchAuthority();
+              const send = async (request: RunnerAgentDaemonFacetOperationV1) =>
+                await dispatchOperation(request, openSignal, undefined, bindAuthority);
+              const sendDuringOpen = async (request: RunnerAgentDaemonFacetOperationV1) => await send(request).catch(error => {
+                if (!openSignal.aborted && isCurrentRunnerAgentRuntimeDaemonServiceAuthorityTransition(error)) return null;
+                throw error;
+              });
+              try {
+                let response = await sendDuringOpen(candidate);
+                while (response?.ok
+                  && (response.result.kind === 'external_session.follow.event'
+                    || response.result.kind === 'external_session.follow.provider_request')) {
+                  const result = response.result;
+                  if (result.followId !== candidate.followId) break;
+                  let next;
+                  if (result.kind === 'external_session.follow.event') {
+                    await settleFollowListener(
+                      Promise.resolve().then(async () =>
+                        await listener(projectHostExternalTranscriptFollowEvent(result.event))),
+                      openSignal,
+                    );
+                    acceptEvent(result.event);
+                    next = { acknowledgeEventId: result.eventId };
+                  } else {
+                    next = { providerResponse: await executeRetainedExternalSessionProviderRequest(result, openSignal) };
+                  }
+                  const witness = readWitness();
+                  response = await sendDuringOpen({
+                    kind: 'external_session.follow.next',
+                    requestId: randomUUID(),
+                    followId: candidate.followId,
+                    ...next,
+                    ...(witness ? { witness } : {}),
+                  });
+                }
+                if (response) return { candidate, provisional, send, response };
+              } catch (error) {
+                await provisional.close().catch(() => undefined);
+                throw error;
               }
-              if (
-                response.result.kind
-                  === 'external_session.follow.event'
-              ) {
-                // The daemon holds every pre-open event — initial replay
-                // pages included — under one-event custody. Each is delivered
-                // to the listener exactly once here and acknowledged before
-                // the next progress is requested, so a multi-page replay
-                // drains oldest-first before the subscription is returned.
-                const replayedEvent = response.result;
-                await settleFollowListener(
-                  Promise.resolve().then(async () =>
-                    await listener(projectHostExternalTranscriptFollowEvent(
-                      replayedEvent.event,
-                    ))),
-                  openSignal,
-                );
-                const acknowledgedWitness = readWitness();
-                response = await dispatchOperation({
-                  kind: 'external_session.follow.next',
-                  requestId: randomUUID(),
-                  followId: operation.followId,
-                  acknowledgeEventId: replayedEvent.eventId,
-                  ...(acknowledgedWitness
-                    ? { witness: acknowledgedWitness }
-                    : {}),
-                }, openSignal);
-                continue;
-              }
-              const providerResponse =
-                await executeRetainedExternalSessionProviderRequest(
-                  response.result,
-                  openSignal,
-                );
-              const witness = readWitness();
-              response = await dispatchOperation({
-                kind: 'external_session.follow.next',
-                requestId: randomUUID(),
-                followId: operation.followId,
-                providerResponse,
-                ...(witness ? { witness } : {}),
-              }, openSignal);
+              await provisional.close().catch(() => undefined);
+              candidate = replacementOperation(duringAdmission);
             }
-          } catch (error) {
-            await provisionalFollow.close().catch(() => undefined);
-            throw error;
-          }
+          };
+          let exchange = await openOnCurrentDaemon(true);
+          const { response, provisional: provisionalFollow } = exchange;
           if (
             response.ok
             && response.result.kind
@@ -508,7 +511,7 @@ export async function createRunnerAgentDaemonFacets(input: Readonly<{
           const result = response.result;
           if (
             result.kind !== 'external_session.follow.open'
-            || result.followId !== operation.followId
+            || result.followId !== exchange.candidate.followId
           ) {
             await provisionalFollow.close().catch(() => undefined);
             return {
@@ -527,8 +530,7 @@ export async function createRunnerAgentDaemonFacets(input: Readonly<{
           let closeAttemptCount = 0;
           let retirementPromise: Promise<void> | null = null;
           let lastDeliveredEventId: string | undefined;
-          let currentCursor = result.result.startingCursor;
-          let currentOperation = operation;
+          currentCursor = result.result.startingCursor;
           let onCallerAbort: (() => void) | null = null;
           let listenerRejected = false;
           let resolveFailure!: (error: Error) => void;
@@ -544,150 +546,29 @@ export async function createRunnerAgentDaemonFacets(input: Readonly<{
             }
             return normalized;
           };
-          const reopenAfterDaemonReplacement =
-            async (): Promise<boolean> => {
-              const replacementNeedsInitialReplay =
-                !currentCursor && currentOperation.initialReplay === true;
-              // A replacement follow continues the original admission
-              // sequence, not a fresh one: the original absolute admission
-              // deadline is carried through so daemon-side replay admission
-              // and the nested provider deadline minimum stay clamped to the
-              // caller's original window. An exhausted original deadline
-              // stays exhausted instead of being extended here.
-              const replacementAdmissionDeadlineAtMs =
-                replacementNeedsInitialReplay
-                  ? currentOperation.admissionDeadlineAtMs
-                  : undefined;
-              while (
-                active
-                && !retired
-                && !lifetime.signal.aborted
-                && !callerSignal?.aborted
-              ) {
-                const witness = readWitness();
-                const candidate = {
-                  kind:
-                    'external_session.follow.open' as const,
-                  requestId: randomUUID(),
-                  followId: randomUUID(),
-                  target: currentOperation.target,
-                  ...(currentCursor
-                    ? { cursor: currentCursor }
-                    : {}),
-                  ...(currentOperation.projection ? { projection: currentOperation.projection } : {}),
-                  ...(currentOperation.replay ? { replay: currentOperation.replay } : {}),
-                  ...(replacementNeedsInitialReplay
-                    ? { initialReplay: true }
-                    : {}),
-                  ...(replacementAdmissionDeadlineAtMs === undefined
-                    ? {}
-                    : {
-                        admissionDeadlineAtMs:
-                          replacementAdmissionDeadlineAtMs,
-                      }),
-                  ...(witness ? { witness } : {}),
-                };
-                const provisionalCandidate = createProvisionalFollow(
-                  candidate.followId,
-                );
-                let reopened;
-                try {
-                  const reopenSignal = openSignal;
-                  reopened = await dispatchOperation(
-                    candidate,
-                    reopenSignal,
-                  );
-                  while (
-                    reopened.ok
-                    && (
-                      reopened.result.kind
-                        === 'external_session.follow.provider_request'
-                      || reopened.result.kind
-                        === 'external_session.follow.event'
-                    )
-                  ) {
-                    if (
-                      reopened.result.followId
-                        !== candidate.followId
-                    ) {
-                      await provisionalCandidate.close().catch(() => undefined);
-                      return false;
-                    }
-                    if (
-                      reopened.result.kind
-                        === 'external_session.follow.event'
-                    ) {
-                      // Same one-event custody contract as the initial open:
-                      // deliver each replacement-follow replay page once and
-                      // acknowledge it before the next progress.
-                      const replacementEvent = reopened.result;
-                      await settleFollowListener(
-                        Promise.resolve().then(async () =>
-                          await listener(projectHostExternalTranscriptFollowEvent(
-                            replacementEvent.event,
-                          ))),
-                        reopenSignal,
-                      );
-                      const acknowledgedWitness = readWitness();
-                      reopened = await dispatchOperation({
-                        kind: 'external_session.follow.next',
-                        requestId: randomUUID(),
-                        followId: candidate.followId,
-                        acknowledgeEventId: replacementEvent.eventId,
-                        ...(acknowledgedWitness
-                          ? { witness: acknowledgedWitness }
-                          : {}),
-                      }, reopenSignal);
-                      continue;
-                    }
-                    const providerResponse =
-                      await executeRetainedExternalSessionProviderRequest(
-                        reopened.result,
-                        reopenSignal,
-                      );
-                    const currentWitness = readWitness();
-                    reopened = await dispatchOperation({
-                      kind: 'external_session.follow.next',
-                      requestId: randomUUID(),
-                      followId: candidate.followId,
-                      providerResponse,
-                      ...(currentWitness
-                        ? { witness: currentWitness }
-                        : {}),
-                    }, reopenSignal);
-                  }
-                } catch (error) {
-                  await provisionalCandidate.close().catch(() => undefined);
-                  if (
-                    isCurrentRunnerAgentRuntimeDaemonServiceAuthorityTransition(
-                      error,
-                    )
-                  ) {
-                    continue;
-                  }
-                  throw error;
-                }
-                if (
-                  !reopened.ok
-                  || reopened.result.kind
-                    !== 'external_session.follow.open'
-                  || reopened.result.followId
-                    !== candidate.followId
-                  || reopened.result.result.status
-                    !== 'following'
-                ) {
-                  await provisionalCandidate.close().catch(() => undefined);
-                  return false;
-                }
-                currentOperation = candidate;
-                currentCursor =
-                  reopened.result.result.startingCursor;
-                lastDeliveredEventId = undefined;
-                releaseProvisionalFollow(provisionalCandidate);
-                return true;
-              }
+          const reopenAfterDaemonReplacement = async (): Promise<boolean> => {
+            if (!active || retired || openSignal.aborted) return false;
+            const replacement = await openOnCurrentDaemon(false);
+            const { response: reopened } = replacement;
+            if (!reopened.ok
+              || reopened.result.kind !== 'external_session.follow.open'
+              || reopened.result.followId !== replacement.candidate.followId
+              || reopened.result.result.status !== 'following') {
+              await replacement.provisional.close().catch(() => undefined);
               return false;
-            };
+            }
+            // The old follow can still be open if only its request socket was lost.
+            void exchange.send({
+              kind: 'external_session.follow.close',
+              requestId: randomUUID(),
+              followId: exchange.candidate.followId,
+            }).catch(() => undefined);
+            exchange = replacement;
+            currentCursor = reopened.result.result.startingCursor;
+            lastDeliveredEventId = undefined;
+            releaseProvisionalFollow(replacement.provisional);
+            return true;
+          };
           const follow: ActiveFollow = Object.freeze({
             async close(acknowledgeEventId) {
               if (closePromise) return await closePromise;
@@ -701,7 +582,7 @@ export async function createRunnerAgentDaemonFacets(input: Readonly<{
                 onCallerAbort = null;
               }
               closeAttemptCount += 1;
-              closingFollowId ??= currentOperation.followId;
+              closingFollowId ??= exchange.candidate.followId;
               const followId = closingFollowId;
               const attempt = (async () => {
                 const response = await dispatchOperation(
@@ -789,69 +670,38 @@ export async function createRunnerAgentDaemonFacets(input: Readonly<{
                 let next;
                 try {
                   const witness = readWitness();
-                  next = await dispatchOperation({
+                  next = await exchange.send({
                     kind: 'external_session.follow.next',
                     requestId: randomUUID(),
-                    followId: currentOperation.followId,
+                    followId: exchange.candidate.followId,
                     ...(lastDeliveredEventId
-                      ? {
-                          acknowledgeEventId:
-                            lastDeliveredEventId,
-                        }
+                      ? { acknowledgeEventId: lastDeliveredEventId }
                       : {}),
                     ...(witness ? { witness } : {}),
-                  }, openSignal);
-                } catch (error) {
-                  if (
-                    isCurrentRunnerAgentRuntimeDaemonServiceAuthorityTransition(
-                      error,
-                    )
-                  ) {
-                    if (await reopenAfterDaemonReplacement()) {
-                      continue;
+                  });
+                  while (next.ok && next.result.kind === 'external_session.follow.provider_request') {
+                    if (next.result.followId !== exchange.candidate.followId) {
+                      throw responseError(
+                        'plugin_external_follow_response_invalid',
+                        'Daemon returned an invalid External Session provider request',
+                      );
                     }
+                    const providerResponse = await executeRetainedExternalSessionProviderRequest(next.result, openSignal);
+                    const witness = readWitness();
+                    next = await exchange.send({
+                      kind: 'external_session.follow.next',
+                      requestId: randomUUID(),
+                      followId: exchange.candidate.followId,
+                      providerResponse,
+                      ...(witness ? { witness } : {}),
+                    });
                   }
+                } catch (error) {
+                  if (isCurrentRunnerAgentRuntimeDaemonServiceAuthorityTransition(error)
+                    && await reopenAfterDaemonReplacement()) continue;
                   throw error;
                 }
-                if (!next.ok) {
-                  throw responseError(
-                    next.error.code,
-                    next.error.message,
-                  );
-                }
-                while (
-                  next.result.kind
-                    === 'external_session.follow.provider_request'
-                ) {
-                  if (
-                    next.result.followId
-                      !== currentOperation.followId
-                  ) {
-                    throw responseError(
-                      'plugin_external_follow_response_invalid',
-                      'Daemon returned an invalid External Session provider request',
-                    );
-                  }
-                  const providerResponse =
-                    await executeRetainedExternalSessionProviderRequest(
-                      next.result,
-                      openSignal,
-                    );
-                  const witness = readWitness();
-                  next = await dispatchOperation({
-                    kind: 'external_session.follow.next',
-                    requestId: randomUUID(),
-                    followId: currentOperation.followId,
-                    providerResponse,
-                    ...(witness ? { witness } : {}),
-                  }, openSignal);
-                  if (!next.ok) {
-                    throw responseError(
-                      next.error.code,
-                      next.error.message,
-                    );
-                  }
-                }
+                if (!next.ok) throw responseError(next.error.code, next.error.message);
                 if (
                   next.result.kind
                     === 'external_session.follow.closed'
@@ -863,7 +713,7 @@ export async function createRunnerAgentDaemonFacets(input: Readonly<{
                   next.result.kind
                     !== 'external_session.follow.event'
                   || next.result.followId
-                    !== currentOperation.followId
+                    !== exchange.candidate.followId
                 ) {
                   throw responseError(
                     'plugin_external_follow_response_invalid',
@@ -886,16 +736,7 @@ export async function createRunnerAgentDaemonFacets(input: Readonly<{
                 }
                 lastDeliveredEventId =
                   followEventResult.eventId;
-                if (followEventResult.event.kind === 'data') {
-                  currentCursor =
-                    followEventResult.event.nextCursor;
-                } else if (
-                  followEventResult.event.kind
-                    === 'resyncRequired'
-                ) {
-                  currentCursor =
-                    followEventResult.event.cursor;
-                }
+                acceptEvent(followEventResult.event);
                 if (
                   followEventResult.event.kind === 'terminated'
                 ) {

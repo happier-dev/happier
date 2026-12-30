@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isWorkspacePathWithinRootV1, normalizeWorkspaceRootPathV1 } from './workspaceRefResolutionV1.js';
+import { isAbsoluteWorkspaceRootPathV1, isWorkspacePathWithinRootV1, normalizeWorkspaceRootPathV1, resolveWorkspaceSubpathV1 } from './workspaceRefResolutionV1.js';
 
 describe('workspace path comparisons', () => {
   it('uses the supplied platform rather than the path spelling for case sensitivity', () => {
@@ -8,6 +8,17 @@ describe('workspace path comparisons', () => {
     expect(normalizeWorkspaceRootPathV1('C:/Repo', 'posix')).toBe('C:/Repo');
     expect(normalizeWorkspaceRootPathV1('C:\\Repo')).toBe('c:/repo');
     expect(normalizeWorkspaceRootPathV1('/Repo')).toBe('/Repo');
+  });
+
+  it('keeps normalized filesystem roots absolute and bare drive references relative', () => {
+    expect(normalizeWorkspaceRootPathV1('C:\\')).toBe('c:/');
+    expect(normalizeWorkspaceRootPathV1('C:/')).toBe('c:/');
+    expect(normalizeWorkspaceRootPathV1('\\\\?\\C:\\')).toBe('c:/');
+    expect(normalizeWorkspaceRootPathV1('C:')).toBe('c:');
+    expect(normalizeWorkspaceRootPathV1('/')).toBe('/');
+    expect(isAbsoluteWorkspaceRootPathV1('c:/')).toBe(true);
+    expect(isAbsoluteWorkspaceRootPathV1('c:')).toBe(false);
+    expect(resolveWorkspaceSubpathV1('c:/', 'Repo/file.txt')).toEqual({ ok: true, path: 'c:/Repo/file.txt' });
   });
 
   it('contains Windows descendants with mixed separators and drive case', () => {

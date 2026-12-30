@@ -19,7 +19,7 @@ import {
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
 import { databaseActionSettlement, databaseBriefComposeError } from '../../actionSettlement.js';
-import { useDatabaseAccess } from '../../hooks.js';
+import { useDatabaseAccess, useWorkbenchInstance } from '../../hooks.js';
 import { WorkbenchOperationError } from '../../operationError.js';
 import { workbenchTargetKey } from '../../workbench.js';
 import { buildDatabaseFindingBriefV1 } from '../../../insights/brief.js';
@@ -45,11 +45,26 @@ export function isStatsSetupReason(reason: Unavailable['reason']): boolean {
   return SETUP_REASONS.has(reason);
 }
 
-function describeReason(
+export function describeStatsUnavailable(
   translate: PluginTranslate,
   { reason, engineId, group }: Pick<Unavailable, 'reason' | 'engineId' | 'group'>,
   targetKind: DatabaseTargetV1['kind'] | undefined,
+  presentation: 'caption' | 'description' = 'description',
 ): string {
+  if (presentation === 'caption') {
+    if (!isStatsSetupReason(reason)) return translate(
+      'plugins.database.overview.statementsUnavailable',
+      'Not shared by this database',
+    );
+    if (engineId === 'mysql' && reason === 'instrumentation_disabled') return translate(
+      'plugins.database.activity.performanceSchemaDisabled',
+      'MySQL Performance Schema is turned off.',
+    );
+    if (engineId === 'postgresql') return translate(
+      'plugins.database.overview.statementsSetup',
+      'Needs pg_stat_statements',
+    );
+  }
   const mysqlStatements = engineId === 'mysql' && group === 'statements';
   switch (reason) {
     case 'extension_missing':
@@ -112,6 +127,7 @@ function EnableStatistics({ target, preloadRequired, proposePreload }: Readonly<
   proposePreload?: () => Promise<void>;
 }>) {
   const t = usePluginTranslation();
+  const { client } = useWorkbenchInstance();
   const title = t('plugins.database.insights.setup.enable', 'Enable statistics');
   const [notice, setNotice] = React.useState<Readonly<{ text: string; pending?: boolean; execution?: never }>
     | Readonly<{ execution: PluginActionExecution; pending?: never }>
@@ -133,7 +149,12 @@ function EnableStatistics({ target, preloadRequired, proposePreload }: Readonly<
       variant="primary"
       disabled={notice?.pending === true}
       controller={{
-        prepare: async () => ({ input: projectNativeJsonValueForTransport({ target, operation: 'stats.enable' }) }),
+        prepare: async () => {
+          const subscriptionId = client.writeDemandSubscriptionId?.(target);
+          return { input: projectNativeJsonValueForTransport({
+            target, operation: 'stats.enable', ...(subscriptionId === undefined ? {} : { subscriptionId }),
+          }) };
+        },
         onSettled(execution) {
           const settled = databaseActionSettlement(execution, 'stats.enable');
           if (isPluginActionConfirmationDeclined(settled)) return;
@@ -145,7 +166,7 @@ function EnableStatistics({ target, preloadRequired, proposePreload }: Readonly<
             } else if (openReview) {
               void openReview();
             } else {
-              setNotice({ text: describeReason(t, {
+              setNotice({ text: describeStatsUnavailable(t, {
                 reason: 'preload_restart_required', engineId: 'postgresql', group: 'statements',
               }, target.kind) });
             }
@@ -287,7 +308,7 @@ function InsightsSetupContent(props: InsightsSetupProps & { canWrite: boolean })
               'No statement statistics',
             )
       }
-      description={describeReason(translate, props.observation, target?.kind)}
+      description={describeStatsUnavailable(translate, props.observation, target?.kind)}
       {...(remediation || canEnable || askForStatistics || onRetry
         ? {
             body: (

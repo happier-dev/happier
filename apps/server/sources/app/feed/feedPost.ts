@@ -1,9 +1,9 @@
 import { Context } from "@/context";
 import { FeedBody } from "./types";
 import { afterTx, Tx } from "@/storage/inTx";
-import { eventRouter, buildNewFeedPostUpdate, buildAccountChangeWakeUpdate } from "@/app/events/eventRouter";
+import { eventRouter, buildNewFeedPostUpdate } from "@/app/events/eventRouter";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
-import { enqueueAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
+import { enqueueAccountChangePublication, publishAllocatedFeedChangeInTx } from "@/app/changes/markAccountChanged";
 
 /**
  * Add a post to user's feed.
@@ -51,65 +51,12 @@ export async function feedPost(
             cursor: '0-' + item.counter.toString(10)
         };
 
-        if (typeof user.seq === "number") {
-            const changedAt = new Date();
-            const hint = { cursor: result.cursor };
-            await tx.accountChange.upsert({
-                where: {
-                    accountId_kind_entityId: {
-                        accountId: ctx.uid,
-                        kind: 'feed',
-                        entityId: 'self',
-                    },
-                },
-                select: { cursor: true },
-                create: {
-                    accountId: ctx.uid,
-                    kind: 'feed',
-                    entityId: 'self',
-                    cursor: user.seq,
-                    changedAt,
-                    hint,
-                },
-                update: {
-                    cursor: user.seq,
-                    changedAt,
-                    hint,
-                },
-            });
-
-            afterTx(tx, () => {
-                eventRouter.emitUpdate({
-                    userId: ctx.uid,
-                    accountChangeFromCursor: user.seq,
-                    accountChangeRows: [{
-                        cursor: user.seq,
-                        kind: 'feed',
-                        entityId: 'self',
-                        changedAt,
-                        hint,
-                    }],
-                    payload: buildAccountChangeWakeUpdate(user.seq, randomKeyNaked(12), {
-                        changeKinds: ['feed'],
-                        entityIds: ['self'],
-                    }),
-                    recipientFilter: { type: 'account-stored-content-v3' },
-                });
-                eventRouter.emitUpdate({
-                    userId: ctx.uid,
-                    payload: buildNewFeedPostUpdate(result, user.seq, randomKeyNaked(12)),
-                    recipientFilter: { type: 'user-scoped-only' }
-                });
-            });
-            return;
-        }
-
-        const cursor = await markAccountChanged(tx, { accountId: ctx.uid, kind: 'feed', entityId: 'self', hint: { cursor: result.cursor } });
+        await publishAllocatedFeedChangeInTx(tx, { accountId: ctx.uid, cursor: user.seq, feedCursor: result.cursor });
 
         afterTx(tx, () => {
             eventRouter.emitUpdate({
                 userId: ctx.uid,
-                payload: buildNewFeedPostUpdate(result, cursor.resolveCursor(), randomKeyNaked(12)),
+                payload: buildNewFeedPostUpdate(result, user.seq, randomKeyNaked(12)),
                 recipientFilter: { type: 'user-scoped-only' }
             });
         });

@@ -2,18 +2,24 @@ import { installationRecipientFixture, installationXWingFixture } from '../../..
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { accountSettingsParse, deriveSessionCreationTagV1 } from '@happier-dev/protocol';
+import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { resolvePromptStackSystemAppendBlocksV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { projectRequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
+import { mergeSessionBirthMemoryV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
+import { prepareRestrictedStartPromptsV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartPromptsV1';
 import { openManagedControllerActionCodecV1, sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { configuration } from '@/configuration';
 import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
@@ -28,7 +34,7 @@ import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artif
 const { httpGet, httpPost, admissionModes } = vi.hoisted(() => ({
   httpGet: vi.fn(), httpPost: vi.fn(), admissionModes: [] as string[],
 }));
-vi.mock('axios', () => ({ default: { defaults: {}, getUri: (config: { url: string }) => config.url, get: httpGet, post: httpPost,
+vi.mock('axios', () => ({ default: { defaults: {}, isCancel: () => false, getUri: (config: { url: string }) => config.url, get: httpGet, post: httpPost, request: async () => ({ status: 404 }),
   interceptors: { request: { use: vi.fn() } },
 } }));
 vi.mock('@/session/services/sessionInputAdmissionIdentity', async (importOriginal) => {
@@ -51,7 +57,164 @@ const homeId = 'srv_restricted_account_mode';
 const machineId = 'owner-machine';
 const installationId = 'owner-installation';
 
+it('refuses to start on a different managed computer with the installed Restricted credential', async () => {
+  const accountId = 'installed-account';
+  const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId, sid: 'installation-sign-in', restrictedMachine: {
+    v: 1, homeId, machineId, installationId, managedEnrollment: { managedId: 'enrolled-computer', requestId: 'make-computer' },
+  }, provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' } })).toString('base64url')}.signature`;
+  const spawn = vi.fn(async () => ({ type: 'error' as const, errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: 'Fixture launch refused' }));
+  const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', serverId: homeId,
+    serverIdentityId: homeId, mode: 'plain', ctx: null, serverHttpBaseUrl: 'https://restricted-account-mode.test',
+    externalActionMachineInstallationId: installationId,
+    externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
+    actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
+    sessionSpawnDirectTargetTransport: { machineId,
+      readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
+      prepare: async () => ({ ok: true, directory: '/guest/project', directoryKind: 'managed', directoryCreationRequired: false, checkout: null }),
+      spawnedSession: { spawn, resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) },
+    },
+  });
+  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-start', binding: {
+    actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
+    accountId, custodianAccountId: accountId, serverIdentityId: homeId, machineId, installationId,
+    requestId: 'different-computer-start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
+    restrictedTarget: true, restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [],
+  }, requesterAccountContext: { kind: 'installation_sealed_v1', installationId, ciphertext: 'sealed-start' } });
+  const creationKey = SessionCreationKeyV1Schema.parse('different-computer-start');
+  const input = SessionSpawnNewInputV2Schema.parse({ creationKey, executionTarget: { serverId: homeId, machineId },
+    directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+    managedCreation: { homeId, managedId: 'different-computer' },
+  });
+
+  await expect(deps.sessionSpawnNew!({ ...input, creationKey, actionCaller: { kind: 'host' }, callerSurface: 'ui',
+    sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey }),
+    context: { surface: 'ui', authority: 'present_user', externalActionExecutionAuthorization: authorization,
+      externalActionTarget: { kind: 'machine', machineId } },
+  })).resolves.toMatchObject({ type: 'error', code: 'permission_denied', retryable: false,
+    failureCause: { phase: 'session.managed_target', errorCode: 'credential_scope_denied' },
+  });
+  expect(spawn).not.toHaveBeenCalled();
+});
+
 describe("another person's Restricted start on this Machine", () => {
+  it.each([
+    { kind: 'an ordinary guest Session', crew: false, memoryEnabled: true, sameAccount: false },
+    { kind: 'a guest Crew child', crew: true, memoryEnabled: true, sameAccount: false },
+    { kind: 'a guest Crew child with memory off', crew: true, memoryEnabled: false, sameAccount: false },
+    { kind: 'a guest Crew child without manager', crew: true, memoryEnabled: false, sameAccount: false, implicitManager: true },
+    { kind: 'an installed Account’s Session', crew: false, memoryEnabled: true, sameAccount: true },
+  ])('prepares attachments under the right Account for $kind', async ({ crew, memoryEnabled, sameAccount, implicitManager }) => {
+    const serverId = configuration.activeServerId;
+    const serverHttpBaseUrl = 'https://restricted-account-mode.test';
+    const custodianAccountId = 'machine-owner';
+    const accountId = sameAccount ? custodianAccountId : 'guest';
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: custodianAccountId, sid: 'installation-sign-in', restrictedMachine: {
+      v: 1, homeId: serverId, machineId, installationId,
+    }, provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' } })).toString('base64url')}.signature`;
+    const installedArtifactReads: boolean[] = [];
+    httpGet.mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+      if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (url.endsWith('/v2/account/settings')) return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
+      return { status: 404 };
+    });
+    httpPost.mockImplementation(async (url: string, _body: unknown, config?: { headers?: Record<string, string> }) => {
+      if (url.endsWith('/v1/artifacts/read')) {
+        installedArtifactReads.push(config?.headers?.Authorization === `Bearer ${token}`);
+        return { status: 403, data: { error: 'credential_scope_denied' } };
+      }
+      if (url.endsWith('/v2/sessions/lookup-by-tags')) return { status: 200, data: { sessions: [] } };
+      return { status: 404 };
+    });
+    const spawn = vi.fn(async (_options: unknown) => ({
+      type: 'success' as const, sessionId: 'new-session',
+      sessionCreationOutcome: { disposition: 'created' as const, organizationPlacement: { folderId: null, tagIds: [] } },
+    }));
+    const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', serverId,
+      serverIdentityId: serverId, mode: 'plain', ctx: null, serverHttpBaseUrl,
+      externalActionMachineInstallationId: installationId,
+      externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
+      actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
+      sessionSpawnDirectTargetTransport: { machineId,
+        readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
+        prepare: async () => ({ ok: true, directory: '/guest/project', directoryKind: 'managed', directoryCreationRequired: false, checkout: null }),
+        spawnedSession: { spawn, resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) },
+      },
+    });
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-start', binding: {
+      actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+      accountId, custodianAccountId, serverIdentityId: serverId, machineId, installationId,
+      requestId: 'guest-attached-start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
+      restrictedTarget: true,
+    } });
+    const entry = { id: 'guest-attachment', ref: { kind: 'doc' as const, artifactId: 'guest-document' },
+      enabled: true, placement: 'system_append' as const };
+    const attachments = crew
+      ? mergeSessionBirthMemoryV1({ memoryEnabled: true, promptStack: [entry] }, { memoryEnabled })
+      : { promptStack: [entry] };
+    const text = 'Follow the requester’s project instructions.';
+    const artifact = {
+      id: entry.ref.artifactId,
+      header: { v: 1, kind: crew ? 'memory_doc.v1' : 'prompt_doc.v2', title: 'Project instructions' },
+      body: JSON.stringify(crew
+        ? { v: 1, index: [{ id: 'fact', text, createdAtMs: 1, sourceSessionRef: null }], topics: [] }
+        : { v: 1, markdown: text, createdAtMs: 1, updatedAtMs: 1 }),
+      revision: { headerVersion: 1, bodyVersion: 1 },
+    };
+    const prompts = await prepareRestrictedStartPromptsV1({
+      ...attachments,
+      readAccountPrompts: async () => [],
+      readProjectPrompts: async () => ({ entries: [], designPrompt: null }),
+      renderPrompts: layers => resolvePromptStackSystemAppendBlocksV1({
+        ...layers, scope: { serverId, accountId },
+        readArtifact: async () => artifact, readArtifactHeader: async () => ({ header: artifact.header }),
+      }),
+    });
+    if (memoryEnabled) expect(prompts?.sessionBlocks.join('\n')).toContain(text);
+    else expect(prompts).toBeUndefined();
+    if (!sameAccount) retainRestrictedSessionBirthCarrier(authorization, { startValues: {
+      ...(prompts ? { prompts } : {}), ...(crew ? { crewLeadMemoryEnabled: memoryEnabled } : {}),
+    } });
+
+    const creationKey = SessionCreationKeyV1Schema.parse('guest-attached-start');
+    const initialSessionRolesV1 = implicitManager ? {
+      inheritedFrom: 'crew-lead', overrides: {}, sessionRoles: {}, notes: '',
+      startedCrewRow: { rowId: 'worker', title: 'Worker', job: 'Run the saved Crew job' },
+    } : undefined;
+    const input = SessionSpawnNewInputV2Schema.parse({
+      ...(implicitManager ? { promptStack: attachments.promptStack } : attachments),
+      creationKey, executionTarget: { serverId, machineId },
+      directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      ...(crew && !implicitManager ? { manager: { sessionId: 'crew-lead' } } : {}),
+      connectedServices: { v: 2, bindingsByServiceId: {} },
+    });
+    const result = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => deps.sessionSpawnNew!({
+      ...input, creationKey, actionCaller: { kind: 'host' }, callerSurface: 'ui',
+      ...(initialSessionRolesV1 ? { initialSessionRolesV1 } : {}),
+      invokeAgentReadinessAction: async () => ({ ok: true, result: { items: [], unavailable: [
+        { agentId: 'claude', reason: 'probe_failed', errorCode: 'unknown-capability' }] } }),
+      sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey }),
+      context: { surface: 'ui', authority: 'present_user', externalActionExecutionAuthorization: authorization,
+        externalActionTarget: { kind: 'machine', machineId } },
+    })).catch((error: unknown) => error);
+
+    if (sameAccount) {
+      expect(result).toMatchObject({ name: 'PromptStackPreparationError', code: 'attachment_unavailable', reason: 'locked' });
+      expect(installedArtifactReads).toEqual([true]);
+      expect(spawn).not.toHaveBeenCalled();
+      return;
+    }
+    expect(result, JSON.stringify({ result, installedArtifactReads })).toMatchObject({ type: 'success', sessionId: 'new-session' });
+    expect(spawn.mock.calls[0]?.[0]).toMatchObject({ promptStack: attachments.promptStack,
+      ...(crew ? { memoryEnabled } : {}),
+      ...(crew && !implicitManager ? { manager: { sessionId: 'crew-lead' } } : {}),
+    });
+    if (implicitManager) {
+      expect(httpGet.mock.calls.some(([url]) => url.endsWith('/sessions/crew-lead'))).toBe(false);
+    }
+    expect(installedArtifactReads).toEqual([]);
+  });
+
   it('explains why a Restricted guest cannot apply their private Role to their Session', async () => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'guest' })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null };
@@ -125,6 +288,49 @@ describe("another person's Restricted start on this Machine", () => {
 
     expect(currentnessReads, JSON.stringify(settled)).toEqual([]);
     expect(admissionModes, JSON.stringify(settled)).toEqual([mode]);
+  });
+
+  it('starts a Session with a Team grant but no primary Team when that Team supplied the defaults', async () => {
+    const teamId = 'shared-team';
+    const initialAccess = { grants: [{ subject: { kind: 'team' as const, teamId },
+      accessLevel: 'view' as const, canApprovePermissions: false }] };
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'member' })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null };
+    httpGet.mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+      if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      return { status: 404 };
+    });
+    httpPost.mockImplementation(async (url: string) => url.endsWith('/v2/sessions/lookup-by-tags')
+      ? { status: 200, data: { sessions: [] } } : { status: 404 });
+    // The real action resolves its captured defaults before crossing the native transport.
+    const spawn = vi.fn(async (_options: unknown) => ({ type: 'error' as const, errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: 'Fixture launch refused' }));
+    const deps = createCliActionDeps({ token, credentials, sessionId: '', serverId: homeId, serverIdentityId: homeId,
+      mode: 'plain', ctx: null, serverHttpBaseUrl: 'https://restricted-account-mode.test',
+      actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
+      sessionSpawnDirectTargetTransport: { machineId,
+        readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
+        prepare: async () => ({ ok: true, directory: '/guest/project', directoryKind: 'managed', directoryCreationRequired: false, checkout: null }),
+        spawnedSession: { spawn, resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) },
+      },
+    });
+    const creationKey = SessionCreationKeyV1Schema.parse('start-without-primary-team');
+    const executionTarget = { serverId: homeId, machineId };
+    const input = SessionSpawnNewInputV2Schema.parse({ creationKey, executionTarget,
+      directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      connectedServices: { v: 2, bindingsByServiceId: {} }, initialAccess, primaryTeamId: null,
+    });
+    const settled = await deps.sessionSpawnNew!({ ...input, creationKey, actionCaller: { kind: 'host' }, callerSurface: 'ui',
+      invokeAgentReadinessAction: async () => ({ ok: true, result: { items: [], unavailable: [
+        { agentId: 'claude', reason: 'probe_failed', errorCode: 'unknown-capability' }] } }),
+      sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey }),
+      context: { surface: 'ui', authority: 'present_user', sessionCreationDefaults: {
+        authoredChoices: { executionTarget }, context: buildManagedSessionDefaultsContext({ sharedTeamIds: [teamId] }),
+      } },
+    }).catch((error: unknown) => error);
+
+    expect(spawn, settled instanceof Error ? settled.stack : JSON.stringify(settled)).toHaveBeenCalledTimes(1);
+    expect(spawn.mock.calls[0]?.[0]).toMatchObject({ initialAccess, primaryTeamId: null });
   });
 
   // The weekly memory upkeep follows a setting of this Machine's owner, and no automation starts from here for that person.

@@ -38,7 +38,8 @@ export function useProjectNewSessionAction(input: Readonly<{
             rightOpen: scope?.right.isOpen, rightTabId: scope?.right.activeTabId, selectedDestination: scope?.right.selectedDestination };
     });
     const checkout = resolveProjectCheckoutWorkspaceRef(workspaceRefs, input.workspaceRef, input.activeRootPath);
-    const { serverId, machineId, rootPath } = workspaceScopeFromProject(checkout ?? input.workspaceRef, input.activeRootPath);
+    const { serverId, machineId, rootPath, workspace } = workspaceScopeFromProject(checkout ?? input.workspaceRef, input.activeRootPath);
+    const requiresOrigin = Boolean(checkout || workspace);
     const page = input.page ?? resolveProjectCockpitRouteFromPathname(pathname)?.page ?? 'overview';
     const selectedCompanion = pane.scopeState.selectedDestination;
     const companion = pane.scopeState.rightOpen
@@ -65,11 +66,11 @@ export function useProjectNewSessionAction(input: Readonly<{
     }, []);
     const open = React.useCallback(async () => {
         const lifetime = captureActiveServerAccountScopeLifetime();
-        if (!lifetime || !origin || !areServerProfileIdentifiersEquivalent(serverId, lifetime.scope.serverId)) return;
-        const seed = buildProjectNewSessionSeed({ serverId, machineId, rootPath }, origin);
+        if (!lifetime || (requiresOrigin && !origin) || !areServerProfileIdentifiersEquivalent(serverId, lifetime.scope.serverId)) return;
+        const seed = buildProjectNewSessionSeed({ serverId, machineId, rootPath }, origin ?? undefined);
         // The authoring owner shows a refusal or a waiting approval, and stays quiet once this target is gone.
         await openSessionAuthoringAction({ seed }, lifetime,
             { isCurrent: () => mounted.current && currentTargetKey.current === targetKey });
-    }, [serverId, machineId, rootPath, targetKey, origin]);
+    }, [serverId, machineId, rootPath, targetKey, origin, requiresOrigin]);
     return { open };
 }

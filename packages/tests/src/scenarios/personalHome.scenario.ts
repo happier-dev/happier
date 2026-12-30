@@ -168,7 +168,6 @@ export async function assertPersonalHomeNoIngressContract(): Promise<void> {
       policy: LocalServicePublicPolicyV1Schema.parse({ enabled: false }),
       requestedMode,
       requestedTtlMs: 3_600_000,
-      nowMs: 1_700_000_000_000,
       sessionAuthorized: true,
       dnsTlsValid: true,
       rateLimitProfileId: 'profile_personal_home',
@@ -180,7 +179,6 @@ export async function assertPersonalHomeNoIngressContract(): Promise<void> {
     policy: LocalServicePublicPolicyV1Schema.parse({ enabled: true, allowedModes: [], maxTtlMs: 3_600_000 }),
     requestedMode: 'secret_link',
     requestedTtlMs: 3_600_000,
-    nowMs: 1_700_000_000_000,
     sessionAuthorized: true,
     dnsTlsValid: true,
     rateLimitProfileId: 'profile_personal_home',
@@ -191,7 +189,6 @@ export async function assertPersonalHomeNoIngressContract(): Promise<void> {
     policy: LocalServicePublicPolicyV1Schema.parse({ enabled: true, allowedModes: ['secret_link'], maxTtlMs: 3_600_000, dnsTlsRequired: false, auditRequired: false, rateLimitProfileIds: [] }),
     requestedMode: 'secret_link',
     requestedTtlMs: 3_600_000,
-    nowMs: 1_700_000_000_000,
     sessionAuthorized: true,
     dnsTlsValid: true,
     rateLimitProfileId: 'profile_personal_home',
@@ -240,20 +237,16 @@ export async function assertPersonalHomeDaemonSetupNonBlockingContract(): Promis
   require(missingFailure instanceof SystemTaskExecutionError && missingFailure.code === 'daemon_service_not_installed', 'Missing daemon did not fail typed and scoped');
   require(calls.startService === 0, 'Setup attempted to start an absent daemon service');
 
-  const readyTimeoutKey = 'HAPPIER_BOOTSTRAP_SETUP_THIS_COMPUTER_SERVICE_READY_TIMEOUT_MS';
-  const readyPollKey = 'HAPPIER_BOOTSTRAP_SETUP_THIS_COMPUTER_SERVICE_READY_POLL_MS';
-  const previousTimeout = process.env[readyTimeoutKey];
-  const previousPoll = process.env[readyPollKey];
-  process.env[readyTimeoutKey] = '100';
-  process.env[readyPollKey] = '50';
+  // The service starts and its process ends before it is ready. Setup reads that exit; it has no deadline of its own.
+  let started = false;
   let notReadyFailure: unknown = null;
   try {
-    await createDaemonServiceStartTaskKind(depsWith(async () => statusWith(false))).run(taskContext);
-  } catch (error) { notReadyFailure = error; } finally {
-    if (previousTimeout === undefined) delete process.env[readyTimeoutKey]; else process.env[readyTimeoutKey] = previousTimeout;
-    if (previousPoll === undefined) delete process.env[readyPollKey]; else process.env[readyPollKey] = previousPoll;
-  }
-  require(notReadyFailure instanceof SystemTaskExecutionError && notReadyFailure.code === 'daemon_service_not_ready', 'A never-ready daemon did not fail typed and scoped');
+    await createDaemonServiceStartTaskKind({
+      ...depsWith(async () => ({ ...statusWith(false), daemonPid: started ? 4321 : null })),
+      startService: async () => { calls.startService += 1; started = true; },
+    }).run(taskContext);
+  } catch (error) { notReadyFailure = error; }
+  require(notReadyFailure instanceof SystemTaskExecutionError && notReadyFailure.code === 'daemon_service_not_ready', 'A daemon that exits while starting did not fail typed and scoped');
   require(calls.stopService === 0 && calls.restartService === 0, 'Daemon setup failure disturbed unrelated services');
   require(JSON.stringify(provisionedHome) === homeDataSnapshot, 'Failed daemon setup touched Home account/env/transcript data');
 

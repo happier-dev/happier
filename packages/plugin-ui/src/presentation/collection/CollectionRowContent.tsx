@@ -26,7 +26,7 @@ import {
   resolveHappierListRowRuleShown,
 } from './CollectionList.js';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
-import { HappierIconLabelGrowthContext, resolveHappierIconBesideLabelPx, resolveHappierRowTextGrowth, useHappierHostFontScale } from '../text/hostFontScale.js';
+import { HappierIconLabelGrowthContext, resolveHappierIconBesideLabelPx, useHappierRowTextGrowth } from '../text/hostFontScale.js';
 import { useHappierMaterialColorResolver } from '../layout/Surface.js';
 
 /**
@@ -96,6 +96,8 @@ export const HAPPIER_COLLECTION_ROW_METRICS = Object.freeze({
   trailingGap: 8,
   /** The status slot yields before the title does, so two rows never collapse to the same clipped title. */
   trailingMaxShare: 0.4,
+  /** The slot's share when a count stands beside the status: both keep their width and the title gives way. */
+  trailingWithCountMaxShare: 0.8,
   /** A status glyph stays legible when its word yields to the title. */
   trailingMinPx: 16,
   /** The status slot's glyph column (lab `clstatus`). */
@@ -255,6 +257,8 @@ export type HappierCollectionRowContentProps = Readonly<{
    * the row grows to hold them instead of keeping its one-line height and overlapping its neighbours.
    */
   wraps?: boolean;
+  /** A count stands beside the status in the trailing slot, so the slot may take more of the row. */
+  trailingHoldsCount?: boolean;
   trailingProps?: Pick<HappierTextHostProps,
     | 'accessible' | 'accessibilityLabel' | 'accessibilityHint'
     | 'accessibilityElementsHidden' | 'accessibilityLiveRegion'
@@ -269,9 +273,10 @@ export type HappierCollectionRowContentProps = Readonly<{
    * While the row is engaged (pointer on it, keyboard focus inside it, one of its menus open): its actions. They
    * replace the resting trailing content at the row's far end, standing over the title's tail, which fades out
    * under them on the web. The resting content keeps its box, hidden, so the title never reflows (owner
-   * 2026-11-11). `actionCount` sizes the band from the shared action metrics.
+   * 2026-11-11). `actionCount` sizes the band from the shared action metrics. With `keepRestingControl`,
+   * the band sits before the resting control, which stays visible and in place.
    */
-  engagedTrailing?: Readonly<{ node: ReactNode; actionCount: number }> | null;
+  engagedTrailing?: Readonly<{ node: ReactNode; actionCount: number; keepRestingControl?: boolean }> | null;
   /**
    * The row's owner supplies its press target around the identity and text (a Pressable, a link); static
    * previews omit it. The trailing slot stays its sibling: on the web a button renders a `<button>`, and the
@@ -319,6 +324,7 @@ const trailingBase: ViewStyle = {
   // The row's height, so the engaged actions centre on the row wherever the resting content sits.
   alignSelf: 'stretch',
 };
+const trailingWithCount: ViewStyle = { ...trailingBase, maxWidth: `${M.trailingWithCountMaxShare * 100}%` };
 /** Beneath the text: its own line on the title's edge, as wide as it needs. */
 const trailingBeneathBase: ViewStyle = {
   flexDirection: 'row',
@@ -355,6 +361,8 @@ const engagedTrailingBand: ViewStyle = {
   gap: M.actionGap,
 };
 
+const engagedTrailingBesideControl: ViewStyle = { ...engagedTrailingBand, right: '100%', marginRight: M.actionGap };
+
 /** The width of `count` row actions side by side. */
 function resolveActionBandPx(count: number): number {
   return count <= 0 ? 0 : count * M.actionPx + (count - 1) * M.actionGap;
@@ -362,11 +370,12 @@ function resolveActionBandPx(count: number): number {
 
 /**
  * On the web the press target's end fades out under the engaged actions (a fade, not a painted backdrop: a
- * glass row's translucent fill would let the title show through a backdrop). The band begins past the trailing
- * gap and the status slot it covers.
+ * glass row's translucent fill would let the title show through a backdrop). The fade covers the part of the
+ * band that extends past the trailing gap into the title.
  */
-function engagedPressTargetStyle(actionCount: number): PressTargetStyle {
-  const covered = Math.max(0, resolveActionBandPx(actionCount) - M.statusSlotPx - M.trailingGap);
+function engagedPressTargetStyle(actionCount: number, keepRestingControl: boolean): PressTargetStyle {
+  const bandOverhang = resolveActionBandPx(actionCount) + (keepRestingControl ? M.actionGap : -M.statusSlotPx);
+  const covered = Math.max(0, bandOverhang - M.trailingGap);
   return { ...pressTarget, ...resolveHappierRowEndFadeStyle(covered) };
 }
 
@@ -489,9 +498,8 @@ export function HappierCollectionRowContent(
   const touchCompact =
     props.touchCompact === true && props.density === 'compact';
   const height = resolveHappierCollectionRowHeight(props.density, touchCompact, props.sidebar === true);
-  // The row's lines are as tall as the words they hold: the in-app size times the system text size a native host applies
-  // on top of it. Without the second factor the largest system size clipped line 2 and the age.
-  const growth = resolveHappierRowTextGrowth(props.textScale, useHappierHostFontScale(props.textScale));
+  // Reserve the same room as the label draws at, including native system scaling where the label delegates it.
+  const growth = useHappierRowTextGrowth(props.textScale);
   const beneath = props.trailingBeneath === true;
   const wraps = props.wraps === true;
   const grows = growth > 1.1 || beneath || wraps;
@@ -527,9 +535,29 @@ export function HappierCollectionRowContent(
   // Its own control can hold focus (a Session's request peek). Keyboard focus there engages the row, but the
   // status stays: hiding it would leave focus on a control that is invisible and out of the accessibility tree.
   const [restingFocused, setRestingFocused] = useState(false);
-  const engaged = restingFocused ? null : props.engagedTrailing ?? null;
-  const containerStyle = engaged && !beneath && Platform.OS === 'web' ? engagedPressTargetStyle(engaged.actionCount) : pressTarget;
+  const keepRestingControl = props.engagedTrailing?.keepRestingControl === true;
+  const engaged = restingFocused && !keepRestingControl ? null : props.engagedTrailing ?? null;
+  const hideResting = engaged != null && !keepRestingControl;
+  const containerStyle = engaged && !beneath && Platform.OS === 'web'
+    ? engagedPressTargetStyle(engaged.actionCount, keepRestingControl) : pressTarget;
   const restingTestID = props.trailingProps?.testID ? `${props.trailingProps.testID}:rest` : undefined;
+  const trailingStyle = props.trailingHoldsCount === true ? trailingWithCount : trailingBase;
+  const trailingContent = (
+    <>
+      <View
+        testID={restingTestID}
+        style={hideResting ? restingTrailingHidden : restingTrailing}
+        aria-hidden={hideResting ? true : undefined}
+        accessibilityElementsHidden={hideResting ? true : undefined}
+        importantForAccessibility={hideResting ? 'no-hide-descendants' : undefined}
+        onFocus={Platform.OS === 'web' ? () => setRestingFocused(true) : undefined}
+        onBlur={Platform.OS === 'web' ? () => setRestingFocused(false) : undefined}
+      >
+        {props.trailing}
+      </View>
+      {engaged ? <View style={keepRestingControl ? engagedTrailingBesideControl : engagedTrailingBand}>{engaged.node}</View> : null}
+    </>
+  );
   const main = props.renderContainer
     ? props.renderContainer(content, containerStyle)
     : content;
@@ -567,19 +595,8 @@ export function HappierCollectionRowContent(
         {/* The press target spans every line; the status slot stays on the title line. */}
         <View style={linedBody}>
           {linedMain}
-          <View {...props.trailingProps} style={[trailingBase, linedTrailing, { height: titleLinePx, marginTop: topPad }]}>
-            <View
-              testID={restingTestID}
-              style={engaged ? restingTrailingHidden : restingTrailing}
-              aria-hidden={engaged ? true : undefined}
-              accessibilityElementsHidden={engaged ? true : undefined}
-              importantForAccessibility={engaged ? 'no-hide-descendants' : undefined}
-              onFocus={Platform.OS === 'web' ? () => setRestingFocused(true) : undefined}
-              onBlur={Platform.OS === 'web' ? () => setRestingFocused(false) : undefined}
-            >
-              {props.trailing}
-            </View>
-            {engaged ? <View style={engagedTrailingBand}>{engaged.node}</View> : null}
+          <View {...props.trailingProps} style={[trailingStyle, linedTrailing, { height: titleLinePx, marginTop: topPad }]}>
+            {trailingContent}
           </View>
           {lines.length > 0 ? <View
             pointerEvents="none"
@@ -612,19 +629,8 @@ export function HappierCollectionRowContent(
   return (
     <View style={rowStyle} onLayout={props.onLayout}>
       {beneath ? <View style={beneathLine}>{props.leading}{main}</View> : <>{props.leading}{main}</>}
-      <View {...props.trailingProps} style={beneath ? [trailingBeneathBase, { marginLeft: titleEdge }] : trailingBase}>
-        <View
-          testID={restingTestID}
-          style={engaged ? restingTrailingHidden : restingTrailing}
-          aria-hidden={engaged ? true : undefined}
-          accessibilityElementsHidden={engaged ? true : undefined}
-          importantForAccessibility={engaged ? 'no-hide-descendants' : undefined}
-          onFocus={Platform.OS === 'web' ? () => setRestingFocused(true) : undefined}
-          onBlur={Platform.OS === 'web' ? () => setRestingFocused(false) : undefined}
-        >
-          {props.trailing}
-        </View>
-        {engaged ? <View style={engagedTrailingBand}>{engaged.node}</View> : null}
+      <View {...props.trailingProps} style={beneath ? [trailingBeneathBase, { marginLeft: titleEdge }] : trailingStyle}>
+        {trailingContent}
       </View>
       {props.separator ? (
         <CollectionRowContentRule

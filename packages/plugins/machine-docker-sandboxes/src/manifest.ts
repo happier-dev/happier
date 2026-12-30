@@ -5,7 +5,7 @@ import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { defineProtocolJsonValue, defineProtocolLiteral, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import {
-  observeMachineProvisionerNativeRead,
+  disposeMachineProvisionerProcess, observeMachineProvisionerNativeRead,
   MachineProvisionerBootstrapCarrierV1Schema, MachineProvisionerCheckResultV1Schema,
   MachineProvisionerNativeExecResultV1Schema, MachineProvisionerNativeStreamResultV1Schema, MachineProvisionerObservationV1Schema,
   MachineProvisionerOptionsResultV1Schema, MachineProvisionerPowerResultV1Schema, MachineProvisionerPutFileResultV1Schema,
@@ -21,7 +21,7 @@ import { DOCKER_ACCOUNT_DESCRIPTOR, DOCKER_ACCOUNT_SERVICE, DOCKER_ACCOUNT_PURPO
 import { DOCKER_SANDBOXES_INSTALL_RECIPE } from './machine/installRecipe.js';
 import { dockerSandboxesInstallSources, installDockerSandboxes } from './machine/installRuntime.js';
 import { DOCKER_CLOUD_PROVISIONER } from './cloud/contribution.js';
-import { createCloudClient, cloudCode, cloudFailure } from './cloud/nativeClient.js';
+import { createCloudClient, cloudCode, cloudFailure, projectCloudAcquisition } from './cloud/nativeClient.js';
 import { createCloudPreparation } from './cloud/preparation.js';
 import { ColdLaunchSchema as CloudLaunchSchema, ROLE as CLOUD_ROLE, RECONCILIATION as CLOUD_RECONCILIATION, RETENTION as CLOUD_RETENTION, PREPARATION as CLOUD_PREPARATION } from './cloud/schemas.js';
 
@@ -173,10 +173,10 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
     'cloud-acquire': { ...actionDefaults, hostAccess: ['docker-cloud-api', DOCKER_ACCOUNT_PURPOSE], title: { key: 'plugins.machine.docker-sandboxes.actions.cloud-acquire', fallback: 'Create Docker cloud sandbox' }, dangerLevel: 'writesRemote', changesAccount: true,
       confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.createDockerCloudSandbox', fallback: 'Create Docker cloud sandbox' }, body: { key: 'plugins.machineDockerSandboxes.text.dockerMayBillRunningComputeAndRetained', fallback: 'Docker may bill running compute and retained storage.' }, confirmLabel: { key: 'bundledPlugins.shared.create', fallback: 'Create' } },
       inputSchema: CLOUD_ROLE.acquireInput, resultSchema: CLOUD_RECONCILIATION.result,
-      async run(input, context) { if (!input.managedId) return { kind: 'rejected', code: 'invalid_request' }; return createCloudClient(context).acquire(input.launch, input.managedId); } },
+      async run(input, context) { if (!input.managedId) return { kind: 'rejected', code: 'invalid_request' }; return projectCloudAcquisition(await createCloudClient(context).acquire(input.launch, input.managedId)); } },
     'cloud-reconcile': { ...actionDefaults, hostAccess: ['docker-cloud-api', DOCKER_ACCOUNT_PURPOSE], title: { key: 'plugins.machine.docker-sandboxes.actions.cloud-reconcile', fallback: 'Recover Docker cloud creation' }, dangerLevel: 'safe',
       inputSchema: CLOUD_RECONCILIATION.input, resultSchema: CLOUD_RECONCILIATION.result,
-      async run(input, context) { return createCloudClient(context).recover('nativeOperation' in input ? input.nativeOperation : input.correlation); } },
+      async run(input, context) { return projectCloudAcquisition(await createCloudClient(context).recover('nativeOperation' in input ? input.nativeOperation : input.correlation)); } },
     'cloud-bootstrap': { ...actionDefaults, hostAccess: ['docker-cloud-api', DOCKER_ACCOUNT_PURPOSE], title: { key: 'plugins.machine.docker-sandboxes.actions.cloud-bootstrap', fallback: 'Prepare Docker cloud bootstrap' }, dangerLevel: 'writesRemote',
       confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.prepareDockerCloudBootstrap', fallback: 'Prepare Docker cloud bootstrap' } }, inputSchema: CLOUD_ROLE.bootstrapInput, resultSchema: MachineProvisionerBootstrapCarrierV1Schema,
       async run(input, context) { try { return await createCloudClient(context).bootstrap(input.resource); } catch (error) { return cloudFailure(error); } } },
@@ -192,6 +192,7 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
       inputSchema: CLOUD_RECONCILIATION.destroyInput, resultSchema: CLOUD_RECONCILIATION.destroyResult,
       async run(input, context) { const client = createCloudClient(context);
         if ('resource' in input) return client.destroy(input.resource);
+        if (input.nativeOperation.sandboxName) return client.destroy({ sandboxName: input.nativeOperation.sandboxName });
         try { const found = await client.locate(input.nativeOperation);
           return found ? client.destroy({ sandboxName: found.name }) : { kind: 'unknown', code: 'docker_cloud_identity_unconfirmed' }; }
         catch (error) { return { kind: 'unknown', code: cloudCode(error) }; } } },
@@ -323,7 +324,7 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
       inputSchema: DOCKER_SANDBOXES_ROLE_SCHEMAS.streamInput, resultSchema: MachineProvisionerNativeStreamResultV1Schema,
       async run(input, context) {
         const channel = await (await provider(context)).stream(input.resource, input.argv);
-        try { return { termination: await channel.waitForExit() }; } finally { await channel.dispose(); }
+        try { return { termination: await channel.waitForExit() }; } finally { await disposeMachineProvisionerProcess(channel); }
       },
     },
     'put-file': { ...actionDefaults, title: { key: 'plugins.machine.docker-sandboxes.actions.put-file', fallback: 'Write private Docker Sandbox bootstrap file' }, dangerLevel: 'writesLocal',

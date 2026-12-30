@@ -12,7 +12,6 @@ type IntentReadRow = Readonly<{
     projectScopeText: string | null;
     offlineUiHosting: string;
     writableCollectionsText: string;
-    releaseLessDeclarationText: string | null;
     releaseLessDeclarationSummaryText?: string | null;
     revision: bigint | number;
 }>;
@@ -30,8 +29,6 @@ export async function readIntentRows(tx: Tx, input: Readonly<{
     pluginIds?: readonly string[];
     after?: string;
     take?: number;
-    /** Read declaration identities only (the body-free storage summary), never bodies. */
-    list?: boolean;
     /** Also read the declarations a disabled intent holds (a writer claim rejoins them). */
     includeDisabled?: boolean;
     omitDeclarations?: boolean;
@@ -39,7 +36,7 @@ export async function readIntentRows(tx: Tx, input: Readonly<{
     const prisma = getActivePrismaRuntime();
     const provider = getDbProviderFromEnv(process.env, 'postgres');
     const mysql = provider === 'mysql';
-    const summarize = input.list === true && !input.omitDeclarations;
+    const summarize = !input.omitDeclarations;
     const quote = mysql ? '`' : '"';
     const identifier = (name: string) => prisma.raw(`${quote}${name}${quote}`);
     const column = (alias: 'a' | 'i', name: string) => prisma.sql`${prisma.raw(alias)}.${identifier(name)}`;
@@ -55,9 +52,6 @@ export async function readIntentRows(tx: Tx, input: Readonly<{
             ${text('projectScope')} AS ${identifier('projectScopeText')},
             ${column('i', 'offlineUiHosting')} AS ${identifier('offlineUiHosting')},
             ${text('writableCollections')} AS ${identifier('writableCollectionsText')},
-            ${input.omitDeclarations || summarize ? prisma.sql`NULL`
-                : prisma.sql`CASE WHEN ${holdsDeclaration}
-                    THEN ${text('releaseLessDeclaration')} ELSE NULL END`} AS ${identifier('releaseLessDeclarationText')},
             ${summarize ? prisma.sql`CASE WHEN ${holdsDeclaration}
                 THEN CAST((${declarationSummary}) AS ${prisma.raw(mysql ? 'CHAR' : 'TEXT')}) ELSE NULL END
                 AS ${identifier('releaseLessDeclarationSummaryText')},` : prisma.empty}
@@ -100,7 +94,7 @@ export function decodeIntentReadRow(row: IntentReadRow) {
         projectScope: row.projectScopeText === null ? null : JSON.parse(row.projectScopeText) as unknown,
         offlineUiHosting: row.offlineUiHosting,
         writableCollections: JSON.parse(row.writableCollectionsText) as unknown,
-        releaseLessDeclaration: row.releaseLessDeclarationText === null ? null : JSON.parse(row.releaseLessDeclarationText) as unknown,
+        releaseLessDeclaration: null,
         revision: BigInt(row.revision),
     };
 }

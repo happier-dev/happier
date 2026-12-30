@@ -1,7 +1,6 @@
-// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -281,6 +280,59 @@ writeFileSync(packageDir + '/.happier-plugin/plugin.json', ${JSON.stringify(JSON
     const runtime = await import(pathToFileURL(join(installed, 'daemon.js')).href);
     assert.equal(typeof runtime.activate, 'function');
   }
+});
+
+test('a cold plugin UI compile consumes its captured manifest even when a peer manifest is missing', async (t) => {
+  const repoRoot = mkdtempSync(join(tmpdir(), 'happier-workspace-plugin-ui-'));
+  t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
+  writeFileSync(join(repoRoot, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
+  writeFileSync(join(repoRoot, 'pnpm-lock.yaml'), '# fixture\n');
+  writeFileSync(join(repoRoot, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n  - packages/plugins/*\n');
+  for (const app of ['ui', 'cli', 'server']) {
+    const dir = join(repoRoot, 'apps', app);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: `@fixture/${app}` }));
+  }
+  const packageName = '@happier-dev/plugins-selected';
+  const packageDir = join(repoRoot, 'packages/plugins/selected');
+  const peerDir = join(repoRoot, 'packages/plugins/peer');
+  mkdirSync(join(packageDir, 'src'), { recursive: true });
+  mkdirSync(peerDir);
+  const runtimeDir = join(repoRoot, 'packages/cli-common');
+  mkdirSync(runtimeDir);
+  const preload = new URL('../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url).href;
+  writeFileSync(join(runtimeDir, 'registerSourceRuntime.mjs'), `import ${JSON.stringify(preload)};\n`);
+  symlinkSync(fileURLToPath(new URL('../../packages/protocol/', import.meta.url)), join(repoRoot, 'packages/protocol'), 'junction');
+  writeFileSync(join(peerDir, 'package.json'), JSON.stringify({ name: '@happier-dev/plugins-peer', private: true }));
+  writeFileSync(join(packageDir, 'package.json'), JSON.stringify({
+    name: packageName, version: '0.0.0', private: true, type: 'module', main: './dist/index.js',
+    scripts: { build: 'node compile.mjs', 'build:ui': 'fixture-ui-compiler' },
+  }));
+  const manifestPath = join(packageDir, 'src/manifest.ts');
+  writeFileSync(manifestPath, `export const PLUGIN_MANIFEST = ${JSON.stringify({
+    schemaVersion: 2, id: 'happier.selected', version: '0.0.0', displayName: 'Captured declaration',
+    runtime: { apiVersion: 1 }, contributes: {},
+  })};\n`);
+  writeFileSync(join(packageDir, 'compile.mjs'), `import assert from 'node:assert/strict';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+assert.notEqual(process.cwd(), ${JSON.stringify(packageDir)});
+const manifest = JSON.parse(readFileSync('.happier-plugin/plugin.json', 'utf8'));
+const output = process.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR;
+writeFileSync(join(output, 'index.js'), 'export default ' + JSON.stringify(manifest.displayName) + ';');
+mkdirSync(join(output, 'happier-plugin-ui'), { recursive: true });
+writeFileSync(join(output, 'happier-plugin-ui/ui-artifacts.json'), '{"version":1,"entries":[]}');
+`);
+  const native = await installWorkspaceBuildProcessFixture(t, repoRoot);
+  const env = { ...native.env, npm_execpath: fixtureCompilerPackageManager(repoRoot),
+    HAPPIER_STACK_CANONICAL_HOME_DIR: join(repoRoot, '.fixture-home') };
+  const prepare = () => ensureWorkspacePackagesBuiltByName(repoRoot, [packageName], { env });
+  assert.deepEqual((await prepare()).built, [packageName]);
+  assert.equal(readFileSync(join(packageDir, 'dist/index.js'), 'utf8'), 'export default "Captured declaration";');
+  assert.equal(existsSync(join(packageDir, '.happier-plugin')), false);
+  assert.deepEqual((await prepare()).built, []);
+  unlinkSync(manifestPath);
+  await assert.rejects(prepare(), /Missing required plugin manifest for shippable plugin package selected:/);
 });
 
 test('the root package-build adapter delegates one package set to the canonical currentness owner', async () => {

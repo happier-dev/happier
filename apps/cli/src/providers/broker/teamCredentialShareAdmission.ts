@@ -1,5 +1,6 @@
-import { admitTeamCredentialShareV1, teamCredentialShareNamesAccountV1, type TeamCredentialShareRefusalV1,
-  type TeamCredentialSharesV1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
+import { admitTeamCredentialShareV1, teamCredentialShareAllowsAccountRecipientV1, teamCredentialShareNamesAccountV1, type TeamCredentialShareRefusalV1,
+  type TeamCredentialSharesV1, type TeamCredentialShareSourceV1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import type { PickPoolAccount } from '@happier-dev/cli-common/connectedAccounts';
 import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
@@ -26,16 +27,26 @@ export interface AdmittedTeamCredentialSource<T extends TeamCredentialSourceBind
   readonly poolShareResourceId?: string;
   /** Whether the owner allowed a readable copy for recipients whose Account is Plain. */
   readonly unencryptedRecipients: boolean;
+  /** Whether privately recorded Account consent covers this route to this recipient. */
+  allowsRecipient?(accountId: string): boolean;
   readonly [admittedSource]: true;
 }
 
 export type TeamCredentialShareRequest<T extends TeamCredentialSourceBindingV1 = TeamCredentialSourceBindingV1> = Readonly<{
-  teamId: string;
+  teamId: string | null;
+  recipientAccountId?: string;
   resourceId: string;
   source: T;
   /** Null for a question about the share itself; every opener names its route. */
   route: TeamCredentialRouteV1 | null;
 }>;
+
+/** An existing share only admits the pool incarnation its owner shared. */
+export function requireSharedPoolIncarnation(expected: string, actual: string): void {
+  if (actual !== expected) {
+    throw new ProviderBrokerApplicationFailureError({ ok: false, reasonCode: 'share_again_required' });
+  }
+}
 
 /**
  * While the pool uses an account the share doesn't name, one Team use gets the shared account the pool's own rules put
@@ -50,12 +61,13 @@ export function pickSharedPoolAccount(share: AdmittedTeamCredentialSource, use: 
   if (share.binding.kind !== 'connected_pool'
     || (!resourceId && !use.modelId && !use.sourceRevision && !use.retainedMemberKey && !use.reportQuotaExhaustion)) return undefined;
   const { refusedMemberKeys } = use;
+  const { poolIncarnation } = share.binding;
   const memberKey = ({ service, accountId }: QualifiedConnectedAccountRef) =>
     computeTeamCredentialSourceMemberKeyV1({ kind: 'connected_account', service, connectedAccountId: accountId });
   return pickConnectedPoolAccount({
     modelId: use.modelId,
     recoverIdleQuota: use.recoverIdleQuota,
-    poolIncarnation: share.binding.poolIncarnation,
+    requirePoolIncarnation: incarnation => requireSharedPoolIncarnation(poolIncarnation, incarnation),
     ownedOnly: Boolean(resourceId || use.retainedMemberKey || use.ownedOnly),
     admitsAccount: share.names,
     retainsAccount: use.retainedMemberKey ? account => memberKey(account) === use.retainedMemberKey : undefined,
@@ -100,7 +112,14 @@ export function readTeamCredentialShareProviderError(error: unknown) {
     ? { ...createProviderErrorV1(error.code), code: error.code } as const : null;
 }
 
+export type TeamCredentialSourceReadSelector =
+  | Readonly<{ kind: 'provider_connection'; connectionId: string }>
+  | Extract<TeamCredentialShareSourceV1, { kind: 'connected_account' }>
+  | Pick<Extract<TeamCredentialShareSourceV1, { kind: 'connected_pool' }>, 'kind' | 'pool'>;
+
 export type TeamCredentialShareAdmission = Readonly<{
+  /** A Home catalog read names one source. Brokered pool member selection uses its resource share. */
+  allowsSourceRead(selector: TeamCredentialSourceReadSelector | null): Promise<boolean>;
   admit<T extends TeamCredentialSourceBindingV1>(request: TeamCredentialShareRequest<T>): Promise<AdmittedTeamCredentialSource<T>>;
   /** The Account change signal for the record, or a reconnect that may have missed one. */
   invalidate(): void;
@@ -132,10 +151,26 @@ export function createTeamCredentialShareAdmission(input: Readonly<{
     reading.catch(() => { if (current === reading) current = null; });
     return reading;
   };
+  const readRecord = () => readCurrent().catch(error => { throw new TeamCredentialShareRecordUnavailableError(error); });
   return Object.freeze({
     invalidate() { current = null; },
+    async allowsSourceRead(selector: TeamCredentialSourceReadSelector | null) {
+      const record = await readRecord();
+      if (record.mode === 'plain') return true;
+      if (!selector) return false;
+      return record.shares.shares.some(({ source }) => {
+        switch (selector.kind) {
+          case 'provider_connection':
+            return source.kind === selector.kind && source.connectionId === selector.connectionId;
+          case 'connected_pool':
+            return source.kind === selector.kind && sameStrictJsonValue(source.pool, selector.pool);
+          case 'connected_account':
+            return sameStrictJsonValue(source, selector);
+        }
+      });
+    },
     async admit<T extends TeamCredentialSourceBindingV1>(request: TeamCredentialShareRequest<T>) {
-      const record = await readCurrent().catch(error => { throw new TeamCredentialShareRecordUnavailableError(error); });
+      const record = await readRecord();
       const admitted = record.mode === 'plain' ? null : admitTeamCredentialShareV1(record.shares, request);
       if (admitted && !admitted.ok) throw new TeamCredentialShareRefusedError(request.resourceId, admitted.reason);
       const names = (account: QualifiedConnectedAccountRef) => !admitted || teamCredentialShareNamesAccountV1(admitted.share, account);
@@ -146,6 +181,9 @@ export function createTeamCredentialShareAdmission(input: Readonly<{
         binding: request.source,
         ...(admitted && request.source.kind === 'connected_pool' ? { poolShareResourceId: request.resourceId } : {}),
         unencryptedRecipients: !admitted || admitted.share.unencryptedRecipients,
+        ...(admitted && request.teamId === null ? {
+          allowsRecipient: (accountId: string) => teamCredentialShareAllowsAccountRecipientV1(admitted.share, accountId, request.route),
+        } : {}),
         names,
         requireAccount,
         requireMember(member: TeamCredentialSourceMemberV1) {

@@ -65,7 +65,7 @@ happier relay host install --expose
 happier relay host install --host 192.168.1.25
 ```
 
-`happier relay access ...` is a separate share/public URL strategy. Installing with `--lan` can make a LAN URL possible, but it does not configure Tailscale, Cloudflare, or any other access provider.
+`happier relay access ...` is a separate share/public URL strategy. Installing with `--lan` does not configure Tailscale, Cloudflare, or any other access provider. The native App and terminal can sign in to an HTTP Home using its private network address. This address isn't encrypted. Others in this network could read along, including your sign-in. A Home that listens only on a LAN address can use that address, and the installer prefers HTTPS or its loopback address when available. An ordinary browser still requires HTTPS to open the web UI on a LAN address.
 
 Inspect current relay access status:
 
@@ -78,6 +78,10 @@ Configure a provider (example: Tailscale Serve from a loopback upstream):
 ```bash
 happier relay access configure --provider tailscaleServe --upstream-url http://127.0.0.1:53288
 ```
+
+In **unreleased 0.3 development source**, Happier refuses Tailscale Serve while Tailscale Funnel already makes
+the same address public. It changes nothing and keeps your earlier setting. The message shows the address and the
+command that closes it, for example `tailscale funnel --https=443 --set-path=/ off`. Then configure Serve again.
 
 In **unreleased 0.3 development source**, `--provider` selects a declared Home
 access method. Nonsecret fields accept `--config <json>` or individual string
@@ -102,6 +106,9 @@ Disable relay access (remove the persisted configuration):
 happier relay access disable
 ```
 
+With Tailscale, this turns off only the address that still leads to your Home. If another
+service uses the address now, Happier changes nothing and tells you what you can do.
+
 ### Apply relay access on a remote host (SSH)
 
 You can read/write the relay-access configuration on a remote machine:
@@ -110,6 +117,10 @@ You can read/write the relay-access configuration on a remote machine:
 happier relay access status --ssh user@host
 happier relay access configure --ssh user@host --provider tailscaleServe --upstream-url http://127.0.0.1:53288
 ```
+
+Use the command for the release channel installed on the remote machine. For an alpha
+installation, run `halpha relay access … --ssh user@host` from your local machine
+to read or change the remote alpha configuration.
 
 Host-key safety notes:
 

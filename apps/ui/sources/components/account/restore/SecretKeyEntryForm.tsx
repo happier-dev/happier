@@ -6,6 +6,7 @@ import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { encodeBase64 } from '@/encryption/base64';
 import { authenticationErrorMessage } from '@/auth/flows/authenticationErrorMessage';
+import { describeSignInError } from '@/components/account/auth/accountServiceFailurePresentation';
 import { WelcomeActionCard } from '@/components/onboarding/preAuth/WelcomeActionCard';
 import { StepFieldHelp, StepForm, StepQuietAction, type HostedStepPrimary } from '@/components/onboarding/unauthShell/StepFormParts';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -31,6 +32,8 @@ export type SecretKeyEntrySubmitResult =
 export type SecretKeyEntryFormProps = Readonly<{
     /** One line under the key saying what it is for, when the host's heading does not already say it. */
     description?: string;
+    /** A refusal already received before the recovery form opened. */
+    initialError?: string;
     submitTitle: string;
     /** `createAccount` is set only when the person chose to create an Account with a key this Home does not know. */
     onSubmit: (input: Readonly<{ normalizedKey: string; secret: Uint8Array; locator?: Uint8Array; createAccount?: true }>) => Promise<SecretKeyEntrySubmitResult>;
@@ -47,8 +50,6 @@ export type SecretKeyEntryFormProps = Readonly<{
 }>;
 
 const DESCRIPTION_ID = 'restore-manual-secret-help';
-/** A typed character before the person asks to see the key: only its separators ever reach the page's text unasked. */
-const MASK = '•';
 
 const stylesheet = StyleSheet.create((theme) => ({
     root: {
@@ -102,7 +103,7 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
     const mountedRef = React.useRef(true);
     const [secretKey, setSecretKey] = React.useState('');
     const [revealed, setRevealed] = React.useState(false);
-    const [error, setError] = React.useState<string | null>(null);
+    const [error, setError] = React.useState<string | null>(props.initialError ?? null);
     // The Home knows no Account for this key: the person may create one with it instead, never implicitly.
     const [offerCreateAccount, setOfferCreateAccount] = React.useState(false);
     const [submitPending, setSubmitPending] = React.useState(false);
@@ -171,13 +172,13 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
             } else if (result.error instanceof AccountRecipientKeyUnavailableError && result.error.reason === 'encryption_inconsistent') {
                 setError(t('connect.recoveryKeyContactHomeOperator'));
             } else if (result.error instanceof HappyError && result.error.kind === 'auth') {
-                setError(authenticationErrorMessage(result.error, result.home));
+                setError(authenticationErrorMessage(result.error, result.home, { isRecoveryKeySignIn: true }));
                 // A rotated key always belongs to an existing Account, so it never offers a new one.
                 setOfferCreateAccount(result.error.code === 'account-not-found' && !locator);
             } else {
                 setError(result.error instanceof TypeError
                     || result.error instanceof HappyError && (result.error.kind === 'network' || result.error.kind === 'server')
-                    ? t('welcome.serverUnavailableTitle') : result.message ?? t('errors.operationFailed'));
+                    ? t('welcome.serverUnavailableTitle') : result.message ?? describeSignInError(result.error).title);
             }
             inputRef.current?.focus();
         } finally {
@@ -199,7 +200,6 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
     }, [keyEmpty, onPrimaryChange, submitPending, submitTitle]);
     React.useLayoutEffect(() => (onPrimaryChange ? () => onPrimaryChange(null) : undefined), [onPrimaryChange]);
 
-    const shown = revealed ? secretKey : secretKey.replace(/[^\s:-]/gu, MASK);
     const helpLine = error
         ? <StepFieldHelp testID="restore-manual-secret-error" nativeID={DESCRIPTION_ID} tone="error">{error}</StepFieldHelp>
         : props.description
@@ -218,7 +218,6 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
             accessibilityLabel={t('connect.secretKeyInputLabel')}
             accessibilityDescribedBy={helpLine ? DESCRIPTION_ID : undefined}
             value={secretKey}
-            shown={shown}
             onChangeText={changeKey}
             onSubmitEditing={() => { void submit(); }}
             invalid={error !== null}

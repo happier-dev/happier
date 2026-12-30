@@ -4,6 +4,7 @@ import { projectSessionMetadataForWire } from './terminalMetadata.js';
 import { readSessionTitleInMetadata } from './sessionTitle.js';
 import { readSessionRoleIdV1, readSessionRolesV1, writeSessionRoleIdV1ToMetadata } from '../../prompts/roles/sessionRolesSnapshot.js';
 import { z } from 'zod/mini';
+import { withCheckedCondition } from '../work/state/sessionWorkStateMerge.js';
 import { SessionWorkStateItemV1Schema, writeSessionWorkStateV1ToMetadata, type SessionWorkStateItemV1 } from '../work/state/sessionWorkStateV1.js';
 import { SessionPublisherGenerationV1Schema } from '../control/machineSessionTerminalV1.js';
 import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
@@ -53,6 +54,7 @@ import {
   createSessionOwnerMetadataV1,
   encodeSessionOwnerMetadataEnvelopeV1,
   openSessionOwnerMetadataEnvelopeV1,
+  readStoredPlainSessionOwnerMetadataV1,
   isSessionOwnerMetadataCiphertextV1,
   openSessionOwnerMetadataV1,
   parseSessionOwnerMetadataEnvelopeV1,
@@ -143,12 +145,25 @@ describe('metadata schema consumer contracts', () => {
   it('stores every field of the work-state item shape through the private owner envelope', () => {
     // Required<> makes this fixture stop compiling when the work-state owner gains a field, and
     // the envelope must then accept it: the stored form may not drift from the item shape.
+    const condition = { id: 'restore-service', name: 'Restore service', kind: 'qualitative', words: 'The service responds.',
+      mustStay: false, proof: 'self' } as const;
+    const answer = withCheckedCondition({ conditionId: condition.id, revision: 'goal-revision',
+      invocation: { runId: 'run-1', invocationRecordId: 'check-1', invocationAttempt: '0' }, verdict: 'met' }, condition);
     const item: Required<SessionWorkStateItemV1> = {
-      id: 'todo:fixture', kind: 'todo', origin: 'vendor', status: 'complete', title: 'Fixture step',
+      id: 'goal:fixture', kind: 'goal', origin: 'vendor', status: 'complete', title: 'Fixture Goal',
       summary: 'Summary', backendId: 'agent', agentId: 'agent', vendorRef: 'vendor-1', order: 0,
       parentId: 'todo:parent', priority: 'high', progress: 1, statusReason: 'interrupted',
       goalCapabilities: { canEdit: true, canStop: true, canClear: true }, tokenBudget: 10, tokensUsed: 2,
-      timeUsedSeconds: 3, createdAt: 1, startedAt: 2, completedAt: 3, startedSeq: 4, completedSeq: 9, updatedAt: 3,
+      providerStatus: 'complete',
+      goalApplication: { status: 'pending' },
+      conditions: [condition],
+      conditionAnswers: [answer],
+      conditionHistory: [
+        { answer: { ...answer, revision: 'previous-revision' }, changedAt: 2 },
+        { conditionId: 'replica', condition: { kind: 'qualitative', name: 'Restore the replica', words: 'The replica accepts writes.' },
+          changedAt: 2, reason: 'Remove the retired replica.' },
+      ],
+      timeUsedSeconds: 3, createdAt: 1, startedAt: 2, completedAt: 3, startedSeq: 4, completedSeq: 9, updatedAt: 3, revision: 'goal-revision',
     };
     const shapeKeys = Object.keys(SessionWorkStateItemV1Schema.shape).sort();
     expect(Object.keys(item).sort()).toEqual(shapeKeys);
@@ -225,6 +240,27 @@ describe('metadata schema consumer contracts', () => {
     expect(SessionOwnerMetadataV1Schema.safeParse(additive).success).toBe(false);
     expect(parseSessionOwnerMetadataEnvelopeV1(JSON.stringify({ t: 'plain', v: additive })))
       .toEqual({ t: 'plain', v: created.ownerMetadata });
+  });
+
+  it.each(['plain', 'e2ee'] as const)('keeps the Voice recipient and memory epoch private in %s Accounts', (accountMode) => {
+    const voiceProviderConversationsV1 = { v: 1,
+      replay: { providerId: 'happier.xai/realtime', endpoint: 'wss://api.x.ai/v1/realtime',
+        credentialIdentity: 'savedSecret:fixture-revision', transcriptEpoch: 5, afterSeq: 23, attemptIds: ['fixture-call'] },
+      providers: {
+        'happier.xai/realtime': { conversationId: 'vendor-conversation', updatedAt: 0,
+          credentialIdentity: 'savedSecret:fixture-revision', transcriptEpoch: 5, attemptId: 'fixture-call' },
+      },
+    };
+    const metadata = { voiceProviderConversationsV1 };
+    const created = createSessionOwnerMetadataV1({ metadata });
+    if (!created.ok) throw new Error('Voice provider conversation rejected');
+    const envelope = accountMode === 'plain'
+      ? createPlainSessionOwnerMetadataEnvelopeV1(created.ownerMetadata)
+      : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'session_owner_metadata',
+        material: material(7), payload: created.ownerMetadata, randomBytes: deterministicRandomBytes(3) }) };
+    const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode, envelope, material: material(7) });
+    expect(opened).toMatchObject({ ok: true, ownerMetadata: { system: metadata } });
+    expect(projectSessionSharedMetadataV1({ metadata })).toEqual({ v: 1 });
   });
 
   it.each([
@@ -383,6 +419,28 @@ describe('Bot identity metadata', () => {
       .toBeNull();
   });
 
+  it('carries opened owner extensions through an encrypted name edit without projecting them', () => {
+    const ownerMetadata = { v: 1, workspace: { path: '/project', name: 'before', futureNested: [1, 2] }, futureRoot: { enabled: true } };
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+    const envelope = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+      writePolicy, kind: 'session_owner_metadata', material: material(7), payload: ownerMetadata, randomBytes: deterministicRandomBytes(3),
+    }) };
+    const opened = openSessionOwnerMetadataEnvelopeV1({
+      accountMode: 'e2ee', material: material(7), envelope, retainStoredFields: true,
+    });
+    if (!opened.ok) throw new Error('Owner envelope unavailable');
+    expect(opened.ownerMetadata).toEqual({ v: 1, workspace: { path: '/project', name: 'before' } });
+    expect(opened.rawOwnerMetadata).toEqual(ownerMetadata);
+    const edited = { ...opened.ownerMetadata, workspace: { ...opened.ownerMetadata.workspace, path: '/project', name: 'after' } };
+    const retained = { ...ownerMetadata, v: 1 as const, workspace: { ...ownerMetadata.workspace, name: 'after' } };
+    const rewritten = sealSessionOwnerMetadataV1({
+      material: material(7), ownerMetadata: edited, retainedOwnerMetadata: retained, writePolicy,
+      randomBytes: deterministicRandomBytes(4),
+    });
+    expect(openAccountScopedBlobCiphertext({ kind: 'session_owner_metadata', material: material(7), ciphertext: rewritten }))
+      .toMatchObject({ value: retained });
+  });
+
   it('opens additive encrypted Bot work without losing the private memory baseline', () => {
     const ownerMetadata = { v: 1, work: { bot: { kind: 'bot', future: true }, memoryEnabled: false, future: true } };
     const envelope = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'session_owner_metadata',
@@ -459,6 +517,18 @@ describe('session role owner metadata', () => {
       t: 'plain', v: { v: 1, work: { authoringOriginV1: { ...authoringOriginV1, workspace: { machineId: 'machine-a' } } } },
     } }).ok).toBe(false);
   });
+  it('does not return a migrated role pointer as a retained plaintext owner field', () => {
+    const ref = { kind: 'doc', artifactId: 'old-role-doc' };
+    const envelope = { t: 'plain', v: { v: 1, futureOwner: true, work: {
+      sessionRolesV1: { overrides: {}, sessionRoles: {}, notes: 'Keep notes', memoryDocRef: ref },
+    } } };
+    expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'plain', envelope }).ok).toBe(true);
+    const retained = readStoredPlainSessionOwnerMetadataV1(envelope);
+    expect(retained).not.toHaveProperty('work.sessionRolesV1.memoryDocRef');
+    expect(retained).toHaveProperty('work.promptStack.0.id', 'session.legacy-role-memory');
+    expect(retained).toHaveProperty('futureOwner', true);
+  });
+
   it.each(['plain', 'e2ee'] as const)('opens stored %s owner role metadata with additive fields without weakening mode or write admission', (accountMode) => {
     const sessionRolesV1 = { roleId: 'builder', overrides: {}, sessionRoles: {}, notes: 'Keep stored role notes' };
     const ownerMetadata = { v: 1, work: { sessionRolesV1: { ...sessionRolesV1, future: true } } };
@@ -1456,9 +1526,16 @@ describe('session metadata privacy envelopes v1', () => {
     }] };
     expect(SessionMetadataTuplePatchV1Schema.parse({ ...ownerPatch, activitySummaryV1: requestSummary }))
       .toEqual({ ...ownerPatch, activitySummaryV1: requestSummary });
-    expect(SessionMetadataTuplePatchV1Schema.safeParse({ ...ownerPatch, activitySummaryV1: {
-      ...requestSummary, newUserActionRequiredOccurrences: [{ ...requestSummary.newUserActionRequiredOccurrences[0], accountId: 'other' }],
-    } }).success).toBe(false);
+    // A newer computer's additions are dropped; the request itself is never refused for them.
+    const occurrence = requestSummary.newUserActionRequiredOccurrences[0]!;
+    expect(SessionMetadataTuplePatchV1Schema.parse({ ...ownerPatch, activitySummaryV1: {
+      ...requestSummary, laterSummaryField: 1,
+      newUserActionRequiredOccurrences: [{ ...occurrence, accountId: 'other' }],
+    } })).toEqual({ ...ownerPatch, activitySummaryV1: requestSummary });
+    const { followEvent: _followEvent, ...withoutFollowEvent } = occurrence;
+    expect(SessionMetadataTuplePatchV1Schema.parse({ ...ownerPatch, activitySummaryV1: {
+      ...requestSummary, newUserActionRequiredOccurrences: [{ ...occurrence, followEvent: { ...occurrence.followEvent, laterField: 1 } }],
+    } })).toMatchObject({ activitySummaryV1: { newUserActionRequiredOccurrences: [withoutFollowEvent] } });
     expect(SessionMetadataTuplePatchV1Schema.safeParse({ ...sharedEditorPatch, activitySummaryV1 }).success)
       .toBe(false);
     const sharedActionConfirmationSummaryV1 = { pendingPermissionRequestCount: 1 };

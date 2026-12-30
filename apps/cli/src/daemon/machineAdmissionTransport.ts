@@ -15,7 +15,10 @@ export class MachineAdmissionTransportUnavailableError extends Error {
 
 type DaemonMachineAdmissionBinding = Readonly<{
   serverId: string;
+  accountId?: string;
   transport: CliActionMachineAdmissionTransport;
+  resolveServiceFindingHomeIdentity?: () => string | null;
+  openServiceDatabaseFinding?: import('@/api/apiMachine').ApiMachineClient['openServiceDatabaseFindingPublication'];
   clientActionExecute?: ActionExecutorDeps['clientActionExecute'];
   confidentialSecretFill?: ActionExecutorDeps['confidentialSecretFill'];
   confidentialActionInputs?: RequesterConfidentialActionInputsExecutor;
@@ -34,8 +37,18 @@ export function installDaemonMachineAdmissionTransport(
   };
 }
 
-export function getDaemonMachineAdmissionTransport(serverId: string): CliActionMachineAdmissionTransport | null {
-  return currentTransport?.serverId === serverId ? currentTransport.transport : null;
+export function getDaemonMachineAdmissionTransport(serverId: string, accountId?: string): CliActionMachineAdmissionTransport | null {
+  if (currentTransport?.serverId !== serverId) return null;
+  // Account Follow dispatch can carry a retained requester from another Account.
+  return accountId === undefined || currentTransport.accountId === accountId ? currentTransport.transport : null;
+}
+
+export function getDaemonServiceDatabaseFindingPublisher(
+  homeIdentityId: string,
+): DaemonMachineAdmissionBinding['openServiceDatabaseFinding'] {
+  return currentTransport?.resolveServiceFindingHomeIdentity?.() === homeIdentityId
+    ? currentTransport.openServiceDatabaseFinding
+    : undefined;
 }
 
 export function getDaemonClientActionExecutor(serverId: string): ActionExecutorDeps['clientActionExecute'] {

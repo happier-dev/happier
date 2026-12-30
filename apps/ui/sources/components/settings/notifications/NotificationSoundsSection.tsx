@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -18,7 +19,6 @@ import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { AttentionDeliveryPolicyV1 } from '@happier-dev/protocol/account/settings/accountSettings';
-import { PUSH_NOTIFICATION_SOUND_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
 import { HAPPIER_MENU_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
 import type { SettingRef } from '@/components/settings/catalog/settingDeclarations';
@@ -39,6 +39,7 @@ const SOUND_EVENT_ROWS: ReadonlyArray<Readonly<{ event: NotificationSoundEvent; 
 ];
 
 type NotificationSoundsSectionProps = Readonly<{
+    accountScope: ServerAccountScope | null;
     policy: AttentionDeliveryPolicyV1;
     deviceOverrides: AttentionDeviceOverridesV1;
     setAllSounds: (preset: NotificationSoundPreset) => void;
@@ -49,6 +50,7 @@ type NotificationSoundsSectionProps = Readonly<{
 }>;
 
 export function NotificationSoundsSection({
+    accountScope,
     policy,
     deviceOverrides,
     setAllSounds,
@@ -57,7 +59,7 @@ export function NotificationSoundsSection({
     setInAppSounds,
     setVolume,
 }: NotificationSoundsSectionProps): React.ReactElement {
-    const sources = useNotificationSoundSources();
+    const sources = useNotificationSoundSources(accountScope);
     const desktop = isDesktopHost();
     // Phones play Happier's sounds through the OS and their own and plugin sounds in the app while open,
     // so the in-app switch and volume belong to the web and desktop hosts.
@@ -68,14 +70,15 @@ export function NotificationSoundsSection({
 
     const chooseSound = React.useCallback((event: NotificationSoundEvent, soundId: string) => {
         setEventSound(SOUND_EVENT_ROWS.find(row => row.event === event)!.setting, soundId);
-        if (soundId === PUSH_NOTIFICATION_SOUND_IDS.none || soundId === PUSH_NOTIFICATION_SOUND_IDS.systemDefault) return;
-        playNotificationSound({ id: soundId, fallbackSoundId: happierFallbackSound(event), volume: volumeRef.current }).catch(() => undefined);
+        playNotificationSound({ id: soundId, fallbackSoundId: happierFallbackSound(event), volume: volumeRef.current }, 'preview').catch(() => undefined);
     }, [setEventSound]);
 
     const { reloadPersonal } = sources;
     const addSound = React.useCallback((event: NotificationSoundEvent) => {
+        if (!accountScope) return;
         const row = SOUND_EVENT_ROWS.find(entry => entry.event === event)!;
         fireAndForget(addNotificationSound({
+            accountScope,
             eventTitle: row.setting.title ?? t(row.setting.titleKey),
             fallbackLabel: bundledNotificationSoundLabel(happierFallbackSound(event)),
             volume: volumeRef.current,
@@ -83,7 +86,7 @@ export function NotificationSoundsSection({
                 void reloadPersonal().then(() => chooseSound(event, sound.id));
             },
         }), { tag: 'NotificationSoundsSection.addSound' });
-    }, [chooseSound, reloadPersonal]);
+    }, [accountScope, chooseSound, reloadPersonal]);
 
     return (
         <ItemGroup

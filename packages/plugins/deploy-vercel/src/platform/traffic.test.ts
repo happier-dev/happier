@@ -93,6 +93,92 @@ it('retains the native 422 and a sanitized provider message on a refused promoti
   } finally { await kit.dispose(); }
 });
 
+it.each([
+  { automatic: false, job: null, state: 'failed', errorCode: 'vercel_auto_assign_custom_domains_disabled' },
+  { automatic: false, job: { type: 'promote', toDeploymentId: 'dpl_other', jobStatus: 'pending' },
+    state: 'failed', errorCode: 'vercel_auto_assign_custom_domains_disabled' },
+  { automatic: false, job: { type: 'promote', toDeploymentId: 'dpl_prior', jobStatus: 'failed' },
+    state: 'failed', errorCode: 'vercel_auto_assign_custom_domains_disabled' },
+  { automatic: true, job: { type: 'promote', toDeploymentId: 'dpl_prior', jobStatus: 'failed' },
+    state: 'failed', errorCode: null },
+  { automatic: false, job: { type: 'promote', toDeploymentId: 'dpl_prior', jobStatus: 'pending' }, state: 'running' },
+  { automatic: false, job: { type: 'promote', toDeploymentId: 'dpl_prior', jobStatus: 'in-progress' }, state: 'running' },
+  { automatic: true, job: null, state: 'running' },
+  { automatic: false, job: { type: 'rollback', toDeploymentId: 'dpl_current', jobStatus: 'succeeded' }, state: 'running' },
+  { automatic: false, job: { type: 'promote', toDeploymentId: 'dpl_prior', jobStatus: 'succeeded' }, state: 'running' },
+])('observes hosted Production as $state with automatic assignment $automatic and job $job', async sample => {
+  let current = 'dpl_current';
+  const requests: HttpRequest[] = [];
+  const http = createPluginHttpFixture({ async request(request) {
+    requests.push(request);
+    if (new URL(request.url).pathname === '/v13/deployments/dpl_prior') return jsonResponse(200, {
+      ...nativeDeployment('production'), aliasAssigned: false,
+    });
+    return jsonResponse(200, {
+      id: 'prj_exact', accountId: 'team_exact', autoAssignCustomDomains: sample.automatic,
+      lastAliasRequest: current === 'dpl_prior' ? null : sample.job,
+      targets: { production: { id: current, aliasAssigned: true, alias: ['fixture.vercel.app'] } },
+    });
+  } });
+  const { priorDeployment: _prior, credentialRef: _credential, ...receipt } = input;
+  const observe = () => runVercelHostedDeployment('observe', {
+    ...receipt, providerDeploymentId: 'dpl_prior',
+    credentialPrincipal: { ...receipt.credentialPrincipal, target: {
+      kind: 'hosted', hostedCredential: { resourceId: 'credential-fixture', resourceRevision: 1 },
+    } },
+  }, { http, signal: new AbortController().signal, now: () => 42 });
+  const result = await observe();
+  expect(result).toMatchObject({ state: sample.state, providerDeploymentId: 'dpl_prior',
+    ...(sample.state === 'failed' ? { failureCause: { phase: 'deployment.vercel.traffic', errorCode: sample.errorCode } } : {}) });
+  expect(result).not.toHaveProperty('urls');
+  expect(result).not.toHaveProperty('builtInUrls');
+  current = 'dpl_prior';
+  await expect(observe()).resolves.toMatchObject({
+    state: 'succeeded', providerDeploymentId: 'dpl_prior', builtInUrls: ['https://fixture.vercel.app'],
+  });
+  const reads = [['GET', '/v13/deployments/dpl_prior'], ['GET', '/v9/projects/prj_exact']];
+  expect(requests.map(request => [request.method, new URL(request.url).pathname])).toEqual([...reads, ...reads]);
+});
+
+it.each([
+  { code: 'unprocessable_entity', current: 'dpl_prior', aliasAssigned: true, succeeds: true },
+  { code: 'unprocessable_entity', current: 'dpl_other', aliasAssigned: true, succeeds: false },
+  { code: 'unprocessable_entity', current: 'dpl_prior', aliasAssigned: false, succeeds: false },
+  { code: 'unprocessable_entity', current: null, aliasAssigned: true, succeeds: false },
+  { code: 'invalid_deployment', current: 'dpl_prior', aliasAssigned: true, succeeds: false },
+])('reconciles a refused Vercel rollback from assigned Production ($code, $current, assigned=$aliasAssigned)', async sample => {
+  const requests: string[] = [];
+  const http = createPluginHttpFixture({ async request(request) {
+    const { pathname, searchParams } = new URL(request.url);
+    expect(searchParams.get('teamId')).toBe('team_exact');
+    requests.push(`${request.method} ${pathname}`);
+    if (request.method === 'POST') {
+      return jsonResponse(422, { error: { code: sample.code, message: 'Rollback was refused.' } });
+    }
+    expect(searchParams.get('rollbackInfo')).toBe('true');
+    if (sample.current === null) return jsonResponse(403, { error: { code: 'forbidden' } });
+    return jsonResponse(200, {
+      id: 'prj_exact', accountId: 'team_exact',
+      lastAliasRequest: { type: sample.succeeds ? 'promote' : 'rollback', toDeploymentId: 'dpl_prior', jobStatus: 'succeeded' },
+      targets: { production: { id: sample.current, aliasAssigned: sample.aliasAssigned, alias: ['fixture.vercel.app'] } },
+    });
+  } });
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: { ...entry, activateAccount }, services: { http } });
+  try {
+    const result = kit.invokeAction('rollback', input);
+    if (sample.succeeds) {
+      await expect(result).resolves.toMatchObject({
+        state: 'succeeded', providerDeploymentId: 'dpl_prior', builtInUrls: ['https://fixture.vercel.app'],
+      });
+    } else {
+      await expect(result).rejects.toMatchObject({ code: 'provider_request_failed', message: 'Rollback was refused.',
+        data: { failureCause: { phase: 'deployment.provider.send', errorCode: sample.code, httpStatus: 422 } } });
+    }
+    expect(requests).toEqual(['POST /v1/projects/prj_exact/rollback/dpl_prior',
+      ...(sample.code === 'unprocessable_entity' ? ['GET /v9/projects/prj_exact'] : [])]);
+  } finally { await kit.dispose(); }
+});
+
 it('runs the admitted hosted rollback against the same project and refuses teardown-shaped observation', async () => {
   const requests: HttpRequest[] = [];
   const http = createPluginHttpFixture({ async request(request) {

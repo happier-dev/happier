@@ -5,9 +5,9 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
-import { access, mkdtemp, mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, readdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import * as personActionClient from '@happier-tests/ui-action-client';
 import { ProjectManifestV1Schema, type ProjectManifestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
@@ -20,11 +20,14 @@ import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/pro
 
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createServerLightDatabaseClient } from '../../src/testkit/process/serverLightDatabase';
+import { ensureProductionIrohNodeAddon, stageProductionIrohNodeAddonForConsumer } from '../../src/testkit/iroh/productionIrohNodeAddon';
+import { repoRootDir } from '../../src/testkit/paths';
 import { redactHarnessLogText } from '../../src/testkit/process/harnessLogRedaction';
 import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 import { MachineAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ProjectSetupSetOutputV1Schema } from '@happier-dev/protocol/projects/projectSetupSetV1';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
 import { ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
@@ -66,6 +69,12 @@ afterEach(async () => {
 });
 
 type SetupAccount = Awaited<ReturnType<ProjectDaemonFixture['createAccount']>>;
+/** Folders are kept in sync over the native carrier, so both computers need its addon. */
+async function stageSyncCarrier() {
+  const { addonPath } = await ensureProductionIrohNodeAddon({ testDir: await mkdtemp(join(tmpdir(), 'team-setup-a-iroh-')),
+    packageRoot: process.env.HAPPIER_IROH_TEST_PACKAGE_ROOT });
+  stageProductionIrohNodeAddonForConsumer({ sourceAddonPath: addonPath, consumerDir: resolve(repoRootDir(), 'apps/cli') });
+}
 type SetupMachine = Awaited<ReturnType<ProjectDaemonFixture['enrollDaemon']>>;
 type PersonAction = SetupAccount['executeAsPerson'];
 
@@ -320,8 +329,8 @@ describe('Team setup A: published Project setup', () => {
         { phase: 'changed review', ...changedReview, writes: 0, acceptedCopy: 1 },
         { phase: 'changed accept', ...changed, writes: 1, acceptedCopy: 1 },
       ];
-      console.info('TS.A.setupShape route census', JSON.stringify({ stepCount, phases: phases.map(({ phase, events, milliseconds }) => ({
-        phase, milliseconds, routes: events.map(event => [event.route, event.status, event.signed, Boolean(event.probe), event.statements.length]),
+      console.info('TS.A.setupShape route census', JSON.stringify({ stepCount, phases: phases.map(({ phase, events, id, milliseconds }) => ({
+        phase, milliseconds, routes: events.map(event => [event.route, event.status, event.signed, event.probe === id ? 'own' : event.probe ?? 'daemon', event.statements.length]),
       })) }));
       return phases;
     };
@@ -331,28 +340,31 @@ describe('Team setup A: published Project setup', () => {
         const inspect = review || phase === 'export';
         const publish = phase === 'publish';
         const proposed = phase !== 'export' && !publish ? 1 : 0;
-        // Native selected private rows use the requester's Account transport. The published Source,
+        // An inspection reads the Workspace and its organization in one list of the Account's Project rows,
+        // over the requester's Account transport. The published Source,
         // attachment and Trust use the signed inspection proof. The probe header separates UI requests
         // issued by this Action from requests issued by the concurrent Account sync.
         const inventoryRoutes = ['source-list', 'artifact-list', 'row-list', 'machine-list'];
         const selected = events.filter(event => event.probe === id || (inspect && event.probe === undefined
-          && (event.signed || event.route === 'row' || inventoryRoutes.includes(event.route))));
+          // The computer's own unsigned Artifact list is its background sync; an inspection reads Artifacts signed.
+          && (event.signed || event.route === 'row' || (event.route !== 'artifact-list' && inventoryRoutes.includes(event.route)))));
         const sourceIndex = selected.findIndex(event => event.route === 'source');
         expect(selected.filter(event => event.route === 'source'), phase).toHaveLength(proposed);
         expect(selected.filter(event => event.route === 'artifact-published'), phase).toHaveLength(publish ? 1 : proposed);
         expect(selected.filter(event => event.route === 'artifact-accepted'), phase).toHaveLength(acceptedCopy);
         expect(selected.filter(event => event.route === 'artifact-create'), phase).toHaveLength(publish ? 1 : writes);
-        expect(selected.filter(event => event.route === 'artifact-recipients'), phase).toHaveLength(inspect ? 0 : 1);
+        expect(selected.filter(event => event.route === 'artifact-recipients'), phase).toHaveLength(publish ? 1 : 0);
         expect(selected.filter(event => event.route === 'artifact-key-write'), phase).toHaveLength(publish ? 1 : 0);
         expect(selected.filter(event => event.route === 'source-write'), phase).toHaveLength(publish ? 1 : 0);
-        expect(selected.filter(event => event.route === 'row'), `${phase}: one Workspace and one organization`).toHaveLength(publish ? 0 : 2);
+        expect(selected.filter(event => event.route === 'row'), `${phase}: one Workspace and one organization`).toHaveLength(publish || inspect ? 0 : 2);
+        expect(selected.filter(event => event.route === 'row-list'), `${phase}: Workspace and organization in one request`).toHaveLength(inspect ? 1 : 0);
         expect(selected.filter(event => event.route === 'row-mutate'), phase).toHaveLength(writes);
-        expect(selected.filter(event => inventoryRoutes.includes(event.route)), phase).toEqual([]);
-        const statements = selected.flatMap(event => event.statements);
+        expect(selected.filter(event => event.route !== 'row-list' && inventoryRoutes.includes(event.route)), phase).toEqual([]);
+        const statements = selected.filter(event => event.route !== 'row-list').flatMap(event => event.statements);
         for (const relation of ['ProjectSource', 'Artifact', 'UserKVStore']) {
           const reads = statements.filter(statement => statement.operation === 'SELECT' && statement.relations.includes(relation));
           if ((relation === 'ProjectSource' && (proposed || publish)) || (relation === 'Artifact' && (proposed || acceptedCopy))
-            || (relation === 'UserKVStore' && !publish)) {
+            || (relation === 'UserKVStore' && !publish && !inspect)) {
             expect(reads.some(statement => statement.rows === 1), `${phase}: selected ${relation} row`).toBe(true);
           }
           for (const read of reads) {
@@ -403,9 +415,9 @@ describe('Team setup A: published Project setup', () => {
     });
     await db.$transaction(async tx => {
       expect(await tx.$executeRawUnsafe(`INSERT INTO "ProjectSource"
-        (id, "createdByAccountId", name, audience, attachments, "updatedAt")
-        SELECT $3 || '-source-' || n, $1, 'Shape Source ' || n, '[]', '[]', now()
-        FROM generate_series(1, $2::int) n`, accountId, size.sources, inventory)).toBe(size.sources);
+        (id, "createdByAccountId", owner, name, audience, attachments, "updatedAt")
+        SELECT $3 || '-source-' || n, $1, $4::jsonb, 'Shape Source ' || n, '[]', '[]', now()
+        FROM generate_series(1, $2::int) n`, accountId, size.sources, inventory, JSON.stringify({ kind: 'account', accountId }))).toBe(size.sources);
       expect(await tx.$executeRawUnsafe(`INSERT INTO "UserKVStore" (id, "accountId", key, value, version, "updatedAt")
         SELECT id, $1, key, convert_to(envelope, 'UTF8'), 1, now()
         FROM jsonb_to_recordset($2::jsonb) AS x(id text, key text, envelope text)`,
@@ -565,12 +577,17 @@ describe('Team setup A: published Project setup', () => {
     if (applied.kind !== 'accepted' || !('operation' in applied.preparation)) throw new Error('Updated preparation did not retain its operation');
     expect(applied.setup.row.setupSelection?.digest).not.toBe(receipt.row.setupSelection.digest);
     const operationId = applied.preparation.operation.operationId;
-    const changedReview = await readSharedSetupReview(current, operationId);
-    expect(changedReview.digest).not.toBe(initialReview.digest);
-    expect(changedReview.digest).toBe(sharedReview.setupReview?.reviewedEffectDigest);
-    expect(await readFile(join(current.machine.workspaceDir, 'accepted-version'), 'utf8')).toBe('original');
-    // The controller consumes this existing operation push with the same already-selected choice.
-    await approveSharedSetup(current, changedReview, decision);
+    if (decision === 'thisTime') {
+      // Accepting the update in its review is the one yes: this setup runs without a second question.
+      expect(await readSharedSetupOperation(current, operationId)).toMatchObject({ state: 'succeeded' });
+    } else {
+      const changedReview = await readSharedSetupReview(current, operationId);
+      expect(changedReview.digest).not.toBe(initialReview.digest);
+      expect(changedReview.digest).toBe(sharedReview.setupReview?.reviewedEffectDigest);
+      expect(await readFile(join(current.machine.workspaceDir, 'accepted-version'), 'utf8')).toBe('original');
+      // The controller consumes this existing operation push with the same already-selected choice.
+      await approveSharedSetup(current, changedReview, decision);
+    }
     expect(await readFile(join(current.machine.workspaceDir, 'accepted-version'), 'utf8')).toBe('updated');
     // Personal declarations survive replacing and detaching the shared selection.
     const appliedReceipt = applied.setup;
@@ -759,9 +776,24 @@ describe('Project environment preparation', () => {
       await waitForFakeClaudeInvocation(agent.logPath, invocation => {
         const observed = attestation.safeParse(invocation.environmentAttestation);
         return invocation.cwd === machine.workspaceDir && observed.success && observed.data.DATABASE_URL.sha256 === digest;
+      }).catch(async (error: unknown) => {
+        // Say which known value each Agent got, never the value itself.
+        const known = { host: 'host-sentinel', base: 'postgres://private-native-sentinel/base',
+          local: 'postgres://private-native-sentinel/local', next: 'postgres://private-native-sentinel/next',
+          profile: 'postgres://profile-choice/db', invocation: 'postgres://invocation-choice/db' };
+        const launches = (await readFile(agent.logPath, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>)
+          .filter(entry => entry.type === 'invocation').map(entry => {
+            const observed = attestation.safeParse(entry.environmentAttestation);
+            return { inProject: entry.cwd === machine.workspaceDir, value: !observed.success ? 'absent'
+              : Object.entries(known).find(([, value]) => createHash('sha256').update(value).digest('hex') === observed.data.DATABASE_URL.sha256)?.[0] ?? 'other' };
+          });
+        const logs = join(machine.homeDir, 'logs');
+        const codes = (await Promise.all((await readdir(logs)).map(name => readFile(join(logs, name), 'utf8').catch(() => ''))))
+          .join('\n').match(/\b(?:project|session|agent|provider|spawn|launch)_[a-z_]+\b/gu) ?? [];
+        throw new Error(`Agent environment not observed: ${JSON.stringify({ launches, codes: [...new Set(codes)].slice(0, 60) })}`, { cause: error });
       });
     };
-    const spawnAndObserveAgent = async (expected: string, profileId?: string) => {
+    const spawnAndObserveAgent = async (expected: string | null, profileId?: string) => {
       const updatedAtMs = Date.now();
       const spawned = await account.execute('session.spawn_new', {
         executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
@@ -776,17 +808,26 @@ describe('Project environment preparation', () => {
       if (!spawned.ok) throw new Error(spawned.errorCode);
       const created = SessionSpawnNewActionResultV1Schema.parse(spawned.result);
       if (created.type !== 'success') throw new Error('Environment Agent did not start');
-      await observeAgentEnvironment(created.sessionId, expected);
+      if (expected !== null) {
+        await observeAgentEnvironment(created.sessionId, expected);
+      } else {
+        const withoutSecret = z.object({ DATABASE_URL: z.object({ present: z.literal(false) }) });
+        expect(await account.execute('session.message.send', {
+          sessionId: created.sessionId, message: 'Continue without the missing Project inputs.',
+        })).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        await waitForFakeClaudeInvocation(agent.logPath, invocation =>
+          invocation.cwd === machine.workspaceDir && withoutSecret.safeParse(invocation.environmentAttestation).success);
+      }
     };
     await spawnAndObserveAgent('postgres://private-native-sentinel/next');
     const profileId = `environment-${randomUUID()}`;
     const now = Date.now();
     const profile = await account.executeAsPerson('launch_profiles.create', { expectedRevision: 'absent', profile: {
-      v: 2, id: profileId, name: 'Environment precedence', createdAt: now, updatedAt: now,
+      v: SESSION_PRESET_BODY_VERSION, id: profileId, name: 'Environment precedence', createdAt: now, updatedAt: now,
       extraEnvironmentVariables: [{ name: 'DATABASE_URL', value: 'postgres://profile-choice/db' }],
       envVarRequirements: [{ name: 'DATABASE_URL', kind: 'config', required: true }],
     } });
-    expect(profile).toMatchObject({ ok: true, result: { status: 'updated', id: profileId } });
+    expect(profile, profile.ok ? undefined : profile.errorCode).toMatchObject({ ok: true, result: { status: 'updated', id: profileId } });
     await spawnAndObserveAgent('postgres://profile-choice/db', profileId);
     // Raw invocation input belongs to the native CLI, outside the Home draft.
     const invocation = 'postgres://invocation-choice/db';
@@ -800,11 +841,26 @@ describe('Project environment preparation', () => {
     // Plaintext in both the process and dotenv channels cannot satisfy a secret requirement.
     await writeFile(join(machine.workspaceDir, '.env.local'), 'DATABASE_URL=plaintext-is-not-a-reference\n');
     await writeFile(join(machine.workspaceDir, '.happier/project.json'), JSON.stringify({ version: 1,
-      environmentVariables: [{ name: 'DATABASE_URL', kind: 'secret', required: true }] }));
-    const missingSecret = await account.execute('projects.inspect', { workspace: opened.workspace, read: { kind: 'setup' } });
-    expect(missingSecret).toMatchObject({ ok: true, result: { setupReadiness: {
-      kind: 'needsReview', code: 'project_environment_binding_unavailable' } } });
-    expect(JSON.stringify(missingSecret)).not.toContain('plaintext-is-not-a-reference');
+      environmentVariables: [
+        { name: 'DATABASE_URL', kind: 'secret', required: true },
+        { name: 'PROJECT_TOKEN', kind: 'secret', required: true },
+        { name: 'TAX_REGION', kind: 'config', required: true },
+      ],
+      workspace: { setup: [{ kind: 'command', command: 'touch unexpected-setup' }] },
+    }));
+    await spawnAndObserveAgent(null);
+    const missing = await account.execute('projects.inspect', { workspace: opened.workspace, read: { kind: 'setup' } });
+    expect(missing).toMatchObject({ ok: true, result: { setupReadiness: {
+      kind: 'needsReview', code: 'project_environment_binding_unavailable',
+      requirementNames: ['DATABASE_URL', 'PROJECT_TOKEN', 'TAX_REGION'],
+    } } });
+    expect(JSON.stringify(missing)).not.toContain('plaintext-is-not-a-reference');
+    await expect(access(join(machine.workspaceDir, 'unexpected-setup'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await writeFile(join(machine.workspaceDir, '.env.local'), 'DATABASE_URL=plaintext-is-not-a-reference\nTAX_REGION=us-west\n');
+    expect(await account.execute('projects.inspect', { workspace: opened.workspace, read: { kind: 'setup' } }))
+      .toMatchObject({ ok: true, result: { setupReadiness: {
+        kind: 'needsReview', code: 'project_environment_binding_unavailable', requirementNames: ['DATABASE_URL', 'PROJECT_TOKEN'],
+      } } });
   });
 });
 
@@ -833,7 +889,7 @@ describe('TS.A.remove runs trusted teardown before removal and preserves failure
   beforeAll(async () => {
     if (!removalFixture) throw new Error('Removal Home is unavailable');
     account = await removalFixture.createAccount('removal-owner');
-    machine = await removalFixture.enrollDaemon(account);
+    machine = await removalFixture.enrollDaemon(account, { beforeDaemonSpawn: stageSyncCarrier });
   });
   beforeAll(async () => {
     await account.withPersonActionClient(async execute => {
@@ -1065,7 +1121,9 @@ describe('TS.A.remove runs trusted teardown before removal and preserves failure
           let settled: string | undefined;
           const pending = account.executeReviewed('scm.worktree.remove', removalInput,
             { ...removalContext, actionRequestId: requestId, signal }, execute).then(result => {
-            settled = result.ok ? 'succeeded' : result.errorCode;
+            // Approved in the App, the request answers with the operation that then waits for the teardown review.
+            const accepted = result.ok && z.object({ status: z.literal('accepted') }).safeParse(result.result).success;
+            settled = accepted ? undefined : result.ok ? 'succeeded' : result.errorCode;
             return result;
           }, error => {
             settled = redactHarnessLogText(error instanceof Error ? error.message : String(error));
@@ -1090,7 +1148,9 @@ describe('TS.A.remove runs trusted teardown before removal and preserves failure
           }, { failFast: true, timeoutMs: Infinity, context: 'fresh teardown review on the retained removal' });
           expect(await execute('action.operations.cancel', { ...machine.target, operationId }))
             .toMatchObject({ ok: true, result: { kind: 'requested' } });
-          expect(await pending, settled).toMatchObject({ ok: false, errorCode: 'cancelled' });
+          expect(await pending, settled).toMatchObject({ ok: true, result: { status: 'accepted', operationId } });
+          if (!operationId) throw new Error('The held removal lost its operation');
+          expect(await readSharedSetupOperation({ account, machine }, operationId, false, execute)).toMatchObject({ state: 'cancelled' });
           await expect(access(checkout)).resolves.toBeUndefined();
           await expect(access(marker)).rejects.toMatchObject({ code: 'ENOENT' });
           expect(await hasPortAssignment(checkout)).toBe(true);
@@ -1107,6 +1167,9 @@ describe('TS.A.remove runs trusted teardown before removal and preserves failure
         const failedRoot = outcome === 'deleted' ? failedCheckout : undefined;
         if (outcome === 'deleted' && !failedRoot) throw new Error('Bulk deletion requires a failed native checkout');
         const checked = async () => {
+          // A list shows the last measurement; only an open Storage page or a refresh measures again.
+          const refreshed = await account.execute('machines.storage.size.refresh', { ...machine.target, categoryId: 'worktrees' });
+          if (!refreshed.ok) throw new Error(refreshed.errorCode);
           const listed = await account.execute('machines.storage.worktrees.list', machine.target);
           if (!listed.ok) throw new Error(listed.errorCode);
           const inventory = MachineStorageItemsListResultV1Schema.parse(listed.result).items;
@@ -1344,7 +1407,7 @@ describe('TS.A.remove runs trusted teardown before removal and preserves failure
     // Create the native retained target through its real public producer. Both
     // daemons use this E2EE Account; no row, receipt or target authority is seeded.
     beforeAll(async () => {
-      target = await removalFixture!.enrollDaemon({ ...account, name: 'retained-sync-target' });
+      target = await removalFixture!.enrollDaemon({ ...account, name: 'retained-sync-target' }, { beforeDaemonSpawn: stageSyncCarrier });
       syncSource = join(machine.workspaceDir, 'retained-sync-source');
       syncTarget = join(target.workspaceDir, 'retained-sync-copy');
       syncMarker = join(target.workspaceDir, 'retained-sync-cleanup-effects');
@@ -1543,17 +1606,21 @@ describe('Linked Project setup', () => {
       await catalog.load();
       expect(catalog.getSnapshot()).toMatchObject({ status: 'ready', rows: [] });
       phase = 'linked Source creation';
-      const sourceAction = await ui.executeConfirmed('projects.sources.create', { serverId: linkedHome.serverId,
-        name: 'Linked Source after empty inventory', requestKey: randomUUID(), repository: {
+      // Another device creates it: this App's own create would add it to the list it already read.
+      const sourceAction = await linkedAccount.execute('projects.sources.create', { serverId: linkedHome.serverId,
+        name: 'Linked Source from another device', requestKey: randomUUID(), repository: {
           provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
           repository: { nameWithOwner: 'acme/linked-source' }, protocol: 'https',
-        } }, { actionRequestId: randomUUID(), surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-          serverId: linkedServerId, serverIdentityId: linkedHome.serverId });
+        } }, { presentUserConfirmation: { actionId: 'projects.sources.create' } });
       if (!sourceAction.ok) throw new Error(sourceAction.errorCode);
       const { ProjectSourcesReadOutputV1Schema } = await import('@happier-dev/protocol/projects/sources/projectSourceV1');
       const source = ProjectSourcesReadOutputV1Schema.parse(sourceAction.result);
       if (!source.ok) throw new Error(source.error);
-      expect(catalog.getSnapshot()).toMatchObject({ status: 'ready', rows: [] });
+      // The Home tells every signed-in App about the new Source.
+      await waitFor(() => {
+        expect(catalog.getSnapshot()).toMatchObject({ status: 'ready', rows: [{ id: source.source.id }] });
+        return true;
+      }, { context: 'linked Source announced' });
 
       phase = 'first focused Account sign-in';
       await ui.close();
@@ -1586,8 +1653,13 @@ describe('Linked Project setup', () => {
       screen = await renderScreen(React.createElement(ModalProvider, null,
         React.createElement(ProjectSourcesScreen, { setupLink: true })));
       await waitFor(() => readStarted, { context: 'linked Home secure credential read' });
-      expect(screen.findHostByTestId('projects.sources.setup.target')).not.toBeNull();
-      expect(linkedHome.takeRequestObservations().filter(request => request.path.startsWith('/v1/projects/sources'))).toEqual([]);
+      // This App already knows the linked Account: the Source opens at once and the credential is checked behind it.
+      await waitFor(() => {
+        expect(screen!.findHostByTestId('projects.sources.detail.header'),
+          'Linked Source opens while its credential is still being checked').not.toBeNull();
+        return true;
+      });
+      expect(screen.getTextContent()).toContain(source.source.name);
 
       // The linked credential is still pending while the real focused Home changes Account.
       phase = 'second focused Account sign-in';
@@ -1599,12 +1671,12 @@ describe('Linked Project setup', () => {
       await act(async () => { releaseRead.resolve(); });
       await waitFor(async () => {
         expect(screen!.findHostByTestId('projects.sources.detail.header'),
-          'Selected linked Source remains visible beside a retained empty inventory').not.toBeNull();
+          'Selected linked Source remains visible beside a retained inventory').not.toBeNull();
         return true;
       });
       expect(screen.findHostByTestId('projects.sources.empty')).toBeNull();
       expect(screen.getTextContent()).toContain(source.source.name);
-      expect(catalog.getSnapshot()).toMatchObject({ status: 'ready', rows: [] });
+      expect(catalog.getSnapshot()).toMatchObject({ status: 'ready', rows: [{ id: source.source.id }] });
       expect(linkedHome.takeRequestObservations().filter(request => request.path.startsWith('/v1/projects/sources')))
         .toEqual([{ method: 'GET', path: `/v1/projects/sources/${encodeURIComponent(source.source.id)}?serverId=${encodeURIComponent(linkedServerId)}`, statusCode: 200 }]);
       expect(focusedHome.takeRequestObservations().filter(request => request.path.startsWith('/v1/projects/sources'))).toEqual([]);

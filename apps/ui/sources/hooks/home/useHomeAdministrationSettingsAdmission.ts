@@ -1,6 +1,8 @@
 import * as React from 'react';
 
 import { useEffectiveServerSelection } from '@/hooks/server/useEffectiveServerSelection';
+import type { HomeSettingsProjectionV1 } from '@happier-dev/protocol/home/governance';
+import { isHomeNameSettingEditable, selectHomeNameSetting } from '@/sync/domains/home/governance/homeNameSetting';
 import {
     resolveHomeAdministrationSettingsAdmission,
     type HomeAdministrationHomeObservation,
@@ -19,6 +21,8 @@ import { useServerCredentialAccountScopeResolutions } from '@/sync/domains/scope
 import { serverAccountScopeListKey } from '@/sync/domains/scope/serverAccountScope';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 
+import { useHomeSettingsSelection } from './useHomeSettingsWithCompanion';
+
 export type {
     HomeAdministrationHomeEntry,
     HomeAdministrationSettingsAdmission,
@@ -26,9 +30,15 @@ export type {
 
 const NO_SERVER_IDS: readonly string[] = Object.freeze([]);
 
+function selectHomeNameEditability(settings: HomeSettingsProjectionV1): boolean {
+    return isHomeNameSettingEditable(selectHomeNameSetting(settings));
+}
+
 export type HomeAdministrationSettingsAdmissionBinding = HomeAdministrationSettingsAdmission & Readonly<{
     /** Asks one Home again: its administration projection, or its credential when that is unreadable. */
     retry: (serverId: string) => void;
+    /** Whether the requested Home name editor is available. */
+    canEditHomeName: boolean;
 }>;
 
 /**
@@ -52,12 +62,15 @@ export function useHomeAdministrationSettingsAdmission(
          * device knows and offers the console on each one that admits this account.
          */
         serverIds?: readonly string[];
+        /** Observe name editability when a surface offers a shortcut to this Home's editor. */
+        nameEditorServerId?: string;
     }>,
 ): HomeAdministrationSettingsAdmissionBinding {
     const enabled = options?.enabled ?? true;
     const selection = useEffectiveServerSelection();
     const serverIds = enabled ? options?.serverIds ?? selection.serverIds : NO_SERVER_IDS;
     const serverIdsKey = JSON.stringify([...serverIds]);
+    const nameEditorServerId = options?.nameEditorServerId;
 
     const scopes = useServerCredentialAccountScopeResolutions(serverIds);
 
@@ -113,7 +126,7 @@ export function useHomeAdministrationSettingsAdmission(
         else retryServerCredentialAccountScope(serverId);
     }, []);
 
-    const admission = React.useMemo(() => {
+    const { admission, nameEditorScope } = React.useMemo(() => {
         const observationsByServerId: Record<string, HomeAdministrationHomeObservation> = {};
         for (const serverId of serverIds) {
             const resolution = scopes.get(resolveServerProfileScopeIdForIdentifier(serverId));
@@ -131,11 +144,18 @@ export function useHomeAdministrationSettingsAdmission(
                 stale: snapshot?.stale ?? false,
             };
         }
-        return resolveHomeAdministrationSettingsAdmission({ serverIds, observationsByServerId });
-        // `selectionKey` is the exact snapshots' change signal; the keys carry the requested
-        // Home set and every credential resolution behind it.
+        const admission = resolveHomeAdministrationSettingsAdmission({ serverIds, observationsByServerId });
+        const nameEditor = nameEditorServerId ? admission.homes.find(({ serverId }) => serverId === nameEditorServerId) : undefined;
+        const nameEditorBinding = nameEditor?.state === 'admitted' && nameEditor.reason === 'capability'
+            && observationsByServerId[nameEditor.serverId].projection?.capabilities.manageHomeSettings
+            ? scopes.get(resolveServerProfileScopeIdForIdentifier(nameEditor.serverId))
+            : undefined;
+        return { admission, nameEditorScope: nameEditorBinding?.kind === 'bound' ? nameEditorBinding.scope : null };
+        // `selectionKey` signals changes to the exact snapshots for the requested Homes.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [serverIdsKey, scopesKey, selectionKey]);
+    }, [serverIdsKey, scopesKey, selectionKey, nameEditorServerId]);
 
-    return React.useMemo(() => ({ ...admission, retry }), [admission, retry]);
+    const { settings: nameEditable } = useHomeSettingsSelection(nameEditorScope, nameEditorScope !== null, selectHomeNameEditability);
+    const canEditHomeName = nameEditable === true;
+    return React.useMemo(() => ({ ...admission, retry, canEditHomeName }), [admission, retry, canEditHomeName]);
 }

@@ -1,3 +1,5 @@
+import type { ToolTraceEventV1, ToolTraceEventV2 } from '../../../../../apps/cli/src/agent/tools/trace/toolTraceEvent';
+
 export type KnownProviderId = 'opencode' | 'codex' | 'claude' | 'kilo' | 'qwen' | 'kimi' | 'gemini' | 'auggie' | 'pi' | 'copilot';
 export type ProviderId = KnownProviderId | (string & { readonly __providerIdBrand?: unique symbol });
 
@@ -16,17 +18,11 @@ export type ProviderFixtures = {
   [key: string]: unknown;
 };
 
-export type ProviderTraceEvent = {
-  v: number;
-  sessionId: string;
-  protocol: string;
-  provider?: string;
-  kind: string;
-  payload: unknown;
-  ts?: number;
-  direction?: string;
-  localId?: string;
-};
+type ProviderTraceFields = 'v' | 'sessionId' | 'kind' | 'payload' | 'localId';
+
+export type ProviderTraceEvent =
+  | Pick<ToolTraceEventV1, ProviderTraceFields | 'protocol' | 'provider'>
+  | Pick<ToolTraceEventV2, ProviderTraceFields | 'source'>;
 
 export type ProviderUnderTest = {
   id: ProviderId;

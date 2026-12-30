@@ -383,7 +383,10 @@ Art-directed imagery and narrative surfaces may need locally owned visual tokens
 - **Elements need a backing.** Their default Glass choice becomes translucent only over a live
   translucent content plane or an atmosphere band or wallpaper. With nothing behind, they retain
   their exact solid paint without tint, blur or an extra layer. The glass owner decides this once
-  for core, plugin and embedded surfaces. Native Elements use translucent tint without a BlurView
+  for core, plugin and embedded surfaces. On web and in the desktop App, Elements in the page (cards,
+  tiles, buttons, Home's cards) are the content layer: over a backing they paint their coat filled,
+  without blur, so the artwork's dots never show through them. Only the composer floats over changing
+  content and is see-through and frosted. Native Elements use translucent tint without a BlurView
   or Liquid Glass view per card. Same-group nested cards inherit their containing coat and finish.
 - **Background and glass are independent.** Planet and Picture remain visible under every glass
   setting. Wallpaper keeps its full-window layout under Solid, Auto on web, inactive windows,
@@ -833,6 +836,9 @@ live in the page-presentation owners in code.
     the third moves to the detail;
   - no footer band, divider, agent strip or second box inside the card. Insets are the card
     padding role, cards sit the card gap apart, the radius is the sheet radius, and the edge is flat;
+  - a card that **is its picture** (`card.picture`, Design's Home) keeps the owner's layer and actions but gives the
+    edge to the picture alone: the name and one line about it stand under it on the page. Only for things people
+    know by sight;
   - a card that shows **the thing itself** (Artifacts' `preview` band) opens with that band, a hair
     off the paper and closed by a divider. The band already says what it is, so the mark steps down
     beside the title, where it came from sits under the title, and the facts line reads kind at the

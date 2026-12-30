@@ -5,6 +5,7 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { createStreamingSpeechTextChunker } from '@happier-dev/protocol/voice/speechText';
 import { expect, it } from 'vitest';
 import { bindBackgroundTaskBrokerRequest, bindBackgroundTaskGeneration } from '@/providers/broker/backgroundTaskRequest';
+import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createAttachedManagedRunFixture } from './startDaemonSessionControlRuntime.accountManagedRun.testkit';
 
@@ -88,6 +89,7 @@ it('admits exact Account Run proofs, recovers only captured proofs after transpo
 });
 
 it('delivers speech before a brokered Account response ends and aborts upstream on Stop', { timeout: 60_000 }, async () => {
+  const admissionDrain = createDaemonAdmissionDrain();
   const upstreamClosed = Promise.withResolvers<void>();
   let upstreamRequests = 0;
   const upstream = createServer((_request, response) => {
@@ -108,7 +110,7 @@ it('delivers speech before a brokered Account response ends and aborts upstream 
       resolveRunAuthority: request => ({ status: 'current', executionRunId: request.executionRunId,
         occurrenceId: request.expectedOccurrenceId!, parentSessionId: 'parent-session', intent: 'voice_agent',
         runtimeState: 'idle', teamCredentialProviderModel: null }),
-      browserStartup: { resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+      browserStartup: { admissionDrain, resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
         features: { providers: { enabled: true } },
       }) }) },
     });
@@ -116,14 +118,15 @@ it('delivers speech before a brokered Account response ends and aborts upstream 
     const acquired = await fixture.dispatch({ kind: 'execution_run.snapshot.acquire_v1', backendTarget });
     if (!acquired.ok || acquired.result.kind !== 'execution_run.snapshot') throw new Error('Expected Run snapshot');
     snapshotId = acquired.result.snapshotId;
-    const prepared = await fixture.dispatchRequest({ v: 1,
-      context: { token: 'a'.repeat(43), sessionId: 'parent-session', executionRunSnapshotId: snapshotId },
+    const prepare = (executionRunSnapshotId: string, expectedAccountSettingsScopeKey: string) => fixture!.dispatchRequest({ v: 1,
+      context: { token: 'a'.repeat(43), sessionId: 'parent-session', executionRunSnapshotId },
       operation: { kind: 'execution_run.provider.prepare_v1', backgroundTaskDirect: 'voice_auto', backendTarget,
-        selection: { agentTargetKey: fixture.fixture.agentTargetKey, providerConnectionId: 'run-gateway', modelId: 'example' },
-        agentId: fixture.fixture.agentId, runId: fixture.proof.executionRunId,
-        controllerOccurrenceId: fixture.proof.executionRunOccurrenceId,
-        expectedAccountSettingsScopeKey: fixture.proof.expectedAccountSettingsScopeKey },
+        selection: { agentTargetKey: fixture!.fixture.agentTargetKey, providerConnectionId: 'run-gateway', modelId: 'example' },
+        agentId: fixture!.fixture.agentId, runId: fixture!.proof.executionRunId,
+        controllerOccurrenceId: fixture!.proof.executionRunOccurrenceId,
+        expectedAccountSettingsScopeKey },
     });
+    const prepared = await prepare(snapshotId, fixture.proof.expectedAccountSettingsScopeKey);
     if (!prepared.ok || prepared.result.kind !== 'execution_run.provider.prepared'
       || !prepared.result.ok || !prepared.result.voiceStreamingEndpoint) throw new Error(JSON.stringify(prepared));
     const endpoint = prepared.result.voiceStreamingEndpoint;
@@ -150,6 +153,18 @@ it('delivers speech before a brokered Account response ends and aborts upstream 
     }
     await expect(pending).resolves.toMatchObject({ error: { name: 'AbortError' } });
     await upstreamClosed.promise;
+
+    const otherSnapshot = await fixture.dispatch({ kind: 'execution_run.snapshot.acquire_v1', backendTarget });
+    if (!otherSnapshot.ok || otherSnapshot.result.kind !== 'execution_run.snapshot') throw new Error('Expected fresh Run snapshot');
+    await expect(prepare(otherSnapshot.result.snapshotId, 'different-account-scope')).resolves.toMatchObject({
+      ok: true, result: { ok: false, providerError: { code: 'provider_authorization_changed' } },
+    });
+    await fixture.dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId: otherSnapshot.result.snapshotId });
+
+    admissionDrain.beginShutdown();
+    await expect(send({ text: 'After shutdown began', signal: new AbortController().signal, onTextDelta: () => {} }))
+      .rejects.toMatchObject({ code: 'execution_run_authority_unavailable' });
+    expect(upstreamRequests).toBe(1);
   } finally {
     upstream.closeAllConnections();
     await new Promise<void>(resolve => upstream.close(() => resolve()));

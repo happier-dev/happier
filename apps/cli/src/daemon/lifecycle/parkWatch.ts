@@ -11,6 +11,7 @@ export type ParkWatchInput<T> = Readonly<{
 }>;
 export type ParkWatchOwner = Readonly<{
     parkWatch<T>(input: ParkWatchInput<T>): Promise<ParkWatchResult<T>>;
+    retainDemand(): () => void;
     watcherCount(): number;
 }>;
 
@@ -19,11 +20,20 @@ export function createParkWatch(options: Readonly<{
     onWatcherCountChanged?: (count: number) => void;
 }> = {}): ParkWatchOwner {
     let watchers = 0;
+    const retainDemand = () => {
+        watchers += 1;
+        options.onWatcherCountChanged?.(watchers);
+        return () => {
+            watchers -= 1;
+            options.onWatcherCountChanged?.(watchers);
+        };
+    };
     return {
+        retainDemand,
         async parkWatch<T>(input: ParkWatchInput<T>): Promise<ParkWatchResult<T>> {
             if (input.signal?.aborted) return { changed: false };
             if (input.isNewer()) return { changed: true, snapshot: input.read() };
-            let parked = false;
+            let releaseDemand: (() => void) | undefined;
             let unsubscribe: (() => void) | undefined;
             let removeAbort: (() => void) | undefined;
             try {
@@ -35,11 +45,7 @@ export function createParkWatch(options: Readonly<{
                             const onAbort = () => resolve();
                             signal.addEventListener('abort', onAbort, { once: true });
                             removeAbort = () => signal.removeEventListener('abort', onAbort);
-                            if (!input.passive) {
-                                parked = true;
-                                watchers += 1;
-                                options.onWatcherCountChanged?.(watchers);
-                            }
+                            if (!input.passive) releaseDemand = retainDemand();
                             // Close both the read-subscribe gap and cancellation during subscription/demand.
                             if (signal.aborted || input.isNewer()) resolve();
                         });
@@ -49,10 +55,7 @@ export function createParkWatch(options: Readonly<{
             } finally {
                 unsubscribe?.();
                 removeAbort?.();
-                if (parked) {
-                    watchers -= 1;
-                    options.onWatcherCountChanged?.(watchers);
-                }
+                releaseDemand?.();
             }
         },
         watcherCount(): number {

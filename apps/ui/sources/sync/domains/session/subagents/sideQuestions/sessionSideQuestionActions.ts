@@ -8,6 +8,8 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { storage } from '@/sync/domains/state/storage';
 import type { SessionMessages } from '@/sync/store/domains/messages';
+import { sessionExecutionRunList } from '@/sync/ops/sessionExecutionRuns';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { appendMountedComposerDraft } from '@/sync/ops/actions/appendMountedComposerDraft';
 import { deriveLastSessionSideQuestion, hasSessionSideQuestionPromotion } from './deriveLastSessionSideQuestion';
 import {
@@ -17,18 +19,23 @@ import {
     openSessionSideQuestionRefusal,
     readSessionSideQuestionState,
     setSessionSideQuestionRefusalPresentation,
+    type SessionSideQuestionPresentation,
     type SessionSideQuestionRunRef,
     type SessionSideQuestionTarget,
 } from './sessionSideQuestionUiState';
 
-function readSyncedSideQuestion(transcript: SessionMessages | undefined, accountId: string) {
+function readSyncedSideQuestion(transcript: SessionMessages | undefined, accountId: string, sidechainId?: string) {
     if (!transcript) return null;
     const { messagesById, executionRunSignalMessageIds, reducerState } = transcript;
     if (reducerState.sidechains.size === 0 || !executionRunSignalMessageIds) return null;
     function* signals(ids: ReadonlySet<string>) {
         for (const id of ids) yield messagesById[id];
     }
-    return deriveLastSessionSideQuestion(signals(executionRunSignalMessageIds), reducerState.sidechains, accountId);
+    if (sidechainId === undefined) {
+        return deriveLastSessionSideQuestion(signals(executionRunSignalMessageIds), reducerState.sidechains, accountId);
+    }
+    const rows = reducerState.sidechains.get(sidechainId);
+    return rows ? deriveLastSessionSideQuestion(signals(executionRunSignalMessageIds), new Map([[sidechainId, rows]]), accountId) : null;
 }
 
 export function readLastSessionSideQuestion(target: SessionSideQuestionTarget) {
@@ -38,18 +45,51 @@ export function readLastSessionSideQuestion(target: SessionSideQuestionTarget) {
     return readSyncedSideQuestion(transcript, target.scope.accountId);
 }
 
-export function openSessionSideQuestionFromComposer(target: SessionSideQuestionTarget): void {
+async function recallHostedSideQuestion(target: SessionSideQuestionTarget, canReplaceField: () => boolean): Promise<void> {
+    const { scope, sessionId } = target;
+    const listed = await sessionExecutionRunList(sessionId, {}, { scope });
+    if (!('runs' in listed) || !canReplaceField()) return;
+
+    let sidechainId: string | undefined;
+    let latestStartedAtMs = -Infinity;
+    for (const run of listed.runs) {
+        if (run.intent !== 'side_question' || !run.sidechainId || run.promoted || run.startedAtMs <= latestStartedAtMs) continue;
+        sidechainId = run.sidechainId;
+        latestStartedAtMs = run.startedAtMs;
+    }
+    if (!sidechainId) return;
+
+    const { sync } = await import('@/sync/sync');
+    if (!canReplaceField()) return;
+    await sync.ensureSidechainMessagesLoaded(sessionId, sidechainId);
+    if (!canReplaceField()) return;
+    const recalled = readSyncedSideQuestion(storage.getState().sessionMessages[sessionId], scope.accountId, sidechainId);
+    if (recalled) openSessionSideQuestion(target, recalled);
+}
+
+export function openSessionSideQuestionFromComposer(
+    target: SessionSideQuestionTarget,
+    recall?: Readonly<{
+        isCurrent: () => boolean;
+        editedAsk: Readonly<{ current: SessionSideQuestionPresentation | null }>;
+    }>,
+): void {
     if (setSessionSideQuestionRefusalPresentation(target, 'open')) return;
-    const { run } = readSessionSideQuestionState(target);
+    const state = readSessionSideQuestionState(target);
     const transcript = storage.getState().sessionMessages[target.sessionId];
-    if (run && !hasSessionSideQuestionPromotion(transcript, run)) {
-        openSessionSideQuestion(target, run);
+    if (state.run && !hasSessionSideQuestionPromotion(transcript, state.run)) {
+        openSessionSideQuestion(target, state.run);
         return;
     }
-    const recalled = areServerAccountScopesEqual(target.scope, getActiveServerAccountScope())
-        ? readSyncedSideQuestion(transcript, target.scope.accountId)
-        : null;
-    openSessionSideQuestion(target, recalled);
+    const isActiveAccount = () => areServerAccountScopesEqual(target.scope, getActiveServerAccountScope());
+    const recalled = isActiveAccount() ? readSyncedSideQuestion(transcript, target.scope.accountId) : null;
+    if (recall?.editedAsk.current !== state) openSessionSideQuestion(target, recalled);
+    if (recalled || !recall?.isCurrent() || !isActiveAccount()) return;
+
+    const opening = readSessionSideQuestionState(target);
+    fireAndForget(recallHostedSideQuestion(target, () => recall.isCurrent() && isActiveAccount()
+        && recall.editedAsk.current !== opening && readSessionSideQuestionState(target) === opening),
+    { tag: 'sideQuestion.recall' });
 }
 
 export function reopenLastSessionSideQuestion(target: SessionSideQuestionTarget): boolean {
@@ -126,6 +166,21 @@ type StartSideQuestionOutcome =
     | Readonly<{ kind: 'refused'; failure: ActionExecuteFailure }>
     | Readonly<{ kind: 'retired' }>;
 
+/** Admits a question independently of where its Run is presented. */
+export async function admitSessionSideQuestion(
+    target: SessionSideQuestionTarget,
+    question: string,
+    executor: SessionComposerActionExecutor,
+    context: ActionExecutorContext = actionContext(target),
+): Promise<Readonly<{ ok: true; run: SessionSideQuestionRunRef }> | ActionExecuteFailure> {
+    const result = await executor.execute(SIDE_QUESTION_START_ACTION_ID, { sessionId: target.sessionId, question }, context);
+    if (!result.ok) return result;
+    const started = ExecutionRunStartResponseSchema.safeParse(result.result);
+    if (!started.success) return { ok: false, errorCode: 'invalid_response', error: 'invalid_response' };
+    const { runId, sidechainId, machineId } = started.data;
+    return { ok: true, run: { runId, sidechainId, question, ...(machineId ? { machineId } : {}) } };
+}
+
 export async function startSessionSideQuestion(
     target: SessionSideQuestionTarget,
     question: string,
@@ -135,21 +190,17 @@ export async function startSessionSideQuestion(
     if (!options.isCurrent()) return { kind: 'retired' };
     const previous = readSessionSideQuestionState(target).run;
     const context: ActionExecutorContext = options.context ?? { ...actionContext(target), placement: 'agent_input_chips' };
-    const result = await executor.execute(SIDE_QUESTION_START_ACTION_ID, { sessionId: target.sessionId, question }, context);
+    const started = await admitSessionSideQuestion(target, question, executor, context);
     if (!options.isCurrent()) return { kind: 'retired' };
-
-    const started = result.ok ? ExecutionRunStartResponseSchema.safeParse(result.result) : null;
-    if (!started?.success) {
-        const failure: ActionExecuteFailure = result.ok
-            ? { ok: false, errorCode: 'invalid_response', error: 'invalid_response' }
-            : result;
+    if (!started.ok) {
+        const failure = started;
         openSessionSideQuestionRefusal(target, { question, failure });
         return { kind: 'refused', failure };
     }
 
-    const { runId, sidechainId, machineId } = started.data;
+    const { runId } = started.run;
     const stopPrevious = previous && previous.runId !== runId && options.isRunRunning?.(previous.runId) === true;
-    openSessionSideQuestion(target, { runId, sidechainId, question, ...(machineId ? { machineId } : {}) });
+    openSessionSideQuestion(target, started.run);
     return {
         kind: 'started',
         stopPrevious: stopPrevious
@@ -173,11 +224,12 @@ export async function stopAndDismissSessionSideQuestion(
     run: Pick<SessionSideQuestionRunRef, 'runId' | 'machineId'>,
     running: boolean,
     executor: SessionComposerActionExecutor,
+    isCurrent: () => boolean,
 ): Promise<ActionExecuteResult> {
     const result = running
         ? await stopSessionSideQuestion(target, run, executor)
         : { ok: true as const, result: null };
-    if (result.ok && areServerAccountScopesEqual(target.scope, getActiveServerAccountScope())) {
+    if (result.ok && isCurrent()) {
         dismissSessionSideQuestion(target, run.runId);
     }
     return result;
@@ -188,11 +240,12 @@ export async function promoteSessionSideQuestion(
     runId: string,
     executor: SessionComposerActionExecutor,
     openDetails: (runId: string) => void,
+    isCurrent: () => boolean,
 ): Promise<ActionExecuteResult> {
     const result = await executor.execute('execution.run.action', {
         sessionId: target.sessionId, runId, actionId: SIDE_QUESTION_PROMOTE_ACTION_ID,
     }, actionContext(target));
-    if (result.ok && areServerAccountScopesEqual(target.scope, getActiveServerAccountScope())
+    if (result.ok && isCurrent()
         && readSessionSideQuestionState(target).run?.runId === runId) {
         dismissSessionSideQuestion(target, runId);
         openDetails(runId);

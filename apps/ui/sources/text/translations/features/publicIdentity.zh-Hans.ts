@@ -25,6 +25,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         sharing: ({ item }: { item: string }) => `正在公开${item}…`,
         hidden: ({ item }: { item: string }) => `${item}已在你的公开页面上隐藏。`,
         shared: ({ item }: { item: string }) => `${item}已在你的公开页面上公开。`,
+        enabledWithoutContent: ({ item }: { item: string }) => `已开启「${item}」的分享。在「详情」中添加内容并应用更改后，内容才会显示。`,
         failedHide: ({ item }: { item: string }) => `无法隐藏${item}，你的公开页面未改变。`,
         failedShare: ({ item }: { item: string }) => `无法公开${item}，你的公开页面未改变。`,
         uncertain: ({ item }: { item: string }) => `不确定对${item}的更改是否已保存。请先查看页面再重试。`,
@@ -79,7 +80,6 @@ export const publicIdentity: PublicIdentityTranslations = {
       removeRepository: ({ name }: { name: string }) => `移除${name}`,
       addRepository: "添加仓库",
       repositoryPlaceholder: "owner/repository 或其地址",
-      repositoryPrivate: "这个仓库不是公开的，不能放在你的页面上。",
       add: "添加",
       pageTitle: "你的页面",
       periodDescription: "所有数字、日历、徽章和卡片都覆盖相同的天数。",
@@ -230,12 +230,12 @@ export const publicIdentity: PublicIdentityTranslations = {
       loadFailedBody: '未做任何更改。请稍后再试。',
       retry: '重试',
       actionFailed: '操作未成功。未做任何更改。',
-      actionUncertain: '服务没有响应。下方的页面是它目前显示的内容。',
+      actionUncertain: '无法确认更改。请先检查你的个人资料，再重试。',
       reasons: {
         feature_disabled: '此服务已关闭公开资料。',
         username_required: '请先选择用户名。',
         report_contact_unconfigured:
-          '此服务尚未设置举报联系方式，因此无法发布页面。请询问其运营者。',
+          '此服务尚未设置举报联系方式，因此无法发布页面。所有者可以在“Home设置”中搜索“report”来添加。',
         public_ingress_unconfigured:
           '此服务尚未设置公开地址，因此无法发布页面。请询问其运营者。',
         not_published: '你的页面尚未发布。',
@@ -249,7 +249,8 @@ export const publicIdentity: PublicIdentityTranslations = {
         period_unavailable: '用量时段不可用。请选择时段后重试。',
         invalid_snapshot: '无法准备可分享的用量数据。请重试。',
         usage_query_result_invalid: '你的用量返回不完整。请重试。',
-        project_visibility_unavailable: '无法确认某个项目是否公开。它不会出现在你的页面上。',
+        project_visibility_unavailable:
+          '无法确认某个项目是否公开。这由你的一台机器检查：请连接一台已登录该项目 Git 服务（例如 GitHub）的机器后重试，或在“公开数据”中关闭“项目”。',
         preparation_unavailable: '此设备目前无法准备你的页面。',
       },
     },

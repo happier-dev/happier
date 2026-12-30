@@ -26,12 +26,10 @@ describe('commitConnectedServiceQuotaLifecycleSessionEvents', () => {
     expect(stageTranscriptEvent).toHaveBeenCalledTimes(2);
     expect(stageTranscriptEvent).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 'sess-1',
-      eventId: expect.stringContaining('agent-quota-wait'),
+      eventId: 'agent-quota-wait:openai-codex:reset_at_1900000:connected_service_group_quota_exhausted',
       data: {
         type: 'agent-quota-wait',
         serviceId: 'happier.agent.codex/openai-codex',
-        profileId: 'primary',
-        groupId: 'main',
         resetAtMs: 1_900_000,
         reason: 'connected_service_group_quota_exhausted',
       },

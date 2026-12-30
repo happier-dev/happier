@@ -1,5 +1,5 @@
 import type { ActionPluginCallerPolicy, ActionSpecWithoutApproval } from './definition.js';
-import { isRuntimeActionIdV1, REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1, type ActionId } from '../actionIds.js';
+import { REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { ACTION_OPERATION_LIST_ACTION_ID_V1 } from '../operations/actionIdsV1.js';
 import { HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1 } from '../../dataViews/hostedDataViewActionIdsV1.js';
 
@@ -134,12 +134,6 @@ export function resolveActionPluginCallerPolicy(
   const requiresPolicy = spec.surfaces.plugin && spec.safety !== 'safe';
   if (!spec.surfaces.plugin && policy) {
     throw new Error(`Action ${spec.id} declares pluginCallerPolicy without a plugin surface`);
-  }
-  // Backed runtime Actions use the same host-stamped Plugin provenance as
-  // every other non-safe host Action. Their machine/session routing remains
-  // with the runtime owner; callers never supply a plugin identity in input.
-  if (requiresPolicy && isRuntimeActionIdV1(spec.id)) {
-    return HOST_DOMAIN_PLUGIN_CALLER_POLICY;
   }
   return requiresPolicy ? policy ?? HOST_DOMAIN_PLUGIN_CALLER_POLICY : policy;
 }

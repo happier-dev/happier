@@ -8,6 +8,7 @@ import {
     type PluginPublicationGithubInput,
     type PluginPublishActionInput,
     PluginPublicationGithubInputSchema,
+    hasPluginPublicationGithubOperation,
     type PluginPublicationEffectResult,
 } from '@happier-dev/protocol/actions/actionSpecs';
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
@@ -63,7 +64,7 @@ export function usePluginPublish(options: Readonly<{ projectRoot: string; initia
     const [pending, setPending] = React.useState<Pending>(null);
     const [error, setError] = React.useState<string | null>(null);
     const active = React.useRef<AbortController | null>(null);
-    const seeded = React.useRef(false);
+    const seed = React.useRef({ fields: draft.getInitialState().fields, applied: false });
     const currentPreparation = useStore(draft, state => preparation !== null && publicationDraftsEqual(state.fields, preparation.fields));
     const canContinueGithub = Boolean(result?.status === 'published' && attempt?.input.github && !attempt.githubOutcomeUnconfirmed && !('github' in result && result.github));
     const alreadyPublished = profile?.origin === (published?.registryOrigin ?? attempt?.profile.origin)
@@ -87,7 +88,7 @@ export function usePluginPublish(options: Readonly<{ projectRoot: string; initia
     };
 
     React.useEffect(() => {
-        seeded.current = false;
+        if (seed.current.applied) seed.current = { fields: draft.getState().fields, applied: false };
         setInspection(null); setProfile(null); setPreparation(null); setResult(null); setPublished(null); setAttempt(null); setPending(null);
         setGithubHistory(null);
         return () => { active.current?.abort(); active.current = null; };
@@ -133,7 +134,15 @@ export function usePluginPublish(options: Readonly<{ projectRoot: string; initia
         setInspection(previous => ({ ...value, ...(!value.github && previous?.github ? { github: previous.github } : {}),
             ...(cursor && previous ? { history: { ...value.history,
                 versions: [...previous.history?.versions ?? [], ...value.history?.versions ?? []] } } : {}) }));
-        if (!seeded.current) { draft.getState().patch(fieldsFromPublication(value.publication)); seeded.current = true; }
+        if (!seed.current.applied) {
+            const current = draft.getState();
+            const defaults = Object.entries(fieldsFromPublication(value.publication)).filter(([key]) => {
+                const field = key as keyof PluginPublishFields;
+                return current.fields[field] === seed.current.fields[field];
+            });
+            current.patch(Object.fromEntries(defaults));
+            seed.current.applied = true;
+        }
         if (includeGithub && value.github) {
             const current = draft.getState().fields;
             draft.getState().patch({
@@ -247,6 +256,8 @@ export function usePluginPublish(options: Readonly<{ projectRoot: string; initia
         const github = inspection?.github;
         const targets = github?.publishTargets;
         const selected = targets?.success ? targets.targets.find(candidate => githubPublicationTargetId(candidate) === fields.githubOwner) : undefined;
+        // Creating a repository without a chosen owner is incomplete; it never means the existing repository.
+        if (fields.createRepository && !selected) return;
         const repository = fields.createRepository && selected ? normalizeScmHostingRepositoryIdentity({
             kind: selected.provider.kind, deployment: selected.provider.baseUrl, repository: `${selected.owner}/${fields.repositoryName.trim()}`,
         }) : github?.repository ?? normalizeScmHostingRepositoryIdentity({
@@ -275,7 +286,8 @@ export function usePluginPublish(options: Readonly<{ projectRoot: string; initia
         return publish(github, false, invocation);
     }
 
-    async function retryGithub(invocation?: CurrentUiContextCommandInvocation) {
+    /** What an earlier attempt left to do on GitHub; undefined when nothing is left or its outcome is unknown. */
+    function remainingGithub(): PluginPublicationGithubInput | undefined {
         if (!attempt?.input.github || !result || attempt.githubOutcomeUnconfirmed) return;
         const previous = 'github' in result ? result.github : undefined;
         if (previous?.status === 'outcome_unknown' || (!previous && result.status !== 'published')) return;
@@ -289,7 +301,12 @@ export function usePluginPublish(options: Readonly<{ projectRoot: string; initia
                 ? { source: { ...attempt.input.github.source, commit: undefined } } : {}),
             ...(previous?.releaseId && attempt.input.github.release ? { release: { ...attempt.input.github.release, releaseId: previous.releaseId } } : {}),
         };
-        return publish(github, true, invocation);
+        return hasPluginPublicationGithubOperation(github) ? github : undefined;
+    }
+
+    async function retryGithub(invocation?: CurrentUiContextCommandInvocation) {
+        const github = remainingGithub();
+        if (github) return publish(github, true, invocation);
     }
 
     async function readGithubHistory(cursor?: string, invocation?: CurrentUiContextCommandInvocation) {
@@ -323,8 +340,15 @@ export function usePluginPublish(options: Readonly<{ projectRoot: string; initia
         if (!outcome?.ok) return outcome;
         const value = outcome.result;
         if (value) {
+            // A missing or failed public lookup cannot resolve an awaiting stage receipt.
+            if (result?.status === 'awaiting_maintainer' && (value.status === 'missing' || value.status === 'failed')) {
+                if (value.status === 'failed') setError(('diagnostics' in value ? value.diagnostics[0]?.code : value.code) ?? 'publication_action_failed');
+                return outcome;
+            }
             if (value.status === 'published') setPublished(value);
-            setResult(previous => previous && 'github' in previous && !('diagnostics' in value) ? { ...value, github: previous.github } : value);
+            setResult(previous => {
+                return previous && 'github' in previous && !('diagnostics' in value) ? { ...value, github: previous.github } : value;
+            });
         }
         return outcome;
     }
@@ -336,6 +360,7 @@ export function usePluginPublish(options: Readonly<{ projectRoot: string; initia
     }
 
     return { administration, draft, inspection, profile, preparation: preparation?.report ?? null, currentPreparation, canContinueGithub, canPublish,
+        canRetryGithub: remainingGithub() !== undefined,
         githubHistory, readGithubHistory, scaffold,
         result, published, attempt, pending, error, mode, setMode, inspect, prepare, connect, publishSelected, retryGithub, checkPublication,
         selectProfile, openExternal, takenVersion,

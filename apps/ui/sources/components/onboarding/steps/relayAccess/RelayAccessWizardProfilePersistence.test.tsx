@@ -115,7 +115,7 @@ function createRunnerHarness() {
         });
 
         return {
-            async deliverResult(taskId: string, payload: unknown) {
+            async deliverResult(taskId: string, payload: unknown, event?: unknown) {
                 const listener = await waitForTestEvent(
                     notify => {
                         subscriptions.add(notify);
@@ -126,6 +126,7 @@ function createRunnerHarness() {
                 );
                 if (!listener) throw new Error(`Missing system task listener for ${taskId}`);
                 await renderer.act(async () => {
+                    if (event) listener.onEvent(event);
                     listener.onResult(payload);
                 });
             },
@@ -268,6 +269,104 @@ describe('relay access wizard detail steps', () => {
         expect(getServerProfileById(activeProfileId)?.shareableServerUrl ?? null).toBeNull();
     });
 
+    it('keeps the Tailscale approval prompt until a refresh supplies an enabled address', async () => {
+        const { SYSTEM_TASK_PROTOCOL_VERSION: protocolVersion } = await import('@happier-dev/protocol/system/tasks/spec');
+        const { RelayAccessControlSection } = await import('@/components/settings/server/relayAccess/RelayAccessControlSection');
+        const harness = await createRunnerHarness();
+        let primary: WizardPrimaryState = null;
+        const onRequestAdvance = vi.fn();
+        const screen = await renderScreen(<RelayAccessControlSection
+            presentation="wizard" allowWizardDetailsRedirect={false} forcedProviderId="tailscaleServe"
+            runner={harness.runner} upstreamUrl="http://127.0.0.1:3005" serverProfileId={candidateProfileId}
+            onWizardPrimaryChange={state => { primary = state; }} onRequestAdvance={onRequestAdvance}
+        />);
+        const initial = 'task_1:relay.access.status.v1';
+        await harness.deliverResult(initial, { protocolVersion, taskId: initial, ok: true, data: {
+            configured: false, providerId: null, selection: null,
+            status: { state: 'disabled', shareUrl: null, details: null },
+        } });
+        await renderer.act(async () => { await primary?.onPress(); });
+
+        const configure = 'task_2:secureAccess.tailscale.v1';
+        const approvalUrl = 'https://login.tailscale.com/admin/approve';
+        await harness.deliverResult(configure, { protocolVersion, taskId: configure, ok: true, data: {
+            tailscaleInstalled: true, tailscaleLoggedIn: true, serveEnabled: false,
+            shareableHttpsUrl: null, requiresApproval: { url: approvalUrl },
+        } }, {
+            protocolVersion, taskId: configure, tsMs: 1, type: 'prompt', stepId: 'tailscale.serveEnable',
+            message: 'Approve Tailscale Serve', data: { kind: 'tailscaleServeApproval', url: approvalUrl },
+        });
+        expect(screen.findByTestId('settings.server.relayAccess.promptCard')).not.toBeNull();
+        expect(onRequestAdvance).not.toHaveBeenCalled();
+
+        const selection = createBuiltinRelayAccessSelection('tailscaleServe', {});
+        const pending = 'task_3:relay.access.status.v1';
+        await harness.deliverResult(pending, { protocolVersion, taskId: pending, ok: true, data: {
+            configured: true, providerId: 'tailscaleServe', selection,
+            status: { state: 'needs_auth', shareUrl: null, details: null },
+        } });
+        expect(onRequestAdvance).not.toHaveBeenCalled();
+        await renderer.act(async () => { await primary?.onPress(); });
+        const enabled = 'task_4:relay.access.status.v1';
+        await harness.deliverResult(enabled, { protocolVersion, taskId: enabled, ok: true, data: {
+            configured: true, providerId: 'tailscaleServe', selection,
+            status: { state: 'enabled', shareUrl: 'https://home.example.ts.net', details: null },
+        } });
+        expect(onRequestAdvance).toHaveBeenCalledTimes(1);
+    });
+
+    it('stays on the edited configuration after a refusal and advances once after retry', async () => {
+        const { SYSTEM_TASK_PROTOCOL_VERSION: protocolVersion } = await import('@happier-dev/protocol/system/tasks/spec');
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const definition = (await import('./relayAccessConfigStepCatalog')).relayAccessConfigStepCatalog.lan;
+        const harness = await createRunnerHarness();
+        let primary: WizardPrimaryState = null;
+        const onRequestAdvance = vi.fn();
+        const screen = await renderScreen(<RelayAccessConfigFieldsStep
+            definition={definition} runner={harness.runner} upstreamUrl="http://127.0.0.1:3005"
+            serverProfileId={candidateProfileId} onWizardPrimaryChange={state => { primary = state; }}
+            onRequestAdvance={onRequestAdvance}
+        />);
+        const configured = (url: string) => ({
+            configured: true, providerId: 'lan',
+            selection: createBuiltinRelayAccessSelection('lan', { url }),
+            status: { state: 'enabled', shareUrl: url, details: null },
+        });
+
+        const initial = 'task_1:relay.access.status.v1';
+        const updatedUrl = 'https://updated.example.test';
+        await harness.deliverResult(initial, { protocolVersion, taskId: initial, ok: true, data: configured('https://previous.example.test') });
+        expect(screen.findByTestId('relay-access-lan-url')?.props.value).toBe('https://previous.example.test');
+        await renderer.act(async () => screen.findByTestId('relay-access-lan-url')?.props.onChangeText(''));
+        expect(screen.findByTestId('relay-access-lan-url')?.props.value).toBe('');
+        await renderer.act(async () => {
+            screen.findByTestId('relay-access-lan-url')?.props.onChangeText(updatedUrl);
+        });
+        expect((primary as WizardPrimaryState)?.disabled).toBe(false);
+        await renderer.act(async () => { await primary?.onPress(); });
+
+        const refused = 'task_2:relay.access.configure.v1';
+        const refusal = 'The configuration could not be applied.';
+        await harness.deliverResult(refused, {
+            protocolVersion, taskId: refused, ok: false,
+            error: { code: 'configuration_refused', message: refusal },
+        });
+        expect(screen.findAllByType(SurfaceStateCard).some(card => card.props.reason === refusal)).toBe(true);
+        expect(onRequestAdvance).not.toHaveBeenCalled();
+        expect((primary as WizardPrimaryState)?.disabled).toBe(false);
+        expect(screen.findByTestId('relay-access-lan-url')?.props.value).toBe(updatedUrl);
+
+        await renderer.act(async () => { await primary?.onPress(); });
+        const retried = 'task_3:relay.access.configure.v1';
+        await harness.deliverResult(retried, { protocolVersion, taskId: retried, ok: true, data: configured(updatedUrl) });
+        expect(onRequestAdvance).toHaveBeenCalledTimes(1);
+        await waitForTestEvent(
+            subscribeServerProfiles,
+            () => getServerProfileById(candidateProfileId),
+            profile => profile?.shareableServerUrl === updatedUrl,
+        );
+    });
+
     it('advances after saving the LAN relay access URL', async () => {
         const { SYSTEM_TASK_PROTOCOL_VERSION} = await import('@happier-dev/protocol/system/tasks/spec');
         const definition = (await import('./relayAccessConfigStepCatalog')).relayAccessConfigStepCatalog.lan;
@@ -372,6 +471,11 @@ describe('relay access wizard detail steps', () => {
         });
 
         expect(screen.findByTestId('relay-access-cloudflare-hostname')?.props.value).toBe('relay.example.com');
+        await renderer.act(async () => screen.findByTestId('relay-access-cloudflare-hostname')?.props.onChangeText(''));
+        expect(screen.findByTestId('relay-access-cloudflare-hostname')?.props.value).toBe('');
+        await renderer.act(async () => screen.findByTestId('relay-access-cloudflare-hostname')?.props.onChangeText('other.example.com'));
+        expect(screen.findByTestId('relay-access-cloudflare-hostname')?.props.value).toBe('other.example.com');
+        await renderer.act(async () => screen.findByTestId('relay-access-cloudflare-hostname')?.props.onChangeText('relay.example.com'));
         expect(screen.findByTestId('relay-access-cloudflare-token')).toBeNull();
         expect((primary as WizardPrimaryState)?.disabled).toBe(false);
 

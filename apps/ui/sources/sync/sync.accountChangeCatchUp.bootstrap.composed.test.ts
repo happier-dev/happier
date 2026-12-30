@@ -81,8 +81,7 @@ describe('sync AccountChange catch-up projection · foreground bootstrap', () =>
             // Online, the socket push and the catch-up page carry the same write: it is heard once.
             heard.length = 0;
             await dispatchKvBatchUpdate({ kvUpdate: { changes: [{ key: 'workspace:tabs:v1', value: null, version: 3 }] },
-                credentials: { token: ACCOUNT_TOKEN }, cursor: 9, shouldContinue: () => true,
-                applyTodoSocketUpdates: async () => {}, invalidateTodosSync: () => {}, log: { log: () => {} } });
+                credentials: { token: ACCOUNT_TOKEN }, cursor: 9, shouldContinue: () => true, });
             changesResponse.mockResolvedValueOnce({ changes: [{ kind: 'kv', entityId: 'self', cursor: 9, changedAt: 9,
                 hint: { keys: ['workspace:tabs:v1'] } }], nextCursor: 9 });
             await runtime.resumeSync('changes-catch-up');

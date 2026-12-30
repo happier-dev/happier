@@ -45,11 +45,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       import('../stack/stack_environment.mjs'), import('../utils/server/urls.mjs'), import('../utils/stack/dirs.mjs')]);
     await withStackEnv({ stackName, fn: async ({ env, runtimeState }) => {
       const { internalServerUrl: serverUrl } = await resolveStackServerEndpoint({ env, stackName, runtimeState });
-      const skipped = [];
       const failures = [];
-      const identities = await readRunningStackIdentityDaemons({ runtimeState, stackName, serverUrl, env, skipped, failures,
+      const identities = await readRunningStackIdentityDaemons({ runtimeState, stackName, serverUrl, env, failures,
         cliHomeDir: getCliHomeDirFromEnvOrDefault({ stackBaseDir, env }) }, { shouldRefresh });
-      await restartStackIdentityDaemons({ rootDir, stackName, identities, skipped, failures, stackBaseDir, env }, {
+      await restartStackIdentityDaemons({ stackName, identities, failures, env }, {
         startIdentityDaemonImpl: identity => runStackDaemonCommand({ rootDir, stackName, env, json: true, emitResult: false,
           argv: ['restart', `--identity=${identity}`] }),
       });

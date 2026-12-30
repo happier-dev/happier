@@ -8,6 +8,7 @@ import {
 import { SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1 } from "@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1";
 
 import { db } from "@/storage/db";
+import { eventRouter } from "@/app/events/eventRouter";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
@@ -223,6 +224,44 @@ describe("POST /v1/sessions fresh birth query cost contract (SQLite)", () => {
         });
     });
 
+    it.each([0, 1] as const)("publishes the owner frame without a Session reload for layout %d", async layout => {
+        const account = await createE2eeAccount();
+        const dataEncryptionKey = createSessionDataKeyEnvelope();
+        const emitUpdate = vi.spyOn(eventRouter, "emitUpdate");
+        await withAuthenticatedTestApp(registerSessionCreateOrLoadRoute, async app => {
+            let sessionReloads = 0;
+            const stop = observeSqliteRequests({ before: request => {
+                if (request.model === "Session" && request.action === "findUniqueOrThrow") sessionReloads += 1;
+            } });
+            try {
+                const response = await app.inject({
+                    method: "POST",
+                    url: "/v1/sessions",
+                    headers: { "x-test-user-id": account.id, "x-happier-account-stored-content-protocol": "4" },
+                    payload: {
+                        tag: `owner-frame-${layout}`,
+                        ...(layout === 0
+                            ? { metadata: "encrypted-legacy-meta" }
+                            : { metadataLayoutVersion: 1, sharedMetadata: { ciphertext: "encrypted-shared-meta" }, ownerMetadata: ENCRYPTED_OWNER_METADATA }),
+                        agentState: null,
+                        dataEncryptionKey,
+                        encryptionMode: "e2ee",
+                    },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                const body = V2SessionByIdResponseSchema.parse(response.json());
+                expect(body.created).toBe(true);
+                expect(sessionReloads).toBe(0);
+                expect(emitUpdate).toHaveBeenCalledWith(expect.objectContaining({
+                    userId: account.id,
+                    payload: expect.objectContaining({ body: expect.objectContaining({ t: "new-session", id: body.session.id, dataEncryptionKey }) }),
+                }));
+            } finally {
+                stop();
+            }
+        });
+    });
+
     it("skips post-insert findUniqueOrThrow and inReadSnapshot on fresh plain birth without launchWitness", async () => {
         const account = await createPlainAccount();
 
@@ -249,7 +288,7 @@ describe("POST /v1/sessions fresh birth query cost contract (SQLite)", () => {
                     payload: {
                         tag: "fresh-plain-birth-cost",
                         metadataLayoutVersion: 1,
-                        sharedMetadata: { ciphertext: JSON.stringify({ v: 1 }) },
+                        sharedMetadata: { ciphertext: JSON.stringify({ v: 1, projectSourceId: "source-from-checkout" }) },
                         ownerMetadata: PLAIN_OWNER_METADATA,
                         agentState: null,
                         dataEncryptionKey: null,
@@ -260,6 +299,7 @@ describe("POST /v1/sessions fresh birth query cost contract (SQLite)", () => {
                 const body = V2SessionByIdResponseSchema.parse(response.json());
                 expect(body.created).toBe(true);
                 expect(body.session.dataEncryptionKey).toBeNull();
+                expect(JSON.parse(body.session.metadata)).toEqual({ v: 1, projectSourceId: "source-from-checkout" });
                 expect(counts).toEqual({
                     // 0 in-tx reads inside publishSessionCreationInTx (newborn projection built in-memory); 0 post-insert re-reads.
                     sessionFindUniqueOrThrow: 0,

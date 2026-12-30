@@ -206,6 +206,26 @@ describe('supplied out-of-space attention placement', () => {
             .toMatchObject({ groupKey: 'section:old', groupKind: 'folder', folderId: 'new', pinned: true });
     });
 
+    it('keeps a visible report in its own group until the newly admitted lead can appear', () => {
+        const rowById = new Map(rows);
+        rowById.set('own', { ...rows.get('own')!, manager: { sessionId: 'outside' } });
+        rowById.set('outside', { ...rows.get('outside')!, hasPendingPermissionRequests: false });
+        const params: ComputeVisibleSessionListIndexParams = { ...base,
+            source: sourceFor([['own-group', ['own']], ['outside-group', ['outside']]]),
+            resolveSessionRow: (_serverId, sessionId) => rowById.get(sessionId) ?? null,
+            sessionListAttentionPlacementV1: 'inPlace',
+        };
+        const first = computeVisibleSessionListIndex(params)!;
+        const report = (items: readonly SessionListIndexItem[] | null) => sessions(items)?.find(item => item.sessionId === 'own');
+        expect(report(first)).toMatchObject({ groupKey: 'own-group' });
+        rowById.set('outside', rows.get('outside')!);
+        const next = { ...params, supplementalNeedsYouSessionKeys: new Set([key('outside')]), previousPresentedIndex: first };
+        const held = computeVisibleSessionListIndex({ ...next, attentionInteractionHeld: true });
+        expect(ids(held)).toEqual(['own']);
+        expect(report(held)).toEqual(report(first));
+        expect(report(computeVisibleSessionListIndex(next))).toMatchObject({ groupKey: 'outside-group', reportsDepth: 1 });
+    });
+
     it('keeps a supplemental child beside its ordinary lead before unrelated siblings', () => {
         const rowById = new Map(rows);
         rowById.set('outside', { ...rows.get('outside')!, manager: { sessionId: 'own' } });

@@ -20,17 +20,33 @@ describe('Project preparation Action contracts', () => {
     const executor = createActionExecutor({});
     const discovered = await readCompleteActionSpecV1({
       actionId: 'projects.script.run',
+      includeOutputSchema,
       read: async input => {
-        const result = await executor.execute('action.spec.get', { ...input, includeOutputSchema }, { surface: 'mcp' });
+        const result = await executor.execute('action.spec.get', input, { surface: 'mcp' });
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
         if (!result.ok) throw new Error(result.errorCode);
         return PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(result.result);
       },
     });
     expect(discovered.id).toBe('projects.script.run');
-    expect(discovered.completion).toEqual(freezeActionCompletionContractV1(getActionSpec('projects.script.run').completion!));
-    expect(discovered.completion?.awaits).toBe('action_operations');
+    expect(discovered.completion).toEqual(includeOutputSchema
+      ? freezeActionCompletionContractV1(getActionSpec('projects.script.run').completion!) : undefined);
     expect(discovered.outputSchema !== undefined).toBe(includeOutputSchema);
+  });
+
+  it('omits terminal output from inline CLI discovery and serves an explicitly requested section', async () => {
+    const executor = createActionExecutor({});
+    const id = 'projects.script.run';
+    const base = { id, includeOutputSchema: false };
+    const inputOnly = await executor.execute('action.spec.get', base, { surface: 'cli' });
+    expect(inputOnly.ok).toBe(true);
+    if (!inputOnly.ok) throw new Error(inputOnly.errorCode);
+    const discovery = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(inputOnly.result);
+    expect(discovery.actionSpec).not.toHaveProperty('completion');
+    expect(discovery.actionSpec).not.toHaveProperty('outputSchema');
+    const schemaPath = '/completion/terminalOutputSchema';
+    const section = await executor.execute('action.spec.get', { ...base, schemaPath }, { surface: 'cli' });
+    expect(section).toMatchObject({ ok: true, result: { schemaSection: { path: schemaPath, schema: { type: 'object' } } } });
   });
 
   it('asks by default for remembered setup consent on agent, MCP and CLI, and honors a surface waiver', () => {
@@ -104,9 +120,10 @@ describe('Project preparation Action contracts', () => {
       expect(ActionSpecSchema.safeParse(getActionSpec(id)).success).toBe(true);
     }
   });
-  it('requires the reviewed Trust row basis before revocation', () => {
+  it('accepts a Project alone or a complete setup review for revocation', () => {
     const project = { serverId: 'home', projectId: 'project' };
-    expect(PROJECT_ACTION_INPUT_SCHEMAS_V1['projects.trust.revoke'].safeParse({ project }).success).toBe(false);
+    expect(PROJECT_ACTION_INPUT_SCHEMAS_V1['projects.trust.revoke'].safeParse({ project }).success).toBe(true);
+    expect(PROJECT_ACTION_INPUT_SCHEMAS_V1['projects.trust.revoke'].safeParse({ project, expectedRevision: 1 }).success).toBe(false);
     expect(PROJECT_ACTION_INPUT_SCHEMAS_V1['projects.trust.revoke'].safeParse({ project, expectedRevision: 1, expectedEffectDigest: 'reviewed' }).success).toBe(true);
   });
   it('uses an exact admitted Workspace address, not caller-owned persisted row fields', () => {
@@ -253,6 +270,10 @@ describe('Project preparation Action contracts', () => {
     expect(check('/repo', 'apps/../../outside')).toEqual({ ok: false, reason: 'outside_root' });
     expect(check('/repo', '/repo/../outside')).toEqual({ ok: false, reason: 'outside_root' });
     expect(check('/repo', '/etc')).toEqual({ ok: false, reason: 'outside_root' });
+    expect(check('/repo ', ' notes ')).toEqual({ ok: true, path: '/repo / notes ' });
+    expect(check('/repo ', '/repo /notes ')).toEqual({ ok: true, path: '/repo /notes ' });
+    expect(check('/repo ', '/repo/notes ')).toEqual({ ok: false, reason: 'outside_root' });
+    expect(check('/repo ', '..\\escape')).toEqual({ ok: false, reason: 'outside_root' });
     expect(check('C:\\repo', 'apps\\cli')).toEqual({ ok: true, path: 'C:\\repo\\apps\\cli' });
     expect(check('C:\\repo', '..\\outside')).toEqual({ ok: false, reason: 'outside_root' });
 

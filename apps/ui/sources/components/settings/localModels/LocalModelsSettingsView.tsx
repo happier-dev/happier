@@ -39,6 +39,7 @@ import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { t } from '@/text';
+import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 
 import { buildLocalModelRows, type LocalModelRow } from './buildLocalModelRows';
 import { useDeviceLocalModelCatalogState } from './useDeviceLocalModelCatalogState';
@@ -121,14 +122,19 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
     const activeCatalog = usingDevice ? deviceCatalog : daemonCatalog;
     const hasTarget = usingDevice || target !== null;
     const targetOnline = usingDevice || online;
+    const destinationTarget = target?.target ?? selection.selectedTarget;
+    const destinationMachineLabel = useServerScopedMachineLabel(
+        usingDevice ? null : destinationTarget?.serverIdentityId,
+        usingDevice ? null : destinationTarget?.machineId,
+    );
     const destination = React.useMemo(() => {
         if (usingDevice) return t('localModels.thisDevice');
         const labels = resolveMachineAdministrationTargetLabel({
-            target: target?.target ?? selection.selectedTarget,
+            target: destinationTarget,
             candidates: selection.candidates,
         });
-        return labels ? joinHappierFacts(labels.machine, labels.server) : null;
-    }, [selection.candidates, selection.selectedTarget, target?.target, usingDevice]);
+        return labels ? joinHappierFacts(destinationMachineLabel ?? labels.machine, labels.server) : null;
+    }, [selection.candidates, destinationTarget, destinationMachineLabel, usingDevice]);
     const confirmation = React.useCallback((model: LocalModelRow) => {
         if (destination === null) return undefined;
         return {
@@ -219,6 +225,8 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
                 chipOpen={chipOpen}
                 onChipOpenChange={setChipOpen}
                 resolveCandidatePresentation={resolveCandidatePresentation}
+                chipAlternativeSelected={usingDevice}
+                chosenTitle={usingDevice ? t('localModels.thisDevice') : undefined}
                 chipPickerFooter={<>{deviceChoice}{targetOwnerNote}</>}
             />
         </View>
@@ -405,7 +413,7 @@ const LocalModelsPageHeader = React.memo(function LocalModelsPageHeader(props: R
     />;
 });
 
-/** One pack: use glyph, name, use · licence, its catalog size, and one control (`…`, Download, or Cancel). */
+/** One pack: use glyph, name, use, catalog size, licence, and the available controls. */
 function LocalModelItem(props: Readonly<{
     model: LocalModelRow;
     compact: boolean;
@@ -426,8 +434,8 @@ function LocalModelItem(props: Readonly<{
     const installLabel = retrying ? t('common.retry') : t('localModels.download');
     const accessibleInstallLabel = retrying || size === null
         ? installLabel : t('settingsVoice.local.models.downloadSize', { size });
-    const use = [task && taskLabel(task), licenseLabel].filter(Boolean).join(' · ');
-    const subtitle = [[use, props.compact && !downloading ? size : null].filter(Boolean).join(' · '),
+    // The licence is the longest fact and the least compared: it wraps last, never ahead of the size.
+    const subtitle = [[task && taskLabel(task), props.compact ? size : null, licenseLabel].filter(Boolean).join(' · '),
         row.state === 'error' ? row.lastError
             : row.state === 'stopped' || row.state === 'unsupported' ? modelCatalogStateLabel(row.state) : null].filter(Boolean).join('\n');
 
@@ -449,6 +457,48 @@ function LocalModelItem(props: Readonly<{
         </View>
     ) : undefined;
 
+    const install = () => fireAndForget(props.onInstall(props.model), { tag: 'LocalModelItem.install' });
+    const download = !downloading && row.canInstall && (retrying || !row.removal) ? (
+        <RoundButton
+            testID={`${testID}-download`}
+            size="small"
+            display="secondary"
+            title={installLabel}
+            accessibilityLabel={`${accessibleInstallLabel}: ${row.displayName}`}
+            disabled={props.actionsDisabled}
+            onPress={install}
+        />
+    ) : undefined;
+    const more = !downloading && row.removal ? (
+        <ItemRowActions
+            title={t('localModels.more', { name: row.displayName })}
+            overflowTriggerAccessibilityLabel={t('common.moreActionsFor', { title: row.displayName })}
+            overflowOnly
+            overflowTriggerTestID={`${testID}-more`}
+            actions={[
+                ...(row.canInstall && row.licenseReview?.accepted === false ? [{
+                    id: 'review-license',
+                    title: t('common.update'),
+                    icon: 'file-text' as const,
+                    disabled: props.actionsDisabled,
+                    onPress: install,
+                }] : []),
+                ...(licenseLabel && licenseUrl ? [{
+                    id: 'view-license',
+                    title: licenseLabel,
+                    icon: 'arrow-square-out' as const,
+                    onPress: () => fireAndForget(openExternalUrlWithFeedback(licenseUrl), { tag: 'LocalModelItem.license' }),
+                }] : []),
+                {
+                    id: 'remove',
+                    title: t(row.removal),
+                    icon: 'trash',
+                    disabled: props.actionsDisabled,
+                    onPress: () => fireAndForget(props.onRemove(props.model), { tag: 'LocalModelItem.remove' }),
+                },
+            ]}
+        />
+    ) : undefined;
     const control = props.actionInFlight ? (
         <RoundButton
             testID={`${testID}-cancel`}
@@ -458,39 +508,9 @@ function LocalModelItem(props: Readonly<{
             accessibilityLabel={`${t('common.cancel')}: ${row.displayName}`}
             onPress={props.onCancel}
         />
-    ) : downloading ? undefined : row.canInstall && row.state !== 'installed' && row.state !== 'ready' && row.state !== 'warming' ? (
-        <RoundButton
-            testID={`${testID}-download`}
-            size="small"
-            display="secondary"
-            title={installLabel}
-            accessibilityLabel={`${accessibleInstallLabel}: ${row.displayName}`}
-            disabled={props.actionsDisabled}
-            onPress={() => fireAndForget(props.onInstall(props.model), { tag: 'LocalModelItem.install' })}
-        />
-    ) : row.canRemove ? (
-        <ItemRowActions
-            title={t('localModels.more', { name: row.displayName })}
-            overflowTriggerAccessibilityLabel={t('common.moreActionsFor', { title: row.displayName })}
-            overflowOnly
-            overflowTriggerTestID={`${testID}-more`}
-            actions={[
-                ...(licenseLabel && licenseUrl ? [{
-                    id: 'view-license',
-                    title: licenseLabel,
-                    icon: 'arrow-square-out' as const,
-                    onPress: () => fireAndForget(openExternalUrlWithFeedback(licenseUrl), { tag: 'LocalModelItem.license' }),
-                }] : []),
-                {
-                    id: 'remove',
-                    title: t('common.remove'),
-                    icon: 'trash',
-                    disabled: props.actionsDisabled,
-                    onPress: () => fireAndForget(props.onRemove(props.model), { tag: 'LocalModelItem.remove' }),
-                },
-            ]}
-        />
-    ) : undefined;
+    ) : download && more ? (
+        <View style={styles.rowActions}>{download}{more}</View>
+    ) : download ?? more;
 
     return (
         <Item
@@ -513,6 +533,7 @@ function LocalModelItem(props: Readonly<{
 
 const styles = StyleSheet.create((theme) => ({
     headerActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    rowActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     targetOwnerNote: { color: theme.colors.text.secondary, paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s12 },
     progress: { gap: theme.space.s4, paddingTop: theme.space.s4 },
     progressText: { ...Typography.variant('meta'), ...Typography.tabular(), color: theme.colors.text.secondary },

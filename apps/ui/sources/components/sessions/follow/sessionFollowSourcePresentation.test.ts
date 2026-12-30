@@ -98,6 +98,24 @@ describe('resolveSessionFollowSourceRuntimeState', () => {
         })).toBe('eligible');
     });
 
+    it.each(['restricted', 'full'] as const)('shows an encrypted source waiting for key preparation on a %s guest computer', (accessClass) => {
+        const machine = createAnsweredMachineFixture({
+            id: 'guest-destination', kind: 'persistent', activeAt: Date.now(), accessClass,
+            access: { role: 'use', resourceMode: 'e2ee', accessState: 'ready',
+                custodian: { accountId: 'owner-account', displayName: 'Owner' } },
+            operationProtocolCapabilities: { sessionFollow: { contextV1: true } },
+        });
+        expect(resolveSessionFollowSourceRuntimeState({ deliveryState: 'eligible', machine,
+            accountScope: followScope, sourceEncryptionMode: 'e2ee' })).toBe('waiting_for_source_key');
+        expect(resolveSessionFollowSourceRuntimeState({ deliveryState: 'eligible', machine,
+            accountScope: followScope, sourceEncryptionMode: 'e2ee', preparedInUiLifetime: true, hasPendingUpdates: true })).toBe('catch_up_pending');
+        const offlineMachine = createAnsweredMachineFixture({ ...machine, id: 'guest-offline', active: false, activity: undefined });
+        expect(resolveSessionFollowSourceRuntimeState({ deliveryState: 'eligible', machine: offlineMachine,
+            accountScope: followScope, sourceEncryptionMode: 'e2ee', preparedInUiLifetime: true })).toBe('waiting_for_runtime');
+        expect(resolveSessionFollowSourceRuntimeState({ deliveryState: 'eligible', machine,
+            accountScope: followScope, sourceEncryptionMode: 'plain' })).toBe('eligible');
+    });
+
     it('separates a destination that cannot provide encrypted access from the transient wait', () => {
         // The four Protocol waiting reasons have one refinement owner, so the picker and
         // the sources editor cannot disagree about what a reason means.
@@ -107,7 +125,7 @@ describe('resolveSessionFollowSourceRuntimeState', () => {
             .toBe('waiting_for_runtime');
         expect(refineSessionFollowSourceStateWithPreparationReason('waiting_for_source_key', 'unsupported'))
             .toBe('runtime_unsupported');
-        // Not a wait: this destination holds no key material it could ever use.
+        // This reason names the missing recipient, independent of runtime reachability.
         expect(refineSessionFollowSourceStateWithPreparationReason('waiting_for_source_key', 'runner_key_unavailable'))
             .toBe('runner_key_unavailable');
         // Also not a wait: this client holds no usable encryption material for the SOURCE.

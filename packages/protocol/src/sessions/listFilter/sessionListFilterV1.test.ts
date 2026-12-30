@@ -330,6 +330,21 @@ describe('SessionListFilterV1', () => {
         expect([...resolveSessionProjectScopeV1(project, undefined).projectKeys]).toEqual(['anchor']);
         expect([...resolveSessionProjectScopeV1(project, [ref('joined', 'anchor')].map(r => ({ ...r, serverId: 'home-b' }))).projectKeys]).toEqual(['anchor']);
     });
+    it('matches a shared Source only on the selected Home and the asker’s exact checkout', () => {
+        const project = { serverId: 'home-a', projectKey: 'anchor' };
+        const checkout = { id: 'checkout', ...project, machineId: 'machine', rootPath: '/checkout', createdAtMs: 1,
+            source: { sourceId: 'same-source', revision: 1 } };
+        const sibling = { ...checkout, id: 'sibling', source: { sourceId: 'sibling-source', revision: 1 } };
+        const scope = resolveSessionProjectScopeV1(project, [checkout, sibling], undefined, { workspaceId: checkout.id });
+        const context = { projectKey: 'colleague-anchor', projectSourceId: checkout.source.sourceId };
+        expect(matchSessionProjectScopeV1(null, 'home-a', scope, undefined, context)).toBe('match');
+        expect(matchSessionProjectScopeV1(null, 'home-b', scope, undefined, context)).toBe('miss');
+        expect(matchSessionProjectScopeV1(null, 'home-a', scope, undefined,
+            { ...context, projectSourceId: sibling.source.sourceId })).toBe('miss');
+        expect(matchSessionProjectScopeV1(null, 'home-a', scope, undefined, { projectKey: 'anchor' })).toBe('match');
+        const noCheckout = resolveSessionProjectScopeV1(project, [sibling], undefined, { workspaceId: checkout.id });
+        expect(matchSessionProjectScopeV1(null, 'home-a', noCheckout, undefined, context)).toBe('miss');
+    });
     it('matches Bot identity only from authorized canonical metadata and distinguishes unavailable metadata', () => {
         expect(matchSessionBotFilterV1({ bot: { kind: 'bot', future: true } }, 'bot')).toBe('match');
         expect(matchSessionBotFilterV1({ title: 'Bot', tag: 'bot', pinned: true }, 'bot')).toBe('miss');
@@ -434,6 +449,30 @@ describe('SessionListFilterV1', () => {
         expect(matchSessionListFilterV1(inPayments, run)).toBe('miss');
         // An emptied facet narrows nothing and keeps Runs in the corpus.
         expect(canSessionListFilterIncludeRunsV1({ ...filter, statuses: { include: [], exclude: [] }, projects: { include: [], exclude: [] } })).toBe(true);
+    });
+
+    it('keeps mixed sources for an empty Started by choice while Follow rules still match nothing', () => {
+        const filter = normalizeSessionListFilterV1({
+            show: MY_WORK_LIST_KINDS_V1, scope: 'my_work', homeServerIds: ['home'], startedBy: [],
+        });
+        const run = { kind: 'run' as const, serverId: 'home', startedBy: 'you' as const, scopeMatches: { my_work: true } };
+        const mixedRows = [
+            { kind: 'discussion' as const, serverId: 'home' },
+            { kind: 'review' as const, serverId: 'home' },
+        ];
+        expect(matchSessionListFilterV1(filter, run)).toBe('match');
+        expect(matchSessionListFilterV1(filter, run, 'daemonRule')).toBe('miss');
+        for (const row of mixedRows) {
+            expect(matchSessionListFilterV1(filter, row)).toBe('match');
+            expect(matchSessionListFilterV1(filter, row, 'daemonRule')).toBe('miss');
+        }
+        expect(filter.show.filter(kind => canSessionListFilterIncludeKindV1(filter, kind))).toEqual(MY_WORK_LIST_KINDS_V1);
+        expect(filter.show.filter(kind => canSessionListFilterIncludeKindV1(filter, kind, 'daemonRule'))).toEqual(['sessions', 'runs']);
+
+        const selected = normalizeSessionListFilterV1({ ...filter, startedBy: ['you'] });
+        expect(selected.show.filter(kind => canSessionListFilterIncludeKindV1(selected, kind))).toEqual(['sessions', 'runs']);
+        expect(matchSessionListFilterV1(selected, run, 'daemonRule')).toBe('match');
+        for (const row of mixedRows) expect(matchSessionListFilterV1(selected, row)).toBe('miss');
     });
 
     it('admits mixed sources for held attention and Home facts and removes kinds that cannot match Project', () => {

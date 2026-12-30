@@ -1,3 +1,4 @@
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -6,6 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { applyEnvironmentSecretBindingsPatchV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { afterEach, expect, it, vi } from 'vitest';
+import { configuration } from '@/configuration';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
@@ -340,13 +342,17 @@ it.each(['template', 'environment', 'admittedTemplate'] as const)('retains gener
             environment: { kind: 'create', name: 'App', requestKey: 'generated-app', protection: 'nonProduction', purpose: 'standard',
                 deployerMode: 'managers', controllerMachineId: 'target' }, target: { kind: 'new', installationId: identity.installationId },
             destination: { kind: 'stored' }, generatedSecretAudience: { teamGrants: ['team-reviewed'] },
-            bindings: secretKeys.map(name => ({ purpose: 'variable', name, phase: 'runtime', source: { kind: 'generated', key: name } })) });
+            bindings: [
+                { purpose: 'variable', name: 'APP_PASSWORD', phase: 'build', source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('build-only'), resourceRevision: 1 } },
+                ...secretKeys.slice(1).map(name => ({ purpose: 'variable', name, phase: 'runtime', source: { kind: 'generated', key: name } })),
+            ] });
         expect(await fixture.inHome(() => templates.instantiate({ ...input, templateRef: { ...input.templateRef,
             ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } } }, { runtimeAccountId: 'account-cli-fixture' })))
             .toMatchObject({ ok: false, errorCode: 'template_changed', effectAttempted: false });
         expect(fixture.writes).toEqual([]);
         expect(await fixture.inHome(() => templates.instantiate({ ...input, mode: 'preview' }, { runtimeAccountId: 'account-cli-fixture' })))
-            .toMatchObject({ kind: 'preview', review: { publicFiles, document: expect.stringContaining('services') } });
+            .toMatchObject({ kind: 'preview', review: { publicFiles, document: expect.stringContaining('services'),
+                generatedSecrets: expect.arrayContaining([expect.objectContaining({ name: 'APP_PASSWORD', phase: 'runtime' })]) } });
         if (entry === 'template') {
             const invalid = { ...input, mode: 'preview' as const,
                 bindings: [{ purpose: 'variable' as const, name: 'APP_PASSWORD', phase: 'runtime' as const,
@@ -776,7 +782,7 @@ it('applies admitted Project defaults and preserves Team content audience throug
     } });
     phase = 'template_preview';
     const credentialed = createCliActionExecutorFromCredentials({ credentials, ...deps,
-        serverId: 'home', serverIdentityId: 'home', serverApiUrl: 'https://home.test',
+        serverId: configuration.activeServerId, serverIdentityId: 'home', serverApiUrl: 'https://home.test',
         pluginActionExecutionOwner: 'current_process', savedSecretOperationContext: operation,
         actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) } });
     const executedPreview = await credentialed.execute('deployments.templates.instantiate', { ...input, mode: 'preview' },
@@ -946,8 +952,9 @@ it('applies admitted Project defaults and preserves Team content audience throug
     if (incumbent.kind !== 'stored') throw new Error('Expected prepared stored definition');
     for (const changed of [false, true]) {
         phase = `existing_definition:${changed}`;
-        catalog.apps[0].app = DeploymentTemplateV1Schema.parse({ ...app, compose: {
-            document: changed ? 'services:\n  worker:\n    image: busybox:1\n' : 'services: {}\n', profiles: [], services: [] } });
+        // A new version with the same Compose changes metadata only.
+        catalog.apps[0].app = DeploymentTemplateV1Schema.parse({ ...app, title: 'App, next version', compose: changed
+            ? { document: 'services:\n  worker:\n    image: busybox:1\n', profiles: [], services: [] } : app.compose });
         const selectedAgain = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(await registry.execute('registries.items.read', {
             sourceId: 'apps', kind: 'app', itemId: 'app' })).item;
         if (selectedAgain.payload.kind !== 'app') throw new Error('Expected app producer output');

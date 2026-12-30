@@ -15,8 +15,11 @@ import { signMachineInstallationProof } from '@happier-dev/protocol/machines/ide
 import { computeTeamCredentialNativeBindingReadDigestV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { logger } from '@/ui/logger';
 
-vi.mock('axios', async importOriginal => ({ default: { defaults: {}, interceptors: { request: { use: vi.fn() } }, post: vi.fn(), delete: vi.fn(), get: vi.fn(),
-  getUri: (await importOriginal<typeof import('axios')>()).default.getUri } }));
+vi.mock('axios', async importOriginal => {
+  const { default: actual } = await importOriginal<typeof import('axios')>();
+  return { default: { defaults: {}, interceptors: { request: { use: vi.fn() } }, post: vi.fn(), delete: vi.fn(), get: vi.fn(),
+    getUri: actual.getUri, isAxiosError: actual.isAxiosError } };
+});
 
 describe('fetchTeamCredentialDirectMaterial', () => {
   beforeEach(() => {

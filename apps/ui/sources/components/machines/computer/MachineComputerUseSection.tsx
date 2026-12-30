@@ -17,6 +17,7 @@ import {
   type ComputerProviderSettingsRow,
 } from '@/sync/domains/computer/computerProviderSettings';
 import {
+  isComputerProviderSettingsMutationBusy,
   useComputerProviderRows,
   useComputerProviderSettings,
   type ComputerProviderSettingsMutation,
@@ -201,6 +202,7 @@ export function MachineComputerUseCard(
           value={defaultValue ?? ''}
           choices={choices}
           selectedId={preferences.defaultProvider}
+          disabled={isComputerProviderSettingsMutationBusy(mutation)}
           onSelect={(id) => {
             const chosen = enabled.find((row) => row.provider === id);
             if (chosen) view.onChooseDefault(chosen.provider);

@@ -1,4 +1,5 @@
 import { diffLines } from 'diff';
+import { parseScmPatchPaths } from '@happier-dev/protocol/scm';
 
 import { splitUnifiedDiffByFile } from './splitUnifiedDiffByFile';
 
@@ -70,8 +71,11 @@ function analyzeUnifiedDiff(
     let added = 0;
     let removed = 0;
     let filePath: string | undefined;
+    let oldPath: string | undefined;
+    let gitPath: string | undefined;
     let scanningHeaderForName = needFileName;
     let scannedHeaderLines = 0;
+    let inHunk = false;
     let kind: 'new' | 'deleted' | 'renamed' | undefined;
 
     let cursor = 0;
@@ -83,46 +87,46 @@ function analyzeUnifiedDiff(
         if (lineLen > 0) {
             const first = unifiedDiff.charCodeAt(cursor);
             if (first === 43) { // '+'
-                if (unifiedDiff.startsWith('+++ ', cursor)) {
+                if (!inHunk && unifiedDiff.startsWith('+++ ', cursor)) {
                     if (kind === undefined && unifiedDiff.startsWith('+++ /dev/null', cursor)) {
                         kind = 'deleted';
                     }
                     if (scanningHeaderForName) {
-                        if (unifiedDiff.startsWith('+++ b/', cursor)) {
-                            filePath = unifiedDiff.slice(cursor + 6, lineEnd);
-                        } else {
-                            filePath = unifiedDiff.slice(cursor + 4, lineEnd);
-                        }
-                        scanningHeaderForName = false;
+                        const [destination] = parseScmPatchPaths(unifiedDiff.slice(cursor, lineEnd));
+                        filePath = destination ?? filePath;
+                        if (destination) scanningHeaderForName = false;
                     }
                 } else {
                     added += 1;
                 }
             } else if (first === 45) { // '-'
-                if (unifiedDiff.startsWith('--- ', cursor)) {
+                if (!inHunk && unifiedDiff.startsWith('--- ', cursor)) {
                     if (kind === undefined && unifiedDiff.startsWith('--- /dev/null', cursor)) {
                         kind = 'new';
                     }
+                    if (scanningHeaderForName) [oldPath] = parseScmPatchPaths(unifiedDiff.slice(cursor, lineEnd));
                 } else {
                     removed += 1;
                 }
             } else if (first === 64) { // '@'
-                if (scanningHeaderForName && unifiedDiff.startsWith('@@', cursor)) {
+                if (unifiedDiff.startsWith('@@', cursor)) {
+                    inHunk = true;
                     scanningHeaderForName = false;
                 }
             } else if (first === 100) { // 'd'
+                if (unifiedDiff.startsWith('diff --git ', cursor)) inHunk = false;
                 if (kind === undefined && unifiedDiff.startsWith('deleted file mode', cursor)) {
                     kind = 'deleted';
                 } else if (scanningHeaderForName && unifiedDiff.startsWith('diff --git ', cursor)) {
-                    const line = unifiedDiff.slice(cursor, lineEnd);
-                    const parts = line.split(' ');
-                    if (parts.length >= 4) {
-                        const bPath = parts[3];
-                        if (typeof bPath === 'string') {
-                            filePath = bPath.replace(/^b\//, '');
-                            scanningHeaderForName = false;
-                        }
-                    }
+                    gitPath = parseScmPatchPaths(unifiedDiff.slice(cursor, lineEnd)).at(-1);
+                }
+            } else if (!inHunk && first === 114 && unifiedDiff.startsWith('rename to ', cursor)) { // 'r'
+                kind ??= 'renamed';
+                if (scanningHeaderForName) {
+                    const path = unifiedDiff.slice(cursor + 'rename to '.length, lineEnd).replace(/\r$/, '');
+                    // Extended Git headers omit the side prefix expected by the patch path parser.
+                    const prefixedPath = path.startsWith('"') ? `"b/${path.slice(1)}` : `b/${path}`;
+                    [filePath] = parseScmPatchPaths(`+++ ${prefixedPath}`);
                 }
             } else if (kind === undefined) {
                 if (first === 110 && unifiedDiff.startsWith('new file mode', cursor)) { // 'n'
@@ -140,7 +144,7 @@ function analyzeUnifiedDiff(
         cursor = lineEnd + 1;
     }
 
-    return { added, removed, filePath, kind };
+    return { added, removed, filePath: filePath ?? oldPath ?? gitPath, kind };
 }
 
 function inferTextDiffKind(oldText: string, newText: string): 'new' | 'deleted' | undefined {
@@ -201,6 +205,15 @@ export function buildDiffBlocks(input: unknown): DiffBlockInput[] {
     if (!unifiedDiff) return [];
 
     return splitUnifiedDiffByFile(unifiedDiff, { preserveText: true }).map((block) => ({ unifiedDiff: block, filePath: undefined } satisfies DiffBlockInput));
+}
+
+export function buildCommitDiffFileEntries(unifiedDiff: string): DiffFileEntry[] {
+    const blocks = buildDiffBlocks({ unified_diff: unifiedDiff });
+    // Git's fuller format emits commit metadata even when the patch is empty.
+    if (blocks.length === 1 && blocks[0].unifiedDiff === unifiedDiff
+        && /^commit [0-9a-f]+(?:[ \r\n]|$)/.test(unifiedDiff) && /^CommitDate: /m.test(unifiedDiff)
+        && !/^diff --(?:cc|combined) /m.test(unifiedDiff)) return [];
+    return buildDiffFileEntries(blocks);
 }
 
 export function buildDiffFileEntries(blocks: DiffBlockInput[]): DiffFileEntry[] {

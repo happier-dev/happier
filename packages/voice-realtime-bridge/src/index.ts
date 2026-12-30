@@ -54,10 +54,9 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
     maxPayload: limits.maxPayloadBytes,
     handleProtocols: protocols => protocols.has(realtimeProtocol) ? realtimeProtocol : false,
   });
-  // Each lease's call here, until the Home knows its end: ends it and waits for that.
-  const held = new Map<string, () => Promise<void>>();
+  // One slot per lease: null while claiming, otherwise ends the old call and waits for settlement.
+  const held = new Map<string, (() => Promise<void>) | null>();
   let closing = false;
-  let pendingClaims = 0;
   const server = createServer((request, response) => {
     if (request.method === 'GET' && request.url === '/healthz') {
       response.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true}');
@@ -71,7 +70,7 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
     connection.on('error', onError);
     const reject = (status: string) => connection.end('HTTP/1.1 ' + status + '\r\nConnection: close\r\n\r\n');
     if (request.url?.split('?')[0] !== '/v1/realtime') { reject('404 Not Found'); return; }
-    if (closing || sockets.clients.size + pendingClaims >= limits.maxConcurrentSessions) {
+    if (closing) {
       reject('503 Service Unavailable');
       return;
     }
@@ -79,7 +78,7 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
     const browserTokens = protocols.filter(protocol => protocol.startsWith(tokenProtocolPrefix));
     const token = bearer(request.headers.authorization) ?? (protocols.includes(realtimeProtocol) && browserTokens.length === 1
       ? browserTokens[0]!.slice(tokenProtocolPrefix.length) : undefined);
-    pendingClaims++;
+    let pendingLeaseId: string | undefined;
     let claim: Awaited<ReturnType<VoiceLeaseCallbacks['claimLease']>>;
     let deadline: number;
     let claimSentAt: number;
@@ -93,19 +92,27 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
       if (closing || connection.destroyed || !connection.writable) { connection.destroy(); return; }
       deadline = Math.floor((claims?.exp ?? 0) * 1000);
       if (!claims?.leaseId || !Number.isSafeInteger(deadline) || deadline <= Date.now()) { reject('401 Unauthorized'); return; }
+      const endPrevious = held.get(claims.leaseId);
+      if (endPrevious === null || (endPrevious === undefined && held.size >= limits.maxConcurrentSessions)) {
+        reject('503 Service Unavailable');
+        return;
+      }
+      // Take the slot before waiting so simultaneous returns cannot both replace it.
+      pendingLeaseId = claims.leaseId;
+      held.set(pendingLeaseId, null);
       purpose = claims.purpose ?? defaultHostedVoicePurpose;
       personaId = claims.personaId ?? defaultHappierVoicePersonaId;
       deadlineCause = claims.deadlineCause;
       lease = { sessionId: randomUUID(), leaseId: claims.leaseId };
       // The token is the proof: this is the same call coming back, and its old network may never say goodbye.
-      await held.get(lease.leaseId)?.();
+      await endPrevious?.();
       claimSentAt = Date.now();
       claim = await options.claimLease(lease);
     } catch {
       reject('503 Service Unavailable');
       return;
     } finally {
-      pendingClaims--;
+      if (pendingLeaseId !== undefined) held.delete(pendingLeaseId);
     }
     if (!claim.ok) {
       reject(claim.reason === 'already_claimed' ? '409 Conflict' : '404 Not Found');
@@ -230,7 +237,6 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
         if (stillAdmitted()) stop(code, Date.now(), 1008, diagnostic);
       }, providerUsage, options.providerBudget, options.nativeGemini && {
         imageInput: options.nativeGemini.pricedMedia && claim.supportsImageInput === true,
-        audioInput: options.nativeGemini.pricedMedia,
       });
       if (finished) dispose();
       else scheduleExpiry();

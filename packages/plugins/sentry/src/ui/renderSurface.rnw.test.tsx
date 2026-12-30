@@ -22,7 +22,10 @@ import { SENTRY_ACTION_IDS, SENTRY_PLUGIN_ID } from '../sentryContracts.js';
 import { activate as activateAccount } from '../accountRuntime.js';
 import { activate } from '../activate.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
+import { projectIssueOverview } from '../detail/detailReads.js';
 import { encodeSentryInstanceConfiguration } from '../instances/sentryInstanceConfiguration.js';
+import { projectSentryEventForDisplay } from '../privacy/sentryEventProjection.js';
+import { fitSentryEventResult } from '../source/detailOperations.js';
 
 import { renderSurface } from './renderSurface.js';
 import { SourcePanelActionsFixture, invokeSourcePanelFixtureAction } from '../../../triage/src/ui/sourcePanelActions.test-support.js';
@@ -601,6 +604,73 @@ describe('the mounted Sentry issue detail body', () => {
     await expect(page.queryByRole('tab')).resolves.toBeUndefined();
     expect(harness.countOf(SENTRY_ACTION_IDS.readEvent)).toBe(1);
   });
+  describe.each([
+    { layout: 'standalone', panel: undefined },
+    { layout: 'host story', panel: 'overview' },
+  ])('$layout Overview', ({ panel }) => {
+    it.each([
+      { scenario: 'an application frame', frameKind: 'app', frameLabel: 'app/checkout.ts:22' },
+      { scenario: 'only system frames', frameKind: 'system', frameLabel: 'runtime/dispatch.ts:30' },
+      { scenario: 'no stack', frameKind: 'none', frameLabel: undefined },
+    ])('pairs the reported exception with its own location when it has $scenario', async ({ frameKind, frameLabel }) => {
+      const projection = projectSentryEventForDisplay({
+        eventID: 'a'.repeat(32),
+        title: 'CheckoutError: could not submit order',
+        entries: [{
+          type: 'exception',
+          data: {
+            values: [
+              {
+                type: 'PaymentError',
+                value: 'authorization failed',
+                stacktrace: { frames: [{ filename: 'app/payment.ts', lineNo: 10, inApp: true }] },
+              },
+              {
+                type: 'CheckoutError',
+                value: 'could not submit order',
+                stacktrace: frameKind === 'none' ? null : {
+                  frames: [
+                    { filename: 'app/checkout.ts', lineNo: 22, inApp: frameKind === 'app' },
+                    { filename: 'runtime/dispatch.ts', lineNo: 30, inApp: false },
+                  ],
+                },
+              },
+            ],
+          },
+        }],
+      });
+      if (projection === null) throw new Error('Expected the event fixture to be projected');
+      const harness = createHarness({ event: fitSentryEventResult(projection) });
+      const page = await mountDetail(harness, createSurfaceContextFixture(), undefined, panel);
+
+      const overview = document.body.textContent ?? '';
+      expect.soft(overview).toContain('CheckoutError: could not submit order');
+      expect.soft(overview).not.toContain('PaymentError: authorization failed');
+      expect(overview).not.toContain('app/payment.ts');
+      for (const label of ['app/checkout.ts:22', 'runtime/dispatch.ts:30']) {
+        if (label === frameLabel) await expect(page.getByText(label)).resolves.toBeDefined();
+        else await expect(page.queryByText(label)).resolves.toBeUndefined();
+      }
+    });
+  });
+
+  it('keeps the stack trace accessible from Overview for a stack-only event', async () => {
+    const projection = projectSentryEventForDisplay({
+      eventID: 'a'.repeat(32),
+      message: 'Recorded stack',
+      entries: [{
+        type: 'stacktrace',
+        data: { frames: [{ filename: 'app/worker.ts', lineNo: 14, inApp: true }] },
+      }],
+    });
+    if (projection === null) throw new Error('Expected the event fixture to be projected');
+    const page = await mountDetail(createHarness({ event: fitSentryEventResult(projection) }));
+
+    await expect(page.getByText('Recorded stack')).resolves.toBeDefined();
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Open the stack trace' })); });
+    await expect(page.getByText('app/worker.ts:14')).resolves.toBeDefined();
+  });
+
   it('keeps What happened to one reading line while the issue and its occurrence both read (N7-S)', async () => {
     const pending = () => new Promise<JsonValue>(() => {});
     const harness = createHarness({ readSummary: pending, readEvent: pending });
@@ -977,6 +1047,179 @@ describe('the mounted Sentry issue detail body', () => {
     expect(eventPages()[2]?.input).not.toHaveProperty('sample');
   });
 
+  it.each(['tag', 'event order'] as const)('pages only the selected %s when the superseded response arrives last', async (selection) => {
+    const tags = selection === 'tag';
+    const oldResponse = Promise.withResolvers<void>();
+    let oldPageStarted = false;
+    const consumedCursors: string[] = [];
+    const respond = (body: unknown, link?: string) => ({
+      status: 200,
+      headers: { 'content-type': 'application/json', ...(link === undefined ? {} : { link }) },
+      body: new TextEncoder().encode(JSON.stringify(body)),
+    });
+    const plugin = await createPluginTestkit({
+      manifest: PLUGIN_MANIFEST,
+      module: { activate, activateAccount },
+      services: {
+        connectedAccounts: {
+          async materializeListedAccount() {
+            return { kind: 'httpHeaders', headers: { authorization: 'Bearer test-only-placeholder' } };
+          },
+        },
+        http: createPluginHttpFixture({
+          async request(request) {
+            const url = new NodeURL(request.url);
+            if (url.pathname.endsWith('/issues/1234/')) {
+              return respond({ id: '1234', status: 'unresolved', tags: [
+                { key: 'environment', name: 'Environment', totalValues: 1 },
+                { key: 'browser', name: 'Browser', totalValues: 2 },
+              ] });
+            }
+            if (url.pathname.endsWith('/issues/1234/tags/')) {
+              return respond([
+                { key: 'environment', name: 'Environment', topValues: [{ value: 'production', count: 10 }] },
+                { key: 'browser', name: 'Browser', topValues: [{ value: 'Chrome', count: 5 }] },
+              ]);
+            }
+            const cursor = url.searchParams.get('cursor');
+            const old = tags ? url.pathname.endsWith('/environment/values/') : !url.searchParams.has('sample');
+            const next = old ? '1:0:0' : '2:0:0';
+            if (cursor !== null) consumedCursors.push(cursor);
+            if (old && cursor === null) {
+              oldPageStarted = true;
+              await oldResponse.promise;
+            }
+            const label = cursor !== null ? 'Second selected row' : old ? 'Superseded row' : 'First selected row';
+            const row = tags ? { value: label, count: 1 } : { eventID: (cursor !== null ? 'c' : old ? 'a' : 'b').repeat(32), title: label };
+            url.searchParams.set('cursor', next);
+            return respond([row], `<${url}>; rel="next"; results="${cursor === null}"; cursor="${next}"`);
+          },
+        }),
+      },
+    });
+    try {
+      const page = await mountDetail({
+        ...createHarness(),
+        executeAction: async ({ action, input, signal }) => {
+          const { localId } = action as { localId: string };
+          return (await plugin.invokeAction(localId, input as JsonValue, { surface: 'ui', signal })) ?? null;
+        },
+      });
+      const press = async (name: string | RegExp) => {
+        const button = typeof name === 'string' ? await page.getByRole('button', { name })
+          : (await page.getAllByRole('button')).find(candidate => name.test(candidate.name ?? ''));
+        if (button === undefined) throw new Error(`Button ${name} was not found`);
+        await act(async () => { await page.press(button); });
+      };
+      if (tags) await press(/^Environment/);
+      else await selectTab(page, 'Occurrences');
+      await vi.waitFor(() => expect(oldPageStarted).toBe(true));
+
+      await press(tags ? /^Browser/ : 'Show a spread of events');
+      await expect(page.getByText('First selected row')).resolves.toBeDefined();
+      await act(async () => { oldResponse.resolve(); });
+      await expect(page.queryByText('Superseded row')).resolves.toBeUndefined();
+
+      await press(tags ? 'Load more values' : 'Load more retained events');
+      await expect(page.getByText('Second selected row')).resolves.toBeDefined();
+      await expect(page.getByText('First selected row')).resolves.toBeDefined();
+      expect(consumedCursors).toEqual(['2:0:0']);
+    } finally {
+      oldResponse.resolve();
+      await plugin.dispose();
+    }
+  });
+
+  it.each(['retry continuation', 'missing Link', 'exhausted'] as const)(
+    'renders the actual outcome of a tag walk with zero visible rows: %s',
+    async outcome => {
+      const cursors: (string | null)[] = [];
+      const respond = (body: unknown, status = 200, link?: string) => ({
+        status,
+        headers: { 'content-type': 'application/json', ...(link === undefined ? {} : { link }) },
+        body: new TextEncoder().encode(JSON.stringify(body)),
+      });
+      const plugin = await createPluginTestkit({
+        manifest: PLUGIN_MANIFEST,
+        module: { activate, activateAccount },
+        services: {
+          connectedAccounts: {
+            async materializeListedAccount() {
+              return { kind: 'httpHeaders', headers: { authorization: 'Bearer test-only-placeholder' } };
+            },
+          },
+          http: createPluginHttpFixture({
+            async request(request) {
+              const url = new NodeURL(request.url);
+              if (url.pathname.endsWith('/issues/1234/')) {
+                return respond({ id: '1234', status: 'unresolved', tags: [
+                  { key: 'environment', name: 'Environment', totalValues: 1 },
+                ] });
+              }
+              if (url.pathname.endsWith('/issues/1234/tags/')) {
+                return respond([{ key: 'environment', name: 'Environment', topValues: [{ value: 'staging', count: 10 }] }]);
+              }
+              if (!url.pathname.endsWith('/issues/1234/tags/environment/values/')) {
+                throw new Error(`Unexpected request ${url.pathname}`);
+              }
+              const cursor = url.searchParams.get('cursor');
+              cursors.push(cursor);
+              if (outcome === 'missing Link') return respond([]);
+              if (outcome === 'exhausted') return respond([], 200, `<${url}>; rel="next"; results="false"`);
+              if (cursor === null) {
+                url.searchParams.set('cursor', '0:1:0');
+                return respond([{ value: '' }], 200, `<${url}>; rel="next"; results="true"; cursor="0:1:0"`);
+              }
+              if (cursors.length === 2) return respond({ detail: 'Internal Server Error' }, 500);
+              return respond([{ value: 'production', count: 1 }], 200, `<${url}>; rel="next"; results="false"`);
+            },
+          }),
+        },
+      });
+      try {
+        const page = await mountDetail({
+          ...createHarness(),
+          executeAction: async ({ action, input, signal }) => {
+            const { localId } = action as { localId: string };
+            return (await plugin.invokeAction(localId, input as JsonValue, { surface: 'ui', signal })) ?? null;
+          },
+        });
+        const tag = (await page.getAllByRole('button')).find(button => /^Environment/.test(button.name ?? ''));
+        if (tag === undefined) throw new Error('Environment tag was not found');
+        await act(async () => { await page.press(tag); });
+        const empty = 'No environment values';
+        if (outcome === 'exhausted') {
+          await expect(page.getByText(empty)).resolves.toBeDefined();
+          await expect(page.queryByRole('button', { name: 'Load more values' })).resolves.toBeUndefined();
+          expect(cursors).toEqual([null]);
+          return;
+        }
+        if (outcome === 'missing Link') {
+          await expect(page.getByText('Sentry offered the next page in a form this build will not follow, so this list stops here.'))
+            .resolves.toBeDefined();
+          await expect(page.queryByText(empty)).resolves.toBeUndefined();
+          expect(cursors).toEqual([null]);
+          return;
+        }
+        const omitted = 'Entries that couldn’t be shown: 1.';
+        const loadMore = async () => {
+          await act(async () => { await page.press(await page.getByRole('button', { name: 'Load more values' })); });
+        };
+        expect(cursors).toEqual([null]);
+        await expect(page.queryByText(empty)).resolves.toBeUndefined();
+        await expect(page.getByText(omitted)).resolves.toBeDefined();
+        await loadMore();
+        await expect(page.getByText('Showing the values read so far')).resolves.toBeDefined();
+        await expect(page.getByText(omitted)).resolves.toBeDefined();
+        await loadMore();
+        await expect(page.getByText('production')).resolves.toBeDefined();
+        await expect(page.getByText(omitted)).resolves.toBeDefined();
+        await expect(page.queryByText('Showing the values read so far')).resolves.toBeUndefined();
+        expect(cursors).toEqual([null, '0:1:0', '0:1:0']);
+      } finally { await plugin.dispose(); }
+    },
+  );
+
   it('issues no selected-evidence candidate when disclosure confirmation is declined', async () => {
     const disclose = vi.fn();
     const harness = createHarness();
@@ -1030,7 +1273,8 @@ describe('the mounted Sentry issue detail body', () => {
     await loadMore();
     // The refused page keeps the events already read, and the control stays
     // mounted and enabled — which is the walk offering a retry.
-    await expect(page.getByText('1 retained event(s) read.')).resolves.toBeDefined();
+    await expect(page.getByText('card was declined')).resolves.toBeDefined();
+    await expect(page.queryByText('1 retained event(s) read.')).resolves.toBeUndefined();
     expect(harness.countOf(SENTRY_ACTION_IDS.listIssueEvents)).toBe(2);
 
     await loadMore();
@@ -1039,7 +1283,8 @@ describe('the mounted Sentry issue detail body', () => {
     expect(harness.invocations.filter(
       (entry) => entry.localId === SENTRY_ACTION_IDS.listIssueEvents,
     ).at(-1)?.input).toMatchObject({ continuation: 'sentry-events-page-2' });
-    await expect(page.getByText('2 retained event(s) read.')).resolves.toBeDefined();
+    await expect(page.getByText('card was declined')).resolves.toBeDefined();
+    await expect(page.getByText('card expired')).resolves.toBeDefined();
   });
 
   it('states when an oversized provider continuation made the occurrence walk stop short', async () => {
@@ -1108,17 +1353,13 @@ describe('the mounted Sentry issue detail body', () => {
 
   it('renders a 24h/14d mini bar volume histogram with toggle and zero extra requests', async () => {
     const harness = createHarness({
-      readSummary: async () => ({
-        ...(ISSUE_BODY as Readonly<Record<string, JsonValue>>),
-        eventTrend: [
-          { atMs: 1_760_000_000_000 - 3_600_000, count: 15 },
-          { atMs: 1_760_000_000_000, count: 45 },
-        ],
-        eventTrend14d: [
-          { atMs: 1_759_000_000_000, count: 120 },
-          { atMs: 1_759_086_400_000, count: 280 },
-        ],
-      }),
+      readSummary: async () => projectIssueOverview({
+        status: 'unresolved',
+        stats: {
+          '24h': [[1_759_996_400, 15], [1_760_000_000, 45]],
+          '30d': [[1_758_000_000, 1_800], [1_759_000_000, 120], [1_759_086_400, 280]],
+        },
+      }, 1_760_000_000_000),
     });
     const page = await mountDetail(harness);
 
@@ -1133,6 +1374,8 @@ describe('the mounted Sentry issue detail body', () => {
 
     await expect(page.getByText('Last 14 days')).resolves.toBeDefined();
     await expect(page.getByText('400 total · peak 280')).resolves.toBeDefined();
+    expect(document.querySelector('[data-testid="sentry-volume-chart"]')?.getAttribute('aria-label'))
+      .toContain('Events per day · Last 14 days: 400 total · peak 280');
     expect(harness.countOf(SENTRY_ACTION_IDS.readIssue)).toBe(issueReadsBeforeToggle);
   });
 

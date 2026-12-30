@@ -5,6 +5,7 @@ import { projectCapturedComparison } from '@/scm/comparisons/projectCapturedComp
 import { executeScmActionOperation } from '@/scm/actions/executeScmActionOperation';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
+import { dispatchReviewSettlementAction } from '@happier-dev/protocol/actions/executor/review/settlement';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ScmComparisonCaptureActionInput, ScmDiffFileActionRequest } from '@happier-dev/protocol/scm';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
@@ -20,6 +21,8 @@ import { WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE } from '@happier-dev/protocol
 import { TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
 
 const reviewRound = { reviewId: 'actual-review', roundOrdinal: 2 };
+const workflowRunId = 'actual-workflow';
+const authorization = { admittedPermissionCeiling: 'default', principal: { kind: 'host' } } as const;
 
 async function executeSessionReview(reply: string | SessionMessageReplyOutcomeV1, setup?: Readonly<{
   prepared: JsonValue;
@@ -29,14 +32,14 @@ async function executeSessionReview(reply: string | SessionMessageReplyOutcomeV1
   executeCapturedFile: (request: ScmDiffFileActionRequest) => Promise<unknown>;
   executeCapturedComparison: (request: ScmComparisonCaptureActionInput) => Promise<unknown>;
   reviewRecords: ReturnType<typeof createInMemoryReviewRecordPortV1>;
-}>) {
+}>, reviewer = { reviewRound, id: 'step-1-reviewer-1', localInputId: 'actual-input' }) {
   const execute = createWorkflowSessionStepExecutor({
     credentials: { token: 'token', encryption: null },
     prepareConversation: async () => { throw new Error('An admitted input is observed in place'); },
     materializeConversation: async () => { throw new Error('An admitted input is observed in place'); },
     sessionInput: {
       enqueue: async () => { throw new Error('An admitted input is observed in place'); },
-      observe: async () => ({ ok: true, sessionId: 'actual-session', localId: 'actual-input',
+      observe: async () => ({ ok: true, sessionId: 'actual-session', localId: reviewer.localInputId,
         result: typeof reply === 'string' ? { kind: 'final_text', text: reply } : { kind: 'fulfilled', outcome: reply } }),
     },
     materializeReview: input => materializeWorkflowSessionReview({ ...input, context: { surface: 'agent' },
@@ -47,16 +50,16 @@ async function executeSessionReview(reply: string | SessionMessageReplyOutcomeV1
         reviewRecords: setup.reviewRecords } : {}),
     }),
   });
-  return await execute({ runId: 'actual-workflow',
+  return await execute({ runId: workflowRunId,
     step: { kind: 'step', id: 'review', document: { text: 'Inspect', references: [], attachments: [] }, input: [],
       result: { kind: 'json', schema: zodSchemaToJsonSchemaObject(ReviewStartTerminalValueV1Schema) } },
     invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'review', scope: [] },
       attempt: '1', logicalInvocationRecordId: 'actual-invocation',
-      execution: { kind: 'session', sessionId: 'actual-session', localInputId: 'actual-input' } },
-    input: { text: 'Inspect', references: [], attachments: [], values: [setup?.prepared ?? { reviewRound },
-      { kind: 'review_session.v1', reviewerId: 'step-1-reviewer-1' }] },
+      execution: { kind: 'session', sessionId: 'actual-session', localInputId: reviewer.localInputId } },
+    input: { text: 'Inspect', references: [], attachments: [], values: [setup?.prepared ?? { reviewRound: reviewer.reviewRound },
+      { kind: 'review_session.v1', reviewerId: reviewer.id }] },
     execution: {}, executionTarget: { kind: 'session' },
-    authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    authorization,
     workspace: { machineId: 'machine', directory: setup?.root ?? '/repo', checkoutRootPath: setup?.root ?? '/repo' },
     ...(setup ? { originSessionId: setup.originSessionId } : {}),
     beforeInputAdmission: async () => { throw new Error('An admitted input is observed in place'); }, onInputAccepted: async () => {},
@@ -71,8 +74,50 @@ it.each(['complete', 'partial'] as const)('publishes a restored Session review a
   expect(result).toEqual({ kind: 'completed', resultEncoding: 'typed', result: {
     reviewRound, reviewedFingerprint: null, commentIds: [],
     perEngineOutcome: [{ key: 'step-1-reviewer-1', outcome: 'completed', reviewOutcome, materialization: { kind: 'complete' },
+      questionSummary: { runRef: { runId: workflowRunId, callId: 'actual-input', backendId: 'actual-agent' },
+        overviewMarkdown: 'Inspected.', questions: [], assumptions: [] },
       finishedAt: expect.any(Number) }],
   } });
+});
+
+it('reopens a settled Workflow Review with both Session reviewers’ summaries', async () => {
+  const records = createInMemoryReviewRecordPortV1();
+  const reviewers = [
+    { id: 'first-reviewer', localInputId: 'first-input', subject: 'permissions' },
+    { id: 'second-reviewer', localInputId: 'second-input', subject: 'navigation' },
+  ];
+  const { reviewRound } = await records.start({
+    reviewId: 'review-with-two-sessions', title: 'Review', subjectKind: 'comparison', sourceKind: 'workflow',
+    reviewerIds: reviewers.map(reviewer => reviewer.id), startedAt: 1,
+  });
+  const summaries = reviewers.map(({ subject }) => ({
+    overviewMarkdown: `Reviewed ${subject}.`,
+    questions: [{ id: 'q1', text: `Who owns ${subject}?`, status: 'open' }],
+    assumptions: [{ id: 'a1', text: `Existing ${subject} will be preserved.` }],
+  }));
+  const reviewerResults = await Promise.all(reviewers.map(async (reviewer, index) => {
+    const result = await executeSessionReview(JSON.stringify({
+      reviewOutcome: 'complete', summary: `Inspected ${reviewer.subject}.`, findings: [], ...summaries[index],
+      runRef: { runId: 'model-run', callId: 'model-input', backendId: 'model-agent' },
+    }), undefined, { ...reviewer, reviewRound });
+    if (result.kind !== 'completed') throw new Error('Expected the Session reviewer receipt');
+    return result.result;
+  }));
+  expect(await dispatchReviewSettlementAction({
+    deps: { reviewRecords: () => records },
+    ctx: { surface: 'agent', actionCaller: { kind: 'workflowRun', runId: workflowRunId, authorization } },
+    data: { reviewRound, reviewerResults },
+  })).toMatchObject({ ok: true });
+
+  const artifact = await records.read(reviewRound.reviewId);
+  expect(artifact?.rounds.at(-1)).toMatchObject({
+    state: 'completed',
+    runs: [{ kind: 'workflow', runId: workflowRunId }],
+    reviewerQuestionSummaries: reviewers.map((reviewer, index) => ({
+      reviewerId: reviewer.id, ...summaries[index],
+      runRef: { runId: workflowRunId, callId: reviewer.localInputId, backendId: 'actual-agent' },
+    })),
+  });
 });
 
 it('seals Workflow Session findings with the admitted hosted patch from the originating Session', async () => {
@@ -173,11 +218,11 @@ it('retains failed Session review receipts and a stopped reviewer, while leaving
     code: 'agent_cli_not_ready', source: 'agent_session_error' as const, occurredAt: 1 };
   const failed = await executeSessionReview({ kind: 'failed', runtimeIssueV1: issue });
   expect(failed).toMatchObject({ kind: 'completed', resultEncoding: 'typed', result: { reviewRound,
-    perEngineOutcome: [{ key: 'step-1-reviewer-1', outcome: 'failed', errorCode: 'session_input_failed', runtimeIssueV1: issue }] } });
+    perEngineOutcome: [{ key: 'step-1-reviewer-1', outcome: 'failed', errorCode: 'agent_cli_not_ready', runtimeIssueV1: issue }] } });
   if (failed.kind !== 'completed') throw new Error('Expected a retained Review receipt');
   expect(ReviewStartTerminalValueV1Schema.safeParse(failed.result).success).toBe(true);
   expect(await executeSessionReview({ kind: 'failed', runtimeIssueV1: { ...issue, source: 'usage_limit' } }))
-    .toMatchObject({ kind: 'needs_attention', code: 'session_input_failed' });
+    .toMatchObject({ kind: 'needs_attention', code: 'agent_cli_not_ready' });
   // Stopping one reviewer is that reviewer's own result, so the other reviewers finish.
   const stopped = await executeSessionReview({ kind: 'cancelled' });
   expect(stopped).toMatchObject({ kind: 'completed', result: { reviewRound,

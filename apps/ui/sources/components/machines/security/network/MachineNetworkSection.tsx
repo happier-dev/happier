@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -18,12 +19,14 @@ import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprov
 import { TailnetConnectionWarning } from '@/components/machines/TailnetConnectionWarning';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useWorkflowCardModal } from '@/components/workflows/run/useWorkflowCardModal';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
@@ -31,8 +34,15 @@ import { MachinePagePinned, MachinePagePinnedBarContext } from '@/components/mac
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { usePopoverScrollSourceRef } from '@/components/ui/popover';
+import { revealInScrollSource } from '@/components/ui/popover/revealInScrollSource';
 import { CopyIconButton } from '@/components/ui/copy/CopyIconButton';
 import { InlineCode } from '@/components/ui/text/InlineCode';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
+import type { CustomModalInjectedProps } from '@/modal/types';
 import { t } from '@/text';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { joinList } from '@/utils/text/joinList';
@@ -41,11 +51,12 @@ import { describeActionExecutionPrerequisite, describeMachineNativeFailureCode, 
 
 import type { MachineNetworkModel } from './useMachineNetwork';
 import {
+  canStartMachineNetworkReview,
   useMachineNetworkReview,
   type MachineNetworkReview,
 } from './useMachineNetworkReview';
 
-import { resolveMachineNetworkProviderTitle, type MachineNetworkProviderTitle } from './networkSurface';
+import { describeMachineNetworkResultWarning, resolveMachineNetworkProviderTitle, type MachineNetworkProviderTitle } from './networkSurface';
 import type { MachineNetworkExposureFacts, MachineNetworkPortFact } from './networkExposureFacts';
 import { buildNetworkConsoleConfirmationChange, builtinTailscaleMembershipSelection, projectMachineNetworkAccessFacts } from './networkAccessFacts';
 import { MachineFirewallRecovery } from './MachineFirewallRecovery';
@@ -116,8 +127,11 @@ export function MachineNetworkSection(props: MachineNetworkSectionProps) {
   const controls: ReviewControls = {
     review: controller.review,
     draft,
-    onDraft: (next) =>
-      setDraft(next && posture && postureEquals(next, posture) ? null : next),
+    onDraft: (next) => {
+      const nextDraft = next && posture && postureEquals(next, posture) ? null : next;
+      if (settled && nextDraft) cancel();
+      setDraft(nextDraft);
+    },
     onPrepare: () => {
       if (draft) void prepare({ kind: 'posture', posture: draft });
     },
@@ -235,7 +249,16 @@ export function MachineNetworkView(
     );
   }
   const canReview = props.online === true && !needsManage;
-  const editable = canReview && network.facts.posture !== null;
+  const { review, draft } = props.controls;
+  const canStartReview = canReview && canStartMachineNetworkReview(review);
+  const canEditPosture = canReview && network.facts.posture !== null;
+  const editable = canStartReview && canEditPosture;
+  // The Configure result can arrive before the published posture.
+  const hasSettledPosture = review.kind === 'settled' && review.result.posture !== null;
+  const canReviewInitialPosture = canStartReview && draft === null && !hasSettledPosture
+    && network.initialPostureReview?.kind === 'required'
+    && observation.management.publicSsh === 'closed'
+    && hasNoRetainedSshEndpoints(observation.nativeFirewall);
   return (
     <View testID="machine-network">
       {needsManageLine}
@@ -252,6 +275,7 @@ export function MachineNetworkView(
         machineName={machine}
         controls={props.controls}
         editable={editable}
+        canStartReview={canStartReview}
         canReview={canReview}
         onOpenSetup={props.onOpenSetup}
       />
@@ -261,24 +285,38 @@ export function MachineNetworkView(
         machineName={machine}
         controls={props.controls}
         editable={editable}
-        onConnectAccount={props.onConnectAccount}
+        onConnectAccount={canEditPosture ? props.onConnectAccount : undefined}
       />
       <PrivateNetworksGroup
         providerTitle={providerTitle}
         network={network}
         machineName={machine}
         controls={props.controls}
+        canStartReview={canStartReview}
         canReview={canReview}
       />
       <PortsGroup
         network={network}
         machineName={machine}
       />
+      {canReviewInitialPosture ? (
+        <NetworkDecision>
+          <SectionButtonRow>
+            <RoundButton
+              testID="machine-network-initial-posture-review"
+              size="small"
+              title={t('machineDetailPage.network.reviewChanges')}
+              onPress={props.controls.onPrepareObserved}
+            />
+          </SectionButtonRow>
+        </NetworkDecision>
+      ) : null}
       <NetworkReviewFoot
         providerTitle={providerTitle}
         network={network}
         machineName={machine}
         controls={props.controls}
+        onOpenSecurity={props.onOpenSecurity}
         onOpenSetup={props.onOpenSetup}
       />
     </View>
@@ -354,6 +392,7 @@ function ManagementGroup(
     machineName: string;
     controls: ReviewControls;
     editable: boolean;
+    canStartReview: boolean;
     canReview: boolean;
     onOpenSetup?: () => void;
   }>,
@@ -364,12 +403,13 @@ function ManagementGroup(
   const draft = props.controls.draft ?? posture;
   const savedSsh = posture?.management.publicSsh ?? null;
   const draftSsh = draft?.management.publicSsh ?? null;
-  const canReviewObservedClosure = props.canReview && savedSsh?.kind !== 'open'
-    && observation.management.publicSsh === 'open'
-    && props.controls.review.kind === 'idle' && props.controls.draft === null;
+  const canReviewObservedClosure = props.canStartReview && savedSsh?.kind !== 'open'
+    && observation.management.publicSsh === 'open' && props.controls.draft === null;
   // Only a firewall that is on can close SSH; turning it on is its own step in Machine setup.
   const turnOnFirewall = props.canReview && observation.management.publicSsh === 'open'
     && isHappierFirewallOff(observation.nativeFirewall) ? props.onOpenSetup : undefined;
+  const reopenInFirewallSetup = props.canReview && savedSsh?.kind === 'closed'
+    && observation.management.publicSsh === 'closed' ? props.onOpenSetup : undefined;
   const reviewObservedClosure = () => {
     props.controls.onPrepareChange({
       kind: 'posture',
@@ -385,7 +425,7 @@ function ManagementGroup(
   // Private networks this Machine can join but is not on yet; each joins through the same reviewed change.
   const join = (props.network.facts.access ?? projectMachineNetworkAccessFacts(props.network.facts))?.privateNetworkJoin;
   // Joining needs no saved posture, unlike changing one.
-  const addable = props.canReview && props.controls.review.kind === 'idle' && props.controls.draft === null
+  const addable = props.canStartReview && props.controls.draft === null
     && join?.kind === 'available'
     ? join.selections.filter((selection) => !observation.privateNetworks.some((network) =>
         accessProviderRefsEqualV1(network.provider, selection.provider)))
@@ -451,7 +491,7 @@ function ManagementGroup(
           machine,
         )}
         showChevron={false}
-        accessoryLayout={turnOnFirewall || canReviewObservedClosure ? 'adaptive' : undefined}
+        accessoryLayout={turnOnFirewall || reopenInFirewallSetup || canReviewObservedClosure ? 'adaptive' : undefined}
         rightElement={turnOnFirewall ? (
             <RoundButton
               testID="machine-network-turn-on-firewall"
@@ -460,15 +500,21 @@ function ManagementGroup(
               title={t('machineDetailPage.network.turnOnFirewall')}
               onPress={turnOnFirewall}
             />
+          ) : reopenInFirewallSetup ? (
+            <RoundButton
+              testID="machine-network-reopen-ssh-setup"
+              size="small"
+              display="secondary"
+              title={t('machineDetailPage.network.reopenSshInSetup')}
+              onPress={reopenInFirewallSetup}
+            />
           ) :
           // A Use grantee reads the value in the subtitle; no switch that looks live.
           savedSsh?.kind === 'open' && draft && props.network.state !== 'needsManage' ? (
             <Switch
               testID="machine-network-public-ssh-switch"
               value={draftSsh?.kind === 'open'}
-              disabled={
-                !props.editable || props.controls.review.kind !== 'idle'
-              }
+              disabled={!props.editable}
               onValueChange={(on) =>
                 props.controls.onDraft({
                   ...draft,
@@ -509,7 +555,7 @@ function ManagementGroup(
           subtitle={t('machineDetailPage.network.recoveryUnset')}
           // On a phone the button moves beneath its explanation instead of squeezing it.
           accessoryLayout="adaptive"
-          rightElement={props.editable && props.controls.review.kind === 'idle' && props.controls.draft === null ? (
+          rightElement={props.editable && props.controls.draft === null ? (
             <RoundButton
               testID="machine-network-recovery-confirm"
               size="small"
@@ -573,42 +619,18 @@ function IngressGroup(
 ) {
   const { posture, observation } = props.network.facts;
   if (!observation) return null;
-  const saved = posture?.defaultServiceIngress ?? null;
   const draft = props.controls.draft ?? posture;
   const chosen = draft?.defaultServiceIngress ?? null;
-  const canChoose =
-    props.editable && props.controls.review.kind === 'idle' && draft !== null;
+  const canChoose = props.editable && draft !== null;
   const choose = (
     next: MachineReachabilityPostureV1['defaultServiceIngress'],
   ) => {
     if (!draft || !canChoose) return;
     props.controls.onDraft({ ...draft, defaultServiceIngress: next });
   };
-  const savedProvider = saved?.kind === 'provider' ? saved.selection : null;
-  // Each observed capability once; the saved choice leads, the others say what they need.
-  const capabilities = savedProvider
-    ? [...observation.ingress].sort(
-        (a, b) =>
-          Number(
-            accessProviderRefsEqualV1(b.provider, savedProvider.provider),
-          ) -
-          Number(accessProviderRefsEqualV1(a.provider, savedProvider.provider)),
-      )
-    : observation.ingress;
-  const savedHasCapability = savedProvider
-    ? observation.ingress.some((c) =>
-        accessProviderRefsEqualV1(c.provider, savedProvider.provider),
-      )
-    : true;
-  const selections = props.network.facts.selections;
-  // What each provider row can save: the saved default, or a ready provider with exactly one saved configuration
-  // on this Machine. The host resolves that selection at admission; anything else stays information with its reason.
-  const choices = capabilities.map((capability) => {
-    if (savedProvider && accessProviderRefsEqualV1(capability.provider, savedProvider.provider)) return savedProvider;
-    const configured = selections?.filter((selection) => accessProviderRefsEqualV1(selection.provider, capability.provider)) ?? [];
-    return capability.state === 'ready' && configured.length === 1 ? configured[0]! : null;
-  });
-  const choosable = choices.filter(Boolean).length + (savedProvider && !savedHasCapability ? 1 : 0);
+  const access = props.network.facts.access ?? projectMachineNetworkAccessFacts(props.network.facts);
+  const choices = access?.ingressChoices ?? [];
+  const choosable = choices.filter(choice => choice.selection !== null).length;
   // With nothing else to choose, Nothing public is a statement, not a one-option radio.
   const alone = choosable === 0;
   return (
@@ -618,7 +640,7 @@ function IngressGroup(
         machine: props.machineName,
       })}
       // Nothing to choose yet: the next step is connecting a provider account, not a dead end.
-      action={alone && props.editable && props.onConnectAccount ? (
+      action={alone && props.onConnectAccount ? (
         <SectionActionButton testID="machine-network-ingress-connect" icon="plus"
           title={t('machineDetailPage.network.connectAccount')} onPress={props.onConnectAccount} />
       ) : undefined}
@@ -655,37 +677,19 @@ function IngressGroup(
           showChevron={false}
         />
       )}
-      {savedProvider && !savedHasCapability ? (
+      {choices.map(({ provider, selection, capability, notSetUp }) => (
         <IngressChoice
+          key={accessProviderKey(provider)}
           providerTitle={props.providerTitle}
-          providerRef={savedProvider.provider}
-          capability={null}
-          selected={chosen?.kind === 'provider'}
-          onPress={
-            canChoose
-              ? () => choose({ kind: 'provider', selection: savedProvider })
-              : undefined
-          }
+          providerRef={provider}
+          capability={capability}
+          selected={selection !== null && chosen?.kind === 'provider'
+            && accessProviderRefsEqualV1(chosen.selection.provider, provider)}
+          onPress={selection && canChoose ? () => choose({ kind: 'provider', selection }) : undefined}
+          radio={selection !== null}
+          notSetUp={notSetUp}
         />
-      ) : null}
-      {capabilities.map((capability, index) => {
-        const selection = choices[index] ?? null;
-        return (
-          <IngressChoice
-            key={accessProviderKey(capability.provider)}
-            providerTitle={props.providerTitle}
-            providerRef={capability.provider}
-            capability={capability}
-            selected={selection !== null && chosen?.kind === 'provider'
-              && accessProviderRefsEqualV1(chosen.selection.provider, capability.provider)}
-            onPress={selection && canChoose ? () => choose({ kind: 'provider', selection }) : undefined}
-            radio={selection !== null}
-            // A ready provider with no saved configuration on this Machine says so, instead of reading as available.
-            notSetUp={selection === null && capability.state === 'ready'
-              && !selections?.some((candidate) => accessProviderRefsEqualV1(candidate.provider, capability.provider))}
-          />
-        );
-      })}
+      ))}
     </ItemGroup>
   );
 }
@@ -769,6 +773,7 @@ function PrivateNetworksGroup(
     network: MachineNetworkViewModel;
     machineName: string;
     controls: ReviewControls;
+    canStartReview: boolean;
     canReview: boolean;
   }>,
 ) {
@@ -777,7 +782,7 @@ function PrivateNetworksGroup(
   const entries = access?.privateNetworks ?? [];
   const join = access?.privateNetworkJoin;
   // Membership changes go through the same one review; never while another change is pending.
-  const canChange = props.canReview && props.controls.review.kind === 'idle' && props.controls.draft === null;
+  const canChange = props.canStartReview && props.controls.draft === null;
   return (
     <ItemGroup
       title={t('machineDetailPage.network.privateTitle')}
@@ -1030,6 +1035,10 @@ function NetworkValues(props: Readonly<{ values: readonly string[]; testID: stri
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // The card's chrome pads only its head and footer; the body stands on the title's edge.
+  sheetBody: {
+    paddingHorizontal: theme.space.s16,
+  },
   values: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -1045,16 +1054,104 @@ const styles = StyleSheet.create((theme) => ({
   },
 }));
 
+type NetworkReviewProps = Readonly<{
+  network: MachineNetworkViewModel;
+  providerTitle: MachineNetworkProviderTitle;
+  machineName: string;
+  controls: ReviewControls;
+  onOpenSecurity: () => void;
+  onOpenSetup?: () => void;
+}>;
+
+/**
+ * Where a review stands: at the page's foot, or on a phone in a sheet with its decision in the sheet's footer (lab
+ * `reachability/closep`), so its warning and its button are always read together. The row that asked for it is far up
+ * the page, so each step at the foot is brought into view.
+ */
+function NetworkReviewFoot(props: NetworkReviewProps) {
+  const { review, onCancel } = props.controls;
+  const phone = React.useContext(MachinePagePinnedBarContext) !== null;
+  const waitsForApproval = 'approval' in review && review.approval !== null;
+  // The approval opens on its own screen and answers later: from then on this review stays on the page, so it never
+  // rises over whatever the person is looking at by then.
+  const staysOnPage = React.useRef(false);
+  if (waitsForApproval) staysOnPage.current = true;
+  else if (review.kind === 'idle' || review.kind === 'settled') staysOnPage.current = false;
+  const onSheet = phone && review.kind !== 'idle' && review.kind !== 'settled' && !staysOnPage.current;
+  useWorkflowCardModal({
+    open: onSheet,
+    component: NetworkReviewSheet,
+    props: onSheet ? props : null,
+    title: t('machineDetailPage.network.reviewTitle', { machine: props.machineName }),
+    testID: 'machine-network-review-sheet',
+    phonePresentation: 'sheet',
+    scrollHost: 'bounded',
+    onRequestClose: onCancel,
+    // A tap outside while the change is being made would lose its result; the footer's Cancel still ends the wait.
+    onDismissRequest: () => review.kind !== 'applying',
+  });
+  const hostRef = React.useRef<View>(null);
+  const scrollSource = usePopoverScrollSourceRef();
+  const reducedMotion = useReducedMotionPreference();
+  // Applying changes nothing to read; every other step does.
+  const step = onSheet || review.kind === 'idle' ? null
+    : waitsForApproval ? 'approval' : review.kind === 'applying' ? 'review' : review.kind;
+  React.useEffect(() => {
+    if (step) revealInScrollSource(hostRef.current, scrollSource, { reducedMotion });
+  }, [reducedMotion, scrollSource, step]);
+  return (
+    <View ref={hostRef} testID="machine-network-review-foot" collapsable={false}>
+      {onSheet ? null : <NetworkReviewBody {...props} />}
+    </View>
+  );
+}
+
+function NetworkReviewSheet(props: NetworkReviewProps & CustomModalInjectedProps) {
+  const { onOpenSetup, controls } = props;
+  return (
+    <ListPresentationProvider value="page" pageInsets="contained" sectionRhythm="column">
+      <View style={styles.sheetBody}>
+        <NetworkReviewBody
+          {...props}
+          // Setup is another page: the review ends before it opens.
+          onOpenSetup={onOpenSetup ? () => { controls.onCancel(); onOpenSetup(); } : undefined}
+        />
+      </View>
+    </ListPresentationProvider>
+  );
+}
+
+/** The sheet's head and footer while there is something to decide; a refusal brings its own actions instead. */
+function NetworkReviewSheetChrome(props: Readonly<{
+  setChrome: CustomModalInjectedProps['setChrome'];
+  title: string;
+  subtitle: string | null;
+  primary: string;
+  disabled: boolean;
+  loading: boolean;
+  onApply: () => void;
+  onCancel: () => void;
+}>) {
+  const { setChrome, title, subtitle, primary, disabled, loading } = props;
+  const onApply = useEventCallback(props.onApply);
+  const onCancel = useEventCallback(props.onCancel);
+  const chrome = React.useMemo(() => ({
+    kind: 'card' as const,
+    title,
+    subtitle,
+    footer: (
+      <ModalCardFooterActions phoneCancel cancel={{ onPress: onCancel, testID: 'machine-network-cancel' }}>
+        <RoundButton testID="machine-network-apply" title={primary} disabled={disabled} loading={loading} onPress={onApply} />
+      </ModalCardFooterActions>
+    ),
+  }), [disabled, loading, onApply, onCancel, primary, subtitle, title]);
+  useModalCardChrome(setChrome, chrome);
+  React.useEffect(() => () => setChrome?.(null), [setChrome]);
+  return null;
+}
+
 /** Choices changed → Review changes → the host's plan → Apply, or the shared approval. */
-function NetworkReviewFoot(
-  props: Readonly<{
-    network: MachineNetworkViewModel;
-    providerTitle: MachineNetworkProviderTitle;
-    machineName: string;
-    controls: ReviewControls;
-    onOpenSetup?: () => void;
-  }>,
-) {
+function NetworkReviewBody(props: NetworkReviewProps & Readonly<{ setChrome?: CustomModalInjectedProps['setChrome'] }>) {
   const { review, draft } = props.controls;
   const machine = props.machineName;
   if (review.kind === 'idle') {
@@ -1084,6 +1181,7 @@ function NetworkReviewFoot(
     );
   }
   if (review.kind === 'settled') {
+    const warning = describeMachineNetworkResultWarning(review.result, props.providerTitle);
     return (
       <>
       <ItemGroup surface="none">
@@ -1094,8 +1192,9 @@ function NetworkReviewFoot(
           }
           layout="inline"
           size="line"
+          accessibilitySemantics="status"
           title={t(SETTLED_KEYS[review.result.status], { machine })}
-          reason={review.result.nextStep === 'apply_firewall_recipe' ? t('machineDetailPage.network.applyFirewallRecipe') : undefined}
+          reason={review.result.nextStep === 'apply_firewall_recipe' ? t('machineDetailPage.network.applyFirewallRecipe') : warning ?? undefined}
           action={review.result.nextStep === 'apply_firewall_recipe' && props.onOpenSetup
             ? { label: t('machineDetailPage.network.turnOnFirewall'), onPress: props.onOpenSetup } : undefined}
           diagnosticCode={review.result.errorCode ?? null}
@@ -1106,9 +1205,15 @@ function NetworkReviewFoot(
     );
   }
   if (review.kind === 'failed') {
+    // The change was sent and its answer never came: it may be in place.
+    const outcomeUnknown = review.plan !== null && review.failure.effectAttempted !== false
+      && isActionOutcomeUnknownErrorCodeV1(review.failure.errorCode);
     const planChanged = review.failure.errorCode === 'plan_changed';
+    const prerequisite = describeActionExecutionPrerequisite(review.failure.errorCode);
+    // Nothing changed: the missing access is set on Security, and a refresh can't supply it.
+    const needsAdmin = prerequisite?.recovery === 'machine_security';
     const nativeFailure = describeNetworkReviewRefusal(review.failure.errorCode, machine) ?? describeMachineNativeFailureCode(review.failure.errorCode, review.failure.details)
-      ?? describeActionExecutionPrerequisite(review.failure.errorCode)?.message;
+      ?? (needsAdmin ? t('machineDetailPage.network.changeNeedsAdmin', { machine }) : prerequisite?.message);
     // The firewall owner's closed result: a verified restoration means the Machine is back as it was.
     const details = MachineReachabilityConfigureFailureDetailsV1Schema.safeParse(review.failure.details);
     const rolledBack = details.success && 'status' in details.data && details.data.status === 'rolledBack'
@@ -1119,22 +1224,29 @@ function NetworkReviewFoot(
       <ItemGroup surface="none">
         <SurfaceStateCard
           testID="machine-network-review-failed"
-          kind="error"
+          kind={outcomeUnknown ? 'warning' : 'error'}
           layout="inline"
+          accessibilitySemantics="alert"
           title={t(
-            review.plan
-              ? 'machineDetailPage.network.applyFailed'
-              : 'machineDetailPage.network.prepareFailed',
+            outcomeUnknown ? SETTLED_KEYS.outcome_unknown
+              : review.plan ? 'machineDetailPage.network.applyFailed' : 'machineDetailPage.network.prepareFailed',
             { machine },
           )}
-          reason={rolledBack
+          diagnosticCode={outcomeUnknown ? review.failure.errorCode : undefined}
+          reason={outcomeUnknown ? undefined : rolledBack
             ? t('machineDetailPage.network.rolledBack', { machine })
             : providerRefused
               ? t('machineDetailPage.network.providerRefused', { machine })
               : planChanged ? t('machineDetailPage.network.planChanged')
                 : nativeFailure ? nativeFailure
                   : t(review.plan ? 'machineDetailPage.network.applyRecovery' : 'machineDetailPage.network.prepareRecovery')}
-          action={{
+          action={needsAdmin ? {
+            label: t('machineDetailPage.security.grade.recoverAdminAccess'),
+            onPress: () => {
+              props.controls.onCancel();
+              props.onOpenSecurity();
+            },
+          } : {
             label: t('common.refresh'),
             onPress: () => {
               props.controls.onCancel();
@@ -1159,16 +1271,16 @@ function NetworkReviewFoot(
   const change = review.kind === 'preparing' ? review.change : plan?.basis.change ?? null;
   const firewallIntent = plan?.basis.firewallTransition?.intent;
   const reviewedPublicSsh = firewallIntent?.kind === 'retainSsh' ? firewallIntent.publicSsh : null;
-  const sshClosureWarning =
-    review.kind === 'review' && change?.kind === 'posture' &&
-    (reviewedPublicSsh?.kind === 'closed' ||
-      saved?.management.publicSsh.kind === 'open' && change.posture.management.publicSsh.kind === 'closed') &&
-    !change.posture.management.independentRecovery
-      ? change.posture
-      : null;
+  const showFirstSaveValues = plan?.basis.currentPostureRevision === null && !plan.basis.firewallTransition;
+  // A row that records an already closed port does not describe a closure.
+  const closingSsh = change?.kind === 'posture' && (reviewedPublicSsh
+    ? reviewedPublicSsh.kind === 'closed'
+    : saved?.management.publicSsh.kind === 'open' && change.posture.management.publicSsh.kind === 'closed');
+  const sshClosureWarning = review.kind === 'review' && change?.kind === 'posture'
+    && closingSsh && !change.posture.management.independentRecovery ? change.posture : null;
   const changes =
     change?.kind === 'posture'
-      ? describePostureChanges(saved, change.posture, props.providerTitle, reviewedPublicSsh)
+      ? describePostureChanges(saved, change.posture, props.providerTitle, reviewedPublicSsh, showFirstSaveValues)
       : change?.kind === 'privateNetwork'
         ? [{
             key: 'private-network',
@@ -1182,12 +1294,10 @@ function NetworkReviewFoot(
             value: t(change.intent === 'leave' ? 'machineDetailPage.network.leaveNetwork' : 'machineDetailPage.network.joinNetwork'),
           }]
         : [];
-  // Closing SSH is the one change whose risk is losing the way back in: the review says what Happier checked
-  // first and which ways in remain afterwards, from the same observation the page shows (lab reachability/closeonly).
-  const closingSsh = changes.some((entry) => entry.key === 'public-ssh')
-    && (reviewedPublicSsh ?? (change?.kind === 'posture' ? change.posture.management.publicSsh : null))?.kind === 'closed';
-  // Saved as closed while SSH still answers: the review has no other change to show.
-  const stillClosingSsh = closingSsh || changes.length === 0 && change?.kind === 'posture' && change.posture.management.publicSsh.kind === 'closed';
+  const isUnchangedFirstSave = showFirstSaveValues && hasNoRetainedSshEndpoints(plan?.basis.nativeFirewall);
+  // Saved as closed while SSH still answers: first-save values are only a summary of the planned posture.
+  const stillClosingSsh = closingSsh || (!isUnchangedFirstSave && (showFirstSaveValues || changes.length === 0)
+    && change?.kind === 'posture' && change.posture.management.publicSsh.kind === 'closed');
   if (review.kind === 'review' && stillClosingSsh && !plan?.basis.firewallTransition && isHappierFirewallOff(plan?.basis.nativeFirewall)) {
     return (
       <ItemGroup surface="none">
@@ -1213,16 +1323,27 @@ function NetworkReviewFoot(
     : change?.kind === 'privateNetwork'
       ? t(change.intent === 'leave' ? 'machineDetailPage.network.leaveNetwork' : 'machineDetailPage.network.joinNetwork')
       : t('machineDetailPage.network.apply');
+  const title = t(closingSsh ? 'machineDetailPage.network.reviewTitleCloseSsh' : 'machineDetailPage.network.reviewTitle', { machine });
+  const description = isUnchangedFirstSave ? undefined : t('machineDetailPage.network.reviewDescription', { machine });
+  const applyDisabled = review.kind !== 'review';
+  const applyLoading = review.kind === 'applying' && approval === null;
   return (
     <>
+    {props.setChrome ? (
+      <NetworkReviewSheetChrome
+        setChrome={props.setChrome}
+        title={title}
+        subtitle={description ?? null}
+        primary={primaryTitle}
+        disabled={applyDisabled}
+        loading={applyLoading}
+        onApply={props.controls.onApply}
+        onCancel={props.controls.onCancel}
+      />
+    ) : null}
     <ItemGroup
       testID="machine-network-review-card"
-      title={closingSsh
-        ? t('machineDetailPage.network.reviewTitleCloseSsh', { machine })
-        : t('machineDetailPage.network.reviewTitle', { machine })}
-      description={t('machineDetailPage.network.reviewDescription', {
-        machine,
-      })}
+      {...(props.setChrome ? { header: 'none' as const } : { title, description })}
     >
       {closingSsh && observation ? (
         <>
@@ -1321,15 +1442,15 @@ function NetworkReviewFoot(
       && accessProviderRefsEqualV1(change.selection.provider, builtinTailscaleMembershipSelection.provider) ? (
       <TailnetConnectionWarning intent={change.intent} testID="machine-network-tailnet-warning" />
     ) : null}
-    {/* The decision sits after the review's sheet (SectionButtonRow contract), not inside it; a phone pins it. */}
-    <NetworkDecision>
+    {/* The decision sits after the review's sheet (SectionButtonRow contract), not inside it. */}
+    {props.setChrome ? null : <NetworkDecision>
       <SectionButtonRow>
         <RoundButton
           testID="machine-network-apply"
           size="small"
           title={primaryTitle}
-          disabled={review.kind !== 'review'}
-          loading={review.kind === 'applying' && approval === null}
+          disabled={applyDisabled}
+          loading={applyLoading}
           onPress={props.controls.onApply}
         />
         <RoundButton
@@ -1340,12 +1461,12 @@ function NetworkReviewFoot(
           onPress={props.controls.onCancel}
         />
       </SectionButtonRow>
-    </NetworkDecision>
+    </NetworkDecision>}
     </>
   );
 }
 
-/** A Network decision row: in flow on a wide page, in the Machine page's pinned bar on a phone. */
+/** A Network decision row: in flow on a wide page, in the Machine page's pinned bar on a phone (a review's own is in its sheet). */
 function NetworkDecision(props: Readonly<{ children: React.ReactNode }>) {
   const pinned = React.useContext(MachinePagePinnedBarContext) !== null;
   return (
@@ -1360,26 +1481,31 @@ function isHappierFirewallOff(native: MachineReachabilityPlanV1['basis']['native
   return native?.status === 'available' && native.ownedTable === 'absent';
 }
 
+function hasNoRetainedSshEndpoints(native: MachineReachabilityPlanV1['basis']['nativeFirewall']): boolean {
+  return native?.status === 'available' && native.retainedSshEndpoints.length === 0;
+}
+
 function describePostureChanges(
   saved: MachineReachabilityPostureV1 | null,
   next: MachineReachabilityPostureV1,
   providerTitle: MachineNetworkProviderTitle,
   reviewedPublicSsh: MachineReachabilityPostureV1['management']['publicSsh'] | null,
+  showFirstSaveValues: boolean,
 ) {
   const changes: { key: string; title: string; value: string }[] = [];
-  if (reviewedPublicSsh || saved && saved.management.publicSsh.kind !== next.management.publicSsh.kind) {
+  if (showFirstSaveValues || reviewedPublicSsh || saved && saved.management.publicSsh.kind !== next.management.publicSsh.kind) {
     changes.push({
       key: 'public-ssh',
       title: t('machineDetailPage.network.publicSsh'),
       value: t(
         (reviewedPublicSsh ?? next.management.publicSsh).kind === 'open'
           ? 'machineDetailPage.network.on'
-          : 'machineDetailPage.network.off',
+          : showFirstSaveValues ? 'machineDetailPage.network.publicSshClosed' : 'machineDetailPage.network.off',
       ),
     });
   }
   if (
-    saved && saved.defaultServiceIngress !== next.defaultServiceIngress
+    showFirstSaveValues || saved && saved.defaultServiceIngress !== next.defaultServiceIngress
     && !sameStrictJsonValue(saved.defaultServiceIngress, next.defaultServiceIngress, { omitUndefinedObjectMembers: true })
   ) {
     changes.push({
@@ -1509,6 +1635,7 @@ function describeNetworkReviewRefusal(code: unknown, machine: string): string | 
     case 'provider_unreachable': return t('machineDetailPage.network.joinNotRunning', { machine });
     case 'local_admin_api_accessible': return t('machineDetailPage.network.tailscaleSocketReachable');
     case 'local_admin_api_containment_unavailable': return t('machineDetailPage.network.tailscaleSocketUnverified');
+    case 'ssh_open_port_conflict': return t('machineDetailPage.network.sshOpenPortConflict');
     default: return null;
   }
 }

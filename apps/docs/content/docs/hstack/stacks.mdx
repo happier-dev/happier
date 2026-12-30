@@ -561,14 +561,14 @@ This creates a fresh Account and writes its recovery key only to the specified f
 | check | proves |
 |---|---|
 | `roles` | the server and daemon each run their selected source revision (selected = loaded) |
-| `key_login` | the server issues key challenges, which "Use a key" sign-in needs. A server without `HAPPIER_CANONICAL_SERVER_URL` answers 503 here. |
+| `key_login` | the server issues key challenges, which "Recovery key" sign-in needs. A server without `HAPPIER_CANONICAL_SERVER_URL` answers 503 here. |
 | `cli_auth` | the stack CLI is signed in |
 | `seeded_data` | `session list` returns the seeded Sessions, including the long transcripts |
 | `agent_turn` | a Claude Session started by the daemon answers a prompt through the fake Claude, then is stopped and archived |
 
 `reset` seeds a new Account with the bed's profile (or `--profile`), signs the CLI in again, restarts the daemon and runs `check`. Earlier Accounts stay in the bed's own database, unseen by the new one. After a reset, clear the app's data on a device or simulator before signing in again to clear the previous server's transport details.
 
-The recovery key is written only to `~/.happier/stacks/<bed>/qa-bed/account.key` (mode 0600). `seed.json` next to it holds counts and Session ids. Neither is printed. Sign in to the web app or a device with "Use a key", filling the key from that file. In a browser, use an asserted `locator.fill`; on a device, use a temporary file or the simulator pasteboard. Never type it or put it on a command line.
+The recovery key is written only to `~/.happier/stacks/<bed>/qa-bed/account.key` (mode 0600). `seed.json` next to it holds counts and Session ids. Neither is printed. Sign in to the web app or a device with "Recovery key", filling the key from that file. In a browser, use an asserted `locator.fill`; on a device, use a temporary file or the simulator pasteboard. Never type it or put it on a command line.
 
 Clients:
 
@@ -830,7 +830,7 @@ hstack stack daemon <stack> start --identity=account-a
 hstack stack daemon <stack> stop  --identity=account-a
 ```
 
-In 0.3 development, add `--retire` to end the named identity's hosted Sessions before shutdown. The command returns once the daemon has exited.
+In 0.3 development, add `--retire` to end the named identity's hosted Sessions before shutdown. Successful retirement returns after the daemon exits. If Session cleanup fails, the command reports the affected Sessions and stops any daemon it started for retirement. If that stop fails, the command displays the ordinary stop command to run.
 
 In 0.3 development, add `--runtime=source` to daemon start to prepare current daemon/plugin source on its observed host. It activates that source through the same Session-preserving replacement path as source restart, including when an older daemon is already running.
 

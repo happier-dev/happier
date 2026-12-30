@@ -89,3 +89,12 @@ export function observeWebRetainedPresentationLayout(node: unknown, measure: () 
     queueMicrotask(observeAnimations);
     return () => { active = false; observer.disconnect(); };
 }
+
+export function scrollTargetCanMoveNode(target: EventTarget | null, node: unknown): boolean {
+    if (typeof window !== 'undefined' && target === window) return true;
+    if (typeof document !== 'undefined' && target === document) return true;
+    if (typeof Node !== 'undefined' && target instanceof Node && node instanceof Node) {
+        return target === node || target.contains(node);
+    }
+    return false;
+}

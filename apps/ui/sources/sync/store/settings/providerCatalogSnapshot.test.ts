@@ -302,7 +302,7 @@ describe('scoped Provider row publication', () => {
         if (projection.status !== 'success') throw new Error('Expected successful fixture');
         const publish = beginProviderModelProjectionRead(scope, 'credential-a', 'models');
         publish(projection);
-        expect(getProviderModelProjectionSnapshot(scope, 'credential-a', 'models')).toBe(projection);
+        expect(getProviderModelProjectionSnapshot(scope, 'credential-a', 'models')?.value).toBe(projection);
         applyProviderCatalogSnapshot(scope, { status: 'unavailable', reason: 'account-mode-mismatch' }, true);
         expect(getProviderModelProjectionSnapshot(scope, 'credential-a', 'models')).toBeNull();
         publish(projection);
@@ -321,7 +321,7 @@ describe('scoped Provider row publication', () => {
         const latest = projection('agent:happier.agent.codex/codex');
         publishLater(latest);
         publishEarlier(projection('agent:happier.agent.claude/claude'));
-        expect(getProviderModelProjectionSnapshot(scope, 'credential-a', 'models')).toBe(latest);
+        expect(getProviderModelProjectionSnapshot(scope, 'credential-a', 'models')?.value).toBe(latest);
         expect(getProviderModelProjectionSnapshot(scope, 'credential-b', 'models')).toBeNull();
         expect(getProviderModelProjectionSnapshot(scope, 'credential-a', 'different-query')).toBeNull();
         expect(getProviderModelProjectionSnapshot({ ...scope, accountId: 'other' }, 'credential-a', 'models')).toBeNull();

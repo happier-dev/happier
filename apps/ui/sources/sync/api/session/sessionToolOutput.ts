@@ -3,12 +3,13 @@ import {
     createSessionToolOutputBindingV1,
     readSessionToolOutputBindingV1,
     SessionToolOutputBodyV1Schema,
-    type SessionToolOutputBodyV1,
+    restoreSessionToolOutputBodyV1,
 } from '@happier-dev/protocol/sessions/messages/sessionToolOutputBindingV1';
 import { fetchSessionMessagesPage } from '@happier-dev/sync-client';
 import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { resolveSessionContentReader } from '@/sync/encryption/scopedAccountEncryption';
 import type { SessionToolOutputOpenResult } from '@/sync/encryption/sessionEncryption';
 import { serverFetch } from '@/sync/http/client';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -27,7 +28,7 @@ export type SessionToolOutputReadTarget = Readonly<{
     signal: AbortSignal;
 }>;
 
-function openPlainToolOutput(sessionId: string, row: SessionMessageV1, shell: unknown): SessionToolOutputOpenResult {
+export function openPlainToolOutput(sessionId: string, row: SessionMessageV1, shell: unknown): SessionToolOutputOpenResult {
     const binding = readSessionToolOutputBindingV1(shell);
     const availability = row.toolOutputAvailability;
     const part = row.toolOutputPart;
@@ -41,22 +42,7 @@ function openPlainToolOutput(sessionId: string, row: SessionMessageV1, shell: un
     return body.success ? { status: 'available', body: body.data } : { status: 'corrupt' };
 }
 
-function restoreResult(
-    output: Record<string, unknown>, body: SessionToolOutputBodyV1,
-): Record<string, unknown> | null {
-    const restored = { ...output, ...body.fields };
-    if (!body.textBlocks.length) return restored;
-    if (!Array.isArray(output.content)) return null;
-    const blocks = [...output.content];
-    for (const { index, text } of body.textBlocks) {
-        const block: unknown = blocks[index];
-        if (!isRecord(block) || block.type !== 'text' || block.text !== '') return null;
-        blocks[index] = { ...block, text };
-    }
-    return { ...restored, content: blocks };
-}
-
-function readResult(shell: unknown, opened: SessionToolOutputOpenResult, toolUseId: string): SessionToolOutputRead {
+export function readSessionToolOutputResult(shell: unknown, opened: SessionToolOutputOpenResult, toolUseId: string): SessionToolOutputRead {
     if (opened.status === 'unavailable' || opened.status === 'corrupt') return { status: opened.status };
     const record = isRecord(shell) && shell.role === 'agent' && isRecord(shell.content) && shell.content.type === 'acp'
         ? shell.content.data
@@ -65,7 +51,7 @@ function readResult(shell: unknown, opened: SessionToolOutputOpenResult, toolUse
     if (opened.status === 'expired') return opened;
     if (opened.status === 'inline') return { status: 'available', result: record.output };
     if (opened.status !== 'available' || !isRecord(record.output)) return { status: 'corrupt' };
-    const result = restoreResult(record.output, opened.body);
+    const result = restoreSessionToolOutputBodyV1(record.output, opened.body);
     return result ? { status: 'available', result } : { status: 'corrupt' };
 }
 
@@ -96,13 +82,14 @@ export async function readSessionToolOutput(
                 page.nextBeforeSeq != null || page.nextAfterSeq != null) return unavailable;
             if (session.encryptionMode === 'plain') {
                 if (row.content.t !== 'plain') return { status: 'corrupt' };
-                return readResult(row.content.v, openPlainToolOutput(sessionId, row, row.content.v), toolUseId);
+                return readSessionToolOutputResult(row.content.v, openPlainToolOutput(sessionId, row, row.content.v), toolUseId);
             }
-            const encryption = authority.context.encryption?.getSessionEncryption(sessionId);
+            const { encryption: accountEncryption, targetServerId } = authority.context;
+            const encryption = resolveSessionContentReader(accountEncryption, targetServerId)?.getSessionEncryption(sessionId);
             if (!encryption) return unavailable;
             const opened = await encryption.decryptMessage(row, { toolOutput: true, signal: guard.signal });
             guard.check();
-            return opened ? readResult(opened.content, opened.toolOutput, toolUseId) : unavailable;
+            return opened ? readSessionToolOutputResult(opened.content, opened.toolOutput, toolUseId) : unavailable;
         }));
     } catch {
         return unavailable;

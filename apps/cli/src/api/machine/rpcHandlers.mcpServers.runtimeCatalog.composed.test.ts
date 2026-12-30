@@ -14,6 +14,7 @@ import { resolveAccountSettingsCachePath } from '@/settings/accountSettings/acco
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { registerMachineMcpServersRpcHandlers } from './rpcHandlers.mcpServers';
 import { probeMcpStdioServerTools } from '@/mcp/servers/probeMcpStdioServerTools';
+import { startTestMcpHttpServer } from '@/mcp/bridges/remoteMcpBridge.testkit';
 import { PromptLibraryCatalogKeyV1Schema, PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -658,6 +659,44 @@ describe('Machine MCP catalog admission', () => {
     } finally {
       await fixture.dispose();
     }
+  });
+
+  it('previews both plugin siblings and tests only the executable selected by id', async () => {
+    const pluginId = 'acme.mcp-siblings';
+    const httpId = mcpPluginItemIdV1({ pluginId, localId: 'tools' });
+    const stdioId = mcpPluginItemIdV1({ pluginId, localId: 'local' });
+    const missingProgram = 'mcproute-fixture-program-not-installed';
+    const { rpcHandlerManager } = register({ realProbe: true,
+      env: { ...process.env, HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1' },
+      rules: [{ id: 'keep-local-off', serverId: stdioId,
+        enabled: false, target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1 }],
+    });
+    await publishRunningAccount();
+    const remote = await startTestMcpHttpServer();
+    onTestFinished(() => remote.stop());
+    const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+      happyHomeDir: configuration.happyHomeDir,
+      resolveContributes: async happyHomeDir => createResolvedContributionRegistry(await resolvePluginContributes({ happyHomeDir })),
+      plugins: [{ manifest: createPluginManifestV2Fixture({ id: pluginId, contributes: {
+        systemTools: [{ id: 'local-program', title: 'Local program', executableNames: [missingProgram] }],
+        mcp: { servers: [
+          { id: 'tools', title: 'HTTP tools', kind: 'static', transport: { kind: 'http', url: remote.url } },
+          { id: 'local', title: 'Local tools', kind: 'static',
+            transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'local-program' } } },
+        ] },
+      } }), files: { 'daemon.mjs': 'export function activate() {}' } }],
+    });
+    onTestFinished(() => fixture.dispose());
+    const target = { machineId: 'm1', directory: process.cwd() };
+    const http = await rpcHandlerManager.invokeLocal(RPC_METHODS.DAEMON_MCP_SERVERS_TEST, { ...target, t: 'byId', serverId: httpId });
+    expect(http, JSON.stringify(http)).toMatchObject({ ok: true, toolNamesSample: ['echo'] });
+    const preview = DaemonMcpServersPreviewResponseSchema.parse(await rpcHandlerManager.invokeLocal(
+      RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, { ...target, agentId: 'claude' },
+    ));
+    expect(preview).toMatchObject({ ok: true, mcp: { items: expect.arrayContaining([expect.objectContaining({ id: httpId }),
+      expect.objectContaining({ id: stdioId, selected: false })]) } });
+    await expect(rpcHandlerManager.invokeLocal(RPC_METHODS.DAEMON_MCP_SERVERS_TEST, { ...target, t: 'byId', serverId: stdioId }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'materialization_failed', error: expect.stringContaining(missingProgram) });
   });
 
   it('tests a saved row server with Windows binding roots and nullable env patches', async () => {

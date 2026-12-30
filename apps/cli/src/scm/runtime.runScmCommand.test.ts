@@ -4,9 +4,11 @@ import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { devNull, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { createGitScmBackendRuntimeRegistration } from '../../../../packages/plugins/scm-git/src/backend';
+import { createRegisteredScmBackendAdapter } from './pluginBackends/registeredScmBackendAdapter';
 import { runWithAdmittedScmRequesterCredentials } from './accountScope';
 import { runWithScmCommandOperation } from './commandOperation';
 
@@ -157,6 +159,37 @@ const probeScmExecutableAvailable: typeof probeCanonicalScmExecutableAvailable =
     });
 
 describe('runScmCommand output limits', () => {
+    it('reads a registered Git history page using the hosted Session budget', async () => {
+        const cwd = mkdtempSync(join(tmpdir(), 'happier-scm-hosted-history-'));
+        const registration = createGitScmBackendRuntimeRegistration();
+        const backend = createRegisteredScmBackendAdapter({
+            definition: { id: 'git', kind: 'git' },
+            qualifiedId: 'happier.scm.git/git', executableDefinition: registration.runtime!, registration,
+            scmCommandRunner: runner,
+        });
+        const context = { cwd, projectKey: `test:${cwd}`, detection: { isRepo: true, rootPath: cwd, mode: '.git' as const } };
+        const subject = 'history '.repeat(64).trim();
+        try {
+            initRepo(cwd);
+            execFileSync('git', ['commit', '--allow-empty', '-m', subject], { cwd, stdio: 'pipe' });
+            const gitExecPath = execFileSync('git', ['--exec-path'], { cwd, encoding: 'utf8' }).trim();
+            const binPath = [gitExecPath, join(gitExecPath, '..', '..', 'bin')].join(delimiter);
+            vi.stubEnv('HAPPIER_SCM_MAX_OUTPUT_BYTES', '256');
+            const history = () => backend.logList({ context, request: { cwd, limit: 1 } });
+            await expect(history()).resolves.toMatchObject({ success: false, error: expect.stringContaining('(256 bytes)') });
+            await runAddedHostedSession({
+                environment: { PATH: binPath, HAPPIER_SCM_MAX_OUTPUT_BYTES: '2048' },
+                workingDirectory: cwd, end() {},
+            }, async () => {
+                const result = await history();
+                expect(result, JSON.stringify(result)).toMatchObject({ success: true, entries: [{ subject }] });
+            });
+        } finally {
+            vi.unstubAllEnvs();
+            rmSync(cwd, { recursive: true, force: true });
+        }
+    });
+
     it('pushes with the invoking hosted Session global Git configuration', async () => {
         const root = mkdtempSync(join(tmpdir(), 'happier-scm-session-push-'));
         const workspace = join(root, 'workspace');

@@ -3,7 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { log } from '@/utils/logging/log';
 import { acquireAccountChangePublicationLocksInTx, markAccountsChanged, type AccountChangePublication } from '@/app/changes/markAccountChanged';
 import { deleteHiddenSessionDraftsInTx, tombstoneSessionDraftsForLifecycleInTx, tombstoneSessionDraftsForSessionsInTx } from '@/app/account/sessionDrafts/sessionDraftService';
-import { SessionDeletedChangeHintV1Schema } from '@happier-dev/protocol/changes';
+import { SessionDeletedChangeHintV1Schema, SessionPhysicallyDeletedChangeHintV2Schema } from '@happier-dev/protocol/changes';
 
 const SESSION_DELETED_CHANGE_HINT = SessionDeletedChangeHintV1Schema.parse({
     v: 1,
@@ -16,6 +16,7 @@ import { hasSessionFollowSessionSource } from '@/app/session/follow/sessionFollo
 import { publishSessionProviderBrokerConsumersChangedInTx } from '@/app/providers/brokerConsumerChanges';
 import { readNativeCredentialPolicyPublicationAccountIdsInTx } from '@/app/teams/credentials/nativePolicyChanges';
 import { publishSessionAfterCommit } from '@/app/session/publishSessionAfterCommit';
+import { removeHomeSessionInputPictureCustodyInTx } from '@/app/session/inputPictures/homeSessionInputPictures';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 import {
@@ -26,9 +27,14 @@ import {
 } from './deleteSessionTree';
 import { applyManagedCreationScopeEndInTx } from '@/app/machines/managed/managedCreationBirth';
 import { emitSessionDeletedUpdate } from './emitSessionDeletedUpdate';
-import { loadSessionDeleteRecipients } from './loadSessionDeleteRecipients';
-import { readStoredSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
+import { loadSessionDeleteRecipients, type SessionDeleteTarget } from './loadSessionDeleteRecipients';
+import { readRetainedCommittedSessionInputMachineTarget, readRetainedSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
 import { readMachineOnlineAvailabilityDiagnostic } from '@/app/machines/machineStateGuards';
+
+const SESSION_PHYSICALLY_DELETED_CHANGE_HINT = SessionPhysicallyDeletedChangeHintV2Schema.parse({
+    v: 2,
+    lifecycle: 'deleted',
+});
 
 /**
  * Deletion outcomes are kept apart because callers act on them differently.
@@ -71,6 +77,14 @@ type DeleteSessionWithRecipientsParams = DeleteOwnedSessionParams
         ownerAccountId: string;
     }>);
 
+async function readSessionDeletionMachine(tx: Tx, session: SessionDeleteTarget) {
+    const target = readRetainedSessionMachineBinding(session);
+    return target ? tx.machine.findUnique({
+        where: { id: target.machineId },
+        select: { accountId: true, active: true },
+    }) : null;
+}
+
 export async function deleteOwnedSession(
     params: DeleteOwnedSessionParams,
 ): Promise<DeleteOwnedSessionResult> {
@@ -80,7 +94,14 @@ export async function deleteOwnedSession(
                 tx,
                 [params.sessionId],
                 params.ownerAccountId ? [params.ownerAccountId] : [],
-                { includeLifecyclePublications: true },
+                {
+                    includeLifecyclePublications: true,
+                    readAdditionalAccountIdsInTx: async tx => {
+                        const session = await loadSessionDeleteRecipients(tx, params);
+                        const machine = session && await readSessionDeletionMachine(tx, session);
+                        return machine ? [machine.accountId] : [];
+                    },
+                },
             );
             return await deleteSessionWithRecipientsInTx(tx, params, { outerCursorLocksAcquired: true });
         }, {
@@ -112,6 +133,7 @@ export async function deleteRetiredAccountSessionsInTx(
                 { grants: { some: {} } },
                 { managedCreationId: { not: null } },
                 { followSourceEdges: { some: {} } },
+                { followExecutionRunSourceEdges: { some: {} } },
                 { followDestinationEdges: { some: {} } },
                 { teamCredentialBindings: { some: {} } },
                 { usageEvents: { some: { teamCredentialResourceId: { not: null } } } },
@@ -207,14 +229,12 @@ export async function deleteSessionWithRecipientsInTx(
     }
 
     const isIndividualDelete = params.reason === 'user_request';
+    const machine = params.reason !== 'account_erasure' ? await readSessionDeletionMachine(tx, session) : null;
     if (isIndividualDelete && session.active) {
         // A stopped daemon cannot perform native cleanup. The Session's runner
         // may still publish as active; explicit owner deletion may retire that
         // history while its managed folder stays on the offline Machine.
-        const target = readStoredSessionMachineBinding(session);
-        const machine = target ? await tx.machine.findUnique({ where: { id: target.machineId },
-            select: { active: true } }) : null;
-        if (!machine || !readMachineOnlineAvailabilityDiagnostic(machine, true)) {
+        if (session.archivedAt !== null || !machine || !readMachineOnlineAvailabilityDiagnostic(machine, true)) {
             return { ok: false, error: 'active' } as const;
         }
     }
@@ -228,6 +248,10 @@ export async function deleteSessionWithRecipientsInTx(
     const grantedAccountIds = await resolveSessionGrantedAccountIdsInTx(tx, { sessionId: params.sessionId });
     const recipientAccountIds = new Set<string>(grantedAccountIds);
     recipientAccountIds.add(session.accountId);
+    // The installed Account's feed drives Computer cleanup for guest Sessions.
+    const deletionAccountIds = machine && !recipientAccountIds.has(machine.accountId)
+        ? [...recipientAccountIds, machine.accountId]
+        : [...recipientAccountIds];
 
     const { followEdges, managerEdges, hasWorkflowFollowEdge } = await readSessionDeleteFollowEdgesInTx(tx, params.sessionId);
     const runnerActivation = await tx.ephemeralRunnerActivation.findFirst({
@@ -241,7 +265,7 @@ export async function deleteSessionWithRecipientsInTx(
     const relationRecipients = relationSessionIds.length > 0
         ? await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, { sessionIds: relationSessionIds })
         : new Map<string, readonly string[]>();
-    await acquireAccountChangePublicationLocksInTx(tx, [...recipientAccountIds, ...[...relationRecipients.values()].flat(),
+    await acquireAccountChangePublicationLocksInTx(tx, [...deletionAccountIds, ...[...relationRecipients.values()].flat(),
         ...await readNativeCredentialPolicyPublicationAccountIdsInTx(tx, { sessionIds: [params.sessionId] }),
         ...(runnerActivation ? [runnerActivation.creatorAccountId] : [])]);
 
@@ -288,13 +312,17 @@ export async function deleteSessionWithRecipientsInTx(
         afterSessionWriteBoundary: async () => {
             if (session.archivedAt === null && session.managedCreationId) {
                 await applyManagedCreationScopeEndInTx(tx, { managedId: session.managedCreationId, accountId: session.accountId,
-                    source: { kind: 'session', sessionId: session.id }, endedAt: Date.now(), sessionDeleted: true });
+                    source: { kind: 'session', sessionId: session.id }, endedAt: Date.now(),
+                    accountErasure: params.reason === 'account_erasure' });
             }
             await publishSessionProviderBrokerConsumersChangedInTx(tx, params.sessionId);
-            recipientCursors.push(...await markAccountsChanged(tx, { accountIds: [...recipientAccountIds],
-                kind: 'session', entityId: params.sessionId, hint: SESSION_DELETED_CHANGE_HINT }));
+            recipientCursors.push(...await markAccountsChanged(tx, { accountIds: deletionAccountIds,
+                kind: 'session', entityId: params.sessionId,
+                hint: params.reason === 'account_erasure' ? SESSION_DELETED_CHANGE_HINT : SESSION_PHYSICALLY_DELETED_CHANGE_HINT }));
         },
     });
+    const placement = readRetainedCommittedSessionInputMachineTarget(session);
+    if (placement && 'kind' in placement) await removeHomeSessionInputPictureCustodyInTx(tx, [session.id]);
 
     afterTx(tx, () => {
         log(

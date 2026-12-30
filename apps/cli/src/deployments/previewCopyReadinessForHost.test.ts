@@ -9,16 +9,22 @@ import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonV
 
 const unexpectedDefinition = async () => { throw new Error('The original graph should only be needed for unresolved managed data'); };
 
-it.each(['restored', 'rolledBack', 'review-only', 'foreign-child', 'wrong-database'] as const)(
+it.each(['restored', 'logical-database', 'shadowed-database', 'unsupported-provider',
+    'rolledBack', 'review-only', 'foreign-child', 'wrong-database'] as const)(
     'requires the original native copy result before a preview app may start again: %s', async outcome => {
         const child = createLiveDeploymentEnvironmentDetailFixture();
         child.content.previewCreationRunId = 'creation-run';
         child.content.template = { templateRef: { sourceId: 'data', itemId: 'postgres', version: '1',
             ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } },
             definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}` }, services: ['database'],
-            data: [{ engine: 'postgres', service: 'database', variables: { database: 'DB_NAME' },
-                logicalBackup: { adapter: 'postgres-v1', database: 'DB_NAME' } }] };
-        child.content.bindings = [{ purpose: 'variable', phase: 'runtime', name: 'DB_NAME', source: { kind: 'value', value: 'app' } }];
+            data: [{ engine: outcome === 'unsupported-provider' ? 'mysql' : 'postgres', service: 'database',
+                ...(outcome === 'logical-database' ? {} : { variables: { database: 'DB_NAME' } }),
+                logicalBackup: { adapter: outcome === 'unsupported-provider' ? 'mysql-v1' : 'postgres-v1', database: 'DB_NAME' } }] };
+        child.content.bindings = [
+            ...(outcome === 'shadowed-database' ? [{ purpose: 'variable', phase: 'build', name: 'DB_NAME',
+                source: { kind: 'value', value: 'build_does_not_restore' } } as const] : []),
+            { purpose: 'variable', phase: 'runtime', name: 'DB_NAME', source: { kind: 'value', value: 'app' } },
+        ];
         const index = { id: 'confirm', runId: 'creation-run', sequence: '0', parentRecordId: null, memberOrdinal: '0',
             attempt: '0', contentRevision: '0', lifecycle: 'completed', createdAt: '2026-11-10T00:00:00.000Z',
             updatedAt: '2026-11-10T00:00:01.000Z' };
@@ -36,8 +42,13 @@ it.each(['restored', 'rolledBack', 'review-only', 'foreign-child', 'wrong-databa
                         destination: { kind: 'database', service: 'database', database: outcome === 'wrong-database' ? 'other' : 'app' } },
                     ...(outcome === 'review-only' ? {} : { output: outcome === 'rolledBack'
                         ? { kind: 'rolledBack', verified: false, nextAction: 'review', evidence: {} } : successful }) } } }] });
-        expect(await readPreviewCopyReadinessForHost(child, { readInvocations: async () => page,
-            readCreationDefinition: unexpectedDefinition })).toBe(outcome === 'restored');
+        const result = readPreviewCopyReadinessForHost(child, { readInvocations: async () => page,
+            readCreationDefinition: unexpectedDefinition });
+        if (outcome === 'unsupported-provider') {
+            await expect(result).rejects.toMatchObject({ code: 'unsupported_action' });
+        } else {
+            await expect(result).resolves.toBe(outcome === 'restored' || outcome === 'logical-database' || outcome === 'shadowed-database');
+        }
     });
 
 it.each(['missing', 'not-created', 'review-only', 'main-incomplete', 'legacy-managed', 'restored', 'foreign-parent', 'wrong-runtime', 'wrong-database',

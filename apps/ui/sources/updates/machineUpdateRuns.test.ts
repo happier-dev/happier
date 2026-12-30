@@ -31,7 +31,8 @@ vi.mock('@/sync/ops', () => ({
 }));
 
 import type { UpdateItem } from './items/updateItem';
-import { buildRemoteCliUpdateItem } from './items/buildMachineUpdateItems';
+import { buildAgentCliUpdateItem, buildRemoteCliUpdateItem } from './items/buildMachineUpdateItems';
+import { planUpdateAll } from './items/buildUpdatesSummary';
 
 const runs = await import('./machineUpdateRuns');
 let testSequence = 0;
@@ -265,10 +266,11 @@ describe('runMachineItemUpdate — a remote CLI update is started, then observed
 
     it('a machine\'s unseen "Updated" belongs to its server: opening Updates on another server keeps it', async () => {
         await observeCliUpdate();
-        runs.markUpdateCompletionsSeen({ serverId: 'server-b', accountId: 'account-a' });
+        const visible = [{ ...remoteCli, updateCompleted: true }];
+        runs.markUpdateCompletionsSeen({ serverId: 'server-b', accountId: 'account-a' }, visible);
         expect(runs.readUnseenUpdateCompletions({ serverId: serverA, accountId: 'account-a' }).get(remoteCli.id)).toBe('pendingRemote');
         expect(runs.readUnseenUpdateCompletions({ serverId: 'server-b', accountId: 'account-a' }).size).toBe(0);
-        runs.markUpdateCompletionsSeen({ serverId: serverA, accountId: 'account-a' });
+        runs.markUpdateCompletionsSeen({ serverId: serverA, accountId: 'account-a' }, visible);
         expect(runs.readUnseenUpdateCompletions({ serverId: serverA, accountId: 'account-a' }).size).toBe(0);
     });
 
@@ -323,14 +325,23 @@ describe('runMachineItemUpdate — a remote CLI update is started, then observed
         });
     });
 
-    it('a runtime that finds the tool already current reports "Already up to date", never a failure or "Updated"', async () => {
-        const claude: UpdateItem = { ...remoteCli, id: 'studio:agent:claude', subject: { kind: 'agent-cli', agentId: 'claude' }, title: 'Claude', currentVersion: '2.1.283' };
-        await runs.runMachineItemUpdate(claude, { scope: { serverId: serverA, accountId: 'account-a' } });
-        expect(runs.observeMachineUpdateRun(runs.readMachineUpdateRuns({ serverId: serverA, accountId: 'account-a' }), claude.id)).toMatchObject({
-            running: false,
-            errorMessage: null,
-            alreadyCurrent: true,
-        });
-        expect(runs.readUnseenUpdateCompletions({ serverId: serverA, accountId: 'account-a' }).size).toBe(0);
+    it('offers the same Agent in Update all again when an already-current version pair changes', async () => {
+        const scope = { serverId: serverA, accountId: 'account-a' };
+        const row = (version: string, latestVersion: string) => buildAgentCliUpdateItem({
+            machineId: 'studio', online: true,
+            agent: { agentId: 'claude', title: 'Claude', installed: true, version, latestVersion,
+                updateAvailable: true, update: { supported: true, command: null }, stale: false, platform: { supported: true } },
+            task: runs.observeMachineUpdateRun(runs.readMachineUpdateRuns(scope), 'studio:agent:claude'),
+        })!;
+        await runs.runMachineItemUpdate(row('2.1.283', '2.1.284'), { scope });
+        const unchanged = row('2.1.283', '2.1.284');
+        expect(unchanged).toMatchObject({ state: 'upToDate', alreadyCurrent: true, action: { kind: 'none' } });
+        expect(planUpdateAll([unchanged]).total).toBe(0);
+        expect(runs.readUnseenUpdateCompletions(scope).size).toBe(0);
+
+        for (const changed of [row('2.1.283', '2.1.285'), row('2.1.282', '2.1.284')]) {
+            expect(changed).toMatchObject({ state: 'available', action: { kind: 'run', verb: 'update' } });
+            expect(planUpdateAll([changed]).machines).toEqual([{ machineId: 'studio', itemIds: [unchanged.id] }]);
+        }
     });
 });

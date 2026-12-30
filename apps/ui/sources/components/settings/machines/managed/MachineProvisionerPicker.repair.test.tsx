@@ -76,8 +76,9 @@ function PublishCommands() {
 }
 
 describe('mounted provisioner repair', () => {
-    it.each(['picker', 'guide', 'crabbox', 'configuration', 'configuration.optionsPrerequisite', 'approval.picker', 'configuration.approval', 'missingWithoutRepair', 'repairUnavailable', 'configuration.repairUnavailable', 'projectionOffline', 'projectionTransportUnavailable'] as const)('runs the declared prerequisite repair from %s on the selected controller after confirmation and rechecks', async scenario => {
+    it.each(['picker', 'guide', 'flow.guide', 'flow.continue', 'crabbox', 'configuration', 'configuration.optionsPrerequisite', 'approval.picker', 'configuration.approval', 'missingWithoutRepair', 'repairUnavailable', 'configuration.repairUnavailable', 'projectionOffline', 'projectionTransportUnavailable'] as const)('runs the declared prerequisite repair from %s on the selected controller after confirmation and rechecks', async scenario => {
         const surface = scenario.startsWith('configuration') ? 'configuration' : 'picker';
+        const isFlow = scenario === 'flow.guide' || scenario === 'flow.continue';
         const optionsPrerequisite = scenario === 'configuration.optionsPrerequisite';
         const needsApproval = scenario.includes('approval');
         const repairUnavailable = scenario.endsWith('repairUnavailable');
@@ -148,6 +149,8 @@ describe('mounted provisioner repair', () => {
                 [buildQualifiedPluginContributionKey(optionsIdentity)]: projectedOptions },
         } });
         let repaired = false;
+        let repairAttempts = 0;
+        let canFinishFlowSetup = false;
         let releaseRepair: (() => void) | undefined;
         const repairResponse = scenario === 'picker' ? new Promise<void>(resolve => { releaseRepair = resolve; }) : undefined;
         onTestFinished(() => releaseRepair?.());
@@ -167,7 +170,9 @@ describe('mounted provisioner repair', () => {
         // The real raw-Action transport, continuation and mounted presentation stay composed.
         const repairBoundary = await answerExternalActionAccountForHome(harness, serverId, {
             machineId: machine.id, installationId: 'installation', actionId: 'action.invoke', tokenEpoch: 0,
+            failure: result => result === null ? { errorCode: 'repair_failed', error: 'Could not open provider setup' } : null,
             execute: async (input, { envelope }) => {
+                if (isFlow && ++repairAttempts === 1) return null;
                 if (!needsApproval) {
                     await repairResponse;
                     repaired = true;
@@ -203,8 +208,9 @@ describe('mounted provisioner repair', () => {
         await answerExternalActionAccountForHome(harness, serverId, {
             machineId: machine.id, installationId: 'installation', actionId: 'machines.provisioners.check', tokenEpoch: 0,
             requesterInvocation: 'optional',
-            execute: async () => (repaired && scenario !== 'guide') || optionsPrerequisite ? { available: true } : isCrabbox ? crabboxCheck : {
-                available: false, prerequisites: [{ requirement: { kind: 'systemTool', id: 'native-vm' }, status: 'unavailable',
+            execute: async () => (repaired && scenario !== 'guide' && (!isFlow || canFinishFlowSetup)) || optionsPrerequisite ? { available: true } : isCrabbox ? crabboxCheck : {
+                available: false, ...(scenario === 'flow.continue' ? { code: 'credential_unavailable' } : {}),
+                prerequisites: [{ requirement: { kind: 'systemTool', id: 'native-vm' }, status: 'unavailable',
                   ...(scenario === 'picker' ? { setupSources: runtimeRepairSources() } : {}),
                   ...(scenario === 'missingWithoutRepair' ? {} : { repairAction: { action, input: { tool: 'native-vm' } } }) }],
             },
@@ -224,7 +230,15 @@ describe('mounted provisioner repair', () => {
         const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
         const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
         const { ModalProvider } = await import('@/modal');
-        const contents = <ModalProvider><ListPresentationProvider value="page"><ProjectionReadiness serverId={serverId} />{surface === 'picker' ? <MachineProvisionerPicker serverId={serverId} />
+        function FlowPicker() {
+            const [footer, setFooter] = React.useState<React.ReactNode>(null);
+            return <>
+                <MachineProvisionerPicker serverId={serverId} flow={{ setFooter, onLeave: () => {} }} />
+                {footer}
+            </>;
+        }
+        const contents = <ModalProvider><ListPresentationProvider value="page"><ProjectionReadiness serverId={serverId} />{isFlow ? <FlowPicker />
+            : surface === 'picker' ? <MachineProvisionerPicker serverId={serverId} />
             : <ManagedMachineConfigurationView serverId={serverId} provisioner={buildQualifiedPluginContributionKey(contribution)}
                 {...(optionsPrerequisite ? { initialEnrollmentIdentity: { kind: 'existingUser', role: 'adopted' } as const } : {})}
                 initialController={{ machineId: 'controller', installationId: 'installation' }} />}</ListPresentationProvider></ModalProvider>;
@@ -240,7 +254,8 @@ describe('mounted provisioner repair', () => {
             </CurrentUiContextCommandsProvider>);
         })() : await renderScreen(contents);
         // The picker resolves the published controller; configuration receives the selected controller handoff.
-        const group = provisioner.descriptor.sessionPlacement?.kind === 'controller-local' ? 'local' : 'cloud-sandboxes';
+        // Crabbox is local only once its local container is chosen, so its card starts among the cloud sandboxes.
+        const group = !isCrabbox && provisioner.descriptor.sessionPlacement?.kind === 'controller-local' ? 'local' : 'cloud-sandboxes';
         const card = surface === 'picker' ? `managed-picker.provisioners.${group}.${buildQualifiedPluginContributionKey(contribution)}.action`
             : 'managed-config.repair:systemTool:native-vm';
         const cardOf = () => screen.tree.findAll(node => Array.isArray(node.props.cards)).flatMap(node => node.props.cards)
@@ -265,7 +280,12 @@ describe('mounted provisioner repair', () => {
             else expect(screen.findByTestId(card) !== null || screen.findByTestId('managed-config.error') !== null
                 || screen.findByTestId('managed-config.catalog')?.props.kind === 'error').toBe(true);
         });
-        const repairControl = screen.findByTestId(card) ? card : card.replace(/\.action$/, '');
+        const flowTileId = `managed-picker.provisioners.local.${buildQualifiedPluginContributionKey(contribution)}`;
+        const flowStepId = `managed-picker.provisioners.${buildQualifiedPluginContributionKey(contribution)}`;
+        if (scenario === 'flow.continue') await screen.pressByTestIdAsync(flowTileId);
+        const repairControl = scenario === 'flow.guide' ? `${flowStepId}.guide`
+            : scenario === 'flow.continue' ? 'managed-picker.flow.continue'
+            : screen.findByTestId(card) ? card : card.replace(/\.action$/, '');
         expect({ repairRow: screen.findByTestId(repairControl) !== null,
             catalog: screen.tree.findAll(node => node.props.testID === 'managed-config.catalog').map(node => ({ kind: node.props.kind, code: node.props.diagnosticCode })),
             error: screen.tree.findAll(node => node.props.testID === 'managed-config.error').map(node => ({ kind: node.props.kind, title: node.props.title })) }).toMatchObject({ repairRow: true });
@@ -330,6 +350,26 @@ describe('mounted provisioner repair', () => {
             expect(cardOf()).toMatchObject({ repairPending: true, action: { disabled: true } });
             await act(async () => { releaseRepair!(); });
             await waitForHomeGovernance(() => expect(cardOf()?.repairPending).toBeUndefined());
+        }
+        if (isFlow) {
+            const failureId = `${flowTileId}.repairFailure`;
+            await waitForHomeGovernance(() => {
+                expect(screen.tree.findAll(node => node.props.testID === failureId
+                    && node.props.diagnosticCode === 'repair_failed').length).toBeGreaterThan(0);
+            });
+            await screen.pressByTestIdAsync(repairControl);
+            await waitForHomeGovernance(() => expect(screen.findByTestId('app-shell-confirmation-confirm')).not.toBeNull());
+            await act(async () => { void screen.pressByTestId('app-shell-confirmation-confirm'); });
+            await waitForHomeGovernance(() => expect(cardOf()?.action).toMatchObject({
+                kind: 'retry', label: t('machinePresets.setup.tab.checkAgain'),
+            }));
+            expect(screen.findByTestId(failureId)).toBeNull();
+            canFinishFlowSetup = true;
+            await screen.pressByTestIdAsync(`${flowStepId}.retry`);
+            await waitForHomeGovernance(() => expect(cardOf()?.status.tone).toBe('ready'));
+            expect(screen.findByTestId(failureId)).toBeNull();
+            await screen.unmount();
+            return;
         }
         if (needsApproval) {
             await waitForHomeGovernance(() => expect(settleRepairApproval).toBeTypeOf('function'));

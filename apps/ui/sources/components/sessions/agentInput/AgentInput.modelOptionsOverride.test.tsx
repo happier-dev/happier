@@ -61,8 +61,11 @@ installAgentInputCommonModuleMocks({
     text: async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
         return createTextModuleMock({
-            translate: (key: string, params?: { name?: string }) => {
+            translate: (key: string, params?: { name?: string; agent?: string; mode?: string }) => {
                 if (key === 'agentInput.mode.badgeA11y') return `Mode: ${params?.name ?? ''}`;
+                if (key === 'agentInput.permissionMode.ownDefaultWithAskFirstDescription') {
+                    return `${key}(${params?.agent}, ${params?.mode})`;
+                }
                 return key;
             },
         });
@@ -226,10 +229,6 @@ vi.mock('@/hooks/ui/useKeyboardHeight', () => ({
     useKeyboardHeight: () => 0,
 }));
 
-
-vi.mock('./components/PermissionModePicker', () => ({
-    PermissionModePicker: () => null,
-}));
 
 vi.mock('./components/AgentInputActionMenuPopoverContent', () => ({
     AgentInputActionMenuPopoverContent: (props: any) => {
@@ -684,6 +683,29 @@ describe('AgentInput (modelOptionsOverride)', () => {
         expect(onAcpSessionModeChange).toHaveBeenCalledWith('plan');
     });
 
+    it('opens the Mode picker and requests discovery when only the default is known', async () => {
+        const onOpen = vi.fn();
+        const onAcpSessionModeChange = vi.fn();
+        const props: React.ComponentProps<typeof AgentInput> = {
+            value: '', placeholder: 'Message', onChangeText: () => {}, onSend: () => {},
+            autocompleteKinds: [], autocompleteSuggestions: async () => [],
+            agentType: 'opencode', onAcpSessionModeChange,
+            acpSessionModeOptionsOverride: [{ id: 'default', name: 'Default' }],
+        };
+        const screen = await renderScreen(<AgentInput {...props}
+            acpSessionModeOptionsOverrideProbe={{ phase: 'idle', onOpen }}
+        />);
+        expect(onOpen).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('agent-input-session-mode-chip');
+        expect(onOpen).toHaveBeenCalledTimes(1);
+        expect(onAcpSessionModeChange).not.toHaveBeenCalled();
+        await screen.update(<AgentInput {...props} acpSessionModeOptionsOverride={[
+            { id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }, { id: 'build', name: 'Build' },
+        ]} />);
+        await screen.pressByTestIdAsync('selection-list:session-mode-root:option:plan');
+        expect(onAcpSessionModeChange).toHaveBeenCalledWith('plan');
+    });
+
     it.each([null, 'default'] as const)('distinguishes unset permissions from native Default in preflight (%s)', async (selectedModeId) => {
         const onAcpSessionModeChange = vi.fn();
         const screen = await renderScreen(React.createElement(AgentInput, {
@@ -969,6 +991,42 @@ describe('AgentInput (modelOptionsOverride)', () => {
         expect(closeCatalog).toHaveBeenCalledOnce();
     });
 
+    it.each([
+        { agentType: 'claude', canChangeMode: true, showsAskFirst: true },
+        { agentType: 'claude', canChangeMode: false, showsAskFirst: false },
+        { agentType: 'qwen', canChangeMode: true, showsAskFirst: false },
+    ] as const)('shows the Ask first option and hint only when available ($agentType, $canChangeMode)', async ({
+        agentType, canChangeMode, showsAskFirst,
+    }) => {
+        const onAcpSessionModeChange = vi.fn();
+        const screen = await renderScreen(React.createElement(AgentInput, {
+            value: '',
+            placeholder: 'Message',
+            onChangeText: () => {},
+            onSend: () => {},
+            autocompleteKinds: [],
+            autocompleteSuggestions: async () => [],
+            agentType,
+            permissionMode: 'default',
+            onPermissionModeChange: () => {},
+            ...(canChangeMode ? { onAcpSessionModeChange } : {}),
+        }));
+        await screen.pressByTestIdAsync('agent-input-permission-chip');
+        const defaultOption = screen.findByTestId('permission-mode-default');
+        expect(defaultOption).toBeTruthy();
+        const defaultDescription = screen.getTextContent(defaultOption!);
+        expect(defaultDescription).toContain(showsAskFirst
+            ? 'agentInput.permissionMode.ownDefaultWithAskFirstDescription(agentInput.agent.claude, settingsActions.modes.askFirst)'
+            : 'agentInput.permissionMode.ownDefaultDescription');
+        if (showsAskFirst) {
+            await screen.pressByTestIdAsync('agent-input-session-mode-chip');
+            expect(screen.getTextContent()).toContain('settingsActions.modes.askFirst');
+            expect(screen.getTextContent()).toContain('agentInput.mode.askFirstDescription');
+            await screen.pressByTestIdAsync('selection-list:session-mode-root:option:ask-first');
+            expect(onAcpSessionModeChange).toHaveBeenCalledWith('ask-first');
+        }
+    });
+
     it('opens the permission chip with the shared popover instead of invoking the legacy permission click callback', async () => {
         const onPermissionClick = vi.fn();
 
@@ -1176,12 +1234,13 @@ describe('AgentInput (modelOptionsOverride)', () => {
             .toEqual(expect.objectContaining({ selected: false }));
     });
 
-    it('offers the Roles rail as a controlled value ahead of the Agent rows', async () => {
+    it('changes the live Role independently of its unavailable default Agent', async () => {
         const { buildRolesRailPickerOption } = await import('@/components/roles/rail/buildRolesRailPickerOption');
         const onChange = vi.fn();
+        const onAgentChange = vi.fn();
         const roles = [
             { roleId: 'orchestrator', name: 'Orchestrator', purpose: 'Lead one piece of work.' },
-            { roleId: 'builder', name: 'Builder', purpose: 'Implement the brief.', engineLabel: 'Codex' },
+            { roleId: 'builder', name: 'Builder', purpose: 'Implement the brief.', engineLabel: 'Codex', unavailable: 'engine' as const },
         ];
         const renderWithRole = (value: string | null) => renderScreen(React.createElement(AgentInput, {
             value: 'hello',
@@ -1196,11 +1255,13 @@ describe('AgentInput (modelOptionsOverride)', () => {
             modelMode: 'default',
             onModelModeChange: () => {},
             agentPickerTitle: 'Select engine',
+            onAgentPickerSelect: onAgentChange,
             composeAgentPickerOptions: (currentAgentOptions: ReadonlyArray<{ id: string }>) => [
                 buildRolesRailPickerOption({
                     value,
                     onChange,
                     roles,
+                    sessionId: 'active-session',
                     // The session caller's consequence: a role on another Agent starts a new session.
                     describeConsequence: (item) => (item.roleId === 'builder' ? 'roles.rail.startsNewSession' : null),
                 }),
@@ -1225,6 +1286,7 @@ describe('AgentInput (modelOptionsOverride)', () => {
 
         await screen.pressByTestIdAsync('roles-rail-option:builder');
         expect(onChange).toHaveBeenCalledWith('builder');
+        expect(onAgentChange).not.toHaveBeenCalled();
 
         // Controlled: only the caller's next value moves the check.
         const next = await renderWithRole('builder');

@@ -55,6 +55,49 @@ it('reads opaque current sources and effects-plans each deliberate Software inpu
     expect(modes).toEqual([undefined, 'effects', undefined, 'effects']);
 });
 
+it.each([
+    { kind: 'direct', intent: 'edit', result: 'replaces the item in place' },
+    { kind: 'direct', intent: undefined, result: 'refuses an addition with other inputs' },
+    { kind: 'preset', intent: 'edit', result: 'refuses an edit against a preset' },
+] as const)('$result ($kind source)', async ({ kind, intent }) => {
+    const ref = { pluginId: 'example.software', recipeId: 'configured', revision: '1' };
+    const recipe = PluginProjectedMachineRecipeEntryV1Schema.parse({ id: `${ref.pluginId}/${ref.recipeId}`,
+        pluginId: ref.pluginId, pluginVersion: '1', definition: { id: ref.recipeId, revision: ref.revision, software: true,
+            title: 'Configured software', inputSchema: { type: 'object', properties: { channel: { type: 'string' } },
+                required: ['channel'], additionalProperties: false },
+            steps: [{ id: 'check', kind: 'command', executable: 'test', args: ['-e', 'fixture'],
+                check: { executable: 'test', args: ['-e', 'fixture'], unsatisfiedExitCodes: [1] } }],
+        } });
+    const item = (channel: string) => ({ kind: 'softwareRecipe' as const, selection: { ref, inputs: { channel } } });
+    const kept = { kind: 'agent' as const, agentId: 'codex' };
+    const sources = kind === 'direct' ? [{ kind: 'direct' as const, setup: { items: [item('stable'), kept] } }]
+        : [{ kind: 'bundledPreset' as const, ref: { pluginId: ref.pluginId, localId: 'tools', revision: '1' }, setup: { items: [item('stable')] } },
+            { kind: 'direct' as const, setup: { items: [kept] } }];
+    const current = await getMachineSetupDesiredV1({
+        read: async () => ({ status: 'ready', metadataVersion: 4, metadata: { setup: { version: 1, revision: 4, sources, exclusions: [] } } }),
+        compareAndSwap: async () => { throw new Error('Review cannot mutate desired Software'); },
+    });
+    const deps = createActionExecutorBoundaryFixture({ machineSetupPlan: async ({ input }) => {
+        if ('targets' in input) throw new Error('The native leaf receives one target');
+        return prepareMachineSetupPlanV1({ input: MachineSetupLocalPlanInputV1Schema.parse(input), current, readRecipes: async () => [recipe],
+            runNative: async () => ({ code: 1, stdout: '', stderr: '' }) });
+    } });
+    const combined = createCombinedMachineSetupActionDeps({ readDeps: () => deps, targetPlan: deps.machineSetupPlan!,
+        readHostFacts: async () => ({ machines: [{ machineId: 'guest', online: true }] }), orchestrationDirectory: '.',
+        startCombined: async () => { throw new Error('Review cannot start a Run'); },
+        waitForRun: async () => { throw new Error('Review cannot wait for a Run'); },
+        readInvocations: async () => { throw new Error('Review cannot read Run invocations'); },
+    });
+    const executor = createActionExecutor({ ...deps, machineSetupPlan: combined.machineSetupPlan });
+    const target = { homeId: 'home', machineId: 'guest' };
+    const prepared = await prepareMachineSetupSoftwareApplyInput({ executeAction: executor.execute,
+        context: { surface: 'ui', authority: 'present_user' }, ...target, targets: [target],
+        setup: { items: [item('edge')] }, ...(intent ? { intent } : {}), isCurrent: () => true });
+    if (kind === 'direct' && intent === 'edit') expect(prepared).toMatchObject({ ok: true,
+        input: { targets: [{ sources: [{ kind: 'direct', setup: { items: [item('edge'), kept] } }] }] } });
+    else expect(prepared).toMatchObject({ ok: false, errorCode: 'machine_setup_conflict' });
+});
+
 it('removes direct desired Software while preserving shared items and requiring opt-in for native uninstall', async () => {
     const item = (name: string) => ({ kind: 'softwareRecipe' as const, selection: {
         ref: { pluginId: 'example.software', recipeId: name, revision: '1' }, inputs: {},

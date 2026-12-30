@@ -10,7 +10,8 @@ import { resolveWorkflowRepositoryConsentV1, WorkflowRepositoryDefinitionUpdateR
   type WorkflowRepositoryDefinitionUpdateRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1, WORKFLOW_REPOSITORY_DIRECTORY_V1,
   WorkflowRepositoryPathV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
-import { parseWorkflowDocumentIngressV1, parseWorkflowDocumentYamlIngressV1, readWorkflowDocumentAuthoredDetailsV1,
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { editWorkflowYamlLocatorsV1, parseWorkflowDocumentIngressV1, parseWorkflowDocumentYamlIngressV1, readWorkflowDocumentAuthoredDetailsV1,
   serializeWorkflowDocumentYamlV1, type WorkflowDocumentParseResultV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
 import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
@@ -18,6 +19,11 @@ type ManagedWorkspaceAddressV2 = Extract<WorkspaceAddressV2, { kind: 'managed' }
 import { PROJECT_WORKFLOW_TRUST_PURPOSE_V1, type QualifiedProjectTrustProjectV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { createProjectSetupTrustClient } from '@/workspaces/projectSetup/projectSetupTrust';
 import { prepareEditableWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRunWhenV1';
+import type { ScmFileAtRevisionResponse } from '@happier-dev/protocol/scm/fileAtRevision';
+import { runScmRoute } from '@/scm/rpc/dispatch';
+import { workspacePathApi } from '@/workspaces/source/workspaceSource';
+import { runScmCommand } from '@/scm/runtime';
+import { runWithWorkspaceSourceDemand, type WorkspaceSource } from '@/workspaces/source/workspaceSource';
 
 function refuse(code: string, details?: unknown): never {
   throw Object.assign(new Error(code), { code, ...(details === undefined ? {} : { details }) });
@@ -47,6 +53,8 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
   rootPath: string;
   workspace?: ManagedWorkspaceAddressV2;
   project: QualifiedProjectTrustProjectV1;
+  checkout?: WorkflowRepositoryDefinitionGetResultV1['checkout'];
+  workspaceSource?: WorkspaceSource;
   trust: ReturnType<typeof createProjectSetupTrustClient>;
   executeFilesystem: NonNullable<ActionExecutorDeps['filesystemActionExecute']>;
   context: ActionExecutorContext;
@@ -64,9 +72,48 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
     if (!result.success) return refuse(result.errorCode ?? 'source_unavailable', result.details);
     return Buffer.from(result.content, 'base64');
   };
-  const read = async (workflow: string) => {
+  const readCommitBytes = async (path: string, commit: string) => {
+    const rootPolicy = { kind: 'restrictedRoots', roots: [params.rootPath] } as const;
+    const unavailable = { success: false, errorCode: 'not_found' } as const;
+    const readFileAtRevision = () => runScmRoute<{ cwd: string }, ScmFileAtRevisionResponse>({
+      request: { cwd: params.rootPath },
+      workingDirectory: params.rootPath,
+      accessPolicy: rootPolicy,
+      repositoryPolicy: rootPolicy,
+      signal: context.signal,
+      onNonRepository: () => unavailable,
+      runWithBackend: async ({ context: scm, selection }) => {
+        if (!scm.detection.rootPath || !selection.backend.fileAtRevision) return unavailable;
+        const paths = workspacePathApi(scm.detection.rootPath);
+        const repoPath = paths.relative(scm.detection.rootPath, paths.join(scm.cwd, path)).split(paths.sep).join('/');
+        return selection.backend.fileAtRevision({
+          context: scm, request: { path: repoPath, selector: { commit } }, fetchMissingCommit: true, signal: context.signal,
+        });
+      },
+    });
+    try {
+      const result = await (params.workspaceSource
+        ? runWithWorkspaceSourceDemand(params.workspaceSource, readFileAtRevision) : readFileAtRevision());
+      context.signal?.throwIfAborted();
+      if (result.success) return Buffer.from(result.contentBase64, 'base64');
+    } catch (error) {
+      context.signal?.throwIfAborted();
+      if (readActionErrorCodeV1(error) === 'target_unavailable') throw error;
+    }
+    return refuse('source_unavailable');
+  };
+  const readBranch = async () => {
+    const readHead = () => runScmCommand({ bin: 'git', cwd: params.rootPath, args: ['symbolic-ref', '--quiet', 'HEAD'], signal: context.signal });
+    const head = await (params.workspaceSource ? runWithWorkspaceSourceDemand(params.workspaceSource, readHead) : readHead());
+    context.signal?.throwIfAborted();
+    if (head.exitCode === 1) return null;
+    const branchRef = 'refs/heads/';
+    if (head.success && head.stdout.startsWith(branchRef)) return head.stdout.slice(branchRef.length).replace(/\r?\n$/u, '');
+    return undefined;
+  };
+  const read = async (workflow: string, commit?: string) => {
     const identity = repositoryIdentity(workflow);
-    const bytes = await readBytes(identity.path);
+    const bytes = await (commit === undefined ? readBytes(identity.path) : readCommitBytes(identity.path, commit));
     const digest = readDigest(bytes);
     let yaml: string;
     try { yaml = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
@@ -77,17 +124,28 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
     const parsed = await parseWorkflowDocumentYamlIngressV1(yaml, params.ingress);
     return parsed.ok ? { ...identity, digest, document: parsed.document, yaml } : { ...identity, digest, yaml, failure: parsed };
   };
-  const get = async (workflow: string): Promise<WorkflowRepositoryDefinitionGetResultV1> => {
-    const file = await read(workflow);
+  const get = async (workflow: string, commit?: string): Promise<WorkflowRepositoryDefinitionGetResultV1> => {
+    const file = await read(workflow, commit).catch((error: unknown) => {
+      const code = readActionErrorCodeV1(error);
+      if (code && ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EISDIR', 'EIO', 'storage_unavailable'].includes(code)) {
+        return refuse('source_unavailable', repositoryIdentity(workflow));
+      }
+      throw error;
+    });
     if ('failure' in file) return refuse('invalid_input', {
       ...workflowDocumentRefusalDetails(file.failure), workflow: file.workflow, path: file.path, digest: file.digest,
       ...('yaml' in file ? { yaml: file.yaml } : {}),
     });
-    const trust = await readTrust();
-    return { ...file, consent: resolveWorkflowRepositoryConsentV1(trust.digestsByPath[file.path], file.digest) };
+    const { checkout } = params;
+    const [trust, branch] = await Promise.all([readTrust(), checkout === undefined || commit !== undefined ? undefined : readBranch()]);
+    const reviewedDigest = commit !== undefined && trust.earlierDigestsByPath?.[file.path]?.includes(file.digest)
+      ? file.digest : trust.digestsByPath[file.path];
+    return { ...file, ...(commit === undefined ? {} : { commit }), consent: resolveWorkflowRepositoryConsentV1(reviewedDigest, file.digest),
+      ...(checkout === undefined ? {} : { checkout }), ...(branch === undefined ? {} : { branch }) };
   };
   return {
-    get,
+    get: (workflow: string) => get(workflow),
+    getAtCommit: (workflow: string, commit: string) => get(workflow, commit),
     async getEditable(workflow: string) {
       const file = await get(workflow);
       const { definition, editability } = prepareEditableWorkflowDefinitionV1(file.document.definition);
@@ -95,6 +153,9 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
     },
     captureTrust: readTrust,
     async list() {
+      // The files are the answer; where they stand is read beside them and left out when Git can't say.
+      const source = params.checkout === undefined ? undefined : readBranch()
+        .then(branch => branch ? { branch, checkout: params.checkout! } : undefined, () => undefined);
       const listed = FilesystemListDirectoryOutputSchema.parse(await execute('daemon.filesystem.listDirectory', {
         path: WORKFLOW_REPOSITORY_DIRECTORY_V1,
       }));
@@ -123,7 +184,9 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
             const file = await read(workflow);
             entries[index] = 'failure' in file
               ? { workflow, path, status: 'invalid', failure: { ...file.failure, issues: [...file.failure.issues] } }
-              : { workflow, path, status: 'available', digest: file.digest, consent: 'review_required' };
+              : { workflow, path, status: 'available', digest: file.digest, consent: 'review_required',
+                ...(file.document.definition.purpose === undefined ? {} : { purpose: file.document.definition.purpose }),
+                ...(file.document.title === undefined ? {} : { title: file.document.title }) };
           } catch (error) {
             context.signal?.throwIfAborted();
             entries[index] = { workflow, path, status: 'unavailable', errorCode: readActionErrorCodeV1(error) ?? 'source_unavailable' };
@@ -140,22 +203,45 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
           entries[i] = { ...entry, consent: resolveWorkflowRepositoryConsentV1(trust.digestsByPath[entry.path], entry.digest) };
         }
       }
-      return { entries, truncated: listed.truncated === true };
+      return { entries, truncated: listed.truncated === true, source: await source };
     },
     async update(input: WorkflowRepositoryDefinitionUpdateRequestV1) {
       const identity = repositoryIdentity(input.workflow);
-      const current = 'definition' in input && (input.title === undefined || input.description === undefined)
-        ? await read(input.workflow) : undefined;
+      const locatorEdits = 'definition' in input ? input.locatorEdits : undefined;
+      const current = input.expectedHash !== null && 'definition' in input
+        && (locatorEdits || input.title === undefined || input.description === undefined)
+        ? await read(input.workflow).catch((error: unknown) => {
+          if (readActionErrorCodeV1(error) === 'ENOENT') {
+            return refuse('currentness_conflict', { errorCode: 'expected_file_missing' });
+          }
+          throw error;
+        }) : undefined;
       const currentDetails = current === undefined ? undefined : 'document' in current ? current.document : current.failure;
       const parsed = 'yaml' in input ? await parseWorkflowDocumentYamlIngressV1(input.yaml, params.ingress)
         : parseWorkflowDocumentIngressV1({ kind: 'happier.workflow', version: 1,
           ...readWorkflowDocumentAuthoredDetailsV1({ ...readWorkflowDocumentAuthoredDetailsV1(currentDetails),
             ...readWorkflowDocumentAuthoredDetailsV1(input) }), definition: input.definition }, params.ingress);
       if (!parsed.ok) return refuse('invalid_input', workflowDocumentRefusalDetails(parsed));
-      const { definition, editability } = prepareEditableWorkflowDefinitionV1(parsed.document.definition, 'save');
+      const { definition, editability } = prepareEditableWorkflowDefinitionV1(parsed.document.definition);
       if (editability) return refuse('invalid_input', { issues: [editability.issue] });
-      const bytes = Buffer.from('yaml' in input && definition === parsed.document.definition
-        ? input.yaml : await serializeWorkflowDocumentYamlV1({ ...parsed.document, definition }), 'utf8');
+      let yaml: string;
+      if (locatorEdits) {
+        if (!current || current.digest !== input.expectedHash) return refuse('currentness_conflict');
+        if (!('document' in current)) return refuse('invalid_input', workflowDocumentRefusalDetails(current.failure));
+        const edited = await editWorkflowYamlLocatorsV1(current.yaml, current.document.definition, definition, locatorEdits);
+        if (edited === null) return refuse('invalid_input');
+        const reopened = await parseWorkflowDocumentYamlIngressV1(edited, params.ingress);
+        if (!reopened.ok || !sameStrictJsonValue(readWorkflowDocumentAuthoredDetailsV1(reopened.document),
+          readWorkflowDocumentAuthoredDetailsV1(parsed.document))
+          || !sameStrictJsonValue(prepareEditableWorkflowDefinitionV1(reopened.document.definition).definition, definition)) {
+          return refuse('invalid_input');
+        }
+        yaml = edited;
+      } else {
+        yaml = 'yaml' in input && definition === parsed.document.definition
+          ? input.yaml : await serializeWorkflowDocumentYamlV1({ ...parsed.document, definition });
+      }
+      const bytes = Buffer.from(yaml, 'utf8');
       // Grant refresh belongs to the present user's Workflow authoring Action.
       // A delegated effect retains its original authority even after a write approval.
       const author = isPresentUserHostInvocation(context)
@@ -164,23 +250,24 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
         context.signal?.throwIfAborted();
         return null;
       });
-      if (input.expectedHash && snapshot?.digestsByPath[identity.path] === input.expectedHash
-        && readDigest(bytes) === input.expectedHash) {
-        const currentBytes = await readBytes(identity.path).catch(() => {
+      const expectedHash = input.expectedHash;
+      const unchanged = expectedHash !== null && readDigest(bytes) === expectedHash
+        && await readBytes(identity.path).then(current => readDigest(current) === expectedHash, () => {
           context.signal?.throwIfAborted();
-          return null;
+          return false;
         });
-        if (currentBytes && readDigest(currentBytes) === input.expectedHash) {
-          return { ...identity, digest: input.expectedHash, consent: 'trusted' as const };
-        }
+      let digest: string;
+      if (unchanged) {
+        digest = expectedHash;
+      } else {
+        const written = FilesystemWriteFileOutputSchema.parse(await execute('daemon.filesystem.writeFile', {
+          path: identity.path, expectedHash, content: bytes.toString('base64'),
+        }));
+        if (!written.success) return isFilesystemWriteGuardErrorCode(written.errorCode)
+          ? refuse('currentness_conflict', { errorCode: written.errorCode, ...(written.details ? { filesystem: written.details } : {}) })
+          : refuse(written.errorCode ?? 'source_unavailable', written.details);
+        digest = written.hash;
       }
-      const written = FilesystemWriteFileOutputSchema.parse(await execute('daemon.filesystem.writeFile', {
-        path: identity.path, expectedHash: input.expectedHash, content: bytes.toString('base64'),
-      }));
-      if (!written.success) return isFilesystemWriteGuardErrorCode(written.errorCode)
-        ? refuse('currentness_conflict', { errorCode: written.errorCode, ...(written.details ? { filesystem: written.details } : {}) })
-        : refuse(written.errorCode ?? 'source_unavailable', written.details);
-      const digest = written.hash;
       let consent = resolveWorkflowRepositoryConsentV1(snapshot?.digestsByPath[identity.path], digest);
       if (author && snapshot && consent !== 'trusted') {
         const granted = await params.trust.approveReviewedEffect({ purpose: PROJECT_WORKFLOW_TRUST_PURPOSE_V1, snapshot,

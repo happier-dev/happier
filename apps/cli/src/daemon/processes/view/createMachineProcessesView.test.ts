@@ -260,6 +260,10 @@ it('checks left-behind display facts from the authorized row without disclosing 
             row: { ref, name: 'watcher', command: 'watcher', level: 'left_behind' } })));
         expect(MachineProcessesGetResultV1Schema.parse(await view.get({ machineId: 'machine', ref: refs[0]! },
             { accountId: 'owner', custodianAccountId: 'owner' })).row).toMatchObject({ name: 'watcher', command: 'watcher' });
+        // The kill confirmation shows why it's this owner's from the check itself.
+        const single = MachineProcessesCheckResultV1Schema.parse(await view.check({ machineId: 'machine', refs: [refs[0]!] },
+            { accountId: 'owner', custodianAccountId: 'owner' })).checks[0]!;
+        expect(single.row).toMatchObject({ evidence: expect.arrayContaining([expect.objectContaining({ state: 'met' })]) });
         expect((await view.check({ machineId: 'machine', refs }, { accountId: 'foreign', custodianAccountId: 'owner' })).checks)
             .toEqual(refs.map(ref => ({ ref, present: false, identityEqual: false })));
         const child = native.rows.get(300)!;
@@ -432,7 +436,7 @@ it.each(['session', 'happier', 'all'] as const)('handles a macOS foreign UID ref
     } finally { controller.abort(); view.dispose(); pass.dispose(); await sampler.stop(); }
 });
 
-it('batches missing owner labels across 20 member Sessions and reuses them in an overlapping viewport', async () => {
+it('keeps finite and watched Session summaries independent of requester display names', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1000);
     const authority = { serverId: 'home', machineId: 'm', installationId: 'installation' };
@@ -453,36 +457,36 @@ it('batches missing owner labels across 20 member Sessions and reuses them in an
     ] });
     const pass = createLeftBehindPass({ processOwnershipRuntime: runtime });
     const sampler = createMachineVitalsSampler({ readPolicy: () => MachineResourcesPolicyV1Schema.parse({ v: 1,
-        monitoring: { mode: 'off', intervalMs: 2000 },
-    }), historyStore, readers: { read: async () => { throw new Error('Monitoring Off must not sample'); } } });
-    let displayName = 'Initial member';
-    const accountIds = members.map(({ requesterWorkAttributionV1: { accountId } }) => accountId);
-    const readRequesterIdentities = vi.fn(async (requestedAccountIds: readonly string[] = accountIds) => new Map(requestedAccountIds.map(accountId =>
-        [accountId, { accountId, displayName }])));
+        monitoring: { mode: 'while_viewing', intervalMs: 2000 },
+    }), historyStore, readers: { read: async () => { throw new Error('Cold summary needs only its census'); } } });
+    const readRequesterIdentities = vi.fn(async (accountIds: readonly string[]) => new Map(accountIds.map(accountId =>
+        [accountId, { accountId, displayName: 'Member name' }])));
     const custodian = { accountId: 'custodian', custodianAccountId: 'custodian' };
     const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
         platform: 'darwin', selfPid: 100, allProcessesVisible: () => false, readRequesterIdentities,
         requesterForOwner: (owner, roots) => resolveProcessOwnerRequester(owner, roots, { target: authority, custodianAccountId: custodian.accountId }),
     });
     const viewport = async (start: number) => {
-        const sessionIds = members.slice(start, start + 20).map(member => member.owner.sessionId);
+        const selected = members.slice(start, start + 20);
+        const sessionIds = selected.map(member => member.owner.sessionId);
         const watched = await view.watchScoped({ ...authority, kind: 'summary', sessionIds }, custodian);
         expect(watched).toMatchObject({ changed: true, answer: { kind: 'summary',
-            sessions: sessionIds.map(sessionId => ({ sessionId, result: { state: 'unavailable', reason: 'monitoring_off' } })),
+            sessions: selected.map(member => ({ sessionId: member.owner.sessionId, result: { state: 'live',
+                total: { processCount: 1, memoryBytes: { state: 'known', value: member.pid } } } })),
         } });
     };
     try {
         await sampler.start();
+        expect(await view.listSessionSummary({ ...authority, view: 'session-summary', sessionId: 's0' }, custodian)).toMatchObject({
+            kind: 'session-summary', sessionId: 's0', result: { state: 'live',
+                total: { processCount: 1, memoryBytes: { state: 'known', value: 101 } } },
+        });
+        expect.soft(readRequesterIdentities).not.toHaveBeenCalled();
         await viewport(0);
-        expect.soft(readRequesterIdentities.mock.calls).toEqual([[accountIds.slice(0, 20)]]);
         await viewport(10);
-        expect.soft(readRequesterIdentities.mock.calls).toEqual([[accountIds.slice(0, 20)], [accountIds.slice(20)]]);
-        displayName = 'Updated member';
         await vi.advanceTimersByTimeAsync(MACHINE_WATCH_WINDOW_MS);
         await viewport(10);
-        expect.soft(readRequesterIdentities.mock.calls).toEqual([
-            [accountIds.slice(0, 20)], [accountIds.slice(20)], [accountIds.slice(10)],
-        ]);
+        expect.soft(readRequesterIdentities).not.toHaveBeenCalled();
     } finally { view.dispose(); pass.dispose(); await sampler.stop(); }
 });
 it('answers a Session in the shared process that has no process of its own, and only for its person', async () => {
@@ -618,7 +622,7 @@ it('names a member granted between two finite reads when no watch is open', asyn
         expect(await memberWork()).toMatchObject({ requester: { accountId: 'member', displayName: 'Member name' }, members: [{ pid: 101 }] });
     } finally { view.dispose(); pass.dispose(); await sampler.stop(); }
 });
-it('answers a finite Session summary with no watch from its own census, grants and monitoring mode', async () => {
+it('answers a finite Session summary with no watch from its own census and monitoring mode', async () => {
     const authority = { serverId: 'home', machineId: 'm', installationId: 'installation' };
     const members = [['member', 101], ['later', 102]] as const;
     const roots = members.map(([accountId, pid]) => ({ pid, owner: { kind: 'session' as const, sessionId: `${accountId}-session` },

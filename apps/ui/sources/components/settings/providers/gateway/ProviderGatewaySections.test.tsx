@@ -21,6 +21,7 @@ const MACHINES = [
 
 function render(overrides: Partial<ProviderGatewaySectionsProps> = {}) {
     const props: ProviderGatewaySectionsProps = {
+        accountBinding: null,
         localizedTextPluginId: 'happier.provider.cliproxyapi',
         declarations: [{ purpose: 'openai-upstream', service: CODEX, required: false }],
         slots: {},

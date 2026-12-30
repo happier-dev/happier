@@ -81,7 +81,7 @@ describe('selectLocalServiceRowForInventoryEntry', () => {
             sessionId: null, scope: 'machine' });
         expect(rows[0]?.target.id).toBe(unrelated.id);
         expect(selectLocalServiceRowForInventoryEntry(rows, { port: 5173 })?.target).toBe(listener);
-        // Processes still uses the exact inventory binding before the absorbed-binding port fallback.
+        // Processes names the exact inventory binding, whatever the port says.
         expect(selectLocalServiceRowForInventoryEntry(rows, { port: 9999, inventoryEntryId: 'entry-a' })?.target).toBe(listener);
         expect(selectLocalServiceRowForInventoryEntry(rows, { port: 8888 })).toBeNull();
     });
@@ -494,6 +494,21 @@ describe('buildLocalServiceRows', () => {
         return openableTarget({ id: `inventory:${id}`, sourceClass: { kind: 'inventory_entry', inventoryEntryId: id }, title, subtitle: undefined, sessionId: undefined });
     }
 
+    it('gives each of two programs on one port its own listener, and never the other one', () => {
+        const targets = [boundTarget('first', '127.0.0.1:5173'), boundTarget('second', '127.0.0.2:5173')];
+        const rows = buildLocalServiceRows({
+            inventoryRows: [boundEntry('first', '127.0.0.1', 5173, 'vite'), boundEntry('second', '127.0.0.2', 5173, 'python')],
+            launchTargets: targets, sessionId: null, scope: 'machine',
+        });
+        expect(rows).toHaveLength(1);
+        for (const [index, inventoryEntryId] of ['first', 'second'].entries()) {
+            const row = selectLocalServiceRowForInventoryEntry(rows, { port: 5173, inventoryEntryId });
+            expect(row?.target).toBe(targets[index]);
+        }
+        expect(selectLocalServiceRowForInventoryEntry(rows, { port: 5173, inventoryEntryId: 'gone' })).toBeNull();
+        expect(selectLocalServiceRowForInventoryEntry(rows, { port: 5173 })?.target).toBe(targets[0]);
+    });
+
     it('shows one row per port however many addresses it is bound to (::, 0.0.0.0, 127.0.0.1)', () => {
         const rows = buildLocalServiceRows({
             inventoryRows: [
@@ -536,6 +551,24 @@ describe('buildLocalServiceRows', () => {
         });
 
         expect(rows.map((row) => row.title).sort()).toEqual(['Vite', 'localhost:631', 'npm', 'ssh']);
+    });
+
+    it('knows an app by its own title, declared name or folder, never by the program that serves it', () => {
+        const inFolder = (id: string, port: number, presentation: Record<string, string>) => ({
+            ...boundEntry(id, '127.0.0.1', port, '/usr/bin/node serve.mjs'), presentation }) as LocalServiceInventoryRow;
+        const rows = buildLocalServiceRows({
+            inventoryRows: [
+                inFolder('page', 3000, { pageTitle: 'Ledger', folderLabel: 'web' }),
+                inFolder('vite', 5173, { displayName: 'Vite', folderLabel: 'ledger-web' }),
+                inFolder('node', 43733, { folderLabel: 'ledger' }),
+                inFolder('bare', 43734, {}),
+            ],
+            launchTargets: [boundTarget('page', 'Ledger'), boundTarget('vite', 'Vite'), boundTarget('node', 'localhost:43733'), boundTarget('bare', 'localhost:43734')],
+            sessionId: 'session-a',
+            scope: 'workspace',
+        });
+
+        expect(new Map(rows.map(row => [row.port, row.appName]))).toEqual(new Map([[3000, 'Ledger'], [5173, 'ledger-web'], [43733, 'ledger'], [43734, null]]));
     });
 
     it('gathers Happier’s own services into one quiet group that the running count leaves out', () => {

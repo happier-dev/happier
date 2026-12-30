@@ -39,6 +39,7 @@ function buildState(params: Readonly<{
 
 
             canRunSystemTasks: params.canRunSystemTasks ?? platform === 'desktop',
+            allowRelaySelection: true,
             relaySelection: {
                 ...baseRelaySelection,
                 ...params.relaySelection,

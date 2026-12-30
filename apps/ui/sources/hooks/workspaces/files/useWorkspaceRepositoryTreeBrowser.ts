@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { FilesystemDirectoryContinuation } from '@happier-dev/protocol/actions/filesystemActionFamily';
 
 import { workspaceGetDirectoryTree } from '@/sync/ops/workspaceFileSystem/directoryBrowsing';
 import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
@@ -51,13 +52,15 @@ function toLazyLoadResult(directoryPath: string, result: ListRepositoryDirectory
     if (!result.ok) {
         // The computer's typed cause names the state (a stopped workspace with Start, no access); its message carries raw paths.
         // The checkout's own folder missing is not the same as a folder inside it.
-        const rootMissing = directoryPath === '' && (result.errorCode === 'ENOENT' || result.errorCode === 'ENOTDIR');
+        const rootMissing = directoryPath === '' && result.directoryMissing;
         return { ...result, error: rootMissing ? 'root_not_found' : result.errorCode ?? result.error };
     }
     return {
         ok: true,
         entries: toLazyEntries(directoryPath, result.entries),
         truncated: result.truncated,
+        nextContinuation: result.nextContinuation,
+        loadedThrough: result.loadedThrough,
     };
 }
 
@@ -98,6 +101,9 @@ export function useWorkspaceRepositoryTreeBrowser(input: Readonly<{
         `${input.reloadToken ?? ''}:${directoryRevision}`
     ), [directoryRevision, input.reloadToken]);
 
+    const explicitReloadTokenRef = React.useRef(input.reloadToken);
+    explicitReloadTokenRef.current = input.reloadToken;
+
     const getCachedEntries = React.useCallback((directoryPath: string) => {
         const cached = getCachedWorkspaceRepositoryDirectoryEntries({
             workspaceCacheKey,
@@ -106,12 +112,13 @@ export function useWorkspaceRepositoryTreeBrowser(input: Readonly<{
         return cached ? toLazyEntries(directoryPath, cached) : null;
     }, [workspaceCacheKey]);
 
-    const loadDirectoryEntries = React.useCallback(async (directoryPath: string, signal: AbortSignal, context?: 'expand-gallery') => {
+    const loadDirectoryEntries = React.useCallback(async (directoryPath: string, signal: AbortSignal, context?: 'expand-gallery', continuation?: FilesystemDirectoryContinuation, loadedThrough?: FilesystemDirectoryContinuation) => {
         if (context === 'expand-gallery') {
-            // The existing depth-one walk has the larger tree budget. Both APIs are bounded and have no cursor.
+            // Gallery keeps the budget of its explicit depth-one walk.
+            const galleryToken = `${explicitReloadTokenRef.current ?? ''}:${getWorkspaceRepositoryDirectoryRevision(workspaceCacheKey)}`;
             const result = await workspaceGetDirectoryTree(workspaceFileSystemTargetFromScope(scope), directoryPath, 1, { signal });
             if (!result.success) return { ok: false as const, error: result.error, errorCode: result.errorCode };
-            if (!signal.aborted) setExpandedListing({ treeKey, token: effectiveReloadToken });
+            if (!signal.aborted) setExpandedListing({ treeKey, token: galleryToken });
             return { ok: true as const, truncated: result.truncated, entries: toLazyEntries(directoryPath,
                 (result.tree.children ?? []).map(child => ({ name: child.name, type: child.type, sizeBytes: child.size, modifiedMs: child.modified }))) };
         }
@@ -127,15 +134,20 @@ export function useWorkspaceRepositoryTreeBrowser(input: Readonly<{
         const read = recovering ? { treeKey } : null;
         if (read) setRecoveryRead(read);
         try {
-            return toLazyLoadResult(directoryPath, await listWorkspaceRepositoryDirectoryEntries({ scope, directoryPath, signal }));
+            const result = await listWorkspaceRepositoryDirectoryEntries({ scope, directoryPath, signal,
+                continuation, loadedThrough: input.gallery ? undefined : loadedThrough });
+            return toLazyLoadResult(directoryPath, input.gallery && result.ok
+                ? { ...result, nextContinuation: undefined, loadedThrough: undefined }
+                : result);
         } finally {
             if (read) setRecoveryRead(current => current === read ? null : current);
         }
-    }, [scope, treeKey, rootDirectoryPath, workspaceCacheKey, effectiveReloadToken, input.gallery]);
+    }, [scope, treeKey, rootDirectoryPath, workspaceCacheKey, input.gallery]);
 
-    const getCachedDirectoryMetadata = React.useCallback((directoryPath: string) => (
-        getCachedWorkspaceRepositoryDirectoryMetadata({ workspaceCacheKey, directoryPath })
-    ), [workspaceCacheKey]);
+    const getCachedDirectoryMetadata = React.useCallback((directoryPath: string) => {
+        const metadata = getCachedWorkspaceRepositoryDirectoryMetadata({ workspaceCacheKey, directoryPath });
+        return input.gallery && metadata ? { truncated: metadata.truncated } : metadata;
+    }, [workspaceCacheKey, input.gallery]);
 
     const warmDirectoryEntries = React.useCallback(async (directoryPath: string, signal: AbortSignal) => {
         const result = await warmWorkspaceRepositoryDirectoryCache({ scope, directoryPath, signal });
@@ -146,11 +158,12 @@ export function useWorkspaceRepositoryTreeBrowser(input: Readonly<{
         scopeKey: treeKey,
         enabled: input.enabled,
         retainNodesWhenDisabled: true,
-        reuseCachedRootOnEntry: true,
+        revalidateCachedRootOnEntry: true,
         rootDirectoryPath,
         expandedPaths: input.expandedPaths,
         onExpandedPathsChange: input.onExpandedPathsChange,
         reloadToken: effectiveReloadToken,
+        keepInFlightOnReload: true,
         getCachedEntries,
         getCachedDirectoryMetadata,
         loadDirectoryEntries,
@@ -163,7 +176,7 @@ export function useWorkspaceRepositoryTreeBrowser(input: Readonly<{
     const classification = React.useMemo(() => readRepositoryTreeClassification(tree.nodes, (directoryPath) => ({
         available: getCachedWorkspaceRepositoryGitIgnoreAvailable({ workspaceCacheKey, directoryPath }),
         entries: getCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey, directoryPath }),
-    }), input.rootDirectoryPath ?? ''), [tree.nodes, workspaceCacheKey, input.rootDirectoryPath]);
+    }), input.rootDirectoryPath ?? ''), [tree.nodes, tree.directoryEntriesByPath, workspaceCacheKey, input.rootDirectoryPath]);
     const gitIgnoreAvailable = classification.available;
     const preservedPaths = input.preservedPaths ?? NO_PRESERVED_PATHS;
     // Revealing an opened file extends `preservedPaths` on every open; the rows it yields are usually the

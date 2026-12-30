@@ -3,11 +3,12 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import type { StoredCredentials } from '@/persistence';
+import { readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
 import type { SessionSnapshotRefreshReason } from '@/api/session/sessionSnapshotRefreshReason';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
+import { projectLegacySessionAccessCapabilitiesV1, readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ConnectedServiceCredentialHttpClient } from '@/api/client/connectedServiceCredentialApi';
 import {
@@ -35,6 +36,7 @@ import {
     readSessionOwnerMetadataViewFromOpenedContent,
     resolveSessionTransportContextFromMaterial,
     resolveSessionStoredContentEncryptionMode,
+    tryOpenSealedSessionOwnerMetadata,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { refreshOwnSessionOwnerMetadata } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { type ResolveSessionIdResult, resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
@@ -162,12 +164,14 @@ type SessionTransportContextRequest = Readonly<{
      * push-updated Account observation (fresh only when none is held). Callers that seal or
      * write with the result omit it and keep a fresh witness. Signed Action requests always
      * keep their own fresh authenticated read.
-     * `owner-read` opens presentation and content together using the installed owner read custody.
+     * `fresh-read` opens content without key maintenance and uses a fresh Account witness.
+     * `owner-read` also returns presentation and the owner view allowed by the served row.
      */
-    usage?: 'read' | 'transcript-read' | 'owner-read';
+    usage?: 'read' | 'transcript-read' | 'owner-read' | 'fresh-read';
     /**
      * This exact Session's record, read fresh by the same caller operation moments ago (for example a
-     * watch wake's summary read). It replaces the selector's own record read; signed requests ignore it.
+     * watch wake's summary read), or opened while observing an exact input whose admitted wait is now ending.
+     * It replaces the selector's own record read; signed requests ignore it.
      */
     session?: RawSessionRecord;
 }>;
@@ -184,7 +188,7 @@ export function resolveSessionTransportContext(
     params: SessionTransportContextRequest & Readonly<{ usage: 'transcript-read' }>,
 ): Promise<TranscriptTransportResult>;
 export function resolveSessionTransportContext(
-    params: SessionTransportContextRequest & Readonly<{ usage?: 'read' | 'owner-read' }>,
+    params: SessionTransportContextRequest & Readonly<{ usage?: 'read' | 'owner-read' | 'fresh-read' }>,
 ): Promise<ResolveSessionTransportContextResult>;
 export async function resolveSessionTransportContext<T>(
     params: SessionTransportContextRequest,
@@ -276,7 +280,7 @@ async function resolveSessionTransport(
             phase('account_currentness', resolutionStartedAt);
             return currentness;
         })
-        : (readOnly && !currentnessAuthorizationHeaders
+        : (readOnly && params.usage !== 'fresh-read' && !currentnessAuthorizationHeaders
         ? readAccountEncryptionCurrentnessForRead({
             credentials: params.credentials, token: params.credentials.token,
             ...(params.signal ? { signal: params.signal } : {}),
@@ -392,36 +396,47 @@ async function resolveSessionTransport(
             : { ...material, sessionId: resolved.sessionId };
     }
     const accountMode = typeof accountEncryption === 'string' ? accountEncryption : accountEncryption.mode;
-    if (params.usage === 'owner-read') {
-        const { crypto, presentation } = await openSessionForRead({
-            credentials: params.credentials, rawSession, accountEncryptionMode: accountMode,
-            recipientEnvelopeReadiness: accountEncryptionCurrentness?.recipientEnvelopeReadiness,
-        });
-        phase('encryption_material');
-        return crypto
-            ? { ok: true, ...crypto, sessionId: resolved.sessionId, rawSession, accountEncryptionCurrentness, presentation }
-            : { ok: false, code: 'encryption_material_unavailable', sessionId: resolved.sessionId };
-    }
     const readHistoryView = params.usage === 'transcript-read';
-    const mode = resolveSessionStoredContentEncryptionMode(rawSession, Boolean(params.credentials.heldWorkflowRun));
-    // A read may open a Session written before a recovery-key replacement with the Account's signed
-    // history, fetched at most once and only when current custody cannot open the key. The history owner
-    // decides eligibility against the currentness this resolution already admitted.
+    // The Account's signed history is fetched only if current custody cannot open the key.
+    const usesAccountSignIn = !currentnessAuthorizationHeaders
+        || readPlainBearerToken(currentnessAuthorizationHeaders) === params.credentials.token;
     // The owner-copy write spends its own sign-in; the Action proof remains on the requested effect.
-    const useOwnerSignIn = !currentnessAuthorizationHeaders
-        || readPlainBearerToken(currentnessAuthorizationHeaders) === params.credentials.token
-        || params.prepareOwnerCopyWithAccountSignIn === true;
+    const useOwnerSignIn = usesAccountSignIn || params.prepareOwnerCopyWithAccountSignIn === true;
     const history = (readOnly || useOwnerSignIn) && accountEncryptionCurrentness ? createRecoverySelectedResealHistoryReader(async () => readCliAccountPredecessorHistory({
         credentials: params.credentials, admittedCurrentness: accountEncryptionCurrentness,
         ...(readOnly && currentnessAuthorizationHeaders ? { authorizationHeaders: currentnessAuthorizationHeaders } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
     }).catch(error => refuseHomeRead(error, 'session_transport.recovery_history', 'Account recovery history'))) : undefined;
     if (history) lendHistory?.(history);
+    if (params.usage === 'owner-read') {
+        const ownerHistory = (currentnessAuthorizationHeaders || accountMode === 'plain')
+            && readSessionAccessProjectionRoleV1(rawSession) === 'owner' ? history : undefined;
+        try {
+            const { crypto, presentation, ownerMetadata } = await openSessionForRead({
+                credentials: params.credentials, rawSession, accountEncryptionMode: accountMode,
+                recipientEnvelopeReadiness: accountEncryptionCurrentness?.recipientEnvelopeReadiness,
+                history: ownerHistory,
+            });
+            phase('encryption_material');
+            return crypto
+                ? { ok: true, ...crypto, sessionId: resolved.sessionId, rawSession, accountEncryptionCurrentness, presentation, historyView: { accountMode, ownerMetadata } }
+                : { ok: false, code: 'encryption_material_unavailable', sessionId: resolved.sessionId };
+        } finally {
+            if (!lendHistory) history?.dispose();
+        }
+    }
+    // Recovery history is still lazy here. Reuse an owner opening if this read also needs the owner view.
+    const openedSealedOwnerMetadata = rawSession.encryptionMode === 'plain' && readHistoryView
+        ? tryOpenSealedSessionOwnerMetadata({ rawSession, credentials: params.credentials }) : undefined;
+    const mode = resolveSessionStoredContentEncryptionMode(rawSession, Boolean(params.credentials.heldWorkflowRun), {
+        credentials: params.credentials, openedSealedOwnerMetadata,
+    });
     if (mode === 'plain') {
         let ownerMetadata: Record<string, unknown> | null = null;
         try {
             if (readHistoryView) ({ ownerMetadata } = await openSessionForRead({
-                rawSession, credentials: params.credentials, accountEncryptionMode: accountMode, ...(history ? { history } : {}),
+                rawSession, credentials: params.credentials, accountEncryptionMode: accountMode, openedSealedOwnerMetadata,
+                ...(history ? { history } : {}),
             }));
         } finally {
             if (!lendHistory) history?.dispose();
@@ -445,6 +460,7 @@ async function resolveSessionTransport(
         } else {
             ({ ctx, rawSession: servedSession } = await openEncryptedSessionForWrite({
                 credentials: params.credentials, rawSession, accountEncryptionCurrentness, history, signal: params.signal,
+                useAccountRecipientHistory: usesAccountSignIn,
             }));
         }
         if (ctx && readHistoryView) {
@@ -483,10 +499,19 @@ export async function openEncryptedSessionForWrite(params: Readonly<{
     accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse | null;
     history?: ResourceDataKeyHistory;
     signal?: AbortSignal;
+    useAccountRecipientHistory?: boolean;
 }>): Promise<Readonly<{ rawSession: RawSessionRecord; ctx: SessionEncryptionContext | null }>> {
     const { credentials, accountEncryptionCurrentness, history, signal } = params;
     let { rawSession } = params;
-    let ctx = await openSessionEncryptionContextFromCredentials(credentials, rawSession);
+    const mayUseRecipientHistory = history && params.useAccountRecipientHistory
+        && accountEncryptionCurrentness?.mode === 'e2ee' && readAccountE2eeCustody(credentials) === 'active'
+        && typeof rawSession.dataEncryptionKey === 'string' && readSessionAccessProjectionRoleV1(rawSession) === 'recipient'
+        && (rawSession.effectiveAccess?.capabilities.submitAgentInput
+            ?? (rawSession.share && projectLegacySessionAccessCapabilitiesV1({
+                level: rawSession.share.accessLevel, canApprovePermissions: rawSession.share.canApprovePermissions,
+            }).submitAgentInput));
+    let ctx = await openSessionEncryptionContextFromCredentials(credentials, rawSession, undefined,
+        mayUseRecipientHistory ? history : undefined);
     if (!history || !isOwnServedSession(rawSession)) return { rawSession, ctx };
 
     if (!ctx && typeof rawSession.dataEncryptionKey === 'string') {

@@ -3,6 +3,7 @@ import { SessionAgentSpawnPolicyV1StrictSchema } from '../account/settings/sessi
 import { expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { createActionExecutor } from './actionExecutor.js';
+import { getActionSpec } from './actionSpecs.js';
 import { WORKFLOW_STORE_ACTION_IDS_V1 as ids } from './actionIds.js';
 import { createWorkflowActionExecutor } from './executor/workflowAccountActions.js';
 import { createWorkflowDefinitionActions, type WorkflowDefinitionArtifactReadResult } from './executor/workflowDefinitions.js';
@@ -12,8 +13,10 @@ import { freezeRegistryWorkflowV1, type RegistryWorkflowPublicationV1 } from '..
 import { formatWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionRefV1.js';
 import { resolveWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionResolverV1.js';
 import type { WorkflowMaterializationEffectsV1 } from '../workflows/materializeWorkflowAcceptedSnapshotV1.js';
+import { materializeWorkflowAcceptedSnapshotV1 } from '../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { hashRegistryCopyContentV1 } from '../registries/registryCopyLineageV1.js';
 import { createRegistryHostV1 } from '../registries/registryHostV1.js';
+import { REGISTRY_UPDATES_CHECK_ACTION_ID_V1 } from '../registries/registryActionIdsV1.js';
 import type { RegistrySourceStatusV1 } from '../registries/registryListV1.js';
 import type { RegistrySourceDescriptorV1 } from '../registries/registrySourcesV1.js';
 import { ActionApprovalRequestCreatedResultSchema } from './actionExecutionResult.js';
@@ -207,6 +210,42 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
   expect(await executor.execute(ids.adopt, { source }, { ...context, runtimeAccountId: 'other-person' }))
     .toMatchObject({ ok: false, errorCode: 'permission_denied', details: { reason: 'requester_not_allowed' } });
   expect(stored.size).toBe(2);
+  const acceptedVersion = structuredClone(stored.get(definitionId)!);
+  expect(await executor.execute(ids.check, { kind: 'workflow', definitionId }, context))
+    .toMatchObject({ ok: true, result: { state: 'up_to_date', currentVersion: '2', locallyModified: false } });
+  expect(await applyApproved({ definitionId, expectedRevision: acceptedVersion.revision,
+    latestVersion: '1', mode: 'replace_unedited' }, 'store-older-version-request'))
+    .toMatchObject({ ok: true, result: { execution: { ok: true, result: { kind: 'needs_choice' } } } });
+  expect(stored.get(definitionId)).toEqual(acceptedVersion);
+  expect(stored.size).toBe(2);
+  expect(requestedVersions).toEqual(['1', '2', '2', '2']);
+  const editedV2 = { ...v2, blocks: [{ ...v2.blocks[0]!,
+    document: { ...v2.blocks[0]!.document, text: 'My edits to Version two' } }] };
+  expect(await executor.execute('workflow.definition.update', { definitionId, expectedRevision: acceptedVersion.revision,
+    definition: editedV2, metadata: WorkflowDefinitionArtifactHeaderV1Schema.parse(acceptedVersion.header).metadata,
+  }, context)).toMatchObject({ ok: true, result: { definition: editedV2 } });
+  const editedV2Before = structuredClone(stored.get(definitionId)!);
+  expect(await applyApproved({ definitionId, expectedRevision: editedV2Before.revision, latestVersion: '1',
+    mode: 'replace_confirmed' }, 'store-older-confirmed-version-request'))
+    .toMatchObject({ ok: true, result: { execution: { ok: true, result: { kind: 'needs_choice' } } } });
+  expect(stored.get(definitionId)).toEqual(editedV2Before);
+  expect(stored.size).toBe(2);
+
+  latestVersion = '3';
+  const beforeSeparate = new Set(stored.keys());
+  expect(await applyApproved({ definitionId, expectedRevision: editedV2Before.revision,
+    latestVersion, mode: 'copy_separate' }, 'store-newer-separate-request'))
+    .toMatchObject({ ok: true, result: { execution: { ok: true, result: { kind: 'separate', version: '3' } } } });
+  expect(stored.get(definitionId)).toEqual(editedV2Before);
+  const addedIds = [...stored.keys()].filter(id => !beforeSeparate.has(id));
+  expect(addedIds).toHaveLength(1);
+  expect(WorkflowDefinitionArtifactHeaderV1Schema.parse(stored.get(addedIds[0]!)!.header).metadata.storeCopy?.lineage.source.version).toBe('3');
+
+  expect(await applyApproved({ definitionId, expectedRevision: editedV2Before.revision,
+    latestVersion, mode: 'replace_confirmed' }, 'store-offered-version-request'))
+    .toMatchObject({ ok: true, result: { execution: { ok: true, result: { kind: 'replaced', version: '3' } } } });
+  expect(WorkflowDefinitionArtifactHeaderV1Schema.parse(stored.get(definitionId)!.header).metadata.storeCopy?.lineage.source.version).toBe('3');
+  latestVersion = '2';
   const editedDefinitionId = randomUUID();
   const editedDefinition = { ...v1, blocks: [{ ...v1.blocks[0]!,
     document: { ...v1.blocks[0]!.document, text: 'My saved local edits' } }] };
@@ -239,7 +278,7 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
         ok: false, errorCode: 'currentness_conflict',
       } } });
     expect(stored.get(editedDefinitionId)).toEqual(editedBefore);
-    expect(stored.size).toBe(3);
+    expect(stored.size).toBe(4);
   }
   // Asking for the version the copy already follows is no update, so the person's edits stay.
   latestVersion = '1';
@@ -248,7 +287,7 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
       ok: true, result: { update: { state: 'up_to_date', currentVersion: '1', locallyModified: true } },
     } } });
   expect(stored.get(editedDefinitionId)).toEqual(editedBefore);
-  expect(stored.size).toBe(3);
+  expect(stored.size).toBe(4);
   latestVersion = '2';
   registryFailure = { state: 'restricted', reason: 'listing_restricted' };
   expect(await executor.execute(ids.check, { kind: 'workflow', definitionId }, context))
@@ -300,9 +339,102 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
   }, context)).toMatchObject({ ok: true });
   expect(await executor.execute(ids.version, { definitionId: bundleId, latestVersion: '2' }, context))
     .toMatchObject({ ok: true, result: { comparison: { members: [{ local: { definition: memberLocal } }] } } });
+
+  const rootLocal = { ...copiedRoot.definition, blocks: [{ ...invocation, name: 'My checklist' }] };
+  expect(await executor.execute('workflow.definition.update', { definitionId: bundleId,
+    expectedRevision: { headerVersion: 1, bodyVersion: 1 }, definition: rootLocal, metadata: copiedRoot.metadata,
+  }, context)).toMatchObject({ ok: true });
+  const heldBundle = structuredClone([...stored]);
+  bundlePublication = publication('1', v1, 1800000000000);
+  expect(await applyApproved({ definitionId: bundleId, expectedRevision: { headerVersion: 2, bodyVersion: 2 },
+    latestVersion: '1', mode: 'replace_confirmed' }, 'store-held-bundle-request'))
+    .toMatchObject({ ok: true, result: { status: 'executed', execution: {
+      ok: true, result: { kind: 'needs_choice', update: { state: 'up_to_date', currentVersion: '1', locallyModified: true } },
+    } } });
+  expect([...stored]).toEqual(heldBundle);
+
+  const agent = (definitionId: string) => ({ kind: 'agent' as const,
+    identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId });
+  const handler = (id: string, definitionId: string) => ({
+    kind: 'step' as const, id, document: { text: id, references: [], attachments: [] },
+    input: [], result: { kind: 'text' as const }, execution: { agentTarget: agent(definitionId) },
+  });
+  const recipientDefinition = { ...v1, defaults: { permissionMode: 'default' as const },
+    onRunFailure: [handler('record-failure', 'recipient-recorder')],
+    alwaysAtEnd: [handler('cleanup', 'recipient-cleaner')],
+  };
+  const sourceV1 = freezeRegistryWorkflowV1({ version: '1', definition: v1 });
+  if (!sourceV1) throw new Error('Invalid Store v1 fixture');
+  bundlePublication = sourceV1;
+  const initialCopy = await executor.execute(ids.adopt, { source }, context);
+  if (!initialCopy.ok) throw new Error(JSON.stringify(initialCopy));
+  const handlerCopy = WorkflowActionOutputSchemasV1[ids.adopt].parse(initialCopy.result).definitionId;
+  const editedHandlers = await executor.execute('workflow.definition.update', { definitionId: handlerCopy,
+    expectedRevision: { headerVersion: 1, bodyVersion: 1 }, definition: recipientDefinition,
+    metadata: WorkflowDefinitionArtifactHeaderV1Schema.parse(stored.get(handlerCopy)!.header).metadata,
+  }, context);
+  expect(editedHandlers, JSON.stringify(editedHandlers)).toMatchObject({ ok: true });
+  const sourceV2 = freezeRegistryWorkflowV1({ version: '2', definition: { ...v2,
+    defaults: { permissionMode: 'read-only' },
+    onRunFailure: [handler('record-failure', 'author-recorder')],
+    alwaysAtEnd: [handler('cleanup', 'author-cleaner')],
+  } });
+  if (!sourceV2) throw new Error('Invalid Store v2 fixture');
+  bundlePublication = sourceV2;
+  const project = { machineId: 'requester-machine', directory: '/repo', checkoutRootPath: '/repo' };
+  for (const mode of ['copy_separate', 'replace_confirmed'] as const) {
+    const applied = await applyApproved({ definitionId: handlerCopy, latestVersion: '2',
+      expectedRevision: { headerVersion: 2, bodyVersion: 2 }, mode }, `store-handler-${mode}`);
+    expect(applied).toMatchObject({ ok: true, result: { execution: { ok: true,
+      result: { definitionId: expect.any(String) } } } });
+    if (!applied.ok) throw new Error('Store update failed');
+    const { execution } = applied.result as { execution: { result: { definitionId: string } } };
+    const saved = await definitions.get({ definitionId: execution.result.definitionId });
+    const admitted = await materializeWorkflowAcceptedSnapshotV1({ definition: saved.definition,
+      context: { source: { kind: 'inline', sourceArtifactId: saved.definitionId }, inputs: {},
+        machineId: project.machineId, workspaceTarget: { project }, executionTarget: { kind: 'session' },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+      admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
+    });
+    expect(admitted).toMatchObject({ ok: true, snapshot: { materializedLeaves: expect.arrayContaining([
+      expect.objectContaining({ kind: 'step', blockId: 'record-failure',
+        selection: expect.objectContaining({ agentTarget: agent('recipient-recorder'), permissionMode: 'read-only' }) }),
+      expect.objectContaining({ kind: 'step', blockId: 'cleanup',
+        selection: expect.objectContaining({ agentTarget: agent('recipient-cleaner'), permissionMode: 'read-only' }) }),
+    ]) } });
+  }
+
+  const sourceV3 = freezeRegistryWorkflowV1({ version: '3', definition: { ...sourceV2.definition,
+    alwaysAtEnd: [handler('cleanup', 'author-cleaner'), handler('archive', 'author-archiver')],
+  } });
+  if (!sourceV3) throw new Error('Invalid Store v3 fixture');
+  bundlePublication = sourceV3;
+  latestVersion = '3';
+  const beforeAgentUpdate = structuredClone([...stored]);
+  const heldHandlers = await definitions.get({ definitionId: handlerCopy });
+  expect(await applyApproved({ definitionId: handlerCopy, latestVersion: '3',
+    expectedRevision: heldHandlers.revision, mode: 'replace_confirmed' }, 'store-agent-needs-setup'))
+    .toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: {
+      kind: 'needs_setup', source: { ...source, version: '3' }, setup: { definitionId: handlerCopy,
+        definition: { alwaysAtEnd: [
+          { id: 'cleanup', execution: { agentTarget: agent('recipient-cleaner') } }, { id: 'archive' },
+        ] } },
+    } } } });
+  expect([...stored]).toEqual(beforeAgentUpdate);
+  bundlePublication = sourceV2;
+  latestVersion = '2';
+
   stored.delete(invocation.workflowRef);
   expect(await executor.execute(ids.version, { definitionId: bundleId, latestVersion: '2' }, context))
-    .toMatchObject({ ok: false, errorCode: expect.any(String) });
+    .toMatchObject({ ok: true, result: { comparison: { members: [] } } });
+  bundlePublication = publication('2', v2, 1800100000000);
+  const missingLocal = await executor.execute(ids.version, { definitionId: bundleId, latestVersion: '2' }, context);
+  expect(missingLocal).toMatchObject({ ok: true, result: { comparison: { members: [{ key: memberKey,
+    current: { title: 'Release checklist', definition: v2 },
+  }] } } });
+  if (!missingLocal.ok) throw new Error('bundle_compare_failed');
+  expect(WorkflowActionOutputSchemasV1[ids.version].parse(missingLocal.result).comparison?.members[0])
+    .not.toHaveProperty('local');
 });
 
 
@@ -383,8 +515,12 @@ it.each(['root_conflict', 'member_failure', 'cleanup_failure', 'member_projectio
       members: memberRefs.map((sourceRef, index) => ({ key: memberKeys[index]!, sourceRef, title: `Review ${index}`, definition: member })) });
     const source = { sourceId: 'community', itemId: 'bundle', version: '1' };
     const executor = createActionExecutor({ workflowAction, randomUUID,
-      registryActionExecute: async ({ input, context }) => {
+      registryActionExecute: async ({ actionId, input, context }) => {
         expect(context.runtimeAccountId).toBe('requester');
+        if (actionId === REGISTRY_UPDATES_CHECK_ACTION_ID_V1) {
+          return { checkedAt: 1, results: [{ kind: 'workflow', key: source.itemId,
+            upstream: { state: 'update_available', latest: { kind: 'version', version: '2' } } }] };
+        }
         const version = (input as { version: string }).version;
         return { item: { summary: { ...source, version, kind: 'workflow', title: 'Review bundle' },
           payload: publication(version), fetchedAt: 1 } };
@@ -718,4 +854,168 @@ it('stops replace_unedited on the first edited member without opening later sibl
   releaseRegistry!();
   const compared = await comparePromise;
   expect(compared).toMatchObject({ ok: false, errorCode: 'listing_unavailable', error: 'Pinned Registry version is gone.' });
+  registryFailure = undefined;
+  expect(await executor.execute(ids.version, { definitionId: rootId, latestVersion: '1' }, context))
+    .toMatchObject({ ok: false, errorCode: 'content_unavailable' });
+});
+
+
+it('keeps already saved Store setup members after a failed retry and completes with the same ids', async () => {
+  const definitionId = randomUUID();
+  const members = [0, 1].map(index => ({
+    sourceRef: randomUUID(), key: randomUUID(), copyId: randomUUID(), title: `Review ${index}`,
+    definition: { version: 1 as const, inputs: [], defaults: {}, blocks: [{ kind: 'wait' as const,
+      id: 'review', document: { text: `Published member ${index}`, references: [], attachments: [] } }] },
+  }));
+  const root = (refs: string[]) => ({ version: 1 as const, inputs: [], defaults: {},
+    blocks: refs.map((workflowRef, index) => ({ kind: 'workflow' as const, id: `review-${index}`, workflowRef })) });
+  const source = { sourceId: 'community', itemId: 'retry-bundle', version: '1' };
+  const publication = freezeRegistryWorkflowV1({ version: source.version,
+    definition: root(members.map(member => member.sourceRef)),
+    members: members.map(({ sourceRef, key, title, definition }) => ({ sourceRef, key, title, definition })),
+  });
+  const setup = { definitionId, definition: root(members.map(member => member.copyId)), title: 'Edited root',
+    memberIds: Object.fromEntries(members.map(member => [member.key, member.copyId])), promptIds: {} };
+  const unavailableId = members[1]!.copyId;
+  const stored = new Map<string, WorkflowDefinitionArtifactReadResult>();
+  const deleted: string[] = [];
+  let unavailable = false;
+  const definitions = createWorkflowDefinitionActions({ encodeListCursor: () => '', artifactStore: {
+    list: async () => ({ items: [] }),
+    read: async id => unavailable && id === unavailableId ? null : stored.get(id) ?? null,
+    create: async input => {
+      if (unavailable && input.artifactId === unavailableId) throw Object.assign(new Error('Member unavailable'), { code: 'storage_unavailable' });
+      // The Home treats a repeated request with the same ID as a successful write.
+      if (stored.has(input.artifactId)) return;
+      stored.set(input.artifactId, { ...input, ownerAccountId: 'requester', access: 'owner',
+        revision: { headerVersion: 1, bodyVersion: 1 } });
+    },
+    update: async () => { throw new Error('Store setup must create, not update'); },
+    delete: async id => { deleted.push(id); stored.delete(id); return { ok: true }; },
+  } });
+  const workflowAction = createWorkflowActionExecutor({ definitions, isWorkflowFeatureEnabled: () => true,
+    runs: { execute: async () => { throw new Error('Store setup must not start a Run'); } } });
+  const executor = createActionExecutor({ workflowAction, randomUUID, registryActionExecute: async () => ({
+    item: { summary: { ...source, kind: 'workflow', title: 'Published root' }, payload: publication, fetchedAt: 1 },
+  }) });
+  const context = { surface: 'ui', authority: 'present_user', runtimeAccountId: 'requester', serverId: 'home' } satisfies ActionExecutorContext;
+  const save = () => executor.execute(ids.adopt, { source, setup }, context);
+  const loseAnswer = async () => {
+    const result = await save();
+    if (!result.ok) throw new Error(`The first Save failed: ${result.errorCode} ${result.error}`);
+    expect(result.result).toMatchObject({ definitionId, receipt: { metadata: { title: setup.title } } });
+    throw new Error('Save response was lost');
+  };
+
+  await expect(loseAnswer()).rejects.toThrow('Save response was lost');
+  expect(stored.size).toBe(3);
+  const originals = new Map(stored);
+  unavailable = true;
+  expect(await save()).toMatchObject({ ok: false, errorCode: 'storage_unavailable' });
+  expect(deleted).toEqual([]);
+  expect(stored).toEqual(originals);
+  unavailable = false;
+  expect(await save()).toMatchObject({ ok: true, result: { definitionId, receipt: { definition: setup.definition } } });
+  expect(stored).toEqual(originals);
+});
+
+it('explains in the Store setup approval what supplies the root and the bundle members', () => {
+  const spec = getActionSpec(ids.adopt);
+  const source = { sourceId: 'community', itemId: 'retry-bundle', version: '1' };
+  const setup = { definitionId: randomUUID(), title: 'Edited root', memberIds: {}, promptIds: {},
+    definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'review',
+      document: { text: 'Edited instructions', references: [], attachments: [] } }] } };
+  expect(spec.approvalPresentation?.summary?.({ source, setup })).toMatch(/edited.*root.*bundled Workflows and Prompts.*publication/i);
+});
+
+it.each(['replace_unedited', 'replace_confirmed', 'copy_separate'] as const)('offers the setup a newer Store version needs instead of failing (%s)', async (mode) => {
+  const definitionId = randomUUID();
+  const source = { sourceId: 'community', itemId: 'review', version: '1' };
+  const v1 = { version: 1 as const, inputs: [], defaults: {}, blocks: [{ kind: 'wait' as const, id: 'review',
+    document: { text: 'Version one', references: [], attachments: [] } }] };
+  const cleanup = { kind: 'step' as const, id: 'cleanup', document: { text: 'Clean up', references: [], attachments: [] },
+    input: [], result: { kind: 'text' as const }, execution: { agentTarget: { kind: 'agent' as const,
+      identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'author-cleaner' } } };
+  const publications = new Map([['1', freezeRegistryWorkflowV1({ version: '1', definition: v1 })],
+    ['2', freezeRegistryWorkflowV1({ version: '2', definition: { ...v1, alwaysAtEnd: [cleanup] } })]]);
+  const stored = new Map<string, WorkflowDefinitionArtifactReadResult>();
+  const definitions = createWorkflowDefinitionActions({ encodeListCursor: () => '', artifactStore: {
+    list: async () => ({ items: [] }), read: async id => stored.get(id) ?? null,
+    create: async input => { stored.set(input.artifactId, { ...input, ownerAccountId: 'requester', access: 'owner',
+      revision: { headerVersion: 1, bodyVersion: 1 } }); },
+    update: async input => {
+      const current = stored.get(input.artifactId)!;
+      const revision = { headerVersion: current.revision.headerVersion + 1, bodyVersion: current.revision.bodyVersion + 1 };
+      stored.set(input.artifactId, { ...current, ...input, revision });
+      return { ok: true, revision };
+    },
+    delete: async id => { stored.delete(id); return { ok: true }; },
+  } });
+  const workflowAction = createWorkflowActionExecutor({ definitions, isWorkflowFeatureEnabled: () => true,
+    runs: { execute: async () => { throw new Error('Store updates must not start a Run'); } } });
+  const registry = createRegistryHostV1({ host: 'node', readSources: async () => [{ id: source.sourceId, title: 'Community',
+    format: 'happier-catalog', url: 'https://store.example/v1/community-index/catalog.json', kinds: ['workflow'],
+    enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false }], http: {
+    async getJson(url) {
+      const version = /\/versions\/(\d)$/u.exec(new URL(url).pathname)?.[1] ?? '2';
+      const summary = { sourceId: source.sourceId, itemId: source.itemId, kind: 'workflow', title: 'Review', version };
+      return { ok: true, fetchedAt: 1, value: /\/versions(\/|$)/u.test(new URL(url).pathname)
+        ? { summary, payload: publications.get(version), fetchedAt: 1 }
+        : { status: 'live', summary, markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null, versions: [] } };
+    },
+    async getText() { throw new Error('Unexpected text read'); },
+    async getBytes() { throw new Error('Unexpected bytes read'); },
+  } });
+  const executor = createActionExecutor({ workflowAction, randomUUID,
+    registryActionExecute: async ({ actionId, input }) => registry.execute(actionId, input) });
+  const context = { surface: 'ui', authority: 'present_user', runtimeAccountId: 'requester', serverId: 'home' } satisfies ActionExecutorContext;
+  expect(await executor.execute(ids.adopt, { source, setup: { definitionId, definition: v1, title: 'Review', memberIds: {}, promptIds: {} } }, context))
+    .toMatchObject({ ok: true, result: { definitionId } });
+  const first = await definitions.get({ definitionId });
+  const edited = { ...v1, blocks: [{ ...v1.blocks[0]!, document: { ...v1.blocks[0]!.document, text: 'My edited review' } }] };
+  if (mode !== 'replace_unedited') {
+    expect(await executor.execute('workflow.definition.update', { definitionId, expectedRevision: first.revision,
+      definition: edited, metadata: first.metadata }, context)).toMatchObject({ ok: true });
+  }
+  expect(await executor.execute(ids.check, { kind: 'workflow', definitionId }, context))
+    .toMatchObject({ ok: true, result: { state: mode === 'replace_unedited' ? 'update_available' : 'needs_choice', latestVersion: '2' } });
+  const saved = await definitions.get({ definitionId });
+  const update = { definitionId, expectedRevision: saved.revision, latestVersion: '2', mode };
+  if (mode !== 'replace_unedited') {
+    expect(await executor.execute(ids.apply, { ...update, mode: 'replace_unedited' }, context))
+      .toMatchObject({ ok: true, result: { kind: 'needs_choice' } });
+  }
+  const before = structuredClone([...stored]);
+
+  const applied = await executor.execute(ids.apply, update, context);
+  expect([...stored]).toEqual(before);
+  expect(applied, JSON.stringify(applied)).toMatchObject({ ok: true, result: { kind: 'needs_setup',
+    source: { ...source, version: '2' }, setup: { definition: { alwaysAtEnd: [{ id: 'cleanup' }] } } } });
+  if (!applied.ok) throw new Error(applied.error);
+  const draft = WorkflowActionOutputSchemasV1[ids.apply].parse(applied.result);
+  if (draft.kind !== 'needs_setup') throw new Error('Missing setup draft');
+  expect(draft.setup.definitionId === definitionId).toBe(mode !== 'copy_separate');
+  expect(draft.setup.definition.alwaysAtEnd?.[0]).not.toMatchObject({ execution: cleanup.execution });
+  // Leaving the draft and returning to the saved definition reveals the original.
+  expect(await definitions.get({ definitionId })).toMatchObject({
+    definition: mode === 'replace_unedited' ? v1 : edited,
+    revision: saved.revision, metadata: { storeCopy: { lineage: { source } } },
+  });
+
+  // Even an explicit Save of the incomplete draft must leave the store untouched.
+  expect(await executor.execute(ids.apply, { ...update, setup: draft.setup }, context)).toMatchObject({ ok: false });
+  expect([...stored]).toEqual(before);
+
+  const localCleanup = { ...cleanup, execution: { agentTarget: { ...cleanup.execution.agentTarget, definitionId: 'recipient-cleaner' } } };
+  const definition = { ...draft.setup.definition, alwaysAtEnd: [localCleanup] };
+  const completed = await executor.execute(ids.apply, { ...update, setup: { ...draft.setup, definition } }, context);
+  expect(completed, JSON.stringify(completed)).toMatchObject({ ok: true, result: {
+    kind: mode === 'copy_separate' ? 'separate' : 'replaced', definitionId: draft.setup.definitionId, version: '2',
+  } });
+  const reopened = await definitions.get({ definitionId: draft.setup.definitionId });
+  expect(reopened).toMatchObject({ definition, metadata: { storeCopy: {
+    lineage: { source: { ...source, version: '2' } },
+  } } });
+  expect(stored.size).toBe(mode === 'copy_separate' ? 2 : 1);
+  if (mode === 'copy_separate') expect(stored.get(definitionId)).toEqual(before[0]?.[1]);
 });

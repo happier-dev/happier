@@ -2,8 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
-import { registerPermissionModeMessageQueueBinding } from './bindModeQueue';
-import { nativePendingVerifiedPresentOwner } from '@/api/types';
+import { registerPermissionModeMessageQueueBinding, type InFlightSteerController, type SteerConfigDelta } from './bindModeQueue';
+import { withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { nativePendingVerifiedPresentWriter } from '@/api/types';
 import { describeProviderAccountSlashCommand } from '@/agent/runtime/providerAccountSlashCommands';
 import { createUnsettledReplaySeedRetirement } from '../replaySeed/unsettledReplaySeedRetirement';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
@@ -201,7 +202,8 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     expect(reportPromptEffectMayHaveOccurred).not.toHaveBeenCalled();
     expect(queue.size()).toBe(0);
     expect(rejectPromptBeforeProvider).toHaveBeenCalledWith(expect.objectContaining({
-      localIds: ['invalid-steer'], failure: { code: expect.any(String), retryable: kind !== 'missing_skill' },
+      // This Session has no attachment resolver for its whole life, so trying again can't help.
+      localIds: ['invalid-steer'], failure: { code: expect.any(String), retryable: kind === 'private_reference' },
     }));
     expect(session.getMetadataSnapshot().replaySeedV1.seedText).toBe('SEED');
     expect(session.getMetadataSnapshot().replaySeedV1.dispatchedToLocalId).toBeUndefined();
@@ -233,6 +235,55 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     expect(queue.size()).toBe(1);
     const next = await queue.waitForMessagesAndGetAsString();
     expect(next?.message.structuredInput?.mentions).toHaveLength(1);
+  });
+
+  it('keeps the queued opener identity when the prompt loop takes the next input', async () => {
+    const { session, emitUserMessage } = createSessionHarness();
+    const { queue } = createQueue();
+    registerPermissionModeMessageQueueBinding({
+      session, queue, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {},
+    });
+
+    emitUserMessage({
+      content: { text: 'open' }, localId: 'opening-input', meta: {},
+      pendingProviderAction: 'send', pendingRequestedAction: { v: 1, kind: 'enqueue' },
+    });
+
+    expect((await queue.waitForMessagesAndGetAsString())?.message)
+      .toMatchObject({ localId: 'opening-input', opensPendingDrain: true });
+  });
+
+  it('hands waiting inputs to a live turn in order and returns one offered after that turn ends', async () => {
+    const { session, emitUserMessage } = createSessionHarness();
+    const { queue } = createQueue();
+    const openingTurn = new AbortController();
+    const nativeAdmissions: string[] = [];
+    const rejectPromptBeforeProvider = vi.fn();
+    registerPermissionModeMessageQueueBinding({
+      session, queue, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        isTurnInFlight: () => true, supportsInFlightSteer: () => true,
+        steerText: async (_text, meta) => { if (meta?.localId) nativeAdmissions.push(meta.localId); },
+        registerProviderAcceptedEffect: () => undefined,
+        rejectPromptBeforeProvider,
+      },
+    });
+    const offer = (localId: string) => emitUserMessage({
+      content: { text: localId }, localId, meta: {}, pendingProviderAction: 'steer',
+      pendingRequestedAction: { v: 1, kind: 'enqueue' }, pendingTogetherTurnSignal: openingTurn.signal,
+    });
+    offer('second');
+    offer('third');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(nativeAdmissions).toEqual(['second', 'third']);
+    openingTurn.abort();
+    offer('missed-turn');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(nativeAdmissions).toEqual(['second', 'third']);
+    expect(rejectPromptBeforeProvider).toHaveBeenCalledWith(expect.objectContaining({
+      reason: 'conditional_steer_unavailable', localIds: ['missed-turn'],
+    }));
+    expect(queue.size()).toBe(0);
   });
 
   it('keeps session role instructions out of the steer context slot', async () => {
@@ -797,7 +848,7 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
   it('hands the present owner proof on with the owner\'s own steer and with no other', async () => {
     const { session, emitUserMessage } = createSessionHarness();
     const { queue } = createQueue();
-    const steerText = vi.fn(async (_text: string, _meta?: Readonly<{ localId?: string | null; [nativePendingVerifiedPresentOwner]?: true }>) => {});
+    const steerText = vi.fn(async (_text: string, _meta?: Readonly<{ localId?: string | null; [nativePendingVerifiedPresentWriter]?: 'owner' | 'editor' }>) => {});
     registerPermissionModeMessageQueueBinding({
       session, queue, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {},
       inFlightSteer: { isTurnInFlight: () => true, supportsInFlightSteer: () => true, steerText,
@@ -807,12 +858,25 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     const meta = { happierInputAuthorityV1: { v: 1, producer: 'cli', caller: { kind: 'host' },
       permission: { admittedPermissionCeiling: 'default' } } };
 
-    emitUserMessage({ content: { text: 'mine' }, localId: 'owner', meta, [nativePendingVerifiedPresentOwner]: true });
+    emitUserMessage({ content: { text: 'mine' }, localId: 'owner', meta, [nativePendingVerifiedPresentWriter]: 'owner' });
     emitUserMessage({ content: { text: 'theirs' }, localId: 'guest', meta });
     await vi.waitFor(() => expect(steerText).toHaveBeenCalledTimes(2));
 
-    expect(steerText.mock.calls.map(([, sent]) => [sent?.localId, sent?.[nativePendingVerifiedPresentOwner]]))
-      .toEqual([['owner', true], ['guest', undefined]]);
+    expect(steerText.mock.calls.map(([, sent]) => [sent?.localId, sent?.[nativePendingVerifiedPresentWriter]]))
+      .toEqual([['owner', 'owner'], ['guest', undefined]]);
+  });
+
+  it('queues the present owner proof with a materialized input that has no causal permission metadata', async () => {
+    const { session, emitUserMessage } = createSessionHarness();
+    const { queue } = createQueue();
+    registerPermissionModeMessageQueueBinding({
+      session, queue, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {},
+    });
+
+    emitUserMessage({ content: { text: 'mine' }, localId: 'owner', [nativePendingVerifiedPresentWriter]: 'owner' });
+    const input = await queue.waitForMessagesAndGetAsString();
+    expect(input?.message.localId).toBe('owner');
+    expect(input?.message[nativePendingVerifiedPresentWriter]).toBe('owner');
   });
 
   it('steers a completion-only structured message as its tagged notification text', async () => {
@@ -1247,7 +1311,7 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     }
   });
 
-  it('composes Follow into an in-flight steer and acknowledges only on exact provider acceptance', async () => {
+  it('composes Follow into an in-flight steer and settles its prepared Follow context on exact provider acceptance', async () => {
     const { session, emitUserMessage } = createSessionHarness();
     const { queue, spyPush } = createQueue();
     const acknowledgeAccepted = vi.fn();
@@ -1274,6 +1338,7 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
           recentMessages: [{ messageId: 'source-2', seq: 2, text: 'follow context', provenance: null }],
           truncated: false,
         }],
+        recheckAdmission: async () => false,
         acknowledgeAccepted,
       };
     });
@@ -1362,6 +1427,52 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     expect(session.getMetadataSnapshot()?.replaySeedV1?.appliedToLocalId).toBe(
       'local-steer-acceptance',
     );
+  });
+
+  it('takes the next steer after releasing an undispatched seed fails', async () => {
+    const { session: fixture, emitUserMessage, setMetadataSnapshot } = createSessionHarness();
+    const { queue, spyPush } = createQueue();
+    setMetadataSnapshot({
+      replaySeedV1: { v: 1, seedText: 'SEED', sourceSessionId: 'parent', sourceCutoffSeqInclusive: 3, createdAtMs: 1 },
+    });
+    const releaseFailed = Promise.withResolvers<void>();
+    const session = {
+      ...fixture,
+      readDurableProviderInputAcceptanceV1: async () => 'not_accepted' as const,
+    };
+    const getAssociation = (metadata: unknown) =>
+      (metadata as { replaySeedV1?: { dispatchedToLocalId?: string } } | null)?.replaySeedV1?.dispatchedToLocalId;
+    session.updateMetadata.mockImplementation(async updater => {
+      const current = session.getMetadataSnapshot();
+      const projected = updater(current);
+      if (getAssociation(current) && !getAssociation(projected)) {
+        releaseFailed.resolve();
+        throw new Error('Home unavailable during release');
+      }
+      setMetadataSnapshot(projected);
+    });
+    const prepareHostContext = vi.fn()
+      .mockRejectedValueOnce(new Error('Cannot prepare steer'))
+      .mockResolvedValue(null);
+    const steerText = vi.fn(async (_text: string) => {});
+    registerPermissionModeMessageQueueBinding({
+      session: session as unknown as ApiSessionClient,
+      queue, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        isTurnInFlight: () => true, supportsInFlightSteer: () => true,
+        prepareHostContext, steerText, registerProviderAcceptedEffect: () => undefined,
+      },
+    });
+
+    emitUserMessage({ content: { text: 'first steer' }, localId: 'first-steer', meta: {} });
+    await releaseFailed.promise;
+    expect(spyPush).toHaveBeenCalledWith(expect.objectContaining({ localId: 'first-steer' }), expect.anything());
+    expect(getAssociation(session.getMetadataSnapshot())).toBe('first-steer');
+    expect(steerText).not.toHaveBeenCalled();
+    emitUserMessage({ content: { text: 'next steer' }, localId: 'next-steer', meta: {} });
+    await vi.waitFor(() => expect(steerText).toHaveBeenCalledWith(
+      expect.stringContaining('SEED'), expect.objectContaining({ localId: 'next-steer' }),
+    ));
   });
 
   it('blocks a further steer while an accepted seed retirement keeps failing, then steers without the seed once it succeeds', async () => {
@@ -1870,7 +1981,7 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     });
   });
 
-  it('keeps native slash first, preserves provenance, and leaves replay seed for ordinary input', async () => {
+  it('steers exact native command text and leaves replay seed for ordinary input', async () => {
     const { session, emitUserMessage, setMetadataSnapshot } = createSessionHarness();
     const { queue, spyPush } = createQueue();
     setMetadataSnapshot({ replaySeedV1: {
@@ -1885,10 +1996,12 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
         steerText, registerProviderAcceptedEffect: () => undefined,
       },
     });
-    emitUserMessage({ content: { text: '/project check' }, localId: 'native-steer', meta: {} });
+    emitUserMessage({ content: { text: '/project check' }, localId: 'native-steer', meta: {
+      happierProvenanceV1: { v: 1, kind: 'automation', automationId: 'automation-1', runId: 'run-1' },
+    } });
     await vi.waitFor(() => expect(steerText).toHaveBeenCalled());
     const text = steerText.mock.calls[0]?.[0];
-    expect(text).toBe(['/project check', LEGACY_UNKNOWN_INPUT_CONTEXT].join('\n\n'));
+    expect(text).toBe('/project check');
     expect(session.getMetadataSnapshot()?.replaySeedV1?.seedText).toBe('SEED');
     expect(session.getMetadataSnapshot()?.replaySeedV1?.dispatchedToLocalId).toBeUndefined();
     expect(spyPush).not.toHaveBeenCalled();
@@ -2015,10 +2128,7 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
 });
 
 describe('registerPermissionModeMessageQueueBinding (in-flight config delta, lane Q)', () => {
-  function steerWithConfigCapability(overrides?: Readonly<{
-    applyConfigDeltaInFlight?: ReturnType<typeof vi.fn>;
-    steerText?: ReturnType<typeof vi.fn>;
-  }>) {
+  function steerWithConfigCapability(overrides?: Partial<Pick<InFlightSteerController, 'applyConfigDeltaInFlight' | 'steerText'>>) {
     const steerText = overrides?.steerText ?? vi.fn(async () => {});
     const applyConfigDeltaInFlight = overrides?.applyConfigDeltaInFlight ?? vi.fn(async () => ({ status: 'applied' as const }));
     return {
@@ -2060,7 +2170,85 @@ describe('registerPermissionModeMessageQueueBinding (in-flight config delta, lan
     expect(spyPush).not.toHaveBeenCalled();
   });
 
-  it.each(['failed', 'scheduled_in_turn'] as const)('queues when in-flight configuration is %s rather than effective', async (status) => {
+  it.each(['admitted', 'withdrawn', 'missing_skill'] as const)(
+    'applies the live mode only for prepared and admitted input (%s)',
+    async (outcome) => {
+      const { session, emitUserMessage } = createSessionHarness();
+      const { queue } = createQueue();
+      const originalMode = 'default';
+      const requestedMode = 'safe-yolo';
+      let liveMode: SteerConfigDelta['permissionMode'] = originalMode;
+      let withdrawn = false;
+      const modesAtSend: SteerConfigDelta['permissionMode'][] = [];
+      const steerText = vi.fn(async () => { modesAtSend.push(liveMode); });
+      const { controller } = steerWithConfigCapability({
+        steerText,
+        applyConfigDeltaInFlight: vi.fn(async ({ permissionMode }: SteerConfigDelta) => {
+          liveMode = permissionMode;
+          return { status: 'applied' as const };
+        }),
+      });
+      const rejectPromptBeforeProvider = vi.fn();
+      const reconcileSessionInputForProviderDispatch = vi.fn(async () => withdrawn ? 'withdrawn' as const : 'admitted' as const);
+      const skills = [{ name: 'review', path: '/w/review/SKILL.md', enabled: true, origin: 'codex_native' }];
+      let finishCatalog!: (result: { skills: typeof skills }) => void;
+      const catalog = new Promise<{ skills: typeof skills }>((resolve) => { finishCatalog = resolve; });
+      const listSkills = vi.fn(() => catalog);
+      registerPermissionModeMessageQueueBinding({
+        session, queue, getCurrentPermissionMode: () => originalMode, setCurrentPermissionMode: () => {},
+        inFlightSteer: {
+          ...controller,
+          readActivePermissionMode: () => liveMode,
+          rejectPromptBeforeProvider,
+          readStructuredInputDispatchServices: () => ({
+            catalogs: { listSkills },
+            reconcileSessionInputForProviderDispatch,
+          }),
+        },
+      });
+
+      const localId = 'mode-changing-steer';
+      const text = '$review';
+      emitUserMessage({
+        content: { text },
+        localId,
+        meta: withSessionInputAuthorityV1({
+          permissionMode: requestedMode,
+          happierStructuredInputV1: { v: 1, mentions: [{
+            kind: MENTION_KIND_V1.skill, ref: buildMentionRefForKindV1(MENTION_KIND_V1.skill, 'vendor:codex:review'),
+            token: text, start: 0, end: text.length,
+          }] },
+        }, { v: 1, producer: 'cli', caller: { kind: 'host' }, permission: { admittedPermissionCeiling: requestedMode } }),
+        pendingProviderAction: 'steer',
+        pendingRequestedAction: { v: 1, kind: 'steer_if_active' },
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(listSkills).toHaveBeenCalledOnce();
+      const modeDuringPreparation = liveMode;
+      withdrawn = outcome === 'withdrawn';
+      finishCatalog({ skills: outcome === 'missing_skill' ? [] : skills });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      expect(queue.size()).toBe(0);
+      if (outcome === 'missing_skill') {
+        expect(rejectPromptBeforeProvider).toHaveBeenCalledWith(expect.objectContaining({
+          localIds: [localId], failure: { code: 'mention_reference_unresolved', retryable: false },
+        }));
+      } else {
+        expect(reconcileSessionInputForProviderDispatch).toHaveBeenCalledWith(expect.objectContaining({ localId }));
+        expect(rejectPromptBeforeProvider).not.toHaveBeenCalled();
+      }
+      if (outcome === 'admitted') {
+        expect(modesAtSend).toEqual([requestedMode]);
+      } else {
+        expect(modesAtSend).toEqual([]);
+        expect(liveMode).toBe(originalMode);
+      }
+      if (outcome !== 'admitted') expect(modeDuringPreparation).toBe(originalMode);
+    },
+  );
+
+  it.each(['unsupported', 'failed', 'scheduled_in_turn'] as const)('queues when in-flight configuration is %s rather than effective', async (status) => {
     const { session, emitUserMessage } = createSessionHarness();
     const { queue, spyPush } = createQueue();
     const { controller, steerText } = steerWithConfigCapability({

@@ -93,8 +93,10 @@ export function resolvePetCompanionPositionBounds(params: Readonly<{
     return { minX, maxX, minY, maxY };
 }
 
+type PetCompanionNormalizedPosition = Pick<PetCompanionStoredPosition, 'normalizedX' | 'normalizedY'>;
+
 export function denormalizePetCompanionPosition(
-    position: Pick<PetCompanionStoredPosition, 'normalizedX' | 'normalizedY'>,
+    position: PetCompanionNormalizedPosition,
     bounds: PetCompanionPositionBounds,
 ): PetCompanionPoint {
     const normalizedX = clamp(position.normalizedX, 0, 1);
@@ -108,25 +110,31 @@ export function denormalizePetCompanionPosition(
 export function normalizePetCompanionPosition(
     point: PetCompanionPoint,
     bounds: PetCompanionPositionBounds,
-): Readonly<{ normalizedX: number; normalizedY: number }> {
+    previous: PetCompanionNormalizedPosition = PET_COMPANION_POSITION_DEFAULT,
+): PetCompanionNormalizedPosition {
     const clampedX = clamp(point.x, bounds.minX, bounds.maxX);
     const clampedY = clamp(point.y, bounds.minY, bounds.maxY);
     const rangeX = bounds.maxX - bounds.minX;
     const rangeY = bounds.maxY - bounds.minY;
 
     return {
-        normalizedX: rangeX > 0 ? (clampedX - bounds.minX) / rangeX : 0,
-        normalizedY: rangeY > 0 ? (clampedY - bounds.minY) / rangeY : 0,
+        normalizedX: rangeX > 0 ? (clampedX - bounds.minX) / rangeX : previous.normalizedX,
+        normalizedY: rangeY > 0 ? (clampedY - bounds.minY) / rangeY : previous.normalizedY,
     };
 }
 
-export function createStoredPetCompanionPosition(params: Readonly<{
+type PetCompanionPositionInput = Readonly<{
     surface: PetCompanionStoredPosition['surface'];
     point: PetCompanionPoint;
     bounds: PetCompanionPositionBounds;
     viewport: PetCompanionViewportMetrics;
-}>): PetCompanionStoredPosition {
-    const normalized = normalizePetCompanionPosition(params.point, params.bounds);
+}>;
+
+export function createStoredPetCompanionPosition(
+    params: PetCompanionPositionInput,
+    previous?: PetCompanionNormalizedPosition,
+): PetCompanionStoredPosition {
+    const normalized = normalizePetCompanionPosition(params.point, params.bounds, previous);
     return {
         schemaVersion: PET_COMPANION_POSITION_SCHEMA_VERSION,
         surface: params.surface,
@@ -143,6 +151,11 @@ export function parsePetCompanionPosition(value: unknown): PetCompanionStoredPos
 
 export const petCompanionPositionState = createPersistentUiState('pet-companion-position-v1', parsePetCompanionPosition);
 
+export function savePetCompanionPosition(params: PetCompanionPositionInput): void {
+    const previous = petCompanionPositionState.read(params.surface);
+    petCompanionPositionState.set(params.surface, createStoredPetCompanionPosition(params, previous));
+}
+
 /** Hydration imports the old device setting before its carrier can be retired. */
 export function migratePetCompanionPositionFromSettings(input: unknown): unknown {
     if (!input || typeof input !== 'object' || Array.isArray(input)) return input;
@@ -152,7 +165,7 @@ export function migratePetCompanionPositionFromSettings(input: unknown): unknown
     // tolerant presentation default must never authorize deleting their source.
     const position = PetCompanionStoredPositionSchema.parse(stored.petsCompanionPosition);
     if (petCompanionPositionState.readStrict(position.surface, value => PetCompanionStoredPositionSchema.parse(value)) === undefined) {
-        petCompanionPositionState.set(position.surface, position);
+        petCompanionPositionState.setStrict(position.surface, position);
     }
     const { petsCompanionPosition: _legacyPosition, ...retained } = stored;
     return retained;

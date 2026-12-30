@@ -182,6 +182,27 @@ it.each(['page', 'card'] as const)('names what a Fix would apply and what nobody
   } finally { await screen.unmount(); }
 });
 
+it('shows a selected finding from the next page of a cold Review approval', async () => {
+  answerReview('completed');
+  storeRound();
+  const storedFinding = (id: string, title: string) =>
+    storePlainReviewCommentFixture(buildReviewCommentFixture({ reviewId, accountId: 'alice', ...finding(id, title, {}) } as never));
+  homes.answer(serverId, 'GET /v1/reviews/comments', { select: (_input, request) =>
+    new URL(request.url).searchParams.has('cursor')
+      ? { body: { items: [storedFinding('b', 'Keep the fallback')], cursor: null } }
+      : { body: { items: [storedFinding('a', 'Unselected helper')], cursor: 'next-page' } },
+  });
+  const request = { actionId: 'review.apply' as const, actionArgs: { sessionId: 'session-1', reviewId, commentIds: ['b'] },
+    preview: null, status: 'open' as const };
+  const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" request={request} serverId={serverId}
+    presentation={describeApprovalActionFields(request)} />);
+  try {
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Keep the fallback'));
+    expect(screen.getTextContent()).toContain('src/b.ts:4');
+    expect(screen.getTextContent()).not.toContain('Unselected helper');
+  } finally { await screen.unmount(); }
+});
+
 function facts() {
   return (
     <ApprovalReviewFacts

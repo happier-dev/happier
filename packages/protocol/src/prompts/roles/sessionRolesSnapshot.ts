@@ -47,6 +47,8 @@ export const StartedCrewRowV1Schema = lazyZodSchema(() => z.strictObject({
   rowId: SessionRoleIdV1Schema,
   title: SessionRoleIdV1Schema,
   job: z.string(),
+  /** Present when this row was selected directly from a saved Crew. */
+  crewName: z.optional(SessionRoleIdV1Schema),
   instructions: z.optional(z.string()),
 }));
 export type StartedCrewRowV1 = z.infer<typeof StartedCrewRowV1Schema>;
@@ -215,9 +217,11 @@ export function applySessionCrewRowEditV1<TMetadata extends Record<string, unkno
   let rows: SessionCrewRowV1[];
   if (edit.kind === 'upsert') {
     const rowIndex = previous.findIndex(row => row.rowId === edit.row.rowId);
+    const parentRowId = edit.row.parentRowId ?? (rowIndex < 0 ? existing?.branchRowId : previous[rowIndex]?.parentRowId);
+    const row = parentRowId === undefined ? edit.row : { ...edit.row, parentRowId };
     rows = [...previous];
-    if (rowIndex < 0) rows.push(edit.row);
-    else rows[rowIndex] = edit.row;
+    if (rowIndex < 0) rows.push(row);
+    else rows[rowIndex] = row;
     editedRowIds.add(edit.row.rowId);
   } else {
     if (!previous.some(row => row.rowId === edit.rowId)) return metadata;
@@ -250,6 +254,7 @@ export function acknowledgeSessionCrewUpdateV1<TMetadata extends Record<string, 
     crewId: string;
     revision: ArtifactRevisionV1;
     saved: readonly Readonly<{ rowId: string; row: CrewRowV1 | null }>[];
+    savedCrewMembers?: ReadonlyMap<string, CrewRowV1>;
   }>,
 ): TMetadata {
   const snapshot = readSessionRolesV1(metadata);
@@ -270,7 +275,14 @@ export function acknowledgeSessionCrewUpdateV1<TMetadata extends Record<string, 
     if (saved === undefined) return true;
     const current = currentById.get(rowId);
     if (saved === null) return current !== undefined;
-    return current === undefined || !areSameAuthoredCrewRowsV1(readAuthoredCrewRowV1(current), saved);
+    if (current === undefined) return true;
+    const authored = readAuthoredCrewRowV1(current);
+    // Saving a Crew promotes a reviewed row when its parent is gone from that Crew.
+    const expected = saved.parentRowId === undefined && authored.parentRowId !== undefined
+      && input.savedCrewMembers && !input.savedCrewMembers.has(authored.parentRowId)
+      ? { ...saved, parentRowId: authored.parentRowId }
+      : saved;
+    return !areSameAuthoredCrewRowsV1(authored, expected);
   });
   if (unsaved.length === editedRowIds.length && revision.bodyVersion === previous.bodyVersion
     && revision.headerVersion === previous.headerVersion) return metadata;

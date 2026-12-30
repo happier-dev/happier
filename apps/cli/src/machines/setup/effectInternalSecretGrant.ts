@@ -6,7 +6,9 @@ import type { MachineRecipeStepV1 } from '@happier-dev/protocol/machines/setup/m
 import { configuration } from '@/configuration';
 import { readHomeCarrierAdmissionHeaders } from '@/utils/proxy/homeCarrierAdmission';
 import { assertMachineConnectorSecretInvocationCurrent, materializeMachineConnectorSecretGrantForHost, machineConnectorSecretGrantPathForHost,
-    type MachineConnectorSecretGrantHostRequest } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
+    type MachineConnectorSecretMaterializationRequest } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
+
+import { ConnectorCredentialExpectationSchema } from '@/deployments/secrets/connectorCredentialExpectation';
 
 /** Private stdin custody, separate from the reviewable request/plan and retained records. */
 export const MachineConnectorSecretGrantSessionSchema = z.object({
@@ -14,6 +16,7 @@ export const MachineConnectorSecretGrantSessionSchema = z.object({
     token: z.string().min(1), installationIdentityFile: z.string().min(1),
     serverId: z.string().min(1), serverHttpBaseUrl: z.string().url(),
     hostMachineId: z.string().min(1), hostInstallationId: z.string().min(1),
+    expectedCredential: ConnectorCredentialExpectationSchema,
     subject: z.custom<MachineConnectorSecretGrantSubjectV1>(value => MachineConnectorSecretGrantSubjectV1Schema.safeParse(value).success),
 }).strict();
 export type MachineConnectorSecretGrantSession = z.infer<typeof MachineConnectorSecretGrantSessionSchema>;
@@ -45,13 +48,13 @@ function hasExactGrantSteps(steps: readonly MachineRecipeStepV1[], grantRef: str
 export function createMachineConnectorSecretGrantSession(input: Readonly<{
     machineId: string; installationId: string; operationId: string; steps: readonly MachineRecipeStepV1[];
     verifyCurrent(): Promise<boolean>;
-}>, admitted?: MachineConnectorSecretGrantHostRequest) {
+}>, admitted?: MachineConnectorSecretMaterializationRequest) {
     if (!admitted || !input.steps.some(step => step.kind === 'file' && step.content?.kind === 'secretGrant')) return undefined;
     const grantRef = machineSecretGrantSubjectKey(admitted.subject);
     const frame = MachineConnectorSecretGrantSessionSchema.parse({ type: 'connector.secretGrant.session',
         operationId: input.operationId, serverId: admitted.serverId, serverHttpBaseUrl: admitted.serverHttpBaseUrl,
         hostMachineId: admitted.hostMachineId, hostInstallationId: admitted.hostInstallationId, subject: admitted.subject,
-        token: admitted.credentials.token, installationIdentityFile: admitted.installationIdentityFile ?? configuration.installationIdentityFile });
+        expectedCredential: admitted.expectedCredential, token: admitted.credentials.token, installationIdentityFile: admitted.installationIdentityFile ?? configuration.installationIdentityFile });
     if (admitted.context.operationAcceptance?.operationId !== input.operationId
         || frame.hostMachineId !== input.machineId || frame.subject.machineId !== input.machineId
         || frame.hostInstallationId !== input.installationId || frame.subject.installationId !== input.installationId
@@ -107,6 +110,7 @@ export function bindMachineConnectorSecretGrantMaterializer(input: Readonly<{
     return { async materialize(ref: string) {
         if (ref !== grantRef) return refuse();
         material ??= await materializeMachineConnectorSecretGrantForHost({ grantRef: ref, subject: session.subject,
+            expectedCredential: session.expectedCredential,
             credentials, serverId: session.serverId, serverHttpBaseUrl: session.serverHttpBaseUrl,
             hostMachineId: session.hostMachineId, hostInstallationId: session.hostInstallationId,
             installationIdentityFile: session.installationIdentityFile, context: { operationAcceptance: { operationId: session.operationId } },

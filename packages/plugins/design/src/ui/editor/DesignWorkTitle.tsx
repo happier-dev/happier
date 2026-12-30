@@ -1,11 +1,12 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 import { DesignForm } from '../DesignForm.js';
 import type { DesignProjectChoice, listDesignProjects } from '../designProjects.js';
 import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DesignSheet } from './designEditorParts.js';
-import { DesignIcon } from './designIcons.js';
+import { DesignIcon, type DesignIconName } from './designIcons.js';
 import { DesignMenu } from './DesignMenu.js';
+import type { DesignSystemFonts, DesignSystemFontSource } from './DesignFontPicker.js';
 import {
   DESIGN_WORK_CONTROLS_CSS, DesignPanelStartSheet, DesignViewportsPage, type DesignWorkPanel, type DesignWorkViewports,
 } from './DesignWorkControls.js';
@@ -26,8 +27,9 @@ export type DesignWorkPlacement = Readonly<{
   formats?: DesignWorkViewports;
   /** Start a Design panel (`panel/start`); absent outside a Session. */
   panel?: DesignWorkPanel;
-  /** Add a Google Fonts family to this Work (`fonts/add`) from the Typography font field; absent when it cannot write. */
-  addFont?(family: string): void;
+  /** The Typography field adds a family to this Work through `fonts/add`. */
+  addFont?(family: string, onAdded: () => void, system?: DesignSystemFontSource): void;
+  readSystemFonts?(): Promise<DesignSystemFonts | undefined>;
 }>;
 
 /** The Projects a Work can be linked to, read each time its menu opens. */
@@ -78,20 +80,40 @@ function useWorkProjects(place: DesignWorkPlacement | undefined) {
   return { projects, load };
 }
 
-/** Rename in place, the Project the Work is linked to, then what can be done with it: one body for the menu and the sheet. */
-function DesignWorkMenuBody({ title, place, projects, load, close, focusName, onViewports, onPanel }: ReturnType<typeof useWorkProjects> & {
+type WorkMenuPage = 'work' | 'name' | 'project';
+
+function WorkMenuRow({ icon, text, detail, onPress }: { icon: DesignIconName; text: string; detail?: string; onPress(): void }) {
+  return (
+    <button type="button" role="menuitem" className="dce-mi2" aria-label={text} aria-description={detail} onClick={onPress}>
+      <DesignIcon name={icon} size={17} />
+      <span className="t dce-mit"><b>{text}</b>{detail ? <em>{detail}</em> : null}</span>
+    </button>
+  );
+}
+
+/** What can be done with a Work, one row each; Rename and Project open in the menu's place. One body for the menu and the sheet. */
+function DesignWorkMenuBody({ title, place, projects, load, close, onViewports, onPanel, onHistory }: ReturnType<typeof useWorkProjects> & {
   title: string;
   place: DesignWorkPlacement;
   close(): void;
-  focusName: boolean;
   onViewports(): void;
   onPanel(): void;
+  onHistory?(): void;
 }) {
   const nameId = useId();
+  const [page, setPage] = useState<WorkMenuPage>('work');
   const linked = place.projectKey;
   const current = projects.rows.find((row) => row.projectKey === linked);
-  return (
-    <>
+  const head = (heading: ReactNode) => (
+    <div className="dce-vphead">
+      <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.back', 'Back')} onClick={() => setPage('work')}>
+        <DesignIcon name="back" />
+      </button>
+      <span className="x">{heading}</span>
+    </div>
+  );
+  if (page === 'name')
+    return (
       <DesignForm
         className="dce-workname"
         onSubmit={(form) => {
@@ -100,21 +122,23 @@ function DesignWorkMenuBody({ title, place, projects, load, close, focusName, on
           close();
         }}
       >
-        <label className="h" htmlFor={nameId}>
-          {say('plugins.design.ui.name2', 'Name')}
-        </label>
+        {head(<label htmlFor={nameId}><b>{say('plugins.design.ui.rename', 'Rename')}</b></label>)}
         <span className="dce-f">
           <input
             id={nameId}
             name="title"
             defaultValue={title}
             required
-            autoFocus={focusName}
+            autoFocus
             onFocus={(event) => event.currentTarget.select()}
           />
         </span>
       </DesignForm>
-      <div className="h">{say('plugins.design.ui.project', 'Project')}</div>
+    );
+  if (page === 'project')
+    return (
+      <>
+      {head(<b>{say('plugins.design.ui.project', 'Project')}</b>)}
       <div role="menu" aria-label={say('plugins.design.ui.project', 'Project')} className="dce-workprojects">
         <button
           type="button"
@@ -163,47 +187,6 @@ function DesignWorkMenuBody({ title, place, projects, load, close, focusName, on
           </button>
         ))}
       </div>
-      {place.onDuplicate || place.onAddDarkMode || place.formats || place.panel ? (
-        <>
-          <div className="h">{say('plugins.design.ui.work', 'Design')}</div>
-          <div role="menu" aria-label={say('plugins.design.ui.work', 'Design')} className="dce-workprojects">
-            {place.onDuplicate ? (
-              <button type="button" role="menuitem" className="dce-mi2"
-                onClick={() => { close(); place.onDuplicate?.(); }}>
-                <DesignIcon name="copy" size={14} />
-                <span className="t">{say('plugins.design.ui.copyTo', 'Copy to')}</span>
-              </button>
-            ) : null}
-            {place.onCopyToRepo ? (
-              <button type="button" role="menuitem" className="dce-mi2"
-                onClick={() => { close(); place.onCopyToRepo?.(); }}>
-                <DesignIcon name="code" size={14} />
-                <span className="t">{say('plugins.design.ui.saveACopyToA', 'Save a copy to a repository…')}</span>
-              </button>
-            ) : null}
-            {place.onAddDarkMode ? (
-              <button type="button" role="menuitem" className="dce-mi2"
-                onClick={() => { close(); place.onAddDarkMode?.(); }}>
-                <DesignIcon name="moon" size={14} />
-                <span className="t">{say('plugins.design.ui.addDarkMode', 'Add Dark mode')}</span>
-              </button>
-            ) : null}
-            {place.formats ? (
-              <button type="button" role="menuitem" className="dce-mi2" onClick={onViewports}>
-                <DesignIcon name="viewport" size={14} />
-                <span className="t">{say('plugins.design.ui.viewports2', 'Viewports…')}</span>
-              </button>
-            ) : null}
-            {place.panel ? (
-              <button type="button" role="menuitem" className="dce-mi2"
-                onClick={() => { close(); onPanel(); }}>
-                <DesignIcon name="sparkle" size={14} />
-                <span className="t">{say('plugins.design.ui.startADesignPanel2', 'Start a Design panel…')}</span>
-              </button>
-            ) : null}
-          </div>
-        </>
-      ) : null}
       {projects.state === 'loading' ? (
         <div className="dce-worknote" role="status">
           <i className="dce-spin" />
@@ -218,21 +201,47 @@ function DesignWorkMenuBody({ title, place, projects, load, close, focusName, on
           </button>
         </div>
       ) : null}
-    </>
+      </>
+    );
+  const leave = (action: () => void) => () => { close(); action(); };
+  return (
+    <div role="menu" aria-label={say('plugins.design.ui.work', 'Design')} className="dce-workrows">
+      <WorkMenuRow icon="text" text={say('plugins.design.ui.rename', 'Rename')} onPress={() => setPage('name')} />
+      <WorkMenuRow icon="folder"
+        text={current ? say('plugins.design.ui.projectNamed', 'Project · {name}', { name: current.label }) : say('plugins.design.ui.project', 'Project')}
+        detail={linked ? say('plugins.design.ui.moveToAnotherProject', 'Move to another Project or unlink') : say('plugins.design.ui.notLinkedToAProject', 'Not linked to a Project')}
+        onPress={() => setPage('project')} />
+      {place.onDuplicate ? <WorkMenuRow icon="copy" text={say('plugins.design.ui.copyTo', 'Copy to')}
+        detail={say('plugins.design.ui.copyToDetail', 'A new design with every page, frame and token')} onPress={leave(place.onDuplicate)} /> : null}
+      {place.onAddDarkMode ? <WorkMenuRow icon="moon" text={say('plugins.design.ui.addDarkMode', 'Add Dark mode')}
+        detail={say('plugins.design.ui.addDarkModeDetail', 'Adds a Dark value to every colour token')} onPress={leave(place.onAddDarkMode)} /> : null}
+      {place.formats ? <WorkMenuRow icon="viewport" text={say('plugins.design.ui.viewports2', 'Viewports…')}
+        detail={say('plugins.design.ui.viewportsDetail', 'Sizes this design’s frames come in')} onPress={onViewports} /> : null}
+      {place.panel ? <WorkMenuRow icon="sparkle" text={say('plugins.design.ui.startADesignPanel2', 'Start a Design panel…')}
+        detail={place.panel.sessionTitle
+          ? say('plugins.design.ui.designPanelDetailIn', 'Several models design variants in {session}', { session: place.panel.sessionTitle })
+          : say('plugins.design.ui.designPanelDetail', 'Several models design variants')}
+        onPress={leave(onPanel)} /> : null}
+      {place.onCopyToRepo ? <WorkMenuRow icon="repo" text={say('plugins.design.ui.saveACopyToA', 'Save a copy to a repository…')}
+        detail={say('plugins.design.ui.saveACopyDetail', 'Writes .happier/designs/ in a Project’s checkout')} onPress={leave(place.onCopyToRepo)} /> : null}
+      {onHistory ? <WorkMenuRow icon="history" text={say('plugins.design.ui.versionHistory', 'Version history')} onPress={leave(onHistory)} /> : null}
+    </div>
   );
 }
 
 /**
- * The Studio band's Work title (Design Lab studio-a): the name with its menu, where the person renames the Work in
- * place and links it to a Project. Without edit access it is the plain name, never a control that does nothing.
+ * The Studio band's Work title: the name with its menu, where the person renames the Work, links it to a Project and
+ * finds what else can be done with it. Without edit access it is the plain name, never a control that does nothing.
  */
 export function DesignWorkTitle({
   title,
   place,
   sheet,
+  onHistory,
 }: {
   title: string;
   place?: DesignWorkPlacement;
+  onHistory?(): void;
   /** A phone opens the same menu as the editor's bottom sheet (`DesignWorkSheet`) instead of a popover. */
   sheet?: Readonly<{ open: boolean; onOpen(): void }>;
 }) {
@@ -270,8 +279,8 @@ export function DesignWorkTitle({
       {(close) => page === 'viewports' && place.formats ? (
         <DesignViewportsPage viewports={place.formats} onBack={() => setPage('work')} />
       ) : (
-        <DesignWorkMenuBody title={title} place={place} projects={projects} load={load} close={close} focusName
-          onViewports={() => setPage('viewports')} onPanel={() => setPanelOpen(true)} />
+        <DesignWorkMenuBody title={title} place={place} projects={projects} load={load} close={close}
+          onViewports={() => setPage('viewports')} onPanel={() => setPanelOpen(true)} {...(onHistory ? { onHistory } : {})} />
       )}
     </DesignMenu>}
     {panelOpen && place.panel ? <DesignPanelStartSheet panel={place.panel} onClose={() => setPanelOpen(false)} /> : null}
@@ -280,12 +289,13 @@ export function DesignWorkTitle({
 }
 
 /** The Work title's menu on a phone. Its sizes and the panel form open in its place, the designs still in view above. */
-export function DesignWorkSheet({ title, place, onClose, onViewports, onPanel }: {
+export function DesignWorkSheet({ title, place, onClose, onViewports, onPanel, onHistory }: {
   title: string;
   place: DesignWorkPlacement;
   onClose(): void;
   onViewports(): void;
   onPanel(): void;
+  onHistory?(): void;
 }) {
   const { projects, load } = useWorkProjects(place);
   useEffect(load, []); // eslint-disable-line react-hooks/exhaustive-deps -- once, as the sheet opens
@@ -295,10 +305,10 @@ export function DesignWorkSheet({ title, place, onClose, onViewports, onPanel }:
     return () => { if (opener instanceof HTMLElement) opener.focus({ preventScroll: true }); };
   }, []);
   return (
-    <DesignSheet label={say('plugins.design.ui.nameAndProject', 'Name and Project')} detent="fit" onClose={onClose}>
+    <DesignSheet label={say('plugins.design.ui.nameAndProject', 'Name and Project')} title={say('plugins.design.ui.work', 'Design')} detent="fit" onClose={onClose}>
       <div className="dce-worksheet">
-        <DesignWorkMenuBody title={title} place={place} projects={projects} load={load} close={onClose} focusName={false}
-          onViewports={onViewports} onPanel={onPanel} />
+        <DesignWorkMenuBody title={title} place={place} projects={projects} load={load} close={onClose}
+          onViewports={onViewports} onPanel={onPanel} {...(onHistory ? { onHistory } : {})} />
       </div>
     </DesignSheet>
   );

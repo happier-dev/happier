@@ -6,6 +6,7 @@ import { renderScreen } from '@/dev/testkit';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { storage } from '@/sync/domains/state/storageStore';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
+import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -27,6 +28,10 @@ import {
 } from './ProviderGatewaySections';
 
 const initialStorageState = storage.getState();
+const scope = { serverId: 'server-a', accountId: 'account-a' };
+const accountBinding: ServerCredentialAccountScopeBinding = {
+  ...scope, scope, revision: 1, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }),
+};
 
 const CODEX = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
 const MUSE = { pluginId: 'happier.agent.muse', localId: 'muse' };
@@ -44,7 +49,7 @@ const DECLARATIONS = [
 
 function seedAccounts(services: readonly (typeof CODEX)[]) {
   storage.setState({
-    profileScope: { serverId: 'server-a', accountId: 'account-a' },
+    profileScope: scope,
     profile: AccountProfileSchema.parse({
       ...profileDefaults,
       id: 'account-a',
@@ -69,6 +74,7 @@ function seedAccounts(services: readonly (typeof CODEX)[]) {
 
 function render(overrides: Partial<ProviderGatewaySectionsProps> = {}) {
   const props: ProviderGatewaySectionsProps = {
+    accountBinding,
     localizedTextPluginId: 'happier.provider.cliproxyapi',
     declarations: DECLARATIONS,
     slots: {},

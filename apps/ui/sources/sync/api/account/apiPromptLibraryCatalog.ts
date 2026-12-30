@@ -235,58 +235,66 @@ export async function readPromptLibraryRowInContext(context: PromptLibraryAccoun
         PromptLibraryRowReadResponseV1Schema.parse, rowReads, signal);
 }
 
-/** Read only demanded active rows, with the same Account admission and envelope decoder as the catalog. */
-export async function readPromptLibraryCatalogRowsProjection(scope: ServerAccountScope, keys: readonly PromptLibraryCatalogKeyV1[],
-    options?: Readonly<{ signal?: AbortSignal; activateMissing?: true }>): Promise<Readonly<{
+type PromptLibraryCatalogRowsReadOptions = Readonly<{ signal?: AbortSignal; activateMissing?: true }>;
+type PromptLibraryCatalogRowsRead = Readonly<{
     projection: PromptLibraryCatalogProjection; isAccountCurrent: () => boolean;
-}> | null> {
+}> | null;
+
+/** Read only demanded active rows, with the same Account admission and envelope decoder as the catalog. */
+export function readPromptLibraryCatalogRowsProjectionInContext(context: PromptLibraryAccountContext, keys: readonly PromptLibraryCatalogKeyV1[],
+    options?: PromptLibraryCatalogRowsReadOptions): Promise<PromptLibraryCatalogRowsRead> {
     const { signal, activateMissing } = options ?? {};
-    try {
-        return await withAccount(scope, signal, context => admit(context, 'identity', async (mode, material, _writePolicy, readPredecessorHistory) => {
-            let absent = false;
-            let source: Awaited<ReturnType<typeof readPromptLibraryRetainedSource>> | undefined;
-            const requestedKeys = [...new Set(keys)].sort();
-            const catalog = await loadPromptLibraryCatalogV1({
-                mode, material, readPredecessorHistory, signal,
-                ...(activateMissing ? { transferKeys: requestedKeys, deferEmptyInitialization: true, transfer: {
-                    readSourceSnapshot: async () => {
-                        source = await readPromptLibraryRetainedSource(context, mode, signal);
-                        return source;
-                    },
-                    initializeRecords: input => initializePromptLibraryRecordsInContext(context, input, signal),
-                } } : {}),
-                readRows: async () => {
-                    if (requestedKeys.length > 1) {
-                        const result = await readRows(context, signal, requestedKeys);
-                        if (result.status === 'listed') {
-                            const rows = result.rows.filter(row => requestedKeys.includes(row.key));
-                            const foundKeys = new Set(rows.map(row => row.key));
-                            absent = requestedKeys.some(key => !foundKeys.has(key));
-                            return { ...result, rows };
-                        }
-                        return result;
-                    }
-                    const [key] = requestedKeys;
-                    if (key === undefined) return { status: 'listed', rows: [] };
-                    const row = await readPromptLibraryRowInContext(context, key, signal);
-                    if (row.status === 'absent') {
-                        absent = true;
-                        return { status: 'listed', rows: [] };
-                    }
-                    if (row.status !== 'present' && row.status !== 'deleted') return row;
-                    return { status: 'listed', rows: [{ key, revision: row.revision, content: row.status === 'present' ? row.content : null }] };
+    return admit(context, 'identity', async (mode, material, _writePolicy, readPredecessorHistory) => {
+        let absent = false;
+        let source: Awaited<ReturnType<typeof readPromptLibraryRetainedSource>> | undefined;
+        const requestedKeys = [...new Set(keys)].sort();
+        const catalog = await loadPromptLibraryCatalogV1({
+            mode, material, readPredecessorHistory, signal,
+            ...(activateMissing ? { transferKeys: requestedKeys, deferEmptyInitialization: true, transfer: {
+                readSourceSnapshot: async () => {
+                    source = await readPromptLibraryRetainedSource(context, mode, signal);
+                    return source;
                 },
-            });
-            const { encryption } = await context.resolveAccountEncryption();
-            const current = await resolveAccountScopedStorageContext(context.credentials, { encryption, request: context.request, serverId: context.serverId, usage: 'identity' });
-            context.assertCurrent();
-            const projection: PromptLibraryCatalogProjection = { catalog: current.mode === mode ? catalog
-                : { status: 'unavailable', reason: 'account-mode-mismatch' },
-                rawSettings: source?.raw ?? {}, sourceSettingsVersion: source?.version ?? 0 };
-            // The mixed catalog wake hands absent rows back to its full owner.
-            return absent && !activateMissing && current.mode === mode ? null : { projection, isAccountCurrent: context.accountLifetime.isCurrent };
-        }));
-    } catch (error) { return { projection: { catalog: failure(error, signal), rawSettings: {}, sourceSettingsVersion: 0 }, isAccountCurrent: () => true }; }
+                initializeRecords: input => initializePromptLibraryRecordsInContext(context, input, signal),
+            } } : {}),
+            readRows: async () => {
+                if (requestedKeys.length > 1) {
+                    const result = await readRows(context, signal, requestedKeys);
+                    if (result.status === 'listed') {
+                        const rows = result.rows.filter(row => requestedKeys.includes(row.key));
+                        const foundKeys = new Set(rows.map(row => row.key));
+                        absent = requestedKeys.some(key => !foundKeys.has(key));
+                        return { ...result, rows };
+                    }
+                    return result;
+                }
+                const [key] = requestedKeys;
+                if (key === undefined) return { status: 'listed', rows: [] };
+                const row = await readPromptLibraryRowInContext(context, key, signal);
+                if (row.status === 'absent') {
+                    absent = true;
+                    return { status: 'listed', rows: [] };
+                }
+                if (row.status !== 'present' && row.status !== 'deleted') return row;
+                return { status: 'listed', rows: [{ key, revision: row.revision, content: row.status === 'present' ? row.content : null }] };
+            },
+        });
+        const { encryption } = await context.resolveAccountEncryption();
+        const current = await resolveAccountScopedStorageContext(context.credentials, { encryption, request: context.request, serverId: context.serverId, usage: 'identity' });
+        context.assertCurrent();
+        const projection: PromptLibraryCatalogProjection = { catalog: current.mode === mode ? catalog
+            : { status: 'unavailable', reason: 'account-mode-mismatch' },
+            rawSettings: source?.raw ?? {}, sourceSettingsVersion: source?.version ?? 0 };
+        // The mixed catalog wake hands absent rows back to its full owner.
+        return absent && !activateMissing && current.mode === mode ? null : { projection, isAccountCurrent: context.accountLifetime.isCurrent };
+    }).catch(error => ({ projection: { catalog: failure(error, signal), rawSettings: {}, sourceSettingsVersion: 0 }, isAccountCurrent: () => true }));
+}
+
+export async function readPromptLibraryCatalogRowsProjection(scope: ServerAccountScope, keys: readonly PromptLibraryCatalogKeyV1[],
+    options?: PromptLibraryCatalogRowsReadOptions): Promise<PromptLibraryCatalogRowsRead> {
+    try {
+        return await withAccount(scope, options?.signal, context => readPromptLibraryCatalogRowsProjectionInContext(context, keys, options));
+    } catch (error) { return { projection: { catalog: failure(error, options?.signal), rawSettings: {}, sourceSettingsVersion: 0 }, isAccountCurrent: () => true }; }
 }
 
 /** One admitted Account's sealed row content and saved-secret reference proofs. */

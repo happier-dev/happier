@@ -7,7 +7,7 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { retainMachinePresets } from '@/sync/engine/machines/machinePresetsResource';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { observeSavedSecretUsedBySources, projectSavedSecretUsedBy, readSavedSecretUsedBySources,
+import { observeSavedSecretUsedByAccountSources, observeSavedSecretUsedBySources, projectSavedSecretUsedBy, readSavedSecretUsedBySources,
     subscribeSavedSecretUsedBySources } from '@/sync/store/settings/savedSecretUsedBy';
 
 /** One selected secret, from held metadata. Null = unknown coverage; [] = known unused. */
@@ -55,10 +55,13 @@ export function useSavedSecretUsedBySourcesDemand(scope: ServerAccountScope | nu
     const serverId = scope?.serverId;
     const accountId = scope?.accountId;
     React.useEffect(() => presented && serverId && accountId ? observeSavedSecretUsedBySources({ serverId, accountId }) : undefined, [presented, serverId, accountId]);
-    // The presets' own resource is held by the Home's credential, which settles after the page does.
+    // These sources are held by the Home's credential, which settles independently of the page.
     const { binding } = useServerCredentialAccountScopeBinding(presented ? serverId : null);
     React.useEffect(() => {
+        if (!binding || binding.scope.accountId !== accountId) return;
         const homeId = serverId ? getServerProfileById(serverId)?.serverIdentityId : undefined;
-        return binding && binding.scope.accountId === accountId && homeId ? retainMachinePresets(binding, homeId) : undefined;
+        const stopAccountSources = observeSavedSecretUsedByAccountSources(binding);
+        const stopPresets = homeId ? retainMachinePresets(binding, homeId) : undefined;
+        return () => { stopAccountSources(); stopPresets?.(); };
     }, [accountId, binding, serverId]);
 }

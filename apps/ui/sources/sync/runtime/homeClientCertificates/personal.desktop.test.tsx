@@ -163,12 +163,12 @@ describe('a person’s own certificate in the desktop App', () => {
         await installDesktop(host);
         await pickInApp('store-ana');
         const { selection, prepareHomeClientCertificateEndpoint, commitVerifiedHomeClientCertificate } = await loadFlow();
-        const held = await prepareHomeClientCertificateEndpoint(home);
+        const held = await prepareHomeClientCertificateEndpoint(home, null);
         if (!held) throw new Error('Expected the saved desktop lease');
         const { createHomeTransportFetch } = await import('@/sync/http/createHomeTransportFetch');
         try {
             expect(await selection.choose()).toBe('selected');
-            const attempt = selection.takeCertificateAttempt();
+            const attempt = selection.takeCertificateAttempt()!;
             await expect(commitVerifiedHomeClientCertificate(home, attempt)).resolves.toBeNull();
             expect(host.saved.get(origin)?.id).toBe('saved');
             expect(host.trials.size).toBe(0);

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { DeclarativeTablePaging } from '@happier-dev/plugin-ui/declarative';
 import { SurfaceStateCard, type SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useSurfaceStateCardSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -42,7 +43,10 @@ import {
 } from '@happier-dev/protocol/plugins/ui';
 
 import { PluginSurfaceInteractionBoundary } from '@/components/plugins/shared/PluginSurfaceInteractionBoundary';
-import { PluginSettingDaemonSecretField } from '@/components/settings/plugins/detail/PluginDetailGenericSettingsSection';
+import {
+    PluginSettingDaemonSecretField,
+    presentAccountPluginSecretCleanupWarning,
+} from '@/components/settings/plugins/detail/PluginDetailGenericSettingsSection';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { isSegmentedChoiceOptionCount, SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
@@ -99,16 +103,18 @@ import {
 } from './pluginSurfaceDestinations';
 import { usePluginUiTheme } from './pluginUiThemeProjection';
 import { getPreferredLanguage, t } from '@/text';
+import { presentPluginSettingSaveFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import {
     type PluginUiProjectedActionResolver,
     isPluginProjectedActionExecutable,
     type PluginUiProjectionModel,
-    type PluginUiSurfacePlacementProjection,
+    type PluginUiDestinationProjection,
 } from '@/sync/domains/plugins/ui/projection';
 import type { PluginUiPolicyEvaluationContext } from '@/sync/domains/plugins/ui/policy';
-import { selectPluginSurfacePlacementsByDestination } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
+import { matchesPluginUiDestination, selectPluginSurfacePlacementsByDestination } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
+import { resolvePluginSettingsPageDestinationPresentation } from '@/components/settings/catalog/runtime/pluginSettingsPageCatalog';
 import type { PluginSurfaceStatePresentation } from '@/sync/domains/surfaces/copy';
 import {
     admitDeclarativeStaticModel,
@@ -394,12 +400,17 @@ type DeclarativeComposerApplyBinding = Readonly<{
     transaction: ComposerTransactionV1;
 }>;
 
-function readActionBinding(node: RecordValue, occurrenceId: string | null): DeclarativeActionBinding | null {
+function readActionBinding(
+    node: RecordValue,
+    occurrenceId: string | null,
+    bindPortableActions: boolean | undefined,
+): DeclarativeActionBinding | null {
     const input = Object.prototype.hasOwnProperty.call(node, 'input')
         ? PluginUiJsonValueV1Schema.safeParse(node.input)
         : null;
-    if (!occurrenceId || (input !== null && !input.success)) return null;
+    if (input !== null && !input.success) return null;
     if (node.hostAction !== undefined) {
+        if (!occurrenceId) return null;
         const hostAction = ActionIdSchema.safeParse(node.hostAction);
         if (!hostAction.success || node.action !== undefined || node.effect !== undefined) return null;
         return {
@@ -408,17 +419,14 @@ function readActionBinding(node: RecordValue, occurrenceId: string | null): Decl
             ...(input === null ? {} : { input: input.data }),
         };
     }
-    const action = record(node.action);
-    const identity = PluginContributionIdentityV1Schema.safeParse(action?.identity);
-    if (
-        !identity.success
-        || action?.occurrenceId !== occurrenceId
-        || action.qualifiedId !== buildQualifiedPluginContributionKey(identity.data)
-    ) {
-        return null;
-    }
+    const action = readDeclarativeQualifiedReference({
+        value: node.action,
+        occurrenceId,
+        allowUnbound: bindPortableActions,
+    });
+    if (!action) return null;
     return {
-        identity: identity.data,
+        identity: action.identity,
         qualifiedActionId: action.qualifiedId,
         ...(input === null ? {} : { input: input.data }),
     };
@@ -463,23 +471,23 @@ function readNonemptyString(value: unknown): string | null {
 }
 
 /**
- * Reattaches a pre-normalized qualified target to this exact static model
- * occurrenceId. It deliberately does not accept a plugin-local author reference
- * or manufacture a qualified id from a label.
+ * Resolves a projected reference within its static model. Portable Action
+ * references have no occurrence until the mounted host resolves their target.
  */
 function readDeclarativeQualifiedReference(input: Readonly<{
     value: unknown;
-    pluginId: string;
+    pluginId?: string;
     occurrenceId: string | null;
+    allowUnbound?: boolean;
 }>): DeclarativeQualifiedReference | null {
     const value = record(input.value);
     const identity = PluginContributionIdentityV1Schema.safeParse(value?.identity);
-    const qualifiedId = readNonemptyString(value?.qualifiedId);
+    const qualifiedId = value?.qualifiedId;
     if (
-        !input.occurrenceId
+        (!input.occurrenceId && !input.allowUnbound)
         || !identity.success
-        || identity.data.pluginId !== input.pluginId
-        || value?.occurrenceId !== input.occurrenceId
+        || (input.pluginId !== undefined && identity.data.pluginId !== input.pluginId)
+        || value?.occurrenceId !== (input.occurrenceId ?? undefined)
         || qualifiedId !== buildQualifiedPluginContributionKey(identity.data)
     ) {
         return null;
@@ -491,6 +499,7 @@ function readDeclarativeCollectionRowCommand(input: Readonly<{
     value: unknown;
     pluginId: string;
     occurrenceId: string | null;
+    bindPortableActions?: boolean;
 }>): DeclarativeCollectionRowCommand | null {
     const command = record(input.value);
     if (command?.kind === 'action') {
@@ -498,13 +507,13 @@ function readDeclarativeCollectionRowCommand(input: Readonly<{
             value: command.action,
             pluginId: input.pluginId,
             occurrenceId: input.occurrenceId,
+            allowUnbound: input.bindPortableActions,
         });
         return action ? Object.freeze({ kind: 'action', action }) : null;
     }
     if (command?.kind === 'openSurface') {
         const destination = readDeclarativeQualifiedReference({
             value: command.destination,
-            pluginId: input.pluginId,
             occurrenceId: input.occurrenceId,
         });
         return destination ? Object.freeze({ kind: 'openSurface', destination }) : null;
@@ -513,12 +522,13 @@ function readDeclarativeCollectionRowCommand(input: Readonly<{
 }
 
 function findCurrentDestinationPlacement(input: Readonly<{
-    projection: PluginUiProjectionModel | null | undefined;
+    projection: PluginUiProjectionModel;
     destination: PluginContributionIdentityV1;
-}>): PluginUiSurfacePlacementProjection | null {
-    const matches = input.projection
-        ? selectPluginSurfacePlacementsByDestination(input.projection, input.destination)
-        : [];
+}>): PluginUiDestinationProjection | null {
+    const matches = [
+        ...selectPluginSurfacePlacementsByDestination(input.projection, input.destination),
+        ...Object.values(input.projection.settingsPagesById).filter((entry) => matchesPluginUiDestination(entry, input.destination)),
+    ];
     return matches.length === 1 ? matches[0]! : null;
 }
 
@@ -559,6 +569,7 @@ function readCollectionRowCommandPendingState(input: Readonly<{
     context: DeclarativeCollectionRowCommandContext;
     pluginId: string;
     occurrenceId: string | null;
+    bindPortableActions?: boolean;
     actions: ReadonlyMap<string, DeclarativeActionCatalogEntry>;
     pendingActions: ReadonlySet<string>;
 }>): string | null {
@@ -572,6 +583,7 @@ function readCollectionRowCommandPendingState(input: Readonly<{
             value: commandValue,
             pluginId: input.pluginId,
             occurrenceId: input.occurrenceId,
+            bindPortableActions: input.bindPortableActions,
         });
         if (command?.kind !== 'action') continue;
         const action = input.actions.get(command.action.qualifiedId);
@@ -685,6 +697,8 @@ export function DeclarativePluginSurface(props: Readonly<{
     dispatchAction: BoundPluginSurfaceController['dispatchAction'];
     /** The same scoped Action publication captured by the mounted controller. */
     resolveContributedAction?: PluginUiProjectedActionResolver;
+    /** A portable Account declaration gets its Action availability from the mounted publication. */
+    bindPortableActions?: boolean;
     /** Its factual installation result, after capability/origin/currentness admission. */
     actionAvailable: boolean;
     actionsReadOnly?: boolean;
@@ -716,6 +730,7 @@ export function DeclarativePluginSurface(props: Readonly<{
         action?: SurfaceStateAction;
     }> | null;
     /** The whole-document Resource's facts for the exact rendered model. */
+    readTablePage?: DeclarativeTablePaging['read'];
     documentSourceSnapshot?: Readonly<{ current: boolean; readIdentity: object; readAuthorized: boolean; digest?: string; refresh: () => Promise<void> }>;
     /** Recheck the mounted authority when capture is requested, before disclosure. */
     captureIsCurrent?: () => boolean;
@@ -768,6 +783,11 @@ export function DeclarativePluginSurface(props: Readonly<{
         expectedPluginId: props.pluginId,
     }), [model, props.pluginId]);
     const root = admittedModel?.root ?? null;
+    const rootChildren = root?.kind === 'stack' && Array.isArray(root.children) ? root.children : undefined;
+    const firstNode = rootChildren ? record(rootChildren[0]) : root;
+    // A live document can carry repair actions even when it could not read its data.
+    const documentError = props.documentSourcePresentation && firstNode?.kind === 'state' && firstNode.state === 'error'
+        ? firstNode : null;
     const occurrenceId = admittedModel?.occurrenceId ?? null;
     const qualifiedId = admittedModel?.qualifiedId ?? props.pluginId;
     const visible = admittedModel !== null;
@@ -779,11 +799,11 @@ export function DeclarativePluginSurface(props: Readonly<{
         readIdentity: props.documentSourceSnapshot?.readIdentity ?? staticReadIdentity,
         readAuthorized: props.accountLifetime?.isCurrent() === true && props.captureIsCurrent?.() !== false
             && (props.documentSourceSnapshot?.readAuthorized ?? true),
-        current: props.interactionEnabled && props.accountLifetime?.isCurrent() === true
+        current: !documentError && props.interactionEnabled && props.accountLifetime?.isCurrent() === true
             && props.captureIsCurrent?.() !== false
             && (props.documentSourceSnapshot?.current ?? true),
         refresh: async () => { await props.documentSourceSnapshot?.refresh(); },
-    }) : null, [root, props.interactionEnabled, props.accountLifetime, props.documentSourceSnapshot, props.captureIsCurrent, staticReadIdentity]);
+    }) : null, [root, documentError, props.interactionEnabled, props.accountLifetime, props.documentSourceSnapshot, props.captureIsCurrent, staticReadIdentity]);
     useDeclarativeWidgetSnapshotCapture(readSnapshot);
     const collectionCommandCatalog: DeclarativeCollectionCommandCatalog = admittedModel
         ? admittedModel
@@ -922,7 +942,7 @@ export function DeclarativePluginSurface(props: Readonly<{
             // The person's own No needs no notice; every other refusal of their press does.
             if (failure && !failure.diagnostics?.includes(PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE)) {
                 void import('@/sync/ops/actions/alertActionExecutionFailure')
-                    .then(({ alertActionExecutionFailure }) => alertActionExecutionFailure(failure));
+                    .then(({ alertActionExecutionFailure }) => alertActionExecutionFailure(failure, { pluginId: props.pluginId }));
             }
             pendingActionIdsRef.current.delete(pendingKey);
             setPendingActions((current) => {
@@ -930,7 +950,7 @@ export function DeclarativePluginSurface(props: Readonly<{
                 next.delete(pendingKey);
                 return next;
             });
-        }), []);
+        }), [props.pluginId]);
 
     const canInvokeAction = React.useCallback((
         identity: DeclarativeActionBinding['identity'],
@@ -938,13 +958,15 @@ export function DeclarativePluginSurface(props: Readonly<{
     ) => {
         if (!props.actionAvailable) return false;
         const projected = typeof identity === 'string' ? null : props.resolveContributedAction?.(identity);
-        if (projected && projected.execution.target !== 'daemon') {
-            return props.interactionEnabled
-                && isPluginProjectedActionExecutable(projected)
-                && projected.surfaces.includes('ui');
+        if (projected && (props.bindPortableActions || projected.execution.target !== 'daemon')) {
+            const interactionEnabled = projected.execution.target === 'daemon'
+                ? props.daemonInteractionEnabled
+                : props.interactionEnabled;
+            return interactionEnabled && isPluginProjectedActionExecutable(projected) && projected.surfaces.includes('ui');
         }
-        return declaredEnabled && props.daemonInteractionEnabled;
-    }, [props.actionAvailable, props.daemonInteractionEnabled, props.interactionEnabled, props.resolveContributedAction]);
+        return !props.bindPortableActions && declaredEnabled && props.daemonInteractionEnabled;
+    }, [props.actionAvailable, props.bindPortableActions, props.daemonInteractionEnabled,
+        props.interactionEnabled, props.resolveContributedAction]);
 
     const runAction = React.useCallback((
         binding: DeclarativeActionBinding,
@@ -1021,7 +1043,7 @@ export function DeclarativePluginSurface(props: Readonly<{
             };
         }
         if (props.actionsReadOnly) return null;
-        const binding = readActionBinding(node, occurrenceId);
+        const binding = readActionBinding(node, occurrenceId, props.bindPortableActions);
         const key = binding?.qualifiedActionId ?? `invalid:${String(node.path)}`;
         const busy = binding !== null && pendingActions.has(binding.qualifiedActionId);
         const enabled = binding !== null && canInvokeAction(binding.identity, node.enabled === true);
@@ -1036,6 +1058,7 @@ export function DeclarativePluginSurface(props: Readonly<{
         occurrenceId,
         pendingActions,
         props.actionsReadOnly,
+        props.bindPortableActions,
         props.applyComposer,
         props.composerApplyAvailable,
         props.composerRef,
@@ -1061,6 +1084,7 @@ export function DeclarativePluginSurface(props: Readonly<{
                 value: commandValue,
                 pluginId: props.pluginId,
                 occurrenceId,
+                bindPortableActions: props.bindPortableActions,
             });
             if (!command) return null;
 
@@ -1089,18 +1113,31 @@ export function DeclarativePluginSurface(props: Readonly<{
             }
 
             const destination = collectionCommandCatalog.destinations.get(command.destination.qualifiedId);
-            if (!destination) return null;
+            if (!destination || !props.pluginUiProjection) return null;
             const placement = findCurrentDestinationPlacement({
                 projection: props.pluginUiProjection,
                 destination: destination.identity,
             });
             if (!placement) return null;
+            const direction = props.environment?.localization.direction;
+            const presentation = placement.contributionKind === 'settingsPage'
+                ? resolvePluginSettingsPageDestinationPresentation({
+                    projection: props.pluginUiProjection,
+                    entry: placement,
+                    locale: pluginLocale,
+                    localize: localizePluginText,
+                })
+                : { title: resolvePluginSurfaceDestinationLabel(placement, localizePluginText) };
+            if (!presentation) return null;
+            const icon = placement.contributionKind === 'settingsPage'
+                ? resolvePluginUiIconName('settings', direction)
+                : resolvePluginSurfaceDestinationIcon(placement, direction);
             const disabled = !props.openSurfaceAvailable
                 || resolvePluginSurfaceDestinationDisabledReason(placement, props.policyContext) !== null;
             return Object.freeze({
                 id: `destination:${destination.qualifiedId}:${commandIndex}`,
-                label: resolvePluginSurfaceDestinationLabel(placement, localizePluginText),
-                icon: <Icon name={resolvePluginSurfaceDestinationIcon(placement, props.environment?.localization.direction)} size={ICON_SIZE.sm} />,
+                label: presentation.title,
+                icon: <Icon name={icon} size={ICON_SIZE.sm} />,
                 disabled,
                 onPress: () => { void props.openSurface(destination.identity); },
             });
@@ -1124,12 +1161,14 @@ export function DeclarativePluginSurface(props: Readonly<{
         collectionCommandCatalog.destinations,
         occurrenceId,
         props.actionsReadOnly,
+        props.bindPortableActions,
         props.openSurface,
         props.openSurfaceAvailable,
         props.pluginId,
         props.pluginUiProjection,
         props.policyContext,
         localizePluginText,
+        pluginLocale,
         runAction,
     ]);
     const getCollectionRowCommandState = React.useCallback((
@@ -1140,9 +1179,10 @@ export function DeclarativePluginSurface(props: Readonly<{
         context,
         pluginId: props.pluginId,
         occurrenceId,
+        bindPortableActions: props.bindPortableActions,
         actions: collectionCommandCatalog.actions,
         pendingActions,
-    }), [collectionCommandCatalog.actions, occurrenceId, pendingActions, props.pluginId]);
+    }), [collectionCommandCatalog.actions, occurrenceId, pendingActions, props.bindPortableActions, props.pluginId]);
 
     const renderField = (node: RecordValue): React.ReactNode => {
         const nodePath = typeof node.path === 'string' ? node.path : 'field';
@@ -1179,6 +1219,8 @@ export function DeclarativePluginSurface(props: Readonly<{
                 fieldId,
                 mutation,
                 ...(writeCurrentness ? { isCurrent: writeCurrentness } : {}),
+            }).then((result) => {
+                if (props.accountLifetime?.isCurrent()) presentAccountPluginSecretCleanupWarning(result);
             });
         };
         const settingsState = scopedSettings?.state ?? EMPTY_DECLARATIVE_SCOPED_SETTINGS_STATE;
@@ -1364,6 +1406,9 @@ export function DeclarativePluginSurface(props: Readonly<{
         const canDelete = isAccountSecret
             && settingsState.secretStates[fieldId] === 'configured'
             && !disabled;
+        const fieldSaveError = fieldModel?.error === 'outcomeUnknown'
+            ? t('settingsProviders.errors.mutationOutcomeUnknownDescription')
+            : fieldModel?.error === 'failed' ? presentPluginSettingSaveFailure(fieldModel.errorCode) : null;
         const committedValue = control.kind === 'number'
             ? numberValue
             : binding?.secret === true
@@ -1390,6 +1435,14 @@ export function DeclarativePluginSurface(props: Readonly<{
                         }
                     }}
                 />
+                {fieldSaveError ? (
+                    <HappierValidationMessage
+                        testID={`${fieldTestID}:error`}
+                        message={fieldSaveError}
+                        accessibilityLiveRegion="polite"
+                        theme={presentationTheme}
+                    />
+                ) : null}
                 <HappierFormActions testID={`${fieldTestID}:actions`}>
                     {canDelete ? (
                         <HappierPressable
@@ -1455,11 +1508,12 @@ export function DeclarativePluginSurface(props: Readonly<{
         && root?.kind === 'collectionList';
     const renderCollectionList = (node: RecordValue): React.ReactNode => {
         const accessibilityLabel = localized(node.label);
+        // A portable model has a declared identity without a daemon occurrence.
         return (
             <DeclarativeCollectionList
                 key={typeof node.path === 'string' ? node.path : 'root'}
                 pluginId={props.pluginId}
-                modelGeneration={occurrenceId ?? ''}
+                modelGeneration={occurrenceId ?? qualifiedId}
                 node={node}
                 accountLifetime={props.accountLifetime ?? null}
                 dataClient={props.dataClient ?? null}
@@ -1507,6 +1561,12 @@ export function DeclarativePluginSurface(props: Readonly<{
         minimumTouchTarget,
         useSharedSpinner: props.useSharedSpinner,
         stateLine,
+        ...(props.interactionEnabled && props.readTablePage ? { tablePaging: {
+            read: props.readTablePage,
+            more: t('widgetDefinition.moreInSource'),
+            loadMore: t('common.loadMore'),
+            failed: t('common.error'),
+        } } : {}),
         resolveAction,
         renderField,
         renderFieldGroup: ({ key, title, description, children }) => (
@@ -1596,7 +1656,14 @@ export function DeclarativePluginSurface(props: Readonly<{
                     )}
                 </View>
             ) : null}
-            {renderNode(root)}
+            {documentError && !documentSourceNotice && recovery ? (
+                <>
+                    <SurfaceStateCard kind="error" size="line" accessibilitySemantics="alert"
+                        title={localized(documentError.title)} reason={localized(documentError.description) || undefined}
+                        action={recovery} />
+                    {rootChildren ? renderNode({ ...root, children: rootChildren.slice(1) }) : null}
+                </>
+            ) : renderNode(root)}
         </>
     );
     const renderedSurface = (

@@ -155,10 +155,17 @@ export function formatRecoveryKey(bytes: Uint8Array, locator?: Uint8Array): stri
 
 /**
  * The groups {@link formatRecoveryKey} prints, one list per `:` field, for a key still being typed or pasted without
- * its dashes. It reads only the separators, so a masked key that keeps them groups the same way.
+ * its dashes. A raw Base64url key keeps its literal hyphens.
  */
 export function groupRecoveryKeyInput(input: string): string[][] {
   const fields = input.split(':').map((field) => field.replace(/\s/gu, ''));
+  if (fields.length === 1 && fields[0]?.includes('-')) {
+    const raw = parseRawBase64(input.trim());
+    if (raw?.ok) {
+      raw.bytes.fill(0);
+      return [groupBase32Characters(fields[0])];
+    }
+  }
   return fields.map((field, index) => index === 0 && fields.length > 1
     ? field.split('-')
     : groupBase32Characters(field.replace(/-/gu, '')));

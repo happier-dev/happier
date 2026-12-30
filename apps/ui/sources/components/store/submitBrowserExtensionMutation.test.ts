@@ -13,15 +13,20 @@ const updated = { status: 'updated', restartRequired: true, entry: { profileId: 
     source: { kind: 'webStore', extensionId } } } };
 
 /** The Machine's browser service answers the Action; everything above it is real. */
-async function add(params: Readonly<{ shownPermissions?: typeof shown; needsReview: object }>) {
+async function add(params: Readonly<{ shownPermissions?: typeof shown; needsReview: object; opensBeforeInstall?: boolean }>) {
     const { submitBrowserExtensionMutation } = await import('./submitBrowserExtensionMutation');
     const requests: Record<string, unknown>[] = [];
     const outcome = submitBrowserExtensionMutation({
         actionId: 'browser.extensions.install', machineId: 'machine-a',
         input: { machineId: 'machine-a', profileId: 'work', source: { kind: 'webStore', extensionId } },
         execute: async (_actionId, input) => {
-            requests.push(input as Record<string, unknown>);
-            return { ok: true, result: requests.length === 1 ? { status: 'needs_review', ...params.needsReview } : updated };
+            const request = input as Record<string, unknown>;
+            requests.push(request);
+            if (requests.length === 1) return { ok: true, result: { status: 'needs_review', ...params.needsReview } };
+            if (params.opensBeforeInstall && !request.restartConfirmed) {
+                return { ok: true, result: { status: 'needs_restart_confirmation', profileId: 'work' } };
+            }
+            return { ok: true, result: updated };
         },
         signal: new AbortController().signal, confirmText: 'Add',
         ...(params.shownPermissions ? { shownPermissions: params.shownPermissions } : {}),
@@ -50,6 +55,18 @@ describe('adding a browser extension', () => {
         await expect(outcome).resolves.toEqual({ ok: false, cancelled: true });
         expect(dialogs.confirm).toHaveBeenCalledTimes(1);
         expect(requests).toHaveLength(1);
+    });
+
+    it('asks once before closing tabs opened after the access review and stops when declined', async () => {
+        await import('./StoreSoftwareReview');
+        dialogs.confirm.mockResolvedValue(false);
+        const { requests, outcome } = await add({ needsReview: { review }, opensBeforeInstall: true });
+        await vi.waitFor(() => expect(dialogs.show).toHaveBeenCalledTimes(1));
+        expect(dialogs.show.mock.calls[0]![0]).toMatchObject({ props: { restartRequired: false } });
+        dialogs.show.mock.calls[0]![0].props.onDecision(true);
+        await expect(outcome).resolves.toEqual({ ok: false, cancelled: true });
+        expect(dialogs.confirm).toHaveBeenCalledTimes(1);
+        expect(requests).toHaveLength(2);
     });
 
     it.each([

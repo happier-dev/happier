@@ -31,8 +31,8 @@ describe('who answered a permission request', () => {
     afterEach(standardCleanup);
 
     async function answeredBy(decisionActor: React.ComponentProps<
-        typeof import('./ToolOutcomeStatus').PermissionAnswerOutcomeStatus>['permission']['decisionActor']) {
-        const { PermissionAnswerOutcomeStatus } = await import('./ToolOutcomeStatus');
+        typeof import('./ToolOutcomeStatus').PermissionAnswerOutcomeStatus>['permission']['decisionActor'], plan = false) {
+        const { PermissionAnswerOutcomeStatus, PlanAnswerWords } = await import('./ToolOutcomeStatus');
         // The Session lives on a Home that isn't the focused one, so only that Home can name its people.
         await homes.addHome({ name: 'Focused', serverUrl: 'https://answer-focused.test', accountId: 'carol', currentAccount: true });
         const serverId = await homes.addHome({ name: 'Session', serverUrl: 'https://answer-session.test', accountId: 'alex',
@@ -41,12 +41,16 @@ describe('who answered a permission request', () => {
             users: (input as { ids: string[] }).ids.filter(id => id === 'sam').map(id => ({ id, name: 'Sam Rivera', firstName: 'Sam',
                 lastName: null, avatar: null, username: 'sam', bio: null, badges: [], status: 'none', publicKey: null })),
         } }) });
-        const screen = await renderScreen(<PermissionAnswerOutcomeStatus serverId={serverId} permission={{
-            id: 'p1', status: 'approved', decisionActor,
+        const permission = {
+            id: 'p1', status: 'approved' as const, decisionActor,
             nativeChoices: { requirementId: 'r1', source: 'native-test', choices: [{ id: 'once', label: 'Run this command',
-                decision: 'approved', scope: 'once', response: { approved: true } }] },
+                decision: 'approved' as const, scope: 'once' as const, response: { approved: true as const } }] },
             nativeChoice: { requirementId: 'r1', choiceId: 'once' },
-        }} />);
+        };
+        const screen = await renderScreen(plan
+            ? <PlanAnswerWords serverId={serverId} permission={permission} planAnswer={{ label: 'Started', glyph: 'check', own: 'you started it' }} />
+            : <PermissionAnswerOutcomeStatus serverId={serverId} permission={permission} />);
+        if (plan) return () => screen.getTextContent();
         return () => screen.findByTestId('tool-timeline-row-native-answer')?.props.accessibilityLabel as string | undefined;
     }
     const settles = (label: () => string | undefined, expected: string) =>
@@ -64,5 +68,12 @@ describe('who answered a permission request', () => {
     it('still says You for the viewer', async () => {
         await settles(await answeredBy({ kind: 'accountUser', accountId: 'alex', relationship: 'owner' }),
             'Run this command · message.accountActorYou');
+    });
+
+    it('says on a started plan that the viewer started it, and names anybody else', async () => {
+        await settles(await answeredBy({ kind: 'accountUser', accountId: 'alex', relationship: 'owner' }, true), 'you started it');
+        await standardCleanup();
+        await homes.reset();
+        await settles(await answeredBy({ kind: 'accountUser', accountId: 'sam', relationship: 'sharedApprover' }, true), 'Started · Sam Rivera');
     });
 });

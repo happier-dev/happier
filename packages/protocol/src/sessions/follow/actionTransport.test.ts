@@ -167,6 +167,8 @@ describe('signed Follow HTTP purposes', () => {
     for (const [actionId, input] of [
       ['follow.set', { receiver: { kind: 'account' }, source: { kind: 'session', sessionId: 'source' }, once: null }],
       ['follow.preferences.set', { assigned: true, direct: false, team: false, group: false }],
+      ['follow.preferences.set', { team: true }],
+      ['follow.preferences.set', { managerPolicy: { preset: 'quiet' } }],
     ] as const) {
       const request = resolveSessionFollowActionRequest(actionId, input);
       expect(isSessionFollowActionHttpRequestV1(actionId, { ...request,

@@ -31,6 +31,8 @@ export type SessionIsolationOutcomeInput = Readonly<{
     worktree?: Readonly<{ kind: 'new' | 'existing'; name: string }>;
 }>;
 
+type RemoteDescription = NonNullable<ReturnType<typeof describeRemoteWorkspaceOutcome>>;
+
 type SpokenOutcome =
     | { kind: 'approval'; approval: NewSessionLaunchApprovalNoticeState }
     | { kind: 'agentEnvironment'; text: string }
@@ -40,20 +42,20 @@ type SpokenOutcome =
     | { kind: 'directOnce'; machine: string }
     | { kind: 'unavailable'; machine: string; reason: UnavailableReason }
     | { kind: 'shared'; sharedMachine: NonNullable<SessionIsolationOutcomeInput['sharedMachine']> }
-    | { kind: 'remote'; remote: RemoteWorkspaceOutcomeProps; description: NonNullable<ReturnType<typeof describeRemoteWorkspaceOutcome>> }
+    | { kind: 'remote'; remote: RemoteWorkspaceOutcomeProps; description: RemoteDescription }
     | { kind: 'newMachine'; presetId: string; name?: string }
     | { kind: 'sandbox'; machine: string; presetId?: string; fresh: boolean }
     | { kind: 'worktree'; worktree: NonNullable<SessionIsolationOutcomeInput['worktree']> };
 
 export type SessionIsolationOutcome =
     | Readonly<{ speaks: false }>
-    | Readonly<{ speaks: true } & SpokenOutcome>;
+    | Readonly<{ speaks: true; copy?: RemoteDescription } & SpokenOutcome>;
 
 const QUIET = { speaks: false } as const;
 
 /** The placement controls already name the Machine. Explain what changes the run or needs attention. */
 export function describeSessionIsolationOutcome(input: SessionIsolationOutcomeInput): SessionIsolationOutcome {
-    const { approval, machineName, snapshot, outcome, managedPresence, remoteWorkspace, placementPreset, sharedMachine } = input;
+    const { approval, machineName, managedPresence, remoteWorkspace, placementPreset } = input;
     if (approval) return { speaks: true, kind: 'approval', approval };
     if (input.agentEnvironment) return { speaks: true, kind: 'agentEnvironment', text: input.agentEnvironment.text };
 
@@ -68,8 +70,22 @@ export function describeSessionIsolationOutcome(input: SessionIsolationOutcomeIn
         if (input.offline) return { speaks: true, kind: 'offline',
             text: t(offlineLabel, { machine: remoteWorkspace.controllerName }), inRemoteWorkspace: true };
         const description = describeRemoteWorkspaceOutcome(remoteWorkspace);
-        return description ? { speaks: true, kind: 'remote', remote: remoteWorkspace, description } : QUIET;
+        if (!description) return QUIET;
+        if (remoteWorkspace.placement === 'copy') {
+            const execution = describeMachineIsolationOutcome(input, remoteWorkspace.controllerName, offlineLabel);
+            if (execution.speaks) return { ...execution, copy: description };
+        }
+        return { speaks: true, kind: 'remote', remote: remoteWorkspace, description };
     }
+    return describeMachineIsolationOutcome(input, machineName, offlineLabel);
+}
+
+function describeMachineIsolationOutcome(
+    input: SessionIsolationOutcomeInput,
+    machineName: string | null,
+    offlineLabel: 'machineDetailPage.offlineBannerTitle' | 'machineDetailPage.isolation.outcome.offline',
+): SessionIsolationOutcome {
+    const { snapshot, outcome, placementPreset, sharedMachine } = input;
     if (placementPreset) return { speaks: true, kind: 'newMachine', ...placementPreset };
     if (!machineName) return QUIET;
     // Send is off: say why before anything about how it would have run.
@@ -89,7 +105,7 @@ export function describeSessionIsolationOutcome(input: SessionIsolationOutcomeIn
     if (outcome && snapshot.policy.workKinds[outcome.workKind].kind === 'sandbox') {
         return { speaks: true, kind: 'directOnce', machine: machineName };
     }
-    if (input.worktree) return { speaks: true, kind: 'worktree', worktree: input.worktree };
+    if (input.worktree && !input.remoteWorkspace) return { speaks: true, kind: 'worktree', worktree: input.worktree };
     if (sharedMachine) return { speaks: true, kind: 'shared', sharedMachine };
     return QUIET;
 }

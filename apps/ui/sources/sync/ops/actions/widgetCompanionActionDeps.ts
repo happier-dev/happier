@@ -16,7 +16,7 @@ export function createWidgetCompanionActionDepsV1(account: Pick<LazyActionAccoun
                 || !readSessionPresentationAdapterAtAddress({ serverId: surface.serverId, sessionId: surface.owner.sessionId })) return null;
             const slot = readSessionCompanionPreferenceSlotFromState(storage.getState(), surface.owner.sessionId, account.serverId, surface.serverId);
             if (!slot.storageKey || isUnreadableSessionCompanionPreference(slot.stored)) return null;
-            return normalizeSessionCompanionPreference(slot.stored);
+            return normalizeSessionCompanionPreference(slot.stored, 'full');
         },
         applyPresentation: async (surface, intent, _context, signal, onCompanionMutation) => {
             account.assertCurrent();

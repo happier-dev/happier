@@ -10,6 +10,7 @@ import { createMachineAccessReadFixture } from '@/daemon/workflows/machineAccess
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { openRetainedArmedWorkflowV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { MACHINE_PREPARED_BIRTH_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { WorkflowDefinitionV1Schema, computeAccountEncryptionMigrateKeyFingerprintV1, openAccountScopedBlobCiphertext, createAccountScopedCryptoMaterialSnapshotV1,
   convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
   type AutomationDefinitionDetail, type AutomationDefinitionCreateRequest, type AutomationDefinitionReconcileRequest } from '@happier-dev/protocol';
@@ -20,20 +21,21 @@ import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/acco
 import { ActionPolicyOutputSchemas } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
 import tweetnacl from 'tweetnacl';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { ACP_CATALOG_ROWS_ROUTE_V1, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
-import { sealSavedSecretResourceRecipientEnvelopeV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1 } from '@happier-dev/protocol/testing/savedSecretResourceRecipientEnvelopeFixture';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
-import { createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { createSessionOwnerMetadataV1, nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createSessionDataKeyCipher, encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -90,6 +92,10 @@ describe('CLI workflow trigger Account codec', () => {
       return { mode, updatedAt };
     });
     home.get('/v1/account/encryption/currentness', async () => network.currentness());
+    home.get('/v2/account/settings', async (_request, reply) => (await network.currentness()).mode === 'plain'
+      ? { version: 1, content: { t: 'plain', v: {} } } : reply.code(404).send());
+    home.get(`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`, async () => ({ status: 'absent' }));
+    home.get(PROMPT_LIBRARY_ROWS_ROUTE_V1, async () => ({ status: 'listed', rows: [] }));
     home.get('/v1/artifacts/:artifactId/access/grants', async () => network.grants());
     home.get('/v2/sessions/:sessionId', async () => ({ session: await network.session() }));
     registerOtherComputerSignInRoute(home);
@@ -199,6 +205,26 @@ describe('CLI workflow trigger Account codec', () => {
       project: { machineId: 'missing-machine', directory: '/work' }, trigger })).rejects.toMatchObject({ code: 'requester_custody_unavailable', failureCause: { errorCode: 'admission_unavailable' } });
     expect(network.machineRpc).not.toHaveBeenCalled();
     expect(network.create).not.toHaveBeenCalled();
+  });
+  it('saves a keyless Account schedule on an offline Restricted Machine with a kept arm', async () => {
+    network.currentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const machineId = 'shared-machine';
+    const installationId = 'installation';
+    network.publishedMachine.mockResolvedValue({ row: { id: machineId, kind: 'persistent', installationId, active: false, accessClass: 'restricted',
+      ...machineRowKeysFixture(installation), access: { sessionStart: 'scoped',
+        custodian: { accountId: 'machine-owner', displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
+    }, legacyOwnerOnly: false });
+    const { createCliWorkflowTriggerActions } = await import('./workflowTriggers');
+    const token = 'fixture.' + Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url') + '.fixture';
+    const actions = createCliWorkflowTriggerActions({ credentials: { token, encryption: null }, resolveWorkflow: async () => ({ definition }),
+      requesterCustody: { serverId: 'requester-profile', serverIdentityId: 'srv_shared_home' } });
+    await actions.add({ target: { kind: 'inline', definition }, project: { machineId, directory: '/work' }, trigger });
+    expect(network.machineRpc).not.toHaveBeenCalled();
+    expect(network.create).toHaveBeenCalledOnce();
+    expect(network.create.mock.calls[0]?.[0].input.restrictedArmingGrant).toMatchObject({
+      issuerMode: 'kept_start', machineId, installationId, keptMaterial: { mode: 'plain' },
+    });
   });
   it.each(['restricted', undefined] as const)('M7-1 refuses foreign custody with access class %s before sealing or delivery', async effectiveAccessClass => {
     network.currentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
@@ -448,21 +474,21 @@ describe('CLI workflow trigger Account codec', () => {
       accountSettings = { content: AccountSettingsV2UpdateRequestSchema.parse(request.body).content, version: accountSettings.version + 1 };
       return { success: true, version: accountSettings.version };
     });
-    // The person's default Claude account in their Home, sealed for them alone.
-    const claude = { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId: 'my-claude' };
+    // The person's Anthropic API key, which can be lent to this Workflow.
+    const claude = { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'my-claude' };
     const sealing = { material: { type: 'legacy' as const, secret, contentRoot: deriveAccountContentRootV2(secret) },
       randomBytes: (length: number) => new Uint8Array(randomBytes(length)), writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) };
     app.get('/v1/account/entity-rows/connected-accounts/purposes', async () => ({ status: 'present', revision: 1,
       content: sealConnectedAccountCatalogContentV1({ mode: 'e2ee', ...sealing, record: { key: 'purposes', value: { v: 1, bindings: [{
-        purpose: { consumer: { pluginId: 'happier.agent.claude', localId: 'claude' }, purpose: 'model_upstream' }, target: { kind: 'account', account: claude } }] } } }) }));
-    let signIn = { credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', accessToken: 'claude-access' };
-    app.get('/v4/connect/qualified/credential', async () => ({ ref: claude, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
-      credentialRevision: signIn.credentialRevision, configurationRevision: null, metadata: { kind: 'oauth', scopes: [] },
+        purpose: { consumer: { pluginId: 'happier.agent.claude', localId: 'claude' }, purpose: 'model_upstream_api_key' }, target: { kind: 'account', account: claude } }] } } }) }));
+    let signIn = { credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', token: 'sk-ant-fixture' };
+    app.get('/v4/connect/qualified/credential', async () => ({ ref: claude, authenticationModeId: 'api-key', revisionSemantics: 'revisioned',
+      credentialRevision: signIn.credentialRevision, configurationRevision: null, metadata: { kind: 'token', scopes: [] },
       content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', ...sealing,
-        payload: { v: 1, values: { accessToken: signIn.accessToken, refreshToken: 'only-the-person-renews', expiresAtMs: String(Date.now() + 86_400_000) } } }) }));
+        payload: { v: 1, values: { token: signIn.token } } }) }));
     const accountReads = vi.fn();
-    app.get('/v4/connect/qualified/accounts', { preHandler: async () => accountReads() }, async () => ({ accounts: [{ ref: claude, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
-      credentialRevision: signIn.credentialRevision, configurationRevision: null, status: 'connected', configurationReady: true, kind: 'oauth', expiresAt: null, scopes: [] }] }));
+    app.get('/v4/connect/qualified/accounts', { preHandler: async () => accountReads() }, async () => ({ accounts: [{ ref: claude, authenticationModeId: 'api-key', revisionSemantics: 'revisioned',
+      credentialRevision: signIn.credentialRevision, configurationRevision: null, status: 'connected', configurationReady: true, kind: 'token', expiresAt: null, scopes: [] }] }));
     // Their own Agent, and the saved key it names as it is now.
     let ownKey: Readonly<{ revision: number; value: string }> | null = { revision: 1, value: 'first-key' };
     app.get(ACP_CATALOG_ROWS_ROUTE_V1, async () => ({ status: 'present', revision: 1, content: sealAcpCatalogContentV1({ mode: 'e2ee', ...sealing,
@@ -474,7 +500,7 @@ describe('CLI workflow trigger Account codec', () => {
       if (!ownKey) return { resources: [] };
       const resourceDataKey = new Uint8Array(32).fill(41);
       return { resources: [{ resourceId: 'mine-key', encryptionMode: 'e2ee',
-        recipientEnvelope: sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey, recipientContentPublicKey: tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey, randomBytes: sealing.randomBytes }),
+        recipientEnvelope: sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1({ resourceDataKey, recipientContentPublicKey: tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey, randomBytes: sealing.randomBytes }),
         storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'mine-key', mode: 'e2ee', resourceDataKey, randomBytes: sealing.randomBytes,
           content: { v: 1, kind: 'apiKey', name: 'Mine', value: ownKey.value } }),
         entry: { ref: formatSharedSavedSecretRefV1('mine-key'), name: 'Mine', source: 'shared_resource',
@@ -502,9 +528,11 @@ describe('CLI workflow trigger Account codec', () => {
     app.get(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, async () => ({ status: 'present', revision: 1,
       content: sealProviderConnectionsContentV1({ ...sealing, mode: 'e2ee', catalog: providerCatalog }) }));
     app.post('/v3/automations/runs/workflow-storage', readRunKeyCensus);
-    app.post('/v1/machines/read-batch', async request => ({ results: [await network.preparedMachine(request.headers.accept)] }));
-    app.get('/v1/machines/:machineId/access', async () => createMachineAccessReadFixture({
-      machineId: row.id, custodianAccountId: 'machine-owner', effectiveAccessClass: 'full' }));
+    app.post<{ Body: { machineIds: string[] } }>('/v1/machines/read-batch', async request => ({
+      results: await Promise.all(request.body.machineIds.map(id => network.preparedMachine(request.headers.accept, id))),
+    }));
+    app.get<{ Params: { machineId: string } }>('/v1/machines/:machineId/access', async request => createMachineAccessReadFixture({
+      machineId: request.params.machineId, custodianAccountId: 'machine-owner', effectiveAccessClass: 'full' }));
     registerOtherComputerSignInRoute(app);
     await app.ready();
     const restore = installAxiosFastifyAdapter({ app, origin });
@@ -521,10 +549,13 @@ describe('CLI workflow trigger Account codec', () => {
       machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'machine-owner', machineId: row.id,
         installationId: 'installation', role: 'use', encryptionMode: 'plain' } } }));
     const { createCliWorkflowTriggerActions } = await import('./workflowTriggers');
+    const repository = 'repo:.happier/workflows/nightly.yaml';
     const signedInWith = (encryption: NonNullable<Parameters<typeof createCliWorkflowTriggerActions>[0]['credentials']['encryption']>) => createCliWorkflowTriggerActions({
       credentials: { token, encryption, credentialProvenance: 'stored_session' }, resolveSession: async () => ({ project: { machineId: row.id, directory: '/work' }, nativeGoalOwner: false }),
-      serverHttpBaseUrl: origin, resolveWorkflow: async () => ({ definition }), requesterCustody: { serverId: 'home', serverIdentityId: 'srv_home',
-        readRunKeyCensus } });
+      serverHttpBaseUrl: origin, resolveWorkflow: async ref => ref === repository
+        ? { kind: 'repo', workflow: ref, sourceKey: ref, definition, digest: 'c'.repeat(64), metadata: { title: 'Nightly' } }
+        : { definition },
+      requesterCustody: { serverId: 'home', serverIdentityId: 'srv_home', readRunKeyCensus } });
     const actions = signedInWith({ type: 'legacy', secret });
     const written = await actions.add({ target: { kind: 'inline', definition }, project: { machineId: row.id, directory: '/work' }, trigger },
       { surface: 'cli', authority: 'present_user' });
@@ -537,10 +568,31 @@ describe('CLI workflow trigger Account codec', () => {
       holder: { homeId: 'srv_home', accountId: 'requester', automationId: written.set.automationId, triggerId: written.triggerId,
         machineId: row.id, installationId: 'installation' } });
     expect(kept).toMatchObject({ definition: { inlineDefinition: { blocks: [{ id: 'prompt' }] }, workspace: { directory: '/work' } } });
-    // Their AI account comes along as it is now, without what would renew it.
-    expect(kept!.signIns?.accounts).toMatchObject([{ account: claude, content: { payload: { values: { accessToken: 'claude-access' } } } }]);
+    // The computer keeps the selected API key at its current revision.
+    expect(kept!.signIns?.accounts).toMatchObject([{ account: claude, content: { payload: { values: { token: 'sk-ant-fixture' } } } }]);
     expect(kept!.signIns?.startContentOmissions).toContain('git_identity');
-    expect(JSON.stringify(kept)).not.toMatch(/only-the-person-renews|Requester commit name|unreadable email/);
+    const repositoryTarget = { kind: 'workflow', ref: repository } as const;
+    const checkout = { machineId: row.id, directory: '/work', workspaceRefId: 'repository-checkout' };
+    const caller = { surface: 'cli', authority: 'present_user' } as const;
+    const deliveries = network.machineRpc.mock.calls.length;
+    const saves = network.create.mock.calls.length;
+    await expect(actions.add({ target: repositoryTarget, project: checkout, trigger }, caller))
+      .rejects.toMatchObject({ code: WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 });
+    expect(network.create.mock.calls).toHaveLength(saves);
+
+    // Reconcile sees the same scheduled trigger as the receiver that opened its real kept copy.
+    const triggerRow = { ...trigger, id: written.triggerId, revision: 0, createdAt: 1, updatedAt: 1,
+      nextRunAt: null, triggerDefinitionEnvelope: null };
+    stored = { ...firstSaved, triggers: [triggerRow] };
+    const beforeEdit = stored;
+    await expect(actions.update({ automationId: written.set.automationId, expectedRevision: written.set.revision,
+      patch: { target: repositoryTarget, project: checkout } }, caller))
+      .rejects.toMatchObject({ code: WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 });
+    expect(network.reconcile).not.toHaveBeenCalled();
+    expect(network.machineRpc.mock.calls).toHaveLength(deliveries);
+    expect(stored).toBe(beforeEdit);
+    stored = firstSaved;
+    expect(JSON.stringify(kept)).not.toMatch(/Requester commit name|unreadable email/);
     accountSettings = { content: null, version: 2 };
     const { sets: [saved] } = await actions.list({ scope: 'account_inline' });
     expect(saved?.context?.armedWorkflow?.accounts).toEqual([{ account: claude, credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS' }]);
@@ -554,7 +606,7 @@ describe('CLI workflow trigger Account codec', () => {
     }
     // A schedule of their own Session there names that Session and which key it has. The key itself stays with the Session.
     const sessionKey = new Uint8Array(32).fill(21);
-    const served = async (id: string, machineId: string, key: Uint8Array) => {
+    const served = async (id: string, machineId: string, key: Uint8Array, ownKey = key) => {
       const owner = createSessionOwnerMetadataV1({ metadata: { path: '/work', host: 'fixture', machineId } });
       if (!owner.ok) throw new Error('Expected owner metadata');
       return createSessionRecordFixture({ id, encryptionMode: 'e2ee', metadataLayoutVersion: 1, share: null, agentState: null,
@@ -562,7 +614,7 @@ describe('CLI workflow trigger Account codec', () => {
         dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session', contentRoot: deriveAccountContentRootV2(secret),
           dataKey: key, randomBytes: length => new Uint8Array(randomBytes(length)) })).toString('base64'),
         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
-          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), ownerMetadata: { ...owner.ownerMetadata, sessionId: id },
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), ownerMetadata: { ...owner.ownerMetadata, ...nameSessionInOwnerMetadataV1(id, ownKey) },
           randomBytes: length => new Uint8Array(randomBytes(length)) }) });
     };
     await writeSessionMarker({ trackingKey: mintSessionTrackingKey(), pid: process.pid, happySessionId: 'own-session', startedBy: 'daemon',
@@ -586,10 +638,10 @@ describe('CLI workflow trigger Account codec', () => {
         machineId: row.id, installationId: 'installation' } });
     expect(keptForSession?.session).toEqual({ id: 'own-session', keyDigest: digestScopedSessionKey('own-session', sessionKey) });
     expect(JSON.stringify([sent, keptForSession])).not.toContain(Buffer.from(sessionKey).toString('base64'));
-    // A schedule whose step writes into that Session names it too; one on their own laptop is only noted.
-    for (const place of [row.id, 'own-laptop']) {
+    // A schedule whose step writes into that Session names it too; one on their own laptop, or one served with another Session's key, is only noted.
+    for (const [place, ownKey] of [[row.id, sessionKey], ['own-laptop', sessionKey], [row.id, new Uint8Array(32).fill(23)]] as const) {
       network.machineRpc.mockClear();
-      network.session.mockResolvedValue(await served('own-session', place, sessionKey));
+      network.session.mockResolvedValue(await served('own-session', place, sessionKey, ownKey));
       const write = await actions.add({ target: { kind: 'inline', definition: WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {},
         blocks: [{ kind: 'action', id: 'write', actionId: 'session.message.send',
           input: { sessionId: { kind: 'literal', value: 'own-session' }, message: { kind: 'literal', value: 'Hi' } } }] }) },
@@ -600,7 +652,7 @@ describe('CLI workflow trigger Account codec', () => {
       const keptForStep = await openRetainedArmedWorkflowV1({ sealedStart: bootstrap.armedWorkflow, installationXWingSeed: computerSeed,
         holder: { homeId: 'srv_home', accountId: 'requester', automationId: write.set.automationId, triggerId: write.triggerId,
           machineId: row.id, installationId: 'installation' } });
-      expect(keptForStep?.namedSessions).toEqual(place === row.id ? [{ id: 'own-session', keyDigest: digestScopedSessionKey('own-session', sessionKey) }] : undefined);
+      expect(keptForStep?.namedSessions).toEqual(place === row.id && ownKey === sessionKey ? [{ id: 'own-session', keyDigest: digestScopedSessionKey('own-session', sessionKey) }] : undefined);
     }
     // Refused before anything is saved: a Session on their own laptop, somebody else's Session, and one whose key isn't the one that computer has.
     for (const other of [await served('own-session', 'own-laptop', sessionKey),
@@ -645,7 +697,9 @@ describe('CLI workflow trigger Account codec', () => {
       nextRunAt: 2, triggerDefinitionEnvelope: null, schedule: trigger.schedule }] };
     network.list.mockImplementation(async () => ({ automations: [stored], nextCursor: null }));
     network.reconcile.mockImplementation(async ({ input }: { input: AutomationDefinitionReconcileRequest }) => stored = { ...stored,
-      templateVersion: stored.templateVersion + 1, ...(input.executionRecipe ? { executionRecipe: input.executionRecipe } : {}) });
+      templateVersion: stored.templateVersion + 1, ...(input.executionRecipe ? { executionRecipe: input.executionRecipe } : {}),
+      assignments: input.assignments.map(assignment => ({ ...assignment, enabled: assignment.enabled ?? true,
+        priority: assignment.priority ?? 0, updatedAt: 1 })) });
     const own = { resolveServerFeaturesSnapshot: async () => ({ status: 'ready' as const, provenance: 'public' as const,
         features: FeaturesResponseSchema.parse({ features: { automations: { enabled: true }, workflows: { enabled: true } }, capabilities: {} }) }),
       machineId: 'own-computer', serverId: 'home', serverIdentityId: 'srv_home', serverHttpBaseUrl: origin,
@@ -660,7 +714,7 @@ describe('CLI workflow trigger Account codec', () => {
     network.machineRpc.mockClear();
     await renewKeptWorkflowAccounts(own);
     expect(network.machineRpc).not.toHaveBeenCalled();
-    signIn = { credentialRevision: 'csr_1123456789ABCDEFGHJKMNPQRS', accessToken: 'claude-access-2' };
+    signIn = { credentialRevision: 'csr_1123456789ABCDEFGHJKMNPQRS', token: 'sk-ant-fixture-2' };
     // Another computer of theirs, which has no Account key, can't open the schedule.
     await renewKeptWorkflowAccounts({ ...own, credentials: { ...own.credentials, encryption: null } });
     expect(network.machineRpc).not.toHaveBeenCalled();
@@ -670,12 +724,12 @@ describe('CLI workflow trigger Account codec', () => {
     renew();
     network.list.mockClear();
     await vi.waitFor(() => expect(network.list).toHaveBeenCalledTimes(2), { timeout: 20_000 });
-    expect((await openKept())?.signIns?.accounts).toMatchObject([{ account: claude, content: { payload: { values: { accessToken: 'claude-access-2' } } } }]);
+    expect((await openKept())?.signIns?.accounts).toMatchObject([{ account: claude, content: { payload: { values: { token: 'sk-ant-fixture-2' } } } }]);
     await renewKeptWorkflowAccounts(own);
     expect(network.machineRpc).toHaveBeenCalledOnce();
     expect(network.reconcile).toHaveBeenCalledOnce();
     // Off, or held under a key the person never saved it for: nothing is sent.
-    signIn = { credentialRevision: 'csr_2123456789ABCDEFGHJKMNPQRS', accessToken: 'claude-access-3' };
+    signIn = { credentialRevision: 'csr_2123456789ABCDEFGHJKMNPQRS', token: 'sk-ant-fixture-3' };
     const renewed = stored;
     stored = { ...renewed, enabled: false };
     await renewKeptWorkflowAccounts(own);
@@ -700,7 +754,7 @@ describe('CLI workflow trigger Account codec', () => {
     }
     expect(network.machineRpc).toHaveBeenCalledOnce();
     // It lost the sign-in to Restricted access and access is Full again: nothing else changed, and it starts again.
-    signIn = { credentialRevision: 'csr_1123456789ABCDEFGHJKMNPQRS', accessToken: 'claude-access-2' };
+    signIn = { credentialRevision: 'csr_1123456789ABCDEFGHJKMNPQRS', token: 'sk-ant-fixture-2' };
     holdFor('sign_in_ended');
     await renewKeptWorkflowAccounts(own);
     expect(network.machineRpc).toHaveBeenCalledTimes(2);
@@ -832,14 +886,16 @@ describe('CLI workflow trigger Account codec', () => {
       nextRunAt: 2000, triggerDefinitionEnvelope: null, schedule: trigger.schedule }] };
     network.list.mockImplementation(schedules);
     const listedRoleSchedule = async () => (await actions.list({ scope: 'account_inline' })).sets[0];
-    const dueRole = async () => {
-      const requester = await acquireWorkflowRequesterCredentials({ scopeId: roleTriggerId, happyHomeDir, serverId: 'owner-profile',
-        machineId: row.id, installationId: 'installation', serverHttpBaseUrl: origin });
+    const dueRole = async ({ machineId, installationId, seed, custodyDir } = {
+      machineId: row.id, installationId: row.installationId, seed: computerSeed, custodyDir: happyHomeDir,
+    }) => {
+      const requester = await acquireWorkflowRequesterCredentials({ scopeId: roleTriggerId, happyHomeDir: custodyDir, serverId: 'owner-profile',
+        machineId, installationId, serverHttpBaseUrl: origin });
       if (!requester?.armedWorkflow) throw new Error('Expected the saved Role start');
       try {
         return await runRetainedArmedWorkflow({ homeId: 'srv_home', home: { token: 'computer', serverId: 'owner-profile', serverHttpBaseUrl: origin },
-          happyHomeDir, installationXWingSeed: computerSeed, requester: { ...requester, armedWorkflow: requester.armedWorkflow },
-          claim: { runId: '33333333-3333-4333-8333-333333333333', automationId: roleSchedule.set.automationId, attempt: 1, expectedRevision: 1,
+          happyHomeDir: custodyDir, installationXWingSeed: seed, requester: { ...requester, armedWorkflow: requester.armedWorkflow },
+          claim: { runId: randomUUID(), automationId: roleSchedule.set.automationId, attempt: 1, expectedRevision: stored.templateVersion,
             definitionEnvelope: 'sealed-for-the-guest', accountCurrentness: { mode: 'e2ee', version: 1, contentKeyFingerprint },
             automationCause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId: roleTriggerId, triggerRevision: 1, triggerKind: 'schedule',
               occurrenceKey: Buffer.alloc(32, 8).toString('base64url'), occurredAt: 2000, evidence: { scheduledFor: 2000 } }) },
@@ -851,7 +907,7 @@ describe('CLI workflow trigger Account codec', () => {
             const selected = resolveWorkflowStepSelectionV1({ defaults: authored.defaults, step: block.execution,
               roleSelection: readRequesterWorkflowRoleSelectionV1(birth.roles) });
             return { instructions: selected.role?.instructions, encryption: credentials.encryption,
-              provider: selectWorkflowStepProviderV1(birth.signIns, selected.selection.modelSelection, { machineId: row.id, own: false }) };
+              provider: selectWorkflowStepProviderV1(birth.signIns, selected.selection.modelSelection, { machineId, own: false }) };
           } });
       } finally { await requester.release(); }
     };
@@ -876,19 +932,130 @@ describe('CLI workflow trigger Account codec', () => {
     const resaveRoleSchedule = () => actions.update({ automationId: stored.id, triggerId: roleTriggerId,
       expectedRevision: stored.templateVersion, patch: { trigger: { kind: 'schedule', schedule: trigger.schedule }, enabled: true } },
     { surface: 'cli', authority: 'present_user' });
+    const reconcileRole = network.reconcile.getMockImplementation()!;
+    const conflict = Object.assign(new Error('currentness_conflict'), { code: 'currentness_conflict', status: 409 });
+    network.reconcile.mockImplementation(async (request: { input: AutomationDefinitionReconcileRequest }) => {
+      if (request.input.expectedTemplateVersion !== stored.templateVersion) throw conflict;
+      return reconcileRole(request);
+    });
     roleText = 'Updated harbor directions';
     bodyVersion++;
     expect(await listedRoleSchedule()).toMatchObject({ armedRolesOutdated: true });
-    await expectDueRole('First harbor directions');
+    network.reconcile.mockRejectedValueOnce(conflict);
+    await expect(resaveRoleSchedule()).rejects.toMatchObject({ code: 'currentness_conflict' });
+    expect.soft(await dueRole(), 'the Home refused the edit').toMatchObject({
+      instructions: roleInstructionsFromTextV1('First harbor directions'),
+    });
     await resaveRoleSchedule();
     const resaved = await listedRoleSchedule();
     expect(resaved?.armedRolesOutdated).toBeUndefined();
     expect(resaved?.context?.armedWorkflow?.rolesDigest).not.toBe(savedCopy?.rolesDigest);
     await expectDueRole(roleText);
 
+    const deliverRole = network.machineRpc.getMockImplementation()!;
+    const deliveryStarted = Promise.withResolvers<void>();
+    const releaseDelivery = Promise.withResolvers<void>();
+    network.machineRpc.mockImplementationOnce(async request => {
+      deliveryStarted.resolve();
+      await releaseDelivery.promise;
+      return deliverRole(request);
+    });
+    roleText = 'Delayed harbor directions';
+    bodyVersion++;
+    const delayed = resaveRoleSchedule().then(() => undefined, error => error);
+    try {
+      await Promise.race([deliveryStarted.promise, delayed.then(error => { throw error ?? new Error('Expected a delivery'); })]);
+      roleText = 'Latest harbor directions';
+      bodyVersion++;
+      await resaveRoleSchedule();
+      await expectDueRole(roleText);
+    } finally {
+      releaseDelivery.resolve();
+    }
+    expect.soft(await delayed, 'the earlier save committed before its delivery was delayed').toBeUndefined();
+    expect.soft(await dueRole(), 'the earlier delivery finished last').toMatchObject({
+      instructions: roleInstructionsFromTextV1('Latest harbor directions'),
+    });
+
+    const versionBeforeDeliveryFailure = stored.templateVersion;
+    roleText = 'Updated harbor directions';
+    bodyVersion++;
+    network.machineRpc.mockResolvedValueOnce({ ok: false, errorCode: 'target_unavailable' });
+    await expect(resaveRoleSchedule()).rejects.toMatchObject({ code: 'requester_custody_unavailable' });
+    expect.soft(stored.templateVersion, 'the Home accepted the edit before delivery failed').toBe(versionBeforeDeliveryFailure + 1);
+    await resaveRoleSchedule();
+    await expectDueRole(roleText);
+
+    const otherInstallation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(18));
+    const otherSeed = installationXWingSeedFixture(otherInstallation.publicKey);
+    const otherMachine = { machineId: 'other-shared-machine', installationId: 'other-installation',
+      seed: otherSeed, custodyDir: join(happyHomeDir, 'other-machine') };
+    const otherRow = { ...row, id: otherMachine.machineId, installationId: otherMachine.installationId,
+      ...machineRowKeysFixture(otherInstallation) };
+    const otherMachinePublicKey = Buffer.from((await createXWingDraft11Recipient(otherSeed)).publicKey).toString('base64url');
+    network.publishedMachine.mockImplementation(async (id: string) => ({
+      row: id === otherMachine.machineId ? otherRow : row, legacyOwnerOnly: false,
+    }));
+    const firstMachinePreparation = network.preparedMachine.getMockImplementation()!;
+    network.preparedMachine.mockImplementation(async (accept, id) => {
+      const prepared = await firstMachinePreparation(accept);
+      return id !== otherMachine.machineId ? prepared : { ...prepared, machineId: id,
+        machine: { ...prepared.machine, ...otherRow, installationXWingPublicKey: otherMachinePublicKey } };
+    });
+    const otherReceiver = new RpcHandlerManager({ scopePrefix: otherMachine.machineId, encryptionMode: 'plain',
+      logger: () => {}, authorizeRequest: async () => ({ ok: true }) });
+    registerSessionSpawnNewRpcHandlers({ rpcHandlerManager: otherReceiver, requesterBootstrapBoundary: {
+      serverId: 'owner-profile', serverHttpBaseUrl: origin, happyHomeDir: otherMachine.custodyDir, getObservedServerIdentityId: () => 'srv_home',
+      readInstallation: async () => ({ machineId: otherMachine.machineId, identity: {
+        installationId: otherMachine.installationId, version: 1, createdAt: 1,
+        publicKey: Buffer.from(otherInstallation.publicKey).toString('base64url'),
+        privateKey: Buffer.from(otherInstallation.secretKey).toString('base64url') } }),
+      spawnLifecycleHandler: async () => { throw new Error('trigger custody never launches a Session'); } } });
+    network.machineRpc.mockImplementation(async call => call.machineId !== otherMachine.machineId ? deliverRole(call)
+      : otherReceiver.invokeLocal(call.method, call.request, { rpcContext: {
+        callerAuthority: 'present_user', verifyMachineAdmissionCurrent: async () => true,
+        machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'machine-owner', machineId: otherMachine.machineId,
+          installationId: otherMachine.installationId, role: 'use', encryptionMode: 'plain' } } }));
+    const firstComputerSchedule = stored;
+    providerCatalog = { ...withGrant, machineGrants: [...withGrant.machineGrants,
+      { ...withGrant.machineGrants[0]!, machineId: otherMachine.machineId }] };
+    await refreshProviders();
+    roleText = 'Directions for the other harbor';
+    bodyVersion++;
+    network.machineRpc.mockClear().mockResolvedValueOnce({ ok: false, errorCode: 'target_unavailable' });
+    await expect(actions.update({ automationId: stored.id, triggerId: roleTriggerId, expectedRevision: stored.templateVersion,
+      patch: { project: { machineId: otherMachine.machineId, directory: '/work' } } }, { surface: 'cli', authority: 'present_user' }))
+      .rejects.toMatchObject({ code: 'requester_custody_unavailable', failureCause: { errorCode: 'target_unavailable' } });
+    expect(network.machineRpc).toHaveBeenCalledWith(expect.objectContaining({ machineId: otherMachine.machineId }));
+    expect.soft(stored.templateVersion, 'a refusal from the new Machine leaves the Home revision unchanged')
+      .toBe(firstComputerSchedule.templateVersion);
+    expect.soft(await dueRole(), 'the original Machine still starts the saved Workflow').toMatchObject({
+      instructions: roleInstructionsFromTextV1('Updated harbor directions'),
+    });
+    stored = { ...firstComputerSchedule, assignments: [...firstComputerSchedule.assignments,
+      { machineId: otherMachine.machineId, enabled: true, priority: 1, updatedAt: 1 }] };
+    const resaveBothMachines = (priority: 'normal' | 'high') => actions.update({ automationId: stored.id, triggerId: roleTriggerId,
+      expectedRevision: stored.templateVersion, patch: { priority } },
+    { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } });
+    await resaveBothMachines('high');
+    expect(await dueRole(otherMachine)).toMatchObject({ instructions: roleInstructionsFromTextV1(roleText) });
+    roleText = 'New directions for both harbors';
+    bodyVersion++;
+    network.machineRpc.mockClear().mockResolvedValueOnce({ ok: false, errorCode: 'target_unavailable' });
+    await expect(resaveBothMachines('normal')).rejects.toMatchObject({
+      code: 'requester_custody_unavailable', failureCause: { errorCode: 'target_unavailable' },
+    });
+    expect(network.machineRpc.mock.calls[0]?.[0]).toMatchObject({ machineId: row.id });
+    expect.soft(await dueRole(otherMachine), 'the second Machine gets the new Workflow despite the first refusal').toMatchObject({
+      instructions: roleInstructionsFromTextV1(roleText),
+    });
+    stored = { ...stored, assignments: firstComputerSchedule.assignments };
+    await resaveRoleSchedule();
+    await expectDueRole(roleText);
+
     roleText = undefined;
     expect(await listedRoleSchedule()).toMatchObject({ armedRolesOutdated: true, triggers: [{ enabled: true, nextRunAt: 2000 }] });
-    await expectDueRole('Updated harbor directions');
+    await expectDueRole('New directions for both harbors');
     await resaveRoleSchedule();
     const deleted = await listedRoleSchedule();
     expect(deleted?.armedRolesOutdated).toBeUndefined();

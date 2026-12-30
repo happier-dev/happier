@@ -130,7 +130,7 @@ describe('parseReleaseNotesManifest', () => {
             altKey: 'releaseNotes.v1_0_0.cards.hero.alt',
             mobile: { localAssetKey: 'release-v1-hero-mobile' },
             desktop: {
-                key: 'hero-desktop.webp',
+                key: 'v1.0.0/hero-desktop.webp',
                 altKey: 'releaseNotes.v1_0_0.cards.hero.desktopAlt',
             },
         });
@@ -251,16 +251,16 @@ describe('parseReleaseNotesManifest', () => {
         const card = parsed?.releases[0]?.cards[0];
         expect(card?.kind).toBe('video');
         expect(card?.kind === 'video' ? card.media : null).toMatchObject({
-            key: 'demo.mp4',
+            key: 'v1.0.0/demo.mp4',
             localPosterAssetKey: 'release-v1-video-poster',
             accessibilityLabelKey: 'releaseNotes.v1_0_0.cards.video.label',
             mobile: {
-                key: 'demo-mobile.mp4',
+                key: 'v1.0.0/demo-mobile.mp4',
                 localPosterAssetKey: 'release-v1-video-mobile-poster',
             },
             desktop: {
-                key: 'demo-desktop.mp4',
-                posterKey: 'demo-desktop-poster.webp',
+                key: 'v1.0.0/demo-desktop.mp4',
+                posterKey: 'v1.0.0/demo-desktop-poster.webp',
             },
         });
     });

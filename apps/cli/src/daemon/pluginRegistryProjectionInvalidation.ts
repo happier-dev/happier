@@ -20,6 +20,7 @@ export function createDaemonPluginRegistryProjectionInvalidation(params: Readonl
   invalidateProjection: () => void;
   resume: () => void;
   readRevision: () => number;
+  projectDaemonState: (state: DaemonState | null) => DaemonState;
 }> {
   let hasPendingInvalidation = false;
   // One projection fact, owned here. Machine state is its published projection,
@@ -31,19 +32,22 @@ export function createDaemonPluginRegistryProjectionInvalidation(params: Readonl
     return contributionRegistryProjectionRevision;
   };
 
+  const projectDaemonState = (state: DaemonState | null): DaemonState => ({
+    ...(state ?? { status: 'running' as const, pid: process.pid }),
+    contributionRegistryProjectionRevision: Math.max(state?.contributionRegistryProjectionRevision ?? 0, readRevision()),
+  });
+
   const publish = (): void => {
     contributionRegistryProjectionRevision = readRevision() + 1;
     params.onProjectionInvalidated?.(contributionRegistryProjectionRevision);
     const apiMachine = params.getApiMachine();
     if (!apiMachine || params.isDaemonQuiescing()) return;
-    void apiMachine.updateDaemonState((state) => ({
-      ...(state ?? { status: 'running' as const, pid: process.pid }),
-      contributionRegistryProjectionRevision: Math.max(state?.contributionRegistryProjectionRevision ?? 0, readRevision()),
-    })).catch(params.onPublicationFailure);
+    void apiMachine.updateDaemonState(projectDaemonState).catch(params.onPublicationFailure);
   };
 
   return Object.freeze({
     readRevision,
+    projectDaemonState,
     invalidateProjection: () => {
       if (params.isDaemonQuiescing()) {
         // A failed self-restart resumes this same daemon. One projection bump then

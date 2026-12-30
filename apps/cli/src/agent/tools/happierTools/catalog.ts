@@ -10,7 +10,10 @@ import {
   changeTitleToolInputSchema,
 } from './manualToolContracts';
 
-function buildActionBackedTools(include?: (id: ActionId) => boolean): readonly HappierBuiltInToolDefinition[] {
+function buildActionBackedTools(
+  surface: 'agent' | 'mcp' = 'mcp',
+  include?: (id: ActionId) => boolean,
+): readonly HappierBuiltInToolDefinition[] {
   const tools: HappierBuiltInToolDefinition[] = [];
 
   // Select by declared tool name first: only bound Actions are normalized.
@@ -23,7 +26,7 @@ function buildActionBackedTools(include?: (id: ActionId) => boolean): readonly H
       title: spec.title,
       description: spec.description ?? spec.title,
       actionId: spec.id,
-      inputSchema: spec.surfaceBindings?.mcp?.inputSchema ?? spec.inputSchema,
+      inputSchema: spec.surfaceBindings?.[surface]?.inputSchema ?? spec.surfaceBindings?.mcp?.inputSchema ?? spec.inputSchema,
       ...(spec.examples ? { examples: spec.examples } : {}),
       ...(spec.outputSchema === undefined ? {} : { outputSchema: spec.outputSchema }),
       annotations: {
@@ -83,7 +86,7 @@ export function listBuiltInToolCandidates(
 ): readonly HappierBuiltInToolDefinition[] {
   if (surface !== 'agent' && surface !== 'mcp') return HAPPIER_BUILT_IN_TOOLS;
   const defaults = listDefaultDirectMcpToolActionIds(surface);
-  const candidates = buildActionBackedTools(id => defaults.includes(id)
+  const candidates = buildActionBackedTools(surface, id => defaults.includes(id)
     || settings?.actions?.[id]?.toolExposureModes?.[surface] === 'direct'
     || (surface === 'agent' && requiredDirectActionIds?.includes(id) === true));
   return dedupeToolsByName([...MANUAL_TOOLS, ...candidates]);

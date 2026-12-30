@@ -51,6 +51,7 @@ describe('watched Compose adoption through the Action host', () => {
         { mode: 'e2ee', bindingFailure: 'before' }, { mode: 'e2ee', bindingFailure: 'after' },
         { mode: 'plain', bindingFailure: 'create' }, { mode: 'e2ee', bindingFailure: 'create' },
         { mode: 'plain', bindingFailure: 'bindings' }, { mode: 'e2ee', bindingFailure: 'bindings' },
+        { mode: 'plain', bindingFailure: 'bindings-reopened' },
         { mode: 'plain', bindingFailure: 'read' }, { mode: 'e2ee', bindingFailure: 'read' },
     ] as const)('reviews value-free input and settles $mode adoption failure $bindingFailure without changing native custody', async ({ mode, bindingFailure }) => {
         const distinctBindings = [
@@ -67,7 +68,7 @@ describe('watched Compose adoption through the Action host', () => {
         const ids = ['a'.repeat(64), 'b'.repeat(64)];
         const model = { name: 'existing-production', services: { web: { image: 'example/web:1',
             command: 'connect https://${PASSWORD:-default-private}@example',
-            environment: { ODD: 'literal-private', INHERITED: null, K: 'native-web-private' }, env_file: ['private.env'],
+            environment: ['ODD=literal-private=a', 'INHERITED', 'K=${PASSWORD}'], env_file: ['private.env'],
             volumes: [{ type: 'bind', source: join(root, 'data'), target: '/data' }] },
             worker: { image: 'example/worker:1', profiles: ['jobs'], env_file: ['worker.env'] } }, volumes: { state: { name: 'existing-production_state' } } };
         await writeFile(composePath, JSON.stringify(model));
@@ -80,7 +81,7 @@ fs.appendFileSync(${JSON.stringify(callsPath)},JSON.stringify({args,profiles:pro
 if(args.includes('info'))process.stdout.write(args.includes('{{.ID}}')?'engine-a':JSON.stringify({ID:'engine-a',OSType:'linux',Architecture:'x86_64'}));
 else if(args[0]==='ps')process.stdout.write(ids.join('\\n'));
 else if(args[0]==='inspect')process.stdout.write(JSON.stringify(ids.map((Id,i)=>({Id,Image:'sha256:'+'c'.repeat(64),Config:{Labels:{'com.docker.compose.project':'existing-production','com.docker.compose.service':i?'worker':'web','com.docker.compose.oneoff':'False','com.docker.compose.project.working_dir':${JSON.stringify(root)},'com.docker.compose.project.config_files':${JSON.stringify(composePath)}}},State:{Status:'running'},Mounts:[],NetworkSettings:{Ports:{}}}))));
-else if(args.includes('config')){if(process.env.COMPOSE_PROFILES!=='')process.exit(22);process.stdout.write(JSON.stringify(args.includes('--variables')?{PASSWORD:{Name:'PASSWORD',Required:false,DefaultValue:'default-private'}}:args.includes('--no-env-resolution')?${JSON.stringify(model)}:{services:{web:{environment:{ODD:'literal-private',INHERITED:null,UNUSUAL:'envfile-private'}},worker:{environment:{K:'native-worker-private'}}}}));}
+else if(args.includes('config')){if(process.env.COMPOSE_PROFILES!=='')process.exit(22);process.stdout.write(JSON.stringify(args.includes('--variables')?{PASSWORD:{Name:'PASSWORD',Required:false,DefaultValue:'default-private'}}:args.includes('--no-env-resolution')?${JSON.stringify(model)}:{services:{web:{environment:{UNUSUAL:'envfile-private'}},worker:{environment:{K:'native-worker-private'}}}}));}
 else process.exit(23);
 `, { mode: 0o700 });
         vi.stubEnv('PATH', `${root}${delimiter}${process.env.PATH ?? ''}`);
@@ -153,7 +154,9 @@ else process.exit(23);
             environment.environment.projectSourceId = 'source';
             environment.environment.owner = { kind: 'account', accountId: 'owner' };
             let creates = 0;
-            let loseBindingResponse = true;
+            let createAttempts = 0;
+            let bindingAttempts = 0;
+            let loseBindingResponse = bindingFailure === 'before' || bindingFailure === 'after';
             let refuseNativeLookup = false;
             const writes: string[] = [];
             let grants: readonly MachineSecretGrantV1[] = [];
@@ -205,7 +208,8 @@ else process.exit(23);
                     items: creates ? [{ environment: environment.environment, targetLink: environment.targetLinks[0]!.targetLink }] : [],
                     nextCursor: null, coverage: 'complete' } };
                 if (request.method === 'POST' && path === '/v1/deployments/environments') {
-                    if (bindingFailure === 'create') return { status: 503,
+                    createAttempts++;
+                    if (bindingFailure === 'create' && createAttempts === 1) return { status: 503,
                         data: { error: 'database_transaction_conflict_exhausted', statusCode: 503 } };
                     creates++; writes.push(path);
                     const input = request.data as { contentArtifactId: string; firstTargetLink: {
@@ -230,7 +234,8 @@ else process.exit(23);
                         bindingPreparation: { runtimeInstallations: [installation], buildInstallation: installation } } };
                 }
                 if (request.method === 'POST' && path === '/v1/deployments/environments/adopted-environment/bindings') {
-                    if (bindingFailure === 'bindings') return { status: 503,
+                    bindingAttempts++;
+                    if ((bindingFailure === 'bindings' || bindingFailure === 'bindings-reopened') && bindingAttempts === 1) return { status: 503,
                         data: { error: 'database_transaction_conflict_exhausted', statusCode: 503 } };
                     if (loseBindingResponse && bindingFailure === 'before') {
                         loseBindingResponse = false;
@@ -307,8 +312,12 @@ else process.exit(23);
                 actionRequestId: 'collapsed-binding-request', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }) });
             expect(collapsed).toMatchObject({ ok: false, errorCode: 'secret_binding_required' });
             expect(review.variables.map(row => row.name)).toEqual(['INHERITED', 'ODD', 'PASSWORD', 'UNUSUAL', 'web_K', 'worker_K']);
+            expect(review.variables).toEqual(expect.arrayContaining([
+                expect.objectContaining({ name: 'INHERITED', required: false, hasDefault: false }),
+                expect.objectContaining({ name: 'ODD', required: true, hasDefault: true }),
+            ]));
             expect(JSON.parse(review.document).services).toMatchObject({
-                web: { environment: { K: '${web_K:?required}' } },
+                web: { environment: { ODD: '${ODD:?required}', INHERITED: '${INHERITED}', K: '${web_K:?required}' } },
                 worker: { environment: { K: '${worker_K:?required}' } },
             });
             expect(approvals).toMatchObject([{ preview: { hostReviewedContent: review } }]);
@@ -331,7 +340,7 @@ else process.exit(23);
             const composeCalls = async () => (await readFile(callsPath, 'utf8')).trim().split('\n')
                 .map(line => JSON.parse(line) as { args: string[] }).filter(call => call.args.includes('config')).length;
             const beforeApply = await composeCalls();
-            if (bindingFailure === 'create' || bindingFailure === 'bindings' || bindingFailure === 'read') {
+            if (bindingFailure === 'create' || bindingFailure === 'bindings' || bindingFailure === 'bindings-reopened' || bindingFailure === 'read') {
                 phase = `definite ${bindingFailure} refusal`;
                 expect(await executor.execute('machines.services.adopt', apply, context))
                     .toMatchObject(bindingFailure === 'read' ? { ok: false, errorCode: 'action_home_signed_out' } : {
@@ -342,6 +351,38 @@ else process.exit(23);
                 expect(creates).toBe(bindingFailure === 'create' ? 0 : 1);
                 expect(writes).toEqual(bindingFailure === 'create' ? [] : ['/v1/deployments/environments']);
                 expect(metadata).toEqual(originalMetadata);
+                if (bindingFailure === 'create') {
+                    expect(await executor.execute('machines.services.adopt', apply, context)).toMatchObject({ ok: true,
+                        result: { kind: 'adopted', environmentId: 'adopted-environment', revision: 2 } });
+                    expect(createAttempts).toBe(2);
+                    expect(creates).toBe(1);
+                    expect(bindingAttempts).toBe(1);
+                    expect(writes).toEqual(['/v1/deployments/environments', '/v1/deployments/environments/adopted-environment/bindings']);
+                }
+                if (bindingFailure === 'bindings' || bindingFailure === 'bindings-reopened') {
+                    const scope = { accountId: 'owner', machineId: 'machine-a' };
+                    const receipt = operations.store.list({ ...scope, states: ['failed'] }).items.find(row => row.actionId === 'machines.services.adopt');
+                    expect(receipt && operations.store.get(scope, receipt.operationId)).toMatchObject({ state: 'failed',
+                        error: { errorCode: 'database_transaction_conflict_exhausted', effectAttempted: false,
+                            failureCause: { phase: 'home.database.transaction', httpStatus: 503 } },
+                        result: { kind: 'partial', environmentId: 'adopted-environment', revision: 1, targetLinkId: 'native-target' } });
+                    const retry = bindingFailure === 'bindings' ? apply : { ...apply, requestKey: 'adopt-after-reopen' };
+                    if (bindingFailure === 'bindings-reopened') {
+                        expect(await executor.execute('machines.services.adopt', { ...base, requestKey: retry.requestKey, mode: 'review' }, context))
+                            .toMatchObject({ ok: true, result: { kind: 'review', reviewedDigest: review.reviewedDigest } });
+                    }
+                    expect(await executor.execute('machines.services.adopt', retry, context)).toMatchObject({ ok: true,
+                        result: { kind: 'adopted', environmentId: 'adopted-environment', targetLinkId: 'native-target', revision: 2 } });
+                    expect(creates).toBe(1);
+                    expect(bindingAttempts).toBe(2);
+                    expect(writes).toEqual(['/v1/deployments/environments', '/v1/deployments/environments/adopted-environment/bindings']);
+                    const store = createCredentialedAccountArtifactStore(credentials);
+                    const artifact = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => store.read(environment.environment.contentArtifactId,
+                        { prepareRecipients: false, includeSharedAudience: false }));
+                    if (!artifact || typeof artifact.body !== 'string') throw new Error('Expected opened Environment content');
+                    expect(DeploymentEnvironmentContentV1Schema.parse(JSON.parse(artifact.body)).bindings)
+                        .toEqual(apply.bindings.map(binding => ({ ...binding, grantRef: expect.any(String) })));
+                }
                 return;
             }
             const firstApply = await executor.execute('machines.services.adopt', apply, context);
@@ -373,7 +414,7 @@ else process.exit(23);
             expect(content.definition).toMatchObject({ kind: 'stored', contentRevision: 1, profiles: [] });
             if (content.definition.kind !== 'stored') throw new Error('Expected stored Compose definition');
             expect(JSON.parse(content.definition.document).services).toMatchObject({
-                web: { environment: { K: '${web_K:?required}' }, volumes: [capturedMount] },
+                web: { environment: { ODD: '${ODD:?required}', INHERITED: '${INHERITED}', K: '${web_K:?required}' }, volumes: [capturedMount] },
                 worker: { environment: { K: '${worker_K:?required}' } },
             });
             // The bindings writer owns persisted addresses; the reviewed values

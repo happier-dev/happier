@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { dirname, isAbsolute } from 'node:path';
 import { openSqliteDatabaseSync, type SqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 
@@ -52,6 +53,18 @@ export function openProtectedSqliteDatabaseSync(filePath: string): SqliteDatabas
   const db = openSqliteDatabaseSync(filePath);
   protectSqliteDatabaseFilesSync(filePath);
   return db;
+}
+
+/** Whether an existing database still has a schema that only its writer can bring up to date. */
+export function isSqliteSchemaBehindSync(filePath: string, currentUserVersion: number): boolean {
+  if (!existsSync(filePath)) return false;
+  const db = openSqliteDatabaseSync(filePath, { readOnly: true });
+  try {
+    const row = db.prepare('PRAGMA user_version').get() as { user_version: number };
+    return row.user_version < currentUserVersion;
+  } finally {
+    db.close();
+  }
 }
 
 /** Validates retained plaintext without repairing permissions or creating state. */

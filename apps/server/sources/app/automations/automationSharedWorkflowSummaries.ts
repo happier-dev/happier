@@ -6,7 +6,8 @@ import {
     resolveWorkflowRunVisibilityScopesInTx,
 } from '@/app/workflows/workflowRunAccess';
 import { removeHomeMonitorNotice } from '@/app/workers/homeMonitorNotices';
-import { isHomeMonitorTrigger, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
+import { isConfiguredHomeMonitor, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
+import { markAccountsChangedForPlanInTx } from '@/app/plans/accountPlanState';
 import { afterTx, inReadSnapshot, type Tx } from '@/storage/inTx';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { markAccountProjectionChanges, markAccountsChanged, type AccountChangePublication } from '@/app/changes/markAccountChanged';
@@ -140,7 +141,13 @@ const workflowTriggerAudienceSelect = {
     triggers: { select: automationConsentReferenceSelect },
 } as const;
 
-function readWorkflowTriggerAudience(row: Prisma.AutomationGetPayload<{ select: typeof workflowTriggerAudienceSelect }>) {
+type WorkflowTriggerAudienceDefinition = Omit<Prisma.AutomationGetPayload<{
+    select: typeof workflowTriggerAudienceSelect;
+}>, 'account' | 'triggers'> & Readonly<{
+    triggers: readonly Partial<Pick<AutomationTrigger, keyof typeof automationConsentReferenceSelect>>[];
+}>;
+
+function readWorkflowTriggerAudience(row: WorkflowTriggerAudienceDefinition & Pick<SharedWorkflowSummaryDefinition, 'account'>) {
     if (row.scopeSessionId !== null || row.workflowDefinitionId === null) return null;
     const visibleTeamId = readSelectedTeam({ ...row, consentFor: readAutomationDefinitionConsentFor(row.triggers) });
     return visibleTeamId === null ? null : {
@@ -165,14 +172,18 @@ export async function readSharedWorkflowTriggerAudienceInTx(tx: Tx, input: Reado
 }
 
 /** Reuse Artifact invalidation so every mounted library consumer refreshes without private Automation events. */
-export async function markSharedWorkflowTriggerSummaryChangedInTx(tx: Tx, automationId: string): Promise<void> {
-    await markSharedWorkflowTriggerSummariesChangedInTx(tx, [automationId]);
+export async function markSharedWorkflowTriggerSummaryChangedInTx(
+    tx: Tx, automationId: string, previous?: WorkflowTriggerAudienceDefinition,
+): Promise<void> {
+    await markSharedWorkflowTriggerSummariesChangedInTx(tx, [automationId], previous);
 }
 
 /** Batched sibling for multi-Automation trigger/cursor updates: 1 Automation query + 1 Artifact projection batch. */
-export async function markSharedWorkflowTriggerSummariesChangedInTx(tx: Tx, automationIds: readonly string[]): Promise<void> {
+export async function markSharedWorkflowTriggerSummariesChangedInTx(
+    tx: Tx, automationIds: readonly string[], previous?: WorkflowTriggerAudienceDefinition,
+): Promise<void> {
     const recipientsByArtifactId = new Map<string, Set<string>>();
-    for (const { accountId, sourceArtifactId, recipients } of await readSharedWorkflowTriggerRecipientsInTx(tx, automationIds)) {
+    for (const { accountId, sourceArtifactId, recipients } of await readSharedWorkflowTriggerRecipientsInTx(tx, automationIds, previous)) {
         let set = recipientsByArtifactId.get(sourceArtifactId);
         for (const recipientId of recipients) {
             if (recipientId === accountId) continue;
@@ -192,17 +203,25 @@ export async function markSharedWorkflowTriggerSummariesChangedInTx(tx: Tx, auto
 }
 
 /** Batch wake recipients through the same selected Team and Artifact audience as Run admission. */
-export async function readSharedWorkflowTriggerRecipientsInTx(tx: Tx, automationIds: readonly string[]) {
+export async function readSharedWorkflowTriggerRecipientsInTx(
+    tx: Tx, automationIds: readonly string[], previous?: WorkflowTriggerAudienceDefinition,
+) {
     if (automationIds.length === 0) return [];
     const uniqueIds = [...new Set(automationIds)];
     const rows = [];
     for (const ids of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 1 })) {
         rows.push(...await tx.automation.findMany({
-            where: { id: { in: [...ids] }, scopeSessionId: null, workflowDefinitionId: { not: null } },
+            where: { id: { in: [...ids] },
+                ...(previous ? {} : { scopeSessionId: null, workflowDefinitionId: { not: null } }) },
             select: workflowTriggerAudienceSelect,
         }));
     }
-    const audiences = rows.map(readWorkflowTriggerAudience).filter(audience => audience !== null);
+    const audiences = rows.flatMap(row => {
+        const current = readWorkflowTriggerAudience(row);
+        const prior = previous?.id === row.id ? readWorkflowTriggerAudience({ ...previous, account: row.account }) : null;
+        return [...(current ? [current] : []),
+            ...(prior && (!current || prior.sourceArtifactId !== current.sourceArtifactId || prior.visibleTeamId !== current.visibleTeamId) ? [prior] : [])];
+    });
     const recipients = await resolveWorkflowRunAdmissionRecipientAccountIdsBatchInTx(tx, audiences);
     return audiences.map((audience, index) => ({ ...audience, recipients: recipients[index] ?? [] }));
 }
@@ -459,8 +478,10 @@ export async function readAutomationActionIndex(input: Readonly<{
             admitted.push(...await tx.automation.findMany({ where: { id: { in: [...ids] } }, select: automationActionIndexSelect }));
         }
         const revisions = await readAutomationActionWorkflowRevisionsInTx(tx, admitted, artifactAccess.revisions);
-        return { v: 1 as const, rows: admitted.flatMap(row => projectAutomationActionIndexRows(row, revisions,
-            row.accountId !== input.accountId)) };
+        const rows = admitted.flatMap(row => projectAutomationActionIndexRows(row, revisions, row.accountId !== input.accountId));
+        const actionId = input.actionId;
+        return { v: 1 as const, rows: actionId === undefined ? rows
+            : rows.filter(row => 'actionIds' in row && row.actionIds.includes(actionId)) };
     });
 }
 
@@ -491,7 +512,7 @@ export async function readAutomationActorConsentReferencesInTx(tx: Tx, input: Re
     return [...references.values()];
 }
 
-type PublishedAutomationDefinition = AutomationActionIndexDefinition & Pick<AutomationListItem, 'deploymentEnvironmentId'> & Readonly<{
+type PublishedAutomationDefinition = Omit<AutomationActionIndexDefinition, 'triggers'> & Pick<AutomationListItem, 'deploymentEnvironmentId' | 'cloudJobKind'> & Readonly<{
     assignments: readonly Pick<AutomationListItem['assignments'][number], 'machineId' | 'enabled'>[];
     triggers: readonly (AutomationActionIndexDefinition['triggers'][number] & Pick<AutomationTrigger,
         'scheduleKind' | 'remainingOccurrences' | 'observationTransport' | 'watcherMachineId' | 'watcherMachineInstallationId'>)[];
@@ -499,12 +520,10 @@ type PublishedAutomationDefinition = AutomationActionIndexDefinition & Pick<Auto
 
 function retireRemovedHomeMonitorNoticesAfterCommit(tx: Tx, { previous, current }: AutomationMutationPublication) {
     if (!previous || previous.deletedAt) return;
-    const isActiveHomeCheck = (trigger: PublishedAutomationDefinition['triggers'][number]) =>
-        trigger.enabled && !trigger.deletedAt && trigger.watcherMachineId === null && isHomeMonitorTrigger(trigger);
-    const wasOnHome = previous.triggers.filter(isActiveHomeCheck);
+    const wasOnHome = previous.triggers.filter(isConfiguredHomeMonitor);
     if (wasOnHome.length === 0) return;
     const stillOnHome = new Map((current?.deletedAt ? [] : current?.triggers ?? [])
-        .filter(isActiveHomeCheck)
+        .filter(isConfiguredHomeMonitor)
         .map(trigger => [trigger.id, trigger.definitionEnvelope]));
     for (const trigger of wasOnHome) {
         const next = stillOnHome.get(trigger.id);
@@ -524,7 +543,7 @@ function readScheduleResidencyMachines(definition: PublishedAutomationDefinition
 }
 
 export type AutomationMutationPublication = Readonly<{
-    previous: PublishedAutomationDefinition | null;
+    previous: (PublishedAutomationDefinition & Partial<Pick<AutomationListItem, 'templateCiphertext'>>) | null;
     current: PublishedAutomationDefinition | null;
 }>;
 
@@ -550,18 +569,25 @@ export async function publishAutomationMutationsBatchInTx(
 
     type SharedPending = Readonly<{
         definition: PublishedAutomationDefinition;
-        oldShared: ReturnType<typeof projectAutomationActionIndexRows>;
         newShared: ReturnType<typeof projectAutomationActionIndexRows>;
         oldWorkflowId: string | null;
         newWorkflowId: string | null;
-        targetWorkflowId: string;
     }>;
     const sharedPending: SharedPending[] = [];
     const workflowIdsToResolve = new Set<string>();
     const residencyChanges: AutomationAssignmentResidencyTarget[] = [];
+    const changedPlanAccountIds = new Set<string>();
+    // An edit can change the target that decides whether the check is included in a Machine's enrollment.
+    const configuredChecks = (item: PublishedAutomationDefinition | null) => new Map(
+        (item?.deletedAt ? [] : item?.triggers ?? []).filter(isConfiguredHomeMonitor).map(trigger => [trigger.id, trigger.revision]),
+    );
 
     for (const { input, definition } of active) {
         retireRemovedHomeMonitorNoticesAfterCommit(tx, input);
+        if (!changedPlanAccountIds.has(definition.accountId)
+            && !isDeepStrictEqual(configuredChecks(input.previous), configuredChecks(input.current))) {
+            changedPlanAccountIds.add(definition.accountId);
+        }
         const previousSources = readAssignedAutomationSourceTargets(input.previous);
         const currentSources = readAssignedAutomationSourceTargets(input.current);
         for (const [target, machineId] of previousSources) {
@@ -593,40 +619,39 @@ export async function publishAutomationMutationsBatchInTx(
         if (isDeepStrictEqual(oldShared, newShared)) continue;
         const oldWorkflowId = oldShared.length ? input.previous?.workflowDefinitionId ?? null : null;
         const newWorkflowId = newShared.length ? input.current?.workflowDefinitionId ?? null : null;
-        const targetWorkflowId = newWorkflowId ?? oldWorkflowId;
-        if (!targetWorkflowId) continue;
+        if (!oldWorkflowId && !newWorkflowId) continue;
         if (oldWorkflowId) workflowIdsToResolve.add(oldWorkflowId);
         if (newWorkflowId) workflowIdsToResolve.add(newWorkflowId);
-        sharedPending.push({ definition, oldShared, newShared, oldWorkflowId, newWorkflowId, targetWorkflowId });
+        sharedPending.push({ definition, newShared, oldWorkflowId, newWorkflowId });
     }
     await publishAutomationAssignmentResidencyChangesInTx(tx, residencyChanges);
+    await markAccountsChangedForPlanInTx(tx, [...changedPlanAccountIds]);
     if (sharedPending.length === 0) return;
 
     const audiencesByWorkflowId = await resolveArtifactAudiencesInTx(tx, [...workflowIdsToResolve]);
     const recipientsByWorkflowId = new Map<string, Set<string>>();
     const pendingEmits: Array<Readonly<{
         definition: PublishedAutomationDefinition;
-        targetWorkflowId: string;
-        changes: readonly Readonly<{ accountId: string; rows: ReturnType<typeof projectAutomationActionIndexRows> }>[];
+        changes: readonly Readonly<{ accountId: string; workflowIds: string[]; rows: ReturnType<typeof projectAutomationActionIndexRows> }>[];
     }>> = [];
     for (const entry of sharedPending) {
-        const oldAudience = entry.oldWorkflowId ? audiencesByWorkflowId.get(entry.oldWorkflowId) ?? [] : [];
-        const newAudience = entry.newWorkflowId ? audiencesByWorkflowId.get(entry.newWorkflowId) ?? [] : [];
-        const previous = new Set(oldAudience);
-        const current = new Set(newAudience);
-        const recipients = [...new Set([...oldAudience, ...newAudience])].filter(id => id !== entry.definition.accountId);
-        const changes = recipients.flatMap(accountId => {
-            const inPrev = previous.has(accountId);
-            const inCurr = current.has(accountId);
-            if (inPrev && !inCurr && entry.oldShared.length === 0) return [];
-            if (!inPrev && inCurr && entry.newShared.length === 0) return [];
-            return [{ accountId, rows: inCurr ? entry.newShared : [] }];
-        });
-        if (changes.length === 0) continue;
-        const set = recipientsByWorkflowId.get(entry.targetWorkflowId) ?? new Set<string>();
-        for (const change of changes) set.add(change.accountId);
-        recipientsByWorkflowId.set(entry.targetWorkflowId, set);
-        pendingEmits.push({ definition: entry.definition, targetWorkflowId: entry.targetWorkflowId, changes });
+        const workflowIdsByRecipient = new Map<string, Set<string>>();
+        for (const workflowId of new Set([entry.oldWorkflowId, entry.newWorkflowId])) {
+            if (!workflowId) continue;
+            const recipients = recipientsByWorkflowId.get(workflowId) ?? new Set<string>();
+            for (const accountId of audiencesByWorkflowId.get(workflowId) ?? []) {
+                if (accountId === entry.definition.accountId) continue;
+                recipients.add(accountId);
+                const workflowIds = workflowIdsByRecipient.get(accountId) ?? new Set<string>();
+                workflowIds.add(workflowId);
+                workflowIdsByRecipient.set(accountId, workflowIds);
+            }
+            if (recipients.size) recipientsByWorkflowId.set(workflowId, recipients);
+        }
+        pendingEmits.push({ definition: entry.definition, changes: [...workflowIdsByRecipient].map(([accountId, ids]) => ({
+            accountId, workflowIds: [...ids].sort(),
+            rows: entry.newWorkflowId && ids.has(entry.newWorkflowId) ? entry.newShared : [],
+        })) });
     }
     if (recipientsByWorkflowId.size === 0) return;
 
@@ -652,9 +677,8 @@ export async function publishAutomationMutationsBatchInTx(
         cursorByWorkflowAndAccount.set(workflowId, perAccount);
     }
     for (const emit of pendingEmits) {
-        const perAccount = cursorByWorkflowAndAccount.get(emit.targetWorkflowId)!;
         for (const change of emit.changes) {
-            const cursor = perAccount.get(change.accountId)!;
+            const cursor = cursorByWorkflowAndAccount.get(change.workflowIds.at(-1)!)!.get(change.accountId)!;
             afterTx(tx, () => emitAutomationUpsert({ accountId: change.accountId, automation: emit.definition,
                 cursor: cursor.resolveCursor(), actionIndex: { automationId: emit.definition.id, rows: change.rows } }));
         }

@@ -2,14 +2,14 @@ import type { UsageCalendarArtModel } from './publicUsageChartModels.js';
 
 /** 0 = no activity, 1–4 = how busy, null = not recorded (unknown is not zero). */
 export type UsageCalendarLevel = UsageCalendarArtModel['days'][number]['level'];
-export type UsageCalendarRun = Readonly<{
+type UsageCalendarRun = Readonly<{
   start: number;
   end: number;
   days: number;
 }>;
 
 /** Unbroken runs of active days (index ranges). An unrecorded day breaks a run: a run is only what was witnessed. */
-export function usageActiveRuns(
+function usageActiveRuns(
   days: UsageCalendarArtModel['days'],
 ): readonly UsageCalendarRun[] {
   const runs: UsageCalendarRun[] = [];
@@ -26,9 +26,8 @@ export function usageActiveRuns(
 }
 
 /**
- * The drawn runs the shared streak counts name. The calendar already shows where runs are; a count is placed only
- * when a drawn run has exactly that length (the current one ending on the last day or, with the owner's grace, the
- * day before; the best one the latest such run). Otherwise the count is said in words and nothing is highlighted.
+ * Matches the supplied streak counts to witnessed runs of the same length. The current run can end on the last
+ * day or, with the owner's grace, the day before. The best is the latest run of the supplied length.
  */
 export function usageStreakRuns(model: UsageCalendarArtModel) {
   const runs = usageActiveRuns(model.days);
@@ -51,15 +50,6 @@ export function usageStreakRuns(model: UsageCalendarArtModel) {
     runs,
     current,
     best,
-    /** Counts the calendar cannot place, said in words. */
-    unplacedCurrent:
-      model.currentStreakDays !== undefined && current === null
-        ? model.currentStreakDays
-        : null,
-    unplacedBest:
-      model.bestStreakDays !== undefined && best === null
-        ? model.bestStreakDays
-        : null,
   };
 }
 
@@ -75,28 +65,29 @@ export function usageWeekdayOf(date: string): number {
   return (new Date(dateUtc(date)).getUTCDay() + 6) % 7;
 }
 
-/** Day indices grouped by Monday week, in order; a week clipped by the period is marked partial. */
-export function usageCalendarWeeks(
-  days: UsageCalendarArtModel['days'],
-): readonly Readonly<{
-  start: string;
-  days: readonly number[];
-  partial: boolean;
-}>[] {
-  const weeks: { start: string; days: number[]; partial: boolean }[] = [];
+/** Groups the admitted dates by Monday week and keeps active and unrecorded day indices for the plot and Values. */
+export function usageCalendarWeeks(days: UsageCalendarArtModel['days']) {
+  const weeks: {
+    start: string;
+    firstDate: string;
+    dayCount: number;
+    activeDays: number[];
+    unrecordedDays: number[];
+  }[] = [];
   days.forEach((day, index) => {
     const start = new Date(
       dateUtc(day.date) - usageWeekdayOf(day.date) * 86_400_000,
     )
       .toISOString()
       .slice(0, 10);
-    const last = weeks[weeks.length - 1];
-    if (last && last.start === start) last.days.push(index);
-    else weeks.push({ start, days: [index], partial: false });
+    let week = weeks[weeks.length - 1];
+    if (week?.start !== start) {
+      week = { start, firstDate: day.date, dayCount: 0, activeDays: [], unrecordedDays: [] };
+      weeks.push(week);
+    }
+    week.dayCount++;
+    if (day.level === null) week.unrecordedDays.push(index);
+    else if (day.level > 0) week.activeDays.push(index);
   });
-  for (const week of weeks)
-    week.partial =
-      week.days.length < 7 ||
-      week.days.some((index) => days[index]!.level === null);
   return weeks;
 }

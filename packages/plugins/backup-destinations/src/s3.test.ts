@@ -15,6 +15,13 @@ describe('S3 destination preparation', () => {
     });
   });
 
+  it('opens the bucket root when the operator chooses no prefix', () => {
+    const config = { endpoint: 'https://objects.example.test', bucket: 'recovery', prefix: '' };
+    expect(destinations.prepareS3Destination(config)).toMatchObject({
+      repository: 's3:https://objects.example.test/recovery', config,
+    });
+  });
+
   it('refuses credential-bearing configuration and repository identity changes', () => {
     const prepare = Reflect.get(destinations, 'prepareS3Destination');
     expect(prepare).toBeTypeOf('function');

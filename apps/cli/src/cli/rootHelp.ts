@@ -12,6 +12,7 @@ import {
 } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 import {
   DEFAULT_COMMAND_SURFACE,
+  isStaticCommandSurfaceProviderPlaceholder,
   isStaticCommandSurfaceReserved,
   listStaticCommandSurfaceEntries,
   projectActionCommandSurface,
@@ -24,7 +25,6 @@ import { findPluginCommandCompletionCommand, resolvePluginCommandMetadata } from
 import type { PluginCommandActionInputRegistry } from './pluginCommandFields';
 import type { loadAdmittedInstalledPluginDeclarations } from '@/plugins/discovery/load/admitted';
 import { renderRootHelpText } from './rootHelpText';
-import { ensureWindowsUtf8CodePage } from '@/utils/platform/windows/ensureWindowsUtf8CodePage';
 import { installConsoleWriteErrorGuards, shouldInstallConsoleWriteErrorGuards } from '@/utils/writeConsoleBestEffort';
 import { assertUniquePluginIdentities, excludeReplacedPluginIdentities } from '@/plugins/projection/registry/normalize/pluginIdentities';
 
@@ -33,22 +33,25 @@ function projectCommandDeclarations(
   plugins: readonly BundledPluginCommandMetadata[],
 ) {
   assertUniquePluginIdentities(plugins);
-  const entries: Record<string, CommandSurfaceDescriptorInput> = Object.fromEntries(
-    listStaticCommandSurfaceEntries().map((entry) => [entry.command!, entry]),
-  );
   const actionRoots = new Set(Object.keys(BUNDLED_ACTION_CLI_COMMAND_ROOTS));
+  const agents = resolveAdmittedAgentCommandMetadata(plugins.flatMap((plugin) =>
+    plugin.agents.map((agent) => ({ ...agent, pluginId: plugin.pluginId }))), actionRoots);
+  const agentRoots = new Set(agents.map((agent) => agent.cliSubcommand));
+  const entries: Record<string, CommandSurfaceDescriptorInput> = Object.fromEntries(
+    listStaticCommandSurfaceEntries()
+      .filter((entry) => !isStaticCommandSurfaceProviderPlaceholder(entry.command!) || agentRoots.has(entry.command!))
+      .map((entry) => [entry.command!, entry]),
+  );
   for (const root of actionRoots) {
     if (!staticCommandDescriptors[root]?.handler) entries[root] = projectActionCommandSurface(root);
   }
-  const agents = resolveAdmittedAgentCommandMetadata(plugins.flatMap((plugin) =>
-    plugin.agents.map((agent) => ({ ...agent, pluginId: plugin.pluginId }))), actionRoots);
   for (const agent of agents) entries[agent.cliSubcommand] = projectAgentCommandSurface(agent);
 
   const actions = plugins.flatMap((plugin) => plugin.actions);
   const reservedRoots = new Set([
     ...Object.entries(staticCommandDescriptors).filter(([, entry]) => entry.handler).map(([root]) => root),
     ...actionRoots,
-    ...agents.map((agent) => agent.cliSubcommand),
+    ...agentRoots,
   ]);
   for (const action of actions) {
     const cli = action.admittedTarget?.declaration.cli;
@@ -72,7 +75,7 @@ function projectCommandDeclarations(
     commandNames: Object.freeze([...new Set([
       ...Object.entries(staticCommandDescriptors).filter(([, entry]) => entry.handler).map(([root]) => root),
       ...actionRoots,
-      ...agents.map((agent) => agent.cliSubcommand),
+      ...agentRoots,
       ...projection.roots,
     ])]),
   };
@@ -201,6 +204,7 @@ export async function resolveReadOnlyHelpDeclarations(happyHomeDir: string) {
   const hasInstalledAuthority = await hasNonEmptyOrUnverifiedInstalledAuthority(paths);
   const failures = defaultCanImportFirstPartyPluginSource() ? [] : readCurrentBundledPluginPublicationFailures();
   const excluded = new Set(failures.map((failure) => failure.pluginId));
+  let bundledPluginEnabledById: Readonly<Record<string, boolean>> = {};
   let installedMetadata: readonly BundledPluginCommandMetadata[] = [];
   let installedPlugins: Awaited<ReturnType<typeof loadAdmittedInstalledPluginDeclarations>>['loadedPlugins'] = [];
   if (hasInstalledAuthority) {
@@ -209,23 +213,22 @@ export async function resolveReadOnlyHelpDeclarations(happyHomeDir: string) {
       import('./pluginCommandDeclarations'),
     ]);
     const installed = await loadAdmittedInstalledPluginDeclarations(happyHomeDir);
+    bundledPluginEnabledById = installed.bundledPluginEnabledById;
     installedPlugins = installed.loadedPlugins;
     installedMetadata = installed.loadedPlugins.map((plugin) => projectPluginCommandDeclarations({
       manifest: plugin.manifest, provenance: 'external', source: { kind: plugin.sourceSpec.kind },
     }));
   }
-  const plugins = [
-    ...excludeReplacedPluginIdentities(
-      BUNDLED_FIRST_PARTY_PLUGIN_COMMAND_METADATA.filter((plugin) => !excluded.has(plugin.pluginId)),
-      installedMetadata,
-    ),
-    ...installedMetadata,
-  ];
+  const bundled = excludeReplacedPluginIdentities(
+    BUNDLED_FIRST_PARTY_PLUGIN_COMMAND_METADATA.filter((plugin) =>
+      !excluded.has(plugin.pluginId) && bundledPluginEnabledById[plugin.pluginId] !== false),
+    installedMetadata,
+  );
   return {
-    ...projectCommandDeclarations(plugins),
+    ...projectCommandDeclarations([...bundled, ...installedMetadata]),
     hasInstalledAuthority,
     installedPlugins,
-    pluginIds: plugins.map((plugin) => plugin.pluginId),
+    bundledPluginIds: bundled.map((plugin) => plugin.pluginId),
   };
 }
 
@@ -281,7 +284,6 @@ export async function resolveReadOnlyCommandActionInputRegistry(
 }
 
 export async function printRootHelp(): Promise<void> {
-  ensureWindowsUtf8CodePage();
   if (shouldInstallConsoleWriteErrorGuards({ processVersions: process.versions })) {
     installConsoleWriteErrorGuards();
   }

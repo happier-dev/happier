@@ -1,3 +1,4 @@
+import { useServerAccountReadContext } from '@/hooks/server/useServerAccountReadContext';
 import { USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import * as React from 'react';
 import { Platform } from 'react-native';
@@ -11,7 +12,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ServerAccountScopeLifetime, ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
-import { captureUiUsageQueryAccountContext, decodeUsageQueryResource, getUsageQueryResourceStore, isUsageQueryResourceAuthorityLost, resolveUiUsageQueryAccountContext, type UsageQueryAccountContext, type UsageQueryResourceEntry } from '@/sync/api/account/usageQueryResource';
+import { captureUiUsageQueryAccountContext, decodeUsageQueryResource, getUsageQueryResourceStore, isUsageQueryResourceAuthorityLost, type UsageQueryAccountContext, type UsageQueryResourceEntry } from '@/sync/api/account/usageQueryResource';
 import { getUsagePeriodDefinition } from '@/sync/api/account/usagePeriods';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
@@ -109,22 +110,8 @@ function useFocusedUsageWidgetAccountContext(credentials: AuthCredentials | null
 export function useUsageWidgetAccountContext(credentials: AuthCredentials | null,
     authority?: ServerAccountScopeLifetime | null): UsageQueryAccountContext | null {
     const activeContext = useFocusedUsageWidgetAccountContext(authority === undefined ? credentials : null);
-    const [qualified, setQualified] = React.useState<Readonly<{
-        authority: ServerAccountScopeLifetime; context: UsageQueryAccountContext;
-    }> | null>(null);
-    React.useEffect(() => {
-        if (!authority?.isCurrent()) return;
-        let mounted = true;
-        void resolveUiUsageQueryAccountContext(authority.scope).then(context => {
-            if (mounted && authority.isCurrent() && context?.accountLifetime.isCurrent()) {
-                setQualified({ authority, context });
-            }
-        }, () => {});
-        return () => { mounted = false; };
-    }, [authority]);
-    if (authority === undefined) return activeContext;
-    return authority?.isCurrent() && qualified?.authority === authority && qualified.context.accountLifetime.isCurrent()
-        ? qualified.context : null;
+    const qualifiedContext = useServerAccountReadContext(authority);
+    return authority === undefined ? activeContext : qualifiedContext;
 }
 
 /** One canonical batch Resource per mounted page; bodies select its already decoded slices. */

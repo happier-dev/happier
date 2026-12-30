@@ -15,6 +15,8 @@ import {
   formatQuotaResetDay,
 } from '@/components/plans/planQuotaRows';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { formatComputeUsd } from '@/components/settings/compute/computePresentation';
+import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -33,7 +35,7 @@ import { TeamReadFailureRows } from '../TeamReadFailureRows';
 import { useTeamOverviewDestinations } from '../teamOverviewDestinations';
 import type { TeamSectionContext } from '../teamSectionContext';
 import { TeamSharedUsageOverview } from '../usage/TeamSharedUsageOverview';
-import { teamMemberMeterUse, teamMemberMetricLabel, teamUsageMemberMetrics, type TeamMemberMetric } from './teamPlanOverviewSummary';
+import { teamMemberMeterUse, teamMemberMetricLabel, teamPlanMembers, teamProviderHoursByMember, teamProviderHoursText, teamUsageMemberMetrics, type TeamMemberMetric } from './teamPlanOverviewSummary';
 import { useTeamPlanRead, type TeamPlanRead } from './useTeamPlanRead';
 
 const AVATAR = 22;
@@ -92,7 +94,7 @@ function TeamUsageBody(props: Readonly<{ context: TeamSectionContext }>) {
   );
 }
 
-/** How much of the Team's pooled plan is used this month, and by whom, with each member's cloud computer hours. No Happier costs, no content. */
+/** How much of the Team's pooled plan is used this month, and by whom, with each member's cloud computer hours and any provider estimate. */
 function TeamPlanUsageSections(props: Readonly<{ context: TeamSectionContext; usage: TeamPlanRead<TeamUsageResponseV1> }>) {
   const { context, usage } = props;
   const { theme } = useUnistyles();
@@ -105,11 +107,13 @@ function TeamPlanUsageSections(props: Readonly<{ context: TeamSectionContext; us
     enabled: context.team.capabilities.viewRoster,
   });
   const quota = usage.value?.quota ?? null;
-  // Labels and subs come from the catalog, so only the figures wait (lab `ts2Usage-L`).
+  // Labels and subs come from the catalog, so only the figures wait (lab `ts2Usage-L`). A plan that pools nothing has no rows.
   const pooled = React.useMemo(
     () => buildQuotaMonthRows(quota, locale),
     [quota, locale],
   );
+
+  const providerHours = React.useMemo(() => usage.value ? teamProviderHoursByMember(usage.value) : [], [usage.value]);
 
   if (!usage.value && usage.failure) {
     return (
@@ -120,23 +124,25 @@ function TeamPlanUsageSections(props: Readonly<{ context: TeamSectionContext; us
   }
   return (
     <>
-      <ItemGroup
-        testID="team-usage-pooled"
-        title={t('teams.usage.pooledTitle')}
-        description={
-          quota
-            ? t('teams.usage.pooledDescription', {
-                date: formatQuotaResetDay(quota.expiresAt, locale),
-              })
-            : t('teams.usage.pooledDescriptionPending')
-        }
-      >
-        <UsageMeterGrid theme={pluginTheme}>
-          {pooled.map((row) => (
-            <PlanLimitCell key={row.id} row={row} />
-          ))}
-        </UsageMeterGrid>
-      </ItemGroup>
+      {pooled.length > 0 ? (
+        <ItemGroup
+          testID="team-usage-pooled"
+          title={t('teams.usage.pooledTitle')}
+          description={
+            quota
+              ? t('teams.usage.pooledDescription', {
+                  date: formatQuotaResetDay(quota.expiresAt, locale),
+                })
+              : t('teams.usage.pooledDescriptionPending')
+          }
+        >
+          <UsageMeterGrid theme={pluginTheme}>
+            {pooled.map((row) => (
+              <PlanLimitCell key={row.id} row={row} />
+            ))}
+          </UsageMeterGrid>
+        </ItemGroup>
+      ) : null}
       <ItemGroup
         testID="team-usage-members"
         title={t('teams.usage.byMemberTitle')}
@@ -148,10 +154,15 @@ function TeamPlanUsageSections(props: Readonly<{ context: TeamSectionContext; us
           viewerAccountId={context.scope.accountId}
         />
       </ItemGroup>
+      {providerHours.length > 0 ? (
+        <ItemGroup testID="team-usage-provider-hours" title={t('teams.usage.providerTitle')} description={t('teams.usage.providerDescription')}>
+          <ProviderHoursTable hours={providerHours} roster={roster.rows ?? NO_ROWS} viewerAccountId={context.scope.accountId} />
+        </ItemGroup>
+      ) : null}
       {usage.value ? (
         <ItemGroup surface="none">
-          {teamUsageMemberMetrics(usage.value, locale).includes('sandbox_credits') ? (
-            <Text variant="meta" style={styles.foot} testID="team-usage-cloud-hours">{t('cloudComputers.countedAs')}</Text>
+          {providerHours.length > 0 || teamUsageMemberMetrics(usage.value, locale).includes('sandbox_credits') ? (
+            <Text variant="meta" style={styles.foot} testID="team-usage-cloud-hours">{t('cloudComputers.countedAs', { size: cloudComputerSizeText('standard') })}</Text>
           ) : null}
           <Text variant="meta" style={styles.foot} testID="team-usage-privacy">
             {t('teams.usage.privacy', { team: context.team.name })}
@@ -159,6 +170,47 @@ function TeamPlanUsageSections(props: Readonly<{ context: TeamSectionContext; us
         </ItemGroup>
       ) : null}
     </>
+  );
+}
+
+/** The people of the usage tables, by the names and pictures the roster has for them. */
+function useUsagePerson(roster: readonly TeamMembershipV1[], viewerAccountId: string) {
+  return React.useMemo(() => {
+    const byAccount = new Map(roster.map((membership) => [membership.accountId, membership]));
+    return (accountId: string) => {
+      const profile = byAccount.get(accountId)?.account ?? null;
+      return {
+        name: resolveAccountDisplayName({ profile, accountId, viewerAccountId }).name,
+        avatarUrl: profile?.avatarUrl ?? null,
+      };
+    };
+  }, [roster, viewerAccountId]);
+}
+
+/** Who used the Team's own providers, most hours first. */
+function ProviderHoursTable(props: Readonly<{
+  hours: ReturnType<typeof teamProviderHoursByMember>;
+  roster: readonly TeamMembershipV1[];
+  viewerAccountId: string;
+}>) {
+  const { theme } = useUnistyles();
+  const pluginTheme = usePluginUiTheme(theme);
+  const locale = getAppFormattingLocale();
+  const person = useUsagePerson(props.roster, props.viewerAccountId);
+  const people = props.hours.map((row) => ({ ...row, ...person(row.accountId) }));
+  return (
+    <HappierDataTable
+      theme={pluginTheme}
+      label={t('teams.usage.providerTitle')}
+      columns={[{ label: t('teams.usage.member') }, { label: t('homeGovernance.compute.hoursThisMonth'), priority: 'primary' }]}
+      rows={people.map(({ name, hours, estimatedCostUsd }) => [
+        name,
+        teamProviderHoursText(hours, locale) + (estimatedCostUsd === undefined ? ''
+          : ` · ${formatComputeUsd(estimatedCostUsd)} ${t('homeGovernance.compute.estimated')}`),
+      ])}
+      rowIds={people.map(({ accountId }) => accountId)}
+      rowLeads={people.map(({ accountId, avatarUrl }) => <Avatar id={accountId} size={AVATAR} imageUrl={avatarUrl} />)}
+    />
   );
 }
 
@@ -179,22 +231,8 @@ function MemberUsageTable(
     () => (usage ? teamUsageMemberMetrics(usage, locale) : []),
     [usage, locale],
   );
+  const person = useUsagePerson(roster, viewerAccountId);
   const model = React.useMemo(() => {
-    const byAccount = new Map(
-      roster.map((membership) => [membership.accountId, membership]),
-    );
-    const person = (accountId: string) => {
-      const membership = byAccount.get(accountId);
-      const name = resolveAccountDisplayName({
-        profile: membership?.account ?? null,
-        accountId,
-        viewerAccountId,
-      });
-      return {
-        name: name.name,
-        avatarUrl: membership?.account.avatarUrl ?? null,
-      };
-    };
     const columns: HappierDataColumn[] = [
       { label: t('teams.usage.member') },
       { label: t('teams.usage.kind'), priority: 'secondary' },
@@ -207,7 +245,7 @@ function MemberUsageTable(
     const ids: string[] = [];
     const rows: (readonly (string | number)[])[] = [];
     const leads: React.ReactNode[] = [];
-    for (const member of usage?.members ?? []) {
+    for (const member of usage ? teamPlanMembers(usage) : []) {
       const who = person(member.accountId);
       ids.push(member.accountId);
       leads.push(
@@ -220,7 +258,11 @@ function MemberUsageTable(
       rows.push([
         who.name,
         t('teams.usage.seat'),
-        ...metrics.map((metric) => teamMemberMeterUse(member, metric, locale)),
+        ...metrics.map((metric) => {
+          const use = teamMemberMeterUse(member, metric, locale);
+          const included = metric === 'sandbox_credits' && member.meters.some((meter) => meter.metric === metric);
+          return included ? `${use} · ${t('planSurface.included')}` : use;
+        }),
       ]);
     }
     // Guests join once the figures have: until then the table keeps its placeholder rows.
@@ -244,7 +286,7 @@ function MemberUsageTable(
       ]);
     }
     return { columns, ids, rows, leads };
-  }, [locale, metrics, roster, usage, viewerAccountId]);
+  }, [locale, metrics, person, roster, usage]);
   // Read, and nobody to show: a sentence rather than a table that is only its header.
   if (usage && model.rows.length === 0) {
     return (

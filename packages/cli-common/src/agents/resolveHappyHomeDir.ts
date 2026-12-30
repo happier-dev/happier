@@ -7,6 +7,7 @@ import {
   joinPathForPathShape,
   resolvePathForPathShape,
 } from '../path/pathShape.js';
+import { readHappierHomeDirOverride } from '../path/homeDirPath.js';
 
 function resolveConfiguredHomeOverride(rawOverride: string, processEnv: Readonly<Record<string, string | undefined>>): string {
   const override = rawOverride.trim();
@@ -29,11 +30,24 @@ function resolveConfiguredHomeOverride(rawOverride: string, processEnv: Readonly
   return isAbsolutePathForPathShape(expandedOverride) ? expandedOverride : resolvePathForPathShape(expandedOverride);
 }
 
+let processReleaseRing: PublicReleaseRingId = 'stable';
+
+export function readHappyHomeReleaseRing(): PublicReleaseRingId {
+  return processReleaseRing;
+}
+
+/** Set by the running program before it resolves its own Happier state. */
+export function setHappyHomeReleaseRing(ring: PublicReleaseRingId): PublicReleaseRingId {
+  const previous = processReleaseRing;
+  processReleaseRing = ring;
+  return previous;
+}
+
 export function resolveHappyHomeDirFromEnvironment(
   processEnv: Readonly<Record<string, string | undefined>> = process.env,
-  ring: PublicReleaseRingId = 'stable',
+  ring: PublicReleaseRingId = processReleaseRing,
 ): string {
-  const override = typeof processEnv.HAPPIER_HOME_DIR === 'string' ? processEnv.HAPPIER_HOME_DIR.trim() : '';
+  const override = readHappierHomeDirOverride(processEnv, ring);
   if (override) {
     return resolveConfiguredHomeOverride(override, processEnv);
   }

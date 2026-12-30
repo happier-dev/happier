@@ -4,6 +4,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import type { PreviewEnvResponse } from '@/sync/ops/machines';
 
 vi.mock('socket.io-client', async (importOriginal) =>
@@ -13,6 +14,7 @@ const REQUIRED_KEYS = ['OPENAI_API_KEY'];
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const presenceByOrigin = new Map<string, boolean>();
+let previewError: string | undefined;
 let heldPreview: ReturnType<typeof createDeferred<void>> | undefined;
 let heldSignal: AbortSignal | undefined;
 installSessionActionRpcBoundary(async (request, context) => {
@@ -23,6 +25,7 @@ installSessionActionRpcBoundary(async (request, context) => {
         heldSignal = context.signal;
         await heldPreview.promise;
     }
+    if (previewError) return { error: 'Preview unavailable', errorCode: previewError };
     const isSet = presenceByOrigin.get(origin) ?? false;
     return {
         policy: 'redacted',
@@ -72,6 +75,7 @@ describe('useMachineEnvPresence', () => {
         await homes.reset();
         invalidateMachineEnvPresence();
         presenceByOrigin.clear();
+        previewError = undefined;
         heldSignal = undefined;
         vi.restoreAllMocks();
     });
@@ -122,6 +126,29 @@ describe('useMachineEnvPresence', () => {
             heldPreview.resolve();
             heldPreview = undefined;
             await hook.unmount();
+        }
+    });
+
+    it.each([
+        { errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE, recoverable: true },
+        { errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND, recoverable: false },
+    ])('reopens after $errorCode with the correct support verdict', async ({ errorCode, recoverable }) => {
+        previewError = errorCode;
+        const open = () => renderHook(() => useMachineEnvPresence('m1', REQUIRED_KEYS, { serverId: serverA, ttlMs: 60_000 }));
+        const first = await open();
+        await vi.waitFor(() => expect(first.getCurrent()).toMatchObject({
+            isLoading: false, isPreviewEnvSupported: false,
+        }));
+        await first.unmount();
+        previewError = undefined;
+        if (recoverable) {
+            await readPresence(serverA, true);
+        } else {
+            const reopened = await open();
+            expect(reopened.getCurrent()).toMatchObject({
+                isLoading: false, isPreviewEnvSupported: false, refreshedAt: expect.any(Number),
+            });
+            await reopened.unmount();
         }
     });
 

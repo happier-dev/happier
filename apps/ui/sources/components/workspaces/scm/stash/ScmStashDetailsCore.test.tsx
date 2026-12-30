@@ -56,6 +56,27 @@ describe('ScmStashDetailsCore captured stash identity', () => {
         expect(adapter[operation === 'restore' ? 'pop' : operation === 'discard' ? 'drop' : 'apply']).toHaveBeenCalledWith(stashOid, { onDispatched: expect.any(Function) });
     });
 
+    it('labels and opens the complete destination of a rename in a raw stash diff', async () => {
+        const adapter = {
+            list: async () => ({ success: true, stashes: [{ stashRef: 'stash@{0}', stashOid: 'a'.repeat(40), kind: 'branch' as const, branch: 'main' }] }),
+            show: async () => ({ success: true, diff: [
+                'diff --git a/docs/old notes.md b/docs/new notes.md',
+                'similarity index 100%',
+                'rename from docs/old notes.md',
+                'rename to docs/new notes.md', '',
+            ].join('\n') }),
+            pop: async () => ({ success: true }),
+            drop: async () => ({ success: true }),
+            apply: async () => ({ success: true }),
+        } satisfies ScmStashDetailsAdapter;
+        const { ScmStashDetailsCore } = await import('./ScmStashDetailsCore');
+        const onOpenFile = vi.fn();
+        const screen = await renderScreen(<ScmStashDetailsCore adapter={adapter} scopeResetKey="repo" onOpenFile={onOpenFile} />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('new notes.md'));
+        await screen.pressByTestIdAsync('diff-files-open:docs/new notes.md::0');
+        expect(onOpenFile).toHaveBeenCalledWith('docs/new notes.md');
+    });
+
     it('a discard waiting for approval is neither a failure nor busy work: no alert, no refresh', async () => {
         const stashOid = 'a'.repeat(40);
         const { Modal } = await import('@/modal');

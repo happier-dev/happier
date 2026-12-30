@@ -1,4 +1,3 @@
-// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';

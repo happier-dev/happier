@@ -1,4 +1,3 @@
-// @happier-test-preparation host-native
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionFailureCauseV1';

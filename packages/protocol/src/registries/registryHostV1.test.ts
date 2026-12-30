@@ -11,6 +11,8 @@ import {computeGitBlobShaV1,computeGitTreeShaV1} from './registryGitTreeV1.js';
 import {encodeBase64} from '../crypto/base64.js';
 import {REGISTRY_ACTION_OUTPUT_SCHEMAS_V1} from './registryActionsV1.js';
 import {REPOSITORY_REVIEW_WORKFLOW_V1} from '../workflows/builtins/repositoryReview.js';
+import { StoredPromptLibraryRecordV1Schema } from '../prompts/library/promptLibraryRowsV1.js';
+import { readPromptLibraryCatalogRecordV1, updatePromptLibraryRegistrySourcesV1, type PromptLibraryStackActionPortV1 } from '../prompts/library/promptLibraryCatalogV1.js';
 import { BotTemplateArtifactV1Schema, BotTemplateContentV1Schema, projectBotTemplateArtifactHeaderV1 } from '../bots/templates/botTemplateV1.js';
 const commit='1'.repeat(40);
 const source=(id:string):RegistrySourceDescriptorV1=>({id,title:id,format:'git',kinds:['skill'],url:`https://github.com/account/${id}`,enabled:true,addedAt:0,origin:{kind:'user'},removable:true});
@@ -41,6 +43,8 @@ describe('registry link operation',()=>{
     expect(JSON.stringify(list)).not.toContain('aGVsbG8=');
     const read = { op: 'read', sourceId: source.id, kind: 'asset', itemId: 'hello', version: '2' } as const;
     await expect(host.fetchRequest(read)).resolves.toMatchObject({ op: 'read', item: { summary, payload } });
+    const { op: _op, ...actionInput } = read;
+    await expect(host.execute('registries.items.read', actionInput)).resolves.toMatchObject({ item: { summary, payload } });
 
     text = JSON.stringify({ v: 1, kind: 'happier-catalog', items: [{ summary, payload: { ...payload,
       items: [{ ...payload.items[0], itemType: 'emoji' }],
@@ -350,6 +354,36 @@ describe('registry link operation',()=>{
     expect(await host.fetchLinkSkillFiles(url, items[0]!)).toEqual([file]);
     expect(requests).toContain(`https://api.github.com/repos/anthropics/skills/commits/${ref}`);
   });
+  it('opens a skills.sh page link with or without its final slash', async () => {
+    const bytes = new TextEncoder().encode('---\nname: pdf\n---\nInstructions');
+    const file = { path: 'SKILL.md', unixMode: 0o644 as const, bytes };
+    const requests: string[] = [];
+    const http: RegistryHttpV1 = {
+      getJson: async target => {
+        requests.push(target);
+        return { ok: true, fetchedAt: 1, value: target.includes('/commits/') ? { sha: commit } : { sha: '2'.repeat(40), tree: [
+        { path: 'skills/pdf', type: 'tree', mode: '040000', sha: computeGitTreeShaV1([file]) },
+        { path: 'skills/pdf/SKILL.md', type: 'blob', mode: '100644', sha: computeGitBlobShaV1(bytes), size: bytes.length },
+      ] } };
+      },
+      getText: async () => ({ ok: true, fetchedAt: 1, value: new TextDecoder().decode(bytes) }),
+      getBytes: async () => ({ ok: true, fetchedAt: 1, value: bytes }),
+    };
+    const skillsSource: RegistrySourceDescriptorV1 = {
+      id: 'skills', title: 'Skills', format: 'skills-sh', url: 'https://skills.sh', kinds: ['skill'],
+      enabled: true, addedAt: 0, origin: { kind: 'user' }, removable: true,
+    };
+    const host = createRegistryHostV1({ host: 'node', http, readSources: async () => [skillsSource] });
+    const [plain, slashed] = await Promise.all(['', '/'].map(end => host.readLinkSkills(`https://skills.sh/owner/repo/pdf${end}`)));
+    expect(plain).toMatchObject([{ summary: { itemId: 'owner/repo/pdf', title: 'pdf' } }]);
+    expect(slashed?.map(item => item.summary)).toEqual(plain?.map(item => item.summary));
+    requests.length = 0;
+    await expect(host.readRegistryItem({ sourceId: skillsSource.id, itemId: 'owner/repo/pdf', version: commit }))
+      .resolves.toMatchObject({ summary: { itemId: 'owner/repo/pdf', version: commit } });
+    expect(requests.filter(url => url.includes('/git/trees/'))).toEqual([
+      `https://api.github.com/repos/owner/repo/git/trees/${commit}?recursive=1`,
+    ]);
+  });
   it.each(['rate_limited','auth_failed'] as const)('preserves %s during detection without continuing quota requests',async state=>{
     const requests:string[]=[];
     const fail=async(url:string)=>{requests.push(url);return {ok:false as const,status:{state}};};
@@ -358,6 +392,39 @@ describe('registry link operation',()=>{
     // Skill-link auth detection tries the marketplace, then repository;
     // a quota refusal must stop at the first response.
     expect(requests).toHaveLength(state==='rate_limited'?1:2);
+  });
+  it('reads a native marketplace Skill Link through the Machine when only the Machine can reach the index', async () => {
+    const url = 'https://marketplace.example.test/catalog/marketplace.json';
+    const repo = 'https://github.com/acme/review';
+    const markdown = '---\nname: review\n---\nReview instructions';
+    const bytes = new TextEncoder().encode(markdown);
+    const subtree = computeGitTreeShaV1([{ path: 'SKILL.md', unixMode: 0o644, bytes }]);
+    const readable: RegistryHttpV1 = {
+      getJson: async target => {
+        if (target === url) return { ok: true, fetchedAt: 1, value: { plugins: [{ name: 'review', source: { source: 'url', url: repo } }] } };
+        if (target.includes('/commits/')) return { ok: true, fetchedAt: 1, value: { sha: commit } };
+        if (target.includes('/git/trees/')) return { ok: true, fetchedAt: 1, value: { sha: '2'.repeat(40), tree: [
+          { path: 'review', type: 'tree', mode: '040000', sha: subtree },
+          { path: 'review/SKILL.md', type: 'blob', mode: '100644', sha: computeGitBlobShaV1(bytes), size: bytes.length },
+        ] } };
+        if (target.endsWith('/plugin.json')) return { ok: false, status: { state: 'invalid_source' } };
+        throw new Error(`Unexpected registry JSON: ${target}`);
+      },
+      getText: async () => ({ ok: true, fetchedAt: 1, value: markdown }),
+      getBytes: async () => ({ ok: true, fetchedAt: 1, value: bytes }),
+    };
+    const readSources = async () => [];
+    const owner = createRegistryHostV1({ host: 'node', http: readable, readSources });
+    let indexReachable = true;
+    const native = createRegistryHostV1({ host: 'native', readSources, http: { ...readable, getJson: async (target, options) => {
+      if (target === url && !indexReachable) throw new TypeError('Network request failed');
+      return readable.getJson(target, options);
+    } }, daemonFetch: request => owner.fetchRequest(request) });
+    const request = { op: 'link', url } as const;
+    const control = await native.fetchRequest(request);
+    expect(control).toMatchObject({ op: 'link', items: [{ summary: { title: 'review' }, payload: { kind: 'skill' } }] });
+    indexReachable = false;
+    expect(await native.fetchRequest(request)).toEqual(control);
   });
   it('reuses the repository reader across marketplace listing and pinned skill reads, then refreshes the next operation',async()=>{
     const requests:string[]=[];
@@ -483,6 +550,119 @@ describe('vendor marketplace detection', () => {
   });
 });
 
+/** Only the Account row's storage is replaced; every edit still goes through its owner and revision. */
+function accountRegistrySources() {
+  let revision = 0;
+  let stored = StoredPromptLibraryRecordV1Schema.parse({ key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: [] } });
+  const port: PromptLibraryStackActionPortV1 = { serverId: 'account-test', assertCurrent() {},
+    readCatalog: async () => ({ catalog: { status: 'ready', rows: [{ record: stored, revision }], tombstones: [], diagnostics: [] } }),
+    writeRecord: async input => { if (input.expectedRevision !== revision) return { status: 'conflict', revision };
+      stored = StoredPromptLibraryRecordV1Schema.parse(input.record); return { status: 'updated', revision: ++revision }; } };
+  const readSources = async () => {
+    const read = readPromptLibraryCatalogRecordV1({ ...await port.readCatalog(), key: 'registry-sources' });
+    if (read.status !== 'ready' || read.record.key !== 'registry-sources') throw new Error('Expected Account sources');
+    return listRegistrySourcesV1({ record: read.record.value, pluginSources: [] });
+  };
+  return { readSources, revision: () => revision,
+    mutateSources: (mutation: Parameters<typeof updatePromptLibraryRegistrySourcesV1>[1]) => updatePromptLibraryRegistrySourcesV1(port, mutation),
+    saved: async () => (await readSources()).filter(source => source.origin.kind === 'user') };
+}
+
+describe('adding a saved registry again for another kind', () => {
+  const unused = async (): Promise<never> => { throw new Error('Unexpected transport'); };
+
+  it('adds Plugins to a marketplace saved for Skills, once', async () => {
+    const account = accountRegistrySources();
+    const host = createRegistryHostV1({ host: 'web', ...account, http: { getText: unused, getBytes: unused,
+      getJson: async () => ({ ok: true, fetchedAt: 1, value: { plugins: [] } }) } });
+    const url = 'https://team.example/marketplace.json';
+    await host.execute('registries.sources.create', { url, kinds: ['skill'] });
+    expect(await host.execute('registries.sources.create', { url, kinds: ['plugin'] }))
+      .toMatchObject({ existing: true, source: { url, kinds: expect.arrayContaining(['skill', 'plugin']) } });
+    for (const kind of ['skill', 'plugin'] as const) {
+      const listed = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.list'].parse(await host.execute('registries.sources.list', { kind }));
+      expect(listed.sources.filter(source => source.origin.kind === 'user')).toMatchObject([{ url }]);
+    }
+    const revision = account.revision();
+    await host.execute('registries.sources.create', { url, kinds: ['plugin'] });
+    expect(account.revision()).toBe(revision);
+    await expect(host.execute('registries.sources.create', { url, kinds: ['theme'] })).rejects.toThrow('invalid_source_kind');
+    expect(account.revision()).toBe(revision);
+  });
+
+  it.each(['App', 'Machine'] as const)('adds MCP servers to a catalog saved for Skills through the %s', async placement => {
+    const account = accountRegistrySources();
+    const url = 'https://team.example/catalog.json';
+    const token = placement === 'Machine' ? { secretRef: 'happier:shared-secret:v1:private-resource' } : undefined;
+    const http: RegistryHttpV1 = { getText: unused, getBytes: unused, getJson: async address => address === url
+      ? { ok: true, fetchedAt: 1, value: { v: 1, kind: 'happier-catalog', items: (['skill', 'mcpServer'] as const).map(kind => ({
+        summary: { sourceId: 'team', kind, itemId: kind, title: kind, version: '1' } })) } }
+      : { ok: false, status: { state: 'invalid_source' } } };
+    const machine = createRegistryHostV1({ host: 'node', ...account, http });
+    const offline = async (): Promise<never> => { throw new TypeError('Network request failed'); };
+    const app = createRegistryHostV1({ host: 'web', ...account, http: token ? { getJson: offline, getText: offline, getBytes: offline } : http,
+      createSourceOnDaemon: async input => REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.create'].parse(
+        await machine.execute('registries.sources.create', input)) });
+    await app.execute('registries.sources.create', { url, kinds: ['skill'], ...(token ? { token } : {}) });
+    expect(await account.saved()).toMatchObject([{ kinds: ['skill'] }]);
+    expect(await app.execute('registries.sources.create', { url, kinds: ['mcpServer'] }))
+      .toMatchObject({ existing: true, source: { kinds: ['skill', 'mcpServer'] } });
+    expect(await account.saved()).toMatchObject([{ url, kinds: ['skill', 'mcpServer'] }]);
+    // The catalog lists no theme, so nothing is saved and nothing is claimed.
+    await expect(app.execute('registries.sources.create', { url, kinds: ['theme'] })).rejects.toThrow('invalid_source_kind');
+    expect(await account.saved()).toMatchObject([{ url, kinds: ['skill', 'mcpServer'] }]);
+  });
+
+  it('says so when the saved catalog cannot be read for the added kind', async () => {
+    const existing: RegistrySourceDescriptorV1 = { ...source('existing'), format: 'happier-catalog', url: 'https://team.example/catalog.json' };
+    const host = createRegistryHostV1({ host: 'native', readSources: async () => [existing], mutateSources: unused,
+      http: { getText: unused, getBytes: unused, getJson: async () => { throw new TypeError('Network request failed'); } } });
+    await expect(host.execute('registries.sources.create', { url: existing.url, kinds: ['mcpServer'] })).rejects.toMatchObject({ status: { state: 'unreachable' } });
+  });
+
+  it('adds a built-in marketplace as an own source for a kind the built-in one does not offer', async () => {
+    const account = accountRegistrySources();
+    const url = 'https://raw.githubusercontent.com/openai/plugins/HEAD/.agents/plugins/marketplace.json';
+    const host = createRegistryHostV1({ host: 'web', ...account, http: { getText: unused, getBytes: unused,
+      getJson: async () => ({ ok: true, fetchedAt: 1, value: { plugins: [] } }) } });
+    expect(await host.execute('registries.sources.create', { url, kinds: ['plugin'] })).toMatchObject({ existing: true, source: { id: 'builtin:codex-plugins' } });
+    expect(await host.execute('registries.sources.create', { url, kinds: ['skill'] })).toMatchObject({ existing: false });
+    expect(await account.saved()).toMatchObject([{ url, kinds: ['skill'] }]);
+  });
+
+  it('saves Skills and Design from one repository as two sources, once each', async () => {
+    const account = accountRegistrySources();
+    const url = 'https://github.com/team/designs';
+    const api = 'https://api.github.com/repos/team/designs';
+    const http: RegistryHttpV1 = { getText: unused, getBytes: unused, getJson: async address =>
+      address === api ? { ok: true, fetchedAt: 1, value: { name: 'designs', default_branch: 'main' } }
+        : address.startsWith(`${api}/commits/`) ? { ok: true, fetchedAt: 1, value: { sha: commit } }
+          : address.startsWith(`${api}/git/trees/`) ? { ok: true, fetchedAt: 1, value: { sha: 'c'.repeat(40), truncated: false,
+            tree: [{ path: 'DESIGN.md', type: 'blob', mode: '100644', sha: 'b'.repeat(40), size: 6 }] } }
+            : { ok: false, status: { state: 'invalid_source' } } };
+    const host = createRegistryHostV1({ host: 'node', ...account, http });
+    await host.execute('registries.sources.create', { url, kinds: ['skill'] });
+    const design = await host.execute('registries.sources.create', { url, kinds: ['designSystem'] });
+    expect(design).toMatchObject({ existing: false, source: { format: 'design-md' } });
+    expect((await account.saved()).map(source => [source.format, source.kinds])).toEqual([['git', ['skill']], ['design-md', ['designSystem']]]);
+    const revision = account.revision();
+    for (const kind of ['skill', 'designSystem'] as const) {
+      expect(await host.execute('registries.sources.create', { url, kinds: [kind] })).toMatchObject({ existing: true, source: { kinds: [kind] } });
+    }
+    expect(account.revision()).toBe(revision);
+  });
+
+  it('keeps the kinds of both when two devices add the same registry at once', async () => {
+    const account = accountRegistrySources();
+    const host = createRegistryHostV1({ host: 'web', ...account, readSources: async () => [], http: { getText: unused, getBytes: unused,
+      getJson: async () => ({ ok: true, fetchedAt: 1, value: { plugins: [] } }) } });
+    const url = 'https://team.example/marketplace.json';
+    await host.execute('registries.sources.create', { url, kinds: ['skill'] });
+    await host.execute('registries.sources.create', { url, kinds: ['plugin'] });
+    expect(await account.saved()).toMatchObject([{ kinds: expect.arrayContaining(['skill', 'plugin']) }]);
+  });
+});
+
 describe('registry source admission', () => {
   it('preserves a stored catalog token refusal while leaving an unreachable source intact', async () => {
     const existing: RegistrySourceDescriptorV1 = { ...source('existing'), format: 'happier-catalog',
@@ -523,7 +703,7 @@ describe('registry source admission', () => {
     const host = createRegistryHostV1({ host: 'node', readSources: async () => [existing],
       http: { getJson: forbidden, getText: forbidden, getBytes: forbidden }, mutateSources: forbidden });
     expect(await host.execute('registries.sources.create', {
-      url: format === 'happier-catalog' ? ' https://CATALOG.example/index.json/ ' : 'https://GitHub.com/acme/skills.git/',
+      url: format === 'happier-catalog' ? ' https://CATALOG.example/index.json ' : 'https://GitHub.com/acme/skills.git/',
       title: 'Must not replace the saved title',
     })).toEqual({ source: existing, existing: true });
   });

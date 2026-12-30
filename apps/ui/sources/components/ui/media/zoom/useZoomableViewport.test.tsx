@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
-import { useZoomableViewport } from './useZoomableViewport';
+import { useZoomableViewport, type ZoomableViewportPlace } from './useZoomableViewport';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
@@ -48,6 +48,82 @@ describe('zoom gesture arbitration', () => {
         expect(current!.scale.value).toBe(1);
         expect(current!.translationX.value / current!.scale.value).toBe(100);
         expect(current!.translationY.value / current!.scale.value).toBe(50);
+        await screen.unmount();
+    });
+
+    it('publishes the fitted state when an enlarged viewport catches up to user zoom', async () => {
+        const onZoomSettled = vi.fn();
+        const onDismiss = vi.fn();
+        let current: ReturnType<typeof useZoomableViewport> | undefined;
+        function Harness({ size }: { size: number }) {
+            current = useZoomableViewport({
+                imageSize: { width: 1000, height: 1000 }, viewportSize: { width: size, height: size },
+                devicePixelRatio: 1, reducedMotion: true, onZoomSettled, onDismiss,
+            });
+            return null;
+        }
+        const screen = await renderScreen(<Harness size={500} />);
+        await act(async () => current!.zoomIn());
+        expect(onZoomSettled).toHaveBeenLastCalledWith(true);
+
+        await screen.update(<Harness size={990} />);
+        expect(current!.scale.value).toBeCloseTo(0.99);
+        expect(onZoomSettled.mock.calls).toEqual([[true], [false]]);
+        const pan = recognizer(current!.gesture, 'media-pan').__handlers!;
+        await act(async () => {
+            pan.onStart({ translationX: 0, translationY: 0 });
+            pan.onUpdate({ translationX: 0, translationY: 300, numberOfPointers: 1 });
+            pan.onEnd({ translationX: 0, translationY: 300, velocityX: 0, velocityY: 1000 });
+        });
+        expect(onDismiss).toHaveBeenCalledWith(1000);
+        await screen.unmount();
+    });
+
+    it('opens interactive content from its top and returns to the place it was left at', async () => {
+        const keptView = React.createRef<ZoomableViewportPlace>() as React.RefObject<ZoomableViewportPlace | null>;
+        let current: ReturnType<typeof useZoomableViewport> | undefined;
+        const unmeasured = { width: 0, height: 0 };
+        function Harness({ imageSize, viewportSize }: Record<'imageSize' | 'viewportSize', { width: number; height: number }>) {
+            current = useZoomableViewport({ imageSize, viewportSize, devicePixelRatio: 1, reducedMotion: true, interactiveContent: true, keptView });
+            return null;
+        }
+        const drawing = { width: 500, height: 2000 };
+        const phone = { width: 390, height: 600 };
+        const open = async () => {
+            const screen = await renderScreen(<Harness imageSize={unmeasured} viewportSize={unmeasured} />);
+            await screen.update(<Harness imageSize={drawing} viewportSize={phone} />);
+            return screen;
+        };
+        const first = await open();
+        expect(current!.scale.value).toBe(1);
+        expect(current!.translationY.value).toBe(700);
+        await act(async () => current!.wheelHandlers.onPan({ x: 20, y: -900 }));
+        // Content that grows below leaves the shown part where it is.
+        await first.update(<Harness imageSize={{ width: 500, height: 2400 }} viewportSize={phone} />);
+        expect(current!.translationY.value).toBe(0);
+        await first.unmount();
+
+        const again = await open();
+        expect(current!.scale.value).toBe(1);
+        expect(current!.translationX.value).toBe(20);
+        expect(current!.translationY.value).toBe(-200);
+        await again.unmount();
+    });
+
+    it('keeps a fitted drawing fitted when turning the phone changes its layout too', async () => {
+        let current: ReturnType<typeof useZoomableViewport> | undefined;
+        function Harness({ imageSize, viewportSize }: Record<'imageSize' | 'viewportSize', { width: number; height: number }>) {
+            current = useZoomableViewport({ imageSize, viewportSize, devicePixelRatio: 1, reducedMotion: true, interactiveContent: true });
+            return null;
+        }
+        const screen = await renderScreen(<Harness imageSize={{ width: 752, height: 960 }} viewportSize={{ width: 402, height: 504 }} />);
+        await act(async () => current!.fit());
+        await screen.update(<Harness imageSize={{ width: 874, height: 960 }} viewportSize={{ width: 874, height: 192 }} />);
+        expect(current!.scale.value).toBeCloseTo(0.2);
+        expect(current!.translationY.value).toBe(0);
+        // A drawing that grows in the same viewport keeps the size the person was reading it at.
+        await screen.update(<Harness imageSize={{ width: 874, height: 1200 }} viewportSize={{ width: 874, height: 192 }} />);
+        expect(current!.scale.value).toBeCloseTo(0.2);
         await screen.unmount();
     });
 

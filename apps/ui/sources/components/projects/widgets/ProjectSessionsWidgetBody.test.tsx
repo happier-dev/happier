@@ -20,6 +20,7 @@ vi.mock('socket.io-client', async importOriginal =>
 
 let contributedAgentId: string | null = null;
 let fail = false;
+let respondToFeatureProbe: (() => Promise<Response>) | null = null;
 let sessionIds = ['own'];
 let requests = 0;
 let paged = false;
@@ -58,7 +59,8 @@ const sessionRecord = (id: string) => V2SessionRecordSchema.parse({
     } });
 const runtime = installSessionPaneRuntimeTestHarness({
     // The 0.3 Home advertises the Project selector the roster sends.
-    features: () => createRootLayoutFeaturesResponse({ features: { sessions: { filteredListing: { enabled: true, projectSelectorVersion: 1 } } } }),
+    features: () => respondToFeatureProbe?.()
+        ?? createRootLayoutFeaturesResponse({ features: { sessions: { filteredListing: { enabled: true, projectSelectorVersion: 1 } } } }),
     configureSocket: socket => {
         vi.spyOn(socket, 'emit').mockReturnValue(socket);
         vi.mocked(socket.connect).mockImplementation(() => {
@@ -199,6 +201,42 @@ describe('Project Sessions widget body', () => {
         expect(screen.findByTestId('w.session:other')).toBeNull();
         expect(screen.findByTestId('w.empty')).toBeNull();
         expect(screen.findByTestId('w.more')).toBeNull();
+    });
+
+    it('offers Retry for refused feature discovery and loads the roster after the Home answers', async () => {
+        const { deleteServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        sessionIds = ['own'];
+        const checkout = { id: 'checkout', serverId: runtime.serverId, machineId: 'machine', rootPath: '/repo', projectKey: 'anchor', createdAtMs: 1 };
+        applyProjectAccountRowsFixture(storage, { workspaceRefs: [checkout] });
+        const pending = createDeferred<void>();
+        respondToFeatureProbe = async () => {
+            await pending.promise;
+            return Response.json({}, { status: 403 });
+        };
+        try {
+            deleteServerFeaturesSnapshot({ serverId: runtime.serverId });
+            const screen = await renderScreen(<runtime.Wrapper><ProjectSessionsWidgetBody checkout={checkout} testID="probe-widget" /></runtime.Wrapper>);
+            expect(screen.findHostByTestId('probe-widget-state')).not.toBeNull();
+            expect(screen.findHostByTestId('probe-widget.error')).toBeNull();
+
+            pending.resolve();
+            await vi.waitFor(async () => {
+                await flushHookEffects();
+                expect(screen.findHostByTestId('probe-widget.error')).not.toBeNull();
+                expect(screen.findHostByTestId('probe-widget-state')).toBeNull();
+            });
+
+            respondToFeatureProbe = null;
+            await screen.pressByTestIdAsync('probe-widget.error-action');
+            await vi.waitFor(async () => {
+                await flushHookEffects();
+                expect(screen.findHostByTestId('probe-widget.session:own')).not.toBeNull();
+                expect(screen.findHostByTestId('probe-widget.error')).toBeNull();
+            });
+        } finally {
+            pending.resolve();
+            respondToFeatureProbe = null;
+        }
     });
 
     it('says the Project has no Sessions only once the roster answered complete', async () => {

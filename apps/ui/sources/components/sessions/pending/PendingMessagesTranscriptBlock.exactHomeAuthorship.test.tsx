@@ -1,8 +1,9 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSessionFixture, createSessionListRenderableSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
-import { SessionMessageAccountActorV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { CONTINUATION_LOCAL_ID_PREFIX } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { SessionMessageAccountActorV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
+import { buildSessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
 import { t } from '@/text';
 
@@ -158,6 +159,62 @@ describe('pending queue authorship is decided by the exact Home', () => {
         await vi.waitFor(() => expect(screen.findByTestId('transcript-account-attribution:p2')?.props.children).toBe('Alice'));
     });
 
+    it('shows the shared approver without waiting-message controls after Home accepts the answer', async () => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { fetchAndApplyPendingMessagesV2 } = await import('@/sync/engine/pending/pendingQueueV2');
+        const { PendingMessagesTranscriptBlock } = await import('./PendingMessagesTranscriptBlock');
+        const sessionId = 'shared-deferred-answer';
+        const questionId = 'permission-request';
+        const messageLocalId = 'ordinary-message';
+        const answerLocalId = 'accepted-answer';
+        const { serverId: _aliceHome, ...messageActor } = actor(homeA, 'alice', 'Alice');
+        const { serverId: _bobHome, ...answerActor } = actor(homeA, 'bob', 'Bob');
+        storage.getState().applySessions([createSessionFixture({
+            id: sessionId, serverId: homeA, hasOtherNamedCollaborator: true,
+        })]);
+
+        await fetchAndApplyPendingMessagesV2({
+            sessionId,
+            encryption: null,
+            outboxScope: { serverId: homeA, accountId: 'alice' },
+            request: async () => Response.json({
+                pendingVersion: 2,
+                pending: [
+                    {
+                        localId: messageLocalId, position: 0, status: 'queued', createdAt: 1, updatedAt: 1,
+                        messageRole: 'user', authorAccountId: 'alice', accountActor: messageActor,
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Follow up after the turn' } } },
+                    },
+                    {
+                        localId: answerLocalId, position: 1, status: 'queued', createdAt: 2, updatedAt: 2,
+                        messageRole: 'user', authorAccountId: 'bob', accountActor: answerActor,
+                        requestedAction: { v: 3, kind: 'respond_to_agent' },
+                        content: { t: 'plain', v: buildSessionPermissionRespondRpcParamsV1({ id: questionId, turnId: 'turn-with-request', decision: 'allow' }) },
+                    },
+                ],
+            }),
+        });
+
+        const queue = storage.getState().sessionPending[sessionId];
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId,
+            serverId: homeA,
+            pendingMessages: queue?.messages ?? [],
+            discardedMessages: queue?.discarded ?? [],
+            onEditPendingMessage: () => {},
+        }));
+
+        await vi.waitFor(() => expect(screen.findByTestId(`transcript-account-attribution:${messageLocalId}`)?.props.children)
+            .toBe(t('message.accountActorYou')));
+        expect(screen.findByTestId(`pendingMessages.edit:${messageLocalId}`)).not.toBeNull();
+        expect(screen.findByTestId(`pendingMessages.sendNow:${messageLocalId}`)).not.toBeNull();
+
+        expect(screen.findByTestId(`transcript-account-attribution:${answerLocalId}`)?.props.children).toBe('Bob');
+        expect(screen.findByTestId(`pendingMessages.message:${answerLocalId}`)).toBeNull();
+        expect(screen.findByTestId(`pendingMessages.edit:${answerLocalId}`)).toBeNull();
+        expect(screen.findByTestId(`pendingMessages.sendNow:${answerLocalId}`)).toBeNull();
+    });
+
     it('shows a stopped person message without showing a stopped automatic continuation', async () => {
         const { storage } = await import('@/sync/domains/state/storageStore');
         const { fetchAndApplyPendingMessagesV2 } = await import('@/sync/engine/pending/pendingQueueV2');
@@ -202,6 +259,95 @@ describe('pending queue authorship is decided by the exact Home', () => {
 
         expect(screen.findByTestId(`pendingMessages.discarded.row:${personMessageId}`)).not.toBeNull();
         expect(screen.findByTestId(`pendingMessages.discarded.row:${continuationId}`)).toBeNull();
+    });
+
+    it.each([
+        ['permission_request_not_found', () => t('workflows.triggers.row.skippedStale')],
+        ['permission_exceeds_ceiling', () => t('organizationPolicy.permissionModeChangeRefused')],
+        ['question_answer_mismatch', () => t('errors.questionAnswerMismatch')],
+        ['permission_response_invalid', () => `${t('errors.operationFailed')} ${t('errors.tryAgain')}`],
+    ] as const)('says why a waiting answer ended after reopening the shared Session (%s)', async (code, sentence) => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { fetchAndApplyPendingMessagesV2 } = await import('@/sync/engine/pending/pendingQueueV2');
+        const { PendingMessagesTranscriptBlock } = await import('./PendingMessagesTranscriptBlock');
+        const sessionId = 'shared-ended-native-request';
+        const localId = 'answer-to-ended-turn';
+        const { serverId: _bobHome, ...accountActor } = actor(homeA, 'bob', 'Bob');
+        storage.getState().applySessions([createSessionFixture({
+            id: sessionId, serverId: homeA, hasOtherNamedCollaborator: true,
+        })]);
+
+        await fetchAndApplyPendingMessagesV2({
+            sessionId,
+            encryption: null,
+            outboxScope: { serverId: homeA, accountId: 'alice' },
+            request: async () => Response.json({
+                pendingVersion: 3,
+                pending: [{
+                    localId, position: 0, status: 'discarded', createdAt: 1, updatedAt: 2, discardedAt: 2,
+                    discardedReason: code, messageRole: 'user', authorAccountId: 'bob', accountActor,
+                    requestedAction: { v: 3, kind: 'respond_to_agent' },
+                    content: { t: 'plain', v: buildSessionPermissionRespondRpcParamsV1({ id: 'expired-request', turnId: 'ended-turn', decision: 'allow' }) },
+                }],
+            }),
+        });
+
+        const queue = storage.getState().sessionPending[sessionId];
+        expect(queue?.messages).toEqual([]);
+        expect(queue?.discarded).toEqual([expect.objectContaining({ localId, discardedReason: code })]);
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId,
+            serverId: homeA,
+            pendingMessages: queue!.messages,
+            discardedMessages: queue!.discarded,
+        }));
+
+        expect(screen.getTextContent()).toContain(sentence());
+        expect(screen.getTextContent()).toContain(t('session.pendingMessages.discarded.failedTitle'));
+        expect(screen.getTextContent()).not.toContain(t('session.pendingMessages.discarded.subtitle'));
+        expect(screen.findByTestId(`transcript-account-attribution:${localId}`)?.props.children).toBe('Bob');
+    });
+
+    it.each([
+        { ended: 'approved', reason: () => t('tools.askUserQuestion.anotherAnswerFirst') },
+        { ended: 'canceled', reason: () => t('workflows.triggers.row.skippedStale') },
+    ] as const)('names the question and the answer that was not sent, and why ($ended)', async ({ ended, reason }) => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { fetchAndApplyPendingMessagesV2 } = await import('@/sync/engine/pending/pendingQueueV2');
+        const { PendingMessagesTranscriptBlock } = await import('./PendingMessagesTranscriptBlock');
+        const sessionId = `refused-question-answer-${ended}`;
+        const input = { questions: [{ question: 'Which route?', options: [{ label: 'Direct' }, { label: 'Scenic' }] }] };
+        storage.getState().applySessions([createSessionFixture({
+            id: sessionId, serverId: homeA,
+            agentState: { requests: {}, completedRequests: { 'route-request': {
+                tool: 'AskUserQuestion', kind: 'user_action', turnId: 'route-turn', arguments: input, createdAt: 1, completedAt: 2, status: ended,
+            } } },
+        })]);
+        await fetchAndApplyPendingMessagesV2({
+            sessionId,
+            encryption: null,
+            outboxScope: { serverId: homeA, accountId: 'alice' },
+            request: async () => Response.json({
+                pendingVersion: 3,
+                pending: [{
+                    localId: 'late-answer', position: 0, status: 'discarded', createdAt: 1, updatedAt: 2, discardedAt: 2,
+                    discardedReason: 'permission_request_not_found', messageRole: 'user', authorAccountId: 'alice',
+                    requestedAction: { v: 3, kind: 'respond_to_agent' },
+                    content: { t: 'plain', v: { id: 'route-request', turnId: 'route-turn', approved: true, answers: { 'Which route?': ['Direct'] } } },
+                }],
+            }),
+        });
+
+        const queue = storage.getState().sessionPending[sessionId]!;
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId, serverId: homeA, pendingMessages: queue.messages, discardedMessages: queue.discarded,
+        }));
+
+        const text = screen.getTextContent();
+        expect(text).toContain('Which route?');
+        expect(text).toContain('Direct');
+        expect(text).not.toContain('Scenic');
+        expect(text).toContain(reason());
     });
 
     it.each([

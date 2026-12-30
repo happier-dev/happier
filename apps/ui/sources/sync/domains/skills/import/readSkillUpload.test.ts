@@ -81,4 +81,15 @@ describe('readSkillUpload', () => {
             { path: 'b/notes:draft.md', bytes: text('x') },
         ] })).resolves.toEqual({ ok: false, error: { code: 'invalid_name', file: 'b/notes:draft.md' } });
     });
+
+    it('names both files that cannot be saved beside each other', async () => {
+        for (const [first, second] of [['notes', 'notes/a.md'], ['notes.md', 'Notes.md']] as const) {
+            await expect(readSkillUpload({ kind: 'folder', files: [
+                { path: 'a/SKILL.md', bytes: SKILL_MD },
+                { path: 'b/SKILL.md', bytes: SKILL_MD },
+                { path: `b/${first}`, bytes: text('x') },
+                { path: `b/${second}`, bytes: text('y') },
+            ] })).resolves.toEqual({ ok: false, error: { code: 'name_conflict', file: `b/${second}`, other: `b/${first}` } });
+        }
+    });
 });

@@ -7,6 +7,9 @@ import {
     encodePlainMachineStoredContent,
 } from '@happier-dev/protocol';
 
+import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { buildAutomationRunSummaryChangeEntityIdV1 } from '@happier-dev/protocol/changes';
+
 import { projectAdmittedAutomationPresetPlacement } from '@/app/automations/automationRunPresetPlacement';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -17,6 +20,8 @@ import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { ManagedMachineError, storeOpaquePresetLaunch } from './managedRows';
 import {
     bindPresetAcquiredMachineToAutomationRunInTx,
+    publishManagedReplyHandoffWakeInTx,
+    readEventWakeOutcome,
 } from './managedWake';
 
 type ObservedQuery = Readonly<{
@@ -234,7 +239,7 @@ describe('managedWake preset bind minimal select (SQLite integration)', () => {
         });
     }
 
-    it('omits unused TOAST/JSON columns on AutomationRun and ManagedMachine during preset Run bind and idempotent replay', async () => {
+    it.each(['automation', 'direct'] as const)('binds a %s Run, invalidates its page and keeps Run bind and replay selects lean', async (originKind) => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const controller = await createMachineFixture({ accountId: account.id, host: 'controller' });
         const guest = await createMachineFixture({
@@ -254,10 +259,13 @@ describe('managedWake preset bind minimal select (SQLite integration)', () => {
         const run = await db.automationRun.create({
             data: {
                 accountId: account.id,
-                automationId: automation.id,
+                originKind,
+                automationId: originKind === 'automation' ? automation.id : null,
+                linkedAccountId: account.id,
                 state: 'queued',
-                causeKind: 'manual',
-                causeOccurredAt: now,
+                causeKind: originKind === 'automation' ? 'manual' : null,
+                causeOccurredAt: originKind === 'automation' ? now : null,
+                workflowCustodyState: originKind === 'direct' ? 'pending' : null,
                 scheduledAt: now,
                 dueAt: now,
                 admittedPresetPlacement: projectAdmittedAutomationPresetPlacement({
@@ -304,6 +312,12 @@ describe('managedWake preset bind minimal select (SQLite integration)', () => {
         );
 
         expect(bound.result).toEqual({ bound: true });
+
+        const [kind, entityId] = originKind === 'direct'
+            ? ['account', `workflow-run:${run.id}`] as const
+            : ['automation', buildAutomationRunSummaryChangeEntityIdV1(automation.id, run.id)] as const;
+        expect(await db.accountChange.findUnique({ where: { accountId_kind_entityId: { accountId: account.id, kind, entityId } } }))
+            .not.toBeNull();
 
         // Functional parity: the Run and its Assignment are atomically bound.
         const storedRun = await db.automationRun.findUniqueOrThrow({
@@ -358,6 +372,54 @@ describe('managedWake preset bind minimal select (SQLite integration)', () => {
         const replayManagedSqls = selectPrimaryManagedMachineByIdSqls(replay.sqlStatements);
         expect(replayManagedSqls).toHaveLength(1);
         assertSqlOmitsColumns(replayManagedSqls[0]!, UNUSED_MANAGED_MACHINE_RUN_BIND_JSON_COLUMNS, 'ManagedMachine replay');
+    });
+
+    it('reads one retained event wake refusal for the original requester and operation', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const machine = await createMachineFixture({ accountId: account.id, host: 'event-guest' });
+        const managed = await createManagedSandboxFixture({ custodianAccountId: account.id,
+            enrolledMachineId: machine.id, presetId: randomUUID(), requestId: randomUUID(), desired: 'stop' });
+        const wakeOperationId = randomUUID();
+        const key = { homeId, requesterAccountId: account.id, machineId: machine.id, wakeOperationId };
+        const intentRevision = managed.intentRevision + 2;
+        await db.managedMachine.update({ where: { id: managed.id }, data: {
+            intentRevision,
+            admittedInput: { currentAdmission: { kind: 'control', actorAccountId: account.id,
+                request: { action: MANAGED_POWER_SET_ACTION_ID_V1, requestId: wakeOperationId, input: { homeId, managedId: managed.id,
+                    when: 'now', intent: 'start', expectedRevision: managed.intentRevision } } },
+                refusedStart: { intentRevision, errorCode: 'provider_unavailable' } },
+        } });
+
+        const outcome = await observeBind(() => readEventWakeOutcome(key));
+        expect(outcome.result).toEqual({ kind: 'failed', errorCode: 'provider_unavailable' });
+        expect(outcome.queries.filter(q => q.model === 'ManagedMachine')).toHaveLength(1);
+        for (const other of [{ homeId: randomUUID() }, { requesterAccountId: randomUUID() },
+            { machineId: randomUUID() }, { wakeOperationId: randomUUID() }]) {
+            expect(await readEventWakeOutcome({ ...key, ...other })).toBeNull();
+        }
+        await db.managedMachine.update({ where: { id: managed.id }, data: { intentRevision: intentRevision + 1 } });
+        expect(await readEventWakeOutcome(key)).toBeNull();
+    });
+
+    it('publishes the accepted reply wake before an in-flight stop finishes', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const machine = await createMachineFixture({ accountId: account.id, host: 'reply-guest' });
+        const managed = await createManagedSandboxFixture({ custodianAccountId: account.id,
+            enrolledMachineId: machine.id, presetId: randomUUID(), requestId: randomUUID(), desired: 'stop' });
+        await db.machine.update({ where: { id: machine.id }, data: { active: false } });
+        await db.managedMachine.update({ where: { id: managed.id }, data: {
+            observation: { observedAt: 1, availability: 'present', power: 'unknown', storage: 'retained' },
+            admittedInput: { submittedEffect: { homeId, managedId: managed.id, requestId: randomUUID(),
+                expectedIntentRevision: managed.intentRevision, intent: 'stop' } },
+        } });
+
+        await inTx(tx => publishManagedReplyHandoffWakeInTx(tx, {
+            accountId: account.id, machineId: machine.id, runId: randomUUID(), handoffId: randomUUID(), revision: 1,
+        }));
+
+        expect(await db.accountChange.findUnique({ where: { accountId_kind_entityId: {
+            accountId: account.id, kind: 'account', entityId: managed.id,
+        } } })).not.toBeNull();
     });
 
     it('preserves hosted preset wake bind, non-queued refusal, desired/installation guards, and requester isolation with lean selects', async () => {

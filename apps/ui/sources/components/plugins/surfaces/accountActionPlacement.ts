@@ -22,7 +22,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { readRuntimeFetchHost } from '@/utils/system/runtimeFetch';
 import { resumeActionExecutionResult } from '@/components/approvals/actionApprovalContinuation';
-import { isNoOwnComputerReachable } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { isNoOwnComputerReachable, resolveMachineTargetUnavailableReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { readActionFailureDetails } from './actionFailure';
 
 type ContributedActionRuntimePlacement = Readonly<{
@@ -39,7 +39,8 @@ type ContributedActionRuntimePlacement = Readonly<{
 
 function hasLocalAccountActionPlacement(params: ContributedActionRuntimePlacement): boolean {
     const purpose = params.context.invocationServices?.connectedAccountPurposeBinding;
-    return params.execution.target === 'account' && (params.execution.invokingUi === true || !!(purpose?.managedOperation
+    return params.execution.target === 'account' && params.execution.requiresNativeHttp !== true
+        && (params.execution.invokingUi === true || !!(purpose?.managedOperation
         && purpose.identity.pluginId === params.action.pluginId && purpose.identity.localId === params.action.localId
         && readHostReviewedChildOperationV1(params.context, formatQualifiedPluginActionId(params.action), params.input)));
 }
@@ -91,17 +92,22 @@ export function executeContributedActionAtRuntimeHost(params: ContributedActionR
                 : await resolveUiAccountActionReceiverMachineId(account, { actionId: ACTION_INVOKE_ACTION_ID_V1, input: actionInput,
                     context: { ...params.context, externalActionTarget: pinnedTarget }, signal: params.signal }, params.preferredMachineId);
             if (receiver && typeof receiver === 'object') {
-                if (params.execution.target === 'account' && !params.useSelectedHost && !pinnedTarget
+                if (params.execution.target === 'account' && params.execution.requiresNativeHttp !== true
+                    && !params.useSelectedHost && !pinnedTarget
                     && !params.sourceMachineId && !params.context.executionRunTargetMachineId
                     && receiver.errorCode === 'target_unavailable' && isNoOwnComputerReachable(receiver.details)) {
                     return await params.executeLocal();
                 }
-                throw new PluginError({ code: receiver.errorCode, message: receiver.error, details: receiver.details });
+                const message = receiver.errorCode === 'target_unavailable'
+                    ? resolveMachineTargetUnavailableReasonCopy(receiver.details) ?? receiver.error
+                    : receiver.error;
+                throw new PluginError({ code: receiver.errorCode, message, details: receiver.details });
             }
             const target = pinnedTarget ?? (receiver ? { kind: 'machine' as const, machineId: receiver } : undefined);
             if (!target) {
                 const failure = actionTargetUnavailable('own_reachable_machine_absent');
-                throw new PluginError({ code: failure.errorCode, message: failure.error, details: failure.details });
+                throw new PluginError({ code: failure.errorCode,
+                    message: resolveMachineTargetUnavailableReasonCopy(failure.details) ?? failure.error, details: failure.details });
             }
             // A declaration supplier can show an Account read without hosting its
             // executable. Bind a different receiver by Action identity, not by the

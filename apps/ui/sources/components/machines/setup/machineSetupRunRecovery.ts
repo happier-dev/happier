@@ -1,4 +1,5 @@
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { MACHINE_SETUP_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { MachineSetupPlanResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { MachineRecipeReferenceV1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
 import { containsMachineSetupItem } from '@/components/settings/machines/managed/machineSetupItems';
@@ -6,8 +7,8 @@ import { containsMachineSetupItem } from '@/components/settings/machines/managed
 import type { MachineSetupReviewIntent } from './useMachineSetup';
 
 export type MachineSetupRunRecovery = Readonly<{
-  /** What Retry reviews: the run's own captured proposal planned again, or (a run that captured none) the Machine's setup. */
-  retry: MachineSetupReviewIntent & Readonly<{ removeItemKeys?: string[] }>;
+  /** The proposal Retry reviews again, when the run can be retried from Setup. */
+  retry: (MachineSetupReviewIntent & Readonly<{ removeItemKeys?: string[] }>) | null;
   /** The one Software recipe the proposal added, with the inputs it was given: Edit reopens its Store listing with them. */
   edit: Readonly<{
     ref: MachineRecipeReferenceV1;
@@ -17,7 +18,8 @@ export type MachineSetupRunRecovery = Readonly<{
 
 /**
  * The ways forward from a stopped Setup run, read from the run's own `machineSetup` attachment (`source`, the authored
- * proposal the native owner retained). A run without it (older daemons) keeps re-planning the Machine's own setup.
+ * proposal the native owner retained). An older Apply can re-plan the Machine's setup. Standalone Remove is
+ * available on the recipe row.
  */
 export function readMachineSetupRunRecovery(
   snapshot: ActionOperationSnapshotV1 | null | undefined,
@@ -27,7 +29,10 @@ export function readMachineSetupRunRecovery(
     snapshot?.domainRef?.kind === 'machineSetup'
       ? snapshot.domainRef.source
       : undefined;
-  if (!source) return { retry: { kind: 'reapply' }, edit: null };
+  if (!source) return {
+    retry: snapshot?.actionId === MACHINE_SETUP_REMOVE_ACTION_ID_V1 ? null : { kind: 'reapply' },
+    edit: null,
+  };
   const retry = {
     kind: 'sources' as const,
     sources: source.sources,

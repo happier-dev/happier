@@ -182,7 +182,7 @@ export function createCodexNativeChildObserver(params: Readonly<{
       publishNativeChildStatus(child, 'running');
     }
     const key = child.key;
-    if (child.terminal) return;
+    if (child.terminal && method !== 'item/completed' && method !== 'rawResponseItem/completed') return;
     if (method === 'error') {
       if (readRecord(notificationParams)?.willRetry === true) {
         child.projector.supersedeUnfinishedAssistantMessages({ sidechainId: childThreadId, streamScopeId: key });
@@ -195,11 +195,12 @@ export function createCodexNativeChildObserver(params: Readonly<{
         toolCallId: output.callId, progress: output.progress });
       return;
     }
-    for (const event of child.tools.project({ method, notificationParams, scopeId: key })) {
+    for (const event of child.tools.project({ method, notificationParams, scopeId: key, lateResultOnly: child.terminal })) {
       const sidechainId = event.sidechainId ?? childThreadId;
       if (event.type === 'tool-call') params.publish({ kind: 'tool-call', sidechainId, toolCallId: event.callId, toolName: event.name, toolInput: event.input });
       else params.publish({ kind: 'tool-result', sidechainId, toolCallId: event.callId, output: event.output, ...(event.isError === undefined ? {} : { isError: event.isError }) });
     }
+    if (child.terminal) return;
     if (method === 'turn/completed' || method === 'turn/interrupted') {
       const outcome = readCodexTerminalOutcome(method, notificationParams);
       child.terminal = true;
@@ -212,15 +213,20 @@ export function createCodexNativeChildObserver(params: Readonly<{
     return;
   };
 
-  const readRunningChild = (toolId: string): Readonly<{ threadId: string; turnId: string }> | undefined => {
-    // The existing vendor turn map is authoritative for identities and terminal receipts.
+  function* readRunningChildren(): IterableIterator<Readonly<Pick<NativeChildTurn, 'key' | 'threadId' | 'turnId'>>> {
     for (const turns of nativeChildTurns.values()) {
       for (const child of turns.values()) {
-        if (child.key === toolId && !child.terminal) return child;
+        if (!child.terminal) yield child;
       }
+    }
+  }
+
+  const readRunningChild = (toolId: string): Readonly<{ threadId: string; turnId: string }> | undefined => {
+    for (const child of readRunningChildren()) {
+      if (child.key === toolId) return child;
     }
     return undefined;
   };
 
-  return { registerProvenance, observe, readRunningChild, isChildThread: (childThreadId: string): boolean => nativeChildren.has(childThreadId) };
+  return { registerProvenance, observe, readRunningChild, readRunningChildren, isChildThread: (childThreadId: string): boolean => nativeChildren.has(childThreadId) };
 }

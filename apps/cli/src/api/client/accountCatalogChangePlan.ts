@@ -3,7 +3,6 @@ import { CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1, CONNECTED_PRESENTATION_SOUR
 import { LEGACY_ROLE_GUIDANCE_SETTINGS_ROOTS_V1 } from '@happier-dev/protocol/account/settings/rolesV1Migration';
 import { PROMPT_LIBRARY_RETAINED_ROOTS_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PROVIDER_CONNECTIONS_SOURCE_ROOTS_V1 } from '@happier-dev/protocol/providers/connections/providerConnectionsCatalogV1';
-import { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { artifactKindsMayIncludeKindV1, readArtifactKindsChangeHintV1, type ChangeEntry } from '@happier-dev/protocol/changes';
@@ -31,7 +30,6 @@ export function readAccountCatalogChangePlan(changes: readonly ChangeEntry[]): r
         } else if (change.kind === 'artifact') {
             const hint = readArtifactKindsChangeHintV1(change.hint);
             if (artifactKindsMayIncludeKindV1(hint, [launchProfileArtifactSharingAdapterV1.kind])) affected.add('profiles');
-            if (artifactKindsMayIncludeKindV1(hint, [APPROVAL_PROFILE_ARTIFACT_KIND_V1])) affected.add('approvalProfiles');
             if (artifactKindsMayIncludeKindV1(hint, [SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1])) affected.add('sessionApprovalConsents');
         }
     }

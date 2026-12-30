@@ -14,12 +14,12 @@ export function automationRoutes(app: Fastify): void {
     const gated = createServerFeatureGatedRouteApp(app, "workflows", process.env);
 
     registerAutomationActionIndexRoutes(gated);
-    registerAutomationEventRoutes(gated);
-    registerAutomationActionRoutes(gated);
+    registerAutomationEventRoutes(gated, undefined, app);
+    registerAutomationActionRoutes(app);
     registerAutomationSessionSendSelectionRoute(app);
     registerHomeMonitorRoutes(gated);
     registerHostedDataViewRoutes(gated);
-    registerAutomationConversationRoutes(gated);
-    registerAutomationV3Routes(gated);
-    registerWorkflowRunStorageRoutes(gated);
+    registerAutomationConversationRoutes(gated, undefined, app);
+    registerAutomationV3Routes(gated, undefined, app);
+    registerWorkflowRunStorageRoutes(app);
 }

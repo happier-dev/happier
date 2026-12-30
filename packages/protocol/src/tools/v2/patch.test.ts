@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { deriveCanonicalPatchFileDiffs } from './patch.js';
+import { deriveCanonicalPatchFileDiffs, normalizePatchInputRecord } from './patch.js';
 
 describe('deriveCanonicalPatchFileDiffs', () => {
   it('preserves operations, content, and move lineage from a raw apply_patch payload', () => {
@@ -52,6 +52,41 @@ describe('deriveCanonicalPatchFileDiffs', () => {
         oldText: 'before rename',
         newText: 'after rename',
       },
+    ]);
+  });
+
+  it('keeps header-shaped text in a standard unified hunk', () => {
+    const diff = '--- a/query.sql\n+++ b/query.sql\n@@ -1 +1 @@\n--- obsolete comment\n+++ new text';
+    expect(deriveCanonicalPatchFileDiffs({ diff })).toEqual([{
+      filePath: 'query.sql', changeKind: 'modified', unifiedDiff: diff,
+      oldText: '-- obsolete comment', newText: '++ new text',
+    }]);
+  });
+
+  it('keeps add and delete snapshots and genuine unified edits across repeated normalization', () => {
+    const added = 'first added line\nsecond added line';
+    const removed = 'first removed line\nsecond removed line';
+    const diff = '@@ -1 +1 @@\n-before\n+after';
+    const first = normalizePatchInputRecord({ changes: [
+      { path: 'added.txt', kind: { type: 'add' }, diff: added },
+      { path: 'removed.txt', kind: { type: 'delete' }, diff: removed },
+      { path: 'updated.txt', kind: { type: 'update' }, diff },
+    ] });
+    const retained = { changes: {
+      'added.txt': { type: 'add', add: { content: added }, unified_diff: added },
+      'removed.txt': { type: 'delete', delete: { content: removed }, unifiedDiff: removed },
+      'updated.txt': { type: 'update', unified_diff: diff },
+      'unified-new.txt': { type: 'add', add: { content: 'new' }, unified_diff: '+new' },
+    } };
+    expect.soft(normalizePatchInputRecord(first)).toEqual(first);
+    const expected = [
+      { filePath: 'added.txt', changeKind: 'added', oldText: '', newText: added },
+      { filePath: 'removed.txt', changeKind: 'deleted', oldText: removed, newText: '' },
+      { filePath: 'updated.txt', changeKind: 'modified', oldText: 'before', newText: 'after', unifiedDiff: diff },
+    ];
+    expect.soft(deriveCanonicalPatchFileDiffs(first)).toEqual(expected);
+    expect(deriveCanonicalPatchFileDiffs(normalizePatchInputRecord(retained))).toEqual([
+      ...expected, { filePath: 'unified-new.txt', changeKind: 'added', oldText: '', newText: 'new', unifiedDiff: '+new' },
     ]);
   });
 

@@ -3,23 +3,28 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { PassThrough } from 'node:stream';
 import { promisify } from 'node:util';
 import { PluginAccountStorageReadResponseV1Schema } from '@happier-dev/protocol/plugins/data/accountKvV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import fastify from 'fastify';
+import fastify, { type FastifyInstance } from 'fastify';
+import { Server } from 'socket.io';
 import { beforeEach, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionOutputV1Schema,
     PluginAvailabilityIntentsListActionInputV1Schema, PluginAvailabilityIntentsListActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { encodePlainArtifactStoredContent, decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import * as persistence from '@/persistence';
@@ -58,6 +63,10 @@ import { copyDesignWorkToRepo, openDesignRepoWork } from '../../../../../package
 import { designArtifactRef } from '../../../../../packages/plugins/design/src/actions/designActions';
 import { DESIGN_REPO_MANIFEST, DesignRepoSaveBasisSchema } from '../../../../../packages/plugins/design/src/actions/designRepoContracts';
 import { compileActionCliFieldsFromJsonSchema } from '@/cli/actions/fieldCompiler';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { SESSION_MCP_CONTEXT_FILE_ENV } from '@/mcp/runtime/sessionMcpLocalContext';
+import { captureStderr, captureStdout, captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
+import { handlePluginCommandCliCommand } from '../pluginCommandContributions';
 import { handleActionsCommand, resolveActionDefinitionForCliCompletion } from './actions';
 import { prepareSourceCliPluginUiArtifacts } from '../../../scripts/prepareSourcePluginUiArtifacts.mjs';
 import * as installationStore from '@/daemon/identity/store';
@@ -80,6 +89,160 @@ beforeAll(async () => {
         workspaceNames: ['plugins-design'],
     });
     expect(prepared).toMatchObject({ pluginFailures: [] });
+});
+
+function registerBundledDesignCommandHome(app: FastifyInstance, accountId: string, serverId: string) {
+    const features = registerAccountHomeHttp(app, { accountId, serverId });
+    app.get('/v1/features', async () => features);
+    app.get('/v1/features/authenticated', async () => features);
+    app.get(`/v1/account/plugin-storage/${encodeURIComponent(DESIGN_PLUGIN_ID)}`, async () => ({ status: 'absent' }));
+    const bundled = PluginAvailabilityIntentReadActionOutputV1Schema.parse({ availabilityCursor: 1,
+        hostingCapability: { enabled: false }, intent: null, release: null, uiArtifacts: [], packageAssets: [] });
+    app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'], async () => bundled);
+    app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], async request => {
+        const input = PluginAvailabilityIntentsListActionInputV1Schema.parse(request.body);
+        const ids = input.pluginIds ?? input.knownPluginIds ?? [DESIGN_PLUGIN_ID];
+        return PluginAvailabilityIntentsListActionOutputV1Schema.parse({ availabilityCursor: 1,
+            pluginIds: [], intentReads: ids.map(pluginId => ({ pluginId, response: bundled })), failedPluginIds: [] });
+    });
+}
+
+it('sends a named Design proposal decision to the signed-in person’s Home', async () => {
+    const app = fastify();
+    const origin = 'https://design-proposal.test';
+    const serverId = 'srv_design_proposal_home';
+    const accountId = 'reviewer';
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
+        session: 'design-terminal', provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+    const proposalRef = { kind: 'discussion', discussion: { serverId, discussionId: 'design-thread' }, messageId: 'proposal' };
+    const disposition = { state: 'declined', decidedBy: { accountId, atMs: 42 } };
+    registerBundledDesignCommandHome(app, accountId, serverId);
+    const decisions: unknown[] = [];
+    app.post(CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1.decline, async (request, reply) => {
+        if (request.headers.authorization !== `Bearer ${token}`) return reply.code(401).send({ error: 'invalid_token' });
+        decisions.push(request.body);
+        return { proposalRef, docEditProposalDispositionV1: disposition };
+    });
+    const restoreHttp = installAxiosFastifyAdapter({ app, origin });
+    const priorExitCode = process.exitCode;
+    onTestFinished(async () => { vi.restoreAllMocks(); restoreHttp(); process.exitCode = priorExitCode; await app.close(); });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+        const request = new Request(url, init);
+        const target = new URL(request.url);
+        if (target.origin !== origin) throw new Error(`Unexpected Home ${target.origin}`);
+        const response = await app.inject({ url: target.pathname + target.search,
+            headers: Object.fromEntries(request.headers), method: request.method as 'GET' });
+        return new Response(response.body, { status: response.statusCode });
+    });
+    await withConfiguredDaemonTestHome({ prefix: 'design-proposal-cli-', env: {
+        HAPPIER_SERVER_URL: origin, HAPPIER_WEBAPP_URL: origin, HAPPIER_DAEMON_STARTUP_SOURCE: 'self-restart',
+        [SESSION_MCP_CONTEXT_FILE_ENV]: '',
+    } }, async () => {
+        await persistence.writeCredentialsTokenOnly({ token });
+        const args = ['design', 'proposals', 'decide', '--decision', 'decline',
+            '--proposal-ref-json', JSON.stringify(proposalRef), '--json'];
+        const output = captureStdoutJsonOutput();
+        try {
+            await handlePluginCommandCliCommand('design', { args, rawArgv: args, terminalRuntime: null });
+            const envelope = output.json();
+            expect(envelope, JSON.stringify(envelope)).toMatchObject({ ok: true, data: { result: { proposalRef, docEditProposalDispositionV1: disposition } } });
+            expect(decisions).toEqual([{ proposalRef }]);
+        } finally {
+            output.restore();
+        }
+    });
+});
+
+it.each(['yes', 'no', 'headless', 'json'] as const)('presents the Design work create approval (%s)', async mode => {
+    const app = fastify();
+    const accountId = 'design-writer';
+    const serverId = 'srv_design_write_home';
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
+        session: 'design-terminal', provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+    registerBundledDesignCommandHome(app, accountId, serverId);
+    const artifacts = registerPlainArtifactRoutes(app, accountId);
+    app.get('/v2/changes', async () => ({ changes: [], nextCursor: 0 }));
+    const sockets = new Server(app.server, { path: '/v1/updates' });
+    sockets.on('connection', socket => {
+        socket.on(SOCKET_RPC_EVENTS.REGISTER, packet => socket.emit(SOCKET_RPC_EVENTS.REGISTERED, packet));
+    });
+    onTestFinished(async () => { await sockets.close(); await app.close(); });
+    const { promise: approvalCreated, resolve: recordApproval } = Promise.withResolvers<string>();
+    const writes: unknown[] = [];
+    app.addHook('onResponse', async (request, reply) => {
+        if (request.method !== 'POST' || request.url !== '/v1/artifacts' || reply.statusCode >= 300) return;
+        if (!request.body || typeof request.body !== 'object' || !('id' in request.body)) return;
+        const artifactId = String(request.body.id);
+        const row = artifacts.read(artifactId);
+        const header = row && decodePlainArtifactStoredContent(row.header);
+        if (!header || typeof header !== 'object' || !('kind' in header)) return;
+        if (header.kind === APPROVAL_ARTIFACT_KINDS_V1.targetAction) recordApproval(artifactId);
+        if (header.kind === DESIGN_WORK_ARTIFACT_KIND_V1) writes.push(header);
+    });
+    const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+    await withConfiguredDaemonTestHome({ prefix: 'design-write-cli-', env: {
+        HAPPIER_SERVER_URL: origin, HAPPIER_WEBAPP_URL: origin, HAPPIER_DAEMON_STARTUP_SOURCE: 'self-restart',
+        [SESSION_MCP_CONTEXT_FILE_ENV]: '',
+    } }, async () => {
+        await persistence.writeCredentialsTokenOnly({ token });
+        const terminal = mode === 'yes' || mode === 'no';
+        const input = Object.assign(new PassThrough(), { isTTY: terminal });
+        const stdin = vi.spyOn(process, 'stdin', 'get').mockReturnValue(input as unknown as typeof process.stdin);
+        const stderrTty = Object.getOwnPropertyDescriptor(process.stderr, 'isTTY');
+        Object.defineProperty(process.stderr, 'isTTY', { configurable: true, value: terminal });
+        const stderr = captureStderr();
+        const stdout = captureStdout();
+        const errorOutput = vi.spyOn(console, 'error').mockImplementation(message => {
+            process.stderr.write(String(message) + '\n');
+        });
+        const priorExitCode = process.exitCode;
+        const stop = new AbortController();
+        const title = 'Terminal approval design';
+        const args = ['design', 'work', 'create', '--title', title, ...(mode === 'json' ? ['--json'] : [])];
+        const command = handlePluginCommandCliCommand('design', { args, rawArgv: args, terminalRuntime: null, signal: stop.signal });
+        try {
+            const artifactId = await Promise.race([approvalCreated, command.then(() => {
+                throw new Error(`The command exited before asking for approval: ${stdout.text()} ${stderr.text()}`);
+            })]);
+            // Wait for the user-facing output before supplying any answer. Cancel the
+            // invocation in finally so a silent waiter fails without hanging the suite.
+            if (mode === 'json') {
+                await expect.poll(() => stderr.text(), { timeout: 5000 }).toContain('approval_request_created');
+                const notice = stderr.text().split('\n').find(line => line.includes('approval_request_created'));
+                expect(JSON.parse(notice!)).toMatchObject({ ok: true, kind: 'plugin_command', data: {
+                    kind: 'approval_request_created', artifactId, actionId: ACTION_INVOKE_ACTION_ID_V1,
+                } });
+            } else if (terminal) {
+                await expect.poll(() => stderr.text(), { timeout: 5000 }).toMatch(/Approve this Action\?/i);
+            } else {
+                await expect.poll(() => stderr.text(), { timeout: 5000 }).toMatch(/approve in the app/i);
+                expect(stderr.text()).toContain(artifactId);
+            }
+            expect(writes).toEqual([]);
+            if (terminal) {
+                input.write(`${mode}\n`);
+                await command;
+                if (mode === 'yes') {
+                    expect(writes).toEqual([expect.objectContaining({ title })]);
+                } else {
+                    expect(process.exitCode).toBe(1);
+                    expect(writes).toEqual([]);
+                }
+            }
+        } finally {
+            stop.abort();
+            await command;
+            errorOutput.mockRestore();
+            stdout.restore();
+            stderr.restore();
+            stdin.mockRestore();
+            input.destroy();
+            if (stderrTty) Object.defineProperty(process.stderr, 'isTTY', stderrTty);
+            else Reflect.deleteProperty(process.stderr, 'isTTY');
+            process.exitCode = priorExitCode;
+        }
+        if (!terminal) expect(writes).toEqual([]);
+    });
 });
 
 it('preserves repo failures and admits retained Explore and Keep best through public Design Actions and CLI JSON', async () => {

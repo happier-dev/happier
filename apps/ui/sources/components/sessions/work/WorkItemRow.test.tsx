@@ -18,6 +18,7 @@ const rowPaints = new Map<string, number>();
 /** The exact-Run reader's Action client is the network boundary (as in the Run screen's tests). */
 const detailActions = vi.hoisted(() => ({
     getRun: vi.fn(),
+    editRunCapacity: vi.fn(),
     listInvocations: vi.fn(),
 }));
 vi.mock('@/sync/domains/workflows/workflowRunDetailActions', () => ({
@@ -32,7 +33,7 @@ vi.mock('@/sync/domains/state/storageStore', async () => {
     const { localSettingsDefaults } = await import('@/sync/domains/settings/localSettings');
     const { settingsDefaults } = await import('@/sync/domains/settings/settings');
     const storage = create<Domain>()((set, get) => ({
-        ...createWorkflowRunsDomain<Domain>({ set, get }), localSettings: localSettingsDefaults, settings: settingsDefaults,
+        ...createWorkflowRunsDomain<Domain>({ set, get }), localSettings: localSettingsDefaults, settings: settingsDefaults, sessions: {}, sessionListRowsByServerId: {},
     }));
     return { storage, useStorage: storage, getStorage: () => storage };
 });
@@ -104,6 +105,47 @@ const { WORKER_KIND_GLYPHS } = await import('./workerKindGlyphs');
 await import('./WorkItemRow');
 
 describe('WorkItemRow', () => {
+    it('retries the pending share of this Workflow and clears the control when the lead sees it confirmed', async () => {
+        const { WorkItemRow } = await import('./WorkItemRow');
+        const { SessionWorkSourcesProvider } = await import('./sessionWorkSources');
+        const run = createWorkflowRunSummaryFixture({ id: 'capacity', startedBy: 'agent',
+            origin: { kind: 'automation', automationId: 'auto', originSessionId: 'lead' } });
+        const input: WorkProjectionInput = { sessionId: 'lead', ...SCOPE, reportSessions: [], agentEntries: [],
+            managedRuns: [{ run, canEdit: true, title: 'Review', word: 'Running' }], workflowHeadlineRuns: [],
+            ownTriggerRunIds: new Set(), describeAgentStatus: (entry) => entry.status, describeProgress: () => '' };
+        const pending = projectWork({ ...input, workCapacity: { v: 1, limit: 2,
+            workflowShares: { capacity: 3 }, requestedWorkflowShares: { capacity: 2 } } });
+        expect(projectWork({ ...input, workCapacity: { v: 1, limit: 2,
+            workflowShares: { capacity: 3 }, requestedWorkflowShares: { capacity: 2 } } }, pending)).toBe(pending);
+        const onOpen = vi.fn();
+        const binding = { scope: SCOPE, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const draw = (projection: ReturnType<typeof projectWork>, operationBinding = binding) =>
+            <SessionWorkSourcesProvider value={{ ...workSources({}), operationBinding, projection }}>
+                <WorkItemRow item={projection.workflows[0]!} onOpen={onOpen} />
+            </SessionWorkSourcesProvider>;
+        const screen = await renderScreen(draw(pending));
+        try {
+            const retry = 'session-work-capacity-retry:capacity';
+            expect(screen.findByTestId(retry)).toBeTruthy();
+            detailActions.editRunCapacity.mockRejectedValueOnce(new Error('Machine disconnected'))
+                .mockResolvedValueOnce({ runId: 'capacity', originSessionId: 'lead', workCapacityShare: 2 });
+            await act(async () => { screen.pressByTestId(retry); });
+            expect(screen.findByTestId(retry)).toBeTruthy();
+            await act(async () => { screen.pressByTestId(retry); });
+            expect(detailActions.editRunCapacity.mock.calls).toEqual([
+                [{ runId: 'capacity', workCapacityShare: 2 }], [{ runId: 'capacity', workCapacityShare: 2 }],
+            ]);
+            expect(onOpen).not.toHaveBeenCalled();
+            await screen.update(draw(pending, { ...binding, scope: { ...SCOPE, accountId: 'other' } }));
+            expect(screen.findByTestId(retry)).toBeFalsy();
+            await screen.update(draw(projectWork({ ...input, workCapacity: { v: 1, limit: 2,
+                workflowShares: { capacity: 2 } } }, pending)));
+            expect(screen.findByTestId(retry)).toBeFalsy();
+        } finally {
+            await screen.unmount();
+            detailActions.editRunCapacity.mockReset();
+        }
+    });
     it('keeps a retained Work row clock silent while hidden and reopens with the current completion', async () => {
         const { WorkItemRow } = await import('./WorkItemRow');
         const now = Date.parse('2026-09-30T12:00:00.000Z');
@@ -208,6 +250,17 @@ describe('WorkItemRow', () => {
         expect(JSON.stringify(head?.children)).not.toContain('child A');
     });
 
+    it("shows that a Session works at the row's edge, as in the Session list, and leaves the Agent's mark whole", async () => {
+        const { WorkItemRow } = await import('./WorkItemRow');
+        const item: WorkItem = { ...needsYouSession(), asks: undefined, status: { state: 'thinking', bucket: 'working', tone: 'neutral', attentionType: null, word: 'Working' } };
+        const screen = await renderScreen(<WorkItemRow item={item} onOpen={vi.fn()} />);
+        try {
+            expect(screen.findByTestId(`session-row-attention-indicator-session-work:${item.key}`)).not.toBeNull();
+            expect(screen.findByTestId(`session-work-summary:${item.key}:live`)).toBeNull();
+            expect(screen.getTextContent()).not.toContain('Working');
+        } finally { await screen.unmount(); }
+    });
+
     it('says what kind of work a row is first in its subtitle, then what it is doing', async () => {
         const { presentWorkItem } = await import('./WorkItemRow');
         const session = needsYouSession();
@@ -220,8 +273,11 @@ describe('WorkItemRow', () => {
             open: { kind: 'workflow_run', runId: 'review' },
         };
 
-        // The Agent mark says the engine; the line says the kind and then what the Session is doing (lab convo-W8full).
-        expect(presentWorkItem({ ...session, facts: ['asks a question'] }).facts).toEqual(['sessionWork.kinds.session', 'asks a question']);
+        // The Agent mark says the engine; the line says what the Session is doing, and its kind only before that is known.
+        expect(presentWorkItem({ ...session, facts: ['reads the page'] }).facts).toEqual(['reads the page']);
+        const asking = presentWorkItem({ ...session, asks: 'waits for you', facts: ['waits for you', 'devbox'] });
+        expect(asking.attention?.label).toBe('waits for you');
+        expect(asking.facts).toEqual(['devbox']);
         expect(presentWorkItem({ ...session, agentId: null, facts: [] }).facts).toEqual(['sessionWork.kinds.session']);
         expect(presentWorkItem(run).facts).toEqual(['sessionWork.kinds.workflowRun', '7 of 12']);
     });
@@ -318,7 +374,8 @@ function workSources(input: Readonly<{
         },
         // Neither is read by a row's map.
         agentActivity: {} as SessionWorkSources['agentActivity'],
-        projection: {} as SessionWorkSources['projection'],
+        projection: projectWork({ sessionId: 'lead', reportSessions: [], agentEntries: [], managedRuns: [], workflowHeadlineRuns: [],
+            ownTriggerRunIds: new Set(), describeAgentStatus: () => '', describeProgress: () => '' }),
     };
 }
 

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { buildReviewStepsWorkflowV1 } from './reviewAndConverge.js';
+import { buildReviewStepsWorkflowV1, readAdmittedReviewWorkflowDocumentV1 } from './reviewAndConverge.js';
 import { ReviewStartInputSchema } from '../../reviews/reviewStart.js';
 import { materializeWorkflowAcceptedSnapshotV1 } from '../materializeWorkflowAcceptedSnapshotV1.js';
 import { actionSpecToActionDefinitionV1 } from '../../actions/actionCatalog.js';
@@ -54,4 +54,37 @@ it('reuses the terminal result schema across participant rounds', () => {
     return leaf.result.schema;
   };
   expect(schema()).toBe(schema());
+});
+
+it('keeps the exact mixed Review Document revision with the accepted operand', async () => {
+  const subject = { kind: 'document', artifactId: 'release-notes', bodyVersion: 7 } as const;
+  const edition = { ref: { kind: 'doc', artifactId: subject.artifactId, serverId: 'home' },
+    revision: { headerVersion: 3, bodyVersion: subject.bodyVersion }, title: 'Release notes',
+    markdown: 'The exact sentence reviewed by both reviewers.' } as const;
+  const review = ReviewStartInputSchema.parse({ scope: 'document', subject, instructions: 'Find defects.',
+    reviewers: [{ kind: 'engine', engineId: 'codex' }, { kind: 'session', session: { serverId: 'home', sessionId: 'reviewer' } }] });
+  const built = buildReviewStepsWorkflowV1(review, { reviewId: 'review', roundOrdinal: 1 }, undefined, undefined,
+    undefined, edition.title, edition);
+  expect(validateWorkflowDefinition(built.definition)).toMatchObject({ valid: true });
+  const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: built.definition,
+    context: { source: { kind: 'inline' }, inputs: built.inputs, machineId: 'machine', executionTarget: { kind: 'session' },
+      workspaceTarget: { project: { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' } },
+      origin: { kind: 'direct', reviewRoundAdmitted: true }, authorization: { principal: { kind: 'host' } } },
+    admission: { kind: 'user' }, effects: {
+      resolveTargetAvailability: async () => true,
+      resolveSessionTarget: async () => ({ address: { serverId: 'home', sessionId: 'reviewer' }, machineId: 'machine' }),
+      admitSessionAuthority: async () => true,
+      readActionContract: async id => {
+        const spec = actionSpecToActionDefinitionV1(getActionSpec(id));
+        return { inputSchema: spec.inputSchema, outputSchema: spec.outputSchema ?? {} };
+      },
+    } });
+  expect(accepted).toMatchObject({ ok: true });
+  if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+  expect(accepted.snapshot.inputs.request).toEqual(edition);
+  expect(readAdmittedReviewWorkflowDocumentV1(accepted.snapshot)).toEqual({ subject, edition });
+  expect(readAdmittedReviewWorkflowDocumentV1({ ...accepted.snapshot, origin: { kind: 'direct' } })).toBeUndefined();
+  expect(readAdmittedReviewWorkflowDocumentV1({ ...accepted.snapshot, inputs: { ...accepted.snapshot.inputs,
+    request: { ...edition, revision: { ...edition.revision, bodyVersion: 8 } } } })).toBeUndefined();
+  expect(JSON.stringify(accepted.snapshot).split(edition.markdown)).toHaveLength(2);
 });

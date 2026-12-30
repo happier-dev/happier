@@ -3416,7 +3416,7 @@ describe('daemon contribution registry projection (wire)', () => {
             ...projection.familiesById.pluginUi.entriesById,
             'surfacePlacement:acme.ui:activity': {
               ...projection.familiesById.pluginUi.entriesById['surfacePlacement:acme.ui:activity'],
-              binding: { ...binding, container: 'detailsTab' },
+              binding: { ...binding, renderer: { ...binding.renderer, pluginId: 'other.ui' } },
             },
           },
         },

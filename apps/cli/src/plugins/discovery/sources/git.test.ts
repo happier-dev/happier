@@ -10,7 +10,7 @@ import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixtu
 import { previewGitPluginSource, withResolvedGitPluginSource } from './git';
 
 const { releaseFetch } = vi.hoisted(() => ({
-  releaseFetch: vi.fn<typeof fetch>(async () => new Response(null, { status: 404 })),
+  releaseFetch: vi.fn(async () => new Response(null, { status: 404 })),
 }));
 
 vi.mock('@happier-dev/release-runtime', async (importOriginal) => {

@@ -87,6 +87,7 @@ function buildUnavailableAutomationActions(
         upload: action,
         drag: action,
         waitFor: action,
+        check: action,
         evaluate: action,
         elementPicker: action,
         screenshotReference: action,

@@ -39,7 +39,11 @@ export function registerDaemonMachineVitalsRpcHandlers(
             await admitted.assertCurrent();
         }
         await options.sampler.minuteStored();
-        return options.sampler.history(request.range, request.serviceId);
+        const history = options.sampler.history(request.range, request.serviceId, request.replica);
+        if (request.serviceId === undefined || admitted.isCustodian) return history;
+        const { range, bucketMs, service } = history;
+        if (!service) throw new RpcError('Service history unavailable', RPC_ERROR_CODES.FORBIDDEN);
+        return { range, bucketMs, service };
     };
     registerActionSpecRpcHandlers({
         rpcHandlerManager: rpc,

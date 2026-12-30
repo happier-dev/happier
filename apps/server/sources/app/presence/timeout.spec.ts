@@ -4,16 +4,16 @@ import { DEFAULT_MACHINE_PRESENCE_TIMEOUT_MS } from "@happier-dev/protocol/machi
 
 import { createDbMocks, installDbModuleMock } from "../api/testkit/dbMocks";
 
-const { emitEphemeral, emitUpdate, expireSessionPublisherCandidates, scheduleTrackedSessionBadgeRefresh, emitPendingActivationHint } = vi.hoisted(() => ({
+const { emitEphemeral, emitUpdate, expireSessionPublisherCandidates, emitPendingActivationHint } = vi.hoisted(() => ({
     emitEphemeral: vi.fn(),
     emitUpdate: vi.fn(),
     expireSessionPublisherCandidates: vi.fn(),
-    scheduleTrackedSessionBadgeRefresh: vi.fn(),
     emitPendingActivationHint: vi.fn(),
 }));
 const dbMocks = createDbMocks({
     session: ["findMany", "findUnique", "updateMany", "updateManyAndReturn"],
     machine: ["findMany", "updateMany", "updateManyAndReturn"],
+    simpleCache: ["findMany"],
 } as const);
 
 const HOSTED_RECIPIENT_PROJECTION = {
@@ -47,7 +47,6 @@ vi.mock("@/app/events/eventRouter", async (importOriginal) => {
 });
 
 vi.mock("./sessionPublisherPresence", () => ({ expireSessionPublisherCandidates }));
-vi.mock("@/app/activity/refreshAccountActivityBadgePushes", () => ({ scheduleTrackedSessionBadgeRefresh }));
 vi.mock("@/app/session/pending/publishPendingMutation", () => ({ emitPendingActivationHint }));
 
 vi.mock("@/utils/logging/log", () => ({ warn: vi.fn(), log: vi.fn() }));
@@ -63,14 +62,13 @@ beforeEach(() => {
     dbMocks.db.session.findMany.mockResolvedValue([]);
     dbMocks.db.session.findUnique.mockResolvedValue(HOSTED_RECIPIENT_PROJECTION);
     dbMocks.db.machine.findMany.mockResolvedValue([]);
+    dbMocks.db.simpleCache.findMany.mockResolvedValue([]);
     dbMocks.db.session.updateMany.mockResolvedValue({ count: 0 });
     dbMocks.db.machine.updateMany.mockResolvedValue({ count: 0 });
     dbMocks.db.session.updateManyAndReturn.mockResolvedValue([]);
     dbMocks.db.machine.updateManyAndReturn.mockResolvedValue([]);
     expireSessionPublisherCandidates.mockReset();
     expireSessionPublisherCandidates.mockResolvedValue([]);
-    scheduleTrackedSessionBadgeRefresh.mockReset();
-    scheduleTrackedSessionBadgeRefresh.mockResolvedValue(undefined);
     emitPendingActivationHint.mockResolvedValue(undefined);
 });
 
@@ -141,7 +139,6 @@ describe("runPresenceTimeoutTick", () => {
                     { accountId: "u1", cursor: 101 },
                     { accountId: "u3", cursor: 103 },
                 ],
-                badgeAttentionChanged: true,
             },
             { status: "stale", sessionId: "s2" },
         ]);
@@ -160,11 +157,6 @@ describe("runPresenceTimeoutTick", () => {
             userId: "u3",
             recipientFilter: { type: "all-interested-in-session", sessionId: "s1" },
         }));
-        expect(scheduleTrackedSessionBadgeRefresh).toHaveBeenCalledTimes(1);
-        expect(scheduleTrackedSessionBadgeRefresh).toHaveBeenCalledWith({
-            badgeAttentionChanged: true,
-            sessionId: "s1",
-        });
         expect(emitEphemeral).toHaveBeenCalledTimes(1);
         expect(emitEphemeral).toHaveBeenNthCalledWith(
             1,
@@ -186,7 +178,6 @@ describe("runPresenceTimeoutTick", () => {
             sessionId: "s1",
             activeAt: oldActiveAt,
             recipientCursors: [{ accountId: "u1", cursor: 101 }],
-            badgeAttentionChanged: false,
             activationHint: {
                 activationTarget: { accountId: "u1", requestId: "pending-1" },
                 pendingCount: 1,
@@ -219,7 +210,6 @@ describe("runPresenceTimeoutTick", () => {
                 sessionId: "s1",
                 activeAt: oldActiveAt,
                 recipientCursors: [{ accountId: "u1", cursor: 101 }],
-                badgeAttentionChanged: false,
             }]);
 
         await expect(runPresenceTimeoutTick(config)).rejects.toMatchObject({ code: 'P2024' });
@@ -243,7 +233,6 @@ describe("runPresenceTimeoutTick", () => {
                 sessionId: "s2",
                 activeAt: oldActiveAt,
                 recipientCursors: [{ accountId: "u2", cursor: 202 }],
-                badgeAttentionChanged: false,
             },
         ]);
 
@@ -269,7 +258,6 @@ describe("runPresenceTimeoutTick", () => {
                 sessionId: candidate.id,
                 activeAt: oldActiveAt,
                 recipientCursors: [{ accountId: candidate.accountId, cursor: 100 + index }],
-                badgeAttentionChanged: false,
                 recipientProjection: { ...HOSTED_RECIPIENT_PROJECTION, accountId: candidate.accountId },
             })),
         );
@@ -301,7 +289,6 @@ describe("runPresenceTimeoutTick", () => {
                 sessionId: candidate.id,
                 activeAt: oldActiveAt,
                 recipientCursors: [],
-                badgeAttentionChanged: false,
                 recipientProjection: { ...HOSTED_RECIPIENT_PROJECTION, accountId: candidate.accountId },
             })))
             .mockResolvedValueOnce(secondBatch.map((candidate) => ({
@@ -309,7 +296,6 @@ describe("runPresenceTimeoutTick", () => {
                 sessionId: candidate.id,
                 activeAt: oldActiveAt,
                 recipientCursors: [],
-                badgeAttentionChanged: false,
                 recipientProjection: { ...HOSTED_RECIPIENT_PROJECTION, accountId: candidate.accountId },
             })));
 

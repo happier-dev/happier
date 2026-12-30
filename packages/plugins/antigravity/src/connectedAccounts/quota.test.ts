@@ -1,9 +1,16 @@
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { QuotaFetchError, type ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 
+import { removeHappierTempDirAsync } from '@happier-dev/plugin-sdk/fs';
+
 import { createAntigravityQuotaReader } from './quota.js';
+
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>();
+  return { ...fs, rm: vi.fn(fs.rm) };
+});
 
 type Context = Parameters<NonNullable<ConnectedAccountRuntime['quota']>>[0];
 type RunRequest = Parameters<Context['services']['exec']['run']>[0];
@@ -75,6 +82,32 @@ describe('Antigravity quota from the installed agy', () => {
     ]);
     // A group's windows apply to its models only; the bucket id names the group. Unknown ids stay account-wide.
     expect(quota.limits.map(limit => limit.modelFamilies)).toEqual([['gemini'], ['gemini'], undefined]);
+  });
+
+  it.each(['success', 'auth_failure'] as const)('preserves %s when profile cleanup fails', async outcome => {
+    const { context: ctx, runs } = context(outcome === 'auth_failure'
+      ? { usageExitCode: 1, usageStderr: 'Error: please sign in to continue' }
+      : {});
+    const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    const warning = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    vi.mocked(rm).mockImplementation(async (path, options) => {
+      if (path === runs.at(-1)?.cwd) throw Object.assign(new Error('synthetic deletion failure'), { code: 'EACCES' });
+      await fs.rm(path, options);
+    });
+    try {
+      const reading = createAntigravityQuotaReader()(ctx);
+      if (outcome === 'success') {
+        await expect(reading).resolves.toMatchObject({ limits: [expect.objectContaining({ id: 'gemini-weekly' }), expect.anything(), expect.anything()] });
+      } else {
+        await expect(reading).rejects.toMatchObject({ quotaFetchErrorCode: 'auth_failure' });
+      }
+      expect(warning).toHaveBeenCalledWith(expect.stringMatching(/cleanup failed.*EACCES/i));
+    } finally {
+      vi.mocked(rm).mockImplementation(fs.rm);
+      warning.mockRestore();
+      const home = runs.at(-1)?.cwd;
+      if (home) await removeHappierTempDirAsync(home);
+    }
   });
 
   it('admits the agy version once per reader', async () => {

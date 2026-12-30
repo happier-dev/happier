@@ -271,6 +271,7 @@ export const ManagedControllerMoveList = React.memo(
     props: Readonly<{
       candidates: readonly ManagedControllerCandidate[];
       checkingId?: string | null;
+      carriesDeletion?: boolean;
       onCheck: (id: string) => void;
       onMove: (id: string) => void;
       testID: string;
@@ -278,7 +279,7 @@ export const ManagedControllerMoveList = React.memo(
   ) {
     const { theme } = useUnistyles();
     return (
-      <ItemGroup description={t('managedController.pending')}>
+      <ItemGroup description={t(props.carriesDeletion ? 'managedController.pendingDeletion' : 'managedController.pending')}>
         {props.candidates.map((candidate) => {
           const movable = candidate.checkable && candidate.reachable;
           const checking = props.checkingId === candidate.id;

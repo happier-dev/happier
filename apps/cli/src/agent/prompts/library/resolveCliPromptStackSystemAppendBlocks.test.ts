@@ -299,7 +299,6 @@ async function startPromptPreparationDispatch(prepare: () => Promise<string>, op
     subscribeRuntimeEvents: () => () => {}, respondToPermission: vi.fn(async () => {}),
     cancelTurn: vi.fn(async () => {}), readSessionIdentity: () => ({ sessionId: 'native-session' }),
     updateSessionRuntimeConfig: vi.fn(async () => {}), resetOrDisposeRuntime: vi.fn(async () => {}),
-    shouldResumeAfterPermissionModeChange: () => true,
   } as unknown as Options['runtime'];
   let done = false;
   const messageBuffer = new MessageBuffer();
@@ -417,7 +416,7 @@ describe('CLI qualified current Artifact prompt preparation', () => {
     const absent = await dispatchWithPromptPreparation(prepare);
     expect(absent.runtime.sendTurnPrompt).not.toHaveBeenCalled();
     expect(absent.observeProviderInputSettlement).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      reason: 'runtime_config_blocked', retryable: false,
+      reason: 'attachment_unavailable', retryable: false,
       diagnostic: expect.objectContaining({ code: 'attachment_unavailable' }),
     }));
     expect(absent.failures).toHaveLength(1);

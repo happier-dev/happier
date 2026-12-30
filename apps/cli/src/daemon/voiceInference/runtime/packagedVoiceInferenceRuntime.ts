@@ -452,7 +452,8 @@ async function createSttRuntime(input: VoiceInferenceRuntimeTranscribeInput): Pr
                 enableEndpoint: 1,
                 rule1MinTrailingSilence: 1.2,
                 rule2MinTrailingSilence: 0.6,
-                rule3MinUtteranceLength: 15,
+                // Match the native client: disable duration-only endpointing with the largest finite float.
+                rule3MinUtteranceLength: 3.4028234663852886e38,
             }),
         };
     }

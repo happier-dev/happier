@@ -96,7 +96,7 @@ function resourceAbortPayload(isCurrent: (() => boolean) | undefined): PluginUiJ
 function resourceClientFailure(
     code: string,
     message: string,
-    options?: Pick<PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'retryable' | 'details'>,
+    options?: Pick<PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'retryable' | 'details' | 'remediation'>,
 ): never {
     throw new PluginError(createPluginSurfaceHostApiPluginErrorData(code, [], message, options));
 }
@@ -174,7 +174,7 @@ export function createPluginContextualResourceWatchClient(input: Readonly<{
                 signal?.removeEventListener('abort', onAbort);
                 return resourceClientFailure(
                     opened.reason,
-                    opened.reason,
+                    opened.metadata?.message ?? opened.reason,
                     { ...opened.metadata, retryable: !opened.terminal },
                 );
             }
@@ -295,6 +295,10 @@ export function createPluginSurfaceResourceWatchHandlers(input: Readonly<{
                             lastDigest = digest;
                             input.deliver(invalidatedEvent(subscriptionId, digest));
                         }
+                    } else if (snapshot.pending === 'idle') {
+                        // A parked local entry has released its value. A pending
+                        // admission is only checking access to the same entry.
+                        lastDigest = undefined;
                     }
                 }, true);
                 signal?.addEventListener('abort', close, { once: true });
@@ -351,19 +355,13 @@ export function createPluginSurfaceResourceWatchHandlers(input: Readonly<{
             const signal = mergedSignal.signal;
             try {
                 if (signal?.aborted) return resourceAbortPayload(input.isCurrent);
-                if (!selectedInvocation && !readAuthority.success && !hostReference.success && input.canWatchPluginResources?.() === false) {
-                    return errorPayload('unavailable', 'plugin_resource_transport_unavailable');
-                }
                 // One issued watch retains its owner across awaits. A binding
                 // update can retire it, never redirect it.
                 const admittedOwner = owner;
-                if (!admittedOwner) {
-                    return createPluginSurfaceHostApiError('plugin_resource_transport_unavailable', ['plugin_resource_transport_unavailable']);
-                }
-                if (input.isDaemonAvailable?.() === false && (selectedInvocation || readAuthority.success
-                    || (!resource?.usesHomeAdmission && resource?.store?.requiresMachine?.(reference) !== false))) {
-                    // A watch pressed while the Machine connection is still settling waits for it, like a read; the
-                    // settled refusal keeps its typed code.
+                if (!admittedOwner || (input.isDaemonAvailable?.() === false && (selectedInvocation || readAuthority.success
+                    || (!resource?.usesHomeAdmission && resource?.store?.requiresMachine?.(reference) !== false)))) {
+                    // The Machine binding may still be arriving. Let the host's readiness owner settle
+                    // this pre-open refusal before it can consume the caller's one-time input.
                     return createPluginSurfaceHostApiError('plugin_resource_transport_unavailable',
                         ['plugin_resource_transport_unavailable'], undefined, { connectionPendingEligible: true });
                 }
@@ -371,6 +369,10 @@ export function createPluginSurfaceResourceWatchHandlers(input: Readonly<{
                 const opened = await admittedOwner.open({
                     subscriptionId,
                     resourceId: reference.localId,
+                    // Signed host reads are admitted by the watch owner. Only ordinary Resource
+                    // watches use the selected Machine's projected Resource capability.
+                    ...(!selectedInvocation && !readAuthority.success && !hostReference.success && input.canWatchPluginResources
+                        ? { allowOrdinaryResource: input.canWatchPluginResources() } : {}),
                     ...(selectedResource ? { hostResource: selectedResource, selectedInvocation }
                         : parsed.data.input === undefined ? {} : { input: parsed.data.input }),
                     ...(readAuthority.success ? { readAuthority: readAuthority.data.readAuthority } : {}),
@@ -378,7 +380,7 @@ export function createPluginSurfaceResourceWatchHandlers(input: Readonly<{
                     ...(signal === undefined ? {} : { signal }),
                 });
                 if (signal?.aborted) return resourceAbortPayload(input.isCurrent);
-                if (!opened.ok) return createPluginSurfaceHostApiError(opened.reason, [opened.reason], undefined,
+                if (!opened.ok) return createPluginSurfaceHostApiError(opened.reason, [opened.diagnostic ?? opened.reason], opened.metadata?.message,
                     { ...opened.metadata, retryable: !opened.terminal });
                 if (input.isCurrent?.() === false) {
                     admittedOwner.retire(subscriptionId);

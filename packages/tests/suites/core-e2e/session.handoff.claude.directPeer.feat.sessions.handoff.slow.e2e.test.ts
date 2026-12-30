@@ -13,7 +13,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { createTestAuth, createTestTerminalAuth } from '../../src/testkit/auth';
 import { readTestHomeServerIdentityId, seedCliAuthForTestAccount, seedCliTokenOnlyAuthForServer } from '../../src/testkit/cliAuth';
-import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
+import { replaceTestDaemonWithoutStoppingSessions, startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
@@ -180,8 +180,11 @@ describe('core e2e: session handoff via direct peer', () => {
     await server?.stop().catch(() => {});
   });
 
-  it('hands off a linked Claude direct session to a second online daemon over direct peer transport', async () => {
-    const testDir = run.testDir('session-handoff-claude-direct-peer');
+  it.each([
+    { journey: 'returns over a two-way link', returnAfterRestart: false },
+    { journey: 'returns to the original folder without copying after both daemons restart', returnAfterRestart: true },
+  ])('$journey', async ({ returnAfterRestart }) => {
+    const testDir = run.testDir(returnAfterRestart ? 'session-handoff-claude-original-after-restart' : 'session-handoff-claude-direct-peer');
     const sourceDaemonDir = resolve(join(testDir, 'daemon-source'));
     const targetDaemonDir = resolve(join(testDir, 'daemon-target'));
     const sourceHomeDir = resolve(join(testDir, 'source-home'));
@@ -248,7 +251,7 @@ describe('core e2e: session handoff via direct peer', () => {
       mode: 'dataKey',
     });
 
-    sourceDaemon = await startTestDaemon({
+    const sourceDaemonOptions = {
       testDir: sourceDaemonDir,
       happyHomeDir: sourceHomeDir,
       startupTimeoutMs: 90_000,
@@ -267,8 +270,8 @@ describe('core e2e: session handoff via direct peer', () => {
         HAPPIER_SESSION_HANDOFF_DIRECT_PEER_BIND_HOST: '127.0.0.1',
         HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
       },
-    });
-    targetDaemon = await startTestDaemon({
+    };
+    const targetDaemonOptions = {
       testDir: targetDaemonDir,
       happyHomeDir: targetHomeDir,
       startupTimeoutMs: 90_000,
@@ -288,7 +291,9 @@ describe('core e2e: session handoff via direct peer', () => {
         HAPPIER_SESSION_HANDOFF_DIRECT_PEER_BIND_HOST: '127.0.0.1',
         HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
       },
-    });
+    };
+    sourceDaemon = await startTestDaemon(sourceDaemonOptions);
+    targetDaemon = await startTestDaemon(targetDaemonOptions);
 
     const sourceMachineRpc = createTestAccountMachineRpcClient({ auth, token: sourceSeed.token, serverUrl: server.baseUrl });
     const targetMachineRpc = createTestAccountMachineRpcClient({ auth, token: targetSeed.token, serverUrl: server.baseUrl });
@@ -332,7 +337,7 @@ describe('core e2e: session handoff via direct peer', () => {
         targetPath: targetWorkspaceDir,
         preferredTransportStrategies: ['direct_peer'],
         negotiatedTransportStrategy: 'direct_peer',
-        workspaceAction: twoWayWorkspaceAction,
+        workspaceAction: returnAfterRestart ? { ...twoWayWorkspaceAction, mode: 'keep_synced' } : twoWayWorkspaceAction,
         accountServerId: await readTestHomeServerIdentityId(server.baseUrl),
       },
       context: 'source direct-peer session handoff Action',
@@ -415,6 +420,13 @@ describe('core e2e: session handoff via direct peer', () => {
       machineId: targetSeed.machineId,
     });
 
+    if (returnAfterRestart) {
+      sourceDaemon = await replaceTestDaemonWithoutStoppingSessions({ ...sourceDaemonOptions, originalDaemon: sourceDaemon });
+      targetDaemon = await replaceTestDaemonWithoutStoppingSessions({ ...targetDaemonOptions, originalDaemon: targetDaemon });
+      expect(await waitForMachineIds({ baseUrl: server.baseUrl, token: auth.token, count: 2 }))
+        .toEqual(expect.arrayContaining([sourceSeed.machineId, targetSeed.machineId]));
+    }
+
     const secondStarted = await executeSessionHandoffAction({
       machineRpc: targetMachineRpc,
       sourceMachineId: targetSeed.machineId,
@@ -426,7 +438,7 @@ describe('core e2e: session handoff via direct peer', () => {
         targetPath: sourceWorkspaceDir,
         preferredTransportStrategies: ['direct_peer'],
         negotiatedTransportStrategy: 'direct_peer',
-        workspaceAction: {
+        workspaceAction: returnAfterRestart ? { kind: 'none' } : {
           kind: 'relationship',
           relationshipId: started.workspace.relationshipId,
           flushBeforeCommit: true,
@@ -440,11 +452,13 @@ describe('core e2e: session handoff via direct peer', () => {
       status: 'completed',
       transportStrategy: 'direct_peer',
     }));
-    expect(secondStarted.workspace).toEqual(expect.objectContaining({
-      kind: 'relationship',
-      relationshipId: started.workspace.relationshipId,
-      created: false,
-    }));
+    if (!returnAfterRestart) {
+      expect(secondStarted.workspace).toEqual(expect.objectContaining({
+        kind: 'relationship',
+        relationshipId: started.workspace.relationshipId,
+        created: false,
+      }));
+    }
 
     await waitFor(async () => (await listDaemonSessions(targetDaemon!)).includes(sessionId) === false, {
       timeoutMs: 30_000,
@@ -456,6 +470,12 @@ describe('core e2e: session handoff via direct peer', () => {
       intervalMs: 100,
       context: 'source daemon session active after handoff-back resume',
     });
+    if (returnAfterRestart) {
+      await expect(readFile(join(sourceWorkspaceDir, 'README.md'), 'utf8')).resolves.toBe('session handoff test\n');
+      await expect(readFile(join(sourceWorkspaceDir, 'deleted-after-first-handoff.txt'), 'utf8')).resolves.toBe('delete me after first handoff\n');
+      await expect(readFile(join(sourceWorkspaceDir, 'added-after-first-handoff.txt'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      return;
+    }
     await expect(readFile(resolve(join(sourceWorkspaceDir, 'README.md')), 'utf8')).resolves.toBe(
       'session handoff test after second pass\n',
     );

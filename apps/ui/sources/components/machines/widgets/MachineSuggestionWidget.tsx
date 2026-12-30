@@ -8,19 +8,22 @@ import type { WidgetSizeV1 } from '@happier-dev/protocol/widgets';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { readResourceProposalApproval } from '@/components/approvals/resourceProposal/readResourceProposalApproval';
+import {
+  isStorageResourceProposalActionId,
+  readResourceProposalApproval,
+} from '@/components/approvals/resourceProposal/readResourceProposalApproval';
 import { resolveResourceProposalLabels } from '@/components/approvals/resourceProposal/resourceProposalLabels';
 import type { ResourceProposalRow } from '@/components/approvals/resourceProposal/resourceProposalPresentation';
 import {
   useResourceProposalCheck,
   type ResourceProposalController,
 } from '@/components/approvals/resourceProposal/useResourceProposalCheck';
+import { ResourceProposalVolume } from '@/components/approvals/resourceProposal/ResourceProposalVolume';
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
 import { useStorageCollect } from '@/components/machines/storage/StorageCollectToggle';
 import { StorageItemRow, StorageVerdictPill } from '@/components/machines/storage/StorageItemRow';
 import { describeStorageVerdict, storageReasonLabel, storageEvidenceLabel } from '@/components/machines/storage/storageReasonPresentation';
-import { StorageVolumeRow } from '@/components/machines/storage/StorageVolumes';
-import { selectStorageTabView, selectStorageVolumeForPaths } from '@/components/machines/storage/storageViewModel';
+import { selectStorageTabView } from '@/components/machines/storage/storageViewModel';
 import {
   VitalsSubLine,
   VitalsValue,
@@ -37,11 +40,10 @@ import { Typography } from '@/constants/Typography';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { useStorage } from '@/sync/domains/state/storage';
+import { useInboxArtifactBodyHydration, useStorage } from '@/sync/domains/state/storage';
 import type { StorageState } from '@/sync/store/types';
 import { t } from '@/text';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import {
@@ -148,6 +150,11 @@ const MACHINE_SUGGESTION_STORAGE_SCOPE = Object.freeze({
   artifactOpenApprovalEntries: true as const,
 });
 
+const MACHINE_SUGGESTION_DEMAND_SCOPE = Object.freeze({
+  isDataReady: true as const,
+  artifactListedOpenApprovals: true as const,
+});
+
 function selectMachineCleanupProposalFromState(
   state: StorageState,
   target: MachineWidgetTarget,
@@ -155,14 +162,16 @@ function selectMachineCleanupProposalFromState(
   previous: MachineCleanupProposal | null = null,
 ): MachineCleanupProposal | null {
   if (!state.isDataReady) return null;
-  // The answered proposal stays as its receipt until a newer one asks.
-  let best: MachineCleanupProposal | null = null;
+  // The answered proposal stays as its receipt until a newer one asks; a declined one has nothing left to
+  // undo or empty, so it gives way to any that still waits.
+  let receipt: MachineCleanupProposal | null = null;
   if (keepArtifactId) {
     const keptArtifact = state.artifacts[keepArtifactId];
     if (keptArtifact && !keptArtifact.draft) {
-      best = selectMachineCleanupProposal([keptArtifact], target, keepArtifactId, previous);
+      receipt = selectMachineCleanupProposal([keptArtifact], target, keepArtifactId, previous);
     }
   }
+  let best = receipt?.approval.status === 'rejected' ? null : receipt;
   const openEntries = state.artifactOpenApprovalEntries;
   for (const id in openEntries) {
     const entry = openEntries[id];
@@ -186,7 +195,7 @@ function selectMachineCleanupProposalFromState(
       best = proposal;
     }
   }
-  return best;
+  return best ?? receipt;
 }
 
 function MachineSuggestionWidgetBody(
@@ -210,10 +219,29 @@ function MachineSuggestionWidgetBody(
     ? { ...MACHINE_SUGGESTION_STORAGE_SCOPE, artifacts: [decidedId] }
     : MACHINE_SUGGESTION_STORAGE_SCOPE, [decidedId]);
   const proposal = useStorage(selector, scope);
-  if (!proposal)
-    return (
-      <MachineSuggestionFallback target={props.target} testID={props.testID} />
-    );
+  const home = useStorage(state => state.profileScope, { profileScope: true });
+  const listed = useStorage(
+    state => state.isDataReady ? state.artifactListedOpenApprovals : null,
+    MACHINE_SUGGESTION_DEMAND_SCOPE,
+  );
+  const candidates = React.useMemo(() => {
+    const rows: DecryptedArtifact[] = [];
+    // The header can identify the action. Its machine hint describes execution origin;
+    // only the body's storage operand tells us which machine the cleanup targets.
+    for (const { artifact } of Object.values(listed ?? {})) {
+      if (artifact.header?.kind === 'approval_request.v1' && isStorageResourceProposalActionId(artifact.header.actionId)) {
+        rows.push(artifact);
+      }
+    }
+    return rows;
+  }, [listed]);
+  const { pending, failed, retry } = useInboxArtifactBodyHydration(candidates, home?.serverId, home?.accountId);
+
+  if (!proposal) return pending
+    ? <MachineWidgetState kind="loading" rows={2} testID={props.testID} />
+    : failed
+    ? <MachineWidgetState kind="error" title={t('machines.widgets.body.suggestion.loadFailed')} onRetry={retry} testID={props.testID} />
+    : <MachineSuggestionFallback target={props.target} testID={props.testID} />;
   return (
     <MachineProposalSuggestion
       key={proposal.artifact.id}
@@ -263,9 +291,7 @@ function MachineProposalSuggestion(
   );
   const openProposal = React.useCallback(() => {
     const href = `/inbox/approvals/${encodeURIComponent(artifact.id)}?serverId=${encodeURIComponent(props.target.serverId)}`;
-    const result = runGuardedNavigation(() => router.push(href as never));
-    if (result !== true)
-      fireAndForget(result, { tag: 'MachineSuggestionWidget.review' });
+    router.push(href as never);
   }, [artifact.id, props.target.serverId, router]);
   const run = React.useCallback(
     (decision: 'approve' | 'reject') => {
@@ -305,6 +331,7 @@ function MachineProposalSuggestion(
     controller.check.kind === 'ready' ||
     (controller.check.kind === 'checking' &&
       controller.check.previous !== null);
+  const checkUnavailable = controller.check.kind === 'unavailable';
   const changed = controller.rows.filter((row) => row.facts?.changed).length;
   const offline = facts.online === false;
   const hero = (
@@ -319,7 +346,9 @@ function MachineProposalSuggestion(
             {...(stale || offline ? { color: theme.colors.text.tertiary } : {})}
           />
         ) : (
-          <VitalsValue value={t('machines.widgets.body.suggestion.checking')} />
+          <VitalsValue value={checkUnavailable && !offline
+            ? t('resourceProposal.checkUnavailable')
+            : t('machines.widgets.body.suggestion.checking')} />
         )}
       </View>
       <VitalsSubLine testID={`${props.testID}.from`}>
@@ -348,7 +377,7 @@ function MachineProposalSuggestion(
     </Text>
   ) : (
     <View style={styles.actions}>
-      {stale ? (
+      {stale || checkUnavailable ? (
         <RoundButton
           testID={`${props.testID}.checkAgain`}
           size="small"
@@ -395,11 +424,14 @@ function MachineProposalSuggestion(
     />
   );
   const after =
-    size === 'medium' || size === 'full' ? (
-      <ProposalAfterBar
-        target={props.target}
-        items={controller.model.items}
-        bytes={controller.selectedBytes}
+    (size === 'medium' || size === 'full') && controller.selectedBytes > 0 ? (
+      <ResourceProposalVolume
+        machineId={props.target.machineId}
+        serverId={props.target.serverId}
+        check={controller.check}
+        rows={controller.rows}
+        compact
+        mode={controller.model.storageMode ?? 'trash'}
       />
     ) : null;
   if (size === 'small')
@@ -520,19 +552,6 @@ function titleOf(path: string): string {
   return path.split(/[\\/]/u).filter(Boolean).pop() ?? path;
 }
 
-/** The disk as it will be: the Storage tab's own volume row with the proposal as its ghost. */
-function ProposalAfterBar(
-  props: Readonly<{ target: MachineWidgetTarget; bytes: number; items: readonly Readonly<{ path: string }>[] }>,
-) {
-  const storage = useMachineStorageSummary({ ...props.target, readOnce: true });
-  const volume = React.useMemo(
-    () => selectStorageVolumeForPaths(storage.summary?.volumes ?? [], props.items.map(item => item.path)),
-    [props.items, storage.summary],
-  );
-  if (!volume || props.bytes <= 0) return null;
-  return <StorageVolumeRow volume={{ ...volume, pileBytes: props.bytes }} capacityKey={storage.key} compact after="trashEmpties" />;
-}
-
 /** After the decision: "N items in Trash" with Undo and Empty now; "freed" only once the Trash is empty (R25). */
 function ProposalReceipt(
   props: Readonly<{ controller: ResourceProposalController; testID: string }>,
@@ -628,19 +647,27 @@ function MachineSuggestionFallback(
   const facts = useMachineWidgetMachine(props.target);
   const storage = useMachineStorageSummary(props.target);
   const open = useOpenMachinePage(props.target);
-  useMachineWidgetFreshness(
-    readStorageWidgetFreshness(selectStorageTabView({
-      status: storage.status, enabled: storage.enabled, summary: storage.summary,
-      offline: storage.offline, recipient: facts.recipient,
-    })),
-    props.testID,
-  );
+  const tabView = selectStorageTabView({
+    status: storage.status, enabled: storage.enabled, summary: storage.summary,
+    offline: storage.offline, recipient: facts.recipient,
+  });
+  useMachineWidgetFreshness(readStorageWidgetFreshness(tabView), props.testID);
   const items = storage.summary?.suggestionsSafeTop ?? storage.summary?.suggestionsTop ?? EMPTY_ITEMS;
   const safe = React.useMemo(
     () => items.filter((item) => item.verdict === 'safe' && item.collectable),
     [items],
   );
   if (facts.online === null) return <MachineWidgetState kind="unavailable" title={t('common.unknown')} testID={props.testID} />;
+  if (tabView.kind === 'policy_unavailable' || (tabView.kind === 'ready' && tabView.policyUnavailable)) {
+    return (
+      <MachineWidgetState
+        kind="unavailable"
+        title={t('machineStorage.states.policyUnavailable')}
+        reason={t('machineStorage.states.policyUnavailableReason')}
+        testID={`${props.testID}.policy`}
+      />
+    );
+  }
   if (!storage.summary) {
     if (storage.status === 'not_reported')
       return (
@@ -794,7 +821,7 @@ function SuggestionsReviewAction(
   });
   const { items, open } = props;
   const review = React.useCallback(() => {
-    if (collect.groupOf(items) !== 'checked') collect.collectAll(items);
+    if (collect.groupOf(items)?.state !== 'checked') collect.collectAll(items);
     open(SUGGESTIONS_TAB);
   }, [collect, items, open]);
   return (

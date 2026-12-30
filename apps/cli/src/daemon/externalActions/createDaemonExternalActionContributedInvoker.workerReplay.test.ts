@@ -6,8 +6,15 @@ import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approv
 import { createExternalActionRuntime } from './externalActionRuntime.testkit';
 import { createDaemonExternalActionContributedApprovalReplay, createDaemonExternalActionContributedInvoker } from './createDaemonExternalActionContributedInvoker';
 
-it.each(['receiving', 'different'] as const)('replays an approved MCP Action on the %s Worker', async receiver => {
+it.each([
+  ['receiving', 'active'],
+  ['different', 'active'],
+  ['receiving', 'retired'],
+  ['different', 'retired'],
+] as const)('settles an approved MCP Action on the %s Worker with an %s registry', async (receiver, registryState) => {
   let stored: TargetActionApprovalRequestV1 | null = null;
+  let effects = 0;
+  let receipts = 0;
   const worker = { machineId: 'worker-machine', installationId: 'worker-installation' };
   const placement = { serverId: 'home', machineId: worker.machineId };
   let currentPlacement = placement;
@@ -15,7 +22,8 @@ it.each(['receiving', 'different'] as const)('replays an approved MCP Action on 
     if (context.requesterAccount?.accountId !== 'alice' || context.chosenMachine?.machineId !== worker.machineId) {
       throw new PluginError({ code: 'capture_source_unavailable' });
     }
-    expect(context.chosenMachine).toEqual(worker);
+    expect(context.chosenMachine).toEqual({ ...worker, serverIdentityId: 'srv_home' });
+    effects += 1;
   }, undefined, () => currentPlacement, undefined, undefined, 'writesRemote', undefined, { surfaces: ['mcp'] });
   const lease = { registry: runtime, source: 'ephemeral' as const, durableRevision: -1, release: async () => {} };
   const invoke = createDaemonExternalActionContributedInvoker({ acquireRuntimeRegistryLease: async () => lease,
@@ -24,12 +32,23 @@ it.each(['receiving', 'different'] as const)('replays an approved MCP Action on 
     }) });
   // Installation, Home currentness and Artifact persistence are host boundaries.
   const replay = createDaemonExternalActionContributedApprovalReplay({
-    credentials: { token: 'fixture-token', encryption: null }, acquireRuntimeRegistryLease: async () => lease,
+    credentials: { token: 'fixture-token', encryption: null },
+    acquireRuntimeRegistryLease: async () => ({
+      ...lease,
+      release: async () => {
+        // A retired registry can reject on final release when plugin cleanup fails.
+        if (registryState === 'retired') throw new Error('Plugin cleanup failed');
+      },
+    }),
     isApprovalExecutionOriginCurrent: async () => true,
     readInstallationIdentity: () => ({ version: 1, installationId: worker.installationId, createdAt: 1,
       publicKey: Buffer.alloc(32).toString('base64url'), privateKey: Buffer.alloc(64).toString('base64url') }),
     targetActionApprovals: { targetActionApprovalsGet: async () => stored,
-      targetActionApprovalsUpdate: async ({ request }) => { stored = TargetActionApprovalRequestV1Schema.parse(request); return { ok: true }; } },
+      targetActionApprovalsUpdate: async ({ request }) => {
+        stored = TargetActionApprovalRequestV1Schema.parse(request);
+        if (stored.execution) receipts += 1;
+        return { ok: true };
+      } },
   });
   const executor = createActionExecutor({ invokeContributedAction: invoke, approvalsGet: async () => stored, targetActionApprovalReplay: replay });
   try {
@@ -44,5 +63,10 @@ it.each(['receiving', 'different'] as const)('replays an approved MCP Action on 
     expect(result, JSON.stringify(result)).toMatchObject(receiver === 'receiving'
       ? { ok: true, result: { status: 'executed', execution: { ok: true } } }
       : { ok: false, errorCode: 'plugin_action_execution_origin_mismatch' });
+    expect(stored).toMatchObject(receiver === 'receiving'
+      ? { status: 'executed', execution: { ok: true, effectAttempted: true } }
+      : { status: 'failed', execution: { ok: false, errorCode: 'plugin_action_execution_origin_mismatch' } });
+    expect(receipts).toBe(1);
+    expect(effects).toBe(receiver === 'receiving' ? 1 : 0);
   } finally { await runtime.dispose(); }
 });

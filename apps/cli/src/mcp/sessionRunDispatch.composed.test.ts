@@ -55,7 +55,7 @@ import type { HappyMcpSessionClient } from './startHappyServer';
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unavailable', 'guest_policy_unavailable', 'workflow_preflight', 'ordinary_run_authority',
-  'protected_guest_run_observation', 'home_authority', 'review_inventory', 'review_start_inventory', 'review_start_inventory_account_runtime', 'usage_price_read'] as const)(
+  'work_capacity', 'protected_guest_run_observation', 'home_authority', 'review_inventory', 'review_start_inventory', 'review_start_inventory_account_runtime', 'usage_price_read'] as const)(
   'dispatches through the production daemon/native composition for an authored Agent (%s)', async scenario => {
   let installed: Parameters<typeof controlServer.startDaemonControlServer>[0] | null = null;
   // The listener and Home HTTP are system boundaries; startup, request admission,
@@ -278,6 +278,7 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
   });
   const causalAuthority = () => ({ kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: permission });
   const protectedGuest = scenario === 'protected_guest_run_observation';
+  const starterRequestLocalId = protectedGuest ? 'guest-original-request' : 'owner-original-request';
   const guest = h.f.bootstrap.attribution;
   const homeIdentity = 'srv_run-home';
   let turnHome = homeIdentity;
@@ -293,10 +294,14 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       }));
   }
   const rpcHandlerManager = new RpcHandlerManager({ scopePrefix: h.sessionId, encryptionMode: 'plain' });
+  const readWorkingManagedSessionCount = vi.fn(async () => 1);
+  const readActiveExecutionRunCount = vi.fn(() => 0);
   const host: HappyMcpSessionClient = {
     sessionId: h.sessionId, updateMetadata() {}, getMetadataSnapshot: () => metadata,
     getServerBinding: () => ({ serverId: 'session-home', serverUrl: 'https://session-home.test' }),
     rpcHandlerManager,
+    readWorkingManagedSessionCount,
+    readActiveExecutionRunCount,
     ...(scenario === 'ordinary_run_authority' || protectedGuest ? { executionRuns: createSessionClientExecutionRunService({
       token: h.f.bootstrap.credentials.token, sessionId: h.sessionId, serverUrl: 'https://session-home.test',
       getStoredContentCryptoContext: () => ({ mode: 'plain' }),
@@ -312,6 +317,7 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
     getWorkDepth: () => 0, getHostTurnWorkDepth: id => id === nativeTurnId ? turnDepth : undefined,
     getActiveTurnPermissionWitness: () => ({ turnId: nativeTurnId, causalPermissionAuthority: causalAuthority() }),
     getActiveTurnAdmissionWitness: () => ({ turnId: nativeTurnId, inputId: 'source-input', userMessageSeq: 1, userMessageSeqs: [1],
+      ...(scenario === 'ordinary_run_authority' || protectedGuest ? { requestLocalId: starterRequestLocalId } : {}),
       agentStartCaller: { kind: 'session', sessionId: h.sessionId, starterDepth: 0, turnDepth },
       callerPermissionMode: permission, causalPermissionAuthority: causalAuthority(),
       ...(wake !== undefined ? { actionRequestAttributionV1: wake?.actionRequestAttributionV1 }
@@ -436,15 +442,15 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       const discovery = await callReviewAction(REVIEW_ENGINES_LIST_ACTION_ID_V1, inventoryInput);
       expect(discovery.isError, JSON.stringify(discovery.payload)).toBe(false);
       const requester = ReviewEngineInventorySchema.parse(discovery.payload);
-      expect(requester.items).toContainEqual(expect.objectContaining({ value: reviewerKey, enabled: true, costConsent: expect.any(Object) }));
+      expect(requester.items).toContainEqual(expect.objectContaining({ value: reviewerKey, enabled: true }));
 
       const startInput = { sessionId: h.sessionId, cwd: h.cwd, scope: 'repository', instructions: 'Review the repository.',
         reviewers: [{ kind: 'engine', engineId: reviewerKey, childSelection: 'agentDefault', options: { acceptCharge: true } }] };
       if (!accountRuntime) {
-        // The restricted host has no approval writer for the requester's paid reviewer.
+        // Start reaches authentication even on a host without an approval writer.
         const start = await callReviewAction(REVIEW_START_ACTION_ID_V1, startInput);
         expect.soft(start, JSON.stringify(start)).toMatchObject({
-          isError: true, payload: { errorCode: 'approvals_not_supported' },
+          isError: true, payload: { errorCode: 'not_authenticated' },
         });
         expect.soft(daemonOutcomes.slice(1)).toEqual([{ actionId: REVIEW_ENGINES_LIST_ACTION_ID_V1, ok: true }]);
       }
@@ -458,7 +464,7 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       expect.soft(daemonOutcomes.slice(completedReads)).toMatchObject([
         { actionId: REVIEW_ENGINES_LIST_ACTION_ID_V1, ok: false, code: 'invalid_token' },
       ]);
-      expect(manager?.listPublicForRequest({}, h.sessionId) ?? []).toEqual([]);
+      expect(manager?.listPublicForRequest({}, h.sessionId, undefined, undefined, undefined)?.runs ?? []).toEqual([]);
       return;
     }
     const request = { intent: 'task', backendTarget: { kind: 'agent', identity }, instructions: 'Reply only.', modelId: 'fixture-model',
@@ -510,12 +516,24 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       } finally { settingsChangeDuringProfileRead = false; }
       return;
     }
+    if (scenario === 'work_capacity') {
+      Object.assign(metadata, { workCapacityV1: { v: 1, limit: 2, workflowShares: { 'workflow-run': 1 } } });
+      const refused = await start(request);
+      expect(refused).toMatchObject({ ok: false, errorCode: 'work_capacity_exhausted',
+        details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } });
+      expect(manager?.listPublicForRequest({}, h.sessionId, undefined, undefined, undefined)?.runs ?? []).toEqual([]);
+      expect(readWorkingManagedSessionCount).toHaveBeenCalledTimes(1);
+      expect(readActiveExecutionRunCount).toHaveBeenCalledTimes(1);
+      readWorkingManagedSessionCount.mockClear();
+      readActiveExecutionRunCount.mockClear();
+      Object.assign(metadata, { workCapacityV1: null });
+    }
     const refusePolicy = async (policy: Record<string, unknown>, input: Record<string, unknown>, errorCode: string) => {
       await setAccountPolicy(policy);
       const refused = await start(input);
       expect.soft(refused, JSON.stringify({ refused, daemonOutcomes })).toMatchObject({ ok: false, errorCode,
         details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } });
-      expect.soft(manager?.listPublicForRequest({}, h.sessionId) ?? []).toHaveLength(0);
+      expect.soft(manager?.listPublicForRequest({}, h.sessionId, undefined, undefined, undefined)?.runs ?? []).toHaveLength(0);
     };
     if (scenario === 'account_depth') {
       await refusePolicy({ workDepthLimit: 0 }, request, 'work_depth_exceeded');
@@ -542,7 +560,7 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       expect.soft(refused).toMatchObject(scenario === 'guest_policy_unavailable'
         ? { ok: false, errorCode: guestRefusal.errorCode, error: guestRefusal.error }
         : { ok: false, errorCode: 'native_agent_privileged_effect_authority_unavailable' });
-      expect.soft(manager?.listPublicForRequest({}, h.sessionId) ?? []).toHaveLength(0);
+      expect.soft(manager?.listPublicForRequest({}, h.sessionId, undefined, undefined, undefined)?.runs ?? []).toHaveLength(0);
       return;
     }
     const result = await start(request);
@@ -557,7 +575,19 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
     const accepted = z.object({ result: z.object({ runId: z.string() }) }).parse(result);
     expect(manager?.get(accepted.result.runId)).toMatchObject({ sessionId: h.sessionId, depth: 1,
       backendId: h.retainedAgent.agentId, permissionMode: 'read_only' });
-    expect(manager?.listPublicForRequest({}, h.sessionId)).toHaveLength(1);
+    if (scenario === 'ordinary_run_authority' || protectedGuest) {
+      expect(manager?.get(accepted.result.runId)?.launch?.launchOrigin).toMatchObject({
+        kind: 'session', sessionId: h.sessionId, startedBy: { requestLocalId: starterRequestLocalId },
+      });
+      expect(await start({ ...request, launchOrigin: { kind: 'session', sessionId: h.sessionId,
+        startedBy: { requestLocalId: 'agent-authored-request' },
+      } })).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    }
+    expect(manager?.listPublicForRequest({}, h.sessionId, undefined, undefined, undefined)?.runs).toHaveLength(1);
+    if (scenario === 'work_capacity') {
+      expect(readWorkingManagedSessionCount).not.toHaveBeenCalled();
+      expect(readActiveExecutionRunCount).not.toHaveBeenCalled();
+    }
     if (protectedGuest) {
       const { runId } = accepted.result;
       expect(manager?.get(runId)?.requesterWorkAttributionV1).toEqual(guest);
@@ -632,7 +662,7 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       const refused = await start(input);
       expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode,
         details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } });
-      expect(manager?.listPublicForRequest({}, h.sessionId)).toHaveLength(1);
+      expect(manager?.listPublicForRequest({}, h.sessionId, undefined, undefined, undefined)?.runs).toHaveLength(1);
     };
     if (scenario === 'ordinary_run_authority') {
       selectionAvailable = false;
@@ -640,31 +670,33 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       selectionAvailable = true;
       await refuse({ ...request, sessionId: 'foreign-session' }, 'unsupported_action');
       await refuse({ ...request, roleId: 'missing-role' }, 'role_target_unavailable');
+      await setAccountPolicy({ workDepthLimit: 4 });
       turnDepth = 4;
       await refuse(request, 'work_depth_exceeded');
       turnDepth = 0;
+      await setAccountPolicy({});
       permission = 'read-only';
       // A read-only Agent is refused at its tool's entrance, before anything of a Run exists.
       expect(await start({ ...request, intent: 'delegate', permissionMode: 'workspace_write' }))
         .toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
-      expect(manager?.listPublicForRequest({}, h.sessionId)).toHaveLength(1);
+      expect(manager?.listPublicForRequest({}, h.sessionId, undefined, undefined, undefined)?.runs).toHaveLength(1);
       permission = 'yolo';
       const unknownAgent = await start({ ...request, backendTarget: { kind: 'agent',
         identity: { pluginId: 'acme.unadmitted', localId: 'agent' } } });
       expect(unknownAgent, JSON.stringify(unknownAgent)).toMatchObject({ ok: false,
         details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } });
-      expect(manager?.listPublicForRequest({}, h.sessionId)).toHaveLength(1);
+      expect(manager?.listPublicForRequest({}, h.sessionId, undefined, undefined, undefined)?.runs).toHaveLength(1);
       return;
     }
     foreignAccount = true;
     const recipient = await start(request);
     expect(recipient, JSON.stringify(recipient)).toMatchObject({ ok: false });
-    expect(manager?.listPublicForRequest({}, h.sessionId)).toHaveLength(1);
+    expect(manager?.listPublicForRequest({}, h.sessionId, undefined, undefined, undefined)?.runs).toHaveLength(1);
     foreignAccount = false;
     h.f.retire();
     const retiredMachine = await start(request);
     expect(retiredMachine, JSON.stringify(retiredMachine)).toMatchObject({ ok: false });
-    expect(manager?.listPublicForRequest({}, h.sessionId)).toHaveLength(1);
+    expect(manager?.listPublicForRequest({}, h.sessionId, undefined, undefined, undefined)?.runs).toHaveLength(1);
   } finally {
     try { await client.close(); await runtime.mcp.close(); }
     finally {

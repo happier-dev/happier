@@ -8,7 +8,7 @@ import type {
     SpawnSessionNonceResolution,
 } from '@happier-dev/protocol/sessions/spawnSessionNonce';
 import { BugReportMachineDiagnosticsSnapshotSchema, MachineDoctorDiagnosticsSnapshotSchema, type BugReportDiagnosticsRequest, type BugReportLogSelection } from '@happier-dev/protocol/bugs/reports/machineDiagnostics';
-import { isMachineDoctorScopeUnsupported } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
+import type { DoctorSnapshot } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import { MACHINE_RPC_POLL_INTERVAL_MS } from './machineRpcPollInterval';
 import { normalizeSpawnSessionNonceResolution, settleSpawnSessionNonce } from '@happier-dev/protocol/sessions/spawnSessionNonce';
 import { RPC_ERROR_CODES, RPC_METHODS, isRpcMethodNotFoundResult } from '@happier-dev/protocol/rpc';
@@ -18,7 +18,7 @@ import { readSpawnSessionRpcTimeoutMsFromEnv } from '../domains/session/spawn/sp
 import { storage } from '../domains/state/storage';
 import { isPlainObject } from './_shared';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
-import { isRpcMethodNotFoundError, isRpcMethodNotAvailableError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { isMachineRpcTimeoutError, isRpcMethodNotFoundError, isSocketIoAckTimeoutError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { stopSessionViaDaemonMachineRpc } from './sessionStopStrategy';
 import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
@@ -450,7 +450,10 @@ export async function machineCollectBugReportDiagnostics(
 export async function machineCollectLegacyDoctorDiagnostics(
     machineId: string,
     options: MachineDiagnosticsRpcOptions & { serverId: string; timeoutMs: number },
-) {
+): Promise<
+    | { status: 'ready'; snapshot: DoctorSnapshot }
+    | { status: 'timeout' | 'unavailable' | 'invalid' }
+> {
     // A legacy retry must use the original Account, even if the Home switches Accounts mid-read.
     const accountId = options.accountId
         ?? selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), options.serverId)?.accountId
@@ -458,57 +461,32 @@ export async function machineCollectLegacyDoctorDiagnostics(
     const requestOptions = { ...options, accountId };
     const deadline = Date.now() + options.timeoutMs;
     const legacyTimeoutMs = deadline - Date.now();
-    if (options.signal?.aborted || legacyTimeoutMs <= 0) return null;
+    if (options.signal?.aborted || legacyTimeoutMs <= 0) return { status: 'timeout' };
     let response: unknown;
     let errorCode: unknown;
     try {
         response = await requestMachineDiagnostics(machineId, { scope: 'doctor' }, { ...requestOptions, timeoutMs: legacyTimeoutMs });
         errorCode = response && typeof response === 'object' && 'errorCode' in response ? response.errorCode : undefined;
     } catch (error) {
+        if (isMachineRpcTimeoutError(error) || isSocketIoAckTimeoutError(error)) return { status: 'timeout' };
         errorCode = readRpcErrorCode(error);
     }
     // Older daemons can ignore the scope (the projection accepts their full
     // reply). If validation rejects it, retry the same read within its budget.
     if (errorCode === 'invalid_parameters' || errorCode === 'invalid_action_transport_input') {
         const remainingMs = deadline - Date.now();
-        if (!accountId || options.signal?.aborted || remainingMs <= 0) return null;
+        if (options.signal?.aborted || remainingMs <= 0) return { status: 'timeout' };
+        if (!accountId) return { status: 'unavailable' };
         try {
             response = await requestMachineDiagnostics(machineId, {}, { ...requestOptions, timeoutMs: remainingMs });
-        } catch {
-            return null;
+        } catch (error) {
+            return { status: isMachineRpcTimeoutError(error) || isSocketIoAckTimeoutError(error) ? 'timeout' : 'unavailable' };
         }
     }
     const parsed = MachineDoctorDiagnosticsSnapshotSchema.safeParse(response);
-    return parsed.success ? parsed.data.doctorSnapshot : null;
-}
-
-export async function machineCollectDoctorDiagnostics(
-    machineId: string,
-    options: MachineDiagnosticsRpcOptions & { serverId: string; timeoutMs: number },
-) {
-    // A legacy retry must use the original Account, even if the Home switches Accounts mid-read.
-    const accountId = options.accountId
-        ?? selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), options.serverId)?.accountId
-        ?? readCurrentServerCredentialAccountScopeLifetime(options.serverId)?.scope.accountId;
-    const requestOptions = { ...options, accountId };
-    const deadline = Date.now() + options.timeoutMs;
-    // The full projection uses the same daemon owner as the Machine Doctor Action.
-    // Predecessors either lack this method or explicitly reject the added scope.
-    try {
-        const response = await machineRpcWithServerScope({
-            ...requestOptions, accountId: accountId ?? null, machineId,
-            method: RPC_METHODS.MACHINES_DOCTOR_SNAPSHOT,
-            payload: { machineId, serverId: options.serverId, scope: 'doctor' },
-        });
-        const parsed = MachineDoctorDiagnosticsSnapshotSchema.safeParse(response);
-        if (parsed.success && parsed.data.doctorSnapshot) return parsed.data.doctorSnapshot;
-        if (!isMachineDoctorScopeUnsupported(response) && !isRpcMethodNotFoundResult(response)) return null;
-    } catch (error) {
-        if (!isRpcMethodNotFoundError(error) && !isRpcMethodNotAvailableError(error) && !isMachineDoctorScopeUnsupported(error)) return null;
-    }
-    const remainingMs = deadline - Date.now();
-    if (options.signal?.aborted || remainingMs <= 0) return null;
-    return machineCollectLegacyDoctorDiagnostics(machineId, { ...requestOptions, timeoutMs: remainingMs });
+    if (parsed.success && parsed.data.doctorSnapshot) return { status: 'ready', snapshot: parsed.data.doctorSnapshot };
+    if (!parsed.success && isPlainObject(response) && response.doctorSnapshot != null) return { status: 'invalid' };
+    return { status: 'unavailable' };
 }
 
 export async function machineGetBugReportLogTail(

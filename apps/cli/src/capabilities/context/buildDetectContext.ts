@@ -37,7 +37,7 @@ export const buildDetectContext = async (requests: CapabilityDetectRequest[], fa
             ...(anyLogin || cloudReadinessAgentIds.size > 0 ? { includeLoginStatus: true } : {}),
             ...(cloudReadinessAgentIds.size > 0 ? { cloudReadinessAgentIds } : {}),
             ...(omitVersion ? { includeVersion: false } : {}),
-            ...(requestedCliNames.length > 0 ? { requestedCliNames } : {}),
+            requestedCliNames,
             requestedTools: requests.flatMap(request => request.id === 'tool.tmux' ? ['tmux' as const]
                 : request.id === 'tool.windowsTerminal' ? ['windowsTerminal' as const] : []),
             ...(bypassCache ? { bypassCache: true } : {}),

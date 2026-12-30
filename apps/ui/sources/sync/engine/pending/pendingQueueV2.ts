@@ -1,7 +1,16 @@
+import { EncryptionPolicyRejectionCodeSchema } from '@happier-dev/protocol/features/payload/capabilities/encryptionCapabilities';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { HOME_PICTURE_UPLOAD_IDS_META_KEY, HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
+import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import type { SessionPendingWithdrawReasonV1 } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
+import { SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1, SessionMessageNotDeliveredV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
+import { readSessionMessageByLocalId } from '@/sync/api/session/readSessionMessageByLocalId';
+import { pendingQueuePath } from '@/sync/api/session/pendingQueuePath';
 import { isApprovalResultLocalIdV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { ActionFailureCauseV1Schema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { AgentSessionSelectionV1 } from '@happier-dev/protocol/runtime';
+import type { SignedBrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { loadAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
@@ -13,6 +22,7 @@ import {
 } from '@/sync/domains/state/storage';
 import {
     findPendingOutboxMessage,
+    freezePendingOutboxWakeProof,
     isPendingOutboxMessageQuarantined,
     loadPendingOutboxForSession,
     markPendingOutboxMessageCancelRequested,
@@ -20,7 +30,9 @@ import {
     savePendingOutboxMessage,
     type PersistedPendingOutboxMessage,
 } from '@/sync/domains/state/pendingOutboxPersistence';
+import { readPendingSnapshotVersion } from '@/sync/domains/pending/readPendingSnapshotVersion';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { isRetainedBrokerStartInput } from '@/sync/domains/pending/readBrokerStartRetryCandidate';
 import { readBlockedSessionContentAvailability, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
 import type { Encryption } from '@/sync/encryption/encryption';
 import type { SessionEncryption } from '@/sync/encryption/sessionEncryption';
@@ -34,6 +46,7 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { PermissionMode } from '@/constants/PermissionModes';
 import type {
     DiscardedPendingMessage,
+    Machine,
     PendingDeliveryStatus,
     PendingMessage,
     Session,
@@ -56,7 +69,7 @@ import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/
 import { normalizePendingDeliveryStatusV1, parsePendingDeliveryStatusV1, shouldExposePendingDeliveryInDiscardedHistoryV1, PendingDeliveryRecoveryV1Schema, PendingDeliveryFailureV1Schema, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { isContinuationLocalId, readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { normalizePendingDeliveryBlockedReason, type PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
-import { PendingRequestedActionV1Schema, PendingRequestedActionV1StoredSchema, PendingResetStartSetResultV1Schema, DEFAULT_PENDING_REQUESTED_ACTION_V1, type PendingRequestedActionV1, type PendingResetStartSetResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { PendingMessageRequestedActionV1Schema, PendingRequestedActionV1Schema, PendingRequestedActionV1StoredSchema, PendingResetStartSetResultV1Schema, DEFAULT_PENDING_REQUESTED_ACTION_V1, PENDING_NATIVE_ANSWER_REQUESTED_ACTION, PendingNativeAnswerMethodV1Schema, PendingNativeAnswerRefusalV1Schema, type PendingMessageRequestedActionV1, type PendingRequestedActionV1, type PendingResetStartSetResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { AutonomousExchangeRootV1Schema } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import { SESSION_FOLLOW_INPUT_LOCAL_ID_PREFIX_V1, SessionFollowReceiptDeliveryV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -76,7 +89,7 @@ import {
 import { SessionMediaMessageMetaV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { SessionStoredMessageContentSchema, StrictSessionStoredMessageContentEnvelopeSchema, type SessionStoredMessageContent, type StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
-import { isPreDispatchInputRejectionCodeV1, SessionInputAdmissionRejectionCodeV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
+import { isPreDispatchInputRejectionCodeV1, SessionInputAdmissionRejectionCodeV1Schema, type SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 import {
     admitMentionRefsV1ForText,
@@ -84,6 +97,8 @@ import {
 } from '@happier-dev/protocol/runtime';
 import { t } from '@/text';
 import { isSessionOpenRequestV1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
+import { SessionUserActionAnswerRpcParamsV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { socketRpcCodec } from '@happier-dev/sync-client';
 import { HappyError } from '@/utils/errors/errors';
 import { createNotAuthenticatedError } from '@/sync/runtime/connectivity/authErrors';
 import {
@@ -118,7 +133,9 @@ import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/s
 import { readConflictingSessionMessageArrival } from '@/sync/api/session/sessionMessageInvocationApi';
 import { assertValidPendingMessageId } from '@/sync/domains/pending/pendingMessageId';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionStopHoldCauseV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { resolveServerScopedMachineInventory } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { findMachineInCollection } from '@/sync/domains/machines/identity/machineCollection';
 import { resolveSessionMachinesForServerId } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
@@ -260,6 +277,7 @@ export async function setPendingMessageSendState(
     localId: string,
     sendState: 'unconfirmed' | 'failed' | undefined,
     outboxScope: ServerAccountScope,
+    sendFailureCode?: SessionInputAdmissionRejectionCodeV1,
 ): Promise<void> {
     if (sendState !== undefined) {
         try {
@@ -274,8 +292,9 @@ export async function setPendingMessageSendState(
         isPendingOutboxProjectionForIdentity(message, identity)
     );
     if (!existing || (existing.deliveryStatus === 'accepted' && sendState !== undefined)) return;
-    if (existing.sendState === sendState) return;
-    storage.getState().upsertPendingMessage(sessionId, { ...existing, sendState });
+    // A generic failed settlement can follow the outbox owner's coded refusal.
+    if (existing.sendState === sendState && (sendFailureCode === undefined || existing.sendFailureCode === sendFailureCode)) return;
+    storage.getState().upsertPendingMessage(sessionId, { ...existing, sendState, sendFailureCode });
 }
 
 function findPendingOutboxProjection(
@@ -307,7 +326,7 @@ function findComposerPendingProjection(
         && (!message.accountActor || areServerAccountScopesEqual(message.accountActor, outboxScope)));
 }
 
-function findCanonicalPendingProjection(
+export function findCanonicalPendingProjection(
     sessionId: string,
     pendingId: string,
     outboxScope: ServerAccountScope,
@@ -761,6 +780,7 @@ export function serializePendingEnqueueBodyForServerWire(
     if (isPlainObject(parsed.requestedAction) && parsed.requestedAction.kind === 'reset_start'
         && mode !== 'pending_input_v4' && mode !== 'pending_input_v5') throw createPendingServerUpgradeRequiredError();
     if (mode === 'indeterminate') return null;
+    if (parsed.reply !== undefined && mode === 'released_server_v0_2_1') throw createPendingServerUpgradeRequiredError();
     // Homes before V5 take only `true` here and would refuse the whole message for `false`.
     if (mode === 'pending_input_v5'
         || (mode === 'pending_input_v3' || mode === 'pending_input_v4') && parsed.resumeWhenAvailable !== false) return canonicalBody;
@@ -804,11 +824,15 @@ function createPendingTargetConflictError(): Error & { code: string } {
 
 async function readPendingAdmissionRejectionError(response: Response) {
     const body = await response.clone().json().catch(() => null) as unknown;
+    const refusal = parseActionExecuteFailure(body);
+    if (refusal) return createActionExecuteFailureError(refusal);
     if (!isPlainObject(body)) return null;
-    const code = SessionInputAdmissionRejectionCodeV1Schema.safeParse(body.code);
-    if (!code.success) return null;
+    const code = SessionInputAdmissionRejectionCodeV1Schema.safeParse(body.code).data
+        ?? EncryptionPolicyRejectionCodeSchema.safeParse(body.code).data;
+    if (!code) return null;
     const cause = ActionFailureCauseV1Schema.safeParse(body.failureCause);
-    return createActionExecuteFailureError({ ok: false, errorCode: code.data, error: code.data,
+    return createActionExecuteFailureError({ ok: false, errorCode: code, error: code,
+        ...(response.status === 403 ? { effectAttempted: false } : {}),
         ...(cause.success ? { failureCause: cause.data } : {}),
         ...(typeof body.requestId === 'string' && body.requestId ? { requestId: body.requestId } : {}),
     });
@@ -864,11 +888,11 @@ function isReleasedServerV021NullableInteger(value: unknown): value is number | 
 function assertCurrentServerPendingEnqueueResponse(params: Readonly<{
     payload: unknown;
     localId: string;
-    requestedAction: PendingRequestedActionV1;
+    requestedAction: PendingMessageRequestedActionV1;
 }>): boolean | undefined {
     const payload = isPlainObject(params.payload) ? params.payload : null;
     const acknowledgedAction = payload
-        ? PendingRequestedActionV1Schema.safeParse(payload.requestedAction)
+        ? PendingMessageRequestedActionV1Schema.safeParse(payload.requestedAction)
         : null;
     if (!payload || !acknowledgedAction?.success || acknowledgedAction.data.kind !== params.requestedAction.kind) {
         throw new Error('Server did not acknowledge the persisted Pending requested action');
@@ -972,13 +996,13 @@ function readPendingEnqueuePlainUserRecord(row: PersistedPendingOutboxMessage): 
     }
 }
 
-function readPendingEnqueueRequestedAction(body: string): PendingRequestedActionV1 | null {
+function readPendingEnqueueRequestedAction(body: string): PendingMessageRequestedActionV1 | null {
     try {
         const parsed = JSON.parse(body) as unknown;
         if (!isPlainObject(parsed) || parsed.requestedAction === undefined || parsed.requestedAction === null) {
             return DEFAULT_PENDING_REQUESTED_ACTION_V1;
         }
-        const action = PendingRequestedActionV1StoredSchema.safeParse(parsed.requestedAction);
+        const action = createStoredReadSchema(PendingMessageRequestedActionV1Schema).safeParse(parsed.requestedAction);
         return action.success ? action.data : null;
     } catch {
         return null;
@@ -1156,7 +1180,8 @@ function withPendingDeliveryState<T extends PendingMessage>(row: PendingRow, mes
         pendingDeliveryStatus,
         pendingRecovery: row.recovery,
         pendingSentWithLimitedAccess: row.sentWithLimitedAccess,
-        pendingDeliveryRuntimeIssue: row.deliveryStatus.status === 'blocked' ? row.deliveryStatus.runtimeIssueV1 : undefined,
+        pendingDeliveryDisposition: row.deliveryStatus.status === 'blocked' ? row.deliveryStatus.disposition : undefined,
+        pendingDeliveryRuntimeIssue: 'runtimeIssueV1' in row.deliveryStatus ? row.deliveryStatus.runtimeIssueV1 : undefined,
         ...(row.deliveryStatus.status === 'delivering' && row.deliveryStatus.detail
             ? { pendingDeliveryDetail: row.deliveryStatus.detail }
             : {}),
@@ -1172,10 +1197,42 @@ function withPendingDeliveryState<T extends PendingMessage>(row: PendingRow, mes
 function coerceDiscardReason(value: string | null): DiscardedPendingMessage['discardedReason'] {
     if (value === 'switch_to_local' || value === 'resume_failed' || isPreDispatchInputRejectionCodeV1(value)) return value;
     if (value === 'dismissed_uncertain' || value === 'resent_as_new') return value;
+    const refusal = PendingNativeAnswerRefusalV1Schema.safeParse(value);
+    if (refusal.success) return refusal.data;
     return 'manual';
 }
 
-function coercePendingUserTextRecord(decrypted: unknown): { rawRecord: RawRecord; text: string; displayText?: string } | null {
+/** Opens a sealed answer bound to this queue row and its RPC method. */
+async function openPendingNativeAnswer(
+    ciphertext: string, localId: string, sessionId: string, sessionEncryption: SessionEncryption,
+): Promise<unknown> {
+    for (const method of PendingNativeAnswerMethodV1Schema.options) {
+        const opened = await socketRpcCodec.decodeRequestParams({ mode: 'e2ee', cipher: sessionEncryption },
+            ciphertext, `${sessionId}:${method}`).catch(() => null);
+        if (opened?.callId === localId) return opened.params;
+    }
+    return null;
+}
+
+function projectPendingNativeAnswer(row: PendingRow, scope: ServerAccountScope, value: unknown): PendingMessage {
+    const answer = SessionUserActionAnswerRpcParamsV1Schema.safeParse(value);
+    const content = answer.success && !('disposition' in answer.data && answer.data.disposition === 'pass_up') ? {
+        pendingNativeAnswer: answer.data,
+        id: row.localId,
+        localId: row.localId,
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+        source: 'server_pending' as const,
+        text: '',
+        rawRecord: null,
+    } : buildPendingUndecryptedMessage({ row, kind: 'decrypt_failed' });
+    return withPendingDeliveryState(row, { ...content, pendingOutboxScope: scope });
+}
+
+function coercePendingUserTextRecord(
+    decrypted: unknown,
+    stored?: Readonly<{ sessionId: string; envelope: SessionStoredMessageContent['t'] | undefined }>,
+): { rawRecord: RawRecord; text: string; displayText?: string } | null {
     // Admit the cached stored reader on demand: the outgoing writer imports
     // Storage, whose initialization can itself reach this Pending module.
     const parsed = createStoredReadSchema(OutgoingUserTextRecordSchema).safeParse(decrypted);
@@ -1185,11 +1242,16 @@ function coercePendingUserTextRecord(decrypted: unknown): { rawRecord: RawRecord
 
     const text = record.content.text;
     if (typeof text !== 'string') return null;
-    // Pending writes persist the finalized admission result. Read that durable
-    // selection, not the draft staged-media shape, for an attachment-only turn.
     if (text.trim().length === 0) {
         const admittedInput = readAdmittedHappierStructuredInputV1FromMeta(record.meta);
-        if (admittedInput.status !== 'admitted' || (admittedInput.structuredInput.composerAttachments?.length ?? 0) === 0) {
+        const hasComposerAttachments = admittedInput.status === 'admitted'
+            && (admittedInput.structuredInput.composerAttachments?.length ?? 0) > 0;
+        // Stored rows also carry the prepared pictures and attachments from admission.
+        const hasHomePictures = stored?.envelope === 'plain'
+            && HomePictureUploadIdsV1Schema.safeParse(record.meta?.[HOME_PICTURE_UPLOAD_IDS_META_KEY]).success;
+        const hasStoredAttachments = stored !== undefined
+            && readSessionAttachmentDescriptorsV1(record.meta).some(({ attachmentHandle }) => attachmentHandle?.sessionId === stored.sessionId);
+        if (!hasComposerAttachments && !hasHomePictures && !hasStoredAttachments) {
             return null;
         }
     }
@@ -1264,17 +1326,8 @@ function captureCommittedTranscriptSeqForSession(sessionId: string): number | nu
     });
 }
 
-function readPendingSnapshotVersion(scope: ServerAccountScope, sessionId: string): number | null {
-    const state = storage.getState();
-    const row = readSessionListRowForServerId(state.sessionListRowsByServerId, scope.serverId, sessionId);
-    const sessionVersion = areServerAccountScopesEqual(getActiveServerAccountScope(), scope)
-        ? state.sessions[sessionId]?.pendingVersion ?? null
-        : null;
-    // A mounted Session receives the socket revision before its list projection
-    // may catch up. Both represent the same monotone Pending frontier; catching
-    // up a projection must not invalidate a read of the already received revision.
-    if (row?.pendingVersion === undefined) return sessionVersion;
-    return sessionVersion === null ? row.pendingVersion : Math.max(row.pendingVersion, sessionVersion);
+function readCurrentPendingSnapshotVersion(scope: ServerAccountScope, sessionId: string): number | null {
+    return readPendingSnapshotVersion(storage.getState(), getActiveServerAccountScope(), scope, sessionId);
 }
 
 function collectCommittedTranscriptLocalIdsAboveSeq(sessionId: string, aboveSeq: number): ReadonlySet<string> {
@@ -1302,19 +1355,10 @@ function collectCommittedTranscriptLocalIdsAboveSeq(sessionId: string, aboveSeq:
  * Each refresh owns its server read and capture point. Overlapping callers share the complete
  * refresh only while the Pending version and transcript are unchanged and it has not been invalidated.
  *
- * The discriminator is the server's own monotone per-session `seq`, NOT membership in the loaded
- * transcript. A pending row and a committed message for one localId can coexist PERMANENTLY: the
- * server writes exactly that when a provider claim goes stale after the utterance was committed
- * (`apps/server/sources/app/session/pending/providerDeliveryClaimStaleness.ts`), and the sibling
- * deployment's live database carries 7 such rows, 3 of them
- * `queued`/`blocked`/`delivery_outcome_uncertain`. Asking "is this localId in my loaded transcript
- * now but not at capture?" conflates *the twin did not exist yet* (flap — withhold) with *I had not
- * loaded the twin yet* (durable coexistence — withholding is message loss, which is strictly worse
- * than the flap). Asking "was this commit SEQUENCED above everything I could already have
- * observed?" separates them: the settlement writes the twin inside the transaction that deletes the
- * row, so a flap twin is always above the mark, while a durable twin never is (measured on all 7
- * live rows: `twin.seq <= Session.seq`, and `Session.seq == max(SessionMessage.seq)` on each of
- * their sessions).
+ * `delivery_outcome_uncertain` records a decision the person still has to make, even when the
+ * committed user message arrives while the pending read is in flight. For other rows, compare the
+ * committed twin's per-Session sequence with the mark. An older transcript page can reveal a
+ * preexisting twin; it does not establish a newer settlement.
  *
  * A `null` mark means the client held no loaded committed message when the request was issued and
  * therefore no basis to call anything newer than its read — session open has no warm transcript
@@ -1339,19 +1383,15 @@ function withholdPendingRowsCommittedAfterSnapshotCapture(
     const committedAfterCapture = collectCommittedTranscriptLocalIdsAboveSeq(sessionId, seqAtCapture);
     if (committedAfterCapture.size === 0) return reconciled;
     const messages = reconciled.messages.filter((message) => {
+        // A committed user row can coexist with an unresolved provider delivery.
+        if (message.pendingDeliveryStatus === 'blocked'
+            && message.pendingDeliveryBlockedReason === 'delivery_outcome_uncertain') return true;
         const localId = message.localId ?? message.id;
         if (!localId) return true;
         return !committedAfterCapture.has(localId);
     });
     if (messages.length === reconciled.messages.length) return reconciled;
     return { messages, discarded: reconciled.discarded };
-}
-
-function pendingQueuePath(sessionId: string, recipient?: PendingMessage['recipient']): string {
-    const base = `/v2/sessions/${sessionId}`;
-    return recipient
-        ? `${base}/execution-runs/${encodeURIComponent(ParticipantExecutionRunRecipientRoutingIdentityV1Schema.parse(recipient).runId)}/pending`
-        : `${base}/pending`;
 }
 
 function pendingMessagePath(sessionId: string, pendingId: string, recipient?: PendingMessage['recipient']): string {
@@ -1832,35 +1872,62 @@ async function attachPendingWakeProof(params: Readonly<{
     session?: Session | null;
     outboxScope: ServerAccountScope;
     wakeProofCredentials?: AuthCredentials | null;
-}>): Promise<RawRecord> {
+    waitForWakeTarget?: boolean;
+}>): Promise<Readonly<{ record: RawRecord; wakeProofPending?: true }>> {
     const { rawRecord, session, outboxScope, wakeProofCredentials } = params;
+    const unproved = { record: rawRecord };
     const metadata = session ? readSessionOwnerMetadataView(session) : null;
     const machineId = metadata?.machineId;
     const sessionKey = params.sessionEncryptionMode === 'plain' ? null
         : params.sessionEncryption?.deriveInputEqualityTagV1?.bind(params.sessionEncryption);
     if (rawRecord.role !== 'user' || !wakeProofCredentials || sessionKey === undefined
         || !session || session.ownerAccountId !== outboxScope.accountId || session.runtimePlacement?.kind === 'home'
-        || !metadata || !machineId) return rawRecord;
+        || !metadata || !machineId) return unproved;
     const { resolveAccountProofKeys } = await import('@/sync/ops/actions/requesterSessionSpawnPreparation');
     const keys = resolveAccountProofKeys(wakeProofCredentials);
-    if (!keys.contentKey && !keys.contentRoot) return rawRecord;
+    if (!keys.contentKey && !keys.contentRoot) return unproved;
     const homeId = resolvePortableServerIdentityForRoutingId(outboxScope.serverId);
     const state = storage.getState();
     const machines = areServerAccountScopesEqual(getActiveServerAccountScope(), outboxScope)
         ? state.machines : resolveSessionMachinesForServerId(state, outboxScope.serverId);
     const machine = findMachineInCollection(machines, machineId);
     if (!homeId || !machine?.installationId) {
-        // Reading the computer from the Home first would delay or lose a message written offline.
-        log.log(`[pending] sent without an Account proof: ${homeId ? 'computer' : 'Home identity'} not loaded (session ${session.id})`);
-        return rawRecord;
+        if (params.waitForWakeTarget && params.sessionEncryptionMode === 'plain' && !session.active) {
+            const inventory = resolveServerScopedMachineInventory<Machine>({
+                serverId: outboxScope.serverId, activeServerId: '', activeMachines: [],
+                machineListByServerId: state.machineListByServerId ?? {},
+                machineListStatusByServerId: state.machineListStatusByServerId,
+            });
+            if (inventory.status !== 'idle' || inventory.machines === null) {
+                return { record: rawRecord, wakeProofPending: true };
+            }
+        }
+        return unproved;
     }
-    if (machine.access?.custodian.accountId !== outboxScope.accountId) return rawRecord;
-    return withPendingSessionWakeProofV1(rawRecord, buildPendingSessionWakeBindingV1({
+    if (machine.access?.custodian.accountId !== outboxScope.accountId) return unproved;
+    return { record: withPendingSessionWakeProofV1(rawRecord, buildPendingSessionWakeBindingV1({
         target: { homeId, accountId: outboxScope.accountId, sessionId: session.id, machineId, installationId: machine.installationId },
         localId: params.localId,
         sessionKey,
         launch: projectSessionWakeLaunchFromMetadata(metadata),
-    }), keys);
+    }), keys) };
+}
+
+async function preparePersistedPendingWakeProof(
+    row: PersistedPendingOutboxMessage,
+    outboxScope: ServerAccountScope,
+    session: Session | null | undefined,
+    wakeProofCredentials: AuthCredentials | null | undefined,
+): Promise<PersistedPendingOutboxMessage | null> {
+    if (!row.request.wakeProofPending || !session) return row;
+    const rawRecord = readPendingEnqueuePlainUserRecord(row);
+    if (!rawRecord) throw new Error('Pending wake draft has no plain user record');
+    const proof = await attachPendingWakeProof({ rawRecord, localId: row.localId, session, outboxScope,
+        wakeProofCredentials, sessionEncryptionMode: 'plain', sessionEncryption: null, waitForWakeTarget: true });
+    if (proof.wakeProofPending) return row;
+    const body = proof.record === rawRecord ? row.request.body
+        : JSON.stringify({ ...JSON.parse(row.request.body), content: { t: 'plain', v: proof.record } });
+    return freezePendingOutboxWakeProof(row, body, outboxScope);
 }
 
 async function buildPendingUserMessageWriteBody(params: {
@@ -1869,9 +1936,7 @@ async function buildPendingUserMessageWriteBody(params: {
     rawRecord: RawRecord;
     sessionEncryptionMode: 'e2ee' | 'plain';
     sessionEncryption: PendingQueueSessionEncryption | null | undefined;
-    session?: Session | null;
-    outboxScope: ServerAccountScope;
-    wakeProofCredentials?: AuthCredentials | null;
+    storedRecord: RawRecord;
 }): Promise<Record<string, unknown>> {
     const usageTimingV1 = projectUsageSessionMessageTimingV1({
         sessionId: params.sessionId,
@@ -1880,7 +1945,7 @@ async function buildPendingUserMessageWriteBody(params: {
     if (params.sessionEncryptionMode === 'plain') {
         return {
             localId: params.localId,
-            content: { t: 'plain', v: await attachPendingWakeProof(params) },
+            content: { t: 'plain', v: params.storedRecord },
             messageRole: 'user',
             usageTimingV1,
         };
@@ -1890,7 +1955,7 @@ async function buildPendingUserMessageWriteBody(params: {
     }
     return {
         localId: params.localId,
-        ciphertext: await params.sessionEncryption.encryptRawRecord(await attachPendingWakeProof(params)),
+        ciphertext: await params.sessionEncryption.encryptRawRecord(params.storedRecord),
         messageRole: 'user',
         usageTimingV1,
     };
@@ -1900,13 +1965,15 @@ async function buildPendingEnqueueWriteBody(params: Parameters<typeof buildPendi
     recipient?: PendingMessage['recipient'];
     targetMachineId?: string;
     deliveryMode?: 'external_handoff';
-    requestedAction: PendingRequestedActionV1;
+    requestedAction: PendingMessageRequestedActionV1;
     resumeWhenAvailable?: boolean;
     nextTurnNote?: 'file_review_note.v1';
 }): Promise<Record<string, unknown>> {
     const body = await buildPendingUserMessageWriteBody(params);
+    const reply = readSessionInputRequest(params.rawRecord.meta)?.replyIntent;
     if (!params.recipient) return {
         ...body,
+        ...(reply?.mode === 'return' && reply.humanOrigin ? { reply } : {}),
         ...(params.targetMachineId ? { targetMachineId: params.targetMachineId } : {}),
         ...(params.deliveryMode ? { deliveryMode: params.deliveryMode } : {}),
         requestedAction: params.requestedAction,
@@ -2166,6 +2233,7 @@ async function reconcileServerPendingSnapshotWithLocalOutbound(params: Readonly<
 async function readPendingRowDecryptedContent(params: {
     row: Pick<PendingRow, 'content' | 'localId' | 'createdAt' | 'updatedAt'>;
     sessionEncryption: ReturnType<Encryption['getSessionEncryption']>;
+    nativeAnswerSessionId?: string;
     /** The Session's decryption owner has settled that this viewer cannot open its content. */
     sessionContentBlocked: boolean;
 }): Promise<
@@ -2188,7 +2256,9 @@ async function readPendingRowDecryptedContent(params: {
     }
 
     try {
-        const decrypted = await params.sessionEncryption.decryptRaw(params.row.content.c);
+        const decrypted = params.nativeAnswerSessionId === undefined
+            ? await params.sessionEncryption.decryptRaw(params.row.content.c)
+            : await openPendingNativeAnswer(params.row.content.c, params.row.localId, params.nativeAnswerSessionId, params.sessionEncryption);
         if (decrypted == null) {
             return {
                 kind: 'decrypt_failed',
@@ -2226,7 +2296,7 @@ export async function fetchAndApplyPendingMessagesV2(params: {
     }
     const refreshKey = pendingSnapshotKey(params.outboxScope, sessionId, params.recipient);
     const state = storage.getState();
-    let pendingVersionAtCapture = readPendingSnapshotVersion(params.outboxScope, sessionId);
+    let pendingVersionAtCapture = readCurrentPendingSnapshotVersion(params.outboxScope, sessionId);
     let transcriptAtCapture = state.sessionMessages[sessionId];
     const scopedSession = readSessionListRowForServerId(state.sessionListRowsByServerId, params.outboxScope.serverId, sessionId);
     const sessionEncryptionMode = areServerAccountScopesEqual(getActiveServerAccountScope(), params.outboxScope)
@@ -2239,19 +2309,23 @@ export async function fetchAndApplyPendingMessagesV2(params: {
         // Scoped sources return a fresh Promise for the same installed Session reader.
         // Compare the reader, then capture freshness after its asynchronous admission.
         sessionEncryptionAtCapture = (await sessionEncryptionAtCapture) ?? null;
-        pendingVersionAtCapture = readPendingSnapshotVersion(params.outboxScope, sessionId);
+        pendingVersionAtCapture = readCurrentPendingSnapshotVersion(params.outboxScope, sessionId);
         transcriptAtCapture = storage.getState().sessionMessages[sessionId];
     }
-    const mainSnapshot = storage.getState().sessionPending[sessionId]?.mainSnapshot;
-    // The exact response can reach us before the Session update for that same queue revision.
+    const openingState = storage.getState();
+    const queue = openingState.sessionPending[sessionId];
+    const session = openingState.sessions[sessionId];
+    const mainSnapshot = queue?.mainSnapshot;
+    // A scoped cached queue can already cover the version, but only Home can see a retained Broker admission.
     if (params.reason === 'session_open' && !params.recipient && !params.invalidateSnapshot
         && pendingVersionAtCapture !== null && mainSnapshot && mainSnapshot.version >= pendingVersionAtCapture
-        && areServerAccountScopesEqual(mainSnapshot.scope, params.outboxScope)) {
+        && areServerAccountScopesEqual(mainSnapshot.scope, params.outboxScope)
+        && !queue?.messages.some(message => isPendingOutboxProjectionInScope(message, params.outboxScope)
+            && isRetainedBrokerStartInput(message, session))) {
         return;
     }
     // A nonzero revision with no queued inputs can still have recoverable discarded inputs.
     // Only the never-written queue proves an empty snapshot from the scoped Session facts.
-    const session = storage.getState().sessions[sessionId];
     const skipHttpRead = params.reason === 'session_open' && !params.recipient && !params.invalidateSnapshot
         && pendingVersionAtCapture === 0 && session?.pendingCount === 0 && session.pendingVersion === 0
         && areServerAccountScopesEqual(getActiveServerAccountScope(), params.outboxScope)
@@ -2309,7 +2383,7 @@ async function fetchAndApplyPendingMessagesV2Owned(
         // The Session's one revision also moves for the other queues. A newer notice for a Run registers its own
         // refresh above; for any other notice nothing re-reads the Run, so its read must not be dropped.
         && (params.recipient !== undefined
-            || readPendingSnapshotVersion(params.outboxScope, sessionId) === refreshToken.pendingVersionAtCapture);
+            || readCurrentPendingSnapshotVersion(params.outboxScope, sessionId) === refreshToken.pendingVersionAtCapture);
     const isRefreshScopeCurrent = async (): Promise<boolean> => {
         if (!isRefreshTokenAuthoritative()) return false;
         const isScopeCurrent = params.isOutboxScopeCurrent
@@ -2330,8 +2404,10 @@ async function fetchAndApplyPendingMessagesV2Owned(
     let rows: PendingRow[] = [];
     let snapshotVersion: number | null = refreshToken.skipHttpRead ? 0 : null;
     if (!refreshToken.skipHttpRead) {
-        if (!params.recipient) storage.getState().setPendingReadState(sessionId, 'loading');
-        const response = await request(`${pendingQueuePath(sessionId, params.recipient)}?includeDiscarded=1`, { method: 'GET', cache: 'no-store' });
+        if (!params.recipient) storage.getState().setPendingReadState(sessionId, params.outboxScope, 'loading');
+        const query = params.recipient ? 'includeDiscarded=1'
+            : `includeDiscarded=1&includeNativeAnswers=1${params.reason === 'session_open' ? '&reconcileAdmittedStart=1' : ''}`;
+        const response = await request(`${pendingQueuePath(sessionId, params.recipient)}?${query}`, { method: 'GET', cache: 'no-store' });
         if (!await isRefreshScopeCurrent()) return;
         // A failed refresh clears discarded history only for its Home Account and recipient.
         const keepDiscardedOutsideRefreshScope = (): DiscardedPendingMessage[] =>
@@ -2339,9 +2415,10 @@ async function fetchAndApplyPendingMessagesV2Owned(
         if (!response.ok) {
             await throwPendingAccessErrorIfNeeded(response);
             storage.getState().applyPendingSnapshot(sessionId, {
+                recipient: params.recipient,
                 messages: storage.getState().sessionPending[sessionId]?.messages ?? [],
                 discarded: keepDiscardedOutsideRefreshScope(),
-                ...(!params.recipient ? { mainSnapshot: null } : {}),
+                ...(!params.recipient ? { mainSnapshot: { scope: params.outboxScope, version: null } } : {}),
             });
             return;
         }
@@ -2351,9 +2428,10 @@ async function fetchAndApplyPendingMessagesV2Owned(
         const parsed = parsePendingRows(json, params.outboxScope.serverId);
         if (!parsed || parsed.rows.some((row) => !isPendingMessageForRecipient(row, params.recipient))) {
             storage.getState().applyPendingSnapshot(sessionId, {
+                recipient: params.recipient,
                 messages: storage.getState().sessionPending[sessionId]?.messages ?? [],
                 discarded: keepDiscardedOutsideRefreshScope(),
-                ...(!params.recipient ? { mainSnapshot: null } : {}),
+                ...(!params.recipient ? { mainSnapshot: { scope: params.outboxScope, version: null } } : {}),
             });
             return;
         }
@@ -2372,6 +2450,8 @@ async function fetchAndApplyPendingMessagesV2Owned(
     // for idempotent retry and late-settlement evidence, not as user-visible discarded work.
     const discarded = rows
         .filter((r) => shouldExposePendingDeliveryInDiscardedHistoryV1(r.deliveryStatus) && !isContinuationLocalId(r.localId))
+        .filter((r) => r.requestedAction?.kind !== PENDING_NATIVE_ANSWER_REQUESTED_ACTION.kind
+            || PendingNativeAnswerRefusalV1Schema.safeParse(r.discardedReason).success)
         // A withdrawn Session notice is nobody's lost message. Home still lists it: the Session's host reads its status.
         .filter((r) => !(r.discardedReason === 'session_input_cancelled'
             && r.localId.startsWith(SESSION_FOLLOW_INPUT_LOCAL_ID_PREFIX_V1)))
@@ -2384,10 +2464,12 @@ async function fetchAndApplyPendingMessagesV2Owned(
         && readBlockedSessionContentAvailability(readSessionContentAvailability(scopedSession)));
     const pendingMessages: PendingMessage[] = [];
     for (const r of queued) {
+        const isNativeAnswer = r.requestedAction?.kind === PENDING_NATIVE_ANSWER_REQUESTED_ACTION.kind;
         const decrypted = await readPendingRowDecryptedContent({
             row: r,
             sessionEncryption,
             sessionContentBlocked,
+            nativeAnswerSessionId: isNativeAnswer ? sessionId : undefined,
         });
         if (decrypted.kind !== 'ok') {
             const previous = decrypted.kind === 'loading'
@@ -2402,6 +2484,10 @@ async function fetchAndApplyPendingMessagesV2Owned(
             continue;
         }
 
+        if (isNativeAnswer) {
+            pendingMessages.push(projectPendingNativeAnswer(r, params.outboxScope, decrypted.value));
+            continue;
+        }
         if (isSessionOpenRequestV1(decrypted.value)) {
             // A Resume isn't something the person wrote. It shows only while it can't start the Session, so that it can be taken away.
             if (r.deliveryStatus.status !== 'blocked' && !r.activationHoldReason) continue;
@@ -2412,7 +2498,7 @@ async function fetchAndApplyPendingMessagesV2Owned(
             }));
             continue;
         }
-        const coerced = coercePendingUserTextRecord(decrypted.value);
+        const coerced = coercePendingUserTextRecord(decrypted.value, { sessionId, envelope: r.content?.t });
         if (!coerced) {
             pendingMessages.push(withPendingDeliveryState(r, {
                 ...buildPendingUndecryptedMessage({ row: r, kind: 'decrypt_failed' }),
@@ -2443,22 +2529,28 @@ async function fetchAndApplyPendingMessagesV2Owned(
             ...(r.deliveryStatus.status === 'discarded' && r.deliveryStatus.runtimeIssueV1
                 ? { pendingDeliveryRuntimeIssue: r.deliveryStatus.runtimeIssueV1 } : {}),
         };
+        const isNativeAnswer = r.requestedAction?.kind === PENDING_NATIVE_ANSWER_REQUESTED_ACTION.kind;
         const decrypted = await readPendingRowDecryptedContent({
             row: r,
             sessionEncryption,
             sessionContentBlocked,
+            nativeAnswerSessionId: isNativeAnswer ? sessionId : undefined,
         });
         if (decrypted.kind !== 'ok') {
             discardedMessages.push({
-                ...decrypted.message,
+                ...(isNativeAnswer ? withPendingDeliveryState(r, decrypted.message) : decrypted.message),
                 pendingOutboxScope: params.outboxScope,
                 ...discardedDetails,
             });
             continue;
         }
+        if (isNativeAnswer) {
+            discardedMessages.push({ ...projectPendingNativeAnswer(r, params.outboxScope, decrypted.value), ...discardedDetails });
+            continue;
+        }
 
         if (isSessionOpenRequestV1(decrypted.value)) continue;
-        const coerced = coercePendingUserTextRecord(decrypted.value);
+        const coerced = coercePendingUserTextRecord(decrypted.value, { sessionId, envelope: r.content?.t });
         if (!coerced) {
             discardedMessages.push({
                 ...buildPendingUndecryptedMessage({ row: r, kind: 'decrypt_failed' }),
@@ -2529,11 +2621,16 @@ async function fetchAndApplyPendingMessagesV2Owned(
         const localId = message.localId ?? message.id;
         const row = rowsByLocalId.get(localId);
         if (!row) continue;
+        const previous = previousActorsByLocalId.get(localId);
+        if (message.pendingDeliveryStatus === 'external_handoff' && previous?.pendingExternalHandoffUnconfirmed) {
+            message.pendingExternalHandoffUnconfirmed = true;
+        }
         message.authorAccountId = row.authorAccountId;
-        applyTranscriptAccountActorMetadata(message, previousActorsByLocalId.get(localId));
+        applyTranscriptAccountActorMetadata(message, previous);
         applyTranscriptAccountActorMetadata(message, row);
     }
     storage.getState().applyPendingSnapshot(sessionId, {
+        recipient: params.recipient,
         messages: [
             ...(latest?.messages ?? []).filter(isOutsideRefreshScope),
             ...visible.messages.filter((message) => !takenLocalIds.includes(message.localId ?? message.id)),
@@ -2543,17 +2640,18 @@ async function fetchAndApplyPendingMessagesV2Owned(
             ...visible.discarded,
         ],
         ...(!params.recipient ? {
-            mainSnapshot: snapshotVersion !== null
-                && !pendingMessages.some(message => message.pendingDecryption || message.pendingDecryptFailure)
-                && !discardedMessages.some(message => message.pendingDecryption || message.pendingDecryptFailure)
-                ? { scope: params.outboxScope, version: snapshotVersion }
-                : null,
+            mainSnapshot: {
+                scope: params.outboxScope,
+                version: !pendingMessages.some(message => message.pendingDecryption || message.pendingDecryptFailure)
+                    && !discardedMessages.some(message => message.pendingDecryption || message.pendingDecryptFailure)
+                    ? snapshotVersion : null,
+            },
         } : {}),
     });
     } catch (error) {
         // The same exact-scope/token owner publishes failure without claiming a
         // snapshot loaded or discarding retained content. Run reads do not settle main hydration.
-        if (!params.recipient && await isRefreshScopeCurrent()) storage.getState().setPendingReadState(sessionId, 'error');
+        if (!params.recipient && await isRefreshScopeCurrent()) storage.getState().setPendingReadState(sessionId, params.outboxScope, 'error');
         throw error;
     } finally {
         if (latestPendingSnapshotRefreshByScopedSession.get(refreshKey) === refreshToken) {
@@ -2614,6 +2712,7 @@ type PendingEnqueueCommitOutcome = Readonly<{
     committed: boolean;
     cancelled: boolean;
     alreadySettled?: boolean;
+    retainedForRetry?: true;
     wireIndeterminate?: true;
     didWrite?: boolean;
     terminal?: boolean;
@@ -2646,8 +2745,11 @@ async function enqueuePendingMessageV2Owned(params: {
     onLocalPendingProjectionCreated?: (event: Readonly<{ localId: string }>) => void;
     outboxScope: ServerAccountScope;
     serverWireMode: PendingInputServerWireMode;
-    requestedAction?: PendingRequestedActionV1;
+    requestedAction?: PendingMessageRequestedActionV1;
     resumeWhenAvailable?: boolean;
+    /** Retain the identity of a message whose original direct delivery may still arrive. */
+    retainForRetry?: true;
+    reviewApplyRetrySelection?: string;
     accountLifetime?: ServerAccountScopeLifetime;
     signal?: AbortSignal;
     isCurrent?: () => boolean | Promise<boolean>;
@@ -2702,6 +2804,10 @@ async function enqueuePendingMessageV2Owned(params: {
     if (existingOutboxRow && !isPendingMessageForRecipient(existingOutboxRow.request, recipient)) {
         throw createPendingTargetConflictError();
     }
+    if (recipient && !existingOutboxRow && ownerMetadata && session.active !== true) {
+        const code = readSessionStopHoldCauseV1(ownerMetadata);
+        if (code) throw Object.assign(new Error(code), { code });
+    }
     const effectiveRequestedAction = existingOutboxRow
         ? readPendingEnqueueRequestedAction(existingOutboxRow.request.body)
         : (params.requestedAction ?? DEFAULT_PENDING_REQUESTED_ACTION_V1);
@@ -2716,7 +2822,6 @@ async function enqueuePendingMessageV2Owned(params: {
         if (showsThinking()) storage.getState().clearSessionOptimisticThinking(sessionId);
         throw new Error('Persisted pending outbox row is quarantined');
     }
-    if (recipient && !existingOutboxRow && !params.targetMachineId) throw createPendingTargetUpdateRequiredError();
     const sessionEncryptionMode: 'e2ee' | 'plain' = session.encryptionMode === 'plain' ? 'plain' : 'e2ee';
     let initialRawRecord: Extract<RawRecord, { role: 'user' }> | undefined;
     if (!existingOutboxRow && params.initialContent !== undefined) {
@@ -2743,6 +2848,10 @@ async function enqueuePendingMessageV2Owned(params: {
         if (readParticipantRecipientRoutingIdentityV1(metaOverrides)?.kind === 'execution_run') {
             throw createPendingTargetConflictError();
         }
+    } else if (!existingOutboxRow && !params.hostAdmissionOrigin && displayText === undefined
+        && readSessionInputContextDisplayTextV1(text) !== undefined) {
+        // Composer input can quote a context frame. Keep the authored text through Pending refresh.
+        displayText = text;
     }
     const composerAdmissionOptions = {
         serverId: outboxScope.serverId,
@@ -2904,20 +3013,28 @@ async function enqueuePendingMessageV2Owned(params: {
             if (existingOutboxRow && !currentExistingOutboxRow) {
                 return { committed: false, cancelled: false, alreadySettled: true };
             }
+            const proof = currentExistingOutboxRow ? null : await attachPendingWakeProof({
+                rawRecord: rawRecord!, localId, sessionEncryptionMode, sessionEncryption, session, outboxScope,
+                wakeProofCredentials: recipient || effectiveDeliveryMode || params.hostAdmissionOrigin === 'file_review_note'
+                    ? undefined : params.wakeProofCredentials,
+                waitForWakeTarget: params.resumeWhenAvailable !== false && effectiveRequestedAction?.kind !== 'reset_start',
+            });
             const savedOutboxRow = currentExistingOutboxRow ?? (await savePendingOutboxMessage({
                 sessionId,
                 localId,
                 createdAt,
                 text: canonicalText,
                 displayText: canonicalDisplayText,
+                ...(params.reviewApplyRetrySelection !== undefined ? { reviewApplyRetrySelection: params.reviewApplyRetrySelection } : {}),
+                ...(params.retainForRetry ? { retainForRetry: true } : {}),
                 rawRecord: rawRecord!,
                 request: {
                     v: 1,
                     ...(recipient ? { recipient } : {}),
+                    ...(proof?.wakeProofPending ? { wakeProofPending: true } : {}),
                     body: JSON.stringify(await buildPendingEnqueueWriteBody({
                         sessionId, localId, rawRecord: rawRecord!, sessionEncryptionMode, sessionEncryption,
-                        session, outboxScope, wakeProofCredentials: recipient || effectiveDeliveryMode
-                            || params.hostAdmissionOrigin === 'file_review_note' ? undefined : params.wakeProofCredentials,
+                        storedRecord: proof!.record,
                         recipient, targetMachineId,
                         deliveryMode: effectiveDeliveryMode,
                         requestedAction: effectiveRequestedAction ?? DEFAULT_PENDING_REQUESTED_ACTION_V1,
@@ -2938,10 +3055,19 @@ async function enqueuePendingMessageV2Owned(params: {
                 return { committed: false, cancelled: true };
             }
 
-            const wireBody = serializePersistedPendingEnqueueForServerWire(
-                outboxRow.request,
-                params.serverWireMode,
-            );
+            if (params.retainForRetry) return { committed: false, cancelled: false, retainedForRetry: true };
+
+            if (outboxRow.request.wakeProofPending && currentExistingOutboxRow) {
+                const ready = await preparePersistedPendingWakeProof(outboxRow, outboxScope, session, params.wakeProofCredentials);
+                if (!ready) return { committed: false, cancelled: false, alreadySettled: true };
+                if (ready.operation === 'cancel') {
+                    await completePendingOutboxCancellationIfRequested({ sessionId, localId, outboxScope, request });
+                    return { committed: false, cancelled: true };
+                }
+                outboxRow = ready;
+            }
+            const wireBody = outboxRow.request.wakeProofPending ? null
+                : serializePersistedPendingEnqueueForServerWire(outboxRow.request, params.serverWireMode);
             if (wireBody === null) {
                 return { committed: false, cancelled: false, wireIndeterminate: true };
             }
@@ -3032,7 +3158,7 @@ async function enqueuePendingMessageV2Owned(params: {
             return { localId, accepted: true, cancelled: true, ...(typeof outcome.didWrite === 'boolean' ? { didWrite: outcome.didWrite } : {}) };
         }
 
-        if (outcome.wireIndeterminate === true) {
+        if (outcome.retainedForRetry === true || outcome.wireIndeterminate === true) {
             (await setPendingMessageSendState(sessionId, localId, 'unconfirmed', outboxScope));
             if (showsThinking()) storage.getState().clearSessionOptimisticThinking(sessionId);
             return { localId, accepted: false };
@@ -3130,7 +3256,8 @@ export async function replayPersistedPendingOutboxForSession(
             continue;
         }
         const existingProjection = findPendingOutboxProjection(sessionId, row.localId, outboxScope);
-        if (existingProjection?.sendState !== 'failed') {
+        // For a possibly accepted direct send, replay restores the Retry address without pressing Retry.
+        if (existingProjection?.sendState !== 'failed' && (row.operation === 'cancel' || !row.retainForRetry)) {
             localIdsNeedingRetry.push(row.localId);
         }
         const projectionKey = pendingOutboxProjectionIdentityKey({ sessionId, localId: row.localId, outboxScope });
@@ -3151,6 +3278,8 @@ export async function retryPendingOutboxOperationV2(params: {
     outboxScope: ServerAccountScope;
     serverWireMode: PendingInputServerWireMode;
     isCurrent?: () => boolean;
+    readSession?: () => Session | null;
+    wakeProofCredentials?: AuthCredentials | null;
 }): Promise<Readonly<{
     accepted: boolean;
     /** Home holds this id under another envelope and the text didn't prove arrival: stays unconfirmed, no more retries. */
@@ -3181,7 +3310,10 @@ export async function retryPendingOutboxOperationV2(params: {
             if (isPendingCancellationRequested(outboxScope, sessionId, pendingLocalId)) {
                 (await markPendingOutboxMessageCancelRequested(sessionId, pendingLocalId, outboxScope));
             }
-            const current = (await findPendingOutboxMessage(sessionId, pendingLocalId, outboxScope));
+            const row = await findPendingOutboxMessage(sessionId, pendingLocalId, outboxScope);
+            const current = row?.operation === 'enqueue' && row.request.wakeProofPending
+                ? await preparePersistedPendingWakeProof(row, outboxScope, params.readSession?.(), params.wakeProofCredentials)
+                : row;
             if (current?.operation === 'cancel') {
                 await completePendingOutboxCancellationIfRequested({
                     sessionId,
@@ -3193,10 +3325,8 @@ export async function retryPendingOutboxOperationV2(params: {
             }
             if (!current) return { committed: false, cancelled: false, alreadySettled: true };
 
-            const wireBody = serializePersistedPendingEnqueueForServerWire(
-                current.request,
-                params.serverWireMode,
-            );
+            const wireBody = current.request.wakeProofPending ? null
+                : serializePersistedPendingEnqueueForServerWire(current.request, params.serverWireMode);
             if (wireBody === null) {
                 return { committed: false, cancelled: false, wireIndeterminate: true };
             }
@@ -3319,7 +3449,8 @@ export async function retryPendingOutboxOperationV2(params: {
             if (existing && !persisted.request.recipient && isActiveScope()) storage.getState().clearSessionOptimisticThinking(sessionId);
             return { accepted: false };
         }
-        (await setPendingMessageSendState(sessionId, pendingLocalId, 'failed', outboxScope));
+        const refusal = SessionInputAdmissionRejectionCodeV1Schema.safeParse(isPlainObject(e) ? e.code : undefined);
+        await setPendingMessageSendState(sessionId, pendingLocalId, 'failed', outboxScope, refusal.success ? refusal.data : undefined);
         if (existing && !persisted.request.recipient && isActiveScope()) storage.getState().clearSessionOptimisticThinking(sessionId);
         throw e;
     }
@@ -3338,6 +3469,9 @@ export async function updatePendingMessageV2(params: {
     structuredInput?: RawIngressStructuredInputV1 | HappierStructuredInputV1;
     /** Opaque daemon-produced staged-media handles; the canonical writer returns them only after PATCH acceptance. */
     preparedComposerAdmission?: PreparedPendingComposerAdmission;
+    prepareBrokerPress?: (localId: string, text: string, homePictureUploadIds?: readonly string[]) => Promise<{
+        brokerPress: SignedBrokerPressV1; sessionSelection?: AgentSessionSelectionV1;
+    } | undefined>;
     encryption: PendingQueueUpdateEncryption | null;
     wakeProofCredentials?: AuthCredentials | null;
     fetchArtifactWithBody?: (artifactId: string) => Promise<DecryptedArtifact | null>;
@@ -3470,7 +3604,7 @@ export async function updatePendingMessageV2(params: {
         localId: params.replacementLocalId ?? localId,
         settings: areServerAccountScopesEqual(getActiveServerAccountScope(), params.outboxScope)
             ? storage.getState().settings : settingsParse(loadAccountSettings(params.outboxScope).settings) });
-    const storedRecord = await attachPendingWakeProof({ rawRecord: namedRecord, sessionEncryptionMode, sessionEncryption,
+    const { record: storedRecord } = await attachPendingWakeProof({ rawRecord: namedRecord, sessionEncryptionMode, sessionEncryption,
         localId: params.replacementLocalId ?? localId, session, outboxScope: params.outboxScope,
         wakeProofCredentials: recipient ? undefined : params.wakeProofCredentials });
     const writeBody = {
@@ -3495,10 +3629,13 @@ export async function updatePendingMessageV2(params: {
         const beforePatch = (await findPendingOutboxMessage(sessionId, localId, params.outboxScope));
         await assertCurrent();
         if (beforePatch?.operation === 'cancel') throw new Error('Pending cancellation is outstanding');
+        const pictureIds = HomePictureUploadIdsV1Schema.safeParse(storedRecord.meta?.[HOME_PICTURE_UPLOAD_IDS_META_KEY]);
+        const brokerInput = await params.prepareBrokerPress?.(localId, text, pictureIds.data);
+        if (brokerInput) await assertCurrent();
         const response = await request(pendingMessagePath(sessionId, localId, recipient), {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(writeBody),
+            body: JSON.stringify({ ...writeBody, ...brokerInput }),
         });
         if (!response.ok) {
             const rejection = await readPendingAdmissionRejectionError(response);
@@ -3586,8 +3723,9 @@ export async function updatePendingMessageV2(params: {
 export async function updatePendingRequestedActionV2(params: {
     sessionId: string;
     localId: string;
-    requestedAction: PendingRequestedActionV1;
+    requestedAction: PendingMessageRequestedActionV1;
     resumeWhenAvailable?: boolean;
+    authorityCeiling?: 'account_automation';
     serverWireMode?: PendingInputServerWireMode;
     request: (path: string, init?: RequestInit) => Promise<Response>;
     outboxScope: ServerAccountScope;
@@ -3621,7 +3759,8 @@ export async function updatePendingRequestedActionV2(params: {
     }
     const response = await params.request(`${pendingMessagePath(params.sessionId, localId, recipient)}/action`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json',
+            ...(params.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: params.authorityCeiling } : {}) },
         body: JSON.stringify(body),
     });
     if (response.ok) {
@@ -3706,15 +3845,23 @@ export async function deletePendingMessageV2(params: PendingMessageDeletionParam
     const collidingMessages = pendingMessages.filter((message) => message.id === pendingId || message.localId === pendingId);
     const existing = resolvedTarget;
     if (params.withdraw) {
+        const continuingInNewSession = params.withdrawReason === SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1;
         if (params.targetExecutionRunId !== undefined && existing?.recipient?.runId !== params.targetExecutionRunId && existing) {
             return 'delivery_unknown';
         }
         const withdrawalRecipient = params.targetExecutionRunId === undefined
             ? recipient
             : { kind: 'execution_run' as const, runId: params.targetExecutionRunId };
-        if (!existing && collidingMessages.some((message) => message.pendingOutboxScope != null)) return 'delivery_unknown';
+        // Continue can settle uncertain custody only after attempting the Home withdrawal.
+        if (!existing && collidingMessages.some((message) => message.pendingOutboxScope != null)) {
+            if (continuingInNewSession) throw new Error(t('common.requestFailed'));
+            return 'delivery_unknown';
+        }
         return await runPendingEnqueueCommitInOrder(params.outboxScope, sessionId, async () => {
-            if (!await isProjectionOwnerCurrent()) return 'delivery_unknown';
+            if (!await isProjectionOwnerCurrent()) {
+                if (continuingInNewSession) throw new Error(t('common.requestFailed'));
+                return 'delivery_unknown';
+            }
             // Older servers may ignore an unknown DELETE query and still remove
             // the input. The distinct semantic endpoint refuses before mutation.
             const withdraw = (body: Readonly<{ reason?: SessionPendingWithdrawReasonV1 }>) => request(
@@ -3723,24 +3870,51 @@ export async function deletePendingMessageV2(params: PendingMessageDeletionParam
             let response = await withdraw(params.withdrawReason ? { reason: params.withdrawReason } : {});
             // A Home from before the reason refuses the whole request; the message still has to leave.
             if (response.status === 400 && params.withdrawReason) response = await withdraw({});
-            if (response.status === 404) return 'delivery_unknown';
-            await assertPendingResponseOk(response, 'Failed to withdraw pending message');
-            const body: unknown = await response.json().catch(() => undefined);
+            if (response.status !== 404) await assertPendingResponseOk(response, 'Failed to withdraw pending message');
+            const body: unknown = response.status === 404 ? undefined : await response.json().catch(() => undefined);
             const parsed = PendingMessageWithdrawOutcomeV1Schema.safeParse(
                 isPlainObject(body) && body.ok === true ? body.outcome : undefined,
             );
             // An unqualified acknowledgement has no delivery-custody fact.
             // It cannot authorize restoring another copy of the original input.
             const outcome = parsed.success ? parsed.data : 'delivery_unknown';
-            if (outcome !== 'removed') return outcome;
+            let removedProjection = existing;
+            if (
+                outcome === 'delivery_unknown' && !withdrawalRecipient
+                && continuingInNewSession
+            ) {
+                // Use the Home's full list, including any fenced row hidden by the projection.
+                const fresh = await request(`${pendingQueuePath(sessionId)}?includeDiscarded=1&includeNativeAnswers=1`, {
+                    method: 'GET', cache: 'no-store',
+                });
+                await assertPendingResponseOk(fresh, 'Failed to confirm pending withdrawal');
+                const queue = parsePendingRows(await fresh.json().catch(() => undefined), params.outboxScope.serverId);
+                if (!queue?.complete) throw new Error(t('common.requestFailed'));
+                if (queue.rows.some(row => row.localId === localId)) return outcome;
+                const transcript = await readSessionMessageByLocalId(request, sessionId, localId);
+                if (transcript.status !== 404) {
+                    await assertPendingResponseOk(transcript, 'Failed to confirm pending withdrawal');
+                    const body: unknown = await transcript.json().catch(() => undefined);
+                    if (!isPlainObject(body) || !isPlainObject(body.message) || body.message.localId !== localId) {
+                        throw new Error(t('common.requestFailed'));
+                    }
+                    // Home can keep a transcript row after a waiting message is taken back undelivered.
+                    if (body.message.notDelivered === undefined) return 'already_delivered';
+                    const undelivered = SessionMessageNotDeliveredV1Schema.safeParse(body.message.notDelivered);
+                    if (!undelivered.success) throw new Error(t('common.requestFailed'));
+                    if (undelivered.data.reason !== SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1) return 'already_delivered';
+                }
+                removedProjection = findComposerPendingProjection(sessionId, localId, recipient, params.outboxScope)
+                    ?? findPendingOutboxProjection(sessionId, localId, params.outboxScope) ?? existing;
+            } else if (outcome !== 'removed') return outcome;
             markPendingCancellationRequested(params.outboxScope, sessionId, localId);
             await removePendingOutboxMessage(sessionId, localId, params.outboxScope);
             invalidatePendingSnapshotRefresh(params.outboxScope, sessionId);
             markPendingLocalIdDeleted(params.outboxScope, sessionId, localId);
-            if (existing && await isProjectionOwnerCurrent()) {
-                storage.getState().removePendingMessage(sessionId, existing.id);
+            if (removedProjection && await isProjectionOwnerCurrent()) {
+                storage.getState().removePendingMessage(sessionId, removedProjection.id);
             }
-            return outcome;
+            return 'removed';
         });
     }
     if (!existing && collidingMessages.some((message) => message.pendingOutboxScope != null)) return;
@@ -3866,7 +4040,10 @@ export async function dismissPendingDeliveryV2(params: {
     isOutboxScopeCurrent?: () => boolean | Promise<boolean>;
 }): Promise<void> {
     const { sessionId, pendingId, encryption, request } = params;
-    const { localId, recipient } = (await resolvePendingMutationIdentity(sessionId, pendingId, params.outboxScope, params.targetExecutionRunId));
+    const { target, localId, recipient } = await resolvePendingMutationIdentity(sessionId, pendingId, params.outboxScope, params.targetExecutionRunId);
+    if (target?.pendingExternalHandoffUnconfirmed) {
+        await requestPendingDeliveryBlock(request, pendingMessagePath(sessionId, localId, recipient), 'delivery_outcome_uncertain');
+    }
 
     const response = await request(`${pendingMessagePath(sessionId, localId, recipient)}/delivery/dismiss`, {
         method: 'POST',
@@ -3876,11 +4053,27 @@ export async function dismissPendingDeliveryV2(params: {
     if (!response.ok) {
         await assertPendingResponseOk(response, 'Failed to dismiss pending delivery');
     }
+    if (target?.pendingExternalHandoffUnconfirmed && (!params.isOutboxScopeCurrent || await params.isOutboxScopeCurrent())) {
+        removePendingOutboxProjectionIfOwned(sessionId, localId, params.outboxScope);
+    }
     invalidatePendingSnapshotRefresh(params.outboxScope, sessionId);
     await fetchAndApplyPendingMessagesV2({
         sessionId, recipient, encryption, request, outboxScope: params.outboxScope,
         isOutboxScopeCurrent: params.isOutboxScopeCurrent,
     });
+}
+
+async function requestPendingDeliveryBlock(
+    request: (path: string, init?: RequestInit) => Promise<Response>,
+    path: string,
+    reason: PendingDeliveryBlockedReason,
+): Promise<void> {
+    const response = await request(`${path}/delivery/block`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason }),
+    });
+    if (!response.ok) await assertPendingResponseOk(response, 'Failed to block pending delivery');
 }
 
 export async function blockPendingDeliveryV2(params: {
@@ -3893,21 +4086,25 @@ export async function blockPendingDeliveryV2(params: {
     isOutboxScopeCurrent?: () => boolean | Promise<boolean>;
 }): Promise<void> {
     const { sessionId, pendingId, reason, encryption, request } = params;
-    const { localId, recipient } = (await resolvePendingMutationIdentity(sessionId, pendingId, params.outboxScope));
+    const { target, localId, recipient } = await resolvePendingMutationIdentity(sessionId, pendingId, params.outboxScope);
 
-    const response = await request(`${pendingMessagePath(sessionId, localId, recipient)}/delivery/block`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason }),
-    });
-    if (!response.ok) {
-        await assertPendingResponseOk(response, 'Failed to block pending delivery');
+    try {
+        await requestPendingDeliveryBlock(request, pendingMessagePath(sessionId, localId, recipient), reason);
+        invalidatePendingSnapshotRefresh(params.outboxScope, sessionId);
+        await fetchAndApplyPendingMessagesV2({
+            sessionId, recipient, encryption, request, outboxScope: params.outboxScope,
+            isOutboxScopeCurrent: params.isOutboxScopeCurrent,
+        });
+    } catch (error) {
+        // Keep the reservation and its identity. A recovery action must still settle it with Home.
+        const scopeCurrent = await Promise.resolve().then(() => params.isOutboxScopeCurrent?.() ?? true).catch(() => false);
+        const existing = scopeCurrent && revalidateResolvedPendingMutationTarget(sessionId, target, localId, params.outboxScope);
+        if (existing && existing.pendingDeliveryStatus === 'external_handoff' && !existing.pendingExternalHandoffUnconfirmed
+            && isPendingMessageForRecipient(existing, recipient) && isPendingOutboxProjectionInScope(existing, params.outboxScope)) {
+            storage.getState().upsertPendingMessage(sessionId, { ...existing, pendingExternalHandoffUnconfirmed: true });
+        }
+        throw error;
     }
-    invalidatePendingSnapshotRefresh(params.outboxScope, sessionId);
-    await fetchAndApplyPendingMessagesV2({
-        sessionId, recipient, encryption, request, outboxScope: params.outboxScope,
-        isOutboxScopeCurrent: params.isOutboxScopeCurrent,
-    });
 }
 
 export async function sendPendingDeliveryAsNewV2(params: {
@@ -3920,7 +4117,10 @@ export async function sendPendingDeliveryAsNewV2(params: {
     isOutboxScopeCurrent?: () => boolean | Promise<boolean>;
 }): Promise<string> {
     const { sessionId, pendingId, encryption, request } = params;
-    const { localId, recipient } = (await resolvePendingMutationIdentity(sessionId, pendingId, params.outboxScope, params.targetExecutionRunId));
+    const { target, localId, recipient } = await resolvePendingMutationIdentity(sessionId, pendingId, params.outboxScope, params.targetExecutionRunId);
+    if (target?.pendingExternalHandoffUnconfirmed) {
+        await requestPendingDeliveryBlock(request, pendingMessagePath(sessionId, localId, recipient), 'delivery_outcome_uncertain');
+    }
 
     const response = await request(`${pendingMessagePath(sessionId, localId, recipient)}/delivery/send-as-new`, {
         method: 'POST',
@@ -3945,6 +4145,9 @@ export async function sendPendingDeliveryAsNewV2(params: {
     // `apiSocket.request` can answer from exactly such an older read and which would otherwise
     // republish the DISCARDED original while omitting the replacement.
     recordAcceptance(newLocalId);
+    if (target?.pendingExternalHandoffUnconfirmed && (!params.isOutboxScopeCurrent || await params.isOutboxScopeCurrent())) {
+        removePendingOutboxProjectionIfOwned(sessionId, localId, params.outboxScope);
+    }
     await fetchAndApplyPendingMessagesV2({
         sessionId, recipient, encryption, request, outboxScope: params.outboxScope,
         isOutboxScopeCurrent: params.isOutboxScopeCurrent,
@@ -4073,8 +4276,13 @@ export async function reorderPendingMessagesV2(params: {
         await assertPendingResponseOk(response, 'Failed to reorder pending messages');
     }
     invalidatePendingSnapshotRefresh(params.outboxScope, sessionId);
-    await fetchAndApplyPendingMessagesV2({
-        sessionId, recipient, encryption, request, outboxScope: params.outboxScope,
-        isOutboxScopeCurrent: params.isOutboxScopeCurrent,
-    });
+    try {
+        await fetchAndApplyPendingMessagesV2({
+            sessionId, recipient, encryption, request, outboxScope: params.outboxScope,
+            isOutboxScopeCurrent: params.isOutboxScopeCurrent,
+        });
+    } catch {
+        // The Home already accepted the order. The reader reports its own failure.
+        log.log('Pending reorder refresh failed after acknowledgement');
+    }
 }

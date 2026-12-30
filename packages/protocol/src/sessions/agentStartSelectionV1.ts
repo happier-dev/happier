@@ -6,6 +6,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { PersonalSessionModelRefSchema } from '../providers/selection/v2.js';
 import { SessionActionRpcOriginV1Schema } from '../rpc/socketWorkspaceSyncRoutingV1.js';
 import { TeamCredentialProviderModelSelectionV1Schema } from '../teams/credentials/resourceV1.js';
+import { readRequesterSessionRuntimeRefusalCode, REQUESTER_SESSION_RUNTIME_REFUSAL_PREVIEWS } from './control/runtimeIssueV1.js';
 import { z } from '../zodRuntimePolicy.js';
 
 const turnIdSchema = lazyZodSchema(() => SessionActionRpcOriginV1Schema.shape.sourceTurnId);
@@ -66,6 +67,8 @@ export async function readRolesOnSessionSetupV1(reviewers: readonly SessionSetup
 
 /** Why a start can't run like its Session: the cause the Session gave, or that it gave no answer. `what` starts a sentence, like "the Run". */
 export function describeSessionSelectionUnavailableV1(what: string, failureCause?: Readonly<{ errorCode?: string | null }>): string {
+  const refusal = readRequesterSessionRuntimeRefusalCode(failureCause?.errorCode);
+  if (refusal) return `The Session can’t run on its model right now, so ${what} can’t either. ${REQUESTER_SESSION_RUNTIME_REFUSAL_PREVIEWS[refusal]}`;
   return failureCause?.errorCode
     ? `The Session can’t run on its model right now (${failureCause.errorCode}), so ${what} can’t either. Try again, solve that in the Session, or choose a model or an account for ${what}.`
     : `The Session didn’t say which model it runs on, so ${what} can’t use the same one. Its computer may be offline, or the Session may have ended. Send the Session a message and try again, or choose a model or an account for ${what}.`;

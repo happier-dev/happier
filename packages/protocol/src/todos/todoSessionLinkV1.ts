@@ -1,93 +1,208 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { retainStoredFields } from '../json/retainStoredFields.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
-import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '../plugins/actions/protocolComposableSchema.js';
-import { TaskResourceErrorV1Schema, TaskResourceV1Schema } from './taskResourceV1.js';
+import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion, type ProtocolComposableSchema } from '../plugins/actions/protocolComposableSchema.js';
+import { TaskResourceAddressV1Schema, TaskResourceErrorV1Schema, TaskResourceVersionV1Schema } from './taskResourceV1.js';
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
-import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
+import { WorkerKeptArtifactAddressV1ProtocolSchema } from '../sessions/relations/workerUpdateV1.js';
+import { DiscussionAddressV1Schema } from '../discussions/references.js';
+import { WorkSpendingLimitV1Schema } from '../usage/workSpendingLimitV1.js';
 export * from './todoLabelColoursV1.js';
+export { WorkerKeptArtifactAddressV1ProtocolSchema } from '../sessions/relations/workerUpdateV1.js';
 const scopeIdentity = z.strictObject({ serverId: z.string().check(z.minLength(1)), accountId: z.string().check(z.minLength(1)) });
 const sessionIdentity = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(scopeIdentity, { sessionId: z.string().check(z.minLength(1)) }));
 const linkedSession = z.strictObject({ title: z.string(), linkedAt: z.number(), session: z.optional(sessionIdentity) });
 export const TodoStateV1Schema = lazyZodSchema(() => z.enum(['backlog', 'unstarted', 'started', 'ready_for_review', 'completed', 'canceled']));
 export type TodoStateV1 = z.infer<typeof TodoStateV1Schema>;
 const taskIdentity = defineProtocolString({ minLength: 1 });
+const askAccount = z.string().check(z.minLength(1));
+export const TodoAskChangeV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ ask: askAccount }), z.enum(['take', 'not_now', 'take_back']),
+]));
+export type TodoAskChangeV1 = z.infer<typeof TodoAskChangeV1Schema>;
 export const TodoClaimAttemptBindingV1ProtocolSchema = defineProtocolObject({
   sessionId: taskIdentity, runId: taskIdentity.optional(),
 }, { policy: 'closed' });
 export type TodoClaimAttemptBindingV1 = ReturnType<typeof TodoClaimAttemptBindingV1ProtocolSchema.parse>;
-const taskPullRequest = defineProtocolObject({ url: taskIdentity }, { policy: 'closed' });
+export const TodoOutsideTaskAddressV1ProtocolSchema = projectZodProtocolSchema(TaskResourceAddressV1Schema);
+export const TodoOutsideTakeClaimV1ProtocolSchema = defineProtocolObject({
+  kind: defineProtocolLiteral('take'), attemptBinding: TodoClaimAttemptBindingV1ProtocolSchema,
+  takeKey: taskIdentity, replay: TodoOutsideTaskAddressV1ProtocolSchema.optional(),
+}, { policy: 'closed' });
+const outsideTaskChoice = defineProtocolObject({
+  task: TodoOutsideTaskAddressV1ProtocolSchema, title: defineProtocolString(),
+}, { policy: 'closed' });
+export const TodoOutsideTakeSelectionV1ProtocolSchema = defineProtocolUnion([
+  defineProtocolObject({
+    status: defineProtocolLiteral('task_claimed'), task: TodoOutsideTaskAddressV1ProtocolSchema,
+    holder: TodoClaimAttemptBindingV1ProtocolSchema,
+  }, { policy: 'closed' }),
+  defineProtocolObject({
+    status: defineProtocolLiteral('task_choices'), choices: defineProtocolArray(outsideTaskChoice),
+  }, { policy: 'closed' }),
+]);
+export const TodoOutsideTakeRefusalV1ProtocolSchema = defineProtocolObject({
+  status: defineProtocolLiteral('refused'), reason: defineProtocolString(), task: TodoOutsideTaskAddressV1ProtocolSchema.optional(),
+}, { policy: 'closed' });
+export const TodoOutsideTakeFailureV1ProtocolSchema = defineProtocolUnion([
+  TodoOutsideTakeSelectionV1ProtocolSchema,
+  TodoOutsideTakeRefusalV1ProtocolSchema,
+  defineProtocolObject({
+    status: defineProtocolUnion([defineProtocolLiteral('failed'), defineProtocolLiteral('uncertain')]),
+    reason: defineProtocolString(),
+  }, { policy: 'closed' }),
+  defineProtocolObject({ status: defineProtocolLiteral('unavailable') }, { policy: 'closed' }),
+]);
+export type TodoOutsideTakeFailureV1 = ReturnType<typeof TodoOutsideTakeFailureV1ProtocolSchema.parse>;
+const taskCommit = projectZodProtocolSchema(ScmCommitOidSchema);
+const taskPullRequest = defineProtocolObject({ url: taskIdentity, headSha: taskCommit.optional() }, { policy: 'closed' });
+const taskVersion: ProtocolComposableSchema<number> = projectZodProtocolSchema(TaskResourceVersionV1Schema);
+const taskResults = defineProtocolArray(WorkerKeptArtifactAddressV1ProtocolSchema);
+const deploymentOutcome = defineProtocolUnion([defineProtocolLiteral('clean'), defineProtocolLiteral('regression')]);
+export const TodoAcceptanceActorV1ProtocolSchema = defineProtocolUnion([
+  defineProtocolObject({ kind: defineProtocolLiteral('person'), accountId: taskIdentity }, { policy: 'closed' }),
+  defineProtocolObject({ kind: defineProtocolLiteral('session'), sessionId: taskIdentity }, { policy: 'closed' }),
+  defineProtocolObject({ kind: defineProtocolLiteral('workflowRun'), runId: taskIdentity }, { policy: 'closed' }),
+]);
+export type TodoAcceptanceActorV1 = ReturnType<typeof TodoAcceptanceActorV1ProtocolSchema.parse>;
+const taskReturnAcceptance = defineProtocolObject({
+  returnVersion: taskVersion,
+  attempt: TodoClaimAttemptBindingV1ProtocolSchema,
+  acceptedBy: TodoAcceptanceActorV1ProtocolSchema,
+}, { policy: 'closed' });
 const taskDeploymentTarget = defineProtocolObject({ environmentId: taskIdentity, projectSourceId: taskIdentity }, { policy: 'closed' });
 const taskFinishMode = defineProtocolUnion([
   defineProtocolLiteral('leave_in_review'), defineProtocolLiteral('mark_completed_on_merge'),
 ]);
 const taskFinishFields = {
-  kind: taskFinishMode, prRef: taskPullRequest, sentryIssueId: taskIdentity.optional(), deployTo: taskDeploymentTarget.optional(),
+  prRef: taskPullRequest,
+  requireAccept: defineProtocolLiteral(true).optional(), requireCleanDeployment: defineProtocolLiteral(true).optional(),
+  sentryIssueRef: TriageEntryRefV1Schema.optional(), deployTo: taskDeploymentTarget.optional(),
 };
-const taskFinish = defineProtocolObject(taskFinishFields, { policy: 'closed' });
+const taskFinish = defineProtocolObject({ ...taskFinishFields, kind: taskFinishMode.optional() }, { policy: 'closed' });
+const taskReturnClaim = defineProtocolObject({
+  kind: defineProtocolLiteral('result'), report: defineProtocolString().optional(), branch: taskIdentity.optional(),
+  results: taskResults.optional(), finish: taskFinish.optional(),
+}, { policy: 'closed' });
 const taskHandoff = defineProtocolObject({
-  ...taskFinishFields, taskId: taskIdentity, attempt: TodoClaimAttemptBindingV1ProtocolSchema,
-  mergeCommitSha: projectZodProtocolSchema(ScmCommitOidSchema).optional(), deploymentId: taskIdentity.optional(),
+  ...taskFinishFields, kind: taskFinishMode, taskId: taskIdentity, attempt: TodoClaimAttemptBindingV1ProtocolSchema,
+  returnVersion: taskVersion.optional(), mergeCommitSha: taskCommit.optional(), deploymentId: taskIdentity.optional(),
+  deploymentOutcome: deploymentOutcome.optional(),
 }, { policy: 'closed' });
 export const TodoClaimMutationV1ProtocolSchema = defineProtocolUnion([
   defineProtocolObject({ kind: defineProtocolLiteral('take'), attemptBinding: TodoClaimAttemptBindingV1ProtocolSchema.optional(),
-    replaceAttempt: TodoClaimAttemptBindingV1ProtocolSchema.optional() }, { policy: 'closed' }),
-  defineProtocolObject({ kind: defineProtocolLiteral('release') }, { policy: 'closed' }),
-  defineProtocolObject({ kind: defineProtocolLiteral('result'), report: defineProtocolString().optional(),
-    branch: taskIdentity.optional(), finish: taskFinish.optional() }, { policy: 'closed' }),
+    replaceAttempt: TodoClaimAttemptBindingV1ProtocolSchema.optional(), takeKey: taskIdentity.optional() }, { policy: 'closed' }),
+  defineProtocolObject({ kind: defineProtocolLiteral('release'), attemptBinding: TodoClaimAttemptBindingV1ProtocolSchema.optional() }, { policy: 'closed' }),
+  taskReturnClaim,
   defineProtocolObject({ kind: defineProtocolLiteral('merge') }, { policy: 'closed' }),
+  defineProtocolObject({ kind: defineProtocolLiteral('accept'), returnVersion: taskVersion }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('deployment'), deploymentId: taskIdentity,
-    comparison: defineProtocolUnion([defineProtocolLiteral('clean'), defineProtocolLiteral('regression')]).optional(),
+    comparison: deploymentOutcome.optional(),
   }, { policy: 'closed' }),
 ]);
 export type TodoClaimMutationV1 = ReturnType<typeof TodoClaimMutationV1ProtocolSchema.parse>;
-export const TodoReadinessReasonV1ProtocolSchema = defineProtocolUnion([
-  defineProtocolLiteral('task_terminal'), defineProtocolLiteral('task_review_pending'), defineProtocolLiteral('task_claimed'),
-  defineProtocolLiteral('blocker_unreadable'), defineProtocolLiteral('blocker_not_terminal'),
-]);
-export const TodoReadinessV1ProtocolSchema = defineProtocolUnion([
-  defineProtocolObject({ ready: defineProtocolLiteral(true) }, { policy: 'closed' }),
-  defineProtocolObject({ ready: defineProtocolLiteral(false), reason: TodoReadinessReasonV1ProtocolSchema }, { policy: 'closed' }),
-]);
-export type TodoReadinessV1 = ReturnType<typeof TodoReadinessV1ProtocolSchema.parse>;
 export const TodoAssigneeV1ProtocolSchema = defineProtocolUnion([
   defineProtocolObject({ kind: defineProtocolLiteral('person'), accountId: taskIdentity }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('session'), sessionId: taskIdentity }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('bot'), botId: taskIdentity }, { policy: 'closed' }),
 ]);
+const todoHold = defineProtocolObject({
+  at: defineProtocolNumber(), by: TodoAssigneeV1ProtocolSchema, reason: defineProtocolString().optional(),
+}, { policy: 'closed' });
+const onHoldReason = defineProtocolLiteral('on_hold');
+const ordinaryReadinessReasons = [
+  defineProtocolLiteral('task_terminal'), defineProtocolLiteral('task_review_pending'), defineProtocolLiteral('task_claimed'),
+  defineProtocolLiteral('task_group'),
+  defineProtocolLiteral('blocker_unreadable'), defineProtocolLiteral('blocker_not_terminal'),
+] as const;
+export const TodoReadinessReasonV1ProtocolSchema = defineProtocolUnion([...ordinaryReadinessReasons, onHoldReason]);
+export const TodoReadinessV1ProtocolSchema = defineProtocolUnion([
+  defineProtocolObject({ ready: defineProtocolLiteral(true) }, { policy: 'closed' }),
+  defineProtocolObject({ ready: defineProtocolLiteral(false), reason: defineProtocolUnion(ordinaryReadinessReasons) }, { policy: 'closed' }),
+  defineProtocolObject({ ready: defineProtocolLiteral(false), reason: onHoldReason, taskId: taskIdentity, hold: todoHold }, { policy: 'closed' }),
+]);
+export type TodoReadinessV1 = ReturnType<typeof TodoReadinessV1ProtocolSchema.parse>;
+/** What moving or deleting a Task would do, and the exact graph that answer is about. */
+const taskGraphPreviewTask = defineProtocolObject({
+  taskId: defineProtocolString({ minLength: 1 }), title: defineProtocolString(),
+}, { policy: 'closed' });
+export const InternalTaskGraphPreviewV1ProtocolSchema = defineProtocolObject({
+  children: defineProtocolNumber({ integer: true, minimum: 0 }),
+  released: defineProtocolArray(taskGraphPreviewTask),
+  revision: defineProtocolString({ minLength: 1 }),
+  group: defineProtocolLiteral(true).optional(),
+  parent: taskGraphPreviewTask.optional(),
+  incomplete: defineProtocolLiteral(true).optional(),
+}, { policy: 'closed' });
 const todoClaimAttempt = asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema);
+const taskCreateFacts = {
+  about: z.optional(asProtocolZod(TriageEntryRefV1Schema)),
+};
 const taskFields = {
   notes: z.optional(z.string()), owner: z.optional(z.string().check(z.minLength(1))), dueAt: z.optional(z.number()),
   assignee: z.optional(asProtocolZod(TodoAssigneeV1ProtocolSchema)),
   parentId: z.optional(z.string().check(z.minLength(1))),
+  discussion: z.optional(DiscussionAddressV1Schema),
+  group: z.optional(z.literal(true)),
   // Personal ids retain their existing stored shape; other sources keep their
   // complete canonical identity, never a provider id stripped of its scope.
   blockedBy: z.optional(z.array(z.union([z.string().check(z.minLength(1)), asProtocolZod(TriageEntryRefV1Schema)]))),
   labels: z.optional(z.array(z.string())), links: z.optional(z.array(z.strictObject({ url: z.string(), title: z.optional(z.string()) }))),
+  workSpendingLimit: z.optional(WorkSpendingLimitV1Schema),
 };
 /** The existing todo.<id> record, including released bare Session-key links. */
-export const TodoItemV1Schema = lazyZodSchema(() => z.strictObject({
+const TodoItemBodyV1Schema = lazyZodSchema(() => z.strictObject({
+  ask: z.optional(z.strictObject({ to: askAccount, by: askAccount, at: z.number(),
+    answer: z.optional(z.enum(['taken', 'not_now'])), answeredAt: z.optional(z.number()) })),
   id: z.string().check(z.minLength(1)), title: z.string(), done: z.boolean(), createdAt: z.number(), updatedAt: z.number(),
   completedAt: z.optional(z.number()), linkedSessions: z.optional(z.record(z.string(), linkedSession)),
   attemptBinding: z.optional(todoClaimAttempt), claimedAt: z.optional(z.number()),
-  settledClaim: z.optional(z.strictObject({ attempt: todoClaimAttempt, expectedVersion: TaskResourceV1Schema.shape.version })),
+  // Outgoing workers still count toward Usage after the active claim or last return is replaced.
+  previousWorkerSessionIds: z.optional(z.array(z.string().check(z.minLength(1)))),
+  takeReceipt: z.optional(z.strictObject({ key: z.string().check(z.minLength(1)), requester: z.string().check(z.minLength(1)) })),
   runLink: z.optional(z.strictObject({ sessionId: z.string().check(z.minLength(1)), runId: z.string().check(z.minLength(1)) })),
-  report: z.optional(z.string()), branch: z.optional(z.string().check(z.minLength(1))),
+  report: z.optional(z.string()), branch: z.optional(z.string().check(z.minLength(1))), results: z.optional(asProtocolZod(taskResults)),
   planWorker: z.optional(z.strictObject({
-    approvalProfileId: z.optional(ApprovalProfileIdV1Schema),
     baseFromTaskId: z.optional(z.string().check(z.minLength(1))),
   })),
+  /** On the root of a saved plan: which offer it came from, and a digest of the work as the agent wrote it. */
+  planOrigin: z.optional(z.strictObject({
+    sessionId: z.string().check(z.minLength(1)),
+    // A later release may save from another kind of source; the Task stays readable here.
+    source: z.strictObject({ kind: z.string().check(z.minLength(1)), id: z.string().check(z.minLength(1)) }),
+    digest: z.string().check(z.minLength(1)),
+  })),
   handoff: z.optional(asProtocolZod(taskHandoff)),
-  ...taskFields, state: z.optional(TodoStateV1Schema), createdBy: z.optional(z.string().check(z.minLength(1))),
+  /** Every accepted return, with or without a PR. A replaced return keeps its own. */
+  returnAcceptances: z.optional(asProtocolZod(defineProtocolArray(taskReturnAcceptance))),
+  hold: z.optional(asProtocolZod(todoHold)),
+  workSpendingLimitReachedAt: z.optional(z.number().check(z.int(), z.minimum(0))),
+  ...taskFields, ...taskCreateFacts, state: z.optional(TodoStateV1Schema), createdBy: z.optional(z.string().check(z.minLength(1))),
   labelChange: z.optional(z.strictObject({
     version: z.number().check(z.int(), z.nonnegative()), occurredAt: z.number().check(z.int(), z.nonnegative()),
   })),
 }));
+export const TodoItemV1Schema = lazyZodSchema(() => z.extend(TodoItemBodyV1Schema, {
+  settledClaim: z.optional(z.strictObject({
+    attempt: todoClaimAttempt, expectedVersion: z.optional(TaskResourceVersionV1Schema),
+    returnReceipt: z.optional(z.strictObject({
+      state: TodoStateV1Schema, claim: asProtocolZod(taskReturnClaim), todo: TodoItemBodyV1Schema,
+    })),
+  })),
+}));
 export const TodoItemV1StoredSchema = createStoredReadSchema(TodoItemV1Schema);
 export type TodoItemV1 = z.infer<typeof TodoItemV1Schema>;
+
+/** Use the current Session assignee, then the origin retained with the saved plan. */
+export function readTodoLeadSessionIdV1(
+  todo: Readonly<Pick<TodoItemV1, 'assignee' | 'planOrigin'>>,
+): string | null {
+  return todo.assignee?.kind === 'session' ? todo.assignee.sessionId : todo.planOrigin?.sessionId ?? null;
+}
 /** Existing todo.index order; completed tasks retain their separate newest-first list. */
 export const TodoIndexV1Schema = lazyZodSchema(() => z.strictObject({
   undoneOrder: z.array(z.string()), completedOrder: z.array(z.string()),
@@ -95,7 +210,7 @@ export const TodoIndexV1Schema = lazyZodSchema(() => z.strictObject({
 export const TodoIndexV1StoredSchema = createStoredReadSchema(TodoIndexV1Schema);
 export type TodoIndexV1 = z.infer<typeof TodoIndexV1Schema>;
 export const TodoCreateInputV1Schema = lazyZodSchema(() => z.strictObject({
-  id: z.string().check(z.minLength(1)), title: z.string(), ...taskFields,
+  id: z.string().check(z.minLength(1)), title: z.string(), ...taskFields, ...taskCreateFacts,
   state: z.optional(TodoStateV1Schema),
   createdBy: z.optional(z.string().check(z.minLength(1))),
 }));
@@ -115,20 +230,99 @@ export function resolveTodoStateV1(todo: Pick<TodoItemV1, 'done' | 'state'>): To
   return terminal ? 'unstarted' : (todo.state ?? 'unstarted');
 }
 
+export function isTodoBlockerFinishedV1(state: TodoStateV1 | undefined): boolean {
+  return state === 'completed' || state === 'canceled';
+}
+
 type TodoBlocker = NonNullable<TodoItemV1['blockedBy']>[number];
 
+type TodoReadinessTask = Pick<TodoItemV1, 'id' | 'done' | 'state' | 'parentId' | 'group'>;
+
+/** One projection per admitted inventory. A phase's own mark never settles its children. */
+export function createTodoBlockerStateReaderV1(
+  tasks: readonly { ownerAccountId: string; todo: TodoReadinessTask }[],
+  completeOwnerAccountId: string | undefined,
+  incompleteOwners: ReadonlySet<string>,
+): (ownerAccountId: string, taskId: string) => TodoStateV1 | undefined {
+  const owners = new Map<string, { tasks: Map<string, TodoReadinessTask>; children: Map<string, string[]> }>();
+  for (const { ownerAccountId, todo } of tasks) {
+    let owner = owners.get(ownerAccountId);
+    if (!owner) {
+      owner = { tasks: new Map(), children: new Map() };
+      owners.set(ownerAccountId, owner);
+    }
+    owner.tasks.set(todo.id, todo);
+    if (todo.parentId !== undefined) {
+      const children = owner.children.get(todo.parentId);
+      if (children) children.push(todo.id);
+      else owner.children.set(todo.parentId, [todo.id]);
+    }
+  }
+  const resolved = new Map<string, Map<string, TodoStateV1 | undefined>>();
+  return (ownerAccountId, taskId) => {
+    const owner = owners.get(ownerAccountId);
+    const root = owner?.tasks.get(taskId);
+    if (!owner || !root) return undefined;
+    if (!root.group) return resolveTodoStateV1(root);
+    const complete = ownerAccountId === completeOwnerAccountId;
+    if (complete && incompleteOwners.has(ownerAccountId)) return undefined;
+    let states = resolved.get(ownerAccountId);
+    if (!states) {
+      states = new Map();
+      resolved.set(ownerAccountId, states);
+    }
+    const visit = (id: string): TodoStateV1 | undefined => {
+      if (states.has(id)) return states.get(id);
+      const todo = owner.tasks.get(id);
+      if (!todo) return undefined;
+      // Older graphs can contain a membership cycle. Its completion can't be proved.
+      states.set(id, undefined);
+      const children = owner.children.get(id);
+      const ownState = resolveTodoStateV1(todo);
+      const ownOpen = !todo.group && !isTodoBlockerFinishedV1(ownState);
+      let state: TodoStateV1 | undefined = ownOpen || (todo.group && complete && children === undefined) ? 'unstarted' : undefined;
+      if (state === undefined) {
+        let allTerminal = complete;
+        for (const child of children ?? []) {
+          const childState = visit(child);
+          if (childState !== undefined && !isTodoBlockerFinishedV1(childState)) {
+            state = 'unstarted';
+            break;
+          }
+          if (childState === undefined) allTerminal = false;
+        }
+        if (allTerminal) state ??= 'completed';
+      }
+      states.set(id, state);
+      return state;
+    };
+    return visit(taskId);
+  };
+}
+
 /** Evaluate only admitted blocker states. Missing and unreadable blockers remain unresolved. */
-export function resolveTodoReadinessV1(todo: Pick<TodoItemV1, 'done' | 'state' | 'attemptBinding' | 'blockedBy'>,
-  readBlockerState: (blocker: TodoBlocker) => TodoStateV1 | undefined): TodoReadinessV1 {
+export function resolveTodoReadinessV1(todo: Pick<TodoItemV1, 'done' | 'state' | 'attemptBinding' | 'blockedBy' | 'group'>,
+  graph: {
+    blockerState: (blocker: TodoBlocker) => TodoStateV1 | undefined;
+    ancestors?: readonly Pick<TodoItemV1, 'blockedBy'>[] | null;
+    hold: () => { taskId: string; hold: NonNullable<TodoItemV1['hold']> } | 'unreadable' | undefined;
+  }): TodoReadinessV1 {
   if (todo.done) return { ready: false, reason: 'task_terminal' };
-  if (resolveTodoStateV1(todo) === 'ready_for_review') return { ready: false, reason: 'task_review_pending' };
+  const hold = graph.hold();
+  if (hold === 'unreadable') return { ready: false, reason: 'blocker_unreadable' };
+  if (hold !== undefined) return { ready: false, reason: 'on_hold', ...hold };
+  if (todo.group) return { ready: false, reason: 'task_group' };
+  if (graph.ancestors === null) return { ready: false, reason: 'blocker_unreadable' };
   let blocked = false;
-  for (const blocker of todo.blockedBy ?? []) {
-    const state = readBlockerState(blocker);
-    if (state === undefined) return { ready: false, reason: 'blocker_unreadable' };
-    if (state !== 'completed' && state !== 'canceled') blocked = true;
+  for (const source of [todo, ...(graph.ancestors ?? [])]) {
+    for (const blocker of source.blockedBy ?? []) {
+      const state = graph.blockerState(blocker);
+      if (state === undefined) return { ready: false, reason: 'blocker_unreadable' };
+      if (!isTodoBlockerFinishedV1(state)) blocked = true;
+    }
   }
   if (blocked) return { ready: false, reason: 'blocker_not_terminal' };
+  if (resolveTodoStateV1(todo) === 'ready_for_review') return { ready: false, reason: 'task_review_pending' };
   return todo.attemptBinding ? { ready: false, reason: 'task_claimed' } : { ready: true };
 }
 
@@ -147,87 +341,215 @@ export function deriveTodoClaimReleaseV1(claim: Pick<TodoItemV1, 'attemptBinding
   return null;
 }
 
+/** Bind work that has already been admitted to a Session attempt. */
+export function bindTodoClaimV1(todo: TodoItemV1, attemptBinding: TodoClaimAttemptBindingV1, now: number): TodoItemV1 {
+  return { ...transitionTodoItemV1(todo, 'started', now), attemptBinding, claimedAt: now,
+    assignee: { kind: 'session', sessionId: attemptBinding.sessionId } };
+}
+
+function rememberTodoWorker(todo: TodoItemV1, attempt: TodoClaimAttemptBindingV1 | undefined): void {
+  if (!attempt || todo.previousWorkerSessionIds?.includes(attempt.sessionId)) return;
+  todo.previousWorkerSessionIds = [...(todo.previousWorkerSessionIds ?? []), attempt.sessionId];
+}
+
+/** Takes the Task from the Session that had it. A job keeps its lead, and whoever was only assigned stays. */
+function clearTodoWorkerAssignee(todo: TodoItemV1, attempt: TodoClaimAttemptBindingV1 | undefined): void {
+  if (!todo.group && attempt && todo.assignee?.kind === 'session' && todo.assignee.sessionId === attempt.sessionId) delete todo.assignee;
+}
+
 /** Take and release keep the last published result. A new result replaces it whole, so two attempts' facts never mix. */
 export function transitionTodoClaimV1(todo: TodoItemV1, state: TodoStateV1,
   claim: Extract<TodoClaimMutationV1, { kind: 'take' | 'release' | 'result' }>,
   claimant: TodoClaimAttemptBindingV1 | undefined, readiness: TodoReadinessV1 | undefined, now: number):
-  { ok: true; todo: TodoItemV1 } | { ok: false; reason: 'invalid_input' | 'task_claim_lost' | 'task_not_ready' } {
+  { ok: true; todo: TodoItemV1 } | { ok: false; reason: 'invalid_input' | 'task_claim_lost' | 'task_not_ready' | Extract<TodoReadinessV1, { ready: false }>['reason'] } {
   if (claim.kind === 'take') {
     if (state !== 'started') return { ok: false, reason: 'invalid_input' };
     const attemptBinding = claim.attemptBinding ?? claimant;
     if (!attemptBinding) return { ok: false, reason: 'task_claim_lost' };
-    if (claim.replaceAttempt && !sameTodoAttempt(claim.replaceAttempt, todo.attemptBinding)) return { ok: false, reason: 'task_claim_lost' };
-    if (readiness?.ready !== true && !(claim.replaceAttempt && readiness?.reason === 'task_claimed')) {
+    if (claim.replaceAttempt && !sameTodoAttempt(claim.replaceAttempt, todo.attemptBinding ?? todo.settledClaim?.attempt)) {
+      return { ok: false, reason: 'task_claim_lost' };
+    }
+    const reason = readiness?.ready === false ? readiness.reason : undefined;
+    const canReplace = claim.replaceAttempt && (reason === 'task_claimed' || reason === 'task_review_pending');
+    if (readiness?.ready !== true && !canReplace) {
+      if (claim.takeKey !== undefined && reason !== undefined
+        && (['task_claimed', 'on_hold'] as readonly string[]).includes(reason)) return { ok: false, reason };
       return { ok: false, reason: 'task_not_ready' };
     }
-    return { ok: true, todo: { ...transitionTodoItemV1(todo, state, now), attemptBinding, claimedAt: now,
-      assignee: { kind: 'session', sessionId: attemptBinding.sessionId },
-      ...(attemptBinding.runId === undefined ? {} : { runLink: { sessionId: attemptBinding.sessionId, runId: attemptBinding.runId } }),
-    } };
+    const updated = bindTodoClaimV1(todo, attemptBinding, now);
+    if (todo.attemptBinding?.sessionId !== attemptBinding.sessionId) rememberTodoWorker(updated, todo.attemptBinding);
+    delete updated.takeReceipt;
+    return { ok: true, todo: updated };
   }
   if (claim.kind === 'result') {
     if (state !== 'ready_for_review' && state !== 'completed') return { ok: false, reason: 'invalid_input' };
     if (!sameTodoAttempt(claimant, todo.attemptBinding)) return { ok: false, reason: 'task_claim_lost' };
-  } else if (state !== 'unstarted' || !todo.attemptBinding) {
-    return { ok: false, reason: 'invalid_input' };
+  } else {
+    if (state !== 'unstarted' || !todo.attemptBinding) return { ok: false, reason: 'invalid_input' };
+    if (claim.attemptBinding && !sameTodoAttempt(claim.attemptBinding, todo.attemptBinding)) return { ok: false, reason: 'task_claim_lost' };
   }
   const updated = transitionTodoItemV1(todo, state, now);
   delete updated.attemptBinding;
   delete updated.claimedAt;
+  delete updated.takeReceipt;
   if (claim.kind === 'result') {
+    delete updated.handoff;
     delete updated.report;
     delete updated.branch;
     delete updated.runLink;
+    delete updated.results;
+    rememberTodoWorker(updated, todo.settledClaim?.attempt);
+    delete updated.settledClaim;
+    if (claim.results !== undefined) updated.results = claim.results;
     const { sessionId, runId } = todo.attemptBinding!;
     Object.assign(updated, claim.report === undefined ? {} : { report: claim.report },
       claim.branch === undefined ? {} : { branch: claim.branch }, runId === undefined ? {} : { runLink: { sessionId, runId } });
-  } else if (updated.assignee?.kind === 'session' && updated.assignee.sessionId === todo.attemptBinding?.sessionId) {
-    delete updated.assignee;
+  } else {
+    rememberTodoWorker(updated, todo.attemptBinding);
+    clearTodoWorkerAssignee(updated, todo.attemptBinding);
   }
   return { ok: true, todo: updated };
 }
 
-function sameTodoAttempt(a: TodoClaimAttemptBindingV1 | undefined, b: TodoClaimAttemptBindingV1 | undefined): boolean {
+export function sameTodoAttempt(a: TodoClaimAttemptBindingV1 | undefined, b: TodoClaimAttemptBindingV1 | undefined): boolean {
   return a !== undefined && b !== undefined && a.sessionId === b.sessionId && a.runId === b.runId;
 }
 
-/** The committed Task proves a replay only while it is still the result revision. */
-export function matchesTodoClaimResultReplayV1(input: Readonly<{
+export function matchesTodoActiveTakeV1({ todo, requester, attempt }: Readonly<{
+  todo: TodoItemV1; requester: string; attempt: TodoClaimAttemptBindingV1;
+}>): boolean {
+  return todo.takeReceipt?.requester === requester
+    && sameTodoAttempt(todo.attemptBinding, attempt) && resolveTodoStateV1(todo) === 'started';
+}
+
+/** A replay must identify the exact Take, even when two people chose the same Session. */
+export function matchesTodoTakeIdentityV1({ todo, key, requester, attempt }: Readonly<{
+  todo: TodoItemV1; key: string; requester: string; attempt: TodoClaimAttemptBindingV1;
+}>): boolean {
+  return todo.takeReceipt?.key === key && matchesTodoActiveTakeV1({ todo, requester, attempt });
+}
+
+export function matchesTodoTakeReplayV1(input: Parameters<typeof matchesTodoTakeIdentityV1>[0] & Readonly<{
+  version: number; expectedVersion: number;
+}>): boolean {
+  // A retry can carry either its original CAS or a fresh read of the same active claim.
+  return (input.version === input.expectedVersion || input.version === input.expectedVersion + 1)
+    && matchesTodoTakeIdentityV1(input);
+}
+
+/** Return replays use the committed revision before consulting the active attempt or any linked evidence. */
+export function readTodoClaimResultReplayV1(input: Readonly<{
   todo: TodoItemV1; version: number; expectedVersion: number; state: TodoStateV1;
   claim: Extract<TodoClaimMutationV1, { kind: 'result' }>; claimant: TodoClaimAttemptBindingV1;
-}>): boolean {
+}>): { todo: TodoItemV1; version: number } | null {
   const { todo, version, expectedVersion, state, claim, claimant } = input;
-  if (version !== expectedVersion + 1 || todo.settledClaim?.expectedVersion !== expectedVersion
-    || !sameTodoAttempt(todo.settledClaim.attempt, claimant) || todo.attemptBinding || resolveTodoStateV1(todo) !== state
-    || claim.report !== todo.report
-    // A finish without a branch takes the pull request's own.
-    || (claim.branch !== todo.branch && !(claim.finish && claim.branch === undefined))) return false;
+  const settled = todo.settledClaim;
+  if (settled?.expectedVersion !== expectedVersion || !sameTodoAttempt(settled.attempt, claimant)) return null;
+  if (settled.returnReceipt) {
+    const { results: _incoming, ...request } = claim;
+    const { results: _saved, ...committed } = settled.returnReceipt.claim;
+    if (settled.returnReceipt.state !== state
+      || !sameStrictJsonValue(request, committed, { omitUndefinedObjectMembers: true })) return null;
+    return { todo: { ...settled.returnReceipt.todo, settledClaim: settled }, version: expectedVersion + 1 };
+  }
 
-  const finish = claim.finish;
-  const handoff = todo.handoff;
-  if (finish === undefined) return handoff === undefined;
-  return sameStrictJsonValue(handoff, { ...finish, taskId: todo.id, attempt: claimant }, { omitUndefinedObjectMembers: true });
+  // Older returns have no saved snapshot and can only be replayed at their original revision.
+  if (version !== expectedVersion + 1 || todo.attemptBinding || resolveTodoStateV1(todo) !== state
+    || claim.results !== undefined || claim.report !== todo.report
+    || (claim.branch !== todo.branch && !(claim.finish && claim.branch === undefined))) return null;
+  const handoff = claim.finish && { ...claim.finish, taskId: todo.id, attempt: claimant };
+  return sameStrictJsonValue(todo.handoff ?? null, handoff ?? null, { omitUndefinedObjectMembers: true }) ? { todo, version } : null;
 }
+/** The Responsible person survived the old person-assignee representation. */
+export function readTodoResponsibleAccountIdV1(todo: Pick<TodoItemV1, 'assignee' | 'owner'>): string | undefined {
+  return todo.assignee?.kind === 'person' ? todo.assignee.accountId : todo.owner;
+}
+
+function normalizeTodoResponsiblePerson(todo: TodoItemV1): TodoItemV1 {
+  if (todo.assignee?.kind !== 'person') return todo;
+  const { assignee, ...rest } = todo;
+  return { ...rest, owner: assignee.accountId };
+}
+
+export function isSupersededTodoClaimV1(todo: TodoItemV1, claimant: TodoClaimAttemptBindingV1): boolean {
+  return !sameTodoAttempt(claimant, todo.attemptBinding ?? todo.settledClaim?.attempt);
+}
+
+function responsibleFromInput(assignee: TodoItemPatchV1['assignee'], owner: TodoItemPatchV1['owner']) {
+  if (assignee && assignee.kind !== 'person') throw new TodoSessionLinkErrorV1('invalid_input');
+  return assignee?.kind === 'person' ? assignee.accountId : owner === undefined && assignee === null ? null : owner;
+}
+
+export function changeTodoAskV1(todo: TodoItemV1, change: TodoAskChangeV1, accountId: string, now: number):
+  { ok: true; todo: TodoItemV1 } | { ok: false; reason: 'task_ask_not_open' | 'task_ask_not_recipient' | 'task_ask_not_asker' } {
+  if (typeof change === 'object') {
+    return { ok: true, todo: openTodoAsk(todo, change.ask, accountId, now) };
+  }
+  const ask = todo.ask;
+  if (!ask || ask.answer !== undefined) return { ok: false, reason: 'task_ask_not_open' };
+  const updated = { ...normalizeTodoResponsiblePerson(todo), updatedAt: now };
+  if (change === 'take_back') {
+    if (accountId !== ask.by) return { ok: false, reason: 'task_ask_not_asker' };
+    if (updated.owner === ask.to) updated.owner = ask.by;
+    delete updated.ask;
+    return { ok: true, todo: updated };
+  }
+  if (accountId !== ask.to) return { ok: false, reason: 'task_ask_not_recipient' };
+  updated.ask = { ...ask, answer: change === 'take' ? 'taken' : 'not_now', answeredAt: now };
+  if (change === 'not_now') {
+    if (updated.owner === ask.to) updated.owner = ask.by;
+    return { ok: true, todo: updated };
+  }
+  updated.owner = ask.to;
+  const state = resolveTodoStateV1(updated);
+  return { ok: true, todo: state === 'backlog' || state === 'unstarted' ? transitionTodoItemV1(updated, 'started', now) : updated };
+}
+
+function openTodoAsk(todo: TodoItemV1, to: string, by: string, at: number): TodoItemV1 {
+  return { ...todo, ask: { to, by, at }, updatedAt: at };
+}
+
+function updateAskForResponsibleChange(todo: TodoItemV1, previousOwner: string | undefined, accountId: string | undefined, now: number) {
+  if (todo.owner === previousOwner) return todo;
+  if (todo.owner !== undefined && accountId !== undefined && todo.owner !== accountId) {
+    return openTodoAsk(todo, todo.owner, accountId, now);
+  }
+  delete todo.ask;
+  return todo;
+}
+
 export function createTodoItemV1(input: TodoCreateInputV1, now: number): TodoItemV1 {
-  const fields = TodoCreateInputV1Schema.parse(input);
-  return transitionTodoItemV1({ ...fields, state: 'unstarted', done: false,
+  const { assignee, owner: inputOwner, ...fields } = TodoCreateInputV1Schema.parse(input);
+  const owner = responsibleFromInput(assignee, inputOwner) ?? undefined;
+  return transitionTodoItemV1({ ...fields, ...(owner === undefined ? {} : { owner }), state: 'unstarted', done: false,
     createdAt: now, updatedAt: now, linkedSessions: {} }, fields.state ?? 'unstarted', now);
 }
-export function updateTodoItemV1(todo: TodoItemV1, patch: TodoItemPatchV1, now: number): TodoItemV1 {
-  const updated = { ...TodoItemV1StoredSchema.parse(todo), updatedAt: now };
-  for (const [key, value] of Object.entries(TodoItemPatchV1Schema.parse(patch))) {
+export function updateTodoItemV1(todo: TodoItemV1, patch: TodoItemPatchV1, now: number, accountId?: string): TodoItemV1 {
+  const updated = { ...normalizeTodoResponsiblePerson(TodoItemV1StoredSchema.parse(todo)), updatedAt: now };
+  const { assignee, ...fields } = TodoItemPatchV1Schema.parse(patch);
+  fields.owner = responsibleFromInput(assignee, fields.owner);
+  for (const [key, value] of Object.entries(fields)) {
     if (value === undefined) continue;
     if (value === null) delete updated[key as keyof TodoItemV1];
     else Object.assign(updated, { [key]: value });
   }
-  return TodoItemV1Schema.parse(updated);
+  if (fields.workSpendingLimit !== undefined
+    && !sameStrictJsonValue(todo.workSpendingLimit ?? null, updated.workSpendingLimit ?? null)) {
+    delete updated.workSpendingLimitReachedAt;
+    if (todo.workSpendingLimitReachedAt !== undefined && updated.hold?.at === todo.workSpendingLimitReachedAt) {
+      delete updated.hold;
+    }
+  }
+  return TodoItemV1Schema.parse(updateAskForResponsibleChange(updated, readTodoResponsibleAccountIdV1(todo), accountId, now));
 }
 export function transitionTodoItemV1(todo: TodoItemV1, state: TodoStateV1, now: number): TodoItemV1 {
-  const updated = { ...TodoItemV1StoredSchema.parse(todo), state: TodoStateV1Schema.parse(state), updatedAt: now };
+  const updated = { ...normalizeTodoResponsiblePerson(TodoItemV1StoredSchema.parse(todo)), state: TodoStateV1Schema.parse(state), updatedAt: now };
   updated.done = state === 'completed' || state === 'canceled';
-  if (state !== resolveTodoStateV1(todo)) delete updated.handoff;
+  if (state === 'canceled') clearTodoWorkerAssignee(updated, todo.attemptBinding ?? todo.settledClaim?.attempt);
   if (updated.done || state === 'ready_for_review') {
+    rememberTodoWorker(updated, updated.attemptBinding);
     delete updated.attemptBinding;
+    delete updated.takeReceipt;
     delete updated.claimedAt;
   }
   if (updated.done) updated.completedAt = todo.done ? (todo.completedAt ?? now) : now;
@@ -309,7 +631,7 @@ export async function applyTodoSessionLinkV1(input: ResolvedTodoSessionLinkInput
         if (bareMatches) delete linkedSessions[input.session.sessionId];
       }
       const updated: TodoItemV1 = { ...todo, updatedAt: now, linkedSessions };
-      check(); const result = await port.compareAndSet(updated, row.version); check();
+      check(); const result = await port.compareAndSet(retainStoredFields(row.value, todo, updated), row.version); check();
       if (result.success) { options.publish?.(updated, result.version); return; }
       row = result;
     }

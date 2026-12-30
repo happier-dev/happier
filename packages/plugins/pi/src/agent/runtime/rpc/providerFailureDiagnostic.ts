@@ -3,9 +3,13 @@ import {
   redactBugReportSensitiveText,
   trimBugReportTextToMaxBytes,
 } from '@happier-dev/plugin-sdk';
-import { classifyProviderLimitEvidence, parseProviderResetAt, type ConnectedAccountServiceKey } from '@happier-dev/plugin-sdk/connected-accounts';
+import { addSafeEpochMilliseconds, classifyProviderLimitEvidence, isLongProviderRateLimitWait, parseProviderResetAt, type ConnectedAccountServiceKey } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/plugin-sdk/sessions';
 import { PI_PROVIDER_ID } from '../../providerBinding.js';
+import {
+  PI_CODEX_SUBSCRIPTION_TERMINAL_EVIDENCE,
+  PI_CODEX_SUBSCRIPTION_TERMINAL_PATTERN,
+} from '../../auth/services/requestAuth/terminalEvidence.js';
 
 const PI_PROVIDER_TOKEN_PATTERN = /\bsk-[A-Za-z0-9][A-Za-z0-9_-]{12,}\b/gu;
 const HAPPIER_BROKER_BRIDGE_RETRYABLE_STATUS_PATTERN =
@@ -246,18 +250,30 @@ function projectPiUsageLimit(
   fields: ReturnType<typeof readProviderFailureFields>,
   { category, quotaScope, provenance }: ReturnType<typeof classifyProviderLimitEvidence>,
   serviceId?: ConnectedAccountServiceKey,
+  resetText?: string,
 ): Pick<PiProviderFailureDiagnostic, 'usageLimit' | 'usageLimitEvidence'> {
   if (category !== 'usage_limit' && category !== 'rate_limit') return {};
+  const nowMs = Date.now();
+  const timing = parseProviderResetAt({
+    body: fields.parsed ?? resetText ?? fields.message,
+    headers: fields.parsed?.headers,
+    nowMs,
+  });
+  const longerThanNativeRetry = category === 'rate_limit' && serviceId !== undefined
+    && isLongProviderRateLimitWait(timing.retryAfterMs);
   return {
     usageLimit: {
       v: 1,
-      ...parseProviderResetAt({ body: fields.parsed, headers: fields.parsed?.headers, nowMs: Date.now() }),
-      limitCategory: category,
-      quotaScope: quotaScope === 'project' ? 'workspace' : quotaScope,
+      ...timing,
+      resetAtMs: timing.resetAtMs ?? (longerThanNativeRetry && timing.retryAfterMs !== null
+        ? addSafeEpochMilliseconds(nowMs, timing.retryAfterMs) : null),
+      limitCategory: longerThanNativeRetry ? 'usage_limit' : category,
+      quotaScope: longerThanNativeRetry && quotaScope === 'unknown'
+        ? 'account' : quotaScope === 'project' ? 'workspace' : quotaScope,
       recoverability: 'wait',
       ...(serviceId ? { connectedService: { serviceId, profileId: null, groupId: null } } : {}),
     },
-    ...(provenance.kind === 'stableProviderMessage' ? { usageLimitEvidence: 'terminal_text' as const } : {}),
+    ...(!longerThanNativeRetry && provenance.kind === 'stableProviderMessage' ? { usageLimitEvidence: 'terminal_text' as const } : {}),
   };
 }
 
@@ -278,20 +294,33 @@ export function readPiProviderFailureDiagnostic(
   const isTimeout = hasProviderTimeoutEvidence(fields.code, fields.message);
   const code = fields.code ?? (isTimeout ? 'provider_timeout' : 'pi_provider_session_error');
   const sanitizedPreview = fields.message ?? 'Pi provider session failed';
-  const retryEvidence = fields.parsed
+  const retryEvidence = fields.parsed || fields.httpStatus !== null
     ? { ...record, ...fields.parsed, ...(fields.httpStatus === null ? {} : { status: fields.httpStatus }) }
     : record;
-  const limitEvidence = classifyProviderLimitEvidence(retryEvidence);
-  const piRetryable = isRetryablePiProviderFailure({ code, message: fields.message, limitEvidence });
   const provider = normalizeProviderIdentifier(message?.provider ?? record.provider);
   const serviceId = provider ? nativeModelServices?.get(provider) : undefined;
-  // Request-auth providers report at the request leaf and are absent from this native login map.
+  const subscription = PI_CODEX_SUBSCRIPTION_TERMINAL_EVIDENCE;
+  const terminalText = message?.errorMessage;
+  const subscriptionRefusal = serviceId && provider === subscription.provider
+    && stopReason === 'error' && Array.isArray(message?.content) && message.content.length === 0
+    && (fields.httpStatus === null || fields.httpStatus === subscription.httpStatus)
+    && typeof terminalText === 'string' && PI_CODEX_SUBSCRIPTION_TERMINAL_PATTERN.test(terminalText)
+    ? terminalText : undefined;
+  const limitEvidence: ReturnType<typeof classifyProviderLimitEvidence> = subscriptionRefusal
+    ? {
+      category: subscription.category,
+      quotaScope: subscription.quotaScope,
+      confidence: 'high',
+      provenance: { kind: 'structured' },
+    }
+    : classifyProviderLimitEvidence(retryEvidence);
+  const piRetryable = isRetryablePiProviderFailure({ code, message: fields.message, limitEvidence });
   return Object.freeze({
     classification: 'pi_provider_failure',
     code,
     sanitizedPreview,
     failureCause: projectDecodedProviderFailureCause(record, fields, 'turn', piRetryable),
-    ...(serviceId ? projectPiUsageLimit(fields, limitEvidence, serviceId) : {}),
+    ...(serviceId ? projectPiUsageLimit(fields, limitEvidence, serviceId, subscriptionRefusal) : {}),
     piRetryable,
   });
 }

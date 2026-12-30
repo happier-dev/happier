@@ -3,6 +3,7 @@ import { appendFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { resolveLatestStableReleaseBaseline } from '../pipeline/release/compute-versioned-component-changes.mjs';
+import { isAlphaSourceBranch } from '../pipeline/release/lib/public-release-rings.mjs';
 
 const commitSha = /^[0-9a-f]{40}$/u;
 
@@ -26,7 +27,7 @@ async function ghApiCli(path, projection) {
 export async function resolveGateBaseSha({ repoRoot = process.cwd(), eventName, pullRequestBaseSha = '',
   repository = '', branch = '', baseSha = '', runId = '', headSha, ghApi = ghApiCli, log = () => {} }) {
   if (eventName === 'pull_request') return pullRequestBaseSha;
-  const manual = eventName === 'workflow_dispatch' && branch === 'v0.3';
+  const manual = eventName === 'workflow_dispatch' && isAlphaSourceBranch(branch);
   if (!manual && eventName !== 'push') return '';
   const ancestor = sha => commitSha.test(sha)
     && spawnSync('git', ['merge-base', '--is-ancestor', sha, headSha], { cwd: repoRoot }).status === 0;

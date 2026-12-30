@@ -4,21 +4,26 @@ export type RenderedPromptTemplateTextV1 = Readonly<{ text: string; argumentRang
 export function renderPromptTemplateTextV1(args: Readonly<{ templateMarkdown: string; argsText: string }>): RenderedPromptTemplateTextV1 {
   const markdown = String(args.templateMarkdown ?? '');
   const trimmedArgs = String(args.argsText ?? '').trim();
-  const firstArgument = markdown.indexOf('$ARGUMENTS');
-  const positionalPattern = /\$([1-9]\d*)/g;
-  const hasPositionalPlaceholders = positionalPattern.test(markdown);
-  positionalPattern.lastIndex = 0;
+  let hasPlaceholder = false;
+  let removedLength = 0;
+  let tokens: string[] | undefined;
   let argumentRange: readonly [number, number] | undefined;
-  if (!trimmedArgs && firstArgument >= 0) {
-    const offset = markdown.slice(0, firstArgument).replace(positionalPattern, '').length;
-    argumentRange = [offset, offset];
-  }
-  // Preserve the incumbent substitution order, including its positional dialect.
-  let text = firstArgument >= 0 ? markdown.replaceAll('$ARGUMENTS', trimmedArgs) : markdown;
-  if (hasPositionalPlaceholders) {
-    const tokens = trimmedArgs ? trimmedArgs.split(/\s+/) : [];
-    text = text.replace(positionalPattern, (_match, rawIndex: string) => tokens[Number.parseInt(rawIndex, 10) - 1] ?? '');
-  }
-  if (firstArgument < 0 && !hasPositionalPlaceholders && trimmedArgs) text += `\n\n${trimmedArgs}`;
+  let text = markdown.replace(/\$ARGUMENTS|\$([1-9]\d*)/g, (match, rawIndex: string | undefined, offset: number) => {
+    hasPlaceholder = true;
+    if (rawIndex === undefined) {
+      if (!trimmedArgs && !argumentRange) {
+        const position = offset - removedLength;
+        argumentRange = [position, position];
+      }
+      return trimmedArgs;
+    }
+    if (!trimmedArgs) {
+      removedLength += match.length;
+      return '';
+    }
+    tokens ??= trimmedArgs.split(/\s+/);
+    return tokens[Number.parseInt(rawIndex, 10) - 1] ?? '';
+  });
+  if (!hasPlaceholder && trimmedArgs) text += `\n\n${trimmedArgs}`;
   return { text, ...(argumentRange ? { argumentRange } : {}) };
 }

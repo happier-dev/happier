@@ -18,8 +18,9 @@ import {
 function mountWithPopoverHost(
   element: ReactElement,
   observe?: (input: Parameters<PluginUiPresentationHost['renderPopover']>[0]) => void,
+  contextOverrides?: Parameters<typeof createSurfaceContext>[0],
 ) {
-  const context = createSurfaceContext();
+  const context = createSurfaceContext(contextOverrides);
   const host = {
     renderMarkdown: () => null,
     renderCodeBlock: () => null,
@@ -323,6 +324,35 @@ describe('public PropertyList', () => {
       expect(mount.container.textContent).toContain('not applied');
     } finally { mount.unmount(); }
   });
+  it('saves the displayed German date and ISO, and refuses an impossible date', async () => {
+    const commits: (string | null)[] = [];
+    const mount = mountWithPopoverHost(<PluginUi.PropertyList testID="props" items={[{
+      id: 'due', label: 'Due date', value: '08.01.2027',
+      editor: { kind: 'date', value: '2027-01-08', onCommit: value => { commits.push(value); } },
+    }]} />, undefined, { locale: 'de', translations: { 'happier.plugin-ui.propertyList.datePlaceholder': 'JJJJ-MM-TT' } });
+    const trigger = () => mount.container.querySelector<HTMLElement>('[data-testid="props.due.value"]')!;
+    const input = () => mount.container.querySelector<HTMLInputElement>('[data-testid="props.due.value.input"]')!;
+    const save = () => mount.container.querySelector<HTMLElement>('[data-testid="props.due.value.save"]')!.click();
+    try {
+      await act(async () => { trigger().click(); });
+      expect(input().placeholder).toBe('JJJJ-MM-TT');
+      await act(async () => { typeInto(input(), '08.01.2027'); });
+      await act(async () => { save(); });
+      expect(commits).toEqual(['2027-01-08']);
+      await act(async () => { trigger().click(); });
+      await act(async () => { typeInto(input(), '9.1.2027'); });
+      await act(async () => { save(); });
+      expect(commits).toEqual(['2027-01-08', '2027-01-09']);
+      await act(async () => { trigger().click(); });
+      await act(async () => { typeInto(input(), '31.02.2027'); });
+      await act(async () => { save(); });
+      expect(commits).toEqual(['2027-01-08', '2027-01-09']);
+      await act(async () => { typeInto(input(), '2027-02-28'); });
+      await act(async () => { save(); });
+      expect(commits).toEqual(['2027-01-08', '2027-01-09', '2027-02-28']);
+    } finally { mount.unmount(); }
+  });
+
   it('commits one typed property per deliberate change and keeps read-only values plain', async () => {
     const commits: unknown[] = [];
     const { PropertyList } = PluginUi as typeof PluginUi & {
@@ -521,6 +551,15 @@ describe('lazy property choices', () => {
       const listed = submenu?.readChoices?.() ?? [];
       expect(state.reads).toBe(1);
       expect(listed.map(item => item.label)).toContain('Fix WebKit totals');
+    } finally { mount.unmount(); }
+  });
+  it('stands the thing\'s own control after the property it follows', () => {
+    const mount = mountWithPopoverHost(<PluginUi.PropertyList presentation="pills" testID="pills" leadingAfter="status"
+      leading={<PluginUi.Text value="Who does it" />} items={[
+        { id: 'status', label: 'Status', value: 'To do' }, { id: 'labels', label: 'Labels', value: 'Shop' },
+      ]} />);
+    try {
+      expect(mount.container.querySelector('[data-testid="pills"]')?.textContent).toMatch(/To do.*Who does it.*Shop/u);
     } finally { mount.unmount(); }
   });
   it('lists a set property\'s choices only when its pill picker opens', async () => {

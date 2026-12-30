@@ -10,7 +10,7 @@ import { CaptureWindowRoute } from './CaptureWindowRoute';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { ModalProvider } from '@/modal';
 import { RecentCaptureGrid } from '../recent/RecentCaptureGrid';
-import { CaptureWindowNote } from './CaptureWindowNote';
+import { CaptureWindowNote, CaptureWindowTargetLine } from './CaptureWindowNote';
 import { SessionChooser } from '@/components/sessions/selection/SessionChooser';
 import { MultiTextInput } from '@/components/ui/forms/MultiTextInput';
 import { CaptureWindowScreen, type CaptureDeliveryOutcome } from './CaptureWindowScreen';
@@ -18,6 +18,8 @@ import { installImageAnnotationCanvasBoundary } from '@/dev/testkit/mocks/imageA
 import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 import type { NativeCaptureDisclosure, NativeCaptureResult, NativeCaptureSnapshot } from '@/desktop/capture/nativeCapture';
 import { readPreparedCaptureDelivery, resolveCaptureDelivery } from '@/sync/ops/actions/screenCaptureDelivery';
+import { CaptureWindowTextChip } from './CaptureWindowTextChip';
+import { loadLocalSettings, saveLocalSettingsDelta } from '@/sync/domains/state/settingsPersistence';
 import { CaptureDeliveryPill } from './CaptureDeliveryPill';
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
@@ -299,13 +301,15 @@ describe('Capture permission route', () => {
         expect(hides).toBe(1);
     });
 
-    it.each(['recording', 'failed'] as const)('keeps a %s discard failure presented and retries its partial source', async phase => {
+    it.each(['recording', 'failed', 'undone'] as const)('finishes or undoes a %s discard through its real action', async scenario => {
+        const phase = scenario === 'failed' ? 'failed' as const : 'recording' as const;
         browser = new JSDOM('<!doctype html><body></body>', { url: 'http://capture.test' });
         vi.stubGlobal('window', browser.window);
         vi.stubGlobal('document', browser.window.document);
         const discarded: string[] = [];
         const actions: string[] = [];
-        const stopped = createDeferred<void>();
+        const stopRequested = createDeferred<void>();
+        const finishStop = createDeferred<void>();
         let hides = 0;
         let ready: () => void = () => {};
         let announced = new Promise<void>(resolve => { ready = resolve; });
@@ -329,9 +333,10 @@ describe('Capture permission route', () => {
                 actions.push(request.actionIdentifier);
                 // Stop retains the movie during Undo; only discard can fail its file removal.
                 if (request.actionIdentifier === 'screenCapture.recording.stop') {
+                    stopRequested.resolve();
+                    await finishStop.promise;
                     events.listeners.get('desktopWindow://action-result')?.({ payload: { ...request, phase: 'settled',
                         ok: true, result: { ...recording, phase: 'ready' } } });
-                    stopped.resolve();
                     return;
                 }
                 if (request.actionIdentifier !== 'screenCapture.discard') throw new Error(`Unexpected recording Action: ${request.actionIdentifier}`);
@@ -348,11 +353,24 @@ describe('Capture permission route', () => {
         if (phase === 'recording') {
             await act(async () => {
                 screen.findByType(RecordingControlWindow).props.onDiscard();
-                await stopped.promise;
+                await stopRequested.promise;
             });
             expect(screen.findByType(RecordingControlWindow).props.discarded).toBe(true);
             expect(discarded).toEqual([]);
+            if (scenario === 'undone') {
+                await act(async () => {
+                    screen.findByType(RecordingControlWindow).props.onUndoDiscard();
+                    await vi.advanceTimersByTimeAsync(motionTokens.undoHoldMs);
+                    finishStop.resolve();
+                });
+                expect(actions).toEqual(['screenCapture.recording.stop']);
+                expect(discarded).toEqual([]);
+                expect(hides).toBe(0);
+                return;
+            }
             await act(async () => { await vi.advanceTimersByTimeAsync(motionTokens.undoHoldMs); });
+            expect(discarded).toEqual([]);
+            await act(async () => { finishStop.resolve(); });
         } else {
             await act(async () => { await screen.findByType(CaptureWindowStates).props.state.onDiscard(); });
         }
@@ -376,6 +394,64 @@ describe('Capture permission route', () => {
         });
         expect(screen.findAllByType(CaptureWindowStates)).toHaveLength(0);
         expect(discarded).toEqual(['partial', 'partial']);
+    });
+
+    it.each(['Close', 'Escape'] as const)('keeps the recording when %s leaves a refused Pause', async way => {
+        browser = new JSDOM('<!doctype html><body></body>', { url: 'http://capture.test' });
+        vi.stubGlobal('window', browser.window);
+        vi.stubGlobal('document', browser.window.document);
+        const actions: string[] = [];
+        let hides = 0;
+        let refuse = true;
+        let ready: () => void = () => {};
+        let announced = new Promise<void>(resolve => { ready = resolve; });
+        const snapshot: NativeCaptureSnapshot = { status: 'recording', operationRef: 1, origin: null, recording: { phase: 'recording',
+            timing: { durationMs: 1000, activeSinceMs: Date.now() }, sourceRef: 'kept', result: null, error: null } };
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string, args?: Record<string, unknown>) => {
+            if (command === 'desktop_capture_window_ready') {
+                if (args?.phase === 'paint') return true;
+                if (args?.phase === 'wake') events.listeners.get('desktopCapture://window')?.({ payload: 'start' });
+                else { events.listeners.get('desktopCapture://state')?.({ payload: snapshot }); ready(); }
+                return true;
+            }
+            if (command === 'desktop_capture_display_facts') return [{ displayId: 1,
+                frame: { x: 0, y: 0, width: 1440, height: 900 }, scale: 1, desktopScale: 1,
+                storageKey: null, localizedName: null, safeAreaTop: 0, physicalNotchSize: null }];
+            if (command === 'desktop_capture_window_present') return null;
+            if (command === 'desktop_capture_window_hide') { hides++; events.listeners.get('desktopCapture://window')?.({ payload: 'hidden' }); return; }
+            if (command === 'desktop_window_emit_action') {
+                const request = args?.payload as DesktopWindowActionRequest;
+                actions.push(request.actionIdentifier);
+                events.listeners.get('desktopWindow://action-result')?.({ payload: { ...request, phase: 'settled',
+                    ...(refuse && request.actionIdentifier === 'screenCapture.recording.pause'
+                        ? { ok: false, errorCode: 'native_failure' } : { ok: true, result: snapshot.recording }) } });
+                return;
+            }
+            throw new Error(`Unexpected recording boundary: ${command}`);
+        } });
+        const screen = await renderScreen(<CaptureWindowRoute />);
+        await act(async () => { await announced; });
+        await act(async () => { screen.findByType(RecordingControlWindow).props.onPause(); });
+        await settled(() => screen.findAllByType(CaptureWindowStates).length).toBe(1);
+        if (way === 'Close') await act(async () => { screen.findByType(CaptureWindowStates).props.onClose(); });
+        else await act(async () => { document.dispatchEvent(new browser!.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
+        await settled(() => hides).toBe(1);
+        expect(actions).toEqual(['screenCapture.recording.pause']);
+
+        announced = new Promise<void>(resolve => { ready = resolve; });
+        refuse = false;
+        await act(async () => { events.listeners.get('desktopCapture://window')?.({ payload: 'start' }); await announced; });
+        expect(screen.findAllByType(CaptureWindowStates)).toHaveLength(0);
+        expect(screen.findByType(RecordingControlWindow).props).toMatchObject({ discarded: false, snapshot: { sourceRef: 'kept' } });
+        await act(async () => { screen.findByType(RecordingControlWindow).props.onPause(); });
+        expect(actions).toEqual(['screenCapture.recording.pause', 'screenCapture.recording.pause']);
+        expect(screen.findAllByType(CaptureWindowStates)).toHaveLength(0);
+
+        // Only the person's own Discard removes it, after its Undo time.
+        await act(async () => { screen.findByType(RecordingControlWindow).props.onDiscard(); });
+        expect(actions).not.toContain('screenCapture.discard');
+        await act(async () => { await vi.advanceTimersByTimeAsync(motionTokens.undoHoldMs); });
+        await settled(() => actions.at(-1)).toBe('screenCapture.discard');
     });
 
     it('disables delivery with the projected image-input refusal for a pinned target', async () => {
@@ -480,11 +556,159 @@ describe('Capture permission route', () => {
         expect(nativeTitles).toEqual([t('screenCapture.window.nativeTitle', { subject: t('screenCapture.window.region') })]);
     });
 
+    it.each(['send', 'addToDraft', 'refused'] as const)('uses the confirmed Capture destination for %s', async operation => {
+        browser = new JSDOM('<!doctype html><body></body>', { url: 'http://capture.test' });
+        vi.stubGlobal('window', browser.window);
+        vi.stubGlobal('document', browser.window.document);
+        setReducedMotionPreferenceOverride(true);
+        Object.defineProperty(browser.window.HTMLElement.prototype, 'animate', { value: () => ({ finished: Promise.resolve(), cancel() {}, id: '' }) });
+        Object.defineProperty(browser.window.HTMLElement.prototype, 'getAnimations', { value: () => [] });
+        installImageAnnotationCanvasBoundary();
+        const capture: NativeCaptureResult = { captureRef: 'destinations', kind: 'still', path: '/captures/destinations.png',
+            mimeType: 'image/png', byteSize: 3, pixelSize: { width: 40, height: 30 }, scale: 1,
+            origin: null, source: null, windowTextRef: null };
+        const target = (sessionId: string) => ({ serverId: 'home', accountId: 'account', sessionId });
+        const ready = createDeferred<void>();
+        const choice = createDeferred<void>();
+        const lateLookup = createDeferred<void>();
+        const preparation = createDeferred<void>();
+        const deliveries: unknown[] = [];
+        const openedSessions: unknown[] = [];
+        let delayLookup = false;
+        let lookupWaiting = false;
+        let choiceWaiting = false;
+        let preparationStarted = false;
+        let holdPreparation = false;
+        const publish = (sessionId: string) => events.listeners.get('desktopCapture://state')?.({ payload: {
+            status: 'completed', operationRef: 1, result: capture, targetSession: target(sessionId),
+        } });
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string, args?: Record<string, unknown>) => {
+            if (command === 'desktop_set_window_title' || command === 'desktop_capture_window_present') return null;
+            if (command === 'desktop_capture_window_placement') return { previousFrame: null };
+            if (command === 'desktop_capture_window_ready') {
+                if (args?.phase === 'paint') return true;
+                if (args?.phase === 'wake') { events.listeners.get('desktopCapture://window')?.({ payload: 'start' }); return true; }
+                publish('A');
+                ready.resolve();
+                return;
+            }
+            if (command === 'desktop_capture_display_facts') return [{ displayId: 1,
+                frame: { x: 0, y: 0, width: 1440, height: 900 }, scale: 1, desktopScale: 1,
+                storageKey: null, localizedName: null, safeAreaTop: 0, physicalNotchSize: null }];
+            if (command === 'desktop_capture_read_source_png') return [9, 8, 7];
+            if (command === 'desktop_capture_window_text') return { status: 'unavailable', reason: 'provider_unavailable', source: null };
+            if (command === 'desktop_capture_write_prepared_png') {
+                preparationStarted = true;
+                if (holdPreparation) await preparation.promise;
+                return { captureRef: capture.captureRef };
+            }
+            if (command !== 'desktop_window_emit_action') throw new Error(`Unexpected desktop command: ${command}`);
+            const request = args?.payload as DesktopWindowActionRequest;
+            const respond = (outcome: object) => events.listeners.get('desktopWindow://action-result')?.({ payload: {
+                ...request, phase: 'settled', ...outcome,
+            } });
+            const data = request.data as { kind?: string; targetSession?: ReturnType<typeof target>; session?: ReturnType<typeof target> };
+            if (request.actionIdentifier === 'screenCapture.sessionChooser.read') {
+                if (data.kind === 'page') return respond({ ok: true, result: { rows: [], total: 0 } });
+                const { serverId, sessionId } = data.targetSession!;
+                const address = { serverId, sessionId };
+                if (sessionId === 'A' && delayLookup) {
+                    lookupWaiting = true;
+                    await lateLookup.promise;
+                }
+                return respond({ ok: true, result: { address, accountId: 'account',
+                    row: { id: `home:${sessionId}`, address, label: `Session ${sessionId}`,
+                        subtitle: '/repo', agentId: '', machineId: null, machineName: 'Machine', place: '/repo', working: false,
+                        statusText: '', statusTone: 'neutral', activityLabel: '' },
+                    uploadAvailable: true, machineReachability: 'reachable', hasDraftText: sessionId === 'A' } });
+            }
+            if (request.actionIdentifier === 'screenCapture.open' && request.intent === 'chooseSession') {
+                choiceWaiting = true;
+                await choice.promise;
+                if (operation === 'refused') return respond({ ok: false, errorCode: 'file_io' });
+                publish(data.targetSession!.sessionId);
+                return respond({ ok: true, result: { captureRef: capture.captureRef, status: 'opened', targetSession: data.targetSession } });
+            }
+            if (request.actionIdentifier === 'screenCapture.send' || request.actionIdentifier === 'screenCapture.addToDraft') {
+                deliveries.push({ action: request.actionIdentifier, session: data.session });
+                return respond({ ok: true, result: { captureRef: capture.captureRef, imageNumber: 3, messageRef: 'accepted' } });
+            }
+            if (request.actionIdentifier === 'screenCapture.session.open') {
+                openedSessions.push(request.data);
+                return respond({ ok: true, result: {} });
+            }
+            throw new Error(`Unexpected desktop action: ${request.actionIdentifier}`);
+        } });
+        const screen = await renderScreen(<CaptureWindowRoute />, { createNodeMock: () => {
+            const node = browser!.window.document.createElement('div');
+            browser!.window.document.body.append(node);
+            return node;
+        } });
+        await act(async () => { await ready.promise; });
+        const note = () => screen.findByType(CaptureWindowNote).props;
+        await settled(() => screen.findAllByType(CaptureWindowNote)[0]?.props.target?.title).toBe('Session A');
+        await act(async () => { screen.findByType(CaptureWindowScreen).props.onMeasure({ chromeTop: 60, chromeBottom: 90, floorWidth: 500 }); });
+        await settled(() => note().busy).toBe(false);
+        const sendButton = () => screen.findAllByType(RoundButton).find(button => button.props.testID === 'capture-window-send');
+        await settled(() => note().sendIncludesDraftText).toBe(true);
+        expect(sendButton()?.props.title).toBe(t('screenCapture.window.sendIncludesDraftText'));
+        expect(sendButton()?.props.accessibilityHint).toBe(t('screenCapture.window.sendIncludesDraftText'));
+        if (operation === 'addToDraft') {
+            delayLookup = true;
+            await act(async () => { publish('A'); });
+            await settled(() => lookupWaiting).toBe(true);
+        }
+        await act(async () => { screen.findByType(SessionChooser).props.onSelect({ serverId: 'home', sessionId: 'B' }); });
+        await settled(() => choiceWaiting).toBe(true);
+        expect(note().target?.title).toBe('Session B');
+        const press = () => operation === 'addToDraft' ? note().onAddToDraft() : note().onSend();
+        if (operation !== 'refused') {
+            await act(async () => { press(); });
+            expect(deliveries).toEqual([]);
+            expect(preparationStarted).toBe(false);
+            expect(screen.findAllByType(RoundButton).filter(button =>
+                button.props.testID === 'capture-window-send' || button.props.testID === 'capture-window-add',
+            ).map(button => button.props.disabled)).toEqual([true, true]);
+        }
+        await act(async () => { choice.resolve(); });
+        if (operation === 'refused') {
+            await settled(() => note().target?.title).toBe('Session A');
+            expect(screen.findByType(CaptureWindowTargetLine).props.cause).toEqual({ kind: 'refused', reason: 'file_io' });
+            expect(deliveries).toEqual([]);
+            return;
+        }
+        if (operation === 'addToDraft') await act(async () => { lateLookup.resolve(); });
+        expect(note().target?.title).toBe('Session B');
+        await settled(() => note().sendIncludesDraftText).toBe(false);
+        expect(sendButton()?.props.title).toBe(t('screenCapture.window.send'));
+        expect(sendButton()?.props.accessibilityHint).toBeUndefined();
+        holdPreparation = true;
+        await act(async () => { press(); });
+        await settled(() => preparationStarted).toBe(true);
+        if (operation === 'send') {
+            await act(async () => { publish('C'); });
+            await settled(() => note().target?.title).toBe('Session C');
+        }
+        await act(async () => { preparation.resolve(); });
+        await settled(() => deliveries).toEqual([{ action: `screenCapture.${operation}`, session: target('B') }]);
+        const pill = () => screen.findByType(CaptureDeliveryPill).props;
+        await settled(() => pill().state).toMatchObject(operation === 'send'
+            ? { kind: 'sent', session: 'Session B' } : { kind: 'added', session: 'Session B', imageNumber: 3 });
+        if (operation === 'send') {
+            await act(async () => { pill().onOpen?.(); });
+            await settled(() => openedSessions).toEqual([target('B')]);
+        }
+    });
+
     it.each([
-        ['send', false, false, false, 'button'], ['addToDraft', false, false, false, 'button'], ['newSession', false, false, false, 'button'],
-        ['send', false, false, false, 'keyboard'], ['addToDraft', false, false, false, 'keyboard'], ['newSession', false, false, false, 'keyboard'],
-        ['send', true, false, false, 'button'], ['send', false, true, false, 'button'], ['send', false, true, true, 'button'],
-    ] as const)('keeps the applied %s receipt and its close owner (retry preparation=%s, native settled=%s, discard failure=%s, ingress=%s)', async (delivery, retryPreparation, nativeSettled, discardFailure, ingress) => {
+        ['send', false, false, false, 'button', undefined], ['addToDraft', false, false, false, 'button', undefined], ['newSession', false, false, false, 'button', undefined],
+        ['send', false, false, false, 'keyboard', undefined], ['addToDraft', false, false, false, 'keyboard', undefined], ['newSession', false, false, false, 'keyboard', undefined],
+        ['send', true, false, false, 'button', undefined], ['send', false, true, false, 'button', undefined], ['send', false, true, true, 'button', undefined],
+        ['send', false, false, false, 'button', 'text-on'], ['send', false, false, false, 'button', 'text-off'],
+        ['send', false, false, false, 'button', 'text-permission'],
+        ['send', false, false, false, 'button', 'resize'], ['send', false, false, false, 'button', 'staged'],
+        ['send', false, false, false, 'button', 'before-staging'],
+    ] as const)('keeps the %s receipt and its controls (retry preparation=%s, native settled=%s, discard failure=%s, ingress=%s, scenario=%s)', async (delivery, retryPreparation, nativeSettled, discardFailure, ingress, scenario) => {
         // jsdom is an untyped external browser fixture; all Capture/keyboard owners remain real.
         browser = new JSDOM('<!doctype html><body></body>', { url: 'http://capture.test' });
         vi.stubGlobal('window', browser.window);
@@ -499,9 +723,16 @@ describe('Capture permission route', () => {
         let preparedDisclosure: NativeCaptureDisclosure | null = null;
         let preparedBytes: readonly number[] | null = null;
         let mainIdlePublications = 0;
+        const presents: { width: number; height: number }[] = [];
+        const sendIntents: unknown[] = [];
+        const openedSessions: unknown[] = [];
+        const needsTextPermission = scenario === 'text-permission';
+        let textPermissionGranted = false;
+        const textDefault = scenario === 'text-on' || needsTextPermission ? true : scenario === 'text-off' ? false : null;
+        const windowText = { status: 'ready', scope: 'whole_frontmost_window', text: 'Example front window text', source: null } as const;
         const capture: NativeCaptureResult = { captureRef: 'receipt', kind: 'still', path: '/captures/receipt.png',
             mimeType: 'image/png', byteSize: 3, pixelSize: { width: 40, height: 30 }, scale: 1,
-            origin: null, source: null, windowTextRef: null };
+            origin: null, source: null, windowTextRef: textDefault === null ? null : 'front-window' };
         const targetSession = { serverId: 'home', accountId: 'account', sessionId: 'session' };
         let snapshot: NativeCaptureSnapshot = { status: 'completed', operationRef: 1, result: capture, targetSession };
         let ready: () => void = () => {};
@@ -525,7 +756,7 @@ describe('Capture permission route', () => {
             if (command === 'desktop_capture_read_source_png') return [9, 8, 7];
             if (command === 'desktop_capture_read_result') return capture;
             if (command === 'desktop_capture_read_delivery_state') return { inUse: true,
-                disclosure: preparedDisclosure, windowText: null, preparedRecording: null };
+                disclosure: preparedDisclosure, windowText: textDefault === null ? null : windowText, preparedRecording: null };
             if (command === 'desktop_capture_read_prepared_png') {
                 if (!preparedBytes) throw 'prepared_missing';
                 return preparedBytes;
@@ -537,14 +768,44 @@ describe('Capture permission route', () => {
                 preparedBytes = args!.bytes as number[];
                 return { captureRef: capture.captureRef };
             }
-            if (command === 'desktop_capture_window_text') return { status: 'unavailable', reason: 'provider_unavailable', source: null };
+            if (command === 'desktop_capture_window_text') {
+                if (needsTextPermission && !textPermissionGranted) {
+                    return { status: 'unavailable', reason: 'permission_required', source: null };
+                }
+                return textDefault === null
+                    ? { status: 'unavailable', reason: 'provider_unavailable', source: null } : windowText;
+            }
+            if (needsTextPermission && command === 'desktop_capture_permissions_watch') return args?.consumed
+                ? { screen: 'granted', windowText: 'request_required' } : null;
+            if (needsTextPermission && command === 'desktop_capture_request_permission') {
+                expect(args?.subject).toBe('window_text');
+                textPermissionGranted = true;
+                return { snapshot: { screen: 'granted', windowText: 'granted' }, recovery: 'none' };
+            }
+            if (needsTextPermission && command === 'desktop_capture_open_permission_settings') return;
             if (command === 'desktop_capture_window_hide') {
                 events.listeners.get('desktopCapture://window')?.({ payload: 'hidden' });
                 return null;
             }
-            if (command === 'desktop_capture_window_present') return null;
+            if (command === 'desktop_capture_window_present') {
+                presents.push(args!.frame as { width: number; height: number });
+                return null;
+            }
             if (command === 'desktop_window_emit_action') {
                 const request = args?.payload as Record<string, unknown>;
+                if (request.actionIdentifier === 'screenCapture.session.open') {
+                    openedSessions.push(request.data);
+                    events.listeners.get('desktopWindow://action-result')?.({ payload: { ...request, phase: 'settled', ok: true, result: {} } });
+                    return;
+                }
+                if (request.actionIdentifier === 'screenCapture.send') {
+                    sendIntents.push(request.intent);
+                    if (scenario === 'staged' || scenario === 'before-staging') {
+                        events.listeners.get('desktopWindow://action-result')?.({ payload: { ...request, phase: 'settled',
+                            ok: false, errorCode: 'file_io', ...(scenario === 'staged' ? { details: { captureStaged: true } } : {}) } });
+                        return;
+                    }
+                }
                 const targetRead = request.actionIdentifier === 'screenCapture.sessionChooser.read';
                 const discard = request.actionIdentifier === 'screenCapture.discard';
                 if (request.actionIdentifier === 'screenCapture.send' || request.actionIdentifier === 'screenCapture.addToDraft'
@@ -557,6 +818,7 @@ describe('Capture permission route', () => {
                     if ('ok' in delivery || !('image' in delivery)) throw new Error('Expected prepared still delivery');
                     const bytes = 'bytes' in delivery.image ? delivery.image.bytes : await delivery.image.readBytes();
                     expect(bytes).toEqual(new Uint8Array([9, 8, 7]));
+                    if (textDefault !== null) expect(delivery).not.toHaveProperty('windowText');
                 }
                 if (discard) discardedRefs.push((request.data as { captureRef: string }).captureRef);
                 // Native CaptureState's separately tested audience sends this Idle to main before the result, not Capture.
@@ -578,14 +840,81 @@ describe('Capture permission route', () => {
             throw new Error(`Unexpected receipt boundary: ${command}`);
         } });
         vi.stubGlobal('navigator', { platform: 'MacIntel' });
+        const originalTextDefault = loadLocalSettings().screenCaptureIncludeWindowText;
+        if (textDefault !== null) saveLocalSettingsDelta({ screenCaptureIncludeWindowText: textDefault });
         const screen = await renderScreen(<CaptureWindowRoute />, { createNodeMock: () => {
             const parent = browser!.window.document.createElement('div');
             const node = browser!.window.document.createElement('div');
             parent.append(node); browser!.window.document.body.append(parent);
             return node;
         } });
-        await act(async () => { await announced; });
+        try {
+            await act(async () => { await announced; });
+        } finally {
+            if (textDefault !== null) saveLocalSettingsDelta({ screenCaptureIncludeWindowText: originalTextDefault });
+        }
         const owner = screen.findByType(CaptureWindowScreen);
+        if (scenario) {
+            const measure = (chromeBottom: number) => ({ chromeTop: 60, chromeBottom, floorWidth: 500 });
+            await act(async () => { owner.props.onMeasure(measure(90)); });
+            const note = () => screen.findByType(CaptureWindowNote).props;
+            await settled(() => note().busy).toBe(false);
+            if (scenario === 'resize') {
+                const restingCount = presents.length;
+                const restingHeight = presents.at(-1)!.height;
+                await act(async () => { owner.props.onMeasure(measure(140)); });
+                expect(presents.at(-1)?.height).toBe(restingHeight + 50);
+                await act(async () => { owner.props.onMeasure(measure(140)); });
+                expect(presents).toHaveLength(restingCount + 1);
+                await act(async () => { owner.props.onMeasure(measure(90)); });
+                expect(presents.at(-1)?.height).toBe(restingHeight);
+                expect(presents).toHaveLength(restingCount + 2);
+                return;
+            }
+            if (textDefault !== null) {
+                const chip = () => screen.findByType(CaptureWindowTextChip).props;
+                if (needsTextPermission) {
+                    await settled(() => chip().view.ask).toBe('permission');
+                    await act(async () => { await chip().onOpenPermissionSettings(); });
+                    await settled(() => chip().view.preview?.text).toBe(windowText.text);
+                    expect(calls.filter(command => command === 'desktop_capture_request_permission')).toHaveLength(1);
+                    expect(calls).not.toContain('desktop_capture_open_permission_settings');
+                    return;
+                }
+                if (!textDefault) {
+                    expect(chip().view.chip).toBe('off');
+                    await act(async () => { chip().onToggle(); });
+                }
+                await settled(() => chip().view.preview?.text).toBe(windowText.text);
+                expect(screen.findHostByTestId('capture-window-text-view')).toBeTruthy();
+                await act(async () => { chip().onToggle(); });
+                expect(chip().view.chip).toBe('off');
+                await act(async () => { note().onSend(); });
+                await settled(() => screen.findByType(CaptureDeliveryPill).props.state).toMatchObject({ kind: 'sent' });
+                expect(preparedDisclosure).toMatchObject({ includeWindowText: false });
+                return;
+            }
+            await act(async () => { note().onSend(); });
+            const pill = () => screen.findByType(CaptureDeliveryPill).props;
+            await settled(() => pill().state).toMatchObject({ kind: 'failed', cause: 'file_io' });
+            await settled(() => screen.findHostByTestId('capture-window')?.props['aria-hidden']).toBe(true);
+            if (scenario === 'staged') {
+                await act(async () => { pill().onRetry(); });
+                await settled(() => pill().state).toMatchObject({ kind: 'failed' });
+                expect(sendIntents).toEqual([undefined, 'retry']);
+            }
+            await act(async () => { pill().onEdit(); });
+            if (scenario === 'staged') {
+                await settled(() => openedSessions).toEqual([targetSession]);
+                expect(preparations).toBe(1);
+            } else {
+                await settled(() => screen.findAllByType(CaptureDeliveryPill)).toHaveLength(0);
+                await act(async () => { note().onNoteChange('Edited after refusal'); });
+                expect(owner.props.note).toBe('Edited after refusal');
+                expect(openedSessions).toEqual([]);
+            }
+            return;
+        }
         if (delivery === 'send' && !retryPreparation && !nativeSettled) {
             // The note accepts typing during the opening motion; Cmd+K must work then too.
             const note = document.createElement('textarea');

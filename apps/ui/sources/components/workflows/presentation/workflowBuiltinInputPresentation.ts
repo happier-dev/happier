@@ -1,23 +1,87 @@
 import { getTranslationValue } from '@/text';
+import type { SupportedLanguage } from '@/text/_all';
+import type { BuiltinWorkflowIdV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 
-import { supportsWorkflowAnotherRoundV1 } from '@happier-dev/protocol/workflows';
+import { supportsWorkflowAnotherRoundV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import {
     resolvePluginLocalizedStringV2Text,
     type PluginLocalizedStringV2,
 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import {
+    walkWorkflowBlocks,
+    workflowDefinitionInvocationBlocksV1,
     workflowInputTitle,
+    type WorkflowBlock,
+    type WorkflowDefinitionV1,
     type WorkflowInputDefinition,
 } from '@happier-dev/protocol/workflows/workflowV1';
 
+function readWorkflowTranslation(key: string, language?: SupportedLanguage): string | undefined {
+    const translation = getTranslationValue(key, language);
+    return typeof translation === 'string' ? translation : undefined;
+}
+
 export function resolveWorkflowInputCopy(text: PluginLocalizedStringV2): string {
     if (typeof text === 'string') return text;
-    const translation = getTranslationValue(text.key);
-    return resolvePluginLocalizedStringV2Text(text, typeof translation === 'string' ? translation : undefined);
+    return resolvePluginLocalizedStringV2Text(text, readWorkflowTranslation(text.key));
 }
 
 export function resolveWorkflowInputTitle(input: WorkflowInputDefinition): string {
+    if (input.name === 'steps' && input.presentation?.title === undefined) {
+        const label = readWorkflowTranslation('workflows.tabs.steps');
+        if (label !== undefined) return label;
+    }
     return workflowInputTitle(input, resolveWorkflowInputCopy);
+}
+
+function resolveWorkflowBuiltinStepName(
+    builtinId: BuiltinWorkflowIdV1,
+    block: Pick<WorkflowBlock, 'id'>,
+    language?: SupportedLanguage,
+): string | undefined {
+    return readWorkflowTranslation(`workflows.builtins.previewSteps.${builtinId}.${block.id}`, language);
+}
+
+/** Built-in copy used by the picker, editor and launch form. Saved definitions keep their authored copy. */
+export function localizeWorkflowBuiltinDefinition(
+    builtinId: BuiltinWorkflowIdV1,
+    definition: WorkflowDefinitionV1,
+    language?: SupportedLanguage,
+): WorkflowDefinitionV1 {
+    // The catalog definition is already a document of JSON values. Only the presentation copy is edited.
+    const localized = JSON.parse(JSON.stringify(definition)) as WorkflowDefinitionV1;
+    const localizeName = (step: Pick<WorkflowBlock, 'id' | 'name'>) => {
+        const name = resolveWorkflowBuiltinStepName(builtinId, step, language);
+        if (name !== undefined) Object.assign(step, { name });
+    };
+    for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(localized))) {
+        localizeName(block);
+        if (block.kind === 'parallel') block.branches.forEach(localizeName);
+    }
+    return { ...localized, inputs: localized.inputs.map(input => localizeWorkflowBuiltinInput(input, language)) };
+}
+
+function localizeWorkflowBuiltinInput(input: WorkflowInputDefinition, language?: SupportedLanguage): WorkflowInputDefinition {
+    const { presentation } = input;
+    const resolveCopy = (copy: PluginLocalizedStringV2) => typeof copy === 'string' ? copy
+        : resolvePluginLocalizedStringV2Text(copy, readWorkflowTranslation(copy.key, language));
+    const key = input.name === 'reviewers' ? 'workflows.builtins.reviewAndConverge.inputs.engines'
+        : `workflows.builtins.previewInputs.${input.name}`;
+    const title = presentation?.title === undefined
+        ? readWorkflowTranslation(key, language) ?? readWorkflowTranslation(`workflows.page.fields.${input.name}`, language)
+        : resolveCopy(presentation.title);
+    if (!presentation && (title === undefined || !isWorkflowPersonInput(input))) return input;
+    return {
+        ...input,
+        presentation: {
+            ...(title === undefined ? {} : { title }),
+            ...(presentation?.description === undefined ? {} : { description: resolveCopy(presentation.description) }),
+            ...(presentation?.placeholder === undefined ? {} : { placeholder: resolveCopy(presentation.placeholder) }),
+            ...(presentation?.optionLabels === undefined ? {} : {
+                optionLabels: Object.fromEntries(Object.entries(presentation.optionLabels).map(([value, copy]) => [value, resolveCopy(copy)])),
+            }),
+        },
+    };
 }
 
 /**
@@ -55,7 +119,8 @@ export function isWorkflowChoiceInput(definition: Pick<WorkflowInputDefinition, 
     return definition.optionsSourceId !== undefined || definition.enum !== undefined || definition.inputType !== undefined;
 }
 
-/** The input a typed draft fills: the first free-text input a person is asked for. */
-export function findWorkflowMainInput<T extends WorkflowInputDefinition>(inputs: readonly T[]): T | undefined {
-    return listWorkflowPersonInputs(inputs).find((input) => input.valueType === 'string' && !isWorkflowChoiceInput(input));
+/** A bound prose field takes precedence over the first free-text input. */
+export function findWorkflowMainInput<T extends WorkflowInputDefinition>(inputs: readonly T[], boundName?: string): T | undefined {
+    return listWorkflowPersonInputs(inputs).find((input) => (boundName === undefined || input.name === boundName)
+        && input.valueType === 'string' && !isWorkflowChoiceInput(input));
 }

@@ -48,7 +48,12 @@ installDisconnectedServerSocketBoundary();
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+const routeBoundary = vi.hoisted(() => ({ resetParams: () => {} }));
+vi.mock('expo-router', async () => {
+    const router = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock();
+    routeBoundary.resetParams = router.resetParams;
+    return router.module;
+});
 // The signed-in viewer is the area's Account: a widget never reads for another viewer.
 const viewer = vi.hoisted(() => ({ serverId: 'home', accountId: 'viewer' }));
 const widgetDemand = vi.hoisted(() => ({ active: new Set<string>(), reads: [] as string[], opens: 0, releases: 0 }));
@@ -119,6 +124,7 @@ const { selectMountedWidgetAreaLayout } = await import('@/sync/domains/widgets/w
 const { ProjectAsideWidgets, ProjectWidgetArea } = await import('./ProjectWidgetArea');
 const { SessionSurfaceEntityDragHandle } = await import('@/components/sessions/board/SessionSurfaceEntityDrag');
 const { storage } = await import('@/sync/domains/state/storage');
+const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
 const { projectWidgetEntityMovementResult, readWidgetEntityMovementAdmission } = await import('@/sync/ops/actions/widgetEntityMovement');
 
 const scope = { serverId: 'home', accountId: 'viewer' };
@@ -141,7 +147,7 @@ function widgetPlacements(layout: WidgetAreaLayoutV1) {
  * boundaries; the area Action executor, the mounted area host port with its declared context schema,
  * the Artifact reducer/CAS, the public author component and the host presentation bridge are real.
  */
-function createArea(options: Readonly<{ presets?: readonly WidgetAreaPresetV1[]; beforeRead?(artifactId: string): Promise<void> }> = {}) {
+function createArea(options: Readonly<{ presets?: readonly WidgetAreaPresetV1[]; pageId?: string; beforeRead?(artifactId: string): Promise<void> }> = {}) {
     const boundary = createWorkBoardArtifactBoundary({ v: 1, boards: [] });
     const accountTransport = boundary.forAccount(scope.accountId);
     const transport = { ...accountTransport,
@@ -175,7 +181,7 @@ function createArea(options: Readonly<{ presets?: readonly WidgetAreaPresetV1[];
             undo: (capture, _context, signal) => storeFor(capture.surface).undoReset(capture, signal),
         },
     }));
-    const hostPort = createPluginWidgetAreaHostPortV1({ scope, pluginId: 'acme.prs', pageId: 'overview', declarations, isCurrent: () => true,
+    const hostPort = createPluginWidgetAreaHostPortV1({ scope, pluginId: 'acme.prs', pageId: options.pageId ?? 'overview', declarations, isCurrent: () => true,
         execute: (id, input, context) => executor.execute(id, input, { ...context, surface: 'ui', bypassApprovals: true }) });
     // The mounted Host API's area method: the same port the native and declarative bindings reach.
     // A narrow boundary fixture: only the method this surface calls exists.
@@ -248,6 +254,47 @@ it.each(['available', 'unavailable'] as const)('rechecks a declarative area when
     await flushHookEffects({ cycles: 8 });
     expect(screen.findByTestId('prs.pinned.loading') !== null).toBe(false);
     expect(screen.findByTestId(outcome === 'available' ? 'prs.pinned.empty' : 'prs.pinned.unavailable')).not.toBeNull();
+});
+
+it('keeps a named plugin page layout after a reload and uses the default on a different page', async () => {
+    const fixture = createArea();
+    const anotherPage = createArea({ pageId: 'activity' });
+    const dispatchFor = (hostApi: PluginUiHostApi) =>
+        async (request: Parameters<PluginUiHostApi['widgetArea']>[0], options?: { signal?: AbortSignal }) =>
+            StrictJsonValueSchema.parse(await hostApi.widgetArea(request, options));
+    const dispatch = dispatchFor(fixture.hostApi);
+    const anotherDispatch = dispatchFor(anotherPage.hostApi);
+    await fixture.store.apply({ kind: 'add', instance: follow, size: 'small' });
+    await fixture.executor.execute('widgets.area.layout.create', { surface, layoutId: 'empty', name: 'Empty' }, { surface: 'ui', bypassApprovals: true });
+    const render = (pending: boolean, other = false) => page(fixture.hostApi, 'repo-a',
+        <DeclarativeWidgetArea area="pinned" context={{ repository: 'repo-a' }} testID="prs.pinned"
+            binding={{ dispatch: other ? anotherDispatch : dispatch, surfaceName: 'Test page',
+                machineConnectionPending: pending, machineExecutionReady: !pending }} />);
+    let screen = await renderScreen(render(false));
+    const layout = () => screen.findByType(WidgetArea)?.props.layout.state;
+    const owner = () => layout()?.status === 'ready' ? layout().surface.owner : null;
+    try {
+        await vi.waitFor(() => expect(screen.findByType(WidgetAreaLayoutBar).props.layouts).toEqual(
+            expect.arrayContaining([expect.objectContaining({ name: 'Empty' })])));
+        const id = screen.findByType(WidgetAreaLayoutBar).props.layouts.find((entry: { name: string }) => entry.name === 'Empty').id;
+        await act(async () => { screen.findByType(WidgetAreaLayoutBar).props.onSelect(id); });
+        await vi.waitFor(() => expect(owner()).toMatchObject({ pageId: 'overview', layoutId: 'empty' }));
+        await screen.update(render(true));
+        await screen.update(render(false));
+        await flushHookEffects({ cycles: 8 });
+        expect(owner()).toMatchObject({ pageId: 'overview', layoutId: 'empty' });
+
+        await screen.unmount();
+        screen = await renderScreen(render(false));
+        await vi.waitFor(() => expect(owner()).toMatchObject({ pageId: 'overview', layoutId: 'empty' }));
+
+        await screen.update(render(false, true));
+        await vi.waitFor(() => expect(owner()).toMatchObject({ pageId: 'activity' }));
+        expect(owner()).not.toHaveProperty('layoutId');
+    } finally {
+        await screen.unmount();
+        routeBoundary.resetParams();
+    }
 });
 
 it('retries the same edited area after a failed layout read without resetting its saved widgets', async () => {
@@ -345,9 +392,16 @@ function projectMovementFixture() {
         readDescriptor: async () => ({ inputs: { fields }, inputSchema, sizeDeclaration }), readContext: async () => ({}), readViewerValues: async () => ({ values: {} }),
         validateValue: async () => ({ status: 'valid' }), resolveOptions: async () => [],
     });
-    const deps = createActionExecutorBoundaryFixture({ widgetAccountScope: () => scope, widgetSurfaceActions: { project: area }, widgetInputs });
+    const readInventory = vi.fn(area.read);
+    const deps = createActionExecutorBoundaryFixture({ widgetAccountScope: () => scope, widgetSurfaceActions: { project: { ...area, read: readInventory } }, widgetInputs });
     const executor = createActionExecutor(deps);
     const context = { surface: 'ui' as const, bypassApprovals: true, serverId: scope.serverId, expectedAccountId: scope.accountId };
+    const admissionContexts = new Map<string, Parameters<typeof readWidgetEntityMovementAdmission>[3]>();
+    const readAdmission = vi.fn<NonNullable<WidgetAreaPort['movement']>['readAdmission']>((source, destination, signal) => {
+        const admissionContext = { ...context, signal };
+        admissionContexts.set(buildWidgetSurfaceArtifactIdV1(destination), admissionContext);
+        return readWidgetEntityMovementAdmission(deps, source, destination, admissionContext);
+    });
     const bind = (projectId: string) => {
         const ref: WidgetSurfaceRefV1 = { ...scope, owner: { kind: 'project', projectId } };
         // Movement scenarios start from an acknowledged empty document, not first-edit defaults.
@@ -360,7 +414,7 @@ function projectMovementFixture() {
                 return PluginUiWidgetAreaResultV1Schema.parse(await executor.execute(operation.actionId, buildWidgetAreaActionInputV1(operation, ref), { ...context, signal }));
             },
             movement: {
-                readAdmission: (source, destination, signal) => readWidgetEntityMovementAdmission(deps, source, destination, { ...context, signal }),
+                readAdmission,
                 execute: async effect => {
                     if (effect.actionId !== 'widgets.item.move') throw new Error('fixture movement only admits the canonical widget move Action');
                     return projectWidgetEntityMovementResult(await executor.execute(effect.actionId, effect.input, context), effect);
@@ -369,7 +423,7 @@ function projectMovementFixture() {
         };
         return { surface: ref, port, store: createWidgetSurfaceArtifactPortV1(transport, { surface: ref, isCurrent: () => true }) };
     };
-    return { first: bind('portable-project-a'), second: bind('portable-project-b') };
+    return { first: bind('portable-project-a'), second: bind('portable-project-b'), readInventory, readAdmission, admissionContexts };
 }
 
 describe('a plugin page widget area', () => {
@@ -417,7 +471,7 @@ describe('a plugin page widget area', () => {
         expect(pageRefusal()?.props.action).toBeUndefined();
         expect(screen.getTextContent()).toContain('widgetAdd.groupChildInputsInvalid');
         expect(screen.findByTestId(childRow)?.props.accessibilityLabel ?? '')
-            .toContain('widgetAdd.invalidReason');
+            .toContain('widgetAdd.inputsInvalid');
         await screen.pressByTestIdAsync(childRow);
         await flushHookEffects({ cycles: 6 });
         expect(screen.findByTestId(`${groupId}.groupInputs.submit`)).toBeNull();
@@ -504,6 +558,12 @@ describe('a plugin page widget area', () => {
         const defaultTab = screen.findByType(WidgetAreaLayoutBar).props.layouts.find((entry: { isDefault?: boolean }) => entry.isDefault);
         await act(async () => screen.findByType(WidgetAreaLayoutBar).props.onSelect(defaultTab.id));
         await vi.waitFor(() => expect(screen.findByTestId('prs.pinned.widget.follow')).not.toBeNull());
+        // A person's click on the named tab shows it and tells of no failure.
+        retirePresentationNotice();
+        await act(async () => screen.findByType(WidgetAreaLayoutBar).props.onSelect(selectedId));
+        await vi.waitFor(() => expect(screen.findByTestId('prs.pinned.widget.follow')).toBeNull());
+        await flushHookEffects({ cycles: 6 });
+        expect(readPresentationNotice()).toBeNull();
         await screen.unmount();
         expect(await executor.execute('widgets.area.layout.select', { surface }, { surface: 'mcp', bypassApprovals: true })).toMatchObject({ ok: false, errorCode: 'widget_area_layout_owner_unavailable' });
     });
@@ -923,6 +983,55 @@ describe('a plugin page widget area', () => {
             standardCleanup(); restoreLoader(); await connection.dispose(); viewer.serverId = scope.serverId; storage.setState(previous, true);
         }
     });
+    it('moves a following widget into the Project group that supplies its input', async () => {
+        const fixture = projectMovementFixture();
+        await fixture.first.store.apply({ kind: 'add', instance: follow });
+        await fixture.second.store.apply({ kind: 'add', instance: pin });
+        await fixture.second.store.apply({ kind: 'add', instance: { ...pin, id: 'sibling' } });
+        await fixture.second.store.apply({ kind: 'group_create', groupId: 'with-input', instanceIds: [pin.id],
+            title: 'Configured', context: { repository: { kind: 'value', value: 'website' } } });
+        await fixture.second.store.apply({ kind: 'group_create', groupId: 'without-input', instanceIds: ['sibling'], title: 'Unconfigured' });
+
+        const screen = await renderScreen(<>
+            <ProjectWidgetArea projectName="Source" port={fixture.first.port}
+                context={{ slots: { repository: { label: 'Repository', value: { value: 'source', label: 'Source' } } } }} testID="source-project" />
+            <ProjectWidgetArea projectName="Destination" port={fixture.second.port} context={{ slots: {} }} testID="destination-project" />
+        </>);
+        await flushHookEffects({ cycles: 4 });
+        const drag = screen.root.findAllByType(SessionSurfaceEntityDragHandle)
+            .find(handle => handle.props.testID === 'source-project.widget.follow.move')!.props.drag;
+        fixture.readInventory.mockClear();
+        const started: { carry: ReturnType<typeof drag.runtime.begin> } = { carry: null };
+        await act(async () => { started.carry = drag.runtime.begin(drag.sourceId, 'keyboard'); });
+        await act(async () => { await Promise.all(fixture.readAdmission.mock.results.map(result => result.value)); });
+        const into = (groupId: string) => drag.runtime.getDestinations(drag.sourceId).find(entry => {
+            const value = entry.destination;
+            return value !== null && typeof value === 'object' && 'groupId' in value && value.groupId === groupId
+                && 'anchorId' in value && value.anchorId === null;
+        });
+        const configured = into('with-input');
+        expect(configured?.admission, JSON.stringify(configured?.admission))
+            .toMatchObject({ status: 'allowed', effect: { input: { to: { groupId: 'with-input' } } } });
+        expect(into('without-input')?.admission).toMatchObject({ status: 'refused', reason: { code: 'widget_context_missing' } });
+        const isDestination = (surface: WidgetSurfaceRefV1) => surface.owner.kind === 'project'
+            && surface.owner.projectId === 'portable-project-b';
+        const destinationReads = fixture.readAdmission.mock.calls.filter(([, surface]) => isDestination(surface));
+        expect(destinationReads).toHaveLength(1);
+        const admissionContext = fixture.admissionContexts.get(buildWidgetSurfaceArtifactIdV1(fixture.second.surface));
+        expect(fixture.readInventory.mock.calls.filter(([surface, context]) =>
+            isDestination(surface) && context === admissionContext)).toHaveLength(1);
+        const { carry } = started;
+        if (!configured || !carry) throw new Error('Expected the mounted group and carry');
+        await act(async () => {
+            carry.choose(configured.targetId, configured.destination);
+            expect((await carry.release())?.status).toBe('applied');
+        });
+        expect((await fixture.first.store.read()).items).toEqual([]);
+        expect((await fixture.second.store.read()).items).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: 'with-input', children: expect.arrayContaining([expect.objectContaining({ instance: follow })]) }),
+        ]));
+    });
+
     it('revalidates the Project-aside anchor against publication during a carry and cancellation never writes', async () => {
         const fixture = projectMovementFixture();
         const tail = { ...pin, id: 'tail' };
@@ -1057,13 +1166,17 @@ describe('a plugin page widget area', () => {
         expect(menuOf(screen, 'saved').props.actions.some((action: { id: string }) => action.id === 'remove')).toBe(true);
     });
 
-    it('edits a saved HTML widget\u2019s network access from its \u22ef through the area\u2019s own write, and reads it back', async () => {
+    it.each([false, true])('edits a saved HTML widget\u2019s network access from its \u22ef through the area\u2019s own write, and reads it back (network off for a copy: %s)', async copied => {
         const area = createArea();
         const definition = WidgetDefinitionV1Schema.parse({ v: 1, id: 'status-page', name: 'Status page',
-            provenance: { authorAccountId: scope.accountId, source: { kind: 'authored' } },
+            provenance: copied
+                ? { source: { kind: 'session', serverId: scope.serverId, sessionId: 'shared', itemId: 'source' } }
+                : { authorAccountId: scope.accountId, source: { kind: 'authored' } },
+            ...(copied ? { networkOverride: { network: 'none' } } : {}),
             sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
             inputs: { fields: [] }, inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-            body: { kind: 'html', source: artifactHtmlBundleFromBodyV1('<main>Status</main>') } });
+            body: { kind: 'html', source: artifactHtmlBundleFromBodyV1('<main>Status</main>'),
+                ...(copied ? { requestedCapabilities: { network: 'open' } } : {}) } });
         const html: WidgetInstanceV1 = { v: 1, id: 'status', definition: { kind: 'artifact', artifactId: definition.id }, bindings: {} };
         const definitionHttp = createLayoutArtifactHttpBoundary(scope.accountId, { artifactId: definition.id,
             kind: 'widget-definition.v1', defaultLayout: definition, parseLayout: value => WidgetDefinitionV1Schema.parse(value),
@@ -1085,7 +1198,9 @@ describe('a plugin page widget area', () => {
         expect(panel()?.props.current).toEqual({ mode: 'none', origins: [] });
         // The footer's reassurance about public links belongs to None only; it misreads beside chosen sites.
         const shareOffNote = 'sessionBoard.item.network.shareOffNote';
-        expect(screen.getTextContent()).toContain(shareOffNote);
+        const copyOffNote = 'sessionBoard.item.network.copyOffNote';
+        expect(screen.getTextContent()).toContain(copied ? copyOffNote : shareOffNote);
+        if (!copied) expect(screen.getTextContent()).not.toContain(copyOffNote);
         const choose = screen.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'prs.pinned.widget.status.network.mode')!;
         await act(async () => choose.props.onChange('origins'));
         // Save is filled only when it can save: with no site yet it recedes and says why; a valid site enables it.
@@ -1095,6 +1210,7 @@ describe('a plugin page widget area', () => {
         await act(async () => sites.props.onChangeText('https://status.example.com'));
         expect(save()?.disabled).toBe(false);
         expect(screen.getTextContent()).not.toContain(shareOffNote);
+        expect(screen.getTextContent()).not.toContain(copyOffNote);
         await screen.pressByTestIdAsync('prs.pinned.widget.status.network.save');
         await flushHookEffects({ cycles: 6 });
         expect(widgetPlacements(await area.store.read()).find(entry => entry.instance.id === 'status')?.instance.networkOverride)
@@ -1103,6 +1219,7 @@ describe('a plugin page widget area', () => {
         // Reopened, it reads the instance's own choice, not the definition's.
         await runAction(screen, 'status', 'network');
         expect(panel()?.props.current).toEqual({ mode: 'origins', origins: ['https://status.example.com'] });
+        expect(screen.getTextContent()).not.toContain(copyOffNote);
     });
 
     it.each(['alias', 'pinned', 'untitled'] as const)('draws the correct source when the group header is %s', async mode => {

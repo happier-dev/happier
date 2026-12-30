@@ -14,6 +14,7 @@ const SENTENCES = {
   resource_missing: 'This Team model is no longer shared. Choose another model.',
   resource_changed: 'The Team’s shared model was updated. Choose it again for a new Session.',
   access_removed: 'You no longer have access to this Team model. Choose another model.',
+  model_not_allowed: 'The selected model is not allowed by this Team share. Choose another model.',
   team_seat_required: 'This Team model needs a Team seat. Ask a Team admin for one, or choose another model.',
   disabled: 'This Team model is turned off. Choose another model.',
   resource_corrupt: 'This Team model couldn’t be read. Ask the person who shared it to set it up again.',

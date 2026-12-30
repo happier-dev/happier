@@ -156,17 +156,23 @@ function resolveNotificationsWrite(
     if (draft.notifyNeedsYou === current.notifyNeedsYou
         && draft.notifyFinished === current.notifyFinished
         && draft.notifyPreview === current.notifyPreview) return NO_WRITE;
-    // Once the step changed, every stored field matches what the step shows, so turning this device's
-    // notifications on cannot revive an event the person left off.
+    // When enabling notifications, also apply the displayed off choices so old rules stay quiet.
+    const notificationsOn = readLocalNotificationPreference(local, 'enabled');
     const settings: PersonalizeSettingWrite[] = [];
     const set = (id: LocalNotificationPreferenceId, anchor: Extract<PersonalizeSettingWrite, { value: boolean }>['anchor'], value: boolean) => {
         if (readLocalNotificationPreference(local, id) !== value) settings.push({ anchor, value });
     };
-    set('permissionRequests', 'notifications.localPermissionRequests', draft.notifyNeedsYou);
-    set('userActions', 'notifications.localUserActions', draft.notifyNeedsYou);
-    set('ready', 'notifications.ready', draft.notifyFinished);
-    set('readyPreview', 'notifications.readyPreview', draft.notifyPreview);
-    set('requestPreview', 'notifications.requestPreview', draft.notifyPreview);
+    if (!notificationsOn || draft.notifyNeedsYou !== current.notifyNeedsYou) {
+        set('permissionRequests', 'notifications.localPermissionRequests', draft.notifyNeedsYou);
+        set('userActions', 'notifications.localUserActions', draft.notifyNeedsYou);
+    }
+    if (!notificationsOn || draft.notifyFinished !== current.notifyFinished) {
+        set('ready', 'notifications.ready', draft.notifyFinished);
+    }
+    if (!notificationsOn || draft.notifyPreview !== current.notifyPreview) {
+        set('readyPreview', 'notifications.readyPreview', draft.notifyPreview);
+        set('requestPreview', 'notifications.requestPreview', draft.notifyPreview);
+    }
     // Choosing to be told about something turns this device's notifications on; choosing nothing leaves the switch alone.
     if (draft.notifyNeedsYou || draft.notifyFinished) set('enabled', 'notifications.localEnabled', true);
     return { ...NO_WRITE, settings };

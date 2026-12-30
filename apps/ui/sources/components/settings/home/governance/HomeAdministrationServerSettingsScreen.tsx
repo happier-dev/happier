@@ -8,7 +8,7 @@ import type {
 
 import type { SettingRef } from '@/components/settings/catalog/settingDeclarations';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { SettingAnchor } from '@/components/settings/shell/SettingRow';
+import { SettingAnchor, useRequestedSettingAnchor } from '@/components/settings/shell/SettingRow';
 import {
     HomeRestartNowBanner,
     useHomeServerRelease,
@@ -21,6 +21,7 @@ import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows, type ItemLoadState } from '@/components/ui/lists/ItemLoadStateRows';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SelectionListFilterChip } from '@/components/ui/selectionList/SelectionListFilterChips';
 import type { SelectionListFilter } from '@/components/ui/selectionList/_types';
@@ -28,6 +29,8 @@ import { useHomeSettings } from '@/hooks/home/useHomeSettings';
 import { t } from '@/text';
 
 import { homeSignInPlatformForKeys, homeSignInPlatformHref } from '../signInProviders/homeSignInPlatforms';
+import { homeFeatureSettingTitleKey } from './homeFeatureLabels';
+import { findHomeFeatureLimits, homeFeatureKeyHref } from './homeFeatureSettings';
 import { HomeAdministrationSection } from './HomeAdministrationSection';
 import type { HomeAdministrationContext } from './homeAdministrationContext';
 import { homeGovernanceFailureNotice } from './homeGovernanceLabels';
@@ -51,6 +54,7 @@ import { HomeSettingFactsLine, type HomeSettingFactSegment } from './HomeSetting
 import {
     filterHomeServerSettings,
     homeSettingTitle,
+    isChangedHomeServerSetting,
     selectHomeServerSettings,
     type HomeServerSettingsGroup,
 } from './homeServerSettingsRows';
@@ -266,7 +270,7 @@ const MoreGroupDisclosure = React.memo(function MoreGroupDisclosure(props: Group
 }>) {
     const { group } = props;
     const count = group.entries.length;
-    const changed = group.entries.filter((entry) => entry.source === 'home').length;
+    const changed = group.entries.filter(isChangedHomeServerSetting).length;
     return (
         <SettingsGroupDisclosure
             testID={`home-server-settings-more:${group.id}`}
@@ -313,10 +317,20 @@ const ServerSettingsPage = React.memo(function ServerSettingsPage(props: Readonl
     const secretDraftsRef = React.useRef(secretDrafts);
     secretDraftsRef.current = secretDrafts;
 
-    const layout = React.useMemo(() => (settings ? selectHomeServerSettings(settings) : null), [settings]);
+    const requestedAnchor = useRequestedSettingAnchor();
+    const requestedKey = React.useMemo(
+        () => requestedAnchor ? settings?.entries.find((entry) => declaredSetting(entry.key)?.anchor === requestedAnchor)?.key : undefined,
+        [settings, requestedAnchor],
+    );
+    const layout = React.useMemo(() => (settings ? selectHomeServerSettings(settings, requestedKey) : null), [settings, requestedKey]);
     const shown = React.useMemo(
-        () => (layout ? filterHomeServerSettings(layout, { query, changedOnly }) : null),
-        [layout, query, changedOnly],
+        () => (layout ? filterHomeServerSettings(layout, { query, changedOnly, requestedKey }) : null),
+        [layout, query, changedOnly, requestedKey],
+    );
+    // A feature's limits are set on Features; a search here leads there instead of saying there is none.
+    const featureLimits = React.useMemo(
+        () => (settings && !changedOnly ? findHomeFeatureLimits(settings, query) : []),
+        [settings, query, changedOnly],
     );
     const setError = React.useCallback((key: string, message: string | null) => {
         setErrors((current) => (message === null ? omitKey(current, key) : { ...current, [key]: message }));
@@ -382,19 +396,23 @@ const ServerSettingsPage = React.memo(function ServerSettingsPage(props: Readonl
     }), [commitKey, setError, write]);
 
     const discard = React.useCallback(async () => {
+        if (disabled) return;
         setDiscarding(true);
         try {
             await write({ key: null, values: {}, discardPendingRestart: true });
         } finally {
             setDiscarding(false);
         }
-    }, [write]);
+    }, [disabled, write]);
 
     // A sign-in platform key lives on Sign-in providers (AM-12); everything else is found here.
     const fixIgnored = (key: string) => {
         const platform = homeSignInPlatformForKeys([key]);
         if (platform) router.push(homeSignInPlatformHref(context.scope.serverId, platform) as never);
-        else setQuery(key);
+        else {
+            setChangedOnly(false);
+            setQuery(key);
+        }
     };
     const { reload } = home;
     if (!canView) {
@@ -429,7 +447,7 @@ const ServerSettingsPage = React.memo(function ServerSettingsPage(props: Readonl
     const firstIgnored = layout.ignored[0];
     const searching = query.trim().length > 0 || changedOnly;
     const empty = shown.primary.length === 0 && shown.more.length === 0
-        && shown.readOnly.length === 0 && shown.readOnlyUnset.length === 0;
+        && shown.readOnly.length === 0 && shown.readOnlyUnset.length === 0 && featureLimits.length === 0;
     const rowsProps = { drafts, secretDrafts, errors, readOnly, disabled, handlers } as const;
     // The one filter chip (funnel, value, popover), as in every other filtered list.
     const changedFilter: SelectionListFilter = {
@@ -450,6 +468,15 @@ const ServerSettingsPage = React.memo(function ServerSettingsPage(props: Readonl
 
     return (
         <>
+            {home.failure ? (
+                <SurfaceFreshnessLine
+                    testID="home-server-settings-stale"
+                    tone="warning"
+                    busy={home.loading}
+                    reason={homeGovernanceFailureNotice(home.failure, { effect: 'read' }).body}
+                    action={home.failure.retryable ? { testID: 'home-server-settings-retry', label: t('homeGovernance.retry'), onPress: () => reload() } : undefined}
+                />
+            ) : null}
             {readOnly ? (
                 <AttentionBanner
                     testID="home-server-settings-admin-read-only"
@@ -476,7 +503,7 @@ const ServerSettingsPage = React.memo(function ServerSettingsPage(props: Readonl
                 executor={executor}
                 pendingCount={layout.pending.length}
                 pendingSummary={pendingSummary}
-                discard={{ onPress: () => { void discard(); }, loading: discarding }}
+                discard={{ onPress: () => { void discard(); }, loading: discarding, disabled }}
                 onRestarted={reload}
             />
 
@@ -525,6 +552,25 @@ const ServerSettingsPage = React.memo(function ServerSettingsPage(props: Readonl
                             {...rowsProps}
                         />
                     ))}
+                </ItemGroup>
+            ) : null}
+
+            {featureLimits.length > 0 ? (
+                <ItemGroup title={t('homeGovernance.features.title')}>
+                    {featureLimits.map((entry, index) => {
+                        const titleKey = homeFeatureSettingTitleKey(entry.key);
+                        const href = homeFeatureKeyHref(context.scope.serverId, settings, entry.key);
+                        return titleKey && href ? (
+                            <Item
+                                key={entry.key}
+                                testID={`home-server-settings-feature:${entry.key}`}
+                                title={t(titleKey)}
+                                detail={homeSettingShownValue(entry) ?? t('homeSettings.row.notSet')}
+                                onPress={() => router.push(href as never)}
+                                showDivider={index < featureLimits.length - 1}
+                            />
+                        ) : null;
+                    })}
                 </ItemGroup>
             ) : null}
 

@@ -52,6 +52,8 @@ export type ConnectedServicesMaterialization = Readonly<{
   targetMaterializedRoot?: string | null;
   requestAuthMaterializedRoot?: string | null;
   materializedStateObservationBinding?: ConnectedServiceMaterializedStateObservationBinding;
+  /** Direct grants that actually supplied a secret to the launched Agent's native home. */
+  nativeHomeDirectCredentialResources?: readonly Readonly<{ resourceId: string; teamId?: string | null }>[];
   cleanupOnFailure: (() => void | Promise<void>) | null;
   cleanupOnExit: (() => void | Promise<void>) | null;
   diagnostics?: readonly ConnectedServicesMaterializationDiagnostic[];
@@ -75,6 +77,10 @@ export type ConnectedServicesMaterializationDiagnostic = Readonly<{
   effectiveStateMode?: string;
   reason?: string;
   entryName?: string;
+  stateLinkFailure?: Readonly<{
+    symlinkCode: string | null;
+    hardLinkCode: string | null;
+  }>;
   credentialRefreshFailure?: Readonly<{
     category: ConnectedServiceMaterializationCredentialRefreshFailureCategory;
     providerStatus?: number;

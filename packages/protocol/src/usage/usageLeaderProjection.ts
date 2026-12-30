@@ -1,3 +1,4 @@
+import { getUsageAnalyticsRankedDimensions, usageLeaderDimensions } from './usageAnalyticsDemandProjection.js';
 export { getUsageAnalyticsRankedDimensions, projectUsageAnalyticsCoverage, projectUsageAnalyticsResponseDemand } from './usageAnalyticsDemandProjection.js';
 import type { UsageAnalyticsBreakdownDimension, UsageAnalyticsBreakdownEntry, UsageAnalyticsContribution, UsageAnalyticsQueryRequest, UsageAnalyticsQueryResponse, UsageAnalyticsTimelineSource, UsageObservationCost, UsagePricingPopulation } from './usageAnalyticsContracts.js';
 import { aggregateUsageContributionCosts, aggregateUsageCostPartitionsSteps, resolveUsageContributionCosts, addUsageMeasuredTokens, resolveUsageMeasuredTokens, compareUsageMeasurementsDescending, createEmptyUsageTokens, withEffectiveUsageCost } from './usageAggregation.js';
@@ -14,6 +15,8 @@ export type UsageLeaderContribution = Pick<UsageAnalyticsContribution,
 type UsageLeader = NonNullable<NonNullable<UsageAnalyticsQueryResponse['leaders']>['models']>[number];
 type UsageRankedLeader = UsageLeader & { tokens: UsageLeaderContribution['tokens']; cost: UsageLeaderContribution['cost'] };
 type UsageRankContext = Pick<UsageAnalyticsBreakdownEntry, 'context' | 'latestContextUsedTokens' | 'latestContextWindowTokens'>;
+export type UsageBreakdownContextRow = Parameters<typeof resolveUsageContributionDimensionKey>[0]
+    & Pick<UsageLeaderContribution, 'context' | 'observedAtMs'>;
 
 /** Rows come in the order of their first contribution, and a joined row can reach past the ones after it. */
 function recordUsageRankContext(decoration: UsageRankContext, latest: Map<keyof UsageRankContext, UsageContributionOrder>,
@@ -49,9 +52,35 @@ export interface UsageAnalyticsPricingPartitions {
     series: Map<string, UsagePricingPopulation>;
     ranked: Map<UsageLeaderDimension, UsagePricingRank>;
     timelines: Map<string, UsagePricingRank>;
+    modelTimelineTotalEntries?: number;
+    calendarRows?: UsageAnalyticsContribution[];
 }
 export const usageTimelinePartitionKey = (dimension: string, range: UsageTimelineRange) =>
     `${dimension}:${range.bucketStartMs}:${range.bucketEndMs}`;
+
+/** Report the eligibility decided by pricing against the rows actually selected for delivery. */
+export function projectUsageRankCoverage(request: UsageAnalyticsQueryRequest, value: UsageAnalyticsQueryResponse,
+    partitions: UsageAnalyticsPricingPartitions | undefined) {
+    const leaders = value.leaders;
+    const leaderCounts = leaders && new Map<UsageLeaderDimension, number>(Object.entries(usageLeaderDimensions)
+        .map(([key, dimension]) => [dimension, leaders[key as keyof typeof usageLeaderDimensions]?.length ?? 0]));
+    const dimensions = getUsageAnalyticsRankedDimensions(request);
+    const ranked = [...dimensions].map(dimension => {
+        const totalEntries = partitions?.ranked.get(dimension)?.totalEntries ?? 0;
+        const returnedEntries = value.breakdowns?.[dimension]?.length ?? leaderCounts?.get(dimension) ?? 0;
+        return { dimension, totalEntries, returnedEntries, complete: totalEntries === returnedEntries };
+    });
+    const timelineTruncated = (dimension: 'model' | 'engine', buckets: UsageAnalyticsQueryResponse['modelTimeline']) =>
+        buckets?.some(bucket => (partitions?.timelines.get(usageTimelinePartitionKey(dimension, bucket))?.totalEntries ?? 0) > bucket.leaders.length) ?? false;
+    const modelsTruncated = timelineTruncated('model', value.modelTimeline);
+    if (value.modelTimeline && !dimensions.has('model')) {
+        const returnedEntries = new Set(value.modelTimeline.flatMap(bucket => bucket.leaders.map(leader => leader.key))).size;
+        ranked.push({ dimension: 'model', totalEntries: partitions?.modelTimelineTotalEntries ?? 0, returnedEntries, complete: !modelsTruncated });
+    }
+    const enginesTruncated = request.includeLeaders === true
+        && (partitions?.ranked.get('engine')?.totalEntries ?? 0) > (leaders?.engines?.length ?? 0);
+    return { ranked, truncated: modelsTruncated || timelineTruncated('engine', value.engineTimeline) || enginesTruncated };
+}
 
 /** Keep the worst retained entry at the root; only the returned N need sorting. */
 function selectTop<T>(entries: Iterable<T>, limit: number, compare: (left: T, right: T) => number): T[] {
@@ -123,7 +152,7 @@ function* prepareUsageLeaderTokenFrontierSteps<T extends UsageLeaderContribution
     const top = selectTop(groups.values(), topLimit, compare);
     const frontier = top.length ? resolveUsageMeasuredTokens(top[top.length - 1]!.value.tokens).total : undefined;
     // Every frontier tie remains available for later private-price ordering.
-    return { totalEntries: groups.size, candidates: frontier === undefined ? [] : [...groups.values()]
+    return { totalEntries: groups.size, keys: groups.keys(), candidates: frontier === undefined ? [] : [...groups.values()]
         .filter(group => compareUsageMeasurementsDescending(resolveUsageMeasuredTokens(group.value.tokens).total, frontier) <= 0).sort(compare) };
 }
 
@@ -173,9 +202,9 @@ export function buildUsageLeaderList<T extends UsageLeaderContribution>(rows: re
 export function* buildUsageLeaderListSteps<T extends UsageLeaderContribution>(rows: readonly T[], dimension: UsageLeaderDimension, topLimit: number,
     mode: UsageCostMode, labels: ReadonlyMap<string, string | undefined> = new Map(), includeSources = false,
     pricing?: { price: (rows: readonly T[]) => Generator<void, UsagePricedRows, void>; admit: (rank: UsagePricingRank) => void },
-    onPopulation?: (totalEntries: number) => void, shouldYield?: () => boolean): Generator<void, UsageRankedLeader[] | undefined, void> {
-    const { candidates, totalEntries } = yield* prepareUsageLeaderTokenFrontierSteps(rows, dimension, topLimit, labels, pricing !== undefined, shouldYield);
-    onPopulation?.(totalEntries);
+    onPopulation?: (totalEntries: number, keys: Iterable<string>) => void, shouldYield?: () => boolean): Generator<void, UsageRankedLeader[] | undefined, void> {
+    const { candidates, totalEntries, keys } = yield* prepareUsageLeaderTokenFrontierSteps(rows, dimension, topLimit, labels, pricing !== undefined, shouldYield);
+    onPopulation?.(totalEntries, keys);
     const sourceRows = includeSources ? new Map(candidates.map(group => [group.value.key, group.rows])) : undefined;
     if (!candidates.length) {
         pricing?.admit({ totalEntries, candidates: [] });
@@ -238,8 +267,14 @@ export function buildUsageBreakdownList(rows: readonly (UsageLeaderContribution 
 
 /** Monetary and compact operand projections share the same witnessed context decoration. */
 export function decorateUsageBreakdownList<T extends Omit<UsageAnalyticsBreakdownEntry, 'cost'>>(entries: readonly T[],
-    rows: readonly (UsageLeaderContribution & Pick<UsageAnalyticsContribution, 'context'>)[],
-    dimension: UsageLeaderDimension, previous: readonly UsageAnalyticsBreakdownEntry[] = []): T[] {
+    rows: readonly UsageBreakdownContextRow[], dimension: UsageLeaderDimension,
+    previous: readonly UsageAnalyticsBreakdownEntry[] = []): T[] {
+    const decorations = resolveUsageBreakdownContexts(rows, dimension, previous);
+    return entries.map(leader => ({ ...leader, ...decorations.get(leader.key) }));
+}
+
+function resolveUsageBreakdownContexts(rows: readonly UsageBreakdownContextRow[], dimension: UsageLeaderDimension,
+    previous: readonly UsageAnalyticsBreakdownEntry[] = []): Map<string, UsageRankContext> {
     const decorations = new Map<string, UsageRankContext>();
     const latest = new Map<string, Map<keyof UsageRankContext, UsageContributionOrder>>();
     for (const entry of previous) decorations.set(entry.key, { context: entry.context,
@@ -252,7 +287,7 @@ export function decorateUsageBreakdownList<T extends Omit<UsageAnalyticsBreakdow
         recordUsageRankContext(decoration, held, row, dimension);
         decorations.set(key, decoration);
     }
-    return entries.map(leader => ({ ...leader, ...decorations.get(leader.key) }));
+    return decorations;
 }
 
 function groupLegacyContributions(rows: readonly UsageAnalyticsContribution[], dimension: UsageLeaderDimension) {
@@ -323,26 +358,42 @@ export function* reprojectUsageLeadersSteps<Partition extends UsagePricedRows>(v
     projectCost: (raw: UsageLeaderContribution['cost'], rows: readonly UsageAnalyticsContribution[], range?: UsageTimelineRange, partition?: Partition) => Generator<void, UsageLeaderContribution['cost'], void>,
     rankingDemand?: Pick<UsageAnalyticsQueryRequest, 'breakdowns' | 'includeLeaders' | 'topLimit'>,
     pricing?: { partitions: UsageAnalyticsPricingPartitions;
-        price: (rows: readonly UsageAnalyticsContribution[]) => Generator<void, Partition, void> }, shouldYield?: () => boolean):
+        price: (rows: readonly UsageAnalyticsContribution[]) => Generator<void, Partition, void>;
+        contextRows?: readonly UsageBreakdownContextRow[];
+        chart?: { rows: readonly UsageAnalyticsContribution[];
+            price: (rows: readonly UsageAnalyticsContribution[]) => Generator<void, Partition, void> };
+        rank?: (dimension: UsageLeaderDimension) => Generator<void, {
+            rows: readonly UsageAnalyticsContribution[];
+            price: (rows: readonly UsageAnalyticsContribution[]) => Generator<void, Partition, void>;
+        } | undefined, void>;
+    }, shouldYield?: () => boolean):
     Generator<void, Pick<UsageAnalyticsQueryResponse, 'series' | 'breakdowns' | 'leaders' | 'modelTimeline' | 'engineTimeline' | 'coverage'>, void> {
     let incomplete = false;
     const rankedPopulationCounts = new Map<UsageLeaderDimension, number>();
+    const timelineModelKeys = pricing && value.modelTimeline ? new Set<string>() : undefined;
     const rank = function* (rows: readonly (UsageAnalyticsContribution & { eventCount: number })[], dimension: UsageLeaderDimension,
-        limit: number, labels: ReadonlyMap<string, string | undefined> = new Map(), includeSources = false, range?: UsageTimelineRange, partition?: Partition) {
+        limit: number, labels: ReadonlyMap<string, string | undefined> = new Map(), includeSources = false, range?: UsageTimelineRange,
+        partition?: Partition, price = pricing?.price, contexts?: ReadonlyMap<string, UsageRankContext>) {
         return yield* buildUsageLeaderListSteps(rows, dimension, limit, mode, labels, includeSources, pricing && {
             price: function* (selected) {
-                return partition && selected.length === rows.length ? partition : yield* pricing.price(selected);
+                return partition && selected.length === rows.length ? partition : yield* price!(selected);
             },
             admit: admitted => { if (range) pricing.partitions.timelines.set(usageTimelinePartitionKey(dimension, range), admitted);
-                else pricing.partitions.ranked.set(dimension, admitted); },
-        }, totalEntries => { if (!range) rankedPopulationCounts.set(dimension, totalEntries); }, shouldYield);
+                else pricing.partitions.ranked.set(dimension, contexts ? { ...admitted,
+                    candidates: admitted.candidates.map(candidate => ({ ...candidate, decoration: contexts.get(candidate.value.key) })) } : admitted); },
+        }, (totalEntries, keys) => {
+            if (!range) rankedPopulationCounts.set(dimension, totalEntries);
+            else if (dimension === 'model' && timelineModelKeys) {
+                for (const key of keys) timelineModelKeys.add(key);
+            }
+        }, shouldYield);
     };
     const project = function* (entries: UsageLeader[] | undefined, rows: readonly UsageAnalyticsContribution[], dimension: UsageLeaderDimension, includeSources = false, range?: UsageTimelineRange, partition?: Partition) {
         if (!entries) return undefined;
         if (hasUsageEventCounts(rows)) {
             const limit = range && rankingDemand ? rankingDemand.topLimit : entries.length;
             return (yield* rank(rows, dimension, limit,
-                new Map(entries.map(entry => [entry.key, entry.label])), includeSources, range, partition)) ?? [];
+                new Map(entries.map(entry => [entry.key, entry.label])), includeSources, range, partition, range ? pricing?.chart?.price ?? pricing?.price : pricing?.price)) ?? [];
         }
         incomplete = true;
         const grouped = groupLegacyContributions(rows, dimension);
@@ -360,15 +411,25 @@ export function* reprojectUsageLeadersSteps<Partition extends UsagePricedRows>(v
         }
         return answer;
     };
-    const dimensions = { agents: 'agent', models: 'model', sessions: 'session', projects: 'project', workspaces: 'workspace', engines: 'engine' } as const;
+    const dimensions = usageLeaderDimensions;
     // Initial server projection supplies demand rather than throwing away one
     // set of raw-money rankings. Each requested dimension consumes the priced
     // population once, shared when a breakdown and a leader use that dimension.
     const requestedRanks = new Map<UsageLeaderDimension, UsageRankedLeader[] | undefined>();
     const countedDemand = rankingDemand && hasUsageEventCounts(contributions) ? contributions : undefined;
+    const breakdownContexts = new Map<UsageLeaderDimension, Map<string, UsageRankContext>>();
     if (countedDemand) for (const dimension of new Set<UsageLeaderDimension>([
         ...(rankingDemand!.breakdowns ?? []), ...(rankingDemand!.includeLeaders ? Object.values(dimensions) : []),
-    ])) requestedRanks.set(dimension, yield* rank(countedDemand, dimension, rankingDemand!.topLimit));
+    ])) {
+        const admitted = pricing?.rank ? yield* pricing.rank(dimension) : undefined;
+        const rows = admitted?.rows ?? countedDemand;
+        if (!hasUsageEventCounts(rows)) continue;
+        const contexts = rankingDemand!.breakdowns?.includes(dimension as UsageAnalyticsBreakdownDimension)
+            ? resolveUsageBreakdownContexts(pricing?.contextRows ?? rows, dimension) : undefined;
+        if (contexts) breakdownContexts.set(dimension, contexts);
+        requestedRanks.set(dimension,
+            yield* rank(rows, dimension, rankingDemand!.topLimit, undefined, false, undefined, undefined, admitted?.price, contexts));
+    }
     // Client repricing has output-shaped demand too. Share the widest frontier
     // for each dimension; labels and breakdown context still belong to outputs.
     if (!rankingDemand && hasUsageEventCounts(contributions)) {
@@ -399,7 +460,7 @@ export function* reprojectUsageLeadersSteps<Partition extends UsagePricedRows>(v
     // charge belongs to its observation time; covered earlier estimates are
     // still raw facts, but cannot invalidate or duplicate that selected charge.
     const timelineCosts = !pricing && (value.series || value.modelTimeline || value.engineTimeline) ? resolveUsageContributionCosts(contributions, mode) : null;
-    const timelineRows = timelineCosts ? contributions.map((row, index) => ({ ...row, cost: timelineCosts[index]! })) : contributions;
+    const timelineRows = pricing?.chart?.rows ?? (timelineCosts ? contributions.map((row, index) => ({ ...row, cost: timelineCosts[index]! })) : contributions);
     const rowsForBucket = groupUsageTimelineContributions(timelineRows,
         [...(value.series ?? []), ...(value.modelTimeline ?? []), ...(value.engineTimeline ?? [])]);
     const series = value.series?.slice();
@@ -421,7 +482,7 @@ export function* reprojectUsageLeadersSteps<Partition extends UsagePricedRows>(v
     // A series and a leader containing its entire bucket share the same admitted
     // operands. Project both from that partition in the same visit to the range.
     for (const [rows, view] of views) {
-        const partition = pricing && view.series.length ? yield* pricing.price(rows) : undefined;
+        const partition = pricing && view.series.length ? yield* (pricing.chart?.price ?? pricing.price)(rows) : undefined;
         for (const index of view.series) {
             const bucket = series![index]!;
             series![index] = { ...bucket, cost: yield* projectCost(bucket.cost, rows, bucket, partition) };
@@ -435,7 +496,7 @@ export function* reprojectUsageLeadersSteps<Partition extends UsagePricedRows>(v
         }
     }
     const breakdowns = countedDemand ? rankingDemand!.breakdowns?.length ? Object.fromEntries(rankingDemand!.breakdowns.map(dimension => [dimension,
-        decorateUsageBreakdownList(requestedRanks.get(dimension) ?? [], countedDemand, dimension)])) : undefined
+        (requestedRanks.get(dimension) ?? []).map(leader => ({ ...leader, ...breakdownContexts.get(dimension)?.get(leader.key) }))])) : undefined
         : value.breakdowns && { ...value.breakdowns };
     if (breakdowns && !countedDemand) for (const dimension of Object.keys(breakdowns) as UsageAnalyticsBreakdownDimension[]) {
         const entries = breakdowns[dimension];
@@ -466,5 +527,6 @@ export function* reprojectUsageLeadersSteps<Partition extends UsagePricedRows>(v
         reasons: [...new Set([...value.coverage.reasons, 'ranked_truncation' as const])],
         ranked: value.coverage.ranked.map(entry => ({ ...entry, complete: false })),
     } : value.coverage && { ...value.coverage, ranked: ranked ?? value.coverage.ranked };
+    if (pricing && timelineModelKeys) pricing.partitions.modelTimelineTotalEntries = timelineModelKeys.size;
     return { series, breakdowns, leaders, modelTimeline, engineTimeline, coverage };
 }

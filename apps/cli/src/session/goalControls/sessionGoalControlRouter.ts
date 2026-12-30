@@ -1,7 +1,9 @@
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { randomUUID } from 'node:crypto';
-import { SessionWorkStateV1Schema as SessionStateWorkStateValueSchema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
-import { SessionInitialGoalRequestV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import { readSessionWorkStateV1FromMetadata, type SessionWorkStateItemV1, SessionWorkStateV1Schema as SessionStateWorkStateValueSchema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import { isSessionGoalCompletionAlreadyAppliedV1, readSessionGoalMutationRefusalV1, readSessionWorkStatePrimaryGoalV1, SESSION_GOAL_REVISION_CONFLICT } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
+import { admitSessionGoalEditV1, completeSessionGoalByPersonV1, matchesAdmittedSessionGoalEditV1, writeSessionGoalConditionFieldsV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
+import { type AdmittedSessionGoalEditV1, SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON, hasSessionGoalConditionMutationV1, sessionGoalMutationHasNativeField, SessionGoalSetRequestV1Schema, SessionInitialGoalRequestV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import type { ActionExecutorContext, SessionGoalSetRequestV1 } from '@happier-dev/protocol';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
@@ -13,10 +15,12 @@ import {
   resolveSessionMachineWorkspacePath,
 } from '@/session/machineControlLocality';
 import { splitDurableRegisteredSessionStateMetadata } from '@/agent/runtime/registry/pluginMetadataDurability';
-import type { DaemonWorkStateFieldMutation } from '@/api/session/client/transport/mutations/sessionClientDurableMutationTypes';
+import { createRegisteredSessionStateFieldMutation, type DaemonWorkStateFieldMutation, type DaemonWorkStateWriteResult } from '@/api/session/client/transport/mutations/sessionClientDurableMutationTypes';
+import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { requestInactiveSessionResume } from '@/session/services/requestInactiveSessionResume';
 import { logger } from '@/ui/logger';
 import { awaitGoalAcknowledgement } from './awaitGoalAcknowledgement';
+import { clearDeferredNativeGoal, readDeferredNativeGoal, saveDeferredNativeGoal } from './deferredNativeGoal';
 import { happierSessionGoalControlAdapter } from './happierSessionGoalControlAdapter';
 import type {
   ResolveSessionGoalControlAdapter,
@@ -40,16 +44,19 @@ type RouteSessionGoalControlParams = Readonly<{
   signal?: AbortSignal;
   actionRequestId?: string;
   executionAuthority?: ActionExecutorContext['authority'];
+  /** Home-stamped person whose Session control the Machine has admitted. */
+  conditionAnswerAccountId?: string;
   callMachineGoalRpc?: (input: Readonly<{
     machineId: string;
     operation: SessionGoalControlOperation;
     request?: SessionGoalSetRequestV1;
     resumeInactiveWithInitialGoal: boolean;
   }>) => Promise<unknown>;
+  sessionEncryptionMode?: Parameters<typeof requestInactiveSessionResume>[0]['sessionEncryptionMode'];
   machineResumeTransport?: Parameters<typeof requestInactiveSessionResume>[0]['machineRpcTransport'];
   callLiveSessionRpc: () => Promise<unknown>;
   resolveAdapter?: ResolveSessionGoalControlAdapter;
-  stageWorkStateMutation?: (mutation: DaemonWorkStateFieldMutation, options?: Readonly<{ signal?: AbortSignal }>) => Promise<void>;
+  stageWorkStateMutation?: (mutation: DaemonWorkStateFieldMutation, options?: Readonly<{ signal?: AbortSignal }>) => Promise<DaemonWorkStateWriteResult | void>;
 }>;
 
 function stableError(errorCode: string): Readonly<{ ok: false; errorCode: string; error: string }> {
@@ -113,11 +120,12 @@ function readMetadataResult(value: unknown): Record<string, unknown> | null {
   return metadata as Record<string, unknown>;
 }
 
-function shouldFallbackFromLiveSessionGoalRpc(result: unknown): boolean {
+function shouldFallbackFromLiveSessionGoalRpc(result: unknown, guarded: boolean): boolean {
   if (!result || typeof result !== 'object' || Array.isArray(result)) return false;
   const raw = result as Record<string, unknown>;
   const errorCode = typeof raw.errorCode === 'string' ? raw.errorCode : '';
   const error = typeof raw.error === 'string' ? raw.error : '';
+  if (guarded) return errorCode === 'unsupported_session_runtime_method';
   // Only definitive missing-method signals admit the declared inactive facet.
   // A transport failure may follow an accepted live effect; invoking another
   // writer would duplicate it. Keep that uncertain result with the caller.
@@ -132,6 +140,7 @@ function shouldFallbackFromLiveSessionGoalRpc(result: unknown): boolean {
 async function persistAdapterMetadataResult(
   params: RouteSessionGoalControlParams,
   result: unknown,
+  goalEdit?: AdmittedSessionGoalEditV1,
 ): Promise<unknown> {
   const nextMetadata = readMetadataResult(result);
   if (!nextMetadata || !Object.prototype.hasOwnProperty.call(nextMetadata, 'sessionWorkStateV1')) return result;
@@ -139,25 +148,32 @@ async function persistAdapterMetadataResult(
     && !SessionStateWorkStateValueSchema.safeParse(nextMetadata.sessionWorkStateV1).success) {
     throw new Error('invalid_daemon_work_state_mutation');
   }
-  const split = splitDurableRegisteredSessionStateMetadata({
-    sessionId: params.sessionId,
-    current: params.metadata,
-    candidate: nextMetadata,
-    source: 'daemon',
-  });
-  const mutations = split.mutations.filter((mutation): mutation is DaemonWorkStateFieldMutation =>
-    mutation.fieldId === 'runtime.workState' && mutation.source === 'daemon' && mutation.deliveryClass === 'durable_required');
-  if (mutations.length === 0) return result;
+  let mutation: DaemonWorkStateFieldMutation | undefined;
+  if (goalEdit && nextMetadata.sessionWorkStateV1 !== null) {
+    const field = { fieldId: 'runtime.workState', source: 'daemon', deliveryClass: 'durable_required' } as const;
+    mutation = {
+      ...createRegisteredSessionStateFieldMutation({ sessionId: params.sessionId, ...field,
+        op: { kind: 'set', value: nextMetadata.sessionWorkStateV1, goalEdit } }),
+      ...field,
+    };
+  } else {
+    mutation = splitDurableRegisteredSessionStateMetadata({
+      sessionId: params.sessionId, current: params.metadata, candidate: nextMetadata, source: 'daemon',
+    }).mutations.find((entry): entry is DaemonWorkStateFieldMutation =>
+      entry.fieldId === 'runtime.workState' && entry.source === 'daemon' && entry.deliveryClass === 'durable_required');
+  }
+  if (!mutation) return goalEdit ? stableError('session_goal_completion_unconfirmed') : result;
   if (!params.stageWorkStateMutation) return stableError('session_goal_control_work_state_custody_unavailable');
   const startedAt = performance.now();
   // The native facet may acknowledge an already-admitted effect after caller
   // cancellation. Retain its truthful publication even though that receipt ended.
-  for (const mutation of mutations) {
-    await params.stageWorkStateMutation(mutation, { signal: params.signal?.aborted ? undefined : params.signal });
-  }
+  const committed = await params.stageWorkStateMutation(mutation, { signal: params.signal?.aborted ? undefined : params.signal });
   logger.debug('[SessionGoal] Work-state settlement', { sessionId: params.sessionId, operation: params.operation,
     durationMs: Math.round(performance.now() - startedAt) });
-  return result;
+  if (!goalEdit) return result;
+  if (!committed) return stableError('session_goal_completion_unconfirmed');
+  return committed.ok ? { ...(result as Record<string, unknown>), ...committed,
+    metadata: { ...nextMetadata, sessionWorkStateV1: committed.workState } } : stableError(committed.errorCode);
 }
 
 export async function routeSessionGoalControl(params: RouteSessionGoalControlParams): Promise<unknown> {
@@ -177,7 +193,12 @@ async function executeSessionGoalControl(params: RouteSessionGoalControlParams):
   if (params.rawSession.active === true) {
     const liveResult = await params.callLiveSessionRpc();
     phase('live_rpc');
-    if (!shouldFallbackFromLiveSessionGoalRpc(liveResult)) {
+    const writesConditions = params.operation === 'set' && params.request !== undefined && hasSessionGoalConditionMutationV1(params.request);
+    // The running Session writes its own conditions. A Goal that comes with them still needs Happier's Goal where the
+    // Agent keeps none, exactly as the sentence alone does.
+    if (writesConditions && params.request && !sessionGoalMutationHasNativeField(params.request)) return liveResult;
+    if (!shouldFallbackFromLiveSessionGoalRpc(liveResult, writesConditions
+      || (params.operation === 'set' && params.request?.expectedRevision !== undefined))) {
       return liveResult;
     }
   }
@@ -234,6 +255,64 @@ async function executeSessionGoalControl(params: RouteSessionGoalControlParams):
     return await params.callMachineGoalRpc({ machineId: sessionMachineId, operation: params.operation,
       ...(params.request ? { request: params.request } : {}), resumeInactiveWithInitialGoal: initialGoal?.success === true });
   }
+  const parsed = params.operation === 'set' ? SessionGoalSetRequestV1Schema.safeParse(params.request) : null;
+  if (parsed && !parsed.success) return stableError('invalid_parameters');
+  const request = parsed?.data;
+  if (request && !sessionGoalMutationHasNativeField(request)) {
+    if (!inactiveSession) return stableError('unsupported_session_runtime_method');
+    if (!params.credentials) return stableError('not_authenticated');
+    const { conditionAnswer, ...fields } = request;
+    const accountId = params.conditionAnswerAccountId;
+    if (conditionAnswer && !accountId) return stableError(SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON);
+    const now = Date.now();
+    const admitted = { ...fields, ...(conditionAnswer && accountId ? {
+      conditionAnswer: { ...conditionAnswer, accountId, answeredAt: now },
+    } : {}) };
+    let result: ReturnType<typeof writeSessionGoalConditionFieldsV1> | undefined;
+    await updateSessionMetadataWithRetry({
+      token: params.token, credentials: params.credentials, sessionId: params.sessionId, rawSession: inactiveSession,
+      ...(params.signal ? { currentness: { signal: params.signal } } : {}),
+      updater: current => {
+        result = writeSessionGoalConditionFieldsV1(current, admitted, now);
+        return result.ok ? result.metadata : current;
+      },
+    });
+    if (!result) throw new Error('Goal condition updater did not run');
+    return result.ok ? { ok: true, workState: result.workState } : stableError(result.errorCode);
+  }
+  const resume = async (
+    session: NonNullable<typeof inactiveSession>, credentials: StoredCredentials,
+    resumeMetadata: Record<string, unknown>, waitForReady: boolean,
+  ) => {
+    const resumed = await requestInactiveSessionResume({ credentials,
+      sessionId: params.sessionId, rawSession: session, sessionEncryptionMode: params.sessionEncryptionMode,
+      metadata: resumeMetadata,
+      requestId: params.actionRequestId ?? randomUUID(), executionAuthority: params.executionAuthority,
+      ...(waitForReady ? { waitForReady: true } : {}),
+      ...(params.signal ? { signal: params.signal } : {}),
+      ...(params.machineResumeTransport ? { machineRpcTransport: params.machineResumeTransport } : {}) });
+    phase('inactive_resume');
+    return resumed;
+  };
+  const openedWorkState = readSessionWorkStateV1FromMetadata(metadata);
+  const deferred = inactiveSession && readDeferredNativeGoal(openedWorkState);
+  const writeDeferred = async (updater: Parameters<typeof updateSessionMetadataWithRetry>[0]['updater']) => {
+    if (!inactiveSession || !params.credentials) throw new Error('Stopped Goal metadata custody is unavailable');
+    return await updateSessionMetadataWithRetry({
+      token: params.token, credentials: params.credentials, sessionId: params.sessionId, rawSession: inactiveSession,
+      ...(params.signal ? { currentness: { signal: params.signal } } : {}), updater,
+    });
+  };
+  if (deferred && params.operation === 'get') {
+    return { ok: true, nativeGoalOwner: true, workState: openedWorkState };
+  }
+  if (deferred && params.operation === 'clear') {
+    if (!params.credentials) return stableError('not_authenticated');
+    const now = Date.now();
+    const saved = await writeDeferred(current => clearDeferredNativeGoal(current, now));
+    return { ok: true, nativeGoalOwner: true, workState: readSessionWorkStateV1FromMetadata(saved.metadata) };
+  }
+
   const resolveAdapter = params.resolveAdapter ?? resolveInactiveSessionGoalControls;
   const adapter = await resolveAdapter(resolveAgentId(metadata)) ?? happierSessionGoalControlAdapter;
   phase('adapter_resolution');
@@ -254,18 +333,109 @@ async function executeSessionGoalControl(params: RouteSessionGoalControlParams):
     phase('native_control');
     return await persistAdapterMetadataResult(params, result);
   }
-  if (!params.request || typeof adapter.setGoal !== 'function') {
-    return stableError('session_goal_control_unsupported');
+  if (!request) return stableError('invalid_parameters');
+  if (typeof adapter.setGoal !== 'function') return stableError('session_goal_control_unsupported');
+  const setGoal = adapter.setGoal;
+  const goalEdit = admitSessionGoalEditV1(openedWorkState, request);
+  const workState = readSessionWorkStateV1FromMetadata(metadata);
+  const goal = readSessionWorkStatePrimaryGoalV1(workState);
+  const presentPerson = params.executionAuthority === 'present_user';
+  const refusal = readSessionGoalMutationRefusalV1(workState, request.expectedRevision, request, presentPerson);
+  if (refusal) return stableError(refusal);
+  if (isSessionGoalCompletionAlreadyAppliedV1(goal, request)) {
+    return { workState, nativeGoalOwner: adapter !== happierSessionGoalControlAdapter };
+  }
+  // A person can finish any Goal, and Happier keeps that. An Agent that can finish its own is asked first.
+  const finishesByPerson = presentPerson && request.status === 'complete';
+  const finishGoalByPerson = async (goal: SessionWorkStateItemV1) => {
+    if (!params.credentials) return stableError('not_authenticated');
+    if (!('id' in params.rawSession)) return stableError('session_goal_control_work_state_custody_unavailable');
+    if (request.tokenBudget !== undefined && request.tokenBudget !== goal.tokenBudget) return stableError('invalid_parameters');
+    const expectedRevision = goal.revision ?? null;
+    const now = Date.now();
+    let completion: ReturnType<typeof completeSessionGoalByPersonV1> | undefined;
+    const committed = await updateSessionMetadataWithRetry({
+      token: params.token, credentials: params.credentials, sessionId: params.sessionId,
+      rawSession: params.rawSession,
+      ...(params.signal ? { currentness: { signal: params.signal } } : {}),
+      updater: current => {
+        completion = completeSessionGoalByPersonV1(current, expectedRevision, now);
+        return completion.ok ? completion.metadata : current;
+      },
+    });
+    if (!completion) throw new Error('Goal completion updater did not run');
+    if (!completion.ok) return stableError(completion.errorCode);
+    return { workState: readSessionWorkStateV1FromMetadata(committed.metadata), nativeGoalOwner: adapter !== happierSessionGoalControlAdapter };
+  };
+  if (finishesByPerson && goal?.conditions?.length) return await finishGoalByPerson(goal);
+  if (request.expectedRevision !== undefined) {
+    const expectedRevision = request.expectedRevision;
+    if (!goalEdit && inactiveSession && adapter === happierSessionGoalControlAdapter && goal?.conditions?.length
+      && request.status === 'complete') {
+      if (!params.credentials) return stableError('not_authenticated');
+      // These objectives only have a metadata effect. Recheck the admitted revision
+      // in the writer's compare-and-swap before publishing the complete status.
+      await updateSessionMetadataWithRetry({
+        token: params.token, credentials: params.credentials, sessionId: params.sessionId, rawSession: inactiveSession,
+        ...(params.signal ? { currentness: { signal: params.signal } } : {}),
+        updater: async current => {
+          const stale = readSessionGoalMutationRefusalV1(readSessionWorkStateV1FromMetadata(current), expectedRevision, request);
+          result = stale ? stableError(stale) : await setGoal({ ...adapterParams, metadata: current, request });
+          return readMetadataResult(result) ?? current;
+        },
+      });
+      return result;
+    }
   }
   result = await adapter.setGoal({
     ...adapterParams,
-    request: params.request,
+    request,
   });
   phase('native_control');
-  const needsLiveGoal = initialGoal?.success === true && result !== null && typeof result === 'object'
+  if (finishesByPerson && goal && result && typeof result === 'object'
+    && 'status' in result && result.status === 'unsupported') return await finishGoalByPerson(goal);
+  const needsLiveGoal = result !== null && typeof result === 'object'
     && 'status' in result && result.status === 'unsupported'
     && 'errorCode' in result && result.errorCode === 'inactive_agent_control_unsupported';
-  result = await persistAdapterMetadataResult(params, result);
+  if (needsLiveGoal && inactiveSession && (!initialGoal || deferred) && request.objective
+    && (request.status === undefined || request.status === 'active' || request.status === 'pending')) {
+    if (!params.credentials) return stableError('not_authenticated');
+    const objective = request.objective;
+    const agentId = resolveAgentId(metadata);
+    if (!agentId) return result;
+    const now = Date.now();
+    let saved: ReturnType<typeof saveDeferredNativeGoal> | undefined;
+    const updated = await writeDeferred(current => {
+      saved = goalEdit && !matchesAdmittedSessionGoalEditV1(readSessionWorkStateV1FromMetadata(current), goalEdit)
+        ? { ok: false, errorCode: SESSION_GOAL_REVISION_CONFLICT }
+        : saveDeferredNativeGoal(current, { ...request, objective }, agentId, now);
+      return saved.ok ? saved.metadata : current;
+    });
+    if (!saved) throw new Error('Stopped Goal updater did not run');
+    if (!saved.ok) return stableError(saved.errorCode);
+    const pending = { ok: true, status: 'pending', nativeGoalOwner: true,
+      workState: readSessionWorkStateV1FromMetadata(updated.metadata) };
+    if (!initialGoal?.success) return pending;
+    const resumed = await resume(inactiveSession, params.credentials, updated.metadata, false);
+    return resumed.ok ? pending : { ok: false, errorCode: resumed.code, error: resumed.message };
+  }
+  if (request.expectedRevision !== undefined && result && typeof result === 'object'
+    && 'status' in result && (result.status === 'pending' || result.status === 'scheduledForResume')) {
+    await persistAdapterMetadataResult(params, result);
+    return stableError('session_goal_completion_unconfirmed');
+  }
+  if (hasSessionGoalConditionMutationV1(request)) {
+    if (result && typeof result === 'object' && 'ok' in result && result.ok === false) {
+      return await persistAdapterMetadataResult(params, result);
+    }
+    const nativeMetadata = readMetadataResult(result);
+    if (!nativeMetadata || !result || typeof result !== 'object'
+      || ('status' in result && (result.status === 'pending' || result.status === 'scheduledForResume'))) {
+      await persistAdapterMetadataResult(params, result);
+      return stableError('session_goal_completion_unconfirmed');
+    }
+  }
+  result = await persistAdapterMetadataResult(params, result, goalEdit);
   if (!initialGoal?.success || !inactiveSession || (!needsLiveGoal && result && typeof result === 'object' && 'ok' in result && result.ok === false)) {
     return result;
   }
@@ -273,13 +443,7 @@ async function executeSessionGoalControl(params: RouteSessionGoalControlParams):
   // Native inactive writers retain their acknowledged Goal before reopening.
   // An inactive facet that cannot write must enter the same live RPC after
   // readiness; neither metadata nor the spawn receipt applies its Goal.
-  const resumed = await requestInactiveSessionResume({ credentials: params.credentials!,
-    sessionId: params.sessionId, rawSession: inactiveSession, metadata: readMetadataResult(result) ?? metadata,
-    requestId: params.actionRequestId ?? randomUUID(), executionAuthority: params.executionAuthority,
-    ...(needsLiveGoal ? { waitForReady: true } : {}),
-    ...(params.signal ? { signal: params.signal } : {}),
-    ...(params.machineResumeTransport ? { machineRpcTransport: params.machineResumeTransport } : {}) });
-  phase('inactive_resume');
+  const resumed = await resume(inactiveSession, params.credentials!, readMetadataResult(result) ?? metadata, needsLiveGoal);
   if (!resumed.ok) return { ok: false, errorCode: resumed.code, error: resumed.message };
   params.signal?.throwIfAborted();
   return needsLiveGoal ? await params.callLiveSessionRpc() : result;

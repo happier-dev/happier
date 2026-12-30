@@ -23,7 +23,7 @@ type Listing = Readonly<{
 
 /** One shared control; sources translate their tokens and supply only extra fields. */
 export function TriageSourceScopeSelectionEditor({
-  draft, busy, onSubmit, onCancel, pluginId, adapter, Fields,
+  draft, control, busy, onSubmit, onCancel, pluginId, adapter, Fields,
 }: TriageSourceSettingsDraftEditorPropsV1 & Readonly<{
   pluginId: string;
   adapter: TriageSourceSettingsScopeSelectionV1;
@@ -34,6 +34,7 @@ export function TriageSourceScopeSelectionEditor({
   const [mode, setMode] = React.useState(initial?.kind ?? 'all');
   const [ids, setIds] = React.useState<readonly string[]>(initial?.kind === 'selected' ? initial.unitIds : []);
   const [editedDraft, setEditedDraft] = React.useState(draft);
+  const latestDraft = React.useRef(draft);
   const [queryDraft, setQueryDraft] = React.useState('');
   const [query, setQuery] = React.useState('');
   const [known, setKnown] = React.useState<ReadonlyMap<string, TriageSourceScopeUnitV1>>(new Map());
@@ -49,7 +50,9 @@ export function TriageSourceScopeSelectionEditor({
     active.current?.abort();
     const controller = new AbortController();
     active.current = controller;
-    setListing((previous) => ({ ...previous, pending: true, error: null }));
+    setListing((previous) => cursor === undefined
+      ? { pending: true, error: null, partial: false, nextCursor: null }
+      : { ...previous, pending: true, error: null });
     const previous = readCompletion.current;
     const pending = (async () => {
       // The shared Action hook remains single-flight until cancellation settles.
@@ -60,7 +63,7 @@ export function TriageSourceScopeSelectionEditor({
         // Retained labels come from the source's existing configuration-only read,
         // even when provider discovery fails or the selected unit is on a later page.
         if (!metadataRead.current && initial?.kind === 'selected') {
-          const retained = await execute({ v: 1, draft: editedDraft, mode: 'configured' }, { signal: controller.signal });
+          const retained = await execute({ v: 1, draft: latestDraft.current, mode: 'configured' }, { signal: controller.signal });
           if (controller.signal.aborted) return;
           metadataRead.current = true;
           const parsed = retained.status === 'success' ? TriageListScopeUnitsResultV1Schema.safeParse(retained.result) : null;
@@ -69,7 +72,7 @@ export function TriageSourceScopeSelectionEditor({
             setKnown((previous) => new Map([...previous, ...units.map((unit) => [unit.id, unit] as const)]));
           }
         }
-        const execution = await execute({ v: 1, draft: editedDraft, ...(query === '' ? {} : { query }), ...(cursor === undefined ? {} : { cursor }) }, { signal: controller.signal });
+        const execution = await execute({ v: 1, draft: latestDraft.current, ...(query === '' ? {} : { query }), ...(cursor === undefined ? {} : { cursor }) }, { signal: controller.signal });
         if (controller.signal.aborted) return;
         if (execution.status !== 'success') {
           setListing((previous) => ({ ...previous, pending: false, error: text('plugins.triage.sourceSettings.selection.readFailed', 'The list could not be read. Try again.') }));
@@ -98,7 +101,7 @@ export function TriageSourceScopeSelectionEditor({
     })();
     readCompletion.current = pending;
     return pending;
-  }, [editedDraft, execute, initial, query, text]);
+  }, [execute, initial, query, text]);
 
   /** Enter and the button. A search replaces a list that is still being read, and what was listed. */
   const search = () => {
@@ -116,8 +119,12 @@ export function TriageSourceScopeSelectionEditor({
       setMode('all'); setIds([]); setKnown(new Map()); setVisibleIds([]);
       setQueryDraft(''); setQuery('');
       setListing({ pending: false, error: null, partial: false, nextCursor: null });
+      latestDraft.current = reset;
       setEditedDraft(reset);
-    } else setEditedDraft(next);
+    } else {
+      latestDraft.current = next;
+      setEditedDraft(next);
+    }
   };
 
   React.useEffect(() => {
@@ -182,7 +189,7 @@ export function TriageSourceScopeSelectionEditor({
       {listing.nextCursor !== null ? <Button title={text('plugins.triage.sourceSettings.selection.more', 'Load more')} variant="secondary" size="small"
         busy={listing.pending} disabled={listing.pending || busy} onPress={() => { void load(listing.nextCursor ?? undefined); }} /> : null}
     </Stack> : null}
-    {Fields === undefined ? null : <Fields draft={nextDraft ?? editedDraft} busy={busy} onChange={changeFields} />}
+    {Fields === undefined ? null : <Fields draft={nextDraft ?? editedDraft} control={control} busy={busy} scopeMode={mode} onChange={changeFields} />}
     <Form.Actions footnote={footnote} footnoteTone={cannotEncode ? 'danger' : 'secondary'}>
       <Button title={text('plugins.triage.sourceSettings.selection.save', 'Save selection')} variant="primary" size="small"
         busy={busy} disabled={busy || nextDraft === null} onPress={() => { if (!busy && nextDraft !== null) void onSubmit(nextDraft); }} />

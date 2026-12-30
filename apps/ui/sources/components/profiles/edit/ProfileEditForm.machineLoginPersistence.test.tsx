@@ -6,6 +6,7 @@ import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibil
 import { buildBackendTargetKey} from '@happier-dev/protocol/backends/targets/backendTargetRef';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { t } from '@/text';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { ProfileEditForm } from './ProfileEditForm';
 import {
@@ -69,10 +70,6 @@ beforeEach(async () => {
 afterEach(() => { standardCleanup(); disposePrivateRow?.(); disposeCatalog?.(); disposeCatalog = undefined; });
 
 await loadProfileEditFormCatalogFixtureOwners();
-
-vi.mock('@/components/profiles/environmentVariables/EnvironmentVariablesList', () => ({
-    EnvironmentVariablesList: () => null,
-}));
 
 vi.mock('@/agents/hooks/useEnabledAgentIds', () => ({
     useEnabledAgentIds: () => ['codex'],
@@ -138,7 +135,8 @@ vi.mock('@/sync/domains/profiles/profileUtils', () => ({
     getBuiltInProfileDocumentation: () => null,
 }));
 
-vi.mock('@/sync/domains/permissions/permissionModeOptions', () => ({
+vi.mock('@/sync/domains/permissions/permissionModeOptions', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/domains/permissions/permissionModeOptions')>(),
     getPermissionModeLabelForAgentType: () => '',
     getPermissionModeOptionsForAgentType: () => [],
     normalizePermissionModeForAgentType: <T,>(value: T) => value,
@@ -148,10 +146,6 @@ vi.mock('@/components/ui/layout/layout', () => ({
     layout: { maxWidth: 900 },
     useLayoutMaxWidth: () => 900,
     useLayoutMaxWidthStyle: () => ({ maxWidth: 900 }),
-}));
-
-vi.mock('@/utils/profiles/envVarTemplate', () => ({
-    parseEnvVarTemplate: () => ({ variables: [] }),
 }));
 
 vi.mock('@/components/secrets/requirements', () => ({
@@ -213,15 +207,41 @@ describe('ProfileEditForm machine-login persistence', () => {
         const onSave = vi.fn((_: AIBackendProfile) => true);
         const saveRef = { current: null as null | (() => boolean) };
 
-        await renderScreen(<ProfileEditForm profile={profile} machineId={null} onSave={onSave} onCancel={vi.fn()} saveRef={saveRef} />);
+        const firstOpen = await renderScreen(<ProfileEditForm profile={profile} machineId={null} onSave={onSave} onCancel={vi.fn()} saveRef={saveRef} />);
         await act(async () => {});
 
         expect(saveRef.current?.()).toBe(true);
-        expect(onSave.mock.calls[0]?.[0]).toMatchObject({
+        const saved = onSave.mock.calls[0]![0];
+        expect(saved).toMatchObject({
             authMode: 'machineLogin',
             requiresMachineLoginTargetKey: buildBackendTargetKeyV2({
                 kind: 'backend', backendId: first.id, configuredBackendId: first.id, sourceKind: 'configured',
             }),
+            requiresMachineLogin: undefined,
+        });
+        await firstOpen.unmount();
+
+        disposePrivateRow?.();
+        disposePrivateRow = await publishProfileEditFormPrivateRowFixture(saved);
+        const onDirtyChange = vi.fn<(dirty: boolean) => void>();
+        const reopened = await renderScreen(<ProfileEditForm profile={saved} machineId={null}
+            onSave={onSave} onCancel={vi.fn()} onDirtyChange={onDirtyChange} saveRef={saveRef} />);
+        expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+
+        const toggle = () => reopened.findAllByType('Item')
+            .find(item => item.props.title === t('profiles.machineLogin.title'))!.props.onPress();
+        await act(async () => { toggle(); });
+        expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+        expect(saveRef.current?.()).toBe(true);
+        expect(onSave.mock.lastCall?.[0]).toMatchObject({
+            authMode: undefined, requiresMachineLoginTargetKey: undefined, requiresMachineLogin: undefined,
+        });
+
+        await act(async () => { toggle(); });
+        expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+        expect(saveRef.current?.()).toBe(true);
+        expect(onSave.mock.lastCall?.[0]).toMatchObject({
+            authMode: 'machineLogin', requiresMachineLoginTargetKey: saved.requiresMachineLoginTargetKey, requiresMachineLogin: undefined,
         });
     });
 

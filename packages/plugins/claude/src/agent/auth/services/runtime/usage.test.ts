@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   mapClaudeRateLimitEventToUsageDetails,
@@ -122,6 +122,34 @@ describe('mapClaudeRateLimitEventToUsageDetails', () => {
       limitCategory: 'usage_limit', quotaScope: 'account', providerLimitId: 'five_hour', resetAtMs: 1_793_444_400_000,
     });
   });
+  it.each([-60_000, -10_000, 10_000, 60_000])('uses the structured reset for a midnight refusal with %i ms clock skew', (skewMs) => {
+    const resetsAtMs = Date.parse('2026-12-29T08:00:00Z');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(resetsAtMs + skewMs);
+    try {
+      const error = {
+        type: 'assistant', error: 'rate_limit', is_api_error_message: true,
+        api_error_status: 429, api_error_type: 'rate_limit_error', api_error: 'usage_limit_reached',
+        api_error_params: { rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAtMs } },
+        message: { content: [{ type: 'text', text: "You've hit your 5-hour limit · resets 12am (America/Los_Angeles)" }] },
+      };
+      expect(classifyClaudeConnectedServiceRuntimeAuthFailure({
+        serviceId: 'claude-subscription', profileId: 'account-a', groupId: null, error,
+      })).toMatchObject({ kind: 'usage_limit', resetsAtMs, retryAfterMs: Math.max(0, -skewMs) });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('keeps tomorrow for a text-only reset whose local time passed hours ago', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-29T17:00:00Z'));
+    try {
+      expect(mapClaudeProviderFailureToUsageDetails({
+        status: 429, message: "You've hit your 5-hour limit · resets 12am (America/Los_Angeles)",
+      })).toMatchObject({ resetAtMs: Date.parse('2026-12-30T08:00:00Z') });
+    } finally {
+      clock.mockRestore();
+    }
+  });
   it('recognizes a named allowance in a synthetic provider rejection', () => {
     expect(mapClaudeProviderFailureToUsageDetails({ status: 429, error: 'rate_limit_error', providerLimitId: 'five_hour', utilization: 95 }))
       .toMatchObject({ limitCategory: 'usage_limit', quotaScope: 'account', providerLimitId: 'five_hour', utilization: 95 });
@@ -145,6 +173,16 @@ describe('mapClaudeRateLimitEventToUsageDetails', () => {
     expect(classifyClaudeConnectedServiceRuntimeAuthFailure({
       serviceId: 'claude-subscription', profileId: 'account-a', groupId: 'pool-a', error,
     })).toMatchObject({ kind: 'usage_limit', resetsAtMs: 1_793_444_400_000, providerLimitId: 'seven_day' });
+  });
+  it('names the used-up Fable limit as its usage window does', () => {
+    const rate_limit_info = { status: 'rejected', rateLimitType: 'seven_day_overage_included', utilization: 1, resetsAt: 1_793_444_400 };
+    expect(mapClaudeRateLimitEventToUsageDetails({ type: 'rate_limit_event', rate_limit_info })?.providerLimitId).toBe('seven_day_fable');
+    expect(mapClaudeRuntimeRateLimitsToUsageObservation({ type: 'rate_limit_event', rate_limit_info }))
+      .toMatchObject({ meters: [{ meterId: 'seven_day_fable', label: 'Weekly (Fable)' }] });
+    expect(mapClaudeRateLimitEventToUsageDetails({ type: 'rate_limit_event', rate_limit_info: { ...rate_limit_info, resetsAt: undefined,
+      unifiedWindows: { seven_day_overage_included: { utilization: 1, resetsAt: 1_793_444_400 } } } })).toMatchObject({ utilization: 100, resetAtMs: 1_793_444_400_000 });
+    expect(mapClaudeRateLimitEventToUsageDetails({ type: 'assistant', isApiErrorMessage: true, apiError: 'usage_limit_reached',
+      message: { content: [{ type: 'text', text: "You've hit your limit" }] }, apiErrorParams: { rate_limit_info } })?.providerLimitId).toBe('seven_day_fable');
   });
   it('does not fabricate allowance IDs from generic errors, but preserves an explicit allowance', () => {
     const event = { type: 'assistant', isApiErrorMessage: true, error: {

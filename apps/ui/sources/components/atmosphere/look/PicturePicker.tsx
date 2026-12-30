@@ -1,4 +1,7 @@
-import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import {
+  SettingsDeclarationActionOutputSchemasV1,
+  type SettingsDeclarationOperationInputV1,
+} from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -13,7 +16,7 @@ import { HAPPIER_PRESS_FEEDBACK_V1, HappierPressable, happierPageTextMetrics } f
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { Typography } from '@/constants/Typography';
-import { Modal } from '@/modal';
+import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
@@ -83,35 +86,33 @@ export function useAtmospherePictureAcquisition(pictureActions: AtmospherePictur
     executorOptions: pictureActions?.executorOptions,
     retainInvocation: true,
   });
-  const add = React.useCallback(async () => {
+  const invoke = React.useCallback(async (anchor: string, input: SettingsDeclarationOperationInputV1) => {
     try {
       const result = await execution.execute('settings.invoke', {
-        anchor: 'appearance.atmospherePictureAdd',
+        anchor,
         ...(pictureActions ? { target: pictureActions.target } : {}),
-        input: { kind: 'atmosphere_picture_add', source: { kind: 'picked' } },
+        input,
       });
-      if (!result.ok && !isActionApprovalDeclinedErrorCode(result.errorCode) && execution.isCurrent()) {
-        await Modal.alertAsync(t('common.error'), t('common.unavailable'));
+      if (!execution.isCurrent()) return;
+      if (!result.ok) {
+        presentSettingWriteFailure(result, 'settings.invoke');
+        return;
+      }
+      const outcome = SettingsDeclarationActionOutputSchemasV1['settings.invoke'].parse(result.result);
+      if (outcome.status === 'unavailable') {
+        presentSettingWriteFailure({ errorCode: outcome.reason }, 'settings.invoke');
       }
     } catch (error) {
-      if (!execution.isCurrent()) return;
-      await Modal.alertAsync(
-        t('common.error'),
-        error instanceof Error ? error.message : String(error),
-      );
+      if (execution.isCurrent()) presentSettingWriteFailure(error, 'settings.invoke');
     }
   }, [execution.execute, execution.isCurrent, pictureActions]);
-  const remove = React.useCallback(async (localId: string) => {
-    const result = await execution.execute('settings.invoke', {
-      anchor: 'appearance.atmospherePictureRemove',
-      ...(pictureActions ? { target: pictureActions.target } : {}),
-      input: { kind: 'atmosphere_picture_remove', localId },
-    });
-    if (!result.ok && !isActionApprovalDeclinedErrorCode(result.errorCode) && execution.isCurrent()) {
-      await Modal.alertAsync(t('common.error'), t('common.unavailable'));
-    }
-  }, [execution.execute, execution.isCurrent, pictureActions]);
-  return { add, remove };
+  const add = React.useCallback(() => invoke('appearance.atmospherePictureAdd', {
+    kind: 'atmosphere_picture_add', source: { kind: 'picked' },
+  }), [invoke]);
+  const remove = React.useCallback((localId: string) => invoke('appearance.atmospherePictureRemove', {
+    kind: 'atmosphere_picture_remove', localId,
+  }), [invoke]);
+  return { add, remove, accountScope: execution.binding?.scope ?? null };
 }
 
 /**
@@ -136,8 +137,8 @@ export const PicturePicker = React.memo(function PicturePicker(
   }>,
 ) {
   const { onSelect } = props;
-  const { add, remove } = useAtmospherePictureAcquisition(props.pictureActions);
-  const userPictures = useUserPictures();
+  const { add, remove, accountScope } = useAtmospherePictureAcquisition(props.pictureActions);
+  const userPictures = useUserPictures(accountScope);
   const [expanded, setExpanded] = React.useState(false);
   const collapsed = !expanded && props.collapsedCount !== undefined && props.pictures.length > props.collapsedCount;
   const shown = React.useMemo(

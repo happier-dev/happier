@@ -112,6 +112,7 @@ function bindStorage(
   mode: 'plain' | 'e2ee',
   machineKey?: Uint8Array,
   refuse: HomeDataRefusal = () => null,
+  refuseCurrentness: HomeDataRefusal = () => null,
 ) {
   const seen: Array<
     Readonly<{ method: string; path: string; headers: Record<string, string> }>
@@ -157,7 +158,7 @@ function bindStorage(
       seen.push({ method: 'GET', path, headers: readTextHeaders(config?.headers) });
       if (path !== '/v1/account/encryption/currentness')
         throw new Error(`Unexpected GET ${path}`);
-      return { status: 200, data: currentness() };
+      return refuseCurrentness('GET', url) ?? { status: 200, data: currentness() };
     },
   );
   const host = createAccountPluginDataStorageHost({
@@ -333,6 +334,54 @@ describe('Account Data for an API-token root', () => {
       method === 'POST' ? scopeDenied : null);
     await expect(writes.account.kv.set('capture', { on: true }, { expectedVersion: 'absent' })).rejects.toMatchObject(denied);
   });
+
+  it.each(['signed refusal', 'projected refusal', 'unavailable'] as const)(
+    'stops Account Data before storage when currentness returns %s',
+    async outcome => {
+      const authorization = tokenRoot('plain');
+      Object.defineProperty(authorization, 'requesterAccountProjection', {
+        enumerable: false,
+        value: Object.freeze({
+          accountId: requester,
+          serverId: 'home',
+          accountEncryptionMode: 'plain',
+          isCurrent: async () => true,
+          projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain' }),
+          readArtifact: async () => null,
+        }),
+      });
+      const failureCause = {
+        phase: 'dispatch.authorization.credential_action_admission',
+        errorClass: 'HttpStatusError',
+        errorCode: 'credential_scope_denied',
+        httpStatus: 403,
+      };
+      const data = {
+        error: 'credential_scope_denied',
+        authorizationRefusal: 'credential_action_admission',
+        details: { reason: 'target_not_granted' },
+        failureCause,
+      };
+      const { account, seen } = bindStorage(authorization, 'plain', undefined, undefined, (_method, url) => {
+        if (outcome === 'signed refusal') throw readSignedHomeAuthorizationHttpError(403, data, url);
+        if (outcome === 'unavailable') return { status: 503, data: { error: 'unavailable' } };
+        return { status: 403, data };
+      });
+      const expected = outcome === 'unavailable'
+        ? { code: 'plugin_account_storage_unavailable', retryable: true }
+        : {
+          code: 'credential_scope_denied', retryable: false, details: data.details,
+          data: { failureCause, effectAttempted: false },
+        };
+      await expect(account.collection(definition).query({ index: 'by-status', prefix: ['open'], order: 'asc' }))
+        .rejects.toMatchObject(expected);
+      await expect(account.kv.get('capture')).rejects.toMatchObject(expected);
+      expect(seen.map(({ method, path }) => [method, path])).toEqual([
+        ['GET', '/v1/account/encryption/currentness'],
+        ['GET', '/v1/account/encryption/currentness'],
+      ]);
+    },
+  );
 
   it("opens the requester's encrypted Collection with the token's projected content key", async () => {
     const machineKey = new Uint8Array(32).fill(31);

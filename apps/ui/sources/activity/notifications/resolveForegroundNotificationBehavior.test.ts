@@ -181,6 +181,33 @@ describe('resolveForegroundNotificationBehavior', () => {
         })).resolves.toBe('full');
     });
 
+    it('presents a provider reconnect notice using the named Home Account’s policy for that event', async () => {
+        const home = await enrollHome('provider-health', {
+            attentionDeliveryPolicyV1: {
+                v: 1,
+                foregroundBehavior: 'full',
+                events: { ready: { enabled: false }, connected_service_account_switch: { enabled: true } },
+            },
+        });
+        const arrival = (accountId: string) => ({
+            content: { data: {
+                topic: 'connected_service_credential_health',
+                homeServerIdentityId: home.portableId,
+                registrationId: 'health-phone',
+                accountId,
+                serviceId: 'happier.scm.forge.github/github-account',
+                profileId: 'work',
+                status: 'reconnect_required',
+            } },
+            localSettings: {},
+            now: NOON,
+            isSessionVisible: nothingVisible,
+        });
+
+        await expect(resolveForegroundNotificationBehavior(arrival(home.scope.accountId))).resolves.toBe('full');
+        await expect(resolveForegroundNotificationBehavior(arrival('another-account'))).resolves.toBe('off');
+    });
+
     it('fails closed for a URL-only push whose Home this device cannot name exactly', async () => {
         await enrollHome('bravo', { attentionDeliveryPolicyV1: { v: 1, foregroundBehavior: 'full' } });
 
@@ -340,6 +367,36 @@ describe('resolveForegroundNotificationBehavior', () => {
             now: NOON,
             isSessionVisible: nothingVisible,
         })).resolves.toBe('off');
+    });
+
+    it.each([0, 1, 2, 3].flatMap(choices => [true, false].map(requestAllowed => ({ choices, requestAllowed }))))(
+        'uses input=$requestAllowed for an inline notification with $choices choices', async ({ choices, requestAllowed }) => {
+        const { buildActivityLocalNotificationContent } = await import('./buildActivityLocalNotificationContent');
+        const home = await enrollHome('bravo', { attentionDeliveryPolicyV1: { v: 1, foregroundBehavior: 'full' } });
+        const address = { serverId: home.scope.serverId, sessionId: 'question-session' };
+        const target = { session: null, serverUrl: home.serverUrl, accountId: home.scope.accountId };
+        const question = buildActivityLocalNotificationContent({ ...target, event: {
+            kind: 'agent-request', event: 'user_action_required', address, requestId: 'question', turnId: 'turn-question',
+            requestKind: 'user_action', toolName: 'AskUserQuestion', toolArgs: { questions: [{
+                question: 'Choose a destination', ...(choices
+                    ? { options: Array.from({ length: choices }, (_, index) => ({ label: `Choice ${index + 1}` })) }
+                    : { freeform: { multiline: false } }),
+            }] },
+        } });
+        expect(question.data.questionAnswerV1).toBeDefined();
+        const ready = buildActivityLocalNotificationContent({ ...target, event: { kind: 'ready', event: 'ready', address } });
+        const policy = {
+            localSettings: localSettingsParse({ attentionDeviceOverridesV1: {
+                localNotifications: { events: { ready: !requestAllowed, user_action_request: requestAllowed } },
+            } }),
+            now: NOON,
+            isSessionVisible: (visible: typeof address) => visible.sessionId === 'other-session',
+        };
+        const arrival = (content: typeof question) => resolveForegroundNotificationBehavior({
+            ...policy, content: { ...content, categoryIdentifier: content.expo.categoryIdentifier },
+        });
+        await expect(arrival(question)).resolves.toBe(requestAllowed ? 'full' : 'off');
+        await expect(arrival(ready)).resolves.toBe(requestAllowed ? 'off' : 'full');
     });
 
     it('suppresses a device-local notification only when its own exact Home Session is visible, never for the same Session id on another Home', async () => {

@@ -1,8 +1,7 @@
-import type { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { voiceMachineRpc } from '@/voice/runtime/machine/voiceMachineCall';
+import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import {
   resolveVoiceExecutionMachineId,
@@ -51,7 +50,7 @@ export function createSelectedVoiceMachineClient(deps?: Partial<SelectedVoiceMac
     // Shared speech clients are constructed while the sync/Voice import graph
     // is still initializing. Read defaults only when an operation needs them.
     resolveMachineId: (override) => resolveVoiceExecutionMachineId(override),
-    machineRpc: (request) => voiceMachineRpc(request),
+    machineRpc: (request) => machineRpcWithServerScope(request),
     ...deps,
   };
 
@@ -94,7 +93,25 @@ export function createSelectedVoiceMachineClient(deps?: Partial<SelectedVoiceMac
     }
   };
 
+  const tryBindOperation = (originMachineId?: string | null): BoundVoiceMachineOperation | null => {
+    const scope = captureScope();
+    const requested = typeof originMachineId === 'string' && originMachineId.trim()
+      ? originMachineId.trim()
+      : null;
+    const machineId = resolved.resolveMachineId(requested ? { machineId: requested } : null);
+    if (!machineId) return null;
+    return Object.freeze({
+      machineId,
+      invoke: async (
+        method: string,
+        payload: unknown,
+        signal?: AbortSignal | null,
+      ): Promise<unknown> => await dispatch(scope, machineId, method, payload, signal),
+    });
+  };
+
   return Object.freeze({
+    tryBindOperation,
     /**
      * The dispatched machine is the authority for this call.
      *
@@ -124,20 +141,9 @@ export function createSelectedVoiceMachineClient(deps?: Partial<SelectedVoiceMac
      * closed here rather than mid-transfer.
      */
     bindOperation(originMachineId?: string | null): BoundVoiceMachineOperation {
-      const scope = captureScope();
-      const requested = typeof originMachineId === 'string' && originMachineId.trim()
-        ? originMachineId.trim()
-        : null;
-      const machineId = resolved.resolveMachineId(requested ? { machineId: requested } : null);
-      if (!machineId) throw new VoiceCredentialClientError('machine_unavailable');
-      return Object.freeze({
-        machineId,
-        invoke: async (
-          method: string,
-          payload: unknown,
-          signal?: AbortSignal | null,
-        ): Promise<unknown> => await dispatch(scope, machineId, method, payload, signal),
-      });
+      const operation = tryBindOperation(originMachineId);
+      if (!operation) throw new VoiceCredentialClientError('machine_unavailable');
+      return operation;
     },
   });
 }

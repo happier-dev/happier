@@ -18,19 +18,23 @@ import type { HostSessionHooksOwner } from '@/plugins/runtime/hooks/session/serv
 import type { CreateCliExecutionRunBackendParams } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { ExternalSessionHostOperationPortFactory } from '@/agent/runtime/registry/engineRegistry/types';
 
+type InputRejection = Extract<AgentSessionRuntimeEvent, { kind: 'input-rejected' }>['diagnostic'];
+
 /** Controllable external Agent SDK boundary; host admission and lifecycle stay real. */
 export function createNativeSessionBoundary(
     providerSessionId: (request: AgentSessionOpenRequest) => string = () => 'registry-native-session',
-    scheduleAcceptance: (input: AgentSessionSendRequest, accept: () => void) => void = (_input, accept) => accept(),
+    scheduleAcceptance: (input: AgentSessionSendRequest, accept: () => void,
+        reject: (diagnostic: InputRejection) => void, uncertain: (issue: InputRejection) => void) => void = (_input, accept) => accept(),
     /** Claude and Codex report only that their turn was cancelled, whoever asked. */
     reportedCancelCause?: 'providerCancelled',
 ) {
-    type Output = { kind: 'message-delta'; text: string }
+    type OutputLimit = Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' }>['lengthStop'];
+    type Output = ({ kind: 'message-delta'; text: string; streamMessageId?: string }
         /** The Agent names a finished message only now. */
-        | { kind: 'transcript-message-committed'; role: 'assistant'; text: string; messageId: string }
+        | { kind: 'transcript-message-committed'; role: 'assistant'; text: string; messageId: string; streamMessageId?: string }
         | { kind: 'tool-call'; path: string; toolCallId?: string }
         | { kind: 'tool-result'; toolCallId: string; output: Extract<AgentSessionRuntimeEvent, { kind: 'tool-result' }>['output'] }
-        | Pick<Extract<AgentSessionRuntimeEvent, { kind: 'skill-usage' }>, 'kind' | 'skills'>;
+        | Pick<Extract<AgentSessionRuntimeEvent, { kind: 'skill-usage' }>, 'kind' | 'skills'>) & { sidechainId?: string };
     const opens: AgentSessionOpenRequest[] = [];
     const inputs: AgentSessionSendRequest[] = [];
     const inputWaiters: Array<Readonly<{ count: number; resolve(): void }>> = [];
@@ -39,11 +43,12 @@ export function createNativeSessionBoundary(
     let readDisposed = () => false;
     let emitCurrent: ((output: Output) => void) | undefined;
     let cancelCurrent: (() => void) | undefined;
-    let completeCurrent: ((text: string | null, modelId?: string) => void) | undefined;
+    let completeCurrent: ((text: string | null, modelId?: string, lengthStop?: OutputLimit) => void) | undefined;
     type TurnFailure = Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>['diagnostic'];
     let failCurrent: ((diagnostic: TurnFailure) => void) | undefined;
     type RuntimeEnd = Pick<Extract<AgentSessionRuntimeEvent, { kind: 'runtime-ended' }>, 'cause' | 'retryable' | 'diagnostic'>;
     let endCurrent: ((outcome: RuntimeEnd) => void) | undefined;
+    let reportCurrent: ((text: string) => void) | undefined;
     return {
         opens,
         inputs,
@@ -69,15 +74,20 @@ export function createNativeSessionBoundary(
             readDisposed = () => disposed;
             disposal = new Promise<void>(resolve => { resolveDisposal = resolve; });
             emitCurrent = output => {
-                if (!currentInput) throw new Error('The external Agent has no admitted input');
+                if (!currentInput) {
+                    // The Agent can report its own record after the turn has ended.
+                    if (output.kind !== 'transcript-message-committed') throw new Error('The external Agent has no admitted input');
+                    listener?.({ ...base(), ...output });
+                    return;
+                }
                 const turnId = currentInput.delivery.turnId;
                 listener?.(output.kind === 'tool-call'
-                    ? { ...base(), kind: 'tool-call', turnId, toolCallId: output.toolCallId ?? 'fixture-tool', toolName: 'Read', input: { path: output.path } }
+                    ? { ...base(), kind: 'tool-call', turnId, toolCallId: output.toolCallId ?? 'fixture-tool', toolName: 'Read', input: { path: output.path }, ...(output.sidechainId ? { sidechainId: output.sidechainId } : {}) }
                     : output.kind === 'skill-usage' || output.kind === 'tool-result' || output.kind === 'transcript-message-committed'
                         ? { ...base(), ...output, turnId }
                         : { ...base(), ...output, turnId, channel: 'assistant' });
             };
-            completeCurrent = (text, modelId) => {
+            completeCurrent = (text, modelId, lengthStop) => {
                 if (!currentInput) throw new Error('The external Agent has no admitted input');
                 const turnId = currentInput.delivery.turnId;
                 if (modelId) listener?.({ ...base(), kind: 'usage-observed', turnId,
@@ -85,7 +95,7 @@ export function createNativeSessionBoundary(
                     tokens: { input: 8, output: 4, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 },
                 });
                 if (text !== null) listener?.({ ...base(), kind: 'message-delta', turnId, channel: 'assistant', text });
-                listener?.({ ...base(), kind: 'turn-complete', turnId });
+                listener?.({ ...base(), kind: 'turn-complete', turnId, ...(lengthStop ? { lengthStop } : {}) });
                 currentInput = null;
             };
             cancelCurrent = () => {
@@ -99,6 +109,12 @@ export function createNativeSessionBoundary(
                 currentInput = null;
             };
             endCurrent = outcome => listener?.({ ...base(), kind: 'runtime-ended', ...outcome });
+            reportCurrent = text => {
+                const turnId = 'provider-report';
+                listener?.({ ...base(), kind: 'turn-start', turnId, startedBy: 'provider' });
+                listener?.({ ...base(), kind: 'message-delta', turnId, channel: 'assistant', text });
+                listener?.({ ...base(), kind: 'turn-complete', turnId });
+            };
             return {
                 functionToolsDelivered: Boolean(request.functionTools),
                 watch(next) {
@@ -115,7 +131,9 @@ export function createNativeSessionBoundary(
                             currentInput = input;
                             listener?.({ ...base(), kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
                         }
-                    });
+                    }, diagnostic => listener?.({
+                        ...base(), kind: 'input-rejected', inputIds: input.inputIds, diagnostic, retryable: true,
+                    }), issue => listener?.({ ...base(), kind: 'input-custody-unknown', inputIds: input.inputIds, issue }));
                     for (const waiter of inputWaiters) if (inputs.length >= waiter.count) waiter.resolve();
                     return { status: 'admitted' };
                 },
@@ -133,9 +151,9 @@ export function createNativeSessionBoundary(
             emitCurrent(output);
         },
         /** `null` ends the turn without another word. */
-        complete(text: string | null = JSON.stringify({ summary: 'Completed.', deliverables: [] }), modelId?: string) {
+        complete(text: string | null = JSON.stringify({ summary: 'Completed.', deliverables: [] }), modelId?: string, lengthStop?: OutputLimit) {
             if (!completeCurrent) throw new Error('The external Agent has not opened');
-            completeCurrent(text, modelId);
+            completeCurrent(text, modelId, lengthStop);
         },
         cancelled() {
             if (!cancelCurrent) throw new Error('The external Agent has not opened');
@@ -149,6 +167,10 @@ export function createNativeSessionBoundary(
             if (!endCurrent) throw new Error('The external Agent has not opened');
             endCurrent(outcome);
         },
+        report(text: string) {
+            if (!reportCurrent) throw new Error('The external Agent has not opened');
+            reportCurrent(text);
+        },
     };
 }
 
@@ -157,6 +179,7 @@ export function createVoiceSessionRuntimeThroughNativeFactory(params: Readonly<{
     runtime: AgentRuntime;
     catalogEntry?: ResolvedAgentContribution['catalogEntry'];
     capabilities: AgentSessionCapabilities;
+    backendId?: string;
     modelId: string;
     functionTools?: AgentSessionOpenRequest['functionTools'];
     configuration?: CreateCliExecutionRunBackendParams['configuration'];
@@ -169,7 +192,7 @@ export function createVoiceSessionRuntimeThroughNativeFactory(params: Readonly<{
     runtimeOptions?: CreateCliExecutionRunBackendParams;
 }>) {
     return createLazyExecutionRunHostRuntime({ resolveRuntime: async () => {
-        const agentId = params.runtimeOptions?.backendId ?? 'acme.voice/agents/default';
+        const agentId = params.runtimeOptions?.backendId ?? params.backendId ?? 'acme.voice/agents/default';
         const occurrenceId = params.runtimeOptions?.controllerOccurrenceId ?? `voice-${params.modelId}`;
         const agent: ResolvedAgentContribution = {
             id: agentId, pluginId: 'acme.voice', provenance: 'external', source: { kind: 'path' },

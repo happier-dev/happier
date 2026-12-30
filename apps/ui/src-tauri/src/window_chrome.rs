@@ -31,6 +31,9 @@ pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
 const DESKTOP_WINDOW_STATE_EVENT: &str = "desktopWindow://state";
 
 #[cfg(desktop)]
+const DESKTOP_WINDOW_CHROME_POLICY_EVENT: &str = "desktopWindow://chromePolicy";
+
+#[cfg(desktop)]
 const DESKTOP_GLASS_STATE_EVENT: &str = "desktopGlass://state";
 
 #[cfg(desktop)]
@@ -1315,8 +1318,13 @@ fn emit_desktop_window_state<R: Runtime>(
         Err(_) => true,
     };
     if changed {
-        let _ = window.emit(DESKTOP_WINDOW_STATE_EVENT, next);
+        publish_desktop_window_state(&window.as_ref().window(), next);
     }
+}
+
+#[cfg(desktop)]
+fn publish_desktop_window_state<R: Runtime>(window: &Window<R>, state: DesktopWindowStatePayload) {
+    let _ = window.emit_to(window.label(), DESKTOP_WINDOW_STATE_EVENT, state);
 }
 
 /// Moved and Resized fire for every frame of a drag or resize, but the controls state
@@ -1616,14 +1624,26 @@ pub async fn desktop_set_native_title_bar(
     // Applying decorations may synchronously deliver resize events, whose state
     // projection reads the preferences too. Never hold that lock across the OS call.
     apply_desktop_window_chrome_runtime_policy(&window, policy)?;
-    for (label, other) in window.app_handle().webview_windows() {
-        if label != window.label() && (label == MAIN_WINDOW_LABEL || crate::app_window::uses_full_chrome(window.app_handle(), &label)) {
-            apply_desktop_window_chrome_runtime_policy(&other, policy)?;
+    let peers: Vec<_> = window.app_handle().webview_windows().into_iter()
+        .filter(|(label, _)| {
+            label != window.label()
+                && (label == MAIN_WINDOW_LABEL || crate::app_window::uses_full_chrome(window.app_handle(), label))
+        })
+        .collect();
+    for (_, peer) in &peers {
+        apply_desktop_window_chrome_runtime_policy(peer, policy)?;
+    }
+    let applied = {
+        let mut preferences = state.0.lock().map_err(|error| error.to_string())?;
+        preferences.save_applied(use_native_title_bar);
+        window_chrome_policy_payload(MAIN_WINDOW_LABEL, &preferences)
+    };
+    for (label, _) in peers {
+        if let Err(error) = window.emit_to(label.as_str(), DESKTOP_WINDOW_CHROME_POLICY_EVENT, &applied) {
+            log::warn!("could not publish applied window chrome to {label}: {error}");
         }
     }
-    let mut preferences = state.0.lock().map_err(|error| error.to_string())?;
-    preferences.save_applied(use_native_title_bar);
-    Ok(window_chrome_policy_payload(MAIN_WINDOW_LABEL, &preferences))
+    Ok(applied)
 }
 
 #[cfg(desktop)]
@@ -1666,8 +1686,8 @@ pub async fn desktop_minimize_window(window: Window) -> Result<bool, String> {
     }
 
     window.minimize().map_err(|error| error.to_string())?;
-    let _ = window.emit(
-        DESKTOP_WINDOW_STATE_EVENT,
+    publish_desktop_window_state(
+        &window,
         resolve_desktop_window_state_payload_for_window(&window)?,
     );
     Ok(true)
@@ -1691,8 +1711,8 @@ pub async fn desktop_toggle_window_maximize(window: Window) -> Result<bool, Stri
     } else {
         window.maximize().map_err(|error| error.to_string())?;
     }
-    let _ = window.emit(
-        DESKTOP_WINDOW_STATE_EVENT,
+    publish_desktop_window_state(
+        &window,
         resolve_desktop_window_state_payload_for_window(&window)?,
     );
     Ok(true)
@@ -1722,10 +1742,17 @@ pub async fn desktop_close_window(window: Window) -> Result<bool, String> {
 
 #[cfg(desktop)]
 #[tauri::command]
-pub async fn desktop_show_main_window(app: tauri::AppHandle) -> Result<bool, String> {
+pub async fn desktop_show_main_window(
+    app: tauri::AppHandle,
+    user_initiated: Option<bool>,
+) -> Result<bool, String> {
     let has_main_window = app.get_webview_window(MAIN_WINDOW_LABEL).is_some();
-    // The renderer's own request: it moves focus only inside an already active Happier.
-    show_main_window(&app, MainWindowRevealRequest::App).map_err(|error| error.to_string())?;
+    let request = if user_initiated.unwrap_or(false) {
+        MainWindowRevealRequest::User
+    } else {
+        MainWindowRevealRequest::App
+    };
+    show_main_window(&app, request).map_err(|error| error.to_string())?;
     Ok(has_main_window)
 }
 
@@ -1895,6 +1922,33 @@ pub(crate) fn configure_app_window(window: &WebviewWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_state_reaches_only_the_window_that_changed() {
+        use std::sync::mpsc::channel;
+        use tauri::Listener;
+
+        let app = tauri::test::mock_builder()
+            .manage(DesktopWindowChromeState(Mutex::new(preferences::WindowChromePreferences::default())))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let main = tauri::WebviewWindowBuilder::new(app.handle(), MAIN_WINDOW_LABEL, Default::default())
+            .build()
+            .unwrap();
+        let peer = tauri::WebviewWindowBuilder::new(app.handle(), "destination_peer", Default::default())
+            .build()
+            .unwrap();
+
+        let (send_main, receive_main) = channel();
+        let (send_peer, receive_peer) = channel();
+        main.listen(DESKTOP_WINDOW_STATE_EVENT, move |event| send_main.send(event.payload().to_owned()).unwrap());
+        peer.listen(DESKTOP_WINDOW_STATE_EVENT, move |event| send_peer.send(event.payload().to_owned()).unwrap());
+
+        emit_desktop_window_state(&main, &Mutex::new(None));
+
+        assert!(receive_main.try_recv().is_ok(), "main window missed its state");
+        assert!(receive_peer.try_recv().is_err(), "peer window received main's state");
+    }
 
     #[test]
     fn a_drag_of_unchanged_window_state_reaches_the_webview_once() {

@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { admitCanonicalProtocolComposableSchema } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
     createPluginContributionIdentity,
@@ -144,6 +145,11 @@ describe('targeted contribution optional-role admission', () => {
     it('admits an operation whose Action schemas are unread deferred declaration fields without reading them', () => {
         // Bundled Action schemas are deferred JSON Schema objects; admission only needs their shape.
         let reads = 0;
+        let unrelatedActionIdsRead = 0;
+        const unrelatedAction = {
+            pluginId: targetPluginId,
+            definition: { get id() { unrelatedActionIdsRead += 1; return 'unrelated'; } },
+        };
         const definition: Record<string, unknown> = { id: 'setup-action', dangerLevel: 'safe', contributionSurfaces: ['plugin'] };
         for (const key of ['inputSchema', 'outputSchema']) {
             defineDeferredDeclarationField(definition, key, () => { reads += 1; return { type: 'object' }; }, { jsonObject: true });
@@ -153,7 +159,7 @@ describe('targeted contribution optional-role admission', () => {
             targetedPluginContributions: [contribution({
                 id: 'provider-a', target: { pluginId: targetPluginId, pointId }, protocol, operations: { setup: 'setup-action' },
             })],
-            actions: [{ pluginId: contributorPluginId, definition } as unknown as Parameters<typeof resolveAdmittedTargetedContributions>[0]['actions'][number]],
+            actions: [{ pluginId: contributorPluginId, definition }, unrelatedAction] as unknown as Parameters<typeof resolveAdmittedTargetedContributions>[0]['actions'],
             uiRenderersV2: [],
             occurrenceIdsByPluginId: { [targetPluginId]: targetOccurrenceId, [contributorPluginId]: contributorOccurrenceId },
         });
@@ -162,5 +168,40 @@ describe('targeted contribution optional-role admission', () => {
         expect(result.read({ targetPluginId, pointId, protocol })?.contributions.map((admitted) => admitted.operations.map((operation) => operation.role)))
             .toEqual([['setup']]);
         expect(reads).toBe(0);
+        expect(unrelatedActionIdsRead).toBe(0);
     });
+});
+
+it('admits a nested role schema without publishing a standalone JSON Schema for every child', () => {
+    const define = Object.defineProperties;
+    let documentReads = 0;
+    const spy = vi.spyOn(Object, 'defineProperties').mockImplementation((target, descriptors) => {
+        const get = descriptors.jsonSchema?.get;
+        if (!get || typeof descriptors.safeParse?.get !== 'function') return define(target, descriptors);
+        return define(target, { ...descriptors, jsonSchema: {
+            ...descriptors.jsonSchema,
+            get(this: object) {
+                documentReads += 1;
+                return get.call(this);
+            },
+        } });
+    });
+    try {
+        const admitted = admitCanonicalProtocolComposableSchema({
+            $schema: 'http://json-schema.org/draft-07/schema#',
+            type: 'object',
+            properties: { rows: { type: 'array', items: {
+                type: 'object',
+                properties: { label: { type: 'string', maxLength: 171 } },
+                required: ['label'],
+                additionalProperties: false,
+            } } },
+            required: ['rows'],
+            additionalProperties: false,
+        });
+        expect(admitted?.properties?.rows).toMatchObject({ type: 'array' });
+        expect(documentReads).toBe(1);
+    } finally {
+        spy.mockRestore();
+    }
 });

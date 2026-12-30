@@ -50,8 +50,11 @@ it.each(DEPLOYMENT_ACTION_IDS_V1.filter(actionId => getActionSpec(actionId).side
         const deps = createCliDeploymentActionDeps({ serverHttpBaseUrl: 'https://home.test', admitAccount: async () => null,
             resolveRequestHeaders: (_context, effect) => { signedEffects.push(effect); return {}; },
             async dispatchReceipt() { throw new Error('Approval preparation cannot dispatch'); } });
-        const input = { serverId: environment.serverId, environmentId: environment.id, projectSourceId: environment.projectSourceId,
-            environment: { kind: 'existing', environmentId: environment.id } };
+        const input = actionId === 'deployments.prepare'
+            ? { projectSourceId: environment.projectSourceId, workspace: { serverId: environment.serverId },
+                target: { environmentId: environment.id } }
+            : { serverId: environment.serverId, environmentId: environment.id, projectSourceId: environment.projectSourceId,
+                environment: { kind: 'existing', environmentId: environment.id } };
         expect(await deps.resolveEnvironmentApprovalScope!({ actionId, input, context: { serverId: environment.serverId }, phase: 'prepare' }))
             .toEqual({ scope: { kind: 'environment', environmentId: environment.id } });
         expect(signedEffects).toEqual([metadataOnly || actionId === 'deployments.environments.update' || actionId === 'deployments.bindings.set'
@@ -785,6 +788,22 @@ it('returns canonical teardown detach without native admission or receipt dispat
         admitTeardown: async () => { throw new Error('Plain detach has no native teardown candidate'); },
         dispatchReceipt: async () => { throw new Error('Plain detach must not fabricate a receipt'); } });
     expect(await deps.deploymentAction!('deployments.teardown', input, {})).toEqual(detached);
+});
+
+it('names the unreachable Home when a proxy answers a read in its place', async () => {
+    vi.spyOn(axios, 'request').mockResolvedValue({ status: 502, data: '<html>Bad Gateway</html>' });
+    const deps = createCliDeploymentActionDeps({ serverHttpBaseUrl: 'https://home.test', admitAccount: async () => null,
+        resolveRequestHeaders: async () => ({}), async dispatchReceipt() { throw new Error('A read cannot dispatch'); } });
+    await expect(deps.deploymentAction!('deployments.receipts.list', { serverId: 'home', environmentId: 'environment' }, {}))
+        .resolves.toMatchObject({ ok: false, errorCode: 'home_unreachable', failureCause: { httpStatus: 502 } });
+});
+
+it('names the unreachable Home when a proxy answers the Environment access read', async () => {
+    vi.spyOn(axios, 'request').mockResolvedValue({ status: 502, data: '<html>Bad Gateway</html>' });
+    const deps = createCliDeploymentActionDeps({ serverHttpBaseUrl: 'https://home.test', admitAccount: async () => null,
+        resolveRequestHeaders: async () => ({}), async dispatchReceipt() { throw new Error('A read cannot dispatch'); } });
+    await expect(deps.readEnvironmentAccess({ serverId: 'home', environmentIds: ['environment'] }, {}, 'deployments.environments.get'))
+        .resolves.toMatchObject({ ok: false, errorCode: 'home_unreachable', failureCause: { httpStatus: 502 } });
 });
 
 it('types a local contract failure before transport and keeps home_unreachable for a proven Home transport failure', async () => {

@@ -48,6 +48,7 @@ describe('Account Follow editor', () => {
         const address = { serverId: 'home-a', sessionId: 'session-a' };
         let stored: GetSessionFollowResponse['follow'] = null;
         const writes: string[] = [];
+        let firstWrite = true;
         const transport: AccountSessionFollowTransport = {
             get: async () => ({ kind: 'ok', value: {
                 follow: stored,
@@ -57,6 +58,10 @@ describe('Account Follow editor', () => {
             } }),
             set: async (target, preferences) => {
                 writes.push(`policy:${preferences.policy?.preset}`);
+                if (firstWrite) {
+                    firstWrite = false;
+                    return { kind: 'failed', error: 'unavailable' };
+                }
                 stored = { sessionId: target.sessionId, following: true, notificationLevel: 'important', includeInVoice: false, policy: preferences.policy };
                 return { kind: 'ok', value: { changed: true, follow: stored, voiceInitialSnapshotPending: false } };
             },
@@ -84,6 +89,11 @@ describe('Account Follow editor', () => {
 
         await act(async () => { screen.findByTestId('session-follow-follow')?.props.onPress(); });
         expect(presetSegment(screen, 'important')?.props.checked).toBe(true);
+        expect(screen.findByTestId('session-follow-follow')).toBeNull();
+        expect(screen.findByTestId('session-follow-unfollow')).toBeNull();
+        expect(screen.findByTestId('session-follow-retry')).not.toBeNull();
+        await act(async () => { screen.findByTestId('session-follow-retry')?.props.onPress(); });
+        expect(screen.findByTestId('session-follow-unfollow')).not.toBeNull();
         await act(async () => { presetSegment(screen, 'everything')?.props.onPress(); });
         expect(presetSegment(screen, 'everything')?.props.checked).toBe(true);
         // Unfollow stays in the editor, which then offers Follow again (its own undo).
@@ -92,12 +102,13 @@ describe('Account Follow editor', () => {
         expect(presetSegment(screen, 'important')).toBeUndefined();
         await act(async () => { screen.findByTestId('session-follow-follow')?.props.onPress(); });
         expect(presetSegment(screen, 'important')?.props.checked).toBe(true);
-        expect(writes).toEqual(['policy:important', 'policy:everything', 'remove', 'policy:important']);
+        expect(writes).toEqual(['policy:important', 'policy:important', 'policy:everything', 'remove', 'policy:important']);
         await screen.unmount();
     });
 
-    it('turns Voice on as a policy edit and keeps the chosen preset', async () => {
+    it('keeps the unsaved Voice choice visible through a failed write and the next preset edit', async () => {
         const address = { serverId: 'home-a', sessionId: 'session-a' };
+        let firstWrite = true;
         const transport: AccountSessionFollowTransport = {
             get: async () => ({ kind: 'ok', value: {
                 follow: { sessionId: address.sessionId, following: true, notificationLevel: 'important', includeInVoice: false, policy: { preset: 'important' } },
@@ -105,12 +116,18 @@ describe('Account Follow editor', () => {
                 capabilities: { manageFollow: true },
                 voiceInitialSnapshotPending: false,
             } }),
-            set: async (target, preferences) => ({ kind: 'ok', value: {
-                changed: true,
-                // The server's modern writer retires the legacy bit; policy is authoritative.
-                follow: { sessionId: target.sessionId, following: true, notificationLevel: 'important', includeInVoice: false, policy: preferences.policy ?? { preset: 'important' } },
-                voiceInitialSnapshotPending: true,
-            } }),
+            set: async (target, preferences) => {
+                if (firstWrite) {
+                    firstWrite = false;
+                    return { kind: 'failed', error: 'unavailable' };
+                }
+                return { kind: 'ok', value: {
+                    changed: true,
+                    // The server's modern writer retires the legacy bit; policy is authoritative.
+                    follow: { sessionId: target.sessionId, following: true, notificationLevel: 'important', includeInVoice: false, policy: preferences.policy },
+                    voiceInitialSnapshotPending: true,
+                } };
+            },
             remove: async () => ({ kind: 'ok', value: { changed: true } }),
         };
         const controller = createAccountSessionFollowController(address, transport);
@@ -126,10 +143,13 @@ describe('Account Follow editor', () => {
         const screen = await renderSettingsView(<Editor />);
         expect(presetSegment(screen, 'important')?.props.checked).toBe(true);
         await act(async () => { screen.findByTestId('session-follow-voice')?.props.onValueChange(true); });
-        await act(async () => {});
-        expect(controller.getSnapshot().projection?.follow).toMatchObject({ policy: { preset: 'important', voice: true } });
+        expect(screen.findByTestId('session-follow-retry')).not.toBeNull();
         expect(screen.findByTestId('session-follow-voice')?.props.value).toBe(true);
         expect(presetSegment(screen, 'important')?.props.checked).toBe(true);
+        await act(async () => { presetSegment(screen, 'quiet')?.props.onPress(); });
+        expect(controller.getSnapshot().projection?.follow).toMatchObject({ policy: { preset: 'quiet', voice: true } });
+        expect(screen.findByTestId('session-follow-voice')?.props.value).toBe(true);
+        expect(presetSegment(screen, 'quiet')?.props.checked).toBe(true);
         expect(screen.getTextContent()).toContain(t('session.follow.voice.initialSnapshotPending'));
         await screen.unmount();
     });

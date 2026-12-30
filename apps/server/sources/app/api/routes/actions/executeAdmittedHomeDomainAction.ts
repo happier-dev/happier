@@ -1,7 +1,13 @@
-import { API_TOKEN_PRESENT_USER_REFUSAL } from "@happier-dev/protocol/auth/accountApiTokenCredentialV1";
+import { SESSION_FOLLOW_LIST_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
+import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from "@happier-dev/protocol/auth/accountApiTokenCredentialV1";
 import type { FastifyRequest } from "fastify";
-import { WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
+import { isSessionOrganizationTagDisplayActionIdV1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from "@happier-dev/protocol/actions/actionIdsReviewHumanV1";
+import { FollowListActionInputV1Schema } from "@happier-dev/protocol/sessions/follow/actions";
+import { followListIncludesRulesV1 } from "@happier-dev/protocol/sessions/follow/sessionFollowListV1";
+import { ListSessionFollowSourcesResponseSchema } from "@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi";
+import { ListAccountSessionFollowsResponseV1Schema } from "@happier-dev/protocol/sessions/follow/api";
+import { parseSessionFollowActionResponse } from "@happier-dev/protocol/sessions/follow/actionTransport";
 import type { SessionArchiveActionResultV1 } from "@happier-dev/protocol/sessions/control/contract";
 import { isSessionSectionActionIdV1 } from "@happier-dev/protocol/actions/sessionFolders";
 import { getActionSpec } from "@happier-dev/protocol/actions/actionSpecs";
@@ -12,6 +18,7 @@ import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from "@happier-dev/protocol/workflows/
 import {
     bindHomeDomainActionHttpRequestV1,
     isHomeDomainActionIdV1,
+    isHomeSessionFollowActionIdV1,
     readHomeDomainActionErrorV1,
     type HomeDomainActionIdV1,
 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
@@ -48,20 +55,21 @@ export async function executeAdmittedHomeDomainAction(
     input: unknown,
     execution?: Readonly<{ encryptionMode: "plain" | "e2ee"; signal: AbortSignal; namedToken?: boolean }>,
 ): Promise<HomeDomainActionResult | null> {
-    if (!isHomeDomainActionIdV1(actionId)) {
+    if (!isHomeDomainActionIdV1(actionId) && !isHomeSessionFollowActionIdV1(actionId)) {
         return null;
     }
     const spec = getActionSpec(actionId);
     if (!spec.serverTransport) {
         return null;
     }
+    // Home can't open Folder names or encrypt a tag's name; a Machine of the person can.
+    if (execution?.encryptionMode === "e2ee" && (isSessionSectionActionIdV1(actionId)
+        || isSessionOrganizationTagDisplayActionIdV1(actionId) && spec.requesterAccountContentDemandForInput?.(input, {}))) {
+        return { ok: false, errorCode: "e2ee_machine_required",
+            error: request.apiTokenPrincipal ? API_TOKEN_ENCRYPTED_CONTENT_REFUSAL : "e2ee_machine_required" };
+    }
     if (isSessionSectionActionIdV1(actionId)) {
         if (!execution) return null;
-        if (execution.encryptionMode !== "plain") {
-            return request.apiTokenPrincipal
-                ? { ok: false, errorCode: "present_user_required", error: API_TOKEN_PRESENT_USER_REFUSAL }
-                : { ok: false, errorCode: "e2ee_machine_required", error: "e2ee_machine_required" };
-        }
         return executeAdmittedSessionSectionAction({
             request, actionId, input, signal: execution.signal,
             archiveSession: async (sessionId, authentication) => {
@@ -120,6 +128,22 @@ export async function executeAdmittedHomeDomainAction(
         return { ok: true, result };
     }
     const effect = await executeBoundHomeDomainAction(app, request, actionId, bound, execution?.namedToken);
+    if (effect?.ok && actionId === SESSION_FOLLOW_LIST_ACTION_ID_V1) {
+        try {
+            const list = FollowListActionInputV1Schema.parse(input);
+            if (list.direction === "followers") {
+                return { ok: true, result: parseSessionFollowActionResponse(actionId, list, effect.result) };
+            }
+            const rows = list.receiver.kind === "account"
+                ? { sources: [], ...ListAccountSessionFollowsResponseV1Schema.parse(effect.result) }
+                : { follows: [], ...ListSessionFollowSourcesResponseSchema.parse(effect.result) };
+            return { ok: true, result: parseSessionFollowActionResponse(actionId, list, {
+                ...rows, rules: [], coverage: rows.continuation || followListIncludesRulesV1(list) ? "partial" : "complete",
+            }) };
+        } catch {
+            return { ok: false, errorCode: "outcome_unknown", error: "outcome_unknown" };
+        }
+    }
     if (!effect?.ok || (actionId !== REVIEW_HUMAN_ACTION_IDS_V1.get && actionId !== REVIEW_HUMAN_ACTION_IDS_V1.setReviewers)) {
         return effect;
     }

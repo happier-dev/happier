@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+    createSessionSurfaceNoteDocumentV1,
     readSessionSurfaceNoteTextV1,
     SessionBoardMutationV1Schema,
     SessionSurfaceItemV1Schema,
@@ -274,6 +275,46 @@ describe('SessionBoardPane native Note flow', () => {
         expect(screen.getTextContent()).toContain('Release note');
         expect(screen.getTextContent()).toContain('Body including the final keystroke!');
         expect(screen.findByTestId('session-board-pane-surface-add-trigger')).not.toBeNull();
+    });
+
+    it('opens a shared Board editor in the pane where Edit was requested', async () => {
+        const address = { serverId: 'home-1', sessionId: 'session-1' };
+        const actions = unavailableSessionBoardActions;
+        const note = (title: string): SessionSurfaceItemV1 => ({
+            v: 1, title, frame: 'card', height: { mode: 'auto', fallback: 'regular' },
+            source: { kind: 'declarative', document: createSessionSurfaceNoteDocumentV1(title) },
+        });
+        const snapshot = projectSessionBoard({
+            layout: { revision: 'layout', outcome: { status: 'ready', value: { v: 1, tabs: [{
+                id: 'overview', title: SESSION_BOARD_DEFAULT_OVERVIEW_TITLE_V1,
+                items: [{ itemId: 'grid-note', width: 'medium' }, { itemId: 'focused-note', width: 'medium' }],
+            }] } } },
+            items: new Map((['grid-note', 'focused-note'] as const).map(
+                id => [id, { revision: 'item', outcome: { status: 'ready' as const, value: note(id === 'grid-note' ? 'Grid Note' : 'Focused Note') } }],
+            )),
+            capabilities: { readTranscript: true, editSessionRecords: true },
+            freshness: 'fresh', reachability: 'reachable', loading: 'idle', incomplete: false,
+        });
+        const binding = { status: 'ready' as const, snapshot, refresh: () => undefined };
+        const screen = await renderScreen(
+            <SessionBoardContinuityProvider {...address}>
+                <SessionBoardControllerOwner address={address} input={{ ...address, binding, actions }}
+                    binding={binding} actions={actions} pluginRuntime={PLUGIN_RUNTIME} callerHostedHtmlRuntime={null}>
+                    <SessionBoardPane {...address} host="details" density="full" layout="grid" testID="board-grid" />
+                    <SessionBoardPane {...address} host="details" density="full" layout="grid"
+                        testID="board-focused" focusedItemId="focused-note" />
+                </SessionBoardControllerOwner>
+            </SessionBoardContinuityProvider>,
+        );
+        const menu = screen.tree.root.findAll(node => node.props.overflowTriggerTestID === 'session-board-item-grid-note-actions').at(-1);
+        const edit = (menu?.props.actions as ReadonlyArray<{ id: string; onPress: () => void }> | undefined)
+            ?.find(action => action.id === 'edit');
+        expect(edit).toBeDefined();
+        await act(async () => { edit?.onPress(); });
+
+        const title = screen.findByTestId('session-board-note-editor-title');
+        expect(title?.props.value).toBe('Grid Note');
+        expect(screen.findHostByTestId('board-grid')?.findAll(node => node === title)).toHaveLength(1);
     });
 
     it('keeps the Note draft and explains a loss of Edit while connected', async () => {

@@ -78,6 +78,35 @@ describe.runIf(process.platform !== 'win32')('isolation provisioning daemon iden
     expect(disabled?.setupPlan.planDigest).not.toBe(enabled?.setupPlan.planDigest);
   });
 
+  it('displays the current Session count without invalidating the reviewed folders', async () => {
+    let sessionsToReplace = 2;
+    const root = await mkdtemp(join(tmpdir(), 'happier-isolation-review-'));
+    try {
+      let roots = [{ rootId: 'original', path: root }];
+      const native = createAgentIsolationEffectsBoundary({ installationId: 'installation',
+        installedCli: '/opt/happier/cli/current/happier', readRoots: () => roots,
+        readSessionsToReplace: () => sessionsToReplace, publishStatus: async () => {} });
+      const port = { read: async () => ({ status: 'ready' as const, metadataVersion: 1, metadata: {} }),
+        compareAndSwap: async () => ({ status: 'unavailable' as const }) };
+      const preview = async () => {
+        const prepared = await prepareAgentIsolationEffects({ machineId: 'machine', enabled: true,
+          memberProvisioning: 'linuxUsersV1', port, status: { kind: 'disabled' } }, native.effects);
+        if (!prepared) throw new Error('Expected a ready review');
+        return prepared.preview.plan;
+      };
+      const reviewed = await preview();
+      expect(reviewed.sessionsToReplace).toBe(2);
+      for (const count of [1, 3]) {
+        sessionsToReplace = count;
+        expect.soft(await preview()).toMatchObject({ sessionsToReplace: count, planDigest: reviewed.planDigest });
+      }
+      const added = join(root, 'added');
+      await mkdir(added);
+      roots = [...roots, { rootId: 'added', path: added }];
+      expect((await preview()).planDigest).not.toBe(reviewed.planDigest);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('uses the observed existing-user daemon for RunAs and workspace membership without restarting its user manager', async () => {
     vi.spyOn(process as NodeJS.Process & { getuid: () => number }, 'getuid').mockReturnValue(1001);
     const { effects } = createAgentIsolationEffectsBoundary({ installationId: 'installation',

@@ -7,6 +7,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 pub(super) struct LiveAppWindow {
     pub(super) ready: bool,
+    pub(super) opener_label: Option<String>,
     pub(super) opened_order: usize,
     pub(super) record: Option<AppWindowRecord>,
     pub(super) surface: Option<AppWindowSurface>,
@@ -154,6 +155,7 @@ pub(super) fn set_surface(
     edit_live(app, |live| {
         let entry = live.entry(label.into()).or_insert_with(|| LiveAppWindow {
             ready: true,
+            opener_label: None,
             opened_order: 0,
             record: None,
             surface: None,

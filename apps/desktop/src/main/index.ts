@@ -129,20 +129,23 @@ function buildCommandContext(event: IpcMainInvokeEvent): CommandContext {
     };
 }
 
-ipcMain.handle(BRIDGE_CHANNELS.invoke, async (event, request: BridgeInvokeRequest) => {
+export type BridgeInvokeResult =
+    | Readonly<{ ok: true; value: unknown }>
+    | Readonly<{ ok: false; message: string }>;
+
+ipcMain.handle(BRIDGE_CHANNELS.invoke, async (event, request: BridgeInvokeRequest): Promise<BridgeInvokeResult> => {
     assertRendererSender(event, mainWindow, rendererUrl);
     const command = String(request?.command ?? '');
     const args: CommandArgs = request?.args ?? {};
     try {
         const outcome = await runCommand(registry, command, args, buildCommandContext(event));
         if (outcome.kind === 'not-implemented') {
-            throw new Error(describeNotImplemented(outcome));
+            return { ok: false, message: describeNotImplemented(outcome) };
         }
-        return outcome.value;
+        return { ok: true, value: outcome.value };
     } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        // The Tauri seam surfaces command errors as string rejections; keep that shape.
-        throw new Error(message);
+        // Electron prefixes thrown handler errors. Preload restores the original command message.
+        return { ok: false, message: error instanceof Error ? error.message : String(error) };
     }
 });
 

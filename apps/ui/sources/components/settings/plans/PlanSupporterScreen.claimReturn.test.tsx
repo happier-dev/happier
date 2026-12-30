@@ -48,6 +48,7 @@ const confirmGitHub = vi.hoisted(() => vi.fn(async (): Promise<ConfirmModalToggl
   checked: false,
 })));
 const replace = vi.hoisted(() => vi.fn());
+const setParams = vi.hoisted(() => vi.fn());
 vi.mock('@/modal', async () => {
   const { module } = (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: { confirm } });
   type ConfirmOptions = Parameters<IModal['confirm']>[2];
@@ -62,7 +63,7 @@ vi.mock('@/modal', async () => {
   return { ...module, Modal: { ...module.Modal, confirm: confirmFromDialog } };
 });
 vi.mock('expo-router', async () =>
-  (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { replace } }).module,
+  (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { replace, setParams } }).module,
 );
 vi.mock('@/utils/url/openExternalUrl', () => ({
   openExternalUrl: openBrowser,
@@ -73,6 +74,7 @@ vi.mock('@/utils/url/openExternalUrl', () => ({
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { PlanSupporterScreen } = await import('./PlanSupporterScreen');
+const { t } = await import('@/text');
 
 const flush = () =>
   act(async () => {
@@ -132,6 +134,7 @@ describe('PlanSupporterScreen after GitHub', () => {
     confirm.mockReset();
     confirmGitHub.mockReset();
     replace.mockClear();
+    setParams.mockClear();
     localStorage = installLocalStorageMock();
     plan = freePlan;
     serverId = await homes.addHome({
@@ -279,6 +282,50 @@ describe('PlanSupporterScreen after GitHub', () => {
     await flush();
     expect(refreshes()).toBe(1);
     await screen.unmount();
+  });
+
+  it('shows a refused or unmatched GitHub return and processes another completion on the same page', async () => {
+    homes.answer(serverId, 'POST /v1/supporter/github/complete', {
+      select: (input) => {
+        if ((input as { pending: string }).pending === 'completion-1') return { status: 404, body: { error: 'not_found' } };
+        return { body: { linked: 'none' } };
+      },
+    });
+    const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter githubCompletion="completion-1" />);
+    try {
+      await vi.waitFor(() => expect(refreshes()).toBe(1));
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('planSurface.checkFailed')));
+      expect(screen.findAllByTestId('plan-already-github').length).toBeGreaterThan(0);
+      expect(setParams).not.toHaveBeenCalled();
+      await screen.update(<PlanSupporterScreen plans={false} supporter githubCompletion="completion-2" />);
+      await vi.waitFor(() => expect(refreshes()).toBe(2));
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('planSurface.githubClaimNoMatch')));
+      expect(screen.getTextContent()).not.toContain(t('planSurface.checkFailed'));
+      expect(homes.requestsFor('/v1/supporter/github/complete').map(request => request.input))
+        .toEqual([{ pending: 'completion-1' }, { pending: 'completion-2' }]);
+      // The answered completion leaves the address, so a page reload doesn't send it again.
+      expect(setParams).toHaveBeenCalledExactlyOnceWith({ github: undefined });
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('recovers a lost GitHub reply when the ordinary refresh shows the new contribution', async () => {
+    homes.answer(serverId, 'POST /v1/supporter/github/complete', {
+      select: () => {
+        plan = contributorPlan;
+        throw new Error('reply was lost');
+      },
+    });
+    const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter githubCompletion="completion-1" />);
+    try {
+      await vi.waitFor(() => expect(refreshes()).toBe(1));
+      await vi.waitFor(() => expect(screen.findByTestId('plan-contributor-block')).toBeTruthy());
+      await vi.waitFor(() => expect(setParams).toHaveBeenCalledExactlyOnceWith({ github: undefined }));
+      expect(screen.getTextContent()).not.toContain(t('planSurface.checkFailed'));
+    } finally {
+      await screen.unmount();
+    }
   });
 
   it.each([true, false])('offers the Vault receipt once after return, accept=%s', async (accepted) => {

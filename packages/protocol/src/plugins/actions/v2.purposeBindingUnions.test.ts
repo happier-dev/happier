@@ -204,7 +204,7 @@ describe('Connected Account purpose bindings across union-shaped Action inputs',
     expect(PluginActionContributionV2Schema.safeParse(action({ anyOf: [teamCapableAccountRef, { type: 'null' }] })).success).toBe(false);
   });
 
-  it('admits the same Team-capable reference in retained Event source declarations', () => {
+  it('admits only own-or-Team selections in retained Event source declarations', () => {
     const parse = (credentialRef: PluginJsonSchemaV2) => PluginEventAutomationDeclarationV1Schema.safeParse({
       v: 1,
       eligible: true,
@@ -220,9 +220,12 @@ describe('Connected Account purpose bindings across union-shaped Action inputs',
       },
     }).success;
     expect(parse(qualifiedAccountRef)).toBe(true);
-    expect(parse({ anyOf: [teamCapableAccountRef, { type: 'object', additionalProperties: true }] })).toBe(false);
-    expect(parse(teamCapableAccountRef)).toBe(true);
-    expect(parse({ anyOf: [teamCapableAccountRef, { type: 'null' }] })).toBe(true);
+    const ownOrTeam = connectedAccountActionFormSelectionV1JsonSchema({ teamSharesOnly: true });
+    expect(parse({ anyOf: [ownOrTeam, { type: 'object', additionalProperties: true }] })).toBe(false);
+    expect(parse(ownOrTeam)).toBe(true);
+    expect(parse({ anyOf: [ownOrTeam, { type: 'null' }] })).toBe(true);
+    expect(parse(teamCapableAccountRef)).toBe(false);
+    expect(parse({ anyOf: [teamCapableAccountRef, { type: 'null' }] })).toBe(false);
   });
 
   it('accepts a bound credential-ref path declared identically in every union arm', () => {

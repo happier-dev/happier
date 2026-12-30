@@ -268,15 +268,19 @@ export function getProviderAccountUsageQuotaHistoryV1(read: Readonly<{
 }
 
 /** The page consumes these facts, never the observations used to derive them. */
-export function getProviderAccountUsageQuotaPageFactsV1(read: ConnectedServiceQuotaGetResultV1, operands = new ProviderAccountUsageDerivationOperands(), daySummaries?: readonly ProviderAccountUsageDaySummaryV1[], range?: Readonly<{ startAtMs: number; endAtMs: number }>): ConnectedServiceQuotaGetResultV1['pageFacts'] {
+export function getProviderAccountUsageQuotaPageFactsV1(read: ConnectedServiceQuotaGetResultV1, operands = new ProviderAccountUsageDerivationOperands(), daySummaries?: readonly ProviderAccountUsageDaySummaryV1[], range?: Readonly<{ startAtMs: number; endAtMs: number }>,
+  earlierCurves?: Readonly<{ history?: readonly ProviderAccountUsageSnapshotV1[] }>): ConnectedServiceQuotaGetResultV1['pageFacts'] {
   const inRange = (resetAtMs: number) => !range || (resetAtMs >= range.startAtMs && resetAtMs < range.endAtMs);
-  if (read.pageFacts) return range
-    ? { ...read.pageFacts, witnessedResets: read.pageFacts.witnessedResets.filter(window => inRange(window.resetAtMs)) }
+  const current = read.current;
+  const deriveEarlierCurves = (history: readonly ProviderAccountUsageSnapshotV1[] | undefined) => current?.meters.map(meter => ({
+    meterId: meter.meterId, value: deriveProviderAccountUsageEarlierWindowCurves({ current, meterId: meter.meterId, history }, operands) })) ?? [];
+  if (read.pageFacts) return range || earlierCurves
+    ? { ...read.pageFacts, ...(range && { witnessedResets: read.pageFacts.witnessedResets.filter(window => inRange(window.resetAtMs)) }),
+      ...(earlierCurves && { earlierCurves: deriveEarlierCurves(earlierCurves.history) }) }
     : read.pageFacts;
   const history = getProviderAccountUsageQuotaHistoryV1(read);
   if (!history) return undefined;
   const snapshots = history.entries.map(entry => entry.snapshot);
-  const current = read.current;
   const observations = [...snapshots, ...(current ? [current] : [])]
     .filter(snapshot => snapshot.state === 'loaded_data' && snapshot.recordId === current?.recordId)
     .sort((left, right) => left.observedAtMs - right.observedAtMs);
@@ -315,6 +319,5 @@ export function getProviderAccountUsageQuotaPageFactsV1(read: ConnectedServiceQu
   return { historyStatus: history.nextCursor === null ? 'complete' : 'partial', resetWitness, witnessedResets,
     ...(daySummaries ? { dayQuotaHistory: deriveProviderAccountUsageDayQuotaHistoryV1({ recordId: current?.recordId ?? daySummaries[0]?.recordId ?? snapshots[0]?.recordId ?? '',
       snapshots, summaries: daySummaries }) } : {}),
-    earlierCurves: (current?.meters ?? []).map(meter => ({ meterId: meter.meterId,
-      value: deriveProviderAccountUsageEarlierWindowCurves({ current: current!, meterId: meter.meterId, history: snapshots }, operands) })) };
+    earlierCurves: deriveEarlierCurves(earlierCurves ? earlierCurves.history : snapshots) };
 }

@@ -25,13 +25,21 @@ export async function invokeCollectionSpaceSetting(entityKind: CollectionEntityK
         || mutation.op === 'reorder' && (mutation.spaceId === defaultId || mutation.beforeSpaceId === defaultId);
     const defaultSpace = needsDefault
         ? readCollectionSpaceDefaultV1(entityKind, await context.readSettings()) : undefined;
-    let accepted: CollectionSpacesV1 | undefined;
+    let accepted: { catalog: CollectionSpacesV1; changed: boolean } | undefined;
     let reason = 'space_not_found';
     try {
         await context.mutateSettings(settings => {
             const reduced = reduceCollectionSpacesV1(settings.collectionSpacesV1, operation, defaultSpace ? { [entityKind]: defaultSpace } : {});
-            if (!reduced.ok) { reason = reduced.reason; throw new SpaceMutationRejected(); }
-            accepted = reduced.value;
+            if (!reduced.ok) {
+                if (mutation.op === 'delete' && reduced.reason === 'space_not_found') {
+                    // The Home already has the requested state. Its no-op result also refreshes this client.
+                    accepted = { catalog: settings.collectionSpacesV1, changed: false };
+                    return {};
+                }
+                reason = reduced.reason;
+                throw new SpaceMutationRejected();
+            }
+            accepted = { catalog: reduced.value, changed: true };
             // The reducer is typed readonly; the catalog's admitted JSON value carries the same shape.
             return { collectionSpacesV1: reduced.value as typeof settings.collectionSpacesV1 };
         }, { rebaseOnConflict: true });
@@ -50,7 +58,7 @@ export async function invokeCollectionSpaceSetting(entityKind: CollectionEntityK
     }
     // Once the definition is gone, its memberships are invisible. Cleanup cannot undo the deletion.
     const execute = context.services?.executeSettingsOwnerAction;
-    if (accepted && entityKind === 'review' && mutation.op === 'delete' && execute && context.actionContext) {
+    if (accepted?.changed && entityKind === 'review' && mutation.op === 'delete' && execute && context.actionContext) {
         try {
             const cleanup = await execute({ actionId: 'collection.space.membership.set', input: {
                 resourceKind: 'artifact', operation: 'delete_space', spaceId: mutation.spaceId,
@@ -63,7 +71,7 @@ export async function invokeCollectionSpaceSetting(entityKind: CollectionEntityK
             log.log('Review space membership cleanup failed.');
         }
     }
-    return accepted ? { status: 'completed' as const, value: accepted as CollectionSpacesV1 & import('@/components/settings/catalog/settingDeclarations').SettingValue }
+    return accepted ? { status: 'completed' as const, value: accepted.catalog as CollectionSpacesV1 & import('@/components/settings/catalog/settingDeclarations').SettingValue }
         : { status: 'unavailable' as const, reason: 'setting_not_bound' };
 }
 
@@ -111,23 +119,27 @@ export function collectionSpaceSettingRefs(entityKind: CollectionEntityKindV1): 
         enabled: ref('spacesEnabled', {}), masterEnabled: { ...builtInSettingUiDeclaration('spaces.enabled'),
             anchor: 'spaces.enabled', sectionId: readBuiltInSettingDeclarationV1('spaces.enabled')!.sectionId } };
 }
-export const COLLECTION_SPACE_SETTINGS: readonly SettingsPageDeclaration[] = COLLECTION_ENTITY_KINDS_V1.flatMap((entityKind): SettingsPageDeclaration[] => {
+export function collectionSpaceManagementSection(entityKind: CollectionEntityKindV1) {
     const settings = collectionSpaceSettingRefs(entityKind);
-    const pageSettings: Record<string, SettingRef> = { spaces: settings.spaces, enabled: settings.enabled,
+    const pageSettings = { spaces: settings.spaces, enabled: settings.enabled,
         ...(entityKind === 'sessionWork' ? { masterEnabled: settings.masterEnabled } : {}) };
-    const sectionId = settings.spaces.sectionId;
+    const section = { id: settings.spaces.sectionId, settingAnchors: Object.values(pageSettings).map(setting => setting.anchor) };
+    return { settings, pageSettings, section };
+}
+
+export const COLLECTION_SPACE_SETTINGS: readonly SettingsPageDeclaration[] = COLLECTION_ENTITY_KINDS_V1.flatMap((entityKind): SettingsPageDeclaration[] => {
+    const { settings, pageSettings, section } = collectionSpaceManagementSection(entityKind);
     // Manage spaces is the rows' home: search and the title menu open that entity's page at the same anchors.
     const presentation = COLLECTION_SPACE_KIND_PRESENTATION[entityKind];
     const subpage = { id: 'spaces', route: collectionSpacesManageHref(entityKind), anchors: 'page' as const, titleKey: presentation.manageTitleKey };
     const pageId = presentation.settingsPageId;
     return [{ pageId, subpage, sections: {
         list: { titleKey: 'sessionsList.spacesTitle', settings: pageSettings },
-    }, sectionRefs: { list: { id: sectionId, settingAnchors: [settings.spaces.anchor,
-        settings.enabled.anchor, ...(entityKind === 'sessionWork' ? [settings.masterEnabled.anchor] : [])] } },
+    }, sectionRefs: { list: section },
         settings: { ...pageSettings, selectedSpace: settings.selectedSpace } },
     { pageId, subpage: { id: 'filters', route: presentation.listRoute, titleKey: presentation.listTitleKey, anchors: 'page' },
         sections: { list: { settings: { filters: settings.filters } } },
-        sectionRefs: { list: { id: sectionId, settingAnchors: [settings.filters.anchor] } }, settings: { filters: settings.filters } }];
+        sectionRefs: { list: { id: settings.filters.sectionId, settingAnchors: [settings.filters.anchor] } }, settings: { filters: settings.filters } }];
 });
 
 /** Manage spaces for one entity (Settings → Sessions → Spaces); every list's title menu opens it. */

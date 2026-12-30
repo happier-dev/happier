@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { FIRST_PARTY_SKILLS_V1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
 import { readSessionOrganizationTagLabel } from '@/sync/domains/session/organization/tagLabels';
@@ -17,6 +18,7 @@ import { useProviderCatalogForServer } from '@/sync/store/useProviderCatalog';
 import { readAccountProviderDeclaration, readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
 import { resolveModelDisplayName } from '@happier-dev/protocol/models/descriptor';
 import { resolveBundledStaticModelDisplayName } from '@/sync/domains/models/modelOptions';
+import { INTERNAL_TASK_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { presentProviderConnectionIdentity } from '@/providers/connection/presentation';
 import { areProviderContributionKeysEqualV1, parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
@@ -108,7 +110,7 @@ import type { AccountSignIn } from '@happier-dev/protocol/auth/accountSignIns';
 import { listAccountSignIns } from '@/sync/api/account/accountSignIns';
 import { resolveReviewCommentBodyPromptDefault } from '@/components/reviews/content';
 import { createReviewCommentExecutor } from '@/sync/domains/reviews/comments/reviewRunComments';
-import { readAccountApiTokenLabel } from '@/sync/ops/account/readAccountApiTokenLabel';
+import { openAccountApiTokenLabel, readAccountApiTokenLabel } from '@/sync/ops/account/readAccountApiTokenLabel';
 import { createActivePluginCollectionClientForContractRef } from '@/sync/api/plugins/data/activePluginCollectionClient';
 import { ensureAddressedPluginAccountAvailability, readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { DATABASE_CONNECTION_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
@@ -136,6 +138,11 @@ export type ApprovalReferenceReading = Readonly<{ text: string; named: boolean; 
     session?: Readonly<{ id: string; serverId: string | null }>;
     /** A document this device read: the reference opens it, so a person reads what they approve. */
     document?: Readonly<{ artifactId: string }> }>;
+
+/** Happier's own skills are part of the release, never a saved Artifact. */
+function readFirstPartySkillName(reference: ApprovalReference | null | undefined): string | null {
+    return reference?.kind === 'skill' ? FIRST_PARTY_SKILLS_V1.find(skill => skill.skillId === reference.id)?.name ?? null : null;
+}
 
 /** Both cached UI rows and authorized exact reads use the same content-readable name rule. */
 function readApprovalArtifactReference(reference: Extract<ApprovalReference, { kind: 'artifact' | 'skill' }>,
@@ -188,10 +195,31 @@ function readApprovalProviderModelName(scope: ServerAccountScope | null | undefi
     return resolveModelDisplayName(manual ?? { id }, staticModels);
 }
 
+export async function readApprovalTaskSnapshot(reference: Pick<Extract<ApprovalReference, { kind: 'task' }>, 'id' | 'ownerAccountId'>,
+    account: LazyActionAccountContext, signal?: AbortSignal) {
+    const { executeInternalTaskHostAction } = await import('@/sync/ops/actions/internalTaskAction');
+    const { id, ownerAccountId } = reference;
+    const result = await executeInternalTaskHostAction({ actionId: INTERNAL_TASK_READ_ACTION_ID_V1,
+        input: { taskId: id, ...(ownerAccountId === undefined ? {} : { ownerAccountId }) }, signal }, account).catch(() => null);
+    return result?.status === 'applied' && 'todo' in result ? result.todo : null;
+}
+
+async function readApprovalTaskName(reference: Extract<ApprovalReference, { kind: 'task' }>,
+    account: LazyActionAccountContext, signal?: AbortSignal): Promise<string | null> {
+    return (await readApprovalTaskSnapshot(reference, account, signal))?.title.trim() || null;
+}
+
+function readTaskReferenceText(name: string | null, literal: string, resolving = false): ApprovalReferenceReading {
+    return name === null ? { text: literal, named: false, ...(resolving ? { resolving: true } : {}) } : { text: name, named: true };
+}
+
 /** An invocation has captured its Account; references are read there, never on the focused Home. */
 export async function readApprovalReferenceForConfirmation(reference: ApprovalReference | undefined,
     account: LazyActionAccountContext, signal?: AbortSignal): Promise<ApprovalReferenceReading> {
     if (!reference) return { text: '', named: false };
+    if (reference.kind === 'task') {
+        return readTaskReferenceText(await readApprovalTaskName(reference, account, signal), reference.id);
+    }
     const scope = { serverId: account.serverId, accountId: account.accountId };
     if (reference.kind === 'providerConnection' && !reference.displayName) {
         account.assertCurrent();
@@ -229,7 +257,7 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
     let principal: ApprovalReference | undefined = reference;
     if (reference.kind === 'teamCredentialAudience') {
         account.assertCurrent();
-        principal = credentialAudiencePrincipal(reference, readTeamCredentialResourceApprovalProjection(scope, reference.resourceId)?.teamId);
+        principal = credentialAudiencePrincipal(reference, credentialApprovalTeamId(readTeamCredentialResourceApprovalProjection(scope, reference.resourceId)));
     }
     sources.principalName = await readApprovalPrincipalName(principal, scope, signal, () => { account.assertCurrent(); return true; });
     if (sources.principalName !== null) account.assertCurrent();
@@ -269,7 +297,7 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
         account.assertCurrent();
     }
     if (reference.kind === 'teamCredentialExternalKey') {
-        const teamId = readTeamCredentialResourceApprovalProjection(scope, reference.resourceId)?.teamId;
+        const teamId = credentialApprovalTeamId(readTeamCredentialResourceApprovalProjection(scope, reference.resourceId));
         const label = teamId ? readObservedTeamCredentialExternalKey(scope, teamId, reference.resourceId, reference.id)?.label : null;
         if (label) {
             try {
@@ -554,7 +582,7 @@ async function readTeamDomainReference(reference: TeamDomainReference, account: 
     const { resourceId, resourceRevision, id } = reference;
     const limit = readObservedTeamCredentialLimit(scope, resourceId, resourceRevision, id);
     if (!limit) return null;
-    const teamId = limit.subjectKind === 'team_group' ? readTeamCredentialResourceApprovalProjection(scope, resourceId)?.teamId : null;
+    const teamId = limit.subjectKind === 'team_group' ? credentialApprovalTeamId(readTeamCredentialResourceApprovalProjection(scope, resourceId)) : null;
     const principal = limit.subjectKind === 'team_member' ? { kind: 'account' as const, id: limit.subjectId }
         : teamId ? { kind: 'group' as const, id: limit.subjectId, teamId } : undefined;
     const subjectName = await readApprovalPrincipalName(principal, scope, signal, () => { account.assertCurrent(); return true; });
@@ -582,6 +610,7 @@ async function readApprovalPrivateLabel(reference: PrivateLabelReference, accoun
         if (!(error instanceof core.$ZodError)) throw error;
         return null;
     }
+    if (owner === 'accountApiToken') return openAccountApiTokenLabel(id, label, account, signal);
     if (owner === 'teamGroup') {
         const client = createPrivateLabelClientForActionAccountContext(account);
         try {
@@ -689,6 +718,7 @@ function approvalReferenceLookup(reference: ApprovalReference | undefined): Read
     read: (account: LazyActionAccountContext) => Promise<string | null> }> | null {
     if (!reference) return null;
     const key = JSON.stringify(reference);
+    if (reference.kind === 'task') return { key, read: account => readApprovalTaskName(reference, account) };
     if (isApprovalUsageReference(reference)) {
         return { key, read: account => readApprovalUsageText(reference, account, readUsageSourceHomeDir(reference, account.serverId)) };
     }
@@ -719,6 +749,11 @@ export function useApprovalReferenceLookup(reference: ApprovalReference | undefi
         async scope => lookup ? await shareApprovalReferenceRead(scope, lookup.key, lookup.read) : null);
 }
 
+export const ApprovalSessionTagNamesContext = React.createContext<Readonly<{
+    serverId: string | null;
+    names: ReadonlyMap<string, string>;
+}> | null>(null);
+
 export function useApprovalReferenceReading(reference: ApprovalReference | undefined, literal: string, approvalServerId: string | null,
     /** A page opened by a link mounts no Session list, so it settles a Session reference with one exact read. */
     options?: Readonly<{ exactRead?: boolean }>): ApprovalReferenceReading {
@@ -727,17 +762,20 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
         reference?.kind === 'session' ? reference.id : '', undefined, options);
     const viewer = useAccountSettingsScope();
     const ownHome = areServerProfileIdentifiersEquivalent(viewer?.serverId, approvalServerId);
-    const sessionTagKey = reference?.kind === 'sessionTag' && ownHome && approvalServerId
+    const presentedTags = React.useContext(ApprovalSessionTagNamesContext);
+    const presentedTagName = reference?.kind === 'sessionTag' && ownHome && presentedTags && presentedTags.serverId === approvalServerId
+        ? presentedTags.names.get(reference.id) : undefined;
+    const sessionTagKey = presentedTagName === undefined && reference?.kind === 'sessionTag' && ownHome && approvalServerId
         ? buildSessionOrganizationServerKey(approvalServerId, reference.id)
         : null;
     const sessionTagScope = React.useMemo(
         () => (sessionTagKey ? { sessionOrganizationTagsByTagKey: [sessionTagKey] as const } : {}),
         [sessionTagKey],
     );
-    const sessionTagName = useStorage(state => readSessionTagName(state, reference, ownHome ? approvalServerId : null), sessionTagScope);
+    const sessionTagName = useStorage(state => presentedTagName ?? readSessionTagName(state, reference, ownHome ? approvalServerId : null), sessionTagScope);
     const artifact = useArtifact((reference?.kind === 'skill' || reference?.kind === 'artifact') && ownHome ? reference.id : '');
     // A Document this Account can open names itself on a cold page: the one exact demand Doc labels use opens it.
-    const artifactRefs = React.useMemo(() => (reference?.kind === 'skill' || reference?.kind === 'artifact') && ownHome
+    const artifactRefs = React.useMemo(() => (reference?.kind === 'skill' || reference?.kind === 'artifact') && ownHome && !readFirstPartySkillName(reference)
         ? [reference.id] : NO_ARTIFACT_REFS, [ownHome, reference]);
     const artifactTitles = useArtifactTitleProjections(viewer, artifactRefs, artifactRefs.length > 0);
     const machineReference = reference?.kind === 'machine' && (!reference.serverId
@@ -754,7 +792,7 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
     const projectBaseline = useProjectAccountRows(rows => readApprovalProjectBaseline(reference, rows, viewer, approvalServerId),
         reference?.kind === 'project' && ownHome);
     const projectCensusComplete = useProjectAccountRows(rows => rows?.status === 'ready' && rows.coverage === 'complete',
-        reference?.kind === 'workspaceSyncRelationship');
+        reference?.kind === 'workspaceSyncRelationship' && ownHome);
     const agentIds = React.useMemo(
         () => (reference?.kind === 'agent' ? [reference.id] : EMPTY_STRING_IDS),
         [reference],
@@ -801,7 +839,7 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
         ?? (reference?.kind === 'teamCredentialResource' ? reference.id : null);
     const credentialProjection = useApprovalTeamCredentialResource(credentialResourceId, approvalServerId);
     const principal = useApprovalPrincipalName(credentialAudience
-        ? credentialAudiencePrincipal(credentialAudience, credentialProjection.resource?.teamId) : reference, approvalServerId);
+        ? credentialAudiencePrincipal(credentialAudience, credentialApprovalTeamId(credentialProjection.resource)) : reference, approvalServerId);
     const nativeModel = reference?.kind === 'agentModel' ? reference : null;
     const modelTarget = nativeModel?.target && areServerProfileIdentifiersEquivalent(nativeModel.target.serverId, approvalServerId)
         ? nativeModel.target : null;
@@ -824,7 +862,7 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
     const teamCredentialResourceName = useApprovalTeamCredentialResourceName(
         reference?.kind === 'teamCredentialResource' ? reference.id : null, credentialProjection);
     const keyId = credentialKey?.id;
-    const keyTeamId = credentialProjection.resource?.teamId;
+    const keyTeamId = credentialApprovalTeamId(credentialProjection.resource);
     const keyLabel = credentialKey && keyTeamId && credentialProjection.scope
         ? readObservedTeamCredentialExternalKey(credentialProjection.scope, keyTeamId, credentialKey.resourceId, credentialKey.id)?.label : null;
     const keyLabelRequests = React.useMemo(() => keyId && keyLabel ? [{ key: keyId, label: keyLabel,
@@ -846,6 +884,7 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
     const workflowRun = useApprovalWorkflowRun(reference?.kind === 'workflowRun' && ownHome ? reference.id : null);
     const homeLayout = useApprovalHomeLayoutItemReading(reference?.kind === 'homeLayoutItem' ? approvalServerId : null, viewer?.serverId);
     const homeLayoutItemName = reference?.kind === 'homeLayoutItem' ? homeLayout.readName(reference.id) : null;
+    if (reference?.kind === 'task') return readTaskReferenceText(lookup.value, literal || reference.id, lookup.resolving);
     return signInReading ?? resolveApprovalReferenceReading(reference, literal, approvalServerId, { sessionTagName, serverId, sessionReading, viewer, ownHome, artifact, artifactResolving: artifactRefs.length > 0 && artifactTitles[0] === undefined, machineName, connectedAccount, savedSecret,
         launchProfileName, launchProfileResolving: launchProfileId !== null && ownHome && launchProfileName === undefined,
         managedMachine, managedEnrolledMachineName, managedMachineLoading, sessionMachineName, mcp, registries, project, projectBaseline, projectCensusComplete, agents,
@@ -909,6 +948,10 @@ function readTeamInvitationName(scope: NonNullable<ApprovalReferenceSources['vie
 }
 
 const NO_DISCUSSION_IDS: readonly string[] = Object.freeze([]);
+
+function credentialApprovalTeamId(resource: ReturnType<typeof readTeamCredentialResourceApprovalProjection>): string | undefined {
+    return resource?.teamId ?? resource?.team?.id;
+}
 
 function credentialAudiencePrincipal(
     reference: Extract<ApprovalReference, { kind: 'teamCredentialAudience' }>,
@@ -1209,6 +1252,8 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
             ...(sources.managedMachineLoading && !title ? { resolving: true } : {}) };
     }
     if (reference?.kind === 'skill' || reference?.kind === 'artifact') {
+        const firstPartyName = readFirstPartySkillName(reference);
+        if (firstPartyName) return { text: firstPartyName, named: true };
         if (sources.artifactResolving) return { text: t('common.loading'), named: false, resolving: true };
         return readApprovalArtifactReference(reference, ownHome ? artifact : null);
     }
@@ -1234,6 +1279,7 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
             mode: link.relationship.mode }), named: true }
             // A link the complete census no longer lists is gone; until it is read, the id is not copy either.
             : sources.projectCensusComplete ? { text: t('approvals.linkRemoved'), named: true }
+            : !ownHome ? { text: t('common.unavailable'), named: true }
             : { text: t('common.loading'), named: true, resolving: true };
     }
     if (reference?.kind === 'workspace') {

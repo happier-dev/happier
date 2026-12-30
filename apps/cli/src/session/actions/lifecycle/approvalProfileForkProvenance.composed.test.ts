@@ -1,5 +1,7 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
+import nacl from 'tweetnacl';
+import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildSessionWorkspaceLocationV1 } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
@@ -23,7 +25,9 @@ import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, prepareExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectCurrentAgentSessionView } from '@happier-dev/agents';
 import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
@@ -32,8 +36,30 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
+import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
+import { createForkSessionLifecycleActionHandler } from './createForkSessionLifecycleActionHandler';
+import { createContinueWithReplayLifecycleActionHandler } from './createContinueWithReplayLifecycleActionHandler';
+import { runReplaySummaryForDialog } from '@/session/replay/summary/runReplaySummaryForDialog';
+import { LlmTaskRunnerConfigV1Schema, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
+import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import * as agentSignIn from '@/capabilities/cliAuth/agentSignIn';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createCapabilitiesService } from '@/capabilities/service';
+import { executionRunsCapability } from '@/capabilities/registry/toolExecutionRuns';
+import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
+import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
 
 const machineRpc = vi.hoisted(() => vi.fn());
+const sessionRpc = vi.hoisted(() => vi.fn());
+vi.mock('@/session/transport/rpc/sessionRpc', async importOriginal => ({
+  ...await importOriginal<typeof import('@/session/transport/rpc/sessionRpc')>(),
+  callSessionRpc: sessionRpc,
+}));
 // Only the serialized network hop is substituted; its receiving RPC, operation
 // owner and native lifecycle stay real. Private acceptance cannot cross this hop.
 vi.mock('@/session/transport/rpc/machineRpc', async importOriginal => ({
@@ -52,7 +78,7 @@ beforeAll(async () => {
     changedPluginIds: ['happier.agent.claude'], durableRevision: 1, runningSessionDisposition: 'retainRunningSessions' });
   expect(result.ok).toBe(true);
 });
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); machineRpc.mockReset(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); machineRpc.mockReset(); sessionRpc.mockReset(); });
 afterAll(async () => {
   await pluginReloadController.shutdown();
   if (runtimeHome) await removeTempDir(runtimeHome);
@@ -62,7 +88,15 @@ describe('approval profile provenance through Session lifecycle Actions', () => 
   it.each([
     { family: 'fork', selection: 'omitted' }, { family: 'fork', selection: 'same' }, { family: 'fork', selection: 'none' },
     { family: 'continue', selection: 'omitted' }, { family: 'continue', selection: 'same' }, { family: 'continue', selection: 'none' },
-  ] as const)('keeps inherited policy stricter until an explicit same-id pick ($family, selection=$selection)', async ({ family, selection }) => {
+    { family: 'installed-replay', selection: 'stopped' },
+    { family: 'guest-replay', selection: 'running' },
+    { family: 'guest-replay', selection: 'stopped' },
+    { family: 'guest-fork', selection: 'running' },
+    { family: 'guest-fork', selection: 'stopped' },
+  ] as const)('preserves inherited policy and Replay custody ($family, selection=$selection)', async ({ family, selection }) => {
+    const guest = family === 'guest-replay' || family === 'guest-fork';
+    const detachedForkSummary = family === 'guest-fork';
+    const expectsSummary = detachedForkSummary || selection === 'running';
     const actionId = family === 'fork' ? 'session.fork' : 'session.continue_with_replay';
     const profileId = 'shared-profile';
     const policyActionId = 'daemon.filesystem.readFile';
@@ -79,8 +113,14 @@ describe('approval profile provenance through Session lifecycle Actions', () => 
     const credentials: persistence.StoredCredentials = { token, encryption: null, credentialProvenance: 'stored_session' };
     const parentSessionId = 'c1234567890123456789012345';
     const machineId = 'machine-1';
+    const installation = guest ? nacl.sign.keyPair() : undefined;
+    const serverHttpBaseUrl = 'http://fixture.invalid';
+    const scopedCredentials = persistence.bindRequesterSessionCredentialScope(credentials, { serverId: 'home', serverHttpBaseUrl });
     const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), credentials, accountEncryptionMode: mode,
       metadata: { path: '/host/project', host: 'fixture-host', machineId, flavor: 'claude',
+        ...(selection === 'stopped' ? { sessionExplicitStopV1: {
+          v: 1 as const, cause: 'explicit_stop' as const, requestId: 'stopped-source', requestedAtMs: 1,
+        } } : {}),
         approvalProfileId: profileId, approvalProfileTeamOrGroupDerived: true,
         ...projectCurrentAgentSessionView({
           runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: { providerSessionId: 'provider-parent' } },
@@ -92,6 +132,8 @@ describe('approval profile provenance through Session lifecycle Actions', () => 
     });
     const parent = createCurrentSessionProjectionRecordFixture({
       ...createSessionNotificationContextFixture(parentSessionId), seq: 1, encryptionMode: mode,
+      active: guest && selection === 'running',
+      machineId,
       metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
       ownerMetadata: fields.ownerMetadata, agentState: fields.agentState,
     });
@@ -100,17 +142,28 @@ describe('approval profile provenance through Session lifecycle Actions', () => 
         payload: { role: 'user', content: { type: 'text', text: 'Continue the workspace task' } } }),
     }] });
     let createdOwnerMetadata: unknown;
+    const summarySourceSessions: unknown[] = [];
+    const start = { runId: 'summary-run', callId: 'summary-call', sidechainId: 'summary-call' };
+    const completedRun = ExecutionRunStartResponseSchema.parse({ ...start,
+      wait: { ok: true, status: 'succeeded', result: {
+        run: { ...start, intent: 'task', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+          permissionMode: 'no_tools', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+          status: 'succeeded', startedAtMs: 1, finishedAtMs: 2 },
+        latestToolResult: family === 'installed-replay' ? 'Installed model summary' : 'Guest model summary',
+      } },
+    });
     const unexpectedRequests: string[] = [];
     // Authentication/persistence and HTTP are system boundaries. RPC dispatch,
     // owner-envelope opening and Agent fork resolution stay real.
-    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+    const installedSignIn = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
     vi.spyOn(machineRegistration, 'readActiveMachineId').mockResolvedValue(machineId);
     vi.spyOn(persistence, 'readSettings').mockResolvedValue({ schemaVersion: persistence.SUPPORTED_SCHEMA_VERSION,
       onboardingCompleted: true, machineId });
     vi.stubGlobal('fetch', vi.fn(async value => {
       const url = String(value);
-      if (url.endsWith('/v1/features')) return Response.json({ features: {}, capabilities: {
+      if (url.endsWith('/v1/features') || url.endsWith('/v1/features/authenticated')) return Response.json({ features: {}, capabilities: {
         encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: mode },
+        serverIdentity: { serverIdentityId: 'srv_fixture' },
       } });
       if (new URL(url).pathname === '/v1/account/profile') return Response.json({ id: 'fixture-account' });
       if (url.endsWith(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1)) return Response.json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
@@ -120,15 +173,71 @@ describe('approval profile provenance through Session lifecycle Actions', () => 
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
       if (path === `/v2/sessions/${parentSessionId}`) return { status: 200, data: { session: parent } };
+      if (path === `/v2/sessions/${parentSessionId}/system-records/latest`) return { status: 200, data: { record: null } };
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };
+      if (installation && path === '/v1/kv') return { status: 200, data: { items: [] } };
+      if (installation && path.startsWith('/v1/account/entity-rows/connected-accounts/')) {
+        return { status: 200, data: { status: 'absent' } };
+      }
       if (path === `/v1/sessions/${parentSessionId}/messages`) return { status: 200, data: messages };
       if (path === '/v2/account/settings') return { status: 200,
-        data: AccountSettingsV2GetResponseSchema.parse({ content: null, version: 0 }) };
+        data: AccountSettingsV2GetResponseSchema.parse(installation
+          ? { content: { t: 'plain', v: {} }, version: 1 } : { content: null, version: 0 }) };
+      if (installation && path === `/v1/machines/${machineId}`) return { status: 200, data: {
+        machine: { id: machineId, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+          installationId: 'installation', installationPublicKey: Buffer.from(installation.publicKey).toString('base64'),
+          storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, managedMachineRef: null,
+          metadata: encodePlainMachineStoredContent({ host: 'fixture', platform: process.platform, happyCliVersion: '0.0.0-test' }),
+          metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
+          access: { custodian: { accountId: 'installed-owner', displayName: 'Installed Owner' },
+            role: 'use', resourceMode: 'plain', accessState: 'ready' } },
+      } };
       unexpectedRequests.push(path);
       return { status: 404, data: {} };
     });
-    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
       const path = new URL(String(url)).pathname;
+      if (installation) {
+        const otherComputerSignIn = answerOtherComputerSignIn(String(url), body, config);
+        if (otherComputerSignIn) return otherComputerSignIn;
+        const runPath = `/v1/actions/${EXECUTION_RUN_START_ACTION_ID_V1}`;
+        if (path === runPath || path === `${runPath}/execution-authorization`) {
+          expect.soft(new Headers(config?.headers as ConstructorParameters<typeof Headers>[0]).get('authorization') === `Bearer ${token}`).toBe(true);
+          const parsed = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(typeof body === 'string' ? JSON.parse(body) : body);
+          if (!parsed.success) {
+            unexpectedRequests.push(`${path}: ${parsed.error.issues.map(issue => issue.path.join('.')).join(', ')}`);
+            throw new Error('Invalid execution authorization request');
+          }
+          const { envelope } = parsed.data;
+          const actionId = EXECUTION_RUN_START_ACTION_ID_V1;
+          const { requestId, target } = envelope;
+          if (path.endsWith('/execution-authorization')) {
+            return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({
+              v: 1, token: 'fixture-signed',
+              installationRecipient: installationRecipientAnswerFixture(installation, 'installation'),
+              binding: { accountId: 'fixture-account', custodianAccountId: 'installed-owner',
+                authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: mode,
+                serverIdentityId: 'srv_fixture', actionId, requestId, machineId, installationId: 'installation',
+                target, admittedMachineRole: 'use', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
+            }) };
+          }
+          // Home and the answering Run host are on the far side of this transport.
+          summarySourceSessions.push(target?.kind === 'session' ? target.sessionId : Reflect.get(envelope.input as object, 'sessionId'));
+          const parsedStart = ExecutionRunStartRequestSchema.safeParse(envelope.input);
+          if (!parsedStart.success) {
+            unexpectedRequests.push(`${path}: ${parsedStart.error.issues.map(issue => issue.path.join('.')).join(', ')}`);
+            throw new Error('Invalid execution Run input');
+          }
+          const input = parsedStart.data;
+          expect(input.instructions).toContain('Continue the workspace task');
+          expect(Reflect.get(envelope.input as object, 'waitForCompletion')).toBe(true);
+          const execution = { ok: true as const, result: completedRun };
+          return { status: 200, data: prepareExternalActionResponseEnvelopeV1(JSON.parse(
+            JSON.stringify({ v: 1, actionId, requestId, execution }),
+          )).response };
+        }
+      }
       if (path === '/v1/sessions') {
         createdOwnerMetadata = body && typeof body === 'object' ? Reflect.get(body, 'ownerMetadata') : undefined;
         // Stop at the Home creation boundary; no daemon or Agent process is launched.
@@ -142,6 +251,108 @@ describe('approval profile provenance through Session lifecycle Actions', () => 
       stopSession: async () => { throw new Error('Replay must not stop its parent'); },
       requestShutdown: () => undefined,
     };
+    const replayInput = { directory: '/host/project',
+      backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+      replay: { previousSessionId: parentSessionId, strategy: 'summary_plus_recent',
+        summaryRunner: LlmTaskRunnerConfigV1Schema.parse({ v: 1,
+          backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, modelId: 'default', permissionMode: 'no_tools' }) },
+    };
+    if (family === 'installed-replay') {
+      const handler = createContinueWithReplayLifecycleActionHandler({ sessionHostBridge: getSessionHostBridge(),
+        spawnSession: machineHandlers.spawnSession, deps: { runReplaySummaryForDialog: input => runReplaySummaryForDialog({
+          ...input,
+          deps: { executeStart: async request => request.sessionId === null
+            ? { ok: true, result: completedRun }
+            : { ok: false, errorCode: 'held_by_person', error: 'Session is held after explicit Stop' } },
+        }) } });
+      await handler(replayInput, undefined);
+      expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: mode, envelope: createdOwnerMetadata })).toMatchObject({
+        ok: true, ownerMetadata: { history: { replaySeedV1: {
+          seedText: expect.stringContaining('Installed model summary'),
+        } } },
+      });
+      return;
+    }
+    if (guest) {
+      const capabilities = createCapabilitiesService({ capabilities: [executionRunsCapability],
+        checklists: { [CHECKLIST_IDS.NEW_SESSION]: [], [CHECKLIST_IDS.MACHINE_DETAILS]: [] },
+        buildContext: async () => { throw new Error('Describe must not probe native sign-in'); } });
+      machineRpc.mockImplementation(async ({ method }) => {
+        if (method === RPC_METHODS.CAPABILITIES_DESCRIBE) return await capabilities.describe();
+        unexpectedRequests.push(method);
+        throw new Error('Unexpected Machine RPC');
+      });
+      sessionRpc.mockImplementation(async ({ method, request, token: bearer, sessionId }) => {
+        expect(bearer === token).toBe(true);
+        expect(sessionId).toBe(parentSessionId);
+        if (method.endsWith(SESSION_RPC_METHODS.EXECUTION_RUN_WAIT)) return completedRun.wait;
+        if (method.includes(SESSION_RPC_METHODS.EXECUTION_RUN_START)) {
+          summarySourceSessions.push(sessionId);
+          expect(request.instructions).toContain('Continue the workspace task');
+          return start;
+        }
+        unexpectedRequests.push(method);
+        throw new Error('Unexpected Session RPC');
+      });
+      const admission = { actorAccountId: 'fixture-account', custodianAccountId: 'installed-owner', machineId,
+        installationId: 'installation', role: 'use' as const, encryptionMode: mode };
+      const installed = { ...credentials, token: `fixture.${Buffer.from(JSON.stringify({ sub: 'installed-owner' })).toString('base64url')}.signature` };
+      installedSignIn.mockResolvedValue(installed);
+      const installedHomeSignIn = vi.spyOn(persistence, 'readStoredCredentialsForServerId').mockResolvedValue(installed);
+      const nativeSignIn = vi.spyOn(agentSignIn, 'probeAgentLaunchSignIn')
+        .mockRejectedValue(new Error('Guest Replay must not load the installed Agent sign-in'));
+      const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({
+        credentials: scopedCredentials, machineAdmission: admission, serverHttpBaseUrl,
+        snapshot: createWithheldRequesterAccountSettings(scopedCredentials, 1),
+        settingsWithheld: true,
+        isCurrent: async () => true,
+      });
+      const summaryRefusals: string[] = [];
+      const deps = { runReplaySummaryForDialog: async (input: Parameters<typeof runReplaySummaryForDialog>[0]) => {
+        try {
+          return await runReplaySummaryForDialog(input);
+        } catch (error) {
+          const refusal = parseActionExecuteFailure(error);
+          summaryRefusals.push([refusal?.errorCode, refusal?.error ?? String(error)].join(': '));
+          throw error;
+        }
+      } };
+      const sessionHostBridge = getSessionHostBridge();
+      const handler = family === 'guest-fork'
+        ? createForkSessionLifecycleActionHandler({ sessionHostBridge, handlers: machineHandlers, deps })
+        : createContinueWithReplayLifecycleActionHandler({ sessionHostBridge, spawnSession: machineHandlers.spawnSession, deps });
+      const input = family === 'guest-fork'
+        ? { v: 1, parentSessionId, strategy: 'replay', forkPoint: { type: 'latest' },
+          replaySummaryRunner: replayInput.replay.summaryRunner }
+        : replayInput;
+      if (family === 'guest-fork') {
+        await expect(handler(input, { machineAdmission: admission })).resolves.toMatchObject({
+          ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE, effectAttempted: false,
+        });
+        expect(createdOwnerMetadata).toBeUndefined();
+      }
+      const result = await handler(input, { machineAdmission: admission, requesterSessionBootstrap: {
+        credentials: scopedCredentials,
+        attribution: { serverId: 'home', accountId: 'fixture-account', machineId, installationId: 'installation' },
+        serverHttpBaseUrl, getBoundSessionId: () => parentSessionId, isCurrent: async () => true,
+        accountEncryptionMode: mode, allowNativeAccountCredentials: false,
+        savedSecretOperationContext,
+      } } as Parameters<typeof handler>[1]); // authenticated facts at the lifecycle ingress
+      expect.soft(installedSignIn).not.toHaveBeenCalled();
+      expect.soft(installedHomeSignIn).not.toHaveBeenCalled();
+      expect.soft(nativeSignIn).not.toHaveBeenCalled();
+      expect.soft(summarySourceSessions, JSON.stringify(unexpectedRequests)).toEqual(expectsSummary ? [detachedForkSummary ? null : parentSessionId] : []);
+      expect.soft(summaryRefusals, JSON.stringify(unexpectedRequests)).toEqual(expectsSummary ? []
+        : ['execution_run_target_unavailable: Session is held after explicit Stop']);
+      // Inspect the child seed written by the creator, including the continuation fallback.
+      expect(result).toMatchObject(family === 'guest-fork' ? { ok: false } : { type: 'error' });
+      expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: mode, envelope: createdOwnerMetadata })).toMatchObject({
+        ok: true, ownerMetadata: { history: { replaySeedV1: {
+          seedText: expect.stringContaining(expectsSummary ? 'Guest model summary' : 'Continue the workspace task'),
+        } } },
+      });
+      return;
+    }
     const machineBoundary = {
         machineId, resolveCustodianAccountId: async () => 'fixture-account',
         resolveInstallationId: () => 'installation', resolveHomeServerIdentityId: async () => 'home',

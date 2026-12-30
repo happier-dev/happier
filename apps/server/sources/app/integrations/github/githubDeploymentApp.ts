@@ -4,21 +4,10 @@ import {
     type OutboundIdentityNetworkPolicy,
 } from "@/app/net/outboundIdentityNetworkPolicy";
 
-import type {
-    DirectoryGroup,
-    DirectoryGroupMember,
-    DirectoryPerson,
-} from "@/app/teams/directory/directorySourceEvidence";
 import {
     GITHUB_REQUEST_HEADERS,
     createPurposeNarrowedGitHubInstallationOctokit,
-    readGitHubAppInstallationEvidence,
 } from "./githubAppInstallationClient";
-import {
-    readPurposeNarrowedGitHubDirectoryPage,
-    type GithubDirectoryPageFailure,
-    type GithubDirectoryPageResult,
-} from "./githubDirectoryAdapter";
 
 export {
     applyGitHubAppSecretReplacementV1,
@@ -50,13 +39,11 @@ export type {
  * configuration (`AUTH_GITHUB_APP_ID`, `AUTH_GITHUB_APP_PRIVATE_KEY`,
  * `AUTH_GITHUB_APP_INSTALLATION_ID_BY_ORG`) and exchanges it for
  * purpose-narrowed installation Octokit clients. Every one of those clients
- * — membership check and directory page alike — is built by the shared
- * installation-client owner on the outbound identity boundary, so this
- * module has one network policy rather than a legacy path beside a current
- * one. Raw App secrets, App clients, and Octokit instances never leave this
+ * is built by the shared installation-client owner on the outbound identity
+ * boundary. Raw App secrets, App clients, and Octokit instances never leave this
  * file; callers consume
- * purpose-bound operations only (currently: organization-membership,
- * directory page reads, and managed registration/installation contracts).
+ * purpose-bound operations only (currently: organization membership and
+ * managed registration/installation contracts).
  *
  * The bare `GITHUB_APP_ID`/`GITHUB_PRIVATE_KEY` generic integration
  * namespace is deliberately not accepted: the authentication App must not
@@ -121,32 +108,39 @@ function readHttpStatus(error: unknown): number | undefined {
     return typeof error.status === "number" ? error.status : undefined;
 }
 
+/** Its configuration applies at the next start; until then every membership answer would be "no". */
+export function canDeploymentAppCheckOrgs(env: NodeJS.ProcessEnv, orgs: readonly string[]): boolean {
+    const config = resolveGithubAppConfigFromEnv(env);
+    return config !== null && orgs.every(org => config.installationsByOrg.has(org));
+}
+
 /**
  * Checks one user's membership in one organization through the deployment
  * App installation for that organization (purpose: login eligibility).
  *
- * Missing deployment configuration, a missing installation for the org, and
- * a 404 from GitHub all mean "not a member" (`false`); any other upstream
- * failure is thrown so the caller can distinguish transient breakage.
+ * `null` means the App can't be asked: no deployment configuration is loaded, or
+ * it names no installation for the org. A 404 from GitHub means "not a member"
+ * (`false`); any other upstream failure is thrown so the caller can distinguish
+ * transient breakage.
  */
 export async function isOrgMemberViaDeploymentApp(params: {
     org: string;
     username: string;
     env: NodeJS.ProcessEnv;
-}): Promise<boolean> {
+}): Promise<boolean | null> {
     const org = params.org.toString().trim().toLowerCase();
     const username = params.username.toString().trim();
     const config = resolveGithubAppConfigFromEnv(params.env);
     if (!config) {
-        return false;
+        return null;
     }
 
     const installationId = config.installationsByOrg.get(org);
     if (!installationId) {
-        return false;
+        return null;
     }
 
-    // The same purpose-narrowed installation client the directory pages use.
+    // The same purpose-narrowed installation client the directory adapter uses.
     // A second App instance on the default global fetch would give this one
     // legacy call its own timeout, redirect and response-size behavior.
     const timeoutSignal = AbortSignal.timeout(30_000);
@@ -177,127 +171,4 @@ export async function isOrgMemberViaDeploymentApp(params: {
     } finally {
         await client.close();
     }
-}
-
-export type {
-    GithubDirectoryReadFailureCode,
-    GithubDirectoryPageFailure,
-    GithubDirectoryPageSuccess,
-    GithubDirectoryPageResult,
-} from "./githubDirectoryAdapter";
-
-function resolveDeploymentDirectoryInstallation(params: Readonly<{
-    organizationLogin: string;
-    env: NodeJS.ProcessEnv;
-}>): Readonly<{
-    ok: true;
-    config: GithubAppConfig;
-    installationId: number;
-}> | GithubDirectoryPageFailure {
-    const config = resolveGithubAppConfigFromEnv(params.env);
-    if (!config) return { ok: false, code: "installation_unavailable" };
-    const installationId = config.installationsByOrg.get(params.organizationLogin);
-    if (!installationId) return { ok: false, code: "installation_unavailable" };
-    return { ok: true, config, installationId };
-}
-
-/** Reads one normalized page of active organization members. */
-export async function readGithubOrgMembersPage(params: {
-    org: string;
-    page: number;
-    perPage: number;
-    env: NodeJS.ProcessEnv;
-    signal?: AbortSignal;
-}): Promise<GithubDirectoryPageResult<DirectoryPerson>> {
-    const organizationLogin = params.org.toString().trim().toLowerCase();
-    const resolved = resolveDeploymentDirectoryInstallation({ organizationLogin, env: params.env });
-    if (!resolved.ok) return resolved;
-    return await readPurposeNarrowedGitHubDirectoryPage({
-        githubHost: DEPLOYMENT_GITHUB_HOST,
-        githubAppId: resolved.config.appId,
-        privateKey: resolved.config.privateKey,
-        githubInstallationId: resolved.installationId,
-        networkPolicy: DEPLOYMENT_GITHUB_NETWORK_POLICY,
-        organizationLogin,
-        resource: { kind: "organization_members" },
-        page: params.page,
-        perPage: params.perPage,
-        signal: params.signal,
-    });
-}
-
-/** Reads one normalized page of organization Teams. */
-export async function readGithubOrgTeamsPage(params: {
-    org: string;
-    page: number;
-    perPage: number;
-    env: NodeJS.ProcessEnv;
-    signal?: AbortSignal;
-}): Promise<GithubDirectoryPageResult<DirectoryGroup>> {
-    const organizationLogin = params.org.toString().trim().toLowerCase();
-    const resolved = resolveDeploymentDirectoryInstallation({ organizationLogin, env: params.env });
-    if (!resolved.ok) return resolved;
-    return await readPurposeNarrowedGitHubDirectoryPage({
-        githubHost: DEPLOYMENT_GITHUB_HOST,
-        githubAppId: resolved.config.appId,
-        privateKey: resolved.config.privateKey,
-        githubInstallationId: resolved.installationId,
-        networkPolicy: DEPLOYMENT_GITHUB_NETWORK_POLICY,
-        organizationLogin,
-        resource: { kind: "organization_teams" },
-        page: params.page,
-        perPage: params.perPage,
-        signal: params.signal,
-    });
-}
-
-/** Reads one normalized page of one immutable GitHub Team's members. */
-export async function readGithubTeamMembersPage(params: {
-    org: string;
-    teamId: number;
-    page: number;
-    perPage: number;
-    env: NodeJS.ProcessEnv;
-    signal?: AbortSignal;
-}): Promise<GithubDirectoryPageResult<DirectoryGroupMember>> {
-    const organizationLogin = params.org.toString().trim().toLowerCase();
-    const resolved = resolveDeploymentDirectoryInstallation({ organizationLogin, env: params.env });
-    if (!resolved.ok) return resolved;
-    let githubAppId: bigint;
-    try {
-        githubAppId = BigInt(resolved.config.appId);
-    } catch {
-        return { ok: false, code: "installation_unavailable" };
-    }
-    let evidence;
-    try {
-        evidence = await readGitHubAppInstallationEvidence({
-            githubHost: DEPLOYMENT_GITHUB_HOST,
-            githubAppId,
-            privateKey: resolved.config.privateKey,
-            githubInstallationId: BigInt(resolved.installationId),
-            networkPolicy: DEPLOYMENT_GITHUB_NETWORK_POLICY,
-            signal: params.signal,
-        });
-    } catch {
-        return { ok: false, code: "upstream_unavailable" };
-    }
-    if (!evidence || evidence.githubOrganizationLogin.trim().toLowerCase() !== organizationLogin) {
-        return { ok: false, code: "installation_unavailable" };
-    }
-    const organizationId = Number(evidence.githubOrganizationId);
-    if (!Number.isSafeInteger(organizationId)) return { ok: false, code: "installation_unavailable" };
-    return await readPurposeNarrowedGitHubDirectoryPage({
-        githubHost: DEPLOYMENT_GITHUB_HOST,
-        githubAppId: resolved.config.appId,
-        privateKey: resolved.config.privateKey,
-        githubInstallationId: resolved.installationId,
-        networkPolicy: DEPLOYMENT_GITHUB_NETWORK_POLICY,
-        organizationLogin,
-        organizationId,
-        resource: { kind: "team_members", githubTeamId: params.teamId },
-        page: params.page,
-        perPage: params.perPage,
-        signal: params.signal,
-    });
 }

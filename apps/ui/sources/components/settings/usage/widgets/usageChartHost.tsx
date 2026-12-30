@@ -198,12 +198,13 @@ export type UsageChartMetric = UsagePresentationMetric;
 export function formatUsageChartMetric(
   metric: UsageChartMetric,
   value: number,
+  currency: string | null,
 ): string {
   switch (metric) {
     case 'tokens':
       return formatTokenCount(value);
     case 'cost':
-      return formatUsageCost(value, 'USD');
+      return currency === null ? t('common.unavailable') : formatUsageCost(value, currency);
     case 'busy':
       return formatUsageDuration(value);
     case 'sessions':

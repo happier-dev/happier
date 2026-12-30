@@ -1,14 +1,19 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import {
   listRealCliAgentIds,
+  readRealCliSelection,
   REAL_CLI_CHECK_MODELS,
   realCliDaemonEnv,
   resolveCheckModelId,
   selectRealCliAgentIds,
 } from '../../src/testkit/providers/realCli/agents';
-import { assertCheckedRoute, isMissingAccount, readUnavailableStatus, summarizeRealCliOutcomes, type RealCliOutcome } from '../../src/testkit/providers/realCli/outcome';
+import { assertCheckedRoute, isMissingAccount, readUnavailableStatus, summarizeRealCliOutcomes, writeRealCliOutcomes, type RealCliOutcome } from '../../src/testkit/providers/realCli/outcome';
 
 const authIssue: SessionRuntimeIssueV1 = {
   v: 1, scope: 'primary_session', status: 'failed', code: 'provider_endpoint_auth_required', source: 'auth_error', occurredAt: 1,
@@ -28,6 +33,15 @@ describe('real CLI check selection', () => {
     expect(selectRealCliAgentIds('cursor, codex')).toEqual(['codex', 'cursor']);
     expect(() => selectRealCliAgentIds('codex,nobody')).toThrow(/nobody/);
     expect(() => selectRealCliAgentIds(',')).toThrow(/none named/);
+  });
+
+  it('is skipped only when nobody asked for it', () => {
+    expect(readRealCliSelection({ HAPPIER_E2E_REAL_CLI_JOURNEY: 'neither' })).toBeNull();
+    expect(readRealCliSelection({ HAPPIER_E2E_REAL_CLI_CHECK: ' all ' })).toEqual({ chosen: listRealCliAgentIds(), journeys: ['session', 'run'], all: true });
+    expect(readRealCliSelection({ HAPPIER_E2E_REAL_CLI_CHECK: 'codex', HAPPIER_E2E_REAL_CLI_JOURNEY: 'run' }))
+      .toEqual({ chosen: ['codex'], journeys: ['run'], all: false });
+    expect(() => readRealCliSelection({ HAPPIER_E2E_REAL_CLI_CHECK: ' ' })).toThrow(/none named/);
+    expect(() => readRealCliSelection({ HAPPIER_E2E_REAL_CLI_CHECK: 'codex', HAPPIER_E2E_REAL_CLI_JOURNEY: 'neither' })).toThrow(/neither session nor run/);
   });
 
   it('starts the daemon with the default Codex and OpenCode routes', () => {
@@ -54,9 +68,9 @@ describe('real CLI check selection', () => {
 });
 
 describe('real CLI check result', () => {
-  it('separates a missing CLI and a missing account from an Agent that can run', () => {
+  it('separates a missing CLI, a missing account and an unsupported computer from an Agent that can run', () => {
     expect((['needsSignIn', 'notInstalled', 'unsupported', 'ready', 'unknown'] as const).map(readUnavailableStatus))
-      .toEqual(['no account', 'not installed', 'not installed', null, null]);
+      .toEqual(['no account', 'not installed', 'not supported', null, null]);
   });
 
   it('reads a sign-in refusal as no account only when the Agent could not report its sign-in', () => {
@@ -71,6 +85,26 @@ describe('real CLI check result', () => {
     expect(() => assertCheckedRoute('codex', 'acp')).toThrow(/acp/);
     expect(() => assertCheckedRoute('codex', undefined)).toThrow(/not recorded/);
     expect(() => assertCheckedRoute('cursor', undefined)).not.toThrow();
+  });
+
+  it('writes Run outcomes alongside Session outcomes and identifies a missing Run route', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'real-cli-outcomes-'));
+    const session = { ...outcome('codex', 'passed'), route: 'appServer' };
+    const recordedRun = { ...outcome('codex', 'passed'), route: 'appServer' };
+    const unrecordedRun = outcome('muse', 'passed');
+    const failedRun = outcome('kiro', 'failed');
+    try {
+      await writeRealCliOutcomes(dir, 'session', [session]);
+      await writeRealCliOutcomes(dir, 'run', [recordedRun, unrecordedRun, failedRun]);
+      expect(JSON.parse(await readFile(join(dir, 'session-results.json'), 'utf8'))).toEqual([session]);
+      expect(JSON.parse(await readFile(join(dir, 'run-results.json'), 'utf8'))).toEqual([
+        recordedRun,
+        { ...unrecordedRun, route: null, detail: expect.stringContaining('route not recorded') },
+        { ...failedRun, route: null, detail: expect.stringContaining('route not recorded') },
+      ]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('succeeds only when nothing failed and at least one Agent ran', () => {
@@ -104,6 +138,6 @@ describe('real CLI check result', () => {
     const { table } = summarizeRealCliOutcomes([outcome('codex', 'passed'), outcome('muse', 'no account')], ['codex', 'muse'], { all: true });
     expect(table).toMatch(/codex\s+passed\s+codex detail/);
     expect(table).toMatch(/muse\s+no account\s+muse detail/);
-    expect(table).toContain('1 passed, 0 failed, 1 no account, 0 not installed');
+    expect(table).toContain('1 passed, 0 failed, 1 no account, 0 not installed, 0 not supported');
   });
 });

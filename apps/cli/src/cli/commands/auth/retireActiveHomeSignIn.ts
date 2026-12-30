@@ -1,5 +1,6 @@
 import { clearCredentials, hasStoredSessionCredentialProvenance, readStoredCredentials, sameStoredCredentials, type StoredCredentials } from '@/persistence';
 import { confirmAccountSignInLogout } from '@/api/accountSignInLogout';
+import { readCurrentSignInToken } from '@/auth/refreshStoredCredentials';
 import { configuration } from '@/configuration';
 import { isDaemonStopIncompleteError, stopDaemon } from '@/daemon/controlClient';
 import { clearActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -44,7 +45,7 @@ export async function signOutActiveHome(
   const homeProfileId = configuration.activeServerId;
   clearActiveAccountSettingsSnapshot();
   const homeSignOutConfirmed = credentials && hasStoredSessionCredentialProvenance(credentials)
-    ? await confirmAccountSignInLogout(credentials.token, signal)
+    ? await confirmAccountSignInLogout(await readCurrentSignInToken(credentials.token), signal)
     : false;
   try {
     const { daemonStopped } = await retireActiveHomeSignIn(signal, homeProfileId);

@@ -53,7 +53,10 @@ export function registerAccountSignInRoutes(app: Fastify): void {
     // the holder keeps this Account's work there and nothing that manages the Account. That computer's own access
     // is decided where the work is admitted; this answer says nothing about it.
     app.post(ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1, {
-        preHandler: [app.authenticate, requireOwnSignIn],
+        preHandler: [app.authenticate, async (request, reply) => {
+            if (request.authOtherComputer && request.externalActionExecutionAuthorized) return;
+            return requireOwnSignIn(request, reply);
+        }],
         schema: {
             body: AccountSignInForOtherComputerInputSchema,
             response: { 200: AccountSignInForOtherComputerOutputSchema, 403: PresentUserRequiredResponseSchema },

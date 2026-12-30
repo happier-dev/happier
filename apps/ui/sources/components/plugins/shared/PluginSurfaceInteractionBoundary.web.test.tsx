@@ -130,7 +130,7 @@ describe('PluginSurfaceInteractionBoundary.web', () => {
         }
         const retry = { label: t('common.retry'), onPress: vi.fn() };
         const mount = (enabled: boolean, failure: boolean) => (
-            <PluginSurfaceMachineRecoveryContext.Provider value={{ retry }}>
+            <PluginSurfaceMachineRecoveryContext.Provider value={{ primary: retry }}>
                 <PluginSurfaceInteractionBoundary surfaceId="widget" snapshotTitle="New for you" enabled={enabled}>
                     <Claimant failure={failure} />
                 </PluginSurfaceInteractionBoundary>
@@ -156,7 +156,7 @@ describe('PluginSurfaceInteractionBoundary.web', () => {
         const { PluginSurfaceMachineRecoveryContext, PluginSurfaceSourceCauseContext } = await import('./pluginSurfaceInteractionAvailability');
         const screen = await renderScreen(
             <PluginSurfaceSourceCauseContext.Provider value={cause}>
-                <PluginSurfaceMachineRecoveryContext.Provider value={{ machineSentence: 'MacBook Pro is offline', retry: { label: t('common.retry'), onPress: vi.fn() } }}>
+                <PluginSurfaceMachineRecoveryContext.Provider value={{ machineSentence: 'MacBook Pro is offline', primary: { label: t('common.retry'), onPress: vi.fn() } }}>
                     <PluginSurfaceInteractionBoundary surfaceId="pane" snapshotTitle="PRs & Issues" enabled hasContent>
                         <span>rows</span>
                     </PluginSurfaceInteractionBoundary>
@@ -169,6 +169,25 @@ describe('PluginSurfaceInteractionBoundary.web', () => {
         expect(screen.getTextContent()).toContain('rows');
     });
 
+    it('keeps the unavailable Machine line clear of the control the host places over a canvas page', async () => {
+        const { PluginSurfaceInteractionBoundary } = await import('./PluginSurfaceInteractionBoundary.web');
+        const { PluginSurfaceMachineRecoveryContext } = await import('./pluginSurfaceInteractionAvailability');
+        const { PluginPageCanvasChromeContext } = await import('@/components/plugins/pages/pluginPageNavigationContext');
+        const element = (headerEndInsetPx?: number) => (
+            <PluginPageCanvasChromeContext.Provider value={headerEndInsetPx === undefined ? null : { headerEndInsetPx }}>
+                <PluginSurfaceMachineRecoveryContext.Provider value={{ primary: { label: t('common.retry'), onPress: vi.fn() } }}>
+                    <PluginSurfaceInteractionBoundary surfaceId="canvas" snapshotTitle="Design" enabled hasContent>
+                        <React.Fragment />
+                    </PluginSurfaceInteractionBoundary>
+                </PluginSurfaceMachineRecoveryContext.Provider>
+            </PluginPageCanvasChromeContext.Provider>
+        );
+        const screen = await renderScreen(element(52));
+        expect(screen.findByTestId('plugin-surface-machine-line:canvas')?.props.style).toMatchObject({ marginRight: 52 });
+        await screen.update(element());
+        expect(screen.findByTestId('plugin-surface-machine-line:canvas')?.props.style).toBeUndefined();
+    });
+
     it('does not call a still-usable page read-only while its Machine is unreachable', async () => {
         // J39 p339: Connect on PRs & Issues works with the Machine offline (Connected Accounts belong to the
         // Account), so the line names what waits for the Machine instead of a read-only mode that isn't there.
@@ -176,7 +195,7 @@ describe('PluginSurfaceInteractionBoundary.web', () => {
         const { PluginSurfaceMachineRecoveryContext } = await import('./pluginSurfaceInteractionAvailability');
         const retry = { label: t('common.retry'), onPress: vi.fn() };
         const screen = await renderScreen(
-            <PluginSurfaceMachineRecoveryContext.Provider value={{ retry }}>
+            <PluginSurfaceMachineRecoveryContext.Provider value={{ primary: retry }}>
                 <PluginSurfaceInteractionBoundary surfaceId="usable" snapshotTitle="PRs & Issues" enabled hasContent>
                     <span>rows</span>
                 </PluginSurfaceInteractionBoundary>
@@ -187,7 +206,7 @@ describe('PluginSurfaceInteractionBoundary.web', () => {
         expect(screen.getTextContent()).toContain(t('pluginSurfaces.state.offline.reasonUsable'));
         expect(screen.getTextContent()).not.toContain(t('pluginSurfaces.state.offline.reason'));
         await screen.update(
-            <PluginSurfaceMachineRecoveryContext.Provider value={{ retry }}>
+            <PluginSurfaceMachineRecoveryContext.Provider value={{ primary: retry }}>
                 <PluginSurfaceInteractionBoundary surfaceId="usable" snapshotTitle="PRs & Issues" enabled={false} hasContent>
                     <span>rows</span>
                 </PluginSurfaceInteractionBoundary>
@@ -331,6 +350,23 @@ describe('PluginSurfaceInteractionBoundary.web', () => {
         expect(screen.findByTestId('plugin-column-placeholder')).toBeNull();
         expect(screen.findByTestId('plugin-surface-offline-state:surface-web-column')).toBeNull();
         expect(screen.findByTestId('plugin-surface-offline-summary:surface-web-column')).toBeNull();
+    });
+
+    it('keeps a companion quiet when it was live and then cannot act', async () => {
+        // Live 2026-12-30: the piece of a workbook above a sent message said "read-only until reconnection" while online.
+        const { PluginSurfaceInteractionBoundary } = await import('./PluginSurfaceInteractionBoundary.web');
+        const { PluginSurfaceCompanionContext } = await import('./pluginSurfaceInteractionAvailability');
+        const piece = (enabled: boolean) => (
+            <PluginSurfaceCompanionContext.Provider value>
+                <PluginSurfaceInteractionBoundary surfaceId="surface-web-piece" snapshotTitle="Prices" enabled={enabled} hasContent>
+                    <span data-testid="plugin-piece">rows</span>
+                </PluginSurfaceInteractionBoundary>
+            </PluginSurfaceCompanionContext.Provider>
+        );
+        const screen = await renderScreen(piece(true));
+        await screen.update(piece(false));
+        expect(screen.findByTestId('plugin-piece')).not.toBeNull();
+        expect(screen.findByTestId('plugin-surface-offline-summary:surface-web-piece')).toBeNull();
     });
 
     it('keeps the page identity above the cold state, and leaves a live page and nested surfaces to their own header', async () => {

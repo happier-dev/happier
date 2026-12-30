@@ -450,7 +450,7 @@ export async function listPendingConnectedAccountAttemptTransactions(input: Read
                 return Object.freeze({ status: "unreadable" as const });
             }
             if (!isStoredJsonContentEnvelopeModeCompatible(admission.accountMode, parsed.record.content)) {
-                return Object.freeze({ status: "storage_mode_mismatch" as const });
+                continue;
             }
             const scope = identity.scope;
             if (

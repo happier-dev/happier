@@ -348,6 +348,7 @@ export const StorageItemCheckV1Schema = lazyZodSchema(() => z.object({
   ref: PileItemRefV1Schema, title: z.optional(z.string()), expect: z.string().check(z.minLength(1)), verdict: StorageItemV1Schema.shape.verdict,
   reason: StorageReasonV1Schema, size: StorageSizeV1Schema, absorbs: z.array(z.string().check(z.minLength(1))),
   loses: z.optional(z.array(StorageReasonV1Schema)),
+  trashAvailable: z.optional(z.literal(false)),
 }));
 export type StorageItemCheckV1 = z.infer<typeof StorageItemCheckV1Schema>;
 export const PileReviewV1Schema = lazyZodSchema(() => z.object({
@@ -408,7 +409,7 @@ export const MachineStorageTrashEmptyInputV1Schema = lazyZodSchema(() => z.stric
 }));
 export type MachineStorageTrashEmptyInputV1 = z.infer<typeof MachineStorageTrashEmptyInputV1Schema>;
 export const MachineStorageTrashRestoreInputV1Schema = lazyZodSchema(() => z.strictObject({
-  ...target(), entryIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))), batchId: z.optional(z.string().check(z.minLength(1))), beside: z.optional(z.literal(true)),
+  ...target(), entryIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))), batchId: z.optional(z.string().check(z.minLength(1))), beside: z.optional(z.boolean()),
 }).check(z.refine(value => value.entryIds !== undefined || value.batchId !== undefined, { message: 'restore_selection_required' })));
 export type MachineStorageTrashRestoreInputV1 = z.infer<typeof MachineStorageTrashRestoreInputV1Schema>;
 export const TrashRestoreResultV1Schema = lazyZodSchema(() => z.strictObject({

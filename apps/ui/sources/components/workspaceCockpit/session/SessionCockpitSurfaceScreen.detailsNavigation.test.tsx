@@ -183,7 +183,7 @@ it('opens a phone Service through the cockpit into its Browser workspace', async
     });
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     primeServerFeaturesSnapshot({ serverId: fixture.home.id, snapshot: { status: 'ready', features } });
-    const { SessionCockpitSurfaceScreen } = await import('./SessionCockpitSurfaceScreen');
+    const { SessionCockpitSurfaceScreenTestHost: SessionCockpitSurfaceScreen } = await import('@/dev/testkit/fixtures/SessionCockpitSurfaceScreenTestHost');
     const { SessionCockpitSurfaceNavigationProvider } = await import('./SessionCockpitSurfaceNavigation');
     const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
     const switchSurface = vi.fn();
@@ -252,17 +252,19 @@ it.each([true, false])('leaves phone Details through the real comparison Back wi
 
 it.each(['git', 'viewer', 'track'] as const)('opens phone Details through workspace navigation and returns to the conversation from %s', async (entry) => {
     const watch = entry !== 'git';
+    const changedPath = entry === 'git' ? 'artifact-root.txt' : 'alpha.txt';
+    const sessionRootPath = entry === 'git' ? '/tmp/repo/sub' : '/tmp/repo';
     const fileText = 'export const alpha = 1;\n';
     const read = entry === 'track' ? await (await import('@/dev/testkit/harness/externalActionAccountHttpBoundary'))
         .createExternalActionAccountHttpBoundary({ serverUrl: 'https://phone-git.test', serverIdentityId: 'srv_phone_watch',
             accountId: 'alice', machineId: 'm1', tokenEpoch: 0, actionId: 'daemon.filesystem.readFile',
             execute: () => ({ success: true, content: Buffer.from(fileText).toString('base64') }) }) : null;
     const snapshot = fileViewSnapshot({ rootPath: '/tmp/repo', entries: [{
-        path: 'alpha.txt', kind: 'modified', includeStatus: 'unmodified', pendingStatus: 'modified',
+        path: changedPath, kind: 'modified', includeStatus: 'unmodified', pendingStatus: 'modified',
         hasIncludedDelta: false, hasPendingDelta: true, previousPath: null,
         stats: { includedAdded: 0, includedRemoved: 0, pendingAdded: 1, pendingRemoved: 0, isBinary: false },
     }] });
-    fixture = await createSessionFilesViewFixture({ serverUrl: 'https://phone-git.test', rootPath: '/tmp/repo',
+    fixture = await createSessionFilesViewFixture({ serverUrl: 'https://phone-git.test', rootPath: sessionRootPath,
         ...(read ? { serverIdentityId: 'srv_phone_watch' } : {}), rpc: request =>
         request.method === 'scm.status.snapshot' ? { success: true, snapshot }
             : request.method === 'scm.diff.file' ? { success: true, diff: '--- a/alpha.txt\n+++ b/alpha.txt\n@@ -1 +1 @@\n-before\n+after\n' }
@@ -425,7 +427,33 @@ it.each(['git', 'viewer', 'track'] as const)('opens phone Details through worksp
             await measure();
             expect(screen.findHostByTestId('session-rightpanel-git-walkthrough')).not.toBeNull();
         });
-        await screen.pressByTestIdAsync('session-rightpanel-git-walkthrough');
+        const { SessionRightPanelGitCommitTab } = await import('@/components/sessions/panes/git/SessionRightPanelGitCommitTab');
+        const { registerMountedWorkspaceAction } = await import('@/components/appShell/workspace/workspaceActionRuntime');
+        const admitted = vi.fn(async () => ({ ok: true as const }));
+        const unregister = registerMountedWorkspaceAction(admitted);
+        try {
+            await act(async () => {
+                screen.tree.findByType(SessionRightPanelGitCommitTab).props.onFilePress({
+                    fullPath: changedPath, fileName: changedPath, filePath: '', status: 'modified', isIncluded: false,
+                    linesAdded: 1, linesRemoved: 0,
+                });
+                await Promise.resolve();
+            });
+            await vi.waitFor(() => expect(admitted).toHaveBeenCalledWith(expect.objectContaining({
+                actionId: 'workspace.tabs.open',
+                input: {
+                    file: {
+                        target: { kind: 'session', sessionId: 's1', serverId: fixture.session.serverId },
+                        path: changedPath, rootPath: '/tmp/repo', view: 'changes', changesScope: { kind: 'workingTree' },
+                    },
+                    mode: 'preview',
+                },
+            })));
+        } finally {
+            unregister();
+            await screen.unmount();
+        }
+        return;
     }
     await flushHookEffects({ cycles: 20 });
     await measure();
@@ -606,6 +634,7 @@ it.each((['classic', 'cockpit', 'hosted'] as const).flatMap(experience =>
         expect(screen.findHostByTestId('session-cockpit-scene:chat')).not.toBeNull();
         expect(screen.findHostByTestId('session-cockpit-scene:git')).toBeNull();
         expect(pane.scopeState?.right.isOpen).toBe(false);
+        expect(pane.scopeState?.details.isOpen).toBe(false);
         await act(async () => { expect(workspace.openHref(detailsHref, { tabId: originalInstanceKey! })).toBe(true); });
         await flushHookEffects({ cycles: 20 });
         await measure();
@@ -614,9 +643,8 @@ it.each((['classic', 'cockpit', 'hosted'] as const).flatMap(experience =>
         expect(screen.findHostByTestId('scm-comparison-phone-more')).not.toBeNull();
         expect(screen.findHostByTestId('session-cockpit-scene:tabs')).not.toBeNull();
     }
-    // Hosted Details uses its destination selection; its retained pane remains
-    // available when the workspace switches back to the Session destination.
-    expect(pane.scopeState?.details.isOpen).toBe(false);
+    // Returning closes the retained pane; opening the page again presents it on the phone.
+    expect(pane.scopeState?.details.isOpen).toBe(experience === 'hosted');
     expect(pane.scopeState?.details.tabs[0]?.resource).toMatchObject({ comparison: { kind: 'workingTree' }, view: 'walkthrough' });
     await screen.unmount();
 });
@@ -748,7 +776,7 @@ it('selects Chat from a retained Computer Details destination without replacing 
     } finally { await screen.unmount(); Object.assign(Platform, { OS: platform }); }
 });
 
-it.each(['tabs', 'git', 'git-review', 'git-uncommitted', 'git-uncommitted-pinned', 'empty', 'file-tree', 'file-recent'] as const)('keeps the Session tab route when opening phone Details through %s', async (entry) => {
+it.each(['tabs', 'terminal', 'git', 'git-review', 'git-uncommitted', 'git-uncommitted-pinned', 'empty', 'file-tree', 'file-recent'] as const)('keeps the Session tab route when opening phone Details through %s', async (entry) => {
     // Owner ruling 2026-10-31: the cockpit's Tabs button opens or focuses the chosen Details page as its own rail tab;
     // the Session tab keeps its identity and route, so at wide it still shows its cockpit. A phone web workspace.
     const { Platform } = await import('react-native');
@@ -848,20 +876,24 @@ it.each(['tabs', 'git', 'git-review', 'git-uncommitted', 'git-uncommitted-pinned
         if (props.tabId === sessionTabId) pane = scope;
         return null;
     }
-    const screen = await fixture.render(<MainAppTabStateProvider><SessionCockpitChromeRegistryProvider>
+    const page = (destinationVersion = 0) => <MainAppTabStateProvider><SessionCockpitChromeRegistryProvider>
         <WorkspaceProvider enabled={false} phone catalog={catalog}>{navigation => {
             workspace = navigation;
             const selected = selectedTab();
             if (!sessionTabId) sessionTabId = selected.id;
             const href = hrefForDestinationRef(catalog, selected.target)!;
             const pathname = new URL(href, 'https://happier.test').pathname;
-            return <DestinationInstanceHost key={selected.id} tabId={selected.id} ref={selected.target} pathname={pathname} focused visible phone
-                navigation={navigation.navigationForTab(selected.id)}>
-                <Probe tabId={selected.id} /><WorkspaceDestinationBody target={selected.target} pathname={pathname}
-                    renderSession={() => <SessionDestinationBody />} renderSessionDetails={() => <SessionDetailsDestinationBody />} />
-            </DestinationInstanceHost>;
-        }}</WorkspaceProvider><MobileBottomChromeHost />
-    </SessionCockpitChromeRegistryProvider></MainAppTabStateProvider>);
+            return <>
+                <DestinationInstanceHost key={`${selected.id}:${destinationVersion}`} tabId={selected.id} ref={selected.target} pathname={pathname} focused visible phone
+                    navigation={navigation.navigationForTab(selected.id)}>
+                    <Probe tabId={selected.id} /><WorkspaceDestinationBody target={selected.target} pathname={pathname}
+                        renderSession={() => <SessionDestinationBody />} renderSessionDetails={() => <SessionDetailsDestinationBody />} />
+                </DestinationInstanceHost>
+                <MobileBottomChromeHost />
+            </>;
+        }}</WorkspaceProvider>
+    </SessionCockpitChromeRegistryProvider></MainAppTabStateProvider>;
+    const screen = await fixture.render(page());
     const measure = async () => act(async () => {
         for (const host of screen.tree.findAll(node => typeof node.type === 'string' && typeof node.props.onLayout === 'function')) {
             invokeTestInstanceHandler(host, 'onLayout', { nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 844 } } });
@@ -885,6 +917,40 @@ it.each(['tabs', 'git', 'git-review', 'git-uncommitted', 'git-uncommitted-pinned
     try {
         await settle();
         const originalTarget = workspace.state.tabs[sessionTabId].target;
+        if (entry === 'terminal') {
+            const { dispatchSessionTerminalWorkspaceCommand, openSessionTerminalInDetailsForScope } =
+                await import('@/components/sessions/terminal/sessionTerminalWorkspaceRuntime');
+            const { SessionTerminalSurface } = await import('@/components/sessions/panes/surfaces/SessionTerminalSurface');
+            const sourceScopeId = createSessionPaneScopeId('s1', fixture.home.id, sessionTabId);
+            const terminalId = 'build-shell';
+            await act(async () => {
+                dispatchSessionTerminalWorkspaceCommand(sourceScopeId, {
+                    type: 'open', terminal: { id: terminalId, target: { kind: 'workspace_shell' } },
+                });
+                openSessionTerminalInDetailsForScope(sourceScopeId, terminalId);
+                pane!.closeDetails();
+            });
+            await screen.pressByTestIdAsync('session-cockpit-tab-chat');
+            await settle();
+            await pressTabs();
+            const opened = selectedTab();
+            expect(opened.target.kind).toBe('sessionDetails');
+            expect(parseSessionPaneUrlState(opened.target.params)?.details).toMatchObject({
+                kind: 'terminal', terminalInstanceId: terminalId, terminalPaneInstanceKey: sessionTabId,
+            });
+            const showsSourceTerminal = () => screen.findAllByType(SessionTerminalSurface).some(node =>
+                node.props.terminalInstanceId === terminalId && node.props.terminalWorkspaceScopeId === sourceScopeId);
+            expect(showsSourceTerminal()).toBe(true);
+            await screen.update(fixture.wrap(page(1)));
+            await settle();
+            expect(selectedTab().id).toBe(opened.id);
+            expect(showsSourceTerminal()).toBe(true);
+            await act(async () => workspace.phone!.closeTab(opened.id));
+            await settle();
+            expect(selectedTab().id).toBe(sessionTabId);
+            expect(workspace.state.tabs[sessionTabId].target).toEqual(originalTarget);
+            return;
+        }
         if (entry === 'file-tree' || entry === 'file-recent') {
             if (entry === 'file-recent') await pressTabs();
             const sessionTarget = workspace.state.tabs[sessionTabId].target;
@@ -1003,6 +1069,10 @@ it.each(['tabs', 'git', 'git-review', 'git-uncommitted', 'git-uncommitted-pinned
         const tabCount = Object.keys(workspace.state.tabs).length;
         await act(async () => { workspace.activateTab(workspace.state.focusedGroupId, sessionTabId); });
         await settle();
+        expect(selectedTab().id, bodyEvidence()).toBe(sessionTabId);
+        if (entry === 'tabs') {
+            await vi.waitFor(() => expect(screen.findHostByTestId('session-cockpit-tab-more'), bodyEvidence()).not.toBeNull());
+        }
         await openPage();
         expect(selectedTab().id).toBe(opened.id);
         expect(Object.keys(workspace.state.tabs)).toHaveLength(tabCount);
@@ -1019,11 +1089,11 @@ it.each(['tabs', 'git', 'git-review', 'git-uncommitted', 'git-uncommitted-pinned
 
 
 it.each([
-    { safeAreaPadding: undefined, initiallyFocused: true },
-    { safeAreaPadding: false, initiallyFocused: true },
-    { safeAreaPadding: undefined, initiallyFocused: false },
-    { safeAreaPadding: false, initiallyFocused: false },
-])('acquires a fullscreen file only while its retained scene is focused: %o', async ({ safeAreaPadding, initiallyFocused }) => {
+    { safeAreaPadding: undefined, initiallyFocused: true, hydrated: false },
+    { safeAreaPadding: false, initiallyFocused: true, hydrated: true },
+    { safeAreaPadding: undefined, initiallyFocused: false, hydrated: true },
+    { safeAreaPadding: false, initiallyFocused: false, hydrated: false },
+])('acquires the addressed Home’s fullscreen file only while its retained scene is focused: %o', async ({ safeAreaPadding, initiallyFocused, hydrated }) => {
     fixture = await createSessionFilesViewFixture({ rootPath: '/work/artifacts', serverIdentityId: 'srv_fullscreen_file_activity',
         rpc: request => request.method === 'daemon.filesystem.readFile'
             ? { success: true, content: Buffer.from('fullscreen report').toString('base64') }
@@ -1031,9 +1101,12 @@ it.each([
                 : { success: false, error: 'RPC method not available', errorCode: 'METHOD_NOT_AVAILABLE' },
     });
     fixture.setSnapshot(null);
-    fixture.storage.setState({ isDataReady: true });
+    fixture.storage.setState({
+        isDataReady: true,
+        ordinarySessionListMembershipByServerId: { 'other-home': ['s1'], [fixture.scope.serverId]: ['s1'] },
+    });
     fixture.storage.getState().applySettingsLocal({ mobileWorkspaceExperienceV1: 'cockpit' });
-    const { SessionCockpitSurfaceScreen } = await import('./SessionCockpitSurfaceScreen');
+    const { SessionCockpitSurfaceScreenTestHost: SessionCockpitSurfaceScreen } = await import('@/dev/testkit/fixtures/SessionCockpitSurfaceScreenTestHost');
     const { SessionCockpitChromeRegistryProvider } = await import('./SessionCockpitChromeRegistry');
     const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
     const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
@@ -1045,7 +1118,9 @@ it.each([
         focus = setFocused;
         pane = useAppPaneScope('session:s1');
         return <Focus.Provider value={focused}><SessionCockpitSurfaceScreen catalog={mountedCatalog}
-            sessionId="s1" scopeId="session:s1" surface="tabs" routeServerId={fixture.scope.serverId}
+            sessionId="s1" scopeId="session:s1" surface="tabs"
+            routeServerId={hydrated ? undefined : fixture.scope.serverId}
+            routeHydrationState={hydrated ? { kind: 'available', sessionId: 's1', serverId: fixture.scope.serverId } : undefined}
             safeAreaPadding={safeAreaPadding} /></Focus.Provider>;
     }
     const screen = await fixture.render(<MainAppTabStateProvider><SessionCockpitChromeRegistryProvider>

@@ -48,7 +48,7 @@ function isOrganizationPayload(payload: ProjectAccountRowPayloadV1): payload is 
 }
 export function createCliProjectActionDeps(
   params: Pick<CliActionDepsParams, 'serverId' | 'credentials' | 'isCredentialCurrent' | 'machineActionDirectTargetTransport' | 'projectAction' | 'projectWorkerAccountAction' | 'projectDefinitionAction' | 'serverHttpBaseUrl' | 'serverIdentityId' | 'token'>,
-  { readAdmittedProjectRows, actionOperationAction, callMachineAction, dispatchOriginalAccountMachineAction, isMachineActionServerScopeCurrent, executionRunActionFailure, isExecutionRunActionAbort, projectHomeAdmission, projectAccountAdmission, projectRowsAuthority, readProjectRows, resolveProjectHomeIdentity, withProjectHome, admitProjectRows, readProjectRequesterArtifact, projectHomeId, widgetHomeId, homeAccountId, todoHomeBaseUrl, todoHomeServerId, approvalsStore, exactHome }: Readonly<{
+  { readAdmittedProjectRows, actionOperationAction, callMachineAction, dispatchOriginalAccountMachineAction, isMachineActionServerScopeCurrent, executionRunActionFailure, isExecutionRunActionAbort, projectHomeAdmission, projectAccountAdmission, projectRowsAuthority, readProjectRows, resolveProjectHomeIdentity, withProjectHome, admitProjectRows, readProjectRequesterArtifact, projectHomeId, homeAccountId, todoHomeBaseUrl, todoHomeServerId, approvalsStore, exactHome }: Readonly<{
     readAdmittedProjectRows: CliAdmittedProjectRowsReader;
     actionOperationAction: NonNullable<ActionExecutorDeps['actionOperationAction']>;
     callMachineAction: CliMachineActionCall;
@@ -65,7 +65,6 @@ export function createCliProjectActionDeps(
     admitProjectRows: CliProjectAdmission['admitProjectRows'];
     readProjectRequesterArtifact: CliProjectAdmission['readProjectRequesterArtifact'];
     projectHomeId: string;
-    widgetHomeId: string;
     homeAccountId: string | null;
     todoHomeBaseUrl: string;
     todoHomeServerId: string;
@@ -283,18 +282,19 @@ export function createCliProjectActionDeps(
         const { rememberAdmittedProjectSetupConsentV1 } = await import('@happier-dev/protocol/workspaces/projectSetup/projectSetupConsent');
         const { createProjectSetupTrustClient } = await import('@/workspaces/projectSetup/projectSetupTrust');
         try {
-          const refresh = async () => {
+          const readOperation = async (refreshSetupReview?: true) => {
             const response = await actionOperationAction({ actionId: 'action.operations.get', input: {
               serverId: request.data.workspace.serverId, machineId: request.data.workspace.machineId,
-              operationId: request.data.heldOperationId!, refreshSetupReview: true,
+              operationId: request.data.heldOperationId!, ...(refreshSetupReview ? { refreshSetupReview } : {}),
             }, context, signal: context.signal });
             const failure = ActionExecuteFailureSchema.safeParse(response);
             if (failure.success) throw Object.assign(new Error(failure.data.errorCode), { code: failure.data.errorCode });
             return ActionOperationGetV1ResponseSchema.parse(response);
           };
-          const retained = readProjectSetupTrustRequestOperationV1(request.data, await refresh());
+          const retained = readProjectSetupTrustRequestOperationV1(request.data, await readOperation());
           const source = retained?.domainRef?.kind === 'projectCommand' ? retained.domainRef.sourceWorkspace : undefined;
           if (!retained || retained.scope.accountId !== homeAccountId || !source) return executionRunActionFailure('project_setup_review_unavailable');
+          if (retained.state === 'failed' && retained.error) return executionRunActionFailure(retained.error.errorCode);
           const rows = await readProjectRows({ key: { kind: 'workspace-ref', serverId: source.serverId, id: source.workspaceId } },
             context.signal, context, 'projects.prepare');
           const selected = resolveWorkspaceRefV1(rows.workspaceRefs, source);
@@ -304,7 +304,7 @@ export function createCliProjectActionDeps(
           const project = { serverId: source.serverId, projectId: selected.ref.projectKey };
           const result = await rememberAdmittedProjectSetupConsentV1({ scope: { serverId: source.serverId, accountId: homeAccountId },
             workspace: source, reviewedEffectDigest: request.data.expectedEffectDigest!, operation: retained, project,
-            refreshOperation: async () => { const response = await refresh(); return response.kind === 'found' ? response.operation : null; },
+            refreshOperation: async () => { const response = await readOperation(true); return response.kind === 'found' ? response.operation : null; },
             readTrust: () => client.read(project),
             rememberEffect: value => client.approveReviewedEffect({ ...value, authority: context.authority ?? 'account_automation' }),
           });
@@ -319,7 +319,7 @@ export function createCliProjectActionDeps(
       const { actionId, input, context } = args;
       const parsed = PROJECT_ACTION_INPUT_SCHEMAS_V1[actionId].safeParse(input);
       if (!parsed.success) return executionRunActionFailure('invalid_parameters');
-      const workspace = parsed.data.workspace;
+      const workspace = 'projectService' in parsed.data ? parsed.data.projectService : parsed.data.workspace;
       if (!await isMachineActionServerScopeCurrent({ serverId: workspace.serverId, machineId: workspace.machineId, context, signal: context.signal })
         || !await isMachineActionServerScopeCurrent({ serverId: context.serverId, machineId: workspace.machineId, context, signal: context.signal })) {
         return executionRunActionFailure('server_scope_mismatch');
@@ -464,7 +464,8 @@ export function createCliProjectActionDeps(
             reachable: item.machineId === undefined || machines === null
               ? null : Boolean(machine && machine.revokedAt === null && machine.replacedByMachineId === null
                 && isMachineReachableV1({ machine, nowMs })),
-            ...(ref.repositoryIdentity ? { forge: ref.repositoryIdentity } : {}), worktrees: [] };
+            ...(ref.repositoryIdentity ? { forge: ref.repositoryIdentity } : {}),
+            worktrees: null };
         });
         return { items, truncated: projected.truncated, coverage: projected.coverage };
       });
@@ -472,12 +473,13 @@ export function createCliProjectActionDeps(
     projectWorkspaceRefs: async (args, context) => {
       // Usage can name an admitted native Project from another source namespace.
       // The checkout projection below still limits checkout choices to this Home.
+      const serverId = await resolveProjectHomeIdentity();
       const rows = await readAdmittedProjectRows({
         kinds: ['workspace-ref', 'project-organization'],
-        ...(args.includeUsageProjects ? {} : { serverId: await resolveProjectHomeIdentity() }),
+        ...(args.includeUsageProjects ? {} : { serverId }),
       }, context?.signal, context, args.actionId ?? 'action.options.resolve');
       if (!rows) return { ok: false, errorCode: 'project_account_access_denied', error: 'project_account_access_denied' };
-      const projected = projectProjectListV1({ serverId: widgetHomeId, workspaceRefs: rows.workspaceRefs, organizations: rows.organizations,
+      const projected = projectProjectListV1({ serverId, workspaceRefs: rows.workspaceRefs, organizations: rows.organizations,
         includeHidden: args.includeUsageProjects });
       return { workspaceRefs: projected.items.map(item => item.ref), ...(args.includeUsageProjects && {
         usageProjects: projectUsageOptionFacts([...projected.projectGroups, ...projected.hiddenProjectGroups], rows.organizations),

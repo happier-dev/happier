@@ -6,6 +6,7 @@ import type { ReviewCommentListRequestV1, ReviewCommentPublicationDispatchInstru
 import type { ReviewCommentPublicationTransportResultV1 } from '@happier-dev/protocol/reviews/comments/publicationTransport';
 import type { StoredJsonContentEnvelope } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import { BoundReviewCommentEventSensitiveEnvelopeV1Schema, ReviewCommentStructuralV1Schema, splitReviewCommentV1, sealReviewCommentSensitiveEnvelopeV1, openReviewCommentSensitiveMigrationSourceV1, openStoredReviewCommentV1, type ReviewCommentStructuralV1 } from '@happier-dev/protocol/reviews/comments/content';
+import type { ReviewFindingContent } from '@happier-dev/protocol/reviews/ReviewFinding';
 import type { ReviewChangeScopeV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ReviewCommentEventV1Schema, ReviewCommentV1Schema, type ReviewCommentChangesHintV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { ReviewCommentPublicationTransportResultV1Schema } from '@happier-dev/protocol/reviews/comments/publicationTransport';
@@ -307,6 +308,11 @@ function parseStoredPublicationClaim(value: string): ReviewCommentStoredPublicat
     };
 }
 
+/** Whether a send still shows what the comment says: nothing was edited after it. */
+function isPublishedTextCurrent(publishedAt: number, edits: ReviewCommentStoredSourceV1["structural"]["editHistory"]): boolean {
+    return publishedAt >= (edits.at(-1)?.editedAt ?? 0);
+}
+
 function publicationResultOutcomes(result: ReviewCommentPublicationTransportResultV1 | null): Readonly<{
     entries: readonly (ReviewCommentPublicationTransportResultV1["entries"][number]["outcome"] | null)[];
     verdict: ReviewCommentPublicationVerdictOutcome | null;
@@ -320,10 +326,11 @@ function publicationResultOutcomes(result: ReviewCommentPublicationTransportResu
 function classifyPublicationClaims(
     params: ReviewCommentStorePublicationClaimParams,
     claims: readonly (ReviewCommentStoredPublicationClaim | undefined)[],
-): Readonly<{ origin: ReviewCommentStoredPublicationClaim | undefined; owned: readonly number[]; reused: ReadonlySet<number> }> {
+): Readonly<{ origin: ReviewCommentStoredPublicationClaim | undefined; owned: readonly number[]; replaced: ReadonlySet<number>; reused: ReadonlySet<number> }> {
     let origin: ReviewCommentStoredPublicationClaim | undefined;
     let missing = false;
     const owned: number[] = [];
+    const replaced = new Set<number>();
     const reused = new Set<number>();
     const conflict = () => new ReviewCommentOperationError(
         "review_comment_idempotency_conflict",
@@ -339,19 +346,26 @@ function classifyPublicationClaims(
             owned.push(index);
         } else {
             const entry = params.entries[index];
-            // A complete prior Review may lend its settled entry, but its sealed result
-            // is bound to that plan. The forge reconciles the stable provider marker.
-            if (params.verdictPublicationCorrelationId === null || !entry
-                || claim.lifecycle?.dispatchToken !== null
-                || !claim.lifecycle.result?.entries.some(previous =>
-                    previous.happierCommentId === entry.commentId
-                    && previous.publicationCorrelationId === entry.publicationCorrelationId
-                    && previous.outcome.kind === "published")) throw conflict();
-            reused.add(index);
+            const lifecycle = claim.lifecycle;
+            const at = lifecycle?.dispatchToken === null ? lifecycle.result?.entries.findIndex(previous =>
+                previous.happierCommentId === entry?.commentId
+                && previous.publicationCorrelationId === entry.publicationCorrelationId) ?? -1 : -1;
+            const instruction = lifecycle?.result && at >= 0 ? publicationClaimInstructions({
+                entryCount: lifecycle.result.entries.length, hasVerdict: false, lifecycle, allowDispatch: true,
+            }).entries[at] : undefined;
+            if (instruction === "dispatch" && params.settlement === undefined) {
+                // The earlier plan could send this entry again, so nothing of it is at the forge.
+                replaced.add(index);
+                owned.push(index);
+            } else if (instruction === "confirmed" && params.verdictPublicationCorrelationId !== null) {
+                // A complete prior Review may lend its settled entry, but its sealed result
+                // is bound to that plan. The forge reconciles the stable provider marker.
+                reused.add(index);
+            } else throw conflict();
         }
     });
-    if (origin && missing) throw conflict();
-    return { origin, owned, reused };
+    if (origin && (missing || replaced.size > 0)) throw conflict();
+    return { origin, owned, replaced, reused };
 }
 
 function publicationClaimInstructions(params: Readonly<{
@@ -749,7 +763,10 @@ function findingLookupQuery(accountId: string, key: string, comment?: ReviewComm
     return Prisma.sql`SELECT ${Prisma.raw(COMMENT_SELECT_COLUMNS)} FROM review_comments WHERE account_id = ${accountId} AND finding_scope_key = ${key} LIMIT 1`;
 }
 
-function commentAccessPredicate(params: Readonly<{ accountId: string; reviewAccess?: ReviewAccessCapability }>, table?: 'review_comments'): PrismaTypes.Sql {
+function commentAccessPredicate(
+    params: Readonly<{ accountId: string; reviewAccess?: ReviewAccessCapability }> | Readonly<{ accountId?: never; reviewAccess: ReviewAccessCapability }>,
+    table?: 'review_comments',
+): PrismaTypes.Sql {
     const reviewId = Prisma.raw(table ? `${table}.review_id` : 'review_id');
     const accountId = Prisma.raw(table ? `${table}.account_id` : 'account_id');
     return params.reviewAccess ? Prisma.sql`${reviewId} = ${params.reviewAccess.reviewId}`
@@ -1064,6 +1081,16 @@ function structuralJsonText(column: "author_json" | "flags_json", key: string): 
     return Prisma.sql`CAST(${field} AS jsonb)->>${key}`;
 }
 
+function activeCommentPredicates(): PrismaTypes.Sql[] {
+    const redacted = structuralJsonText("flags_json", "redacted");
+    return [
+        Prisma.sql`state NOT IN ('resolved', 'dismissed') AND tombstone_json IS NULL`,
+        getDbProviderFromEnv(process.env, "postgres") === "sqlite"
+            ? Prisma.sql`COALESCE(${redacted}, 0) <> 1`
+            : Prisma.sql`COALESCE(${redacted}, 'false') <> 'true'`,
+    ];
+}
+
 function buildWhere(params: ReviewCommentStoreListParams): PrismaTypes.Sql[] {
     const filters = normalizeReviewCommentListFilters(params.filters);
     const where = [commentAccessPredicate(params)];
@@ -1105,13 +1132,7 @@ function buildWhere(params: ReviewCommentStoreListParams): PrismaTypes.Sql[] {
     } else if (filters.states.length > 1) {
         where.push(Prisma.sql`state IN (${Prisma.join(filters.states)})`);
     }
-    if (!filters.includeHistory) {
-        where.push(Prisma.sql`state NOT IN ('resolved', 'dismissed') AND tombstone_json IS NULL`);
-        const redacted = structuralJsonText("flags_json", "redacted");
-        where.push(getDbProviderFromEnv(process.env, "postgres") === "sqlite"
-            ? Prisma.sql`COALESCE(${redacted}, 0) <> 1`
-            : Prisma.sql`COALESCE(${redacted}, 'false') <> 'true'`);
-    }
+    if (!filters.includeHistory) where.push(...activeCommentPredicates());
     if (filters.authorKind) where.push(Prisma.sql`${structuralJsonText("author_json", "kind")} = ${filters.authorKind}`);
     if (filters.authorId) where.push(Prisma.sql`COALESCE(${structuralJsonText("author_json", "userId")}, ${structuralJsonText("author_json", "pluginId")}, ${structuralJsonText("author_json", "agentId")}, ${structuralJsonText("author_json", "runId")}) = ${filters.authorId}`);
     return where;
@@ -1124,13 +1145,40 @@ async function readCommentRows(params: ReviewCommentStoreListParams): Promise<Re
     if (position) where.push(Prisma.sql`(updated_at < ${position.updatedAt}
         OR (updated_at = ${position.updatedAt} AND server_revision < ${position.serverRevision})
         OR (updated_at = ${position.updatedAt} AND server_revision = ${position.serverRevision} AND id < ${position.id}))`);
-    return await db.$queryRaw<ReviewCommentRow[]>(Prisma.sql`
+    return readMatchingCommentRows(db, where, Prisma.sql`LIMIT ${filters.limit + 1}`);
+}
+
+function readMatchingCommentRows(tx: Tx, where: readonly PrismaTypes.Sql[], limit = Prisma.empty): Promise<ReviewCommentRow[]> {
+    return tx.$queryRaw<ReviewCommentRow[]>(Prisma.sql`
         SELECT ${Prisma.raw(COMMENT_SELECT_COLUMNS)}
         FROM review_comments
         WHERE ${Prisma.join(where, " AND ")}
         ORDER BY updated_at DESC, server_revision DESC, id DESC
-        LIMIT ${filters.limit + 1}
+        ${limit}
     `);
+}
+
+export async function readAdmittedReviewFindingsInTx(tx: Tx, access: ReviewAccessCapability): Promise<ReviewFindingContent[] | undefined> {
+    if (access.encryptionMode !== "plain") return undefined;
+    const rows = await readMatchingCommentRows(tx, [
+        commentAccessPredicate({ reviewAccess: access }),
+        Prisma.sql`parent_comment_id IS NULL`,
+        ...activeCommentPredicates(),
+    ]);
+    const findings: ReviewFindingContent[] = [];
+    for (const row of rows) {
+        let source: ReviewCommentStoredSourceV1;
+        try {
+            source = rowToSource(row);
+        } catch {
+            // An unreadable stored root makes the optional findings projection unavailable.
+            return undefined;
+        }
+        const opened = await openReviewCommentSensitiveMigrationSourceV1(source);
+        if (opened.status !== "available") return undefined;
+        if (opened.comment.finding) findings.push(opened.comment.finding);
+    }
+    return findings;
 }
 
 async function sourcesWithAppearances(rows: readonly ReviewCommentRow[]): Promise<ReviewCommentStoredSourceV1[]> {
@@ -1174,7 +1222,7 @@ async function sourcesWithOwnPublications(accountId: string, sources: readonly R
             }
         }
     }
-    return sources.map(source => (publishedAt.get(source.structural.id) ?? -1) >= (source.structural.editHistory.at(-1)?.editedAt ?? 0)
+    return sources.map(source => isPublishedTextCurrent(publishedAt.get(source.structural.id) ?? -1, source.structural.editHistory)
         ? { ...source, structural: { ...source.structural, published: true as const } } : source);
 }
 
@@ -1839,8 +1887,10 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
                 const rows = await tx.$queryRaw<Array<{
                     publication_correlation_id: string;
                     target_json: string;
+                    created_at: number | bigint;
                 }>>(Prisma.sql`
-                    SELECT publication_correlation_id, target_json
+                    SELECT publication_correlation_id, target_json, ${provider === "sqlite"
+                        ? Prisma.sql`CAST(created_at AS REAL) AS created_at` : Prisma.sql`created_at`}
                     FROM review_comment_publication_correlations
                     WHERE account_id = ${params.accountId}
                         AND publication_correlation_id IN (${Prisma.join(expectedCorrelations)})
@@ -1854,7 +1904,7 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
                         "A stored publication claim cannot be opened",
                     );
                 }
-                const { origin: first, owned, reused } = classifyPublicationClaims(params,
+                const { origin: first, owned, replaced, reused } = classifyPublicationClaims(params,
                     expectedCorrelations.map(correlation => claims.get(correlation) ?? undefined));
                 const ownedCorrelations = owned.map(index => expectedCorrelations[index]!);
                 if (!first) {
@@ -1866,8 +1916,8 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
                         const expectedRows = Prisma.join(params.entries.map((entry) => Prisma.sql`
                             (id = ${entry.commentId} AND server_revision = ${entry.serverRevision})
                         `), " OR ");
-                        const matched = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
-                            SELECT id
+                        const matched = await tx.$queryRaw<Array<{ id: string; edits_json: string }>>(Prisma.sql`
+                            SELECT id, edits_json
                             FROM review_comments
                             WHERE ${commentAccessPredicate(params)}
                                 AND (${expectedRows})
@@ -1879,20 +1929,34 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
                                 "One or more review comments changed before publication",
                             );
                         }
+                        // The provider keeps the text it got: beside an edited comment the verdict would claim the new one.
+                        const publishedAt = new Map(rows.map(row => [row.publication_correlation_id, Number(row.created_at)]));
+                        const edits = new Map(matched.map(row => [row.id, parseJson(row.edits_json) as ReviewCommentStoredSourceV1["structural"]["editHistory"]]));
+                        if ([...reused].some(index => !isPublishedTextCurrent(
+                            publishedAt.get(expectedCorrelations[index]!)!, edits.get(params.entries[index]!.commentId)!))) {
+                            throw new ReviewCommentOperationError("review_comment_idempotency_conflict",
+                                "A review comment was edited after it was published");
+                        }
                     }
                     const storedClaim = stringifyJson({
                         v: 1, publicationPlanId: params.publicationPlanId,
                         lifecycle: { dispatchToken: params.dispatchToken, result: null },
                     });
-                    const claimRows = Prisma.join(owned.map(index => Prisma.sql`
+                    if (replaced.size > 0) await tx.$executeRaw(Prisma.sql`
+                        UPDATE review_comment_publication_correlations
+                        SET target_json = ${storedClaim}, created_at = ${params.createdAt}
+                        WHERE account_id = ${params.accountId}
+                            AND publication_correlation_id IN (${Prisma.join([...replaced].map(index => expectedCorrelations[index]!))})
+                    `);
+                    const claimRows = owned.filter(index => !replaced.has(index)).map(index => Prisma.sql`
                         (${expectedCorrelations[index]!}, ${params.accountId}, ${params.entries[index]?.commentId ?? null},
                             ${params.targetKey}, ${storedClaim}, ${params.createdAt})
-                    `));
-                    await tx.$executeRaw(Prisma.sql`
+                    `);
+                    if (claimRows.length > 0) await tx.$executeRaw(Prisma.sql`
                         INSERT INTO review_comment_publication_correlations (
                             publication_correlation_id, account_id, comment_id, target_key,
                             target_json, created_at
-                        ) VALUES ${claimRows}
+                        ) VALUES ${Prisma.join(claimRows)}
                     `);
                     return initialPublicationClaimResult({
                         publicationPlanId: params.publicationPlanId,

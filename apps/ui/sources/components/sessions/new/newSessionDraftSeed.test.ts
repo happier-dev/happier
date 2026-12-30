@@ -24,6 +24,16 @@ function existingDraft(overrides: Partial<NewSessionDraft> = {}): NewSessionDraf
 }
 
 describe('applyNewSessionDraftSeedV1', () => {
+    it('aaw-ao-retains a template address when a later seed only updates the message', () => {
+        const botTemplate = { source: { kind: 'artifact' as const, serverId: 'home',
+            artifactId: '84a6bc9c-0418-44f6-a593-8a751bde13e0' }, version: '1.0.0' };
+        const seeded = applyNewSessionDraftSeedV1({ seed: { botTemplate }, existingDraft: null, updatedAt: 1 });
+        const edited = applyNewSessionDraftSeedV1({
+            seed: { prompt: { text: 'Check the first change', mode: 'replace' } },
+            existingDraft: seeded, updatedAt: 2,
+        });
+        expect(edited).toMatchObject({ botTemplate, input: 'Check the first change' });
+    });
     it('seeds the accepted guest Project as an in-place launch through its controller', () => {
         const workspace = { v: 2 as const, kind: 'managed' as const, serverId: 'home', workspaceId: 'guest-ref',
             managedId: 'guest', rootPath: '/repo', controller: { machineId: 'controller', installationId: 'install' } };
@@ -215,4 +225,17 @@ describe('seedNewSessionDraftV1', () => {
         // attachment drafts, and only a mounted composer can mint one.
         expect(writeDraft.mock.calls[0]?.[0].draft).not.toHaveProperty('composerAttachments');
     });
+});
+
+it('seeds a plain draft from an Artifact reference alone', async () => {
+    const { buildComposerEntityReferenceSelection } = await import('@/sync/domains/input/composerReferenceSelection');
+    const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+    const scope = { serverId: 'reference-seed-home', accountId: 'reference-seed-account' };
+    const selection = buildComposerEntityReferenceSelection('artifact', 'kept-result', 'Prices.xlsx');
+    const draftId = seedNewSessionDraftV1({
+        seed: {}, scope,
+        composerItems: [{ reference: { ...selection.payload, payload: selection.payload } }],
+    });
+    expect(draftId).not.toBeNull();
+    expect(readNewSessionDraftFromRepository({ scope, draftId: draftId! })?.input.trimEnd()).toBe(selection.token);
 });

@@ -1,15 +1,30 @@
 import { installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { configuration as cliConfiguration } from '../../../../../../cli/src/configuration';
+import { updateMachineRegistration } from '../../../../../../cli/src/daemon/machineIdentity/machineRegistrationStore';
+import { commitDaemonLaunchSession } from '../../../../../../cli/src/daemon/spawn/commitDaemonLaunchSession';
+import { withConfiguredDaemonTestHome } from '../../../../../../cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { installAxiosFastifyAdapter } from '../../../../../../cli/src/testkit/http/axiosAdapter';
+import { readIndexedBundledDeclarationManifest } from '../../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
+import { executeApiTokenAction } from '../../../../../../ui/sources/sync/ops/actions/apiTokenActionTransport';
+import { createPluginAvailabilityOperations } from '@/app/plugins/availability/operations';
 import { afterAll, beforeAll, expect, it, beforeEach, vi } from 'vitest';
 import type { Socket } from 'socket.io';
 import nacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineRequestV1Schema,
+    QualifiedConnectedAccountRefSchema, encodeQualifiedConnectedAccountV4StructuredQueryValue,
     SessionPendingEnqueueByMachineResponseV1Schema, encodePlainMachineStoredContent, signExternalActionMachineRpcRequestV1, signMachineInstallationProof } from '@happier-dev/protocol';
+import { AutomationActionTriggerSchema, projectAutomationActionTriggerStructuralV1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { SessionPendingEnqueueByMachineRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+import { deriveRestrictedSessionContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions';
-import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isApprovalDecisionReviewerBindingV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -23,7 +38,16 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeSessionSecretGrantRequestDigestV1, openMachineSessionSecretGrantV1, SessionSecretGrantResultV1Schema,
     type SessionSecretGrantMachineBodyV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
-import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+    PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
+import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
+import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { registerProviderConnectionsRoutes } from '@/app/account/providers/registerProviderConnectionsRoutes';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
+import { createSavedSecretResourceInTx, updateSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1, publishRestrictedSpawnSessionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { auth } from '@/app/auth/auth';
 import { verifyExternalActionMachineRpcExecution } from '@/app/auth/externalActionExecutionAuthorization';
@@ -47,6 +71,7 @@ import { registerSessionCreateOrLoadRoute } from '../session/registerSessionCrea
 import { registerSessionListingRoutes } from '../session/registerSessionListingRoutes';
 import { registerSessionMessageRoutes } from '../session/registerSessionMessageRoutes';
 import { registerSessionSecretGrantRoutes } from '../session/registerSessionSecretGrantRoutes';
+import { connectRoutes } from '../connect/connectRoutes';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
@@ -62,11 +87,16 @@ beforeAll(async () => {
 afterAll(async () => { await harness?.close(); });
 
 /** A person's own API key and somebody else's computer that is shared with them. The socket to that computer is the boundary. */
-async function createGuestJourney(accessClass: 'full' | 'restricted', options: Readonly<{ shared?: false; starter?: 'guest' | 'owner' }> = {}) {
+async function createGuestJourney(accessClass: 'full' | 'restricted', options: Readonly<{
+    shared?: false; starter?: 'guest' | 'owner';
+    installation?: Awaited<ReturnType<typeof installationStore.readOrCreateInstallationIdentity>>;
+}> = {}) {
     const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
     const guest = options.starter === 'owner' ? owner : await db.account.create({ data: { encryptionMode: 'plain' } });
-    const keys = nacl.sign.keyPair();
-    const installationId = randomUUID();
+    let keys = options.installation
+        ? nacl.sign.keyPair.fromSecretKey(decodeBase64(options.installation.privateKey, 'base64url'))
+        : nacl.sign.keyPair();
+    let installationId = options.installation?.installationId ?? randomUUID();
     const machineId = randomUUID();
     await db.machine.create({ data: { id: machineId, accountId: owner.id, accessClass, active: true, lastActiveAt: new Date(),
         installationId, installationPublicKey: keys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
@@ -80,12 +110,16 @@ async function createGuestJourney(accessClass: 'full' | 'restricted', options: R
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId,
             principal: { kind: 'account', accountId: guest.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
     }
+    const homeId = await getOrCreateServerIdentityId();
     const received: Array<ReturnType<typeof ExternalActionDaemonDispatchRequestSchema.parse>> = [];
     const forwardRpc: ExternalActionForwardRpcCall = async request => {
         const packet = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
         received.push(packet);
         return { ok: true, result: createExternalActionDaemonDispatchResponse(prepareExternalActionResponseEnvelopeV1({ v: 1, actionId: packet.actionId,
-            ...(packet.envelope.requestId ? { requestId: packet.envelope.requestId } : {}), execution: { ok: true, result: { type: 'started' } } })) };
+            ...(packet.envelope.requestId ? { requestId: packet.envelope.requestId } : {}),
+            execution: { ok: true, result: { type: 'success', disposition: 'created', sessionId: 'fixture-session',
+                executionTarget: { serverId: homeId, machineId },
+                organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' } } } })) };
     };
     const app = createAuthenticatedTestApp({ authentication: 'real' });
     registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({ io: createSocketRoomDiscoveryHarness(async () => []), forwardRpc }) });
@@ -102,12 +136,27 @@ async function createGuestJourney(accessClass: 'full' | 'restricted', options: R
         payload: { v: 1, requestId: randomUUID(), target: { kind: 'machine', machineId: target }, input: {
             directory: { kind: 'path', path: '/workspace' },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, ...input } } });
+    const startViaApp = async (bearer: string, input: Readonly<Record<string, unknown>>) => {
+        let homeRequests = 0;
+        const result = await executeApiTokenAction({
+            request: async (url, init) => {
+                homeRequests++;
+                const response = await app.inject({ method: 'POST', url, headers: { authorization: `Bearer ${bearer}` },
+                    payload: JSON.parse(String(init?.body)) });
+                return Response.json(response.json(), { status: response.statusCode });
+            },
+        }, actionId, { creationKey: randomUUID(), executionTarget: { serverId: homeId, machineId },
+            directory: { kind: 'path', path: '/workspace' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, ...input });
+        expect(homeRequests).toBe(1);
+        return result;
+    };
     // A Restricted computer sends its own sign-in with every signed call.
     let installedBearer: string | undefined;
     if (accessClass === 'restricted') {
         const signIn = await db.accountSignIn.create({ data: { accountId: owner.id, kind: 'terminal', method: 'approval' } });
         await db.machine.update({ where: { id: machineId }, data: { signInId: signIn.id } });
-        installedBearer = await auth.createToken(owner.id, { restrictedMachine: { v: 1, homeId: await getOrCreateServerIdentityId(), machineId, installationId } },
+        installedBearer = await auth.createToken(owner.id, { restrictedMachine: { v: 1, homeId, machineId, installationId } },
             { kind: 'restricted_machine', authority: 'account_automation', signIn: { existing: signIn.id } });
     }
     /** The shared computer carrying out the signed start it received. */
@@ -143,14 +192,20 @@ async function createGuestJourney(accessClass: 'full' | 'restricted', options: R
         return signed;
     };
     /** The computer hands a message for the new Session to Home, over its own socket and with the start it holds. */
-    const hand = async (signed: ExternalActionExecutionAuthorizationV1, sessionId: string, localId: string, text: string) => {
+    const hand = async (signed: ExternalActionExecutionAuthorizationV1, sessionId: string, localId: string, text: string,
+        options?: Readonly<{ recovery: SessionPendingEnqueueByMachineRequestV1['recovery']; claimPerson?: true; claimRole?: true }>) => {
         const socket = Object.assign(createAuthenticatedFakeSocket({ nsp: { server: createSocketRoomDiscoveryHarness(async () => []) },
             data: { clientType: 'machine-scoped', machineId, [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: installationId } }),
         { handshake: { auth: { token: await machineBearer() } } });
         machineUpdateHandler(owner.id, socket as unknown as Socket, { operationSocketBatchLimits: { ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } },
             restrictedInstallationOnly: accessClass === 'restricted', resolveCurrentSessionMachine: async () => machineId });
-        const params = SessionPendingEnqueueByMachineRequestV1Schema.parse({ v: 1, sessionId, targetMachineId: machineId, localId,
-            requestedAction: { v: 1, kind: 'send_now' }, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } } });
+        const params = {
+            ...SessionPendingEnqueueByMachineRequestV1Schema.parse({ v: 1, sessionId, targetMachineId: machineId, localId,
+                ...(options?.recovery ? { recovery: options.recovery } : {}),
+                requestedAction: { v: 1, kind: options?.recovery ? 'enqueue' : 'send_now' },
+                content: { t: 'plain', v: { role: options?.claimRole ? 'agent' : 'user', content: { type: 'text', text } } } }),
+            ...(options?.claimPerson ? { verifiedPresentUser: true, actorAccountId: guest.id } : {}),
+        };
         const effect = { effectActionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, installationId, target: { kind: 'session' as const, sessionId } };
         const event = SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1;
         let response: unknown;
@@ -167,7 +222,14 @@ async function createGuestJourney(accessClass: 'full' | 'restricted', options: R
             machineSignature: signExternalActionMachineRpcRequestV1({ ...effect, ...request, authorizationToken: signed.token,
                 event: SOCKET_RPC_EVENTS.CALL, privateKey: keys.secretKey }) }, request);
     };
-    return { app, hand, spend, owner, guest, machineId, received, createKey, start, installed, sign, machineBearer, readGrants, bear, signedStart };
+    const replaceInstallation = async () => {
+        keys = nacl.sign.keyPair();
+        installationId = randomUUID();
+        await db.machine.update({ where: { id: machineId }, data: { installationId, installationPublicKey: keys.publicKey,
+            installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey) } });
+    };
+    return { app, hand, spend, owner, guest, machineId, received, createKey, start, startViaApp, installed, sign, machineBearer, readGrants, bear,
+        signedStart, replaceInstallation };
 }
 
 it.each(['full', 'restricted'] as const)("starts a person's Session on a %s computer shared with them by their own API key", async accessClass => {
@@ -262,6 +324,90 @@ it.each(['full', 'restricted'] as const)('brings the first message of a start by
     } finally { await j.app.close(); }
 });
 
+it('accepts one automatic account-limit continuation of a Session started by key on a Restricted computer', async () => {
+    const j = await createGuestJourney('restricted');
+    try {
+        const callerInputConstraints = { models: null, permissionModes: ['read-only'] as const };
+        const key = await j.createKey();
+        const begin = async () => {
+            expect((await j.start(key.token, { initialInput: { text: 'Start here' } })).json()).toMatchObject({ execution: { ok: true } });
+            const signed = j.signedStart();
+            const born = await j.bear(signed);
+            expect(born.statusCode, born.body).toBe(200);
+            const sessionId = String(born.json().session.id);
+            await db.session.update({ where: { id: sessionId }, data: { runtimeMachineTarget: {
+                homeId: signed.binding.serverIdentityId, accountId: j.guest.id, sessionId,
+                machineId: j.machineId, installationId: signed.binding.installationId,
+            } } });
+            return { signed, sessionId };
+        };
+        const { signed, sessionId } = await begin();
+        const other = await begin();
+        const originalLocalId = buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: signed.binding.verifiedPresentSessionSpawnCreationTag! });
+        expect(await j.hand(signed, sessionId, originalLocalId, 'Start here')).toEqual({ status: 'accepted', localId: originalLocalId });
+        const original = await db.sessionPendingMessage.delete({ where: { sessionId_localId: { sessionId, localId: originalLocalId } } });
+        expect(original.inputAdmissionReceipt).toMatchObject({ issuer: 'authenticatedMachine' });
+        const originalReceipt = SessionInputAdmissionReceiptV1Schema.parse(original.inputAdmissionReceipt);
+        const turnId = randomUUID();
+        // This Home admission test starts at the completed provider/publisher handoff.
+        const ended = BigInt(Date.now());
+        const usageLimitIssue = (quotaScope: 'account' | 'provider', source: 'usage_limit' | 'stream_error' = 'usage_limit') => JSON.stringify({
+            v: 1, scope: 'primary_session', status: 'failed', code: source === 'usage_limit' ? 'usage_limit' : 'unknown', source,
+            agentId: 'codex', occurredAt: Number(ended),
+            usageLimit: { v: 1, resetAtMs: Number(ended), retryAfterMs: null, quotaScope, recoverability: 'wait' },
+        });
+        await db.session.update({ where: { id: sessionId }, data: {
+            latestTurnId: turnId, latestTurnStatus: 'failed', runtimeActivityState: 'idle',
+        } });
+        await db.sessionTurn.create({ data: {
+            sessionId, turnId, status: 'failed', startedAt: ended - 1n, updatedAt: ended, terminalAt: ended,
+            lastRuntimeIssueJson: usageLimitIssue('provider'),
+        } });
+        await db.sessionMessage.create({ data: {
+            sessionId, localId: originalLocalId, seq: 1, messageRole: 'user', content: original.content,
+            acceptedTurnId: turnId, acceptedTurnKind: 'newTurn',
+            inputAdmissionReceipt: { ...originalReceipt, callerInputConstraints: {
+                ...callerInputConstraints, permissionModes: [...callerInputConstraints.permissionModes],
+            } },
+        } });
+        const localId = deriveRestrictedSessionContinuationLocalId(sessionId, originalLocalId, turnId);
+        const recovery = { kind: 'resume', turnId, originalLocalId } as const;
+        const send = (text: string, retryId = localId) => j.hand(signed, sessionId, retryId, text, { recovery });
+        expect.soft(await send('Continue here')).toMatchObject({ status: 'rejected', code: 'session_input_recovery_stale' });
+        await db.sessionTurn.update({ where: { sessionId_turnId: { sessionId, turnId } },
+            data: { lastRuntimeIssueJson: usageLimitIssue('account', 'stream_error') } });
+        expect.soft(await send('Continue here')).toMatchObject({ status: 'rejected', code: 'session_input_recovery_stale' });
+        await db.sessionTurn.update({ where: { sessionId_turnId: { sessionId, turnId } },
+            data: { lastRuntimeIssueJson: usageLimitIssue('account') } });
+        expect(await j.hand(signed, other.sessionId, deriveRestrictedSessionContinuationLocalId(other.sessionId, originalLocalId, turnId),
+            'Wrong Session', { recovery })).toMatchObject({ status: 'rejected', code: 'session_input_unauthorized' });
+        expect(await j.hand(signed, sessionId, localId, 'Claimed person', { recovery, claimPerson: true }))
+            .toMatchObject({ status: 'rejected', code: 'session_input_invalid' });
+        expect.soft(await j.hand(signed, sessionId, localId, 'Claimed role', { recovery, claimRole: true }))
+            .toMatchObject({ status: 'rejected', code: 'session_input_invalid' });
+        expect.soft(await send('Continue here')).toEqual({ status: 'accepted', localId });
+        expect.soft(await send('Continue here')).toEqual({ status: 'alreadyAccepted', localId });
+        expect.soft(await send('Changed replay')).toMatchObject({ status: 'rejected', code: 'session_input_idempotency_conflict' });
+        expect.soft(await j.hand(signed, sessionId, localId, 'Continue here', { recovery: { ...recovery, turnId: randomUUID() } }))
+            .toMatchObject({ status: 'rejected', code: 'session_input_recovery_stale' });
+        expect(await send('A second continuation', deriveRestrictedSessionContinuationLocalId(sessionId, randomUUID(), turnId)))
+            .toMatchObject({ status: 'rejected' });
+        const queued = await db.sessionPendingMessage.findMany({ where: { sessionId } });
+        expect.soft(queued).toMatchObject([{
+            localId, authorAccountId: null, replyProgress: null, requestedAction: { v: 1, kind: 'send_now' },
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Continue here' } } },
+            inputAdmissionReceipt: { issuer: 'authenticatedMachine', callerInputConstraints },
+        }]);
+        expect(queued[0]?.inputAdmissionReceipt ?? {}).not.toHaveProperty('verifiedPresentUser');
+        expect(queued[0]?.inputAdmissionReceipt ?? {}).not.toHaveProperty('actorAccountId');
+        await db.session.update({ where: { id: sessionId }, data: { latestTurnId: randomUUID(), latestTurnStatus: 'completed' } });
+        expect.soft(await send('Continue here')).toEqual({ status: 'alreadyAccepted', localId });
+        expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: j.owner.id, machineId: j.machineId,
+            principal: { kind: 'account', accountId: j.guest.id } }))).toMatchObject({ kind: 'removed' });
+        expect(await send('Continue here')).toMatchObject({ status: 'rejected', code: 'session_input_unauthorized' });
+    } finally { await j.app.close(); }
+});
+
 it.each(['full', 'restricted'] as const)("never lets a start by key decide its person's approval on a %s shared computer", async accessClass => {
     const j = await createGuestJourney(accessClass);
     try {
@@ -285,7 +431,7 @@ const saveSecret = async (accountId: string, value: string) => {
         storedContent: { t: 'plain', v: { v: 1, name: value, kind: 'token', value } } }))).toMatchObject({ ok: true });
     return resourceId;
 };
-const naming = (resourceId: string, revision = 1) => ({ secretReferenceOverlay: { v: 1, bindings: {
+const naming = (resourceId: string, revision = 1) => ({ secretReferenceOverlay: { v: 1 as const, bindings: {
     API_KEY: { ref: `happier:shared-secret:v1:${resourceId}`, revision } } } });
 
 it.each(['full', 'restricted'] as const)('gives a %s shared computer the saved secret a start by key names, and only while the key stands', async accessClass => {
@@ -561,15 +707,334 @@ it.each([
     // Only the person's own device can open these. The shared computer would have to look in its owner's settings.
     { name: 'a start with a Preset', input: { profileId: 'my-preset' }, names: 'profileId' },
     { name: 'a start with a Role', input: { roleId: 'my-role' }, names: 'roleId' },
-    { name: 'a start with a connected account', input: { connectedServices: { v: 2, bindingsByServiceId: {
-        'happier.agent.codex/openai': { source: 'connected', selection: 'profile', profileId: 'my-account' } } } }, names: 'connectedServices' },
-    { name: "a start with the person's own Provider", input: { modelSelection: { v: 1, updatedAt: 1, ref: {
-        agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_mine', modelId: 'my-model' } } }, names: 'modelSelection' },
 ])('refuses $name by its field', async ({ input, names }) => {
     const j = await createGuestJourney('full');
     try {
         const refused = await j.start((await j.createKey()).token, input);
         expect(refused.json(), refused.body).toMatchObject({ execution: { ok: false, errorCode: 'invalid_parameters', error: expect.stringContaining(names) } });
+        expect(j.received).toHaveLength(0);
+    } finally { await j.app.close(); }
+});
+
+it.each([
+    { localId: 'anthropic', authenticationModeId: 'api-key', accessClass: 'full', canStart: true },
+    { localId: 'anthropic', authenticationModeId: 'api-key', accessClass: 'restricted', canStart: true },
+    { localId: 'claude-subscription', authenticationModeId: 'setup-token', accessClass: 'restricted', canStart: false },
+] as const)('checks $localId saved by reference on a $accessClass shared computer', async ({ localId, authenticationModeId, accessClass, canStart }) => {
+    const j = await createGuestJourney(accessClass);
+    connectRoutes(j.app);
+    try {
+        await publishBundledManifest(j.guest.id, 'claude');
+        const seed = new Uint8Array(randomBytes(32));
+        const { installationId } = await db.machine.update({ where: { id: j.machineId }, data: {
+            installationXWingPublicKey: Buffer.from((await createXWingDraft11Recipient(seed)).publicKey) } });
+        const value = 'sk-ant-fixture-guest-selected';
+        const resourceId = await saveSecret(j.guest.id, value);
+        const accountId = 'chosen';
+        const service = { pluginId: 'happier.agent.claude', localId };
+        const ref = { service, accountId };
+        const bearer = await auth.createToken(j.guest.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const saved = await j.app.inject({
+            method: 'POST', url: '/v4/connect/qualified/credential',
+            headers: { authorization: `Bearer ${bearer}`, ...currentAccountStoredContentCompatibilityHeaders },
+            payload: { ref, authenticationModeId, expectedCredentialRevision: null, metadata: { kind: 'token', scopes: [] },
+                content: { t: 'plain', v: { v: 1, values: {}, secretRefs: { token: formatSharedSavedSecretRefV1(resourceId) } } },
+                savedSecretResourceIds: [resourceId], savedSecretRevisions: [{ resourceId, expectedRevision: 1 }] },
+        });
+        expect(saved.statusCode, saved.body).toBe(200);
+        const key = await j.createKey();
+        const measured = await captureSqlTelemetry(async () => {
+            const input = {
+                agentTarget: { kind: 'agent', identity: { pluginId: service.pluginId, localId: 'claude' } },
+                connectedServices: { v: 2, bindingsByServiceId: {
+                    [`${service.pluginId}/${localId}`]: { source: 'connected', selection: 'profile', profileId: accountId },
+                } },
+            };
+            return accessClass === 'restricted'
+                ? j.startViaApp(key.token, input) : (await j.start(key.token, input)).json().execution;
+        });
+        const answer = measured.result;
+        if (!canStart) {
+            expect(answer).toMatchObject({ ok: false, errorCode: 'connected_account_own_machine_required' });
+            expect(j.received).toHaveLength(0);
+            return;
+        }
+        console.info('Guest API-key referenced sign-in start SQL statements', {
+            accessClass, count: measured.summary?.sqlCount, forwarded: j.received.length });
+        expect(answer).toMatchObject({ ok: true });
+        expect(JSON.stringify(j.received)).not.toContain(key.token);
+        expect(JSON.stringify(j.received)).not.toContain(value);
+        const signed = j.signedStart();
+        expect(signed.binding.startConnectedAccounts).toEqual([{ ref, credentialRevision: saved.json().credentialRevision }]);
+        const born = await j.bear(signed);
+        expect(born.statusCode, born.body).toBe(200);
+        const sessionId = String(born.json().session.id);
+        const read = await j.readGrants(signed, sessionId);
+        expect(read.statusCode, read.body).toBe(200);
+        const result = SessionSecretGrantResultV1Schema.parse(read.json());
+        expect(result.ok).toBe(true);
+        if (!result.ok) throw new Error(result.error);
+        expect(result.grants).toHaveLength(1);
+        expect(result.grants[0]?.credential).toMatchObject({ kind: 'connectedService', ...ref });
+        expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, grant: result.grants[0]!, sessionId,
+            machineId: j.machineId, installationId: installationId!, installationXWingSeed: seed,
+            issuer: { homeId: await getOrCreateServerIdentityId(), accountId: j.guest.id } }))
+            .toMatchObject({ kind: 'connectedService', authenticationModeId, payload: { v: 1, values: { token: value } } });
+    } finally { await j.app.close(); }
+});
+
+it.each([
+    { lost: 'installation recipient', connected: false, code: 'saved_secret_unavailable', message: /API_KEY/ },
+    { lost: 'saved secret revision', connected: false, code: 'saved_secret_unavailable', message: /API_KEY/ },
+    { lost: 'connected account', connected: true, code: 'connected_account_session_binding_unavailable', message: /sign-in/ },
+    { lost: 'connected account revision', connected: true, code: 'connected_account_session_binding_unavailable', message: /sign-in/ },
+] as const)('refuses a signed guest start that loses its $lost before the first grant read', async ({ lost, connected, code, message }) => {
+    await withConfiguredDaemonTestHome({ prefix: 'guest-grant-read-' }, async ({ homeDir }) => {
+        const j = await createGuestJourney('full', { installation: await installationStore.readOrCreateInstallationIdentity() });
+        const origin = 'http://home.test';
+        const restoreHttp = installAxiosFastifyAdapter({ app: j.app, origin, restoreSignedRequests: true });
+        connectRoutes(j.app);
+        try {
+            await updateMachineRegistration(current => ({ ...current, accountId: j.owner.id, machineId: j.machineId, confirmedByServer: true }));
+            const accountId = j.guest.id;
+            const value = 'guest-selected-secret';
+            const resourceId = await saveSecret(accountId, value);
+            const ref = { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'chosen' };
+            const input = connected ? {
+                agentTarget: { kind: 'agent', identity: { pluginId: ref.service.pluginId, localId: 'claude' } },
+                connectedServices: { v: 2, bindingsByServiceId: {
+                    'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: ref.accountId },
+                } },
+            } as const : naming(resourceId);
+            const bearer = await auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+            const headers = { authorization: `Bearer ${bearer}`, ...currentAccountStoredContentCompatibilityHeaders };
+            const saveAccount = async (expectedCredentialRevision: string | null, token: string): Promise<string> => {
+                const response = await j.app.inject({ method: 'POST', url: '/v4/connect/qualified/credential', headers,
+                    payload: { ref, authenticationModeId: 'api-key', expectedCredentialRevision,
+                        ...(expectedCredentialRevision === null ? {} : { expectedConfigurationRevision: null }),
+                        metadata: { kind: 'token', scopes: [] },
+                        content: { t: 'plain', v: { v: 1, values: { token } } }, savedSecretResourceIds: [], savedSecretRevisions: [] } });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json().credentialRevision;
+            };
+            let revision: string | null = null;
+            if (connected) {
+                await publishBundledManifest(accountId, 'claude');
+                revision = await saveAccount(null, value);
+            }
+            const started = await j.start((await j.createKey()).token, input);
+            expect(started.json(), started.body).toMatchObject({ execution: { ok: true } });
+            const signed = j.signedStart();
+            expect(signed.binding).toMatchObject(connected
+                ? { startConnectedAccounts: [{ ref, credentialRevision: revision }] }
+                : { startSavedSecrets: [{ resourceId, resourceRevision: 1 }] });
+            const signedPaths: string[] = [];
+            const authorization: ExternalActionExecutionAuthorizationV1 = { ...signed, requesterHttpProjection: {
+                accountId, serverId: cliConfiguration.activeServerId, serverIdentityId: signed.binding.serverIdentityId,
+                serverHttpBaseUrl: origin, accountEncryptionMode: 'plain', isCurrent: async () => true,
+                createRequestHeaders: async ({ method, path, body }) => {
+                    signedPaths.push(path);
+                    return { ...currentAccountStoredContentCompatibilityHeaders,
+                        ...j.sign(signed, method === 'POST' ? 'POST' : 'GET', path, body as Record<string, unknown> | undefined) };
+                },
+            } };
+            let bornSessionId: string | undefined;
+            let subscribed = false;
+            const result = await commitDaemonLaunchSession({
+                api: { getOrCreateSession: async () => { throw new Error('Unexpected computer owner Session'); } },
+                credentials: { token: await j.machineBearer(), encryption: null }, directory: homeDir,
+                options: { ...input, directory: homeDir, spawnActionContext: { externalActionExecutionAuthorization: authorization },
+                    projectSetupOperation: { remainingStartupMs: () => 3_000 } as NonNullable<
+                        Parameters<typeof commitDaemonLaunchSession>[0]['options']['projectSetupOperation']> },
+                onRestrictedBirthReadiness: () => { subscribed = true; return () => {}; },
+                onCommitted: async ({ sessionId }) => {
+                    bornSessionId = sessionId;
+                    switch (lost) {
+                        case 'installation recipient':
+                            await db.machine.update({ where: { id: j.machineId }, data: { installationXWingPublicKey: null } });
+                            break;
+                        case 'saved secret revision':
+                            expect(await inTx(tx => updateSavedSecretResourceInTx(tx, { accountId, resourceId, expectedRevision: 1,
+                                displayName: value, kind: 'token', storedContent: { t: 'plain', v: { v: 1, name: value, kind: 'token', value: 'rotated' } } })))
+                                .toMatchObject({ ok: true });
+                            break;
+                        case 'connected account': {
+                            const query = new URLSearchParams({ ref: encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema, ref),
+                                expectedCredentialRevision: revision!, cleanupGroupReferences: 'false' });
+                            const deleted = await j.app.inject({ method: 'DELETE', url: `/v4/connect/qualified/credential?${query}`, headers });
+                            expect(deleted.statusCode, deleted.body).toBe(200);
+                            break;
+                        }
+                        case 'connected account revision':
+                            expect(await saveAccount(revision, 'rotated')).not.toBe(revision);
+                            break;
+                    }
+                },
+            });
+            expect(bornSessionId).toBeDefined();
+            expect(signedPaths).toEqual(['/v1/sessions', `/v1/sessions/${bornSessionId}/machine-secret-grants`]);
+            expect(await db.machineSecretGrant.count({ where: { sessionId: bornSessionId, machineId: j.machineId } })).toBe(0);
+            expect(result).toMatchObject({ ok: false, result: { type: 'error', errorDetail: { code }, errorMessage: expect.stringMatching(message) } });
+            expect(subscribed).toBe(false);
+        } finally {
+            restoreHttp();
+            await j.app.close();
+        }
+    });
+});
+
+it.each(['full', 'restricted'] as const)('refuses a guest sign-in that Home cannot renew on a %s shared computer', async accessClass => {
+    const j = await createGuestJourney(accessClass);
+    connectRoutes(j.app);
+    try {
+        const profileId = 'chosen';
+        const serviceId = 'openai-codex';
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai' };
+        const token = 'guest-chosen-credential';
+        const bearer = await auth.createToken(j.guest.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const saved = await j.app.inject({
+            method: 'POST', url: `/v3/connect/${serviceId}/profiles/${profileId}/credential`,
+            headers: { authorization: `Bearer ${bearer}`, ...currentAccountStoredContentCompatibilityHeaders },
+            payload: { expectedCredentialRevision: null, content: { t: 'plain', v: {
+                v: 1, serviceId, profileId, kind: 'oauth', createdAt: 1, updatedAt: 1, expiresAt: null, token: null,
+                oauth: { accessToken: token, refreshToken: 'guest-refresh', idToken: null, scope: null, tokenType: null,
+                    providerAccountId: null, providerEmail: 'fixture@example.com', raw: null },
+            } } },
+        });
+        expect(saved.statusCode, saved.body).toBe(200);
+        const key = await j.createKey();
+        const measured = await captureSqlTelemetry(() => j.start(key.token, { connectedServices: { v: 2, bindingsByServiceId: {
+            [`${service.pluginId}/${service.localId}`]: { source: 'connected', selection: 'profile', profileId },
+        } } }));
+        const answer = measured.result;
+        console.info("Guest API-key sign-in start SQL statements", { accessClass, count: measured.summary?.sqlCount,
+            forwarded: j.received.length });
+        expect(answer.json(), answer.body).toMatchObject({ execution: { ok: false,
+            errorCode: 'connected_account_session_binding_unavailable', error: expect.stringContaining('Start it in the Happier app, or use a Team account.') } });
+        expect(j.received).toHaveLength(0);
+    } finally { await j.app.close(); }
+});
+
+async function publishBundledManifest(accountId: string, name: string) {
+    const asset = new URL(`../../../../../../cli/assets/bundled-plugin-manifests/${name}.json`, import.meta.url);
+    const manifest = PluginManifestV2Schema.parse(readIndexedBundledDeclarationManifest(asset));
+    await createPluginAvailabilityOperations().claimCollectionWriters({ accountId, input: { manifest } });
+    return manifest;
+}
+
+it.each([
+    { accessClass: 'full', enabled: false }, { accessClass: 'restricted', enabled: false },
+    { accessClass: 'full', enabled: true }, { accessClass: 'restricted', enabled: true },
+] as const)('checks a saved Provider on a $accessClass shared computer (guest has not enabled unless $enabled)', async ({ accessClass, enabled }) => {
+    const j = await createGuestJourney(accessClass);
+    registerProviderConnectionsRoutes(j.app);
+    try {
+        const connectionId = 'pc_chosen';
+        const modelId = 'openai/gpt-5.2';
+        const contributionKey = 'happier.provider.openrouter/openrouter';
+        const value = 'chosen-provider-credential';
+        const resourceId = await saveSecret(j.guest.id, value);
+        const secretRef = formatSharedSavedSecretRefV1(resourceId);
+        let catalog: ProviderConnectionsCatalogV1 = {
+            ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connections: [{ v: 1, id: connectionId, source: { kind: 'contribution', contributionKey },
+                role: 'default', displayName: 'OpenRouter', displayNameMode: 'automatic', deployment: { kind: 'external' },
+                revision: 0, createdAt: 1, updatedAt: 1 }],
+            manualModelsByConnectionId: { [connectionId]: [{ id: modelId, name: 'GPT-5.2', addedAt: 1 }] },
+            secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: secretRef } } },
+        };
+        const seed = new Uint8Array(randomBytes(32));
+        const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: j.machineId }, select: { installationId: true } });
+        if (enabled) {
+            const manifest = await publishBundledManifest(j.guest.id, 'openrouter');
+            const definition = manifest.contributes.providers?.find(candidate => candidate.id === 'openrouter');
+            if (!definition) throw new Error('Expected the bundled Provider declaration');
+            const enable = createAccountProviderActionExecuteV1({
+                assertCurrent() {}, now: () => 1,
+                readCatalog: async () => ({ status: 'ready', revision: 0, catalog }),
+                writeCatalog: async input => { catalog = input.catalog; return { status: 'updated' }; },
+                readDefinitions: async () => [{ contributionKey, definition, provenance: 'first_party' }],
+            });
+            expect(await enable(parseProviderActionRequestV1('providers.connections.enabled.set', {
+                action: 'setEnabled', scope: 'machine', connectionId, machineId: j.machineId, enabled: true,
+            }), { surface: 'ui' }, { machineId: j.machineId, cause: refuseActionOnSessionWithoutRequesterSignInV1().failureCause })).toMatchObject({ ok: true });
+            await db.machine.update({ where: { id: j.machineId }, data: {
+                installationXWingPublicKey: Buffer.from((await createXWingDraft11Recipient(seed)).publicKey) } });
+        }
+
+        const bearer = await auth.createToken(j.guest.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const { settingsVersion } = await db.account.findUniqueOrThrow({ where: { id: j.guest.id }, select: { settingsVersion: true } });
+        const saved = await j.app.inject({
+            method: 'POST', url: PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
+            headers: { authorization: `Bearer ${bearer}`, ...currentAccountStoredContentCompatibilityHeaders },
+            payload: { expectedRevision: 'absent', sourceSettingsVersion: settingsVersion, referencedSavedSecretIds: [secretRef],
+                savedSecretRevisions: [{ resourceId, expectedRevision: 1 }], content: { t: 'plain', v: catalog } },
+        });
+        expect(saved.statusCode, saved.body).toBe(200);
+        expect(saved.json(), saved.body).toMatchObject({ status: 'updated', revision: 0 });
+        const key = await j.createKey();
+        const measured = await captureSqlTelemetry(async () => {
+            const input = { modelSelection: { v: 1, updatedAt: 1, ref: {
+                agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId,
+            } } };
+            return accessClass === 'restricted'
+                ? j.startViaApp(key.token, input) : (await j.start(key.token, input)).json().execution;
+        });
+        console.info('Guest API-key saved Provider start SQL statements', {
+            accessClass, enabled, count: measured.summary?.sqlCount, forwarded: j.received.length,
+        });
+        const answer = measured.result;
+        if (!enabled) {
+            expect(answer).toMatchObject({ ok: false, errorCode: 'provider_not_enabled_on_machine' });
+            expect(j.received).toHaveLength(0);
+            return;
+        }
+        expect(answer).toMatchObject({ ok: true });
+        expect(JSON.stringify(j.received)).not.toContain(key.token);
+        expect(JSON.stringify(j.received)).not.toContain(value);
+        const signed = j.signedStart();
+        expect(signed.binding.startProvider).toMatchObject({ machineId: j.machineId, revision: 0,
+            catalog: { connections: [{ id: connectionId }], manualModelsByConnectionId: { [connectionId]: [{ id: modelId }] } } });
+        expect(signed.binding.startSavedSecrets).toEqual([{ resourceId, resourceRevision: 1 }]);
+        const born = await j.bear(signed);
+        expect(born.statusCode, born.body).toBe(200);
+        const sessionId = String(born.json().session.id);
+        const updated = await j.app.inject({
+            method: 'POST', url: PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
+            headers: { authorization: `Bearer ${bearer}`, ...currentAccountStoredContentCompatibilityHeaders },
+            payload: { expectedRevision: 0, referencedSavedSecretIds: [secretRef], savedSecretRevisions: [],
+                content: { t: 'plain', v: { ...catalog, connections: [...catalog.connections, {
+                    v: 1, id: 'pc_other', source: { kind: 'contribution', contributionKey }, role: 'named',
+                    displayName: 'Another connection', displayNameMode: 'custom', deployment: { kind: 'external' },
+                    revision: 0, createdAt: 2, updatedAt: 2,
+                }] } } },
+        });
+        expect(updated.statusCode, updated.body).toBe(200);
+        expect(updated.json(), updated.body).toMatchObject({ status: 'updated', revision: 1 });
+        const read = await j.readGrants(signed, sessionId);
+        expect(read.statusCode, read.body).toBe(200);
+        const result = SessionSecretGrantResultV1Schema.parse(read.json());
+        if (!result.ok) throw new Error(result.error);
+        expect(result.grants).toHaveLength(1);
+        expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, grant: result.grants[0]!, sessionId,
+            machineId: j.machineId, installationId: installationId!, installationXWingSeed: seed,
+            issuer: { homeId: await getOrCreateServerIdentityId(), accountId: j.guest.id } }))
+            .toMatchObject({ kind: 'savedSecret', value });
+    } finally { await j.app.close(); }
+});
+
+it('refuses a Team model outside the API key grant before asking for present consent', async () => {
+    const j = await createGuestJourney('full');
+    try {
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const modelId = 'small';
+        const modelSelection = { v: 2, updatedAt: 1, ref: { source: 'team_resource', teamId: 'team', resourceId: 'resource',
+            expectedResourceRevision: 0, deliveryMode: 'brokered', agentTargetKey, modelId } };
+        const limited = await j.createKey({ models: [{ agentTargetKey, providerConnectionId: null, modelId }] });
+        const refused = await j.start(limited.token, { modelSelection });
+        expect(refused.json(), refused.body).toMatchObject({ execution: { ok: false, errorCode: 'credential_scope_denied' } });
+        const full = await j.start((await j.createKey()).token, { modelSelection });
+        expect(full.json(), full.body).toMatchObject({ execution: { ok: false, errorCode: 'present_user_required' } });
         expect(j.received).toHaveLength(0);
     } finally { await j.app.close(); }
 });
@@ -603,13 +1068,25 @@ it("refuses a start the person's own check must allow first", async () => {
     const j = await createGuestJourney('full');
     try {
         const automationId = randomUUID();
+        const actionTrigger = (id: string, phase: 'before' | 'after') => {
+            const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+            const definition = AutomationActionTriggerSchema.parse({ kind: 'action', phase, actionIds: [id],
+                ...(phase === 'before' ? { mode: 'wait', onFailure: 'refuse' } : {}) });
+            const { actionIds, ...structural } = projectAutomationActionTriggerStructuralV1(definition);
+            return { id: triggerId, enabled: true, ...structural, actionId: id, actionIdsJson: JSON.stringify(actionIds),
+                definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+                    binding: { v: 1, automationId, triggerId, triggerRevision: 0, triggerKind: 'action' }, definition })) };
+        };
         await db.automation.create({ data: { id: automationId, accountId: j.guest.id, name: 'Check a start', enabled: true,
-            templateVersion: 1, templateCiphertext: 'workflow', triggers: { create: { id: randomUUID(), kind: 'action', enabled: true,
-                actionIdsJson: JSON.stringify([actionId]), phase: 'before', mode: 'wait', onFailure: 'refuse', definitionEnvelope: JSON.stringify({ t: 'plain', v: {
-                    kind: 'action', phase: 'before', actionIds: [actionId], mode: 'wait', onFailure: 'refuse' } }) } } } });
-        expect((await j.start((await j.createKey()).token)).json()).toMatchObject({ execution: { ok: false,
+            templateVersion: 1, templateCiphertext: 'workflow', triggers: { create: [
+                actionTrigger(actionId, 'after'), actionTrigger(SESSION_STOP_ACTION_ID_V1, 'before'),
+            ] } } });
+        const key = await j.createKey();
+        expect((await j.start(key.token)).json()).toMatchObject({ execution: { ok: true } });
+        await db.automationTrigger.create({ data: { ...actionTrigger(actionId, 'before'), automationId } });
+        expect((await j.start(key.token)).json()).toMatchObject({ execution: { ok: false,
             failureCause: { nativeErrorReason: 'action_automation_selection_unavailable' } } });
-        expect(j.received).toEqual([]);
+        expect(j.received).toHaveLength(1);
     } finally { await j.app.close(); }
 });
 
@@ -742,7 +1219,8 @@ it.each([
     } finally { await j.app.close(); }
 });
 
-it('reopens the exact plain guest Session born under Restricted after Full is lowered again', async () => {
+it.each(['grant changes', 'older work sign-in', 'new publisher generation', 'replacement installation'] as const)(
+    'reads the exact signed guest Session with %s', async change => {
     const j = await createGuestJourney('full');
     try {
         const grant = { actorAccountId: j.owner.id, machineId: j.machineId,
@@ -754,15 +1232,19 @@ it('reopens the exact plain guest Session born under Restricted after Full is lo
         await setAccess('restricted');
         const bearer = await auth.createToken(j.guest.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
         const machineBearer = await j.machineBearer();
-        const minted = await j.app.inject({
+        const mint = async () => j.app.inject({
             method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`,
             headers: { authorization: `Bearer ${bearer}` },
             payload: { v: 1, machineId: j.machineId, envelope: { v: 1, requestId: randomUUID(),
                 target: { kind: 'machine', machineId: j.machineId }, input: { directory: { kind: 'path', path: '/workspace' },
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } } },
         });
-        expect(minted.statusCode, minted.body).toBe(200);
-        const signed = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, ...minted.json() });
+        const readProof = async () => {
+            const minted = await mint();
+            expect(minted.statusCode, minted.body).toBe(200);
+            return ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, ...minted.json() });
+        };
+        const signed = await readProof();
         expect(signed.binding).toMatchObject({ accountEncryptionMode: 'plain', authentication: { kind: 'account' }, restrictedTarget: true });
         expect(signed.binding.sealsRequesterSignIn).toBeUndefined();
         const workSignInId = (await auth.verifyExternalActionExecutionAuthorizationClaims(signed.token))?.requesterSignInId;
@@ -784,13 +1266,41 @@ it('reopens the exact plain guest Session born under Restricted after Full is lo
             });
             expect(published.statusCode, published.body).toBe(200);
         }
-        const read = (id: string) => {
+        const read = (id: string, proof = signed, headers?: ReturnType<typeof j.sign>) => {
             const url = `/v2/sessions/${id}`;
             return j.app.inject({ method: 'GET', url, headers: { ...currentAccountStoredContentCompatibilityHeaders,
-                authorization: `Bearer ${machineBearer}`, ...j.sign(signed, 'GET', url) } });
+                authorization: `Bearer ${machineBearer}`, ...(headers ?? j.sign(proof, 'GET', url)) } });
         };
         const initial = await read(sessionId);
         expect(initial.statusCode, initial.body).toBe(200);
+
+        if (change === 'older work sign-in') {
+            await db.accountSignIn.update({ where: { id: workSignInId }, data: {
+                createdAt: new Date(Date.now() - 3 * 60_000),
+            } });
+            expect((await read(sessionId)).statusCode).toBe(200);
+            const nextProof = await readProof();
+            const nextBirth = await j.bear(nextProof);
+            expect(nextBirth.statusCode, nextBirth.body).toBe(200);
+            expect((await read(nextBirth.json().session.id, nextProof)).statusCode).toBe(200);
+            return;
+        }
+        if (change === 'new publisher generation') {
+            // The publisher owns this persisted generation. Vary only that fact at the signed HTTP boundary.
+            await db.session.update({ where: { id: sessionId }, data: { publisherGeneration: { increment: 1 } } });
+            expect((await read(sessionId)).statusCode).toBe(200);
+            return;
+        }
+        if (change === 'replacement installation') {
+            const oldRequest = j.sign(signed, 'GET', `/v2/sessions/${sessionId}`);
+            await j.replaceInstallation();
+            expect((await read(sessionId, signed, oldRequest)).statusCode).toBe(403);
+            const nextProof = await readProof();
+            const nextBirth = await j.bear(nextProof);
+            expect(nextBirth.statusCode, nextBirth.body).toBe(200);
+            expect((await read(nextBirth.json().session.id, nextProof)).statusCode).toBe(200);
+            return;
+        }
 
         await setAccess('full');
         await setAccess('restricted');

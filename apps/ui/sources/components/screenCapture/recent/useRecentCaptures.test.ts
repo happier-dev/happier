@@ -61,6 +61,26 @@ describe('recent capture demand and recovery', () => {
         expect(empty.getCurrent()).toMatchObject({ status: 'ready', entries: [], error: null });
     });
 
+    it('keeps newest first across native snapshots and pushes while retaining an unchanged entry', async () => {
+        const older = entry('/library/a.png', 1);
+        const newer = entry('/library/z.png', 2);
+        let entries = [older, newer];
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string) => {
+            if (command === 'desktop_capture_recent_open' || command === 'desktop_capture_recent_refresh') return { entries, folders: [] };
+        } });
+        const hook = await renderHook(() => useRecentCaptures());
+        expect(hook.getCurrent().entries).toEqual([newer, older]);
+        const latest = entry(older.path, 3);
+        await act(async () => {
+            events.listeners.get('desktopCapture://recents')?.({ payload: { upserted: [latest], removed: [], folders: null, reconciled: false } });
+        });
+        expect(hook.getCurrent().entries).toEqual([latest, newer]);
+        entries = [{ ...latest }, { ...newer }];
+        const selected = hook.getCurrent().entries[1];
+        await act(async () => { await hook.getCurrent().refresh(); });
+        expect(hook.getCurrent().entries[1]).toBe(selected);
+    });
+
     it('settles a failed open visibly and retries it only on explicit Refresh', async () => {
         const recovered = entry('/library/recovered.png');
         const failedRead = createDeferred<NativeRecentCapturesSnapshot>();

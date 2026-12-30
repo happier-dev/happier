@@ -42,6 +42,17 @@ describe('diff tool definition', () => {
         expect(getTitle(def as any, tool)).toBe('tools.names.viewDiff');
     });
 
+    it.each([
+        'diff --git a/docs/release notes.md b/docs/release notes.md',
+        'diff --git "a/docs/release notes.md" "b/docs/release notes.md"',
+        'diff --git a/docs/old notes.md b/docs/release notes.md\nrename from docs/old notes.md\nrename to docs/release notes.md',
+    ])('shows the full basename in a single-file comparison (%s)', async (unifiedDiff) => {
+        const { coreDiffTools } = await import('./diff');
+        const tool = { name: 'Diff', input: { unified_diff: unifiedDiff } };
+        expect(coreDiffTools.Diff.extractSubtitle?.({ metadata: null, tool } as Parameters<NonNullable<KnownToolDefinition['extractSubtitle']>>[0]))
+            .toBe('release notes.md');
+    });
+
     it('omits the subtitle for a multi-file unified diff and keeps the generic diff title without turn metadata', async () => {
         const [{ coreDiffTools }] = await Promise.all([import('./diff')]);
         const def: KnownToolDefinition = coreDiffTools.Diff;

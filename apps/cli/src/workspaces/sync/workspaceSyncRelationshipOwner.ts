@@ -95,7 +95,7 @@ export type WorkspaceSyncRelationshipOwnerOptions<T extends ProjectAccountSnapsh
   /** With a link, also until its folders are free again when the change ended or paused it. */
   waitForProjectReconciliation(settingsVersion: number, signal?: AbortSignal, relationshipId?: string): Promise<void>;
   readRelationshipDependencies?(relationship: WorkspaceSyncRelationshipV1, snapshot: ProjectAccountSnapshotV1,
-    removal?: NonNullable<WorkspaceSyncRelationshipRetirement['removeTargetCopy']>): Promise<Readonly<{ dependencies: readonly ProjectWorkerDependency[]; uncheckedMachineIds?: readonly string[] }>>;
+    retirement?: WorkspaceSyncRelationshipRetirement): Promise<Readonly<{ dependencies: readonly ProjectWorkerDependency[]; uncheckedMachineIds?: readonly string[] }>>;
   removeCommittedRelationshipTarget?(relationship: WorkspaceSyncRelationshipV1, approval: WorkspaceSyncCommittedCopyTargetV1,
     retirePreparedCopy: () => Promise<void>, signal?: AbortSignal): Promise<void | Readonly<{ cleanupSkipped?: true }>>;
   createId?: () => string;
@@ -369,7 +369,7 @@ export function createWorkspaceSyncRelationshipOwner<T extends ProjectAccountSna
     if (retirement && !options.readRelationshipDependencies) {
       throw ownerError('workspace_sync_dependencies_unavailable', 'Workspace relationship dependencies are unavailable');
     }
-    const observation = await options.readRelationshipDependencies?.(relationship, snapshot, retirement?.removeTargetCopy);
+    const observation = await options.readRelationshipDependencies?.(relationship, snapshot, retirement);
     const dependencies = observation?.dependencies ?? [];
     if (dependencies.length > 0) {
       throw Object.assign(ownerError('workspace_sync_relationship_in_use', 'Workspace relationship has dependent work'), { dependencies });
@@ -718,6 +718,7 @@ export function createWorkspaceSyncRelationshipOwner<T extends ProjectAccountSna
                 publishedSettingsVersion = result.status === 'outcomeUnknown' ? result.lastKnownVersion : null;
               } else {
                 published = true;
+                publishedRelationship = resolveWorkspaceSyncEndpointPairV1(result.snapshot.relationships, relationship) ?? publishedRelationship;
                 publishedSettingsVersion = result.version;
               }
             }
@@ -725,8 +726,6 @@ export function createWorkspaceSyncRelationshipOwner<T extends ProjectAccountSna
               await options.waitForProjectReconciliation(publishedSettingsVersion, input.signal);
               reconciliationComplete = true;
             }
-            const committedSettings = await options.readProjectSnapshot();
-            publishedRelationship = resolveWorkspaceSyncEndpointPairV1(parseRelationships(committedSettings), relationship) ?? publishedRelationship;
             if (setAside) throw setAside;
             return publishedRelationship;
           } catch (error) {

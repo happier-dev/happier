@@ -51,10 +51,10 @@ describe('updateAccountSettingsV2WithRetry canonical mutation contract', () => {
       content: { t: 'plain', v: { ...raw, workDepthLimit: 4 } } });
   });
   it.each([
-    { label: 'default-only depth', raw: { showLineNumbers: true }, status: 'applied', posts: 1 },
+    { label: 'missing depth', raw: { showLineNumbers: true }, status: 'applied', posts: 1 },
     { label: 'persisted same depth', raw: { showLineNumbers: true, workDepthLimit: 4 }, status: 'unchanged', posts: 0 },
-  ] as const)('distinguishes effective depth4 from the raw CAS baseline: $label', async ({ raw, status, posts }) => {
-    expect(accountSettingsParse(raw).workDepthLimit).toBe(4);
+  ] as const)('preserves the distinction between an unset limit and a saved four: $label', async ({ raw, status, posts }) => {
+    expect(accountSettingsParse(raw).workDepthLimit).toBe('workDepthLimit' in raw ? 4 : null);
     const updateSettings = vi.fn(async (): Promise<AccountSettingsV2UpdateResponse> => ({ success: true, version: 5 }));
     const result = await updateAccountSettingsV2WithRetry({
       credentials: createTokenOnlyCredentials(),
@@ -70,6 +70,27 @@ describe('updateAccountSettingsV2WithRetry canonical mutation contract', () => {
     if (posts) expect(updateSettings).toHaveBeenCalledWith({
       expectedVersion: 4, content: { t: 'plain', v: { ...raw, workDepthLimit: 4 } },
     });
+  });
+
+  it('clears a saved depth of four without changing the other Account settings', async () => {
+    let saved: Record<string, unknown> = { showLineNumbers: true, workDepthLimit: 4 };
+    const result = await updateAccountSettingsV2WithRetry({
+      credentials: createTokenOnlyCredentials(),
+      mutation: { operations: [{ op: 'set', key: 'workDepthLimit', value: null }] },
+      deps: {
+        fetchSettings: async () => ({ content: { t: 'plain', v: saved }, version: 4 }),
+        resolveAccountEncryptionMode: async () => 'plain',
+        updateSettings: async request => {
+          expect(request.expectedVersion).toBe(4);
+          if (request.content?.t !== 'plain') throw new Error('Expected a plain settings update');
+          saved = request.content.v;
+          return { success: true, version: 5 };
+        },
+      },
+    });
+    expect(result).toMatchObject({ status: 'applied', version: 5 });
+    expect(saved).toEqual({ showLineNumbers: true, workDepthLimit: null });
+    expect(accountSettingsParse(saved).workDepthLimit).toBeNull();
   });
 
   it('fails closed before mutation or POST when persisted E2EE mode disagrees with plain content', async () => {

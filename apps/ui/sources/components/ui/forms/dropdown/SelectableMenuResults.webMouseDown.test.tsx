@@ -144,7 +144,7 @@ describe('SelectableMenuResults (web mouse down activation)', () => {
             expect(onPressItem).toHaveBeenCalledWith(expect.objectContaining({ id: 'upload' }));
 
             act(() => {
-                button!.click();
+                button!.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, detail: 1 }));
             });
 
             expect(onPressItem).toHaveBeenCalledTimes(1);
@@ -195,7 +195,7 @@ describe('SelectableMenuResults (web mouse down activation)', () => {
             expect(onPressItem).toHaveBeenCalledWith(expect.objectContaining({ id: 'upload' }));
 
             act(() => {
-                (option as HTMLButtonElement).click();
+                option!.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, detail: 1 }));
             });
 
             expect(onPressItem).toHaveBeenCalledTimes(1);
@@ -207,10 +207,15 @@ describe('SelectableMenuResults (web mouse down activation)', () => {
         }
     });
 
-    it('blocks the trailing web click from reaching a control exposed when selection closes the menu', async () => {
+    it('allows a file picker click from the selected action and blocks the trailing pointer click', async () => {
         const { SelectableMenuResults } = await import('./SelectableMenuResults');
         const onPressItem = vi.fn();
         const onUnderlyingPress = vi.fn();
+        const onFileInputClick = vi.fn();
+        const fileInput = document.createElement('input');
+        fileInput.type = 'file';
+        fileInput.addEventListener('click', onFileInputClick);
+        document.body.appendChild(fileInput);
         const container = document.createElement('div');
         document.body.appendChild(container);
         const root = createRoot(container);
@@ -228,12 +233,13 @@ describe('SelectableMenuResults (web mouse down activation)', () => {
                 }, 'Underlying'),
                 open
                     ? React.createElement(SelectableMenuResults, {
-                        categories: [{ id: 'general', title: 'General', items: [{ id: 'device', title: 'Device STT' }] }],
+                        categories: [{ id: 'general', title: 'General', items: [{ id: 'upload', title: 'Upload files' }] }],
                         selectedIndex: 0,
                         onSelectionChange: () => {},
                         onPressItem: (item: unknown) => {
                             onPressItem(item);
                             setOpen(false);
+                            fileInput.click();
                         },
                         rowVariant: 'slim',
                     })
@@ -245,7 +251,7 @@ describe('SelectableMenuResults (web mouse down activation)', () => {
             await act(async () => {
                 root.render(React.createElement(Harness));
             });
-            const option = container.querySelector('[data-testid="dropdown-option-device"]');
+            const option = container.querySelector('[data-testid="dropdown-option-upload"]');
             const underlying = container.querySelector('[data-testid="underlying-control"]') as HTMLButtonElement | null;
             expect(option).not.toBeNull();
             expect(underlying).not.toBeNull();
@@ -254,11 +260,13 @@ describe('SelectableMenuResults (web mouse down activation)', () => {
                 option!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
             });
             expect(onPressItem).toHaveBeenCalledTimes(1);
-            expect(container.querySelector('[data-testid="dropdown-option-device"]')).toBeNull();
+            expect(onFileInputClick).toHaveBeenCalledTimes(1);
+            expect(onFileInputClick.mock.calls[0]?.[0].defaultPrevented).toBe(false);
+            expect(container.querySelector('[data-testid="dropdown-option-upload"]')).toBeNull();
 
             act(() => {
                 underlying!.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }));
-                underlying!.click();
+                underlying!.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, detail: 1 }));
             });
             expect(onUnderlyingPress).not.toHaveBeenCalled();
 
@@ -270,6 +278,7 @@ describe('SelectableMenuResults (web mouse down activation)', () => {
         } finally {
             await act(async () => root.unmount());
             container.remove();
+            fileInput.remove();
         }
     });
 });

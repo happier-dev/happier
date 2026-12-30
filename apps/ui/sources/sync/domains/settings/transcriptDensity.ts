@@ -29,7 +29,11 @@ export type TranscriptDensitySettingKey =
     | 'sessionThinkingDisplayMode'
     | 'sessionThinkingInlinePresentation'
     | 'transcriptToolCallsCollapsedPreviewCount'
-    | 'toolViewDetailLevelDefault';
+    | 'toolViewDetailLevelDefault'
+    | 'toolViewDetailLevelDefaultLocalControl'
+    | 'toolViewDetailLevelByToolName';
+
+const NO_TOOL_DETAIL_OVERRIDES: Settings['toolViewDetailLevelByToolName'] = Object.freeze({});
 
 /**
  * A saved setting as the transcript reads it at this density. Compact folds thinking to one line, previews no
@@ -45,7 +49,9 @@ export function applyTranscriptDensityOverlay<K extends TranscriptDensitySetting
     switch (key) {
         case 'sessionThinkingInlinePresentation': return 'summary' as Settings[K];
         case 'transcriptToolCallsCollapsedPreviewCount': return 0 as Settings[K];
-        case 'toolViewDetailLevelDefault': return 'title' as Settings[K];
+        case 'toolViewDetailLevelDefault':
+        case 'toolViewDetailLevelDefaultLocalControl': return 'title' as Settings[K];
+        case 'toolViewDetailLevelByToolName': return NO_TOOL_DETAIL_OVERRIDES as Settings[K];
         default: return value;
     }
 }

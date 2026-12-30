@@ -9,7 +9,7 @@ import { createNativeVoicePcmCaptureHarness } from './nativeVoicePcmCapture';
 import { getSharedVoiceAudioSessionCoordinator } from '@happier-dev/audio-stream-native';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { DaemonVoiceInferenceTtsStreamStartResponseSchema, DaemonVoiceInferenceTtsStreamNextResponseSchema,
-  DaemonVoiceInferenceTtsStreamAckResponseSchema, DaemonVoiceInferenceTtsStreamCancelResponseSchema } from '@happier-dev/protocol/daemon/voiceInference';
+  DaemonVoiceInferenceTtsStreamAckResponseSchema, DaemonVoiceInferenceTtsStreamCancelResponseSchema, type DaemonVoiceInferenceTtsStreamStartResponse } from '@happier-dev/protocol/daemon/voiceInference';
 import { DaemonVoiceSpeechSynthesizeRequestSchema, DaemonVoiceSpeechSynthesizeResponseSchema,
   DaemonVoiceSpeechDownloadChunkResponseSchema, type DaemonVoiceSpeechSynthesizeRequest } from '@happier-dev/protocol/daemon/voiceSpeech';
 import type { VoiceProviderOperationErrorCode } from '@happier-dev/protocol/voice/providerOperations';
@@ -140,7 +140,8 @@ type SpeechReply = { bytes: Uint8Array; mimeType: string; appliedVoice?: Session
   | { errorCode: VoiceProviderOperationErrorCode };
 const speechSynthesizeRpc = vi.fn<(input: DaemonVoiceSpeechSynthesizeRequest) => Promise<SpeechReply>>();
 
-const daemonStreamStartRpc = vi.fn().mockResolvedValue(undefined);
+const daemonStreamStartRpc = vi.fn<(payload: unknown) => Promise<DaemonVoiceInferenceTtsStreamStartResponse | void>>()
+  .mockResolvedValue(undefined);
 
 export function createVoiceSpeechOutputBoundary(input: Readonly<{ getAccount: () => SpeechAccountTransport | Promise<SpeechAccountTransport> }>) {
   currentAccount = input.getAccount;
@@ -213,7 +214,8 @@ export function createVoiceSpeechOutputBoundary(input: Readonly<{ getAccount: ()
       machineRpc.mockImplementation(async (request: { method: string; payload: { requestId?: string; text?: string; segmentIndex?: number } }) => {
         const output = { codec: 'wav', mimeType: 'audio/wav' };
         if (request.method === 'daemon.voiceInference.tts.stream.start') {
-          await daemonStreamStartRpc(request.payload);
+          const response = await daemonStreamStartRpc(request.payload);
+          if (response) return response;
           daemonText = request.payload.text ?? '';
           segmentProduced = false;
           return DaemonVoiceInferenceTtsStreamStartResponseSchema.parse({ ok: true, requestId: request.payload.requestId,

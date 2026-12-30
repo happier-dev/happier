@@ -34,12 +34,12 @@ import {
 } from './mutagen_monitor.mjs';
 import {
   ensureDevTargetSyncProject,
+  resolveDevTargetSourceConnection,
   flushDevTargetSync,
   runDevTargetControlProcess,
 } from './sync_project.mjs';
 import { defaultSpawnProcess as spawnDevTargetProcess, inspectDevTargetSync, runDevTargetCommand, runDevTargetDependencyBootstrap } from './executor.mjs';
 import { startDevTargetRuntime } from './managed_runtime.mjs';
-import { repairRecoverableDevTargetSyncConflicts } from './sync_service.mjs';
 import { projectStackDevTargetRetirement, retireStackDevTarget } from './retirement.mjs';
 import { waitForExpoMetroRunning } from '../expo/expo.mjs';
 import { resolveServerReadyTimeoutMs, waitForServerReady as waitForHappierServerReady } from '../server/server.mjs';
@@ -72,7 +72,7 @@ const NO_TARGET_LIFECYCLE = Symbol('NO_TARGET_LIFECYCLE');
  */
 export async function prepareStackDevTargetSourceReload({ stackName, stackBaseDir, repoDir, placement, args, env, signal, serverRequested, onPhase, onLog, sourceStartRequestId,
   sourceRevisionDescriptorPath, controlPreparation },
-  { runProcess = runDevTargetControlProcess, executorDependencies = {}, transferFile = transferRuntimeFile } = {}) {
+  { executorDependencies = {}, transferFile = transferRuntimeFile } = {}) {
   env = { ...env, HAPPIER_STACK_SYNC_SOURCE_DIR: repoDir, HAPPIER_STACK_PROCESS_KIND: 'infra',
     HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: placement.authority.producerStackName
       ?? basename(placement.authority.producerStackBaseDir) };
@@ -82,16 +82,6 @@ export async function prepareStackDevTargetSourceReload({ stackName, stackBaseDi
     daemon: plan.services.daemon && daemonRequested,
   } })).filter(plan => plan.services.server || plan.services.daemon);
   const producerStackBaseDir = placement.authority.producerStackBaseDir;
-  const sync = await ensureDevTargetSyncProject({ stackBaseDir: producerStackBaseDir, stackName,
-    sourceDir: repoDir, targets: plans.map(plan => plan.target),
-    ownerId: process.pid, allowIndependentBorrow: true, borrowOnly: true, env }, { runProcess });
-  for (const { target } of plans) {
-    if (sync.unhealthyTargets.get(target.name) !== 'unhealthy') continue;
-    await repairRecoverableDevTargetSyncConflicts({ target, stackBaseDir: producerStackBaseDir,
-      sourceDir: repoDir, env: sync.env, signal,
-      onWait: () => onPhase?.(target.name, { phase: 'queued' }) },
-    { runControl: runProcess, runCommand: input => runDevTargetCommand(input, executorDependencies) });
-  }
   const workers = [];
   const cancellation = new AbortController();
   const cancel = () => cancellation.abort(signal.reason);
@@ -707,7 +697,9 @@ export async function startStackDevTargets(
     }
   };
   try {
-    syncProject = await ensureDevTargetSyncProject({
+    // A committed source runtime carries its whole source to the target.
+    syncProject = sourceSnapshot ? resolveDevTargetSourceConnection({ stackBaseDir: syncStackBaseDir, sourceDir, env: infraEnv })
+      : await ensureDevTargetSyncProject({
       stackBaseDir: syncStackBaseDir,
       stackName,
       sourceDir,
@@ -999,9 +991,11 @@ export async function startStackDevTargets(
         if (!deferCompanionPreparation) await beginCredentialSeed();
         beginPhase('bootstrap');
         if (retainedRuntime) {
-          beginPhase('sync');
-          await flushSync({ target, env: mutagenEnv }, { runProcess });
-          beginPhase('bootstrap');
+          if (!sourceSnapshot) {
+            beginPhase('sync');
+            await flushSync({ target, env: mutagenEnv }, { runProcess });
+            beginPhase('bootstrap');
+          }
           if (services.server) {
             const readiness = await ensureRemoteServerDataReady({ target, stackName, stackBaseDir, syncStackBaseDir, env: infraEnv },
               { runCommand, ...(sourceSnapshot ? { runSourceControl: runProcess, sshArgs: openSsh.sshArgs } : {}) });
@@ -1285,10 +1279,6 @@ export async function startStackDevTargets(
           });
         }
         if (refreshSourceRuntime) {
-          // Worker failure can come from stale last-green bytes. Flush the
-          // mirror before the native restart owner prepares current source.
-          beginPhase('sync');
-          await flushSync({ target, env: mutagenEnv }, { runProcess });
           if (retainedSourceRuntime && !retainedSourceRuntime.startedAt) {
             throw new Error(`[dev-targets] ${target.name} source refresh requires an observed runtime incarnation`);
           }

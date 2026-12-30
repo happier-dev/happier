@@ -3,7 +3,6 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { useOptionalDetailsTabOpener } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { createSessionSubagentDetailsTab } from '@/components/sessions/agents/navigation/createSessionSubagentDetailsTab';
-import { resolveSessionSubagentAdvancedRoute } from '@/components/sessions/agents/navigation/resolveSessionSubagentAdvancedRoute';
 import { resolveSessionSubagentFullRoute } from '@/components/sessions/agents/navigation/resolveSessionSubagentFullRoute';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -37,82 +36,55 @@ export function useSessionWorkOpeners(params: Readonly<{
     const openDetailsTab = useOptionalDetailsTabOpener(params.scopeId);
     const { sessionId, serverId, subagents } = params;
 
-    const openSubagentFull = React.useCallback((subagent: SessionSubagent) => {
+    const readSubagentFullPress = React.useCallback((subagent: SessionSubagent) => {
         const route = resolveSessionSubagentFullRoute({ sessionId, serverId, subagent });
-        if (route) router.push(route as never);
+        return route ? () => router.push(route as never) : null;
     }, [router, serverId, sessionId]);
+    const readSubagentPreviewPress = React.useCallback((subagent: SessionSubagent) => {
+        if (deviceType === 'phone' || !subagent.capabilities.canOpen || !openDetailsTab) return readSubagentFullPress(subagent);
+        return () => { openDetailsTab(createSessionSubagentDetailsTab(subagent), { intent: 'preview' }); };
+    }, [deviceType, openDetailsTab, readSubagentFullPress]);
     const openSubagentPreview = React.useCallback((subagent: SessionSubagent) => {
-        if (deviceType === 'phone' || !subagent.capabilities.canOpen) {
-            openSubagentFull(subagent);
-            return;
-        }
-        openDetailsTab?.(createSessionSubagentDetailsTab(subagent), { intent: 'preview' });
-    }, [deviceType, openDetailsTab, openSubagentFull]);
-    const openSubagentAdvanced = React.useCallback((subagent: SessionSubagent) => {
-        const route = resolveSessionSubagentAdvancedRoute({ sessionId, serverId, subagent });
-        if (route) router.push(route as never);
-    }, [router, serverId, sessionId]);
+        readSubagentPreviewPress(subagent)?.();
+    }, [readSubagentPreviewPress]);
 
     const { agentActivity } = params;
-    const readParentRun = React.useCallback((runId: string) => {
-        if (!agentActivity) return null;
-        const run = agentActivity.readExecutionRunEntry(runId);
-        return run ? agentActivity.readSubagentForEntry(run.id) : null;
-    }, [agentActivity]);
     const readParentRunPress = React.useCallback((runId: string) => {
-        const run = readParentRun(runId);
-        return run ? () => openSubagentPreview(run) : undefined;
-    }, [openSubagentPreview, readParentRun]);
-    const canOpenItem = React.useCallback((item: WorkItem) => (
-        item.open.kind !== 'agent_activity' || !item.open.parentRunId || readParentRun(item.open.parentRunId) !== null
-    ), [readParentRun]);
+        const run = agentActivity?.readExecutionRunEntry(runId);
+        const subagent = run ? agentActivity?.readSubagentForEntry(run.id) : null;
+        return subagent ? readSubagentPreviewPress(subagent) ?? undefined : undefined;
+    }, [agentActivity, readSubagentPreviewPress]);
 
-    const openItem = React.useCallback((item: WorkItem) => {
+    const readItemPress = React.useCallback((item: WorkItem): (() => void) | null => {
         const target = item.open;
         switch (target.kind) {
-            case 'session': {
-                const peekSessionId = target.sessionId;
-                if (deviceType === 'phone') {
-                    router.push(buildScopedSessionRouteHref({ sessionId: peekSessionId, serverId }) as never);
-                    return;
+            case 'session':
+                if (deviceType === 'phone' || !openDetailsTab) {
+                    return () => router.push(buildScopedSessionRouteHref({ sessionId: target.sessionId, serverId }) as never);
                 }
-                // The peek's own header says who the Session reports to; the tab names the Session.
-                openDetailsTab?.(createSessionPeekDetailsTab({
-                    sessionId: peekSessionId,
-                    title: item.title,
-                }), { intent: 'preview' });
-                return;
-            }
+                return () => { openDetailsTab(createSessionPeekDetailsTab({ sessionId: target.sessionId, title: item.title }),
+                    { intent: 'preview' }); };
             case 'workflow_run':
-                if (deviceType === 'phone') {
-                    router.push(createWorkflowRunRoute(target.runId, serverId) as never);
-                    return;
+                if (deviceType === 'phone' || !openDetailsTab) {
+                    return () => router.push(createWorkflowRunRoute(target.runId, serverId) as never);
                 }
-                openDetailsTab?.(createWorkflowRunPeekDetailsTab({
-                    runId: target.runId,
-                    serverId,
-                    title: item.title,
-                }), { intent: 'preview' });
-                return;
+                return () => { openDetailsTab(createWorkflowRunPeekDetailsTab({ runId: target.runId, serverId, title: item.title }),
+                    { intent: 'preview' }); };
             case 'action_operation':
-                openActionOperationDetail(target);
-                return;
+                return () => { openActionOperationDetail(target); };
             case 'agent_activity': {
-                if (target.parentRunId) {
-                    readParentRunPress(target.parentRunId)?.();
-                    return;
-                }
-                const subagentId = target.subagentId;
-                const subagent = subagentId ? subagents.find((candidate) => candidate.id === subagentId) ?? null : null;
-                if (subagent) openSubagentPreview(subagent);
-                return;
+                if (target.parentRunId) return readParentRunPress(target.parentRunId) ?? null;
+                const subagent = subagents.find(candidate => candidate.id === target.subagentId);
+                return subagent ? readSubagentPreviewPress(subagent) : null;
             }
         }
-    }, [deviceType, openDetailsTab, openSubagentPreview, readParentRunPress, router, serverId, subagents]);
+    }, [deviceType, openDetailsTab, readSubagentPreviewPress, readParentRunPress, router, serverId, subagents]);
+    const canOpenItem = React.useCallback((item: WorkItem) => readItemPress(item) !== null, [readItemPress]);
+    const openItem = React.useCallback((item: WorkItem) => { readItemPress(item)?.(); }, [readItemPress]);
 
     const showItemInTranscript = React.useCallback((item: WorkItem) => {
         const origin = resolveWorkItemContextActions(item).transcript;
         if (origin) router.push(buildScopedSessionRouteHref(origin) as never);
     }, [router]);
-    return { openItem, canOpenItem, readParentRunPress, showItemInTranscript, openSubagentPreview, openSubagentFull, openSubagentAdvanced };
+    return { openItem, canOpenItem, readParentRunPress, showItemInTranscript, openSubagentPreview, readSubagentFullPress };
 }

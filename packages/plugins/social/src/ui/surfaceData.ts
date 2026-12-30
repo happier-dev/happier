@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { parseQualifiedPluginActionId, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
-import { projectPluginActionRejectionV1, usePluginSurfaceActivity, usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui';
+import { projectPluginActionRejectionV1, usePluginHostReadiness, usePluginSurfaceActivity, usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolArray, defineProtocolNumber, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
@@ -219,6 +219,7 @@ export function projectConnectedSocialAccounts(
     const name = account.displayName ?? accountId;
     return [{
       id: accountId, network, service, handle: name, displayName: name, reconnectRequired: account.status === 'needs_reauth',
+      ...(account.secretLocation === 'broker' ? { secretLocation: account.secretLocation } : {}),
       ...(provider === undefined ? {} : { networkLabel: provider.displayName }),
     }];
   });
@@ -320,6 +321,8 @@ export function useSocialRead<T>(
   enabled = true,
 ) {
   const { active } = usePluginSurfaceActivity();
+  // A Machine that comes back answers what it could not while it was away.
+  const { revision: machineReadmission } = usePluginHostReadiness();
   const [revision, setRevision] = useState(0);
   const [readResult, setReadResult] = useState<{
     host: PluginUiHostApi; read: typeof read; result: PromiseSettledResult<T>; lastValue: T | undefined;
@@ -340,7 +343,7 @@ export function useSocialRead<T>(
       },
     );
     return () => controller.abort();
-  }, [active, enabled, host, read, revision]);
+  }, [active, enabled, host, machineReadmission, read, revision]);
   const current = readResult?.host === host && readResult.read === read ? readResult : undefined;
   return [current?.result, reload, current?.lastValue] as const;
 }
@@ -399,6 +402,32 @@ export function useOptionalPlugins(host: PluginUiHostApi, enabled: boolean) {
   return read?.status === 'fulfilled' ? read.value : undefined;
 }
 
+export function useSocialHistoryChanges(reloadHistory: () => void, historyEnabled = true) {
+  const { active } = usePluginSurfaceActivity();
+  const dataClient = usePluginUiDataClientOrNull();
+  useEffect(() => {
+    if (!active || !historyEnabled || !dataClient) return;
+    const controller = new AbortController();
+    const watches: Readonly<{ dispose(): void }>[] = [];
+    const selections = [
+      { kind: 'kv', key: scheduledPosts.id },
+      { kind: 'collection', collectionId: scheduledPosts.id },
+    ] as const;
+    for (const selection of selections) {
+      void dataClient.watchAccountData(selection, () => {
+        if (!controller.signal.aborted) reloadHistory();
+      }, { signal: controller.signal }).then(opened => {
+        if (controller.signal.aborted) opened.dispose();
+        else watches.push(opened);
+      }).catch(() => { /* The history read still has its ordinary recovery actions. */ });
+    }
+    return () => {
+      controller.abort();
+      for (const watch of watches) watch.dispose();
+    };
+  }, [active, dataClient, historyEnabled, reloadHistory]);
+}
+
 export function useSocialData(host: PluginUiHostApi, historyEnabled: boolean) {
   const [accountsRead, reloadAccounts] = useSocialRead(host, readAccounts);
   const qualifiedAccounts = accountsRead?.status === 'fulfilled' ? accountsRead.value : null;
@@ -411,20 +440,7 @@ export function useSocialData(host: PluginUiHostApi, historyEnabled: boolean) {
   }, [qualifiedAccounts]);
   const [profilesRead] = useSocialRead(host, readProfiles);
   const [historyRead, reloadHistory, historyRows] = useSocialRead(host, readHistory, historyEnabled);
-  const { active } = usePluginSurfaceActivity();
-  const dataClient = usePluginUiDataClientOrNull();
-  useEffect(() => {
-    if (!active || !historyEnabled || !dataClient) return;
-    const controller = new AbortController();
-    let watch: Readonly<{ dispose(): void }> | undefined;
-    void dataClient.watchAccountData({ kind: 'kv', key: scheduledPosts.id }, () => {
-      if (!controller.signal.aborted) reloadHistory();
-    }, { signal: controller.signal }).then(opened => {
-      if (controller.signal.aborted) opened.dispose();
-      else watch = opened;
-    }).catch(() => { /* The history read still has its ordinary recovery actions. */ });
-    return () => { controller.abort(); watch?.dispose(); };
-  }, [active, dataClient, historyEnabled, reloadHistory]);
+  useSocialHistoryChanges(reloadHistory, historyEnabled);
   const namesNeeded = historyRead?.status === 'fulfilled' && historyRead.value.some(row => row.automation?.project?.machineId);
   const [machineNamesRead] = useSocialRead(host, readMachineNames, namesNeeded);
   const retryFailedReads = useCallback(() => {
@@ -462,14 +478,20 @@ export function automationProject(automation: Automation | null | undefined): So
     ...(project.workspaceRefId === undefined ? {} : { workspaceRefId: project.workspaceRefId }) };
 }
 
-/** The projects the queue already schedules from, most recently used first, each once. */
-export function scheduleProjects(rows: readonly HistoryRow[]): readonly SocialScheduleProject[] {
+/** Most recently used Projects first, with current saved addresses where available. */
+export function scheduleProjects(
+  rows: readonly HistoryRow[],
+  accountProjects: readonly SocialScheduleProject[] = [],
+): readonly SocialScheduleProject[] {
+  const keyOf = (project: SocialScheduleProject) => JSON.stringify([project.machineId, project.directory]);
   const seen = new Map<string, SocialScheduleProject>();
   for (const row of [...rows].sort((left, right) => right.scheduledAt - left.scheduledAt)) {
     const project = automationProject(row.automation);
-    const key = project && JSON.stringify([project.machineId, project.directory]);
-    if (project && key && !seen.has(key)) seen.set(key, project);
+    if (!project) continue;
+    const key = keyOf(project);
+    if (!seen.has(key)) seen.set(key, project);
   }
+  for (const project of accountProjects) seen.set(keyOf(project), project);
   return [...seen.values()];
 }
 

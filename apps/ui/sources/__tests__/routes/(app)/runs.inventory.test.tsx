@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto';
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -16,7 +17,8 @@ import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtu
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ExecutionRunGetRequestSchema } from '@happier-dev/protocol/execution/runs/index';
 
 const routerMock = createExpoRouterMock();
 installRouteRootCommonModuleMocks({ router: () => routerMock.module });
@@ -24,9 +26,16 @@ vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/ico
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 // A reachable daemon has no Runs; inventory and Account owners remain real.
-installSessionActionRpcBoundary(async request => {
+const getRun = vi.fn((_target: string, _runId: string, _serverUrl?: string) => ({
+    ok: false, errorCode: 'execution_run_not_found', error: 'Not found',
+}));
+installSessionActionRpcBoundary(async (request, context) => {
     const method = request.method.slice(request.method.indexOf(':') + 1);
     if (method === RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST) return { runs: [] };
+    if (method === SESSION_RPC_METHODS.EXECUTION_RUN_GET) {
+        return getRun(request.method.slice(0, request.method.indexOf(':')), ExecutionRunGetRequestSchema.parse(request.params).runId,
+            context.serverUrl?.replace(/\/+$/, ''));
+    }
     if (method === RPC_METHODS.CAPABILITIES_DESCRIBE) return EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE;
     throw Object.assign(new Error('Fixture method unavailable'), { code: 'RPC_METHOD_NOT_AVAILABLE' });
 });
@@ -94,6 +103,7 @@ it('does not offer revoked machines that the Machines inventory excludes', async
 });
 
 it('reads a retained Runs destination scope instead of another browser destination scope', async () => {
+    getRun.mockClear();
     const profileId = await homes.addHome({ name: 'Retained', serverIdentityId: 'srv_runs_retained',
         serverUrl: 'https://runs-retained.test', accountId: 'runs-account', currentAccount: true });
     const machine = createMachineFixture({ activeAt: Date.now() });
@@ -103,7 +113,12 @@ it('reads a retained Runs destination scope instead of another browser destinati
     routerMock.state.router.setParams({ serverId: 'srv_another_destination', machineId: machine.id, runId: 'run-a' });
     const Runs = (await import('@/app/(app)/runs')).default;
     const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+    await import('@/components/sessions/runs/details/SessionExecutionRunDetailsView');
     const screen = await renderScreen(<DestinationInstanceHost tabId="retained-runs" ref={{ kind: 'runs', params: { serverId: 'srv_runs_retained', machineId: machine.id, runId: 'run-a' } }}
         pathname="/runs" focused visible navigation={{ push: () => {}, replace: () => {}, back: () => {} }}><Runs /></DestinationInstanceHost>);
-    await waitForHomeGovernance(() => expect(screen.findHostByTestId('runs.open-machine')).not.toBeNull());
+    await waitForHomeGovernance(async () => {
+        await act(async () => {});
+        expect(screen.findByTestId('session-run-details-gone')).not.toBeNull();
+    });
+    expect(getRun).toHaveBeenCalledWith(machine.id, 'run-a', 'https://runs-retained.test');
 });

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as privacyKit from "privacy-kit";
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, FeaturesResponseSchema, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol";
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, FeaturesResponseSchema, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0 } from "@happier-dev/protocol";
 import tweetnacl from "tweetnacl";
 import { createHash } from "node:crypto";
 import { request as requestHttp } from 'node:http';
@@ -8,6 +8,7 @@ import { Readable } from 'node:stream';
 import { readFiniteTransferConfig } from '@happier-dev/transfers/node';
 import { readPrivateFile } from "@/storage/blob/files";
 import * as privateFiles from '@/storage/blob/files';
+import * as logging from '@/utils/logging/log';
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -18,12 +19,14 @@ import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity
 import { registerAccountEncryptionRoutes } from "@/app/api/routes/account/registerAccountEncryptionRoutes";
 import { createAuthenticatedTestApp, withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { artifactsRoutes } from "@/app/api/routes/artifacts/artifactsRoutes";
+import { kvRoutes } from "@/app/api/routes/kv/kvRoutes";
 import { readArtifactRecipientCensusInTx } from "./artifactAccessService";
-import { createArtifact, updateArtifact } from './artifactWriteService';
+import { createArtifact, updateArtifact, updateArtifactTx } from './artifactWriteService';
 import { listArtifactRevisionHeaders } from './artifactRevisionService';
 import { eventRouter } from '@/app/events/connectionEventRouter';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
-import { storePlainArtifactDbBytes } from './artifactStoredContent';
+import { openArtifactStoredContentBytes, preparePlainArtifactTeamTransfersInTx, storePlainArtifactDbBytes } from './artifactStoredContent';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { deleteAccountForErasure } from "@/app/plugins/data/accountDataErase";
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { createAccountArtifactStore } from '../../../../cli/src/api/artifacts/accountArtifactStore';
@@ -47,6 +50,112 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
     const headers = (accountId: string) => ({ "x-test-user-id": accountId,
         "x-happier-account-stored-content-protocol": String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) });
     const body = (value: string) => encodePlainArtifactStoredContent({ body: value });
+
+    it.each(['plain', 'e2ee'] as const)('keeps a private returned Artifact outside %s Session grants', async mode => {
+        const createAccount = () => mode === 'e2ee' ? createEnrolledE2eeFixtureAccount() : db.account.create({ data: { encryptionMode: mode } });
+        const owner = await createAccount();
+        const guest = await createAccount();
+        const session = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: mode } });
+        const artifactId = crypto.randomUUID();
+        const url = `/v1/artifacts/${artifactId}`;
+        const returned = { v: 1, at: 1, by: { kind: 'session', id: session.id }, forSessionId: session.id };
+        const { resolveEffectiveSessionAccess } = await import('@/app/session/access/sessionAccess');
+        const { createPresentUserSessionAccessAuthentication } = await import('@/app/session/access/sessionAccessAuthentication.testkit');
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            if (mode === 'plain') {
+                expect((await app.inject({ method: 'POST', url: '/v1/artifacts', headers: headers(owner.id), payload: {
+                    id: artifactId, header: encodePlainArtifactStoredContent({ title: 'Private return', returned }),
+                    body: body('Private picture'), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                } })).statusCode).toBe(200);
+                expect((await app.inject({ method: 'POST', url, headers: headers(owner.id), payload: {
+                    body: body('New edition'), expectedBodyVersion: 1,
+                } })).statusCode).toBe(200);
+            } else {
+                const key = tweetnacl.randomBytes(32);
+                const ownerEnvelope = await sealEnrolledRecipientKey(owner.id, key, 'artifact');
+                const seal = async (value: object) => privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(value, key));
+                const header = await seal({ title: 'Private return', returned });
+                expect((await app.inject({ method: 'POST', url: '/v1/artifacts', headers: headers(owner.id), payload: {
+                    id: artifactId, header, body: await seal({ body: 'Private picture' }),
+                    dataEncryptionKey: ownerEnvelope.encryptedDataKey,
+                    expectedOwnerContentPublicKeyFingerprint: ownerEnvelope.recipientContentPublicKeyFingerprint,
+                } })).statusCode).toBe(200);
+                expect((await app.inject({ method: 'POST', url, headers: headers(owner.id), payload: {
+                    body: await seal({ body: 'New edition' }), expectedBodyVersion: 1,
+                } })).statusCode).toBe(200);
+            }
+            const exact = (accountId: string) => app.inject({ url, headers: headers(accountId) });
+            const revision = (accountId: string) => app.inject({ url: `${url}/revisions/1`, headers: headers(accountId) });
+            const batch = (accountId: string, projection?: 'headers') => app.inject({
+                method: 'POST', url: '/v1/artifacts/read', headers: headers(accountId),
+                payload: { artifactIds: [artifactId], ...(projection ? { projection } : {}) },
+            });
+            const list = (accountId: string) => app.inject({ url: '/v1/artifacts', headers: headers(accountId) });
+            expect((await exact(owner.id)).json()).toMatchObject({ id: artifactId, bodyVersion: 2 });
+            expect((await revision(owner.id)).json()).toMatchObject({ bodyVersion: 1 });
+            expect((await batch(owner.id)).json()).toMatchObject({ items: [{ artifactId, ok: true }] });
+            expect((await list(owner.id)).json()).toMatchObject([{ id: artifactId }]);
+            for (const accessLevel of ['view', 'edit', 'admin'] as const) {
+                await db.sessionGrant.upsert({
+                    where: { sessionId_accountId: { sessionId: session.id, accountId: guest.id } },
+                    create: { sessionId: session.id, accountId: guest.id, principalKind: 'account', createdByAccountId: owner.id, accessLevel },
+                    update: { accessLevel },
+                });
+                expect(await inTx(tx => resolveEffectiveSessionAccess(tx, { sessionId: session.id, accountId: guest.id,
+                    authentication: createPresentUserSessionAccessAuthentication() }))).toMatchObject({ level: accessLevel });
+                const inventory = await list(guest.id);
+                expect(inventory.statusCode).toBe(200);
+                expect(inventory.json()).toEqual([]);
+                for (const response of [await exact(guest.id), await revision(guest.id)]) {
+                    expect(response.statusCode).toBe(404);
+                    expect(response.json()).toEqual({ error: 'Artifact not found' });
+                }
+                for (const projection of [undefined, 'headers'] as const) {
+                    const response = await batch(guest.id, projection);
+                    expect(response.statusCode).toBe(200);
+                    expect(response.json()).toEqual({ ...(projection ? { projection } : {}), items: [
+                        { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false },
+                    ] });
+                }
+            }
+        });
+    });
+
+    it('opens the returned revision after deleting the worker and lead Sessions and their attached Run history', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const [worker, lead] = await Promise.all(['worker', 'lead'].map(tag => db.session.create({
+            data: { accountId: owner.id, tag: crypto.randomUUID() + tag, metadata: '{}', encryptionMode: 'plain' },
+        })));
+        const runId = crypto.randomUUID();
+        const message = await db.sessionMessage.create({ data: {
+            sessionId: worker.id, sidechainId: `${runId}-sidechain`, seq: 1, messageRole: 'agent', content: { t: 'plain', v: { role: 'agent', text: 'Run history' } },
+        } });
+        const { deleteOwnedSession } = await import('@/app/session/delete/deleteOwnedSession');
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const urls = [];
+            for (const by of [{ kind: 'session', id: worker.id }, { kind: 'execution_run', id: runId, sessionId: worker.id }]) {
+                const artifactId = crypto.randomUUID();
+                const url = `/v1/artifacts/${artifactId}`;
+                const header = encodePlainArtifactStoredContent({ title: 'Return', returned: { v: 1, at: 1, by, forSessionId: lead.id } });
+                expect((await app.inject({ method: 'POST', url: '/v1/artifacts', headers: headers(owner.id), payload: {
+                    id: artifactId, header, body: body('Returned edition'), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                } })).statusCode).toBe(200);
+                expect((await app.inject({ method: 'POST', url, headers: headers(owner.id), payload: {
+                    body: body('Later edition'), expectedBodyVersion: 1,
+                } })).statusCode).toBe(200);
+                urls.push({ url, header });
+            }
+            expect(await db.sessionMessage.findUnique({ where: { id: message.id } })).not.toBeNull();
+            for (const session of [worker, lead]) {
+                expect(await deleteOwnedSession({ sessionId: session.id, ownerAccountId: owner.id, reason: 'user_request' })).toEqual({ ok: true });
+                expect(await db.sessionMessage.findUnique({ where: { id: message.id } })).toBeNull();
+                for (const { url, header } of urls) {
+                    expect((await app.inject({ url, headers: headers(owner.id) })).json()).toMatchObject({ header, bodyVersion: 2, body: body('Later edition') });
+                    expect((await app.inject({ url: `${url}/revisions/1`, headers: headers(owner.id) })).json()).toMatchObject({ bodyVersion: 1, body: body('Returned edition') });
+                }
+            }
+        });
+    });
 
     it.each(['plain', 'e2ee'] as const)('keeps durable approval history but settles live-only input out of the %s head and revisions (DBW R17)', async mode => {
         const custody = mode === 'e2ee' ? await createRotatedE2eeAccount() : null;
@@ -108,6 +217,311 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
                         expect(await db.artifactRevision.count({ where: { artifactId } })).toBe(0);
                     }
                 }
+            });
+        } finally { await app.close(); }
+    });
+
+    it('rebinds sealed head and revision bytes to the Team without changing Artifact history', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Deployment custodians' } });
+        const artifactId = crypto.randomUUID();
+        const kind = DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1;
+        const dataEncryptionKey = privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER);
+        const plain = (value: object) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
+        const header = plain({ title: 'Environment' });
+        const head = plain({ body: 'head', future: { v: 2 } });
+        const history = plain({ body: 'history' });
+        const provenance = (bodyVersion: number) => plain({ v: 1, artifactId, bodyVersion,
+            provenance: { savedBy: { kind: 'person', accountId: account.id } } });
+        const seal = (field: 'header' | 'body' | 'provenance', content: Uint8Array) =>
+            storePlainArtifactDbBytes({ accountId: account.id, artifactId, field, content })!;
+        const before = await db.artifact.create({ data: { id: artifactId, accountId: account.id, kind, dataEncryptionKey,
+            header: seal('header', header), headerVersion: 4, body: seal('body', head), bodyVersion: 3,
+            provenance: seal('provenance', provenance(3)), seq: 9, updatedAt: new Date('2026-01-02T03:04:05.000Z'),
+            lastUpdateOperation: 'retained-operation', grants: { create: { principalKind: 'team', teamId: team.id, accessLevel: 'admin' } },
+            revisions: { create: { bodyVersion: 1, body: seal('body', history), provenance: seal('provenance', provenance(1)) } },
+        }, include: { grants: true, revisions: true } });
+
+        // A move must keep already sealed records sealed even after an operator changes the default for new writes.
+        const setting = 'HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST';
+        const previous = process.env[setting];
+        process.env[setting] = 'none';
+        try {
+            await inTx(async tx => {
+                const prepared = await preparePlainArtifactTeamTransfersInTx(tx, account.id, new Map([[artifactId, team.id]]));
+                expect(prepared.ok).toBe(true);
+                if (!prepared.ok) throw new Error('Artifact handover was refused');
+                expect(await tx.artifact.findUniqueOrThrow({ where: { id: artifactId }, select: { accountId: true, ownerTeamId: true } }))
+                    .toEqual({ accountId: account.id, ownerTeamId: null });
+                await prepared.apply();
+            });
+        } finally {
+            if (previous === undefined) delete process.env[setting];
+            else process.env[setting] = previous;
+        }
+
+        const after = await db.artifact.findUniqueOrThrow({ where: { id: artifactId }, include: { grants: true, revisions: true } });
+        expect(after).toMatchObject({ accountId: null, ownerTeamId: team.id, teamEncryptionMode: 'plain', kind,
+            dataEncryptionKey, headerVersion: 4, bodyVersion: 3, seq: 9, updatedAt: before.updatedAt,
+            lastUpdateOperation: before.lastUpdateOperation, grants: before.grants });
+        expect(after.revisions).toMatchObject([{ bodyVersion: 1, createdAt: before.revisions[0]?.createdAt }]);
+        const check = (field: 'header' | 'body' | 'provenance', content: Uint8Array, expected: Uint8Array) => {
+            const input = { artifactId, dataEncryptionKey, mode: 'plain' as const, field, content };
+            expect(openArtifactStoredContentBytes({ ...input, owner: { kind: 'team', teamId: team.id } })).toEqual(expected);
+            expect(openArtifactStoredContentBytes({ ...input, accountId: account.id })).toBeNull();
+        };
+        check('header', after.header, header);
+        check('body', after.body, head);
+        check('provenance', after.provenance!, provenance(3));
+        check('body', after.revisions[0]!.body, history);
+        check('provenance', after.revisions[0]!.provenance!, provenance(1));
+    });
+
+    it('lets the owning Team manager update hosted Plain Deployment content', async () => {
+        const manager = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const editor = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Deployment custodians', memberships: { create: [
+            { accountId: manager.id, role: 'owner' }, { accountId: editor.id, role: 'member' },
+        ] } } });
+        const artifactId = crypto.randomUUID();
+        const owner = { kind: 'team' as const, teamId: team.id };
+        const dataEncryptionKey = privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER);
+        const plain = (value: object) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
+        const store = (field: 'header' | 'body', content: Uint8Array) => storePlainArtifactDbBytes({ owner, artifactId, field, content })!;
+        await db.artifact.create({ data: { id: artifactId, ownerTeamId: team.id, teamEncryptionMode: 'plain', dataEncryptionKey,
+            kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+            header: store('header', plain({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Environment' })),
+            body: store('body', plain({ body: 'first' })),
+            grants: { create: { principalKind: 'account', accountId: editor.id, accessLevel: 'edit' } },
+        } });
+        const content = plain({ body: 'next' });
+        const update = (actorUserId: string) => inTx(tx => updateArtifactTx(tx, {
+            actorUserId, artifactId, hostedDeploymentContent: true, body: { bytes: content, expectedVersion: 0 },
+        }));
+        expect(await update(editor.id)).toEqual({ ok: false, error: 'invalid-params' });
+        expect(await update(manager.id)).toMatchObject({ ok: true, didWrite: true });
+        const stored = await db.artifact.findUniqueOrThrow({ where: { id: artifactId } });
+        expect(stored.bodyVersion).toBe(1);
+        expect(openArtifactStoredContentBytes({ owner, artifactId, mode: 'plain', dataEncryptionKey, field: 'body', content: stored.body }))
+            .toEqual(content);
+    });
+
+    it("opens an editor's first private save details for another reader who already holds the item's key", async () => {
+        const [owner, editor, reader] = [await createRotatedE2eeAccount(), await createRotatedE2eeAccount(), await createRotatedE2eeAccount()];
+        const team = await db.team.create({ data: { name: 'Shared plans' } });
+        const serverIdentityId = await getOrCreateServerIdentityId();
+        const app = createAuthenticatedTestApp();
+        app.addHook('onRequest', async request => {
+            const payload = String(request.headers.authorization).split('.')[1] ?? '';
+            request.headers['x-test-user-id'] = JSON.parse(Buffer.from(payload, 'base64url').toString()).sub;
+        });
+        artifactsRoutes(app);
+        kvRoutes(app);
+        registerAccountEncryptionRoutes(app);
+        const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+        try {
+            await runWithServerHttpBaseUrl(origin, async () => {
+                const storeOf = (account: typeof owner) => createAccountArtifactStore({ serverIdentityId, getAccountEncryptionMode: async () => 'e2ee',
+                    credentials: { token: `fixture.${Buffer.from(JSON.stringify({ sub: account.accountId })).toString('base64url')}.signature`,
+                        encryption: { type: 'dataKey', publicKey: account.retiredContent.publicKey, machineKey: account.retiredContent.secretKey,
+                            contentRoot: account.rotatedRoot } } });
+                // Content of a Team's Project: whoever can open it passes its key on to the people the Home names.
+                const header = { kind: 'prompt_doc.v2', title: 'Plan', projectSource: { id: 'project', owner: { kind: 'team', teamId: team.id } } };
+                const { artifactId } = await storeOf(owner).create({ header, body: 'first' });
+                for (const [account, accessLevel] of [[editor, 'edit'], [reader, 'view']] as const) {
+                    await db.artifactGrant.create({ data: { principalKind: 'account', artifactId, accountId: account.accountId, accessLevel, createdByAccountId: owner.accountId } });
+                }
+                await storeOf(owner).prepareRecipients([artifactId]);
+                const readerCopy = () => db.artifactKeyEnvelope.findUniqueOrThrow({ where: { artifactId_recipientAccountId: { artifactId, recipientAccountId: reader.accountId } } });
+                const before = await readerCopy();
+                expect(before.encryptedProvenanceDataKey).toBeNull();
+                expect((await db.artifact.findUniqueOrThrow({ where: { id: artifactId } })).provenanceDataEncryptionKey).toBeNull();
+
+                const opened = (await storeOf(editor).read(artifactId, { includeSharedAudience: false }))!;
+                const savedBy = { kind: 'person' as const, accountId: editor.accountId };
+                expect(await storeOf(editor).update({ artifactId, expectedRevision: opened.revision, header: opened.header, body: 'second', savedBy }))
+                    .toMatchObject({ ok: true });
+
+                const after = await readerCopy();
+                expect(Buffer.from(after.encryptedDataKey).equals(Buffer.from(before.encryptedDataKey))).toBe(true);
+                expect(after.encryptedProvenanceDataKey).not.toBeNull();
+                for (const account of [reader, owner, editor]) {
+                    expect(await storeOf(account).read(artifactId, { includeSharedAudience: false, prepareRecipients: false }))
+                        .toMatchObject({ body: 'second', provenance: { savedBy } });
+                }
+            });
+        } finally { await app.close(); }
+    });
+
+    it('shows encrypted Team revisions to their editor with session-free Agent attribution', async () => {
+        const { artifactWriteAttributionFromActionContextV1 } = await import('@happier-dev/protocol/artifacts/artifactBinaryV1');
+        const { DESIGN_WORK_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const { createCliArtifactActions } = await import('../../../../cli/src/session/actions/artifactActions');
+        const { readDesignWorkDocument } = await import('../../../../../packages/plugins/design/src/ui/designArtifactReads');
+        const { DesignWorkV1Schema, deriveObservedDesignLayerUndo, editDesignWorkLayers } = await import('../../../../../packages/plugins/design/src/artifacts/designWorkV1');
+        const { reconcileObservedDesignSaves } = await import('../../../../../packages/plugins/design/src/ui/editor/designLayerHistory');
+        const [owner, member] = await Promise.all([createRotatedE2eeAccount({ seed: 70 }), createRotatedE2eeAccount({ seed: 71 })]);
+        const team = await db.team.create({ data: { name: 'Design Team', memberships: { create: [
+            { accountId: owner.accountId, role: 'owner' }, { accountId: member.accountId, role: 'member' },
+        ] } } });
+        const serverIdentityId = await getOrCreateServerIdentityId();
+        const app = createAuthenticatedTestApp();
+        app.addHook('onRequest', async request => {
+            const payload = String(request.headers.authorization).split('.')[1] ?? '';
+            request.headers['x-test-user-id'] = JSON.parse(Buffer.from(payload, 'base64url').toString()).sub;
+        });
+        artifactsRoutes(app);
+        kvRoutes(app);
+        registerAccountEncryptionRoutes(app);
+        const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+        try {
+            await runWithServerHttpBaseUrl(origin, async () => {
+                const storeOf = (account: typeof owner) => createAccountArtifactStore({ serverIdentityId, getAccountEncryptionMode: async () => 'e2ee',
+                    credentials: { token: `fixture.${Buffer.from(JSON.stringify({ sub: account.accountId })).toString('base64url')}.signature`,
+                        encryption: { type: 'dataKey', publicKey: account.retiredContent.publicKey, machineKey: account.retiredContent.secretKey,
+                            contentRoot: account.rotatedRoot } } });
+                const memberStore = storeOf(member);
+                const ownerStore = storeOf(owner);
+                const sessionId = crypto.randomUUID();
+                const author = { kind: 'agent', accountId: member.accountId, sessionId };
+                const attribution = artifactWriteAttributionFromActionContextV1({
+                    authority: 'present_user', surface: 'ui', runtimeAccountId: member.accountId,
+                    approvedActionReplay: { artifactId: crypto.randomUUID(), origin: {
+                        surface: 'agent', accountId: member.accountId, caller: { kind: 'session', sessionId },
+                    } },
+                }, true);
+                expect(attribution).toEqual({ authorityCeiling: 'account_automation', savedBy: author });
+                const header = { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Design' };
+                const design = (text: string, frameRevision: number) => DesignWorkV1Schema.parse({
+                    v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['desktop'], viewports: [], themeModes: [], assets: [],
+                    nodes: { desktop: { kind: 'frame', title: 'Desktop', children: [] } },
+                    frames: { desktop: { frameId: 'desktop', frameRevision, styles: {}, stylesheet: '',
+                        layerTree: { roots: ['label'], nodes: { label: { kind: 'text', text } } } } },
+                });
+                const saveTwice = async (artifactId: string) => {
+                    const initial = await memberStore.read(artifactId, { prepareRecipients: false });
+                    const before = initial?.revision;
+                    if (!initial || !before) throw new Error('Expected the member to open the Design');
+                    for (let step = 1; step <= 2; step++) {
+                        const saved = await memberStore.update({ artifactId, expectedRevision: { ...before,
+                            headerVersion: before.headerVersion + step - 1, bodyVersion: before.bodyVersion + step - 1 },
+                            header: initial.header, body: `Agent save ${step}`, ...attribution });
+                        expect(saved).toMatchObject({ ok: true, revision: { bodyVersion: before.bodyVersion + step } });
+                    }
+                };
+                const personal = await memberStore.create({ header, body: 'Original' });
+                await saveTwice(personal.artifactId);
+                const checkAuthors = async (store: typeof ownerStore, artifactId: string, reader: string, teamOwned = false) => {
+                    const expected = teamOwned ? { bodySavedBy: { kind: 'agent', accountId: member.accountId } }
+                        : { provenance: { savedBy: author } };
+                    const latest = await store.read(artifactId, { prepareRecipients: false });
+                    const retained = await store.read(artifactId, { prepareRecipients: false, bodyVersion: 2 });
+                    const history = await store.revisions.list({ artifactId });
+                    if (teamOwned) {
+                        expect.soft(latest?.bodySavedBy, reader).toStrictEqual({ kind: 'agent', accountId: member.accountId });
+                    } else {
+                        expect.soft(latest?.bodySavedBy, reader).toBeUndefined();
+                    }
+                    expect.soft(latest, `${reader} head`).toMatchObject({ body: 'Agent save 2', ...expected });
+                    expect.soft(retained, `${reader} exact version`).toMatchObject({ body: 'Agent save 1', ...expected });
+                    expect.soft(history, `${reader} revision list`).toMatchObject({ revisions: expect.arrayContaining([
+                        expect.objectContaining({ bodyVersion: 2, ...expected }),
+                    ]) });
+                };
+                await checkAuthors(memberStore, personal.artifactId, 'Personal Account');
+                const shared = await ownerStore.create({ owner: { kind: 'team', teamId: team.id }, header, body: 'Original',
+                    savedBy: { kind: 'person', accountId: owner.accountId } });
+                await db.artifactGrant.create({ data: { principalKind: 'team', teamId: team.id, artifactId: shared.artifactId,
+                    accessLevel: 'edit', createdByAccountId: owner.accountId } });
+                const editorEnvelope = await db.artifactKeyEnvelope.findUniqueOrThrow({ where: {
+                    artifactId_recipientAccountId: { artifactId: shared.artifactId, recipientAccountId: member.accountId },
+                } });
+                expect(editorEnvelope.encryptedProvenanceDataKey).toBeNull();
+                await saveTwice(shared.artifactId);
+                await checkAuthors(memberStore, shared.artifactId, 'Team editor', true);
+                await checkAuthors(ownerStore, shared.artifactId, 'Team owner', true);
+
+                const work = await ownerStore.create({ owner: { kind: 'team', teamId: team.id }, header,
+                    body: JSON.stringify(design('Original', 1)) });
+                await db.artifactGrant.create({ data: { principalKind: 'team', teamId: team.id, artifactId: work.artifactId,
+                    accessLevel: 'edit', createdByAccountId: owner.accountId } });
+                const action = createCliArtifactActions({ store: memberStore, beforeDelete: async () => {},
+                    resolvePublishCaller: async () => null });
+                const signal = new AbortController().signal;
+                const readWork = async (revision?: { headerVersion: number; bodyVersion: number }) => {
+                    const { artifact, work: opened, savedBy } = await readDesignWorkDocument((_id, input) => action({
+                        actionId: 'artifact.get', input, signal, readOnly: true,
+                        context: { authority: 'present_user', surface: 'ui', runtimeAccountId: member.accountId },
+                    }), undefined, work.artifactId, { revision }, { signal });
+                    return { revision: artifact.revision, work: opened, savedBy };
+                };
+                const save = async (store: typeof ownerStore, expectedRevision: Awaited<ReturnType<typeof readWork>>['revision'],
+                    text: string, actor: typeof attribution) => {
+                    const result = await store.update({ artifactId: work.artifactId, expectedRevision, header,
+                        body: JSON.stringify(design(text, expectedRevision.bodyVersion + 1)), ...actor });
+                    if (!result.ok) throw new Error(result.error);
+                    return result.revision;
+                };
+                const original = await readWork();
+                const typedRevision = await save(memberStore, original.revision, 'Typed by the member',
+                    { savedBy: { kind: 'person', accountId: member.accountId } });
+                const typed = await readWork();
+                const firstAgentRevision = await save(memberStore, typedRevision, 'First Agent change', attribution);
+                await save(memberStore, firstAgentRevision, 'Second Agent change', attribution);
+                const latest = await readWork();
+                type AgentSave = NonNullable<ReturnType<typeof deriveObservedDesignLayerUndo>>;
+                const undoSteps: { bodyVersion: number; step: AgentSave }[] = [];
+                const reconcile = (previous: typeof typed, opened: typeof typed) => reconcileObservedDesignSaves({
+                    previous: previous.work, previousBodyVersion: previous.revision.bodyVersion, opened,
+                    selfAccountId: member.accountId, readHistoricalWork: readWork, isCurrent: () => true,
+                    recordRestore: () => { throw new Error('Expected an inverse for an Agent text edit'); },
+                    recordAgentEdit: (step, revision) => undoSteps.push({ bodyVersion: revision.bodyVersion - 1, step }),
+                    invalidateOverlaps: () => {},
+                });
+                await reconcile(typed, latest);
+
+                let head = latest;
+                for (const previous of [firstAgentRevision, typedRevision]) {
+                    const undo = undoSteps.pop();
+                    expect(undo?.bodyVersion).toBe(previous.bodyVersion);
+                    if (!undo) throw new Error('Expected the Agent save to be undoable');
+                    const retained = await readWork(previous);
+                    const { frameId, inverse } = undo.step;
+                    const { work: restored } = editDesignWorkLayers(head.work, frameId, inverse, head.revision.bodyVersion + 1);
+                    expect(restored.frames[frameId]?.layerTree).toEqual(retained.work.frames[frameId]?.layerTree);
+                    const writeAsOwner = createCliArtifactActions({ store: ownerStore, beforeDelete: async () => {},
+                        resolvePublishCaller: async () => null });
+                    const result = await writeAsOwner({
+                        actionId: 'artifact.update', readOnly: false, signal,
+                        input: { artifactId: work.artifactId, expectedRevision: head.revision, header,
+                            body: JSON.stringify(restored), restoredFromBodyVersion: retained.revision.bodyVersion },
+                        context: { authority: 'present_user', surface: 'ui', runtimeAccountId: owner.accountId },
+                    });
+                    expect(result, JSON.stringify(result)).toHaveProperty('revision.bodyVersion', head.revision.bodyVersion + 1);
+                    const restoredForOwner = await ownerStore.read(work.artifactId, { prepareRecipients: false });
+                    expect(restoredForOwner?.provenance).toMatchObject({
+                        savedBy: { kind: 'person', accountId: owner.accountId },
+                        restoredFromBodyVersion: retained.revision.bodyVersion,
+                    });
+                    const restoredForEditor = await memberStore.read(work.artifactId, { prepareRecipients: false });
+                    expect(restoredForEditor?.bodySavedBy).toEqual({ kind: 'person', accountId: owner.accountId });
+                    expect(restoredForEditor?.provenance?.restoredFromBodyVersion).toBeUndefined();
+                    head = await readWork();
+                }
+                expect(undoSteps).toHaveLength(0);
+                expect(head.work.frames.desktop?.layerTree?.nodes.label).toMatchObject({ text: 'Typed by the member' });
+
+                const otherAuthor = artifactWriteAttributionFromActionContextV1({
+                    authority: 'present_user', surface: 'ui', runtimeAccountId: owner.accountId,
+                    approvedActionReplay: { artifactId: crypto.randomUUID(), origin: {
+                        surface: 'agent', accountId: owner.accountId, caller: { kind: 'session', sessionId: crypto.randomUUID() },
+                    } },
+                }, true);
+                await save(ownerStore, head.revision, 'Other person’s Agent change', otherAuthor);
+                const other = await readWork();
+                expect(other.savedBy).toEqual({ kind: 'agent', accountId: owner.accountId });
+                await reconcile(head, other);
+                expect(undoSteps).toHaveLength(0);
             });
         } finally { await app.close(); }
     });
@@ -321,7 +735,7 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
         });
     });
 
-    it('retains Account custody while a private candidate write is pending and erases after its terminal discard', async () => {
+    it.each([false, true])('erases the Account during a held upload; the late upload removes its own file (storage refuses: %s)', async storageRefuses => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const id = crypto.randomUUID();
         const blobId = crypto.randomUUID();
@@ -338,6 +752,8 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
             await paused;
             await write(key, content);
         });
+        const refuseDelete = vi.spyOn(privateFiles, 'deletePrivateFile');
+        const warning = vi.spyOn(logging, 'warn');
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
             const request = Promise.resolve(app.inject({ method: 'POST', url: '/v1/artifacts/content/binary', headers: headers(owner.id), payload: {
                 id, header: encodePlainArtifactStoredContent({ title: 'Pending upload' }),
@@ -348,21 +764,26 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
             } }));
             try {
                 await entered;
-                await expect(deleteAccountForErasure({ accountId: owner.id })).resolves.toEqual({
-                    status: 'failed', code: 'account_erasure_upload_pending',
-                });
-                expect(await db.account.findUnique({ where: { id: owner.id } })).toMatchObject({ status: 'active', tokenEpoch: owner.tokenEpoch });
-                expect(await db.uploadedFile.count({ where: { accountId: owner.id, path: storageKey } })).toBe(1);
-                releaseWrite();
-                expect((await request).statusCode).toBe(200);
-                await expect(readPrivateFile(storageKey)).resolves.toBeInstanceOf(Uint8Array);
-                expect(await db.uploadedFile.count({ where: { accountId: owner.id } })).toBe(0);
                 await expect(deleteAccountForErasure({ accountId: owner.id })).resolves.toMatchObject({ status: 'deleted' });
-                await expect(readPrivateFile(storageKey)).rejects.toThrow();
+                expect(await db.uploadedFile.count({ where: { path: storageKey } })).toBe(0);
+                if (storageRefuses) refuseDelete.mockRejectedValueOnce(new Error('object store unavailable'));
+                releaseWrite();
+                expect((await request).statusCode).not.toBe(200);
+                expect(await db.uploadedFile.count({ where: { path: storageKey } })).toBe(0);
+                expect(await db.artifact.count({ where: { id } })).toBe(0);
+                if (storageRefuses) {
+                    // Nothing else records this file any more, so the log names the place an administrator has to clear.
+                    await expect(readPrivateFile(storageKey)).resolves.toBeInstanceOf(Uint8Array);
+                    expect(warning).toHaveBeenCalledWith(expect.objectContaining({ module: 'private-files', path: storageKey }), expect.any(String));
+                } else {
+                    await expect(readPrivateFile(storageKey)).rejects.toThrow();
+                }
             } finally {
                 releaseWrite();
                 await request;
                 boundary.mockRestore();
+                refuseDelete.mockRestore();
+                warning.mockRestore();
             }
         });
     });
@@ -975,6 +1396,269 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
         });
     });
 
+    async function setArtifactSaveTime(id: string, seconds: number) {
+        const epoch = Date.UTC(2026, 0, 10);
+        return (await db.artifact.update({ where: { id }, data: { updatedAt: new Date(epoch + seconds * 1000) },
+            select: { updatedAt: true } })).updatedAt;
+    }
+
+    it.each([
+        { saves: 30, interval: 5 },
+        { saves: 60, interval: 10 },
+    ])('restores the hour-old version after $saves saves $interval seconds apart', async ({ saves, interval }) => {
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const id = crypto.randomUUID();
+            const url = `/v1/artifacts/${id}`;
+            const requestHeaders = headers(owner.id);
+            const header = encodePlainArtifactStoredContent({ title: 'Burst history' });
+            expect((await app.inject({ method: 'POST', url: '/v1/artifacts', headers: requestHeaders, payload: {
+                id, header, body: body('before the burst'), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            } })).statusCode).toBe(200);
+            for (let version = 1; version <= saves; version++) {
+                await setArtifactSaveTime(id, version === 1 ? -3600 : (version - 2) * interval);
+                expect((await app.inject({ method: 'POST', url, headers: requestHeaders, payload: {
+                    body: body(String(version + 1)), expectedBodyVersion: version,
+                } })).statusCode).toBe(200);
+            }
+            const list = (await app.inject({ url: `${url}/revisions`, headers: requestHeaders })).json();
+            expect(list.revisions).toHaveLength(10);
+            expect(list.revisions.slice(0, 3).map((row: { bodyVersion: number }) => row.bodyVersion))
+                .toEqual([saves, saves - 1, saves - 2]);
+            const restored = await app.inject({ method: 'POST', url: `${url}/revisions/1/restore`, headers: requestHeaders, payload: {
+                header, expectedHeaderVersion: 1, expectedBodyVersion: saves + 1,
+            } });
+            expect(restored.json()).toMatchObject({ success: true, bodyVersion: saves + 2 });
+            expect((await app.inject({ url, headers: requestHeaders })).json().body).toBe(body('before the burst'));
+        });
+    });
+
+    it.each([
+        { label: 'a save six seconds before a burst', times: [-259200, -172800, -90000, -3600, -6,
+            ...Array.from({ length: 30 }, (_, index) => index * 5)] },
+        { label: 'several days of work', times: Array.from({ length: 100 }, (_, index) =>
+            Math.floor(index / 20) * 23 * 3600 + (index % 20) * 60) },
+    ])('keeps recent and older history after $label', async ({ times }) => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const artifactId = crypto.randomUUID();
+        const bytes = privacyKit.decodeBase64(body('saved content'));
+        expect(await createArtifact({ artifactId, actorUserId: owner.id,
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: 'Spaced history' })),
+            body: bytes, dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        })).toMatchObject({ ok: true });
+        for (const [index, time] of times.entries()) {
+            await setArtifactSaveTime(artifactId, time);
+            expect(await updateArtifact({ artifactId, actorUserId: owner.id,
+                body: { expectedVersion: index + 1, bytes } })).toMatchObject({ ok: true });
+        }
+        const history = await db.artifactRevision.findMany({ where: { artifactId }, orderBy: { bodyVersion: 'desc' },
+            select: { bodyVersion: true } });
+        const versions = history.map(row => row.bodyVersion);
+        expect(versions).toHaveLength(10);
+        expect(versions.slice(0, 3)).toEqual([times.length, times.length - 1, times.length - 2]);
+        if (times.length === 35) {
+            expect(versions).toEqual(expect.arrayContaining([1, 2, 3, 4]));
+        } else {
+            const age = (version: number) => times[times.length - 1]! - times[version - 1]!;
+            expect(versions.some(version => age(version) < 3600)).toBe(true);
+            expect(versions.some(version => age(version) >= 3600 && age(version) < 86400)).toBe(true);
+            expect(versions.some(version => age(version) >= 86400)).toBe(true);
+        }
+    });
+
+    it('forecasts the bytes of thinned binary history and cleans up the discarded file', async () => {
+        process.env.HAPPIER_ARTIFACT_REVISION_RETENTION_COUNT = '4';
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const id = crypto.randomUUID();
+        const keptBlobId = crypto.randomUUID();
+        const droppedBlobId = crypto.randomUUID();
+        const blob = (blobId: string, bytes: Uint8Array) => ({
+            body: encodePlainArtifactStoredContent({ body: { blobId, mime: 'application/octet-stream',
+                sizeBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') } }),
+            blob: { blobId, content: { t: 'plain', v: privacyKit.encodeBase64(bytes) } },
+        });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const requestHeaders = headers(owner.id);
+            const url = `/v1/artifacts/${id}`;
+            const usage = async () => (await app.inject({ url: '/v1/artifacts/storage/usage', headers: requestHeaders })).json().usedBytes;
+            expect((await app.inject({ method: 'POST', url: '/v1/artifacts/content/binary', headers: requestHeaders, payload: {
+                id, header: encodePlainArtifactStoredContent({ title: 'Thinning' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                ...blob(keptBlobId, Uint8Array.of(1)),
+            } })).statusCode).toBe(200);
+            const save = (expectedBodyVersion: number, content = { body: body('steady'), blob: null } as
+                { body: string; blob: ReturnType<typeof blob>['blob'] | null }) => app.inject({
+                method: 'POST', url: `${url}/content/binary`, headers: requestHeaders,
+                payload: { expectedBodyVersion, ...content },
+            });
+            await setArtifactSaveTime(id, -3600);
+            expect((await save(1, blob(droppedBlobId, new Uint8Array(1024)))).statusCode).toBe(200);
+            for (let version = 2; version <= 4; version++) {
+                await setArtifactSaveTime(id, (version - 2) * 5);
+                expect((await save(version)).statusCode).toBe(200);
+            }
+            await setArtifactSaveTime(id, 15);
+            const discarded = await db.artifactBlob.findUniqueOrThrow({ where: { id: droppedBlobId } });
+            const oldRevision = await db.artifactRevision.findUniqueOrThrow({ where: { artifactId_bodyVersion: { artifactId: id, bodyVersion: 2 } } });
+            const head = await db.artifact.findUniqueOrThrow({ where: { id } });
+            const projectedBytes = (await usage()) + head.body.byteLength - oldRevision.body.byteLength - Number(discarded.storedSizeBytes);
+            process.env.HAPPIER_ARTIFACT_DOCUMENT_LIMIT_BYTES = String(projectedBytes - 1);
+            const denied = await save(5);
+            expect(denied.statusCode, denied.body).toBe(413);
+            expect(denied.json()).toMatchObject({ error: 'quota_exceeded', budget: 'document', usedBytes: projectedBytes });
+            process.env.HAPPIER_ARTIFACT_DOCUMENT_LIMIT_BYTES = String(projectedBytes);
+            const saved = await save(5);
+            expect(saved.statusCode, saved.body).toBe(200);
+            expect(await usage()).toBe(projectedBytes);
+            expect((await db.artifactRevision.findMany({ where: { artifactId: id }, orderBy: { bodyVersion: 'desc' } }))
+                .map(row => row.bodyVersion)).toEqual([5, 4, 3, 1]);
+            await expect(readPrivateFile(discarded.storageKey)).rejects.toThrow();
+            expect((await app.inject({ url: `${url}/blobs/${keptBlobId}`, headers: requestHeaders })).statusCode).toBe(200);
+        });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('names the writer in %s Design history while the Share roster includes them', async mode => {
+        const { DESIGN_WORK_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const { ArtifactAccessGrantsListResponseV1Schema } = await import('@happier-dev/protocol/artifacts/artifactAccessV1');
+        const { ArtifactRevisionHeadersResponseV1Schema, ArtifactRevisionListResponseV1Schema } =
+            await import('@happier-dev/protocol/artifacts/artifactActionsV1');
+        const { readArtifactHistoryAuthorV1 } = await import('@happier-dev/protocol/artifacts/artifactSavedByV1');
+        const [owner, editor, viewer] = await Promise.all(['Design owner', 'Design editor', 'Design viewer'].map(async name => {
+            if (mode === 'plain') return db.account.create({ data: { encryptionMode: mode, name } });
+            const { id } = await createEnrolledE2eeFixtureAccount();
+            return db.account.update({ where: { id }, data: { name } });
+        }));
+        await db.userRelationship.createMany({ data: [editor.id, viewer.id].map(toUserId => ({ fromUserId: owner.id, toUserId, status: 'friend' })) });
+        const id = crypto.randomUUID();
+        const url = `/v1/artifacts/${id}`;
+        const artifactHeader = { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Shared design' };
+        const dataKey = tweetnacl.randomBytes(32);
+        const ownerEnvelope = mode === 'e2ee' ? await sealEnrolledRecipientKey(owner.id, dataKey, 'artifact') : null;
+        const storedBody = (text: string) => ownerEnvelope ? privacyKit.encodeBase64(Buffer.from(text)) : body(text);
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const created = await app.inject({ method: 'POST', url: '/v1/artifacts', headers: headers(owner.id), payload: {
+                id, kind: deriveArtifactStoredKindV1(artifactHeader),
+                header: ownerEnvelope ? privacyKit.encodeBase64(Buffer.from(JSON.stringify(artifactHeader))) : encodePlainArtifactStoredContent(artifactHeader),
+                body: storedBody('Original'), dataEncryptionKey: ownerEnvelope?.encryptedDataKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                expectedOwnerContentPublicKeyFingerprint: ownerEnvelope?.recipientContentPublicKeyFingerprint,
+            } });
+            expect(created.statusCode, created.body).toBe(200);
+            const ownerHeaders = headers(owner.id);
+            const editorGrant = { artifactId: id, principal: { kind: 'account', accountId: editor.id } };
+            const share = async (accountId: string, accessLevel: 'edit' | 'view') => {
+                const grant = await app.inject({ method: 'PUT', url: `${url}/access/grants`, headers: ownerHeaders,
+                    payload: { artifactId: id, principal: { kind: 'account', accountId }, accessLevel } });
+                expect(grant.statusCode, grant.body).toBe(200);
+                if (!ownerEnvelope) return;
+                const recipient = await sealEnrolledRecipientKey(accountId, dataKey, 'artifact');
+                const commit = await app.inject({ method: 'POST', url: `${url}/access/key-envelopes`, headers: ownerHeaders, payload: {
+                    artifactId: id, expectedDataEncryptionKey: ownerEnvelope.encryptedDataKey,
+                    recipientKeyEnvelopes: [{ recipientAccountId: accountId, ...recipient }],
+                } });
+                expect(commit.statusCode, commit.body).toBe(200);
+            };
+            const save = async (accountId: string, expectedBodyVersion: number, text: string) => {
+                const saved = await app.inject({ method: 'POST', url, headers: headers(accountId),
+                    payload: { expectedBodyVersion, body: storedBody(text) } });
+                expect(saved.statusCode, saved.body).toBe(200);
+                expect(saved.json()).toMatchObject({ bodyVersion: expectedBodyVersion + 1 });
+            };
+            await share(editor.id, 'edit');
+            await share(viewer.id, 'view');
+            await save(editor.id, 1, 'Editor changes');
+            await save(owner.id, 2, 'Owner changes');
+            const revisionHeadersUrl = `${url}/revisions?projection=headers`;
+            const authorFromHistory = (history: { historyWriters?: readonly { bodyVersion: number; displayName: string | null }[] }, bodyVersion = 2) =>
+                readArtifactHistoryAuthorV1(history.historyWriters?.find(writer => writer.bodyVersion === bodyVersion));
+            for (const reader of [owner, viewer]) {
+                const roster = await app.inject({ url: `${url}/access/grants`, headers: headers(reader.id) });
+                expect(roster.statusCode, roster.body).toBe(200);
+                expect(ArtifactAccessGrantsListResponseV1Schema.parse(roster.json()).grants).toContainEqual(expect.objectContaining({
+                    principal: editorGrant.principal, display: expect.objectContaining({ name: editor.name }),
+                }));
+                const history = await app.inject({ url: revisionHeadersUrl, headers: headers(reader.id) });
+                expect(history.statusCode, history.body).toBe(200);
+                const parsed = ArtifactRevisionHeadersResponseV1Schema.parse(history.json());
+                expect(parsed.revisions).toContainEqual(expect.objectContaining({ bodyVersion: 2 }));
+                expect.soft(authorFromHistory(parsed), `${reader.name} opens History`).toEqual({ kind: 'member', name: editor.name });
+                if (reader === viewer) expect.soft(authorFromHistory(parsed, 1), 'the viewer sees whose Design it is').toEqual({ kind: 'member', name: owner.name });
+            }
+            const ownHistory = await app.inject({ url: `${url}/revisions`, headers: ownerHeaders });
+            expect(ownHistory.statusCode, ownHistory.body).toBe(200);
+            const history = ArtifactRevisionListResponseV1Schema.parse(ownHistory.json());
+            expect(history.revisions).toContainEqual(expect.objectContaining({ bodyVersion: 2, body: storedBody('Editor changes') }));
+            expect.soft(authorFromHistory(history)).toEqual({ kind: 'member', name: editor.name });
+
+            const revoked = await app.inject({ method: 'DELETE', url: `${url}/access/grants`, headers: ownerHeaders, payload: editorGrant });
+            expect(revoked.statusCode, revoked.body).toBe(200);
+            expect((await app.inject({ url: revisionHeadersUrl, headers: headers(editor.id) })).statusCode).toBe(404);
+            const reopened = await app.inject({ url: `${url}/revisions`, headers: { ...ownerHeaders, 'if-none-match': String(ownHistory.headers.etag) } });
+            expect.soft(reopened.statusCode, reopened.body).toBe(200);
+            if (reopened.statusCode === 200) expect(authorFromHistory(ArtifactRevisionListResponseV1Schema.parse(reopened.json()))).toEqual({ kind: 'user' });
+        });
+    });
+
+    it('projects recorded writers for the saved body and the current Team audience', async () => {
+        const { ArtifactRevisionListResponseV1Schema, ArtifactRevisionHeadersResponseV1Schema } =
+            await import('@happier-dev/protocol/artifacts/artifactActionsV1');
+        const makeAccount = (name: string) => db.account.create({ data: { encryptionMode: 'plain', name } });
+        const [alice, bob, cara, outsider] = await Promise.all(['Alice', 'Bob', 'Cara', 'Outsider'].map(makeAccount));
+        const team = await db.team.create({ data: { name: 'Editors', memberships: { create: [
+            { accountId: alice.id, role: 'owner' }, { accountId: bob.id, role: 'member' }, { accountId: cara.id, role: 'member' },
+        ] } } });
+        const id = crypto.randomUUID();
+        const url = `/v1/artifacts/${id}`;
+        const header = encodePlainArtifactStoredContent({ kind: 'prompt_doc.v2', title: 'History' });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const save = async (version: number, actor: string) => {
+                const response = await app.inject({ method: 'POST', url: version === 1 ? '/v1/artifacts' : url, headers: headers(actor),
+                    payload: version === 1 ? { id, header, body: body('First'), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }
+                        : { body: body(String(version)), expectedBodyVersion: version - 1 } });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ bodyVersion: version });
+            };
+            await save(1, alice.id);
+            const share = await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: id, teamId: team.id,
+                accessLevel: 'edit', createdByAccountId: alice.id } });
+            await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: id, accountId: outsider.id,
+                accessLevel: 'view', createdByAccountId: alice.id } });
+            await save(2, bob.id);
+            await save(3, alice.id);
+            const expectWriters = async (accountId: string, writers: unknown, projection?: 'headers') => {
+                const read = await app.inject({ url: `${url}/revisions${projection ? '?projection=headers' : ''}`, headers: headers(accountId) });
+                expect(read.statusCode, read.body).toBe(200);
+                const schema = projection ? ArtifactRevisionHeadersResponseV1Schema : ArtifactRevisionListResponseV1Schema;
+                const parsed = schema.parse(read.json());
+                expect.soft(Reflect.get(parsed, 'historyWriters')).toEqual(writers);
+                return read.headers.etag;
+            };
+            const member = (bodyVersion: number, displayName: string) => ({ bodyVersion, displayName });
+            const self = (bodyVersion: number) => ({ bodyVersion, displayName: null });
+            await expectWriters(cara.id, [member(3, 'Alice'), member(2, 'Bob'), member(1, 'Alice')]);
+            await expectWriters(cara.id, [member(3, 'Alice'), member(2, 'Bob'), member(1, 'Alice')], 'headers');
+            await expectWriters(outsider.id, undefined);
+            await expectWriters(alice.id, [self(3), member(2, 'Bob'), self(1)]);
+            await db.account.update({ where: { id: cara.id }, data: { encryptionMode: 'e2ee' } });
+            await expectWriters(cara.id, [member(3, 'Alice'), member(2, 'Bob'), member(1, 'Alice')]);
+            await db.account.update({ where: { id: cara.id }, data: { encryptionMode: 'plain' } });
+            expect((await app.inject({ url: `${url}/revisions` })).statusCode).toBe(401);
+
+            const restore = await app.inject({ method: 'POST', url: `${url}/revisions/2/restore`, headers: headers(bob.id),
+                payload: { header, expectedHeaderVersion: 1, expectedBodyVersion: 3 } });
+            expect(restore.json()).toMatchObject({ success: true, bodyVersion: 4 });
+            const beforeRemoval = await expectWriters(cara.id, [member(4, 'Bob'), member(3, 'Alice'), member(2, 'Bob'), member(1, 'Alice')]);
+            await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: bob.id } });
+            const removal = await app.inject({ url: `${url}/revisions`, headers: { ...headers(cara.id), 'if-none-match': String(beforeRemoval) } });
+            expect.soft(removal.statusCode).toBe(200);
+            await expectWriters(cara.id, [member(3, 'Alice'), member(1, 'Alice')]);
+
+            const previous = await db.artifactRevision.delete({ where: { artifactId_bodyVersion: { artifactId: id, bodyVersion: 1 } } });
+            await db.artifactRevision.create({ data: { artifactId: id, bodyVersion: 1, body: previous.body, createdAt: previous.createdAt } });
+            await expectWriters(cara.id, [member(3, 'Alice')]);
+            await db.artifactGrant.delete({ where: { id: share.id } });
+            await expectWriters(outsider.id, undefined);
+        });
+    });
+
     it("retains ten prior stored bodies, rejects stale restores, and restores through the normal update", async () => {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
         const stranger = await db.account.create({ data: { encryptionMode: "plain" } });
@@ -986,6 +1670,7 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
             } })).statusCode).toBe(200);
             const original = await db.artifact.findUniqueOrThrow({ where: { id } });
             for (let version = 1; version <= 12; version++) {
+                const savedAt = await setArtifactSaveTime(id, version <= 3 ? (version - 4) * 3600 : (version - 4) * 5);
                 expect((await app.inject({ method: "POST", url: `/v1/artifacts/${id}`, headers: headers(owner.id),
                     payload: { body: body(String(version + 1)), expectedBodyVersion: version } })).json())
                     .toEqual({ success: true, bodyVersion: version + 1 });
@@ -993,7 +1678,7 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
                     const revision = await db.artifactRevision.findUniqueOrThrow({ where: { artifactId_bodyVersion: { artifactId: id, bodyVersion: 1 } } });
                     expect(revision.body).toEqual(original.body);
                     // History dates a version by when it was saved, not when a later save replaced it.
-                    expect(revision.createdAt).toEqual(original.updatedAt);
+                    expect(revision.createdAt).toEqual(savedAt);
                 }
             }
             const list = await app.inject({ method: "GET", url: `/v1/artifacts/${id}/revisions`, headers: headers(owner.id) });
@@ -1002,7 +1687,7 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
             expect(list.json().revisions.slice(0, 2)).toMatchObject([
                 { bodyVersion: 12, body: body("12") }, { bodyVersion: 11, body: body("11") },
             ]);
-            expect(list.json().revisions.map((row: { bodyVersion: number }) => row.bodyVersion)).toEqual([12, 11, 10, 9, 8, 7, 6, 5, 4, 3]);
+            expect(list.json().revisions.map((row: { bodyVersion: number }) => row.bodyVersion)).toEqual([12, 11, 10, 9, 8, 7, 6, 3, 2, 1]);
             expect((await app.inject({ method: "GET", url: `/v1/artifacts/${id}/revisions`, headers: headers(stranger.id) })).statusCode).toBe(404);
             const restoredHeader = encodePlainArtifactStoredContent({ title: "History", revision: { headerVersion: 2, bodyVersion: 14 } });
             const stale = await app.inject({ method: "POST", url: `/v1/artifacts/${id}/revisions/3/restore`, headers: headers(owner.id),
@@ -1037,19 +1722,20 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
                     id, header: encodePlainArtifactStoredContent({ title: "Kept" }), body: body("1"), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
                 } })).statusCode).toBe(200);
                 for (let version = 1; version <= 22; version++) {
+                    await setArtifactSaveTime(id, version <= 3 ? (version - 4) * 3600 : (version - 4) * 5);
                     expect((await app.inject({ method: "POST", url: `/v1/artifacts/${id}`, headers: headers(owner.id),
                         payload: { body: body(String(version + 1)), expectedBodyVersion: version } })).statusCode).toBe(200);
                 }
                 expect((await get("storage/usage")).revisionRetentionCount).toBe(20);
                 const list = await get(`${id}/revisions`);
                 expect(list.retentionCount).toBe(20);
-                expect(list.revisions.map((row: { bodyVersion: number }) => row.bodyVersion)).toEqual(Array.from({ length: 20 }, (_, index) => 22 - index));
+                expect(list.revisions.map((row: { bodyVersion: number }) => row.bodyVersion)).toEqual([...Array.from({ length: 17 }, (_, index) => 22 - index), 3, 2, 1]);
                 const summary = await listArtifactRevisionHeaders({ actorAccountId: owner.id, artifactId: id });
                 expect(summary).toMatchObject({ ok: true, retentionCount: 20 });
-                expect((await app.inject({ method: "POST", url: `/v1/artifacts/${id}/revisions/3/restore`, headers: headers(owner.id), payload: {
+                expect((await app.inject({ method: "POST", url: `/v1/artifacts/${id}/revisions/1/restore`, headers: headers(owner.id), payload: {
                     header: encodePlainArtifactStoredContent({ title: "Kept", revision: { headerVersion: 2, bodyVersion: 24 } }),
                     expectedHeaderVersion: 1, expectedBodyVersion: 23 } })).json()).toMatchObject({ success: true, bodyVersion: 24 });
-                expect((await get(id)).body).toBe(body("3"));
+                expect((await get(id)).body).toBe(body("1"));
                 const head = await db.artifact.findUniqueOrThrow({ where: { id } });
                 const kept = await db.artifactRevision.findMany({ where: { artifactId: id } });
                 expect(kept).toHaveLength(20);
@@ -1178,9 +1864,19 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
             await db.artifactKeyEnvelope.create({ data: { artifactId: id, recipientAccountId: editor.id,
                 encryptedDataKey: privacyKit.decodeBase64(editorKey.encryptedDataKey),
                 recipientContentPublicKeyFingerprint: editorKey.recipientContentPublicKeyFingerprint } });
+            await db.account.update({ where: { id: owner.id }, data: { name: 'Encrypted author' } });
+            const team = await db.team.create({ data: { name: 'Editors', memberships: { create: [
+                { accountId: owner.id, role: 'owner' }, { accountId: editor.id, role: 'member' },
+            ] } } });
+            await db.artifactGrant.create({ data: { principalKind: 'team', teamId: team.id,
+                artifactId: id, accessLevel: 'view', createdByAccountId: owner.id } });
             const list = await app.inject({ method: "GET", url: `/v1/artifacts/${id}/revisions`, headers: headers(editor.id) });
             expect(list.statusCode).toBe(200);
             expect(list.json().revisions[0]).toMatchObject({ bodyVersion: 1, body: privacyKit.encodeBase64(original), sizeBytes: 4 });
+            expect(list.json().historyWriters).toEqual([
+                { bodyVersion: 2, displayName: 'Encrypted author' },
+                { bodyVersion: 1, displayName: 'Encrypted author' },
+            ]);
             expect((await app.inject({ method: "POST", url: `/v1/artifacts/${id}/revisions/1/restore`, headers: headers(editor.id),
                 payload: { header: privacyKit.encodeBase64(restoredHeader), expectedHeaderVersion: 1, expectedBodyVersion: 2 } })).json()).toMatchObject({ success: true, headerVersion: 2, bodyVersion: 3, persisted: { seq: expect.any(Number), updatedAt: expect.any(Number) } });
             const restored = await db.artifact.findUniqueOrThrow({ where: { id } });

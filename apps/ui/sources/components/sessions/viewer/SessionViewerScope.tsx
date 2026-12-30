@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import { useAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import type { RightPaneSelection } from '@/components/appShell/panes/model/appPaneReducer';
 import { getRightSidebarBuiltinTab } from '@/components/appShell/rightSidebar/rightSidebarTabRegistry';
 import { useDestinationPaneScopeId } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { computerScreenDetailsTabKey, createComputerScreenDetailsTab } from '@/components/computer/computerScreenDetailsTab';
@@ -15,14 +16,15 @@ import { useSessionCockpitSurfaceNavigation } from '@/components/workspaceCockpi
 
 import { SessionViewerControllerProvider } from './SessionViewerControllerProvider';
 import type { SessionViewerSource } from './sessionViewerPresentation';
-import { useSessionViewerMachineId } from './useSessionViewerMachine';
+import { useBrowserSurfaceFeatureEnabled } from '@/components/browser/surfaces/browserSurfaceAvailability';
+import { useSessionMachinePresenceId } from '@/components/sessions/model/useSessionMachineTarget';
 
 /**
  * Mounts the Session's one viewer presentation owner around its panes and main column. Both
  * sources live on the Session's own machine (the Watch opener's rule); desktop dock presents the
  * same retained body in its pane (Computer in Details, Browser in the right pane). The Computer
  * is presentable whenever the Session has a Machine, reachable or not, so its viewer can say the
- * Machine isn't answering; the Browser needs a reachable one. A phone has no pane to dock into: its
+ * Machine isn't answering; the Browser needs a reachable one and its Home's Browser feature. A phone has no pane to dock into: its
  * dock is Chat's reading flow, and opening the viewer from another cockpit surface returns there.
  */
 const selectNoPaneScopeState = () => null;
@@ -47,17 +49,18 @@ export function SessionViewerScope(
   const getReadState = useAppPaneContext(selectAppPaneReadState);
   const paneRef = React.useRef({ pane, getReadState, scopeId });
   paneRef.current = { pane, getReadState, scopeId };
-  const computerMachineId = useSessionViewerMachineId(props.sessionId, serverId);
+  const computerMachineId = useSessionMachinePresenceId(props.sessionId, serverId);
+  const browserEnabled = useBrowserSurfaceFeatureEnabled(serverId);
   const canPresentSource = React.useCallback(
     (source: SessionViewerSource) =>
-      (source === 'computer' ? computerMachineId : machineId) !== null,
-    [computerMachineId, machineId],
+      source === 'computer' ? computerMachineId !== null : browserEnabled && machineId !== null,
+    [browserEnabled, computerMachineId, machineId],
   );
   const surfaceNavigation = useSessionCockpitSurfaceNavigation();
   const surfaceNavigationRef = React.useRef(surfaceNavigation);
   surfaceNavigationRef.current = surfaceNavigation;
   // The right pane as it was before the Browser dock opened it, so floating returns to it.
-  const rightBeforeDockRef = React.useRef<Readonly<{ isOpen: boolean; tabId: string | null }> | null>(null);
+  const rightBeforeDockRef = React.useRef<RightPaneSelection | null>(null);
   const openDocked = React.useCallback(
     (source: SessionViewerSource) => {
       if (phone) {
@@ -79,9 +82,17 @@ export function SessionViewerScope(
       }
       if (!machineId) return;
       const right = paneRef.current.getReadState().scopes[paneRef.current.scopeId]?.right;
-      if (!(right?.isOpen && right.activeTabId === 'browser'))
-        rightBeforeDockRef.current = { isOpen: right?.isOpen === true, tabId: right?.activeTabId ?? null };
-      paneRef.current.pane.openRight({ tabId: getRightSidebarBuiltinTab('browser').id, present: false });
+      const browserTabId = getRightSidebarBuiltinTab('browser').id;
+      const selection = right?.selectedDestination;
+      const isBrowserSelected = selection
+        ? selection.kind === 'builtin' && selection.id === browserTabId
+        : right?.activeTabId === browserTabId;
+      if (!(right?.isOpen && isBrowserSelected)) {
+        rightBeforeDockRef.current = right?.isOpen
+          ? { activeTabId: right.activeTabId, selectedDestination: right.selectedDestination }
+          : null;
+      }
+      paneRef.current.pane.openRight({ tabId: browserTabId, present: false });
     },
     [computerMachineId, machineId, phone],
   );
@@ -96,7 +107,7 @@ export function SessionViewerScope(
       }
       const before = rightBeforeDockRef.current;
       rightBeforeDockRef.current = null;
-      if (before?.isOpen && before.tabId) paneRef.current.pane.openRight({ tabId: before.tabId, present: false });
+      if (before) paneRef.current.pane.openRight({ selection: before, present: false });
       else paneRef.current.pane.closeRight();
     },
     [computerMachineId],

@@ -33,5 +33,5 @@ export function useSessionWorkMap(params: Readonly<{
     const map = React.useMemo(() => active && projection
         ? projectSessionWorkMap({ managerSessionId: sessionId, leadTitle, leadAgentId, projection })
         : null, [active, leadAgentId, leadTitle, projection, sessionId]);
-    return { map, ...openers };
+    return { map, leadTitle, leadAgentId, ...openers };
 }

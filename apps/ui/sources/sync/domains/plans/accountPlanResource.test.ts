@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
-import { createDeferred } from '@/dev/testkit';
+import { createDeferred, renderHook } from '@/dev/testkit';
+import { act } from 'react-test-renderer';
 
 import { retentionFeatures } from '@/dev/testkit/fixtures/retentionFeatures';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -17,6 +18,7 @@ import {
     resetAccountPlanResourceForTests,
     retainAccountPlan,
     retireAccountPlan,
+    usePrivateBrokerAvailable,
 } from './accountPlanResource';
 
 function planFixture(overrides: Partial<AccountPlanResponseV1> = {}): AccountPlanResponseV1 {
@@ -206,6 +208,35 @@ describe('accountPlanResource', () => {
         expect(getAccountPlanEntry()).toMatchObject({ status: 'error' });
         expect(getAccountPlanEntry().data).toBe(known);
         release();
+    });
+
+    it.each([200, 404])('waits for a Broker offer or a legacy %s answer and preserves it on failure', async legacyStatus => {
+        respond = () => new Response('nope', { status: 500 });
+        const reader = await renderHook(() => usePrivateBrokerAvailable(undefined, true));
+        const retry = async (reply: typeof respond) => {
+            respond = reply;
+            await act(async () => { await refreshAccountPlan(); });
+        };
+        try {
+            await vi.waitFor(() => expect(getAccountPlanEntry().status).toBe('error'));
+            expect(reader.getCurrent()).toBe(false);
+            expect(planReads).toBe(1);
+
+            await retry(() => Response.json({
+                error: 'not_found', offers: { deploymentCredentialCustody: 'home', privateBrokerConfigured: false },
+            }, { status: 404 }));
+            expect(reader.getCurrent()).toBe(false);
+            await retry(() => new Response('nope', { status: 502 }));
+            expect(reader.getCurrent()).toBe(false);
+
+            await retry(() => Response.json(legacyStatus === 200 ? planFixture() : { error: 'not_found' }, { status: legacyStatus }));
+            expect(reader.getCurrent()).toBe(true);
+            await retry(() => new Response('nope', { status: 502 }));
+            expect(reader.getCurrent()).toBe(true);
+            expect(planReads).toBe(5);
+        } finally {
+            await reader.unmount();
+        }
     });
 
     it('reports an unavailable surface when the server answers 404', async () => {

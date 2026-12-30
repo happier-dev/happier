@@ -29,10 +29,10 @@ describe('resolveWorkflowsDestinationAccess', () => {
         })).toEqual({ kind: 'workflows', discoverable: true });
     });
 
-    it('does not mount a second destination when Workflows is disabled', () => {
+    it('does not discover the destination when the Home turns Workflows off', () => {
         expect(resolveWorkflowsDestinationAccess({
             workflows: decision('workflows', 'disabled', 'server'),
-        })).toEqual({ kind: 'unavailable', discoverable: false });
+        })).toEqual({ kind: 'serverDisabled', discoverable: false });
     });
 
     it('lists a destination disabled only by local policy so its repair stays reachable', () => {

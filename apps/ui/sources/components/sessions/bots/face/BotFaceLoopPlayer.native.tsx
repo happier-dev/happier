@@ -48,7 +48,7 @@ export const BotFaceLoopPlayer = React.memo(function BotFaceLoopPlayer(props: Re
 
 /**
  * The loop's drawings on one canvas the size of its widest stage, placed where each drawing's own stage stands (a turned
- * drawing is `pad` wider each side than the face). Their Skia images live as long as these drawings.
+ * drawing is `pad` wider each side than the face). The active surface owns the Skia images.
  */
 const BotFaceLoopSurface = React.memo(function BotFaceLoopSurface(props: Readonly<{
   drawings: readonly BotFaceRasterDrawing[];
@@ -57,8 +57,19 @@ const BotFaceLoopSurface = React.memo(function BotFaceLoopSurface(props: Readonl
   size: number;
 }>) {
   const { drawings, step, shown, size } = props;
-  const images = React.useMemo(() => drawings.map(drawing => makeBotFaceSkImage(drawing.image)), [drawings]);
-  React.useEffect(() => () => { for (const image of images) image?.dispose(); }, [images]);
+  const [loaded, setLoaded] = React.useState<{
+    source: typeof drawings;
+    handles: Array<ReturnType<typeof makeBotFaceSkImage>>;
+  } | null>(null);
+  React.useLayoutEffect(() => {
+    const handles = drawings.map(drawing => makeBotFaceSkImage(drawing.image));
+    setLoaded({ source: drawings, handles });
+    return () => {
+      setLoaded(null);
+      for (const image of handles) image?.dispose();
+    };
+  }, [drawings]);
+  const images = loaded?.source === drawings ? loaded.handles : null;
   const stage = React.useMemo(
     () => drawings.reduce((widest, drawing) => Math.max(widest, drawing.pad), 0),
     [drawings],
@@ -70,21 +81,23 @@ const BotFaceLoopSurface = React.memo(function BotFaceLoopSurface(props: Readonl
   );
   return (
     <View style={boxStyle}>
-      <Canvas
-        pointerEvents="none"
-        accessible={false}
-        accessibilityElementsHidden
-        importantForAccessibility="no-hide-descendants"
-        style={canvasStyle}
-      >
-        {drawings.map((drawing, index) => {
-          const image = images[index];
-          return image ? (
-            <BotFaceLoopImage key={index} image={image} step={step} shown={shown} drawing={index}
-              at={stage - drawing.pad} side={size + 2 * drawing.pad} smooth={drawing.image.smooth === true} />
-          ) : null;
-        })}
-      </Canvas>
+      {loaded ? (
+        <Canvas
+          pointerEvents="none"
+          accessible={false}
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          style={canvasStyle}
+        >
+          {drawings.map((drawing, index) => {
+            const image = images?.[index];
+            return image ? (
+              <BotFaceLoopImage key={index} image={image} step={step} shown={shown} drawing={index}
+                at={stage - drawing.pad} side={size + 2 * drawing.pad} smooth={drawing.image.smooth === true} />
+            ) : null;
+          })}
+        </Canvas>
+      ) : null}
     </View>
   );
 });

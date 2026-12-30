@@ -4,10 +4,8 @@ This is a maintained conformance/reference package. It is not an ordinary author
 start a new plugin with `hdev plugins create` and declare ordinary contributions through
 `definePlugin(...)`; the canonical author build projects its cold manifest.
 
-The cold `.happier-plugin/plugin.json` manifest is the whole plugin: typed settings, scoped
-required/optional host access, contributed actions, and two **host-rendered declarative**
-surfaces. It intentionally has no daemon or executable UI artifact — nothing is built, bundled
-or loaded to make these screens work.
+The cold `.happier-plugin/plugin.json` manifest defines typed settings and two
+**host-rendered declarative** surfaces. The host renders both directly from the manifest.
 
 ## What the two declarative views show
 
@@ -15,24 +13,16 @@ or loaded to make these screens work.
   guidance, `field` controls bound to declared settings (`toggle`, `select`) and a toned
   `status` readout.
 - **`appPage` / app → `preview-list`** — the app context: a `list` of `section`s and
-  `item` rows (icon, subtitle, detail, and a row action bound to a contributed action), a
-  key/value `metadata` block, the `empty` / `loading` / `error` collection states, and an
-  `actionPanel` grouping a primary action beside a `destructive` one.
+  `item` rows with icons, subtitles and details, a key/value `metadata` block, and examples
+  of the `empty`, `loading` and `error` collection states.
 
-Tone, variant and state are semantic, not decorative: the host maps them onto its own theme
-tokens (so the surface follows light/dark and the active theme profile) **and** announces them
-to assistive technology — a destructive action carries a spoken hint, an `error` state carries
-an alert role, a `loading` state carries a busy state, and a toned row speaks its tone rather
-than only tinting itself.
+The host maps tone and state onto the active theme and exposes them to assistive technology.
+An `error` state has an alert role, a `loading` state exposes a busy state, and a toned row
+announces its tone.
 
 ## Try it
 
 Install the directory, then:
 
-1. open plugin settings and verify the declarative controls, markdown and access-review states;
-2. open the plugin's app page and verify the list, its states, the metadata block and the
-   destructive action.
-
-Actions render disabled here because a descriptor-only package registers no runtime handler;
-that is the truthful projection, not a rendering bug. Give the plugin a daemon entry point and
-register the two action ids to make them live.
+1. Open plugin settings and try the toggle and select controls.
+2. Open the plugin's app page to see the static preview rows, collection states and metadata.

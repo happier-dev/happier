@@ -3,7 +3,6 @@ import type { ProtocolComposableSchema } from '@happier-dev/plugin-sdk/protocol'
 import type { TriageSourceObservationV1 } from '@happier-dev/triage-protocol/v1';
 import { admitGithubEntryInvocation } from '../admission.js';
 import { GITHUB_ROUTE_BODY_MISMATCH_FAILURE } from '../errors.js';
-import { readGithubPullRequest } from '../get.js';
 import { createGithubRepositoryReader } from '../repositories.js';
 import {
   GithubPullRequestPendingReviewCreateInputV1Schema, GithubPullRequestPendingReviewSubmitInputV1Schema,
@@ -13,7 +12,7 @@ import {
 } from './contracts.js';
 import { sendGithubGraphqlRequest, settleGithubGraphqlMutation } from './graphql.js';
 import { decodeGithubNodeEntry, githubNodeEntryMatches } from './nodeEntry.js';
-import { reduceGithubPullRequestMutationRead } from './pullRequest.js';
+import { readGithubPullRequestForMutation, reduceGithubPullRequestMutationRead } from './pullRequest.js';
 
 type Operation = Readonly<{ kind: 'create'; headRevision: string; body?: string }>
   | Readonly<{ kind: 'submit'; reviewId: string; headRevision: string; verdict: GithubPullRequestReviewVerdictV1; body?: string }>
@@ -44,7 +43,7 @@ async function invoke<T extends GithubPullRequestCloseInputV1>(schema: ProtocolC
   let observation: TriageSourceObservationV1 | undefined;
   let pullRequestId: string | undefined;
   if (operation.kind === 'create') {
-    const current = reduceGithubPullRequestMutationRead(await readGithubPullRequest(admitted.localRef, admitted.route,
+    const current = reduceGithubPullRequestMutationRead(await readGithubPullRequestForMutation(admitted.localRef, admitted.route,
       createGithubRepositoryReader(dependencies), dependencies));
     if (!current.ok) return { kind: 'failed', failure: current.failure };
     if (current.facts.nodeId === null) return { kind: 'failed', failure: { class: 'unsupportedContract', code: 'github_entity_id_unavailable' } };
@@ -57,7 +56,7 @@ async function invoke<T extends GithubPullRequestCloseInputV1>(schema: ProtocolC
     const pullRequest = record(node) && record(node.pullRequest) ? node.pullRequest : null;
     const parent = pullRequest === null ? null : decodeGithubNodeEntry(pullRequest, pullRequest.repository);
     if (!record(node) || node.__typename !== 'PullRequestReview' || node.id !== operation.reviewId
-      || parent === null || !githubNodeEntryMatches(parent, admitted.localRef, admitted.route)) {
+      || parent === null || !githubNodeEntryMatches(parent, admitted.localRef, admitted.route, { allowRepositoryRename: true })) {
       return { kind: 'failed', failure: GITHUB_ROUTE_BODY_MISMATCH_FAILURE };
     }
     if (operation.kind === 'submit') {

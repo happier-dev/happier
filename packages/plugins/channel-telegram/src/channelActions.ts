@@ -1,5 +1,6 @@
 import {
   readConversationNotificationConnectionV1,
+  searchConversationNotificationDestinationsV1,
   ConversationNotificationDestinationSetupInputV1Schema,
   type ConversationNotificationDestinationSetupResultV1,
 } from '@happier-dev/channels-protocol/v1';
@@ -63,7 +64,7 @@ import {
   defineProtocolUnion,
 } from '@happier-dev/plugin-sdk/protocol';
 
-import {
+import { readTelegramAddressedCommand,
   createTelegramBotApi,
   isTelegramUpdateOffset,
   TELEGRAM_MAX_GET_UPDATES_LIMIT,
@@ -90,6 +91,7 @@ import {
   TELEGRAM_BOT_CREDENTIAL_PURPOSE,
   TELEGRAM_BOT_TOKEN_ENVIRONMENT_KEY,
   TELEGRAM_CHANNEL_PLUGIN_ID,
+  TELEGRAM_CHANNEL_ACTION_IDS,
   TELEGRAM_UPDATES_WEBHOOK_ID,
 } from './constants.js';
 
@@ -414,13 +416,8 @@ function addressingFromMessage(message: TelegramIncomingMessage, identity: Teleg
  */
 function commandTextFromMessage(message: TelegramIncomingMessage, identity: TelegramObservationIdentity): string | null {
   if (message.text === null) return null;
-  const entity = message.textEntities.find((candidate) => candidate.type === 'bot_command' && candidate.offset === 0);
-  if (entity === undefined) return message.text;
-  const match = /^(\/[A-Za-z0-9_]+)@([A-Za-z0-9_]{5,32})$/u.exec(entity.text);
-  if (match === null || match[2]?.toLocaleLowerCase('en-US') !== identity.username.toLocaleLowerCase('en-US')) {
-    return message.text;
-  }
-  return `${match[1]}${message.text.slice(entity.text.length)}`;
+  const addressed = readTelegramAddressedCommand(message.text, message.textEntities);
+  return addressed?.username === identity.username.toLowerCase() ? addressed.text : message.text;
 }
 
 function normalizedIngressFromUpdate(
@@ -430,8 +427,13 @@ function normalizedIngressFromUpdate(
 ): ConversationNormalizedIngressV1 | null {
   if (update.message === null) return null;
   const message = update.message;
-  const endpoint = endpointFromChat(message);
+  const sharedWebhook = transport === 'webhook' && (message.chatType === 'group' || message.chatType === 'supergroup');
+  const endpoint = endpointFromChat(message, sharedWebhook ? message.chatTitle : undefined);
   if (endpoint === null) return null;
+  const { senderLabel, senderUsername } = message;
+  const actorLabel = sharedWebhook && senderUsername !== undefined
+    ? (senderLabel === undefined ? `@${senderUsername}` : `${senderLabel} (@${senderUsername})`)
+    : senderLabel ?? senderUsername;
   const addressing = addressingFromMessage(message, identity);
   const envelope = {
     v: 1,
@@ -441,7 +443,7 @@ function normalizedIngressFromUpdate(
     endpoint,
     actor: {
       principalId: message.senderId,
-      ...(message.senderLabel === undefined ? {} : { label: message.senderLabel }),
+      ...(actorLabel === undefined ? {} : { label: actorLabel }),
       kind: message.senderId === null ? 'unknown' : (message.senderIsBot ? 'bot' : 'human'),
       isIntegrationSelf: message.senderId === identity.id,
     },
@@ -727,7 +729,6 @@ export async function setupTelegramChannels(
       webhookEndpointBinding: {
         kind: 'accountEndpointV1',
         credential: 'serverGenerated',
-        // The private message that carries the person's pairing code chooses the one chat this endpoint admits.
         routingPolicy: { kind: 'telegramSenderPairingV1' },
         ...(telegramStatusNoticeSecret
           ? { telegramStatusNoticeBinding: { ...telegramStatusNoticeSecret, botId: identity.id } }
@@ -838,6 +839,13 @@ export async function testTelegramConnection(input: unknown, context: PluginInvo
         diagnostic: 'Telegram has an active webhook. Remove it before using checkpointed polling.',
       });
     }
+  } else if (connection.expectedWebhookUrl !== undefined) {
+    const webhook = await ready.api.getWebhookInfo({ signal: context.signal });
+    context.signal.throwIfAborted();
+    if ('kind' in webhook) return readFailure(webhook);
+    if (webhook.url !== new URL(connection.expectedWebhookUrl).href) {
+      return { kind: 'notReady', reason: 'invalidConfiguration' };
+    }
   }
   return ConversationConnectionTestResultV1Schema.parse({
     kind: 'ready',
@@ -852,11 +860,6 @@ export async function testTelegramConnection(input: unknown, context: PluginInvo
 
 export async function resolveTelegramEndpoint(input: unknown, context: PluginInvocationContext): Promise<ConversationEndpointResolveResultV1> {
   assertTelegramChannelsCoreCaller(context);
-  return resolveTelegramHostEndpoint(input, context);
-}
-
-/** Shared provider transport; the caller admits either a Channels operation or a host notification. */
-export async function resolveTelegramHostEndpoint(input: unknown, context: PluginInvocationContext): Promise<ConversationEndpointResolveResultV1> {
   const request = ConversationEndpointResolveInputV1Schema.parse(input);
   const query = request.query.trim();
   const threadAddress = parseCanonicalTelegramThreadIdentity(query);
@@ -1215,8 +1218,6 @@ export async function setupTelegramNotificationDestination(input: unknown, conte
     return request.destination.newThread === undefined && (/^-?[0-9]+$/.test(request.destination.endpoint.id) || parseCanonicalTelegramThreadIdentity(request.destination.endpoint.id) !== null)
       ? { kind: 'ready' } : { kind: 'unavailable', reason: 'notification_destination_unavailable' };
   }
-  const result = await resolveTelegramHostEndpoint({ ...connection, query: request.query }, context);
-  return result.kind === 'resolved'
-    ? { kind: 'resolved', destinations: result.candidates.map(endpoint => ({ connectionId: connection.connectionId, endpoint })) }
-    : { kind: 'unavailable', reason: result.reason };
+  return searchConversationNotificationDestinationsV1(connection,
+    { pluginId: TELEGRAM_CHANNEL_PLUGIN_ID, localId: TELEGRAM_CHANNEL_ACTION_IDS.endpointResolve }, request.query, context);
 }

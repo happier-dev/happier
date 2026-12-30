@@ -26,6 +26,7 @@ export type ProcessCustodySecurePipeRelay = Readonly<{
 
 export type ProcessCustodySecurePipeRelayStart = (input: Readonly<{
     pipeName: string;
+    waitForPeerExit?: true;
     onConnection(socket: Socket, peerPid: number): void;
 }>) => Promise<ProcessCustodySecurePipeRelay>;
 
@@ -159,11 +160,13 @@ function waitForReadyLine(
 
 /**
  * Start the Windows-only native listener. Native code owns only the secured
- * named-pipe accept and byte relay; TypeScript retains all broker protocol,
- * HMAC authentication, authorization, and stream lifecycle decisions.
+ * named-pipe accept and byte relay. Terminal loans can also order EOF after
+ * an accepting borrower's process exit. TypeScript retains authentication,
+ * authorization, and the rest of the broker protocol.
  */
 export async function startProcessCustodySecurePipeRelay(input: Readonly<{
     pipeName: string;
+    waitForPeerExit?: true;
     onConnection(socket: Socket, peerPid: number): void;
 }>): Promise<ProcessCustodySecurePipeRelay> {
     if (process.platform !== 'win32') throw new Error('secure named-pipe relay is Windows-only');
@@ -206,6 +209,7 @@ export async function startProcessCustodySecurePipeRelay(input: Readonly<{
         'secure-pipe-relay',
         `--pipe-name=${input.pipeName}`,
         `--target-port=${port}`,
+        ...(input.waitForPeerExit ? ['--wait-for-peer-exit'] : []),
     ], {
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,

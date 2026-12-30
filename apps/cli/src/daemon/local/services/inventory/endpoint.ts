@@ -1,6 +1,7 @@
 import http from 'node:http';
 import https from 'node:https';
 
+import { resolveLocalServiceDialHost } from './dialHost';
 import type {
     NormalizedLocalServiceInventoryEntry,
     NormalizedLocalServiceInventorySnapshot,
@@ -49,15 +50,11 @@ export function buildLocalServiceEndpointUrl(endpoint: LocalServiceEndpointFact)
     return parsed.toString();
 }
 
-function endpointHostForEntry(entry: NormalizedLocalServiceInventoryEntry): string | null {
-    const rawHost = entry.address.host.replace(/^\[|\]$/gu, '');
-    if (entry.address.kind === 'wildcard') {
-        return entry.address.family === 'ipv6' || rawHost.includes(':') ? '::1' : '127.0.0.1';
-    }
+export function resolveLocalServicePreviewDialHost(entry: NormalizedLocalServiceInventoryEntry): string | null {
     // Intentional boundary: endpoint enrichment probes loopback and wildcard rebound to loopback only.
     // LAN addresses can represent reachable network peers, so probing them would exceed local-dev scope.
-    if (entry.address.kind !== 'loopback') return null;
-    return rawHost;
+    if (entry.address.kind !== 'loopback' && entry.address.kind !== 'wildcard') return null;
+    return resolveLocalServiceDialHost(entry.address);
 }
 
 function defaultProbe(input: LocalServiceEndpointProbeInput): Promise<boolean | 'inconclusive'> {
@@ -104,7 +101,7 @@ export function createLocalServiceEndpointEnricher(
         if (entry.state !== 'listening') return entry.endpoint ?? null;
         // Known host endpoints are control planes, not candidate application pages.
         if (entry.classification?.kind === 'happier') return null;
-        const host = endpointHostForEntry(entry);
+        const host = resolveLocalServicePreviewDialHost(entry);
         if (!host) return null;
         const now = params.now();
         const observe = async (): Promise<LocalServiceEndpointFact> => {

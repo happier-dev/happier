@@ -342,6 +342,7 @@ function usageSourceFailureLabel(errorCode: string | undefined, fallback: 'faile
     case 'agent_error': return t('usage.board.sources.readerFailed');
     case 'timeout': return t('usage.board.sources.readTimedOut');
     case 'format_unsupported': return t('usage.board.sources.formatUnsupported');
+    case 'native_ingest_home_update_required': return t('usage.board.sources.importHomeUpdateRequired');
     case 'native_ingest_unavailable': return t('usage.board.sources.importHomeUnavailable');
     case 'cancelled': return t('usage.board.sources.importCancelled');
     case 'plugin_activation_failed': return resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: errorCode }).message;
@@ -592,16 +593,19 @@ const MachineSources = React.memo(function MachineSources(
         const renderImport = (testID: string) => near && group.latestImport
           ? <Text style={[styles.note, text.detail]} testID={`${testID}.import`}>{usageSourceImportLabel(group.latestImport)}</Text>
           : null;
-        const renderListed = (row: UsageSourceListedRow, grouped?: UsageSourceGroupedRow) => {
+        const renderListed = (row: UsageSourceListedRow, grouped?: UsageSourceGroupedRow, open = true) => {
           const rowIdentity = rowProps(row.source);
           const sourceProps = { ...rowIdentity, controller, importLine: grouped ? null : renderImport(rowIdentity.testID) };
-          const renderRow = (outside: React.ReactNode) => row.status.kind === 'found'
-            ? (near ? <FoundSourceRow {...sourceProps} wide={props.wide} outside={outside} grouped={grouped} /> : null)
-            : <TrackedSourceRow {...sourceProps} status={row.status} wide={props.wide} visible={near} outside={outside} grouped={grouped} />;
+          const renderRow = (outside: React.ReactNode) => {
+            if (!open) return <SourceOutside>{outside}</SourceOutside>;
+            return row.status.kind === 'found'
+              ? (near ? <FoundSourceRow {...sourceProps} wide={props.wide} outside={outside} grouped={grouped} /> : null)
+              : <TrackedSourceRow {...sourceProps} status={row.status} wide={props.wide} visible={near} outside={outside} grouped={grouped} />;
+          };
           return row.source.externalSessionSource ? (
             <UsageExternalSessionCandidates key={row.source.sourceId} source={row.source} lifetime={props.lifetime}
               online={props.online} homeDir={props.homeDir} testID={`${sourceProps.testID}.outside`} visible={near}>{renderRow}</UsageExternalSessionCandidates>
-          ) : <React.Fragment key={row.source.sourceId}>{renderRow(null)}</React.Fragment>;
+          ) : open ? <React.Fragment key={row.source.sourceId}>{renderRow(null)}</React.Fragment> : null;
         };
         return group.rows.length === 1 ? renderListed(group.rows[0]!)
           : <UsageSourceAgentGroup key={group.agentId} agentId={group.agentId} agent={group.agent} rows={group.rows}
@@ -682,7 +686,7 @@ function UsageSourceAgentGroup(props: Readonly<{
   serverId: string;
   visible: boolean;
   importLine: React.ReactNode;
-  renderRow: (row: UsageSourceListedRow, grouped: UsageSourceGroupedRow) => React.ReactNode;
+  renderRow: (row: UsageSourceListedRow, grouped: UsageSourceGroupedRow, open?: boolean) => React.ReactNode;
   testID: string;
 }>) {
   const text = usePlanText();
@@ -712,7 +716,7 @@ function UsageSourceAgentGroup(props: Readonly<{
         </View>
       </View>
       {actionable.map(row => props.renderRow(row, { statusSaid: false }))}
-      {open || !folds ? quiet.map(row => props.renderRow(row, { statusSaid })) : null}
+      {quiet.map(row => props.renderRow(row, { statusSaid }, open || !folds))}
       {folds ? <View style={styles.textEdge}>
         <UsageShowAllRows label={props.agent} total={props.rows.length} hidden={open ? 0 : quiet.length} expanded={open}
           onToggle={() => setOpen(value => !value)} testID={`${props.testID}.more`} />

@@ -1,4 +1,4 @@
-// @happier-test-preparation source
+// needs built packages
 import { readSourceReloadRefusal, parseSourceReloadRefusalLine } from '../runtime/shared/source_reload_refusal.mjs';
 import { projectStackReloadVerification } from '../stack/reload_verdict.mjs';
 import assert from 'node:assert/strict';
@@ -1103,6 +1103,8 @@ test('source edits refresh the inventory module consumed by a running Metro', as
     'import { CHANNEL_STATE_COLLECTION } from "../collections.js";\nexport function renderSurface() { return CHANNEL_STATE_COLLECTION; }\n');
   const inventoryPath = fixture.path('consumer/inventory.js');
   withPatchedProcessEnv(t, {
+    // A developer's running App: with CI set, Expo watches no files.
+    CI: null,
     HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: inventoryPath,
     HAPPIER_UI_VENDOR_WEB_ASSETS: '0',
     HAPPIER_STACK_DEV_AUTO_REFRESH_DEPS: '1',
@@ -1301,7 +1303,11 @@ test('source edits refresh the inventory module consumed by a running Metro', as
       .files.some(file => file.asset.includes('live-recovered')),
     'the next source edit must advance through the same refresh queue'), { timeout: 120_000, interval: 100 });
     const { resolveBundledPluginUiArtifactsInputPaths } = await import('../../../ui/scripts/generateBundledPluginUiArtifacts.mjs');
-    for (const asset of resolveBundledPluginUiArtifactsInputPaths(inventoryPath).slice(1)) {
+    const { nativeBundledPluginUiInventoryPath } = await import('../../../ui/scripts/bundledPluginUiInventoryPaths.cjs');
+    const inputs = resolveBundledPluginUiArtifactsInputPaths(inventoryPath);
+    const nativeInventory = nativeBundledPluginUiInventoryPath(inventoryPath);
+    assert.ok(inputs.includes(nativeInventory));
+    for (const asset of inputs.filter(path => path !== inventoryPath && path !== nativeInventory)) {
       assert.ok(asset.startsWith(`${fixture.path('consumer/artifacts')}${sep}`));
       assert.equal(indexedAsset(asset, 'web'), asset);
     }
@@ -1632,7 +1638,14 @@ test('source plugin UI preparation reuses unchanged plugins and rebuilds only ch
   assert.deepEqual(compiled, ['alpha', 'beta']);
   assert.equal(sharedInputEnumerations, 0,
     'unused workspace dependencies must not enumerate source membership');
-  const firstPaths = resolveBundledPluginUiArtifactsInputPaths(outputPath).slice(1);
+  const { nativeBundledPluginUiInventoryPath } = await import('../../../ui/scripts/bundledPluginUiInventoryPaths.cjs');
+  const nativeInventory = nativeBundledPluginUiInventoryPath(outputPath);
+  const readArtifactPaths = () => {
+    const inputs = resolveBundledPluginUiArtifactsInputPaths(outputPath);
+    assert.ok(inputs.includes(nativeInventory));
+    return inputs.filter(path => path !== outputPath && path !== nativeInventory);
+  };
+  const firstPaths = readArtifactPaths();
   assert.ok(firstPaths.every(path => path.startsWith(`${artifactStoreDir}${sep}`)),
     'published source assets must be independent of disposable preparation paths');
   const firstStats = await Promise.all(firstPaths.map(path => stat(path)));
@@ -1662,7 +1675,7 @@ test('source plugin UI preparation reuses unchanged plugins and rebuilds only ch
   await prepare();
   assert.deepEqual(compiled, [], 'an install marker change alone is not a plugin UI input');
   compiled.length = 0;
-  assert.deepEqual(resolveBundledPluginUiArtifactsInputPaths(outputPath).slice(1), firstPaths);
+  assert.deepEqual(readArtifactPaths(), firstPaths);
   assert.deepEqual((await Promise.all(firstPaths.map(path => stat(path)))).map(value => value.mtimeMs), firstStats.map(value => value.mtimeMs),
     'reusing identical content must not rewrite served files or invalidate Metro');
   await mkdir(join(repoRoot, 'apps/cli/src'), { recursive: true });
@@ -1679,14 +1692,14 @@ test('source plugin UI preparation reuses unchanged plugins and rebuilds only ch
   await prepare();
   console.error(`[reload-cost] scenario=backend-only-plugin-edit elapsedMs=${Math.round(performance.now() - backendPreparationStarted)} compilers=${compiled.length}`);
   assert.deepEqual(compiled, [], 'an unconsumed plugin source addition must compile zero unchanged UI graphs');
-  assert.deepEqual(resolveBundledPluginUiArtifactsInputPaths(outputPath).slice(1), firstPaths,
+  assert.deepEqual(readArtifactPaths(), firstPaths,
     'recompiled identical byte graphs must reuse their content paths');
   assert.deepEqual((await Promise.all(firstPaths.map(path => stat(path)))).map(value => value.mtimeMs), firstStats.map(value => value.mtimeMs));
   compiled.length = 0;
   await writeFile(join(repoRoot, 'packages/plugins/alpha/src/value.ts'), 'export const value = "v2";');
   await prepare();
   assert.deepEqual(compiled, ['alpha']);
-  const nextPaths = resolveBundledPluginUiArtifactsInputPaths(outputPath).slice(1);
+  const nextPaths = readArtifactPaths();
   assert.notEqual(nextPaths.find(path => path.includes(`${sep}alpha${sep}`)), firstPaths.find(path => path.includes(`${sep}alpha${sep}`)));
   assert.equal(nextPaths.find(path => path.includes(`${sep}beta${sep}`)), firstPaths.find(path => path.includes(`${sep}beta${sep}`)));
   compiled.length = 0;
@@ -1694,7 +1707,7 @@ test('source plugin UI preparation reuses unchanged plugins and rebuilds only ch
   await prepare();
   assert.deepEqual(compiled, ['beta'], 'a bundled build dependency is an input even when declared as a development dependency');
   compiled.length = 0;
-  const currentBeta = resolveBundledPluginUiArtifactsInputPaths(outputPath).slice(1).find(path => path.includes(`${sep}beta${sep}`));
+  const currentBeta = readArtifactPaths().find(path => path.includes(`${sep}beta${sep}`));
   await setBundleReadOnly(join(dirname(currentBeta), '../..'), false);
   await rm(currentBeta);
   await prepare();
@@ -3885,8 +3898,10 @@ test('source server retains the shipped public-profile fonts after source inputs
   await writeFile(join(server, 'package.json'), JSON.stringify({ name: '@happier-dev/server', type: 'module' }));
   await writeFile(join(server, 'tsconfig.json'), '{}');
   await cp(fileURLToPath(new URL(`../../../server/${renderer}`, import.meta.url)), join(server, renderer));
-  const coverage = join(dirname(renderer), 'publicProfileFontCoverage.generated.ts');
-  await cp(fileURLToPath(new URL(`../../../server/${coverage}`, import.meta.url)), join(server, coverage));
+  for (const name of ['publicProfileFontCoverage.generated.ts', 'publicProfileFontFiles.ts']) {
+    const source = join(dirname(renderer), name);
+    await cp(fileURLToPath(new URL(`../../../server/${source}`, import.meta.url)), join(server, source));
+  }
   await writeFile(join(server, 'sources/main.ts'), `export { readPublicProfileFont, PUBLIC_PROFILE_FONT_FILES } from './app/account/profile/render/publicProfileFonts';`);
   await writeFile(join(server, 'scripts/migrate.full.deploy.ts'), `export { readPublicProfileFont } from '../sources/app/account/profile/render/publicProfileFonts';`);
   await cp(fileURLToPath(new URL('../../../server/assets/public-profile', import.meta.url)), join(server, 'assets/public-profile'), { recursive: true });
@@ -3906,13 +3921,16 @@ test('source server retains the shipped public-profile fonts after source inputs
   await rename(join(server, 'assets'), fixture.path('retired-server-assets'));
   await rename(fonts, fixture.path('retired-ui-fonts'));
   const loaded = await import(pathToFileURL(runtime.entrypoint));
-  for (const face of ['regular', 'medium', 'semiBold', 'cjk', 'arabic', 'emoji']) {
+  const faces = Object.keys(loaded.PUBLIC_PROFILE_FONT_FILES);
+  assert.ok(['arabic', 'hebrew', 'thai', 'devanagari'].every(face => faces.includes(face) && faces.includes(`${face}SemiBold`)));
+  for (const face of faces) {
     const font = await loaded.readPublicProfileFont(face);
     assert.deepEqual(font.bytes, expectedBytes.get(loaded.PUBLIC_PROFILE_FONT_FILES[face]),
       `exact shipped ${face} remains readable without source assets`);
     assert.ok(font.path.startsWith(runtime.runtimeDir + sep), 'physical font path belongs to the retained runtime');
   }
-  for (const name of ['LICENSE-Inter.txt', 'LICENSE-NotoSansCJK.txt', 'LICENSE-NotoSansArabic.txt', 'LICENSE-NotoEmoji.txt']) {
+  for (const name of ['LICENSE-Inter.txt', 'LICENSE-NotoSansCJK.txt', 'LICENSE-NotoSansArabic.txt', 'LICENSE-NotoSansHebrew.txt',
+    'LICENSE-NotoSansThai.txt', 'LICENSE-NotoSansDevanagari.txt', 'LICENSE-NotoEmoji.txt']) {
     assert.match(await readFile(join(runtime.runtimeDir, 'assets/public-profile', name), 'utf8'), /SIL OPEN FONT LICENSE/);
   }
 });

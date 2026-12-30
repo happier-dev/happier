@@ -8,7 +8,7 @@ import { SessionCreationCorrespondenceV1ReadSchema, sessionCreationCorrespondenc
 import { isResolvedSessionProjectFilesV1, type SessionProjectFilesV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { withSessionNativeSandbox } from '@/session/shared/sessionCreationCorrespondence';
 import { commitPreparedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionPreparedBirthV1';
-import { migrateRetainedSessionWorkContextV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
+import { mergeSessionBirthMemoryV1, migrateRetainedSessionWorkContextV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { prepareSessionMemoryInheritance } from '@/agent/prompting/coding/sessionPromptStack';
@@ -24,7 +24,8 @@ import type { SessionSpawnNewInitialInputV1 } from '@happier-dev/protocol/sessio
 import type { SessionCreationHostContinuationV1 } from '@happier-dev/protocol/actions/executor/types';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
+import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { projectSessionCreationRpcMethodUnavailableReasonV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { randomUUID } from 'node:crypto';
 import { isDefiniteSpawnPreAdmissionRejection, waitsForAgentSignIn } from './spawnPreAdmissionRejection';
 import { settleCommittedSessionLaunchFailure } from './settleCommittedSessionLaunchFailure';
@@ -184,6 +185,7 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
   placementOrigin?: MachinePoolSelectionOriginV1;
   /** Run the Agent inside one of the person's managed targets (admitted by the Action approval owner). */
   managedTargetPlacement?: import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2').SessionManagedTargetPlacementV1;
+  startProvenance?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').SessionStartProvenanceV1;
   authoringOrigin?: import('@happier-dev/protocol/plugins/ui').PluginUiNewSessionSeedOriginV1;
   organizationPlacement?: SessionOrganizationPlacementV1;
   initialAccess?: import('@happier-dev/protocol').SessionInitialAccessDraftV1;
@@ -192,6 +194,8 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
   /** Birth-only preparation; an authenticated creation-key rejoin never re-admits drafts. */
   prepareInitialTriggers?: (preparedFinalSessionId: string) => Promise<readonly import('@happier-dev/protocol').SessionInitialTriggerAdmissionV1[]>;
   manager?: import('@happier-dev/protocol').SessionManagerV1;
+  /** Projects the Action owner's choice only when the creation is fresh. */
+  readAdmittedHelperQuietInterval?: () => number | null;
   /** Canonical Action host's resolved snapshot; never accepted from raw public Action input. */
   initialSessionRolesV1?: import('@happier-dev/protocol').SessionRolesV1;
   primaryTeamId?: string | null;
@@ -202,6 +206,8 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
   /** Host-admitted birth facts, deliberately absent from raw Machine spawn RPC. */
   attestedContext?: import('@happier-dev/protocol').SessionAttestedContextV1;
   memoryEnabled?: boolean;
+  /** Selected at the owner's device for a scoped Crew birth. */
+  admittedCrewLeadMemoryEnabled?: boolean;
   approvalProfileId?: string | null;
   /** Creation resolver provenance; never accepted from ordinary Action authoring. */
   approvalProfileTeamOrGroupDerived?: boolean;
@@ -399,6 +405,7 @@ async function readKnownSessionAccountEncryptionCurrentness(
     const currentness = options?.forWrite
       ? await fetchAccountEncryptionCurrentness({
           token: params.credentials.token,
+          credentials: params.credentials,
           ...(params.signal ? { signal: params.signal } : {}),
         })
       : await readAccountEncryptionCurrentnessForRead({
@@ -670,11 +677,13 @@ async function dispatchCommittedSpawn(args: Readonly<{
 }>): Promise<Awaited<ReturnType<typeof awaitSpawnedSessionId>>> {
   const {
     placementOrigin: _creationOwnedPlacementOrigin,
+    startProvenance: _creationOwnedStartProvenance,
     authoringOrigin: _creationOwnedAuthoringOrigin,
     initialAccess: _creationOwnedInitialAccess,
     initialTriggers: _creationOwnedInitialTriggers,
     preparedFinalSessionId: _creationOwnedFinalSessionId,
     manager: _creationOwnedManager,
+    tellLeadWhenQuietAfterMs: _creationOwnedQuietInterval,
     initialSessionRolesV1: _creationOwnedRoles,
     identity: _creationOwnedIdentity,
     memoryEnabled: _creationOwnedMemoryEnabled,
@@ -1138,6 +1147,7 @@ async function createSpawnedSessionInTransportScope(
     ...(params.preparedFinalSessionId !== undefined ? { preparedFinalSessionId: params.preparedFinalSessionId } : {}),
     ...(params.manager !== undefined ? { manager: params.manager } : {}),
     ...(params.initialSessionRolesV1 !== undefined ? { initialSessionRolesV1: params.initialSessionRolesV1 } : {}),
+    ...(params.resumeOnly !== true && params.startProvenance ? { startProvenance: params.startProvenance } : {}),
     ...(params.authoringOrigin !== undefined ? { authoringOrigin: params.authoringOrigin } : {}),
     ...(params.primaryTeamId !== undefined ? { primaryTeamId: params.primaryTeamId } : {}),
     ...(params.teamCredentialBindings !== undefined ? { teamCredentialBindings: params.teamCredentialBindings } : {}),
@@ -1376,6 +1386,7 @@ async function createSpawnedSessionInTransportScope(
           credentials: params.credentials,
           tag: params.sessionCreationTag,
           retainedSessionId: existing.id,
+          retainedSessionE2ee: existing.encryptionMode !== 'plain',
           metadata: buildCommittedLaunchMetadata({ options: spawnRequest, directory: params.directory,
             ...(params.accountSettings ? { accountSettings: params.accountSettings } : {}),
           }),
@@ -1487,7 +1498,7 @@ async function createSpawnedSessionInTransportScope(
       const filesNotCopied = readForkFilesNotCopied(ownerMetadata);
       if (params.replaySeededCreation?.sourceRecipe) await seedForkVisualsBestEffort({
         credentials: params.credentials, sourceSessionId: params.replaySeededCreation.sourceRecipe.sourceSessionId,
-        cutoffSeqInclusive: params.replaySeededCreation.sourceRecipe.cutoffSeqInclusive, childSessionId: existing.id,
+        childSessionId: existing.id,
         ...(params.history ? { history: params.history } : {}),
       });
       return {
@@ -1522,6 +1533,7 @@ async function createSpawnedSessionInTransportScope(
   }
   const existingCreation = await rejoinExistingCreation();
   if (existingCreation) return existingCreation;
+  const tellLeadWhenQuietAfterMs = params.resumeOnly === true ? undefined : params.readAdmittedHelperQuietInterval?.();
   if (params.resumeOnly !== true && params.prepareSessionIsolation) applyIsolation(await params.prepareSessionIsolation());
   // Rejoined and nonce-resumed Sessions retain their birth context. Only a
   // genuinely fresh worker captures its lead's current memory attachments.
@@ -1529,7 +1541,9 @@ async function createSpawnedSessionInTransportScope(
   const leadSessionId = readSessionManagerSessionIdV1(params)
     ?? params.initialSessionRolesV1?.inheritedFrom
     ?? (params.originKind === 'run_step' ? params.originSessionId : undefined);
-  if (params.resumeOnly !== true && leadSessionId) {
+  // A held Step's reporting relationship carries no permission to fetch the requester's Session or its memory.
+  const heldOrigin = params.originKind === 'run_step' && params.credentials.heldWorkflowRun && leadSessionId === params.originSessionId;
+  if (params.resumeOnly !== true && leadSessionId && !heldOrigin && params.admittedCrewLeadMemoryEnabled === undefined) {
     const lead = await fetchSessionById({ reason: 'session-control', token: params.credentials.token, sessionId: leadSessionId,
       ...(params.authorizeRequest ? { resolveAuthorizationHeaders: params.authorizeRequest } : {}),
       ...(params.signal ? { signal: params.signal } : {}) });
@@ -1557,13 +1571,12 @@ async function createSpawnedSessionInTransportScope(
         ...(params.signal ? { signal: params.signal } : {}) });
     }
   }
-  const birthContext = inheritedMemory ? {
-    memoryEnabled: params.memoryEnabled ?? inheritedMemory.memoryEnabled,
-    ...((inheritedMemory.promptStack.length > 0 || params.promptStack !== undefined) ? {
-      promptStack: [...inheritedMemory.promptStack.filter(entry => !params.promptStack?.some(child => child.id === entry.id)),
-        ...(params.promptStack ?? [])],
-    } : {}),
-  } : {};
+  const birthContext = {
+    ...(inheritedMemory ? mergeSessionBirthMemoryV1(inheritedMemory, params)
+      : params.admittedCrewLeadMemoryEnabled === undefined ? {}
+      : { memoryEnabled: params.admittedCrewLeadMemoryEnabled }),
+    ...(tellLeadWhenQuietAfterMs === undefined ? {} : { tellLeadWhenQuietAfterMs }),
+  };
   const hasSessionToolPolicy = params.allowedTools !== undefined || params.unlistedTools !== undefined
     || params.workspaceWrites !== undefined;
   const prefetchedCapabilities = params.resumeOnly !== true
@@ -1662,13 +1675,15 @@ async function createSpawnedSessionInTransportScope(
           ...(params.signal ? { signal: params.signal } : {}),
         });
     } catch (error) {
-      if (isRpcMethodNotAvailableError(error) || isRpcMethodNotFoundError(error)) {
+      const reason = projectSessionCreationRpcMethodUnavailableReasonV1(readRpcErrorCode(error), 'spawn_rpc_unavailable');
+      if (reason) {
+        const creation = isProviderBound ? 'Provider-bound session creation' : 'Exact-machine session creation';
         throw createCodedError(
-          isProviderBound
-            ? 'Provider-bound session creation is unavailable because the selected machine does not support this request'
-            : 'Exact-machine session creation is unavailable because the selected machine does not support this request',
+          reason === 'daemon_rpc_unavailable'
+            ? `${creation} is temporarily unavailable on the selected machine`
+            : `${creation} is unavailable because the selected machine does not support this request`,
           SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
-          { incompatibleTarget: { reason: 'spawn_rpc_unavailable' } },
+          { incompatibleTarget: { reason } },
         );
       }
       const requestDisposition = readMachineRpcRequestDisposition(error);
@@ -1719,7 +1734,7 @@ async function createSpawnedSessionInTransportScope(
     });
     if (seededCreation.sourceRecipe) await seedForkVisualsBestEffort({
       credentials: params.credentials, sourceSessionId: seededCreation.sourceRecipe.sourceSessionId,
-      cutoffSeqInclusive: seededCreation.sourceRecipe.cutoffSeqInclusive, childSessionId: result.sessionId,
+      childSessionId: result.sessionId,
       ...(params.history ? { history: params.history } : {}),
     });
     return result;

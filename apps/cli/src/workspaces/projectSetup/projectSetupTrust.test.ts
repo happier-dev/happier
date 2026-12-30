@@ -5,7 +5,7 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext, resolveAccountContentSecretKey, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import { createProjectAccountRowCipherV1, createProjectAccountRowReaderV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { PROJECT_WORKFLOW_TRUST_PURPOSE_V1, ProjectTrustMutationRequestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
@@ -59,6 +59,51 @@ describe('approving-Account Project setup trust', () => {
         expect(read).toHaveBeenCalledOnce();
     });
 
+    it('reads encrypted Workflow trust with same-account custody and keeps the limited caller on the signed read', async () => {
+        const serverId = 'srv_trust_workflow_home';
+        await seedTestServerProfile({ id: serverId, homeId: serverId, serverUrl: baseUrl });
+        const qualifiedProject = { ...project, serverId };
+        const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-workflow-root', binding: {
+            accountId: 'requester', custodianAccountId: 'requester',
+            authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
+            serverIdentityId: serverId, actionId: 'workflow.run.start', machineId: 'machine', installationId: 'installation',
+            requestId: 'start-request', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+        } });
+        const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
+        Object.defineProperty(root, 'requesterAccountProjection', { value: {
+            accountId: 'requester', serverId, accountEncryptionMode: 'e2ee',
+            projectAccountRowCipher: createProjectAccountRowReaderV1({ mode: 'e2ee', material }),
+            resolveProjectTrustRowCipher: async () => { throw new Error('Requester has no Account keys'); },
+            isCurrent: async () => true,
+        } });
+        const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: root,
+            serverId, serverIdentityId: serverId, serverHttpBaseUrl: baseUrl, target: root.binding.target,
+            installationId: 'installation', privateKey: nacl.sign.keyPair().secretKey, rootAdmitted: true });
+        if (!authorization) throw new Error('Expected the signed Workflow requester projection');
+        const digestsByPath = { '.happier/workflows/check.yaml': 'b'.repeat(64) };
+        const content = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            kind: 'project_setup_trust', material, payload: { project: qualifiedProject, digestsByPath },
+            randomBytes: size => new Uint8Array(size).fill(8),
+        }) };
+        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: e2eeCurrentness(material) });
+        const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
+            expect(url).toBe(`${baseUrl}/v1/account/project-trust/read`);
+            expect(body).toEqual({ project: qualifiedProject, purpose: 'workflows' });
+            expect(String(options?.headers?.Authorization)).not.toContain('local-sign-in');
+            return { status: 200, data: { status: 'present', revision: 3, content } };
+        });
+        const credentialsOf = (sub: string) => ({
+            token: `header.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.local-sign-in`, encryption: material,
+        });
+        const input = { authorization, serverHttpBaseUrl: baseUrl, workflowTrustReadCredentials: credentialsOf('requester') };
+        await expect(createProjectSetupTrustClient(input).readWorkflowTrust(qualifiedProject))
+            .resolves.toEqual({ project: qualifiedProject, expectedRevision: 3, digestsByPath });
+        await expect(createProjectSetupTrustClient({ ...input, workflowTrustReadCredentials: credentialsOf('other-account') })
+            .readWorkflowTrust(qualifiedProject)).rejects.toMatchObject({ code: 'project_trust_encryption_material_unavailable' });
+        expect(post).toHaveBeenCalledOnce();
+    });
+
     it('replaces one current Project grant and forgets only the selected Project through row CAS, with no Settings write', async () => {
         let content: unknown = null;
         let revision = 0;
@@ -66,11 +111,11 @@ describe('approving-Account Project setup trust', () => {
         const post = vi.spyOn(axios, 'post').mockImplementation(async (url, raw, options) => {
             expect(options?.headers?.Authorization).toBe('Bearer requester');
             const body = raw as { project: typeof project; content: unknown; expectedRevision: number | 'absent' };
-            if (!String(url).endsWith('/list')) expect(body.project).toEqual(project);
+            if (!String(url).endsWith('/list?purpose=all')) expect(body.project).toEqual(project);
             if (String(url).endsWith('/read')) return { status: 200, data: content === null
                 ? revision === 0 ? { status: 'absent' } : { status: 'deleted', revision }
                 : { status: 'present', revision, content } };
-            if (String(url).endsWith('/list')) return { status: 200, data: { rows: [{ project, revision, content }] } };
+            if (String(url).endsWith('/list?purpose=all')) return { status: 200, data: { rows: [{ project, revision, content }] } };
             expect(url).toBe(`${baseUrl}/v1/account/project-trust/mutate`);
             expect(body.expectedRevision).toBe(revision === 0 ? 'absent' : revision);
             content = body.content;
@@ -82,7 +127,9 @@ describe('approving-Account Project setup trust', () => {
         expect(await client.approveReviewedEffect(decision)).toMatchObject({ status: 'updated', revision: 1 });
         expect(await client.read(project)).toEqual({ status: 'present', revision: 1, value: grant });
         expect(await client.resolveConsent(project, 'effect')).toEqual({ kind: 'trusted', reviewedEffectDigest: 'effect' });
-        expect(await client.resolveConsent(project, 'changed')).toEqual({ kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'changed' });
+        expect(await client.resolveConsent(project, 'changed')).toEqual({
+            kind: 'pendingApproval', code: 'project_setup_consent_required', reason: 'changed', reviewedEffectDigest: 'changed',
+        });
         const changed = { ...decision, reviewedEffectDigest: 'changed', currentEffectDigest: 'changed', expectedRevision: 1 };
         await client.approveReviewedEffect(changed);
         expect(await client.list(project)).toEqual([{ project, revision: 2, value: { ...grant, reviewedEffectDigest: 'changed' } }]);

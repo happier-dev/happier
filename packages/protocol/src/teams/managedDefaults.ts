@@ -1,15 +1,19 @@
 import { z } from '../zodRuntimePolicy.js';
+import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '../actions/actionExecutionResult.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import type { AgentPermissionIntentV1 } from '../runtime/permissionIntentV1.js';
 import type { SessionModelSelectionV1 } from '../providers/selection/v1.js';
 import { projectSessionModelSelectionV2ToV1, type SessionModelSelectionV2 } from '../providers/selection/v2.js';
 import { qualifiedPurposeKey } from '../connect/connectedAccountPurposeBindings.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
+import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import type { AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
-import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
+import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { ProjectSessionDefaultsV1Schema, type ProjectSessionDefaultsV1 } from '../projects/projectSessionDefaultsV1.js';
 import type { MachineIsolationPolicyV1, MachineIsolationV1 } from '../machines/machineIsolationV1.js';
 import type { SessionPlacementSelectionV1, SessionSpawnPresetPlacementV1 } from '../sessions/creation/sessionPlacementSelectionV1.js';
+import { LEVELED_SETTINGS_V1, LeveledSettingChoicesV1Schema, readLeveledSettingChoiceV1, type LeveledSettingChoicesV1, type LeveledSettingIdV1,
+  type LeveledSettingValueV1 } from './leveledSettingsV1.js';
 import { ManagedConnectedServiceDefaultV1Schema, ManagedSessionDefaultsV1Schema,
   type ManagedConnectedServiceDefaultV1, type ManagedSessionDefaultsV1, type ManagedSessionPlacementV1,
 } from './managedSessionDefaultsV1.js';
@@ -18,10 +22,16 @@ export {
   ManagedSessionPlacementV1Schema,
   ManagedConnectedServiceDefaultV1Schema,
   ManagedSessionDefaultsV1Schema,
+  StoredManagedSessionDefaultsV1Schema,
+  LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1,
+  projectLegacyManagedSessionDefaultsV1,
+  replaceStoredSessionDefaultsV1,
   type ManagedSessionPlacementV1,
   type ManagedConnectedServiceDefaultV1,
   type ManagedSessionDefaultsV1,
 } from './managedSessionDefaultsV1.js';
+
+export { LEVELED_SETTING_IDS_V1, LEVELED_SETTINGS_V1, isLeveledSettingIdV1, readLeveledSettingChoiceV1, projectStoredAccountLeveledSettingsV1 } from './leveledSettingsV1.js';
 
 type ManagedSessionRequestPlacementV1 =
   ManagedSessionPlacementV1 | SessionSpawnPresetPlacementV1 | Extract<SessionPlacementSelectionV1, { kind: 'in_place' }>;
@@ -34,27 +44,60 @@ Readonly<Omit<ManagedSessionDefaultsV1, 'modelByAgentTargetKey' | 'placement'> &
   defaultAgentTarget?: AgentExecutionTargetV1;
 }>;
 
+export const TEAM_FIXED_SETTINGS_HTTP_PROJECTION_V1 = 'application/json; happier-leveled-settings=1; happier-team-fixed-settings=1';
+
+const ManagedTeamDefaultsV1Schema = lazyZodSchema(() => z.extend(ManagedSessionDefaultsV1Schema, {
+  fixedSettings: z.optional(LeveledSettingChoicesV1Schema),
+}));
+
 export const ManagedDefaultsV1Schema = lazyZodSchema(() => z.strictObject({
-  team: ManagedSessionDefaultsV1Schema,
+  team: ManagedTeamDefaultsV1Schema,
   groups: z.record(z.string().check(z.minLength(1)), ManagedSessionDefaultsV1Schema),
 }));
 export type ManagedDefaultsV1 = z.infer<typeof ManagedDefaultsV1Schema>;
 
-export function readManagedDefaultsV1(raw: unknown):
+const storedManagedDefaults = createStoredReadSchema(ManagedDefaultsV1Schema);
+
+function containsUnsupportedGroupFixedSettings(raw: unknown): boolean {
+  const hasFixedSettings = (value: unknown) =>
+    value !== null && typeof value === 'object' && Object.hasOwn(value, 'fixedSettings');
+  if (raw === null || typeof raw !== 'object') return false;
+  return 'groups' in raw && raw.groups !== null && typeof raw.groups === 'object'
+    && Object.values(raw.groups).some(hasFixedSettings);
+}
+
+export function readManagedDefaultsV1(raw: unknown, options?: { forPreservingReplacement?: true }):
   | Readonly<{ status: 'available'; defaults: ManagedDefaultsV1 | null }>
   | Readonly<{ status: 'repair_required'; defaults: null }> {
   if (raw === null || raw === undefined) return { status: 'available', defaults: null };
-  const parsed = ManagedDefaultsV1Schema.safeParse(raw);
+  // A Group cannot bind a choice. The legacy writer can preserve an unsupported Group carrier.
+  if (!options?.forPreservingReplacement && containsUnsupportedGroupFixedSettings(raw)) {
+    return { status: 'repair_required', defaults: null };
+  }
+  const parsed = storedManagedDefaults.safeParse(raw);
   return parsed.success ? { status: 'available', defaults: parsed.data } : { status: 'repair_required', defaults: null };
 }
 
+const ManagedSessionDefaultsReadFailuresV1Schema = lazyZodSchema(() => z.strictObject({
+  'personal-project': z.optional(ActionExecuteFailureSchema),
+  project: z.optional(ActionExecuteFailureSchema),
+  member: z.optional(ActionExecuteFailureSchema),
+  group: z.optional(ActionExecuteFailureSchema),
+  team: z.optional(ActionExecuteFailureSchema),
+  home: z.optional(ActionExecuteFailureSchema),
+}));
+export type ManagedSessionDefaultsReadFailuresV1 = z.infer<typeof ManagedSessionDefaultsReadFailuresV1Schema>;
+
 export const ManagedSessionDefaultsContextV1Schema = lazyZodSchema(() => z.strictObject({
+  readFailures: z.optional(ManagedSessionDefaultsReadFailuresV1Schema),
   memberDefaults: z.optional(z.nullable(ManagedSessionDefaultsV1Schema)),
   memberApprovalProfileSource: z.optional(z.literal('machine')),
   primaryTeamId: z.optional(z.nullable(z.string())),
   personalProjectDefaults: z.optional(z.nullable(ProjectSessionDefaultsV1Schema)),
   projectDefaults: z.optional(z.nullable(ProjectSessionDefaultsV1Schema)),
   teamDefaults: z.optional(z.nullable(ManagedDefaultsV1Schema)),
+  teamDefaultsStatus: z.optional(z.literal('repair_required')),
+  teamName: z.optional(z.string()),
   groupIds: z.optional(z.readonly(z.array(z.string()))),
   homeDefaults: z.optional(z.nullable(ManagedSessionDefaultsV1Schema)),
   policyDefaults: z.optional(z.nullable(z.strictObject({
@@ -62,9 +105,72 @@ export const ManagedSessionDefaultsContextV1Schema = lazyZodSchema(() => z.stric
   }))),
 }));
 export type ManagedSessionDefaultsContext = Readonly<z.infer<typeof ManagedSessionDefaultsContextV1Schema>>;
+/** Choices nearer than any default: this request, what was authored for the work, its setup, and what a lead passes on. */
+const nearerSourcesV1 = ['request', 'step', 'workflow', 'automation', 'bot', 'preset', 'crew-row', 'role', 'parent'] as const;
+export type LeveledSettingNearerSourceV1 = typeof nearerSourcesV1[number];
+export type LeveledSettingNearerLayerV1 = Readonly<{
+  source: LeveledSettingNearerSourceV1;
+  settings: LeveledSettingChoicesV1 | undefined;
+  /** This choice belongs to the helper's setup, outside the enclosing job's choices. */
+  agentLocal?: true;
+}>;
+type ManagedSessionNearerChoicesV1<Placement extends ManagedSessionRequestPlacementV1> =
+  Partial<Record<LeveledSettingNearerSourceV1, ManagedSessionExplicitChoicesV1<Placement> & {
+    /** A Role may name an unavailable key; keep its place until routing can refuse it. */
+    defaultAgentTargetKey?: string;
+  }>>;
+
+
+export function isManagedSessionStartChoiceSourceV1(source: ManagedDefaultDecision<unknown>['source']): boolean {
+  return source === 'explicit' || nearerSourcesV1.some(nearer => nearer === source);
+}
+export type LeveledSettingDecisionV1<Value> = Readonly<{
+  /** `repair_required`: the place that counts holds something this release can't read. */
+  status: 'available'; value: Value;
+} | { status: 'repair_required'; value: undefined }
+  | { status: 'unavailable'; value: undefined; failure: ActionExecuteFailure }> & Readonly<{
+  source: Exclude<ManagedDefaultDecision<unknown>['source'], 'explicit' | 'machine' | 'none'> | 'default';
+  lock: ManagedDefaultDecision<unknown>['lock'];
+  groupConflict: boolean;
+}>;
+export const MANAGED_DEFAULT_SOURCES_V1 = [
+  'policy', 'explicit', 'personal-project', 'project', 'member', 'machine', 'group', 'team', 'home', 'none', ...nearerSourcesV1,
+] as const;
+const leveledSettingDecisionSourcesV1 = [
+  ...MANAGED_DEFAULT_SOURCES_V1.filter(source => source !== 'explicit' && source !== 'machine' && source !== 'none'),
+  'default',
+] as const;
+
+export const LeveledSettingDecisionSourceV1Schema = lazyZodSchema(() => z.enum(leveledSettingDecisionSourcesV1));
+
+function leveledSettingDecisionBasisV1() {
+  return {
+    source: LeveledSettingDecisionSourceV1Schema,
+    lock: z.nullable(z.strictObject({ organization: z.string(), supportUrl: z.optional(z.string()) })),
+    groupConflict: z.boolean(),
+  };
+}
+
+export const AvailableHelperQuietReportV1Schema = lazyZodSchema(() => z.strictObject({
+  ...leveledSettingDecisionBasisV1(),
+  value: LEVELED_SETTINGS_V1.coordinationHelperQuietReport.schema,
+}));
+
+/** The prepared quiet choice crosses the existing private Session-start boundary. */
+export const HelperQuietReportDecisionV1Schema = lazyZodSchema(() => {
+  const basis = leveledSettingDecisionBasisV1();
+  // JSON omits the decision's undefined value when the setting cannot be read.
+  const noValue = z.prefault(z.undefined(), undefined);
+  return z.discriminatedUnion('status', [
+    z.extend(AvailableHelperQuietReportV1Schema, { status: z.literal('available') }),
+    z.strictObject({ ...basis, status: z.literal('repair_required'), value: noValue }),
+    z.strictObject({ ...basis, status: z.literal('unavailable'), value: noValue, failure: ActionExecuteFailureSchema }),
+  ]);
+});
+
 export type ManagedDefaultDecision<T> = Readonly<{
   value: T | undefined;
-  source: 'policy' | 'explicit' | 'personal-project' | 'project' | 'member' | 'machine' | 'group' | 'team' | 'home' | 'none';
+  source: typeof MANAGED_DEFAULT_SOURCES_V1[number];
   lock: Readonly<{ organization: string; supportUrl?: string }> | null;
   groupConflict: boolean;
 }>;
@@ -99,9 +205,11 @@ export type ResolvedInheritedManagedSessionDefaults = Readonly<{
 }>;
 
 export type ManagedSessionDefaultsLayerV1<Placement extends ManagedSessionRequestPlacementV1 = ManagedSessionPlacementV1> = Readonly<{
-  source: 'explicit' | 'personal-project' | 'project' | 'member' | 'group' | 'team' | 'home' | 'policy';
+  source: Exclude<ManagedDefaultDecision<unknown>['source'], 'machine' | 'none'>;
+  groupId?: string;
+  readFailure?: ActionExecuteFailure;
   defaults: (ManagedSessionExplicitChoicesV1<ManagedSessionPlacementV1 | Placement>
-    & Pick<ProjectSessionDefaultsV1, 'startAsPresetId'>) | null;
+    & Pick<ProjectSessionDefaultsV1, 'startAsPresetId'> & { defaultAgentTargetKey?: string }) | null;
 }>;
 
 export type ManagedSessionDefaultsLayerProjectionV1<Placement extends ManagedSessionRequestPlacementV1 = ManagedSessionPlacementV1> = Readonly<{
@@ -116,25 +224,44 @@ export function projectManagedSessionDefaultsLayers<Placement extends ManagedSes
   input: ManagedSessionDefaultsContext & Readonly<{
     agentTargetKey: string;
     explicitChoices?: ManagedSessionExplicitChoicesV1<Placement>;
+    nearerChoices?: ManagedSessionNearerChoicesV1<Placement>;
     inheritBelowProjectScope?: 'personal-project' | 'project';
   }>,
 ): ManagedSessionDefaultsLayerProjectionV1<Placement> {
-  const groups = (input.groupIds ?? []).flatMap(id => input.teamDefaults?.groups[id] ? [input.teamDefaults.groups[id]] : []);
+  const groups = (input.groupIds ?? []).flatMap(groupId => {
+    const defaults = input.teamDefaults?.groups[groupId];
+    return defaults ? [{ source: 'group' as const, groupId, defaults }] : [];
+  });
   const layers: ManagedSessionDefaultsLayerV1<Placement>[] = [
     { source: 'explicit', defaults: input.explicitChoices ?? null },
-    ...(!input.inheritBelowProjectScope && input.personalProjectDefaults ? [{ source: 'personal-project' as const, defaults: input.personalProjectDefaults }] : []),
-    ...(input.inheritBelowProjectScope !== 'project' && input.projectDefaults ? [{ source: 'project' as const, defaults: input.projectDefaults }] : []),
-    { source: 'member', defaults: input.memberDefaults ?? null },
-    ...groups.map(defaults => ({ source: 'group' as const, defaults })),
-    { source: 'team', defaults: input.teamDefaults?.team ?? null },
-    { source: 'home', defaults: input.homeDefaults ?? null },
+    ...nearerSourcesV1.flatMap(source => {
+      const defaults = input.nearerChoices?.[source];
+      return defaults ? [{ source, defaults }] : [];
+    }),
+    ...(!input.inheritBelowProjectScope && (input.personalProjectDefaults || input.readFailures?.['personal-project'])
+      ? [{ source: 'personal-project' as const, defaults: input.personalProjectDefaults ?? null,
+          readFailure: input.readFailures?.['personal-project'] }]
+      : []),
+    ...(input.inheritBelowProjectScope !== 'project' && (input.projectDefaults || input.readFailures?.project)
+      ? [{ source: 'project' as const, defaults: input.projectDefaults ?? null, readFailure: input.readFailures?.project }]
+      : []),
+    { source: 'member', defaults: input.memberDefaults ?? null, readFailure: input.readFailures?.member },
+    ...(input.readFailures?.group ? [{ source: 'group' as const, defaults: null, readFailure: input.readFailures.group }] : []),
+    ...groups,
+    { source: 'team', defaults: input.teamDefaults?.team ?? null, readFailure: input.readFailures?.team },
+    { source: 'home', defaults: input.homeDefaults ?? null, readFailure: input.readFailures?.home },
     { source: 'policy', defaults: input.policyDefaults?.values ?? null },
   ];
-  const agentLayer = layers.find(layer => layer.defaults?.defaultAgentTarget !== undefined);
+  const agentLayer = layers.find(layer => layer.defaults?.defaultAgentTarget !== undefined
+    || layer.defaults?.defaultAgentTargetKey !== undefined);
+  const declaredKey = agentLayer?.defaults?.defaultAgentTargetKey;
+  const canonicalKey = declaredKey === undefined ? null : readBackendTargetKeyV2(declaredKey);
+  const declaredTarget = canonicalKey ? parseBackendTargetKeyV2(canonicalKey) : undefined;
+  const value = agentLayer?.defaults?.defaultAgentTarget ?? (declaredTarget?.kind === 'agent' ? declaredTarget : undefined);
   const agentTarget: ManagedDefaultDecision<AgentExecutionTargetV1> = {
-    value: agentLayer?.defaults?.defaultAgentTarget, source: agentLayer?.source ?? 'none', lock: null, groupConflict: false,
+    value, source: agentLayer?.source ?? 'none', lock: null, groupConflict: false,
   };
-  const targetKey = agentTarget.value ? buildBackendTargetKeyV2(agentTarget.value) : input.agentTargetKey;
+  const targetKey = value ? buildBackendTargetKeyV2(value) : declaredKey ?? input.agentTargetKey;
   const purposeKeys = collectManagedPurposeKeys(layers, targetKey);
   return { layers, purposeKeys, agentTarget, targetKey };
 }
@@ -179,6 +306,7 @@ export function resolveManagedAgentSandbox(input: ManagedAgentSandboxContext): R
 type ResolveManagedSessionDefaultsInput<Placement extends ManagedSessionRequestPlacementV1> =
   ManagedSessionDefaultsContext & ManagedAgentSandboxContext & Readonly<{
     agentTargetKey: string; explicitChoices?: ManagedSessionExplicitChoicesV1<Placement>;
+    nearerChoices?: ManagedSessionNearerChoicesV1<Placement>;
     inheritBelowProjectScope?: 'personal-project' | 'project';
   }>;
 
@@ -200,28 +328,48 @@ export function prepareTargetKeyedManagedSessionDefaults<Placement extends Manag
     targetKey: projection.targetKey,
     placement,
     complete: (completion: Readonly<{
-      choices: Omit<ManagedSessionExplicitChoicesV1<Placement>, 'defaultAgentTarget' | 'placement'>;
+      choices?: Omit<ManagedSessionExplicitChoicesV1<Placement>, 'defaultAgentTarget' | 'placement'>;
+      nearerChoices?: ManagedSessionNearerChoicesV1<Placement>;
       accountTargetKey?: string;
       member?: Pick<ManagedSessionDefaultsContext, 'memberDefaults' | 'memberApprovalProfileSource'>;
-    }>): ResolvedManagedSessionDefaults<Placement> => {
+      /** A kept claim supplies only the work settings; placement and routing keep their own context. */
+      quietReportDefaults?: ManagedSessionDefaultsContext;
+      /** A Workflow has already settled this choice at Run admission. */
+      admittedQuietReport?: LeveledSettingDecisionV1<LeveledSettingValueV1<'coordinationHelperQuietReport'>>;
+    }>) => {
       const targetKey = projection.agentTarget.value ? projection.targetKey : completion.accountTargetKey ?? projection.targetKey;
-      const layers = projection.layers.map(layer => layer.source === 'explicit'
-        ? { ...layer, defaults: { ...layer.defaults, ...completion.choices } }
-        : layer.source === 'member' && completion.member ? { ...layer, defaults: completion.member.memberDefaults ?? null } : layer);
-      return decideManagedSessionDefaults({ ...input, ...completion.member }, {
+      const earlier = projection.layers.filter(layer => !nearerSourcesV1.some(source => source === layer.source));
+      const nearer = nearerSourcesV1.flatMap(source => {
+        const before = input.nearerChoices?.[source];
+        const after = completion.nearerChoices?.[source];
+        return before || after ? [{ source, defaults: { ...before, ...after } }] : [];
+      });
+      const layers = [
+        { source: 'explicit' as const, defaults: { ...input.explicitChoices, ...completion.choices } }, ...nearer,
+        ...earlier.slice(1).map(layer => layer.source === 'member' && completion.member
+          ? { ...layer, defaults: completion.member.memberDefaults ?? null } : layer),
+      ];
+      const context = { ...input, ...completion.member };
+      return { ...decideManagedSessionDefaults(context, {
         layers, targetKey, agentTarget: projection.agentTarget, purposeKeys: collectManagedPurposeKeys(layers, targetKey),
-      }, placement);
+      }, placement),
+        quietReport: completion.admittedQuietReport ?? (completion.quietReportDefaults
+          ? resolveLeveledSettingV1({ ...completion.quietReportDefaults, id: 'coordinationHelperQuietReport',
+            nearer: nearer.map(({ source, defaults }) => ({ source, settings: defaults.settings })) })
+          : decideLeveledSettingV1(context, layers, 'coordinationHelperQuietReport')) };
     },
   };
 }
 
 function createManagedSessionFieldDecision<Placement extends ManagedSessionRequestPlacementV1>(
-  input: ResolveManagedSessionDefaultsInput<Placement>, layers: readonly ManagedSessionDefaultsLayerV1<Placement>[],
+  input: Pick<ManagedSessionDefaultsContext, 'policyDefaults'>, layers: readonly ManagedSessionDefaultsLayerV1<Placement>[],
 ) {
   type Layer = ManagedSessionDefaultsLayerV1<Placement>;
   const groups = layers.filter(layer => layer.source === 'group').flatMap(layer => layer.defaults ? [layer.defaults] : []);
   return function decide<T>(read: (defaults: NonNullable<Layer['defaults']>, source: Layer['source']) => T | undefined,
-    equal: (left: T, right: T) => boolean = sameStrictJsonValue): ManagedDefaultDecision<T> {
+    equal: (left: T, right: T) => boolean = sameStrictJsonValue,
+    unavailable?: (failure: ActionExecuteFailure) => T,
+    teamRequirement?: Readonly<{ value: T; lock: ManagedDefaultDecision<T>['lock'] }>): ManagedDefaultDecision<T> {
     const groupValues = groups.flatMap(group => { const value = read(group, 'group'); return value === undefined ? [] : [value]; });
     const first = groupValues[0];
     const groupConflict = first !== undefined && groupValues.some(value => !equal(first, value));
@@ -231,9 +379,11 @@ function createManagedSessionFieldDecision<Placement extends ManagedSessionReque
       value: policyValue, source: 'policy', groupConflict,
       lock: { organization: policy.organization, ...(policy.supportUrl ? { supportUrl: policy.supportUrl } : {}) },
     };
+    if (teamRequirement) return { ...teamRequirement, source: 'team', groupConflict };
     for (const layer of layers) {
       if (layer.source === 'group' && groupConflict) continue;
-      const value = layer.defaults ? read(layer.defaults, layer.source) : undefined;
+      const value = layer.readFailure && unavailable ? unavailable(layer.readFailure)
+        : layer.defaults ? read(layer.defaults, layer.source) : undefined;
       if (value !== undefined) return { value, source: layer.source, lock: null, groupConflict };
     }
     return { value: undefined, source: 'none', lock: null, groupConflict };
@@ -271,6 +421,40 @@ function decideManagedSessionDefaults<Placement extends ManagedSessionRequestPla
   };
 }
 
+function decideLeveledSettingV1<Id extends LeveledSettingIdV1, Placement extends ManagedSessionRequestPlacementV1>(
+  context: ManagedSessionDefaultsContext, layers: readonly ManagedSessionDefaultsLayerV1<Placement>[], id: Id,
+): LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> {
+  const fixed = readLeveledSettingChoiceV1(context.teamDefaults?.team.fixedSettings, id);
+  const teamFailure = context.readFailures?.team;
+  type Choice = NonNullable<ReturnType<typeof readLeveledSettingChoiceV1<Id>>> | { failure: ActionExecuteFailure };
+  const teamRequirement: Readonly<{ value: Choice; lock: ManagedDefaultDecision<Choice>['lock'] }> | undefined =
+    teamFailure ? { value: { failure: teamFailure }, lock: null }
+      : context.teamDefaultsStatus === 'repair_required' ? { value: { ok: false }, lock: null }
+        : fixed ? { value: fixed, lock: { organization: context.teamName ?? context.primaryTeamId ?? '' } } : undefined;
+  const { value: choice, source, lock, groupConflict } = createManagedSessionFieldDecision(context, layers)<Choice>(
+    defaults => readLeveledSettingChoiceV1(defaults.settings, id), sameStrictJsonValue, failure => ({ failure }), teamRequirement);
+  if (!choice || source === 'none' || source === 'explicit' || source === 'machine') return {
+    status: 'available', value: LEVELED_SETTINGS_V1[id].defaultValue as LeveledSettingValueV1<Id>,
+    source: 'default', lock, groupConflict,
+  };
+  if ('failure' in choice) return { status: 'unavailable', value: undefined, source, lock, groupConflict, failure: choice.failure };
+  return choice.ok ? { status: 'available', value: choice.value, source, lock, groupConflict }
+    : { status: 'repair_required', value: undefined, source, lock, groupConflict };
+}
+
+/** Which value of one work setting counts, including the result if the edited Project clears its choice. */
+export function resolveLeveledSettingV1<Id extends LeveledSettingIdV1>(input: ManagedSessionDefaultsContext & Readonly<{
+  id: Id;
+  nearer?: readonly LeveledSettingNearerLayerV1[];
+  inheritBelowProjectScope?: 'personal-project' | 'project';
+}>): LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> {
+  const scope = LEVELED_SETTINGS_V1[input.id].scope;
+  const nearerChoices = Object.fromEntries(input.nearer?.flatMap(({ source, settings, agentLocal }) =>
+    agentLocal && scope === 'job' ? [] : [[source, { settings }]]) ?? []);
+  const { layers } = projectManagedSessionDefaultsLayers({ ...input, agentTargetKey: '', nearerChoices });
+  return decideLeveledSettingV1(input, layers, input.id);
+}
+
 /** The editor's clear result: the same resolver, with its edited project layer
  * and higher personal layer excluded at the canonical projection. */
 export function resolveInheritedManagedSessionDefaults(input: ManagedSessionDefaultsContext & ManagedAgentSandboxContext & Readonly<{
@@ -302,7 +486,9 @@ export type ManagedSessionDefaultsContextInput = Readonly<{
   context?: ManagedSessionDefaultsContext;
   team?: Readonly<{
     id: string;
-    policy: Readonly<{ managedDefaults?: ManagedDefaultsV1 | null; homeDefaults?: ManagedSessionDefaultsV1 | null }>;
+    name?: string;
+    policy: Readonly<{ managedDefaults?: ManagedDefaultsV1 | null; homeDefaults?: ManagedSessionDefaultsV1 | null;
+      managedDefaultsStatus?: 'available' | 'repair_required' }>;
     managedDefaultsGroupIds?: readonly string[];
   }> | null;
   home?: ManagedSessionDefaultsV1 | null;
@@ -329,12 +515,35 @@ export function resolveManagedSessionDefaultsTeamId(input: Pick<ManagedSessionDe
 }
 
 /** Assemble admitted projections without transport, resource acquisition or a second precedence order. */
+/** A helper that takes its lead's setup takes none of these places' start defaults, but their work settings count for it. */
+export function projectLeveledSettingsContextV1(context: ManagedSessionDefaultsContext): ManagedSessionDefaultsContext {
+  const pick = (defaults: Readonly<{ settings?: LeveledSettingChoicesV1 }> | null | undefined) =>
+    defaults?.settings ? { settings: defaults.settings } : null;
+  return {
+    primaryTeamId: null,
+    ...(context.readFailures ? { readFailures: context.readFailures } : {}),
+    memberDefaults: pick(context.memberDefaults),
+    personalProjectDefaults: pick(context.personalProjectDefaults),
+    projectDefaults: pick(context.projectDefaults),
+    teamDefaults: context.teamDefaults ? { team: { ...pick(context.teamDefaults.team),
+      ...(context.teamDefaults.team.fixedSettings ? { fixedSettings: context.teamDefaults.team.fixedSettings } : {}) },
+      groups: Object.fromEntries(Object.entries(context.teamDefaults.groups).map(([id, group]) => [id, pick(group) ?? {}])) } : null,
+    ...(context.teamDefaultsStatus ? { teamDefaultsStatus: context.teamDefaultsStatus } : {}),
+    ...(context.teamName ? { teamName: context.teamName } : {}),
+    groupIds: context.groupIds,
+    homeDefaults: pick(context.homeDefaults),
+    policyDefaults: context.policyDefaults ?? null,
+  };
+}
+
 export function buildManagedSessionDefaultsContext(input: ManagedSessionDefaultsContextInput): ManagedSessionDefaultsContext {
   const captured = input.context;
   const selectsTeam = input.primaryTeamId !== undefined || input.projectSourceDefaults !== undefined || input.sharedTeamIds !== undefined;
   const primaryTeamId = selectsTeam ? resolveManagedSessionDefaultsTeamId(input) : captured?.primaryTeamId ?? null;
   const team = input.team?.id === primaryTeamId ? input.team : null;
   const retainedTeam = captured?.primaryTeamId === primaryTeamId ? captured : undefined;
+  const teamName = input.team === undefined ? retainedTeam?.teamName : team?.name;
+  const teamDefaultsStatus = input.team === undefined ? retainedTeam?.teamDefaultsStatus : team?.policy.managedDefaultsStatus;
   const memberDefaults = input.memberDefaults === undefined ? captured?.memberDefaults : input.memberDefaults;
   const machineFilled = memberDefaults?.approvalProfileId === undefined
     && input.creationMachineApprovalProfileId !== undefined && input.creationMachineApprovalProfileId !== null;
@@ -342,12 +551,15 @@ export function buildManagedSessionDefaultsContext(input: ManagedSessionDefaults
     : input.memberDefaults === undefined ? captured?.memberApprovalProfileSource : undefined;
   return {
     primaryTeamId,
+    ...(captured?.readFailures ? { readFailures: captured.readFailures } : {}),
     memberDefaults: machineFilled ? { ...memberDefaults, approvalProfileId: input.creationMachineApprovalProfileId }
       : memberDefaults ?? null,
     ...(memberApprovalProfileSource ? { memberApprovalProfileSource } : {}),
     personalProjectDefaults: input.personalDefaultsRow === undefined ? captured?.personalProjectDefaults ?? null : input.personalDefaultsRow,
     projectDefaults: input.projectSourceDefaults === undefined ? captured?.projectDefaults ?? null : input.projectSourceDefaults?.defaults ?? null,
     teamDefaults: input.team === undefined ? retainedTeam?.teamDefaults ?? null : team?.policy.managedDefaults ?? null,
+    ...(teamDefaultsStatus === 'repair_required' ? { teamDefaultsStatus } : {}),
+    ...(teamName === undefined ? {} : { teamName }),
     groupIds: input.team === undefined ? retainedTeam?.groupIds ?? [] : team?.managedDefaultsGroupIds ?? [],
     homeDefaults: (team ? team.policy.homeDefaults : input.home === undefined ? captured?.homeDefaults : input.home) ?? null,
     policyDefaults: input.policy === undefined ? captured?.policyDefaults ?? null : input.policy,

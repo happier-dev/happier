@@ -6,7 +6,7 @@ import Fastify, { type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostRequestV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_HTTP_PATHS_V1, DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostRequestV1Schema } from '@happier-dev/protocol/discussions/api';
 import { bindDiscussionActionHttpRequestV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
@@ -123,6 +123,12 @@ describe('Doc passage Discussions through the canonical writer and client codec 
             request.authTokenKind = 'account';
             request.authTokenLegacy = false;
         });
+        const submittedReplies: Array<ReturnType<typeof DiscussionPostRequestV1Schema.parse>> = [];
+        app.addHook('preHandler', async request => {
+            if (request.method === 'POST' && request.routeOptions.url === DISCUSSION_HTTP_PATHS_V1.messages) {
+                submittedReplies.push(DiscussionPostRequestV1Schema.parse(request.body));
+            }
+        });
         registerDiscussionRoutes(app);
         registerAccountEncryptionRoutes(app);
         artifactsRoutes(app);
@@ -218,12 +224,24 @@ describe('Doc passage Discussions through the canonical writer and client codec 
                 db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'e2ee' } }),
                 db.artifact.update({ where: { id: artifactId }, data: { dataEncryptionKey: Uint8Array.of(2, 1) } }),
             ]);
-            expect(await reply(randomUUID())).toMatchObject({ ok: false, errorCode: 'discussion_encryption_mode_mismatch' });
+            // The converted source can no longer prove this plaintext exception to the CLI.
+            expect(await reply(randomUUID())).toMatchObject({ ok: false, errorCode: 'account_mode_downgrade_unverified' });
+            expect(await reply(firstReply)).toMatchObject({ ok: false, errorCode: 'account_mode_downgrade_unverified' });
+            expect(submittedReplies).toHaveLength(1);
+            const original = submittedReplies[0]!;
+            const path = DISCUSSION_HTTP_PATHS_V1.messages.replace(':discussionId', encodeURIComponent(discussionId));
+            const submit = (payload: typeof original) => app.inject({ method: 'POST', url: path,
+                headers: { authorization: `Bearer ${token(writer.id)}` }, payload });
+            const newReply = await submit({ ...original, localId: randomUUID() });
+            expect(newReply.statusCode).toBe(400);
+            expect(newReply.json()).toMatchObject({ error: 'discussion_encryption_mode_mismatch' });
+            const replay = await submit(original);
+            expect(replay.statusCode).toBe(200);
+            expect(replay.json()).toMatchObject({ message: { localId: firstReply, content: { t: 'plain', v: text('A follow-up') } } });
             const plainContent = text('A follow-up from the plaintext Account');
             expect(await executor(plainWriter.id, null).execute('discussion.post', {
                 discussionId, localId: randomUUID(), content: plainContent,
             }, context)).toMatchObject({ ok: true, result: { message: { content: plainContent } } });
-            expect(await reply(firstReply)).toMatchObject({ ok: true, result: { message: { content: text('A follow-up') } } });
         } finally {
             await app.close();
         }
@@ -634,9 +652,10 @@ describe('Doc passage Discussions through the canonical writer and client codec 
         expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(2);
     });
 
-    it('asks for a decision on the latest suggestion only, so accepting it leaves nothing to decide', async () => {
-        const { owner, passage, request } = await fixture();
-        const created = await createDiscussion({ authentication, actorAccountId: owner.id, request });
+    it('projects only the current Doc suggestion and keeps its settled disposition', async () => {
+        const { owner, reader, doc, passage, request } = await fixture();
+        const created = await createDiscussion({ authentication, actorAccountId: owner.id,
+            request: { ...request, anchor: { kind: 'doc', doc } } });
         if (!created.ok) throw new Error(created.error);
         const discussionId = created.value.discussion.id;
         const suggest = async (after: string) => {
@@ -655,14 +674,85 @@ describe('Doc passage Discussions through the canonical writer and client codec 
             return read.value.discussions.flatMap(entry => entry.occurrences)
                 .filter(occurrence => occurrence.type === 'decision').map(occurrence => occurrence.message.id);
         };
+        const readScoped = async () => {
+            const listed = await listDiscussions({ authentication, actorAccountId: owner.id,
+                anchorDocArtifactId: passage.ref.artifactId, includeCurrentDocProposal: true });
+            if (!listed.ok) throw new Error(listed.error);
+            return listed.value.discussions.find(row => row.id === discussionId);
+        };
         const older = await suggest('once more');
         expect(await decisions()).toEqual([older.id]);
+        expect(await readScoped()).toMatchObject({ firstMessage: { id: created.value.firstMessage.id },
+            currentDocProposal: { id: older.id, docEditProposalDispositionV1: { state: 'open' } } });
         const newer = await suggest('one more time');
         expect(await decisions()).toEqual([newer.id]);
         expect(await decideArtifactEditProposal({ authentication, actorAccountId: owner.id,
             proposalRef: createDiscussionMessageRefV1({ serverId: 'test-home', discussionId }, newer),
             expectedRevision: passage.revision, decision: 'decline' })).toMatchObject({ ok: true });
         expect(await decisions()).toEqual([]);
+        expect(await readScoped()).toMatchObject({
+            currentDocProposal: { id: newer.id, docEditProposalDispositionV1: { state: 'declined' } } });
+        const fresh = await suggest('one more pass');
+        expect(await readScoped()).toMatchObject({
+            currentDocProposal: { id: fresh.id, docEditProposalDispositionV1: { state: 'open' } } });
+
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        app.decorate('authenticate', async (incoming: FastifyRequest) => {
+            incoming.userId = incoming.headers.authorization === 'Bearer reader' ? reader.id : owner.id;
+            incoming.authAuthority = 'present_user';
+            incoming.authTokenKind = 'account';
+        });
+        registerDiscussionRoutes(app);
+        const url = `/v1/discussions?anchorDocArtifactId=${passage.ref.artifactId}`;
+        const headers = { accept: DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1 };
+        try {
+            const legacy = await app.inject({ method: 'GET', url });
+            expect(legacy.statusCode).toBe(200);
+            expect(legacy.json().discussions[0]).not.toHaveProperty('currentDocProposal');
+            const supported = await app.inject({ method: 'GET', url, headers });
+            expect(supported.statusCode).toBe(200);
+            expect(supported.headers.vary).toBe('Accept');
+            expect(DiscussionListResponseV1Schema.parse(supported.json()).discussions[0]?.currentDocProposal?.id).toBe(fresh.id);
+            const outsider = await app.inject({ method: 'GET', url, headers: { ...headers, authorization: 'Bearer reader' } });
+            expect(outsider.statusCode).toBe(200);
+            expect(outsider.json().discussions).toEqual([]);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it('never calls a person\'s own replaced suggestion unread, while another reader still sees it', async () => {
+        const { owner, reader, doc, passage, request } = await fixture();
+        expect(await inTx(tx => setArtifactAccessGrantInTx(tx, { actorAccountId: owner.id, authentication,
+            artifactId: doc.ref.artifactId, principal: { kind: 'account', accountId: reader.id }, accessLevel: 'view' })))
+            .toMatchObject({ ok: true });
+        const created = await createDiscussion({ authentication, actorAccountId: owner.id, request });
+        if (!created.ok) throw new Error(created.error);
+        const discussionId = created.value.discussion.id;
+        for (const actorAccountId of [owner.id, reader.id]) {
+            expect(await setDiscussionReadCursor({ authentication, actorAccountId, discussionId, lastReadSeq: 1 })).toMatchObject({ ok: true });
+        }
+        const suggested: string[] = [];
+        for (const after of ['once more', 'one more time']) {
+            const posted = await postDiscussionMessage({ authentication, actorAccountId: owner.id, discussionId, request: {
+                localId: randomUUID(), mentionedAccountIds: [],
+                replyTarget: { kind: 'message', messageId: created.value.firstMessage.id },
+                content: { t: 'plain', v: { kind: 'doc_edit_proposal', proposal: {
+                    target: passage, baseRevision: passage.revision, before: passage.quote, after, reason: 'Clarify',
+                } } } } });
+            if (!posted.ok) throw new Error(posted.error);
+            suggested.push(posted.value.message.id);
+        }
+        const occurrences = async (actorAccountId: string) => {
+            const read = await readDiscussionAttention({ authentication, actorAccountId });
+            if (!read.ok) throw new Error(read.error);
+            return read.value.discussions.flatMap(entry => entry.occurrences)
+                .map(occurrence => `${occurrence.type}:${suggested.indexOf(occurrence.message.id)}`).sort();
+        };
+        expect(await occurrences(owner.id)).toEqual(['decision:1']);
+        expect(await occurrences(reader.id)).toEqual(['update:0', 'update:1']);
     });
 
     it('keeps asking about a suggestion when a later one is about another Doc', async () => {

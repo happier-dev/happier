@@ -28,25 +28,32 @@ const trustOf = ({ credentials, serverHttpBaseUrl, signal }: Pick<Device, 'crede
 const readArtifactOf = ({ credentials, serverHttpBaseUrl, signal }: Device) => (artifactId: string) => runWithServerHttpBaseUrl(serverHttpBaseUrl,
   () => createCredentialedAccountArtifactStore(credentials).read(artifactId, { ...(signal ? { signal } : {}) }));
 
-export async function readProjectRequestRowsOnDevice(device: Device, request: ProjectRequestV1) {
-  const rows = await addWorkflowFileConsentV1(request, await readRows(device, request.actionId),
-    async project => (await trustOf(device).readWorkflowTrust(project)).digestsByPath);
-  const { credentials, serverHttpBaseUrl, signal } = device;
+const readExecutionSettings = ({ credentials, serverHttpBaseUrl, signal }: Device): Parameters<typeof addProjectExecutionSettingsV1>[2] => {
   let config: ReturnType<typeof createAccountServerWorkspaceWorkerPreferenceClient> | undefined;
-  const placed = await addProjectExecutionSettingsV1(request, rows, async folder => {
+  return async folder => {
     const client = await (config ??= createAccountServerWorkspaceWorkerPreferenceClient({ token: credentials.token, credentials, serverHttpBaseUrl,
       ...(signal ? { signal } : {}), encryptionModeUsage: 'identity', context: {}, actionId: 'projects.service.placement.get',
       resolveRequestHeaders: () => ({ Authorization: `Bearer ${credentials.token}` }) }));
     return client ? await client.getSettings(folder) : { status: 'unavailable' };
-  });
-  return await openProjectRequestSetupsV1(request.actionId, placed, readArtifactOf(device), signal);
+  };
+};
+
+export async function readProjectRequestRowsOnDevice(device: Device, request: ProjectRequestV1) {
+  const rows = await addWorkflowFileConsentV1(request, await readRows(device, request.actionId),
+    async project => (await trustOf(device).readWorkflowTrust(project)).digestsByPath);
+  const placed = await addProjectExecutionSettingsV1(request, rows, readExecutionSettings(device));
+  return await openProjectRequestSetupsV1(request.actionId, placed, readArtifactOf(device), device.signal);
 }
 
 /** The person's own Project in the folder where their Session on another person's computer starts. */
 export async function readStartProjectOnDevice(device: Device, directory: string,
   readSavedSecrets: Parameters<typeof prepareStartProjectV1>[0]['readSavedSecrets']): Promise<PreparedStartProjectV1> {
-  return await prepareStartProjectV1({ rows: await readRows(device, 'session.spawn_new'), directory, machineId: device.machineId, readSavedSecrets,
+  const prepared = await prepareStartProjectV1({ rows: await readRows(device, 'session.spawn_new'), directory, machineId: device.machineId, readSavedSecrets,
     readArtifact: readArtifactOf(device), signal: device.signal });
+  const rows = await addProjectExecutionSettingsV1({ actionId: 'localServices.launcher.start', input: {} },
+    prepared.project.rows, readExecutionSettings(device)).catch(() => prepared.project.rows);
+  device.signal?.throwIfAborted();
+  return { ...prepared, project: { ...prepared.project, rows } };
 }
 
 /** A started save finishes even when the caller stops waiting: the folder already exists on that computer. */

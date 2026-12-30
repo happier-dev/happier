@@ -1,9 +1,11 @@
-import { RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS } from '@happier-dev/cli-common/firstPartyRuntime/server';
+import {
+  RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS,
+  resolveSqliteDatabaseFilePath,
+} from '@happier-dev/cli-common/firstPartyRuntime/server';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { parseBooleanEnv } from '@/config/env';
 import { assertForwardRecoveryCapableUpdater } from '@/app/runtime/updaterMigrationAdmission';
@@ -177,30 +179,7 @@ async function canSafelyRecordAlreadyAppliedMigration(params: Readonly<{
   return probedStatements > 0;
 }
 
-export function resolveSqliteDatabaseFilePath(databaseUrl: string): string {
-  const raw = String(databaseUrl ?? '').trim();
-  if (!raw) return '';
-  if (!raw.startsWith('file:')) return '';
-  const value = raw.slice('file:'.length);
-  if (!value) return '';
-  const valueWithoutQuery = value.replace(/[?#].*$/, '');
-  const shouldPreserveRelativePath =
-    !valueWithoutQuery.startsWith('/') &&
-    !valueWithoutQuery.startsWith('//') &&
-    !/^[A-Za-z]:[\\/]/.test(valueWithoutQuery);
-  if (shouldPreserveRelativePath) {
-    return valueWithoutQuery;
-  }
-  try {
-    const url = new URL(raw);
-    // For file: URLs, pathname is already decoded and starts with / on unix.
-    if (url.protocol !== 'file:') return '';
-    return fileURLToPath(url);
-  } catch {
-    // Prisma accepts file:/path and file:relative forms; treat them as best-effort paths.
-    return valueWithoutQuery.startsWith('//') ? valueWithoutQuery.replace(/^\/+/, '/') : valueWithoutQuery;
-  }
-}
+export { resolveSqliteDatabaseFilePath };
 
 export function resolveSqliteMigrationBusyTimeoutMs(databaseUrl: string): number {
   const raw = String(databaseUrl ?? '').trim();

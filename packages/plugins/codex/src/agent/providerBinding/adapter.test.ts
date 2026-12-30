@@ -404,7 +404,7 @@ describe('Codex provider-binding adapter V1', () => {
       ...noAuth,
       binding: { ...noAuth.binding, runtimeCredentialTransport: bearerTransport },
       credential: { kind: 'apiKey', transport: bearerTransport, value: 'secret' },
-    })).rejects.toThrow(/reserved Codex provider/u);
+    })).rejects.toThrow('preparation does not match the resolved connection');
   });
 
   it('rejects mismatched or unsupported transports instead of emitting fallback config', async () => {

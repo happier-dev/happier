@@ -53,7 +53,7 @@ export async function describeActionSummaryPrompt(actionId: string, getInput: ((
     const spec = await loadActionSpecAsync(actionId);
     const summary = spec?.approvalPresentation?.summary?.(getInput());
     if (typeof summary === 'string' && summary.trim().length > 0) {
-      return [...summary.trim().split('\n').map(terminalText), '', prompt].join('\n');
+      return [...summary.trim().split('\n').map(line => terminalText(line)), '', prompt].join('\n');
     }
   } catch {
     // Fall back to the generic prompt when local summary formatting fails.
@@ -75,10 +75,20 @@ async function describeApprovalPrompt(
     const { actionArgs } = readRecord(await readPreview?.());
     return await describeActionSummaryPrompt(actionId, actionArgs ? () => actionArgs : getInput, prompt);
   }
+  const { canRequestApprovalPage, describeApprovalActionFields, isApprovalPageAccessRow } = await import('@happier-dev/protocol/actions/actionApprovalPresentation');
+  if (canRequestApprovalPage(actionId)) {
+    // The host fills in a copied page and the Account's network choice; the typed command knows neither.
+    const preview = await readPreview?.();
+    const { actionArgs } = readRecord(preview);
+    if (!actionArgs) return;
+    const access = describeApprovalActionFields({ actionId, actionArgs, preview }).rows.filter(isApprovalPageAccessRow)
+      .map(row => terminalText(`${row.title}: ${row.value}`));
+    return await describeActionSummaryPrompt(actionId, () => actionArgs, [...access, ...(access.length ? [''] : []), prompt].join('\n'));
+  }
   if (readPreview && (actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID || actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID)) {
     const { workflowTriggerReview } = readRecord(await readPreview());
     return typeof workflowTriggerReview === 'string'
-      ? [...workflowTriggerReview.split('\n').map(terminalText), '', prompt].join('\n') : undefined;
+      ? [...workflowTriggerReview.split('\n').map(line => terminalText(line)), '', prompt].join('\n') : undefined;
   }
   if (readPreview) {
     const { resolvePartialMachineReferenceReviewReaderV1 } = await import('@happier-dev/protocol/machines/machineReferenceCensusV1');
@@ -118,7 +128,7 @@ async function describeIrreversiblePrompt(actionId: string, getInput: (() => unk
     return [`${row.title}: ${name ?? row.value}`];
   }));
   const summary = await describeActionSummaryPrompt(actionId, getInput, '');
-  return [spec.title, ...summary.trim().split('\n'), ...targets.flat()].filter(Boolean).map(terminalText)
+  return [spec.title, ...summary.trim().split('\n'), ...targets.flat()].filter(Boolean).map(line => terminalText(line))
     .concat("This can't be undone.", '', prompt).join('\n');
 }
 
@@ -144,10 +154,13 @@ export async function presentCliActionApproval(
   const erasure = AccountErasureReviewV1Schema.safeParse(readRecord(preview).accountErasure);
   const custody = TeamArtifactCustodyReviewV1Schema.safeParse(readRecord(preview).teamArtifactCustody);
   const decidedInApp = options.appOnly || await needsMachineOwnerApproval(options);
-  const asksHere = !decidedInApp && options.approve !== true && isInteractiveTerminal();
-  const pointToApp = () => { if (!options.json) console.error(`Awaiting approval ${artifactId} — approve in the app`); };
+  const asksHere = !decidedInApp && options.approve !== true && isInteractiveTerminal('stderr');
+  const pointToApp = () => {
+    if (!options.json) console.error(`Awaiting approval ${artifactId} — approve in the app${options.pendingMessage ? `. ${options.pendingMessage}` : ''}`);
+  };
   if (options.json) console.error(JSON.stringify({ v: 1, ok: true, kind: options.envelopeKind,
     data: { kind: 'approval_request_created', artifactId, actionId: options.actionId,
+      ...(options.pendingMessage ? { message: options.pendingMessage } : {}),
       ...(erasure.success ? { accountErasure: erasure.data } : {}),
       ...(custody.success ? { teamArtifactCustody: custody.data } : {}) },
   } satisfies SessionControlJsonEnvelope));
@@ -158,6 +171,12 @@ export async function presentCliActionApproval(
     }
     if (erasure.success) for (const line of describeRemainingDeployments(erasure.data.remainingDeployments ?? [])) console.error(terminalText(line));
     else if (options.actionId === HOME_ACCOUNTS_DELETE_ACTION_ID_V1) console.error(OTHER_PERSON_DEPLOYMENTS_NOTICE);
+    if (erasure.success && erasure.data.teamItemsEnding?.length) {
+      for (const { name } of erasure.data.teamItemsEnding) {
+        console.error(`${terminalText(name)} will be removed because nobody else can open it.`);
+      }
+      console.error('To keep an item, go back and share it with someone in the Team. Suspended Team members do not count.');
+    }
     for (const line of describeTeamItemsLockedAfter(preview)) console.error(terminalText(line));
   }
   if (decidedInApp) return;
@@ -171,7 +190,7 @@ export async function presentCliActionApproval(
       if (!prompt) { pointToApp(); return; }
       // Settled elsewhere meanwhile: no question is left to ask.
       signal.throwIfAborted();
-      approve = await promptConfirmYesNo(prompt, { default: 'no', signal });
+      approve = await promptConfirmYesNo(prompt, { default: 'no', signal, output: 'stderr' });
     } catch (error) {
       if (signal.aborted) throw error;
       // Terminal Ctrl+C retires this wait without deciding the durable Ask.

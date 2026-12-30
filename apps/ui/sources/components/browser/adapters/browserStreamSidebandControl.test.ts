@@ -25,6 +25,21 @@ describe('buildBrowserStreamSidebandControl', () => {
         expect(buildBrowserStreamSidebandControl({ ...ids, gesture: { kind: 'drag', from: { x: 0.5, y: 0.5 }, to: { x: 0.75, y: 1 }, ...geometry } }))
             .toMatchObject({ kind: 'drag', fromX: 0.5, fromY: 0.5, toX: 1, toY: 1 });
     });
+    it('releases a held pointer on the inclusive right edge of a contained page', () => {
+        const viewport = { width: 1200, height: 600 };
+        const width = 1920 * (600 / 1080);
+        const content = { x: (viewport.width - width) / 2, y: 0, width, height: 600 };
+        const held = { kind: 'pointer', orientation: 'landscapeLeft', viewport, content } as const;
+        const event = (phase: 'down' | 'up' | 'cancel', x: number) =>
+            buildBrowserViewerInput({ ...held, phase, point: { x, y: 0.5 } });
+        const edge = (content.x + width) / viewport.width;
+        for (const release of ['up', 'cancel'] as const) {
+            expect(event('down', 0.5)).toMatchObject({ action: 'down', x: 0.5, y: 0.5 });
+            expect(event(release, edge)).toMatchObject({ action: release, x: 1, y: 0.5 });
+        }
+        expect(event('down', 1)).toBeNull();
+    });
+
     it('normalizes hover within the drawn page and drops letterbox hover', () => {
         expect(buildBrowserStreamSidebandControl({ ...ids, gesture: { kind: 'move', point: { x: 0.25, y: 0.2 }, ...geometry } }))
             .toEqual({ v: 1, ...ids, kind: 'move', x: 0, y: 0.2 });

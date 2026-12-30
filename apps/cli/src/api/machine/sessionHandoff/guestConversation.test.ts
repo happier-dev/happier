@@ -55,6 +55,15 @@ describe("a guest moves an OpenCode Session on somebody else's computer", () => 
     await rm(activeServerDir, { recursive: true, force: true });
   });
 
+  async function installOpenCode() {
+    const windows = process.platform === 'win32';
+    vi.stubEnv('HAPPIER_OPENCODE_PATH', await writeExecutableShim({
+      dir: activeServerDir,
+      fileName: windows ? 'opencode.cmd' : 'opencode',
+      contents: windows ? '@echo off\r\necho opencode v2.6.7\r\n' : '#!/bin/sh\necho opencode v2.6.7\n',
+    }));
+  }
+
   const contextOf = (actorAccountId: string, role: 'use' | 'manage', binding?: unknown): RpcHandlerContext => ({
     signal: new AbortController().signal,
     machineAdmission: { actorAccountId, custodianAccountId: 'owner', machineId: 'here', installationId: 'installation', role, encryptionMode: 'plain' },
@@ -125,6 +134,7 @@ describe("a guest moves an OpenCode Session on somebody else's computer", () => 
     { actor: 'guest', role: 'manage', placement: 'daemon', refused: false },
     { actor: 'owner', role: 'manage', placement: 'daemon', refused: false },
   ] as const)('from it: $actor ($role, $placement) refused before the Session stops: $refused', async ({ actor, role, placement, refused }) => {
+    await installOpenCode();
     const { call, stop } = computer(placement);
     const result = await call(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3, { sessionId: SESSION, sourceMachineId: 'here', targetMachineId: 'there',
       sessionStorageMode: 'persisted', preferredTransportStrategies: ['server_routed_stream'], negotiatedTransportStrategy: 'server_routed_stream',
@@ -161,19 +171,27 @@ describe("a guest moves an OpenCode Session on somebody else's computer", () => 
     { actor: 'guest', role: 'manage', placement: 'daemon', installed: false, expected: { ok: false, errorCode: 'agent_cli_missing' } },
     { actor: 'owner', role: 'manage', placement: 'member', installed: false, expected: { ok: false, errorCode: 'agent_cli_missing' } },
   ] as const)('to it: $actor ($role, $placement) checks the receiver before the source starts (installed: $installed)', async ({ actor, role, placement, installed, expected }) => {
-    if (installed) {
-      const windows = process.platform === 'win32';
-      vi.stubEnv('HAPPIER_OPENCODE_PATH', await writeExecutableShim({
-        dir: activeServerDir,
-        fileName: windows ? 'opencode.cmd' : 'opencode',
-        contents: windows ? '@echo off\r\necho opencode v2.6.7\r\n' : '#!/bin/sh\necho opencode v2.6.7\n',
-      }));
-    }
+    if (installed) await installOpenCode();
     const ends = { sessionId: SESSION, sourceMachineId: 'there', targetMachineId: 'here' };
     const result = await computer(placement).call(RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET,
       { ...ends, targetPath: '/target', sourceSessionStorageMode: 'persisted', agentBundle: { agentId: 'opencode', format: 'v2' } },
       contextOf(actor, role, { handoffPreflight: true, handoffAdmission: ends }));
     expect(result).toMatchObject(expected);
+  });
+
+  // The computer gets nothing of a Restricted guest's Account, so it couldn't go on with their conversation.
+  it.each([
+    { actor: 'guest', role: 'use', placement: 'member', accessClass: 'restricted', refused: true },
+    { actor: 'guest', role: 'manage', placement: 'daemon', accessClass: 'restricted', refused: true },
+    { actor: 'guest', role: 'use', placement: 'member', accessClass: 'full', refused: false },
+    { actor: 'guest', role: 'manage', placement: 'daemon', accessClass: 'full', refused: false },
+    { actor: 'owner', role: 'manage', placement: 'daemon', accessClass: 'restricted', refused: false },
+  ] as const)('to it: $actor ($role, $placement, $accessClass) refused before the source stops: $refused', async ({ actor, role, placement, accessClass, refused }) => {
+    const ends = { sessionId: SESSION, sourceMachineId: 'there', targetMachineId: 'here' };
+    expect(await computer(placement).call(RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET,
+      { ...ends, targetPath: '/target', sourceSessionStorageMode: 'persisted' },
+      contextOf(actor, role, { handoffAdmission: ends, handoffPreflight: { workspaceTargetAdmission: { machineAdmission: { effectiveAccessClass: accessClass } } } })))
+      .toMatchObject(refused ? { ok: false, errorCode: 'handoff_guest_unsupported', error: expect.stringMatching(/Restricted.*recap/u) } : { protocolVersion: 3 });
   });
 
   it.each([

@@ -6,7 +6,7 @@ import type { MachinePageTabParams } from './machinePageTabQuery';
  * The pages "This machine" pushes in the detail pane (lab `DD`), in the order its rows list them. The machine's
  * work (workers, runs, recent sessions, terminals) is not one of them: it stays in place on the Overview (MPG-8).
  */
-export const MACHINE_THIS_MACHINE_PAGES = ['agents', 'terminal', 'computer', 'doctor', 'connection', 'details'] as const;
+export const MACHINE_THIS_MACHINE_PAGES = ['agents', 'terminal', 'computer', 'browser', 'doctor', 'connection', 'details'] as const;
 export type MachineThisMachinePageId = typeof MACHINE_THIS_MACHINE_PAGES[number];
 
 /** The Overview's Work here rows (machine-surfaces-1204 b1): each pushes the machine's full list of that work. */
@@ -22,14 +22,15 @@ export function isMachineSubPageId(value: unknown): value is MachineSubPageId {
 }
 
 /**
- * Pages that moved into a tab (MACH-COMPOSE D1): Security is a tab, and Network and Sharing are pages it pushes; Tools is
+ * Pages that moved into a tab (MACH-COMPOSE D1): Security is a tab, and Network, Sharing and Isolation are pages it pushes; Tools is
  * a page the Setup tab pushes. An
- * older link to one of them (`/machines/<id>/network`) opens its place in the tab; anything else is not moved.
+ * link to one of them (`/machines/<id>/network`) opens its place in the tab; anything else is not moved.
  */
 const MOVED_TO_TAB: Readonly<Record<string, MachinePageTabParams>> = {
     security: { id: 'security' },
     network: { id: 'security', page: 'network' },
     sharing: { id: 'security', page: 'sharing' },
+    isolation: { id: 'security', page: 'isolation' },
     installables: { id: 'setup', page: 'tools' },
 };
 
@@ -42,6 +43,7 @@ export const MACHINE_SUB_PAGE_TITLE_KEYS = {
     agents: 'machineDetailPage.subPages.agents',
     terminal: 'machineDetailPage.subPages.terminal',
     computer: 'machineDetailPage.subPages.computer',
+    browser: 'machineDetailPage.subPages.browser',
     connection: 'machineDetailPage.subPages.connection',
     doctor: 'machineDetailPage.subPages.doctor',
     details: 'machineDetailPage.subPages.details',

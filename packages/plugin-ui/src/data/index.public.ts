@@ -20,7 +20,8 @@ import type {
 export {
   createPluginCollectionTableQuery,
 } from './collectionTableQuery.js';
-export { resolveMessageReactionToggle, summarizeMessageReactions } from './messageReactionSummary.js';
+export { messageReactionKey, resolveMessageReactionToggle, summarizeMessageReactions } from './messageReactionSummary.js';
+export { parseCsv } from './parseCsv.js';
 export { usePostedGif, type PostedGifResolution } from './usePostedGif.js';
 export type {
   PluginUiCollectionTableField,

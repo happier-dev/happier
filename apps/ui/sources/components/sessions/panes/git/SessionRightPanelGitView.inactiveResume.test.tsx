@@ -5,7 +5,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 import { createScmCapabilities, type ScmWorkingSnapshot } from '@happier-dev/protocol/scm';
+import { ManagedMachinePublicFullV1Schema, type ManagedMachinePublicFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createMachineFixture, createSessionFixture, renderScreen } from '@/dev/testkit';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
 import { installSessionDetailsPanelCommonModuleMocks } from '../sessionDetailsPanelTestHelpers';
@@ -21,7 +23,14 @@ installSessionDetailsPanelCommonModuleMocks({
 import { SessionResumeProvider } from '@/components/sessions/model/SessionResumeContext';
 import { useSessionResumeRequestListener } from '@/components/sessions/model/sessionResumeRequests';
 await prepareSessionPaneRuntimeForTests();
-const runtime = installSessionPaneRuntimeTestHarness();
+let managedComputer: ManagedMachinePublicFullV1 | null;
+const runtime = installSessionPaneRuntimeTestHarness({
+    request: async url => (
+        managedComputer && new URL(String(url)).pathname === '/v1/machines/managed/actions/get'
+            ? Response.json(managedComputer)
+            : null
+    ),
+});
 function createSnapshot(isRepo = true): ScmWorkingSnapshot {
     return {
         fetchedAt: 1, projectKey: 'm1:/repo',
@@ -41,7 +50,10 @@ function seedSession(input: Readonly<{ machineOnline: boolean; path?: string; ac
     storage.getState().applyMachines([createMachineFixture({ id: 'm1', storageMode: 'plain', active: input.machineOnline, activeAt: Date.now() })], true, { sourceServerId: runtime.serverId });
     storage.getState().applySettingsLocal({ scmGitPaneLayout: 'tabs' });
 }
-beforeEach(() => seedSession({ machineOnline: true }));
+beforeEach(() => {
+    managedComputer = null;
+    seedSession({ machineOnline: true });
+});
 async function render(children?: React.ReactNode) {
     const { SessionRightPanelGitView } = await import('./SessionRightPanelGitView');
     storage.getState().updateSessionProjectScmSnapshot('s1', createSnapshot(), runtime.serverId);
@@ -80,6 +92,15 @@ describe('SessionRightPanelGitView (inactive session resume)', () => {
         expect(otherHomeResume).not.toHaveBeenCalled();
     });
 
+    it('opens the Session when nothing here can resume it', async () => {
+        const screen = await render(null);
+        expect(screen.getTextContent()).toContain('runs.openSession');
+        expect(screen.getTextContent()).not.toContain('sessionGitPane.paused.resume');
+        await screen.pressByTestIdAsync('session-rightpanel-git-paused-action');
+        const { router } = await import('expo-router');
+        expect(router.push).toHaveBeenCalledWith(expect.stringContaining('/session/s1'));
+    });
+
     it('uses the enclosing Session resume action for paused recovery', async () => {
         const { SessionRightPanelGitView } = await import('./SessionRightPanelGitView');
         const resume = vi.fn(async () => true);
@@ -114,6 +135,77 @@ describe('SessionRightPanelGitView (inactive session resume)', () => {
             expect(screen.findHostByTestId('session-rightpanel-git-loading')).toBeNull();
             expect(screen.findHostByTestId('session-rightpanel-git-unreachable')).not.toBeNull();
         } finally { vi.useRealTimers(); }
+    });
+
+    it.each(['before opening', 'while open'] as const)('offers Start when the managed computer stops %s', async stopped => {
+        const { SessionGitSurface } = await import('../surfaces/SessionGitSurface');
+        const { SessionWorkspaceStartScope } = await import('@/components/workspaces/reachability/ManagedWorkspaceStartScope');
+        const startedAt = Date.now();
+        const homeId = runtime.serverIdentityId;
+        const provider = { pluginId: 'happier.machine.docker-sandboxes', localId: 'docker-sandboxes' };
+        const launch = { provider, schemaVersion: 1, name: 'Git sandbox',
+            choices: { name: 'git-sandbox', templateId: 'docker.io/sbx/shell:latest' } };
+        const controller = { machineId: 'host', installationId: 'docker-host' };
+        const retention = { kind: 'until-delete' } as const;
+        const running = ManagedMachinePublicFullV1Schema.parse({
+            id: 'git-sandbox', homeId, custodianAccountId: 'account-a', enrollmentAccountId: 'account-a',
+            enrolledMachineId: 'm1', controller, launch, allocation: 'bound', creationState: 'active',
+            resource: { contributionRef: provider, schemaVersion: 1, value: { sandboxName: 'git-sandbox' } },
+            desired: 'start', desiredWhen: 'now', intentRevision: 1, retention, wakeOnAcceptedMessage: false,
+            reviewedFacts: {
+                launch, controller, optionStatus: 'current', billing: { location: 'local', stoppedBilling: 'not-billed' },
+                prerequisites: [], retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] },
+                retention, wakeOnAcceptedMessage: false,
+            },
+            observation: { availability: 'present', observedAt: startedAt, power: 'running' },
+        });
+        const asleep = ManagedMachinePublicFullV1Schema.parse({
+            ...running, desired: 'stop', intentRevision: 2,
+            observation: { availability: 'present', observedAt: startedAt + 1, power: 'stopped' },
+        });
+        const publishMachine = (online: boolean) => storage.getState().applyMachines([createMachineFixture({
+            id: 'm1', storageMode: 'plain', active: online, activeAt: startedAt, presenceProtocolVersion: 1,
+            seq: online ? 2 : 3, managedMachineRef: { homeId, managedId: running.id },
+        })], true, { sourceServerId: runtime.serverId });
+        const publishChange = () => publishHomeAccountChange(runtime.serverId, [running.id], {
+            feedPageConsumed: true, changeKinds: ['account'], managedMachineChangedIds: [running.id],
+        });
+
+        const initiallyOnline = stopped === 'while open';
+        managedComputer = initiallyOnline ? running : asleep;
+        publishMachine(initiallyOnline);
+        if (initiallyOnline) storage.getState().updateSessionProjectScmSnapshot('s1', createSnapshot(), runtime.serverId);
+
+        const screen = await renderScreen(<runtime.Wrapper>
+            <SessionWorkspaceStartScope sessionId="s1" serverId={runtime.serverId}>
+                <SessionGitSurface sessionId="s1" serverId={runtime.serverId} scopeId="session:s1" />
+            </SessionWorkspaceStartScope>
+        </runtime.Wrapper>);
+        if (initiallyOnline) {
+            expect(screen.findHostByTestId('session-rightpanel-git-surface:commit')).not.toBeNull();
+            await act(async () => {
+                managedComputer = asleep;
+                publishMachine(false);
+                publishChange();
+            });
+        }
+
+        const startId = 'session-rightpanel-git-managed-stopped-action';
+        await vi.waitFor(() => {
+            expect(screen.getTextContent()).toContain('files.pane.managedStoppedTitle');
+            expect(screen.getTextContent()).toContain('managedMachines.actions.start');
+            expect(screen.findHostByTestId(startId)).not.toBeNull();
+        });
+        expect(screen.findHostByTestId('session-rightpanel-git-paused-action')).toBeNull();
+
+        if (initiallyOnline) {
+            expect(screen.findHostByTestId('session-rightpanel-git-surface:commit')).not.toBeNull();
+            await act(async () => {
+                managedComputer = { ...asleep, archivedAt: startedAt + 2, intentRevision: 3 };
+                publishChange();
+            });
+            await vi.waitFor(() => expect(screen.findHostByTestId(startId)).toBeNull());
+        }
     });
 
     it('does not borrow a legacy project path when the exact Home workspace is absent', async () => {

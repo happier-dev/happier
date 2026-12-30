@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveConnectedServiceHomeDir } from '../connectedServices/homes/resolveConnectedServiceHomeDir';
-import { createRequesterSessionCredentialCustody } from '../sessionEncryption/requesterSessionCredentials';
+import { createRequesterSessionCredentialCustody, createWorkspaceSyncRelationshipCredentialCustody } from '../sessionEncryption/requesterSessionCredentials';
 import { requesterSessionCredentialPath } from '../sessionEncryption/requesterSessionCustody';
 import { resolveRequesterSessionRuntimeDirectories } from '../sessionEncryption/requesterSessionRuntimeDirectories';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -64,6 +64,8 @@ function fixture() {
   const recorded = new Map<string, unknown>();
   const accessRestored = new Set<string>();
   let lost = false;
+  // A person's own Sync link is stored under the Home's identity, everything else under the local profile name.
+  let homeIdentity: string | null = 'home-identity';
   let watched = false;
   // A message waits, so the Session starts again as soon as its process has ended.
   const messageWaits = new Set<string>();
@@ -153,6 +155,7 @@ function fixture() {
   const endSessions = createRequesterSessionAccessLossEnd({
     serverId: 'home',
     happyHomeDir: home,
+    readHomeServerIdentityId: async () => homeIdentity,
     activeServerDir: home,
     readSessions: () => tracked.values(),
     readLiveWorkItems: async () => (await producer.read('changed')).items,
@@ -186,6 +189,7 @@ function fixture() {
     serverId: 'home',
     resolveInstallationId: () => 'installation',
     happyHomeDir: home,
+    readHomeServerIdentityId: async () => homeIdentity,
     readLiveWorkInventory: async () => producer.read(),
     cleanupRequesterMachineResources: async () => ({ kind: 'settled' }),
     endRequesterSessions: endSessions,
@@ -209,6 +213,14 @@ function fixture() {
     await createRequesterSessionCredentialCustody({ ...binding, credentials: { token: `token-${accountId}`,
       encryption: mode === 'plain' ? null : { type: 'dataKey', publicKey: new Uint8Array(32).fill(1), machineKey: new Uint8Array(32).fill(2) } } });
     return async () => await stat(requesterSessionCredentialPath(binding)).then(() => true, () => false);
+  };
+  /** The sign-in this computer stores for the Sync link of a person with their own Linux user. */
+  const storeOwnLinkSignIn = async (relationshipId: string, accountId: string) => {
+    const requester = { ...attribution(accountId), serverId: 'home-identity' };
+    const { path } = await createWorkspaceSyncRelationshipCredentialCustody({ happyHomeDir: home, relationshipId, attribution: requester,
+      credentials: { token: `token-${accountId}`, encryption: null }, homeServerIdentityId: 'home-identity',
+      executionIdentity: { kind: 'isolated', requester, separationRequired: true } });
+    return async () => await stat(path).then(() => true, () => false);
   };
   /** The sign-in of the guest's own AI account in their Agent home here. */
   const storeAgentSignIn = async (accountId: string) => {
@@ -249,6 +261,8 @@ function fixture() {
     messageWaits,
     restrict,
     storeSignIn,
+    storeOwnLinkSignIn,
+    setHomeIdentity: (value: string | null) => { homeIdentity = value; },
     storeAgentSignIn,
     recorded,
     withdraw,
@@ -356,6 +370,30 @@ describe('withdrawn guest Sessions end at their natural boundary', () => {
     const [resting, stopped, agent] = [await f.storeSignIn('resting', 'guest'), await f.storeSignIn('stopped', 'guest'), await f.storeAgentSignIn('guest')];
     expect(await f.withdraw('guest')).toEqual({ kind: 'settled' });
     expect([await resting(), await stopped(), await agent.kept()]).toEqual([false, false, false]);
+  });
+
+  it.each(['withdraw', 'restrict'] as const)('leaves no sign-in of a guest with their own Linux user for their Sync link, and names them before (%s)', async (loss) => {
+    const f = (current = fixture());
+    const [guest, second, owner] = [await f.storeOwnLinkSignIn('guest-link', 'guest'), await f.storeOwnLinkSignIn('second-link', 'second'),
+      await f.storeOwnLinkSignIn('owner-link', 'owner')];
+    expect(await f.census()).toEqual({ kind: 'requesters', accountIds: expect.arrayContaining(['guest', 'second', 'owner']), coverage: 'complete' });
+    expect(await f[loss]('guest')).toEqual({ kind: 'settled' });
+    expect([await guest(), await second(), await owner()]).toEqual([false, true, true]);
+    expect(await f.census()).toEqual({ kind: 'requesters', accountIds: expect.not.arrayContaining(['guest']), coverage: 'complete' });
+  });
+
+  it('does not say it is done while it cannot tell where the sign-in for their Sync link is', async () => {
+    const f = (current = fixture());
+    f.host('resting', 'guest');
+    const [link, resting] = [await f.storeOwnLinkSignIn('guest-link', 'guest'), await f.storeSignIn('resting', 'guest')];
+    f.setHomeIdentity(null);
+    expect(await f.census()).toEqual({ kind: 'requesters', accountIds: ['guest'], coverage: 'unknown' });
+    expect(await f.withdraw('guest')).toEqual({ kind: 'incomplete' });
+    // Everything else ends all the same.
+    expect([f.running(), await resting(), await link()]).toEqual([[], false, true]);
+    f.setHomeIdentity('home-identity');
+    expect(await f.withdraw('guest')).toEqual({ kind: 'settled' });
+    expect(await link()).toBe(false);
   });
 
   it('names the withdrawal only through the Session\'s own exit write; an ordinary Stop names none', async () => {

@@ -40,7 +40,7 @@ export const DOCKER_CONNECTED_ACCOUNT_RUNTIME: ConnectedAccountRuntime = {
   },
 };
 export const DOCKER_ACCOUNT_DESCRIPTOR = {
-  declaration: { title: 'Docker Hub', ui: { category: 'cloud-machines' }, authentication: {
+  declaration: { title: 'Docker Hub', ui: { category: 'cloud-machines' }, capabilities: ['keyCheckedAtFirstUse'], authentication: {
     account: { artifactId: 'account-runtime', exportName: 'activateAccount' },
     defaultModeId: 'pat',
     modes: [{ id: 'pat', title: { key: 'plugins.machineDockerSandboxes.text.personalAccessToken', fallback: 'Personal access token' }, kind: 'manual', apiKey: true,

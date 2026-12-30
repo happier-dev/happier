@@ -9,8 +9,7 @@ import { buildToolHeaderModel } from '@/components/tools/shell/presentation/buil
 import { useContributedActionCallTitle } from '@/components/tools/renderers/system/contributedActionCallTitle';
 import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
 import { deriveToolTimelineDensity } from '@/components/tools/normalization/policy/deriveToolTimelineDensity';
-import { useSetting } from '@/sync/domains/state/storage';
-import { useTranscriptSetting } from '@/components/sessions/transcript/density/useTranscriptDensity';
+import { useToolCollapsedDetailSettings } from '../toolViewDisplaySettings';
 import { resolveToolTimelineHeaderText, ToolTimelineRowHeader } from '@/components/tools/shell/views/timeline/ToolTimelineRowHeader';
 import { resolveToolViewDetailLevel } from '@/components/tools/normalization/policy/resolveToolViewDetailLevel';
 import {
@@ -18,7 +17,7 @@ import {
     type ToolViewDetailLevelSetting,
 } from '@/components/tools/normalization/policy/resolveToolViewDetailDefaultsForChromeMode';
 import { resolveToolErrorSummary } from '@/components/tools/shell/presentation/resolveToolErrorSummary';
-import { ToolOutcomeStatus } from '@/components/tools/shell/presentation/ToolOutcomeStatus';
+import { resolveStoppedToolCallLabel, ToolOutcomeStatus } from '@/components/tools/shell/presentation/ToolOutcomeStatus';
 import { resolveToolActionFailure } from '@/components/tools/shell/presentation/resolveToolActionFailure';
 import { t } from '@/text';
 import { resolveToolPermissionTerminalErrorMessage } from '@/components/tools/shell/permissions/resolveToolPermissionTerminalErrorMessage';
@@ -35,9 +34,11 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
     const { theme } = useUnistyles();
     const historicalAgentId = useHistoricalTranscriptAgentId(props.toolMessage.seq ?? null);
 
-    const toolViewDetailLevelDefault = useTranscriptSetting('toolViewDetailLevelDefault');
-    const toolViewDetailLevelDefaultLocalControl = useSetting('toolViewDetailLevelDefaultLocalControl');
-    const toolViewDetailLevelByToolName = useSetting('toolViewDetailLevelByToolName');
+    const {
+        toolViewDetailLevelDefault,
+        toolViewDetailLevelDefaultLocalControl,
+        toolViewDetailLevelByToolName,
+    } = useToolCollapsedDetailSettings();
 
     const contributedActionTitle = useContributedActionCallTitle(props.toolMessage.tool.name, props.toolMessage.tool.input);
     const model = React.useMemo(() => {
@@ -77,7 +78,7 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
             toolInput: toolForRendering.input,
             detailLevelDefault: resolvedDetailLevelDefault,
             detailLevelDefaultLocalControl: toolViewDetailLevelDefaultLocalControl,
-            detailLevelByToolName: toolViewDetailLevelByToolName as any,
+            detailLevelByToolName: toolViewDetailLevelByToolName,
         });
     }, [
         model.normalizedToolName,
@@ -113,18 +114,20 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
             : statusKind === 'permission_blocked'
                 ? (
                     resolveToolPermissionTerminalErrorMessage({
+                        compact: true,
                         tool: model.toolForRendering,
                         metadata: props.metadata,
                         historicalAgentId,
                     }) ?? t('errors.permissionDenied')
                 )
-                : statusKind === 'stopped' ? t('machineGuard.session.stopped') : null;
+                : statusKind === 'stopped' ? resolveStoppedToolCallLabel(model.toolForRendering) : null;
     const terminalStatus = terminalStatusSummary ? (
         <ToolOutcomeStatus
             testID={statusKind === 'stopped' ? 'tool-timeline-preview-row-stopped' : statusKind === 'permission_blocked'
                 ? 'tool-timeline-preview-row-permission-blocked'
                 : 'tool-timeline-preview-row-error'}
             label={terminalStatusSummary}
+            reason={statusKind === 'error'}
             glyph={statusKind === 'stopped' || statusKind === 'permission_blocked' || isRefusal ? 'minus-circle' : 'warning-circle'}
             tone={statusKind === 'stopped' || isRefusal ? 'quiet' : 'danger'}
         />
@@ -133,13 +136,14 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
     const header: React.ComponentProps<typeof ToolTimelineRowHeader> = {
         density,
         icon,
-        ...resolveToolTimelineHeaderText(model, collapsedDetailLevel),
+        ...resolveToolTimelineHeaderText(model, collapsedDetailLevel, false),
         statusText: headerStatusText,
         causeText: actionFailure?.summary ?? null,
         onPress: props.onPress ?? null,
         canOpen: false,
         onOpen: null,
         terminalStatus,
+        terminalStatusFails: statusKind === 'error',
     };
     // The collapsed group's last lines read an agent's Project command the same way its full rows do.
     return projectCommandCall ? (

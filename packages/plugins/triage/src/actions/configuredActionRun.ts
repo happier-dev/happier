@@ -41,6 +41,7 @@ export function createTriageRunConfiguredActionHandler() {
             if (input.drafts !== undefined || input.reviewChoices !== undefined || input.resumeReview !== undefined || input.singleIntent !== undefined) {
                 return finish({ kind: 'unavailable', reason: 'scopeMismatch' });
             }
+            if (input.taskTake !== undefined && input.handoff.context.kind !== 'entry') return finish({ kind: 'unavailable', reason: 'scopeMismatch' });
             const seenSelected = new Set<string>();
             const selected = [
                 ...(input.handoff.context.kind === 'entry' ? [input.handoff.context.entry] : []),
@@ -65,8 +66,12 @@ export function createTriageRunConfiguredActionHandler() {
             return TriageRunConfiguredActionResultV1Schema.parse(await runTriageConfiguredHandoffV1(host, input.handoff, {
                 entries: readEntries, signal: context.signal, ...(resolved?.targets.length === 1 ? { session: resolved.targets[0] } : {}),
                 ...(input.resumeStart === undefined ? {} : { resumeStart: input.resumeStart }),
+                ...(input.taskTake === undefined ? {} : { taskTake: input.taskTake }),
             }));
         }
+        if (input.taskTake !== undefined) return TriageRunConfiguredActionResultV1Schema.parse({
+            v: 1, handoff: { kind: 'unavailable', reason: 'scopeMismatch' },
+        });
         const selectedEntries = input.handoff.context.entries;
         const destination = input.handoff.context.destination;
         const finish = (result: TriageLegacyRunConfiguredActionResultV1): TriageRunConfiguredActionResultV1 =>

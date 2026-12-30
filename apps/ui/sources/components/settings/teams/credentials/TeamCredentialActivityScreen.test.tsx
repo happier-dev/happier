@@ -158,8 +158,9 @@ describe('TeamCredentialActivityScreen', () => {
         expect(harness.requestsFor(ACTIVITY_LIST_PATH).at(-1)?.input).not.toHaveProperty('cursor');
     });
 
-    it('keeps the first activity page visible and retries its exact cursor', async () => {
+    it.each([false, true])('keeps and retries older activity for a deleted credential=%s', async deleted => {
         const serverId = await addHome();
+        if (deleted) harness.answer(serverId, CREDENTIAL_GET_PATH, { status: 404, body: { error: 'not_found_or_not_visible' } });
         harness.answer(serverId, ACTIVITY_LIST_PATH, {
             body: TeamCredentialResourceActivityPageV1Schema.parse({
                 items: [{
@@ -198,6 +199,15 @@ describe('TeamCredentialActivityScreen', () => {
             resourceId: 'resource-1',
             cursor: 'activity-page-2',
         });
+    });
+
+    it('shows the history refusal when the exact credential is absent', async () => {
+        const serverId = await addHome();
+        harness.answer(serverId, CREDENTIAL_GET_PATH, { status: 404, body: { error: 'not_found_or_not_visible' } });
+        harness.answer(serverId, ACTIVITY_LIST_PATH, { status: 403, body: { error: 'resource_forbidden' } });
+        const screen = await renderActivity(serverId);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('teams.credentials.forbidden'));
+        expect(screen.findByTestId('team-credential-activity-row:0')).toBeNull();
     });
 
     it('settles an initial resource-list failure and retries without opening activity early', async () => {

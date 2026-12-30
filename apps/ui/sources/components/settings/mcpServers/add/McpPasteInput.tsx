@@ -46,6 +46,7 @@ import {
   withMcpPasteServerTransport,
   type McpPasteDraftState,
   type McpPasteDraftStore,
+  type McpPastePreviewModel,
   type McpPasteServerModel,
 } from './mcpAddPaste';
 import { McpAddNextSteps, McpAddSignInItem } from './McpAddDetail';
@@ -54,6 +55,20 @@ import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 import type { McpAddPlaces } from './useMcpAddPlaces';
 
 type Execution = ReturnType<typeof useMountedActionExecution>;
+
+function pasteIssueLabel(issue: string): string {
+  const invalidEntry = ': invalid-server-configuration';
+  if (issue.endsWith(invalidEntry)) {
+    return `${issue.slice(0, -invalidEntry.length)} · ${t('settingsAgents.collection.invalidConfiguration')}`;
+  }
+  return issue === 'no-mcp-servers' ? t('capabilities.mcpAdd.paste.noServers') : t('capabilities.mcpAdd.paste.unreadable');
+}
+
+function pasteBlocker(model: McpPastePreviewModel, openValues: number): string | null {
+  const issue = model.errors[0];
+  if (issue !== undefined) return pasteIssueLabel(issue);
+  return openValues > 0 ? t('capabilities.mcpAdd.paste.stillNeeded', { count: openValues }) : null;
+}
 
 /** A config-document link is read by the host; everything else is the pasted text itself. */
 function importSource(text: string) {
@@ -99,7 +114,7 @@ export function useMcpPasteDraft(options: DraftOptions): McpPasteDraft {
     if (!isCurrent() || !latest.current.writable || state.busy || state.added
       || !state.preview || state.previewText !== state.text) return null;
     const model = buildMcpPastePreviewModel(state.preview);
-    return model.servers.length > 0 && countOpenMcpPasteValues(model, state.answers) === 0 ? model : null;
+    return model.servers.length > 0 && pasteBlocker(model, countOpenMcpPasteValues(model, state.answers)) === null ? model : null;
   }, [isCurrent]);
   const canSave = React.useCallback(() => readSavablePreview(store.getSnapshot()) !== null, [readSavablePreview, store]);
   const create = React.useCallback(async (): Promise<readonly string[] | null> => {
@@ -198,9 +213,9 @@ export function McpPasteInput(props: Readonly<{
   const { execute, approval } = props.execution;
   const { store } = props.draft;
   const { text, preview, previewText, answers, rules, busy, error, added } = React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  const setText = React.useCallback((next: string) => store.update(state => state.text === next ? state : ({
-    // A changed document is a new import, not a retry of the earlier Secret receipt.
-    ...state, text: next, retained: {}, added: false, error: null, ...(!next.trim() ? { preview: null, previewText: null } : {}),
+  const setText = React.useCallback((next: string, preserveAnswers = false) => store.update(state => state.text === next ? state : ({
+    ...state, text: next, answers: preserveAnswers ? state.answers : EMPTY_MCP_PASTE_ANSWERS,
+    retained: {}, added: false, error: null, ...(!next.trim() ? { preview: null, previewText: null } : {}),
   })), [store]);
   const catalog = useSavedSecretCatalog({ scope: props.draft.current ? props.scope : null });
   const secrets = useSavedSecretNames(catalog.entries);
@@ -230,20 +245,13 @@ export function McpPasteInput(props: Readonly<{
   const servers = model?.servers ?? NO_SERVERS;
   const open = model ? countOpenMcpPasteValues(model, answers) : 0;
   const disabledReason = !props.writable || previewText !== text ? t('capabilities.mcpAdd.paste.addFailed')
-    : open > 0 ? t('capabilities.mcpAdd.paste.stillNeeded', { count: open }) : null;
+    : model ? pasteBlocker(model, open) : null;
   const setRow = React.useCallback((inputId: string, value: ValueRefV1) => store.update(state => sameStrictJsonValue(state.answers.rows[inputId], value)
     ? state : ({ ...state, answers: { ...state.answers, rows: { ...state.answers.rows, [inputId]: value } } })), [store]);
   const setField = React.useCallback((inputId: string, value: string) => store.update(state => state.answers.fields[inputId] === value
     ? state : ({ ...state, answers: { ...state.answers, fields: { ...state.answers.fields, [inputId]: value } } })), [store]);
-  const flipTransport = React.useCallback((name: string, transport: 'http' | 'sse') => {
-    const next = withMcpPasteServerTransport(store.getSnapshot().text, name, transport);
-    if (next !== null) setText(next);
-  }, [store, setText]);
   const projection = React.useMemo(() => projectReachOnMachines(rules, props.places.machines as readonly ReachMachine[], undefined, props.places.workspaceRefs),
     [rules, props.places.machines, props.places.workspaceRefs]);
-
-  const jsonPasted = /^\s*\{/u.test(text);
-  const unreadable = preview?.errors.find((code) => !code.includes(':')) ?? null;
 
   const anatomy = React.useMemo(() => buildCapabilityCollectionAnatomy<McpPasteServerModel>({
     title: server => server.title,
@@ -309,17 +317,16 @@ export function McpPasteInput(props: Readonly<{
           </ItemGroup>
         ) : null}
 
-        {unreadable !== null ? (
+        {previewText === text && preview?.errors.map((issue) => (
           <Text
+            key={issue}
             variant="meta"
             style={{ color: theme.colors.status.error }}
             testID={`${props.testID}.unreadable`}
           >
-            {unreadable === 'no-mcp-servers'
-              ? t('capabilities.mcpAdd.paste.noServers')
-              : t('capabilities.mcpAdd.paste.unreadable')}
+            {pasteIssueLabel(issue)}
           </Text>
-        ) : null}
+        ))}
 
         {model && model.duplicates.length > 0 ? (
             <View style={styles.servers}>
@@ -407,6 +414,7 @@ export function McpPasteInput(props: Readonly<{
               projects: props.places.projects,
             }}
             agentTakes={props.places.agentTakes}
+            {...(added || busy ? { readOnlyReason: added ? t('capabilities.add.added') : t('capabilities.mcpAdd.custom.adding') } : {})}
             onChange={async change => {
               store.update(state => ({ ...state, rules: whereItsOnReach.apply(state.rules, change), where: change }));
               return { ok: true };
@@ -484,9 +492,15 @@ export function McpPasteInput(props: Readonly<{
       const asks = server.env.length + server.headers.length + server.literalSecrets.length;
       const signIn = server.auth?.kind === 'oauth';
       const where = remote ? t('capabilities.mcpAdd.paste.remote') : t('capabilities.mcpAdd.paste.local');
+      const alternate = remote && !signIn && previewText === text
+        ? withMcpPasteServerTransport(text, server.name, server.transport === 'sse' ? 'http' : 'sse')
+        : null;
       const part = (which: 'values' | 'transport') => (
         <McpPasteServer server={server} answers={answers} secrets={secrets} scope={props.scope}
-          hideHead canFlip={jsonPasted} onRow={setRow} onFlip={flipTransport} part={which}
+          hideHead onRow={setRow} part={which}
+          {...(which === 'transport' && alternate !== null ? { onFlip: () => {
+            if (store.getSnapshot().text === text) setText(alternate, true);
+          } } : {})}
           testID={`${props.testID}.server.${server.name}${which === 'transport' ? '.transport' : ''}`} />
       );
       // The catalog's details, read from the paste (lab `n:paste`): what it needs, what runs where, what happens next.

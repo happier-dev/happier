@@ -18,6 +18,27 @@ import { BUILT_IN_SETTINGS_METADATA_V1 } from '../../actions/settings/builtInSet
 describe('shared Voice settings owner', () => {
   const owner = createVoiceSettingsOwner({ bundledContributions: [] });
 
+  it.each(['local_direct', 'local_conversation'] as const)('reopens the exact current Hear preferences in %s', providerId => {
+    const voice = owner.voiceSettingsParse({ providerId });
+    const read = providerId === 'local_direct' ? owner.readLocalDirectVoiceSettings : owner.readLocalConversationVoiceSettings;
+    for (const endpointing of [{ silenceMs: 450, minSpeechMs: 120 }, { silenceMs: 451, minSpeechMs: 119 }]) {
+      const handsFree = { enabled: true, endpointing };
+      const saved = providerId === 'local_direct'
+        ? owner.writeLocalDirectVoiceSettings(voice, { ...owner.readLocalDirectVoiceSettings(voice), handsFree })
+        : owner.writeLocalConversationVoiceSettings(voice, { ...owner.readLocalConversationVoiceSettings(voice), handsFree });
+      expect(read(owner.voiceSettingsParse(JSON.parse(JSON.stringify(saved)))).handsFree).toEqual(handsFree);
+    }
+  });
+
+  it.each(['local_direct', 'local_conversation'] as const)('migrates only the released default Hear preferences in %s', providerId => {
+    const read = providerId === 'local_direct' ? owner.readLocalDirectVoiceSettings : owner.readLocalConversationVoiceSettings;
+    const reopen = (silenceMs: number, minSpeechMs: number) => read(owner.voiceSettingsParse({
+      providerId, adapters: { [providerId]: { handsFree: { enabled: true, endpointing: { silenceMs, minSpeechMs } } } },
+    })).handsFree.endpointing;
+    expect(reopen(450, 120)).toEqual({ silenceMs: 5000, minSpeechMs: 1000 });
+    expect(reopen(451, 119)).toEqual({ silenceMs: 451, minSpeechMs: 119 });
+  });
+
   it('defaults visual settings for fresh Voice and Voice settings saved before visual preferences', () => {
     const defaults = { summonShare: 'none', defaultAccess: 'see', observationMode: 'auto' };
     expect(owner.CanonicalVoiceSettingsSchema.parse({}).visual).toEqual(defaults);
@@ -43,22 +64,17 @@ describe('shared Voice settings owner', () => {
     const { voiceSettingBinding } = createVoiceSettingBindingsV1({
       owner, registry: { get: () => null, list: () => [] }, unavailableValue: null,
     });
-    let settings = { voice: owner.voiceSettingsParse({}) };
-    for (const [path, before, after] of [
-      ['visual.summonShare', 'none', 'active_browser_tab'],
-      ['visual.defaultAccess', 'see', 'use'],
-      ['visual.observationMode', 'auto', 'turn_snapshot'],
-    ] as const) {
-      expect(() => voiceSettingBinding(path)).not.toThrow();
-      const binding = voiceSettingBinding(path);
-      expect(binding.read(settings)).toBe(before);
-      expect(binding.parse('unknown')).toEqual({ success: false });
-      const next = binding.mutate(settings, after);
-      if (!next) throw new Error(`The binding did not apply ${path}`);
-      settings = next;
-      expect(binding.read(settings)).toBe(after);
-    }
-    expect(settings.voice.visual).toEqual({ summonShare: 'active_browser_tab', defaultAccess: 'use', observationMode: 'turn_snapshot' });
+    const settings = { voice: owner.voiceSettingsParse({ visual: { summonShare: 'active_browser_tab' } }) };
+    const binding = voiceSettingBinding('visual.observationMode');
+    expect(binding.read(settings)).toBe('auto');
+    expect(binding.parse('unknown')).toEqual({ success: false });
+    const legacy = { voice: { ...settings.voice, visual: { ...settings.voice.visual, observationMode: 'turn_snapshot' as const } } };
+    expect(binding.read(legacy)).toBe('auto');
+    expect(binding.parse('turn_snapshot')).toEqual({ success: false });
+    const next = binding.mutate(legacy, 'live_watch');
+    if (!next) throw new Error('The binding did not apply visual observation');
+    expect(binding.read(next)).toBe('live_watch');
+    expect(next.voice.visual).toEqual({ summonShare: 'active_browser_tab', defaultAccess: 'see', observationMode: 'live_watch' });
   });
 
   it('uses normal approval policy for a new Voice Agent and keeps released Voice Agents read-only', () => {

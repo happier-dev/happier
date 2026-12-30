@@ -5,10 +5,13 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import {
+  QualifiedConnectedAccountGroupV4Schema,
+  QualifiedConnectedAccountProfileV4Schema,
   readSessionAgentTransitionDividerV1,
   type AgentNativeResumeIdentityV1,
 } from '@happier-dev/protocol';
 
+import type { ApiClient } from '@/api/api';
 import type { LocalAgentNativeResumeRecordStore } from './agentNativeReturn';
 import type { LocalAgentNativeResumeRecordV1 } from '@/session/handoff/metadata/localSessionHandoffMetadataStore';
 import { runSessionAgentTransition } from './sessionAgentTransitionCoordinator';
@@ -118,7 +121,11 @@ function createRecordStoreDouble(params: Readonly<{
         records.set(
           input.agentId,
           input.identity
-            ? { identity: input.identity, departureSeqInclusive: input.departureSeqInclusive }
+            ? {
+                identity: input.identity,
+                departureSeqInclusive: input.departureSeqInclusive,
+                ...(input.codexBackendMode ? { codexBackendMode: input.codexBackendMode } : {}),
+              }
             : null,
         );
       }),
@@ -345,6 +352,86 @@ describe('runSessionAgentTransition — native return (sections 6.5, 7.3 step 1)
       expect(sealed.claudeSessionId).toBeUndefined();
       expect(readBriefBound(harness)).toBeNull();
     }
+  });
+
+  it.each(['work', 'personal', null])('returns through the pool with admitted member %s', async (profileId) => {
+    const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+    const serviceId = 'happier.agent.claude/claude-subscription';
+    const materializationIdentity = { v: 1, id: 'work-state', createdAt: 1 } as const;
+    const harness = createSourceHarness(CODEX_SOURCE_METADATA);
+    harness.deps.localAgentNativeResumeRecordStore = createRecordStoreDouble({
+      calls: harness.calls,
+      seeded: { claude: { ...CLAUDE_RECORD, auth: { profilesByServiceId: { [serviceId]: 'work' }, materializationIdentity } } },
+    }).store;
+    const connectedServices = {
+      v: 2 as const, bindingsByServiceId: {
+        [serviceId]: { source: 'connected' as const, selection: 'group' as const, groupId: 'accounts' },
+      },
+    };
+    harness.deps.resolveSpawnConnectedServicesDefaults = async () => ({ connectedServices, connectedServicesUpdatedAt: 1 });
+    const request = profileId === null ? returnToClaude
+      : { ...returnToClaude, selection: { ...returnToClaude.selection, connectedServices } };
+    const result = await runSessionAgentTransition({
+      credentials: TEST_CREDENTIALS, request, deps: harness.deps,
+      connectedServiceAdmission: {
+        api: {} as ApiClient,
+        qualifiedConnectedAccountApi: {
+          readGroup: async () => QualifiedConnectedAccountGroupV4Schema.parse({
+            v: 1, ref: { service, groupId: 'accounts' }, incarnation: 'group-row', displayName: 'Accounts',
+            policy: { v: 2, strategy: 'priority', autoSwitch: false },
+            activeConnectedAccountId: profileId, generation: 1, runtimeStateRevision: 1,
+            state: {}, createdAt: 1, updatedAt: 1,
+            members: [{ v: 1, priority: 1, enabled: true, state: {}, createdAt: 1, updatedAt: 1,
+              connectedAccountId: profileId }],
+          }),
+          listAccounts: async () => ({ service, accounts: [QualifiedConnectedAccountProfileV4Schema.parse({
+            ref: { service, accountId: profileId }, status: 'connected', authenticationModeId: 'oauth',
+            revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+            configurationRevision: null, configurationReady: true, displayName: 'Account', scopes: [],
+          })] }),
+        },
+      },
+    });
+    expect(result).toMatchObject({ type: 'accepted' });
+    const sealed = readSealedTargetMetadata(harness);
+    if (profileId === 'work') {
+      expect(sealed.claudeSessionId).toBe(CLAUDE_IDENTITY.vendorResumeId);
+      expect(sealed.connectedServiceMaterializationIdentityV1).toEqual(materializationIdentity);
+      expect(readCommittedDivider(harness)?.returningAgentLastSeenSeqInclusive).toBe(CLAUDE_DEPARTURE_SEQ);
+    } else {
+      expect(sealed.claudeSessionId).toBeUndefined();
+      expect(sealed.connectedServiceMaterializationIdentityV1).not.toEqual(materializationIdentity);
+      expect(readCommittedDivider(harness)).not.toHaveProperty('returningAgentLastSeenSeqInclusive');
+    }
+  });
+
+  it('restores only the backend mode with the exact returning Codex conversation', async () => {
+    const descriptor = {
+      v: 1, agentId: 'codex',
+      agent: { backendMode: 'appServer', homePath: '/departing-machine/codex', appServerEndpoint: 'http://127.0.0.1:4123' },
+    };
+    const departure = createSourceHarness({
+      ...CODEX_SOURCE_METADATA,
+      runtimeDescriptorV1: descriptor,
+    });
+    const { store } = createRecordStoreDouble({ calls: departure.calls });
+    departure.deps.localAgentNativeResumeRecordStore = store;
+    const switched = await runSessionAgentTransition({
+      credentials: TEST_CREDENTIALS, request: returnToClaude, deps: departure.deps,
+    });
+    expect(switched.type).toBe('accepted');
+
+    const returning = createSourceHarness(readSealedTargetMetadata(departure));
+    returning.deps.localAgentNativeResumeRecordStore = store;
+    const returned = await runSessionAgentTransition({
+      credentials: TEST_CREDENTIALS,
+      request: buildTransitionRequest(),
+      deps: returning.deps,
+    });
+    expect(returned.type).toBe('accepted');
+    const targetMetadata = readSealedTargetMetadata(returning);
+    expect(targetMetadata).toMatchObject({ flavor: 'codex', codexSessionId: CODEX_SOURCE_METADATA.codexSessionId });
+    expect(targetMetadata.runtimeDescriptorV1).toEqual({ v: 1, agentId: 'codex', agent: { backendMode: 'appServer' } });
   });
 
   it('restores the target’s recorded id into the committed current view', async () => {

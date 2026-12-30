@@ -7,11 +7,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
-const host = vi.hoisted(() => ({ os: 'web' }));
+const host = vi.hoisted(() => ({ os: 'web', identityVariant: 'stable' }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative'))
     .createReactNativeWebMock({ Platform: { get OS() { return host.os; } } }));
 // App configuration is the environment adapter; retain the real command and release-ring owners.
-vi.mock('@/config', () => ({ config: { variant: 'production', identityVariant: 'stable' } }));
+vi.mock('@/config', () => ({ config: { variant: 'production', get identityVariant() { return host.identityVariant; } } }));
 import { buildMachineAddCommand, detectClientCommandOs, MACHINE_ADD_COMMAND_OS, resolveWebDesktopSetupHandoffTarget } from './machineAddCommand';
 import { createDefaultSshCredentialsDraft } from '@/components/ssh/sshCredentialsDraft';
 import { MachineAddCommandInputSchema } from '@happier-dev/protocol/actions/specs/machineConnection';
@@ -24,6 +24,32 @@ import { readServerGuestCliIdentity } from '../../../../../server/sources/app/ru
 const home = { descriptor: null, fallbackHomeUrl: 'https://home.example.test',
     guestCli: { source: 'public-release' as const, line: '0.3', channel: 'stable' as const } };
 describe('machine add commands', () => {
+    it('copies the alpha installer when the destination Home advertises stable', () => {
+        host.identityVariant = 'alpha';
+        try {
+            const command = buildMachineAddCommand({ ...home, os: 'linux', remote: true, kind: 'sshMachine',
+                sshDraft: { ...createDefaultSshCredentialsDraft(), host: 'dev.example.test' } });
+            expect(command).toContain('alpha');
+            expect(command).toContain('machine-enroll');
+        } finally {
+            host.identityVariant = 'stable';
+        }
+    });
+    it.each([
+        { os: 'linux', payloads: undefined },
+        { os: 'windows', payloads: [{ target: { os: 'linux', arch: 'x64' }, sha256: '4b'.repeat(32),
+            url: '/v1/runtime/guest-cli/payloads/linux/x64' }] },
+    ] as const)('copies the public alpha installer when the alpha Home archive cannot serve $os', ({ os, payloads }) => {
+        host.identityVariant = 'alpha';
+        try {
+            const guestCli = { source: 'home-payload' as const, channel: 'alpha' as const, line: '0.3',
+                ...(payloads ? { payloads: [...payloads] } : {}) };
+            const command = buildMachineAddCommand({ ...home, guestCli, os, kind: 'joinHome' });
+            expect(command).toContain('alpha');
+        } finally {
+            host.identityVariant = 'stable';
+        }
+    });
     it.each(MACHINE_ADD_COMMAND_OS)('honors a source Home artifact identity even for a user-added address (%s)', os => {
         const target = { ...home, fallbackHomeUrl: 'http://happier-agent-qa-l12-c.localhost:3039',
             guestCli: { source: 'home-payload' as const, line: '0.3', channel: 'publicdev' as const } };
@@ -294,7 +320,7 @@ INSTALLER
     });
     it.each(MACHINE_ADD_COMMAND_OS)('opens the approval in the browser instead of asking for a way to sign in (%s)', os => {
         const joining = buildMachineAddCommand({ ...home, kind: 'joinHome', os });
-        expect(joining).toContain(os === 'windows' ? "$env:HAPPIER_AUTH_METHOD='web'; & (" : '| HAPPIER_AUTH_METHOD=web bash -s -- ');
+        expect(joining).toContain(os === 'windows' ? "try { $env:HAPPIER_AUTH_METHOD='web'; & (" : '| HAPPIER_AUTH_METHOD=web bash -s -- ');
         // On a phone the person approves with the App they are holding.
         host.os = 'ios';
         try { expect(buildMachineAddCommand({ ...home, kind: 'joinHome', os })).toContain('mobile'); } finally { host.os = 'web'; }

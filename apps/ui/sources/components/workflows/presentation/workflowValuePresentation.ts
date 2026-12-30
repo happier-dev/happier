@@ -1,19 +1,26 @@
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import type { WorkflowActionValueReferenceV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
+import type { WorkflowTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowReferenceScope, WorkflowStepFailureReferenceV1, WorkflowTriggerEventIdentityV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
 import type { WorkflowResultField, WorkflowResultFieldType, WorkflowResultListItemType } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { WorkflowLoopOutcomeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { humanizeIdentifier } from '@/components/settings/home/governance/homeFeatureLabels';
-import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import { workflowProducerReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { t } from '@/text';
 import { en } from '@/text/translations/en';
 import { readOfflineTriggerEventName } from '@/components/workflows/triggers/readOfflineTriggerEventName';
+import { resolveWorkflowInputTitle } from './workflowBuiltinInputPresentation';
 
-export type WorkflowValuePresentationContext = Pick<WorkflowDefinitionV1, 'blocks'>;
+export type WorkflowValueEventDeclaration = WorkflowTriggerEventDeclarationV1 & Readonly<{ title?: string }>;
+export type WorkflowValuePresentationContext = Pick<WorkflowDefinitionV1, 'blocks'> & Readonly<{
+    inputs?: WorkflowDefinitionV1['inputs'];
+    triggerEvents?: readonly WorkflowValueEventDeclaration[];
+    producerLabels?: ReadonlyMap<string, string>;
+}>;
 
 export const metricSeriesSeasonalityLabels = {
     none: 'workflows.condition.anomalyNoSeasonality',
@@ -44,10 +51,14 @@ export function formatWorkflowReferenceScopeLabel(scope: WorkflowReferenceScope)
 /** An explicit name comes from loaded event facts; null keeps an unread Event neutral.
  * Omitted names preserve the condition category caller's existing wording until it supplies its loaded title. */
 export function formatWorkflowTriggerEventLabel(event: WorkflowTriggerEventIdentityV1, name?: string | null): string {
-    if ('kind' in event) return humanizeIdentifier(`${event.phase}Action`);
+    if ('kind' in event) {
+        return event.kind === 'action' ? humanizeIdentifier(`${event.phase}Action`) : t('workflows.triggers.kind.needsYou');
+    }
+    const title = name?.trim();
+    if (title) return title;
     return name === undefined ? humanizeIdentifier(event.localId)
-        : readOfflineTriggerEventName(event) ?? (name?.trim() || t(event.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1
-            ? 'workflows.events.mcpEvent' : 'automations.detail.runMeta.cause.pluginEvent'));
+        : readOfflineTriggerEventName(event) ?? t(event.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1
+            ? 'workflows.events.mcpEvent' : 'automations.detail.runMeta.cause.pluginEvent');
 }
 
 /** A step's workspace field in words: its folder, or the project folder its checkout starts at. */
@@ -62,10 +73,9 @@ export function formatWorkflowWorkspaceFieldLabel(field: 'directory' | 'checkout
  * ways.
  */
 export function formatWorkflowValueReference(draft: WorkflowValuePresentationContext, reference: WorkflowActionValueReferenceV1, fieldName?: string): string {
-    const blockLabel = (blockId: string) => {
-        const block = findWorkflowBlock(draft, blockId);
-        return block === null ? t('workflows.contentUnavailable') : workflowBlockReferenceLabel(block);
-    };
+    const blockLabel = (blockId: string) => (
+        draft.producerLabels ? draft.producerLabels.get(blockId) : workflowProducerReferenceLabel(draft, blockId)
+    ) ?? t('workflows.contentUnavailable');
     const withPath = (label: string, path: readonly (string | number)[] | undefined) => (
         path === undefined || path.length === 0 ? label : `${label} · ${path.map(part => typeof part === 'number' ? String(part) : formatWorkflowFieldLabel(part)).join(' · ')}`
     );
@@ -83,10 +93,15 @@ export function formatWorkflowValueReference(draft: WorkflowValuePresentationCon
             return t('workflows.page.inspector.originSession');
         case 'literal':
             return formatWorkflowExecutionLiteral(reference.value, fieldName) ?? formatWorkflowLiteralValue(reference.value);
-        case 'input':
-            return withPath(t('workflows.input.workflowInput', { name: formatWorkflowFieldLabel(reference.name) }), reference.path);
-        case 'trigger_event':
-            return withPath(formatWorkflowTriggerEventLabel(reference.event, null), reference.path);
+        case 'input': {
+            const input = draft.inputs?.find(candidate => candidate.name === reference.name);
+            const name = input ? resolveWorkflowInputTitle(input) : formatWorkflowFieldLabel(reference.name);
+            return withPath(t('workflows.input.workflowInput', { name }), reference.path);
+        }
+        case 'trigger_event': {
+            const declaration = draft.triggerEvents?.find(candidate => sameStrictJsonValue(candidate.event, reference.event));
+            return withPath(formatWorkflowTriggerEventLabel(reference.event, declaration?.title ?? null), reference.path);
+        }
         case 'result':
             // A field reads as its step and field ("Check the fix · Fixed", lab E1); the whole result keeps its noun.
             return reference.path.length === 0
@@ -99,6 +114,9 @@ export function formatWorkflowValueReference(draft: WorkflowValuePresentationCon
             });
         case 'step_failure':
             return `${t('workflows.input.failedStep')} · ${formatWorkflowStepFailureField(reference.field)}`;
+        case 'session':
+            return withPath(`${t('workflows.events.session')} · ${producerLabel(reference.producer)}`,
+                reference.field === undefined ? [] : [reference.field]);
         case 'workspace':
             return `${t('workflows.workspace.title')} · ${producerLabel(reference.producer)} · ${formatWorkflowWorkspaceFieldLabel(reference.field)}`;
         case 'item':
@@ -108,7 +126,12 @@ export function formatWorkflowValueReference(draft: WorkflowValuePresentationCon
         case 'session_context':
             return t('workflows.input.sessionContext', { turns: reference.recentTurns });
         case 'session_context_field':
-            return reference.field === 'usage.tokensUsed' ? t('workflows.input.tokensUsed') : t('workflows.input.goalTokenBudget');
+            switch (reference.field) {
+                case 'usage.tokensUsed': return t('workflows.input.tokensUsed');
+                case 'goal.tokenBudget': return t('workflows.input.goalTokenBudget');
+                case 'goal.currentRevision':
+                case 'goal.revision': return t('workflows.input.goalRevision');
+            }
         default:
             return t('workflows.input.unavailableValue');
     }

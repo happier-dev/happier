@@ -10,7 +10,7 @@ export { beginThemeSurfaceInspection, createThemeSurfaceInspectionBinding } from
 // Host-only: panes and overlays can enter the first control without collecting every eligible target.
 export { findFirstWebFocusableElement } from './interaction/webFocusableElements.js';
 // Host-only: the one "is the person typing here" decision, shared by the app keyboard owners.
-export { isHappierTextEntryTarget, readHappierTextEntryKind } from './interaction/textEntryTarget.js';
+export { deferEscapeToHappierTextField, isHappierTextEntryTarget, readHappierTextEntryKind } from './interaction/textEntryTarget.js';
 // Host-only: `/` reaches a page's standing-open search through the lists' own key owner.
 export { SEARCH_FOCUS_KEY, useCollectionShortcut } from '../components/collectionShortcut.js';
 // Host-only: whether the enclosing field is read-only, for host controls drawn inside a HappierField (R4-2).
@@ -97,6 +97,8 @@ export { happierDiscretePressStyle } from './interaction/pressFeedback.js';
 export { HAPPIER_PAINT_FADE_DURATION_CSS, happierHoverPaintTransitionStyle } from './interaction/pressFeedback.js';
 // Host-only: an icon button's unpainted press frame, shared per disabled state (core IconButton's press host).
 export { resolveHappierIconButtonFrame } from './interaction/iconButtonChrome.js';
+// Host-only: a custom navigator can use the same named panel semantics as Tabs.
+export { resolveHappierTabPanelAccessibility } from './navigation/Tabs.js';
 // Host-only: a tab bar shows the pressed tab before its owner builds the new surface (P03-TAB-SWITCH). Core bars and
 // the public Tabs draw through it; not part of the governed public plugin API.
 export { useHappierTabSelection } from './navigation/tabSelection.js';

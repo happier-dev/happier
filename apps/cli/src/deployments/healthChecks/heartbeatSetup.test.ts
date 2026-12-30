@@ -26,15 +26,16 @@ describe('explicit saved heartbeat enrollment', () => {
         });
         expect(result).toEqual({ kind: 'unavailable', code: 'storage_unavailable', failureCause });
     });
-    it('previews contributed checks from their saved observer or selected Machine and keeps built-ins on the app controller', async () => {
+    it('keeps contributed check selection on the observer but targets the Environment controller for Test', async () => {
         const caller = { pluginId: 'happier.machine.services', machineId: 'configure-machine', materializationId: 'installed' };
         const environment = createDeploymentEnvironmentHeaderV1({ id: 'environment', serverId: 'server', controllerMachineId: 'app-machine' });
         const subject = { kind: 'environment' as const, environmentId: environment.id };
         const sourceInstanceId = createHealthCheckSourceInstanceIdV1(subject);
         const alerts = { channels: [], phases: ['open' as const] };
         let source: HealthCheckSourceConfigV1 = { v: 1, subject, alerts, checks: [{ checkId: 'flow',
-            kind: { pluginId: 'com.example.health', localId: 'route' }, binding: { kind: 'healthCheck' },
-            config: {}, periodMs: 1000, consecutiveFailuresBeforeAlerting: 1 }] };
+            kind: { pluginId: 'happier.telemetry', localId: 'key-flow' }, binding: { kind: 'healthCheck' },
+            config: { environmentId: environment.id, serviceName: 'billing-api', measure: { kind: 'spend', costMode: 'api_equivalent' },
+                windowMs: 600_000, threshold: { operator: 'above', value: 100 } }, periodMs: 1000, consecutiveFailuresBeforeAlerting: 1 }] };
         let configured = true;
         const host = createSavedHealthChecksHost({ serverId: 'server', homeServerIdentityId: 'server',
             resolveAdoptedDefinitionSet() { throw new Error('Preview must not scan adopted sources'); },
@@ -57,7 +58,8 @@ describe('explicit saved heartbeat enrollment', () => {
         const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { healthChecks: services } });
         try {
             expect(await kit.invokeAction('health/setup', { v: 1, mode: 'preview', subject, alerts })).toMatchObject({
-                testContext: { machineId: 'collector' }, destinationSelectionContext: { machineId: 'collector' } });
+                testContext: { machineId: 'app-machine', sourceInstanceId, expectedSourceRevision: 'saved-revision' },
+                destinationSelectionContext: { machineId: 'collector' } });
             configured = false;
             expect(await kit.invokeAction('health/setup', { ...source, mode: 'preview' })).toMatchObject({
                 destinationSelectionContext: { machineId: 'configure-machine' } });

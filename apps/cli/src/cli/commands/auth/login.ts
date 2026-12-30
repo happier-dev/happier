@@ -2,22 +2,25 @@ import os from 'node:os';
 
 import { configuration } from '@/configuration';
 import { resolveActiveServerAuthReadiness } from '@/auth/resolveActiveServerAuthReadiness';
-import { clearCredentials, clearDeliberateHomeSignOut, hasDeliberateHomeSignOut, readStoredCredentials } from '@/persistence';
+import { clearCredentials, readStoredCredentials } from '@/persistence';
 import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
 import { ensureLocalMachineId, readMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { authAndSetupMachineIfNeeded, resolveMachineSignInRePairTarget } from '@/ui/auth';
-import { isDaemonStopIncompleteError, stopDaemon } from '@/daemon/controlClient';
+import { isDaemonWaitingForSignIn } from '@/daemon/homeRouteStatus';
+import { inspectDaemonRunningStateAndCleanupStaleState, isDaemonStopIncompleteError, stopDaemon } from '@/daemon/controlClient';
 import { logger } from '@/ui/logger';
-import { applyServerSelectionFromArgs } from '@/server/serverSelection';
+import { warnAboutPrivateHomeHttp } from '@/server/warnAboutPrivateHomeHttp';
+import { applyResolvedServerSelection, resolveServerSelectionFromArgs, type EphemeralResolvedServerSelection } from '@/server/serverSelection';
 import { createOutputBuilder, definitionList, errorFrame, ok, warn } from '@happier-dev/cli-common/output';
 import { argvBeforeOptionTerminator, hasFlagValue } from '@/cli/commands/shared/argvFlags';
 
 import { confirmSignInRemoval } from './confirmSignInRemoval';
 import { showAuthHelp } from './help';
 import { resolveAuthMethodFlag } from './methodFlag';
-import { AUTHENTICATION_DECLINED_EXIT_CODE } from './exitCodes';
+import { AUTHENTICATION_DECLINED_EXIT_CODE, type SignInFailure } from './exitCodes';
 import { projectSafeAuthError } from './errorDiagnostic';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 function readWaitTimeoutSecondsFlag(args: readonly string[]): number | null {
   const index = args.indexOf('--wait-timeout');
@@ -38,14 +41,30 @@ async function recordMachineAccountBeforeClearing(token: string | undefined): Pr
   if (accountId && registration.machineId && !registration.accountId) await ensureLocalMachineId({ accountId });
 }
 
-export async function handleAuthLogin(args: string[], signal?: AbortSignal): Promise<void> {
+export async function handleAuthLogin(
+  args: string[],
+  signal?: AbortSignal,
+  prefixSelection?: EphemeralResolvedServerSelection,
+): Promise<SignInFailure | void> {
   signal?.throwIfAborted();
   if (args.includes('--help') || args.includes('-h')) {
     showAuthHelp();
     return;
   }
 
-  args = await applyServerSelectionFromArgs(args);
+  const { rest, selection } = await resolveServerSelectionFromArgs(args);
+  if (selection) {
+    await applyResolvedServerSelection(selection, {
+      ...(selection.webappUrlIsDefault ? { preserveExistingWebappUrl: true } : {}),
+    });
+  }
+  args = rest;
+  const selectedHome = selection ?? prefixSelection;
+  const preferAdvertisedWebappUrl = selectedHome?.webappUrlIsDefault
+    && configuration.webappUrl === selectedHome.webappUrl;
+  const selectionHint = selectedHome?.application.kind === 'ephemeralEnv' && selectedHome.homeTarget.authority === 'manual_url'
+    ? 'Add --persist to keep this Home selected for later commands.'
+    : null;
 
   const callerIntent = args.includes('--no-daemon-start') ? 'setup-managed' : 'standalone';
   const requireAccountMaterial = args.includes('--recover-account-material');
@@ -86,11 +105,6 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
     process.env.HAPPIER_AUTH_WAIT_TIMEOUT_MS = String(waitTimeoutSeconds * 1000);
   }
 
-  const selectedHomeProfileId = configuration.activeServerId;
-  if (await hasDeliberateHomeSignOut(selectedHomeProfileId)) {
-    await clearDeliberateHomeSignOut(selectedHomeProfileId);
-  }
-
   const confirmReplacingSignIn = () => confirmSignInRemoval({
     serverIds: [configuration.activeServerId],
     yes: options.includes('--yes'),
@@ -98,7 +112,21 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
     signal,
   });
 
+  let daemonWaitingForSignIn = false;
+  const stopDaemonBeforeReplacingSignIn = async () => {
+    if (!rePair) {
+      const current = await inspectDaemonRunningStateAndCleanupStaleState().catch(() => null);
+      if (current?.status === 'starting' && 'state' in current && isDaemonWaitingForSignIn(current.state.homeRoute)) {
+        daemonWaitingForSignIn = true;
+        return;
+      }
+    }
+    const stopped = await stopDaemon();
+    console.log(ok(stopped.status === 'stopped' ? 'Stopped daemon' : 'No daemon was running'));
+  };
+
   if (forceAuth) {
+    const existing = !rePair ? await readStoredCredentials({ forSignIn: true }).catch(returnNullOnCliReloginRequired) : null;
     const out = createOutputBuilder();
     out.line(warn('Force authentication requested.'));
     out.blank();
@@ -106,24 +134,23 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
       section.bullets([
         ...(rePair ? ['Keep the existing Machine ID and replace its sign-in after Home confirms re-pairing']
           : ['Clear existing credentials']),
-        'Stop daemon if running',
+        rePair ? 'Stop daemon if running' : 'Stop the daemon unless it is waiting for a new sign-in',
         rePair ? 'Pair again from the same Account' : 'Sign in again; the same Account keeps this Machine',
       ]);
     });
     console.log(out.render());
-    if (!await confirmReplacingSignIn()) return;
+    if (!await confirmReplacingSignIn()) return { code: 'cancelled' };
 
     try {
       logger.debug('Stopping daemon for force auth...');
-      const stopped = await stopDaemon();
-      console.log(ok(stopped.status === 'stopped' ? 'Stopped daemon' : 'No daemon was running'));
+      await stopDaemonBeforeReplacingSignIn();
     } catch (error) {
       if (isDaemonStopIncompleteError(error)) throw error;
       logger.debug('Daemon was not running or failed to stop:', projectSafeAuthError(error));
     }
 
     if (!rePair) {
-      await recordMachineAccountBeforeClearing((await readStoredCredentials().catch(returnNullOnCliReloginRequired))?.token);
+      await recordMachineAccountBeforeClearing(existing?.token);
       await clearCredentials();
       console.log(ok('Cleared credentials'));
     }
@@ -132,7 +159,7 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
   }
 
   if (!forceAuth) {
-    const readiness = await resolveActiveServerAuthReadiness({ ...(signal ? { signal } : {}) });
+    const readiness = await resolveActiveServerAuthReadiness({ forSignIn: true, ...(signal ? { signal } : {}) });
     let existingCreds = readiness.credentials;
 
     if (readiness.unusableReason === 'credentials-rejected' && existingCreds) {
@@ -142,12 +169,11 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
         out.line('  Repairing local authentication state before logging in again...');
         out.blank();
         console.log(out.render());
-        if (!await confirmReplacingSignIn()) return;
+        if (!await confirmReplacingSignIn()) return { code: 'cancelled' };
 
         try {
           logger.debug('Stopping daemon before auth repair...');
-          const stopped = await stopDaemon();
-          console.log(ok(stopped.status === 'stopped' ? 'Stopped daemon' : 'No daemon was running'));
+          await stopDaemonBeforeReplacingSignIn();
         } catch (error) {
           if (isDaemonStopIncompleteError(error)) throw error;
           logger.debug('Daemon was not running or failed to stop during auth repair:', projectSafeAuthError(error));
@@ -166,11 +192,12 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
     ) {
       const out = createOutputBuilder();
       out.line(ok('Already authenticated'));
+      if (selectionHint) out.line(selectionHint);
       out.definitionList([
         { label: 'Machine ID', value: readiness.machineId ?? '' },
         { label: 'Host', value: os.hostname() },
       ], { indent: '  ' });
-      out.line('  Use \'happier auth login --force\' to re-authenticate');
+      out.line(`  Use '${readCliToolName()} auth login --force' to re-authenticate`);
       console.log(out.render());
       return;
     }
@@ -186,8 +213,12 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
   }
 
   try {
+    if (callerIntent === 'standalone') warnAboutPrivateHomeHttp(configuration.apiServerUrl);
     const result = await authAndSetupMachineIfNeeded({
       callerIntent,
+      explicitSignIn: true,
+      ...(preferAdvertisedWebappUrl ? { preferAdvertisedWebappUrl: true } : {}),
+      ...(daemonWaitingForSignIn ? { deferDaemonAutostart: true } : {}),
       ...(requireManualSignIn ? { requireManualSignIn: true } : {}),
       ...(requireAccountMaterial ? { requireAccountMaterial: true } : {}),
       ...(rePair ? { rePair } : {}),
@@ -196,6 +227,7 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
     const out = createOutputBuilder();
     out.blank();
     out.line(ok('Signed in'));
+    if (selectionHint) out.line(selectionHint);
     out.definitionList([
       { label: 'Machine ID', value: result.machineId },
     ], { indent: '  ' });

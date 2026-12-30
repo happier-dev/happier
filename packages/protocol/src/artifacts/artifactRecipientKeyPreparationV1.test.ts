@@ -1,17 +1,13 @@
 import { randomBytes } from 'node:crypto';
-import { ed25519, x25519 } from '@noble/curves/ed25519';
-import { describe, expect, it } from 'vitest';
-import { encodeBase64 } from '../crypto/base64.js';
-import { signAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindingV1.js';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
-import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import { decodeBase64 } from '../crypto/base64.js';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '../crypto/accountPqEnrollment.js';
 import { createAccountPqCurrentBindingSigningInput } from '../crypto/accountPqCurrentBinding.js';
-import { admitArtifactRecipientsV1, admitEnvironmentDatabaseReadersV1, admitEnvironmentDeployersV1, prepareArtifactRecipientKeyEnvelopesV1, prepareChangedSharedFolderArtifactKeysV1, runArtifactRecipientKeyPreparationV1 } from './artifactRecipientKeyPreparationV1.js';
+import { admitArtifactRecipientsV1, admitEnvironmentDatabaseReadersV1, admitEnvironmentDeployersV1, prepareChangedSharedFolderArtifactKeysV1, runArtifactRecipientKeyPreparationV1 } from './artifactRecipientKeyPreparationV1.js';
 import type { ArtifactAccessRecipientCensusResponseV1, ArtifactRecipientKeyEnvelopeCommitInputV1 } from './artifactAccessV1.js';
 import { openArtifactSealedHeaderV1 } from './artifactSealedForV1.js';
-import { admitItemRecipientsV1, editItemShareV1, editSharedFolderV1, EMPTY_ITEM_SHARE_AUDIENCE_V1, emptyItemSharesV1, setItemShareAudiencesV1 } from '../teams/itemShareRecordV1.js';
+import { admitItemRecipientsV1, editItemShareV1, editSharedFolderV1, EMPTY_ITEM_SHARE_AUDIENCE_V1, emptyItemSharesV1, setItemShareAudiencesV1, type ItemSharesV1 } from '../teams/itemShareRecordV1.js';
 import { environmentDeployersShareIdV1, PROJECT_MEMBERS_DEPLOY_V1 } from '../deployments/deploymentEnvironmentDeployerV1.js';
 import { keepArtifactProjectSourceV1, nameArtifactProjectSourceV1, projectSourceOwnerShareIdV1, projectSourceShareIdV1 } from './artifactProjectSourceV1.js';
 
@@ -19,49 +15,6 @@ const everybody = { admits: () => true, contentPurpose: 'artifact' as const, pri
 const actor = { accountId: 'owner' };
 
 describe('Artifact key-holder preparation', () => {
-  it('prepares missing and rotated recipient keys while retaining current envelopes and withholding unavailable bindings', () => {
-    const signingSecret = randomBytes(32);
-    const signingPublic = ed25519.getPublicKey(signingSecret);
-    const contentSecret = randomBytes(32);
-    const contentPublic = x25519.getPublicKey(contentSecret);
-    const fingerprint = computeContentPublicKeyFingerprint(contentPublic);
-    const signature = signAccountContentKeyBindingV1({ accountSigningSecretKey: new Uint8Array([...signingSecret, ...signingPublic]), contentPublicKey: contentPublic });
-    const contentKey = { status: 'available' as const, accountSigningPublicKey: Buffer.from(signingPublic).toString('hex'), contentPublicKey: encodeBase64(contentPublic), contentPublicKeySignature: encodeBase64(signature) };
-    const base = { contentKey, contentPublicKeyFingerprint: fingerprint, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null };
-    const dataKey = randomBytes(32);
-    const existingEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: contentPublic, randomBytes }));
-    const result = prepareArtifactRecipientKeyEnvelopesV1({ dataKey, randomBytes, recipients: [
-      { ...base, recipientAccountId: 'missing' },
-      { ...base, recipientAccountId: 'rotated', encryptedDataKey: existingEnvelope, recipientContentPublicKeyFingerprint: `content-public-key-sha256:${'0'.repeat(64)}` },
-      { ...base, recipientAccountId: 'current', encryptedDataKey: existingEnvelope, recipientContentPublicKeyFingerprint: fingerprint },
-      { ...base, recipientAccountId: 'plain', contentKey: { status: 'unavailable', reason: 'plain_account' } },
-      { ...base, recipientAccountId: 'unverified', contentKey: { ...contentKey, contentPublicKeySignature: encodeBase64(new Uint8Array(64)) } },
-    ] });
-    expect(result.map((row) => row.recipientAccountId)).toEqual(['missing', 'rotated']);
-    for (const row of result) {
-      expect(row.recipientContentPublicKeyFingerprint).toBe(fingerprint);
-      expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(row.encryptedDataKey), recipientSecretKeyOrSeed: contentSecret })).toEqual(new Uint8Array(dataKey));
-    }
-    const replacementKey = randomBytes(32);
-    const replacement = prepareArtifactRecipientKeyEnvelopesV1({ dataKey: replacementKey, randomBytes,
-      replaceExisting: true, recipients: [{ ...base, recipientAccountId: 'current', encryptedDataKey: existingEnvelope,
-        recipientContentPublicKeyFingerprint: fingerprint }] });
-    expect(replacement.map(row => row.recipientAccountId)).toEqual(['current']);
-    expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(replacement[0]!.encryptedDataKey),
-      recipientSecretKeyOrSeed: contentSecret })).toEqual(new Uint8Array(replacementKey));
-
-    // Existing content grants still need the independent private revision key.
-    const provenanceDataKey = randomBytes(32);
-    const privatePreparation = prepareArtifactRecipientKeyEnvelopesV1({ dataKey, provenanceDataKey, randomBytes,
-      recipients: [{ ...base, recipientAccountId: 'current', encryptedDataKey: existingEnvelope,
-        recipientContentPublicKeyFingerprint: fingerprint }] });
-    expect(privatePreparation.map(row => row.recipientAccountId)).toEqual(['current']);
-    expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(privatePreparation[0]!.encryptedProvenanceDataKey!),
-      recipientSecretKeyOrSeed: contentSecret })).toEqual(new Uint8Array(provenanceDataKey));
-    expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(privatePreparation[0]!.encryptedDataKey),
-      recipientSecretKeyOrSeed: contentSecret })).toEqual(new Uint8Array(dataKey));
-  });
-
   it('never commits a key opened from an earlier caller envelope after the resource key changed', async () => {
     let committed = false;
     await expect(runArtifactRecipientKeyPreparationV1({
@@ -282,6 +235,24 @@ describe('for whom the owner\'s computer opens an Environment to deploy it', () 
 
 describe('who gets the key of content that belongs to a Project', () => {
   const people = ['owner', 'member', 'project-reader', 'link-guest', 'stranger'];
+  let recipients: ArtifactAccessRecipientCensusResponseV1['recipients'];
+  beforeAll(async () => {
+    const homeId = 'srv_artifact-project-admission';
+    recipients = await Promise.all(people.map(async (recipientAccountId): Promise<(typeof recipients)[number]> => {
+      const signedXWingRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+        accountId: recipientAccountId, homeId, recoverySecret: randomBytes(32), randomBytes,
+      });
+      return {
+        recipientAccountId,
+        contentKey: { status: 'unavailable', reason: 'encryption_setup_required' },
+        signedXWingRecipient,
+        recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk,
+        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(createAccountPqCurrentBindingSigningInput(signedXWingRecipient.binding)),
+        encryptedDataKey: null,
+        recipientContentPublicKeyFingerprint: null,
+      };
+    }));
+  });
   const record = setItemShareAudiencesV1(emptyItemSharesV1('artifact'), [
     { id: projectSourceShareIdV1('project'), audience: { ...EMPTY_ITEM_SHARE_AUDIENCE_V1, accountIds: ['project-reader', 'member'] } },
     { id: 'link-content', audience: { ...EMPTY_ITEM_SHARE_AUDIENCE_V1, accountIds: ['link-guest'] } },
@@ -291,8 +262,7 @@ describe('who gets the key of content that belongs to a Project', () => {
   const admitted = async (accountId: string, header: object, sealedFor: object, publishedTo?: string, own: ItemSharesV1 | 'unreadable' | null = accountId === 'owner' ? record : null) => {
     const opened = openArtifactSealedHeaderV1({ ...header, sealedFor: { artifactId: 'content', ...sealedFor } }, 'content')!;
     const { admits } = await admitArtifactRecipientsV1({ artifactId: 'content', ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee', dataEncryptionKey: 'key',
-      callerDataEncryptionKey: 'key', recipients: people.map(recipientAccountId => ({ recipientAccountId, encryptedDataKey: null, contentPublicKeyFingerprint: 'print',
-        recipientContentPublicKeyFingerprint: null, contentKey: { status: 'available' } })) } as never, {
+      callerDataEncryptionKey: 'key', recipients }, {
       accountId, publishedTo, readOpenedItem: async () => ({ ...opened, privateDetails: null }),
       readRecorded: async () => own === 'unreadable' ? null : item => admitItemRecipientsV1(own, item.artifactId) });
     return people.filter(admits);
@@ -360,6 +330,11 @@ describe('who gets the key of content that belongs to a Project', () => {
   it('keeps content in its Project when a save names another one', () => {
     const before = { projectSource: { id: 'project', owner: { kind: 'account', accountId: 'owner' } } };
     const team = { kind: 'team', teamId: 'team' };
+    const telemetryCollectorPin = { environmentId: 'env', collector: {
+      machineId: 'collector', installationId: 'installation', installationKeyFingerprint: 'fingerprint',
+    } };
+    expect(keepArtifactProjectSourceV1({ ...before, telemetryCollectorPin }, { title: 'Next' }))
+      .toEqual({ title: 'Next', ...before, telemetryCollectorPin });
     expect(keepArtifactProjectSourceV1(before, { title: 'Next', projectSource: { id: 'other', owner: team } })).toEqual({ title: 'Next', ...before });
     expect(keepArtifactProjectSourceV1(before, { projectSource: { id: 'project', owner: team } })).toEqual({ projectSource: { id: 'project', owner: team } });
     expect(keepArtifactProjectSourceV1({}, { projectSource: { id: 'project' } })).toEqual({ projectSource: { id: 'project' } });

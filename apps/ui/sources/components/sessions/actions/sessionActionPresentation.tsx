@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { SessionAutoFollowPreferencesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import type { SessionFollowHeaderPreset } from '@/components/sessions/follow/sessionFollowHeaderPreset';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import type { TranscriptToolCalls } from '@happier-dev/protocol/sessions/metadata/transcriptToolCalls';
 
@@ -26,16 +26,15 @@ import { resolveSessionCoordinatorMenuControls } from './sessionActionAvailabili
 import { getSessionActionMetadata, resolveSessionActionTitle } from './sessionActionMetadata';
 import type { SessionActionId, SessionActionTarget } from './sessionActionTypes';
 import { Icon } from '@/components/ui/icons/Icon';
-import { readSessionAnswersWorkerQuestionsV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
 /** Shared delete copy: deleting an offline managed session cannot remove its computer's folder yet. */
 export function resolveSessionDeleteWarning(input: Readonly<{
     metadata: unknown;
     machineOnline: boolean | null;
     defaultWarning: string;
-    offlineManagedWarning: string;
+    offlineManagedWarning?: string;
 }>): string {
-    return input.machineOnline === false && readSessionDirectoryKind(input.metadata) === 'managed'
+    return input.offlineManagedWarning && input.machineOnline === false && readSessionDirectoryKind(input.metadata) === 'managed'
         ? `${input.defaultWarning}\n\n${input.offlineManagedWarning}`
         : input.defaultWarning;
 }
@@ -54,7 +53,7 @@ export function createSessionActionDropdownItem(params: Readonly<{
     iconSize?: number;
     target?: SessionActionTarget;
     accountToolCalls?: TranscriptToolCalls;
-    followDefaults?: SessionAutoFollowPreferencesV1;
+    followPreset?: SessionFollowHeaderPreset | null;
     archivePending?: boolean;
 }>): DropdownMenuItem | null {
     const metadata = getSessionActionMetadata(params.actionId);
@@ -62,7 +61,7 @@ export function createSessionActionDropdownItem(params: Readonly<{
     const item: DropdownMenuItem = {
         id: params.actionId,
         ...(isArchiveMutationPending(params.actionId, params.archivePending) ? { disabled: true } : {}),
-        title: resolveSessionActionTitle(metadata, params.target, params.followDefaults),
+        title: resolveSessionActionTitle(metadata, params.target, params.followPreset),
         // Menus stay one line per row except where the row's consequence is the point of the choice.
         ...(metadata.subtitleKey && MENU_SUBTITLE_ACTION_IDS.has(params.actionId) ? { subtitle: t(metadata.subtitleKey) } : {}),
         icon: <Icon name={metadata.icon} size={params.iconSize ?? 16} color={params.iconColor} />,
@@ -79,7 +78,7 @@ export function createSessionActionDropdownItem(params: Readonly<{
         }
     }
     if (params.target && params.actionId === SESSION_ACTION_COORDINATOR_ANSWERS_ID) {
-        return { ...item, checked: readSessionAnswersWorkerQuestionsV1(params.target.session.metadata) };
+        return { ...item, checked: params.target.answersWorkerQuestions };
     }
     if (params.target && params.actionId === SESSION_ACTION_TOOL_CALLS_MENU_ID) {
         const state = resolveSessionToolCallsMenuState({ target: params.target, accountToolCalls: params.accountToolCalls });

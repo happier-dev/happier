@@ -45,7 +45,7 @@ function windowState(input: Readonly<{
         refreshing: input.refreshing ?? false,
         stale: false,
         failure: input.failure ?? null,
-        body: { kind: input.failure ? 'selected-source-failure' : 'healthy-empty', coverage: input.coverage, lanes: [], loadMore: undefined },
+        body: { kind: input.failure ? 'selected-source-failure' : 'healthy-empty', coverage: input.coverage, lanes: input.lanes ?? [], loadMore: undefined },
         wholeScanFailure: input.failure ?? null,
         outsideSourcesAttention: null,
     };
@@ -56,20 +56,29 @@ describe('the empty PRs & Issues list', () => {
         const narrowing = readTriageLensNarrowingV1({ filters: { ...TRIAGE_LIST_NO_FILTERS_V1, tasks: 'mine' }, query: '' });
         const tracker = { sourceInstanceId: '00000000-0000-4000-8000-000000000009',
             source: { pluginId: 'happier.example.tracker', localId: 'tracker' }, health: { kind: 'walkFinished' as const }, exhausted: true };
-        expect(readTriageListEmptyState(windowState({ coverage: 'complete', lanes: [tracker] }), 0, { narrowing }))
+        const options = { narrowing, readKinds: () => [{
+            id: 'issue', workflowSubject: 'issue' as const, displayName: 'Issue', task: true,
+        }] };
+        expect(readTriageListEmptyState(windowState({ coverage: 'complete', lanes: [tracker] }), 0, options))
             .toMatchObject({ kind: 'taskStart', next: [] });
         // With no tracker connected beside the personal list, the empty inventory is the Tasks first run.
-        expect(readTriageListEmptyState(windowState({ coverage: 'complete' }), 0, { narrowing }))
+        expect(readTriageListEmptyState(windowState({ coverage: 'complete' }), 0, options))
             .toMatchObject({ kind: 'taskFirstRun', next: [] });
+        // A source that can hold no task (Reviews) is no tracker; one that isn't described here may well be one.
+        expect(readTriageListEmptyState(windowState({ coverage: 'complete', lanes: [tracker] }), 0, { narrowing, readKinds: () => [] }))
+            .toMatchObject({ kind: 'taskFirstRun' });
+        expect(readTriageListEmptyState(windowState({ coverage: 'complete', lanes: [tracker] }), 0, { narrowing, readKinds: () => undefined }))
+            .toMatchObject({ kind: 'taskStart' });
         expect(resolveTriageListEmptyState({ coverage: 'complete', failure: null, refreshing: false, narrowing }))
             .toMatchObject({ kind: 'noTasks' });
     });
-    it('keeps an empty Tasks lens distinct from all-clear while the window is unfinished', () => {
+    it('keeps the unfinished or failed read explanation in an empty Tasks lens', () => {
         const narrowing = readTriageLensNarrowingV1({ filters: { ...TRIAGE_LIST_NO_FILTERS_V1, tasks: 'mine' }, query: '' });
-        expect(resolveTriageListEmptyState({ coverage: 'complete', failure: null, refreshing: false, narrowing }))
-            .toMatchObject({ kind: 'noTasks', next: [] });
-        expect(resolveTriageListEmptyState({ coverage: 'partial', failure: null, refreshing: false, narrowing }))
+        const options = { narrowing, readKinds: () => [] };
+        expect(readTriageListEmptyState(windowState({ coverage: 'partial' }), 0, options))
             .toMatchObject({ kind: 'noTasksYet', next: [] });
+        expect(readTriageListEmptyState(windowState({ coverage: 'partial', failure: BROKEN_SOURCE }), 0, options))
+            .toMatchObject({ kind: 'sourceFailure', title: expect.stringContaining('example-forge') });
     });
     it('claims every source answered only when a complete window really is empty', () => {
         expect(resolveTriageListEmptyState({

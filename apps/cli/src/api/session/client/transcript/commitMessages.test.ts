@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { SessionClientTranscriptSendPort } from './sendMessages';
+import { SessionTurnReasonMaxLengthV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { resolveTranscriptSessionBoardItemReferenceV1 } from '@happier-dev/protocol/sessions/board';
 import { API_TOKEN_FULL_GRANT_V1, AccountApiTokensCreateActionOutputV1Schema } from '@happier-dev/protocol';
 import type { TranscriptRawAgentEventV1 } from '@happier-dev/protocol';
+import { SESSION_MESSAGE_INVOCATION_SIDECAR_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageInvocationV1';
+import type { SessionEventMessage } from '../../sessionMessageTypes';
 import { commitRuntimeSessionEvent } from '@/agent/runtime/session/transcripts/publishRuntimeSessionEvent';
 import { prepareSessionEventMessageViaPort } from './sendMessages';
 import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY, type SessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
@@ -13,6 +16,7 @@ import {
   prepareCommittedUserTextMessageViaPort,
 } from './commitMessages';
 import { buildDurableOutboundSessionMessagePayload, buildOutboundSessionMessagePayload } from '../transport/outboundSessionMessagePayload';
+import { restoreSessionToolOutputBodyV1, SessionToolOutputBodyV1Schema } from '@happier-dev/protocol/sessions/messages/sessionToolOutputBindingV1';
 import { openSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 
 const TOOL_SOURCE = { protocol: 'acp', agent: { pluginId: 'example.agent', localId: 'fixture' } } as const;
@@ -61,6 +65,103 @@ describe('commitMessages', () => {
     expect(prepared.sidechainId).toBe('sidechain-fixture');
     expect(JSON.stringify(prepared.payload)).not.toMatch(/fixture-\w+-stdout/);
     expect(JSON.stringify(prepared.toolOutputPart)).toMatch(/fixture-\w+-stdout/);
+  });
+
+  function writeCommandOutput(output: Record<string, unknown>, isError: boolean) {
+    const written = buildDurableOutboundSessionMessagePayload({ mode: 'plain', ctx: null }, {
+      sessionId: 'session-1', localId: 'shell-result', canonicalToolName: 'Bash',
+      content: { role: 'agent', content: { type: 'acp', data: { type: 'tool-result', callId: 'bash', isError, output } } },
+    });
+    if (typeof written.payload === 'string') throw new Error('Expected the ordinary plaintext row');
+    const shell = (written.payload.v as { content: { data: { output: Record<string, unknown> } } }).content.data.output;
+    const body = SessionToolOutputBodyV1Schema.parse(written.toolOutputPart?.t === 'plain' ? written.toolOutputPart.v : undefined);
+    return { shell, body, exact: restoreSessionToolOutputBodyV1(shell, body) };
+  }
+
+  it.each([SessionTurnReasonMaxLengthV1 - 1, SessionTurnReasonMaxLengthV1 + 1])('keeps only a bounded reason when stderr starts with %i characters', (length) => {
+    const line = 'x'.repeat(length);
+    const stderr = line + '\nretention-only diagnostic';
+    const { shell, exact } = writeCommandOutput({ stdout: 'retention-only stdout', stderr, exitCode: 2 }, true);
+    expect(shell).toEqual({ exitCode: 2, errorMessage: line.slice(0, SessionTurnReasonMaxLengthV1) });
+    expect(exact).toMatchObject({ stdout: 'retention-only stdout', stderr });
+  });
+
+  it('keeps distinct native output in the exact part, including raw output behind empty stdout', () => {
+    const native = {
+      stdout: '', stderr: 'canonical diagnostic', output: { value: 'object output', count: 17 },
+      out: 'distinct out', err: 'distinct err', aggregated_output: 'distinct aggregate',
+      formattedOutput: 'distinct formatted output', formatted_output: 'another formatted output',
+      error: { message: 'object diagnostic', retryable: false }, _raw: { output: 'raw with no stdout' },
+      metadata: { exit: 2, output: 'native metadata text' },
+      structuredContent: { truncated: false, output: { value: 'native structured output' } },
+      content: [
+        'bare content',
+        { type: 'text', text: 'direct text' },
+        { type: 'content', offset: 4, content: { type: 'text', text: 'wrapped text', final: true } },
+        { text: 'bare object text', offset: 5 },
+      ],
+    };
+    const { shell, body, exact } = writeCommandOutput(native, true);
+    expect(shell).toMatchObject({
+      errorMessage: 'object diagnostic', metadata: { exit: 2 }, structuredContent: { truncated: false },
+      output: { count: 17 }, error: { retryable: false },
+      content: [{ type: 'text', text: '' }, { type: 'text', text: '' },
+        { type: 'content', offset: 4, content: { type: 'text', final: true } }, { offset: 5 }],
+    });
+    const { errorMessage: _reason, ...bodyless } = shell;
+    const text = JSON.stringify(bodyless);
+    for (const token of ['object output', 'distinct', 'formatted output', 'object diagnostic', 'raw with no stdout',
+      'native metadata text', 'native structured output', 'bare content', 'direct text', 'wrapped text', 'bare object text']) {
+      expect.soft(text).not.toContain(token);
+      expect.soft(JSON.stringify(body)).toContain(token);
+    }
+    expect(exact).toMatchObject({
+      stderr: native.stderr,
+      content: [{ type: 'text', text: 'bare content' }, { type: 'text', text: 'direct text' },
+        { type: 'content', offset: 4, content: { type: 'text', final: true } }, { offset: 5 }],
+    });
+  });
+
+  it('detaches detailed output, structured streams and embedded resource text', () => {
+    const { shell, body } = writeCommandOutput({
+      content: [{ type: 'resource', resource: { uri: 'file:///command.log', mimeType: 'text/plain', text: 'resource text' } }],
+      detailedContent: 'full Copilot output',
+      structuredContent: { stdout: 'structured stdout', stderr: 'structured stderr', truncated: true },
+    }, false);
+    expect(shell).toMatchObject({
+      content: [{ type: 'resource', resource: { uri: 'file:///command.log', mimeType: 'text/plain' } }],
+      structuredContent: { truncated: true },
+    });
+    for (const text of ['resource text', 'full Copilot output', 'structured stdout', 'structured stderr']) {
+      expect.soft(JSON.stringify(shell)).not.toContain(text);
+      expect.soft(JSON.stringify(body)).toContain(text);
+    }
+  });
+
+  it('retains identifiers and media descriptors when the output is a list of blocks', () => {
+    const { shell, body } = writeCommandOutput({
+      output: [{ type: 'content', id: 'vendor-block', content: { type: 'text', text: 'command bytes' } }],
+    }, false);
+    expect(shell.output).toEqual([{ type: 'content', id: 'vendor-block', content: { type: 'text' } }]);
+    expect(body.fields.output).toBe('command bytes');
+  });
+
+  it.each([
+    { raw: 'Exit code 2\noutput that must expire', reason: 'Exit code 2' },
+    { raw: 'output with no diagnostic', reason: 'Command failed' },
+    { raw: { error: { message: 'tool server diagnostic' } }, reason: 'tool server diagnostic' },
+    { raw: { text: 'native failure output', status: 'failed', failureReason: 'process exited with status 1' }, reason: 'process exited with status 1' },
+  ])('keeps only the short failure reason for $reason', async ({ raw, reason }) => {
+    const port = { ...createTranscriptSendPort(), buildDurableOutboundSessionMessagePayload:
+      (input: Parameters<typeof buildDurableOutboundSessionMessagePayload>[1]) => buildDurableOutboundSessionMessagePayload({ mode: 'plain', ctx: null }, input) };
+    await prepareCommittedAgentMessageViaPort(port, 'custom-acp/fixture',
+      { type: 'tool-call', id: 'shell-call', callId: 'shell', name: 'Bash', input: { command: 'fixture' } },
+      { localId: 'shell-call', toolNormalizationSource: TOOL_SOURCE });
+    const result = await prepareCommittedAgentMessageViaPort(port, 'custom-acp/fixture',
+      { type: 'tool-result', id: 'shell-result', callId: 'shell', isError: true, output: raw },
+      { localId: 'shell-result', toolNormalizationSource: TOOL_SOURCE });
+    expect(result.payload).toMatchObject({ t: 'plain', v: { content: { data: { output: { errorMessage: reason } } } } });
+    expect(result.toolOutputPart).toMatchObject({ t: 'plain' });
   });
 
   it('seals the detached tool body separately and retains an empty successful result inline', async () => {
@@ -187,6 +288,31 @@ describe('commitMessages', () => {
     expect(prepared.localId).toMatch(new RegExp(`^${type}:`));
     expect(prepared.payload).toBe('sealed-original');
     expect(prepared.messageRole).toBe('event');
+  });
+
+  it.each([
+    { name: 'worker report', event: { type: 'worker-report', summary: 'Work complete' }, marked: false },
+    { name: 'worker update', event: { type: 'worker-update', update: { v: 1, workerKind: 'session', workerId: 'worker',
+      ownerState: 'settled', wake: 'finished', headline: 'Worker finished', result: 'Done', canInspect: true } }, marked: false },
+    ...(['wait', 'none'] as const).map(reply => ({
+      name: reply === 'wait' ? 'Ask' : 'Send', marked: false,
+      event: { type: 'message' as const, message: 'A coordination record', [SESSION_MESSAGE_INVOCATION_SIDECAR_V1]: {
+        v: 1, localId: 'request-1', reply, target: 'worker', targets: [
+          { target: { serverId: 'home', sessionId: 'worker' }, immediate: { status: 'accepted' } },
+        ],
+      } },
+    })),
+    { name: 'a notice with an invalid invocation', event: { type: 'message', message: 'A notice',
+      [SESSION_MESSAGE_INVOCATION_SIDECAR_V1]: { v: 1 } }, marked: true },
+  ] satisfies Array<{ name: string; event: SessionEventMessage; marked: boolean }>)('writes encrypted $name with the expected publication ID', ({ event, marked }) => {
+    const port = { ...createTranscriptSendPort(), buildOutboundSessionMessagePayload: (content: unknown) =>
+      buildOutboundSessionMessagePayload({ mode: 'e2ee', ctx: { encryptionKey: new Uint8Array(32).fill(7), encryptionVariant: 'legacy' } }, content) };
+    for (const id of [undefined, 'source-id']) {
+      const prepared = prepareSessionEventMessageViaPort(port, event, id);
+      expect(typeof prepared.payload).toBe('string');
+      expect(prepared.messageRole).toBe('event');
+      expect(prepared.localId.startsWith('session-notice:')).toBe(marked);
+    }
   });
 
   it.each([

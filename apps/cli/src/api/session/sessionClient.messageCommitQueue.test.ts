@@ -269,7 +269,17 @@ describe('ApiSessionClient message commit queue', () => {
 
     try {
       const { ApiSessionClient } = await import('./sessionClient');
-      const client = trackClient(createTestApiSessionClient(ApiSessionClient, 'tok', createPlainSessionFixture({ id: 's1' })));
+      const { AgentStateRequestStore } = await import('@/agent/permissions/agentStateRequestStore');
+      const client = trackClient(createTestApiSessionClient(ApiSessionClient, 'tok', createPlainSessionFixture({
+        id: 's1',
+        agentState: { completedRequests: {
+          'approval-1': { tool: 'Bash', arguments: { command: 'private' }, createdAt: 20,
+            completedAt: 80, status: 'approved', turnId: 'turn-1' },
+          'other-approval': { tool: 'Bash', arguments: {}, createdAt: 10,
+            completedAt: 60, status: 'approved', turnId: 'another-turn' },
+        } },
+      })));
+      client.bindAgentStateRequestStore(new AgentStateRequestStore({ logPrefix: '[Turn waits]', session: client }));
       await flushMicrotasks();
 
       const enqueuePromise = client.enqueueSessionTurnMutation({
@@ -300,6 +310,7 @@ describe('ApiSessionClient message commit queue', () => {
         turnId: 'turn-1',
         agentId: 'codex',
         agentTurnId: 'turn-1',
+        usageWaits: [{ requestId: 'approval-1', kind: 'permission', requestedAt: 20, decidedAt: 80 }],
       }));
       expect(didFlush).toBe(false);
 

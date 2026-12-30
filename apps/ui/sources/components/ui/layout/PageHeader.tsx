@@ -263,7 +263,8 @@ function usePageHeaderBack(options: Readonly<{ alwaysShowTitle?: boolean; always
         setChromeBack(<BackControl style={{}} />);
         return () => setChromeBack(null);
     }, [BackControl, publishesBack, setChromeBack]);
-    return renderBack;
+    const words = BackControl?.words;
+    return { renderBack, backAboveTitle: words !== undefined, backNamesBar: publishesBack && words !== undefined };
 }
 
 export const PageHeader = React.memo(function PageHeader(props: PageHeaderProps) {
@@ -281,17 +282,17 @@ export const PageHeader = React.memo(function PageHeader(props: PageHeaderProps)
     // A mark that leads the title makes mark and title one identity line, so the page keeps its title (and the
     // bar keeps Back and the destination name) exactly as a page that asks to keep it (J5 S1).
     const keepsTitle = props.alwaysShowTitle === true || (props.markSpan === 'title' && props.leading != null);
+    const { renderBack, backAboveTitle, backNamesBar } = usePageHeaderBack({ alwaysShowTitle: keepsTitle, alwaysShowBack: props.alwaysShowBack });
     React.useEffect(() => {
         if (!setChromeTitle) return;
         // Entity identity stays in the body. Leave its generic destination
         // title (for example "Workflow") with the navigation owner. A large title is the page's own
         // name: the bar above it left the name to the page, so it never goes into the bar.
-        // A page that keeps its title may name what its Back returns to instead.
-        setChromeTitle(keepsTitle || largeTitle ? props.navigationTitle : props.title);
+        // A page that keeps its title may name what its Back returns to instead; a Back with words says it itself.
+        setChromeTitle(backNamesBar ? null : keepsTitle || largeTitle ? props.navigationTitle : props.title);
         return () => setChromeTitle(undefined);
-    }, [keepsTitle, largeTitle, props.navigationTitle, props.title, setChromeTitle]);
+    }, [backNamesBar, keepsTitle, largeTitle, props.navigationTitle, props.title, setChromeTitle]);
     const showTitle = keepsTitle || largeTitle || !chromeShowsTitle;
-    const renderBack = usePageHeaderBack({ alwaysShowTitle: keepsTitle, alwaysShowBack: props.alwaysShowBack });
     // Navigation owns ordinary page actions; an entity can retain its frequent operations by its identity.
 
     const pagePrimary = props.pagePrimaryAction;
@@ -425,6 +426,7 @@ export const PageHeader = React.memo(function PageHeader(props: PageHeaderProps)
             overflowOnly={overflowOnly}
             status={props.status}
             renderBack={renderBack}
+            backAboveTitle={backAboveTitle}
             initialFrameWidthPx={initialFrameWidthPx}
             columnMaxWidthPx={props.columnWidth === 'pane' ? undefined : maxWidth}
             {...(props.contentInsetPx === undefined ? {} : { contentInsetPx: props.contentInsetPx })}
@@ -455,7 +457,7 @@ export const PageHeaderPlaceholder = React.memo(function PageHeaderPlaceholder(p
     const chromeShowsTitle = useNavigationTitleChromeShowsTitle();
     const largeTitle = useNavigationLeavesLargeTitle();
     const reducedMotion = useReducedMotionPreference();
-    const renderBack = usePageHeaderBack({ alwaysShowTitle: props.alwaysShowTitle });
+    const { renderBack } = usePageHeaderBack({ alwaysShowTitle: props.alwaysShowTitle });
     const initialFrameWidthPx = React.useContext(PageFrameWidthsContext)?.outer;
     return (
         <HappierPageHeaderPlaceholder

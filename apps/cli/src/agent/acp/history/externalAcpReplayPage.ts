@@ -33,20 +33,24 @@ function projectReplayEvent(agentId: string, id: string, event: AcpReplayEvent) 
       items.push(event.role === 'user'
         ? { id, messageRole: 'user', raw: { role: 'user', content: { type: 'text', text: event.text } } }
         : { id, messageRole: 'agent', raw: { role: 'agent', content: { type: 'acp', agentId, data: { type: 'message', message: event.text } } } });
+    } else if (partial) {
+      items.push(createExternalSessionUnsupportedTranscriptItem({ agentId, id: `${id}:content`, createdAtMs: 0 }));
     }
-    if (partial) items.push(createExternalSessionUnsupportedTranscriptItem({ agentId, id: `${id}:content`, createdAtMs: 0 }));
     return { items, partial };
   }
   const toolCallId = event.toolCallId;
   const toolResult = event.type === 'tool_result'
-    ? extractAcpMediaContentBlocks(event.rawOutput ?? event.content ?? null, { originSource: 'tool-output', toolCallId })
+    ? extractAcpMediaContentBlocks(
+      event.resolvedOutput !== undefined ? event.resolvedOutput : event.rawOutput ?? event.content ?? null,
+      { originSource: 'tool-output', toolCallId },
+    )
     : undefined;
   const data: ProtocolJsonValue = event.type === 'tool_call'
     ? {
       type: 'tool-call' as const,
       callId: toolCallId,
       name: (event.toolName ?? event.kind ?? event.title ?? '').trim() || 'tool',
-      input: projectNativeJsonValueForTransport(event.rawInput ?? {}),
+      input: projectNativeJsonValueForTransport(event.resolvedInput ?? event.rawInput ?? {}),
     }
     : {
       type: 'tool-result' as const,

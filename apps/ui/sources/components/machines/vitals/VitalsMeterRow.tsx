@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { CapacityBar } from '@happier-dev/plugin-ui/presentation';
+import { CapacityBar, HappierSkeletonBlock } from '@happier-dev/plugin-ui/presentation';
 
 import {
   resolveMachineResourceToneColor,
@@ -38,6 +38,8 @@ export const VitalsMeterRow = React.memo(function VitalsMeterRow(
     note?: string | null;
     /** A figure that is not the whole reading (part of a Session couldn't be measured) reads quiet, as a held one does. */
     quiet?: boolean;
+    /** The first reading is on its way: a loading bar holds the figure's place. */
+    pending?: boolean;
     testID?: string;
   }>,
 ) {
@@ -65,7 +67,9 @@ export const VitalsMeterRow = React.memo(function VitalsMeterRow(
         >
           {props.label}
         </Text>
-        <Text numberOfLines={1} style={styles.value}>
+        {props.pending ? (
+          <HappierSkeletonBlock color={theme.colors.surface.skeleton} width={64} height={10} reducedMotion={reducedMotion} style={styles.pending} />
+        ) : <Text numberOfLines={1} style={styles.value}>
           <Text style={[props.quiet ? null : styles.part, { color: valueColor }]}>{props.part}</Text>
           {props.partWord ? (
             <Text
@@ -73,7 +77,7 @@ export const VitalsMeterRow = React.memo(function VitalsMeterRow(
             >{` ${props.partWord}`}</Text>
           ) : null}
           <Text style={styles.whole}>{` ${props.whole}`}</Text>
-        </Text>
+        </Text>}
       </View>
       {/* A figure not read yet keeps its empty track, so the rows below don't move when it arrives. */}
       {props.used === null ? (
@@ -128,6 +132,10 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.tabular(),
     marginLeft: 'auto',
     flexShrink: 0,
+  },
+  pending: {
+    marginLeft: 'auto',
+    alignSelf: 'center',
   },
   part: {
     ...Typography.default('medium'),

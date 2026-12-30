@@ -9,14 +9,14 @@ import { useRegistryItems } from '@/registries/useRegistryItems';
 import { useRegistryItem } from '@/registries/useRegistryItem';
 import { useRegistrySources } from '@/registries/useRegistrySources';
 import { t } from '@/text';
-import { projectRegistryMarketplacePage, type PluginMarketplaceDiscoverPage,
+import { matchesPluginMarketplaceListing, projectRegistryMarketplacePage, type PluginMarketplaceDiscoverPage,
     type PluginMarketplaceCatalogSourceKind } from '../readPluginMarketplaceCatalog';
 import type { PluginListingRouteParams } from './pluginsSurfaceRoutes';
 import type { RegistryFailureStatus } from '@/registries/describeRegistrySourceStatus';
 
 export type PluginCatalogSelection = PluginListingRouteParams | Readonly<Omit<RegistryItemPointerV1, 'version'> & { version?: string }>;
 type CatalogQuery = Readonly<{ text: string; sourceId: string | null; sourceIds?: readonly string[]; listing?: PluginCatalogSelection }>;
-type InstallListing = Readonly<{ pluginId: string; sourceId?: string }>;
+type InstallListing = Omit<PluginListingRouteParams, 'sourceId'> & Readonly<{ sourceId?: string }>;
 
 export type PluginCatalogState = Readonly<{
     execution: ReturnType<typeof useMountedActionExecution>;
@@ -28,15 +28,17 @@ export type PluginCatalogState = Readonly<{
     paneListing: Readonly<{
         discoverEntries: PluginMarketplaceDiscoverPage['entries'];
         loadingDiscover: boolean;
+        discoverError: string | null;
         unresolvedListing: boolean;
         current: boolean;
         refreshDiscover: () => void;
     }> | null;
     discoverEntries: PluginMarketplaceDiscoverPage['entries'];
-    discoverNextCursor: string | null;
+    discoverHasNextPage: boolean;
     discoverSources: readonly Readonly<{ id: string; title: string; kind: PluginMarketplaceCatalogSourceKind }>[];
     discoverSourceStatuses: PluginMarketplaceDiscoverPage['sources'];
     discoverSourceFailures: ReturnType<typeof useRegistryItems>['sourceFailures'];
+    resolveDiscoverRetry: (sourceId: string | null) => ReturnType<typeof useRegistryItems>['sourceFailures'][number]['onRetry'] | undefined;
     discoverDiagnostics: PluginMarketplaceDiscoverPage['diagnostics'];
     discoverNonInstallable: PluginMarketplaceDiscoverPage['nonInstallable'];
     discoverSearchText: string;
@@ -93,7 +95,9 @@ export function usePluginCatalogWithSources(params: PluginCatalogParams, sources
         query: desired?.text.trim() ?? '' }, enabled && desired !== null && !primaryListing && execution.ready);
     const source = sources.sources.find(source => source.enabled && source.id === listing?.sourceId);
     const admitted = listing && (!listing.itemId || !listing.version) && browse.items.find(item => item.sourceId === listing.sourceId
-        && item.pluginListing?.pluginId === pluginId && (!listing.version || item.version === listing.version));
+        && (listing.itemId === undefined || item.itemId === listing.itemId)
+        && (pluginId === undefined || item.pluginListing?.pluginId === pluginId)
+        && (!listing.version || item.version === listing.version));
     // npm item ids are package names; a cold Plugin-id-only link has no inverse locator.
     const itemId = listing?.itemId ?? (admitted ? admitted.itemId : source?.format === 'happier-catalog' ? pluginId : undefined);
     const version = listing?.version ?? (admitted ? admitted.version : undefined);
@@ -103,7 +107,7 @@ export function usePluginCatalogWithSources(params: PluginCatalogParams, sources
         && selected.item.summary.sourceId === listing.sourceId && selected.item.summary.itemId === itemId
         && (!version || selected.item.summary.version === version) && (!pluginId || ('listing' in selected.item.payload ? selected.item.payload.listing.pluginId : selected.item.summary.itemId) === pluginId)
         ? selected.item : null;
-    const unresolvedListing = !!listing && !sources.loading && itemId === undefined;
+    const unresolvedListing = !!listing && !sources.loading && (!source || itemId === undefined);
     const selectedSummary = React.useMemo(() => selectedItem && source && !('packageContent' in source) && selectedItem.payload.kind === 'plugin'
         ? 'listing' in selectedItem.payload && !selectedItem.summary.pluginListing ? registryPluginSummaryV1(source, selectedItem.payload.listing) : selectedItem.summary
         : null, [selectedItem, source]);
@@ -143,10 +147,12 @@ export function usePluginCatalogWithSources(params: PluginCatalogParams, sources
     const openDiscoverListing = React.useCallback((selection: PluginListingRouteParams) => {
         setSourceId(selection.sourceId); request({ text: '', sourceId: selection.sourceId, listing: selection });
     }, [request]);
-    const loadMoreDiscover = React.useCallback(() => {
-        if (primaryListing || !browse.hasNextPage || browse.loading || loadingMore) return;
-        setLoadingMore(true);
-        void browse.nextPage().catch((error: unknown) => {
+    const discoverHasNextPage = !primaryListing && browse.hasNextPage;
+    const runDiscoverPaging = React.useCallback(async (load: () => Promise<void>) => {
+        setPagingError(null);
+        try {
+            await load();
+        } catch (error) {
             if (!execution.isCurrent()) return;
             setPagingError(error instanceof RegistryActionFailure ? error.message : t('settingsPlugins.discover.diagnostic.recovery'));
             if (error instanceof RegistryActionFailure) alertActionFailure({ reason: error.presentation.reason,
@@ -154,8 +160,18 @@ export function usePluginCatalogWithSources(params: PluginCatalogParams, sources
                 context: Object.fromEntries(error.presentation.technicalDetails.filter(line => line.key !== 'code' && line.key !== 'requestId')
                     .map(line => [line.key, line.value])),
             });
-        }).finally(() => { if (execution.isCurrent()) setLoadingMore(false); });
-    }, [primaryListing, browse.hasNextPage, browse.loading, browse.nextPage, loadingMore, execution.isCurrent]);
+        }
+    }, [execution.isCurrent]);
+    const discoverSourceFailures = React.useMemo(() => browse.sourceFailures.map(failure => ({
+        ...failure, onRetry: () => runDiscoverPaging(failure.onRetry),
+    })), [browse.sourceFailures, runDiscoverPaging]);
+    const resolveDiscoverRetry = React.useCallback((id: string | null) =>
+        discoverSourceFailures.find(failure => failure.sourceId === id)?.onRetry, [discoverSourceFailures]);
+    const loadMoreDiscover = React.useCallback(() => {
+        if (!discoverHasNextPage || browse.loading || loadingMore) return;
+        setLoadingMore(true);
+        void runDiscoverPaging(browse.nextPage).finally(() => { if (execution.isCurrent()) setLoadingMore(false); });
+    }, [discoverHasNextPage, browse.loading, browse.nextPage, loadingMore, runDiscoverPaging, execution.isCurrent]);
     React.useEffect(() => {
         setSearchText(''); setSourceId(params.initialSourceId ?? null); setRequested(null); setPagingError(null); setLoadingMore(false);
     }, [accountKey, params.initialSourceId]);
@@ -163,12 +179,13 @@ export function usePluginCatalogWithSources(params: PluginCatalogParams, sources
         if (enabled && params.browse && execution.ready && accountKey && desired === null) refreshDiscover();
     }, [enabled, params.browse, execution.ready, accountKey, desired, refreshDiscover]);
     const listingLoading = !execution.ready || sources.loading || itemId !== undefined && selected.loading;
+    const listingError = unresolvedListing ? null : selected.error;
     const listingCurrent = enabled && execution.ready && selectedItem !== null;
     const loading = enabled && desired !== null && (!execution.ready || (primaryListing ? listingLoading : browse.loading));
     const current = enabled && execution.ready && desired !== null && (primaryListing ? listingCurrent : !browse.stale);
     const resolveInstallEntry = React.useCallback((listing: InstallListing, pane?: true) => {
         const entries = pane ? paneEntries : page.entries;
-        const entry = entries.find(entry => entry.id === listing.pluginId && entry.sourceId === listing.sourceId);
+        const entry = entries.find(entry => matchesPluginMarketplaceListing(entry, listing));
         return (pane ? listingCurrent : current) && entry?.installable && (entry.version || entry.gitCatalogItemId) ? entry : null;
     }, [current, listingCurrent, page.entries, paneEntries]);
     const discoverSources = React.useMemo(() => sources.sources.flatMap(source => {
@@ -177,16 +194,16 @@ export function usePluginCatalogWithSources(params: PluginCatalogParams, sources
     }), [sources.sources]);
     return { execution, accountKey, current, selectedItem, unresolvedListing: !!primaryListing && unresolvedListing, resolveInstallEntry,
         paneListing: params.paneSelection ? { current: listingCurrent, discoverEntries: paneEntries,
-            loadingDiscover: enabled && listingLoading, unresolvedListing, refreshDiscover: selected.refresh } : null,
-        discoverEntries: page.entries, discoverNextCursor: page.nextCursor, discoverSources,
+            loadingDiscover: enabled && listingLoading, discoverError: listingError, unresolvedListing, refreshDiscover: selected.refresh } : null,
+        discoverEntries: page.entries, discoverHasNextPage, discoverSources,
         discoverSourceStatuses: page.sources, discoverDiagnostics: page.diagnostics, discoverNonInstallable: page.nonInstallable,
-        discoverSourceFailures: browse.sourceFailures,
+        discoverSourceFailures, resolveDiscoverRetry,
         discoverSearchText: searchText, setDiscoverSearchText: setSearchText, selectedDiscoverSourceId: sourceId,
         discoverResultsSearchText: desired && !browse.stale ? desired.text.trim() : null,
         discoverStale: !primaryListing && (browse.stale || !params.query && desired !== null
             && (desired.text.trim() !== searchText.trim() || desired.sourceId !== sourceId)),
         loadingDiscover: loading, loadingMoreDiscover: loadingMore,
-        discoverError: pagingError ?? (primaryListing ? selected.error : browse.error),
+        discoverError: pagingError ?? (primaryListing ? listingError : browse.error),
         discoverFailureStatus: primaryListing ? selected.status : browse.status,
         canRefreshDiscover: execution.ready && !loading && !loadingMore,
         refreshDiscover, clearDiscoverSearch, setSelectedDiscoverSourceId, openDiscoverListing, loadMoreDiscover,

@@ -38,6 +38,7 @@ export function pluginCollectionQueryShapeV1() {
 export const PluginCollectionLogicalQueryV1Schema = lazyZodSchema(() => z.strictObject({
   index: PluginCollectionQueryIndexV1Schema,
   ...pluginCollectionQueryShapeV1(),
+  includeWriterContractRef: z.optional(z.literal(true)),
 }).check(z.refine(isPluginCollectionQuerySelectionV1,
   'A collection query supplies either prefix or prefixes.')));
 

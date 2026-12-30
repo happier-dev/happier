@@ -1,3 +1,5 @@
+import { MACHINE_REPAIR_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/repairActionIdsV1';
+import { registerManagedRepairActions } from '../machines/registerManagedRepairActions';
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
 import Fastify from "fastify";
 import { Server } from "socket.io";
@@ -12,6 +14,7 @@ import {
 } from "@happier-dev/protocol/actions/actionSpecs";
 import {
     COMMUNITY_INDEX_ACTION_IDS_V1,
+    SESSION_TRANSCRIPT_GET_ACTION_ID_V1,
     SESSION_SUBAGENTS_GET_ACTION_ID,
     SESSION_SUBAGENTS_LIST_ACTION_ID,
     SUPPORTER_RING_SET_ACTION_ID_V1,
@@ -28,7 +31,11 @@ import { SIDE_CHAT_ACTION_IDS } from "@happier-dev/protocol/actions/sideChatActi
 import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
 import { isHomeDomainActionIdV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
 import { WORKFLOW_ACTION_IDS_V1, WorkflowActionOutputSchemasV1 } from "@happier-dev/protocol/workflows/actionsV1";
-import { prepareExternalActionResponseEnvelopeV1 } from "@happier-dev/protocol/actions";
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1";
+import { buildEmbedParentGrantV1, EmbedConfigV1Schema } from "@happier-dev/protocol/embed";
+import { SessionTranscriptGetSemanticSuccessSchema } from "@happier-dev/protocol/actions/specs/session/transcript";
+import { extractSemanticTranscriptItemFromDecryptedPayload } from "../../../../../../cli/src/session/services/transcript/extractSemanticTranscriptItem";
+import { createActionExecutor, prepareExternalActionResponseEnvelopeV1 } from "@happier-dev/protocol/actions";
 import {
     buildAccountStoredContentCompatibilityHttpHeadersV1,
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
@@ -76,6 +83,9 @@ import { createProjectSourceInTx } from "@/app/projects/sources/projectSourceSer
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { inTx } from "@/storage/inTx";
 import { connect } from "../../../../../../../packages/sdk/src/index";
+import { createAccountServerActionDeps } from "../../../../../../cli/src/api/accountServerActionDeps";
+import { createCliProjectSourceActionDeps } from "../../../../../../cli/src/session/actions/projectSourceActionDeps";
+import { registerReviewReadRoutes } from "@/app/reviews/readRoutes";
 import { registerTeamRoutes } from "@/app/teams/registerTeamRoutes";
 import { registerTeamMemberRoutes } from "@/app/teams/memberships/registerTeamMemberRoutes";
 import { registerTeamBillingRoutes } from "@/app/billing/registerTeamBillingRoutes";
@@ -187,6 +197,86 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
         }
     });
 
+    it("keeps the transcript continuation when a visitor's Action answer omits an event", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const session = await db.session.create({
+            data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: "plain", active: true, metadata: "{}" },
+        });
+        const embedConfig = EmbedConfigV1Schema.parse({
+            v: 1, ui: { attachments: false }, newChat: null, organization: { folderId: null, tagIds: [] }, style: null,
+        });
+        const parent = await auth.createApiToken({
+            accountId: owner.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(owner.id, "Chat"),
+            embedConfig, grant: buildEmbedParentGrantV1({ send: false, approve: false, changeModel: false, models: null,
+                permissionModes: null, sites: ["https://embed.test"], create: null }, embedConfig),
+        });
+        const accountKey = await auth.createApiToken({
+            accountId: owner.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(owner.id, "Transcript"),
+        });
+        const actionId = SESSION_TRANSCRIPT_GET_ACTION_ID_V1;
+        const extract = (id: string, seq: number, messageRole: "agent" | "event", decrypted: unknown, includeRaw: boolean) =>
+            extractSemanticTranscriptItemFromDecryptedPayload({
+                decrypted, row: { id, seq, createdAt: seq, messageRole }, index: seq - 1,
+                options: { mode: "transcript", includeEvents: true, includeRaw },
+            }).item;
+        const event = { role: "agent", content: { type: "event", data: { type: "message", message: "Started helper helper-7" } } };
+        const assistant = { role: "agent", content: { type: "text", text: "The answer" } };
+        const page = {
+            ok: true as const, sessionId: session.id, hasMore: true, nextCursor: "3",
+            diagnostics: { rawRowsScanned: 3, pagesFetched: 1, scanLimitReached: false, payloadTruncations: 0 },
+        };
+        // Build the Machine's success payload at its semantic reader and replace only the remote delivery boundary.
+        const app = createComposedParityApp(async ({ actionId: dispatchedAction, envelope }) => ({
+            kind: "response",
+            prepared: prepareExternalActionResponseEnvelopeV1({
+                v: 1, actionId: dispatchedAction, requestId: envelope.requestId,
+                execution: { ok: true, result: { ...page, items: [
+                    extract("event-text", 1, "event", event, false),
+                    extract("event-raw", 2, "event", event, true),
+                    extract("answer", 3, "agent", assistant, false),
+                ] } },
+            }),
+        }));
+        registerAccountApiTokenManagementRoutes(app);
+        sessionRoutes(app);
+        const headers = (token: string) => ({
+            authorization: `Bearer ${token}`,
+            ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+        });
+        const input = { sessionId: session.id, includeEvents: true };
+        const callHttp = async (token: string) => {
+            const response = await app.inject({
+                method: "POST", url: `/v1/actions/${actionId}`, headers: headers(token),
+                payload: { v: 1, requestId: crypto.randomUUID(), input },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            const { execution } = response.json();
+            expect(execution).toMatchObject({ ok: true });
+            return SessionTranscriptGetSemanticSuccessSchema.parse(execution.result);
+        };
+        try {
+            const endpoint = await app.listen({ port: 0, host: "127.0.0.1" });
+            const sdk = connect({ endpoint, token: parent.token });
+            const visitor = await sdk.embed.createCredential({ sessionId: session.id, expiresInSeconds: 600,
+                embedPublicKey: Buffer.alloc(XWING_DRAFT11_PUBLIC_KEY_BYTES).toString("base64url") }).finally(() => sdk.close());
+
+            await expect(callHttp(accountKey.token)).resolves.toMatchObject({ ...page, items: [
+                { id: "event-text", text: "Started helper helper-7" },
+                { id: "event-raw", raw: event },
+                { id: "answer", text: "The answer" },
+            ] });
+            const http = await callHttp(visitor.token);
+            const mcp = await callMcpAction(app, visitor.token, actionId, input);
+            expect(mcp.failed, JSON.stringify(mcp.body)).toBe(false);
+            expect([http, SessionTranscriptGetSemanticSuccessSchema.parse(mcp.body)]).toMatchObject([
+                { ...page, items: [{ id: "answer", text: "The answer" }] },
+                { ...page, items: [{ id: "answer", text: "The answer" }] },
+            ]);
+        } finally {
+            await app.close();
+        }
+    });
+
     it("preserves browser bridge status and its refusal message over HTTP and remote MCP", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const pat = await auth.createApiToken({
@@ -269,22 +359,24 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
         const app = createComposedParityApp();
         await app.ready();
         try {
-            const listResponse = await app.inject(remoteMcpTestRequest({
-                method: "POST",
-                url: "/mcp",
-                headers: {
-                    authorization: `Bearer ${pat.token}`,
-                    "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
-                },
-                payload: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+            const queries = ["side_chat", "browser", "workflow", "store", "artifact_folder", "actions_", "community_", "action_execute"];
+            const pages = await Promise.all(queries.map(async (query) => {
+                const response = await app.inject(remoteMcpTestRequest({
+                    method: "POST",
+                    url: "/mcp",
+                    headers: {
+                        authorization: `Bearer ${pat.token}`,
+                        "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
+                    },
+                    payload: { jsonrpc: "2.0", id: 1, method: "tools/list", params: { query, compact: true } },
+                }));
+                expect(response.statusCode).toBe(200);
+                return response.json().result.tools as Array<{
+                    name: string;
+                    annotations: { readOnlyHint: boolean; destructiveHint: boolean };
+                }>;
             }));
-            expect(listResponse.statusCode).toBe(200);
-            const tools: Array<{
-                name: string;
-                annotations: { readOnlyHint: boolean; destructiveHint: boolean };
-                inputSchema: Record<string, unknown>;
-            }> = listResponse.json().result.tools;
-            const byName = new Map(tools.map((t) => [t.name, t]));
+            const byName = new Map(pages.flat().map((tool) => [tool.name, tool]));
 
             const expectedStandaloneMcpActions: ReadonlyArray<Readonly<{
                 actionId: ActionId;
@@ -400,7 +492,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                 const spec = getActionSpec(pubActionId);
                 expect(isHomeDomainActionIdV1(pubActionId), pubActionId).toBe(true);
                 expect(spec.surfaces.mcp, pubActionId).toBe(true);
-                // If a named MCP tool binding exists, POST /mcp tools/list MUST expose it.
+                // If a named MCP tool binding exists, an explicit tools/list query should find it.
                 const boundToolName = mcpBindings.get(pubActionId);
                 if (boundToolName) {
                     expect(byName.has(boundToolName), `${boundToolName} in tools/list`).toBe(true);
@@ -742,6 +834,59 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
         }
     });
 
+    it("returns the same clear read payloads from Home MCP and the Machine Action ports", async () => {
+        vi.stubEnv("HAPPIER_FEATURE_TEAMS__ENABLED", "1");
+        const { accountId } = await createRotatedE2eeAccount({ seed: 56 });
+        const tokenId = crypto.randomUUID();
+        const { token } = await auth.createApiToken({
+            accountId, tokenId,
+            label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, "Clear read parity"),
+        });
+        const machineBearer = await auth.createToken(accountId, undefined,
+            { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const team = await db.team.create({ data: {
+            name: "Clear read parity", memberships: { create: { accountId, role: "owner" } },
+        } });
+        const serverId = await getOrCreateServerIdentityId();
+        const app = createComposedParityApp();
+        projectSourceRoutes(app);
+        registerTeamRoutes(app);
+        registerAccountUsageRoutes(app);
+        registerReviewReadRoutes(app);
+        try {
+            const origin = await app.listen({ host: "127.0.0.1", port: 0 });
+            const deps = createAccountServerActionDeps({ token: machineBearer, serverId, serverIdentityId: serverId,
+                serverHttpBaseUrl: origin });
+            const executor = createActionExecutor({
+                ...deps,
+                ...createCliProjectSourceActionDeps({
+                    serverHttpBaseUrl: origin,
+                    admitAccount: selectedServerId => selectedServerId === serverId ? null
+                        : { ok: false, errorCode: "action_target_mismatch", error: "action_target_mismatch" },
+                    // The Machine credential is the transport boundary of this comparison.
+                    resolveRequestHeaders: () => ({ authorization: `Bearer ${machineBearer}` }),
+                }),
+            });
+            for (const { actionId, input, shape } of [
+                { actionId: PROJECT_SOURCE_LIST_ACTION_ID_V1, input: { serverId }, shape: { sources: [] } },
+                { actionId: "teams.list", input: { v: 1, scope: "member", archived: "active" },
+                    shape: { items: [expect.objectContaining({ id: team.id })] } },
+                { actionId: USAGE_PRICE_ACTION_IDS.get, input: {}, shape: { v: 1, modelCount: expect.any(Number) } },
+                { actionId: "reviews.list", input: {}, shape: { items: [], cursor: null } },
+            ] as const) {
+                const home = await callMcpAction(app, token, actionId, input);
+                expect(home, actionId).toMatchObject({ failed: false, body: shape });
+                const machine = await executor.execute(actionId, input, {
+                    surface: "mcp", authority: "present_user", serverId, serverIdentityId: serverId,
+                    runtimeAccountId: accountId, actionRequestId: crypto.randomUUID(),
+                });
+                expect(machine, actionId).toEqual({ ok: true, result: home.body });
+            }
+        } finally {
+            await app.close();
+        }
+    });
+
     it("serves admitted Team reads to a scoped PAT while preserving membership and native route authorization", async () => {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
         const outsider = await db.account.create({ data: { encryptionMode: "plain" } });
@@ -948,7 +1093,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
         };
         const currentName = async () => (await db.team.findUniqueOrThrow({ where: { id: team.id } })).name;
         try {
-            expect(await mcp(ownerPat, "tools/list")).toMatchObject({ tools: expect.arrayContaining([
+            expect(await mcp(ownerPat, "tools/list", { query: toolName })).toMatchObject({ tools: expect.arrayContaining([
                 expect.objectContaining({ name: toolName }),
             ]) });
             for (const generic of [false, true]) {
@@ -1125,7 +1270,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                     (await mcp("tools/call", { name, arguments: { v: 1, ...args } })).content[0].text,
                 );
                 if (account.id === owner.id) {
-                    const listed = (await mcp("tools/list")).tools;
+                    const listed = (await mcp("tools/list", { query: "teams_", compact: true })).tools;
                     for (const [name, readOnly] of [
                         ["teams_seats_get", true], ["teams_usage_get", true],
                         ["teams_usage_shared_get", true], ["teams_usage_sharing_get", true],
@@ -1312,6 +1457,43 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
         }
     });
 
+    it("reports SSH repair not enrolled to a scoped API token and MCP", async () => {
+        vi.stubEnv("HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN", "https://private-broker.invalid");
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const other = await db.account.create({ data: { encryptionMode: "plain" } });
+        const machineId = crypto.randomUUID();
+        await db.machine.create({ data: {
+            id: machineId, accountId: account.id, metadata: "{}", kind: "persistent", installationId: crypto.randomUUID(),
+        } });
+        const actionId = MACHINE_REPAIR_ACTION_IDS_V1.get;
+        const issue = async (accountId: string) => auth.createApiToken({
+            accountId, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(accountId, "Read SSH repair"),
+            grant: ApiTokenGrantV1Schema.parse({
+                ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] },
+                targets: { sessions: [], machines: [machineId] },
+            }),
+        });
+        const app = createComposedParityApp();
+        registerManagedRepairActions(app);
+        try {
+            const { token } = await issue(account.id);
+            expect(await callMcpAction(app, token, actionId, { machineId })).toMatchObject({
+                failed: true, body: { errorCode: "management_off" },
+            });
+            const call = (token: string) => app.inject({
+                method: "POST", url: `/v1/actions/${actionId}`, headers: { authorization: `Bearer ${token}` },
+                payload: { v: 1, requestId: crypto.randomUUID(), input: { machineId } },
+            });
+            expect((await call(token)).json()).toMatchObject({ execution: { ok: false, errorCode: "management_off" } });
+            expect((await call((await issue(other.id)).token)).json()).toMatchObject({
+                execution: { ok: false, errorCode: "machine_access_denied" },
+            });
+        } finally {
+            await app.close();
+        }
+    });
+
     it("keeps Supporter ring consent behind approval and the signed Account's eligibility", async () => {
         vi.stubEnv("HAPPIER_FEATURE_SUPPORTER__ENABLED", "1");
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
@@ -1341,7 +1523,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             return JSON.parse(response.result.content[0].text);
         };
         try {
-            const listed = await mcp("tools/list");
+            const listed = await mcp("tools/list", { query: toolName });
             expect(listed).toMatchObject({ result: { tools: expect.arrayContaining([expect.objectContaining({ name: toolName })]) } });
             expect(await call(true)).toMatchObject({ errorCode: "approval_required" });
             expect(await readRing()).toBe(false);
@@ -1397,7 +1579,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             }),
         }));
         await app.ready();
-        const mcp = async (method: string, params?: { name: string; arguments: Record<string, string> }, token = pat.token) =>
+        const mcp = async (method: string, params?: Record<string, unknown>, token = pat.token) =>
             await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
@@ -1405,7 +1587,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                 payload: { jsonrpc: "2.0", id: 1, method, params },
             }));
         try {
-            const catalog = await mcp("tools/list");
+            const catalog = await mcp("tools/list", { query: "sessions_subagents_", compact: true });
             expect(catalog.statusCode).toBe(200);
             const names = new Set(catalog.json().result.tools.map((tool: { name: string }) => tool.name));
             expect(names.has("sessions_subagents_list")).toBe(true);
@@ -1506,7 +1688,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             const response = await app.inject(remoteMcpTestRequest({
                 method: "POST", url: "/mcp",
                 headers: { authorization: `Bearer ${pat.token}`, "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 },
-                payload: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+                payload: { jsonrpc: "2.0", id: 1, method: "tools/list", params: { query: "workflow", compact: true } },
             }));
             expect(response.statusCode).toBe(200);
             const tools: Array<{ name: string; annotations: object }> = response.json().result.tools;
@@ -1597,6 +1779,11 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
         await app.ready();
         try {
             // 1. External Remote MCP tools/call on plain account (2025-11-25 & 2026-07-28)
+            const suiteStart = {
+                runId: "11111111-1111-4111-8111-111111111111",
+                source: { kind: "saved", definitionId: "22222222-2222-4222-8222-222222222222", revision: { headerVersion: 1, bodyVersion: 1 } },
+                testSelection: { kind: "exact", tests: [{ blockId: "check" }] },
+            };
             const cases: ReadonlyArray<Readonly<{
                 toolName: string;
                 actionId: ActionId;
@@ -1638,6 +1825,12 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                             },
                         },
                     },
+                    protocolVersion: MCP_PROTOCOL_VERSION_2025_11_25,
+                },
+                {
+                    toolName: "workflow_run_start",
+                    actionId: "workflow.run.start",
+                    args: suiteStart,
                     protocolVersion: MCP_PROTOCOL_VERSION_2025_11_25,
                 },
                 {
@@ -1719,6 +1912,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
 
             // 4. HTTP API: POST /v1/actions/:actionId for workflow.run.start, artifact.folders.list, ui.side_chat.list, actions.policy.get
             for (const [actionId, input] of [
+                ["workflow.run.start", suiteStart],
                 ["ui.side_chat.list", {}],
                 ["artifact.folders.list", { artifactIds: ["art_1"] }],
                 ["actions.policy.get", { profiles: true }],

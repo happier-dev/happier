@@ -9,7 +9,7 @@ import { createConnectedAccountConfigurationOwner, type ConnectedAccountConfigur
 import { authorizationServer, registeredRuntime } from './mcpOAuthFixture.testkit';
 
 describe('MCP server sign-in runtime', () => {
-    async function begin(options: Parameters<typeof authorizationServer>[0] = {}, values: Readonly<Record<string, JsonValue>> = {}, controller = new AbortController(), secretValues: Readonly<Record<string, string>> = {}, existingFixture?: Awaited<ReturnType<typeof authorizationServer>>) {
+    async function prepare(options: Parameters<typeof authorizationServer>[0] = {}, values: Readonly<Record<string, JsonValue>> = {}, controller = new AbortController(), secretValues: Readonly<Record<string, string>> = {}, existingFixture?: Awaited<ReturnType<typeof authorizationServer>>) {
         const fixture = existingFixture ?? await authorizationServer(options);
         const lease = await registeredRuntime();
         const mode = lease.runtime.authentication.modes.oauth;
@@ -34,11 +34,16 @@ describe('MCP server sign-in runtime', () => {
             configuration: admission.snapshot,
             attemptCredentials: { get: async key => entries.get(key) ?? null, set: async (key, value) => { entries.set(key, value); }, delete: async key => { entries.delete(key); } },
             signal: controller.signal, invokedAtMs: Date.now(), stageAccountConfiguration: async replacement => {
-                staged.content = await configurationOwner.stageAccountConfiguration({ snapshot: admission.snapshot, replacement });
+                staged.content = await configurationOwner.stageAccountConfiguration({ snapshot: admission.snapshot, replacement }) ?? null;
             },
         };
-        const result = await mode.begin({ callbackUrl: 'https://cloud.happier.dev/oauth/mcp/callback', state: 'attempt-failure.state', pkce: { challenge: 'canonical-challenge', method: 'S256' } }, context);
-        return { fixture, lease, mode, context, result, entries, controller, staged };
+        const signIn = () => mode.begin({ callbackUrl: 'https://cloud.happier.dev/oauth/mcp/callback', state: 'attempt-failure.state', pkce: { challenge: 'canonical-challenge', method: 'S256' } }, context);
+        return { fixture, lease, mode, context, entries, controller, staged, signIn };
+    }
+
+    async function begin(...args: Parameters<typeof prepare>) {
+        const fixture = await prepare(...args);
+        return { ...fixture, result: await fixture.signIn() };
     }
 
     it('prefers client metadata and unions challenge, granted and step-up scopes', async () => {
@@ -145,6 +150,14 @@ describe('MCP server sign-in runtime', () => {
         expect(result).toMatchObject({ status: 'rejected', diagnostic: { code: 'mcp_oauth_resource_requires_https' } });
         expect(completion).toMatchObject({ status: 'rejected', diagnostic: { code: 'mcp_oauth_resource_requires_https' } });
         expect(fixture.requests).toEqual([]);
+        expect(staged.content).toBeNull();
+        expect(entries.size).toBe(0);
+    });
+
+    it('refuses an HTTPS resource redirect to HTTP before following it or staging credentials', async () => {
+        const { fixture, staged, entries, signIn } = await prepare({ insecureEndpoint: 'resource' });
+        await expect(signIn()).rejects.toMatchObject({ code: 'credential_request_redirect_refused', status: 307 });
+        expect(fixture.fetches).toEqual([fixture.resource]);
         expect(staged.content).toBeNull();
         expect(entries.size).toBe(0);
     });
@@ -335,7 +348,7 @@ describe('MCP server sign-in runtime', () => {
             configuration: admitted.snapshot, attemptCredentials: store, signal: new AbortController().signal,
             invokedAtMs: Date.now(),
             async stageAccountConfiguration(replacement) {
-                staged.content = await configurationOwner.stageAccountConfiguration({ snapshot: admitted.snapshot, replacement });
+                staged.content = await configurationOwner.stageAccountConfiguration({ snapshot: admitted.snapshot, replacement }) ?? null;
             },
         };
         const started = await nativeMode.begin({ callbackUrl: mode.callbackUrl!, state: 'attempt-mcp.state', pkce: { challenge: 'sealed-challenge', method: 'S256' } }, context);
@@ -417,7 +430,7 @@ describe('MCP server sign-in runtime', () => {
             attempt: { kind: 'reconnect', attemptId: 'attempt-cimd', account: established.account },
             configuration: reconnect.snapshot, attemptCredentials: reconnectStore,
             stageAccountConfiguration: async replacement => {
-                staged.content = await configurationOwner.stageAccountConfiguration({ snapshot: reconnect.snapshot, replacement });
+                staged.content = await configurationOwner.stageAccountConfiguration({ snapshot: reconnect.snapshot, replacement }) ?? null;
             } };
         await expect(nativeMode.begin({ callbackUrl: mode.callbackUrl!, state: 'attempt-cimd.state', pkce: { challenge: 'challenge', method: 'S256' } }, reconnectContext))
             .resolves.toMatchObject({ status: 'awaitingOAuthRedirect' });

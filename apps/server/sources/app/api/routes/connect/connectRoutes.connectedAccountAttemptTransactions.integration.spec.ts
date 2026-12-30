@@ -778,7 +778,7 @@ describe("Connected Account attempt transaction routes", () => {
         expect(rows).toHaveLength(1);
     });
 
-    it("does not reopen, replace, or delete a retained attempt after its Account mode changes", async () => {
+    it("discovers current attempts and refuses exact prior attempts after the Account mode changes", async () => {
         const account = await createE2eeAccount();
         const app = createTestApp();
         await app.ready();
@@ -800,6 +800,19 @@ describe("Connected Account attempt transaction routes", () => {
             where: { id: account.id },
             data: { encryptionMode: "plain" },
         });
+
+        const service = { ...oauthScope.service, localId: "another-service" };
+        const api = createHttpApi(app, account.id);
+        expect((await app.inject({
+            method: "POST",
+            url: "/v2/connect/connected-account-attempt-transactions/oauth/current-mode",
+            headers,
+            payload: { content: { t: "plain", v: null }, expiresAtMs, scope: { ...oauthScope, service } },
+        })).statusCode).toBe(200);
+        expect(await api.listPending({ machineId: oauthScope.machineId, service })).toEqual([
+            expect.objectContaining({ attemptId: "current-mode", kind: "oauth" }),
+        ]);
+        expect(await api.listPending({ machineId: oauthScope.machineId, service: oauthScope.service })).toEqual([]);
 
         for (const request of [{ method: "GET" as const }, {
             method: "PATCH" as const,
@@ -824,7 +837,7 @@ describe("Connected Account attempt transaction routes", () => {
                 error: "connected_account_attempt_transaction_storage_mode_mismatch",
             });
         }
-        expect(await db.repeatKey.count()).toBe(1);
+        expect(await db.repeatKey.count()).toBe(2);
     });
 
     it("reports retained corrupt predecessor attempts as unreadable rather than absent", async () => {

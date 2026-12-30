@@ -6,8 +6,13 @@ import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
 import { API_TOKEN_FULL_GRANT_V1, ARTIFACT_PLAIN_DATA_KEY_MARKER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import type { ApprovalRequest } from '@happier-dev/protocol';
-import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { prepareSessionOrganizationDisplayEnvelopeForAccountModeV1 } from '@happier-dev/protocol/sessions/organization/content';
+import { TEAM_FIXED_SETTINGS_HTTP_PROJECTION_V1, NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
 
+import { createTwiceReplacedRecoveryAccount } from '@/testkit/auth/rotatedRecoveryAccount';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -119,6 +124,56 @@ describe('Home family CLI adapter', () => {
     expect(await accountDeps.homeDomainAction!({ actionId: 'session.folders.list', input: {}, context: { ...context, serverId: 'foreign-home' } })).toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
     expect(requests).toHaveLength(beforeForeign);
     expect(requests.some(request => request.path.startsWith('/v1/sessions'))).toBe(false);
+  });
+
+  it('opens two retained Folder displays with one history request', async () => {
+    const homeId = 'srv_folder_history';
+    const accountId = 'folder-history-account';
+    const serverHttpBaseUrl = 'http://home.test';
+    const account = await createTwiceReplacedRecoveryAccount({ homeId, accountId });
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.sig`;
+    const credentials = { token, encryption: { type: 'rotatedContent' as const,
+      contentRoot: account.contentRoot, recoveryLocator: account.locator } };
+    const folders = ['Launch', 'Release'].map((name, index) => {
+      const folderId = `folder-${index}`;
+      return SessionOrganizationFolderSchema.parse({ folderId, folderKey: folderId,
+        parentFolderId: null, parentFolderKey: null, sortKey: null, archivedAt: null, createdAt: index + 1, updatedAt: index + 1,
+        display: prepareSessionOrganizationDisplayEnvelopeForAccountModeV1({
+          envelope: { t: 'plain', v: { name } }, accountMode: 'e2ee',
+          material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(account.original) },
+          writePolicy: admitAccountWritePolicy(account.originalCurrentness), randomBytes: tweetnacl.randomBytes,
+        }),
+      });
+    });
+    let historyReads = 0;
+    app.get('/v1/account/encryption/currentness', async () => account.currentness);
+    app.post(ACCOUNT_RECOVERY_HISTORY_PATH_V1, async request => {
+      expect(request.body).toEqual({ homeId, accountId, locator: account.history.binding.ed25519Pk });
+      historyReads += 1;
+      return account.history;
+    });
+    app.get('/v2/session-organization', async () => ({ snapshot: { schemaVersion: 1, version: 1, folders,
+      folderAssignments: [], pins: [], tags: [], tagAssignments: [], orderEntries: [], labels: [],
+    } }));
+    const features = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
+      expect(String(url)).toBe(`${serverHttpBaseUrl}/v1/features/authenticated`);
+      expect(new Headers(options?.headers).get('authorization')).toBe(`Bearer ${token}`);
+      return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+    });
+    try {
+      const deps = createAccountServerActionDeps({ token, credentials, serverId: homeId, serverHttpBaseUrl });
+      const { executor } = createCliActionExecutorHarness({ token, sessionId: 'cli-global', serverId: homeId,
+        serverHttpBaseUrl, mode: 'e2ee', ctx: null }, deps);
+      await expect(executor.execute('session.folders.list', {}, { surface: 'cli', authority: 'present_user',
+        serverId: homeId, runtimeAccountId: accountId, actionCaller: { kind: 'host' },
+      })).resolves.toMatchObject({ ok: true, result: { folders: [
+        { folderId: 'folder-0', displayState: { status: 'available', value: { name: 'Launch' } } },
+        { folderId: 'folder-1', displayState: { status: 'available', value: { name: 'Release' } } },
+      ] } });
+      expect(historyReads).toBe(1);
+    } finally {
+      features.mockRestore();
+    }
   });
 
   it.each([
@@ -509,6 +564,17 @@ describe('Home family CLI adapter', () => {
     counts: null,
   };
 
+  it('loads current managed defaults through the Team Action and its Home transport', async () => {
+    const settings = { coordinationHelperQuietReport: { afterMinutes: 21 } };
+    app.post('/v1/teams/get', async request => request.headers.accept === TEAM_FIXED_SETTINGS_HTTP_PROJECTION_V1
+      ? { ...summary, policy: { ...summary.policy, managedDefaults: { team: { settings }, groups: {} } } }
+      : summary);
+    const deps = createAccountServerActionDeps({ token: 'bound', serverId: 'home', serverHttpBaseUrl: 'http://home.test' });
+    await expect(deps.homeDomainAction!({
+      actionId: 'teams.get', input: { v: 1, teamId: 'team-1' }, context: { surface: 'cli' } as never,
+    })).resolves.toMatchObject({ policy: { managedDefaults: { team: { settings } } } });
+  });
+
   it('reads and writes headless declared Home and Team settings through their canonical domain Actions', async () => {
     const key = 'HAPPIER_API_CORS_MAX_AGE_SECONDS';
     const anchor = `homeAdministration.serverSettings.${key}`;
@@ -687,6 +753,19 @@ describe('Home family CLI adapter', () => {
       effectAttempted: false,
       details: { error: 'home_governance_forbidden' },
     });
+  });
+
+  it.each([
+    { actionId: 'home.policy.set', path: '/v1/home/policy/set', input: { expectedRevision: 1, authenticationPolicy: { v: 1, admission: 'self_service' } },
+      refusal: { error: 'home_policy_widening_unconfirmed' }, says: 'under Policies, "Who can create an account"' },
+    { actionId: 'teams.members.add', path: '/v1/teams/members/add',
+      input: { v: 1, teamId: 'team-1', accountId: 'account-2', role: 'member', historyAccess: 'from_membership' },
+      refusal: { error: 'team_seat_request_conflict', details: { reason: 'seat_price_confirmation_required' } }, says: 'under Seats in the Team\'s settings' },
+  ] as const)('says where a person confirms what $actionId was missing', async ({ actionId, path, input, refusal, says }) => {
+    app.post(path, async (_request, reply) => reply.code(409).send(refusal));
+    const deps = createAccountServerActionDeps({ token: 'bound', serverId: 'home', serverHttpBaseUrl: 'http://home.test' });
+    await expect(deps.homeDomainAction!({ actionId, input, context: { surface: 'cli' } as never }))
+      .resolves.toMatchObject({ ok: false, errorCode: refusal.error, error: expect.stringContaining(says) });
   });
 
   it('preserves a named Team refusal before classifying a 404 as unsupported', async () => {

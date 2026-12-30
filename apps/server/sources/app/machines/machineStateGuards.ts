@@ -47,23 +47,6 @@ export async function readMachineAvailabilityState(params: Readonly<{
     return classifyMachineAvailabilityState(machine);
 }
 
-export async function readMachineAvailabilityStates(params: Readonly<{
-    accountId: string;
-    machineIds: readonly string[];
-}>): Promise<ReadonlyMap<string, MachineAvailabilityState>> {
-    const uniqueIds = [...new Set(params.machineIds)];
-    if (uniqueIds.length === 0) return new Map();
-    const machines: Array<{ id: string; revokedAt: Date | null; replacedByMachineId: string | null }> = [];
-    for (const chunk of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-        machines.push(...await db.machine.findMany({
-            where: { accountId: params.accountId, id: { in: [...chunk] } },
-            select: { id: true, revokedAt: true, replacedByMachineId: true },
-        }));
-    }
-    const byId = new Map(machines.map(machine => [machine.id, machine]));
-    return new Map(uniqueIds.map(id => [id, classifyMachineAvailabilityState(byId.get(id) ?? null)]));
-}
-
 /**
  * One of this Account's own online Machines that holds its keys and can run a Home-signed Action,
  * most recently seen first. `withinMachineIds` narrows the choice to a credential's granted Machines.

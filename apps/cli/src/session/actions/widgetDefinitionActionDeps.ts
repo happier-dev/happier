@@ -14,6 +14,7 @@ export function createCliWidgetDefinitionActionDepsV1(input: Readonly<{
     const run = <T>(operation: () => Promise<T>) => input.serverHttpBaseUrl ? runWithServerHttpBaseUrl(input.serverHttpBaseUrl, operation) : operation();
     const transport: WidgetDefinitionArtifactTransportV1 = {
         read: (id, options) => run(() => input.transport.read(id, options)),
+        readHeader: (id, options) => run(() => input.transport.readHeader(id, options)),
         list: options => run(() => input.transport.list(options)),
         create: args => run(() => input.transport.create(args)),
         update: args => run(() => input.transport.update(args)),

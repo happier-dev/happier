@@ -2,7 +2,7 @@ import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier
 import { ComposerContentHandleV1Schema, MAX_COMPOSER_CONTENT_INSPECT_BYTES_V1 } from '@happier-dev/protocol/runtime/input/composerContentV1';
 import { FoundSkillDownloadRequestV1Schema, type FoundSkillDownloadRequestV1 } from '@happier-dev/protocol/prompts/library/skills/foundSkillTransferV1';
 import type { RegistryDownloadRequestV1 } from '@happier-dev/protocol/registries';
-import { DaemonPluginUiArtifactBytesReadRequestSchema, type DaemonPluginUiArtifactBytesReadRequest } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { DaemonPluginUiArtifactDownloadRequestV1Schema, type DaemonPluginUiArtifactDownloadRequestV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { WorkspaceSyncResolutionExportPrepareV1Schema, WorkspaceSyncSeedExportPrepareV1Schema, type WorkspaceSyncSeedExportPrepareV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { ComposerContentHandleV1, TransferEndpointCandidate, WorkspaceSyncTargetConflictStageV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -18,10 +18,7 @@ import type { DaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import type { FilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 
 export type DirectTransferExportPrepareRequest =
-    | Readonly<{
-        t: 'plugin_ui_artifact_download_v1';
-        request: DaemonPluginUiArtifactBytesReadRequest;
-    }>
+    | Readonly<DaemonPluginUiArtifactDownloadRequestV1>
     | Readonly<{
         t: 'prompt_asset_download_v1';
     } & FoundSkillDownloadRequestV1>
@@ -46,10 +43,7 @@ export type DirectTransferExportPrepareRequest =
     }>;
 
 const DirectTransferExportPrepareRequestSchema = z.union([
-    z.strictObject({
-        t: z.literal('plugin_ui_artifact_download_v1'),
-        request: asHostProtocolZod(DaemonPluginUiArtifactBytesReadRequestSchema),
-    }),
+    asHostProtocolZod(DaemonPluginUiArtifactDownloadRequestV1Schema),
     asHostProtocolZod(extend(FoundSkillDownloadRequestV1Schema, { t: z.literal('prompt_asset_download_v1') })),
     z.strictObject({
         t: z.literal('prompt_registry_download_v1'),
@@ -130,8 +124,11 @@ export function registerMachineDirectTransferExportRpcHandlers(params: Readonly<
             return { success: false, error: 'Invalid workspace seed export purpose' } satisfies DirectTransferExportPrepareResponse;
         }
         if (params.admissionDrain?.isQuiescing()) {
-            return { success: false, error: params.admissionDrain.isFinalShutdown()
-                ? 'The daemon is shutting down.' : 'The daemon is draining.' } satisfies DirectTransferExportPrepareResponse;
+            return {
+                success: false,
+                error: params.admissionDrain.isFinalShutdown() ? 'The daemon is shutting down.' : 'The daemon is draining.',
+                ...(request.t === 'session_handoff_finite_export_v1' ? { errorCode: 'transport_unavailable' } : {}),
+            } satisfies DirectTransferExportPrepareResponse;
         }
 
         try {

@@ -42,15 +42,19 @@ export function buildCodexExecutionRunBaseEnv(args: Readonly<{
   exec?: Pick<ExecService, 'readEnvironment'>;
   isolationEnv?: Environment;
   unset?: readonly string[];
+  inheritPathWithOverlay?: true;
 }>): Record<string, string | undefined> | undefined {
   if (args.processEnv === undefined && args.exec && !args.exec.readEnvironment) {
     throw new PluginError({ code: 'plugin_service_unavailable', message: 'Inherited Session environment is unavailable.' });
   }
+  const overlayInheritedKeys = args.inheritPathWithOverlay
+    ? [...CODEX_EXECUTION_RUN_PROCESS_ENV_KEYS, 'PATH']
+    : CODEX_EXECUTION_RUN_PROCESS_ENV_KEYS;
   const processEnv = args.processEnv ?? args.exec?.readEnvironment?.(
-    args.isolationEnv === undefined ? CODEX_NATIVE_INHERITED_ENV_KEYS : CODEX_EXECUTION_RUN_PROCESS_ENV_KEYS,
+    args.isolationEnv === undefined ? CODEX_NATIVE_INHERITED_ENV_KEYS : overlayInheritedKeys,
   ) ?? process.env;
   const inheritedEnv: Record<string, string | undefined> = args.isolationEnv === undefined ? { ...processEnv } : {};
-  for (const key of CODEX_EXECUTION_RUN_PROCESS_ENV_KEYS) {
+  for (const key of overlayInheritedKeys) {
     const value = processEnv[key];
     if (typeof value === 'string' && value.length > 0) {
       inheritedEnv[key] = value;

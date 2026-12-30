@@ -234,6 +234,10 @@ describe("Account Directory service", () => {
         expect((await readAccountDirectoryMe(account.id)).displayName).toBe("Ana María de la Cruz");
         currentAccount = { ...account, name: null };
         expect((await readAccountDirectoryMe(account.id)).displayName).toBe("ana");
+        // Settings keeps a name of any length; a Home label's byte limit is not a person's.
+        const longName = "é".repeat(65);
+        currentAccount = { ...account, name: longName };
+        expect((await readAccountDirectoryMe(account.id)).displayName).toBe(longName);
     });
 
     describe("directory entry upsert", () => {
@@ -649,6 +653,7 @@ describe("Account Directory service", () => {
         });
 
         it("rejects an issuer subject change without re-link", async () => {
+            mocks.getOrCreateServerIdentityId.mockResolvedValue("srv_home");
             const { upsertAccountDirectoryLink } = await import("./accountDirectoryService");
             const keyPair = signingKeyPair(11);
             mocks.txLinkFindFirst.mockResolvedValue(linkRowFor(keyPair));
@@ -659,6 +664,7 @@ describe("Account Directory service", () => {
         });
 
         it("re-creates the link under a new subject only when relink is explicit", async () => {
+            mocks.getOrCreateServerIdentityId.mockResolvedValue("srv_home");
             const { upsertAccountDirectoryLink } = await import("./accountDirectoryService");
             const keyPair = signingKeyPair(11);
             mocks.txLinkFindFirst.mockResolvedValue(linkRowFor(keyPair));

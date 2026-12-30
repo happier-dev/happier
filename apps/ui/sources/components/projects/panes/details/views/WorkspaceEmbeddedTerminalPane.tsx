@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import type { DaemonTerminalLaunchIntent } from '@happier-dev/protocol/daemon/terminal';
 import { isManagedWorkspaceRefV2, type WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { EmbeddedTerminalPane } from '@/components/terminal/embedded/EmbeddedTerminalPane';
@@ -9,6 +10,8 @@ import { useMachinePresenceSummary } from '@/components/sessions/model/useMachin
 import { t } from '@/text';
 import { useCheckoutReachabilityAnnouncement } from '@/components/workspaces/reachability/checkoutReachabilityModel';
 import { useEmbeddedTerminalPresentation } from '@/components/terminal/embedded/useEmbeddedTerminalPresentation';
+import { canRestartSessionTerminalTarget } from '@/components/sessions/terminal/sessionTerminalActions';
+import { presentTerminalActionFailure } from '@/components/sessions/terminal/terminalActionFailure';
 import { useSessionTerminalActionExecute } from '@/components/sessions/terminal/useSessionTerminalWorkspace';
 
 export type WorkspaceEmbeddedTerminalPaneProps = Readonly<{
@@ -25,6 +28,7 @@ export type WorkspaceEmbeddedTerminalPaneProps = Readonly<{
     toolbarActionsStart?: React.ReactNode;
     closeOnUnmount?: boolean;
     workspace?: WorkspaceAddressV2;
+    launch?: DaemonTerminalLaunchIntent;
     terminalKey: string;
     title?: string;
     focused?: boolean;
@@ -60,6 +64,7 @@ const WorkspaceEmbeddedTerminalPaneContent = React.memo(function WorkspaceEmbedd
         terminalRef: terminalRendererRef,
         closeOnUnmount: props.closeOnUnmount ?? false,
         workspace: props.workspace,
+        launch: props.launch,
         scopeId: props.scopeId,
         memberId: props.terminalInstanceId,
     });
@@ -69,10 +74,15 @@ const WorkspaceEmbeddedTerminalPaneContent = React.memo(function WorkspaceEmbedd
         controller, terminalRef: terminalRendererRef });
     const execute = useSessionTerminalActionExecute(props.scopeId);
     const restart = React.useCallback(() => {
-        if (props.terminalInstanceId) void execute('session.terminals.restart', { terminalId: props.terminalInstanceId });
+        if (!props.terminalInstanceId) return;
+        void execute('session.terminals.restart', { terminalId: props.terminalInstanceId }).then((result) => {
+            if (!result.ok) presentTerminalActionFailure(result);
+        });
     }, [execute, props.terminalInstanceId]);
-    const surfaceController = React.useMemo(() => ({ ...controller, operationStopPending: props.operationStopPending,
-        requestRestart: restart, onOpenApproval: presentation.onOpenApproval }), [controller, props.operationStopPending, restart, presentation.onOpenApproval]);
+    const canRestart = Boolean(props.terminalInstanceId)
+        && canRestartSessionTerminalTarget(props.attachedTerminalId === undefined ? 'workspace_shell' : 'terminal_view');
+    const surfaceController = React.useMemo(() => ({ ...controller, canRestart, operationStopPending: props.operationStopPending,
+        requestRestart: restart, onOpenApproval: presentation.onOpenApproval }), [controller, canRestart, props.operationStopPending, restart, presentation.onOpenApproval]);
     // No Session here: Ask goes where the Account's "Ask without a session" setting says (D-3).
     const managedWorkspace = Boolean(props.workspace && isManagedWorkspaceRefV2(props.workspace));
     const askSelection = React.useMemo(() => props.rootPath && !managedWorkspace

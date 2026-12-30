@@ -65,7 +65,7 @@ import {
   validatePluginCollectionUiQueryParametersV1,
   validatePluginCollectionUiQueryResultV1,
 } from './collectionsV1.js';
-import { AccountEncryptionMigrateCollectionInventoryItemSchema } from '../../account/encryptionMigrate.js';
+import { AccountEncryptionMigrateCollectionRowInventoryItemSchema } from '../../account/encryptionMigrate.js';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { createPluginJsonSchemaZodValueAdapter } from '../actions/jsonSchemaValidation.js';
@@ -2231,10 +2231,8 @@ describe('Plugin Account Collection contracts', () => {
     })).toThrow('different collection');
   });
 
-  it('rejects parseable but non-canonical indexed instants before they alias an ordinal key', () => {
-    const descriptor = normalizePluginAccountCollectionContractV1({
-      pluginId: 'example.events',
-      contribution: {
+  it('uses the same canonical indexed instants for literal and parameter query bounds', () => {
+    const contribution = PluginAccountCollectionContributionV1Schema.parse({
         ...baseCollection,
         id: 'events',
         schema: {
@@ -2260,6 +2258,21 @@ describe('Plugin Account Collection contracts', () => {
           pageSize: 1,
           projectedFields: ['occurred-at'],
         }],
+    });
+    const descriptor = normalizePluginAccountCollectionContractV1({
+      pluginId: 'example.events',
+      contribution,
+    }).uiQueries[0]!;
+    const literalRange = (value: string) => normalizePluginAccountCollectionContractV1({
+      pluginId: 'example.events',
+      contribution: {
+        ...contribution,
+        uiQueries: [{
+          ...contribution.uiQueries[0]!,
+          parameters: {},
+          prefix: [],
+          range: { lower: { kind: 'literal', value } },
+        }],
       },
     }).uiQueries[0]!;
 
@@ -2283,6 +2296,10 @@ describe('Plugin Account Collection contracts', () => {
       fields: [{ kind: 'instant', value: impossibleInstant }],
       rowId: 'event-1',
     })).toThrow('Indexed instant does not match its scalar kind.');
+
+    expect(literalRange(canonicalInstant).range?.lower).toEqual({ kind: 'literal', value: canonicalInstant });
+    expect(() => literalRange(impossibleInstant)).toThrow('does not match its index field');
+    expect(() => literalRange('2026-01-02T03:04:05Z')).toThrow('does not match its index field');
 
     expect(() => encodePluginCollectionIndexSortKeyV1({
       fields: [{ kind: 'instant', value: canonicalInstant }],
@@ -2653,7 +2670,7 @@ describe('Plugin Account Collection currentness ceiling', () => {
     })).toEqual({ error: 'collection_revision_exhausted' });
   });
 
-  it('binds the Account-transition Collection revision to the same persisted ceiling', () => {
+  it('binds the one-request Account migration Collection revision to the same persisted ceiling', () => {
     const item = {
       pluginId: 'example.plugin',
       collectionId: 'tasks',
@@ -2662,10 +2679,11 @@ describe('Plugin Account Collection currentness ceiling', () => {
       sourceEnvelope: { t: 'plain' as const, v: {} },
       schemaVersion: 1,
       contractDigest: 'a'.repeat(43),
+      projection: {},
     };
-    expect(AccountEncryptionMigrateCollectionInventoryItemSchema.parse(item).revision)
+    expect(AccountEncryptionMigrateCollectionRowInventoryItemSchema.parse(item).revision)
       .toBe(PLUGIN_COLLECTION_REVISION_MAX);
-    expect(() => AccountEncryptionMigrateCollectionInventoryItemSchema.parse({
+    expect(() => AccountEncryptionMigrateCollectionRowInventoryItemSchema.parse({
       ...item,
       revision: PLUGIN_COLLECTION_REVISION_MAX + 1,
     })).toThrow();

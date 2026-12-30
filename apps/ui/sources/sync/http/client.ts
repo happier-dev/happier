@@ -42,6 +42,8 @@ import {
 } from './accountStoredContentCompatibility';
 import {
     isServerRuntimeTransportPublished,
+    readPublishedServerRuntimeOrigin,
+    requiresSelectedHomeTransport,
     resolveActiveServerRuntimeOrigin,
     resolveSavedHomeRuntimeOrigin,
 } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
@@ -89,6 +91,8 @@ export type ServerFetchOptions = Readonly<{
     /** Read-only POSTs opt in. Unpaged native reads remain cancellable without a total deadline. */
     recoveryRead?: 'paged' | 'unbounded' | false;
     includeAuth?: boolean;
+    /** Refuse before dispatch when no usable bearer remains. */
+    requireBearer?: true;
     requestOrigin?: RequestOriginDeclaration;
     requestTraceId?: string;
     expectedActiveServer?: ExpectedActiveServerFetchBasis;
@@ -143,6 +147,8 @@ type EndpointRequestContext = Readonly<{
      * moves the bytes.
      */
     runtimeOrigin: string;
+    /** The caller named the route its connection selected, rather than only the Home's own address. */
+    routeSelected?: true;
     /**
      * A Home carrier that owns its own bytes (browser Iroh). Everything above
      * the transport — compatibility headers, auth, credential invalidation,
@@ -743,6 +749,7 @@ async function requestAtEndpoint<T>(
         }
     });
     useCurrentBearer?.();
+    if (options.requireBearer && !usedToken) throw createNotAuthenticatedError();
     const hasAuthorization = (headers.get('Authorization') ?? '').trim().length > 0;
     if (hasAuthorization) {
         const logSafeRequestUrl = redactUrlForLogs(requestUrl);
@@ -765,6 +772,10 @@ async function requestAtEndpoint<T>(
             throw new Error(
                 `Refused authenticated request to ${absoluteRequestUrl.origin}; active server is ${activeServerUrl.origin}`,
             );
+        }
+        if (!context.routeSelected && !context.homeCarrier && !context.certificateEndpoint
+            && requiresSelectedHomeTransport(getServerProfileById(context.serverId), transportOrigin)) {
+            throw new ServerScopedTransportUnavailableError();
         }
     }
 
@@ -1258,11 +1269,13 @@ export function createServerFetchAtEndpoint(
     }>,
 ): ServerResponseRequest {
     const endpointUrl = normalizeEndpointBase(params.endpointUrl);
-    const runtimeOrigin = resolveEndpointRuntimeOrigin(endpointUrl, params.runtimeOrigin);
     const serverId = String(params.serverId ?? '').trim();
+    const runtimeOrigin = resolveEndpointRuntimeOrigin(endpointUrl, params.runtimeOrigin
+        ?? resolveSavedHomeRuntimeOrigin(endpointUrl, serverId || undefined) ?? undefined);
     const context: EndpointRequestContext = {
         endpointUrl,
         runtimeOrigin,
+        ...(params.runtimeOrigin ? { routeSelected: true as const } : {}),
         serverId,
         active: false,
         ...(params.superviseReachability === true ? { superviseReachability: true } : {}),
@@ -1433,9 +1446,11 @@ export async function serverFetch<T>(
     // and an origin can never describe different transport generations.
     const homeCarrier = getActiveServerHomeCarrier();
     const certificateEndpoint = getActiveServerCertificateEndpoint();
+    const publishedOrigin = readPublishedServerRuntimeOrigin(snapshot);
     const context: EndpointRequestContext = {
         endpointUrl: snapshot.serverUrl,
-        runtimeOrigin: resolveActiveServerRuntimeOrigin(snapshot),
+        runtimeOrigin: publishedOrigin ?? resolveActiveServerRuntimeOrigin(snapshot),
+        ...(publishedOrigin ? { routeSelected: true } : {}),
         ...(homeCarrier ? { homeCarrier } : {}),
         ...(certificateEndpoint ? { certificateEndpoint } : {}),
         serverId: snapshot.serverId,

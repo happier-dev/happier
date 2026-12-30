@@ -65,7 +65,9 @@ export async function prepareSessionSkillPlan(input: Readonly<{
         if (selectedById.get(item.skillId)?.selected) selectedEntries.push({ item, index });
       }
       if (selectedEntries.length === 0) return results;
-      const settled = await input.artifacts.readMany(selectedEntries.map(entry => entry.item.skillId), { signal: input.signal });
+      const settled = await input.artifacts.readMany(selectedEntries.map(entry => entry.item.skillId), {
+        signal: input.signal,
+      });
       await input.assertCurrent();
       input.signal?.throwIfAborted();
       for (let i = 0; i < selectedEntries.length; i += 1) {
@@ -92,7 +94,9 @@ export async function prepareSessionSkillPlan(input: Readonly<{
       if (!selectedById.get(item.skillId)?.selected) return null;
       let content: SkillLibraryContent | null = null;
       try {
-        const artifactContent = await input.artifacts.read(item.skillId, { signal: input.signal });
+        const artifactContent = await input.artifacts.read(item.skillId, {
+          signal: input.signal,
+        });
         // A confirmed missing Artifact makes retained rules/Session references
         // inert. Failed reads and malformed existing content remain unavailable.
         if (!artifactContent) missing.add(item.skillId);
@@ -129,9 +133,14 @@ export async function prepareSessionSkillPlan(input: Readonly<{
     const item = { ...content.frontmatter, skillId: skill.skillId, description: content.frontmatter.description ?? '', digest: content.digest };
     items.push(item); contents.set(item.skillId, { item, body: content.body });
   }
+  if (input.pluginSkills) {
+    for (const item of input.selected.items) {
+      if (item.selected && isPluginSkillIdV1(item.id) && !contents.has(item.id)) missing.add(item.id);
+    }
+  }
   await input.assertCurrent();
   const plan = resolveSessionSkillPlanV1({ items, selected: input.selected.items, excludeNativeSkillNames: input.selected.excludeNativeSkillNames,
     agentSkills: input.agentSkills, agentHasActionChannel: input.agentHasActionChannel, nativeSkills: nativeSkills ?? { status: 'ok', names: [] } });
   for (const item of plan.items) if (unreadable.has(item.skillId)) { item.state = 'unavailable'; item.reason = 'content_unreadable'; }
-  return { plan, contents, nativeSkills };
+  return { plan, contents, nativeSkills, missingSelectedIds: missing };
 }

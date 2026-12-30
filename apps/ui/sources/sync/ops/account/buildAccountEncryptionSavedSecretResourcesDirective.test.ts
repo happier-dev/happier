@@ -106,7 +106,7 @@ function material(
 }
 
 describe('Account-mode migration Saved Secret reseal', () => {
-  it('reseals every owned unshared resource to the owner in E2EE and leaves shared or received ones alone', async () => {
+  it('reseals every owned resource to the owner in E2EE and leaves received ones alone', async () => {
     const target = tweetnacl.box.keyPair();
     const currentRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(22));
     const targetAccountRecipient = { recipientAccountId: ownerId, publicKey: currentRecipient.publicKey,
@@ -130,7 +130,7 @@ describe('Account-mode migration Saved Secret reseal', () => {
           material({
             resourceId: 'shared-token',
             mode: 'plain',
-            value: 'shared',
+            value: 'recipient-fixture-value',
             audience: {
               accounts: [],
               teams: [{ kind: 'team', teamId: 'team-a', name: 'Team A' }],
@@ -157,11 +157,13 @@ describe('Account-mode migration Saved Secret reseal', () => {
     ).toEqual([
       ['converted-key', 3, 'encrypted'],
       ['private-token', 3, 'encrypted'],
+      ['shared-token', 3, 'encrypted'],
     ]);
     const kem = await loadXWingDraft11();
     for (const [item, value] of [
       [directive!.items[0]!, 'sk-converted'],
       [directive!.items[1]!, 'private-value'],
+      [directive!.items[2]!, 'recipient-fixture-value'],
     ] as const) {
       expect(item.ownerKeyEnvelope).toMatchObject({
         recipientAccountId: ownerId,
@@ -199,6 +201,11 @@ describe('Account-mode migration Saved Secret reseal', () => {
             mode: 'e2ee',
             value: 'private-value',
             ownerKey: source.publicKey,
+            audience: {
+              accounts: [],
+              teams: [{ kind: 'team', teamId: 'team-a', name: 'Team A' }],
+              groups: [],
+            },
           }),
         ],
         openSourceDataKey: async (encryptedDataKey) =>

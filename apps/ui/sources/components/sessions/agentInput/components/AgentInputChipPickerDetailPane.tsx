@@ -11,6 +11,7 @@ import { ItemListStatic } from "@/components/ui/lists/ItemList";
 import {
   AGENT_INPUT_CHIP_PICKER_DETAIL_MIN_HEIGHT,
   AgentInputChipPickerCloseContext,
+  type AgentInputChipPickerSelectionHandler,
   type AgentInputChipPickerOption,
 } from "./AgentInputChipPickerTypes";
 import { deferAgentInputPopoverClose } from "@/components/sessions/agentInput/selection/deferAgentInputPopoverClose";
@@ -22,7 +23,7 @@ export type AgentInputChipPickerDetailPaneProps = Readonly<{
   option: AgentInputChipPickerOption;
   onApply: () => void;
   applyLabel: string;
-  onSelectDetailOption: (id: string) => void;
+  onSelectDetailOption: AgentInputChipPickerSelectionHandler;
   onRequestClose: () => void;
   style?: any;
   /** A sheet that hugs its content reserves nothing for deferred detail: the reserve would read as blank space. */
@@ -137,7 +138,7 @@ export function AgentInputChipPickerDetailPane(
                 showDivider={index < detailSelectOptions.length - 1}
                 onPress={() => {
                   if (entry.disabled) return;
-                  props.onSelectDetailOption(entry.id);
+                  if (props.onSelectDetailOption(entry.id) === false) return;
                   deferAgentInputPopoverClose(props.onRequestClose);
                 }}
               />

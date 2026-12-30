@@ -16,6 +16,7 @@ import {
     resolvePendingMessageGapPx,
     resolvePendingQueueScrollMaxHeightPx,
     resolvePendingMessageActionBandPx,
+    shouldClipPendingMessageText,
 } from '@/components/sessions/pending/pendingQueueContentClipping';
 import { resolveTranscriptUtteranceIdentity } from '@/components/sessions/transcript/motion/transcriptFreshnessGate';
 import { resolveMessageStructuredReferences } from '@/components/sessions/transcript/references/messageStructuredReferences';
@@ -24,7 +25,6 @@ import { resolveSessionMediaInlineImageLayout } from '@/components/sessions/medi
 import { resolveSessionMediaInlineRenderableImageMimeType } from '@/components/sessions/media/presentation';
 import { findStructuredMessageRenderer } from '@/components/sessions/transcript/structured/structuredMessageRegistry';
 import { resolveMessageComposerAttachments, resolveMessageComposerExpressions } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
-import { parseSessionMediaMessageMeta } from '@/sync/domains/session/media/sessionMediaMessageMeta';
 import type { Message } from "@happier-dev/session-core/messages";
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 // Type-only: the chrome variant is DECIDED by `resolveToolCallsGroupChromeVariant` in that module
@@ -154,12 +154,7 @@ function committedRowPaintsChromeBeyondTheBubble(
     message: Extract<Message, { kind: 'user-text' }>,
 ): boolean {
     const primaryEnvelope = parseHappierMetaEnvelope(message.meta);
-    // Media and attachments each live under a primary envelope OR their own legacy meta key, exactly
-    // as `MessageView` reads them.
-    const mediaEnvelope = primaryEnvelope?.kind === 'session_media.v1'
-        ? primaryEnvelope
-        : parseHappierMetaEnvelope(message.meta, 'happierMedia');
-    if (parseSessionMediaMessageMeta(mediaEnvelope) !== null) return true;
+    if (readTranscriptSessionMediaMeta(message.meta) !== null) return true;
     const attachmentsEnvelope = primaryEnvelope?.kind === 'attachments.v1'
         ? primaryEnvelope
         : parseHappierMetaEnvelope(message.meta, 'happierAttachments');
@@ -198,6 +193,12 @@ export function resolveCommittedUtteranceIdentityForEstimate(
 // transcript by 53% in the live reopen capture 2026-07-23); measurement replaces them
 // the moment a row mounts.
 const ESTIMATE_COMPACT_ROW_PX = 56;
+/** A result's row: its picture (`RESULT_PICTURE_SIZE.regular`) with the row's air. */
+const ESTIMATE_RESULT_ROW_PX = 56 + 2 * 12;
+/** The space above and below a sheet of results. */
+const ESTIMATE_RESULTS_AIR_PX = 12 + 16;
+/** The quiet line under the sheet: a small button and the space before it. */
+const ESTIMATE_RESULTS_LINE_PX = 28 + 8;
 
 /**
  * How many characters of transcript body text this model wraps onto one painted line. It is WIDTH
@@ -369,15 +370,12 @@ const PENDING_QUEUE_SCROLL_MAX_HEIGHT_PX = PENDING_QUEUE_MAX_HEIGHT_PX;
 /** `transcriptPendingMessageCollapsedLines` account default — the clamp a tombstone always paints. */
 const PENDING_QUEUE_COLLAPSED_LINES = PENDING_MESSAGE_COLLAPSED_LINES;
 
-function estimatePendingQueueTextPx(
-    message: Pick<PendingMessage, 'id' | 'text' | 'displayText' | 'localId' | 'createdAt' | 'rawRecord' | 'accountActor'>,
-    textLineHeightPx: number,
-    maxLines?: number,
-): number {
-    // The string the block renders (`PendingMessagesTranscriptBlock`); a message with a distinct
-    // display form is otherwise sized from text it never paints.
-    const rendered = prepareUserTextMessageBody(pendingMessageAsUserText(message)).text ?? '';
-    const lines = estimateWrappedLineCount(rendered);
+function readEstimatedPendingText(message: PendingMessage): string {
+    return prepareUserTextMessageBody(pendingMessageAsUserText(message)).text ?? '';
+}
+
+function estimatePendingQueueTextPx(text: string, textLineHeightPx: number, maxLines?: number): number {
+    const lines = estimateWrappedLineCount(text);
     return (maxLines === undefined ? lines : Math.min(lines, maxLines)) * textLineHeightPx;
 }
 
@@ -415,7 +413,9 @@ function estimatePendingQueueRowPx(
             scrollContentPx += estimatePendingFollowNoticeHeightPx(row, platformIsWeb, row.queueLength > 1)
                 + (lines - 1) * HAPPIER_TYPE_SCALE.label.lineHeight;
         } else {
-            scrollContentPx += PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX + estimatePendingQueueTextPx(pendingMessage, textLineHeightPx)
+            const text = readEstimatedPendingText(pendingMessage);
+            const maxLines = shouldClipPendingMessageText(row, index, text) ? PENDING_QUEUE_COLLAPSED_LINES : undefined;
+            scrollContentPx += PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX + estimatePendingQueueTextPx(text, textLineHeightPx, maxLines)
                 + estimatePendingQueueMediaPx(pendingMessage);
         }
         // No delivery state adds height: a blocked reason reads on the row's one status line (CALM-1110),
@@ -431,7 +431,7 @@ function estimatePendingQueueRowPx(
             const content = resolvePendingMessageContentPresentation(discardedMessage);
             scrollContentPx += (content.isHostInput ? estimatePendingFollowNoticeBodyHeightPx(content.needsYou)
                 + (content.followInput ? 0 : (estimateWrappedLineCount((discardedMessage.displayText ?? discardedMessage.text) ?? '') - 1) * HAPPIER_TYPE_SCALE.label.lineHeight)
-                : PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX + estimatePendingQueueTextPx(discardedMessage, textLineHeightPx, PENDING_QUEUE_COLLAPSED_LINES)
+                : PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX + estimatePendingQueueTextPx(readEstimatedPendingText(discardedMessage), textLineHeightPx, PENDING_QUEUE_COLLAPSED_LINES)
                     + estimatePendingQueueMediaPx(discardedMessage))
                 + resolvePendingMessageGapPx({
                     isLastInScrollContent: discardedIndex === item.discardedMessages.length - 1,
@@ -618,6 +618,9 @@ export function estimateTranscriptRowHeightFromContent(params: Readonly<{
     }
     if (item.kind === 'transcript-plan-step') {
         return params.runPitchPx + (params.runRowTrailingGapPx ?? 0);
+    }
+    if (item.kind === 'transcript-marker' && item.marker.type === 'results') {
+        return item.marker.results.length * ESTIMATE_RESULT_ROW_PX + ESTIMATE_RESULTS_AIR_PX + ESTIMATE_RESULTS_LINE_PX;
     }
     if (
         item.kind === 'pending-user-action'

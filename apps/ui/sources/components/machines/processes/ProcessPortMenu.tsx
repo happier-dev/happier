@@ -67,6 +67,14 @@ export const ProcessPortChip = React.memo(function ProcessPortChip(
 
   const entries = React.useMemo((): readonly PortEntry[] => {
     if (!open || !controller) return [];
+    const discoveryFailure = services?.discoveryFailure;
+    if (discoveryFailure) {
+      const { reason, retry } = discoveryFailure;
+      return retry
+        ? [{ id: 'retry-discovery', title: t('common.retry'), subtitle: reason, keepMenuOpen: true,
+            run: () => fireAndForget(retry(), { tag: 'MachineProcesses.portDiscovery' }) }]
+        : [{ id: 'discovery-unavailable', title: t('localServices.inventory.errorTitle'), subtitle: reason, disabled: true }];
+    }
     if (!services?.rows) {
       return [{ id: 'loading', title: t('common.loading'), disabled: true }];
     }
@@ -208,8 +216,9 @@ export const ProcessPortChip = React.memo(function ProcessPortChip(
 
   const onSelect = React.useCallback(
     (id: string) => {
-      setOpen(false);
-      entries.find((entry) => entry.id === id)?.run?.();
+      const entry = entries.find((entry) => entry.id === id);
+      if (!entry?.keepMenuOpen) setOpen(false);
+      entry?.run?.();
     },
     [entries],
   );

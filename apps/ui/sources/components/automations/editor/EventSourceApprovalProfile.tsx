@@ -29,7 +29,8 @@ export function EventSourceApprovalProfile({ scope, value, strangersCanWrite, on
     const outcome = name === undefined ? undefined
         : overridden === 'workflow' ? t('workflows.triggers.guided.profile.applies.runsFollowWorkflowInstead', { profile: name })
             : overridden === 'trigger' ? t('workflows.triggers.guided.profile.applies.runsFollowTriggersInstead', { profile: name })
-                : appliedId === undefined ? undefined : t('workflows.triggers.guided.profile.applies.runsFollowProfile', { profile: name });
+                : applied.profileId == null || applied.profileId === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID
+                    ? undefined : t('workflows.triggers.guided.profile.applies.runsFollowProfile', { profile: name });
     const existingSessionNotice = writesIntoExistingSession && value != null
         && resolveWorkflowApprovalProfileSelectionV1({ workflow, triggerSet, trigger: value, writesIntoExistingSession }).from !== 'workflow'
         ? value === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID

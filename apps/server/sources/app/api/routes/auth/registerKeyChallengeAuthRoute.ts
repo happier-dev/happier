@@ -34,6 +34,7 @@ import { FreshAccountProvisionAbort, provisionFreshAccountInTx } from "@/app/aut
 import {
     isEffectiveHomeAuthMethodActionEnabled,
     isEffectiveHomeAuthMethodActionEnabledInTx,
+    isResolvedHomeAuthMethodActionEnabled,
     resolveEffectiveHomeAuthMethodsInTx,
 } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { isAccountProvisionModePermittedByHomePolicy } from "@/app/auth/methods/effectiveAuthMethods";
@@ -116,20 +117,19 @@ export function registerKeyChallengeAuthRoute(app: Fastify): void {
         redeemPath: "/v1/auth",
         tokenKind: "account",
     });
-    // Directory recovery-key admission is not the native Home password
-    // finalizer. Retain its deployment restriction while the shared Home
-    // protocol remains reachable for independently enabled native admission.
-    if (readAuthFeatureEnv(process.env).loginKeyChallengeEnabled) {
-        registerKeyChallengeAuthRoutesForPurpose(app, {
-            challengePath: "/v1/auth/account-directory/challenge",
-            redeemPath: "/v1/auth/account-directory",
-            tokenKind: "account_directory",
-        });
-    }
+    // With key login off, the Directory offers no challenge of its own and its
+    // redemption admits only the one a verified password unlock issued.
+    const keyLoginEnabled = readAuthFeatureEnv(process.env).loginKeyChallengeEnabled;
+    registerKeyChallengeAuthRoutesForPurpose(app, {
+        ...(keyLoginEnabled ? { challengePath: "/v1/auth/account-directory/challenge" } : { passwordProofOnly: true as const }),
+        redeemPath: "/v1/auth/account-directory",
+        tokenKind: "account_directory",
+    });
 }
 
 type KeyChallengeRoutePurpose = Readonly<{
-    challengePath: string;
+    challengePath?: string;
+    passwordProofOnly?: true;
     redeemPath: string;
     tokenKind: "account" | "account_directory";
 }>;
@@ -138,7 +138,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
     app: Fastify,
     purpose: KeyChallengeRoutePurpose,
 ): void {
-    app.post(purpose.challengePath, {
+    if (purpose.challengePath) app.post(purpose.challengePath, {
         config: {
             rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.keyChallenge.issue"),
         },
@@ -240,6 +240,9 @@ function registerKeyChallengeAuthRoutesForPurpose(
         // holding only the recovery secret cannot mint password provenance.
         const verifiedNativePasswordEvidence: VerifiedNativePasswordEvidenceV1 | null =
             decodeVerifiedNativePasswordEvidenceV1(challenge.verifiedNativeMethodId);
+        if (purpose.passwordProofOnly && (!verifiedNativePasswordEvidence || !authRequest.expectedAccountId)) {
+            return reply.code(403).send({ error: "method_not_available" });
+        }
         const challengeId = challenge.id;
         const challengeExpectedAccountId = challenge.expectedAccountId;
         const publicKeyHex = privacyKit.encodeHex(publicKey);
@@ -325,7 +328,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
 
         async function prepareDirectorySignInHome() {
             if (purpose.tokenKind !== "account_directory") return null;
-            const preparation = await prepareSameServiceHomeEntry({});
+            const preparation = await prepareSameServiceHomeEntry({ env: requestHomeEnv });
             if (preparation.status === "not_dual_role" && preparation.reason === "server_identity_mismatch") {
                 throw new Error("Same-service Home descriptor identity mismatch");
             }
@@ -383,10 +386,12 @@ function registerKeyChallengeAuthRoutesForPurpose(
             const valid = renewsAccountCredential ? await auth.verifyTokenForRoute(bearer) : null;
             const incumbent = valid
                 ?? (renewsAccountCredential ? await auth.verifyExpiredAccountTokenForKeyChallengeReplacement(bearer) : null);
-            if (bearer && (!incumbent || incumbent.userId !== expectedAccount.id || incumbent.authTokenKind !== "account")) {
+            const keptSignIn = renewsAccountCredential && !incumbent
+                ? await auth.readKeptSignInOfUnverifiableBearer(bearer, expectedAccount.id) : null;
+            if (bearer && !keptSignIn && (!incumbent || incumbent.userId !== expectedAccount.id || incumbent.authTokenKind !== "account")) {
                 return reply.code(401).send({ error: "Invalid token" });
             }
-            const signIn = incumbent
+            const signIn = keptSignIn ? { replaces: keptSignIn } : incumbent
                 ? { replaces: { signInId: incumbent.signIn?.id, tokenEpoch: incumbent.tokenEpoch } }
                 : "new" as const;
             const directoryHome = await prepareDirectorySignInHome();
@@ -395,7 +400,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
                 token = await inTx(async (tx) => {
                     await acquireAccountSessionOwnerMetadataFenceInTx(tx, expectedAccount.id,
                         directoryHome?.status === "ready" ? "exclusive" : "content");
-                    const passwordIdentity = purpose.tokenKind === "account" && verifiedNativePasswordEvidence !== null
+                    const passwordIdentity = verifiedNativePasswordEvidence !== null
                         ? await tx.accountIdentity.findUnique({
                             where: { accountId_provider: { accountId: expectedAccount.id, provider: "email" } },
                             select: { id: true, account: { select: { AccountPasswordCredential: { select: { revision: true } } } } },
@@ -408,12 +413,19 @@ function registerKeyChallengeAuthRoutesForPurpose(
                         && challengeExpectedAccountId === expectedAccount.id
                             ? "email_password"
                             : "key_challenge";
-                    if (purpose.tokenKind === "account" && !await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
-                        env: requestHomeEnv,
-                        methodId: verifiedMethodId,
-                        actionId: "login",
-                        mode: "keyed",
-                    })) return null;
+                    if (purpose.passwordProofOnly && verifiedMethodId !== "email_password") return null;
+                    let methodEnabled = true;
+                    if (purpose.tokenKind === "account") {
+                        const methods = await resolveEffectiveHomeAuthMethodsInTx(tx, { env: requestHomeEnv });
+                        if (methods.status !== "ready") return null;
+                        methodEnabled = isResolvedHomeAuthMethodActionEnabled(methods, {
+                            methodId: verifiedMethodId, actionId: "login", mode: "keyed",
+                        });
+                        // Only the ordinary verifier's current sign-in can renew when key login is off.
+                        if (!methodEnabled && !(verifiedMethodId === "key_challenge" && (valid?.signIn || valid?.legacySignIn))) {
+                            return null;
+                        }
+                    }
                     const claimed = await claimAccountProofInTx(tx, expectedAccount.id);
                     if (claimed.encryptionMode !== expectedAccount.encryptionMode) throw new InvalidAccountKeyChallengeProof();
                     if (contentKeyBinding === null && claimed.encryptionMode === "e2ee") {
@@ -425,15 +437,15 @@ function registerKeyChallengeAuthRoutesForPurpose(
                         await ensureSameServiceHomeEntryInTx(tx, { accountId: expectedAccount.id, preparation: directoryHome });
                     }
                     // A renewal keeps the sign-ins its still valid predecessor proved, a Team's company sign-in among them.
-                    const proved = { kind: "home_method", methodId: verifiedMethodId } as const;
+                    const proved = methodEnabled ? [{ kind: "home_method", methodId: verifiedMethodId } as const] : [];
                     const kept = valid?.authenticationEvidence?.filter(item => item.kind !== "home_method" || item.methodId !== verifiedMethodId) ?? [];
-                    const authenticationEvidence = kept.length === 0 ? [proved] : await mergeCurrentAuthenticationEvidenceInTx(tx, {
-                        env: requestHomeEnv, accountId: expectedAccount.id, initiating: kept, newlyVerified: [proved],
+                    const authenticationEvidence = kept.length === 0 ? proved : await mergeCurrentAuthenticationEvidenceInTx(tx, {
+                        env: requestHomeEnv, accountId: expectedAccount.id, initiating: kept, newlyVerified: proved,
                     });
                     return auth.createKeyChallengeTokenInTx(tx, expectedAccount.id, undefined, { signIn, signInMethod: verifiedMethodId,
                         kind: tokenKind,
                         authority: AUTH_TOKEN_KIND_AUTHORITIES[tokenKind],
-                        authenticationEvidence,
+                        ...(authenticationEvidence.length > 0 ? { authenticationEvidence } : {}),
                     });
                 }, {
                     // Credential proof and current Home login policy must describe one token-admission snapshot.
@@ -558,15 +570,20 @@ function registerKeyChallengeAuthRoutesForPurpose(
                     if (!provisionAction?.enabled || provisionAction.mode !== "keyed") {
                         throw new Error("signup-disabled");
                     }
-                    // The effective decision that admitted this request also says which mode the
-                    // Home wants. The deployment default stands only where the Home names no mode
-                    // and permits that default.
+                    // A new Directory Account key always protects an encrypted
+                    // Account. A regular Home key challenge retains its existing default.
                     const homePolicy = homeAuthenticationPolicy.authentication;
                     const homeDecidesMode = (homePolicy.status === "narrowed"
                             && homePolicy.policy.recommendedProvisioningMode !== undefined)
                         || !isAccountProvisionModePermittedByHomePolicy(homePolicy, effectiveDefaultEncryptionMode);
-                    const freshEncryptionMode = (homeDecidesMode ? keyChallengeDecision?.recommendedProvisionMode : null)
-                        ?? effectiveDefaultEncryptionMode;
+                    if (purpose.tokenKind === "account_directory"
+                        && !keyChallengeDecision?.allowedProvisionModes.includes("e2ee")) {
+                        throw new Error("signup-disabled");
+                    }
+                    const freshEncryptionMode = purpose.tokenKind === "account_directory"
+                        ? "e2ee"
+                        : (homeDecidesMode ? keyChallengeDecision?.recommendedProvisionMode : null)
+                            ?? effectiveDefaultEncryptionMode;
                     if (freshEncryptionMode === "e2ee" && !contentKeyBinding) {
                         throw new Error("content_public_key_required");
                     }

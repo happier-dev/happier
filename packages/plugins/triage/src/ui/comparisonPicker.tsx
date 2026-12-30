@@ -9,10 +9,12 @@ import { projectTriagePickerCorpusFacts } from '../composer/pickerFacts.js';
 import { buildTriagePickerView, requestTriagePickerRefresh } from '../composer/pickerModel.js';
 import { deriveTriageComposerEntryAttachmentKey } from '../composer/attachmentValue.js';
 import type { TriageListRowV1 } from '../projection/listWindow.js';
+import { planTriageListContinuationV1 } from './list/continuation.js';
 import { useTriageListWindow } from './window/useTriageListWindow.js';
 import { readTriageSelectedObservationV1 } from './window/selectedObservation.js';
 import { useTriageRefreshEligibilityNowV1 } from './window/refreshEligibilityClock.js';
 import { readTriageSourceGetOperationV1, resolveTriageSourceWorkflowSubjectV1 } from './detail/sourceSurface.js';
+import { TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../sourceResourceFailure.js';
 import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryResultV1Schema } from '../actions/reobserveEntryProtocol.js';
 import { TriagePickerHead, TriagePickerRow, resolvePickerStateLabel, resolvePacingReasonDescription, useTriagePickerSnapshot } from '../composer/entryPicker.js';
 import { bindTriageMountedUiActions } from './mountedActions.js';
@@ -24,7 +26,7 @@ function useComparisonSelection() {
   const host = usePluginHostApi();
   const context = useSurfaceContext();
   const [busy, setBusy] = React.useState(false);
-  const [failed, setFailed] = React.useState(false);
+  const [failed, setFailed] = React.useState<boolean | 'contentWithheld'>(false);
   const attempt = React.useRef<AbortController | null>(null);
   React.useEffect(() => () => { attempt.current?.abort(); }, []);
   const reset = () => {
@@ -58,6 +60,10 @@ function useComparisonSelection() {
       ));
       if (controller.signal.aborted) return { status: 'unavailable' };
       if (!reobserved.success) { setFailed(true); return { status: 'rejected' }; }
+      if (reobserved.data.kind === 'present_content_withheld') {
+        setFailed('contentWithheld');
+        return { status: 'unavailable' };
+      }
       if (reobserved.data.kind === 'unavailable' || reobserved.data.kind === 'invalidCaller') {
         setFailed(true);
         return { status: 'unavailable' };
@@ -101,6 +107,8 @@ function TriageComparisonPicker(context: RenderContext) {
   const view = buildTriagePickerView({ facts: { ...facts, rows: pullRequests }, query, attached: [] });
   const row = view.rows.some(candidate => candidate.id === selectedKey)
     ? retained.window?.rows.find(candidate => deriveTriageComposerEntryAttachmentKey(candidate.entryRef) === selectedKey) : undefined;
+  const continuation = planTriageListContinuationV1({ section: 'entries', state: window.snapshot.loadMore, text });
+  const continuationAction = continuation.busy ? undefined : continuation.actionLabel;
   const runMountedOperation = async (operation: TriageMountedUiOperationV1, signal: AbortSignal): Promise<TriageMountedUiResultV1> => {
     if (signal.aborted) return { status: 'unavailable' };
     if (operation.kind === 'setPickerQuery') { changeQuery(operation.query); return { status: 'applied' }; }
@@ -110,7 +118,7 @@ function TriageComparisonPicker(context: RenderContext) {
       return { status: 'applied' };
     }
     if (operation.kind === 'loadMore' && operation.section === 'entries') {
-      if (window.snapshot.loadMore?.kind !== 'available') return { status: 'unavailable' };
+      if (!continuationAction) return { status: 'unavailable' };
       await window.loadMore();
       return { status: 'applied' };
     }
@@ -128,7 +136,6 @@ function TriageComparisonPicker(context: RenderContext) {
     sharedScope, mountId, (operation, signal) => mountedOperationRef.current(operation, signal),
   ), [mountId, sharedScope, activity.active]);
   const refreshAvailable = requestTriagePickerRefresh(view).status === 'invoke';
-  const moreAvailable = window.snapshot.loadMore?.kind === 'available';
   const currentUiContext = React.useMemo<PluginUiContextEnrichmentV1>(() => {
     const commands: NonNullable<PluginUiContextEnrichmentV1['commands']> = [
       { title: text('plugins.triage.comparison.search', 'Search pull requests'),
@@ -139,7 +146,7 @@ function TriageComparisonPicker(context: RenderContext) {
       kind: 'executeAction', action: TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1,
       input: { mountId, operation: { kind: 'refresh' } },
     } });
-    if (moreAvailable) commands.push({ title: text('plugins.triage.surface.loadMore', 'Load more'), command: {
+    if (continuationAction) commands.push({ title: continuationAction, command: {
       kind: 'executeAction', action: TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1,
       input: { mountId, operation: { kind: 'loadMore', section: 'entries' } },
     } });
@@ -148,7 +155,7 @@ function TriageComparisonPicker(context: RenderContext) {
     return { detail: { view: 'comparison-picker', mountedAction: {
       action: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1 }, mountId,
     } }, commands };
-  }, [mountId, view.rows, refreshAvailable, moreAvailable, text]);
+  }, [mountId, view.rows, refreshAvailable, continuationAction, text]);
   useTriageCurrentUiContextPublication(context.hostApi, currentUiContext);
   const stateReason = view.refresh.kind === 'blockedUntil' ? resolvePacingReasonDescription(text, view.refresh.reason)
     : view.health.length > 0 ? `${text('plugins.triage.surface.failure.some', 'Some sources could not be read')}: ${view.health.map(item => item.displayName).join(', ')}`
@@ -158,7 +165,8 @@ function TriageComparisonPicker(context: RenderContext) {
   const choice = row ? <Stack gap="small">
     <Button titleKey="plugins.triage.comparison.choose" title="Choose comparison" variant="primary" busy={selection.busy}
       disabled={!choiceAvailable || selection.busy} onPress={async () => { await selection.choose(row); }} />
-    {selection.failed || !choiceAvailable ? <Status tone="warning"
+    {selection.failed === 'contentWithheld' ? <Status tone="warning"
+      labelKey="plugins.triage.internal.contentWithheld" label={TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1} /> : selection.failed || !choiceAvailable ? <Status tone="warning"
       labelKey="plugins.triage.surface.comparisonUnavailable" label="This source cannot open a comparison for this pull request." /> : null}
   </Stack> : null;
   if (launch?.inputType.pluginId !== TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1
@@ -175,8 +183,8 @@ function TriageComparisonPicker(context: RenderContext) {
       empty={view.state.kind === 'refreshing' ? <PageLoadingRows testID="triage-comparison-loading" /> : <EmptyState title={view.state.kind === 'empty'
         ? text('plugins.triage.comparison.empty', 'No pull requests to compare') : resolvePickerStateLabel(text, view.state.kind)}
         descriptionKey="plugins.triage.picker.refreshRemedy" description="Refresh to read your connected sources." />} />
-    {window.snapshot.loadMore?.kind === 'available' ? <Button titleKey="plugins.triage.surface.loadMore" title="Load more"
-      variant="plain" onPress={() => window.loadMore()} /> : null}
+    {continuation.actionLabel ? <Button title={continuation.actionLabel} busy={continuation.busy}
+      disabled={!continuationAction} variant="plain" onPress={() => window.loadMore()} /> : null}
     {choice ? <PagePinnedBar fallback={choice}>{choice}</PagePinnedBar> : null}
   </Stack>;
 }

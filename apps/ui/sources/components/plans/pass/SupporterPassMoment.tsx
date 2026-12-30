@@ -8,9 +8,6 @@ import Animated, {
     interpolate,
     useAnimatedStyle,
     useSharedValue,
-    withDelay,
-    withRepeat,
-    withSequence,
     withTiming,
     type SharedValue,
 } from 'react-native-reanimated';
@@ -21,7 +18,6 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { reanimatedMotionTokens as motionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
 import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
-import { useHostActivelyViewedEffect } from '@/utils/runtime/useHostActivelyViewed';
 
 import { SupporterPass, type SupporterPassIdentity } from './SupporterPass';
 
@@ -39,9 +35,6 @@ const FLIGHT_TAIL = 0.1;
 /** How far past the stage edge a flight starts, so it enters already moving. */
 const EDGE_OVERSHOOT_PX = 24;
 const GOLDEN_RATIO_FRACTION = 0.618034;
-/** One full breath of the resting float, up and back. */
-const FLOAT_HALF_MS = 3_200;
-const FLOAT_RISE_PX = 5;
 const TILT_MAX_DEG = { x: 7, y: 9 };
 /** How far either side of the pass the flights start; a wider sheet clips them at its own edge. */
 const SHEET_FLIGHT_HALF_WIDTH_MAX_PX = 380;
@@ -157,7 +150,7 @@ const AssemblingFlight = React.memo(function AssemblingFlight(props: Readonly<{ 
 
 /**
  * The signature moment of a Supporter thank-you: the pass assembles from gold digits and light, turns over to the
- * person's number, then rests as an object that floats and leans toward the pointer. It owns its whole timeline, so
+ * person's number, then rests and can lean toward the pointer. It owns its whole timeline, so
  * the sheet can stand it in its rail or, on a phone, over the words. Under reduced motion nothing travels: the pass
  * fades in, cross-fades to its number and rests still.
  */
@@ -196,12 +189,9 @@ export function SupporterPassMoment(props: Readonly<{
 
     const assemble = useSharedValue(animate ? 0 : 1);
     const stage = useSharedValue(0);
-    // 0.5 is the float's rest: level and centred. It breathes between 0 and 1 once the pass lands.
-    const float = useSharedValue(0.5);
     const tiltX = useSharedValue(0);
     const tiltY = useSharedValue(0);
 
-    const floatStartedRef = React.useRef(false);
     React.useEffect(() => {
         stage.value = withTiming(1, { duration: motionTokens.durationMs.slow, easing: motionTokens.easing.standard });
         if (!animate) return undefined;
@@ -211,25 +201,6 @@ export function SupporterPassMoment(props: Readonly<{
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
-
-    // Pause the perpetual resting float whenever the app is backgrounded or inactive, without re-rendering.
-    useHostActivelyViewedEffect((viewed) => {
-        if (!animate || !viewed) {
-            cancelAnimation(float);
-            return undefined;
-        }
-        const delayMs = floatStartedRef.current ? 0 : PASS_ASSEMBLE_MS + PASS_TURN_MS;
-        floatStartedRef.current = true;
-        const breathe = { duration: FLOAT_HALF_MS, easing: Easing.inOut(Easing.sin) };
-        const loop = withRepeat(
-            withSequence(withTiming(1, breathe), withTiming(0, breathe)),
-            -1,
-        );
-        float.value = delayMs > 0 ? withDelay(delayMs, loop) : loop;
-        return () => {
-            cancelAnimation(float);
-        };
-    }, [animate, float]);
 
     // Pointer tilt: desktop and web only, where a pointer hovers without pressing. The pass leans toward the pointer a
     // few degrees and settles flat when it leaves. Its place is read once as the pointer arrives, and each move writes
@@ -258,27 +229,24 @@ export function SupporterPassMoment(props: Readonly<{
     const stageStyle = useAnimatedStyle(() => ({ opacity: stage.value }), [stage]);
     const passStyle = useAnimatedStyle(() => {
         const materialize = interpolate(assemble.value, [0.4, 0.95], [0, 1], Extrapolation.CLAMP);
-        const breath = float.value * 2 - 1;
         return {
             opacity: materialize,
             transform: [
                 { perspective: 1100 },
-                { translateY: -breath * FLOAT_RISE_PX },
-                { rotateX: `${tiltX.value + breath * 1.4}deg` },
+                { rotateX: `${tiltX.value}deg` },
                 { rotateY: `${tiltY.value}deg` },
-                { rotateZ: `${breath * 0.6}deg` },
                 { scale: 0.9 + materialize * 0.1 },
             ],
         };
-    }, [assemble, float, tiltX, tiltY]);
+    }, [assemble, tiltX, tiltY]);
     // A light band across the face that slides with the tilt, like a print catching the lamp.
     const sheenStyle = useAnimatedStyle(() => ({
         opacity: interpolate(Math.abs(tiltY.value) + Math.abs(tiltX.value), [0, 10], [0.08, 0.32], Extrapolation.CLAMP),
         transform: [{ translateX: tiltY.value * 7 }, { translateY: -tiltX.value * 5 }],
     }), [tiltX, tiltY]);
     const glowStyle = useAnimatedStyle(() => ({
-        opacity: interpolate(assemble.value, [0.3, 1], [0, 1], Extrapolation.CLAMP) * (0.85 + float.value * 0.15),
-    }), [assemble, float]);
+        opacity: interpolate(assemble.value, [0.3, 1], [0, 1], Extrapolation.CLAMP) * 0.925,
+    }), [assemble]);
     const gold = theme.colors.supporter.accent;
     const glowSize = passWidth * 2;
     const passRadius = passWidth * 0.069;

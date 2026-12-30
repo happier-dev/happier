@@ -417,8 +417,13 @@ export async function listAzureDevOpsIterationChanges(
       return headOid === null ? unavailable(malformedPullRequest()) : { kind: 'pullRequestHead', headOid,
         locator: { providerId: AZURE_DEVOPS_SCM_HOSTING_PROVIDER_LOCAL_ID, repository, number: proof.row.pullRequestId } };
     }
+    const revision = comparison === true
+      ? { baseOid: proof.row.lastMergeTargetCommitId, headOid: proof.row.lastMergeSourceCommitId }
+      : comparison;
+    if (!revision.baseOid || !revision.headOid) return unavailable(malformedPullRequest());
     return await readAzureComparison({
-      address: authorized.address, repository, row: proof.row, revision: comparison,
+      address: authorized.address, repository, row: proof.row,
+      revision: { baseOid: revision.baseOid, headOid: revision.headOid },
       url: projectAzurePullRequestLocator(repository, proof.scope.repository.webUrl, String(proof.row.pullRequestId)).webUrl,
     }, authorized.dependencies);
   }

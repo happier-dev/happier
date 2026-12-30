@@ -12,7 +12,7 @@ import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contribut
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
-import { ConnectedAccountActionFormSelectionV1Schema, qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import { ConnectedAccountActionFormOwnOrTeamSelectionV1Schema, qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { isConnectedAccountSignedOut, parseDisplayableCredentialHealthStatus } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
 import type { MachineRetentionDefaultsV1, MachineRetentionOverrideV1 } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
@@ -216,23 +216,27 @@ export function createManagedConfiguratorDraft(input: Pick<ManagedConfiguratorDr
         options: null, selected: null, optionStatus: 'loading',
         choicesSchema: createPluginJsonSchemaZodValueAdapter(input.provisioner.descriptor.launchSchema) };
 }
-/** Authoring validates the declared recipe without claiming a native availability or options review. */
-export function managedConfiguratorPresetLaunch(draft: ManagedConfiguratorDraft, input: Readonly<Record<string, unknown>>): ValidatedLaunchSnapshotV1 | null {
-    if (!draft.name.trim()) return null;
-    const choices = draft.choicesSchema.safeParse(input);
-    if (!choices.success) return null;
+type LaunchField = Readonly<{ path: string; required: boolean; title: string }>;
+
+/** Authoring validates the current recipe independently of the provider's last options answer. */
+export function managedConfiguratorPresetLaunch(draft: ManagedConfiguratorDraft, input: Readonly<Record<string, unknown>>,
+    fields: readonly LaunchField[], requiredLaunchPaths: ReadonlySet<string>): Readonly<{ launch: ValidatedLaunchSnapshotV1 | null; missingField?: LaunchField }> {
+    const choices = draft.choicesSchema.safeParse(draft.optionsSelectors === undefined ? input : withoutBlankFields(input, fields));
+    const missingField = fields.find(field => field.required && isBlankInput(readInputPath(input, field.path))
+        && (requiredLaunchPaths.has(field.path) || !choices.success));
+    if (missingField) return { launch: null, missingField };
+    if (!choices.success || !draft.name.trim()) return { launch: null };
     const launch = ValidatedLaunchSnapshotV1Schema.safeParse({ provider: draft.provisioner.contribution,
         schemaVersion: draft.provisioner.descriptor.schemaVersion, name: draft.name, choices: choices.data,
         ...(draft.credentials?.length ? { credentials: draft.credentials } : {}) });
-    return launch.success ? launch.data : null;
+    return { launch: launch.success ? launch.data : null };
 }
-/** An optional field the person emptied was never entered: the provider is asked without it. A required one stays, so the form stays incomplete. */
-function withoutBlankOptionalFields(input: Readonly<Record<string, unknown>>, hints?: InputHints): Readonly<Record<string, unknown>> {
-    if (!hints) return input;
+/** A cleared choice is absent in the recipe. A declared launch may require it or admit a different branch. */
+function withoutBlankFields(input: Readonly<Record<string, unknown>>,
+    fields: readonly Pick<LaunchField, 'path'>[]): Readonly<Record<string, unknown>> {
     let next = input;
-    for (const field of resolveEffectiveInputFields({ inputHints: hints }, input, { includeHidden: true })) {
-        const value = readInputPath(next, field.path);
-        if (!field.required && value !== undefined && isBlankInput(value)) next = removeActionInputPath(next, field.path);
+    for (const field of fields) {
+        if (isBlankInput(readInputPath(next, field.path))) next = removeActionInputPath(next, field.path);
     }
     return next;
 }
@@ -244,7 +248,9 @@ export function managedConfiguratorOptionsSelectors(draft: ManagedConfiguratorDr
     const schema = authorsLaunch ? createStoredReadSchema(declared) : declared;
     // A fresh launch starts from the provider's declared field defaults; a saved one reads only what it stored.
     const seeded = (value: Readonly<Record<string, unknown>>) => hints ? seedInputByFieldHints({ inputHints: hints }, value) : value;
-    const parsed = draft.optionsSelectors !== undefined ? schema.safeParse(withoutBlankOptionalFields(seeded(draft.optionsSelectors), hints))
+    const authored = draft.optionsSelectors === undefined ? undefined : seeded(draft.optionsSelectors);
+    const parsed = authored !== undefined ? schema.safeParse(withoutBlankFields(authored,
+        resolveEffectiveInputFields({ inputHints: hints }, authored, { includeHidden: true }).filter(field => !field.required)))
         : draft.preset && draft.selected ? createStoredReadSchema(schema).safeParse(draft.selected.launch)
             : schema.safeParse(seeded({}));
     return parsed.success ? PluginJsonValueV2Schema.parse(parsed.data) : null;
@@ -305,7 +311,7 @@ export function managedConfiguratorSoleUsableCredential(entry: ManagedCredential
     const ref = 'accountId' in value ? value as QualifiedConnectedAccountRef : null;
     const account = ref ? accounts.find(candidate => sameQualifiedConnectedAccountRef(candidate.ref, ref)) : undefined;
     const status = parseDisplayableCredentialHealthStatus(account?.status);
-    const parsed = ConnectedAccountActionFormSelectionV1Schema.safeParse(value);
+    const parsed = ConnectedAccountActionFormOwnOrTeamSelectionV1Schema.safeParse(value);
     if (!parsed.success || status !== null && isConnectedAccountSignedOut(status)) return undefined;
     return createManagedCredentialSelectionV1(entry.purpose, parsed.data);
 }

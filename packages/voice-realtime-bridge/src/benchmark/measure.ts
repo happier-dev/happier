@@ -2,8 +2,11 @@ import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import WebSocket from 'ws';
+import { estimateUsageModelCost } from '@happier-dev/protocol/usage/usageCost';
+import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import { createVoiceRealtimeBridge, type Llm, type Stt } from '../index.js';
 import { record, string, type TtsSession } from '../adapters.js';
+import type { AccumulatedLlmUsage } from '../usage.js';
 import { bargeCases, corpus, expectedTools } from './corpus.js';
 
 export const gates = { firstAudioP95Ms: 1500, allInUsdPerMinute: 0.03, bargeInP95Ms: 250 };
@@ -17,7 +20,17 @@ const instructions = 'Reply in the user’s language. Only call the provided too
 type Scenario = typeof corpus[number];
 type Costs = { stt: number; llm: number; tts: number; cpuBandwidth: number };
 export type Usage = { asrOpenMs: number; audioInputMs: number; input: number; output: number; cached: number; ttsChars: number; ttsAudioMs: number };
-type Providers = { stt: Stt; llm: Llm; tts: TtsSession };
+export function estimateBenchmarkModelCost(model: string, usage: Usage): number | undefined {
+  return estimateUsageModelCost(model.replace(/^models\//, ''), {
+    input: usage.input - usage.cached,
+    output: usage.output,
+    cacheRead: usage.cached,
+    cacheWrite: 0,
+    reasoning: null,
+    total: usage.input + usage.output,
+  }, bundledUsageModelPriceCatalog)?.total;
+}
+type Providers = { stt: Stt; llm: Llm; tts: TtsSession; nativeGemini?: boolean };
 type Sample = {
   firstAudio: number; stt: number; llm: number; tts: number; tool?: number; toolOk?: boolean;
   barge?: number; wer: number; termHits: number; termTotal: number; sessionMs: number; usage: Usage;
@@ -47,6 +60,7 @@ async function measureTurn(scenario: Scenario, pcm: Buffer, interruption: Buffer
   const start = performance.now();
   const exp = (Date.now() + timeoutMs) / 1000;
   const bridge = createVoiceRealtimeBridge({
+    ...(providers.nativeGemini ? { nativeGemini: { pricedMedia: false } } : {}),
     claimLease: async () => ({ ok: true, reservedSeconds: Math.ceil(timeoutMs / 1000) }),
     heartbeatLease: async () => {},
     closeLease: async () => {},
@@ -60,14 +74,18 @@ async function measureTurn(scenario: Scenario, pcm: Buffer, interruption: Buffer
       return { ...session, close() { usage.asrOpenMs += performance.now() - connected; session.close(); } };
     },
     async *llm(messages, definitions, signal, maxOutputTokens) {
+      let finalUsage: AccumulatedLlmUsage | undefined;
       for await (const event of providers.llm(messages, definitions, signal, maxOutputTokens)) {
         if (!firstToken && ('text' in event || 'firstToolDelta' in event || 'calls' in event)) firstToken = performance.now();
-        if ('usage' in event) {
-          usage.input += event.usage.input;
-          usage.output += event.usage.output;
-          usage.cached += event.usage.cached;
+        if ('usage' in event && event.usage.output !== undefined) {
+          finalUsage = { ...event.usage, output: event.usage.output };
         }
         yield event;
+      }
+      if (!signal.aborted && finalUsage) {
+        usage.input += finalUsage.input;
+        usage.output += finalUsage.output;
+        usage.cached += finalUsage.cached;
       }
     },
     ttsForPersona: () => ({
@@ -189,7 +207,7 @@ export async function runCorpus(options: {
   concurrency: number;
   rounds: number;
   timeoutMs: number;
-  estimateCost?: (usage: Usage, elapsedMinutes: number) => Costs;
+  estimateCost?: (usage: Usage, elapsedMinutes: number) => Costs | undefined;
 }) {
   const cases = Array.from({ length: options.rounds }, () => [
     ...corpus.map(scenario => ({ scenario, barge: false })),

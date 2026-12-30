@@ -3,6 +3,7 @@ import { useShellColumnVisibility, writeShellColumnVisibility } from '@/sync/dom
 import * as React from 'react';
 import { Stack, usePathname } from 'expo-router';
 import { View, Platform } from 'react-native';
+import { hapticsLight } from '@/components/ui/theme/haptics';
 import { useActiveServerAccountScope, useLocalSetting, useStorage, useAccountInventoryDemand } from '@/sync/domains/state/storage';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import type { StorageState } from '@/sync/store/types';
@@ -255,7 +256,6 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
     const expoPathname = workspaceWorkflowEditor === null ? usePathname() : null;
     const workflowEditor = (workspaceWorkflowEditor ?? selectWorkflowEditor(expoPathname)) === true
         && catalog.some((destination) => destination.id === 'workflows');
-    const column = workflowEditor ? builtinAppShellColumn('workflows') : location.column;
     const resolvePeekColumn = React.useCallback((destinationId: string): AppShellShownColumn | null => {
         const destination = catalog.find((candidate) => candidate.id === destinationId);
         return destination ? resolveAppRailEntryColumn(destination) : null;
@@ -319,9 +319,19 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
     const navigationRowsOffer = React.useMemo<HappierColumnOffer<React.ReactNode> | null>(() => presentation === 'sidebarTop'
         ? { value: <SidebarNavigationLead store={navigationModelStore} position={navigationScrollPosition} />, claim: claimNavigationRows } : null,
     [claimNavigationRows, navigationModelStore, presentation]);
+    const settingsNavSidebarEnabled = useLocalSetting('settingsNavSidebarEnabled');
+    const destinationColumn = workflowEditor ? builtinAppShellColumn('workflows') : location.column;
+    const column: AppShellColumnModel = destinationColumn.kind === 'builtin'
+        && destinationColumn.id === 'settings' && settingsNavSidebarEnabled === false
+        ? { kind: 'none' }
+        : destinationColumn;
     const navigationColumn = !railShown && column.kind === 'none' ? SESSIONS_COLUMN : column;
     const [dragSidebarWidthPx, setDragSidebarWidthPx] = React.useState<number | null>(null);
     const [sidebarCollapseArmed, setSidebarCollapseArmed] = React.useState(false);
+    const onSidebarCollapseArmedChange = React.useCallback((armed: boolean) => {
+        setSidebarCollapseArmed(armed);
+        if (armed && Platform.OS === 'ios' && Platform.isPad) void hapticsLight();
+    }, []);
     const [sidebarOvershootPx, setSidebarOvershootPx] = React.useState(0);
 
     const stopScrollEventPropagationOnWeb = React.useCallback((event: { stopPropagation?: () => void }) => {
@@ -340,7 +350,8 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
     const railWidthPx = railShown ? APP_RAIL_WIDTH_PX : 0;
     const foldWidthPx = resolveFoldAlignedSidebarWidthPx({
         foldMetrics,
-        sidebarStartPx: horizontalSafeArea.left + railWidthPx,
+        horizontalSafeArea,
+        railWidthPx: showSidebar ? railWidthPx : 0,
     });
     const editorWidthWithList = windowWidth - horizontalSafeArea.left - horizontalSafeArea.right
         - railWidthPx - (foldWidthPx ?? effectiveSidebarWidthPx) - 2 * APP_SHELL_SHEET_INSET_PX;
@@ -420,7 +431,7 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
             onDragWidthPx={handleSidebarWidthDrag}
             onCommitWidthPx={handleSidebarWidthCommit}
             collapse
-            onCollapseArmedChange={setSidebarCollapseArmed}
+            onCollapseArmedChange={onSidebarCollapseArmedChange}
             onCollapse={handleSidebarCollapse}
             onResetRequest={handleSidebarWidthReset}
             // The column is the navigation landmark, its resize handle included.

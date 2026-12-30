@@ -2,7 +2,12 @@ import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierItemGroupBehavior, HappierPressable, useHappierItemGroupItemBehavior } from '@happier-dev/plugin-ui/presentation';
-import type { InteractionTransientChoiceSelectionV1, InteractionTransientQuestionAnswerV1, InteractionTransientQuestionV1 } from '@happier-dev/protocol/plugins/interactions/transientV1';
+import {
+    areInteractionTransientQuestionAnswersValidV1,
+    type InteractionTransientChoiceSelectionV1,
+    type InteractionTransientQuestionAnswerV1,
+    type InteractionTransientQuestionV1,
+} from '@happier-dev/protocol/plugins/interactions/transientV1';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -63,20 +68,6 @@ function isChoiceSelected(
     }
     return answer?.kind === 'multipleChoice'
         && answer.answers.some((item) => item.kind === 'choice' && item.choiceId === choiceId);
-}
-
-function hasRequiredAnswer(
-    question: InteractionTransientQuestionV1,
-    answer: InteractionTransientQuestionAnswerV1 | undefined,
-): boolean {
-    if (!question.required) return true;
-    if (question.type === 'text') return answer?.kind === 'text' && answer.value.trim().length > 0;
-    if (question.type === 'singleChoice') {
-        return answer?.kind === 'singleChoice'
-            && (answer.answer.kind === 'choice' || answer.answer.value.trim().length > 0);
-    }
-    return answer?.kind === 'multipleChoice'
-        && answer.answers.some((item) => item.kind === 'choice' || item.value.trim().length > 0);
 }
 
 function readTextAnswer(answer: InteractionTransientQuestionAnswerV1 | undefined): string {
@@ -192,18 +183,22 @@ function SingleChoiceQuestionOptions(props: Readonly<{
 
 export function useTransientQuestionAnswers(questions: readonly InteractionTransientQuestionV1[]) {
     const [answers, setAnswers] = React.useState<Record<string, InteractionTransientQuestionAnswerV1>>({});
-    const ready = questions.every((question) => hasRequiredAnswer(question, answers[question.id]));
+    const ready = areInteractionTransientQuestionAnswersValidV1(questions, answers);
 
     const setChoice = React.useCallback((
         question: InteractionTransientQuestionV1,
         next: InteractionTransientChoiceSelectionV1,
     ) => {
         setAnswers((current) => {
+            const clearingCustom = next.kind === 'custom' && next.value.length === 0;
+            const prior = current[question.id];
             if (question.type === 'singleChoice') {
-                return { ...current, [question.id]: { kind: 'singleChoice', answer: next } };
+                if (!clearingCustom) return { ...current, [question.id]: { kind: 'singleChoice', answer: next } };
+                if (prior?.kind !== 'singleChoice' || prior.answer.kind !== 'custom') return current;
+                const { [question.id]: _removed, ...rest } = current;
+                return rest;
             }
             if (question.type !== 'multipleChoice') return current;
-            const prior = current[question.id];
             const items: InteractionTransientChoiceSelectionV1[] = prior?.kind === 'multipleChoice'
                 ? [...prior.answers]
                 : [];
@@ -211,7 +206,8 @@ export function useTransientQuestionAnswers(questions: readonly InteractionTrans
             const index = items.findIndex((item) => (
                 item.kind === 'choice' ? `choice:${item.choiceId}` : 'custom'
             ) === key);
-            if (next.kind === 'choice' && index >= 0) items.splice(index, 1);
+            if (clearingCustom && index < 0) return current;
+            if ((next.kind === 'choice' || clearingCustom) && index >= 0) items.splice(index, 1);
             else if (index >= 0) items[index] = next;
             else items.push(next);
             if (items.length === 0) {

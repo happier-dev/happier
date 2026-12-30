@@ -5,7 +5,7 @@ import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverF
 import { authorizeHomeBillingPersonInTx } from '@/app/home/governance/homeGovernanceService';
 import { recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdministrationEvents';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
-import { issueUsageResetTokenInTx, RESETTABLE_USAGE_METRICS,
+import { issueUsageResetTokenInTx, RESETTABLE_USAGE_METRICS, usageResetRequestId,
     type ResettableUsageMetric } from '@/app/plans/usageGrants';
 import { inTx } from '@/storage/inTx';
 import type { Fastify } from '../../types';
@@ -27,34 +27,32 @@ export function registerHomeBillingResetTokenRoutes(app: Fastify): void {
             503: HomeGovernanceErrorV1Schema,
         } },
     }, async (request, reply) => {
-        const meter = request.body.meter;
-        if (request.validationError || !isResettableUsageMetric(meter)) {
+        if (request.validationError || !isResettableUsageMetric(request.body.meter)) {
             return await reply.code(400).send({ error: 'invalid_home_input' as const });
         }
+        const { meter } = request.body;
         const env = await readRequestHomeEnv(request);
         if (!isServerFeatureEnabledForRequest('plans.paid', env)) {
             return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
         }
-        const { accountId, amount, reason } = request.body;
+        const { accountId, amount, reason, key } = request.body;
         const outcome = await inTx(async tx => {
             const authorized = await authorizeHomeBillingPersonInTx(tx, {
                 actorAccountId: request.userId, accountId,
             });
             if (authorized.status === 'rejected') return authorized;
             const issued = await issueUsageResetTokenInTx(tx, {
-                accountId: authorized.result.accountId, meter, amount, now: new Date(),
+                accountId: authorized.result.accountId, meter, amount, now: new Date(), env,
+                requestId: usageResetRequestId('token', request.userId, authorized.result.accountId, key),
             });
-            await recordHomeAdministrationEventInTx(tx, {
+            if (!issued.replayed) await recordHomeAdministrationEventInTx(tx, {
                 actor: { kind: 'account', accountId: request.userId },
                 target: { kind: 'account', id: authorized.result.accountId },
                 detail: { action: 'billing.reset.token.issue', summary: {
-                    meter, amount, reason, grantId: issued.grantId,
+                    meter, amount, reason, grantId: issued.result.grantId,
                 } },
             });
-            return { status: 'ok' as const, result: {
-                token: issued.token, grantId: issued.grantId,
-                claimExpiresAt: issued.claimExpiresAt.getTime(),
-            } };
+            return { status: 'ok' as const, result: issued.result };
         });
         if (outcome.status === 'rejected') {
             return await reply.code(homeGovernanceErrorHttpStatusV1(outcome.code)).send({ error: outcome.code });

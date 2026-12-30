@@ -210,16 +210,20 @@ describe('one Artifact per Board', () => {
         expect(b.updates).toEqual([]);
     });
 
-    it('isolates content-unavailable exact reads through boards.list and direct Board reads without rewriting the record', async () => {
+    it.each(['exact', 'batch'] as const)('isolates content-unavailable %s listing reads and preserves direct Board behavior', async listing => {
         const valid = createWorkBoardV1({ id: 'valid', name: 'Valid' });
         const malformed = { id: 'malformed', name: 'Missing required source', futureField: true };
         const b = createWorkBoardArtifactBoundary([createWorkBoardV1({ id: '22222222-2222-4222-8222-222222222231', name: 'Unavailable' }), malformed, valid]);
         const original = b.rows.get('22222222-2222-4222-8222-222222222231');
         const published = new Map<string, unknown>();
-        const port = createWorkBoardArtifactPortV1({ ...b.transport, read: async (id, options) => {
-            if (id === '22222222-2222-4222-8222-222222222231') throw Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' });
+        const unavailable = Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' });
+        const read = async (id: string, options?: { signal?: AbortSignal }) => {
+            if (id === '22222222-2222-4222-8222-222222222231') throw unavailable;
             return b.transport.read(id, options);
-        } }, { onBoard: (id, board) => { published.set(id, board); } });
+        };
+        const port = createWorkBoardArtifactPortV1({ ...b.transport, read,
+            ...(listing === 'batch' ? { readMany: (ids, options) => Promise.allSettled(ids.map(id => read(id, options))) } : {}),
+        }, { onBoard: (id, board) => { published.set(id, board); } });
         const executor = createActionExecutor({ workBoardArtifacts: port } as unknown as ActionExecutorDeps);
         const context = { surface: 'ui', bypassApprovals: true } as const;
 

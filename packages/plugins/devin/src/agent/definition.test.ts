@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { AGENT_DEFINITION } from './definition.js';
 
 describe('Devin agent definition', () => {
-  it('owns Devin resume, control, tools, modes, and model facts as serializable data', () => {
+  it('owns Devin resume, tools, modes, and model facts as serializable data', () => {
     expect(JSON.parse(JSON.stringify(AGENT_DEFINITION))).toEqual(AGENT_DEFINITION);
     expect(AGENT_DEFINITION).toMatchObject({
       id: 'devin',
@@ -20,11 +20,6 @@ describe('Devin agent definition', () => {
           sessionRollback: { conversation: 'unsupported' },
         },
         handoff: { vendorStateTransfer: 'unsupported' },
-        localControl: {
-          supported: true,
-          topology: 'exclusive',
-          attachStrategy: 'terminal_host',
-        },
         runtimeInput: {
           inFlightSteerSupported: false,
           terminalPromptInjectionSupported: false,

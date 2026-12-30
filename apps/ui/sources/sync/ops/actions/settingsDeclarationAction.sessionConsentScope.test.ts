@@ -54,7 +54,6 @@ function createArtifactBoundary(): SessionApprovalConsentsStoreV1 {
 it('saves the approval sheet\'s "On {Machine}" choice as a Machine-scoped Session row', async () => {
   const action = createSettingsDeclarationAction({
     host: { os: 'web', desktop: false },
-    tauriDesktop: false,
     readPageGate: () => undefined,
     isFeatureEnabled: async () => true,
     isCurrent: () => true,

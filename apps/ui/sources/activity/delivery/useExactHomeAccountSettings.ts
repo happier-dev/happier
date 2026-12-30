@@ -17,8 +17,9 @@ import type { Settings } from '@/sync/domains/settings/settings';
 
 const DELIVERY_SETTING_KEYS = ['attentionDeliveryPolicyV1'] as const;
 export const DESKTOP_ACTIVITY_DELIVERY_SETTING_KEYS = [...DELIVERY_SETTING_KEYS, ACTIVITY_SURFACE_HIDDEN_KIND_KEYS.desktop_overlay] as const;
-export const IOS_ACTIVITY_DELIVERY_SETTING_KEYS = [...DELIVERY_SETTING_KEYS, ACTIVITY_SURFACE_HIDDEN_KIND_KEYS.live_activity,
-    ACTIVITY_SURFACE_HIDDEN_KIND_KEYS.home_widget] as const;
+export const HOME_WIDGET_ACTIVITY_DELIVERY_SETTING_KEYS = [...DELIVERY_SETTING_KEYS, ACTIVITY_SURFACE_HIDDEN_KIND_KEYS.home_widget] as const;
+export const IOS_ACTIVITY_DELIVERY_SETTING_KEYS = [...HOME_WIDGET_ACTIVITY_DELIVERY_SETTING_KEYS,
+    ACTIVITY_SURFACE_HIDDEN_KIND_KEYS.live_activity] as const;
 
 /**
  * Persisted Account settings bytes for one Home. Mirrors the canonical delivery

@@ -1,20 +1,29 @@
 import { workflowChangesAccount } from './accountChangingInput.js';
-import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
+import { lazyActionSpecArray, lazyActionSpecRecord } from '../lazyActionSpecValue.js';
 import { redactObservationInputPaths } from './observationRedaction.js';
-import type { ApprovalPresentationContext, PreNormalizedActionSpec } from './definition.js';
+import { actionInputServerId, type ApprovalPresentationContext, type PreNormalizedActionSpec } from './definition.js';
 import { phrase } from './approvalPhrase.js';
 import type { ActionExecutorContext } from '../executor/types.js';
 import type { ApprovalActionReference } from '../actionApprovalPresentation.js';
+import type { ActionInputHints } from '../actionInputHints.js';
+import { zodSchemaToJsonSchemaObject } from '../actionInputJsonSchema.js';
+import { deriveActionInputHints } from '../schemaInputHints.js';
+import { actionCliDerivedDefault, type ActionCliBindContext } from '../actionCliProjection.js';
 import { ApprovalProfileIdV1Schema, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '../approvalProfileIdV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunStartRequestV1Schema, workflowActionAddressesRepositoryV1, type WorkflowActionIdV1 } from '../../workflows/actionsV1.js';
+import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunStartRequestV1Schema, workflowActionAddressesRepositoryV1, workflowRunSummariesRequireAccountContentV1, type WorkflowActionIdV1 } from '../../workflows/actionsV1.js';
 import { WorkflowTriggerUpdateRequestV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { walkWorkflowBlocks, type WorkflowStepSelectionV1 } from '../../workflows/workflowV1.js';
 import { WORKFLOW_ACTION_IDS_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_DANGER_ACTION_IDS, WORKFLOW_READ_ACTION_IDS,
-  WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1,
+  WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1, WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1,
   WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1,
+  WORKFLOW_RUN_SUMMARY_ACTION_ID_V1,
+  WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1,
+  WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
+  WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1,
   WORKFLOW_VALIDATE_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from '../actionIds.js';
 import { isPrivateSearchConsoleEnrollmentInputV1 } from '../presentUserApprovalAuthority.js';
 import { getWorkflowInputHints, getWorkflowRunStartToolInputHints, WORKFLOW_AUTOMATION_REMOVAL_WARNING, WORKFLOW_MAY_STILL_START_REMOVAL_WARNING } from './workflowInputHints.js';
@@ -46,12 +55,15 @@ export const WORKFLOW_ACTION_TITLES: Readonly<Record<WorkflowActionIdV1, string>
   [WORKFLOW_STORE_ACTION_IDS_V1.apply]: 'Update a Store Workflow copy',
   'workflow.validate': 'Validate workflow',
   'workflow.run.start': 'Start workflow run',
+  [WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1]: 'Find replacement Browser locators',
+  [WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1]: 'Accept replacement Browser locators',
   [WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1]: 'List workflow activity',
   'workflow.run.list': 'List workflow Runs',
   'workflow.run.summaries': 'Summarize workflow Runs',
   'workflow.run.get': 'Get workflow Run',
   'workflow.run.read_state.set': 'Mark workflow failure seen',
   'workflow.run.wait': 'Wait for workflow Run',
+  [WORKFLOW_RUN_EDIT_ACTION_ID_V1]: 'Edit workflow Run',
   'workflow.run.pause': 'Pause workflow Run',
   'workflow.run.resume': 'Resume workflow Run',
   'workflow.run.cancel': 'Cancel workflow Run',
@@ -79,18 +91,21 @@ export const WORKFLOW_ACTION_TITLES: Readonly<Record<WorkflowActionIdV1, string>
 };
 
 const workflowPersonDescriptions = {
-  [WORKFLOW_STORE_ACTION_IDS_V1.adopt]: 'Copy a selected Store Workflow and its bundled items into your Account. Its Automations stay off.',
+  [WORKFLOW_STORE_ACTION_IDS_V1.adopt]: 'Copy a selected Store Workflow and its bundled items into your Account. During setup, your edited draft becomes the root and the Store publication supplies its bundled Workflows and Prompts. Automations stay off.',
   [WORKFLOW_STORE_ACTION_IDS_V1.version]: 'Read details from the chosen version of a Workflow in the Store.',
   [WORKFLOW_STORE_ACTION_IDS_V1.check]: 'See whether a copy of a Store Workflow has an update available.',
   [WORKFLOW_STORE_ACTION_IDS_V1.apply]: 'Apply the selected Store Workflow version. A locally edited copy may need your choice before replacement.',
   'workflow.validate': 'Check a Workflow definition or repository file for errors without saving or starting a Run.',
   'workflow.run.start': 'Start the selected saved, catalog, inline or repository Workflow.',
+  [WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1]: 'Start a fresh Session to verify replacement locators for failed Browser steps.',
+  [WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1]: 'Apply verified replacements to the selected Workflow steps and rerun after all definition writes succeed.',
   [WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1]: 'See recent Run summaries for this Home without opening private Workflow content.',
   'workflow.run.list': 'See started Workflow Runs and their current progress for this Home.',
   'workflow.run.summaries': 'Read a summary of the selected Workflow Runs.',
   'workflow.run.get': 'Read the current state and recorded results of one Workflow Run.',
   'workflow.run.read_state.set': 'Mark the selected Workflow failure as seen.',
   'workflow.run.wait': 'Wait for a Workflow Run to reach its next reported outcome.',
+  [WORKFLOW_RUN_EDIT_ACTION_ID_V1]: 'Change how many agents this Workflow Run can start. Active agents finish their work.',
   'workflow.run.pause': 'Pause the selected Workflow Run.',
   'workflow.run.resume': 'Resume the selected paused Workflow Run.',
   'workflow.run.cancel': 'Request cancellation of the selected Workflow Run.',
@@ -108,7 +123,7 @@ const workflowPersonDescriptions = {
   'workflow.definition.delete': 'Delete the Workflow and its triggers. Its past Automation Runs are removed during retention cleanup.',
   'workflow.definition.import': 'Import JSON or YAML as an unsaved Workflow definition.',
   'workflow.definition.export': 'Export a Workflow definition or draft, including YAML when requested.',
-  'workflow.definition.capture': 'Draft a Workflow from selected Discussion messages so you can review its steps and required inputs.',
+  [WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1]: 'Draft a Workflow from selected Session work, Discussion messages, or Review evidence.',
   'workflow.subjects.list': 'See saved health checks you can use in a Workflow.',
   'workflow.trigger.list': 'See triggers and trigger sets saved for the selected Workflow.',
   'workflow.trigger.add': 'Save a new trigger for a Workflow.',
@@ -128,10 +143,10 @@ export const WORKFLOW_TRIGGER_VOICE_ARGS_EXAMPLES: Readonly<Partial<Record<Workf
 };
 
 export const WORKFLOW_ACTION_DESCRIPTIONS: Readonly<Partial<Record<WorkflowActionIdV1, string>>> = {
-  [WORKFLOW_STORE_ACTION_IDS_V1.adopt]: 'Copy a pinned Store publication and its bundled members to the requester Account. Automation recipes stay inert.',
+  [WORKFLOW_STORE_ACTION_IDS_V1.adopt]: 'Copy a pinned Store Workflow publication into the requester Account. With setup, save the caller’s edited draft as the root and copy bundled Workflows and Prompts from the pinned publication. Automation recipes stay inert.',
   [WORKFLOW_STORE_ACTION_IDS_V1.apply]: 'Apply an exact Store version. The saved Workflow owns its definition, metadata and Store lineage. replace_unedited compares that saved definition with its accepted Store base and returns needs_choice for local edits; expectedRevision rejects a concurrently changed copy; replace_confirmed explicitly replaces them; copy_separate keeps the existing copy and creates a separate updated Workflow. Automation recipes stay inert.',
-  'workflow.definition.capture': 'Prepare an editable draft from explicitly selected authorized Discussion messages. Review inferred steps, exact dependencies and per-run question/participant inputs; use choices to resolve unlinked messages. Workflow-backed exchanges reuse their authored definition and source provenance. Capture does not save, share or start work; open the draft in the ordinary editor and save with workflow.definition.create.',
-  'workflow.run.start': `Start a Workflow from a built-in or plugin catalog, a saved or inline definition, or a YAML file in the selected Project checkout. Set source.kind to repo and source.workflow to the repo reference from workflow.definition.list. The first start and a changed digest require review of the exact file. A Session caller supplies the origin Session and its Machine/workspace through authenticated Action context. inputs contains only declared workflow input values; machineId and directory inside inputs do not select a run target. executionTarget selects the leaf execution kind, not the Machine/workspace. For an inline definition, choose who runs on defaults or a step execution: ${'agentTarget' satisfies WorkflowStepSelectionFieldV1} with optional ${'modelSelection' satisfies WorkflowStepSelectionFieldV1}, or ${'roleId' satisfies WorkflowStepSelectionFieldV1} for a Role. Set effort with ${'sessionConfigOptionOverrides' satisfies WorkflowStepSelectionFieldV1}, for example {v:1,updatedAt:0,overrides:{reasoning_effort:{value:"low",updatedAt:0}}}. ${'engine' satisfies WorkflowStepSelectionFieldV1} only binds that choice to a declared input or the current item, for example {kind:"input",name:"reviewer"}; it never carries a literal Agent, model or effort. A step document is a composer document object, for example {text:"Review the changes",references:[],attachments:[]}, not a string. Validate the definition with ${'workflow.validate' satisfies WorkflowActionIdV1} before starting. Leave runId out for a new start; the result names the Run. Give the same runId again only to repeat a start whose response is uncertain. To let a Team read this Run, set source.visibleTeamId to that Team's id. On an encrypted Account, a Run whose Team can't be confirmed opens only for the person who started it. Run again uses source.replay.runId to reopen the accepted graph, runtime and participants; Another round adds source.replay.intent="another_round" and the owner reads authorized prior outcomes into its declared previousRoundContext input. Another round retains all accepted inputs and participants; unavailable context or targets requires repair before starting. It uses the ordinary start approval; contained Actions keep their own approval and authority. To re-run from a specific occurrence, set source.replay.intent="from_occurrence" and give the Run id, exact invocation path and physical attempt id. Use the same source.sourceArtifactId with the edited source.definition or supply the exact newer saved source.replay.targetRevision. Replay requires source Run read access and destination Workflow Use access. An unavailable source key returns waiting_for_keys, an invalid occurrence returns invalid_input, and a stale target revision or an unchanged inline graph returns currentness_conflict. The source Run remains available in history.`,
+  [WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1]: 'Set kind to session with an exact Session address to list recorded work. Send itemIds, name, and any choices with the same address for an unsaved draft and its open inputs. For a Discussion, select authorized message ids and use choices for unlinked messages. Workflow-backed exchanges reuse their authored definition and provenance. For Review evidence, set kind to review and select the Review, round, reviewer, and exact scenario attempts. Capture returns unsaved drafts for the ordinary editor.',
+  'workflow.run.start': `Start a Workflow from a built-in or plugin catalog, a saved or inline definition, or a YAML file in the selected Project checkout. Set source.kind to repo and source.workflow to the repo reference from workflow.definition.list. The first start and a changed digest require review of the exact file. A Session caller supplies the origin Session and its Machine/workspace through authenticated Action context. inputs contains only declared workflow input values; machineId and directory inside inputs do not select a run target. executionTarget selects the leaf execution kind, not the Machine/workspace. For an inline definition, choose who runs on defaults or a step execution: ${'agentTarget' satisfies WorkflowStepSelectionFieldV1} with optional ${'modelSelection' satisfies WorkflowStepSelectionFieldV1}, or ${'roleId' satisfies WorkflowStepSelectionFieldV1} for a Role. Set effort with ${'sessionConfigOptionOverrides' satisfies WorkflowStepSelectionFieldV1}, for example {v:1,updatedAt:0,overrides:{reasoning_effort:{value:"low",updatedAt:0}}}. ${'engine' satisfies WorkflowStepSelectionFieldV1} only binds that choice to a declared input or the current item, for example {kind:"input",name:"reviewer"}; it never carries a literal Agent, model or effort. A step document is a composer document object, for example {text:"Review the changes",references:[],attachments:[]}, not a string. Validate the definition with ${'workflow.validate' satisfies WorkflowActionIdV1} before starting. The CLI, Agent, MCP and Voice can omit runId for a new start and read it from the result. Reuse a runId only to retry a start whose response is uncertain. To let a Team read this Run, set source.visibleTeamId to that Team's id. On an encrypted Account, a Run whose Team can't be confirmed opens only for the person who started it. Run again uses source.replay.runId to reopen the accepted graph, runtime and participants; Another round adds source.replay.intent="another_round" and the owner reads authorized prior outcomes into its declared previousRoundContext input. Another round retains all accepted inputs and participants; unavailable context or targets requires repair before starting. It uses the ordinary start approval; contained Actions keep their own approval and authority. To re-run from a specific occurrence, set source.replay.intent="from_occurrence" and give the Run id, exact invocation path and physical attempt id. Use the same source.sourceArtifactId with the edited source.definition or supply the exact newer saved source.replay.targetRevision. Replay requires source Run read access and destination Workflow Use access. An unavailable source key returns waiting_for_keys, an invalid occurrence returns invalid_input, and a stale target revision or an unchanged inline graph returns currentness_conflict. The source Run remains available in history.`,
   'workflow.trigger.remove': `Remove one trigger by automationId and triggerId; the last child removal leaves a Manual set. Omit triggerId to delete the whole Account trigger set, including an empty Manual set. ${WORKFLOW_AUTOMATION_REMOVAL_WARNING}`,
   'workflow.definition.delete': `Delete the saved Workflow definition and its Automation trigger sets. ${WORKFLOW_AUTOMATION_REMOVAL_WARNING}`,
   'workflow.definition.list': 'List saved Workflows in this Home Account and available plugin Workflows. Set repositoryOnly to true to list Workflow files from the selected Project checkout. Set includeRepo to true to include them on the first saved-library page. Follow nextCursor for the remaining saved Workflows. Use workflow.definition.get for the selected definition.',
@@ -141,7 +156,7 @@ export const WORKFLOW_ACTION_DESCRIPTIONS: Readonly<Partial<Record<WorkflowActio
   'workflow.definition.export': 'Export a saved definition, a built-in or plugin catalog definition, or a draft. Request format yaml to include YAML for export into a Project checkout.',
   'workflow.validate': 'Validate an authored definition or a repo reference in the selected Project checkout. Validation leaves the Workflow and consent unchanged.',
   'workflow.definition.create': 'Save an authored workflow definition without running it. Supply a UUID definitionId for the new Artifact; reuse that UUID only to rejoin the same create. For named starter templates, first execute workflow.starters.list and workflow.starters.resolve. Block kinds describe workflow syntax; eligible trigger events come from workflow.events.list.',
-  'workflow.trigger.add': 'Save a trigger for a Workflow. For a Bot’s Look around weekly upkeep, list its trigger sets with workflow.trigger.list using lifetimeSession.sessionId. Find the set with the inline memory-upkeep-in-session definition from workflow.starters.list. To turn an existing schedule on or off, use workflow.trigger.update with its automationId, triggerId, current expectedRevision, and patch.enabled. To turn it on when absent, save the starter’s inline definition and schedule with lifetimeSession.sessionId set to the Bot. When the person asks you to draft an Automation in chat, set trigger.enabled to false. Use the returned trigger set for review. The person can turn on the reviewed trigger with workflow.trigger.update using its current revision.',
+  'workflow.trigger.add': 'Save a trigger for a Workflow. For a Bot’s weekly Memory upkeep, list its trigger sets with workflow.trigger.list using lifetimeSession.sessionId. Find the set with the inline memory-upkeep-in-session definition from workflow.starters.list. To turn an existing schedule on or off, use workflow.trigger.update with its automationId, triggerId, current expectedRevision, and patch.enabled. To turn it on when absent, save the starter’s inline definition and schedule with lifetimeSession.sessionId set to the Bot. When the person asks you to draft an Automation in chat, set trigger.enabled to false. Use the returned trigger set for review. The person can turn on the reviewed trigger with workflow.trigger.update using its current revision.',
   [WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1]: 'Read recent public Run summaries in this Home Account without opening private Workflow content. Live Session, Machine and Run observations belong to an open Events view in the observing UI; this Account read explicitly reports that live coverage as unavailable. Open a selected retained cause through workflow.run.get. workflow.events.list remains the declaration catalog.',
   'workflow.run.list': 'List started workflow Runs and their progress in this Home Account. Run history can be empty while saved definitions exist; use workflow.definition.list for the workflow library. Use execution.run.list for agent execution runs.',
   'workflow.definition.edit': 'Prefer this typed operation batch for partial workflow changes; workflow.definition.update replaces the whole definition.',
@@ -156,18 +171,28 @@ export const WorkflowInvocationRetryCliInputV1Schema = lazyZodSchema(() => (<T e
 })));
 
 export function bindWorkflowInvocationRetryCliInputV1(value: unknown): unknown {
-  const { retryInput, ...rest } = WorkflowInvocationRetryCliInputV1Schema.parse(value);
+  const { retryInput, ...rest } = readRecord(value);
   return { ...rest, input: retryInput };
 }
 
-/** An Agent has no way of its own to make a new Run's id, so its start may come without one. */
+/** The requester can supply a prior Run id when retrying, or allocate one for a new start. */
 const WorkflowRunStartToolInputV1Schema = lazyZodSchema(() => z.extend(WorkflowRunStartRequestV1Schema, {
   runId: z.optional(WorkflowRunStartRequestV1Schema.shape.runId),
+}));
+
+const WorkflowRunStartCliWholeInputV1Schema = lazyZodSchema(() => z.extend(WorkflowRunStartRequestV1Schema, {
+  runId: z._default(WorkflowRunStartRequestV1Schema.shape.runId, () => globalThis.crypto.randomUUID()),
 }));
 
 function bindWorkflowRunStartToolInputV1(value: unknown): unknown {
   const start = readRecord(value);
   return { ...start, runId: start.runId ?? globalThis.crypto.randomUUID() };
+}
+
+function bindWorkflowRunStartCliInputV1(value: unknown, context: ActionCliBindContext): unknown {
+  const start = readRecord(value);
+  return start.runId !== undefined || context.canonicalInput?.runId !== undefined ? start
+    : { ...start, runId: actionCliDerivedDefault(globalThis.crypto.randomUUID()) };
 }
 
 function removesWholeTriggerSet(input: unknown): boolean {
@@ -250,6 +275,8 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
   const deletesRetainedContent = actionId === 'workflow.run.delete' || actionId === 'workflow.definition.delete';
   const repositoryScopedDefinition = actionId === WORKFLOW_DEFINITION_LIST_ACTION_ID_V1 || actionId === WORKFLOW_DEFINITION_GET_ACTION_ID_V1
     || actionId === WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1 || actionId === WORKFLOW_VALIDATE_ACTION_ID_V1;
+  const inputHints = { ...getWorkflowInputHints(actionId, WORKFLOW_ACTION_TITLES[actionId]),
+    description: workflowPersonDescriptions[actionId] };
   return {
     returnsContent: actionId === WORKFLOW_DEFINITION_GET_ACTION_ID_V1 ? 'files' : 'none',
     id: actionId,
@@ -262,6 +289,8 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
       requesterAccountContentDemandForInput: () => true,
     } : actionId === 'workflow.run.list' ? {
       requesterAccountContentDemandForInput: (input: unknown) => readRecord(input).projection === undefined,
+    } : actionId === WORKFLOW_RUN_SUMMARY_ACTION_ID_V1 ? {
+      requesterAccountContentDemandForInput: workflowRunSummariesRequireAccountContentV1,
     } : actionId === 'workflow.run.resume' ? {
       requesterAccountContentDemandForInput: (input: unknown, context: ActionExecutorContext) =>
         readRecord(input).mode === 'recover' || context.authority !== 'present_user'
@@ -272,23 +301,47 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
     } : actionId === 'workflow.run.pause' || actionId === 'workflow.run.cancel' || actionId === 'workflow.run.delete' ? {
       requesterAccountContentDemandForInput: (_input: unknown, context: ActionExecutorContext) =>
         context.externalActionTarget?.kind === 'machine' && Boolean(context.externalActionTarget.project),
-    } : actionId === 'workflow.run.start' || actionId === 'workflow.run.get' || actionId === 'workflow.run.wait'
+    } : actionId === WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1 || actionId === WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1
+      || actionId === WORKFLOW_RUN_EDIT_ACTION_ID_V1 || actionId === 'workflow.run.start' || actionId === 'workflow.run.get' || actionId === 'workflow.run.wait'
       || actionId === 'workflow.run.invocations.get' || actionId === 'workflow.run.invocations.retry'
       || actionId === 'workflow.run.invocations.publish_draft' || actionId === 'workflow.run.invocations.complete_review' ? {
         requesterAccountContentDemandForInput: () => true,
       } : {}),
     ...(actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID ? { agentMachineReach: 'drive' as const } : {}),
     ...(actionId === 'workflow.run.cancel' ? { allowsUnreadSettings: true as const } : {}),
-    executionPlacement: actionId === 'workflow.run.start' ? 'machine' : 'account',
+    executionPlacement: actionId === 'workflow.run.start' || actionId === WORKFLOW_RUN_EDIT_ACTION_ID_V1 ? 'machine' : 'account',
+    ...(actionId === WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1 ? {
+      sessionTarget: { field: 'session.sessionId', cardinality: 'one' },
+      invocationServerIdForInput: actionInputServerId(WorkflowActionInputSchemasV1[actionId], input =>
+        'kind' in input && input.kind === 'session' ? input.session.serverId : undefined),
+      originalExecution: { daemonIngressSurfaces: ['cli', 'ui'] as const },
+    } : {}),
+    ...(actionId === WORKFLOW_RUN_START_ACTION_ID_V1 ? {
+      approvalNarrowing: { narrow: (original: unknown, chosen: unknown) => {
+        const { inputs: _proposed, ...fixed } = readRecord(original);
+        const { inputs: _chosen, ...chosenFixed } = readRecord(chosen);
+        // The reviewed source and every execution operand stay bound. Only
+        // the Run owner opens that exact source and admits the input values.
+        return sameStrictJsonValue(fixed, chosenFixed) ? chosen : null;
+      } },
+    } : {}),
     // Every Action a Run's step executes opens that Run's own ancestry first (readActionWorkflowInvocationContextV1).
     // A detached Review step reads its Project rows and keeps its Review record under the Run's own signed start.
     ...(actionId === 'workflow.run.start' ? { executionChildEffects: ['workflow.run.get', 'workflow.run.invocations.list', 'review.start'] as const } : {}),
+    ...(actionId === WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1 ? {
+      executionChildEffects: [WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1] as const,
+    } : actionId === WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1 ? {
+      executionChildEffects: [WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1] as const,
+    } : {}),
     ...(repositoryScopedDefinition ? {
         executionPlacementForInput: (input: unknown) => workflowActionAddressesRepositoryV1(actionId, input) ? 'machine' : 'account',
         requesterAccountContentDemandForInput: (input: unknown) => workflowActionAddressesRepositoryV1(actionId, input),
       } : {}),
     ...(actionId === WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1 ? {
       safetyForInput: (input: unknown) => workflowActionAddressesRepositoryV1(actionId, input) ? 'danger' : undefined,
+    } : {}),
+    ...(actionId === WORKFLOW_RUN_EDIT_ACTION_ID_V1 ? {
+      originalExecution: { daemonIngressSurfaces: ['cli', 'ui'] as const },
     } : {}),
     ...(actionId === 'workflow.run.start' || repositoryScopedDefinition ? {
       originalExecution: { daemonIngressSurfaces: ['cli', 'ui'] as const },
@@ -319,18 +372,34 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
     },
     ...(actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID ? {
       projectObservationInput: redactObservationInputPaths('hostedDeliverySelection',
-        'observationOnly.hostedDataViewAlert', 'observationOnly.hostedDataViewDigest'),
+        'observationOnly.hostedDataViewAlert', 'observationOnly.hostedDataViewDigest',
+        'observationOnly.brokerDelivery', 'observationOnly.brokerDeliveryReview'),
     } : actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID ? {
-      projectObservationInput: redactObservationInputPaths('privateGscEnrollment'),
+      projectObservationInput: redactObservationInputPaths('patch.brokerDelivery', 'patch.brokerDeliveryReview'),
     } : {}),
     ...(deletesRetainedContent || actionId === 'workflow.trigger.remove'
       ? { irreversible: true as const, confirmVerb: { key: 'common.delete', fallback: 'Delete' } } : {}),
     approvalPresentation: {
       referenceForField: workflowApprovalReferenceForField(actionId),
+      ...(actionId === WORKFLOW_STORE_ACTION_IDS_V1.adopt ? {
+        summary: (input: unknown, context) => readRecord(input).setup === undefined ? null
+          : phrase(context, 'Approving saves the edited Workflow draft as the root and copies bundled Workflows and Prompts from the Store publication. Automations stay off.'),
+      } : {}),
       // A start preallocates its new Run's id: nothing exists to name yet, so it waits in Technical details.
       // Its saved revision only pins what was reviewed; the Workflow's name is the reading.
-      ...(actionId === 'workflow.run.start' ? { leadInputPaths: ['metadata.title', 'inputs'],
-        technicalInputPaths: ['runId', 'source.revision'] } : {}),
+      ...(actionId === 'workflow.run.start' ? {
+        inputHints: lazyActionSpecRecord(() => {
+          // A review override replaces the regular hints, so retain the schema-derived fields.
+          const reviewHints: ActionInputHints = { ...inputHints, fields: [...inputHints.fields,
+            { path: 'workspaceTarget.project.machineId', title: 'Computer', widget: 'text' },
+            { path: 'workspaceTarget.project.directory', title: 'Folder', widget: 'text' },
+          ] };
+          return deriveActionInputHints(zodSchemaToJsonSchemaObject(WorkflowRunStartRequestV1Schema, { unrepresentable: 'any' }), reviewHints)
+            ?? reviewHints;
+        }),
+        leadInputPaths: ['metadata.title', 'inputs', 'workspaceTarget.project.machineId', 'workspaceTarget.project.directory', 'executionTarget'],
+        technicalInputPaths: ['runId', 'source.revision'],
+      } : {}),
       ...(actionId === 'workflow.run.read_state.set' ? { technicalInputPaths: ['revision'] } : {}),
       ...(isTriggerWrite ? {
         summary: (input: unknown, context) => {
@@ -350,7 +419,7 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
               : phrase(context, 'Approving accepts the Happier Cloud Terms (https://docs.happier.dev/legal/terms) and allows this Automation to start machines on infrastructure Happier operates. Happier can run commands on those machines.'),
           ].filter((line) => line !== null).join(' ') || null;
         },
-        technicalInputPaths: ['termsAcceptance', 'hostedDeliverySelection', 'privateGscEnrollment'],
+        technicalInputPaths: ['termsAcceptance', 'hostedDeliverySelection'],
       } : {}),
       ...(actionId === 'workflow.definition.delete' || actionId === 'workflow.trigger.remove' ? {
         summary: (input: unknown) => actionId === 'workflow.trigger.remove'
@@ -388,7 +457,7 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
       : sideEffectClass !== 'read' && actionId.startsWith('workflow.definition.') || isTriggerWrite || actionId === 'workflow.trigger.remove'
         || actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID
         || actionId === WORKFLOW_STORE_ACTION_IDS_V1.apply || actionId === WORKFLOW_STORE_ACTION_IDS_V1.adopt
-        || actionId === 'workflow.run.delete' || actionId === 'workflow.run.read_state.set',
+        || actionId === WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1 || actionId === 'workflow.run.delete' || actionId === 'workflow.run.read_state.set',
     inputSchema: WorkflowActionInputSchemasV1[actionId],
     outputSchema: WorkflowActionOutputSchemasV1[actionId],
     ...(actionId === 'workflow.run.start' ? { surfaceBindings: (() => {
@@ -398,10 +467,15 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
     })() } : {}),
     ...(actionId === 'workflow.definition.import' ? { outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }] as const } : {}),
     ...(voiceArgsExample ? { examples: { voice: { argsExample: voiceArgsExample } } } : {}),
-    inputHints: { ...getWorkflowInputHints(actionId, WORKFLOW_ACTION_TITLES[actionId]), description: workflowPersonDescriptions[actionId] },
+    inputHints,
     cli: {
       acceptsServerId: true,
       commands: [{ path: commandPath, visibility: 'canonical' }],
+      ...(actionId === 'workflow.run.start' ? {
+        inputSchema: WorkflowRunStartToolInputV1Schema,
+        wholeInputSchema: WorkflowRunStartCliWholeInputV1Schema,
+        bindInput: bindWorkflowRunStartCliInputV1,
+      } : {}),
       ...(actionId === 'workflow.run.invocations.retry' ? {
         inputSchema: WorkflowInvocationRetryCliInputV1Schema,
         inputHints: {

@@ -2,7 +2,8 @@
 import * as React from 'react';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { Dimensions, Platform } from 'react-native';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -64,6 +65,40 @@ it('keeps an open both companion and its saved placement while its active-page l
     expect(launchers()).toContain('notes');
     expect(pane.scopeState!.right).toBe(opened);
     await screen.unmount();
+});
+
+it('keeps the active tab and restores local tabs while a cockpit phone detail opts out of host chrome', async () => {
+    const platform = Platform.OS;
+    const experience = storage.getState().settings.mobileWorkspaceExperienceV1;
+    Reflect.set(Platform, 'OS', 'ios');
+    vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
+    storage.getState().applySettingsLocal({ mobileWorkspaceExperienceV1: 'cockpit' });
+    onTestFinished(() => {
+        Reflect.set(Platform, 'OS', platform);
+        storage.getState().applySettingsLocal({ mobileWorkspaceExperienceV1: experience });
+    });
+    const descriptor: PluginUiPageNavigationV1 = { pageKind: { pluginId: 'acme.review', localId: 'detail' }, value: 'files', items: [
+        { value: 'overview', title: 'Overview', kind: 'page', phonePlacement: 'bar' },
+        { value: 'files', title: 'Files', kind: 'page', phonePlacement: 'bar' },
+    ] };
+    const lifetime = {};
+    let host!: ReturnType<typeof usePluginDetailNavigation>;
+    function Fixture() {
+        host = usePluginDetailNavigation({ identity: 'acme.review/detail', lifetime, scope: null, live: true, presented: true, title: 'Review' });
+        return null;
+    }
+    const screen = await renderScreen(<AppPaneProvider><Fixture /></AppPaneProvider>);
+    onTestFinished(() => screen.unmount());
+    const publish = (phonePresented: boolean) => act(async () => { host.owner.setPageNavigation({ navigation: { ...descriptor, phonePresented } }); });
+
+    await publish(true);
+    expect(host.projection).toMatchObject({ presentation: 'bottom', tabIds: [] });
+    await publish(false);
+    expect(host.projection).toMatchObject({ presentation: 'local', tabIds: ['overview', 'files'] });
+    expect(host.model?.activeId).toBe('files');
+    await publish(true);
+    expect(host.projection).toMatchObject({ presentation: 'bottom', tabIds: [] });
+    expect(host.model?.activeId).toBe('files');
 });
 
 it('opens a both companion with the page own launch input and publishes the page as its opener', async () => {

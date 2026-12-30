@@ -28,7 +28,7 @@ describe('Copilot ACP backend definition', () => {
       modelConfigOptionId: 'model',
       toolNameInference: {
         shellBridgeHint: true,
-        hintInputFields: ['tool_name', 'toolName', 'name', 'title', 'description'],
+        hintInputFields: ['tool_name', 'toolName', 'name', 'title'],
         investigationToolIdPatterns: ['task'],
         investigationToolKinds: ['task'],
       },

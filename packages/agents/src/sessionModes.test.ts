@@ -14,7 +14,6 @@ import {
   resolveSessionAgentModeId,
   resolveSessionModeKind,
 } from './sessionModes.js';
-import { getAgentAdvancedModeCapabilities } from './advancedModes.js';
 
 describe('sessionModes', () => {
   it('classifies only the selected mode declared by the Session Agent', () => {
@@ -129,13 +128,6 @@ describe('sessionModes', () => {
     expect(getAgentSessionModesKind('opencode')).toBe('acpAgentModes');
     expect(getAgentSessionModesKind('codex')).toBe('acpPolicyPresets');
     expect(getAgentSessionModesKind('auggie')).toBe('none');
-  });
-
-  it('drives advanced mode runtime-switch capabilities from the shared descriptor', () => {
-    expect(getAgentAdvancedModeCapabilities('claude').supportsRuntimeModeSwitch).toBe('provider-native');
-    expect(getAgentAdvancedModeCapabilities('opencode').supportsRuntimeModeSwitch).toBe('acp-setSessionMode');
-    expect(getAgentAdvancedModeCapabilities('codex').supportsRuntimeModeSwitch).toBe('metadata-gating');
-    expect(getAgentAdvancedModeCapabilities('auggie').supportsRuntimeModeSwitch).toBe('none');
   });
 
   it('keeps the shared session-mode artifacts canonical-only while serving compat lookups explicitly', () => {

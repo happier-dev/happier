@@ -10,11 +10,11 @@ import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/co
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { SESSION_STATUS_CLEAR_ACTION_ID_V1, SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_STATUS_CLEAR_ACTION_ID_V1, SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1, SESSION_WORK_CAPACITY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
-import { ActionsSettingsV1Schema, SessionEffectiveAccessV1Schema, projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
+import { ActionsSettingsV1Schema, FeaturesResponseSchema, SessionEffectiveAccessV1Schema, projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
 import { createPlainSessionOwnerMetadataEnvelopeV1, SessionMetadataOwnerPatchV1Schema, SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -39,6 +39,7 @@ const boundary = vi.hoisted(() => ({
   raceField: 'memory' as 'memory' | 'context' | 'instructions' | 'voice' | 'bot',
   accountMode: 'plain' as 'plain' | 'e2ee',
   concurrentTitle: false,
+  bots: true,
 }));
 
 const botSecret = new Uint8Array(32).fill(17);
@@ -135,6 +136,8 @@ function actionDeps(actionsSettingsProvider: Parameters<typeof createCliActionDe
     sessionId, ...(boundary.accountMode === 'e2ee'
       ? { mode: 'e2ee', ctx: { encryptionKey: botSecret, encryptionVariant: 'legacy' } } : { mode: 'plain', ctx: null }), serverId: 'home',
     serverHttpBaseUrl: 'https://home.example.test',
+    resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
+      features: FeaturesResponseSchema.parse({ features: { bots: { enabled: boundary.bots } }, capabilities: {} }) }),
     actionsSettingsProvider,
   });
 }
@@ -185,6 +188,7 @@ describe('headless registered Session field Actions', () => {
     boundary.race = null;
     boundary.accountMode = 'plain';
     boundary.concurrentTitle = false;
+    boundary.bots = true;
     boundary.session = V2SessionRecordSchema.parse({
       id: sessionId, seq: 0, createdAt: 1, updatedAt: 1, active: false, activeAt: 1,
       encryptionMode: 'plain', metadataLayoutVersion: 0, metadataVersion: 4,
@@ -453,6 +457,24 @@ describe('headless registered Session field Actions', () => {
     expect(boundary.patches.length).toBeGreaterThan(0);
   });
 
+  it('makes no new Bot while the Home has Bots off, but still pauses and ends an existing one', async () => {
+    const owner = executor();
+    const context = { surface: 'cli' as const, serverId: 'home' };
+    const bot = { kind: 'bot' as const };
+    boundary.bots = false;
+    for (const [actionId, input] of [['session.bot.set', { bot }], ['session.bot.set', { bot, pausedAt: 5 }],
+      ['session.bot.face.set', { face: { seed: 'new' } }]] as const) {
+      expect(await owner.execute(actionId, { sessionId, ...input }, context)).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    }
+    expect(boundary.patches).toEqual([]);
+    if (!boundary.session) throw new Error('Missing Home fixture');
+    boundary.session = { ...boundary.session, metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }),
+      ownerMetadata: sealBotOwner({ v: 1, work: { bot } }) };
+    expect(await owner.execute('session.bot.set', { sessionId, bot, expectedBot: bot, pausedAt: 5 }, context)).toMatchObject({ ok: true });
+    expect(await owner.execute('session.bot.set', { sessionId, bot: null, expectedBot: bot }, context)).toMatchObject({ ok: true });
+    expect(readBotOwner()).not.toHaveProperty('work.bot');
+  });
+
   it('writes owner metadata while the execution host is inactive, without any runtime RPC', async () => {
     const owner = executor();
     expect(await owner.execute('session.bot.set', { sessionId, bot: { kind: 'bot' } }, { surface: 'cli', serverId: 'home' }))
@@ -696,7 +718,35 @@ describe('headless registered Session field Actions', () => {
     // The recorded answer as the approval replay hands it to the saver.
     const answeredBy = (actionId: ActionId, decidingAccountId: string): Partial<ActionExecutorContext> => ({
       ...approvedBy(actionId, decidingAccountId), bypassApprovals: true,
-      approvedActionReplay: { artifactId: 'approval', origin: { surface: 'agent', caller: agentCaller } },
+      approvedActionReplay: { artifactId: 'approval', origin: { authority: 'account_automation', surface: 'agent', caller: agentCaller } },
+    });
+
+    it('changes private work capacity for the owner through the CLI and an agent turn', async () => {
+      if (!boundary.session) throw new Error('Missing Home fixture');
+      boundary.accountMode = 'e2ee';
+      boundary.session = { ...boundary.session, metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }),
+        ownerMetadata: sealBotOwner({ v: 1, work: { memoryEnabled: false },
+          workCapacityV1: { v: 1, limit: 4, workflowShares: { 'existing-run': 3 } } }) };
+      const owner = executor();
+      const actionId = SESSION_WORK_CAPACITY_SET_ACTION_ID_V1;
+
+      expect(await owner.execute(actionId, { sessionId, limit: null }, workFor('guest')))
+        .toMatchObject({ ok: false, errorCode: 'permission_denied' });
+      expect(boundary.patches).toEqual([]);
+
+      expect(await owner.execute(actionId, { sessionId, limit: 2 },
+        { surface: 'cli', authority: 'present_user', serverId: 'home' }))
+        .toMatchObject({ ok: true, result: { ok: true, sessionId, limit: 2, version: 5 } });
+      expect(readBotOwner().workCapacityV1).toEqual({ v: 1, limit: 2, workflowShares: { 'existing-run': 3 }, requestedWorkflowShares: { 'existing-run': 2 } });
+      expect(boundary.session.ownerMetadata).toMatchObject({ t: 'encrypted' });
+      expect(boundary.session.metadata).not.toContain('existing-run');
+
+      expect(await owner.execute(actionId, { sessionId, limit: null }, workFor('owner')))
+        .toMatchObject({ ok: true, result: { ok: true, sessionId, limit: null, version: 6 } });
+      expect(readBotOwner().work).toEqual({ memoryEnabled: false });
+      expect(readBotOwner().workCapacityV1).toEqual({ v: 1, limit: null,
+        workflowShares: { 'existing-run': 3 }, requestedWorkflowShares: { 'existing-run': null } });
+      expect(boundary.patches).toHaveLength(2);
     });
 
     it('changes the approval profile only for the owner or once the owner approved it', async () => {

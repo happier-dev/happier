@@ -1,8 +1,10 @@
+import type { MachineRepairNativeInputV1, MachineRepairNativeResultV1 } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
 import { createInterface } from 'node:readline';
 import { spawn } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
 import type { Readable, Writable } from 'node:stream';
 import type { InteractiveSystemTaskContext } from '@happier-dev/cli-common/systemTasks/interactiveTaskKinds';
+import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { MachineAdminAccessV1Schema, type MachineAdminAccessV1, type MachineAdminAccessObservationV1, type MachineElevatedResultV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import type { MachineFirewallRecoveryV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import type { MachineElevatedEffectV1, MachineSetupEffectPlanV1, MachineRecipeStepV1, MachineRecipeCheckV1,
@@ -10,11 +12,11 @@ import type { MachineElevatedEffectV1, MachineSetupEffectPlanV1, MachineRecipeSt
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { MachineSetupEffectError, readMachineSetupStepExecutionUserV1,
     type MachineSetupApplyResultV1, type MachineSetupStageDecisionV1 } from '@happier-dev/cli-common/machineSetup';
-import { buildManagedSudoersSteps } from './managedSudoers';
+import { buildManagedAskSudoersConsoleCommand, buildManagedSudoersSteps } from './managedSudoers';
 import { resolveNativePreauthorization } from './nativePreauthorization';
 import { createSudoPasswordResponder, passwordFrame } from './sudoPasswordResponder';
 import { MachineEffectInternalRecordSchema, type MachineEffectInternalRequest } from '../setup/effectInternalProtocol';
-import type { MachineConnectorSecretGrantHostRequest } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
+import type { MachineConnectorSecretMaterializationRequest } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
 import { nativeTailscaledProfile } from '@/daemon/local/services/launch/installedInfrastructureObservation';
 import { notifyInstalledInfrastructureDeclarationChanged } from '@/daemon/local/services/launch/installedInfrastructureDeclarationChanges';
 import { logger } from '@/ui/logger';
@@ -72,7 +74,7 @@ export type MachineElevationDependencies = MachineEffectCliInvocation & Readonly
     emit?: InteractiveSystemTaskContext['emit'];
     spawn?: MachineElevationSpawn;
     /** Exact P21/P42 admitted invocation; keys and material remain inside the elevated child. */
-    connectorSecretGrant?: MachineConnectorSecretGrantHostRequest;
+    connectorSecretGrant?: MachineConnectorSecretMaterializationRequest;
 }>;
 
 function classifyMachineElevation(policy: MachineAdminAccessV1, observation: MachineAdminAccessObservationV1) {
@@ -130,6 +132,7 @@ export type RunElevatedAdminAccessTransitionInput = Readonly<{
 
 type ElevatedRequest =
     | Readonly<{ kind: 'checkSecurity' }>
+    | Readonly<{ kind: 'repairAccess'; input: MachineRepairNativeInputV1; receive(result: MachineRepairNativeResultV1): void }>
     | Readonly<{ kind: 'apply'; effect: MachineElevatedEffectV1; firewall?: MachineFirewallStageCallbacks }>
     | Readonly<{ kind: 'nativeApply'; basis: Extract<MachineSetupEffectPlanV1['basis'], { kind: 'adminAccess' | 'reboot' }>; steps: MachineRecipeStepV1[] }>
     | Readonly<{ kind: 'check'; basis: MachineSetupEffectPlanV1['basis']; steps: MachineRecipeStepV1[]; checks?: MachineRecipeCheckV1[] }>
@@ -209,6 +212,18 @@ export async function runElevatedMachineReboot(input: Pick<RunElevatedEffectInpu
         : result.outcome === 'checked' ? { outcome: 'outcome_unknown' } : result;
 }
 
+export async function runElevatedMachineRepairAccess(
+    input: Pick<RunElevatedEffectInput, 'machineId' | 'operationId' | 'signal'> & { repair: MachineRepairNativeInputV1 },
+    dependencies: MachineElevationDependencies,
+) {
+    let repairAccess: MachineRepairNativeResultV1 | undefined;
+    const result = await runElevatedProcess(input, dependencies, {
+        kind: 'repairAccess', input: input.repair, receive: value => { repairAccess = value; },
+    });
+    if (repairAccess) return { outcome: 'repair_access' as const, repairAccess };
+    return result;
+}
+
 /** Protected review uses the same elevation policy and password prompt as APPLY, without mutation. */
 export async function checkElevatedMachineSetupPlan(input: Pick<RunElevatedEffectInput, 'machineId' | 'operationId' | 'signal'> & Readonly<{
     basis: MachineSetupEffectPlanV1['basis']; steps: MachineRecipeStepV1[]; checks?: MachineRecipeCheckV1[];
@@ -249,6 +264,14 @@ function managedPolicyRefusal(error: unknown): Extract<MachineElevatedResultV1, 
     return undefined;
 }
 
+/** The sudoers owner decides which administrators an Ask rule can name. */
+function askPolicyRefusal(daemonUsername: string, policy: MachineAdminAccessV1): Extract<MachineElevatedResultV1, { outcome: 'not_applied' }> | undefined {
+    try {
+        buildManagedSudoersSteps({ daemonUsername, previousPolicy: { version: 1, mode: 'none' }, policy });
+        return undefined;
+    } catch (error) { return managedPolicyRefusal(error) ?? { outcome: 'not_applied', reasonCode: 'denied' }; }
+}
+
 /** Only this exact admitted policy transition may use its previous authority. */
 export async function runElevatedAdminAccessTransition(input: RunElevatedAdminAccessTransitionInput,
     dependencies: Omit<MachineElevationDependencies, 'verifyCurrent'>): Promise<MachineElevatedResultV1> {
@@ -263,8 +286,13 @@ export async function runElevatedAdminAccessTransition(input: RunElevatedAdminAc
         if (input.signal?.aborted) return { outcome: 'not_applied', reasonCode: 'cancelled' };
         if (!current) return { outcome: 'not_applied', reasonCode: 'plan_stale' };
         if (observation.reasonCode === 'platformUnsupported') return { outcome: 'not_applied', reasonCode: 'platform_unsupported' };
+        if (policy.mode === 'none' && observation.managedDropIn === 'absent') return { outcome: 'applied', observation };
+        // A saved Ask choice the sudoers owner refuses was never installed. What is installed is what came before it.
+        if (previousPolicy.mode === 'ask' && observation.daemonUsername
+            && askPolicyRefusal(observation.daemonUsername, previousPolicy)) {
+            previousPolicy = { version: 1, mode: resolveNativePreauthorization(observation).kind === 'authorized' ? 'preauthorized' : 'none' };
+        }
         if (previousPolicy.mode === 'none' && policy.mode === 'none') {
-            if (observation.managedDropIn === 'absent' && observation.reasonCode !== 'observationFailed') return { outcome: 'applied', observation };
             // None was saved before its grant was removed, and the removal didn't finish. The only grant that
             // still works unattended is Happier's Preauthorized file; the file owner removes exactly those bytes.
             if (resolveNativePreauthorization(observation).kind !== 'authorized') return { outcome: 'not_applied', reasonCode: 'denied' };
@@ -276,6 +304,13 @@ export async function runElevatedAdminAccessTransition(input: RunElevatedAdminAc
             kind: 'nativeApply', steps,
             basis: { kind: 'adminAccess', machineId: input.machineId, operationId: input.operationId, previousPolicy, policy },
         }, previousPolicy.mode === 'ask' ? previousPolicy : { version: 1, mode: 'preauthorized' }, observation);
+        if (policy.mode === 'ask' && steps[0] && result.outcome === 'not_applied'
+            && ((result.reasonCode === 'not_preauthorized' && result.preauthorizationIssue?.cause === 'sudo_denied')
+                || result.failure?.requiredFact === 'administratorSudoFromDaemon')) {
+            return { outcome: 'not_applied', reasonCode: 'native_check_unavailable',
+                failure: { kind: 'native_check_unavailable', reason: 'needs_admin_to_check',
+                    requiredFact: 'managedAskSudoersInstallation', remedy: buildManagedAskSudoersConsoleCommand(steps[0]) } };
+        }
         return result.outcome === 'checked' ? { outcome: 'outcome_unknown' } : result;
     } catch (error) {
         return input.signal?.aborted ? { outcome: 'not_applied', reasonCode: 'cancelled' }
@@ -368,6 +403,9 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
     const observation = transitionObservation ?? await dependencies.observe();
     const readiness = classifyMachineElevation(policy, observation);
     if (readiness.kind === 'platform_unsupported') return refused(readiness.kind);
+    if (request.kind === 'repairAccess' && readiness.kind === 'ask' && observation.passwordlessSudoToRoot === 'unavailable') {
+        return { outcome: 'not_applied', reasonCode: 'not_preauthorized', preauthorizationIssue: { cause: 'sudo_unavailable' } };
+    }
     if (readiness.kind === 'not_preauthorized') return { outcome: 'not_applied', reasonCode: readiness.kind,
         preauthorizationIssue: readiness.preauthorizationIssue };
     const elevation = readiness.kind === 'authorized' ? readiness.elevation : null;
@@ -375,11 +413,10 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
     if (ask) {
         if (!observation.daemonUsername) return nativeRefused(rememberNativeFailure('native_check_unavailable',
             'required_fact_unavailable', 'daemonUsername'));
-        try {
-            // The policy producer owns the same native identity constraint at
-            // creation, transition and invocation of an already-saved policy.
-            buildManagedSudoersSteps({ daemonUsername: observation.daemonUsername, previousPolicy: { version: 1, mode: 'none' }, policy });
-        } catch (error) { return managedPolicyRefusal(error) ?? refused('denied'); }
+        // The policy producer owns the same native identity constraint at
+        // creation, transition and invocation of an already-saved policy.
+        const refusal = askPolicyRefusal(observation.daemonUsername, policy);
+        if (refusal) return refusal;
     }
     if (ask && !dependencies.prompt) return { outcome: 'needs_attendance', operationId: input.operationId,
         prompt: { kind: 'sudo.password', adminUsername: policy.administratorUsername } };
@@ -428,19 +465,25 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
     };
     const requestPassword = !ask ? undefined : async () => {
         const prompt = dependencies.prompt!;
-        let frame: Buffer | null;
+        const childExited = Symbol();
+        let frame: Buffer | null = null;
+        let attendanceRefusal: typeof stopReason;
         try {
             // A child that exits while awaiting attendance retires the question.
             const answer = await Promise.race([
                 prompt({ kind: 'sudo.password', message: `Sudo password for ${policy.administratorUsername}`,
                     data: { machineId: input.machineId, installationId: dependencies.installationId,
                         operationId: input.operationId, administratorUsername: policy.administratorUsername } }),
-                child.settled.then(() => undefined),
+                child.settled.then(() => childExited),
             ]);
-            frame = passwordFrame(answer);
-        } catch { frame = null; }
+            if (answer === childExited) attendanceRefusal = 'denied';
+            else if (answer === undefined || answer === null) attendanceRefusal = 'cancelled';
+            else frame = passwordFrame(answer);
+        } catch (error) {
+            if (error instanceof SystemTaskExecutionError && error.code === 'cancelled') attendanceRefusal = 'cancelled';
+        }
         const refusal = stopReason ?? (input.signal?.aborted ? 'cancelled'
-            : !frame ? 'denied' : firewall ? undefined : await currentRefusal());
+            : attendanceRefusal ?? (!frame ? 'denied' : firewall ? undefined : await currentRefusal()));
         if (refusal || stopReason) {
             frame?.fill(0);
             void stop(stopReason ?? refusal);
@@ -463,7 +506,11 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
                 if (!passwordResponder || stopReason) continue;
                 const refusal = await passwordResponder.answer(line, frame => writeFrame(child.stdin, frame));
                 if (refusal) await stop(refusal === 'administratorSudoToRoot' ? administratorSudoRefusal()
-                    : refusal === 'administratorSudoFromDaemon' ? daemonSudoRefusal() : refusal);
+                    : refusal === 'administratorSudoFromDaemon' ? daemonSudoRefusal()
+                        : refusal === 'administratorPasswordRejected'
+                            ? rememberNativeFailure('native_check_unavailable', 'required_fact_unavailable', refusal,
+                                'The administrator password was not accepted. Review and retry Setup with the correct password.')
+                            : refusal);
             }
         })();
         const records = (async () => {
@@ -514,6 +561,9 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
                             ...(daemonExecutionContext ? { daemonExecutionContext } : {}),
                             ...(connectorSession ? { connectorSecretGrant: true as const } : {}),
                             plans: request.effect.plans } satisfies MachineEffectInternalRequest
+                        : request.kind === 'repairAccess' ? { v: 1, mode: 'apply', machineId: input.machineId,
+                            installationId: dependencies.installationId, operationId: input.operationId,
+                            repairAccess: request.input } satisfies MachineEffectInternalRequest
                         : request.kind === 'nativeApply' ? { v: 1, mode: 'apply', machineId: input.machineId,
                             installationId: dependencies.installationId, operationId: input.operationId, daemonUsername: observation.daemonUsername,
                             ...(daemonExecutionContext ? { daemonExecutionContext } : {}), intent: { basis: request.basis, steps: request.steps } } satisfies MachineEffectInternalRequest
@@ -535,7 +585,7 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
                         const finalRefusal = await currentRefusal(true);
                         if (finalRefusal) { await stop(finalRefusal); continue; }
                     }
-                    const dispatchesPlan = request.kind === 'apply' && !request.firewall || request.kind === 'nativeApply';
+                    const dispatchesPlan = request.kind === 'apply' && !request.firewall || request.kind === 'nativeApply' || request.kind === 'repairAccess';
                     if (dispatchesPlan && input.onTailnetMembershipDispatch) {
                         await input.onTailnetMembershipDispatch();
                         if (input.signal?.aborted) { await stop('cancelled'); continue; }
@@ -633,7 +683,7 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
                     terminal = record;
                 }
                 else if (record.type === 'result' && record.result.status === 'checked' && 'plan' in record.result) {
-                    if (request.kind === 'checkSecurity' || request.kind === 'apply' || request.kind === 'nativeApply' || 'firewallIntent' in request || planSent) { protocolFailed = true; await stop(stopReason ?? rememberNativeFailure('native_protocol_invalid')); continue; }
+                    if (request.kind === 'checkSecurity' || request.kind === 'apply' || request.kind === 'nativeApply' || request.kind === 'repairAccess' || 'firewallIntent' in request || planSent) { protocolFailed = true; await stop(stopReason ?? rememberNativeFailure('native_protocol_invalid')); continue; }
                     const plan = record.result.plan;
                     if (!sameStrictJsonValue(plan.basis, request.basis) || !sameStrictJsonValue(plan.steps, request.steps)
                         || !sameStrictJsonValue(plan.checks, request.checks)) {
@@ -678,7 +728,11 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
                             ...(record.planIndex !== undefined ? { planIndex: record.planIndex } : {}),
                             ...(record.reason ? { reason: record.reason } : {}) } });
                 }
-                else { terminal = record; if (connectorSession || firewall) child.stdin.end(); dependencies.emit?.({ type: 'machine.setup.result', data: record.result }); }
+                else {
+                    terminal = record;
+                    if (connectorSession || firewall) child.stdin.end();
+                    if (request.kind !== 'repairAccess') dependencies.emit?.({ type: 'machine.setup.result', data: record.result });
+                }
             }
         })();
         const settled = await child.settled;
@@ -713,6 +767,11 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
                 : nativeRefused(stopReason ?? 'native_protocol_invalid');
         }
         const result = terminal.result;
+        if (request.kind === 'repairAccess' && result.status !== 'checked' && result.repairAccess && !stopReason
+            && settled.signal === null && settled.code === (result.repairAccess.status === 'refused' ? 1 : 0)) {
+            request.receive(result.repairAccess);
+            return result.repairAccess.status === 'refused' ? nativeRefused('denied') : { outcome: 'applied', observation };
+        }
         if (reboot && result.status === 'unsupported' && result.reason === 'platform_unsupported') return refused('platform_unsupported');
         if (result.status === 'checked') {
             if (request.kind === 'checkSecurity' && exitedCleanly && 'security' in result) return { outcome: 'checked', security: result.security };

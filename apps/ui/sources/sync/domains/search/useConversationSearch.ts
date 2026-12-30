@@ -1,10 +1,9 @@
 import * as React from 'react';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { MemorySearchQueryV1 } from '@happier-dev/protocol/memory/memorySearch';
-import { isMemoryExternalTranscriptSearchHitV1 } from '@happier-dev/protocol/memory/memorySearch';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { searchConversationsForAccount } from '@/sync/ops/searchConversations';
-import { mergeConversationSearchHits, type ConversationSearchResult, type ConversationSearchSource } from './searchConversations';
+import { conversationSourceKey, mergeConversationSearchHits, retireSupersededConversationIndex, type ConversationSearchResult, type ConversationSearchSource } from './searchConversations';
 import { useMachinePresenceMembership } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 
@@ -130,13 +129,19 @@ export function useConversationSearch(input: Readonly<{
                 if (previous.key !== key || !previous.result) return previous;
                 const sameProducer = (value: Readonly<{ machineId: string | null; sourceKey?: string }>) => value.machineId === target.machineId && value.sourceKey === target.sourceKey;
                 const failures = [...(previous.result.failures ?? []).filter(value => !sameProducer(value)), ...(page.failures ?? [])];
-                const continuations = [...(previous.result.continuations ?? []).filter(value => !sameProducer(value)), ...(page.continuations ?? [])];
+                const availableContinuations = [...(previous.result.continuations ?? []).filter(value => !sameProducer(value)), ...(page.continuations ?? [])];
                 const resetSourceKeys = page.resetSources && page.resetSources.length > 0
                     ? new Set(page.resetSources.map(source => `${source.machineId}\u0000${source.sourceKey}`))
                     : null;
-                const completedStandardSourceKeys = page.completedStandardSources && page.completedStandardSources.length > 0
-                    ? new Set(page.completedStandardSources.map(source => `${source.machineId}\u0000${source.agentId}\u0000${source.sourceKey}`))
-                    : null;
+                const completedStandardSources = new Map(
+                    [...(previous.result.completedStandardSources ?? []), ...(page.completedStandardSources ?? [])]
+                        .map(source => [conversationSourceKey(source.machineId, source.agentId, source.sourceKey), source]),
+                );
+                const retainedHits = resetSourceKeys === null ? previous.result.hits : previous.result.hits.filter(row =>
+                    row.mode !== 'standard' || !resetSourceKeys.has(`${row.machineId}\u0000${row.sourceKey}`));
+                const { hits, continuations } = retireSupersededConversationIndex(
+                    current.query, new Set(completedStandardSources.keys()), [...retainedHits, ...page.hits], availableContinuations,
+                );
                 const pageMachineById = new Map(page.machines.map(value => [value.machineId, value]));
                 const partialMachineIds = new Set<string>();
                 for (const value of failures) {
@@ -145,20 +150,10 @@ export function useConversationSearch(input: Readonly<{
                 for (const value of continuations) {
                     if (value.machineId) partialMachineIds.add(value.machineId);
                 }
-                const retainedHits = resetSourceKeys === null && completedStandardSourceKeys === null
-                    ? previous.result.hits
-                    : previous.result.hits.filter(row => {
-                        if (row.mode === 'standard') {
-                            return resetSourceKeys === null || !resetSourceKeys.has(`${row.machineId}\u0000${row.sourceKey}`);
-                        }
-                        const hit = row.hit;
-                        return completedStandardSourceKeys === null
-                            || !isMemoryExternalTranscriptSearchHitV1(hit)
-                            || !completedStandardSourceKeys.has(`${row.machineId}\u0000${hit.source.agentId}\u0000${hit.source.sourceKey}`);
-                    });
                 return { key, loading: false, error: null, result: { ...previous.result,
                     ...(page.homeStatus !== undefined ? { homeStatus: page.homeStatus } : {}),
-                    hits: mergeConversationSearchHits([...retainedHits, ...page.hits], previous.result.sources),
+                    ...(completedStandardSources.size > 0 ? { completedStandardSources: [...completedStandardSources.values()] } : {}),
+                    hits: mergeConversationSearchHits(hits, previous.result.sources),
                     machines: previous.result.machines.map(machine => {
                         const next = pageMachineById.get(machine.machineId);
                         return { ...machine, ...next, ...(next?.status === 'ok' && partialMachineIds.has(machine.machineId)
@@ -170,7 +165,7 @@ export function useConversationSearch(input: Readonly<{
         } catch (error) { if (!controller.signal.aborted) setState(previous => ({ ...previous, loading: false, error })); }
     }, [key]);
     return { ...(state.key === key && publishedLifetime.current === input.accountLifetime && input.accountLifetime?.isCurrent() ? state : { result: null, loading: false, error: null, cancelled: false }),
-        loadMore, reload: () => { stopped.current = null; explicitRetry.current = true; reload(); }, cancel: () => {
+        intentKey, loadMore, reload: () => { stopped.current = null; explicitRetry.current = true; reload(); }, cancel: () => {
             if (input.accountLifetime) stopped.current = { intentKey, lifetime: input.accountLifetime };
             request.current?.abort();
             setState(previous => ({ ...previous, loading: false, cancelled: true }));

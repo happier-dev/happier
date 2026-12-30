@@ -10,6 +10,7 @@ import { decodeWorkspaceSyncSeedBaseline, encodeWorkspaceSyncSeedBaseline } from
 import type { HandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol';
 import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
 import type { WorkspaceRootOwnershipHandle, WorkspaceRootOwnershipManager } from './workspaceSyncRootOwnership';
+import { readWorkspaceSyncTargetDirectory } from './workspaceSyncTargetDirectory';
 import {
   abortWorkspaceTargetMaterializationAfterFailure,
   beginWorkspaceTargetMaterialization,
@@ -51,6 +52,8 @@ export type WorkspaceSyncTargetBootstrapInput = Readonly<{
   contentSelection: 'git_worktree' | 'all_files';
   /** File-only finite seeds materialize before READY, including an empty destination. */
   contentOnly?: true;
+  /** This finite copy finishes with the admitted seed, even into an empty root. */
+  completeWithSeed?: true;
   /** Receiving target's current persisted Home definition; never a caller's transient marker. */
   workerCopyCreation?: WorkspaceTargetMaterializationWorkerCopyCreation;
   requesterCopyCustody?: WorkspaceSyncRequesterCopyCustody;
@@ -292,7 +295,7 @@ export async function prepareWorkspaceSyncGitTarget(input: Readonly<{
       inspectWorkspaceLocation: dependencies.inspectWorkspaceLocation,
     });
   }
-  const sourceRootPath = input.sourceRootPath?.trim();
+  const sourceRootPath = input.sourceRootPath;
   if (!sourceRootPath || !(await lstat(sourceRootPath).catch(() => null))?.isDirectory()) {
     throw bootstrapError('target_bootstrap_offline', 'Source workspace is unavailable for Git target preparation');
   }
@@ -369,13 +372,7 @@ export async function rehydrateWorkspaceSyncTargetBootstrap(input: Readonly<{
   if (input.requireMaterializationReceipt && !(await isRegularFile(receiptPath))) return null;
   const requested = normalize(resolve(input.rootPath));
   if (requested === resolve('/')) throw bootstrapError('workspace_root_unsafe', 'workspace sync target root is invalid');
-  const existingBeforeRecovery = await lstat(requested).catch((error: unknown) => {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw error;
-  });
-  if (existingBeforeRecovery && (!existingBeforeRecovery.isDirectory() || existingBeforeRecovery.isSymbolicLink())) {
-    throw bootstrapError('workspace_root_unsafe', 'workspace sync target root must be a real directory');
-  }
+  const existingBeforeRecovery = await readWorkspaceSyncTargetDirectory(requested);
   const canonicalRootCandidate = existingBeforeRecovery
     ? await realpath(requested)
     : await realpathWithAbsentSuffix(requested).catch(() => null);
@@ -533,13 +530,7 @@ export async function workspaceSyncTargetBootstrap(
   const receiptPath = workspaceSyncMaterializationReceiptPath(input.materializationDirectory, input.relationshipId, input.endpointRole);
   const readyPath = finalReadyPath(input.materializationDirectory, input.relationshipId, input.endpointRole, input.nativeCopyOwner);
   let created = false;
-  let existingBeforeFence = await lstat(requested).catch((error: unknown) => {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw error;
-  });
-  if (existingBeforeFence && (!existingBeforeFence.isDirectory() || existingBeforeFence.isSymbolicLink())) {
-    throw bootstrapError('workspace_root_unsafe', 'workspace sync target root must be a real directory');
-  }
+  let existingBeforeFence = await readWorkspaceSyncTargetDirectory(requested);
   const canonicalRootCandidate = existingBeforeFence
     ? await realpath(requested)
     : await realpathWithAbsentSuffix(requested).catch(() => null);
@@ -659,13 +650,7 @@ export async function workspaceSyncTargetBootstrap(
       }
       await interruptedCustody.abort();
     }
-    existingBeforeFence = await lstat(requested).catch((error: unknown) => {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      throw error;
-    });
-    if (existingBeforeFence && (!existingBeforeFence.isDirectory() || existingBeforeFence.isSymbolicLink())) {
-      throw bootstrapError('workspace_root_unsafe', 'workspace sync target root must be a real directory');
-    }
+    existingBeforeFence = await readWorkspaceSyncTargetDirectory(requested);
     let targetFence: WorkspaceTargetMaterializationFence = { state: 'missing', identity: null,
       ...(input.workerCopyCreation ? { workerCopyCreation: input.workerCopyCreation } : {}) };
     if (existingBeforeFence || input.activatesExactMirror || input.targetReplacementApproval) {
@@ -714,6 +699,7 @@ export async function workspaceSyncTargetBootstrap(
         }
         if (mismatch) {
           throw Object.assign(bootstrapError('approval_stale', 'Workspace target replacement approval is stale'), {
+            ...(interruptedCustody ? {} : { effectAttempted: false }),
             failureCause: { phase: 'workspace_sync.target_bootstrap.approval', errorClass: 'Error',
               errorCode: 'approval_stale', httpStatus: null, nativeErrorReason: mismatch },
           });
@@ -743,7 +729,7 @@ export async function workspaceSyncTargetBootstrap(
     let existing = existingBeforeFence;
     const materializerOwnsMissingTarget = existing === null
       && (contentSelection === 'git_worktree'
-        || input.contentOnly && input.targetBootstrap === 'materialize_from_source_workspace');
+        || (input.contentOnly || input.completeWithSeed) && input.targetBootstrap === 'materialize_from_source_workspace');
     if (!existing && !materializerOwnsMissingTarget) {
       const createdTargetMaterialization = await beginWorkspaceTargetMaterialization({
         targetPath: canonicalRoot,
@@ -787,7 +773,7 @@ export async function workspaceSyncTargetBootstrap(
         || !(await lstat(preparedIdentity)).isDirectory()) {
         throw bootstrapError('root_changed', 'workspace sync target root changed during SCM bootstrap');
       }
-    } else if (targetState === 'nonempty' || input.contentOnly) {
+    } else if (targetState === 'nonempty' || input.contentOnly || input.completeWithSeed) {
       if (input.targetBootstrap === 'materialize_from_source_workspace') {
         if (!input.materializeSeed) {
           throw bootstrapError('target_bootstrap_seed_required', 'workspace sync target requires the selected source seed');

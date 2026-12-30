@@ -386,7 +386,7 @@ describe('Workflow approved operation private custody', () => {
       readApprovalProfile: id => bindApprovalProfileV1([{ id: 'ask-rollout',
         profile: ApprovalProfileV1Schema.parse({ id: 'ask-rollout', name: 'Ask before rollout',
           actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } }),
-        access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 } }], id),
+      }], id),
       machineSetupUpdatesRollout: async ({ context }) => {
         starts++;
         // This is the same root consent producer used by combined Run start.
@@ -1061,6 +1061,101 @@ describe('Workflow approved operation private custody', () => {
     expect(await h.reader({ runId, actionId, input, context, phase: 'dispatch' }))
       .toMatchObject({ approvedBy: { accountId }, steps: [{ actionId, input }] });
     expect(await prepared.invocation.run()).toEqual({ ok: true, result: { kind: 'published' } });
+  });
+
+  it.each(['item', 'previous_iteration'] as const)('uses saved Automatic input from the exact %s', async selection => {
+    const action = { pluginId: 'example.publisher', localId: 'publish' };
+    const actionId = formatQualifiedPluginActionId(action);
+    const triggerId = 'nightly';
+    const automationId = 'publish';
+    const definitionId = 'bd7ee83d-32c2-4eb1-9d35-efcf5212ef98';
+    const reference: WorkflowAuthoredResultReference = { kind: 'result', path: ['revision'], producer: {
+      blockId: 'find', scope: selection === 'item'
+        ? { kind: 'item', loopBlockId: 'choices', index: { kind: 'literal', value: 0 } }
+        : { kind: 'previous_iteration', loopBlockId: 'choices' },
+    } };
+    const find = { kind: 'action', id: 'find', actionId: formatQualifiedPluginActionId({ ...action, localId: 'find' }), input: {} };
+    const publish = { kind: 'action', id: 'apply', actionId, input: { revision: reference } };
+    const fromItem = selection === 'item';
+    const authoredDefinition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [
+      { kind: 'loop', id: 'choices', repetition: fromItem
+        ? { kind: 'items', execution: 'sequential', failurePolicy: 'fail_stop', items: { kind: 'literal', value: ['first', 'second'] } }
+        : { kind: 'count', count: { kind: 'literal', value: 2 } }, body: fromItem ? [find] : [find, publish] },
+      ...(fromItem ? [publish] : []),
+    ] });
+    const base = snapshot();
+    const materializedLeaves = [find, publish].map(block => ({
+      ...base.materializedLeaves[0]!, blockId: block.id, actionId: block.actionId, actionInput: block.input,
+      actionContract: { inputSchema: { type: 'object', additionalProperties: true }, outputSchema: {}, secretInputPaths: [] },
+    }));
+    const savedSteps = projectWorkflowTriggerConsentSteps({ definition: authoredDefinition, children: {},
+      materializedLeaves, workflowRef: definitionId, deployment: false });
+    expect(savedSteps).toContainEqual({ actionId, input: {}, binding: { kind: 'producer_result', references: { revision: reference } } });
+    const accepted = WorkflowAcceptedSnapshotV1Schema.parse({ ...base, authoredDefinition, definition: authoredDefinition,
+      materializedLeaves, source: { kind: 'automation', automationId, definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
+        savedBy: { kind: 'person', accountId } },
+      approvedOperation: { approvedBy: { accountId }, steps: savedSteps,
+        parent: { actionId: 'workflow.trigger.update', input: { automationId, triggerId } } },
+    });
+    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 0,
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: 1 } }),
+      occurredAt: 1, evidence: { scheduledFor: 1 } });
+    const storage = createWorkflowRunStorageTestkit({ runId, accountId, machineId: 'host', state: 'running',
+      origin: { kind: 'automation', automationId, cause }, keyCensus: createPlainWorkflowRunKeyCensusFixture({ runId, accountId }),
+      acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted })) });
+    type Progress = Parameters<typeof sealWorkflowProgressStoredEnvelopeV1>[0]['progress'];
+    const row = (id: string, sequence: string, parentRecordId: string | null, memberOrdinal: string,
+      blockKind: Progress['blockKind'], invocationPath: Progress['invocationPath'], extra: Partial<Progress> = {}) => ({
+      id, sequence, parentRecordId, memberOrdinal, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId, runId,
+          recordId: id, sequence, parentRecordId, memberOrdinal, attempt: '0' },
+        progress: { kind: 'happier.workflow-progress.v1', blockKind, invocationPath, attempt: '0', logicalInvocationRecordId: id, ...extra },
+      })),
+    });
+    await storage.execute({ operation: 'initialize', runId, expectedRevision: 0, checkpointEnvelope: '{}',
+      rootInvocation: row('root', '0', null, '0', 'root', { blockId: '$root', scope: [] }) });
+    const loop = (index: number) => ({ kind: 'iteration' as const, blockId: 'choices', index });
+    const body = (index: number, sequence: string) => row(`body-${index}`, sequence, 'choices', String(index), 'loop',
+      { blockId: 'choices', scope: [loop(index)] },
+      { frame: { ownerBlockId: 'choices', source: { kind: fromItem ? 'item' : 'iteration', index: String(index) } } });
+    const input = { revision: 'same revision' };
+    const result = (index: number, sequence: string) => row(`find-${index}`, sequence, `body-${index}`, '0', 'action',
+      { blockId: 'find', scope: [loop(index)] }, { result: input });
+    await storage.execute({ operation: 'invocations.admit', runId, expectedRevision: 1, parentAttempt: 0, checkpointEnvelope: '{}', invocations: [
+      { ...row('choices', '1', 'root', '0', 'loop', { blockId: 'choices', scope: [] }), lifecycle: fromItem ? 'completed' : 'running' },
+      { ...body(0, '2'), lifecycle: 'completed' },
+      { ...result(0, '3'), lifecycle: 'completed' },
+      { ...body(1, '4'), lifecycle: fromItem ? 'completed' : 'running' },
+      { ...result(1, '5'), lifecycle: 'completed' },
+      { ...row(invocationId, '6', fromItem ? 'root' : 'body-1', '1', 'action',
+        { blockId: 'apply', scope: fromItem ? [] : [loop(1)] }, {
+          execution: { kind: 'action', actionId, actionRequestId, localInputId: 'local', input },
+        }), lifecycle: 'admitting' },
+    ] });
+    const context: ActionExecutorContext = { actionRequestId, executionRunWorkflowRunId: runId, runtimeAccountId: accountId,
+      actionCaller: { kind: 'workflowRun', runId, authorization: accepted.authorization }, surface: 'agent', authority: 'account_automation' };
+    let other: 'item' | 'slot' | 'run' | undefined;
+    const reader = createWorkflowApprovedOperationReader({ storage: { execute: async (request, options) => {
+      const current = await storage.execute(request, options);
+      if (!other || request.operation !== 'invocations.current' || request.parentRecordId !== 'choices') return current;
+      if (other === 'item') return await storage.execute({ operation: 'invocations.get', runId, invocationId: 'body-1' });
+      if (other === 'slot') return await storage.execute({ operation: 'invocations.get', runId, invocationId: 'choices' });
+      const { invocation } = current as { invocation: { index: Record<string, unknown>; contentEnvelope: string } };
+      return { invocation: { ...invocation, index: { ...invocation.index, runId: definitionId } } };
+    } }, resolveEncryption: async () => ({ witness: { mode: 'plain' } }) });
+    const executor = createActionExecutor({
+      readApprovedOperation: request => request.runId ? reader({ ...request, runId: request.runId }) : Promise.resolve(null),
+      invokeContributedAction: async request => readHostReviewedChildOperationV1(request.context, actionId, request.input)
+        ? { ok: true, result: { kind: 'published' } }
+        : { ok: false, errorCode: 'approval_required', error: 'approval_required' },
+    });
+    const execute = () => executor.execute('action.invoke', { action, input }, context);
+    expect(await execute()).toEqual({ ok: true, result: { kind: 'published' } });
+    for (other of ['item', 'slot', 'run'] as const) {
+      expect(await execute(), other).toMatchObject({ ok: false, errorCode: 'approval_required' });
+    }
+    expect(storage.operations()).not.toContain('invocations.list');
   });
 
   it('refuses changed durable child input and arbitrary matching-run callers', async () => {

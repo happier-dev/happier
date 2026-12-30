@@ -9,11 +9,12 @@ import {
   defineMachineProvisionerSchemas, defineMachineProvisionerReconciliationSchemas, defineMachineProvisionerPreparationSchemas, MachineProvisionerBootstrapCarrierV1Schema, MachineProvisionerCheckResultV1Schema,
   MachineProvisionerNativeExecResultV1Schema, MachineProvisionerNativeStreamResultV1Schema, MachineProvisionerObservationV1Schema, MachineProvisionerPowerResultV1Schema,
   MachineProvisionerOptionsResultV1Schema,
-  MachineProvisionerResizeResultV1Schema,
+  MachineProvisionerResizeResultV1Schema, disposeMachineProvisionerProcess,
 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import type { MachineProvisionerAuthorDefinitionV1, MachineProvisionerCheckResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { createDevcontainerProvider, DEVCONTAINER_PLUGIN_ID, DEVCONTAINER_PROVISIONER_ID } from './machine/provider.js';
 import { DevcontainerResourceSchema, DevcontainerReviewQuerySchema, DevcontainerNativeOperationSchema, DevcontainerRuntimeSchema, DEVCONTAINER_EFFECT_REVIEW_REQUIREMENT } from './machine/schemas.js';
+import { DevcontainerConfigUnreadable, DevcontainerReviewRefusal } from './machine/configuration.js';
 import { readDevcontainerEffectReview, readDevcontainerNativeEnvironment } from './machine/effectReview.js';
 import { RuntimeRepairInputSchema, runtimeRepairSources, installContainerRuntime, type RuntimeRepairInput } from './machine/runtimeRepair.js';
 import { createDevcontainerPreparation, devcontainerPreparationOperation, resolveDevcontainerPreparationInput, DevcontainerPreparationInputSchema, DevcontainerPreparedImageSchema, DevcontainerPreparationOperationSchema } from './machine/preparation.js';
@@ -87,7 +88,7 @@ export const DEVCONTAINER_MACHINE_PROVISIONER = {
     diskBytes: { kind: 'unsupported', code: 'container_disk_resize_unsupported' } },
   actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy', rebuild: 'rebuild', resize: 'resize' },
   bootstrapTransport: { kind: 'native', exec: 'exec', putFile: 'put-file', stream: 'stream' },
-  reconciliation: { nativeOperationSchema: DevcontainerNativeOperationSchema.jsonSchema, action: 'reconcile' },
+  reconciliation: { nativeOperationSchema: DevcontainerNativeOperationSchema.jsonSchema, action: 'reconcile', cleanup: 'observe-cleanup' },
   preparation: { inputSchema: DevcontainerPreparationInputSchema.jsonSchema, artifactSchema: DevcontainerPreparedImageSchema.jsonSchema,
     nativeOperationSchema: DevcontainerPreparationOperationSchema.jsonSchema,
     artifactLaunchPath: 'launch',
@@ -217,6 +218,12 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
             ...(image ? { nativeFacts: { image: { id: image, title: image },
               ...('preparationGuest' in reviewed && reviewed.preparationGuest ? { preparationGuest: reviewed.preparationGuest } : {}) } } : {}) }, dimensions };
         } catch (error) {
+          if (error instanceof DevcontainerConfigUnreadable || error instanceof DevcontainerReviewRefusal) {
+            const fieldPath = error instanceof DevcontainerConfigUnreadable
+              ? (input.configuration?.kind === 'inline' ? 'configuration.config' : 'configPath') : error.fieldPath;
+            return { base: { launch: input, available: false, prerequisites: [], guestPlatform: 'linux' as const,
+              unavailableReason: { code: error.code, status: error.message, ...(fieldPath ? { fieldPath } : {}) } }, dimensions };
+          }
           if (code(error) === 'image_unavailable' && input.configuration?.kind === 'image') {
             return { base: { launch: input, available: false, prerequisites: [], guestPlatform: 'linux' as const,
               unavailableReason: { code: 'image_unavailable', fieldPath: 'configuration.image', status: { key: 'plugins.devcontainer.text.thisComputerCouldntGetThisImage',
@@ -276,15 +283,23 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
         catch (error) { return { kind: 'unknown' as const, code: code(error) }; }
       } },
     destroy: { ...defaults, title: { key: 'plugins.devcontainer.actions.destroy', fallback: 'Delete exact Devcontainer installation' }, dangerLevel: 'destructive',
-      confirmation: { title: { key: 'plugins.devcontainer.text.deleteDevcontainer', fallback: 'Delete Devcontainer' }, body: { key: 'plugins.devcontainer.text.deletesThisContainerPreservingBindMountedSources', fallback: 'Deletes this container, preserving bind-mounted sources and named volumes.' }, confirmLabel: { key: 'bundledPlugins.shared.delete', fallback: 'Delete' } },
+      confirmation: { title: { key: 'plugins.devcontainer.text.deleteDevcontainer', fallback: 'Delete Devcontainer' }, body: { key: 'plugins.devcontainer.text.deletesThisContainerPreservingBindMountedSources', fallback: 'Deletes this container. Files in volumes or folders on the computer stay there. Files stored only in the container are lost.' }, confirmLabel: { key: 'bundledPlugins.shared.delete', fallback: 'Delete' } },
       inputSchema: DEVCONTAINER_RECONCILIATION_SCHEMAS.destroyInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) {
         const operation = 'resource' in input ? input.resource : input.nativeOperation;
         const selection = 'launch' in operation ? operation.launch : operation;
         try { return await (await provider(context, { runtime: selection.runtime })).destroy(operation); }
         catch (error) { return { kind: 'unknown' as const, code: code(error) }; } } },
+    'observe-cleanup': { ...defaults, title: { key: 'plugins.devcontainer.actions.observe-cleanup', fallback: 'Observe Devcontainer deletion' }, dangerLevel: 'safe',
+      inputSchema: DEVCONTAINER_RECONCILIATION_SCHEMAS.cleanupInput, resultSchema: DEVCONTAINER_RECONCILIATION_SCHEMAS.cleanupResult,
+      async run(input, context) {
+        const operation = input.nativeOperation;
+        const selection = 'launch' in operation ? operation.launch : operation;
+        try { return await (await provider(context, { runtime: selection.runtime })).observeCleanup(operation); }
+        catch (error) { return { kind: 'unknown' as const, code: code(error) }; }
+      } },
     rebuild: { ...defaults, title: { key: 'plugins.devcontainer.actions.rebuild', fallback: 'Rebuild exact Devcontainer installation' }, dangerLevel: 'destructive',
-      confirmation: { title: { key: 'plugins.devcontainer.text.rebuildDevcontainer', fallback: 'Rebuild Devcontainer' }, body: { key: 'plugins.devcontainer.text.replacesThisContainerAndRunsTheReviewed', fallback: 'Replaces this container and runs the reviewed host and child setup hooks.' }, confirmLabel: { key: 'plugins.devcontainer.text.rebuild', fallback: 'Rebuild' } },
+      confirmation: { title: { key: 'plugins.devcontainer.text.rebuildDevcontainer', fallback: 'Rebuild Devcontainer' }, body: { key: 'plugins.devcontainer.text.replacesThisContainerAndRunsTheReviewed', fallback: 'Replaces this container and runs the reviewed host and child setup hooks. Files in volumes or folders on the computer stay there. Files stored only in the container are lost.' }, confirmLabel: { key: 'plugins.devcontainer.text.rebuild', fallback: 'Rebuild' } },
       inputSchema: DEVCONTAINER_ROLE_SCHEMAS.rebuildInput, resultSchema: DEVCONTAINER_ROLE_SCHEMAS.rebuildResult,
       async run(input, context) { return (await provider(context, input.resource)).rebuild(input.resource, input.reviewedEffectDigest, input.guestHome); } },
     reconcile: { ...defaults, title: { key: 'plugins.devcontainer.actions.reconcile', fallback: 'Observe Devcontainer replacement' }, dangerLevel: 'safe',
@@ -310,7 +325,7 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
       inputSchema: DEVCONTAINER_ROLE_SCHEMAS.streamInput, resultSchema: MachineProvisionerNativeStreamResultV1Schema,
       async run(input, context) {
         const channel = await (await provider(context, input.resource)).stream(input.resource, input.argv);
-        try { return { termination: await channel.waitForExit() }; } finally { await channel.dispose(); }
+        try { return { termination: await channel.waitForExit() }; } finally { await disposeMachineProvisionerProcess(channel); }
       } },
     'put-file': { ...defaults, title: { key: 'plugins.devcontainer.actions.put-file', fallback: 'Write private child bootstrap payload' }, dangerLevel: 'writesLocal',
       confirmation: { title: { key: 'plugins.devcontainer.text.writeDevcontainerEnrollmentPayload', fallback: 'Write Devcontainer enrollment payload' } },

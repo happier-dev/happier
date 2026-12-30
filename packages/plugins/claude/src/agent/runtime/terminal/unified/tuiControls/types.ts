@@ -1,7 +1,9 @@
 import type { TerminalControlPort } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import type { ClaudeUnifiedOwnInjectedTextLog } from '../ownInjectedTextLog.js';
 import type { ClaudeTuiModeMarker } from '../screenState.js';
 import type {
+  ClaudeProviderConfigurationOutcome,
   ClaudeProviderConfigurationOutcomeStatus,
   ClaudeProviderConfigurationOutcomeTiming,
 } from '../../../providerOperations.js';
@@ -90,6 +92,7 @@ export type RuntimeConfigChangeOutcome = Readonly<{
   previous?: RuntimeConfigOutcomeScalar | undefined;
   effective?: RuntimeConfigOutcomeScalar | undefined;
   reason?: string | undefined;
+  failureCause?: ClaudeProviderConfigurationOutcome['failureCause'];
 }>;
 
 export type RuntimeConfigApplyOutcome = Readonly<{
@@ -97,6 +100,11 @@ export type RuntimeConfigApplyOutcome = Readonly<{
   status: RuntimeConfigOutcomeStatusV1;
   timing?: RuntimeConfigOutcomeTimingV1 | undefined;
   changes: readonly RuntimeConfigChangeOutcome[];
+  /** Internal mode selection and result from this batch, including any merged pending change. */
+  modeChange?: Readonly<{
+    desired: ClaudeDesiredInFlightModeConfig;
+    outcome: RuntimeConfigChangeOutcome;
+  }>;
   /**
    * False when a required control could not be made effective, so a dependent prompt MUST NOT be
    * injected under the wrong configuration. `requires_restart`/`unsupported` are non-blocking
@@ -157,6 +165,7 @@ export interface ClaudeUnifiedTuiControlController {
    * never be typed mid-generation); a deferred mode result is re-stashed for the next prompt.
    */
   applyPermissionModeInFlight(desired: ClaudeDesiredInFlightModeConfig): Promise<RuntimeConfigApplyOutcome>;
+  applyPendingRuntimeConfig(includeNonMode: boolean): Promise<RuntimeConfigApplyOutcome | null>;
   scheduleDesiredRuntimeConfig(input: ApplyRuntimeConfigInput): RuntimeConfigScheduleOutcome;
   reconcileAfterProviderPromptSubmit(metadata: ClaudePromptSubmitMetadata): void;
   /**
@@ -209,6 +218,7 @@ export type ClaudeTuiControlControllerDeps = Readonly<{
   timings?: Partial<ClaudeTuiControlTimings> | undefined;
   /** Bounded ShiftTab cycle attempts before declaring a mode unreachable. */
   maxModeCycleAttempts?: number | undefined;
+  ownComposerTexts?: Pick<ClaudeUnifiedOwnInjectedTextLog, 'matches'> | undefined;
   /**
    * Fired whenever the controller actually submits a slash command to the TUI: the integration
    * layer registers it for transcript echo suppression so controller-typed command rows never

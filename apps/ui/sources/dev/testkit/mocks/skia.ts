@@ -4,6 +4,7 @@ import { createReactNativeSkiaMock } from './reactNativeSkia';
 export type RecordedSkiaDraw = Readonly<{
     kind: 'image' | 'path' | 'text';
     tag?: string;
+    destination?: Readonly<{ x: number; y: number; width: number; height: number }>;
     path?: string;
     fillType?: number;
     x?: number;
@@ -50,9 +51,9 @@ export function createSkiaModuleMock() {
         },
         translate: (x: number, y: number) => boundary.log.push(`translate ${x},${y}`),
         rotate: (degrees: number) => boundary.log.push(`rotate ${degrees}`),
-        drawImageRect: (raster: TestImage) => {
+        drawImageRect: (raster: TestImage, _source: RecordedSkiaDraw['destination'], destination: RecordedSkiaDraw['destination']) => {
             boundary.log.push(raster.tag);
-            draws.push({ kind: 'image', tag: raster.tag });
+            draws.push({ kind: 'image', tag: raster.tag, destination });
         },
         drawImage: (raster: TestImage, x: number, y: number) => {
             boundary.log.push(`${raster.tag} ${x},${y}`);

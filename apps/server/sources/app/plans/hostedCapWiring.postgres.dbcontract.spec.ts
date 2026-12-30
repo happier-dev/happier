@@ -12,7 +12,8 @@ import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationH
 let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
 beforeAll(async () => {
     harness = await createDatabaseIntegrationHarness({
-        tempDirPrefix: 'cloud-team-machine-cap-', initAuth: false, env: { HAPPIER_PLANS__CONFIG: 'cloud' },
+        tempDirPrefix: 'cloud-team-machine-cap-', initAuth: false,
+        env: { HAPPIER_PLANS__CONFIG: 'cloud', HAPPIER_DB_TX_MAX_RETRIES: '0' },
     });
 }, 120_000);
 afterAll(async () => { await harness?.close(); });
@@ -44,4 +45,5 @@ it('allows just one of two concurrent Cloud Team Machine registrations into the 
     expect(results.filter(result => result.status === 'rejected')).toEqual([
         { status: 'rejected', reason: expect.objectContaining({ code: 'registered_persistent_machines_limit', limit, current: limit }) },
     ]);
+    expect(await db.machine.count({ where: { accountId: { in: accounts.map(account => account.id) } } })).toBe(limit);
 });

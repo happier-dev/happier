@@ -11,7 +11,7 @@ import { transformAgentLaunchFrameEnvironment, type AgentLaunchNativeSocketDirec
 import { configuration } from '@/configuration';
 import { readHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-services';
-import type { AgentCliReadinessService as PluginAgentCliReadinessService, ExecService, PluginExecSpawnRequest, PluginProcessHandle, PluginProcessResult, SystemToolsService as PluginSystemToolsService } from '@happier-dev/plugin-sdk/exec';
+import type { AgentCliReadinessService as PluginAgentCliReadinessService, ExecService, PluginExecSpawnRequest, PluginProcessHandle, SystemToolsService as PluginSystemToolsService } from '@happier-dev/plugin-sdk/exec';
 import type { PluginFramedBytesClient, PluginJsonRpcClient, PluginJsonRpcConnection, PluginJsonRpcConnectionSpec, PluginJsonStreamClient, PluginLoopbackWebSocketJsonClient, PluginProtocolClientHandle, PluginProtocolClientSpec, PluginProtocolClientSpecByKind, ProtocolClientsService } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import type { PluginPath } from '@happier-dev/plugin-sdk';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -37,7 +37,7 @@ import {
     type SupervisedPluginGracefulStop,
 } from '../../exec/processSupervisor';
 import { prepareWindowsProcessLaunchCustody, resolveProcessCustodySupportExecutable, type ProcessCustodySpawnSpec } from '@/subprocess/supervision/processCustody';
-import { resolveSessionProcessHolderLaunch, trackSessionManagedProcess, type SessionHolderRole } from '@/subprocess/supervision/sessionHolder';
+import { currentSessionHolderScope, resolveSessionProcessHolderLaunch, runWithSessionHolderScope, trackSessionManagedProcess, type SessionHolderRole } from '@/subprocess/supervision/sessionHolder';
 import { resolveNativeAgentRootExitGraceMs } from '@/subprocess/supervision/terminationPolicy';
 import { readSessionTargetPlacement, resolveSessionHostCwd } from '@/subprocess/supervision/sessionTargetRelay';
 import { createSessionHolderAdoption, JSON_RPC_INITIALIZE_HANDSHAKE, JSON_STREAM_ADOPT_HANDSHAKES } from '@/subprocess/supervision/sessionHolderAdoption';
@@ -55,7 +55,7 @@ import { validateEnvVarRecordStrict } from '@/terminal/runtime/envVarSanitizatio
 import type { ProjectNativeToolchainInput, ProjectNativeToolchainIo, ProjectNativePluginAdapterInput } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
 import type { ProjectSecretReferenceEnvironmentInput } from '@/settings/secrets/secretReferenceOverlay';
 import { PROCESS_OWNER_ENV_KEY, formatProcessOwnerTag, parseProcessOwnerTag, readHostProcessOwnerTag, withHostProcessOwnerEnvironment, withProcessOwnerEnvironment, type ProcessOwnerRef } from '@/processes/ownerTag';
-import { buildCgroupProcessLaunchSpec, prepareCgroupProcessLaunchScope, readCurrentLinuxDaemonScopeUnit, type LinuxProcessLaunchScope } from '@/daemon/platform/linux/linuxProcessLaunchScope';
+import { buildCgroupProcessLaunchSpec, prepareCgroupProcessLaunchScope, readOwnUserUnit, type LinuxProcessLaunchScope } from '@/daemon/platform/linux/linuxProcessLaunchScope';
 import { createHappierLinuxScopeName } from '@/daemon/platform/linux/systemdUserResourceGovernor';
 import type { OwnerRemainderPort } from '@/daemon/processes/endOwnerRemainder';
 import { logger } from '@/ui/logger';
@@ -163,9 +163,7 @@ export type HostAgentNativeLaunchPreparation = (
     projectLaunch?: HostProjectNativeLaunchAdmission;
     nativeExecutableOwner?: ExecService;
     gitIdentity?: AgentLaunchGitIdentity;
-    /** The Project has setup steps that this start left out because nobody could be asked. */
-    setupLeftOut?: true;
-}> | undefined>;
+}> & Partial<NonNullable<AgentProjectPreparation>> | undefined>;
 
 /** Placement selected by native admission; callers cannot manufacture an identity. */
 export type HostAgentNativeMcpPlacement =
@@ -252,7 +250,7 @@ function assertNativeLaunchQualifier(qualifiers: NativeLaunchQualifiers, nativeL
     }
 }
 
-type NativeHolderLaunch = Readonly<{ role: SessionHolderRole; providerEnvironmentKeys?: readonly string[] }>;
+type NativeHolderLaunch = Readonly<{ role: SessionHolderRole; providerEnvironmentKeys?: readonly string[]; holderScope?: object }>;
 const INTERNAL_NATIVE_HOLDER_LAUNCHES = new WeakMap<object, NativeHolderLaunch>();
 const INTERNAL_NATIVE_LAUNCH_CUSTODY = new WeakMap<AgentNativeLaunchQualifier, ReturnType<typeof createNativeProcessCustodyForHost>>();
 const AUXILIARY_HOLDER_LAUNCH: NativeHolderLaunch = Object.freeze({ role: 'auxiliary' });
@@ -277,7 +275,7 @@ export function spawnAgentNativeProcessForHost(
 ): SupervisedPluginProcess {
     const owner = nativeLaunch ? INTERNAL_NATIVE_LAUNCH_CUSTODY.get(nativeLaunch) : undefined;
     owner?.assertOpen();
-    const process = spawn();
+    const process = runWithSessionHolderScope(readAgentNativeHolderLaunchForHost(nativeLaunch).holderScope, spawn);
     owner?.retain(process);
     return process;
 }
@@ -300,7 +298,8 @@ export function issueAgentNativeLaunchQualifierForHost(service: ExecService,
     const separateNativeIdentity = material && hostUid !== undefined && material.nativeIdentity.agentUid !== hostUid;
     const qualifier = Object.freeze(separateNativeIdentity ? { separateNativeIdentity: true as const } : {});
     qualifiers.add(qualifier);
-    INTERNAL_NATIVE_HOLDER_LAUNCHES.set(qualifier, { role: holderRole,
+    // Fixed here: a later start may run inside another Agent's callback.
+    INTERNAL_NATIVE_HOLDER_LAUNCHES.set(qualifier, { role: holderRole, holderScope: currentSessionHolderScope(),
         ...(providerEnvironmentKeys?.length ? { providerEnvironmentKeys } : {}) });
     if (nativeOperation || nativeAdmission) INTERNAL_NATIVE_OPERATIONS.set(qualifier, {
         ...(nativeOperation ? { operation: nativeOperation } : {}),
@@ -315,8 +314,11 @@ export function issueAgentNativeLaunchQualifierForHost(service: ExecService,
 
 /** The folder and environment an Agent's own process will start with. */
 export type AgentProjectLaunch = Readonly<{ cwd: string; env: Readonly<Record<string, string>> }>;
-/** Says so when this start left the Project's setup steps out. */
-export type AgentProjectPreparation = Readonly<{ setupLeftOut: true }> | null;
+/** Reports omitted setup steps and missing Project inputs to the Session host. */
+export type AgentProjectPreparation = Readonly<{
+    setupLeftOut?: true;
+    setupHold?: import('@/workspaces/projectSetup/projectSetupPreparation').ProjectSetupEnvironmentHold;
+}> | null;
 
 /**
  * Prepares the Session's Project before its Agent counts as opened, and asks the person who waits for the start
@@ -399,7 +401,7 @@ type ManagedPluginExecCustodyForHost = Readonly<{
     processOwnerTag?: string;
     /** The custody owner names a Session: the process roots part of that Session's Agent tree. */
     sessionOwned?: true;
-    endsWithDaemon?: true;
+    endsWithLauncher?: true;
 }>;
 
 const INTERNAL_MANAGED_PROCESS_CUSTODY = new WeakMap<
@@ -423,7 +425,7 @@ export function installManagedProcessCustodyForHost(
     lifetime?: ManagedPluginExecLifetimeForHost,
     processOwner?: ProcessOwnerRef,
     executionKind?: 'machine_native',
-    endsWithDaemon?: true,
+    endsWithLauncher?: true,
 ): Readonly<{ dispose(): void }> {
     let authorizations = INTERNAL_MANAGED_PROCESS_CUSTODY.get(service);
     if (!authorizations) {
@@ -442,7 +444,7 @@ export function installManagedProcessCustodyForHost(
         ...(executionKind ? { executionKind } : {}),
         ...(processOwner ? { processOwnerTag: formatProcessOwnerTag({ happierHomeDir: configuration.happyHomeDir, owner: processOwner }) } : {}),
         ...(processOwner && 'sessionId' in processOwner && processOwner.sessionId ? { sessionOwned: true as const } : {}),
-        ...(endsWithDaemon ? { endsWithDaemon } : {}),
+        ...(endsWithLauncher ? { endsWithLauncher } : {}),
     });
     authorizations.set(request, custody);
     return Object.freeze({
@@ -533,8 +535,6 @@ export type HostAuthorizedPluginExecLaunch = Readonly<{
     deploymentReferenceAddresses?: import('@/deployments/secrets/deploymentExecEnvPort').DeploymentExecEnvironmentMaterialForHost['referenceAddresses'];
     /** Actual finalized direct-native prefix, captured by the private P41 projection. */
     nativeExecutablePrefix?: readonly string[];
-    /** Marks that a single-command operation launch retired its ephemeral runtimeHome on clean exit. */
-    onOperationRuntimeSelfRetired?: () => void;
     /** Helper-only AM-9 files are no native mount: retire after actual CLI settlement,
      * even while the existing native effect retains uncertain-command custody. */
     retireDeploymentRuntimeFiles?(): Promise<void>;
@@ -563,7 +563,7 @@ export function spawnAuthorizedHostExecLaunchForHost(
         processTreeSystemBoundary?: Parameters<typeof spawnSupervisedPluginProcess>[0]['processTreeSystemBoundary'];
         descendantDisposition?: NonNullable<Parameters<ExecService['spawn']>[1]>['descendantDisposition'];
         linuxProcessLaunchScope?: LinuxProcessLaunchScope | null;
-        linuxDaemonScopeUnit?: string;
+        linuxLauncherUnit?: string;
         /** Native environment helpers retain their existing Happier remainder custody. */
         ownerRemainder?: OwnerRemainderPort;
         providerEnvironmentKeys?: readonly string[];
@@ -613,7 +613,7 @@ export function spawnAuthorizedHostExecLaunchForHost(
         const unit = createHappierLinuxScopeName(processOwnerTag);
         const scopedLaunch = !placed && options.linuxProcessLaunchScope && unit
             ? buildCgroupProcessLaunchSpec({ scope: options.linuxProcessLaunchScope, unit,
-                bindsToUnit: options.linuxDaemonScopeUnit,
+                bindsToUnit: options.linuxLauncherUnit,
                 launchSpec: { filePath: launch.command, args: [...launch.args], env: { ...environment } } })
             : null;
         let command = custody ? custody.executablePath : scopedLaunch?.filePath ?? launch.command;
@@ -1371,9 +1371,6 @@ async function finalizeHostExecLaunch(input: Readonly<{
             ...(stdinPreamble ? { stdinPreamble: new Uint8Array(stdinPreamble) } : {}),
             ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
             ...(isolated?.onNativeLaunchFailure ? { onNativeLaunchFailure: isolated.onNativeLaunchFailure } : {}),
-            ...(isolated?.snapshot.launch?.onOperationRuntimeSelfRetired
-                ? { onOperationRuntimeSelfRetired: isolated.snapshot.launch.onOperationRuntimeSelfRetired }
-                : {}),
             release,
         });
     } catch (error) {
@@ -1489,6 +1486,7 @@ export function createNativeProcessCustodyForHost() {
         & Readonly<{ waitForSettlement(): Promise<unknown> }>
         & Partial<Pick<SupervisedPluginProcess, 'onOutcomeUncertain'>>;
     const resources = new Set<OwnedResource>();
+    const follows = new Map<OwnedResource, AbortSignal | undefined>();
     const observers = new Set<(error: unknown) => void>();
     let uncertain: unknown;
     let stopRequested = false;
@@ -1497,7 +1495,11 @@ export function createNativeProcessCustodyForHost() {
             stopRequested = true;
             await Promise.all([...resources].map(resource => resource.dispose('caller')));
         },
-        async waitForSettlement() { await Promise.all([...resources].map(resource => resource.waitForSettlement())); },
+        async waitForSettlement() {
+            // An open log follow belongs to its reader. Once it was told to stop, it is awaited like any other process.
+            await Promise.all([...resources].filter(resource => stopRequested || !follows.has(resource) || follows.get(resource)?.aborted)
+                .map(resource => resource.waitForSettlement()));
+        },
         hasUnsettledProcesses: () => resources.size > 0,
         onOutcomeUncertain(listener) {
             observers.add(listener);
@@ -1510,8 +1512,9 @@ export function createNativeProcessCustodyForHost() {
     return {
         custody,
         assertOpen() { if (stopRequested) fail('plugin_exec_aborted', 'Process operation was aborted'); },
-        retain(supervised: OwnedResource) {
+        retain(supervised: OwnedResource, follow?: Readonly<{ signal: AbortSignal | undefined }>) {
             resources.add(supervised);
+            if (follow) follows.set(supervised, follow.signal);
             const unsubscribe = supervised.onOutcomeUncertain?.(error => {
                 uncertain = error;
                 for (const listener of [...observers]) {
@@ -1520,11 +1523,28 @@ export function createNativeProcessCustodyForHost() {
             });
             void supervised.waitForSettlement().then(() => {
                 resources.delete(supervised);
+                follows.delete(supervised);
                 unsubscribe?.();
                 if (resources.size === 0) uncertain = undefined;
             });
         },
     };
+}
+
+async function disposeFiniteProcess(
+    dispose: () => Promise<void>,
+    waitForSettlement?: () => Promise<unknown>,
+): Promise<void> {
+    try {
+        await dispose();
+    } catch (error) {
+        logger.infoFile('[PluginExec] Could not confirm finite process cleanup');
+        if (waitForSettlement) {
+            // Scoped effects cannot continue while the process tree is still owned.
+            if (!isPluginError(error) || error.code !== 'plugin_exec_termination_incomplete') throw error;
+            await waitForSettlement();
+        }
+    }
 }
 
 export function createProjectNativeToolchainIoForHost(input: Readonly<{
@@ -1585,40 +1605,32 @@ export function createProjectNativeToolchainIoForHost(input: Readonly<{
                     linuxProcessLaunchScope,
                     ...(input.ownerRemainder ? { ownerRemainder: input.ownerRemainder } : {}),
                 });
-                retain(supervised);
+                retain(supervised, request.follow ? { signal } : undefined);
                 const outputSubscription = request.output ? supervised.handle.onOutput(chunk => {
                     request.output!.onChunk(chunk.stream, chunk.data);
                 }) : undefined;
-                const settle = async () => {
-                    try { await supervised.dispose(); }
-                    catch (error) {
-                        if (!invocation || !isPluginError(error) || error.code !== 'plugin_exec_termination_incomplete') throw error;
-                        await supervised.waitForSettlement();
+                const result = await supervised.handle.wait().finally(async () => {
+                    try {
+                        await disposeFiniteProcess(supervised.dispose, invocation ? supervised.waitForSettlement : undefined);
+                    } finally {
+                        outputSubscription?.dispose();
                     }
-                };
-                try {
-                    const result = await supervised.handle.wait();
-                    // Root exit alone is not completed requested tree cleanup.
-                    await settle();
-                    if (signal?.aborted || result.termination.requestedBy.kind === 'abort') {
-                        fail('plugin_exec_aborted', 'Process operation was aborted');
-                    }
-                    if (result.termination.observed.kind === 'failed') {
-                        fail('project_native_toolchain_process_failed', 'Native environment process failed');
-                    }
-                    if (result.stdoutTruncated && request.allowTruncatedStdout !== true) {
-                        fail('project_native_toolchain_output_incomplete', 'Native environment output was incomplete');
-                    }
-                    return Object.freeze({
-                        exitCode: result.termination.observed.kind === 'exit' ? result.termination.observed.exitCode : 1,
-                        stdout: Buffer.from(result.stdout).toString('utf8'),
-                        stderr: Buffer.from(result.stderr).toString('utf8'),
-                        ...(request.allowTruncatedStdout ? { stdoutTruncated: result.stdoutTruncated } : {}),
-                    });
-                } finally {
-                    try { await settle(); }
-                    finally { await outputSubscription?.dispose(); }
+                });
+                if (signal?.aborted || result.termination.requestedBy.kind === 'abort') {
+                    fail('plugin_exec_aborted', 'Process operation was aborted');
                 }
+                if (result.termination.observed.kind === 'failed') {
+                    fail('project_native_toolchain_process_failed', 'Native environment process failed');
+                }
+                if (result.stdoutTruncated && request.allowTruncatedStdout !== true) {
+                    fail('project_native_toolchain_output_incomplete', 'Native environment output was incomplete');
+                }
+                return Object.freeze({
+                    exitCode: result.termination.observed.kind === 'exit' ? result.termination.observed.exitCode : 1,
+                    stdout: Buffer.from(result.stdout).toString('utf8'),
+                    stderr: Buffer.from(result.stderr).toString('utf8'),
+                    ...(request.allowTruncatedStdout ? { stdoutTruncated: result.stdoutTruncated } : {}),
+                });
             },
         });
         return io;
@@ -2338,11 +2350,12 @@ export function createStablePluginExecService(params: Readonly<{
         if (managedCustody && options?.descendantDisposition === 'preserve-on-success') {
             throw withExecLaunchNotStarted(new PluginError({ code: 'plugin_exec_managed_handoff_forbidden', message: 'Managed process custody cannot be handed to a native tool' }));
         }
+        const holderLaunch = readAgentNativeHolderLaunchForHost(options?.nativeLaunch);
         const holderDecision: Readonly<{ role?: SessionHolderRole; notHeld?: string; providerEnvironmentKeys?: readonly string[] }> = !openAccess ? { notHeld: 'not_open_access' }
             : options?.nativeLaunch === undefined ? { notHeld: 'no_native_launch' }
             : managedCustody ? { notHeld: 'managed_custody' }
             : options.descendantDisposition === 'preserve-on-success' ? { notHeld: 'native_tool_handoff' }
-            : readAgentNativeHolderLaunchForHost(options.nativeLaunch);
+            : holderLaunch;
         const lifetime = managedCustody?.lifetime;
         const preparationSignal = AbortSignal.any([lifetime?.signal ?? params.signal,
             ...(options?.signal ? [options.signal] : []),
@@ -2355,7 +2368,7 @@ export function createStablePluginExecService(params: Readonly<{
             catch (error) { await launch.release(); throw withExecLaunchNotStarted(error); }
             let environment: Readonly<Record<string, string>>;
             let linuxProcessLaunchScope: LinuxProcessLaunchScope | null;
-            let linuxDaemonScopeUnit: string | undefined;
+            let linuxLauncherUnit: string | undefined;
             try {
                 try {
                     const transform = openAccess ? params.transformAgentChildLaunchEnvironment : undefined;
@@ -2370,8 +2383,8 @@ export function createStablePluginExecService(params: Readonly<{
                 }
                 linuxProcessLaunchScope = process.platform === 'linux' && !holderDecision.role
                     ? await prepareCgroupProcessLaunchScope() : null;
-                linuxDaemonScopeUnit = linuxProcessLaunchScope && managedCustody?.endsWithDaemon
-                    ? await readCurrentLinuxDaemonScopeUnit() : undefined;
+                linuxLauncherUnit = linuxProcessLaunchScope && managedCustody?.endsWithLauncher
+                    ? await readOwnUserUnit() : undefined;
                 if (params.assertLaunchCurrent) {
                     await params.assertLaunchCurrent(options?.signal
                         ? AbortSignal.any([lifetime?.signal ?? params.signal, options.signal])
@@ -2383,7 +2396,7 @@ export function createStablePluginExecService(params: Readonly<{
                 await launch.release();
                 throw withExecLaunchNotStarted(error);
             }
-            return { launch, environment, linuxProcessLaunchScope, linuxDaemonScopeUnit, authorizedAt };
+            return { launch, environment, linuxProcessLaunchScope, linuxLauncherUnit, authorizedAt };
         })();
         let prepared: Awaited<typeof preparation>;
         try {
@@ -2394,7 +2407,7 @@ export function createStablePluginExecService(params: Readonly<{
             catch (cancelled) { throw withExecLaunchNotStarted(cancelled); }
             throw withExecLaunchNotStarted(error);
         }
-        const { launch, environment, linuxProcessLaunchScope, linuxDaemonScopeUnit, authorizedAt } = prepared;
+        const { launch, environment, linuxProcessLaunchScope, linuxLauncherUnit, authorizedAt } = prepared;
         const nativeOwner = holderDecision.role && options?.nativeLaunch
             ? INTERNAL_NATIVE_LAUNCH_CUSTODY.get(options.nativeLaunch) : undefined;
         try {
@@ -2410,7 +2423,7 @@ export function createStablePluginExecService(params: Readonly<{
         const gracefulRootExitGraceMs = toolId === 'claude-cli'
             || (typeof toolId === 'object' && toolId.pluginId === 'happier.agent.claude' && toolId.localId === 'claude-cli')
             ? resolveNativeAgentRootExitGraceMs('claude') : undefined;
-        const supervised = spawnAuthorizedHostExecLaunchForHost({ ...launch, env: environment,
+        const supervised = runWithSessionHolderScope(holderLaunch.holderScope, () => spawnAuthorizedHostExecLaunchForHost({ ...launch, env: environment,
             processOwnerTag: managedCustody?.processOwnerTag ?? processOwnerTag }, {
             readSpawnFailureLimits: params.readSpawnFailureLimits,
             gracefulRootExitGraceMs,
@@ -2424,18 +2437,21 @@ export function createStablePluginExecService(params: Readonly<{
             // Only the managed service supervisor installs this custody.
             ...(managedCustody ? { endsWholeProcessGroup: true as const } : {}),
             ...(linuxProcessLaunchScope ? { linuxProcessLaunchScope } : {}),
-            ...(linuxDaemonScopeUnit ? { linuxDaemonScopeUnit } : {}),
+            ...(linuxLauncherUnit ? { linuxLauncherUnit } : {}),
             ...(params.recordRuntimeLimitMeasurement
                 ? { recordRuntimeLimitMeasurement: params.recordRuntimeLimitMeasurement }
                 : {}),
             // Long-lived Agent processes (not finite runs, managed services or
             // native-tool handoffs) are held by the per-Session holder.
             ...(holderDecision.role ? { sessionHolder: holderDecision.role } : {}),
-        });
+        }));
         nativeOwner?.retain(supervised);
         // A Session-owned managed process (an Agent server such as OpenCode's) launches that
         // Session's MCP relay as its own child; the Session MCP endpoint admits it by peer proof.
-        if (managedCustody?.sessionOwned) trackSessionManagedProcess(supervised.child, managedCustody.processCustody?.jobName);
+        if (managedCustody?.sessionOwned) {
+            runWithSessionHolderScope(holderLaunch.holderScope,
+                () => trackSessionManagedProcess(supervised.child, managedCustody.processCustody?.jobName));
+        }
         logger.infoFile('[PluginExec] Launch preparation phase', {
             phase: 'spawn_requested', executableKind: request.executable.kind, pid: supervised.child.pid,
             ...(request.executable.kind === 'systemTool' ? {
@@ -2495,7 +2511,16 @@ export function createStablePluginExecService(params: Readonly<{
             cancellationMethod: spec.cancellationMethod,
             readStderrPreview: () => Buffer.from(supervised.readBufferedStderr()).toString('utf8'),
             onFailure: () => {
-                void supervised.dispose('runtimeRecovery');
+                void supervised.dispose('runtimeRecovery').catch(() => {
+                    logger.infoFile('[PluginExec] Could not confirm process termination after JSON-RPC client failure');
+                });
+            },
+            onStdoutEnd: close => {
+                void supervised.dispose('runtimeRecovery', { onExitGraceExpired: close }).catch(() => {
+                    // A stop already running when stdout ended never calls back; an open request ends here.
+                    close();
+                    logger.infoFile('[PluginExec] Could not confirm process termination after JSON-RPC stdout closed');
+                });
             },
             // A held primary Agent whose runtime surfaces adopted turns keeps its
             // handshake and in-flight ids for the next runner.
@@ -2548,7 +2573,9 @@ export function createStablePluginExecService(params: Readonly<{
             spec.launch.maxStderrBytes ?? 4_096,
         );
         const adoptHandshake = spec.adoptsHeldAgentTurns ? JSON_STREAM_ADOPT_HANDSHAKES[spec.adoptsHeldAgentTurns] : null;
+        const drainsControlStream = spec.adoptsHeldAgentTurns === 'streamJsonControl';
         const protocol = createJsonStreamProcessClient({
+            drainOnExit: drainsControlStream,
             process: adaptStablePluginExecLegacyProcessHandle(supervised),
             stdout: supervised.child.stdout,
             write: async (data) => supervised.handle.write(new Uint8Array(Buffer.from(data, 'utf8'))),
@@ -2598,10 +2625,17 @@ export function createStablePluginExecService(params: Readonly<{
             dispose: () => protocol.dispose(),
         });
         const dispose = async (): Promise<void> => {
-            protocol.dispose();
-            await supervised.dispose('caller');
+            if (!drainsControlStream) protocol.dispose();
+            try {
+                await supervised.dispose('caller');
+            } finally {
+                // Root exit can precede stdout EOF. Keep delivery live until the host's
+                // existing stop finishes, then reject any remaining incomplete stream.
+                if (drainsControlStream) protocol.dispose();
+            }
         };
-        void supervised.handle.waitForExit().then(({ observed }) => {
+        void supervised.handle.waitForExit().then(async ({ observed }) => {
+            if (drainsControlStream) await protocol.client.closed.catch(() => undefined);
             protocol.settleExit(createPluginExecClientExitError({
                 exitCode: observed.kind === 'exit' ? observed.exitCode : null,
                 signal: observed.kind === 'signal' ? observed.signal : null,
@@ -2839,21 +2873,7 @@ export function createStablePluginExecService(params: Readonly<{
                 : selectedRequest,
             options,
         )).handle;
-        let result: PluginProcessResult | undefined;
-        try {
-            result = await handle.wait();
-            return result;
-        } finally {
-            try { await handle.dispose(); }
-            catch (error) {
-                // A native launcher can report a completed failure while the
-                // supervisor still holds unverified descendant custody.
-                const termination = result?.termination;
-                if (options?.descendantDisposition !== 'preserve-on-success'
-                    || termination?.requestedBy.kind !== 'none' || termination.observed.kind !== 'exit' || termination.observed.exitCode === 0
-                    || !isPluginError(error) || error.code !== 'plugin_exec_termination_incomplete') throw error;
-            }
-        }
+        return await handle.wait().finally(() => disposeFiniteProcess(handle.dispose));
     }
 
     function withSpawnAdmission<TResult>(
@@ -2882,6 +2902,7 @@ export function createStablePluginExecService(params: Readonly<{
 
     const service: ExecService = Object.freeze({
         agentCli,
+        ...(process.platform !== 'win32' ? { supportsProcessInterrupt: true as const } : {}),
         systemTools,
         readEnvironment(keys: readonly string[]): Readonly<Record<string, string>> {
             guard();
@@ -2900,6 +2921,29 @@ export function createStablePluginExecService(params: Readonly<{
                 if (typeof value === 'string') selected[key] = value;
             }
             return Object.freeze(selected);
+        },
+        async prepareManagedBrowser(options?: Readonly<{ signal?: AbortSignal }>) {
+            guard(options?.signal);
+            if (params.authorizeLaunch) {
+                return fail('plugin_exec_managed_browser_unavailable', 'Managed Chrome is unavailable on this execution surface');
+            }
+            const signal = AbortSignal.any([params.signal, ...(options?.signal ? [options.signal] : []),
+                ...(params.retirementSignal ? [params.retirementSignal] : [])]);
+            try {
+                const { getBrowserChromiumArchiveDownloadInstallableAdapter } =
+                    await import('@/packagedRuntime/installables/sourceAdapters/browserChromium');
+                const adapter = getBrowserChromiumArchiveDownloadInstallableAdapter();
+                const existing = await adapter.resolveInstalledExecutable();
+                guard(options?.signal);
+                if (existing) return existing;
+                const installed = await adapter.installOrUpgrade({ signal });
+                guard(options?.signal);
+                if (installed.ok) return installed.executablePath;
+            } catch (error) {
+                guard(options?.signal);
+                return fail('plugin_exec_managed_browser_unavailable', 'Managed Chrome could not be prepared', error);
+            }
+            return fail('plugin_exec_managed_browser_unavailable', 'Managed Chrome could not be prepared');
         },
         async prepareNativeSocketDirectory(options?: Parameters<ExecService['prepareNativeSocketDirectory']>[0]) {
             guard();
@@ -2922,11 +2966,11 @@ export function createStablePluginExecService(params: Readonly<{
                 const nativeProxy = nativeLaunch?.separateNativeIdentity === true;
                 if (!nativeProxy) return Object.freeze({ ...directory, nativeProxy, ...(nativeLaunch ? { nativeLaunch } : {}) });
                 if (!nativeLaunch || !material) return fail('agent_isolation_unavailable', 'Held native transport identity is unavailable');
-                const bound = issueAgentNativeLaunchQualifierForHost(service,
+                const bound = runWithSessionHolderScope(holderLaunch.holderScope, () => issueAgentNativeLaunchQualifierForHost(service,
                     INTERNAL_NATIVE_SESSION_CONTEXTS.get(nativeLaunch), () => ({ ...material,
                         nativeSocketDirectory: { path: join(directory.path, 'private'), daemonUid: process.getuid!() } }),
                     INTERNAL_NATIVE_OPERATIONS.get(nativeLaunch)?.operation, holderLaunch.role,
-                    INTERNAL_NATIVE_OPERATIONS.get(nativeLaunch)?.admission, holderLaunch.providerEnvironmentKeys);
+                    INTERNAL_NATIVE_OPERATIONS.get(nativeLaunch)?.admission, holderLaunch.providerEnvironmentKeys));
                 const owner = INTERNAL_NATIVE_LAUNCH_CUSTODY.get(nativeLaunch);
                 if (owner) bindAgentNativeProcessCustodyForHost(bound, owner);
                 return Object.freeze({ ...directory, nativeProxy, nativeLaunch: bound });

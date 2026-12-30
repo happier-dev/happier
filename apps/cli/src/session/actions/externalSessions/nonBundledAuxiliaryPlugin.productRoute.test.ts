@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -11,6 +11,7 @@ import {
   readNonAuthoritativeLinkedExternalSessionV1FromMetadata,
   resolveExternalSessionOperationTimelineV1,
 } from '@happier-dev/protocol';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import type {
   ExternalSessionOperationReference,
@@ -28,7 +29,11 @@ import { createConfiguredPluginExternalSessionsAdapter } from '@/session/externa
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { loadLinkedExternalSession, type LoadedLinkedExternalSession } from '@/api/session/external/takeover/loadLinkedExternalSession';
-import { executeExternalSessionOperationContinuation } from '@/api/machine/rpcHandlers.externalSessions';
+import { executeExternalSessionOperationContinuation, registerMachineExternalSessionsRpcHandlers } from '@/api/machine/rpcHandlers.externalSessions';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { readCurrentRunnerOwnConversation } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
+import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
+import { readOwnConversation } from '@/daemon/agentRuntime/readOwnConversation';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import { readProcessIdentityByPid } from '@/daemon/processIdentity';
 import { readProcessRunState } from '@/daemon/processRunState';
@@ -76,6 +81,7 @@ import { createExternalSessionOperationExclusion } from '@/session/external/oper
 import { createExternalSessionPersistedTakeoverAdmissionOwner } from './persistedTakeoverAdmission';
 import { ExternalSessionPersistedTakeoverPreflightError } from './persistedTakeoverPreflightError';
 import { createExternalSessionTakeoverAdmissionActionExecutor } from './takeoverAdmissionAction';
+import { projectExternalSessionOperationProgressV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import { createDefaultExternalSessionTakeoverStartActionExecutor } from './takeoverStartAction';
 import { readExternalSessionOperationRecord, resolveExternalSessionOperationAccountScope, writeExternalSessionOperationRecord } from './operationRecordStore';
 import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
@@ -294,6 +300,9 @@ async function materializeAuxiliaryOnlyPlugin(
     },
   }), 'utf8');
   await writeFile(join(pluginRoot, 'daemon.mjs'), `
+    import { watch } from 'node:fs';
+    import { writeFile } from 'node:fs/promises';
+    import { join } from 'node:path';
     const sourceFor = (request) => Object.freeze({
       kind: '${SOURCE.kind}',
       scope: request.source.scope === 'scope-alias-to-b'
@@ -436,7 +445,23 @@ async function materializeAuxiliaryOnlyPlugin(
             },
           };
         },
-        async readAfterTranscript() {
+        async readAfterTranscript(request) {
+          if (request.remoteSessionId === 'held-machine' || request.remoteSessionId === 'held-session') {
+            const path = suffix => join(${JSON.stringify(pluginRoot)}, request.remoteSessionId + '.' + suffix);
+            let finish;
+            const settled = new Promise(resolve => { finish = resolve; });
+            const watcher = watch(path('release'), () => finish('released'));
+            const cancelled = () => finish('cancelled');
+            request.signal.addEventListener('abort', cancelled, { once: true });
+            try {
+              await writeFile(path('entered'), JSON.stringify(request.deadlineAtMs ?? null));
+              await writeFile(path('settled'), await settled);
+            } finally {
+              watcher.close();
+              request.signal.removeEventListener('abort', cancelled);
+            }
+            return { ok: true, value: { outcome: 'already_current' } };
+          }
           if (${transcriptAlreadyCurrent}) return { ok: true, value: { outcome: 'already_current' } };
           return {
             ok: true,
@@ -536,6 +561,71 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
 
   afterAll(async () => {
     await pluginReloadController.shutdown({ timeoutMs: 5_000 });
+  });
+
+  it.each(['machine', 'session'] as const)('ends a held %s transcript read with its caller lifetime', async caller => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-transcript-lifetime-'));
+    const pluginRoot = join(happyHomeDir, 'plugin');
+    const remoteSessionId = `held-${caller}`;
+    const path = (suffix: string) => join(pluginRoot, `${remoteSessionId}.${suffix}`);
+    const scope = 'machine-product-route';
+    const manager = new RpcHandlerManager({ scopePrefix: scope, encryptionMode: 'plain' });
+    const registration = registerMachineExternalSessionsRpcHandlers({ rpcHandlerManager: manager });
+    const abort = new AbortController();
+    const requestId = 'rpc_held_transcript';
+    let pending: Promise<unknown> | undefined;
+    let daemon: Awaited<ReturnType<typeof createSessionDaemonAuthorityFixture>> | undefined;
+    try {
+      readCredentialsMock.mockResolvedValue({ token: 'token', encryption: null });
+      await materializeAuxiliaryOnlyPlugin(pluginRoot);
+      await writeFile(path('release'), '');
+      await seedCurrentLocalPathPluginFixture({ happyHomeDir, pluginRoot, pluginId: PLUGIN_ID, manifestVersion: '1.0.0' });
+      const registry = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir });
+      await pluginReloadController.adoptPreparedRuntimeRegistry({
+        registry, changedPluginIds: [PLUGIN_ID], durableRevision: pluginReloadController.readCurrentDurableRevision() + 1,
+        runningSessionDisposition: 'retainRunningSessions',
+      });
+      controllerOwnsRegistry = true;
+      const request = { machineId: scope, agentId: ExternalSessionsAgentIdSchema.parse(AGENT_ID), source: SOURCE, remoteSessionId, cursor: 'tail' };
+      const budgetMs = 5_000;
+      if (caller === 'session') {
+        daemon = await createSessionDaemonAuthorityFixture({
+          sessionId: 'running-session',
+          execute: async () => { throw new Error('Unexpected Action'); },
+          dispatchService: ({ operation }, signal) => {
+            if (operation.kind !== 'own_conversation.read_after') throw new Error(operation.kind);
+            return readOwnConversation(operation, { signal });
+          },
+        });
+      }
+      const earliestDeadline = Date.now() + budgetMs;
+      pending = (caller === 'machine'
+        ? manager.handleRequest({ method: `${scope}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER}`,
+          params: request, requestId, timeoutMs: budgetMs, callerAuthority: 'present_user' })
+        : readCurrentRunnerOwnConversation('running-session', { kind: 'own_conversation.read_after',
+          request, deadlineAtMs: earliestDeadline }, { signal: abort.signal })).catch((error: unknown) => error);
+      let deadline: number | null = null;
+      await Promise.race([
+        vi.waitFor(async () => { deadline = JSON.parse(await readFile(path('entered'), 'utf8')); }, { timeout: 2_500 }),
+        pending.then(value => { throw new Error(`The read ended before reaching the provider: ${JSON.stringify(value)}`); }),
+      ]);
+      const latestDeadline = caller === 'machine' ? Date.now() + budgetMs : earliestDeadline;
+      expect.soft(typeof deadline === 'number' && deadline >= earliestDeadline && deadline <= latestDeadline).toBe(true);
+      if (caller === 'machine') manager.cancelTransportRequest(requestId);
+      else abort.abort();
+      await vi.waitFor(async () => expect(await readFile(path('settled'), 'utf8')).toBe('cancelled'));
+      const result = await pending;
+      if (caller === 'session') expect(result).toMatchObject({ name: 'AbortError' });
+      else expect(result).toMatchObject({ ok: false });
+    } finally {
+      if (pending) {
+        await writeFile(path('release'), 'released');
+        await pending;
+      }
+      await daemon?.close();
+      await registration.dispose();
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
   });
 
   it('binds an author-only ordinary plugin to the one current-global External Sessions service', async () => {
@@ -922,6 +1012,7 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
           activeServerDir: happyHomeDir, ownerId: 'takeover-admission-account-owner',
         }),
         publishProgress: async () => undefined,
+        runAdmitted: async record => ({ ok: true, progress: projectExternalSessionOperationProgressV1(record) }),
         sendHistoricalCommand: async (command) => ({
           v: 1,
           kind: 'authority',
@@ -1287,7 +1378,7 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
       })).toEqual({ statusCode: 200, body: { status: 'ok' } });
       expect(admitResult).toEqual({
         statusCode: 503,
-        body: { status: 'error', errorCode: 'persisted_takeover_admission_failed' },
+        body: { status: 'error', errorCode: meanwhile === 'nothing' ? 'persisted_takeover_admission_failed' : 'external_process_active' },
       });
       if (meanwhile === 'nothing') {
         // Past the second look: what stops this fixture is the owner metadata it doesn't have.

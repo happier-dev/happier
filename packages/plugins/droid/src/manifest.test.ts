@@ -47,10 +47,8 @@ describe('Factory Droid plugin manifest', () => {
       delivery: 'none', nativeDisable: 'unsupported', liveReload: 'unsupported',
     });
     expect(providerStateSharing).toMatchObject({ config: { supported: false }, state: { supported: true } });
-    // Terminal hosting is derived from `localControl.attachStrategy`, and tool
-    // delivery from the definition's tool facts — never restated by hand.
     expect(agent.capabilities).toMatchObject({
-      surfaces: expect.arrayContaining(['terminal', 'externalSessions']),
+      surfaces: expect.arrayContaining(['externalSessions']),
       tools: { delivery: 'native_mcp' },
     });
     expect(agent.capabilities).not.toHaveProperty('executionRuns');

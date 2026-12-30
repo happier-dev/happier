@@ -23,6 +23,13 @@ import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness
 import { readLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { SessionOwnerCompatibilityViewV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { SessionOwnerMetadataV1Schema, SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { projectSessionDisplayV1 } from '@happier-dev/protocol/sessions';
+import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createPredecessorSessionOwnerWriteContentFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createCompactSessionListRowFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { encodeBase64 } from '@/encryption/base64';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 
@@ -52,14 +59,23 @@ const { sync } = await import('@/sync/sync');
 const { createBuiltinVoiceAdapterAssembly } = await import('@/dev/testkit/harness/builtinVoiceAdapters');
 const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('@/voice/session/voiceAdapterRegistry');
 const { ensureVoiceConversationBindingResolution } = await import('./resolveVoiceConversationBindingResolution');
-const { resolveVoiceConversationSelection } = await import('./resolveVoiceConversationSelection');
+const { readLastVoiceConversationAddress, resolveVoiceConversationSelection } = await import('./resolveVoiceConversationSelection');
 const { writeVoiceConversationScopeMetadata, readVoiceConversationScopeMetadata } = await import('@/voice/persistence/voiceConversationScopeMetadata');
 const { VOICE_CONVERSATION_SYSTEM_SESSION_KEY } = await import('@/voice/persistence/voiceConversationSession');
+const { VOICE_CONVERSATION_RETIRED_SYSTEM_SESSION_KEY } = await import('@/voice/persistence/voiceConversationSystemSessionLookup');
 const { readVoiceSessionOwnerMetadataFromState } = await import('@/voice/shared/readVoiceSessionOwnerMetadata');
 const { persistVoiceAutoTargetMachineId, readVoiceAutoTargetMachineId } = await import('@/voice/persistence/voiceAutoTargetMachineSettings');
 const { clearVoiceAgentMachineSwitch, readVoiceAgentMachineSwitch } = await import('@/voice/agent/voiceAgentRecoveryReplayState');
 const { useVoiceTargetStore } = await import('@/voice/runtime/voiceTargetStore');
 const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+const { Encryption } = await import('@/sync/encryption/encryption');
+const { createSessionDisplayCrypto } = await import('@/sync/encryption/sessionDisplayCrypto');
+const { fetchAndApplySessions } = await import('@/sync/engine/sessions/sessionSnapshot');
+const { prepareWarmCacheEncryptionKey } = await import('@/sync/domains/state/warmCacheEncryptionKey');
+const { hydrateWarmCachesForServer } = await import('@/sync/localHydration');
+const { saveSessionListWarmCacheEntries } = await import('@/sync/domains/state/warmCachePersistence');
+const { buildSessionListCacheEntriesFromRenderables } = await import('@/sync/domains/state/warmCacheAdapters');
+const { readOrdinarySessionListRowsForServer } = await import('@/sync/store/domains/sessionListIndexFinalization');
 const { voiceSessionBindingStore } = await import('./voiceConversationBindingStore');
 const { createVoiceSessionBindingStore } = await import('./voiceConversationBindingStore');
 const { createVoiceSessionBindingManager } = await import('./voiceConversationBindingManager');
@@ -79,6 +95,7 @@ describe('ensureVoiceConversationBindingResolution', () => {
   let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
   let metadata: ReturnType<typeof createSessionMetadataHttpBoundary>;
   let sessionDetailReads: string[];
+  let sessionListReads: string[];
   let machineRows: ReturnType<typeof createPlainMachineRowFixture>[];
   const address = (sessionId: string) => ({ serverId: connection.home.id, sessionId });
 
@@ -104,6 +121,7 @@ describe('ensureVoiceConversationBindingResolution', () => {
     machineRows = [createPlainMachineRowFixture({ id: 'machine-1', accountId: 'account-binding' })];
     metadata = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
     sessionDetailReads = [];
+    sessionListReads = [];
     const purposes = createConnectedPurposeCatalogHttpBoundary();
     network.setRpcAckResponder(async request => {
       if (request.method === 'session.agentRealtime.inspect')
@@ -121,6 +139,7 @@ describe('ensureVoiceConversationBindingResolution', () => {
       if (purposeResponse) return purposeResponse;
       const path = new URL(String(input)).pathname;
       if ((init?.method ?? 'GET') === 'GET' && /^\/v2\/sessions\/[^/]+$/.test(path)) sessionDetailReads.push(path);
+      if (path === '/v2/sessions') sessionListReads.push(path);
       if (path === '/health') return Response.json({});
       if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
       if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
@@ -192,9 +211,11 @@ describe('ensureVoiceConversationBindingResolution', () => {
       .parse(record.ownerMetadata.v.system?.voiceConversationBindingV1);
   }
 
-  it('VI-LIFE selects the last Account Session-list conversation without a device pointer and keeps explicit choices exact', () => {
+  it('VI-LIFE selects the last Account Session-list conversation without a device pointer and keeps explicit choices exact', async () => {
     const latest = { ...carrier('last-list-conversation', undefined, 'machine-1', 500), meaningfulActivityAt: 500 };
     const earlier = { ...carrier('earlier-list-conversation', undefined, 'machine-1', 100), meaningfulActivityAt: 100 };
+    metadata.replaceSession(latest.id, createPlainSessionCurrentProjectionRecordFixture({ id: latest.id, metadataVersion: 1,
+      createdAt: latest.createdAt, updatedAt: latest.updatedAt, metadata: latest.metadata! }));
     storage.setState({ sessions: {}, sessionListRowsByServerId: { [connection.home.id]: {
       [latest.id]: buildSessionListRenderableFromSession(latest),
       [earlier.id]: buildSessionListRenderableFromSession(earlier),
@@ -202,21 +223,22 @@ describe('ensureVoiceConversationBindingResolution', () => {
     const selection = (extra: Partial<Parameters<typeof resolveVoiceConversationSelection>[0]> = {}) =>
       resolveVoiceConversationSelection({ settings: localSettings(), ...extra });
 
-    expect(selection()).toEqual({ kind: 'continue', conversationSessionAddress: address(latest.id) });
+    expect(await selection()).toEqual({ kind: 'continue', conversationSessionAddress: address(latest.id) });
     const deliberateNew = { kind: 'new' as const, creationKey: 'person-selected-new' };
-    expect(selection({ conversationSelection: deliberateNew })).toBe(deliberateNew);
-    expect(selection({ requestedConversationSessionAddress: address(earlier.id) }))
+    expect(await selection({ conversationSelection: deliberateNew })).toBe(deliberateNew);
+    expect(await selection({ requestedConversationSessionAddress: address(earlier.id) }))
       .toEqual({ kind: 'continue', conversationSessionAddress: address(earlier.id) });
     const otherMachineConversation = { ...carrier('newer-other-machine', undefined, 'other-machine', 900), meaningfulActivityAt: 900 };
     storage.setState({ sessionListRowsByServerId: { [connection.home.id]: {
       [latest.id]: buildSessionListRenderableFromSession(latest),
       [otherMachineConversation.id]: buildSessionListRenderableFromSession(otherMachineConversation),
     } } });
-    expect(selection()).toEqual({ kind: 'continue', conversationSessionAddress: address(latest.id) });
-    expect(selection({ conversationSelection: { kind: 'continue', conversationSessionAddress: address(otherMachineConversation.id) } }))
+    expect(await selection()).toEqual({ kind: 'continue', conversationSessionAddress: address(latest.id) });
+    expect(await selection({ conversationSelection: { kind: 'continue', conversationSessionAddress: address(otherMachineConversation.id) } }))
       .toEqual({ kind: 'continue', conversationSessionAddress: address(otherMachineConversation.id) });
+    metadata.replaceSession(latest.id);
     storage.setState({ sessions: {}, sessionListRowsByServerId: {} });
-    expect(selection()).toMatchObject({ kind: 'new', creationKey: expect.any(String) });
+    expect(await selection()).toMatchObject({ kind: 'new', creationKey: expect.any(String) });
   });
 
   it('VI-LIFE continues a stored session-root conversation with its recorded coding target before a binding exists', async () => {
@@ -306,6 +328,84 @@ describe('ensureVoiceConversationBindingResolution', () => {
     expect(binding).toMatchObject({ conversationSessionAddress: address('voice-root-s1'), targetSessionAddress: address('s1') });
     expect(sessionDetailReads).toContain('/v2/sessions/voice-root-s1');
     expect(network.requests.filter(request => request.method === RPC_METHODS.SESSION_SPAWN_NEW)).toEqual([]);
+  });
+
+  /** Everything a page reload takes: the detail Sessions, the list, the binding. Only what this device stored comes back. */
+  async function reloadPage(stored: boolean) {
+    await prepareWarmCacheEncryptionKey();
+    await sync.refreshSessions();
+    const listed = readOrdinarySessionListRowsForServer(storage.getState(), connection.home.id);
+    saveSessionListWarmCacheEntries(connection.home.id, 'account-binding',
+      stored ? buildSessionListCacheEntriesFromRenderables(listed) : {});
+    voiceSessionBindingStore.setState({ bindingsByConversationSessionId: {}, runtimeBindingsByConversationSessionId: {}, persistedBindingsByConversationSessionId: {} });
+    storage.setState({ sessions: {}, sessionListRowsByServerId: {}, sessionListIndexByServerId: {}, ordinarySessionListMembershipByServerId: {} });
+    hydrateWarmCachesForServer({ serverId: connection.home.id, accountId: 'account-binding' });
+    expect(Object.keys(storage.getState().sessionListRowsByServerId[connection.home.id] ?? {}).length > 0).toBe(stored);
+    network.requests.length = 0;
+    sessionListReads.length = 0;
+  }
+
+  it.each([
+    { name: 'from the list this device stored', stored: true },
+    { name: 'when Start comes before the conversation list', stored: false },
+  ])('continues the last conversation after a page reload $name', async ({ stored }) => {
+    storage.setState(current => ({ sessions: { ...current.sessions, 'voice-root-s1': {
+      ...carrier('voice-root-s1', 's1', 'machine-1', 500), createdAt: 500 },
+    } }));
+    // A newer one that can't be continued: its list row alone doesn't tell.
+    metadata.replaceSession('voice-retired', createPlainSessionCurrentProjectionRecordFixture({ id: 'voice-retired', metadataVersion: 1,
+      createdAt: 900, updatedAt: 900, metadata: { path: '/voice', host: 'tester.local', machineId: 'machine-1',
+        ...buildSystemSessionMetadataV1({ key: VOICE_CONVERSATION_RETIRED_SYSTEM_SESSION_KEY, hidden: true }) } }));
+    await voiceSessionBindingManager.ensureBound({ adapterId: 'local_conversation', controlSessionId: '__voice_agent__',
+      requestedTargetSessionId: 's1', requestedTargetServerId: connection.home.id });
+    await reloadPage(stored);
+
+    const binding = await voiceSessionBindingManager.ensureBound({ adapterId: 'local_conversation', controlSessionId: '__voice_agent__',
+      requestedTargetSessionId: null, requestedTargetServerId: connection.home.id });
+
+    expect(network.requests.filter(request => request.method === RPC_METHODS.SESSION_SPAWN_NEW)).toEqual([]);
+    expect(binding).toMatchObject({ conversationSessionAddress: address('voice-root-s1'), targetSessionAddress: address('s1') });
+    // What this device already knows doesn't wait for the Home's list.
+    expect(sessionListReads.length > 0).toBe(!stored);
+  });
+
+  it('finds an end-to-end encrypted conversation on its Machine when its row was never on screen', async () => {
+    const secret = new Uint8Array(32).fill(41);
+    const key = new Uint8Array(32).fill(42);
+    const credentials = { token: 'encrypted-voice-list', secret: encodeBase64(secret) };
+    const encoder = await Encryption.create(secret);
+    encoder.configureNativeCryptoWorker({ routing: { mode: 'off' } });
+    await encoder.initializeSessions(new Map([['encrypted-voice', key]]), { serverId: connection.home.id });
+    const cipher = encoder.getSessionEncryption('encrypted-voice')!;
+    const sharedMetadata = SessionSharedMetadataV1Schema.parse({ v: 1 });
+    const ownerMetadata = SessionOwnerMetadataV1Schema.parse({ v: 1,
+      workspace: { path: '/voice', host: 'tester.local', machineId: 'machine-1' },
+      system: buildSystemSessionMetadataV1({ key: VOICE_CONVERSATION_SYSTEM_SESSION_KEY, hidden: true }) });
+    const display = projectSessionDisplayV1({ sharedMetadata, ownerMetadata });
+    const crypto = createSessionDisplayCrypto({ accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', credentials),
+      sessionMode: 'e2ee', accountMode: 'e2ee', credentials, sessionEncryption: cipher });
+    const row = createCompactSessionListRowFixture({
+      ...createPlainSessionCurrentProjectionRecordFixture({ id: 'encrypted-voice', metadataVersion: 1 }),
+      viewer: createSessionOwnerViewerFixture(createSessionFixture({ id: 'encrypted-voice' })),
+      encryptionMode: 'e2ee', metadata: await cipher.encryptRaw(sharedMetadata),
+      dataEncryptionKey: encodeBase64(await encoder.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' })),
+      displayProjectionV1: { v: 1, sourceMetadataVersion: 1, metadataLayoutVersion: 1,
+        shared: await crypto.encodeSharedDisplay(display.shared), owner: crypto.encodeOwnerDisplay(display.owner!) },
+    });
+    const encryption = await Encryption.create(secret);
+    encryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });
+    storage.setState({ sessions: {}, sessionListRowsByServerId: {} });
+    await fetchAndApplySessions({ serverId: connection.home.id, credentials, encryption, sessionDataKeys: new Map(),
+      accountCurrentness: createLegacyAccountEncryptionCurrentnessFixture({ secret }), sessionListBackgroundHydrationMaxRows: 0,
+      request: async () => Response.json({ sessions: [row] }),
+      getCurrentSessionListRenderable: id => storage.getState().sessionListRowsByServerId[connection.home.id]?.[id],
+      applySessionListRenderables: rows => storage.getState().applyServerScopedSessionListRows(connection.home.id, rows, { source: 'ordinary', mode: 'replace' }),
+      applySessionListRenderablePatches: patches => storage.getState().applyServerScopedSessionListRowPatches(connection.home.id, patches),
+      applySessions: rows => storage.getState().applySessions(rows), log: { log() {} } });
+    expect(storage.getState().sessions).toEqual({});
+
+    expect(readLastVoiceConversationAddress('machine-1')).toEqual(address('encrypted-voice'));
+    expect(readLastVoiceConversationAddress('other-machine')).toBeNull();
   });
 
   it.each([

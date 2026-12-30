@@ -5,6 +5,9 @@ import { isFollowedByUserTextMessage } from '@/sync/domains/messages/latestUserT
 import { getStorage, useSessionLatestUserTextMessageId, useSetting } from '@/sync/domains/state/storage';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 
+/** Undefined inherits ordinary Session behavior; null renders options as read-only text. */
+export const SuggestedReplySubmitContext = React.createContext<((text: string) => void) | null | undefined>(undefined);
+
 /**
  * Cheap gate for rows that can carry suggested-reply buttons. Over-matching is harmless: it only
  * subscribes a row or splits a height key that the real options parse would not use.

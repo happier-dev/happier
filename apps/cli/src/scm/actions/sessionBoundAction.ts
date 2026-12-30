@@ -1,4 +1,5 @@
 import { ActionRefusalDiagnosticV1Schema, createActionExecuteFailureError, createActionRefusalDetailsV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isSameRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { readPluginErrorRequestIdV1 } from '@happier-dev/cli-common/plugins/errors';
 import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
@@ -14,12 +15,12 @@ import type { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { admitScmRemotePolicy } from '@happier-dev/protocol/scm/remotePolicy';
 import { admitScmCommitPolicy, admitScmCommitUndoLast } from '@happier-dev/protocol/scm/capabilities';
 import { ScmBackendDescribeResponseSchema, ScmRemoteRequestSchema, ScmCommitCreateRequestSchema } from '@happier-dev/protocol/scm';
-import type { ScmCapabilities } from '@happier-dev/protocol/scm';
+import { ManagedWorkspaceAddressV2Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { ScmCapabilities, ScmCapturedDiffFileRequest } from '@happier-dev/protocol/scm';
 import { ScmPullRequestOpenOrReuseResponseSchema, type ScmPullRequestOpenOrReuseResponse } from '@happier-dev/protocol/scm/pullRequests';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import type { ResolvedSessionPullRequestBindingInputV1 } from '@/session/actions/createCliActionDeps';
 import { createTargetedActionRpcRequestV1, ManagedWorkspaceScmRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
-import type { ScmCommitCreateActionInput, ScmRemotePushActionInput } from '@happier-dev/protocol/actions/scmGitActionSpecs';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { resolveFilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import type { resolveCwd } from '@/scm/runtime';
@@ -56,6 +57,7 @@ import { scmRpcOperationContextStorage } from '@/scm/rpc/operationContext';
 import { readScmRequesterCredentials, runWithScmRequesterCredentials, selectActionRequesterCustody } from '@/scm/accountScope';
 import { resolveReceivedSessionRequester, readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 type CurrentMachineControlIdentity = Readonly<{
   machineId: string | null;
   host: string | null;
@@ -156,9 +158,7 @@ export function createSessionBoundScmAction(
         } satisfies ScmPullRequestOpenOrReuseResponse;
       }
     };
-    const inputRecord = input && typeof input === 'object' && !Array.isArray(input)
-      ? input as Readonly<Record<string, unknown>>
-      : {};
+    const inputRecord = readRecord(input);
     const reviewNoteCredentials = params.credentials;
     const emitFileReviewNote: Parameters<typeof executeScmActionOperation>[0]['emitFileReviewNote'] = reviewNoteCredentials
       ? async ({ sessionId, ...note }) => {
@@ -257,10 +257,12 @@ export function createSessionBoundScmAction(
       ? { kind: 'machine' as const, machineId: replay.machineId } : undefined;
     const target: ActionExecutorContext['externalActionTarget'] = retainedReplayTarget ?? context.externalActionTarget;
     const targetMachineId = target?.kind === 'machine' ? target.machineId : null;
+    const receivedAuthorization = receivingContext?.localActionContext?.externalActionExecutionAuthorization;
     // Continue a fresh comparison inside the SCM receiver that selected its requester and folder.
     const signedCaptureContinuation = !retainedReviewAction && !context.rpcSessionAuthorization && context.externalActionContinuation
       && signedAuthorization && signedAuthorization.binding.machineId === targetMachineId
-      && receivingContext?.localActionContext?.externalActionExecutionAuthorization === signedAuthorization;
+      && (receivedAuthorization === signedAuthorization
+        || isSameRetainedVerifiedExternalActionRequester(receivedAuthorization, signedAuthorization));
     const captureScope = actionId === 'scm.diffSummary.capture' && (signedCaptureContinuation
       || (context.rpcSessionAuthorization && receivingContext?.authorization === context.rpcSessionAuthorization)) ? operation : undefined;
     const machineRequesterReviewAccess = isStoredScmReviewEvidenceAction(actionId, inputRecord)
@@ -288,8 +290,12 @@ export function createSessionBoundScmAction(
     if (machineInventory && context.externalActionTarget?.kind !== 'machine') {
       return { ok: false, errorCode: 'machine_not_selected', error: 'machine_not_selected' };
     }
-    const workspace = actionId === 'scm.commit.create' || actionId === 'scm.remote.push'
-      ? (inputRecord as ScmCommitCreateActionInput | ScmRemotePushActionInput).workspace : undefined;
+    const workspaceInput = actionId === 'scm.commit.create' || actionId === 'scm.remote.push'
+      || actionId === 'scm.diffSummary.capture' || actionId === 'scm.diff.file' ? inputRecord.workspace : undefined;
+    const workspace = workspaceInput ? ManagedWorkspaceAddressV2Schema.safeParse(workspaceInput).data : undefined;
+    if (workspaceInput && !workspace) {
+      return { ok: false, errorCode: 'invalid_input', error: 'invalid_input' };
+    }
     const project = target?.kind === 'machine' ? target.project ?? (
       !machineInventory && actionId !== 'scm.repository.clone' && inputRecord.cwd === undefined
         ? readMachineActionProject(context) : undefined
@@ -310,8 +316,8 @@ export function createSessionBoundScmAction(
       const scmInput = workspace ? nativeInput : selectedInput;
       const sessionInput = root && context.defaultSessionId && context.actionCaller?.kind === 'session'
         ? bindScmActionToSessionWorkspace(actionId, scmInput, root, context.defaultSessionId) : scmInput;
-      const inputRecord = root && !machineInventory && actionId !== 'scm.repository.clone' && sessionInput.cwd === undefined
-        ? { ...sessionInput, cwd: root } : sessionInput;
+      const inputRecord = readRecord(root && !machineInventory && actionId !== 'scm.repository.clone' && sessionInput.cwd === undefined
+        ? { ...sessionInput, cwd: root } : sessionInput);
       const cwd = normalizeStringValue(actionId === 'scm.repository.clone'
         ? inputRecord.destinationParentPath
         : inputRecord.cwd);
@@ -333,7 +339,7 @@ export function createSessionBoundScmAction(
       const installedScmOwner = localRuntime !== null;
       await localRuntime?.release();
       // Live work for another Account needs the receiving identity owner.
-      if (operation && params.credentials && nativeScmAction && (retainedReviewAction || installedScmOwner
+      if (!workspace && operation && params.credentials && nativeScmAction && (retainedReviewAction || installedScmOwner
         && (captureScope || !signedAuthorization || signedAuthorization.binding.accountId === signedAuthorization.binding.custodianAccountId))) {
         const currentMachine = await readCurrentMachineControlIdentity();
         if (currentMachine.machineId === machineId) {
@@ -404,7 +410,7 @@ export function createSessionBoundScmAction(
       }
       const machineInput = {
         ...inputRecord,
-        ...(actionId.startsWith('scm.diffSummary.') || machineInventory
+        ...(actionId.startsWith('scm.diffSummary.') || machineInventory || (workspace && actionId === 'scm.diff.file' && retainedReviewAction)
           ? {}
           : { outcomeVersion: 1 }),
         ...(actionId === 'scm.status.snapshot' ? { operationStateVersion: 1 } : {}),

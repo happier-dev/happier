@@ -172,6 +172,7 @@ const store = createSharedSubscriptionStore<
     defaultWatchClient,
     failWatch: (state, input) => failRefresh(state, normalizeInput(input), 'request_failed'),
     watchAfterRefresh: true,
+    canResumeFromSnapshot: state => state.updatedAt !== null && state.refreshStatus === 'idle',
     shouldWatch: state => state.updatedAt !== null,
     // Browser demand now holds this scoped watch rather than broad inventory.
     // Preview membership must follow the same daemon change without a manual Reload.
@@ -220,7 +221,11 @@ export function readLocalServiceLauncherStore(input: LocalServiceLauncherStoreKe
 export function subscribeLocalServiceLauncherStore(
     input: LocalServiceLauncherStoreKeyInput,
     listener: () => void,
-    options?: Readonly<{ snapshotClient?: LocalServiceLauncherSnapshotClient; nowMs?: () => number }>,
+    options?: Readonly<{
+        snapshotClient?: LocalServiceLauncherSnapshotClient;
+        nowMs?: () => number;
+        resumeFromSnapshot?: boolean;
+    }>,
 ): () => void {
     const key = storeKey(normalizeInput(input));
     let subscription = launcherSubscriptions.get(key);

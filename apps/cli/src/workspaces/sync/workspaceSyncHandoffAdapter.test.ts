@@ -999,6 +999,7 @@ function copyInput(selection: 'all_files' | 'future_selection'): unknown {
 function managedSync(overrides: Partial<ManagedWorkspaceSync> = {}): ManagedWorkspaceSync {
   const copyStatus: WorkspaceSyncStatusV1 = { ...relationshipStatus, relationshipId: 'handoff-copy', mode: 'copy_once' };
   return {
+    notifySourceSeedCopyStarted: vi.fn(),
     holdsLinkRoots: () => false,
     resolveLocalResolutionEndpoint: vi.fn(async () => null),
     borrowSourceRootForCopy: vi.fn(async () => null),
@@ -1019,7 +1020,7 @@ function managedSync(overrides: Partial<ManagedWorkspaceSync> = {}): ManagedWork
     resolveConflict: vi.fn(async () => { throw new Error('unexpected conflict resolution'); }),
     readFile: vi.fn(async () => ({ status: 'missing' as const })),
     withAuthorizedSourceSeedExport: vi.fn(async (_request, exportSource) => await exportSource('/src')),
-    withSourceSeedAuthorization: vi.fn(async (_operation, _handles, action) => await action()),
+    withSourceSeedAuthorization: vi.fn(async (_operation, _handles, action) => await action('a'.repeat(64))),
     ...overrides,
   };
 }

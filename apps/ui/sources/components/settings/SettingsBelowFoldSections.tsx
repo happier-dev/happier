@@ -14,7 +14,8 @@ import { SettingsSessionsBehaviorSection } from '@/components/settings/SettingsS
 import { useResolvedSettingsPageNavigation } from '@/components/settings/catalog/runtime/useResolvedSettingsPageIdentity';
 import type { ResolvedSettingsPageNode } from '@/components/settings/catalog/types';
 import type { SettingsBelowFoldSectionsProps } from '@/components/settings/settingsBelowFoldSectionTypes';
-import { useHomeMachineCollectionPresence } from '@/components/settings/machines/collection/useMachineCollection';
+import { useShownMachineCollectionPresence } from '@/components/settings/machines/collection/useMachineCollection';
+import { useMachinesSettingsGroups } from '@/components/settings/machines/machinesSettingsViewModel';
 
 function rootGroups(tree: readonly ResolvedSettingsPageNode[]): readonly ResolvedSettingsPageNode[] {
     return tree.find((node) => node.id === 'settings')?.children ?? [];
@@ -38,7 +39,8 @@ function resolveProfileAndAccountSubtitle(page: ResolvedSettingsPageNode, defaul
  */
 const SettingsMachinesRowPresence = React.memo(function SettingsMachinesRowPresence() {
     const { theme } = useUnistyles();
-    const counts = useHomeMachineCollectionPresence();
+    const { visibleMachineGroups } = useMachinesSettingsGroups(false);
+    const counts = useShownMachineCollectionPresence(visibleMachineGroups);
     const needingYou = summarizeMachinesNeedingAttention(useMachinesNeedingAttention());
     if (needingYou) {
         return <Text testID="settings-machines-row-attention" style={{ color: theme.colors.state.attention.textForeground }} numberOfLines={1}>{needingYou.title}</Text>;
@@ -113,7 +115,7 @@ export const SettingsBelowFoldSections = React.memo(function SettingsBelowFoldSe
     return (
         <>
             {props.stage >= 3 ? (
-                <SettingsDeveloperSection devModeEnabled={props.devModeEnabled} router={props.router} />
+                <SettingsDeveloperSection router={props.router} />
             ) : null}
             {props.stage >= 4 ? (
                 <SettingsAboutSection

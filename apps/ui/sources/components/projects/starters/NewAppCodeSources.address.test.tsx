@@ -50,9 +50,10 @@ afterEach(async () => {
 });
 
 // The step owns the one search (NewAppScreen); this host holds it the same way.
-function SearchHost(props: Omit<React.ComponentProps<typeof NewAppCodeSources>, 'query' | 'onQueryChange'>) {
+const noGithub = { repositories: [], unreadKey: null, reading: false, failure: null, readMore: () => {}, needsAccount: false };
+function SearchHost(props: Omit<React.ComponentProps<typeof NewAppCodeSources>, 'github' | 'query' | 'onQueryChange'>) {
   const [query, setQuery] = React.useState('');
-  return <NewAppCodeSources {...props} query={query} onQueryChange={setQuery} />;
+  return <NewAppCodeSources {...props} github={noGithub} query={query} onQueryChange={setQuery} />;
 }
 
 const github = {
@@ -163,9 +164,12 @@ it.each([
           node.props.testID === 'newApp.code.address' &&
           typeof node.props.onChangeText === 'function',
       )[0]!;
-    await act(async () => {
-      field().props.onChangeText(address);
-    });
+    await act(async () => { field().props.onChangeText('invoices'); });
+    await act(async () => { field().props.onSubmitEditing(); });
+    expect(screen.findByTestId('newApp.code:source-invoices')).not.toBeNull();
+    expect(field().props.error).toBeFalsy();
+    expect(asked).toEqual([]);
+    await act(async () => { field().props.onChangeText(address); });
     await act(async () => {
       field().props.onSubmitEditing();
     });

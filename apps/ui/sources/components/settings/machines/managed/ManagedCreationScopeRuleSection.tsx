@@ -26,7 +26,7 @@ import { t } from '@/text';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 
 import { ManagedScopeRuleRow } from './ManagedMachineDetailSections';
-import { formatRetentionDuration } from './managedRetentionPresentation';
+import { describeRetention, formatRetentionDuration } from './managedRetentionPresentation';
 import { useManagedCreationScopeBirth } from './useManagedCreationScopeBirth';
 
 /** The machine's Home retention owner supplies the choice; birth supplies its source. */
@@ -64,7 +64,7 @@ function ScopeRuleReader(
     <ScopeRuleSection
       rule={rule ?? undefined}
       source={source}
-      canEdit={props.accountId === props.machine.custodianAccountId && birthRead.status === 'ready'}
+      canEdit={props.accountId === props.machine.custodianAccountId && (rule !== null || birthRead.status === 'ready')}
       readStatus={birthRead.status === 'pending' ? 'loading' : birthRead.status}
       onChange={props.onChange}
       disabled={props.disabled}
@@ -79,16 +79,11 @@ function describeScopeRule(
   rule: ManagedCreationScopeRule,
   name: string,
 ): string {
-  const duration =
-    rule.afterMs === undefined ? null : formatRetentionDuration(rule.afterMs);
-  const effect =
-    rule.effect === 'stop'
-      ? duration
-        ? t('managedRetention.scopeRuleStop', { name, duration })
-        : t('managedRetention.scopeRuleStopIdle', { name })
-      : duration
-        ? t('managedRetention.scopeRuleDelete', { name, duration })
-        : t('managedRetention.scopeRuleDeleteIdle', { name });
+  const effect = rule.afterMs === undefined
+    ? describeRetention({ kind: 'unused', effect: rule.effect, afterMs: 0 }, undefined, 'stop', name)
+    : t(rule.effect === 'stop' ? 'managedRetention.scopeRuleStop' : 'managedRetention.scopeRuleDelete', {
+        name, duration: formatRetentionDuration(rule.afterMs),
+      });
   // While its run waits the row leads with that; the chosen-at-creation note would only repeat history.
   return rule.waiting
     ? effect
@@ -141,7 +136,10 @@ function ScopeRuleSection(
           onOpen: props.disabled ? undefined : openMenu,
         }} />}
         items={['keep' as const, ...props.supportedEffects]
-          .map(effect => ({ id: effect, title: t(effect === 'keep' ? 'common.keep' : effect === 'stop' ? 'common.stop' : 'common.delete') }))}
+          .map(effect => ({
+            id: effect, title: t(effect === 'keep' ? 'common.keep' : effect === 'stop' ? 'common.stop' : 'common.delete'),
+            ...(effect === 'delete' ? { subtitle: t('managedRetention.consequence.deleteOnEnd') } : {}),
+          }))}
         onSelect={effect => { setOpen(false); if (effect === 'keep' || effect === 'stop' || effect === 'delete') props.onChange?.(effect); }} />
         : <ManagedScopeRuleRow testID="managed-machine.scope-rule" rule={{
           scope: source.kind === 'session' ? 'session' : 'task', summary, waiting: rule?.waiting,

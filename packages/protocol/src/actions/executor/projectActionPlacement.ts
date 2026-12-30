@@ -52,6 +52,8 @@ export function readAdmittedProjectActionMachineV1(args: Readonly<{
   if (contextTargetMachineId && contextTargetMachineId !== admittedMachineId) return null;
   const parsed = PROJECT_ACTION_INPUT_SCHEMAS_V1[args.actionId].safeParse(args.input);
   if (!parsed.success) return failure('invalid_parameters');
+  if ('projectService' in parsed.data) return admittedMachineId === parsed.data.projectService.machineId
+    ? { ok: true, machineId: admittedMachineId } : failure('target_not_local');
   const workspace = parsed.data.workspace;
   if (args.actionId === 'projects.prepare') return { ok: true, machineId: workspace.machineId };
   const choice = 'choice' in parsed.data ? parsed.data.choice : undefined;
@@ -91,6 +93,11 @@ export async function resolveProjectActionMachineV1(args: Readonly<{
   const { actionId, context } = args;
   const parsed = PROJECT_ACTION_INPUT_SCHEMAS_V1[actionId].safeParse(args.input);
   if (!parsed.success) return failure('invalid_parameters');
+  if ('projectService' in parsed.data) {
+    const { machineId } = parsed.data.projectService;
+    return args.context.executionRunTargetMachineId && args.context.executionRunTargetMachineId !== machineId
+      ? failure('target_not_local') : { ok: true, machineId };
+  }
   const workspace = parsed.data.workspace;
   const choice = 'choice' in parsed.data ? parsed.data.choice : undefined;
   let machineId = choice?.kind === 'workers' && choice.destination.kind === 'machine'

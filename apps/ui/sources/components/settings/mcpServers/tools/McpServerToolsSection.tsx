@@ -109,6 +109,7 @@ export const McpServerToolsSection = React.memo(function McpServerToolsSection(
     onRetry?: () => void;
     /** The tools are a last-known list (sign-in expired): dimmed, dated, not editable. */
     stale?: Readonly<{ date: string }> | null;
+    lastSuccessfulTools?: string;
     readOnly?: boolean;
     testID: string;
   }>,
@@ -233,7 +234,7 @@ export const McpServerToolsSection = React.memo(function McpServerToolsSection(
 
   const description = props.stale
     ? t('capabilities.mcp.tools.lastListed', { date: props.stale.date })
-    : t('capabilities.mcp.tools.description');
+    : props.lastSuccessfulTools ?? t('capabilities.mcp.tools.description');
 
   if (list === null) {
     return (

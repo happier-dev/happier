@@ -17,6 +17,8 @@ export type SessionInputLiveWork = Readonly<{
   attention?: 'active' | 'settled' | 'unknown';
   agentsActiveCount?: number;
   settledAt?: number;
+  /** An outstanding commitment can transfer to the next host even though the old host is settled. */
+  needsHandover?: true;
 }>;
 
 export type MessageBatch<Mode, Message> = {
@@ -73,6 +75,7 @@ export type DrainPendingStoppedReason =
 export type DrainPendingOptions = Readonly<{
   reason?: string;
   abortSignal?: AbortSignal;
+  togetherWithLocalId?: string;
   shouldContinue?: () => boolean | Promise<boolean>;
   logPrefix?: string;
 }>;
@@ -90,10 +93,14 @@ export type ActiveTurnPendingPumpOptions = Omit<DrainPendingOptions, 'abortSigna
 
 export type WaitForNextProviderInputOptions = Readonly<{
   abortSignal: AbortSignal;
+  /** The prompt loop can take user input to settle a refusal while the pool is unavailable. */
+  takeInputForGroupRefusal?: boolean;
   beforeCollectQueuedBatch?: (() => void | Promise<void>) | null;
   readQueuedFollowWakeLocalIds?: () => readonly string[];
   beforePendingMaterialize?: (() => boolean | Promise<boolean>) | null;
   onMetadataUpdate?: (() => void | Promise<void>) | null;
+  /** Runs before this consumer parks awaiting a later input or admission. */
+  beforeWaitingForInput?: () => Promise<void>;
 }>;
 
 export type SessionProviderInputConsumer<Mode, Message> = Readonly<{
@@ -107,6 +114,8 @@ export type SessionProviderInputConsumer<Mode, Message> = Readonly<{
   subscribeLiveWork: (listener: (activity: SessionInputLiveWork | undefined) => void) => () => void;
   /** The prompt-loop owner releases the batch after preparation/turn custody settles. */
   releaseInputBatch: () => void;
+  /** A taken foreground input owns the runner until settlement, even before a turn start is published. */
+  observeForegroundInputBoundary: (signal: AbortSignal, onBoundary?: () => void) => Promise<boolean> | null;
   waitForNextInput: (opts: WaitForNextProviderInputOptions) => Promise<MessageBatch<Mode, Message> | null>;
   deferContextOnlyInput: (batch: MessageBatch<Mode, Message>) => void;
   finalizeContextOnlyInput: (opts: Readonly<{
@@ -119,6 +128,7 @@ export type SessionProviderInputConsumer<Mode, Message> = Readonly<{
   waitUntilProviderInputAdmitted: (opts: { abortSignal: AbortSignal }) => Promise<boolean>;
   runProviderInputDispatch: <Value>(opts: Readonly<{
     abortSignal: AbortSignal;
+    onGroupUnavailable?: () => never;
     dispatch: () => Promise<Value>;
   }>) => Promise<
     | Readonly<{ status: 'dispatched'; value: Value }>
@@ -139,6 +149,7 @@ export type SessionProviderInputConsumer<Mode, Message> = Readonly<{
   pumpPendingWhileActive: (opts: ActiveTurnPendingPumpOptions) => Promise<void>;
   enforceProviderInputAdmission: (
     disposition: ProviderInputActionRequiredDisposition,
+    opts?: Readonly<{ waitForCurrentWork: false }>,
   ) => Promise<Readonly<{ status: 'enforced'; disposition: ProviderInputActionRequiredDisposition }>>;
   clearProviderInputAdmission: (scope: Readonly<{
     serviceId: string;

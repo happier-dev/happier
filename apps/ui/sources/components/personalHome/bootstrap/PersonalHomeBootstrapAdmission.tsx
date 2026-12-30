@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { PersonalHomeAdmission } from '@/sync/domains/server/setup/setupSurfacePolicy';
 import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
+import { PersonalHomeBootstrapFrame } from './PersonalHomeBootstrapGate';
 import { bindPersonalHomeBootstrapRequest, FirstRunPersonalHomeContext, PersonalHomeBootstrapRequestContext } from './personalHomeBootstrapRequest';
 
 type BootstrapRequest = { kind: 'standard' } | { kind: 'first-run'; profile: ServerProfile | null };
@@ -9,7 +10,7 @@ type BootstrapRequest = { kind: 'standard' } | { kind: 'first-run'; profile: Ser
 export function PersonalHomeBootstrapAdmission(props: Readonly<{
     admission: PersonalHomeAdmission;
     recoverExistingHome?: boolean;
-    runtime: React.ComponentType<Readonly<{ children: React.ReactNode; requested: boolean; onSettled: (profile?: ServerProfile) => void }>>;
+    runtime: React.ComponentType<Readonly<{ requested: boolean; onSettled: (profile?: ServerProfile) => void }>>;
     onRequest?: () => void;
     children: React.ReactNode;
 }>): React.ReactElement {
@@ -39,9 +40,13 @@ export function PersonalHomeBootstrapAdmission(props: Readonly<{
     return (
         <PersonalHomeBootstrapRequestContext.Provider value={admittedRequest}>
             <FirstRunPersonalHomeContext.Provider value={firstRunContextValue}>
-                {props.recoverExistingHome || (props.admission !== 'off' && (props.admission === 'auto' || activation))
-                    ? <Runtime requested={requested} onSettled={settle}>{props.children}</Runtime>
-                    : props.children}
+                <PersonalHomeBootstrapFrame runtime={
+                    props.recoverExistingHome || (props.admission !== 'off' && (props.admission === 'auto' || activation))
+                        ? <Runtime requested={requested} onSettled={settle} />
+                        : null
+                }>
+                    {props.children}
+                </PersonalHomeBootstrapFrame>
             </FirstRunPersonalHomeContext.Provider>
         </PersonalHomeBootstrapRequestContext.Provider>
     );

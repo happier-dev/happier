@@ -70,7 +70,7 @@ export function homeDisplayName(serverId: string): string {
 }
 
 /** Why a Home in the exact set has not yet said whether it admits this device. */
-export function homeUnresolvedReasonLabel(reason: HomeUnresolvedReason): string {
+export function homeUnresolvedReasonLabel(reason: Exclude<HomeUnresolvedReason, 'credential_unreadable'>): string {
     switch (reason) {
         case 'loading':
             return t('homeGovernance.loading');
@@ -182,6 +182,12 @@ export function homeGovernanceFailureNotice(
             body: t('homeGovernance.person.publicProfileReclaimChangedBody'),
         });
     }
+    if (failure.code === 'plan_change_unconfirmed') {
+        return Object.freeze({
+            title: t('homeGovernance.errorOutcomeUnknownTitle'),
+            body: t('homeGovernance.billing.sheets.providerRecoveryNeeded'),
+        });
+    }
     if (effect === 'write' && failure.kind === 'outcome_unknown'
         && (failure.code === null || isActionOutcomeUnknownErrorCodeV1(failure.code))) {
         return Object.freeze({
@@ -235,8 +241,7 @@ export function accountErasureFailureNotice(error: unknown, deployment?: Erasure
                 : t('homeGovernance.erasureDeploymentBlockerUnavailable'),
         };
     }
-    if (error instanceof HappyError && (error.code === 'account_erasure_transition_cleanup_pending'
-        || error.code === 'account_erasure_upload_pending'
+    if (error instanceof HappyError && (error.code === 'account_erasure_upload_pending'
         || error.code === 'account_erasure_not_started'
         || error.code === ARTIFACT_KEY_HANDOFF_REQUIRED_V1)) {
         return homeGovernanceFailureNotice({ kind: 'conflict', retryable: true, code: error.code, details: error.details });
@@ -283,15 +288,15 @@ function erasureDeploymentBlockerBody(blocker: NonNullable<ReturnType<typeof rea
 type HomeSettingsFieldReason = Extract<HomeSettingsInvalidReasonV1, 'invalid_type' | 'out_of_bounds' | 'required'>;
 
 /** Only value refusals can be corrected in the field that was submitted. */
-export function homeSettingsFieldFailure(failure: HomeDomainFailure): Readonly<{ key: string; reason: HomeSettingsFieldReason }> | null {
+export function homeSettingsFieldFailure(failure: HomeDomainFailure): Readonly<{ key: string; reason: HomeSettingsFieldReason; message?: string }> | null {
     const invalid = readHomeSettingsInvalidFailure(failure);
     if (!invalid) return null;
-    const { key, reason } = invalid;
+    const { reason } = invalid;
     switch (reason) {
         case 'invalid_type':
         case 'out_of_bounds':
         case 'required':
-            return { key, reason };
+            return { ...invalid, reason };
         default:
             return null;
     }
@@ -336,8 +341,6 @@ function homeGovernanceFailureBody(
                 default: return t('homeSettings.row.invalid');
             }
         }
-        case 'account_erasure_transition_cleanup_pending':
-            return t('homeGovernance.errorErasureTransitionCleanupPending');
         case 'account_erasure_upload_pending':
             return t('homeGovernance.errorErasureUploadPending');
         case 'account_erasure_not_started':
@@ -352,8 +355,16 @@ function homeGovernanceFailureBody(
             return t('homeGovernance.signInPolicy.withdrawal.teamRequires');
         case 'home_policy_widening_unconfirmed':
             return t('homeGovernance.signInPolicy.errorWideningUnconfirmed');
+        case 'workos_platform_unavailable':
+            return t('identityAdministration.errorWorkosNotSaved');
+        case 'broker_signer_unavailable':
+            return t('identityAdministration.errorKeysOtherDevice');
+        case 'broker_operation_unavailable':
+            return t('identityAdministration.errorKeyServiceRefused');
         case 'home_claim_refused':
             return t('homeGovernance.claim.refused');
+        case 'community_index_publication_changed':
+            return resolveActionExecutionErrorMessage(failure, t('homeGovernance.changeFailedTitle'), { closedCodesOnly: true });
         case 'community_index_not_found':
             return t('homeGovernance.communityReports.changedElsewhere');
         case 'home_plans_unavailable':
@@ -399,6 +410,8 @@ function homeGovernanceFailureBody(
             return t('homeGovernance.compute.refusedHasMachines');
         case 'home_compute_provider_not_found':
             return t('homeGovernance.compute.refusedGone');
+        case 'home_compute_provider_options_invalid':
+            return t('homeGovernance.compute.refusedSize');
         case 'home_compute_machine_changed':
             return t('homeGovernance.compute.refusedMachineChanged');
         case 'plans_overrides_deployment_locked':

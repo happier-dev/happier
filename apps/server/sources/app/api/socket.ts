@@ -7,10 +7,14 @@ import { onShutdown } from "@/utils/process/shutdown";
 import { isIrohIngressRequest, IROH_REQUEST_IP } from '@/app/net/requestIngress';
 import { registerUiFocusSocketEvent } from '@/app/api/socket/registerUiFocusSocketEvent';
 import { registerSessionConsumptionSocketEvent, retireSessionConsumptionAfterAccessChange } from '@/app/api/socket/sessionConsumption';
-import { registerSocketRoomDiscovery } from '@/app/api/socket/socketRoomDiscovery';
+import { publishSocketRoomJoin, registerSocketRoomDiscovery } from '@/app/api/socket/socketRoomDiscovery';
 import { Fastify } from "./types";
 import { buildSessionActivityEphemeral, buildUpdateSessionUpdate, ClientConnection, eventRouter } from "@/app/events/eventRouter";
-import { ACCOUNT_CHANGE_ROWS_DELIVERY_EVENT, CREDENTIAL_QUALIFIED_SESSION_DELIVERY_EVENT } from "@/app/events/socketRoomEmitter";
+import { ACCOUNT_CHANGE_ROWS_DELIVERY_EVENT, CREDENTIAL_QUALIFIED_SESSION_DELIVERY_EVENT, HOME_PUBLIC_ADDRESS_CHANGED_EVENT } from "@/app/events/socketRoomEmitter";
+import { readHomeConnectionDescriptor } from "@/app/features/homeConnectionDescriptorPublication";
+import type { HomeConnectionDescriptorContinuityStore } from "@/app/features/homeConnectionDescriptorContinuity";
+import { readHomeIrohTopology } from "@/app/iroh/topology";
+import type { ServerConfigEnv } from "@happier-dev/protocol/serverConfig/serverConfigCodec";
 import { readAccountChangeRowsDemandV1 } from '@happier-dev/protocol/changes';
 import { registerMachineAccessLossHandler } from '@/app/events/machineAccessLoss';
 import { registerAccountSignInRevokedHandler, registerSignInPolicyChangeHandler } from '@/app/events/signInPolicyChange';
@@ -18,15 +22,15 @@ import { registerMcpEventNoticeHandler } from '@/app/events/mcpEventNotice';
 import { registerSessionInputReplyChangedHandler } from '@/app/session/messages/sessionInputReplyWake';
 import { registerClusterPushReconcile } from '@/app/events/clusterPushReconcile';
 import { createHostedAnalyticsWatch } from './socket/hostedAnalyticsWatch';
+import { createMachineServiceWatchAccess } from './socket/machineServiceWatchAccess';
 import { evictSignInIneligibleSockets, recheckSocketAdmittedUnderOlderSignInPolicy, registerAccountSignInRevocation,
     registerSignInPolicyEviction } from '@/app/auth/signInPolicyEviction';
 import { buildMachineOwnerConflictSocketPayload, readMachineDaemonOwnershipMetadataFromSocketAuth } from '@happier-dev/protocol/machines/ownership/daemonOwnership';
 import { Server, Socket } from "socket.io";
-import { readSessionUpdateInterestFromSocketAuth } from '@happier-dev/protocol/sessions';
 import { log, warn } from "@/utils/logging/log";
 import { auth } from "@/app/auth/auth";
 import { verifyCurrentMaterializedRunnerPrincipal } from "@/app/ephemeralRunner/materializedRunnerPrincipalCurrentness";
-import { narrowCredentialAuthority } from "@/app/auth/effectiveCredentialAuthority";
+import { narrowCredentialAuthority } from "@happier-dev/protocol/actions/invocationAuthority";
 import { admitApiTokenSessionOperation, isRestrictedAuthTokenKind } from "@/app/api/utils/apiTokenRouteAdmission";
 import { isApiTokenRequestOriginAllowed } from "./utils/isApiTokenRequestOriginAllowed";
 import { readHomeConfigEnv, readHomeLoginEligibilityEnv } from "@/app/home/settings/homeSettings";
@@ -57,7 +61,7 @@ import { machineUpdateHandler, observeMachineAliveFromSocket, registerSessionPen
 import { registerMachineOperationCapabilitiesHandler, withdrawMachineConnectionCapabilitiesForSocketClaim } from './socket/machineOperationCapabilities';
 import { recordMachineDisconnect, schedulePresenceDeadline } from '@/app/presence/timeout';
 import { registerPresenceDeadlineNotifications } from '@/app/presence/presenceDeadlineNotification';
-import { machineLiveStreamRelayHandler } from "./socket/machineLiveStreamRelayHandler";
+import { machineLiveStreamRelayHandler, registerMachineLiveStreamRelayViewerControls } from "./socket/machineLiveStreamRelayHandler";
 import { externalSessionStatusDemandHandler } from "./socket/externalSessionStatusDemandHandler";
 import { registerPeerTcpTunnelRelaySocketHandler } from "./socket/peer/mediation/tunnel/registerRelay";
 import { createPeerTcpTunnelRelayBridge } from "./socket/peer/mediation/tunnel/relayBridge";
@@ -91,6 +95,7 @@ import {
     getSignInRevocationSocketRoom,
     getLegacySignInRevocationSocketRoom,
     getMachineInstallationSocketRoom,
+    getMachineSocketRoom,
     getProtectedSocketRooms,
     type SocketClientType,
 } from "./socketRooms";
@@ -107,7 +112,7 @@ import { forwardRpcCall } from './socket/rpc/forwardRpcCall';
 import { optimizeLocalClusterAdapterFetchSockets, readSocketAdapterRuntimeConfigFromEnv } from "@/config/socketAdapter";
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { readSharedQaSchemaMismatchDiagnostic } from '@/storage/prismaErrors';
-import { isServerFeatureEnabledForHome, isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
+import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import { readMachineLiveStreamFeatureEnv, readMachineTunnelFeatureEnv, readPeerMediationFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { isMachineScopedSocketAdmissionCurrent, reconfirmMachineScopedSocketAdmissions } from './socket/machinePublication';
 import { confirmSessionScopedMachineAccess, readSessionScopedSocketBinding, reconfirmSessionScopedMachineAccess,
@@ -120,7 +125,6 @@ import {
 } from "./socket/restrictedSocketAdmission";
 import { createMachineSocketOwnershipRegistry } from "./socket/machineSocketOwnershipRegistry";
 import { createPeerMediationViewerSocketOwnershipVerifier, createPeerMediationViewerSessionAuthenticationReader } from "./socket/viewerSocketOwnership";
-import { activityCache } from "@/app/presence/sessionCache";
 import { PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, type PeerTcpTunnelRelayEnvelope } from '@happier-dev/protocol/machines/peer/mediation/tunnel/relay';
 import { EXTERNAL_SESSION_OPERATION_SOCKET_MAX_BATCH_ITEMS_V1, resolveExternalSessionOperationSocketBatchLimitsV1, type ExternalSessionOperationSocketBatchLimitResolutionV1 } from '@happier-dev/protocol/sessions/external/operationActionsV1';
 import { resolvePeerRouteFeatureId } from '@happier-dev/protocol/machines/peer/mediation/routeFeature';
@@ -274,7 +278,28 @@ function classifySocketHandshakeException(error: unknown): SocketAuthHandshakeEx
 
 const SOCKET_IO_PATH = '/v1/updates';
 
+/** A data-free cluster wake lets the holder publish using its current endpoint and Home settings. */
+export function registerHolderHomeDescriptorRefresh(input: Readonly<{
+    io: Pick<Server, 'on' | 'off'>;
+    env: ServerConfigEnv;
+    continuityStore?: HomeConnectionDescriptorContinuityStore | null;
+    resolveEnv: () => ServerConfigEnv | Promise<ServerConfigEnv>;
+    resolveIrohEndpointState?: Parameters<typeof readHomeConnectionDescriptor>[0]['resolveIrohEndpointState'];
+}>) {
+    const { io, env, continuityStore, resolveEnv, resolveIrohEndpointState } = input;
+    if (!continuityStore || readHomeIrohTopology(env) !== 'holder') return null;
+    const refresh = async () => {
+        await readHomeConnectionDescriptor({ continuityStore, resolveEnv, resolveIrohEndpointState, visibility: 'authenticated' })
+            .catch((error: unknown) => {
+                log({ module: 'iroh', level: 'warn', error }, 'Home connection descriptor refresh after a cluster wake failed');
+            });
+    };
+    io.on(HOME_PUBLIC_ADDRESS_CHANGED_EVENT, refresh);
+    return { refresh, close: () => { io.off(HOME_PUBLIC_ADDRESS_CHANGED_EVENT, refresh); } };
+}
+
 export function startSocket(app: Fastify, options: Readonly<{
+    homeConnectionDescriptorContinuityStore?: HomeConnectionDescriptorContinuityStore | null;
     resolveLocalServicePreviewContext?: Parameters<typeof machineUpdateHandler>[2]['resolveLocalServicePreviewContext'];
 }> = {}): () => Promise<void> {
     const sessionPublisherPresence = createSessionPublisherPresence({
@@ -447,6 +472,8 @@ export function startSocket(app: Fastify, options: Readonly<{
     });
     const hostedAnalyticsWatch = createHostedAnalyticsWatch(io, shouldEnableRedisAdapter);
     app.publishHostedAnalyticsChange = hostedAnalyticsWatch.publish;
+    const machineServiceWatchAccess = createMachineServiceWatchAccess(io, shouldEnableRedisAdapter);
+    app.bindMachineServiceWatchAccess = machineServiceWatchAccess.bind;
     const releasePresenceDeadlineNotifications = registerPresenceDeadlineNotifications(io, schedulePresenceDeadline);
     const releaseMachineAccessLoss = registerMachineAccessLossHandler(io, input => eventRouter.receiveMachineAccessLoss(input));
     const releaseSignInPolicyChange = registerSignInPolicyChangeHandler(io, () => eventRouter.receiveSignInPolicyChange());
@@ -456,6 +483,9 @@ export function startSocket(app: Fastify, options: Readonly<{
     const releaseAccountSignInRevocation = registerAccountSignInRevocation(listener => eventRouter.onAccountSignInRevoked(listener));
     const releaseSessionInputReplyChanged = registerSessionInputReplyChangedHandler(io, change => eventRouter.receiveSessionInputReplyChange(change));
     const releaseMcpEventNotice = registerMcpEventNoticeHandler(io, notice => eventRouter.receiveMcpEventNotice(notice));
+    const homeDescriptorRefresh = registerHolderHomeDescriptorRefresh({
+        io, env: process.env, continuityStore: options.homeConnectionDescriptorContinuityStore, resolveEnv: readHomeConfigEnv,
+    });
     // Access-loss and sign-in policy pushes between nodes are at-most-once Pub/Sub; re-check this
     // node's live sockets once when its adapter subscriber is ready again, or a peer lost its publish.
     const releaseClusterPushReconcile = shouldEnableRedisAdapter
@@ -463,6 +493,8 @@ export function startSocket(app: Fastify, options: Readonly<{
             humanPresence.reconcileArtifactRooms();
             eventRouter.receiveSessionInputReplyChange(null);
             hostedAnalyticsWatch.reconcile();
+            void homeDescriptorRefresh?.refresh();
+            machineServiceWatchAccess.reconcile();
             void reconfirmSessionScopedMachineAccess(io.of('/').sockets.values());
             void reconfirmMachineScopedSocketAdmissions(io.of('/').sockets.values());
             void evictSignInIneligibleSockets(io.of('/').sockets.values()).catch(error => {
@@ -478,6 +510,12 @@ export function startSocket(app: Fastify, options: Readonly<{
         keyId: key.keyId,
         publicKeyBase64Url: key.publicKey,
     }));
+    const forwardLiveStreamViewerControl = shouldEnableRedisAdapter && serverRoutedLiveStreamEnabled
+        ? registerMachineLiveStreamRelayViewerControls(io, {
+            relayAuthorizationTrustRoots: tunnelRelayAuthorizationTrustRoots,
+            observability: peerMediationObservabilityEmitter,
+        })
+        : undefined;
     const tunnelRelayHandlerOptions = {
         io: tunnelRelayBridge.io,
         relayAuthorizationTrustRoots: tunnelRelayAuthorizationTrustRoots,
@@ -531,21 +569,13 @@ export function startSocket(app: Fastify, options: Readonly<{
             },
         };
     };
-    // The provider broker relay is `teams.credentialResources`, a live feature: decided per dispatch
-    // on the Home-effective configuration (the tunnel relay's startup capture above stays the
-    // transport ceiling for frames of flows these dispatchers already authorized).
-    const providerBrokerRelayEnabled = () => isServerFeatureEnabledForHome(
-        resolvePeerRouteFeatureId({ flowKind: 'provider_broker', routeKind: 'server_relay' }),
-    );
     app.forwardExternalProviderBrokerRequest = createExternalProviderBrokerDispatcher({
         env: process.env,
         createRelayTransport: app.createPeerTcpTunnelRelayTransport,
-        enabled: providerBrokerRelayEnabled,
     });
     app.forwardTeamCredentialBrokerResourceTest = createTeamCredentialResourceTestBrokerDispatcher({
         env: process.env,
         createRelayTransport: app.createPeerTcpTunnelRelayTransport,
-        enabled: providerBrokerRelayEnabled,
     });
 
     io.use(async (socket, next) => {
@@ -788,11 +818,6 @@ export function startSocket(app: Fastify, options: Readonly<{
                 }
                 observeHandshakeStage("ok");
 
-                activityCache.seedSessionValidity({
-                    sessionId: binding.binding.sessionId,
-                    userId: sessionAccountId,
-                    active: binding.cacheWarmState.session.active,
-                });
                 socket.data.sessionScopedBinding = binding.binding;
             }
 
@@ -999,10 +1024,6 @@ export function startSocket(app: Fastify, options: Readonly<{
             ? readAccountChangeRowsDemandV1(socket.handshake.auth) : null;
         if (accountChangeRowsDemand) {
             socket.data.accountChangeRows = { kinds: accountChangeRowsDemand.kinds };
-            // Narrowed Session delivery is safe only when this socket can receive its own Account wake.
-            if (clientType === 'user-scoped') {
-                socket.data.sessionUpdateInterest = readSessionUpdateInterestFromSocketAuth(socket.handshake.auth);
-            }
             protectedRooms.push(getAccountChangeRowsSocketRoom(userId));
         }
 
@@ -1180,14 +1201,29 @@ export function startSocket(app: Fastify, options: Readonly<{
         if (connection.connectionType === 'user-scoped' && clientPurpose === 'sync' && !ephemeralRunnerAdmission) {
             void publishAccountEncryptionCurrentnessToSocket(userId, socket);
         }
+        const currentTransport = socket.conn?.transport?.name;
         trackWebSocketConnection({
             socketId: socket.id,
             userId,
             clientType: connection.connectionType,
             sessionId,
             machineId,
-            transport,
+            transport: currentTransport,
         });
+
+        if (transport === "polling") {
+            const recordUpgrade = (toTransport?: string) => recordSocketTransportUpgradeOutcome({
+                socketId: socket.id,
+                fromTransport: "polling",
+                toTransport,
+                result: "success",
+            });
+            if (currentTransport === "polling") {
+                socket.conn?.once?.("upgrade", upgraded => recordUpgrade(upgraded?.name));
+            } else if (currentTransport) {
+                recordUpgrade(currentTransport);
+            }
+        }
 
         socket.on('disconnect', (reason) => {
             websocketEventsCounter.inc({ event_type: 'disconnect' });
@@ -1273,27 +1309,15 @@ export function startSocket(app: Fastify, options: Readonly<{
 
         });
 
-        if (transport === "polling") {
-            (socket.conn as unknown as { on?: (event: string, listener: (...args: any[]) => void) => void } | undefined)?.on?.(
-                "upgrade",
-                (upgradedTransport: { name?: string } | undefined) => {
-                    recordSocketTransportUpgradeOutcome({
-                        socketId: socket.id,
-                        fromTransport: "polling",
-                        toTransport: upgradedTransport?.name,
-                        result: "success",
-                    });
-                },
-            );
-        }
-
         // The packet admission hold releases connect-time calls/registrations
         // only after currentness, room membership, and handler setup complete.
         rpcHandler(userId, socket, {
             io,
             forwardExternalActionToMachine: app.forwardExternalActionToMachine,
+            sharedServiceWatchAccess: machineServiceWatchAccess.open,
             sessionPublisherPresence,
             observeHomeCloudTranscript: homeCloudPublisherHost.observeAdmittedTranscript,
+            cancelHomeCloudTurn: homeCloudPublisherHost.cancelAdmittedTurn,
             ephemeralRunnerAdmission,
         });
 
@@ -1385,6 +1409,7 @@ export function startSocket(app: Fastify, options: Readonly<{
                     relayAuthorizationTrustRoots: tunnelRelayAuthorizationTrustRoots,
                     verifyViewerSocketOwnership: verifyPeerMediationViewerSocketOwnership,
                     readViewerSessionAuthentication,
+                    forwardViewerControl: forwardLiveStreamViewerControl,
                     observability: peerMediationObservabilityEmitter,
                 });
             }
@@ -1415,6 +1440,7 @@ export function startSocket(app: Fastify, options: Readonly<{
         // the observation's existing deadline remains its owner.
         if (connection.connectionType === 'machine-scoped'
             && (!ephemeralRunnerAdmission || ephemeralRunnerAdmission.kind === 'restricted-machine')) {
+            if (socket.connected) publishSocketRoomJoin(io, getMachineSocketRoom(userId, connection.machineId));
             try {
                 // The daemon says while connecting since when it is unused; a connection loss is no use of it.
                 const alive: { time?: unknown; managedActivity?: unknown } | undefined = socket.handshake.auth.machineAlive;
@@ -1460,6 +1486,7 @@ export function startSocket(app: Fastify, options: Readonly<{
         releaseMcpEventNotice();
         releaseAccountSignInRevocation();
         releaseClusterPushReconcile();
+        homeDescriptorRefresh?.close();
         try {
             emitSocketPlannedRestart(io, plannedRestartRetryAfterMs);
         } catch (error) {

@@ -17,6 +17,7 @@ const SCANNED_HOST_KEY = 'example.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBBBB
 const DIFFERENT_HOST_KEY = 'example.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC';
 
 function createFakeSsh(scenario: Readonly<{
+    keyscan?: string;
     outputs?: readonly Readonly<{ status?: number; stdout?: string; stderr?: string; signal?: 'SIGTERM' }>[];
 }>): Readonly<{
     binDir: string;
@@ -78,6 +79,13 @@ process.exit(0);
         'utf8',
     );
     chmodSync(scpPath, 0o755);
+    const keyscanPath = join(binDir, 'ssh-keyscan');
+    writeFileSync(keyscanPath, `#!/usr/bin/env node
+const { appendFileSync } = require('node:fs');
+appendFileSync(process.env.HAPPIER_FAKE_SSH_LOG_PATH, JSON.stringify(['ssh-keyscan', ...process.argv.slice(2)]) + '\\n');
+process.stdout.write(${JSON.stringify(scenario.keyscan ?? '')});
+`);
+    chmodSync(keyscanPath, 0o755);
 
     return {
         binDir,
@@ -117,43 +125,6 @@ function withPatchedPath<T>(binDir: string, run: () => Promise<T>): Promise<T> {
     });
 }
 
-function createFakeSshKeyscan(scenario: Readonly<{
-    status?: number;
-    stdout?: string;
-    stderr?: string;
-}>): Readonly<{
-    binDir: string;
-    cleanup: () => void;
-}> {
-    const rootDir = mkdtempSync(join(tmpdir(), 'hsetup-fake-keyscan-'));
-    const binDir = join(rootDir, 'bin');
-    const keyscanPath = join(binDir, 'ssh-keyscan');
-
-    mkdirSync(binDir, { recursive: true });
-    writeFileSync(
-        keyscanPath,
-        `#!/usr/bin/env node
-const scenario = ${JSON.stringify({
-    status: scenario.status ?? 0,
-    stdout: scenario.stdout ?? '',
-    stderr: scenario.stderr ?? '',
-})};
-if (scenario.stdout) process.stdout.write(String(scenario.stdout));
-if (scenario.stderr) process.stderr.write(String(scenario.stderr));
-process.exit(Number(scenario.status ?? 0));
-`,
-        'utf8',
-    );
-    chmodSync(keyscanPath, 0o755);
-
-    return {
-        binDir,
-        cleanup() {
-            rmSync(rootDir, { recursive: true, force: true });
-        },
-    };
-}
-
 type ParsedRemoteSshBootstrapParams = Parameters<typeof runRemoteBootstrapCommandDefault>[0]['parsed'];
 
 function createParsedRemoteBootstrapParams(channel: ParsedRemoteSshBootstrapParams['channel'] = 'stable'): ParsedRemoteSshBootstrapParams {
@@ -170,11 +141,45 @@ function createParsedRemoteBootstrapParams(channel: ParsedRemoteSshBootstrapPara
 }
 
 describe('resolveRemoteSshHostTrustDefault', () => {
+    it.each([
+        { config: false, requestedPort: undefined, scanPort: 2201 },
+        { config: true, requestedPort: 2222, scanPort: 2222 },
+    ])('scans the effective hostname and port with selected config=$config', async ({ config, requestedPort, scanPort }) => {
+        const tempDir = mkdtempSync(join(tmpdir(), 'hsetup-trust-alias-'));
+        const knownHostsPath = join(tempDir, 'known_hosts');
+        const sshConfigFile = config ? join(tempDir, 'selected ssh config') : undefined;
+        if (sshConfigFile) writeFileSync(sshConfigFile, 'Host home-alias\n HostName example.test\n Port 2201\n');
+        const scannedKey = SCANNED_HOST_KEY.replace('example.test', `[example.test]:${scanPort}`);
+        const fakeSsh = createFakeSsh({
+            outputs: [{ stdout: 'hostname example.test\nport 2201\n' }],
+            keyscan: `${scannedKey}\n`,
+        });
+        try {
+            await withPatchedPath(fakeSsh.binDir, async () => {
+                const resolution = await resolveRemoteSshHostTrustDefault({
+                    ssh: { target: 'dev@home-alias', auth: 'agent', knownHostsPath, sshConfigFile, port: requestedPort },
+                    knownHostsMode: 'app',
+                });
+                expect(fakeSsh.readInvocations()).toEqual([
+                    ['-G', ...(sshConfigFile ? ['-F', sshConfigFile, '-p', '2222'] : []), '--', 'dev@home-alias'],
+                    ['ssh-keyscan', '-T', '5', '-p', String(scanPort), '-t', 'ed25519', 'example.test'],
+                ]);
+                if (resolution.status !== 'prompt') throw new Error('Expected an SSH trust prompt.');
+                expect(resolution.promptData).toMatchObject({ host: `[example.test]:${scanPort}` });
+                await resolution.accept();
+                expect(readFileSync(knownHostsPath, 'utf8').trim()).toBe(scannedKey);
+            });
+        } finally {
+            fakeSsh.cleanup();
+            rmSync(tempDir, { recursive: true, force: true });
+        }
+    });
     it('prompts to replace a mismatched persisted host key instead of trusting the host implicitly', async () => {
         const tempDir = mkdtempSync(join(tmpdir(), 'hsetup-known-hosts-'));
         const knownHostsPath = join(tempDir, 'known_hosts');
-        const fakeKeyscan = createFakeSshKeyscan({
-            stdout: `${SCANNED_HOST_KEY}\n`,
+        const fakeKeyscan = createFakeSsh({
+            outputs: [{ stdout: 'hostname example.test\nport 22\n' }],
+            keyscan: `${SCANNED_HOST_KEY}\n`,
         });
 
         writeFileSync(knownHostsPath, `${DIFFERENT_HOST_KEY}\n`, 'utf8');
@@ -212,9 +217,23 @@ describe('resolveRemoteSshHostTrustDefault', () => {
         }
     });
 
+    it('says that a computer which gives no host key cannot be reached', async () => {
+        const fakeKeyscan = createFakeSsh({ outputs: [{ stdout: 'hostname example.test\nport 22\n' }], keyscan: '' });
+        try {
+            await withPatchedPath(fakeKeyscan.binDir, async () => {
+                await expect(resolveRemoteSshHostTrustDefault({
+                    ssh: { target: 'dev@example.test', auth: 'agent' }, knownHostsMode: 'app',
+                })).rejects.toMatchObject({ code: 'native_ssh_host_key_unavailable' });
+            });
+        } finally {
+            fakeKeyscan.cleanup();
+        }
+    });
+
     it('fails closed when an explicit trusted host key does not match the fresh scan result', async () => {
-        const fakeKeyscan = createFakeSshKeyscan({
-            stdout: `${SCANNED_HOST_KEY}\n`,
+        const fakeKeyscan = createFakeSsh({
+            outputs: [{ stdout: 'hostname example.test\nport 22\n' }],
+            keyscan: `${SCANNED_HOST_KEY}\n`,
         });
 
         try {

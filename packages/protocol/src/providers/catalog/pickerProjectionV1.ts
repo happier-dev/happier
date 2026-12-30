@@ -16,6 +16,15 @@ function compareText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
+export function compareProviderPickerCatalogSources(
+  left: Pick<ProviderConnectionCatalog, 'providerName' | 'connectionName' | 'connectionId'>,
+  right: Pick<ProviderConnectionCatalog, 'providerName' | 'connectionName' | 'connectionId'>,
+): number {
+  return compareText(left.providerName, right.providerName)
+    || compareText(left.connectionName, right.connectionName)
+    || compareText(left.connectionId, right.connectionId);
+}
+
 function sameRef(
   left: ProviderConnectionCatalogRow['ref'],
   right: Readonly<{ agentTargetKey: string; providerConnectionId: string | null; modelId: string }> | undefined,
@@ -64,10 +73,7 @@ export function projectProviderCatalogForPicker(input: Readonly<{
   /** Carry the scoped view when the picker already obtained the catalog on opening. */
   includeBrowsableRows?: boolean;
 }>): ProviderPickerCatalogProjection {
-  const catalogs = [...input.catalogs].sort((left, right) =>
-    compareText(left.providerName, right.providerName)
-    || compareText(left.connectionName, right.connectionName)
-    || compareText(left.connectionId, right.connectionId));
+  const catalogs = [...input.catalogs].sort(compareProviderPickerCatalogSources);
   const hiddenSources: ProviderPickerHiddenSource[] = [];
   const groups = catalogs.flatMap((catalog) => {
       if (input.sourceConnectionId && input.sourceConnectionId !== catalog.connectionId) return [];
@@ -83,13 +89,20 @@ export function projectProviderCatalogForPicker(input: Readonly<{
       let withheld = 0;
       const withheldUpstreamModels = new Map<string, NonNullable<ProviderPickerHiddenSource['upstreamModels']>[number]>();
       for (const row of candidates) {
+        const current = sameRef(row.ref, input.currentSelection);
+        const selectionRecovery = row.presentation.catalog?.selectionRecovery === true;
+        if (selectionRecovery && !current) continue;
         const hiddenScope = resolveHiddenScope(row, input.modelVisibilityByRef);
         const hidden = hiddenScope !== null;
-        const current = sameRef(row.ref, input.currentSelection);
         const retained = exception(row);
         const compatible = row.presentation.compatibility !== null
           && row.presentation.compatibility.result.status !== 'incompatible';
-        if (((input.observationScope !== 'account' && !catalog.authorization.authorized) || !compatible) && !retained) continue;
+        const sourceAllowed = input.observationScope === 'account' || catalog.authorization.authorized;
+        // An explicit picker request can explain a shown model that cannot run.
+        // Folded sources and execution catalog readers keep their existing membership.
+        const explainIncompatibility = input.mode === 'picker' && !folded
+          && row.presentation.compatibility?.result.status === 'incompatible';
+        if ((!sourceAllowed || (!compatible && !explainIncompatibility)) && !retained) continue;
         if (hidden && !current && input.mode !== 'management') continue;
         const rowWithheld = folded && !retained;
         if (!rowWithheld || browsableRows) {
@@ -103,7 +116,7 @@ export function projectProviderCatalogForPicker(input: Readonly<{
                   : 'hidden_agent'
               : 'visible',
           };
-          browsableRows?.push(projectedRow);
+          if (!selectionRecovery) browsableRows?.push(projectedRow);
           if (!rowWithheld) rows.push(projectedRow);
         }
         if (rowWithheld) {
@@ -126,10 +139,9 @@ export function projectProviderCatalogForPicker(input: Readonly<{
           ...(withheldUpstreamModels.size > 0 ? { upstreamModels: [...withheldUpstreamModels.values()] } : {}),
         });
       }
-      // Explicit source browsing must retain the owner's typed refusal even
-      // when authorization removes every model from the selectable list.
+      // Exact Machine reads need the connection outcome even with no selectable rows.
       if (rows.length === 0 && !(input.sourceConnectionId === catalog.connectionId
-          && input.observationScope !== 'account' && !catalog.authorization.authorized)) return [];
+          && input.observationScope !== 'account')) return [];
       return [{
         connectionId: catalog.connectionId,
         providerName: catalog.providerName,

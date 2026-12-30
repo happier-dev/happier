@@ -18,14 +18,21 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
   commitActiveAccountSettingsSnapshot, readConnectedAccountCatalogFromSnapshot,
   readPublishedConnectedAccountCatalog } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { readAccountSettingsV2Raw, replaceAccountSettingsV2RawForOwnerCutover } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
+import { accountSettingsWriteAuthorityFromStorage, readAccountSettingsV2Raw, replaceAccountSettingsV2RawForOwnerCutover } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { readWithCommandHomeWait } from '@/api/client/silentHomeWait';
 import { runConnectedAccountBindingStage } from '@/daemon/connectedServices/purposeBindings/bindingDiagnostics';
 
 type CatalogWrite = Readonly<{ record: ConnectedAccountCatalogRecordV1; expectedRevision: number | 'absent';
   selectedSecrets?: Readonly<Record<string, SharedSavedSecretReferenceSelectionV1>>;
   sourceSettingsVersion?: number; settingsMutation?: ConnectedAccountCatalogRowMutationV1['settingsMutation'] }>;
+
+export function isConnectedAccountCatalogHomeConnectionLoss(error: unknown): boolean {
+  const { kind } = classifyServerEndpointError(error, { allowMessageHeuristics: false });
+  return kind === 'network' || kind === 'timeout';
+}
 
 /** Captured Home transport only. Protocol owns opening, absence admission and retained-source cutover. */
 export function createCliConnectedAccountCatalogStore(input: Readonly<{
@@ -59,7 +66,8 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
     const method = body === undefined ? 'GET' : 'POST';
     const options = { headers: headersFor({ method, path, ...(body === undefined ? {} : { body }) }),
       ...(input.signal ? { signal: input.signal } : {}), validateStatus: () => true };
-    const response = body === undefined ? await axios.get<unknown>(`${base}${path}`, options)
+    const response = body === undefined
+      ? await readWithCommandHomeWait(base, input, timeout => axios.get<unknown>(`${base}${path}`, { ...options, timeout }))
       : await axios.post<unknown>(`${base}${path}`, body, options).catch((cause: unknown) => {
         throw Object.assign(new Error('Connected Account mutation outcome is unknown'), { code: 'outcome_unknown', cause });
       });
@@ -104,7 +112,7 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
   const readSourceSnapshot = async () => {
     const storage = await readStorageContext();
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
-      resolveAccountSettingsWriteAuthority: async () => ({ mode: storage.mode, writePolicy: storage.admittedWritePolicy }),
+      resolveAccountSettingsWriteAuthority: async () => accountSettingsWriteAuthorityFromStorage(storage),
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
     } });
     await publishSource(source.raw, source.version);
@@ -135,10 +143,34 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
     return result.status === 'updated' ? { ...result, record: value.record } : result;
   };
   const readAdmittedCatalog = async (key: ConnectedAccountCatalogKeyV1) => {
-    const storage = await readStorageContext('identity');
-    const catalog = await loadConnectedAccountCatalogV1({ key, ...storage, signal: input.signal, readRow: () => readRow(key) });
-    const current = await readStorageContext('identity');
+    const opening = readStorageContext('identity');
+    // A purpose row read with the same Account sign-in can overlap admission.
+    // The catalog still opens its envelope under the admitted mode, then checks currentness.
+    const purposeRow = key === 'purposes' && !input.authorizeRequest
+      ? readRow(key).then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }))
+      : undefined;
+    const storage = await opening.catch(async error => {
+      if (!purposeRow || !isConnectedAccountCatalogHomeConnectionLoss(error)) throw error;
+      // A purpose answer can arrive before the currentness connection fails.
+      const row = await purposeRow;
+      if (row.ok) return null;
+      if (!isConnectedAccountCatalogHomeConnectionLoss(row.error)) throw row.error;
+      throw error;
+    });
+    if (!storage) return { status: 'unavailable' as const, reason: 'unreachable' as const };
+    const catalog = await loadConnectedAccountCatalogV1({ key, ...storage, signal: input.signal, readRow: async () => {
+      if (!purposeRow) return readRow(key);
+      const result = await purposeRow;
+      if (!result.ok) throw result.error;
+      return result.value;
+    } });
+    const current = await readStorageContext('identity').catch(error => {
+      if (!isConnectedAccountCatalogHomeConnectionLoss(error)) throw error;
+      return null;
+    });
     await verifyCurrent();
+    if (!current) return catalog.status === 'ready'
+      ? { status: 'unavailable' as const, reason: 'unreachable' as const } : catalog;
     return current.mode === storage.mode ? catalog : { status: 'unavailable' as const, reason: 'account-mode-mismatch' as const };
   };
   const readCatalog = async (key: ConnectedAccountCatalogKeyV1,
@@ -161,10 +193,7 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
           if (current.mode !== storage.mode) return { status: 'rejected' };
           const result = await replaceAccountSettingsV2RawForOwnerCutover({ credentials: input.credentials, ...value,
             signal: input.signal, envelopeKind: current.mode === 'plain' ? 'plain' : 'encrypted', deps: {
-              resolveAccountSettingsWriteAuthority: async () => ({
-                mode: current.mode,
-                writePolicy: current.admittedWritePolicy,
-              }),
+              resolveAccountSettingsWriteAuthority: async () => accountSettingsWriteAuthorityFromStorage(current),
               updateSettings: async mutation => AccountSettingsV2UpdateResponseSchema.parse(await request('/v2/account/settings', mutation)),
             } });
           if (result.success) { await publishSource(value.raw, result.version); return { status: 'applied', settingsVersion: result.version }; }

@@ -189,7 +189,7 @@ describe('executeSessionComposerResolution', () => {
     expect(clearSemanticDraftValues).toHaveBeenCalledTimes(1);
   });
 
-  it('opens a seeded Run form without admission when /h.review has no instructions', async () => {
+  it('opens the Run form and preserves the existing draft when /h.review has no instructions', async () => {
     const executeSessionComposerResolution = await loadSubject();
     const actionExecutor = { execute: vi.fn(async () => ({ ok: true as const, result: { ok: true } })) };
     const modalAlert = vi.fn();
@@ -218,52 +218,14 @@ describe('executeSessionComposerResolution', () => {
     expect(actionExecutor.execute).not.toHaveBeenCalled();
     expect(modalAlert).not.toHaveBeenCalled();
     expect(setMessage).toHaveBeenCalledWith('');
-    expect(clearDraft).toHaveBeenCalled();
-    expect(clearTransientInputState).toHaveBeenCalledTimes(1);
+    expect(clearDraft).not.toHaveBeenCalled();
+    expect(clearTransientInputState).not.toHaveBeenCalled();
     expect(createSessionActionDraft.mock.calls[0]?.slice(0, 2)).toEqual([
       { serverId: 'home-a', accountId: 'account-a' },
       { serverId: 'home-a', sessionId: 's1' },
     ]);
-    const draftArgs = createSessionActionDraft.mock.calls[0]?.[2] as any;
-    expect(draftArgs?.input?.permissionMode).toBe('read_only');
-  });
-
-  it('does not inject coderabbit-specific config into review.start drafts (generic input only)', async () => {
-    const executeSessionComposerResolution = await loadSubject();
-    const actionExecutor = { execute: vi.fn(async () => ({ ok: true as const, result: { ok: true } })) };
-    const setMessage = vi.fn();
-    const clearDraft = vi.fn();
-
-    const handled = await executeSessionComposerResolution({
-      resolved: { kind: 'action', actionId: 'review.start', rest: '   ' },
-      sessionId: 's1',
-      accountScope: { serverId: 'home-a', accountId: 'account-a' },
-      openExecutionRunDraft: seed => createSessionActionDraft(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }),
-      agentId: 'coderabbit',
-      backendTarget: { kind: 'builtInAgent', agentId: 'coderabbit' },
-      permissionMode: 'read_only',
-      actionExecutor,
-      setMessage,
-      clearDraft,
-      trackMessageSent: vi.fn(),
-      navigateToRuns: vi.fn(),
-      modalAlert: vi.fn(),
-    });
-
-    expect(handled).toBe(true);
-    expect(createSessionActionDraft).toHaveBeenCalledWith(
-      { serverId: 'home-a', accountId: 'account-a' },
-      { serverId: 'home-a', sessionId: 's1' },
-      expect.objectContaining({
-        actionId: 'review.start',
-        input: expect.objectContaining({
-          sessionId: 's1',
-          permissionMode: 'read_only',
-        }),
-      }),
-    );
-    const draftArgs = createSessionActionDraft.mock.calls[0]?.[2] as any;
-    expect(draftArgs?.input?.engines ?? {}).not.toHaveProperty('coderabbit');
+    // Nothing was typed after the command, so an unsent Review keeps its text and options.
+    expect(createSessionActionDraft.mock.calls[0]?.[2]).toEqual({ actionId: 'review.start', input: undefined });
   });
 
   it('sends an admitted Review Start roster and safe permission mode from the composer', async () => {
@@ -447,7 +409,7 @@ describe('executeSessionComposerResolution', () => {
     );
   });
 
-  it('defaults subagents.delegate.start draft permissionMode to workspace_write when instructions are missing', async () => {
+  it('opens the Delegate form without prefilling it when instructions are missing', async () => {
     const executeSessionComposerResolution = await loadSubject();
     const actionExecutor = { execute: vi.fn(async () => ({ ok: true as const, result: { ok: true } })) };
 
@@ -472,15 +434,11 @@ describe('executeSessionComposerResolution', () => {
     expect(createSessionActionDraft).toHaveBeenCalledWith(
       { serverId: 'home-a', accountId: 'account-a' },
       { serverId: 'home-a', sessionId: 's1' },
-      expect.objectContaining({
-        actionId: 'subagents.delegate.start',
-      }),
+      { actionId: 'subagents.delegate.start', input: undefined },
     );
-    const draftArgs = createSessionActionDraft.mock.calls[0]?.[2] as any;
-    expect(draftArgs?.input?.permissionMode).toBe('workspace_write');
   });
 
-  it('preserves configured ACP backend targets for subagent drafts and execution', async () => {
+  it('preserves configured ACP backend targets for subagent execution', async () => {
     const executeSessionComposerResolution = await loadSubject();
     const actionExecutor = { execute: vi.fn(async () => ({ ok: true as const, result: { runId: 'r1' } })) };
 
@@ -501,9 +459,7 @@ describe('executeSessionComposerResolution', () => {
     });
 
     expect(handledDraft).toBe(true);
-    const draftArgs = createSessionActionDraft.mock.calls[0]?.[2] as any;
-    expect(draftArgs?.input?.backendTargetKeys).toEqual(['acpBackend:review-bot']);
-    expect(draftArgs?.input?.permissionMode).toBe('read_only');
+    expect(createSessionActionDraft.mock.calls[0]?.[2]).toEqual({ actionId: 'subagents.plan.start', input: undefined });
 
     createSessionActionDraft.mockReset();
     actionExecutor.execute.mockClear();

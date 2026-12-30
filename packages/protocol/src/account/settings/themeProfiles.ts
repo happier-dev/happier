@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import type { ArtifactRevisionV1 } from '../../artifacts/artifactRevisionV1.js';
 import { PluginIdSchema } from '../../plugins/pluginId.js';
 import { PluginContributionLocalIdSchema } from '../../plugins/contributionIdentity.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
@@ -161,10 +162,11 @@ export type ThemeLibraryChange = Readonly<{
 export type ThemeLibraryMutationResult = Readonly<{
     entry: ThemeLibraryEntry | null; change: ThemeLibraryChange; undo?: ThemeUndoHandle;
 }>;
+export type ThemeLibrarySaveResult = ThemeLibraryMutationResult & Readonly<{ revision?: ArtifactRevisionV1 }>;
 export interface ThemeProfileLibrary {
     list(): Promise<readonly ThemeLibraryEntry[]>;
     get(reference: ThemeReference): Promise<ThemeProfileDocument | null>;
-    save(input: Readonly<{ document: ThemeProfileDocument }>): Promise<ThemeLibraryMutationResult>;
+    save(input: Readonly<{ document: ThemeProfileDocument; expectedRevision?: ArtifactRevisionV1 }>): Promise<ThemeLibrarySaveResult>;
     keep(input: Readonly<{ document: ThemeProfileDocument; mode: ThemeProfileMode }>): Promise<ThemeLibraryMutationResult>;
     delete(id: string, options?: Readonly<{ expectedRevision?: number }>): Promise<ThemeLibraryMutationResult>;
     undo(handle: ThemeUndoHandle): Promise<ThemeLibraryMutationResult>;

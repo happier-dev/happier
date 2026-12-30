@@ -13,6 +13,7 @@ import { captureManagedWorkflowProjectFilesSourceV1 } from '@happier-dev/protoco
 
 export type ManagedPresetAcquireOriginV1 = Readonly<{
     kind: 'bound'; input: ManagedAcquireInputV1; controllerAccess?: ManagedControllerAccessV1;
+    requestAtTeamPreset?: true;
 }> | Readonly<{ kind: 'refused'; code: string; message?: string }>;
 
 /** Fresh origins select once; admission and later execution consume this exact input. */
@@ -59,13 +60,15 @@ export async function bindManagedPresetAcquireOriginV1(params: Readonly<{
     if (resolved.data.kind === 'refused') return refused(resolved.data.code);
     if (!sameStrictJsonValue(resolved.data.controller, preset.controller)) return refused('controller_retired');
     return { kind: 'bound', input: ManagedAcquireInputV1Schema.parse({ ...input, controller: resolved.data.controller }),
-        controllerAccess: resolved.data.controllerAccess };
+        controllerAccess: resolved.data.controllerAccess,
+        ...(preset.teamAcquireDelegated === true ? { requestAtTeamPreset: true as const } : {}) };
 }
 
 export type ManagedWorkflowPlacementV1 = Readonly<{
     kind: 'bound'; input: ManagedAcquireInputV1; controllerAccess?: ManagedControllerAccessV1;
     workflowPreparation: ExternalActionWorkflowPreparationV1;
     retainedRoot: ManagedMachineActionOutputV1<'machines.managed.get'>['retainedWorkflowRoot'];
+    requestAtTeamPreset?: true;
 }> | Extract<ManagedPresetAcquireOriginV1, { kind: 'refused' }>;
 
 /** Rejoin an existing creation before consulting mutable saved placement. */

@@ -183,6 +183,21 @@ if (witnessDir && axiosUrl) {
       else socket.once('connect', start);
     });
   });
+  // The check which Home answers opens a connection of its own, so its request is matched by that connection's port.
+  const identityChecks = new WeakMap();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (...args) => {
+    const isIdentityCheck = String(args[0]).endsWith('/v1/features')
+      && cliFrames().some(frame => frame.startsWith('api/connection/createLoopbackReadinessProbe.ts'));
+    return isIdentityCheck ? callers.run({ owner: 'home-identity-check' }, () => originalFetch(...args)) : originalFetch(...args);
+  };
+  subscribe('undici:request:create', ({ request }) => {
+    if (callers.getStore()?.owner === 'home-identity-check') identityChecks.set(request, order());
+  });
+  subscribe('undici:client:sendHeaders', ({ request, socket }) => {
+    const at = identityChecks.get(request);
+    if (at !== undefined) record({ kind: 'get', owner: 'home-identity-check', at, port: socket.localPort, path: request.path });
+  });
   const batches = new WeakMap();
   subscribe('undici:request:create', ({ request }) => {
     if (request.method === 'POST' && request.path === '/memory/session-committed-rows' && /^http:\/\/127\.0\.0\.1:/u.test(request.origin)) {

@@ -1,12 +1,15 @@
+import { HAPPIER_CLOUD_ORIGIN } from "@happier-dev/cli-common/happierCloud";
 import { describe, expect, it } from "vitest";
 
 import {
+    isHappierCloudDeployment,
     resolveConfiguredCanonicalServerUrl,
     resolveConfiguredPublicServerUrl,
     resolveDerivedLocalUiWebappUrl,
     resolveWebappBaseUrlForHome,
 } from "./effectiveServerUrls";
 import { buildHomeConfigEnv } from "@/app/home/settings/homeConfigOverlay";
+import { FIXED_HOME_SIGN_IN_ADDRESS_KEY } from "@/app/home/settings/homeConfigProvenance";
 
 describe("effective server URL ownership", () => {
     it("keeps canonical identity separate from configured public ingress", () => {
@@ -26,7 +29,7 @@ describe("effective server URL ownership", () => {
 
     });
 
-    it("never lets a Home-stored or inferred public address become the sign-in audience (I1)", () => {
+    it("keeps mutable Home-stored and inferred ingress out of the sign-in audience (I1)", () => {
         const deployment = { HAPPIER_SERVER_UI_DIR: "/tmp/ui" } as NodeJS.ProcessEnv;
         const stored = buildHomeConfigEnv(deployment, { HAPPIER_PUBLIC_SERVER_URL: "https://stored.example.test" });
         expect(resolveConfiguredPublicServerUrl(stored)).toBe("https://stored.example.test");
@@ -42,6 +45,22 @@ describe("effective server URL ownership", () => {
         // An operator value written over a copied overlay is the deployment's again.
         expect(resolveConfiguredCanonicalServerUrl({ ...stored, HAPPIER_PUBLIC_SERVER_URL: "https://ops.example.test" }))
             .toBe("https://ops.example.test");
+    });
+
+    it("uses the saved sign-in address without classifying the Home as Cloud", () => {
+        const deployment = { HAPPIER_SERVER_UI_DIR: "/tmp/ui" };
+        const env = buildHomeConfigEnv(deployment, {
+            [FIXED_HOME_SIGN_IN_ADDRESS_KEY]: HAPPIER_CLOUD_ORIGIN,
+            HAPPIER_PUBLIC_SERVER_URL: "https://new-ingress.example.test",
+        });
+
+        expect(resolveConfiguredCanonicalServerUrl({ ...env })).toBe(HAPPIER_CLOUD_ORIGIN);
+        expect(resolveConfiguredPublicServerUrl(env)).toBe("https://new-ingress.example.test");
+        expect(isHappierCloudDeployment(env)).toBe(false);
+
+        const explicit = { ...env, HAPPIER_PUBLIC_SERVER_URL: "https://operator.example.test" };
+        expect(resolveConfiguredCanonicalServerUrl(explicit)).toBe("https://operator.example.test");
+        expect(isHappierCloudDeployment({ ...env, HAPPIER_CANONICAL_SERVER_URL: HAPPIER_CLOUD_ORIGIN })).toBe(true);
     });
 
     it("derives a served UI URL from public ingress rather than canonical loopback identity", () => {

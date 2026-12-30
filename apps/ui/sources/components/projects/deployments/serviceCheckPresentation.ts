@@ -40,6 +40,12 @@ import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
 import { formatDeploymentLiveAddress } from './deploymentLiveAddressFacts';
+import { formatServiceCheckMoment } from './formatServiceCheckMoment';
+
+export function checkStaleStateLabel(facts: ServiceCheckListFacts): string {
+  const lastObservedAt = facts.recent.bars.at(-1)?.observedAt ?? null;
+  return lastObservedAt === null ? t('projects.deployments.monitoring.notChecked') : t('projects.deployments.monitoring.staleState', { time: formatServiceCheckMoment(lastObservedAt) });
+}
 
 type Checks = Extract<
   ConfiguredHealthResultsState,
@@ -204,6 +210,7 @@ export type ServiceCheckDefinitionReadOptions = Readonly<{
     content: DeploymentDomainContentV1;
   }>[];
 }>;
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const storedHealthSource = StoredHealthCheckSourceConfigV1Schema;
 const storedHttpConfig = createStoredReadSchema(HealthCheckServiceHttpConfigV1Schema);
 const storedTcpConfig = createStoredReadSchema(HealthCheckTcpConfigV1Schema);
@@ -275,18 +282,21 @@ export function projectServiceCheckDefinition(
   const labelUrl = target ? new URL(target.url) : null;
   if (labelUrl) { labelUrl.search = ''; labelUrl.hash = ''; }
   const targetHost = labelUrl?.hostname ?? hostname ?? (tcp?.success ? tcp.data.host : dns?.success ? dns.data.hostname : null);
+  const addressLabel = labelUrl ? formatDeploymentLiveAddress(labelUrl.href) : address;
   let titleTarget: ServiceCheckTitleTarget | null = null;
   if (targetHost) {
     if (!isLoopbackHostname(targetHost)) titleTarget = { kind: 'host', label: targetHost };
     else if (domain?.content.target?.service) titleTarget = { kind: 'service', label: domain.content.target.service };
-    else if (source?.subject.kind === 'machineService') titleTarget = { kind: 'service', label: source.subject.serviceId };
+    // A watched service's id is generated and names nothing to a person; its address does.
+    else if (source?.subject.kind === 'machineService') titleTarget = UUID.test(source.subject.serviceId) && addressLabel
+      ? { kind: 'host', label: addressLabel } : { kind: 'service', label: source.subject.serviceId };
     else if (source?.subject.kind === 'environment') titleTarget = { kind: 'environment', id: source.subject.environmentId };
   }
   const name = options.kindName?.(check.kind) ?? bundledCheckKindTitle(check.kind);
   return {
     titleTarget,
     checkId: check.checkId, customName: check.name?.trim() || null, name,
-    targetLabel: labelUrl ? formatDeploymentLiveAddress(labelUrl.href) : address ?? (dns?.success ? `${dns.data.recordType} ${dns.data.hostname}`
+    targetLabel: addressLabel ?? (dns?.success ? `${dns.data.recordType} ${dns.data.hostname}`
       : keyFlow?.success ? keyFlowTargetLabel(keyFlow.data) : null),
     periodMs: check.periodMs, domainId, address,
     expectStatus: target?.expectStatus ?? null,
@@ -515,8 +525,8 @@ export type WatchedServiceCheck = CheckEnablement & Pick<MonitoredCheck, 'defini
 export const NO_OFFLINE_OBSERVERS: ReadonlySet<string> = new Set();
 
 /**
- * Whether a running check has stopped being checked: the Machine that observes it is offline by its presence owner
- * (`offlineObservers`, from useMachinePresenceSummaries). Its last results are kept, dimmed, and never count as
+ * Whether a running check has stopped being checked: the Machine that observes it is offline, or the role that runs
+ * checks is off there (`offlineObservers`, from useServiceCheckIdleObservers). Its last results are kept, dimmed, and never count as
  * passing. The one decision for the row, its bars, the glance line and Needs you.
  */
 export function serviceCheckStale(
@@ -531,7 +541,7 @@ export type ServiceCheckMonitorSummary = Readonly<{
   down: number;
   degraded: number;
   passing: number;
-  /** Running checks whose observing Machine is offline: their last result is not today's answer (serviceCheckStale). */
+  /** Running checks whose observing Machine is offline or runs no checks: their last result is not today's answer (serviceCheckStale). */
   notChecked: number;
   /** Running checks whose state needs the person (down, degraded), in list order. */
   needsYou: ReadonlySet<string>;
@@ -735,7 +745,7 @@ export function formatServiceCheckPeriod(ms: number): string {
 }
 
 /**
- * The heading uses the Check's saved name or its kind and checked subject.
+ * The heading uses the Check's saved name or its kind and checked subject, the subject alone when the kind has no name.
  * A picker option can use its saved display name when the definition or its Environment title is unavailable.
  */
 export function serviceCheckTitle(
@@ -754,7 +764,7 @@ export function serviceCheckTitle(
   if (keyFlow && targetLabel) return { title: targetLabel, identifier: true };
   const kind = definition.name ?? fallback;
   const subject = titleTarget?.kind === 'environment' ? environmentNames?.get(titleTarget.id) : titleTarget?.label;
-  if (subject) return { title: [kind, subject].join(' · '), identifier: false };
+  if (subject) return { title: [definition.name, subject].filter(Boolean).join(' · '), identifier: false };
   return { title: titleTarget?.kind === 'environment' ? savedName ?? kind : kind, identifier: false };
 }
 
@@ -800,6 +810,8 @@ export type ServiceCheckListFacts = Readonly<{
   latencyMs: number | null;
   /** The shown target's retained responses over the 24 hours before its newest result, oldest first (D36 2A/2B). */
   response24h: readonly Readonly<{ observedAt: number; latencyMs: number | null }>[];
+  /** What the line shows when it is not responses over 24 hours: a number's last looks. */
+  historyLabel?: string;
   /**
    * A Key flow's response trend is the collector's selected history, not its retained check timings (D33, R2-B): the
    * collector that runs it, its saved flow, and the newest result as the window's end. Null for every other kind.

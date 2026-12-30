@@ -201,9 +201,10 @@ describe('Sign-in providers page', () => {
         harness.answer(serverId, '/v1/home/governance/get', { body: homeGovernanceProjectionFixture() });
         harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture() });
         harness.answer(serverId, '/v1/identity/providers/list', { status: 503, body: { error: 'unavailable' } });
-        harness.answer(serverId, '/v1/home/identity/connections/list', { body: { items: [], eligibleProviders: [companyChoice('home')] } });
+        harness.answer(serverId, '/v1/home/identity/connections/list', { body: { items: [companyConnection(null)], eligibleProviders: [companyChoice('home')] } });
         const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('home-identity-providers-unavailable')).not.toBeNull());
+        await waitForHomeGovernance(() => expect(screen.findByTestId('home-identity-connection:company-connection')).not.toBeNull());
         await waitForHomeGovernance(() => expect(screen.findHostByTestId('home-identity-provider-add')?.props.accessibilityState).toMatchObject({ disabled: false }));
         await act(async () => { screen.pressByTestId('home-identity-provider-add'); });
         await waitForHomeGovernance(() => expect(screen.findHostByTestId('home-eligible-provider:oidc')).not.toBeNull());
@@ -412,7 +413,8 @@ describe('Sign-in providers page', () => {
                 values: { WORKOS_CLIENT_ID: 'client_01' },
                 secrets: { WORKOS_API_KEY: { replace: 'sk_test_1' } },
             }]);
-            expect(screen.getTextContent()).toContain('homeGovernance.signInProviders.pendingSummaryWorkos');
+            expect(screen.getTextContent()).toContain('homeSettings.row.appliesAfterRestart');
+            expect(screen.getTextContent()).not.toContain('homeGovernance.signInProviders.pendingSummaryWorkos');
             expect(screen.findByTestId('home-runtime-pending-restart')).not.toBeNull();
         });
         await waitForHomeGovernance(() => expect(harness.requestsFor(REMOTE_HOST_ROWS_ROUTE_V1)).toHaveLength(1));
@@ -526,6 +528,102 @@ describe('Sign-in providers page', () => {
     });
 
     // TH-OWNER-UI-1123 (owner 2026-11-23): the GitHub row offers the address this Home's callback answers at.
+    describe.each(['AUTH_GITHUB_ALLOWED_USERS', 'AUTH_GITHUB_ALLOWED_ORGS'])('GitHub access list %s', (key) => {
+        const card = 'home-sign-in-platform:github';
+        const disclosure = `${card}.access.header`;
+        const list = `home-sign-in-platform-setting:${key}.list`;
+
+        async function openList(savedValues?: string[]) {
+            const serverId = await harness.addHome({ name: 'Acme Home', serverUrl: 'https://acme-github-list.example', accountId: 'owner-1' });
+            harness.answer(serverId, '/v1/home/governance/get', { body: homeGovernanceProjectionFixture() });
+            const entries = [
+                ...githubEntries(),
+                githubEntry(key, {
+                    value: ['first-entry'], source: 'home',
+                    declaration: { type: 'list', section: 'policies', group: 'oauth' },
+                }),
+            ];
+            harness.answer(serverId, '/v1/home/settings/get', {
+                body: homeSettingsProjectionFixture({ revision: 4, entries }),
+            });
+            harness.answer(serverId, '/v1/home/settings/set', {
+                body: homeSettingsProjectionFixture({
+                    revision: 5,
+                    entries: entries.map(entry => savedValues && entry.key === key ? { ...entry, value: savedValues } : entry),
+                }),
+            });
+            const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${card}.header`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`${card}.header`);
+            await screen.pressByTestIdAsync(disclosure);
+            expect(screen.findByTestId(`${list}.item.0`)?.props.value).toBe('first-entry');
+            return screen;
+        }
+
+        it('keeps in-progress input and shows the staged entries on reopening before Save', async () => {
+            const screen = await openList();
+            await screen.pressByTestIdAsync(`${list}.add`);
+            expect(screen.findByTestId(`${list}.item.1`)?.props.value).toBe('');
+            await act(async () => { screen.changeTextByTestId(`${list}.item.1`, '   sec'); });
+            expect(screen.findByTestId(`${list}.item.1`)?.props.value).toBe('   sec');
+            await act(async () => { screen.changeTextByTestId(`${list}.item.1`, 'second-entry'); });
+            await screen.pressByTestIdAsync(disclosure);
+            expect(screen.findByTestId(`${list}.item.0`)).toBeNull();
+            await screen.pressByTestIdAsync(disclosure);
+            const shown = [0, 1].map((index) => screen.findByTestId(`${list}.item.${index}`)?.props.value);
+            expect(shown).toEqual(['first-entry', 'second-entry']);
+            await screen.pressByTestIdAsync(`${card}.save`);
+            await waitForHomeGovernance(() => {
+                expect(harness.requestsFor('/v1/home/settings/set').map((request) => request.input)).toEqual([
+                    { expectedRevision: 4, values: { [key]: shown } },
+                ]);
+            });
+        });
+
+        it('shows the saved list and clears the duplicate warning after Save', async () => {
+            const saved = ['first-entry', 'second-entry'];
+            const screen = await openList(saved);
+            await screen.pressByTestIdAsync(`${list}.add`);
+            await act(async () => { screen.changeTextByTestId(`${list}.item.1`, 'second-entry'); });
+            await screen.pressByTestIdAsync(`${list}.add`);
+            await act(async () => {
+                screen.changeTextByTestId(`${list}.item.2`, 'first-entry');
+                screen.findByTestId(`${list}.item.2`)?.props.onBlur?.();
+            });
+            expect(screen.findByTestId(`${list}.item.2.error`)).not.toBeNull();
+
+            await screen.pressByTestIdAsync(`${card}.save`);
+            await waitForHomeGovernance(() => {
+                expect(harness.requestsFor('/v1/home/settings/set').map((request) => request.input)).toEqual([
+                    { expectedRevision: 4, values: { [key]: saved } },
+                ]);
+                expect([0, 1, 2].map((index) => screen.findByTestId(`${list}.item.${index}`)?.props.value))
+                    .toEqual(['first-entry', 'second-entry', undefined]);
+                expect(screen.findByTestId(`${list}.item.2.error`)).toBeNull();
+            });
+        });
+
+        it('discards the open list edits on Cancel and excludes them from the next Save', async () => {
+            const screen = await openList();
+            await screen.pressByTestIdAsync(`${list}.add`);
+            await act(async () => { screen.changeTextByTestId(`${list}.item.1`, 'canceled-entry'); });
+            await screen.pressByTestIdAsync(`${card}.cancel`);
+            expect(harness.requestsFor('/v1/home/settings/set')).toHaveLength(0);
+            expect(screen.findByTestId(`${list}.item.0`)?.props.value).toBe('first-entry');
+            expect(screen.findByTestId(`${list}.item.1`)?.props.value).toBeUndefined();
+            await screen.pressByTestIdAsync(`${list}.add`);
+            await act(async () => { screen.changeTextByTestId(`${list}.item.1`, 'next-entry'); });
+            const shown = [0, 1].map((index) => screen.findByTestId(`${list}.item.${index}`)?.props.value);
+            expect(shown).toEqual(['first-entry', 'next-entry']);
+            await screen.pressByTestIdAsync(`${card}.save`);
+            await waitForHomeGovernance(() => {
+                expect(harness.requestsFor('/v1/home/settings/set').map((request) => request.input)).toEqual([
+                    { expectedRevision: 4, values: { [key]: shown } },
+                ]);
+            });
+        });
+    });
+
     describe('GitHub callback address', () => {
         const CALLBACK_ROW = 'home-sign-in-platform-setting:GITHUB_REDIRECT_URL';
         async function openGithub(entries: HomeSettingEntryV1[], viewer: 'owner' | 'admin' = 'owner') {
@@ -633,6 +731,90 @@ describe('Certificate on Sign-in platforms', () => {
         expect(screen.getTextContent()).toContain('homeGovernance.certificate.automaticWhenOnlyChoice');
     });
 
+
+    it.each([
+        { preferred: 'mtls', effective: 'mtls', explanation: 'openingOnBody', showsDecision: false },
+        { preferred: 'mtls', effective: null, explanation: null, showsDecision: true },
+        { preferred: 'mtls', effective: undefined, explanation: 'openingOnBody', showsDecision: false },
+        { preferred: 'github', effective: 'github', explanation: 'openingOtherBody', showsDecision: false },
+        { preferred: 'github', effective: null, explanation: 'openingOtherBody', showsDecision: true },
+    ])('describes automatic sign-in when $preferred is preferred and the decision is $effective', async ({
+        preferred, effective, explanation, showsDecision,
+    }) => {
+        const serverId = await harness.addHome({
+            name: 'Harbor', serverUrl: 'https://harbor-automatic-preview.example',
+            serverIdentityId: 'srv_harbor_automatic', accountId: 'owner-1',
+        });
+        const { HOME_AUTOMATIC_SIGN_IN_KEYS } = await import('@happier-dev/protocol/serverConfig/homeSettingsOwnership');
+        const entries = [
+            ...certificateEntries(),
+            homeSettingEntryFixture(HOME_AUTOMATIC_SIGN_IN_KEYS.enabled, { value: true, declaration: { type: 'boolean', section: 'policies' } }),
+            homeSettingEntryFixture(HOME_AUTOMATIC_SIGN_IN_KEYS.providerId, { value: preferred, declaration: { type: 'string', section: 'policies' } }),
+        ];
+        harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ entries }) });
+        const selected = effective ? { methodId: effective, action: 'login', mode: 'keyed' } : null;
+        harness.answer(serverId, '/v1/auth/entry', effective === undefined
+            ? { status: 503, body: { error: 'unavailable' } }
+            : { body: {
+                v: 1, state: 'ready', scope: { kind: 'home' },
+                actions: selected ? [{ ...selected, kind: 'authenticate', origin: 'home', presentation: { displayName: effective } }] : [],
+                autoRedirect: selected,
+            } });
+        routeParams.value = { setting: 'homeAdministration.signInProviders.certificateOpening' };
+
+        const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+        const opening = `${ROW}.section:opening.body`;
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId(`${opening}.automatic-switch`)?.props.value).toBe(preferred === 'mtls');
+        });
+        if (showsDecision) {
+            await waitForHomeGovernance(() => {
+                expect(screen.getTextContent()).toContain('homeGovernance.certificate.openingEffective');
+                expect(screen.getTextContent()).toContain('homeGovernance.certificate.showAllWays');
+            });
+        }
+        await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/auth/entry')).toHaveLength(1));
+        await act(async () => {});
+        const text = screen.getTextContent();
+        if (explanation) expect(text).toContain(`homeGovernance.certificate.${explanation}`);
+        else expect(text).not.toContain('homeGovernance.certificate.openingOnBody');
+        expect(text.includes('homeGovernance.certificate.openingEffective')).toBe(showsDecision);
+    });
+
+    it.each([
+        { provider: 'mtls', enabled: false, writable: true },
+        { provider: 'mtls', enabled: true, writable: true },
+        { provider: 'github', enabled: false, writable: false },
+    ])('honors a deployment-fixed automatic provider ($provider, enabled $enabled)', async ({ provider, enabled, writable }) => {
+        const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-automatic-fixed.example', accountId: 'owner-1' });
+        const { HOME_AUTOMATIC_SIGN_IN_KEYS: keys } = await import('@happier-dev/protocol/serverConfig/homeSettingsOwnership');
+        const entries = (automatic: boolean) => [
+            ...certificateEntries(),
+            homeSettingEntryFixture(keys.enabled, { value: automatic, source: 'home', declaration: { type: 'boolean', section: 'policies' } }),
+            homeSettingEntryFixture(keys.providerId, {
+                value: provider, source: 'deployment', fixed: true, declaration: { type: 'string', section: 'policies' },
+            }),
+        ];
+        harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ revision: 7, entries: entries(enabled) }) });
+        harness.answer(serverId, '/v1/home/settings/set', { body: homeSettingsProjectionFixture({ revision: 8, entries: entries(!enabled) }) });
+        routeParams.value = { setting: 'homeAdministration.signInProviders.certificateOpening' };
+
+        const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+        const control = () => screen.findByTestId(`${ROW}.section:opening.body.automatic-switch`);
+        await waitForHomeGovernance(() => expect(control()).not.toBeNull());
+        expect(control()?.props.disabled).toBe(!writable);
+        expect(control()?.props.value).toBe(enabled);
+        if (!writable) return;
+
+        await act(async () => { control()?.props.onValueChange(!enabled); });
+        expect(control()?.props.value).toBe(!enabled);
+        await screen.pressByTestIdAsync(`${ROW}.save`);
+        await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/home/settings/set').map(({ input }) => input)).toEqual([
+            { expectedRevision: 7, values: { [keys.enabled]: !enabled } },
+        ]));
+    });
 
     it('opens the Certificate card at the setting a search or link asks for', async () => {
         const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-anchor.example', accountId: 'owner-1' });
@@ -792,6 +974,219 @@ describe('Certificate on Sign-in platforms', () => {
         expect(harness.requestsFor('/v1/home/governance/set')).toHaveLength(0);
     });
 
+    it('reveals more affected people from the current review before applying it', async () => {
+        const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-page.example', accountId: 'owner-1' });
+        const settingsPath = '/v1/home/settings/set';
+        const source = `${MTLS}IDENTITY_SOURCE`;
+        const confirmation = 'a'.repeat(64);
+        const items = Array.from({ length: 51 }, (_, index) => ({
+            accountId: `member-${index}`, displayName: `Person ${index}`, status: 'automatic', reason: null,
+        }));
+        harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ revision: 7, entries: certificateEntries() }) });
+        harness.answer(serverId, settingsPath, { select: (input) => {
+            if (input && typeof input === 'object' && 'mtlsMappingConfirmation' in input) {
+                return { body: homeSettingsProjectionFixture({ revision: 8, entries: certificateEntries({ [source]: { value: 'fingerprint' } }) }) };
+            }
+            return { status: 409, body: {
+                error: 'home_mtls_mapping_review', confirmation,
+                impact: { counts: { automatic: items.length, needsAttention: 0, blocked: 0 }, items, nextCursor: null },
+            } };
+        } });
+        const screen = await renderScreen(<ModalProvider><HomeAdministrationSignInProvidersScreen serverId={serverId} /></ModalProvider>);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.header`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${ROW}.header`);
+        await screen.pressByTestIdAsync(`${ROW}.section:recognise.header`);
+        await screen.pressByTestIdAsync(`${ROW}.section:recognise.body.source:fingerprint`);
+        await screen.pressByTestIdAsync(`${ROW}.save`);
+
+        const review = 'home-certificate-mapping-review';
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${review}-person:member-49`)).not.toBeNull());
+        expect(screen.findByTestId(`${review}-person:member-50`)).toBeNull();
+        await screen.pressByTestIdAsync(`${review}-load-more`);
+        expect(screen.findByTestId(`${review}-person:member-50`)).not.toBeNull();
+        expect(harness.requestsFor(settingsPath)).toHaveLength(1);
+        await screen.pressByTestIdAsync(`${review}-confirm`);
+        await waitForHomeGovernance(() => expect(harness.requestsFor(settingsPath).map(({ input }) => input)).toEqual([
+            { expectedRevision: 7, values: { [source]: 'fingerprint' } },
+            { expectedRevision: 7, values: { [source]: 'fingerprint' }, mtlsMappingConfirmation: confirmation },
+        ]));
+    });
+
+    describe('confirming how people are recognised', () => {
+        const SOURCE = `${MTLS}IDENTITY_SOURCE`;
+        const FORMAT = `${MTLS}FORWARDED_FORMAT`;
+        const PAGE = 'home-certificate-page:recognise';
+        const settingsPath = '/v1/home/settings/set';
+        const unrecorded = { value: 'san_email', source: 'default' } as const;
+        const locked = { value: 'san_email', source: 'deployment', fixed: true } as const;
+        const lockedFormat = { value: 'nginx_escaped_pem', source: 'deployment', fixed: true } as const;
+        const entriesWith = (source: Partial<HomeSettingEntryV1>, autoProvision = true, format: Partial<HomeSettingEntryV1> = {}) => [
+            ...certificateEntries({ [SOURCE]: source, [`${MTLS}AUTO_PROVISION`]: { value: autoProvision, source: 'home' } }),
+            homeSettingEntryFixture(FORMAT, {
+                value: 'legacy_headers', source: source.source === 'home' ? 'home' : 'default',
+                declaration: { type: 'enum', section: 'features', group: 'mtls', bounds: { values: ['legacy_headers', 'nginx_escaped_pem'] } },
+                ...format,
+            }),
+        ];
+        const governance = (on = true) => {
+            const projection = governanceWithCertificate();
+            projection.authenticationOptions.methods = projection.authenticationOptions.methods.map((method) => method.id === 'mtls'
+                ? { ...method, actions: [{ id: 'login', enabled: on, mode: 'either' }] } : method);
+            return projection;
+        };
+
+        it.each([
+            { surface: 'wide card', source: unrecorded, recorded: { value: 'san_email', source: 'home' } },
+            { surface: 'phone page', source: unrecorded, recorded: { value: 'san_email', source: 'home' } },
+            { surface: 'phone page', source: locked, recorded: { ...locked, recordedMappingValue: 'san_email' } },
+        ] as const)('asks for it on the $surface ($source.source), opens the review and is gone once saved', async ({ surface, source, recorded }) => {
+            const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-confirm.example', accountId: 'owner-1' });
+            harness.answer(serverId, '/v1/home/governance/get', { body: governance() });
+            harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ revision: 7, entries: entriesWith(source) }) });
+            const confirmation = 'c'.repeat(64);
+            harness.answer(serverId, settingsPath, { select: (input) => input && typeof input === 'object' && 'mtlsMappingConfirmation' in input
+                ? { body: homeSettingsProjectionFixture({ revision: 8, entries: entriesWith(recorded) }) }
+                : { status: 409, body: {
+                    error: 'home_mtls_mapping_review',
+                    confirmation,
+                    impact: {
+                        counts: { automatic: 1, needsAttention: 0, blocked: 0 },
+                        items: [{ accountId: 'member-1', displayName: 'Maya Chen', status: 'automatic', reason: null }],
+                        nextCursor: null,
+                    },
+                } } });
+            const { HomeCertificateSectionScreen } = await import('./certificate/HomeCertificateSectionScreen');
+            const wide = surface === 'wide card';
+            if (wide) routeParams.value = { setting: 'homeAdministration.signInProviders.certificateRecognise' };
+            const body = wide ? `${ROW}.section:recognise.body` : `${PAGE}.body`;
+            const screen = await renderScreen(<ModalProvider>
+                {wide ? <HomeAdministrationSignInProvidersScreen serverId={serverId} /> : <HomeCertificateSectionScreen serverId={serverId} section="recognise" />}
+            </ModalProvider>);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${body}.confirm`)).not.toBeNull());
+            expect(screen.getTextContent()).toContain('homeGovernance.certificate.confirmRecognise');
+
+            await screen.pressByTestIdAsync(`${body}.confirm`);
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Maya Chen'));
+            await screen.pressByTestIdAsync('home-certificate-mapping-review-confirm');
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.notSavedFooter'));
+            const attempt = { expectedRevision: 7, values: { [SOURCE]: 'san_email', [FORMAT]: 'legacy_headers' } };
+            expect(harness.requestsFor(settingsPath).map(({ input }) => input)).toEqual([attempt, { ...attempt, mtlsMappingConfirmation: confirmation }]);
+            expect(screen.findByTestId(`${body}.source:san_email`)).not.toBeNull();
+            expect(screen.findByTestId(`${body}.confirm`)).toBeNull();
+        });
+
+        it('records a locked gateway format together with another identity field', async () => {
+            const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-locked-format.example', accountId: 'owner-1' });
+            harness.answer(serverId, '/v1/home/governance/get', { body: governance() });
+            harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ revision: 7, entries: entriesWith(unrecorded, true, lockedFormat) }) });
+            // Like the Home: what the write names is recorded, the rest stays as it was.
+            harness.answer(serverId, settingsPath, { select: (input) => {
+                const values = (input as { values: Record<string, unknown> }).values;
+                return { body: homeSettingsProjectionFixture({ revision: 8, entries: entriesWith(
+                    { value: values[SOURCE], source: 'home' }, true,
+                    FORMAT in values ? { ...lockedFormat, recordedMappingValue: String(values[FORMAT]) } : lockedFormat,
+                ) }) };
+            } });
+            const { HomeCertificateSectionScreen } = await import('./certificate/HomeCertificateSectionScreen');
+            const screen = await renderScreen(<HomeCertificateSectionScreen serverId={serverId} section="recognise" />);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${PAGE}.body.source:fingerprint`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`${PAGE}.body.source:fingerprint`);
+            await screen.pressByTestIdAsync(`${PAGE}.save`);
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.notSavedFooter'));
+            expect(harness.requestsFor(settingsPath).map(({ input }) => input)).toEqual([
+                { expectedRevision: 7, values: { [SOURCE]: 'fingerprint', [FORMAT]: 'nginx_escaped_pem' } },
+            ]);
+            expect(screen.findByTestId(`${PAGE}.body.confirm`)).toBeNull();
+        });
+
+        it('asks when only a locked gateway format is unrecorded', async () => {
+            const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-format-only.example', accountId: 'owner-1' });
+            const recorded = { value: 'san_email', source: 'home' } as const;
+            harness.answer(serverId, '/v1/home/governance/get', { body: governance() });
+            harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ revision: 7, entries: entriesWith(recorded, true, lockedFormat) }) });
+            harness.answer(serverId, settingsPath, { body: homeSettingsProjectionFixture({ revision: 8, entries: entriesWith(recorded, true, { ...lockedFormat, recordedMappingValue: 'nginx_escaped_pem' }) }) });
+            const { HomeCertificateSectionScreen } = await import('./certificate/HomeCertificateSectionScreen');
+            const screen = await renderScreen(<HomeCertificateSectionScreen serverId={serverId} section="recognise" />);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${PAGE}.body.confirm`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`${PAGE}.body.confirm`);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${PAGE}.body.confirm`)).toBeNull());
+            expect(harness.requestsFor(settingsPath).map(({ input }) => input)).toEqual([{ expectedRevision: 7, values: { [FORMAT]: 'nginx_escaped_pem' } }]);
+            expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.notSavedFooter');
+        });
+
+        it('leaves the choice somebody else recorded meanwhile alone', async () => {
+            const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-recorded-meanwhile.example', accountId: 'owner-1' });
+            harness.answer(serverId, '/v1/home/governance/get', { body: governance() });
+            harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ revision: 7, entries: entriesWith(unrecorded) }) });
+            harness.answer(serverId, settingsPath, { status: 409, body: { error: 'home_settings_revision_conflict' } });
+            const { HomeCertificateSectionScreen } = await import('./certificate/HomeCertificateSectionScreen');
+            const { getHomeSettingsSnapshot } = await import('@/sync/store/home/governance/homeSettingsSnapshots');
+            const screen = await renderScreen(<HomeCertificateSectionScreen serverId={serverId} section="recognise" />);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${PAGE}.body.confirm`)).not.toBeNull());
+            harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ revision: 8, entries: entriesWith({ value: 'fingerprint', source: 'home' }) }) });
+            await screen.pressByTestIdAsync(`${PAGE}.body.confirm`);
+            await waitForHomeGovernance(() => {
+                expect(screen.getTextContent()).toContain('homeSettings.page.conflictBody');
+                expect(getHomeSettingsSnapshot({ serverId, accountId: 'owner-1' })).toMatchObject({ loading: false, settings: { revision: 8 } });
+            });
+            await screen.pressByTestIdAsync(`${PAGE}.save`);
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.notSavedFooter'));
+            expect(harness.requestsFor(settingsPath)).toHaveLength(1);
+        });
+
+        it.each([
+            { reason: 'only the default gateway format is unrecorded', source: { value: 'san_email', source: 'home' }, on: true, autoProvision: true, format: { source: 'default' } },
+            { reason: 'it is recorded', source: { value: 'san_email', source: 'home' }, on: true, autoProvision: true },
+            { reason: 'the lock hides a recorded one', source: { ...locked, recordedMappingValue: 'san_email' }, on: true, autoProvision: true },
+            { reason: 'certificates create no accounts', source: unrecorded, on: true, autoProvision: false },
+            { reason: 'certificate sign-in is off', source: unrecorded, on: false, autoProvision: true },
+        ] as const)('does not ask when $reason', async ({ source, on, autoProvision, ...rest }) => {
+            const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-quiet.example', accountId: 'owner-1' });
+            harness.answer(serverId, '/v1/home/governance/get', { body: governance(on) });
+            harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ entries: entriesWith(source, autoProvision, 'format' in rest ? rest.format : {}) }) });
+            const { HomeCertificateSectionScreen } = await import('./certificate/HomeCertificateSectionScreen');
+            const screen = await renderScreen(<HomeCertificateSectionScreen serverId={serverId} section="recognise" />);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${PAGE}.body.source:san_email`)).not.toBeNull());
+            expect(screen.findByTestId(`${PAGE}.body.confirm`)).toBeNull();
+        });
+    });
+
+    it('withdraws confirmation when the next page of a mapping review has a stale revision', async () => {
+        const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-review-refresh.example', accountId: 'owner-1' });
+        const settingsPath = '/v1/home/settings/set';
+        harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ revision: 7, entries: certificateEntries() }) });
+        harness.answer(serverId, settingsPath, { status: 409, body: {
+            error: 'home_mtls_mapping_review',
+            confirmation: 'a'.repeat(64),
+            impact: {
+                counts: { automatic: 2, needsAttention: 0, blocked: 0 },
+                items: [{ accountId: 'member-1', displayName: 'Maya Chen', status: 'automatic', reason: null }],
+                nextCursor: 'member-1',
+            },
+        } });
+        const screen = await renderScreen(<ModalProvider><HomeAdministrationSignInProvidersScreen serverId={serverId} /></ModalProvider>);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.header`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${ROW}.header`);
+        await screen.pressByTestIdAsync(`${ROW}.section:recognise.header`);
+        await screen.pressByTestIdAsync(`${ROW}.section:recognise.body.source:fingerprint`);
+        await screen.pressByTestIdAsync(`${ROW}.save`);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Maya Chen'));
+
+        harness.answer(serverId, settingsPath, { status: 409, body: { error: 'home_settings_revision_conflict' } });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ revision: 8, entries: certificateEntries() }) });
+        await screen.pressByTestIdAsync('home-certificate-mapping-review-load-more');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('home-certificate-mapping-review-failure')).not.toBeNull());
+        expect(screen.findHostByTestId('home-certificate-mapping-review-confirm')?.props.accessibilityState).toMatchObject({ disabled: true });
+        await screen.pressByTestIdAsync('home-certificate-mapping-review-back');
+        expect(screen.getTextContent()).toContain('homeGovernance.certificate.notSavedFooter');
+        expect(harness.requestsFor(settingsPath).map(({ input }) => input)).toEqual([
+            { expectedRevision: 7, values: { [`${MTLS}IDENTITY_SOURCE`]: 'fingerprint' } },
+            { expectedRevision: 7, values: { [`${MTLS}IDENTITY_SOURCE`]: 'fingerprint' }, mtlsMappingCursor: 'member-1' },
+        ]);
+    });
+
     it.each([
         { source: 'fingerprint', relink: 'relinkFingerprint', lastLogin: 'lastLoginFingerprint', instead: false },
         { source: 'san_upn', relink: 'relinkRequired', lastLogin: 'lastLogin', instead: true },
@@ -829,6 +1224,7 @@ describe('Certificate on Sign-in platforms', () => {
         expect(lines('member-aaaaa')).toContain(`${REVIEW}.${relink}`);
         expect(lines('member-ccccc')).toContain(`${REVIEW}.${lastLogin}`);
         expect(screen.getTextContent().includes(`${REVIEW}.disconnectInstead`)).toBe(instead);
+        expect(screen.getTextContent()).toContain(`${REVIEW}.earlierChoice`);
         expect(lines('member-aaaaa')).toContain('accountDisplay.unnamed');
         expect(lines('member-aaaaa')).not.toEqual(lines('member-bbbbb'));
 
@@ -933,17 +1329,23 @@ describe('Certificate on Sign-in platforms', () => {
         { trust: false, source: 'default', saved: { [`${MTLS}TRUST_FORWARDED_HEADERS`]: true } },
         { trust: false, source: 'home', saved: {} },
         { trust: true, source: 'home', saved: {} },
+        { trust: false, source: 'deployment', saved: {} },
     ] as const)('trusts the first gateway unless forwarded trust was already decided ($source: $trust)', async ({ trust, source, saved }) => {
         const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate.example', accountId: 'owner-1' });
+        const fixed = source === 'deployment';
         harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
         harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ revision: 7, entries: certificateEntries({
-            [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: trust, source },
+            [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: trust, source, fixed },
         }) }) });
         harness.answer(serverId, '/v1/home/settings/set', {
             body: homeSettingsProjectionFixture({
                 revision: 8,
                 entries: certificateEntries({
-                    [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: trust || source === 'default', source: 'home' },
+                    [`${MTLS}TRUST_FORWARDED_HEADERS`]: {
+                        value: trust || source === 'default',
+                        source: source === 'default' ? 'home' : source,
+                        fixed,
+                    },
                     HAPPIER_SERVER_TRUST_PROXY: { value: '10.20.0.4', source: 'home', applied: { value: null, pending: true } },
                 }),
             }),
@@ -957,6 +1359,9 @@ describe('Certificate on Sign-in platforms', () => {
         await screen.pressByTestIdAsync(`${ROW}.section:gateway.header`);
         await screen.pressByTestIdAsync(`${PROXIES}.add`);
         await act(async () => { screen.changeTextByTestId(`${PROXIES}.item.0`, '10.20.0.4'); });
+        const trustControl = screen.findByTestId(`${ROW}.section:gateway.body.forwarded-trust`);
+        expect(trustControl?.props.value).toBe(trust || source === 'default');
+        if (fixed) expect(trustControl?.props.disabled).toBe(true);
         // Staging writes nothing; the card says what is not saved yet.
         expect(harness.requestsFor('/v1/home/settings/set')).toHaveLength(0);
         expect(screen.getTextContent()).toContain('homeGovernance.certificate.notSavedFooter');
@@ -972,12 +1377,110 @@ describe('Certificate on Sign-in platforms', () => {
         expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.notSavedFooter');
     });
 
-    it('keeps a saved Off for forwarded certificates when the gateway address is cleared and entered again', async () => {
+    it.each(['typing', 'paste'] as const)('saves whole issuer names after %s and restores saved rows on Cancel', async (method) => {
+        const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-issuers.example', accountId: 'owner-1' });
+        const key = `${MTLS}ALLOWED_ISSUERS`;
+        const saved = 'Original Issuer';
+        const issuer = 'Studio Issuing CA';
+        const dn = 'CN=Studio Issuing CA, O=Studio, C=DE';
+        const persisted = `${issuer}; ${dn}`;
+        const settings = (revision: number, value: string) => homeSettingsProjectionFixture({
+            revision,
+            entries: [...certificateEntries(), homeSettingEntryFixture(key, {
+                value, source: 'home', declaration: { type: 'string', section: 'features', group: 'mtls' },
+            })],
+        });
+        const settingsPath = '/v1/home/settings/get';
+        const writePath = '/v1/home/settings/set';
+        harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+        harness.answer(serverId, settingsPath, { body: settings(7, saved) });
+        harness.answer(serverId, writePath, { body: settings(8, persisted) });
+        const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+        const gateway = `${ROW}.section:gateway`;
+        const issuers = `${gateway}.body.issuers`;
+        const row = (index: number) => `${issuers}.item.${index}`;
+        const type = async (index: number, value: string) => {
+            await act(async () => { screen.changeTextByTestId(row(index), value); });
+            expect(screen.findByTestId(row(index))?.props.value).toBe(value);
+        };
+
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.header`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${ROW}.header`);
+        await screen.pressByTestIdAsync(`${gateway}.header`);
+        expect(screen.findByTestId(row(0))?.props.value).toBe(saved);
+        if (method === 'typing') {
+            await type(0, '');
+            for (let length = 1; length <= issuer.length; length += 1) {
+                const visible = screen.findByTestId(row(0))!.props.value;
+                await act(async () => { screen.changeTextByTestId(row(0), visible + issuer[length - 1]); });
+                expect(screen.findByTestId(row(0))?.props.value).toBe(issuer.slice(0, length));
+            }
+        } else {
+            await type(0, issuer);
+        }
+        await screen.pressByTestIdAsync(`${issuers}.add`);
+        await type(1, dn);
+
+        await screen.pressByTestIdAsync(`${ROW}.save`);
+        await waitForHomeGovernance(() => {
+            expect(harness.requestsFor(writePath).map(({ input }) => input)).toEqual([
+                { expectedRevision: 7, values: { [key]: persisted } },
+            ]);
+            expect(screen.findByTestId(`${ROW}.save`)).toBeNull();
+        });
+        await screen.pressByTestIdAsync(`${gateway}.header`);
+        await screen.pressByTestIdAsync(`${gateway}.header`);
+        expect(screen.findByTestId(row(0))?.props.value).toBe(issuer);
+        expect(screen.findByTestId(row(1))?.props.value).toBe(dn);
+
+        await type(0, 'Discard this ');
+        await screen.pressByTestIdAsync(`${ROW}.cancel`);
+        expect(screen.findByTestId(row(0))?.props.value).toBe(issuer);
+        expect(screen.findByTestId(row(1))?.props.value).toBe(dn);
+
+        await type(0, issuer + ' ');
+        harness.answer(serverId, settingsPath, { body: settings(9, 'Issuer from reload') });
+        const { refreshHomeSettings } = await import('@/sync/engine/home/governance/homeSettingsEngine');
+        await act(async () => { await refreshHomeSettings({ serverId, accountId: 'owner-1' }); });
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId(row(0))?.props.value).toBe('Issuer from reload');
+            expect(screen.findByTestId(row(1))).toBeNull();
+        });
+    });
+
+    it('keeps inherited Off when the saved gateway address is removed and re-entered', async () => {
+        const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-inherited-off.example', accountId: 'owner-1' });
+        const savedProxy = '10.20.0.4';
+        harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+        harness.answer(serverId, '/v1/home/settings/get', {
+            body: homeSettingsProjectionFixture({ revision: 7, entries: certificateEntries({
+                HAPPIER_SERVER_TRUST_PROXY: { value: savedProxy, source: 'home', applied: { value: savedProxy, pending: false } },
+            }) }),
+        });
+
+        const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.header`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${ROW}.header`);
+        await screen.pressByTestIdAsync(`${ROW}.section:gateway.header`);
+        const trust = () => screen.findByTestId(`${ROW}.section:gateway.body.forwarded-trust`)?.props;
+        await waitForHomeGovernance(() => expect(trust()?.value).toBe(false));
+
+        await screen.pressByTestIdAsync(`${PROXIES}.remove.0`);
+        await screen.pressByTestIdAsync(`${PROXIES}.add`);
+        await act(async () => { screen.changeTextByTestId(`${PROXIES}.item.0`, savedProxy); });
+        expect(trust()?.value).toBe(false);
+        expect(screen.findByTestId(`${ROW}.save`)).toBeNull();
+        expect(harness.requestsFor('/v1/home/settings/set')).toHaveLength(0);
+    });
+
+    it.each(['previously trusted', 'first address'] as const)('keeps a saved Off after clearing and re-entering the gateway ($0)', async (initial) => {
         const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-off.example', accountId: 'owner-1' });
         const TRUST = `${MTLS}TRUST_FORWARDED_HEADERS`;
         const PROXY = 'HAPPIER_SERVER_TRUST_PROXY';
         // The Home as its settings owner keeps it: null removes the saved value, and the entry is back at its default.
-        const saved: Record<string, unknown> = { [TRUST]: true, [PROXY]: '10.20.0.4' };
+        const firstProxy = '10.20.0.4';
+        const firstAddress = initial === 'first address';
+        const saved: Record<string, unknown> = firstAddress ? {} : { [TRUST]: true, [PROXY]: firstProxy };
         let revision = 7;
         const settings = () => homeSettingsProjectionFixture({ revision, entries: certificateEntries({
             [TRUST]: {
@@ -1009,10 +1512,17 @@ describe('Certificate on Sign-in platforms', () => {
         };
 
         const first = await open();
+        if (firstAddress) {
+            expect(first.trust()?.value).toBe(false);
+            await first.screen.pressByTestIdAsync(`${PROXIES}.add`);
+            await act(async () => { first.screen.changeTextByTestId(`${PROXIES}.item.0`, firstProxy); });
+        }
         expect(first.trust()?.value).toBe(true);
         await act(async () => { first.trust()?.onValueChange(false); });
         await first.screen.pressByTestIdAsync(`${ROW}.save`);
-        await waitForHomeGovernance(() => expect(revision).toBe(8));
+        const writes = () => harness.requestsFor('/v1/home/settings/set').map(({ input }) => input);
+        const firstWrite = { expectedRevision: 7, values: { [TRUST]: false, ...(firstAddress ? { [PROXY]: firstProxy } : {}) } };
+        await waitForHomeGovernance(() => expect(writes()).toEqual([firstWrite]));
         await waitForHomeGovernance(() => expect(first.screen.getTextContent()).not.toContain('homeGovernance.certificate.notSavedFooter'));
         standardCleanup();
         resetHomeSettingsEngineForTests();
@@ -1021,11 +1531,20 @@ describe('Certificate on Sign-in platforms', () => {
         const reopened = await open();
         expect(reopened.trust()?.value).toBe(false);
         await reopened.screen.pressByTestIdAsync(`${PROXIES}.remove.0`);
+        await reopened.screen.pressByTestIdAsync(`${ROW}.save`);
+        const clearWrite = { expectedRevision: 8, values: { [PROXY]: null } };
+        await waitForHomeGovernance(() => expect(writes()).toEqual([firstWrite, clearWrite]));
+
         await reopened.screen.pressByTestIdAsync(`${PROXIES}.add`);
         await act(async () => { reopened.screen.changeTextByTestId(`${PROXIES}.item.0`, '10.20.0.5'); });
         expect(reopened.trust()?.value).toBe(false);
         await reopened.screen.pressByTestIdAsync(`${ROW}.save`);
-        await waitForHomeGovernance(() => expect(saved).toEqual({ [TRUST]: false, [PROXY]: '10.20.0.5' }));
+        await waitForHomeGovernance(() => expect(writes()).toEqual([
+            firstWrite,
+            clearWrite,
+            { expectedRevision: 9, values: { [PROXY]: '10.20.0.5' } },
+        ]));
+        expect(saved).toEqual({ [TRUST]: false, [PROXY]: '10.20.0.5' });
     });
 
     it('updates the visible gateway without rendering sibling sections or the Save bar', async () => {
@@ -1058,6 +1577,33 @@ describe('Certificate on Sign-in platforms', () => {
         expect(measured.renders.get('SignInProvidersContent') ?? 0).toBe(0);
         expect(measured.renders.get('HomeCertificateSaveBar') ?? 0).toBe(0);
         counts.stop();
+
+        const reachLink = `${ROW}.section:gateway.body.reach`;
+        await screen.pressByTestIdAsync(reachLink);
+        expect(routerPush).toHaveBeenLastCalledWith(`/settings/home/${serverId}/reach`);
+
+        routerPush.mockClear();
+        await screen.pressByTestIdAsync(`${ROW}.section:recognise.header`);
+        await screen.pressByTestIdAsync(`${ROW}.section:recognise.body.source:fingerprint`);
+        await screen.pressByTestIdAsync(`${ROW}.section:gateway.header`);
+        expect(screen.getTextContent()).toContain('homeGovernance.certificate.notSavedFooter');
+        const alert = vi.mocked(Modal.alert);
+        alert.mockImplementationOnce((_title, _message, buttons) => {
+            buttons?.find((button) => button.style === 'cancel')?.onPress?.();
+        });
+        await screen.pressByTestIdAsync(reachLink);
+        expect(routerPush).not.toHaveBeenCalled();
+        expect(screen.getTextContent()).toContain('homeGovernance.certificate.notSavedFooter');
+
+        alert.mockImplementationOnce((_title, _message, buttons) => {
+            buttons?.find((button) => button.style === 'destructive')?.onPress?.();
+        });
+        await screen.pressByTestIdAsync(reachLink);
+        await waitForHomeGovernance(() => {
+            expect(routerPush).toHaveBeenLastCalledWith(`/settings/home/${serverId}/reach`);
+            expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.notSavedFooter');
+        });
+        expect(harness.requestsFor('/v1/home/settings/set')).toHaveLength(0);
     });
 
     it('lets the Home choose how its gateway sends the certificate, offering only the identities that format carries', async () => {
@@ -1203,6 +1749,47 @@ describe('Certificate on Sign-in platforms', () => {
         expect(text).toContain('homeGovernance.certificate.accountRecommended');
     });
 
+    it.each([false, true])('guards Back from New accounts according to whether the draft has another editor (%s)', async (retained) => {
+        const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-new-accounts-back.example', accountId: 'owner-1' });
+        const governance = governanceWithCertificate();
+        governance.policy.authentication = {
+            status: 'narrowed', enabledMethodIds: null, signInServiceDisabled: false, permittedAccountModes: null,
+            recommendedProvisioningMode: null, admission: 'invitation_only', anonymousSignup: null, storagePolicy: null,
+        };
+        harness.answer(serverId, '/v1/home/governance/get', { body: governance });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ entries: certificateEntries() }) });
+        const { HomeCertificateSectionScreen } = await import('./certificate/HomeCertificateSectionScreen');
+        const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+        const screen = await renderScreen(<>
+            {retained ? <DestinationInstanceContext.Provider value={{
+                tabId: 'sign-in-platforms', ref: { kind: 'settings', params: {} }, pathname: '/settings',
+                focused: false, visible: false, isFocused: () => false, stackOwned: true,
+            }}>
+                <HomeAdministrationSignInProvidersScreen serverId={serverId} />
+            </DestinationInstanceContext.Provider> : null}
+            <HomeCertificateSectionScreen serverId={serverId} section="newAccounts" />
+        </>);
+        const control = 'home-certificate-page:newAccounts.body.create-switch';
+        await waitForHomeGovernance(() => expect(screen.findByTestId(control)).not.toBeNull());
+        expect(screen.findByTestId(control)?.props.disabled).toBe(false);
+        await act(async () => { screen.findByTestId(control)?.props.onValueChange(true); });
+        expect(screen.getTextContent()).toContain('homeGovernance.certificate.notSaved');
+
+        const { runGuardedNavigation } = await import('@/utils/navigation/runGuardedNavigation');
+        const { Modal } = await import('@/modal');
+        const alert = vi.mocked(Modal.alert);
+        alert.mockClear();
+        alert.mockImplementationOnce((_title, _message, buttons) => {
+            buttons?.find((button) => button.style === 'cancel')?.onPress?.();
+        });
+        const leave = vi.fn();
+        await act(async () => { await runGuardedNavigation(leave, 'history'); });
+        expect(alert).toHaveBeenCalledTimes(retained ? 0 : 1);
+        expect(leave).toHaveBeenCalledTimes(retained ? 1 : 0);
+        expect(screen.findByTestId(control)?.props.value).toBe(true);
+        expect(harness.requestsFor('/v1/home/settings/set')).toHaveLength(0);
+    });
+
     it('opens Policies at the setting each Certificate link is about', async () => {
         const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-policies.example', accountId: 'owner-1' });
         const governance = governanceWithCertificate();
@@ -1234,7 +1821,7 @@ describe('Certificate on Sign-in platforms', () => {
 
     it('tests the saved setup on this connection and says what it found, one answer per result', async () => {
         // Test reads the certificate on the HTTPS connection itself, so the Home is one whose identity this device has
-        // verified: without it the request never leaves the device and the answer is "not through your gateway".
+        // verified: without it the request never leaves the device.
         const serverId = await harness.addHome({
             name: 'Harbor', serverUrl: 'https://harbor-certificate-test.example', accountId: 'owner-1', serverIdentityId: 'srv_harbor-certificate-test',
         });
@@ -1262,6 +1849,13 @@ describe('Certificate on Sign-in platforms', () => {
         await screen.pressByTestIdAsync(`${ROW}.test`);
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.forbiddenBody'));
         expect(screen.findByTestId(`${ROW}.test`)?.props.disabled).toBe(false);
+
+        harness.answer(serverId, '/v1/home/mtls/test', { body: { status: 'unavailable', reason: 'connection_required' } });
+        await screen.pressByTestIdAsync(`${ROW}.test`);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.certificate.testConnectionBody'));
+        expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.testScope');
+        expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.stateLastTestFailed');
+        expect(harness.requestsFor('/v1/home/mtls/test')).toHaveLength(3);
 
         for (const [eligibility, words] of [
             ['not_connected', 'homeGovernance.certificate.testNotConnectedTitle'],
@@ -1297,6 +1891,91 @@ describe('Certificate on Sign-in platforms', () => {
         await waitForHomeGovernance(() => expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.stateLastTestFailed'));
     });
 
+    it('drops the Test answer after recording the same inherited recognition choice', async () => {
+        const source = `${MTLS}IDENTITY_SOURCE`;
+        const settingsPath = '/v1/home/settings/set';
+        const serverId = await harness.addHome({
+            name: 'Harbor', serverUrl: 'https://harbor-recorded-mapping.example', accountId: 'owner-1', serverIdentityId: 'srv_harbor-recorded-mapping',
+        });
+        const projection = governanceWithCertificate();
+        projection.authenticationOptions.methods = projection.authenticationOptions.methods.map((method) => method.id === 'mtls'
+            ? { ...method, actions: [{ id: 'login', enabled: true, mode: 'either' }] } : method);
+        harness.answer(serverId, '/v1/home/governance/get', { body: projection });
+        const settings = (revision: number, entrySource: 'default' | 'home') => homeSettingsProjectionFixture({ revision, entries: certificateEntries({
+            [source]: { value: 'san_email', source: entrySource },
+            [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: true, source: 'home' },
+            [`${MTLS}AUTO_PROVISION`]: { value: true, source: 'home' },
+            HAPPIER_SERVER_TRUST_PROXY: { value: '10.20.0.4', source: 'home', applied: { value: '10.20.0.4', pending: false } },
+        }) });
+        harness.answer(serverId, '/v1/home/settings/get', { body: settings(3, 'default') });
+        harness.answer(serverId, '/v1/home/mtls/test', { body: { status: 'unavailable', reason: 'not_eligible' } });
+        harness.answer(serverId, settingsPath, { body: settings(4, 'home') });
+        const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.header`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${ROW}.header`);
+        await screen.pressByTestIdAsync(`${ROW}.section:recognise.header`);
+        const confirm = `${ROW}.section:recognise.body.confirm`;
+        await waitForHomeGovernance(() => expect(screen.findByTestId(confirm)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${ROW}.test`);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.certificate.stateLastTestFailed'));
+
+        await screen.pressByTestIdAsync(confirm);
+        await waitForHomeGovernance(() => expect(harness.requestsFor(settingsPath).map(({ input }) => input)).toEqual([
+            { expectedRevision: 3, values: { [source]: 'san_email' } },
+        ]));
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.test`)).not.toBeNull());
+        expect(screen.findByTestId(confirm)).toBeNull();
+        expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.testNotEligibleTitle');
+        expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.stateLastTestFailed');
+        expect(harness.requestsFor('/v1/home/mtls/test')).toHaveLength(1);
+
+        harness.answer(serverId, '/v1/home/mtls/test', { body: { status: 'recognized', identity: { displayName: 'Ana' }, eligibility: 'would_provision' } });
+        await screen.pressByTestIdAsync(`${ROW}.test`);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.certificate.testNewAccount'));
+        expect(harness.requestsFor('/v1/home/mtls/test')).toHaveLength(2);
+    });
+
+    it.each(['other web origin', 'same web origin', 'desktop', 'phone'] as const)(
+        'answers a missing certificate on the Test connection from %s', async (surface) => {
+            const address = 'https://harbor-certificate-origin.example';
+            const serverId = await harness.addHome({
+                name: 'Harbor', serverUrl: address, accountId: 'owner-1', serverIdentityId: 'srv_harbor-certificate-origin',
+            });
+            harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+            harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ revision: 3, entries: certificateEntries({
+                [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: true, source: 'home' },
+                HAPPIER_SERVER_TRUST_PROXY: { value: '10.20.0.4', source: 'home', applied: { value: '10.20.0.4', pending: false } },
+            }) }) });
+            harness.answer(serverId, '/v1/home/mtls/test', { body: { status: 'unavailable', reason: 'certificate_required' } });
+
+            const page = surface === 'same web origin' ? `${address}/settings` : 'https://happier-app.example/settings';
+            vi.stubGlobal('document', surface === 'phone' ? undefined : {
+                getElementById: () => null,
+                createElement: () => ({}),
+                head: { appendChild: vi.fn() },
+            });
+            await withPopoverWebGlobals(async () => {
+                const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+                await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.header`)).not.toBeNull());
+                await screen.pressByTestIdAsync(`${ROW}.header`);
+                await screen.pressByTestIdAsync(`${ROW}.test`);
+                await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.certificate.testNoCertificateTitle'));
+                expect(harness.requestsFor('/v1/home/mtls/test')).toMatchObject([{ serverUrl: address }]);
+                const body = surface === 'other web origin' ? `testOtherOriginBody(home=${address})` : 'testNoCertificateBody';
+                expect(screen.getTextContent()).toContain(`homeGovernance.certificate.${body}`);
+                expect(Boolean(screen.findByTestId(`${ROW}.answer.open`))).toBe(surface !== 'other web origin');
+                await screen.unmount();
+            }, { window: {
+                addEventListener: vi.fn(),
+                removeEventListener: vi.fn(),
+                setTimeout: globalThis.setTimeout.bind(globalThis),
+                clearTimeout: globalThis.clearTimeout.bind(globalThis),
+                location: new URL(page),
+                ...(surface === 'desktop' ? { isTauri: true } : {}),
+            } });
+        },
+    );
+
     it('settles a certificate Test when the scoped transport cannot find the Home', async () => {
         // The specimen reaches the real Action transport with an unsaved Home, as in the browser.
         const screen = await renderScreen(<CertificateSpecimen viewer="edit" scene="on" />);
@@ -1305,5 +1984,8 @@ describe('Certificate on Sign-in platforms', () => {
 
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.unavailableTitle'));
         expect(screen.findByTestId(`${ROW}.test`)?.props.disabled).toBe(false);
+        expect(harness.requestsFor('/v1/home/mtls/test')).toHaveLength(0);
+        expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.testScope');
+        expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.stateLastTestFailed');
     });
 });

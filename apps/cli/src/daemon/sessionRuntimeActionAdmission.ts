@@ -1,5 +1,4 @@
 import type { RuntimeActionIdV1 } from '@happier-dev/protocol';
-import { requiredMachineRoleForBrowserAction } from '@happier-dev/protocol/actions/browserMachineRole';
 import { resolveRuntimeActionExecutionFamily } from '@happier-dev/protocol/actions/executor/dispatch';
 
 import type { RpcHandlerContext } from '@/api/rpc/types';
@@ -7,16 +6,6 @@ import { keepsAccountContentClosed } from './sessionEncryption/requesterSessionA
 import type { TrackedSession } from './types';
 
 type MachineAdmission = NonNullable<RpcHandlerContext['machineAdmission']>;
-
-/** Session control ingress consumes private custody already decided at Machine admission. No admission is the Machine owner. */
-export function canExecuteSessionRuntimeAction(
-  action: Readonly<{ actionId: RuntimeActionIdV1; input: unknown }>,
-  resolveAdmission: () => Readonly<{ role?: MachineAdmission['role'] }> | undefined,
-): boolean {
-  if (requiredMachineRoleForBrowserAction(action.actionId, action.input) !== 'manage') return true;
-  const admission = resolveAdmission();
-  return !admission || admission.role === 'manage';
-}
 
 /**
  * Who a Browser or desktop Action of a guest's Session acts for when their sign-in isn't here: that person, as the Home

@@ -18,6 +18,7 @@ import { useComposerAvailablePanelHeight } from '@/components/sessions/keyboardA
 import { computeNewSessionComposerCardMaxHeight, computeNewSessionComposerPanelMaxHeight } from '@/components/sessions/agentInput/inputMaxHeight';
 import { NewSessionProviderLaunchError } from '@/components/sessions/new/components/NewSessionProviderLaunchError';
 import { SessionIsolationOutcomeLine } from '@/components/sessions/new/placement/SessionIsolationOutcomeLine';
+import { CloudComputerStartNote } from '@/components/sessions/new/placement/CloudComputerStartNote';
 import { describeSessionIsolationOutcome } from '@/components/sessions/new/placement/sessionIsolationOutcome';
 import { NewSessionRequesterFolderHint } from '@/components/sessions/new/components/NewSessionRequesterFolderHint';
 import { NewSessionCreationReviewLine } from '@/components/sessions/new/components/NewSessionCreationReviewLine';
@@ -28,6 +29,7 @@ import type { NewSessionSimplePanelProps } from '@/components/sessions/new/compo
 import { useNewSessionWorkflowStart } from '../hooks/useNewSessionWorkflowStart';
 import { NewSessionManagedRunSlot } from './NewSessionManagedRunSlot';
 import { NewSessionAutomationStatusLine } from './NewSessionAutomationStatusLine';
+import { NewSessionComposerCloseButton } from './NewSessionComposerCloseButton';
 import { useNewSessionEmbeddedHost, useNewSessionHostNavigation } from '../navigation/newSessionHost';
 import { router as appRouter, type Href } from 'expo-router';
 import { useNewSessionBackgroundLaunchStatus } from './useNewSessionBackgroundLaunchStatus';
@@ -49,6 +51,7 @@ export function NewSessionComposerCard(input: Readonly<{
     reservedHeight?: number;
     /** `false` removes the attachment affordance (a host's creation profile). Default `true`. */
     attachments?: boolean;
+    engineControls?: React.ComponentProps<typeof AgentInput>['engineControls'];
     /** `none` mounts no voice affordance (an embedded presentation). Default `auto`. */
     voiceAffordance?: 'auto' | 'none';
     /** The host already resolved whether this card floats or sits in the working sheet. */
@@ -101,8 +104,10 @@ export function NewSessionComposerCard(input: Readonly<{
         handleSend,
     } = useNewSessionAttachmentsController({
         attachmentsAllowed: input.attachments !== false,
+        firstMessageRequiresSession: props.firstMessageRequiresSession,
         textOnlyReason: props.sessionIsolation?.agentEnvironment?.textOnlyReason,
         hostedByHome: props.sessionIsolation?.hostedByHome,
+        homePictureLimits: props.sessionIsolation?.homePictureLimits,
         flowId: props.attachmentFlowId,
         isCreating: props.isCreating,
         promptStore: props.promptStore,
@@ -181,6 +186,8 @@ export function NewSessionComposerCard(input: Readonly<{
                 override: isolation.projectFilesOverride,
                 onChange: isolation.onProjectFilesChange } } : {})} />
     ) : null;
+    // A chosen workflow starts the same computer, so this line stays when the outcome line goes.
+    const placementLines = <>{isolationOutcome}<CloudComputerStartNote isolation={props.sessionIsolation} /></>;
     React.useLayoutEffect(() => {
         input.onWorkflowSelectionChange?.(workflowSelected);
     }, [input.onWorkflowSelectionChange, workflowSelected]);
@@ -214,8 +221,8 @@ export function NewSessionComposerCard(input: Readonly<{
     });
 
     const extraActionChips = React.useMemo(
-        () => offersOwnerTools ? [workflowStart.chip, ...actionChips] : actionChips,
-        [offersOwnerTools, workflowStart.chip, actionChips],
+        () => offersOwnerTools && workflowStart.workflowEnabled ? [workflowStart.chip, ...actionChips] : actionChips,
+        [offersOwnerTools, workflowStart.chip, workflowStart.workflowEnabled, actionChips],
     );
 
     return (
@@ -254,7 +261,7 @@ export function NewSessionComposerCard(input: Readonly<{
                             subtitle={<OrganizationPolicyManagedLine lock={props.permissionModeLock} />}
                             showChevron={false}
                         /> : null}
-                        {sideChat ? isolationOutcome : null}
+                        {sideChat ? placementLines : null}
                         {/* The atmosphere's band and hero follow the composer itself; a docked host seats its own
                             band on the card too (`composerPanelRef`). */}
                         <View testID="new-session-composer-band" ref={atmosphereBoundary?.ref} onLayout={atmosphereBoundary?.onLayout}>
@@ -285,9 +292,13 @@ export function NewSessionComposerCard(input: Readonly<{
                         submitLabel={props.automationSubmit?.label}
                         newSessionAfterSendMode={props.automationSubmit ? undefined : props.newSessionAfterSendMode}
                         inputPresentation={input.inputPresentation}
+                        engineControls={input.engineControls}
                         {...(input.voiceAffordance === 'none' ? { voiceAffordance: 'none' as const } : {})}
                         {...(offersOwnerTools ? {} : { promptLibrary: 'none' as const, allowPlacementCustomization: false })}
-                        {...(input.controlPreset ? { controlPreset: input.controlPreset } : {})}
+                        controlPreset={embeddedHost?.pageOwned ? 'pageOwned' : input.controlPreset}
+                        trailingActionMenuActions={props.trailingActionMenuActions}
+                        trailingAccessory={embeddedHost?.onClosePageOwned
+                            ? <NewSessionComposerCloseButton inComposerRail onPress={embeddedHost.onClosePageOwned} /> : undefined}
                         // A Side Chat is a narrow card its host sizes: its chips wrap whole, as an embedded Session's do.
                         {...(sideChat ? { hostActionBarLayout: 'wrap' as const } : {})}
                         isSendDisabled={(props.automationSubmit?.disabled ?? !props.canCreate) || (props.composerDocument?.composerInputLock ?? null) !== null}
@@ -353,6 +364,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         statusTrailingActions={props.statusTrailingActions}
                         collapseEmptyStatusRow={composerHeader !== null}
                         statusCard={props.managedRun ? <NewSessionManagedRunSlot presentation={props.managedRun} onSend={() => handleSend()} /> : undefined}
+                        cardNotice={props.composerCardNotice}
                         showStatusPermissionMode={false}
                         machineName={selectedMachineJoining ? joiningMachineLabel : props.machineName ?? joiningMachineLabel ?? props.machineName}
                         machinePopover={props.machinePopover}
@@ -383,7 +395,7 @@ export function NewSessionComposerCard(input: Readonly<{
                             : {})}
                         />}
                         </View>
-                        {sideChat ? null : isolationOutcome}
+                        {sideChat ? null : placementLines}
                         {props.composerBottomContent}
                         {props.composerDocument?.afterComposer}
                     </PluginContextualResourceStoreProvider>

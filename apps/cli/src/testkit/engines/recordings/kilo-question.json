@@ -1,0 +1,51 @@
+[
+  {
+    "update": {
+      "sessionUpdate": "agent_message_chunk",
+      "messageId": "msg_2bb401aa7001xh3ruLV7QXZV8t",
+      "content": {
+        "type": "text",
+        "text": "SAYFIRST."
+      }
+    }
+  },
+  {
+    "update": {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "toolu_7jv1w2e1z7",
+      "title": "question",
+      "kind": "other",
+      "status": "pending",
+      "locations": [],
+      "rawInput": {}
+    }
+  },
+  {
+    "update": {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "toolu_7jv1w2e1z7",
+      "status": "in_progress",
+      "kind": "other",
+      "title": "question",
+      "locations": [],
+      "rawInput": {
+        "questions": [
+          {
+            "question": "Where should it go?",
+            "header": "Target",
+            "options": [
+              {
+                "label": "Preview",
+                "description": "For the team"
+              },
+              {
+                "label": "Production",
+                "description": "For everybody"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+]

@@ -5,6 +5,7 @@ import type { ActionExecuteFailure } from './types.js';
 import { isRpcError, RpcError, RPC_ERROR_CODES } from '../../rpc/errors.js';
 import { ActionExecuteFailureSchema, readActionFailureCauseV1 } from '../actionExecutionResult.js';
 import { carryActionFailureDiagnostic } from './actionFailureDiagnostic.js';
+import { isTeamSeatPriceConfirmationRequiredV1 } from '../../teams/errors.js';
 import { readHomeDomainConfirmedRollbackV1 } from '../homeDomainHttpBinding.js';
 
 /** Undeclared Machine transport prose and details never enter a public Action result. */
@@ -45,10 +46,15 @@ export function projectConfirmedActionHttpRefusal<T>(result: T, status: number, 
 }
 
 /**
- * The same no-effect fact for a Home Action's received refusal. A Home conflict is left as it is:
- * it also reports work that already started, such as an Account removal that has to be finished.
+ * Project the received Home refusal. A seat price refusal needs a fresh approval before any purchase.
+ * Other Home conflicts can report work that already started, such as an Account removal.
  */
 export function projectConfirmedHomeActionRefusal<T>(result: T, status: number): T {
+  if (status === 409 && result && typeof result === 'object'
+    && 'errorCode' in result && 'details' in result
+    && isTeamSeatPriceConfirmationRequiredV1(result.errorCode, result.details)) {
+    return { ...result, error: 'Confirm the current seat price to continue. A Team owner does that under Seats in the Team\'s settings, where the price is shown.', effectAttempted: false };
+  }
   return status === 409 ? result : projectConfirmedActionHttpRefusal(result, status);
 }
 
@@ -65,7 +71,8 @@ export function readMachineActionRpcResult<T>(result: T): T {
   throw Object.assign(new RpcError(failure.error, failure.errorCode, failure.failureCause), failure);
 }
 
-function readMachineActionRpcFailure(result: unknown): ActionExecuteFailure | null {
+/** Read a bare serialized machine RPC failure when the caller returns an Action result. */
+export function readMachineActionRpcFailure(result: unknown): ActionExecuteFailure | null {
   if (!result || typeof result !== 'object' || Array.isArray(result)) return null;
   const record = result as Readonly<Record<string, unknown>>;
   if (typeof record.error !== 'string'
@@ -111,7 +118,10 @@ export function readActionFailureEnvelope(
 ): ActionExecuteFailure | null {
   if (!result || typeof result !== 'object') return null;
   const record = result as Readonly<Record<string, unknown>>;
-  const declared = options.declaredFailures?.find(branch => record[branch.discriminant] === branch.value);
+  const declared = options.declaredFailures?.find(branch => {
+    const code = record[branch.codeField];
+    return record[branch.discriminant] === branch.value && typeof code === 'string' && code.trim().length > 0;
+  });
   // This mode is used only after validating an explicitly declared output contract.
   if (options.declaredFailures !== undefined && !declared) return null;
   const rawCode = declared ? record[declared.codeField] : record.errorCode;

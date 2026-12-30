@@ -7,6 +7,15 @@ import { PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from '@happier-dev/pro
 import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
+import { OpenProjectInputV1Schema, type OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import {
+  MachineSetupPlanInputV1Schema, MachineSetupPlanResultV1Schema,
+  type MachineSetupPlanInputV1,
+} from '@happier-dev/protocol/machines/managed/actionsV1';
+import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import {
@@ -36,11 +45,14 @@ vi.mock('react-native', async () =>
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );
-vi.mock(
-  'expo-router',
-  async () =>
-    (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module,
-);
+const route = vi.hoisted(() => ({
+  push: vi.fn(),
+  params: {} as Record<string, string>,
+}));
+vi.mock('expo-router', async () => {
+  const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+  return createExpoRouterMock({ params: () => route.params, router: { push: route.push } }).module;
+});
 // The Machine's daemon is the boundary: its contribution projection and the GitHub CLI's reported sign-in.
 const daemon = vi.hoisted(() => ({ rpc: vi.fn() }));
 vi.mock(
@@ -66,6 +78,8 @@ const { createFrontDoorActionExecute } =
 beforeEach(async () => {
   await homes.reset();
   daemon.rpc.mockReset();
+  route.push.mockClear();
+  route.params = {};
 });
 afterEach(async () => {
   standardCleanup();
@@ -76,7 +90,15 @@ afterEach(async () => {
  * A cold Team Setup for one GitHub Source on the person's remembered Machine, whose daemon reports the GitHub CLI
  * signed in (one Machine id per test: the sign-in owner keeps reports per Machine for the app's lifetime) with a connected account available. `statusAnswered` holds that report back to order it after the plan.
  */
-async function openColdSetup(machineId: string, statusAnswered: Promise<void> = Promise.resolve(), options: Readonly<{ offline?: boolean; countColdOpen?: boolean; requirementsDisabled?: boolean }> = {}) {
+async function openColdSetup(machineId: string, statusAnswered: Promise<void> = Promise.resolve(), options: Readonly<{ offline?: boolean; countColdOpen?: boolean; requirementsDisabled?: boolean;
+  repositories?: readonly string[];
+  occupiedPath?: string;
+  anotherMachineId?: string;
+  refuse?: string;
+  requestSetupApproval?: string;
+  retryMachinePlan?: Promise<void>;
+  repositoryFreeSource?: boolean;
+}> = {}) {
   let statusRequested: () => void = () => {};
   const requested = new Promise<void>((resolve) => { statusRequested = resolve; });
   const serverId = await homes.addHome({
@@ -97,9 +119,45 @@ async function openColdSetup(machineId: string, statusAnswered: Promise<void> = 
   const team = teamSummaryFixture({
     id: 'acme',
     name: 'Acme',
-    policy: teamPolicyFixture({ managedDefaults: null }),
+    policy: teamPolicyFixture(options.retryMachinePlan ? {
+      managedDefaultsStatus: 'available',
+      managedDefaults: { team: { placement: { kind: 'preset', homeId: 'srv_setup_sign_ins', presetId: 'member-tools' } }, groups: {} },
+    } : { managedDefaults: null }),
   });
   homes.answer(serverId, '/v1/teams/get', { body: team });
+  const effects: MachineSetupPlanInputV1[] = [];
+  if (options.retryMachinePlan) {
+    homes.answer(serverId, '/v1/machines/presets/recipient-census', {
+      body: { kind: 'ready', contentEncryptionMode: 'plain', recipients: [] },
+    });
+    homes.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found',
+      preset: createPlainManagedMachinePresetFixture({
+        id: 'member-tools', homeId: 'srv_setup_sign_ins', revision: 7, name: 'Team tools',
+        owner: { kind: 'team', teamId: team.id }, setup: {},
+      }),
+    } });
+    const baseline = MachineSetupPlanResultV1Schema.parse({
+      desiredRevision: 3, sources: [{ kind: 'direct', setup: {} }], support: [], exclusions: [],
+    });
+    const actionId = MACHINE_SETUP_PLAN_ACTION_ID_V1;
+    homes.answer(serverId, `POST /v1/actions/${actionId}`, { select: input => {
+      const request = MachineSetupPlanInputV1Schema.parse(Reflect.get(Object(input), 'input'));
+      const envelope = { v: 1, actionId, requestId: Reflect.get(Object(input), 'requestId') };
+      if (request.mode !== 'effects') {
+        return { body: { ...envelope, execution: { ok: true, result: baseline } } };
+      }
+      effects.push(request);
+      if (effects.length === 1) return { body: { ...envelope,
+        execution: { ok: false, errorCode: 'machine_offline', error: 'Machine did not answer the plan' },
+      } };
+      return { respondAfter: options.retryMachinePlan, body: { ...envelope, execution: { ok: true,
+        result: MachineSetupPlanResultV1Schema.parse({ ...baseline, sources: request.sources, recipePlans: [], review: {
+          target: { homeId: request.homeId, machineId: request.machineId },
+          administratorRequired: false, downtime: 'none', presetUpdateEffects: { toolchain: false, scripts: [] },
+        } }),
+      } } };
+    } });
+  }
   const summary = bindHomeDomainActionHttpRequestV1(
     TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1,
     { v: 1, teamId: team.id },
@@ -110,10 +168,10 @@ async function openColdSetup(machineId: string, statusAnswered: Promise<void> = 
   if (options.countColdOpen) homes.answer(serverId, TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, {
     body: { resources: [], nextCursor: null, failures: [] },
   });
-  const sourceIds = options.countColdOpen ? ['acme-web', 'acme-app', 'acme-docs'] : ['acme-web'];
+  const sourceIds = options.repositories ?? (options.countColdOpen ? ['acme-web', 'acme-app', 'acme-docs'] : ['acme-web']);
   const setupArtifactId = 'acme-docs-setup';
   const sources = sourceIds.map(id => {
-    const source = teamProjectSourceFixture({ id, name: id, nameWithOwner: 'acme/' + id, teamId: team.id });
+    const source = teamProjectSourceFixture({ id, name: id, nameWithOwner: options.repositories ? id : 'acme/' + id, teamId: team.id });
     return id === 'acme-docs' ? {
       ...source,
       attachments: [{
@@ -122,6 +180,10 @@ async function openColdSetup(machineId: string, statusAnswered: Promise<void> = 
         contentRevision: { headerVersion: 1, bodyVersion: 1 },
       }],
     } : source;
+  });
+  if (options.repositoryFreeSource) sources.push({
+    ...teamProjectSourceFixture({ id: 'release-notes', name: 'Team release notes', nameWithOwner: 'acme/notes', teamId: team.id }),
+    repository: undefined,
   });
   if (options.countColdOpen) {
     const header = { kind: 'project_setup.v1', title: 'Setup' };
@@ -134,7 +196,7 @@ async function openColdSetup(machineId: string, statusAnswered: Promise<void> = 
     }, 'member') });
   }
   for (const source of sources) {
-    homes.answer(serverId, '/v1/projects/sources/' + source.id, { body: { ok: true, source, canManage: false } });
+    homes.answer(serverId, '/v1/projects/sources/' + encodeURIComponent(source.id), { body: { ok: true, source, canManage: false } });
   }
   homes.answer(serverId, '/v1/projects/sources', {
     body: {
@@ -145,18 +207,38 @@ async function openColdSetup(machineId: string, statusAnswered: Promise<void> = 
   });
   // Offline: last seen long ago, and its daemon never answers.
   const machine = createMachineFixture(options.offline ? { id: machineId, active: false, activeAt: 1 } : { id: machineId, activeAt: Date.now() });
-  const row = createPlainMachineRowFixture({
-    id: machineId,
-    accountId: 'member',
-    machine,
+  const other = options.anotherMachineId ? createMachineFixture({
+    id: options.anotherMachineId, activeAt: Date.now(),
+    metadata: machine.metadata && { ...machine.metadata, homeDir: '/Users/other' },
+  }) : null;
+  const machines = other ? [machine, other] : [machine];
+  homes.answer(serverId, '/v1/machines', { body: machines.map(machine =>
+    createPlainMachineRowFixture({ id: machine.id, accountId: 'member', machine })),
   });
-  homes.answer(serverId, '/v1/machines', { body: [row] });
-  homes.answer(serverId, `GET /v1/machines/${machineId}`, {
-    body: { machine: row },
+  for (const candidate of machines) homes.answer(serverId, `GET /v1/machines/${candidate.id}`, {
+    body: { machine: createPlainMachineRowFixture({ id: candidate.id, accountId: 'member', machine: candidate }) },
   });
-  await publishMachineInventoryForTest({ serverId, accountId: 'member' }, [machine]);
+  const workspaceRefs: WorkspaceRefV1[] = options.occupiedPath ? [
+    { id: 'existing', serverId: scope.serverId, machineId, rootPath: options.occupiedPath, createdAtMs: 1 },
+  ] : [];
+  const opens: OpenProjectInputV1[] = [];
+  const openProject = (input: unknown) => {
+    const open = OpenProjectInputV1Schema.parse(input);
+    opens.push(open);
+    if (open.source.kind === 'source' && open.source.id === options.refuse) {
+      return { kind: 'refused', code: 'destination_exists', effectAttempted: false };
+    }
+    const rootPath = open.materialization.kind === 'clone'
+      ? `${open.materialization.destinationParentPath}/${open.materialization.destinationDirectoryName}` : '/Users/tester/src/frontend';
+    const workspaceId = `checkout-${opens.length}`;
+    const setup = open.source.kind === 'source' && open.source.id === options.requestSetupApproval
+      ? 'approvalRequired' : 'notRequired';
+    return { kind: 'opened', directory: rootPath, setup,
+      workspace: { serverId: scope.serverId, workspaceId, machineId: open.machineId, rootPath } };
+  };
+  await publishMachineInventoryForTest({ serverId, accountId: 'member' }, machines);
   // The checkout census has answered: this person has no checkout of the Source yet.
-  applyProjectAccountRowsFixture(storage);
+  applyProjectAccountRowsFixture(storage, { workspaceRefs });
   // The Machine this person last chose for Team Setup, as their device remembers it.
   await storage.getState().activateSettingsScope(scope);
   const settings = { ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture({
@@ -177,7 +259,8 @@ async function openColdSetup(machineId: string, statusAnswered: Promise<void> = 
     (tool) => tool.id === 'gh',
   )!;
   const toolId = `${github.id}/${definition.id}`;
-  daemon.rpc.mockImplementation(async ({ method }: { method: string }) => {
+  daemon.rpc.mockImplementation(async ({ method, payload }: { method: string; payload: unknown }) => {
+    if (options.repositories && method === RPC_METHODS.PROJECTS_OPEN) return openProject(payload);
     if (options.offline) return await new Promise(() => {});
     if (
       method ===
@@ -235,9 +318,11 @@ async function openColdSetup(machineId: string, statusAnswered: Promise<void> = 
   });
   const counts = createCommittedFiberRenderCounter();
   let root: ReturnType<typeof readTestRendererRoot> | undefined;
+  const execute = createFrontDoorActionExecute();
+  const authoring = vi.fn(execute);
   const screen = await renderScreen(
     <TeamSetupPlanProvider
-      execute={createFrontDoorActionExecute()}
+      execute={Object.assign(authoring, execute)}
       context={{ surface: 'ui', serverId, expectedAccountId: 'member' }}
     >
       <React.Profiler id="team-setup" onRender={() => { if (root) counts.onCommitRoot(root()); }}>
@@ -247,7 +332,7 @@ async function openColdSetup(machineId: string, statusAnswered: Promise<void> = 
   );
   root = readTestRendererRoot(screen.tree.root);
   const connected = `machine-setup-sign-in-connected:${toolId}`;
-  return { screen, serverId, scope, team, connected, requested, counts, summaryPath: summary.path, setupArtifactId };
+  return { screen, serverId, scope, team, connected, requested, counts, summaryPath: summary.path, setupArtifactId, opens, authoring, effects };
 }
 
 it('keeps the Sign-ins actions in place while the Team revalidates', async () => {
@@ -353,4 +438,195 @@ it('keeps Action policy on requirement names projected from the Source list', as
   } finally {
     await screen.unmount();
   }
+});
+
+
+it('opens the Team Home Source details after focus moves to another Home', async () => {
+  const { screen } = await openColdSetup('source-link-box', undefined, { repositoryFreeSource: true });
+  try {
+    const row = 'team-setup-source:release-notes';
+    await waitForHomeGovernance(() => expect(screen.findByTestId(row)).not.toBeNull());
+    await screen.pressByTestIdAsync(row);
+  } finally { await screen.unmount(); }
+  const href: unknown = route.push.mock.lastCall?.[0];
+  if (typeof href !== 'string') throw new Error('Expected the Setup row to open the Source editor');
+  route.params = Object.fromEntries(new URL(href, 'https://app.test').searchParams);
+
+  const otherHome = await homes.addHome({
+    name: 'Other Home', serverUrl: 'https://other-source.example.test', accountId: 'member',
+  });
+  const focusedScope = { serverId: resolveServerProfileScopeIdForIdentifier(otherHome), accountId: 'member' };
+  storage.getState().activateProfileScope(focusedScope);
+  publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+  const otherSource = {
+    ...teamProjectSourceFixture({ id: 'release-notes', name: 'Other release notes', nameWithOwner: 'other/notes' }),
+    repository: undefined,
+  };
+  homes.answer(otherHome, '/v1/projects/sources', {
+    body: { ok: true, sources: [otherSource], coverage: { complete: true, nextCursor: null } },
+  });
+  homes.answer(otherHome, '/v1/projects/sources/release-notes', {
+    body: { ok: true, source: otherSource, canManage: false },
+  });
+  const { ProjectSourcesScreen } = await import('@/components/projects/sources/ProjectSourcesScreen');
+  const { ModalProvider } = await import('@/modal');
+  const editor = await renderScreen(<ModalProvider><ProjectSourcesScreen /></ModalProvider>);
+  try {
+    await waitForHomeGovernance(() => expect(editor.getTextContent(), href).toContain('Team release notes'));
+    expect(editor.getTextContent()).not.toContain('Other release notes');
+    expect(storage.getState().profileScope).toEqual(focusedScope);
+  } finally { await editor.unmount(); }
+});
+
+it('retries the same failed Machine plan in place before offering Run', async () => {
+  let answerRetry: () => void = () => {};
+  const retryMachinePlan = new Promise<void>(resolve => { answerRetry = resolve; });
+  const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+  const { screen, effects } = await openColdSetup('replan-box', undefined, { retryMachinePlan });
+  const runButton = () => screen.findAllByType(RoundButton).find(button => button.props.testID === 'team-setup-run');
+  try {
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId('team-setup-tools-failed'), screen.getTextContent()).not.toBeNull();
+      expect(effects).toHaveLength(1);
+    });
+    expect(runButton()?.props.disabled).toBe(true);
+    expect(screen.findByTestId('team-setup-tools-review.target.replan-box')).toBeNull();
+    await screen.pressByTestIdAsync('team-setup-tools-retry');
+    await waitForHomeGovernance(() => expect(effects).toHaveLength(2));
+    expect(runButton()?.props.disabled).toBe(true);
+    expect(screen.findByTestId('team-setup-tools-review.target.replan-box')).toBeNull();
+    expect(effects[1]).toEqual(effects[0]);
+    expect(effects[1]).toMatchObject({
+      homeId: 'srv_setup_sign_ins', machineId: 'replan-box',
+      sources: expect.arrayContaining([expect.objectContaining({ presetId: 'member-tools', presetRevision: 7 })]),
+    });
+    await act(async () => answerRetry());
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId('team-setup-tools-review.target.replan-box'), screen.getTextContent()).not.toBeNull();
+      expect(runButton()?.props.disabled).toBe(false);
+    });
+    expect(screen.findByTestId('team-setup-tools-failed')).toBeNull();
+  } finally { answerRetry(); await screen.unmount(); }
+});
+
+it('returns from a partial run to the same review and lets the member exclude the refused repository', async () => {
+  const { screen, opens, scope } = await openColdSetup('partial-box', undefined, {
+    repositories: ['team/frontend', 'team/backend', 'team/ops'], refuse: 'team/backend', requestSetupApproval: 'team/ops',
+  });
+  try {
+    await waitForHomeGovernance(() => expect(screen.findByTestId('team-setup-run')).not.toBeNull());
+    await screen.pressByTestIdAsync('team-setup-run');
+    await waitForHomeGovernance(() => {
+      expect(opens, screen.getTextContent()).toHaveLength(3);
+      expect(screen.findByTestId('team-setup-partial')).not.toBeNull();
+      expect(screen.findByTestId('team-setup-repository-start:team/frontend')).not.toBeNull();
+    });
+    expect(screen.getTextContent()).toContain(t('projects.open.destinationExists'));
+    expect(screen.getTextContent()).toContain(t('projects.open.destinationExistsHint'));
+    const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+    const checkout = (sourceId: string, rootPath: string): WorkspaceRefV1 => ({
+      id: `checkout-${opens.findIndex(open => open.source.kind === 'source' && open.source.id === sourceId) + 1}`,
+      serverId: scope.serverId, machineId: 'partial-box', rootPath, source: { sourceId, revision: 1 }, createdAtMs: 1,
+    });
+    const successful = checkout('team/frontend', '/Users/tester/src/frontend');
+    const waiting = checkout('team/ops', '/Users/tester/src/ops');
+    if (!('machineId' in waiting)) throw new Error('Expected a Machine checkout');
+    const held = ActionOperationSnapshotV1Schema.parse({
+      version: 1, revision: 1, operationId: 'team-ops-setup', actionId: 'projects.prepare', state: 'accepted',
+      scope: { accountId: scope.accountId, machineId: waiting.machineId }, title: 'Set up project', createdAt: 10,
+      cancellation: 'supported',
+      domainRef: { kind: 'projectCommand', purpose: 'setup', serverId: scope.serverId,
+        machineId: waiting.machineId, workspaceRefId: waiting.id, cwd: waiting.rootPath,
+        sourceWorkspace: { serverId: scope.serverId, machineId: waiting.machineId, workspaceId: waiting.id, rootPath: waiting.rootPath },
+      },
+      setupReview: { kind: 'pendingApproval', code: 'project_setup_consent_required',
+        reviewedEffectDigest: 'ops-effect', reviewedEffect: { commands: [] } },
+    });
+    // The Home publishes both materialized checkouts, and the Machine reports the setup still held.
+    await act(async () => {
+      applyProjectAccountRowsFixture(storage, { workspaceRefs: [successful, waiting] });
+      actionOperationStore.mergeSnapshots({ serverId: scope.serverId, snapshots: [held] });
+    });
+    try {
+      await screen.pressByTestIdAsync('team-setup-repository-review:team/backend');
+      await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('team-setup-held')).not.toBeNull();
+        expect(screen.findByTestId('team-setup-run')).toBeNull();
+        expect(screen.findByTestId('team-setup-repository-start:team/ops')).toBeNull();
+      });
+      // The setup owner then confirms that the pending approval has been cancelled.
+      await act(async () => actionOperationStore.mergeSnapshots({ serverId: scope.serverId, snapshots: [
+        ActionOperationSnapshotV1Schema.parse({ ...held, revision: 2, state: 'cancelled', startedAt: 11, settledAt: 12, setupReview: undefined }),
+      ] }));
+      await waitForHomeGovernance(() => expect(screen.findByTestId('team-setup-run')).not.toBeNull());
+    } finally { await act(async () => actionOperationStore.reset()); }
+    const waitingToggle = screen.findByTestId('team-setup-repository-include:team/ops');
+    await act(async () => waitingToggle?.props.onValueChange(false));
+    const toggle = screen.findByTestId('team-setup-repository-include:team/backend');
+    expect(toggle?.props.value).toBe(true);
+    await act(async () => toggle?.props.onValueChange(false));
+    await screen.pressByTestIdAsync('team-setup-run');
+    await waitForHomeGovernance(() => expect(opens).toHaveLength(4));
+    expect(opens[3]).toMatchObject({ materialization: { kind: 'attach' },
+      source: { kind: 'source', id: 'team/frontend', checkout: { rootPath: '/Users/tester/src/frontend' } } });
+  } finally { await screen.unmount(); }
+});
+
+it('uses only the selected Machine’s checkout when setup moves to another Machine', async () => {
+  const { screen, opens, scope, authoring } = await openColdSetup('first-box', undefined, {
+    repositories: ['team/frontend'], anotherMachineId: 'other-box',
+  });
+  try {
+    await waitForHomeGovernance(() => expect(screen.findByTestId('team-setup-run')).not.toBeNull());
+    await screen.pressByTestIdAsync('team-setup-run');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('team-setup-another-run'), screen.getTextContent()).not.toBeNull());
+    await screen.pressByTestIdAsync('team-setup-another-run');
+    await screen.pressByTestIdAsync('team-setup-machine.current');
+    await screen.pressByTestIdAsync('team-setup-machine.picker-option:other-box');
+    expect(screen.findByTestId('team-setup-repository-start:team/frontend')).toBeNull();
+    expect(screen.findByTestId('team-setup-repository:team/frontend')?.props.detail)
+      .not.toBe(t('teams.join.setupPage.statusReady'));
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('/Users/other/src/frontend'));
+    await screen.pressByTestIdAsync('team-setup-run');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('team-setup-repository-start:team/frontend')).not.toBeNull());
+    expect(opens[1]).toMatchObject({ machineId: 'other-box', materialization: {
+      kind: 'clone', destinationParentPath: '/Users/other/src', destinationDirectoryName: 'frontend',
+    } });
+    const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+    const { SessionAuthoringOpenResultV1Schema } = await import('@happier-dev/protocol/plugins/ui');
+    const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+    await prepareSessionDraftPersistenceStorage();
+    await screen.pressByTestIdAsync('team-setup-repository-start:team/frontend');
+    const authoringIndex = () => authoring.mock.calls.findIndex(([id]) => id === 'session.authoring.open');
+    await waitForHomeGovernance(() => expect(authoringIndex()).toBeGreaterThanOrEqual(0));
+    const result = await authoring.mock.results[authoringIndex()]?.value;
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'opened' } });
+    const parsed = SessionAuthoringOpenResultV1Schema.parse(result?.ok ? result.result : undefined);
+    if (parsed.kind !== 'opened') throw new Error('Expected a Session draft');
+    expect(readNewSessionDraftFromRepository({ scope, draftId: parsed.draftId })).toMatchObject({
+      selectedMachineId: 'other-box', selectedPath: '/Users/other/src/frontend', targetServerId: scope.serverId,
+    });
+  } finally { await screen.unmount(); }
+});
+
+it.each([
+  [undefined, ['web', 'web-2']],
+  ['/Users/tester/src/web', ['web-2', 'web-3']],
+] as const)('shows and opens distinct destinations for repositories with the same basename (%s)', async (occupiedPath, names) => {
+  const { screen, opens } = await openColdSetup(occupiedPath ? 'occupied-box' : 'empty-box', undefined, {
+    repositories: ['frontend/web', 'platform/web'], occupiedPath,
+  });
+  try {
+    await waitForHomeGovernance(() => expect(screen.findByTestId('team-setup-run')).not.toBeNull());
+    const { Item } = await import('@/components/ui/lists/Item');
+    for (const [index, sourceId] of ['frontend/web', 'platform/web'].entries()) {
+      const row = screen.findAllByType(Item).find(node => node.props.testID === `team-setup-repository:${sourceId}`);
+      expect.soft(row?.props.subtitle).toBe(t('teams.join.setupPage.repositoryInto', { path: `/Users/tester/src/${names[index]}` }));
+    }
+    await screen.pressByTestIdAsync('team-setup-run');
+    await waitForHomeGovernance(() => expect(opens, screen.getTextContent()).toHaveLength(2));
+    expect(opens.map(open => open.materialization)).toMatchObject(names.map(destinationDirectoryName => ({
+      kind: 'clone', destinationParentPath: '/Users/tester/src', destinationDirectoryName,
+    })));
+  } finally { await screen.unmount(); }
 });

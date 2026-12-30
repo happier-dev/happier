@@ -10,8 +10,7 @@ import { useSessionViewShellSession } from '@/components/sessions/shell/sessionV
 import { useSessionRuntimeStatusSource } from '@/components/sessions/shell/useSessionRuntimeStatusSource';
 import { useSessionMachineDisplayIdentity } from '@/components/sessions/model/useSessionMachineTarget';
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
-import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
-import { skillHref, useSkillsDestination } from '@/components/settings/skills/skillsCollectionModel';
+import { skillHref } from '@/components/settings/skills/skillsCollectionModel';
 import { useSkillMakers } from '@/components/settings/skills/useSkillMakers';
 import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
 import { Text } from '@/components/ui/text/Text';
@@ -62,11 +61,10 @@ export function SessionSkillsPane(props: Readonly<{ sessionId: string; serverId?
         [owner.modelInput.view?.skills.items],
     );
     const selectedDemand = React.useMemo(() => ({ skillIds, enabled: kind === 'skills' && owner.modelInput.view !== null }), [kind, skillIds, owner.modelInput.view]);
-    const { detail, library, renderMark } = useSessionCapabilitiesDetail(serverId, machineOnline, onRetry, target, owner.modelInput,
+    const { detail, library, renderMark, destination, openSettings } = useSessionCapabilitiesDetail(serverId, machineOnline, onRetry, target, owner.modelInput,
         machineName, undefined, selectedDemand, kind);
     const makers = useSkillMakers(library.items, library.scope);
     const skills = React.useMemo(() => new Map(library.items.map(item => [item.skillId, item])), [library.items]);
-    const destination = useSkillsDestination(library.scope);
     const openSkill = React.useCallback((id: string) => {
         if (destination.available) router.push(skillHref(id) as never);
     }, [router, destination.available]);
@@ -123,10 +121,7 @@ export function SessionSkillsPane(props: Readonly<{ sessionId: string; serverId?
     const undo = React.useMemo<SessionCapabilitiesUndo | null>(() => owner.undoReceipt ? {
         ...owner.undoReceipt, onUndo: () => { void owner.undoLast().then(reportFailure); },
     } : null, [owner.undoReceipt, owner.undoLast, reportFailure]);
-    const onOpen = React.useCallback(() => {
-        if (kind === 'mcp') router.push(SETTINGS_ROUTES.mcp as never);
-        else if (destination.available) router.push(SETTINGS_ROUTES.skills as never);
-    }, [router, destination.available, kind]);
+    const onOpen = React.useCallback(() => openSettings(kind), [openSettings, kind]);
     const [adding, setAdding] = React.useState(false);
     const commands = React.useMemo<readonly CurrentUiContextLocalCommand[]>(() => {
         if (kind !== 'skills') return EMPTY_COMMANDS;
@@ -165,7 +160,7 @@ export function SessionSkillsPane(props: Readonly<{ sessionId: string; serverId?
         <SessionCapabilitiesContent kind={kind} presentation={props.presentation === 'connections' ? 'connections' : embedded ? 'embedded' : 'popover'} model={model} onChange={onChange} undo={undo}
             renderMark={props.presentation === 'connections' ? renderMark : undefined}
             skillDetails={skillDetails} skillSection={skillSection} adding={adding} onAddingChange={setAdding}
-            onRetry={onRetry} onOpen={onOpen} openUnavailableReason={kind === 'skills' ? destination.unavailableLabel : undefined}
+            onRetry={onRetry} onOpen={onOpen} openUnavailableReason={destination.unavailableLabel}
             machineName={machineName} testID={testID} />
         {restart.badge ? <View testID={`${testID}:apply`}>
             <Text variant="meta" style={styles.quiet}>{restart.badge.label}</Text>

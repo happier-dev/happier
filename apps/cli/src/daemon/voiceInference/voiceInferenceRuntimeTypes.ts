@@ -47,6 +47,8 @@ export type VoiceInferenceRuntimeSynthesizeResult = Readonly<{
 
 export type VoiceInferenceRuntimeTranscribeInput = Readonly<{
   requestId: string;
+  /** Reserves transfer-owned decode output before a forked invocation writes to disk. */
+  reserveDecodedAudioPath?: () => string;
   filePath: string;
   inputMimeType: string;
   packId: string;

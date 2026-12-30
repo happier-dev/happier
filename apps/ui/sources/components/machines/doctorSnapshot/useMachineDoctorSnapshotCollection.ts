@@ -31,7 +31,7 @@ export type MachineDoctorSnapshotCollection = Readonly<{
     readMachineDoctorSnapshotState: (target: MachineDoctorSnapshotTarget) => MachineDoctorSnapshotState | null;
     seedCachedMachineDoctorSnapshots: () => void;
     fetchMachineDoctorSnapshotForTarget: (target: MachineDoctorSnapshotTarget) => Promise<void>;
-    fetchMachineDoctorSnapshots: (targets: readonly MachineDoctorSnapshotTarget[]) => Promise<void>;
+    fetchMachineDoctorSnapshots: (targets: readonly MachineDoctorSnapshotTarget[]) => Promise<readonly (readonly [string, MachineDoctorSnapshotState])[]>;
 }>;
 
 function mergeSeededMachineDoctorSnapshots(
@@ -220,7 +220,7 @@ export function useMachineDoctorSnapshotCollection(input: UseMachineDoctorSnapsh
 
     const fetchMachineDoctorSnapshots = React.useCallback(async (targets: readonly MachineDoctorSnapshotTarget[]) => {
         if (targets.length === 0) {
-            return;
+            return [];
         }
         const seenKeys = new Set<string>();
         const entries: Array<{ target: MachineDoctorSnapshotTarget; targetKey: string }> = [];
@@ -256,6 +256,7 @@ export function useMachineDoctorSnapshotCollection(input: UseMachineDoctorSnapsh
         }));
 
         setMachineDoctorSnapshotByTargetKey((prev) => applyMachineDoctorSnapshotResults(prev, results));
+        return results;
     }, [fetchMachineDoctorSnapshot, timeoutMs]);
 
     const fetchMachineDoctorSnapshotForTarget = React.useCallback(async (target: MachineDoctorSnapshotTarget) => {

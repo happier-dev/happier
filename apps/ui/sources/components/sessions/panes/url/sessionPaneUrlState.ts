@@ -1,5 +1,6 @@
 import { RIGHT_SIDEBAR_BUILTIN_TABS, type RightSidebarBuiltInTabId } from '@/components/appShell/rightSidebar/rightSidebarBuiltinTabs';
 import { ScmComparisonSourceSchema, ScmDiffSummaryResultReadInputSchema } from '@happier-dev/protocol/scm';
+import { ScmTurnCheckpointEvidenceModeSchema } from '@happier-dev/protocol/scm/comparison';
 import { isSafeWorkspaceRelativePath } from '@/utils/path/isSafeWorkspaceRelativePath';
 import {
     createPrimarySessionDetailsTerminalTab,
@@ -41,10 +42,13 @@ import type { WorkspaceFileOpenInput } from '@happier-dev/protocol/actions/works
 import { serializeScmReviewTarget } from '@/utils/url/scmReviewTargetUrl';
 import { createWorkspaceFileDetailsTab } from '@/components/appShell/panes/details/fileDetailsTab';
 
+import { createArtifactDetailsTab, readArtifactDetailsResource, type ArtifactDetailsResource } from '@/components/artifacts/artifactDetailsTab';
+import { readArtifactBodyVersionRouteParam } from '@/components/artifacts/artifactViewRoute';
 import { createWorkspaceGalleryDetailsTab, readGalleryDetailsResource, type GalleryDetailsResource } from '@/components/appShell/panes/details/galleryDetailsTab';
 
 export type SessionPaneUrlDetailsTarget =
     | GalleryDetailsResource
+    | ArtifactDetailsResource
     | Readonly<{ kind: 'file'; path: string; anchor?: FileTargetAnchor; anchorSource?: ReviewCommentSource; changes?: SessionScmReviewComparison } & WorkspaceFileLinkView>
     | Readonly<{ kind: 'commit'; sha: string }>
     | (Readonly<{ kind: 'scmReview' }> & SessionScmReviewTarget)
@@ -62,7 +66,7 @@ export type SessionPaneUrlDetailsTarget =
 export const SESSION_PANE_URL_PARAM_KEYS = [
     'right', 'bottom', 'details', 'path', 'sha', 'terminalInstanceId', 'terminalPaneInstanceKey', 'discussionId', 'machineId', 'boardItemId',
     'comparison', 'area', 'comparisonId', 'scmResultId', 'scmResultCwd', 'turnId', 'checkpointReceiptId', 'evidence', 'head', 'base', 'baseOid', 'headOid', 'commit', 'parent', 'view', 'explain', 'pullRequest', 'evidenceSessionId',
-    'fileView', 'fileViewer', 'blame', 'fileOpenAs', 'rootPath', 'galleryScope',
+    'fileView', 'fileViewer', 'filePosition', 'blame', 'fileOpenAs', 'rootPath', 'galleryScope', 'artifactId', 'bodyVersion',
     ...FILE_TARGET_ANCHOR_PARAM_KEYS,
 ] as const;
 export type SessionPaneUrlParamKey = (typeof SESSION_PANE_URL_PARAM_KEYS)[number];
@@ -108,10 +112,9 @@ function parseScmReviewTarget(params: Readonly<Record<string, unknown>>): Sessio
         case 'turnCheckpoint': {
             const turnId = read('turnId');
             const checkpointReceiptId = read('checkpointReceiptId');
-            const evidenceRaw = read('evidence');
-            const evidence = evidenceRaw === 'agent_reported' || evidenceRaw === 'checkpoint' ? evidenceRaw : null;
+            const evidence = ScmTurnCheckpointEvidenceModeSchema.safeParse(read('evidence'));
             if (turnId || checkpointReceiptId) comparison = { kind: 'turnCheckpoint', ...(turnId ? { turnId } : {}),
-                ...(checkpointReceiptId ? { checkpointReceiptId } : {}), ...(evidence ? { evidence } : {}) };
+                ...(checkpointReceiptId ? { checkpointReceiptId } : {}), ...(evidence.success ? { evidence: evidence.data } : {}) };
             break;
         }
         case 'branch': {
@@ -202,6 +205,10 @@ export function parseSessionPaneUrlState(params: Readonly<Record<string, unknown
         details = readGalleryDetailsResource({ kind: 'gallery', scope: readSingleStringParam(params, 'galleryScope'),
             path: readSingleStringParam(params, 'path'), rootPath: readSingleStringParam(params, 'rootPath') });
     }
+    if (detailsRaw === 'artifact') {
+        details = readArtifactDetailsResource({ kind: 'artifact', artifactId: readSingleStringParam(params, 'artifactId'),
+            bodyVersion: readArtifactBodyVersionRouteParam(readSingleStringParam(params, 'bodyVersion')) });
+    }
     if (detailsRaw === 'commit' && shaRaw) {
         details = { kind: 'commit', sha: shaRaw };
     }
@@ -255,9 +262,15 @@ export function serializeSessionPaneUrlState(state: SessionPaneUrlState): Record
         if (state.details.anchor) Object.assign(out, serializeFileTargetAnchor(state.details.anchor, state.details.anchorSource));
         if (state.details.view) out.fileView = state.details.view;
         if (state.details.viewer) out.fileViewer = state.details.viewer;
+        if (state.details.filePosition) out.filePosition = JSON.stringify(state.details.filePosition);
         if (state.details.blame !== undefined) out.blame = state.details.blame ? '1' : '0';
         if (state.details.openAs) out.fileOpenAs = state.details.openAs;
         if (state.details.changes) Object.assign(out, serializeScmReviewTarget({ comparison: state.details.changes }));
+    }
+    if (state.details?.kind === 'artifact') {
+        out.details = 'artifact';
+        out.artifactId = state.details.artifactId;
+        if (state.details.bodyVersion !== undefined) out.bodyVersion = String(state.details.bodyVersion);
     }
     if (state.details?.kind === 'gallery') {
         out.details = 'gallery';
@@ -318,6 +331,7 @@ function readActiveDetailsUrlTarget(
         : null;
 
     if (activeTab.kind === 'gallery') return readGalleryDetailsResource(activeTab.resource);
+    if (activeTab.kind === 'artifact') return readArtifactDetailsResource(activeTab.resource);
 
     if (activeTab.kind === 'file') {
         const path = typeof resource?.path === 'string' ? resource.path : '';
@@ -436,6 +450,9 @@ export function createSessionPaneDetailsTab(
         case 'gallery':
             tab = createWorkspaceGalleryDetailsTab(target);
             break;
+        case 'artifact':
+            tab = createArtifactDetailsTab({ artifactId: target.artifactId, ...(target.bodyVersion === undefined ? {} : { bodyVersion: target.bodyVersion }) });
+            break;
         case 'file': {
             const path = target.path;
             if (isSafeWorkspaceRelativePath(path)) {
@@ -443,6 +460,7 @@ export function createSessionPaneDetailsTab(
                     ...(target.rootPath ? { rootPath: target.rootPath } : {}),
                     ...(target.view ? { view: target.view } : {}),
                     ...(target.viewer ? { viewer: target.viewer } : {}),
+                    ...(target.filePosition ? { filePosition: target.filePosition } : {}),
                     ...(target.blame === undefined ? {} : { blame: target.blame }),
                     ...(target.openAs ? { openAs: target.openAs } : {}),
                 });
@@ -502,12 +520,7 @@ export function createSessionFileDetailsTab(file: Readonly<Omit<WorkspaceFileOpe
 }
 
 export function applySessionPaneUrlState(
-    pane: Readonly<{
-        openRight: AppPaneScopeApi['openRight'];
-        openBottom: (options?: Readonly<{ tabId?: string }>) => void;
-        setBottomTab: (tabId: string) => void;
-        openDetailsTab: AppPaneScopeApi['openDetailsTab'];
-    }>,
+    pane: Pick<AppPaneScopeApi, 'openRight' | 'openBottom' | 'openDetailsTab'>,
     state: SessionPaneUrlState,
     address?: SessionAddress | null,
 ): void {
@@ -515,8 +528,7 @@ export function applySessionPaneUrlState(
         pane.openRight({ tabId: state.rightTabId, present: false });
     }
     if (state.bottomTabId) {
-        pane.openBottom({ tabId: state.bottomTabId });
-        pane.setBottomTab(state.bottomTabId);
+        pane.openBottom({ tabId: state.bottomTabId, present: false });
     }
 
     if (!state.details) return;
@@ -531,42 +543,27 @@ export function applySessionPaneUrlState(
 }
 
 export function reconcileSessionPaneScopeFromUrlState(
-    pane: Readonly<{
-        openRight: AppPaneScopeApi['openRight'];
-        closeRight: () => void;
-        openBottom: (options?: Readonly<{ tabId?: string }>) => void;
-        closeBottom: () => void;
-        setBottomTab: (tabId: string) => void;
-        openDetailsTab: AppPaneScopeApi['openDetailsTab'];
-        closeDetails: () => void;
-    }>,
+    pane: Pick<AppPaneScopeApi, 'openRight' | 'closeRight' | 'openBottom' | 'closeBottom' | 'openDetailsTab' | 'closeDetails'>,
     state: SessionPaneUrlState | null,
     address?: SessionAddress | null,
 ): void {
-    if (state?.rightTabId) {
-        pane.openRight({ tabId: state.rightTabId, present: false });
-    } else {
-        pane.closeRight();
-    }
-
-    if (state?.bottomTabId) {
-        pane.openBottom({ tabId: state.bottomTabId });
-        pane.setBottomTab(state.bottomTabId);
-    } else {
-        pane.closeBottom();
-    }
-
-    if (state?.details) {
-        applySessionPaneUrlState(pane, { details: state.details }, address);
-    } else {
-        pane.closeDetails();
-    }
+    if (!state?.rightTabId) pane.closeRight({ present: false });
+    if (!state?.bottomTabId) pane.closeBottom({ present: false });
+    if (state) applySessionPaneUrlState(pane, state, address);
+    if (!state?.details) pane.closeDetails();
 }
 
+type SessionDetailsHref = `/session/${string}/details?${string}`;
+
 /** The Session details link for one Details tab, or null when a link cannot name it (a contributed tab). */
-export function buildSessionDetailsTabHref(input: Readonly<{ sessionId: string; serverId?: string | null; tab: DetailsTab }>): string | null {
-    const details = readActiveDetailsUrlTarget([input.tab], input.tab.key);
-    return details ? buildSessionDetailsHref({ sessionId: input.sessionId, serverId: input.serverId, details }) : null;
+export function buildSessionDetailsTabHref(input: Readonly<{
+    sessionId: string;
+    serverId?: string | null;
+    tab: DetailsTab;
+    sourcePaneScopeId?: string;
+}>): SessionDetailsHref | null {
+    const params = buildActiveDetailsRouteParams([input.tab], input.tab.key, undefined, input.sourcePaneScopeId);
+    return params.details ? formatSessionDetailsHref(input, params) : null;
 }
 
 /**
@@ -577,11 +574,16 @@ export function buildSessionDetailsHref(input: Readonly<{
     sessionId: string;
     serverId?: string | null;
     details: SessionPaneUrlDetailsTarget;
-}>): string {
+}>): SessionDetailsHref {
+    return formatSessionDetailsHref(input, serializeSessionPaneUrlState({ details: input.details }));
+}
+
+function formatSessionDetailsHref(
+    input: Readonly<{ sessionId: string; serverId?: string | null }>,
+    params: Readonly<Record<string, string>>,
+): SessionDetailsHref {
     const query = new URLSearchParams();
     if (input.serverId) query.set('serverId', input.serverId);
-    for (const [key, value] of Object.entries(serializeSessionPaneUrlState({ details: input.details }))) {
-        query.set(key, value);
-    }
+    for (const [key, value] of Object.entries(params)) query.set(key, value);
     return `/session/${encodeURIComponent(input.sessionId)}/details?${query.toString()}`;
 }

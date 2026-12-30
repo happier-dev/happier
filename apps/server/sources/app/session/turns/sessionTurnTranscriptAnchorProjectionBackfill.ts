@@ -1,5 +1,5 @@
 import type { Prisma } from "@prisma/client";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { storageSql } from "@/storage/storageSql";
 
@@ -72,6 +72,16 @@ export async function backfillSessionTurnTranscriptAnchorProjectionPage(params: 
         ...(params.afterId === undefined ? {} : { afterId: params.afterId }),
         limit,
     });
+    return await writeProjectionRows({ db: params.db, sessionId: params.sessionId, rows, limit });
+}
+
+async function writeProjectionRows(params: Readonly<{
+    db: BackfillClient;
+    sessionId: string;
+    rows: readonly SessionTurnTranscriptAnchorProjectionRow[];
+    limit: number;
+}>) {
+    const { rows, limit } = params;
     let updated = 0;
 
     if (rows.length > 1 && typeof params.db.$executeRaw === "function") {
@@ -145,10 +155,17 @@ export async function backfillSessionTurnTranscriptAnchorProjectionPage(params: 
  * contains only predecessor rows; interrupted requests resume on their next read.
  */
 export async function ensureSessionTurnTranscriptAnchorProjection(sessionId: string, signal?: AbortSignal): Promise<void> {
+    const limit = resolvePageLimit(undefined);
     let afterId: string | undefined;
     while (true) {
         signal?.throwIfAborted();
-        const page = await inTx(tx => backfillSessionTurnTranscriptAnchorProjectionPage({ db: tx, sessionId, afterId }));
+        const rows = await inReadSnapshot(tx => readProjectionRows({ db: tx, sessionId, afterId, limit }), {
+            singleStatementRead: true,
+            signal,
+        });
+        signal?.throwIfAborted();
+        if (rows.length === 0) return;
+        const page = await inTx(tx => writeProjectionRows({ db: tx, sessionId, rows, limit }));
         signal?.throwIfAborted();
         if (page.nextAfterId === null) return;
         afterId = page.nextAfterId;

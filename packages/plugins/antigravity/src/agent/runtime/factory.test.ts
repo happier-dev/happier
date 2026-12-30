@@ -32,8 +32,8 @@ const prepared = <Values extends Record<string, string>>(values: Values) =>
 
 /** The model check prepares its launch the way the host does, then picks agy's sign-in from what that left. */
 async function selectPreflightMethod(values: Record<string, string>, version: string) {
-  const launch = await ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS.prepareLaunchEnvironment({ environment: values });
-  const environment = Object.fromEntries(Object.entries(launch.environment).filter(([key]) => !launch.unset.includes(key)));
+  const { launchEnvironment } = ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS.catalogs.projectLaunchProfile(values);
+  const environment = Object.fromEntries(Object.entries(launchEnvironment.values).filter(([key]) => !launchEnvironment.unset.includes(key)));
   return ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS.catalogs.selectAuthentication({
     initializeResult: { agentInfo: { version } },
     probe: {
@@ -136,12 +136,14 @@ it('passes a user GEMINI_HOME to native agy as its profile directory', async () 
 });
 
 it('isolates a connected Google account in its materialized profile and requires agy 1.5.16 before any Session', async () => {
-  const opened = await openAll(prepared({ AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', GEMINI_HOME: '/accounts/a/gemini-home' }),
-    { GEMINI_HOME: '/user/custom-gemini' });
+  const selected = prepared({ AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', GEMINI_HOME: '/accounts/a/gemini-home' });
+  const opened = await openAll(selected, { GEMINI_HOME: '/user/custom-gemini' });
+  const args = ['--gemini-dir', '/accounts/a/gemini-home', '--app-data-dir', 'antigravity-cli'];
+  expect(ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS.catalogs.projectLaunchProfile(selected)).toMatchObject({
+    commandArgsSuffix: args, launchEnvironment: { values: selected, unset: [] },
+  });
   for (const { launchEnvironment, options } of opened) {
-    expect(options.transport).toMatchObject({
-      args: ['acp', '--gemini-dir', '/accounts/a/gemini-home', '--app-data-dir', 'antigravity-cli'],
-    });
+    expect(options.transport).toMatchObject({ args: ['acp', ...args] });
     expect(launchEnvironment?.values.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1');
     expect(launchEnvironment?.unset).not.toContain('AGY_CLI_FORCE_FILE_TOKEN_STORAGE');
     expect(selectMethod(options, '1.5.16')).toBeNull();
@@ -230,7 +232,7 @@ it.each([
   ['agent executor error: You have exhausted your quota on this model.', 'usage_limit', 'You have exhausted your quota on this model.'],
   // Observed live (agy acp, 2026-11-27).
   ['Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 142h7m6s.', 'usage_limit', 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 142h7m6s.'],
-  ['agent executor error: generating and executing: Error 429, Message: Resource has been exhausted., Status: RESOURCE_EXHAUSTED, Details: []', 'usage_limit', 'Resource has been exhausted.'],
+  ['agent executor error: generating and executing: Error 429, Message: Resource has been exhausted., Status: RESOURCE_EXHAUSTED, Details: []', 'rate_limit', 'Resource has been exhausted.'],
   // Observed live (agy acp, 2026-11-27, new account): the whole reply was "\n⚠ Verification required\n".
   ['Verification required', 'authentication_required', 'Verification required'],
   ["Your organization's prepaid balance is insufficient. Contact your administrator to add funds.", 'plan', "Your organization's prepaid balance is insufficient. Contact your administrator to add funds."],
@@ -394,14 +396,14 @@ const RECORDED_NOT_FOUND_ERROR = 'Agent execution terminated due to error.\u0012
 const TERMINATED_CHUNK = '\n⚠ Agent execution terminated due to error.\n';
 
 it('marks an upstream 404 after the model answered as continuable, and only that', async () => {
-  const project = async (steps: ReadonlyArray<readonly [number, string]>, turnText: string) => withConversationStore(steps, async (geminiHome) => {
+  const project = async (steps: ReadonlyArray<readonly [number, string]>, turnText: string, segment = TERMINATED_CHUNK) => withConversationStore(steps, async (geminiHome) => {
     const [{ options }] = await openAll({}, { GEMINI_HOME: geminiHome }) as [Opened];
-    return options.definition?.sessionUpdates?.projectOutputDiagnostic?.(TERMINATED_CHUNK, { providerSessionId: 'native-session', turnText }) as
+    return options.definition?.sessionUpdates?.projectOutputDiagnostic?.(segment, { providerSessionId: 'native-session', turnText }) as
       { details?: Record<string, unknown> } | null | undefined;
   });
   // After a mid-turn steer; agy may append a bookkeeping step after the error (observed: type 101).
   const afterSteer = await project([[14, 'user input'], [15, 'partial answer'], [14, 'steer'], [ERROR_STEP, RECORDED_NOT_FOUND_ERROR], [101, 'trailing']],
-    `Here is the first part.${TERMINATED_CHUNK}`);
+    `Here is the first part.${TERMINATED_CHUNK}`, `Here is the first part.${TERMINATED_CHUNK}`);
   expect(afterSteer?.details).toMatchObject({ turnFailureContinuation: true, failureCause: { failureReason: 'unclassified_provider_error' } });
   // Before the model answered: an unknown or unentitled model, never continued.
   expect((await project([[14, 'user input'], [ERROR_STEP, RECORDED_NOT_FOUND_ERROR]], TERMINATED_CHUNK))?.details)

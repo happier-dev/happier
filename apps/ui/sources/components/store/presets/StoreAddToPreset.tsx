@@ -42,7 +42,7 @@ const NO_CHOSEN_MACHINES: ReadonlySet<string> = new Set();
 const NO_RECIPE_COMMANDS: readonly CurrentUiContextLocalCommand[] = [];
 
 /** A preset's one line: what it sets up, in the receipt's own words (the Setup tab says it the same way). */
-export function describeStorePreset(preset: OpenedManagedMachinePresetV1): string {
+export function describeStorePreset(preset: Pick<OpenedManagedMachinePresetV1, 'setup'>): string {
   return describeMachineSetup(preset.setup)
     .map((fact) =>
       t('machinePresets.setup.fact', { label: fact.label, value: fact.value }),
@@ -87,11 +87,9 @@ export function StoreAddToPresetButton(
 ) {
   const { theme } = useUnistyles();
   const [open, setOpen] = React.useState(false);
-  // Demand is sticky once opened, so reopening the menu shows the held list instead of a fresh wait.
-  const [demanded, setDemanded] = React.useState(false);
   const serverIds = React.useMemo(
-    () => (demanded && props.serverId ? [props.serverId] : NO_SERVERS),
-    [demanded, props.serverId],
+    () => (open && props.serverId ? [props.serverId] : NO_SERVERS),
+    [open, props.serverId],
   );
   const presets = useStorePresets(serverIds, { paged: true });
   const { loadMore } = presets;
@@ -127,10 +125,10 @@ export function StoreAddToPresetButton(
       ...choices.map((choice) => ({
         id: choice.preset.id,
         testID: `${props.testID}.preset.${choice.preset.id}`,
-        title: choice.preset.name,
-        subtitle: choice.contains
+        title: choice.title,
+        subtitle: choice.unavailableReason ?? (choice.contains
           ? t('capabilities.store.softwarePage.alreadyInPreset')
-          : describeStorePreset(choice.preset) || undefined,
+          : describeStorePreset(choice.preset) || undefined),
         icon: (
           <ManagedPresetMark
             serverId={choice.serverId}
@@ -138,7 +136,7 @@ export function StoreAddToPresetButton(
             size={MANAGED_PROVISIONER_MARK_SIZE.row}
           />
         ),
-        disabled: choice.contains,
+        disabled: !choice.openedPreset || choice.contains,
         category: 'presets',
       })),
       ...(hasMore ? [{
@@ -172,16 +170,12 @@ export function StoreAddToPresetButton(
     [runOn],
   );
   const waiting =
-    demanded && (!state || (state.loading && state.value == null));
+    open && (!state || (state.loading && state.value == null));
   const presetsUnavailable = waiting || (!!state?.error && !hasMore);
   const visibleItems = React.useMemo(() => presetsUnavailable
     ? items.filter((entry) => entry.id === NEW_PRESET || entry.category === 'machines')
     : items, [items, presetsUnavailable]);
   const disabled = !props.item || (!props.serverId && !runOn);
-  const onOpenChange = React.useCallback((next: boolean) => {
-    if (next) setDemanded(true);
-    setOpen(next);
-  }, []);
   const { name, onChoose, serverId } = props;
   const newPreset = React.useMemo<StorePresetChoice | null>(() => serverId
     ? { serverId, preset: null, itemName: name }
@@ -196,7 +190,7 @@ export function StoreAddToPresetButton(
       return;
     }
     const choice = choices.find((entry) => entry.preset.id === id);
-    if (choice && !choice.contains) onChoose({ serverId: choice.serverId, preset: choice.preset, itemName: name });
+    if (choice?.openedPreset && !choice.contains) onChoose({ serverId: choice.serverId, preset: choice.openedPreset, itemName: name });
   }, [choices, name, newPreset, nextPage, onChoose, runOn]);
   const recipeCommands = React.useMemo<readonly CurrentUiContextLocalCommand[]>(() => {
     if (!runOn || disabled) return NO_RECIPE_COMMANDS;
@@ -204,7 +198,7 @@ export function StoreAddToPresetButton(
     const openCommand = {
       key: `plugin.setup.open:${commandScope}`,
       title: `${runOn.title}: ${name}`,
-      invoke: () => onOpenChange(true),
+      invoke: () => setOpen(true),
     };
     if (!open) return [openCommand];
     return [openCommand, ...visibleItems.filter((entry) => !entry.disabled && (entry.id !== NEW_PRESET || newPreset)).map((entry) => {
@@ -222,13 +216,13 @@ export function StoreAddToPresetButton(
         invoke,
       };
     })];
-  }, [disabled, name, newPreset, onOpenChange, onSelect, open, runOn, visibleItems]);
+  }, [disabled, name, newPreset, onSelect, open, runOn, visibleItems]);
   useCurrentUiContextLocalCommands(recipeCommands, { contextKey: runOn?.commandScope });
   return (
     <DropdownMenu
       testID={`${props.testID}.menu`}
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={setOpen}
       items={visibleItems}
       {...(categoryTitles ? { categoryTitles } : {})}
       emptyLabel={null}

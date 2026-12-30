@@ -10,9 +10,7 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { buildSessionListServerScopedRowKey } from '@/sync/domains/session/listing/sessionListKeyNormalization';
 import { readSessionListRowWorkStatus } from '@/sync/domains/session/listing/sessionListAttentionPlacement';
 import { useSessionListRenderableWithServerScope, useSessionListRowRenderablesForItems, useSessionListRowsByServerId } from './hooks';
-import type { AutomationDefinition } from '@/sync/domains/automations/automationTypes';
 import {
-    useEnabledAutomationsCountForSession,
     useOpenApprovalArtifactsForSession,
     useTranscriptApprovalArtifactsForSession,
     useOpenApprovalSessionReferences,
@@ -70,40 +68,6 @@ function approvalBody(sessionId: string, actionId: string) {
     };
 }
 
-type AutomationFixture = Readonly<{
-    id: string;
-    name?: string;
-    description?: string | null;
-    enabled?: boolean;
-    targetType: AutomationDefinition['targetType'];
-    templateVersion?: number;
-    lastRunAt?: number | null;
-    createdAt?: number;
-    updatedAt?: number;
-    assignments?: AutomationDefinition['assignments'];
-    linkedExistingSessionId?: string | null;
-}>;
-
-function automation(params: AutomationFixture): AutomationDefinition {
-    const templateVersion = params.templateVersion ?? 1;
-    return {
-        id: params.id,
-        name: params.name ?? params.id,
-        description: params.description ?? null,
-        enabled: params.enabled ?? true,
-        triggers: [],
-        targetType: params.targetType,
-        existingSessionId: params.linkedExistingSessionId ?? null,
-        templateVersion,
-        lastRunAt: params.lastRunAt ?? null,
-        createdAt: params.createdAt ?? 1,
-        updatedAt: params.updatedAt ?? 1,
-        assignments: params.assignments ?? [],
-        detail: { kind: 'unloaded', templateVersion },
-        linkedExistingSessionId: params.linkedExistingSessionId ?? null,
-    };
-}
-
 afterEach(() => {
     standardCleanup();
 });
@@ -117,7 +81,7 @@ describe('useOpenApprovalSessionReferences', () => {
         const retained = Array.from({ length: 139 }, (_, index) => make(index));
         const presentations = [] as const;
         publishApprovalTestState({ isDataReady: true, artifacts: Object.fromEntries(retained.map(row => [row.id, row])) });
-        const admit = vi.spyOn(approvalAdmission, 'approvalArtifactBodyMatchesHeaderV1');
+        const admit = vi.spyOn(approvalAdmission, 'readApprovalArtifactAdmissionV1');
         try {
             const hook = await renderHook(() => ({ open: useOpenApprovalArtifactsForSession(target),
                 references: useOpenApprovalSessionReferences(),
@@ -473,73 +437,6 @@ describe('session detail scoped projections', () => {
             });
 
             expect(hook.getCurrent()).toBe(first);
-            expect(renderCount).toBe(1);
-
-            await hook.unmount();
-        } finally {
-            storage.setState(previousState);
-        }
-    });
-
-    it('counts enabled automations for one session without subscribing to the global sorted automation list', async () => {
-        const previousState = storage.getState();
-        try {
-            publishApprovalTestState((state) => ({
-                ...state,
-                isDataReady: true,
-                automations: {
-                    enabled: automation({
-                        id: 'enabled',
-                        enabled: true,
-                        targetType: 'existingSession',
-                        linkedExistingSessionId: 'session-a',
-                    }),
-                    plain: automation({
-                        id: 'plain',
-                        enabled: true,
-                        targetType: 'existingSession',
-                        linkedExistingSessionId: 'session-a',
-                    }),
-                    disabled: automation({
-                        id: 'disabled',
-                        enabled: false,
-                        targetType: 'existingSession',
-                        linkedExistingSessionId: 'session-a',
-                    }),
-                    other: automation({
-                        id: 'other',
-                        enabled: true,
-                        targetType: 'existingSession',
-                        linkedExistingSessionId: 'session-b',
-                    }),
-                },
-            }));
-
-            let renderCount = 0;
-            const hook = await renderHook(() => {
-                renderCount += 1;
-                return useEnabledAutomationsCountForSession('session-a');
-            }, {
-                flushOptions: { cycles: 1, turns: 4 },
-            });
-
-            expect(hook.getCurrent()).toBe(2);
-            expect(renderCount).toBe(1);
-
-            await act(async () => {
-                publishApprovalTestState((state) => ({
-                    ...state,
-                    automations: {
-                        ...state.automations,
-                        other: {
-                            ...state.automations.other,
-                            updatedAt: 2,
-                        },
-                    },
-                }));
-            });
-
-            expect(hook.getCurrent()).toBe(2);
             expect(renderCount).toBe(1);
 
             await hook.unmount();

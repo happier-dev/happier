@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Message } from '@happier-dev/session-core/messages';
 import { matchFindText } from '@happier-dev/plugin-ui/presentation';
 import type { TranscriptJumpResult, TranscriptJumpTarget } from '../viewport/jump/transcriptJumpTargetTypes';
-import { createTranscriptFindModel } from './useTranscriptFind';
+import type { TranscriptForkMessageMetadataById } from '../chatListTypes';
+import { createTranscriptFindModel, type TranscriptFindMatch } from './useTranscriptFind';
 import { revealTranscriptFindMatch } from './revealTranscriptFindMatch';
 import { createDeferred } from '@/dev/testkit';
 
@@ -115,8 +116,8 @@ describe('transcript Find model', () => {
         clearance = 102;
         await reveal();
         expect(aligns).toEqual([
-            { kind: 'reveal', clearancePx: 64, focusTestId: 'find-match-current' },
-            { kind: 'reveal', clearancePx: 102, focusTestId: 'find-match-current' },
+            { kind: 'reveal', clearancePx: 64, focusTestId: 'find-match-current', focusFallbackTestId: 'find-match-current-file' },
+            { kind: 'reveal', clearancePx: 102, focusTestId: 'find-match-current', focusFallbackTestId: 'find-match-current-file' },
         ]);
     });
     it.each([{ stopped: false, jumps: 2 }, { stopped: true, jumps: 1 }])(
@@ -142,6 +143,41 @@ describe('transcript Find model', () => {
         model.setQuery('graph');
         expect(model.status).toMatchObject({ total: 0, coverage: 'complete' });
     });
+    it.each(['already loaded', 'loaded on demand'] as const)('opens a fork search result on its own message with the same sequence and text as an ancestor (%s)', async (mode) => {
+        const query = 'same search text';
+        const ancestor = message('ancestor-hit', query, 4);
+        const child = message('child-hit', query, 4);
+        const sessionId = 'fork-session';
+        const forkMessageMetadataById = {
+            [ancestor.id]: { originSessionId: 'ancestor-session', isReadOnlyContext: true },
+            [child.id]: { originSessionId: sessionId, isReadOnlyContext: false },
+        } satisfies TranscriptForkMessageMetadataById;
+        const initiallyLoaded = mode === 'already loaded';
+        let messages = initiallyLoaded ? [ancestor, child] : [ancestor];
+        const target = { kind: 'seq', seq: 4 } as const;
+        const loadedTargets: TranscriptJumpTarget[] = [];
+        const revealed: string[] = [];
+        const input = {
+            sequenceScope: { sessionId, forkMessageMetadataById },
+            readCorpus: () => ({ messages, history: { isLoaded: true, hasOlder: !initiallyLoaded, isLoadingOlder: false } }),
+            loadPage: null,
+            jumpToTarget: async (requested: TranscriptJumpTarget): Promise<TranscriptJumpResult> => {
+                loadedTargets.push(requested);
+                messages = [ancestor, child];
+                return { status: 'window-rendered', target: requested, windowId: 'fork-window' };
+            },
+            reveal: async (match: TranscriptFindMatch) => { revealed.push(match.messageId); },
+        };
+        const model = createTranscriptFindModel(input);
+        try {
+            await model.applySeed({ query, options: { matchCase: false, regex: false }, target });
+            expect({ loadedTargets, revealed, current: model.getOverview().currentMessageId }).toEqual({
+                loadedTargets: initiallyLoaded ? [] : [{ ...target, exact: true }], revealed: [child.id], current: child.id,
+            });
+            expect(model.getOverview().messageIds).toEqual([ancestor.id, child.id]);
+        } finally { model.dispose(); }
+    });
+
     it('resolves a History seed outside the loaded window before selecting its addressed match', async () => {
         let messages = [message('first', 'needle', 20)];
         const revealed: string[] = [];
@@ -162,23 +198,92 @@ describe('transcript Find model', () => {
         expect(revealed).toEqual(['target']);
         expect(model.status).toMatchObject({ kind: 'results', current: 1, total: 2 });
     });
-    it.each([{ status: 'not-found', reason: 'exhausted' }, { status: 'aborted' }] satisfies TranscriptJumpResult[])(
-        'keeps Find open on the query when the seed jump is $status', async (result) => {
-            const revealed: string[] = [];
-            const model = createTranscriptFindModel({
-                readCorpus: () => ({ messages: [message('loaded', 'needle')],
-                    history: { isLoaded: true, hasOlder: false, isLoadingOlder: false } }),
-                loadPage: null, jumpToTarget: async () => result,
-                reveal: async (match) => { revealed.push(match.messageId); },
-            });
-            model.applySeed({ query: 'needle', options: { matchCase: false, regex: false },
-                target: { kind: 'route-message-id', routeMessageId: 'missing' } });
-            await model.settled();
-            expect(model.getSnapshot()).toMatchObject({ open: true, query: 'needle' });
-            expect(model.status).toMatchObject({ kind: 'results', current: 1, total: 1 });
-            expect(revealed).toEqual(['loaded']);
+    it('reveals the exact Memory hit when the cold transcript hydrates after an unavailable jump', async () => {
+        const query = 'lastbamberwren';
+        let messages: Message[] = [];
+        const revealed: string[] = [];
+        const model = createTranscriptFindModel({
+            readCorpus: () => ({ messages, history: { isLoaded: messages.length > 0, hasOlder: false, isLoadingOlder: false } }),
+            loadPage: null,
+            jumpToTarget: async (target) => {
+                expect(target).toEqual({ kind: 'seq', seq: 1, exact: true });
+                return { status: 'not-found', reason: 'unavailable' };
+            },
+            reveal: async (match) => { revealed.push(match.messageId); },
         });
-    it.each(['query', 'close', 'stop'] as const)('does not publish a late seed landing after a newer %s intent', async (intent) => {
+        await model.applySeed({ query, options: { matchCase: false, regex: false }, target: { kind: 'seq', seq: 1 } });
+
+        messages = [message('other-hit', query, 2)];
+        model.refresh();
+        await model.settled();
+        expect(revealed).toEqual([]);
+        expect(model.getSnapshot()).toMatchObject({ seedUnavailable: true, status: { current: null, total: 1 } });
+
+        messages = [message('addressed-hit', query, 1), ...messages];
+        model.refresh();
+        await model.settled();
+        expect(revealed).toEqual(['addressed-hit']);
+        expect(model.getOverview().currentMessageId).toBe('addressed-hit');
+        expect(model.getSnapshot()).toMatchObject({ seedUnavailable: false, status: { current: 1, total: 2 } });
+    });
+    it('keeps a deleted History hit unselected until Next is pressed', async () => {
+        const revealed: string[] = [];
+        const model = createTranscriptFindModel({
+            readCorpus: () => ({ messages: [message('loaded', 'needle')],
+                history: { isLoaded: true, hasOlder: false, isLoadingOlder: false } }),
+            loadPage: null,
+            jumpToTarget: async () => ({ status: 'not-found', reason: 'exhausted' }),
+            reveal: async (match) => { revealed.push(match.messageId); },
+        });
+        await model.applySeed({ query: 'needle', options: { matchCase: false, regex: false },
+            target: { kind: 'route-message-id', routeMessageId: 'deleted' } });
+        expect(revealed).toEqual([]);
+        model.refresh();
+        await model.revealCurrent();
+        expect(revealed).toEqual([]);
+        expect(model.getOverview().currentMessageId).toBeNull();
+        expect(model.getSnapshot()).toMatchObject({
+            open: true, query: 'needle', seedUnavailable: true,
+            status: { kind: 'results', current: null, total: 1, coverage: 'complete' },
+        });
+
+        model.step(1);
+        await model.settled();
+        expect(revealed).toEqual(['loaded']);
+        expect(model.getSnapshot()).toMatchObject({ seedUnavailable: false, status: { current: 1, total: 1 } });
+    });
+    it('keeps a stopped History hit unselected after a late load until Previous is pressed', async () => {
+        const jump = createDeferred<TranscriptJumpResult>();
+        let signal: AbortSignal | undefined;
+        let messages = [message('first', 'needle', 1), message('last', 'needle', 3)];
+        const revealed: string[] = [];
+        const target = { kind: 'route-message-id', routeMessageId: 'target' } as const;
+        const model = createTranscriptFindModel({
+            readCorpus: () => ({ messages, history: { isLoaded: true, hasOlder: true, isLoadingOlder: false } }),
+            loadPage: null,
+            jumpToTarget: (_target, context) => { signal = context.signal; return jump.promise; },
+            reveal: async (match) => { revealed.push(match.messageId); },
+        });
+        const opening = model.applySeed({ query: 'needle', options: { matchCase: false, regex: false }, target });
+        model.stop();
+        expect(signal?.aborted).toBe(true);
+        messages = [messages[0]!, message('target', 'needle', 2), messages[1]!];
+        model.refresh();
+        jump.resolve({ status: 'scrolled', target });
+        await opening;
+        expect(revealed).toEqual([]);
+        expect(model.getOverview().currentMessageId).toBeNull();
+        expect(model.getSnapshot()).toMatchObject({
+            open: true, query: 'needle', seedUnavailable: true,
+            status: { kind: 'results', current: null, total: 3 },
+        });
+
+        model.step(-1);
+        await model.settled();
+        expect(revealed).toEqual(['last']);
+        expect(model.getSnapshot()).toMatchObject({ seedUnavailable: false, status: { current: 3, total: 3 } });
+    });
+    it.each(['query', 'close'] as const)('does not publish a late seed landing after a newer %s intent', async (intent) => {
         let finish: (result: TranscriptJumpResult) => void = () => {};
         let messages = [message('loaded', 'different')];
         const revealed: string[] = [];
@@ -191,7 +296,7 @@ describe('transcript Find model', () => {
         });
         model.applySeed({ query: 'needle', options: { matchCase: false, regex: false }, target });
         if (intent === 'query') model.setQuery('different');
-        else model[intent]();
+        else model.close();
         messages = [message('target', 'needle'), ...messages];
         finish({ status: 'scrolled', target });
         await model.settled();
@@ -199,27 +304,25 @@ describe('transcript Find model', () => {
         expect(model.getSnapshot().open).toBe(intent !== 'close');
         expect(model.query).toBe(intent === 'query' ? 'different' : 'needle');
     });
-    it('keeps a travelling target pending until its source row arrives instead of revealing an unrelated match', async () => {
+    it('reveals only the addressed History hit when its row arrives after the jump settles', async () => {
         let messages = [message('first', 'needle', 1)];
-        let finish: (result: TranscriptJumpResult) => void = () => {};
         const revealed: string[] = [];
+        const target = { kind: 'route-message-id', routeMessageId: 'target' } as const;
         const model = createTranscriptFindModel({
             readCorpus: () => ({ messages, history: { isLoaded: true, hasOlder: true, isLoadingOlder: false } }),
             loadPage: null,
-            jumpToTarget: () => new Promise<TranscriptJumpResult>((resolve) => { finish = resolve; }),
+            jumpToTarget: async () => ({ status: 'window-rendered', target, windowId: 'history-window' }),
             reveal: async (match) => { revealed.push(match.messageId); },
         });
-        model.applySeed({ query: 'needle', options: { matchCase: false, regex: false },
-            target: { kind: 'route-message-id', routeMessageId: 'target' } });
-        model.refresh();
+        await model.applySeed({ query: 'needle', options: { matchCase: false, regex: false }, target });
+        expect(model.status).toMatchObject({ kind: 'results', current: null, total: 1 });
         expect(revealed).toEqual([]);
-        expect(model.status).toMatchObject({ kind: 'searching', total: 1 });
         messages = [...messages, message('target', 'needle', 2)];
         model.refresh();
-        finish({ status: 'scrolled', target: { kind: 'route-message-id', routeMessageId: 'target' } });
         await model.settled();
         expect(revealed).toEqual(['target']);
         expect(model.status).toMatchObject({ current: 2, total: 2 });
+        expect(model.getSnapshot().seedUnavailable).not.toBe(true);
     });
     it('re-matches only changed messages when a long transcript gains an arrival or an older page', async () => {
         let messages = Array.from({ length: 2000 }, (_, index) => message(`row-${index}`, index % 100 === 0 ? 'needle' : 'plain', index + 10));

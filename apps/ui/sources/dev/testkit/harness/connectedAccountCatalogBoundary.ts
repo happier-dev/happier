@@ -24,7 +24,8 @@ export type ConnectedPurposeCatalogHttpBoundary = {
 
 /** HTTP row/CAS boundary; catalog parsing, Account admission and publication stay real. */
 export function createConnectedPurposeCatalogHttpBoundary(options: Readonly<{
-    initialValue?: ConnectedPurposeCatalogV1;
+    /** `absent`: a new Account, whose Home has no row yet. */
+    initialValue?: ConnectedPurposeCatalogV1 | 'absent';
     mode?: 'plain' | 'e2ee';
     material?: AccountScopedCryptoMaterial | null;
     settingsRequest?: (url: string | URL | Request, init?: RequestInit) => Promise<Response>;
@@ -32,8 +33,10 @@ export function createConnectedPurposeCatalogHttpBoundary(options: Readonly<{
     const path = `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`;
     const mode = options.mode ?? 'plain';
     const material = options.material ?? null;
-    let value = ConnectedPurposeCatalogV1Schema.parse(options.initialValue ?? { v: 1, bindings: [] });
-    let revision = 1;
+    let value = ConnectedPurposeCatalogV1Schema.parse(!options.initialValue || options.initialValue === 'absent'
+        ? { v: 1, bindings: [] } : options.initialValue);
+    let revision: number | 'absent' = options.initialValue === 'absent' ? 'absent' : 1;
+    const nextRevision = () => revision === 'absent' ? 0 : revision + 1;
     let content: ConnectedAccountCatalogRowMutationV1['content'] = sealConnectedAccountCatalogContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, record: { key: 'purposes', value }, mode, material });
     const writes: ConnectedAccountCatalogRowMutationV1[] = [];
     return {
@@ -43,11 +46,13 @@ export function createConnectedPurposeCatalogHttpBoundary(options: Readonly<{
         replace(next: ConnectedPurposeCatalogV1) {
             value = ConnectedPurposeCatalogV1Schema.parse(next);
             content = sealConnectedAccountCatalogContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, record: { key: 'purposes', value }, mode, material });
-            revision += 1;
+            revision = nextRevision();
         },
         async handle(url: string | URL | Request, init?: RequestInit): Promise<Response | null> {
             if (new URL(String(url)).pathname !== path) return null;
-            if (init?.method !== 'POST') return Response.json({ status: 'present', revision, content });
+            if (init?.method !== 'POST') {
+                return Response.json(revision === 'absent' ? { status: 'absent' } : { status: 'present', revision, content });
+            }
             const input = ConnectedAccountCatalogRowMutationV1Schema.parse(JSON.parse(String(init.body)));
             writes.push(input);
             if (input.expectedRevision !== revision) return Response.json({ status: 'conflict', revision });
@@ -71,7 +76,7 @@ export function createConnectedPurposeCatalogHttpBoundary(options: Readonly<{
             }
             value = opened.record.value;
             content = input.content;
-            revision += 1;
+            revision = nextRevision();
             return Response.json({ status: 'updated', revision, cursor: revision,
                 ...(settingsVersion === undefined ? {} : { settingsVersion }) });
         },

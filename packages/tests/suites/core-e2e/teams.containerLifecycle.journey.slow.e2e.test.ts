@@ -16,11 +16,12 @@ import { ManagedAcceptedV1Schema, ManagedDeleteOutputV1Schema, ManagedListOutput
 import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
 import { projectBundledPluginUiDeclaration } from '../../../../apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
+import { openResourceDataKeyEnvelope, readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
 import { repoRootDir } from '../../src/testkit/paths';
-import { waitFor } from '../../src/testkit/timing';
+import { sleep, waitFor } from '../../src/testkit/timing';
 
 let fixture: TeamSetupFFixture | undefined;
 let postgres: Awaited<ReturnType<typeof startDatabaseWorkbenchPostgres>> | undefined;
@@ -150,12 +151,13 @@ it('TH.J5 creates and archives a Team and lets its member delete their own conta
     provider: { pluginId: 'happier.devcontainer', localId: 'devcontainer' }, schemaVersion: 1,
     name: 'Member container', choices: { runtime: 'docker', configuration: {
       // Install the fixture Home CA as the image user, just as the native Docker journey does.
-      kind: 'image', image: process.env.HAPPIER_TEST_SANDBOX_IMAGE?.trim()
-        || 'docker.io/library/buildpack-deps@sha256:5bac6b3020afcf0358de87990605d5dc4c3f060629381912266b9b9278375af3',
+      // The script needs Debian's certificate tool, which the shared sandbox test image doesn't have.
+      kind: 'image', image: 'docker.io/library/buildpack-deps@sha256:5bac6b3020afcf0358de87990605d5dc4c3f060629381912266b9b9278375af3',
       setupScript: `printf '%s' '${ca}' | base64 -d > /usr/local/share/ca-certificates/happier-fixture.crt && update-ca-certificates`,
     } },
   } };
-  const sealed = sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee', content,
+  const sealed = await sealManagedMachinePresetContentV1({ presetId, teamId: team.id, homeId: fixture.serverId, mode: 'e2ee', content,
+    actor: { accountId: ownerId, readXWingPublicKey: () => readOwnAccountXWingPublicKey(owner.credentials) },
     recipientCensus: census.recipients, randomBytes: length => new Uint8Array(randomBytes(length)) });
   const savedExecution = await owner.execute('machines.presets.create', { id: presetId, homeId: fixture.serverId,
     owner: presetOwner, controller, teamAcquireDelegated: true, contentEncryptionMode: 'e2ee', ...sealed },
@@ -166,9 +168,11 @@ it('TH.J5 creates and archives a Team and lets its member delete their own conta
   if (saved.kind !== 'saved') throw new Error(`Preset save refused: ${JSON.stringify(saved)}`);
   const recipientEnvelope = sealed.recipients.find(recipient => recipient.accountId === memberId)?.envelope;
   if (!recipientEnvelope) throw new Error('Member preset recipient envelope is missing');
+  const presetDataKey = await openResourceDataKeyEnvelope({ credentials: member.credentials,
+    dataEncryptionKey: recipientEnvelope.encryptedDataKey, purpose: 'machine-preset' });
+  if (!presetDataKey) throw new Error('The member could not open the preset key');
   const presetContentOverride = createManagedMachinePresetAcquireOverrideV1({ presetId, mode: 'e2ee',
-    projection: { content: sealed.content, recipientEnvelope }, accountId: memberId,
-    accountKey: member.auth.accountMachineKey, enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' },
+    projection: { content: sealed.content, recipientEnvelope }, dataKey: presetDataKey, enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' },
     randomBytes: length => new Uint8Array(randomBytes(length)) });
   if (!presetContentOverride) throw new Error('Member preset enrollment choices could not be sealed');
   const discovery = await fetch(`${fixture.server.baseUrl}/v1/features`);
@@ -195,15 +199,19 @@ it('TH.J5 creates and archives a Team and lets its member delete their own conta
     if (!operation) return;
     // The member can observe this managed resource through Home admission.
     // A direct Machine RPC would require visibility of the owner's controller.
-    const result = await ui.execute('action.operations.get', {
-      serverId: fixture!.serverId, machineId: machine.target.machineId,
-      managed: { homeId: fixture!.serverId, managedId }, operationId: operation.operationId, waitForTerminal: true,
-    }, memberUiContext());
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-    if (!result.ok) throw new Error(`Managed operation unavailable: ${result.errorCode}`);
-    const observed = ActionOperationGetV1ResponseSchema.parse(result.result);
-    expect(observed.kind).toBe('found');
-    return observed;
+    // The first image download can outlast one HTTP request, so ask again instead of holding a single one open.
+    while (true) {
+      const result = await ui.execute('action.operations.get', {
+        serverId: fixture!.serverId, machineId: machine.target.machineId,
+        managed: { homeId: fixture!.serverId, managedId }, operationId: operation.operationId,
+      }, memberUiContext());
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+      if (!result.ok) throw new Error(`Managed operation unavailable: ${result.errorCode}`);
+      const observed = ActionOperationGetV1ResponseSchema.parse(result.result);
+      if (observed.kind !== 'found') throw new Error('The managed operation is no longer known');
+      if (observed.operation.state !== 'accepted' && observed.operation.state !== 'running') return observed;
+      await sleep(2_000);
+    }
   };
   const read = async () => {
     const result = await member.execute('machines.managed.list', { homeId: fixture!.serverId, presetId });

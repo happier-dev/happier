@@ -104,7 +104,7 @@ function shouldSkipFallbackPath(name: string): boolean {
     return name === '.git' || name === 'node_modules';
 }
 
-function buildFileItemsFromPaths(filePaths: string[]): FileSearchItem[] {
+function buildFileItemsFromPaths(filePaths: string[], mode: 'tree' | 'folderMatches' = 'tree'): FileSearchItem[] {
     const files: FileSearchItem[] = [];
     const directories = new Set<string>();
 
@@ -114,12 +114,17 @@ function buildFileItemsFromPaths(filePaths: string[]): FileSearchItem[] {
         const parts = fullPath.split('/').filter(Boolean);
         if (parts.length === 0) continue;
         if (fullPath.endsWith('/')) {
-            // A folder record (`a/b/`): the folder itself, empty or not, with its ancestors.
-            for (let dirPath = parts.join('/'); dirPath && !directories.has(dirPath); dirPath = dirPath.slice(0, Math.max(0, dirPath.lastIndexOf('/')))) {
+            const folderPath = parts.join('/');
+            if (mode === 'folderMatches') {
+                directories.add(folderPath);
+                continue;
+            }
+            for (let dirPath = folderPath; dirPath && !directories.has(dirPath); dirPath = dirPath.slice(0, Math.max(0, dirPath.lastIndexOf('/')))) {
                 directories.add(dirPath);
             }
             continue;
         }
+        if (mode === 'folderMatches') continue;
 
         const fileName = parts[parts.length - 1] ?? fullPath;
         const parentPath = parts.slice(0, -1).join('/');
@@ -484,12 +489,12 @@ export const workspaceFileSearchCache = {
         const key = tryBuildWorkspaceCacheKey(scope);
         return key ? workspaceCachePartitions.get(lifetime)?.caches.get(key)?.files ?? null : null;
     },
-    /** File membership is admitted with the listing, rather than rebuilt by every Recent/query reader. */
+    /** Definitive file membership is available only when the listing is complete. */
     readFilePaths(scope: WorkspaceScopeBase, lifetime: WorkspaceFileSearchAccountLifetime): ReadonlySet<string> | null {
         if (!lifetime.isCurrent()) return null;
         const key = tryBuildWorkspaceCacheKey(scope);
         const cache = key ? workspaceCachePartitions.get(lifetime)?.caches.get(key) : null;
-        return cache?.initialized ? cache.filePaths : null;
+        return cache?.initialized && !cache.truncated ? cache.filePaths : null;
     },
     /** Offline quick open indexes its admitted Recent/Changed inventory in this same retiring workspace owner. */
     readLocalIndex(scope: WorkspaceScopeBase, lifetime: WorkspaceFileSearchAccountLifetime, input: Readonly<{
@@ -576,15 +581,29 @@ export function searchWorkspaceFiles(input: WorkspaceFileSearchInput): Promise<F
 export async function searchWorkspaceFiles(
     input: WorkspaceFileSearchInput,
 ): Promise<FileSearchItem[] | WorkspaceFileSearchPage> {
+    const page = await searchWorkspaceFilePage(input, false);
+    return input.includeCoverage === true ? freezeWorkspaceFileSearchPage(page) : page.items;
+}
+
+/** Composer suggestions can show root matches while the workspace inventory is incomplete. */
+export async function searchWorkspaceFileSuggestions(
+    input: Pick<WorkspaceFileSearchInput, 'scope' | 'query' | 'limit' | 'signal'>,
+): Promise<WorkspaceFileSearchPage> {
+    return freezeWorkspaceFileSearchPage(await searchWorkspaceFilePage(input, true));
+}
+
+function freezeWorkspaceFileSearchPage(page: WorkspaceFileSearchPage): WorkspaceFileSearchPage {
+    Object.freeze(page.items);
+    return Object.freeze(page);
+}
+
+async function searchWorkspaceFilePage(input: WorkspaceFileSearchInput, rootFirst: boolean) {
     const limit = typeof input.limit === 'number' && Number.isFinite(input.limit)
         ? Math.max(1, Math.floor(input.limit))
         : input.mode === 'glob' ? Infinity : 10;
-    const project = (items: readonly FileSearchItem[], corpusTruncated: boolean) => {
-        const page = items.slice(0, limit);
-        return input.includeCoverage === true
-            ? Object.freeze({ items: Object.freeze(page), corpusTruncated, hasMore: corpusTruncated || items.length > limit })
-            : page;
-    };
+    const project = (items: readonly FileSearchItem[], corpusTruncated: boolean) => ({
+        items: items.slice(0, limit), corpusTruncated, hasMore: corpusTruncated || items.length > limit,
+    });
     throwIfWorkspaceFileSearchAborted(input.signal);
     const accountLifetime = await awaitWorkspaceFileSearchWork(
         resolveWorkspaceFileSearchAccountLifetime(input.scope.serverId, input.accountLifetime), input.signal,
@@ -614,7 +633,7 @@ export async function searchWorkspaceFiles(
             if (!('error' in response) && response.errorCode === 'ripgrep_unavailable') return null;
             throw new WorkspaceFileSearchUnavailableError(response.errorCode, 'details' in response ? response.details : undefined);
         }
-        return { files: buildFileItemsFromPaths(response.paths), truncated: response.truncated };
+        return { files: buildFileItemsFromPaths(response.paths, resultType === 'folder' ? 'folderMatches' : 'tree'), truncated: response.truncated };
     };
     const rankGlobItems = (items: readonly FileSearchItem[], resultType?: FileSearchItem['fileType']) => {
         const searchableItems = resultType ? items.filter((item) => item.fileType === resultType) : items;
@@ -671,25 +690,24 @@ export async function searchWorkspaceFiles(
         return project(rankFileSearchResults(cachedResults, query, limit + 1), false);
     }
 
-    // The recursive lookup of a very large folder can run until its time is over, so the root's
-    // own level is asked first: a match there is offered at once, with what the index knows.
     const rootResult = await listByName('file', 1);
-    let globResult = rootResult;
-    if (rootResult && rootResult.files.length === 0) {
+    if (!rootResult) return project(rankFileSearchResults(cachedResults, query, limit + 1), true);
+
+    // Explicit searches look for better nested matches. The composer can offer its shallow
+    // matches immediately, and both paths keep them if recursive discovery runs out of time.
+    let discovered = rootResult.files;
+    if (!rootFirst || discovered.length === 0) {
         try {
-            globResult = await listByName();
+            const recursive = await listByName();
+            if (recursive) discovered = [...discovered, ...recursive.files];
         } catch (error) {
             if (!(error instanceof WorkspaceFileSearchUnavailableError)) throw error;
-            globResult = null;
         }
-    }
-    if (!globResult) {
-        return project(rankFileSearchResults(cachedResults, query, limit + 1), cache.truncated);
     }
 
     const known = cache.paths;
     let changed = false;
-    for (const item of globResult.files) {
+    for (const item of discovered) {
         if (!known.has(item.fullPath)) {
             known.add(item.fullPath);
             cache.files.push(item);
@@ -700,12 +718,6 @@ export async function searchWorkspaceFiles(
         throwIfWorkspaceFileSearchAccountRetired(accountLifetime);
         indexWorkspaceFiles(cache);
     }
-    // A targeted query can discover that the canonical workspace corpus is still
-    // incomplete. Retain that fact on the lifetime-scoped cache so an identical
-    // subsequent query cannot incorrectly treat the cache as complete and skip
-    // the bounded query operation.
-    cache.truncated = cache.truncated || globResult.truncated;
-
     throwIfWorkspaceFileSearchAborted(input.signal);
     const mergedSearchable = input.resultType
         ? input.resultType === 'file' ? cache.onlyFiles : cache.onlyFolders
@@ -713,5 +725,5 @@ export async function searchWorkspaceFiles(
     const mergedIndex = input.resultType === 'file' ? cache.fileIndex
         : !input.resultType ? cache.index : createWorkspaceFileSearchIndex(mergedSearchable);
     const merged = rankFileSearchResults(mergedIndex?.search(query) ?? [], query, limit + 1);
-    return project(merged, cache.truncated || globResult.truncated);
+    return project(merged, true);
 }

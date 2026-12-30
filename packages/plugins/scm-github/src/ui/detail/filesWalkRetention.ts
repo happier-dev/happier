@@ -8,23 +8,23 @@ export type GithubPagedRetentionV1<TRow> = Readonly<{
   settle(state: GithubPagedStateV1<TRow>): void;
 }>;
 
-type RetainedWalk = { state: GithubPagedStateV1<unknown> | null };
+type RetainedWalk = { settled: Readonly<{ head: string | undefined; state: GithubPagedStateV1<unknown> }> | null };
 type Scope = ReturnType<typeof usePluginUiEphemeralSharedScope>;
 type Held = { key: string; scope: Scope; release: (() => void) | null; value: RetainedWalk | null };
 
 function acquire(scope: Scope, key: string): Held {
   // Only settled presentation data: no transport, pending work or demand. The host scope owns its lifetime.
   const lease = scope?.acquire<RetainedWalk>(`github.files.v1:${key}`, () => ({
-    value: { state: null }, retainWhenIdle: true as const, dispose() { /* plain data, collected with the scope */ } })) ?? null;
+    value: { settled: null }, retainWhenIdle: true as const, dispose() { /* plain data, collected with the scope */ } })) ?? null;
   return { key, scope, release: lease === null ? null : () => lease.release(), value: lease?.value ?? null };
 }
 
 /**
  * Moving the detail between its docked pane and the modal remounts the Files panel. Its walk reads the last
  * settled answer for the same entry from the host's shared scope on its first render, so it shows those rows (no
- * skeleton, no second read) instead of starting cold. `key` names the exact entry and route.
+ * skeleton, no second read) instead of starting cold. `key` names the entry and route, and the head must match.
  */
-export function useGithubFilesWalkRetention<TRow>(key: string): GithubPagedRetentionV1<TRow> | undefined {
+export function useGithubFilesWalkRetention<TRow>(key: string, head: string | undefined): GithubPagedRetentionV1<TRow> | undefined {
   const scope = usePluginUiEphemeralSharedScope();
   const held = useRef<Held | null>(null);
   // Read synchronously, so the walk's reducer can start from it; the effect owns each lease's release.
@@ -39,8 +39,10 @@ export function useGithubFilesWalkRetention<TRow>(key: string): GithubPagedReten
     return () => { entry.release?.(); entry.release = null; };
   }, [entry]);
   const value = entry.value;
-  return value === null ? undefined : {
-    initial: value.state as GithubPagedStateV1<TRow> | null,
-    settle(state) { value.state = state as GithubPagedStateV1<unknown>; },
+  if (value === null) return undefined;
+  const settled = value.settled;
+  return {
+    initial: settled !== null && settled.head === head ? settled.state as GithubPagedStateV1<TRow> : null,
+    settle(state) { value.settled = { head, state }; },
   };
 }

@@ -12,7 +12,7 @@ import { AuthStatusEnvelopeSchema, SessionControlEnvelopeErrorSchema } from '@ha
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createProjectAccountRowReaderV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
-import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedResourceV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
@@ -33,6 +33,7 @@ type HarnessOptions = Readonly<{
     enrollmentAccountId?: string;
     sessionCaller?: Readonly<{ sessionId: string }>;
     omitPairingIdentity?: boolean;
+    actionId?: typeof MANAGED_ACQUIRE_ACTION_ID_V1 | typeof MANAGED_REBUILD_ACTION_ID_V1;
 }>;
 
 async function createReconcileAuthorityHarness(options: HarnessOptions = {}) {
@@ -214,7 +215,7 @@ async function createReconcileAuthorityHarness(options: HarnessOptions = {}) {
             serverIdentityId: homeId,
             machineId: controller.machineId,
             installationId: controller.installationId,
-            actionId: MANAGED_ACQUIRE_ACTION_ID_V1,
+            actionId: options.actionId ?? MANAGED_ACQUIRE_ACTION_ID_V1,
             requestId: 'acquire-request-1',
             requestEnvelopeDigest: 'a'.repeat(43),
             target: { kind: 'machine', machineId: controller.machineId },
@@ -327,6 +328,7 @@ async function createReconcileAuthorityHarness(options: HarnessOptions = {}) {
         isCurrent: unexpectedClientOperation,
         isOriginCurrent: unexpectedClientOperation,
         reportBoundSessionSetup: unexpectedClientOperation,
+        reportScheduledCreationRefusal: unexpectedClientOperation,
         submit: unexpectedClientOperation,
         submitIntent: unexpectedClientOperation,
         preparePendingAcquireBoundReport: unexpectedClientOperation,
@@ -398,16 +400,17 @@ function autoApprovePromptUpdate(onPrompt: () => void = () => {}): NonNullable<A
 
 describe('managed pairing approval admission', () => {
     afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
-    it('submits v3 pairing through the admitted controller instead of direct auth response', async () => {
-        const h = await createReconcileAuthorityHarness();
+    it.each([MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1] as const)
+    ('submits v3 pairing through the admitted controller for %s without a prompt answer', async actionId => {
+        const h = await createReconcileAuthorityHarness({ actionId });
         let pairingPrompts = 0;
         try {
             await expect(reconcileManagedMachine({ input: h.createInput(), options: {
                 requestId: 'acquire-request-1', context: { surface: 'agent', authority: 'account_automation',
                     externalActionExecutionAuthorization: h.authorization,
-                    operationAcceptance: { operationId: 'op-managed-pairing', actionId: MANAGED_ACQUIRE_ACTION_ID_V1, accept() {} },
+                    operationAcceptance: { operationId: 'op-managed-pairing', actionId, accept() {} },
                     operationOwnerUpdate: autoApprovePromptUpdate(() => { pairingPrompts++; }),
-                } }, client: h.createClient(), machine: h.baseMachine, action: MANAGED_ACQUIRE_ACTION_ID_V1,
+                } }, client: h.createClient(), machine: h.baseMachine, action: actionId,
             })).resolves.toBeNull();
             expect(pairingPrompts).toBe(0);
             expect(h.authPosts).toEqual([]);

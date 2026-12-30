@@ -23,6 +23,7 @@ import { executeExternalAction } from './executeExternalAction';
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -132,7 +133,7 @@ describe('credential-free native services codec', () => {
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } }), material,
           invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' },
           ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
-        const response = await executeExternalAction({ actionId: binding.actionId, envelope,
+        const response = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: binding.actionId, envelope,
           principal: { accountId: 'member', authority: 'present_user', authentication }, surface: 'cli',
           currentServerHttpBaseUrl: 'https://services-codec.test', currentMachineId: machine.machineId, currentAccountId: 'company',
           currentServerId: homeId, currentInstallationId: 'company-installation', executionAuthorization: authorization,

@@ -15,6 +15,7 @@ import type {
 } from '@/utils/secrets/secretRequirementApply';
 import { sync } from '@/sync/sync';
 import { useSavedSecretReferenceResolver } from '@/components/secrets/useSavedSecretCatalog';
+import { resolveStrictProfileSecretSource } from '@/utils/secrets/strictProfileSecretSource';
 
 type PersistedDraftLike = Readonly<{
     selectedSecretIdByProfileIdByEnvVarName?: unknown;
@@ -38,6 +39,7 @@ export function useNewSessionSecretSelectionState(params: Readonly<{
     secrets: readonly UsableSavedSecret[];
     selectedMachineId: string | null;
     machineEnvPresence: UseMachineEnvPresenceResult;
+    allowSessionOnly?: boolean;
     setSelectedProfileId: (id: string | null) => void;
     router: { push: (options: any) => void };
     navigation: NavigationParamController;
@@ -66,6 +68,7 @@ export function useNewSessionSecretSelectionState(params: Readonly<{
     activeSecretSource: 'sessionOnly' | 'saved' | 'machineEnv';
     secretRequirements: Array<{ name: string; required: boolean }>;
     shouldShowSecretSection: boolean;
+    readySavedSecretEnvironmentNames: readonly string[];
     resolveSavedSecretReference: (ref: string) => SavedSecretReferenceResolution;
 }> {
     // The composer stays mounted on Home: it consumes only the references it resolves.
@@ -95,7 +98,7 @@ export function useNewSessionSecretSelectionState(params: Readonly<{
                 const inner: Record<string, string | null> = {};
                 for (const [envVarName, enc] of Object.entries(byEnv as Record<string, unknown>)) {
                     const decrypted = enc ? sync.decryptSecretValue(enc as never) : null;
-                    if (typeof decrypted === 'string' && decrypted.trim().length > 0) {
+                    if (typeof decrypted === 'string' && decrypted.length > 0) {
                         inner[envVarName] = decrypted;
                     }
                 }
@@ -139,12 +142,20 @@ export function useNewSessionSecretSelectionState(params: Readonly<{
     }, [params.selectedProfile]);
     const shouldShowSecretSection = secretRequirements.length > 0;
 
-    const savedSecretRefs = secretRequirements.flatMap(({ name }) => {
-        if (!params.selectedProfileId) return [];
-        const ref = selectedSecretIdByProfileIdByEnvVarName[params.selectedProfileId]?.[name]
-            ?? params.secretBindingsByProfileId[params.selectedProfileId]?.[name];
-        return ref ? [ref] : [];
-    });
+    const selectedReferences = params.selectedProfileId ? selectedSecretIdByProfileIdByEnvVarName[params.selectedProfileId] : undefined;
+    const defaultReferences = params.selectedProfileId ? params.secretBindingsByProfileId[params.selectedProfileId] : undefined;
+    const savedSecretChoices = React.useMemo(() => secretRequirements.flatMap(({ name }) => {
+        const selectedReference = selectedReferences?.[name];
+        const defaultReference = defaultReferences?.[name];
+        const { source } = resolveStrictProfileSecretSource({
+            selectedReference, defaultReference, machineEnvironmentReady: false, required: false,
+        });
+        const ref = params.allowSessionOnly
+            ? selectedReference ?? defaultReference
+            : source.kind === 'saved_reference' ? source.reference : undefined;
+        return ref ? [{ name, ref }] : [];
+    }), [secretRequirements, selectedReferences, defaultReferences, params.allowSessionOnly]);
+    const savedSecretRefs = React.useMemo(() => savedSecretChoices.map(({ ref }) => ref), [savedSecretChoices]);
     const savedSecretReferences = useSavedSecretReferenceResolver({ refs: savedSecretRefs });
     // A choice that is merely on its way is not a missing one, so nothing asks for it again.
     const savedSecretIsLoading = savedSecretRefs.some(ref => {
@@ -152,11 +163,13 @@ export function useNewSessionSecretSelectionState(params: Readonly<{
         return status === 'temporarily_unavailable' && !errorCause && (resolving || entry?.materialStatus === 'ready');
     });
     // `params.secrets` is only read where Presets are listed; the chosen secret counts everywhere.
-    const usableSecrets = React.useMemo(() => {
-        const chosen = savedSecretRefs.filter(ref => savedSecretReferences.resolve(ref).status === 'ready');
-        return [...params.secrets, ...chosen.map(id => ({ id }))];
-    // The reader changes identity with the references it was asked for and with their answers.
-    }, [params.secrets, savedSecretReferences]);
+    const { usableSecrets, readySavedSecretEnvironmentNames } = React.useMemo(() => {
+        const chosen = savedSecretChoices.filter(({ ref }) => savedSecretReferences.resolve(ref).status === 'ready');
+        return {
+            usableSecrets: [...params.secrets, ...chosen.map(({ ref }) => ({ id: ref }))],
+            readySavedSecretEnvironmentNames: chosen.map(({ name }) => name),
+        };
+    }, [params.secrets, savedSecretChoices, savedSecretReferences]);
 
     const { openSecretRequirementModal } = useSecretRequirementFlow({
         router: params.router,
@@ -169,6 +182,7 @@ export function useNewSessionSecretSelectionState(params: Readonly<{
         shouldShowSecretSection,
         selectedMachineId: params.selectedMachineId,
         machineEnvPresence: params.machineEnvPresence,
+        allowSessionOnly: params.allowSessionOnly,
         savedSecretIsLoading,
         secrets: usableSecrets,
         secretBindingsByProfileId: params.secretBindingsByProfileId,
@@ -311,6 +325,7 @@ export function useNewSessionSecretSelectionState(params: Readonly<{
         activeSecretSource,
         secretRequirements,
         shouldShowSecretSection,
+        readySavedSecretEnvironmentNames,
         resolveSavedSecretReference: savedSecretReferences.resolve,
     };
 }

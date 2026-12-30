@@ -1,9 +1,21 @@
 import { readFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import {
+  buildProviderAccountUsageRecordId,
+  buildQualifiedPluginContributionKey,
+  sealProviderAccountUsageSnapshot,
+} from '@happier-dev/protocol';
+import { QualifiedProviderAccountUsageWriteV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+
+import { readEncryptedAccountWritePolicy } from '../../src/testkit/accountSettings';
+import {
+  createConnectedServiceProfile,
+  resolveQualifiedConnectedAccountServiceForLegacyServiceId,
+} from '../../src/testkit/connectedServicesRecovery';
 import { createTestAuth } from '../../src/testkit/auth';
 import { fetchJson } from '../../src/testkit/http';
 import { registerMachineIdentity } from '../../src/testkit/machineIdentity';
@@ -262,17 +274,66 @@ describe('core e2e: server-light SQLite contention responsiveness', () => {
       });
     }));
 
+    const serviceId = 'openai-codex';
+    const profileId = 'work';
+    const providerAccountId = 'acct-sqlite-mixed-hot-paths';
+    const ref = { service: resolveQualifiedConnectedAccountServiceForLegacyServiceId(serviceId), accountId: profileId };
+    const material = { type: 'legacy' as const, secret: auth.accountSigningSeed };
+    const credentialRevision = await createConnectedServiceProfile({
+      fixture: { serverBaseUrl: server.baseUrl, auth, accountSecret: material.secret },
+      serviceId,
+      profileId,
+      providerEmail: 'mixed-load@example.test',
+      providerAccountId,
+    });
+    const writePolicy = await readEncryptedAccountWritePolicy({ baseUrl: server.baseUrl, token: auth.token });
+    const providerId = buildQualifiedPluginContributionKey(ref.service);
+    const recordKey = { providerId, accountSubjectId: providerAccountId, subjectKind: 'account', quotaScope: 'account' } as const;
+    const recordId = buildProviderAccountUsageRecordId(recordKey);
+    const fetchedAt = Date.now();
+    const staleAfterMs = 60_000;
+    const sealedPayload = sealProviderAccountUsageSnapshot({
+      writePolicy,
+      material,
+      randomBytes,
+      snapshot: {
+        v: 1,
+        recordId,
+        recordKey,
+        providerId,
+        accountSubject: { kind: 'providerSubject', id: providerAccountId },
+        observedAtMs: fetchedAt,
+        fetchedAtMs: fetchedAt,
+        staleAfterMs,
+        source: 'connectedServiceProbe',
+        confidence: 'confirmed',
+        state: 'loaded_data',
+        planLabel: null,
+        accountLabel: null,
+        meters: [],
+      },
+    });
+    const quotaUrl = `${server.baseUrl}/v4/connect/qualified/provider-account-usage`;
     const quotaSeed = await timedRequest({
-      url: `${server.baseUrl}/v2/connect/openai-codex/profiles/work/quotas`,
+      url: quotaUrl,
       token: auth.token,
       method: 'POST',
-      body: {
-        sealed: { format: 'account_scoped_v1', ciphertext: 'quota-ciphertext' },
-        metadata: { fetchedAt: Date.now(), staleAfterMs: 60_000, status: 'ok' },
-      },
+      body: QualifiedProviderAccountUsageWriteV4Schema.parse({
+        source: { ref, bindingKind: 'account' },
+        expectedCredentialRevision: credentialRevision,
+        expectedConfigurationRevision: null,
+        recordId,
+        recordKey,
+        payloadMode: 'sealed_account_scoped_v1',
+        sealedPayload,
+        status: 'ok',
+        fetchedAt,
+        staleAfterMs,
+      }),
       timeoutMs: 10_000,
     });
     expect(quotaSeed.status).toBe(200);
+    const quotaReadUrl = `${quotaUrl}/record?${new URLSearchParams({ recordId })}`;
 
     const socket = createUserScopedSocketCollector(server.baseUrl, auth.token);
     socket.connect();
@@ -286,7 +347,7 @@ describe('core e2e: server-light SQLite contention responsiveness', () => {
       (index: number) => `${server!.baseUrl}/v2/sessions/${sessionIds[index % sessionIds.length]}`,
       (index: number) => `${server!.baseUrl}/v1/access-keys/${sessionIds[index % sessionIds.length]}/${machineId}`,
       () => `${server!.baseUrl}/v1/account/encryption`,
-      () => `${server!.baseUrl}/v2/connect/openai-codex/profiles/work/quotas`,
+      () => quotaReadUrl,
       () => `${server!.baseUrl}/health`,
     ] as const;
 

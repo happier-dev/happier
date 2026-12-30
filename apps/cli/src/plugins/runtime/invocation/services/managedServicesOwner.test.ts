@@ -1217,7 +1217,7 @@ describe('managed-services SVC09 owner', () => {
             kind: { pluginId: 'happier.machine.services', localId: 'http' },
             binding: { kind: 'environmentHealth', domainId: domain.id, targetLinkId: domain.targetLinkId },
             config: {}, periodMs: 1000, consecutiveFailuresBeforeAlerting: 1 });
-        const publishEdge = (status: 'up' | 'down') => edge.publish({ sourceInstanceId: 'saved-domain', sourceRevision: '1',
+        const publishEdge = (status: 'up' | 'down') => edge.publish({ sourceInstanceId: 'saved-domain',
             checkId: check.checkId, kind: 'http', caller: { pluginId: 'happier.machine.services', machineId: 'machine-a', materializationId: 'installed' },
             occurrenceId: 'current-observation', check, environment: environment.environment, targetLink: environment.targetLinks[0].targetLink,
             domain, observer: { machineId: 'machine-a' }, result: finiteHealthCheckResult({ observer: {
@@ -1349,6 +1349,7 @@ describe('managed-services SVC09 owner', () => {
                     return { kind: 'unconfigured' as const };
                 },
                 ...(aggregate ? { nativeWorkload: { installationId: 'installation-a', handles, rows: owner.machineServiceRows, edge,
+                    readReceipt: async () => { throw new Error('Unexpected receipt read'); },
                     async *receipts() { receiptReads++; yield receipt; yield previous; } } } : {}) });
             attachment = attach();
             await attachment.settled();
@@ -2733,6 +2734,40 @@ describe('managed-services SVC09 owner', () => {
             stopped.resolve();
             await harness.owner.dispose();
             await rm(directory, { recursive: true, force: true });
+        }
+    });
+    it('keeps keyless consumers on one process until the last release and preserves launch spec conflicts', async () => {
+        const process = createLifecycleProcess(4_501);
+        const replacement = createLifecycleProcess(4_502);
+        const harness = createLifecycleHarness([process, replacement], 'daemon');
+        const spec = { ...lifecycleSpec({ id: 'gateway', port: 4_351, args: ['serve'] }), clientAccess: { kind: 'none' } } as const;
+        const changed = { ...spec, mode: { ...spec.mode, launch: { ...spec.mode.launch, args: ['serve', 'changed'] } } };
+        const bind = (consumerId: string) => harness.owner.bindScope(
+            lifecycleScope({ occurrenceId: 'gateway-occurrence', operationId: consumerId }), harness.exec, {
+                managedProvider: {
+                    realm: 'managedProviderStart', providerLocalId: 'gateway',
+                    isCurrent: () => true, isPhysicalOccurrenceCurrent: () => true,
+                    sharedGateway: { homeId: 'home', accountId: 'account', machineId: 'machine', connectionId: 'connection', consumerId },
+                },
+                requestAuth: null,
+            },
+        );
+        try {
+            const [a, b] = await Promise.all([bind('a').supervise(spec), bind('b').supervise(spec)]);
+            expect(harness.exec.spawn).toHaveBeenCalledOnce();
+            await expect(bind('changed').supervise(changed)).rejects.toMatchObject({ code: 'plugin_managed_service_spec_conflict' });
+            await a.dispose();
+            expect(process.dispose).not.toHaveBeenCalled();
+            expect(b.snapshot().state).toBe('healthy');
+            await b.dispose();
+            expect(process.dispose).toHaveBeenCalledOnce();
+            const next = await bind('changed').supervise(changed);
+            expect(harness.exec.spawn).toHaveBeenCalledTimes(2);
+            expect(next.snapshot().state).toBe('healthy');
+            await next.dispose();
+            expect(replacement.dispose).toHaveBeenCalledOnce();
+        } finally {
+            await harness.owner.dispose();
         }
     });
     it('G1 coalesces gateway custody while isolating consumer tokens and last-consumer stop/restart', async () => {
@@ -7342,11 +7377,11 @@ describe('managed-services SVC09 owner', () => {
     });
 
     it.each([
-        ['EACCES', 'EACCES'],
-        ['ETIMEDOUT', 'ETIMEDOUT'],
-        ['plugin_managed_server_process_identity_unavailable', 'helper_missing'],
-        ['plugin_managed_server_process_exited', '23'],
-    ])('carries managed startup cause %s into the Session diagnostic', async (code, visibleReason) => {
+        ['EACCES', 'EACCES', 'EACCES'],
+        ['ETIMEDOUT', 'ETIMEDOUT', 'ETIMEDOUT'],
+        ['plugin_managed_server_process_identity_unavailable', 'helper_missing', 'plugin_managed_server_process_identity_unavailable'],
+        ['plugin_managed_server_process_exited', '23', 23],
+    ] as const)('carries managed startup cause %s into the Session diagnostic', async (code, visibleReason, providerErrorCode) => {
         const terminal = deferred<PluginProcessResult>();
         const process = Object.freeze({
             ...createLifecycleProcess(4_242, () => terminal.resolve(MANAGED_SERVICE_CLEAN_EXIT)),
@@ -7388,7 +7423,7 @@ describe('managed-services SVC09 owner', () => {
             const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start',
                 error: sanitizeNativeAgentSessionBoundaryError(failure, true) });
             const published = projectRuntimeIssueForServer(issue);
-            expect(published.failureCause).toMatchObject({ providerErrorCode: code, actionCause: { errorCode: code } });
+            expect(published.failureCause).toMatchObject({ providerErrorCode, actionCause: { errorCode: code } });
             expect(readNativeFailureReason(issue, published)?.line).toContain(visibleReason);
             expect(JSON.stringify({ issue, published })).not.toContain('private launch context');
         } finally {
@@ -9395,7 +9430,7 @@ describe('Project Local Services control composition', () => {
             expect(await call(request.params)).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
         } finally { await owner.dispose(); }
     });
-    it.each(['clear', 'forget', 'retired-stop'] as const)('hides through %s without stopping, then stops only the source-qualified occurrence', async hide => {
+    it.each(['clear', 'forget', 'retired-stop'] as const)('applies %s without stopping, then stops only the source-qualified occurrence', async hide => {
         const { owner } = createLifecycleHarness([], 'daemon');
         const workspace = { id: 'control-workspace', serverId: 'home-a', machineId: 'machine-a',
             rootPath: process.cwd(), createdAtMs: 1 };
@@ -9435,10 +9470,15 @@ describe('Project Local Services control composition', () => {
             history.record(feedTarget!.id);
             const leaves = createLocalServiceLauncherLeafRoutes({ machineId: workspace.machineId, feed,
                 history, previewRoutes: createLocalServicePreviewRoutes({ machineId: workspace.machineId, registry: previewRegistry }) });
-            if (hide === 'clear') expect(await leaves.clearHistory({ machineId: workspace.machineId })).toMatchObject({ cleared: 1 });
-            else expect(await routes.execute({ requestId: 'control-hide', target, action: 'forget', force: false }))
+            if (hide === 'clear') {
+                expect(await leaves.clearHistory({ machineId: workspace.machineId })).toMatchObject({
+                    cleared: 1, snapshot: { targets: [{ id: feedTarget!.id, serviceState: 'running' }] },
+                });
+            } else {
+                expect(await routes.execute({ requestId: 'control-hide', target, action: 'forget', force: false }))
                     .toMatchObject({ status: 'succeeded' });
-            expect((await feed.getSnapshot()).targets).toEqual([]);
+                expect((await feed.getSnapshot()).targets).toEqual([]);
+            }
             expect(handle.snapshot().state).toBe('running');
             if (hide === 'retired-stop') {
                 // Serving authority may retire while the exact OS occurrence still needs cleanup.

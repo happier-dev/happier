@@ -32,6 +32,7 @@ import { AgentInputChipPickerPopover } from '@/components/sessions/agentInput/co
 import { AgentInputContentPopover } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import { AgentInputSelectionListPopover } from '@/components/sessions/agentInput/components/AgentInputSelectionListPopover';
 import type { ActionListItem, ActionListItemContent } from '@/components/ui/lists/ActionListSection';
+import { buildActionRowAccessibilityLabel } from '@/components/ui/lists/actionRowAccessibility';
 import { Text } from '@/components/ui/text/Text';
 import { Icon } from '@/components/ui/icons/Icon';
 import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
@@ -830,10 +831,15 @@ function createCollapsedComposerControlAction(params: Readonly<{
     context: ComposerCollapsedActionContext;
 }>): ActionListItem {
     const { control, resolved, context } = params;
+    const count = resolved.state.count;
+    const value = count !== undefined && count > 0 ? String(count) : undefined;
     return {
         id: composerControlMenuId(control),
         label: resolved.overflow.label,
-        accessibilityLabel: resolved.overflow.accessibilityLabel,
+        value,
+        accessibilityLabel: value === undefined
+            ? resolved.overflow.accessibilityLabel
+            : buildActionRowAccessibilityLabel([resolved.overflow.accessibilityLabel, value]),
         ...(resolved.state.unavailableReason === undefined
             ? {}
             : { subtitle: resolved.state.unavailableReason }),

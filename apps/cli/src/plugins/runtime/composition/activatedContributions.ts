@@ -45,11 +45,12 @@ export function projectActivatedAgentContributions(
         pluginId: string;
         localAgentId: string;
         includeDefaults?: boolean;
+        withholdAccount?: boolean;
         signal?: AbortSignal;
     }>) => Promise<AgentCliSessionCommandPluginSettingsV1 | null>,
     bindAgentPreflightManagedServices?: (input: Readonly<{
         pluginId: string; localAgentId: string; occurrenceId: string;
-        exec: ExecService; signal: AbortSignal; isCurrent(): boolean;
+        exec: ExecService; signal: AbortSignal; withholdAccount?: boolean; isCurrent(): boolean;
     }>) => PluginServices['managedServices'],
     resolveAgentPreflightManagedExecutable?: (input: Readonly<{
         pluginId: string; executable: Extract<ManagedExecutableRef, { kind: 'managedDependency' }>;
@@ -90,7 +91,7 @@ export function projectActivatedAgentContributions(
                 retirementSignal: lifecycle.retirementSignal, isCurrent: lifecycle.isCurrent,
                 ...(nativePreflight.environment ? { nativeEnvironment: nativePreflight.environment } : {}),
                 ...(resolveAgentPluginSettings ? { resolvePluginSettings: (options) => resolveAgentPluginSettings({
-                    pluginId, localAgentId: agent.identity?.localId ?? agent.id, includeDefaults: false, signal: options?.signal,
+                    pluginId, localAgentId: agent.identity?.localId ?? agent.id, includeDefaults: false, ...options,
                 }) } : {}),
                 managedExecutableRefs: [...(agent.hostAccess?.required ?? []), ...(agent.hostAccess?.optional ?? [])]
                     .flatMap((request) => request.capability === 'process' ? request.scope.executables ?? [] : [])
@@ -238,7 +239,7 @@ export function projectActivatedAgentContributions(
                             : {}),
                     })
                     : {}),
-                ...(runtime.cliSessionCommand
+                ...(runtime.cliSessionCommand && agent.catalogEntry.getCliCommandHandler
                     ? projectAgentCliSessionCommandCatalogEntry({
                         agentId: agent.id,
                         cliSubcommand: agent.catalogEntry.cliSubcommand,
@@ -304,7 +305,7 @@ export function projectActivatedAgentContributions(
                             ? AbortSignal.any([runtime.retirementSignal, resolveAgentPreflightLifecycle(runtime.pluginId).retirementSignal])
                             : runtime.retirementSignal,
                         ...(resolveAgentPluginSettings ? { resolvePluginSettings: (options) => resolveAgentPluginSettings({
-                            pluginId: runtime.pluginId, localAgentId: runtime.localAgentId, includeDefaults: false, signal: options?.signal,
+                            pluginId: runtime.pluginId, localAgentId: runtime.localAgentId, includeDefaults: false, ...options,
                         }) } : {}),
                         managedExecutableRefs: [...(agent.hostAccess?.required ?? []), ...(agent.hostAccess?.optional ?? [])]
                             .flatMap((request) => request.capability === 'process' ? request.scope.executables ?? [] : [])
@@ -355,11 +356,12 @@ export function mergeActivatedContributes(
         pluginId: string;
         localAgentId: string;
         includeDefaults?: boolean;
+        withholdAccount?: boolean;
         signal?: AbortSignal;
     }>) => Promise<AgentCliSessionCommandPluginSettingsV1 | null>,
     bindAgentPreflightManagedServices?: (input: Readonly<{
         pluginId: string; localAgentId: string; occurrenceId: string;
-        exec: ExecService; signal: AbortSignal; isCurrent(): boolean;
+        exec: ExecService; signal: AbortSignal; withholdAccount?: boolean; isCurrent(): boolean;
     }>) => PluginServices['managedServices'],
     resolveAgentPreflightManagedExecutable?: (input: Readonly<{
         pluginId: string; executable: Extract<ManagedExecutableRef, { kind: 'managedDependency' }>;

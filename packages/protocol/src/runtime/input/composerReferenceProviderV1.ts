@@ -13,6 +13,7 @@ import {
   type ComposerReferenceTriggerV1,
 } from '../../plugins/contributions/composerReferenceProviders.js';
 import {
+  buildQualifiedPluginContributionKey,
   PluginContributionIdentityV1Schema,
   type PluginContributionIdentityV1,
 } from '../../plugins/contributionIdentity.js';
@@ -32,7 +33,7 @@ import {
  * current send-time owner interprets the reference identity.
  */
 export const COMPOSER_REFERENCE_MENTION_KIND_V1 = 'happier.composerReference';
-export const COMPOSER_REFERENCE_MENTION_REF_SCHEME_V1 = 'composerReference';
+export const COMPOSER_REFERENCE_MENTION_REF_SCHEME_V1 = 'composerReferenceQualified';
 
 export type ComposerReferenceMentionPayloadV1 = Readonly<{
   kind: typeof COMPOSER_REFERENCE_MENTION_KIND_V1;
@@ -60,7 +61,8 @@ export function buildComposerReferenceMentionPayloadV1(params: Readonly<{
   const candidate = ComposerReferenceCandidateV1Schema.parse(params.candidate);
   return Object.freeze({
     kind: COMPOSER_REFERENCE_MENTION_KIND_V1,
-    ref: buildMentionRefV1(COMPOSER_REFERENCE_MENTION_REF_SCHEME_V1, candidate.id),
+    ref: buildMentionRefV1(COMPOSER_REFERENCE_MENTION_REF_SCHEME_V1,
+      `${buildQualifiedPluginContributionKey(reference)}:${candidate.id}`),
     composerReference: reference,
     ...(params.trigger === undefined ? {} : { composerReferenceTrigger: ComposerReferenceTriggerV1Schema.parse(params.trigger) }),
     label: candidate.label,
@@ -85,8 +87,11 @@ export function readComposerReferenceMentionV1(value: unknown): Readonly<{
   const ref = parseMentionRefV1(mention.data.ref);
   if (!ref || ref.scheme !== COMPOSER_REFERENCE_MENTION_REF_SCHEME_V1) return null;
   const reference = PluginContributionIdentityV1Schema.safeParse(mention.data.composerReference);
-  const candidateId = ComposerReferenceCandidateIdV1Schema.safeParse(ref.opaque);
-  if (!reference.success || !candidateId.success) return null;
+  if (!reference.success) return null;
+  const prefix = `${buildQualifiedPluginContributionKey(reference.data)}:`;
+  if (!ref.opaque.startsWith(prefix)) return null;
+  const candidateId = ComposerReferenceCandidateIdV1Schema.safeParse(ref.opaque.slice(prefix.length));
+  if (!candidateId.success) return null;
   const trigger = mention.data.composerReferenceTrigger === undefined ? undefined
     : ComposerReferenceTriggerV1Schema.safeParse(mention.data.composerReferenceTrigger);
   if (trigger && !trigger.success) return null;
@@ -120,8 +125,11 @@ export type ComposerReferenceContextBlockEntryV1 = Readonly<{
 export const ComposerAttachmentContextBlockEntryV1Schema = lazyZodSchema(() => z.strictObject({
   attachment: ResolvedComposerAttachmentDispatchV1Schema,
   context: z.optional(z.string().check(z.minLength(1))),
+  instruction: z.optional(z.string().check(z.minLength(1))),
 }));
 export type ComposerAttachmentContextBlockEntryV1 = Readonly<{
   attachment: ResolvedComposerAttachmentDispatchV1;
   context?: string;
+  /** Supplied only by a host resolver and the host's dispatch preparation. */
+  instruction?: string;
 }>;

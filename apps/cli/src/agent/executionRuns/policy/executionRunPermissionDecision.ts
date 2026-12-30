@@ -86,7 +86,7 @@ export function createExecutionRunPermissionHandler(args: Readonly<{
     hasPermissionResponseClaim: id => readStore()?.hasPermissionResponseClaim?.(id) === true,
     listOutstandingRequests: () => readStore()?.listOutstandingRequests?.() ?? [],
     captureRequestApplication: (id, expected) => readStore()?.captureRequestApplication?.(id, expected) ?? null,
-    withRunRequestApplication: (id, apply) => readStore()?.withRunRequestApplication?.(id, apply) ?? apply(),
+    withRequestApplication: (id, application, apply) => readStore()?.withRequestApplication?.(id, application, apply) ?? apply(),
     readAppliedCompletion: completion => readStore()?.readAppliedCompletion?.(completion) ?? null,
     completeRequest: completion => readStore()?.completeRequest?.(completion) ?? false,
   } });
@@ -157,7 +157,21 @@ export function createExecutionRunPermissionHandler(args: Readonly<{
       }
       const facts = readFacts(toolName, context);
       const immediate = readImmediate(toolName, input, context, facts);
-      if (immediate) return await applyNativePermissionImmediateDecision(immediate, context);
+      if (immediate) {
+        const result = await applyNativePermissionImmediateDecision(immediate, context);
+        if (result.storedRefusalReason && (result.decision === 'denied' || result.decision === 'abort')) {
+          await readStore()?.publishSettledWorkspaceWriteRefusal?.({
+            requestId: toolCallId,
+            toolName,
+            decision: result.decision,
+            reason: result.storedRefusalReason,
+            toolCallId: context?.toolCallId,
+            turnId: context?.turnId ?? undefined,
+            sidechainId: context?.sidechainId ?? undefined,
+          });
+        }
+        return result;
+      }
 
       const readSessionAnswer = () => resolveSessionAnswer({ toolName, toolInput: input, context, facts: readFacts(toolName, context), recorded });
       const earlier = readSessionAnswer();

@@ -62,7 +62,7 @@ export function createManagedDataRoleSecretReaderForHost(input: Readonly<{
                 seed = await readOrCreateInstallationXWingSeed(installation);
                 prepared = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: input.environment.environment.id,
                     machineId: input.host.machineId, installationId: installation.installationId, installationXWingSeed: seed,
-                    bindings: content.bindings, grants: admission.grants, use,
+                    bindings: content.bindings, grants: admission.grants, requiredGrantAnchor: admission.requiredGrantAnchor, use,
                     assertCurrent: admission.assertCurrent });
                 const value = prepared.operationalValues.get(environmentSecretBindingIdentityV1(use)) ?? missing();
                 if (role === 'write') {

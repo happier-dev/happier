@@ -49,6 +49,7 @@ const profile = AIBackendProfileSchema.parse({
     id: 'legacy-a', name: 'Legacy A',
     environmentVariables: [
         { name: 'ANTHROPIC_BASE_URL', value: 'https://gateway.example.test' },
+        { name: 'ANTHROPIC_MODEL', value: 'claude-company' },
         { name: 'SAFE_LAUNCH_FLAG', value: 'private-value-never-rendered' },
     ],
     envVarRequirements: [{ name: 'ANTHROPIC_AUTH_TOKEN', kind: 'secret', required: true }],
@@ -58,6 +59,7 @@ const multiCredentialProfile = AIBackendProfileSchema.parse({
     id: 'legacy-multi', name: 'Legacy multi',
     environmentVariables: [
         { name: 'OPENAI_BASE_URL', value: 'https://gateway.example.test' },
+        { name: 'OPENAI_MODEL', value: 'company-model' },
         { name: 'SAFE_LAUNCH_FLAG', value: 'private-value-never-rendered' },
     ],
     envVarRequirements: [
@@ -92,7 +94,7 @@ describe('LegacyProfileMigrationReview', () => {
         rpc.reset();
         rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_PREVIEW, request => preview(request));
         rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_CONFIRM, request => confirm(request));
-        serverId = (await account.restore({ waivedActions: ['launch_profiles.legacy.convert'] })).serverId;
+        serverId = (await account.restore()).serverId;
     });
 
     it('requires a preview before confirm and rehydrates the acknowledged settings version after success', async () => {
@@ -136,6 +138,42 @@ describe('LegacyProfileMigrationReview', () => {
             .toEqual(preview.mock.calls[0]?.[0].payload.reviewedMapping);
         expect(onConfirmed).toHaveBeenCalledWith(8);
         expect(onClose).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+        { name: 'OPENAI_BASE_URL', value: 'http://127.0.0.1:8000/v1' },
+        { name: 'OPENAI_API_KEY', value: '${OPENAI_API_KEY}' },
+        { name: 'AZURE_OPENAI_API_VERSION', value: '2024-10-21' },
+        { name: 'GOOGLE_GENAI_USE_VERTEXAI', value: 'true' },
+    ])('keeps the existing preset when it still sets $name', async (entry) => {
+        const { LegacyProfileMigrationReview } = await import('./LegacyProfileMigrationReview');
+        const onClose = vi.fn();
+        const screen = await renderScreen(<LegacyProfileMigrationReview
+            profile={{ ...profile, environmentVariables: [...profile.environmentVariables, entry] }}
+            secretBindings={{ ANTHROPIC_AUTH_TOKEN: 'saved-secret-id' }}
+            machineId="machine-a" serverId={serverId} onConfirmed={async () => {}} onClose={onClose}
+        />);
+        const rows = screen.findAllByType(Item);
+        expect(rows.some(item => item.props.title === 'settingsProviders.migration.retainedTitle')).toBe(true);
+        expect(rows.some(item => item.props.title === 'settingsProviders.migration.preview' && !item.props.disabled)).toBe(false);
+        await pressRow(screen, 'common.cancel');
+        expect(onClose).toHaveBeenCalledOnce();
+        expect(preview).not.toHaveBeenCalled();
+        expect(confirm).not.toHaveBeenCalled();
+    });
+
+    it.each([undefined, '${MY_MODEL:-my-model}'])('keeps the existing preset without a literal primary model (%s)', async (model) => {
+        const { LegacyProfileMigrationReview } = await import('./LegacyProfileMigrationReview');
+        const screen = await renderScreen(<LegacyProfileMigrationReview
+            profile={{ ...profile, environmentVariables: [
+                ...profile.environmentVariables.filter(({ name }) => name !== 'ANTHROPIC_MODEL'),
+                ...(model ? [{ name: 'ANTHROPIC_MODEL', value: model }] : []),
+            ] }} secretBindings={{ ANTHROPIC_AUTH_TOKEN: 'saved-secret-id' }}
+            machineId="machine-a" serverId={serverId} onConfirmed={async () => {}} onClose={vi.fn()}
+        />);
+        expect(screen.findAllByType(Item).map(item => item.props.title))
+            .toContain('settingsProviders.migration.retainedTitle');
+        expect(preview).not.toHaveBeenCalled();
     });
 
     it('cancels without an RPC or settings rehydrate', async () => {

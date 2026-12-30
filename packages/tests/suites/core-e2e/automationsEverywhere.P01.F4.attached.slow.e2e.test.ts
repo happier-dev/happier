@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -22,8 +22,8 @@ import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
-import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
-import { assertAutomationStatusPublicationEconomy } from '../../src/testkit/automationStatusPublicationEconomy';
+import { isAutomationDefinitionQuery, startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
+import { assertAutomationStatusPublicationEconomy, automationStatusCensusServer } from '../../src/testkit/automationStatusPublicationEconomy';
 
 describe('Automations everywhere: selected attached summaries', () => {
   let fixture: TeamSetupFFixture | undefined;
@@ -42,8 +42,11 @@ describe('Automations everywhere: selected attached summaries', () => {
   it('P01.F4 direct-share selected summaries and status economy', async () => {
     const testDir = await mkdtemp(join(tmpdir(), 'automations-p01-f4-attached-'));
     const censusPath = join(testDir, 'automation-status-publication.jsonl');
-    fixture = await startTeamSetupFFixture({ testDir, automationStatusCensusPath: censusPath,
-      dbProvider: 'postgres', observeActionRequests: true, observeSavedHealthSourceSelections: true, serverEnv: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
+    await writeFile(censusPath, '');
+    const census = automationStatusCensusServer(censusPath);
+    fixture = await startTeamSetupFFixture({ testDir, serverPreloadModules: census.serverPreloadModules,
+      dbProvider: 'postgres', observeActionRequests: true, observeSavedHealthSourceSelections: true,
+      serverEnv: { ...census.serverEnv, HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
     const owner = await fixture.createAccount('author');
     const reader = await fixture.createAccount('reader');
     // The selected Account read has no Machine prerequisite. Keep this first so
@@ -141,8 +144,11 @@ describe('Automations everywhere: selected attached summaries', () => {
       expect(selected.ok, JSON.stringify(selected)).toBe(true);
       if (!selected.ok) throw new Error(`Selected summaries refused (${selected.errorCode})`);
       const page = WorkflowTriggerListResultV1Schema.parse(selected.result);
-      expect(page).toMatchObject({ sets: [], skippedNotSharedCount: 2,
+      expect(page).toMatchObject({ sets: [],
         attached: [expect.objectContaining({ relation: 'direct', setUpBy: expect.objectContaining({ accountId: ownerId }) })] });
+      // The first page counts every hidden Trigger; a later page counts only those it reads.
+      if (cursor === undefined) expect(page.skippedNotSharedCount).toBe(2);
+      else expect(page.skippedNotSharedCount).toBeLessThanOrEqual(2);
       const serialized = JSON.stringify(page);
       expect(serialized).not.toContain(privateTitle);
       expect(serialized).not.toContain(privateInstruction);
@@ -180,7 +186,8 @@ describe('Automations everywhere: selected attached summaries', () => {
     });
     const actorMachine = await fixture.enrollDaemon(reader, { env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
       HAPPIER_CLAUDE_PATH: actorAgent.executablePath } });
-    const actorSession = await fixture.assertKnownGoodSessionControl(reader, actorMachine);
+    // Its Agent runs a command below, which a Read only Session refuses.
+    const actorSession = await fixture.assertKnownGoodSessionControl(reader, actorMachine, { permissionMode: 'default' });
     const actorSubject = { kind: 'machine', ...actorMachine.target };
     const actorGrant = await reader.executeAsPerson('machines.access.grant.set', { ...actorMachine.target,
       principal: { kind: 'account', accountId: ownerId }, level: 'admin' });
@@ -440,7 +447,7 @@ describe('Automations everywhere: selected attached summaries', () => {
     // The enabled observer may publish unrelated background health/checkpoint facts.
     // This read must not create, reconcile or remove an Automation/source definition.
     expect(healthSelectedReads.filter(row => row.path.startsWith('/v3/automations') && row.method !== 'GET'
-      && !(row.method === 'POST' && row.path === '/v3/automations/query'))).toEqual([]);
+      && !(row.method === 'POST' && isAutomationDefinitionQuery(row.path)))).toEqual([]);
     const healthSerialized = JSON.stringify(healthSelection.result);
     expect(healthSerialized).not.toContain(secretHealthEndpoint);
     expect(healthSerialized).not.toContain('access_token');
@@ -502,6 +509,6 @@ describe('Automations everywhere: selected attached summaries', () => {
     expect(WorkflowTriggerListResultV1Schema.parse(afterMachineWithdrawal.result).attached?.map(row => row.triggerId).sort())
       .toEqual(visible.slice(1).sort());
     // Selected reads must never request the Account's body-bearing inventory.
-    expect(fixture.takeRequestObservations().filter(row => row.method === 'GET' && row.path === '/v3/automations')).toEqual([]);
+    expect(fixture.takeRequestObservations().filter(row => row.method === 'GET' && row.path.split('?', 1)[0] === '/v3/automations')).toEqual([]);
   });
 });

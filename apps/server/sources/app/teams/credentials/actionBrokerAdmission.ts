@@ -5,7 +5,6 @@ import type { TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import type { TeamCredentialPoolSourceEligibilityReader } from './poolSourceEligibility';
-import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 import { brokerFailureForBindingRejection } from './brokerBindingFailure';
 import {
     PROVIDER_BROKER_ACTION_ROUTE_AUDIENCE_V3,
@@ -17,14 +16,15 @@ import {
     type SignedProviderBrokerActionRouteGrantV3,
 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
-import { inTx } from '@/storage/inTx';
-import { db } from '@/storage/db';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { reportBrokerAdmissionFailure } from '@/app/providers/brokerRefusalDiagnostic';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { classifyMachineDaemonPresence, type MachineDaemonPresenceInventory } from '@/app/machines/machineDaemonPresence';
 import { readProviderBrokerInitiatorEndpointInTx, admitProviderBrokerTopology } from '@/app/providers/brokerConsumerAdmission';
 import { signProviderBrokerActionRouteGrantV3 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
+import { admitTeamCredentialUsageInTx } from './teamCredentialUsageAdmission';
+import { projectTeamCredentialUsageSourceMemberKey } from './sourceResolution';
 import { admitTeamCredentialOperationBindingInTx, admittedDeploymentBrokerEntitlementKey } from './sessionBinding';
 import { admitTeamCredentialActionDeclarationInTx, readTeamCredentialActionDeclaration } from './actionDeclarationAdmission';
 import { readTeamCredentialBrokerPresenceDemand, resolveTeamCredentialBrokerPlacementInTx, readTeamCredentialBrokerPlacement, resolveTeamCredentialBrokerPlacementFingerprint } from './brokerPlacementResolver';
@@ -35,7 +35,7 @@ export type TeamCredentialActionBrokerOpenInput = Readonly<{
     rootActionId: string;
     admittedReviewedChildActionId?: string;
     /** Active admitted deployment verified by Home's signed execution owner (never observe roots). */
-    acceptedDeployment?: Readonly<{ deploymentId: string; environmentId: string }>;
+    acceptedDeployment?: Readonly<{ deploymentId: string; environmentId: string; reviewedChildRole?: string }>;
     authentication: SessionAccessAuthentication;
     request: ProviderBrokerActionOpenRequestV3;
     readCurrentPresence(input: Readonly<{ initiatorAccountId: string; initiatorMachineId: string;
@@ -58,17 +58,42 @@ function finiteActionAdmissionKey(input: Readonly<{
     return `team-credential-action:${createHash('sha256').update(createCanonicalJsonSigningInput(input)).digest('hex')}`;
 }
 
-/** Finite Actions share the Team operation admission owner. Presence prepares
- * transport only; the one locked admission qualifies Team, source and declared
- * purpose before signing an immutable finite-job authority. */
+/** Admit the Team binding and declaration before resolving transport. */
 export async function openTeamCredentialActionBroker(input: TeamCredentialActionBrokerOpenInput): Promise<ProviderBrokerActionOpenResponseV3> {
     const parsed = ProviderBrokerActionOpenRequestV3Schema.safeParse(input.request);
     if (!parsed.success) return { ok: false, reasonCode: 'invalid_request' };
     const request = parsed.data;
     input.signal?.throwIfAborted();
-    const hint = await db.teamCredentialResource.findUnique({ where: { id: request.resourceId },
-        select: { id: true, teamId: true, revision: true, sourceBindingJson: true, custodianAccountId: true, brokerMachineId: true, brokerPoolId: true } });
-    if (!hint) return { ok: false, reasonCode: 'resource_forbidden' };
+    // A shared controller runs its owning Account's declaration.
+    const declarationHost = { accountId: input.initiatorInstallation.accountId,
+        machineId: request.initiatorMachineId, machineInstallationId: input.initiatorInstallation.installationId };
+    const declarationInput = {
+        ...declarationHost, rootActionId: input.rootActionId, consumer: request.consumer,
+        pluginVersion: request.consumer.pluginVersion,
+        ...(input.admittedReviewedChildActionId ? { admittedReviewedChildActionId: input.admittedReviewedChildActionId } : {}),
+        requireDeploymentObservation: input.acceptedDeployment?.reviewedChildRole === 'observe',
+    };
+    const admission = await inReadSnapshot(async tx => {
+        const admitted = await admitTeamCredentialOperationBindingInTx(tx, {
+            consumer: { kind: 'action_operation', resourceId: request.resourceId }, accountId: input.actorAccountId,
+            slot: { kind: 'connected_service_purpose', purpose: request.consumer.purpose },
+            deliveryMode: 'brokered', authentication: input.authentication,
+            ...(input.acceptedDeployment ? { acceptedDeployment: input.acceptedDeployment } : {}),
+        });
+        if (!admitted.ok) return {
+            ok: false as const, reasonCode: brokerFailureForBindingRejection(admitted.reason), refusalReason: admitted.reason,
+        };
+
+        const preparedDeclaration = await readTeamCredentialActionDeclaration({ ...declarationHost, consumer: request.consumer }, tx);
+        const declaration = await admitTeamCredentialActionDeclarationInTx(tx, {
+            ...declarationInput, source: admitted.sourceBinding, preparedDeclaration,
+        });
+        if (!declaration.ok) return { ok: false as const, reasonCode: declaration.reason };
+        return { ok: true as const, resource: { id: admitted.binding.resourceId, ...admitted.resource }, source: admitted.sourceBinding };
+    }, { signal: input.signal });
+    if (!admission.ok) return reportBrokerAdmissionFailure('action_open', admission);
+    const { resource: hint, source } = admission;
+
     const brokerMachineIds = await readTeamCredentialBrokerPresenceDemand({ resource: hint });
     let presence: Awaited<ReturnType<TeamCredentialActionBrokerOpenInput['readCurrentPresence']>>;
     try {
@@ -85,28 +110,21 @@ export async function openTeamCredentialActionBroker(input: TeamCredentialAction
     if (!hintedPlacement.ok) return reportBrokerAdmissionFailure('action_open', { ok: false, reasonCode: 'resource_unavailable',
         refusalReason: 'placement_invalid' });
     if (hintedPlacement.placement?.kind === 'machine_pool') {
-        const source = readTeamCredentialSourceBinding(hint.sourceBindingJson);
-        if (!source.success) return reportBrokerAdmissionFailure('action_open', { ok: false, reasonCode: 'resource_unavailable',
-            refusalReason: 'source_binding_invalid' });
         if (!input.readPoolSourceEligibility) return reportBrokerAdmissionFailure('action_open', { ok: false, reasonCode: 'broker_unavailable',
             refusalReason: 'pool_source_reader_unavailable' });
         const signal = input.signal ?? new AbortController().signal;
         const eligibility = await input.readPoolSourceEligibility({ custodianAccountId: hint.custodianAccountId,
             machineIds: brokerMachineIds, teamId: hint.teamId, resourceId: hint.id, resourceRevision: hint.revision,
-            source: source.data, scope: 'action_purpose', purpose: request.consumer.purpose, signal }).catch(() => null);
+            source, scope: 'action_purpose', purpose: request.consumer.purpose, signal }).catch(() => null);
         signal.throwIfAborted();
         if (!eligibility) return reportBrokerAdmissionFailure('action_open', { ok: false, reasonCode: 'broker_unavailable',
             refusalReason: 'pool_source_read_unavailable' });
-        poolEligibility = { ...eligibility, source: source.data };
+        poolEligibility = { ...eligibility, source };
         if (poolEligibility.eligibleMachineIds.size === 0 && [...poolEligibility.reasons.values()]
             .includes(CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired)) {
             return { ok: false, reasonCode: CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired };
         }
     }
-    // A shared controller runs its owning Account's declaration. The Team
-    // credential binding below separately admits the requester.
-    const declarationHost = { accountId: input.initiatorInstallation.accountId,
-        machineId: request.initiatorMachineId, machineInstallationId: input.initiatorInstallation.installationId };
     const preparedDeclaration = await readTeamCredentialActionDeclaration({ ...declarationHost, consumer: request.consumer });
     input.signal?.throwIfAborted();
     const result = await inTx(async tx => {
@@ -122,8 +140,9 @@ export async function openTeamCredentialActionBroker(input: TeamCredentialAction
         if (!admitted.ok) return { ok: false as const, reasonCode: brokerFailureForBindingRejection(admitted.reason),
             refusalReason: admitted.reason };
         const resource = { id: admitted.binding.resourceId, ...admitted.resource };
-        if (resource.custodianAccountId !== hint.custodianAccountId
-            || resource.custodianAccountId === input.actorAccountId) return { ok: false as const, reasonCode: 'resource_unavailable' as const };
+        if (resource.custodianAccountId !== hint.custodianAccountId) {
+            return { ok: false as const, reasonCode: 'resource_unavailable' as const };
+        }
         // Source availability was observed outside the transaction. Consume
         // that observation only for the same source and placement admitted here.
         if (poolEligibility && (!pluginJsonValuesEqual(admitted.sourceBinding, poolEligibility.source)
@@ -131,10 +150,7 @@ export async function openTeamCredentialActionBroker(input: TeamCredentialAction
             return { ok: false as const, reasonCode: 'resource_changed' as const };
         }
         const declaration = await admitTeamCredentialActionDeclarationInTx(tx, {
-            ...declarationHost, rootActionId: input.rootActionId,
-            pluginVersion: request.consumer.pluginVersion, consumer: request.consumer, source: admitted.sourceBinding,
-            preparedDeclaration,
-            ...(input.admittedReviewedChildActionId ? { admittedReviewedChildActionId: input.admittedReviewedChildActionId } : {}),
+            ...declarationInput, source: admitted.sourceBinding, preparedDeclaration,
         });
         if (!declaration.ok) return { ok: false as const, reasonCode: declaration.reason };
         const initiator = await readProviderBrokerInitiatorEndpointInTx(tx, {
@@ -165,6 +181,31 @@ export async function openTeamCredentialActionBroker(input: TeamCredentialAction
         if (await fetchRepeatKey(tx, admissionKey, new Date(input.nowMs)) !== null) {
             return { ok: false as const, reasonCode: 'operation_not_current' as const };
         }
+        if (!declaration.deploymentObservation) {
+            const usage = await admitTeamCredentialUsageInTx(tx, {
+                storageAccountId: input.actorAccountId,
+                sessionId: null,
+                turnId: null,
+                observedAt: new Date(input.nowMs),
+                requestId: admissionKey,
+                modelId: null,
+                usageRoute: 'brokered_action',
+                authority: {
+                    kind: 'teamCredentialAdmission',
+                    requestingAccountId: input.actorAccountId,
+                    resourceId: resource.id,
+                    externalApiKeyId: null,
+                    sourceCredentialId: projectTeamCredentialUsageSourceMemberKey(admitted.sourceBinding),
+                    workerMachineId: request.initiatorMachineId,
+                    brokerMachineId: broker.machineId,
+                    deliveryMode: 'brokered',
+                    executionRunId: null,
+                },
+            });
+            if (!usage.ok) return { ok: false as const, reasonCode: usage.reasonCode,
+                ...(usage.reasonCode === 'team_credential_usage_limit' ? { usageLimit: usage.usageLimit } : {}) };
+            if (!usage.created) return { ok: false as const, reasonCode: 'operation_not_current' as const };
+        }
         const authority = signProviderBrokerActionRouteGrantV3({ signingKey: input.signingKey, payload: {
             v: 3, grantId: input.grantId, aud: PROVIDER_BROKER_ACTION_ROUTE_AUDIENCE_V3,
             issuedAt: input.nowMs, expiresAt: input.nowMs + DIRECT_ROUTE_GRANT_TTL_MS.directTcpTunnel,
@@ -174,7 +215,7 @@ export async function openTeamCredentialActionBroker(input: TeamCredentialAction
             target: { custodianAccountId: resource.custodianAccountId, machineId: broker.machineId, endpointId: endpoint.endpointId },
         } });
         await saveRepeatKey(tx, admissionKey, input.grantId, new Date(authority.payload.expiresAt));
-        if (input.acceptedDeployment) {
+        if (input.acceptedDeployment && resource.teamId !== null && !declaration.deploymentObservation) {
             await saveRepeatKey(
                 tx,
                 admittedDeploymentBrokerEntitlementKey({

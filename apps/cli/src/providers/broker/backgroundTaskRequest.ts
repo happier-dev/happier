@@ -2,8 +2,9 @@ import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/home
 import { readDecodedFetchResponseHeaders } from '@happier-dev/cli-common/plugins/http';
 import { toManagedServiceResponse, type ManagedServiceRequest, type ManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
 import { createProviderErrorV1, ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import { buildProviderThinkingControlBody, isProviderThinkingSwitchValue, PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { buildProviderThinkingControlBody, isCarriedReasoningEffortUnavailable, isProviderThinkingSwitchValue, PROVIDER_REASONING_EFFORT_OPTION_ID, RUN_PROVIDER_MODEL_CHOSEN_AT } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
+import { projectProviderSessionFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/metadataOverridesV1';
 
 import { tryParseJsonRecord } from '@/utils/tryParseJsonRecord';
@@ -26,12 +27,13 @@ function backgroundTaskPath(endpointUrl: string, path: string): string {
     return base.endsWith('/v1') ? base + path.slice('/v1'.length) : base + path;
 }
 
-export function bindBackgroundTaskBrokerRequest(endpoint: BackgroundTaskBrokerEndpoint): BackgroundTaskBrokerRequest {
+export function bindBackgroundTaskBrokerRequest(endpoint: BackgroundTaskBrokerEndpoint
+    | Readonly<{ endpointUrl: string; credentialHeader?: never; credentialValue?: never }>): BackgroundTaskBrokerRequest {
     return async (path, init) => {
         const url = new URL(endpoint.endpointUrl);
         url.pathname = backgroundTaskPath(endpoint.endpointUrl, path);
         const headers = new Headers(init.headers);
-        headers.set(endpoint.credentialHeader, endpoint.credentialValue);
+        if (endpoint.credentialHeader !== undefined) headers.set(endpoint.credentialHeader, endpoint.credentialValue);
         return await fetchWithCredentialRedirectRefusal(url.href, { ...init, headers });
     };
 }
@@ -79,6 +81,7 @@ type BackgroundTaskGenerationBinding = Readonly<{
     thinkingControl?: ProviderModelDescriptorV1['thinkingControl'];
     request: BackgroundTaskBrokerRequest;
     configOptions?: AcpConfigOptionOverridesV1;
+    modelOptions?: ProviderModelDescriptorV1['modelOptions'] | null;
     modelSettings?: BackgroundTaskModelSettings;
 }>;
 
@@ -190,7 +193,10 @@ function bindGenerationRequest(input: BackgroundTaskGenerationBinding, stream: b
         : route.kind === 'openai_chat_completions' ? 'max_completion_tokens' : 'max_tokens';
     const common = { model, stream, ...(temperature == null ? {} : { temperature }),
         ...(maxTokens === undefined ? {} : { [tokenField]: maxTokens }) };
-    const effort = input.configOptions?.overrides[PROVIDER_REASONING_EFFORT_OPTION_ID]?.value;
+    const effortOption = input.configOptions?.overrides[PROVIDER_REASONING_EFFORT_OPTION_ID];
+    const effort = effortOption && input.modelOptions !== undefined
+        && isCarriedReasoningEffortUnavailable(effortOption, RUN_PROVIDER_MODEL_CHOSEN_AT, input.modelOptions)
+        ? undefined : effortOption?.value;
     const wireProtocol = isProviderThinkingSwitchValue(effort) ? readProviderBrokerGenerationWireProtocolV1(route.kind) : undefined;
     const headers = stream
         ? withProviderBrokerGenerationHeaderDefaultsV1({ method: 'POST', pathAndQuery: route.path },
@@ -236,6 +242,13 @@ async function requestGeneration(
         if (withoutPicture && [400, 404, 413, 415, 422].includes(response.status)) {
             return requestGeneration(request, path, { ...init, body: withoutPicture() }, signal);
         }
+        if (response.status === 402) {
+            const code = 'billing_error';
+            throw Object.assign(new Error(code), {
+                code,
+                failureCause: projectProviderSessionFailureCause(undefined, 'turn', { code, httpStatus: response.status }),
+            });
+        }
         const code = response.status === 429 ? 'provider_endpoint_rate_limited'
             : response.status === 401 || response.status === 403 ? 'provider_endpoint_unauthorized'
                 : response.status >= 500 ? 'provider_endpoint_unavailable' : 'provider_probe_response_invalid';
@@ -254,9 +267,14 @@ async function readBackgroundTaskText(route: BackgroundTaskGenerationRoute, resp
             return message?.type === 'message' ? textBlocks(message.content, 'output_text') : '';
         }).join('');
     } else if (route.kind === 'openai_chat_completions' && Array.isArray(output?.choices)) {
-        const content = record(record(output.choices[0])?.message)?.content;
-        if (typeof content === 'string') text = content;
-    } else if (route.kind === 'anthropic_messages') {
+        const choice = record(output.choices[0]);
+        const message = record(choice?.message);
+        const refusal = typeof message?.refusal === 'string' && message.refusal.length > 0;
+        if (typeof message?.content === 'string' && !refusal
+            && choice?.finish_reason !== 'length' && choice?.finish_reason !== 'content_filter') {
+            text = message.content;
+        }
+    } else if (route.kind === 'anthropic_messages' && output?.stop_reason !== 'max_tokens' && output?.stop_reason !== 'refusal') {
         text = textBlocks(output?.content, 'text');
     }
     if (!text.trim()) throw providerFailure(createProviderErrorV1('provider_probe_response_invalid'));

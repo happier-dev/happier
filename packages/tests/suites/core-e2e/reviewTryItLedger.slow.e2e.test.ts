@@ -1,0 +1,283 @@
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { afterAll, beforeAll, expect, it, onTestFinished } from 'vitest';
+
+import { readReviewWorkflowStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
+import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { ReviewCommentListResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
+import { ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
+import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
+import { ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
+import { WorkflowDefinitionCreateResultV1Schema, WorkflowInvocationListResultV1Schema, WorkflowReviewCaptureResultV1Schema, WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+
+import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore } from '../../../../apps/cli/src/api/artifacts/accountArtifactStore';
+import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
+import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { resolveCliHomeStoragePaths } from '../../../../apps/cli/src/configuration/homeStoragePaths';
+import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
+import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { startLedgerApp } from '../../src/testkit/ledgerApp';
+import { createRunDirs } from '../../src/testkit/runDir';
+import { startSessionMcpAgent } from '../../src/testkit/sessionMcpAgent';
+import { addFriend, setUsername } from '../../src/testkit/socialFriends';
+
+const run = createRunDirs({ runLabel: 'review-try-it-ledger' });
+let ledger: Awaited<ReturnType<typeof startLedgerApp>>;
+
+beforeAll(async () => {
+  ledger = await startLedgerApp();
+});
+
+afterAll(async () => { await ledger?.stop(); });
+
+it.each(['plain', 'e2ee'] as const)('keeps Ledger checks, recording and finding in the %s Review', async encryptionMode => {
+  const testDir = run.testDir(encryptionMode);
+  const home = await startProjectDaemonFixture({
+    testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
+    ...(encryptionMode === 'plain' ? { daemonAuthentication: 'existing-terminal' as const } : {}),
+    serverEnv: {
+      HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1',
+      ...(encryptionMode === 'plain' ? {
+        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
+      } : {}),
+    },
+  });
+  onTestFinished(() => home.stop());
+  const owner = await home.createAccount(`ledger-${encryptionMode}`,
+    encryptionMode === 'plain' ? { encryptionMode: 'plain' } : {});
+  const machine = await home.enrollDaemon(owner, { workspaceDir: ledger.projectDir });
+  await owner.withPersonActionClient(async execute => {
+    const context = { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId } as const };
+    async function act(actionId: Parameters<typeof execute>[0], input: unknown, target = context.externalActionTarget) {
+      const result = await execute(actionId, input, { externalActionTarget: target });
+      if (!result.ok) throw new Error(`${actionId}: ${JSON.stringify(result)}`);
+      return result.result;
+    }
+
+    const captured = ScmComparisonCaptureOutputSchema.parse(await act('scm.diffSummary.capture', {
+      cwd: ledger.projectDir, source: { kind: 'revisionRange', baseOid: ledger.baseCommit, headOid: ledger.headCommit },
+    }));
+    if (!captured.success) throw new Error(captured.errorCode);
+    const startTester = (operand?: string) => startSessionMcpAgent({
+      testDir, directory: ledger.projectDir, daemonState: machine.daemon.state,
+      executeAsPerson: execute, ledgerTryIt: { ...machine.target, operand, omitFinding: operand !== undefined },
+    });
+    const tester = await startTester();
+    const otherTester = encryptionMode === 'plain' ? await startTester('Second tester?') : undefined;
+    const testers = otherTester ? [tester, otherTester] : [tester];
+    const reviewers = testers.map(({ sessionId }) => ({
+      kind: 'session', session: { serverId: machine.target.serverId, sessionId },
+    }));
+    const started = readReviewWorkflowStartActionResultV1(await act('review.start', {
+      target: { kind: 'detached' }, cwd: ledger.projectDir, comparisonId: captured.comparison.id,
+      instructions: 'Try the saved filter before and after reload.', reviewers, reviewCommentAuthorIntent: 'open',
+      steps: [{ kind: 'try', instructions: 'Check the filter after saving and after reloading Ledger.',
+        reviewers: reviewers.map(reviewer => ({ ...reviewer, targetIds: ['ledger'] })),
+        tryIt: { app: { url: ledger.url }, targets: [{ targetId: 'ledger', kind: 'browser' }] },
+      }],
+    }));
+    if (!started?.reviewRound) throw new Error('Try it start did not admit its Review round');
+    const { reviewId, roundOrdinal } = started.reviewRound;
+    const waited = await act('workflow.run.wait', { runId: started.workflow.runId, conditions: ['terminal'] });
+    const fixtureFailure = (await readFile(join(testDir, 'fake-claude.jsonl'), 'utf8')).split('\n')
+      .find(line => line.includes('"type":"ledger_try_it_failure"'));
+    expect(waited, fixtureFailure ?? JSON.stringify(waited)).toMatchObject({
+      observation: 'terminal', run: { state: 'succeeded' },
+    });
+    const get = ReviewGetResponseV1Schema.parse(await act('review.get', { reviewId, includeContentArtifact: true }));
+
+    const { serversDir } = resolveCliHomeStoragePaths(machine.homeDir);
+    const credentials = decodeStoredCredentials(JSON.parse(await readFile(join(serversDir, machine.cliServerId, 'access.key'), 'utf8')));
+    if (!credentials) throw new Error('Ledger fixture Account credentials unavailable');
+    const records = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
+      createCredentialedAccountArtifactStore(credentials),
+    ));
+    const record = await runWithServerHttpBaseUrl(home.server.baseUrl, () => records.read(reviewId));
+    const outcomes = record?.rounds.find(round => round.ordinal === roundOrdinal)?.reviewerOutcomes;
+    expect(get, JSON.stringify(outcomes?.map(({ reviewerId, outcome, reason }) => ({ reviewerId, outcome, reason: reason?.errorCode }))))
+      .toMatchObject({ review: { reviewId, state: 'completed' }, contentArtifact: { id: reviewId } });
+    const report = outcomes?.find(item => item.reviewerId === 'step-1-reviewer-1')?.tryIt;
+    expect(report).toMatchObject({
+      targets: [{ targetId: 'ledger', machineId: machine.target.machineId }],
+      steps: [
+        { stepId: 'save', verdict: 'passed', actions: expect.arrayContaining([expect.objectContaining({ actionId: 'browser.automation.check' })]) },
+        { stepId: 'reload', verdict: 'failed', observed: expect.stringContaining('All invoice statuses'),
+          actions: expect.arrayContaining([
+            expect.objectContaining({ actionId: 'browser.automation.reload' }),
+            expect.objectContaining({ actionId: 'browser.automation.check' }),
+          ]),
+          moments: expect.arrayContaining([expect.objectContaining({ chapterId: expect.any(String) })]) },
+        { stepId: 'private-pin', verdict: 'passed' },
+        { stepId: 'private-input', verdict: 'passed' },
+      ],
+      recordings: [{ sessionId: tester.sessionId, coverage: 'complete', mediaRef: expect.any(Object) }],
+    });
+    expect(report?.sourceTurn).toMatchObject({ sessionId: tester.sessionId });
+    const pinActions = report?.steps.find(step => step.stepId === 'private-pin')?.actions ?? [];
+    const keyActions = pinActions.filter(action => action.actionId === 'browser.automation.press');
+    expect(keyActions).toHaveLength(4);
+    for (const action of keyActions) {
+      expect(action.withheldOperand).toEqual({ protection: 'unobserved' });
+      expect(action.input).toBeUndefined();
+    }
+    const privateActions = report?.steps.find(step => step.stepId === 'private-input')?.actions;
+    expect.soft(privateActions).toMatchObject([
+      { actionId: 'browser.automation.type', withheldOperand: { protection: 'unobserved' } },
+      { actionId: 'browser.automation.check', withheldOperand: { protection: 'unobserved' } },
+      { actionId: 'browser.automation.navigate', withheldOperand: { protection: 'unobserved' }, input: { url: new URL(ledger.url).origin } },
+    ]);
+
+    const originalHistory = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', {
+      runId: started.workflow.runId, includeContent: true,
+    }));
+    expect(originalHistory.invocationDetails?.some(({ progress }) => JSON.stringify(progress).includes('private-input')))
+      .toBe(true);
+
+    const guest = await home.createAccount('ledger-review-guest', encryptionMode === 'plain' ? { encryptionMode: 'plain' } : {});
+    const guestRecords = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
+      createCredentialedAccountArtifactStore(guest.credentials, { serverIdentityId: home.serverId,
+        getAccountEncryptionMode: async () => encryptionMode }),
+    ));
+    const ownerId = readAccountIdFromToken(owner.auth.token);
+    const guestId = readAccountIdFromToken(guest.auth.token);
+    if (!ownerId || !guestId) throw new Error('Review sharing fixture identity unavailable');
+    await setUsername(home.server.baseUrl, owner.auth.token, 'ledger_review_owner');
+    await setUsername(home.server.baseUrl, guest.auth.token, 'ledger_review_guest');
+    await addFriend(home.server.baseUrl, owner.auth.token, guestId);
+    await addFriend(home.server.baseUrl, guest.auth.token, ownerId);
+    const sharing = await execute('artifact.access.grants.set', {
+      artifactId: reviewId, principal: { kind: 'account', accountId: guestId }, accessLevel: 'view',
+    });
+    expect(sharing.ok).toBe(true);
+    const shared = await runWithServerHttpBaseUrl(home.server.baseUrl, () => guestRecords.read(reviewId));
+    expect(shared?.rounds.find(round => round.ordinal === roundOrdinal)
+      ?.reviewerOutcomes?.find(item => item.reviewerId === 'step-1-reviewer-1')?.tryIt?.steps)
+      .toEqual(expect.arrayContaining([expect.objectContaining({ stepId: 'private-input', verdict: 'passed' })]));
+    for (const [source, payload] of [['owner Review', record], ['original Run', originalHistory], ['shared Review', shared]] as const) {
+      const body = JSON.stringify(payload);
+      for (const operand of ['AC/DC?', 'bluebird', 'redkite', JSON.stringify('4729')]) {
+        expect(body.includes(operand), source).toBe(false);
+      }
+    }
+
+    const comments = ReviewCommentListResponseV1Schema.parse(await act('reviews.comments.list', { reviewId }));
+    expect(comments.items).toEqual(expect.arrayContaining([expect.objectContaining({
+      evidence: expect.arrayContaining([{ kind: 'tryIt', reviewId, roundOrdinal, reviewerId: 'step-1-reviewer-1',
+        scenarioId: 'saved-filters', stepId: 'reload', targetId: 'ledger', occurrence: 1, attempt: 1 }],
+      ),
+    })]));
+    const capture = {
+      kind: 'review', reviewId, roundOrdinal, reviewerId: 'step-1-reviewer-1',
+      scenarios: [{ scenarioId: 'exact-input', targetId: 'ledger', attempt: 1 }],
+    };
+    const savedFilters = WorkflowReviewCaptureResultV1Schema.parse(await act('workflow.definition.capture', {
+      ...capture, scenarios: [{ scenarioId: 'saved-filters', targetId: 'ledger', attempt: 1 }],
+    })).drafts[0];
+    expect(savedFilters?.definition?.blocks[0]?.id).toBe('open_app');
+    expect(savedFilters?.definition?.blocks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'action', actionId: 'browser.automation.check', name: 'Save the Open filter' }),
+      expect.objectContaining({ kind: 'action', actionId: 'browser.automation.check', name: 'Reload Ledger' }),
+    ]));
+    const { drafts } = WorkflowReviewCaptureResultV1Schema.parse(await act('workflow.definition.capture', capture));
+    expect(drafts).toHaveLength(1);
+    const [draft] = drafts;
+    expect(draft.definition?.purpose).toBe('test');
+    expect(draft.definition?.blocks[0]?.id).toBe('open_app');
+    expect(draft.unresolved).toEqual([]);
+    const { definition, proposedOperands } = draft;
+    if (!definition || !proposedOperands) throw new Error('Ledger capture did not propose a Test with operands');
+    expect(proposedOperands.filter(proposal => proposal.value === 'AC/DC?')).toHaveLength(2);
+    expect(proposedOperands.filter(proposal => proposal.requestId.startsWith('ledger-pin-key-'))
+      .map(proposal => proposal.value)).toEqual(['4', '7', '2', '9']);
+    expect(JSON.stringify(definition)).not.toContain('AC/DC?');
+
+    const expectOpen = (result: unknown) => {
+      const [opened] = WorkflowReviewCaptureResultV1Schema.parse(result).drafts;
+      expect(opened?.unresolved).toContainEqual(expect.objectContaining({
+        stepId: 'private-input', reason: 'session_operand_unavailable',
+      }));
+      expect(opened?.proposedOperands ?? []).toEqual([]);
+      expect(JSON.stringify(opened)).not.toContain('AC/DC?');
+    };
+    const guestCli = await guest.actionsFromAccountCli();
+    const guestCapture = await guestCli.execute('workflow.definition.capture', capture);
+    expect(guestCapture.ok).toBe(true);
+    if (guestCapture.ok) expectOpen(guestCapture.result);
+
+    if (otherTester) {
+      expect(outcomes?.find(item => item.reviewerId === 'step-1-reviewer-2')?.tryIt?.sourceTurn)
+        .toMatchObject({ sessionId: otherTester.sessionId });
+      const other = WorkflowReviewCaptureResultV1Schema.parse(await act('workflow.definition.capture', {
+        ...capture, reviewerId: 'step-1-reviewer-2',
+      })).drafts[0];
+      expect(other?.proposedOperands).toContainEqual(expect.objectContaining({
+        requestId: 'ledger-exact-input', value: 'Second tester?',
+      }));
+    }
+
+    const replayActions = new Set(definition.blocks.flatMap(block => block.kind === 'group' ? block.body : [block])
+      .flatMap(block => block.kind === 'action' ? [block.actionId] : []));
+    for (const actionId of replayActions) {
+      expect(await act('actions.policy.set', { actionId, audience: 'agent', mode: 'allowed' })).toMatchObject({ mode: 'allowed' });
+    }
+    const proposedDefaults = new Map(proposedOperands.map(({ inputName, value, inputValue }) => [inputName, inputValue ?? value]));
+    const saved = WorkflowDefinitionCreateResultV1Schema.parse(await act('workflow.definition.create', {
+      definitionId: randomUUID(), metadata: { title: draft.name },
+      definition: { ...definition, inputs: definition.inputs.map(field => proposedDefaults.has(field.name)
+        ? { ...field, required: false, default: proposedDefaults.get(field.name) } : field) },
+    }));
+    expect(saved.definition.inputs.map(field => field.default)).toEqual(expect.arrayContaining([
+      'AC/DC?', expect.objectContaining({ kind: 'value', value: 'AC/DC?' }),
+      expect.objectContaining({ kind: 'value', value: '4729' }),
+    ]));
+    await home.claimHomeOwner(owner);
+    const opened = OpenProjectResultV1Schema.parse(await act('projects.open', {
+      ...machine.target, source: { kind: 'folder', path: ledger.projectDir }, materialization: { kind: 'attach' },
+    }));
+    if (opened.kind !== 'opened') throw new Error(`Ledger Project did not open: ${opened.kind}`);
+    const projectTarget = { ...context.externalActionTarget, project: { machineId: machine.target.machineId,
+      directory: opened.directory, workspaceRefId: opened.workspace.workspaceId } };
+    const replay = WorkflowRunStartResultV1Schema.parse(await act('workflow.run.start', WorkflowRunStartRequestV1Schema.parse({
+      runId: randomUUID(), source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
+      executionTarget: { kind: 'detached_run' },
+      inputs: { app_url: ledger.url },
+    }), projectTarget));
+    const replayed = await act('workflow.run.wait', { runId: replay.run.id, conditions: ['terminal'] });
+    const replayHistory = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', {
+      runId: replay.run.id, includeContent: true,
+    }));
+    expect(replayed, JSON.stringify(replayHistory.invocationDetails?.map(({ progress }) => ({
+      block: progress.invocationPath.blockId, reason: progress.reason?.code,
+    })))).toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
+    // Both Checks run against the exact entered values before redacting their diagnostic text.
+    const replayChecks = definition.blocks.filter(block => block.kind === 'action' && block.actionId === 'browser.automation.check');
+    expect(replayChecks.map(block => block.name)).toEqual(['Enter the PIN', 'Enter form values']);
+    for (const block of replayChecks) {
+      expect(replayHistory.invocationDetails?.find(({ progress }) =>
+        progress.invocationPath.blockId === block.id)?.progress.result).toMatchObject({ check: { met: true } });
+    }
+
+    if (otherTester) {
+      const retry = readReviewWorkflowStartActionResultV1(await act('review.new_round', {
+        runId: started.workflow.runId, reviewerIds: [capture.reviewerId],
+      }));
+      if (!retry) throw new Error('Ledger reviewer retry did not start');
+      expect(await act('workflow.run.wait', { runId: retry.workflow.runId, conditions: ['terminal'] }))
+        .toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
+      const later = WorkflowReviewCaptureResultV1Schema.parse(await act('workflow.definition.capture', {
+        ...capture, roundOrdinal: roundOrdinal + 1,
+      })).drafts[0];
+      expect(later?.proposedOperands).toContainEqual(expect.objectContaining({
+        requestId: 'ledger-exact-input', value: 'AC/DC? (retry)',
+      }));
+      await otherTester.stop();
+    }
+    await tester.stop();
+    await act('session.archive', { sessionId: tester.sessionId });
+    expectOpen(await act('workflow.definition.capture', capture));
+    await act('session.delete', { sessionId: tester.sessionId });
+    expectOpen(await act('workflow.definition.capture', capture));
+  });
+});

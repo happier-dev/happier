@@ -1,3 +1,4 @@
+import { resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
 import { View } from 'react-native';
 import { Circle, Ellipse, Path } from 'react-native-svg';
 
@@ -574,6 +575,33 @@ export type UsageAtmosphereLabels = Readonly<{
 /** A week this crowded draws the halo at full reach. */
 const ATMOSPHERE_FULL_AT = 8;
 
+type AtmosphereWeek = Readonly<{ startMs: number; peak: number | null; partial: boolean }>;
+
+function atmosphereWeek(startMs: number, observed?: UsageAtmosphereModel['weeks'][number]): AtmosphereWeek {
+  const status = observed?.coverage.status;
+  return { startMs: observed?.startMs ?? startMs,
+    peak: status === 'unknown' || status === 'unavailable' ? null : observed?.peak ?? null,
+    partial: status === 'partial' };
+}
+
+function projectAtmosphereWeeks({ period, weeks }: UsageAtmosphereModel): readonly AtmosphereWeek[] {
+  if (!period) return weeks.map(week => atmosphereWeek(week.startMs, week));
+  const { timeZoneOffsetMinutes: offset } = period;
+  const observed = new Map(weeks.map(week => [
+    resolveUsageBucketBounds('week', week.startMs, offset).bucketStartMs, week,
+  ]));
+  const projected: AtmosphereWeek[] = [];
+  for (let startMs = period.startMs; startMs < period.endMs;) {
+    const { bucketStartMs, bucketEndMs } = resolveUsageBucketBounds('week', startMs, offset);
+    const endMs = Math.min(bucketEndMs, period.endMs);
+    const week = observed.get(bucketStartMs);
+    // A peak describes its entire observed interval; it cannot be clipped like a sector.
+    projected.push(atmosphereWeek(startMs, week && week.startMs >= startMs && week.endMs <= endMs ? week : undefined));
+    startMs = endMs;
+  }
+  return projected;
+}
+
 export function UsageAtmosphere(
   props: UsageChartBaseProps &
     Readonly<{
@@ -585,12 +613,10 @@ export function UsageAtmosphere(
   const [width, onLayout] = useUsageChartWidth(props.width);
   const ink = resolveUsageChartInk(props.theme, props.paint);
   const svgText = useUsageChartSvgText(props.theme);
-  const weeks = props.model.weeks.map((week) => {
-    const unrecorded = week.coverage.status === 'unavailable' || week.coverage.status === 'unknown';
-    const partial = week.coverage.status === 'partial';
-    return { ...week, unrecorded, partial, label: props.labels.week(week.startMs),
-      peakLabel: unrecorded ? props.labels.values.notRecorded : props.labels.peak(week.peak, partial) };
-  });
+  const weeks = projectAtmosphereWeeks(props.model).map(week => ({
+    ...week, label: props.labels.week(week.startMs),
+    peakLabel: week.peak === null ? props.labels.values.notRecorded : props.labels.peak(week.peak, week.partial),
+  }));
   const height = width !== null && width < 420 ? 240 : 280;
   return (
     <UsageChartColumn testID={props.testID} onLayout={onLayout}>
@@ -609,12 +635,12 @@ export function UsageAtmosphere(
               const marks = weeks.flatMap((week, k) => {
                 const start = -Math.PI / 2 + k * slice;
                 const key = String(week.startMs);
-                const hasExactPeak = !week.unrecorded && !week.partial;
+                const exactPeak = week.partial ? null : week.peak;
                 const datum = { keyboard: false, label: `${props.label} · ${week.label}`,
-                  value: hasExactPeak ? formatHappierDataValue(week.peak) : week.peakLabel,
-                  subtitle: hasExactPeak ? week.peakLabel : undefined, color: props.paint.accent };
+                  value: exactPeak === null ? week.peakLabel : formatHappierDataValue(exactPeak),
+                  subtitle: exactPeak === null ? undefined : week.peakLabel, color: props.paint.accent };
                 // An unrecorded week keeps its sector as a dotted arc on the rim; it never reads as a calm week.
-                if (week.unrecorded) {
+                if (week.peak === null) {
                   const a = start + slice * 0.15,
                     b = start + slice * 0.85;
                   const d = `M${r1(cx + rim * Math.cos(a))},${r1(cy + rim * Math.sin(a))}A${rim},${rim} 0 0 1 ${r1(cx + rim * Math.cos(b))},${r1(cy + rim * Math.sin(b))}`;

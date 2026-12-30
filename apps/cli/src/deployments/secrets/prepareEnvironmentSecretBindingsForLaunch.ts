@@ -16,12 +16,14 @@ import type { DeploymentReferenceAddressV1 } from '@happier-dev/protocol/deploym
 import { listMissingProjectSecretRequirements, type ProjectSecretReferenceEnvironmentInput } from '@/settings/secrets/secretReferenceOverlay';
 import type { DeploymentMissingRequiredSecretsV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import type { BackupDestinationOpenV1 } from '@happier-dev/plugin-sdk';
+import type { EnvironmentSecretAnchorV1 } from '@happier-dev/protocol/deployments/environmentSecretAnchorV1';
 
 /** A finite phase may render several command environments from the same grants. */
 export function createDeploymentPhaseGrantCustodyForHost(input: Readonly<{
     machineId: string;
     installationId: string;
     installationXWingSeed: Uint8Array;
+    requiredGrantAnchor?: EnvironmentSecretAnchorV1;
 }>) {
     const opened = new Map<MachineSecretGrantV1, Promise<MachineSecretGrantContentV1 | null>>();
     return {
@@ -53,7 +55,12 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
     installationId: string;
     /** The installation's `machine-secret-grant` X-Wing seed; the caller zeroes it. */
     installationXWingSeed: Uint8Array;
+    requiredGrantAnchor?: EnvironmentSecretAnchorV1;
     phase?: 'build' | 'runtime';
+    /** Runtime definitions from an admitted serving receipt. Secret contents still require current grants. */
+    useRecordedRuntimeVariables?: true;
+    /** Value-free Compose lookups for exact retired bindings on an existing-container operation. */
+    missingRuntimeVariableLookups?: ReadonlyMap<string, string>;
     /** From the admitted source intent for a deployment phase. */
     railpack?: boolean;
     /** Host-owned names for the selected Railpack build arguments. */
@@ -143,7 +150,7 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
     }
     const grants = new Map(input.grants.map(grant => [machineSecretGrantSubjectKey(grant), grant]));
     const custody = phaseCustody ?? createDeploymentPhaseGrantCustodyForHost({ machineId: input.machineId,
-        installationId: input.installationId, installationXWingSeed: input.installationXWingSeed });
+        installationId: input.installationId, installationXWingSeed: input.installationXWingSeed, requiredGrantAnchor: input.requiredGrantAnchor });
     const definitions = new Map<string, Readonly<{ name: string; value: string }>>();
     const referenceAddresses: DeploymentReferenceAddressV1[] = [];
     const refs = new Map<string, { resourceId: string; resourceRevision: number }>();
@@ -198,6 +205,18 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
         }
     }
     const values = new Map<EnvironmentSecretBindingV1, string>();
+    const useLookupOrReportMissing = (name: string) => {
+        const lookup = input.phase === 'runtime' ? input.missingRuntimeVariableLookups?.get(name) : undefined;
+        if (lookup === undefined) {
+            missingRequiredSecretNames.add(name);
+            return;
+        }
+        // This only supplies Compose's lookup. Reference logins and
+        // operational operands still require genuine material.
+        env[name] = lookup;
+        availableSecretNames.add(name);
+        redact(lookup);
+    };
     for (const binding of uses) {
         const base = { v: 1 as const, machineId: input.machineId, installationId: input.installationId,
             environmentId: input.environmentId };
@@ -210,7 +229,7 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
             const grant = grants.get(key);
             if (!grant) {
                 if (binding.purpose !== 'variable') return missing();
-                missingRequiredSecretNames.add(binding.name);
+                useLookupOrReportMissing(binding.name);
                 continue;
             }
             // Current binding admission already selected each use; shared
@@ -226,25 +245,33 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
             }
         } else {
             if (binding.purpose !== 'variable') return missing();
-            const subjectBase = { ...base, kind: 'environmentValues' as const };
-            const subject = binding.grantRef
-                ? { ...subjectBase, binding: { purpose: 'variable' as const, phase: binding.phase, grantRef: binding.grantRef } }
-                : { ...subjectBase, binding: { purpose: 'variable' as const, phase: binding.phase, name: binding.name } };
-            const grant = grants.get(machineSecretGrantSubjectKey(subject));
-            if (!grant) return missing();
-            const opened = await custody.open(grant);
-            if (!opened || opened.kind !== 'environmentValues'
-                || !isDeepStrictEqual(opened.binding, { purpose: 'variable', phase: binding.phase,
-                    name: binding.name, ...(binding.grantRef ? { grantRef: binding.grantRef } : {}) })
-                || !isDeepStrictEqual(opened.definition, binding.source)) return missing();
-            const resolved = opened.definition.kind === 'value' ? opened.definition.value
-                : input.resolveNonSecret ? await input.resolveNonSecret(opened.definition) : missing();
+            const definition = binding.source;
+            const telemetryEndpoint = definition.kind === 'deploymentFact' && definition.fact === 'telemetryEndpoint';
+            if (!input.useRecordedRuntimeVariables || input.phase !== 'runtime' || telemetryEndpoint) {
+                const subjectBase = { ...base, kind: 'environmentValues' as const };
+                const subject = binding.grantRef
+                    ? { ...subjectBase, binding: { purpose: 'variable' as const, phase: binding.phase, grantRef: binding.grantRef } }
+                    : { ...subjectBase, binding: { purpose: 'variable' as const, phase: binding.phase, name: binding.name } };
+                const grant = grants.get(machineSecretGrantSubjectKey(subject));
+                if (!grant && telemetryEndpoint) {
+                    useLookupOrReportMissing(binding.name);
+                    continue;
+                }
+                if (!grant) return missing();
+                const opened = await custody.open(grant);
+                if (!opened || opened.kind !== 'environmentValues'
+                    || !isDeepStrictEqual(opened.binding, { purpose: 'variable', phase: binding.phase,
+                        name: binding.name, ...(binding.grantRef ? { grantRef: binding.grantRef } : {}) })
+                    || !isDeepStrictEqual(opened.definition, definition)) return missing();
+            }
+            const resolved = definition.kind === 'value' ? definition.value
+                : input.resolveNonSecret ? await input.resolveNonSecret(definition) : missing();
             const value = typeof resolved === 'string' ? resolved : resolved.value;
             values.set(binding, value);
-            if (backupConfigRequested) definitions.set(environmentSecretBindingIdentityV1(binding), { name: opened.binding.name, value });
-            if (opened.definition.kind === 'reference') referenceAddresses.push({
-                machineId: input.machineId, installationId: input.installationId, phase: opened.binding.phase,
-                name: opened.binding.name, source: opened.definition, address: value,
+            if (backupConfigRequested) definitions.set(environmentSecretBindingIdentityV1(binding), { name: binding.name, value });
+            if (definition.kind === 'reference') referenceAddresses.push({
+                machineId: input.machineId, installationId: input.installationId, phase: binding.phase,
+                name: binding.name, source: definition, address: value,
                 ...(typeof resolved === 'string' ? {} : { route: resolved.route }),
             });
         }
@@ -260,6 +287,7 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
         throw new PluginError({ code: 'secret_missing', message: 'Required Environment secrets are unavailable', details });
     }
     for (const binding of selectedBindings) {
+        if (binding.purpose === 'variable' && !values.has(binding) && typeof env[binding.name] === 'string') continue;
         const value = values.get(binding) ?? missing();
         if (binding.source.kind === 'secret') {
             if (binding.purpose === 'variable') {
@@ -285,7 +313,9 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
             const encodeLoginVariable = (variableName: string | undefined) => {
                 if (variableName === undefined) return undefined;
                 const variable = phaseVariablesByName?.get(variableName) ?? missing();
-                const raw = values.get(variable) ?? missing();
+                const raw = values.get(variable);
+                if (raw === undefined) throw new PluginError({ code: 'secret_missing', message: 'A required reference login secret is unavailable',
+                    details: { deployable: false, missingRequiredSecretNames: [variableName] } });
                 const encoded = encodeURIComponent(raw);
                 if (variable.source.kind === 'secret') {
                     redact(raw);

@@ -1,31 +1,13 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 
-import type { BrowserSurfaceUnavailableReason } from '@/components/browser/surfaces/BrowserSurfaceFallback';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
+
+import { browserSurfaceFeatureScope, resolveBrowserSurfaceUnavailableReason } from './browserSurfaceAvailability';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { t } from '@/text';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-
-function decisionEnabled(decision: ReturnType<typeof useFeatureDecision>): boolean {
-    return decision?.state === 'enabled';
-}
-
-/**
- * The disabled reason is expressed in the canonical surface-state vocabulary
- * ({@link BrowserSurfaceUnavailableReason}) so the accessibility hint resolves through the ONE
- * owner-copy mapper ({@link resolveReasonCopy}) — never by interpolating a raw internal code into
- * user-facing/accessibility text.
- */
-function resolveDisabledReason(params: Readonly<{
-    browserEnabled: boolean;
-    viewTargetsEnabled: boolean;
-}>): Extract<BrowserSurfaceUnavailableReason, 'disabled' | 'view_targets_disabled'> | null {
-    if (!params.browserEnabled) return 'disabled';
-    if (!params.viewTargetsEnabled) return 'view_targets_disabled';
-    return null;
-}
 
 /**
  * Opens the browser's launchpad in Details. The canonical `IconButton` (plain), so it has the
@@ -35,6 +17,7 @@ function resolveDisabledReason(params: Readonly<{
  */
 export function BrowserSurfaceOpenButton(props: Readonly<{
     onPress: () => void;
+    serverId?: string | null;
     testID: string;
     size: number;
     /** The chrome's own glyph colour (the session header); omitted, the button's default tint. */
@@ -43,11 +26,12 @@ export function BrowserSurfaceOpenButton(props: Readonly<{
     interactiveTargetGapPx?: number;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
-    const browserDecision = useFeatureDecision('browser', { scopeKind: 'runtime' });
-    const viewTargetsDecision = useFeatureDecision('browser.viewTargets', { scopeKind: 'runtime' });
-    const disabledReason = resolveDisabledReason({
-        browserEnabled: decisionEnabled(browserDecision),
-        viewTargetsEnabled: decisionEnabled(viewTargetsDecision),
+    const featureScope = browserSurfaceFeatureScope(props.serverId);
+    const browserDecision = useFeatureDecision('browser', featureScope);
+    const viewTargetsDecision = useFeatureDecision('browser.viewTargets', featureScope);
+    const disabledReason = resolveBrowserSurfaceUnavailableReason({
+        browserEnabled: browserDecision?.state === 'enabled',
+        viewTargetsEnabled: viewTargetsDecision?.state === 'enabled',
     });
     const disabled = disabledReason !== null;
     const label = disabled ? t('browserSurface.openDisabledA11y') : t('browserSurface.openA11y');

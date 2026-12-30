@@ -40,6 +40,8 @@ export type UsageProjectsModel = Readonly<{
   links: readonly Readonly<{ label: string; url: string }>[] | null;
 }>;
 export type UsageAtmosphereModel = Readonly<{
+  /** Admitted calendar interval. Direct chart callers can supply already positioned weeks. */
+  period?: UsageChartPeriod;
   weeks: readonly Readonly<{ startMs: number; endMs: number; peak: number; coverage: UsageChartCoverage }>[];
   /** Absent means no separately disclosed period figure, not zero. */
   peakParallel?: number;

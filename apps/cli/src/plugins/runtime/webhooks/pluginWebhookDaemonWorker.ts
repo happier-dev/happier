@@ -90,7 +90,9 @@ export async function executeWebhookHandlerV1(
 ): Promise<PluginWebhookActionResultV1> {
   const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
   try {
-    const currentTarget = lease.resolveCurrentPluginMaterializationRef?.(
+    // The Action owner activates an installed plugin on demand, so only its admitted
+    // materialization exists here. The active one is checked right before the handler.
+    const currentTarget = lease.resolveAdmittedPluginMaterializationRef?.(
       options.target.materialization.pluginId,
     ) ?? null;
     if (
@@ -163,6 +165,7 @@ export function startPluginWebhookDaemonWorkerV1(params: Readonly<{
   enabled: () => boolean;
   logger: LoggerLike;
   intervalMs?: number;
+  readiness?: Promise<boolean>;
 }>): PluginWebhookDaemonWorkerHandleV1 {
   const transport = createPluginWebhookDaemonHttpTransportV1(params.credentials);
   const shutdownController = new AbortController();
@@ -173,6 +176,7 @@ export function startPluginWebhookDaemonWorkerV1(params: Readonly<{
   const mayClaim = readRestrictedMachineCredentialScope(params.credentials.token) === undefined;
   const loop = startSingleFlightIntervalLoop({
     intervalMs: params.intervalMs ?? 2_000,
+    startWhen: params.readiness,
     failureBackoffMs: 2_000,
     maxFailureBackoffMs: 60_000,
     unref: true,

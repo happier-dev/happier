@@ -12,7 +12,7 @@ export type AccountDirectoryOAuthTarget = Readonly<{
 }>;
 
 export async function resolveCurrentAccountDirectoryOAuthTarget(
-    env: NodeJS.ProcessEnv = process.env,
+    env: NodeJS.ProcessEnv,
 ): Promise<AccountDirectoryOAuthTarget | null> {
     const endpointUrl = resolveConfiguredPublicServerUrl(env);
     const canonicalServerUrl = resolveConfiguredCanonicalServerUrl(env);
@@ -33,7 +33,7 @@ export async function resolveCurrentAccountDirectoryOAuthTarget(
 
 export async function isCurrentAccountDirectoryOAuthTarget(
     target: unknown,
-    env: NodeJS.ProcessEnv = process.env,
+    env: NodeJS.ProcessEnv,
 ): Promise<boolean> {
     if (!target || typeof target !== "object") return false;
     const row = target as Readonly<Record<string, unknown>>;

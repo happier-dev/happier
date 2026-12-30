@@ -241,6 +241,7 @@ function scheduleRunCause(triggerId: string) {
         causeTriggerRevision: 0,
         causeOccurredAt: occurredAt,
         causeScheduledFor: occurredAt,
+        causeScheduleTimezone: null,
         occurrenceKey: deriveAutomationOccurrenceKeyV1({
             triggerId: parsedTriggerId,
             evidence: {
@@ -264,6 +265,7 @@ function conversationRunCause(occurrenceSeed: string) {
         causeTriggerRevision: null,
         causeOccurredAt: new Date(Date.now() - 60_000),
         causeScheduledFor: null,
+        causeScheduleTimezone: null,
         occurrenceKey: conversationOccurrenceKey(occurrenceSeed),
         legacyManualIdempotencyKey: null,
     };

@@ -1,25 +1,40 @@
-import { composeExecutionRunWorkerUpdateV1, SessionUpdatePostInputV1Schema, workerDeliverableResultMaxLengthV1, workerDeliverablesBelongToSessionV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { WorkerUpdateV1Schema, composeExecutionRunWorkerUpdateV1, SessionUpdatePostInputV1Schema, workerDeliverableResultMaxLengthV1, workerDeliverablesBelongToSessionV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { formatHelperQuietForLead, projectHelperQuietFacts, type HelperQuietEvidence } from '@/agent/runtime/session/activity/helperQuietDeadline';
 import type { RetainedExecutionRunWorkerUpdate } from '@/daemon/executionRunRegistry';
 import type { ExecutionRunState } from './executionRunTypes';
 import { readExecutionRunWorkAuthority } from './takeExecutionRunInput';
 import { resolveWorkerUpdateFollowDeliveryV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
-import { readSessionRuntimeIssueCode, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readSessionRuntimeFailureCause, readSessionRuntimeIssueCode, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { parseDelegateOutputV1, type DelegateOutputV1 } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
 import { SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 import { projectRuntimeIssueForServer, readNativeFailureReason } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 
 /** The transcript identity shared by parent reports, Follow outcomes and retained Run settlement. */
+const terminalWorkerUpdatePrefix = 'execution-run-worker-update:';
 export function deriveExecutionRunWorkerUpdateLocalId(terminalEventId: string): string {
-  return `execution-run-worker-update:${terminalEventId}`;
+  return terminalWorkerUpdatePrefix + terminalEventId;
 }
 
-/** Recovery facts and codes, plus the Agent's own reason where the Run's record shows it to the person too; no other diagnostic text. */
+export const isExecutionRunTerminalWorkerUpdateId = (localId: string): boolean => localId.startsWith(terminalWorkerUpdatePrefix);
+
+/** Recovery facts and the diagnostics already shown in the Run's record. */
 function projectWorkerRuntimeIssue(issue: SessionRuntimeIssueV1): SessionRuntimeIssueV1 {
   const metadata = projectSessionRuntimeIssueMetadataV1(issue);
-  const reason = readNativeFailureReason(issue, projectRuntimeIssueForServer(issue))?.reason;
-  return reason && metadata.failureCause
-    ? { ...metadata, failureCause: { ...metadata.failureCause, providerErrorMessage: reason } } : metadata;
+  const published = projectRuntimeIssueForServer(issue);
+  const { teamCredential } = published;
+  const { actionCause, finiteCommandFailure } = published.failureCause ?? {};
+  const reason = readNativeFailureReason(issue, published)?.reason;
+  return {
+    ...metadata,
+    ...(teamCredential ? { teamCredential } : {}),
+    ...(metadata.failureCause ? { failureCause: {
+      ...metadata.failureCause,
+      ...(actionCause ? { actionCause } : {}),
+      ...(finiteCommandFailure ? { finiteCommandFailure } : {}),
+      ...(reason ? { providerErrorMessage: reason } : {}),
+    } } : {}),
+  };
 }
 
 /** What a delegated Run delivered, in reading order. A deliverable that only repeats the summary adds nothing. */
@@ -28,22 +43,51 @@ function composeDelegateAnswer({ summary, deliverables }: DelegateOutputV1): str
     .flatMap(item => [`**${item.title}**`, ...(item.details ? [item.details] : [])])].join('\n\n');
 }
 
+const quietWorkerUpdatePrefix = 'execution-run-quiet:';
+export function isExecutionRunQuietWorkerUpdateId(localId: string): boolean {
+  return localId.startsWith(quietWorkerUpdatePrefix);
+}
+
+function startedBy(run: ExecutionRunState) {
+  const attribution = run.launch?.actionRequestAttributionV1;
+  return { ...(attribution ? { actionRequestAttributionV1: attribution } : {}),
+    causalPermissionAuthority: readExecutionRunWorkAuthority(run, run.launch?.workPermissionAuthority) };
+}
+
+export function composeExecutionRunQuietWorkerUpdate(
+  run: ExecutionRunState, occurrenceId: string, evidence: HelperQuietEvidence,
+): RetainedExecutionRunWorkerUpdate | null {
+  if (!run.sessionId) return null;
+  const update = WorkerUpdateV1Schema.parse({
+    v: 1, workerKind: 'execution_run', workerId: run.runId, ownerState: 'running', wake: 'quiet',
+    headline: 'Background run is quiet', result: formatHelperQuietForLead(evidence), quietV1: projectHelperQuietFacts(evidence),
+    transcriptPointer: { kind: 'execution_run', sessionId: run.sessionId, runId: run.runId },
+    canInspect: run.retentionPolicy === 'resumable',
+  });
+  return { sessionId: run.sessionId, localId: quietWorkerUpdatePrefix + occurrenceId, update,
+    ...startedBy(run), ...(run.parentRunId ? { parentRunId: run.parentRunId } : {}), wakeParent: true };
+}
+
 /** A projection of canonical terminal Run state; no additional result or status owner. */
 export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminalEventId: string): RetainedExecutionRunWorkerUpdate | null {
-  if (!run.sessionId || run.status === 'running') return null;
+  if (!run.sessionId || run.status === 'running' || run.notifyParentOnCompletion === false) return null;
   const origin = run.launch?.launchOrigin;
   const launchedByParentSession = origin?.kind === 'session' && origin.sessionId === run.sessionId && !run.parentRunId;
   // A side question asked beside the conversation is answered in its own panel.
   if (launchedByParentSession && run.intent === 'side_question') return null;
-  if (!launchedByParentSession && run.notifyParentOnCompletion !== true) return null;
+  if (!launchedByParentSession && !run.parentRunId && run.notifyParentOnCompletion !== true) return null;
   const failed = run.status === 'failed' || run.status === 'timeout';
   const failure = run.error;
   const failureCode = readSessionRuntimeIssueCode(failure?.code);
+  // A start refused before the Agent ran has no runtime issue; its typed reason travels as the cause.
+  const refusalCause = failure && !failure.runtimeIssueV1 && failure.details && 'reason' in failure.details
+    ? readSessionRuntimeFailureCause({ code: failure.code, reason: failure.details.reason }, 'client_start') : undefined;
   const runtimeIssueV1: SessionRuntimeIssueV1 | undefined = failed
     ? failure?.runtimeIssueV1 ?? {
       v: 1, scope: 'primary_session', status: 'failed', source: 'unknown',
       occurredAt: run.finishedAtMs ?? run.startedAtMs,
       code: failureCode ?? 'execution_run_failed',
+      ...(refusalCause ? { failureCause: refusalCause } : {}),
     } : undefined;
   const delegateOutput = run.structuredMeta?.kind === 'delegate_output.v1'
     ? parseDelegateOutputV1(run.structuredMeta.payload) : null;
@@ -68,10 +112,11 @@ export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminal
     : summary ?? (run.latestToolResult !== undefined ? JSON.stringify(run.latestToolResult) ?? ''
       : run.summary ?? '');
   const resultMaxLength = workerDeliverableResultMaxLengthV1(deliverables);
-  const executionRunOutcome = launchedByParentSession && (error || run.resumeHandle) ? {
-      ...(error ? { error } : {}),
-      ...(run.resumeHandle ? { resumeHandle: run.resumeHandle } : {}),
-    } : undefined;
+  const resumeHandle = launchedByParentSession ? run.resumeHandle : undefined;
+  const executionRunOutcome = error || resumeHandle ? {
+    ...(error ? { error } : {}),
+    ...(resumeHandle ? { resumeHandle } : {}),
+  } : undefined;
   const update = composeExecutionRunWorkerUpdateV1({
     runId: run.runId, sessionId: run.sessionId, status: run.status,
     ...(runtimeIssueV1 ? { runtimeIssueV1: projectWorkerRuntimeIssue(runtimeIssueV1) } : {}),
@@ -85,19 +130,16 @@ export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminal
     canInspect: run.retentionPolicy === 'resumable',
   });
   const localId = deriveExecutionRunWorkerUpdateLocalId(terminalEventId);
-  const attribution = run.launch?.actionRequestAttributionV1;
-  const startedBy = { ...(attribution ? { actionRequestAttributionV1: attribution } : {}),
-    causalPermissionAuthority: readExecutionRunWorkAuthority(run, run.launch?.workPermissionAuthority) };
-  // Start has no addressed input reply obligation. Its own terminal occurrence
-  // wakes the launching Session through the existing WorkerUpdate turn intake.
-  if (launchedByParentSession) return { sessionId: run.sessionId, localId, update, ...startedBy, wakeParent: true };
+  const returnAuthority = startedBy(run);
+  // Follow controls observation. An admitted starter owns the completion.
+  if (launchedByParentSession || run.parentRunId) return { sessionId: run.sessionId, localId, update,
+    ...returnAuthority, ...(run.parentRunId ? { parentRunId: run.parentRunId } : {}), wakeParent: true };
   // Only retained predecessor runs lack a captured policy. New starts bind it
   // before any native effect; failure to read fresh defaults cannot reach here.
   const runReportPolicy = run.runReportPolicy ?? { preset: 'important' as const };
   const delivery = resolveWorkerUpdateFollowDeliveryV1({ update, policies: [runReportPolicy], ownWorker: run.runClass === 'bounded' });
   if (!delivery?.selected) return null;
-  return { sessionId: run.sessionId, localId, update, ...startedBy,
-    ...(run.parentRunId ? { parentRunId: run.parentRunId } : {}), wakeParent: delivery.session.wake };
+  return { sessionId: run.sessionId, localId, update, ...returnAuthority, wakeParent: delivery.session.wake };
 }
 
 export function shouldWakeParentForExecutionRunUpdate(input: RetainedExecutionRunWorkerUpdate): boolean {

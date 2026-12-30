@@ -54,6 +54,7 @@ import {
     personalizeStepScope,
     personalizeStyleFieldLabel,
     personalizeStyleFieldValue,
+    showsPersonalizeToolDetail,
 } from './personalizeLabels';
 import type { PersonalizeFlow } from './usePersonalizeFlow';
 
@@ -299,7 +300,7 @@ function ConversationStep(props: Readonly<{ flow: PersonalizeFlow; testID: strin
 
 function ToolsStep(props: Readonly<{ flow: PersonalizeFlow; testID: string }>) {
     const { flow } = props;
-    const detailShown = flow.draft.toolDetail === 'default' || flow.draft.toolDetail === 'full';
+    const detailShown = showsPersonalizeToolDetail(flow.draft.toolDetail);
     return (
         <>
             <ChoiceSection title={t('personalize.toolsLabel')} scope="account" tiles>
@@ -406,7 +407,7 @@ function AttentionStep(props: Readonly<{ flow: PersonalizeFlow; testID: string }
 
 type DeviceNotificationPermission = Readonly<{
     status: TauriNotificationPermissionDiagnosticsStatus | 'unsupported';
-    /** Asks the OS, framed in-app first. Only ever called from the explicit Allow button. */
+    /** Asks the OS directly: the explicit Allow button is the person's yes. */
     request: () => Promise<void>;
 }>;
 
@@ -437,7 +438,7 @@ function useDeviceNotificationPermission(): DeviceNotificationPermission {
                 throw new Error(result.error);
             }
             const outcome = NotificationConfigurationActionOutputSchemas['notifications.push.permission.request'].parse(result.result);
-            setNativeStatus(outcome.granted ? 'granted' : 'notGranted');
+            setNativeStatus(outcome.decision === 'skip_runtime_unavailable' ? 'error' : outcome.granted ? 'granted' : 'notGranted');
         } catch (error) {
             if (execution.isCurrent()) Modal.alert(t('common.error'), error instanceof Error ? error.message : t('common.error'));
         }

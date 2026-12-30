@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderSettingsView } from '@/dev/testkit/harness/settingsViewHarness';
@@ -51,6 +52,7 @@ vi.mock('@/sync/sync', () => ({
 }));
 
 vi.mock('@/track', () => ({
+    tracking: null,
     trackWhatsNewClicked: vi.fn(),
 }));
 
@@ -117,6 +119,38 @@ describe('SettingsView desktop route', () => {
     beforeEach(() => {
         tauriDesktopState.value = true;
         routerPushSpy.mockReset();
+    });
+
+    it.each([
+        ['rail', false],
+        ['sidebarTop', true],
+        ['sidebarBottom', true],
+    ] as const)('shows the Settings list on /settings with the Settings sidebar disabled in %s', async (navigationPresentation, columnVisible) => {
+        const { WorkspaceRouteBody } = await import('@/app/(app)/settings');
+        const { SettingsShell } = await import('./shell/SettingsShell');
+        const { AppShellColumnContext } = await import('@/components/navigation/shell/appRail/appShellColumnContext');
+        const { localSettings } = storage.getState();
+        storage.getState().applyLocalSettings({
+            navigationPresentation,
+            settingsNavSidebarEnabled: false,
+        }, { source: 'ui' });
+        try {
+            const screen = await renderSettingsView(
+                <InjectedAuthProvider credentials={null}>
+                    <AppShellColumnContext.Provider value={{ present: true, columnVisible }}>
+                        <SettingsShell><WorkspaceRouteBody /></SettingsShell>
+                    </AppShellColumnContext.Provider>
+                </InjectedAuthProvider>,
+            );
+            await vi.waitFor(() => expect(screen.findRow('settings-desktop-entry')).toBeTruthy());
+        } finally {
+            await act(async () => {
+                storage.getState().applyLocalSettings({
+                    navigationPresentation: localSettings.navigationPresentation,
+                    settingsNavSidebarEnabled: localSettings.settingsNavSidebarEnabled,
+                }, { source: 'ui' });
+            });
+        }
     });
 
     it('renders the desktop settings entry and routes to the desktop settings page', async () => {

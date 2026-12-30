@@ -2,7 +2,18 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import {
+  PluginAvailabilityActionHttpPathsV1,
+  PluginAvailabilityUiArtifactPublishActionInputV1Schema,
+} from '@happier-dev/protocol/plugins/availability';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
+import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
+import axios from '@/api/client/credentialAxios';
+import { publishInstalledAccountExecutables } from '@/plugins/availability/accountExecutablePublication';
+import { createDaemonArchivePluginChangePreparer } from '@/plugins/daemon/archiveChangePreparer';
+import { createDaemonPluginChangeService } from '@/plugins/daemon/changeService';
+import { prepareInstallationOnly } from '@/plugins/daemon/installationPreparation.testkit';
+import { createTestNpmTarball } from '@/plugins/distribution/testkit/npmTarball';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { createDaemonPluginRegistryRuntimeLifecycle } from '@/plugins/runtime/reload/registryRuntimeLifecycle';
@@ -115,6 +126,113 @@ it.each(['retained source', 'external destination'] as const)('keeps a corrupt %
   } finally {
     await fixture.dispose();
     vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('publishes the installed Account executable from a relocated generation for inventory and named intent', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-account-executable-recovery-'));
+  const happyHomeDir = join(root, 'custodian', '.happier');
+  const pluginId = 'acme.relocated-account-executable';
+  vi.stubEnv('HOME', join(root, 'custodian'));
+  vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', '');
+  vi.stubEnv('HAPPIER_FIRST_PARTY_INSTALL_HOME', '');
+  const oldStore = createPluginRegistryStateStore({ happyHomeDir });
+  const service = createDaemonPluginChangeService({
+    prepare: prepareInstallationOnly(createDaemonArchivePluginChangePreparer({
+      happyHomeDir,
+      runtimeLifecycle: { prepare: async () => ({ abort: async () => {}, adopt: async () => {} }) },
+    })),
+  });
+  const binding = { serverUrl: 'https://relocation-publication.example.test',
+    credentials: { token: 'relocated-executable-fixture', encryption: null } };
+  const publishPath = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.publish'];
+  const listPath = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'];
+  try {
+    await mkdir(happyHomeDir, { recursive: true });
+    const artifactId = 'account';
+    const manifest = createPluginManifestV2Fixture({
+      id: pluginId,
+      version: '1.0.0',
+      entrypoints: {},
+      contributes: { actions: [{ id: 'open', title: 'Open', scopes: ['global'], surfaces: ['cli'], dangerLevel: 'safe',
+        execution: { target: 'account', account: { artifactId, exportName: 'activate' } } }] },
+    });
+    const relativePath = 'react-native/account/entry.cjs.bundle';
+    const bytes = Buffer.from('exports.activate = () => {};');
+    const generated = 'package/dist/happier-plugin-ui';
+    const locator = join(root, 'portable.tgz');
+    await writeFile(locator, await createTestNpmTarball([
+      { name: 'package/package.json', body: JSON.stringify({ name: '@acme/relocated', version: manifest.version,
+        keywords: ['happier-plugin'], files: ['.happier-plugin', 'dist'], happier: { manifest: '.happier-plugin/plugin.json' } }) },
+      { name: 'package/.happier-plugin/plugin.json', body: JSON.stringify(manifest) },
+      { name: generated + '/' + relativePath, body: bytes },
+      { name: generated + '/ui-artifacts.json', body: JSON.stringify({ version: 2, entries: [{
+        artifactId, tier: 'reactNative', entry: relativePath,
+        files: [{ relativePath, digest: computePluginUiArtifactSha256DigestV1(bytes), byteSize: bytes.byteLength }],
+        digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath, bytes }]),
+        builtWith: { bundler: 'esbuild', version: '0.27.2' },
+        executable: { exports: ['activate'] }, hostUiApiRange: '^1.0.0',
+      }] }) },
+    ]));
+    const review = await service.requestPluginChange({ kind: 'installArchive', locator });
+    if (review.kind !== 'reviewRequired') throw new Error(JSON.stringify(review));
+    await expect(service.decidePluginChange({
+      pendingChangeId: review.pendingChangeId, decision: 'installAndTrust',
+    })).resolves.toMatchObject({ kind: 'committed', pluginId });
+    const release = (await oldStore.readAvailabilityInventory()).releasePublications[0]!.facts;
+    const generation = (await readCurrentCommittedPluginGenerations(oldStore.paths))!.generations.get(pluginId)!;
+    const publications: string[] = [];
+    const accountReads: string[] = [];
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      accountReads.push(url);
+      if (url === binding.serverUrl + '/v1/account/encryption/currentness') {
+        return { status: 200, data: { mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null,
+          contentKeyFingerprint: null, updatedAt: 1 } };
+      }
+      expect(url).toBe(binding.serverUrl + '/v1/account/encryption');
+      return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      if (url === binding.serverUrl + listPath) {
+        expect(body).toMatchObject({ pluginIds: [pluginId] });
+        return { data: { availabilityCursor: 1, pluginIds: [pluginId], failedPluginIds: [], intentReads: [{ pluginId,
+          response: { availabilityCursor: 1, hostingCapability: { enabled: true, maxArtifactBytes: 10000, maxAccountBytes: 10000 },
+            intent: { pluginId, desiredVersion: manifest.version, enabled: true, offlineUiHosting: 'enabled',
+              writableCollections: [], revision: '1' },
+            release, uiArtifacts: [], packageAssets: [] },
+        }] } };
+      }
+      expect(url).toBe(binding.serverUrl + publishPath);
+      const { slot, accountArtifactId, release: ref } = PluginAvailabilityUiArtifactPublishActionInputV1Schema.parse(body);
+      publications.push(slot.platform);
+      const { artifactGraph: _graph, ...coordinates } = slot;
+      return { data: { outcome: 'created', link: { ...coordinates, release: ref, accountArtifactId } } };
+    });
+    const expected = ['android', 'ios', 'web'];
+    const originalSources = (await oldStore.readAvailabilityInventory()).accountExecutableSources;
+    if (!originalSources) throw new Error('Expected the original Account executable inventory');
+    await publishInstalledAccountExecutables(binding, originalSources);
+    expect(publications.splice(0).sort(), JSON.stringify(accountReads)).toEqual(expected);
+
+    vi.stubEnv('HAPPIER_FIRST_PARTY_INSTALL_HOME', join(root, 'managed-install'));
+    const store = createPluginRegistryStateStore({ happyHomeDir });
+    await rm(locator);
+    await store.initialize();
+    await rm(generation.rootPath, { recursive: true, force: true });
+    const [inventory, named] = await Promise.all([
+      store.readAvailabilityInventory().then(value => value.accountExecutableSources),
+      store.readAccountExecutableSources([pluginId]),
+    ]);
+    if (!inventory) throw new Error('Expected the recovered Account executable inventory');
+    await publishInstalledAccountExecutables(binding, inventory);
+    const inventoryPublications = publications.splice(0).sort();
+    await publishInstalledAccountExecutables(binding, named);
+    expect([inventoryPublications, publications.sort()]).toEqual([expected, expected]);
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await service.shutdown();
     await rm(root, { recursive: true, force: true });
   }
 });

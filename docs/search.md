@@ -229,8 +229,15 @@ ingestion through the existing Memory worker, which also requires Memory to
 be enabled. Positive whole `historyDays` values constrain eligible history;
 an empty Agent list selects none, including Agents installed later.
 
-The existing machine settings RPC carries the complete record. Search settings
-get/set (`search.settings.get/set`), index status (`memory.status`), clearing
+Both settings pages read the latest machine settings before applying an edit
+and send the complete V1 record through the mounted **Save Search settings**
+Action for the selected Machine. The Action applies the Account's Off or Ask
+policy to edits from Memory, Search and the hint runner. Edits from the same
+screen save in order. Separate clients can still write between the
+read and replacement. Invalid remote embeddings dimensions are refused on replacement.
+Older settings files still use the tolerant embeddings fallback when read.
+
+Search settings get/set (`search.settings.get/set`), index status (`memory.status`), clearing
 (`memory.clear_index`), and client-placed cross-machine conversation search
 (`search.conversations`) are public Actions in the [Actions platform](actions.md), projected to
 the existing generated Actions reference.
@@ -390,6 +397,11 @@ transcript page read. Codex can read a hit already present in a paginated local
 rollout without requiring its native control socket. This preview does not
 establish complete history: its pages are truncated and have no tail cursor;
 ordinary full-history linking, import and follow keep their existing reader.
+
+Linked native history uses the tool call's native identifier to join the call
+and result in the transcript. CodeBuddy, Gemini and legacy Auggie history pages
+carry the tool name and input on the call, including when its result appears on
+a different page.
 
 For historical bare Agent guidance, the native candidate invocation binds the
 reader derived from the same current Agent catalog used for injection
@@ -554,8 +566,10 @@ Machine and source pages publish after Account authorization as they complete, w
 waiting for slower sources. Loading remains active for unfinished work; a
 response timeout reports incomplete work, not machine unreachability.
 
-Mixed indexed queries issue conversation and document requests independently;
-fresh document admission does not delay available conversation hits. The palette
+Mixed queries issue conversation and document requests independently. With Memory
+enabled, document admission is independent of transcript index readiness on
+daemons that support document search. Fresh document admission does not delay
+available conversation hits. The palette
 publishes these authorized snapshots through SelectionList's existing query and
 abort fences while the remaining work stays loading. Only a settled result is
 cached across mounts, and document failure retains the conversation hits with
@@ -916,7 +930,9 @@ differs from an Agent that could not search. Raw daemon error messages stay out 
 the result. Browse and the palette reuse the external-session error presentation
 owner and offer Retry only for retryable failures; a daemon that omits retryability
 retains explicit Retry. Retry reuses the existing page operation for the failed
-source and its cursor, keeping other sources' hits and coverage. Action callers
+source and its cursor, keeping other sources' hits and coverage. A transient
+settings read failure leaves the selected source retryable and the machine's
+search preference unknown. Action callers
 can target that source with `machineIds` and `query.externalSource`, carrying its
 qualified continuation in `query.cursor` when present.
 

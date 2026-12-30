@@ -70,6 +70,7 @@ type V2SessionListInitialPageParams = Readonly<{
     attentionRowsLimit?: number;
     includeActiveRows?: boolean;
     activeRowsLimit?: number;
+    linkedActiveIds?: ReadonlySet<string>;
     source?: SessionListReadSource;
     attentionWhere?: Prisma.SessionWhereInput;
     rowAdmission?: SessionListRowAdmission;
@@ -238,7 +239,7 @@ export async function createV2SessionListInitialPage(params: V2SessionListInitia
             userId: params.userId,
             where: conjoinSessionListWhereInputs(
                 params.where,
-                createLegacyActiveSessionListWhere(params.now ?? Date.now()),
+                createLegacyActiveSessionListWhere(params.now ?? Date.now(), params.linkedActiveIds),
             ),
             orderBy: V2_ACTIVE_SESSION_LIST_ORDER_BY,
             take: activeRowsLimit,
@@ -276,7 +277,7 @@ export async function createV2SessionListInitialPage(params: V2SessionListInitia
         : undefined;
 
     const supporterEnabled = await readSessionResponsibilitySupporterDecision(mergedRows, { tx: params.source?.discussionReader });
-    const externalLinkedRuntimeBound = await readExternalLinkedInputAuthority(mergedRows, params.userId, params.source?.discussionReader);
+    const externalLinkedRuntimeBound = await readExternalLinkedInputAuthority(mergedRows, params.userId, params.source?.discussionReader, params.linkedActiveIds);
     return measurePage(() => ({
         ...mapV2SessionListRows({
             externalLinkedRuntimeBound,
@@ -287,6 +288,7 @@ export async function createV2SessionListInitialPage(params: V2SessionListInitia
             discussionFacts,
             latestFailureSequences,
             ruleReadStates,
+            ruleRows: params.source?.ruleRows,
             otherNamedCollaboratorFacts,
             qualifiedTeamIds: params.source?.qualifiedTeamIds,
             accessMode: params.source?.accessMode,

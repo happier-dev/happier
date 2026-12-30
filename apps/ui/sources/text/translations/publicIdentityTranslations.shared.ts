@@ -15,6 +15,7 @@ export const publicIdentityEn = {
         sharing: ({ item }: { item: string }) => `Sharing ${item}…`,
         hidden: ({ item }: { item: string }) => `${item} is hidden on your public page.`,
         shared: ({ item }: { item: string }) => `${item} is shared on your public page.`,
+        enabledWithoutContent: ({ item }: { item: string }) => `Sharing is on for ${item}. Add content in Details and apply it to make it visible.`,
         failedHide: ({ item }: { item: string }) => `Couldn’t hide ${item}. Your public page is unchanged.`,
         failedShare: ({ item }: { item: string }) => `Couldn’t share ${item}. Your public page is unchanged.`,
         uncertain: ({ item }: { item: string }) => `Not sure the change to ${item} was saved. Check your page before trying again.`,
@@ -60,7 +61,6 @@ export const publicIdentityEn = {
       removeRepository: ({ name }: { name: string }) => `Remove ${name}`,
       addRepository: "Add repository",
       repositoryPlaceholder: "owner/repository or its address",
-      repositoryPrivate: "This repository isn’t public, so it can’t be on your page.",
       add: "Add",
       pageTitle: "Your page",
       periodDescription: "Every number, the calendar, badges and card cover the same days.",
@@ -219,12 +219,12 @@ export const publicIdentityEn = {
       loadFailedBody: 'Nothing changed. Try again in a moment.',
       retry: 'Try again',
       actionFailed: 'That didn’t go through. Nothing changed.',
-      actionUncertain: 'The service didn’t answer. Your page below is what it shows now.',
+      actionUncertain: 'Couldn’t confirm the change. Check your profile before trying again.',
       reasons: {
         feature_disabled: 'Public profiles are turned off on this service.',
         username_required: 'Choose a username first.',
         report_contact_unconfigured:
-          'This service hasn’t set a contact for reports yet, so pages can’t be published. Ask its operator.',
+          'This service hasn’t set a contact for reports yet, so pages can’t be published. An owner can add one in Home settings: search for “report”.',
         public_ingress_unconfigured:
           'This service hasn’t set a public address yet, so pages can’t be published. Ask its operator.',
         not_published: 'Your page isn’t published.',
@@ -243,7 +243,7 @@ export const publicIdentityEn = {
         usage_query_result_invalid:
           'Your usage came back incomplete. Try again.',
         project_visibility_unavailable:
-          'Couldn’t confirm a project is public. It stays off your page.',
+          'Couldn’t confirm a project is public. One of your computers checks that: connect one that’s signed in to the project’s Git service, such as GitHub, and try again, or turn Projects off in Public data.',
         preparation_unavailable:
           'This device can’t prepare your page right now.',
       },

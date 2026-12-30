@@ -22,10 +22,12 @@ describe('media stage annotation mode', () => {
     const occurrence: ComposerPictureOccurrence = { kind: 'picked', attachmentId: 'picture', ...manager.getCurrent() };
     const edit = composerPictureStageEdit(occurrence);
     let index = 0;
-    const item = (): MediaStageItem => ({ kind: 'image', title: `Picture ${index}`, source: { enabled: true, source: { kind: 'uri', uri: `blob:${index}` } }, edit });
+    const items = Array.from({ length: 51 }, (_, at): MediaStageItem => ({ kind: 'image', title: `Picture ${at}`, source: { enabled: true, source: { kind: 'uri', uri: `blob:${at}` } }, edit }));
+    const item = () => items[index]!;
     const hook = await renderHook(() => useMediaStageAnnotation(item()));
     try {
       for (index = 1; index < 50; index++) await hook.rerender();
+      await hook.rerender();
       expect(Image.getSize).not.toHaveBeenCalled();
       expect(hook.getCurrent().session).toBeNull();
       await act(async () => hook.getCurrent().enter(source));
@@ -43,6 +45,37 @@ describe('media stage annotation mode', () => {
       expect(hook.getCurrent().mode).toBe('view');
       expect(manager.getCurrent().getDraftRevisionSnapshot()).toBe(0);
     } finally { await hook.unmount(); await manager.unmount(); }
+  });
+  it('opens an original that arrives late only over its own picture', async () => {
+    let arrive: (source: { uri: string; width: number; height: number; scale: number }) => void = () => {};
+    const late = { uri: 'blob:first-original', width: 100, height: 60, scale: 1 };
+    const committed: string[] = [];
+    const picture = (title: string, original: () => Promise<typeof late>): MediaStageItem => ({ kind: 'image', title,
+      source: { enabled: true, source: { kind: 'uri', uri: `blob:${title}` } },
+      edit: { original, commit: async ({ source }) => { committed.push(`${title} <- ${source.uri}`); return { ok: true, status: 'replaced' }; }, revert: async () => ({ ok: true, status: 'reverted' }) } });
+    const first = picture('first', () => new Promise(resolve => { arrive = resolve; }));
+    const second = picture('second', async () => ({ ...late, uri: 'blob:second-original' }));
+    let item = first;
+    const hook = await renderHook(() => useMediaStageAnnotation(item));
+    try {
+      await act(async () => { void hook.getCurrent().enter(late); });
+      item = second;
+      await hook.rerender();
+      await act(async () => { arrive(late); });
+      expect(hook.getCurrent().session).toBeNull();
+      // Its original arrives before the page that was already asked for is drawn.
+      item = first;
+      await hook.rerender();
+      await act(async () => { void hook.getCurrent().enter(late); });
+      await act(async () => { arrive(late); await Promise.resolve(); item = second; });
+      await hook.rerender();
+      expect(hook.getCurrent().session).toBeNull();
+      expect(hook.getCurrent().pending).toBe(false);
+      // The picture now shown opens and saves its own original.
+      await act(async () => { await hook.getCurrent().enter(late); });
+      await act(async () => { await hook.getCurrent().done(hook.getCurrent().session!.initial); });
+      expect(committed).toEqual(['second <- blob:second-original']);
+    } finally { await hook.unmount(); }
   });
   it('keeps marks and the error when flatten refuses, then Done recovers', async () => {
     const source = { uri: 'blob:original', width: 100, height: 60, scale: 1 };

@@ -15,12 +15,13 @@ import { VoiceTrackedSessionAddressV1Schema } from '../sessions/follow/voiceTrac
 import type { InputFieldHint } from '../inputs/inputFields.js';
 import { SAVED_HEALTH_CHECKS_OPTIONS_SOURCE_ID_V1, SavedHealthCheckRefV1Schema } from '../inputs/savedHealthCheckOptions.js';
 
+import { USAGE_CREW_STYLE } from './usageBreakdownTitleV1.js';
 export { USAGE_BREAKDOWN_DIMENSION_HEADING, readUsageBreakdownsInstanceTitleV1 } from './usageBreakdownTitleV1.js';
 
 export { SESSION_COMPANION_BUILTIN_ITEM_IDS };
-export const PROJECT_BUILTIN_WIDGET_IDS_V1 = ['project_about', 'project_code', 'project_readme', 'project_checkouts', 'project_scripts', 'project_sessions', 'project_changes', 'project_readiness', 'project_automations'] as const;
+export const PROJECT_BUILTIN_WIDGET_IDS_V1 = ['project_since_you_were_here', 'project_about', 'project_code', 'project_readme', 'project_checkouts', 'project_scripts', 'project_sessions', 'project_changes', 'project_readiness', 'project_automations'] as const;
 /** Project widgets that read the logical Project itself (its surface target), not one bound checkout. */
-export const PROJECT_SURFACE_BUILTIN_WIDGET_IDS_V1 = ['project_readiness', 'project_automations'] as const;
+export const PROJECT_SURFACE_BUILTIN_WIDGET_IDS_V1 = ['project_readiness', 'project_automations', 'project_since_you_were_here'] as const;
 export type ProjectSurfaceBuiltinWidgetIdV1 = (typeof PROJECT_SURFACE_BUILTIN_WIDGET_IDS_V1)[number];
 export function isProjectSurfaceBuiltinWidgetIdV1(id: string): id is ProjectSurfaceBuiltinWidgetIdV1 {
     return (PROJECT_SURFACE_BUILTIN_WIDGET_IDS_V1 as readonly string[]).includes(id);
@@ -110,6 +111,8 @@ export type BuiltinPublicPresentationV1 = z.infer<typeof BuiltinPublicPresentati
  */
 export function projectOverviewDefaultPlacementsV1(): WidgetLayoutWidgetV1[] {
     return [
+        { kind: 'widget', area: 'main', instance: { v: 1, id: 'since_you_were_here',
+            definition: { kind: 'builtin', id: 'project_since_you_were_here' }, bindings: {} } },
         { kind: 'widget', area: 'aside', instance: { v: 1, id: 'readiness',
             definition: { kind: 'builtin', id: 'project_readiness' }, bindings: {} } },
         ...[
@@ -125,6 +128,7 @@ export function projectOverviewDefaultPlacementsV1(): WidgetLayoutWidgetV1[] {
 
 const localServicesMetadata = { title: 'Local services', titleKey: 'widgetGlances.localServicesTitle', icon: 'hard-drives' } as const;
 const nativeMetadata = {
+    project_since_you_were_here: { title: 'Since you were here', titleKey: 'projects.widgets.sinceYouWereHere', icon: 'tray' },
     project_readiness: { title: 'Readiness', titleKey: 'projects.readiness.title', icon: 'list-checks' },
     session_summary: { title: 'Session summary', titleKey: 'sessionBoard.companion.summary.title', icon: 'stack' },
     agent_plan: { title: 'Agent plan', titleKey: 'sessionCompanion.plan.title', icon: 'list-checks' },
@@ -236,7 +240,7 @@ const usagePresentationInputs: Readonly<Partial<Record<UsageBuiltinWidgetIdV1, r
     usage_outcomes: ['metric'], usage_recap: ['metric'], usage_rhythm: ['metric'],
 };
 function usageInputs(id: UsageBuiltinWidgetIdV1): WidgetInputDescriptorV1 {
-    const styles = id === 'usage_breakdowns' ? ['breakdowns', 'crew'] as const
+    const styles = id === 'usage_breakdowns' ? ['breakdowns', USAGE_CREW_STYLE] as const
         : id === 'usage_flow' ? ['flow', 'agentRiver'] as const
         : id === 'usage_outcomes' ? ['outcomes', 'shipped'] as const
         : id === 'usage_project_ledger' ? ['ledger', 'workFlow'] as const
@@ -260,6 +264,9 @@ function usageInputs(id: UsageBuiltinWidgetIdV1): WidgetInputDescriptorV1 {
         .map(field => ({ ...(id === 'usage_breakdowns' && field.path === 'breakdown' ? USAGE_MULTI_BREAKDOWN_INPUT_FIELD : field),
             ...(field.path === 'metric' && id !== 'usage_rhythm' ? { options: field.options?.filter(option => option.value === 'tokens' || option.value === 'cost') } : {}),
             required: field.required ?? true }));
+    const agentOnlyStyle = id === 'usage_breakdowns' ? USAGE_CREW_STYLE : id === 'usage_flow' ? 'agentRiver' : null;
+    if (agentOnlyStyle) fields.find(field => field.path === 'breakdown')!.visibleWhen =
+        { op: 'not', predicate: { op: 'eq', path: 'style', value: agentOnlyStyle } };
     if (id === 'usage_rhythm') {
         const metric = fields.find(field => field.path === 'metric')!;
         metric.required = false; // Retained copies predate the Metric input.
@@ -311,7 +318,8 @@ function machineWidgetContract(id: MachineBuiltinWidgetIdV1): WidgetInputDescrip
         const disk = { op: 'eq' as const, path: 'metric', value: 'disk_free' };
         fields.push({ path: 'metric', title: 'Metric', widget: 'select', contextMode: 'own', options: choices(['cpu', 'memory', 'disk_free', 'network']) },
             { path: 'range', title: 'Range', widget: 'select', contextMode: 'own', options: choices(['1h', '24h', '7d']) },
-            { ...volumeField, visibleWhen: disk }, { path: 'warnAbove', title: 'Warn above', widget: 'number', contextMode: 'own' });
+            { ...volumeField, visibleWhen: disk }, { path: 'warnAbove', title: 'Warn above', widget: 'number', contextMode: 'own',
+                visibleWhen: { op: 'not', predicate: { op: 'eq', path: 'metric', value: 'network' } } });
         // The body reads an unset metric as CPU over the last hour; the declaration says so, so setup
         // starts on those choices instead of showing none selected.
         schema = z.strictObject({ machine: MachineTargetV1Schema, metric: z._default(z.enum(['cpu', 'memory', 'disk_free', 'network']), 'cpu'),

@@ -51,6 +51,16 @@ export type CaddyRoute = {
     terminal?: boolean;
 };
 
+function readCaddyDialAddress(dial: string): { host: string; port: number } | undefined {
+    // URL normalizes away port 80. Caddy dials carry the explicit port.
+    const portText = /^[^/?#\\@\s]+:(\d+)$/.exec(dial)?.[1];
+    if (!portText) return;
+    const port = Number(portText);
+    if (port < 1 || port > 65535) return;
+    try { return { host: new URL(`http://${dial}`).hostname, port }; }
+    catch { return; }
+}
+
 /** Only collector routes retain private relays. Ordinary Domain upstreams
  * are never rebound by the receiver on daemon startup. */
 export function readCaddyTelemetryCollectorBridges(configuration: unknown): readonly Readonly<{
@@ -68,11 +78,8 @@ export function readCaddyTelemetryCollectorBridges(configuration: unknown): read
             if (object(marker) && typeof marker.happierTelemetryCollectorNetwork === 'string' && object(proxy) && Array.isArray(proxy.upstreams)) {
                 for (const upstream of proxy.upstreams) {
                     if (!object(upstream) || typeof upstream.dial !== 'string') continue;
-                    try {
-                        const address = new URL(`http://${upstream.dial}`);
-                        if (address.port && address.pathname === '/' && !address.username && !address.password)
-                            result.push({ networkId: marker.happierTelemetryCollectorNetwork, host: address.hostname, port: Number(address.port) });
-                    } catch { /* Native malformed upstreams stay unavailable to the Domain owner. */ }
+                    const address = readCaddyDialAddress(upstream.dial);
+                    if (address) result.push({ networkId: marker.happierTelemetryCollectorNetwork, ...address });
                 }
             }
         }
@@ -138,54 +145,7 @@ export type CaddyDomainObservedMaterial = CaddyDomainRouteMaterial & {
     observedRoute: Omit<CaddyDomainRouteInput, 'upstreams'>;
 };
 
-export type CaddyInitialConfigInput = Readonly<{
-    adminSocket: string;
-    originListen: readonly [string, ...string[]];
-    privateServer?: string;
-    publicListen?: readonly [string, ...string[]];
-    publicHttpListen?: readonly [string, ...string[]];
-    publicServer?: string;
-}>;
-export type CaddyInitialConfig = {
-    admin: { listen: string; config: { persist: true } };
-    apps: { http: { servers: Record<string, {
-        listen: readonly string[]; automatic_https: { disable: true } | { disable_redirects: true };
-        tls_connection_policies?: readonly Record<string, never>[];
-        routes: { handle: { handler: 'static_response'; status_code: 404 }[]; terminal: true }[];
-        errors: { routes: CaddyRoute[] };
-    }> }; tls?: { automation: { policies: unknown[] }; certificates: { load_pem: unknown[] } } };
-};
-
-/** Initial seed and later exact effects share the public HTTP server identity. */
-export function caddyPublicHttpServerId(publicServer: string): string { return `${publicServer}_http`; }
-
-/** P20's durable seed; public listeners exist only for reviewed public bindings. */
-export function materializeCaddyInitialConfigV1(input: CaddyInitialConfigInput): CaddyInitialConfig {
-    if (Boolean(input.publicListen) !== Boolean(input.publicHttpListen)) throw new Error('public_listener_pair_required');
-    const result: CaddyInitialConfig = {
-        admin: { listen: `unix/${input.adminSocket}|0660`, config: { persist: true } },
-        apps: { http: { servers: {
-            [input.privateServer ?? 'happier_private']: {
-                listen: input.originListen, automatic_https: { disable: true },
-                routes: [{ handle: [{ handler: 'static_response', status_code: 404 }], terminal: true }],
-                errors: { routes: [] },
-            },
-        } } },
-    };
-    if (input.publicListen && input.publicHttpListen) {
-        const publicServer = input.publicServer ?? 'happier_public';
-        result.apps.http.servers[publicServer] = {
-            listen: input.publicListen, automatic_https: { disable_redirects: true }, tls_connection_policies: [{}],
-            routes: [{ handle: [{ handler: 'static_response', status_code: 404 }], terminal: true }], errors: { routes: [] },
-        };
-        result.apps.http.servers[caddyPublicHttpServerId(publicServer)] = {
-            listen: input.publicHttpListen, automatic_https: { disable: true },
-            routes: [{ handle: [{ handler: 'static_response', status_code: 404 }], terminal: true }], errors: { routes: [] },
-        };
-        result.apps.tls = { automation: { policies: [] }, certificates: { load_pem: [] } };
-    }
-    return result;
-}
+export { caddyPublicHttpServerId, materializeCaddyInitialConfigV1 } from '@happier-dev/cli-common/machineSetup/caddyDeclarations';
 
 function exactPath(path: string): CaddyMatcher['path_regexp'] {
     // Caddy's path matcher case-folds and interprets '*'. RE2 anchors preserve
@@ -247,8 +207,7 @@ export function materializeCaddyDomainRemovalV1(input: CaddyDomainRouteRemovalIn
     if (dials === undefined) return;
     let replicaContainerPort = input.domain.target.containerPort;
     if (local && input.domain.target.kind === 'telemetry') {
-        try { replicaContainerPort = Number(new URL(`http://${dials[0]}`).port) || undefined; }
-        catch { return; }
+        replicaContainerPort = dials[0] === undefined ? undefined : readCaddyDialAddress(dials[0])?.port;
         if (!replicaContainerPort) return;
     }
     const suffix = `:${replicaContainerPort}`;
@@ -285,6 +244,25 @@ export function materializeCaddyDomainReplicaSetV1(observed: CaddyDomainObserved
         observed.fallbackRoute !== undefined);
 }
 
+function caddyReplicaBalancing(addresses: readonly string[], local: boolean) {
+    return { selection_policy: { policy: 'round_robin' as const }, retries: local ? Math.max(0, addresses.length - 1) : 0 };
+}
+
+/** Reuse the installed Domain proxy without reading its authentication or TLS artifacts. */
+export function materializeCaddyLocalReplicaProxy(installed: Record<string, unknown>, known: ReadonlySet<string>,
+    wanted: readonly string[]): Record<string, unknown> | undefined {
+    if (installed.handler !== 'reverse_proxy' || !Array.isArray(installed.upstreams) || !wanted.length) return;
+    const addresses = installed.upstreams.map(upstream => upstream && typeof upstream.dial === 'string'
+        ? readCaddyDialAddress(upstream.dial) : undefined);
+    const port = addresses[0]?.port;
+    if (port === undefined || !addresses.some(address => address && known.has(address.host))) return;
+    if (addresses.some(address => !address || !known.has(address.host) || address.port !== port)) {
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'route_conflict', error: 'route_conflict' });
+    }
+    const dials = wanted.map(name => `${name}:${port}`);
+    return { ...installed, upstreams: dials.map(dial => ({ dial })), load_balancing: caddyReplicaBalancing(dials, true) };
+}
+
 function renderCaddyDomainRoute(input: CaddyDomainRenderInput, privatePeerAllowed: boolean): CaddyDomainRouteMaterial {
     const { domain, domainId, listener } = input;
     const redirectTo = listener === 'public' && domain.target.redirectTo !== undefined
@@ -317,10 +295,7 @@ function renderCaddyDomainRoute(input: CaddyDomainRenderInput, privatePeerAllowe
             handler: 'reverse_proxy',
             upstreams: addresses.map((dial) => ({ dial })),
             transport: { protocol: 'http' },
-            load_balancing: {
-                selection_policy: { policy: 'round_robin' },
-                retries: role === 'local' ? Math.max(0, addresses.length - 1) : 0,
-            },
+            load_balancing: caddyReplicaBalancing(addresses, role === 'local'),
             ...(activeHealth ? { health_checks: { active: {
                 uri: activeHealth.path,
                 expect_status: activeHealth.expectStatus,

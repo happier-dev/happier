@@ -1,9 +1,14 @@
+import type { SessionStopIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import type { FeatureDecision } from '@happier-dev/protocol/features/decision';
-import type { SessionStopRecovery } from '@/sync/ops/sessionStopContract';
+import type { InboxReadPositionV1 } from '@happier-dev/protocol/actions/appShellActionFamily';
+import type { SessionActionOperationResult } from './sessionActionTypes';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionArchiveOperation } from '@/sync/domains/session/listing/sessionArchiveState';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 
 import type { SessionFolderWorkspaceRefV1 } from '@/sync/domains/session/folders';
+
+export const DEFAULT_SESSION_BULK_ACTION_CONCURRENCY = 4;
 
 export const SESSION_BULK_ACTION_IDS = {
     stop: 'ui.session.stop',
@@ -50,17 +55,21 @@ export type SessionBulkReadState = 'read' | 'unread';
 export type SessionBulkActionTarget = Readonly<{
     key: string;
     sessionId: string;
+    title?: string;
     serverId?: string | null;
     active?: boolean;
+    hasRecoverableTerminalHost?: boolean;
     archived?: boolean;
     pinned?: boolean;
     canUnarchive?: boolean;
     canStop?: boolean;
+    canStopAfterPresenceExpiry?: boolean;
     canArchive?: boolean;
     canMoveToFolder?: boolean;
     workspace?: SessionFolderWorkspaceRefV1 | null;
     tags?: readonly string[];
     readState?: SessionBulkReadState;
+    shownPosition?: InboxReadPositionV1;
     /**
      * The direction the per-session action would take this row, left undefined when standing is
      * unreachable for it (no attention band, archived, view-only). A mixed selection therefore
@@ -73,7 +82,6 @@ export type SessionBulkMutationResult = Readonly<{
     success: boolean;
     message?: string;
     code?: string;
-    recovery?: SessionStopRecovery;
 }>;
 
 export type SessionBulkOperation<T = SessionBulkMutationResult> = (
@@ -116,7 +124,7 @@ export type SessionBulkStopAndArchiveOperation = (
         hideInactiveSessions: boolean;
         isPinned: boolean;
         archiveAfterStop: 'always';
-        stopSession: () => Promise<SessionBulkMutationResult>;
+        stopSession: (stopIntent?: SessionStopIntent) => Promise<SessionActionOperationResult>;
         archiveSession: (operation?: SessionArchiveOperation) => Promise<SessionBulkMutationResult>;
         stopErrorMessage: string;
         archiveErrorMessage: string;
@@ -133,6 +141,8 @@ export type SessionBulkActionProgressSnapshot = Readonly<{
     running: number;
     succeeded: number;
     failed: number;
+    pending: number;
+    unconfirmed: number;
     skipped: number;
     cancelled: number;
     completed: number;
@@ -151,9 +161,10 @@ export type SessionBulkActionExecutionContext = Readonly<{
     setSessionTagAssignments?: SessionBulkTagAssignmentOperation;
 
     hideInactiveSessions?: boolean;
-    stopSession?: SessionBulkOperation;
+    stopSession?: (target: SessionBulkActionTarget, stopIntent?: SessionStopIntent) => Promise<SessionActionOperationResult>;
     archiveSession?: (target: SessionBulkActionTarget, operation?: SessionArchiveOperation) => Promise<SessionBulkMutationResult>;
     unarchiveSession?: SessionBulkOperation;
+    markSessionsRead?: SessionBulkGroupOperation<object>;
     setManualReadState?: SessionBulkReadStateOperation;
     stopSessionAndMaybeArchive?: SessionBulkStopAndArchiveOperation;
 
@@ -165,13 +176,14 @@ export type SessionBulkActionExecutionContext = Readonly<{
     archiveErrorMessage?: string;
 }>;
 
-export type SessionBulkActionResultStatus = 'succeeded' | 'failed' | 'skipped' | 'cancelled';
+export type SessionBulkActionResultStatus = 'succeeded' | 'failed' | 'skipped' | 'cancelled' | 'pending' | 'unconfirmed';
 
 export type SessionBulkActionTargetResult = Readonly<{
     target: SessionBulkActionTarget;
     status: SessionBulkActionResultStatus;
     reasonCode?: string;
     reason?: string;
+    failureCause?: ActionFailureCauseV1;
 }>;
 
 export type SessionBulkActionExecutionResult = Readonly<{
@@ -180,6 +192,8 @@ export type SessionBulkActionExecutionResult = Readonly<{
     results: readonly SessionBulkActionTargetResult[];
     succeeded: readonly SessionBulkActionTargetResult[];
     failed: readonly SessionBulkActionTargetResult[];
+    pending: readonly SessionBulkActionTargetResult[];
+    unconfirmed: readonly SessionBulkActionTargetResult[];
     skipped: readonly SessionBulkActionTargetResult[];
     cancelled: readonly SessionBulkActionTargetResult[];
     progress: SessionBulkActionProgressSnapshot;

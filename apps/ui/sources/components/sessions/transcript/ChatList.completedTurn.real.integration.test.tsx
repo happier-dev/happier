@@ -47,6 +47,7 @@ const { createSessionAccessFixture } = await import('@/dev/testkit/fixtures/sess
 const { createPlainAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
 const { AppSessionTranscriptSourceProvider } = await import('./source/appSessionTranscriptSource');
 const { listTranscriptApprovalArtifactsForSession } = await import('@/sync/domains/artifacts/approvalArtifacts');
+const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
 const { RetainedPanelSurface } = await import('@/components/ui/panels/RetainedPanelSurface');
@@ -171,6 +172,13 @@ type TranscriptFiber = Readonly<{
     sibling?: TranscriptFiber | null;
     return?: TranscriptFiber | null;
     stateNode?: { current?: TranscriptFiber };
+    ref?: { current?: {
+        getState(): {
+            start: number | null; end: number | null; positionAtIndex(index: number): number;
+            data: readonly { id: string; kind: string; expanded?: boolean }[];
+        };
+        getScrollableNode(): HTMLElement;
+    } };
     type?: { render?: { name?: string } };
     memoizedProps?: {
         onScroll?: unknown;
@@ -183,6 +191,21 @@ type TranscriptFiber = Readonly<{
         onLayout?: (event: LayoutChangeEvent) => void;
     };
 }>;
+
+function readMountedLegend(element: Element) {
+    const fiberKey = Object.keys(element).find(key => key.startsWith('__reactFiber$'))!;
+    let fiber = (element as unknown as Record<string, TranscriptFiber>)[fiberKey]!;
+    while (fiber.return) fiber = fiber.return;
+    const pending = [fiber.stateNode!.current!];
+    while (pending.length) {
+        const node = pending.pop()!;
+        const instance = node.ref?.current;
+        if (typeof instance?.getState === 'function' && typeof instance.getScrollableNode === 'function') return instance;
+        if (node.child) pending.push(node.child);
+        if (node.sibling) pending.push(node.sibling);
+    }
+    throw new Error('The transcript has no mounted LegendList');
+}
 
 function readCommittedTranscriptScrollCallbacks(element: Element) {
     const fiberKey = Object.keys(element).find(key => key.startsWith('__reactFiber$'));
@@ -210,7 +233,7 @@ function readCommittedTranscriptScrollCallbacks(element: Element) {
     throw new Error('The retained transcript renderer is not mounted');
 }
 
-function installTranscriptGeometry(capturedGeometry: boolean, viewportHeight: () => number): void {
+function installTranscriptGeometry(capturedGeometry: boolean, viewportHeight: () => number, scrollable = false): void {
     vi.useFakeTimers();
     resizeObservers.clear();
     vi.stubGlobal('ResizeObserver', class {
@@ -245,7 +268,7 @@ function installTranscriptGeometry(capturedGeometry: boolean, viewportHeight: ()
         const messageId = message?.getAttribute('data-testid')?.replace('transcript-message-', '');
         const rowHeight = capturedGeometry
             ? capturedRowHeights[messageId as keyof typeof capturedRowHeights] ?? 0
-            : message ? 96.375 : 0;
+            : message || (scrollable && this.querySelector('[data-testid^="transcript-plan-step:"]')) ? 96.375 : 0;
         const height = viewport ? viewportHeight() : rowHeight;
         const width = capturedGeometry ? 1170 : 800;
         return { x: 0, y: 0, width, height, top: 0, left: 0, right: width, bottom: height, toJSON: () => ({}) };
@@ -265,9 +288,14 @@ function installTranscriptGeometry(capturedGeometry: boolean, viewportHeight: ()
         return this.closest('[data-retained-hidden="true"]') ? 0 : capturedGeometry ? 1170 : 800;
     });
     vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
-        return this.closest('[data-retained-hidden="true"]') ? 0 : capturedGeometry ? 280 : 600;
+        return this.closest('[data-retained-hidden="true"]') ? 0 : capturedGeometry ? 280 : scrollable ? 4_000 : 600;
     });
-    Object.defineProperty(HTMLElement.prototype, 'scrollTo', { configurable: true, writable: true, value: () => undefined });
+    Object.defineProperty(HTMLElement.prototype, 'scrollTo', { configurable: true, writable: true, value(this: HTMLElement, options: ScrollToOptions) {
+        if (scrollable && options.top !== undefined) {
+            this.scrollTop = options.top;
+            this.dispatchEvent(new Event('scroll'));
+        }
+    } });
     Object.defineProperty(HTMLElement.prototype, 'scrollBy', { configurable: true, writable: true,
         value(this: HTMLElement, options: ScrollToOptions) { this.scrollTop += options.top ?? 0; },
     });
@@ -389,6 +417,15 @@ describe('Work tool visibility in the mounted Session transcript', () => {
         });
         homes.answer(serverId, '/v2/cursor', { body: { cursor: '0' } });
         const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+        const transcriptSettings = {
+            transcriptGroupingMode: 'turns',
+            transcriptGroupToolCalls: false,
+            toolViewTimelineChromeMode: 'activity_feed',
+            ...(withCredentialAsk ? { permissionPromptSurface: 'composer' } : {}),
+        } as const;
+        homes.answer(serverId, '/v2/account/settings', {
+            body: { version: 1, content: { t: 'plain', v: transcriptSettings } },
+        });
         const credentials = { token: homes.findByServerUrl('https://work-visibility.test')!.token! };
         await restoreConnectionToActiveServer(credentials);
         installTranscriptGeometry(false, () => 1_000);
@@ -455,8 +492,7 @@ describe('Work tool visibility in the mounted Session transcript', () => {
                 isLoaded: true,
             }) },
             profileScope: { serverId, accountId: 'work-account' },
-            settings: { ...storage.getState().settings, transcriptGroupingMode: 'turns', transcriptGroupToolCalls: false,
-                ...(withCredentialAsk ? { permissionPromptSurface: 'composer' as const } : {}) },
+            settings: { ...storage.getState().settings, ...transcriptSettings },
         });
         const transcript = document.createElement('div');
         container = transcript;
@@ -464,21 +500,24 @@ describe('Work tool visibility in the mounted Session transcript', () => {
         root = createRoot(transcript);
         await act(async () => {
             root?.render(<InjectedAuthProvider credentials={credentials}>
-                <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={serverId}>
-                    <ChatList session={session} sessionSurfaceKey="work-visibility" approvalRequests={approvalRequests}
-                        onEditPendingMessage={() => {}} />
-                </AppSessionTranscriptSourceProvider>
+                <AppPaneProvider>
+                    <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={serverId}>
+                        <ChatList session={session} sessionSurfaceKey="work-visibility" approvalRequests={approvalRequests}
+                            onEditPendingMessage={() => {}} />
+                    </AppSessionTranscriptSourceProvider>
+                </AppPaneProvider>
             </InjectedAuthProvider>);
         });
         for (let pass = 0; pass < 8; pass++) {
             await act(async () => { flushResizeObservers(); await vi.runOnlyPendingTimersAsync(); });
         }
-        const hasRow = (id: string) => transcript.querySelector(
+        const findRow = (id: string) => transcript.querySelector(
             `[data-testid="transcript-message-${id}"],[data-testid="${TRANSCRIPT_WEB_TOOL_CALL_PREPEND_ANCHOR_TEST_ID_PREFIX}${id}"]`,
-        ) !== null;
+        );
+        const hasRow = (id: string) => findRow(id) !== null;
         expect(hasRow('work-start')).toBe(true);
         expect(hasRow('work-answer')).toBe(true);
-        return { hasRow, transcript };
+        return { findRow, hasRow, transcript };
     }
 
     it('renders the ordinary step and actionable rows in a Shown transcript', async () => {
@@ -497,16 +536,14 @@ describe('Work tool visibility in the mounted Session transcript', () => {
     });
 
     it('keeps the confidential approval pointer attached to its tool in Shown', async () => {
-        const { hasRow, transcript } = await openTranscript('shown', true);
-        expect(hasRow('work-credential-tool')).toBe(true);
-        expect(transcript.querySelector('[data-testid="approval-pending-pointer"]')).not.toBeNull();
+        const { findRow } = await openTranscript('shown', true);
+        expect(findRow('work-credential-tool')?.querySelector('[data-testid="approval-pending-pointer"]')).toBeTruthy();
     });
 
     it('keeps the confidential approval pointer visible in Hidden (Presets and Crews U10, F2)', async () => {
-        const { hasRow, transcript } = await openTranscript('hidden', true);
+        const { findRow, hasRow } = await openTranscript('hidden', true);
         expect(hasRow('ordinary-read')).toBe(false);
-        expect(hasRow('work-credential-tool')).toBe(true);
-        expect(transcript.querySelector('[data-testid="approval-pending-pointer"]')).not.toBeNull();
+        expect(findRow('work-credential-tool')?.querySelector('[data-testid="approval-pending-pointer"]')).toBeTruthy();
     });
 
     it('reveals only the selected turn through its menu without persisting the disclosure (Presets and Crews U10, F2)', async () => {
@@ -676,5 +713,122 @@ describe('completed connected-Agent transcript', () => {
         }
         // React rejects a nested update chain at 50. This also catches churn that settles just before it.
         expect(commits.current - beforeTyping).toBeLessThan(50);
+    });
+});
+
+describe('Plan step disclosure in the mounted Session transcript', () => {
+    it.each(['reading', 'following', 'folding'] as const)('settles plan step disclosure while %s', async (mode) => {
+        const serverUrl = 'https://plan-step-disclosure.test';
+        const serverId = await homes.addHome({ name: 'Plan step', serverUrl, accountId: 'plan-account' });
+        homes.answer(serverId, '/v2/cursor', { body: { cursor: '0' } });
+        const transcriptSettings = {
+            transcriptGroupingMode: 'turns', transcriptGroupToolCalls: true, transcriptTurnToolCallsGroupStrategy: 'by_plan_step',
+            toolViewTimelineChromeMode: 'activity_feed', transcriptToolCalls: 'shown',
+        } as const;
+        homes.answer(serverId, '/v2/account/settings', {
+            body: { version: 1, content: { t: 'plain', v: transcriptSettings } },
+        });
+        const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+        const credentials = { token: homes.findByServerUrl(serverUrl)!.token! };
+        await restoreConnectionToActiveServer(credentials);
+        installTranscriptGeometry(false, () => 260, true);
+
+        const messages: Message[] = [
+            { kind: 'user-text', id: 'plan-start', seq: 1, localId: null, createdAt: 1, text: 'Start the plan.' },
+            ...Array.from({ length: 32 }, (_, index): Message => ({
+                kind: 'agent-text', id: `plan-body-${index}`, seq: index + 2, localId: null,
+                createdAt: index + 2, text: `Plan output ${index}`,
+            })),
+            { kind: 'agent-text', id: 'plan-tail', seq: 34, localId: null, createdAt: 34, text: 'Tail outside the step.' },
+        ];
+        const base = createSessionFixture({ id: 'plan-session', serverId, seq: 34, active: true, thinking: true });
+        function sessionWithStatus(status: 'active' | 'complete') {
+            return createSessionFixture({ ...base, metadata: { ...base.metadata!, sessionWorkStateV1: {
+                v: 1, backendId: 'claude', updatedAt: 1,
+                items: [{ id: 'work', kind: 'todo', origin: 'vendor', status, title: 'Review changes',
+                    updatedAt: 1, startedSeq: 1, ...(status === 'complete' ? { completedSeq: 33 } : {}) }],
+            } } });
+        }
+        const active = sessionWithStatus('active');
+        storage.setState({
+            sessions: { [active.id]: active },
+            sessionMessages: { [active.id]: createSessionMessagesFixture({
+                messageIdsOldestFirst: messages.map(message => message.id),
+                messagesById: Object.fromEntries(messages.map(message => [message.id, message])),
+                isLoaded: true,
+            }) },
+            profileScope: { serverId, accountId: 'plan-account' },
+            settings: { ...storage.getState().settings, ...transcriptSettings },
+        });
+        const transcript = document.createElement('div');
+        container = transcript;
+        document.body.appendChild(transcript);
+        root = createRoot(transcript);
+        async function render(session: Session) {
+            await act(async () => root?.render(<InjectedAuthProvider credentials={credentials}>
+                <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={serverId}>
+                    <ChatList session={session} sessionSurfaceKey="plan-disclosure" onEditPendingMessage={() => {}} />
+                </AppSessionTranscriptSourceProvider>
+            </InjectedAuthProvider>));
+            await settle();
+        }
+        async function settle() {
+            for (let pass = 0; pass < 8; pass++) {
+                await act(async () => { flushResizeObservers(); await vi.runOnlyPendingTimersAsync(); });
+            }
+        }
+        const row = (id: string) => transcript.querySelector(`[data-testid="transcript-message-${id}"]`);
+        await render(active);
+        const list = transcript.querySelector('[data-testid="transcript-chat-list"]')!;
+        const renderer = readMountedLegend(list);
+        const scroller = renderer.getScrollableNode();
+        expect(scroller).toBeInstanceOf(HTMLElement);
+        const step = () => renderer.getState().data.find(item => item.kind === 'transcript-plan-step');
+        expect(step()?.expanded).toBe(true);
+        async function scrollToRow(index: number) {
+            await act(async () => {
+                scroller.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -1200 }));
+                scroller.scrollTop = renderer.getState().positionAtIndex(index);
+                scroller.dispatchEvent(new Event('scroll'));
+            });
+            await settle();
+        }
+        if (mode === 'folding') {
+            const headerIndex = renderer.getState().data.findIndex(item => item.kind === 'transcript-plan-step');
+            // Let the virtualizer measure the leading rows before moving the reading anchor into the step.
+            await scrollToRow(headerIndex + 3);
+            await scrollToRow(headerIndex + 4);
+            expect(renderer.getState().start).toBeGreaterThan(headerIndex);
+            const header = transcript.querySelector<HTMLElement>('[data-testid="transcript-plan-step:work"]');
+            expect(header).not.toBeNull();
+            await act(async () => header?.click());
+            await settle();
+            expect(step()?.expanded).toBe(false);
+            expect(renderer.getState().start).not.toBeNull();
+            expect(renderer.getState().start).toBeLessThanOrEqual(headerIndex);
+            expect(renderer.getState().end).toBeGreaterThanOrEqual(headerIndex);
+            return;
+        }
+        if (mode === 'reading') {
+            await scrollToRow(17);
+            expect(renderer.getState().start).toBeGreaterThan(1);
+            expect(row('plan-body-15'), JSON.stringify({
+                range: [renderer.getState().start, renderer.getState().end], offset: scroller.scrollTop,
+                mounted: [...transcript.querySelectorAll('[data-testid^="transcript-message-"]')].map(node => node.getAttribute('data-testid')).slice(0, 20),
+            })).not.toBeNull();
+        }
+        await render(sessionWithStatus('complete'));
+        if (mode === 'reading') {
+            expect(row('plan-body-15'), JSON.stringify({
+                offset: scroller.scrollTop,
+                range: [renderer.getState().start, renderer.getState().end],
+                remainingRows: renderer.getState().data.length,
+            })).not.toBeNull();
+            expect(step()?.expanded).toBe(true);
+        } else {
+            expect(step()?.expanded).toBe(false);
+            expect(row('plan-body-15')).toBeNull();
+            expect(row('plan-tail')).not.toBeNull();
+        }
     });
 });

@@ -2,7 +2,7 @@ import { Platform } from 'react-native';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
-import { adoptHomeProfile, resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
+import { adoptHomeProfile, resolveServerProfileForPortableIdentity, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
@@ -11,7 +11,7 @@ import { isDesktopHost } from '@/utils/platform/desktopHost';
 export async function focusTerminalConnectHome(params: Readonly<{
     descriptor: HomeConnectionDescriptorV1;
     refreshAuth: () => Promise<void>;
-    onProfileReady: (serverUrl: string) => void;
+    onProfileReady: (profile: ServerProfile) => void | false;
 }>) {
     // A pairing link cannot replace an established Home's authoritative descriptor, nor lead a sign-in this device
     // already holds to another address.
@@ -23,7 +23,7 @@ export async function focusTerminalConnectHome(params: Readonly<{
     const profile = signedIn ? saved.profile : await adoptHomeProfile({
         descriptor: params.descriptor, source: 'qr', descriptorAuthority: 'advisory', preserveUserLabel: true,
     });
-    params.onProfileReady(profile.serverUrl);
+    if (params.onProfileReady(profile) === false) return null;
     const switched = await setActiveServerAndSwitch({
         serverId: profile.id,
         scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()),

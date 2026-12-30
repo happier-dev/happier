@@ -68,6 +68,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.variant('display'),
         color: theme.colors.text.primary,
         textAlign: 'center',
+        // A control in the question gives way to the column instead of widening it.
+        maxWidth: '100%',
         ...HAPPIER_BALANCED_TEXT_WRAP,
     },
     lead: {

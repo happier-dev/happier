@@ -159,6 +159,7 @@ import type { RpcActionExecutorContext } from '../../../../apps/cli/src/rpc/hand
 import { updateAccountSettingsV2OnceAgainstLatest } from '../../../../apps/cli/src/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
+import { testAccountActionCustody } from '../../../../apps/cli/src/rpc/handlers/externalAction.testkit';
 
 const nativeBoundary = vi.hoisted(() => ({
     costRead: null as ((kind: string) => void) | null,
@@ -606,7 +607,7 @@ describe('explicit present-user Workflow parent approval replay', () => {
             pluginActionExecutionOwner: 'current_process' });
         const registration = client.setRPCHandlers({ spawnSession: async () => { throw new Error('no_session_spawn'); },
             stopSession: async () => ({ status: 'not_found' }), requestShutdown() {} }, {
-            externalActionIngressOwner: { currentServerId: server.homeId, currentServerHttpBaseUrl: server.baseUrl,
+            externalActionIngressOwner: { receivingCustody: testAccountActionCustody, currentServerId: server.homeId, currentServerHttpBaseUrl: server.baseUrl,
                 executor: native, externalActionMachineRequestPrivateKey: host.keys.secretKey,
                 resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: server.baseUrl }) },
         });
@@ -1509,9 +1510,9 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
                     stageTranscriptMessage: async () => { throw new Error('setup_has_no_session_messages'); },
                 },
                 getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
-                trackedSessionsByKey: new Map(), pidToAwaiter: new Map(), pidToSpawnResultResolver: new Map(), pidToSpawnWebhookTimeout: new Map(),
-                getApiMachineForSessions: () => client, spawnResourceCleanupByPid: new Map(), sessionAttachCleanupByPid: new Map(),
-                connectedServicesRestartRequestedPids: new Set(),
+                trackedSessionsByKey: new Map(), spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+                getApiMachineForSessions: () => client, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+                connectedServicesRestartRequestedSessions: new Set(),
                 resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({
                     serverUrl: server.baseUrl, resolveCurrentMachineId: () => machine.id,
                     resolveCurrentServerIdentityId: () => server.homeId }),
@@ -1764,6 +1765,7 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
             if (method !== EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1) throw new Error('unexpected_receiver_method');
             handler = receive;
         } }, {
+            receivingCustody: testAccountActionCustody,
             machineId: machine.id, currentServerId: profileId, currentServerHttpBaseUrl: server.baseUrl,
             resolveAccountId: async () => server.accountId, resolveInstallationId: () => machine.installationId,
             externalActionMachineRequestPrivateKey: machine.keys.secretKey,
@@ -2657,6 +2659,7 @@ async function walkStatefulDataMove(mode: 'plain' | 'e2ee', placement: 'sameMach
     }));
     if (configured.kind !== 'configured') throw new Error(`Data Move backup fixture: ${configured.kind}`);
     const current = await sourceEnvironment.read();
+    if (!current.environment.contentArtifactId) throw new Error('Data Move requires the source Environment content');
     const targetEnvironment = await target.read();
     const runtimeLink = await sourceEnvironment.readLink();
     const destinationLink = await target.readLink();
@@ -2962,6 +2965,7 @@ describe('server-stored combined Workflow approval across two receiving Action f
             verifyExternalActionExecutionAuthorizationCurrent({ ...request, privateKey: machine.keys.secretKey,
                 installationId: machine.installationId, serverHttpBaseUrl: server.baseUrl });
         registerExternalActionRpcHandler({ registerHandler: (_method, receive) => { handler = receive; } }, {
+            receivingCustody: testAccountActionCustody,
             machineId: machine.id, currentServerId: server.homeId, currentServerHttpBaseUrl: server.baseUrl,
             resolveAccountId: async () => server.accountId, resolveInstallationId: () => machine.installationId,
             externalActionMachineRequestPrivateKey: machine.keys.secretKey, verifyExecutionAuthorization: verify,

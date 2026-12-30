@@ -62,14 +62,6 @@ export function listPreferredMachineIds(params: Readonly<{
     return ordered;
   }
 
-  if (preferredMachineId) {
-    pushUniqueMachineId(ordered, seen, preferredMachineId);
-  }
-
-  for (const recent of recentMachinePaths) {
-    pushUniqueMachineId(ordered, seen, recent?.machineId);
-  }
-
   for (const machine of machines) {
     pushUniqueMachineId(ordered, seen, machine.id);
   }
@@ -100,9 +92,7 @@ export function resolvePreferredLaunchMachineId(params: Readonly<{
 }>): string | null {
   const preferredMachineId = normalizeId(params.preferredMachineId);
   const machines = params.machines.filter(machine => normalizeId(machine.id) === preferredMachineId || isOwnComputerDefaultCandidate(machine));
-  const machineIds = new Set(machines.map(machine => normalizeId(machine.id)));
-  const defaults = { ...params, machines,
-    recentMachinePaths: params.recentMachinePaths.filter(recent => machineIds.has(normalizeId(recent?.machineId))) };
+  const defaults = { ...params, machines };
   return resolvePreferredMachineId({ ...defaults, onlineOnly: true })
     ?? resolvePreferredMachineId(defaults);
 }

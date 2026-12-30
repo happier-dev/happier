@@ -1,3 +1,7 @@
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { describe, expect, it, vi } from 'vitest';
 
 import { runWithBackendRuntimeServices, type BackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
@@ -12,11 +16,61 @@ const mockRepositoryFileSystem = {
     readFile: readFileMock,
 } as unknown as NonNullable<BackendRuntimeServices['repositoryFileSystem']>;
 
+import { saplingChangeDiscard } from './operations/changeOperations';
 import { getSaplingSnapshot } from './repository';
 import { createSaplingScmBackendRegistration } from './backend';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
 
 describe('sapling repository snapshot', () => {
+    it.skipIf(process.platform === 'win32')('discards the listed file with a trailing space and keeps its ignored neighbor', async () => {
+        const cwd = await mkdtemp(join(tmpdir(), 'happier-sapling-snapshot-'));
+        try {
+            const neighbor = join(cwd, 'note.txt');
+            const selected = join(cwd, 'note.txt ');
+            await writeFile(neighbor, 'keep');
+            await writeFile(selected, 'discard');
+            const context = { cwd, projectKey: 'test', detection: { isRepo: true, rootPath: cwd, mode: '.sl' as const } };
+            const snapshot = await runWithBackendRuntimeServices({
+                runCommand: async ({ args }) => ({
+                    success: true,
+                    stdout: args[0] === 'status' ? '? note.txt \n' : '',
+                    stderr: '',
+                    exitCode: 0,
+                }),
+                repositoryFileSystem: mockRepositoryFileSystem,
+            }, () => getSaplingSnapshot(context));
+
+            expect.soft(snapshot.entries.map(({ path }) => path)).toEqual(['note.txt ']);
+            const result = await saplingChangeDiscard({ context, request: { entries: snapshot.entries } });
+            expect(result).toEqual({ success: true });
+            await expect.soft(readFile(neighbor, 'utf8')).resolves.toBe('keep');
+            await expect(readFile(selected)).rejects.toMatchObject({ code: 'ENOENT' });
+        } finally {
+            await rm(cwd, { recursive: true, force: true });
+        }
+    });
+
+    it('marks only the file named by Sapling resolve as conflicted', async () => {
+        const snapshot = await runWithBackendRuntimeServices({
+            runCommand: async ({ args }) => ({
+                success: true,
+                stdout: args[0] === 'status' ? 'M note.txt\r\nM note.txt \r\n'
+                    : args[0] === 'resolve' ? 'U note.txt \r\n' : '',
+                stderr: '',
+                exitCode: 0,
+            }),
+        }, () => getSaplingSnapshot({
+            cwd: '/repo',
+            projectKey: 'test',
+            detection: { isRepo: true, rootPath: '/repo', mode: '.sl' },
+        }));
+
+        expect(snapshot.entries.map(({ path, kind }) => [path, kind])).toEqual([
+            ['note.txt', 'modified'],
+            ['note.txt ', 'conflicted'],
+        ]);
+    });
+
     it('throws when `sl status` fails instead of masking the repository as clean', async () => runWithBackendRuntimeServices({ runCommand: runScmCommandMock, repositoryFileSystem: mockRepositoryFileSystem }, async () => {
         runScmCommandMock.mockReset();
         runScmCommandMock.mockResolvedValueOnce({

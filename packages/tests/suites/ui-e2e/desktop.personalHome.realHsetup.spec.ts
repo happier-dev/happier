@@ -539,7 +539,7 @@ test.describe('ui e2e: desktop Personal Home setup through the real hsetup (herm
             await navigateSpa(app.page, '/settings/machines/this-computer?happier_hmr=0');
             const oldCli = app.page.getByTestId('settings.localDaemonControl.oldCli');
             await expect(oldCli).toContainText(own.command, { timeout: 180_000 });
-            await expect(oldCli).toContainText('npm uninstall -g @happier-dev/cli');
+            await expect(oldCli).toContainText(/npm uninstall -g --prefix \S+ @happier-dev\/cli/);
             expect(existsSync(own.command)).toBe(true);
         } catch (error) {
             throw appendBrowserDiagnostics(error, app.diagnostics());

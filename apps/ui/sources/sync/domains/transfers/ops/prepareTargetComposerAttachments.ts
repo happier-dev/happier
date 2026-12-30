@@ -1,13 +1,12 @@
 import type { ComposerAttachmentDraftV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
-import { MAX_COMPOSER_CONTENT_INSPECT_BYTES_V1, type ComposerContentHandleV1 } from '@happier-dev/protocol/runtime/input/composerContentV1';
+import { type ComposerContentHandleV1 } from '@happier-dev/protocol/runtime/input/composerContentV1';
 
-import { decodeBase64 } from '@/encryption/base64';
 import {
     captureComposerContentSubmission,
     claimComposerContent,
-    inspectComposerContent,
+    readComposerContentRanges,
     releaseComposerContent,
     uploadComposerMediaStageFromReader,
     type ComposerMediaStageUploadResult,
@@ -16,6 +15,7 @@ import type { TransferFileReader } from '@/sync/domains/transfers/runtime/transf
 import { isTransferFinalizeRecoveryFailure } from '@/sync/domains/transfers/runtime/transferRuntime';
 import { runTransferFinalizeRecovery } from '@/components/transfers/recovery/runTransferFinalizeRecovery';
 import { t } from '@/text';
+import { observeComposerSubmissionCleanup } from '@/sync/domains/transfers/ops/observeComposerSubmissionCleanup';
 
 export async function prepareTargetComposerAttachments(input: Readonly<{
     attachments: readonly ComposerAttachmentDraftV1[];
@@ -83,21 +83,12 @@ export async function prepareTargetComposerAttachments(input: Readonly<{
                 readBytes: async (offset, length) => {
                     if (closed || !isCurrent()) throw new Error('Composer submission is no longer current');
                     const bytes = new Uint8Array(length);
-                    for (let read = 0; read < length;) {
-                        if (!isCurrent()) throw new Error('Composer submission is no longer current');
-                        const maxBytes = Math.min(length - read, MAX_COMPOSER_CONTENT_INSPECT_BYTES_V1);
-                        const inspected = await inspectComposerContent(source, { offset: offset + read, maxBytes }, {
-                            signal: input.signal,
-                            ...('sessionId' in input.sourceComposerRef ? { sessionId: input.sourceComposerRef.sessionId } : {}),
-                        });
-                        if (!inspected.success || !isCurrent()) throw new Error('Composer media source unavailable');
-                        const chunk = decodeBase64(inspected.result.bytesBase64, 'base64');
-                        if (inspected.result.offset !== offset + read || chunk.byteLength !== maxBytes) {
-                            throw new Error('Composer media source returned an invalid range');
-                        }
-                        bytes.set(chunk, read);
-                        read += chunk.byteLength;
-                    }
+                    const read = await readComposerContentRanges(source, { offset, length }, {
+                        signal: input.signal,
+                        isCurrent: () => !closed && isCurrent(),
+                        writeBytes: (chunk, relativeOffset) => bytes.set(chunk, relativeOffset),
+                    });
+                    if (!read.success) throw new Error(read.error);
                     return bytes;
                 },
                 close: async () => { closed = true; },
@@ -169,9 +160,7 @@ export async function prepareTargetComposerAttachments(input: Readonly<{
         }
         return { attachments, releaseOnRejection };
     } catch {
-        try { await releaseOnRejection(); } catch (error) {
-            if (!input.signal?.aborted) throw error;
-        }
+        await observeComposerSubmissionCleanup(releaseOnRejection);
         return null;
     }
 }

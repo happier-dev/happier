@@ -12,11 +12,21 @@ import { normalizeManagedServiceSpec } from './managedServiceSpecNormalization';
 import type {
     ManagedServiceEndpointProjectionInputV1,
 } from './managedServiceEndpointProjection';
-import { readManagedServiceEndpointProjectionCandidates } from './managedServiceEndpointProjection';
+import { managedServiceEndpointProjectionFileName, readManagedServiceEndpointProjectionCandidates } from './managedServiceEndpointProjection';
 import {
     createManagedServiceDurabilityOwner as createDurabilityOwner,
     observeManagedServiceProcessStartIdentity,
 } from './managedServiceDurability';
+
+const { verifyWindowsAcl } = vi.hoisted(() => ({ verifyWindowsAcl: vi.fn(async (_input: { path: string }) => {}) }));
+vi.mock('@happier-dev/cli-common/fs/windowsProtectedAcl', async importOriginal => {
+    const actual = await importOriginal<typeof import('@happier-dev/cli-common/fs/windowsProtectedAcl')>();
+    return {
+        ...actual,
+        createWindowsProtectedAclBoundary: () => ({ verify: verifyWindowsAcl, applyAndVerify: async () => {} }),
+        createWindowsProtectedAclBoundarySync: () => ({ verify: () => {}, applyAndVerify: () => {} }),
+    };
+});
 
 type ManagedSpawnEndpointProjectionInput = Extract<
     ManagedServiceEndpointProjectionInputV1,
@@ -901,6 +911,47 @@ describe('managed server durability owner', () => {
         });
     });
 
+    it('serves an independent endpoint lookup while Windows verifies another projection', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-managed-windows-scan-'));
+        const separateRoot = await mkdtemp(join(tmpdir(), 'happier-managed-windows-separate-'));
+        const owner = createManagedServiceDurabilityOwner({ rootDir: root, platform: 'win32' });
+        const independent = createManagedServiceDurabilityOwner({ rootDir: separateRoot, platform: 'win32' });
+        const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+        const entered = Promise.withResolvers<string>();
+        const release = Promise.withResolvers<void>();
+        const projection = (instanceId: string, sessionId: string) => ({
+            ...endpointProjection(record(instanceId)), sessionId, mode: 'externalAttach' as const, process: null,
+        });
+        const lookup = (sessionId: string, projectionToken: string) => ({
+            pluginId: 'opencode', sessionId, selector: { kind: 'projectionToken' as const, projectionToken },
+        });
+        let pending: ReturnType<typeof owner.resolveEndpointProjection> | undefined;
+        try {
+            const requested = await owner.publishEndpointProjection(projection('requested', 'session-one'));
+            await owner.publishEndpointProjection(projection('unrelated', 'session-two'));
+            const other = await independent.publishEndpointProjection(projection('independent', 'session-three'));
+            const deferredPath = join(root, 'endpoint-projections', managedServiceEndpointProjectionFileName('unrelated'));
+            verifyWindowsAcl.mockImplementation(async ({ path }) => {
+                if (path !== deferredPath) return;
+                entered.resolve('verifying');
+                await release.promise;
+            });
+            Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+            pending = owner.resolveEndpointProjection(lookup('session-one', requested));
+            await expect(Promise.race([entered.promise, pending.then(() => 'finished')])).resolves.toBe('verifying');
+            await expect(independent.resolveEndpointProjection(lookup('session-three', other)))
+                .resolves.toMatchObject({ instanceId: 'independent' });
+            release.resolve();
+            await expect(pending).resolves.toMatchObject({ instanceId: 'requested' });
+        } finally {
+            release.resolve();
+            await pending;
+            Object.defineProperty(process, 'platform', platform);
+            verifyWindowsAcl.mockReset();
+            await Promise.all([root, separateRoot].map(path => rm(path, { recursive: true, force: true })));
+        }
+    });
+
     it('retains every live endpoint projection beyond the former fixed census limit', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-managed-projection-census-'));
         const owner = createManagedServiceDurabilityOwner({
@@ -914,7 +965,7 @@ describe('managed server durability owner', () => {
                     sessionId: `session-${index}`,
                 });
             }
-            const projections = readManagedServiceEndpointProjectionCandidates(root);
+            const projections = await readManagedServiceEndpointProjectionCandidates(root);
             expect(projections).toHaveLength(257);
             for (const projection of [projections[0]!, projections[256]!]) {
                 await expect(owner.resolveEndpointProjection({
@@ -938,7 +989,7 @@ describe('managed server durability owner', () => {
                 serverId: 'v'.repeat(10_000), instanceId: 'i'.repeat(10_000), operationClaimId: 'o'.repeat(10_000),
                 process: { pid: 42, startIdentity: 'b'.repeat(10_000) } };
             const token = await owner.publishEndpointProjection(input);
-            const projections = readManagedServiceEndpointProjectionCandidates(root);
+            const projections = await readManagedServiceEndpointProjectionCandidates(root);
             expect(projections).toHaveLength(1);
             expect(projections[0]).toMatchObject({ ...input, projectionToken: token });
         } finally {
@@ -946,27 +997,35 @@ describe('managed server durability owner', () => {
         }
     });
 
-    it('reaps confirmed stale runner projections when resolving a current contribution', async () => {
+    it.each(['linux', 'darwin'] as const)('reaps confirmed stale runner projections on %s when resolving a current contribution', async platform => {
         const root = await mkdtemp(join(tmpdir(), 'happier-managed-runner-projection-capacity-'));
+        const terminateProcessTree = vi.fn(async () => undefined);
+        const startIdentity = (pid: number) => platform === 'darwin' ? `darwin-proc:${pid}:1754041400:123456` : processIdentity(pid);
+        const projection = (instanceId: string, pid: number) => {
+            const base = endpointProjection(record(instanceId, pid));
+            return { ...base, process: { pid, startIdentity: startIdentity(pid) }, custodyOwner: 'sessionRunner' as const };
+        };
         const owner = createManagedServiceDurabilityOwner({
             rootDir: root,
-            observeProcessStartIdentity: async (pid) => pid === 41 ? null : processIdentity(pid),
+            platform,
+            observeProcessGroupPresence: async () => 'absent',
+            terminateProcessTree,
+            observeProcessStartIdentity: async (pid) => pid === 41 ? null : startIdentity(pid),
         });
-        await owner.publishEndpointProjection({
-            ...endpointProjection(record('crashed-runner', 41)),
-            custodyOwner: 'sessionRunner',
-        });
+        try {
+            await owner.publishEndpointProjection(projection('crashed-runner', 41));
 
-        await expect(owner.publishEndpointProjection({
-            ...endpointProjection(record('replacement-runner', 42)),
-            custodyOwner: 'sessionRunner',
-        })).resolves.toMatch(/^[a-f0-9]{64}$/u);
-        await expect(owner.resolveEndpointProjection({
-            pluginId: 'opencode',
-            contributionId: 'opencode/agent',
-            selector: { kind: 'currentContribution' },
-        })).resolves.toMatchObject({ instanceId: 'replacement-runner' });
-        expect(await readdir(join(root, 'endpoint-projections'))).toHaveLength(1);
+            await expect(owner.publishEndpointProjection(projection('replacement-runner', 42))).resolves.toMatch(/^[a-f0-9]{64}$/u);
+            await expect(owner.resolveEndpointProjection({
+                pluginId: 'opencode',
+                contributionId: 'opencode/agent',
+                selector: { kind: 'currentContribution' },
+            })).resolves.toMatchObject({ instanceId: 'replacement-runner' });
+            expect(await readdir(join(root, 'endpoint-projections'))).toHaveLength(1);
+            expect(terminateProcessTree).not.toHaveBeenCalled();
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
     });
 
     it('enforces private directory permissions and a hard per-log byte bound', async () => {

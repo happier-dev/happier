@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'child_process';
 import { withDaemonAllocatorEnvironment } from './daemonAllocatorEnvironment';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { closeSync, mkdirSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -14,20 +15,14 @@ import type { DaemonStartupSource } from '@/daemon/ownership/daemonOwnershipMeta
 import { prepareSystemdUserDaemonLaunch } from '@/daemon/platform/linux/systemdUserResourceGovernor';
 import {
   parsePowerShellStartProcessPid,
+  toPowerShellStringLiteral,
 } from '@/daemon/platform/windows/visibleConsoleSpawn';
+import { serializeWindowsCommandLine } from '@/daemon/platform/windows/windowsCommandLine';
 import { resolveDaemonLaunchSpec } from './resolveDaemonLaunchSpec';
 import { withProcessOwnerEnvironment } from '@/processes/ownerTag';
 import { stripDaemonServiceInstallRequestEnv } from '@/utils/processEnv/stripDaemonServiceInstallRequestEnv';
 
 export type DetachedDaemonStartProcess = ChildProcess & { detachedDaemonPid?: number };
-
-function escapePowerShellSingleQuoted(value: string): string {
-  return value.replaceAll("'", "''");
-}
-
-function toPowerShellStringLiteral(value: string): string {
-  return `'${escapePowerShellSingleQuoted(value)}'`;
-}
 
 function shouldForwardDetachedDaemonEnvKey(key: string): boolean {
   const normalized = String(key ?? '').trim();
@@ -48,11 +43,11 @@ function buildWindowsDetachedDaemonCreateInvocation(params: Readonly<{
         : []
     ));
 
-  const argsArrayLiteral = `@(${params.args.map((arg) => toPowerShellStringLiteral(arg)).join(', ')})`;
+  const argumentListLiteral = toPowerShellStringLiteral(serializeWindowsCommandLine(params.args));
   const script = [
     '$ErrorActionPreference = "Stop";',
     ...forwardedEnvAssignments,
-    `$p = Start-Process -FilePath ${toPowerShellStringLiteral(params.filePath)} -ArgumentList ${argsArrayLiteral} -WorkingDirectory ${toPowerShellStringLiteral(params.cwd)} -WindowStyle Hidden -RedirectStandardOutput 'NUL' -RedirectStandardError ${toPowerShellStringLiteral(params.stderrPath)} -PassThru;`,
+    `$p = Start-Process -FilePath ${toPowerShellStringLiteral(params.filePath)} -ArgumentList ${argumentListLiteral} -WorkingDirectory ${toPowerShellStringLiteral(params.cwd)} -WindowStyle Hidden -RedirectStandardOutput 'NUL' -RedirectStandardError ${toPowerShellStringLiteral(params.stderrPath)} -PassThru;`,
     'Write-Output $p.Id;',
   ].join(' ');
 
@@ -66,23 +61,20 @@ async function spawnWindowsDetachedDaemonStartSync(params: Readonly<{
   filePath: string;
   args: string[];
   env: NodeJS.ProcessEnv;
-  cwd?: string;
+  cwd: string;
   stderrPath: string;
 }>): Promise<DetachedDaemonStartProcess> {
-  const workingDirectory = typeof params.cwd === 'string' && params.cwd.trim().length > 0
-    ? params.cwd
-    : process.cwd();
   const invocation = buildWindowsDetachedDaemonCreateInvocation({
     filePath: params.filePath,
     args: params.args,
     env: params.env,
-    cwd: workingDirectory,
+    cwd: params.cwd,
     stderrPath: params.stderrPath,
   });
 
   return await new Promise((resolve, reject) => {
     const child = spawn(invocation.command, invocation.args, {
-      cwd: workingDirectory,
+      cwd: params.cwd,
       env: params.env,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
@@ -164,7 +156,8 @@ export async function spawnDetachedDaemonStartSync(
   const selectedLaunchSpec = scoped?.launchSpec ?? launchSpec;
   const selectedEnvironment = scoped?.environment ?? env;
 
-  const { logsDir } = resolveCliHomeStoragePaths(resolveCliHappyHomeDir(env));
+  const happyHomeDir = resolveCliHappyHomeDir(env);
+  const { logsDir } = resolveCliHomeStoragePaths(happyHomeDir);
   mkdirSync(logsDir, { recursive: true, mode: 0o700 });
   // A launcher PID identifies this attempt even when systemd-run or PowerShell
   // owns the first child. The daemon writes its own PID when startup begins.
@@ -181,16 +174,20 @@ export async function spawnDetachedDaemonStartSync(
         filePath: launchSpec.filePath,
         args: launchSpec.args,
         env,
-        cwd: typeof spawnOptions.cwd === 'string' ? spawnOptions.cwd : undefined,
+        cwd: happyHomeDir,
         stderrPath,
       });
     }
-    return spawn(selectedLaunchSpec.filePath, selectedLaunchSpec.args, {
+    const child = spawn(selectedLaunchSpec.filePath, selectedLaunchSpec.args, {
       ...spawnOptions,
+      cwd: happyHomeDir,
       env: selectedEnvironment,
       detached: true,
       stdio: ['ignore', 'ignore', stderrFd],
     });
+    // A failed spawn has no PID and reports its cause through the error event.
+    if (child.pid === undefined) await once(child, 'spawn');
+    return child;
   } finally {
     if (process.platform !== 'win32') closeSync(stderrFd);
   }

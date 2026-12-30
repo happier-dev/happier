@@ -7,7 +7,7 @@ import { keepStartRole } from '../sessions/scopedSessionRole';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { readAgentCredentialEnvironmentNames } from './resolveSpawnChildEnvironment';
-import { readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { readAdmittedSessionStartValues, readRestrictedSessionBirthCarrier, readRestrictedSessionKeyDigest } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -37,11 +37,15 @@ export type ScopedSessionRequester = Readonly<{
   homeServerIdentityId: string;
   /** Kept so this Machine can run the Session again: the signed start, the start values, and references to its picks. */
   start?: Pick<ExternalActionExecutionAuthorizationV1, 'v' | 'token' | 'binding'>;
-  startValues?: RestrictedSessionStartValuesV1;
-  /** The Role the start chose. Only the start brings its text; a change while the Session runs removes it. */
+  startValues?: Omit<RestrictedSessionStartValuesV1, 'creationSetup'>;
+  /** The person's Role choice. Only the start supplies Role text. */
   role?: SessionRolesV1;
   /** Names the encrypted Session's key, which the Machine doesn't keep. */
   sessionKeyDigest?: string;
+  /** Verifies later loans from the person who made this encrypted start. */
+  guestWorkKey?: string;
+  startConnectedAccounts?: readonly NonNullable<ReturnType<typeof readRestrictedSpawnConnectedServiceSelectionV1>>[number]['credential'][];
+  automaticConnectedServices?: readonly string[];
   picks?: Pick<SpawnSessionOptions, 'secretReferenceOverlay' | 'teamCredentialBindings'>;
   /** What limits the start; null where it sets no limit. The Session's own settings are sealed for its person. */
   limits?: Readonly<{ [Limit in SessionStartLimit]: NonNullable<SpawnSessionOptions[Limit]> | null }>;
@@ -49,10 +53,29 @@ export type ScopedSessionRequester = Readonly<{
 
 type SessionStartLimit = 'allowedTools' | 'unlistedTools' | 'nativeSandbox' | 'workspaceWrites' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived';
 
+/** The kept Home-signed start decides which later loans this guest Session can accept. */
+export function canPickScopedSessionConnectedAccount(requester: ScopedSessionRequester | undefined): boolean {
+  const binding = requester?.start?.binding;
+  if (!binding || binding.accountId === binding.custodianAccountId) return false;
+  return binding.accountEncryptionMode === 'plain' || (binding.accountEncryptionMode === 'e2ee' && !!requester?.guestWorkKey);
+}
+
+/** Resolve the loan selections, keeping a previously chosen Automatic service eligible for any of its loans. */
+export function readScopedConnectedAccountChoices(connectedServices: Parameters<typeof readRestrictedSpawnConnectedServiceSelectionV1>[0]['connectedServices'],
+  automaticConnectedServices: readonly string[] = []) {
+  const resolvedBindings = connectedServices && automaticConnectedServices.length > 0 ? {
+    ...connectedServices,
+    bindingsByServiceId: Object.fromEntries(Object.entries(connectedServices.bindingsByServiceId)
+      .filter(([serviceId]) => !automaticConnectedServices.includes(serviceId))),
+  } : connectedServices;
+  const connectedSelection = readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: resolvedBindings });
+  return connectedSelection ? { connectedSelection, automaticConnectedServices } : null;
+}
+
 type ScopedLaunchInput = Readonly<{
   token: string;
   options: Pick<SpawnSessionOptions, 'spawnActionContext' | 'scopedSessionReopen' | 'secretReferenceOverlay' | 'teamCredentialBindings'
-    | 'initialSessionRolesV1' | SessionStartLimit>;
+    | 'connectedServices' | 'initialSessionRolesV1' | SessionStartLimit>;
 }>;
 
 /** The signed start this launch runs on, when it is one for this installation. */
@@ -72,14 +95,26 @@ export function readScopedSessionRequester(input: ScopedLaunchInput): ScopedSess
   const { serverIdentityId, accountId, machineId, installationId } = binding;
   const supplied = readAdmittedSessionStartValues(authorization);
   // Without that person's sign-in the start brings only the Role it runs as, which is kept below.
-  const startValues = supplied && (readRestrictedSessionBirthCarrier(authorization)?.birth.credentials ? supplied : { ...supplied, roles: undefined });
+  let startValues = supplied && (readRestrictedSessionBirthCarrier(authorization)?.birth.credentials
+    ? supplied : { ...supplied, roles: undefined });
+  if (startValues?.creationSetup) {
+    // Initial setup is consumed by first start and has no use on reopening.
+    const { creationSetup: _creationSetup, ...retainedValues } = startValues;
+    startValues = retainedValues;
+  }
   const sessionKeyDigest = readRestrictedSessionKeyDigest(authorization);
+  const guestWorkKey = readRestrictedSessionBirthCarrier(authorization)?.guestWorkKey;
+  const connected = ConnectedServicesBindingsIngressSchema.safeParse(options.connectedServices);
+  const startConnectedAccounts = guestWorkKey && connected.success
+    ? readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: connected.data })?.map(({ credential }) => credential)
+    : undefined;
   const { secretReferenceOverlay, teamCredentialBindings, allowedTools, unlistedTools, nativeSandbox, approvalProfileId, approvalProfileTeamOrGroupDerived } = options;
   // A Role that may not write stays that way.
   const workspaceWrites = readSessionWorkspaceWritesV1({ workspaceWrites: options.workspaceWrites,
     ...(options.initialSessionRolesV1 ? { work: { sessionRolesV1: options.initialSessionRolesV1 } } : {}) });
   return { attribution: { serverId: serverIdentityId, accountId, machineId, installationId }, homeServerIdentityId: serverIdentityId,
     ...(sessionKeyDigest ? { sessionKeyDigest } : {}),
+    ...(guestWorkKey ? { guestWorkKey, startConnectedAccounts } : {}),
     // A started Review has its own owner, which starts it again.
     ...(binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 ? { start: { v, token, binding }, ...(startValues ? { startValues } : {}),
       ...(options.initialSessionRolesV1 ? { role: keepStartRole(options.initialSessionRolesV1, startValues) } : {}),
@@ -129,6 +164,7 @@ export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
   suppliedSecretNames?: readonly string[] | undefined;
   /** A new Session gets each account the person picked, their own or a direct Team pick, as its own grant; a reopening has none to read. */
   startsSession: boolean;
+  mayUsePreviouslyLentAccounts?: boolean;
   /** The member's Team picks; each direct pick arrives as its own grant, sealed by the member's device. */
   teamCredentialBindings: SpawnSessionOptions['teamCredentialBindings'];
   modelSelection?: SpawnSessionOptions['modelSelection'];
@@ -137,7 +173,8 @@ export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
 }>): Promise<ScopedLaunchRefusal | null> {
   const bindings = ConnectedServicesBindingsIngressSchema.safeParse(input.connectedServices);
   if (!bindings.success) return projectSpawnValidationFailure('connected_service_bindings_invalid');
-  const pickedByService = Object.entries(bindings.data?.bindingsByServiceId ?? {}).filter(([, binding]) => binding.source !== 'native');
+  const pickedByService = Object.entries(bindings.data?.bindingsByServiceId ?? {})
+    .filter(([, binding]) => binding.source !== 'native' || input.mayUsePreviouslyLentAccounts);
   const picked = pickedByService.map(([, binding]) => binding);
   const teamModelPicked = input.modelSelection?.v === 2 && input.modelSelection.ref.source === 'team_resource'
     || input.teamCredentialBindings?.some(binding => binding.resourceId !== null && binding.slot.kind === 'provider_model');
@@ -150,7 +187,9 @@ export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
   const grantedResources = new Set(granted?.map(({ pick }) => pick.resourceId));
   // A brokered purpose needs the Home to act for the member in the Agent itself, which this Machine cannot.
   if (!granted || granted.length !== teamPurposes.length || (teamModelPicked && (!teamModel || !hasRequesterAuthority)) || picked.some(binding => !(
-    (input.startsSession && binding.source === 'connected' && binding.selection === 'profile')
+    (input.mayUsePreviouslyLentAccounts && binding.source === 'native')
+    || (binding.source === 'connected' && (input.startsSession && binding.selection === 'profile'
+      || input.mayUsePreviouslyLentAccounts && (binding.selection === 'profile')))
     || (binding.source === 'team_resource' && binding.deliveryMode === 'direct' && grantedResources.has(binding.resourceId))))) {
     return refuseScopedSessionCredential();
   }

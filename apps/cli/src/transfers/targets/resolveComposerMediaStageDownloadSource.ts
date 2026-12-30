@@ -1,5 +1,4 @@
 import { ComposerContentHandleV1Schema, ComposerContentInspectRequestV1Schema } from '@happier-dev/protocol/runtime/input/composerContentV1';
-import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import type { ComposerContentHandleV1 } from '@happier-dev/protocol';
 
 import {
@@ -12,7 +11,6 @@ import type { DownloadTransferSource } from '@happier-dev/transfers/node';
 
 export type ComposerMediaStageDownloadInitRequest = Readonly<{
   t: 'composer_media_stage_inspect_v1';
-  sessionId?: string;
   handle: unknown;
   offset: unknown;
   maxBytes: unknown;
@@ -47,11 +45,9 @@ function readRequest(value: ComposerMediaStageDownloadInitRequest): ParsedCompos
     'handle',
     'offset',
     'maxBytes',
-    ...(value.sessionId === undefined ? [] : ['sessionId']),
   ]) || value.t !== 'composer_media_stage_inspect_v1') {
     return null;
   }
-  if (value.sessionId !== undefined && !SessionIdSchema.safeParse(value.sessionId).success) return null;
   const handle = ComposerContentHandleV1Schema.safeParse(value.handle);
   const inspection = ComposerContentInspectRequestV1Schema.safeParse({
     offset: value.offset,
@@ -78,7 +74,7 @@ export async function resolveComposerMediaStageDownloadSource(input: Readonly<{
   const request = readRequest(input.request);
   if (!request) return { success: false, error: 'Invalid Composer media inspection request' };
 
-  const inspected = await input.deps.store.inspectForFinalization({
+  const inspected = await input.deps.store.inspectForDownload({
     handle: request.handle,
     executionTarget: request.handle.executionTarget,
     owner: request.handle.owner,

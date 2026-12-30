@@ -40,7 +40,7 @@ async function resolveTmuxSessionName(params: {
 
 export async function startHappyHeadlessInTmux(
   argv: string[],
-  options: Readonly<{ output?: 'human' | 'silent' }> = {},
+  options: Readonly<{ output?: 'human' | 'silent'; pluginCommandPath?: readonly string[]; rootPrompt?: boolean }> = {},
 ): Promise<void> {
   // Asked here: the window's own process has left the Agent's process tree, so the Session wouldn't answer it.
   await (await import('@/session/actions/agentShellAction')).assertAgentShellMayOpenAgent();
@@ -48,7 +48,9 @@ export async function startHappyHeadlessInTmux(
   // Resolve custody before any tmux/session preparation. Compound credentials
   // are invocation-local and must never be reduced to a bearer for a child.
   const apiTokenContinuationEnvironment = buildCliApiTokenContinuationEnvironment();
-  const { agent, childArgs } = await resolveHeadlessTmuxAgentLaunchConfig(argv);
+  const { label, childArgs } = options.pluginCommandPath
+    ? { label: options.pluginCommandPath.join('-'), childArgs: argv }
+    : await resolveHeadlessTmuxAgentLaunchConfig(argv, options.rootPrompt).then(({ agent, childArgs }) => ({ label: agent, childArgs }));
 
   if (!(await isTmuxAvailable())) {
     if (options.output === 'silent') {
@@ -62,7 +64,8 @@ export async function startHappyHeadlessInTmux(
   const requestedSessionName = insideTmux ? '' : TmuxUtilities.DEFAULT_SESSION_NAME;
   const resolvedSessionName = await resolveTmuxSessionName({ requestedSessionName });
 
-  const windowName = `happy-${Date.now()}-${agent}`;
+  // The target is embedded before tmux can report a native window ID. A dot would select a pane.
+  const windowName = `happy-${Date.now()}-${label.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
   const tmuxTarget = `${resolvedSessionName}:${windowName}`;
   const attachmentId = createTerminalAttachmentId();
 

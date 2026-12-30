@@ -9,6 +9,8 @@
  * from the native graph (R18).
  */
 
+import type { MarkdownEditorPresentation } from './markdownEditorTheme';
+
 // Re-export the `MenuTriggerState` type from the types-only file so all
 // consumers (native + web) can import from a single location. The types file
 // itself is dependency-free (no `@tiptap/*`).
@@ -55,6 +57,13 @@ export type MarkdownEditMode = 'raw' | 'rich';
  *   text commands, and rejects if the engine cannot confirm them. Always await
  *   it before persisting; native round-trips the WebView (R5).
  */
+type CodeEditorFindHandle = import('@/components/ui/code/editor/codeEditorTypes').CodeEditorFindHandle;
+
+export type MarkdownFindMatch = Readonly<{ current: number; total: number }>;
+export type MarkdownEditorFindHandle = CodeEditorFindHandle & Readonly<{
+    seedMatch: (...args: [...Parameters<CodeEditorFindHandle['set']>, match?: MarkdownFindMatch]) => void;
+}>;
+
 export type MarkdownEditorHandle = Readonly<{
     replaceDocumentIfCurrent?: (
         edit: import('@/components/ui/code/editor/editorDocumentReplacement').EditorDocumentReplacement,
@@ -63,7 +72,7 @@ export type MarkdownEditorHandle = Readonly<{
     /** Shared text commands coexist with rich-formatting commands on the combined surface ref. */
     runTextCommand?: (command: import('@/components/ui/code/editor/codeEditorTypes').CodeEditorCommand, beforeApply?: () => void) => void;
     subscribeHistory?: import('@/components/ui/code/editor/codeEditorTypes').TextEditorHandle['subscribeHistory'];
-    find?: import('@/components/ui/code/editor/codeEditorTypes').CodeEditorFindHandle;
+    find?: MarkdownEditorFindHandle;
     getValue: () => string;
     flushPendingChange: () => Promise<void>;
     focus?: () => void;
@@ -90,17 +99,20 @@ export type MarkdownEditorProps = Readonly<{
     /** Disables editing while still rendering the document. */
     readOnly?: boolean;
     /** `canvas`: the document is the page (an Artifact) — no frame, on the page's surface. Default framed. */
-    presentation?: 'framed' | 'canvas';
+    presentation?: MarkdownEditorPresentation;
     /** Debounce window for `onChange`/`selectionState` (defaults applied per-surface). */
     changeDebounceMs?: number;
     /** Max chunk size for the native chunked postMessage bridge. */
     bridgeMaxChunkBytes?: number;
-    /**
-     * Native-only escape hatch (R-A17): on bundle/`error` failure the surface
-     * hands the freshest markdown directly to the parent so it can seed raw mode
-     * synchronously (a separate batched `onChange` would be unreliable).
-     */
-    onUnavailable?: (latestMarkdown: string) => void;
+    /** Check an accepted external body against the document's Rich eligibility. */
+    isExternalValueEligible?: (
+        body: string,
+        htmlRoundTrip?: (body: string) => string | null,
+    ) => boolean;
+    /** Commit the frontmatter associated with an accepted host seed. */
+    onAcceptSeed?: () => void;
+    /** Hand the exact document to Raw on engine failure or ineligible replacement. */
+    onUnavailable?: (latestMarkdown: string, change?: import('@/components/ui/code/editor/codeEditorTypes').CodeEditorDocumentChange) => void;
     testID?: string;
 }>;
 
@@ -115,6 +127,7 @@ export type MarkdownEditorCommand =
     | { kind: 'toggleItalic' }
     | { kind: 'toggleStrike' }
     | { kind: 'toggleCode' }
+    | { kind: 'clearBlock' }
     | { kind: 'setHeading'; level: 1 | 2 | 3 }
     | { kind: 'toggleBulletList' }
     | { kind: 'toggleOrderedList' }
@@ -190,6 +203,9 @@ export type MarkdownEditorController = Readonly<{
     subscribeMenuTrigger?: (
         callback: (state: import('./core/tiptap/menuTriggerExtensionTypes').MenuTriggerState | null) => void,
     ) => () => void;
+
+    /** Tell an asynchronous surface which current trigger has displayed commands. */
+    setActionableMenuTriggerKey?: (triggerKey: string | null) => void;
 
     /**
      * Subscribe to slash-menu key events routed from the editor while the

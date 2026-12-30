@@ -13,10 +13,10 @@ import { resolveGlassCapability } from '@/components/ui/glass/resolveGlassCapabi
 import { useLiquidGlassAvailable } from '@/components/ui/glass/liquidGlass';
 
 import { useGlassAppearance } from '@/components/ui/glass/useGlassAppearance';
+import { useGlassBlurSetting } from '@/components/ui/glass/useGlassBlurSetting';
 import { useGlassRuntimeEnvironment } from '@/components/ui/glass/glassRuntimeEnvironment';
-import { GLASS_PRESETS, readGlassMaterials, readGlassPreset, resolveGlassSurfaceMaterial, resolveGlassPresetSettingsDelta, type GlassMaterialChoice, type GlassMaterialSettings } from '@/components/ui/glass/glassMaterial';
+import { GLASS_PRESETS, desktopGlassMaterialEnabled, readGlassMaterials, readGlassPreset, resolveGlassSurfaceMaterial, resolveGlassPresetSettingsDelta, type GlassMaterialChoice, type GlassMaterialSettings } from '@/components/ui/glass/glassMaterial';
 import { readGlassSurfaceMode } from '@happier-dev/protocol/actions/settings/glassPreferenceMutations';
-import { parseThemeColorValue } from '@happier-dev/protocol/account/settings/themeColor';
 import { resolveGlassPresentationVariables } from '@/components/ui/glass/glassDocumentPresentation';
 import { GlassMaterialSettingsProvider } from '@/components/ui/glass/useGlassMaterialSettings';
 import { useReduceTransparency } from '@/hooks/ui/useReduceTransparency';
@@ -29,7 +29,7 @@ import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { Slider } from '@/components/ui/forms/Slider';
 import { useSettingPreview } from '@/sync/store/settingsPreview';
 import { SettingAnchor, SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
-import { openDesktopReduceTransparencySettings } from '@/utils/platform/desktopGlassMaterial';
+import { canOpenDesktopReduceTransparencySettings, openDesktopReduceTransparencySettings } from '@/utils/platform/desktopGlassMaterial';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { lightTheme } from '@/theme';
@@ -56,7 +56,6 @@ export function GlassPresetPreview(props: GlassPresetPreviewProps) {
 
 
 function GlassStagePreview(props: GlassPresetPreviewProps) {
-    const { theme } = useUnistyles();
     const environment = useGlassRuntimeEnvironment();
     const reduceTransparency = useReduceTransparency();
     const settings = React.useMemo(() => props.preset === 'custom' ? props.settings ?? {}
@@ -67,7 +66,7 @@ function GlassStagePreview(props: GlassPresetPreviewProps) {
     });
     return <GlassMaterialSettingsProvider value={settings}>
         <View style={[{ flex: 1, minWidth: 0, overflow: 'hidden' }, Platform.OS === 'web' ? variables as unknown as ViewStyle : null, props.style]}>
-            {props.children != null || parseThemeColorValue(theme.colors.surface.base)?.alpha !== 1 ? <AtmospherePreview /> : null}
+            {props.children != null ? <AtmospherePreview /> : null}
             {props.children ?? <ThemePalettePreview palette={props.palette ?? lightTheme} materials={readGlassMaterials(settings)} materialSettings={settings} materialEnvironment={{ ...environment, reduceTransparency: reduceTransparency || environment.reduceTransparency === true }} floatingOnly={!environment.desktopWindow} backdrop={<AtmospherePreview />} />}
         </View>
     </GlassMaterialSettingsProvider>;
@@ -198,6 +197,7 @@ export function GlassAppearanceControls(props: Readonly<{ presentation: 'tiles' 
 /** The frost behind New session, Modal and Docked alike; Solid glass has no frost to set. */
 function NewSessionBackdropStrengthRow(props: Readonly<{ solid: boolean }>) {
     const [strength, setStrength] = useSettingMutable('newSessionBackdropStrengthV1');
+    const { blurEnabled } = useGlassBlurSetting();
     const setting = APPEARANCE_SETTINGS.settings.newSessionBackdropStrength;
     return <SettingAnchor setting={setting}>
         <SegmentedChoiceItem<NewSessionBackdropStrengthV1>
@@ -208,7 +208,7 @@ function NewSessionBackdropStrengthRow(props: Readonly<{ solid: boolean }>) {
             options={(['subtle', 'soft', 'medium', 'rich'] as const).map(id => ({ id, label: t(`settingsAppearance.newSessionBackdropStrength.${id}`) }))}
             value={strength}
             onChange={setStrength}
-            disabled={props.solid}
+            disabled={Platform.OS === 'web' ? !blurEnabled : props.solid}
         />
     </SettingAnchor>;
 }
@@ -274,14 +274,15 @@ export function GlassEffectiveStateLine(props: Readonly<{
     const floating = resolveGlassCapability({ ...environment, reduceTransparency, liquidGlassAvailable, blurAvailable: isNativeBlurAvailable(), webBlurAvailable: Platform.OS === 'web', settings: props.settings });
     const windowReason = resolveGlassSurfaceMaterial(props.settings, 'chrome', { ...environment, reduceTransparency }).reason;
     const state = reduceTransparency ? 'reduceTransparency' : preset === 'solid' ? Platform.OS === 'web' && !environment.desktopWindow ? 'effectiveBrowserSolid' : 'effectiveSolid'
-        : environment.desktopWindow && windowReason === 'unavailable' ? 'effectiveUnavailable'
+        : environment.desktopWindow && windowReason === 'unavailable' && desktopGlassMaterialEnabled(readGlassMaterials(props.settings)) ? 'effectiveUnavailable'
         : environment.desktopWindow ? preset === 'auto' ? 'effectiveLayered' : preset === 'everywhere' ? 'effectiveUniform' : 'effectiveCustom'
         : Platform.OS === 'web' ? preset === 'custom' && floating === 'solid' ? 'effectiveBrowserCustom' : 'effectiveBrowser'
         : floating === 'tint' ? 'effectiveTint' : floating === 'solid' ? 'effectiveFloatingSolid' : 'effectivePhone';
     if (props.constraintsOnly && state !== 'reduceTransparency' && state !== 'effectiveBrowserSolid') return null;
-    const openSettings = !reduceTransparency ? undefined : environment.desktopWindow ? () => openDesktopReduceTransparencySettings()
+    const openSettings = !reduceTransparency ? undefined
+        : environment.desktopWindow ? canOpenDesktopReduceTransparencySettings() ? openDesktopReduceTransparencySettings : undefined
         : Platform.OS === 'android' ? () => Linking.sendIntent('android.settings.ACCESSIBILITY_SETTINGS')
-            : undefined;
+        : undefined;
     return <Item
         testID="appearance-effective-state"
         title={t(`settingsAppearance.glassControls.${state}`)}

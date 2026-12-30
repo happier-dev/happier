@@ -172,8 +172,8 @@ it('opens a reviewed Team provider when the exact Runner machine-runtime socket 
             });
             const { ok, reasonCode, target } = response.json();
             const diagnostic = warnings.mock.calls.slice(warningStart).map(([row]) => row)
-                .find(row => row && typeof row === 'object' && 'module' in row && row.module === 'provider-broker-admission');
-            const refusalReason = diagnostic && 'refusalReason' in diagnostic ? diagnostic.refusalReason : undefined;
+                .find((row): row is Record<string, unknown> => row !== null && typeof row === 'object' && 'module' in row && row.module === 'provider-broker-admission');
+            const refusalReason = diagnostic?.refusalReason;
             return { statusCode: response.statusCode, ok, reasonCode, refusalReason, brokerMachineId: target?.brokerMachineId };
         };
         expect(await open()).toEqual({ statusCode: 200, ok: true, brokerMachineId, reasonCode: undefined, refusalReason: undefined });

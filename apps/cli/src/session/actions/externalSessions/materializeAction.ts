@@ -20,6 +20,7 @@ import type {
   ExternalSessionStagingSourceObservation,
 } from '@/session/external/staging/operationPrivateStaging';
 import { garbageCollectUncommittedSessionMedia } from '@/session/media/garbageCollect';
+import { logger } from '@/ui/logger';
 import {
   ExternalSessionOperationRecordAdmissionError,
   ExternalSessionOperationRecordReadError,
@@ -727,6 +728,7 @@ export function createExternalSessionMaterializeActionExecutor(
     accountScope: ExternalSessionOperationAccountScope | undefined =
       dependencies.accountScope,
     admissionContext?: ExternalSessionMaterializeAccountAdmission,
+    onCommitted?: (record: ExternalSessionOperationRecordV1) => void,
   ): ReturnType<typeof mutateRecordAtRevision> => {
     let changed = false;
     const result = await mutateRecordAtRevision(
@@ -740,7 +742,9 @@ export function createExternalSessionMaterializeActionExecutor(
       },
       accountScope,
     );
-    if (!result.ok || !changed) return result;
+    if (!result.ok) return result;
+    onCommitted?.(result.record);
+    if (!changed) return result;
     try {
       const acknowledged = await publishCommittedProgress(result.record, {}, admissionContext ?? sourceAdmissionForRecord(result.record, accountScope));
       return { ok: true as const, record: acknowledged };
@@ -2035,6 +2039,8 @@ export function createExternalSessionMaterializeActionExecutor(
     ) {
       return failure('invalid_state', `Materialization cannot ${intent} from its current phase.`);
     }
+    const isPersistedTakeoverFinalCatchUp =
+      operationKind === 'persisted_takeover' && current.phase === 'final_catch_up';
     const isRequiredItemCorrectionResume = intent === 'resume'
       && current.phase === 'importing'
       && current.checkpoint.requiredItemFailures.total > 0;
@@ -2044,6 +2050,7 @@ export function createExternalSessionMaterializeActionExecutor(
     if (
       current.checkpoint.requiredItemFailures.total > 0
       && !isRequiredItemCorrectionResume
+      && !(intent === 'resume' && isPersistedTakeoverFinalCatchUp)
     ) {
       return failure(
         'not_allowed',
@@ -2055,10 +2062,7 @@ export function createExternalSessionMaterializeActionExecutor(
     const isImportRecovery = (
       current.phase === 'importing'
       || current.phase === 'publishing'
-      || (
-        operationKind === 'persisted_takeover'
-        && current.phase === 'final_catch_up'
-      )
+      || isPersistedTakeoverFinalCatchUp
     )
       && !isUnpublishedRequiredItemCorrectionResume;
     const isValidatingContinuation = current.phase === 'validating'
@@ -2133,6 +2137,9 @@ export function createExternalSessionMaterializeActionExecutor(
         },
       accountScope ? { accountSubject: accountScope.accountSubject } : undefined,
     );
+    if (acquired.status === 'converged' && operationKind === 'persisted_takeover') {
+      return success(current);
+    }
     if (acquired.status !== 'acquired') {
       return failure('operation_conflict', 'Materialization is already active.');
     }
@@ -2571,6 +2578,7 @@ export function createExternalSessionMaterializeActionExecutor(
           ? success(current)
           : await finalizeCancellation(current.operationId, accountScope, accountAdmission);
       }
+      let activeCancellation: AbortController | undefined;
       const requested = await mutateCommittedRecordAtRevision(
         current.operationId,
         // Stop names this exact operation, not one transient progress revision.
@@ -2603,7 +2611,18 @@ export function createExternalSessionMaterializeActionExecutor(
         },
         accountScope,
         accountAdmission,
-      );
+        (record) => {
+          if (record.status === 'cancel_requested') {
+            activeCancellation = activeCancellationByOperationId.get(record.operationId);
+            activeCancellation?.abort(new MaterializeCancellationRequestedError());
+          }
+        },
+      ).catch((error: unknown) => {
+        if (!activeCancellation || !(error instanceof ExternalSessionOperationProgressPublishError)) throw error;
+        // The importer has accepted the stop signal. Settlement owns the next progress update.
+        logger.warn('[external_session.operation_cancel_projection]', error.cause);
+        return { ok: true as const, record: error.committedRecord };
+      });
       if (!requested.ok) {
         return failure(
           requested.code,
@@ -2615,17 +2634,12 @@ export function createExternalSessionMaterializeActionExecutor(
       if (requested.record.request.sessionId !== parsed.data.sessionId) {
         return failure('operation_not_found', 'Materialization operation was not found.');
       }
-      if (requested.record.status === 'cancelled') return success(requested.record);
+      if (activeCancellation || requested.record.status === 'cancelled') return success(requested.record);
       if (requested.record.status !== 'cancel_requested') {
         return failure(
           discardingOperationIds.has(current.operationId) ? 'operation_conflict' : 'not_allowed',
           'Materialization cannot be cancelled safely from its current phase.',
         );
-      }
-      const activeCancellation = activeCancellationByOperationId.get(current.operationId);
-      if (activeCancellation) {
-        activeCancellation.abort(new MaterializeCancellationRequestedError());
-        return success(requested.record);
       }
       return await finalizeCancellation(current.operationId, accountScope, accountAdmission);
     },
@@ -2884,6 +2898,9 @@ export function createExternalSessionMaterializeActionExecutor(
         }
         throw error;
       }
+      if (admission.kind === 'session_operation_active') {
+        return failure('operation_conflict', 'Another external-session operation is active.');
+      }
       if (admission.kind === 'conflict') {
         return failure(
           'operation_conflict',
@@ -3015,6 +3032,8 @@ export function createExternalSessionMaterializeActionExecutor(
               'invalid_state',
               'The settled materialization no longer has private recovery state.',
             );
+          } else if (durableAdmission.kind === 'session_operation_active') {
+            return failure('operation_conflict', 'Another external-session operation is active.');
           } else if (durableAdmission.kind === 'conflict') {
             return failure(
               'operation_conflict',
@@ -3145,6 +3164,10 @@ export function createExternalSessionMaterializeActionExecutor(
           );
         }
         if (!record) {
+          if (error instanceof ExternalSessionOperationRecordAdmissionError
+            && error.reason === 'session_operation_active') {
+            return failure('operation_conflict', 'Another external-session operation is active.');
+          }
           if (error instanceof ExternalSessionMaterializeSourceInterruptionError && error.code === 'JSONL_RECORD_TOO_LARGE') {
             return failure(error.code, error.message);
           }

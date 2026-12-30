@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import axios from 'axios';
 import { vi } from 'vitest';
 
+import { registerMachineProviderRpcHandlers, type MachineProviderRpcServices } from '@/api/machine/rpcHandlers.providers';
+import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resetAccountEncryptionCurrentnessHttpCacheForTests } from '@/api/client/accountEncryptionCurrentness';
 import { resetAccountSettingsV2EtagCacheForTests } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
@@ -18,10 +21,15 @@ import type { StoredCredentials } from '@/persistence';
 import * as persistenceBoundary from '@/persistence';
 import { getHistoricalBuiltInAiLaunchProfileV1 } from '@happier-dev/protocol/profiles/historicalCompatibilityV1';
 import { buildLegacyProfileMigrationContext } from '../migrations/buildContext';
-import { mapLegacyProfileMigrationFailure } from '../migrations/rpc';
+import {
+  DaemonProviderProfileMigrationConfirmResponseV1Schema,
+  DaemonProviderProfileMigrationPreviewResponseV1Schema,
+} from '@happier-dev/protocol/rpc/providers';
+import { createLegacyProfileMigrationRpcServices, mapLegacyProfileMigrationFailure } from '../migrations/rpc';
 import { SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { PROFILE_PROVIDER_CONVERSION_ROUTE_V1, ProfileRecordV1Schema, ProfileProviderConversionMutationV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { LegacyProfileReviewedMappingV1Schema } from '@happier-dev/protocol/providers/migrations/legacyProfilesV1';
+import { capturePresetSecretBindingsV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { composeProviderSettingsV1, DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
@@ -106,13 +114,17 @@ function guidedReviewedMapping() {
       deployment: { kind: 'external' as const },
       revision: 0, createdAt: 1, updatedAt: 1,
     },
-    credentialMoves: [], routingEnvironmentVariableNames: ['OPENAI_BASE_URL'], manualModelIds: [],
+    credentialMoves: [], routingEnvironmentVariableNames: ['OPENAI_BASE_URL', 'OPENAI_MODEL'],
+    manualModelIds: ['company-model'], selectedModel: { agentTargetKey: 'agent:codex', modelId: 'company-model' },
   };
 }
 
 function guidedRawProfile() {
   return {
-    profiles: [{ id: 'company', name: 'Company', environmentVariables: [{ name: 'OPENAI_BASE_URL', value: 'https://company.example/v1' }], createdAt: 1, updatedAt: 1 }],
+    profiles: [{ id: 'company', name: 'Company', environmentVariables: [
+      { name: 'OPENAI_BASE_URL', value: 'https://company.example/v1' },
+      { name: 'OPENAI_MODEL', value: 'company-model' },
+    ], createdAt: 1, updatedAt: 1 }],
   };
 }
 
@@ -292,7 +304,15 @@ describe('migrateProviderSettings', () => {
     const builtin = getHistoricalBuiltInAiLaunchProfileV1('deepseek');
     if (!builtin) throw new Error('expected retained DeepSeek predecessor builtin');
     const profile = ProfileRecordV1Schema.parse({ v: 1, id: builtin.id, enabled: false,
-      definition: { kind: 'legacy', profile: builtin }, promptStack: [],
+      definition: { kind: 'legacy', profile: {
+        ...builtin,
+        environmentVariables: [
+          { name: 'ANTHROPIC_BASE_URL', value: 'https://company.example/v1' },
+          { name: 'ANTHROPIC_AUTH_TOKEN', value: '${DEEPSEEK_AUTH_TOKEN}' },
+          { name: 'ANTHROPIC_MODEL', value: 'deepseek-reasoner' },
+          { name: 'ANTHROPIC_SMALL_FAST_MODEL', value: 'deepseek-chat' },
+        ],
+      } }, promptStack: [],
       secretBindings: { DEEPSEEK_AUTH_TOKEN: sharedSecretRef, OTHER_TOKEN: retainedPrivateSecretRef } });
     const raw = { profileEnabledById: { deepseek: true, anthropic: false }, unrelated: { keep: true } };
     const control = { status: 'present', revision: 4, content: { t: 'plain', v: { v: 1, phase: 'active',
@@ -327,6 +347,7 @@ describe('migrateProviderSettings', () => {
           uses: ['probe', 'runtime'], destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } }] } } } },
       credentialMoves: [{ legacyEnvVarName: 'DEEPSEEK_AUTH_TOKEN', credentialSlotId: 'apiKey', credentialStyle: 'bearer' }],
       routingEnvironmentVariableNames: ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_MODEL', 'ANTHROPIC_SMALL_FAST_MODEL'],
+      manualModelIds: ['deepseek-reasoner'], selectedModel: { agentTargetKey: 'agent:claude', modelId: 'deepseek-reasoner' },
     });
     const deps = { resolveCachePath: () => '/unused/guided-builtin-enablement-cache', writeCache: async () => undefined };
     const preview = await previewLegacyProfileMigration({ credentials: credentials(), sourceProfileId: profile.id, reviewedMapping, deps });
@@ -456,6 +477,51 @@ describe('migrateProviderSettings', () => {
     expect(state.selected).toBe('newer-profile');
   });
 
+  it('offers Retry for either catalog read failure in guided conversion before submitting a write', async () => {
+    const { state } = installMigrationAccount({ raw: {}, rows: [guidedRecord()], transferActive: true });
+    const request = { machineId: 'machine-review', sourceProfileId: 'company', reviewedMapping: guidedReviewedMapping() };
+    const handlers = new Map<string, (raw: unknown) => Promise<unknown>>();
+    registerMachineProviderRpcHandlers({
+      // Capture the handlers at the daemon transport boundary. Only migration services are exercised.
+      rpcHandlerManager: {
+        registerHandler(method: string, handler: (raw: unknown) => Promise<unknown>) { handlers.set(method, handler); },
+      } as RpcHandlerManager,
+      machineId: request.machineId,
+      featureGate: { isEnabled: () => true },
+      services: createLegacyProfileMigrationRpcServices({ credentials: credentials(), now: () => 20 }) as MachineProviderRpcServices,
+    });
+    const preview = handlers.get(RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_PREVIEW)!;
+    const confirm = handlers.get(RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_CONFIRM)!;
+    const baselineGet = vi.mocked(axios.get).getMockImplementation()!;
+    const failRead = (route: string) => vi.mocked(axios.get).mockImplementation((url, options) =>
+      new URL(String(url)).pathname === route ? Promise.resolve({ status: 503, data: {} }) : baselineGet(url, options));
+    const retry = {
+      status: 'error', error: { code: 'provider_catalog_unavailable', sourceProfileId: request.sourceProfileId,
+        failureCause: { errorCode: 'unreachable' }, action: 'retry', retryable: true },
+    };
+
+    failRead(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1);
+    const failedPreview = await preview(request);
+    vi.mocked(axios.get).mockImplementation(baselineGet);
+    const admitted = DaemonProviderProfileMigrationPreviewResponseV1Schema.parse(await preview(request));
+    if (admitted.status !== 'success' || !('sourceFingerprint' in admitted)) throw new Error('Expected guided preview');
+    const confirmation = { ...request, expectedSourceFingerprint: admitted.sourceFingerprint };
+
+    const failedConfirmations = [];
+    for (const route of ['/v1/account/entity-rows/profiles', PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, '/v2/account/settings']) {
+      failRead(route);
+      failedConfirmations.push(await confirm(confirmation));
+    }
+    expect(state.writes).toEqual([]);
+
+    expect(failedPreview).toMatchObject(retry);
+    expect(failedConfirmations).toMatchObject([retry, retry, retry]);
+
+    vi.mocked(axios.get).mockImplementation(baselineGet);
+    await expect(confirm(confirmation)).resolves.toMatchObject({ status: 'success', sourceProfileId: request.sourceProfileId });
+    expect(state.writes).toHaveLength(1);
+  });
+
   it('previews the latest captured HTTP source without writing or returning private settings', async () => {
     const reviewedMapping = guidedReviewedMapping();
     const { state } = installMigrationAccount({ raw: {}, rows: [guidedRecord()], transferActive: true });
@@ -465,6 +531,103 @@ describe('migrateProviderSettings', () => {
     expect(result).toEqual({ version: 7, sourceFingerprint: expect.any(String) });
     expect(state.writes).toEqual([]);
     expect(JSON.stringify(result)).not.toContain('OPENAI_BASE_URL');
+  });
+
+  it.each([
+    { name: 'one reviewed address with a literal model', additionalAddress: undefined, modelReference: 'claude-company', conflict: false },
+    { name: 'one reviewed address without a model', additionalAddress: undefined, conflict: true },
+    { name: 'an explicit empty secondary address', additionalAddress: '', modelReference: 'claude-company', conflict: true },
+    { name: 'a secondary vendor address', additionalAddress: 'https://api.openai.com/v1', modelReference: 'claude-company', conflict: true },
+    { name: 'a second configured address', additionalAddress: 'https://another-company.example/v1', modelReference: 'claude-company', conflict: true },
+    { name: 'a Machine-expanded primary model', additionalAddress: undefined, modelReference: '${MY_MODEL:-my-model}', conflict: true },
+  ])('confirms the reviewed Profile disposition with $name', async ({ additionalAddress, modelReference, conflict }) => {
+    const sourceProfileId = 'company';
+    const baseMapping = guidedReviewedMapping();
+    const reviewedMapping = LegacyProfileReviewedMappingV1Schema.parse({
+      connection: { ...baseMapping.connection, source: { kind: 'custom', template: {
+        ...baseMapping.connection.source.template,
+        endpointTemplates: baseMapping.connection.source.template.endpointTemplates.map(endpoint => ({
+          ...endpoint, protocol: 'anthropic',
+        })),
+      } } },
+      credentialMoves: baseMapping.credentialMoves,
+      routingEnvironmentVariableNames: ['ANTHROPIC_BASE_URL', ...(modelReference ? ['ANTHROPIC_MODEL'] : [])],
+      manualModelIds: modelReference ? [modelReference] : [],
+      ...(modelReference ? { selectedModel: { agentTargetKey: 'agent:claude', modelId: modelReference } } : {}),
+    });
+    const row = ProfileRecordV1Schema.parse({
+      ...guidedRecord(),
+      definition: { kind: 'legacy', profile: {
+        ...guidedRawProfile().profiles[0],
+        environmentVariables: [
+          { name: 'ANTHROPIC_BASE_URL', value: 'https://company.example/v1' },
+          ...(additionalAddress === undefined ? [] : [{ name: 'OPENAI_BASE_URL', value: additionalAddress }]),
+          ...(modelReference ? [{ name: 'ANTHROPIC_MODEL', value: modelReference }] : []),
+        ],
+      } },
+    });
+    const { state } = installMigrationAccount({ raw: {}, rows: [row], transferActive: true, selected: sourceProfileId });
+    const service = createLegacyProfileMigrationRpcServices({ credentials: credentials(), now: () => 20 });
+    const request = { machineId: 'machine-review', sourceProfileId, reviewedMapping };
+    const preview = DaemonProviderProfileMigrationPreviewResponseV1Schema.parse(await service.previewProfileMigration(request));
+    if (preview.status !== 'success') throw new Error(`Expected guided preview: ${preview.error.code}`);
+    if (!('sourceFingerprint' in preview)) throw new Error('Expected guided preview');
+    const result = DaemonProviderProfileMigrationConfirmResponseV1Schema.parse(await service.confirmProfileMigration({
+      ...request, expectedSourceFingerprint: preview.sourceFingerprint,
+    }));
+
+    if (conflict) {
+      expect(result).toMatchObject({ status: 'error', error: { code: 'provider_profile_migration_conflict', sourceProfileId } });
+      expect(state.events).toEqual([]);
+      expect(state.rows[0]?.content.v).toEqual(row);
+      expect(state.catalog.connections).toEqual([]);
+      expect(state.selected).toBe(sourceProfileId);
+      return;
+    }
+    expect(result).toMatchObject({ status: 'success', connectionId: reviewedMapping.connection.id });
+    expect(state.writes).toHaveLength(1);
+    expect(state.catalog.connections).toEqual([reviewedMapping.connection]);
+    expect(state.rows[0]?.content.v.definition).toMatchObject({ kind: 'inline', profile: { extraEnvironmentVariables: [] } });
+  });
+
+  it('admits the retained saved key through the preset launch boundary after confirmation', async () => {
+    const baseMapping = guidedReviewedMapping();
+    const reviewedMapping = LegacyProfileReviewedMappingV1Schema.parse({
+      ...baseMapping,
+      connection: { ...baseMapping.connection, source: { kind: 'custom', template: {
+        ...baseMapping.connection.source.template,
+        credential: { kind: 'apiKey', slotId: 'apiKey', required: true, transports: [{
+          id: 'key', protocols: ['openai-chat'], uses: ['runtime'],
+          destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' },
+        }] },
+      } } },
+      credentialMoves: [{ legacyEnvVarName: 'COMPANY_TOKEN', credentialSlotId: 'apiKey', credentialStyle: 'bearer' }],
+    });
+    const row = ProfileRecordV1Schema.parse({
+      ...guidedRecord(), secretBindings: { COMPANY_TOKEN: sharedSecretRef, OPENAI_API_KEY: retainedPrivateSecretRef },
+      definition: { kind: 'legacy', profile: { ...guidedRawProfile().profiles[0],
+        environmentVariables: [...guidedRawProfile().profiles[0].environmentVariables,
+          { name: 'SERVICE_TOKEN', value: '${OPENAI_API_KEY}' }],
+        envVarRequirements: ['COMPANY_TOKEN', 'OPENAI_API_KEY'].map(name => ({ name, kind: 'secret', required: true })),
+      } },
+    });
+    const { state } = installMigrationAccount({ raw: {}, rows: [row], transferActive: true });
+    const service = createLegacyProfileMigrationRpcServices({ credentials: credentials(), now: () => 20 });
+    const request = { machineId: 'machine-review', sourceProfileId: row.id, reviewedMapping };
+    const preview = await service.previewProfileMigration(request);
+    if (preview.status !== 'success') throw new Error(preview.error.code);
+    if (!('sourceFingerprint' in preview)) throw new Error('Expected guided preview');
+    expect(await service.confirmProfileMigration({ ...request, expectedSourceFingerprint: preview.sourceFingerprint }))
+      .toMatchObject({ status: 'success' });
+
+    const record = state.rows[0]!.content.v;
+    if (record.definition.kind !== 'inline') throw new Error(record.definition.kind);
+    const { envVarRequirements, extraEnvironmentVariables } = record.definition.profile;
+    expect(extraEnvironmentVariables).toMatchObject([{ name: 'SERVICE_TOKEN', value: '${OPENAI_API_KEY}' }]);
+    expect(capturePresetSecretBindingsV1({ requirements: envVarRequirements, bindings: Object.fromEntries(
+      Object.entries(record.secretBindings).filter((entry): entry is [string, string] => entry[1] !== null),
+    ) }))
+      .toMatchObject({ ok: true, admitted: { bindings: { OPENAI_API_KEY: { ref: retainedPrivateSecretRef } } } });
   });
 
   it('refuses a changed guided source before submitting a transaction', async () => {

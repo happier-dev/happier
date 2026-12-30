@@ -124,6 +124,58 @@ describe('createOpenAiCompatibleEmbeddingsProvider', () => {
     }
   });
 
+  it.each(['deadline', 'caller cancel'] as const)('ends a stalled response body on %s', async (cause) => {
+    vi.stubEnv('HAPPIER_MEMORY_EMBEDDINGS_REMOTE_REQUEST_TIMEOUT_MS', '1000');
+    const { createOpenAiCompatibleEmbeddingsProvider } = await import('./createOpenAiCompatibleEmbeddingsProvider');
+    const caller = new AbortController();
+    const cancellation = new Error('Memory search canceled');
+    const readJson = Response.prototype.json;
+    const bodyRead = vi.spyOn(Response.prototype, 'json').mockImplementation(function (this: Response) {
+      const reading = readJson.call(this);
+      if (cause === 'caller cancel') caller.abort(cancellation);
+      return reading;
+    });
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.write('{"data":');
+      // Release the valid response after the deadline so a missed abort fails promptly.
+      const finish = setTimeout(() => res.end('[{"embedding":[1]}]}'), 2000);
+      res.once('close', () => clearTimeout(finish));
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('expected server address');
+      const key = new Uint8Array(32).fill(1);
+      const provider = await createOpenAiCompatibleEmbeddingsProvider({
+        config: {
+          kind: 'openai_compatible',
+          baseUrl: `http://127.0.0.1:${address.port}/v1`,
+          apiKey: createEncryptedApiKeySecret(key),
+          model: 'text-embedding-3-small',
+          dimensions: null,
+        },
+        settingsSecretsReadKeys: [key],
+      });
+
+      const result = provider.embedQuery('first', caller.signal);
+      if (cause === 'deadline') {
+        await expect(result).rejects.toThrow('Embeddings request timed out after 1000ms');
+      } else {
+        await expect(result).rejects.toBe(cancellation);
+      }
+      expect(bodyRead).toHaveBeenCalledOnce();
+    } finally {
+      bodyRead.mockRestore();
+      vi.unstubAllEnvs();
+      server.close();
+      server.closeAllConnections();
+      await once(server, 'close');
+    }
+  });
+
   it('times out hanging remote requests using the configured timeout', async () => {
     process.env.HAPPIER_MEMORY_EMBEDDINGS_REMOTE_REQUEST_TIMEOUT_MS = '1000';
     const { createOpenAiCompatibleEmbeddingsProvider } = await import('./createOpenAiCompatibleEmbeddingsProvider');

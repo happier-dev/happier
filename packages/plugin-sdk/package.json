@@ -35,6 +35,11 @@
       "types": "./dist/actions/index.d.ts",
       "default": "./dist/actions/index.js"
     },
+    "./actions/design-build-identity": {
+      "happier-source": "./src/actions/design-build-identity/index.ts",
+      "types": "./dist/actions/design-build-identity/index.d.ts",
+      "default": "./dist/actions/design-build-identity/index.js"
+    },
     "./actions/external-action-limits": {
       "happier-source": "./src/actions/external-action-limits/index.ts",
       "types": "./dist/actions/external-action-limits/index.d.ts",
@@ -49,6 +54,11 @@
       "happier-source": "./src/agents/index.ts",
       "types": "./dist/agents/index.d.ts",
       "default": "./dist/agents/index.js"
+    },
+    "./agents/claude-argv": {
+      "happier-source": "./src/agents/claude-argv/index.ts",
+      "types": "./dist/agents/claude-argv/index.d.ts",
+      "default": "./dist/agents/claude-argv/index.js"
     },
     "./agents/runtime": {
       "happier-source": "./src/agents/runtime/index.ts",
@@ -103,6 +113,16 @@
       "happier-source": "./src/database/index.ts",
       "types": "./dist/database/index.d.ts",
       "default": "./dist/database/index.js"
+    },
+    "./database/operation-results": {
+      "happier-source": "./src/database/operation-results/index.ts",
+      "types": "./dist/database/operation-results/index.d.ts",
+      "default": "./dist/database/operation-results/index.js"
+    },
+    "./database/statement-table": {
+      "happier-source": "./src/database/statement-table/index.ts",
+      "types": "./dist/database/statement-table/index.d.ts",
+      "default": "./dist/database/statement-table/index.js"
     },
     "./database/value-draft": {
       "happier-source": "./src/database/value-draft/index.ts",
@@ -256,6 +276,11 @@
       "types": "./dist/scm/hosting/runtime/index.d.ts",
       "default": "./dist/scm/hosting/runtime/index.js"
     },
+    "./scm/remote-identity": {
+      "happier-source": "./src/scm/remote-identity/index.ts",
+      "types": "./dist/scm/remote-identity/index.d.ts",
+      "default": "./dist/scm/remote-identity/index.js"
+    },
     "./secrets": {
       "happier-source": "./src/secrets/index.ts",
       "types": "./dist/secrets/index.d.ts",
@@ -275,6 +300,11 @@
       "happier-source": "./src/sessions/file-stores/index.ts",
       "types": "./dist/sessions/file-stores/index.d.ts",
       "default": "./dist/sessions/file-stores/index.js"
+    },
+    "./sessions/file-stores/identity": {
+      "happier-source": "./src/sessions/file-stores/identity/index.ts",
+      "types": "./dist/sessions/file-stores/identity/index.d.ts",
+      "default": "./dist/sessions/file-stores/identity/index.js"
     },
     "./sessions/subagents": {
       "happier-source": "./src/sessions/subagents/index.ts",
@@ -324,6 +354,11 @@
       "happier-source": "./src/ui/icon-tokens/index.ts",
       "types": "./dist/ui/icon-tokens/index.d.ts",
       "default": "./dist/ui/icon-tokens/index.js"
+    },
+    "./ui/media": {
+      "happier-source": "./src/ui/media/index.ts",
+      "types": "./dist/ui/media/index.d.ts",
+      "default": "./dist/ui/media/index.js"
     },
     "./ui/theme-surfaces": {
       "happier-source": "./src/ui/theme-surfaces/index.ts",
@@ -403,7 +438,7 @@
     "examples/descriptor-only/.happier-plugin/plugin.json",
     "examples/descriptor-only/package.json",
     "examples/descriptor-only/README.md",
-    "examples/descriptor-only/src/index.ts",
+    "examples/descriptor-only/src/descriptor.ts",
     "examples/descriptor-only/test/index.test.mjs",
     "examples/descriptor-only/tsconfig.json",
     "examples/hosted-web/.happier-plugin/plugin.json",
@@ -426,6 +461,7 @@
     "examples/multi-mode-fallback/src/index.ts",
     "examples/multi-mode-fallback/test/index.test.mjs",
     "examples/multi-mode-fallback/tsconfig.json",
+    "examples/multi-mode-fallback/ui/stylesheets.d.ts",
     "examples/multi-mode-fallback/ui/panel.css",
     "examples/multi-mode-fallback/ui/panel.tsx",
     "examples/multi-mode-fallback/ui/panel.web.ts",
@@ -449,6 +485,7 @@
     "examples/production-hosted-reference/reviewAction.ts",
     "examples/production-hosted-reference/test/index.test.mjs",
     "examples/production-hosted-reference/tsconfig.json",
+    "examples/production-hosted-reference/ui/stylesheets.d.ts",
     "examples/production-hosted-reference/ui/reviewPanel.css",
     "examples/production-hosted-reference/ui/reviewPanel.web.ts",
     "examples/projects-tasks/.happier-plugin/plugin.json",
@@ -481,8 +518,10 @@
     "examples/public-authoring/resources/i18n/en.json",
     "examples/public-authoring/resources/registry/apps.json",
     "examples/public-authoring/resources/review-guide.md",
+    "examples/public-authoring/reviewContributions.ts",
     "examples/public-authoring/sessionSections.ts",
     "examples/public-authoring/sharedSecrets.ts",
+    "examples/public-authoring/sizeHints.ts",
     "examples/public-authoring/storeKinds.ts",
     "examples/public-authoring/teamArtifacts.ts",
     "examples/public-authoring/templates/researcher.json",
@@ -495,6 +534,7 @@
     "examples/public-authoring/ui/reviewPanel.css",
     "examples/public-authoring/ui/reviewPanelPortable.tsx",
     "examples/public-authoring/ui/reviewPanel.web.tsx",
+    "examples/public-authoring/ui/reviewWidgetView.ts",
     "examples/public-authoring/ui/sessionSkill.tsx",
     "examples/public-authoring/usageCoach.ts",
     "examples/public-authoring/usageQuery.ts",
@@ -511,7 +551,7 @@
     "examples/react-native-installed/.happier-plugin/plugin.json",
     "examples/react-native-installed/package.json",
     "examples/react-native-installed/README.md",
-    "examples/react-native-installed/src/index.ts",
+    "examples/react-native-installed/src/descriptor.ts",
     "examples/react-native-installed/test/index.test.mjs",
     "examples/react-native-installed/tsconfig.json",
     "examples/react-native-installed/ui/panel.tsx",

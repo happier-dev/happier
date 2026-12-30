@@ -15,9 +15,6 @@ import {
     resolveSelectedPluginSurfaceLaunchAuthority,
 } from '@/components/plugins/surfaces/pluginSurfaceLaunchAuthority';
 import type { DetailsSurfaceRenderInputV1 } from '@/components/appShell/panes/details/surfaces';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
-import { createLayoutChangeEvent } from '@/dev/testkit/fixtures/nativeEventFixtures';
-import { hitAreaOverlap, readHitArea } from '@/dev/testkit/harness/hitFrameReach';
 import { createMachineFixture, renderHook, renderScreen as renderPanelScreen } from '@/dev/testkit';
 import { createPluginDeclarativeModelFixture } from '@/dev/testkit/fixtures/pluginDeclarativeModelFixture';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -35,15 +32,27 @@ import type { PluginUiProjectionPhase } from '@/sync/domains/plugins/ui/usePlugi
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
 import { createPluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { DetailsSurfaceTabLifetimeScope } from '../workspace/detailsTabLifetime';
+import { createWorkspaceFileDetailsTab } from '../fileDetailsTab';
+import {
+    applyOpenDetailsTab,
+    applyPinDetailsTab,
+    applyReplaceDetailsTab,
+    applySetActiveDetailsTab,
+    createEmptyPaneDetailsState,
+} from '../workspace/detailsWorkspaceReducer';
+import { migrateLegacyDetailsWorkspaceState, serializeDetailsWorkspaceState } from '../workspace/migrateLegacyDetailsWorkspaceState';
 import { SessionCockpitBottomChromeHeightContext } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 
 import {
     createPluginDetailsDestinationResource,
+    createPluginDetailsDestinationLaunchStore,
     createPluginDetailsDestinationSurfaceRenderer,
     createPluginDetailsDestinationTab,
     bindPluginDetailsDestinationOpenSurface,
     PluginDetailsDestinationLaunchScope,
+    resolvePluginDetailsDestinationLaunch,
     resolvePluginDetailsDestinationPlacement,
+    stagePluginDetailsDestinationLaunch,
     usePluginDetailsDestinationOpenSurfaceHandler,
     usePluginDetailsDestinationLaunchStaging,
     usePluginDetailsPaneLaunch,
@@ -72,13 +81,13 @@ function flattenStyle(style: unknown): Record<string, unknown> {
     }), {});
 }
 
-function createDetailsTabProjection() {
+function createDetailsTabProjection(targetKind: 'session' | 'app' = 'session') {
     const binding = normalizePluginUiDestinationBindingV1({
         pluginId: 'com.example.viewer',
         destinationId: 'workspace-file',
         rendererId: 'workspace-file-renderer',
         container: 'detailsTab',
-        target: { kind: 'session', sessionIdPath: '/session/id' },
+        target: targetKind === 'app' ? { kind: 'app' } : { kind: 'session', sessionIdPath: '/session/id' },
         instancePolicy: 'multiple',
     });
     if (!binding) throw new Error('details-tab binding fixture must be admitted');
@@ -408,6 +417,53 @@ describe('pluginDetailsDestination', () => {
         });
     });
 
+    it.each(['session', 'project'] as const)('keeps two pinned %s recordings open with their own singleton viewer inputs', targetKind => {
+        const { placement: template } = createDetailsTabProjection();
+        const binding = normalizePluginUiDestinationBindingV1({
+            pluginId: template.pluginId,
+            destinationId: template.descriptorId,
+            rendererId: 'workspace-file-renderer',
+            container: 'detailsTab',
+            target: targetKind === 'session' ? { kind: 'session', sessionIdPath: '/session/id' } : { kind: 'project' },
+            instancePolicy: 'singleton',
+        });
+        if (!binding) throw new Error('The recording viewer fixture must be admitted');
+        const placement = { ...template, binding, target: binding.target };
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        const authority = resolvePluginSurfaceLaunchAuthority({ placement, accountLifetime });
+        const store = createPluginDetailsDestinationLaunchStore();
+        const [first, second] = [createWorkspaceFileDetailsTab('a.cast'), createWorkspaceFileDetailsTab('b.cast')];
+        let details = createEmptyPaneDetailsState();
+
+        for (const [source, opaqueFileRef] of [[first, 'private-a'], [second, 'private-b']] as const) {
+            details = applyOpenDetailsTab(details, { tab: source, openAs: 'preview' });
+            const stageInput = { store, accountLifetime, placement, targetKind, tabKey: source.key, input: { opaqueFileRef } };
+            const receipt = stagePluginDetailsDestinationLaunch(stageInput);
+            if (!receipt) throw new Error('The recording launch must be staged');
+            const pluginTabInput = { destination: receipt.resource.destination, tabKey: receipt.tabKey, title: source.title };
+            const tab = createPluginDetailsDestinationTab(pluginTabInput);
+            details = applyReplaceDetailsTab(details, { tabKey: source.key, tab, restoreSourceOnRehydrate: true });
+            const launch = resolvePluginDetailsDestinationLaunch({ store, authority, targetKind, resource: receipt.resource, tabKey: source.key });
+            expect.soft(launch?.input).toEqual({ opaqueFileRef });
+            if (launch) store.settle(launch);
+            details = applyPinDetailsTab(details, source.key);
+        }
+
+        expect.soft(Object.keys(details.tabsByKey)).toEqual([first.key, second.key]);
+        const returnToFirst = applySetActiveDetailsTab(details, first.key);
+        expect(returnToFirst.groupsById[returnToFirst.focusedGroupId!]?.activeTabKey).toBe(first.key);
+        expect(returnToFirst.tabsByKey[first.key]?.title).toBe('a.cast');
+        expect(returnToFirst.tabsByKey[second.key]?.title).toBe('b.cast');
+
+        const restored = migrateLegacyDetailsWorkspaceState(serializeDetailsWorkspaceState(returnToFirst));
+        expect(restored.tabsByKey).toEqual({
+            [first.key]: expect.objectContaining({ ...first, isPinned: true, isPreview: false }),
+            [second.key]: expect.objectContaining({ ...second, isPinned: true, isPreview: false }),
+        });
+        expect(restored.groupsById[restored.focusedGroupId!]?.activeTabKey).toBe(first.key);
+        expect(restored.tabState).toEqual({});
+    });
+
     it('adapts an exact current details-tab placement through the canonical details mount', async () => {
         const module = await import('./pluginDetailsDestination');
         const createRenderer = Reflect.get(module, 'createPluginDetailsDestinationSurfaceRenderer');
@@ -593,6 +649,46 @@ describe('pluginDetailsDestination', () => {
         } finally { await screen.unmount(); }
     });
 
+    it.each(['app', 'session'] as const)('opens a Discussion task on the %s Details owner', async targetKind => {
+        const { placement, projection } = createDetailsTabProjection(targetKind);
+        const opened: DetailsTabState['resource'][] = [];
+        const discussion = { key: 'discussion:1', kind: 'discussion' as const, title: 'Discussion', resource: {} };
+        let detailsState = targetKind === 'session'
+            ? applyOpenDetailsTab(createEmptyPaneDetailsState(), { tab: discussion, openAs: 'preview' })
+            : createEmptyPaneDetailsState();
+        const mount = {
+            ...(targetKind === 'session' ? { sessionId: 'session-1' } : {}),
+            machineId: 'machine-1', serverId: runtime.serverId, platform: 'web' as const,
+            formFactor: 'phone' as const, projectionPhase: 'current' as const, projectionInteractionEnabled: true,
+        };
+        const hook = await renderHook(() => usePluginDetailsDestinationOpenSurfaceHandler({
+            targetKind, projection, mount, openTab: (tab, options) => {
+                opened.push(tab.resource);
+                detailsState = applyOpenDetailsTab(detailsState, {
+                    tab, openAs: options?.intent === 'pinned' ? 'pinned' : 'preview',
+                });
+            },
+        }), { wrapper: ({ children }) => React.createElement(runtime.Wrapper, null,
+            React.createElement(PluginDetailsDestinationLaunchScope, null, children)) });
+        try {
+            const handler = hook.getCurrent();
+            if (!handler) throw new Error('Details handler must be mounted');
+            await expect(handler({ destination: placement.binding.destination, instanceKey: 'draft-id',
+                input: { kind: 'createTask', draftId: 'draft-id' } }, undefined,
+            targetKind === 'session' ? 'details' : 'main')).resolves.toEqual({ ok: true });
+            if (targetKind === 'session') expect(detailsState.tabsByKey[discussion.key]).toMatchObject(discussion);
+            expect(opened).toEqual([expect.objectContaining({ destination: placement.binding.destination,
+                instanceKey: 'draft-id' })]);
+            const details = createDetailsRenderInput();
+            const renderInput = targetKind === 'app' ? { ...details, scope: { kind: 'global' as const },
+                descriptor: { ...details.descriptor, scope: { kind: 'global' as const } } } : details;
+            const renderer = createPluginDetailsDestinationSurfaceRenderer({ targetKind, projection, mount });
+            expect(renderer.canRender(renderInput)).toBe(true);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('routes a window request through the Details window owner with the admitted tab identity', async () => {
         const { placement, projection } = createDetailsTabProjection();
         const opened: DetailsTabState[] = [];
@@ -683,6 +779,25 @@ describe('pluginDetailsDestination', () => {
             resource,
             reason: 'details_destination_projection_unavailable',
         });
+    });
+
+    it('shows an unavailable restored plugin beside a missing file', async () => {
+        const { DetailsSurfaceFallback } = await import('./DetailsSurfaceFallback');
+        const { t } = await import('@/text');
+        const renderer = createPluginDetailsDestinationSurfaceRenderer({
+            targetKind: 'session',
+            projection: EMPTY_PLUGIN_UI_PROJECTION,
+            mount: { sessionId: 'session-1', machineId: 'machine-1', serverId: runtime.serverId,
+                platform: 'web', projectionPhase: 'current', projectionInteractionEnabled: true },
+        });
+        const screen = await renderScreen(React.createElement(PluginDetailsDestinationLaunchScope, null,
+            renderer.render(createDetailsRenderInput()),
+            React.createElement(DetailsSurfaceFallback, { status: 'missing' })));
+        try {
+            const copy = screen.getTextContent();
+            expect(copy).toContain(t('common.unavailable'));
+            expect(copy.split(t('errors.fileNotFound'))).toHaveLength(2);
+        } finally { await screen.unmount(); }
     });
 
     it('offers the current details owner a typed fallback without selecting a different plugin', async () => {
@@ -817,8 +932,8 @@ describe('pluginDetailsDestination', () => {
             candidates: [{ id: 'builtin', label: 'Built-in', selected: true }],
             selectCandidate: async () => {},
         }));
-        // The File page's mode-less header rides the same host-private handoff as the chooser.
-        const header = vi.fn(() => null);
+        // The File page's chrome rides the same host-private handoff as the chooser.
+        const renderFrame = vi.fn(() => null);
         const receipt = stage({
             store,
             accountLifetime: null,
@@ -828,7 +943,7 @@ describe('pluginDetailsDestination', () => {
             input: { opaqueFileRef: 'viewer-ref-1' },
             binding: privateBinding,
             viewerChoice,
-            header,
+            renderFrame,
         });
 
         expect(receipt).toEqual({
@@ -851,7 +966,7 @@ describe('pluginDetailsDestination', () => {
         expect(launch?.input).toEqual({ opaqueFileRef: 'viewer-ref-1' });
         expect(launch?.binding).toBe(privateBinding);
         expect(launch?.viewerChoice).toBe(viewerChoice);
-        expect(launch?.header).toBe(header);
+        expect(launch?.renderFrame).toBe(renderFrame);
 
         expect(resolve({
             store,
@@ -1127,174 +1242,6 @@ describe('pluginDetailsDestination', () => {
             reason: 'details_destination_projection_unavailable',
         }));
     });
-
-    it('keeps the host-owned viewer selector reachable and serializes an async viewer change', async () => {
-        const module = await import('./pluginDetailsDestination');
-        const ViewerChoiceChrome = Reflect.get(module, 'PluginDetailsViewerChoiceChrome');
-
-        expect(typeof ViewerChoiceChrome).toBe('function');
-        if (typeof ViewerChoiceChrome !== 'function') return;
-
-        let settleSelection: (() => void) | undefined;
-        const selection = new Promise<void>((resolve) => {
-            settleSelection = resolve;
-        });
-        const selectCandidate = vi.fn(() => selection);
-        const screen = await renderScreen(React.createElement(ViewerChoiceChrome, {
-            model: {
-                candidates: [
-                    { id: 'builtin', label: 'Built-in', selected: true },
-                    {
-                        id: 'openableContentViewer:com.example.viewer:markdown',
-                        label: 'Markdown viewer',
-                        selected: false,
-                    },
-                    {
-                        id: 'openableContentViewer:com.example.viewer:unavailable',
-                        label: 'Unavailable viewer',
-                        selected: false,
-                        disabled: true,
-                    },
-                ],
-                selectCandidate,
-            },
-        }));
-
-        const builtin = screen.findHostByTestId('plugin-details-viewer-choice:builtin');
-        const markdown = screen.findHostByTestId('plugin-details-viewer-choice:openableContentViewer:com.example.viewer:markdown');
-        const unavailable = screen.findHostByTestId('plugin-details-viewer-choice:openableContentViewer:com.example.viewer:unavailable');
-        expect(builtin?.props.accessibilityState).toMatchObject({ selected: true, disabled: false });
-        expect(markdown?.props.accessibilityState).toMatchObject({ selected: false, disabled: false });
-        expect(unavailable?.props.accessibilityState).toMatchObject({ selected: false, disabled: true });
-
-        await act(async () => {
-            markdown?.props.onPress();
-        });
-
-        expect(selectCandidate).toHaveBeenCalledTimes(1);
-        expect(selectCandidate).toHaveBeenCalledWith('openableContentViewer:com.example.viewer:markdown');
-        expect(builtin?.props.accessibilityState).toMatchObject({ selected: true, disabled: true });
-        expect(markdown?.props.accessibilityState).toMatchObject({ selected: false, disabled: true });
-
-        await act(async () => {
-            settleSelection?.();
-            await selection;
-        });
-
-        expect(builtin?.props.accessibilityState).toMatchObject({ selected: true, disabled: false });
-        expect(markdown?.props.accessibilityState).toMatchObject({ selected: false, disabled: false });
-    });
-
-    // Choices are drawn at their own band; the hit area reaches half the gap to a neighbour and never
-    // into it.
-    it('draws each chooser choice at its own size and keeps neighbouring hit areas apart', async () => {
-        const { Platform } = await import('react-native');
-        const previousPlatform = Platform.OS;
-        (Platform as { OS: string }).OS = 'android';
-        try {
-            const module = await import('./pluginDetailsDestination');
-            const ViewerChoiceChrome = Reflect.get(module, 'PluginDetailsViewerChoiceChrome');
-            expect(typeof ViewerChoiceChrome).toBe('function');
-            if (typeof ViewerChoiceChrome !== 'function') return;
-            const { HappierUiPlatformProvider } = await import('@happier-dev/plugin-ui/environment');
-            const screen = await renderScreen(React.createElement(HappierUiPlatformProvider, {
-                platform: { platform: 'android', colorScheme: 'light' },
-                children: React.createElement(ViewerChoiceChrome, {
-                    model: {
-                        candidates: [
-                            { id: 'builtin', label: 'Built-in', selected: true },
-                            { id: 'markdown', label: 'Markdown viewer', selected: false },
-                        ],
-                        selectCandidate: async () => undefined,
-                    },
-                }),
-            }));
-            try {
-                const drawn = { width: 40, height: 30 };
-                for (const id of ['builtin', 'markdown']) {
-                    const node = screen.findHostByTestId(`plugin-details-viewer-choice:${id}`)!;
-                    await act(async () => { node.props.onLayout(createLayoutChangeEvent({ x: 0, y: 0, ...drawn })); });
-                    const style = flattenStyle(node.props.style);
-                    expect(style.minHeight).toBeUndefined();
-                    expect(style.minWidth).toBeUndefined();
-                }
-                const first = readHitArea(screen.findHostByTestId('plugin-details-viewer-choice:builtin')!, drawn);
-                const second = readHitArea(screen.findHostByTestId('plugin-details-viewer-choice:markdown')!, drawn);
-                // Free space on the sides is half the gap; above and below it is the band's padding inside the scroller.
-                expect(first.height).toBeGreaterThan(drawn.height);
-                expect(first.width).toBeGreaterThan(drawn.width);
-                expect(hitAreaOverlap(first, second, { axis: 'horizontal', gap: 8 })).toBe(0);
-            } finally {
-                await screen.unmount();
-            }
-        } finally {
-            (Platform as { OS: string }).OS = previousPlatform;
-        }
-    });
-
-    it('keeps plugin attribution and unavailable state legible while supporting tab keyboard selection', async () => {
-        const { Platform } = await import('react-native');
-        const previousPlatform = Platform.OS;
-        (Platform as { OS: string }).OS = 'web';
-        try {
-            const module = await import('./pluginDetailsDestination');
-            const ViewerChoiceChrome = Reflect.get(module, 'PluginDetailsViewerChoiceChrome');
-
-            expect(typeof ViewerChoiceChrome).toBe('function');
-            if (typeof ViewerChoiceChrome !== 'function') return;
-
-            const selectCandidate = vi.fn(async () => undefined);
-            const screen = await renderScreen(React.createElement(ViewerChoiceChrome, {
-                model: {
-                    candidates: [
-                        { id: 'builtin', label: 'Built-in', selected: true },
-                        {
-                            id: 'openableContentViewer:com.example.viewer:markdown',
-                            label: 'Markdown viewer',
-                            detail: 'com.example.viewer',
-                            selected: false,
-                        },
-                        {
-                            id: 'openableContentViewer:com.example.viewer:unavailable',
-                            label: 'Retired viewer',
-                            detail: 'Unavailable',
-                            selected: false,
-                            disabled: true,
-                        },
-                    ],
-                    selectCandidate,
-                },
-            }));
-
-            const builtin = screen.findHostByTestId('plugin-details-viewer-choice:builtin');
-            const markdown = screen.findHostByTestId('plugin-details-viewer-choice:openableContentViewer:com.example.viewer:markdown');
-            const unavailable = screen.findHostByTestId('plugin-details-viewer-choice:openableContentViewer:com.example.viewer:unavailable');
-            expect(builtin?.props.tabIndex).toBe(0);
-            expect(markdown?.props.tabIndex).toBe(-1);
-            expect(markdown?.props.accessibilityLabel).toBe('Markdown viewer · com.example.viewer');
-            expect(unavailable?.props.accessibilityLabel).toBe('Retired viewer · Unavailable');
-            expect(screen.findByTestId('plugin-details-viewer-choice-detail:openableContentViewer:com.example.viewer:markdown')?.props.children)
-                .toBe('com.example.viewer');
-            expect(screen.findByTestId('plugin-details-viewer-choice-detail:openableContentViewer:com.example.viewer:unavailable')?.props.children)
-                .toBe('Unavailable');
-
-            // The shared pressable consumes the key event when the tab owner reports it handled it.
-            const tabKeyHandler = screen.root.find((node) => (
-                node.props.testID === 'plugin-details-viewer-choice:builtin'
-                && node.type === HappierPressable
-            )).props.onKeyDown as (key: string) => boolean;
-            let handled = false;
-            await act(async () => {
-                handled = tabKeyHandler('ArrowRight');
-            });
-
-            expect(handled).toBe(true);
-            expect(tabKeyHandler('a')).toBe(false);
-            expect(selectCandidate).toHaveBeenCalledWith('openableContentViewer:com.example.viewer:markdown');
-        } finally {
-            (Platform as { OS: string }).OS = previousPlatform;
-        }
-    });
 });
 
 // Live 2026-11-11 (Account B, 1440): a message's Create task opened its draft as a Session details tab; when the draft
@@ -1366,6 +1313,55 @@ describe('a launched Details tab settling its mount', () => {
             ?.createMountedHostApiHandlers?.({ isCurrent: () => true }).handlers;
         expect(await settleOn(handlers, { kind: 'cancelled' })).toBeNull();
         expect(closeTab).toHaveBeenCalledExactlyOnceWith(details.tab.key);
+    });
+
+    it('delivers a message action launch to the phone Details scene across the Chat pane host', async () => {
+        const { AppPaneScopeHost } = await import('@/components/appShell/panes/AppPaneScopeHost');
+        const { PanePresentationProvider } = await import('@/components/appShell/panes/panePresentation');
+        const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+        type OpenSurface = import('@/components/plugins/surfaces/openPluginSurface').PluginSurfaceOpenHandler;
+        const { placement, projection } = createDetailsTabProjection();
+        const scopeId = 'session:session-1';
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        let open: OpenSurface | undefined;
+        const publishOpen = (next: OpenSurface | undefined) => { open = next; };
+        const renderer = createPluginDetailsDestinationSurfaceRenderer({
+            targetKind: 'session', projection,
+            mount: { machineId: 'machine-1', serverId: runtime.serverId, sessionId: 'session-1', platform: 'web',
+                projectionPhase: 'current', projectionInteractionEnabled: true },
+            renderFallback: () => null,
+        });
+
+        function PhoneScenes() {
+            const [showDetails, setShowDetails] = React.useState(false);
+            const { scopeState } = useAppPaneScope(scopeId);
+            const details = scopeState?.details;
+            const selectedTab = details?.tabs.find(tab => tab.key === details.activeTabKey);
+            return React.createElement(PanePresentationProvider, {
+                value: intent => { if (intent.pane === 'details') setShowDetails(true); },
+                children: showDetails
+                    ? selectedTab && renderer.render({ ...createDetailsRenderInput(), tab: selectedTab })
+                    : React.createElement(AppPaneScopeHost, {
+                        scopeId, main: null, onPluginSurfaceOpenChange: publishOpen,
+                        surfaceScope: { targetKind: 'session', sessionId: 'session-1', serverId: runtime.serverId,
+                            machineId: 'machine-1', platform: 'web', accountLifetime, pluginUiProjection: projection,
+                            projectionPhase: 'current', interactionEnabled: true },
+                    }),
+            });
+        }
+
+        const screen = await renderScreen(React.createElement(PluginDetailsDestinationLaunchScope, {
+            scopeId, accountLifetime, children: React.createElement(PhoneScenes),
+        }));
+        if (!open) throw new Error('Chat pane did not publish its destination opener');
+        const launchInput = { draftId: 'draft-from-message' };
+        const openFromChat = open;
+        await act(async () => {
+            expect(await openFromChat({ destination: placement.binding.destination,
+                instanceKey: 'file-instance-1', input: launchInput })).toEqual({ ok: true });
+        });
+
+        expect(screen.root.findByType(PluginSurfacePlacementHost).props.launchInput).toEqual(launchInput);
     });
 
     it('offers no settlement to a tab that was not opened with a one-shot launch', () => {

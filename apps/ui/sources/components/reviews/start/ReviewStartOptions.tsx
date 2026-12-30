@@ -1,30 +1,43 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
-import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HappierBodyEdgeContext, HappierRadioMark } from '@happier-dev/plugin-ui/presentation';
+import type { ExecutionRunProfileEstimate } from '@happier-dev/protocol/plugins/contributions/executionRunProfiles';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Switch } from '@/components/ui/forms/Switch';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
-import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import type { ReviewWalkthroughPlan } from '@/sync/domains/reviews/reviewWalkthroughPlan';
 import { t } from '@/text';
 
 import { ReviewLabel } from '../ReviewLabel';
 
-import { ReviewCostConsentRows, type ReviewStartCostConsent } from './ReviewCostConsentRows';
-export type { ReviewStartCostConsent } from './ReviewCostConsentRows';
+export type ReviewStartCount = Readonly<{
+  id: string;
+  engine: string;
+  requestKey: string;
+  run: (signal: AbortSignal) => Promise<ExecutionRunProfileEstimate>;
+}>;
+
+export type ReviewStartThen = 'report' | 'fix' | 'improve';
 
 export type ReviewStartOptionsProps = Readonly<{
-  then: 'report' | 'fix';
+  then: ReviewStartThen;
   /** Null when no Session can take the fixes: the report is then the only outcome, so nothing is asked. */
-  onThenChange: ((then: 'report' | 'fix') => void) | null;
+  onThenChange: ((then: ReviewStartThen) => void) | null;
+  /** Fixing and reviewing again needs a reviewer that works by itself: people are asked once. */
+  improvable?: boolean;
   walkthrough: boolean;
-  onWalkthroughChange: (walkthrough: boolean) => void;
+  /** Null when what this start returns has no place for a walkthrough, so nothing is asked. */
+  onWalkthroughChange: ((walkthrough: boolean) => void) | null;
   /**
    * Who writes the walkthrough, from the host's walkthrough plan: asked in Advanced whenever Walk me through it is
    * on, whatever the roster (U8 R3 E2). While no engine can write it, the choice says it is left out instead.
@@ -32,7 +45,7 @@ export type ReviewStartOptionsProps = Readonly<{
   narrator?: Readonly<{ plan: ReviewWalkthroughPlan; onSelect: (engineId: string) => void }> | null;
   /** The host's keys and accounts control (Secret / Team credential selection). */
   credentials?: React.ReactNode;
-  costs: readonly ReviewStartCostConsent[];
+  counts?: readonly ReviewStartCount[];
   disabled?: boolean;
   onSaveAsWorkflow?: () => void;
   /** The host's own setting (report back to the Session) and the name the folded Advanced gives it. */
@@ -44,20 +57,22 @@ export type ReviewStartOptionsProps = Readonly<{
 /**
  * Everything the start sheet asks once for the whole review, after its steps (Reviews lab rounds 6–12):
  * Then, Walk me through it and Advanced stay in the scroll body; Advanced names its contents while folded and
- * holds the narrator, keys and accounts and any engine estimate. A paid engine's consent follows as its own row.
+ * holds the narrator, keys and accounts and an engine's own count of what it would read.
  */
 export function ReviewStartOptions(props: ReviewStartOptionsProps) {
+  const { theme } = useUnistyles();
+  const radioTheme = usePluginUiTheme(theme);
   const [advanced, setAdvanced] = React.useState(false);
   const thenOptions = React.useMemo(
     () => [
-      { id: 'report' as const, label: t('reviewWalkthrough.start.reportOnly') },
-      { id: 'fix' as const, label: t('reviewWalkthrough.start.fixInSession') },
+      { id: 'report' as const, label: t('reviewImprove.report'), line: t('reviewImprove.reportLine') },
+      { id: 'fix' as const, label: t('reviewImprove.fix'), line: t('reviewImprove.fixLine') },
+      ...(props.improvable ? [{ id: 'improve' as const, label: t('reviewImprove.improve'), line: t('reviewImprove.improveLine') }] : []),
     ],
-    [],
+    [props.improvable],
   );
-  const costs = props.costs;
-  const estimates = costs.filter(cost => cost.estimate);
-  const narratorPlan = props.walkthrough ? props.narrator?.plan ?? null : null;
+  const onWalkthroughChange = props.onWalkthroughChange;
+  const narratorPlan = props.walkthrough && onWalkthroughChange ? props.narrator?.plan ?? null : null;
   const walkthroughLeftOut = narratorPlan?.narrator != null && !narratorPlan.walkthrough;
   const narratorAsked = narratorPlan?.narrator?.candidates.length ? narratorPlan.narrator : null;
   // The folded row names what stands inside it, and there is no row while nothing does.
@@ -66,28 +81,28 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
     props.credentials ? t('reviewWalkthrough.start.keysAndAccounts') : null,
     props.more?.label ?? null,
     props.onSaveAsWorkflow ? t('workflows.run.saveAsWorkflow') : null,
-    estimates.length > 0 ? t('reviewWalkthrough.start.costEstimate') : null,
+    props.counts?.length ? t('reviewWalkthrough.start.countFiles') : null,
   ].filter(value => value !== null);
   const onThenChange = props.onThenChange;
   const commands = useCurrentUiContextLocalCommands(props.disabled ? [] : [...(onThenChange ? [{
     key: 'review.start.then',
     title: t('reviewWalkthrough.start.then'),
-    description: 'review.start.then — Choose what follows the Review with {value: "report" | "fix"}.',
+    description: 'review.start.then — Choose what follows the Review with {value: "report" | "fix" | "improve"}.',
     invoke: (input: PluginUiJsonValueV1 | undefined) => {
       if (!isJsonObject(input)) return false;
       const option = thenOptions.find(option => option.id === input.value);
       if (!option) return false;
       onThenChange(option.id);
     },
-  }] : []), {
+  }] : []), ...(onWalkthroughChange ? [{
     key: 'review.start.walkthrough',
     title: t('reviewWalkthrough.start.walkMeThrough'),
     description: 'review.start.walkthrough — Request a walkthrough with {value: boolean}.',
-    invoke: input => {
+    invoke: (input: PluginUiJsonValueV1 | undefined) => {
       if (!isJsonObject(input) || typeof input.value !== 'boolean') return false;
-      props.onWalkthroughChange(input.value);
+      onWalkthroughChange(input.value);
     },
-  }, ...(narratorAsked ? [{
+  }] : []), ...(narratorAsked ? [{
     key: 'review.start.narrator',
     title: t('reviewWalkthrough.dialog.narrator'),
     description: 'review.start.narrator — Choose a walkthrough narrator with {engineId: string} from review.engines.list.',
@@ -102,23 +117,23 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
   return (
     <HappierBodyEdgeContext.Provider value>
     <View testID="review-start-options">
-      {onThenChange ? <SegmentedChoiceItem
-        testID="review-start-then"
-        testIDPrefix="review-start-then"
-        title={
-          <ReviewLabel>
-            {t('reviewWalkthrough.start.then')}
-          </ReviewLabel>
-        }
-        accessibilityLabel={t('reviewWalkthrough.start.then')}
-        options={thenOptions}
-        value={props.then}
-        onChange={value => { void commands.invoke('review.start.then', { value }); }}
-        disabled={props.disabled}
-        compact
-      /> : null}
+      {onThenChange ? <>
+        <Item mode="info" title={<ReviewLabel>{t('reviewWalkthrough.start.then')}</ReviewLabel>}
+          accessibilityLabel={t('reviewWalkthrough.start.then')} showChevron={false} showDivider={false} />
+        {/* The choices stand on the sheet's edge, with its other rows; the mark alone says which one is chosen. */}
+        <ListPresentationProvider value="grouped" pageInsets="contained">
+          <ItemGroup testID="review-start-then" header="none" surface="none" accessibilityRole="radiogroup"
+            accessibilityLabel={t('reviewWalkthrough.start.then')}>
+            {thenOptions.map((option, index) => <Item key={option.id} testID={`review-start-then:${option.id}`}
+              title={option.label} subtitle={option.line} subtitleLines={0} showChevron={false} showDivider={false}
+              leftElement={<HappierRadioMark selected={props.then === option.id} disabled={props.disabled} theme={radioTheme} />}
+              accessibilityRole="radio" accessibilityChecked={props.then === option.id} itemGroupRadioIndex={index} selected={props.then === option.id} selectedFill={false}
+              disabled={props.disabled} onPress={() => { void commands.invoke('review.start.then', { value: option.id }); }} />)}
+          </ItemGroup>
+        </ListPresentationProvider>
+      </> : null}
       {props.audience}
-      <Item
+      {onWalkthroughChange ? <Item
         testID="review-start-walkthrough"
         title={
           <ReviewLabel>
@@ -139,7 +154,7 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
             disabled={props.disabled}
           />
         }
-      />
+      /> : null}
       {contents.length > 0 ? <ExpandableItem
         testID="review-start-advanced"
         expanded={advanced}
@@ -180,20 +195,55 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
           onPress={props.onSaveAsWorkflow}
           disabled={props.disabled}
         /> : null}
-        {estimates.map(cost => (
-          <Item
-            key={cost.id}
-            title={t('reviewWalkthrough.start.costEstimate')}
-            mode="info"
-            showChevron={false}
-            detail={`${cost.engine} · ${cost.estimate}`}
-          />
-        ))}
+        {props.counts?.map(count => <ReviewStartCountRow key={count.id} count={count} disabled={props.disabled} />)}
       </ExpandableItem> : null}
-      <ReviewCostConsentRows costs={costs} disabled={props.disabled} />
     </View>
     </HappierBodyEdgeContext.Provider>
   );
+}
+
+function ReviewStartCountRow({ count, disabled }: Readonly<{ count: ReviewStartCount; disabled?: boolean }>) {
+  const request = React.useRef<AbortController | null>(null);
+  const [detail, setDetail] = React.useState<ExecutionRunProfileEstimate | 'running' | 'stopped' | { error: string } | null>(null);
+  const run = React.useRef(count.run);
+  run.current = count.run;
+  React.useEffect(() => {
+    setDetail(null);
+    return () => {
+      request.current?.abort();
+      request.current = null;
+    };
+  }, [count.requestKey]);
+
+  const press = async () => {
+    if (request.current) {
+      request.current.abort();
+      request.current = null;
+      setDetail('stopped');
+      return;
+    }
+    const controller = new AbortController();
+    request.current = controller;
+    setDetail('running');
+    try {
+      const result = await run.current(controller.signal);
+      if (!controller.signal.aborted) setDetail(result);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setDetail({ error: error instanceof Error && error.message.trim() ? error.message : t('reviewWalkthrough.start.countFailed') });
+      }
+    } finally {
+      if (request.current === controller) request.current = null;
+    }
+  };
+
+  const subtitle = detail === 'stopped' ? t('reviewWalkthrough.start.countStopped')
+    : detail && detail !== 'running' ? 'error' in detail ? detail.error : t(detail.unit === 'files' ? 'reviewWalkthrough.start.countedFiles' : 'reviewWalkthrough.start.countedSlices',
+        { count: detail.count }) : undefined;
+  return <Item title={count.engine} subtitle={subtitle} subtitleLines={0} mode="info" showChevron={false} accessoryLayout="adaptive"
+    rightElement={<RoundButton testID={`review-start-count:${count.id}`} size="small" display="secondary"
+      title={t(detail === 'running' ? 'reviewWalkthrough.start.stopCount' : 'reviewWalkthrough.start.countFiles')}
+      onPress={press} disabled={disabled && detail !== 'running'} />} />;
 }
 
 /** Advanced › Narrator (lab `start-sheet`): a field select over the engines that can write a walkthrough. */

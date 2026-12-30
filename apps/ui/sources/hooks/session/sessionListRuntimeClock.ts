@@ -205,7 +205,14 @@ export function useSessionListRuntimeDeadlineNowMs(
                 nextRefreshAtMs = readNextRefreshAtMs(nowMs);
             },
             nextRefresh: () => nextRefreshAtMs,
-            reconcile: () => { nextRefreshAtMs = readNextRefreshAtMs(Date.now()); },
+            reconcile: (refreshExpired = false) => {
+                const currentTime = Date.now();
+                const expired = refreshExpired && nextRefreshAtMs !== null && nextRefreshAtMs <= currentTime;
+                if (expired) nowMs = currentTime;
+                nextRefreshAtMs = readNextRefreshAtMs(currentTime);
+                if (expired && nextRefreshAtMs !== null && nextRefreshAtMs <= currentTime) nextRefreshAtMs = null;
+                return expired;
+            },
         };
     }, [clock, subscribed, readNextRefreshAtMs]);
     const subscribe = React.useCallback((listener: () => void) => {
@@ -237,8 +244,9 @@ export function useSessionListRuntimeDeadlineNowMs(
         const sync = () => {
             if (gate.get()) {
                 if (stop) return;
-                snapshot.reconcile();
+                const expired = snapshot.reconcile(true);
                 stop = start();
+                if (expired) listener();
             } else if (stop) {
                 stop();
                 stop = null;

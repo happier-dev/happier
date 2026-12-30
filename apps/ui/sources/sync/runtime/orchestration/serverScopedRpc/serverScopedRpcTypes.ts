@@ -126,6 +126,8 @@ export type ScopedRpcEncryptionContext = Readonly<{
  */
 export type ScopedRpcSessionEncryptionContext = Readonly<{
     anonID?: string;
+    copyCurrentAccountContentRoot?: Encryption['copyCurrentAccountContentRoot'];
+    createAccountContentHistoryReader?: Encryption['createAccountContentHistoryReader'];
     decryptEncryptionKey: Encryption['decryptEncryptionKey'];
     /**
      * The batch opener, declared for the same reason as the generation methods: the producer is the
@@ -189,7 +191,7 @@ export type ScopedSocketConnectParams = Readonly<{
     /** Caller-owned one-shot transport; does not resume foreground networking. */
     networkMode?: 'background-task';
     signal?: AbortSignal;
-    /** A mounted consumer can reopen after its pooled HTTPS carrier is retired. */
+    /** A mounted consumer can reopen after carrier retirement or foreground network resume. */
     onCertificateRetired?: () => void;
 }>;
 

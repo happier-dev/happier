@@ -40,6 +40,10 @@ it('converts an Account with Profiles and zero Saved Secrets once even when two 
                 savedSecrets: [], expectedProfileReferenceGuardRevision: 'absent',
                 profileMutations: [{ operation: 'import', id: profile.id, expectedRevision: 'absent',
                     content: { t: 'plain', v: profile }, referencedSavedSecretIds: [] }] };
+            const malformed = await post({ ...mutation, expectedSettingsVersion: '4' });
+            expect(malformed.statusCode).toBe(400);
+            expect(malformed.json()).toMatchObject({ error: 'invalid-params' });
+
             const before = await getSettings();
             expect(await getRows()).toMatchObject({ rows: [] });
             expect((await post({ ...mutation, expectedSettingsVersion: 3 })).json()).toEqual({ error: 'settings_conflict' });

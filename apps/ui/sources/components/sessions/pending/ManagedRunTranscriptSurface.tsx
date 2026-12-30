@@ -41,8 +41,11 @@ export type ManagedRunPresentation =
       mark: React.ReactNode;
       steps: readonly DeploymentStepV1[];
       activeStepStartedAtMs: number | null;
-      /** The owner's typed failure as a sentence; its code or diagnostic, said once, behind Technical details. */
-      failure: Readonly<{ cause: string; details?: string }> | null;
+      /**
+       * The owner's typed failure as a sentence, empty when the failed step above is all that is known; its code or
+       * diagnostic, said once, behind Technical details.
+       */
+      failure: Readonly<{ cause: string; details?: string; recovery?: React.ReactNode }> | null;
       /** A fact the person must know with it ("Keep Happier open until … joins", which text is sent), with its glyph. */
       note?: Readonly<{ text: string; icon: 'device-mobile' | 'laptop' | 'globe' | 'pencil-simple' | 'clock' }>;
       busy: boolean;
@@ -129,19 +132,24 @@ function ManagedRunSurface(
           testID="pendingMessages.managedRun.steps"
         />
       </View>
-      {run.failure ? (
+      {run.failure && (run.failure.cause || run.failure.details) ? (
         <View style={[styles.cause, styles.fitted]} testID="pendingMessages.managedRun.cause">
-          <View style={styles.mark}>
-            <Icon
-              name="warning"
-              size={CAUSE_GLYPH_PX}
-              color={theme.colors.state.danger.foreground}
-            />
-          </View>
+          {run.failure.cause ? (
+            <View style={styles.mark}>
+              <Icon
+                name="warning"
+                size={CAUSE_GLYPH_PX}
+                color={theme.colors.state.danger.foreground}
+              />
+            </View>
+          ) : null}
           <View style={styles.causeBody}>
-            <Text variant="meta" style={styles.causeText}>
-              {run.failure.cause}
-            </Text>
+            {run.failure.cause ? (
+              <Text variant="meta" style={styles.causeText}>
+                {run.failure.cause}
+              </Text>
+            ) : null}
+            {run.failure.recovery}
             {run.failure.details ? (
               // The cause's own small toggle (the lab's Show log), not a counted row of a section the card sits in.
               <ItemGroupRowPositionBoundary>

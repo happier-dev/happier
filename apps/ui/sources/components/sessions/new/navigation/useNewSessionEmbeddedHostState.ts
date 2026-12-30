@@ -31,6 +31,7 @@ function paramsForDraft(entry: NewSessionHostDraftEntry): NewSessionHostParams {
  */
 export function useNewSessionEmbeddedHostState(initialParams?: NewSessionHostParams, options?: Readonly<{
     renewOnHandOff?: boolean;
+    receivePickerReturns?: boolean;
 }>): Readonly<{
     host: NewSessionEmbeddedHost;
     markDemanded: () => void;
@@ -92,8 +93,9 @@ export function useNewSessionEmbeddedHostState(initialParams?: NewSessionHostPar
     // A picker result comes back to the composer whose draft opened the picker: while it is mounted, or when its pane
     // steps back to it (UI refinements ruling 2026-11-13 15:07Z).
     const draftId = typeof params.draftId === 'string' ? params.draftId : null;
+    const receivePickerReturns = options?.receivePickerReturns !== false;
     React.useEffect(() => {
-        if (!draftId) return;
+        if (!draftId || !receivePickerReturns) return;
         clearOrdinaryNewSessionPickerOrigin(draftId);
         const take = () => {
             const returned = takeNewSessionPickerReturn(draftId);
@@ -105,7 +107,7 @@ export function useNewSessionEmbeddedHostState(initialParams?: NewSessionHostPar
         };
         take();
         return subscribeNewSessionPickerReturns(take);
-    }, [draftId]);
+    }, [draftId, receivePickerReturns]);
 
     useFocusEffect(React.useCallback(() => {
         if (!handedOffRef.current) return;

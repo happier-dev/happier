@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { ManagedOpaquePresetMachineV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { HOSTED_BOOTSTRAP_LOGIN_RETIREMENT, ManagedOpaquePresetMachineV1Schema, type ManagedMachineFullV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import {
-  hydrateManagedOpaquePresetMachineV1, prepareManagedOpaquePresetReportV1, reconcileManagedMachine,
+  hydrateManagedOpaquePresetMachineV1, prepareManagedOpaquePresetReportV1, reconcileManagedMachine, settleManagedNativeIntent,
 } from '@happier-dev/cli-common/machines/managed';
 import { resolveManagedGuestCliBuildIdentity } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { AcquireResultV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { ManagedControllerReportV1Schema, projectManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { openManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { resolveManagedMachineWorkStatus } from '@/components/work/status/resolveWorkStatusTone';
@@ -28,11 +29,23 @@ import { resolveManagedInstallationRecovery,
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { projectMachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
 import { openHomeProvidedComputer } from '@/dev/testkit/fixtures/homeProvidedComputerFixture';
+import { buildMachineCollection, managedMachineConsentKey } from '../collection/machineCollectionModel';
 
 import {
   ProviderObservationV1Schema,
   type RetentionCapabilitiesV1,
 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+
+it('names the unreadable configuration and its location in the Start failure', () => {
+  const operation = { errorCode: 'devcontainer_config_unreadable', error: 'devcontainer_config_unreadable' };
+  const error = {
+    ...operation,
+    details: { kind: 'managedNative' as const,
+      nativeCause: { localCause: 'devcontainer_config_unreadable' as const, location: { line: 2, column: 10 } } },
+  };
+  expect(describeManagedInstallationFailure(error, undefined)).toMatch(/devcontainer\.json.*2:10/i);
+  expect(describeManagedInstallationFailure(operation, undefined)).toContain('devcontainer.json');
+});
 
 it('leads a stopped Setup with the one step that can help', () => {
   const setup = { recoveryActions: ['retrySetup', 'continueWithoutSetup'] } as unknown as ReturnType<typeof managedCreationSetup>;
@@ -63,6 +76,7 @@ it('says an expired sign-in approval in the app\'s words, with the retry it need
 });
 
 it.each([
+  ['target_unavailable', t('errors.actionTargetUnavailable')],
   ['auth_request_expired', t('machineSignIn.expired')],
   ['database_connection_unavailable', t('managedMachines.creation.homeRequestFailed')],
   ['database_transaction_conflict_exhausted', t('managedMachines.creation.homeRequestFailed')],
@@ -80,6 +94,7 @@ it.each([
   expect(describeManagedInstallationFailure(error, undefined, observation)).toBe(sentence);
   expect(describeManagedInstallationFailure({ errorCode: 'action_failed', error: 'Earlier install error' }, undefined, observation)).toBe(sentence);
   expect(describeManagedInstallationFailure(undefined, undefined, observation)).toBe(sentence);
+  expect(describeManagedInstallationFailure(undefined, undefined, { reason: `bootstrap.policy.${code}` })).toBe(sentence);
 });
 
 it.each([
@@ -141,6 +156,92 @@ const machine = {
 } satisfies ManagedMachineV1;
 
 describe('managed creation presentation', () => {
+  it('shows only the current replacement joining while Rebuild enrolls it', async () => {
+    const predecessor = { ...machine, enrolledMachineId: 'old-guest', bootstrapInstalled: true } satisfies ManagedMachineFullV1;
+    const newGuestId = 'new-guest';
+    const newResource = { ...machine.resource, value: { nativeId: 'replacement-container' } };
+    let retained: ManagedMachineFullV1 = predecessor;
+    let operation: ActionOperationProjection = {
+      serverId: machine.homeId, observation: 'available', isUnavailableProjection: false,
+      snapshot: { version: 1, operationId: 'rebuild', revision: 1, actionId: 'machines.managed.rebuild', state: 'running',
+        scope: { accountId: machine.custodianAccountId, machineId: machine.controller.machineId },
+        title: 'Rebuild', createdAt: 1, cancellation: 'supported',
+        domainRef: { kind: 'managedMachine', id: machine.id, resource: predecessor.resource, controller: machine.controller } },
+    };
+    const predecessorOperation = operation;
+    let duringEnrollment: { row: ManagedMachineFullV1; operation: ActionOperationProjection } | undefined;
+    const unexpected = async (): Promise<never> => { throw new Error('Unexpected boundary call'); };
+
+    await settleManagedNativeIntent({
+      invoke: async () => ({ result: { kind: 'bound' as const, resource: newResource } }),
+      // Home retains the reported resource and clears the previous enrollment before guest IO.
+      report: async ({ result }) => {
+        if (result.kind !== 'bound') throw new Error('Expected the provider to report a replacement');
+        retained = { ...retained, resource: result.resource, enrolledMachineId: undefined, bootstrapInstalled: undefined };
+      },
+      onReportFailure: (error) => { throw error; },
+    });
+
+    const joined = await reconcileManagedMachine({
+      machine: retained, action: 'machines.managed.rebuild', requestId: 'rebuild',
+      home: {
+        correlation: row => ({ homeId: row.homeId, managedId: row.id, requestId: 'rebuild',
+          expectedIntentRevision: row.intentRevision, controller: row.controller }),
+        projectEnrollmentCorrelation: projectManagedEnrollmentCorrelationV1,
+        preparePendingAcquireBoundReport: unexpected,
+        row: async (path, body) => {
+          if (path === 'enrollment-context') return retained;
+          expect(path).toBe('report');
+          const report = ManagedControllerReportV1Schema.parse(body);
+          retained = { ...retained, ...(report.observation ? { observation: report.observation } : {}),
+            ...(report.bootstrapInstalled ? { bootstrapInstalled: true } : {}) };
+          return retained;
+        },
+      },
+      createNative: () => ({ invoke: async (role): Promise<JsonValue | null> => {
+        if (role === 'bootstrap') return { kind: 'native', transport: {
+          contributionRef: newResource.contributionRef, schemaVersion: newResource.schemaVersion } };
+        if (role === 'inspect') return { observedAt: 3, availability: 'present', power: 'running' };
+        throw new Error(`Unexpected provider role: ${role}`);
+      } }),
+      onResource: row => {
+        operation = { ...operation, snapshot: { ...operation.snapshot, revision: 2,
+          domainRef: { kind: 'managedMachine', id: row.id, resource: row.resource, controller: row.controller } } };
+      },
+      bootstrap: { readCredential: unexpected, enroll: async ({ correlation, onInstalled }) => {
+        expect(correlation.resource).toEqual(newResource);
+        await onInstalled();
+        duringEnrollment = { row: retained, operation };
+        retained = { ...retained, enrolledMachineId: newGuestId };
+        return retained;
+      } },
+      waitForObservation: unexpected,
+    });
+
+    expect(joined.enrolledMachineId).toBe(newGuestId);
+    expect(joined.enrolledMachineId).not.toBe(predecessor.enrolledMachineId);
+    if (!duringEnrollment) throw new Error('Expected replacement enrollment');
+    const { row, operation: active } = duringEnrollment;
+    expect(resolveManagedInstallationRecovery(row, active)).toBeNull();
+    const collection = buildMachineCollection({
+      groups: [{ serverId: row.homeId, serverName: 'Home', accountScope: null, machines: [], status: 'idle' }],
+      groupedByHome: false,
+      managedByServerId: { [row.homeId]: [row] },
+      creationOperations: new Map([[managedMachineConsentKey(row.homeId, row.id), active]]),
+    });
+    expect(collection.sections.flatMap(section => section.rows)).toContainEqual(expect.objectContaining({
+      managedId: row.id, presence: t('managedMachines.creation.joining', { name: machine.launch.name }),
+    }));
+    const unrelated = { ...active, snapshot: { ...active.snapshot,
+      scope: { ...active.snapshot.scope, machineId: 'unrelated-machine' } } };
+    expect(currentManagedCreationOperation(row, predecessorOperation)).toBeNull();
+    expect(currentManagedCreationOperation(row, unrelated)).toBeNull();
+    expect(managedCreationState(row, { operation: unrelated }).kind).toBe('observationUnavailable');
+    expect(resolveManagedInstallationRecovery(row, { ...active, observation: 'unavailable' })).toBe('retryInstallation');
+    const failed = { ...active, snapshot: { ...active.snapshot, state: 'failed' as const, settledAt: 3 } };
+    expect(resolveManagedInstallationRecovery(row, failed)).toBe('retryInstallation');
+  });
+
   it('explains a refused guest payload on a freshly read creation without the daemon receipt', async () => {
     const { launch, resource: _resource, ...fields } = machine;
     let retained = ManagedOpaquePresetMachineV1Schema.parse({ ...fields, allocation: 'unsubmitted',
@@ -186,7 +287,7 @@ describe('managed creation presentation', () => {
     if (!read) throw new Error('Expected the retained machine to open');
     expect(describeManagedCreation(read)).toMatchObject({
       cause: t('managedMachines.creation.homeFilesMissing'), word: t('managedMachines.inspect.notCreated'),
-      actions: ['remove'],
+      actions: ['remove', 'createAnother'],
     });
     expect(isManagedMachineListArchived(read)).toBe(true);
   });
@@ -282,6 +383,17 @@ describe('managed creation presentation', () => {
       expect(resolveManagedInstallationRecovery(on, null, silent)).toBe('restartDaemon');
       expect(resolveManagedInstallationRecovery({ ...on, startRefusal: 'credential_unavailable' }, null, silent)).toBe('restartDaemon');
     });
+  });
+
+  it('offers no Restart while a computer the Home runs is starting, and offers it when Happier stays silent', () => {
+    const at = Date.now();
+    const starting = (startedAt: number) => ({ ...machine, resource: undefined, homePower: true as const, enrolledMachineId: 'guest', desired: 'start' as const,
+      observation: { observedAt: startedAt, availability: 'present' as const, power: 'running' as const, storage: 'retained' as const } });
+    const silent = { providerAvailable: true, guestOnline: false, guestActiveAt: at - 1_000_000 };
+    expect(resolveManagedInstallationRecovery(starting(at - 20_000), null, silent)).toBe(null);
+    expect(resolveManagedInstallationRecovery({ ...starting(at - 900_000), homeCreation: { pending: true } }, null, silent)).toBe(null);
+    expect(resolveManagedInstallationRecovery(starting(at - 900_000), null, silent)).toBe('restartDaemon');
+    expect(resolveManagedInstallationRecovery({ ...starting(at - 20_000), homeCreation: { errorCode: 'guest_enrollment_timeout' } }, null, silent)).toBe('restartDaemon');
   });
 
   it('does not claim an unsubmitted allocation is waiting for active creation', () => {
@@ -403,7 +515,9 @@ describe('managed creation presentation', () => {
     // On the person's own computer there is no other account it could run in.
     const local = { ...notFound, reviewedFacts: { launch: notFound.launch!, controller: machine.controller!, optionStatus: 'current' as const, billing: { location: 'local' as const, stoppedBilling: 'not-billed' as const },
       prerequisites: [], retentionCapabilities: { supportedIntents: ['delete' as const] }, retention: machine.retention, wakeOnAcceptedMessage: false } };
-    expect(managedCreationState(local)).toEqual({ kind: 'absent' });
+    expect(managedCreationState(local)).toEqual({ kind: 'absent', deletable: true });
+    const stopOnly = { ...local, reviewedFacts: { ...local.reviewedFacts, retentionCapabilities: { supportedIntents: ['stop' as const] } } };
+    expect(managedCreationState(stopOnly)).toEqual({ kind: 'absent' });
   });
   it('says that a computer the Home made was deleted, and when, although its private identity is gone', () => {
     const deleted: ManagedMachineV1 = { ...machine, allocation: 'confirmed-absent', resource: undefined, enrolledMachineId: 'guest',
@@ -419,13 +533,13 @@ describe('managed creation presentation', () => {
     const deleting: ManagedMachineV1 = { ...machine, desired: 'delete', cleanup: { disposition: 'pending', reason: 'delete_requested' } };
     const submitted: ManagedMachineV1 = { ...deleting, submittedNativeEffect: { intentRevision: 1, requestId: 'delete', intent: 'delete' } };
     expect(describeManagedCreation(submitted)).toMatchObject({ tone: 'pending', line: t('managedMachines.cleanup.running') });
-    // Recorded, but nobody has asked the provider: the page says that, and that it can be asked for again.
+    // An unsubmitted Delete waits for its assigned controller when it knows the original resource.
     expect(describeManagedCreation(deleting)).toMatchObject({ tone: 'pending', line: t('managedMachines.cleanup.notStartedDetail') });
     // Without a managing computer only the person can start it, unless the Home looks after it itself.
     expect(describeManagedCreation({ ...deleting, controller: undefined }).line).toBe(t('managedMachines.cleanup.notStartedPressAgain'));
     // Nor can the managing computer finish it for a machine that never got an id at its provider.
     expect(describeManagedCreation({ ...deleting, allocation: 'may-exist', resource: undefined }).line).toBe(t('managedMachines.cleanup.notStartedPressAgain'));
-    expect(describeManagedCreation({ ...deleting, controller: undefined, homeStop: true }).line).toBe(t('managedMachines.cleanup.running'));
+    expect(describeManagedCreation({ ...deleting, controller: undefined, homeStop: true }).word).toBe(t('managedMachines.cleanup.waitingHome'));
     expect(describeManagedCreation({ ...deleting, cleanup: { disposition: 'unavailable', reason: 'native_refused' } }))
       .toMatchObject({ tone: 'warning', cause: t('managedMachines.cleanup.unknownCause') });
   });
@@ -581,7 +695,23 @@ describe('managed creation presentation', () => {
     });
     it('says why nothing was created', () => {
       expect(describeManagedCreation({ ...machine, resource: undefined, enrolledMachineId: undefined, allocation: 'confirmed-absent',
-        homeCreation: { errorCode: 'insufficient_credits' } })).toMatchObject({ cause: t('session.startFailure.cause.insufficient_credits'), actions: ['remove'] });
+        homeCreation: { errorCode: 'insufficient_credits' } })).toMatchObject({ cause: t('session.startFailure.cause.insufficient_credits'), actions: ['remove', 'createAnother'] });
+    });
+    it('shows a person’s Stop as cancellation while the Home deletes the computer and afterwards', async () => {
+      const canceled = { enrolledMachineId: undefined, creationState: 'canceled', desired: 'delete',
+        homeCreation: { errorCode: 'creation_canceled' } } as const;
+      const removing = describeManagedCreation(await openHomeProvidedComputer({
+        ...canceled, cleanup: { disposition: 'pending', reason: 'creation_canceled' },
+      }));
+      expect.soft(removing.cause).toBeUndefined();
+      expect.soft(removing.detail).toBe(t('managedMachines.cleanup.running'));
+
+      const removed = await openHomeProvidedComputer({ ...canceled, allocation: 'confirmed-absent',
+        observation: { availability: 'absent', power: 'unknown', observedAt: 2 } });
+      expect(describeManagedCreation(removed)).toMatchObject({
+        tone: 'neutral', line: t('managedPower.resourceAbsent'),
+        word: t('managedMachines.creation.canceledShort'), actions: ['remove'],
+      });
     });
     it('says why the Home gave a computer up, while it is removed and after', async () => {
       const givenUp = { enrolledMachineId: undefined, creationState: 'canceled', desired: 'delete', homeCreation: { errorCode: 'machine_registration_unconfirmed' } } as const;
@@ -1475,8 +1605,13 @@ describe('managed creation presentation', () => {
         details: { kind: 'managedControllerRequest', path: '/v1/machines/managed/controller/current', category: 'status', status: 503 } } } };
     expect(canRetryManagedInstallation(incomplete, failedConfirmation, { enrolledMachine: {
       machineId: 'guest', installationId: 'guest-installation', online: true, serviceManaged: true } })).toBe(true);
-    expect(canRetryManagedInstallation(incomplete, { ...running, snapshot: { ...running.snapshot, state: 'failed', settledAt: 6,
-      error: { errorCode: 'credential_unavailable', error: 'Credential no longer available' } } })).toBe(false);
+    const failedCredential: ActionOperationProjection = { ...running, snapshot: { ...running.snapshot, state: 'failed', settledAt: 6,
+      error: { errorCode: 'credential_unavailable', error: 'Credential no longer available' } } };
+    expect(canRetryManagedInstallation(incomplete, failedCredential)).toBe(false);
+    const policyRefused: ManagedMachineV1 = { ...incomplete,
+      observation: { availability: 'unavailable', reason: 'bootstrap.policy.credential_unavailable', observedAt: 5 } };
+    expect(canRetryManagedInstallation(policyRefused)).toBe(true);
+    expect(canRetryManagedInstallation(policyRefused, failedCredential)).toBe(true);
     expect(canRetryManagedInstallation({ ...incomplete, observation: { availability: 'unavailable', observedAt: 4 } })).toBe(false);
     expect(canRetryManagedInstallation({ ...incomplete, desired: 'delete' })).toBe(false);
     expect(canRetryManagedInstallation(incomplete, null, { providerAvailable: false })).toBe(false);
@@ -1628,6 +1763,22 @@ describe('managed creation presentation', () => {
         machineSetup: setup,
       }),
     ).toMatchObject({ recoveryActions: [] });
+  });
+  it('shows failed temporary SSH login removal without offering guest Setup recovery', () => {
+    expect(managedCreationSetup({
+      ...machine,
+      enrolledMachineId: 'guest',
+      machineSetup: {
+        setup: { scripts: [] },
+        state: 'failed',
+        operation: { operationId: HOSTED_BOOTSTRAP_LOGIN_RETIREMENT },
+        errorCode: 'provider_unavailable',
+      },
+    })).toMatchObject({
+      state: 'failed',
+      errorCode: 'provider_unavailable',
+      recoveryActions: ['delete'],
+    });
   });
   it('calls a sandbox its computer runs ready: Happier never connects from inside it', () => {
     const controller = { machineId: 'controller', installationId: 'installation' };

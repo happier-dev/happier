@@ -1,4 +1,5 @@
 import { postgresqlWorkbenchReadSql } from './workbenchIdentity.js';
+import { postgresqlUserSchemaPredicate } from './schemaVisibility.js';
 
 /** One right on one object. A row without a grantee only says that the object exists. */
 export type PostgresqlAccessRightV1 = Readonly<{
@@ -27,7 +28,7 @@ const databaseHolder = 'DATABASE';
  */
 export const postgresqlAccessRightsSql = postgresqlWorkbenchReadSql(`, namespaces AS (
         SELECT n.oid, n.nspname, n.nspowner, n.nspacl, pg_catalog.format('SCHEMA %I', n.nspname) AS object
-        FROM pg_catalog.pg_namespace n WHERE n.nspname <> 'information_schema' AND pg_catalog.left(n.nspname, 3) <> 'pg_'
+        FROM pg_catalog.pg_namespace n WHERE ${postgresqlUserSchemaPredicate('n.nspname')}
     ), databases AS (
         SELECT oid, datdba, datacl, pg_catalog.format('DATABASE %I', datname) AS object
         FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database()
@@ -53,6 +54,13 @@ export const postgresqlAccessRightsSql = postgresqlWorkbenchReadSql(`, namespace
                 CASE WHEN pg_catalog.current_setting('server_version_num')::int >= 110000 THEN 'ROUTINE' ELSE 'FUNCTION' END,
                 n.nspname, p.proname, pg_catalog.oidvectortypes(p.proargtypes)) AS object
                 FROM pg_catalog.pg_proc p JOIN namespaces n ON n.oid = p.pronamespace) f
+        UNION ALL SELECT '', t.object, t.object, t.oid, NULL, '', t.typowner, COALESCE(t.typacl, pg_catalog.acldefault('T', t.typowner))
+            FROM (SELECT t.oid, t.typowner, t.typacl, pg_catalog.format('TYPE %I.%I', n.nspname, t.typname) AS object
+                FROM pg_catalog.pg_type t JOIN namespaces n ON n.oid = t.typnamespace
+                LEFT JOIN pg_catalog.pg_class c ON c.oid = t.typrelid
+                LEFT JOIN pg_catalog.pg_type element ON element.oid = t.typelem AND element.typarray = t.oid
+                -- Skip generated row, array and multirange types. Standalone composites are grantable.
+                WHERE t.typisdefined AND (t.typrelid = 0 OR c.relkind = 'c') AND element.oid IS NULL AND t.typtype <> 'm') t
         UNION ALL SELECT pg_catalog.format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I ', pg_catalog.pg_get_userbyid(d.defaclrole), n.nspname),
             CASE d.defaclobjtype WHEN 'r' THEN 'TABLES' WHEN 'S' THEN 'SEQUENCES' WHEN 'f' THEN 'FUNCTIONS' ELSE 'TYPES' END,
             n.object, n.oid, NULL, '', NULL, d.defaclacl

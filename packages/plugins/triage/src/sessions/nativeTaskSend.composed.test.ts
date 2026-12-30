@@ -10,10 +10,72 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 import { createTriageRunConfiguredActionHandler } from '../actions/configuredActionRun.js';
 import { TriageRunConfiguredActionInputV1Schema } from '../actions/configuredActionRunProtocol.js';
+import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
+import { CORPUS_SESSION_LINKS_COLLECTION_ID, CORPUS_SOURCE_INSTANCES_COLLECTION_ID } from '../corpus/collections/ids.js';
 import { testkitLocator, testkitSnapshot, testkitViewer } from '../corpus/testkit/observations.test-support.js';
 import type { TriageActionV1 } from '../settings/actions.js';
 import { createTriageEntrySessionStartController, type TriageStartHostV1 } from './entrySessionStartController.js';
 import { testkitConfiguredInstance, testkitTriageActionId } from './testkit/entrySessionTestkit.test-support.js';
+
+it('prepares a fresh outside Fix send to the same Session after the previous send settles', async () => {
+    const entryRef = { source: { pluginId: 'example.tracker', localId: 'issues' },
+        kindId: 'issue', collisionScope: 'project', entryId: 'ISSUE-15' };
+    const session = { serverId: 'server-a', sessionId: 'chosen-session' };
+    const action = { actionId: TRIAGE_DEFAULT_FIX_ACTION_ID_V1, label: 'Fix', enabled: true, appliesTo: ['issue'],
+        profileId: null, workspaceMode: 'repository',
+        target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Repair this issue.', delivery: 'compose' },
+    } as const satisfies TriageActionV1;
+    const owner = createTriageEntrySessionStartController({
+        readSession: async () => session,
+        executeAction: async () => { throw new Error('No profiles or prompts are configured'); },
+    } as TriageStartHostV1);
+    try {
+        const request = { action, entryRef, workflowSubject: 'issue' as const,
+            sourceInstance: { ...testkitConfiguredInstance().instance, source: entryRef.source },
+            display: { locator: testkitLocator(), scopeLabel: 'Tracker' }, presentation: { label: 'An outside issue' } };
+        const prepare = async () => TriageRunConfiguredActionInputV1Schema.parse(
+            (await owner.getSnapshot().prepareAction(request, { signal: new AbortController().signal }, session))?.input,
+        );
+        const first = await prepare();
+        expect(first.taskTake).toMatchObject({
+            take: { kind: 'outside', title: 'An outside issue' },
+            delivery: { kind: 'send', attachments: [{ entryRef }] },
+        });
+        owner.getSnapshot().settleAction({ status: 'outcomeUnknown' });
+        expect((await prepare()).taskTake).toEqual(first.taskTake);
+        owner.getSnapshot().settleAction({ status: 'success', result: { v: 1, handoff: {
+            kind: 'sendResult', session, result: { status: 'accepted', localId: 'sent-once' },
+        } } });
+        expect((await prepare()).taskTake?.delivery.idempotencyKey).not.toEqual(first.taskTake?.delivery.idempotencyKey);
+    } finally { owner.dispose(); }
+});
+
+it('takes a Happier Task for a custom repository action and leaves a GitHub issue unclaimed for the same action', async () => {
+    const session = { serverId: 'server-a', sessionId: 'chosen-session' };
+    const action = { actionId: 'repair-context', label: 'Repair this', enabled: true, appliesTo: ['issue'],
+        profileId: null, workspaceMode: 'repository',
+        target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Repair this.', delivery: 'compose' },
+    } as const satisfies TriageActionV1;
+    const task = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-a', 'account-a') };
+    const issue = { source: { pluginId: 'happier.github', localId: 'github-issues' },
+        kindId: 'issue', collisionScope: 'project', entryId: 'ISSUE-15' };
+    for (const entryRef of [task, issue]) {
+        const owner = createTriageEntrySessionStartController({
+            readSession: async () => session,
+            executeAction: async () => { throw new Error('No profiles or prompts are configured'); },
+        } as TriageStartHostV1);
+        try {
+            const prepared = await owner.getSnapshot().prepareAction({ action, entryRef, workflowSubject: 'issue', taskVersion: 4,
+                sourceInstance: { ...testkitConfiguredInstance().instance, source: entryRef.source },
+                display: { locator: testkitLocator(), scopeLabel: 'Tracker' }, presentation: { label: 'Work item' } },
+            { signal: new AbortController().signal }, session);
+            expect(prepared).not.toBeNull();
+            const { taskTake } = TriageRunConfiguredActionInputV1Schema.parse(prepared?.input);
+            if (entryRef === task) expect(taskTake).toMatchObject({ take: { expectedVersion: 4 } });
+            else expect(taskTake).toBeUndefined();
+        } finally { owner.dispose(); }
+    }
+});
 
 it('native Send delivers an unbound Task into the chosen workspace while preserving repository and workspace refusals', async () => {
     const entryRef = { source: INTERNAL_TASK_SOURCE_V1,
@@ -25,13 +87,13 @@ it('native Send delivers an unbound Task into the chosen workspace while preserv
     const session = { serverId: 'server-a', sessionId: 'session-a' };
     const repository = { kind: 'github', deployment: 'https://github.com', repository: 'happier-dev/triage-qa-sandbox' } as const;
     const acceptedWorkspace = { checkout: { serverId: session.serverId, workspaceId: 'workspace-a', machineId: 'machine-a', rootPath: '/workspaces/qa' }, repository };
-    const action = { actionId: TRIAGE_DEFAULT_FIX_ACTION_ID_V1, label: 'Fix', enabled: true, appliesTo: ['issue'],
+    const action = { actionId: 'repair-context', label: 'Send task context', enabled: true, appliesTo: ['issue'],
         profileId: null, workspaceMode: 'repository',
         target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Repair this issue.', delivery: 'compose' },
     } as const satisfies TriageActionV1;
     const request = { action, entryRef, sourceInstance: instance.instance,
         display: { locator: testkitLocator(), scopeLabel: 'Personal tasks' }, presentation: { label: 'Task context' },
-        workflowSubject: 'issue' as const };
+        workflowSubject: 'issue' as const, taskVersion: 4 };
     const protocol = { id: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, version: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 };
     const handler = createTriageRunConfiguredActionHandler();
 
@@ -65,7 +127,7 @@ it('native Send delivers an unbound Task into the chosen workspace while preserv
                 }
                 if (id === 'entries/reobserve-v1') return { kind: 'observed', entryRef, observation: {
                     sourceInstanceId: selected.sourceInstanceId, observedAtMs: 1,
-                    outcome: { kind: 'present', locator: testkitLocator(), snapshot: testkitSnapshot({ title: 'Send this Task' }), viewer: testkitViewer(),
+                    outcome: { kind: 'present', locator: testkitLocator(), snapshot: { ...testkitSnapshot({ title: 'Send this Task' }), version: 4 }, viewer: testkitViewer(),
                         ...(scenario === 'matching' ? { repository } : scenario === 'mismatch'
                             ? { repository: { ...repository, repository: 'another/repository' } } : {}) },
                 } };
@@ -79,8 +141,22 @@ it('native Send delivers an unbound Task into the chosen workspace while preserv
                 throw new Error(`Unexpected host RPC ${id}`);
             },
         };
+        const { collections } = createTestkitCorpusCollections();
         const context = { ui: host, signal: new AbortController().signal,
-            sessionTargetsV1: { targets: [session] } } as unknown as PluginAccountActionContext & { ui: PluginClientActionUi };
+            sessionTargetsV1: { targets: [session] },
+            services: {
+                storage: { account: { collection: ({ id }: { id: string }) => id === CORPUS_SESSION_LINKS_COLLECTION_ID
+                    ? collections.sessionLinks : id === CORPUS_SOURCE_INSTANCES_COLLECTION_ID ? collections.sourceInstances : collections.userMarks } },
+                actions: { execute: async (id: string, input: JsonValue) => {
+                    if (id !== 'tasks.internal.transition') return host.executeAction(id, input);
+                    expect(input).toMatchObject({ taskId: entryRef.entryId, expectedVersion: 4,
+                        claim: { kind: 'take', attemptBinding: { sessionId: session.sessionId } } });
+                    return { status: 'applied', scope: { serverId: session.serverId, accountId: 'account-a' },
+                        todo: { id: entryRef.entryId, title: 'Send this Task', createdAt: 1, done: false,
+                            version: 5, state: 'started', attemptBinding: { sessionId: session.sessionId } } };
+                } },
+            },
+        } as unknown as PluginAccountActionContext & { ui: PluginClientActionUi };
         const owner = createTriageEntrySessionStartController(host as unknown as TriageStartHostV1);
         try {
             const find = scenario === 'unbound' || scenario === 'matching';

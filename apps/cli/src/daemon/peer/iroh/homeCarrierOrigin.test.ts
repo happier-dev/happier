@@ -17,8 +17,10 @@ import axios from '@/api/client/credentialAxios';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import { fetchWithConfiguredHomeTransport, fetchWithRecheckedHomeTransport, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { fetchHomeConnectionObservation, fetchWithConfiguredHomeTransport, fetchWithRecheckedHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { retainManagedHomeHttpsRoute } from '@/utils/proxy/resolveManagedHomeHttpsTransport';
 import { createEphemeralTlsServerFixture } from '../../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
+import { getDirectHttpAgents } from '@/utils/proxy/agents';
 import { readHomeCarrierAdmissionHeaders } from '@/utils/proxy/homeCarrierAdmission';
 import { createHomeCarrierOrigin } from './homeCarrierOrigin';
 
@@ -47,6 +49,49 @@ async function listen(server: Server | ReturnType<typeof createHttpsServer>, pro
 }
 
 describe('Home carrier client lifetime', () => {
+  it('uses the loopback connection lifetime instead of forwarding upstream hints', async () => {
+    const upstream = createServer((_request, response) => {
+      response.writeHead(200, { connection: 'keep-alive', 'keep-alive': 'timeout=72' }).end('upstream');
+    });
+    const origin = await listen(upstream);
+    const carrier = await createHomeCarrierOrigin(origin);
+    try {
+      const response = await fetchWithConfiguredHomeTransport(carrier.origin);
+      expect(await response.text()).toBe('upstream');
+      expect(response.headers.get('keep-alive')).not.toBe('timeout=72');
+    } finally {
+      await carrier.release();
+      await new Promise<void>(resolve => { upstream.close(() => resolve()); upstream.closeAllConnections(); });
+    }
+  });
+
+  it.each(['fetch', 'shared agent'] as const)('answers the first %s request after the upstream was replaced', async client => {
+    const upstreams = ['first', 'second'].map(name => createServer((_request, response) => response.end(name)));
+    const [first, second] = await Promise.all(upstreams.map(upstream => listen(upstream)));
+    const carrier = await createHomeCarrierOrigin(first!);
+    const read = async () => client === 'fetch'
+      ? await (await fetchWithConfiguredHomeTransport(carrier.origin)).text()
+      // Axios sends through this agent. Asking it directly leaves the closed connection no turn to announce itself.
+      : await new Promise<string>((resolve, reject) => {
+        httpRequest(carrier.origin, { agent: getDirectHttpAgents().httpAgent, headers: readHomeCarrierAdmissionHeaders(carrier.origin) }, response => {
+          response.setEncoding('utf8').once('data', resolve).once('error', reject);
+        }).once('error', reject).end();
+      });
+    try {
+      expect(await read()).toBe('first');
+      // The connection of that request is free again and waits for the next one.
+      await new Promise(resolve => setTimeout(resolve, 20));
+      carrier.setVerifiedUpstream(second!);
+      expect(await read()).toBe('second');
+    } finally {
+      await carrier.release();
+      await Promise.all(upstreams.map(upstream => new Promise<void>(resolve => {
+        upstream.close(() => resolve());
+        upstream.closeAllConnections();
+      })));
+    }
+  });
+
   it('uses the interactive managed identity after verified HTTPS replaces Iroh', async () => {
     const initial = createServer((_request, response) => response.end('iroh'));
     const admitted = (request: IncomingMessage) =>
@@ -100,7 +145,7 @@ describe('Home carrier client lifetime', () => {
     } finally {
       Object.defineProperty(configuration, 'organizationPolicy', { value: originalPolicy });
       env.restore();
-      await prepareConfiguredManagedCertificateForUrl('https://unrelated.invalid', 'home');
+      retainManagedHomeHttpsRoute('home', () => false);
       await Promise.all([
         carrier.release(),
         new Promise<void>(resolve => websocket.close(() => resolve())),
@@ -276,6 +321,45 @@ describe('Home carrier client lifetime', () => {
       await new Promise<void>(resolve => { elsewhere.close(() => resolve()); elsewhere.closeAllConnections(); });
     }
     expect(readHomeCarrierAdmissionHeaders(carrier.origin)).toBeUndefined();
+  });
+
+  it('takes readiness, Axios and sockets directly to the exact registered carrier', async () => {
+    const home = createServer((request, response) => {
+      if (!request.url?.startsWith('/v1/updates')) response.end('home');
+    });
+    const io = new SocketIoServer(home, { path: '/v1/updates/' });
+    const connectAuthorities: string[] = [];
+    const proxy = createServer();
+    proxy.on('connect', (request, socket) => {
+      connectAuthorities.push(request.url ?? '');
+      socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+    });
+    const [homeOrigin, proxyOrigin] = await Promise.all([listen(home), listen(proxy)]);
+    const carrier = await createHomeCarrierOrigin(homeOrigin);
+    const env = createEnvKeyScope(['HTTP_PROXY', 'NO_PROXY', 'no_proxy']);
+    const client = createHomeSocket({
+      endpoint: carrier.origin, token: 'fixture', clientType: 'user-scoped', transports: ['websocket'],
+    }, () => process.env);
+    try {
+      env.patch({ HTTP_PROXY: proxyOrigin, NO_PROXY: '', no_proxy: '' });
+      const outcomes = await Promise.allSettled([
+        fetchHomeConnectionObservation(`${carrier.origin}/v1/features`).then(response => response.text()),
+        axios.get(`${carrier.origin}/v1/account`).then(response => response.data),
+        client.transport.connect(),
+      ]);
+      expect(outcomes.map(outcome => outcome.status === 'fulfilled' ? outcome.value : 'failed'))
+        .toEqual(['home', 'home', undefined]);
+      expect(connectAuthorities).toEqual([]);
+      // An ordinary request to another port on the same host still takes CONNECT.
+      await expect(fetchHomeConnectionObservation(homeOrigin)).rejects.toThrow();
+      expect(connectAuthorities).toEqual([new URL(homeOrigin).host]);
+    } finally {
+      env.restore();
+      await client.transport.destroy();
+      await carrier.release();
+      await io.close();
+      await new Promise<void>(resolve => proxy.close(() => resolve()));
+    }
   });
 
   it.each(['upload', 'waiting-response', 'partial-response'] as const)(

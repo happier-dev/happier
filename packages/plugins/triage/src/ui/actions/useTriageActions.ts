@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from '../../accountExecution.js';
 import { isPluginError, PluginError, readPluginErrorRequestIdV1, type JsonValue } from '@happier-dev/plugin-sdk';
-import { usePluginHostApi, usePluginHostReadiness, usePluginSurfaceActivity, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { usePluginHostApi, usePluginHostReadiness, usePluginSurfaceActivity, usePluginTranslation, usePluginUiDataClientOrNull, useSurfaceContext } from '@happier-dev/plugin-ui';
 
 import type { PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/plugin-sdk/actions';
 import { TriageAdministerActionResultV1Schema, type TriageAdministerActionInputV1 } from '../../actions/actionsCatalogProtocol.js';
+import { TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } from '../../settings/actions.js';
 import type { TriageActionV1, TriageActionsReadV1 } from '../../settings/actions.js';
 import {
   planTriageOfferableActionsV1,
@@ -54,7 +55,7 @@ export type TriageActionsNoticeV1 = Readonly<{
 }>;
 
 type TriageActionResolutionV1 =
-  | Readonly<{ status: 'resolved'; action: TriageActionV1 }>
+  | Readonly<{ status: 'resolved'; action: TriageActionV1; shippedFix?: boolean }>
   | Readonly<{ status: 'missing' }>
   | Readonly<{ status: 'unavailable'; failure?: PluginError }>;
 
@@ -113,6 +114,7 @@ const UNAVAILABLE_REASON =
 export function useTriageActions(): TriageMountedActionsV1 {
   const hostApi = usePluginHostApi();
   const durable = useTriageDurableAccount();
+  const dataClient = usePluginUiDataClientOrNull();
   const { active } = usePluginSurfaceActivity();
   const readiness = usePluginHostReadiness(active && durable.actions === null && Object.is(TRIAGE_DATA_ACTION_EXECUTION_V1.target, 'daemon'));
   const text = usePluginTranslation();
@@ -178,6 +180,19 @@ export function useTriageActions(): TriageMountedActionsV1 {
     return () => { controller.abort(); };
   }, [active, transport, readiness.pending, readiness.ready, readiness.revision]);
 
+  const catalogReadFailed = !loaded && unavailableReason !== null;
+  useEffect(() => {
+    if (!active || !catalogReadFailed || dataClient === null) return;
+    const controller = new AbortController();
+    // A Home reconnect can invalidate this watch even when the catalog key did not change.
+    void dataClient.watchAccountData({ kind: 'kv', key: TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 }, () => {
+      if (!controller.signal.aborted) void loadCatalog(controller.signal, true);
+    }, { signal: controller.signal }).catch(() => {
+      // The failed read remains visible if the Account binding cannot observe changes.
+    });
+    return () => { controller.abort(); };
+  }, [active, catalogReadFailed, dataClient]);
+
   const retry = useCallback(() => {
     if (readiness.pending || readiness.ready === false) return;
     const controller = new AbortController();
@@ -219,7 +234,7 @@ export function useTriageActions(): TriageMountedActionsV1 {
         });
         return { status: 'missing' };
       }
-      return { status: 'resolved', action };
+      return { status: 'resolved', action, shippedFix: authoritative.kind === 'absent' || authoritative.shippedFix === true };
     } catch (error) {
       setRead(TRIAGE_UNREAD_ACTIONS_V1);
       setRevision(null);

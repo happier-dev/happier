@@ -140,14 +140,14 @@ describe('Session-control RPC write classification', () => {
     }
   });
 
-  it('keeps Run stop owner-only under the canonical stopSession policy', () => {
-    expect(resolveSocketRpcSessionWriteAuthorization(`session-1:${SESSION_RPC_METHODS.EXECUTION_RUN_STOP}`)).toEqual({
-      method: SESSION_RPC_METHODS.EXECUTION_RUN_STOP,
-      authority: 'sessionOwner',
-      machineScope: true,
-      routeToSessionOwnerDaemon: true,
-    });
-  });
+  it.each([SESSION_RPC_METHODS.EXECUTION_RUN_STOP, SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1])(
+    'admits %s with Session input access on the owner daemon',
+    method => {
+      expect(resolveSocketRpcSessionWriteAuthorization(`session-1:${method}`)).toMatchObject({
+        method, authority: 'submitAgentInput', machineScope: true, routeToSessionOwnerDaemon: true,
+      });
+    },
+  );
 
   it('keeps publisher/runtime truth methods owner-only while human steering stays capability-based', () => {
     expect(isSocketRpcSessionAuthorizationNamespace('session-1:discussion.agentPost.v1')).toBe(true);
@@ -192,7 +192,6 @@ describe('Session-control RPC write classification', () => {
       SESSION_RPC_METHODS.EXECUTION_RUN_USER_TRANSCRIPT_COMMIT_V1,
       SESSION_RPC_METHODS.EXECUTION_RUN_BROKER_AUTHORITY_RESOLVE_V1,
       SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_CANCEL,
-      SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1,
     ];
     for (const method of ownerOnlyRuntimeMutations) {
       expect(resolveSocketRpcSessionWriteAuthorization(`session-1:${method}`)).toMatchObject({

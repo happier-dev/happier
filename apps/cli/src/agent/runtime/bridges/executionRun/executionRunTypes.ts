@@ -1,3 +1,6 @@
+import type { SharedRunWorkspaceDraft } from '@/agent/runtime/session/process/executionRunSnapshotProtocol';
+import type { NativeSessionDirectoryResult } from '@/rpc/handlers/fileSystem/sessionDirectoryEffect';
+import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
 import type {
@@ -10,7 +13,6 @@ import type {
   ExecutionRunDisplay,
   ExecutionRunIntent,
   ExecutionRunInitialInputV1,
-  ExecutionRunLaunchOrigin,
   ExecutionRunRequestedConfiguration,
   ExecutionRunResumeHandle,
   ExecutionRunConnectedServicesLaunchV1,
@@ -25,6 +27,7 @@ import type {
   ExecutionRunPublicState,
   ReviewCommentPrincipalHeaderV1,
 } from '@happier-dev/protocol';
+import type { ExecutionRunHostLaunchOrigin } from '@happier-dev/protocol/execution/runs/startRequest';
 import type { PermissionIntent } from '@happier-dev/agents';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import type { DurableProviderInputAcceptanceV1 } from '@happier-dev/agent-session-host/providerInputOutcome';
@@ -47,6 +50,12 @@ export type ExecutionRunNativeOfferedModelReader = (request: Readonly<{
 }>, signal?: AbortSignal) => Promise<AgentProbeModel | undefined>;
 
 export type ExecutionRunManagerStartParams = Readonly<{
+  prepareSharedWorkspace?: (
+    runId: string, prepareWorkspaceTarget?: PrepareExecutionRunWorkspaceTarget,
+  ) => Promise<Readonly<{ cwd: string; workspace: WorkspaceAddressV2 }>>;
+  workspace?: WorkspaceAddressV2;
+  /** Opened at detached Run admission and kept only by the Run owner. */
+  guestWorkKey?: string;
   /** Scope already admitted by the Review round owner for this start only. */
   preparedReviewScmScope?: import('@happier-dev/protocol').ReviewScmScopeV1;
   reviewVerification?: import('@happier-dev/protocol/reviews/reviewRoundBindingV1').ReviewVerificationScopeV1;
@@ -83,6 +92,7 @@ export type ExecutionRunManagerStartParams = Readonly<{
   workflowObservationSink?: ExecutionRunWorkflowObservationSink;
   /** Host-private identity from an admitted Workflow Action leaf, never authored input. */
   workflowRunId?: string;
+  workflowOwnsRunFailure?: true;
   /** That Workflow's accepted origin Session for a detached Run; host-private, never authored input. */
   workflowOriginSessionId?: string;
   /** A step of the owner's own Workflow starts this Run, so they picked its Agent there; host-only, never authored input. */
@@ -104,6 +114,11 @@ export type ExecutionRunManagerStartParams = Readonly<{
   startedCrewRow?: import('@happier-dev/protocol/prompts/roles/sessionRolesSnapshot').StartedCrewRowV1;
   /** Host-resolved admission snapshot, never a caller-authored RPC field. */
   resolvedRole?: import('@happier-dev/protocol').ResolvedRoleV1;
+  /** The admitted Workflow Role's references and requester-only credentials. Held in process. */
+  workflowRolePrompt?: Readonly<{
+    references: NonNullable<import('@happier-dev/protocol').ActionExecutorContext['workflowRoleReferences']>;
+    credentials?: import('@/persistence').StoredCredentials;
+  }>;
   roleSessionMetadata?: unknown;
   promptCredentials?: import('@/persistence').StoredCredentials;
   /** Host-private native catalog reader bound to the admitted executable snapshot. */
@@ -143,7 +158,7 @@ export type ExecutionRunManagerStartParams = Readonly<{
   acpSessionModeId?: string;
   runtimeDescriptorV1?: PortableRuntimeDescriptorV1;
   display?: ExecutionRunDisplay;
-  launchOrigin?: ExecutionRunLaunchOrigin;
+  launchOrigin?: ExecutionRunHostLaunchOrigin;
   /**
    * Optional connected-services selection for the run backend. Omitted (undefined) means
    * "apply the session-spawn account-settings defaulting"; null means "explicitly native".
@@ -195,6 +210,8 @@ export type ExecutionRunManagerStartParams = Readonly<{
   runClass: 'bounded' | 'long_lived';
   ioMode: 'request_response' | 'streaming';
   notifyParentOnCompletion?: boolean;
+  /** Admitted start value for a Run with a lead. */
+  tellLeadWhenQuietAfterMs?: number | null;
   /** Captured at creation by the owning Account host; never accepted from Run request input. */
   runReportPolicy?: FollowPolicyV1;
   profileId?: string | null;
@@ -235,6 +252,7 @@ export type ExecutionRunStartResult = Readonly<{
   runId: string;
   callId: string;
   sidechainId: string;
+  workspace?: WorkspaceAddressV2;
   requestedConfiguration?: ExecutionRunRequestedConfiguration;
   resolvedSelection?: import('@happier-dev/protocol/execution/runs/requestedConfiguration').ExecutionRunResolvedSelection;
   preparedInstructionsFor?: import('@/agent/voice/agent/voiceAgentTypes').VoicePromptPreparation['preparedInstructionsFor'];
@@ -246,7 +264,19 @@ export type ExecutionRunRuntimeSettings = Readonly<{
   accountSettings?: Readonly<Record<string, unknown>>;
 }>;
 
+export type InterruptedExecutionRunInput = Readonly<{
+  continuationInputId: string;
+  turnId: string;
+  text: string;
+  reachedAgent: boolean;
+}>;
+
 export type ExecutionRunState = Readonly<{
+  guestWorkKey?: string;
+  /** Private input saved only while the scheduler owns the Run's quota wait. */
+  interruptedInput?: InterruptedExecutionRunInput;
+  /** The live Run owner keeps the opened selection across its backend occurrences. */
+  broughtStartContent?: import('@/agent/executionRuns/registry/executionRunBackendTypes').ExecutionRunBackendStartContext['broughtContent'];
   startContentOmissions?: ExecutionRunPublicState['startContentOmissions'];
   connectedServicesDefaultWarning?: ExecutionRunPublicState['connectedServicesDefaultWarning'];
   promoted?: boolean;
@@ -277,6 +307,7 @@ export type ExecutionRunState = Readonly<{
   parentRunId?: string;
   /** Immutable host-stamped Workflow parent; independent of a watched Session. */
   originWorkflowRunId?: string;
+  workflowOwnsRunFailure?: true;
   /** That parent's admitted origin Session, whose SCM evidence this detached Run reads. */
   workflowOriginSessionId?: string;
   /** Account of the person who started the Run through its own Session. */
@@ -295,6 +326,10 @@ export type ExecutionRunState = Readonly<{
   backendTarget: BackendTargetRefV1;
   backendId: string;
   instructions: string;
+  /** Original instruction before the runtime composes retained prompt material. */
+  authoredInstructions?: string;
+  authoredWorkingFolder?: true;
+  authoredConnectedServiceIds?: readonly string[];
   intentInput?: unknown;
   display?: ExecutionRunDisplay;
   permissionMode: string;
@@ -328,12 +363,14 @@ export type ExecutionRunState = Readonly<{
     selectionSource?: 'explicit' | 'inherited' | 'independent' | 'retained';
     modelSelectionSource?: AgentSessionConfigurationSnapshotV1['model']['selectionSource'];
     cwd?: string;
+    workspace?: WorkspaceAddressV2;
     capabilitySelection?: SessionCapabilitySelectionV1;
     allowedTools?: ExecutionRunManagerStartParams['allowedTools'];
     unlistedTools?: ExecutionRunManagerStartParams['unlistedTools'];
     acpSessionModeId?: string;
     runtimeDescriptorV1?: PortableRuntimeDescriptorV1;
-    launchOrigin?: ExecutionRunLaunchOrigin;
+    launchOrigin?: ExecutionRunHostLaunchOrigin;
+    tellLeadWhenQuietAfterMs?: number | null;
     /** What whoever last gave this Run work may do at most. The host's own next turns and the finished update keep to it. */
     workPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     /** Whoever last gave this Run work; its finished update returns under their name. */
@@ -352,6 +389,8 @@ export type ExecutionRunState = Readonly<{
     connectedServicesSelectionAgent?: import('@happier-dev/protocol').PluginContributionIdentityV1;
     connectedServicesRegistration?: ExecutionRunConnectedServicesLaunchV1;
     secretReferenceOverlay?: SecretReferenceOverlayV1;
+    /** The requesting App's sealed Review choice. */
+    reviewChoicesReceipt?: string;
     /** The Account's receipt and the names of the variables this Run needs again. */
     startEnvironment?: Readonly<{
       receipt?: string;
@@ -361,6 +400,8 @@ export type ExecutionRunState = Readonly<{
   status: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'timeout';
   /** Private checkpoint binding recorded by the finite Review Run owner after preparation. */
   reviewWorkPreparedCwd?: string;
+  /** Native custody of private Review work, retained even after a successor consumes it. */
+  reviewWorkMember?: import('@/daemon/agentIsolation/agentIsolationNativeIdentity').AgentIsolationMemberNativeIdentity;
   /** Host-observed native transcript identity; private and independent of a resume handle. */
   ownedVendorSessionId?: string;
   /** Original terminal fact, retained independently of optional parent-report ACK. */
@@ -390,6 +431,9 @@ export type ExecutionRunState = Readonly<{
   attention?: ExecutionRunPublicState['attention'];
   /** Last public turn observation for the computer's Run list. Controller reads own live readiness. */
   turnInFlight?: ExecutionRunPublicState['turnInFlight'];
+  usageLimitRecovery?: ExecutionRunPublicState['usageLimitRecovery'];
+  /** Private checkpoint of the live Agent's latest report for machine activity. */
+  nativeRuntimeActivity?: 'active';
   voiceAgentConfig?: Readonly<{
     profileId?: string | null;
     chatModelId: string;
@@ -420,6 +464,7 @@ export type PrepareBoundedExecutionRunInput = (
 export type RetainedRunSessionInputAttachment = Readonly<{
   release: () => Promise<void>;
   drain?: () => Promise<void>;
+  endHomeAdmissionWait?: () => void;
   /** Event-driven durable outcome for one exact Pending input identity. */
   awaitInputAdmission: (localId: string) => Promise<DurableProviderInputAcceptanceV1>;
 }>;
@@ -447,3 +492,7 @@ export type ExecutionRunActionResult = Readonly<Partial<Omit<ActionExecuteFailur
 
 export type ExecutionRunReviewRoundCustody = Pick<ExecutionRunState,
   'requesterReviewPorts' | 'installedReviewCustody' | 'requesterWorkAttributionV1' | 'admittedAccountId' | 'admittedWithoutAccount'>;
+
+export type PrepareExecutionRunWorkspaceTarget = (
+  draft: SharedRunWorkspaceDraft, signal?: AbortSignal,
+) => Promise<NativeSessionDirectoryResult>;

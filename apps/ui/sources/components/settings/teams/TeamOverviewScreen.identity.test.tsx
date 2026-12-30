@@ -124,6 +124,7 @@ describe('TeamOverviewScreen Team identity', () => {
             .toEqual(['all', 'owners_admins']);
 
         const { Item } = await import('@/components/ui/lists/Item');
+        const { t } = await import('@/text');
         const { applyTeamProjection } = await import('@/sync/store/teams/teamsSnapshots');
         const rows = () => new Map(screen.tree.findAllByType(Item)
             .filter(item => String(item.props.testID).startsWith('team-overview-shared:'))
@@ -145,19 +146,37 @@ describe('TeamOverviewScreen Team identity', () => {
         });
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
         await act(async () => publishHomeAccountChange(serverId, [PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1]));
-        await vi.waitFor(() => expect(rows().get('team-overview-shared:sessions')?.detail).toBe('4'));
+        await vi.waitFor(() => expect(rows().get('team-overview-shared:sessions')?.subtitle).toBe(t('teams.overview.summary.credentialsShared', { count: 4 })));
         expect([...rows()].filter(([id, row]) => row !== before.get(id)).map(([id]) => id))
             .toEqual(['team-overview-shared:sessions']);
     });
 
-    it('offers Invite only in the setup step while the Team is new', async () => {
+    it('keeps Invite in setup and shows Sessions already shared with a new Team', async () => {
         const serverId = await addHome({
             capabilities: teamCapabilitiesFixture({ manageInvitations: true, manageAuthentication: true }),
             counts: { members: 1, suspendedMembers: 0, waitingInvitations: 0, groups: 0 },
         });
+        const summary = bindHomeDomainActionHttpRequestV1(TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, {
+            v: 1,
+            teamId: 'team-1',
+        });
+        harness.answer(serverId, summary.path, {
+            body: { teamId: 'team-1', kinds: [{ kind: 'sessions', status: 'available', count: 2 }] },
+        });
+        const screen = await renderOverview(serverId);
+        await waitForTestId(screen, 'team-overview-setup-invite');
+        await waitForTestId(screen, 'team-overview-shared:sessions');
+        expect(screen.findByTestId('team-overview-setup-invite-action')).not.toBeNull();
+        expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-overview-invite');
+    });
+    it('lets the owner of a new Team connect its own cloud computers before inviting anybody', async () => {
+        const serverId = await addHome({
+            capabilities: teamCapabilitiesFixture({ manageInvitations: true, manageMembers: true }),
+            counts: { members: 1, suspendedMembers: 0, waitingInvitations: 0, groups: 0 },
+        });
         const screen = await renderOverview(serverId);
         await waitForTestId(screen, 'team-overview-setup-invite-action');
-        expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-overview-invite');
+        expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('team-overview-compute');
     });
     it.each([false, true])('mounts Team content and its readers only with viewTeam=%s', async (viewTeam) => {
         const serverId = await addHome({

@@ -16,6 +16,7 @@ import { AcpBackendApprovalInputSchema, projectAcpBackendApprovalInput } from '.
 import { AgentsBackendsListOutputSchema } from '../agentBackendInventory.js';
 import { BackendTargetKeySchema } from '../../backends/targets/backendTargetRef.js';
 import { BackendTargetKeyV2Schema } from '../../backends/targets/backendTargetRefV2.js';
+import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js';
 import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connectedServiceBindings.js';
 import { AgentModelsProbeObservationSchema, AgentSessionModesProbeObservationSchema, AgentConfigOptionsProbeObservationSchema } from '../../capabilities/agentProbeObservation.js';
 import { AgentModelSearchRankSchema } from '../../models/descriptor.js';
@@ -30,13 +31,22 @@ import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { validateAgentIdAndBackendTargetKeySelection } from './session/messages.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 
+const refuseUnsupportedInstallPreview = z.refine<Readonly<{
+  dryRun?: boolean;
+  command?: string;
+  fromRegistry?: unknown;
+  registryItem?: string;
+}>>(input => input.dryRun !== true || (input.command !== undefined && input.fromRegistry === undefined && input.registryItem === undefined), {
+  path: ['dryRun'],
+  error: '--dry-run is available for command Agents. Choose --install first-use to add a registry Agent without downloading it.',
+});
 
 export const MachineAgentInstallCliInputSchema = lazyZodSchema(() => z.strictObject({
   machineId: z.optional(z.string().check(z.minLength(1))), agentId: z.string().check(z.minLength(1)), definitionId: z.optional(z.string().check(z.minLength(1))),
   intent: z.optional(AgentAcquireJobIntentSchema), consent: z.optional(DaemonAgentInstallStartRequestSchema.shape.consent),
   force: z.optional(z.boolean()), yes: z.optional(z.boolean()), allowVendorRecipe: z.optional(z.boolean()), dryRun: z.optional(z.boolean()),
   version: z.optional(z.string().check(z.minLength(1))),
-}));
+}).check(refuseUnsupportedInstallPreview));
 
 /**
  * `machineId` scopes the answer to the installed/external Agents one machine's
@@ -127,7 +137,14 @@ export function inventoryOutputWithProbeObservation(observationSchema: z.ZodMini
 const AGENT_SPAWN_OPTIONS_TARGET_GUIDANCE =
   'Supply agentId or backendTargetKey from agents.backends.list for the selected Agent. machineId alone does not select an Agent.';
 
+export const HomeCloudModelsListSelectionSchema = lazyZodSchema(() => z.strictObject({
+  agentTarget: AgentExecutionTargetV1Schema,
+  connectedServices: ConnectedServiceBindingsV2IngressSchema,
+}));
+export type HomeCloudModelsListSelection = z.output<typeof HomeCloudModelsListSelectionSchema>;
+
 export const AgentsModelsListInputSchema = lazyZodSchema(() => z.strictObject({
+  homeCloud: z.optional(HomeCloudModelsListSelectionSchema),
   purpose: z.optional(z.enum(['scm_diff_summary', 'llm_task_runner'])),
   /** `llm_task_runner`: the background task whose runner to resolve on the machine. */
   task: z.optional(LlmTaskIdV1Schema),
@@ -145,6 +162,12 @@ export const AgentsModelsListInputSchema = lazyZodSchema(() => z.strictObject({
   limit: z.optional(z.number().check(z.int(), z.minimum(1))),
   probe: z.optional(AgentInventoryProbeInputSchema),
 }).check(z.superRefine((value, ctx) => {
+  if (value.homeCloud) {
+    if (Object.entries(value).some(([key, field]) => key !== 'homeCloud' && key !== 'limit' && field !== undefined)) {
+      ctx.addIssue({ code: 'custom', message: 'A Home catalog takes only a Home selection and a limit', path: ['homeCloud'] });
+    }
+    return;
+  }
   if (value.purpose === 'llm_task_runner') {
     if (!value.machineId || !value.task || value.agentId || value.backendTargetKey || value.probe || value.limit !== undefined
       || value.discoveryTargetKey || value.modelSelector) {
@@ -460,7 +483,9 @@ function createAgentCatalogActionSpecs() {
     ] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'agents.models.list', executionPlacement: 'machine', approval: {result: 'required'},
+    id: 'agents.models.list', executionPlacement: 'machine', executionPlacements: ['machine', 'account'],
+    executionPlacementForInput: input => 'homeCloud' in readRecord(input) ? 'account' : 'machine',
+    approval: {result: 'required'},
     originalExecution: { machineAdmission: 'requester_use' },
     title: 'List agent models',
     sideEffectClass: 'read',
@@ -721,6 +746,7 @@ function createAgentInventoryActionSpecs() {
         { path: 'serverId', title: 'Home id (optional)', widget: 'text' },
         { path: 'agentId', title: 'Agent id (optional)', widget: 'text' },
         { path: 'refresh', title: 'Refresh inventory', widget: 'boolean' },
+        { path: 'sessionSource', title: 'Where Sessions run', widget: 'select', options: [{ value: 'cloud', label: 'In the Agent’s cloud' }] },
       ],
     },
     inputSchema: MachinesAgentsListInputSchema,
@@ -750,13 +776,16 @@ function createAcpBackendActionSpecs() {
       { path: 'fromRegistry.version', title: 'Version', widget: 'text', required: true },
       { path: 'installOn', title: 'Install on machines', widget: 'text_list', listSeparator: 'comma' },
     ] },
+    approvalPresentation: {
+      referenceForField: (path, value) => path === 'installOn' && typeof value === 'string' ? { kind: 'machine', id: value } : undefined,
+    },
     cli: { acceptsServerId: true,
       inputSchema: lazyZodSchema(() => z.strictObject({ registryItem: z.optional(z.string().check(z.minLength(1))), version: z.optional(z.string().check(z.minLength(1))),
         install: z.optional(z.enum(['now', 'first-use'])), machine: z.optional(z.array(z.string().check(z.minLength(1)))),
         fromRegistry: z.optional(AgentsAcpBackendsInstallFromRegistryInputV1Schema.shape.fromRegistry),
         installOn: AgentsAcpBackendsInstallFromRegistryInputV1Schema.shape.installOn,
         command: z.optional(z.string().check(z.minLength(1))), name: z.optional(z.string().check(z.minLength(1))), title: z.optional(z.string().check(z.minLength(1))),
-        args: z.optional(z.array(z.string())), dryRun: z.optional(z.boolean()) })),
+        args: z.optional(z.array(z.string())), dryRun: z.optional(z.boolean()) }).check(refuseUnsupportedInstallPreview)),
       bindInput: raw => {
         const input = readRecord(raw);
         const locator = typeof input.registryItem === 'string' ? input.registryItem : '';
@@ -769,10 +798,6 @@ function createAcpBackendActionSpecs() {
       const parsed = AgentsAcpBackendsInstallFromRegistryInputV1Schema.safeParse(input);
       return parsed.success ? { fromRegistry: parsed.data.fromRegistry,
         ...(parsed.data.installOn === undefined ? {} : { installOn: parsed.data.installOn }) } : undefined;
-    },
-    projectObservationOutput: output => {
-      const parsed = AgentsAcpBackendsInstallFromRegistryOutputV1Schema.safeParse(output);
-      return parsed.success ? { definitionId: parsed.data.definition.id, jobs: parsed.data.jobs } : undefined;
     },
   } satisfies PreNormalizedActionSpec,
   {

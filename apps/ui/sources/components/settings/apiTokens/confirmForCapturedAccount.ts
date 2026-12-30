@@ -15,14 +15,14 @@ import { resolveApiTokenOperationErrorMessageKey } from './apiTokenSettingsPrese
  */
 export async function confirmForCapturedAccount<TTarget extends ServerAccountScopeLifetime>(
     controller: Readonly<{ captureDestructiveTarget(): TTarget | null }>,
-    confirm: () => Promise<boolean>,
+    confirm: (target: TTarget) => Promise<boolean>,
 ): Promise<TTarget | null> {
     const target = controller.captureDestructiveTarget();
     if (!target) {
         await Modal.alertAsync(t('common.error'), t(resolveApiTokenOperationErrorMessageKey('account_unavailable')));
         return null;
     }
-    if (!(await confirm())) return null;
+    if (!(await confirm(target))) return null;
     if (!target.isCurrent()) {
         await Modal.alertAsync(t('common.error'), t(resolveApiTokenOperationErrorMessageKey('account_changed')));
         return null;

@@ -3,9 +3,11 @@ import type { MemoryContentPolicyV1, MemorySettingsV1 } from '@happier-dev/proto
 import type { MemoryExternalTranscriptSourceV1 } from '@happier-dev/protocol/memory/memorySearch';
 import { MemoryNativeReadFailureReasonV1Schema, type MemoryIndexSourceStatusV1 } from '@happier-dev/protocol/memory/memoryStatus';
 import { isAgentExternalSessionsFailureCode } from '@happier-dev/plugin-sdk/sessions/external';
-import { EXTERNAL_SESSIONS_INVOCATION_POLICY, type BoundedAgentExternalSessionsContribution } from '@/session/external/agentExternalSessionsInvocation';
+import type { BoundedAgentExternalSessionsContribution } from '@/session/external/agentExternalSessionsInvocation';
+import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/invocationPolicy';
 import type { AgentExternalSessionSource } from '@happier-dev/plugin-sdk/sessions/external';
 import type { DeepIndexDbHandle } from './deepIndex/deepIndexDb';
+import { backfillDeepChunkEmbeddings } from './deepIndex/syncDeepIndexForSessionsOnce';
 import type { MemoryDocumentEmbeddingsProvider } from './deepIndex/embeddings/embeddingsProviderTypes';
 import type { SummaryShardIndexDbHandle } from './summaryShardIndexDb';
 import { logger } from '@/ui/logger';
@@ -164,6 +166,10 @@ export async function syncExternalMemoryTranscriptOnce(input: Readonly<{
     ...(observation ? { observation } : {}),
     maxItems: EXTERNAL_SESSIONS_INVOCATION_POLICY.pageTranscript.maxItems,
     maxSerializedBytes: EXTERNAL_SESSIONS_INVOCATION_POLICY.pageTranscript.maxSerializedBytes, signal: input.signal };
+  const backfillEmbeddings = () => input.embeddings
+    ? backfillDeepChunkEmbeddings({ sessionId, deep: input.db, embeddings: input.embeddings,
+      nowMs: input.nowMs, signal: input.signal, batchSize: operation.maxItems })
+    : 'current';
   let pageCursor: string | undefined;
   let items: readonly (AgentExternalSessionTranscriptItem | AgentExternalSessionTerminalObservation)[];
   let diagnostics: readonly AgentExternalSessionsReadAfterDiagnostic[] | undefined;
@@ -173,7 +179,7 @@ export async function syncExternalMemoryTranscriptOnce(input: Readonly<{
     const result = await input.native.reader.readAfterTranscript({ ...operation, cursor: frontier.cursor });
     input.signal.throwIfAborted();
     if (!result.ok) throw memoryExternalSourceReadError(input.source, result);
-    if (result.value.outcome === 'already_current') return 'current';
+    if (result.value.outcome === 'already_current') return backfillEmbeddings();
     if (result.value.outcome === 'source_unavailable') {
       input.db.deleteSessionIndexData({ sessionId });
       return 'removed';
@@ -254,23 +260,7 @@ export async function syncExternalMemoryTranscriptOnce(input: Readonly<{
   // Text and opaque page progress belong to the source projection, not to
   // optional embedding-service custody. Stop during embeddings keeps both.
   input.db.setExternalSourceState({ sessionId, source: input.source, cursor: JSON.stringify(nextFrontier), nextOrdinal: nextOrdinal + semanticItems.length });
-  if (input.embeddings) {
-    const { providerKind: provider, modelId, embedDocuments } = input.embeddings;
-    const chunks = input.db.listChunksWithoutEmbeddings({ sessionId, provider, modelId, limit: operation.maxItems });
-    try {
-      const vectors = chunks.length ? await embedDocuments(chunks.map(chunk => chunk.text), input.signal) : [];
-      input.signal.throwIfAborted();
-      if (vectors.length === chunks.length) chunks.forEach((chunk, index) => {
-        const embedding = vectors[index];
-        if (embedding instanceof Float32Array && embedding.length) input.db.upsertEmbedding({ ...chunk,
-          provider, modelId, embedding, updatedAtMs: input.nowMs });
-      });
-    } catch (error) {
-      input.signal.throwIfAborted();
-      logger.debug('[memoryWorker] Missing native chunk embeddings backfill failed (best-effort)', {
-        sessionId, message: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-  return hasMore ? 'more' : 'current';
+  const embeddingsResult = await backfillEmbeddings();
+  // A reader without a tail cursor restarts its text snapshot on the next turn.
+  return hasMore || (nextFrontier.type === 'tail' && nextFrontier.cursor && embeddingsResult === 'more') ? 'more' : 'current';
 }

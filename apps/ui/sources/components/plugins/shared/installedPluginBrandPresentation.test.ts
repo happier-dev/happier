@@ -8,6 +8,7 @@ import {
 } from '@happier-dev/protocol/plugins/ui';
 import {
     createPackageAssetArchiveV1,
+    PluginAccountAvailabilityIntentReadResponseV1Schema,
     openPackageAssetArchiveV1,
     type PackageAssetArchiveOpenedV1,
 } from '@happier-dev/protocol/plugins/availability';
@@ -24,6 +25,11 @@ import { createValidPluginBrandPngFixture, renderHook } from '@/dev/testkit';
 import { HAPPIER_MAX_RENDERABLE_IMAGE_PIXELS } from '@happier-dev/plugin-ui/advanced';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { MachinePluginUiResourceReadResult } from '@/sync/ops/machineContributionRegistryProjection';
+import {
+    clearPluginAccountAvailabilityProjection,
+    replacePluginAccountAvailabilityProjection,
+    usePluginAccountAvailabilityReader,
+} from '@/sync/domains/plugins/availability/projection';
 import type {
     PluginAccountAvailabilityPackageAssetAdmission,
     PluginAccountAvailabilityReader,
@@ -73,23 +79,24 @@ function portablePackageAssets(input: Readonly<{
     resourceId?: string;
 }> = {}) {
     const bytes = input.bytes ?? createValidPluginBrandPngFixture();
-    const archive = createPackageAssetArchiveV1({
-        manifest: {
-            schemaVersion: 2,
-            id: PLUGIN_ID,
-            version: '1.0.0',
-            displayName: 'Acme Brand',
-            engines: { happier: '^1.0.0' },
-            runtime: { apiVersion: 1 },
-            contributes: {
-                resources: [{
-                    id: input.resourceId ?? BRAND_RESOURCE.localId,
-                    kind: 'asset',
-                    path: 'assets/brand.png',
-                    contentType: 'image/png',
-                }],
-            },
+    const manifest = {
+        schemaVersion: 2,
+        id: PLUGIN_ID,
+        version: '1.0.0',
+        displayName: 'Acme Brand',
+        engines: { happier: '^1.0.0' },
+        runtime: { apiVersion: 1 },
+        contributes: {
+            resources: [{
+                id: input.resourceId ?? BRAND_RESOURCE.localId,
+                kind: 'asset',
+                path: 'assets/brand.png',
+                contentType: 'image/png',
+            }],
         },
+    } as const;
+    const archive = createPackageAssetArchiveV1({
+        manifest,
         files: [{ path: 'assets/brand.png', bytes }],
     });
     if (!archive) throw new Error('Expected portable Package Asset archive.');
@@ -119,6 +126,8 @@ function portablePackageAssets(input: Readonly<{
         packageAssets: Object.freeze({ reader, source }),
         source,
         opened,
+        manifest,
+        descriptor: archive.descriptor,
         digest: archive.descriptor.resources[0]!.digestSha256,
         withdraw() {
             admission = Object.freeze({ kind: 'unavailable', code: 'artifact_not_current' });
@@ -547,7 +556,7 @@ describe('installed package brand presentation', () => {
         // Call through the real owner; inspect only its request map, without a
         // production inspection export or treating total process heap as cache bytes.
         const writes = vi.spyOn(Map.prototype, 'set').mockImplementation(function (this: Map<unknown, unknown>, key, value) {
-            if (value && typeof value === 'object' && 'packageAssets' in value && 'result' in value && value.result instanceof Promise) {
+            if (value && typeof value === 'object' && 'key' in value && typeof value.key === 'string' && 'result' in value && value.result instanceof Promise) {
                 requests = this as Map<unknown, Request>;
             }
             return originalSet.call(this, key, value);
@@ -668,6 +677,67 @@ describe('installed package brand presentation', () => {
         expect(transportSignal?.aborted).toBe(true);
         resolveRead(brandReadResult());
         await expect(pending).resolves.toBeNull();
+    });
+
+    it('keeps the portable mark when an unrelated Machine joins and leaves', async () => {
+        const { lifetime, retire } = createLifetime();
+        const portable = portablePackageAssets();
+        const replacement = portablePackageAssets();
+        const { scope } = lifetime;
+        const publish = (availabilityCursor: number, machinePresent: boolean) => {
+            const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
+                availabilityCursor,
+                hostingCapability: { enabled: false },
+                intent: { pluginId: PLUGIN_ID, desiredVersion: portable.manifest.version, enabled: true,
+                    offlineUiHosting: 'disabled', writableCollections: [], revision: 'selected' },
+                release: {
+                    ref: { pluginId: PLUGIN_ID, version: portable.manifest.version },
+                    archiveDigestSha256: portable.descriptor.archiveDigestSha256,
+                    normalizedManifest: portable.manifest,
+                    collectionContracts: [], uiSlots: [], packageAssetArchive: portable.descriptor,
+                },
+                packageAssets: [], uiArtifacts: [],
+            });
+            replacePluginAccountAvailabilityProjection({ scope, snapshot: {
+                availabilityCursor,
+                intentReads: [{ pluginId: PLUGIN_ID, response }],
+                materializations: [],
+                snapshots: machinePresent ? [{ serverIdentityId: 'srv_fixture', machineId: 'other-machine', materializations: [] }] : [],
+            } });
+        };
+        const input = readInput({ accountLifetime: lifetime, installedPackage: PluginProjectionInstalledPackageV2Schema.parse({
+            ...installedPackage({ brand: availableBrand({ digest: portable.digest }) }),
+            source: { kind: 'registryPackage', locator: PLUGIN_ID },
+        }) });
+        publish(1, false);
+        const seen: Array<ReturnType<typeof useInstalledPluginBrandPresentation>> = [];
+        const hook = await renderHook((source: typeof portable.source) => {
+            const reader = usePluginAccountAvailabilityReader(scope, PLUGIN_ID, { observeOnly: true });
+            const mark = useInstalledPluginBrandPresentation({ ...input, packageAssets: reader ? { reader, source } : null });
+            seen.push(mark);
+            return mark;
+        }, { initialProps: portable.source });
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent()?.bytes).toBeDefined());
+            const readCount = () => vi.mocked(portable.source.readArchive).mock.calls.length;
+            const initial = readCount();
+            seen.length = 0;
+            await act(async () => publish(2, true));
+            const joined = readCount();
+            await act(async () => publish(3, false));
+            const left = readCount();
+            const keptMark = seen.every(mark => mark?.bytes !== undefined);
+
+            await hook.rerender(replacement.source);
+            expect(replacement.source.readArchive).toHaveBeenCalledTimes(1);
+            expect(hook.getCurrent()?.bytes).toEqual(createValidPluginBrandPngFixture());
+            expect({ initial, joined, left }).toEqual({ initial: 1, joined: 1, left: 1 });
+            expect(keptMark).toBe(true);
+        } finally {
+            await hook.unmount();
+            retire();
+            clearPluginAccountAvailabilityProjection();
+        }
     });
 
     it('shares portable results only for the current reader and protected source identities', async () => {

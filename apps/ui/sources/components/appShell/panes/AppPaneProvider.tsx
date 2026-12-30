@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useMemo, useRef, useState } from 'react';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { paneUiState } from '@/sync/domains/state/filePaneUiState';
-import { UiStatePersistenceError } from '@/sync/domains/state/persistentUiState';
+import { UiStatePersistenceError, usePersistentUiStateValue } from '@/sync/domains/state/persistentUiState';
 import type { PaneDriver, PaneScopeId } from './types';
 import { registerSessionTerminalWorkspaceOwner, notifySessionTerminalWorkspaceChanged, retireProjectTerminalPresentationForHome } from '@/components/sessions/terminal/sessionTerminalWorkspaceRuntime';
 import { EMPTY_TERMINAL_WORKSPACE, getVisibleSessionTerminalWorkspacePane, readSessionTerminalWorkspace } from '@/components/sessions/terminal/sessionTerminalWorkspace';
@@ -26,6 +26,7 @@ import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { parseProjectPaneScopeId } from '@/components/projects/detail/projectPaneScope';
+import { isSamePaneOwner, readPaneOwnerAccount } from './paneAccountScope';
 import { isTerminalDetailsTab } from '@/components/terminal/terminalDetailsTabModel';
 import { applyCloseDetailsTab } from './details/workspace/detailsWorkspaceReducer';
 import { AppPaneContext, AppPaneFindSeedContext, AppPaneFocusReturnContext, AppPaneFileFrontContext, AppPaneDriverContext, createFileTabFrontSubscription, type AppPaneContextValue, type AppPaneContextSubscription } from './AppPaneContext';
@@ -56,6 +57,32 @@ function qualifyProjectTerminalPane(scopeId: string, pane: PaneScopeState, scope
     if (workspace.tabs.length === 0 && !workspace.ownerScope && details === pane.details) return pane;
     return { ...pane, details, bottom: { ...pane.bottom,
         tabState: { ...pane.bottom.tabState, terminal: EMPTY_TERMINAL_WORKSPACE } } };
+}
+
+type PaneOwners = Map<string, ServerAccountScope>;
+
+/** Remembers whose each open pane is once that Account is known; what another one opened was left out before. */
+function claimPanes(owners: PaneOwners, scopes: AppPaneState['scopes']): void {
+    for (const scopeId of owners.keys()) if (!scopes[scopeId]) owners.delete(scopeId);
+    for (const scopeId of Object.keys(scopes)) {
+        const now = readPaneOwnerAccount(scopeId);
+        if (now) owners.set(scopeId, now);
+    }
+}
+
+/**
+ * Leaves out what another Account opened, so the one signed in now starts from its own saved panes. A pane opened
+ * before its Account was known also gives way to the one saved there.
+ */
+function withoutOtherAccountsPanes(owners: PaneOwners, state: AppPaneState): AppPaneState {
+    const left = Object.keys(state.scopes).filter(scopeId => {
+        const now = readPaneOwnerAccount(scopeId);
+        const owner = owners.get(scopeId);
+        return now !== null && (owner ? !isSamePaneOwner(owner, now) : paneUiState.readOwn(scopeId) !== undefined);
+    });
+    if (left.length === 0) return state;
+    return { ...state, scopeLru: state.scopeLru.filter(scopeId => !left.includes(scopeId)),
+        scopes: Object.fromEntries(Object.entries(state.scopes).filter(([scopeId]) => !left.includes(scopeId))) };
 }
 
 function resolveOverlayFocusCapture(
@@ -116,23 +143,35 @@ function resolveOverlayFocusClear(
     }
 }
 
+const EMPTY_PERSISTED_PANE_SCOPES: ReturnType<typeof paneUiState.readAll> = {};
+const unobservedPaneScopes = {
+    subscribe: () => () => {},
+    readAll: () => EMPTY_PERSISTED_PANE_SCOPES,
+};
+
 export const AppPaneProvider = React.memo((props: Readonly<{ children: React.ReactNode;
     presentedPaneTab?: Readonly<{ scopeId: string; tabKey: string; detached?: boolean }> }>) => {
     // Restoration belongs to this landing. Resizing a live view preserves its
     // current panes; a fresh phone landing never turns saved columns into sheets.
     const [restoreOpenPanes] = useState(() => getDeviceType() !== 'phone');
-    const persistedScopesValue = React.useSyncExternalStore(paneUiState.subscribe, paneUiState.readAll, paneUiState.readAll);
+    const { scopeId: presentedScopeId, detached } = props.presentedPaneTab ?? {};
+    const scopeStore = presentedScopeId ? unobservedPaneScopes : paneUiState;
+    const persistedScopesValue = React.useSyncExternalStore(scopeStore.subscribe, scopeStore.readAll, scopeStore.readAll);
+    const presentedScope = usePersistentUiStateValue(paneUiState, detached ? null : presentedScopeId ?? null);
     const persistedScopes = useMemo(
-        () => normalizePersistedPaneScopes(persistedScopesValue, restoreOpenPanes),
-        [persistedScopesValue, restoreOpenPanes],
+        () => normalizePersistedPaneScopes(presentedScopeId && presentedScope ? { [presentedScopeId]: presentedScope } : persistedScopesValue, restoreOpenPanes),
+        [persistedScopesValue, presentedScope, presentedScopeId, restoreOpenPanes],
     );
+    const [paneOwners] = useState<PaneOwners>(() => new Map());
     const [state, setState] = useState(() => {
         const presented = props.presentedPaneTab;
         const stored = presented ? paneUiState.readStrict(presented.scopeId, value => PersistedPaneScopeSchema.parse(value)) : null;
-        return createAppPaneState({
+        const initial = createAppPaneState({
         maxScopesInMemory: 12,
         persistedScopes: presented ? stored ? normalizePersistedPaneScopes({ [presented.scopeId]: stored }, true) : {} : persistedScopes ?? {},
         });
+        claimPanes(paneOwners, initial.scopes);
+        return initial;
     });
     const [persistenceFailed, setPersistenceFailed] = useState(false);
     const [detailsStartScopeId, setDetailsStartScopeId] = useState<string | null>(null);
@@ -142,15 +181,19 @@ export const AppPaneProvider = React.memo((props: Readonly<{ children: React.Rea
     const persistedScopesRef = useRef<AppPaneState['scopes'] | null>(null);
     // Reducer intents own persistence. Transient draft/dirty publications must
     // not serialize local settings from a passive effect after every edit.
-    const persistScopes = React.useCallback((scopes: AppPaneState['scopes'], options?: Readonly<{ force?: boolean; throwOnFailure?: boolean; selectedPaneTabKey?: string; storedScope?: PaneScopePersistenceRead; retireLegacyApp?: boolean }>) => {
+    const persistScopes = React.useCallback((scopes: AppPaneState['scopes'], options?: Readonly<{ force?: boolean; takeOver?: boolean; throwOnFailure?: boolean; selectedPaneTabKey?: string; storedScope?: PaneScopePersistenceRead; retireLegacyApp?: boolean }>) => {
         if (props.presentedPaneTab?.detached) return true;
         if (persistedScopesRef.current === scopes && !options?.force) return true;
         try {
             // This landing's sheets stay transient through resize and host rebinds.
             const preserveDesktopVisibility = !restoreOpenPanes;
+            if (options?.takeOver) paneUiState.takeOver();
             for (const [scopeId, scope] of Object.entries(scopes)) {
                 if (props.presentedPaneTab && scopeId !== props.presentedPaneTab.scopeId) continue;
                 if (persistedScopesRef.current?.[scopeId] === scope && !options?.force) continue;
+                // While its Account is away, or was erased, a pane is not written.
+                const owner = paneOwners.get(scopeId);
+                if (owner && !isSamePaneOwner(owner, readPaneOwnerAccount(scopeId))) continue;
                 const stored = options?.storedScope?.scopeId === scopeId ? options.storedScope.value
                     : paneUiState.readStrict(scopeId, value => PersistedPaneScopeSchema.parse(value));
                 if (stored instanceof UiStatePersistenceError) throw stored;
@@ -179,7 +222,7 @@ export const AppPaneProvider = React.memo((props: Readonly<{ children: React.Rea
             if (options?.throwOnFailure) throw error;
             return false;
         }
-    }, [props.presentedPaneTab, restoreOpenPanes]);
+    }, [paneOwners, props.presentedPaneTab, restoreOpenPanes]);
     const driversRef = useRef<Map<PaneScopeId, PaneDriver>>(new Map());
     const [fileFindSeedHandoff] = useState(createFileFindSeedHandoff);
     const homeProfilesGeneration = useServerProfilesGeneration();
@@ -197,14 +240,14 @@ export const AppPaneProvider = React.memo((props: Readonly<{ children: React.Rea
         return binding?.isCurrent() ? binding.scope : null;
     }, []);
     const readQualifiedState = React.useCallback(() => {
-        const raw = stateRef.current;
+        const raw = withoutOtherAccountsPanes(paneOwners, stateRef.current);
         let scopes = raw.scopes;
         for (const [scopeId, pane] of Object.entries(raw.scopes)) {
             const qualified = qualifyProjectTerminalPane(scopeId, pane, readPaneAccountScope(scopeId));
             if (qualified !== pane) scopes = { ...scopes, [scopeId]: qualified };
         }
         return scopes === raw.scopes ? raw : { ...raw, scopes };
-    }, [readPaneAccountScope]);
+    }, [paneOwners, readPaneAccountScope]);
     const qualifiedState = React.useMemo(() => readQualifiedState(), [state, activeAccountScope, fileFindSeedAccountBindings, readQualifiedState]);
     const qualifiedStateRef = useRef(qualifiedState);
     qualifiedStateRef.current = qualifiedState;
@@ -219,6 +262,7 @@ export const AppPaneProvider = React.memo((props: Readonly<{ children: React.Rea
     function apply(action: AppPaneAction): void;
     function apply(action: AppPaneAction, result: 'state'): AppPaneState;
     function apply(action: AppPaneAction, result?: 'state'): AppPaneState | void {
+        stateRef.current = withoutOtherAccountsPanes(paneOwners, stateRef.current);
         const capture = resolveOverlayFocusCapture(stateRef.current, action);
         if (capture) {
             overlayFocusReturnOwner.capture(capture.scopeId, capture.surface);
@@ -290,6 +334,7 @@ export const AppPaneProvider = React.memo((props: Readonly<{ children: React.Rea
                 if (!nextDetails?.tabsByKey[key]) overlayFocusReturnOwner.forgetDetailsTabOrigin(action.scopeId, key);
             }
         }
+        claimPanes(paneOwners, nextState.scopes);
         stateRef.current = nextState;
         setState(nextState);
         const sheet = startSheetRef.current;
@@ -333,7 +378,7 @@ export const AppPaneProvider = React.memo((props: Readonly<{ children: React.Rea
         }
         if (result === 'state') return nextState;
     }
-    const dispatch = React.useCallback(apply, [overlayFocusReturnOwner, persistScopes, props.presentedPaneTab, readPaneAccountScope, restoreOpenPanes]);
+    const dispatch = React.useCallback(apply, [overlayFocusReturnOwner, paneOwners, persistScopes, props.presentedPaneTab, readPaneAccountScope, restoreOpenPanes]);
     const [driverRegistryVersion, setDriverRegistryVersion] = useState(0);
 
     React.useLayoutEffect(() => {
@@ -379,13 +424,24 @@ export const AppPaneProvider = React.memo((props: Readonly<{ children: React.Rea
     }), []);
 
     React.useEffect(() => {
-        if (props.presentedPaneTab) return;
         if (Object.keys(persistedScopes).length === 0) return;
         dispatch({ type: 'mergePersistedScopes', scopes: persistedScopes });
-        // Hydration is also the canonical normalization checkpoint for legacy
-        // pane shapes and invalid inherited group references.
-        persistScopes(stateRef.current.scopes);
-    }, [dispatch, persistedScopes, persistScopes, props.presentedPaneTab]);
+        // The layout owner also normalizes legacy panes and invalid inherited group references.
+        if (!presentedScopeId) persistScopes(stateRef.current.scopes);
+    }, [dispatch, persistedScopes, persistScopes, presentedScopeId]);
+
+    // On arrival and once an Account is known (again), what waited for it is filed under it.
+    const accountsKey = JSON.stringify([activeAccountScope, ...[...fileFindSeedAccountBindings.values()].map(binding => binding.scope)]);
+    const filedAccountsKey = useRef<string | null>(null);
+    React.useEffect(() => {
+        if (filedAccountsKey.current === accountsKey) return;
+        filedAccountsKey.current = accountsKey;
+        const own = withoutOtherAccountsPanes(paneOwners, stateRef.current);
+        stateRef.current = own;
+        setState(own);
+        claimPanes(paneOwners, own.scopes);
+        persistScopes(own.scopes, { force: true, takeOver: true });
+    }, [accountsKey, paneOwners, persistScopes]);
 
     const registerDriver = React.useCallback((driver: PaneDriver) => {
         driversRef.current.set(driver.scopeId, driver);

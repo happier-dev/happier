@@ -2,8 +2,6 @@ import { encodeBase64 } from '@/encryption/base64';
 
 import {
   formatRecoveryKey,
-  isValidRecoveryKey,
-  normalizeRecoveryKey,
   parseRecoveryKey,
 } from '@happier-dev/protocol/auth/recoveryKey';
 
@@ -46,22 +44,4 @@ export function parseBackupSecretKey(formattedKey: string): string {
   } finally {
     result.bytes.fill(0);
   }
-}
-
-/**
- * Validates if a string is a properly formatted secret key
- * @param key - The key to validate (either base64url or formatted)
- * @returns true if valid, false otherwise
- */
-export function isValidSecretKey(key: string): boolean {
-  return isValidRecoveryKey(key);
-}
-
-/**
- * Normalizes a secret key to base64url format
- * @param key - The key in either format
- * @returns Base64url encoded secret key
- */
-export function normalizeSecretKey(key: string): string {
-  return normalizeRecoveryKey(key);
 }

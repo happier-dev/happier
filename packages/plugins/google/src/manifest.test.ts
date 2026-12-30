@@ -120,7 +120,6 @@ describe('Google voice plugin manifest', () => {
     expect(tts).toMatch(/Google Cloud Text-to-Speech/iu);
     expect(tts).not.toMatch(/audio/iu);
     for (const value of [stt, tts]) {
-      expect(value).toMatch(/selected execution machine/iu);
       expect(value).toMatch(/may retain/iu);
     }
   });

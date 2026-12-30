@@ -217,8 +217,8 @@ export function createCuaByoc(native: CuaNativeClient) {
             // invented command flags or rewrites of global cloud connection.
             const created = await native.json(['--embedded', 'sandbox', 'create', launch.nativeImageId, `--on=${launch.cloud}`,
                 `--name=${name}`, '--keep-on-failure'], signal);
-            const bound = await this.recover(launch, recovery.sandboxId, signal, true);
-            return bound.kind === 'bound' ? bound : { kind: 'unknown' as const, recovery,
+            const bound = await this.recover(launch, recovery.sandboxId, signal, true).catch(() => undefined);
+            return bound?.kind === 'bound' ? bound : { kind: 'unknown' as const, recovery,
                 ...(created.kind !== 'success' && created.nativeCause ? { nativeCause: created.nativeCause } : {}) };
         },
         inspect,

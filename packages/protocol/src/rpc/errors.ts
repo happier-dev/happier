@@ -1,5 +1,5 @@
 import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
-import { MachineAvailabilityDiagnosticV1Schema } from '../machines/machineAccessV1.js';
+import { MachineAvailabilityDiagnosticV1Schema, type MachineAvailabilityDiagnosticV1 } from '../machines/machineAccessV1.js';
 import { readFiniteCommandFailureDetailsV1 } from '../actions/operations/finiteCommandFailureV1.js';
 import { SocketRpcAnsweringClientCandidatesV1Schema } from './answeringClient.js';
 import { MachineReachDenialDetailsV1Schema } from '../account/settings/sessionAgentSpawnPolicyV1.js';
@@ -80,6 +80,7 @@ export const RPC_ERROR_MESSAGES = {
   METHOD_NOT_FOUND: 'Method not found',
   FORBIDDEN: 'Forbidden',
   SESSION_MACHINE_CONTROL_UNAVAILABLE: 'Session machine control unavailable',
+  SESSION_RUNNER_ACCESS_REVOKED: 'Access to the temporary computer was withdrawn, and we couldn’t confirm whether the program ended.',
   TEAM_AUTHENTICATION_REQUIRED: 'Team authentication required',
   TEAM_AUTHENTICATION_UNAVAILABLE: 'Team authentication unavailable',
 } as const;
@@ -109,12 +110,22 @@ export function isRpcSessionMachineControlUnavailableError(error: unknown): bool
   return readRpcErrorCode(error) === RPC_ERROR_CODES.SESSION_MACHINE_CONTROL_UNAVAILABLE;
 }
 
+/** Classify a refusal using the Home's decoded Machine availability diagnostic. */
+export function readRpcMachineOfflineRefusal(error: unknown, code: unknown = readRpcErrorCode(error)):
+  Readonly<{ details?: MachineAvailabilityDiagnosticV1 }> | null {
+  if (code !== 'machine_offline' && code !== 'target_unavailable') return null;
+  const details = error && typeof error === 'object' && 'details' in error ? error.details : undefined;
+  const diagnostic = MachineAvailabilityDiagnosticV1Schema.safeParse(details).data;
+  if (diagnostic?.reason === 'machine_offline') return { details: diagnostic };
+  return code === 'machine_offline' ? {} : null;
+}
+
 /** Recognize Home's Machine availability refusal through the validated RPC cause. */
 export function isRpcMachineAdmissionUnavailableError(error: unknown): boolean {
   return error instanceof RpcError && isRpcMachineAdmissionUnavailable(error.rpcErrorCode, error.failureCause);
 }
 
 export function isRpcMachineAdmissionUnavailable(code: unknown, cause: ActionFailureCauseV1 | undefined): boolean {
-  return code === RPC_ERROR_CODES.FORBIDDEN && cause?.phase === 'rpc.admission.machine'
-    && cause.errorCode === 'machine_unavailable';
+  return (code === RPC_ERROR_CODES.FORBIDDEN || code === 'target_unavailable')
+    && cause?.phase === 'rpc.admission.machine' && cause.errorCode === 'machine_unavailable';
 }

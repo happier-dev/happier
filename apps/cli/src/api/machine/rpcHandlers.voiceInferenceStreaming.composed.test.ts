@@ -250,7 +250,7 @@ describe('registerMachineVoiceInferenceStreamingRpcHandlers', () => {
     ))).toMatchObject({ ok: true, finalText: 'heard in order' });
   });
 
-  it('authenticates and drains Voice relay PCM when generic TCP relay is disabled', async () => {
+  it.each([false, true])('authenticates and drains Voice relay PCM with generic TCP disabled (rotated key: %s)', async rotated => {
     const received: Uint8Array[] = [];
     const worker = await createWorker({
       createStreamingTranscriptionSession: async () => ({
@@ -262,7 +262,9 @@ describe('registerMachineVoiceInferenceStreamingRpcHandlers', () => {
     const manager = createRpcHandlerManager();
     const registration = registerMachineVoiceInferenceStreamingRpcHandlers({ rpcHandlerManager: manager, voiceInferenceWorker: worker });
     registrations.push(registration);
-    const keys = tweetnacl.sign.keyPair();
+    const initialKeys = tweetnacl.sign.keyPair();
+    const keys = rotated ? tweetnacl.sign.keyPair() : initialKeys;
+    let activePublicKey = Buffer.from(initialKeys.publicKey).toString('base64url');
     const requestId = 'voice-only-relay';
     const payload: PeerTcpTunnelRelayAuthorizationV2['payload'] = {
       v: 2, grantId: 'voice-grant', accountId: 'voice-account', targetMachineId: 'voice-machine',
@@ -283,13 +285,14 @@ describe('registerMachineVoiceInferenceStreamingRpcHandlers', () => {
       tunnel: { enabled: true, serverRouted: { enabled: false } },
       liveStream: { enabled: true, serverRouted: { enabled: true } },
     } }, capabilities: { machines: { peerMediation: { grantSigningKeys: [{
-      keyId: 'voice-key', publicKey: Buffer.from(keys.publicKey).toString('base64url'), expiresAt: 301000,
+      keyId: 'voice-key', publicKey: activePublicKey, expiresAt: 301000,
     }] } } } });
     let receiveAtDaemon: ((envelope: PeerTcpTunnelRelayEnvelope) => void | Promise<void>) | undefined;
     const clientListeners = new Set<(envelope: PeerTcpTunnelRelayEnvelope) => void>();
     const errors: unknown[] = [];
     const relay = registerMachinePeerTcpTunnelRelayRuntime({
       accountId: payload.accountId, machineId: payload.targetMachineId, serverFeatures: features, nowMs: () => 2000,
+      resolveRelayAuthorizationTrustRoots: () => [{ keyId: 'voice-key', publicKey: activePublicKey, expiresAt: 301000 }],
       voiceBinaryAppendConsumer: registration.appendSttStreamBinaryFrame,
       voiceBinaryTerminalConsumer: registration.cancelSttStreamForTransportLoss,
       eventPort: {
@@ -337,6 +340,7 @@ describe('registerMachineVoiceInferenceStreamingRpcHandlers', () => {
     };
     try {
       expect(relay).not.toBeNull();
+      activePublicKey = Buffer.from(keys.publicKey).toString('base64url');
       const stream = await openPeerTcpTunnelRelayStream({
         scopeUserId: payload.accountId, relaySocketId: payload.relaySocketId,
         open: { v: 1, kind: 'open', tunnelId: payload.tunnelId, targetMachineId: payload.targetMachineId,

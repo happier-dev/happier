@@ -14,7 +14,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { accountSettingsParse, createActionExecutor, createRoleSourceReaderV1, readLegacyRolesV1, encodeV2SessionListCursorV2, buildBackendTargetKeyV2, snapshotSessionRolesAtSpawnV1,
   SessionListQueryV1Schema,
   type ActionExecutorContext, type ActionExecutorDeps, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol';
-import { createSessionNotificationContextFixture, createSessionRecordFixture, createCompactSessionListQueryResponseFixture, createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessRequestFixture, createSessionNotificationContextFixture, createSessionRecordFixture, createCompactSessionListQueryResponseFixture, createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { ACCOUNT_SECURITY_PATH_V1 } from '@happier-dev/protocol/auth/accountSecurity';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -80,7 +80,14 @@ import { hasReceivedWorkflowSessionRoleAuthority } from './sessionRoleRpcOrigin'
 import { unwrapActionResultForRpc } from '@/rpc/handlers/registerActionSpecRpcHandlers';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { encryptSessionPayload, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { buildChildExitBeforeWebhookFailure } from '@/daemon/spawn/childStderrDiagnostic';
+import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
+import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
+import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createAccountScopedCryptoMaterialSnapshotV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol';
 
 const resumeNetwork = vi.hoisted(() => ({ io: vi.fn() }));
@@ -883,6 +890,118 @@ describe('daemon Account Action Session caller context', () => {
     } finally { resumeNetwork.io.mockReset(); fixture.cleanup(); }
   });
 
+  it.each((['plain', 'e2ee'] as const).flatMap(mode =>
+    (['full', 'history_missing', 'late_history_missing', 'late_agent_missing', 'home_refused', 'restricted', 'wrong_session', 'unverified', 'api_key', 'api_key_recorded_machine', 'agent'] as const).map(outcome => ({ mode, outcome }))))(
+    'spends only the exact signed replacement receiver for session.open ($mode, $outcome)', async ({ mode, outcome }) => {
+      const sessionId = 'c111111111111111111111111';
+      const machineId = 'replacement-machine';
+      const installationId = 'replacement-installation';
+      const missingHistory = 'AGENT_RESUME_PROVIDER_STATE_MISSING';
+      const historyRefusal = buildChildExitBeforeWebhookFailure({ pid: 123, code: 1, signal: null,
+        failureCause: { phase: 'client_start', failureReason: 'unclassified_provider_error', code: missingHistory } });
+      const secret = new Uint8Array(32).fill(17);
+      const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+      const credentials: StoredCredentials = { token, encryption: mode === 'e2ee' ? { type: 'legacy', secret } : null };
+      const recordedMachineId = outcome === 'api_key_recorded_machine' ? machineId : 'caller-machine';
+      const metadata = { path: '/repo', machineId: recordedMachineId, flavor: 'claude', claudeSessionId: 'old-conversation' };
+      const fixture = callerSessionFixture('/repo', 0, false, {
+        encryptionMode: mode,
+        machineId: recordedMachineId,
+        metadata: mode === 'e2ee'
+          ? encryptSessionPayload({ ctx: { encryptionVariant: 'legacy', encryptionKey: secret }, payload: metadata }) : JSON.stringify(metadata),
+        ...(outcome === 'api_key_recorded_machine' ? {} : { replacementContinuation: outcome === 'restricted'
+          ? { status: 'restricted' }
+          : { status: 'resume', predecessorMachineId: 'caller-machine', machineId, installationId } }),
+      });
+      const readFixture = fixture.get.getMockImplementation()!;
+      fixture.get.mockImplementation((url, options) => String(url).endsWith('/v1/account/encryption/currentness')
+        ? createAccountEncryptionCurrentnessRequestFixture(credentials)() : readFixture(url, options));
+      const actionId = 'session.open' as const;
+      const serverId = configuration.activeServerId;
+      const target = { kind: 'machine', machineId } as const;
+      const request = { sessionId, serverId, intent: 'resume',
+        resumeRequest: { type: 'resume-session', sessionId, directory: '/repo',
+          backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' } } } as const;
+      const authentication = { kind: 'account', tokenEpoch: 0 } as const;
+      const binding = { accountId: 'owner', authentication, serverIdentityId: 'srv_resume_home', actionId,
+        requestId: 'replacement-resume', target };
+      const material = { type: 'dataKey', machineKey: secret } as const;
+      const envelope = mode === 'plain' ? { v: 1 as const, requestId: binding.requestId, target, input: request }
+        : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+          projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input: request,
+          randomBytes: tweetnacl.randomBytes });
+      const { authentication: _person, ...unsigned } = binding;
+      const signer = outcome.startsWith('api_key')
+        ? { ...unsigned, principalId: 'owner', credentialId: '11111111-1111-4111-8111-111111111111', grant: API_TOKEN_FULL_GRANT_V1 }
+        : outcome === 'agent' ? { ...binding, sessionActionOrigin: { v: 1,
+          caller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 },
+          sourceTurnId: 'agent-turn', callerPermissionMode: null, requestId: binding.requestId }, sessionActionSource: { machineId, installationId } } : binding;
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-root',
+        binding: { ...signer, custodianAccountId: 'owner', accountEncryptionMode: mode, machineId, installationId,
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
+      const installationKey = tweetnacl.sign.keyPair().secretKey;
+      const launched: unknown[] = [];
+      const deps = createCliActionDeps({ ...fixture.params, token, credentials, serverId, serverIdentityId: binding.serverIdentityId,
+        serverHttpBaseUrl: resolveServerHttpBaseUrl(), externalActionMachineInstallationId: installationId,
+        externalActionMachineRequestPrivateKey: installationKey,
+        machineActionDirectTargetTransport: { machineId, invoke: async (method, request) => {
+          launched.push({ method, request });
+          if (method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE) {
+            return outcome === 'late_agent_missing'
+              ? { status: 'error', errorCode: 'agent_cli_missing', errorMessage: 'The Agent is missing', agentId: 'claude' }
+              : { status: 'error', ...historyRefusal };
+          }
+          if (outcome === 'history_missing') return historyRefusal;
+          return outcome.startsWith('late_')
+            ? { type: 'success', spawnNonce: Reflect.get(request as object, 'spawnNonce') ?? 'accepted-nonce', sessionIdStatus: 'pending' }
+            : { type: 'success', sessionId };
+        } },
+      });
+      try {
+        const machineAdmission = { actorAccountId: 'owner', custodianAccountId: 'owner', role: 'manage',
+          machineId, installationId, encryptionMode: mode } as const;
+        if (outcome === 'full' || outcome === 'history_missing' || outcome.startsWith('late_') || outcome === 'home_refused') {
+          const dispatched = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization,
+            surface: 'ui', principal: { accountId: 'owner', authentication, authority: 'present_user' },
+            currentServerId: serverId, currentAccountId: 'owner', currentMachineId: machineId,
+            currentInstallationId: installationId, externalActionMachineRequestPrivateKey: installationKey,
+            receivingCustody: { ...testAccountActionCustody, readInstalledAccountKeys: async () => credentials },
+            resolveEncryption: async () => ({ serverIdentityId: binding.serverIdentityId, material,
+              accountContentEncryption: credentials.encryption ?? undefined }),
+            machineAdmission, executor: createActionExecutor(deps),
+            verifyExecutionAuthorization: async ({ target }) => target.kind === 'machine'
+              || outcome !== 'home_refused' && target.sessionId === sessionId,
+            resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
+          });
+          if (dispatched.kind !== 'response') throw new Error(JSON.stringify(dispatched));
+          const result = dispatched.response.v === 2 && envelope.v === 2
+            ? openExternalActionResponseV2({ envelope: dispatched.response, request: envelope, binding, material })
+            : dispatched.response.v === 1 ? dispatched.response.execution : null;
+          if (outcome === 'home_refused') {
+            expect(result).toMatchObject({ ok: false, errorCode: 'not_authenticated', effectAttempted: false });
+            expect(launched).toEqual([]);
+            return;
+          }
+          expect(result, JSON.stringify(result)).toMatchObject(outcome === 'full'
+            ? { ok: true, result: { status: 'opened', sessionId } }
+            : { ok: false, errorCode: outcome === 'late_agent_missing' ? 'agent_cli_missing' : missingHistory });
+          expect(launched).toMatchObject([{ method: 'spawn-happy-session', request: { type: 'resume-session', sessionId } },
+            ...(outcome.startsWith('late_') ? [{ method: RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE,
+              request: { spawnNonce: expect.stringMatching(/^.+$/) } }] : [])]);
+          return;
+        }
+        const result = await deps.sessionOpen!({ ...request, actionRequestId: binding.requestId },
+          { surface: 'ui', authority: signer === binding ? 'present_user' : 'account_automation', actionRequestId: binding.requestId,
+          externalActionExecutionAuthorization: authorization,
+          externalActionTarget: { kind: 'session', sessionId: outcome === 'wrong_session' ? 'another-session' : sessionId },
+          machineAdmission,
+          ...(outcome === 'unverified' ? {} : { verifiedExternalActionRequester: { authorization, isCurrent: async () => true } }),
+        });
+        expect(result).toMatchObject({ ok: false });
+        expect(launched).toEqual([]);
+      } finally { fixture.cleanup(); }
+    });
+
   it.each(['report_foreign_workspace', 'person_selected_workspace', 'automation_uses_recorded_workspace'] as const)(
     'keeps the native workspace authority for exact session.open resume (%s)', async outcome => {
       const recordedDirectory = 'C:\\Users\\me\\work';
@@ -1250,8 +1369,8 @@ describe('daemon Account Action Session caller context', () => {
       fixture.cleanup();
     }
   });
-  it.each(['bound', 'bound-external', 'global-source', 'live-birth'] as const)('queries active and archived reports concurrently before copying the complete ordered snapshot (%s)', async route => {
-    const bound = route === 'bound' || route === 'bound-external';
+  it.each(['bound', 'bound-unselected', 'bound-external', 'global-source', 'live-birth'] as const)('queries active and archived reports concurrently before copying the complete ordered snapshot (%s)', async route => {
+    const bound = route === 'bound' || route === 'bound-unselected' || route === 'bound-external';
     resetActiveAccountSettingsSnapshotForTests();
     const accountId = 'report-query-owner';
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
@@ -1276,11 +1395,12 @@ describe('daemon Account Action Session caller context', () => {
       // The external Agent is physically admitted through the same runtime catalog as built-ins.
       backendTarget = { kind: 'agent', identity: { pluginId: manifest.id, localId: 'novel-native-agent' } };
     }
-    const metadata = createTestMetadata({ machineId: 'report-machine',
+    let metadata = createTestMetadata({ machineId: 'report-machine',
       flavor: 'codex',
       modelSelectionIntentV1: { v: 1, selection: { agentTargetKey: buildBackendTargetKeyV2(backendTarget),
         providerConnectionId: null, modelId: 'lead-model' }, updatedAt: 1 },
-      work: { sessionRolesV1: { roleId: 'builder', overrides: {}, sessionRoles: {}, notes: 'Release checklist' } } });
+      work: { sessionRolesV1: { ...(route === 'bound-unselected' ? {} : { roleId: 'builder' }),
+        overrides: {}, sessionRoles: {}, notes: 'Release checklist' } } });
     const childMetadata = new Map(children.map(id => [id, createTestMetadata({ flavor: 'claude' })]));
     const rawSettings = { workDepthLimit: 7, actionsSettingsV1: { v: 1, actions: {},
       approvalWaivedSurfaces: { 'session.roles.apply_to_reports': ['agent'] } } };
@@ -1359,6 +1479,7 @@ describe('daemon Account Action Session caller context', () => {
     });
     const managers = new Map(children.map(id => [id, new RpcHandlerManager({ scopePrefix: id, encryptionMode: 'plain', logger: () => {} })]));
     let misbindRecipient = false;
+    let replayReportCopy: (() => Promise<unknown>) | undefined;
     const liveRoles = createSessionRoleContext({ readMetadata: () => metadata, readOrganization: async () => ({}),
       readRoleSources: sources, readAccountRoleOverrides: () => ({ status: 'ready', overrides: {} }),
       readAppliedChildSelection: () => ({ status: 'applied', backendTarget, modelId: 'lead-applied-model', connectedServices: null }),
@@ -1372,8 +1493,10 @@ describe('daemon Account Action Session caller context', () => {
       sessionActionRpcTransport: async request => {
         const manager = managers.get(request.sessionId);
         if (!manager) throw new Error('Unexpected report recipient');
-        return await manager.handleRequest({ method: `${misbindRecipient ? 'wrong-session' : request.sessionId}:${request.method}`, params: request.input,
+        const deliver = () => manager.handleRequest({ method: `${misbindRecipient ? 'wrong-session' : request.sessionId}:${request.method}`, params: request.input,
           callerAuthority: 'account_automation', sessionActionOrigin: request.origin });
+        replayReportCopy ??= deliver;
+        return await deliver();
       } });
     const deps = baseDeps;
     const unexpectedTranscriptWrite = async (): Promise<never> => { throw new Error('Unexpected transcript write'); };
@@ -1434,6 +1557,17 @@ describe('daemon Account Action Session caller context', () => {
           ...context, agentStartContext: { ...agentStartContext, caller: { ...agentStartContext.caller, sessionId: 'another-lead' } },
         })).toMatchObject({ ok: false });
         expect(writes).toEqual(beforeRefusal);
+      }
+      if (route === 'bound-unselected') {
+        if (!replayReportCopy) throw new Error('Missing report copy');
+        const unselected = metadata;
+        metadata = { ...unselected, workspaceWrites: 'deny' };
+        expect(await replayReportCopy()).toMatchObject({ errorCode: 'role_policy_denied' });
+        metadata = { ...unselected, work: { sessionRolesV1: {
+          roleId: 'missing-role', overrides: {}, sessionRoles: {}, notes: 'Release checklist',
+        } } };
+        expect(await replayReportCopy()).toMatchObject({ errorCode: 'target_unavailable' });
+        metadata = unselected;
       }
       misbindRecipient = true;
       expect(await createActionExecutor(deps).execute('session.roles.apply_to_reports', { sessionId: lead }, context))
@@ -1875,6 +2009,26 @@ describe('daemon Account Action Session caller context', () => {
         callerPermissionMode: 'default' })).resolves.toMatchObject({
           baseline: { configuration: { modelSelection: { modelId: 'applied-model' } } } });
       expect(waits).toEqual([caller.signal]);
+    } finally { cleanup(); }
+  });
+
+  it("lets the Agent start a Run on its Session's directly shared model, and nothing else", async () => {
+    const { params, sessionId, metadata, cleanup } = callerSessionFixture();
+    const teamCredentialModel = { kind: 'team_credential_provider_model' as const, resourceId: 'shared-model', teamId: 'team', expectedResourceRevision: 3,
+      agentTargetKey: buildBackendTargetKeyV2(metadata.backendTarget), modelId: 'team-model', deliveryMode: 'direct' as const };
+    try {
+      const deps = createCliActionDeps({ ...params, sessionId, getCurrentSessionMetadata: () => metadata,
+        rawSession: { path: metadata.path, machineId: metadata.machineId, workDepth: 2 },
+        getCurrentSessionBackendTarget: () => metadata.backendTarget,
+        getCurrentAppliedChildSelection: options => options?.includeDirectTeamModel ? { status: 'applied', backendTarget: metadata.backendTarget,
+          modelId: 'team-model', teamCredentialModel, connectedServices: null } : { status: 'unavailable', reason: 'direct_custody' },
+      }, () => ({ agentsBackendsList: async () => ({ items: [] }) }));
+      const context: ActionExecutorContext = { surface: 'agent', actionCaller: { kind: 'session', sessionId, starterDepth: 2, turnDepth: 3 },
+        defaultSessionId: sessionId, callerPermissionMode: 'default' };
+      const run = await deps.resolveAgentStartContext?.(context, { purpose: 'attached_execution_run' });
+      expect(run).toMatchObject({ baseline: { configuration: expect.anything() } });
+      expect(run && 'baseline' in run ? run.baseline : {}).not.toHaveProperty('directParentCustody');
+      await expect(deps.resolveAgentStartContext?.(context)).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_child_choice_required' });
     } finally { cleanup(); }
   });
 

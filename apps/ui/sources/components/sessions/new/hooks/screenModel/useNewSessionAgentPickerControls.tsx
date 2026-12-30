@@ -61,6 +61,8 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
     selectedBackendEntry: ResolvedBackendCatalogEntry | null;
     selectedBackendTargetKey: string;
     selectedRuntimeDescriptor?: RuntimeDescriptorV1 | null;
+    allowSelectedAutomaticModel?: boolean;
+    selectedModelDiscovery?: NewSessionEngineOptionDetailProps['modelDiscovery'];
     setBackendTarget: React.Dispatch<React.SetStateAction<PersistedBackendTargetRefV2>>;
     modelMode: ModelMode;
     modelSelection?: Parameters<typeof useNewSessionAgentPickerEngineSelectionState>[0]['modelSelection'];
@@ -187,20 +189,18 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         settingsScope,
     ]);
 
-    const handleSelectFavoriteModel = React.useCallback((
-        entry: ResolvedBackendCatalogEntry,
-        modelSelection: SessionModelSelectionV1,
-        configOverrides?: Readonly<Record<string, string>>,
+    const handleSelectFavoriteModel = React.useCallback<NonNullable<Parameters<typeof buildNewSessionAgentPickerOptions>[0]['onSelectFavoriteModel']>>((
+        entry, modelSelection, configOverrides, connectedAccountBinding,
     ) => {
-        params.teamModels?.onSelectOtherModel();
         const nextSelection = {
             ...getEngineSelectionForTargetKey(entry.backendTargetKey),
             modelId: modelSelection.ref.modelId,
             modelSelection,
+            ...(connectedAccountBinding ? { connectedAccountBinding } : {}),
             ...(configOverrides ? { configOverrides } : {}),
         };
-        selectEngineSelection(entry, nextSelection);
-    }, [getEngineSelectionForTargetKey, params.teamModels, selectEngineSelection]);
+        return selectEngineSelection(entry, nextSelection);
+    }, [getEngineSelectionForTargetKey, selectEngineSelection]);
 
     const handleSelectFavoriteModelOptionValue = React.useCallback((
         entry: ResolvedBackendCatalogEntry,
@@ -208,7 +208,6 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         configId: string,
         valueId: string,
     ) => {
-        params.teamModels?.onSelectOtherModel();
         const currentSelection = getEngineSelectionForTargetKey(entry.backendTargetKey);
         selectEngineSelection(entry, {
             ...currentSelection,
@@ -221,7 +220,6 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         });
     }, [
         getEngineSelectionForTargetKey,
-        params.teamModels,
         selectEngineSelection,
     ]);
 
@@ -267,6 +265,8 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         selectedPath: params.selectedPath,
         selectedBackendTargetKey,
         selectedRuntimeDescriptor: params.selectedRuntimeDescriptor,
+        allowSelectedAutomaticModel: params.allowSelectedAutomaticModel,
+        selectedModelDiscovery: params.selectedModelDiscovery,
         selectedModelId: String(params.modelMode),
         selectedModelSelection: params.modelSelection ?? null,
         refreshProbe: params.refreshProbe,
@@ -329,6 +329,8 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         params.includeSelectedConfiguredDefaultModel,
         params.selectedConnectedServices,
         params.selectedRuntimeDescriptor,
+        params.allowSelectedAutomaticModel,
+        params.selectedModelDiscovery,
         params.refreshProbe,
         params.resolvedBackendEntries,
         params.machineAllowedAgentIds,

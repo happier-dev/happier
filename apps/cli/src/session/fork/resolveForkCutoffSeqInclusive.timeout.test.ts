@@ -51,7 +51,7 @@ describe('resolveForkCutoffSeqInclusive timeouts', () => {
     await resolveForkCutoffSeqInclusive({
       credentials,
       parentSessionId: 'sess_parent_1',
-      parentRawSession: { encryptionMode: 'plain', dataEncryptionKey: null },
+      parentCrypto: { mode: 'plain', ctx: null },
       targetSeqInclusive: 1,
     });
 
@@ -76,13 +76,59 @@ describe('resolveForkCutoffSeqInclusive timeouts', () => {
       resolveForkCutoffSeqInclusive({
         credentials,
         parentSessionId: 'sess_parent_1',
-        parentRawSession: { encryptionMode: 'plain', dataEncryptionKey: null },
+        parentCrypto: { mode: 'plain', ctx: null },
         targetSeqInclusive: 1,
       }),
     ).rejects.toMatchObject({
       name: 'HttpStatusError',
       response: { status: 403 },
     } satisfies Partial<HttpStatusError>);
+  });
+
+  it.each(['attachment', 'unavailable'] as const)('resolves a later user fork with an %s first prompt', async firstPrompt => {
+    process.env.HAPPIER_SERVER_URL = 'http://server.example.test';
+    const selected = {
+      id: 'later', seq: 3, createdAt: 30, localId: 'later-prompt', sidechainId: null,
+      content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Continue the review' } } },
+    };
+    const first = {
+      id: 'first', seq: 1, createdAt: 10, localId: 'first-prompt', sidechainId: null,
+      content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: '' },
+        meta: { happierStructuredInputV1: { v: 1, composerAttachments: [{
+          v: 1, instanceId: 'review-instance', attachment: { pluginId: 'acme.review-comments', localId: 'review-comment' },
+          key: 'review-42', value: { reviewId: '42' }, presentation: { label: 'Review #42', typeLabel: 'Review comment' },
+        }] } },
+      } },
+    };
+    const request = respondFromHome(200, {
+      messages: [first], hasMore: true, nextAfterSeq: 1, nextBeforeSeq: null,
+    });
+    request.mockImplementationOnce(async config => ({
+      status: 200, statusText: '', headers: {}, config, data: { messages: [selected] },
+    }));
+    if (firstPrompt === 'unavailable') {
+      request.mockImplementationOnce(async config => ({
+        status: 503, statusText: '', headers: {}, config,
+        data: { error: 'session_transcript_stored_content_unavailable' },
+      }));
+    }
+
+    const { resolveForkCutoffSeqInclusive } = await import('./resolveForkCutoffSeqInclusive');
+    const result = resolveForkCutoffSeqInclusive({
+      credentials: { token: 't', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
+      parentSessionId: 'sess_parent_1',
+      parentCrypto: { mode: 'plain', ctx: null },
+      targetSeqInclusive: 3,
+    });
+    if (firstPrompt === 'unavailable') {
+      await expect(result).rejects.toMatchObject({
+        code: 'session_transcript_stored_content_unavailable', response: { status: 503 },
+      });
+    } else {
+      await expect(result).resolves.toEqual({
+        cutoffSeqInclusive: 2, draftPrompt: { text: 'Continue the review', sourceMessageId: 'later' },
+      });
+    }
   });
 
   it('preserves the typed stored-content-unavailable response', async () => {
@@ -100,7 +146,7 @@ describe('resolveForkCutoffSeqInclusive timeouts', () => {
     await expect(resolveForkCutoffSeqInclusive({
       credentials,
       parentSessionId: 'sess_parent_1',
-      parentRawSession: { encryptionMode: 'plain', dataEncryptionKey: null },
+      parentCrypto: { mode: 'plain', ctx: null },
       targetSeqInclusive: 1,
     })).rejects.toMatchObject({
       code: 'session_transcript_stored_content_unavailable',

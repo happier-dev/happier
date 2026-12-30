@@ -1,8 +1,6 @@
 import * as React from 'react';
-import type {
-    LegacyProfileMigrationConflictResolutionV1} from '@happier-dev/protocol/providers/migrations/conflictsV1';
-import type {
-    ProviderErrorV1} from '@happier-dev/protocol/providers/errors';
+import type { LegacyProfileMigrationConflictResolutionV1 } from '@happier-dev/protocol/providers/migrations/conflictsV1';
+import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type {
     ProviderSettingsMigrationPendingConflictV1,
 } from '@happier-dev/protocol/providers/settings/v1';
@@ -28,16 +26,67 @@ const conflictTitleKey = (kind: ProviderSettingsMigrationPendingConflictV1['kind
     }
 };
 
-export const LegacyProfileMigrationConflictReview = React.memo(function LegacyProfileMigrationConflictReview(props: Readonly<{
+type ReviewProps = Readonly<{
     profileName: string;
     conflict: ProviderSettingsMigrationPendingConflictV1;
     machineId: string;
     serverId: string | null;
     onConfirmed: (settingsVersion: number) => Promise<void>;
     onClose: () => void;
-}>) {
+}>;
+
+export const LegacyProfileMigrationConflictReview = React.memo(function LegacyProfileMigrationConflictReview(props: ReviewProps) {
+    return <MachineConflictReview key={JSON.stringify([props.serverId, props.machineId, props.conflict.sourceProfileId])} {...props} />;
+});
+
+function MachineConflictReview(props: ReviewProps) {
+    const { machineId, serverId, conflict: { sourceProfileId } } = props;
     const initiatingLifetime = React.useRef(captureActiveServerAccountScopeLifetime()).current;
-    const { confirmLegacyProfileMigrationConflict } = useProviderActionClient(props.serverId, initiatingLifetime);
+    const { previewLegacyProfileMigration, confirmLegacyProfileMigrationConflict, ready } = useProviderActionClient(serverId, initiatingLifetime);
+    const [preview, setPreview] = React.useState<ProviderSettingsMigrationPendingConflictV1 | ProviderErrorV1 | null>(null);
+    const [attempt, retryPreview] = React.useReducer((value: number) => value + 1, 0);
+    React.useEffect(() => {
+        const controller = new AbortController();
+        setPreview(null);
+        if (!ready && initiatingLifetime?.isCurrent()) return;
+        void previewLegacyProfileMigration({ serverId, request: { machineId, sourceProfileId } }, { signal: controller.signal }).then(
+            (result) => {
+                if (controller.signal.aborted) return;
+                setPreview(result.status === 'error' ? result.error : 'conflict' in result && result.conflict.sourceProfileId === sourceProfileId
+                    ? result.conflict
+                    : createProviderErrorV1('provider_settings_invalid', { machineId, sourceProfileId }));
+            },
+            (error) => {
+                if (!controller.signal.aborted) setPreview(providerErrorFromRpcFailure(error, { machineId, sourceProfileId }));
+            },
+        );
+        return () => controller.abort();
+    }, [attempt, initiatingLifetime, machineId, previewLegacyProfileMigration, ready, serverId, sourceProfileId]);
+
+    if (preview && 'candidateFingerprint' in preview) {
+        return <ConfirmMachineConflict
+            key={preview.candidateFingerprint}
+            {...props}
+            conflict={preview}
+            initiatingLifetime={initiatingLifetime}
+            confirmLegacyProfileMigrationConflict={confirmLegacyProfileMigrationConflict}
+        />;
+    }
+    return <ItemList style={{ paddingTop: 0 }}>
+        <ItemGroup title={t('settingsProviders.migration.conflictReviewTitle')}>
+            {preview
+                ? <ProviderErrorItems error={preview} retry={retryPreview} />
+                : <Item mode="info" title={t('common.loading')} loading showChevron={false} />}
+            <Item title={t('common.cancel')} onPress={props.onClose} />
+        </ItemGroup>
+    </ItemList>;
+}
+
+function ConfirmMachineConflict(props: ReviewProps & Readonly<{
+    initiatingLifetime: ReturnType<typeof captureActiveServerAccountScopeLifetime>;
+    confirmLegacyProfileMigrationConflict: ReturnType<typeof useProviderActionClient>['confirmLegacyProfileMigrationConflict'];
+}>) {
+    const { initiatingLifetime, confirmLegacyProfileMigrationConflict } = props;
     const newConnectionId = React.useRef(ProviderConnectionIdSchema.parse(`pc_${randomUUID()}`)).current;
     const [displayName, setDisplayName] = React.useState(props.profileName);
     const [pendingDecision, setPendingDecision] = React.useState<'keep_existing' | 'create_named' | null>(null);
@@ -85,7 +134,7 @@ export const LegacyProfileMigrationConflictReview = React.memo(function LegacyPr
                         expectedCandidateFingerprint: props.conflict.candidateFingerprint,
                         decision,
                     },
-                });
+                }, { presentUserConfirmation: { actionId: 'launch_profiles.legacy.resolve_conflict' } });
             } catch (caught) {
                 const error = providerErrorFromRpcFailure(caught, {
                     machineId: props.machineId,
@@ -198,4 +247,4 @@ export const LegacyProfileMigrationConflictReview = React.memo(function LegacyPr
             <Item title={t('common.cancel')} disabled={pendingDecision !== null} onPress={props.onClose} />
         </ItemGroup>
     </ItemList>;
-});
+}

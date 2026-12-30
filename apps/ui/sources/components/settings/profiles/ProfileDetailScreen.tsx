@@ -4,20 +4,23 @@ import { useLocalSearchParams, useNavigation, useRouter } from '@/components/app
 import { StyleSheet } from 'react-native-unistyles';
 import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readLaunchProfileArtifactV1 } from '@happier-dev/protocol/launchProfiles/launchProfileArtifactV1';
-import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
+import { getProfileDefaultBackendTarget } from '@happier-dev/protocol/profiles/profileCompatibility';
+import { DEFAULT_SESSION_PRESET_ID, readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
 import { isLaunchProfileV2, type AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { ProfileLegacyCloneSourceV1, ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
+import { MissingRegistryAgentNotice } from '@/components/settings/agents/add/MissingRegistryAgentNotice';
 import { LaunchProfileEditForm } from '@/components/profiles/edit';
 import { ArtifactCreateOwnerField } from '@/components/artifacts/owner/ArtifactCreateOwnerField';
 import { collectPresetTeamReferencesV1 } from '@happier-dev/protocol/artifacts/teamArtifactReferenceV1';
 import { prepareTeamArtifactDraft } from '@/components/artifacts/owner/prepareTeamArtifactDraft';
-import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
 import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
 import { isBuiltInLaunchProfile } from '@/components/profiles/edit/launchProfileSave';
+import { useRoleCatalogEntry } from '@/components/roles/catalog/useRoleCatalog';
+import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import {
     isLaunchProfileSaveConflict,
     promptLaunchProfileUnsavedChanges,
@@ -30,10 +33,13 @@ import { LegacyProfileMigrationConflictFlow } from '@/components/profiles/migrat
 import { LegacyProfileMigrationFlow } from '@/components/profiles/migration/LegacyProfileMigrationFlow';
 import { resolveProfileMigrationConflict } from '@/components/profiles/migration/status';
 import { useSetupPlacementMachineMissing } from '@/components/profiles/edit/SlimProfilePlacementFields';
-import type { PresetIdentityEditor } from '@/components/profiles/edit/SlimProfileEditForm';
+import type { AcknowledgePresetSave, PresetIdentityEditor } from '@/components/profiles/edit/SlimProfileEditForm';
+import { describeCrewUsage } from '@/components/settings/crews/crewRowPresentation';
+import { useCrewCollection, useScopedCrewActions } from '@/components/settings/crews/useCrewCollection';
 import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
 import { useProfilesListModel } from '@/components/profiles/useProfilesListModel';
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
+import { presentDocumentShareActionFailure } from '@/components/sharing/documents/useDocumentShareController';
 import { PageHeader, PageHeaderActionButton, type PageHeaderMetaFact } from '@/components/ui/layout/PageHeader';
 import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { useNewSessionEntryRouter } from '@/components/sessions/new/navigation/newSessionEntry';
@@ -56,6 +62,7 @@ import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { teamSharedKindPath } from '@/components/settings/teams/teamsRoutes';
 import { getProfileCatalogSnapshot } from '@/sync/store/settings/profileCatalogSnapshot';
 import { useProfileCatalogSelection } from '@/sync/store/useProfileCatalog';
+import { presentArtifactGone, type LockedArtifactPresentation } from '@/components/artifacts/presentLockedArtifact';
 import { useLockedPresetReference } from '@/hooks/projects/useProjectCrewReferences';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { refreshProfileCatalog } from '@/sync/engine/settings/profileCatalogEngine';
@@ -64,6 +71,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { t } from '@/text';
 import { publishLaunchProfileForShare } from './publishLaunchProfileForShare';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -74,11 +82,13 @@ import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 
-import { copySessionPreset } from './copySessionPreset';
+import { showSessionPresetCopyTo } from './copySessionPreset';
 import { openProfileCollectionHref } from './ProfileCollectionList';
 import { newProfileRoute, PROFILES_COLLECTION_ROOT, profileRoute } from './profileCollectionRoutes';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { useProfilesCollection, useSavedPresetOffline, type ProfilesCollection } from './useProfilesCollection';
+import { StaysBehindNotice } from '@/components/profiles/StaysBehindNotice';
+import type { PortableStartOmissionV1 } from '@happier-dev/protocol/artifacts/portableStartArtifactsV1';
 import { LaunchProfileSaveNotice } from './LaunchProfileSaveNotice';
 import { registerMountedProfileDraft } from './profileEditorActionRuntime';
 import { createHappierCollectionDraftTitleStore, type HappierCollectionDraftTitleStore } from '@happier-dev/plugin-ui/presentation';
@@ -86,7 +96,7 @@ import { createHappierCollectionDraftTitleStore, type HappierCollectionDraftTitl
 export type ProfileDetailTarget =
     | Readonly<{ kind: 'profile'; profileId: string }>
     | Readonly<{ kind: 'draft'; cloneFrom: string | null; fromDraftId?: string | null; fromDraftScope?: ServerAccountScope | null;
-        fromTeam?: TeamAddress | null }>;
+        fromSessionId?: string | null; fromTeam?: TeamAddress | null }>;
 
 type MigrationView = 'review' | 'conflict' | null;
 
@@ -111,7 +121,7 @@ async function publishProfileOrExplain(
             ]);
             return null;
         case 'failed':
-            Modal.alert(t('roles.profiles.shareFailedTitle'));
+            Modal.alert(t('roles.profiles.shareFailedTitle'), presentDocumentShareActionFailure(publication.failure).message);
             return null;
     }
 }
@@ -166,16 +176,18 @@ function EditableProfileDetailScreen(props: ProfileDetailScreenProps) {
     const router = useRouter();
     const { target } = props;
     const fromDraftId = target.kind === 'draft' ? target.fromDraftId : null;
+    const fromSessionId = target.kind === 'draft' ? target.fromSessionId : null;
     const fromTeam = target.kind === 'draft' ? target.fromTeam : null;
+    const addressedDraft = Boolean(fromDraftId || fromSessionId || fromTeam);
     const teamReturnHref = fromTeam ? teamSharedKindPath(fromTeam, 'presets') : undefined;
-    const focusedScope = useAccountSettingsScope(!fromDraftId && !fromTeam);
-    const fromDraftScope = target.kind === 'draft' && fromDraftId ? target.fromDraftScope : null;
+    const focusedScope = useAccountSettingsScope(!addressedDraft);
+    const fromDraftScope = target.kind === 'draft' ? target.fromDraftScope : null;
     const addressedServerId = fromDraftScope?.serverId ?? fromTeam?.serverId;
     const { resolution, binding } = useServerCredentialAccountScopeBinding(addressedServerId);
     const credentialLifetime = binding && (fromTeam || areServerAccountScopesEqual(binding.scope, fromDraftScope)) ? binding : null;
-    const scope = fromDraftId || fromTeam ? credentialLifetime?.scope ?? null : focusedScope;
+    const scope = addressedDraft ? credentialLifetime?.scope ?? null : focusedScope;
     const sourceId = target.kind === 'draft' ? target.cloneFrom : target.profileId;
-    const { draft, discard } = useLaunchProfileEditorDraft({ enabled: true, fromDraftId, scope,
+    const { draft, discard, retrySession } = useLaunchProfileEditorDraft({ enabled: true, fromDraftId, fromSessionId, scope,
         cloneFrom: sourceId, saveAsBuiltin: target.kind === 'profile' });
     const saved = target.kind === 'profile' ? collection.resolveProfile(target.profileId) : null;
     const [dirtyProfile, setDirtyProfile] = React.useState<{ profile: AiLaunchProfile; scope: ServerAccountScope | null } | null>(null);
@@ -188,7 +200,7 @@ function EditableProfileDetailScreen(props: ProfileDetailScreenProps) {
     }, [scope]);
     const reading = draft.status === 'loading' || (target.kind === 'profile' && collection.isInitialLoading);
     const locked = useLockedPresetReference(scope, sourceId !== null && !profile && !reading && draft.status !== 'migration');
-    if ((fromDraftId || fromTeam) && !credentialLifetime && (!addressedServerId || resolution.kind !== 'resolving')) {
+    if (addressedDraft && !credentialLifetime && (!addressedServerId || resolution.kind !== 'resolving')) {
         return <ProfileReadRefusal reason="action_account_scope_changed" backHref={teamReturnHref} />;
     }
     if (draft.status === 'migration') {
@@ -208,8 +220,12 @@ function EditableProfileDetailScreen(props: ProfileDetailScreenProps) {
             <SurfaceStateCard testID="settings.profiles.detail.locked" kind="warning" size="page"
             title={locked.title} reason={locked.body}
             action={scope ? { label: t('common.retry'), onPress: () => refreshProfileCatalog(scope) } : undefined} /></ItemList>;
-        return <ProfileReadRefusal reason={draft.status === 'unavailable' ? draft.reason : undefined}
-            backHref={teamReturnHref} onRetry={scope ? () => refreshProfileCatalog(scope) : undefined} />;
+        const reason = draft.status === 'unavailable' ? draft.reason : undefined;
+        return <ProfileReadRefusal reason={reason}
+            copy={reason === 'session-start-unavailable' ? { title: t('profilesPage.readFailedTitle'), body: t('crews.useAgainPresetUnavailable') }
+                : target.kind === 'profile' && reason === 'profile-not-found' ? presentArtifactGone() : undefined}
+            backHref={teamReturnHref} onRetry={!scope || reason === 'session-start-unavailable' ? undefined
+                : reason === 'session-unavailable' ? async () => retrySession() : () => refreshProfileCatalog(scope)} />;
     }
     return <ProfileDetail key={profile.id} profile={profile} isDraft={draft.status === 'ready'}
         isDirty={dirtyProfile?.profile.id === profile.id && areServerAccountScopesEqual(dirtyProfile.scope, scope)}
@@ -217,6 +233,8 @@ function EditableProfileDetailScreen(props: ProfileDetailScreenProps) {
         draftSecretBindings={draft.status === 'ready' ? draft.secretBindings : undefined}
         folderChanged={draft.status === 'ready' && draft.folderChanged}
         sourcePresetName={draft.status === 'ready' ? draft.sourcePresetName : undefined}
+        staysBehind={draft.status === 'ready' ? draft.removed : undefined}
+        fromSession={draft.status === 'ready' ? draft.fromSession : undefined}
         legacyCloneSource={draft.status === 'ready' ? draft.legacyCloneSource : undefined}
         collection={collection} onDiscardDraft={discard} fromDraftId={fromDraftId} credentialLifetime={credentialLifetime}
         fromTeamId={fromTeam?.teamId} teamReturnHref={teamReturnHref}
@@ -225,14 +243,19 @@ function EditableProfileDetailScreen(props: ProfileDetailScreenProps) {
 
 function BuiltInPresetDetail({ profile }: Readonly<{ profile: NonNullable<ReturnType<typeof readBuiltInSessionPreset>> }>) {
     const router = useRouter();
+    const roleId = profile.startsAs?.kind === 'role' ? profile.startsAs.roleId : null;
+    const role = useRoleCatalogEntry(roleId).entry?.role;
+    const startsAs = role ? roleDisplayName(role) : null;
     const toolCalls = transcriptToolCallsOptionsWithDefault().find(option => option.id === (profile.toolCalls ?? 'default'));
     return <ItemList>
         <PageHeader testID="settings.profiles.detail.header" alwaysShowTitle
             title={profile.name}
+            description={t(profile.id === DEFAULT_SESSION_PRESET_ID ? 'profilesPage.builtInCodeDescription' : 'profilesPage.builtInWorkDescription')}
             leading={<PageHeaderMarkSlot><ProfileCompatibilityIcon profile={{ compatibility: {}, compatibilityByTargetKey: profile.compatibilityByTargetKey, isBuiltIn: true }} size={22} /></PageHeaderMarkSlot>}
             primaryAction={{ testID: 'settings.profiles.detail.duplicate', title: t('profiles.actions.duplicateProfile'),
                 onPress: () => openProfileCollectionHref(router, newProfileRoute(profile.id), true, 'ProfileDetail.duplicate') }} />
         <ItemGroup>
+            {startsAs ? <Item title={t('profilesPage.startsAsSection')} detail={startsAs} showChevron={false} mode="info" /> : null}
             {profile.placement && typeof profile.placement === 'object' && 'kind' in profile.placement && profile.placement.kind === 'managed'
                 ? <Item title={t('workflows.page.sections.whereTitle')} detail={t('newSession.folder.noFolder')} showChevron={false} mode="info" /> : null}
             {toolCalls ? <Item title={t('session.toolCallActions.title')} detail={toolCalls.label} showChevron={false} mode="info" /> : null}
@@ -242,6 +265,7 @@ function BuiltInPresetDetail({ profile }: Readonly<{ profile: NonNullable<Return
 
 const ProfileReadRefusal = React.memo(function ProfileReadRefusal(props: Readonly<{
     reason?: string;
+    copy?: LockedArtifactPresentation;
     backHref?: string;
     onRetry?: () => Promise<void>;
 }>) {
@@ -249,12 +273,14 @@ const ProfileReadRefusal = React.memo(function ProfileReadRefusal(props: Readonl
     const missing = props.reason === undefined || props.reason === 'profile-not-found';
     return (
         <ItemList>
+            {props.copy ? <PageHeader title={t('artifacts.teamReferences.kinds.preset')} alwaysShowTitle /> : null}
             <SurfaceStateCard
+                {...(props.copy ? { iconName: 'flag' as const } : {})}
                 testID={missing ? 'settings.profiles.detail.notFound' : 'settings.profiles.detail.unavailable'}
                 kind="unavailable"
-                title={t(missing ? 'profilesPage.notFoundTitle' : 'profilesPage.readFailedTitle')}
-                reason={t(missing ? 'profilesPage.notFoundDescription' : 'profilesPage.readFailedDescription')}
-                diagnosticCode={props.reason}
+                title={props.copy?.title ?? t(missing ? 'profilesPage.notFoundTitle' : 'profilesPage.readFailedTitle')}
+                reason={props.copy?.body ?? t(missing ? 'profilesPage.notFoundDescription' : 'profilesPage.readFailedDescription')}
+                diagnosticCode={props.copy ? undefined : props.reason}
                 action={!missing && props.onRetry ? { label: t('common.retry'), onPress: props.onRetry } : {
                     label: props.backHref ? t('common.back') : t('profilesPage.backToProfiles'),
                     onPress: () => openProfileCollectionHref(router, props.backHref ?? PROFILES_COLLECTION_ROOT, true, 'ProfileReadRefusal.back'),
@@ -273,6 +299,10 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
     draftSecretBindings?: ProfileRecordV1['secretBindings'];
     folderChanged?: boolean;
     sourcePresetName?: string;
+    /** What a draft made from a Session left with it. */
+    staysBehind?: readonly PortableStartOmissionV1[];
+    /** The Session a draft was made from. */
+    fromSession?: Readonly<{ sessionId: string; name: string }>;
     legacyCloneSource?: ProfileLegacyCloneSourceV1;
     collection: ProfilesCollection;
     onDiscardDraft(): void;
@@ -291,22 +321,28 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
     const storedArtifact = useProfileCatalogSelection(profile.artifactId ? accountScope : null,
         snapshot => profile.artifactId ? snapshot?.artifactsById.get(profile.artifactId) : undefined);
     const storedOwner = storedArtifact?.owner;
-    const { canEdit, canManage, canShare } = readArtifactAccessCapabilities(storedArtifact);
+    const { canEdit, canShare } = readArtifactAccessCapabilities(storedArtifact);
     const viewOnly = !isDraft && !removed && !canEdit;
     const offline = useSavedPresetOffline(isDraft ? null : accountScope);
+    const showCrewUsage = !isDraft && !removed && canEdit && !offline;
+    const crewActions = useScopedCrewActions(addressedScope?.serverId, showCrewUsage);
+    const crews = useCrewCollection(crewActions.api, showCrewUsage && crewActions.ready);
+    const crewUsage = describeCrewUsage(crews.items, mark => mark.setup?.kind === 'preset' && mark.setup.presetId === profile.id);
     // The authoring owner opens the ordinary New Session draft with this Preset chosen, docked or full page, and shows any refusal.
     const startSession = React.useCallback(() => {
         const lifetime = credentialLifetime ?? captureActiveServerAccountScopeLifetime();
         if (!lifetime || !areServerAccountScopesEqual(lifetime.scope, accountScope)) return;
         fireAndForget(openSessionAuthoringAction({ seed: { profileId: profile.id } }, lifetime), { tag: 'ProfileDetail.start' });
     }, [accountScope, credentialLifetime, profile.id]);
+    const displayedProfiles = React.useMemo(() => [profile as AIBackendProfile], [profile]);
     const listModel = useProfilesListModel({
-        customProfiles: collection.profiles,
+        customProfiles: displayedProfiles,
         favoriteProfileIds: collection.favoriteProfileIds,
         profileEnabledById: collection.profileEnabledById,
         includeDisabledProfiles: true,
         machineId: collection.executionTarget?.machine.id ?? null,
-        serverId: collection.executionTarget?.serverId ?? null,
+        serverId: addressedScope?.serverId ?? collection.executionTarget?.serverId ?? focusedScope?.serverId ?? null,
+        ...(credentialLifetime ? { addressed: credentialLifetime } : {}),
     });
     const profileSummary = listModel.describeProfile(profile as AIBackendProfile);
     // The header states what the profile sets; its description is already the field below.
@@ -341,11 +377,12 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
     const mountedRef = useMountedRef();
     // A save made on the way out (the unsaved-changes prompt) only saves; the exit continues.
     const savingForExitRef = React.useRef(false);
-    // Reset on an acknowledged save or discard, and on a peer revision whenever the form is pristine.
+    // A catalog publication during a save must wait for the form to acknowledge its submitted values.
+    const savesInFlight = React.useRef(0);
     const [saveGeneration, setSaveGeneration] = React.useState(0);
     const currentReceipt = JSON.stringify([profile.profileRecordRevision, profile.revision?.headerVersion, profile.revision?.bodyVersion]);
     const [editorReceipt, setEditorReceipt] = React.useState(currentReceipt);
-    if (!isDirty && editorReceipt !== currentReceipt) setEditorReceipt(currentReceipt);
+    if (!isDirty && savesInFlight.current === 0 && editorReceipt !== currentReceipt) setEditorReceipt(currentReceipt);
     const [migrationView, setMigrationView] = React.useState<MigrationView>(null);
     const draftTitle = useCollectionDraftTitle();
     const [savedNameStore] = React.useState<HappierCollectionDraftTitleStore>(() => createHappierCollectionDraftTitleStore());
@@ -408,7 +445,9 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
         });
     }, [accountScope, artifactRevision, credentialLifetime, discardEditorDraft, draftId, profile.artifactId, profile.id, rowRevision]);
 
-    const handleSave = React.useCallback(async (next: AiLaunchProfile, secretBindings?: ProfileRecordV1['secretBindings']): Promise<boolean> => {
+    const teamDraftOwner = isDraft && profile.profileRecordRevision === undefined && !profile.artifactId ? createOwner : undefined;
+    const handleSave = React.useCallback(async (next: AiLaunchProfile, secretBindings?: ProfileRecordV1['secretBindings'],
+        acknowledge?: AcknowledgePresetSave): Promise<boolean> => {
         const lifetime = credentialLifetime ?? captureActiveServerAccountScopeLifetime();
         const savingForExit = savingForExitRef.current;
         const bindings = secretBindings === undefined ? props.draftSecretBindings : {
@@ -417,8 +456,9 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
         };
         let result: Awaited<ReturnType<typeof saveLaunchProfile>>;
         setSaveRefusal(null);
+        savesInFlight.current += 1;
         try {
-            const owner = isDraft ? createOwner : undefined;
+            const owner = teamDraftOwner;
             const body = owner && isLaunchProfileV2(next) ? await prepareTeamArtifactDraft({
                 body: next, owner, scope: accountScope, collect: collectPresetTeamReferencesV1,
                 parse: value => createStoredReadSchema(LaunchProfileV2Schema).parse(value),
@@ -426,13 +466,16 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             }) : next;
             if (!body) return false;
             result = await saveLaunchProfile(body, bindings, props.legacyCloneSource, owner);
+            if (!result || !mountedRef.current || !lifetime?.isCurrent()
+                || !areServerAccountScopesEqual(lifetime.scope, accountScope)) return false;
+            const hasLaterEdits = isLaunchProfileV2(result.profile) && (acknowledge?.(result.profile) ?? false);
+            isDirtyRef.current = hasLaterEdits;
+            setIsDirty(hasLaterEdits);
+            if (hasLaterEdits) return false;
         } finally {
+            savesInFlight.current -= 1;
             if (mountedRef.current) setPendingApproval(null);
         }
-        if (!result || !mountedRef.current || !lifetime?.isCurrent()
-            || !areServerAccountScopesEqual(lifetime.scope, accountScope)) return false;
-        isDirtyRef.current = false;
-        setIsDirty(false);
         if (savingForExit) return true;
         if (props.fromDraftId && writeNewSessionPresetToRepository({ scope: lifetime.scope,
             draftId: props.fromDraftId, profileId: result.profile.id })) {
@@ -445,14 +488,14 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             if (returnMode === 'dispatch') router.back();
         } else if (teamReturnHref) {
             leaveTo(teamReturnHref, 'ProfileDetail.saved');
-        } else if (result.created) {
+        } else if (result.created || isDraft) {
             // A new profile, or a built-in saved as a copy: the collection selects what was saved.
             leaveTo(profileRoute(result.profile.id), 'ProfileDetail.saved');
         } else {
             setSaveGeneration((generation) => generation + 1);
         }
         return true;
-    }, [accountScope, createOwner, credentialLifetime, isDraft, leaveTo, mountedRef, navigation, props.fromDraftId, props.returnToComposerHost, router, saveLaunchProfile, props.draftSecretBindings, props.legacyCloneSource, setIsDirty, teamReturnHref]);
+    }, [accountScope, teamDraftOwner, credentialLifetime, isDraft, leaveTo, mountedRef, navigation, props.fromDraftId, props.returnToComposerHost, router, saveLaunchProfile, props.draftSecretBindings, props.legacyCloneSource, setIsDirty, teamReturnHref]);
 
     const requestDecision = React.useCallback(() => promptLaunchProfileUnsavedChanges(profile), [profile]);
     const saveEditor = React.useCallback(async () => removed ? false : await saveRef.current?.() ?? false, [removed]);
@@ -544,18 +587,10 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             ...(accountScope && !builtIn && isLaunchProfileV2(profile) ? [{
                 id: 'copyTo', title: t('artifacts.browser.actions.copyTo'),
                 testID: 'settings.profiles.detail.copyTo', opensChooser: true,
-                onSelect: (intent?: PageHeaderMenuIntent) => showArtifactCopyDestinationSheet({ scope: accountScope,
-                    copy: async (owner, action) => {
-                        const copied = await copySessionPreset({ profile, scope: accountScope, owner, action });
-                        if (!copied) return false;
-                        if ('refusal' in copied) {
-                            setSaveRefusal(copied.refusal);
-                            return false;
-                        }
-                        leaveTo(profileRoute(copied.id), 'ProfileDetail.copied');
-                        return true;
-                    },
-                }, intent?.anchor),
+                onSelect: (intent?: PageHeaderMenuIntent) => showSessionPresetCopyTo({
+                    profile, scope: accountScope, anchor: intent?.anchor, onRefusal: setSaveRefusal,
+                    onCopied: id => openProfileCollectionHref(router, profileRoute(id), true, 'ProfileDetail.copied'),
+                }),
             }] : []),
             ...(legacy && hasRequiredSecret(legacy) ? [{
                 id: 'defaultSecret',
@@ -581,16 +616,17 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
                 testID: 'settings.profiles.detail.share',
                 onSelect: share,
             }] : []),
-            ...(!builtIn && canManage ? [{
+            ...(collection.deleteEligibleProfileIds.has(profile.id) ? [{
                 id: 'delete',
                 title: t('profiles.actions.deleteProfile'),
+                destructive: true,
                 testID: 'settings.profiles.detail.delete',
                 onSelect: async () => {
                     if (await collection.requestDelete(profile)) leaveTo(PROFILES_COLLECTION_ROOT, 'ProfileDetail.deleted');
                 },
             }] : []),
         ];
-    }, [accountScope, builtIn, canManage, canShare, collection, discardEditorDraft, isDraft, leaveTo, legacy, migrationStatus, profile, router, share, storedArtifact, viewOnly]);
+    }, [accountScope, builtIn, canShare, collection, discardEditorDraft, isDraft, leaveTo, legacy, migrationStatus, profile, router, share, storedArtifact, viewOnly]);
 
     if (migrationView && legacy) {
         const conflict = migrationView === 'conflict'
@@ -622,6 +658,8 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
         <ProfileDetailHeader
             identity={offline || viewOnly ? null : identity}
             sourcePresetName={props.sourcePresetName}
+            fromSession={props.fromSession}
+            onOpenSession={sessionId => router.push(buildScopedSessionRouteHref({ sessionId, serverId: accountScope?.serverId }) as never)}
             onCancel={isDraft ? cancel : undefined}
             profile={profile}
             isDraft={isDraft}
@@ -634,13 +672,19 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             startDisabledReason={placementMachineMissing ? t('machine.removedMachine') : undefined}
             menuActions={offline || removed ? [] : menuActions}
             profileFacts={profileFacts}
+            crewUsage={crewUsage}
             lastUsed={!isDraft && !builtIn && listModel.lastUsedProfile === profile.id}
         />
+        {!isDraft && !removed ? (
+            <MissingRegistryAgentNotice backendTarget={getProfileDefaultBackendTarget(profile)}
+                serverId={accountScope?.serverId ?? null} scope={accountScope} />
+        ) : null}
         {removed ? <SurfaceStateCard testID="settings.profiles.detail.notFound" kind="unavailable"
             title={t('profilesPage.notFoundTitle')} reason={t('profilesPage.notFoundDescription')} /> : null}
         {isDraft && !props.fromDraftId && isLaunchProfileV2(profile) ? <ArtifactCreateOwnerField
             testID="settings.profiles.draft.owner" serverId={accountScope?.serverId ?? null}
             owner={createOwner} onChange={setCreateOwner} /> : null}
+        {isDraft && props.staysBehind ? <StaysBehindNotice testID="settings.profiles.draft.staysBehind" removed={props.staysBehind} /> : null}
         {openApproval ? (
             <ActionApprovalPendingNotice testID="settings.profiles.detail.approval"
                 message={t('secrets.catalog.approvalPending')} onOpenApproval={openApproval} />
@@ -662,7 +706,9 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             legacyCloneSource={props.legacyCloneSource}
             machineId={null}
             scope={accountScope}
+            addressed={credentialLifetime ?? undefined}
             teamId={createOwner?.teamId ?? (storedOwner?.kind === 'team' ? storedOwner.teamId : undefined)}
+            createsTeamPreset={teamDraftOwner !== undefined}
             sourcePresetName={props.sourcePresetName}
             onSave={handleSave}
             onCancel={cancel}
@@ -686,6 +732,8 @@ const ProfileDetailHeader = React.memo(function ProfileDetailHeader(props: Reado
     isDraft: boolean;
     builtIn: boolean;
     sourcePresetName?: string;
+    fromSession?: Readonly<{ sessionId: string; name: string }>;
+    onOpenSession: (sessionId: string) => void;
     nameStore: HappierCollectionDraftTitleStore;
     collection: ProfilesCollection;
     dirty: boolean;
@@ -695,9 +743,10 @@ const ProfileDetailHeader = React.memo(function ProfileDetailHeader(props: Reado
     startDisabledReason?: string;
     menuActions: readonly PageHeaderMenuAction[];
     profileFacts: string;
+    crewUsage: string | null;
     lastUsed: boolean;
 }>) {
-    const { profile, collection, identity } = props;
+    const { profile, collection, identity, fromSession } = props;
     const typedName = props.nameStore.useTitle().trim();
     const legacy = profile as AIBackendProfile;
     const title = typedName
@@ -707,9 +756,12 @@ const ProfileDetailHeader = React.memo(function ProfileDetailHeader(props: Reado
         { key: 'draft', text: t('crews.notSavedYet') },
         ...(props.sourcePresetName ? [{ key: 'source', text: t('profilesPage.fromInNewSession', { name: props.sourcePresetName }),
             testID: 'settings.profiles.detail.source' }] : []),
+        ...(fromSession ? [{ key: 'fromSession', text: t('crews.fromNamedSession', { name: fromSession.name }),
+            testID: 'settings.profiles.detail.fromSession', onPress: () => props.onOpenSession(fromSession.sessionId) }] : []),
     ] : [
         { key: 'summary', text: props.profileFacts, testID: 'settings.profiles.detail.summary' },
         ...(status ? [{ key: 'status', text: status }] : []),
+        ...(props.crewUsage ? [{ key: 'usedByCrews', text: props.crewUsage }] : []),
         ...(props.lastUsed ? [{ key: 'lastUsed', text: t('profilesPage.lastUsed'),
             testID: 'settings.profiles.detail.lastUsed' }] : []),
     ];

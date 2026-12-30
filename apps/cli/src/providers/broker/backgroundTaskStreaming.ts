@@ -3,6 +3,7 @@ import type { PluginJsonValueV2 } from '@happier-dev/protocol';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { TeamCredentialRequestProtocolKindV1 } from '@happier-dev/protocol/teams';
 
+import { formatVoiceTurnImageAnnotation } from '@/agent/voice/agent/voiceAgentPrompts';
 import type { ProviderRedactionLease } from '@/providers/spawn/redaction';
 
 type JsonObject = Record<string, unknown>;
@@ -13,10 +14,20 @@ type ToolResult = Readonly<{ id: string; output: string }>;
 type ToolCall = Readonly<{ id: string; name: string; args: JsonObject }>;
 type ToolArguments = Readonly<{ id: string; name: string; arguments: string }>;
 
+type ToolResultsInput = Readonly<{
+    toolResults: readonly ToolResult[];
+    followUpInstruction?: string;
+    repair?: true;
+}>;
+
 type StreamTurnInput = Readonly<{
     signal: AbortSignal;
     onTextDelta?: (delta: string) => void;
-}> & (Readonly<{ text: string; images?: readonly ExecutionRunVoiceTurnImage[] }> | Readonly<{ toolResults: readonly ToolResult[]; followUpInstruction?: string }>);
+}> & (Readonly<{
+    text: string;
+    images?: readonly ExecutionRunVoiceTurnImage[];
+    priorToolResults?: readonly ToolResult[];
+}> | ToolResultsInput);
 
 export type StreamBackgroundTaskTurn = (turn: StreamTurnInput) => Promise<Readonly<{
     text: string;
@@ -134,7 +145,7 @@ async function* readEventData(response: Response, signal: AbortSignal): AsyncGen
     }
 }
 
-function projectTurnInput(protocol: GenerationProtocol, input: StreamTurnInput): JsonObject[] {
+function projectTurnInput(protocol: GenerationProtocol, input: Readonly<{ text: string }> | ToolResultsInput): JsonObject[] {
     if ('text' in input) return [{ role: 'user', content: input.text }];
     const { toolResults, followUpInstruction } = input;
     if (protocol === 'anthropic_messages') {
@@ -152,15 +163,17 @@ function projectTurnInput(protocol: GenerationProtocol, input: StreamTurnInput):
 }
 
 function projectPictureQuestion(protocol: GenerationProtocol, text: string, images: readonly ExecutionRunVoiceTurnImage[]): JsonObject {
+    const textType = protocol === 'openai_responses' ? 'input_text' : 'text';
     const content = [
-        { type: protocol === 'openai_responses' ? 'input_text' : 'text', text },
-        ...images.map(({ mimeType, base64 }) => {
-            if (protocol === 'anthropic_messages') {
-                return { type: 'image', source: { type: 'base64', media_type: mimeType, data: base64 } };
-            }
+        { type: textType, text },
+        ...images.flatMap(({ mimeType, base64, annotation }): JsonObject[] => {
             const url = `data:${mimeType};base64,${base64}`;
-            return protocol === 'openai_responses' ? { type: 'input_image', image_url: url, detail: 'auto' }
-                : { type: 'image_url', image_url: { url } };
+            const picture = protocol === 'anthropic_messages'
+                ? { type: 'image', source: { type: 'base64', media_type: mimeType, data: base64 } }
+                : protocol === 'openai_responses' ? { type: 'input_image', image_url: url, detail: 'auto' }
+                    : { type: 'image_url', image_url: { url } };
+            if (!annotation) return [picture];
+            return [picture, { type: textType, text: formatVoiceTurnImageAnnotation(annotation) }];
         }),
     ];
     return { role: 'user', content };
@@ -175,7 +188,7 @@ function projectTools(protocol: GenerationProtocol, tools: readonly BackgroundTa
     });
 }
 
-type Round = Readonly<{ continueWith: JsonObject[]; calls: ToolArguments[] }>;
+type Round = Readonly<{ continueWith: JsonObject[]; calls: ToolArguments[]; finishedAnswer: boolean }>;
 
 async function readRound(
     protocol: GenerationProtocol,
@@ -198,7 +211,10 @@ async function readRound(
             const calls = continueWith.filter(item => item.type === 'function_call').map(item => ({
                 id: readString(item.call_id), name: readString(item.name), arguments: readString(item.arguments),
             }));
-            return { continueWith, calls };
+            const finishedAnswer = continueWith.every(item => item.type === 'reasoning'
+                || item.type === 'message' && Array.isArray(item.content)
+                && item.content.every(part => record(part)?.type === 'output_text'));
+            return { continueWith, calls, finishedAnswer };
         }
         throw invalidStream();
     }
@@ -206,6 +222,7 @@ async function readRound(
     if (protocol === 'openai_chat_completions') {
         let text = '';
         let finishReason: unknown = null;
+        let refused = false;
         const pending = new Map<number, { id?: string; name?: string; arguments: string }>();
         for await (const frame of frames) {
             if (frame === '[DONE]') {
@@ -214,9 +231,10 @@ async function readRound(
                 const calls = [...pending.entries()].sort(([a], [b]) => a - b).map(([, call]) => {
                     return { id: readString(call.id), name: readString(call.name), arguments: call.arguments };
                 });
-                return { calls, continueWith: [{ role: 'assistant', content: text || null, ...(calls.length ? {
+                return { calls, finishedAnswer: finishReason === 'stop' && !refused,
+                    continueWith: text.trim() || calls.length ? [{ role: 'assistant', content: text || null, ...(calls.length ? {
                     tool_calls: calls.map(({ id, name, arguments: args }) => ({ id, type: 'function', function: { name, arguments: args } })),
-                } : {}) }] };
+                } : {}) }] : [] };
             }
             const event = readJson(frame);
             if (event.error) throw invalidStream();
@@ -224,6 +242,7 @@ async function readRound(
             if (!choice) continue;
             finishReason = choice.finish_reason ?? finishReason;
             const delta = record(choice.delta);
+            if (delta?.refusal) refused = true;
             if (typeof delta?.content === 'string') {
                 text += delta.content;
                 publishText(delta.content);
@@ -256,7 +275,8 @@ async function readRound(
             const calls = content.filter(block => block.type === 'tool_use').map(block => ({
                 id: readString(block.id), name: readString(block.name), arguments: JSON.stringify(block.input),
             }));
-            return { continueWith: [{ role: 'assistant', content }], calls };
+            return { continueWith: content.length ? [{ role: 'assistant', content }] : [], calls,
+                finishedAnswer: stopReason === 'end_turn' || stopReason === 'stop_sequence' };
         }
         if (event.type === 'content_block_start') {
             const index = readIndex(event.index);
@@ -301,23 +321,34 @@ export function createBackgroundTaskStreaming(input: Readonly<{
     const { protocol, redaction } = input;
     const tools = projectTools(protocol, input.tools);
     const history: JsonObject[] = [];
-    let pendingTurn: { items: JsonObject[]; toolIds: Set<string> } | null = null;
+    let pendingTurn: { items: JsonObject[]; toolIds: Set<string>; completedResults?: JsonObject[] } | null = null;
+    const pairToolResults = (turn: ToolResultsInput) => {
+        const ids = new Set(turn.toolResults.map(result => result.id));
+        const pending = pendingTurn;
+        if (!pending || ids.size !== turn.toolResults.length || ids.size !== pending.toolIds.size
+            || [...ids].some(id => !pending.toolIds.has(id))) throw invalidStream();
+        const results = pending.completedResults ?? projectTurnInput(protocol, turn);
+        if (!turn.repair) pending.completedResults = results;
+        return [...pending.items, ...results];
+    };
     let sending = false;
     return async turn => {
-        turn.signal.throwIfAborted();
         if (sending) throw invalidStream();
+        let next: JsonObject[];
         if ('toolResults' in turn) {
-            const ids = new Set(turn.toolResults.map(result => result.id));
-            const expected = pendingTurn?.toolIds;
-            if (!expected || ids.size !== turn.toolResults.length || ids.size !== expected.size
-                || [...ids].some(id => !expected.has(id))) throw invalidStream();
+            next = pairToolResults(turn);
         } else {
-            // A new utterance supersedes a tool round left incomplete by barge-in.
+            if (turn.priorToolResults) pairToolResults({ toolResults: turn.priorToolResults });
+            turn.signal.throwIfAborted();
+            if (pendingTurn?.completedResults) {
+                history.push(...pendingTurn.items, ...pendingTurn.completedResults);
+            }
             pendingTurn = null;
+            next = projectTurnInput(protocol, turn);
         }
         sending = true;
         try {
-            let next = [...(pendingTurn?.items ?? []), ...projectTurnInput(protocol, turn)];
+            turn.signal.throwIfAborted();
             // Images belong to this request only. Tool continuations and later turns replay text.
             const body = (messages: JsonObject[]) => ({
                 ...(protocol === 'openai_responses' ? { input: messages, store: false, include: ['reasoning.encrypted_content'] }
@@ -358,15 +389,26 @@ export function createBackgroundTaskStreaming(input: Readonly<{
                 return { id: call.id, name: call.name, args };
             });
             const ids = new Set(toolCalls.map(call => call.id));
-            if (ids.size !== toolCalls.length || (!text.trim() && ids.size === 0)) throw invalidStream();
-            const items = [...next, ...round.continueWith];
+            const silent = !text.trim() && ids.size === 0;
+            if (ids.size !== toolCalls.length || (silent && (!('toolResults' in turn) || !round.finishedAnswer))) {
+                throw invalidStream();
+            }
+            if ('toolResults' in turn) history.push(...next);
+            const items = 'toolResults' in turn ? round.continueWith : [...next, ...round.continueWith];
             if (ids.size) {
                 pendingTurn = { items, toolIds: ids };
             } else {
                 history.push(...items);
                 pendingTurn = null;
             }
-            return { text, toolCalls };
+            return { text: silent ? '' : text, toolCalls };
+        } catch (error) {
+            if ('toolResults' in turn && turn.signal.aborted) {
+                // Stop discards the unfinished answer but leaves completed effects in the conversation.
+                if (!turn.repair) history.push(...next);
+                pendingTurn = null;
+            }
+            throw error;
         } finally {
             sending = false;
         }

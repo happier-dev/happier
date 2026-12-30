@@ -10,7 +10,6 @@ import {
   type RelayRuntimeTaskChannel,
 } from '@happier-dev/cli-common/systemTasks';
 import {
-  listInstalledVersionIdsNewestFirst,
   type RelayRuntimeHealthResult,
   type PersonalHomeRelocationDestinationOwner,
   type PersonalHomeOperations,
@@ -36,7 +35,7 @@ function requireLocalRelayRuntimeParams(params: RelayRuntimeTaskParams): RelayRu
 // so the remote dependency seams fail closed instead of opening a second remote
 // installation path. All platform/process behavior stays in the canonical
 // engine.
-export function createLocalRelayHostEngine(extraDeps: Partial<Pick<RelayHostEngineDeps, 'resolveLocalInstallVersion'>> = {}): RelayHostEngine {
+export function createLocalRelayHostEngine(extraDeps: Pick<RelayHostEngineDeps, 'resolveLocalInstallPayload' | 'resolveLocalInstallVersion'> = {}): RelayHostEngine {
   return createRelayHostEngine({
     localInstallPolicy: { organizationPolicy: configuration.organizationPolicy },
     installRemoteComponent: async () => {
@@ -51,7 +50,7 @@ export function createLocalRelayHostEngine(extraDeps: Partial<Pick<RelayHostEngi
     copyLocalDirectoryToRemote: async () => {
       throw new Error('Remote relay copy is not available for live relay runtime tasks.');
     },
-    ...(extraDeps.resolveLocalInstallVersion ? { resolveLocalInstallVersion: extraDeps.resolveLocalInstallVersion } : {}),
+    ...extraDeps,
   });
 }
 
@@ -129,32 +128,29 @@ export async function uninstallRelayRuntime(params: RelayRuntimeTaskParams): Pro
   await createLocalRelayHostEngine().control({ ...requireLocalRelayRuntimeParams(params), action: 'uninstall' });
 }
 
-export async function installOrUpdateRelayRuntime(params: RelayRuntimeTaskParams): Promise<Readonly<{ relayUrl: string; mode: 'user' | 'system' }>> {
+export type PreparedRelayServer = Readonly<{ binaryPath: string; versionId: string }>;
+
+export async function installOrUpdateRelayRuntime(
+  params: RelayRuntimeTaskParams,
+  preparedServer?: PreparedRelayServer,
+): Promise<Readonly<{ relayUrl: string; mode: 'user' | 'system' }>> {
   const localParams = requireLocalRelayRuntimeParams(params);
   const releaseRing = normalizePublicReleaseRingId(localParams.channel) || 'stable';
+  const binaryOverride = preparedServer?.binaryPath ?? localParams.selfHostRelayBinaryOverride;
   const engine = createLocalRelayHostEngine({
-    resolveLocalInstallVersion: async () => {
-      if (localParams.selfHostRelayBinaryOverride) {
-        return null;
-      }
-      return (await listInstalledVersionIdsNewestFirst({
-        componentId: 'happier-server',
-        processEnv: process.env,
-        releaseRing,
-      })).at(0) ?? null;
-    },
-  });
-  const selfHostRelayBinaryOverride = localParams.selfHostRelayBinaryOverride
-    ? localParams.selfHostRelayBinaryOverride
-    : await ensureLocalRelayServerInstallCommand({
+    resolveLocalInstallVersion: async () => preparedServer?.versionId ?? null,
+    resolveLocalInstallPayload: async (): ReturnType<typeof ensureLocalRelayServerInstallCommand> =>
+      await ensureLocalRelayServerInstallCommand({
         processEnv: process.env,
         envVarNames: ['HAPPIER_SELF_HOST_SERVER_BINARY'],
         releaseRing,
         mode: localParams.mode === 'system' ? 'system' : 'user',
         installedVersion: localParams.purpose ? undefined : (await engine.readStatus(localParams)).version,
-      });
+        signal: localParams.signal,
+      }),
+  });
 
-  return await engine.installOrUpdate({ ...localParams, selfHostRelayBinaryOverride });
+  return await engine.installOrUpdate({ ...localParams, selfHostRelayBinaryOverride: binaryOverride });
 }
 
 export const readLiveRelayRuntimeStatus = readRelayRuntimeStatus;

@@ -7,10 +7,10 @@ import { createThemeFixture, standardCleanup } from '@/dev/testkit';
 import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesViewBoundaries,
     prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import { scmFileStatusFromChange } from '@/scm/scmStatusFiles';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 
 installSessionFilesViewBoundaries();
+const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+const { SurfaceFreshnessLine } = await import('@/components/ui/surfaces/SurfaceFreshnessLine');
 await prepareSessionFilesViewTestkit();
 const { ChangedFilesReview } = await import('./ChangedFilesReview');
 const { useChangedFilesReviewDiffLoading } = await import('./useChangedFilesReviewDiffLoading');

@@ -91,6 +91,7 @@ function createPgMockTx(params: Readonly<{
         causeEventPluginId: null,
         causeEventLocalId: null,
         causeScheduledFor: params.causeTriggerKind === 'schedule' ? now : null,
+        causeScheduleTimezone: null,
         causeSessionLifecycleEvent: null,
         causeSourceSessionId: null,
         causeSourceTurnId: null,
@@ -210,9 +211,6 @@ function createPgMockTx(params: Readonly<{
                 };
             },
             update: async () => ({ seq: 2 }),
-        },
-        accountEncryptionTransition: {
-            findUnique: async () => null,
         },
         accountChange: {
             upsert: async () => ({ cursor: 2 }),
@@ -347,7 +345,6 @@ describe('W21-B PG publication-lock scope collapse on Automation & Workflow run 
             machineId,
             leaseDurationMs: 60_000,
             scope: 'execution',
-            recipeFeaturePolicy: { workflowsEnabled: true },
             verifiedMachine: { accountId, kind: 'persistent', installationId, encryptionMode: 'plain' },
             claimRequest: { machineInstallationId: installationId, nonce: 'n-1', expiresAt: new Date(Date.now() + 60_000) },
         });
@@ -416,7 +413,6 @@ describe('W21-B PG publication-lock scope collapse on Automation & Workflow run 
             machineId,
             leaseDurationMs: 60_000,
             scope: 'workflow',
-            recipeFeaturePolicy: { workflowsEnabled: true },
             verifiedMachine: { accountId, kind: 'persistent', installationId, encryptionMode: 'plain' },
             claimRequest: { machineInstallationId: installationId, nonce: 'n-2', expiresAt: new Date(Date.now() + 60_000) },
         });

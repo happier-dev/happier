@@ -105,6 +105,21 @@ describe('dispatchCli (codex local TUI default)', () => {
     expect(spawnSync).not.toHaveBeenCalled();
   });
 
+  it('refuses a Codex option that cannot be passed to the app server before starting', async () => {
+    const args = ['codex', '--sandbox=read-only', 'Inspect the draft'];
+    await expect(dispatchCli({
+      args,
+      rawArgv: ['happier', ...args],
+      terminalRuntime: null,
+    })).rejects.toBe(processExit);
+
+    const messages = vi.mocked(console.error).mock.calls.flat().join(' ');
+    expect(messages).toContain("Happier can't pass --sandbox to Codex");
+    expect(messages).toContain('-c key=value');
+    expect(process.exit).toHaveBeenCalledWith(1);
+    expect(spawnSync).not.toHaveBeenCalled();
+  });
+
   it('projects daemon-spawned explicit environment values and unsets into command scope', async () => {
     const keys = [
       'HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON',

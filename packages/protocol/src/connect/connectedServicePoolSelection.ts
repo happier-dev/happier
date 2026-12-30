@@ -92,6 +92,7 @@ export type BorrowedPoolMemberQuota = z.infer<typeof BorrowedPoolMemberQuotaSche
 export function projectBorrowedPoolQuotaMeter(window: BorrowedPoolMemberQuota['windows'][number]): ConnectedServiceQuotaMeterV1 {
   return {
     meterId: window.meterId, label: window.label, remainingPct: window.remainingPct,
+    ...(window.providerLimitId ? { providerLimitId: window.providerLimitId } : {}),
     used: null, limit: null, utilizationPct: null, unit: 'unknown', status: 'ok', details: {},
     resetsAt: window.resetsAt,
     ...(window.windowDurationMs === null ? {} : { windowDurationMs: window.windowDurationMs }),

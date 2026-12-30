@@ -65,7 +65,7 @@ describe('MultiPaneHost (overlayRight)', () => {
         await act(async () => {
             await tree.pressByTestIdAsync(RIGHT_SCRIM_TEST_ID);
         });
-        expect(onCloseRight).toHaveBeenCalledTimes(0);
+        expect(onCloseRight).toHaveBeenCalledTimes(1);
         await flushHookEffects({ advanceTimersMs: OVERLAY_CLOSE_DURATION_MS });
         expect(onCloseRight).toHaveBeenCalledTimes(1);
     });
@@ -102,7 +102,7 @@ describe('MultiPaneHost (overlayRight)', () => {
             act(() => {
                 (globalThis as any).window.dispatchEvent(new (globalThis as any).KeyboardEvent('keydown', { key: 'Escape' }));
             });
-            expect(onCloseRight).toHaveBeenCalledTimes(0);
+            expect(onCloseRight).toHaveBeenCalledTimes(1);
             await flushHookEffects({ advanceTimersMs: OVERLAY_CLOSE_DURATION_MS });
             expect(onCloseRight).toHaveBeenCalledTimes(1);
         } finally {

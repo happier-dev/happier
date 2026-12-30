@@ -220,6 +220,7 @@ export async function sendWebhookActivityNotificationAsync(params: Readonly<{
         runId: params.event.runId,
         updateKind: params.event.updateKind,
         ...(params.event.reason ? { reason: params.event.reason } : {}),
+        ...(params.event.review ? { review: params.event.review } : {}),
       }
       : null,
   });

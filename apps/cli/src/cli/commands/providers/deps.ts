@@ -44,7 +44,7 @@ export function readProviderCliActiveSnapshot(
   return active;
 }
 
-export async function resolveProviderCliDependencies(requestOptions: Readonly<{ signal?: AbortSignal }> = {}): Promise<ProviderCliDependencies> {
+export async function resolveProviderCliDependencies(requestOptions: Readonly<{ signal?: AbortSignal; promptOutput?: 'stderr' }> = {}): Promise<ProviderCliDependencies> {
   const [providersFeature, credentials] = await Promise.all([
     resolveCliFeatureDecisionForServer({
       featureId: 'providers',
@@ -127,8 +127,8 @@ export async function resolveProviderCliDependencies(requestOptions: Readonly<{ 
         throw new ProviderCliError('custom_provider_json_invalid', 'Custom provider JSON is malformed');
       }
     },
-    prompt: promptInput,
-    promptSecret: promptSecretInput,
+    prompt: label => promptInput(label, { output: requestOptions.promptOutput, signal: requestOptions.signal }),
+    promptSecret: label => promptSecretInput(label, { output: requestOptions.promptOutput, signal: requestOptions.signal }),
     createSavedSecret: async ({ name, value }) => {
       const id = `secret_${randomUUID()}`;
       const now = Date.now();

@@ -6,6 +6,9 @@ import { PermissionModePicker } from './PermissionModePicker';
 import type { EffectivePermissionModeDescription } from '@/sync/domains/permissions/describeEffectivePermissionMode';
 import { describeEffectivePermissionMode } from '@/sync/domains/permissions/describeEffectivePermissionMode';
 import { t } from '@/text';
+import { useSessionAuthoringControls } from '@/components/sessions/authoring/controls/useSessionAuthoringControls';
+import type { SessionAuthoringControlsInput } from '@/components/sessions/authoring/controls/useSessionAuthoringControls';
+import { getPermissionModeBadgeLabelForAgentType, getPermissionModeLabelForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
 
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -65,6 +68,64 @@ async function renderPicker(params: {
 }
 
 describe('PermissionModePicker', () => {
+    it('selects a staged permission while showing the effective live permission', async () => {
+        let chipLabel = '';
+        function StagedPermissionPicker() {
+            const input = {
+                agentId: 'claude', permissionMode: 'read-only', livePermissionMode: 'default',
+                canChangeModel: false, canChangeSessionMode: false, canChangeConfigOption: false,
+            } as const satisfies SessionAuthoringControlsInput;
+            const controls = useSessionAuthoringControls(input);
+            chipLabel = controls.permissionChipLabel;
+            return <PermissionModePicker title="Permissions" options={controls.permissionModeOptions}
+                selected={controls.permissionModeSelection}
+                onSelect={() => {}} styles={buildStyles()} effectivePermissionLabel={controls.effectivePermissionLabel}
+                effectivePermissionPolicy={controls.effectivePermissionPolicy} />;
+        }
+
+        const screen = await renderScreen(<StagedPermissionPicker />);
+        expect(screen.findHostByTestId('permission-mode-read-only')?.props.accessibilityState?.checked).toBe(true);
+        expect(screen.findHostByTestId('permission-mode-default')?.props.accessibilityState?.checked).toBe(false);
+        expect(screen.getTextContent()).toContain(t('agentInput.permissionMode.effectiveLabel', {
+            label: getPermissionModeLabelForAgentType('claude', 'default'),
+        }));
+        expect(screen.getTextContent()).toContain('Applies to the next message you send.');
+        expect(chipLabel).toBe(getPermissionModeBadgeLabelForAgentType('claude', 'read-only'));
+        await screen.unmount();
+    });
+
+    it.each([
+        { livePermissionMode: undefined },
+        { livePermissionMode: 'safe-yolo' as const },
+    ])('shows the effective permissions in explicit Ask first (live permission: $livePermissionMode)', async ({ livePermissionMode }) => {
+        function AskFirstPermissionPicker() {
+            const controls = useSessionAuthoringControls({
+                agentId: 'claude', permissionMode: 'yolo', livePermissionMode,
+                metadata: {
+                    path: '/drafts', host: 'dev', homeDir: '/home/dev', flavor: 'claude',
+                    permissionMode: 'yolo', permissionModeUpdatedAt: 1,
+                    sessionModeOverrideV1: { v: 1, modeId: 'ask-first', updatedAt: 2 },
+                },
+                canChangeModel: false, canChangeSessionMode: false, canChangeConfigOption: false,
+            });
+            return <PermissionModePicker title="Permissions" options={controls.permissionModeOptions}
+                selected={controls.permissionModeSelection}
+                onSelect={() => {}} styles={buildStyles()} effectivePermissionLabel={controls.effectivePermissionLabel}
+                effectivePermissionPolicy={controls.effectivePermissionPolicy} />;
+        }
+
+        const screen = await renderScreen(<AskFirstPermissionPicker />);
+        expect(screen.getTextContent()).toContain(t('agentInput.permissionMode.effectiveLabel', {
+            label: getPermissionModeLabelForAgentType('claude', 'default'),
+        }));
+        expect(screen.getTextContent()).toContain(t('agentInput.permissionMode.nativeModeOverrides', {
+            mode: t('settingsActions.modes.askFirst'),
+        }));
+        expect(screen.findHostByTestId('permission-mode-yolo')?.props.accessibilityState?.checked).toBe(false);
+        expect(screen.findHostByTestId('permission-mode-default')?.props.accessibilityState?.checked).toBe(true);
+        await screen.unmount();
+    });
+
     it('shows the resolved unavailable sandbox reason while retaining the selected approval option', async () => {
         const { screen } = await renderPicker({
             selected: 'default',

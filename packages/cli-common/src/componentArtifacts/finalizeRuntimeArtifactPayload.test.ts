@@ -10,8 +10,10 @@ import * as tar from 'tar';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { materializePrepublicationWorkspacePackageRoots } from '../workspaces/index.js';
+import { resolveProcessCustodyTargetExecutable } from '../process/processCustodySupportExecutable.js';
+import { PROCESS_CUSTODY_TARGET_ARCHES, resolveProcessCustodyTargetExecutableRelativePath } from './stageProcessCustodyRuntime.js';
 import { finalizeRuntimeArtifactPayload, projectRuntimePackageContents } from './finalizeRuntimeArtifactPayload.js';
-import { CLI_BINARY_TARGETS } from './targets.js';
+import { CLI_BINARY_TARGETS, resolveCurrentBinaryTarget } from './targets.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -110,6 +112,72 @@ describe('finalizeRuntimeArtifactPayload', () => {
             await expect(readFile(join(root, 'tools', 'unpacked', zellijName), 'utf8')).resolves.toBe('zellij');
             await expect(readFile(join(root, 'tools', 'unpacked', 'zellij-LICENSE'), 'utf8')).resolves.toBe('zellij license');
         }
+    });
+
+    it.each(CLI_BINARY_TARGETS)('projects simulator assets for $os-$arch', async (target) => {
+        const root = await createTempDir();
+        const iosFiles = [
+            'assets/ios/producer/native/serve-sim-native.node',
+            'assets/ios/accessibility/upstream/SnapshotBridgeRuntime.m',
+        ];
+        const androidFile = 'assets/android/scrcpy-server/scrcpy-server.jar';
+        for (const path of [...iosFiles, androidFile]) {
+            await mkdir(join(root, path, '..'), { recursive: true });
+            await writeFile(join(root, path), path);
+        }
+
+        await finalizeRuntimeArtifactPayload(root, target);
+
+        await expect(readFile(join(root, androidFile), 'utf8')).resolves.toBe(androidFile);
+        if (target.os !== 'darwin') {
+            await expect(stat(join(root, 'assets', 'ios'))).rejects.toMatchObject({ code: 'ENOENT' });
+        } else {
+            for (const path of iosFiles) await expect(readFile(join(root, path), 'utf8')).resolves.toBe(path);
+        }
+    });
+
+    it.each(PROCESS_CUSTODY_TARGET_ARCHES)(
+        'ships one identical custody helper for the host and guest on linux-%s', async (arch) => {
+            const target = resolveCurrentBinaryTarget({ availableTargets: CLI_BINARY_TARGETS, platform: 'linux', arch });
+            const root = await createTempDir();
+            const otherArch = arch === 'x64' ? 'arm64' : 'x64';
+            const host = join(root, 'tools/unpacked/happier-process-custody');
+            const guest = join(root, resolveProcessCustodyTargetExecutableRelativePath(arch));
+            const otherGuest = join(root, resolveProcessCustodyTargetExecutableRelativePath(otherArch));
+            await mkdir(join(guest, '..'), { recursive: true });
+            await writeFile(host, arch, { mode: 0o755 });
+            await writeFile(guest, 'different prebuilt', { mode: 0o755 });
+            await writeFile(otherGuest, otherArch, { mode: 0o755 });
+
+            await finalizeRuntimeArtifactPayload(root, target);
+            await expect(readFile(guest, 'utf8')).resolves.toBe('different prebuilt');
+            await writeFile(guest, arch);
+            await finalizeRuntimeArtifactPayload(root, target);
+
+            await expect(readFile(host, 'utf8')).resolves.toBe(arch);
+            await expect(stat(guest)).rejects.toMatchObject({ code: 'ENOENT' });
+            await expect(readFile(otherGuest, 'utf8')).resolves.toBe(otherArch);
+            if (process.platform === 'linux' && process.arch === arch) {
+                const resolveAsset = (...segments: string[]) => join(root, ...segments);
+                expect(resolveProcessCustodyTargetExecutable(arch, 'linux', resolveAsset)).toBe(host);
+                expect(resolveProcessCustodyTargetExecutable(otherArch, 'linux', resolveAsset)).toBe(otherGuest);
+            }
+        },
+    );
+
+    it('removes build-only metadata from the archive and keeps dependency-owned records', async () => {
+        const root = await createTempDir();
+        const removed = ['node_modules/@happier-dev/fixture/dist/.happier-build-inputs.json', 'chunk.js.map'];
+        const thirdPartyRecord = 'node_modules/external-plugin/dist/happier-plugin-ui/.happier-build-inputs.json';
+        for (const path of [...removed, thirdPartyRecord]) {
+            await mkdir(join(root, path, '..'), { recursive: true });
+            await writeFile(join(root, path), '{}');
+        }
+
+        await finalizeRuntimeArtifactPayload(root, CLI_BINARY_TARGETS[0]);
+
+        for (const path of removed) await expect(stat(join(root, path))).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(readFile(join(root, thirdPartyRecord), 'utf8')).resolves.toBe('{}');
     });
 
     it('projects esbuild executables and Iroh addons onto the selected target', async () => {
@@ -260,8 +328,15 @@ describe('finalizeRuntimeArtifactPayload', () => {
                 'android-arm64', 'ios-arm64', 'ios-arm64-simulator',
             ]) await put(`node_modules/${packageName}/prebuilds/${targetKey}/runtime.node`);
         }
-        const retained = ['scripts/relay.cjs', 'node_modules/unrelated/lib/windowsTerminal.js', 'node_modules/@happier-dev/plugin-sdk/dist/index.d.ts', 'node_modules/@happier-dev/plugin-sdk/dist/index.js.map', 'node_modules/plugin/package-dist/index.cjs', 'package-dist/worker.mjs', 'package-dist/worker.js.map', 'package-dist/worker.mjs.map', 'package-dist/worker.cjs.map', 'package-dist/runtime.json', 'node_modules/node-pty/build/Release/pty.node', 'node_modules/@homebridge/node-pty-prebuilt-multiarch/build/Release/pty.node'];
-        const removedMetadata = ['package-dist/index.d.ts', 'package-dist/index.d.mts', 'package-dist/worker/entry.d.cts', 'package-dist/index.d.ts.map', 'package-dist/worker/entry.d.cts.map', 'package-dist/cache.tsbuildinfo', 'node_modules/@happier-dev/plugin-sdk/dist/index.d.ts.map', 'node_modules/@happier-dev/plugin-sdk/dist/cache.tsbuildinfo'];
+        const retained = ['scripts/relay.cjs', 'node_modules/unrelated/lib/windowsTerminal.js', 'node_modules/@happier-dev/plugin-sdk/dist/index.d.ts', 'node_modules/plugin/package-dist/index.cjs', 'package-dist/worker.mjs', 'package-dist/runtime.json', 'node_modules/node-pty/build/Release/pty.node', 'node_modules/@homebridge/node-pty-prebuilt-multiarch/build/Release/pty.node'];
+        const removedMetadata = [
+            'package-dist/index.d.ts', 'package-dist/index.d.mts', 'package-dist/worker/entry.d.cts',
+            'package-dist/index.d.ts.map', 'package-dist/worker/entry.d.cts.map', 'package-dist/cache.tsbuildinfo',
+            'package-dist/worker.js.map', 'package-dist/worker.mjs.map', 'package-dist/worker.cjs.map',
+            'node_modules/@happier-dev/plugin-sdk/dist/index.d.ts.map',
+            'node_modules/@happier-dev/plugin-sdk/dist/index.js.map',
+            'node_modules/@happier-dev/plugin-sdk/dist/cache.tsbuildinfo',
+        ];
         for (const path of [...retained, ...removedMetadata, 'package-dist/index.cjs']) await put(path);
 
         await finalizeRuntimeArtifactPayload(root, target);
@@ -375,7 +450,7 @@ describe('finalizeRuntimeArtifactPayload', () => {
         await finalizeRuntimeArtifactPayload(root, CLI_BINARY_TARGETS[0]);
 
         await expect(readFile(join(sdkRoot, 'index.d.ts'), 'utf8')).resolves.toContain('PluginDefinition');
-        await expect(readFile(join(sdkRoot, 'index.js.map'), 'utf8')).resolves.toBe('{}\n');
+        await expect(stat(join(sdkRoot, 'index.js.map'))).rejects.toMatchObject({ code: 'ENOENT' });
         await expect(stat(join(sdkRoot, 'index.d.ts.map'))).rejects.toMatchObject({ code: 'ENOENT' });
         await expect(stat(join(sdkRoot, 'cache.tsbuildinfo'))).rejects.toMatchObject({ code: 'ENOENT' });
         await execFileAsync(process.execPath, [
@@ -389,7 +464,7 @@ describe('finalizeRuntimeArtifactPayload', () => {
         });
     });
 
-    it('projects only SDK governance files while preserving complete author packages', async () => {
+    it('preserves usable author packages after stripping governance files and maps', async () => {
         const root = await createTempDir();
         const nodeModulesRoot = join(root, 'node_modules');
         const sdkRoot = join(nodeModulesRoot, '@happier-dev', 'plugin-sdk');
@@ -504,7 +579,6 @@ describe('finalizeRuntimeArtifactPayload', () => {
         for (const path of [
             'dist/index.js',
             'dist/index.d.ts',
-            'dist/index.js.map',
             'dist/ui/build/index.js',
             'dist/ui/build/index.d.ts',
             'dist/ui/build/bin.js',
@@ -513,8 +587,11 @@ describe('finalizeRuntimeArtifactPayload', () => {
             'API.md',
             'capability-matrix.json',
         ]) await expect(readFile(join(sdkRoot, path), 'utf8')).resolves.toBeTruthy();
-        for (const path of ['dist/index.js', 'dist/index.d.ts', 'dist/index.js.map', 'README.md', 'API.md']) {
+        for (const path of ['dist/index.js', 'dist/index.d.ts', 'README.md', 'API.md']) {
             await expect(readFile(join(uiRoot, path), 'utf8')).resolves.toBeTruthy();
+        }
+        for (const packageRoot of [sdkRoot, uiRoot]) {
+            await expect(stat(join(packageRoot, 'dist/index.js.map'))).rejects.toMatchObject({ code: 'ENOENT' });
         }
 
         const authorRoot = join(root, 'author');
@@ -570,6 +647,34 @@ describe('finalizeRuntimeArtifactPayload', () => {
             env: { ...process.env, HAPPIER_DEV_TARGET_EXECUTION: '1' },
         });
     });
+
+    it.each(CLI_BINARY_TARGETS.filter(target => target.os === 'linux'))(
+        'requires only glibc for the main linux-$arch archive and both variants for optional components', async (target) => {
+            const main = await createTempDir();
+            const component = await createTempDir();
+            const scope = 'node_modules/sharp/node_modules/@img';
+            const glibc = [`sharp-libvips-linux-${target.arch}`, `sharp-linux-${target.arch}`];
+            const musl = [`sharp-libvips-linuxmusl-${target.arch}`, `sharp-linuxmusl-${target.arch}`];
+            for (const root of [main, component]) {
+                for (const name of [...glibc, ...musl]) {
+                    const path = join(root, scope, name);
+                    await mkdir(path, { recursive: true });
+                    await writeFile(join(path, 'package.json'), JSON.stringify({ name: `@img/${name}` }));
+                }
+                await writeFile(join(root, 'node_modules/sharp/package.json'), JSON.stringify({ name: 'sharp' }));
+            }
+
+            await finalizeRuntimeArtifactPayload(main, target, { omitSharpMusl: true });
+            expect((await readdir(join(main, scope))).sort()).toEqual(glibc);
+            await finalizeRuntimeArtifactPayload(main, target, { omitSharpMusl: true });
+
+            await finalizeRuntimeArtifactPayload(component, target, { pruneDependencyDeclarations: true });
+            expect((await readdir(join(component, scope))).sort()).toEqual([...glibc, ...musl].sort());
+            await rm(join(component, scope, musl[0]), { recursive: true });
+            await expect(finalizeRuntimeArtifactPayload(component, target, { pruneDependencyDeclarations: true }))
+                .rejects.toThrow(`@img/${musl[0]}`);
+        },
+    );
 
     it.each([
         {

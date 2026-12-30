@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Fastify } from "@/app/api/types";
+import type { FastifyRequest } from "fastify";
 import type { ReviewCommentActorRefV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { REVIEW_COMMENT_CREATE_ACTION_ID_V1, REVIEW_COMMENT_VERIFICATION_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ReviewCommentPrincipalHeaderV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import type { z } from "zod/mini";
 import { createReviewCommentPrincipalSigningInputV1, isWorkflowSessionScopeTargetV1, readWorkflowActionInvocationV1, REVIEW_COMMENT_PRINCIPAL_HEADER_V1, ReviewCommentBulkTransitionRequestV1Schema, ReviewCommentGetRequestV1Schema, ReviewCommentListRequestV1Schema, ReviewCommentPrincipalHeaderV1Schema, stringifyReviewCommentPrincipalCanonicalJsonV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import { ReviewCommentAttachEvidenceRequestV1Schema, ReviewCommentCreateRequestV1Schema, ReviewCommentEditRequestV1Schema, ReviewCommentRedactRequestV1Schema, ReviewCommentReplyRequestV1Schema, ReviewCommentSetDispositionRequestV1Schema, ReviewCommentTransitionRequestV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
-import { ReviewCommentPublicationTransportRequestV1Schema } from '@happier-dev/protocol/reviews/comments/publicationTransport';
+import { REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1, ReviewCommentPublicationTransportRequestV1Schema } from '@happier-dev/protocol/reviews/comments/publicationTransport';
 import { ReviewCommentPrepareMutationRequestV1Schema, ReviewCommentCommitMutationRequestV1Schema, type ReviewCommentPrepareMutationRequestV1 } from '@happier-dev/protocol/reviews/comments/mutation';
 import { ReviewCommentMutationBatchRequestV1Schema, ReviewCommentPrepareMutationBatchResponseV1Schema, ReviewCommentCommitMutationBatchResponseV1Schema } from '@happier-dev/protocol/reviews/comments/transport';
 import { readReviewCommentPreparationReceipt } from "./mutations";
@@ -40,6 +41,7 @@ export type ReviewCommentRoutePrincipalResolver = (
         method?: string;
         path?: string;
         headers?: Record<string, string | string[] | undefined>;
+        externalActionReviewFindingsInstallation?: FastifyRequest['externalActionReviewFindingsInstallation'];
     }>,
 ) => Promise<ReviewCommentPrincipal> | ReviewCommentPrincipal;
 
@@ -126,6 +128,7 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
     canonicalRequest: ReviewCommentPrepareMutationRequestV1 | null;
     reads: ReviewCommentPrincipalReads;
     reviewAccess: Promise<ReviewAccessCapability | undefined>;
+    findingsInstallation?: FastifyRequest['externalActionReviewFindingsInstallation'];
 }>): Promise<Readonly<{
     actor: ReviewCommentActorRefV1;
     currentIntent?: ReviewCommentPrincipalHeaderV1["currentIntent"];
@@ -205,11 +208,17 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
             || (proof.method === "GET" && params.headerPrincipal.workflowScope !== undefined && Boolean(await params.reviewAccess)));
     // A reviewer's answer comes from the computer its finding names, which can belong to another Account.
     const answersAsReviewer = answersInReview && actor.kind === "executionRun";
-    let machine = await params.reads.machine(params.accountId, proof.machineId, usesAssignedInstallation || answersAsReviewer);
+    const findingsInstallation = params.findingsInstallation;
+    if (findingsInstallation && (actor.kind !== "executionRun" && actor.kind !== "agent" || currentIntent?.kind !== "review_findings_materialization"
+        || proof.machineId !== findingsInstallation.machineId || proof.installationId !== findingsInstallation.installationId)) {
+        throw new ReviewCommentOperationError("review_comment_permission_denied", "Review finding requires its original Run and host");
+    }
+    let machine = await params.reads.machine(params.accountId, proof.machineId,
+        usesAssignedInstallation || answersAsReviewer || (findingsInstallation !== undefined && actor.kind === "executionRun"));
     if (!machine && actor.kind === "agent") {
         const usesSessionInstallation = currentIntent?.kind === "review_findings_materialization"
             || ((await params.reviewAccess)?.ownerAccountId ?? params.accountId) === params.accountId;
-        // A Session on a shared Machine signs with its committed installation.
+        // A Session on a shared Machine signs with its committed installation, also for a Run attached to it.
         const placement = usesSessionInstallation ? await params.reads.sessionPlacement(actor.sessionId) : undefined;
         if (placement?.accountId === params.accountId && placement.machineId === proof.machineId
             && placement.installationId === proof.installationId) {
@@ -283,6 +292,10 @@ async function resolveDefaultPrincipal(
     }>,
 ): Promise<ReviewCommentPrincipal> {
     const headerPrincipal = readReviewCommentPrincipalHeader(request.headers);
+    const findingsInstallation = request.externalActionReviewFindingsInstallation;
+    if (findingsInstallation && !headerPrincipal) {
+        throw new ReviewCommentOperationError("review_comment_permission_denied", "Review finding requires its Run");
+    }
     const commitInput = parsedBody?.commitInput ?? (request.path === "/v1/reviews/comments/mutations/commit"
         ? parseReviewCommentRouteInput(ReviewCommentCommitMutationRequestV1Schema, request.body, "review_comment_invalid_request") : null);
     const preparationReceipt = commitInput ? { receipt: commitInput.receipt,
@@ -296,7 +309,7 @@ async function resolveDefaultPrincipal(
         reads.account(request.userId),
         headerPrincipal ? verifyReviewCommentPrincipalHeader({
             accountId: request.userId, headerPrincipal, method: request.method,
-            path: request.path, body: request.body, canonicalRequest, reads, reviewAccess: pendingReviewAccess,
+            path: request.path, body: request.body, canonicalRequest, reads, reviewAccess: pendingReviewAccess, findingsInstallation,
         }) : null,
         pendingReviewAccess,
         assertWorkflowReviewInvocation(headerPrincipal, reads),
@@ -355,10 +368,20 @@ async function resolveDefaultPrincipal(
         if (workflowAccess.some(current => current.status !== "allowed")) {
             throw new ReviewCommentOperationError("review_comment_permission_denied", "Workflow review Session access is unavailable");
         }
-        if (actor.kind === "agent" && (request.method === "GET"
+        const isCollectionList = request.method === "GET" && request.path === "/v1/reviews/comments";
+        const selectedSessionId = isCollectionList && request.query && typeof request.query === "object"
+            && "sessionId" in request.query && typeof request.query.sessionId === "string"
+            ? request.query.sessionId : undefined;
+        if (actor.kind === "agent" && isCollectionList) {
+            if (selectedSessionId && selectedSessionId !== actor.sessionId) {
+                ledSubtreeSessionIds = await readSessionManagedSubtreeSessionIdsInTx(db, {
+                    accountId: request.userId, rootSessionId: actor.sessionId, authentication,
+                    sessionIds: [selectedSessionId],
+                });
+            }
+        } else if (actor.kind === "agent" && (request.method === "GET"
             || request.path?.endsWith("/transition") || request.path?.endsWith("/disposition")
             || canonicalRequest?.mutation.actionId === "reviews.comments.transition" || canonicalRequest?.mutation.actionId === "reviews.comments.setDisposition" || canonicalRequest?.mutation.actionId === "reviews.comments.bulkTransition")) {
-            const authentication = readSessionAccessAuthenticationFromRequest(request);
             ledSubtreeSessionIds = await readSessionManagedSubtreeSessionIdsInTx(db, {
                 accountId: request.userId, rootSessionId: actor.sessionId, authentication,
             });
@@ -409,16 +432,27 @@ async function resolveRequestReviewAccess(request: Parameters<ReviewCommentRoute
     const input = mutationInput ?? (request.method === "GET" ? request.query : request.body);
     const fields = input && typeof input === "object" ? input as Record<string, unknown> : {};
     const params = request.params && typeof request.params === "object" ? request.params as Record<string, unknown> : {};
-    const commentIds = Array.isArray(fields.entries) ? fields.entries.flatMap(entry => entry && typeof entry === 'object'
-        && 'happierCommentId' in entry && typeof entry.happierCommentId === 'string' ? [entry.happierCommentId] : [])
+    const isList = request.method === "GET" && request.path === "/v1/reviews/comments";
+    const explicit = typeof fields.reviewId === "string" ? fields.reviewId : undefined;
+    // A scoped list applies the selection inside the admitted Review.
+    const commentIds = isList && explicit ? []
+        : Array.isArray(fields.entries) ? fields.entries.flatMap(entry => entry && typeof entry === 'object'
+            && 'happierCommentId' in entry && typeof entry.happierCommentId === 'string' ? [entry.happierCommentId] : [])
         : Array.isArray(fields.commentIds) ? fields.commentIds.filter((id): id is string => typeof id === "string")
         : [params.commentId ?? fields.commentId ?? fields.parentCommentId].filter((id): id is string => typeof id === "string");
-    const memberships = await reads.commentReviewIds(commentIds);
-    const explicit = typeof fields.reviewId === "string" ? fields.reviewId : undefined;
-    const bound = [...memberships.values()].filter((id): id is string => id !== null);
-    const reviewId = explicit ?? bound[0];
-    if (!reviewId) return undefined;
-    if ([...memberships.values()].some(id => id !== reviewId)) throw new ReviewCommentOperationError("review_comment_permission_denied", "Comment targets must belong to one Review");
+    const memberships = [...(await reads.commentReviewIds(commentIds)).values()];
+    const reviewId = explicit ?? memberships.find((id): id is string => id !== null);
+    if (!reviewId) {
+        if (request.path === REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1 && request.externalActionExecutionAuthorized) {
+            throw new ReviewCommentOperationError("review_comment_not_found", "Review not found");
+        }
+        return undefined;
+    }
+    if (memberships.some(id => id !== reviewId)) {
+        // Unscoped lists retain their Account read so triage can fetch the remaining IDs individually.
+        if (isList) return undefined;
+        throw new ReviewCommentOperationError("review_comment_permission_denied", "Comment targets must belong to one Review");
+    }
     const access = await reads.reviewAccess(request.userId, reviewId, readSessionAccessAuthenticationFromRequest(request));
     if (!access) throw new ReviewCommentOperationError("review_comment_not_found", "Review not found");
     if (!access.encryptionMode) throw new ReviewCommentOperationError("review_comment_encryption_mode_mismatch", "Review encryption state is unavailable");
@@ -506,7 +540,8 @@ export function registerReviewCommentRoutes(app: Fastify, options: ReviewComment
         const headers = { ...request.headers };
         delete headers[REVIEW_COMMENT_PRINCIPAL_HEADER_V1];
         if (item.principalHeader !== undefined) headers[REVIEW_COMMENT_PRINCIPAL_HEADER_V1] = item.principalHeader;
-        return withPrincipalRouteBinding({ ...request, body: item.input, headers }, "POST", path);
+        return withPrincipalRouteBinding({ ...request, userId: request.userId, body: item.input, headers,
+            externalActionReviewFindingsInstallation: request.externalActionReviewFindingsInstallation }, "POST", path);
     }
     function batchError(error: unknown) {
         if (!(error instanceof ReviewCommentOperationError)) throw error;
@@ -577,18 +612,15 @@ export function registerReviewCommentRoutes(app: Fastify, options: ReviewComment
 
     app.get("/v1/reviews/comments", { preHandler: app.authenticate }, async (request, reply) => {
         try {
-            const principal = await resolvePrincipal(withPrincipalRouteBinding(request, "GET", "/v1/reviews/comments"));
             const decoded = parseReviewCommentRouteQuery(request.query ?? {}) as Record<string, unknown>;
             const { stored, ...query } = decoded;
-            const list = stored === "true" || stored === true ? operations.listStored : operations.list;
-            return await list({
-                ...principal,
-                input: parseReviewCommentRouteInput(
-                    ReviewCommentListRequestV1Schema,
-                    query,
-                    "review_comment_invalid_filter",
-                ),
+            const input = parseReviewCommentRouteInput(ReviewCommentListRequestV1Schema, query, "review_comment_invalid_filter");
+            const principal = await resolvePrincipal({
+                ...withPrincipalRouteBinding(request, "GET", "/v1/reviews/comments"),
+                query: input,
             });
+            const list = stored === "true" || stored === true ? operations.listStored : operations.list;
+            return await list({ ...principal, input });
         } catch (error) {
             return sendOperationError(reply, error);
         }
@@ -812,14 +844,14 @@ export function registerReviewCommentRoutes(app: Fastify, options: ReviewComment
         }
     });
 
-    app.post("/v1/reviews/comments/publication/claim", {
+    app.post(REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1, {
         preHandler: app.authenticate,
     }, async (request, reply) => {
         try {
             const principal = await resolvePrincipal(withPrincipalRouteBinding(
                 request,
                 "POST",
-                "/v1/reviews/comments/publication/claim",
+                REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1,
             ));
             return await operations.claimPublicationDispatch({
                 ...principal,

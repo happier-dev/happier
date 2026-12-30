@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { dirname, join } from 'node:path';
+import { removeHappierTempDirAsync } from '@happier-dev/plugin-sdk/fs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MachineProvisionerNativeExecResultV1Schema, MachineProvisionerObservationV1Schema, MachineProvisionerOptionsResultV1Schema, projectMachineProvisionerSelectionV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { MANAGED_NATIVE_GUEST_PLATFORM_COMMAND } from '@happier-dev/plugin-sdk/machine-provisioners/ssh';
 import { ManagedMachineControllerError, prepareManagedWorkspaceAttachment } from '@happier-dev/cli-common/machines/managed';
@@ -15,6 +16,17 @@ import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
 import type { PluginExecSpawnRequest, PluginProcessHandle, PluginProcessOutput, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import { acquire, binding, options, PLUGIN } from './manifest.js';
 import { putSshFile, runSshExec, streamSsh } from './transport.js';
+
+const { failDirectoryRemoval } = vi.hoisted(() => ({ failDirectoryRemoval: new Set<string>() }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+    const fs = await importOriginal<typeof import('node:fs/promises')>();
+    return { ...fs, async rm(path: Parameters<typeof fs.rm>[0], options?: Parameters<typeof fs.rm>[1]) {
+        if (typeof path === 'string' && failDirectoryRemoval.delete(path)) {
+            throw Object.assign(new Error('simulated directory removal failure'), { code: 'EACCES' });
+        }
+        return fs.rm(path, options);
+    } };
+});
 
 const sshCleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -85,7 +97,7 @@ describe('F6 SSH attachment', () => {
     });
 });
 
-it('uses the invocation process owner for binary uploads and passes only askpass environment', async () => {
+it.each([false, true])('confirms the binary upload with staging removal failure = %s', async failCleanup => {
     const credential = 'fixture password';
     const bytes = new Uint8Array([0, 128, 255]);
     const signal = new AbortController().signal;
@@ -108,12 +120,103 @@ it('uses the invocation process owner for binary uploads and passes only askpass
                 expect(request.env).toEqual({
                     HAPPIER_SSH_PASSWORD: credential, SSH_ASKPASS: expect.any(String), SSH_ASKPASS_REQUIRE: 'force', DISPLAY: expect.any(String),
                 });
+                if (failCleanup) {
+                    const directory = dirname(localPath);
+                    sshCleanup.push(() => removeHappierTempDirAsync(directory));
+                    failDirectoryRemoval.add(directory);
+                }
                 return { termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } } };
             },
         },
     } } as unknown as PluginInvocationContext;
-    await expect(putSshFile({ resource: { remoteHostId: 'fixture' }, guestPath: '/guest/upload',
-        bytesBase64: Buffer.from(bytes).toString('base64'), mode: 0o640 }, context)).resolves.toEqual({ kind: 'confirmed' });
+    const stderr = vi.spyOn(process.stderr, 'write');
+    try {
+        await expect(putSshFile({ resource: { remoteHostId: 'fixture' }, guestPath: '/guest/upload',
+            bytesBase64: Buffer.from(bytes).toString('base64'), mode: 0o640 }, context)).resolves.toEqual({ kind: 'confirmed' });
+        if (failCleanup) expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/cleanup failed.*EACCES/i));
+    } finally { stderr.mockRestore(); }
+});
+
+it.each([
+    { stderr: 'guest@outside-ssh: Permission denied (password).', code: 'ssh_password_authentication_failed' },
+    { stderr: 'Host key verification failed.', code: 'ssh_host_key_unverified' },
+    { stderr: 'scp: dest open "/private/remote": Permission denied', code: 'provider_unavailable' },
+])('settles a fresh SCP failure as $code without sending native stderr', async ({ stderr, code }) => {
+    const handlers = new Map<string, ActionHandler>();
+    await PLUGIN.activate({ actions: { register(id: string, handler: ActionHandler) {
+        handlers.set(id, handler);
+        return { dispose() {} };
+    } } } as unknown as PluginApi);
+    const context = { signal: new AbortController().signal, services: {
+        machineProvisioners: { async materializeBootstrapCredential() {
+            const bytes = Buffer.from(JSON.stringify({ v: 1, target: 'guest@outside-ssh', authMode: 'password',
+                knownHostsPath: '/qa/known_hosts', credential: 'fixture password' }));
+            return { kind: 'bytes', bytes, async dispose() { bytes.fill(0); } };
+        } },
+        exec: { systemTools: { resolve: async ({ toolId }: { toolId: string }) => ({ executable: { kind: 'systemTool', toolId } }) },
+            async run(request: PluginExecSpawnRequest) {
+                const scp = (request.executable as { toolId: string }).toolId === 'scp';
+                return { termination: { observed: { kind: 'exit', exitCode: scp ? 1 : 0 }, requestedBy: { kind: 'none' } },
+                    stdout: Buffer.alloc(0), stderr: Buffer.from(scp ? `${stderr}\nscp: private server detail` : ''),
+                    stdoutTruncated: false, stderrTruncated: false };
+            },
+        },
+    } } as unknown as PluginInvocationContext;
+    const resource = { remoteHostId: 'outside-ssh' };
+    expect(await handlers.get('inspect')!({ resource }, context)).toMatchObject({ availability: 'present' });
+    const upload = handlers.get('put-file')!({ resource, guestPath: '/guest/upload', bytesBase64: 'AA==' }, context);
+    if (code === 'provider_unavailable') await expect(upload).resolves.toEqual({ kind: 'unknown', code });
+    else {
+        const error: unknown = await upload.catch((failure: unknown) => failure);
+        expect(error).toMatchObject({ name: 'PluginError', code });
+        if (!(error instanceof Error)) throw new Error('Expected the projected sign-in failure');
+        expect(error.message).not.toContain(stderr);
+        expect(JSON.stringify(error)).not.toContain('private server detail');
+    }
+});
+
+it.each(['process', 'identity', 'lease'] as const)('preserves SSH sign-in refusal after %s cleanup fails', async failure => {
+    const bytes = Buffer.from(JSON.stringify({ v: 1, target: 'guest@outside-ssh', port: 22,
+        authMode: 'keyfile', knownHostsPath: '/qa/known_hosts', credential: 'fixture key' }));
+    let identityFile: string | undefined;
+    const termination = { observed: { kind: 'exit', exitCode: 255 }, requestedBy: { kind: 'none' } } as const;
+    const context = {
+        signal: new AbortController().signal,
+        services: {
+            machineProvisioners: { async materializeBootstrapCredential() {
+                return { kind: 'bytes', bytes, async dispose() {
+                    bytes.fill(0);
+                    if (failure === 'lease') throw new Error('simulated lease disposal failure');
+                } };
+            } },
+            exec: {
+                systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', toolId: 'ssh-client' } }) },
+                async spawn(request: PluginExecSpawnRequest) {
+                    identityFile = request.args?.[request.args.indexOf('-i') + 1];
+                    if (!identityFile) throw new Error('Missing fixture identity file');
+                    const directory = dirname(identityFile);
+                    sshCleanup.push(() => removeHappierTempDirAsync(directory));
+                    if (failure === 'identity') failDirectoryRemoval.add(directory);
+                    return {
+                        async waitForExit() { return termination; },
+                        async wait() { return { termination, stderr: Buffer.from('guest@outside-ssh: Permission denied (publickey).'),
+                            stderrTruncated: false, stdout: Buffer.alloc(0), stdoutTruncated: false }; },
+                        async dispose() {
+                            if (failure === 'process') throw new Error('simulated process disposal failure');
+                        },
+                    };
+                },
+            },
+        },
+    } as unknown as PluginInvocationContext;
+    const stderr = vi.spyOn(process.stderr, 'write');
+    try {
+        await expect(streamSsh({ resource: { remoteHostId: 'fixture' }, argv: ['true'] }, context))
+            .rejects.toMatchObject({ code: 'native_ssh_key_authentication_failed' });
+        expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/cleanup failed/i));
+        expect(bytes.every(byte => byte === 0)).toBe(true);
+        if (failure !== 'identity') await expect(stat(identityFile!)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally { stderr.mockRestore(); }
 });
 
 describe('SSH inspect and exec stderr contracts', () => {

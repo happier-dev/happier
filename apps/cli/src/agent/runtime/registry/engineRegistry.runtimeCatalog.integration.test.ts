@@ -13,6 +13,7 @@ import { seedCurrentLocalPathPluginFixture } from '../../../plugins/store/regist
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createAccountEncryptionCurrentnessFixture, createMutableApiSessionClientFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
+import { createBundledTerminalLauncher } from '@/testkit/process/terminalLauncher';
 import { createAgentRuntimeSwitchState } from '@/agent/runtime/mode/switching/createSwitchState';
 import type { AgentState, Metadata } from '@/api/types';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -331,9 +332,12 @@ describe('resolveCliEngineRegistry', () => {
         socketIoFactory.mockImplementation(actualIo);
         const { spawn: actualSpawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
         const statesAtSpawn: AgentState[] = [];
-        spawnBoundary.mockImplementation((...args: Parameters<typeof childProcess.spawn>) => {
+        // Shipped builds bundle the launcher; its source file needs built workspace packages.
+        const launcher = scenario === 'spawn_failed' ? null : await createBundledTerminalLauncher();
+        if (launcher) onTestFinished(launcher.dispose);
+        spawnBoundary.mockImplementation((...[command, args, options]: Parameters<typeof childProcess.spawn>) => {
             statesAtSpawn.push(structuredClone(runner.__getAgentState()));
-            if (scenario !== 'spawn_failed') return actualSpawn(...args);
+            if (launcher) return actualSpawn(command, [launcher.path, ...args.slice(1)], options);
             const failed = new childProcess.ChildProcess();
             queueMicrotask(() => failed.emit('error', new Error('native process failed to spawn')));
             return failed;
@@ -374,15 +378,15 @@ describe('resolveCliEngineRegistry', () => {
                     recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
                 }),
             });
-            if (scenario === 'spawn_failed') await expect(command).rejects.toThrow('fixture_process_exit:1');
+            if (scenario === 'spawn_failed') await expect(command).rejects.toMatchObject({ code: 'attach_failed' });
             else await command;
+            expect(exit).not.toHaveBeenCalled();
             expect(boundaryFailure).toBeNull();
             expect(statesAtSpawn).toEqual([ownedState]);
             expect(runner.__getAgentState()).toEqual(ownedState);
             if (scenario !== 'spawn_failed') {
                 expect(await readFile(argvLog, 'utf8')).toContain('--remote unix:///tmp/native-custody.sock');
                 expect(await readFile(argvLog, 'utf8')).toContain('resume thread-native-custody');
-                expect(exit).not.toHaveBeenCalled();
             }
         } finally {
             await new Promise<void>((resolve) => http.close(() => resolve()));
@@ -460,7 +464,7 @@ describe('resolveCliEngineRegistry', () => {
             : handleAttachCommand([sessionId], attachDeps);
         if (outcome === 'ready') {
             await command;
-            expect(calls).toEqual([expect.objectContaining({ method: `${sessionId}:switch`, params: { to: 'local' } })]);
+            expect(calls).toEqual([expect.objectContaining({ method: `${sessionId}:switch`, params: { to: 'local', includeRefusal: true } })]);
             expect(focusedAfter).toEqual([1]);
             expect(exit).not.toHaveBeenCalled();
         } else {

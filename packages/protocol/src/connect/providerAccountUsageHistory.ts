@@ -7,7 +7,7 @@ import { ProviderAccountUsageReadErrorV1, serializeProviderAccountUsageSnapshotM
 import { parseBuiltInLegacyProviderAccountUsageSnapshotV1 } from './legacyConnectedServiceCompatibility.js';
 export { ProviderAccountUsageHistoryCursorV1Schema, ProviderAccountUsageHistoryWitnessV1Schema } from './providerAccountUsagePrimitives.js';
 import { QualifiedProviderAccountUsageRecordResponseV4Schema } from './qualifiedConnectedAccountProjectionsV4.js';
-import { deriveProviderAccountUsageEarlierWindowCurves, deriveProviderAccountUsagePace, deriveProviderAccountUsageUnusedCapacity, ProviderAccountUsageDerivationOperands, resolveProviderAccountUsagePaceWindow,
+import { deriveProviderAccountUsagePace, deriveProviderAccountUsageUnusedCapacity, ProviderAccountUsageDerivationOperands, resolveProviderAccountUsagePaceWindow,
   type ProviderAccountUsageRecentHistoryRangesV1 } from './deriveProviderAccountUsagePace.js';
 import type { UsagePacingTargetsV1Schema } from '../account/settings/usagePacingPreferencesV1.js';
 import { createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
@@ -94,16 +94,12 @@ export function projectProviderAccountUsageQuotaReadV1(input: Readonly<{ input: 
   // outward Action boundary validates serialized results.
   if (input.daySummaries || recentRead) {
     result.pageFacts = getProviderAccountUsageQuotaPageFactsV1({ ...result,
-      history: recentRead ? exactHistory ?? { entries: [], nextCursor: null } : history }, operands, input.daySummaries, range);
+      history: recentRead ? exactHistory ?? { entries: [], nextCursor: null } : history }, operands, input.daySummaries, range,
+    recentRead ? { history: requestedSnapshots } : undefined);
     if (result.pageFacts) {
       result.pageFacts = { ...result.pageFacts, historyStatus: partial ? 'partial' : 'complete',
         ...(missingDailySummary ? { historyCoverageCause: 'provider_account_usage_day_summary_pending' as const } : {}),
-        ...(recentRead ? {
-          // Earlier curves consume only the separately requested exact history.
-          earlierCurves: (input.current?.meters ?? []).map(meter => ({ meterId: meter.meterId,
-            value: deriveProviderAccountUsageEarlierWindowCurves({ current: input.current!, meterId: meter.meterId, history: requestedSnapshots }, operands) })),
-          ...(range ? { dayQuotaHistory: result.pageFacts.dayQuotaHistory?.filter(day => day.dayStartAtMs < range.endAtMs && day.dayStartAtMs + PROVIDER_ACCOUNT_USAGE_DAY_MS > range.startAtMs) } : {}),
-        } : {}),
+        ...(recentRead && range ? { dayQuotaHistory: result.pageFacts.dayQuotaHistory?.filter(day => day.dayStartAtMs < range.endAtMs && day.dayStartAtMs + PROVIDER_ACCOUNT_USAGE_DAY_MS > range.startAtMs) } : {}),
       };
     }
   }
@@ -124,14 +120,20 @@ export function readProviderAccountUsagePaceHistoryV1(exactSnapshots: readonly P
   return mergeRetainedUsageSnapshots(exactSnapshots, readRetainedProviderAccountUsageWindowSnapshots(daySummaries));
 }
 
-/** Retained meter endpoints survive detail retention; exact admitted observations win an overlapping endpoint. */
+/** Retained meter endpoints survive detail retention; exact admitted observations win an overlapping endpoint,
+ * except that a failed refresh, which repeats the last reading, never hides the measured one. */
 function mergeRetainedUsageSnapshots(details: readonly ProviderAccountUsageSnapshotV1[] | undefined,
   retained: readonly ProviderAccountUsageSnapshotV1[] | undefined): readonly ProviderAccountUsageSnapshotV1[] | undefined {
   if (!retained?.length) return details;
   const key = (snapshot: ProviderAccountUsageSnapshotV1, meterId: string) => JSON.stringify([snapshot.recordId, snapshot.fetchedAtMs, snapshot.observedAtMs, meterId]);
   const remaining = new Set<string>();
   for (const snapshot of retained) for (const meter of snapshot.meters) remaining.add(key(snapshot, meter.meterId));
-  for (const snapshot of details ?? []) for (const meter of snapshot.meters) remaining.delete(key(snapshot, meter.meterId));
+  const measured = new Set(retained.filter(snapshot => snapshot.state === 'loaded_data')
+    .flatMap(snapshot => snapshot.meters.map(meter => key(snapshot, meter.meterId))));
+  for (const snapshot of details ?? []) for (const meter of snapshot.meters) {
+    const overlap = key(snapshot, meter.meterId);
+    if (snapshot.state === 'loaded_data' || !measured.has(overlap)) remaining.delete(overlap);
+  }
   const snapshots: ProviderAccountUsageSnapshotV1[] = [];
   for (const snapshot of retained) {
     const meters = snapshot.meters.filter(meter => remaining.delete(key(snapshot, meter.meterId)));

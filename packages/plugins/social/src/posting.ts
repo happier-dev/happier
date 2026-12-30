@@ -6,6 +6,7 @@ import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } f
 import { deploymentProductAnalyticsReader, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
+import { seoCollectorAnalyticsReadRef } from '@happier-dev/seo-protocol/v1';
 import { SOCIAL_GRANT_KEY } from './accounts.js';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, SOCIAL_PURPOSE } from './actionIds.js';
 import { draftInput } from './postDraft.js';
@@ -24,16 +25,9 @@ import { readBlueskyPostMetrics } from './providers/bluesky.js';
 
 type DraftPart = StoredPart;
 
-export type ProviderOperand = { contributedAccount?: QualifiedConnectedAccountRef; account?: unknown };
-export async function selectedAccount(context: PluginInvocationContext, input: ProviderOperand = {}): Promise<QualifiedConnectedAccountRef> {
-    if (input.contributedAccount) {
-        if (input.account !== undefined || input.contributedAccount.service.pluginId === SOCIAL_PLUGIN_ID) throw refusal('invalid_input');
-        return input.contributedAccount;
-    }
-    const binding = await context.services.connectedAccounts.getBinding(SOCIAL_PURPOSE, { signal: context.signal });
-    if (!binding || binding.account.service.pluginId !== SOCIAL_PLUGIN_ID) throw refusal('reconnect_required');
-    return binding.account;
-}
+import { selectedAccount, type ProviderOperand } from './accountSelection.js';
+export { selectedAccount } from './accountSelection.js';
+export type { ProviderOperand } from './accountSelection.js';
 
 export async function provider(context: PluginInvocationContext, account: Awaited<ReturnType<typeof selectedAccount>>): Promise<Adapter> {
     if (account.service.pluginId !== SOCIAL_PLUGIN_ID) return openContributedProvider(context, account);
@@ -265,7 +259,7 @@ export async function reply(input: ProviderOperand & {
     return adapter.reply(parentCommentId ?? postId, prepared!, parentCommentId === undefined ? undefined : postId, context.invocationId);
 }
 
-export type SiteVisits = { status: 'available'; count: number; asOf: number; observedEntries: number;
+export type SiteVisits = { status: 'available'; count: number; asOf: number; observedEntries?: number;
     goals: readonly { event: string; count: number }[] }
     | { status: 'goal_required' }
     | { status: 'unavailable'; code?: string };
@@ -288,21 +282,27 @@ function attributedPost(row: SavedPostValue, before: number): AttributedPost | n
         ? { siteId: attributionSiteId, publicToken, publishedAt } : null;
 }
 
+type SiteAttribution = NonNullable<ReturnType<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.input.parse>['attribution']>;
+type SitePostWindow = Required<NonNullable<SiteAttribution['postWindows']>[number]>;
+type SiteVisitSelection = Pick<SiteAttribution, 'postKeys'> & { postWindows?: SitePostWindow[] };
+
 type SiteVisitReader = Readonly<{
     signal: AbortSignal;
     invokedAtMs: number;
-    readSiteAnalytics(siteId: string, input: { since: number; until: number; postKeys: string[] }): Promise<unknown>;
+    readSiteAnalytics(siteId: string, window: { since: number; until: number }, selection: SiteVisitSelection): Promise<unknown>;
 }>;
 
 function machineSiteVisitReader(context: PluginInvocationContext): SiteVisitReader {
     const { services, signal, invokedAtMs } = context;
-    return { signal, invokedAtMs, async readSiteAnalytics(siteId, { postKeys, ...window }) {
+    return { signal, invokedAtMs, async readSiteAnalytics(siteId, window, selection) {
         const site = await readAuthorizedSite(siteId, context);
         if (!site.environmentId) return null;
         const address = { serverId: site.serverId, environmentId: site.environmentId };
-        const read = deploymentProductAnalyticsReader(services.actions, address, signal);
+        const read = deploymentProductAnalyticsReader(services.actions, address, signal, {
+            localMachineId: context.chosenMachine?.machineId, accountAction: seoCollectorAnalyticsReadRef,
+        });
         return read({ operation: 'referralChannels', input: { ...address, ...window,
-            attribution: { postKeys, goalEvents: site.conversionGoalEvent ? [site.conversionGoalEvent] : [] } } });
+            attribution: { ...selection, goalEvents: site.conversionGoalEvent ? [site.conversionGoalEvent] : [] } } });
     } };
 }
 
@@ -311,21 +311,36 @@ async function readSiteVisits(siteId: string, posts: readonly AttributedPost[], 
     const { signal, invokedAtMs } = reader;
     const every = (visits: SiteVisits) => () => visits;
     try {
-        const result = await reader.readSiteAnalytics(siteId, {
-            since: Math.min(...posts.map(post => post.publishedAt)), until: invokedAtMs + 1,
-            postKeys: posts.map(post => post.publicToken),
-        });
+        // A shared link has one measurable window, starting at its first publication.
+        const firstPublications = new Map<string, AttributedPost>();
+        for (const post of posts) {
+            const first = firstPublications.get(post.publicToken);
+            if (!first || post.publishedAt < first.publishedAt) firstPublications.set(post.publicToken, post);
+        }
+        const windows = [...firstPublications.values()].map(({ publicToken, publishedAt }) =>
+            ({ postKey: publicToken, since: publishedAt }));
+        const since = Math.min(...windows.map(window => window.since));
+        const result = await reader.readSiteAnalytics(siteId, { since, until: invokedAtMs + 1 },
+            windows.every(window => window.since === since)
+                ? { postKeys: [...firstPublications.keys()] }
+                : { postWindows: windows });
         if (result === null) return every(unavailableVisits);
         const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.result.safeParse(result);
         if (!parsed.success) return every({ ...unavailableVisits, code: 'analytics_result_unavailable' });
         const attribution = parsed.data.attribution;
-        if (!attribution?.observedEntries) return every(unavailableVisits);
+        if (!attribution) return every(unavailableVisits);
+        const { since: measuredSince, lastEntryAt, observedEntries } = attribution;
         const byToken = new Map(attribution.posts.map(post => [post.postKey, post]));
-        return (publicToken: string): SiteVisits => {
+        return (post: AttributedPost): SiteVisits => {
+            const { publicToken, publishedAt } = post;
+            if (firstPublications.get(publicToken) !== post) return unavailableVisits;
             const measured = byToken.get(publicToken);
-            if (!measured) return unavailableVisits;
+            const sameWindow = publishedAt === measuredSince;
+            // Older Analytics responses only establish coverage for the whole window.
+            const covered = lastEntryAt === undefined ? sameWindow && observedEntries > 0 : lastEntryAt >= publishedAt;
+            if (!measured || (measured.siteClicks === 0 && !covered)) return unavailableVisits;
             return { status: 'available', count: measured.siteClicks, asOf: invokedAtMs,
-                observedEntries: attribution.observedEntries, goals: measured.goals };
+                ...(sameWindow ? { observedEntries } : {}), goals: measured.goals };
         };
     } catch (error) {
         signal.throwIfAborted();
@@ -344,7 +359,7 @@ async function siteVisits(
         const post = attributedPost(row, context.invokedAtMs);
         if (!post || !sameQualifiedConnectedAccountRef(account, row.account)
             || !recordedPosts(asObject(row.outcome)).some(({ id }) => id === postId)) return unavailableVisits;
-        return (await readSiteVisits(post.siteId, [post], machineSiteVisitReader(context)))(post.publicToken);
+        return (await readSiteVisits(post.siteId, [post], machineSiteVisitReader(context)))(post);
     } catch (error) {
         context.signal.throwIfAborted();
         if (!isPluginError(error)) throw error;
@@ -365,7 +380,7 @@ export async function readPostSiteVisits(rows: readonly SavedPostValue[], reader
     const visits = new Map(await Promise.all([...bySite].map(async ([siteId, group]) =>
         [siteId, await readSiteVisits(siteId, group, reader)] as const)));
     return new Map<string, SiteVisits>(posts.map(({ id, post }) =>
-        [id, post ? visits.get(post.siteId)!(post.publicToken) : unavailableVisits]));
+        [id, post ? visits.get(post.siteId)!(post) : unavailableVisits]));
 }
 
 export function readMachinePostSiteVisits(rows: readonly SavedPostValue[], context: PluginInvocationContext) {

@@ -9,8 +9,15 @@ const denialCopy = {
 };
 
 export type CallbackCopy = Omit<(typeof mcpSignInTranslations)['en']['callback'], 'openServers'>
-    & Readonly<{ openConnections: string; finishInStartingTab: string }> & Readonly<typeof denialCopy>;
-type Overrides = Pick<CallbackCopy, 'connectedBody' | 'pasteBody' | 'invalidBody' | 'unfinishedBody' | 'openConnections' | 'finishInStartingTab'>;
+    & Readonly<{
+        openConnections: string;
+        finishInStartingTab: string;
+        returnToCancel: string;
+        codeRefusedTitle: string;
+        startAgain: string;
+    }> & Readonly<typeof denialCopy>;
+type Overrides = Pick<CallbackCopy, 'connectedBody' | 'pasteBody' | 'invalidBody' | 'unfinishedBody' | 'openConnections'
+    | 'finishInStartingTab' | 'returnToCancel' | 'codeRefusedTitle' | 'startAgain'>;
 export type Locale = keyof typeof mcpSignInTranslations;
 
 export function callbackCopy(locale: Locale, overrides: Overrides): CallbackCopy {
@@ -23,8 +30,11 @@ export const connectedAccountCallbackTranslations = {
         connectedBody: 'Taking you back to Credentials…',
         pasteBody: 'To finish connecting, paste this code on the connection screen for the same Happier account.',
         invalidBody: 'Start signing in again from the connection screen.',
-        unfinishedBody: 'Return to the connection screen to continue signing in, or paste this code there.',
+        unfinishedBody: 'Return to the connection screen and try signing in again.',
         finishInStartingTab: 'Finish connecting in the tab where you started.',
+        returnToCancel: 'Return to the screen where you started and cancel the pending sign-in.',
+        codeRefusedTitle: 'The sign-in code was refused or has expired',
+        startAgain: 'Start again',
         openConnections: 'Open Credentials',
     }),
 } satisfies Pick<Record<Locale, CallbackCopy>, 'en'>;

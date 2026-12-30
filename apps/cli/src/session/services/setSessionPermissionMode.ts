@@ -11,6 +11,7 @@ export async function setSessionPermissionMode(params: Readonly<{
   idOrPrefix: string;
   permissionMode: PermissionIntent;
   updatedAt?: number;
+  expectedSessionId?: string;
   callerInputConstraints?: CallerInputConstraintsV1;
   resolveAuthorizationHeaders?: Parameters<typeof updateSessionStateFieldForTarget>[0]['resolveAuthorizationHeaders'];
 }>): Promise<Awaited<ReturnType<typeof updateSessionStateFieldForTarget>> | SessionPermissionModeRefusal> {
@@ -24,6 +25,7 @@ export async function setSessionPermissionMode(params: Readonly<{
     credentials: params.credentials,
     ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     idOrPrefix: params.idOrPrefix,
+    ...(params.expectedSessionId ? { expectedSessionId: params.expectedSessionId } : {}),
     fieldId: 'intent.permissionMode',
     value: {
       v: 1,

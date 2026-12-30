@@ -5,6 +5,10 @@ import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
+import { collectSupportBugReportArtifacts } from '../bugReports/collectSupportBugReportArtifacts';
+import { runCollectSupportCommand } from '../commands/collectSupportCommand';
+import { renderSupportCleanupOwnershipSummary } from './renderSupportCleanupOwnershipSummary';
+
 const happierRuntimeMocks = vi.hoisted(() => ({
     discoverHappierInstallationsMock: vi.fn(),
     discoverHappierServicesMock: vi.fn(),
@@ -30,6 +34,7 @@ vi.mock('@happier-dev/cli-common/happierRuntime', () => ({
 describe('defaultSupportRuntimeInventory', () => {
     it('collects shared Happier runtime inventory through the canonical cli-common discovery APIs', async () => {
         happierRuntimeMocks.discoverHappierInstallationsMock.mockResolvedValue({
+            get pathInstallations() { return this.installations.filter((entry) => entry.onPath); },
             activeInvocation: {
                 path: '/Users/tester/.happier/bin/hprev',
                 realPath: '/Users/tester/.happier/cli-preview/current/happier',
@@ -157,14 +162,14 @@ describe('defaultSupportRuntimeInventory', () => {
                     executablePath: '/Users/tester/.happier/cli-preview/current/happier',
                     linkedInstallationId: 'managed:preview:/Users/tester/.happier/cli-preview/current',
                     linkedInstallationPath: '/Users/tester/.happier/cli-preview/current',
-                    serverUrl: 'https://relay.preview.example.test',
+                    serverUrl: 'https://relay.preview.example.test/',
                 }),
                 expect.objectContaining({
                     id: 'launchd:happier-server-preview',
                     label: 'Self-host service: happier-server-preview',
                     kind: 'self-host-service',
                     status: 'installed',
-                    serverUrl: 'https://preview.example.test',
+                    serverUrl: 'https://preview.example.test/',
                 }),
             ]),
             runtimeTargets: [],
@@ -177,8 +182,57 @@ describe('defaultSupportRuntimeInventory', () => {
         }));
     });
 
+    it.each(['daemon', 'stack-service'] as const)('shows and uploads only the host and path of the address of a %s', async (serviceType) => {
+        const service = {
+            id: 'home',
+            serviceType,
+            platform: 'linux' as const,
+            backend: 'systemd-user' as const,
+            label: 'happier-home',
+            verification: 'verified' as const,
+            ring: 'stable' as const,
+            instanceId: null,
+            scope: 'user' as const,
+            definitionPath: '/home/tester/.config/systemd/user/happier-home.service',
+            executablePath: null,
+            installed: true,
+            running: true,
+            serverUrl: 'https://ada:made-up-word@home.example.test/api?token=made-up-token',
+            publicServerUrl: null,
+        };
+        happierRuntimeMocks.discoverHappierInstallationsMock.mockResolvedValue({ activeInvocation: null, installations: [] });
+        happierRuntimeMocks.discoverHappierServicesMock.mockResolvedValue({ services: [service] });
+        happierRuntimeMocks.buildHappierRuntimeWarningsMock.mockReturnValue([]);
+        happierRuntimeMocks.resolveHappierServiceRuntimeTargetMock.mockReturnValue(null);
+        const { defaultSupportRuntimeInventory } = await import('./defaultSupportRuntimeInventory.js');
+        const collectRuntimeInventory = () => defaultSupportRuntimeInventory({ processEnv: {}, platform: 'linux', packageVersion: '9.9.9' });
+
+        const text = await runCollectSupportCommand({ json: false }, { collectRuntimeInventory });
+        const json = await runCollectSupportCommand({ json: true }, { collectRuntimeInventory });
+        const outputs = [
+            text.output,
+            json.output,
+            collectSupportBugReportArtifacts(json.report, { acceptedKinds: [serviceType], maxArtifactBytes: 4096 })
+                .map((artifact) => artifact.content).join('\n'),
+            ...(serviceType === 'daemon'
+                ? [renderSupportCleanupOwnershipSummary({
+                    preferredCliCommand: null,
+                    currentReleaseChannel: 'stable',
+                    services: [service],
+                    warnings: [],
+                })?.lines.join('\n') ?? '']
+                : []),
+        ];
+
+        for (const output of outputs) {
+            expect(output).toContain('https://home.example.test/api');
+            expect(output).not.toMatch(/made-up|ada:/);
+        }
+    });
+
     it('falls back to the nearest package.json version for the invoked support binary', async () => {
         happierRuntimeMocks.discoverHappierInstallationsMock.mockResolvedValue({
+            get pathInstallations() { return this.installations.filter((entry) => entry.onPath); },
             activeInvocation: null,
             installations: [],
         });
@@ -217,6 +271,7 @@ describe('defaultSupportRuntimeInventory', () => {
 
     it('resolves the invoked support version through the real binary path when launched from an npm .bin shim', async () => {
         happierRuntimeMocks.discoverHappierInstallationsMock.mockResolvedValue({
+            get pathInstallations() { return this.installations.filter((entry) => entry.onPath); },
             activeInvocation: null,
             installations: [],
         });
@@ -258,6 +313,7 @@ describe('defaultSupportRuntimeInventory', () => {
 
     it('surfaces non-canonical runtime targets separately from managed installations and links unmatched services to them', async () => {
         happierRuntimeMocks.discoverHappierInstallationsMock.mockResolvedValue({
+            get pathInstallations() { return this.installations.filter((entry) => entry.onPath); },
             activeInvocation: null,
             installations: [
                 {

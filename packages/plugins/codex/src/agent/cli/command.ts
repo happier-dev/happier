@@ -58,3 +58,37 @@ export function resolveCodexCliSessionExtraOptions(
     },
   };
 }
+
+
+function isCodexConfigFlag(flag: string): boolean {
+  return flag === '-c' || flag === '--config';
+}
+
+export const codexCliNativeOptions = {
+  countValues(args: readonly string[], index: number): number {
+    const next = args[index + 1];
+    return isCodexConfigFlag(args[index]!) && next !== undefined && next !== '--' ? 1 : 0;
+  },
+  refusal(flag: string): string | undefined {
+    if (isCodexConfigFlag(flag) || (flag.startsWith('-c') && !flag.startsWith('--'))) return undefined;
+    return `Nothing was started. Happier can't pass ${flag} to Codex. Use -c key=value for a Codex configuration override.`;
+  },
+};
+
+/** App Server accepts Codex's global TOML overrides. The vendor parses their values. */
+export function readCodexAppServerCliConfigOverrides(args: readonly string[]): readonly string[] {
+  const overrides: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (isCodexConfigFlag(arg)) {
+      const value = args[++index];
+      if (value === undefined) throw new Error(`Codex ${arg} requires a configuration override`);
+      overrides.push(value);
+    } else if (arg.startsWith('--config=')) {
+      overrides.push(arg.slice('--config='.length));
+    } else if (arg.startsWith('-c') && arg.length > 2) {
+      overrides.push(arg.slice(arg.startsWith('-c=') ? 3 : 2));
+    }
+  }
+  return overrides;
+}

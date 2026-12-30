@@ -36,7 +36,7 @@ import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import { GITHUB_RELEASE_ACTION_REFS_V1 } from './model.js';
 import type { ReleaseAssetDownloadsV1 } from './downloads.js';
 import type { useReleaseDetailV1 } from './detail.js';
-import { formatGithubPermissionsV1, formatReleaseDayV1, ReleaseAssets, ReleaseEdgeAligned, ReleaseSessionHelpButton, type ReleaseSessionHelpV1 } from './ReleaseStory.js';
+import { formatGithubPermissionsV1, formatReleaseDayV1, isUsableReleaseSessionSelectorV1, ReleaseAssets, ReleaseEdgeAligned, ReleaseSessionHelpButton, type ReleaseSessionHelpV1 } from './ReleaseStory.js';
 
 /**
  * The release editor (lab b2). Draft release grows the Next release card into this sheet in place.
@@ -98,7 +98,7 @@ export function ReleaseComposer(
     onOpenGithub(url: string): void;
     /** Opens the account choice for a refused sign-in; null when the failure is not the sign-in's. */
     signInAction(failureClass: TriageSourceFailureV1['class']): Readonly<{ label: string; onPress: () => void }> | null;
-    loadMoreAssets: ReturnType<typeof useReleaseDetailV1>['loadMoreAssets'];
+    assetsControl: ReturnType<typeof useReleaseDetailV1>['assetsControl'];
   }>,
 ): React.ReactElement {
   const editor = props.editor;
@@ -123,7 +123,7 @@ function ComposerSheet(
     onOpenGithub(url: string): void;
     /** Opens the account choice for a refused sign-in; null when the failure is not the sign-in's. */
     signInAction(failureClass: TriageSourceFailureV1['class']): Readonly<{ label: string; onPress: () => void }> | null;
-    loadMoreAssets: ReturnType<typeof useReleaseDetailV1>['loadMoreAssets'];
+    assetsControl: ReturnType<typeof useReleaseDetailV1>['assetsControl'];
   }>,
 ): React.ReactElement {
   const t = usePluginTranslation();
@@ -374,6 +374,7 @@ function ComposerSheet(
 
   const generating = busy === 'generateReleaseNotes';
   const notesStart = fields.body === '' && !generating && !proposal;
+  const proposalPreviousTag = snapshot.proposalFor?.previousTagName;
   const proposalPanel = proposal ? (
     <Stack
       gap="small"
@@ -390,11 +391,13 @@ function ComposerSheet(
         <Icon name="generate" size="small" tone="secondary" />
         <Text
           variant="label"
-          value={t(
-            'plugins.github.releases.compose.proposal.title',
-            'GitHub’s notes for the changes since {tag}',
-            { tag: fields.previousTagName || props.previousTag },
-          )}
+          value={proposalPreviousTag
+            ? t(
+                'plugins.github.releases.compose.proposal.title',
+                'GitHub’s notes for the changes since {tag}',
+                { tag: proposalPreviousTag },
+              )
+            : t('plugins.github.releases.compose.notes', 'Release notes')}
         />
       </Row>
       <Stack gap="none" style={{ maxHeight: 220, overflow: 'hidden' }}>
@@ -670,7 +673,10 @@ function ComposerSheet(
                 onPress={() => props.onCommand('generate')}
               />
               <ReleaseSessionHelpButton
-                help={props.sessionHelp}
+                help={isUsableReleaseSessionSelectorV1(saved
+                  ? { kind: 'existingDraft', releaseId: saved.releaseId }
+                  : { kind: 'proposed', tagName: fields.tagName, targetCommitish: fields.targetCommitish })
+                  ? props.sessionHelp : undefined}
                 intent={{ kind: 'notes', releaseId: saved?.releaseId ?? null }}
               />
               <Button
@@ -800,13 +806,13 @@ function ComposerSheet(
   ) : null;
 
   const assets =
-    saved && saved.assets.rows.length > 0 ? (
+    saved && (saved.assets.rows.length > 0 || props.assetsControl) ? (
       <ReleaseAssets
         release={saved}
         locale={props.locale}
         compact={props.phone}
         downloads={downloads}
-        onShowAll={() => { void props.loadMoreAssets(); }}
+        control={props.assetsControl}
         onDownload={(asset) => {
           void props.assetDownloads.download(saved, asset);
         }}

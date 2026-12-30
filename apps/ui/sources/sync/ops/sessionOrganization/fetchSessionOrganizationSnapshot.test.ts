@@ -31,6 +31,43 @@ describe('fetchAndApplySessionOrganizationSnapshot', () => {
         getStorage().getState().clearSessionOrganizationForServer('server-a');
     });
 
+    it.each(['parent', null] as const)('reconciles an assignment after a remote folder deletion into %s', async destination => {
+        const { getStorage } = await import('@/sync/domains/state/storageStore');
+        const { planSyncActionsFromChanges } = await import('@/sync/runtime/orchestration/changesPlanner');
+        const { fetchAndApplySessionOrganizationSnapshot } = await import('./fetchSessionOrganizationSnapshot');
+        const { buildSessionOrganizationSessionKey } = await import('@/sync/domains/session/organization/keys');
+        const state = getStorage().getState();
+        state.applySessionFolderAssignments('server-a', [{ sessionId: 'refiled', folderId: 'deleted' }]);
+        // The three account changes emitted by markSessionOrganizationFolderDeleteChanged.
+        const { sessionOrganization: planned } = planSyncActionsFromChanges([
+            { kind: 'account', cursor: 1, changedAt: 1, entityId: 'session-organization-folders',
+                hint: { sessionOrganization: true, scope: 'folders', folderIds: ['deleted'] } },
+            { kind: 'account', cursor: 2, changedAt: 1, entityId: 'session-folder-assignments',
+                hint: { sessionFolderAssignments: true, sessionOrganization: true, scope: 'folderAssignments',
+                    folderIds: ['deleted'], toFolderId: destination } },
+            { kind: 'account', cursor: 3, changedAt: 1, entityId: 'session-organization',
+                hint: { sessionOrganization: true, scope: 'folderAssignments', folderIds: ['deleted'],
+                    scopeKeys: [destination ?? 'root'] } },
+        ]);
+        if (planned?.mode !== 'snapshot') throw new Error('Deletion did not plan an organization snapshot');
+        mocks.serverFetch.mockImplementation(async (path: string) => {
+            const folderIds = new URL(path, 'https://home.test').searchParams.get('folderIds')?.split(',') ?? [];
+            return jsonResponse({ snapshot: {
+                schemaVersion: 1, version: 1, pins: [], folders: [], tags: [], tagAssignments: [], orderEntries: [], labels: [],
+                folderAssignments: destination && folderIds.includes(destination)
+                    ? [{ sessionId: 'refiled', folderId: destination }] : [],
+            } });
+        });
+        await fetchAndApplySessionOrganizationSnapshot({ credentials: accountCredentials, serverId: 'server-a',
+            request: { includeFolders: planned.includeFolders, includeTags: planned.includeTags, includeLabels: planned.includeLabels,
+                assignmentSessionIds: planned.assignmentSessionIds, folderIds: planned.folderIds, tagIds: planned.tagIds,
+                orderScopes: planned.orderScopes },
+        });
+        const assignment = getStorage().getState().sessionOrganizationFolderAssignmentsBySessionKey[
+            buildSessionOrganizationSessionKey('server-a', 'refiled')];
+        expect(assignment).toEqual({ sessionId: 'refiled', folderId: destination });
+    });
+
     it('does not treat a missing-route compatibility snapshot as complete assignment evidence', async () => {
         const { getStorage } = await import('@/sync/domains/state/storageStore');
         const { fetchAndApplySessionOrganizationSnapshot } = await import('./fetchSessionOrganizationSnapshot');
@@ -323,7 +360,6 @@ describe('fetchAndApplySessionOrganizationSnapshot', () => {
                             });
                         },
                         invalidateMessagesForSession: async () => {}, invalidateScmStatusForSession: () => {},
-                        applyTodoSocketUpdates: async () => {}, kvBulkGet: async () => ({ values: [] }),
                     }),
                     snapshotRefresh: async () => {
                         if (tail === 'short') throw new Error('A short tail needs no snapshot repair');

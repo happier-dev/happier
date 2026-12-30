@@ -9,6 +9,7 @@ import {
     type ProtocolComposableSchema,
     type ProtocolSchemaOutput,
 } from '@happier-dev/plugin-sdk/protocol';
+import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/plugin-sdk/protocol';
 import { ScmComparisonSourceSchema } from '@happier-dev/plugin-sdk/scm';
 import { AgentPermissionIntentV1Schema, SessionInputForgeEvidenceV1Schema } from '@happier-dev/plugin-sdk/sessions';
 
@@ -33,6 +34,7 @@ import {
     TriageSourceUnresolvedObservationV1ProtocolSchema,
 } from './observations.js';
 import { TriageListSortV1Schema } from './sorting.js';
+import { TriagePullRequestReviewRevisionV1Schema } from './workspace.js';
 
 /**
  * One scan page request.
@@ -126,6 +128,13 @@ export const triageGetInputFieldsV1 = {
     lastKnownLocator: TriageEntryLocatorV1Schema.optional(),
     /** The detail about to offer task editing; a source with a directory answers with `taskFieldChoices`. */
     includeTaskFieldChoices: defineProtocolLiteral(true).optional(),
+    /**
+     * Only what a link to this entry shows: its title, place and state. The source leaves out what that needs no
+     * read for (relations, viewer, detail); an omitted fact stays unknown. Sent only to a kind that declares `summaryRead`.
+     */
+    summaryOnly: defineProtocolLiteral(true).optional(),
+    /** Resolve this admitted pull request head when the source retains historical versions. */
+    comparisonHeadSha: TriageIdentifierV1ProtocolSchema.optional(),
 } as const;
 export const TriageGetInputV1Schema = defineProtocolObject({
     v: defineProtocolLiteral(1),
@@ -146,7 +155,7 @@ export type TriageGetInputV1 = ReturnType<typeof TriageGetInputV1Schema.parse>;
 
 /**
  * `get` is the only operation that may conclude absence, so its result is the
- * complete four-arm observation union. A present read may also return a
+ * full observation union, with a separate exact-only presence result when content is withheld. A present read may also return a
  * transient comparison source for this exact invocation. It is not part of
  * the durable observation: source configuration and executable routing remain
  * current read inputs, rather than duplicated in the corpus snapshot.
@@ -160,6 +169,8 @@ export type TriageInvestigationDefaultsV1 = ReturnType<typeof TriageInvestigatio
 const getPresent = defineProtocolObject({
     ...TriageSourcePresentObservationV1Fields,
     comparisonSource: ScmComparisonSourceSchema.optional(),
+    /** Exact retained version for comparisonHeadSha, independent of the live observation. */
+    comparisonRevision: TriagePullRequestReviewRevisionV1Schema.optional(),
     /** Complete current values for declared task edits. Omitted members are
      * unavailable, never empty or truncated. Exact-read-only, not snapshot,
      * scan, retained projection, or mutation authority. */
@@ -178,8 +189,15 @@ const getPresent = defineProtocolObject({
 export interface TriageGetPresentV1 extends ProtocolSchemaOutput<typeof getPresent> {}
 const getPresentSchema: ProtocolComposableSchema<TriageGetPresentV1> = getPresent;
 
+export const TriageExactReadContentWithheldReasonV1Schema = defineProtocolLiteral(TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1);
+
 export const TriageGetResultV1Schema = defineProtocolUnion([
     getPresentSchema,
+    defineProtocolObject({
+        kind: defineProtocolLiteral('present_content_withheld'),
+        localRef: TriageSourceEntryLocalRefV1Schema,
+        reason: TriageExactReadContentWithheldReasonV1Schema,
+    }, { policy: 'closed' }),
     TriageSourceAbsentObservationV1ProtocolSchema,
     TriageSourceMergedObservationV1ProtocolSchema,
     TriageSourceUnresolvedObservationV1ProtocolSchema,

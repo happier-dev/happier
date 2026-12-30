@@ -27,7 +27,7 @@ describe('editor suggestion model admission', () => {
             source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
             role: 'named', displayName: 'Fresh DeepSeek', displayNameMode: 'custom', revision: 0, createdAt: 1, updatedAt: 1 });
         const rows = projectAccountProviderConnectionModelsV1({ source, connection,
-            catalog: { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection] } });
+            catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 });
         expect(rows.filter(row => row.descriptor && isFileEditorAiSuggestionModel(row.descriptor)).map(row => row.id))
             .toEqual(['deepseek-v4-pro']);
         expect(connection.modelSettings).toBeUndefined();
@@ -44,7 +44,7 @@ describe('editor suggestion model admission', () => {
         const offered = (maxTokens?: number) => {
             const configured = { ...connection, ...(maxTokens === undefined ? {} : { modelSettings: { [modelId]: { maxTokens } } }) };
             return projectAccountProviderConnectionModelsV1({ source, connection: configured,
-                catalog: { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [configured] } })
+                catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 })
                 .filter(row => row.descriptor && isFileEditorAiSuggestionModel(row.descriptor, operation)).map(row => row.id);
         };
         expect(offered()).toEqual([]);

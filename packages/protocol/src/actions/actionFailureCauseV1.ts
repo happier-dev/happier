@@ -59,6 +59,7 @@ const STRICT_OPEN_STEP = {
   deployment_native_admission: 'authorization',
   registry_app_update_admission: 'authorization',
   project_session_defaults_admission: 'authorization',
+  quiet_report_home_read: 'authorization',
   in_place_workspace_admission: 'authorization',
   managed_admission: 'authorization',
   discussion_admission: 'authorization',
@@ -168,6 +169,8 @@ type KnownActionFailureCauseV1 = Readonly<{
   diagnostic?: WorkflowTargetUnavailableDiagnosticV1;
   /** Workflow-owned issue code, without authored data or schema paths. */
   workflowInputReason?: WorkflowValidationIssueCode;
+  /** Content-free repair facts declared by the saved item authorship refusal. */
+  details?: z.infer<typeof SavedContentAuthorshipDetailsV1Schema>;
 }>;
 export const UNKNOWN_ACTION_FAILURE_CAUSE_V1 = Object.freeze({
   kind: 'unknown', phase: 'dispatch', errorClass: 'UnknownThrownValue', errorCode: 'unknown_failure_cause', httpStatus: null,
@@ -177,6 +180,14 @@ export const ActionFailurePhaseV1Schema = lazyZodSchema(() => z.union([z.literal
   z.string().check(z.regex(/^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/u))]));
 
 const ActionNativeErrorCodeV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[A-Za-z0-9_.:-]+$/u)));
+
+export const SAVED_CONTENT_AUTHORSHIP_REQUIRED = 'saved_content_authorship_required';
+export const SavedContentAuthorshipKindSchema = lazyZodSchema(() => z.enum(['workflow', 'environment', 'domain', 'preset', 'pluginArchive']));
+export type SavedContentAuthorshipKind = z.infer<typeof SavedContentAuthorshipKindSchema>;
+export const SavedContentAuthorshipDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  savedContentKind: SavedContentAuthorshipKindSchema,
+  finishDeviceUpdate: z.optional(z.literal(true)),
+}));
 
 export const ActionFailureCauseV1Schema: z.ZodMiniType<ActionFailureCauseV1> = lazyZodSchema(() => z.union([z.strictObject({
   phase: ActionFailurePhaseV1Schema,
@@ -189,9 +200,11 @@ export const ActionFailureCauseV1Schema: z.ZodMiniType<ActionFailureCauseV1> = l
   reasoningEffort: z.optional(TeamReasoningEffortRefusalV1Schema),
   diagnostic: z.optional(WorkflowTargetUnavailableDiagnosticV1Schema),
   workflowInputReason: z.optional(WorkflowValidationIssueV1Schema.shape.code),
+  details: z.optional(SavedContentAuthorshipDetailsV1Schema),
   httpStatus: z.nullable(z.number().check(z.int(), z.minimum(100), z.maximum(599))),
 }).check(z.refine(value => value.reasoningEffort === undefined || value.errorCode === REASONING_EFFORT_NOT_ALLOWED),
   z.refine(value => value.diagnostic === undefined || value.errorCode === 'target_unavailable'),
+  z.refine(value => value.details === undefined || value.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED),
   z.refine(value => value.workflowInputReason === undefined
     || (value.errorCode === 'invalid_input' && value.phase === 'workflow.trigger_admission')),
   z.refine(value => value.codexLaunchPathIdentity === undefined || value.phase === 'codex.app_server_initialize'),
@@ -268,6 +281,7 @@ export function readUnexpectedActionErrorDiagnosticV1(error: unknown): Readonly<
         'SQLITE_BUSY', 'SQLITE_LOCKED', 'SQLITE_IOERR', 'SQLITE_FULL', 'SQLITE_CONSTRAINT', 'SQLITE_ERROR',
         'SQLITE_CANTOPEN', 'SQLITE_CORRUPT',
         'session_detail_invalid_response', 'session_detail_projection_unavailable', 'not_authenticated', 'client-upgrade-required',
+        'session_owner_authority_required', 'session_publisher_authority_lost', 'session_transition_divider_unavailable', 'credential_scope_denied',
         'database_transaction_conflict_exhausted', 'database_transaction_timeout', 'database_connection_unavailable',
         'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE', 'socket_connect_timeout', 'socket_disconnected_before_connect', 'socket_destroyed',
         MACHINE_RPC_TIMEOUT_ERROR_CODE,

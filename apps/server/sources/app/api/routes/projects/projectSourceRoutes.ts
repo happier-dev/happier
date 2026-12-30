@@ -19,6 +19,8 @@ import { createProjectSourceInTx, readProjectSourceInTx, readProjectSourcesInTx,
     deleteProjectSourceInTx, resolveProjectSourceAccessInTx, sameProjectSourceRepositorySelection } from '@/app/projects/sources/projectSourceService';
 import type { Fastify } from '../../types';
 import { sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
+import { appendHttpVaryHeader } from '@/app/api/utils/httpEntityTagOnSend';
+import { LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1, projectLegacyManagedSessionDefaultsV1 } from '@happier-dev/protocol/teams';
 import {
     ProjectDeploymentDefaultsReadInputV1Schema, ProjectDeploymentDefaultsSetInputV1Schema,
     ProjectDeploymentDefaultsOutputV1Schema, ProjectDeploymentDefaultsFailureV1Schema,
@@ -50,6 +52,14 @@ export type ProjectSourceRouteDeps = Readonly<{
     /** The Home's application origin and portable carrier: the one producer every Home link renders from. */
     resolveSetupLinkTarget?: () => Promise<Readonly<{ applicationOrigin: string | null; homeTarget: string | null }>>;
 }>;
+
+function projectSourceDefaultsForHttp<Result extends ProjectSourcesReadOutputV1>(
+    result: Result, includeLeveledSettings: boolean,
+): Result {
+    if (includeLeveledSettings || !result.ok || result.sessionDefaults?.defaults?.settings === undefined) return result;
+    return { ...result, sessionDefaults: { ...result.sessionDefaults,
+        defaults: projectLegacyManagedSessionDefaultsV1(result.sessionDefaults.defaults) } };
+}
 
 function sourceHasSetup(result: ProjectSourcesReadOutputV1): boolean {
     return result.ok && Boolean(result.source.attachments?.some(attachment => attachment.purpose === 'setup'));
@@ -109,18 +119,18 @@ export function projectSourceRoutes(app: Fastify, deps: ProjectSourceRouteDeps =
         response: { ...readResponse, 403: z.union([ProjectSourcesReadOutputV1Schema, PresentUserRequiredResponseSchema]) },
     } }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send({ ok: false, error: 'source_invalid' });
+        appendHttpVaryHeader(reply, 'Accept');
         const admittedSource = request.externalActionDeploymentSourceRead;
         if (admittedSource && admittedSource.source.id !== request.params.id) {
             return reply.code(404).send({ ok: false, error: 'source_unavailable' });
         }
         const result = admittedSource ? { ok: true as const, ...admittedSource }
             : await inReadSnapshot(tx => readProjectSourceInTx(tx, request.userId, { serverId: request.query.serverId, sourceId: request.params.id }, readTeamOperationAuthenticationFromRequest(request)));
-        if (result.ok && sourceHasSetup(result)) {
-            return sendJsonWithHttpEntityTag(request, reply, { ...result,
-                setupLink: renderSetupLink(await deps.resolveSetupLinkTarget?.(), result.source.id) });
-        }
-        if (result.ok) return sendJsonWithHttpEntityTag(request, reply, result);
-        return reply.code(resultStatus(result)).send(result);
+        if (!result.ok) return reply.code(resultStatus(result)).send(result);
+        const projected = projectSourceDefaultsForHttp(result, request.headers.accept === LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1);
+        const response = sourceHasSetup(result) ? { ...projected,
+            setupLink: renderSetupLink(await deps.resolveSetupLinkTarget?.(), result.source.id) } : projected;
+        return sendJsonWithHttpEntityTag(request, reply, response);
     });
     app.post(PROJECT_SOURCES_READ_BATCH_PATH_V1, { preHandler: app.authenticate, attachValidation: true, schema: {
         body: ProjectSourcesReadBatchInputV1Schema,
@@ -130,9 +140,12 @@ export function projectSourceRoutes(app: Fastify, deps: ProjectSourceRouteDeps =
         const results = await inReadSnapshot(tx => readProjectSourcesInTx(tx, request.userId, request.body.sourceIds,
             readTeamOperationAuthenticationFromRequest(request)));
         const target = results.some(({ result }) => sourceHasSetup(result)) ? await deps.resolveSetupLinkTarget?.() : undefined;
-        return reply.send({ results: results.map(({ sourceId, result }) => ({ sourceId,
-            result: result.ok && sourceHasSetup(result) ? { ...result, setupLink: renderSetupLink(target, sourceId) } : result,
-        })) });
+        appendHttpVaryHeader(reply, 'Accept');
+        const includeLeveledSettings = request.headers.accept === LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1;
+        return reply.send({ results: results.map(({ sourceId, result }) => {
+            const projected = projectSourceDefaultsForHttp(result, includeLeveledSettings);
+            return { sourceId, result: sourceHasSetup(result) ? { ...projected, setupLink: renderSetupLink(target, sourceId) } : projected };
+        }) });
     });
     app.post('/v1/projects/sources', { preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true, schema: {
         body: ProjectSourcesCreateInputV1Schema, response: { ...readResponse, 200: ProjectSourcesCreateOutputV1Schema, 409: ProjectSourcesCreateOutputV1Schema },
@@ -142,7 +155,7 @@ export function projectSourceRoutes(app: Fastify, deps: ProjectSourceRouteDeps =
         return reply.code(resultStatus(result)).send(result);
     });
     app.patch('/v1/projects/sources/:id', { preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true, schema: {
-        params, body: ProjectSourcesUpdateInputV1Schema, response: { ...readResponse, 409: ProjectSourcesUpdateOutputV1Schema, 503: ProjectSourcesUpdateOutputV1Schema },
+        params, body: ProjectSourcesUpdateInputV1Schema, response: { ...readResponse, 200: ProjectSourcesUpdateOutputV1Schema, 409: ProjectSourcesUpdateOutputV1Schema, 503: ProjectSourcesUpdateOutputV1Schema },
     } }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send({ ok: false, error: 'source_invalid' });
         if (request.body.sourceId !== request.params.id) return reply.code(400).send({ ok: false, error: 'source_invalid' });
@@ -161,7 +174,10 @@ export function projectSourceRoutes(app: Fastify, deps: ProjectSourceRouteDeps =
                 }) : undefined;
             const result = await inTx(tx => updateProjectSourceInTx(tx, request.userId, request.body,
                 authentication, presetPoolSelectionsByAccount), { /* Source and preview-role admission span independent rows. */ isolationLevel: "Serializable" });
-            return reply.code(resultStatus(result)).send(result);
+            appendHttpVaryHeader(reply, 'Accept');
+            return reply.code(resultStatus(result)).send(
+                projectSourceDefaultsForHttp(result, request.headers.accept === LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1),
+            );
         } catch (error) {
             // Catch only after inTx has rolled back Source, enablement and Runs.
             if (error instanceof AutomationValidationError) return reply.code(409).send({ ok: false, error: 'source_conflict' });

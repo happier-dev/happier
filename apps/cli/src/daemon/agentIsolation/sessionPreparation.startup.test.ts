@@ -1,14 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import {
-  SessionSpawnNewActionResultV1Schema,
-  projectSessionSpawnNewActionResultV1,
-} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import {
-  SpawnSessionControlErrorResponseSchema,
-  projectSpawnSessionControlErrorResponse,
-} from '@/session/shared/spawnSessionContract';
-import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { prepareDaemonAgentIsolationIdentity } from '../spawn/prepareDaemonAgentIsolationIdentity';
 import type {
   HostAgentIsolationLaunchContext,
@@ -46,6 +37,7 @@ function startingMachine(
   const registered = new Promise<void>((resolve) => {
     settle = resolve;
   });
+  const waiting = Promise.withResolvers<void>();
   let current = initial;
   const counts = { reads: 0, awaits: 0 };
   const context: HostAgentIsolationLaunchContext = {
@@ -55,12 +47,14 @@ function startingMachine(
     },
     awaitReadable: () => {
       counts.awaits += 1;
+      waiting.resolve();
       return registered;
     },
   };
   return {
     context,
     counts,
+    waiting: waiting.promise,
     settle() {
       current = settledPolicy;
       settle();
@@ -147,44 +141,21 @@ describe('Session isolation preparation during daemon startup', () => {
     expect(machine.counts.awaits).toBe(1);
   });
 
-  it('refuses a cancelled start before registration as retryable "Machine not ready", through the Action result', async () => {
+  it('preserves the shutdown reason when Machine registration is still pending', async () => {
     const machine = startingMachine(unread, isolationOff);
     const request = new AbortController();
-    const prepared = prepareDaemonAgentIsolationIdentity({
+    const prepared = settled(prepareDaemonAgentIsolationIdentity({
       hasAgentRuntime: true,
       signal: request.signal,
       requesterWorkAttributionV1: attribution('owner'),
       prepareAgentIsolationMember: prepareFor(machine.context, 'owner'),
-    });
-    await nextTurn();
-    request.abort();
-    const result = await prepared;
-    if (result.ok)
-      throw new Error('Expected the unread Machine policy to refuse');
-    const response = SpawnSessionControlErrorResponseSchema.parse(
-      projectSpawnSessionControlErrorResponse(result.result),
-    );
-    const action = SessionSpawnNewActionResultV1Schema.parse(
-      projectSessionSpawnNewActionResultV1(
-        projectSessionSpawnFailure({
-          errorCode: response.errorCode!,
-          errorMessage: response.error,
-          errorDetail: response.errorDetail,
-        }),
-      ),
-    );
-    expect(action).toMatchObject({
-      type: 'error',
-      code: 'spawn_failed',
-      retryable: true,
-      launchError: {
-        code: 'agent_isolation_unavailable',
-        agentIsolationRefusal: {
-          reason: 'metadata_unavailable',
-          phase: 'native_execution_preparation',
-        },
-      },
-    });
+    }));
+    await machine.waiting;
+    const shutdown = new Error('Daemon shutdown');
+    request.abort(shutdown);
+    const outcome = await prepared;
+    expect(outcome.ok ? undefined : outcome.error).toBe(shutdown);
+    expect(machine.counts.awaits).toBe(1);
   });
 
   it('adds no wait and no extra read once the Machine policy is read', async () => {

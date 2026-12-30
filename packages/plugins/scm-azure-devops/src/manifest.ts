@@ -144,7 +144,7 @@ const TOKEN_FIELD = {
 export const AZURE_DEVOPS_PLUGIN = definePlugin({
   id: AZURE_DEVOPS_PLUGIN_ID,
   version: '0.0.0',
-  displayName: { key: 'plugin.scmAzureDevops.name', fallback: 'Azure DevOps SCM hosting provider' },
+  displayName: { key: 'plugin.scmAzureDevops.name', fallback: 'Azure DevOps' },
   description: { key: 'plugin.scmAzureDevops.description', fallback: 'Detects Azure DevOps remotes, provides Azure Repos operations, and brings its pull requests into PRs & Issues.' },
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {

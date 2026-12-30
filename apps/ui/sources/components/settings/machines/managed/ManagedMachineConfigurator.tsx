@@ -44,7 +44,7 @@ export type ManagedConfiguratorBlocker = Readonly<{
  * One configurator for every provisioner (plan 51, lab `m-config`): the page header, the provider's
  * choice sections (account, size, image, location — composed by the caller from the shared choice
  * owners), and the receipt. Desktop keeps the receipt beside the choices so the consequence never
- * leaves view; a phone keeps a sticky summary bar whose press opens the receipt as a sheet. Opening
+ * leaves view; a phone, or a pane too narrow for both, keeps a sticky summary bar whose press opens the receipt as a sheet. Opening
  * or closing the sheet never creates or cancels anything; Create is the receipt's one primary action.
  */
 export const ManagedMachineConfigurator = React.memo(
@@ -134,12 +134,24 @@ export const ManagedMachineConfigurator = React.memo(
         </ItemList>
       );
     }
+    const summaryBar = (
+      <SummaryBar
+        summary={props.summary}
+        primary={props.receipt.primary}
+        onOpen={() => {
+          if (receiptSheet.current) Modal.hide(receiptSheet.current);
+          receiptSheet.current = showReceiptSheet(channel, `${props.testID}.receipt`);
+        }}
+        testID={`${props.testID}.summary`}
+      />
+    );
     if (!props.compact) {
     return (
       <ManagedReceiptPageLayout
         header={{ title: props.title, description: props.description, leading: props.mark, actions: props.actions }}
         receipt={props.receipt}
         compact={false}
+        oneColumnBar={summaryBar}
         testID={props.testID}
       >
         {form}
@@ -158,15 +170,7 @@ export const ManagedMachineConfigurator = React.memo(
           {props.actions ? <ManagedScopeRow testID={`${props.testID}.scope`} chip={props.actions} /> : null}
           {form}
         </ItemList>
-        <SummaryBar
-          summary={props.summary}
-          primary={props.receipt.primary}
-          onOpen={() => {
-            if (receiptSheet.current) Modal.hide(receiptSheet.current);
-            receiptSheet.current = showReceiptSheet(channel, `${props.testID}.receipt`);
-          }}
-          testID={`${props.testID}.summary`}
-        />
+        {summaryBar}
       </View>
     );
   },

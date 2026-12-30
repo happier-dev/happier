@@ -2,6 +2,7 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import { encodeSessionOwnerMetadataEnvelopeV1, SESSION_METADATA_LAYOUT_VERSION_V1, type SessionMetadataInactiveModelIntentOwnerPatchV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import type { SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { UsageSessionTimingV1Schema, type UsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
@@ -109,7 +110,8 @@ export type CommitSessionAgentCurrentViewResult =
         recipientCursors: SessionRecipientCursor[];
         publication: SessionCurrentViewPublicationSourceV1 | null;
       }
-    | { ok: false; error: CommitSessionAgentCurrentViewError };
+    | { ok: false; error: CommitSessionAgentCurrentViewError }
+    | { ok: false; error: "session_team_credential_binding_rejected"; reason: SessionTeamCredentialBindingRejectionV1 };
 
 function isNonNegativeInteger(value: unknown): value is number {
     return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -448,10 +450,8 @@ export async function commitSessionAgentCurrentView(
     try {
         return await inTx(async (tx) => await commitSessionAgentCurrentViewInTx(tx, params), { isolationLevel: "Serializable" /* Team credential bindings must retain coherent grant and resource admission across the current-view commit. */ });
     } catch (error) {
-        // A refused Team binding is a definite no-effect answer about the input,
-        // exactly as the shared tuple owner reports it (`toCommitError`).
         if (isSessionTeamCredentialBindingError(error)) {
-            return { ok: false, error: "invalid-params" };
+            return { ok: false, error: "session_team_credential_binding_rejected", reason: error.reason };
         }
         return { ok: false, error: "internal" };
     }

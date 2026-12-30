@@ -20,13 +20,14 @@ export type BrowserBridgePresentation = Readonly<{
     kind: BrowserBridgeStatus['status'] | 'loading' | 'failed';
     label: string;
     reason?: string;
-    recovery?: Readonly<{ kind: 'install' | 'retry'; onPress: () => void }>;
+    /** The way forward the App can take. While Chrome is only away it is the second one: opening Chrome comes first. */
+    recovery?: Readonly<{ kind: 'install' | 'retry'; label: string; detail?: string; onPress: () => void | Promise<void> }>;
 }>;
 
 export function presentBrowserBridgeStatus(
     kind: BrowserBridgePresentation['kind'],
     failure: ActionExecuteFailure | null = null,
-    installHost?: () => void,
+    installHost?: () => void | Promise<void>,
     retry?: () => void,
 ): BrowserBridgePresentation {
     switch (kind) {
@@ -36,14 +37,22 @@ export function presentBrowserBridgeStatus(
             return { kind, label: t('common.loading') };
         case 'not_installed':
             return {
-                kind, label: t('browserSurface.targetSwitcher.installHostTitle'),
+                kind, label: t('browserPresence.tabGroups.offlineTitle'),
                 reason: t('browserSurface.targetSwitcher.installHostConsequence'),
-                recovery: installHost ? { kind: 'install', onPress: installHost } : undefined,
+                recovery: installHost ? {
+                    kind: 'install', label: t('browserSurface.targetSwitcher.installHostTitle'),
+                    detail: t('browserSurface.targetSwitcher.installHostConsequence'), onPress: installHost,
+                } : undefined,
             };
         case 'disconnected':
             return {
                 kind, label: t('browserPresence.tabGroups.offlineTitle'),
-                reason: t('browserPresence.chromeEnd.offlineDetailUnnamed'),
+                reason: t('browserPresence.tabGroups.reconnect'),
+                // The helper is there for some browser, not surely for this one; adding it again changes nothing it has.
+                recovery: installHost ? {
+                    kind: 'install', label: t('browserSurface.targetSwitcher.installHostAgain'),
+                    detail: t('browserSurface.targetSwitcher.installHostAgainConsequence'), onPress: installHost,
+                } : undefined,
             };
         case 'policy_disabled':
             return { kind, label: t('session.collaboration.readiness.facts.policyDenied') };
@@ -51,9 +60,15 @@ export function presentBrowserBridgeStatus(
             return {
                 kind, label: t('browserPresence.tabGroups.loadFailed'),
                 reason: failure ? presentActionExecutionFailure(failure, undefined, { closedCodesOnly: true }).reason : undefined,
-                recovery: retry ? { kind: 'retry', onPress: retry } : undefined,
+                recovery: retry ? { kind: 'retry', label: t('common.retry'), onPress: retry } : undefined,
             };
     }
+}
+
+export function presentBrowserBridgeCaptureOnly(browserName: string | undefined): string {
+    return t(browserName === 'Firefox'
+        ? 'browserSurface.targetSwitcher.captureOnly'
+        : 'browserSurface.targetSwitcher.captureOnlyUnavailable');
 }
 
 type LastConnectedGroups = Readonly<{
@@ -176,10 +191,10 @@ export function useBrowserBridgeStatus(input: Readonly<{
     }, [actionContext, active, machineId, runAction, serverId, sessionId]);
 
     const refresh = React.useCallback(() => { void reader.current?.(); }, []);
-    const installHost = React.useCallback(() => {
+    const installHost = React.useCallback(async () => {
         if (!active) return;
         const read = reader.current;
-        void runAction('browser.bridge.installHost', { machineId }, actionContext).catch(error => error).then(result => {
+        await runAction('browser.bridge.installHost', { machineId }, actionContext).catch(error => error).then(result => {
             if (isActionExecuteFailure(result)) {
                 alertActionExecutionFailure(result);
                 return;

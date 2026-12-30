@@ -1,9 +1,11 @@
 import type { TriggerTargetV1} from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { isWorkflowTriggerSourceGoneV1 as isWorkflowTriggerSourceGone } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { isWorkflowRepositorySourceRefusalCodeV1, parseWorkflowDefinitionRefV1, workflowRepositoryFileNameV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 
 import { t } from '@/text';
+import { describeRepositoryWorkflowSourceRefusal } from '../presentation/repositoryWorkflowPresentation';
 
 import { formatTriggerSetSummary, formatNextScheduledRun, type ScheduledRunQualifierTime } from './formatTriggerSummary';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
@@ -16,6 +18,27 @@ import { presentScheduleHold, readSetScheduleHold } from './scheduleHoldPresenta
  */
 export { isWorkflowTriggerSourceGone };
 
+/**
+ * Why a saved set can't start, for a source that may come back: its computer, its folder or its file. Null when it can
+ * start, when its source is gone for good, and for a retained 0.2 automation, which keep their own words.
+ */
+export function describeWorkflowTriggerUnavailableSource(set: Pick<WorkflowTriggerSetV1, 'health' | 'legacy' | 'sourceUnavailableCode' | 'target' | 'project'>,
+    machine: string | null = null): string | null {
+    if (set.health !== 'source_unavailable' || set.legacy !== undefined || isWorkflowTriggerSourceGone(set)) return null;
+    const code = set.sourceUnavailableCode;
+    if (code === 'machine_offline' || code === 'machine_unavailable') return t('workflows.triggers.row.sourceComputerOff', { machine });
+    const file = readRepositoryTriggerFile(set)?.name;
+    if (file === undefined || code === 'target_unavailable') return t('workflows.triggers.row.sourceFolderUnusable');
+    return describeRepositoryWorkflowSourceRefusal(isWorkflowRepositorySourceRefusalCodeV1(code) ? code : 'source_unavailable', file);
+}
+
+/** The repository file a set starts. */
+export function readRepositoryTriggerFile(set: Pick<WorkflowTriggerSetV1, 'target'>): Readonly<{ workflow: string; name: string }> | null {
+    if (set.target?.kind !== 'workflow') return null;
+    const ref = parseWorkflowDefinitionRefV1(set.target.ref);
+    return ref?.kind === 'repo' ? { workflow: set.target.ref, name: workflowRepositoryFileNameV1(ref.path) } : null;
+}
+
 /** A row is named by what it runs (07 S16 presentation item 4). */
 export function describeTriggerTarget(target: TriggerTargetV1 | undefined, resolveWorkflowTitle: (ref: string) => string | null): string {
     return workflowTriggerDisplayNameV1({ target }, {
@@ -24,6 +47,12 @@ export function describeTriggerTarget(target: TriggerTargetV1 | undefined, resol
         block: workflowBlockReferenceLabel, resolveWorkflowTitle,
         empty: t('workflows.triggers.row.steps', { count: 0 }),
     }) ?? t('workflows.triggers.row.workflowUnavailable');
+}
+
+/** What an Account trigger's own steps do, as its Library row and its popover name them: a single Action by its title. */
+export function describeTriggerSteps(target: TriggerTargetV1 | undefined): string {
+    const blocks = target?.kind === 'inline' ? target.definition.blocks : [];
+    return blocks.length === 1 && blocks[0]?.kind === 'action' ? workflowBlockReferenceLabel(blocks[0]) : describeTriggerTarget(target, () => null);
 }
 
 /** Read-only predecessor presentation shared by the column, session and editor. Never write authority. */

@@ -53,6 +53,7 @@ import {
     registerQualifiedConnectedAccountCredentialRoutesV4,
 } from "./registerQualifiedConnectedAccountCredentialRoutesV4";
 import { mutateQualifiedConnectedServiceCredential } from './credentialRepository';
+import { acquireHostedQualifiedCredential } from '@/app/account/connectedAccounts/hostedQualifiedConnectedAccount';
 import { inReadSnapshot } from '@/storage/inTx';
 import { buildAccountConnectedServicesProjection } from '../../account/connectedServicesProjection';
 
@@ -84,7 +85,7 @@ function createPoolActionExecutor(host: ConnectedServiceConfigurationActionHostV
         sessionSpawnNew: unexpected, pathsListRecent: unexpected, machinesList: unexpected, serversList: unexpected,
         reviewEnginesList: unexpected, agentsBackendsList: unexpected, agentsModelsList: unexpected,
         sessionSendMessage: unexpected, sessionModeSet: unexpected, sessionModesList: unexpected,
-        sessionList: unexpected, sessionActivityGet: unexpected, sessionRecentMessagesGet: unexpected,
+        sessionList: unexpected, sessionActivityGet: unexpected,
         resetGlobalVoiceAgent: unexpected, daemonMemorySearch: unexpected, daemonMemoryGetWindow: unexpected,
         daemonMemoryEnsureUpToDate: unexpected,
         connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(host, actionId, input),
@@ -93,6 +94,33 @@ function createPoolActionExecutor(host: ConnectedServiceConfigurationActionHostV
 
 describe("qualified Connected Account V4 route family (integration)", () => {
     let harness: LightSqliteHarness;
+
+    it.each(['https://own.example.test', 'https://api.happier.dev', 'https://api-alpha.happier.dev'] as const)(
+        'acquires existing hosted sign-in material according to custody at %s', async url => {
+            const account = await db.account.create({ data: { publicKey: `legacy-hosted-${url}`, encryptionMode: 'plain' } });
+            harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: 'https://own.example.test' });
+            await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
+                const created = await app.inject({
+                    method: 'POST', url: '/v4/connect/qualified/credential', headers: { 'x-test-user-id': account.id },
+                    payload: { ref, authenticationModeId: 'oauth', expectedCredentialRevision: null,
+                        content: { t: 'plain', v: { v: 1, values: { accessToken: 'existing-fixture-material' } } },
+                        metadata: { kind: 'oauth', scopes: [] } },
+                });
+                expect(created.statusCode, created.body).toBe(200);
+                harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: url });
+                const materialize = vi.fn(async ({ credentialValues }) => credentialValues.accessToken ?? null);
+                const result = await acquireHostedQualifiedCredential({
+                    ownerAccountId: account.id, ref, jobId: 'hosted-run', refreshOwnerId: 'hosted-worker', materialize,
+                    async refresh() { throw new Error('An existing usable credential does not renew'); },
+                });
+                if (url === 'https://own.example.test') expect(result).toMatchObject({ ok: true, value: 'existing-fixture-material' });
+                else {
+                    expect.soft(result).toEqual({ ok: false, error: 'broker_operation_unavailable' });
+                    expect(materialize).not.toHaveBeenCalled();
+                }
+            });
+        },
+    );
 
     it("masks disabled automatic quota spending without losing the saved pool choice", async () => {
         const account = await db.account.create({ data: { publicKey: "quota-reset-policy" }, select: { id: true } });
@@ -553,6 +581,62 @@ describe("qualified Connected Account V4 route family (integration)", () => {
             },
             select: { refreshRequestedAt: true },
         })).resolves.toEqual({ refreshRequestedAt: null });
+    });
+
+    it.each([
+        { url: 'https://own.example.test', status: 200 },
+        { url: 'https://api.happier.dev', status: 503 },
+        { url: 'https://api-alpha.happier.dev', status: 503 },
+    ])('enforces plain credential custody on $url', async ({ url, status }) => {
+        harness.resetEnv({
+            HAPPIER_CANONICAL_SERVER_URL: url,
+            HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY: undefined,
+            HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: undefined,
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+        });
+        const account = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+        const headers = { 'x-test-user-id': account.id };
+        await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
+            const response = await app.inject({ method: 'POST', url: '/v4/connect/qualified/credential', headers, payload: {
+                ref, authenticationModeId: 'api-key', expectedCredentialRevision: null,
+                content: { t: 'plain', v: { token: 'test-credential' } }, metadata: { scopes: [] },
+            } });
+            expect(response.statusCode).toBe(status);
+            if (status === 503) expect(response.json()).toMatchObject({ error: 'broker_operation_unavailable' });
+            const encoded = encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema, ref);
+            const read = await app.inject({ method: 'GET', url: '/v4/connect/qualified/credential?ref=' + encodeURIComponent(encoded), headers });
+            expect(read.statusCode).toBe(status === 200 ? 200 : 404);
+        });
+    });
+
+    it.each([
+        { url: 'https://own.example.test', status: 200 },
+        { url: 'https://api.happier.dev', status: 503 },
+        { url: 'https://api-alpha.happier.dev', status: 503 },
+    ])('updates account configuration on $url', async ({ url, status }) => {
+        const env = { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' };
+        harness.resetEnv({ ...env, HAPPIER_CANONICAL_SERVER_URL: 'https://own.example.test' });
+        const account = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+        const headers = { 'x-test-user-id': account.id };
+        await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
+            const created = await app.inject({ method: 'POST', url: '/v4/connect/qualified/credential', headers, payload: {
+                ref, authenticationModeId: 'api-key', expectedCredentialRevision: null,
+                content: { t: 'plain', v: { token: 'test-credential' } }, metadata: { scopes: [] },
+            } });
+            expect(created.statusCode, created.body).toBe(200);
+            harness.resetEnv({ ...env, HAPPIER_CANONICAL_SERVER_URL: url });
+            const updated = await app.inject({ method: 'PATCH', url: '/v4/connect/qualified/configuration', headers, payload: {
+                target: { kind: 'account', ref }, expectedCredentialRevision: created.json().credentialRevision,
+                expectedConfigurationRevision: null,
+                replacementContentEnvelope: { t: 'plain', v: { values: {}, secretRefs: {}, secretValues: { apiKey: 'configuration-key' } } },
+            } });
+            expect(updated.statusCode, updated.body).toBe(status);
+            if (status === 503) {
+                expect(updated.json()).toEqual({ error: 'broker_operation_unavailable' });
+                const row = await db.serviceAccountToken.findFirstOrThrow({ where: { accountId: account.id } });
+                expect(row.configurationRevision).toBeNull();
+            }
+        });
     });
 
     it("maps a fail-closed credential storage-mode mismatch without exposing a server error", async () => {
@@ -1031,6 +1115,85 @@ describe("qualified Connected Account V4 route family (integration)", () => {
             expect(repeated.statusCode, repeated.body).toBe(200);
             expect(repeated.json().group.state.lastSwitchReason).toBe("manual");
             expect(repeated.json().group.state.lastSwitchAt).toBe(selectedAt);
+        });
+    });
+
+    it.each(['the V4 route', 'the Pool Action'] as const)('preserves omitted pool settings through %s', async (entryPoint) => {
+        const account = await db.account.create({ data: { publicKey: 'sparse-pool-' + entryPoint }, select: { id: true } });
+        const headers = { 'x-test-user-id': account.id };
+        await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async (app) => {
+            const created = await app.inject({
+                method: 'POST', url: '/v4/connect/qualified/groups', headers,
+                payload: { service, group: { groupId: 'sparse-policy', policy: {
+                    strategy: 'priority',
+                    switchOn: { usageLimit: false, authExpired: true, accountChanged: false, refreshFailure: true },
+                } } },
+            });
+            expect(created.statusCode, created.body).toBe(200);
+            const original = QualifiedConnectedAccountGroupResponseV4Schema.parse(created.json()).group;
+            expect(original.policy.autoSwitch).toBe(true);
+            const groupUrl = '/v4/connect/qualified/group?group=' + encodeURIComponent(
+                encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountGroupRefSchema, original.ref),
+            );
+            const read = async () => {
+                const reply = await app.inject({ method: 'GET', url: groupUrl, headers });
+                expect(reply.statusCode, reply.body).toBe(200);
+                return QualifiedConnectedAccountGroupResponseV4Schema.parse(reply.json()).group;
+            };
+            const unexpected = async (): Promise<never> => { throw new Error('Unexpected Pool Action host boundary'); };
+            const executor = createPoolActionExecutor({
+                assertCurrent() {},
+                async request(request) {
+                    const reply = await app.inject({
+                        method: request.method, url: request.path,
+                        headers: { ...headers, 'content-type': 'application/json' },
+                        payload: JSON.stringify(request.body),
+                    });
+                    if (reply.statusCode !== 200) {
+                        throw Object.assign(new Error('Pool request refused'), { code: reply.json().error });
+                    }
+                    return reply.json();
+                },
+                mutatePurposeBindings: unexpected,
+                resolveAgent: unexpected,
+                resetQuota: unexpected,
+            });
+            const patch = async (group: QualifiedConnectedAccountGroupV4, policy: unknown) => {
+                const input = {
+                    service, groupId: group.ref.groupId, policy,
+                    expectedGeneration: group.generation, expectedIncarnation: group.incarnation,
+                };
+                if (entryPoint === 'the Pool Action') {
+                    const result = await executor.execute('connectedServices.pools.patch', input,
+                        { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+                    return result.ok ? result.result : { error: result.errorCode };
+                }
+                const reply = await app.inject({ method: 'PATCH', url: '/v4/connect/qualified/group', headers, payload: input });
+                if (reply.statusCode !== 200) {
+                    expect(reply.statusCode, reply.body).toBe(400);
+                    return { error: reply.json().error };
+                }
+                return QualifiedConnectedAccountGroupResponseV4Schema.parse(reply.json());
+            };
+
+            const updatedCooldown = await patch(original, { cooldownMs: 45_000 });
+            const afterCooldown = await read();
+            const cooldownPolicy = { ...original.policy, cooldownMs: 45_000 };
+            expect.soft(updatedCooldown).toEqual({ group: afterCooldown });
+            expect.soft(afterCooldown.policy).toEqual(cooldownPolicy);
+
+            const updatedFlag = await patch(afterCooldown, { switchOn: { authExpired: false } });
+            const afterFlag = await read();
+            expect.soft(updatedFlag).toEqual({ group: afterFlag });
+            expect.soft(afterFlag.policy).toEqual({
+                ...cooldownPolicy,
+                switchOn: { ...cooldownPolicy.switchOn, authExpired: false },
+            });
+
+            const error = entryPoint === 'the Pool Action' ? 'invalid_parameters' : 'invalid-params';
+            expect(await patch(afterFlag, { cooldownMs: '' })).toEqual({ error });
+            expect(await patch(afterFlag, { switchOn: { authExpired: 'false' } })).toEqual({ error });
+            expect(await read()).toEqual(afterFlag);
         });
     });
 

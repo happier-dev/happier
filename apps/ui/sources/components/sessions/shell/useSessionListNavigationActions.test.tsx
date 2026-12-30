@@ -3,7 +3,7 @@ import { SessionSkillSelectionV1Schema } from '@happier-dev/protocol/reach/sessi
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture, createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -67,7 +67,7 @@ describe('useSessionListNavigationActions', () => {
         routerPushSpy.mockReset();
         openUniversalSearchSpy.mockClear();
         serverIdA = await homes.addHome({ name: 'Session list A', serverUrl: 'https://session-list-a.test', accountId: 'account-a' });
-        serverIdB = await homes.addHome({ name: 'Session list B', serverUrl: 'https://session-list-b.test', accountId: 'account-a', active: false });
+        serverIdB = await homes.addHome({ name: 'Session list B', serverUrl: 'https://session-list-b.test', accountId: 'account-b', active: false });
         rows = [];
         homes.answer(serverIdA, 'POST /v1/account/project-rows/list', { select: () => ({ body: { status: 'listed', coverage: 'complete', rows } }) });
         homes.answer(serverIdA, '/v2/cursor', { body: { cursor: '0' } });
@@ -226,6 +226,30 @@ describe('useSessionListNavigationActions', () => {
         }));
 
         await hook.unmount();
+    });
+
+    it.each([false, true])('opens the project on another Home with remembered configuration %s', async (remembered) => {
+        const source = createSessionFixture({ id: 'seed_b', serverId: serverIdB, access: createSessionAccessFixture('owner'),
+            encryptionMode: 'plain', metadata: { host: 'home-b', machineId: 'machine-b', path: '/checkout',
+                flavor: 'codex', profileId: 'profile-b' } });
+        homes.answer(serverIdB, '/v2/sessions/seed_b', { body: createPlainSessionByIdResponseFixture(source) });
+        storage.setState({ sessions: remembered ? { seed_b: source } : {} });
+        const { useSessionListNavigationActions } = await import('./useSessionListNavigationActions');
+        const hook = await renderHook(() => useSessionListNavigationActions(), { wrapper: SearchWrapper });
+
+        await act(async () => {
+            await hook.getCurrent().handleCreateSessionFromWorkspaceScope({
+                serverId: serverIdB, machineId: 'machine-b', rootPath: '/project',
+            }, { seedSessionId: 'seed_b' });
+        });
+
+        expect(routerPushSpy.mock.lastCall?.[0]).toEqual({ pathname: '/new', params: {
+            draftId: expect.any(String), spawnServerId: serverIdB,
+        } });
+        const draftId = routerPushSpy.mock.lastCall?.[0]?.params.draftId;
+        expect(readNewSessionDraftFromRepository({ scope: { serverId: serverIdB, accountId: 'account-b' }, draftId }))
+            .toMatchObject({ targetServerId: serverIdB, selectedMachineId: 'machine-b',
+                ...(remembered ? { selectedProfileId: 'profile-b' } : { selectedPath: '/project' }) });
     });
 
     it('keeps the no-folder Machine draft when navigation fails', async () => {

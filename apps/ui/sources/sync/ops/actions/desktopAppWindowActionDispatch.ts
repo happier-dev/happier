@@ -4,6 +4,11 @@ import { UiActionDispatchRequestV1Schema, buildUiActionDispatchRequestV1 } from 
 import { ComposerTransactionApplyInputV1Schema, type ComposerTransactionApplyInputV1 } from '@happier-dev/protocol/actions/composerIngressAction';
 import { SessionDraftAddressV2Schema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { ComposerSnapshotV1Schema, type ComposerSnapshotV1 } from '@happier-dev/protocol/plugins/ui/composer';
+import type { SessionComposerDocumentBinding } from '@/components/sessions/composer/existingSessionComposerDocumentOwner';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import type { SessionDraftFlushResult } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import type { LazyActionAccountContext } from './actionAccountContext';
 import type { ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachineTarget';
 import { randomUUID } from '@/platform/randomUUID';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -77,22 +82,53 @@ export function readDesktopSessionDraftWatchTarget(data: Record<string, unknown>
         ? { serverId: data.serverId, accountId: data.accountId, sessionId: address.data.sessionId } : null;
 }
 
+async function withInactiveSessionDraft<T>(
+    ref: { kind: 'session'; sessionId: string },
+    account: LazyActionAccountContext,
+    operation: (binding: SessionComposerDocumentBinding, flush: () => Promise<void | SessionDraftFlushResult>) => Promise<T>,
+): Promise<T | null> {
+    const { runWithSessionDraftRepositoryScopedRuntime } = await import('@/sync/ops/sessionDrafts/runWithSessionDraftRepositoryScopedRuntime');
+    const { ensureSessionDraftRepositoryHydrated, materializeExactSessionDraftWithScopedRuntime,
+        flushSessionDraft, flushSessionDraftLocally } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    return runWithSessionDraftRepositoryScopedRuntime({
+        binding: account.accountOnlyLifetime, activeRequest: account.request, sessionId: ref.sessionId,
+        operation: async ({ scope, runtime, isCurrent, session, syncEnabled }) => {
+            if (!session) return null;
+            if (syncEnabled) await materializeExactSessionDraftWithScopedRuntime({ scope, address: ref, runtime, isCurrent });
+            else await ensureSessionDraftRepositoryHydrated(scope);
+            return operation({ scope, session, isCurrent }, () => syncEnabled
+                ? flushSessionDraft({ scope, address: ref, scoped: { runtime, isCurrent } })
+                : flushSessionDraftLocally({ scope, address: ref }));
+        },
+    });
+}
+
 async function watchLocalSessionDraft(target: ExactSessionMachineTargetIdentity,
-    publish: (snapshot: ComposerSnapshotV1 | null) => void, signal: AbortSignal): Promise<() => void> {
+    publish: (snapshot: ComposerSnapshotV1 | null) => void, signal: AbortSignal,
+    account?: LazyActionAccountContext): Promise<() => void> {
     const { createExistingSessionComposerDocumentOwner } = await import('@/components/sessions/composer/existingSessionComposerDocumentOwner');
     const { readSessionDraftComposerSnapshot } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
     if (signal.aborted) return () => {};
     const ref = { kind: 'session' as const, sessionId: target.sessionId };
-    const owner = createExistingSessionComposerDocumentOwner({ scope: target, ref });
-    const read = () => { if (!signal.aborted) publish(readSessionDraftComposerSnapshot(ref, target)); };
-    const stop = owner.observe(read);
-    read();
-    return stop;
+    const observe = (binding?: SessionComposerDocumentBinding) => {
+        if (signal.aborted) return () => {};
+        const owner = createExistingSessionComposerDocumentOwner({ scope: target, ref });
+        const read = () => { if (!signal.aborted) publish(readSessionDraftComposerSnapshot(ref, target, binding)); };
+        const stop = owner.observe(read);
+        read();
+        return stop;
+    };
+    if (!account || areServerAccountScopesEqual(getActiveServerAccountScope(), target)) return observe();
+    const stop = await withInactiveSessionDraft(ref, account, async binding => observe(binding));
+    if (stop) return stop;
+    if (!signal.aborted) publish(null);
+    return () => {};
 }
 
 /** Read-only demand follows canonical presentation; main never retains a writable replica. */
 export async function watchDesktopSessionDraft(target: ExactSessionMachineTargetIdentity,
-    publish: (snapshot: ComposerSnapshotV1 | null) => void, signal: AbortSignal): Promise<() => void> {
+    publish: (snapshot: ComposerSnapshotV1 | null) => void, signal: AbortSignal,
+    account?: LazyActionAccountContext): Promise<() => void> {
     const runtime = await import('@/desktop/window/appWindowRuntime');
     if (signal.aborted) return () => {};
     const source = getDesktopHostWindowLabel();
@@ -142,7 +178,7 @@ export async function watchDesktopSessionDraft(target: ExactSessionMachineTarget
             catch (error) { lifetime.abort(); throw error; }
             return;
         } else {
-            release = await watchLocalSessionDraft(target, changed, lifetime.signal);
+            release = await watchLocalSessionDraft(target, changed, lifetime.signal, account);
         }
         if (lifetime.signal.aborted) release();
         else lifetime.signal.addEventListener('abort', release, { once: true });
@@ -160,8 +196,26 @@ export async function watchDesktopSessionDraft(target: ExactSessionMachineTarget
 }
 
 async function applyLocalPersonComposerTransaction(input: ComposerTransactionApplyInputV1): Promise<ActionExecuteResult> {
-    const { applyMountedComposerPresentationTransaction } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
-    return { ok: true, result: applyMountedComposerPresentationTransaction(input) };
+    const { applyMountedComposerPresentationTransaction, applySessionDraftComposerTransaction } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
+    const { ref } = input;
+    if (ref.kind !== 'session') {
+        return { ok: true, result: applyMountedComposerPresentationTransaction(input) };
+    }
+    if (areServerAccountScopesEqual(getActiveServerAccountScope(), input.scope)) {
+        return { ok: true, result: applySessionDraftComposerTransaction({ ...input, ref }) };
+    }
+    const { captureLazyActionAccountContext } = await import('./actionAccountContext');
+    const account = await captureLazyActionAccountContext(input.scope.serverId);
+    try {
+        const result = areServerAccountScopesEqual(account.accountOnlyLifetime.scope, input.scope)
+            ? await withInactiveSessionDraft(ref, account, async (sessionBinding, flush) => {
+                const result = applySessionDraftComposerTransaction({ ...input, ref, sessionBinding });
+                if (result.status === 'applied') await flush();
+                return result;
+            })
+            : null;
+        return { ok: true, result: result ?? { status: 'composerUnavailable' } };
+    } finally { account.dispose(); }
 }
 
 /** Same direct document path as the person's main composer; placement owns the sole writable presenter. */

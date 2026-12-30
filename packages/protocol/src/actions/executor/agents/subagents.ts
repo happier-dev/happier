@@ -1,6 +1,8 @@
+import { SharedWorktreeChoiceV1Schema, type SharedRunWorktreePlacementV1 } from '../../../execution/runs/startRequest.js';
+import { ExecutionRunStartResponseSchema } from '../../../execution/runs/responseSchemas.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { resolveSessionIdFromInput, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
-import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendTargetValue, resolveFanoutTeamCredentialModel, resolveFanoutConnectedServicesSelections, fanoutStarts, readFanoutPlace, classifyExecutionRunStartFailure } from '../executionRuns.js';
+import { resolveExecutionRunLaunchOrigin, resolveWaitingExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendTargetValue, resolveFanoutTeamCredentialModel, resolveFanoutConnectedServicesSelections, fanoutStarts, readFanoutPlace, classifyExecutionRunStartFailure } from '../executionRuns.js';
 import { createPermissionPolicyResult, resolveAgentExecutionRunPermission } from '../callerContext.js';
 import { EXECUTION_RUN_ACTION_PERMISSION_MODES, defaultExecutionRunPermissionMode } from '../../executionRunActionPermissionMode.js';
 import { resolveRunStartModelAndConfig } from '../agentStartAdmission.js';
@@ -12,7 +14,7 @@ import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../co
 import type { ActionExecuteResult } from '../types.js';
 import { SESSION_SUBAGENTS_CONTROL_ACTION_ID, SESSION_SUBAGENTS_GET_ACTION_ID, SESSION_SUBAGENTS_LIST_ACTION_ID, SIDE_QUESTION_START_ACTION_ID } from '../../actionIds.js';
 import type { SubagentControlInput, SubagentReadOperand } from '../../specs/session/subagents.js';
-import { readLlmTaskPermissionModeV1, resolveLlmTaskRunnerV1 } from '../../../llm/tasks/llmTaskRunnerSelection.js';
+import { readLlmTaskPermissionModeV1 } from '../../../llm/tasks/llmTaskRunnerSelection.js';
 import { parseBackendTargetKeyV2 } from '../../../backends/targets/backendTargetRefV2.js';
 
 
@@ -33,11 +35,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
     const { runner } = preferences;
     // Another person's Session gets no Run, no message and no notice. The question keeps only its address.
     const replay = preferences.detached && preferences.replay ? { ...preferences.replay, sessionId } : preferences.replay;
-    const selection = 'mode' in runner ? null : resolveLlmTaskRunnerV1({ task: 'side_question', choice: runner, candidates: [] });
-    if (selection?.ok === false) {
-      return { ok: false, errorCode: selection.errorCode, error: selection.errorCode, details: selection };
-    }
-    const explicit = selection?.runner;
+    const explicit = 'mode' in runner ? undefined : runner;
     // An inherited runner follows the applied Session selection on its host.
     const backendTarget = explicit ? parseBackendTargetKeyV2(explicit.modelSelection.agentTargetKey) : null;
     if (explicit && !backendTarget) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
@@ -163,14 +161,17 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
             presetSecretReferences: _presetSecretReferences,
             requiredMachineSecretNames: _requiredMachineSecretNames,
             approvalProfileId: _approvalProfileId,
+            workspaceChoice: _workspaceChoice,
             ...runIntentInput
           } = data;
-          const { capabilitySelection, ...delegateIntentInput } = runIntentInput;
+          const { capabilitySelection, codingPromptBehaviorOverrides, ...delegateIntentInput } = runIntentInput;
           const display = actionId === 'subagents.delegate.start' ? data.display : undefined;
-          const results = await fanoutStarts({
-            keys: startKeys,
-            recordActionOutputDiagnostic: deps.recordActionOutputDiagnostic,
-            startOne: async (startKey, index) => {
+          const workspaceChoice = intent === 'delegate' && data.workspaceChoice !== undefined
+            ? SharedWorktreeChoiceV1Schema.safeParse(data.workspaceChoice) : undefined;
+          if (workspaceChoice && (!workspaceChoice.success || detached || (data.intent && data.intent !== 'delegate'))) {
+            return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+          }
+          const startOne = (startKey: string, index: number, sharedWorkspacePlacement?: SharedRunWorktreePlacementV1) => {
               const backendTargetKey = backendTargetKeys.length > 0 ? startKey : undefined;
               const targetSelection = connectedSelections.selections.get(startKey)!;
               const connectedServices = targetSelection.bindings;
@@ -179,6 +180,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
                 sessionId,
                 {
                   ...readFanoutPlace(ctx, index),
+                  ...(sharedWorkspacePlacement ? { sharedWorkspacePlacement, fanoutIndex: index } : {}),
                   intent: data.intent ?? intent,
                   ...(typeof data.roleId === 'string' ? { roleId: data.roleId } : {}),
                   ...(typeof data.launchProfileId === 'string' ? { launchProfileId: data.launchProfileId } : {}),
@@ -191,6 +193,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
                   ...(data.childSelection !== undefined ? { childSelection: data.childSelection } : {}),
                   ...(data.modelSelection !== undefined ? { modelSelection: data.modelSelection } : {}),
                   ...(intent !== 'plan' && capabilitySelection !== undefined ? { capabilitySelection } : {}),
+                  ...(intent === 'delegate' && codingPromptBehaviorOverrides !== undefined ? { codingPromptBehaviorOverrides } : {}),
                   ...(intent === 'voice_agent' && typeof data.chatModelId === 'string' ? { chatModelId: data.chatModelId } : {}),
                   ...(intent === 'voice_agent' && typeof data.commitModelId === 'string' ? { commitModelId: data.commitModelId } : {}),
                   permissionMode,
@@ -201,7 +204,9 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
                   ...(data.notifyParentOnCompletion !== undefined
                     ? { notifyParentOnCompletion: data.notifyParentOnCompletion }
                     : {}),
-                  launchOrigin: resolveExecutionRunLaunchOrigin(ctx),
+                  launchOrigin: actionId === 'subagents.delegate.start'
+                    ? resolveWaitingExecutionRunLaunchOrigin(ctx, sessionId)
+                    : resolveExecutionRunLaunchOrigin(ctx),
                   ...(typeof data.profileId === 'string' && data.profileSourceCustody
                     ? {
                         profileId: data.profileId,
@@ -241,6 +246,24 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
                 },
                 { ...executionRunDispatchOpts, ...(ctx.agentStartWorkDepth !== undefined ? { workDepth: ctx.agentStartWorkDepth, agentStartContext: ctx.agentStartContext, workspaceWrites: ctx.agentStartWorkspaceWrites, sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 } : {}) }, ctx,
               );
+          };
+          let producerStart: ReturnType<typeof startOne> | undefined;
+          const results = await fanoutStarts({
+            keys: startKeys,
+            recordActionOutputDiagnostic: deps.recordActionOutputDiagnostic,
+            startOne: async (key, index) => {
+              if (!workspaceChoice?.success) return startOne(key, index);
+              producerStart ??= startOne(startKeys[0]!, 0, workspaceChoice.data);
+              const producer = await producerStart;
+              if (index === 0) return producer;
+              const receipt = readRecord(producer);
+              if (receipt.ok === false) return producer;
+              const admitted = ExecutionRunStartResponseSchema.safeParse(receipt.data ?? producer);
+              if (!admitted.success || !admitted.data.workspace) {
+                return { ok: false, errorCode: 'target_unavailable', error: 'Shared worktree unavailable',
+                  effectAttempted: false };
+              }
+              return startOne(key, index, { kind: 'reuse_shared_worktree', producerRunId: admitted.data.runId });
             },
           });
 

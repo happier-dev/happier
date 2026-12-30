@@ -6,6 +6,7 @@ import { SessionModelSelectionIntentV1Schema } from '../../providers/selection/v
 import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { selectLatestUsageMcpBindingWindows, type UsageMcpBindingUsage } from '../../usage/coach/usageMcpBindingUsage.js';
 import type { McpServerCatalogSnapshotV1 } from '../../mcp/servers/serverCatalogV1.js';
+import { resolveUsageWorkSessionTarget } from '../usageWorkSources.js';
 import { readSessionMcpSelectionV1FromMetadata } from '../../mcp/servers/sessionSelectionV1.js';
 
 import type { AgentExecutionTargetV1 } from '../../agents/executionTargetV1.js';
@@ -177,7 +178,7 @@ export function buildUsageCoachRemedies(input: Readonly<{
             if (remedy.success) proposals.push({ detectorId: finding.detectorId, evidenceIds, remedy: remedy.data });
             continue;
         }
-        if (finding.currentness !== 'current' || !['duplicated_instructions', 'context_bloat'].includes(finding.detectorId)) continue;
+        if (finding.currentness !== 'current' || finding.detectorId !== 'duplicated_instructions') continue;
         const evidenceIds = [...new Set(finding.evidence.map(ref => ref.id))];
         if (finding.evidence.some(ref => ref.kind !== 'composition')) continue;
         const records = evidenceIds.flatMap(id => compositionById.get(id) ?? [])
@@ -189,9 +190,9 @@ export function buildUsageCoachRemedies(input: Readonly<{
         if (sessions.length !== 1) continue;
         const session = sessions[0]!;
         if (session.serverId !== input.serverId || session.access?.capabilities.submitAgentInput !== true) continue;
-        const metadata = session.ownerMetadata;
+        const target = resolveUsageWorkSessionTarget(session.ownerMetadata);
         const agentTarget = session.agentTarget;
-        if (typeof metadata?.machineId !== 'string' || !metadata.machineId || typeof metadata.path !== 'string' || !metadata.path || !agentTarget) continue;
+        if ('errorCode' in target || !agentTarget) continue;
         const text = [
             `Review the repository instruction/context configuration associated with the observed Usage Coach finding ${finding.summaryCode}.`,
             `Evidence: ${finding.evidenceKey}; observations: ${finding.measurements.map(row => `${row.metric}=${row.value} ${row.unit}`).join(', ')}.`,
@@ -199,8 +200,8 @@ export function buildUsageCoachRemedies(input: Readonly<{
             'These observations do not authorize Git rollback, permission-policy changes, or cache-TTL changes.',
         ].join('\n');
         const remedy = UsageCoachRemedySchema.safeParse({ kind: 'prepared_session', input: {
-            executionTarget: { serverId: input.serverId, machineId: metadata.machineId },
-            directory: { kind: 'path', path: metadata.path }, agentTarget, initialInput: { text },
+            executionTarget: { serverId: input.serverId, machineId: target.machineId },
+            directory: { kind: 'path', path: target.cwd }, agentTarget, initialInput: { text },
         } });
         if (remedy.success) proposals.push({ detectorId: finding.detectorId, evidenceIds, remedy: remedy.data });
     }

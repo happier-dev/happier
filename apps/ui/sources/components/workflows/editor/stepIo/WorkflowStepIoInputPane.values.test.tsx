@@ -3,8 +3,8 @@ import { Text } from '@/components/ui/text/Text';
 import { updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { flushHookEffects, renderHook, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
 import { reportPopoverContentLayout } from '@/dev/testkit/harness/popoverHarness';
 import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -14,7 +14,7 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
-import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowRunGetResultV1Schema, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
@@ -34,11 +34,22 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { useWorkflowRunInvocationHistory } = await import('../../run/useWorkflowRunInvocationHistory');
 const { useWorkflowInputProducerProgress } = await import('../useWorkflowTestRunPresentation');
+const { useWorkflowEditorRun } = await import('../useWorkflowEditorRun');
 const { useActiveServerAccountScopeLifetime } = await import('@/sync/domains/state/storage');
 const { WorkflowStepIoInputPane } = await import('./WorkflowStepIoInputPane');
 const { WorkflowStepIoOverlay } = await import('./WorkflowStepIoOverlay');
+const { t: translate } = await import('@/text');
+
+/** Opens every folded source this step can read, but the named ones. */
+async function openSources(screen: Awaited<ReturnType<typeof renderScreen>>, ...except: readonly string[]) {
+  const kept = [translate('workflows.input.notAvailableHere'), ...except];
+  const folded = new Set(screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.endsWith('-toggle')
+    && node.props.expanded === false && typeof node.props.accessibilityLabel === 'string' && !kept.includes(node.props.accessibilityLabel))
+    .map(node => node.props.testID as string));
+  for (const testID of folded) await screen.pressByTestIdAsync(testID);
+}
 const { createWorkflowEditorReadable } = await import('../workflowEditorDraftStore');
-const { buildWorkflowEditorDraftFromDefinition } = await import('@/sync/domains/workflows/workflowAuthoring');
+const { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition } = await import('@/sync/domains/workflows/workflowAuthoring');
 
 const route = '/v3/automations/runs/workflow-storage';
 let serverId: string;
@@ -75,6 +86,129 @@ afterEach(async () => {
 });
 
 describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
+  it('explains why a later variable source is disabled while earlier sources can still be inserted', async () => {
+    const { t } = await import('@/text');
+    const producer = (id: string) => ({ kind: 'step' as const, id, name: id,
+      document: { text: id, references: [], attachments: [] }, input: [], result: { kind: 'text' as const } });
+    const definition = createWorkflowDefinitionFixture({ blocks: [
+      producer('earlier'), { kind: 'code', id: 'consumer', code: 'return input;', input: [] }, producer('later'),
+    ] });
+    const draftStore = createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({ draftId: sourceArtifactId, name: 'Scope', definition }));
+    const insert = vi.fn();
+    const screen = await renderScreen(<WorkflowStepIoInputPane draftStore={draftStore} blockId="consumer"
+      pins={[]} onInsert={insert} testIDPrefix="editor-step-io" />);
+    const row = (blockId: string) => screen.findAllByType(Item).find(item => String(item.props.testID).includes(`"blockId":"${blockId}"`));
+    // What this step cannot read stays folded until it is asked for.
+    expect(row('later')).toBeUndefined();
+    const unavailable = screen.findAll(node => node.props.accessibilityLabel === t('workflows.input.notAvailableHere')
+      && typeof node.props.testID === 'string' && node.props.expanded === false).at(-1);
+    await screen.pressByTestIdAsync(unavailable!.props.testID);
+    expect(row('later')?.props).toMatchObject({ disabled: true, subtitle: t('workflows.input.scopeRunsLater') });
+    expect(row('later')?.props.onPress).toBeUndefined();
+    await screen.pressByTestIdAsync(row('earlier')?.props.testID);
+    expect(insert).toHaveBeenCalledWith(expect.objectContaining({ reference: expect.objectContaining({
+      producer: expect.objectContaining({ blockId: 'earlier' }),
+    }) }));
+  });
+
+  it('opens the nearest source and the workflow inputs, and leaves the other sources folded', async () => {
+    const step = (id: string) => ({ kind: 'step' as const, id, name: id,
+      document: { text: id, references: [], attachments: [] }, input: [], result: { kind: 'text' as const } });
+    const definition = createWorkflowDefinitionFixture({ inputs: [{ name: 'repo', valueType: 'string', required: true }],
+      blocks: [step('first'), step('second'), step('consumer')] });
+    const draftStore = createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({ draftId: sourceArtifactId, name: 'Scope', definition }));
+    const screen = await renderScreen(<WorkflowStepIoInputPane draftStore={draftStore} blockId="consumer"
+      pins={[]} onInsert={() => {}} testIDPrefix="editor-step-io" />);
+    const sections = () => new Map(screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.endsWith('-toggle')
+      && typeof node.props.expanded === 'boolean').map(node => [node.props.testID as string, node.props.expanded as boolean]));
+    const [nearest, further] = [...sections().keys()];
+    expect(screen.findAll(node => node.props.testID === nearest && typeof node.props.accessibilityLabel === 'string')[0]?.props.accessibilityLabel).toBe('second');
+    const rest = [...sections()].slice(2).map(([, expanded]) => expanded);
+    expect(sections().get(nearest!)).toBe(true);
+    expect(sections().get(further!)).toBe(false);
+    expect(rest).toContain(true);
+    // A source the person opens stays open; its filter shows it without another press.
+    await screen.pressByTestIdAsync(further!);
+    expect(sections().get(further!)).toBe(true);
+    await screen.pressByTestIdAsync(further!);
+    await screen.pressByTestIdAsync('editor-step-io-input-filter-step:first');
+    expect(sections().get(further!)).toBe(true);
+  });
+
+  it('lets Values recover a failed selected Run while Schema remains usable', async () => {
+    const definition = createWorkflowDefinitionFixture({
+      inputs: [{ name: 'repo', valueType: 'string', required: true }],
+      blocks: [{ kind: 'code', id: 'consumer', code: 'return input;', input: [] }],
+    });
+    const draftStore = createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({ draftId: sourceArtifactId, name: 'Read retry', definition }));
+    const run = createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: 'input-values-account', origin: { kind: 'direct' } });
+    if (!run.machineId) throw new Error('Expected the recorded Machine for the Workflow Run');
+    const machineId = run.machineId;
+    const recordedRepo = 'recorded-repository';
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition,
+      admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
+      context: { source: { kind: 'inline' }, inputs: { repo: recordedRepo }, machineId,
+        executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+    });
+    if (!accepted.ok) throw new Error(`fixture_acceptance_failed:${accepted.error.code}`);
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: run.ownerAccountId, runId },
+      acceptedSnapshot: accepted.snapshot,
+    }));
+    const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId, ownerAccountId: run.ownerAccountId,
+      access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null, callerDataEncryptionKey: null, visibleTeamId: null,
+      recipients: [], ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+    });
+    const failFirstRead = createDeferred<void>();
+    let detailReads = 0;
+    home.answer(serverId, route, { select: raw => {
+      const { operation } = raw as { operation?: string };
+      if (operation === 'invocations.list') return { body: { invocations: [], parentRevision: run.revision } };
+      if (operation !== 'get') throw new Error(`Unexpected storage operation: ${operation}`);
+      detailReads += 1;
+      if (detailReads === 1) return { status: 503, body: { error: 'unavailable' }, respondAfter: failFirstRead.promise };
+      return { body: { run, acceptedEnvelope, keyCensus, checkpointEnvelope: null, resultEnvelope: null } };
+    } });
+    function Pane() {
+      const { detail, history, lifetime } = useWorkflowEditorRun(runId);
+      return <WorkflowStepIoInputPane draftStore={draftStore} blockId="consumer" pins={[]} runId={runId}
+        runDefinition={detail?.definition ?? null} runDetail={detail ?? null} runHistory={history}
+        runLifetime={lifetime} testIDPrefix="editor-step-io" />;
+    }
+    const screen = await renderScreen(<Pane />);
+    await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
+    const card = (kind: string) => screen.findAllByType(SurfaceStateCard).find(node => node.props.kind === kind);
+    await waitForHomeGovernance(() => expect(detailReads).toBe(1));
+    expect(card('loading')).toBeDefined();
+    await act(async () => failFirstRead.resolve());
+    await waitForHomeGovernance(() => expect(card('error')?.props.action).toBeDefined());
+    const inputId = `editor-step-io-input-option-${JSON.stringify({ kind: 'input', name: 'repo' })}`;
+    await screen.pressByTestIdAsync('editor-step-io-input-mode:schema');
+    expect(screen.findAllByType(Item).some(row => row.props.testID === inputId)).toBe(true);
+    await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
+    await act(async () => card('error')!.props.action.onPress());
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(recordedRepo));
+    expect(detailReads).toBe(2);
+    expect(card('loading')).toBeUndefined();
+  });
+
+
+  it.each([false, true])('shows an absent Workflow input before accepted inputs are available (selected Run: %s)', async selectedRun => {
+    const { t } = await import('@/text');
+    const definition = createWorkflowDefinitionFixture({
+      inputs: [{ name: 'repo', valueType: 'string', required: true }],
+      blocks: [{ kind: 'code', id: 'consumer', code: 'return input;', input: [] }],
+    });
+    const draftStore = createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({ draftId: sourceArtifactId, name: 'Draft inputs', definition }));
+    const screen = await renderScreen(<WorkflowStepIoInputPane draftStore={draftStore} blockId="consumer" pins={[]}
+      runId={selectedRun ? runId : null} runDefinition={selectedRun ? definition : null} testIDPrefix="editor-step-io" />);
+    await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
+    const inputId = `editor-step-io-input-option-${JSON.stringify({ kind: 'input', name: 'repo' })}`;
+    const detail = selectedRun ? t('workflows.run.stepIo.notRecordedInRun') : t('workflows.run.stepIo.noRunValue');
+    expect(screen.findAllByType(Item).find(row => row.props.testID === inputId)?.props.detail).toBe(detail);
+  });
 
   it.each(['step added after Run', 'definition loading'] as const)('keeps Values tabs usable for %s and restores draft inputs in Schema', async state => {
     const consumer = { kind: 'code' as const, id: 'consumer', code: 'return input;', input: [] };
@@ -111,6 +245,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
         { occurrencePath: { blockId: 'retained', scope: [] }, output: 'Retained result' }]}
       runId={runId} runDefinition={recorded} onInsert={insert} testIDPrefix="editor-step-io" />);
     await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
+    await openSources(screen);
     const reference = (blockId: string) => ({ kind: 'result' as const, producer: { blockId, scope: { kind: 'current' as const } }, path: [] });
     const rowId = (blockId: string) => `editor-step-io-input-option-${JSON.stringify(reference(blockId))}`;
     const removed = screen.findAllByType(Item).find(row => row.props.testID === rowId('removed'));
@@ -164,6 +299,145 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
     expect(home.requestsFor(route)).toEqual([]);
   });
 
+  it('replaces a Code binding in place and retains operand positions after save and reopen', async () => {
+    const { t } = await import('@/text');
+    const inputs = [
+      { name: 'first', valueType: 'string' as const, required: true },
+      { name: 'replacement', valueType: 'string' as const, required: true },
+      { name: 'second', valueType: 'string' as const, required: true },
+    ];
+    const first = { kind: 'input' as const, name: 'first' };
+    const second = { kind: 'input' as const, name: 'second' };
+    const block = { kind: 'code' as const, id: 'check', code: 'return { first: input[0] };', input: [first, second] };
+    const definition = createWorkflowDefinitionFixture({ inputs, blocks: [block] });
+    const run = createWorkflowRunSummaryFixture({ id: runId, origin: { kind: 'direct' } });
+    const runDetail = WorkflowRunGetResultV1Schema.parse({
+      run, definition, authoredDefinition: definition, callerAccess: { canEdit: true }, checkpoint: null,
+      acceptedContext: {
+        startedBy: 'user', source: { kind: 'inline' }, inputs: { first: 'alpha', second: 'beta' },
+        machineId: run.machineId, executionTarget: { kind: 'session' }, origin: { kind: 'direct' },
+        workspaceTarget: { project: { machineId: run.machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        materializedLeaves: [], frozenChildren: {},
+      },
+    });
+    const store = createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({ draftId: sourceArtifactId,
+      name: 'Ordered Code inputs', definition }));
+    onTestFinished(withPopoverWebGlobals());
+    const screen = await renderScreen(<WorkflowStepIoOverlay draftStore={store} blockId={block.id}
+      editable compact initialTab="input" anchorRef={{ current: null }} onChange={store.set} onClose={() => {}}
+      onInsertPromptValue={() => {}} renderStepTab={() => null} settings={null}
+      runId={runId} runChoices={[]} onSelectRun={() => {}} runDefinition={definition} runDetail={runDetail}
+      runHistory={{ pending: false, failure: null, attempt: 1, retry: () => {}, reportFailure: () => {} }}
+      runLifetime={null} debugCut={{ fromOccurrencePath: { blockId: block.id, scope: [] }, sourceAttemptId: runId }}
+      canSeedRun={false} pinScope={null} testIDPrefix="editor" />, {
+        createNodeMock: element => element.type === 'View'
+          ? { measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) =>
+              receive(24, 40, 160, 32) }
+          : null,
+      });
+    const badge = t('workflows.run.stepIo.editedSinceRun');
+
+    const replacement = { kind: 'input' as const, name: 'replacement' };
+    const position = 'editor-step-io-code-input-0-value';
+    expect(screen.getTextContent()).not.toContain(badge);
+    await screen.pressByTestIdAsync(`${position}-trigger`);
+    await flushHookEffects({ frames: 1 });
+    await act(async () => { reportPopoverContentLayout(screen, { width: 260, height: 240 }); });
+    await flushHookEffects({ cycles: 2, frames: 1 });
+    await screen.pressByTestIdAsync(`${position}-option-${JSON.stringify(replacement)}`);
+    expect(store.get().blocks).toMatchObject([{ ...block, input: [replacement, second] }]);
+    expect(screen.getTextContent()).toContain(badge);
+
+    const saved = buildWorkflowDefinitionCandidate(store.get());
+    const reopened = buildWorkflowEditorDraftFromDefinition({ draftId: sourceArtifactId,
+      name: store.get().name, definition: JSON.parse(JSON.stringify(saved)) });
+    expect(reopened.blocks).toMatchObject([{ ...block, input: [replacement, second] }]);
+  });
+
+  it('restores the CI starter checks object in its original Code argument after save and reopen', async () => {
+    const { getWorkflowStarterExamplesV1 } = await import('@happier-dev/protocol/workflows/builtins/examples');
+    const { validateWorkflowDefinition } = await import('@happier-dev/protocol/workflows/workflowValidationV1');
+    const { readWorkflowTriggerEventValueV1, sealWorkflowTriggerEventValuesV1 } = await import('@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1');
+    const { GITHUB_AUTOMATION_EVENT_CATALOG, normalizeGithubAutomationEvent } = await import('../../../../../../../packages/plugins/scm-github/src/githubAutomationEvents');
+    const { WorkflowEventValueContext } = await import('../WorkflowEventValueContext');
+    const { listWorkflowConditionValueOptions } = await import('../workflowConditionValueOptions');
+
+    const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'check-first-ci-failure');
+    const block = starter?.definition.blocks[0];
+    if (!starter?.eventSeed || block?.kind !== 'code') throw new Error('Expected the CI starter Code step');
+    const event = starter.eventSeed.eventRef;
+    const declaration = GITHUB_AUTOMATION_EVENT_CATALOG.find(contribution => contribution.localId === event.localId);
+    if (!declaration) throw new Error('Expected the GitHub checks event declaration');
+    const valueContext = { triggerEvents: [{ event, payloadSchema: declaration.payloadSchema }] };
+    const repository = { kind: 'trigger_event' as const, event, path: ['repository', 'nameWithOwner'] };
+    const checks = { kind: 'trigger_event' as const, event, path: ['checks'] };
+    const state = { kind: 'trigger_event' as const, event, path: ['checks', 'state'] };
+    expect(block.input).toEqual([repository, checks]);
+
+    onTestFinished(withPopoverWebGlobals());
+    const makeDraft = (definition: typeof starter.definition) => buildWorkflowEditorDraftFromDefinition({
+      draftId: sourceArtifactId, name: 'CI starter', definition,
+    });
+    const mount = (store: ReturnType<typeof createWorkflowEditorReadable<ReturnType<typeof makeDraft>>>) => renderScreen(
+      <WorkflowEventValueContext.Provider value={valueContext}>
+        <WorkflowStepIoOverlay draftStore={store} blockId={block.id}
+          editable compact initialTab="input" anchorRef={{ current: null }} onChange={store.set} onClose={() => {}}
+          onInsertPromptValue={() => {}} renderStepTab={() => null} settings={null} valueContext={valueContext}
+          runId={null} runChoices={[]} onSelectRun={() => {}} runDefinition={null} runDetail={null}
+          runHistory={{ pending: false, failure: null, attempt: 1, retry: () => {}, reportFailure: () => {} }}
+          runLifetime={null} debugCut={null} canSeedRun={false} pinScope={null} testIDPrefix="ci-starter" />
+      </WorkflowEventValueContext.Provider>, {
+        createNodeMock: element => element.type === 'View'
+          ? { measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) =>
+              receive(24, 40, 160, 32) }
+          : null,
+      });
+    const chooseSecondArgument = async (screen: Awaited<ReturnType<typeof mount>>, reference: typeof checks) => {
+      const field = 'ci-starter-step-io-code-input-1-value';
+      await screen.pressByTestIdAsync(`${field}-trigger`);
+      await flushHookEffects({ frames: 1 });
+      await act(async () => { reportPopoverContentLayout(screen, { width: 260, height: 240 }); });
+      await flushHookEffects({ cycles: 2, frames: 1 });
+      await screen.pressByTestIdAsync(`${field}-option-${JSON.stringify(reference)}`);
+    };
+    const save = (draft: ReturnType<typeof makeDraft>) => {
+      const serialized = JSON.stringify(buildWorkflowDefinitionCandidate(draft));
+      const result = validateWorkflowDefinition(JSON.parse(serialized), valueContext);
+      if (!result.valid || !result.normalizedDefinition) throw new Error(JSON.stringify(result.issues));
+      return result.normalizedDefinition;
+    };
+
+    const initial = createWorkflowEditorReadable(makeDraft(starter.definition));
+    const editor = await mount(initial);
+    await chooseSecondArgument(editor, state);
+    const edited = save(initial.get());
+    expect(edited.blocks[0]).toMatchObject({ input: [repository, state] });
+    await editor.unmount();
+
+    const reopened = createWorkflowEditorReadable(makeDraft(edited));
+    const reopenedEditor = await mount(reopened);
+    const checksRowId = `ci-starter-step-io-input-option-${JSON.stringify(checks)}`;
+    expect(reopenedEditor.findAllByType(Item).find(row => row.props.testID === checksRowId)?.props.onPress).toBeDefined();
+    await chooseSecondArgument(reopenedEditor, checks);
+    const restored = save(reopened.get());
+    const restoredBlock = restored.blocks[0];
+    if (restoredBlock?.kind !== 'code') throw new Error('Expected the restored Code step');
+    expect(restoredBlock.input).toEqual([repository, checks]);
+
+    const conditionOptions = listWorkflowConditionValueOptions(reopened.get(), block.id, undefined, valueContext);
+    expect(conditionOptions.map(option => option.reference)).toContainEqual(state);
+    expect(conditionOptions.map(option => option.reference)).not.toContainEqual(checks);
+
+    const head = 'a'.repeat(40);
+    const snapshot = { pullRequestNumber: 7, headSha: head, currentHeadSha: head, selection: 'all' as const,
+      state: 'failed' as const, complete: true, passed: false };
+    const occurrence = normalizeGithubAutomationEvent({ kind: 'checksCompleted', checks: snapshot,
+      repository: { repositoryId: '77', nameWithOwner: 'acme/widgets' } });
+    const sealed = sealWorkflowTriggerEventValuesV1([restored], { event: occurrence.eventRef, payload: occurrence.payload });
+    expect(restoredBlock.input.map(reference => reference.kind === 'trigger_event'
+      ? readWorkflowTriggerEventValueV1(sealed, reference) : undefined)).toEqual(['acme/widgets', snapshot]);
+  });
+
   it('marks a Group body result in Always without marking the previous Always step', async () => {
     const step = (id: string, name: string) => ({
       kind: 'step' as const, id, name, document: { text: name, references: [], attachments: [] },
@@ -179,6 +453,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
     }));
     const screen = await renderScreen(<WorkflowStepIoInputPane draftStore={draftStore} blockId="notify"
       pins={[]} testIDPrefix="editor-step-io" />);
+    await openSources(screen);
     const { t } = await import('@/text');
     const warning = t('workflows.run.stepIo.mightNotHaveRun');
     const sourceRow = (blockId: string, scope: { kind: 'current' } | { kind: 'outer'; levels: number }) =>
@@ -208,6 +483,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
     }));
     const screen = await renderScreen(<WorkflowStepIoInputPane draftStore={draftStore} blockId="notify"
       pins={[{ occurrencePath: { blockId: 'extract', scope: [] }, output: 'Recorded body result' }]} runId={runId} runDefinition={definition} testIDPrefix="editor-step-io" />);
+    await openSources(screen);
     await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
     const { t } = await import('@/text');
     const warning = t('workflows.run.stepIo.mightNotHaveRun');
@@ -309,6 +585,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
         { kind: 'iteration', blockId: 'inner', index: 2 },
       ] }} pins={[]} testIDPrefix="editor-step-io" />);
 
+    await openSources(screen);
     await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
     const valueFor = (reference: { kind: 'iteration' | 'item'; field: 'count' | 'value' | 'position' }) =>
       screen.findAllByType(Item).find(row => row.props.testID ===
@@ -352,6 +629,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
         { kind: 'iteration', blockId: 'inner', index: 2 },
       ] }} pins={[]} testIDPrefix="editor-step-io" />);
 
+    await openSources(screen);
     await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
     const valueFor = (reference: { kind: 'iteration' | 'item'; field: 'count' | 'value' | 'position' }) =>
       screen.findAllByType(Item).find(row => row.props.testID ===
@@ -443,6 +721,93 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
     expect(detail('cause')).toBe(JSON.stringify(failureCause ?? { errorCode }));
   });
 
+  it('opens the selected If branch to identify an ambiguous earlier producer from cold indexes', async () => {
+    const code = (id: string) => ({ kind: 'code' as const, id, code: 'return input;', input: [] });
+    const definition = createWorkflowDefinitionFixture({ blocks: [
+      { kind: 'if', id: 'if', when: { kind: 'exists', value: { kind: 'literal', value: true } },
+        then: [code('a'), code('b')], otherwise: [code('c')] },
+    ] });
+    const draftStore = createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({
+      draftId: sourceArtifactId, name: 'Conditional values', definition,
+    }));
+    const root = createWorkflowInvocationIndexFixture({ id: 'root', runId, sequence: '0' });
+    const decision = createWorkflowInvocationIndexFixture({
+      id: 'decision', runId, parentRecordId: root.id, memberOrdinal: '0', sequence: '1', lifecycle: 'completed',
+    });
+    const producer = createWorkflowInvocationIndexFixture({
+      id: 'producer', runId, parentRecordId: decision.id, memberOrdinal: '0', sequence: '2', lifecycle: 'completed',
+    });
+    const consumer = createWorkflowInvocationIndexFixture({
+      id: 'consumer', runId, parentRecordId: decision.id, memberOrdinal: '1', sequence: '3', lifecycle: 'completed',
+    });
+    const envelope = (index: typeof producer, data: Record<string, unknown>) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+      mode: 'plain',
+      binding: { v: 1, purpose: 'invocation_progress', accountId: 'input-values-account', runId, recordId: index.id,
+        sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+      progress: WorkflowProgressEnvelopeV1Schema.parse({
+        kind: 'happier.workflow-progress.v1', attempt: index.attempt, logicalInvocationRecordId: index.id, ...data,
+      }),
+    }));
+    const envelopes = {
+      [decision.id]: envelope(decision, { blockKind: 'if', invocationPath: { blockId: 'if', scope: [] },
+        container: { kind: 'if', selected: 'then', nextBlockOrdinal: '2' } }),
+      [producer.id]: envelope(producer, { blockKind: 'code', invocationPath: { blockId: 'a', scope: [] }, result: 'Selected branch result' }),
+    };
+    const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({
+      runId, ownerAccountId: 'input-values-account', access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null,
+      callerDataEncryptionKey: null, visibleTeamId: null, recipients: [],
+      ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+    });
+    const bodyReads: string[] = [];
+    home.answer(serverId, route, {
+      select: raw => {
+        const { invocationId, invocationIds } = raw as Readonly<{ invocationId?: string; invocationIds?: readonly string[] }>;
+        const ids = invocationId === undefined ? invocationIds : [invocationId];
+        if (!ids) return { body: { invocations: [root, decision, producer, consumer], parentRevision: 4 } };
+        bodyReads.push(...ids);
+        const invocations = [decision, producer].filter(row => ids.includes(row.id));
+        return { body: { invocations, parentRevision: 4, keyCensus, progressEnvelopesByInvocationId:
+          Object.fromEntries(invocations.map(row => [row.id, envelopes[row.id]])) } };
+      },
+    });
+    function Pane() {
+      const lifetime = useActiveServerAccountScopeLifetime();
+      const history = useWorkflowRunInvocationHistory(runId, lifetime);
+      return <WorkflowStepIoInputPane draftStore={draftStore} blockId="b" pins={[]} runId={runId}
+        runDefinition={definition} runHistory={history} runLifetime={lifetime} testIDPrefix="editor-step-io" />;
+    }
+    const screen = await renderScreen(<Pane />);
+    await waitForHomeGovernance(() => expect(home.requestsFor(route).length).toBeGreaterThan(0));
+    expect(bodyReads).toEqual([]);
+    await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Selected branch result'));
+    expect(bodyReads).toEqual([decision.id, producer.id]);
+  });
+
+  it.each(['until', 'evaluate'] as const)('shows the accepted maximum in a reopened %s round', async kind => {
+    const definition = createWorkflowDefinitionFixture({ blocks: [{
+      kind: 'loop', id: 'rounds',
+      repetition: kind === 'until'
+        ? { kind, maxIterations: 7, stopWhen: { kind: 'exists', value: { kind: 'literal', value: true } } }
+        : { kind, maxIterations: 7, history: 'all', evaluator: { kind: 'step', id: 'verdict',
+            document: { text: 'Evaluate', references: [], attachments: [] }, input: [],
+            result: { kind: 'decision', decisions: ['continue', 'stop'] } } },
+      body: [{ kind: 'code', id: 'consumer', code: 'return input;', input: [] }],
+    }] });
+    const draft = buildWorkflowEditorDraftFromDefinition({ draftId: sourceArtifactId, name: 'Check rounds', definition });
+    const edited = updateWorkflowBlock(draft, 'rounds', block => block.kind === 'loop'
+      && (block.repetition.kind === 'until' || block.repetition.kind === 'evaluate')
+      ? { ...block, repetition: { ...block.repetition, maxIterations: 11 } } : block);
+    const screen = await renderScreen(<WorkflowStepIoInputPane draftStore={createWorkflowEditorReadable(edited)}
+      blockId="consumer" runId={runId} runDefinition={definition} pins={[]} testIDPrefix="editor-step-io"
+      occurrencePath={{ blockId: 'consumer', scope: [{ kind: 'iteration', blockId: 'rounds', index: 2 }] }} />);
+    await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
+    const valueFor = (field: 'position' | 'count') => screen.findAllByType(Item).find(row =>
+      row.props.testID === `editor-step-io-input-option-${JSON.stringify({ kind: 'iteration', field })}`)?.props.detail;
+    expect(valueFor('position')).toBe('3');
+    expect(valueFor('count')).toBe('7');
+  });
+
   it('reads the chosen earlier loop item in Values after the draft changes its selection', async () => {
     const authored = {
       kind: 'result' as const,
@@ -511,6 +876,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
     }
     const screen = await renderScreen(<Pane />);
     expect(bodyDemands).toEqual([]);
+    await openSources(screen);
     await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
     await waitForHomeGovernance(() => {
       const row = screen.findAllByType(Item).find(item => item.props.testID ===
@@ -714,6 +1080,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
     });
 
     const runDetail = {
+      run: createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: scope.accountId }),
       definition,
       authoredDefinition: definition,
       acceptedContext: {
@@ -776,11 +1143,13 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
       expect(progressRequests()).toEqual([]);
 
       const selectInputGroup = async (group: '0' | 'all' | 'step:producer' | 'step:consumer') => {
-        await screen.pressByTestIdAsync('editor-step-io-input-filter-trigger');
-        await flushHookEffects({ frames: 1 });
-        await act(async () => { reportPopoverContentLayout(screen, { width: 260, height: 240 }); });
         await screen.pressByTestIdAsync(`editor-step-io-input-filter-${group}`);
+        await flushHookEffects({ frames: 1 });
       };
+
+      // Every source but Workspace is open before Values asks, so one request can carry them all.
+      const { t } = await import('@/text');
+      await openSources(screen, t('workflows.workspace.title'));
 
       await selectInputGroup('0');
       await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
@@ -793,7 +1162,6 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
 
       await selectInputGroup('all');
       // The Workspace group starts folded; its producer path shows only once it is opened.
-      const { t } = await import('@/text');
       const workspace = screen.findAll(node => node.props.accessibilityLabel === t('workflows.workspace.title')
         && typeof node.props.testID === 'string' && typeof node.props.expanded === 'boolean').at(-1);
       expect(workspace?.props.expanded).toBe(false);
@@ -802,6 +1170,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
       await waitForHomeGovernance(() => {
         const text = screen.getTextContent();
         expect(text).toContain('Producer output 1');
+        expect(text).toContain('Producer output 0');
         expect(text).toContain('happier-repo');
         expect(text).toContain('Beta');
         expect(text).toContain('/worktrees/producer-1/src');
@@ -836,8 +1205,10 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
       expect(screen.getTextContent()).toContain('Producer output 1');
       expect(screen.getTextContent()).not.toContain('Consumer output 0');
       await screen.pressByTestIdAsync('editor-step-io-input-mode:schema');
-      expect(screen.getTextContent()).toContain('1 · Read files');
-      expect(screen.getTextContent()).not.toContain('2 · Read files');
+      const sections = screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.endsWith('-toggle')
+        && typeof node.props.accessibilityLabel === 'string').map(node => node.props.accessibilityLabel);
+      expect(sections).toContain('1 · Read files');
+      expect(sections.filter(name => name.startsWith('2 · '))).toEqual([]);
 
       // The exact recorded Output uses the contract opened with the invocation.
       await screen.pressByTestIdAsync('editor-step-io-tabs:output');
@@ -873,9 +1244,8 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
       await screen.pressByTestIdAsync('editor-step-io-occurrence-consumer-0');
       await screen.pressByTestIdAsync('editor-step-io-tabs:input');
       await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
-      // The Input pane remounted after the Output tab, so its Workspace group starts folded again.
-      await screen.pressByTestIdAsync(screen.findAll(node => node.props.accessibilityLabel === t('workflows.workspace.title')
-        && typeof node.props.testID === 'string' && node.props.expanded === false).at(-1)!.props.testID);
+      // The Input pane remounted after the Output tab, so its further sources start folded again.
+      await openSources(screen);
 
       await waitForHomeGovernance(() => {
         const text = screen.getTextContent();
@@ -890,7 +1260,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
       // serializes each requested path once, without re-encoding candidate paths.
       const producerPaths = items.slice(0, 2).map(item => item.producerPath);
       const producerProgress = await renderHook((paths: typeof producerPaths) => useWorkflowInputProducerProgress({
-        enabled: true, runId, definition, visitProducerPaths: read => { paths.forEach(read); },
+        enabled: true, runId, definition, visitProducerPaths: read => { paths.forEach(path => read(path)); },
       }), { initialProps: producerPaths.slice(0, 1) });
       const stringify = JSON.stringify;
       let pathSerializations = 0;

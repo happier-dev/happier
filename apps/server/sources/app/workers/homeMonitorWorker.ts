@@ -3,6 +3,8 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from '@prisma/client';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { readHealthCheckTransitionV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { projectHealthCheckFailureFactV1 } from '@happier-dev/protocol/deployments/healthCheckFailureFactV1';
+import { formatHealthCheckFailureSentence } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 
@@ -14,6 +16,8 @@ import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/ac
 import { loadDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import type { ReadMachineDaemonPresence } from '@/app/machines/machineDaemonPresence';
+import { readManagedRepairWindow } from '@/app/machines/machineMaintenancePolicy';
+import { isMachinePresenceFresh, machinePresenceStartupGraceEndsAt } from '@/app/presence/timeout';
 import { resolveLimitTable } from '@/app/plans/accountLimits';
 import { admitServerMonitorProbeInTx } from '@/app/plans/accountPlanEntitlement';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -24,9 +28,9 @@ import { inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { warn } from '@/utils/logging/log';
 
-import { publishHomeMonitorNotice, removeHomeMonitorNotice } from './homeMonitorNotices';
+import { homeMonitorAddress, publishHomeMonitorNotice, removeHomeMonitorNotice } from './homeMonitorNotices';
 import type { probeHomeMonitor } from './homeMonitorProbe';
-import { configuredHomeMonitorWhere, homeMonitorPresenceMachineWhere, readStoredHomeMonitor, type StoredHomeMonitor } from './homeMonitorStorage';
+import { configuredHomeMonitorWhere, homeMonitorEnvironmentId, homeMonitorPresenceMachineWhere, managedRepairMonitorSubject, readStoredHomeMonitor, type StoredHomeMonitor } from './homeMonitorStorage';
 import { subscribeHomeMonitorWake } from './homeMonitorWake';
 
 class SupersededMonitorClaim extends Error {}
@@ -34,18 +38,28 @@ class SupersededMonitorClaim extends Error {}
 const activeHomeMonitorWhere = { ...configuredHomeMonitorWhere, scheduledAt: { not: null },
     automation: { enabled: true, deletedAt: null } };
 
+function failureThreshold(definition: StoredHomeMonitor['definition']) {
+    return definition.kind === 'heartbeat' ? definition.consecutiveFailuresBeforeAlerting
+        : Math.max(2, definition.consecutiveFailuresBeforeAlerting);
+}
+
 function homeMonitorWaveObservations(claims: readonly Readonly<{
-    trigger: { automation: { accountId: string } };
+    trigger: { subjectKind: string | null; automation: { accountId: string } };
     state: StoredHomeMonitor;
-}>[]) {
+}>[], checkedAt: number, automaticRepairReady: boolean) {
     const heartbeatTargets: { id: string; accountId: string }[] = [];
     const machineTargets: ReturnType<typeof homeMonitorPresenceMachineWhere>[] = [];
-    for (const { trigger: { automation: { accountId } }, state } of claims) {
+    const managedTargets = new Map<string, string>();
+    for (const { trigger: { subjectKind, automation: { accountId } }, state } of claims) {
         const { definition } = state;
         if (definition.kind === 'heartbeat') {
             heartbeatTargets.push({ id: definition.target.webhookEndpointId, accountId });
         } else if (definition.kind === 'daemon_offline') {
             machineTargets.push(homeMonitorPresenceMachineWhere(accountId, definition.target.machineId));
+            if (automaticRepairReady && subjectKind === managedRepairMonitorSubject
+                && state.consecutiveFailures + 1 >= failureThreshold(definition)) {
+                managedTargets.set(definition.target.machineId, accountId);
+            }
         }
     }
 
@@ -60,13 +74,30 @@ function homeMonitorWaveObservations(claims: readonly Readonly<{
     async function readMachines() {
         const rows = await db.machine.findMany({
             where: { OR: machineTargets },
-            select: { id: true, accountId: true, active: true, lastActiveAt: true },
+            select: { id: true, accountId: true, active: true, lastActiveAt: true, installationId: true,
+                maintenancePolicyV1: true, repairServiceOccurrence: true },
         });
         return new Map(rows.map(row => [row.id, row]));
     }
 
     let heartbeats: ReturnType<typeof readHeartbeats> | undefined;
     let machines: ReturnType<typeof readMachines> | undefined;
+    let repairs: ReturnType<typeof readRepairs> | undefined;
+
+    async function readRepairs() {
+        const eligible = new Set<string>();
+        if (managedTargets.size > 0) {
+            for (const [id, row] of await (machines ??= readMachines())) {
+                if (managedTargets.get(id) !== row.accountId || !row.installationId || isMachinePresenceFresh(row, checkedAt)) continue;
+                const window = readManagedRepairWindow(row, 'service', checkedAt, true);
+                if (window.admitted) eligible.add(id);
+            }
+        }
+        const credentials = eligible.size === 0 ? [] : await (await import('@/app/machines/managed/managedRepairCustody'))
+            .readManagedRepairCredentialsForMachines([...eligible]);
+        return new Map(credentials.map(credential => [credential.machineId, credential]));
+    }
+
     return {
         async heartbeat(accountId: string, id: string) {
             const row = (await (heartbeats ??= readHeartbeats())).get(id);
@@ -75,6 +106,9 @@ function homeMonitorWaveObservations(claims: readonly Readonly<{
         async machine(accountId: string, id: string) {
             const row = (await (machines ??= readMachines())).get(id);
             return row?.accountId === accountId ? row : null;
+        },
+        async repair(machineId: string) {
+            return (await (repairs ??= readRepairs())).get(machineId) ?? null;
         },
     };
 }
@@ -92,9 +126,11 @@ export function startHomeMonitorWorker(options: Readonly<{
     }
     const concurrency = readServerConfig(process.env, SERVER_CONFIG.HAPPIER_HOME_MONITOR_CONCURRENCY);
     const now = options.now ?? Date.now;
+    const reconnectBy = machinePresenceStartupGraceEndsAt(now());
     const arm = options.arm ?? ((at, wake) => armDeadlineTimer(at, wake, { unref: true }));
     const controller = new AbortController();
     const running = new Map<string, Promise<void>>();
+    const repairing = new Map<string, AbortController>();
     let active: Promise<void> | null = null;
     let cancelTimer: (() => void) | null = null;
     let armedTimerAtMs = Number.POSITIVE_INFINITY;
@@ -122,7 +158,7 @@ export function startHomeMonitorWorker(options: Readonly<{
 
     const triggerSelect = {
         id: true, automationId: true, revision: true, scheduledAt: true, kind: true,
-        eventPluginId: true, eventLocalId: true, sourceSelectorId: true, definitionEnvelope: true,
+        eventPluginId: true, eventLocalId: true, sourceSelectorId: true, definitionEnvelope: true, subjectKind: true,
         automation: { select: { accountId: true, scopeSessionId: true } },
     } as const;
 
@@ -161,6 +197,57 @@ export function startHomeMonitorWorker(options: Readonly<{
         observations: ReturnType<typeof homeMonitorWaveObservations>,
     ): Promise<{ parked: boolean }> {
         const accountId = trigger.automation.accountId;
+        const { definition } = state;
+        if (trigger.subjectKind === managedRepairMonitorSubject) {
+            if (definition.kind !== 'daemon_offline') return { parked: false };
+            const machineId = definition.target.machineId;
+            const machine = await observations.machine(accountId, machineId);
+            const threshold = failureThreshold(definition);
+            const status = machine && isMachinePresenceFresh(machine, checkedAt) ? 'up' : 'down';
+            const change = readHealthCheckTransitionV1({ status,
+                previousStatus: state.previousStatus === 'unknown' ? undefined : state.previousStatus,
+                consecutiveFailures: state.consecutiveFailures, threshold });
+            const consecutiveFailures = Math.min(change.consecutiveFailures, threshold);
+            const previousStatus = change.settled ? status : state.previousStatus;
+            if (previousStatus !== state.previousStatus || consecutiveFailures !== state.consecutiveFailures) {
+                const saved = await db.automationTrigger.updateMany({ where: claimed,
+                    data: { definitionEnvelope: JSON.stringify({ ...state, previousStatus, consecutiveFailures }) } });
+                if (saved.count === 0) return { parked: false };
+            }
+            if (machine && status === 'down' && change.settled) {
+                const credential = await observations.repair(machineId);
+                if (credential?.installationId === machine.installationId && credential?.accountId === accountId) {
+                    const abort = new AbortController();
+                    repairing.set(machineId, abort);
+                    const signal = AbortSignal.any([controller.signal, abort.signal]);
+                    try {
+                        const { beginManagedServiceRestart, recordManagedServiceRestartOutcome, admitManagedRepairReboot,
+                            recordManagedRepairRebootOutcome } = await import('@/app/machines/machineAutomaticRestart');
+                        const { runAdmittedManagedRepairSsh } = await import('@/app/machines/managed/managedRepairCustody');
+                        const source = { accountId, machineId, installationId: credential.installationId };
+                        const admission = { source, setupId: credential.setupId, automatic: true, signal };
+                        if (signal.aborted) return { parked: false };
+                        const status = (await runAdmittedManagedRepairSsh({ credential, command: 'status', signal })).outcome;
+                        if (signal.aborted || (status !== 'service_active' && status !== 'service_failed')) return { parked: false };
+                        const restart = await beginManagedServiceRestart({ ...admission, atMs: now() });
+                        if (!restart.ok) return { parked: false };
+                        const result = signal.aborted ? null : await runAdmittedManagedRepairSsh({ credential, command: 'restart', signal });
+                        await recordManagedServiceRestartOutcome(restart.receipt, result, now());
+                        if (result?.outcome === 'service_failed' && !signal.aborted) {
+                            const reboot = await admitManagedRepairReboot({ ...admission, atMs: now() });
+                            if (reboot.ok) {
+                                const dispatched = signal.aborted ? null
+                                    : await runAdmittedManagedRepairSsh({ credential, command: 'reboot', signal });
+                                await recordManagedRepairRebootOutcome(reboot.receipt, dispatched);
+                            }
+                        }
+                    } finally {
+                        if (repairing.get(machineId) === abort) repairing.delete(machineId);
+                    }
+                }
+            }
+            return { parked: false };
+        }
         // Self-hosted servers (no paid plans configured) admit in 0 DB queries.
         if (!selfHostedUnlimited) {
             const probeAdmission = await inTx(async tx => {
@@ -173,7 +260,7 @@ export function startHomeMonitorWorker(options: Readonly<{
             if (!probeAdmission.ok) return { parked: probeAdmission.park === true };
         }
         const notice = { accountId, automationId: trigger.automationId, triggerId: trigger.id,
-            name: state.definition.name?.trim() || undefined };
+            name: state.definition.name?.trim() || homeMonitorAddress(state.definition) };
         const noticeFailed = (error: unknown) => {
             if (!(error instanceof SupersededMonitorClaim)) warn({ module: 'home-monitor', triggerId: trigger.id,
                 errorName: error instanceof Error ? error.name : undefined }, 'Failed to write Home check Inbox notice');
@@ -182,7 +269,7 @@ export function startHomeMonitorWorker(options: Readonly<{
         const saveChanged = async (tx: Tx, next: StoredHomeMonitor) => {
             const saved = await tx.automationTrigger.updateMany({ where: claimed, data: { definitionEnvelope: JSON.stringify(next) } });
             if (saved.count > 0) await markAutomationChangedTx(tx, { accountId, automationId: trigger.automationId,
-                savedCheckEnvironmentId: next.subject?.environmentId ?? null });
+                savedCheckEnvironmentId: homeMonitorEnvironmentId(next) });
             return saved.count > 0;
         };
         const alert = async (status: NonNullable<StoredHomeMonitor['pending']>['status'], failures: number, cause: StoredHomeMonitor['cause']) => {
@@ -200,7 +287,7 @@ export function startHomeMonitorWorker(options: Readonly<{
                     data: { definitionEnvelope: JSON.stringify(retained) } });
                 if (updated.count === 0) return null;
                 if (fence.status !== 'ready') return state.pending ? null : retained;
-                const result = await admitHomeMonitorFailureInTx({ tx, accountId, trigger, presetPoolSelections, scopeSessionId: trigger.automation.scopeSessionId, definition: state.definition,
+                const result = await admitHomeMonitorFailureInTx({ tx, accountId, accountFence: fence, trigger, presetPoolSelections, scopeSessionId: trigger.automation.scopeSessionId, definition: state.definition,
                     due: new Date(pending.dueMs), now: new Date(checkedAt) });
                 // A check that starts nothing keeps its result and has nothing to wait for.
                 const observed = result?.kind === 'ineligible' && result.reason === 'observationOnly';
@@ -219,35 +306,36 @@ export function startHomeMonitorWorker(options: Readonly<{
                 return observed && !state.pending ? next : null;
             });
             if (tellsPerson) {
+                const reason = formatHealthCheckFailureSentence(projectHealthCheckFailureFactV1(cause), checkedAt);
                 // Commit the notice and its link together. Failure here cannot undo the recorded check result.
                 await inTx(async tx => {
                     // Placement and deletion read the current trigger after taking the Account fence.
                     await acquireAccountChangePublicationLocksInTx(tx, [accountId], { intent: 'exclusive', includeSingleAccount: true });
                     // Only a check of a production Environment the person can read asks for them now. Any other is an update.
-                    const environment = state.subject ? await loadDeploymentEnvironmentInTx(tx, accountId,
-                        await readCurrentServerIdentityId(process.env, tx), state.subject.environmentId) : null;
-                    const openNoticeId = await publishHomeMonitorNotice(notice, 'open', tx,
+                    const environmentId = homeMonitorEnvironmentId(state);
+                    const serverId = environmentId ? await readCurrentServerIdentityId(process.env, tx) : null;
+                    const environment = environmentId && serverId
+                        ? await loadDeploymentEnvironmentInTx(tx, accountId, serverId, environmentId) : null;
+                    const openNoticeId = await publishHomeMonitorNotice({ ...notice, body: reason }, 'open', tx,
                         environment?.ok === true && environment.row.protection === 'production');
                     if (!openNoticeId) return;
                     const saved = await tx.automationTrigger.updateMany({ where: claimed,
                         data: { definitionEnvelope: JSON.stringify({ ...tellsPerson, openNoticeId }) } });
                     if (saved.count === 0) throw new SupersededMonitorClaim();
                 }, { transactionClass: 'artifact-create' }).catch(noticeFailed);
-                await submitHomeCheckAlert({ accountId, automationId: trigger.automationId, triggerId: trigger.id });
+                await submitHomeCheckAlert({ accountId, automationId: trigger.automationId, triggerId: trigger.id }, reason);
             }
         };
-        const { definition } = state;
         let lastAcceptedAt: Date | null | undefined;
         let machinePresence: Parameters<typeof probeHomeMonitor>[1]['machinePresence'];
-        let threshold = Math.max(2, definition.consecutiveFailuresBeforeAlerting);
+        const threshold = failureThreshold(definition);
         if (definition.kind === 'heartbeat') {
             lastAcceptedAt = await observations.heartbeat(accountId, definition.target.webhookEndpointId);
-            threshold = definition.consecutiveFailuresBeforeAlerting;
         } else if (definition.kind === 'daemon_offline') {
             machinePresence = await observations.machine(accountId, definition.target.machineId);
         }
         const { probeHomeMonitor } = await import('./homeMonitorProbe');
-        const probe = { now, signal: controller.signal, lastAcceptedAt: lastAcceptedAt?.getTime(), machinePresence, http: options.http };
+        const probe = { now, signal: controller.signal, lastAcceptedAt: lastAcceptedAt === null ? null : lastAcceptedAt?.getTime(), machinePresence, http: options.http };
         const outcome = await probeHomeMonitor(definition, probe);
         const intervalMs = definition.intervalSeconds * 1_000;
         if (definition.kind === 'heartbeat' && outcome.status === 'down' && checkedAt - due.getTime() > intervalMs) {
@@ -263,7 +351,7 @@ export function startHomeMonitorWorker(options: Readonly<{
             threshold,
         });
         const failures = Math.min(change.consecutiveFailures, threshold);
-        // The Home refuses this address, so an earlier good result no longer holds. A failure stays until it answers.
+        // An unavailable probe invalidates an earlier good result. A failure stays until it answers.
         const lostResult = refused && !state.pending && (state.previousStatus === undefined || state.previousStatus === 'up');
         const previousStatus = change.settled || lostResult ? status : state.previousStatus;
         const cause = change.settled && !refused ? outcome.cause : state.cause;
@@ -401,7 +489,7 @@ export function startHomeMonitorWorker(options: Readonly<{
                 }
             }
 
-            const observations = homeMonitorWaveObservations(validClaims);
+            const observations = homeMonitorWaveObservations(validClaims, waveCheckedAt, waveCheckedAt >= reconnectBy);
             const startClaimedJob = (entry: ValidClaim): void => {
                 if (controller.signal.aborted || running.size >= concurrency) return;
                 const claimed = { ...entry.identity, scheduledAt: entry.nextDeadline };
@@ -527,7 +615,10 @@ export function startHomeMonitorWorker(options: Readonly<{
         });
     }
 
-    const unsubscribe = subscribeHomeMonitorWake(wake, options.redisEnabled ?? false);
+    const unsubscribe = subscribeHomeMonitorWake(cancelRepairMachineId => {
+        if (cancelRepairMachineId) repairing.get(cancelRepairMachineId)?.abort();
+        wake();
+    }, options.redisEnabled ?? false);
     wake();
     async function settled(): Promise<void> {
         while (active || running.size) await Promise.all([active, ...running.values()]);

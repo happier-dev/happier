@@ -181,11 +181,11 @@ func runWorkspaceTargetMetaWithRoot(pinnedRoot *workspaceConfinedUnixHandle, req
 				result := runWorkspaceTargetMetaWithRoot(pinnedRoot, workspaceTargetMetaRequest{rootPath: request.rootPath,
 					relativePath: filepath.Join(request.relativePath, name), op: "stat"})
 				if result.Entry != nil {
-					entry.Stats = &workspaceTargetListStats{Size: result.Entry.Size, MtimeMs: result.Entry.MtimeMs}
+					entry.Stats = &workspaceTargetListStats{Size: result.Entry.Size, MtimeMs: result.Entry.MtimeMs, Mode: result.Entry.Mode}
 				}
 			case workspaceConfinedKindDirectory, workspaceConfinedKindFile:
 				statEntry := workspaceTargetEntryFromStat(kind, stat)
-				entry.Stats = &workspaceTargetListStats{Size: statEntry.Size, MtimeMs: statEntry.MtimeMs}
+				entry.Stats = &workspaceTargetListStats{Size: statEntry.Size, MtimeMs: statEntry.MtimeMs, Mode: statEntry.Mode}
 			}
 			entries = append(entries, entry)
 		}
@@ -436,7 +436,7 @@ func runWorkspaceTargetWriteWithRoot(pinnedRoot *workspaceConfinedUnixHandle, re
 		return putWorkspaceTargetFileWithRoot(pinnedRoot, request, content)
 	case "mkdir":
 		return mkdirWorkspaceTargetWithRoot(pinnedRoot, request)
-	case "rename":
+	case "rename", "rename-guarded":
 		return renameWorkspaceTargetWithRoot(pinnedRoot, request)
 	case "copy-exclusive":
 		return copyExclusiveWorkspaceTargetFileWithRoot(pinnedRoot, request)
@@ -718,7 +718,7 @@ func putWorkspaceTargetFileWithRoot(pinnedRoot *workspaceConfinedUnixHandle, req
 		_ = unix.Unlinkat(directory, staged, 0)
 		return workspaceTargetError("conflict_changed", "file changed before publish")
 	}
-	if err := workspaceTargetRenamePublish(directory, staged, name, exists); err != nil {
+	if err := workspaceTargetRenamePublish(directory, staged, directory, name, exists); err != nil {
 		_ = unix.Unlinkat(directory, staged, 0)
 		if errors.Is(err, unix.EEXIST) {
 			return workspaceTargetStatus("exists")
@@ -772,11 +772,58 @@ func renameWorkspaceTargetWithRoot(pinnedRoot *workspaceConfinedUnixHandle, requ
 		return workspaceTargetDomainResult(domainErr)
 	}
 	defer to.close()
-	if err := unix.Renameat(from.final().fd, fromName, to.final().fd, toName); err != nil {
+	fromDir, toDir := from.final().fd, to.final().fd
+	if request.op == "rename-guarded" {
+		if !workspaceTargetSha256Pattern.MatchString(request.expect) {
+			return workspaceTargetError("workspace_root_unsafe", "invalid expect")
+		}
+		current, err := openWorkspaceConfinedUnixAt(fromDir, fromName)
 		if errors.Is(err, unix.ENOENT) {
 			return workspaceTargetStatus("missing")
 		}
+		if err != nil {
+			return workspaceTargetError("workspace_file_unsupported", "source could not be opened safely")
+		}
+		defer unix.Close(current.fd)
+		if current.kind != workspaceConfinedKindFile {
+			return workspaceTargetStatus("changed")
+		}
+		actual, err := workspaceTargetSha256(current)
+		if err != nil {
+			return workspaceTargetError("io_failed", "source file could not be hashed")
+		}
+		if actual != request.expect {
+			return workspaceTargetStatus("changed")
+		}
+		if domainErr := revalidateWorkspaceTargetPath(to); domainErr != nil {
+			return workspaceTargetDomainResult(domainErr)
+		}
+		if domainErr := revalidateWorkspaceTargetPath(from); domainErr != nil {
+			return workspaceTargetDomainResult(domainErr)
+		}
+		if revalidateWorkspaceConfinedUnixName(fromDir, fromName, current) != nil {
+			return workspaceTargetStatus("changed")
+		}
+		latest, err := inspectWorkspaceConfinedUnixFD(current.fd)
+		if err != nil || !sameWorkspaceConfinedUnixFileObservation(current, latest) {
+			return workspaceTargetStatus("changed")
+		}
+		err = workspaceTargetRenamePublish(fromDir, fromName, toDir, toName, false)
+		if errors.Is(err, unix.EEXIST) {
+			return workspaceTargetStatus("exists")
+		}
+		return workspaceTargetRenameResult(err)
+	}
+	return workspaceTargetRenameResult(unix.Renameat(fromDir, fromName, toDir, toName))
+}
+
+func workspaceTargetRenameResult(err error) workspaceTargetResult {
+	switch {
+	case err == nil:
+		return workspaceTargetStatus("done")
+	case errors.Is(err, unix.ENOENT):
+		return workspaceTargetStatus("missing")
+	default:
 		return workspaceTargetError("io_failed", "entry could not be renamed")
 	}
-	return workspaceTargetStatus("done")
 }

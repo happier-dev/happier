@@ -1,11 +1,14 @@
+import { SESSION_MODEL_SET_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { isManagedControllerCodecActionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { isOriginalExternalActionCustody, isOriginalSessionInputAccountActionCustody, readRetainedSessionActionCustodyIdV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isOriginalExternalActionCustody, isOriginalSessionInputAccountActionCustody, readPlainForeignApiTokenSessionSnapshotTargetV1, readRetainedSessionActionCustodyIdV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { readRetainedSessionActionRpcMethodV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema,
+  type AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -23,7 +26,7 @@ import { isAcceptedWorkflowRunAuthorization } from './acceptedWorkflowRunAuthori
 import { createAccountArtifactStore, type AccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { usesRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, ActionIdSchema, isClientCommandOrFileActionId, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, ActionIdSchema, isClientCommandOrFileActionId, isWorkflowRunContentReadActionIdV1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { LOCAL_HISTORY_READ_ACTION_IDS } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
 import { EXTERNAL_LINK_ACTION_IDS } from '@happier-dev/protocol/actions/externalLinkActionIdsV1';
 import { doesExternalActionConsumeRequesterAccountContentV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -46,18 +49,20 @@ import { createProjectAccountRowCipherV1, createProjectAccountRowReaderV1 } from
 import { acquireRequesterAccountEncryptionCurrentness, onlySwitchedWriteRule, peekObservedAccountEncryptionCurrentness, readRequesterAccountEncryptionCurrentness, readRequesterAccountEncryptionCurrentnessAgain, sameRequesterAccountEncryptionCurrentness, isRequesterAccountEncryptionCurrentnessObserved } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
-import { recordRequesterCurrentnessRefusal, rethrowRequesterHomeReadFailure } from "@/daemon/sessionEncryption/requesterCurrentness";
+import { projectRequesterHomeReadFailure, recordRequesterCurrentnessRefusal, rethrowRequesterHomeReadFailure } from "@/daemon/sessionEncryption/requesterCurrentness";
 import { type AdmittedRequesterSessionBootstrap } from "./requesterSessionCredentials";
 import { configuration } from '@/configuration';
 import { admitCliReportedAccountMode, readOwnSignInForEncryptedRequest } from '@/api/client/accountModeAdmission';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountModeAdmission';
 import type { ProvenRequesterRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isSealedLimitedTokenReviewBindingV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { admitOwnMachineAccount, admitRotatedAccountContent, attachOwnMachineAccountKeys, holdsCurrentAccountKeys, installedSignInCarriesAccount, readOlderSourceCredentials, requireOwnMachineAccountKeyProof, type ProvenOwnLimitedToken } from './ownMachineAccountKeys';
 import { createAccountKeyProofRequiredFailure, createOwnMachineAccountKeysFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { bindHeldWorkflowRun, bindRequesterSessionCredentialScope, decodeStoredCredentials,
   withoutHistoricalAccountKeys, type Credentials, type StoredCredentials, type TokenOnlyCredentials } from '@/persistence';
 import { fetchAccountProfile } from '@/api/accountProfile';
+import { copyStoredCredentialWithRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
 import { createAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveAccountSettingsCachePath } from '@/settings/accountSettings/accountSettingsCache';
 import { assertAccountEncryptionModeAllowedByEffectiveClientRequirement } from '@/settings/accountSettings/resolveEffectiveClientEncryptionRequirement';
@@ -68,9 +73,10 @@ import { admitAccountWritePolicy, type AccountScopedCryptoMaterial,
   type AccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
-import { isOwnWorkspaceSyncProjectOpenV1, isReviewedChildRecipientPurposeV1, isWorkspaceSyncPreparationRoot, readTelemetryEnvironmentContentV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { hasRestrictedProjectCopySourceV1, isOwnWorkspaceSyncProjectOpenV1, isReviewedChildRecipientPurposeV1, isWorkspaceSyncPreparationRoot,
+  openRestrictedProjectCopySourceV1, readTelemetryEnvironmentContentV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
-import { readRequesterWorkspaceSyncRows } from './requesterAccountActionContext';
+import { readRequesterWorkspaceSyncRows, retainRequesterWorkspaceSyncRows, retainRestrictedProjectCopySourceRecipient } from './requesterAccountActionContext';
 import { isPlainDeploymentReadInvocationTransportV1, isReviewedMachineSetupCodecV1, readRequesterAccountContextTargetOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1,
   type ExternalActionRequesterAccountContextPurposeV1,
   type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -91,7 +97,7 @@ import { requireOwnAccountSealRecipient } from '@/api/encryption/resourceDataKey
 import { requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
-import { openInstalledRequesterAccountContext } from '../externalActions/openInstalledControllerCodec';
+import { openInstalledRequesterAccountContext, withInstallationXWing } from '../externalActions/openInstalledControllerCodec';
 import { isExternalActionRequestAbort, readSessionInputAdmissionDiagnostic, refuseExternalActionPhase, runTracedExternalActionStage } from '../externalActions/externalActionPhase';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isSessionStopChildRootV1, isSessionStopChildV1, readSessionStopChildTargetV1 } from '@happier-dev/protocol/actions/sessionFolders';
@@ -175,6 +181,10 @@ export function readOwnAccountTelemetryArtifact(input: Readonly<{
 }
 
 const requesterTokenSessionKey = Symbol('requesterTokenSessionKey');
+const ownEmbedComposerEncryption = Symbol('ownEmbedComposerEncryption');
+
+type EmbedComposerAction = typeof ACTION_OPTIONS_RESOLVE_ACTION_ID_V1
+  | typeof SESSION_MODEL_SET_ACTION_ID_V1 | typeof SESSION_PERMISSION_MODE_SET_ACTION_ID_V1;
 const retainRequesterTokenProjection = Symbol('retainRequesterTokenProjection');
 const requesterTokenHttpProjection = Symbol('requesterTokenHttpProjection');
 const readRequesterTokenCurrentness = Symbol('readRequesterTokenCurrentness');
@@ -189,12 +199,13 @@ type TokenProjection = ExternalActionRequesterAccountProjectionV1 & {
   [requesterAccountMaterial]?: AccountScopedCryptoMaterialSnapshotV1;
   [requesterTokenStorage]?: StoredCredentials;
   [requesterTokenSessionKey]?: Uint8Array;
+  [ownEmbedComposerEncryption]?: NonNullable<StoredCredentials['encryption']>;
   [retainRequesterTokenProjection]?: () => (() => Promise<void>) | undefined;
   [requesterTokenHttpProjection]?: NonNullable<ExternalActionExecutionAuthorizationV1['requesterHttpProjection']>;
   [readRequesterTokenCurrentness]?: () => Promise<RequesterAccountProjectionCurrentness>;
   /** Decided once at admission; work the call admitted keeps it after the call returns. */
   [requesterTokenContentAdmitted]?: boolean;
-  [requesterLimitedTokenRecipient]?: Readonly<{ tokenId: string; recipientPublicKey: string }>;
+  [requesterLimitedTokenRecipient]?: Readonly<{ tokenId: string; recipientPublicKey: string; keylessStatusSessionId?: string }>;
 };
 
 const E2EE_MACHINE_REQUIRED = { ok: false, errorCode: 'e2ee_machine_required', error: 'e2ee_machine_required', effectAttempted: false } as const;
@@ -240,13 +251,21 @@ function readRemoteAssistantContentRefusal(authorization: ExternalActionExecutio
 
 type OpenedOwnApiTokenAccountRoot = Readonly<{ encryption: NonNullable<StoredCredentials['encryption']>; assistant?: true }>;
 
-/** Admit an external call for the installed Account before it can create work or open content. */
+export type ExternalActionReceivingCustody =
+  | Readonly<{
+      kind: 'account';
+      admitPlainOwnAccount: (accountId: string) => Promise<void>;
+      readInstalledAccountKeys: () => Promise<StoredCredentials | undefined>;
+    }>
+  | Readonly<{ kind: 'encrypted-runner' }>
+  | Readonly<{ kind: 'plain-runner' }>;
+
+/** Admit an external call before it can create work or open content. */
 export async function admitOwnAccountAction(input: Readonly<{
   binding: ExternalActionExecutionAuthorizationBindingV1 | undefined;
   requesterAccountId?: string;
   installedAccountId?: string | null;
-  admitPlainOwnAccount?: (accountId: string) => Promise<void>;
-  readInstalledAccountKeys?: () => Promise<StoredCredentials | undefined>;
+  receivingCustody: ExternalActionReceivingCustody;
   accountKeyProofChecked?: true;
   openedCodec?: Readonly<{ provenRequest?: ProvenRequesterRequestV1 }>;
   opened?: Readonly<{ encryption: NonNullable<Awaited<ReturnType<ResolveExternalActionEncryption>>> }>;
@@ -256,21 +275,27 @@ export async function admitOwnAccountAction(input: Readonly<{
   openedByRunnerSession?: true;
   signal?: AbortSignal;
 }>): Promise<OpenedOwnApiTokenAccountRoot | null | undefined> {
-  const { binding, installedAccountId, opened } = input;
+  const { binding, installedAccountId, opened, receivingCustody } = input;
+  if (receivingCustody.kind === 'encrypted-runner') {
+    if (!input.openedByRunnerSession) throw createActionExecuteFailureError(createAccountKeyProofRequiredFailure());
+    return undefined;
+  }
   if (!binding) {
     const accountId = input.requesterAccountId;
-    if (accountId && accountId === installedAccountId) await input.admitPlainOwnAccount?.(accountId);
+    if (receivingCustody.kind === 'account' && accountId && accountId === installedAccountId) {
+      await receivingCustody.admitPlainOwnAccount(accountId);
+    }
     return undefined;
   }
   const ownAccount = binding.accountId === (installedAccountId ?? binding.custodianAccountId);
   if (ownAccount && binding.accountEncryptionMode !== 'e2ee') {
-    if (binding.accountEncryptionMode === 'plain' || binding.accountId === installedAccountId) {
-      await input.admitPlainOwnAccount?.(binding.accountId);
+    if (receivingCustody.kind === 'account' && (binding.accountEncryptionMode === 'plain' || binding.accountId === installedAccountId)) {
+      await receivingCustody.admitPlainOwnAccount(binding.accountId);
     }
     return undefined;
   }
-  if (binding.accountId === installedAccountId && binding.accountEncryptionMode === 'e2ee' && input.readInstalledAccountKeys) {
-    const installed = await input.readInstalledAccountKeys();
+  if (binding.accountId === installedAccountId && binding.accountEncryptionMode === 'e2ee' && receivingCustody.kind === 'account') {
+    const installed = await receivingCustody.readInstalledAccountKeys();
     if (!installed) return undefined;
     if (binding.homeMcp) {
       const contentRoot = resolveCliAccountScopedCryptoMaterial(installed)?.contentRoot;
@@ -292,7 +317,7 @@ export async function admitOwnAccountAction(input: Readonly<{
         }
       }
     } else {
-      if (input.limitedToken || input.openedByRunnerSession || input.accountKeyProofChecked) return undefined;
+      if (input.limitedToken || input.accountKeyProofChecked) return undefined;
       if (opened?.encryption.accountContentEncryption && opened.encryption.serverIdentityId === binding.serverIdentityId) {
         return 'credentialId' in binding ? { encryption: opened.encryption.accountContentEncryption } : undefined;
       }
@@ -303,8 +328,6 @@ export async function admitOwnAccountAction(input: Readonly<{
   if (!ownAccount || !('credentialId' in binding)
     || binding.homeMcp || binding.sessionActionOrigin || binding.workflowActionOrigin) return undefined;
   if (input.limitedToken) return undefined;
-  // A Runner seals its key only to the Account, so a sender who has it holds the Account's keys: a full token.
-  if (input.openedByRunnerSession && binding.custodianAccountId === binding.accountId && !isApiTokenGrantRestrictedV1(binding.grant)) return undefined;
   if (binding.custodianAccountId !== binding.accountId || binding.accountEncryptionMode !== 'e2ee'
     || isApiTokenGrantRestrictedV1(binding.grant) || !opened?.encryption.accountContentEncryption
     || opened.encryption.serverIdentityId !== binding.serverIdentityId) return null;
@@ -356,10 +379,28 @@ export function isProvenStartOfSavedWorkflow(authorization: ExternalActionExecut
   return start.success && start.data.source.kind !== 'inline';
 }
 
+/** The owner's computer can answer these reads for a limited token whose sealed call it opened. */
+export function isProvenLimitedWorkflowRunRead(
+  authorization: ExternalActionExecutionAuthorizationV1 | undefined, actionId: string,
+): boolean {
+  return authorization?.binding.actionId === actionId && authorization.binding.target.kind === 'machine'
+    && isWorkflowRunContentReadActionIdV1(actionId) && readProvenLimitedApiToken(authorization) !== undefined;
+}
+
+export function isProvenLimitedTokenReview(
+  authorization: ExternalActionExecutionAuthorizationV1 | undefined, actionId: string,
+): authorization is ExternalActionExecutionAuthorizationV1 {
+  return authorization?.binding.actionId === actionId
+    && (actionId === REVIEW_START_ACTION_ID_V1 || actionId === 'review.get')
+    && isSealedLimitedTokenReviewBindingV1(authorization.binding)
+    && readProvenLimitedApiToken(authorization) !== undefined;
+}
+
 /** Approval can authorize an effect. It cannot change the requester's Account key custody. */
 export function readRequesterActionCredentialRefusal({ encryptionUnavailable }: StoredCredentials, actionId: string, input: unknown,
   authorization?: ExternalActionExecutionAuthorizationV1) {
-  if (!encryptionUnavailable || isProvenStartOfSavedWorkflow(authorization, actionId, input)) return undefined;
+  if (!encryptionUnavailable || isProvenStartOfSavedWorkflow(authorization, actionId, input)
+    || isProvenLimitedWorkflowRunRead(authorization, actionId)) return undefined;
   // The Action owner refuses this Review and says why.
   if (actionId === REVIEW_START_ACTION_ID_V1 && readProvenLimitedApiToken(authorization)) return undefined;
   // Saved Secret content effects and external link delivery need requester keys.
@@ -385,6 +426,23 @@ export function readRequesterApiTokenExactSessionMaterial(
     ? { sessionId, material: { mode: 'e2ee', dataEncryptionKey }, proof: 'stored_metadata' } : undefined;
 }
 
+/** The owner's local effect on a grant-authorized Session. Home still sees only
+ * the signed requester, and the general requester projection still lacks Account keys. */
+export function readOwnEmbedComposerCredentials(
+  authorization: ExternalActionExecutionAuthorizationV1 | undefined,
+  actionId: EmbedComposerAction,
+  sessionId: string,
+  credentials: StoredCredentials | undefined | null,
+) {
+  const binding = authorization?.binding;
+  if (!credentials || binding?.actionId !== actionId || binding.target.kind !== 'session'
+    || binding.target.sessionId !== sessionId) return undefined;
+  const encryption = (authorization?.requesterAccountProjection as TokenProjection | undefined)?.[ownEmbedComposerEncryption];
+  if (!encryption) return undefined;
+  const { encryptionUnavailable: _unavailable, ...signIn } = credentials;
+  return { ...signIn, encryption };
+}
+
 /** Set only for a proven limited token: who receives copies of its Sessions' keys, itself or the Embed that made it. */
 export function readProvenLimitedApiToken(authorization: ExternalActionExecutionAuthorizationV1 | undefined) {
   return (authorization?.requesterAccountProjection as TokenProjection | undefined)?.[requesterLimitedTokenRecipient];
@@ -397,6 +455,7 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
     metadataOnly?: true; exactSessionKey?: Uint8Array;
     openedOwnAccountRoot?: OpenedOwnApiTokenAccountRoot;
     limitedToken?: ProvenOwnLimitedToken;
+    localEmbedComposerEncryption?: NonNullable<StoredCredentials['encryption']>;
   }>,
 ): Promise<Readonly<{ dispose(): void }> | null> {
   const root = authorization.binding;
@@ -424,13 +483,14 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
   let snapshot: AccountScopedCryptoMaterialSnapshotV1 | undefined;
   let retained = false;
   let exactSessionKey: Uint8Array | undefined;
+  let embedComposerEncryption: NonNullable<StoredCredentials['encryption']> | undefined;
   // Every key here is this invocation's own copy.
   const dispose = () => {
     live = false;
     key?.fill(0);
     contentRoot?.fill(0);
     exactSessionKey?.fill(0);
-    for (const owned of [encryption, material, snapshot?.material]) {
+    for (const owned of [encryption, material, snapshot?.material, embedComposerEncryption]) {
       for (const value of Object.values(owned ?? {})) if (value instanceof Uint8Array) value.fill(0);
     }
   };
@@ -522,6 +582,15 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
       } });
     const projection: TokenProjection = {
       accountId: root.accountId, serverId: http.serverId, accountEncryptionMode: mode, isCurrent,
+      ...(mode === 'e2ee' && material ? { resolveProjectTrustRowCipher: async () => {
+        const { createProjectSetupTrustRowCipher } = await import('@/workspaces/projectSetup/projectSetupTrust');
+        const currentness = AccountEncryptionCurrentnessResponseSchema.parse(await request('GET', ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1));
+        if (currentness.mode !== mode) throw new Error('action_forbidden');
+        const admitted = await resolveCliAccountContentStorageForIdentity({ currentness, credentials: storage,
+          signal, shouldContinue: () => live, predecessor: 'read' });
+        return createProjectSetupTrustRowCipher({ mode: admitted.mode, material: admitted.material,
+          writePolicy: admitted.admittedWritePolicy });
+      } } : {}),
       authoringMemoryRowCipher: await createRequesterAuthoringMemoryRowCipher(mode, material),
       projectAccountRowCipher: mode === 'e2ee' && !material ? {
         open: (rowKey, content) => {
@@ -577,9 +646,16 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
     });
     Object.defineProperty(projection, requesterTokenContentAdmitted, { value: mode === 'plain' || encryption !== null, enumerable: false });
     if (options?.limitedToken) {
-      const { recipientTokenId: tokenId, recipientPublicKey } = options.limitedToken;
-      const recipient = Object.freeze({ tokenId, recipientPublicKey });
+      const { recipientTokenId: tokenId, recipientPublicKey, keylessSessionStatusTarget } = options.limitedToken;
+      const recipient = Object.freeze({ tokenId, recipientPublicKey,
+        ...(keylessSessionStatusTarget ? { keylessStatusSessionId: keylessSessionStatusTarget.sessionId } : {}) });
       Object.defineProperty(projection, requesterLimitedTokenRecipient, { get: () => live ? recipient : undefined, enumerable: false });
+    }
+    if (options?.localEmbedComposerEncryption && options.limitedToken?.verifiedChild && options.limitedToken.sessionDataKey
+      && root.target.kind === 'session' && (root.actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1
+        || root.actionId === SESSION_MODEL_SET_ACTION_ID_V1 || root.actionId === SESSION_PERMISSION_MODE_SET_ACTION_ID_V1)) {
+      embedComposerEncryption = structuredClone(options.localEmbedComposerEncryption);
+      Object.defineProperty(projection, ownEmbedComposerEncryption, { get: () => live ? embedComposerEncryption : undefined, enumerable: false });
     }
     if (options?.exactSessionKey) {
       exactSessionKey = options.exactSessionKey.slice();
@@ -921,7 +997,8 @@ async function projectAdmittedAccountCustody(
             machineId: recipient?.machineId ?? binding.machineId,
             ownMachine: ownProjectPair || (readRequesterAccountContextTargetOwnerAccountIdV1(request.authorization, purpose)
               ?? request.destinationCustodianAccountId) === stamp.accountId,
-            serverHttpBaseUrl: bootstrap.serverHttpBaseUrl, signal: input.signal });
+            serverHttpBaseUrl: bootstrap.serverHttpBaseUrl, signal: input.signal,
+            signOtherComputerSignIn: request.signOtherComputerSignIn });
           const sealed = sealExternalActionRequesterAccountContextV1({ ...request, credentials,
             ...(projectSource ? { workspaceSyncRows: linkRows, forwardedWorkspaceSyncOpenProof: input.workspaceSyncOpenProof } : {
               ...(input.invocation ? { invocation: input.invocation } : {}),
@@ -1038,6 +1115,7 @@ export type AdmittedRequesterAccountReadRuntime = Readonly<{
 
 /** Structural custody binding; the receiving Home still authorizes each read. */
 export function readAdmittedRequesterAccountReadRuntime(input: Readonly<{
+  reportHomeReadFailure?: true;
   ingress: RpcHandlerContext; serverId: string; machineId: string; installationId: string;
   isInstalledCurrent(): boolean | Promise<boolean>;
 }>): AdmittedRequesterAccountReadRuntime | null {
@@ -1080,7 +1158,14 @@ export function readAdmittedRequesterAccountReadRuntime(input: Readonly<{
     try { return !ingress.signal.aborted && await input.isInstalledCurrent()
       && await ingress.verifyMachineAdmissionCurrent!() && await account.isCurrent() && await http.isCurrent()
       && !ingress.signal.aborted && await input.isInstalledCurrent(); }
-    catch (error) { refuseExternalActionPhase('requester_read_runtime_currentness', input.machineId, error); return false; }
+    catch (error) {
+      refuseExternalActionPhase('requester_read_runtime_currentness', input.machineId, error);
+      if (input.reportHomeReadFailure) {
+        const failure = projectRequesterHomeReadFailure(error);
+        if (failure instanceof PluginError && failure.code === 'project_requester_home_unavailable') throw failure;
+      }
+      return false;
+    }
   };
   return { serverId: input.serverId, machineId: input.machineId, accountId: account.accountId,
     accountAuthorization: authorization, serverHttpBaseUrl: http.serverHttpBaseUrl, isCurrent };
@@ -1548,14 +1633,16 @@ export function isOriginalOwnAccountActionCustody(binding: ExternalActionExecuti
  * stored sign-in, which the computer renews, instead of the app's token, which nothing renews.
  * Only when the stored sign-in is the same Account and holds the keys Home currently publishes;
  * otherwise the start keeps the custody it was admitted with. Admission already bound the start
- * to this computer's Home and installation.
+ * to this computer's Home and installation. That a Session of theirs asked for the start changes nothing.
  */
 export async function startsOnComputerSignIn(
   requester: Pick<RequesterAccountActionContext, 'authorization' | 'accountEncryptionCurrentness'>,
   stored: StoredCredentials, signal?: AbortSignal,
 ): Promise<boolean> {
   const { binding } = requester.authorization;
-  return isOriginalOwnAccountActionCustody(binding)
+  return 'authentication' in binding
+    && (binding.authentication.kind === 'account' || binding.authentication.kind === 'terminal')
+    && binding.accountId === binding.custodianAccountId
     && await installedSignInCarriesAccount(stored, binding.accountId, { published: requester.accountEncryptionCurrentness }, signal);
 }
 
@@ -1591,6 +1678,7 @@ function isForeignRetainedSessionAction(binding: ExternalActionExecutionAuthoriz
 /** Eligibility for an exact retained requester without a transported Account box. */
 export function isRetainedSessionAccountActionCustody(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
   return isOriginalSessionInputAccountActionCustody(binding)
+    || readPlainForeignApiTokenSessionSnapshotTargetV1(binding) !== undefined
     || isForeignRetainedSessionAction(binding) && readRetainedSessionActionCustodyIdV1(binding) !== null;
 }
 
@@ -1654,7 +1742,8 @@ export function readWorkflowSetupRequesterRunId(binding: ExternalActionExecution
     ? binding.workflowActionOrigin!.runId : null;
 }
 
-type RequesterInputCustody = Pick<RequesterAccountActionCustody, 'credentials' | 'isCurrent'> & Readonly<{
+type RequesterInputCustody = Pick<RequesterAccountActionCustody, 'credentials' | 'isCurrent'>
+  & Pick<RequesterAccountActionTransportContext, 'machineSetupPreset'> & Readonly<{
   release(): Promise<void>;
 }>;
 
@@ -1845,6 +1934,16 @@ export async function prepareRequesterAccountActionContext(
   return await prepareRequesterAccountActionContextWithCustody(input, null);
 }
 
+async function requireProjectOpenSourceAccountKeyProof(
+  input: Pick<PrepareRequesterAccountActionContextInput, 'ownCredentials' | 'serverHttpBaseUrl'>,
+  provenRequest?: ProvenRequesterRequestV1,
+): Promise<void> {
+  if (!provenRequest?.proof) throw createActionExecuteFailureError(createAccountKeyProofRequiredFailure());
+  const installed = input.ownCredentials && await readOwnSignInForEncryptedRequest(input.ownCredentials, input.serverHttpBaseUrl);
+  if (!installed) throw createActionExecuteFailureError(createOwnMachineAccountKeysFailure());
+  requireOwnMachineAccountKeyProof(installed, provenRequest);
+}
+
 async function prepareRequesterAccountActionContextWithCustody(
   input: PrepareRequesterAccountActionContextInput,
   runCustody: RequesterInputCustody | null,
@@ -1906,6 +2005,36 @@ async function prepareRequesterAccountActionContextWithCustody(
       ? 'requester_preparation_custody' : 'requester_preparation_currentness');
     if (sessionRequester && !await sessionRequester.isCurrent()) return refused('requester_session_currentness');
     const binding = root.data.binding;
+    if (preparation && hasRestrictedProjectCopySourceV1(binding)) {
+      const { ownCredentials } = input;
+      if (!receivingAdmission || !requesterIsOwner || !ownCredentials) return refused('requester_workspace_preparation_root');
+      const { request } = preparation;
+      if (!('materialization' in request)) return refused('requester_workspace_preparation_root');
+      const mode = binding.accountEncryptionMode;
+      if (!root.data.requesterAccountContext) {
+        if (mode === 'e2ee') throw createActionExecuteFailureError(createAccountKeyProofRequiredFailure());
+        return refused('requester_workspace_preparation_root');
+      }
+      const opened = await withInstallationXWing(input, installationXWing => openRestrictedProjectCopySourceV1({
+        ...input, authorization: root.data, request, installationXWing,
+      }));
+      if (!opened) return refused('requester_workspace_preparation_root');
+      if (mode === 'e2ee') await requireProjectOpenSourceAccountKeyProof(input, opened.provenRequest);
+      else if (mode === 'plain') await admitCliReportedAccountMode(mode, ownCredentials);
+      else return refused('requester_workspace_preparation_root');
+      if (input.isCustodyCurrent && !await input.isCurrent()) return refused('requester_preparation_currentness');
+
+      const { requesterAccountContext: _sourceBox, ...authorization } = root.data;
+      retainRequesterWorkspaceSyncRows(authorization, opened.rows);
+      retainRestrictedProjectCopySourceRecipient(authorization, opened.receivingInstallation);
+      // The SOURCE RPC consumes only these request-bound values. It cannot dispatch Actions with the installed sign-in.
+      return {
+        authorization,
+        executor: { execute: async () => ({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false }) },
+        ...(mode === 'e2ee' ? { accountKeyProofChecked: true } : {}),
+        dispose: async () => {},
+      };
+    }
     if ('credentialId' in binding && isOriginalSessionInputAccountActionCustody(binding)) {
       // A scoped Session holds no Account mode of its own: the signed root's mode decides, and
       // protected content opens only with the Session key the token sealed to this installation.
@@ -1935,7 +2064,8 @@ async function prepareRequesterAccountActionContextWithCustody(
         dispose: sessionRequester.release,
       };
     }
-    if (input.purpose.kind === 'external_action' && isGuestApiTokenActionCustody(binding)) {
+    const snapshotTarget = readPlainForeignApiTokenSessionSnapshotTargetV1(binding);
+    if (input.purpose.kind === 'external_action' && (snapshotTarget || isGuestApiTokenActionCustody(binding))) {
       if (!input.createApiTokenSessionExecutor || custody || root.data.requesterAccountContext) return refused('requester_token_custody');
       if (input.isCustodyCurrent && !await input.isCurrent()) return refused('requester_preparation_currentness');
       const credentials: TokenOnlyCredentials = { token: root.data.token, encryption: null };
@@ -1943,8 +2073,13 @@ async function prepareRequesterAccountActionContextWithCustody(
         authorization: root.data,
         executor: input.createApiTokenSessionExecutor(credentials),
         actionsSettings: createWithheldRequesterAccountSettings(credentials, 0).settings.actionsSettingsV1,
-        resolveTarget: async ({ target, currentMachineId, signal }) => signal?.aborted || target?.kind !== 'machine'
-          || target.machineId !== binding.machineId || currentMachineId !== binding.machineId ? null : target,
+        resolveTarget: async ({ target, currentMachineId, onAdmittedSessionMachine, signal }) => {
+          if (signal?.aborted || currentMachineId !== binding.machineId) return null;
+          if (!snapshotTarget) return target?.kind === 'machine' && target.machineId === binding.machineId ? target : null;
+          if (target?.kind !== 'session' || target.sessionId !== snapshotTarget.sessionId) return null;
+          onAdmittedSessionMachine?.(binding.machineId);
+          return target;
+        },
         dispose: async () => {},
       };
     }
@@ -1956,10 +2091,7 @@ async function prepareRequesterAccountActionContextWithCustody(
     const projectOpenPreparation = preparation && isProjectWorkspaceSyncOpenActionV1(binding.actionId);
     if (projectOpenPreparation && binding.accountEncryptionMode === 'e2ee'
       && (requesterIsOwner || (targetOwnerAccountId ?? binding.workspaceSyncAdmission?.source.custodianAccountId) === binding.accountId)) {
-      if (!encoded?.provenRequest.proof) throw createActionExecuteFailureError(createAccountKeyProofRequiredFailure());
-      const installed = input.ownCredentials && await readOwnSignInForEncryptedRequest(input.ownCredentials, input.serverHttpBaseUrl);
-      if (!installed) throw createActionExecuteFailureError(createOwnMachineAccountKeysFailure());
-      requireOwnMachineAccountKeyProof(installed, encoded.provenRequest);
+      await requireProjectOpenSourceAccountKeyProof(input, encoded?.provenRequest);
       accountKeyProofChecked = true;
     }
     const retainedCredentials = custody?.credentials ?? (ownAccount ? input.ownCredentials : undefined);
@@ -1969,13 +2101,18 @@ async function prepareRequesterAccountActionContextWithCustody(
       : !moveRecipient && !preparation && !finiteWake && retainedCredentials
         // Admission binds invocation scope in place. Borrow a private copy so
         // installed custody stays current, preserving any existing private scope.
-        ? Object.defineProperties({ ...retainedCredentials }, Object.getOwnPropertyDescriptors(retainedCredentials))
+        ? copyStoredCredentialWithRecoveryHistory(retainedCredentials)
         : null;
     if (!credentials) return refused('requester_credentials_open');
     const workflowRunId = root.data.binding.workflowRequesterConfirmation?.runId;
-    if (encoded?.workflowRunBirth && workflowRunId) bindHeldWorkflowRun(credentials, { runId: workflowRunId, birth: encoded.workflowRunBirth,
-      ...(encoded.workflowRunSources ? { savedSources: encoded.workflowRunSources } : {}),
-      ...(encoded.workflowReplaySourceKey ? { replaySourceKey: encoded.workflowReplaySourceKey } : {}) });
+    if (encoded?.workflowRunBirth && workflowRunId) {
+      const { guestWorkKey: _storedKey, ...birth } = encoded.workflowRunBirth;
+      bindHeldWorkflowRun(credentials, {
+        runId: workflowRunId, birth: { ...birth, ...(encoded.guestWorkKey ? { guestWorkKey: encoded.guestWorkKey } : {}) },
+        ...(encoded.workflowRunSources ? { savedSources: encoded.workflowRunSources } : {}),
+        ...(encoded.machineSetupPreset ? { machineSetupPreset: encoded.machineSetupPreset } : {}),
+        ...(encoded.workflowReplaySourceKey ? { replaySourceKey: encoded.workflowReplaySourceKey } : {}) });
+    }
     // Home verifies the signed root and the ordinary bearer independently.
     // Only borrow identity from custody for the exact bearer opened above.
     const resolveAuthenticatedAccountId = !hasBox && sessionCustody
@@ -2075,9 +2212,15 @@ async function prepareRequesterAccountActionContextWithCustody(
           return { authorization: prepared.authorization, dispose: custody.release };
         } catch (error) { await custody.release(); throw error; }
       };
-      const retainForOperation: RequesterAccountActionContext['retainForOperation'] = admitted.retainCustody
-        ? signal => retainOperation(admitted, signal) : undefined;
-      const prepared = await prepareAuthorization(Object.freeze({ ...admitted,
+      const machineSetupPreset = encoded?.machineSetupPreset ?? (runCustody
+        ? runCustody.machineSetupPreset : undefined);
+      const operationSource = Object.freeze({ ...admitted,
+        ...(encoded?.reviewRoles ? { reviewRoles: encoded.reviewRoles } : {}),
+        ...(machineSetupPreset ? { machineSetupPreset } : {}),
+      });
+      const retainForOperation: RequesterAccountActionContext['retainForOperation'] = operationSource.retainCustody
+        ? signal => retainOperation(operationSource, signal) : undefined;
+      const prepared = await prepareAuthorization(Object.freeze({ ...operationSource,
         ...(encoded?.reviewRunKey ? { reviewRunKey: encoded.reviewRunKey } : {}),
         ...(encoded?.secretAnswer ? { secretAnswer: encoded.secretAnswer } : {}),
         ...(retainForOperation ? { retainForOperation } : {}) }), input.signal);
@@ -2090,6 +2233,8 @@ async function prepareRequesterAccountActionContextWithCustody(
           }));
       return { ...prepared, dispose: admitted.dispose, resolveEncryption: admitted.resolveEncryption,
         ...(accountKeyProofChecked ? { accountKeyProofChecked } : {}),
+        ...(encoded?.guestWorkKey ? { guestWorkKey: encoded.guestWorkKey } : {}),
+        ...(encoded?.guestWorkProof ? { guestWorkProof: encoded.guestWorkProof } : {}),
         ...(recipientTransport ? { recipientTransport: {
           machineId: input.machineId, installationId: input.installationId, serverIdentityId: input.serverIdentityId,
           installationPrivateKey: input.installationPrivateKey, isCurrent: admitted.isCurrent,

@@ -1,16 +1,19 @@
 import type { BackendTargetRefV2Input } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { SIDE_QUESTION_START_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 
 import { openSessionSideQuestionFromComposer, startSessionSideQuestion } from '@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionActions';
+import type { SessionSideQuestionPresentation } from '@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionUiState';
 
 import type { SessionComposerSendResolution } from './resolveSessionComposerSend';
 import type { ExecutionRunLauncherDraftSeed } from '@/components/sessions/runs/launcher/prepareExecutionRunLauncherDraft';
+import { reviewQaStartSeed } from '@/components/reviews/reviewQaStartSeed';
 
 import { buildExecutionRunActionDraftInputForUi } from '@/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveSessionGoalFailurePresentation } from '@/sync/ops/sessionGoalOperationFailure';
+import type { SessionGoalMutationRequest } from '@/sync/ops/sessionGoals';
 import { t } from '@/text';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
@@ -24,7 +27,7 @@ export type SessionGoalOperationResult =
 
 type SetSessionGoal = (
   sessionId: string,
-  request: Readonly<{ objective?: string; status?: 'active' | 'paused' | 'complete' }>,
+  request: Pick<SessionGoalMutationRequest, 'objective' | 'status' | 'resumeInactiveWithInitialGoal'>,
 ) => Promise<SessionGoalOperationResult>;
 
 type ClearSessionGoal = (sessionId: string) => Promise<SessionGoalOperationResult>;
@@ -102,6 +105,7 @@ export async function executeSessionComposerResolution(args: Readonly<{
   actionExecutor: SessionComposerActionExecutor;
   previousMessage?: string | null;
   isSideQuestionRunning?: (runId: string) => boolean;
+  sideQuestionAskEdit?: Readonly<{ current: SessionSideQuestionPresentation | null }>;
 
   setMessage: (text: string) => void;
   clearDraft: () => void;
@@ -119,6 +123,7 @@ export async function executeSessionComposerResolution(args: Readonly<{
   openGoalControls?: () => void;
   setSessionGoal?: SetSessionGoal;
   clearSessionGoal?: ClearSessionGoal;
+  throwOnActionRefusal?: boolean;
   modalAlert: (title: string, message: string) => void;
 }>): Promise<boolean> {
   const accountScope = args.accountLifetime
@@ -135,6 +140,14 @@ export async function executeSessionComposerResolution(args: Readonly<{
       serverId: accountScope.serverId,
       expectedAccountId: accountScope.accountId,
     } : {}),
+  };
+
+  const throwActionRefusal = (result: ActionExecuteFailure, message: string): never => {
+    throw Object.assign(createActionExecuteFailureError(result), { message });
+  };
+  const reportActionRefusal = (result: ActionExecuteResult, title: string, message: string): void => {
+    if (args.throwOnActionRefusal && !result.ok) throwActionRefusal(result, message);
+    args.modalAlert(title, message);
   };
 
   if (args.resolved.kind === 'goal') {
@@ -155,7 +168,7 @@ export async function executeSessionComposerResolution(args: Readonly<{
       }
       args.setMessage('');
       args.clearDraft();
-      const result = await args.setSessionGoal(args.sessionId, { objective: args.resolved.objective });
+      const result = await args.setSessionGoal(args.sessionId, { objective: args.resolved.objective, resumeInactiveWithInitialGoal: false });
       if (!result.ok) {
         restorePreviousComposerSnapshot(args);
         showGoalOperationFailure(result, args.modalAlert);
@@ -220,7 +233,9 @@ export async function executeSessionComposerResolution(args: Readonly<{
     const question = rest.trim();
     if (!question) {
       clearAcceptedComposer(args);
-      openSessionSideQuestionFromComposer(target);
+      openSessionSideQuestionFromComposer(target, args.sideQuestionAskEdit
+        ? { isCurrent: isAccountCurrent, editedAsk: args.sideQuestionAskEdit }
+        : undefined);
       return true;
     }
 
@@ -233,6 +248,10 @@ export async function executeSessionComposerResolution(args: Readonly<{
     });
     if (outcome.kind === 'retired' || !isAccountCurrent()) return true;
     if (outcome.kind === 'refused') {
+      if (args.throwOnActionRefusal) {
+        const message = resolveActionExecutionFailureMessage(outcome.failure, t('common.error'));
+        throwActionRefusal(outcome.failure, message ?? t('common.error'));
+      }
       restorePreviousComposerSnapshot(args);
       return true;
     }
@@ -256,7 +275,7 @@ export async function executeSessionComposerResolution(args: Readonly<{
     const error = resolveActionExecutionFailureMessage(result, t('common.error'));
     if (error) {
       restorePreviousComposerSnapshot(args);
-      args.modalAlert(t('common.error'), error);
+      reportActionRefusal(result, t('common.error'), error);
       return true;
     }
     args.clearSemanticDraftValues?.();
@@ -272,7 +291,7 @@ export async function executeSessionComposerResolution(args: Readonly<{
     const resetError = resolveActionExecutionFailureMessage(reset, 'Failed to reset voice');
     if (resetError) {
       restorePreviousComposerSnapshot(args, previousMessage);
-      args.modalAlert('Error', resetError);
+      reportActionRefusal(reset, 'Error', resetError);
       return true;
     }
     args.clearSemanticDraftValues?.();
@@ -289,26 +308,24 @@ export async function executeSessionComposerResolution(args: Readonly<{
   if (actionId === 'ui.pet.choose') {
     const result = await args.actionExecutor.execute('ui.pet.choose', {}, ctx);
     const error = resolveActionExecutionFailureMessage(result, t('common.error'));
-    if (error) { args.modalAlert(t('common.error'), error); return true; }
+    if (error) { reportActionRefusal(result, t('common.error'), error); return true; }
     clearAcceptedComposer(args);
     return true;
   }
 
   if (actionId === 'review.start') {
     const instructions = rest.trim();
-    if (instructions.length === 0) {
+    const qa = args.resolved.reviewMode === 'qa';
+    if (qa || instructions.length === 0) {
       if (!accountScope || !isAccountCurrent() || !args.openExecutionRunDraft) return false;
-      clearAcceptedComposer(args);
-      args.openExecutionRunDraft?.({ scope: accountScope, sessionId: args.sessionId,
-        actionId: 'review.start',
-        input: buildExecutionRunActionDraftInputForUi({
-          actionId: 'review.start' as any,
-          sessionId: args.sessionId,
-          defaultBackendTarget: args.backendTarget ?? null,
-          defaultBackendId: args.agentId,
-          instructions: '',
-        }),
-      });
+      if (qa) {
+        const seed = reviewQaStartSeed({ scope: accountScope, sessionId: args.sessionId, instructions });
+        args.openExecutionRunDraft(seed.sessionId === null ? seed : { ...seed, appendInstructions: true });
+      } else {
+        args.openExecutionRunDraft({ scope: accountScope, sessionId: args.sessionId, actionId: 'review.start' });
+      }
+      // The launcher shares the Session draft; consume only the parent composer's command.
+      args.setMessage('');
       return true;
     }
 
@@ -335,7 +352,7 @@ export async function executeSessionComposerResolution(args: Readonly<{
     const startError = resolveActionExecutionFailureMessage(started, 'Failed to start execution run');
     if (startError) {
       restorePreviousComposerSnapshot(args, previousMessage);
-      args.modalAlert('Error', startError);
+      reportActionRefusal(started, 'Error', startError);
       return true;
     }
     args.clearSemanticDraftValues?.();
@@ -351,16 +368,7 @@ export async function executeSessionComposerResolution(args: Readonly<{
     if (instructions.length === 0 && actionId !== 'voice_agent.start') {
       if (!accountScope || !isAccountCurrent() || !args.openExecutionRunDraft) return false;
       clearAcceptedComposer(args);
-      args.openExecutionRunDraft?.({ scope: accountScope, sessionId: args.sessionId,
-        actionId,
-        input: buildExecutionRunActionDraftInputForUi({
-          actionId: actionId as any,
-          sessionId: args.sessionId,
-          defaultBackendTarget: args.backendTarget ?? null,
-          defaultBackendId: args.agentId,
-          instructions: '',
-        }),
-      });
+      args.openExecutionRunDraft?.({ scope: accountScope, sessionId: args.sessionId, actionId });
       return true;
     }
 
@@ -383,7 +391,7 @@ export async function executeSessionComposerResolution(args: Readonly<{
     const startError = resolveActionExecutionFailureMessage(started, 'Failed to start execution run');
     if (startError) {
       restorePreviousComposerSnapshot(args, previousMessage);
-      args.modalAlert('Error', startError);
+      reportActionRefusal(started, 'Error', startError);
       return true;
     }
     args.clearSemanticDraftValues?.();

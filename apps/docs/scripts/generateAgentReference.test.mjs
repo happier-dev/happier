@@ -11,9 +11,7 @@ test('derives the mode kind from source and semantics', () => {
 });
 
 test("classifies Codex as policy presets rather than as having no modes", () => {
-  // Codex reaches plan mode through ACP policy presets. `supportsPlanMode` is
-  // derived elsewhere as `semantics === 'agent-modes'` and so reads false for
-  // it, which is why this page describes the descriptor instead of that flag.
+  // Codex reaches Plan mode through ACP policy presets.
   assert.equal(sessionModesKind({ source: 'acp', semantics: 'policy-presets', runtimeSwitch: 'metadata-gating' }), 'acpPolicyPresets');
 });
 

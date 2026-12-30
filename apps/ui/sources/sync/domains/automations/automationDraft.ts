@@ -101,6 +101,7 @@ export function projectSyncedSessionAutomation(draft: NewSessionAutomationDraft)
 export function readSyncedSessionAutomationDraft(
     value: NonNullable<SyncedSessionAuthoringValueV2['automation']>,
     fromComposer: boolean,
+    keptPendingId?: string,
 ): NewSessionAutomationDraft {
     const draft = sanitizeNewSessionAutomationDraft({
         ...value,
@@ -113,7 +114,7 @@ export function readSyncedSessionAutomationDraft(
     return {
         ...draft,
         creationMode: 'composer',
-        pendingAutomationId: first.clientId,
+        pendingAutomationId: typeof keptPendingId === 'string' && keptPendingId.trim() ? keptPendingId : first.clientId,
     };
 }
 

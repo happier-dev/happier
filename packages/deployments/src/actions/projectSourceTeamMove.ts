@@ -28,7 +28,7 @@ export type ProjectSourceTeamMoveReadPortsV1 = Required<Pick<ActionExecutorDeps,
     isSameHome(left: string, right: string): boolean;
     readDefaults(sourceId: string, context: ActionExecutorContext): Promise<ProjectDeploymentDefaultsOutputV1 | ActionExecuteFailure>;
     readArtifactContents(ids: readonly string[], context: ActionExecutorContext): Promise<readonly PromiseSettledResult<DeploymentArtifactDocumentV1 | null>[]>;
-    readApiTokens(environmentIds: readonly string[], context: ActionExecutorContext): Promise<readonly AccountApiTokenSummaryV1[] | ActionExecuteFailure>;
+    readApiTokens(context: ActionExecutorContext): Promise<readonly AccountApiTokenSummaryV1[] | ActionExecuteFailure>;
 }>;
 export const moveFailure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
 export class ProjectSourceTeamMoveReadFailure extends Error {
@@ -56,6 +56,30 @@ export function canAdmitProjectSourceTeamMoveV1(
 export function selectProjectSourceTeamMoveApiTokensV1(tokens: readonly AccountApiTokenSummaryV1[], environmentIds: readonly string[]) {
     return tokens.filter(token => !token.hasUnattendedTeamAccess && environmentIds.some(environmentId =>
         evaluateApiTokenGrantV1({ grant: token.grant, actionId: 'deployments.deploy', environmentId }).ok));
+}
+
+function planCiTokenMove(tokens: readonly AccountApiTokenSummaryV1[], environmentIds: readonly string[]) {
+    const ciTokens = selectProjectSourceTeamMoveApiTokensV1(tokens, environmentIds).sort(
+        (left, right) => Number(left.parentTokenId !== null) - Number(right.parentTokenId !== null),
+    );
+    const replacedIds = new Set(ciTokens.map(token => token.tokenId));
+    const childrenByParent = new Map<string, AccountApiTokenSummaryV1[]>();
+    for (const token of tokens) {
+        if (!token.parentTokenId) continue;
+        const siblings = childrenByParent.get(token.parentTokenId) ?? [];
+        siblings.push(token);
+        childrenByParent.set(token.parentTokenId, siblings);
+    }
+    const expiry = (token: AccountApiTokenSummaryV1) => token.expiresAt === null ? Infinity : Date.parse(token.expiresAt);
+    const retiringCiTokenIds = ciTokens.filter(token => {
+        if (token.activeChildCount === 0) return true;
+        // Home counts live children at read time. They are the latest-expiring
+        // children in its complete inventory, regardless of the host's clock.
+        const liveChildren = (childrenByParent.get(token.tokenId) ?? [])
+            .sort((left, right) => expiry(right) - expiry(left)).slice(0, token.activeChildCount);
+        return liveChildren.filter(child => replacedIds.has(child.tokenId)).length === token.activeChildCount;
+    }).map(token => token.tokenId).reverse();
+    return { ciTokens, retiringCiTokenIds };
 }
 
 /** One demanded, Source-scoped inventory for this Action invocation and its review. */
@@ -210,9 +234,9 @@ async function readProjectSourceTeamMoveInventory(account: ProjectSourceTeamMove
         return { machineId, roles: [...roles], encrypted: access.access.resourceMode === 'e2ee',
             withdrawDirectGrant: access.ownDirectGrant && access.custodian.accountId !== account.accountId };
     }));
-    const tokenInventory = headers.length ? await ports.readApiTokens(headers.map(header => header.id), context) : [];
+    const tokenInventory = headers.length ? await ports.readApiTokens(context) : [];
     if ('errorCode' in tokenInventory) throw new ProjectSourceTeamMoveReadFailure(tokenInventory);
-    const tokens = tokenInventory;
+    const tokenMove = planCiTokenMove(tokenInventory, headers.map(header => header.id));
     const triggerSets: WorkflowTriggerSetV1[] = [];
     if (headers.length) {
         const triggerResponse = await ports.workflowAction({ actionId: 'workflow.trigger.list', input: { scope: 'account_all' }, context, ...(context.signal ? { signal: context.signal } : {}) });
@@ -232,7 +256,7 @@ async function readProjectSourceTeamMoveInventory(account: ProjectSourceTeamMove
     await account.assertCurrent(context);
     context.signal?.throwIfAborted();
     return { input, source, environments: details, artifacts, machines: machineAccess, usedSecrets: [...usedSecrets.values()],
-        ciTokens: tokens, triggers, defaults: defaults };
+        ...tokenMove, triggers, defaults: defaults };
 }
 async function readSourceMoveDomainArtifacts(ports: ProjectSourceTeamMoveReadPortsV1,
     address: Readonly<{ serverId: string; environmentId: string }>, context: ActionExecutorContext): Promise<string[]> {
@@ -305,9 +329,9 @@ export function createProjectSourceTeamMovePreparationV1(account: ProjectSourceT
             } });
         }
         for (const token of inventory.ciTokens) children.push(
-            { action: 'account.apiTokens.create', role: role('token-create', token.tokenId) },
-            { action: 'account.apiTokens.revoke', role: role('token-revoke', token.tokenId), input: { tokenId: token.tokenId } },
-        );
+            { action: 'account.apiTokens.create', role: role('token-create', token.tokenId) });
+        for (const tokenId of inventory.retiringCiTokenIds) children.push(
+            { action: 'account.apiTokens.revoke', role: role('token-revoke', tokenId), input: { tokenId } });
         for (const trigger of inventory.triggers) children.push({ action: 'workflow.trigger.update', role: role('trigger', `${trigger.automationId}/${trigger.triggerId}`) });
         // A new grant response identifies only this actor's removable explicit grant.
         // Intrinsic Artifact/Machine custody and unrelated audiences are never withdrawn.
@@ -335,7 +359,7 @@ export function createProjectSourceTeamMovePreparationV1(account: ProjectSourceT
                         ...(environment.previewTemplateEnvironmentId ? { previewTemplateEnvironmentId: environment.previewTemplateEnvironmentId } : {}),
                         targetLinkIds: targetLinks.map(link => link.id), receiptIds: receipts.map(receipt => receipt.id),
                     })), machines: inventory.machines.map(({ machineId, roles, encrypted }) => ({ machineId, roles, encrypted })),
-                    withdrawal: { accountId: account.accountId, artifactIds: inventory.artifacts,
+                    withdrawal: { accountId: account.accountId, artifactIds: inventory.artifacts, ciTokenIds: inventory.retiringCiTokenIds,
                         removableMachineIds: inventory.machines.filter(machine => machine.withdrawDirectGrant).map(machine => machine.machineId) },
                     usedSecrets: inventory.usedSecrets, artifactIds: inventory.artifacts,
                     ciTokens: inventory.ciTokens.map(({ tokenId, label, hasUnattendedTeamAccess, activeChildCount, parentTokenId }) =>

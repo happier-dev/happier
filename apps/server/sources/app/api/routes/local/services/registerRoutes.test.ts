@@ -140,7 +140,8 @@ function createProductionRelayHarness(responseText = "HTTP/1.1 200 OK\r\nContent
                                         kind: "close",
                                         tunnelId: decoded.header.tunnelId,
                                         substreamId: decoded.header.substreamId,
-                                        halfClose: false,
+                                        halfClose: true,
+                                        direction: "daemon_to_client",
                                         reasonCode: "upstream_closed",
                                         payloadLength: 0,
                                     },
@@ -806,6 +807,17 @@ describe("local service API route composition", () => {
 
         expect(exposureReply.send).toHaveBeenCalledWith({ error: "public_preview_denied", reasonCode: "public_preview_disabled" });
         expect(exposureReply.statusCode).toBe(403);
+
+        for (const [method, path] of [
+            ["POST", "/v1/local-services/public/status"],
+            ["POST", "/v1/local-services/public-admission/:exposureId"],
+            ["DELETE", "/v1/local-services/public/:exposureId"],
+        ] as const) {
+            const refused = createReplyStub();
+            await getRouteHandler(app, method, path)({ body: {}, params: { exposureId: "unknown" } }, refused);
+            expect(refused.statusCode).toBe(403);
+            expect(refused.send).toHaveBeenCalledWith({ error: "public_preview_denied", reasonCode: "public_preview_disabled" });
+        }
     });
 
     it("allows composed public exposure creation with real local audit and rate dependencies", async () => {

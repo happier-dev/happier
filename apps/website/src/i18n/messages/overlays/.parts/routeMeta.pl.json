@@ -116,14 +116,14 @@
     "description": "Trafisz na limit użycia Claude Code albo Codex, a sesja przeczeka reset i podejmie pracę — automatycznie, jeśli chcesz. Albo połącz konta w pulę.",
     "ogTitle": "Limit użycia nie powinien kończyć twojej sesji.",
     "ogDescription": "Sesja zachowuje swoje miejsce mimo limitu użycia, przeczekuje reset i podejmuje pracę z powrotem — na jednym koncie albo na kontach, które połączysz w pulę.",
-    "ogImageAlt": "Logotyp Happier nad słowami: Jeden klient do każdego agenta kodującego."
+    "ogImageAlt": "Run anywhere: agenci pracują na laptopie, serwerze, w piaskownicy w chmurze i na serwerze zespołu."
   },
   "/features/terminal": {
     "title": "Claude Code i Codex w twoim terminalu i w aplikacji",
-    "description": "Uruchom Claude Code, Codex albo OpenCode w ich własnym TUI i śledź tę samą sesję z telefonu. Podłącz się przez tmux albo oddaj sterowanie aplikacji.",
+    "description": "Używaj Claude Code, Codex lub OpenCode w terminalu i śledź tę samą sesję na telefonie. Sprawdź, jak dołączyć do sesji każdego agenta.",
     "ogTitle": "Zachowaj swoje terminale Claude Code, Codex i OpenCode albo pracuj z aplikacji",
     "ogDescription": "Jedna sesja, dwa fronty: własny TUI dostawcy w twojej powłoce i Happier na telefonie. Ten sam identyfikator sesji, ta sama transkrypcja, ta sama kolejka po obu stronach przełączenia.",
-    "ogImageAlt": "Logotyp Happier nad słowami: Jeden klient do każdego agenta kodującego."
+    "ogImageAlt": "Hands on: telefon w kieszeni dżinsów pyta, czy agent może kontynuować, z przyciskami Deny i Allow once."
   },
   "/security": {
     "title": "Szyfrowanie end-to-end w Happier — co widzi relay",
@@ -143,7 +143,7 @@
     "title": "Plany i cennik — Happier",
     "description": "Całe oprogramowanie Happier jest darmowe na licencji MIT. Płać tylko za to, co utrzymuje dla Ciebie Happier Cloud: Plus, Pro · Always-On i Team.",
     "ogTitle": "Plany Happier — Całe oprogramowanie za darmo",
-    "ogDescription": "Uruchamiaj na własnym serwerze bez limitów lub korzystaj z Happier Cloud za darmo. Plany miesięczne na dłuższą historię, Always-On i Happier Voice.",
+    "ogDescription": "Uruchamiaj na własnym serwerze bez limitów lub korzystaj z Happier Cloud za darmo. Plany miesięczne na dłuższą historię i Always-On.",
     "ogImageAlt": "Znak słowny Happier z angielskim hasłem o jednym kliencie dla każdego agenta programistycznego AI."
   },
   "/open": {

@@ -13,13 +13,15 @@ import { useStorage } from '@/sync/domains/state/storageStore';
 import { heldCopyScope, noSubscription, readStoreCopySource } from '../community/useHeldStoreCopy';
 
 type HeldCopy = Readonly<{ artifactId: string; title: string; kind: Wave2CommunityArtifactKindV1; source: RegistryItemPointerV1 }>;
-export type StoreCopyUpdate = HeldCopy & Readonly<{ latest: string }>;
+/** `latest: null`: its source no longer has it, so there is no newer version to name. */
+export type StoreCopyUpdate = HeldCopy & Readonly<{ latest: string | null }>;
 type Results = RegistryUpdateCheckResultV1['results'];
 /** Each copied version's own answer; null when its check failed before the source answered. */
 type Checked = ReadonlyMap<string, Results | null>;
 
 const NOT_CHECKED: Readonly<{ checking: boolean; checked: Checked | null }> = Object.freeze({ checking: false, checked: null });
 const NO_COPIES: readonly HeldCopy[] = Object.freeze([]);
+const NO_COPY_INVENTORY: readonly string[] = Object.freeze([]);
 const pointerKey = ({ kind, source }: HeldCopy) => JSON.stringify([kind, source.sourceId, source.itemId, source.version]);
 
 /** Newer versions of the documents a person copied from the Store, asked for only when they press Check now. */
@@ -27,7 +29,10 @@ export function useStoreCopyUpdates(execution: ReturnType<typeof useMountedActio
     const artifacts = useStorage(state => presented ? state.artifacts : null, presented ? heldCopyScope : noSubscription);
     const loaded = useStorage(state => presented && isArtifactInventoryReady(state, STORE_COPY_UPDATE_ARTIFACT_KINDS_V1),
         presented ? heldCopyScope : noSubscription);
-    useArtifactInventoryRead(presented && !loaded, STORE_COPY_UPDATE_ARTIFACT_KINDS_V1);
+    const { failed, retry } = useArtifactInventoryRead(presented && !loaded,
+        presented ? STORE_COPY_UPDATE_ARTIFACT_KINDS_V1 : NO_COPY_INVENTORY);
+    const inventoryFailed = presented && failed;
+    const inventoryLoading = presented && !loaded && !failed;
     const copies = React.useMemo(() => artifacts ? Object.values(artifacts).flatMap((artifact): HeldCopy[] => {
         const kind = getArtifactKindPolicyV1(artifact.rawHeader?.kind).registryKind;
         if (!kind || !isWave2CommunityArtifactKindV1(kind) || !readArtifactAccessCapabilities(artifact).isOwner
@@ -37,7 +42,7 @@ export function useStoreCopyUpdates(execution: ReturnType<typeof useMountedActio
     }) : NO_COPIES, [artifacts]);
 
     const [state, setState] = React.useState(() => ({ scopeKey, ...NOT_CHECKED }));
-    const { checking, checked } = state.scopeKey === scopeKey ? state : NOT_CHECKED;
+    const { checking, checked } = presented && state.scopeKey === scopeKey ? state : NOT_CHECKED;
     const { execute, isCurrent } = execution;
     const checkNow = React.useCallback(async () => {
         if (!copies.length) return;
@@ -66,8 +71,9 @@ export function useStoreCopyUpdates(execution: ReturnType<typeof useMountedActio
             const upstream = answer?.[0]?.upstream;
             if (!upstream || upstream.state === 'unchecked') { unchecked += 1; results.push(...answer ?? []); }
             else if (upstream.state === 'update_available' && upstream.latest?.kind === 'version') entries.push({ ...copy, latest: upstream.latest.version });
+            else if (upstream.state === 'removed_from_source') entries.push({ ...copy, latest: null });
         }
         return { tracked: copies.length, answered: checked ? copies.filter(copy => checked.has(pointerKey(copy))).length - unchecked : 0,
-            entries, unchecked, results, checking, loaded, checkNow };
-    }, [copies, checked, checking, loaded, checkNow]);
+            entries, unchecked, results, checking, loaded, checkNow, inventoryFailed, inventoryLoading, retryInventory: retry };
+    }, [copies, checked, checking, loaded, checkNow, inventoryFailed, inventoryLoading, retry]);
 }

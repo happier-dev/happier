@@ -11,6 +11,10 @@ import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/e
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { WorkflowRepositoryDefinitionGetResultV1Schema, WorkflowRepositoryDefinitionUpdateRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { executeConfiguredFilesystemEffect } from '@/rpc/handlers/fileSystem/filesystemEffectOperation';
+import { GIT_PLUGIN } from '../../../../../packages/plugins/scm-git/src/manifest';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createGitWorkspace, runGit } from '@/scm/rpc/__tests__/testRpcHarness';
 import { createProjectSetupTrustClient } from '@/workspaces/projectSetup/projectSetupTrust';
 import { createRepositoryWorkflowDefinitions } from './repositoryWorkflowDefinitions';
 
@@ -23,9 +27,9 @@ const initial = document('Before review');
 const changed = document('After edit');
 const roots: string[] = [];
 
-async function fixture() {
-  const rootPath = await mkdtemp(join(tmpdir(), 'happier-repo-workflow-'));
-  roots.push(rootPath);
+async function fixture(projectDirectory?: string, checkout?: Parameters<typeof createRepositoryWorkflowDefinitions>[0]['checkout']) {
+  const rootPath = projectDirectory ?? await mkdtemp(join(tmpdir(), 'happier-repo-workflow-'));
+  if (!projectDirectory) roots.push(rootPath);
   await mkdir(join(rootPath, '.happier/workflows'), { recursive: true });
   await writeFile(join(rootPath, path), initial);
   const rows = new Map<string, unknown>();
@@ -43,7 +47,7 @@ async function fixture() {
     executeConfiguredFilesystemEffect({ workingDirectory: rootPath,
       accessPolicy: { kind: 'restrictedRoots', roots: [rootPath] } }, { actionId, input }, context.signal);
   const open = (token: string, context: ActionExecutorContext) => createRepositoryWorkflowDefinitions({
-    context, project, rootPath, executeFilesystem,
+    context, project, rootPath, executeFilesystem, checkout,
     trust: createProjectSetupTrustClient({ credentials: { token, encryption: null }, serverHttpBaseUrl: 'https://home.example' }),
   });
   const action = (token: string, context: ActionExecutorContext) => {
@@ -65,6 +69,208 @@ afterEach(async () => {
 
 describe('repository Workflow save', () => {
   const person = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+
+  it('lists authored titles and purposes alongside untitled and invalid Workflows', async () => {
+    const { action, rootPath } = await fixture();
+    await Promise.all(['test', 'suite'].map(purpose => writeFile(join(rootPath, `.happier/workflows/${purpose}.yaml`),
+      initial.replace('definition:', `title: Checkout ${purpose}\ndefinition:`)
+        .replace('  blocks:', `  purpose: ${purpose}\n  blocks:`))));
+    const broken = '.happier/workflows/broken.yaml';
+    await writeFile(join(rootPath, broken), 'title: Incomplete\ndefinition: [');
+    const result = await action('author', person)({ actionId: 'workflow.definition.list',
+      input: { repositoryOnly: true }, context: person });
+    expect(result).toMatchObject({ repoWorkflows: expect.arrayContaining([
+      expect.objectContaining({ workflow, status: 'available' }),
+      expect.objectContaining({ workflow: 'repo:.happier/workflows/test.yaml', title: 'Checkout test', purpose: 'test', status: 'available' }),
+      expect.objectContaining({ workflow: 'repo:.happier/workflows/suite.yaml', title: 'Checkout suite', purpose: 'suite', status: 'available' }),
+      expect.objectContaining({ path: broken, status: 'invalid' }),
+    ]) });
+    expect(result).not.toMatchObject({ repoWorkflows: expect.arrayContaining([
+      expect.objectContaining({ workflow, purpose: expect.anything() }),
+    ]) });
+    expect(result).not.toMatchObject({ repoWorkflows: expect.arrayContaining([
+      expect.objectContaining({ workflow, title: expect.anything() }),
+    ]) });
+    expect(result).not.toMatchObject({ repoWorkflows: expect.arrayContaining([
+      expect.objectContaining({ path: broken, title: expect.anything() }),
+    ]) });
+  });
+
+  it('says on which branch and Project the listed files stand, and nothing for a detached checkout or a folder without Git', async () => {
+    const list = async (rootPath: string) => {
+      const checkout = { projectKey: 'shop', workspace: { serverId: 'home', workspaceId: 'shop-main', machineId: 'machine', rootPath } };
+      const { action } = await fixture(rootPath, checkout);
+      return { checkout, listed: await action('author', person)({ actionId: 'workflow.definition.list', input: { repositoryOnly: true }, context: person }) };
+    };
+    const repository = createGitWorkspace();
+    const withoutGit = await mkdtemp(join(tmpdir(), 'happier-repo-workflow-'));
+    roots.push(repository, withoutGit);
+    runGit(repository, ['commit', '--allow-empty', '-m', 'Start']);
+    runGit(repository, ['checkout', '-b', 'fix/cart']);
+    const onBranch = await list(repository);
+    expect(onBranch.listed).toMatchObject({ repoWorkflows: [{ workflow }], repoSource: { branch: 'fix/cart', checkout: onBranch.checkout } });
+    runGit(repository, ['checkout', '--detach']);
+    for (const rootPath of [repository, withoutGit]) {
+      const { listed } = await list(rootPath);
+      expect(listed).toMatchObject({ repoWorkflows: [{ workflow }] });
+      expect(listed).not.toHaveProperty('repoSource');
+    }
+  });
+
+  it('reads an approved base in a Project subfolder, including a base that needs fetching', async () => {
+    const remote = createGitWorkspace();
+    roots.push(remote);
+    const parent = await mkdtemp(join(tmpdir(), 'happier-repo-workflow-clone-'));
+    roots.push(parent);
+    const relativeProject = 'packages/app';
+    const upstreamProject = join(remote, relativeProject);
+    await mkdir(join(upstreamProject, '.happier/workflows'), { recursive: true });
+    await writeFile(join(upstreamProject, path), initial);
+    runGit(remote, ['add', '.']);
+    runGit(remote, ['commit', '-m', 'Initial base']);
+    const present = runGit(remote, ['rev-parse', 'HEAD']);
+    const clone = join(parent, 'clone');
+    runGit(parent, ['clone', '--no-local', remote, clone]);
+    const { open, rows } = await fixture(join(clone, relativeProject));
+    const plugins = await createAdmittedPluginRuntimeFixture({ happyHomeDir: parent, controller: pluginReloadController,
+      runtimeOptions: { pluginIds: [GIT_PLUGIN.manifest.id] } });
+    try {
+      const repository = open('author', person);
+      const approve = (yaml: string) => rows.set('Bearer author', {
+        t: 'plain', v: { project, digestsByPath: { [path]: digest(yaml) } },
+      });
+      approve(initial);
+      await expect(repository.getAtCommit(workflow, present)).resolves.toMatchObject({ commit: present, digest: digest(initial), consent: 'trusted' });
+
+      await writeFile(join(upstreamProject, path), changed);
+      runGit(remote, ['commit', '-am', 'New remote base']);
+      const missing = runGit(remote, ['rev-parse', 'HEAD']);
+      expect(() => runGit(clone, ['cat-file', '-e', missing])).toThrow();
+      approve(changed);
+      await expect(open('author', person).getAtCommit(workflow, missing)).resolves.toMatchObject({ commit: missing, digest: digest(changed), consent: 'trusted' });
+      expect(runGit(clone, ['rev-parse', 'HEAD'])).toBe(present);
+    } finally { await plugins.dispose(); }
+  });
+
+  it('reports a missing checkout Workflow as source unavailable', async () => {
+    const { action, rootPath } = await fixture();
+    await rm(join(rootPath, path));
+    await expect(action('author', person)({ actionId: 'workflow.definition.get', input: { workflow }, context: person }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'source_unavailable', details: { workflow, path } });
+  });
+
+  it('creates a checkout Workflow without an Account copy, trusts the author and reopens the same definition', async () => {
+    const { action, rootPath } = await fixture();
+    const execute = action('author', person);
+    const source = WorkflowRepositoryDefinitionGetResultV1Schema.parse(await execute({
+      actionId: 'workflow.definition.get', input: { workflow }, context: person,
+    }));
+    await rm(join(rootPath, '.happier'), { recursive: true });
+    const newPath = '.happier/workflows/QA & café.yaml';
+    const reference = `repo:${newPath}`;
+    const input = { workflow: reference, expectedHash: null, definition: source.document.definition, title: 'QA & café' };
+    const saved = await execute({ actionId: 'workflow.definition.update', input: WorkflowRepositoryDefinitionUpdateRequestV1Schema.parse(input), context: person });
+    const file = join(rootPath, newPath);
+    const yaml = await readFile(file, 'utf8');
+    const receipt = { workflow: reference, path: newPath, digest: digest(yaml), consent: 'trusted' };
+    expect(saved).toMatchObject(receipt);
+    const reopen = action('author', person);
+    expect(await reopen({ actionId: 'workflow.definition.get', input: { workflow: reference }, context: person }))
+      .toMatchObject({ ...receipt, document: { title: input.title, definition: input.definition }, yaml });
+    const earlier = new Date('2001-01-01T00:00:00Z');
+    await utimes(file, earlier, earlier);
+    expect(await reopen({ actionId: 'workflow.definition.update', input: WorkflowRepositoryDefinitionUpdateRequestV1Schema.parse({ ...input, expectedHash: digest(yaml) }), context: person }))
+      .toMatchObject({ digest: digest(yaml) });
+    expect((await stat(file)).mtime).toEqual(earlier);
+  });
+
+  it('preserves a file that appears before first Save and leaves its trust untouched', async () => {
+    const { action, rootPath, rows } = await fixture();
+    const execute = action('author', person);
+    const newPath = '.happier/workflows/first.yaml';
+    const input = { workflow: `repo:${newPath}`, expectedHash: null, yaml: changed };
+    await writeFile(join(rootPath, newPath), initial);
+    await expect(execute({ actionId: 'workflow.definition.update', input, context: person }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'currentness_conflict', details: { errorCode: 'expected_file_absent' } });
+    expect(await readFile(join(rootPath, newPath), 'utf8')).toBe(initial);
+    expect(rows.size).toBe(0);
+  });
+
+  it.each(['folder/test.yaml', 'folder\\test.yaml', 'a:stream.yaml'])('refuses a nonportable repository name %s', async name => {
+    const { action, rows } = await fixture();
+    await expect(action('author', person)({ actionId: 'workflow.definition.update', context: person,
+      input: { workflow: `repo:.happier/workflows/${name}`, expectedHash: null, yaml: changed },
+    })).resolves.toMatchObject({ ok: false, errorCode: 'invalid_input' });
+    expect(rows.size).toBe(0);
+  });
+
+  it('leaves a first Save by an Agent for the existing repository review, even after write approval', async () => {
+    const { action, rootPath, rows } = await fixture();
+    const context: ActionExecutorContext = { surface: 'agent', authority: 'account_automation',
+      presentUserApproval: { actionId: 'workflow.definition.update', requestId: 'request', inputDigest: 'verified', decidingAccountId: 'requester' } };
+    const newPath = '.happier/workflows/agent.yaml';
+    const reference = `repo:${newPath}`;
+    const execute = action('requester', context);
+    await expect(execute({ actionId: 'workflow.definition.update', input: { workflow: reference, expectedHash: null, yaml: changed }, context }))
+      .resolves.toMatchObject({ consent: 'review_required', digest: digest(changed) });
+    const file = join(rootPath, newPath);
+    expect(await readFile(file, 'utf8')).toBe(changed);
+    const earlier = new Date('2001-01-01T00:00:00Z');
+    await utimes(file, earlier, earlier);
+    await expect(execute({ actionId: 'workflow.definition.update', input: { workflow: reference, expectedHash: digest(changed), yaml: changed }, context }))
+      .resolves.toMatchObject({ consent: 'review_required', digest: digest(changed) });
+    expect((await stat(file)).mtime).toEqual(earlier);
+    expect(rows.size).toBe(0);
+  });
+
+  it.each(['scalar locator', 'block locator'] as const)('updates a repository %s without touching surrounding YAML bytes', async style => {
+    const { action, rootPath } = await fixture();
+    const execute = action('author', person);
+    const locatorLines = style === 'scalar locator' ? ["            locator: '#old' # selector"]
+      : ['            locator: # selector', '              kind: css', '              selector: "#old"'];
+    const yaml = [
+      '\uFEFF# workflow comment', 'kind: happier.workflow', 'version: 1', 'definition:',
+      '  version: 1', '  blocks:', '    - kind: action', '      id: click',
+      '      actionId: browser.automation.click', '      input:',
+      '        v: {kind: literal, value: 1}',
+      '        automationRequestId: {kind: literal, value: click}',
+      '        browserSessionId: {kind: literal, value: ledger}',
+      '        viewId: {kind: literal, value: ledger}',
+      '        navigationGeneration: {kind: literal, value: 0}',
+      '        requestedBy: {kind: literal, value: user}',
+      '        requesterRef: {kind: literal, value: {kind: user, id: author}}',
+      '        actionKind: {kind: literal, value: click}',
+      '        payload:',
+      '          kind: literal', '          value:', ...locatorLines,
+      '            button: left  # click option', '# trailing comment', '',
+    ].join('\r\n');
+    const file = join(rootPath, path);
+    await writeFile(file, yaml);
+    const current = await execute({ actionId: 'workflow.definition.get', input: { workflow }, context: person });
+    expect(current).toMatchObject({ workflow });
+    const opened = WorkflowRepositoryDefinitionGetResultV1Schema.parse(current);
+    const [leaf] = opened.document.definition.blocks;
+    if (leaf.kind !== 'action') throw new Error('expected_browser_action');
+    const edited = { ...leaf, input: { ...leaf.input, payload: { kind: 'literal',
+      value: { locator: '#new', button: 'left' } } } };
+    const updated = { ...opened.document.definition, blocks: [edited] };
+    const input = { workflow, expectedHash: opened.digest, definition: updated, locatorEdits: ['click'] };
+    const unrelatedChange = { ...input, definition: { ...updated, blocks: [
+      { ...edited, input: { ...edited.input, payload: { kind: 'literal', value: { locator: '#new', button: 'right' } } } },
+    ] } };
+    await expect(execute({ actionId: 'workflow.definition.update', input: unrelatedChange, context: person }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'invalid_input' });
+    expect(await readFile(file, 'utf8')).toBe(yaml);
+    await expect(execute({ actionId: 'workflow.definition.update', input, context: person }))
+      .resolves.toMatchObject({ workflow });
+    const output = await readFile(file, 'utf8');
+    const expectedLocator = style === 'scalar locator' ? '            locator: "#new" # selector'
+      : '            locator: # selector\r\n              "#new"';
+    expect(output).toBe(yaml.replace(locatorLines.join('\r\n'), expectedLocator));
+    await expect(execute({ actionId: 'workflow.definition.update', input, context: person }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
+    expect(await readFile(file, 'utf8')).toBe(output);
+  });
 
   it('preserves invalid YAML diagnostics through the real Workflow Action executor on open and save', async () => {
     const { action, rootPath } = await fixture();
@@ -143,27 +349,24 @@ describe('repository Workflow save', () => {
     expect(opened.document).toMatchObject({ title: 'Third title', description: 'Third description' });
   });
 
-  it('opens a legacy cleanup read-only and upgrades its position only on explicit save', async () => {
+  it('opens positional cleanup read-only and preserves the file when save is refused', async () => {
     const { open, rootPath } = await fixture();
     const legacy = `${initial}    - kind: wait\n      id: cleanup\n      runWhen: always\n      document: {text: Clean, references: [], attachments: []}\n    - kind: wait\n      id: next\n      document: {text: Continue, references: [], attachments: []}\n`;
     const absolutePath = join(rootPath, path);
     await writeFile(absolutePath, legacy);
     const owner = open('author', person);
     await expect(owner.getEditable(workflow)).resolves.toMatchObject({
-      digest: digest(legacy), yaml: legacy, editability: { kind: 'read_only', issue: { code: 'legacy_run_when_requires_save' } },
+      digest: digest(legacy), yaml: legacy, editability: { kind: 'read_only', issue: { code: 'legacy_run_when_requires_manual_migration' } },
     });
     expect(await readFile(absolutePath, 'utf8')).toBe(legacy);
     await expect(owner.get(workflow)).resolves.toMatchObject({ document: { definition: { blocks: [
       { id: 'review' }, { id: 'cleanup', runWhen: 'always' }, { id: 'next' },
     ] } } });
 
-    await owner.update({ workflow, expectedHash: digest(legacy), yaml: legacy });
-    const upgraded = await owner.getEditable(workflow);
-    expect(upgraded.editability).toBeUndefined();
-    expect(upgraded.document.definition.blocks).toMatchObject([
-      { kind: 'group', body: [{ id: 'review' }], always: [{ id: 'cleanup' }] }, { id: 'next' },
-    ]);
-    expect(await readFile(absolutePath, 'utf8')).not.toContain('runWhen');
+    await expect(owner.update({ workflow, expectedHash: digest(legacy), yaml: legacy })).rejects.toMatchObject({
+      code: 'invalid_input', details: { issues: [{ code: 'legacy_run_when_requires_manual_migration', blockId: 'cleanup' }] },
+    });
+    expect(await readFile(absolutePath, 'utf8')).toBe(legacy);
   });
 
   it.each(['agent', 'mcp'] as const)('leaves %s-written bytes for review even with existing person approval', async surface => {
@@ -221,6 +424,23 @@ describe('repository Workflow save', () => {
       .rejects.toMatchObject({ code: 'currentness_conflict', details: { errorCode: 'expected_file_missing' } });
   });
 
+  it('returns a save conflict when a descriptionless Workflow is deleted after opening', async () => {
+    const { action, rootPath } = await fixture();
+    const execute = action('author', person);
+    const opened = WorkflowRepositoryDefinitionGetResultV1Schema.parse(await execute({
+      actionId: 'workflow.definition.get', input: { workflow }, context: person,
+    }));
+    expect(opened.document.description).toBeUndefined();
+    await rm(join(rootPath, path));
+
+    await expect(execute({ actionId: 'workflow.definition.update', context: person,
+      input: WorkflowRepositoryDefinitionUpdateRequestV1Schema.parse({
+        workflow, expectedHash: opened.digest, definition: opened.document.definition,
+      }) }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'currentness_conflict', details: { errorCode: 'expected_file_missing' } });
+    await expect(stat(join(rootPath, path))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('reads repository workflow files concurrently during list while preserving order and per-file refusal', async () => {
     const { rootPath } = await fixture();
     const names = Array.from({ length: 12 }, (_, idx) => `wf-${String(idx).padStart(2, '0')}.yaml`);
@@ -268,6 +488,37 @@ describe('repository Workflow save', () => {
     expect(listed.entries[4]?.status).toBe('invalid');
     expect(listed.entries[7]).toMatchObject({ status: 'unavailable', errorCode: 'EACCES' });
     expect(listed.entries[0]?.status).toBe('available');
+  });
+
+  it.each(['inline', 'repository'] as const)('validates supplied inputs for a %s Workflow definition', async sourceKind => {
+    const { action, rootPath } = await fixture();
+    const execute = action('author', person);
+    const definition = {
+      version: 1 as const,
+      inputs: [
+        { name: 'scope', valueType: 'string', required: true, enum: ['local', 'project'] },
+        { name: 'count', valueType: 'number', required: false, default: 1 },
+      ],
+      blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] } }],
+    };
+    await writeFile(join(rootPath, path), JSON.stringify({ kind: 'happier.workflow', version: 1, definition }));
+    const source = sourceKind === 'inline' ? { definition } : { workflow };
+    const validate = (inputs?: Record<string, string>) => execute({
+      actionId: 'workflow.validate', context: person,
+      input: { ...source, ...(inputs === undefined ? {} : { inputs }) },
+    });
+    await expect(validate()).resolves.toMatchObject({ valid: true, issues: [], targetValidation: 'not_requested' });
+    await expect(validate({ scope: 'local' })).resolves.toMatchObject({ valid: true, issues: [] });
+    for (const { inputs, name, code } of [
+      { inputs: { scope: 'remote' }, name: 'scope', code: 'invalid_input' },
+      { inputs: { scope: 'local', count: 'one' }, name: 'count', code: 'invalid_input' },
+      { inputs: { scope: 'local', extra: 'unexpected' }, name: 'extra', code: 'invalid_input' },
+      { inputs: {}, name: 'scope', code: 'missing_reference' },
+    ] as const) {
+      await expect(validate(inputs)).resolves.toMatchObject({
+        valid: false, issues: [{ code, path: `/inputs/${name}`, severity: 'error' }],
+      });
+    }
   });
 
   it('refuses invalid YAML and invalid UTF-8 in get() and returns the strict DTO for valid files', async () => {

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { FilesystemDirectoryContinuation } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { renderHook, renderScreen } from '@/dev/testkit';
@@ -11,6 +12,31 @@ import type { LazyDirectoryTreeEntry, LazyDirectoryTreeLoadResult } from './lazy
 describe('useLazyDirectoryTree', () => {
     const directory = (path: string): LazyDirectoryTreeEntry => ({ path, name: path.split('/').at(-1)!, type: 'directory' });
     const file = (path: string): LazyDirectoryTreeEntry => ({ path, name: path.split('/').at(-1)!, type: 'file' });
+
+    it('appends a continued page under its expanded folder', async () => {
+        const continuation = { type: 'file', name: 'first.ts' } as const;
+        const loadDirectoryEntries = async (
+            path: string, _signal: AbortSignal, _context?: unknown, cursor?: FilesystemDirectoryContinuation,
+        ): Promise<LazyDirectoryTreeLoadResult> => {
+            if (!path) return { ok: true, entries: [directory('src'), file('sibling.ts')] };
+            if (cursor) return { ok: true, entries: [file('src/first.ts'), file('src/last.ts')] };
+            return { ok: true, entries: [file('src/first.ts')], truncated: true, nextContinuation: continuation };
+        };
+        const getCachedEntries = () => null;
+        const hook = await renderHook(() => useLazyDirectoryTree({
+            scopeKey: 'workspace', enabled: true, rootDirectoryPath: '',
+            getCachedEntries, loadDirectoryEntries,
+        }));
+        await act(async () => { await hook.getCurrent().toggleDirectory('src'); });
+        expect(hook.getCurrent().nodes.map(node => node.path)).toEqual([
+            'src', 'src/first.ts', 'src\u0000more', 'sibling.ts',
+        ]);
+        await act(async () => { await hook.getCurrent().loadMoreDirectory('src', continuation); });
+        expect(hook.getCurrent().nodes.map(node => node.path)).toEqual([
+            'src', 'src/first.ts', 'src/last.ts', 'sibling.ts',
+        ]);
+        await hook.unmount();
+    });
 
     it('does not list preview ancestors while the selected identity roots are pending', async () => {
         const home = '/var/lib/happier/members/member';
@@ -206,6 +232,34 @@ describe('useLazyDirectoryTree', () => {
         await act(async () => { hook.getCurrent().reconcilePaths(['created.ts']); });
         await act(async () => { resolveInitial!({ ok: true, entries: [] }); });
         expect(hook.getCurrent().nodes.map(node => node.path)).toEqual(['created.ts']);
+    });
+
+    it.each([
+        { name: 'stays open', collapse: false },
+        { name: 'is closed and opened again', collapse: true },
+    ])('shows a file written during a folder’s first listing when the folder $name', async ({ collapse }) => {
+        const settleSrc: ((result: LazyDirectoryTreeLoadResult) => void)[] = [];
+        const reads: string[] = [];
+        const loadDirectoryEntries = async (path: string): Promise<LazyDirectoryTreeLoadResult> => {
+            reads.push(path);
+            if (path === '') return { ok: true, entries: [directory('src')] };
+            return await new Promise<LazyDirectoryTreeLoadResult>(resolve => { settleSrc.push(resolve); });
+        };
+        const getCachedEntries = () => null;
+        const hook = await renderHook(() => {
+            const [expandedPaths, setExpandedPaths] = React.useState<readonly string[]>([]);
+            return useLazyDirectoryTree({ scopeKey: 'write-during-first-listing', enabled: true, rootDirectoryPath: '',
+                expandedPaths, onExpandedPathsChange: setExpandedPaths, getCachedEntries, loadDirectoryEntries });
+        });
+        await act(async () => { void hook.getCurrent().toggleDirectory('src'); });
+        expect(settleSrc).toHaveLength(1);
+        if (collapse) await act(async () => { void hook.getCurrent().toggleDirectory('src'); });
+        await act(async () => { hook.getCurrent().reconcilePaths(['src/new.ts']); });
+        await act(async () => { settleSrc[0]({ ok: true, entries: [file('src/old.ts')] }); });
+        if (collapse) await act(async () => { void hook.getCurrent().toggleDirectory('src'); });
+        await act(async () => { settleSrc[1]?.({ ok: true, entries: [file('src/new.ts'), file('src/old.ts')] }); });
+        expect(hook.getCurrent().nodes.map(node => node.path)).toEqual(['src', 'src/new.ts', 'src/old.ts']);
+        expect(reads).toEqual(['', 'src', 'src']);
     });
 
     it('drops reconciliation results when the workspace changes while awaiting', async () => {

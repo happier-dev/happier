@@ -21,7 +21,7 @@ import { initializeSessionSystemRecordsProtocolV1Activation, resetSessionSystemR
 import { TransactionDeadlineExceededError } from '@/storage/transactionErrors';
 import { createUsageSessionEvidenceStreamDecoder, createUsageWorkEvidencePackedDecoder,
     USAGE_SESSION_EVIDENCE_PATH, USAGE_WORK_EVIDENCE_PACKED_MEDIA_TYPE,
-    type UsageSessionEvidenceResponse } from '@happier-dev/protocol/usage/usageSessionEvidence';
+    UsageSessionEvidenceResponseSchema, type UsageSessionEvidenceResponse } from '@happier-dev/protocol/usage/usageSessionEvidence';
 
 describe('Usage-owned Session evidence demand', () => {
     let harness: LightSqliteHarness;
@@ -294,6 +294,41 @@ describe('Usage-owned Session evidence demand', () => {
             expect(await storageRead()).toEqual(storedBefore);
             expect(JSON.stringify(storedBefore)).not.toContain('/private');
             } finally { stopObserving(); }
+        });
+    });
+
+    it('reports the permission wait without counting its transcript records as delegations', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(),
+            encryptionMode: 'plain', metadata: '{}', agentState: JSON.stringify({
+                completedRequests: { 'denied-task': { tool: 'Task', turnId: 'reply', status: 'denied',
+                    createdAt: 210, completedAt: 240 } },
+            }) } });
+        await publishPlainTiming(session.id);
+        await db.sessionTurn.create({ data: { sessionId: session.id, turnId: 'reply', status: 'completed',
+            startedAt: 200, updatedAt: 290, terminalAt: 290 } });
+        await db.sessionMessage.createMany({ data: [
+            { at: 210, callId: 'denied-task', permission: { id: 'denied-task', status: 'pending', turnId: 'reply' } },
+            { at: 240, callId: 'denied-task', permission: { id: 'denied-task', status: 'denied', turnId: 'reply' } },
+            { at: 250, callId: 'delegated-task' },
+        ].map(({ at, callId, permission }, index) => ({ sessionId: session.id, seq: index + 1, createdAt: new Date(at),
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'claude',
+                data: { type: 'tool-call', callId, name: 'Task', input: {}, ...(permission ? { permission } : {}) },
+            } } } })) });
+        const query = normalizeUsageQuery({ period: { startMs: 200, endMs: 400 },
+            includeWorkEvidence: false, includeTranscriptEvidence: true });
+        await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+            const response = await app.inject({ method: 'POST', url: USAGE_SESSION_EVIDENCE_PATH,
+                headers: { 'x-test-user-id': owner.id, ...currentAccountStoredContentCompatibilityHeaders },
+                payload: { nowMs: 400, requests: [{ sessionIds: [session.id], query }] } });
+            expect(response.statusCode).toBe(200);
+            const [result] = UsageSessionEvidenceResponseSchema.parse(response.json()).results;
+            expect(result).toMatchObject({ sessionId: session.id, stateEvidence: { waits: [
+                expect.objectContaining({ evidenceId: 'denied-task', kind: 'permission_wait', startMs: 210, endMs: 240 }),
+            ] } });
+            expect(result?.messageEvidence?.phaseEvents).toEqual([
+                expect.objectContaining({ evidenceId: 'delegated-task', kind: 'delegate' }),
+            ]);
         });
     });
 

@@ -63,9 +63,9 @@ export async function rememberAdmittedProjectSetupConsent(input: Readonly<{
 }
 
 /** The accepted Project of a qualified checkout, including a self Project. */
-function resolveProjectSetupProject(
+export function resolveProjectSetupProject(
   scope: ServerAccountScope,
-  workspace: WorkspaceAddressV1,
+  workspace: Omit<WorkspaceAddressV1, 'workspaceId'>,
 ) {
   const rows = readCurrentProjectAccountRows({
     projectAccountRows: storage.getState().projectAccountRows,

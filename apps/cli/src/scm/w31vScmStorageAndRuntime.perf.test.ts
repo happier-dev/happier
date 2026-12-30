@@ -15,6 +15,8 @@ import * as comparisonOccurrences from '@happier-dev/protocol/scm/comparisonOccu
 import { prepareDiscardAgainstComparison } from '@/scm/actions/discard/discardAgainstComparison';
 import * as captureScmComparisonModule from '@/scm/comparisons/captureScmComparison';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
+import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
+import { createGitScmBackendRuntimeRegistration } from '../../../../packages/plugins/scm-git/src/backend';
 
 describe('W31-V SCM storage, checkpoint materialization, discard, and command runtime cost contracts', () => {
   it('writes comparison paths in one packed buffer and reads comparison files in <= N + 6 handle.read calls with bounded concurrency', async () => {
@@ -164,88 +166,56 @@ describe('W31-V SCM storage, checkpoint materialization, discard, and command ru
   });
 
   it('indexes captured comparison occurrences and change keys once per discard instead of once per changeRef', async () => {
-    await withTempDir('w31v-discard-hoist-', async (root) => {
-      const hunkCount = 20;
-      const beforeLines = Array.from({ length: hunkCount * 5 }, (_, i) => `line ${i + 1}`);
-      const afterLines = [...beforeLines];
-      for (let h = 0; h < hunkCount; h += 1) {
-        afterLines[h * 5 + 2] = `changed ${h}`;
-      }
-      const targetRelPath = 'src/multi-hunk.ts';
-      await mkdir(join(root, 'src'), { recursive: true });
-      await writeFile(join(root, targetRelPath), `${afterLines.join('\n')}\n`, 'utf8');
-
-      const patchHunks = Array.from({ length: hunkCount }, (_, h) => {
-        const lineNo = h * 5 + 3;
-        return `@@ -${lineNo},1 +${lineNo},1 @@\n-line ${lineNo}\n+changed ${h}\n`;
-      }).join('');
-
-      const occurrences = Array.from({ length: hunkCount }, (_, h) => {
-        const lineNo = h * 5 + 3;
-        return {
-          id: `occ-${h}`,
-          layer: 'combined' as const,
-          before: { startLine: lineNo, lineCount: 1 },
-          after: { startLine: lineNo, lineCount: 1 },
-        };
-      });
-
-      const fakeComparison = {
-        id: 'b'.repeat(64),
-        source: { kind: 'workingTree' as const },
-        repository: { rootPath: root, backendId: 'git', mode: '.git' as const },
-        capturedAt: 1_700_000_000_000,
-        inventory: {
-          state: 'complete' as const,
-          files: [
-            {
-              path: targetRelPath,
-              changeKind: 'modified' as const,
-              beforeBlobId: 'before-oid',
-              afterBlobId: 'after-oid',
-              occurrences,
-              evidence: {
-                state: 'available' as const,
-                unifiedDiff: `--- a/${targetRelPath}\n+++ b/${targetRelPath}\n${patchHunks}`,
-              },
-            },
-          ],
-        },
-      };
-
-      const readSpy = vi.spyOn(captureScmComparisonModule, 'readCapturedScmComparison').mockResolvedValue({
-        comparison: fakeComparison,
-        metadata: {},
-        retainedRefs: [],
-      } as never);
-      const locateSpy = vi.spyOn(comparisonOccurrences, 'locateComparisonOccurrences');
-      const keysSpy = vi.spyOn(comparisonOccurrences, 'buildScmChangeKeys');
-
-      try {
-        const prepared = await prepareDiscardAgainstComparison({
-          entry: {
-            path: targetRelPath,
-            kind: 'comparison',
-            against: { source: { kind: 'workingTree' }, comparisonId: 'b'.repeat(64) },
-            changeRefs: occurrences.map((o) => o.id),
-          },
-          context: {
-            cwd: root,
-            projectKey: root,
-            detection: { isRepo: true, rootPath: root, mode: '.git' },
-          },
-          backend: {} as never,
-        });
-        expect(prepared.result.status).toBe('reverted');
-        // Previously called 20 times each (once per ref inside changeRefs.flatMap).
-        expect(locateSpy).toHaveBeenCalledTimes(1);
-        expect(keysSpy).toHaveBeenCalledTimes(1);
-      } finally {
-        readSpy.mockRestore();
-        locateSpy.mockRestore();
-        keysSpy.mockRestore();
-      }
+    const { rootPath: root, trackedPath: path } = createLocalScmRepositoryFixture({
+      executable: 'git', repoMode: '.git', prefix: 'w31v-discard-hoist-',
     });
+    const accountId = 'w31v-discard-hoist-account';
+    const source = { kind: 'workingTree' } as const;
+    let comparisonId: string | undefined;
+    try {
+      const hunkCount = 20;
+      const linesPerHunk = 12;
+      const before = Array.from({ length: hunkCount * linesPerHunk }, (_, i) => `line ${i + 1}`);
+      const after = before.map((line, index) => index % linesPerHunk === 5 ? `changed ${index}` : line);
+      await writeFile(join(root, path), `${before.join('\n')}\n`);
+      runScmExecutable(root, 'git', ['commit', '-am', 'multi-hunk discard baseline']);
+      await writeFile(join(root, path), `${after.join('\n')}\n`);
+      await runWithScmAccountScope(accountId, async () => {
+        const captured = await captureScmComparisonModule.captureScmComparison({ cwd: root, source });
+        comparisonId = captured.comparison.id;
+        const changeRefs = captured.comparison.inventory.files.find(file => file.path === path)?.occurrences
+          .filter(occurrence => occurrence.layer === 'unstaged').map(occurrence => occurrence.id);
+        expect(changeRefs).toHaveLength(hunkCount);
+        const locateSpy = vi.spyOn(comparisonOccurrences, 'locateComparisonOccurrences');
+        const keysSpy = vi.spyOn(comparisonOccurrences, 'buildScmChangeKeys');
+        try {
+          const registration = createGitScmBackendRuntimeRegistration();
+          const backend = createRegisteredScmBackendAdapter({
+            definition: { id: 'git', kind: 'git' }, qualifiedId: 'happier.scm.backend.git/git',
+            executableDefinition: registration.runtime!, registration,
+          });
+          const prepared = await prepareDiscardAgainstComparison({
+            entry: { path, kind: 'comparison', against: { source, comparisonId }, changeRefs },
+            context: { cwd: root, projectKey: root, detection: { isRepo: true, rootPath: root, mode: '.git' } },
+            backend,
+          });
+          expect(prepared.result).toMatchObject({ status: 'reverted' });
+          expect(locateSpy).toHaveBeenCalledTimes(1);
+          expect(keysSpy).toHaveBeenCalledTimes(1);
+        } finally {
+          locateSpy.mockRestore();
+          keysSpy.mockRestore();
+        }
+      });
+    } finally {
+      if (comparisonId) {
+        const id = comparisonId;
+        await runWithScmAccountScope(accountId, () =>
+          captureScmComparisonModule.deleteCapturedScmComparison({ cwd: root, comparisonId: id }),
+        ).catch(() => {});
+      }
+      await fsPromises.rm(root, { recursive: true, force: true });
+    }
   });
 
   it('decodes multi-chunk ExecService stdout once on completion instead of per chunk', async () => {

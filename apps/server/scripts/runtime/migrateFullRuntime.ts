@@ -1,4 +1,4 @@
-import { deployServerMigrations } from "../../sources/migrations/deployServerMigrations";
+import { assertSupportedMigrationPredecessor, deployServerMigrations } from "../../sources/migrations/deployServerMigrations";
 import {
     inspectPgliteFormat,
     readPgliteFormat,
@@ -18,6 +18,7 @@ import {
     readFinishedPrismaMigrationNames,
     type CreatePrismaMigrationLedgerClient,
 } from '../../sources/migrations/readPrismaMigrationLedger';
+import type { AdmitPglitePg17 } from '../../sources/storage/restorePglitePg17';
 import { resolveMigrationEnv } from '../migrationEnv';
 
 export interface FullRuntimeMigrationProcessBoundary {
@@ -49,7 +50,7 @@ interface FullRuntimeMigrationLedgerCheckOptions {
 }
 
 export interface FullRuntimePgliteBoundary {
-    open(env: NodeJS.ProcessEnv, admitDatabase?: (databaseDir: string) => Promise<void>): Promise<Readonly<{
+    open(env: NodeJS.ProcessEnv, admitDatabase?: (databaseDir: string) => Promise<void>, admitPg17?: AdmitPglitePg17): Promise<Readonly<{
         databaseUrl: string;
         close(): Promise<void>;
     }>>;
@@ -129,7 +130,7 @@ const defaultProcessBoundary: FullRuntimeMigrationProcessBoundary = {
 };
 
 const defaultPgliteBoundary: FullRuntimePgliteBoundary = {
-    open: async (env, admitDatabase) => await openPgliteMigrationSession(env, { purpose: 'runtime:migrate', admitDatabase }),
+    open: async (env, admitDatabase, admitPg17) => await openPgliteMigrationSession(env, { purpose: 'runtime:migrate', admitDatabase, admitPg17 }),
 };
 
 class PackagedPrismaMigrationFailure extends Error {
@@ -182,14 +183,15 @@ export async function runFullRuntimeMigration({
         requirePath(schemaWasmPath, 'file'),
     ]);
     const refusal = readForwardRecoveryUpdaterRefusal(env);
-    const released = (refusal || provider === 'mysql') ? await Promise.all(RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS.map(async ({ name }) => {
+    const released = refusal ? await Promise.all(RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS.map(async ({ name }) => {
         const directory = await stat(join(migrationRoot, name)).catch(() => null);
         return directory?.isDirectory() ? name : null;
     })) : [];
     const migrationNames = released.filter((name) => name !== null);
     const pgliteSession = provider === 'pglite'
         ? await pgliteBoundary.open(env, refusal && migrationNames.length > 0
-            ? async (databaseDir) => { if (await readPgliteFormat(databaseDir) !== '19') throw refusal; } : undefined)
+            ? async (databaseDir) => { if (await readPgliteFormat(databaseDir) !== '19') throw refusal; } : undefined,
+            createLedgerClient => assertSupportedMigrationPredecessor({ provider, migrationsDir: migrationRoot, createClient: createLedgerClient }))
         : null;
     const databaseUrl = pgliteSession?.databaseUrl ?? configuredDatabaseUrl;
     const deploy = async (stageSchemaPath: string, onStdoutLine?: (line: string) => void): Promise<void> => {
@@ -215,11 +217,9 @@ export async function runFullRuntimeMigration({
     };
 
     try {
-        if (migrationNames.length > 0) {
+        if (refusal && migrationNames.length > 0) {
             const finished = await readFinishedPrismaMigrationNames({ provider, databaseUrl, migrationNames, createClient });
-            if (migrationNames.some((name) => !finished?.has(name))) {
-                if (refusal) throw refusal;
-            }
+            if (migrationNames.some((name) => !finished?.has(name))) throw refusal;
         }
         const deployAll = async (): Promise<void> => { await deployServerMigrations({
             migrationsDir: migrationRoot,

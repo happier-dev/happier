@@ -1,8 +1,9 @@
+import { selectMachineFleet } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { resolveSessionCliVersionNotice } from '@/components/sessions/sessionRunner/sessionCliVersionNotice';
 import type { ActiveSelectionMachineGroup } from '../hooks/useActiveSelectionMachineGroups';
 import { describeMachineRuntimePresence, projectMachineManagedPresence, type MachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
 import { resolveMachineFleetPresence, partitionMachineFleetPresence, type MachineFleetPresence } from '@/sync/domains/machines/reachability/machineReachability';
-import { describeMachineLockedReason, formatMachineDisplayNameParts, isMachineDisplayNamePending, resolveMachineDisplayNameParts } from '@/utils/sessions/machineDisplayNames';
+import { describeMachineLockedReason, formatMachineDisplayNameParts, isMachineDisplayNamePending, readDisplayedMachineName, readManagedLaunchName, resolveMachineDisplayNameParts } from '@/utils/sessions/machineDisplayNames';
 import { formatOSPlatform } from '@/utils/sessions/sessionUtils';
 import { buildMachineOwnershipGroups, describeMachineSharedOwnership, describeMachineSharedGroupTitle } from '@/sync/domains/machines/machineOwnershipGroups';
 import { t } from '@/text';
@@ -15,8 +16,8 @@ import { isManagedMachineBootstrapIncomplete } from '@/sync/domains/actionOperat
 import type { ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { readManagedMachineIncludedHours } from '@/sync/ops/machines/managedMachineReadBasis';
 import { canPresentManagedMachineControl, canStartManagedMachine, canRetryManagedInstallation, describeManagedCreation, isManagedCloudComputer, isManagedMachineListArchived, managedMachineEnrolledDetailId,
-    managedReceiptPowerIntents } from '../managed/managedCreationPresentation';
-import { describeManagedProvisionerKind, readManagedProvisionerDescriptor } from '../managed/managedProvisionerKind';
+    isManagedMachineBeingDeleted, managedReceiptPowerIntents, readManagedDeletionController, readManagedMachineRetentionCapabilities } from '../managed/managedCreationPresentation';
+import { describeManagedProvisionerKind } from '../managed/managedProvisionerKind';
 import { describeCloudComputerPayer } from '../managed/cloudComputerPresentation';
 import { describeRetention, isDeleteNobodyCarriesOut, isManagedMachineLeftToItsPerson, retentionParking } from '../managed/managedRetentionPresentation';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
@@ -90,6 +91,7 @@ type MachineCollectionRowPresentation = Readonly<{
     lastSeenAt?: number;
     /** A machine issue the person needs to see in the row. */
     reason: string | null;
+    pairingRequired?: true;
     enrollmentRecovery?: MachineEnrollmentRecovery;
     ownership: string | null;
     /** Whose machine it is, when someone shared it with you (their display name). */
@@ -194,7 +196,8 @@ export function selectMachineCollectionMembership(
         }
     }
     for (const id of endedIds) managedByMachineId.delete(id);
-    const enrolled = sandboxIds.size > 0 ? machines.filter(machine => !sandboxIds.has(machine.id)) : machines;
+    const fleet = selectMachineFleet(machines);
+    const enrolled = sandboxIds.size > 0 ? fleet.filter(machine => !sandboxIds.has(machine.id)) : fleet;
     const enrolledIds = new Set(enrolled.map(machine => machine.id));
     // An ended Machine keeps its recovery receipt in Archive.
     const currentEnrolled = endedIds.size > 0 ? enrolled.filter(machine => !endedIds.has(machine.id)) : enrolled;
@@ -212,16 +215,15 @@ function readCloudFacts(machine: ManagedMachineV1, input: Readonly<{
     const manages = canPresentManagedMachineControl(input.accountId, machine, controller);
     if (!manages && !canStartManagedMachine(input.accountId, machine, controller)) return undefined;
     const provider = machine.launch?.provider;
-    const supported = machine.reviewedFacts?.retentionCapabilities.supportedIntents
-        ?? (provider ? readManagedProvisionerDescriptor(provider)?.retention.supportedIntents : undefined) ?? [];
+    const supported = readManagedMachineRetentionCapabilities(machine)?.supportedIntents ?? [];
     const power = machine.creationState === 'active' ? managedReceiptPowerIntents(machine, supported, input.enrolled)[0] : undefined;
     // Who pays and when it stops is for whoever manages it.
     if (!manages) return power === 'start' || power === 'resume' ? { managedId: machine.id, power } : undefined;
     const providerName = provider ? describeManagedProvisionerKind(provider)?.provider : undefined;
     // Before its resource exists, only its own page knows whether an account or included hours will pay.
     const hours = readManagedMachineIncludedHours(machine);
-    // The row doesn't read the Team's name; the computer's own page says which Team pays.
-    const payer = hours?.kind && !hours.teamId ? describeCloudComputerPayer({}) : hours ? t('managedMachines.receipt.paidByIncludedHours')
+    // The row doesn't read the Team; the computer's own page says which one pays, and from what.
+    const payer = hours?.kind ? hours.teamId ? t('cloudComputers.teamPays') : describeCloudComputerPayer({}) : hours ? t('managedMachines.receipt.paidByIncludedHours')
         : providerName && machine.allocation === 'bound' ? t('managedMachines.receipt.paidByAccount', { provider: providerName }) : undefined;
     const running = machine.observation?.power === 'running' || input.enrolled?.online === true;
     const retention = isDeleteNobodyCarriesOut(machine.retention, isManagedMachineLeftToItsPerson(machine, machine.reviewedFacts?.retentionCapabilities.finiteOnly))
@@ -265,8 +267,8 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
     query?: string;
     nowMs?: number;
     managedByServerId?: Readonly<Record<string, readonly ManagedMachineV1[]>>;
-    /** The managed inventory has not answered with the membership needed to partition enrolled rows. */
-    managedFirstAnswerPending?: boolean;
+    /** Homes whose managed inventory has yet to answer with the membership needed to partition enrolled rows. */
+    managedFirstAnswerPendingServerIds?: ReadonlySet<string>;
     /** Managed creations whose installer is waiting on the user's consent, as `managedMachineConsentKey`. */
     awaitingConsent?: ReadonlySet<string>;
     /**
@@ -275,26 +277,36 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
      */
     creationOperations?: ReadonlyMap<string, ActionOperationProjection>;
 }>): MachineCollection {
-    // An enrolled roster alone cannot decide "Your machines" versus "Created
-    // by Happier" or their count. Every collection surface reserves that first
-    // answer rather than publishing a group it will immediately replace.
-    if (input.managedFirstAnswerPending) {
-        return { count: 0, machineCount: 0, firstAnswerPending: true, sections: [], presetSections: [] };
-    }
+    const pendingMembership = input.managedFirstAnswerPendingServerIds;
     const nowMs = input.nowMs ?? Date.now();
     let count = 0;
     let machineCount = 0;
     const sections = input.groups.flatMap((group): MachineCollectionSection[] => {
-        const inventory = input.managedByServerId?.[group.serverId] ?? [];
+        // The enrolled roster alone cannot distinguish "Your machines" from "Created by Happier".
+        const membershipPending = pendingMembership?.has(group.serverId);
+        if (membershipPending && !input.groupedByHome) return [];
+        const inventory = membershipPending ? [] : input.managedByServerId?.[group.serverId] ?? [];
         const sandboxCounts = projectHostMachineSandboxCounts(inventory);
-        const membership = selectMachineCollectionMembership(group.machines, inventory);
+        const membership = selectMachineCollectionMembership(membershipPending ? [] : group.machines, inventory);
         const { currentEnrolled, enrolledIds, managedByMachineId, standaloneManaged, archivedManaged } = membership;
         machineCount += membership.count;
         const names = resolveMachineDisplayNameParts([
             ...currentEnrolled.map(machine => ({ ...machine,
-                managedName: managedByMachineId.get(machine.id)?.launch?.name })),
-            ...[...standaloneManaged, ...archivedManaged].map(machine => ({ id: machine.id, managedName: machine.launch?.name })),
+                managedName: readManagedLaunchName(managedByMachineId.get(machine.id)) })),
+            ...[...standaloneManaged, ...archivedManaged].map(machine => ({ id: machine.id, managedName: readManagedLaunchName(machine) })),
         ]);
+        let controllerRoster: ReadonlyMap<string, ActiveSelectionMachineGroup['machines'][number]> | undefined;
+        const deletionController = (managed: ManagedMachineV1 | undefined) => {
+            if (!managed?.controller || !isManagedMachineBeingDeleted(managed)) return undefined;
+            controllerRoster ??= new Map(group.machines.map(machine => [machine.id, machine]));
+            const controller = controllerRoster.get(managed.controller.machineId);
+            const title = controller && names.get(controller.id);
+            return readManagedDeletionController(managed.controller, controller, {
+                rosterKnown: group.status === 'idle' && group.accountScope?.accountId === managed.custodianAccountId,
+                name: readDisplayedMachineName(controller, []) && title ? formatMachineDisplayNameParts(title) : undefined,
+                online: controller ? resolveMachineFleetPresence(group.accountScope, controller, nowMs).online ?? undefined : undefined,
+            });
+        };
         // Your machines, then the ones Happier created for you (in a cloud, then on your own hardware), then each Home member's shared machines (lab `R`);
         // retired created machines close the list.
         const classified = buildMachineOwnershipGroups(currentEnrolled);
@@ -324,7 +336,8 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
                 const title = formatMachineDisplayNameParts(titleParts);
                 const managedMachine = managedByMachineId.get(machine.id);
                 const managedPresence = projectMachineManagedPresence(machine, managedMachine, title,
-                    managedMachine && input.creationOperations?.get(managedMachineConsentKey(group.serverId, managedMachine.id)));
+                    managedMachine && input.creationOperations?.get(managedMachineConsentKey(group.serverId, managedMachine.id)),
+                    deletionController(managedMachine));
                 const fleetPresence = resolveMachineFleetPresence(group.accountScope, machine, nowMs);
                 const presence = describeMachineRuntimePresence(machine, nowMs, managedPresence, group.accountScope, fleetPresence.reachability);
                 // A daemon publication must not become part of this presentation row's equality.
@@ -360,7 +373,9 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
                     online: presence.online,
                     status: presence.status,
                     presence: presence.label,
-                    reason: describeMachineLockedReason(machine) ?? resolveSessionCliVersionNotice({
+                    ...(machine.pairingRequired ? { pairingRequired: machine.pairingRequired } : {}),
+                    reason: machine.pairingRequired ? t('machineDetailPage.pairAgain.signedOut')
+                        : describeMachineLockedReason(machine) ?? resolveSessionCliVersionNotice({
                         machineVersion: machine.metadata?.happyCliVersion,
                         machineLabel: title,
                     })?.title ?? null,
@@ -378,7 +393,11 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
                     .map((machine): MachineCollectionRow => {
                         const awaitingConsent = input.awaitingConsent?.has(managedMachineConsentKey(group.serverId, machine.id)) === true;
                         const operation = input.creationOperations?.get(managedMachineConsentKey(group.serverId, machine.id)) ?? null;
-                        const creation = describeManagedCreation(machine, { operation });
+                        // Somebody else's computer isn't in this person's machines, which says nothing about it; a replaced one still is.
+                        const enrollmentMissing = (!group.accountScope || group.accountScope.accountId === machine.custodianAccountId)
+                            && !group.machines.some(candidate => candidate.id === machine.enrolledMachineId);
+                        const creation = describeManagedCreation(machine, { operation, deletionController: deletionController(machine),
+                            ...(enrollmentMissing ? { enrolledMachine: null } : {}) });
                         const enrolledMachineId = managedMachineEnrolledDetailId(machine, enrolledIds.has(machine.enrolledMachineId ?? ''));
                         const titleParts = names.get(machine.id)!;
                         const cloud = ownershipGroup.key === 'managedCloud'
@@ -414,7 +433,7 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
                 title: input.groupedByHome
                     ? [group.serverName, ownershipTitle].filter(Boolean).join(' · ')
                     : ownershipTitle,
-                status: group.status,
+                status: membershipPending && group.status === 'idle' ? 'loading' : group.status,
                 ...(ownershipGroup.key === 'managedArchived' ? { archived: true } : {}),
                 rows,
             };
@@ -422,7 +441,11 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
     });
     const presetSections = buildMachinePresetCollectionSections(input);
     for (const section of presetSections) count += section.rows.length + section.archivedRows.length;
-    return filterMachineCollection({ count, machineCount, firstAnswerPending: hasOnlyHydratingRows(sections, machineCount),
+    // A signed-out Home answers nothing, so it never says "no machines" for one still being read.
+    const readHomes = input.groups.filter(group => group.status !== 'signedOut');
+    const allHomesLoading = count === 0 && readHomes.length > 0
+        && readHomes.every(group => group.status === 'loading' || (group.status === 'idle' && pendingMembership?.has(group.serverId)));
+    return filterMachineCollection({ count, machineCount, firstAnswerPending: allHomesLoading || hasOnlyHydratingRows(sections, machineCount),
         sections, presetSections }, input.query);
 }
 

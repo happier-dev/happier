@@ -7,7 +7,7 @@ import {
   parseWorkflowStoredContentEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
   openWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
   openWorkflowCheckpointStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1,
-  openWorkflowProgressStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
+  openWorkflowProgressSnapshotV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowDestinationProgressV1,
   openWorkflowFinalResultStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1,
 } from './workflowStoredContentV1.js';
 
@@ -44,7 +44,10 @@ export async function convertWorkflowRunAccountEncryptionV1(params: Readonly<{
     : { ...prepared.runCrypto, randomBytes: params.randomBytes };
   const acceptedSnapshotEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
     ...sealMode, binding: { ...binding, purpose: 'accepted_snapshot' },
-    acceptedSnapshot: { ...accepted.content, ...(visibleTeamId ? { visibleTeamId } : {}) },
+    acceptedSnapshot: { ...accepted.content, ...(visibleTeamId ? { visibleTeamId } : {}),
+      materializedLeaves: sealMode.mode === 'plain'
+        ? accepted.content.materializedLeaves.map(({ automaticDeploymentOwner: _owner, automaticDeploymentSourceOwner: _sourceOwner, ...leaf }) => leaf)
+        : accepted.content.materializedLeaves },
   }));
   let checkpointEnvelope: string | null = null;
   if (source.checkpointEnvelope !== null) {
@@ -70,13 +73,26 @@ export async function convertWorkflowRunAccountEncryptionV1(params: Readonly<{
     const rowBinding = { ...binding, purpose: 'invocation_progress' as const,
       recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
       memberOrdinal: index.memberOrdinal, attempt: index.attempt };
-    const progress = openWorkflowProgressStoredEnvelopeV1({ ...openMode, binding: rowBinding,
-      envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope) });
-    if (progress.kind !== 'available') throw unavailable();
+    const opened = openWorkflowProgressSnapshotV1({ ...openMode, binding: rowBinding,
+      envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope), destinationEnvelopes: row.destinationEnvelopes });
+    if (opened.kind !== 'available') throw unavailable();
+    let progress = opened.content;
+    let destinationEnvelopes: string[] | undefined;
+    if (progress.destinationSnapshotDigest !== undefined) {
+      const { stepProgress } = progress;
+      if (!stepProgress?.destinations) throw unavailable();
+      const { destinations, ...counts } = stepProgress;
+      progress = { ...progress, stepProgress: counts };
+      destinationEnvelopes = destinations.map((content, ordinal) =>
+        sealWorkflowDestinationProgressV1({ ...sealMode, accountId: binding.accountId, runId: binding.runId, ordinal, content }));
+    } else if (row.destinationEnvelopes?.length) {
+      throw unavailable();
+    }
     return { id: index.id, expectedContentRevision: index.contentRevision, sourceContentEnvelope: row.contentEnvelope,
       contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
-        ...sealMode, binding: rowBinding, progress: progress.content,
-      })) };
+        ...sealMode, binding: rowBinding, progress,
+      })),
+      ...(destinationEnvelopes?.length ? { destinationEnvelopes } : {}) };
   });
   return { resultEnvelope, workflow: AccountEncryptionMigrateWorkflowRunDirectiveSchema.parse({
     sourceAcceptedSnapshotEnvelope: source.acceptedSnapshotEnvelope, acceptedSnapshotEnvelope,

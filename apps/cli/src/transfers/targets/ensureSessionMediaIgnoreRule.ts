@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import type { SessionMediaTransferConfig } from './resolveSessionMediaTransferTarget';
-import { ensureFileContainsRule, resolveGitDirBestEffort, toWorkspaceIgnoreRule } from './ensureAttachmentIgnoreRule';
+import { ensureFileContainsRule, ensureWorkspaceLocalGitExcludeRule, toWorkspaceIgnoreRule } from './ensureAttachmentIgnoreRule';
 
 export async function ensureSessionMediaIgnoreRule(params: Readonly<{
   workingDirectory: string;
@@ -16,11 +16,7 @@ export async function ensureSessionMediaIgnoreRule(params: Readonly<{
 
   const ruleLine = toWorkspaceIgnoreRule(params.config.workspaceRelativeDir);
   if (params.config.vcsIgnoreStrategy === 'git_info_exclude') {
-    const gitDir = await resolveGitDirBestEffort(params.workingDirectory);
-    await ensureFileContainsRule(
-      gitDir ? join(gitDir, 'info', 'exclude') : join(params.workingDirectory, '.gitignore'),
-      ruleLine,
-    );
+    await ensureWorkspaceLocalGitExcludeRule(params.workingDirectory, ruleLine);
     return;
   }
 

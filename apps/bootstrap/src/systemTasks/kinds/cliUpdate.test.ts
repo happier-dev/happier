@@ -1,3 +1,9 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { installVersionedPayload } from '@happier-dev/cli-common/firstPartyRuntime';
 import { describe, expect, it, vi } from 'vitest';
 import { systemTasks } from '@happier-dev/cli-common';
 
@@ -101,9 +107,47 @@ describe('cli.update.v1', () => {
     await expect(run(createCliUpdateHandler(), { channel: 'nightly' })).rejects.toMatchObject({ code: 'invalid_params' });
   });
 
-  it('names alpha as unsupported before changing the installed CLI', async () => {
-    const updateManagedCli = vi.fn(async () => { throw new Error('must not update'); });
-    await expect(run(createCliUpdateHandler({ updateManagedCli }), { channel: 'alpha' })).rejects.toMatchObject({ code: 'unsupported' });
-    expect(updateManagedCli).not.toHaveBeenCalled();
+  it.skipIf(process.platform === 'win32').each([
+    ['stable', 'stable'], ['dev', 'publicdev'], ['alpha', 'alpha'],
+  ] as const)('requests the %s CLI release for the background service update', async (channel, releaseRing) => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-service-release-'));
+    const installHome = join(home, 'install');
+    const payload = join(home, 'payload');
+    const releases: string[] = [];
+    const server = createServer((request, response) => {
+      releases.push(request.url ?? '');
+      response.writeHead(503).end('fixture stops at the release request');
+    });
+    const listening = once(server, 'listening');
+    server.listen(0, '127.0.0.1');
+    await listening;
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected TCP release listener');
+    vi.stubEnv('NODE_ENV', 'development');
+    vi.stubEnv('HAPPIER_FIRST_PARTY_RELEASE_API_BASE_URL', `http://127.0.0.1:${address.port}`);
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
+    vi.stubEnv('HAPPIER_HOME_DIR', installHome);
+    vi.stubEnv('HAPPIER_STACK_REPO_DIR', home);
+    vi.stubEnv('HAPPIER_FIRST_PARTY_INSTALL_HOME', installHome);
+    try {
+      await mkdir(join(payload, 'package-dist'), { recursive: true });
+      await writeFile(join(payload, 'happier'), '#!/bin/sh\nprintf "0.3.0\\n"\n', { mode: 0o755 });
+      await writeFile(join(payload, 'package-dist', 'index.mjs'), 'export {};');
+      await installVersionedPayload({
+        componentId: 'happier-cli', channel: releaseRing, versionId: '0.3.0', payloadRoot: payload, processEnv: process.env,
+      });
+      const handler = createCliUpdateHandler({
+        readDaemonStatus: async () => ({ serviceInstalled: true, daemonRunning: true, daemonServiceManaged: true,
+          daemonCliVersion: '0.3.0', serviceTargetMode: 'default-following' }),
+      });
+      const result = await run(handler, { channel }).catch((error: unknown) => error);
+      expect([...new Set(releases)], String(result)).toEqual([expect.stringMatching(new RegExp(`/releases/tags/cli-${channel}$`))]);
+
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      vi.unstubAllEnvs();
+      await rm(home, { recursive: true, force: true });
+    }
   });
 });

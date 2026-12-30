@@ -1,3 +1,6 @@
+import { createRelayRuntimeRestartTaskKind, createRelayRuntimeStatusTaskKind, createRemoteSshManageHostTaskKind } from '@happier-dev/cli-common/systemTasks';
+import { EventEmitter } from 'node:events';
+
 import { describe, expect, it, vi } from 'vitest';
 
 function decodeBashSingleQuotedArgument(value: unknown): string {
@@ -30,7 +33,97 @@ import {
   createRemoteSshPersonalHomeRelocationDestinationDefault,
   runRemoteDaemonServiceCommandDefault,
   runRemotePersonalHomeCommandDefault,
+  runRemoteRelayRuntimeCommandDefault,
 } from './remoteSshManageHostTasks.js';
+
+import {
+  checkRelayRuntimeHealthDefault,
+  controlRelayRuntimeDefault,
+  readRelayRuntimeStatusDefault,
+} from './relayRuntimeTasks.js';
+
+const localConnect = vi.hoisted(() => vi.fn());
+
+vi.mock('node:net', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:net')>(),
+  createConnection: localConnect,
+}));
+
+const relaySsh = { target: 'dev@example.test', auth: 'agent' } as const;
+const relayTarget = { target: { kind: 'ssh', ssh: relaySsh }, channel: 'stable', mode: 'user' } as const;
+const relayStatus = createRelayRuntimeStatusTaskKind({
+  readStatus: readRelayRuntimeStatusDefault,
+  checkHealth: checkRelayRuntimeHealthDefault,
+});
+const relayRestart = createRelayRuntimeRestartTaskKind({
+  control: controlRelayRuntimeDefault,
+  readStatus: readRelayRuntimeStatusDefault,
+  checkHealth: checkRelayRuntimeHealthDefault,
+});
+const relayContext = {
+  params: relayTarget,
+  emit: () => undefined,
+  prompt: async () => { throw new Error('Unexpected prompt'); },
+};
+
+function replyToRelaySsh(remoteActive: boolean | null, failRestart = false) {
+  runRemoteTextSyncMock.mockReset();
+  runRemoteTextSyncMock.mockImplementation(({ remoteCommand }: { remoteCommand: string }) => {
+    const reply = (stdout = '', status = 0) => ({ status, stdout, stderr: status ? 'SSH command failed' : '' });
+    if (remoteCommand.includes('uname')) return reply(JSON.stringify({ platform: 'linux', arch: 'x86_64' }));
+    if (remoteCommand.includes('"$HOME"')) return reply('/home/fixture');
+    if (remoteCommand.includes('systemctl --user show')) {
+      if (remoteActive === null) return reply('', 1);
+      return reply(`ActiveState=${remoteActive ? 'active' : 'inactive'}\nUnitFileState=enabled`);
+    }
+    if (remoteCommand.includes('systemctl --user restart')) return reply('', failRestart ? 1 : 0);
+    if (remoteCommand.includes('self-host-state.json')) return reply('{"version":"1.2.3"}');
+    if (remoteCommand.includes('server.env')) return reply('HOST=127.0.0.1\nPORT=43123');
+    if (remoteCommand.includes('happier-server')) return reply('yes');
+    if (remoteCommand.includes('curl')) return reply();
+    throw new Error(`Unexpected SSH command: ${remoteCommand}`);
+  });
+}
+
+describe('remote Home health', () => {
+  it.each([
+    { localHealthy: true, remoteHealthy: null },
+    { localHealthy: false, remoteHealthy: null },
+    { localHealthy: false, remoteHealthy: true },
+    { localHealthy: true, remoteHealthy: false },
+  ])('reports $remoteHealthy over SSH when local health is $localHealthy', async ({ localHealthy, remoteHealthy }) => {
+    replyToRelaySsh(remoteHealthy);
+    localConnect.mockReset();
+    localConnect.mockImplementation(() => {
+      const socket = Object.assign(new EventEmitter(), { setTimeout: () => undefined, destroy: () => undefined });
+      queueMicrotask(() => socket.emit('connect'));
+      return socket;
+    });
+    const localFetch = vi.fn(async () => new Response('{}', { status: localHealthy ? 200 : 503 }));
+    vi.stubGlobal('fetch', localFetch);
+    try {
+      const expected = { healthy: remoteHealthy, service: { active: remoteHealthy }, installed: true, version: '1.2.3' };
+      const [desktop, runtime, restarted] = await Promise.all([
+        runRemoteRelayRuntimeCommandDefault({
+          ssh: relaySsh, auth: { mode: 'agent' }, knownHostsMode: 'system', action: 'status', channel: 'stable', mode: 'user',
+        }),
+        relayStatus.run(relayContext),
+        relayRestart.run(relayContext),
+      ]);
+      expect({ desktop, runtime, restarted }).toMatchObject({ desktop: expected, runtime: expected, restarted: expected });
+      expect(localConnect).not.toHaveBeenCalled();
+      expect(localFetch).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }, 15_000);
+
+  it('surfaces a failed remote restart before checking health', async () => {
+    replyToRelaySsh(null, true);
+    await expect(relayRestart.run(relayContext)).rejects.toThrow('SSH command failed');
+    expect(runRemoteTextSyncMock.mock.calls.some(([request]) => request.remoteCommand.includes('systemctl --user show'))).toBe(false);
+  });
+});
 
 function successfulHomeTask(data: Record<string, unknown>): string {
   return JSON.stringify({
@@ -39,6 +132,101 @@ function successfulHomeTask(data: Record<string, unknown>): string {
     result: { protocolVersion: 1, taskId: 'remote-home-task', ok: true, data },
   });
 }
+
+const runtimeNotInstalled = {
+  status: 0,
+  stdout: JSON.stringify({ ok: true, kind: 'relay_host_status', data: { installed: false, relayUrl: null } }),
+  stderr: '',
+};
+
+describe('remote Personal Home creation', () => {
+  it.each([
+    { decision: 'decline services', conflicts: true, refusal: 'service_reconciliation_declined' },
+    { decision: 'decline channel', conflicts: true, refusal: 'release_channel_switch_declined' },
+    { decision: 'accept both', conflicts: true, refusal: null },
+    { decision: 'no conflicts', conflicts: false, refusal: null },
+  ])('handles $decision using the Desktop SSH result parser', async ({ decision, conflicts, refusal }) => {
+    runRemoteTextSyncMock.mockReset();
+    const descriptor = {
+      v: 1,
+      homeServerIdentityId: 'srv_remote_home',
+      canonicalServerUrl: 'http://127.0.0.1:43123',
+      revision: 1,
+      endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }],
+    };
+    const createCommands: string[] = [];
+    runRemoteTextSyncMock.mockImplementation(({ remoteCommand }: { remoteCommand: string }) => {
+      let output: object;
+      if (remoteCommand.includes("'service' 'list' '--json'")) {
+        output = { ok: true, data: { services: conflicts ? [{
+          serviceType: 'daemon', label: 'happier-daemon.stable', ring: 'stable', targetMode: 'pinned', running: true,
+        }] : [] } };
+      } else if (remoteCommand.includes("'self' 'release-channel' 'status' '--json'")) {
+        output = { ok: true, data: { defaultReleaseChannel: conflicts ? 'stable' : 'preview', managedReleaseChannels: [] } };
+      } else if (remoteCommand.includes("'home' 'create'")) {
+        createCommands.push(remoteCommand);
+        output = {
+          v: 1,
+          ok: true,
+          kind: 'personal_home_create',
+          data: {
+            status: 'complete',
+            profileId: 'remote-profile',
+            homeServerIdentityId: descriptor.homeServerIdentityId,
+            canonicalServerUrl: descriptor.canonicalServerUrl,
+            accountCreated: true,
+            channel: 'preview',
+            mode: 'system',
+            descriptor,
+            accountServiceLink: { kind: 'not_requested' },
+          },
+        };
+      } else {
+        throw new Error(`Unexpected SSH command: ${remoteCommand}`);
+      }
+      return { status: 0, stdout: JSON.stringify(output), stderr: '' };
+    });
+
+    const kind = createRemoteSshManageHostTaskKind({
+      resolveHostTrust: async () => ({ status: 'trusted' }),
+      testConnection: async () => {},
+      installRemoteCli: async () => {},
+      runDaemonServiceCommand: async () => {},
+      runRelayRuntimeCommand: async () => {},
+      runPersonalHomeCommand: runRemotePersonalHomeCommandDefault,
+    });
+    const prompts: string[] = [];
+    const result = kind.run({
+      params: {
+        action: 'personalHome.create',
+        channel: 'preview',
+        relayRuntime: { channel: 'preview', mode: 'system' },
+        ssh: { target: 'dev@example.test', auth: 'agent' },
+      },
+      emit: () => undefined,
+      prompt: async ({ kind }) => {
+        prompts.push(kind);
+        return kind === 'daemon.replaceRemoteBackgroundServices'
+          ? { replaceExistingServices: decision !== 'decline services' }
+          : { switchDefaultReleaseChannel: decision !== 'decline channel' };
+      },
+    });
+
+    if (refusal) {
+      await expect(result).rejects.toMatchObject({ code: refusal });
+      expect(createCommands).toEqual([]);
+    } else {
+      await expect(result).resolves.toMatchObject({ personalHome: { status: 'complete' } });
+      expect(createCommands).toHaveLength(1);
+      expect(createCommands[0]?.match(/--(?:replace-services|switch-channel)\b/g) ?? [])
+        .toEqual(conflicts ? ['--replace-services', '--switch-channel'] : []);
+    }
+    const expectedPrompts = conflicts
+      ? ['daemon.replaceRemoteBackgroundServices', 'releaseChannel.switchDefaultForSetup']
+      : [];
+    expect(prompts).toEqual(decision === 'decline services' ? expectedPrompts.slice(0, 1) : expectedPrompts);
+  });
+});
 
 describe('runRemoteDaemonServiceCommandDefault', () => {
   it('uses the canonical background-service command surface for remote lifecycle actions', async () => {
@@ -143,6 +331,25 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
     })).resolves.toEqual(envelope);
   });
 
+  it('rejects ordinary JSON for a remote Home status task', async () => {
+    runRemoteTextSyncMock.mockReset();
+    runRemoteTextSyncMock.mockReturnValue({
+      status: 0,
+      stdout: JSON.stringify({ ok: true, data: { running: false } }),
+      stderr: '',
+    });
+
+    await expect(runRemotePersonalHomeCommandDefault({
+      ssh: { target: 'dev@example.test', auth: 'agent' },
+      auth: { mode: 'agent' },
+      knownHostsMode: 'system',
+      channel: 'stable',
+      mode: 'user',
+      args: ['home', 'status', '--json', '--channel', 'stable', '--mode', 'user'],
+      resultContract: 'task',
+    })).rejects.toMatchObject({ code: 'invalid_cli_response' });
+  });
+
   it('rejects a successful remote Home task envelope whose data is not an object', async () => {
     runRemoteTextSyncMock.mockReset();
     runRemoteTextSyncMock.mockReturnValue({
@@ -173,6 +380,7 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
     copyLocalDirectoryToRemoteSyncMock.mockReset();
     const remoteArchive = '/tmp/happier-personal-home-relocation/operation-1/bundle.tar';
     runRemoteTextSyncMock
+      .mockReturnValueOnce(runtimeNotInstalled)
       .mockReturnValueOnce({
         status: 0,
         stdout: successfulHomeTask({ operationId: 'operation-1', uploadLocator: remoteArchive }),
@@ -237,12 +445,12 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
       remotePath: remoteArchive,
       signal: controller.signal,
     }));
-    const stageCommand = String(runRemoteTextSyncMock.mock.calls[1]?.[0]?.remoteCommand ?? '');
+    const stageCommand = String(runRemoteTextSyncMock.mock.calls[2]?.[0]?.remoteCommand ?? '');
     expect(stageCommand).toContain("HAPPIER_PUBLIC_RELEASE_CHANNEL='preview'");
     expect(stageCommand).toContain("'home' 'relocation-destination' 'stage'");
     expect(stageCommand).not.toContain('--upload-receipt');
     expect(stageCommand).toContain("'--channel' 'preview' '--mode' 'system'");
-    expect(runRemoteTextSyncMock).toHaveBeenCalledTimes(2);
+    expect(runRemoteTextSyncMock).toHaveBeenCalledTimes(3);
   });
 
   it('uses destination-owned upload preparation and cleanup for a Windows relocation target', async () => {
@@ -250,6 +458,7 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
     copyLocalDirectoryToRemoteSyncMock.mockReset();
     const uploadLocator = 'C:/Users/destination/AppData/Local/Temp/happier-personal-home-relocation/operation-windows.ABC123/bundle.tar';
     runRemoteTextSyncMock
+      .mockReturnValueOnce(runtimeNotInstalled)
       .mockReturnValueOnce({
         status: 0,
         stdout: successfulHomeTask({
@@ -299,12 +508,12 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
       localPath: '/local/verified-home.tar',
       remotePath: uploadLocator,
     }));
-    const prepareCommand = String(runRemoteTextSyncMock.mock.calls[0]?.[0]?.remoteCommand ?? '');
-    const consumeCommand = String(runRemoteTextSyncMock.mock.calls[1]?.[0]?.remoteCommand ?? '');
+    const prepareCommand = String(runRemoteTextSyncMock.mock.calls[1]?.[0]?.remoteCommand ?? '');
+    const consumeCommand = String(runRemoteTextSyncMock.mock.calls[2]?.[0]?.remoteCommand ?? '');
     expect(prepareCommand).toContain("'home' 'relocation-destination' 'stage' '--operation-id' 'operation-windows' '--prepare-upload'");
     expect(consumeCommand).not.toContain('--upload-receipt');
     expect(consumeCommand).not.toContain(uploadLocator);
-    expect(runRemoteTextSyncMock.mock.calls).toHaveLength(2);
+    expect(runRemoteTextSyncMock.mock.calls).toHaveLength(3);
     expect(runRemoteTextSyncMock.mock.calls.some(([call]) => /(?:umask|mktemp|rm -f|rmdir)/u.test(String(call.remoteCommand)))).toBe(false);
   });
 
@@ -318,6 +527,7 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
       throw new Error(`scp connection closed while writing ${uploadLocator}`);
     });
     runRemoteTextSyncMock
+      .mockReturnValueOnce(runtimeNotInstalled)
       .mockReturnValueOnce({
         status: 0,
         stdout: successfulHomeTask({
@@ -356,10 +566,10 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
     expect(JSON.stringify(failure)).not.toContain(uploadLocator);
     expect((failure as Error).message).not.toContain(uploadLocator);
 
-    expect(runRemoteTextSyncMock).toHaveBeenCalledTimes(2);
-    expect(runRemoteTextSyncMock.mock.calls[0]?.[0]?.signal).toBe(controller.signal);
-    expect(runRemoteTextSyncMock.mock.calls[1]?.[0]?.signal).toBeUndefined();
-    const abortCommand = String(runRemoteTextSyncMock.mock.calls[1]?.[0]?.remoteCommand ?? '');
+    expect(runRemoteTextSyncMock).toHaveBeenCalledTimes(3);
+    expect(runRemoteTextSyncMock.mock.calls[1]?.[0]?.signal).toBe(controller.signal);
+    expect(runRemoteTextSyncMock.mock.calls[2]?.[0]?.signal).toBeUndefined();
+    const abortCommand = String(runRemoteTextSyncMock.mock.calls[2]?.[0]?.remoteCommand ?? '');
     expect(abortCommand).toContain("'home' 'relocation-destination' 'abort'");
     expect(abortCommand).toContain("'--operation-id' 'operation-transfer-failed'");
     expect(runRemoteTextSyncMock.mock.calls.some(([call]) => String(call.remoteCommand).includes('--upload-receipt'))).toBe(false);
@@ -373,6 +583,7 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
       throw new Error(`scp connection closed while writing ${uploadLocator}`);
     });
     runRemoteTextSyncMock
+      .mockReturnValueOnce(runtimeNotInstalled)
       .mockReturnValueOnce({
         status: 0,
         stdout: successfulHomeTask({
@@ -411,16 +622,18 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
     expect(JSON.stringify(failure)).not.toContain(uploadLocator);
     expect(String((failure as Error & { cause?: unknown }).cause ?? '')).not.toContain(uploadLocator);
 
-    expect(runRemoteTextSyncMock).toHaveBeenCalledTimes(2);
-    expect(String(runRemoteTextSyncMock.mock.calls[1]?.[0]?.remoteCommand ?? '')).toContain("'relocation-destination' 'abort'");
+    expect(runRemoteTextSyncMock).toHaveBeenCalledTimes(3);
+    expect(String(runRemoteTextSyncMock.mock.calls[2]?.[0]?.remoteCommand ?? '')).toContain("'relocation-destination' 'abort'");
   });
 
   it('does not abort when destination upload preparation itself fails', async () => {
     runRemoteTextSyncMock.mockReset();
     copyLocalDirectoryToRemoteSyncMock.mockReset();
-    runRemoteTextSyncMock.mockImplementationOnce(() => {
-      throw new Error('upload preparation failed');
-    });
+    runRemoteTextSyncMock
+      .mockReturnValueOnce(runtimeNotInstalled)
+      .mockImplementationOnce(() => {
+        throw new Error('upload preparation failed');
+      });
 
     const destination = createRemoteSshPersonalHomeRelocationDestinationDefault({
       ssh: { target: 'relocation@example.test', auth: 'agent' },
@@ -441,7 +654,7 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
     })).rejects.toThrow('upload preparation failed');
 
     expect(copyLocalDirectoryToRemoteSyncMock).not.toHaveBeenCalled();
-    expect(runRemoteTextSyncMock).toHaveBeenCalledTimes(1);
+    expect(runRemoteTextSyncMock).toHaveBeenCalledTimes(2);
   });
 
   it('rejects quarantined remote facts without private authentication attestation', async () => {
@@ -449,6 +662,7 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
     copyLocalDirectoryToRemoteSyncMock.mockReset();
     const remoteArchive = '/tmp/happier-personal-home-relocation/operation-3/bundle.tar';
     runRemoteTextSyncMock
+      .mockReturnValueOnce(runtimeNotInstalled)
       .mockReturnValueOnce({
         status: 0,
         stdout: successfulHomeTask({ operationId: 'operation-3', uploadLocator: remoteArchive }),
@@ -492,6 +706,7 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
     copyLocalDirectoryToRemoteSyncMock.mockReset();
     const remoteArchive = '/tmp/happier-personal-home-relocation/operation-2/bundle.tar';
     runRemoteTextSyncMock
+      .mockReturnValueOnce(runtimeNotInstalled)
       .mockReturnValueOnce({
         status: 0,
         stdout: successfulHomeTask({ operationId: 'operation-2', uploadLocator: remoteArchive }),
@@ -533,10 +748,10 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
       sourceDescriptorRevision: 9,
     })).resolves.toMatchObject({ operationId: 'operation-2', status: 'quarantined' });
 
-    const statusCommand = String(runRemoteTextSyncMock.mock.calls[2]?.[0]?.remoteCommand ?? '');
+    const statusCommand = String(runRemoteTextSyncMock.mock.calls[3]?.[0]?.remoteCommand ?? '');
     expect(statusCommand).toContain("'home' 'relocation-destination' 'status'");
     expect(statusCommand).toContain("'--operation-id' 'operation-2'");
-    expect(runRemoteTextSyncMock).toHaveBeenCalledTimes(3);
+    expect(runRemoteTextSyncMock).toHaveBeenCalledTimes(4);
   });
 
   it('preserves successful staged authority when destination-owned transfer cleanup needs attention', async () => {
@@ -544,6 +759,7 @@ describe('runRemoteDaemonServiceCommandDefault', () => {
     copyLocalDirectoryToRemoteSyncMock.mockReset();
     const remoteArchive = '/tmp/happier-personal-home-relocation/operation-cleanup/bundle.tar';
     runRemoteTextSyncMock
+      .mockReturnValueOnce(runtimeNotInstalled)
       .mockReturnValueOnce({
         status: 0,
         stdout: successfulHomeTask({ operationId: 'operation-cleanup', uploadLocator: remoteArchive }),

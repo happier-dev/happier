@@ -4,15 +4,18 @@ import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 import { configuration } from '@/configuration';
 import { readSavedHttpHomeIdentityId, readSettingsSync, readStoredCredentialsForServerId } from '@/persistence';
 import { isPublishedIrohOrigin, normalizeServerHttpBaseUrl, resolveActiveHomeHttpBaseUrl } from './serverHttpBaseUrl';
+import { isSilentHome, recordSilentHome, resolveHomeAnswerTimeoutMs } from './silentHomeWait';
 
 /** `descriptorIdentityId`: the Home this entry's descriptor names. It counts for this entry's own sign-in and for no other entry. */
 type SavedEntry = Readonly<{ serverId: string; identityId: string | null; descriptorIdentityId: string | null }>;
 
-/** Who answered each address on the current connection; null when no Home is saved to compare, or the person signs in there. */
+/** Who answered each address on the current connection; null when the person signs in there. */
 const answered = new Map<string, string | null>();
 /** For each origin, the entries saved for every Home address on it, read once per connection. */
 const savedAddresses = new Map<string, ReadonlyMap<string, readonly SavedEntry[]>>();
-const comparing = new Map<string, Promise<ReadinessProbeResult>>();
+type Comparison = Readonly<{ result: Promise<ReadinessProbeResult>; startedAt: number; controller: AbortController }>;
+const comparing = new Map<string, Comparison>();
+const HOME_STAYED_SILENT = { status: 'server_unreachable', errorMessage: 'Home identity probe failed: timeout' } as const satisfies ReadinessProbeResult;
 type RetryLater = Extract<ReadinessProbeResult, { status: 'retry_later' }>;
 /** Until when a Home asked not to be asked again. A lost connection does not end this wait. */
 const announcedWaits = new Map<string, Readonly<{ readiness: RetryLater; until: number }>>();
@@ -61,6 +64,18 @@ export function forgetSavedHttpHomeAnswer(serverUrl: string): void {
   const address = readAddress(serverUrl);
   answered.delete(address);
   savedAddresses.delete(new URL(address).origin);
+}
+
+/**
+ * A pooled connection to this origin closed, so every Home address on it is asked again. A person who signs in there can
+ * take longer than an idle connection lives, so their Home stays accepted.
+ */
+export function forgetSavedHttpHomeAnswersAtOrigin(requestUrl: string): void {
+  const { origin } = new URL(readAddress(requestUrl));
+  for (const [address, identityId] of answered) {
+    if (identityId !== null && new URL(address).origin === origin) answered.delete(address);
+  }
+  savedAddresses.delete(origin);
 }
 
 function readAddresses(urls: readonly (string | undefined)[]): string[] {
@@ -170,40 +185,54 @@ export async function assertSavedHttpHomeAnswering(
   if (answered.get(address) === null) return;
   const entries = saved.get(address) ?? [];
   const identityIds = await selectIdentityIdsForSignIn(address, entries, options);
-  if (identityIds.length === 0) {
-    // Another entry here may still have a Home to compare.
-    if (entries.every(entry => !entry.identityId && !entry.descriptorIdentityId)) answered.set(address, null);
-    return;
-  }
+  if (identityIds.length === 0) return;
   const answering = answered.get(address);
-  if (answering === null || (answering && identityIds.includes(answering))) return;
+  if (answering && identityIds.includes(answering)) return;
+  options.signal?.throwIfAborted();
+  if (isSilentHome(address)) throw new SavedHttpHomeUnavailableError(HOME_STAYED_SILENT);
   const key = [address, ...identityIds].join('\0');
   let comparison = comparing.get(key);
   if (!comparison) {
-    comparison = import('@/api/connection/createLoopbackReadinessProbe')
-      .then(({ createLoopbackHomeIdentityProbe }) => createLoopbackHomeIdentityProbe({ serverUrl: address, savedServerIdentityIds: identityIds })())
-      .finally(() => { comparing.delete(key); });
+    const controller = new AbortController();
+    const result = import('@/api/connection/createLoopbackReadinessProbe')
+      .then(({ createLoopbackHomeIdentityProbe }) => createLoopbackHomeIdentityProbe({
+        serverUrl: address, savedServerIdentityIds: identityIds, signal: controller.signal })())
+      .finally(() => { if (comparing.get(key)?.result === result) comparing.delete(key); });
+    comparison = { result, startedAt: Date.now(), controller };
     comparing.set(key, comparison);
   }
-  const readiness = await withinCallerBudget(comparison, options);
+  const timeoutMs = resolveHomeAnswerTimeoutMs(options.timeoutMs);
+  const readiness = await withinCallerBudget(comparison, { signal: options.signal, timeoutMs });
+  if (readiness === HOME_STAYED_SILENT) recordSilentHome(address, timeoutMs);
   if (readiness.status !== 'ready') throw new SavedHttpHomeUnavailableError(readiness);
 }
 
-/** The caller's own cancellation and deadline end its wait; the shared comparison goes on for the others. */
-async function withinCallerBudget<T>(
-  shared: Promise<T>, options: Readonly<{ signal?: AbortSignal; timeoutMs?: number }>,
-): Promise<T> {
-  const signals = [...(options.signal ? [options.signal] : []), ...(options.timeoutMs ? [AbortSignal.timeout(options.timeoutMs)] : [])];
-  if (signals.length === 0) return await shared;
-  const budget = AbortSignal.any(signals);
-  budget.throwIfAborted();
+/** A command that ends must not stay open for a Home that accepted the connection and never answered. */
+export function endSavedHttpHomeComparisons(): void {
+  for (const { controller } of comparing.values()) controller.abort();
+  comparing.clear();
+}
+
+/**
+ * The caller's own cancellation and deadline end its wait; the shared comparison goes on for the others. The deadline
+ * counts from the start of the comparison, so a Home already silent for that long doesn't cost each request another wait.
+ */
+async function withinCallerBudget(
+  { result, startedAt }: Comparison, { signal, timeoutMs }: Readonly<{ signal?: AbortSignal; timeoutMs?: number }>,
+): Promise<ReadinessProbeResult> {
+  signal?.throwIfAborted();
+  if (!signal && !timeoutMs) return await result;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
   let stop = () => {};
   try {
-    return await Promise.race([shared, new Promise<never>((_resolve, reject) => {
-      stop = () => reject(budget.reason);
-      budget.addEventListener('abort', stop, { once: true });
+    return await Promise.race([result, new Promise<ReadinessProbeResult>((resolve, reject) => {
+      stop = () => reject(signal?.reason);
+      signal?.addEventListener('abort', stop, { once: true });
+      if (timeoutMs) deadline = setTimeout(() => resolve(HOME_STAYED_SILENT),
+        Math.max(0, startedAt + timeoutMs - Date.now()));
     })]);
   } finally {
-    budget.removeEventListener('abort', stop);
+    clearTimeout(deadline);
+    signal?.removeEventListener('abort', stop);
   }
 }

@@ -28,6 +28,7 @@ vi.mock('@/configuration', () => ({ configuration: {
     activeServerDir: '/private/tmp/happier-api-machine-reconnect-race/server',
     happyHomeDir: '/private/tmp/happier-api-machine-reconnect-race',
     installationIdentityFile: '',
+    readHomeClientCertificateForUrl: () => undefined,
     organizationPolicy: { status: 'absent' },
 } }));
 vi.mock('@/api/connection/createLoopbackReadinessProbe', () => ({ createLoopbackReadinessProbe: () => probeReadiness }));
@@ -217,6 +218,23 @@ describe('ApiMachineClient reconnect race handling', () => {
         expect(effect).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps what a plain Account sends to a Machine out of every log line', async () => {
+        const pair = await connectPair();
+        const manager = Reflect.get(pair.client, 'rpcHandlerManager') as RpcHandlerManager;
+        const effect = vi.fn(async () => ({ ok: true }));
+        manager.registerHandler('neutral.input', effect);
+        const params = await socketRpcCodec.encodeParams({ mode: 'plain' }, { data: 'typed-private-text' },
+            { method: 'machine-1:neutral.input', callId: '0123456789abcdef0123456789abcdef' });
+        expect(JSON.stringify(params)).toContain('typed-private-text');
+        const ack = vi.fn();
+        pair.first.trigger(SOCKET_RPC_EVENTS.REQUEST, { method: 'machine-1:neutral.input', params }, ack);
+        await vi.waitFor(() => expect(ack).toHaveBeenCalledTimes(1));
+        expect(effect).toHaveBeenCalledTimes(1);
+        const logged = JSON.stringify(Object.values(logger).flatMap(write => vi.mocked(write).mock.calls));
+        expect(logged).toContain('machine-1:neutral.input');
+        expect(logged).not.toContain('typed-private-text');
+    });
+
     it.each([
         ['transport close', { description: 'websocket connection closed', context: { code: 1006, reason: 'private peer text' } }, { closeCode: 1006 }],
         ['transport error', Object.assign(new Error('websocket error'), {
@@ -300,7 +318,8 @@ describe('ApiMachineClient reconnect race handling', () => {
         const captured = pair.client.captureMachineAdminAccess();
         await expect(captured.readPolicy()).resolves.toMatchObject({ mode: 'preauthorized' });
         const run = new AbortController();
-        const recovery = pair.client.admitTailnetMembershipReconnect({ signal: run.signal }, run.signal);
+        // Enrolled Workflow steps have a Run lifetime but no incoming RPC request.
+        const recovery = pair.client.admitTailnetMembershipReconnect({}, run.signal);
         if (!recovery) throw new Error('Expected an online Home connection');
         try {
             await expect(recovery.currentAdminAccess(run.signal)).resolves.toBeUndefined();
@@ -309,6 +328,21 @@ describe('ApiMachineClient reconnect race handling', () => {
             const current = await recovery.currentAdminAccess(run.signal);
             await expect(current?.readPolicy()).resolves.toMatchObject({ mode: 'preauthorized' });
         } finally { recovery.dispose(); }
+    });
+
+    it('surfaces an explicit Home metadata refusal after one publication attempt', async () => {
+        const before: MachineMetadata = { host: 'host', platform: 'linux', happyCliVersion: '0.3.0',
+            homeDir: '/home/ada', happyHomeDir: '/home/ada/.happier', happyLibDir: '/lib' };
+        const pair = await connectPair(undefined, before);
+        const answer = pair.first.emitWithAck.getMockImplementation();
+        pair.first.emitWithAck.mockImplementation(async (event, payload) => event === 'machine-update-metadata'
+            ? { result: 'error', message: 'Publication refused by Home' } : answer?.(event, payload));
+        vi.useFakeTimers();
+        const publication = pair.client.updateMachineMetadata(() => ({ ...before, displayName: 'wanted' }))
+            .catch((error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(pair.first.emitWithAck.mock.calls.filter(([event]) => event === 'machine-update-metadata')).toHaveLength(1);
+        expect(await publication).toMatchObject({ message: expect.stringContaining('Publication refused by Home') });
     });
 
     it.each(['lost before Home saved it', 'saved by Home, answer lost', 'changed by somebody else'] as const)(

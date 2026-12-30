@@ -103,7 +103,7 @@ const store = createSharedSubscriptionStore<
     subscribeRetirement: subscribeLocalServiceCredentialRetirement,
     subscribeRecovery: (input, recover) => {
         const unsubscribeChanges = subscribeLocalServicePublicPreviewChanges(input, () => recover(true));
-        const unsubscribeRecovery = subscribeMachineRpcRecovery({ ...input, expectedAccountId: input.accountId }, recover);
+        const unsubscribeRecovery = subscribeMachineRpcRecovery({ ...input, expectedAccountId: input.accountId }, () => recover(true));
         return () => { unsubscribeChanges(); unsubscribeRecovery(); };
     },
     beginRefresh: (state) => applyLocalServicePublicPreviewRefreshStarted(state),

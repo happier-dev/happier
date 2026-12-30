@@ -1,33 +1,47 @@
+import { WorkflowTurnPurposeV1Schema } from './workflowTurnPurposeV1.js';
+import { WorkflowStarterOriginV1Schema } from './workflowStarterOriginV1.js';
+import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1, WORKFLOW_REPOSITORY_SCHEDULE_REQUIRED_V1, WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } from './workflowDefinitionRefV1.js';
 import { installationKeyRefusedMessage, INSTALLATION_KEY_REFUSAL_CODES_V1 } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 import { HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE } from '../auth/hostedTermsAcceptance.js';
+import { reviewFixRequiresWorkspaceWritesMessageV1 } from '../reviews/reviewLaunchFailure.js';
 import { DiscussionWorkflowProducerV1Schema } from '../discussions/content.js';
-import { FILESYSTEM_WRITE_GUARD_ERROR_CODES } from '../actions/filesystemActionFamily.js';
-import { FilesystemEffectFailureDetailsV1Schema } from '../machines/filesystemFailure.js';
-import { WorkflowRepositoryDigestV1Schema, WorkflowRepositoryPathV1Schema, WorkflowRepositoryRefV1Schema } from './workflowDefinitionRefV1.js';
+import { FILESYSTEM_WRITE_GUARD_ERROR_CODES, FilesystemEffectFailureDetailsV1Schema } from '../machines/filesystemFailure.js';
+import { WorkflowListedRepositorySourceV1Schema, WorkflowRepositoryDigestV1Schema, WorkflowRepositoryPathV1Schema, WorkflowRepositoryRefV1Schema } from './workflowDefinitionRefV1.js';
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../account/encryptionMode.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { BrowserHttpOriginV1Schema } from '../browser/url.js';
+import { WorkflowAddressedReadingV1Schema, WorkflowCheckReadingV1Schema } from './workflowReadingV1.js';
 import { WorkflowTargetUnavailableReasonV1Schema } from './workflowTargetUnavailableReasonV1.js';
 import { WorkflowPaidWorkObservationV1Schema } from './workflowRunStorageV1.js';
 import { WorkflowDocumentParseFailureV1Schema } from './workflowDocumentSchemasV1.js';
+import { settlePublishedWorkflowStepImageReceipt } from './workflowResultFieldsV1.js';
 import { WorkflowSkippedReasonV1Schema } from './workflowSkippedReasonV1.js';
+import { HealthCheckAlertChannelV1Schema } from '../deployments/healthCheckSourceV1.js';
 export { WORKFLOW_SKIPPED_REASONS_V1, WorkflowSkippedReasonV1Schema, type WorkflowSkippedReasonV1 } from './workflowSkippedReasonV1.js';
 export { WorkflowTargetUnavailableReasonV1Schema, type WorkflowTargetUnavailableReasonV1,
   WorkflowTargetUnavailableDiagnosticV1Schema, type WorkflowTargetUnavailableDiagnosticV1 } from './workflowTargetUnavailableReasonV1.js';
 import { WorkflowDiscussionOriginV1Schema } from './workflowDestinationsV1.js';
 import { SessionMessageReplyOutcomeV1Schema } from '../sessions/messages/sessionMessageReplyV1.js';
 import { z } from '../zodRuntimePolicy.js';
-import { ActionCompletionStateV1Schema } from '../actions/actionCompletion.js';
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
+import { LeveledSettingDecisionSourceV1Schema } from '../teams/managedDefaults.js';
+import { ActionCompletionStateV1Schema, readActionCompletionPendingObservationCodeV1 } from '../actions/actionCompletion.js';
+import { ActionApprovalRequestCreatedResultSchema, ActionCurrentSessionScopeFailureDetailsV1Schema, ActionExecuteFailureSchema, ActionFailureCauseV1Schema, RequesterAccountMaterialUnavailableDetailsV1Schema, SAVED_CONTENT_AUTHORSHIP_REQUIRED, SavedContentAuthorshipDetailsV1Schema } from '../actions/actionExecutionResult.js';
+import { ReviewHumanErrorV1Schema } from '../reviews/reviewHumanV1.js';
 import { ActionOperationSnapshotV1Schema } from '../actions/operations/v1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, isReviewRecordStepActionIdV1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isReviewRecordStepActionIdV1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { readRecord } from '../inputs/inputRecords.js';
+import { MissingPresetSecretV1Schema } from '../providers/errors.js';
 import { AgentStartRefusalV1Schema } from '../account/settings/admitAgentStartV1.js';
 import { PQ_ACCOUNT_FOREIGN_MACHINE, PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 import { AGENT_START_REFUSAL_CODES_V1 } from '../account/settings/agentStartRefusalCodesV1.js';
+import { WorkflowInvocationPathV1Schema } from './workflowInvocationPathV1.js';
+export { WorkflowInvocationPathV1Schema, type WorkflowInvocationPathV1 } from './workflowInvocationPathV1.js';
 import { WorkflowDecimalV1Schema, type WorkflowDecimalV1 } from './workflowDecimalV1.js';
-import { PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE, WORKFLOW_PR_HEAD_UNAVAILABLE_V1, WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1, WorkflowOperationErrorCodeV1Schema, type WorkflowOperationErrorCodeV1 } from './workflowOperationErrorCodeV1.js';
+import { WORKFLOW_WORK_CAPACITY_RAISE_REFUSED_V1 } from '../sessions/work/workCapacityV1.js';
+import type { FeatureDecision } from '../features/decision.js';
+import { isWorkflowNotSetUpCodeV1, PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE, WORKFLOW_PR_HEAD_UNAVAILABLE_V1, WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1, WORKFLOW_TESTS_FAILED, WorkflowOperationErrorCodeV1Schema, type WorkflowOperationErrorCodeV1 } from './workflowOperationErrorCodeV1.js';
 import { LegacyAutomationWorkflowConversionReasonV1Schema } from '../automations/automationLegacyWorkflowConversionReasonV1.js';
 
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
@@ -43,6 +57,7 @@ import { ExecutionRunUsageV1Schema } from '../execution/runs/runPrimitives.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import {
+  WorkflowAcceptedInvocationAddressV1Schema,
   WorkflowArtifactRevisionV1Schema,
   WorkflowDefinitionIdV1Schema,
   WorkflowInvocationRecordIdSchema,
@@ -67,7 +82,15 @@ import {
   WorkflowWaitMetadataV1Schema,
   type WorkflowAcceptedStepExecutionSelectionV1,
 } from './workflowV1.js';
-import { WorkflowProjectTargetV1Schema, WorkflowWorkspaceProgressV1Schema, type WorkflowWorkspaceDescriptorV1 } from './workflowWorkspaceV1.js';
+import {
+  WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1,
+  WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1,
+  WORKFLOW_PROJECT_FILES_COPY_SOURCE_UNREADABLE_V1,
+  isWorkflowProjectFilesCopyRefusalV1,
+  WorkflowProjectTargetV1Schema,
+  WorkflowWorkspaceProgressV1Schema,
+  type WorkflowWorkspaceDescriptorV1,
+} from './workflowWorkspaceV1.js';
 import { ResolvedSessionProjectFilesV1Schema } from '../machines/machineIsolationV1.js';
 import { WorkflowDefinitionContentUnavailableReasonV1Schema } from './workflowDefinitionRefV1.js';
 import { ArtifactSavedByV1Schema } from '../artifacts/artifactBinaryV1.js';
@@ -76,6 +99,7 @@ import { SessionRuntimeIssueV1Schema } from '../sessions/control/runtimeIssueV1.
 import { StoredPluginJsonSchemaValueIssueSchema } from '../plugins/actions/jsonSchemaValidationIssue.js';
 
 export {
+  WorkflowAcceptedInvocationAddressV1Schema,
   WorkflowDefinitionIdV1Schema,
   WorkflowInvocationRecordIdSchema,
   WorkflowMachineIdV1Schema,
@@ -83,12 +107,6 @@ export {
 } from './workflowIdsV1.js';
 export { WorkflowDecimalV1Schema, type WorkflowDecimalV1 } from './workflowDecimalV1.js';
 
-/** Lookup addresses only: the publication owner reopens these under the admitted requester. */
-export const WorkflowAcceptedInvocationAddressV1Schema = z.strictObject({
-  runId: WorkflowRunIdV1Schema,
-  invocationRecordId: WorkflowInvocationRecordIdSchema,
-  invocationAttempt: WorkflowDecimalV1Schema,
-});
 export const WorkflowCanvasDiscussionSourceV1Schema = z.strictObject({
   result: WorkflowAcceptedInvocationAddressV1Schema,
   ordinal: z.array(z.number().check(z.int(), z.nonnegative())).check(z.minLength(1)),
@@ -144,6 +162,11 @@ export function isWorkflowDraftPublicationLifecycleV1(lifecycle: WorkflowInvocat
 export const WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1 = [
   'waiting_for_approval', 'needs_attention', 'waiting_for_review', 'outcome_uncertain',
 ] as const satisfies readonly WorkflowInvocationLifecycleV1[];
+
+export function isWorkflowInvocationInAttentionV1(row: { lifecycle: string; waitDateOnly?: boolean | null }): boolean {
+  return WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1.some(lifecycle => lifecycle === row.lifecycle)
+    && row.waitDateOnly !== true;
+}
 
 export const WorkflowControlV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('running') }),
@@ -238,9 +261,12 @@ export const WorkflowRunDestinationProgressV1Schema = lazyZodSchema(() => (<T ex
 })));
 export type WorkflowRunDestinationProgressV1 = z.infer<typeof WorkflowRunDestinationProgressV1Schema>;
 
+// Serialized Workflow Run content uses the enclosing HTTP request's body limit.
+export const WorkflowRunStoredEnvelopeStringSchema = lazyZodSchema(() => z.string().check(z.minLength(1)));
+
 export const WorkflowRunDestinationWriteV1Schema = lazyZodSchema(() => z.strictObject({
   ordinal: z.number().check(z.int(), z.nonnegative()),
-  contentEnvelope: z.string().check(z.minLength(1)),
+  contentEnvelope: WorkflowRunStoredEnvelopeStringSchema,
 }));
 export type WorkflowRunDestinationWriteV1 = z.infer<typeof WorkflowRunDestinationWriteV1Schema>;
 
@@ -279,14 +305,20 @@ export const WORKFLOW_RUN_MACHINE_HOURS_USED_V1 = 'workflow_machine_hours_used';
 /** Its cloud computer ended because it had existed as long as the person allowed. */
 export const WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1 = 'workflow_machine_time_limit';
 export type WorkflowRunMachineEndCodeV1 = typeof WORKFLOW_RUN_MACHINE_ENDED_V1
-  | typeof WORKFLOW_RUN_MACHINE_HOURS_USED_V1 | typeof WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1;
+  | typeof WORKFLOW_RUN_MACHINE_HOURS_USED_V1 | typeof WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1 | 'spend_limit_reached';
 
 export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
+  /** Public origin projected by the authorized starter-origin list. */
+  starterOrigin: z.optional(WorkflowStarterOriginV1Schema),
   /** Display-only attribution from this occurrence's opened, frozen accepted source. */
   sourceSavedBy: z.optional(ArtifactSavedByV1Schema),
+  /** Repository reference from the authorized list host's opened accepted source. */
+  sourceWorkflow: z.optional(WorkflowListedRepositorySourceV1Schema),
   startedBy: zMini.optional(zMini.nullable(WorkflowRunStartedByV1Schema)),
   stepProgress: z.optional(z.nullable(WorkflowRunStepProgressV1Schema)),
   stepProgressCurrentness: z.optional(z.nullable(WorkflowRunStepProgressCurrentnessV1Schema)),
+  answerRecording: z.optional(z.nullable(WorkflowAnswerRecordingV1Schema)),
+  outsideServiceOrigins: z.optional(z.nullable(z.array(BrowserHttpOriginV1Schema))),
   /** Opened root progress. Null clears the wait; omission supplies no root observation. */
   startWaitReason: z.optional(z.nullable(z.literal(WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1))),
   /** Authorized attention-list projection; null clears a hold, omission preserves a prior observation. */
@@ -295,6 +327,7 @@ export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
       // Existing review holds have no discriminator on the wire.
       kind: z.optional(z.literal('waiting_for_review')),
       invocationId: WorkflowInvocationRecordIdSchema,
+      attempt: z.optional(WorkflowDecimalV1Schema),
       label: z.string().check(z.minLength(1)),
       laneLabel: z.optional(z.string().check(z.minLength(1))),
     }),
@@ -306,6 +339,8 @@ export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
       sessionId: preservedBoundedNfcString(191, 'Session ids'),
     }),
   ]))),
+  /** A succeeded Run has a failed step in the Home's invocation index. */
+  hasFailedSteps: z.optional(z.literal(true)),
   /** Whether the accepted definition has cleanup handlers. Older Runs may omit this fact. */
   hasCleanup: z.optional(z.boolean()),
   /** Server-indexed current review holds; omission means the operation did not read the count. */
@@ -317,6 +352,8 @@ export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   /** Current server attention membership, combining the owner notice and genuine invocation holds. */
   attentionRequired: z.boolean(),
   failureUnseen: z.boolean(),
+  /** Owner-private timestamp of the current failed invocation of an interrupted manual Run. */
+  interruptedFailureAt: z.optional(z.string().check(z.iso.datetime())),
   invocationAttentionRequired: z.boolean(),
   /** Owner-private acknowledgement; non-owner projections redact it to null. */
   attentionSeenFailureAt: z.nullable(z.string().check(z.iso.datetime())),
@@ -328,6 +365,8 @@ export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   /** Retained Automation scope from the Run producer; null is Account scope, omission is unread. */
   automationScopeSessionId: zMini.optional(zMini.nullable(preservedBoundedNfcString(191, 'Session ids'))),
   state: WorkflowRunStateV1Schema,
+  /** Whether a worker ever claimed this cancelled schedule date. Older Homes may omit it. */
+  wasTaken: z.optional(z.boolean()),
   /** Typed reason when a Run settles in the `skipped` terminal state (e.g. `no_work`, `unchanged`, `overlap_coalesced`). */
   skippedReason: z.optional(z.nullable(WorkflowSkippedReasonV1Schema)),
   /** Optional concise human-readable summary recorded alongside a quiet `skipped` settlement. */
@@ -351,6 +390,11 @@ export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   finishedAt: z.nullable(z.string().check(z.iso.datetime())),
 }));
 export type WorkflowRunSummaryV1 = z.infer<typeof WorkflowRunSummaryV1Schema>;
+
+export function workflowRunPresentedFailureAt(summary: Pick<WorkflowRunSummaryV1, 'state' | 'finishedAt' | 'interruptedFailureAt'>): string | null {
+  if (summary.state === 'failed') return summary.finishedAt;
+  return summary.state === 'interrupted' ? summary.interruptedFailureAt ?? null : null;
+}
 
 /** Latest-started Run facts shared by Automation and selected-trigger summaries. */
 export const WorkflowRunLastStartedSummaryV1Schema = lazyZodSchema(() => z.strictObject({
@@ -376,6 +420,7 @@ export const WorkflowRunInvocationIndexV1Schema = lazyZodSchema(() => z.strictOb
   attempt: WorkflowDecimalV1Schema,
   contentRevision: WorkflowDecimalV1Schema,
   lifecycle: WorkflowInvocationLifecycleV1Schema,
+  waitDateOnly: z.optional(z.literal(true)),
   createdAt: z.string().check(z.iso.datetime()),
   updatedAt: z.string().check(z.iso.datetime()),
 }));
@@ -390,16 +435,6 @@ export const WorkflowInvocationFactResultV1Schema = lazyZodSchema(() => (<T exte
   })),
   rootProgressCommitted: z.optional(WorkflowRunInvocationIndexV1Schema),
 })));
-
-export const WorkflowInvocationPathV1Schema = lazyZodSchema(() => z.strictObject({
-  blockId: z.union([WorkflowBlockIdSchema, z.literal('$root')]),
-  scope: z.array(z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('branch'), blockId: WorkflowBlockIdSchema, branchId: WorkflowBlockIdSchema }),
-    z.strictObject({ kind: z.literal('iteration'), blockId: WorkflowBlockIdSchema, index: z.number().check(z.int(), z.nonnegative(), z.int()) }),
-    z.strictObject({ kind: z.literal('workflow'), blockId: WorkflowBlockIdSchema }),
-  ])),
-}));
-export type WorkflowInvocationPathV1 = z.infer<typeof WorkflowInvocationPathV1Schema>;
 
 const WorkflowExecutionCorrespondenceBaseV1Schema = lazyZodSchema(() => z.object({
   localInputId: preservedBoundedNfcString(191, 'Execution input local ids'),
@@ -437,9 +472,11 @@ export function areWorkflowRetainedRuntimeSelectionsEqualV1(
   const retainedSelection = WorkflowRetainedRuntimeSelectionV1Schema.safeParse(retained);
   const requestedSelection = WorkflowRetainedRuntimeSelectionV1Schema.safeParse(requested);
   if (!retainedSelection.success || !requestedSelection.success) return false;
+  // Whom the lead hears from is no runtime setting; the conversation keeps the choice it started with.
+  const { helperQuietReport: _retainedReport, ...retainedRuntime } = retainedSelection.data;
+  const { helperQuietReport: _requestedReport, ...requestedRuntime } = requestedSelection.data;
   try {
-    return createCanonicalJsonSigningInput(retainedSelection.data)
-      === createCanonicalJsonSigningInput(requestedSelection.data);
+    return createCanonicalJsonSigningInput(retainedRuntime) === createCanonicalJsonSigningInput(requestedRuntime);
   } catch {
     // Optional object members may be explicitly present as `undefined` in
     // process-local callers even though that is not strict JSON. Such a witness
@@ -476,6 +513,8 @@ export const WorkflowExecutionCorrespondenceV1Schema = lazyZodSchema(() => z.dis
     actionRequestId: preservedBoundedNfcString(191, 'Action request ids'),
     input: z.record(z.string(), StrictJsonValueSchema),
     canvasDiscussionCreation: zMini.optional(WorkflowCanvasDiscussionCreationV1Schema),
+    /** A public provider locator for a compact branch create whose reply may be lost. */
+    deploymentBranchProjectId: zMini.optional(z.string().check(z.minLength(1))),
     output: zMini.optional(ActionCompletionStateV1Schema.shape.output),
     awaitedRuns: zMini.optional(ActionCompletionStateV1Schema.shape.awaitedRuns),
     awaitedOperations: zMini.optional(ActionCompletionStateV1Schema.shape.awaitedOperations),
@@ -544,6 +583,7 @@ export const WorkflowLoopOutcomeV1Schema = lazyZodSchema(() => z.discriminatedUn
   z.strictObject({ kind: z.literal('decision'), value: z.string(), reason: z.optional(z.string()) }),
   z.strictObject({ kind: z.literal('stop_condition'), arm: z.optional(z.number().check(z.int(), z.nonnegative(), z.int())) }),
   z.strictObject({ kind: z.literal('exhausted'), rounds: z.number().check(z.int(), z.positive(), z.int()) }),
+  z.strictObject({ kind: z.literal('time_limit'), rounds: z.number().check(z.int(), z.nonnegative()) }),
 ]));
 export type WorkflowLoopOutcomeV1 = z.infer<typeof WorkflowLoopOutcomeV1Schema>;
 
@@ -625,8 +665,9 @@ export const WorkflowAuthoredInputV1Schema = lazyZodSchema(() => z.strictObject(
   document: WorkflowStepComposerDocumentSchema,
   input: z._default(z.array(StrictJsonValueSchema), []),
   imageInputs: z.optional(z.array(WorkflowArtifactImageInputV1Schema)),
-  /** Producer-rendered origin input, frozen atomically with its admitting correspondence. */
+  /** Exact producer-rendered input, reused on replay. The admitting lifecycle records its offer. */
   renderedText: z.optional(z.string()),
+  turnPurpose: z.optional(WorkflowTurnPurposeV1Schema),
 }));
 export type WorkflowAuthoredInputV1 = z.infer<typeof WorkflowAuthoredInputV1Schema>;
 
@@ -691,12 +732,16 @@ export const WorkflowResultProvenanceV1Schema = lazyZodSchema(() => z.record(Wor
   z.strictObject({ notificationCondition: WorkflowNotificationConditionV1Schema })));
 export type WorkflowResultProvenanceV1 = z.infer<typeof WorkflowResultProvenanceV1Schema>;
 
-/** Private cooldown observation carried by the latest retained successful trigger Run. */
+/** Private alert observation carried by the latest retained trigger Run with an observation. */
 export const WorkflowAlertConditionStateV1Schema = lazyZodSchema(() => z.strictObject({
   conditionFingerprint: z.string().check(z.minLength(1)),
   signal: z.enum(['active', 'recovered']),
   lastDeliveredAt: z.nullable(z.number().check(z.int(), z.nonnegative())),
   lastObservedPeriodTo: z.number().check(z.int(), z.nonnegative()),
+  consecutiveFailures: z.optional(z.number().check(z.int(), z.nonnegative())),
+  severeNotified: z.optional(z.literal(true)),
+  /** Chosen recipients reached by an active alarm, or recipients still owed a recovery notice after partial delivery. */
+  reachedDestinations: z.optional(z.array(HealthCheckAlertChannelV1Schema)),
 }));
 export type WorkflowAlertConditionStateV1 = z.infer<typeof WorkflowAlertConditionStateV1Schema>;
 export const WorkflowAlertConditionStatesV1Schema = lazyZodSchema(() => z.record(z.string().check(z.minLength(1)), WorkflowAlertConditionStateV1Schema));
@@ -734,6 +779,30 @@ export const WorkflowConversationUnavailableDetailsV1Schema = lazyZodSchema(() =
 }));
 export type WorkflowConversationUnavailableDetailsV1 = z.infer<typeof WorkflowConversationUnavailableDetailsV1Schema>;
 
+export const WorkflowReasonDetailsV1Schema = lazyZodSchema(() => z.union([
+  WorkflowConversationUnavailableDetailsV1Schema,
+  z.strictObject({
+    code: z.literal('provider_secret_missing'),
+    missingPresetSecret: MissingPresetSecretV1Schema,
+  }),
+]));
+export type WorkflowReasonDetailsV1 = z.infer<typeof WorkflowReasonDetailsV1Schema>;
+
+/** Managed Code runtime discovery failed before worker launch. */
+export const WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1 = 'workflow.code.runtime_probe';
+export const WORKFLOW_CODE_TIMEOUT_PHASE_V1 = 'workflow.code.timeout';
+export const WORKFLOW_CODE_TIMEOUT_BEFORE_POSSIBLE_REPLY_V1 = 'before_possible_reply';
+
+export const WorkflowAnswerRecordingV1Schema = lazyZodSchema(() => {
+  const count = z.number().check(z.int(), z.nonnegative());
+  return z.discriminatedUnion('status', [
+    z.strictObject({ status: z.literal('recording'), count }),
+    z.strictObject({ status: z.literal('saved'), count, serviceId: z.string(), file: z.string() }),
+    z.strictObject({ status: z.literal('unsaved'), count, errorCode: z.string() }),
+  ]);
+});
+export type WorkflowAnswerRecordingV1 = z.infer<typeof WorkflowAnswerRecordingV1Schema>;
+
 export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('happier.workflow-progress.v1'),
   invocationPath: WorkflowInvocationPathV1Schema,
@@ -743,10 +812,13 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   stepProgress: z.optional(WorkflowRunStepProgressV1Schema),
   /** Authenticated ordered destination rows stored separately from this root envelope. */
   destinationSnapshotDigest: z.optional(z.string().check(z.regex(/^[0-9a-f]{64}$/))),
+  answerRecording: z.optional(WorkflowAnswerRecordingV1Schema),
+  outsideServiceOrigins: z.optional(z.array(BrowserHttpOriginV1Schema)),
   /** Evaluated Notify me conditions keyed by the exact physical result, retained only on the mutable root. */
   resultProvenance: z.optional(WorkflowResultProvenanceV1Schema),
   /** Private condition state copied from the preceding retained successful Run and updated on this root. */
   alertConditionStates: z.optional(WorkflowAlertConditionStatesV1Schema),
+  checkReading: z.optional(WorkflowCheckReadingV1Schema),
   container: z.optional(WorkflowContainerProgressV1Schema),
   /** Producer-observed occurrence timing; review holds remain open and later content writes do not move a terminal finish. */
   timing: z.optional(z.strictObject({ startedAt: z.string().check(z.iso.datetime()), finishedAt: z.optional(z.string().check(z.iso.datetime())) })),
@@ -758,6 +830,8 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   discussionReplyTo: z.optional(WorkflowDiscussionOriginV1Schema),
   validationIssues: z.optional(WorkflowResultValidationIssuesV1Schema),
   result: zMini.optional(StrictJsonValueSchema),
+  /** Exact host settlement evidence, independent of authored or reviewed result JSON. */
+  reading: z.optional(WorkflowAddressedReadingV1Schema),
   /** Original admitted Session input outcome; selected/reviewed result text stays independent. */
   replyOutcome: z.optional(SessionMessageReplyOutcomeV1Schema),
   review: z.optional(WorkflowReviewV1Schema),
@@ -786,7 +860,7 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   workspace: zMini.optional(WorkflowWorkspaceProgressV1Schema),
   reason: z.optional(z.strictObject({ code: z.string().check(z.minLength(1)), message: z.optional(z.string()),
     failureCause: z.optional(ActionFailureCauseV1Schema),
-    details: z.optional(WorkflowConversationUnavailableDetailsV1Schema),
+    details: z.optional(WorkflowReasonDetailsV1Schema),
     /** Exact failed input's source-owned issue; no issue or reset is inferred. */
     runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema) })),
   previousAttemptRecordId: zMini.optional(WorkflowInvocationRecordIdSchema),
@@ -801,6 +875,12 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   if (value.observedAgentTurns !== undefined && !isRoot) {
     context.addIssue({ code: 'custom', path: ['observedAgentTurns'], message: 'Agent turn count belongs to the root frame' });
   }
+  if (value.outsideServiceOrigins !== undefined && !isRoot) {
+    context.addIssue({ code: 'custom', path: ['outsideServiceOrigins'], message: 'Outside service origins belong to the root frame' });
+  }
+  if (value.answerRecording !== undefined && !isRoot) {
+    context.addIssue({ code: 'custom', path: ['answerRecording'], message: 'Answer recording belongs to the root frame' });
+  }
   if (value.resultProvenance !== undefined && !isRoot) {
     context.addIssue({ code: "custom", path: ['resultProvenance'],
       message: 'Result condition provenance belongs only to the root frame' });
@@ -808,6 +888,10 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   if (value.alertConditionStates !== undefined && !isRoot) {
     context.addIssue({ code: 'custom', path: ['alertConditionStates'],
       message: 'Alert condition state belongs only to the root frame' });
+  }
+  if (value.checkReading !== undefined && !isRoot) {
+    context.addIssue({ code: 'custom', path: ['checkReading'],
+      message: 'A check reading belongs only to the root frame' });
   }
   if (value.stepProgress !== undefined && !isRoot) {
     context.addIssue({ code: "custom", path: ['stepProgress'],
@@ -844,6 +928,56 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   }
 })));
 export type WorkflowProgressEnvelopeV1 = z.infer<typeof WorkflowProgressEnvelopeV1Schema>;
+
+/** A skipped dated Wait preserves its sealed content. Its lifecycle records the date outcome. */
+export function workflowWaitDateSettlementReasonV1(
+  lifecycle: WorkflowInvocationLifecycleV1,
+  wait: WorkflowProgressEnvelopeV1['wait'],
+): 'wait_date_reached' | 'wait_expired' | undefined {
+  if (lifecycle === 'skipped' && wait?.waitEndsAt !== undefined) {
+    return wait.dateOnly ? 'wait_date_reached' : 'wait_expired';
+  }
+}
+
+export const WorkflowTestOutcomeV1Schema = lazyZodSchema(() => z.enum([
+  'passed', 'flaky', 'failed', 'not_set_up', 'skipped', 'not_run',
+]));
+export type WorkflowTestOutcomeV1 = z.infer<typeof WorkflowTestOutcomeV1Schema>;
+
+type WorkflowTestAttempt = Readonly<{
+  index: Pick<WorkflowRunInvocationIndexV1, 'lifecycle'>;
+  progress: Pick<WorkflowProgressEnvelopeV1, 'reason'>;
+}>;
+
+/** Attempts belong to one logical test occurrence, including its loop coordinates. */
+export function readWorkflowTestSettlementV1<T extends WorkflowTestAttempt>(
+  attempts: readonly T[], settledRun?: Pick<WorkflowRunSummaryV1, 'errorCode'>,
+): Readonly<{ current?: T; outcome?: WorkflowTestOutcomeV1; errorCode?: string }> {
+  const current = attempts.find(({ index }) => index.lifecycle !== 'superseded');
+  const runError = settledRun?.errorCode ?? undefined;
+  if (!current) return { outcome: 'not_run', errorCode: runError };
+  switch (current.index.lifecycle) {
+    case 'completed': {
+      // Supersession updates the public lifecycle and retains the sealed test result.
+      const flaky = attempts.some(({ index, progress }) =>
+        (index.lifecycle === 'failed' || index.lifecycle === 'superseded')
+        && progress.reason?.code === WORKFLOW_TESTS_FAILED);
+      return { current, outcome: flaky ? 'flaky' : 'passed' };
+    }
+    case 'failed': {
+      const errorCode = runError ?? current.progress.reason?.code;
+      return { current, errorCode, outcome: isWorkflowNotSetUpCodeV1(errorCode) ? 'not_set_up' : 'failed' };
+    }
+    case 'skipped': return { current, outcome: 'skipped' };
+    default: return { current, errorCode: runError };
+  }
+}
+
+export function readWorkflowTestOutcomeV1(
+  attempts: readonly WorkflowTestAttempt[], settledRun?: Pick<WorkflowRunSummaryV1, 'errorCode'>,
+): WorkflowTestOutcomeV1 | undefined {
+  return readWorkflowTestSettlementV1(attempts, settledRun).outcome;
+}
 
 /** Workspace exposed by an authored reference to an exact producer invocation. */
 export function readWorkflowWorkspaceReferenceDescriptorV1(
@@ -922,6 +1056,12 @@ export function classifyWorkflowHoldV1(row: Readonly<{
   return row.progress.review?.decision?.kind === 'generate' ? 'generate' : 'awaiting_person';
 }
 
+/** The person's kept decision answers a hold. The Home-readable lifecycle alone doesn't: it may read completed without one. */
+export function isWorkflowHoldAnsweredV1(review: WorkflowProgressEnvelopeV1['review']): boolean {
+  const kind = review?.decision?.kind;
+  return kind === 'use_result' || kind === 'withdraw';
+}
+
 /** The Action result or the retained startup operation identifies the Ask it is waiting on. */
 export function readWorkflowInvocationActionApprovalV1(execution: WorkflowProgressEnvelopeV1['execution']) {
   if (execution?.kind !== 'action') return null;
@@ -962,14 +1102,19 @@ export function classifyWorkflowReviewEntryV1(params: Readonly<{
   return 'not_required';
 }
 
-/** Observation-owned fields only. Review transitions exclusively replace existing result/reason. */
+/** Observation-owned fields only. Review transitions own edits to the answer. */
 export const WorkflowInvocationFactV1Schema = lazyZodSchema(() => z.strictObject({
+  reading: z.optional(WorkflowAddressedReadingV1Schema),
   discussionReplyTo: z.optional(WorkflowDiscussionOriginV1Schema),
   wait: z.optional(WorkflowWaitMetadataV1Schema),
+  answerRecording: z.optional(WorkflowAnswerRecordingV1Schema),
+  outsideServiceOrigins: z.optional(z.array(BrowserHttpOriginV1Schema)),
   resultProvenance: z.optional(WorkflowResultProvenanceV1Schema),
   alertConditionStates: z.optional(WorkflowAlertConditionStatesV1Schema),
+  checkReading: z.optional(WorkflowCheckReadingV1Schema),
   validationIssues: z.optional(WorkflowResultValidationIssuesV1Schema),
   result: zMini.optional(StrictJsonValueSchema),
+  observedStepImageCount: z.optional(z.number().check(z.int(), z.nonnegative())),
   replyOutcome: z.optional(SessionMessageReplyOutcomeV1Schema),
   resultContract: zMini.optional(StrictJsonValueSchema),
   usage: z.optional(WorkflowUsageV1Schema),
@@ -978,7 +1123,7 @@ export const WorkflowInvocationFactV1Schema = lazyZodSchema(() => z.strictObject
   reasonMessage: z.optional(z.string()),
   observedAgentTurns: z.optional(z.number().check(z.int(), z.nonnegative())),
   failureCause: z.optional(ActionFailureCauseV1Schema),
-  reasonDetails: z.optional(WorkflowConversationUnavailableDetailsV1Schema),
+  reasonDetails: z.optional(WorkflowReasonDetailsV1Schema),
   runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema),
   sessionPermissionPending: z.optional(z.boolean()),
   execution: z.optional(WorkflowExecutionCorrespondenceV1Schema),
@@ -993,6 +1138,8 @@ export const WorkflowInvocationFactV1Schema = lazyZodSchema(() => z.strictObject
 }));
 export type WorkflowInvocationFactV1 = z.infer<typeof WorkflowInvocationFactV1Schema>;
 
+export const WORKFLOW_SESSION_QUOTA_WAIT_REASON = 'usage_limit_recovery_waiting';
+
 export function applyWorkflowInvocationFactV1(
   currentProgress: WorkflowProgressEnvelopeV1,
   fact: WorkflowInvocationFactV1,
@@ -1003,14 +1150,23 @@ export function applyWorkflowInvocationFactV1(
   }>,
 ): WorkflowProgressEnvelopeV1 {
   const owned = WorkflowInvocationFactV1Schema.parse(fact);
-  const { result, reason, reasonMessage, reasonDetails, failureCause, runtimeIssueV1, sharedConversationInvocationRecordId, workspace, resultProvenance, alertConditionStates, ...fields } = owned;
+  const { result, reading, observedStepImageCount, reason, reasonMessage, reasonDetails, failureCause, runtimeIssueV1, sharedConversationInvocationRecordId, workspace, resultProvenance, alertConditionStates, checkReading, ...fields } = owned;
   // An approval hold is provisional: it ends when the approved work goes on (a Code step runs again before it
   // settles) or settles, so that work's own outcome is what stays recorded. Other retained reasons stay immutable.
   const retiresApprovalHold = observation?.previousLifecycle === 'waiting_for_approval'
     && (observation.lifecycle === 'running' || observation.lifecycle === 'completed' || observation.lifecycle === 'failed'
       || observation.lifecycle === 'skipped' || observation.lifecycle === 'outcome_uncertain')
     && currentProgress.reason?.code === 'approval_required';
-  const failureReason = (retiresApprovalHold ? undefined : currentProgress.reason) ?? (reason === undefined ? undefined : {
+  const retiresQuotaWait = observation !== undefined && observation.lifecycle !== 'running'
+    && currentProgress.reason?.code === WORKFLOW_SESSION_QUOTA_WAIT_REASON;
+  const retiresRunObservation = observation?.previousLifecycle === 'needs_attention'
+    && (observation.lifecycle !== 'needs_attention' || reason !== undefined)
+    && currentProgress.execution?.kind === 'action' && currentProgress.execution.awaitedRuns?.length
+    && currentProgress.reason !== undefined
+    && readActionCompletionPendingObservationCodeV1(currentProgress.execution.output) === currentProgress.reason.code;
+  const retiresReason = retiresApprovalHold || retiresQuotaWait || retiresRunObservation;
+  const retainedReason = retiresReason ? undefined : currentProgress.reason;
+  const failureReason = retainedReason ?? (reason === undefined ? undefined : {
     code: reason, ...(reasonMessage !== undefined ? { message: reasonMessage } : {}),
     ...(reasonDetails !== undefined ? { details: reasonDetails } : {}),
     ...(failureCause !== undefined ? { failureCause } : {}),
@@ -1025,19 +1181,30 @@ export function applyWorkflowInvocationFactV1(
     ? { startedAt: observedAt } : undefined);
   const terminal = observation && (observation.lifecycle === 'completed' || observation.lifecycle === 'failed' || observation.lifecycle === 'cancelled');
   const wasTerminal = observation && (observation.previousLifecycle === 'completed' || observation.previousLifecycle === 'failed' || observation.previousLifecycle === 'cancelled');
+  const hostLostDuringDetachedInput = observation?.lifecycle === 'failed'
+    && currentProgress.blockKind === 'step' && reason === 'execution_run_host_lost'
+    && (owned.execution ?? currentProgress.execution)?.kind === 'detached_run';
+  const committedResult = currentProgress.result === undefined ? result
+    : result !== undefined && observedStepImageCount !== undefined && currentProgress.blockKind === 'step'
+      && currentProgress.review?.resultSource?.kind === 'published'
+      ? settlePublishedWorkflowStepImageReceipt(currentProgress.result, observedStepImageCount)
+      : currentProgress.result;
   const { reason: _retiredReason, ...withoutReason } = currentProgress;
   return WorkflowProgressEnvelopeV1Schema.parse({
-    ...(retiresApprovalHold ? withoutReason : currentProgress), ...definedFields,
+    ...(retiresReason ? withoutReason : currentProgress), ...definedFields,
+    ...(hostLostDuringDetachedInput ? { uncertainPriorEffects: { activity: 'stopped' } } : {}),
     ...(observation && observation.lifecycle !== 'waiting_for_approval' && currentProgress.sessionPermissionPending
       ? { sessionPermissionPending: false } : {}),
     ...(timing ? { timing: { ...timing, ...(observedAt !== undefined && terminal && !wasTerminal && timing.finishedAt === undefined
       ? { finishedAt: observedAt } : {}) } } : {}),
     ...(resultProvenance !== undefined ? { resultProvenance: mergeWorkflowResultProvenanceV1(currentProgress.resultProvenance, resultProvenance) } : {}),
     ...(alertConditionStates !== undefined ? { alertConditionStates: { ...currentProgress.alertConditionStates, ...alertConditionStates } } : {}),
-    ...(currentProgress.result === undefined && result !== undefined ? { result } : {}),
+    ...(currentProgress.checkReading === undefined && checkReading !== undefined ? { checkReading } : {}),
+    ...(committedResult !== undefined ? { result: committedResult } : {}),
+    ...(currentProgress.reading === undefined && reading !== undefined ? { reading } : {}),
     ...(failureReason ? { reason: { ...failureReason,
       ...(failureReason.failureCause === undefined && failureCause !== undefined ? { failureCause } : {}),
-      ...(currentProgress.reason?.runtimeIssueV1 === undefined && runtimeIssueV1 !== undefined ? { runtimeIssueV1 } : {}) } } : {}),
+      ...(retainedReason?.runtimeIssueV1 === undefined && runtimeIssueV1 !== undefined ? { runtimeIssueV1 } : {}) } } : {}),
     ...(sharedConversationInvocationRecordId !== undefined ? { sharedConversationInvocationRecordId: {
       ...currentProgress.sharedConversationInvocationRecordId, ...sharedConversationInvocationRecordId,
     } } : {}),
@@ -1045,8 +1212,16 @@ export function applyWorkflowInvocationFactV1(
   });
 }
 
+export const WorkflowPullRequestPublicationDiagnosticV1Schema = lazyZodSchema(() => z.strictObject({
+  phase: z.enum(['source', 'pending']),
+  code: z.string().check(z.regex(/^[a-zA-Z][a-zA-Z0-9_]{0,127}$/)),
+}));
+export type WorkflowPullRequestPublicationDiagnosticV1 = z.infer<typeof WorkflowPullRequestPublicationDiagnosticV1Schema>;
+
 export const WorkflowCheckpointEnvelopeV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('happier.workflow-checkpoint.v1'),
+  pullRequestPublication: z.optional(WorkflowPullRequestPublicationDiagnosticV1Schema),
+  workCapacityShareV1: z.optional(z.number().check(z.int(), z.nonnegative())),
   /** The chosen Project's clone recipe retained before the Run's configured Sandbox is acquired. */
   runSandboxProjectFiles: z.optional(ResolvedSessionProjectFilesV1Schema),
   /** Final panel's agreed reviewed tree, present only on succeeded review Runs. */
@@ -1116,6 +1291,9 @@ export {
   AUTOMATION_EVENT_WATCHER_NOT_CURRENT,
   AUTOMATION_EVENT_WATCHER_NOT_OWNED,
   WORKFLOW_STEP_PREPARATION_FAILED,
+  WORKFLOW_NOT_SET_UP,
+  WORKFLOW_TESTS_FAILED,
+  isWorkflowNotSetUpCodeV1,
   WORKFLOW_PR_HEAD_UNAVAILABLE_V1,
   WORKFLOW_OPERATION_ERROR_CODES_V1,
   WorkflowOperationErrorCodeV1Schema,
@@ -1123,6 +1301,38 @@ export {
 } from './workflowOperationErrorCodeV1.js';
 
 export const WORKFLOW_RUN_RECIPIENT_KEY_NEXT_STEP_V1 = 'restore_account_recipient_then_start_new_run';
+
+export const WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_PROBLEM_COPY_V1 = {
+  key: 'workflows.problem.projectFilesCopyUnavailable',
+  text: 'This run couldn’t bring the folder with Copy once. Choose Git clone, or choose No folder to run with no files.',
+} as const;
+export const WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_PROBLEM_COPY_V1 = {
+  key: 'workflows.problem.projectFilesCopySourceOffline',
+  text: 'Copy once couldn’t bring the folder because the source computer is offline. Switch it on before running again.',
+} as const;
+
+export const WORKFLOW_PROJECT_FILES_COPY_SOURCE_UNREADABLE_PROBLEM_COPY_V1 = {
+  key: 'workflows.problem.projectFilesCopySourceUnreadable',
+  text: 'Copy once couldn’t read the source folder. Check that the folder is still there and readable on the source computer before running again.',
+} as const;
+
+const workflowProjectFilesCopyProblemCopy = {
+  [WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1]: WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_PROBLEM_COPY_V1,
+  [WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1]: WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_PROBLEM_COPY_V1,
+  [WORKFLOW_PROJECT_FILES_COPY_SOURCE_UNREADABLE_V1]: WORKFLOW_PROJECT_FILES_COPY_SOURCE_UNREADABLE_PROBLEM_COPY_V1,
+  machines_unreachable: {
+    key: 'workspaceSync.error.machinesUnreachable',
+    text: 'These machines can’t reach each other, even through this Home’s relay. Check that no firewall or VPN blocks either one, then try again.',
+  },
+  machines_unreachable_no_relay: {
+    key: 'workspaceSync.error.machinesUnreachableNoRelay',
+    text: 'These machines can’t reach each other. Connect both to the same network, or ask the person who runs this Home to allow a relay. Then try again.',
+  },
+} as const;
+
+export function readWorkflowProjectFilesCopyProblemCopyV1(code: string | undefined) {
+  return isWorkflowProjectFilesCopyRefusalV1(code) ? workflowProjectFilesCopyProblemCopy[code] : undefined;
+}
 
 // The same closed meaning selects localized app copy and the Action's plain-text explanation.
 export const AUTOMATION_ASSIGNMENT_REQUIRED = 'automation_assignment_required';
@@ -1137,10 +1347,11 @@ const workflowProblemCopy = {
   subtreeDenied: { key: 'workflows.problem.subtreeDenied', text: "An agent can only start work in its own session or in sessions it leads." },
   roleTargetUnavailable: { key: 'workflows.problem.roleTargetUnavailable', text: "The selected Role is unavailable. Choose an available Role." },
   rolePolicyUnenforceable: { key: 'errors.rolePolicyUnenforceable', text: "This Agent can’t be limited to reading files. Choose another Agent." },
+  reviewFixRequiresWorkspaceWrites: { key: 'workflows.problem.reviewFixRequiresWorkspaceWrites', text: reviewFixRequiresWorkspaceWritesMessageV1 },
   roleRunsAsMismatch: { key: 'workflows.problem.roleRunsAsMismatch', text: "This role runs in a way this step cannot use. Choose another role or change how the step runs." },
   policyDeniedField: { key: 'workflows.problem.policyDeniedField', text: "Your agent settings do not allow the requested setting for work an agent starts." },
   permissionExceedsCeiling: { key: 'workflows.problem.permissionExceedsCeiling', text: "This needs more permission than the agent that started it has." },
-  workDepthExceeded: { key: 'workflows.problem.workDepthExceeded', text: "This would go deeper than your delegation limit. Do it in this session, or raise the limit in Settings › Delegation." },
+  workDepthExceeded: { key: 'workflows.problem.workDepthExceeded', text: "This would go deeper than your delegation limit. Do it in this session, or raise the limit in Settings › Subagents › Work depth." },
   definitionExceedsAuthority: { key: 'workflows.problem.definitionExceedsAuthority', text: "An agent can’t save or start a workflow that may do more than the agent itself. Save or start it yourself, or give the agent a wider permission mode." },
   needsRepair: { key: 'workflows.problem.needsRepair', text: "This workflow has settings that need repairing before it can run." },
   targetUnavailable: { key: 'workflows.problem.targetUnavailable', text: "The machine or agent needed here isn’t available right now." },
@@ -1179,6 +1390,10 @@ const workflowProblemCopy = {
     text: 'This event has no recorded pull request head commit. Trigger the workflow again from a pull request lifecycle event.' },
   placementCannotReadPrivateSessionPreset: { key: 'workflows.problem.placementCannotReadPrivateSessionPreset',
     text: 'Choose a Machine that can open the private Session preset used in this Workflow.' },
+  placementCannotCreateDeploymentEnvironment: { key: 'workflows.problem.placementCannotCreateDeploymentEnvironment',
+    text: 'A new app can only be set up on your own computer. Deploying an existing one works here.' },
+  placementRequiresOwnComputer: { key: 'workflows.problem.placementRequiresOwnComputer',
+    text: 'This step needs your own computer. Start the Workflow from there.' },
   placementCannotUseProvider: { key: 'workflows.problem.placementCannotUseProvider',
     text: "This step uses a model from a provider that can't be used on this computer. In the provider's settings, turn it on for this computer or for all computers, or choose another model for the step. A gateway can't be used on a computer that is made only for the workflow, because its accounts don't go along." },
   placementCannotOpenSetupSecrets: { key: 'workflows.problem.placementCannotOpenSetupSecrets',
@@ -1209,11 +1424,12 @@ const workflowProblemCopy = {
   armRenewalRequired: { key: 'workflows.triggers.custody.refusals.rearmRequired', text: "This workflow’s unattended access is out of date. Save the trigger again to renew it." },
   armControllerOnlineRequired: { key: 'workflows.triggers.custody.refusals.controllerOnlineRequired', text: "The computer that runs this workflow must be online to set up unattended runs. Open Happier on it, then save again." },
   notTurnedOff: { key: 'workflows.triggers.custody.refusals.notTurnedOff', text: "Your change wasn’t saved. This Home no longer starts this workflow, but the service that would run it hasn’t confirmed yet that it’s off. Try again." },
-  installedAppRequired: { key: 'workflows.triggers.custody.refusals.installedAppRequired', text: "Only the Happier app on your phone or tablet can renew this workflow’s unattended access. Open this trigger there and save it again." },
+  installedAppRequired: { key: 'workflows.triggers.custody.refusals.installedAppRequired', text: "Only the Happier app on your phone or computer can renew this workflow’s unattended access. Open this trigger there and save it again." },
   brokerChanged: { key: 'workflows.triggers.custody.refusals.brokerChanged', text: "This Home now uses a different key to run encrypted workflows, so your permission was turned off and nothing was sent. If the person who runs this Home changed it, allow it again." },
   brokerNotSetUp: { key: 'workflows.triggers.custody.refusals.brokerNotSetUp', text: "This Home isn’t set up to start a cloud computer for this workflow, so nothing was saved. Choose one of your own computers, or ask the person who runs this Home." },
   brokerUnavailable: { key: 'workflows.triggers.custody.refusals.brokerUnavailable', text: "The service that starts this cloud computer didn’t confirm the workflow, so nothing was saved. Try again. If it happens again, the person who runs this Home may need to update that service." },
-  presetManagedByOtherMember: { key: 'workflows.triggers.custody.refusals.presetManagedByOtherMember', text: "Another member’s computer creates the computers for this preset, so it can’t start scheduled workflows for you. Choose your own preset or another computer." },
+  presetManagedByOtherMember: { key: 'workflows.triggers.custody.refusals.presetManagedByOtherMember', text: "Another member’s computer creates the computers for this preset, so it can’t start workflows for you. Make your own in Where, or choose another computer." },
+  homeSignInAddressMissing: { key: 'managedMachines.creation.homeSignInAddressAdministrator', text: "Ask this Home’s administrator to set a public address under Administration > Reach." },
   homeNotGuestReachable: { key: 'managedMachines.creation.homeNotGuestReachable', text: "The new machine can’t reach this Home. Check the Home address, DNS, network routes, and firewall access from the new machine, then try again." },
   hostedEscrowNotEnabled: { key: 'workflows.triggers.custody.refusals.hostedEscrowNotEnabled', text: "Your account doesn’t let this Home hold encrypted workflows, so this one can’t run while you’re away. Nothing was sent." },
   hostedEscrowUnavailable: { key: 'workflows.triggers.custody.refusals.hostedEscrowUnavailable', text: "Happier couldn’t check whether your account lets this Home hold encrypted workflows. Nothing was sent. Try again." },
@@ -1222,6 +1438,7 @@ const workflowProblemCopy = {
 } as const;
 
 export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
+  feature_disabled: { key: 'automationPages.gate.serverTitle', text: 'Workflows are off on this Home' },
   approval_required: workflowProblemCopy.approvalWantedBody,
   approval_stale: workflowProblemCopy.approvalWantedBody,
   workflow_requester_confirmation_required: workflowProblemCopy.approvalWantedBody,
@@ -1231,11 +1448,13 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   subtree_denied: workflowProblemCopy.subtreeDenied,
   role_target_unavailable: workflowProblemCopy.roleTargetUnavailable,
   role_policy_unenforceable: workflowProblemCopy.rolePolicyUnenforceable,
+  review_fix_requires_workspace_writes: workflowProblemCopy.reviewFixRequiresWorkspaceWrites,
   role_runs_as_mismatch: workflowProblemCopy.roleRunsAsMismatch,
   policy_denied_field: workflowProblemCopy.policyDeniedField,
   machine_reach_denied: workflowProblemCopy.policyDeniedField,
   permission_exceeds_ceiling: workflowProblemCopy.permissionExceedsCeiling,
   work_depth_exceeded: workflowProblemCopy.workDepthExceeded,
+  work_capacity_exhausted: { key: 'workflows.problem.workCapacityExhausted', text: 'All places for workers are taken. Try again when one is free.' },
   definition_exceeds_authority: workflowProblemCopy.definitionExceedsAuthority,
   invalid_input: workflowProblemCopy.needsRepair,
   missing_reference: workflowProblemCopy.needsRepair,
@@ -1277,10 +1496,13 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   encryption_setup_required: workflowProblemCopy.encryptionBody,
   waiting_for_keys: workflowProblemCopy.keysBody,
   storage_unavailable: workflowProblemCopy.storageBody,
+  broker_operation_unavailable: workflowProblemCopy.generic,
   source_unavailable: workflowProblemCopy.sourceUnavailable,
   [PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE]: workflowProblemCopy.projectFilesCloneSourceUnavailable,
   placement_requires_session_machine: workflowProblemCopy.placementRequiresSessionMachine,
   placement_cannot_read_private_session_preset: workflowProblemCopy.placementCannotReadPrivateSessionPreset,
+  placement_cannot_create_deployment_environment: workflowProblemCopy.placementCannotCreateDeploymentEnvironment,
+  placement_requires_own_computer: workflowProblemCopy.placementRequiresOwnComputer,
   placement_cannot_use_provider: workflowProblemCopy.placementCannotUseProvider,
   placement_cannot_open_setup_secrets: workflowProblemCopy.placementCannotOpenSetupSecrets,
   placement_cannot_install_setup_apps: workflowProblemCopy.placementCannotInstallSetupApps,
@@ -1300,10 +1522,20 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   automation_broker_not_set_up: workflowProblemCopy.brokerNotSetUp,
   placement_preset_managed_by_other_member: workflowProblemCopy.presetManagedByOtherMember,
   home_not_guest_reachable: workflowProblemCopy.homeNotGuestReachable,
+  home_sign_in_address_missing: workflowProblemCopy.homeSignInAddressMissing,
   automation_hosted_escrow_not_enabled: workflowProblemCopy.hostedEscrowNotEnabled,
   automation_hosted_escrow_unavailable: workflowProblemCopy.hostedEscrowUnavailable,
   automation_hosted_escrow_not_supported: workflowProblemCopy.hostedEscrowNotSupported,
   hosted_sql_concurrency_unavailable: workflowProblemCopy.hostedSqlUnavailable,
+  workflow_not_set_up: { key: 'workflows.problem.testNotSetUp', text: 'The test setup failed.' },
+  workflow_tests_failed: { key: 'workflows.problem.testsFailed', text: 'One or more tests failed.' },
+  browser_check_not_met: { key: 'workflows.problem.browserCheckNotMet', text: 'The page did not match the browser check.' },
+  browser_request_rules_unsupported: { key: 'workflows.problem.testNotSetUp', text: 'The test setup failed.' },
+  browser_request_unanswered: { key: 'workflows.problem.testNotSetUp', text: 'The test setup failed.' },
+  project_environment_binding_unavailable: { key: 'workflows.problem.testNotSetUp', text: 'The test setup failed.' },
+  test_inbox_service_missing: { key: 'workflows.problem.testNotSetUp', text: 'The test setup failed.' },
+  test_inbox_service_unavailable: { key: 'workflows.problem.testNotSetUp', text: 'The test setup failed.' },
+  test_inbox_invalid_pattern: { key: 'workflows.problem.testNotSetUp', text: 'The test setup failed.' },
 } as const satisfies Record<WorkflowOperationErrorCodeV1, { key: string; text: string }>;
 
 const workflowSelectionProblemCopy = {
@@ -1350,6 +1582,12 @@ export function readWorkflowOperationProblemCopyV1(code: WorkflowOperationErrorC
     && details.reason === 'credential_not_current') {
     return workflowProblemCopy.credentialNotCurrent;
   }
+  if (code === 'target_unavailable' && details && typeof details === 'object'
+    && 'reason' in details && details.reason === 'workspace_unavailable'
+    && 'errorCode' in details && typeof details.errorCode === 'string') {
+    const copy = readWorkflowProjectFilesCopyProblemCopyV1(details.errorCode);
+    if (copy) return copy;
+  }
   return WORKFLOW_OPERATION_PROBLEM_COPY_V1[code];
 }
 
@@ -1371,8 +1609,16 @@ export const WorkflowTargetUnavailableDetailsV1Schema = lazyZodSchema(() => z.st
   blockId: zMini.optional(WorkflowBlockIdSchema), agentId: z.optional(z.string().check(z.minLength(1))),
   errorCode: z.optional(z.string().check(z.minLength(1))),
   platformReason: z.optional(z.enum(['os', 'arch'])),
+  settingSource: z.optional(LeveledSettingDecisionSourceV1Schema),
+  issues: z.optional(z.array(WorkflowValidationIssueV1Schema)),
 }));
 export type WorkflowTargetUnavailableDetailsV1 = z.infer<typeof WorkflowTargetUnavailableDetailsV1Schema>;
+
+/** Project ordinary start details onto the content-free Workflow refusal shape. */
+export function readActionStartTargetUnavailableDetailsV1(input: unknown): WorkflowTargetUnavailableDetailsV1 | undefined {
+  const { name: _name, ...details } = readRecord(input);
+  return WorkflowTargetUnavailableDetailsV1Schema.safeParse(details).data;
+}
 
 const WorkflowContentNeedsSessionMachineV1Schema = lazyZodSchema(() => z.strictObject({
   code: z.literal('placement_requires_session_machine'), blockId: WorkflowBlockIdSchema,
@@ -1380,24 +1626,62 @@ const WorkflowContentNeedsSessionMachineV1Schema = lazyZodSchema(() => z.strictO
 const WorkflowPrivatePresetUnavailableV1Schema = lazyZodSchema(() => z.strictObject({
   code: z.literal('placement_cannot_read_private_session_preset'), blockId: WorkflowBlockIdSchema,
 }));
+const WorkflowDeploymentEnvironmentCreateUnavailableV1Schema = lazyZodSchema(() => z.strictObject({
+  code: z.literal('placement_cannot_create_deployment_environment'), blockId: WorkflowBlockIdSchema,
+}));
+const WorkflowNeedsOwnComputerV1Schema = lazyZodSchema(() => z.strictObject({
+  code: z.literal('placement_requires_own_computer'), blockId: WorkflowBlockIdSchema,
+}));
 const WorkflowProviderUnavailableV1Schema = lazyZodSchema(() => z.strictObject({
   code: z.literal('placement_cannot_use_provider'), blockId: WorkflowBlockIdSchema,
 }));
 export type WorkflowSessionContentPlacementRefusalV1 = z.infer<typeof WorkflowContentNeedsSessionMachineV1Schema>
-  | z.infer<typeof WorkflowPrivatePresetUnavailableV1Schema>;
+  | z.infer<typeof WorkflowPrivatePresetUnavailableV1Schema>
+  | z.infer<typeof WorkflowDeploymentEnvironmentCreateUnavailableV1Schema>
+  | z.infer<typeof WorkflowNeedsOwnComputerV1Schema>;
+
+/** Why an Account can't receive a Workflow result. */
+export const WorkflowRecipientKeyUnavailableDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  reason: z.union([AccountRecipientEnvelopeUnavailableReasonSchema, z.literal('update_required')]),
+}));
+
+const WorkflowHomeDisabledDetailsV1Schema = lazyZodSchema(() => z.strictObject({ featureId: z.literal('workflows') }));
+export const WORKFLOW_HOME_DISABLED_DETAILS_V1 = { featureId: 'workflows' } as const;
+
+export function projectWorkflowHomeDisabledActionFailureV1(decision: FeatureDecision | null | undefined) {
+  if (decision?.featureId !== 'workflows' || decision.blockedBy !== 'server' || decision.blockerCode !== 'feature_disabled') return undefined;
+  return { ok: false, errorCode: decision.blockerCode, error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.feature_disabled.text,
+    details: WORKFLOW_HOME_DISABLED_DETAILS_V1, effectAttempted: false } as const;
+}
 
 /** Closed semantic failure returned by the Workflow Action family dependency. */
+const WorkflowReviewFixRequiresWorkspaceWritesV1Schema = lazyZodSchema(() => z.strictObject({
+  code: z.literal('review_fix_requires_workspace_writes'), blockId: WorkflowBlockIdSchema,
+}));
+export type WorkflowReviewFixRequiresWorkspaceWritesV1 = z.infer<typeof WorkflowReviewFixRequiresWorkspaceWritesV1Schema>;
+
 export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   // Public Action metadata survives every Workflow consumer; semantic details
   // remain closed by the owning variant below.
   const envelope = z.omit(ActionExecuteFailureSchema, { errorCode: true, details: true });
   return z.discriminatedUnion('errorCode', [
   z.extend(envelope, {
+    errorCode: z.literal('feature_disabled'),
+    details: WorkflowHomeDisabledDetailsV1Schema,
+  }),
+  z.extend(envelope, {
     errorCode: z.enum(INSTALLATION_KEY_REFUSAL_CODES_V1),
     details: z.object({ machineId: z.string(), recovery: z.literal('restart_daemon') }),
   }),
   z.extend(envelope, {
-    errorCode: z.literal('cancelled'),
+    errorCode: z.enum(['cancelled', 'server_unreachable', 'plugin_account_execution_artifact_unavailable', 'session_data_key_unavailable']),
+  }),
+  z.extend(envelope, {
+    errorCode: z.literal('permission_denied'),
+  }),
+  z.extend(envelope, {
+    errorCode: z.literal('review_not_found'),
+    details: z.optional(z.extend(ReviewHumanErrorV1Schema, { error: z.literal('review_not_found') })),
   }),
   z.extend(envelope, {
     errorCode: z.literal('client_required'),
@@ -1414,7 +1698,18 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
     details: z.strictObject({ name: z.string(), reason: z.string() }),
   }),
   z.extend(envelope, {
+    errorCode: z.literal('requester_account_material_unavailable'),
+    details: z.optional(z.union([
+      RequesterAccountMaterialUnavailableDetailsV1Schema,
+      z.strictObject({ blockId: WorkflowBlockIdSchema, blockTitle: z.optional(z.string()), actionId: ActionIdSchema }),
+    ])),
+  }),
+  z.extend(envelope, {
     errorCode: z.literal('artifact_encryption_material_unavailable'),
+  }),
+  z.extend(envelope, {
+    errorCode: z.literal(SAVED_CONTENT_AUTHORSHIP_REQUIRED),
+    details: z.optional(SavedContentAuthorshipDetailsV1Schema),
   }),
   z.extend(envelope, {
     errorCode: z.literal('workflow_http_error'),
@@ -1426,7 +1721,7 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   }),
   z.extend(envelope, {
     errorCode: z.literal('recipient_key_unavailable'),
-    details: z.optional(z.strictObject({ reason: AccountRecipientEnvelopeUnavailableReasonSchema })),
+    details: z.optional(WorkflowRecipientKeyUnavailableDetailsV1Schema),
   }),
   z.extend(envelope, {
     errorCode: z.literal('content_unavailable'),
@@ -1450,7 +1745,17 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
     errorCode: z.literal('target_unavailable'),
     // Admission policy refusals retain their canonical ORC contract. Concrete
     // machine availability refusals use the Workflow owner's diagnostic facts.
-    details: z.optional(z.union([WorkflowTargetUnavailableDetailsV1Schema, AgentStartRefusalV1Schema])),
+    details: z.optional(z.union([WorkflowTargetUnavailableDetailsV1Schema, AgentStartRefusalV1Schema, ActionCurrentSessionScopeFailureDetailsV1Schema])),
+  }),
+  z.extend(envelope, {
+    errorCode: z.literal('role_policy_unenforceable'),
+    details: z.optional(z.strictObject({ code: z.literal('role_policy_unenforceable'),
+      blockId: z.optional(WorkflowBlockIdSchema), field: z.optional(z.string()) })),
+  }),
+  z.extend(envelope, {
+    errorCode: WorkflowReviewFixRequiresWorkspaceWritesV1Schema.shape.code,
+    effectAttempted: z.optional(z.literal(false)),
+    details: WorkflowReviewFixRequiresWorkspaceWritesV1Schema,
   }),
   z.extend(envelope, {
     errorCode: WorkflowContentNeedsSessionMachineV1Schema.shape.code,
@@ -1459,6 +1764,14 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   z.extend(envelope, {
     errorCode: WorkflowPrivatePresetUnavailableV1Schema.shape.code,
     details: z.optional(WorkflowPrivatePresetUnavailableV1Schema),
+  }),
+  z.extend(envelope, {
+    errorCode: WorkflowDeploymentEnvironmentCreateUnavailableV1Schema.shape.code,
+    details: z.optional(WorkflowDeploymentEnvironmentCreateUnavailableV1Schema),
+  }),
+  z.extend(envelope, {
+    errorCode: WorkflowNeedsOwnComputerV1Schema.shape.code,
+    details: z.optional(WorkflowNeedsOwnComputerV1Schema),
   }),
   z.extend(envelope, {
     errorCode: WorkflowProviderUnavailableV1Schema.shape.code,
@@ -1475,7 +1788,9 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
         'session_trigger_scope_required', 'session_trigger_kind_unsupported', 'session_trigger_source_mismatch', 'session_trigger_project_mismatch', 'session_trigger_current_turn_requires_session',
         'trigger_definition_envelope_not_allowed', 'legacy_conversion_review_invalid',
         'workflow_trigger_target_mismatch', 'workflow_trigger_placement_mismatch', 'inline_trigger_team_not_allowed', AUTOMATION_ASSIGNMENT_REQUIRED,
-        'workflow_schedule_sharing_conflict', 'trigger_approval_profile_choice_required', 'trigger_stranger_choice_required'])])), blockId: zMini.optional(WorkflowBlockIdSchema),
+        WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1, WORKFLOW_REPOSITORY_SCHEDULE_REQUIRED_V1, WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1,
+        'workflow_schedule_sharing_conflict', 'trigger_approval_profile_choice_required', 'trigger_stranger_choice_required',
+        'conflicting_locator_proposals'])])), blockId: zMini.optional(WorkflowBlockIdSchema),
       scheduleSharing: z.optional(z.enum(['personal', 'already_shared', 'another_environment', 'incompatible_placement'])),
       issues: z.optional(z.array(z.union([WorkflowValidationIssueV1Schema, z.strictObject({
         code: z.enum(['unknown_block_id', 'invalid_target']), path: z.tuple([z.literal('ops'), z.number().check(z.int(), z.nonnegative())]),
@@ -1485,6 +1800,10 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   z.extend(envelope, {
     errorCode: z.literal('legacy_conversion_unsupported'),
     details: z.strictObject({ reason: LegacyAutomationWorkflowConversionReasonV1Schema }),
+  }),
+  z.extend(envelope, {
+    errorCode: z.literal('ineligible_state'),
+    details: z.optional(z.strictObject({ reason: z.literal(WORKFLOW_WORK_CAPACITY_RAISE_REFUSED_V1) })),
   }),
   z.extend(envelope, {
     errorCode: z.literal('currentness_conflict'),
@@ -1501,7 +1820,12 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
     details: z.strictObject({ runId: WorkflowRunIdV1Schema }),
   }),
   z.extend(envelope, {
-    errorCode: z.enum([...WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1, PQ_ACCOUNT_FOREIGN_MACHINE]),
+    errorCode: z.literal('source_unavailable'),
+    details: z.optional(z.strictObject({ workflow: WorkflowRepositoryRefV1Schema, path: WorkflowRepositoryPathV1Schema })),
+  }),
+  z.extend(envelope, {
+    errorCode: z.enum([...WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1, PQ_ACCOUNT_FOREIGN_MACHINE,
+      'action_forbidden', 'credential_scope_denied']),
   }),
   ]);
 });

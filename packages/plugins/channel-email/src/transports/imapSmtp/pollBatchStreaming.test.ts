@@ -410,6 +410,41 @@ describe('IMAP single-connection streaming poll', () => {
     expect(imap.control.listMessages('INBOX').every((m) => !m.flags.includes('\\Seen'))).toBe(true);
   }, 30_000);
 
+  it('advances past unsupported identifiers in a streamed mailbox', async () => {
+    const baseline = await invokePoll(null);
+    if (baseline.kind !== 'checkpointOnly') throw new Error('Expected baseline');
+    const supportedId = `<${'a'.repeat(498)}@example.com>`;
+    const unsupportedId = `<${'a'.repeat(499)}@example.com>`;
+    const longId = `<${'a'.repeat(501)}@example.com>`;
+    for (const raw of [
+      validMail('first'),
+      Buffer.from(validMail('supported').toString('utf8').replace('<supported@example.com>', supportedId)),
+      Buffer.from(validMail('unsupported').toString('utf8').replace('<unsupported@example.com>', unsupportedId)),
+      Buffer.from(validMail('unsupported-references').toString('utf8').replace('References: <root@example.com>', `References: ${longId}`)),
+      Buffer.from(validMail('unsupported-reply').toString('utf8').replace('References: <root@example.com>', `In-Reply-To: ${longId}`)),
+      validMail('last'),
+    ]) {
+      imap.control.addMessage('INBOX', { raw, internaldate: new Date(1_792_000_001_000) });
+    }
+
+    const result = await invokePoll(baseline.checkpointAfterBatch);
+    if (result.kind !== 'batch') throw new Error('Expected batch');
+    expect(result.observations.map(entry => entry.observation)).toMatchObject([
+      { kind: 'fullText', observation: { message: { id: '<first@example.com>' } } },
+      { kind: 'fullText', observation: { message: { id: supportedId } } },
+      { kind: 'routableNonAdmission', reason: 'unsupportedContent', shell: { endpoint: { id: '<root@example.com>' } } },
+      { kind: 'routableNonAdmission', reason: 'unsupportedContent' },
+      { kind: 'routableNonAdmission', reason: 'unsupportedContent' },
+      { kind: 'fullText', observation: { message: { id: '<last@example.com>' } } },
+    ]);
+    expect(result.checkpointAfterBatch).toEqual({
+      uidValidity: String(imap.control.getMailbox('INBOX').uidvalidity), lastUid: 6,
+    });
+    await expect(invokePoll(result.checkpointAfterBatch)).resolves.toMatchObject({
+      kind: 'checkpointOnly', checkpointAfterBatch: result.checkpointAfterBatch,
+    });
+  }, 30_000);
+
   it('marks nothing as read and does not advance checkpoint when the IMAP connection drops mid-poll', async () => {
     const baseline = await invokePoll(null);
     if (baseline.kind !== 'checkpointOnly') throw new Error('Expected baseline');

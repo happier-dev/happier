@@ -72,7 +72,7 @@ const HOSTS = {
     prefix: 'project-capabilities.skills',
     section: 'project-capabilities',
     title: () => t('capabilities.scopeSection.title'),
-    render: () => <ProjectCapabilitiesSection projectKey="invoice-client" projectName="Invoice client" teamName={null} testID="project-capabilities" />,
+    render: (serverId: string) => <ProjectCapabilitiesSection serverId={serverId} projectKey="invoice-client" projectName="Invoice client" teamName={null} testID="project-capabilities" />,
   },
 } as const;
 
@@ -86,7 +86,7 @@ async function openSection(kind: keyof typeof HOSTS, width: number) {
   document.body.appendChild(container);
   root = createRoot(container);
   await act(async () => root!.render(
-    <View style={{ width, height: 900 }}><ItemList pageColumn="wide">{render()}</ItemList></View>,
+    <View style={{ width, height: 900 }}><ItemList pageColumn="wide">{render(home.home.id)}</ItemList></View>,
   ));
   const title = readTitle();
   /** The page as a browser lays it out, with the section title's text edge and the same gutter at the column's other end. */

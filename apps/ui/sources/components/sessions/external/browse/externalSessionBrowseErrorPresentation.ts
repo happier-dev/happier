@@ -41,6 +41,9 @@ export function resolveExternalSessionBrowseRpcErrorMessage(
         case 'agent_timeout':
             return t('externalSessions.browseAgentTimedOut');
         case 'agent_error':
+            return options?.agentError === 'opencode_managed_server_unhealthy'
+                ? t('projects.deployments.overviewStatus.serviceUnhealthy', { name: 'OpenCode' })
+                : agentFailed();
         case 'JSONL_RECORD_TOO_LARGE':
             return agentFailed();
         case 'agent_format_unsupported':

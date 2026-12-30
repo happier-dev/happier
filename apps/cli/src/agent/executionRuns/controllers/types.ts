@@ -75,6 +75,7 @@ export type ExecutionRunBackendController = {
   /** Stable identity for this exact controller lifetime, including resume replacements. */
   controllerOccurrenceId: string;
   backend: ExecutionRunHostRuntime;
+  reviewProgress?: import('@happier-dev/protocol').ExecutionRunPublicState['reviewProgress'];
   recoveryWait?: Readonly<{
     turnId: string;
     display: NonNullable<import('@happier-dev/protocol').ExecutionRunPublicState['usageLimitRecovery']>;
@@ -96,6 +97,7 @@ export type ExecutionRunBackendController = {
   turnCount: number;
   turnEpoch: number;
   turnInFlight: boolean;
+  nativeRuntimeActivity?: 'active';
   /** A child borrowing this retained conversation holds this controller's turn until settlement. */
   delegatedTurn?: Readonly<{ admission: Promise<string | null>; settled: Promise<void> }>;
   /** Native evidence for the current and most recently settled input turn, never a history ledger. */
@@ -144,6 +146,7 @@ export type ExecutionRunBackendController = {
   /** Follow-up preparation for this bounded profile and its live Session input attachment. */
   boundedInput?: {
     prepareNextTurn: import('@/agent/runtime/bridges/executionRun/executionRunTypes').PrepareBoundedExecutionRunInput;
+    keepFinishedAnswer(): void;
     attachment?: import('@/agent/runtime/bridges/executionRun/executionRunTypes').RetainedRunSessionInputAttachment;
   };
   lastMarkerWriteAtMs: number;
@@ -156,6 +159,9 @@ export type ExecutionRunBackendController = {
   releaseSessionInputAttachment?: () => Promise<void>;
   failureSignal?: ExecutionRunControllerFailureSignal;
   pendingHostBarrier?: Promise<void>;
+  hasUnsettledSessionInput?: () => boolean;
+  wakePendingSessionInput?: () => void;
+  settleToolTranscript?: (reason: 'cancelled' | 'failed') => void;
   /** Child job completion is part of bounded settlement. Stop still drains only publication. */
   heldChildJobs?: import('./heldChildJobs').ExecutionRunHeldChildJobs;
   /** The Agent is still taking this direct turn's input; a later message waits for its answer. */
@@ -195,6 +201,7 @@ export type ExecutionRunBackendController = {
   }>;
   /** Aborted when Stop or the daemon's end waits only until a finished answer is stored here. */
   homeDeliveryWait?: AbortController;
+  stopReportPublication?: () => void;
   terminalMarkerWritePromise?: Promise<void>;
   settlementPromise?: Promise<void>;
   terminalPromise: Promise<void>;
@@ -218,6 +225,7 @@ export type ExecutionRunVoiceAgentController = {
   voiceAgentId: string;
   cancelled: boolean;
   lastMarkerWriteAtMs: number;
+  stopReportPublication?: () => void;
   terminalMarkerWritePromise?: Promise<void>;
   settlementPromise?: Promise<void>;
   terminalPromise: Promise<void>;

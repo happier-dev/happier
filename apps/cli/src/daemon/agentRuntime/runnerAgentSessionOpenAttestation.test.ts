@@ -15,6 +15,7 @@ import {
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { requestHostedStop } from '@/daemon/spawn/startupLaunchCancellation';
 import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
+import { createSessionRunnerRespawnManager } from '@/daemon/processSupervision/sessionRunnerRespawn';
 
 function createFixture() {
   const runner = {
@@ -59,6 +60,38 @@ function createFixture() {
 }
 
 describe('runner-owned Agent session-open attestation', () => {
+  it('settles a refused initial broker open without launching another runner', async () => {
+    vi.useFakeTimers();
+    try {
+      const { tracked, runner, binding } = createFixture();
+      tracked.spawnOptions = { directory: '/child' };
+      const spawnSession = vi.fn(async () => ({ type: 'success' as const }));
+      const onRespawnTerminal = vi.fn();
+      const manager = createSessionRunnerRespawnManager({
+        enabled: true, maxRestarts: null, baseDelayMs: 50, maxDelayMs: 50, jitterMs: 0,
+        isSessionAlreadyRunning: () => false, spawnSession, onRespawnTerminal,
+        random: () => 0, logDebug: () => {}, logWarn: () => {},
+      });
+      const recorded = await recordTrackedRunnerAgentSessionOpenAttestation({
+        tracked, runner, retainedAgent: binding,
+        request: { kind: 'create', sessionId: 'session-child', cwd: '/child' },
+        phase: 'refused', failure: { phase: 'agent_runtime_open', code: 'broker_unavailable' },
+        providerSessionId: null, updateMarker: async () => true,
+      });
+      expect(recorded).toMatchObject({ failure: { code: 'broker_unavailable' } });
+
+      const disposition = manager.handleUnexpectedExit(tracked, { reason: 'process-exit', code: 1, signal: null });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(spawnSession).not.toHaveBeenCalled();
+      expect(disposition).toBe('terminal');
+      expect(onRespawnTerminal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        sessionId: 'session-child', reason: 'startup_operation_failed',
+      }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('gives only the exact opened Agent descriptor to the private writer and keeps it out of the marker', async () => {
     const { tracked, runner, binding } = createFixture();
     const updateMarker = vi.fn(async () => true);

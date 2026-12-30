@@ -1,6 +1,5 @@
 import { isHomeCredentialCurrent } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { AccountRemoteAlertPolicyV1 } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
-import { tracking } from '@/track';
 import { hasReleasedThemeProfileMigrationInput, migrateReleasedThemeProfiles, type WithThemeProfileLibrary } from './themeProfileMigration';
 import { runAccountSettingsMutation } from './accountSettingsMutationOrder';
 import { applySettings, settingsParse, type Settings } from '@/sync/domains/settings/settings';
@@ -41,6 +40,7 @@ import { getStorage as getSessionOrganizationStorage } from '@/sync/domains/stat
 import {
     loadAccountSettings,
     loadPendingAccountSettings,
+    readPendingAccountSettingsChoices,
 } from '@/sync/domains/state/accountSettingsPersistence';
 import { areAccountSettingsJsonValuesEqual } from '@/sync/domains/settings/accountSettingsStructuralEquality';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -70,7 +70,6 @@ import {
     readRemoteAlertPolicyStatusHeader,
     type AccountSettingsBaselineContent,
 } from './accountSettingsBaseline';
-import { applyCrashReportsOptOut } from '@/utils/system/sentry';
 import { emitAccountSettingChangedEvents } from '@/track/settingsAnalytics/emitSettingChangedEvent';
 import type { SettingsAnalyticsSource } from '@/track/settingsAnalytics/types';
 import {
@@ -89,6 +88,7 @@ import {
 } from './writeback/accountSettingsRawDeltaMerge';
 import { areAccountSettingsRawObjectsEqual } from './writeback/accountSettingsRawEquality';
 import { confirmAccountSettingsHead, readRetainedAccountSettingsRawSnapshot, retainAccountSettingsRawSnapshot } from './accountSettingsRawSnapshot';
+import { deriveAccountRemoteAlertPolicyV1 } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import { createRemoteAlertPolicyWriteback } from './writeback/remoteAlertPolicyWriteback';
 import { ACCOUNT_SETTINGS_WRITE_ATTEMPTS, accountSettingsDocumentRefused, isAccountSettingsDocumentRefused, postAccountSettingsV2 } from './writeback/postAccountSettingsV2';
 import { assertUiAccountEncryptionModeAllowed } from '@/sync/domains/settings/clientEncryptionRequirement';
@@ -238,6 +238,12 @@ export type SyncSettingsParams<TOneShotMutationValue = never> = {
         expectedProfileTransferRevision?: number | 'absent';
         /** Replay a deterministic field-level intent against the latest CAS winner. */
         rebaseOnConflict?: boolean;
+        /** Pure, idempotent intent whose presence in readback is sufficient for success. */
+        readbackIntent?: (raw: Readonly<Record<string, unknown>>) => Record<string, unknown> | Promise<Record<string, unknown>>;
+        /** The person's own direct edit, reportable only after the Home accepts it. */
+        analyticsSource?: SettingsAnalyticsSource;
+        /** The explicit Refresh intent and the observed policy version for Homes without status headers. */
+        repairRemoteAlertPolicy?: Readonly<{ observedStaleVersion: number }>;
         /** Runs before issuance, after canonical normalization, at each CAS candidate. */
         capture?: (transition: AccountSettingsMutationCapture) => unknown;
         mutate: (
@@ -262,6 +268,9 @@ export type SyncSettingsParams<TOneShotMutationValue = never> = {
         }>) => Promise<OneShotAccountSettingsPreparedCommitResult>;
     }>;
 };
+
+/** The version at which the Home confirmed an "off" this device then had no room to store as accepted. */
+const confirmedVersionByScope = new Map<string, number | null>();
 
 export function syncSettings<TOneShotMutationValue>(
     params: SyncSettingsParams<TOneShotMutationValue> & Required<Pick<SyncSettingsParams<TOneShotMutationValue>, 'oneShotServerSettingsMutation'>>,
@@ -341,7 +350,8 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
     let lastVersionMismatch: { expectedVersion: number; currentVersion: number; pendingKeys: string[] } | null = null;
     const pendingAccountSettings = stripReadOnlyAccountSettingsDelta(stripLocalOnlyAccountSettings(pendingSettings)) as Record<string, unknown>;
     const pendingLegacySessionOrganizationSettings = pickMigratedSessionOrganizationSettings(pendingAccountSettings);
-    const pendingServerSettings = stripMigratedSessionOrganizationSettings(pendingAccountSettings) as Partial<Settings>;
+    let pendingServerSettings = stripMigratedSessionOrganizationSettings(pendingAccountSettings) as Partial<Settings>;
+    let submittedChoices = readWaitingChoices();
     let legacySessionOrganizationImportCompletedThisRun = false;
 
     if (params.accountSettingsMutation && params.oneShotServerSettingsMutation) {
@@ -415,6 +425,10 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         };
     }
 
+    function readWaitingChoices(): Readonly<Record<string, unknown>> {
+        return settingsScope ? readPendingAccountSettingsChoices(settingsScope) : {};
+    }
+
     function loadPendingSettingsForCapturedScope(): Partial<Settings> {
         if (params.getPendingSettings) return params.getPendingSettings();
         // Pre-auth/bootstrap calls may not have a captured account scope yet. Authenticated
@@ -423,24 +437,12 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
     }
 
     function applySettingsForCapturedScope(nextSettings: Settings, nextVersion: number,
-        remoteAlertPolicyStatus?: AccountSettingsBaselineContent['remoteAlertPolicyStatus']): void {
+        remoteAlertPolicyStatus?: AccountSettingsBaselineContent['remoteAlertPolicyStatus'], pendingSettings?: Partial<Settings>): boolean {
         if (settingsScope) {
-            storage.getState().applySettingsForScope(settingsScope, nextSettings, nextVersion, remoteAlertPolicyStatus);
-            return;
+            return storage.getState().applySettingsForScope(settingsScope, nextSettings, nextVersion, remoteAlertPolicyStatus, pendingSettings);
         }
         storage.getState().applySettings(nextSettings, nextVersion, remoteAlertPolicyStatus);
-    }
-
-    function applyActiveSettingsSideEffects(): void {
-        if (!isSettingsScopeActive()) return;
-        // The store may reject an older acknowledgement or publish a newer
-        // update synchronously. Privacy effects follow its accepted projection,
-        // never the incoming document that merely attempted to replace it.
-        const nextSettings = storage.getState().settings;
-        if (tracking) {
-            nextSettings.analyticsOptOut ? tracking.optOut() : tracking.optIn();
-        }
-        applyCrashReportsOptOut(nextSettings.crashReportsOptOut);
+        return true;
     }
 
     /** The envelope and its cipher format are opened at the read seam; the write loop reads only the document. */
@@ -567,6 +569,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         return {
             api: data.currentContent !== undefined ? 'v2' : 'v1',
             version: newer?.version ?? data.currentVersion,
+            remoteAlertPolicyStatus: newer ? undefined : data.remoteAlertPolicyStatus,
             raw: migrated.raw,
             serverIdentityKeysChanged: migrated.changed,
         };
@@ -662,13 +665,17 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         return { content: { t: 'encrypted', c: ciphertext }, v1Settings: ciphertext, sealedRaw };
     }
 
-    function applyRawSettingsProjection(params: {
+    type AcceptedSettingsProjection = Readonly<{
         raw: Record<string, unknown> | null;
         version: number;
+        /** Defaults to everything still waiting for this Account. */
         remainingPendingSettings?: Partial<Settings>;
         remoteAlertPolicyStatus?: AccountSettingsBaselineContent['remoteAlertPolicyStatus'];
         remoteAlertPolicyWriteSupported?: true;
-    }): Settings {
+    }>;
+
+    /** `stored` is false if this device could not store them. */
+    function applyRawSettingsProjection(params: AcceptedSettingsProjection): { settings: Settings; stored: boolean } {
         if (settingsScope) retainAccountSettingsRawSnapshot(
             settingsScope, params.version, params.raw, params.remoteAlertPolicyWriteSupported,
         );
@@ -681,71 +688,98 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                 settingsSecretsReadKeys,
                 localSettings: loadSettingsForCapturedScope().settings,
             });
-        const remainingServerPending = stripMigratedSessionOrganizationSettings(
-            stripLocalOnlyAccountSettings(params.remainingPendingSettings ?? {}) as Record<string, unknown>,
-        ) as Partial<Settings>;
-        const mergedWithPending = Object.keys(remainingServerPending).length > 0
-            ? applySettings(parsedSettings, remainingServerPending)
-            : parsedSettings;
-        const nextSettings = mergedWithPending;
-        applySettingsForCapturedScope(nextSettings, params.version, params.remoteAlertPolicyStatus);
-        applyActiveSettingsSideEffects();
-        return nextSettings;
+        const stored = applySettingsForCapturedScope(parsedSettings, params.version, params.remoteAlertPolicyStatus,
+            params.remainingPendingSettings ?? loadPendingSettingsForCapturedScope());
+        return { settings: parsedSettings, stored };
     }
 
     async function recoverOneShotOutcomeUnknown(
         lastKnownSettingsVersion: number,
+        attempt?: Readonly<{ value: TOneShotMutationValue }>,
     ): Promise<OneShotAccountSettingsMutationResult<TOneShotMutationValue>> {
+        let safeSnapshotVersion: number | undefined;
         try {
-            // The POST may have committed even though its acknowledgement was
-            // lost. Re-enter the existing canonical reader once; never replay
-            // the one-shot callback against a later baseline.
+            // The POST may have committed even though its acknowledgement was lost.
+            // Read once through the canonical reader and compare the admitted intent locally.
             const readback = await fetchAccountSettingsBaseline();
             applyRawSettingsProjection({
                 raw: readback.raw,
                 version: readback.version,
                 remoteAlertPolicyStatus: readback.remoteAlertPolicyStatus,
                 remoteAlertPolicyWriteSupported: readback.remoteAlertPolicyWriteSupported,
-                remainingPendingSettings: {},
             });
-            return Object.freeze({
-                status: 'outcomeUnknown' as const,
-                lastKnownSettingsVersion: readback.version,
-                safeSnapshotVersion: readback.version,
-            });
+            safeSnapshotVersion = readback.version;
+            const intent = params.oneShotServerSettingsMutation?.readbackIntent;
+            const raw = readback.raw ?? {};
+            if (attempt && intent && areAccountSettingsRawObjectsEqual(raw, await intent(raw))) {
+                return Object.freeze({ status: 'applied', settingsVersion: readback.version, value: attempt.value });
+            }
         } catch {
-            return Object.freeze({
-                status: 'outcomeUnknown' as const,
-                lastKnownSettingsVersion,
-            });
+            // The outcome stays unknown if the Settings could not be read or compared.
         }
+        return Object.freeze({
+            status: 'outcomeUnknown',
+            lastKnownSettingsVersion: safeSnapshotVersion ?? lastKnownSettingsVersion,
+            ...(safeSnapshotVersion === undefined ? {} : { safeSnapshotVersion }),
+        });
     }
 
-    function clearCommittedPendingSettings(
-        submittedPendingSettings: Partial<Settings>,
-        options?: { preserveMigratedSessionOrganizationSettings?: boolean },
-    ): Partial<Settings> {
+    type ClearPendingOptions = Readonly<{ preserveMigratedSessionOrganizationSettings?: boolean }>;
+
+    function readPendingSettingsWithout(submittedPendingSettings: Partial<Settings>, options?: ClearPendingOptions): Partial<Settings> {
         const currentPendingSettings = loadPendingSettingsForCapturedScope();
         const mergedCurrentPendingSettings = {
-            ...pendingSettings,
+            ...(params.getPendingSettings ? {} : pendingSettings),
             ...currentPendingSettings,
         } as Partial<Settings>;
-        const nextRawPendingSettings = removeCommittedPendingSettings(mergedCurrentPendingSettings, submittedPendingSettings) as Record<string, unknown>;
-        const nextPendingSettings = options?.preserveMigratedSessionOrganizationSettings
+        const waitingChoices = readWaitingChoices();
+        // The same value chosen again later is another choice.
+        const answered = Object.fromEntries(Object.entries(submittedPendingSettings)
+            .filter(([key]) => waitingChoices[key] === submittedChoices[key])) as Partial<Settings>;
+        const nextRawPendingSettings = removeCommittedPendingSettings(mergedCurrentPendingSettings, answered) as Record<string, unknown>;
+        return options?.preserveMigratedSessionOrganizationSettings
             ? nextRawPendingSettings as Partial<Settings>
             : stripMigratedSessionOrganizationSettings(nextRawPendingSettings) as Partial<Settings>;
+    }
+
+    function clearCommittedPendingSettings(submittedPendingSettings: Partial<Settings>, options?: ClearPendingOptions): Partial<Settings> {
+        const nextPendingSettings = readPendingSettingsWithout(submittedPendingSettings, options);
         clearPendingSettings(nextPendingSettings);
         return nextPendingSettings;
     }
 
-    /** The Home's document is the current value again; a newer change of the same setting still waits its turn. */
+    /** The Home has the submitted changes. They stop waiting once this device has stored its answer. */
+    function applyCommittedSettings(projection: AcceptedSettingsProjection, legacySessionOrganizationImported: boolean): Settings {
+        const options = { preserveMigratedSessionOrganizationSettings: Object.keys(pendingLegacySessionOrganizationSettings).length > 0
+            && !legacySessionOrganizationImported };
+        const { settings, stored } = applyRawSettingsProjection({ ...projection,
+            remainingPendingSettings: readPendingSettingsWithout(pendingServerSettings, options) });
+        clearCommittedPendingSettings(stored ? pendingServerSettings : readReleasablePendingSettings(), options);
+        if (settingsScope) confirmedVersionByScope.set(accountSettingsScopeKeySuffix(settingsScope), stored ? null : projection.version);
+        return settings;
+    }
+
+    /**
+     * What the Home holds at this moment proves nothing about an opposite choice still on its way from another tab, so a
+     * waiting choice is always sent: the Home's version check then settles which came last. Already confirmed there is only
+     * the person's own "off" that waits because this device could not store the answer.
+     */
+    function hasUnconfirmedPendingSettings(version: number): boolean {
+        if (Object.keys(pendingServerSettings).length === 0) return false;
+        return !settingsScope || Object.keys(readReleasablePendingSettings()).length > 0
+            || confirmedVersionByScope.get(accountSettingsScopeKeySuffix(settingsScope)) !== version;
+    }
+
+    /** Submitted changes that may stop waiting without the Home or this device keeping them: all but the person's own "off" for reporting. */
+    function readReleasablePendingSettings(): Partial<Settings> {
+        return Object.fromEntries(Object.entries(pendingServerSettings).filter(([key, value]) =>
+            !((key === 'analyticsOptOut' || key === 'crashReportsOptOut') && value === true))) as Partial<Settings>;
+    }
+
+    /** A refused change no longer waits. */
     function withdrawRefusedPendingSettings(raw: Record<string, unknown> | null, version: number): void {
-        const remaining = clearCommittedPendingSettings(pendingServerSettings, { preserveMigratedSessionOrganizationSettings: true });
-        if (settingsScope) retainAccountSettingsRawSnapshot(settingsScope, version, raw);
-        if (!isSettingsScopeActive()) return;
-        const held = normalizeSettingsForLocalStorage({ raw: raw ?? {}, mode: accountMode });
-        storage.getState().applySettingsLocal(Object.fromEntries(Object.keys(pendingServerSettings)
-            .filter(key => !(key in remaining)).map(key => [key, held[key as keyof Settings]])) as Partial<Settings>);
+        const remainingPendingSettings = clearCommittedPendingSettings(readReleasablePendingSettings(), { preserveMigratedSessionOrganizationSettings: true });
+        applyRawSettingsProjection({ raw, version, remainingPendingSettings });
     }
 
     function shouldStripMigratedSessionOrganizationSettings(): boolean {
@@ -771,11 +805,23 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         }
 
         try {
-            const initialPlan = buildLegacySessionOrganizationImportPlan({
-                serverId: settingsScope.serverId,
-                rawSettings,
-            });
-            if (!initialPlan.hasLegacyOrganizationSettings) return false;
+            const { serverId } = settingsScope;
+            let legacySettings = rawSettings;
+            let initialPlan = buildLegacySessionOrganizationImportPlan({ serverId, rawSettings: legacySettings });
+            const fromHistory = !initialPlan.hasLegacyOrganizationSettings;
+            if (fromHistory) {
+                const opening = params.upgradeReleasedSettings;
+                if (opening?.state !== 'ready' || opening.earlierTagsAsked) return false;
+                opening.earlierTagsAsked = true;
+                // 0.2 took these choices out of Settings at every save, also when the Home had refused them. The person's
+                // earlier Settings still hold them. The answer is kept on this device like a finished import.
+                const { readNewestAccountSettingsHistory } = await import('./accountSettingsHistoryRestore');
+                const earlier = await readNewestAccountSettingsHistory({ credentials, encryption, settingsScope, signal: params.signal, isCurrent: isSettingsScopeActive,
+                    request: (path, init) => request(path, { ...init, headers: { ...init?.headers, Authorization: `Bearer ${credentials.token}` } }),
+                    matches: raw => buildLegacySessionOrganizationImportPlan({ serverId, rawSettings: migrateRawServerIdentityKeys(raw).raw }).request.tags.length > 0 });
+                legacySettings = (earlier && migrateRawServerIdentityKeys(earlier).raw) ?? {};
+                initialPlan = buildLegacySessionOrganizationImportPlan({ serverId, rawSettings: legacySettings });
+            }
             if (!initialPlan.hasImportableLegacyOrganization) {
                 markLegacySessionOrganizationImportComplete(settingsScope);
                 legacySessionOrganizationImportCompletedThisRun = true;
@@ -803,8 +849,10 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
             if (existingSnapshot.tags.some(tag => tag.displayState.status === 'locked' && tag.displayState.reason === 'account_key_unavailable')) {
                 throw new Error('Session tag names are not open yet');
             }
-            const plan = buildLegacySessionOrganizationImportPlan({ serverId: settingsScope.serverId, rawSettings, existingSnapshot });
-            if (plan.hasImportableLegacyOrganization) {
+            const plan = buildLegacySessionOrganizationImportPlan({ serverId, rawSettings: legacySettings, existingSnapshot });
+            // Everything is brought in one step. Earlier Settings whose tags are on the Home, even one of them, were brought.
+            const alreadyBrought = fromHistory && plan.request.tags.length < initialPlan.request.tags.length;
+            if (plan.hasImportableLegacyOrganization && !alreadyBrought) {
                 if (openingScope) await refreshWriteMaterial();
                 await importLegacySessionOrganizationOp({
                     credentials,
@@ -944,7 +992,6 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                     version,
                     remoteAlertPolicyStatus: baseline.remoteAlertPolicyStatus,
                     remoteAlertPolicyWriteSupported: baseline.remoteAlertPolicyWriteSupported,
-                    remainingPendingSettings: {},
                 });
                 return Object.freeze({
                     status: 'conflict',
@@ -966,7 +1013,8 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
             // head, no mutation or import) seals under that same witness.
             if (!(retryCount === 0 && headBaseline && !params.oneShotServerSettingsMutation
                 && !legacyImportRequested)) await refreshWriteMaterial();
-            if (params.oneShotServerSettingsMutation) {
+            const policyRepair = params.oneShotServerSettingsMutation?.repairRemoteAlertPolicy;
+            if (params.oneShotServerSettingsMutation && !policyRepair) {
                 pendingLegacySessionOrganizationImported = await maybeImportLegacySessionOrganization(
                     mergePendingLegacySessionOrganizationSettings(baseline.raw),
                 ) || pendingLegacySessionOrganizationImported;
@@ -993,6 +1041,12 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                 ? await migrateReleasedThemeProfiles({ ...themeProfileTransfer, profiles: baseline.raw?.themeProfiles, signal: params.signal }) : null;
             const mutationBaseline = migratedThemes ? { ...preparedBaseline } : preparedBaseline;
             if (migratedThemes && mutationBaseline) delete mutationBaseline.themeProfiles;
+            // Another tab may have changed or sent these meanwhile: the last choice on this device counts.
+            if (params.getPendingSettings && !params.oneShotServerSettingsMutation) {
+                submittedChoices = readWaitingChoices();
+                pendingServerSettings = stripMigratedSessionOrganizationSettings(stripReadOnlyAccountSettingsDelta(
+                    stripLocalOnlyAccountSettings(params.getPendingSettings())) as Record<string, unknown>) as Partial<Settings>;
+            }
             const pendingProjection = projectVoiceSettingsServerDelta(
                 pendingServerSettings, mutationBaseline ?? {}, readAdmittedVoiceProviderSettings(settingsScope),
             );
@@ -1014,27 +1068,29 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                 normalizedUnmutatedBaseline,
                 merged.comparisonRaw,
             );
-            if (!params.oneShotServerSettingsMutation?.commitPrepared
+            const repairNeeded = policyRepair && baseline.api === 'v2'
+                && (baseline.remoteAlertPolicyStatus === 'stale'
+                    || (baseline.remoteAlertPolicyStatus === undefined && policyRepair.observedStaleVersion === version))
+                && deriveAccountRemoteAlertPolicyV1(baseline.raw) !== null;
+            if (policyRepair ? !repairNeeded : (
+                !params.oneShotServerSettingsMutation?.commitPrepared
+                && !hasUnconfirmedPendingSettings(version)
                 && !baseline.serverIdentityKeysChanged
                 && !serverMutationChanged
                 && !merged.comparisonChanged
-                && areAccountSettingsRawObjectsEqual(merged.comparisonRaw, merged.outgoingRaw)) {
-                const remainingPendingSettings = clearCommittedPendingSettings(pendingServerSettings, {
-                    preserveMigratedSessionOrganizationSettings: Object.keys(pendingLegacySessionOrganizationSettings).length > 0
-                        && !pendingLegacySessionOrganizationImported,
-                });
+                && areAccountSettingsRawObjectsEqual(merged.comparisonRaw, merged.outgoingRaw)
+            )) {
                 dbgSettings('syncSettings: pending merge produced no server change; skipped POST', {
                     endpoint: settingsEndpointUrl,
                     serverVersion: version,
                     pendingKeys: Object.keys(pendingServerSettings).sort(),
                 });
-                applyRawSettingsProjection({
+                applyCommittedSettings({
                     raw: baseline.raw,
                     version,
                     remoteAlertPolicyStatus: baseline.remoteAlertPolicyStatus,
                     remoteAlertPolicyWriteSupported: baseline.remoteAlertPolicyWriteSupported,
-                    remainingPendingSettings,
-                });
+                }, pendingLegacySessionOrganizationImported);
                 migratedThemes?.complete();
                 return oneShotMutation
                     ? Object.freeze({
@@ -1076,9 +1132,9 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                         : await updateSettingsV1({ settings: v1Settings, expectedVersion: version });
                 }
             } catch (error) {
-                if (params.oneShotServerSettingsMutation) {
+                if (oneShotMutation) {
                     if (!oneShotWriteIssued) throw error;
-                    return await recoverOneShotOutcomeUnknown(version);
+                    return await recoverOneShotOutcomeUnknown(version, oneShotMutation);
                 }
                 if (isAccountSettingsDocumentRefused(error)) withdrawRefusedPendingSettings(baseline.raw, version);
                 throw error;
@@ -1094,7 +1150,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                 const current = await fetchAccountSettingsBaseline();
                 applyRawSettingsProjection({ raw: current.raw, version: current.version,
                     remoteAlertPolicyStatus: current.remoteAlertPolicyStatus,
-                    remoteAlertPolicyWriteSupported: current.remoteAlertPolicyWriteSupported, remainingPendingSettings: {} });
+                    remoteAlertPolicyWriteSupported: current.remoteAlertPolicyWriteSupported });
                 return Object.freeze({
                     status: 'conflict' as const,
                     currentSettingsVersion: current.version,
@@ -1102,23 +1158,26 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
             }
 
             if (data.success) {
-                const remainingPendingSettings = clearCommittedPendingSettings(pendingServerSettings, {
-                    preserveMigratedSessionOrganizationSettings: Object.keys(pendingLegacySessionOrganizationSettings).length > 0
-                        && !pendingLegacySessionOrganizationImported,
-                });
                 dbgSettings('syncSettings: POST success; pending cleared', {
                     endpoint: settingsEndpointUrl,
                     expectedVersion: version,
                     responseVersion: data.version,
                 });
-                applyRawSettingsProjection({
+                const nextSettings = applyCommittedSettings({
                     raw: sealedRaw,
                     version: data.version,
                     remoteAlertPolicyStatus: data.remoteAlertPolicyStatus,
                     remoteAlertPolicyWriteSupported: baseline.remoteAlertPolicyWriteSupported,
-                    remainingPendingSettings,
-                });
+                }, pendingLegacySessionOrganizationImported);
                 migratedThemes?.complete();
+                const analyticsSource = params.oneShotServerSettingsMutation?.analyticsSource;
+                if (analyticsSource && serverMutationChanged && isSettingsScopeActive()) {
+                    emitAccountSettingChangedEvents({
+                        previousSettings: normalizeSettingsForLocalStorage({ raw: baseline.raw, mode: accountMode }),
+                        nextSettings,
+                        source: analyticsSource,
+                    });
+                }
                 return oneShotMutation
                     ? Object.freeze({
                         status: 'applied',
@@ -1135,7 +1194,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                 const current = await fetchAccountSettingsBaseline();
                 applyRawSettingsProjection({ raw: current.raw, version: current.version,
                     remoteAlertPolicyStatus: current.remoteAlertPolicyStatus,
-                    remoteAlertPolicyWriteSupported: current.remoteAlertPolicyWriteSupported, remainingPendingSettings: {} });
+                    remoteAlertPolicyWriteSupported: current.remoteAlertPolicyWriteSupported });
                 return Object.freeze({ status: 'conflict', currentSettingsVersion: current.version });
             }
 
@@ -1147,7 +1206,6 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                         version: baseline.version,
                         remoteAlertPolicyStatus: baseline.remoteAlertPolicyStatus,
                         remoteAlertPolicyWriteSupported: baseline.remoteAlertPolicyWriteSupported,
-                        remainingPendingSettings: {},
                     });
                     return Object.freeze({ status: 'conflict', currentSettingsVersion: baseline.version });
                 }
@@ -1161,6 +1219,11 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                     currentVersion: data.currentVersion,
                     pendingKeys: Object.keys(pendingServerSettings).sort(),
                 };
+                if (params.signal?.aborted && params.oneShotServerSettingsMutation
+                    && params.oneShotServerSettingsMutation.rebaseOnConflict !== true) {
+                    // The Home refused this write. Nobody shows the current document any more.
+                    return Object.freeze({ status: 'conflict', currentSettingsVersion: data.currentVersion });
+                }
                 baseline = await baselineFromVersionMismatch(data);
                 if (!params.oneShotServerSettingsMutation) {
                     pendingLegacySessionOrganizationImported = await maybeImportLegacySessionOrganization(
@@ -1183,7 +1246,6 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                         version: baseline.version,
                         remoteAlertPolicyStatus: baseline.remoteAlertPolicyStatus,
                         remoteAlertPolicyWriteSupported: baseline.remoteAlertPolicyWriteSupported,
-                        remainingPendingSettings: {},
                     });
                     return Object.freeze({
                         status: 'conflict',
@@ -1261,16 +1323,16 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
     // - Read the captured scope's latest intents from Sync, including those awaiting the quiet
     //   disk flush. Other callers fall back to the persisted pending settings for that scope.
     const pendingLatest = loadPendingSettingsForCapturedScope();
-    const nextSettings = applyRawSettingsProjection({
+    const { settings: nextSettings } = applyRawSettingsProjection({
         raw: decryptedSettings,
         version: fetched.version,
         remoteAlertPolicyStatus: fetched.remoteAlertPolicyStatus,
         remoteAlertPolicyWriteSupported: fetched.remoteAlertPolicyWriteSupported,
         remainingPendingSettings: pendingLatest,
     });
-    await maybeImportLegacySessionOrganization(decryptedSettings);
     // A write already converted, before it was sent.
     if (prefetchedFinalBaseline) await upgradeSettingsBaseline(prefetchedFinalBaseline);
+    await maybeImportLegacySessionOrganization(decryptedSettings);
 
     dbgSettings('syncSettings: GET applied', {
         endpoint: settingsEndpointUrl,
@@ -1282,15 +1344,21 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
     // the next deliberate mutation above; a GET must not rewrite another writer's document.
 }
 
+/** Works out what this tab shows again after another tab changed what waits. Nothing changed here, so nothing is saved. */
+export function reprojectPendingAccountSettings(pendingSettings: Partial<Settings>): void {
+    storage.getState().applySettingsLocal({}, true, pendingSettings);
+}
+
 export function applySettingsLocalDelta(params: {
     expectedSettingsScope: AccountSettingsScope | null;
     delta: Partial<Settings>;
     settingsSecretsKey: Uint8Array | null;
     getPendingSettings: () => Partial<Settings>;
     setPendingSettings: (next: Partial<Settings>) => void;
+    trySavePendingSettings?: (next: Partial<Settings>) => boolean;
     schedulePendingSettingsFlush: () => void;
     source?: SettingsAnalyticsSource;
-}): void {
+}): boolean {
     const { settingsSecretsKey, getPendingSettings, setPendingSettings, schedulePendingSettingsFlush } = params;
     let { delta } = params;
 
@@ -1302,7 +1370,7 @@ export function applySettingsLocalDelta(params: {
             expectedSettingsScope: params.expectedSettingsScope,
             currentSettingsScope: currentScope,
         });
-        return;
+        return false;
     }
 
     // Generic writes cannot name runtime-derived keys in TypeScript, and this
@@ -1316,7 +1384,7 @@ export function applySettingsLocalDelta(params: {
         dbgSettings('applySettings skipped (account settings not hydrated)', {
             delta: summarizeSettingsDelta(delta),
         });
-        return;
+        return false;
     }
 
     // Seal secret settings fields before any persistence.
@@ -1338,6 +1406,15 @@ export function applySettingsLocalDelta(params: {
         });
     };
 
+    const confirmNoOp = (): boolean => {
+        const pending = getPendingSettings();
+        const chosenAgain = Object.fromEntries(Object.entries(delta).filter(([key]) => Object.hasOwn(pending, key)));
+        if (!params.trySavePendingSettings || Object.keys(chosenAgain).length === 0) return true;
+        if (!params.trySavePendingSettings({ ...pending, ...chosenAgain })) return false;
+        schedulePendingSettingsFlush();
+        return true;
+    };
+
     // Preserve the no-op contract before compatibility projection. A rebuilt
     // equal voice object must not become a write merely because an older local
     // snapshot has not yet acquired the canonical diagnostics root field.
@@ -1346,7 +1423,7 @@ export function applySettingsLocalDelta(params: {
             delta: summarizeSettingsDelta(delta),
             base: summarizeSettings(currentSettings, { version: storage.getState().settingsVersion }),
         });
-        return;
+        return confirmNoOp();
     }
 
     delta = normalizeVoiceSettingsLocalDelta(delta, currentSettings) as Partial<Settings>;
@@ -1363,7 +1440,7 @@ export function applySettingsLocalDelta(params: {
             delta: summarizeSettingsDelta(delta),
             base: summarizeSettings(currentSettings, { version: storage.getState().settingsVersion }),
         });
-        return;
+        return confirmNoOp();
     }
 
     if (isSettingsSyncDebugEnabled()) {
@@ -1388,39 +1465,27 @@ export function applySettingsLocalDelta(params: {
     const deltaForServer = stripLocalOnlyAccountSettings(
         normalizeVoiceSettingsServerDelta(delta, currentSettings, readAdmittedVoiceProviderSettings(currentScope)) as Partial<Settings>,
     );
-    // Apply analytics opt-out before emitting any setting-changed events so turning
-    // analytics off sends zero outbound events (matching privacy policy).
-    if (tracking && 'analyticsOptOut' in delta && nextSettings.analyticsOptOut) {
-        tracking.optOut();
-    }
+    const nextPending = Object.keys(deltaForServer).length > 0 ? { ...getPendingSettings(), ...deltaForServer } : null;
+    const trySave = params.trySavePendingSettings;
+    if (nextPending && trySave && !trySave(nextPending)) return false;
+    storage.getState().applySettingsLocal(delta, Boolean(nextPending && trySave), nextPending ?? getPendingSettings());
     emitAccountSettingChangedEvents({
         previousSettings: currentSettings,
         nextSettings,
         source: params.source,
     });
-    storage.getState().applySettingsLocal(delta);
 
-    if (Object.keys(deltaForServer).length === 0) {
+    if (!nextPending) {
         dbgSettings('applySettings: local-only delta (no pending sync)', {
             delta: summarizeSettingsDelta(delta),
         });
-        return;
+        return true;
     }
-
-    // Save pending settings
-    const nextPending = { ...getPendingSettings(), ...deltaForServer };
-    setPendingSettings(nextPending);
+    if (!trySave) setPendingSettings(nextPending);
     dbgSettings('applySettings: pendingSettings updated', {
         pendingKeys: Object.keys(nextPending).sort(),
     });
 
-    // Sync PostHog opt-in state if analytics was re-enabled
-    if (tracking && 'analyticsOptOut' in delta && !nextSettings.analyticsOptOut) {
-        tracking.optIn();
-    }
-    if ('crashReportsOptOut' in delta) {
-        applyCrashReportsOptOut(nextSettings.crashReportsOptOut);
-    }
-
     schedulePendingSettingsFlush();
+    return true;
 }

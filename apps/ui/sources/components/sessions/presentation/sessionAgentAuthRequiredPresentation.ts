@@ -22,8 +22,10 @@ export type SessionAgentAuthRequiredPresentation = Readonly<{
  * its own code. The Agent's name comes from the Agent catalog, never from the Agent id.
  */
 export function presentSessionAgentAuthRequired(
-    issue: Pick<SessionRuntimeIssueV1, 'code' | 'source' | 'agentId'> | null | undefined,
+    issue: Pick<SessionRuntimeIssueV1, 'code' | 'source' | 'agentId' | 'teamCredential'> | null | undefined,
 ): SessionAgentAuthRequiredPresentation | null {
+    // The person who shared the account signs it in; the shared credential's presenter says so.
+    if (issue?.teamCredential) return null;
     const agentId = readSessionRuntimeIssueNativeAuthAgentId(issue);
     if (!agentId) return null;
     const agent = resolveAgentCatalogTitle(agentId);
@@ -45,7 +47,7 @@ export function createSessionAgentSignInRoute(
     machineId: string | null | undefined,
     serverId: string | null | undefined,
 ): string | null {
-    const recovery = resolveSessionRuntimeIssueSignInRecovery(issue, machineId);
+    const recovery = issue?.teamCredential ? null : resolveSessionRuntimeIssueSignInRecovery(issue, machineId);
     const serverIdentityId = serverId ? resolvePortableServerIdentityForRoutingId(serverId) : null;
     if (!recovery || !serverIdentityId) return null;
     return createAgentSettingsRoute({ agentId: recovery.agentId, identity: null,

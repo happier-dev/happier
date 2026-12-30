@@ -244,6 +244,9 @@ function ApiTokenRevealStages(props: Readonly<{
     );
 }
 
+/** A domain's wording for the reveal (an embed's key): its title, warning and Copy. */
+export type ApiTokenRevealCopy = Readonly<{ title: string; shownOnce: string; copy: string }>;
+
 /** The staged reveal body. `onCopied` runs once the secret is really on the clipboard. */
 export function ApiTokenRevealBody(props: Readonly<{
     token: string;

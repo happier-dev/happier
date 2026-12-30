@@ -9,22 +9,29 @@ import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCreden
 import { resolveHomeEnrollmentTransport, type HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { TerminalApprovalRefusal, type AuthApproveOutcome } from '@/auth/flows/approve';
 import { approveTerminalPairing, resolveTerminalPairingCurrentness } from '@/auth/terminal/approveTerminalPairing';
-import { declineTerminalConnect, type TerminalConnectDeclineOutcome } from '@/auth/terminal/declineTerminalConnect';
+import { declineTerminalConnect } from '@/auth/terminal/declineTerminalConnect';
 import { resolveTerminalApprovalTarget } from '@/auth/terminal/resolveTerminalApprovalTarget';
 import {
+    beginTerminalConnectQuestion,
+    claimTerminalConnectQuestion,
     clearTerminalConnectPresentation,
+    discardTerminalConnectQuestion,
     openAdmittedTerminalConnectHome,
-    readTerminalConnectPresentation,
-    resolveTerminalConnectLinkState,
-    retainTerminalConnectPresentation,
-    takeTerminalConnectRouteHandoff,
+    ownsTerminalConnectQuestion,
+    readTerminalConnectQuestion,
+    readTerminalConnectQuestionPresentation,
+    resolveTerminalConnectAccount,
+    resolveTerminalConnectQuestion,
     type AdmittedTerminalConnect,
-    type TerminalConnectPresentation,
 } from '@/auth/terminal/terminalConnectContinuation';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
 import { decodeBase64 } from '@/encryption/base64';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { t } from '@/text';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { useActiveServerAccountScope } from '@/sync/store/hooks';
+import { isSameTerminalConnectRequest } from '@/sync/domains/pending/pendingTerminalConnect.shared';
+import { usePendingTerminalConnect } from './usePendingTerminalConnect';
 import { parseToken } from '@/utils/auth/parseToken';
 import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
@@ -49,10 +56,11 @@ type TerminalConnectApprovalDetails =
             signal: AbortSignal;
         };
         close: () => void;
+        isCurrent?: () => boolean;
     }>;
 
 type TerminalEffectProblem = Readonly<{
-    kind: 'used' | 'gone' | 'unavailable' | 'refused';
+    kind: 'used' | 'gone' | 'unavailable' | 'refused' | 'declined';
     code?: string;
     reason?: string;
     terminalApproved?: true;
@@ -67,22 +75,30 @@ function readApprovalProblem(error: unknown): TerminalEffectProblem {
 }
 
 export function useTerminalConnectContinuation(options: Readonly<{
-    request: ParsedTerminalConnectUrl | null;
+    request?: ParsedTerminalConnectUrl | null;
+    source?: 'native' | 'web' | 'inline';
+    inputReady?: boolean;
     replace: ImperativeRouter['replace'];
     revealHome: () => void;
-    onReject: (outcome: TerminalConnectDeclineOutcome) => void;
     allowLoopbackServerOverride?: boolean;
-    onCaptured?: () => void;
-    inputReady?: boolean;
-    allowRetained?: boolean;
-    initialPresentation?: TerminalConnectPresentation;
+    onCaptured?: (request: ParsedTerminalConnectUrl) => void;
 }>) {
     const auth = useAuth();
-    const { request, replace, allowLoopbackServerOverride, onCaptured, inputReady = true, allowRetained, initialPresentation } = options;
-    const entry = { request, refreshAuth: auth.refreshFromActiveServer, isAuthenticated: auth.isAuthenticated, onCaptured };
+    const { request, source, inputReady = true,
+        replace, allowLoopbackServerOverride, onCaptured } = options;
+    const { serverId } = useActiveServerSnapshot();
+    const appliedScope = useActiveServerAccountScope(serverId);
+    const account = React.useMemo(() => resolveTerminalConnectAccount(auth.credentials, serverId, appliedScope),
+        [auth.credentials, serverId, appliedScope]);
+    const pending = usePendingTerminalConnect(inputReady && source !== 'inline' && account !== undefined, account);
+    const held = readTerminalConnectQuestion(account);
+    const matchesPending = pending && held && isSameTerminalConnectRequest(held.request, pending);
+    const activeQuestion = held && (source === 'inline' ? held.source === 'inline'
+        : matchesPending || (held.source !== 'inline' && held.source !== 'pending')) ? held : null;
+    const activeRequest = activeQuestion?.request ?? null;
+    const entry = { refreshAuth: auth.refreshFromActiveServer, isAuthenticated: auth.isAuthenticated, onCaptured, credentials: auth.credentials };
     const entryOptions = React.useRef(entry);
     entryOptions.current = entry;
-    const handoffRequest = React.useRef<ParsedTerminalConnectUrl | null>(null);
     type CertificateRetry = Readonly<{
         request: ParsedTerminalConnectUrl;
         address: string;
@@ -94,41 +110,47 @@ export function useTerminalConnectContinuation(options: Readonly<{
         }),
         { attempt: 0 },
     );
+    const delivered = React.useRef<ParsedTerminalConnectUrl | null | undefined>(undefined);
+    const newInput = request !== undefined && delivered.current !== request ? source : undefined;
     const flight = React.useRef<{
-        request: ParsedTerminalConnectUrl | null; attempt: number; work: Promise<TerminalConnectPresentation>;
+        question: NonNullable<typeof activeQuestion>; attempt: number; work: Promise<void>;
         controller: AbortController; observed: boolean;
     } | null>(null);
-    const [read, setRead] = React.useState<{ request: ParsedTerminalConnectUrl | null; attempt: number; presentation: TerminalConnectPresentation } | null>(null);
+    const [, refreshQuestion] = React.useReducer((count: number) => count + 1, 0);
     React.useEffect(() => {
-        if (!inputReady || (initialPresentation?.kind === 'ready' && attempt === 0)) return;
-        const entry = entryOptions.current;
-        if (flight.current?.request !== request || flight.current?.attempt !== attempt || flight.current.controller.signal.aborted) {
-            const handoff = attempt === 0 && allowRetained && !initialPresentation ? takeTerminalConnectRouteHandoff() : null;
-            if (handoff) handoffRequest.current = handoff.request;
-            const resumed = attempt === 0
-                ? initialPresentation ?? handoff?.presentation ?? (allowRetained ? readTerminalConnectPresentation(request) : null)
-                : null;
-            const source = request ?? handoffRequest.current;
-            const selected = certificateRetry?.request === source ? certificateRetry : undefined;
+        if (!inputReady || account === undefined) return;
+        let selected = activeQuestion;
+        if (newInput && request !== undefined) {
+            delivered.current = request;
+            selected = beginTerminalConnectQuestion(request, newInput, account);
+        }
+        selected = claimTerminalConnectQuestion(selected, account);
+        if (!selected) {
+            if (!pending) {
+                if (newInput) refreshQuestion();
+                return;
+            }
+            selected = beginTerminalConnectQuestion(pending, 'pending', account);
+        }
+        if (flight.current?.question !== selected || flight.current.attempt !== attempt || flight.current.controller.signal.aborted) {
             const controller = new AbortController();
-            const work = resumed ? Promise.resolve(resumed) : resolveTerminalConnectLinkState(source, {
-                ...entry, allowLoopbackServerOverride,
-                certificateAttempt: selected?.candidate, signal: controller.signal,
+            const repeat = attempt !== 0 && flight.current?.question === selected && flight.current.attempt !== attempt;
+            const candidate = certificateRetry?.request === selected.request ? certificateRetry.candidate : undefined;
+            const work = !repeat && selected.presentation ? Promise.resolve() : resolveTerminalConnectQuestion(selected, {
+                ...entryOptions.current, allowLoopbackServerOverride, certificateAttempt: candidate, signal: controller.signal,
             });
             const result = certificateRetry ? work.finally(async () => {
                 await cancelHomeClientCertificateAttempt(certificateRetry.address, certificateRetry.candidate).catch(() => {
                     log.log('[homeClientCertificate] Could not release a terminal certificate trial');
                 });
             }) : work;
-            flight.current = { request, attempt, work: result, controller, observed: true };
+            flight.current = { question: selected, attempt, work: result, controller, observed: true };
         }
         const observedFlight = flight.current;
         observedFlight.observed = true;
         let current = true;
-        void observedFlight.work.then(presentation => {
-            if (!current) return;
-            if (presentation.kind === 'ready') retainTerminalConnectPresentation(presentation);
-            setRead({ request, attempt, presentation });
+        void observedFlight.work.then(() => {
+            if (current) refreshQuestion();
         });
         return () => {
             current = false;
@@ -138,10 +160,12 @@ export function useTerminalConnectContinuation(options: Readonly<{
                 if (!observedFlight.observed) observedFlight.controller.abort();
             });
         };
-    }, [allowLoopbackServerOverride, allowRetained, attempt, certificateRetry, initialPresentation, inputReady, request]);
+    }, [account, activeQuestion, allowLoopbackServerOverride, attempt, certificateRetry, inputReady, newInput, pending, request]);
 
-    const presentation = attempt === 0 && initialPresentation ? initialPresentation
-        : read?.request === request && read.attempt === attempt ? read.presentation : null;
+    const [answering, setAnswering] = React.useState<typeof activeQuestion>(null);
+    const presentation = !inputReady || account === undefined || newInput ? null
+        : activeQuestion ? readTerminalConnectQuestionPresentation(activeQuestion)
+            : pending || answering ? null : { kind: 'invalid' as const };
     const admitted = presentation?.kind === 'ready' ? presentation : null;
     const credentialScopeKey = auth.credentials ? resolveAuthCredentialsScopeKey(auth.credentials) : null;
     const [details, setDetails] = React.useState<{
@@ -149,7 +173,7 @@ export function useTerminalConnectContinuation(options: Readonly<{
     } | null>(null);
     const [detailsAttempt, refreshApprovalDetails] = React.useReducer((count: number) => count + 1, 0);
     const [problem, setProblem] = React.useState<{
-        admitted: AdmittedTerminalConnect;
+        question: NonNullable<typeof activeQuestion>;
         value: TerminalEffectProblem;
         retryOpening?: () => Promise<void>;
     } | null>(null);
@@ -190,7 +214,7 @@ export function useTerminalConnectContinuation(options: Readonly<{
             const currentness = await resolveTerminalPairingCurrentness(approval);
             publish({
                 kind: 'ready', homeUrl: target.endpointUrl, storageMode: currentness.mode,
-                approval: { ...approval, currentness }, close,
+                approval: { ...approval, currentness }, close, isCurrent: target.isCurrent,
             });
         })().catch(error => {
             close();
@@ -202,15 +226,17 @@ export function useTerminalConnectContinuation(options: Readonly<{
         };
     }, [admitted, allowLoopbackServerOverride, credentialScopeKey, detailsAttempt]);
 
-    // Keep the approval visible while its answer is being sent.
-    const [answered, setAnswered] = React.useState<Extract<TerminalConnectApprovalDetails, { kind: 'ready' }> | null>(null);
-    const approvalDetails: TerminalConnectApprovalDetails = answered ?? (details && details.admitted === admitted
-        && details.credentialScopeKey === credentialScopeKey ? details.value : { kind: 'loading' });
+    const approvalDetails: TerminalConnectApprovalDetails = details && details.admitted === admitted
+        && details.credentialScopeKey === credentialScopeKey ? details.value : { kind: 'loading' };
     const approving = React.useRef(false);
 
+    const currentProblem = problem && !newInput && problem.question === (activeQuestion ?? flight.current?.question)
+        && ownsTerminalConnectQuestion(problem.question, account) ? problem : null;
+    const isCurrentQuestion = () => activeQuestion !== null
+        && readTerminalConnectQuestion(resolveTerminalConnectAccount(entryOptions.current.credentials)) === activeQuestion;
     const retryApproval = async () => {
         if (approving.current) return;
-        const retryOpening = problem?.admitted === admitted ? problem.retryOpening : undefined;
+        const retryOpening = currentProblem?.retryOpening;
         if (retryOpening) {
             approving.current = true;
             try {
@@ -226,12 +252,14 @@ export function useTerminalConnectContinuation(options: Readonly<{
     };
 
     const approve = async () => {
-        if (!admitted || approving.current || approvalDetails.kind !== 'ready') return;
+        if (!admitted || !activeQuestion || approving.current || approvalDetails.kind !== 'ready'
+            || !isCurrentQuestion()) return;
         const { approval, close } = approvalDetails;
         approving.current = true;
-        setAnswered(approvalDetails);
+        setAnswering(activeQuestion);
         setProblem(null);
         try {
+            if (approvalDetails.isCurrent?.() === false) throw new Error('Terminal pairing target changed');
             const parsed = admitted.request;
             const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
             const local: { outcome?: AuthApproveOutcome } = {};
@@ -265,10 +293,10 @@ export function useTerminalConnectContinuation(options: Readonly<{
             if (!executed.ok) throw refusal ?? new TerminalApprovalRefusal(executed.errorCode);
             const result = local.outcome;
             if (!result) throw new Error('Terminal approval did not settle');
+            clearTerminalConnectPresentation(parsed);
             if (result.status === 'already_authorized' || result.status === 'not_found') {
-                setProblem({ admitted, value: { kind: result.status === 'not_found' ? 'gone' : 'used' } });
+                setProblem({ question: activeQuestion, value: { kind: result.status === 'not_found' ? 'gone' : 'used' } });
             } else {
-                clearTerminalConnectPresentation();
                 const targetServerId = resolveServerProfileScopeIdForIdentifier(approval.target.homeServerIdentityId);
                 const targetAccountId = parseToken(approval.targetCredentials.token);
                 const openApprovedHome = async () => {
@@ -282,7 +310,7 @@ export function useTerminalConnectContinuation(options: Readonly<{
                         return 'blocked' as const;
                     });
                     if (switched === 'blocked') {
-                        setProblem({ admitted, value: { kind: 'unavailable', terminalApproved: true }, retryOpening: openApprovedHome });
+                        setProblem({ question: activeQuestion, value: { kind: 'unavailable', terminalApproved: true }, retryOpening: openApprovedHome });
                         return;
                     }
                     const activeScope = captureActiveServerAccountScopeLifetime();
@@ -293,34 +321,44 @@ export function useTerminalConnectContinuation(options: Readonly<{
                 await openApprovedHome();
             }
         } catch (error) {
-            if (!approval.signal.aborted) setProblem({ admitted, value: readApprovalProblem(error) });
+            if (!approval.signal.aborted) {
+                const value = readApprovalProblem(error);
+                if (value.kind === 'used') clearTerminalConnectPresentation(admitted.request);
+                setProblem({ question: activeQuestion, value });
+            }
         } finally {
             close();
             approving.current = false;
-            setAnswered(null);
+            setAnswering(null);
         }
     };
 
     const reject = async () => {
-        if (!admitted || approving.current) return;
+        if (!admitted || !activeQuestion || approving.current
+            || !isCurrentQuestion()) return;
         approving.current = true;
         const outcome = await declineTerminalConnect(admitted);
         approving.current = false;
-        clearTerminalConnectPresentation();
-        options.onReject(outcome);
+        clearTerminalConnectPresentation(admitted.request);
+        setProblem({ question: activeQuestion, value: outcome === 'already_completed' ? { kind: 'used' }
+            : { kind: 'declined', code: outcome } });
     };
 
     const openSignIn = async (target: AdmittedTerminalConnect) => {
-        const opened = await openAdmittedTerminalConnectHome(target, entryOptions.current).catch(readApprovalProblem);
+        if (!activeQuestion || !isCurrentQuestion()) return;
+        const opened = await openAdmittedTerminalConnectHome(target, {
+            ...entryOptions.current, openingAccount: activeQuestion.account, signIn: true,
+            ownsQuestion: isCurrentQuestion,
+        }).catch(readApprovalProblem);
         if (opened?.kind !== 'ready') {
             setProblem({
-                admitted: target,
+                question: activeQuestion,
                 value: opened ?? { kind: 'unavailable' },
                 retryOpening: () => openSignIn(target),
             });
             return;
         }
-        retainTerminalConnectPresentation(opened);
+        activeQuestion.presentation = opened;
         replace(buildTerminalConnectAuthRedirectHref({ serverUrl: opened.serverUrl }));
     };
     const signInAction = admitted ? {
@@ -329,19 +367,19 @@ export function useTerminalConnectContinuation(options: Readonly<{
         onPress: () => { void openSignIn(admitted); },
     } : undefined;
     const repair = presentation?.kind === 'unavailable' ? presentation.certificateRepair : undefined;
-    const repairFlight = read?.presentation === presentation ? flight.current : null;
+    const repairFlight = flight.current?.question === activeQuestion ? flight.current : null;
     return {
-        presentation, approvalDetails, approve, reject, isLoading: answered !== null, signInAction, retryApproval,
+        request: activeRequest, presentation, approvalDetails, approve, reject, isLoading: answering !== null && answering === activeQuestion, signInAction, retryApproval,
         retryPresentation: () => retry(),
+        discardPresentation: () => { if (activeQuestion) discardTerminalConnectQuestion(activeQuestion); },
         certificateRepair: repair && repairFlight ? {
             ...repair,
             signal: repairFlight.controller.signal,
             async retryWithCertificate(candidate: HomeCertificateAttempt) {
                 const origin = resolveHomeClientCertificateOrigin(repair.address);
-                const source = request ?? handoffRequest.current;
-                if (repairFlight.observed && flight.current === repairFlight && entryOptions.current.request === request
-                    && source && origin && readHomeCertificateAttempt(candidate, origin)) {
-                    retry({ request: source, address: repair.address, candidate });
+                if (repairFlight.observed && flight.current === repairFlight && isCurrentQuestion()
+                    && activeRequest && origin && readHomeCertificateAttempt(candidate, origin)) {
+                    retry({ request: activeRequest, address: repair.address, candidate });
                     return;
                 }
                 await cancelHomeClientCertificateAttempt(repair.address, candidate).catch(() => {
@@ -349,6 +387,6 @@ export function useTerminalConnectContinuation(options: Readonly<{
                 });
             },
         } : undefined,
-        problem: problem?.admitted === admitted ? problem.value : null,
+        problem: currentProblem?.value ?? null,
     };
 }

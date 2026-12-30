@@ -37,6 +37,7 @@ import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Text } from '@/components/ui/text/Text';
 import { useTeamCredentialUsage, useTeamCredentialUsageWriteRefresh, type TeamCredentialUsageReadOrigin } from '@/hooks/teams/useTeamCredentialResources';
 import { useTeamGroups } from '@/hooks/teams/useTeamGroups';
 import { useTeamGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
@@ -217,20 +218,21 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
         invocation?: CurrentUiContextCommandInvocation) => changeFilters({ period: next }, caller, invocation), [changeFilters]);
     const changeCostMode = React.useCallback((next: UsageCostMode, caller?: ActionExecutorContext,
         invocation?: CurrentUiContextCommandInvocation) => changeFilters({ costMode: next }, caller, invocation), [changeFilters]);
+    const currentResult = usage.resultIsCurrentQuery ? usage.result : null;
     const externalApiKeyLabelRequests = React.useMemo(() => (
         breakdown === 'external_api_key'
-            ? (usage.result?.breakdown ?? []).flatMap((entry) => entry.privateLabel ? [{
+            ? (currentResult?.breakdown ?? []).flatMap((entry) => entry.privateLabel ? [{
                 key: entry.key,
                 binding: teamCredentialExternalApiKeyLabelBinding(entry.key),
                 label: entry.privateLabel,
                 readPolicy: { kind: 'team-resource' as const },
             }] : [])
             : []
-    ), [breakdown, usage.result?.breakdown]);
+    ), [breakdown, currentResult?.breakdown]);
     const openedExternalApiKeyLabels = useOpenedPrivateLabels({
         scope,
         requests: externalApiKeyLabelRequests,
-        enabled: usageEnabled && breakdown === 'external_api_key',
+        enabled: usageEnabled && currentResult !== null && breakdown === 'external_api_key',
     });
     const seriesMotion = useUsageSeriesMotion(usage.result?.series.length ?? 0);
     const refreshToNow = (caller?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) =>
@@ -241,7 +243,10 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
         ...target,
         enabled: usageEnabled,
         reading: usage.status === 'loading',
-        refresh: refreshFromUi,
+        refresh: () => {
+            // A continuation reads the range already on screen. Only an explicit refresh should interrupt it.
+            if (!usage.loadingMore) refreshFromUi();
+        },
     });
 
     const refusalLine = view?.refusal ? (
@@ -276,6 +281,21 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
     const recoveryMode = recoveryAction?.onPress === retryFromUi ? retryMode
         : recoveryAction?.onPress === reloadFromUi ? 'reload' : null;
     const showRecoveryCard = showUsageRefusal && usage.status !== 'loading' && !usage.loadingMore;
+    const summaryFailure = usageFailure && !usage.partial && showRecoveryCard ? (
+        <SurfaceStateCard
+            testID="team-credential-usage-error"
+            kind={usageFailure.kind === 'forbidden' || usageFailure.kind === 'unauthorized' ? 'denied' : 'error'}
+            size="line"
+            title={usageRefusal.message}
+            reason={(usageFailure.code === 'not_found_or_not_visible' || usageFailure.code === 'forbidden') && target.subject
+                ? target.subject.kind === 'home'
+                    ? t('teams.credentials.usage.homeAdminRequired')
+                    : t('teams.credentials.usage.teamCredentialManagerRequired')
+                : undefined}
+            action={usageRefusal.action}
+            accessibilitySemantics="alert"
+        />
+    ) : null;
 
     const result = usage.result;
     // The Home already admitted an administration read for this resource.
@@ -291,7 +311,7 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
         && (coverage.requestCountCoverage === 'complete' || coverage.requestAdmissionCount > 0);
     const tokenChartAvailable = result !== null
         && resolveUsageMeasuredTokens(result.totals.tokens).total !== null;
-    const resolvedCost = result === null ? null : resolveAnalyticsCost(result.totals.cost, costMode);
+    const resolvedCost = result === null ? null : resolveAnalyticsCost(result.totals.cost, usage.resultCostMode);
     const costChartAvailable = resolvedCost !== null;
     const chartMetrics: readonly UsageVolumeMetric[] = coverage === null
         ? ['tokens', 'cost']
@@ -374,13 +394,12 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
         : [...new Set([...resolveAvailableCostModes(result.totals.cost), costMode])];
     const limits = result ? orderTeamCredentialLimitsByRemaining(result.limits) : [];
     const recipientLimit = catalogResource?.usageLimit ?? null;
-    // A retained result belongs to the previous query range while refresh is
-    // pending. Keep it visible, but do not export it under the new range —
-    // including when that refresh FAILED, which leaves the old numbers on
-    // screen under the new labels with `status === 'error'`.
+    // Retained totals stay visible during refresh and retry. The chart, breakdown, and CSV
+    // need a result for the selected query to match their axes and labels.
     const exportUnavailable = exportBusy || !usage.resultIsCurrentQuery;
     // One slot per bucket of the range: a period the Home recorded nothing for is an empty slot, not a skipped one.
-    const recordedBuckets = new Map((result?.series ?? []).map((bucket) => [bucket.bucketStartMs, bucket] as const));
+    const recordedBuckets = new Map((currentResult?.series ?? [])
+        .map((bucket) => [bucket.bucketStartMs, bucket] as const));
     const series = contiguousTeamCredentialUsageBuckets([...recordedBuckets.keys()], input).map(({ bucketStartMs }) => {
         const bucket = recordedBuckets.get(bucketStartMs);
         return {
@@ -430,7 +449,8 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
                 </ItemGroup>
             ) : null}
 
-            <TeamCredentialUsageSummary result={result} period={period} costMode={costMode}
+            <TeamCredentialUsageSummary result={result} period={usage.resultPeriod} costMode={usage.resultCostMode}
+                failure={summaryFailure} retainedPeriod={result !== null && !usage.resultIsCurrentQuery && usage.resultPeriod !== period}
                 showRequests={showRequests} completeness={completeness} costUsd={costUsd} series={series}
                 chartMetrics={chartMetrics} selectedMetric={selectedMetric}
                 seriesMotion={seriesMotion}
@@ -447,8 +467,8 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
                     }} />
             </ItemGroup>
 
-            {breakdown !== null && result !== null ? (
-                (result.breakdown ?? []).length === 0 ? (
+            {breakdown !== null && currentResult !== null ? (
+                (currentResult.breakdown ?? []).length === 0 ? (
                     <ItemGroup title={usageBreakdownLabel(breakdown)}>
                         <SurfaceStateCard
                             testID="team-credential-usage-breakdown-empty"
@@ -459,7 +479,7 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
                     </ItemGroup>
                 ) : (
                     <ItemGroup title={usageBreakdownLabel(breakdown)}>
-                        {(result.breakdown ?? []).map((entry) => {
+                        {(currentResult.breakdown ?? []).map((entry) => {
                             const tokenCount = resolveUsageMeasuredTokens(entry.totals.tokens).total;
                             const presentation = usageBreakdownPresentation(breakdown, entry, scope.accountId);
                             const title = breakdown === 'external_api_key'
@@ -473,7 +493,7 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
                                     subtitle={[presentation.hint, t('teams.credentials.usage.sliceSummary', {
                                         requestCount: entry.totals.requestCount,
                                         tokenCount,
-                                        requests: result.coverage.requestCountCoverage === 'brokered_only'
+                                        requests: currentResult.coverage.requestCountCoverage === 'brokered_only'
                                             && entry.totals.requestCount === 0
                                             ? t('common.unavailable')
                                             : formatTokenCountLong(entry.totals.requestCount),
@@ -533,7 +553,7 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
                                 title={`${limitSubjectLine(limit, resolveLimitSubjectName)} · ${limitMetricLabel(limit.metric)}`}
                                 subtitle={[
                                     limitPeriodLabel(limit.period),
-                                    recorded,
+                                    limit.subjectKind === 'each_member' ? `${t('teams.members.you')} · ${recorded}` : recorded,
                                     reset,
                                     // A Group allowance is one shared pool, not a
                                     // private per-member one; saying so is the
@@ -599,24 +619,6 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
                 </ItemGroup>
             ) : null}
 
-            {usageFailure && !usage.partial && showRecoveryCard ? (
-                <ItemGroup>
-                    <SurfaceStateCard
-                        testID="team-credential-usage-error"
-                        kind={usageFailure.kind === 'forbidden' || usageFailure.kind === 'unauthorized' ? 'denied' : 'error'}
-                        size="line"
-                        title={usageRefusal.message}
-                        reason={(usageFailure.code === 'not_found_or_not_visible' || usageFailure.code === 'forbidden') && target.subject
-                            ? target.subject.kind === 'home'
-                                ? t('teams.credentials.usage.homeAdminRequired')
-                                : t('teams.credentials.usage.teamCredentialManagerRequired')
-                            : undefined}
-                        action={usageRefusal.action}
-                        accessibilitySemantics="alert"
-                    />
-                </ItemGroup>
-            ) : null}
-
             {refusalLine}
         </>
     );
@@ -671,6 +673,8 @@ export function TeamCredentialUsageSummary(props: Readonly<{
     result: ReturnType<typeof useTeamCredentialUsage>['result'];
     period: UsagePeriod;
     costMode: UsageCostMode;
+    failure: React.ReactNode;
+    retainedPeriod: boolean;
     showRequests: boolean;
     completeness: string;
     costUsd: number | null;
@@ -707,13 +711,13 @@ export function TeamCredentialUsageSummary(props: Readonly<{
     const lens = useUsageSeriesLens({ series: chartSeries, format: formatChartValue, accentColor: theme.colors.text.primary,
         testID: 'team-credential-usage-series.lens' });
     return <>
-            {result !== null ? (
+            {result !== null || props.failure ? (
                 <ItemGroup
                     // The page is "Usage"; this section is the period's figures, named as on the account page.
                     title={t('usage.widgets.usage_period_summary')}
                     description={completeness || undefined}
                     // Usage follows new writes by itself; this brings the period's end up to now.
-                    action={(
+                    action={result !== null && !props.failure ? (
                         <SectionActionButton
                             testID="team-credential-usage-refresh"
                             icon="arrow-clockwise"
@@ -721,17 +725,22 @@ export function TeamCredentialUsageSummary(props: Readonly<{
                             loading={refreshing}
                             onPress={onRefresh}
                         />
-                    )}
+                    ) : undefined}
                 >
-                    {/* The headline figures, as on the account Usage page: one stat each, unknown as a dash with why. */}
-                    <SectionContentRow>
+                    {props.failure}
+                    {props.retainedPeriod && (
+                        <SectionContentRow>
+                            <Text variant="meta">{t(getUsagePeriodDefinition(period).translationKey)}</Text>
+                        </SectionContentRow>
+                    )}
+                    {result !== null && <SectionContentRow>
                         <UsagePeriodSummaryBody
                             testID="team-credential-usage"
                             theme={projectPluginUiTheme(theme)}
                             spacing={{ body: theme.space.s20, statColumns: theme.space.s24, statRows: theme.space.s16 }}
                             stats={teamCredentialUsageStats({ result, coverage, showRequests, costUsd, costMode })}
                         />
-                    </SectionContentRow>
+                    </SectionContentRow>}
                 </ItemGroup>
             ) : null}
 
@@ -774,7 +783,7 @@ const ResourceUsage = React.memo(function ResourceUsage(props: Readonly<{
     const view = useTeamCredentialResourceView({ ...props, includeRecipient: true, failureTestIDPrefix: 'team-credential-usage-resource' });
     return <CredentialUsage scope={props.context.scope} address={props.context.address}
         target={{ resourceId: props.resourceId }} view={view} featureEnabled={view.featureEnabled}
-        displayName={view.displayName ?? t('teams.credentials.title')} />;
+        displayName={view.displayName ?? view.lockedName?.title ?? t('teams.credentials.title')} />;
 });
 
 export const TeamCredentialUsageScreen = React.memo(function TeamCredentialUsageScreen(props: Readonly<{

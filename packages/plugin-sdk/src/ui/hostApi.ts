@@ -3,8 +3,6 @@ import type { PluginUiDeviceStateRequestV1, PluginUiDeviceStateResultV1 } from '
 import type { PluginUiPresenceLocationV1, PluginUiPresenceSnapshotV1 } from '@happier-dev/protocol/plugins/ui/client';
 export type { PluginUiDeviceStateRequestV1, PluginUiDeviceStateResultV1 } from '@happier-dev/protocol/plugins/ui/client';
 export type { PluginUiPresenceLocationV1, PluginUiPresenceSnapshotV1 } from '@happier-dev/protocol/plugins/ui/client';
-export { UnsplashPhotoCreditV1Schema, UnsplashPhotoImageUrlV1Schema,
-    type UnsplashPhotoCreditV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import type { EntityDragItemV1 } from '../entityDragDrop.js';
 export type {
     PluginUiDownloadFileRequestV1,
@@ -17,6 +15,8 @@ export type {
 import type { ActionExecutionOptions } from '../actions/service.js';
 import type { ActionContract } from '../actions/contracts.js';
 import type { FileDownloadResultV1 } from '../protocol/fileDownload.js';
+export type HostedFileHead = import('@happier-dev/protocol/plugins/ui/client').PluginUiHostedFileHeadV1;
+export type HostedFileHeadPress = import('@happier-dev/protocol/plugins/ui/client').PluginUiHostedFileHeadPressV1;
 /** Contributed Action and input only; the host holds the receiving destination. */
 export type DownloadFileRequest = import('@happier-dev/protocol/plugins/ui/client').PluginUiDownloadFileRequestV1;
 /** A source-neutral seed for the incumbent Automation Event editor. */
@@ -154,10 +154,14 @@ import type {
     ComposerMentionRefV1,
     ComposerMediaContentCapabilityV1,
     CurrentUiContextBoundedIncompletenessV1,
+    AttachOpenableContentToSessionRequestV1,
+    AttachOpenableContentToSessionResultV1,
     OpenableContentBodyV1,
     OpenableContentReadRequestInputV1,
     OpenableContentReadResultV1,
     OpenableContentRefV1,
+    OpenableContentSaveRequestV1,
+    OpenableContentSaveResultV1,
     OpenableContentStatResultV1,
     PluginUiContextEnrichmentV1,
     PluginUiContributionIdentityV1,
@@ -403,14 +407,14 @@ export type SurfaceContext = PluginUiHostApiSurfaceContextV1;
 
 
 /**
- * A host-created, mount-bound reference to a workspace file. It is opaque to
+ * A host-created, mount-bound reference to a workspace file or one kept version of an Artifact. It is opaque to
  * plugins: it is never a path, `PluginPath`, artifact id, editor buffer, or
  * storage key.
  */
 export type OpenableContentRef = OpenableContentRefV1;
 
 /** Maximum body bytes accepted by the openable-content read host. */
-export { HARD_OPENABLE_CONTENT_MAX_BYTES_V1 } from '@happier-dev/protocol/plugins/openableContent';
+export { HARD_OPENABLE_CONTENT_MAX_BYTES_V1, OpenableContentRefV1Schema } from '@happier-dev/protocol/plugins/openableContent';
 
 /** JSON-safe content returned by {@link PluginUiHostApi.readOpenableContent}. */
 export type OpenableContentBody = OpenableContentBodyV1;
@@ -426,6 +430,8 @@ export type OpenableContentStatResult = OpenableContentStatResultV1;
 
 /** Typed bounded snapshot result; it never carries a byte array or a path. */
 export type OpenableContentReadResult = OpenableContentReadResultV1;
+export type OpenableContentSaveRequest = OpenableContentSaveRequestV1;
+export type OpenableContentSaveResult = OpenableContentSaveResultV1;
 
 /** Exact closed Protocol request: targeted selection or the one no-invoke Session literal. */
 export type SelectActionInputRequest = PluginUiSelectActionInputRequestV1;
@@ -440,6 +446,17 @@ export const PreparedReviewWorkspaceResultSchema: PluginUiSchema<PreparedReviewW
     canonicalPluginUiPreparedReviewWorkspaceResultV1Schema;
 export type EphemeralInputSettlement = PluginUiEphemeralInputSettlementV1;
 
+/** A mounted Action admitted for the exact input shown in an Undo notice. */
+export type PluginUiHeldAction = Readonly<{
+    send(): void;
+    drop(): void;
+    decision: Promise<'sent' | 'dropped'>;
+    /** Read the App's presentation of the settled failure after the surface has gone. */
+    presentActionFailure: NonNullable<PluginUiHostApi['presentActionFailure']>;
+    /** Report a settled failure after this surface has gone, while its Account is still current. */
+    notify(message: string): void;
+}>;
+
 /**
  * The exact target-scoped settlement an outer contributed Action may consume.
  * It is transient host-selection data, never part of the Action input payload.
@@ -447,6 +464,8 @@ export type EphemeralInputSettlement = PluginUiEphemeralInputSettlementV1;
 export type PluginUiActionExecutionOptions = Omit<ActionExecutionOptions, 'machineId'> & Readonly<{
     /** Observe the issued host request identity without changing the Action result. */
     onIssued?: (requestId: string) => void;
+    /** Same-realm job page only. Called after admission, before the exact Action is sent. */
+    onHeld?: (held: PluginUiHeldAction) => void;
     /** Browser-selected file for the input's source descriptor. The mounted host owns finite delivery. */
     file?: Blob;
     /** Exact invocation identity for observing or stopping this Action operation. */
@@ -670,8 +689,9 @@ export interface PluginUiHostApi {
      * Host-read references borrow the Account Resource owner after normal Action caller admission.
      * A daemon-backed surface Resource may select an input operand; watch and read must use the same input.
      * Omission uses the mount's launch input. Host identity and target remain host-owned.
+     * An explicit refresh can request a new acquisition of a daemon-backed dynamic Resource.
      */
-    readResource(resource: PluginUiResourceReference, options?: PluginCancellationOptions & Readonly<{ input?: JsonValue }>): Promise<ResourceContent>;
+    readResource(resource: PluginUiResourceReference, options?: PluginCancellationOptions & Readonly<{ input?: JsonValue; fresh?: true }>): Promise<ResourceContent>;
     /**
      * Read host-derived metadata for the exact opaque workspace-file reference
      * bound to this selected viewer mount. No path-resolution or directory API
@@ -683,13 +703,25 @@ export interface PluginUiHostApi {
     ): Promise<OpenableContentStatResult>;
     /**
      * Read one revision-bound, bounded snapshot for the exact opaque reference.
-     * The host owns currentness, cancellation, revision checks, and byte limits;
-     * this is read-only and deliberately has no write/editor counterpart.
+     * The host owns currentness, cancellation, revision checks, and byte limits.
      */
     readOpenableContent(
         request: OpenableContentReadRequest,
         options?: PluginCancellationOptions,
     ): Promise<OpenableContentReadResult>;
+
+    /** Save through the mounted file owner. Installed for writable bindings only. */
+    saveOpenableContent?(
+        request: OpenableContentSaveRequest,
+        options?: PluginCancellationOptions,
+    ): Promise<OpenableContentSaveResult>;
+
+    /** Prepare the opened Artifact edition as an ordinary attachment in the selected Session. */
+    attachOpenableContentToSession?(
+        request: AttachOpenableContentToSessionRequestV1,
+        options?: PluginCancellationOptions,
+    ): Promise<AttachOpenableContentToSessionResultV1>;
+
     /**
      * Select an exactly qualified destination, optionally with a bounded launch
      * argument and, for a full-page destination, a location under its page root.
@@ -763,6 +795,10 @@ export interface PluginUiHostApi {
      * retirement clears private state immediately. Unsupported outside a page.
      */
     setUnsavedChanges(isDirty: boolean, options?: PluginCancellationOptions): Promise<void>;
+    /** Publish or clear this mounted file's header. Available together with onHeadPress. */
+    setHead?(head: HostedFileHead | null, options?: PluginCancellationOptions): Promise<void>;
+    /** Observe user presses on this mounted file's own header. */
+    onHeadPress?(listener: (press: HostedFileHeadPress) => void, options?: PluginCancellationOptions): Promise<Disposable>;
     /**
      * Ordinary plugin-local feedback, delegated to Happier's own presentation
      * owner (§3.4). It is not an approval bypass and does not change ActionSpec
@@ -837,6 +873,8 @@ export interface PluginUiHostApi {
         /** Result of the selected Action executed to establish this watch. */
         initialActionResult?: JsonValue;
     }>>;
+    /** Observe invalidation of the exact openable-content ref bound to this mount. */
+    watchOpenableContent(ref: OpenableContentRef, listener: () => void, options?: PluginCancellationOptions): Promise<Disposable>;
     /**
      * A Composer surface resolves its host-bound opener while that mounted
      * document remains current, even when focus moves into the surface. Other
@@ -920,6 +958,8 @@ export interface PluginUiHostApi {
         includeActivity?: boolean;
         /** Adds `modelSelection`: the model and connection this Session runs on, when the viewer owns that choice. */
         includeModelSelection?: boolean;
+        /** Include waiting answers on pending permissions when the Home still holds them. */
+        includeWaitingAnswer?: true;
     }>): Promise<SessionStateV1 | null>;
     /** Read a visible Machine's display name in this mounted Account; another Home or unknown id is unavailable. */
     readMachineDisplayName(request: ReadMachineDisplayNameRequest, options?: PluginCancellationOptions): Promise<ReadMachineDisplayNameResult>;
@@ -943,6 +983,8 @@ export interface PluginUiHostApi {
         options?: PluginCancellationOptions & Readonly<{
             /** Match the read's activity demand; false ignores transcript-only changes. Defaults to true. */
             includeActivity?: boolean;
+            /** Match the read's demand for waiting-answer changes. */
+            includeWaitingAnswer?: true;
         }>,
     ): Promise<Disposable>;
     /** View one source for this mounted occurrence. Host sources require Action approval. */
@@ -981,7 +1023,9 @@ export interface PluginUiHostApi {
      * `options.anchor` on wide layouts when the host can place it; without one it opens centred, and a phone always
      * uses a bottom sheet.
      */
-    openResource(resource: import('@happier-dev/protocol/plugins/contributions/ui/resourceLinks').PluginUiHostOpenResourceIntentV1, options?: PluginOpenResourceOptions): Promise<void>;
+    openResource(resource: import('@happier-dev/protocol/plugins/contributions/ui/resourceLinks').PluginUiHostOpenResourceIntentV1
+        | import('@happier-dev/protocol/plugins/contributions/ui/resourceLinks').PluginUiSessionWorkRowTargetV1,
+    options?: PluginOpenResourceOptions): Promise<void>;
 }
 
 export type PluginOpenResourceOptions = PluginCancellationOptions & Readonly<{

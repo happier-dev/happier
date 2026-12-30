@@ -7,6 +7,7 @@ import { hrefForDestinationRef, readWorkspacePluginAppPageAddress, type CompactA
 import type { DestinationNavigation } from './destinationInstanceContext';
 import { DETAILS_TAB_STRIP_METRICS as M } from '@/components/appShell/panes/details/header/detailsTabHeaderMetrics';
 import { SplitCanvasHost, type SplitCanvasRetainedLeafContent } from '@/components/appShell/splitCanvas/components/SplitCanvasHost';
+import { canSplitCanvasAtDefaultRatio } from '@/components/appShell/splitCanvas/model/splitCanvasReducer';
 import type { SplitCanvasAction, SplitCanvasDirection, SplitCanvasLeafNode } from '@/components/appShell/splitCanvas/model/splitCanvasTypes';
 import { useWorkspaceRefs, useActiveServerAccountScope, useLocalSetting } from '@/sync/domains/state/storage';
 import { DEFAULT_EDITOR_MIN_PX } from '@/components/ui/panels/paneBreakpoints';
@@ -26,16 +27,16 @@ import { DestinationBodyLoading } from './DestinationBodyLoading';
 import { DestinationInstanceHost } from './DestinationInstanceHost';
 import { PageAtmosphereStage } from '@/components/atmosphere/PageAtmosphereStage';
 import { useOptionalWorkspaceNavigation, useWorkspacePresentationVisibility, type WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
-import { selectWorkspaceVisibleGroup, type WorkspaceGroup } from './workspaceState';
+import { hideBackgroundWorkspacePreviews, selectWorkspaceVisibleGroup, type WorkspaceGroup } from './workspaceState';
 import { createWorkspaceSplit, WORKSPACE_VIEW_MINIMUM } from './workspaceSplit';
 import { WorkspaceGroupTabs } from './titleBar/WorkspaceGroupTabs';
 import { executeWorkspaceUiAction } from './workspaceActionRuntime';
 import { resolveWorkspaceTopRowGroupIds, WorkspaceBarGeometryContext } from './titleBar/workspaceBarGeometry';
 // The body selector shares Expo's already-loaded context, not a second lazy graph.
 import { WorkspaceDestinationBody as DestinationBody } from './WorkspaceDestinationBody';
-import { getDeviceType } from '@/utils/platform/responsive';
 import { mountedTabHoldsUnsavedWork } from '@/utils/navigation/runGuardedNavigation';
 import { readRetainedSessionLayerKeepCount, selectUnmountedHiddenSessionLayers } from '@/sync/engine/sessions/sessionTranscriptRetention';
+import { useAppShellContentPane } from '@/components/navigation/shell/appShellContentPane';
 import { HorizontalSafeAreaProvider, ScreenSafeAreaFrame, useHorizontalSafeArea, useHorizontalSafeAreaContentPadding } from '@/components/navigation/safeArea/HorizontalSafeArea';
 
 const SessionBody = retryableLazy(async () => ({
@@ -123,7 +124,7 @@ function WorkspaceCanvas(props: Readonly<{
                 if (!group) break;
                 // Closing a pane explicitly closes pinned members too; Close All keeps them.
                 fireAndForget((async () => {
-                    for (const tabId of group.tabIds) {
+                    for (const tabId of hideBackgroundWorkspacePreviews(workspace.state, group).tabIds) {
                         if (!lifetime.isCurrent()) return;
                         const result = await executeWorkspaceUiAction({ actionId: 'workspace.tabs.close', input: { tabId } }, href => {
                             const navigation = workspace.navigationForTab(group.activeTabId);
@@ -272,7 +273,15 @@ function WorkspaceCanvas(props: Readonly<{
         const group = latest.visibleGroups[input.leafId];
         if (group?.activeTabId) splitTab(latest.workspace, { ...input, groupId: group.id, tabId: group.activeTabId });
     }, []);
+    const publishFocusedSplitRight = React.useCallback<NonNullable<React.ComponentProps<typeof SplitCanvasHost>['onFocusedSplitRightMeasurement']>>((leafId, measurement) => {
+        titleBarGeometry?.setFocusedSplitRight(leafId, measurement && canSplitCanvasAtDefaultRatio({
+            availableSizePx: measurement.availableSizePx,
+            minimumFirstSizePx: measurement.minimumExistingSizePx,
+            minimumSecondSizePx: WORKSPACE_VIEW_MINIMUM.width,
+        }));
+    }, [titleBarGeometry]);
     return <SplitCanvasHost
+        onFocusedSplitRightMeasurement={titleBarGeometry && !workspace.phone ? publishFocusedSplitRight : undefined}
         entityDrop={entityDrop}
         controlsRef={workspace.canvasControlsRef}
         state={canvasState}
@@ -357,19 +366,24 @@ function WorkspaceGroupView(props: Readonly<{
     const safeContentPadding = useHorizontalSafeAreaContentPadding();
     const safeGroup = toTestIdSafeValue(group.id);
     const geometry = React.useContext(WorkspaceBarGeometryContext);
+    const subscribePaneLayout = useAppShellContentPane()?.subscribeLayout;
     const frameRef = React.useRef<View | null>(null);
-    // Hidden title chrome retains its last real wide geometry; phone measurements cannot retire tabs.
+    const usesTitleBar = props.tabsInTitleBar && !workspace.phone;
     const publishFrame = React.useCallback(() => {
-        if (!geometry || !props.tabsInTitleBar || getDeviceType() === 'phone') return;
+        if (!geometry || !usesTitleBar) return;
         frameRef.current?.measureInWindow?.((x, _y, width) => {
             if (Number.isFinite(x) && Number.isFinite(width) && width > 0) geometry.setGroupFrame(group.id, { x, width });
         });
-    }, [geometry, group.id, props.tabsInTitleBar]);
+    }, [geometry, group.id, usesTitleBar]);
     React.useLayoutEffect(() => {
-        if (!geometry || !props.tabsInTitleBar) return;
+        if (!geometry || !usesTitleBar) return;
         publishFrame();
-        return () => geometry.setGroupFrame(group.id, null);
-    }, [geometry, group.id, props.tabsInTitleBar, publishFrame]);
+        const unsubscribe = subscribePaneLayout?.(publishFrame);
+        return () => {
+            unsubscribe?.();
+            geometry.setGroupFrame(group.id, null);
+        };
+    }, [geometry, group.id, usesTitleBar, publishFrame, subscribePaneLayout]);
     return <View ref={frameRef} testID={`workspace-group-${safeGroup}`} style={[styles.group, safeContentPadding]} onLayout={publishFrame}>
         {props.tabsInTitleBar || workspace.phone ? null : <View style={styles.strip}>
             <WorkspaceGroupTabs workspace={workspace} group={group} catalog={props.catalog}

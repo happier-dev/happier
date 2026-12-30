@@ -1,7 +1,18 @@
-import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { randomBytes, randomUUID } from "node:crypto";
+import { readAutomationActionIndex } from "./automationSharedWorkflowSummaries";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { Socket } from "socket.io";
 
 import { automationRoutes } from "@/app/api/routes/automations/automationRoutes";
+import { featuresRoutes } from "@/app/api/routes/features/featuresRoutes";
+import { FeaturesResponseSchema } from "@happier-dev/protocol";
+import { createActionExecutor } from "@happier-dev/protocol/actions/actionExecutor";
+import { bindWorkflowActionAutomationChecksV1, createActionAutomationHttpPortV1 }
+    from "@happier-dev/protocol/actions/executor/actionAutomationAdmission";
+import { createActionAutomationInvocationV1 } from "@happier-dev/protocol/actions/executor/actionSettlement";
+import { createAccountWorkflowTriggerActions } from "@happier-dev/protocol/actions/executor/workflowTriggerAccountHost";
+import { createWorkflowActorConsentPortV1 } from "@happier-dev/protocol/actions/executor/workflowTriggerActions";
+import { AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1 } from "@happier-dev/protocol/automations/automationActionOccurrenceV1";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { db } from "@/storage/db";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
@@ -25,8 +36,10 @@ import { DatabaseManualTargetV1Schema, DatabaseWorktreeTargetV1Schema } from "@h
 import { inTx } from '@/storage/inTx';
 import { migrateArtifactAccountEncryptionInTx } from '@/app/artifacts/artifactWriteService';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
+import { isCurrentRestrictedSpawnBeforeActionSelectionInTx } from './automationActionAdmissionService';
 import { resolveAutomationActionReachInTx } from './automationActionReachAdmission';
 import { listWorkflowRuns } from '@/app/workflows/workflowRunService';
+import { eventRouter, type ClientConnection, type UpdatePayload } from '@/app/events/eventRouter';
 
 describe("Action occurrence admission through the real router", () => {
     let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
@@ -52,6 +65,10 @@ describe("Action occurrence admission through the real router", () => {
                 directory: '/tmp/shared-check', prompt: 'Check' })) } });
         const app = createAuthenticatedTestApp();
         automationRoutes(app);
+        const pushed = new Map<string, UpdatePayload['body'][]>([[owner.id, []], [reader.id, []]]);
+        const connections = [...pushed].map(([userId, bodies]): ClientConnection => ({ connectionType: 'user-scoped', userId,
+            socket: { emit(event: string, payload: UpdatePayload) { if (event === 'update') bodies.push(payload.body); } } as unknown as Socket }));
+        for (const connection of connections) eventRouter.addConnection(connection.userId, connection);
         try {
             const triggerId = randomUUID();
             const written = await app.inject({ method: 'POST', url: `/v3/automations/${automationId}/triggers`,
@@ -65,7 +82,16 @@ describe("Action occurrence admission through the real router", () => {
             const index = await app.inject({ method: 'GET', url: '/v1/automations/actions/index', headers: { 'x-test-user-id': reader.id } });
             expect(index.json()).toMatchObject({ rows: [{ triggerId, sharedDefinitionEnvelope: { t: 'plain',
                 v: { definition: { filter: { v: 1, all: [{ field: '/input/reason', op: 'eq', value: 'archive' }] } } } } }] });
-        } finally { await app.close(); }
+            // The open connection tells a reader what changed. The check's content is read with their own request.
+            const pushedRow = (accountId: string) => pushed.get(accountId)!.flatMap(body =>
+                body.t === 'automation-upsert' ? body.actionIndex?.rows ?? [] : []).find(row => row.triggerId === triggerId);
+            expect(pushedRow(reader.id)).toMatchObject({ automationId, workflowId, reachesOthers: true });
+            expect(pushedRow(reader.id)).not.toHaveProperty('sharedDefinitionEnvelope');
+            expect(pushedRow(owner.id)).toHaveProperty('sharedDefinitionEnvelope');
+        } finally {
+            for (const connection of connections) eventRouter.removeConnection(connection.userId, connection);
+            await app.close();
+        }
     });
 
     it('rejects an Action write prepared before Workflow key rotation and admits a freshly prepared write', async () => {
@@ -304,6 +330,12 @@ describe("Action occurrence admission through the real router", () => {
                 } } });
             expect(authored.statusCode, authored.body).toBe(200);
             expect(authored.json().triggers[0]).toMatchObject({ reachesOthers: true });
+            expect((await readAutomationActionIndex({ accountId: viewerId })).rows).toContainEqual(
+                expect.objectContaining({ triggerId, reachesOthers: true, ownDefinitionEnvelope: { t: "plain", v: expect.anything() } }),
+            );
+            expect((await readAutomationActionIndex({ accountId: ownerId })).rows).not.toContainEqual(
+                expect.objectContaining({ triggerId }),
+            );
             await db.machineGrant.update({ where: { machineId_accountId: { machineId, accountId: viewerId } },
                 data: { accessLevel: "view" } });
             const changed = await app.inject({ method: "PATCH", url: `/v3/automations/${automationId}/triggers`,
@@ -763,6 +795,42 @@ describe("Action occurrence admission through the real router", () => {
         } finally { await app.close(); }
     });
 
+    it("accepts only the actor's current consent for an enabled Restricted Before source", async () => {
+        const [author, actor, other] = await Promise.all(['author', 'actor', 'other'].map(() =>
+            db.account.create({ data: { encryptionMode: 'plain' } })));
+        const createAutomation = (accountId: string) => db.automation.create({ data: {
+            accountId, name: 'Before start', enabled: true, templateVersion: 1,
+            templateCiphertext: JSON.stringify(createAutomationWorkflowRecipeFixture({
+                templateVersion: 1, directory: '/repo', prompt: 'Check the start',
+            })),
+        } });
+        const [source, consent] = await Promise.all([createAutomation(author.id), createAutomation(actor.id)]);
+        const sourceTriggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const subject = { kind: 'machine' as const, serverId: 'home', machineId: 'machine' };
+        const definition = { kind: 'action' as const, phase: 'before' as const, mode: 'wait' as const,
+            onFailure: 'refuse' as const, actionIds: ['session.spawn_new'], subject };
+        const sourceTrigger = await db.automationTrigger.create({ data: { id: sourceTriggerId, automationId: source.id,
+            kind: definition.kind, enabled: true, revision: 0, phase: definition.phase, mode: definition.mode, onFailure: definition.onFailure,
+            reachesOthers: true, subjectKind: subject.kind, subjectKey: automationSubjectKeyV1(subject),
+            actionIdsJson: JSON.stringify(definition.actionIds),
+            definitionEnvelope: JSON.stringify({ t: 'workflow', revision: { headerVersion: 1, bodyVersion: 1 },
+                content: sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain', definition,
+                    binding: { v: 1, automationId: source.id, triggerId: sourceTriggerId, triggerRevision: 0, triggerKind: 'action' } }) }),
+        } });
+        const consentTrigger = await db.automationTrigger.create({ data: { id: randomUUID(), automationId: consent.id,
+            kind: 'action', enabled: true, consentForAutomationId: source.id, consentForTriggerId: sourceTrigger.id,
+            consentedWorkflowRevision: 1 } });
+        const current = (accountId = actor.id, trigger = consentTrigger) => inTx(tx =>
+            isCurrentRestrictedSpawnBeforeActionSelectionInTx(tx, { accountId, actionId: 'session.spawn_new',
+                selection: [{ automationId: trigger.automationId, triggerId: AutomationTriggerIdSchema.parse(trigger.id),
+                    triggerRevision: trigger.revision }] }));
+        await expect(current()).resolves.toBe(true);
+        await expect(current(other.id)).resolves.toBe(false);
+        await expect(current(actor.id, sourceTrigger)).resolves.toBe(false);
+        await db.automationTrigger.update({ where: { id: sourceTrigger.id }, data: { enabled: false } });
+        await expect(current()).resolves.toBe(false);
+    });
+
     it("places a reference-only consent Run on the invoking Machine without definition assignments", async () => {
         const accountId = randomUUID();
         const machineId = randomUUID();
@@ -798,6 +866,94 @@ describe("Action occurrence admission through the real router", () => {
                 select: { machineId: true } })).toEqual([{ machineId }]);
         } finally { await app.close(); }
     });
+
+    it.each(["warm Notify", "cold start", "enabled Wait"] as const)(
+        "keeps Action Automation admission coherent for %s", async (scenario) => {
+            const account = await db.account.create({ data: { encryptionMode: "plain" } });
+            const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: "{}" } });
+            const automation = await db.automation.create({ data: {
+                accountId: account.id, name: "Action check", enabled: true, templateVersion: 1,
+                templateCiphertext: JSON.stringify(createAutomationWorkflowRecipeFixture({
+                    templateVersion: 1, directory: "/tmp/action-check", prompt: "Check",
+                })),
+                assignments: { create: { machineId: machine.id } },
+            } });
+            const app = createAuthenticatedTestApp();
+            automationRoutes(app);
+            featuresRoutes(app);
+            const headers = { "x-test-user-id": account.id };
+            const actionId = "notifications.notify_me";
+            const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+            const requestPaths: string[] = [];
+            const request = async (path: string, init: { method: "GET" | "POST"; body?: unknown }) => {
+                requestPaths.push(path);
+                const response = await app.inject({
+                    method: init.method, url: path, headers,
+                    ...(init.body === undefined ? {} : { payload: JSON.stringify(init.body),
+                        headers: { ...headers, "content-type": "application/json" } }),
+                });
+                if (response.statusCode !== 200) throw new Error(`${response.statusCode} ${response.body}`);
+                return response.json();
+            };
+            const http = createActionAutomationHttpPortV1({
+                accountId: account.id, request,
+                readHomeFeatures: async () => FeaturesResponseSchema.parse(await request("/v1/features", { method: "GET" })),
+            });
+            const unexpected = async (): Promise<never> => { throw new Error("Expected matching from the retained index"); };
+            const actions = createAccountWorkflowTriggerActions({
+                automations: { list: unexpected, listDetails: unexpected, get: unexpected, create: unexpected,
+                    reconcile: unexpected, delete: unexpected },
+                resolveWorkflow: unexpected,
+                resolveEncryption: async () => ({ kind: "available", witness: { mode: "plain", version: 1, contentKeyFingerprint: null } }),
+                newId: randomUUID, randomBytes,
+            });
+            const port = bindWorkflowActionAutomationChecksV1(http, createWorkflowActorConsentPortV1({
+                accountId: account.id, actions, resolveProject: async () => undefined,
+            }));
+            const context = { surface: "ui", authority: "present_user", actionCaller: { kind: "host" },
+                runtimeAccountId: account.id, defaultSessionMachineId: machine.id, actionRequestId: randomUUID() } as const;
+            const input = { message: "Finished" };
+            const notificationsNotifyMe = vi.fn(async () => ({ attemptedChannels: 1, deliveredChannels: 1 }));
+            const executor = createActionExecutor({ actionAutomations: port, notificationsNotifyMe });
+            const featureBefore = process.env.HAPPIER_FEATURE_WORKFLOWS__ENABLED;
+            try {
+                await request(`/v3/automations/${automation.id}/triggers`, { method: "POST", body: { triggerId, trigger: {
+                    kind: "action", enabled: true, phase: "before", actionIds: [actionId],
+                    ...(scenario === "enabled Wait" ? { mode: "wait", onFailure: "refuse" } : { mode: "notify" }),
+                } } });
+                if (scenario === "enabled Wait") {
+                    const selection = await port.select({ actionId, input, context });
+                    expect(selection.before).toMatchObject([{ triggerId, mode: "wait" }]);
+                    const invocation = createActionAutomationInvocationV1({ actionId, selection, context, port });
+                    const admitted = await port.start!({ selected: selection.before, actionId, input,
+                        context: { ...context, actionAutomationAdmission: invocation } });
+                    expect(admitted).toMatchObject({ notices: [], runs: [{ automationId: automation.id, triggerId }] });
+                    expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
+                    return;
+                }
+                if (scenario === "warm Notify") expect(await port.hasBeforeActions?.([actionId])).toBe(true);
+                process.env.HAPPIER_FEATURE_WORKFLOWS__ENABLED = "0";
+                requestPaths.length = 0;
+                const result = await executor.execute(actionId, input, context);
+                expect(result).toMatchObject({ ok: true, result: { deliveredChannels: 1 } });
+                expect(notificationsNotifyMe).toHaveBeenCalledOnce();
+                expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(0);
+                if (scenario === "warm Notify") {
+                    expect(result.automationNotices).toEqual([{ code: "action_automation_skipped", reason: "feature_disabled",
+                        automationId: automation.id, triggerId, workflowId: automation.id }]);
+                    expect(requestPaths).toEqual([AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1]);
+                } else {
+                    expect(result.automationNotices).toBeUndefined();
+                    expect(requestPaths).toEqual(["/v1/features"]);
+                }
+            } finally {
+                if (featureBefore === undefined) delete process.env.HAPPIER_FEATURE_WORKFLOWS__ENABLED;
+                else process.env.HAPPIER_FEATURE_WORKFLOWS__ENABLED = featureBefore;
+                http.dispose();
+                await app.close();
+            }
+        },
+    );
 
     it("admits each Action occurrence once and preserves the actor's own assignment", async () => {
         const accountId = randomUUID();

@@ -54,12 +54,12 @@ export async function loadPluginReactNativeBundleModule(params: Readonly<{
 }
 
 export async function loadPluginReactNativeBundleExport(params: Readonly<{
-    cache: PluginReactNativeBundleCache;
     identity: PluginReactNativeBundleCacheIdentity;
     moduleReference?: PluginReactNativeExecutableModuleReference;
     backend?: PluginReactNativeLoaderBackend;
     hostPlatform?: string;
-}>): Promise<PluginReactNativeExportLoaderResult> {
+}> & (Readonly<{ cache: PluginReactNativeBundleCache; bytes?: never }>
+    | Readonly<{ cache?: never; bytes: Uint8Array }>)): Promise<PluginReactNativeExportLoaderResult> {
     const backend = params.backend ?? createPluginUiCommonJsLoaderBackend();
     if (!backend.available || typeof backend.loadInstalledBundle !== 'function') {
         return Object.freeze({
@@ -75,8 +75,9 @@ export async function loadPluginReactNativeBundleExport(params: Readonly<{
             diagnostics: Object.freeze(['artifact_platform_loader_mismatch']),
         });
     }
-    const cached = params.cache.readInstalledArtifact(params.identity);
-    if (!cached) {
+    const { cache } = params;
+    const bytes = cache ? cache.readInstalledArtifact(params.identity)?.bytes : params.bytes;
+    if (!bytes) {
         return Object.freeze({
             ok: false,
             code: 'artifact_cache_miss',
@@ -85,9 +86,9 @@ export async function loadPluginReactNativeBundleExport(params: Readonly<{
     }
     const exported = await backend.loadInstalledBundle({
         identity: params.identity,
-        bytes: cached.bytes,
+        bytes,
         ...(params.moduleReference ? { moduleReference: params.moduleReference } : {}),
-        readProgram: (compile) => params.cache.readInstalledProgram(params.identity, compile),
+        ...(cache ? { readProgram: <TProgram>(compile: (bytes: Uint8Array) => TProgram) => cache.readInstalledProgram(params.identity, compile) } : {}),
     });
     if (typeof exported !== 'function') {
         return Object.freeze({

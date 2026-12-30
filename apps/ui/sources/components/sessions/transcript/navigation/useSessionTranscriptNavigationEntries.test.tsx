@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { flushHookEffects, renderHook as renderBaseHook, standardCleanup, createTestSessionTranscriptSource, wrapWithSessionTranscriptSource } from '@/dev/testkit';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import type { Message } from "@happier-dev/session-core/messages";
+import type { Message, MessageMeta } from "@happier-dev/session-core/messages";
 import type { SessionMessageHistoryRemoteRow } from '@/sync/engine/sessions/fetchUserMessageHistoryPage';
 import { resetUserMessageHistoryRemoteEntriesForTests } from '@/hooks/session/useUserMessageHistory';
 
@@ -61,7 +61,8 @@ function renderHook<Result>(hook: () => Result, readPresented = () => true) {
     });
 }
 
-vi.mock('@/sync/store/hooks', () => ({
+vi.mock('@/sync/store/hooks', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/store/hooks')>(),
     useActiveServerAccountScope: () => null,
 }));
 
@@ -195,6 +196,49 @@ describe('useSessionTranscriptNavigationEntries', () => {
         });
 
         expect(rendered.getCurrent().transcriptNavigationEntries.some((entry) => entry.pinned)).toBe(true);
+    });
+
+    it('keeps saved prompt and reply pins visible as their rows leave and return to the transcript window', async () => {
+        const { useSessionTranscriptNavigationEntriesFromMessages } = await import('./useSessionTranscriptNavigationEntries');
+        const { savePersistedSessionMessagePins } = await import('@/sync/domains/state/sessionMessagePinsPersistence');
+        const prompt = userMessage('saved-prompt', 3, 'Pinned prompt');
+        const reply = agentMessage('saved-reply', 4, 'Pinned reply');
+        const earlier = userMessage('earlier-prompt', 1, 'Unrelated prompt');
+        let messages: readonly Message[] = [earlier, prompt, reply];
+        const rendered = await renderHook(() => useSessionTranscriptNavigationEntriesFromMessages({
+            activeServerAccountScope: null,
+            forkedTranscriptEnabled: false,
+            messageIdsOldestFirst: messages.map(({ id }) => id),
+            messagesById: Object.fromEntries(messages.map((message) => [message.id, message])),
+            sessionId: 'session-1',
+        }));
+        await act(async () => {
+            savePersistedSessionMessagePins('session-1', [{
+                version: 1, sessionId: 'session-1', seq: 3, transcriptBlockIndex: null,
+                routeMessageId: `server:${prompt.id}`, role: 'user', pinnedAtMs: 5_000, label: 'Saved prompt',
+            }, {
+                version: 1, sessionId: 'session-1', seq: 4, transcriptBlockIndex: null,
+                routeMessageId: `server:${reply.id}`, role: 'assistant', pinnedAtMs: 5_001, label: 'Saved reply',
+            }], null);
+        });
+        const pins = () => rendered.getCurrent().transcriptNavigationEntries
+            .filter((entry) => entry.pinned)
+            .map(({ routeMessageId, label, loaded }) => ({ routeMessageId, label, loaded }));
+        const loadedPins = [
+            { routeMessageId: `server:${prompt.id}`, label: 'Saved prompt', loaded: true },
+            { routeMessageId: `server:${reply.id}`, label: 'Saved reply', loaded: true },
+        ];
+        expect(pins()).toEqual(loadedPins);
+
+        messages = [earlier];
+        await rendered.rerender();
+        expect(pins()).toEqual(loadedPins.map((pin) => ({ ...pin, loaded: false })));
+        expect(rendered.getCurrent().transcriptNavigationEntries
+            .find((entry) => entry.routeMessageId === `server:${prompt.id}`)?.promptPreview).toBeNull();
+
+        messages = [earlier, prompt];
+        await rendered.rerender();
+        expect(pins()).toEqual([loadedPins[0], { ...loadedPins[1], loaded: false }]);
     });
 
     it('keeps entry identity stable for two concurrent consumers across re-renders', async () => {
@@ -354,32 +398,112 @@ describe('useSessionTranscriptNavigationEntries', () => {
         expect(entries[1]?.responsePreview).toBe('Project is ready');
     });
 
-    it('backfills a forked session from its own history instead of standing down entirely', async () => {
+    it('keeps parent and fork prompts and replies distinct as the fork loads its own history', async () => {
         fetchUserMessageHistoryPageMock.mockResolvedValue(loadedPage([
-            remoteRow(0, 'user', 'Older prompt'),
+            remoteRow(1, 'user', 'Fork prompt'),
+            remoteRow(2, 'assistant', 'Fork reply'),
         ], null));
 
         const { useSessionTranscriptNavigationEntriesFromMessages } = await import('./useSessionTranscriptNavigationEntries');
-        const messages = defaultTranscript();
-        const messagesById = Object.fromEntries(messages.map((message) => [message.id, message]));
-        const messageIdsOldestFirst = messages.map((message) => message.id);
-        const rendered = await renderHook(() => useSessionTranscriptNavigationEntriesFromMessages({
+        const parentMessages = [
+            userMessage('parent-prompt', 1, 'Parent prompt'),
+            agentMessage('parent-reply', 2, 'Parent reply'),
+        ];
+        let messages: readonly Message[] = parentMessages;
+        const forkMetadataByMessageId = Object.fromEntries(parentMessages.map(({ id }, index) => [id, {
+            messageId: id,
+            originSessionId: 'parent-session',
+            isReadOnlyContext: true,
+            segmentIndex: 0,
+            hasForkBoundaryBefore: index === 0,
+        }]));
+        const renderEntries = () => useSessionTranscriptNavigationEntriesFromMessages({
             activeServerAccountScope: null,
             forkedTranscriptEnabled: true,
-            messageIdsOldestFirst,
-            messagesById,
+            forkMetadataByMessageId,
+            messageIdsOldestFirst: messages.map(({ id }) => id),
+            messagesById: Object.fromEntries(messages.map((message) => [message.id, message])),
             sessionId: 'session-1',
-        }));
+        });
+        const rendered = await renderHook(renderEntries);
         await drainRemoteHistoryPaging();
 
-        // Asked for its own newest page — NOT a cursor read off the loaded rows, which for a fork
-        // also contain read-only ancestor context numbered in a different session's seq space.
         expect(fetchUserMessageHistoryPageMock).toHaveBeenCalledWith('session-1', { limit: 40, signal: expect.any(AbortSignal) });
-        expect(rendered.getCurrent().transcriptNavigationEntries.map((entry) => entry.promptPreview)).toEqual([
-            'Older prompt',
-            'Set up the project',
-            'Run the tests',
+        const previewRows = () => rendered.getCurrent().transcriptNavigationEntries.map((entry) => [
+            entry.promptPreview, entry.responsePreview, entry.routeMessageId, entry.loaded,
         ]);
+        expect(previewRows()).toEqual([
+            ['Parent prompt', 'Parent reply', 'parent-prompt', true],
+            ['Fork prompt', 'Fork reply', 'server:r1', false],
+        ]);
+        const ids = rendered.getCurrent().transcriptNavigationEntries.map((entry) => entry.id);
+        expect(new Set(ids).size).toBe(2);
+
+        messages = [...parentMessages, userMessage('fork-prompt', 1, 'Fork prompt')];
+        await rendered.rerender();
+        expect(previewRows()).toEqual([
+            ['Parent prompt', 'Parent reply', 'parent-prompt', true],
+            ['Fork prompt', 'Fork reply', 'fork-prompt', true],
+        ]);
+
+        messages = [...messages, agentMessage('fork-reply', 2, 'Loaded fork reply')];
+        await rendered.rerender();
+        expect(previewRows()).toEqual([
+            ['Parent prompt', 'Parent reply', 'parent-prompt', true],
+            ['Fork prompt', 'Loaded fork reply', 'fork-prompt', true],
+        ]);
+
+        messages = [...messages, userMessage('fork-next', 3, 'Next prompt')];
+        await rendered.rerender();
+        expect(previewRows()).toEqual([
+            ['Parent prompt', 'Parent reply', 'parent-prompt', true],
+            ['Fork prompt', 'Loaded fork reply', 'fork-prompt', true],
+            ['Next prompt', null, 'fork-next', true],
+        ]);
+        expect(rendered.getCurrent().transcriptNavigationEntries.slice(0, 2).map((entry) => entry.id)).toEqual(ids);
+    });
+
+    it('names a followed update by its report card, loaded or from an earlier page, and never by the text for the Agent', async () => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { fetchUserMessageHistoryPage } = await import('@/sync/engine/sessions/fetchUserMessageHistoryPage');
+        const worker = (name: string) => {
+            const base = createSessionFixture({ id: 'worker', encryptionMode: 'plain' });
+            return { ...base, metadata: { ...base.metadata!, name } };
+        };
+        storage.setState({ sessions: { worker: worker('Prepare the itinerary') } });
+        const text = 'Followed source changed. Read the original source context.';
+        const meta = (status: 'completed' | 'failed'): MessageMeta => ({
+            happierProvenanceV1: { v: 1, kind: 'host', producer: 'sessionAction' },
+            happierInputAuthorityV1: { v: 1, producer: 'sessionAction', caller: { kind: 'host' },
+                permission: { admittedPermissionCeiling: 'default' },
+                followDeliveryV1: { v: 1, delivery: 'wake', original: { sourceSessionId: 'worker', sourceTurn: { id: `turn-${status}`, status } },
+                    event: { kind: status === 'completed' ? 'finished' : 'failed_or_stopped' } } },
+        });
+        seedTranscript([
+            userMessage('mine', 4, 'Plan the weekend'),
+            { kind: 'user-text', id: 'follow', localId: 'follow-input', seq: 5, createdAt: 5000, text, meta: meta('completed') },
+            { kind: 'agent-event', id: 'card', localId: null, seq: 6, createdAt: 6000, event: { type: 'worker-update', followInputLocalId: 'follow-input',
+                update: { v: 1, workerKind: 'session', workerId: 'worker', ownerState: 'published', wake: 'published', headline: 'The itinerary is ready', canInspect: false } } },
+        ]);
+        // The real page reader produces the earlier row, so what it keeps of the input is part of this.
+        fetchUserMessageHistoryPageMock.mockResolvedValueOnce(await fetchUserMessageHistoryPage({ sessionId: 'session-1', sessionEncryptionMode: 'plain',
+            getSessionEncryption: () => null, request: async () => ({ ok: true, status: 200, json: async () => ({ hasMore: false, nextBeforeSeq: null, messages: [
+                { id: 'earlier', seq: 2, localId: null, createdAt: 2000, messageRole: 'user',
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text }, meta: meta('failed') } } }] }) }) as Response }));
+
+        const { useSessionTranscriptNavigationEntries } = await import('./useSessionTranscriptNavigationEntries');
+        const rendered = await renderHook(() => useSessionTranscriptNavigationEntries('session-1'));
+        await drainRemoteHistoryPaging();
+        const names = () => rendered.getCurrent().transcriptNavigationEntries.map((entry) => entry.promptPreview);
+        expect(names()).toEqual([
+            'Prepare the itinerary failed',
+            'Plan the weekend',
+            'Prepare the itinerary published · The itinerary is ready',
+        ]);
+
+        await act(async () => { storage.setState({ sessions: { worker: worker('Weekend itinerary') } }); });
+        expect(names()[2]).toBe('Weekend itinerary published · The itinerary is ready');
     });
 
     it('stops paging at the bounded page cap', async () => {

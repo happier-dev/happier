@@ -1,5 +1,6 @@
 import { isRecord } from '../../common/records.js';
 import { normalizeTelemetryDataKey } from '../../common/sensitiveKeys.js';
+import { sameStrictJsonValue } from '../../json/sameStrictJsonValue.js';
 import { isForbiddenBrowserEgressKey } from '../diagnostics/egress/keyRejection.js';
 import { stripUrlValuesInString } from '../diagnostics/egress/url.js';
 
@@ -61,6 +62,11 @@ function redactRecord(
       continue;
     }
 
+    if (compact === 'check' && isRecord(nested) && typeof nested.met === 'boolean' && !options.preserveLocatorValues) {
+      redacted[key] = { met: nested.met };
+      continue;
+    }
+
     if (typeof nested === 'string') {
       const lengthKey = lengthKeyFor(key);
       if (lengthKey && !options.preserveLocatorValues) {
@@ -103,4 +109,13 @@ export function redactBrowserAutomationTimelineDetails(value: unknown, _depth = 
 
 export function redactBrowserAutomationActionResultDetails(value: unknown): unknown {
   return redactBrowserAutomationDetails(value, { preserveLocatorValues: true });
+}
+
+/** Omit the duplicate list for model delivery. Public Action results keep both lists. */
+export function projectAgentBrowserSnapshot(result: unknown): unknown {
+    if (!isRecord(result) || !isRecord(result.resultSummary)) return result;
+    const { interactiveElements, ...summary } = result.resultSummary;
+    if (!Array.isArray(summary.elements) || !Array.isArray(interactiveElements)
+        || !sameStrictJsonValue(summary.elements, interactiveElements)) return result;
+    return { ...result, resultSummary: summary };
 }

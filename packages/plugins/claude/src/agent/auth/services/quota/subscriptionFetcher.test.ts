@@ -14,6 +14,21 @@ import {
     resolveClaudeSubscriptionPlanLabelFromMetadata,
 } from './subscriptionFetcher.js';
 
+it.each([
+    [{ used_credits: 20, monthly_limit: 100, utilization: null }, 20],
+    [{ used_credits: 110, monthly_limit: 100, utilization: '' }, 100],
+    [{ used_credits: 20, monthly_limit: 100, utilization: 30 }, 30],
+    [{ monthly_limit: 100, utilization: null }, null],
+    [{ used_credits: 20, utilization: null }, null],
+    [{ used_credits: 0, monthly_limit: 0, utilization: null }, null],
+] as const)('reads extra credit utilization from %j', (credit, utilizationPct) => {
+    const meter = parseClaudeSubscriptionUsageMeters({ extra_usage: { is_enabled: true, ...credit } })
+        .find(candidate => candidate.meterId === 'extra_usage');
+    expect(meter).toMatchObject({
+        meterId: 'extra_usage', utilizationPct, status: utilizationPct === null ? 'unavailable' : 'ok',
+    });
+});
+
 function buildClaudeOAuthRecord(now: number, overrides?: Readonly<{
     scope?: string;
     expiresAt?: number;
@@ -77,6 +92,16 @@ describe('createClaudeSubscriptionQuotaFetcher', () => {
     it('names a native Max tier when no subscription type was supplied', () => {
         expect(resolveClaudeSubscriptionPlanLabelFromMetadata({ rateLimitTier: 'max_20x' })).toBe('Claude Max 20x');
         expect(resolveClaudeSubscriptionPlanLabelFromMetadata(null)).toBeNull();
+    });
+
+    it('publishes the same quota inputs for pool selection and wait with or without the duplicate weekly row', () => {
+        const resetsAt = '2026-10-15T00:00:00Z';
+        const classic = { seven_day: { utilization: 100, resets_at: resetsAt } };
+        const weeklyRow = { kind: 'weekly_all', group: 'weekly', percent: 100, resets_at: resetsAt, scope: null };
+        const classicMeters = parseClaudeSubscriptionUsageMeters(classic);
+        expect(parseClaudeSubscriptionUsageMeters({ ...classic, limits: [weeklyRow] })).toEqual(classicMeters);
+        expect(parseClaudeSubscriptionUsageMeters({ limits: [weeklyRow] }).find(meter => meter.meterId === 'seven_day'))
+            .toMatchObject({ providerLimitId: 'seven_day', utilizationPct: 100, resetsAt: Date.parse(resetsAt) });
     });
 
     it('labels all-model and future provider windows through the canonical usage display owner', () => {

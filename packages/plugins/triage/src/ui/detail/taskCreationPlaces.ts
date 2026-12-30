@@ -33,6 +33,7 @@ export type TriageTaskCreationPlacesReadV1 = Readonly<{
       operation: PluginUiTargetedContributionOperationV1;
       scopeId?: string;
       query?: string;
+      includeAssignees?: true;
       more?: boolean;
     }>,
   ): void;
@@ -42,8 +43,9 @@ export function triageTaskCreationPlacesKeyV1(
   sourceInstanceId: string,
   scopeId?: string,
   query?: string,
+  includeAssignees?: true,
 ): string {
-  return JSON.stringify([sourceInstanceId, scopeId ?? null, query?.trim() || null]);
+  return JSON.stringify([sourceInstanceId, scopeId ?? null, query?.trim() || null, includeAssignees === true]);
 }
 
 /**
@@ -70,6 +72,7 @@ export function useTriageTaskCreationPlaces(): TriageTaskCreationPlacesReadV1 {
         input.instance.instance.sourceInstanceId,
         input.scopeId,
         input.query,
+        input.includeAssignees,
       );
       const current = pagesRef.current.get(key);
       if (current?.status === 'loading') return;
@@ -94,6 +97,7 @@ export function useTriageTaskCreationPlaces(): TriageTaskCreationPlacesReadV1 {
             v: 1,
             instance: input.instance,
             ...(input.scopeId === undefined ? {} : { scopeId: input.scopeId }),
+            ...(input.includeAssignees === true ? { includeAssignees: true } : {}),
             ...(input.query?.trim() ? { query: input.query.trim() } : {}),
             ...(cursor === undefined ? {} : { cursor }),
           },

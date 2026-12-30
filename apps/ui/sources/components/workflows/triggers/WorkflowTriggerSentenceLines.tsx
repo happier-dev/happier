@@ -7,6 +7,7 @@ import { Link } from '@/components/appShell/workspace/destinationRoute';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
+import { SEARCHABLE_CANDIDATE_THRESHOLD } from '@/components/ui/forms/dropdown/MultiSelectField';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import {
   DropdownMenu,
@@ -16,10 +17,12 @@ import { useLayerOverlayPortal, useOverlayPortal } from '@/components/ui/popover
 import { useNativeOverlayPortalNode } from '@/components/ui/popover/portal';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
+import { useViewportClass } from '@/utils/platform/useViewportClass';
 
 import {
   WorkflowSentenceChip,
   WorkflowSentenceRowsContext,
+  WorkflowSentenceWhenHeadingContext,
   WorkflowSentenceUnit,
   WorkflowSentenceWord,
 } from '../sentence/WorkflowSentenceChip';
@@ -42,10 +45,13 @@ export type WorkflowTriggerSentenceLine = Readonly<{
   startId: string | null;
   /** The start as a menu names it ("A pull request opens"). */
   startTitle: string;
+  startIsClause?: boolean;
   /** The trigger's whole sentence (`formatTriggerSummary`), which heads its editor; absent while it is not set up. */
   sentence?: string;
   /** The trigger's own sentence (`formatTriggerSummary`), when it says more than its start. */
   detail: string | null;
+  /** A selected source name keeps its original capitalization. */
+  detailIsSourceName?: boolean;
   /** The settled schedule sentence is read as supplied by its presenter. */
   outcome?: string;
   /** The word before the detail chip when it names a scope ("in" any session, "on" this Machine). */
@@ -69,6 +75,7 @@ const REMOVE_ID = 'sentence:remove';
 
 /** A start as it reads after "When": as the menu option it was chosen from reads there, else lowered. */
 function formatSentenceStart(line: WorkflowTriggerSentenceLine, startOptions: readonly WorkflowTriggerStartOption[]): string {
+  if (line.startIsClause) return line.startTitle;
   // A start with its own title ("studio went offline") is not the option's.
   const option = startOptions.find((candidate) => candidate.id === line.startId && candidate.title === line.startTitle);
   return option?.sentenceTitle ?? lowerTriggerSentenceStart(line.startTitle);
@@ -84,6 +91,7 @@ export function WorkflowTriggerSentenceLines(
   props: Readonly<{
     testIDPrefix: string;
     lines: readonly WorkflowTriggerSentenceLine[];
+    hideEmptyPrompt?: boolean;
     startOptions: readonly WorkflowTriggerStartOption[];
     onAdd: (id: string, openSettings: (key: string) => void) => void;
     /** A start menu opened or closed: the plugin Event catalog is read while one is open. */
@@ -97,6 +105,9 @@ export function WorkflowTriggerSentenceLines(
 ): React.ReactElement {
   const { theme } = useUnistyles();
   const rows = React.useContext(WorkflowSentenceRowsContext);
+  const headed = React.useContext(WorkflowSentenceWhenHeadingContext);
+  // The canvas keeps the clause as a sentence on a phone, but the trigger it opens still reads label over value there.
+  const phone = useViewportClass() === 'compact';
   const [openLineKey, setOpenLineKey] = React.useState<string | null>(null);
   const add = (id: string) => props.onAdd(id, setOpenLineKey);
   const items = React.useCallback(
@@ -106,6 +117,7 @@ export function WorkflowTriggerSentenceLines(
         testID: `${props.testIDPrefix}-sentence-start:${option.id}`,
         title: option.title,
         subtitle: option.description,
+        searchText: option.searchText,
         category: option.group,
         checked: option.id === currentId,
         icon: option.glyph ? (
@@ -119,29 +131,32 @@ export function WorkflowTriggerSentenceLines(
     [props.startOptions, props.testIDPrefix, theme.colors.text.secondary],
   );
   const last = props.lines.length - 1;
+  const search = props.startOptions.length > SEARCHABLE_CANDIDATE_THRESHOLD;
+  const addTrigger = (label: string) => (
+    <WorkflowSentenceStartMenu
+      testID={`${props.testIDPrefix}-sentence-add-trigger`}
+      label={label}
+      search={search}
+      items={items(null)}
+      onSelect={add}
+      onOpenChange={props.onStartsOpenChange}
+      footer={props.addFooter}
+      sheetTitle={t('workflows.triggers.card.add')}
+    />
+  );
   return (
     <>
-      {props.lines.length === 0 ? (
+      {props.lines.length === 0 ? props.hideEmptyPrompt ? null : (
         <View style={workflowSentenceStyles.line}>
           {/* As labelled rows (the phone builder sheet) "Run now" sits on the When row like every other slot. */}
           <WorkflowSentenceUnit rowLabel={t('workflows.sentence.rows.when')}>
-            <View style={workflowSentenceStyles.line}>
+            <View style={[workflowSentenceStyles.line, workflowSentenceStyles.lineInUnit]}>
               <WorkflowSentenceWord>
-                {rows
+                {rows || headed
                   ? t('workflows.editor.runNow')
                   : t('workflows.triggers.card.manualSentence')}
               </WorkflowSentenceWord>
-              {props.editable ? (
-                <WorkflowSentenceStartMenu
-                  testID={`${props.testIDPrefix}-sentence-add-trigger`}
-                  label={t('workflows.sentence.orWhen')}
-                  items={items(null)}
-                  onSelect={add}
-                  onOpenChange={props.onStartsOpenChange}
-                  footer={props.addFooter}
-                  sheetTitle={t('workflows.triggers.card.add')}
-                />
-              ) : null}
+              {props.editable ? addTrigger(t(headed ? 'workflows.sentence.orMore' : 'workflows.sentence.orWhen')) : null}
             </View>
           </WorkflowSentenceUnit>
         </View>
@@ -154,9 +169,9 @@ export function WorkflowTriggerSentenceLines(
           >
             <WorkflowSentenceUnit
               word={
-                index === 0
-                  ? t('workflows.sentence.when')
-                  : t('workflows.sentence.or')
+                index > 0
+                  ? t('workflows.sentence.or')
+                  : line.startIsClause || headed ? undefined : t('workflows.sentence.when')
               }
               rowLabel={
                 index === 0
@@ -180,6 +195,7 @@ export function WorkflowTriggerSentenceLines(
                   kind="option"
                   struck={!line.enabled}
                   selectedId={line.startId}
+                  search={search}
                   items={[
                     ...items(line.startId),
                     {
@@ -212,8 +228,10 @@ export function WorkflowTriggerSentenceLines(
                 label={
                   line.incomplete
                     ? t('workflows.triggers.card.setUp')
-                    : line.outcome ?? lowerTriggerSentenceStart(line.detail ?? t('workflows.page.inspector.options'))
+                    : line.outcome ?? (line.detailIsSourceName && line.detail !== null ? line.detail
+                      : lowerTriggerSentenceStart(line.detail ?? t('workflows.page.inspector.options')))
                 }
+                labelIsPath={!line.incomplete && line.outcome == null && line.detailIsSourceName}
                 placeholder={line.incomplete}
                 struck={!line.enabled}
                 title={line.startTitle}
@@ -222,7 +240,7 @@ export function WorkflowTriggerSentenceLines(
                 renderRows={line.renderRows}
                 open={openLineKey === line.key}
                 onOpenChange={open => setOpenLineKey(current => open ? line.key : current === line.key ? null : current)}
-                compact={rows}
+                compact={rows || phone}
                 payloadless={line.payloadless}
                 bringsSession={line.bringsSession}
                 folderSetup={line.folderSetup}
@@ -237,17 +255,7 @@ export function WorkflowTriggerSentenceLines(
                 </Link>
               </WorkflowSentenceUnit>
             ) : null}
-            {index === last && props.editable ? (
-              <WorkflowSentenceStartMenu
-                testID={`${props.testIDPrefix}-sentence-add-trigger`}
-                label={t('workflows.sentence.orMore')}
-                items={items(null)}
-                onSelect={add}
-                onOpenChange={props.onStartsOpenChange}
-                footer={props.addFooter}
-                sheetTitle={t('workflows.triggers.card.add')}
-              />
-            ) : null}
+            {index === last && props.editable ? addTrigger(t('workflows.sentence.orMore')) : null}
           </View>
         ))
       )}
@@ -268,6 +276,8 @@ function WorkflowSentenceStartMenu(
     onOpenChange: (open: boolean) => void;
     footer?: React.ReactNode;
     sheetTitle: string;
+    /** Off where every start is in view. */
+    search?: boolean;
     /** The current trigger's start: checked, and the open menu scrolls to it. */
     selectedId?: string | null;
   }>,
@@ -292,7 +302,7 @@ function WorkflowSentenceStartMenu(
       items={props.items}
       showCategoryTitles
       showEdgeIndicators={false}
-      search
+      search={props.search !== false}
       searchPlaceholder={t('workflows.triggers.card.searchTriggers')}
       emptyLabel={t('workflows.triggers.card.noTriggersFound')}
       placement="bottom"
@@ -327,6 +337,7 @@ function WorkflowSentenceRowsChip(
     label: string;
     title: string;
     sentence?: string;
+    labelIsPath?: boolean;
     glyph: IconName;
     placeholder: boolean;
     struck: boolean;
@@ -348,6 +359,7 @@ function WorkflowSentenceRowsChip(
         anchorRef={anchorRef}
         kind={props.placeholder ? 'placeholder' : 'option'}
         label={props.label}
+        labelIsPath={props.labelIsPath}
         title={props.title}
         struck={props.struck}
         open={props.open}
@@ -378,6 +390,7 @@ export function WorkflowTriggerInspector(props: Pick<WorkflowTriggerSentenceLine
   const portal = nearestPortal ?? layerPortal;
   // A trigger that declares no fields (a schedule, or one not set up yet) has no Input column to show.
   const fields = !props.payloadless ? listWorkflowEventPayloadFields(props.readInputSchema?.() ?? null) : [];
+  const output = props.renderOutput?.() ?? null;
   const overlay = (
     <WorkflowStepIoFrame
       testID={`${props.testID}-step-io`}
@@ -389,8 +402,12 @@ export function WorkflowTriggerInspector(props: Pick<WorkflowTriggerSentenceLine
       anchorRef={props.anchorRef}
       onClose={props.onClose}
       inputPane={fields.length === 0 ? null : <WorkflowTriggerInputPane fields={fields} />}
-      outputPane={props.renderOutput?.()
-        ?? <WorkflowStepIoPaneNote title={t('workflows.run.stepIo.output')} note={t('workflows.run.stepIo.noRunValue')} />}
+      outputPane={output === null
+        ? <WorkflowStepIoPaneNote title={t('workflows.run.stepIo.output')} note={t('workflows.run.stepIo.noRunValue')} />
+        : <>
+          <WorkflowStepIoPaneHeading title={t('workflows.run.stepIo.output')} />
+          <View style={styles.output}>{output}</View>
+        </>}
       settings={<ScrollView style={styles.fill} contentContainerStyle={styles.settings} keyboardShouldPersistTaps="handled">
         <TriggerEventStepProvider editing={stepping} onEditingChange={setStepping}>
           {props.renderRows()}
@@ -449,6 +466,7 @@ const styles = StyleSheet.create((theme) => ({
   historyLink: { textDecorationLine: 'underline' },
   fill: { flex: 1, minHeight: 0 },
   settings: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s16, gap: theme.space.s8 },
+  output: { paddingHorizontal: theme.space.s16 },
   note: { color: theme.colors.text.secondary },
 }));
 

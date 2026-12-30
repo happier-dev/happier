@@ -6,6 +6,7 @@ import { convertBackendTargetRefV2ToV1, readBackendTargetRefV2 } from '@happier-
 import type { BackendTargetRefV1, ExecutionRunConnectedServicesLaunchV1, SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol';
 
 import type { AttachRetainedRunSessionInput, ExecutionRunState } from './executionRunTypes';
+import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/registry/executionRunBackendTypes';
 import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import { failureSignal } from '@/agent/executionRuns/controllers/failureSignal';
 import { areExecutionRunBackendTargetsEqual } from './backendTargets';
@@ -18,10 +19,10 @@ import {
 } from '@/agent/executionRuns/profiles/intentRegistry';
 import { createExecutionRunSidechainStreamText, resolveExecutionRunPageOutput } from './sidechainStreamText';
 import { createStreamedTranscriptWriter, type StreamedTranscriptWriterSession } from '@/api/session/streamedTranscriptWriter';
-import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
+import { createDetachedExecutionRunTranscriptPublisher, type ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import type { ExecutionRunHostRuntime } from './executionRunHostRuntime';
 import type { ExecutionRunPermissionRequestStoreProvider } from './executionRunPermissionResponseTarget';
-import { isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
+import { cancelExecutionRunController, isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
 import type { ExecutionRunEnsureResult } from './ensureExecutionRun';
 import type { ExecutionRunConnectedServicesSelectionReport } from './runtime/create';
 import { projectExecutionRunError } from './errors';
@@ -133,6 +134,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
     accountSettings?: Readonly<Record<string, unknown>> | null;
+    start?: ExecutionRunBackendStartContext;
   }) => ExecutionRunHostRuntime;
   sendAcp: ExecutionRunTranscriptPublisher;
   parentProvider: ACPProvider;
@@ -153,8 +155,9 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
   attachRetainedRunSessionInput?: AttachRetainedRunSessionInput;
   registerRunOccurrence?: (params: Parameters<AttachRetainedRunSessionInput>[0]) => () => void;
   projectLaunchContext?: import('@/agent/runtime/registry/engineRegistryTypes').ExecutionRunProjectLaunchContext;
+  continuationAfterRestart?: 'resume' | 'restart_input';
 }>): Promise<ExecutionRunEnsureResult> {
-  if (args.run.retentionPolicy !== 'resumable') {
+  if (args.run.retentionPolicy !== 'resumable' && !args.continuationAfterRestart) {
     return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not resumable', resumeFailureKind: 'permanent' };
   }
 
@@ -168,14 +171,12 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Resume already in progress', resumeFailureKind: 'indeterminate' };
   }
 
-  args.budgetRegistry?.tryAcquireExecutionRun(args.runId, args.run.intent, args.run.requesterWorkAttributionV1);
-
   const providerSessionId =
-    args.run.resumeHandle?.kind === 'provider_session.v1' && areExecutionRunBackendTargetsEqual(convertBackendTargetRefV2ToV1(args.run.resumeHandle.backendTarget), args.run.backendTarget)
+    args.continuationAfterRestart !== 'restart_input' && args.run.resumeHandle?.kind === 'provider_session.v1'
+      && areExecutionRunBackendTargetsEqual(convertBackendTargetRefV2ToV1(args.run.resumeHandle.backendTarget), args.run.backendTarget)
       ? args.run.resumeHandle.providerSessionId
       : null;
-  if (!providerSessionId) {
-    args.budgetRegistry?.releaseExecutionRun(args.runId);
+  if (!providerSessionId && args.continuationAfterRestart !== 'restart_input') {
     return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Missing resume handle', resumeFailureKind: 'permanent' };
   }
 
@@ -217,6 +218,24 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     return { ok: false, errorCode, error: message, ...(details ? { details } : {}),
       resumeFailureKind: missing || errorCode === 'execution_run_protocol_unsupported' ? 'permanent' : 'indeterminate' };
   };
+  let profile: ReturnType<typeof resolveExecutionRunIntentProfile>;
+  try {
+    profile = args.profileCatalog
+        ? resolveExecutionRunIntentProfileFromCatalog(
+            args.profileCatalog,
+            args.run.intent,
+            args.run.profileId,
+            args.run.profileSourceCustody,
+          )
+        : resolveExecutionRunIntentProfile(args.run.intent);
+  } catch (error: unknown) {
+    return resumeFailure(error, projectResumeFailure(error));
+  }
+  const pageOutput = resolveExecutionRunPageOutput(profile, args.run);
+  const publishDetachedRunTranscript = pageOutput.journalsDetached
+    ? createDetachedExecutionRunTranscriptPublisher(args.runId, args.run.sidechainId) : undefined;
+  args.budgetRegistry?.tryAcquireExecutionRun(args.runId, args.run.intent, args.run.requesterWorkAttributionV1);
+
   let backend: ExecutionRunHostRuntime;
   try {
     backend = args.createRuntime({
@@ -230,6 +249,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
         : {}),
       ...(args.actionRequestAttributionV1 ? { actionRequestAttributionV1: args.actionRequestAttributionV1 } : {}),
       accountSettings: args.run.runtimeSettings?.accountSettings ?? null,
+      ...(publishDetachedRunTranscript ? { start: { publishDetachedRunTranscript } } : {}),
       ...materialization.hooks,
     });
   } catch (error: unknown) {
@@ -258,22 +278,12 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     buffer: '',
     sidechainStreamBuffer: '',
     sidechainStreamKey: '',
-    streamWriter: (() => {
-      const profile = args.profileCatalog
-        ? resolveExecutionRunIntentProfileFromCatalog(
-            args.profileCatalog,
-            args.run.intent,
-            args.run.profileId,
-            args.run.profileSourceCustody,
-          )
-        : resolveExecutionRunIntentProfile(args.run.intent);
-      return args.streamedTranscriptSession && resolveExecutionRunPageOutput(profile, args.run).streamsAnswer
-        ? createStreamedTranscriptWriter({
-            provider: args.parentProvider,
-            session: args.streamedTranscriptSession,
-          })
-        : null;
-    })(),
+    streamWriter: args.streamedTranscriptSession && pageOutput.streamsAnswer
+      ? createStreamedTranscriptWriter({
+          provider: args.parentProvider,
+          session: args.streamedTranscriptSession,
+        })
+      : null,
     cancelled: false,
     turnCount: typeof args.run.turnCount === 'number' && Number.isFinite(args.run.turnCount) && args.run.turnCount >= 0
       ? Math.floor(args.run.turnCount)
@@ -314,7 +324,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
       // Release while the exact controller claim is still current. Settling first
       // would open a window where a successor can acquire the same run token and
       // then have that successor token released by this stale occurrence.
-      resumeCtrl.cancelled = true;
+      cancelExecutionRunController(resumeCtrl);
       args.budgetRegistry?.releaseExecutionRun(args.runId);
     }
     await settleExecutionRunController({
@@ -326,12 +336,13 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
   };
 
   try {
-    const canResume = await backend.readResumeSupport({ captureReplay: wantsReplayCapture, required: true });
+    const canResume = providerSessionId
+      ? await backend.readResumeSupport({ captureReplay: wantsReplayCapture, required: true }) : false;
     if (!isCurrentResumeOccurrence()) {
       await retireResumeOccurrence();
       return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Resume was superseded', resumeFailureKind: 'indeterminate' };
     }
-    if (!canResume) {
+    if (providerSessionId && !canResume) {
       rollbackProvisionalResume();
       await retireResumeOccurrence();
       return {
@@ -341,32 +352,12 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
         resumeFailureKind: 'permanent',
       };
     }
-    resumeCtrl.backendSupportsResume = true;
+    resumeCtrl.backendSupportsResume = canResume;
 
-    const profile = args.profileCatalog
-      ? resolveExecutionRunIntentProfileFromCatalog(
-          args.profileCatalog,
-          args.run.intent,
-          args.run.profileId,
-          args.run.profileSourceCustody,
-        )
-      : resolveExecutionRunIntentProfile(args.run.intent);
-    const { writesSteps } = resolveExecutionRunPageOutput(profile, args.run);
-    const sendAcp: ExecutionRunTranscriptPublisher = writesSteps
-      ? args.sendAcp
-      : async () => {};
+    const { writesSteps } = pageOutput;
+    const sendAcp: ExecutionRunTranscriptPublisher = publishDetachedRunTranscript ?? (writesSteps ? args.sendAcp : async () => {});
     const computeSidechainStreamText = createExecutionRunSidechainStreamText(profile);
 
-    const loaded = await backend.provisionRuntime({
-      resumeRuntimeId: providerSessionId,
-      ...(wantsReplayCapture ? { captureReplay: true } : {}),
-    });
-    if (!isCurrentResumeOccurrence()) {
-      await backend.cancel(loaded.runtimeId).catch(() => {});
-      await retireResumeOccurrence();
-      return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Resume was superseded', resumeFailureKind: 'indeterminate' };
-    }
-    resumeCtrl.runtimeId = loaded.runtimeId;
     const onMessage = createExecutionRunControllerMessageHandler({
       ctrl: resumeCtrl,
       runId: args.runId,
@@ -376,14 +367,25 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
       liveTranscript: writesSteps ? args.streamedTranscriptSession : null,
       parentProvider: args.parentProvider,
       runs: args.runs,
-      backendSupportsResume: true,
+      backendSupportsResume: canResume,
       writeActivityMarker: args.writeActivityMarker,
       getNowMs: args.getNowMs,
       getPermissionRequestStore: args.getPermissionRequestStore,
       onPublicStateUpdated: args.onPublicStateUpdated,
       onModelOutput: args.onModelOutput,
     });
+    // The resumed provider can report recovered transcript facts while opening.
     backend.subscribeMessages(onMessage);
+    const loaded = await backend.provisionRuntime({
+      ...(providerSessionId ? { resumeRuntimeId: providerSessionId } : {}),
+      ...(wantsReplayCapture ? { captureReplay: true } : {}),
+    });
+    if (!isCurrentResumeOccurrence()) {
+      await backend.cancel(loaded.runtimeId).catch(() => {});
+      await retireResumeOccurrence();
+      return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Resume was superseded', resumeFailureKind: 'indeterminate' };
+    }
+    resumeCtrl.runtimeId = loaded.runtimeId;
     if (resumeCtrl.backend.interaction && args.run.sessionId && args.attachRetainedRunSessionInput) {
       const attachment = args.attachRetainedRunSessionInput({
         runId: args.runId,
@@ -405,7 +407,8 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
       error: undefined,
       // A resumed controller doesn't report usage, so what came before would be shown as the whole.
       workflowUsage: undefined,
-      resumeHandle: { kind: 'provider_session.v1', backendTarget: readBackendTargetRefV2(args.run.backendTarget), providerSessionId },
+      resumeHandle: providerSessionId
+        ? { kind: 'provider_session.v1', backendTarget: readBackendTargetRefV2(args.run.backendTarget), providerSessionId } : undefined,
       ...(preparedRegistration ? { launch: {
         ...(current.launch ?? {}), connectedServicesRegistration: preparedRegistration,
       } } : {}),

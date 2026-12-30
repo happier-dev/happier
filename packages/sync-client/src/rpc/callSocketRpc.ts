@@ -1,3 +1,4 @@
+import { SocketRpcWorkflowProjectFilesCopyV1Schema, type SocketRpcWorkflowProjectFilesCopyV1 } from '@happier-dev/protocol/socketRpc';
 import { createRequestOrigin, encodeRequestOrigin, type RequestOrigin } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { resolveSessionBrowserRpcCapabilityV1, resolveSocketRpcSessionAuthorization, SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS, SocketRpcTimeoutMsSchema } from '@happier-dev/protocol/socketRpc';
@@ -77,6 +78,7 @@ export function createSocketRpcContinuation(input: Readonly<{
   const listener = (value: unknown) => {
     const delivery = SocketRpcContinuationDeliveryV1Schema.safeParse(value);
     if (!delivery.success || delivery.data.requestId !== input.requestId || disposed) return;
+    if ('closed' in delivery.data) { dispose(); return; }
     if ('selectedSocketId' in delivery.data) {
       // Only the relay emits selection deliveries; callers submit frame schema instead.
       if (!input.returnTo && selectedSocketId === undefined) selectedSocketId = delivery.data.selectedSocketId;
@@ -105,8 +107,13 @@ export function createSocketRpcContinuation(input: Readonly<{
   const cancel = () => { for (const waiter of pending.values()) waiter.reject(createSocketRpcAbortError()); pending.clear(); };
   input.socket.on(SOCKET_RPC_EVENTS.CONTINUATION, listener);
   input.signal?.addEventListener('abort', cancel, { once: true });
-  return { call, notify, dispose() { disposed = true; cancel(); input.signal?.removeEventListener('abort', cancel);
-    input.socket.off!(SOCKET_RPC_EVENTS.CONTINUATION, listener); } };
+  function dispose() {
+    disposed = true;
+    cancel();
+    input.signal?.removeEventListener('abort', cancel);
+    input.socket.off!(SOCKET_RPC_EVENTS.CONTINUATION, listener);
+  }
+  return { call, notify, dispose };
 }
 
 /** Local native observation, distinct from identically worded remote error ACKs. */
@@ -243,6 +250,8 @@ async function isReadOnlyMachineRpcMethodLazy(method: string): Promise<boolean> 
   return isReadOnlyMachineRpcMethod(method);
 }
 
+export type NativeAnswerRetentionOptions = true | Readonly<{ observedAgentStateVersion: number }>;
+
 export async function callSocketRpc<R>(params: Readonly<{
   socket: SocketRpcSocket; target: Readonly<{ kind: 'session' | 'machine'; id: string }>;
   method: string; params: unknown; content: SocketRpcContent;
@@ -255,7 +264,9 @@ export async function callSocketRpc<R>(params: Readonly<{
   workspaceSyncSourceExecution?: WorkspaceSyncSourceExecutionV1;
   workspaceSyncSeedRouting?: WorkspaceSyncSeedRoutingV1;
   originalActionEnvelope?: ExternalActionRequestEnvelope;
+  workflowProjectFilesCopy?: SocketRpcWorkflowProjectFilesCopyV1;
   signal?: AbortSignal; onIssued?: () => void; requestId?: string;
+  retainNativeAnswer?: NativeAnswerRetentionOptions;
   origin?: RequestOrigin;
   /** Send cooperative cancellation while retaining this call's result custody. */
   waitForResultOnCancel?: boolean;
@@ -265,6 +276,7 @@ export async function callSocketRpc<R>(params: Readonly<{
   transportResponseEnvelopeVersion?: SocketRpcRequestPayload['transportResponseEnvelopeVersion'];
   createExternalActionExecution?: (request: Readonly<{ method: string; requestId: string; params: unknown }>) => SocketRpcRequestPayload['externalActionExecution'];
   onContinuation?: SocketRpcContinuationHandler;
+  continuationContent?: SocketRpcContent;
 }>): Promise<R> {
   let acknowledged = false;
   let continuation: ReturnType<typeof createSocketRpcContinuation> | undefined;
@@ -297,6 +309,11 @@ export async function callSocketRpc<R>(params: Readonly<{
       ? undefined : WorkspaceSyncSourceExecutionV1Schema.parse(params.workspaceSyncSourceExecution);
     const workspaceSyncSeedRouting = params.workspaceSyncSeedRouting === undefined
       ? undefined : WorkspaceSyncSeedRoutingV1Schema.parse(params.workspaceSyncSeedRouting);
+    const workflowProjectFilesCopy = params.workflowProjectFilesCopy === undefined
+      ? undefined : SocketRpcWorkflowProjectFilesCopyV1Schema.parse(params.workflowProjectFilesCopy);
+    if (workflowProjectFilesCopy && (params.target.kind !== 'machine' || params.method !== RPC_METHODS.DAEMON_WORKFLOW_PROJECT_FILES_COPY)) {
+      throw new Error('Project files copy does not match the RPC target');
+    }
     if (workspaceSyncSeedRouting && (params.target.kind !== 'machine' || params.method !== RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE
       || !params.createExternalActionExecution || workspaceSyncSourceRouting
       || workspaceSyncTargetRouting || workspaceSyncSourceWriterTargetRouting || originalActionEnvelope || transferRouting)) {
@@ -317,7 +334,7 @@ export async function callSocketRpc<R>(params: Readonly<{
     if (params.signal?.aborted) throw createSocketRpcAbortError();
     const requestId = params.requestId ?? (params.signal || params.createExternalActionExecution || params.onContinuation ? createSocketRpcRequestId() : undefined);
     if (params.onContinuation && requestId) continuation = createSocketRpcContinuation({ socket: params.socket,
-      requestId, method, content: params.content, onRequest: params.onContinuation, ...(params.signal ? { signal: params.signal } : {}) });
+      requestId, method, content: params.continuationContent ?? params.content, onRequest: params.onContinuation, ...(params.signal ? { signal: params.signal } : {}) });
     const sessionBrowserCapability = params.target.kind === 'session'
       ? resolveSessionBrowserRpcCapabilityV1(params.method) : null;
     const authorization = sessionActionAuthorization ?? (params.target.kind === 'session'
@@ -339,6 +356,9 @@ export async function callSocketRpc<R>(params: Readonly<{
     const payload: SocketRpcRequestPayload = {
       method: answeringClient ? `${params.target.id}:${ANSWERING_CLIENT_RPC_PREFIX_V1}${params.method}` : method,
       params: encoded,
+      ...(params.retainNativeAnswer ? { pendingAnswerLocalId: callId } : {}),
+      ...(typeof params.retainNativeAnswer === 'object'
+        ? { pendingAnswerObservedAgentStateVersion: params.retainNativeAnswer.observedAgentStateVersion } : {}),
       ...(params.content.mode === 'e2ee' && params.content.responseContentVersion === 1
         && params.target.kind === 'machine' && supportsSocketRpcResponseContentV1(params.method)
         ? { responseContentVersion: 1 as const } : {}),
@@ -350,6 +370,7 @@ export async function callSocketRpc<R>(params: Readonly<{
       ...(workspaceSyncSourceWriterTargetRouting ? { workspaceSyncSourceWriterTargetRouting } : {}),
       ...(workspaceSyncSourceExecution ? { workspaceSyncSourceExecution } : {}),
       ...(workspaceSyncSeedRouting ? { workspaceSyncSeedRouting } : {}),
+      ...(workflowProjectFilesCopy ? { workflowProjectFilesCopy } : {}),
       ...(originalActionEnvelope ? { originalActionEnvelope } : {}),
       // requestId also opts into cancellation custody. Ordinary calls need an
       // observational identity without changing their disconnect semantics.
@@ -368,6 +389,21 @@ export async function callSocketRpc<R>(params: Readonly<{
     });
     acknowledged = true;
     params.onResponse?.(ack);
+    if (ack && typeof ack === 'object' && 'pendingAnswerLocalId' in ack) {
+      if (params.retainNativeAnswer && 'ok' in ack && ack.ok === true
+        && ack.pendingAnswerLocalId === callId && Object.keys(ack).length === 2) {
+        return { ok: true, pendingAnswerLocalId: callId } as R;
+      }
+      throw createRpcCallError({ error: 'Invalid retained answer acknowledgement' });
+    }
+    // Home can commit an admitted Stop while no Session runner is available.
+    // The empty transport acknowledgement carries no encrypted runner result.
+    if (params.content.mode === 'e2ee' && params.target.kind === 'session' && params.method === 'abort'
+      && authorization?.kind === SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE && !answeringClient
+      && ack && typeof ack === 'object' && 'ok' in ack && ack.ok === true
+      && 'result' in ack && ack.result === null && Object.keys(ack).length === 2) {
+      return null as R;
+    }
     const result = await socketRpcCodec.decodeResult(params.content, ack, callId);
     // Pending-call cancellation is settled by the ACK owner. A valid decoded
     // acknowledgement remains authoritative even if cancellation arrives later.

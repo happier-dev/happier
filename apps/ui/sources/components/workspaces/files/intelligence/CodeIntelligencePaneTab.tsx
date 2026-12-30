@@ -11,7 +11,7 @@ import type { CodeReferenceRow } from './CodeReferencesList';
 import { CodeReferencesPanel } from './CodeReferencesPanel';
 import {
   groupCodeProblems,
-  isCodeReferenceResultPartial,
+  projectCodeReferences,
   resolveLanguageStateNote,
 } from './codeIntelligencePresentation';
 import { useCodeIntelligencePaneProducer } from './codeIntelligencePaneStore';
@@ -72,20 +72,6 @@ export function CodeIntelligencePaneTab(
   const progressLine = progress?.kind === 'progress' ? progress : null;
   if (props.kind === 'references') {
     const answer = referencesSnapshot ?? snapshot;
-    const result = answer.kind === 'references' ? answer.result : null;
-    const rows: CodeReferenceRow[] =
-      result && 'locations' in result
-        ? result.locations.map((location) => ({
-            path: location.path,
-            line: location.range.start.line,
-            startCharacter: location.range.start.character,
-            endCharacter:
-              location.range.end.line === location.range.start.line
-                ? location.range.end.character
-                : location.range.start.character,
-            lineText: 'lineText' in location ? location.lineText : '',
-          }))
-        : [];
     if (answer.kind !== 'references') {
       return (
         <View style={styles.empty}>
@@ -108,10 +94,8 @@ export function CodeIntelligencePaneTab(
           position={answer.querySelection?.position ?? null}
           supportsCalls={props.active && snapshot.capabilities?.callHierarchy === true}
           references={{
-            rows,
-            textMatches: answer.mode === 'fallback',
-            partial: isCodeReferenceResultPartial(result),
-            searching: snapshot.kind === 'references' && (snapshot.status === 'searching' || snapshot.status === 'loading'),
+            ...projectCodeReferences(answer),
+            ...(snapshot.kind !== 'references' && { searching: false }),
             progress: progressLine,
             selected: selectedReference,
             onOpen: (row) => {

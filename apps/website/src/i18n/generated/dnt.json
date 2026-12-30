@@ -156,9 +156,7 @@
     "dnt": [
       "`.github/skills`",
       "`~/.copilot/skills`",
-      "`happier tools`",
-      "~/.copilot/skills",
-      "happier tools"
+      "~/.copilot/skills"
     ]
   },
   "agents.AGENTS.copilot.whatItDoes.0": {
@@ -180,16 +178,13 @@
       "`qwen --acp --approval-mode`",
       "`plan`",
       "`auto-edit`",
-      "`yolo`",
-      "`default`"
+      "`yolo`"
     ]
   },
   "agents.AGENTS.qwen.lead.2": {
     "dnt": [
       "`qwen`",
-      "`/auth`",
-      "`happier tools`",
-      "happier tools"
+      "`/auth`"
     ]
   },
   "agents.AGENTS.qwen.whatItDoes.0": {
@@ -219,8 +214,6 @@
   },
   "agents.AGENTS.kimi.lead.2": {
     "dnt": [
-      "`kimi`",
-      "`/setup`",
       "`kimi login`"
     ]
   },
@@ -232,7 +225,7 @@
   },
   "agents.AGENTS.kilo.lead.1": {
     "dnt": [
-      "`OPENCODE_PERMISSION`"
+      "`KILO_PERMISSION`"
     ]
   },
   "agents.AGENTS.kilo.lead.2": {
@@ -291,20 +284,13 @@
   },
   "agents.AGENTS.auggie.lead.0": {
     "dnt": [
-      "`/providers/augment`",
+      "`/agents/augment`",
       "`@augmentcode/auggie`"
-    ]
-  },
-  "agents.AGENTS.auggie.lead.1": {
-    "dnt": [
-      "`HAPPIER_AUGGIE_ALLOW_INDEXING`"
     ]
   },
   "agents.AGENTS.auggie.lead.2": {
     "dnt": [
-      "`--permission`",
-      "`happier tools`",
-      "happier tools"
+      "`--permission`"
     ]
   },
   "agents.AGENTS.auggie.whatItDoes.0": {
@@ -323,7 +309,7 @@
   },
   "agents.AGENTS.auggie.faq.1.a": {
     "dnt": [
-      "`/providers/augment`"
+      "`/agents/augment`"
     ]
   },
   "agents.AGENTS.pi.whatItDoes.0": {
@@ -343,6 +329,7 @@
   "agents.AGENTS.pi.faq.2.a": {
     "dnt": [
       "`omp`",
+      "`happier ohmypi`",
       "`pi`"
     ]
   },
@@ -548,10 +535,8 @@
       "`happier`",
       "`happier codex`",
       "`happier opencode`",
-      "`happier antigravity`",
       "happier codex",
-      "happier opencode",
-      "happier antigravity"
+      "happier opencode"
     ]
   },
   "terminalFeature.TERMINAL_MOVES.app-first.body": {

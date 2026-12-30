@@ -44,9 +44,6 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const { NavigationPlacementCustomizer, DetailNavigationCustomizer } = await import(
     '@/components/ui/navigation/NavigationPlacementCustomizer'
 );
-const { PublicProfileSettingsScreen } = await import(
-    '@/components/settings/account/publicProfile/PublicProfileSettingsScreen'
-);
 const { AccountEmailPasswordSection } = await import(
     '@/components/settings/account/AccountEmailPasswordSection'
 );
@@ -133,35 +130,6 @@ describe('W31-O UI Settings & Store Pass 6 — Subscription Locality Cost Contra
         });
         expect(navRenders - navBefore).toBeGreaterThanOrEqual(1);
         expect(detailRenders - detailBefore).toBeGreaterThanOrEqual(1);
-    });
-
-    it('2. PublicProfileSettingsScreen ignores unrelated profile mutations and reacts to username changes', async () => {
-        storage.setState({
-            profile: { ...storage.getState().profile, id: 'acct-pub-1', username: 'alice', firstName: 'Alice' },
-        });
-        let renders = 0;
-
-        await renderScreen(
-            <React.Profiler id="public-profile" onRender={() => { renders += 1; }}>
-                <PublicProfileSettingsScreen />
-            </React.Profiler>,
-        );
-
-        const rendersBefore = renders;
-        for (let i = 0; i < 20; i += 1) {
-            await act(async () => {
-                updateUnrelatedProfileField(i);
-            });
-        }
-
-        expect(renders - rendersBefore).toBe(0);
-
-        await act(async () => {
-            storage.setState({
-                profile: { ...storage.getState().profile, username: 'alice-renamed' },
-            });
-        });
-        expect(renders - rendersBefore).toBeGreaterThanOrEqual(1);
     });
 
     it('3. AccountEmailPasswordSection ignores unrelated profile mutations including linkedProviders churn', async () => {

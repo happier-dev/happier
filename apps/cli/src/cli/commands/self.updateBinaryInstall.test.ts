@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -36,6 +36,7 @@ const {
   quiesceInstalledCliWindowsPayloadOwnersMock: vi.fn<(params: unknown) => Promise<void>>(async () => undefined),
   releaseState: {
     version: '9.9.10',
+    rollingLookupUnavailable: false,
     /** What the staged executable prints for `--version` (defaults to `version`). */
     reports: null as string | null,
     scratchDir: '',
@@ -60,7 +61,10 @@ vi.mock('@happier-dev/cli-common/firstPartyRuntime', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@happier-dev/cli-common/firstPartyRuntime')>();
   return {
     ...actual,
-    resolveFirstPartyComponentRelease: vi.fn(async () => ({ versionId: releaseState.version })),
+    resolveFirstPartyComponentRelease: vi.fn(async () => {
+      if (releaseState.rollingLookupUnavailable) throw new Error('Release lookup unavailable');
+      return { versionId: releaseState.version };
+    }),
     prepareFirstPartyComponentPayloadFromGitHubRelease: vi.fn(async (params: Readonly<{ channel: string; versionId?: string }>) => {
       releaseState.prepared.push({ channel: params.channel, ...(params.versionId ? { versionId: params.versionId } : {}) });
       const version = params.versionId ?? releaseState.version;
@@ -124,31 +128,35 @@ async function runSelf(params: Readonly<{ invokedPath: string; rawArgv: string[]
 
 describe.skipIf(process.platform === 'win32')('happier self update for binary installs', { timeout: 300_000 }, () => {
   const envScope = createEnvKeyScope([
+    'HOME',
+    'USERPROFILE',
     'HAPPIER_HOME_DIR',
+    'HAPPIER_FIRST_PARTY_INSTALL_HOME',
     'HAPPIER_PUBLIC_RELEASE_CHANNEL',
     'HAPPIER_RELEASE_RING',
     'HAPPIER_RELEASE_CHANNEL',
     'HAPPIER_CLI_UPDATE_CHECK',
+    'PATH',
   ]);
   let homeDir = '';
 
-  async function installInitial(version: string, channel: 'stable' | 'publicdev' = 'stable'): Promise<void> {
+  async function installInitial(version: string, channel: 'stable' | 'publicdev' = 'stable', happierHome = homeDir): Promise<void> {
     const { installVersionedPayload } = await import('@happier-dev/cli-common/firstPartyRuntime');
     await installVersionedPayload({
       componentId: 'happier-cli',
       channel,
       versionId: version,
       payloadRoot: createPayload(version),
-      processEnv: { ...process.env, HAPPIER_HOME_DIR: homeDir },
+      processEnv: { ...process.env, HAPPIER_HOME_DIR: happierHome },
     });
   }
 
-  async function currentVersion(channel: 'stable' | 'publicdev' = 'stable'): Promise<string | null> {
+  async function currentVersion(channel: 'stable' | 'publicdev' = 'stable', happierHome = homeDir): Promise<string | null> {
     const { readInstalledVersionMarkersSync, resolveFirstPartyInstallLayout } = await import('@happier-dev/cli-common/firstPartyRuntime');
     return readInstalledVersionMarkersSync(resolveFirstPartyInstallLayout({
       componentId: 'happier-cli',
       releaseRing: channel,
-      processEnv: { HAPPIER_HOME_DIR: homeDir },
+      processEnv: { HAPPIER_HOME_DIR: happierHome },
     })).currentVersionId;
   }
 
@@ -156,10 +164,14 @@ describe.skipIf(process.platform === 'win32')('happier self update for binary in
     homeDir = mkdtempSync(join(tmpdir(), 'happier-self-update-'));
     releaseState.scratchDir = mkdtempSync(join(tmpdir(), 'happier-self-update-release-'));
     releaseState.version = '9.9.10';
+    releaseState.rollingLookupUnavailable = false;
     releaseState.reports = null;
     releaseState.prepared = [];
     envScope.patch({
+      HOME: homeDir,
+      USERPROFILE: homeDir,
       HAPPIER_HOME_DIR: homeDir,
+      HAPPIER_FIRST_PARTY_INSTALL_HOME: undefined,
       HAPPIER_PUBLIC_RELEASE_CHANNEL: undefined,
       HAPPIER_RELEASE_RING: undefined,
       HAPPIER_RELEASE_CHANNEL: undefined,
@@ -207,6 +219,70 @@ describe.skipIf(process.platform === 'win32')('happier self update for binary in
     expect(result.logs).not.toContain('background service now runs');
   });
 
+  it.each([['--channel', 'stable'], ['--to', 'latest']])('updates the stable installation when the running CLI is native alpha and gets %s %s', async (...target) => {
+    const stableHome = join(homeDir, '.happier');
+    const alphaHome = join(homeDir, '.happier-alpha');
+    await installInitial('9.9.9', 'stable', stableHome);
+    const launcher = join(homeDir, 'halpha');
+    writeFileSync(join(homeDir, 'public-release-ring.id'), 'alpha\n');
+    envScope.patch({ HAPPIER_HOME_DIR: undefined });
+    const previousArgv = process.argv;
+    const rawArgv = [launcher, 'self', 'update', ...target];
+    process.argv = [process.execPath, ...rawArgv];
+    vi.resetModules();
+    const { readCliProcessReleaseRing } = await import('../runtime/publicReleaseChannel');
+    const { setHappyHomeReleaseRing } = await import('@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel');
+    const previousRing = setHappyHomeReleaseRing(readCliProcessReleaseRing());
+    try {
+      const result = await runSelf({ invokedPath: launcher, rawArgv });
+      expect(result.exitCode, result.errors).toBeNull();
+      expect(await currentVersion('stable', stableHome)).toBe('9.9.10');
+      expect(await currentVersion('stable', alphaHome)).toBeNull();
+      expect(JSON.parse(readFileSync(join(stableHome, 'cache', 'update.json'), 'utf8'))).toMatchObject({ latest: '9.9.10' });
+      expect(existsSync(join(alphaHome, 'cache', 'update.json'))).toBe(false);
+    } finally {
+      setHappyHomeReleaseRing(previousRing);
+      process.argv = previousArgv;
+    }
+  });
+
+  it.each([
+    { args: [], targetVersion: '9.9.10', latest: '9.9.10' },
+    { args: ['--to', '9.9.8'], targetVersion: '9.9.8', latest: null },
+  ])('completes activation of $targetVersion when a post-install release lookup is unavailable', async ({ args, targetVersion, latest }) => {
+    await installInitial('9.9.9');
+    releaseState.rollingLookupUnavailable = true;
+
+    const result = await runSelf({
+      invokedPath: '/opt/happier/bin/happier',
+      rawArgv: ['happier', 'self', 'update', ...args],
+    });
+
+    expect(await currentVersion()).toBe(targetVersion);
+    expect(result.exitCode, result.errors).toBeNull();
+    expect(result.logs).toContain(`Updated happier to ${targetVersion}`);
+    expect(maybeRunVersionGatedRuntimeMigrationMock).toHaveBeenCalledWith(expect.objectContaining({
+      fromVersion: '9.9.9',
+      toVersion: targetVersion,
+    }));
+    expect(maybeRunDoctorRepairMock).toHaveBeenCalledWith(expect.objectContaining({ channel: 'stable' }));
+    if (latest) {
+      expect(JSON.parse(readFileSync(join(homeDir, 'cache', 'update.json'), 'utf8'))).toMatchObject({ latest });
+    }
+  });
+
+  it('records the rolling release separately from the exact version installed', async () => {
+    await installInitial('9.9.9');
+    const result = await runSelf({
+      invokedPath: '/opt/happier/bin/happier',
+      rawArgv: ['happier', 'self', 'update', '--to', '9.9.8'],
+    });
+
+    expect(result.exitCode, result.errors).toBeNull();
+    expect(await currentVersion()).toBe('9.9.8');
+    expect(JSON.parse(readFileSync(join(homeDir, 'cache', 'update.json'), 'utf8'))).toMatchObject({ latest: '9.9.10' });
+  });
+
   it('updates a Windows install through the cross-platform acquisition, stopping payload processes before activation (S-5)', async () => {
     Object.defineProperty(process, 'platform', { ...originalPlatform, value: 'win32' });
     await installInitial('9.9.9');
@@ -249,6 +325,24 @@ describe.skipIf(process.platform === 'win32')('happier self update for binary in
     expect(result.logs).toContain('Updated hdev to 9.9.10-dev.2');
   });
 
+  it.each([
+    ['9.9.10-dev.2', 'Up to date.'],
+    ['9.9.9-dev.1', 'Update available: 9.9.9-dev.1 → 9.9.10-dev.2'],
+    [null, 'The dev CLI is not installed.'],
+  ])('checks the requested dev installation from the stable CLI (%s)', async (installed, expected) => {
+    await installInitial('9.9.9');
+    if (installed) await installInitial(installed, 'publicdev');
+    releaseState.version = '9.9.10-dev.2';
+
+    const result = await runSelf({
+      invokedPath: '/opt/happier/bin/happier',
+      rawArgv: ['happier', 'self', 'check', '--dev'],
+    });
+
+    expect(result.exitCode, result.errors).toBeNull();
+    expect(result.logs).toContain(expected);
+  });
+
   it('does not mark a stable self check as updateable from a preview binary candidate', async () => {
     releaseState.version = '9.9.10-preview.3';
     await runSelf({ invokedPath: '/opt/happier/bin/happier', rawArgv: ['happier', 'self', 'check', '--quiet'] });
@@ -256,6 +350,29 @@ describe.skipIf(process.platform === 'win32')('happier self update for binary in
     const cache = JSON.parse(readFileSync(join(homeDir, 'cache', 'update.json'), 'utf8'));
     expect(cache.latest).toBeNull();
     expect(cache.updateAvailable).toBe(false);
+  });
+
+  it('looks up and offers the alpha npm dist-tag for an alpha npm install', async () => {
+    const npm = join(releaseState.scratchDir, 'npm');
+    writeFileSync(npm, '#!/bin/sh\nprintf "%s\\n" "$@" > "$0.args"\nprintf "%s\\n" "99.0.0-alpha.1"\n', 'utf8');
+    chmodSync(npm, 0o755);
+    envScope.patch({ PATH: `${releaseState.scratchDir}:${process.env.PATH ?? ''}` });
+    const invokedPath = '/usr/local/lib/node_modules/@happier-dev/cli/bin/happier.mjs';
+    await runSelf({ invokedPath, rawArgv: ['halpha', 'self', 'check', '--quiet'] });
+    expect(readFileSync(`${npm}.args`, 'utf8').trim().split('\n')).toEqual(['view', '@happier-dev/cli@alpha', 'version']);
+
+    const result = await runSelf({ invokedPath, rawArgv: ['halpha', 'self', 'update'] });
+    expect(result.logs).toContain('npm install -g @happier-dev/cli@alpha');
+    expect(releaseState.prepared).toEqual([]);
+  });
+
+  it('names the owning Homebrew formula of an alpha executable', async () => {
+    const result = await runSelf({
+      invokedPath: '/opt/homebrew/Cellar/happier@alpha/0.3.1-alpha.1/bin/halpha',
+      rawArgv: ['halpha', 'self', 'update'],
+    });
+    expect(result.logs).toMatch(/brew upgrade happier@alpha(?:\s|$)/u);
+    expect(releaseState.prepared).toEqual([]);
   });
 
   it('leaves a Homebrew install to Homebrew and names its update command', async () => {

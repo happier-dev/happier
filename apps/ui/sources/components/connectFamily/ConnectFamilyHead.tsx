@@ -161,7 +161,10 @@ function buildHeadLayout(
 /** What one of the picture's three ends does, said under it: you, Home, then the thing being connected. */
 export type ConnectFamilyCaption = Readonly<{
   name: string;
-  says: string;
+  /** What this end does, one short sentence. */
+  says?: string;
+  /** What tells this end apart (an address, where it returns to), one short line each. */
+  facts?: readonly string[];
   /** One quiet way on under the line, such as "Not you?" under the person. */
   action?: Readonly<{ label: string; onPress: () => void; testID?: string }>;
 }>;
@@ -177,6 +180,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     width: '100%',
     flexDirection: 'row',
     marginTop: theme.space.s20,
+    // The question starts its own block under the three ends.
+    marginBottom: theme.space.s12,
   },
   caption: {
     flex: 1,
@@ -199,6 +204,14 @@ const stylesheet = StyleSheet.create((theme) => ({
     ...Typography.variant('reading'),
     color: theme.colors.text.secondary,
     textAlign: 'center',
+  },
+  // A fact is looked up, not read: one step quieter than a sentence, and a long address breaks on any character.
+  captionFact: {
+    ...Typography.variant('body'),
+    color: theme.colors.text.secondary,
+    textAlign: 'center',
+    maxWidth: '100%',
+    ...(Platform.OS === 'web' ? ({ overflowWrap: 'anywhere' } as object) : null),
   },
 }));
 
@@ -259,7 +272,8 @@ export const ConnectFamilyHead = React.memo(function ConnectFamilyHead(
           // The three ends stand in a fixed order; their names may repeat (a machine named like its Home).
           <View key={end} style={stylesheet.caption}>
             <Text style={stylesheet.captionName} numberOfLines={2}>{caption.name}</Text>
-            <Text style={stylesheet.captionSays}>{caption.says}</Text>
+            {caption.says ? <Text style={stylesheet.captionSays}>{caption.says}</Text> : null}
+            {caption.facts?.map((fact) => <Text key={fact} style={stylesheet.captionFact}>{fact}</Text>)}
             {caption.action ? (
               <View style={stylesheet.captionAction}>
                 <TextLinkButton testID={caption.action.testID} label={caption.action.label} onPress={caption.action.onPress} size="meta" />

@@ -103,7 +103,7 @@ const VERB_ICON = {
 } as const satisfies Record<TranscriptComputerVerb, IconName>;
 
 function describeComputerAction(reference: Extract<TranscriptComputerActionReference, { kind: 'action' }>): string {
-    const running = reference.running;
+    const running = reference.running || reference.outcome === 'stopped';
     switch (reference.verb) {
         case 'capture': return t(running ? 'computerUse.tool.captureRunning' : 'computerUse.tool.capture');
         case 'query': return t(running ? 'computerUse.tool.queryRunning' : 'computerUse.tool.query');
@@ -140,6 +140,10 @@ function ComputerActionLine(props: Readonly<{
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const { reference } = props;
+    const outcomeLabel = reference.outcome === 'mayHaveLanded' ? t('computerUse.tool.mayHaveLanded')
+        : reference.outcome === 'failed' ? t('computerUse.tool.failed')
+            : reference.outcome === 'partial' ? t('session.rightPanel.resources.partial')
+                : reference.outcome === 'stopped' ? t('machineGuard.session.stopped') : null;
     // A screenshot belongs to the Session that stored it; one from another Session is not this row's.
     const shot = reference.media && reference.media.file.sessionId === props.sessionId ? reference.media : null;
     const media = React.useMemo(() => (shot ? [{
@@ -163,9 +167,9 @@ function ComputerActionLine(props: Readonly<{
                 <Text style={[stylesheet.action, reference.running ? stylesheet.actionRunning : null]} numberOfLines={1} testID={`${props.testID}-label`}>
                     {describeComputerAction(reference)}
                 </Text>
-                {reference.outcome === 'mayHaveLanded' || reference.outcome === 'failed' ? (
+                {outcomeLabel ? (
                     <Text style={[stylesheet.outcome, reference.outcome === 'mayHaveLanded' ? stylesheet.outcomeWarning : null]} numberOfLines={1}>
-                        {`· ${t(reference.outcome === 'failed' ? 'computerUse.tool.failed' : 'computerUse.tool.mayHaveLanded')}`}
+                        {`· ${outcomeLabel}`}
                     </Text>
                 ) : null}
             </View>

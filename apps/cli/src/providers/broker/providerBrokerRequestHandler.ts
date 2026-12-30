@@ -115,6 +115,7 @@ export type ProviderBrokerModelCatalogAuthorization =
         kind: 'external_api_key';
         binding: Extract<ProviderBrokerRelayApplicationBindingV1, { kind: 'external_api_key' }>;
         application: ProviderBrokerSourceApplicationBindingV1;
+        applications: readonly ProviderBrokerSourceApplicationBindingV1[];
     }>
     | Readonly<{
         kind: 'resource_test';
@@ -515,17 +516,17 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
             if (!snapshot) return { ok: false, reasonCode: 'resource_unavailable' };
             if (snapshot.kind === 'denied') return { ok: false, reasonCode: snapshot.reasonCode };
             if (request.method === 'GET' && request.pathAndQuery === '/v1/models') {
-                if (snapshot.kind !== 'model_catalog' || snapshot.applications.length === 0
-                    || !input.authorizeModelCatalog) return { ok: false, reasonCode: 'resource_unavailable' };
-                const authorizations = await Promise.all(
-                    snapshot.applications.map((application) => input.authorizeModelCatalog!({
-                        authorization: { kind: 'external_api_key', binding, application },
-                        expectedResourceRevision: snapshot.resourceRevision,
-                        request,
-                    })),
-                );
-                const refused = authorizations.find((authorized) => !authorized.ok);
-                if (refused) return refused;
+                if (snapshot.kind !== 'model_catalog' || !input.authorizeModelCatalog) {
+                    return { ok: false, reasonCode: 'resource_unavailable' };
+                }
+                const [application] = snapshot.applications;
+                if (!application) return { ok: false, reasonCode: 'resource_unavailable' };
+                const authorized = await input.authorizeModelCatalog({
+                    authorization: { kind: 'external_api_key', binding, application, applications: snapshot.applications },
+                    expectedResourceRevision: snapshot.resourceRevision,
+                    request,
+                });
+                if (!authorized.ok) return authorized;
                 return { ok: true, response: modelListResponse(snapshot.modelCatalog, snapshot.policy) };
             }
             if (snapshot.kind !== 'application') return { ok: false, reasonCode: 'resource_unavailable' };
@@ -653,7 +654,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
             )
         )) return { ok: false, reasonCode: 'resource_changed' };
         const share = freshShare ?? await input.shareAdmission.admit({ teamId: authority.payload.teamId,
-            resourceId: authority.payload.resourceId, source: policySnapshot.source, route: 'brokered' });
+            resourceId: authority.payload.resourceId, source: policySnapshot.source, route: 'brokered', recipientAccountId: authority.payload.initiator.accountId });
         if (resolvingEndpoint && streamLifetime) {
             const requestedModel = readProviderBrokerModelIdHeader(request.headers);
             const modelId = requestedModel ? policySnapshot.modelCatalog.resolveModel(requestedModel)?.id : undefined;

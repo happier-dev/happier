@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { resolveRemoteHostEffectiveSshConfig } from '@/sync/domains/remoteHosts/resolveRemoteHostEffectiveSshConfig';
 import { createNativeSshTunnelAdapter } from './adapter';
 import type { NativeSshAuthPromptEvent, NativeSshHostKeyPromptEvent, NativeSshModule } from '@happier-dev/ssh-native';
 
@@ -30,7 +31,10 @@ const availableAndroidRussh = () => ({
 } as const);
 
 describe('createNativeSshTunnelAdapter', () => {
-    it('starts native loopback tunnels with resolved credentials and prompt host-key verification', async () => {
+    it.each([
+        { target: 'dev@10.0.0.5:2222', port: undefined, expectedHost: '10.0.0.5', expectedPort: 2222 },
+        { target: 'dev@[2001:db8::7]:2222', port: 2200, expectedHost: '2001:db8::7', expectedPort: 2200 },
+    ])('connects to saved SSH target $target through the native adapter', async ({ target, port, expectedHost, expectedPort }) => {
         const nativeModule = {
             getAvailability: availableAndroidRussh,
             exec: vi.fn(),
@@ -52,10 +56,17 @@ describe('createNativeSshTunnelAdapter', () => {
             }),
         });
 
+        const config = await resolveRemoteHostEffectiveSshConfig({
+            remoteHost: { id: 'host-a', name: 'Test host', ssh: { target, port, authMode: 'agent' },
+                createdAt: 1, updatedAt: 1, lastUsedAt: 1 },
+            localOverrides: null, secretMaterialAllowed: false,
+            readSavedSecretValue: async () => { throw new Error('Agent auth does not open a saved secret'); },
+        });
+        if (!config.ok) throw new Error(config.error.code);
         await expect(adapter.startLoopbackTunnel({
             remoteHostId: 'host-a',
-            sshTarget: 'dev@10.0.0.5',
-            sshPort: 2222,
+            sshTarget: config.value.sshTarget,
+            ...(config.value.sshPort === null ? {} : { sshPort: config.value.sshPort }),
             destinationHost: '127.0.0.1',
             destinationPort: 3005,
             purpose: 'server-http',
@@ -72,8 +83,8 @@ describe('createNativeSshTunnelAdapter', () => {
 
         expect(nativeModule.startLoopbackTunnel).toHaveBeenCalledWith({
             requestId: expect.stringContaining('native-ssh-tunnel:'),
-            host: '10.0.0.5',
-            port: 2222,
+            host: expectedHost,
+            port: expectedPort,
             username: 'dev',
             auth: {
                 username: 'dev',

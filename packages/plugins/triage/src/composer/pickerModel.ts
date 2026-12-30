@@ -15,6 +15,7 @@ import {
     triageEntryMatchesSearch,
     type TriageEntrySearchTextV1,
 } from '../projection/entrySearch.js';
+import type { TriageListWindowErrorV1 } from '../projection/listWindowStore.js';
 import type { TriageListSourceFailureV1 } from '../ui/shell/windowState.js';
 import type { TriageAttachedEntryV1 } from './attachedEntries.js';
 import { deriveTriageComposerEntryAttachmentKey } from './attachmentValue.js';
@@ -93,6 +94,7 @@ export type TriagePickerCorpusFactsV1 = Readonly<{
     coverage: 'complete' | 'progressive';
     freshness: TriagePickerFreshnessV1;
     refreshRunning: boolean;
+    firstRefreshError?: TriageListWindowErrorV1;
     health: readonly TriageListSourceFailureV1[];
     /**
      * The refresh coordinator's own refusal, when a read cannot start yet.
@@ -140,6 +142,7 @@ export type TriagePickerRowV1 = Readonly<{
 export type TriagePickerStateV1 =
     | Readonly<{ kind: 'configureSources' }>
     | Readonly<{ kind: 'refreshing' }>
+    | Readonly<{ kind: 'refreshFailed' }>
     | Readonly<{ kind: 'neverSynchronized' }>
     | Readonly<{ kind: 'stale'; lastMaterializedAtMs: number }>
     | Readonly<{ kind: 'sourcesUnavailable' }>
@@ -164,6 +167,7 @@ export type TriagePickerRefreshV1 =
 export type TriagePickerViewV1 = Readonly<{
     rows: readonly TriagePickerRowV1[];
     state: TriagePickerStateV1;
+    firstRefreshError?: TriageListWindowErrorV1;
     health: readonly TriageListSourceFailureV1[];
     refresh: TriagePickerRefreshV1;
     coverage: 'complete' | 'progressive';
@@ -217,6 +221,7 @@ function resolveState(input: Readonly<{
     // A running refresh outranks the freshness it is already repairing: the rows
     // stay visible under one updating treatment instead of two competing states.
     if (facts.refreshRunning) return { kind: 'refreshing' };
+    if (facts.firstRefreshError !== undefined) return { kind: 'refreshFailed' };
     if (facts.freshness.kind === 'neverSynchronized') return { kind: 'neverSynchronized' };
     if (facts.freshness.kind === 'stale') {
         return { kind: 'stale', lastMaterializedAtMs: facts.freshness.lastMaterializedAtMs };
@@ -307,6 +312,7 @@ export function buildTriagePickerView(input: Readonly<{
         rows,
         state: resolveState({ facts, hasQuery: terms.length > 0, rowCount: rows.length }),
         health: facts.health,
+        ...(facts.firstRefreshError === undefined ? {} : { firstRefreshError: facts.firstRefreshError }),
         refresh: resolveRefresh(facts),
         coverage: facts.coverage,
     };

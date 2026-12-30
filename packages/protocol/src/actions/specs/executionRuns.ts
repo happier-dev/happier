@@ -1,3 +1,4 @@
+import { SharedWorktreeChoiceV1Schema } from '../../execution/runs/startRequest.js';
 import { containsStartThatChangesAccount, startChangesAccount } from './accountChangingInput.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '../actionIds.js';
@@ -21,7 +22,7 @@ import { BackendTargetKeySchema } from '../../backends/targets/backendTargetRef.
 import { BackendTargetKeyV2Schema } from '../../backends/targets/backendTargetRefV2.js';
 import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connectedServiceBindings.js';
 import { normalizeConnectedServiceSelectionInput } from '../../connect/normalizeConnectedServiceSelectionInput.js';
-import { ExecutionRunGetResponseSchema } from '../../execution/runs/responseSchemas.js';
+import { ExecutionRunGetResponseSchema, ExecutionRunTranscriptCursorSchema } from '../../execution/runs/responseSchemas.js';
 import { ExecutionRunTurnStreamReadRequestSchema } from '../../execution/runs/runPrimitives.js';
 import { EXECUTION_RUN_KIND_BY_INTENT, ExecutionRunStartAdmissionRequestSchema, ExecutionRunStartRequestBaseSchema, ExecutionRunTeamCredentialSessionBindingConsentV1Schema, readExecutionRunBackgroundTaskIdV1, joinProviderToModelSelection, refineExecutionRunStartRequest, refuseUnjoinedProvider } from '../../execution/runs/startRequest.js';
 import { readNonEmptyString, readRecord } from '../../inputs/inputRecords.js';
@@ -107,6 +108,7 @@ export const PlanStartInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObj
 
 export const DelegateStartInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(IntentStartCommonSchema, {
   display: ExecutionRunStartRequestBaseSchema.shape.display,
+  workspaceChoice: z.optional(SharedWorktreeChoiceV1Schema),
   crewRowId: z.optional(CrewRowV1Schema.shape.rowId),
   backendTargetKeys: z.optional(IntentStartCommonSchema.shape.backendTargetKeys),
   permissionMode: z.optional(ExecutionRunActionPermissionModeSchema),
@@ -153,7 +155,12 @@ export function preprocessRunStartConnectedServicesInput(raw: ExecutionRunStartA
   if (typeof selection !== 'string' && !Array.isArray(selection)) return raw;
   const normalized = normalizeConnectedServiceSelectionInput(selection);
   if (!normalized.ok) return raw;
-  return { ...record, connectedServices: normalized.bindings };
+  return {
+    ...record,
+    connectedServices: normalized.bindings,
+    ...(normalized.defaultServiceIds.length > 0
+      ? { connectedServicesDefaultServiceIds: normalized.defaultServiceIds } : {}),
+  };
 }
 
 function preprocessExecutionRunStartInput(raw: ExecutionRunStartActionRawInput): unknown {
@@ -250,6 +257,7 @@ export const ExecutionRunStartInputSchema = lazyZodSchema(() => (<I extends z.co
 export const ExecutionRunGetInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(ExecutionRunIdInputSchema, {
   includeStructured: z.optional(z.boolean()),
   includeLatestToolResult: z.optional(z.boolean()),
+  transcript: z.optional(ExecutionRunTranscriptCursorSchema),
   waitForInputId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   waitForOutput: z.optional(ExecutionRunOutputObservationSchema),
 })));
@@ -274,6 +282,11 @@ export const DetachedExecutionRunSendInputSchema = lazyZodSchema(() => z.strictO
 })));
 
 export const ExecutionRunStopInputSchema = lazyZodSchema(() => z.extend(ExecutionRunIdInputSchema, {
+  sideQuestion: z.optional(z.literal(true)),
+}));
+
+const ExecutionRunCancelTurnInputSchema = lazyZodSchema(() => z.extend(ExecutionRunCancelTurnRequestSchema, {
+  sessionId: ExecutionRunScopeSessionIdSchema,
   sideQuestion: z.optional(z.literal(true)),
 }));
 
@@ -399,7 +412,7 @@ export type ExecutionRunActionSpecs = readonly [
   ExecutionRunActionSpec<'execution.run.stream.read', typeof ExecutionRunStreamReadInputSchema, z.ZodMiniLazy<typeof ExecutionRunTurnStreamReadResponseSchema>>,
   ExecutionRunActionSpec<'execution.run.stream.cancel', typeof ExecutionRunStreamCancelInputSchema, z.ZodMiniLazy<typeof ExecutionRunTurnStreamCancelResponseSchema>>,
   ExecutionRunActionSpec<'execution.run.stop', typeof ExecutionRunStopInputSchema, typeof ExecutionRunStopResponseSchema>,
-  ExecutionRunActionSpec<'execution.run.cancel_turn', ExecutionRunScopedInputSchema<typeof ExecutionRunCancelTurnRequestSchema>, typeof ExecutionRunCancelTurnResponseSchema>,
+  ExecutionRunActionSpec<'execution.run.cancel_turn', typeof ExecutionRunCancelTurnInputSchema, typeof ExecutionRunCancelTurnResponseSchema>,
   ExecutionRunActionSpec<'execution.run.action', typeof ExecutionRunActionInputSchema, typeof StrictJsonValueSchema>,
   ExecutionRunActionSpec<'execution.run.permission.respond', typeof ExecutionRunPermissionRespondInputSchema, z.ZodMiniObject<{ ok: z.ZodMiniLiteral<true> }, z.core.$strict>>,
   ExecutionRunActionSpec<'execution.run.wait', typeof ExecutionRunWaitInputSchema, typeof ExecutionRunWaitResultSchema> & Readonly<{
@@ -429,7 +442,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     approvalPresentation: { leadInputPaths: ['display.title', 'instructions'], teamCredentialSources: selectTeamCredentialSourcesForApproval },
     machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     title: 'Start execution run',
-    description: `Start a new execution run. Resolve dependent model, config, and connected-service options with draftInput.backendTargetKey set to the selected backend option.value; then supply the schema-defined backendTarget object to start. Set waitForCompletion=true to wait for a terminal run result. waitTimeoutSeconds only bounds this observation; it never stops, retries, or starts the run. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
+    description: `Start a Run: a helper that does one bounded task and returns its result. For an ordinary task take the example, choose the Agent in backendTarget and put the task in instructions. To choose a model, configuration or account, resolve the options with draftInput.backendTargetKey set to the chosen Agent’s option.value, then pass the matching backendTarget object here. waitForCompletion:true waits for the result; waitTimeoutSeconds only ends the waiting, it never stops, retries or starts the Run. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
     safety: 'safe',
     placements: [],
     bindings: {
@@ -511,9 +524,15 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
         {
           path: 'connectedServices',
           title: 'Connected services (json)',
-          description: 'Optional connected-services selection for the run backend. Accepts "native", a per-service string ("<service>:group:<id>", "<service>:<profileId>", "<service>:native"), an array, or the full object. Attached omission inherits the parent choice; independent starts use Account defaults. Enumerate valid selections via the shared session-spawn options source.',
+          description: 'Optional connected-services selection for the run backend. Accepts "native", a per-service string ("<service>" for its saved Account default, "<service>:group:<id>", "<service>:<profileId>", "<service>:native"), an array, or the full object. Attached omission inherits the parent choice; independent starts use Account defaults. Enumerate valid selections via the shared session-spawn options source.',
           widget: 'textarea',
           optionsSourceId: 'sessions.spawn.connected_services.available',
+        },
+        {
+          path: 'workspaceWrites',
+          title: 'Workspace writes',
+          widget: 'select',
+          options: [{ value: 'deny', label: 'Deny' }],
         },
         {
           path: 'secretReferenceOverlay',
@@ -837,6 +856,10 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
   {
     id: 'execution.run.cancel_turn', executionPlacement: 'machine', agentMachineReach: 'outside', allowsUnreadSettings: true, approval: {result: 'optional',flow: 'deferred'},
     originalExecution: { machineAdmission: 'requester_own_work' },
+    requesterAccountContentDemandForInput: input => {
+      const cancel = ExecutionRunCancelTurnInputSchema.safeParse(input);
+      return cancel.success && cancel.data.sessionId !== null && cancel.data.sideQuestion === true;
+    },
     titleKey: "runPage.menu.cancelResponse",
     title: 'Cancel this response',
     description: `Cancel the addressed active response without stopping its execution run. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
@@ -856,7 +879,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       ],
     },
     outputSchema: ExecutionRunCancelTurnResponseSchema,
-    inputSchema: lazyZodSchema(() => z.extend(ExecutionRunCancelTurnRequestSchema, { sessionId: ExecutionRunScopeSessionIdSchema })),
+    inputSchema: ExecutionRunCancelTurnInputSchema,
   } satisfies PreNormalizedActionSpec,
   {
     id: 'execution.run.action', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
@@ -912,10 +935,10 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
     inputHints: { title: 'Answer a detached run request', fields: [
       { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },
-      { path: 'requestId', title: 'Request id', widget: 'text', required: true },
+      { path: 'requestId', title: 'Request id', prompt: 'Which request?', widget: 'text', required: true },
       { path: 'approved', title: 'Approve permission', widget: 'boolean' },
       { path: 'answers', title: 'Question answers (JSON)', widget: 'textarea' },
-      { path: 'nativeChoice', title: 'Offered native choice (JSON)', widget: 'json' },
+      { path: 'nativeChoice', title: 'Offered native choice (JSON)', prompt: 'One of the agent’s own answers', widget: 'json' },
     ] },
     inputSchema: ExecutionRunPermissionRespondInputSchema,
     outputSchema: lazyZodSchema(() => z.strictObject({ ok: z.literal(true) })),

@@ -84,9 +84,6 @@ export type DeploymentRestoreUploadSourceV1 = z.infer<typeof DeploymentRestoreUp
 const restorePreparedFields = {
     kind: z.literal('prepared'), operationId: z.string(), steps: z.optional(z.array(DeploymentRestoreStepV1Schema)),
     destination: restoreDestination,
-    safetyBackup: z.optional(z.strictObject({ kind: z.literal('verified'),
-        manifests: z.array(DeploymentBackupManifestSchema), restoreCaptures: z.optional(z.array(DeploymentBackupRestoreCaptureSchema)),
-        missingServices: z.optional(DeploymentBackupMissingServicesV1Schema) })),
     earlierCopies: z.optional(DeploymentRestoreEarlierCopiesV1Schema),
 };
 export const DeploymentRestorePreparationV1Schema = lazyZodSchema(() => z.union([
@@ -111,7 +108,10 @@ export const DeploymentRestoreRecoveryPointV1Schema = lazyZodSchema(() => z.obje
     activation: z.optional(DeploymentRestoreActivationReferenceV1Schema),
     source: z.union([DeploymentBackupManifestSchema, DeploymentRestoreUploadSourceV1Schema]),
     destination: restoreDestination,
-    steps: restorePreparedFields.steps, safetyBackup: restorePreparedFields.safetyBackup,
+    steps: restorePreparedFields.steps,
+    safetyBackup: z.optional(z.strictObject({ kind: z.literal('verified'),
+        manifests: z.array(DeploymentBackupManifestSchema), restoreCaptures: z.optional(z.array(DeploymentBackupRestoreCaptureSchema)),
+        missingServices: z.optional(DeploymentBackupMissingServicesV1Schema) })),
     code: z.optional(z.string()), failureCause: z.optional(ActionFailureCauseV1Schema),
     nativeFailure: z.optional(DeploymentBackupNativeFailureV1Schema),
 }));
@@ -126,10 +126,8 @@ export function readDeploymentBackupReceiptV1(operation: Readonly<{ actionId: st
     if (operation.actionId !== DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1) return null;
     const { data } = DeploymentBackupRestoreResultV1Schema.safeParse(operation.result);
     if (!data || !('evidence' in data) || !isRecord(data.evidence)) return null;
-    // A linked database's copy is taken while confirming, so its confirm holds it, whatever became of the restore.
-    const safety = data.kind === 'prepared'
-        ? DeploymentRestorePreparationV1Schema.safeParse(data.evidence.native).data?.prepared.safetyBackup
-        : DeploymentRestoreRecoveryPointV1Schema.safeParse(data.evidence).data?.safetyBackup;
+    // The replaced data is saved while confirming, so the confirm holds that copy, whatever became of the restore.
+    const safety = DeploymentRestoreRecoveryPointV1Schema.safeParse(data.evidence).data?.safetyBackup;
     return safety ? { ...safety, operationId: operation.operationId } : null;
 }
 

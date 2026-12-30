@@ -136,6 +136,79 @@ describe('buildProfileEnvOverlay', () => {
     expect(result.permissionModeSeed).toBe('default');
   });
 
+  it('passes literal template syntax in a resolved secret through the Preset overlay', async () => {
+    const { expandProfileEnvOverlay } = await import('./buildProfileEnvOverlay.js');
+    const profile = makeDeepSeekProfile();
+    const base = { profile, processEnv: {}, resolvedEnvironment: { DEEPSEEK_AUTH_TOKEN: 'synthetic-${suffix}' } };
+    expect(() => expandProfileEnvOverlay({
+      ...base, resolvedEnvironment: {}, envOverlayRaw: { TOKEN: '${DEEPSEEK_AUTH_TOKEN}' },
+    })).toThrow(/missing required environment values/);
+    expect(() => expandProfileEnvOverlay({
+      ...base, envOverlayRaw: { TOKEN: '${DEEPSEEK_AUTH_TOKEN}:${MISSING}' },
+    })).toThrow(/unresolved environment templates.*TOKEN/);
+    expect(() => expandProfileEnvOverlay({
+      ...base, envOverlayRaw: { TOKEN: '${DEEPSEEK_AUTH_TOKEN}:${ALIAS}', ALIAS: '${MISSING}' },
+    })).toThrow(/unresolved environment templates.*TOKEN/);
+    expect(expandProfileEnvOverlay({
+      ...base, envOverlayRaw: { TOKEN: '${DEEPSEEK_AUTH_TOKEN}:${MISSING:-${DEEPSEEK_AUTH_TOKEN}}' },
+    }).TOKEN).toBe('synthetic-${suffix}:synthetic-${suffix}');
+  });
+
+  it('keeps shell and prompted Preset secrets opaque during expansion', async () => {
+    const { buildProfileEnvOverlay, expandProfileEnvOverlay } = await import('./buildProfileEnvOverlay.js');
+    const profile = makeDeepSeekProfile();
+    const literal = 'synthetic-${DEEPSEEK_AUTH_TOKEN}';
+    for (const processEnv of [{ DEEPSEEK_AUTH_TOKEN: literal }, {}]) {
+      const overlay = await buildProfileEnvOverlay({
+        agentId: 'claude', profile, processEnv, promptSecretFn: async () => literal,
+        reservedEnvironmentVariableNames: new Set(),
+        requiredSecretRequirementNamesMissingBinding: new Set(['DEEPSEEK_AUTH_TOKEN']),
+      });
+      const params = {
+        profile, processEnv, ...overlay, resolvedEnvironment: {},
+      };
+      expect(expandProfileEnvOverlay(params)).toMatchObject({
+        DEEPSEEK_AUTH_TOKEN: literal, ANTHROPIC_AUTH_TOKEN: literal,
+      });
+    }
+  });
+
+  it('passes a literal required credential through the foreground profile overlay', async () => {
+    const { expandProfileEnvOverlay } = await import('./buildProfileEnvOverlay.js');
+    const literal = 'value-${LITERAL_TEXT}';
+    const result = expandProfileEnvOverlay({
+      profile: makeDeepSeekProfile(),
+      envOverlayRaw: { ANTHROPIC_AUTH_TOKEN: '${DEEPSEEK_AUTH_TOKEN}' },
+      processEnv: { DEEPSEEK_AUTH_TOKEN: literal },
+      resolvedEnvironment: {},
+    });
+    expect(result.ANTHROPIC_AUTH_TOKEN).toBe(literal);
+  });
+
+  it.each([
+    { platform: 'win32', programs: 'machine-programs', setting: 'preset-setting' },
+    { platform: 'linux', programs: '${PROGRAMFILES}', setting: 'machine-setting' },
+  ] as const)('expands copied environment names using $platform lookup rules', async ({ platform, programs, setting }) => {
+    const { expandProfileEnvOverlay } = await import('./buildProfileEnvOverlay.js');
+    const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...originalPlatform, value: platform });
+    try {
+      expect(expandProfileEnvOverlay({
+        profile: makeDeepSeekProfile(),
+        envOverlayRaw: {
+          DEEPSEEK_AUTH_TOKEN: 'fixture-token',
+          TOOLS_DIR: '${PROGRAMFILES}',
+          SETTING: '${PRESET_SETTING}',
+          Preset_Setting: 'preset-setting',
+        },
+        processEnv: { ProgramFiles: 'machine-programs', PRESET_SETTING: 'machine-setting' },
+        resolvedEnvironment: {},
+      })).toMatchObject({ TOOLS_DIR: programs, SETTING: setting });
+    } finally {
+      Object.defineProperty(process, 'platform', originalPlatform);
+    }
+  });
+
   it('preserves exact secret whitespace from environment and interactive entry', async () => {
     const { buildProfileEnvOverlay } = await import('./buildProfileEnvOverlay.js');
     const profile = makeDeepSeekProfile();

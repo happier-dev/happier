@@ -11,6 +11,8 @@ import { createKimiConnectedAccountRuntime } from '../../../../../kimi/src/conne
 import { xaiConnectedAccountRuntime } from '../../../../../grok/src/connectedAccounts/runtime.js';
 import { museAccountRuntimeDefinition } from '../../../../../muse/src/connectedAccounts/museAccountRuntime.js';
 import { geminiConnectedAccountRuntime } from '../../../../../gemini/src/connectedAccounts/runtime.js';
+import { anthropicConnectedAccountRuntime } from '../../../../../claude/src/connectedAccounts/anthropicRuntime.js';
+import { ANTHROPIC_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import { openAiConnectedAccountRuntime } from '../../../../../openai/src/auth/connectedAccountRuntime.js';
 import { OPENAI_CONNECTED_ACCOUNT_SERVICE } from '../../../../../openai/src/auth/service.js';
 import { materializeGithubCredential } from '../../../../../scm-github/src/auth/credentialMaterialization.js';
@@ -55,7 +57,13 @@ const cases = [
   { purpose: 'openai-api-key', service: OPENAI_CONNECTED_ACCOUNT_SERVICE, provider: 'openai', model: 'gpt-4.1-mini',
     materialize: openAiConnectedAccountRuntime.materialize,
     context: producerContext({ token: 'fake-openai-selected' }), key: 'fake-openai-selected' },
+  { purpose: 'anthropic-api-key', service: ANTHROPIC_CONNECTED_ACCOUNT_SERVICE, provider: 'anthropic', model: 'claude-sonnet-4-6',
+    materialize: anthropicConnectedAccountRuntime.materialize,
+    context: producerContext({ token: 'fake-anthropic-selected' }), key: 'fake-anthropic-selected' },
 ] as const;
+const kimiChina = { ...cases[0], provider: 'kimi-code-plan-cn',
+  context: producerContext({ accessToken: 'fake-kimi-selected', credentialKind: 'token', apiKind: 'code', apiBase: 'https://api.kimi.com/coding/v1' }),
+  baseURL: 'https://api.kimi.com/coding/v1' } as const;
 const serviceAccountJson = JSON.stringify({ type: 'service_account', client_id: '123', client_email: 'fake@example.iam.gserviceaccount.com',
   project_id: 'fake-project', private_key: 'fake-private-key' });
 function launchFixture(row: { purpose: string; service: { pluginId: string; localId: string }; materialize: Materialize; context: Parameters<Materialize>[1] }) {
@@ -77,6 +85,30 @@ function request(provider: string, model: string) {
       OPENCODE_CONFIG_CONTENT: JSON.stringify({ enabled_providers: ['ollama'] }) } } };
 }
 describe('OpenCode selected native accounts', () => {
+  it.each(['session', 'run'] as const)('refuses external attach with a selected direct Account for a %s', async scope => {
+    const f = launchFixture(cases[4]);
+    const boundary = createContextFixture({ managedServerBaseUrl: 'http://127.0.0.1:49213' });
+    vi.mocked(boundary.managedServices.supervise).mockRejectedValue(new Error('External server was contacted'));
+    const signal = new AbortController().signal;
+    const context = { signal, services: {
+      ...f.context.services, settings: unsetAccountSettings, exec: boundary.exec,
+      logger: boundary.logger, managedServices: boundary.managedServices, storage: boundary.storage,
+    } };
+    const runtime = createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
+      agent: { id: 'opencode' }, signal });
+    const launch = { kind: 'create', cwd: tmpdir(), configuration: request('openai', 'gpt-4.1-mini').configuration,
+      launchEnvironment: { values: { HAPPIER_OPENCODE_SERVER_URL: 'http://127.0.0.1:49213' } } } as const;
+    const opened = scope === 'session'
+      ? runtime.sessions!.open({ ...launch, sessionId: 'external-account' },
+        { ...context, session: { id: 'external-account' } } as unknown as AgentRuntimeContext)
+      : (runtime.sessions!.open as AgentConversationOpener)({ ...launch, runId: 'external-account',
+        profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' }, input: { text: 'Work.' } },
+      { ...context, scope: { kind: 'execution_run', executionRunId: 'external-account' },
+        executionRun: { id: 'external-account', services: {} } } as unknown as AgentExecutionRunRuntimeContextV1);
+    await expect(opened).rejects.toThrow('OpenCode isolated authentication requires a managed server');
+    expect(boundary.managedServices.supervise).not.toHaveBeenCalled();
+  });
+
   it.each(['write_failure', 'no_diagnostic_sink', 'cleanup_only', 'session_open_failure', 'run_open_failure'] as const)(
     'preserves primary failures and keeps cleanup failures observable (%s)', async scenario => {
     const purpose = OPEN_CODE_OPENAI_CODEX_REQUEST_AUTH_PURPOSE_ID;
@@ -191,7 +223,7 @@ describe('OpenCode selected native accounts', () => {
       expect(f.acquisitions()).toBe(0);
     } finally { await session.dispose(); }
   });
-  it.each([...cases, { ...cases[2], provider: 'google-vertex',
+  it.each([...cases, kimiChina, { ...cases[2], provider: 'google-vertex',
     context: producerContext({ serviceAccountJson }, 'service-account'), serviceAccountJson }])(
     'passes the selected $purpose credential through the real Session entry to managed launch', async row => {
     const f = launchFixture(row);
@@ -242,17 +274,44 @@ describe('OpenCode selected native accounts', () => {
     let session: Awaited<ReturnType<NonNullable<typeof runtime.sessions>['open']>> | undefined;
     try {
       const base = request(row.provider, row.model);
+      const providerApiKeyEnv = row.purpose === 'openai-api-key' ? 'OPENAI_API_KEY'
+        : row.purpose === 'anthropic-api-key' ? 'ANTHROPIC_API_KEY' : null;
+      const usesApiKey = row.provider !== 'github-copilot' && !('serviceAccountJson' in row);
+      const baseURL = 'http://127.0.0.1:49152/v1';
       if (adcFile && 'serviceAccountJson' in row) await writeFile(adcFile, row.serviceAccountJson, { mode: 0o600 });
       const launch = { ...base, launchEnvironment: { values: {
         ...base.launchEnvironment.values, ...(adcFile ? { GOOGLE_APPLICATION_CREDENTIALS: adcFile } : {}),
         ANTHROPIC_BASE_URL: 'https://exported-gateway.invalid', OPENAI_BASE_URL: 'https://exported-gateway.invalid',
+        ...(providerApiKeyEnv ? { [providerApiKeyEnv]: 'fake-ambient' } : {}),
+        ...(usesApiKey ? {
+          OPENCODE_CONFIG_CONTENT: JSON.stringify({
+            enabled_providers: ['ollama'],
+            provider: { [row.provider]: { options: { baseURL } } },
+            providers: { [row.provider]: { settings: { apiKey: 'fake-ambient' } } },
+          }),
+        } : {}),
       } } };
       session = await runtime.sessions!.open({ ...launch, kind: 'create', sessionId: 'native-account', cwd: '/repo',
         runtimeDescriptorV1: { v: 1, agentId: 'opencode', agent: { backendMode: 'server' } } }, context);
       const spec = vi.mocked(boundary.managedServices.supervise).mock.calls[0]![0];
       if (spec.mode.kind !== 'spawn') throw new Error('Expected managed native launch');
       const env = spec.mode.launch.env!;
-      expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT!).enabled_providers).toContain(row.provider);
+      const config = JSON.parse(env.OPENCODE_CONFIG_CONTENT!);
+      expect(config.enabled_providers).toContain(row.provider);
+      if (providerApiKeyEnv) expect(env[providerApiKeyEnv]).toBe('');
+      if (usesApiKey) {
+        // V1 reads options. V2 also reads settings, which take precedence.
+        const options = config.provider[row.provider]?.options;
+        expect(options?.baseURL).toBe('baseURL' in row ? row.baseURL : baseURL);
+        const envReference = /^\{env:([^}]+)\}$/u.exec(options?.apiKey);
+        expect(envReference).not.toBeNull();
+        expect(env[envReference![1]!]).toBe(row.key);
+        expect(config.providers[row.provider].settings.apiKey).toBe(options.apiKey);
+        expect(env.OPENCODE_CONFIG_CONTENT).not.toContain(row.key);
+      } else {
+        expect(config.provider?.[row.provider]?.options?.apiKey).toBeUndefined();
+        expect(config.providers?.[row.provider]?.settings?.apiKey).toBeUndefined();
+      }
       // OpenCode would send the picked key to an exported address.
       expect(env).not.toHaveProperty('ANTHROPIC_BASE_URL');
       expect(env).not.toHaveProperty('OPENAI_BASE_URL');
@@ -292,9 +351,7 @@ describe('OpenCode selected native accounts', () => {
     });
     expect(f.acquisitions()).toBe(0);
   });
-  it.each([...cases, { ...cases[0], provider: 'kimi-code-plan-cn',
-    context: producerContext({ accessToken: 'fake-kimi-selected', credentialKind: 'token', apiKind: 'code', apiBase: 'https://api.kimi.com/coding/v1' }),
-    baseURL: 'https://api.kimi.com/coding/v1' }])('delivers $purpose from the real producer without ambient credentials or unselected acquisition', async row => {
+  it.each([...cases, kimiChina])('delivers $purpose from the real producer without ambient credentials or unselected acquisition', async row => {
     const f = launchFixture(row);
     const prepared = await prepareOpenCodeQualifiedConnectedAccounts(request(row.provider, row.model), f.context);
     try {

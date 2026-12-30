@@ -46,7 +46,8 @@ export function resolveDaemonServiceRuntimeTarget(params: Readonly<{
     return { nodePath, entryPath: explicitEntryPath };
   }
 
-  if (isJavaScriptRuntimeExecutable(nodePath)) {
+  // Runtime selectors supply JavaScript launchers, which may have a custom executable name.
+  if ((!explicitNodePath && runtimeExecutable) || isJavaScriptRuntimeExecutable(nodePath)) {
     return { nodePath, entryPath: resolveBundledDaemonEntrypoint() };
   }
 

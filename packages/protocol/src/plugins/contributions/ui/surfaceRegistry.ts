@@ -450,6 +450,13 @@ export const PLUGIN_UI_DESTINATION_BINDING_SLOTS_V1 = Object.freeze([
     ),
     defineDestinationBindingSlot(
       'detailsTab',
+      'app',
+      ALL_DESTINATION_PLATFORMS,
+      undefined,
+      INSTANCE_KEYED_DESTINATION_INSTANCE_POLICIES,
+    ),
+    defineDestinationBindingSlot(
+      'detailsTab',
       'session',
       ALL_DESTINATION_PLATFORMS,
       undefined,
@@ -593,6 +600,17 @@ export function isPluginUiSurfaceBindingPotentiallySupportedOnPlatformV1(
     : binding.platforms.includes(platform);
 }
 
+/** Openable-content viewers mount in singleton details tabs. */
+export function isPluginUiOpenableContentViewerSlotV1(slot: Readonly<{
+  container: string;
+  targetKind: string;
+  instancePolicy?: string;
+}>): boolean {
+  return slot.container === 'detailsTab'
+    && (slot.targetKind === 'session' || slot.targetKind === 'project' || slot.targetKind === 'app')
+    && slot.instancePolicy === 'singleton';
+}
+
 /**
  * Final destination admission at a mounted host. Phone-sized web hosts and
  * native phones reject desktop/tablet-only rows; web and native tablets use
@@ -610,9 +628,10 @@ export function isPluginUiDestinationBindingAdmittedAtRuntimeV1(input: Readonly<
   hostPurpose?: 'openableContentViewer';
 }>): boolean {
   const openableContentViewer = input.hostPurpose === 'openableContentViewer'
-    && input.binding.container === 'detailsTab'
-    && (input.binding.targetKind === 'session' || input.binding.targetKind === 'project')
-    && input.binding.instancePolicy === 'singleton';
+    && isPluginUiOpenableContentViewerSlotV1(input.binding);
+  if (input.binding.targetKind === 'app' && isPluginUiOpenableContentViewerSlotV1(input.binding)) {
+    return openableContentViewer && input.binding.platforms.includes(input.platform);
+  }
   // `platforms` on a serialized predecessor binding may be conservative. The
   // registry slot is the canonical authority for whether this is a
   // desktop/tablet-only destination, while the binding still controls the

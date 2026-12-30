@@ -58,6 +58,15 @@ export function parseCustomCeilingBytes(raw: string): number | null {
     return bytes > 0 && Number.isSafeInteger(bytes) ? bytes : null;
 }
 
+/** A prefill uses the parser's units and retains every byte of the saved ceiling. */
+export function formatCustomCeilingInput(bytes: number | null): string {
+    if (bytes === null) return '';
+    const gibibytes = bytes / 1024 ** 3;
+    if (Number.isInteger(gibibytes)) return `${gibibytes} GB`;
+    const mebibytes = (bytes / 1024 ** 2).toFixed(20).replace(/0+$/u, '').replace(/\.$/u, '');
+    return `${mebibytes} MB`;
+}
+
 /** A whole percent between 1 and 99 ("85", "85 %"). */
 export function parseCustomWarnPercent(raw: string): number | null {
     const value = Number(raw.trim().replace(/\s*%$/u, ''));
@@ -81,7 +90,7 @@ export function guardLevelWord(level: 'elevated' | 'critical'): string {
     return t(level === 'critical' ? 'machineGuard.memory.levelWordCritical' : 'machineGuard.memory.levelWordElevated');
 }
 
-const GUARD_CLOCK_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit' };
+const GUARD_CLOCK_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' };
 
 /** "15:04": a clock time as the reader's language says it. */
 export function formatGuardClock(at: number): string {
@@ -245,7 +254,7 @@ export function describeCeilingUnavailable(reason: 'not_linux' | 'no_user_manage
 
 /** The policy value each row sets, to tell a saved value from the one the machine last said it runs. */
 const ROW_VALUE: Readonly<Record<GuardRowId, (policy: MachineGuardPolicyV1) => unknown>> = {
-    memory: policy => policy.memoryGuard.enabled,
+    memory: policy => `${policy.memoryGuard.enabled}:${policy.memoryGuard.pausedUntil}`,
     level: policy => policy.memoryGuard.actAt,
     sustain: policy => policy.memoryGuard.sustainMs,
     cooldown: policy => policy.memoryGuard.cooldownMs,

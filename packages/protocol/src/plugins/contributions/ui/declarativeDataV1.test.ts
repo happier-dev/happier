@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { PluginDeclarativeDocumentV1Schema } from './declarativeDocumentAuthoringV1.js';
 import { SessionSurfaceDeclarativeDocumentV1Schema } from '../../../sessions/board/declarative/authoring.js';
-import { freezePluginDeclarativeDataNodeV1, pluginDeclarativeDocumentShowsTextV1 } from './declarativeDataV1.js';
+import { excludePluginDeclarativeDataFieldsV1, freezePluginDeclarativeDataNodeV1, pluginDeclarativeDocumentShowsTextV1 } from './declarativeDataV1.js';
 import { normalizePluginDeclarativeDocumentV1 } from './declarativeDocument.js';
 import { PluginDeclarativeProjectedNodeV1Schema } from './declarativeProjectedModelV1.js';
+import { PluginTranscriptPresentationNodeV1Schema } from './transcriptPresentation.js';
+import { projectWidgetSnapshotPreviewV1 } from '../../../sessions/board/declarative/snapshot.js';
 
 const metricDocument = {
   version: 1,
@@ -155,5 +157,43 @@ describe('declarative documents that show text from their data', () => {
   it('counts a data node it cannot read as text, and rejects the marker off the x axis', () => {
     expect(pluginDeclarativeDocumentShowsTextV1({ kind: 'chart', label: 'Broken' })).toBe(true);
     expect(pluginDeclarativeDocumentShowsTextV1(chart({ period: true }, { y: { path: ['n'], type: 'number', period: true } }))).toBe(true);
+  });
+});
+describe('counted groups', () => {
+  it('freezes just the visible mappings, including when a Resource supplies the groups', () => {
+    const root = PluginDeclarativeDocumentV1Schema.parse({ version: 1, root: {
+      kind: 'countedGroups', label: 'Questions', rows: ['groups'],
+      data: { kind: 'resource', resource: { pluginId: 'com.acme.questions', localId: 'groups' },
+        inputSchema: { type: 'object' }, outputSchema: { type: 'object', properties: {
+          groups: { type: 'array', items: { type: 'object', properties: {
+            topic: { type: 'string' }, n: { type: 'integer' }, sample: { type: 'string' }, status: { type: 'string' },
+          } } },
+        } },
+      },
+      name: { path: ['topic'], type: 'string' }, count: { path: ['n'], type: 'number' },
+      example: { path: ['sample'], type: 'string' }, state: { path: ['status'], type: 'string' },
+    } }).root;
+    if (root.kind !== 'countedGroups') throw new Error('Expected counted groups');
+    const output = { groups: [{ topic: 'Billing', n: 0, sample: 'Refund?', status: 'needsYou', privateNote: 'Do not share' }] };
+    const frozen = freezePluginDeclarativeDataNodeV1(root, output);
+    expect(frozen.data).toEqual({ kind: 'value', value: [{ name: 'Billing', count: 0, example: 'Refund?', state: 'needsYou' }] });
+    expect(PluginDeclarativeDocumentV1Schema.parse({ version: 1, root: frozen }).root).toEqual(frozen);
+    const normalized = normalizePluginDeclarativeDocumentV1({
+      pluginId: 'com.acme.questions', occurrenceId: 'mounted-questions', actions: [],
+      document: { version: 1, root: frozen },
+    });
+    expect(PluginDeclarativeProjectedNodeV1Schema.parse(normalized.root)).toMatchObject(frozen);
+    expect(PluginTranscriptPresentationNodeV1Schema.parse(frozen)).toEqual(frozen);
+    const snapshot = projectWidgetSnapshotPreviewV1({
+      document: { version: 1, root }, frozenByPath: new Map([['root', frozen]]),
+      asOf: '2026-12-29T12:00:00Z', provenance: [],
+    });
+    expect(snapshot?.document.root).toEqual(frozen);
+    expect(pluginDeclarativeDocumentShowsTextV1(frozen)).toBe(true);
+    const withoutExample = excludePluginDeclarativeDataFieldsV1(root, field => field.path[0] === 'sample');
+    if (!withoutExample) throw new Error('Expected remaining group fields');
+    expect(freezePluginDeclarativeDataNodeV1(withoutExample, output).data).toEqual({
+      kind: 'value', value: [{ name: 'Billing', count: 0, state: 'needsYou' }],
+    });
   });
 });

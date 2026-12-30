@@ -3,8 +3,10 @@ import * as React from 'react';
 import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveExternalActionTargetFromInputV1 } from '@happier-dev/protocol/actions/externalActionTargetSelectors';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
-import { WorkflowAnomalyBacktestResultV1Schema, type WorkflowAnomalyBacktestInputV1 } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
+import { workflowSeriesConditionBacktestPolicy, WorkflowAnomalyBacktestResultV1Schema, type WorkflowAnomalyBacktestInputV1 } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { WorkflowReadingBindingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 
 import { Text } from '@/components/ui/text/Text';
@@ -30,7 +32,7 @@ const seriesActionId = formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUG
 
 export function WorkflowBacktestPreview(props: Readonly<{
     testID: string;
-    conditionKind: 'anomaly' | 'percent_change' | 'threshold';
+    conditionKind: WorkflowSeriesCondition['kind'];
 }> & (Readonly<{ input: WorkflowBacktestInput }> | Readonly<{
     accountLifetime: ReturnType<typeof useWorkflowAccountLifetime>;
     resolveInput: (lifetime: NonNullable<ReturnType<typeof useWorkflowAccountLifetime>>, signal: AbortSignal) => Promise<WorkflowBacktestInput>;
@@ -75,7 +77,7 @@ export function WorkflowBacktestPreview(props: Readonly<{
                 if (evaluation.kind === 'anomaly') anomalies++;
                 if (evaluation.kind === 'anomaly' || evaluation.kind === 'normal') evaluated++;
             }
-            const last = result.points.at(-1)?.evaluation.kind;
+            const last = mode === 'check' ? evaluateWorkflowMetricSeries(result.source, actionInput).evaluation.kind : undefined;
             const latest = last === 'anomaly' || last === 'normal' ? last : 'unavailable';
             setState({ kind: 'ready', summary: { anomalies, evaluated, skipped: result.points.length - evaluated, latest } });
         } catch (error) {
@@ -110,21 +112,22 @@ export function WorkflowAnomalyBacktest({ condition, draft, testID }: Readonly<{
     testID: string;
 }>) {
     const machineId = React.useContext(WorkflowStepPlaceContext)?.target?.machineId;
-    if (condition.series.path.length !== 0) return null;
     const source = findWorkflowBlock(draft, condition.series.producer.blockId);
-    if (source?.kind !== 'action' || source.actionId !== seriesActionId) return null;
-    const { viewRef, range } = source.input;
-    if (viewRef?.kind !== 'literal' || range?.kind !== 'metric_series_range') return null;
-    const input: WorkflowBacktestInput = {
-        viewRef: viewRef.value,
-        ...(machineId === undefined ? {} : { machineId }),
-        granularity: range.granularity,
-        seasonality: condition.seasonality,
-        ...(condition.kind === 'percent_change'
-            ? { kind: condition.kind, direction: condition.direction, percentThreshold: condition.percentThreshold }
-            : { robustScoreThreshold: condition.robustScoreThreshold }),
-        minAbsoluteChange: condition.minAbsoluteChange,
-        minPercentChange: condition.minPercentChange,
-    };
+    if (source?.kind !== 'action') return null;
+    const { path } = condition.series;
+    const policy = { ...(machineId === undefined ? {} : { machineId }), ...workflowSeriesConditionBacktestPolicy(condition) };
+    let input: WorkflowBacktestInput;
+    if (source.actionId === WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 && path.length === 1 && path[0] === 'source') {
+        const operand = source.input.source;
+        if (operand?.kind !== 'literal') return null;
+        const binding = WorkflowReadingBindingV1Schema.safeParse(operand.value);
+        if (!binding.success) return null;
+        input = { ...policy, source: binding.data };
+    } else {
+        if (source.actionId !== seriesActionId || path.length !== 0) return null;
+        const { viewRef, range } = source.input;
+        if (viewRef?.kind !== 'literal' || range?.kind !== 'metric_series_range') return null;
+        input = { ...policy, viewRef: viewRef.value, granularity: range.granularity };
+    }
     return <WorkflowBacktestPreview key={JSON.stringify(input)} input={input} testID={testID} conditionKind={condition.kind} />;
 }

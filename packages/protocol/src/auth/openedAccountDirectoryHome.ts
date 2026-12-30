@@ -17,6 +17,7 @@ export const OpenedAccountDirectoryHomeEntryV1Schema = lazyZodSchema(() => z.pip
       return z.NEVER;
     }
     const entry = value as Record<string, unknown>;
+    if (entry.label === null) return entry;
     const label = AccountDirectoryHomeLabelV1Schema.safeParse(entry.label);
     if (!label.success) {
       context.issues.push({ code: 'custom', message: 'Expected an opened Account Directory Home label', input: entry.label });
@@ -33,7 +34,8 @@ export const OpenedAccountDirectoryHomeEntryV1Schema = lazyZodSchema(() => z.pip
     };
   }),
   z.pipe(AccountDirectoryHomeEntryV1Schema, z.transform((entry, context) => {
-    if (entry.label?.content.t !== 'plain') {
+    if (entry.label === null) return { ...entry, label: null };
+    if (entry.label.content.t !== 'plain') {
       context.issues.push({ code: 'custom', message: 'Opened Account Directory Home label must be plain', input: entry.label });
       return z.NEVER;
     }

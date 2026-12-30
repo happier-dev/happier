@@ -1,3 +1,4 @@
+import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { sessionKeyAgreesWithOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import type { AccountEncryptionMode } from '@happier-dev/protocol/features/payload/capabilities/encryptionCapabilities';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
@@ -16,6 +17,12 @@ import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { canonicalAbsolutePathsEqual, resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
 import { admitUnattendedOwnSessionStart, type OwnSessionLocalConversation } from '../sessionEncryption/ownMachineAccountKeys';
 import { buildExistingSessionAttachContext, type ExistingSessionAttachContext } from '../sessionEncryption/resolveExistingSessionAttachContext';
+
+export function describeUnattendedSessionStartRefusal(session: RawSessionRecord): string {
+  return session.encryptionMode === 'plain' && readSessionAccessProjectionRoleV1(session) === 'owner'
+    ? 'A message is waiting. Open the session and press Resume.'
+    : 'This Session can only be started by its owner';
+}
 
 type OpenedOwnSession = Awaited<ReturnType<typeof openSessionForRead>>;
 type OwnSessionWakeSource = Readonly<{
@@ -48,7 +55,9 @@ export async function readOwnSessionWakeEvidence({ credentials, sessionId, rawSe
   const canVerifyLocalNativeResume = crypto.mode === 'e2ee'
     && (metadataLayoutVersion === 0 || (
       accountEncryptionMode === 'e2ee'
-      && (crypto.ctx.encryptionVariant === 'legacy' || owner?.sessionKeyDigest !== undefined)
+      // A Session named together with its own key was born that way. Its files say nothing more about that key.
+      && (crypto.ctx.encryptionVariant === 'legacy' || owner?.sessionKeyDigest !== undefined
+        && (owner.sessionId === undefined || rawSession.dataEncryptionKey == null))
     ));
   return {
     attach,

@@ -5,7 +5,9 @@ import { SessionModelRefSchema } from '../providers/selection/v2.js';
 import { ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
 import { SESSION_INPUT_ADMISSION_REJECTION_CODES_V1 } from '../sessions/messages/sessionInputAdmissionRejectionV1.js';
 import { ScmCommitPlanApplicationSchema } from './diffSummaryCommitPlan.js';
-import { scmComparisonSourceMatches, type ScmComparisonSource } from './comparison.js';
+import { scmComparisonSourceMatches, ScmPullRequestLocatorV1Schema, ScmTurnCheckpointEvidenceModeSchema, type ScmComparisonSource } from './comparison.js';
+import { ScmCommitOidSchema } from './commitPublication.js';
+import { ScmDiffAreaSchema } from './diffArea.js';
 import { ScmReviewedMarksResetInputSchema } from './reviewedMarks.js';
 import {
   ScmDiffSummaryGenerateOutputSchema, ScmDiffSummaryOutputKindSchema,
@@ -79,6 +81,23 @@ export type ScmDiffSummaryResultUpdateEphemeral = z.infer<typeof ScmDiffSummaryR
 
 export const ScmDiffSummaryResultReadInputSchema = lazyZodSchema(() => z.strictObject({ cwd: z.string().check(z.minLength(1)), resultId: z.string().check(z.minLength(1)) }));
 export type ScmDiffSummaryResultReadInput = z.infer<typeof ScmDiffSummaryResultReadInputSchema>;
+
+/** A review destination before the Session it belongs to is attached. */
+export const ScmReviewComparisonSelectorSchema = lazyZodSchema(() => {
+  const identity = z.string().check(z.minLength(1));
+  const address = { comparisonId: z.optional(identity), savedResult: z.optional(ScmDiffSummaryResultReadInputSchema) };
+  return z.discriminatedUnion('kind', [
+    z.strictObject({ ...address, kind: z.literal('workingTree'), area: z.optional(ScmDiffAreaSchema) }),
+    z.strictObject({ ...address, kind: z.literal('session') }),
+    z.strictObject({ ...address, kind: z.literal('turnCheckpoint'), turnId: z.optional(identity),
+      checkpointReceiptId: z.optional(identity), evidence: z.optional(ScmTurnCheckpointEvidenceModeSchema) }),
+    z.strictObject({ ...address, kind: z.literal('branch'), head: identity, base: identity }),
+    z.strictObject({ ...address, kind: z.literal('commit'), commit: identity, parent: z.optional(identity) }),
+    z.strictObject({ ...address, kind: z.literal('revisionRange'), baseOid: ScmCommitOidSchema, headOid: ScmCommitOidSchema }),
+    z.strictObject({ ...address, kind: z.literal('pullRequest'), locator: ScmPullRequestLocatorV1Schema }),
+  ]);
+});
+export type ScmReviewComparisonSelector = z.infer<typeof ScmReviewComparisonSelectorSchema>;
 export const ScmDiffSummaryResultRevisionInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ScmDiffSummaryResultReadInputSchema, {
   expectedRevision: z.number().check(z.int(), z.nonnegative()),
 })));
@@ -168,6 +187,8 @@ export const ScmDiffSummarySavedResultItemSchema = lazyZodSchema(() => z.strictO
   revision: z.number().check(z.int(), z.nonnegative()), comparisonId: z.string().check(z.minLength(1)),
   title: z.optional(z.string()), source: ScmDiffSummarySourceSchema, bytes: z.number().check(z.int(), z.nonnegative()),
   updatedAtMs: z.number().check(z.int(), z.nonnegative()),
+  /** Personal marks belong to the detected repository root, which can lie above `cwd`. */
+  reviewScopeId: z.optional(z.string().check(z.minLength(1))),
 }));
 export type ScmDiffSummarySavedResultItem = z.infer<typeof ScmDiffSummarySavedResultItemSchema>;
 export const ScmDiffSummarySevenDayCostSchema = lazyZodSchema(() => z.strictObject({

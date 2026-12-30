@@ -19,6 +19,7 @@ import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
+import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { ThemeCssEditorBody } from './ThemeCssEditorBody';
 import { useCustomThemeCss } from './useCustomThemeCss';
 import { useThemeCssCoverageFacts } from './useThemeCssCoverageFacts';
@@ -83,7 +84,11 @@ export function CustomThemeCssSection() {
     setSaveError(null);
   };
   const toggle = (enabled: boolean) => {
-    void custom.toggle(enabled).catch(() => undefined);
+    void custom.toggle(enabled).catch((error: unknown) => {
+      const code = readActionErrorCodeV1(error);
+      if (isActionApprovalDeclinedErrorCode(code)) return;
+      alertActionFailure({ code, reason: resolveActionExecutionErrorMessage(error, t('common.unavailable')) });
+    });
   };
 
   // The switch shows the account setting; a recovery launch pauses it here only (see the line below).

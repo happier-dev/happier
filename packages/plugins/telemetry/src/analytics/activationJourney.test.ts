@@ -326,6 +326,26 @@ describe('native analytics end-to-end activation journey', () => {
                     { key: '/z-rank', before: null, after: 1, change: null },
                 ]) } });
 
+                const signups = Array.from({ length: 50 }, (_, index) => ({
+                    id: `signup-${index}`, at: priorAt, name: 'sign_up',
+                }));
+                const current = Array.from({ length: 90 }, (_, index) => ({
+                    id: `new-${index}`, at: currentAt, name: `event-${index % 10}`,
+                }));
+                await store.ingest('environment:env-prod', [...signups, ...current]);
+                const breakdownReads = () => analyticsDb.statements.filter(sql => sql.includes('ORDER BY events DESC, key ASC, propertyType ASC')).length;
+                const previousReads = breakdownReads();
+                const lost = await plugin.invokeAction(databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1), {
+                    ...scope, windowMs: 30_000, measure: { kind: 'product' },
+                }, { surface: 'plugin' });
+                expect.soft(lost).toMatchObject({
+                    status: 'comparable', worsePercent: 100, worseEvent: { name: 'sign_up', changePercent: -100 },
+                    productDetails: { events: expect.arrayContaining([{ key: 'sign_up', before: 50, after: 0, change: -1 }]) },
+                });
+                expect.soft(lost).toMatchObject({ change: expect.any(Number) });
+                if (typeof lost === 'object' && lost !== null && 'change' in lost) expect.soft(lost.change).toBeGreaterThan(0);
+                expect.soft(breakdownReads() - previousReads).toBe(11); // Five initial dimensions per window, then one more event page.
+
                 // 6. The snippet a person pastes: two people open the site and go to a second page; Insights counts both.
                 const visitsFrom = Date.now();
                 const script = await (await fetch(`${endpoint}/v1/analytics/script.js`)).text();

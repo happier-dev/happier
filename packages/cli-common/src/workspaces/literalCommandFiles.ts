@@ -65,7 +65,25 @@ const FAMILIES: Readonly<Record<string, Family>> = {
 };
 const WRAPPERS = new Set(['env', 'sudo', 'exec', 'command', 'time', 'nohup', 'call']);
 const SUDO_VALUED = new Set(['-u', '-g', '-C', '-D', '-h', '-p', '-r', '-t', '-U']);
-const TOKEN = /"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g;
+/** One piece of a command line: a comment, a quoted part, a command separator, a blank, or plain text (an escaped or lone quote included). */
+const PIECE = /(?<![^\s;&|])#.*|"((?:[^"\\]|\\.)*)"|'([^']*)'|(&&|\|\||[;&|\n])|(\s)|((?:\\["']|[^\s"';&|])+|["'])/g;
+
+/** The words of each command on a line. Adjoining pieces are one word, as in `NAME="a b"`. */
+function splitCommands(line: string): string[][] {
+    const commands: string[][] = [[]];
+    let word: string | undefined;
+    const endWord = () => { if (word !== undefined) commands.at(-1)!.push(word); word = undefined; };
+    for (const [, double, single, separator, blank, plain] of line.matchAll(PIECE)) {
+        if (separator !== undefined || blank !== undefined) endWord();
+        else {
+            const part = double ?? single ?? plain;
+            if (part !== undefined) word = (word ?? '') + part;
+        }
+        if (separator !== undefined) commands.push([]);
+    }
+    endWord();
+    return commands;
+}
 
 function familyOf(program: string): Family | undefined {
     const name = basename(program.replaceAll('\\', '/')).toLowerCase().replace(/\.exe$/, '');
@@ -113,8 +131,7 @@ function scanLiteralCommand(root: string, cwd: string, command: LiteralCommandLi
     };
     for (const line of typeof command === 'string' ? [command] : command) {
         segmentCwd = typeof line === 'string' ? cwd : line.cwd;
-        for (const segment of (typeof line === 'string' ? line : line.command).split(/&&|\|\||[;&|\n]/)) {
-            const tokens = [...segment.matchAll(TOKEN)].map(match => match[1] ?? match[2] ?? match[3] ?? '');
+        for (const tokens of splitCommands(typeof line === 'string' ? line : line.command)) {
             // `cd <dir>` moves later segments when it stays in the checkout; `cd`, `cd -` and `~` keep the cwd.
             if (tokens[0] === 'cd') {
                 const target = tokens[1];

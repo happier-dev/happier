@@ -26,7 +26,7 @@ afterEach(() => { standardCleanup(); resetPromptLibraryCatalogEngineForTests(); 
 const result = SkillFoundListResultV1Schema.parse({ scannedAt: 123, roots: [], items: [
     ...['one', 'two', 'held', 'plugin', 'masked'].map(name => ({ name, description: null, path: `/skills/${name}`, digest: name,
         agents: ['codex'], scope: 'user', inLibrary: name === 'held' ? 'library-held' : null, masksLibrary: name === 'masked',
-        happierInstalled: false, pluginOwned: name === 'plugin' ? { pluginName: 'review-kit' } : null })),
+        happierInstalled: false, managedSkillId: null, pluginOwned: name === 'plugin' ? { pluginName: 'review-kit' } : null })),
 ] });
 const machine = (machineId: string, offline = false): ReachMachine => ({ machineId, name: machineId,
     platform: 'posix', agentIds: ['codex'], online: !offline, offline, lastSeenAt: offline ? 123 : null });
@@ -141,6 +141,36 @@ it('keeps last-known rows offline without automatic scans, but Check again reach
     } finally { await standardCleanup(); await home.dispose(); }
 });
 
+it('offers a per-machine retry when a previously empty Skill scan fails', async () => {
+    const home = await createSkillsSurfaceHarness('https://skills-found-empty-rescan.test');
+    try {
+        await prepareWarmCacheEncryptionKey();
+        const empty = { ...result, items: [] };
+        const nl2 = home.storage.getState().machines.nl2!;
+        home.storage.getState().applyMachines([nl2], true, { sourceServerId: home.scope.serverId, sourceAccountId: home.scope.accountId });
+        let unavailable = false;
+        transport.mockReset().mockImplementation(async () => {
+            if (unavailable) throw new Error('Scan failed');
+            return empty;
+        });
+        const screen = await renderScreen(<SkillsFoundScreen />);
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const emptyLine = () => screen.findAllByType(SurfaceStateCard).find(node => node.props.kind === 'empty'
+            && node.props.testID?.startsWith('skills.found.quiet'));
+        const retry = 'skills.found.failed.nl2-action';
+        await screen.pressByTestIdAsync('skills.found.checkAgain');
+        await vi.waitFor(() => expect(emptyLine()).toBeDefined());
+        unavailable = true;
+        await screen.pressByTestIdAsync('skills.found.checkAgain');
+        await vi.waitFor(() => expect(screen.findByTestId(retry)).not.toBeNull());
+        expect(emptyLine()).toBeUndefined();
+        unavailable = false;
+        await screen.pressByTestIdAsync(retry);
+        await vi.waitFor(() => expect(emptyLine()).toBeDefined());
+        expect(screen.findByTestId(retry)).toBeNull();
+    } finally { await standardCleanup(); await home.dispose(); }
+});
+
 it('names machines with nothing to show once each as a count, keeping the sections of machines with something to say', async () => {
     const emptyResult = SkillFoundListResultV1Schema.parse({ scannedAt: 123, roots: [], items: [] });
     const scans: Record<string, FoundMachineScan> = {
@@ -152,7 +182,7 @@ it('names machines with nothing to show once each as a count, keeping the sectio
     const props: React.ComponentProps<typeof SkillsFoundPage> = {
         machines: Object.keys(scans).map(id => machine(id)), scanOf: m => scans[m.machineId]!,
         canCheckAgain: true, checking: false, onCheckAgain() {}, libraryIdByName: new Map(), libraryPending: false,
-        agentNames: ids => ids, onScan: async () => {}, adopt: async () => null, retryRules: async receipt => receipt, readBoth: async () => null,
+        agentNames: ids => ids, onScan: async () => {}, adopt: async () => ({ ok: true, skillIds: [], rulesMissing: [], incomplete: [] }), retryRules: async receipt => receipt, readBoth: async () => null,
     };
     const screen = await renderScreen(<SkillsFoundPage {...props} />);
     try {

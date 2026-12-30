@@ -175,7 +175,7 @@ export async function resolveReplaySeedDraft(params: Readonly<{
   retrieval?: HappierReplayRetrievalPointerV1 | null;
   /** The person's replay summary runner choice; null means no summary (recent messages only). */
   summaryRunner?: LlmTaskRunnerChoiceV1 | null;
-  summaryExecution?: Pick<Parameters<typeof runReplaySummaryForDialog>[0], 'credentials' | 'signal' | 'deps'>;
+  summaryExecution?: Pick<Parameters<typeof runReplaySummaryForDialog>[0], 'sessionId' | 'credentials' | 'requester' | 'signal' | 'deps'>;
   deps?: Readonly<{
     runReplaySummaryForDialog?: typeof runReplaySummaryForDialog;
   }>;
@@ -243,6 +243,7 @@ export async function resolveReplaySeedDraft(params: Readonly<{
           transcriptEpoch: params.source.transcriptEpoch,
           limit: params.candidateLimit,
           maxTextChars: params.maxTextChars,
+          wantSynopsisText: params.strategy === 'summary_plus_recent',
         }).catch((error) => {
           if (isAuthenticationError(error)) throw error;
           return null;

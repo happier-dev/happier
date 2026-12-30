@@ -17,7 +17,10 @@ const LABEL_ID = 'restore-pairing-link-label';
 export type PairingLinkEntryFormProps = Readonly<{
     /** The way back to the view that opened the form. Omitted, the host's own back is the only way out. */
     onBack?: () => void;
-    onSubmit: (link: string) => Promise<boolean>;
+    /** `cancelled`: the person took the link's own question back, so the field keeps the link and says nothing. */
+    onSubmit: (link: string) => Promise<boolean | 'cancelled'>;
+    /** A link the person comes back to: it stands in the field and waits for the press. */
+    initialLink?: string;
     /**
      * Inside a step that already titles itself (lab direction A "Paste a pairing link"): the field, a line under it
      * only when the host passes one or a link is refused, then the step's actions (Back beside one primary). A pasted
@@ -78,7 +81,7 @@ export const PairingLinkEntryForm = React.memo(function PairingLinkEntryForm(pro
     const styles = stylesheet;
     const inputRef = React.useRef<React.ElementRef<typeof TextInput>>(null);
     const submittingRef = React.useRef(false);
-    const [link, setLink] = React.useState('');
+    const [link, setLink] = React.useState(props.initialLink ?? '');
     const [error, setError] = React.useState<string | null>(null);
     const [isSubmitting, setIsSubmitting] = React.useState(false);
 
@@ -97,6 +100,7 @@ export const PairingLinkEntryForm = React.memo(function PairingLinkEntryForm(pro
         setError(null);
         try {
             const accepted = await props.onSubmit(trimmed);
+            if (accepted === 'cancelled') return;
             if (accepted) {
                 setLink('');
                 return;

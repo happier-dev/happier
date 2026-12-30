@@ -40,7 +40,6 @@ describe('FX UI projection source', () => {
     expect(FX_UI_DESCRIPTOR.display).toMatchObject({
       nameKey: 'agentInput.agent.fx',
       subtitleKey: 'profiles.aiBackend.fxSubtitleExperimental',
-      localControl: true,
       picker: { cliGlyph: 'FX' },
     });
     for (const messages of Object.values(PACKAGED_UI_TRANSLATIONS)) {

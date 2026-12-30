@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { buildDesktopBrowserKeyboardScript } from '@happier-dev/peer-mediation/browser/collector/build';
+import { buildBrowserHoveredLinkScript, buildDesktopBrowserKeyboardScript } from '@happier-dev/peer-mediation/browser/collector/build';
 import { useEmbeddedBrowserKeyboard } from '@/keyboard';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -43,6 +43,7 @@ import {
     type DesktopBrowserViewCommandRequest,
 } from '@/sync/domains/browser/adapters/desktopWebViewBridge';
 import {
+    DESKTOP_WEBVIEW_RENDER_CRASHED_ERROR_CODE,
     WEBVIEW_LOAD_FAILED_ERROR_CODE,
     type BrowserViewLifecycleEmitter,
     type BrowserViewLifecycleSignal,
@@ -138,8 +139,7 @@ function isPageInfoCrashed(loadingState: string): boolean {
  * to diagnostics ONLY, leaving an in-place-opened view stuck on a permanent spinner; this is what
  * transitions it to `ready`/`failed`. `idle` carries no actionable transition.
  */
-function desktopPageInfoLifecycleSignal(pageInfo: DesktopBrowserPageInfo): BrowserViewLifecycleSignal | null {
-    const url = pageInfo.currentUrl ?? pageInfo.requestedUrl;
+function desktopPageInfoLifecycleSignal(pageInfo: DesktopBrowserPageInfo, url: string): BrowserViewLifecycleSignal | null {
     switch (pageInfo.loadingState) {
         case 'loading':
             return { kind: 'loadStarted', url };
@@ -148,7 +148,7 @@ function desktopPageInfoLifecycleSignal(pageInfo: DesktopBrowserPageInfo): Brows
         case 'failed':
             return { kind: 'loadFailed', errorCode: pageInfo.lastError?.reason ?? WEBVIEW_LOAD_FAILED_ERROR_CODE, url };
         case 'crashed':
-            return { kind: 'loadFailed', errorCode: 'desktop_webview_render_crashed', url };
+            return { kind: 'loadFailed', errorCode: DESKTOP_WEBVIEW_RENDER_CRASHED_ERROR_CODE, url };
         case 'idle':
             return null;
     }
@@ -170,6 +170,7 @@ export function DesktopWebViewEngine(props: Readonly<{
      * (FP-BRW-TABS-1); when absent the view stays shown and is closed only on a genuine unmount.
      */
     lifecycleState?: BrowserSurfaceLifecycleState;
+    onHoveredLinkChange?: (destination: string | null) => void;
     /** Host-overlay sample-point hit-test: true when an @/modal or Popover overlaps the preview. */
     occlusionProbe?: () => boolean;
     /** Pane/sidebar resize-drag signal; pointer passthrough engages while it is active. */
@@ -239,6 +240,15 @@ export function DesktopWebViewEngine(props: Readonly<{
     const presentationActive = props.lifecycleState === undefined || props.lifecycleState === 'visible';
     const presentationActiveRef = React.useRef(presentationActive);
     presentationActiveRef.current = presentationActive;
+    const onHoveredLinkChange = React.useRef(props.onHoveredLinkChange);
+    onHoveredLinkChange.current = props.onHoveredLinkChange;
+    const observesHoveredLink = Boolean(props.onHoveredLinkChange);
+    const syncHoveredLink = React.useCallback((enabled: boolean) => {
+        void bridge.evalScript({ ...commandTarget, script: buildBrowserHoveredLinkScript(
+            `destination => window.ipc?.postMessage('happier:browser-hovered-link:' + JSON.stringify(destination))`,
+            enabled,
+        ) });
+    }, [bridge, commandTarget]);
 
     const buildDiagnosticsInitScript = React.useCallback((diagnostics: BrowserDiagnosticsEngineBridgeConfig): string => (
         buildInjectedBrowserDiagnosticsScript({
@@ -355,13 +365,16 @@ export function DesktopWebViewEngine(props: Readonly<{
         } else {
             setCrashedUrl(null);
         }
-        const observedUrl = pageInfo.currentUrl ?? pageInfo.requestedUrl;
+        // A provisional load can still report the previous document's current URL.
+        const observedUrl = pageInfo.loadingState === 'loading'
+            ? pageInfo.requestedUrl
+            : pageInfo.currentUrl ?? pageInfo.requestedUrl;
         if (pageInfo.loadingState === 'loading' || pageInfo.loadingState === 'finished') {
             lastObservedUrlRef.current = observedUrl;
         }
         // B-2 cause-2: feed the native load lifecycle back to the control reducer (independent of
         // whether a diagnostics bridge is attached) so the view leaves `loading`.
-        const lifecycleSignal = desktopPageInfoLifecycleSignal(pageInfo);
+        const lifecycleSignal = desktopPageInfoLifecycleSignal(pageInfo, observedUrl);
         if (lifecycleSignal && lifecycleChanged) {
             onLifecycleRef.current?.(lifecycleSignal);
         }
@@ -436,13 +449,24 @@ export function DesktopWebViewEngine(props: Readonly<{
         bridge.subscribe(commandTarget, (event) => {
             if (disposed) return;
             if (event.kind === 'diagnosticsAvailable') void drainInjectedDiagnosticsRef.current();
-            else if (event.kind === 'keyboardShortcut') {
+            else if (event.kind === 'hoveredLinkChanged') {
+                if (presentationActiveRef.current) onHoveredLinkChange.current?.(event.destination);
+            } else if (event.kind === 'keyboardShortcut') {
                 if (presentationActiveRef.current) guestKeyboardRef.current.dispatch(event.event);
             }
             else {
+                // A new address can supersede the opening document before native acknowledges it.
+                const supersededOpening = event.navigationGeneration === 0
+                    && desiredUrlRef.current !== openUrl
+                    && desiredUrlRef.current !== lastObservedUrlRef.current;
+                if (supersededOpening) return;
                 publishNativePageInfoRef.current(event.pageInfo, event.lifecycleChanged, event.navigationGeneration);
-                if (event.lifecycleChanged && injectedDiagnosticsRef.current) void syncCollectorPresentation();
+                if (event.lifecycleChanged) {
+                    onHoveredLinkChange.current?.(null);
+                    if (injectedDiagnosticsRef.current) void syncCollectorPresentation();
+                }
                 if (event.lifecycleChanged && event.pageInfo.loadingState === 'finished') {
+                    if (presentationActiveRef.current && onHoveredLinkChange.current) syncHoveredLink(true);
                     void bridge.evalScript({ ...commandTarget, script: buildDesktopBrowserKeyboardScript(
                         presentationActiveRef.current ? guestKeyboardRef.current.signatures : [],
                     ) });
@@ -476,6 +500,7 @@ export function DesktopWebViewEngine(props: Readonly<{
         return () => {
             disposed = true;
             unsubscribe?.();
+            onHoveredLinkChange.current?.(null);
             lastRequestedUrlRef.current = null;
             lastObservedUrlRef.current = null;
             // The native view lifetime (hide vs close) is owned by `useDesktopWebViewSurfaceSync`:
@@ -483,7 +508,7 @@ export function DesktopWebViewEngine(props: Readonly<{
             // effect therefore no longer unconditionally closes on every unmount/re-open. Re-open
             // (a viewKey change) is handled natively — `open_view` replaces and drops the old view.
         };
-    }, [bridge, buildDiagnosticsInitScript, commandTarget, props.profileId, props.view.target.kind, syncCollectorPresentation, viewKey]);
+    }, [bridge, buildDiagnosticsInitScript, commandTarget, props.profileId, props.view.target.kind, syncCollectorPresentation, syncHoveredLink, viewKey]);
 
     React.useEffect(() => {
         if (openedViewKey !== viewKey) return;
@@ -491,11 +516,14 @@ export function DesktopWebViewEngine(props: Readonly<{
     }, [bridge, commandTarget, guestKeyboard.signatures, openedViewKey, presentationActive, viewKey]);
 
     React.useEffect(() => {
-        // Harden (§15 Δ2): only skip when the URL is genuinely unchanged. The previous
-        // `lastRequestedUrlRef.current == null` clause silently SWALLOWED a same-viewKey in-place URL
-        // set (the open effect runs FIRST on mount and seeds the ref, so dropping that clause never
-        // double-loads, but it no longer drops a real navigation when the ref was reset/never seeded).
-        if (!desiredUrl || lastRequestedUrlRef.current === desiredUrl) {
+        if (openedViewKey !== viewKey || !observesHoveredLink) return;
+        if (!presentationActive) onHoveredLinkChange.current?.(null);
+        syncHoveredLink(presentationActive);
+    }, [observesHoveredLink, openedViewKey, presentationActive, syncHoveredLink, viewKey]);
+
+    React.useEffect(() => {
+        // The open effect seeds its URL and publishes readiness before later addresses are dispatched.
+        if (openedViewKey !== viewKey || !desiredUrl || lastRequestedUrlRef.current === desiredUrl) {
             return;
         }
         lastRequestedUrlRef.current = desiredUrl;
@@ -515,7 +543,7 @@ export function DesktopWebViewEngine(props: Readonly<{
         }).catch(() => {
             markNativeViewUnavailable('desktop_webview_native_command_unavailable');
         });
-    }, [bridge, commandTarget, desiredUrl, markNativeViewUnavailable]);
+    }, [bridge, commandTarget, desiredUrl, markNativeViewUnavailable, openedViewKey, viewKey]);
 
     React.useEffect(() => {
         if (injectedDiagnosticsRef.current && desiredUrl && !unavailableReason) void syncCollectorPresentation();

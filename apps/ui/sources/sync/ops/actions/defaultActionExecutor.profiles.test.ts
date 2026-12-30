@@ -20,11 +20,13 @@ import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/act
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { getStorage, useCurrentSecretBindingsByProfileIdMutable } from '@/sync/domains/state/storage';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { resetAccountSettingsRawSnapshotsForTests } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { refreshProfileCatalog, resetProfileCatalogEngineForTests } from '@/sync/engine/settings/profileCatalogEngine';
 import { beginProfileCatalogLoad, getProfileCatalogSnapshot, resetProfileCatalogSnapshotsForTests } from '@/sync/store/settings/profileCatalogSnapshot';
 import { PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, ProfileRowReadRequestV1Schema,
     ProfileRecordV1Schema, ProfileRowMutationV1Schema, type ProfileRecordV1, type ProfileRowMutationV1,
     type ProfileRowV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { SessionSkillSelectionAuthoringV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
@@ -50,6 +52,7 @@ import { Modal } from '@/modal';
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { EnvironmentVariablesList } from '@/components/profiles/environmentVariables/EnvironmentVariablesList';
+import { readTriageLaunchProfilesV1 } from '../../../../../../packages/plugins/triage/src/sessions/actionResolution';
 
 vi.mock('socket.io-client', async original => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 installDisconnectedServerSocketBoundary();
@@ -85,6 +88,7 @@ afterEach(async () => {
     standardCleanup();
     await disposeConnection?.();
     disposeConnection = undefined;
+    resetAccountSettingsRawSnapshotsForTests();
     resetProfileCatalogEngineForTests();
     resetProfileCatalogSnapshotsForTests();
     retireActiveServerAccountScopeLifetime();
@@ -122,6 +126,7 @@ async function fixture() {
     let settings: Record<string, unknown> = { favoriteProfiles: ['existing'], futurePreference: { version: 'initial' } };
     let conflictFavorite = false;
     let rows: ProfileRowV1[] = [];
+    let profileCatalogAvailable = true;
     const catalogAfterWrite = { pending: false, readStarted: false, release: undefined as (() => void) | undefined };
     const settingsAfterWrite = { pending: false, readStarted: false, release: undefined as (() => void) | undefined };
     const delayedProfileReceipt = { pending: false, committed: false, release: undefined as (() => void) | undefined };
@@ -213,6 +218,7 @@ async function fixture() {
                 : { status: 'present', revision: neighboringMemory.revision, content: neighboringMemory.content });
         }
         if (target.pathname === '/v1/account/entity-rows/profiles') {
+            if (!profileCatalogAvailable) return Response.json({ error: 'unavailable' }, { status: 503 });
             if (catalogAfterWrite.pending && (profileMutations.length > 0 || artifactWriteAcknowledged)) {
                 catalogAfterWrite.readStarted = true;
                 await new Promise<void>(resolve => { catalogAfterWrite.release = resolve; });
@@ -336,6 +342,7 @@ async function fixture() {
             return inline.definition.profile;
         },
         profileRows: () => rows,
+        setProfileCatalogUnavailable: () => { profileCatalogAvailable = false; },
         catalogAfterWrite,
         settingsAfterWrite,
         delayedProfileReceipt,
@@ -411,13 +418,23 @@ async function fixture() {
 }
 
 describe('UI Profile Action front door', () => {
-    it('lists launch profiles from the captured Account catalog rather than legacy settings', async () => {
+    it('lists built-in Presets and retains a saved override from the captured Account', async () => {
         const f = await fixture();
-        f.setProfile();
-        const result = await f.executor.execute('sessions.spawn.profiles.list', {}, f.context);
-        expect(result).toMatchObject({ ok: true, result: {
-            coverage: 'complete', totalCount: 1, items: [{ id: 'editable' }],
-        } });
+        const host = { executeAction: async (action: unknown, input: unknown) => {
+            if (action !== 'sessions.spawn.profiles.list') throw new Error('Unexpected picker Action');
+            const result = await f.executor.execute(action, input, f.context);
+            if (!result.ok) throw new Error(result.errorCode);
+            return result.result;
+        } };
+        expect(await readTriageLaunchProfilesV1(host)).toEqual({ status: 'read', coverage: 'complete',
+            profiles: [{ id: 'builtin:code', name: 'Code' }, { id: 'builtin:work', name: 'Work' }],
+        });
+        f.setProfile(undefined, 'builtin:code');
+        expect(await readTriageLaunchProfilesV1(host)).toEqual({ status: 'read', coverage: 'complete',
+            profiles: [{ id: 'builtin:code', name: 'Editable' }, { id: 'builtin:work', name: 'Work' }],
+        });
+        f.setProfileCatalogUnavailable();
+        expect(await readTriageLaunchProfilesV1(host)).toEqual({ status: 'unavailable' });
     });
 
     it('settles a referenced Profile deletion while the post-ACK Settings refresh is pending', async () => {
@@ -526,6 +543,26 @@ describe('UI Profile Action front door', () => {
             expect(f.profileMutations).toHaveLength(secretBindings ? 1 : 0);
             await hook.unmount();
         });
+    it.each([
+        { approval: undefined, admissionReads: 1 },
+        { approval: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, admissionReads: 0 },
+    ])('creates a fresh Preset with only the approval admission reads ($admissionReads), and refuses a stale create', async ({ approval, admissionReads }) => {
+        const f = await fixture();
+        const addressedReads = () => f.requests.filter(request => request === `POST ${PROFILE_RECORD_READ_ROUTE_V1}`).length;
+        const profile = { v: SESSION_PRESET_BODY_VERSION, id: 'fresh-preset', name: 'Fresh preset', createdAt: 1, updatedAt: 1,
+            approvalProfileId: approval };
+        const save = { id: profile.id, expectedRevision: 'absent' as const, profile };
+        await expect(f.executor.execute('launch_profiles.save', save, f.context))
+            .resolves.toMatchObject({ ok: true, result: { status: 'updated', id: profile.id, revision: 1 } });
+        expect(addressedReads()).toBe(admissionReads);
+        await expect(f.executor.execute('launch_profiles.save', { ...save, profile: { ...profile, name: 'Stale copy' } }, f.context))
+            .resolves.toMatchObject({ ok: true, result: { status: 'conflict', id: profile.id, revision: 1 } });
+        expect(f.profileRows().find(row => row.id === profile.id)?.content).toMatchObject({
+            t: 'plain', v: { definition: { profile: { name: 'Fresh preset' } } },
+        });
+        expect(f.profileMutations).toMatchObject([{ id: profile.id, operation: 'create', expectedRevision: 'absent' }]);
+        expect(addressedReads()).toBe(2 * admissionReads);
+    });
     it('admits a Profile save from active destination rows without waiting for unrelated history maintenance', async () => {
         const f = await fixture();
         f.setProfile();
@@ -827,7 +864,7 @@ describe('UI Profile Action front door', () => {
         await act(async () => {
             const state = getStorage().getState();
             getStorage().setState({ settings: {
-                ...state.settings, useProfiles: !state.settings.useProfiles,
+                ...state.settings, wrapChatCodeBlocks: !state.settings.wrapChatCodeBlocks,
                 favoriteProfiles: [...state.settings.favoriteProfiles],
             } });
         });
@@ -977,7 +1014,15 @@ describe('UI Profile Action front door', () => {
         expect(f.profileRows().filter(row => row.id === 'editable')).toEqual([{ id: 'editable', revision: 5, content: { t: 'plain', v: ProfileRecordV1Schema.parse({
             v: 1, id: 'editable', definition: { kind: 'artifact', artifactId: reference.artifactId }, ...attachments,
         }) } }]);
-        expect(f.profileMutations).toMatchObject([{ id: 'editable', operation: 'update', expectedRevision: 4 }]);
+        expect(f.profileMutations).toMatchObject([{ id: 'editable', operation: 'update', expectedRevision: 4,
+            artifactRevision: { artifactId: reference.artifactId, headerVersion: artifact!.headerVersion, bodyVersion: artifact!.bodyVersion },
+        }]);
+        const create = f.requests.indexOf('POST /v1/artifacts');
+        const write = f.requests.indexOf(`POST ${PROFILE_RECORDS_ROUTE_V1}`, create + 1);
+        expect(create).toBeGreaterThanOrEqual(0);
+        expect(write).toBeGreaterThan(create);
+        expect(f.requests.slice(create + 1, write).filter(request =>
+            request === 'POST /v1/artifacts/read' || request.startsWith('GET /v1/artifacts/'))).toHaveLength(0);
         await expect(f.executor.execute('launch_profiles.publish', { profileId: 'editable' }, publicationContext))
             .resolves.toEqual({ ok: true, result: reference });
         expect(f.artifacts().size).toBe(1);

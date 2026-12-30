@@ -28,6 +28,12 @@ function network(payload = usage(), post: unknown = { result: 'reset' }, profile
 beforeEach(() => vi.spyOn(Date, 'now').mockReturnValue(now));
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 describe('Claude reset HTTP vertical', () => {
+ it('keeps the limits the successful reset reply actually cleared', async () => {
+  network(usage(), { result: 'reset', cleared: ['seven_day_opus', 'five_hour', 'seven_day_opus'] });
+  const result = await claudeSubscriptionConnectedAccountRuntime.recoveryCredits!.consume(
+   { idempotencyKey: 'account-scoped-operation', providerCreditId: 'promo' }, context());
+  expect(result).toEqual({ status: 'consumed', clearedProviderLimitIds: ['five_hour', 'seven_day_opus'] });
+ });
  it('reads ordinary meters and saved grants in one usage request in the legacy adapter', async () => {
   const { requests } = network(usage({ extra_usage: { is_enabled: true, used_credits: 20, monthly_limit: 100 } }));
   const fetcher = createClaudeSubscriptionQuotaFetcher({ userAgent: 'claude-cli/2.1.296 (external, cli)' });
@@ -80,6 +86,22 @@ it('uses fresh exhaustion when the automatic Session request names a model', asy
  expect(requests.filter(request => request.method === 'POST')).toHaveLength(1);
 });
 describe.each(['legacy', 'qualified'] as const)('%s real HTTP reset adapter', kind => {
+ it.each([
+  { duplicate: false, otherLimit: false, expected: 'consumed' },
+  { duplicate: true, otherLimit: false, expected: 'consumed' },
+  { duplicate: true, otherLimit: true, expected: 'not_available' },
+ ])('treats a duplicate account week as one reset blocker (duplicate=$duplicate, otherLimit=$otherLimit)', async ({ duplicate, otherLimit, expected }) => {
+  const resetsAt = '2026-10-15T00:00:00Z';
+  const payload = usage({
+   five_hour: otherLimit ? { utilization: 100 } : null,
+   seven_day: { utilization: 100, resets_at: resetsAt },
+   ...(duplicate ? { limits: [{ kind: 'weekly_all', group: 'weekly', percent: 100, resets_at: resetsAt, scope: null }] } : {}),
+  });
+  payload.cedar_ember.grants[0].clears = ['seven_day'];
+  const { requests } = network(payload);
+  expect(await adapter(kind).consume('promo', ['seven_day'])).toBe(expected);
+  expect(requests.filter(request => request.method === 'POST')).toHaveLength(expected === 'consumed' ? 1 : 0);
+ });
  it.each([{ target: 'provider-seven-day', expected: 'consumed', posts: 1 }, { target: 'seven_day', expected: 'not_available', posts: 0 }])('checks whether the selected grant clears the exhausted provider window $target', async ({target, expected, posts}) => {
   const payload = usage({ five_hour: null, seven_day: { utilization: 100, provider_limit_id: 'provider-seven-day' } });
   payload.cedar_ember.grants[0].clears = [target];

@@ -70,7 +70,11 @@ vi.mock('@/components/workspaces/scm/changes/ScmChangeOverflowMenu', async () =>
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key) => key });
+    return createTextModuleMock({
+        translate: (key, params) => key === 'files.sourceControlOperations.selection'
+            ? String(params?.count)
+            : key,
+    });
 });
 
 vi.mock('@/modal', async () => {
@@ -307,7 +311,6 @@ const { projectManager } = await import('@/sync/runtime/orchestration/projectMan
 // Observe the real mutations without replacing the canonical operation/selection owner.
 const markWorkspaceScmCommitSelectionPathsSpy = vi.spyOn(storage.getState(), 'markWorkspaceScmCommitSelectionPaths');
 const unmarkWorkspaceScmCommitSelectionPathsSpy = vi.spyOn(storage.getState(), 'unmarkWorkspaceScmCommitSelectionPaths');
-const removeWorkspaceScmCommitSelectionPatchSpy = vi.spyOn(storage.getState(), 'removeWorkspaceScmCommitSelectionPatch');
 const clearWorkspaceScmCommitSelectionPathsSpy = vi.spyOn(storage.getState(), 'clearWorkspaceScmCommitSelectionPaths');
 const clearWorkspaceScmCommitSelectionPatchesSpy = vi.spyOn(storage.getState(), 'clearWorkspaceScmCommitSelectionPatches');
 
@@ -318,7 +321,6 @@ describe('WorkspaceSourceControlView', () => {
         scrollToIndexSpy.mockClear();
         markWorkspaceScmCommitSelectionPathsSpy.mockClear();
         unmarkWorkspaceScmCommitSelectionPathsSpy.mockClear();
-        removeWorkspaceScmCommitSelectionPatchSpy.mockClear();
         clearWorkspaceScmCommitSelectionPathsSpy.mockClear();
         clearWorkspaceScmCommitSelectionPatchesSpy.mockClear();
         refreshSpy.mockClear();
@@ -598,6 +600,40 @@ describe('WorkspaceSourceControlView', () => {
         );
     });
 
+    it('keeps the staged commit count and index scope while searching changed files', async () => {
+        const { CompactSearchField } = await import('@/components/ui/forms/CompactSearchField');
+        const snapshot = createMultiFileSnapshot();
+        workspaceSnapshotMock = {
+            ...snapshot,
+            entries: snapshot.entries.map(entry => ({
+                ...entry,
+                includeStatus: 'M',
+                hasIncludedDelta: true,
+                hasPendingDelta: false,
+            })),
+            totals: { ...snapshot.totals, includedFiles: 2, pendingFiles: 0 },
+        };
+        commitSelectionPaths = [];
+        commitSelectionPatches = [];
+        scmCommitStrategySetting = 'git_staging';
+
+        const screen = await renderScreen(
+            <WorkspaceSourceControlView serverId="server" machineId="m1" rootPath="/repo" onOpenFile={() => {}} />,
+        );
+        const stagedCount = () => screen.findByTestId('scm-commit-selection-summary')?.props.children;
+        expect(stagedCount()).toBe('2');
+        for (const [query, visiblePaths] of [['a.ts', ['src/a.ts']], ['missing', []]] as const) {
+            await act(async () => screen.tree.findByType(CompactSearchField).props.onChangeText(query));
+            expect(screen.tree.findByType('LegendList' as any).props.data.map((file: { fullPath: string }) => file.fullPath))
+                .toEqual(visiblePaths);
+            expect(stagedCount()).toBe('2');
+        }
+        await act(async () => screen.changeTextByTestId('scm-commit-message', 'Save staged files'));
+        await act(async () => screen.tree.findByProps({ testID: 'scm-commit-submit' }).props.onPress());
+        expect(machineScmCommitCreateSpy).toHaveBeenCalledTimes(1);
+        expect(machineScmCommitCreateSpy.mock.calls[0]?.[1].scope).toBeUndefined();
+    });
+
     it('hides write controls when source control writes are disabled', async () => {
         workspaceSnapshotMock = createSnapshot();
         commitSelectionPaths = [];
@@ -649,7 +685,6 @@ describe('WorkspaceSourceControlView', () => {
         const [scopeArg, pathsArg] = markWorkspaceScmCommitSelectionPathsSpy.mock.calls[0]!;
         expect(scopeArg).toMatchObject({ serverId: 'server', machineId: 'm1', rootPath: '/repo' });
         expect(pathsArg).toEqual(['src/a.ts']);
-        expect(removeWorkspaceScmCommitSelectionPatchSpy).toHaveBeenCalledTimes(1);
     });
 
     it.each(['clean', 'unreadable', 'changed'] as const)('keeps a %s folder commit scoped while other changes are pending', async (state) => {
@@ -699,10 +734,14 @@ describe('WorkspaceSourceControlView', () => {
         expect(machineScmCommitCreateSpy).not.toHaveBeenCalled();
     });
 
-    it('creates a commit via machine RPC and clears workspace selection', async () => {
-        workspaceSnapshotMock = createSnapshot();
-        commitSelectionPaths = [];
-        commitSelectionPatches = [];
+    it.each([
+        { selectedPaths: [], patches: [] },
+        { selectedPaths: [], patches: [{ path: 'src/a.ts', patch: 'selected lines' }] },
+        { selectedPaths: ['src/b.ts'], patches: [{ path: 'src/a.ts', patch: 'selected lines' }] },
+    ])('submits the atomic commit selection and clears it after success (%j)', async ({ selectedPaths, patches }) => {
+        workspaceSnapshotMock = createMultiFileSnapshot();
+        commitSelectionPaths = selectedPaths;
+        commitSelectionPatches = patches;
         scmCommitStrategySetting = 'atomic';
 
         const renderResult = await renderScreen(
@@ -729,7 +768,11 @@ describe('WorkspaceSourceControlView', () => {
         expect(machineScmCommitCreateSpy).toHaveBeenCalledTimes(1);
         const [machineId, request] = machineScmCommitCreateSpy.mock.calls[0]!;
         expect(machineId).toBe('m1');
-        expect(request).toMatchObject({ cwd: '/repo', message: 'Test commit', scope: { kind: 'all-pending' } });
+        expect(request).toMatchObject({ cwd: '/repo', message: 'Test commit' });
+        expect(request.scope).toEqual(selectedPaths.length > 0
+            ? { kind: 'paths', include: selectedPaths }
+            : patches.length > 0 ? undefined : { kind: 'all-pending' });
+        expect(request.patches).toEqual(patches.length > 0 ? patches : undefined);
         expect(refreshSpy).toHaveBeenCalled();
         expect(clearWorkspaceScmCommitSelectionPathsSpy).toHaveBeenCalled();
         expect(clearWorkspaceScmCommitSelectionPatchesSpy).toHaveBeenCalled();

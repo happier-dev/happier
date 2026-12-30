@@ -139,9 +139,9 @@ describe('resolveActionSettingsTargetControlState', () => {
         expect(allowed.scopedApprovalPreferences).toEqual([sibling, otherAction,
             { actionId, scope, approvalRequiredSurfaces: [], approvalWaivedSurfaces: ['mcp'] }]);
         const state = resolveControlState({ ...params, settings: allowed });
-        // The setting above already asks, so Keep Ask first returns this Machine to it rather than pinning an override.
+        // Keep Ask first stores this Machine's own choice, so a later Allowed on the setting above doesn't loosen it.
         expect(state).toMatchObject({ value: 'allowed', approvalRequiredByPolicy: false, permissionChanging: true,
-            approvalLooseningNotice: { keepAskFirst: { actionId, audience: 'mcp', scope, mode: 'default' } } });
+            approvalLooseningNotice: { keepAskFirst: { actionId, audience: 'mcp', scope, mode: 'ask_first' } } });
         if (state.kind !== 'approval' || !state.approvalLooseningNotice) throw new Error('Missing shared warning');
         const reverted = applyActionPolicyMutation(allowed, state.approvalLooseningNotice.keepAskFirst).settings;
         expect(resolveControlState({ ...params, settings: reverted })).toMatchObject({ approvalRequiredByPolicy: true });
@@ -203,7 +203,7 @@ describe('resolveActionSettingsTargetControlState', () => {
         const state = resolveControlState({ ...params, settings: allowed });
         expect(state).toMatchObject({ kind: 'approval', value: 'allowed' });
         expect(state).toMatchObject({ permissionChanging: true,
-            approvalLooseningNotice: { copy: 'databaseAccessMcp', keepAskFirst: { actionId, audience: 'mcp', mode: 'default' } } });
+            approvalLooseningNotice: { copy: 'databaseAccessMcp', keepAskFirst: { actionId, audience: 'mcp', mode: 'ask_first' } } });
         if (state.kind !== 'approval' || !state.approvalLooseningNotice) throw new Error('Missing Database Workbench access warning');
         const restored = applyActionPolicyMutation(allowed, state.approvalLooseningNotice.keepAskFirst).settings;
         expect(resolveControlState({ ...params, settings: restored })).toMatchObject({ approvalRequiredByPolicy: true });
@@ -229,19 +229,25 @@ describe('resolveActionSettingsTargetControlState', () => {
         expect(state).not.toHaveProperty('approvalLooseningNotice');
     });
 
-    it.each([
-        ['agent', { value: 'ask_first', override: true }],
-        ['mcp', { value: 'default', override: null }],
-    ] as const)('asks again when Ask first is chosen after Allowed on %s', (targetId, expected) => {
+    it.each(['agent', 'mcp'] as const)('asks again when Ask first is chosen after Allowed on %s', (targetId) => {
         const actionId = 'mcp.servers.signIn.start';
         const allowed = applyControlState({ settings: DEFAULT_ACTIONS_SETTINGS_V1, actionId, targetId, value: 'allowed' });
         expect(resolveControlState({ settings: allowed, actionId, targetId }))
             .toMatchObject({ value: 'allowed', approvalRequiredByPolicy: false });
 
         const restored = applyControlState({ settings: allowed, actionId, targetId, value: 'ask_first' });
-        expect(getActionTargetApprovalOverride({ settings: restored, actionId, targetId })).toBe(expected.override);
+        expect(getActionTargetApprovalOverride({ settings: restored, actionId, targetId })).toBe(true);
         expect(resolveControlState({ settings: restored, actionId, targetId }))
-            .toMatchObject({ value: expected.value, approvalRequiredByPolicy: true });
+            .toMatchObject({ value: 'ask_first', approvalRequiredByPolicy: true });
+    });
+
+    it('keeps Ask first in the App for an Action whose own button runs without a question', () => {
+        const input = { actionId: 'agents.acp.backends.installFromRegistry', targetId: 'contextual_ui' } as const;
+        const allowed = applyControlState({ ...input, settings: DEFAULT_ACTIONS_SETTINGS_V1, value: 'allowed' });
+        const asking = applyControlState({ ...input, settings: allowed, value: 'ask_first' });
+        expect(getActionTargetApprovalOverride({ ...input, settings: asking })).toBe(true);
+        const reset = applyControlState({ ...input, settings: asking, value: 'default' });
+        expect(getActionTargetApprovalOverride({ ...input, settings: reset })).toBeNull();
     });
 
     it('restores a direct UI default while preserving other audience and Action preferences', () => {
@@ -275,7 +281,7 @@ describe('resolveActionSettingsTargetControlState', () => {
             .toMatchObject({ value: 'default', approvalRequiredByPolicy: approvalRequired });
     });
 
-    it('resolves approval-capable targets to the inherited default', () => {
+    it('reports the inherited approval for input that opens a saved sign-in', () => {
 
         expect(resolveControlState({
             settings: DEFAULT_ACTIONS_SETTINGS_V1,
@@ -288,6 +294,7 @@ describe('resolveActionSettingsTargetControlState', () => {
             approvalRequiredByPolicy: false,
             approvalWaivable: true,
             approvalAskedBySourceControl: false,
+            approvalAskedForInput: true,
         });
     });
 
@@ -487,6 +494,42 @@ describe('resolveActionSettingsTargetControlState', () => {
         });
     });
 
+    it.each(['agent', 'mcp', 'cli'] as const)('lets the person choose whether %s decides approval requests', (targetId) => {
+        const actionId = 'approval.request.decide';
+        const runtimeAsks = (settings: typeof DEFAULT_ACTIONS_SETTINGS_V1) => isApprovalRequiredByActionsSettings(
+            actionId, settings, { surface: targetId, authority: 'account_automation' });
+        // Without a choice the request stays with the person, and the row says so.
+        expect(runtimeAsks(DEFAULT_ACTIONS_SETTINGS_V1)).toBe(true);
+        expect(resolveControlState({ settings: DEFAULT_ACTIONS_SETTINGS_V1, actionId, targetId }))
+            .toMatchObject({ kind: 'approval', value: 'default', approvalRequiredByPolicy: true, approvalWaivable: true });
+
+        const allowed = applyControlState({ settings: DEFAULT_ACTIONS_SETTINGS_V1, actionId, targetId, value: 'allowed' });
+        expect(runtimeAsks(allowed)).toBe(false);
+        expect(resolveControlState({ settings: allowed, actionId, targetId }))
+            .toMatchObject({ kind: 'approval', value: 'allowed', approvalRequiredByPolicy: false });
+
+        const off = applyControlState({ settings: allowed, actionId, targetId, value: 'off' });
+        expect(resolveControlState({ settings: off, actionId, targetId })).toMatchObject({ kind: 'approval', value: 'off' });
+        for (const value of ['ask_first', 'allowed'] as const) {
+            const again = applyControlState({ settings: off, actionId, targetId, value });
+            expect(runtimeAsks(again)).toBe(value === 'ask_first');
+            expect(resolveControlState({ settings: again, actionId, targetId }))
+                .toMatchObject({ kind: 'approval', approvalRequiredByPolicy: value === 'ask_first' });
+        }
+    });
+
+    it.each(['contextual_ui', 'voice', 'api', 'foreign_session_html'] as const)('keeps a switch on %s, where a saved Allowed cannot decide approval requests', (targetId) => {
+        expect(resolveControlState({ settings: DEFAULT_ACTIONS_SETTINGS_V1, actionId: 'approval.request.decide', targetId }).kind).toBe('switch');
+    });
+
+    it('shows an approval profile that lets the Agent decide approval requests', () => {
+        const profile = ApprovalProfileV1Schema.parse({ id: '550e8400-e29b-41d4-a716-446655440000', name: 'Lead',
+            approvalWaivedSurfaces: { 'approval.request.decide': ['agent'] } });
+        expect(resolveControlState({ settings: applyApprovalProfileOverlayV1(DEFAULT_ACTIONS_SETTINGS_V1, profile, 'full'),
+            profilePreview: { account: DEFAULT_ACTIONS_SETTINGS_V1, profile }, actionId: 'approval.request.decide', targetId: 'agent' }))
+            .toMatchObject({ kind: 'approval', value: 'allowed', approvalRequiredByPolicy: false });
+    });
+
     it('preserves target preferences while resolving a globally disabled action', () => {
         const settings = actionSettingsTargets.setActionEnabled({
             settings: actionSettingsTargets.setActionTargetApprovalRequired({
@@ -532,7 +575,7 @@ describe('resolveActionSettingsTargetControlState', () => {
         });
     });
 
-    it('applies allowed by enabling the target and clearing matching approval state', () => {
+    it('applies Allowed by enabling the target and waiving input-dependent approval', () => {
         const settings = actionSettingsTargets.setActionTargetSelected({
             settings: actionSettingsTargets.setActionTargetApprovalRequired({
                 settings: DEFAULT_ACTIONS_SETTINGS_V1,
@@ -553,7 +596,8 @@ describe('resolveActionSettingsTargetControlState', () => {
         });
 
         expect(next.actions['review.start']?.approvalRequiredSurfaces ?? []).toEqual([]);
-        expect(next.approvalWaivedSurfaces?.['review.start']).toBeUndefined();
+        expect(resolveControlState({ settings: next, actionId: 'review.start', targetId: 'mcp' }))
+            .toMatchObject({ kind: 'approval', value: 'allowed' });
     });
 
     it('applies simple off without clearing unrelated approval surfaces', () => {

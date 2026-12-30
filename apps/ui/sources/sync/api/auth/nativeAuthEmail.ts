@@ -9,23 +9,15 @@ import type { ServerFetch } from '@/sync/http/client';
 import { HappyError } from '@/utils/errors/errors';
 
 /**
- * What this client still knows about a mailbox-proof it just requested.
- *
- * `admission` is present only for a transferable invitation; ordinary self-service creation
- * proves the same mailbox and keeps the same normalized address, so the landing screen can
- * bring the verified email back to the panel instead of asking for it again.
+ * Process-local form hints for a mailbox verification request.
  */
 export type NativeEmailVerificationContinuation = Readonly<{
     homeServerIdentityId: string;
     normalizedEmail: string;
     returnTo?: string;
-    admission?: TeamInvitationAccountAdmissionV1;
 }>;
 
-// A mail link can navigate away from the Join screen within the same running
-// client. Retain only that process-local continuation here, beside the request
-// and landing owners; a restarted/lost client safely falls back to the server-
-// bound verification operation and never guesses or persists an invitation bearer.
+// The Home binds admission to the verification link. The client remembers only form hints.
 let emailVerificationContinuation: NativeEmailVerificationContinuation | null = null;
 
 export function rememberNativeEmailVerificationContinuation(
@@ -53,7 +45,6 @@ export function clearNativeEmailVerificationContinuation(
     if (!current) return;
     if (current.homeServerIdentityId !== continuation.homeServerIdentityId) return;
     if (current.normalizedEmail !== continuation.normalizedEmail) return;
-    if (current.admission?.token !== continuation.admission?.token) return;
     emailVerificationContinuation = null;
 }
 
@@ -110,10 +101,19 @@ export async function requestNativeEmailVerification(
 }
 
 /** Existence-neutral Plain password reset request. */
-export async function requestNativePasswordReset(request: ServerFetch, email: string): Promise<void> {
+export async function requestNativePasswordReset(
+    request: ServerFetch,
+    email: string,
+    purpose?: 'account_service',
+): Promise<void> {
+    // Older Homes validate the request body strictly. The optional mail marker
+    // travels in the query, so those Homes can still send the original link.
+    const path = purpose === 'account_service'
+        ? `${NATIVE_AUTH_PASSWORD_RESET_REQUEST_PATH_V1}?purpose=account_service`
+        : NATIVE_AUTH_PASSWORD_RESET_REQUEST_PATH_V1;
     NativeAuthEmailAcceptedResponseV1Schema.parse(await post(
         request,
-        NATIVE_AUTH_PASSWORD_RESET_REQUEST_PATH_V1,
+        path,
         NativePasswordResetRequestV1Schema.parse({ v: 1, email }),
     ));
 }

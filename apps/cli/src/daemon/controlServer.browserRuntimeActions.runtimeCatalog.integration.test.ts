@@ -80,6 +80,27 @@ describe('default browser runtime Action placement', () => {
     expect(requestsIssued).toBe(phase === 'before_dispatch' ? 0 : 1);
   });
 
+  it('reports cancellation after dispatching a Browser semantic snapshot', async () => {
+    vi.spyOn(persistence, 'readDaemonState').mockResolvedValue({ pid: 123, httpPort: 12345,
+      controlToken: 'browser-control-token', startedAt: 1, startedWithCliVersion: '0.3.0' });
+    const cancellation = new AbortController();
+    const undici = await loadUndici();
+    const fetch = vi.spyOn(undici, 'fetch').mockImplementation(async () => {
+      cancellation.abort();
+      throw cancellation.signal.reason;
+    });
+
+    const execute = createCliBrowserRuntimeActionExecutor({ sessionId: 'session_browser' });
+    const result = await execute({ actionId: 'browser.automation.semanticSnapshot', input: {
+      v: 1, automationRequestId: 'snapshot-cancellation', browserSessionId: 'session_browser',
+      viewId: 'view', navigationGeneration: 1, requestedBy: 'agent',
+      requesterRef: { kind: 'agent', id: 'agent' }, actionKind: 'semanticSnapshot', payload: {}, timeoutMs: 5_000,
+    }, context: { signal: cancellation.signal } });
+
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(result).toEqual({ ok: false, errorCode: 'cancelled', error: 'cancelled' });
+  });
+
   it.each(['takeControl', 'handBack'] as const)('asks before an agent runs browser.control.%s and runs it once the person has allowed it', async kind => {
     const view = { browserSessionId: 'session_browser', viewId: 'view_browser' };
     const adapter = createBrowserSidecarCdpControlAdapter({ browserSessionId: view.browserSessionId, sidecarId: 'sidecar', transport: {

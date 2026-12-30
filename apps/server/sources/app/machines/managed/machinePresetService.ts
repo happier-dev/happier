@@ -4,6 +4,7 @@ import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/tea
 import type { Prisma } from "@prisma/client";
 import { isDeepStrictEqual } from 'node:util';
 import { ManagedMachinePresetAccountEncryptionMigrationInventoryV1Schema, ManagedMachinePresetCreateInputV1Schema, ManagedMachinePresetRecipientCensusInputV1Schema, ManagedMachinePresetUpdateInputV1Schema, ManagedMachinePresetV1Schema, type AccountEncryptionMigrateManagedMachinePresetsDirectiveV1, type ManagedMachinePresetAccountEncryptionMigrationInventoryV1, type ManagedMachinePresetV1, type ManagedMachinePresetCreateInputV1, type ManagedMachinePresetRecipientCensusInputV1, type ManagedMachinePresetRecipientCensusResultV1, type ManagedMachinePresetUpdateInputV1, type ManagedMachinePresetRevisionInputV1, type ManagedMachinePresetGetInputV1, type ManagedMachinePresetListInputV1, type ManagedMachinePresetGetResultV1, type ManagedMachinePresetListResultV1, type PresetMutationResultV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { resolveHomeMadeMachineRetentionV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { isManagedResizeActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { readHostedPresetLaunchRefusalV1 } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -36,7 +37,7 @@ import {
 import { listQualifiedConnectedAccountsInTx } from "@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository";
 import { createQualifiedConnectedAccountIdentityDigest } from '@/app/api/routes/connect/qualifiedConnectedAccounts/identity';
 import {
-    ManagedMachineError, requireManagedControllerInTx, resolveManagedDeclarationInTx,
+    MANAGED_CONTROLLER_ACCESS_SELECT, ManagedMachineError, requireManagedControllerInTx, resolveManagedDeclarationInTx,
     sameManagedInput, projectManagedControllerAccess, readManagedJsonEqualityOperand,
     readStoredOpaquePresetLaunch, storeOpaquePresetLaunch, invalidateManagedMachineInTx, invalidateManagedMachinesInTx,
     type ManagedDeclaration, type ManagedDeclarationBodies, type StoredManagedMachine, readManagedReviewedDeclaration,
@@ -143,12 +144,22 @@ function projectPreset(row: StoredPreset, lastUsedAt?: number): ManagedMachinePr
             ? { controller: { machineId: row.controllerMachineId, installationId: row.controllerInstallationId } } : {}),
         ...(row.retentionOverride !== null ? { retention: row.retentionOverride } : {}),
         ...(stored.stopWhenQuiet === undefined ? {} : { stopWhenQuiet: stored.stopWhenQuiet }),
+        ...(stored.workflowRunEndEffect === undefined ? {} : { workflowRunEndEffect: stored.workflowRunEndEffect }),
         ...(row.wakeOnAcceptedMessage !== null ? { wakeOnAcceptedMessage: row.wakeOnAcceptedMessage } : {}),
         ...(row.teamAcquireDelegated ? { teamAcquireDelegated: true } : {}),
         ...(row.simultaneousMaximum !== null ? { simultaneousLimit: { maximum: row.simultaneousMaximum } } : {}),
         ...(row.archivedAt !== null ? { archivedAt: row.archivedAt.getTime() } : {}),
         ...(lastUsedAt !== undefined ? { lastUsedAt } : {}),
     });
+}
+
+/** The ordinary policy of a Home-managed machine once its temporary deadline is spent. */
+export async function readHomeMadePresetRetentionInTx(tx: Tx, machine: Pick<StoredManagedMachine, 'homeId' | 'presetId'>) {
+    const row = machine.presetId
+        ? await tx.managedMachinePreset.findFirst({ where: { id: machine.presetId, homeId: machine.homeId } })
+        : null;
+    const preset = row ? projectPreset(row) : undefined;
+    return resolveHomeMadeMachineRetentionV1(preset?.retention, preset?.stopWhenQuiet);
 }
 
 type PresetAccessOperation = 'read' | 'manage' | 'archive';
@@ -463,8 +474,7 @@ export async function validateManagedLaunchInTx(tx: Tx, context: PresetContext, 
 async function resolvePresetControllerAuthorityInTx(tx: Tx, preset: Pick<PresetCreation, 'homeId' | 'controller'>) {
     if (!preset.controller) throw new ManagedMachineError('invalid_request');
     const controller = await tx.machine.findUnique({ where: { id: preset.controller.machineId }, select: {
-        accountId: true, kind: true, installationId: true, installationPublicKey: true, active: true,
-        revokedAt: true, replacedByMachineId: true, account: { select: { status: true } },
+        ...MANAGED_CONTROLLER_ACCESS_SELECT, active: true, account: { select: { status: true } },
     } });
     if (!controller || controller.account.status !== AccountStatus.active) throw new ManagedMachineError('permission_denied');
     const custodianAccountId = controller.accountId;
@@ -708,6 +718,7 @@ export async function validateManagedPresetSnapshotRecipientsInTx(tx: Tx, row: S
 
 type AccountManagedMachinePresetEncryptionMigrationResult = Readonly<{
     status: 'applied' | 'migration_incomplete' | 'invalid_content' | 'home_computers_present';
+    presetWithComputerToDelete?: string;
 }>;
 
 type AccountManagedMachinePresetMigrationRows = Readonly<{
@@ -738,6 +749,12 @@ async function readAccountManagedMachinePresetMigrationRowsInTx(
     return { presets, snapshots };
 }
 
+/** The stored carrier keeps a readable Preset's body untyped; a sealed one stays closed to the Home. */
+function readPlainPresetBody(content: ManagedMachinePresetV1['content']) {
+    const stored = ManagedMachinePresetStoredContentV1Schema.safeParse(content);
+    return stored.data?.t === 'plain' ? stored.data.v : undefined;
+}
+
 /** One recipient projection is enough for the source Account to reseal its own private body. */
 export async function readAccountManagedMachinePresetEncryptionMigrationInventoryInTx(
     tx: Tx,
@@ -745,10 +762,18 @@ export async function readAccountManagedMachinePresetEncryptionMigrationInventor
 ): Promise<ManagedMachinePresetAccountEncryptionMigrationInventoryV1> {
     const rows = await readAccountManagedMachinePresetMigrationRowsInTx(tx, input.accountId);
     return ManagedMachinePresetAccountEncryptionMigrationInventoryV1Schema.parse({
-        presets: rows.presets.map((preset) => {
+        presets: await Promise.all(rows.presets.map(async (preset) => {
             const stored = readStoredPresetLaunch(preset);
+            let content = stored.content;
+            // Do this while the source is Plain so the App seals the cleared label.
+            const plain = readPlainPresetBody(content);
+            if (plain?.controllerDisplayName !== undefined
+                && !await hasCurrentPersonalPresetCustodianInTx(tx, input.accountId, projectPreset(preset))) {
+                const { controllerDisplayName: _controllerDisplayName, ...privateContent } = plain;
+                content = { t: 'plain', v: privateContent };
+            }
             const projection = projectManagedMachinePresetForRecipientV1({
-                content: stored.content,
+                content,
                 recipients: stored.recipients,
                 recipientAccountId: input.accountId,
             });
@@ -758,7 +783,7 @@ export async function readAccountManagedMachinePresetEncryptionMigrationInventor
                 contentEncryptionMode: stored.contentEncryptionMode,
                 ...projection,
             };
-        }),
+        })),
         snapshots: rows.snapshots.map((snapshot) => {
             if (snapshot.presetId === null) {
                 throw new Error('Managed preset snapshot is missing its source preset');
@@ -884,6 +909,7 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
     const presetSources = new Map<string, ManagedMachinePresetV1>();
     const presetRewrites: Array<Readonly<{
         row: StoredPreset;
+        controller: ManagedMachinePresetV1['controller'];
         targetLaunch: ReturnType<typeof storeOpaquePresetLaunch>;
     }>> = [];
 
@@ -904,8 +930,6 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
             || source.owner.accountId !== input.accountId
             || source.contentEncryptionMode !== input.fromMode
             || !matchingPresetMigrationMode(source.contentEncryptionMode, source.content)
-            || (input.toMode === 'e2ee'
-                && !await hasCurrentPersonalPresetCustodianInTx(tx, input.accountId, source))
         ) {
             return { status: 'invalid_content' };
         }
@@ -920,7 +944,13 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
         ) {
             return { status: 'invalid_content' };
         }
-        const target = buildPresetMigrationReplacement(source, input.toMode, directiveItem.replacement);
+        const clearController = input.toMode === 'e2ee' && !await hasCurrentPersonalPresetCustodianInTx(tx, input.accountId, source);
+        if (clearController && source.contentEncryptionMode === 'e2ee') return { status: 'invalid_content' };
+        const target = buildPresetMigrationReplacement(
+            clearController ? { ...source, controller: undefined, controllerPoolId: undefined } : source,
+            input.toMode,
+            directiveItem.replacement,
+        );
         const targetRecipientEnvelopes = target === null
             ? null
             : readPresetRecipientEnvelopeRows(target.recipients);
@@ -942,7 +972,7 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
             return { status: 'invalid_content' };
         }
         presetSources.set(row.id, source);
-        presetRewrites.push({ row, targetLaunch: storeOpaquePresetLaunch(target) });
+        presetRewrites.push({ row, controller: target.controller, targetLaunch: storeOpaquePresetLaunch(target) });
     }
 
     const snapshotRewrites: Array<Readonly<{
@@ -987,8 +1017,7 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
             return { status: 'migration_incomplete' };
         }
         if (
-            (input.toMode === 'e2ee' && row.custodianAccountId !== input.accountId)
-            || stored.contentEncryptionMode !== input.fromMode
+            stored.contentEncryptionMode !== input.fromMode
             || !matchingPresetMigrationMode(stored.contentEncryptionMode, stored.content)
             || (stored.contentEncryptionMode === 'plain'
                 ? stored.recipients.length !== 0
@@ -999,6 +1028,10 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
                 ))
         ) {
             return { status: 'invalid_content' };
+        }
+        if (input.toMode === 'e2ee' && row.custodianAccountId !== input.accountId && !isManagedMachineGoneForGood(row)) {
+            const presetName = readPlainPresetBody(sourcePreset.content)?.name;
+            return { status: 'invalid_content', ...(presetName === undefined ? {} : { presetWithComputerToDelete: presetName }) };
         }
         const targetRecipientEnvelopes = readPresetRecipientEnvelopeRows(
             directiveItem.replacement.recipients,
@@ -1050,7 +1083,12 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
                 revision: rewrite.row.revision,
                 launch: { equals: sourceLaunch },
             },
-            data: { name: '', setup: getActivePrismaRuntime().DbNull, launch: rewrite.targetLaunch, revision: { increment: 1 } },
+            data: {
+                name: '', setup: getActivePrismaRuntime().DbNull, launch: rewrite.targetLaunch,
+                controllerMachineId: rewrite.controller?.machineId ?? null,
+                controllerInstallationId: rewrite.controller?.installationId ?? null,
+                revision: { increment: 1 },
+            },
         });
         if (updated.count !== 1) return { status: 'migration_incomplete' };
     }
@@ -1061,7 +1099,7 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
                 id: rewrite.row.id,
                 presetId: rewrite.row.presetId,
                 ...(input.toMode === 'e2ee'
-                    ? { custodianAccountId: input.accountId }
+                    ? { custodianAccountId: rewrite.row.custodianAccountId }
                     : {}),
                 launch: { equals: rewrite.sourceLaunch },
                 admittedInput: { equals: readManagedJsonEqualityOperand(rewrite.row.admittedInput) },
@@ -1083,7 +1121,12 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
     return { status: 'applied' };
 }
 
-export async function getMachinePreset(params: PresetPreparationContext & Readonly<{ input: ManagedMachinePresetGetInputV1 }>): Promise<ManagedMachinePresetGetResultV1> {
+type MachinePresetGetParams = PresetPreparationContext & Readonly<{
+    input: ManagedMachinePresetGetInputV1;
+    includeLastUsedAt?: boolean;
+}>;
+
+export async function getMachinePreset(params: MachinePresetGetParams): Promise<ManagedMachinePresetGetResultV1> {
     try { return await inReadSnapshot(tx => getMachinePresetInTx(tx, params)); } catch (error) { return refusal(error); }
 }
 
@@ -1134,10 +1177,7 @@ export async function readMachinePresetSetupSourcesInTx(tx: Tx, params: PresetCo
     };
 }
 
-export async function getMachinePresetInTx(tx: Tx, params: PresetPreparationContext & Readonly<{
-    input: ManagedMachinePresetGetInputV1;
-    includeLastUsedAt?: boolean;
-}>): Promise<ManagedMachinePresetGetResultV1> {
+export async function getMachinePresetInTx(tx: Tx, params: MachinePresetGetParams): Promise<ManagedMachinePresetGetResultV1> {
     if (!params.presetPreparationAdmission) await requireHomeInTx(tx, params.input.homeId);
     const row = await tx.managedMachinePreset.findFirst({ where: { id: params.input.id, homeId: params.input.homeId } });
     const owner = row ? ownerOf(row) : null;
@@ -1333,7 +1373,7 @@ export async function updateMachinePreset(params: PresetPreparationContext & Rea
         const current = projectPreset(row);
         if (row.revision !== input.expectedRevision) return { kind: "conflict", currentRevision: row.revision } as const;
         if (params.presetPreparationAdmission) return await updatePreparedPresetContentInTx(tx, row, current, input);
-        const { content, recipients, retention, stopWhenQuiet, wakeOnAcceptedMessage, simultaneousLimit, controller, controllerPoolId, ...definitionPatch } = input.patch;
+        const { content, recipients, retention, stopWhenQuiet, workflowRunEndEffect, wakeOnAcceptedMessage, simultaneousLimit, controller, controllerPoolId, ...definitionPatch } = input.patch;
         const nextDefinition = { ...current, ...definitionPatch };
         if (content === null) throw new ManagedMachineError('invalid_request');
         else if (content !== undefined) nextDefinition.content = content;
@@ -1347,6 +1387,8 @@ export async function updateMachinePreset(params: PresetPreparationContext & Rea
         else if (retention !== undefined) nextDefinition.retention = retention;
         if (stopWhenQuiet === null) delete nextDefinition.stopWhenQuiet;
         else if (stopWhenQuiet !== undefined) nextDefinition.stopWhenQuiet = stopWhenQuiet;
+        if (workflowRunEndEffect === null) delete nextDefinition.workflowRunEndEffect;
+        else if (workflowRunEndEffect !== undefined) nextDefinition.workflowRunEndEffect = workflowRunEndEffect;
         if (wakeOnAcceptedMessage === null) delete nextDefinition.wakeOnAcceptedMessage;
         else if (wakeOnAcceptedMessage !== undefined) nextDefinition.wakeOnAcceptedMessage = wakeOnAcceptedMessage;
         if (simultaneousLimit === null) delete nextDefinition.simultaneousLimit;
@@ -1363,7 +1405,7 @@ export async function updateMachinePreset(params: PresetPreparationContext & Rea
             && input.patch.setupRevision === undefined
             && input.patch.controller === undefined && input.patch.controllerPoolId === undefined
             && input.patch.retention === undefined && input.patch.wakeOnAcceptedMessage === undefined
-            && input.patch.stopWhenQuiet === undefined
+            && input.patch.stopWhenQuiet === undefined && input.patch.workflowRunEndEffect === undefined
             && input.patch.teamAcquireDelegated === undefined && input.patch.simultaneousLimit === undefined;
         const requiresDelegationManager = !recipientRepairOnly
             && (row.teamAcquireDelegated || input.patch.teamAcquireDelegated !== undefined);

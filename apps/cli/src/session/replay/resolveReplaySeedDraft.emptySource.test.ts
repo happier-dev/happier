@@ -23,7 +23,7 @@ const CREDENTIALS = {
   encryption: null,
 };
 
-type SourceMode = 'empty' | 'failed' | 'unreadable' | 'malformed_text' | 'whitespace' | 'dialog';
+type SourceMode = 'empty' | 'failed' | 'unreadable' | 'malformed_text' | 'whitespace' | 'dialog' | 'long_dialog';
 
 function respondAccountEncryptionCurrentness(url: URL, res: import('node:http').ServerResponse): boolean {
   if (url.pathname !== '/v1/account/encryption/currentness') return false;
@@ -54,6 +54,8 @@ function replayRows(mode: SourceMode): readonly SessionMessageV1[] {
       return [{ id: 'message-7', seq: 7, createdAt: 7, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 42 } } } }];
     case 'whitespace':
       return [{ id: 'message-7', seq: 7, createdAt: 7, content: contentFor('   ') }];
+    case 'long_dialog':
+      return [{ id: 'message-7', seq: 7, createdAt: 7, content: contentFor('Continue the migration. '.repeat(120)) }];
     case 'dialog':
       return [{ id: 'message-7', seq: 7, createdAt: 7, content: contentFor('hello there') }];
   }
@@ -78,7 +80,10 @@ describe('resolveReplaySeedDraft — empty source vs failed retrieval', () => {
       activeAt: 0,
       archivedAt: null,
       encryptionMode: 'plain',
-      metadata: JSON.stringify({ flavor: 'claude', path: '/workspace' }),
+      get metadata() {
+        return JSON.stringify({ flavor: 'claude', path: '/workspace',
+          ...(sourceMode === 'long_dialog' ? { summary: { text: 'Go', updatedAt: 2 } } : {}) });
+      },
       metadataVersion: 0,
       agentState: null,
       agentStateVersion: 0,
@@ -179,6 +184,37 @@ describe('resolveReplaySeedDraft — empty source vs failed retrieval', () => {
     expect((await resolve()).status).toBe('seeded');
     sourceMode = 'empty';
     expect((await resolve(budgetBelowFrame)).status).toBe('no_source_dialog');
+  });
+
+  it('builds a bounded spawn recipe with the newest turn after a long synopsis succeeds', async () => {
+    sourceMode = 'long_dialog';
+    envScope.patch({ HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED: '1' });
+    let ranSummary = false;
+    const result = await buildReplaySeededSpawnRecipe({
+      credentials: CREDENTIALS,
+      cwd: '/workspace',
+      source: { sourceSessionId: SESSION_ID, forkPoint: { type: 'seq', upToSeqInclusive: 7 } },
+      agentHintAgentId: 'claude',
+      maxSeedChars: 800, candidateLimit: 8,
+      summaryRunner: LlmTaskRunnerChoiceV1Schema.parse({
+        v: 1, modelSelection: { agentTargetKey: 'agent:happier.agent.muse/muse', providerConnectionId: null, modelId: 'default' },
+        permissionMode: 'no_tools',
+      }),
+      deps: { runReplaySummaryForDialog: input => runReplaySummaryForDialog({
+        ...input, deps: { executeStart: async () => {
+          ranSummary = true;
+          return { ok: true, result: { runId: 'summary-run', wait: {
+            ok: true, status: 'succeeded', result: { latestToolResult: 'Earlier migration context. '.repeat(120) },
+          } } };
+        } },
+      }) },
+    });
+    expect(ranSummary).toBe(true);
+    expect(result).toMatchObject({ ok: true });
+    if (!result.ok) throw new Error('Expected the replay spawn recipe');
+    expect(result.recipe.seedText.length).toBeLessThanOrEqual(800);
+    expect(result.recipe.seedText).toContain('User: Continue the migration.');
+    expect(result.recipe.seedText).toContain('</recent_transcript>');
   });
 
   it.each(['start', 'terminal'] as const)('projects a %s tool-policy refusal to the Replay spawn result', async phase => {

@@ -29,8 +29,23 @@ import { readBuiltinWidgetDescriptorV1 } from '../widgets/builtinWidgetDescripto
 import { buildApprovalDecisionResult } from './executor/approvalResults.js';
 import { buildApprovalPreviewSummary } from './executor/approvalPreparation.js';
 import { computeActionReviewDigestV1 } from './decisionAuthority.js';
+import { describeScmWorktreeRemoveApprovalSummary } from './specs/scmApprovalPresentation.js';
 
 describe('approval field presentation', () => {
+  it('resolves both Session names in the approval for a Voice message whose answer comes back later', () => {
+    const sessionId = '8e16da50-0c75-4782-b5cb-79544c18da2b';
+    const returnToSessionId = 'ab8f1fb4-6968-4944-8078-438e04e27ec8';
+    const { rows } = describeApprovalActionFields({
+      actionId: 'session.message.send',
+      actionArgs: { sessionId, returnToSessionId, reply: 'return', message: 'Give a one-sentence status update.' },
+      status: 'open',
+    });
+    expect(rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: 'sessionId', reference: { kind: 'session', id: sessionId } }),
+      expect.objectContaining({ path: 'returnToSessionId', reference: { kind: 'session', id: returnToSessionId } }),
+    ]));
+  });
+
   it('describes a transport-projected Workflow definition, whose block records carry no prototype', () => {
     // The composer sends the projected request, so every nested record is prototype-free.
     const definition = projectNativeJsonValueForTransport(getWorkflowStarterExamplesV1().find(example => example.key === 'ask-once')!.definition);
@@ -375,6 +390,14 @@ describe('approval field presentation', () => {
     ]));
     expect(rows.map(row => row.path)).not.toContain('confirmed');
     expect(rows.map(row => row.path)).not.toContain('authorizationToken');
+  });
+
+  it('names a worktree folder whose name ends with a space exactly', () => {
+    const spec = getActionSpec('scm.worktree.remove');
+    const actionArgs = spec.inputSchema.parse({
+      cwd: '/repo', worktreePath: '/work/tree ', confirmed: true, authorizationToken: SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN,
+    });
+    expect(describeScmWorktreeRemoveApprovalSummary(actionArgs)).toContain('Remove the worktree at /work/tree .');
   });
 
   it('keeps a structured value\'s commit hashes and Git refs under Technical details, its address and branch in view', () => {
@@ -951,6 +974,9 @@ describe('approval field presentation', () => {
         expect.objectContaining({ title: 'Address', value: 'https://example.test/registry.json' }));
       if (actionId === 'registries.sources.delete') expect(admission.presentation.rows).toContainEqual(
         expect.objectContaining({ title: 'Registry', reference: { kind: 'registrySource', id: 'source-a' } }));
+      if (actionId === 'agents.acp.backends.installFromRegistry') expect(admission.presentation.rows).toContainEqual(
+        expect.objectContaining({ title: 'Install on machines', entries: [
+          expect.objectContaining({ reference: { kind: 'machine', id: 'machine-a' } })] }));
     }
     expect(failures).toEqual([]);
   });
@@ -1550,6 +1576,33 @@ describe('approval field presentation', () => {
       selectedOptions: expect.arrayContaining([expect.objectContaining({ labelKey: 'managedMachines.identity.approvalServer' })]) }));
   });
 
+  it('names the Delete rule when changing machine retention or creating or updating a preset', () => {
+    const retention = { kind: 'unused', effect: 'delete', afterMs: 3_600_000 };
+    const homeId = 'home';
+    const launch = { provider: { pluginId: 'machine.example', localId: 'vm' }, schemaVersion: 1, name: 'Work VM', choices: {} };
+    for (const [actionId, args, path] of [
+      ['machines.managed.retention.update', { homeId, managedId: 'managed', expectedIntentRevision: 4, retention, wakeOnAcceptedMessage: false }, 'retention'],
+      ['machines.presets.create', { id: 'preset', homeId, owner: { kind: 'account', accountId: 'account' },
+        contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: 'Preset', launch } },
+        recipients: [], retention }, 'retention'],
+      ['machines.presets.update', { homeId, id: 'preset', expectedRevision: 3, patch: { retention } }, 'patch.retention'],
+    ] as const) {
+      const actionArgs = getActionSpec(actionId).inputSchema.parse(args);
+      const review = describeApprovalActionFields({ actionId, actionArgs });
+      expect(review.unrepresentable).toBeNull();
+      const rule = review.rows.find(row => row.path === path);
+      if (rule?.kind !== 'value') throw new Error(`Missing Delete review for ${actionId}`);
+      expect(JSON.parse(rule.value)).toEqual(retention);
+    }
+    const actionId = 'machines.managed.retention.update';
+    const actionArgs = getActionSpec(actionId).inputSchema.parse({
+      homeId, managedId: 'managed', expectedIntentRevision: 4, creationScopeRetention: { effect: 'delete' },
+    });
+    expect(describeApprovalActionFields({ actionId, actionArgs }).rows).toContainEqual(
+      expect.objectContaining({ path: 'creationScopeRetention', value: 'Delete' }),
+    );
+  });
+
   it('reviews the captured setup-only preset request without inventing launch or controller context', () => {
     // MACH-QA-SETUP-83/resume-preset-confirmed-job.json, request c764601c-505b-41f8-a536-2027cf782ad8.
     const input = { id: 'preset', homeId: 'home', name: 'Script preset', owner: { kind: 'account', accountId: 'account' },
@@ -1808,6 +1861,35 @@ describe('approval field presentation', () => {
       .rows.some((row) => row.title === 'Network')).toBe(false);
   });
 
+  it('names what a page may do by the title of each Action it declares, wherever the page is placed or kept', () => {
+    const html = { v: 1, entrypoint: 'index.html', files: { 'index.html': { mime: 'text/html', contentBase64: 'PGI+aGk8L2I+' } } };
+    const body = (actions?: unknown) => ({ kind: 'html', source: html, requestedCapabilities: { ...(actions ? { hostMethods: ['executeAction'], actions } : {}) } });
+    const definition = (actions?: unknown) => ({ v: 1, id: 'd', name: 'Checks', body: body(actions) });
+    const group = (actions?: unknown) => ({ kind: 'group', id: 'g', children: [undefined, actions].map((own, i) => ({ kind: 'widget',
+      instance: { v: 1, id: `i${i}`, bindings: {}, definition: { kind: 'inline', definition: definition(own) } } })) });
+    const places: ReadonlyArray<readonly [string, (actions?: unknown) => Record<string, unknown>]> = [
+      ['session.board.item.upsert', actions => ({ sessionId: 's', itemId: 'page', expectedItemRevision: null, destination: 'board',
+        item: { v: 1, source: { ...body(actions), kind: 'hostedHtml' } } })],
+      ['session.board.item.upsert', actions => ({ sessionId: 's', itemId: 'page', expectedItemRevision: null, destination: 'board',
+        item: { v: 1, source: { kind: 'widget', instance: { v: 1, id: 'i', bindings: {}, definition: { kind: 'inline', definition: definition(actions) } } } } })],
+      ['widgets.item.add', actions => ({ surface: { serverId: 'home', accountId: 'a', owner: { kind: 'sessionBoard', sessionId: 's' } }, size: 'small',
+        instance: { v: 1, id: 'i', bindings: {}, definition: { kind: 'inline', definition: definition(actions) } } })],
+      ['widgets.definition.create', actions => ({ artifactId: 'd', definition: definition(actions) })],
+      ['widgets.definition.update', actions => ({ artifactId: 'd', patch: { body: body(actions) } })],
+      ['widgets.group.add', actions => ({ group: group(actions) })],
+      ['widgets.fragment.create', actions => ({ artifactId: 'd', fragment: { name: 'Group', group: group(actions) } })],
+      ['widgets.fragment.update', actions => ({ artifactId: 'd', patch: { group: group(actions) } })],
+    ];
+    const actionsRow = (actionId: string, actionArgs: unknown) => describeApprovalActionFields({ actionId, actionArgs }).rows.find(row => row.title === 'Actions');
+    for (const [actionId, input] of places) {
+      expect(actionsRow(actionId, input(['session.archive', 'session.messages.recent.get', { pluginId: 'acme.compose', localId: 'refresh' }, { pluginId: 'acme.compose', localId: 'send' }])), actionId)
+        .toMatchObject({ value: ['Actions of the plugin acme.compose', getActionSpec('session.archive').title, getActionSpec('session.messages.recent.get').title].join(' \u00b7 ') });
+      expect(actionsRow(actionId, input()), actionId).toBeUndefined();
+    }
+    // Declared without the method that runs it, an Action never reaches the page.
+    expect(actionsRow('widgets.definition.create', { artifactId: 'd', definition: { ...definition(), body: { ...body(), requestedCapabilities: { actions: ['session.archive'] } } } })).toBeUndefined();
+  });
+
   it('previews the visual being approved, and an HTML one with no network until it is approved', () => {
     const html = { v: 1, entrypoint: 'index.html', files: { 'index.html': { mime: 'text/html', contentBase64: 'PGI+aGk8L2I+' } } };
     const args = (source: unknown) => ({ sessionId: 'session-1', itemId: 'visual', expectedItemRevision: null,
@@ -1916,6 +1998,14 @@ it('keeps the Project Setup review digest compatible with the loaded Machine sum
   const machineReview = { actionArgs, preview: { actionId, summary: 'Run a project\'s setup on a machine, so it is ready to work in.' } };
   const uiReview = { actionArgs, preview: { actionId, summary: buildApprovalPreviewSummary(spec, actionArgs) } };
   expect(computeActionReviewDigestV1(actionId, uiReview)).toBe(computeActionReviewDigestV1(actionId, machineReview));
+});
+
+it('reads the computer a Session is handed off to by reference', () => {
+  const { rows } = describeApprovalActionFields({ actionId: 'session.handoff',
+    actionArgs: { sessionId: 'session-1', targetMachineId: 'machine-2', targetPath: '/home/me/copy' } });
+  expect(rows).toEqual(expect.arrayContaining([
+    expect.objectContaining({ path: 'targetMachineId', reference: { kind: 'machine', id: 'machine-2' } }),
+  ]));
 });
 
 describe('workspace sync approval operands', () => {

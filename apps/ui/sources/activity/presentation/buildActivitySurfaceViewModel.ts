@@ -127,7 +127,10 @@ type LiveActivityPresentation = Readonly<{
     readPendingAction?: (requestId: string) => LiveActivityPendingAction | null;
 }>;
 
-export type ActivitySurfaceWidgetSessionViewModel = ActivitySurfaceSessionViewModel
+export type ProjectedActivitySurfaceSessionViewModel = ActivitySurfaceSessionViewModel
+    & Readonly<{ mayShowWorkspace: boolean }>;
+
+export type ActivitySurfaceWidgetSessionViewModel = ProjectedActivitySurfaceSessionViewModel
     & Pick<LiveActivitySessionFacts, 'work' | 'identity'>
     & LocalActivityPresentationFacts
     & Readonly<{ sinceMs: number | null; previewCeiling: ActivitySurfacePolicy['privacyMode'] }>;
@@ -185,15 +188,15 @@ type BuildActivitySurfaceItemViewModelParams = Readonly<{
 export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemViewModelParams): ActivitySurfaceItemViewModel;
 export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceViewModelParams & {
     liveActivity: LiveActivityPresentation;
-}): ActivitySurfaceSessionViewModel & { liveActivity: LiveActivitySessionFacts };
+}): ProjectedActivitySurfaceSessionViewModel & { liveActivity: LiveActivitySessionFacts };
 export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceViewModelParams & {
     widget: true;
 }): ActivitySurfaceWidgetSessionViewModel;
-export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceViewModelParams): ActivitySurfaceSessionViewModel;
+export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceViewModelParams): ProjectedActivitySurfaceSessionViewModel;
 export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemViewModelParams | (BuildActivitySurfaceViewModelParams & {
     liveActivity?: LiveActivityPresentation;
     widget?: true;
-})): ActivitySurfaceItemViewModel | (ActivitySurfaceSessionViewModel & { liveActivity?: LiveActivitySessionFacts }) {
+})): ActivitySurfaceItemViewModel | (ProjectedActivitySurfaceSessionViewModel & { liveActivity?: LiveActivitySessionFacts }) {
     if ('privacyMode' in params) {
         const { candidate, privacyMode, showPreviewText } = params;
         const effective = restrictAttentionPreviewBehavior(privacyMode, showPreviewText === false ? 'title_only' : 'include_preview');
@@ -249,6 +252,7 @@ export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemVi
         serverName: params.candidate.serverName ?? null,
         sessionId: params.candidate.sessionId,
         contextLine,
+        mayShowWorkspace,
         title: systemStatusOnly ? statusText : resolveViewModelTitle({
             candidate: params.candidate,
             mayShowPrivateContent,
@@ -319,7 +323,7 @@ export function buildActivitySurfaceViewModels(params: Readonly<{
     showHome?: boolean;
     nowMs?: number;
     resolveCandidatePrivacyMode?: ActivitySurfaceCandidatePrivacyModeResolver;
-}>): readonly ActivitySurfaceSessionViewModel[] {
+}>): readonly ProjectedActivitySurfaceSessionViewModel[] {
     return params.candidates.map((candidate, index) =>
         buildActivitySurfaceViewModel({
             candidate,

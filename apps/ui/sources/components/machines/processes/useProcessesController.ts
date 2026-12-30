@@ -11,6 +11,7 @@ import {
 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 
 import { useLocalServiceEffectReview } from '@/components/sessions/localServices/LocalServiceEffectReviewCard';
+import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { publishPresentationNotice, type PresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -27,9 +28,11 @@ import { createFrontDoorRuntimeActionExecutor } from '@/sync/ops/actions/frontDo
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
+import { formatMachineDuration } from '@/components/machines/durationWords';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
+import { describeProcessStartAgainFailure } from './describeProcessStartAgainFailure';
 import { showLeftBehindReview } from './LeftBehindReview';
 import { describeEndedOwner, describeProcessRequester } from './processOwnerIdentity';
 import { resolveProcessesOwnerStopTarget } from './resolveProcessesOwnerStopTarget';
@@ -56,6 +59,7 @@ export type ProcessesMeterNote =
   | Readonly<{ kind: 'preview'; bytes: number }>
   | Readonly<{
       kind: 'freed';
+      name: string;
       bytes: number | null;
       unmeasuredLabel: string;
       startAgain: (() => void) | null;
@@ -67,8 +71,6 @@ export type ProcessesController = Readonly<{
   unavailableReason: string | null;
   leaving: ReadonlySet<string>;
   hidden: ReadonlySet<string>;
-  /** Why a row came back ("It didn't stop"), drawn in its status word. */
-  notes: ReadonlyMap<string, string>;
   /** Memory the meter already shows as given back, until the next sample measures it. */
   pendingFreedBytes: number;
   meterNote: ProcessesMeterNote | null;
@@ -113,14 +115,41 @@ function canStop(item: ProcessesOwnerItem): boolean {
   return resolveProcessesOwnerStopTarget(item) !== null;
 }
 
+export function canResumeOwnSessionTree(item: ProcessesOwnerItem): boolean {
+  return item.rootRef !== null && item.owner.owner.kind === 'session' && !item.owner.requester;
+}
+
+/** Count the reported descendants of the selected root, without counting separately rooted owner members. */
+function countTreeChildren(item: ProcessesOwnerItem, rootId: string): number {
+  const childrenByParent = new Map<string, string[]>();
+  for (const member of item.owner.members) {
+    if (!member.parentRowId) continue;
+    const siblings = childrenByParent.get(member.parentRowId);
+    if (siblings) siblings.push(member.rowId);
+    else childrenByParent.set(member.parentRowId, [member.rowId]);
+  }
+  const tree = [rootId];
+  for (const id of tree) {
+    for (const child of childrenByParent.get(id) ?? []) tree.push(child);
+  }
+  return tree.length - 1;
+}
+
 const PLATFORM_NAMES = {
   darwin: 'macOS',
   linux: 'Linux',
   win32: 'Windows',
 } as const;
 
+/** What it uses: a CPU share that isn't measured yet is left out, not drawn as a dash. */
+function usingValue(item: Readonly<{ memoryBytes: number | null; cpuPercent: number | null }>): string {
+  const memory = formatProcessMemory(item.memoryBytes);
+  return item.cpuPercent === null ? memory
+    : t('machineProcesses.kill.usingValue', { memory, cpu: formatProcessCpu(item.cpuPercent).replace('%', '') });
+}
+
 function durationSince(startedAtMs: number): string {
-  return formatRelativeTimeShort(startedAtMs, Date.now());
+  return formatMachineDuration(Math.max(0, Date.now() - startedAtMs));
 }
 
 function readActionResult<T>(
@@ -138,6 +167,22 @@ function readActionResult<T>(
   return parsed.success
     ? { kind: 'ok', value: parsed.data }
     : { kind: 'failed' };
+}
+
+function publishActionWithoutTarget(
+  key: string,
+  pendingApproval: boolean,
+  outcome: Awaited<ReturnType<typeof executeMachineProcessesActionV1>>,
+  refusedMessage: string,
+) {
+  publishPresentationNotice({
+    key,
+    severity: pendingApproval ? 'info' : 'warning',
+    message: pendingApproval
+      ? t('machineProcesses.results.approvalPending')
+      : resolveActionExecutionErrorMessage(outcome, refusedMessage),
+    ...(!outcome.ok && outcome.errorCode ? { code: outcome.errorCode } : {}),
+  });
 }
 
 function describeProcessTargetReason(code: string, name: string): string {
@@ -193,7 +238,7 @@ function describeCleanupSkipReason(code: string | undefined): string | undefined
 
 /**
  * The tab's one controller for what a person does to rows (plan 30 PROC-18, R16): Stop is gentle and
- * immediate with Start again; Kill asks; anything not proven is re-checked when confirmed. Every effect is
+ * immediate with Start again; Kill asks, and checks one process again while it asks. Every effect is
  * a canonical Process or Session lifecycle Action. Approval belongs to that Action's policy.
  */
 export function useProcessesController(
@@ -207,9 +252,6 @@ export function useProcessesController(
   );
   const [hidden, setHidden] = React.useState<ReadonlySet<string>>(
     () => new Set(),
-  );
-  const [notes, setNotes] = React.useState<ReadonlyMap<string, string>>(
-    () => new Map(),
   );
   const [pendingFreedBytes, setPendingFreed] = React.useState(0);
   const [meterNote, setMeterNote] = React.useState<ProcessesMeterNote | null>(
@@ -278,12 +320,6 @@ export function useProcessesController(
     [reducedMotion, scheduleExit],
   );
 
-  const comeBack = React.useCallback((key: string, note: string) => {
-    setLeaving((current) => remove(current, key));
-    setHidden((current) => remove(current, key));
-    setNotes((current) => new Map(current).set(key, note));
-  }, []);
-
   const previewStop = React.useCallback((bytes: number | null) => {
     setMeterNote((current) =>
       bytes === null || bytes <= 0
@@ -327,7 +363,9 @@ export function useProcessesController(
                 ? t('machineProcesses.results.resumesOnMessage')
                 : result.kind === 'approval'
                   ? t('machineProcesses.results.approvalPending')
-                  : resolveActionExecutionErrorMessage(outcome.processAction, t('machineProcesses.results.startAgainFailed', { name })),
+                  : result.kind === 'ok'
+                    ? describeProcessStartAgainFailure(result.value, t('machineProcesses.results.startAgainFailed', { name }))
+                    : resolveActionExecutionErrorMessage(outcome.processAction, t('machineProcesses.results.startAgainFailed', { name })),
           });
         })(),
         { tag: 'MachineProcesses.startAgain' },
@@ -341,14 +379,10 @@ export function useProcessesController(
       presentation?: Pick<MachineProcessesActionScope, 'confirmation' | 'defaultUiConfirmation'>) => {
       const captured = captureTarget();
       if (!captured || latest.current.unavailableReason) return;
-      const { machineId, actionScope, isCurrent } = captured;
+      const { machineId, actionScope, isCurrent, binding } = captured;
+      const accountLifetime = readServerAccountScopeOwnerLifetime(binding);
       const name = titleOf(item);
       setMeterNote(null);
-      setNotes((current) => {
-        const next = new Map(current);
-        next.delete(item.key);
-        return next;
-      });
       fireAndForget(
         (async () => {
           const outcome = await executeMachineProcessesActionV1(
@@ -356,7 +390,8 @@ export function useProcessesController(
             { machineId, targets: [target] },
             { ...actionScope, ...presentation },
           );
-          if (!isCurrent()) return;
+          // The notice follows the Account when Stop returns from an owner page to the list.
+          if (!accountLifetime.isCurrent()) return;
           const result = readActionResult(outcome, (value) =>
             MachineProcessesActionResultV1Schema.safeParse(value),
           );
@@ -365,21 +400,21 @@ export function useProcessesController(
             ? result.value.outcomes.find((entry) => entry.ref === target.ref)
             : undefined;
           const refusedMessage = t('machineProcesses.results.failedReason');
+          const noticeKey = `machine-processes:stop:${item.key}`;
           if (!targetOutcome) {
-            comeBack(item.key, result.kind === 'approval'
-              ? t('machineProcesses.results.approvalPending')
-              : resolveActionExecutionErrorMessage(outcome, refusedMessage));
+            publishActionWithoutTarget(noticeKey, result.kind === 'approval', outcome, refusedMessage);
             return;
           }
           const { gone, freedBytes, notice } = presentProcessTargetOutcome(
             targetOutcome, name, t('machineProcesses.results.ended', { name }), refusedMessage,
           );
-          if (gone) {
+          if (gone && isCurrent()) {
             leave(item.key);
             if (freedBytes !== null) setPendingFreed((current) => current + freedBytes);
             settledAt.current = Date.now();
             setMeterNote({
               kind: 'freed',
+              name,
               bytes: freedBytes,
               unmeasuredLabel: targetOutcome.outcome === 'gone_before'
                 ? notice.message
@@ -388,15 +423,13 @@ export function useProcessesController(
                 ? () => startAgain(target.ref, name)
                 : null,
             });
-          } else {
-            comeBack(item.key, notice.message);
           }
-          if (notice.code) publishPresentationNotice({ key: `machine-processes:stop:${item.key}`, ...notice });
+          if (!gone || notice.code) publishPresentationNotice({ key: noticeKey, ...notice });
         })(),
         { tag: 'MachineProcesses.stop' },
       );
     },
-    [captureTarget, comeBack, leave, startAgain, titleOf],
+    [captureTarget, leave, startAgain, titleOf],
   );
 
   /**
@@ -518,13 +551,7 @@ export function useProcessesController(
             : undefined;
           const refusedMessage = t('machineProcesses.results.refused', { name });
           if (!targetOutcome) {
-            publishPresentationNotice({
-              key: noticeKey,
-              severity: result.kind === 'approval' ? 'info' : 'warning',
-              message: result.kind === 'approval'
-                ? t('machineProcesses.results.approvalPending')
-                : resolveActionExecutionErrorMessage(outcome, refusedMessage),
-            });
+            publishActionWithoutTarget(noticeKey, result.kind === 'approval', outcome, refusedMessage);
             return;
           }
           const { gone, freedBytes, notice } = presentProcessTargetOutcome(
@@ -555,10 +582,7 @@ export function useProcessesController(
       const name = titleOf(item);
       const using: ProcessConfirmFact = {
         label: t('machineProcesses.kill.facts.using'),
-        value: t('machineProcesses.kill.usingValue', {
-          memory: formatProcessMemory(item.memoryBytes),
-          cpu: formatProcessCpu(item.cpuPercent).replace('%', ''),
-        }),
+        value: usingValue(item),
       };
       if (item.kind === 'appMember') {
         runKill(item.key, name, { ref: item.row.ref, expect: { level: 'not_happier' } }, false, {
@@ -657,7 +681,9 @@ export function useProcessesController(
                 detail: t(`machineProcesses.detail.reasons.${met.reason}`),
               }
             : null,
-          ...(proven ? {} : { recheck: recheck(row.ref) }),
+          // Every kill of one process says it's still the same one (lab r3b `tab-kill`).
+          recheck: recheck(row.ref),
+          proven,
           confirmLabel: t('machineProcesses.kill.confirmProcess'),
       });
     },
@@ -669,15 +695,18 @@ export function useProcessesController(
       if (!item.rootRef || latest.current.unavailableReason) return;
       const name = titleOf(item);
       const session = item.owner.owner.kind === 'session';
+      const root = item.owner.members.find((member) => member.ref === item.rootRef);
+      const childCount = session ? item.processCount - 1 : countTreeChildren(item, root?.rowId ?? item.rootRef);
+      const processCount = session ? item.processCount : childCount + 1;
       runKill(item.key, name, { ref: item.rootRef, expect: { level: item.rootLevel, owner: item.owner.owner } }, true, {
           testID: 'machine-processes-kill-tree',
-          title: t('machineProcesses.kill.treeTitle', {
-            name,
-            count: item.processCount,
-          }),
+          title: childCount > 0
+            ? t('machineProcesses.kill.treeTitle', { name, count: childCount })
+            : t('machineProcesses.kill.processTitle', { name }),
           paragraphs: [
-            // Only a Session has a conversation to keep; a terminal, service or sync tree just ends.
-            t(session ? 'machineProcesses.kill.treeBody' : 'machineProcesses.kill.workTreeBody'),
+            session
+              ? t('machineProcesses.kill.treeBody')
+              : t('machineProcesses.kill.workTreeBody', { name: root?.command || root?.name || name, count: childCount }),
             ...(item.owner.requester
               ? [
                   t('machineProcesses.kill.guest', {
@@ -688,14 +717,21 @@ export function useProcessesController(
           ],
           facts: [
             {
-              label: t('machineProcesses.kill.facts.frees'),
-              value: t('machineProcesses.kill.usingValue', {
-                memory: formatProcessMemory(item.memoryBytes),
-                cpu: formatProcessCpu(item.cpuPercent).replace('%', ''),
-              }),
+              label: t('machineProcesses.kill.facts.using'),
+              value: usingValue(item),
             },
-            // Only its own person can write to it: the owner of the computer has no next message there.
-            ...(session && !item.owner.requester
+            ...(root
+              ? [
+                  {
+                    label: t('machineProcesses.kill.facts.running'),
+                    value: t('machineProcesses.kill.runningSince', {
+                      time: formatAsOfTime(root.startedAtMs),
+                      duration: durationSince(root.startedAtMs),
+                    }),
+                  },
+                ]
+              : []),
+            ...(canResumeOwnSessionTree(item)
               ? [
                   {
                     label: t('machineProcesses.kill.facts.gentler'),
@@ -708,9 +744,7 @@ export function useProcessesController(
             ? { alternative: t('machineProcesses.kill.stopInstead') }
             : {}),
           ...(item.rootLevel === 'proven' ? {} : { recheck: recheck(item.rootRef) }),
-          confirmLabel: t('machineProcesses.kill.confirmTree', {
-            count: item.processCount,
-          }),
+          confirmLabel: t('machineProcesses.kill.confirmTree', { count: processCount }),
       }, () => stop(item));
     },
     [recheck, runKill, stop, titleOf],
@@ -828,7 +862,6 @@ export function useProcessesController(
       unavailableReason: input.unavailableReason,
       leaving,
       hidden,
-      notes,
       pendingFreedBytes,
       meterNote,
       startAgainReview,
@@ -854,7 +887,6 @@ export function useProcessesController(
       leaving,
       meterNote,
       startAgainReview,
-      notes,
       openSession,
       pendingFreedBytes,
       previewStop,

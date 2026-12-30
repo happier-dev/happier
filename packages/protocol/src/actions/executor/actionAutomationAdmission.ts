@@ -33,6 +33,12 @@ export type ActionAutomationTriggerReferenceV1 = z.infer<typeof ActionAutomation
 }>;
 export type ActionAutomationConsentReferenceV1 = z.infer<typeof ActionAutomationConsentReferenceV1Schema>;
 export type ActionAutomationIndexRowV1 = ActionAutomationTriggerReferenceV1 | ActionAutomationConsentReferenceV1;
+/** The structural references for one Account's own rules around an Action. */
+export function readOwnActionTriggerReferencesV1(accountId: string, actionId: string,
+  rows: readonly ActionAutomationIndexRowV1[]): ActionAutomationTriggerReferenceV1[] {
+  return rows.flatMap(row => 'phase' in row && row.ownerAccountId === accountId && row.actionIds.includes(actionId) ? [row] : []);
+}
+
 export type ActionAutomationIndexChangeV1 = Readonly<{
   automationId: string;
   /** One complete replacement of this Automation's structural rows; empty means removal. */
@@ -98,6 +104,11 @@ function projectBeforeActionEvidenceV1(
   };
 }
 
+function readActorActionAutomationTrigger(row: ActionAutomationSelectedTriggerV1) {
+  if (row.consent === undefined) return row;
+  return row.consent.status === 'current' ? row.consent.row : undefined;
+}
+
 /** Project an Account-custodied invocation for the Restricted E2EE mint. The executor owns settlement. */
 export async function readRestrictedSpawnBeforeActionSelectionV1(
   context: ActionExecutorContext | undefined,
@@ -109,9 +120,16 @@ export async function readRestrictedSpawnBeforeActionSelectionV1(
   if (selection.before.length === 0) return [];
   if (!context.actionRequestId) return undefined;
   const evidence = projectBeforeActionEvidenceV1(invocation.actionId, context.actionRequestId, context, selection);
-  const result = await matchActionAutomationTriggersV1(selection, evidence, selection.before);
+  const bySource = new Map(selection.before.flatMap(row => {
+    const trigger = readActorActionAutomationTrigger(row);
+    return trigger ? [[row, trigger] as const] : [];
+  }));
+  const result = await matchActionAutomationTriggersV1(selection, evidence, [...bySource.keys()]);
   if (result.notices.some(notice => notice.code !== 'action_automation_skipped' || notice.reason !== 'conditionNotMatched')) return undefined;
-  return result.matched.map(({ automationId, triggerId, triggerRevision }) => ({ automationId, triggerId, triggerRevision }));
+  return result.matched.flatMap(row => {
+    const trigger = bySource.get(row);
+    return trigger ? [{ automationId: trigger.automationId, triggerId: trigger.triggerId, triggerRevision: trigger.triggerRevision }] : [];
+  });
 }
 export type ActionAutomationSelectArgsV1 = Readonly<{
   actionId: string;
@@ -229,7 +247,7 @@ function projectActionAutomationSubjectsWithKeysV1(args: ActionAutomationSelectA
     && (!sessionTargets || (sessionTargets.length === 1 && sessionTargets[0]?.sessionId === externalTarget.sessionId))) subjects.push({ role: 'context', subject: {
     kind: 'machine', serverId, machineId: sessionMachineId,
   } });
-  if (serverId && args.approvalScope) {
+  if (serverId && args.approvalScope && args.approvalScope.kind !== 'artifact') {
     const scope = args.approvalScope;
     subjects.push({ role: 'operand', subject: scope.kind === 'machine'
       ? { kind: 'machine', serverId, machineId: scope.machineId }
@@ -313,7 +331,8 @@ export function createActionAutomationPortV1(options: Readonly<{
   allowConsent?: ActionAutomationPortV1['allowConsent'];
 }>): ActionAutomationPortV1 & Readonly<{ dispose(): void; reconnect(): void; invalidate(selection?: ActionAutomationIndexSelectionV1): void; apply(change: ActionAutomationIndexChangeV1): void;
   refreshChanges(changes: readonly Pick<ChangeEntry, 'kind' | 'entityId' | 'hint'>[]): Promise<void>;
-  retainConsent(row: ActionAutomationTriggerReferenceV1): void }> {
+  retainConsent(row: ActionAutomationTriggerReferenceV1): void;
+  readOwnActionTriggers(actionId: string, signal?: AbortSignal): Promise<ActionAutomationTriggerReferenceV1[]> }> {
   const buckets = new Map<string, ActionBucket>();
   const rowsByAutomation = new Map<string, readonly ActionAutomationIndexRowV1[]>();
   const automationsByWorkflowId = new Map<string, Set<string>>();
@@ -445,6 +464,14 @@ export function createActionAutomationPortV1(options: Readonly<{
       if ('actionIds' in row) indexTriggerRow(row);
     }
   };
+  const applyPushed = (change: ActionAutomationIndexChangeV1) => {
+    // A Home's push leaves out the content of somebody else's check. The next admission reads it with its own credential.
+    const withoutContent = change.rows.some(row => 'actionIds' in row && row.ownerAccountId !== options.accountId
+      && row.reachesOthers === true && row.sharedDefinitionEnvelope === undefined);
+    if (!withoutContent && (state === 'unloaded' || state === 'loading')) changedWhileSeeding.add(change.automationId);
+    apply(change);
+    if (withoutContent) invalidate({ automationIds: [change.automationId], workflowDefinitionIds: [] });
+  };
   let unsubscribe: (() => void) | undefined;
   const readRows = async (
     read: () => Promise<unknown>,
@@ -490,10 +517,7 @@ export function createActionAutomationPortV1(options: Readonly<{
     } finally { changedWhileSeeding.clear(); }
   };
   const load = () => loading ??= readRows(async () => {
-    unsubscribe ??= options.subscribe?.(change => {
-      if (state === 'unloaded' || state === 'loading') changedWhileSeeding.add(change.automationId);
-      apply(change);
-    }, invalidate);
+    unsubscribe ??= options.subscribe?.(applyPushed, invalidate);
     return await options.seed();
   }, undefined, true);
   const resetIndex = () => {
@@ -581,6 +605,12 @@ export function createActionAutomationPortV1(options: Readonly<{
     return availability.status === 'ready' && actionIds.some(actionId => (buckets.get(actionId)?.[count] ?? 0) > 0);
   };
   return {
+    async readOwnActionTriggers(actionId, signal) {
+      const availability = await ensureLoaded(signal);
+      if (availability.status === 'unavailable') throw new Error(availability.reason);
+      if (availability.status === 'disabled') return [];
+      return [...rowsByAutomation.values()].flatMap(rows => readOwnActionTriggerReferencesV1(options.accountId, actionId, rows));
+    },
     hasAfterActions: (actionIds: readonly string[]) => hasActions(actionIds, 'afterTotal'),
     hasBeforeActions: (actionIds: readonly string[]) => hasActions(actionIds, 'beforeSelectableTotal'),
     async select(args) {
@@ -689,7 +719,7 @@ export function createActionAutomationPortV1(options: Readonly<{
     async settle(args) { if (args.selection.after.length > 0) return await options.settle(args); },
     ...(options.start ? { start: options.start } : {}),
     ...(options.allowConsent ? { allowConsent: options.allowConsent } : {}),
-    apply(change) { if (state === 'unloaded' || state === 'loading') changedWhileSeeding.add(change.automationId); apply(change); },
+    apply: applyPushed,
     async refreshChanges(changes) {
       const refresh = options.refresh;
       if (!refresh || state === 'unloaded' || state === 'unavailable' || state === 'ready' && loading === undefined) return;
@@ -776,8 +806,7 @@ export function createActionAutomationHttpPortV1(options: Readonly<{
       const selectedKeys = new Set(selected.map(row => JSON.stringify([row.automationId, row.triggerId])));
       const admitted = selection.before.flatMap(row => {
         if (!selectedKeys.has(JSON.stringify([row.automationId, row.triggerId]))) return [];
-        const trigger = row.ownerAccountId === options.accountId ? row
-          : row.consent?.status === 'current' ? row.consent.row : undefined;
+        const trigger = readActorActionAutomationTrigger(row);
         return trigger ? [{ row, trigger }] : [];
       });
       if (admitted.length === 0) return { runs: [], notices: [] };
@@ -797,8 +826,7 @@ export function createActionAutomationHttpPortV1(options: Readonly<{
     },
     settle: async ({ selection, event, context }) => {
       const admitted = selection.after.flatMap(row => {
-        const trigger = row.ownerAccountId === options.accountId ? row
-          : row.consent?.status === 'current' ? row.consent.row : undefined;
+        const trigger = readActorActionAutomationTrigger(row);
         return trigger ? [{ row, trigger }] : [];
       });
       if (admitted.length === 0) return;

@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
@@ -43,7 +43,7 @@ const DAEMON_TOKEN = 'owner-daemon';
  * that requester's own Session with the requester's bearer, never the daemon's.
  */
 async function recordAsAgent(
-  input: Readonly<{ account: 'owner' | 'guest'; sessionReadable?: boolean; capture?: true }>,
+  input: Readonly<{ account: 'owner' | 'guest'; sessionReadable?: boolean; capture?: true; machineOnly?: true }>,
 ) {
   const root = await mkdtemp(join(tmpdir(), 'computer-agent-custody-'));
   const sessionId = `${input.account}-agent-session`;
@@ -53,6 +53,7 @@ async function recordAsAgent(
     ...createSessionNotificationContextFixture(sessionId),
     encryptionMode: 'plain',
     metadataLayoutVersion: 1,
+    ...(input.machineOnly ? { currentStorageState: 'machine_only' } : {}),
     metadata: JSON.stringify({ v: 1 }),
     ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1({
       v: 1,
@@ -298,6 +299,8 @@ async function recordAsAgent(
       bearerCountAtAdmission,
       messages,
       files,
+      savedVideo: input.machineOnly ? await Promise.all(files.filter(file => file.endsWith('.mp4'))
+        .map(file => readFile(join(root, file)))) : [],
       frames: encodedFrames,
       requesterToken,
     };
@@ -335,6 +338,18 @@ it.each(['owner', 'guest'] as const)(
     ).toBe(true);
   },
 );
+
+it('keeps a Machine-only Session recording and reports that its clip could not be attached', async () => {
+  const result = await recordAsAgent({ account: 'guest', machineOnly: true });
+  expect(result.started).toMatchObject({ status: 'started' });
+  expect(result.stopped).toMatchObject({
+    status: 'failed',
+    reason: 'media_persistence_failed',
+    saveFailure: 'transcript_attach_failed',
+  });
+  expect(result.savedVideo).toEqual([mp4HeaderFixture]);
+  expect(result.messages).toEqual([]);
+});
 
 it('refuses at START, before any capture, a recording whose Session its requester cannot save into', async () => {
   const result = await recordAsAgent({

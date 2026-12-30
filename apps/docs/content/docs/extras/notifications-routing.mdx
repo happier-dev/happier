@@ -54,6 +54,8 @@ If the notification belongs to a different saved server than the one currently a
 
 This is the default behavior for normal notification taps and for the `Answer` action used by action-request notifications.
 
+In development builds, a provider health notification without a Session opens the connected account on its saved Home. This works for self-hosted Homes without sending their address in the push. Older notifications with a hosted address can still open that saved Home.
+
 ## What happens when you press a notification action
 
 The mobile background permission actions below are an unreleased development capability. iOS requires an equipped native build; end-to-end notification-action lifecycle and physical-device validation are still pending.

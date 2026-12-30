@@ -42,7 +42,8 @@ type ReadyPreference = Extract<
   WorkspaceWorkerPreferenceReadResultV1,
   { status: 'ready' }
 >;
-export type WorkspaceWorkerPreferenceDraft = Readonly<{ kind: 'set'; value: WorkspaceWorkerPreferenceV1 }>
+export type WorkspaceWorkerPreferenceEdit = (current: WorkspaceWorkerPreferenceV1) => WorkspaceWorkerPreferenceV1;
+type WorkspaceWorkerPreferenceDraft = Readonly<{ kind: 'set'; apply: WorkspaceWorkerPreferenceEdit }>
   | Readonly<{ kind: 'reset' }>;
 
 /** A declared script as the project file states it: only explicitly portable scripts may leave. */
@@ -82,7 +83,7 @@ export function useWorkspaceWorkerPreference(workspace: WorkspaceAddressV1, opti
   const { mutate } = setting;
   // The observed entry is the compare-and-set expectation: a default provenance has no saved finite entry.
   const save = React.useCallback(
-    (next: WorkspaceWorkerPreferenceV1) =>
+    (apply: WorkspaceWorkerPreferenceEdit) =>
       mutate((_accountId, current, approvalOptions) =>
         executeProjectWorkerActionV1(
           'projects.worker.preferences.set',
@@ -93,11 +94,11 @@ export function useWorkspaceWorkerPreference(workspace: WorkspaceAddressV1, opti
               current.provenance === 'default'
                 ? { kind: 'absent' }
                 : { kind: 'value', value: current.preference },
-            next,
+            next: apply(current.preference),
           },
           approvalOptions,
         ),
-        { kind: 'set', value: next },
+        { kind: 'set', apply },
       ),
     [address, mutate],
   );
@@ -188,6 +189,7 @@ export function WorkspaceWorkerSettings(
   props: Readonly<{
     testID?: string;
     workspace: WorkspaceAddressV1;
+    preference: ReturnType<typeof useWorkspaceWorkerPreference>;
     scripts: ReadonlyArray<WorkspaceWorkerScript>;
     onBack: () => void;
   }>,
@@ -195,7 +197,7 @@ export function WorkspaceWorkerSettings(
   const testID = props.testID ?? 'workspace-worker-settings';
   const { theme } = useUnistyles();
   const columnMaxWidth = useLayoutMaxWidth();
-  const preference = useWorkspaceWorkerPreference(props.workspace);
+  const { preference } = props;
   const runOnAnchor = React.useRef<View>(null);
   const [pickerOpen, setPickerOpen] = React.useState(false);
   // Turning workers on without a destination first asks where; the switch alone never saves an invalid row.
@@ -275,9 +277,8 @@ export function WorkspaceWorkerSettings(
   const choose = (next: ProjectExecutionChoiceV1) => {
     setPickerOpen(false);
     if (next.kind !== 'workers') return;
-    const enable = value.enabled || enableAfterChoice;
     setEnableAfterChoice(false);
-    void preference.save(withDestination(value, next.destination, enable));
+    void preference.save(current => withDestination(current, next.destination, current.enabled || enableAfterChoice));
   };
 
   const fallbackItems = [
@@ -303,7 +304,7 @@ export function WorkspaceWorkerSettings(
                   testID: `${testID}.draft.retry`,
                   onPress: () => {
                     const draft = preference.draft;
-                    if (draft?.kind === 'set') void preference.save(draft.value);
+                    if (draft?.kind === 'set') void preference.save(draft.apply);
                     else if (draft?.kind === 'reset') void preference.reset();
                   },
                 },
@@ -333,15 +334,10 @@ export function WorkspaceWorkerSettings(
               accessibilityLabel={t('projectWorkers.enabled')}
               onValueChange={(enabled) => {
                 if (!enabled) {
-                  void preference.save(
-                    value.destination
-                      ? withDestination(value, value.destination, false)
-                      : { ...value, enabled: false },
-                  );
+                  void preference.save(current => ({ ...current, enabled: false }));
                 } else if (value.destination) {
-                  void preference.save(
-                    withDestination(value, value.destination, true),
-                  );
+                  void preference.save(current => current.destination
+                    ? withDestination(current, current.destination, true) : current);
                 } else {
                   setEnableAfterChoice(true);
                   setPickerOpen(true);
@@ -397,13 +393,9 @@ export function WorkspaceWorkerSettings(
                 value.destination.selection === selection
               )
                 return;
-              void preference.save(
-                withDestination(
-                  value,
-                  { ...value.destination, selection },
-                  value.enabled,
-                ),
-              );
+              void preference.save(current => current.destination?.kind === 'pool'
+                ? withDestination(current, { ...current.destination, selection }, current.enabled)
+                : current);
             }}
           />
         ) : null}
@@ -425,7 +417,7 @@ export function WorkspaceWorkerSettings(
             const unavailable =
               id as WorkspaceWorkerPreferenceV1['unavailable'];
             if (unavailable !== value.unavailable)
-              void preference.save({ ...value, unavailable });
+              void preference.save(current => ({ ...current, unavailable }));
           }}
         />
       </ItemGroup>
@@ -471,13 +463,13 @@ export function WorkspaceWorkerSettings(
                 value={current}
                 onChange={(next) => {
                   if (next === current) return;
-                  void preference.save({
-                    ...value,
+                  void preference.save(preference => ({
+                    ...preference,
                     scriptOverrides:
                       next === 'default'
-                        ? withoutOverride(value.scriptOverrides, script.name)
-                        : { ...value.scriptOverrides, [script.name]: next },
-                  });
+                        ? withoutOverride(preference.scriptOverrides, script.name)
+                        : { ...preference.scriptOverrides, [script.name]: next },
+                  }));
                 }}
               />
             );
@@ -490,7 +482,7 @@ export function WorkspaceWorkerSettings(
           testID={`${testID}.adHoc`}
           preference={value}
           disabled={disabled}
-          onSave={(next) => { void preference.save(next); }}
+          onSave={preference.save}
         />
       </ItemGroup>
 

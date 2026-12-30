@@ -67,12 +67,12 @@ it('puts every feature in the same one group on /features, in the Features menu 
       ).toBeTruthy();
     }
   }
-  // Every feature page is in the catalog (the two featured doors are not features).
+  // Every feature page is in the catalog (the two featured doors and /community are not features).
   expect(
     Object.keys(FEATURES)
       .filter((slug) => !seen.has(slug))
       .sort(),
-  ).toEqual(['software-factory', 'why']);
+  ).toEqual(['community', 'software-factory', 'why']);
 });
 
 it('shows the featured use cases in the desktop Use cases menu, then the index that lists them all', () => {

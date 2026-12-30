@@ -9,6 +9,7 @@ import { isWorkerLeaseActive } from "@/app/workers/workerLeaseContract";
 
 import { markPluginWebhookAccountChangedInTxV1, markPluginWebhookAccountsChangedBatchInTxV1 } from "./accountChange";
 import { PLUGIN_WEBHOOK_MAX_QUEUED_AGE_MS_V1 } from "./policy";
+import { activePluginWebhookEndpointWithRouteWhereV1 } from "./routeStore";
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 const DISCARDED_METADATA_RETENTION_MS_V1 = 30 * DAY_MS;
@@ -51,17 +52,21 @@ export async function replayPluginWebhookDeliveryV1(params: Readonly<{
     now?: Date;
 }>): Promise<
     | Readonly<{ kind: "requeued"; revision: number }>
-    | Readonly<{ kind: "revisionConflict" | "unavailable" | "replayLimit" }>
+    | Readonly<{ kind: "revisionConflict" | "unavailable" | "endpointUnavailable" | "replayLimit" }>
 > {
     const now = params.now ?? new Date();
     const serverIdentityId = await getOrCreateServerIdentityId(process.env);
     return await inTx(async (tx) => {
         const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
         if (fence.status !== "ready") return { kind: "unavailable" };
+        const binding = {
+            id: params.deliveryId,
+            accountId: params.accountId,
+            endpoint: activePluginWebhookEndpointWithRouteWhereV1,
+        };
         const current = await tx.pluginWebhookDelivery.findUnique({
-            where: { id: params.deliveryId },
+            where: binding,
             select: {
-                accountId: true,
                 revision: true,
                 state: true,
                 replayCount: true,
@@ -75,10 +80,12 @@ export async function replayPluginWebhookDeliveryV1(params: Readonly<{
                 targetPluginVersion: true,
             },
         });
+        if (!current) {
+            const retained = await tx.pluginWebhookDelivery.count({ where: { id: params.deliveryId, accountId: params.accountId } });
+            return { kind: retained > 0 ? "endpointUnavailable" : "unavailable" };
+        }
         if (
-            !current
-            || current.accountId !== params.accountId
-            || current.state !== "dead_letter"
+            current.state !== "dead_letter"
             || current.payloadBytes <= 0n
             || current.payloadPurgeAt === null
             || current.payloadPurgeAt.getTime() <= now.getTime()
@@ -105,8 +112,7 @@ export async function replayPluginWebhookDeliveryV1(params: Readonly<{
         if (target.kind !== "current") return { kind: "unavailable" };
         const updated = await tx.pluginWebhookDelivery.updateMany({
             where: {
-                id: params.deliveryId,
-                accountId: params.accountId,
+                ...binding,
                 revision: params.expectedRevision,
                 state: "dead_letter",
                 replayCount: current.replayCount,
@@ -230,6 +236,7 @@ export async function purgeExpiredPluginWebhookDeliveriesV1(params: Readonly<{
 
     const expiredPayload = { state: "dead_letter", payloadBytes: { gt: 0n }, payloadPurgeAt: { lte: now } };
     const expiredMetadata = { state: { in: ["succeeded", "dead_letter", "discarded"] }, payloadBytes: 0n, metadataDeleteAt: { lte: now } };
+    // One pass changes at most `batchSize` rows, whatever their kind.
     const candidates = await inReadSnapshot(async (tx) => {
         const expiredPayloadRows = await tx.pluginWebhookDelivery.findMany({
             where: expiredPayload,
@@ -240,7 +247,7 @@ export async function purgeExpiredPluginWebhookDeliveriesV1(params: Readonly<{
         const expiredMetadataRows = await tx.pluginWebhookDelivery.findMany({
             where: expiredMetadata,
             orderBy: [{ metadataDeleteAt: "asc" }, { id: "asc" }],
-            take: batchSize,
+            take: batchSize - expiredPayloadRows.length,
             select: { id: true, accountId: true },
         });
         // The detached row is a closed replay-isolation tombstone, not a generic orphan.
@@ -248,7 +255,7 @@ export async function purgeExpiredPluginWebhookDeliveriesV1(params: Readonly<{
         const expiredTombstones = await tx.pluginWebhookEndpoint.findMany({
             where: expiredDetachedSharedTombstoneWhereV1(now),
             orderBy: [{ tombstoneExpiresAt: "asc" }, { id: "asc" }],
-            take: batchSize,
+            take: batchSize - expiredPayloadRows.length - expiredMetadataRows.length,
             select: { id: true },
         });
         return { expiredPayloadRows, expiredMetadataRows, expiredTombstones };

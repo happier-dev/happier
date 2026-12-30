@@ -37,6 +37,7 @@ import * as installationStore from '@/daemon/identity/store';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
+import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 
 import * as vercel from '../../../../packages/plugins/deploy-vercel/src/index';
@@ -59,13 +60,14 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 // QA cli75: a rev2 running receipt must converge after finite provider observation.
 const receiptCases = [
     { scenario: 'READY', title: 'settles the retained Vercel receipt from READY' },
-    { scenario: 'provider stopped', title: 'Stops the exact Vercel deployment and settles cancelled' },
+    { scenario: 'provider stopped', title: 'Stops the exact Vercel deployment after a saved variable advances the Link' },
     { scenario: 'provider already live', title: 'Reports the exact live Vercel deployment when Stop is too late' },
     { scenario: 'ERROR', title: 'settles the retained Vercel receipt from ERROR' },
     { scenario: 'status access revoked', title: 'stops following a Vercel receipt when the provider refuses its status read' },
     { scenario: 'rollback queued status access revoked', title: 'settles a queued Vercel rollback receipt to outcome_unknown when the provider refuses its status read' },
     { scenario: 'rollback running status access revoked', title: 'settles a running Vercel rollback receipt to outcome_unknown when the provider refuses its status read' },
     { scenario: 'scope refusal', title: 'says that the Vercel key has no access to the Team when Deploy is refused' },
+    { scenario: 'catch-up failed', title: 'lets Vercel settle the first Deploy after Home catch-up fails and a second Deploy is requested' },
     { scenario: 'status unavailable', title: 'retains an in-progress Vercel receipt when the provider status service is unavailable' },
     { scenario: 'host read unavailable', title: 'retains an in-progress Vercel receipt when host admission environment read is unavailable' },
     { scenario: 'cancelled while provider finished', title: 'settles a late Stop from the exact provider receipt after the Link revision advances' },
@@ -78,6 +80,7 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
     const providerStop = scenario === 'provider stopped' || scenario === 'provider already live';
     const sessionHead = scenario === 'Session GitHub HEAD';
     const scopeRefusal = scenario === 'scope refusal';
+    const catchUpFailed = scenario === 'catch-up failed';
     const stopped = scenario === 'cancelled while provider finished';
     const readyState = scenario === 'exact SHA' || sessionHead || stopped || scenario === 'concurrent observer' ? 'READY' : scenario;
     const accountId = 'owner', origin = 'https://platform-home.test', serverId = 'srv_vercel_receipt_home';
@@ -155,8 +158,11 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
         projectTargetAccounts: async () => [], assertTargetAccountMaterializable: async () => undefined,
     });
     const providerRequests: { method: string; path: string; body: unknown }[] = [];
+    const trafficRead = { method: 'GET', path: `/v9/projects/${projectId}`, body: null };
+    const deploymentRead = { method: 'GET', path: '/v13/deployments/dpl_reviewed', body: null };
     let settleConcurrentObservation: (() => void) | undefined;
     let crashedAfterSettlement = false;
+    let providerReady = false;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
         const parsed = new URL(String(url));
         if (parsed.origin === origin) {
@@ -174,7 +180,9 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
         expect(parsed.searchParams.get('teamId')).toBe(providerAccountId);
         expect(new Headers(init?.headers).get('authorization') === 'Bearer preview-fixture-secret').toBe(true);
         providerRequests.push({ method: init?.method ?? 'GET', path: parsed.pathname, body: null });
-        settleConcurrentObservation?.();
+        const settle = settleConcurrentObservation;
+        settleConcurrentObservation = undefined;
+        settle?.();
         if (scopeRefusal && init?.method === 'POST') {
             return Response.json({ error: { code: 'forbidden', message: 'Not authorized for this resource under scope' } }, { status: 403 });
         }
@@ -186,18 +194,25 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
         if (scenario === 'status unavailable') {
             return Response.json({ error: { code: 'unavailable', message: 'Service unavailable' } }, { status: 503 });
         }
+        if ((init?.method ?? 'GET') === trafficRead.method && parsed.pathname === trafficRead.path) {
+            expect(parsed.searchParams.get('rollbackInfo')).toBe('true');
+            const serving = scenario === 'provider already live' || (catchUpFailed ? providerReady : readyState === 'READY');
+            return Response.json({ id: projectId, accountId: providerAccountId,
+                ...(serving ? { targets: { production: { id: 'dpl_reviewed', aliasAssigned: true } } } : {}) });
+        }
         if (scenario === 'provider already live' && init?.method === 'PATCH') {
             return Response.json({ error: { code: 'bad_request', message: 'Already terminal' } }, { status: 400 });
         }
         if (providerStop) return Response.json({ id: 'dpl_reviewed', projectId,
             readyState: scenario === 'provider stopped' ? 'CANCELED' : 'READY' });
+        if (catchUpFailed) return Response.json({ id: 'dpl_reviewed', projectId, readyState: providerReady ? 'READY' : 'BUILDING' });
         return Response.json({ id: 'dpl_reviewed', projectId, readyState: crashedAfterSettlement ? 'ERROR' : readyState,
             ...(readyState === 'ERROR' ? { errorCode: 'NOW_SANDBOX_WORKER_ROOTDIR_NOT_EXIST',
                 errorMessage: 'provider-private-output-must-not-escape' } : {}) });
     });
     const rollbackStatusRefused = scenario === 'rollback queued status access revoked' || scenario === 'rollback running status access revoked';
     let receipt = createDeploymentReceiptHeaderV1({ id: 'preview-receipt', environmentId: environment.environment.id,
-        targetLinkId: row.targetLink.id, requestKey: 'reviewed-preview', actionOperationId: 'preview-operation',
+        targetLinkId: row.targetLink.id, requestKey: 'reviewed-preview', actionOperationId: 'preview-operation', requestedByAccountId: accountId,
         ...(rollbackStatusRefused ? { operation: 'rollback' as const } : {}),
         state: scenario === 'rollback queued status access revoked' ? 'queued' : 'running', revision: 2, requestedAtMs: 0,
         ...(scenario === 'rollback queued status access revoked' ? { startedAtMs: undefined } : { startedAtMs: 1 }), settledAtMs: undefined,
@@ -206,6 +221,7 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
     let deployAdmitted = false;
     let observeStarted = false;
     let observeEnvironmentReads = 0;
+    let rejectedCatchUp = false;
     app.get('/v1/projects/sources/:sourceId', async () => ProjectSourcesReadOutputV1Schema.parse({ ok: true, canManage: true,
         source: { id: sourceIntent.projectSourceId, revision: 1, name: 'App', owner: { kind: 'account', accountId },
             audience: [], createdByAccountId: accountId, repository: { protocol: 'https',
@@ -221,12 +237,21 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
         }
         return { ok: true, environment: environment.environment, secretScope: environment.secretScope, targetLinks: [row.targetLink] };
     });
-    app.get('/v1/deployments/receipts/:deploymentId', async () => ({ ok: true, deployment: receipt }));
+    app.get('/v1/deployments/receipts/:deploymentId', async (_request, reply) => {
+        if (catchUpFailed && deployAdmitted && receipt.state === 'running' && !rejectedCatchUp) {
+            rejectedCatchUp = true;
+            return reply.code(503).send({ ok: false, error: 'deployment_unavailable' });
+        }
+        return { ok: true, deployment: receipt };
+    });
     app.get('/v1/deployments/environments/:environmentId/deployments', async request => ({ ok: true,
-        items: (scopeRefusal && !deployAdmitted) || ((request.query as { inProgressOnly?: string }).inProgressOnly === 'true'
+        items: ((scopeRefusal || catchUpFailed) && !deployAdmitted) || ((request.query as { inProgressOnly?: string }).inProgressOnly === 'true'
             && (receipt.state === 'failed' || receipt.state === 'succeeded')) ? [] : [receipt], nextCursor: null }));
-    if (scopeRefusal) app.post('/v1/deployments/environments/:environmentId/deploy', async request => {
+    if (scopeRefusal || catchUpFailed) app.post('/v1/deployments/environments/:environmentId/deploy', async (request, reply) => {
         const body = request.body as { contentArtifactId: string; requestKey: string; actionOperationId: string };
+        if (deployAdmitted && receipt.state === 'running') return reply.code(409).send({ ok: false, error: 'deployment_in_progress',
+            deploymentId: receipt.id, href: `/deployments/${receipt.id}` });
+        expect(deployAdmitted).toBe(false);
         deployAdmitted = true;
         receipt = createDeploymentReceiptHeaderV1({ ...receipt, actionOperationId: body.actionOperationId,
             contentArtifactId: body.contentArtifactId, requestKey: body.requestKey, state: 'queued', revision: 1,
@@ -245,6 +270,11 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
         }
         const body = DeploymentTransitionInputV1Schema.parse(request.body);
         transitions.push(body);
+        if (catchUpFailed && !body.contentUpdate) {
+            receipt = { ...receipt, state: body.state, revision: receipt.revision + 1 };
+            return { ok: true, environmentId: receipt.environmentId, revision: 1,
+                deploymentId: receipt.id, deploymentRevision: receipt.revision, state: receipt.state };
+        }
         // Home already accepts an identical settled state before checking the
         // old receipt/TargetLink revisions (transitionDeploymentInTx).
         if (receipt.state === body.state && receipt.state === 'succeeded') return {
@@ -308,7 +338,10 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
         }
         const identityOwner = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => serverIdentityId,
             resolveHostIdentity: async () => ({ machineId: 'machine-a', installationId: 'installation-a', custodianAccountId: accountId }) });
+        const operations = createHostActionOperationRuntime({ machineId: 'machine-a', resolveAccountId: async () => accountId });
         const deps = createDaemonDeploymentActionDeps({ credentials, serverId, serverHttpBaseUrl: origin, machineId: 'machine-a',
+            ...(catchUpFailed ? { readOperation: (operationId: string, context: ActionExecutorContext) =>
+                operations.readRestorePreparation({ operationId, context }) } : {}),
             resolveRequesterIdentity: async context => {
                 const requester = await identityOwner.resolveActionRequester!(context);
                 try { return requester.identity; } finally { await requester.dispose(); }
@@ -349,19 +382,47 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
         const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps,
             listContributedActionDefinitions: list, readContributedActionSchemas: createCommittedContributedActionSchemaReader(list),
             invokeContributedAction: invoke });
+        if (catchUpFailed) {
+            const deploy = (input: typeof candidate.input) => operations.observeExecution({ actionId: 'deployments.deploy', input,
+                execute: operationContext => executor.execute('deployments.deploy', input, { ...context, ...operationContext }) });
+            expect(await deploy(candidate.input)).toMatchObject({ ok: true, result: { kind: 'pending' } });
+            const first = await operations.runner.waitForTerminal({ accountId, machineId: 'machine-a' }, receipt.actionOperationId);
+            expect(first).toMatchObject({ state: 'failed' });
+            expect(rejectedCatchUp).toBe(true);
+            expect(receipt.state).toBe('running');
+            const next = await deps.prepareDeployCandidate({ environmentId: environment.environment.id,
+                requestKey: 'next-preview', sourceIntent, sourceMethod: 'gitIntegration', context });
+            if (!next.ok) throw new Error(next.errorCode);
+            const second = await deploy(next.input);
+            expect(second, JSON.stringify(second)).toMatchObject({ ok: false, errorCode: 'deployment_in_progress' });
+            expect(receipt.state).toBe('running');
+            providerReady = true;
+            const observed = await executor.execute('deployments.receipts.observe', {
+                serverId, environmentId: environment.environment.id, deploymentId: receipt.id,
+            }, context);
+            expect(observed, JSON.stringify(observed)).toMatchObject({ ok: true, result: { deploymentId: receipt.id, state: 'succeeded' } });
+            expect(receipt.state).toBe('succeeded');
+            expect(providerRequests).toEqual([trafficRead, { method: 'POST', path: '/v13/deployments', body: null },
+                deploymentRead, trafficRead]);
+            return;
+        }
         if (scopeRefusal) {
             const result = await executor.execute('deployments.deploy', candidate.input, context);
             expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'vercel_permissions_update_required',
                 failureCause: { errorCode: 'forbidden', httpStatus: 403 },
                 details: { failure: { remedy: 'Your connected Vercel key has no access to this Team. Reconnect Vercel and include this Team.' } } });
             expect(receipt.state).toBe('failed');
-            expect(providerRequests).toEqual([{ method: 'POST', path: '/v13/deployments', body: null }]);
+            expect(providerRequests).toEqual([trafficRead, { method: 'POST', path: '/v13/deployments', body: null }]);
             return;
         }
         receipt = { ...receipt, contentArtifactId: candidate.input.contentArtifactId };
         seed(receipt.contentArtifactId, 'deployment-receipt.v1', { ...candidate.content,
             platform: { ...candidate.content.platform, observation: { v: 1, state: 'running',
                 providerDeploymentId: 'dpl_reviewed', observedAtMs: 1 } } });
+        if (scenario === 'provider stopped') {
+            // Home advances the live Link on a variable save. The running receipt keeps its original revision.
+            row.targetLink = { ...row.targetLink, revision: row.targetLink.revision + 1 };
+        }
         if (stopped) {
             receipt = { ...receipt, state: 'outcome_unknown', revision: 3, cancelRequestedAtMs: 2 };
             row.targetLink = { ...row.targetLink, revision: row.targetLink.revision + 1 };
@@ -383,7 +444,7 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
                 ...context, presentUserConfirmation: { actionId: 'deployments.cancel' },
             });
             expect(providerRequests, JSON.stringify({ outcome, receipt, transitions })).toEqual([{ method: 'PATCH', path: '/v12/deployments/dpl_reviewed/cancel', body: null },
-                ...(scenario === 'provider already live' ? [{ method: 'GET', path: '/v13/deployments/dpl_reviewed', body: null }] : [])]);
+                ...(scenario === 'provider already live' ? [deploymentRead, trafficRead] : [])]);
             const state = scenario === 'provider stopped' ? 'cancelled' : 'succeeded';
             expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, result: {
                 deploymentId: receipt.id, deploymentRevision: 4, state } });
@@ -425,7 +486,9 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
         if (scenario === 'concurrent observer') {
             expect(transitions[0]).toMatchObject({ expectedTargetLinkRevision: candidate.content.platform.targetLinkRevision });
         }
-        expect(providerRequests).toEqual([{ method: 'GET', path: rollbackStatusRefused ? '/v9/projects/prj_reviewed' : '/v13/deployments/dpl_reviewed', body: null }]);
+        const expectedProviderReads = rollbackStatusRefused ? [trafficRead]
+            : state === 'succeeded' ? [deploymentRead, trafficRead] : [deploymentRead];
+        expect(providerRequests).toEqual(expectedProviderReads);
         const stored = authored.artifacts.read(receipt.contentArtifactId);
         if (!stored) throw new Error('Expected retained receipt Artifact');
         const decoded = decodePlainArtifactStoredContent(stored.body);
@@ -443,14 +506,14 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
         expect(await executor.execute('deployments.receipts.observe', input, context))
             .toMatchObject({ ok: true, result: { state, deploymentRevision: settledRevision } });
         expect(transitions).toHaveLength(1);
-        expect(providerRequests).toHaveLength(1);
+        expect(providerRequests).toEqual(expectedProviderReads);
         if (scenario === 'READY') {
             // The version was live and went down later: only the platform knows, and the receipt keeps its own history.
             crashedAfterSettlement = true;
             const live = await executor.execute('deployments.observation.get', { ...input, targetLinkId: row.targetLink.id, live: true }, context);
             expect(live, JSON.stringify(live)).toMatchObject({ ok: true, result: { ok: true,
                 receipt: { deployment: { id: receipt.id, state: 'succeeded' }, liveState: 'failed' } } });
-            expect(providerRequests).toHaveLength(2);
+            expect(providerRequests).toEqual([...expectedProviderReads, deploymentRead]);
             expect(receipt).toMatchObject({ state: 'succeeded', revision: settledRevision });
             expect(transitions).toHaveLength(1);
         }

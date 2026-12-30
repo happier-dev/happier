@@ -66,6 +66,27 @@ describe('resolveQuotaProbeFreshProof', () => {
     });
 
     it.each([
+        { name: 'provider refusal despite remaining quota', ordinaryUsageAllowed: false, remainingPct: 80, isExhausted: undefined, expected: { status: 'no_proof', reason: 'snapshot_exhausted' } },
+        { name: 'rounded zero with confirmed spend availability', ordinaryUsageAllowed: undefined, remainingPct: 0, isExhausted: false, expected: { status: 'proof', proofKind: 'quota_probe_fresh' } },
+        { name: 'explicit provider readiness', ordinaryUsageAllowed: true, remainingPct: 0, isExhausted: true, expected: { status: 'proof', proofKind: 'quota_probe_fresh' } },
+    ])('decides fresh quota recovery using $name', ({ ordinaryUsageAllowed, remainingPct, isExhausted, expected }) => {
+        const snapshot = quotaSnapshot();
+        const input = {
+            nowMs: 12_000,
+            serviceId: 'openai-codex' as const,
+            profileId: 'backup',
+            expectedAppliedIdentity: appliedIdentity,
+            snapshotAppliedIdentity: appliedIdentity,
+            ordinaryUsageAllowed,
+            snapshot: { ...snapshot, meters: snapshot.meters.map((meter) => ({
+                ...meter, remainingPct, isExhausted, utilizationPct: 100 - remainingPct,
+            })) },
+        };
+
+        expect(resolveQuotaProbeFreshProof(input)).toEqual(expected);
+    });
+
+    it.each([
         { name: 'both tuples missing', expectedAppliedIdentity: null, snapshotAppliedIdentity: null },
         { name: 'expected tuple missing', expectedAppliedIdentity: null, snapshotAppliedIdentity: appliedIdentity },
         { name: 'snapshot tuple missing', expectedAppliedIdentity: appliedIdentity, snapshotAppliedIdentity: null },
@@ -99,14 +120,16 @@ describe('resolveQuotaProbeFreshProof', () => {
         ['provider account', { providerAccountId: 'acct-provider-b' }],
         ['material fingerprint', { materialFingerprint: 'fingerprint-b' }],
     ])('refuses a provider-operation tuple with mismatched %s', (_field, override) => {
-        expect(resolveQuotaProbeFreshProof({
+        const input = {
             nowMs: 12_000,
             serviceId: 'openai-codex',
             profileId: 'backup',
             expectedAppliedIdentity: appliedIdentity,
             snapshotAppliedIdentity: { ...appliedIdentity, ...override },
             snapshot: quotaSnapshot(),
-        })).toEqual({ status: 'no_proof', reason: 'provider_operation_identity_mismatch' });
+            ordinaryUsageAllowed: true,
+        } as const;
+        expect(resolveQuotaProbeFreshProof(input)).toEqual({ status: 'no_proof', reason: 'provider_operation_identity_mismatch' });
     });
 
     it('refuses stale, exhausted, disabled, mismatched, and generation-stale snapshots', () => {
@@ -119,7 +142,8 @@ describe('resolveQuotaProbeFreshProof', () => {
             snapshot: quotaSnapshot({ staleAfterMs: 1_000 }),
         };
 
-        expect(resolveQuotaProbeFreshProof(base)).toEqual({ status: 'no_proof', reason: 'stale_snapshot' });
+        const reportedReady = { ...base, ordinaryUsageAllowed: true };
+        expect(resolveQuotaProbeFreshProof(reportedReady)).toEqual({ status: 'no_proof', reason: 'stale_snapshot' });
         expect(resolveQuotaProbeFreshProof({
             ...base,
             nowMs: 12_000,

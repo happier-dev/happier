@@ -326,7 +326,7 @@ describe('canReuseTranscriptRenderableAggregateRequestStates', () => {
         expect(canReuseTranscriptRenderableAggregateRequestStates(aggregate, null)).toBe(false);
     });
 
-    it('requires the same completedRequests identity used to build the aggregate', () => {
+    it('reuses completed request states only when the completed request facts match', () => {
         const completedRequests = { done: { createdAt: 1 } };
         const aggregate = buildTranscriptRenderableAggregate({
             messages: [toolCall({ id: 't1', permissionStatus: 'pending' })],
@@ -334,7 +334,8 @@ describe('canReuseTranscriptRenderableAggregateRequestStates', () => {
         });
 
         expect(canReuseTranscriptRenderableAggregateRequestStates(aggregate, completedRequests)).toBe(true);
-        expect(canReuseTranscriptRenderableAggregateRequestStates(aggregate, { ...completedRequests })).toBe(false);
+        expect(canReuseTranscriptRenderableAggregateRequestStates(aggregate, { done: { ...completedRequests.done } })).toBe(true);
+        expect(canReuseTranscriptRenderableAggregateRequestStates(aggregate, { done: { createdAt: 2 } })).toBe(false);
         expect(canReuseTranscriptRenderableAggregateRequestStates(aggregate, null)).toBe(false);
     });
 });

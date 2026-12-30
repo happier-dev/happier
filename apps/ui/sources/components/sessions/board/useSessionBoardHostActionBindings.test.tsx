@@ -5,6 +5,7 @@ import { createSessionAccessFixture, createSessionFixture, renderHook } from '@/
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionsSettingsV1Schema, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
+import { SessionSurfaceItemV1Schema } from '@happier-dev/protocol/sessions/board';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { RuntimeActionExecute } from '@happier-dev/protocol/actions/executor/types';
 import { Modal } from '@/modal';
@@ -69,8 +70,12 @@ describe('useSessionBoardHostActionBindings', () => {
     it('says which presses are on an item that another person wrote', async () => {
         storage.setState({ sessions: { 'session-a': createSessionFixture({ id: 'session-a', serverId: 'server-a' }) } });
         const execute = vi.fn(async (..._call: unknown[]) => ({ ok: true as const, result: null }));
+        const guestItem = SessionSurfaceItemV1Schema.parse({ v: 1, title: 'Guest item', frame: 'card',
+            fromAnotherPerson: true, height: { mode: 'auto', fallback: 'regular' },
+            source: { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: 'Guest content' } } } });
         const hook = await renderHook(() => useSessionBoardHostActionBindings({ serverId: 'server-a', sessionId: 'session-a',
-            enabled: true, execute, isFromAnotherPerson: itemId => itemId === 'theirs' }));
+            enabled: true, execute, readItem: itemId => itemId === 'theirs'
+                ? { itemId, revision: 'guest-revision', state: { kind: 'ready', item: guestItem } } : undefined }));
         for (const itemId of ['theirs', 'own']) {
             await act(async () => { hook.getCurrent()(itemId).invoke({ actionId: 'session.stop' }); });
             await vi.waitFor(() => expect(hook.getCurrent()(itemId).pending).toBe(false));

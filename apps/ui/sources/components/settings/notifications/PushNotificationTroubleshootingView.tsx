@@ -120,14 +120,17 @@ export const PushNotificationTroubleshootingView = React.memo(function PushNotif
 
     const requestPermission = React.useCallback(async () => {
         try {
-            const result = await execution.execute('notifications.push.permission.request', {});
-            if (!result.ok) throw new Error(result.error);
+            const result = await execution.executeForPresentation('notifications.push.permission.request', { purpose: 'local_notifications' });
+            if (!result || (!result.ok && isActionApprovalDeclinedErrorCode(result.errorCode))) return;
+            if (!result.ok) throw createActionExecuteFailureError(result);
             NotificationConfigurationActionOutputSchemas['notifications.push.permission.request'].parse(result.result);
             if (execution.isCurrent()) await loadTroubleshootingState({ showErrors: true });
-        } catch {
-            if (execution.isCurrent()) await Modal.alert(t('common.error'), t('settingsNotifications.pushTroubleshooting.loadError'));
+        } catch (error) {
+            if (execution.isCurrent()) {
+                await Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(error, t('settingsNotifications.pushTroubleshooting.loadError')));
+            }
         }
-    }, [execution.execute, execution.isCurrent, loadTroubleshootingState]);
+    }, [execution.executeForPresentation, execution.isCurrent, loadTroubleshootingState]);
 
     const reregister = React.useCallback(async () => {
         if (!auth.credentials) {
@@ -135,15 +138,18 @@ export const PushNotificationTroubleshootingView = React.memo(function PushNotif
             return;
         }
         try {
-            const result = await execution.execute('notifications.push.register', {});
-            if (!result.ok) throw new Error(result.error);
+            const result = await execution.executeForPresentation('notifications.push.register', {});
+            if (!result || (!result.ok && isActionApprovalDeclinedErrorCode(result.errorCode))) return;
+            if (!result.ok) throw createActionExecuteFailureError(result);
             NotificationConfigurationActionOutputSchemas['notifications.push.register'].parse(result.result);
-        } catch {
-            if (execution.isCurrent()) await Modal.alert(t('common.error'), t('settingsNotifications.pushTroubleshooting.loadError'));
+        } catch (error) {
+            if (execution.isCurrent()) {
+                await Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(error, t('settingsNotifications.pushTroubleshooting.loadError')));
+            }
             return;
         }
         if (execution.isCurrent()) await loadTroubleshootingState({ showErrors: true });
-    }, [auth.credentials, execution.execute, execution.isCurrent, loadTroubleshootingState]);
+    }, [auth.credentials, execution.executeForPresentation, execution.isCurrent, loadTroubleshootingState]);
 
     const testRemotePush = async () => {
         const registration = tokens?.find(token => token.isCurrentDevice);
@@ -155,8 +161,9 @@ export const PushNotificationTroubleshootingView = React.memo(function PushNotif
             return;
         }
         try {
-            const response = await execution.execute('notifications.push.test', { tokenId: registration.tokenId });
-            if (!response.ok) throw new Error(response.error);
+            const response = await execution.executeForPresentation('notifications.push.test', { tokenId: registration.tokenId });
+            if (!response || (!response.ok && isActionApprovalDeclinedErrorCode(response.errorCode))) return;
+            if (!response.ok) throw createActionExecuteFailureError(response);
             const result = NotificationConfigurationActionOutputSchemas['notifications.push.test'].parse(response.result);
             const messages = {
                 accepted: t('settingsNotifications.pushTroubleshooting.remoteTest.accepted'),
@@ -166,8 +173,10 @@ export const PushNotificationTroubleshootingView = React.memo(function PushNotif
                 unsupported: t('settingsNotifications.pushTroubleshooting.remoteTest.unsupported'),
             };
             if (execution.isCurrent()) await Modal.alert(title, messages[result.status]);
-        } catch {
-            if (execution.isCurrent()) await Modal.alert(title, t('settingsNotifications.pushTroubleshooting.remoteTest.unconfirmed'));
+        } catch (error) {
+            if (execution.isCurrent()) {
+                await Modal.alert(title, resolveActionExecutionErrorMessage(error, t('settingsNotifications.pushTroubleshooting.remoteTest.unconfirmed')));
+            }
         }
     };
 

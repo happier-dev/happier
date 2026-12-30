@@ -226,11 +226,6 @@
       "types": "./dist/voice/voiceActionSpecs.browser.d.ts",
       "default": "./dist/voice/voiceActionSpecs.browser.js"
     },
-    "./runtime/connected-services-adapter": {
-      "happier-source": "./src/runtime/adjunctAdapters/connectedServices.ts",
-      "types": "./dist/runtime/adjunctAdapters/connectedServices.d.ts",
-      "default": "./dist/runtime/adjunctAdapters/connectedServices.js"
-    },
     "./runtime/identity/session-metadata": {
       "happier-source": "./src/runtime/identity/readSessionMetadataRuntimeDescriptor.ts",
       "types": "./dist/runtime/identity/readSessionMetadataRuntimeDescriptor.d.ts",
@@ -280,11 +275,6 @@
       "happier-source": "./src/session/state/fieldRegistry.ts",
       "types": "./dist/session/state/fieldRegistry.d.ts",
       "default": "./dist/session/state/fieldRegistry.js"
-    },
-    "./session/state/policies/fingerprintPublication": {
-      "happier-source": "./src/session/state/policies/fingerprintPublication.ts",
-      "types": "./dist/session/state/policies/fingerprintPublication.d.ts",
-      "default": "./dist/session/state/policies/fingerprintPublication.js"
     },
     "./session/controls/nativeForkEligibility": {
       "happier-source": "./src/session/controls/nativeForkEligibility.ts",

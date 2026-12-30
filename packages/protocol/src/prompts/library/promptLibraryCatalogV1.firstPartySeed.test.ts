@@ -41,7 +41,7 @@ describe('first-party skill rules initial content', () => {
     const port = {
       serverId: 'home', matchesServerId: (serverId: string) => serverId === 'home', assertCurrent: () => {},
       readCatalog: async () => ({ catalog: await load() }),
-      listSkills: () => readSkillLibraryCatalog({ list: async () => ({ items: [], coverage: 'complete' }) }),
+      listSkills: () => readSkillLibraryCatalog({ read: async () => null, list: async () => ({ items: [], coverage: 'complete' }) }),
       ruleWriteContext: () => ({ nowMs: 100, newId: () => 'user-rule' }),
       writeRecord: async (input: { record: PromptLibraryRecordV1; expectedRevision: number | 'absent' }) => {
         if (input.expectedRevision !== rows[index]!.revision) return { status: 'conflict' as const, revision: rows[index]!.revision };

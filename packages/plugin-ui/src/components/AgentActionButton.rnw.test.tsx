@@ -69,6 +69,15 @@ describe('AgentActionButton (owner ruling 2026-11-07 "Agent actions: one shared 
     expect(launches).toEqual([]);
   });
 
+  it('keeps its words readable while its launch is pending', async () => {
+    await mount(() => <AgentActionButton title="Investigate" launchMode="review" pending onLaunch={() => {}} />);
+    const label = [...document.querySelectorAll<HTMLElement>('*')].find(node => node.children.length === 0 && node.textContent === 'Investigate');
+    const inks: string[] = [];
+    for (let node = label ?? null; node !== null; node = node.parentElement) inks.push(getComputedStyle(node).opacity);
+    expect(inks.length).toBeGreaterThan(0);
+    expect(inks).not.toContain('0');
+  });
+
   it('offers the other launch, and editing the action, on its chevron', async () => {
     const launches: AgentActionLaunchMode[] = [];
     let edits = 0;
@@ -104,6 +113,25 @@ describe('AgentActionButton (owner ruling 2026-11-07 "Agent actions: one shared 
     );
     expect(launches).toEqual(['review', 'start']);
     expect(edits).toBe(1);
+  });
+
+  // Lab agents-at-work-1227 `split`: Start now, Add instructions…, Send to a Session…, a line, Edit action….
+  it('keeps where the same action can go with its launches, and parts editing it from them', async () => {
+    const selected: string[] = [];
+    const fixture = await mount(() => (
+      <AgentActionButton title="Start with Claude" actionName="Start" launchMode="start" onLaunch={() => undefined}
+        onEdit={() => { selected.push('edit'); }}
+        destinations={[{ id: 'send', icon: 'chat', label: 'Send to a Session…' }]}
+        onSelectDestination={(id) => { selected.push(id); }} />
+    ));
+    await fixture.press(await fixture.getByRole('button', { name: 'Start options' }));
+    const rows = [...document.querySelectorAll('[role="menuitem"], [role="separator"]')]
+      .map((node) => node.getAttribute('role') === 'separator' ? 'line' : node.textContent?.trim());
+    expect(rows).toEqual(['Start now', 'Add instructions…', 'Send to a Session…', 'line', 'Edit action…']);
+    await fixture.press(await fixture.getByRole('menuitem', { name: 'Send to a Session…' }));
+    await fixture.press(await fixture.getByRole('button', { name: 'Start options' }));
+    await fixture.press(await fixture.getByRole('menuitem', { name: 'Edit action…' }));
+    expect(selected).toEqual(['send', 'edit']);
   });
 
   it("lists the caller's other destinations after the launch choices and hands their ids back", async () => {
@@ -161,7 +189,9 @@ describe('AgentActionButton (owner ruling 2026-11-07 "Agent actions: one shared 
       await fixture.press(
         await fixture.getByRole('button', { name: 'Investigate options' }),
       );
-      await expect(fixture.getByRole('separator')).resolves.toBeDefined();
+      const rows = [...document.querySelectorAll('[role="menuitem"], [role="separator"]')]
+        .map((node) => node.getAttribute('role') === 'separator' ? 'line' : node.textContent?.trim());
+      expect(rows).toEqual(['Start now', 'Add instructions…', 'line', 'Edit action…', 'line', 'Fix this deploy']);
     },
   );
 });

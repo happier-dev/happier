@@ -26,6 +26,7 @@ export async function ownServerDeployRequiresConfirmation(input: Readonly<{
         || input.controllerMachineId !== review.machineId || input.buildMachineId !== review.machineId
         || review.risks.length || review.storage?.warnings.length || review.variableUseWarnings?.length
         || review.referenceChanges?.length || review.stoppedServices?.length || review.deferredTelemetryCollectorMachineId
+        || review.automaticRecoveryUnavailable
         || review.buildStrategy?.unavailable || review.ownServer?.migration) return true;
     if (!input.hasPriorDeployment) return false;
     const baselineContent = await input.readBaselineContent();
@@ -61,6 +62,7 @@ export function projectOwnServerDeploymentReview(input: Readonly<{
     /** The reviewed Machine builds this app and can't run Railpack yet. */
     railpackUnavailable?: NonNullable<DeploymentMachineReviewV1['buildStrategy']>['unavailable'];
     onFailure?: DeploymentMachineReviewV1['onFailure'];
+    automaticRecoveryUnavailable?: DeploymentMachineReviewV1['automaticRecoveryUnavailable'];
 }>): DeploymentMachineReviewV1 {
     const { environment, inputBasis, servingReceipt } = input;
     const environmentContent = environment.content;
@@ -130,6 +132,7 @@ export function projectOwnServerDeploymentReview(input: Readonly<{
         ...(buildPlatforms.length ? { buildSupport: projectNativeComposeBuildSupport(buildPlatforms) } : {}),
         ...(referenceChanges.length ? { referenceChanges } : {}),
         ...(input.onFailure === undefined ? {} : { onFailure: input.onFailure }),
+        ...(input.automaticRecoveryUnavailable ? { automaticRecoveryUnavailable: input.automaticRecoveryUnavailable } : {}),
         ...(downtime ? { downtime } : {}),
         rollbackStorage: { keepPreviousDeployments: environmentContent.retainPreviousDeployments },
         ...(input.storage ? { storage: { warnings: [...input.storage.warnings] } } : {}),

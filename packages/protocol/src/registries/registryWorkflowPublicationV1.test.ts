@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
+// Evaluate the source Action catalog through Vitest for the synchronous consumer.
+import '../actions/actionSpecs.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '../runtime/input/mentionRefV1.js';
 import { formatInlineReferenceTokenV1 } from '../runtime/input/inlineReferenceTokenV1.js';
 import { renderWorkflowActionTextV1 } from '../workflows/workflowActionTextV1.js';
+import type { WorkflowDefinitionV1 } from '../workflows/workflowV1.js';
 import { RegistryItemPayloadV1Schema } from './registryItemsV1.js';
 import { freezeRegistryWorkflowV1, materializeRegistryWorkflowV1, RegistryWorkflowFreezeInputV1Schema,
   StoreWorkflowAutomationRecipeV1Schema } from './registryWorkflowPublicationV1.js';
@@ -18,7 +21,7 @@ const portable = {
     inputs: [],
     blocks: [{ kind: 'step', id: 'write', document: { text: 'Write a summary', references: [], attachments: [] },
       input: [], result: { kind: 'text' } }],
-  },
+  } satisfies WorkflowDefinitionV1,
   automations: [{ name: 'Run weekly', triggers: [{ kind: 'schedule', schedule: { kind: 'once', scheduledAt: 1800000000000 } }] }],
 };
 
@@ -58,7 +61,7 @@ describe('portable Store Workflow payloads', () => {
   });
 
   it('publishes the text and recipient references without the publisher’s fixed Action operands', () => {
-    const input = RegistryWorkflowFreezeInputV1Schema.parse({
+    const frozen = freezeRegistryWorkflowV1({
       version: portable.version,
       definition: { ...portable.definition, onRunFailure: [{
         kind: 'action', id: 'recover', actionId: 'projects.compute.exec',
@@ -69,7 +72,6 @@ describe('portable Store Workflow payloads', () => {
         },
       }] },
     });
-    const frozen = freezeRegistryWorkflowV1(input);
     expect(frozen?.definition.onRunFailure?.[0]).toMatchObject({
       input: {
         machineId: { kind: 'input', name: 'recipientMachine' },
@@ -139,11 +141,17 @@ describe('portable Store Workflow payloads', () => {
 
   it('leaves out an Agent the publisher set up for themselves, wherever a step names it', () => {
     const own = { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'publisher-agent' };
+    const ownBackend = { kind: 'backend', backendId: 'custom-acp', configuredBackendId: 'publisher-backend' };
+    const ownBackendWithSource = { ...ownBackend, sourceKind: 'built_in', configuredBackendId: 'publisher-backend-with-source' };
     const shared = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
     const literal = (value: unknown) => ({ kind: 'literal', value });
     const input = RegistryWorkflowFreezeInputV1Schema.parse({ version: portable.version, definition: { ...portable.definition,
       defaults: { agentTarget: own }, blocks: [
         { kind: 'action', id: 'start', actionId: 'session.spawn_new', input: { agentTarget: literal(own), initialMessage: literal('Go') } },
+        { kind: 'action', id: 'start-backend', actionId: 'session.spawn_new',
+          input: { agentTarget: literal(ownBackend), initialMessage: literal('Use a recipient Agent') } },
+        { kind: 'action', id: 'start-backend-with-source', actionId: 'session.spawn_new',
+          input: { agentTarget: literal(ownBackendWithSource), initialMessage: literal('Use a recipient Agent') } },
         { kind: 'action', id: 'start-shared', actionId: 'session.spawn_new', input: { agentTarget: literal(shared) } },
         { kind: 'action', id: 'delegate', actionId: 'subagents.delegate.start', input: { instructions: literal('Go'),
           backendTargetKeys: literal(['agent:codex', 'acpBackend:publisher-agent']) } },
@@ -152,8 +160,18 @@ describe('portable Store Workflow payloads', () => {
       ] } });
     const frozen = freezeRegistryWorkflowV1(input);
     expect(JSON.stringify(frozen)).not.toContain('publisher-agent');
-    expect(frozen?.definition.blocks).toMatchObject([
+    expect(frozen).toBeTruthy();
+    const imported = materializeRegistryWorkflowV1(frozen!, new Map());
+    expect(imported?.definition.blocks.slice(1, 3)).toEqual([
+      { kind: 'action', id: 'start-backend', actionId: 'session.spawn_new',
+        input: { initialMessage: literal('Use a recipient Agent') } },
+      { kind: 'action', id: 'start-backend-with-source', actionId: 'session.spawn_new',
+        input: { initialMessage: literal('Use a recipient Agent') } },
+    ]);
+    expect(imported?.definition.blocks).toMatchObject([
       { input: { initialMessage: literal('Go') } },
+      { id: 'start-backend' },
+      { id: 'start-backend-with-source' },
       { input: { agentTarget: literal(shared) } },
       { input: { instructions: literal('Go') } },
       { repetition: { items: literal([{ name: 'mine' }, { name: 'codex', agentTarget: shared }]) } },

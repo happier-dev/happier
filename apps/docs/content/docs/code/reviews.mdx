@@ -27,9 +27,12 @@ Open the review start flow from [Work](/sessions/work) or the selected
 [changes](/code/diffs). Check the subject before starting: a captured Session
 or turn comparison is different from the worktree's current changes.
 
-In 0.3 development, **Pending changes** reviews everything not committed yet:
-staged, unstaged and new files, whichever reviewer you choose. **Staged changes**
-reviews only what you staged.
+In 0.3 development, **Pending changes** selects staged, unstaged and new
+files. **Staged changes** selects only what you staged. Some reviewers can't
+run on every selection. When comparing with a commit, you or an Agent
+working in the open Start sheet can fill in the base commit. Make the first Git
+commit before reviewing committed changes on the current branch. You can review
+pending changes or the whole repository before the first commit.
 
 If Review Start asks for repository access on a GitLab merge request, choose
 **Choose account** and select the GitLab account that can access the checkout.
@@ -38,9 +41,10 @@ to find merge requests and issues in PRs & Issues. If the checkout is still
 missing, reopen the Project and try again.
 
 When the selected Project Source has a Team audience, Review Start previews who
-will receive the Review. An Agent or integration can request the same preview for
-that Project Source through [Host Actions](/plugins/api/host-actions). Starting the
-Review applies the Home’s current sharing policy.
+will receive the Review. In 0.3 development builds, an Agent, API token, or
+connected assistant can request the same preview through Host Actions when it
+has the Action grant and can access the Project Source. Starting the Review
+applies the Home’s current sharing policy. See [Host Actions](/plugins/api/host-actions).
 
 In **Who**, choose the reviewers and their model, role and connection where
 offered. In development builds, you can also choose a saved Session Preset or
@@ -75,20 +79,62 @@ selections and comparisons requiring a different checkout.
 
 Leave transcript input off for a code-only review. When offered, explicitly
 include the source Session's transcript to let the reviewer check claims made
-there alongside the code. You need access to that Session. Partial transcript
-coverage stays partial. The transcript becomes ordinary reviewer input and may
-be retained like the rest of the prompt or first message.
+there alongside the code. You need access to that Session. A reviewer who
+receives only part of the transcript can finish with partial coverage. That
+coverage stays visible when you reopen the Review. A new round uses the same
+source transcript from the original run. The transcript becomes ordinary reviewer input and may be
+retained like the rest of the prompt or first message.
 
-Choose **Report only** or **Fix in this session**, and enable **Walk me through it**
-if you want an explanation alongside the findings. When none of the engines can
+Under **Then**, choose what follows the review. **Report findings** changes nothing.
+**Fix accepted findings** has this session fix what is accepted, once.
+**Fix confirmed issues and review again** has this session fix what is confirmed and
+starts another round, until nothing is left, a fix changes nothing, or the correction
+limit is reached. It needs at least one reviewer that isn't a person.
+At the limit the Review shows what is still open: press **Another round** for one
+more correction and review, or **Hand over** to give the open findings to another agent.
+**Stop** ends the loop at any time.
+
+Enable **Walk me through it** if you want an explanation alongside the findings. When none of the engines can
 write one, the review starts without it and the form says so. Engine-specific options stay
-with that reviewer. Every paid DeepSec start asks you to acknowledge its cost;
-Happier does not calculate an estimate or save the consent as a preference. See the
+with that reviewer. An empty option can show what the reviewer uses by default. Some
+options depend on which Agent runs the reviewer. You can edit engine options in a
+Workflow’s Review step and before starting another round from that Workflow.
+On this device, a new Review in the same Project opens with the last accepted options
+for each reviewer engine and profile, with empty secret fields.
+Choose **Use defaults** to clear a reviewer's options. If multiple reviewers use the
+same engine and profile, the last reviewer's options are remembered.
+When a reviewer offers a count, choose **Advanced** → **Count** before
+starting to see how many files or slices it will process. Counting makes no paid
+calls. Choose **Stop count** or close the form to stop counting.
+For DeepSec and Clawpatch, **Can use** lets you count from your own Session
+on a shared Machine when the Machine has prepared a separate user for you.
+A whole-repository DeepSec audit can take a long time and incur significant
+model costs. See the
 [DeepSec guide](/agents/deepsec) for model-access restrictions.
 
 To reuse these steps, open **Advanced** and choose **Save as workflow**. Review
 and edit the unsaved workflow, then save it in the editor. Opening this copy
 does not start a Review.
+
+## Set a Review habit
+
+In 0.3 development, go to **Reviews** and choose **Review my changes** to set
+up a habit for your Account. To set it for one Session, open the Session’s
+**Info**, choose **Triggers**, then **Review my changes**. Pick a reviewer and
+choose **Each turn**, **Each commit**, or **Off**. To edit a saved Account habit,
+open **Workflows** → **Review and converge** → **When** and select its trigger.
+
+**Each turn** uses the triggering turn’s comparison if it contains files. It
+uses pending changes if that comparison is empty and incomplete. A complete
+comparison with no changes starts no review.
+
+**Each commit** reviews the last commit added to the Session checkout’s Git
+reflog during a turn that used tools, compared with its first parent. This
+includes commits, amends, and merge commits made through the terminal or the
+Commit Action. During a tool-using turn, a commit another writer makes in the
+same Session checkout may trigger an extra Review. Checking out another branch
+afterwards keeps the recorded commit. A checkout, reset, pull, or commit in
+another linked checkout does not trigger a review on its own.
 
 ## Set pull request review rules
 
@@ -119,6 +165,8 @@ in the pull request but leave the review scope. When you publish a verdict,
 findings below `inlineThreshold` go in its summary. The supported thresholds
 are `blocker`, `high`, `medium`, `low`, and `nit`.
 
+A GitLab Review follows the merge request head from its triggering event. If the event arrived before GitLab recorded the diff version, Review preparation can recover that exact version from GitLab's history. A newer push cannot take its place.
+
 For GitLab merge requests, `skipDrafts` uses the draft state in the webhook.
 A repository `authorKinds` rule can match `bot` when the merge request response
 explicitly identifies its author as a bot. Other GitLab authors are reported as
@@ -138,7 +186,14 @@ push clears the note until the workflow judges the new head.
 Open **Reviews** to return to retained Reviews. Read each reviewer's completion
 and coverage as well as the finding count: zero findings means a clean review
 only when analysis completed. Failed or incomplete analysis can still supply
-useful findings. An unsupported or missing result is not a clean result.
+useful findings. If a reviewer reaches its output limit, Happier can keep the
+findings it finished and mark the result partial. This applies to reviewers
+running in a Session and in the background. An unsupported or
+missing result is not a clean result.
+
+Findings already shown in a Session transcript remain readable if Happier
+can’t load the Review summary from its Home. When **Retry** appears, use it to
+load the summary again.
 
 On a pull request Review, **Changes** counts the files you marked Viewed on the
 forge, such as "3 of 9 viewed". **Hide viewed** removes those files from the
@@ -156,23 +211,62 @@ Its relation to the selected changes comes from captured code evidence.
 Insufficient or conflicting evidence stays unknown. A **Seen before** link or
 an older Review does not prove that the issue predates the change.
 
+In a Session transcript, use **Find** to jump to a file and line shown on a
+compact Review card.
+
 When a completed round has reviewer scores, the Review shows one quality score
 under its verdict, such as "Quality 3/5 · Lowest of 3 reviewers". **Show all**
-lists each reviewer's score and reason. In **Settings → Source control → Walkthroughs**,
+lists each reviewer's score and reason. In **Settings → Reviews**,
 choose the lowest score or the median. When the median falls between two whole
 numbers, the displayed score uses the lower one. Partial rounds retain the
 individual reviewer evidence and have no combined score.
 
-In 0.3 development, open a finding to read each Double-check reviewer's
-suggestion and reason. A suggestion to ignore a finding leaves it under
-**Needs decision**. Use **Implement fix** to select findings for Apply, or
-**Ignore** to dismiss them. You can return to the Review later to read the
-suggestions alongside your decisions.
+In 0.3 development, a Double-check step with multiple checkers can **Share
+the findings**. Each finding goes to one checker. If that checker fails, its
+findings are left unchecked. By default, **Each checks everything**.
 
-Choose **Implement fix**, **Ignore**, **Decide later** or **Ask for clarification**
-for a finding. A reviewer's verdict and its native evidence remain separate
+In 0.3 development, the findings list shows **Checker: fix**,
+**Checker: ignore**, or **Checkers differ** once a Double-check reviewer
+saves a suggestion. The **Checkers say ignore** filter shows the findings
+where every saved suggestion says to ignore. Use **Select all** and **Ignore**
+to dismiss the filtered findings together.
+
+Open a finding to read each reviewer's reason. A reviewer can flag a
+duplicate and link to the other finding, say the problem is already fixed,
+or explain why a real problem needs a smaller fix. Reviewers' suggestions
+stay alongside your decisions.
+
+Choose **Fix it**, **Leave it**, **Later** or **Ask for clarification** for a
+finding, or press **One by one** to go through the undecided findings one at a
+time, blockers first. Your decisions are kept as you make them, and at the end
+you can change the one message that asks for the fixes you chose. A reviewer's verdict and its native evidence remain separate
 from your decision. [Manual review comments](/code/review-comments) still let
 you annotate exact lines and send selected notes to an Agent.
+
+In 0.3 development builds, a signed-in standalone MCP client can name a Review
+and use `review_apply` with `destination: prompt` to turn accepted findings
+into a prompt. Preparing the prompt sends nothing to a Session.
+
+When you implement accepted findings, the destination picker offers **Have
+another agent check the fix** alongside **New session**. The first time it is
+off. Happier remembers your last choice on this device. A Review of committed
+changes with accepted findings in several folders also offers **One session
+per folder**. Split work runs in separate worktrees. A single Session uses
+the Project checkout, including for a **Pending changes** Review.
+
+Turning on the check or choosing one Session per folder starts the
+**Implement the findings** Workflow. If you choose neither, **New session**
+opens a regular Session. For the Workflow, choose the Agent, model and account
+for the work and, if enabled, for the check. The independent checker reads the
+commit or working-tree snapshot captured when the check starts. It reopens a
+resolved finding if the problem remains, with a reason.
+A round shows **Fixed, checked** when the saved confirmation matches both its
+comparison and the current finding version. Other suggestions remain advice.
+In the round that first reported the finding, **Fixed in …** shows the recorded
+fix commit.
+Follow the Workflow from the Review’s **Runs** tab to see its Sessions.
+
+If the selected checker cannot be kept read-only, Start asks you to choose another Agent before any implementation begins.
 
 ## Import a saved review
 
@@ -197,10 +291,20 @@ ones aren't offered. A round that was stopped or failed can still publish the
 findings it saved. You only need to write a summary when you comment or request changes
 without any checked finding.
 
-A comment that isn't about a line in the current change, for example one on an
-earlier commit, is still published. It goes into the review summary with its
-file and line, or onto the whole pull request when you publish without a
-verdict. The Publish step names these comments before you send anything.
+The step says which of your forge accounts it posts with. On the pull request's
+page, the Review card counts the findings that aren't posted yet, also when you
+come back later.
+
+If a push arrives before a comments-only publication reaches GitLab or Azure
+DevOps, inline comments can still land on the reviewed comparison. GitLab needs
+the exact diff version, and Azure DevOps needs the exact iteration. If that
+comparison is unavailable or a comment cannot be placed on it, the attempt is
+refused. Bitbucket requires the pull request to stay on the reviewed revision.
+
+When you publish against the current comparison, a finding without a line there
+goes into the review summary with its file and line, or onto the whole pull
+request when you publish without a verdict. The Publish step names these
+comments before you send anything.
 
 On GitHub, GitLab, Azure DevOps and Bitbucket, a finding that was found again in
 a later round is posted in the thread of its first comment, when you published
@@ -208,7 +312,8 @@ that comment from the same Happier Account. Without such a thread it is posted
 like any other comment. Threads are never resolved for you.
 
 A comment you already published says **already published** and isn't checked
-again.
+again. If a retry is skipped because the pull request changed, the Publish
+sheet still shows what the earlier attempt confirmed on the forge.
 
 In the development GitHub and GitLab Publish controls, preview the verdict and
 expand the Walkthrough before you approve the write with your connected forge
@@ -230,7 +335,17 @@ To approve or request changes, its publish step asks you first, and your yes
 sends that verdict. If you set that step's Action to **Allowed** for Agents, your
 own Workflow sends it without asking.
 GitHub's **Submit a pending review** asks by default too, but if you turn that
-question off, it submits the verdict set in the Workflow.
+question off, it submits the verdict set in the Workflow. A personal API token
+or connected assistant cannot approve a pull request or request changes with the
+publish Action. With **Submit a pending review** it asks you first, even when you
+picked that Action for the token.
+
+In development, a personal API token can publish selected comments from one
+Review using the matching forge publish Action on your own connected computer.
+The token needs that Action in its grant and must allow all targets. You need
+Edit access to the Review, and the Action uses your connected forge account.
+With your usual Happier sign-in, you can also publish comments attached only
+to a workspace.
 
 In development, choose **Review new commits** to review the changes between
 the previous round’s captured head and the verified head when the new round
@@ -284,17 +399,34 @@ whose session is still there continues it. One that ended, or whose session
 can't be opened again, starts fresh, and its row says so before you start.
 A round of a pull request reads what is pushed to it. Before you start, the
 dialog says when the folder has commits or changes that aren't pushed yet.
+Some review tools carry an identifier for the specific finding. In 0.3
+development, a unique identifier from the same reviewer keeps the finding and
+its earlier decision together when the tool changes its wording.
+
 The reviewers see the earlier findings and name the one they found again, so it
 stays one finding however they word it, and one you ignored stays ignored. When
 a reviewer words it differently, the finding says so and keeps the new words in
 its conversation. A fix an agent recorded is open again when the finding is
 found again. One you marked fixed yourself stays fixed, says **Still there** and
 offers **Reopen**.
+A finding can say **On lines these changes didn't touch**. That is about its lines
+only: the changes may still have caused it. When a list holds such a finding, the
+ones on changed lines say **On lines these changes touched**. When Happier can't
+tell, a finding says neither.
+
+While clawpatch or DeepSec works, the Review shows how far that tool says it is,
+for example **Part 3 of 12**. Other reviewers only say that they are running.
+
+A finished Hunt also lists what its earlier runs left open and it didn't report
+again, under **Still open from earlier runs**. Not reported again doesn't mean
+fixed. Open one to decide it in the Review that found it.
+
 An earlier round's run that was still waiting for you is stopped and leaves
 **Needs you** and the Inbox; the Review keeps it under **Runs**.
 Open a finding to ask its reviewer about it, also after the round has finished
-and when the Review was started from a pull request. Your question and the
-answer stay with the finding for everyone who can open the Review. A reviewer
+and when the Review was started from a pull request. The question appears in
+the thread while you wait for the reviewer. Your question and the answer stay
+with the finding for everyone who can open the Review. A reviewer
 that ran in the background answers the person it ran for. When a reviewer can't
 be reached or continued, or its run ends without an answer, the finding says so.
 Optional
@@ -303,8 +435,9 @@ native slice state outside the repository. [roborev](/agents/roborev)
 preserves native member attribution and stops its per-run daemon when finished
 or cancelled. Neither plugin owns your finding decisions.
 
-Each reviewer's row in **New round** also lets you pick another Agent or model.
-A reviewer you change starts fresh; the others go on as before. When a reviewer
+**New round** recognizes saved reviewers when the current engine inventory
+uses an equivalent engine ID. Each reviewer's row also lets you pick another
+Agent or model. A reviewer you change starts fresh; the others go on as before. When a reviewer
 stopped on a usage limit, a sign-in problem or its model, the Review offers
 **Choose another model**, which opens the same choice. Agents and the CLI can
 make it with the `review.new_round` Action.

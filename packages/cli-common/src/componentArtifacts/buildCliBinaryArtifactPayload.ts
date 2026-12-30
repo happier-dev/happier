@@ -606,6 +606,7 @@ type CliBinaryArtifactCodeOptions = {
   target?: BinaryTarget;
   externals?: string[];
   runCommand?: RunCommand;
+  controllerBuildOrigin?: 'official';
 };
 
 /** How an installed CLI names its entry points: always the one build in `package-dist`. */
@@ -662,6 +663,7 @@ export async function stageCliBinaryArtifactCodePayload({
   externals = [],
   runCommand = execOrThrow,
   recordCodeInputs = false,
+  controllerBuildOrigin,
 }: CliBinaryArtifactCodeOptions & { recordCodeInputs?: boolean }): Promise<{
   code: CliBinaryArtifactCodePayload;
   codeInputFiles?: string[];
@@ -727,6 +729,16 @@ export async function stageCliBinaryArtifactCodePayload({
       chunkDir: CLI_NATIVE_CHUNK_DIR,
       pluginPrefix: (name) => `node_modules/${name}`,
     });
+    // Give these existing dynamic imports stable entry files in the same split
+    // graph so the release verifier can run their packed implementations.
+    for (const [name, source] of Object.entries({
+      'archiveExtraction': 'packages/release-runtime/src/archiveExtraction.ts',
+      'workflowDocumentV1': 'packages/protocol/src/workflows/workflowDocumentV1.ts',
+      'pushNotifications': 'apps/cli/src/api/pushNotifications.ts',
+    })) {
+      const sourcePath = join(repoRoot, source);
+      if (existsSync(sourcePath)) entries[`package-dist/runtime/${name}`] = sourcePath;
+    }
     const mergedExternals = [
       ...new Set([
         ...CLI_RUNTIME_EXTERNAL_PACKAGES,
@@ -753,7 +765,10 @@ export async function stageCliBinaryArtifactCodePayload({
       chunkNames: `${CLI_NATIVE_CHUNK_DIR}/[name]-[hash]`,
       logLevel: 'silent',
       banner: { js: SOURCE_RUNTIME_COMMONJS_BANNER },
-      define: SOURCE_RUNTIME_COMMONJS_DEFINE,
+      define: {
+        ...SOURCE_RUNTIME_COMMONJS_DEFINE,
+        ...(controllerBuildOrigin && { __HAPPIER_CONTROLLER_BUILD_ORIGIN__: JSON.stringify(controllerBuildOrigin) }),
+      },
       plugins: [
         ...(daemonProjectionRoot ? [createCliSourceProjectionResolver({ projectionRoot: daemonProjectionRoot })] : []),
         privatePluginEntryResolver,
@@ -1128,7 +1143,8 @@ export async function buildCliBinaryArtifactSupportPayload({
       'utf8',
     );
   }
-  await finalizeRuntimeArtifactPayload(payloadDir, target);
+  // Only a complete CLI payload includes the standalone Node executable.
+  await finalizeRuntimeArtifactPayload(payloadDir, target, { omitSharpMusl: preserveCompilePayloadAssets });
   const supportHash = createHash('sha256');
   for (const name of ['node_modules', 'tools']) {
     hashRequiredSupportInputPath({
@@ -1184,6 +1200,7 @@ export async function buildCliBinaryArtifactPayload({
   includeIrohNativeReleaseEvidence = false,
   dependencyRootDir = repoRoot,
   recordCodeInputs = false,
+  controllerBuildOrigin,
 }: {
   repoRoot: string;
   payloadDir: string;
@@ -1199,11 +1216,12 @@ export async function buildCliBinaryArtifactPayload({
   /** Installed packages resolve under this root (default: repoRoot). */
   dependencyRootDir?: string;
   recordCodeInputs?: boolean;
+  controllerBuildOrigin?: 'official';
 }): Promise<{ executableName: string; entrypoint: string; identity: string; codeInputFiles?: string[] }> {
   assertCliNativeRuntimeTargetMatchesHost(target, commandProbe);
   await rm(payloadDir, { recursive: true, force: true });
   await mkdir(payloadDir, { recursive: true });
-  const { code, codeInputFiles } = await stageCliBinaryArtifactCodePayload({ repoRoot, payloadDir, target, externals, runCommand, recordCodeInputs });
+  const { code, codeInputFiles } = await stageCliBinaryArtifactCodePayload({ repoRoot, payloadDir, target, externals, runCommand, recordCodeInputs, controllerBuildOrigin });
   await compileBinary({ repoRoot, target, outfile: join(payloadDir, code.executableName), runCommand });
   const support = await buildCliBinaryArtifactSupportPayload({
     repoRoot,

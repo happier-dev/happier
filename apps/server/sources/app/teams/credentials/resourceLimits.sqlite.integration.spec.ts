@@ -1,9 +1,11 @@
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
-import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import {
     createQualifiedConnectedAccountIdentityDigest,
     createQualifiedConnectedAccountServiceDigest,
@@ -17,9 +19,11 @@ import {
     evaluateTeamCredentialUsageAdmissionLimitsForResourcesInTx,
     evaluateTeamCredentialUsageAdmissionLimitsInTx,
 } from './teamCredentialUsageLimits';
+import { registerTeamCredentialResourceRoutes } from './registerTeamCredentialResourceRoutes';
 import { admitTeamCredentialUsageInTx } from './teamCredentialUsageAdmission';
 import { readTeamCredentialCatalogInTx } from './resourceRead';
 import { updateTeamCredentialResourceInTx } from './resourceUpdate';
+import { recordUsageEvent } from '@/app/usage/usageWriteService';
 
 const TEST_AUTHENTICATION = {
     env: process.env,
@@ -28,10 +32,10 @@ const TEST_AUTHENTICATION = {
 } as const;
 
 describe('Team credential usage-limit administration', () => {
-    let harness: LightSqliteHarness;
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'team-resource-limits-' });
+        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'team-resource-limits-', initEncrypt: true });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
@@ -147,6 +151,34 @@ describe('Team credential usage-limit administration', () => {
         // Sessions and their attached Runs, whose Agent observations are
         // complete; detached Runs and the external API cannot admit it.
         const f = await fixture({ sessionUsePolicy: 'team_context_required' });
+        const service = { pluginId: 'limit.fixture', localId: 'credential' };
+        const account = { service, accountId: 'limit-source' };
+        const credential = await db.serviceAccountToken.create({ data: {
+            accountId: f.custodian.id,
+            servicePluginId: service.pluginId,
+            serviceLocalId: service.localId,
+            qualifiedServiceDigest: createQualifiedConnectedAccountServiceDigest(service),
+            connectedAccountId: account.accountId,
+            qualifiedIdentityDigest: createQualifiedConnectedAccountIdentityDigest(account),
+            authenticationModeId: 'api-key',
+            token: Buffer.from('limit-source-fixture'),
+            metadata: { credentialRevision: 'csr_limit_source' },
+        } });
+        const broker = await db.machine.create({ data: {
+            id: 'limit-source-broker',
+            accountId: f.custodian.id,
+            metadata: '{}',
+            kind: 'persistent',
+            operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        await db.teamCredentialResource.update({ where: { id: f.resource.id }, data: {
+            brokerMachineId: broker.id,
+            sourceBindingJson: JSON.stringify({
+                v: 1, kind: 'connected_account', target: { kind: 'account', account },
+                credentialIncarnation: credential.id,
+            }),
+        } });
         const created = await inTx((tx) => upsertTeamCredentialUsageLimitInTx(tx, {
             actorAccountId: f.manager.id,
             authentication: TEST_AUTHENTICATION,
@@ -213,10 +245,6 @@ describe('Team credential usage-limit administration', () => {
         await expect(db.teamCredentialResource.findUniqueOrThrow({ where: { id: f.resource.id } }))
             .resolves.toMatchObject({ sessionUsePolicy: 'team_context_required', revision: created.revision });
 
-        // Once the manager disables the ceiling nothing claims to cover those
-        // routes, so the ceiling no longer refuses the change. (This fixture's
-        // placeholder source is refused later by the placement owner, which
-        // is not what this case is about.)
         const disabled = await inTx((tx) => upsertTeamCredentialUsageLimitInTx(tx, {
             actorAccountId: f.manager.id,
             authentication: TEST_AUTHENTICATION,
@@ -230,11 +258,84 @@ describe('Team credential usage-limit administration', () => {
             },
         }));
         if (!disabled.ok) throw new Error(`expected the limit to be disabled, received ${disabled.error}`);
-        await expect(inTx((tx) => updateTeamCredentialResourceInTx(tx, {
+        const saved = await inTx((tx) => updateTeamCredentialResourceInTx(tx, {
             actorAccountId: f.manager.id,
             authentication: TEST_AUTHENTICATION,
             patch: { resourceId: f.resource.id, expectedRevision: disabled.revision, sessionUsePolicy: 'personal_allowed' },
-        }))).resolves.not.toEqual({ ok: false, error: 'token_limit_unavailable' });
+        }));
+        expect(saved).toMatchObject({ ok: true });
+        if (!saved.ok) throw new Error(`expected the Session policy to be saved, received ${saved.error}`);
+        const requestLimit = await inTx((tx) => upsertTeamCredentialUsageLimitInTx(tx, {
+            actorAccountId: f.manager.id,
+            authentication: TEST_AUTHENTICATION,
+            body: {
+                resourceId: f.resource.id,
+                expectedRevision: saved.revision,
+                limit: { subjectKind: 'resource', subjectId: '', period: 'day', metric: 'inference_requests', maximum: '3', enabled: true },
+            },
+        }));
+        expect(requestLimit).toMatchObject({ ok: true });
+        if (!requestLimit.ok) throw new Error(`expected the request limit to be created, received ${requestLimit.error}`);
+
+        await withAuthenticatedTestApp(registerTeamCredentialResourceRoutes, async (app) => {
+            const headers = { 'x-test-user-id': f.manager.id };
+            const list = () => app.inject({
+                method: 'POST', url: '/v1/teams/credential-resources/limits/list', headers,
+                payload: { resourceId: f.resource.id },
+            });
+            const listed = await list();
+            expect(listed.statusCode, listed.body).toBe(200);
+            expect(listed.json().limits).toMatchObject(expect.arrayContaining([
+                expect.objectContaining({ id: disabled.limit.id, enabled: false, metric: 'total_tokens' }),
+                expect.objectContaining({ id: requestLimit.limit.id, enabled: true, metric: 'inference_requests' }),
+            ]));
+
+            const deleted = await app.inject({
+                method: 'POST', url: '/v1/teams/credential-resources/limits/delete', headers,
+                payload: { resourceId: f.resource.id, expectedRevision: requestLimit.revision, limitId: disabled.limit.id },
+            });
+            expect(deleted.statusCode, deleted.body).toBe(200);
+            expect((await list()).json().limits).toMatchObject([{ id: requestLimit.limit.id }]);
+        });
+    });
+
+    it('refuses to restore brokerage through the audience Action while an enabled token limit cannot cover personal use', async () => {
+        const f = await fixture({ sessionUsePolicy: 'team_context_required' });
+        const broker = await db.machine.create({ data: {
+            id: 'audience-limit-broker', accountId: f.custodian.id, metadata: '{}', kind: 'persistent',
+            operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        await db.teamCredentialResource.update({ where: { id: f.resource.id }, data: { brokerMachineId: broker.id } });
+        const limit = await db.teamCredentialUsageLimit.create({ data: {
+            resourceId: f.resource.id, subjectKind: 'resource', subjectId: '', period: 'day',
+            metric: 'total_tokens', maximum: '10', enabled: true,
+        } });
+        await withAuthenticatedTestApp(registerTeamCredentialResourceRoutes, async app => {
+            const headers = { 'x-test-user-id': f.manager.id };
+            const audienceUrl = homeDomainActionPathForMethod('teams.credentials.audience.set', 'POST');
+            const updateUrl = homeDomainActionPathForMethod('teams.credentials.update', 'POST');
+            const setAudience = (expectedRevision: number, allMembersAllowedRoutes: ['brokered'] | null) => app.inject({
+                method: 'POST', url: audienceUrl, headers,
+                payload: { resourceId: f.resource.id, expectedRevision, allMembersAllowedRoutes, groupGrants: [], memberGrants: [] },
+            });
+            const withdrawn = await setAudience(f.resource.revision, null);
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            const withdrawalRevision = withdrawn.json().revision;
+            const personal = await app.inject({
+                method: 'POST', url: updateUrl, headers,
+                payload: { resourceId: f.resource.id, expectedRevision: withdrawalRevision, sessionUsePolicy: 'personal_allowed' },
+            });
+            expect(personal.statusCode, personal.body).toBe(200);
+            const personalRevision = personal.json().revision;
+            const restore = await setAudience(personalRevision, ['brokered']);
+            expect(restore.statusCode, restore.body).toBe(400);
+            expect(restore.json()).toEqual({ error: 'token_limit_unavailable' });
+            await expect(db.teamCredentialResource.findUniqueOrThrow({ where: { id: f.resource.id } }))
+                .resolves.toMatchObject({ revision: personalRevision, allMembersDeliveryMode: null, sessionUsePolicy: 'personal_allowed' });
+            await expect(db.teamCredentialUsageLimit.findUniqueOrThrow({ where: { id: limit.id } }))
+                .resolves.toMatchObject({ enabled: true, maximum: '10' });
+        });
     });
 
     it('keeps a personal-use resource request-count-only because detached Runs and the external API cannot report tokens', async () => {
@@ -658,6 +759,51 @@ describe('Team credential usage-limit administration', () => {
         expect(many.factQueryCount).toBe(one.factQueryCount);
         expect(many.factQueryCount).toBeLessThanOrEqual(10);
         expect(many.result.page.resources.every((resource) => resource.usageLimit?.remaining === '0')).toBe(true);
+    });
+
+    it('rebuilds the Group request count from the Group recorded on each admission', async () => {
+        const f = await fixture();
+        const startedAt = Date.parse('2026-09-07T10:00:00Z');
+        const session = await db.session.create({ data: {
+            accountId: f.member.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain',
+        } });
+        const turnId = 'group-limit-enabled-during-turn';
+        await db.sessionTurn.create({ data: {
+            sessionId: session.id, turnId, status: 'active', startedAt: BigInt(startedAt), updatedAt: BigInt(startedAt),
+            usageActorAccountId: f.member.id, teamCredentialResourceId: f.resource.id, credentialDeliveryMode: 'brokered',
+        } });
+        const limit = await db.teamCredentialUsageLimit.create({ data: {
+            resourceId: f.resource.id, subjectKind: 'team_group', subjectId: f.currentGroup.id,
+            period: 'day', metric: 'inference_requests', maximum: '2', enabled: false,
+            createdAt: new Date(startedAt - 1000),
+        } });
+        const admit = (requestId: string, offsetMs: number) => inTx(tx => admitTeamCredentialUsageInTx(tx, {
+            storageAccountId: f.member.id, sessionId: session.id, turnId,
+            observedAt: new Date(startedAt + offsetMs), requestId, modelId: 'claude-sonnet',
+            usageRoute: 'agent_runtime_session_turn',
+            authority: {
+                kind: 'teamCredentialAdmission', requestingAccountId: f.member.id, resourceId: f.resource.id,
+                externalApiKeyId: null, sourceCredentialId: null, workerMachineId: 'worker-machine',
+                brokerMachineId: 'broker-machine', deliveryMode: 'brokered', executionRunId: null,
+            },
+        }), { isolationLevel: 'ReadCommitted' });
+        await expect(admit('before-group-ceiling', 1)).resolves.toMatchObject({ ok: true, budgetGroupIds: [] });
+        await db.teamCredentialUsageLimit.update({ where: { id: limit.id }, data: { enabled: true } });
+        await expect(admit('after-group-ceiling', 2)).resolves.toMatchObject({ ok: true, budgetGroupIds: [f.currentGroup.id] });
+
+        const readCount = () => inTx(tx => evaluateTeamCredentialUsageAdmissionLimitsInTx(tx, {
+            resourceId: f.resource.id, actorAccountId: f.member.id, now: new Date(startedAt + 5),
+        }));
+        await expect(readCount()).resolves.toMatchObject({ ok: true, applied: [{ limitId: limit.id, recorded: 1 }] });
+        await expect(recordUsageEvent(f.member.id, {
+            sessionId: session.id, turnId, observedAt: startedAt + 3, agentId: 'claude', backendMode: 'remote',
+            modelId: 'claude-sonnet', projectKey: null, workspaceId: null, machineId: 'worker-machine',
+            source: 'claude_sdk', scope: 'turn_delta', externalKey: 'group-ceiling-terminal', isCumulative: false,
+            tokens: { input: 8, output: 4, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 },
+            cost: { reportedUsd: 0.11, estimatedUsd: null, currency: 'USD', costSource: 'provider_reported' },
+        })).resolves.toMatchObject({ ok: true });
+        await expect.soft(readCount()).resolves.toMatchObject({ ok: true, applied: [{ limitId: limit.id, recorded: 1 }] });
+        await expect(admit('next-request-under-ceiling', 4)).resolves.toMatchObject({ ok: true, budgetGroupIds: [f.currentGroup.id] });
     });
 
     it('stops applying an archived Group budget to future admissions while preserving history for restore', async () => {

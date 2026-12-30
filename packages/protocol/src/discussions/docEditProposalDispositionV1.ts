@@ -1,5 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { DocPassageRefV1Schema } from '../artifacts/artifactCollaborationV1.js';
 import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import { DiscussionAccountIdSchema } from './references.js';
 
@@ -11,7 +12,13 @@ export const DocEditProposalDispositionV1Schema = lazyZodSchema(() => {
   });
   return z.discriminatedUnion('state', [
     z.strictObject({ state: z.literal('open') }),
-    z.strictObject({ state: z.literal('accepted'), acceptedRevision: ArtifactRevisionV1Schema, decidedBy }),
+    z.strictObject({
+      state: z.literal('accepted'),
+      acceptedRevision: ArtifactRevisionV1Schema,
+      // Set only when the server prepared the edit from plain content.
+      acceptedRange: z.optional(DocPassageRefV1Schema.shape.range),
+      decidedBy,
+    }),
     z.strictObject({ state: z.literal('declined'), decidedBy }),
   ]);
 });

@@ -143,6 +143,8 @@ export type AgentAcpRuntimeExtensions = Readonly<{
   /** This connection carries secrets in request results. Raw ACP diagnostics must omit its transport bytes. */
   requestResultsContainSecrets?: true;
   requests?: Readonly<Record<string, AgentAcpRequestExtension>>;
+  /** Registered requests that await a person and can be presented again after ACP runner adoption. */
+  interactiveRequestMethods?: readonly string[];
   notifications?: Readonly<Record<string, AgentAcpNotificationExtension>>;
 }>;
 
@@ -150,6 +152,15 @@ export type AgentAcpRuntimeOptions = Readonly<{
   transport: PluginAgentAcpTransport;
   /** Native argv flag whose following operand is the admitted skills plugin directory. */
   skillsPluginDirectoryFlag?: string;
+  /** The selected model is supplied by the native launch. Only the peer's readback confirms it. */
+  launchModel?: Readonly<{
+    id: string;
+    prepareReadback(launch: Readonly<{
+      environment: Readonly<Record<string, string | undefined>>;
+      resumeProviderSessionId?: string;
+      signal: AbortSignal;
+    }>): Promise<(providerSessionId: string) => Promise<string | null>>;
+  }>;
   /** Project the native transcript address from the exact process launch, before publishing its native ID. */
   prepareExternalTranscriptSource?: (launch: Readonly<{
     cwd: string;
@@ -378,7 +389,12 @@ export type AgentAcpRuntimeDefinition = Readonly<{
     projectAutomaticRefusalMeta?(): Readonly<Record<string, string>>;
     /** Identify a native plan review and project its plan. The host retains the exact ACP choices. */
     projectPlanReview?(request: Readonly<{
-      toolCall: Readonly<{ title?: string | null; content?: readonly unknown[] | null }>;
+      toolCall: Readonly<{
+        toolCallId?: string | null;
+        kind?: string | null;
+        title?: string | null;
+        content?: readonly unknown[] | null;
+      }>;
       options: readonly Readonly<{ optionId: string; kind: string }>[];
     }>): Readonly<{ plan?: string }> | null;
   }>;
@@ -402,6 +418,8 @@ export type AgentAcpRuntimeDefinition = Readonly<{
     AgentPermissionIntent,
     string | readonly string[] | null
   >>>;
+  /** A Plan mode that restores its previous mode on approval. Supply a fallback when the saved permission selects Plan itself. */
+  planModeEntry?: Readonly<{ modeId: string; restoreFallbackModeId: string }>;
   permissionModeArgv?: Readonly<{
     flag: string;
     map: Readonly<Partial<Record<AgentPermissionIntent, string | null>>>;
@@ -444,9 +462,32 @@ export type AgentAcpRuntimeDefinition = Readonly<{
       providerSessionId: string | null;
       turnText?: string;
       stopReason?: string;
+      /** At least one chunk in the final segment carried a native message identifier. */
+      hasNativeMessageId?: boolean;
+      /** The host attributed a successful native tool result to this turn. */
+      hasCompletedTool?: boolean;
+      /** The host is running this turn on an Execution Run and owns its empty-answer decision. */
+      isExecutionRun?: boolean;
     }>): PluginDiagnosticData | null;
-    /** Recognize one native error chunk that the host consumes as a failure when it is the entire final assistant segment of an end_turn answer. */
-    projectOutputFailureNotice?(text: string): PluginDiagnosticData | null;
+    /**
+     * Recognize one assistant chunk without a native message identifier as the Agent program's own notice.
+     * The host keeps it out of the answer and shows it as a separate message in a Session.
+     */
+    isOutputNotice?(text: string): boolean;
+    /** Recognize a native assistant update that belongs to the program's private bookkeeping. */
+    isInternalAssistantUpdate?(update: unknown): boolean;
+    /**
+     * Recognize an output notice that interrupts the current tagged assistant message.
+     * The host withdraws that draft only when a different tagged message begins in the same segment.
+     */
+    isInterruptedOutputNotice?(text: string): boolean;
+    /** Recognize one native error chunk that the host consumes as a failure when it is the final chunk of an end_turn answer. */
+    projectOutputFailureNotice?(text: string, chunk?: Readonly<{
+      providerSessionId: string | null;
+      hasNativeMessageId: boolean;
+      /** The host has accumulated no assistant text in the current segment before this chunk. */
+      startsAssistantSegment?: boolean;
+    }>): PluginDiagnosticData | null;
     /**
      * Interpret native terminal evidence (request error data, a prompt response's stop reason and
      * `_meta`); null keeps the host default. `providerSessionId` as for `projectOutputDiagnostic`.
@@ -454,10 +495,20 @@ export type AgentAcpRuntimeDefinition = Readonly<{
     projectTerminalEvidence?(evidence: AgentAcpTerminalEvidence, turn?: Readonly<{ providerSessionId: string | null }>): PluginDiagnosticData | null;
     /** Translate an Agent extension to ACP v1; null leaves an unknown reason unclassified. */
     projectStopReason?(stopReason: string): 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled' | null;
+    /** Stop a native tool-launched child through the peer's own task identities. */
+    nativeChildStop?: Readonly<{
+      minimumAgentVersion: string;
+      request(input: Readonly<{
+        sessionId: string;
+        launchToolCallId: string;
+        requestExtension: AgentAcpHistorySession['requestExtension'];
+        signal?: AbortSignal;
+      }>): ReturnType<NonNullable<AgentSessionRuntime['controlNativeSubagent']>>;
+    }>;
     /** Extract an ACP message chunk's vendor-native launch ID, if any. */
     readMessageLaunchToolCallId?(update: unknown): string | null;
     /** Identify a native background reply in the notification envelope for session-scoped publication. */
-    readBackgroundReplyId?(notification: unknown): string | null;
+    readBackgroundReplyId?(notification: unknown, context?: Readonly<{ betweenPrompts: boolean }>): string | null;
     /** Identify the end of a reply named by `readBackgroundReplyId`, independently of the prompt RPC. */
     backgroundReplyCompletion?: Readonly<{
       methods: readonly string[];
@@ -528,6 +579,9 @@ export type AgentAcpRuntimeDefinition = Readonly<{
       fromMessage?: false;
       /** Standard fork/load codec with an additional vendor capability for selected-turn targets. */
       supportsNegotiatedTarget?(agentCapabilities: JsonValue): boolean;
+      /** Minimum version for an extension to honor a selected checkpoint. Tip forks are independent. */
+      minimumTargetAgentVersion?: string;
+      readRejection?(error: Readonly<{ code: number; data: unknown }>): 'source_unavailable' | 'target_unavailable' | null;
       buildParams(input: Readonly<{
         sourceProviderSessionId: string;
         sourceCwd: string;
@@ -557,7 +611,7 @@ export type AgentAcpRuntimeDefinition = Readonly<{
         nativeLaunch?: AgentNativeLaunchQualifier;
       }>): Promise<string>;
     }>;
-    /** Fork latest through a vendor process, then open the returned child over ACP. */
+    /** Fork through a vendor process, then open the returned child over ACP. */
     forkCommand?: Readonly<{
       childSessionMethod: 'load' | 'resume';
       buildArgs(sourceProviderSessionId: string): readonly string[];
@@ -574,6 +628,20 @@ export type AgentAcpRuntimeDefinition = Readonly<{
           method: string;
           buildParams(sourceProviderSessionId: string): JsonValue;
           isSourceUnavailable?(error: unknown, sourceProviderSessionId: string): boolean;
+          /** Resolve an exact checkpoint in the native store. Null refuses before the command starts. */
+          selectedTarget?: Readonly<{
+            minimumAgentVersion: string;
+            launchEnvironmentKeys: readonly string[];
+            prepare(input: Readonly<{
+              sourceProviderSessionId: string;
+              providerCheckpoint: AgentSessionProviderCheckpoint;
+              environment: Readonly<Record<string, string>>;
+              signal: AbortSignal;
+            }>): Promise<Readonly<{
+              params: Readonly<Record<string, JsonValue>>;
+              isUnavailable?(error: unknown): boolean;
+            }> | null>;
+          }>;
         }
     )>;
     createConversationRollback?(

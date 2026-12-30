@@ -1,3 +1,15 @@
+import { LOCAL_SERVICE_START_ACTION_ID_V1, ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentYamlV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
+import { updateWorkflowBlock, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { createWorkflowCoordinator } from '@/daemon/workflows/coordinator';
+import { createInMemoryWorkflowCoordinatorStore } from '@/daemon/workflows/workflowCoordinator.testkit';
+import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { validateWorkflowEditorDraft } from '../../../../../../../apps/ui/sources/sync/domains/workflows/workflowAuthoring';
+import { createWorkflowEditorDraft } from '../../../../../../../apps/ui/sources/sync/domains/workflows/workflowEditorDraft';
+import { trySetSuiteOutsideServices } from '../../../../../../../apps/ui/sources/sync/domains/workflows/workflowSuiteStartingState';
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -48,6 +60,7 @@ import { createProjectNativeToolchainIoForHost } from '@/plugins/runtime/invocat
 import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import { MANAGED_SERVICE_NUMERIC_CONTRACT } from '@/plugins/runtime/invocation/services/managedServiceSpecNormalization';
 import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
+import { getHostWorktreePortsOwner } from '@/workspaces/execution/worktreePorts';
 import { discoverLocalServiceRunTargets } from './runTargets';
 import { createProjectServiceDeclarationStarter } from './projectDeclarations';
 import { createLocalServicesDaemonRuntime } from '../runtime';
@@ -73,6 +86,7 @@ import { createWorkspaceSyncWorkerPreparation, prepareWorkspaceSyncBetween } fro
 import type { WorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { createActionExecutor, invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { deriveActionChildRequestIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -82,7 +96,7 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerDaemonLocalServicesMachineRpcHandlers } from '@/rpc/handlers/daemonLocalServices';
 import { registerActionSpecRpcHandlers } from '@/rpc/handlers/registerActionSpecRpcHandlers';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
-import { DaemonLocalServiceLauncherSnapshotResponseV1Schema, LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1, DaemonLocalServiceLauncherStartResponseV1Schema, LocalServiceLauncherSnapshotV1Schema, LocalServiceStartApprovalReviewV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
+import { DaemonLocalServiceLauncherStartRequestV1Schema, DaemonLocalServiceLauncherSnapshotResponseV1Schema, LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1, DaemonLocalServiceLauncherStartResponseV1Schema, LocalServiceLauncherSnapshotV1Schema, LocalServiceStartApprovalReviewV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { createDefaultWorkspaceExecutionSettingsV1, type WorkspaceExecutionSettingsV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 import { createProcessActionOwnerAdapters } from '@/daemon/processes/actions/processActionOwnerAdapters';
 import { createProcessActionExecutor } from '@/daemon/processes/actions/processActionExecutor';
@@ -149,6 +163,7 @@ import { createWorktreeDatabaseTargets } from '../../../../../../../packages/plu
 import { prepareRequesterNativeOperation } from '@/daemon/agentIsolation/prepareNativeOperation';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -198,6 +213,18 @@ class ObservedSetupPty implements PtyProcess {
 }
 
 describe('accepted Project Service declaration starter', () => {
+    it.each([undefined, 'starter-session'])('projects the reviewed Service database (Session: %s)', async sessionId => {
+        const h = await fixture();
+        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...h.manifest,
+            environmentVariables: [{ name: 'DATABASE_URL', kind: 'config', required: false },
+                { name: 'SITE_URL', kind: 'config', required: false }] }));
+        await writeFile(join(h.root, '.env'),
+            'DATABASE_URL=postgresql://app:private-password@localhost/reviewed_database\nSITE_URL=https://example.com\n');
+        const request = sessionId ? { ...h.request, sessionId } : h.request;
+        const review = await h.starter.prepareStartApproval(request, h.ingress, h.context);
+        expect(review).toHaveProperty('databaseMembers', ['DATABASE_URL']);
+        expect(JSON.stringify(review)).not.toContain('private-password');
+    });
     it.each([false, true])('restores service-backed database reads on repeated Start after adoption (initially unavailable: %s)', async initiallyUnavailable => {
         const h = await fixture(false, undefined, true, undefined, 'home', 'home', undefined, undefined, false, false, true);
         await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...h.manifest,
@@ -339,7 +366,10 @@ describe('accepted Project Service declaration starter', () => {
         const h = await fixture(false, undefined, true, undefined, 'home', 'home', undefined, undefined, true);
         const discovered = await discoverLocalServiceRunTargets({ roots: [], acceptedWorkspaceRefs: [h.workspace],
             projectDefinitionAccount: { account: { credentials: h.runtime.credentials }, serverHttpBaseUrl: h.runtime.serverHttpBaseUrl } });
-        expect(discovered.targets).toMatchObject([{ declaration: { selection: { kind: 'manifest', name: 'worker' } } }]);
+        expect(discovered.targets).toMatchObject([{
+            declaration: { selection: { kind: 'manifest', name: 'worker' } },
+            databaseFindingMembers: expect.arrayContaining(['DATABASE_URL']),
+        }]);
         const snapshot = await h.routes.getSnapshot({ workspaceRoot: h.root });
         expect(snapshot.targets.some(target => target.id === h.request.targetId)).toBe(true);
         const review = await h.selectStart();
@@ -507,6 +537,7 @@ describe('accepted Project Service declaration starter', () => {
         const result = await h.routes.startTarget!({ ...h.request, expectedEffectDigest: review.reviewedEffectDigest }, h.ingress, h.context);
         expect(result).toMatchObject({ status: 'failed', reasonCode: 'plugin_managed_service_establishment_failed',
             establishmentFailure: { cause: 'process_exited', exitCode, ...(lastStderrLine ? { lastStderrLine } : {}) } });
+        expect(result.establishmentFailure).not.toHaveProperty('afterReady');
         expect(h.operationRuntime.store.list({ accountId: 'owner', machineId: h.workspace.machineId }).items
             .find(item => item.actionId === 'localServices.launcher.start')).toMatchObject({ state: 'failed' });
         const [failed] = h.owner.listProjectServices();
@@ -514,6 +545,11 @@ describe('accepted Project Service declaration starter', () => {
             inventoryRegistry: createLocalServiceInventoryRegistry(), previewRegistry: createLocalServicePreviewRegistry() });
         const { targets } = await feed.getSnapshot();
         expect(targets).toEqual([expect.objectContaining({ serviceState: 'failed', actions: ['manage'] })]);
+        expect(targets[0]!.diagnostics).toContainEqual(expect.objectContaining({
+            establishmentFailure: result.establishmentFailure,
+        }));
+        expect(targets[0]!.diagnostics?.some(diagnostic =>
+            diagnostic.establishmentFailure?.afterReady === true)).toBe(false);
         // What the App shows as the service's output is always a sentence or what it printed, never a bare code.
         expect(new Set(targets[0]!.diagnostics?.map(diagnostic => diagnostic.message?.trim()))).toEqual(new Set([output]));
         expect(resolveLocalServiceActionEligibility({ action: 'restart_managed', target: { kind: 'managed_service', handle: failed! },
@@ -528,8 +564,8 @@ describe('accepted Project Service declaration starter', () => {
         const pidPath = join(h.root, 'pid');
         const server = join(h.root, 'server.cjs');
         const port = await reserveEphemeralPort();
-        await writeFile(server, `require('node:http').createServer((request, response) => response.end('ok')).listen(${port}, '127.0.0.1', () =>
-    require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid)));`);
+        await writeFile(server, `require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));
+    setInterval(() => {}, 1000);`);
         await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...h.manifest, services: { worker: { port,
             source: { kind: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(server)} > dev.log 2>&1 & ${waits}` } } } }));
         const review = await h.selectStart();
@@ -628,7 +664,7 @@ describe('accepted Project Service declaration starter', () => {
             await fetch(`http://127.0.0.1:${port}/crash`).then(response => response.text());
             const crash = expect.arrayContaining([
                 expect.objectContaining({ code: 'plugin_managed_server_process_exited', message: expect.stringContaining('foreground service crashed'),
-                    establishmentFailure: { cause: 'process_exited', exitCode: 3 } }),
+                    establishmentFailure: { cause: 'process_exited', afterReady: true, exitCode: 3 } }),
             ]);
             await expect.poll(async () => (await readProjectAndSession()).map(target => target?.diagnostics)).toEqual([crash, crash]);
             for (const current of await readProjectAndSession()) {
@@ -665,6 +701,218 @@ describe('accepted Project Service declaration starter', () => {
             .toMatchObject({ status: 'succeeded' });
         await vi.waitFor(async () => expect(await readFile(marker, 'utf8')).toBe('matched'));
         await h.owner.listProjectServices()[0]!.stop();
+    });
+
+    it('runs a saved suite with caught mail and a test key, refusing missing inputs before starting the app', async () => {
+        const h = await fixture();
+        const marker = join(h.root, 'app-evidence');
+        const mailed = join(h.root, 'mail-evidence');
+        const suppressGreeting = join(h.root, 'suppress-smtp-greeting');
+        const appFile = join(h.root, 'app.cjs');
+        const inboxFile = join(h.root, 'inbox.cjs');
+        const webPort = await reserveEphemeralPort();
+        const smtpListener = await reserveEphemeralPort();
+        await writeFile(suppressGreeting, '');
+        const mailbox = { kind: 'manifest' as const, name: 'mailbox' };
+        const serviceId = createProjectServiceDeclarationTargetIdV1(h.workspace, mailbox);
+        const secret = 'fixture-suite-test-value';
+        const digest = createHash('sha256').update(secret).digest('hex');
+        await writeFile(appFile, `
+            const { hostname, port } = new URL(process.env.SMTP_URL);
+            const fs = require('node:fs');
+            const matches = require('node:crypto').createHash('sha256')
+                .update(process.env.TEST_KEY ?? '').digest('hex') === ${JSON.stringify(digest)};
+            const socket = require('node:net').createConnection({ host: hostname, port: Number(port) });
+            const lines = require('node:readline').createInterface({ input: socket, crlfDelay: Infinity });
+            const dialogue = ['HELO app', 'MAIL FROM:<app@example.test>', 'RCPT TO:<inbox@example.test>', 'DATA', 'Subject: fixture\\r\\n\\r\\nTest message\\r\\n.'];
+            lines.on('line', line => {
+                if (/^(220|250|354) /.test(line) && dialogue.length) socket.write(dialogue.shift() + '\\r\\n');
+                else if (line === '250 accepted') {
+                    fs.writeFileSync(process.argv[2], JSON.stringify({ matches, mailAccepted: true }));
+                    socket.end();
+                }
+            });
+            setInterval(() => {}, 1000);
+        `);
+        await writeFile(inboxFile, `
+            const fs = require('node:fs');
+            const web = require('node:http').createServer((_request, reply) => reply.end('{}'));
+            require('node:net').createServer(socket => {
+                if (fs.existsSync(process.argv[5])) return socket.end();
+                socket.write('220 fixture Mailpit ESMTP Service ready\\r\\n');
+                const lines = require('node:readline').createInterface({ input: socket, crlfDelay: Infinity });
+                let body = [];
+                let data = false;
+                lines.on('line', line => {
+                    if (data && line === '.') {
+                        require('node:fs').writeFileSync(process.argv[4], JSON.stringify({ received: body.includes('Test message') }));
+                        socket.write('250 accepted\\r\\n');
+                        data = false;
+                    } else if (data) body.push(line);
+                    else if (line === 'DATA') { data = true; body = []; socket.write('354 send data\\r\\n'); }
+                    else socket.write('250 OK\\r\\n');
+                });
+            }).listen(Number(process.argv[3]), '127.0.0.1', () => web.listen(Number(process.argv[2]), '127.0.0.1'));
+        `);
+        const command = (...args: string[]) => [process.execPath, ...args].map(value => JSON.stringify(value)).join(' ');
+        const definitionFile = join(h.root, '.happier/project.json');
+        const services = {
+            worker: { source: { kind: 'command', command: command(appFile, marker) } },
+            mailbox: { port: webPort, source: { kind: 'command', command: command(inboxFile, String(webPort), String(smtpListener), mailed, suppressGreeting) } },
+        };
+        await writeFile(definitionFile, JSON.stringify({ ...h.manifest, services, environmentVariables: [
+            { name: 'TEST_KEY', kind: 'secret', required: true },
+            { name: 'SMTP_URL', kind: 'config', required: true },
+        ] }));
+        const provideSecret = (present: boolean) => {
+            h.runtime.secretEnvironment = withSavedSecretMaterializer({ accountSettings: {
+                secrets: present ? [{ id: 'outside-test-key', encryptedValue: { _isSecretValue: true, value: secret } }] : [],
+            }, settingsSecretsReadKeys: [] });
+        };
+        provideSecret(true);
+        const literal = <T>(value: T) => ({ kind: 'literal' as const, value });
+        const skip = { kind: 'compare' as const, operator: 'eq' as const, left: literal(true), right: literal(false) };
+        const childId = '00000000-0000-4000-8000-000000000001';
+        const suiteId = '00000000-0000-4000-8000-000000000002';
+        const title = 'Outside services';
+        const draft = createWorkflowEditorDraft({ draftId: suiteId, name: title, blocks: [
+            { kind: 'group', purpose: 'setup', id: 'setup', body: [{
+                kind: 'action', id: 'start-app', actionId: LOCAL_SERVICE_START_ACTION_ID_V1,
+                input: { machineId: literal(h.request.machineId), targetId: literal(h.request.targetId),
+                    workspace: literal(h.request.workspace), declaration: literal(h.request.declaration) },
+            }] },
+            { kind: 'workflow', id: 'verify-app', workflowRef: childId, input: {}, onFailure: { then: 'continue' } },
+        ] });
+        const edited = trySetSuiteOutsideServices({ ...draft, purpose: 'suite' }, [
+            { id: 'outside', name: 'Outside API', origins: ['https://outside.example.test'], mode: 'passThrough',
+                launch: { mode: 'test', variable: 'TEST_KEY', secret: { ref: 'outside-test-key' } } },
+            { id: 'email', name: 'Email', origins: ['https://email.example.test'], mode: 'block',
+                launch: { mode: 'caught', serviceId, variable: 'SMTP_URL' } },
+        ]);
+        if (edited.kind !== 'updated') throw new Error(edited.reason);
+        // Browser policy is stored, but this journey exercises the app's own network traffic.
+        const rules = walkWorkflowBlocks(edited.draft.blocks).find(block =>
+            block.kind === 'action' && block.actionId === BROWSER_REQUEST_RULES_ACTION_IDS_V1.set)!;
+        const validated = validateWorkflowEditorDraft(updateWorkflowBlock(edited.draft, rules.id, block =>
+            block.kind === 'action' ? { ...block, onlyWhen: skip } : block));
+        if (!validated.valid || !validated.normalizedDefinition) throw new Error(JSON.stringify(validated.issues));
+        const reloaded = await parseWorkflowDocumentYamlIngressV1(await serializeWorkflowDocumentYamlV1({
+            kind: 'happier.workflow', version: 1, title, definition: validated.normalizedDefinition,
+        }));
+        if (!reloaded.ok) throw new Error(JSON.stringify(reloaded.issues));
+        const workspace = { machineId: h.workspace.machineId, directory: h.root, checkoutRootPath: h.root };
+        const accepted = await materializeWorkflowAcceptedSnapshotV1({
+            definition: reloaded.document.definition,
+            context: { source: { kind: 'saved', definitionId: suiteId, revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: null },
+                inputs: {}, machineId: h.workspace.machineId, executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace },
+                origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+            admission: { kind: 'user' },
+            effects: { resolveTargetAvailability: async () => true,
+                readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === childId
+                    ? { sourceKey: childId, definition: { version: 1, blocks: [{
+                        kind: 'wait', id: 'optional-review', onlyWhen: skip,
+                        document: { text: 'Review', references: [], attachments: [] },
+                    }] } } : null,
+                readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+            },
+        });
+        if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+        const executor = createActionExecutor({ runtimeActionExecute: await h.createRuntimeActionExecutor() });
+        const run = async (runId: string) => {
+            const store = createInMemoryWorkflowCoordinatorStore();
+            const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }),
+                executeStep: async () => { throw new Error('No agent steps in this fixture'); },
+                action: { executor, buildContext: async request => ({
+                    ...buildWorkflowActionContext(request), serverId: h.context.serverId,
+                    actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [LOCAL_SERVICE_START_ACTION_ID_V1]: ['agent'] } }),
+                }), observeRun: async () => { throw new Error('No agent Run in this fixture'); },
+                observeOperation: async (target, observation) => {
+                    const result = await h.operationRuntime.handlers.getV2({ operationId: target.operationId,
+                        waitForTerminal: true, includeSetupReview: true }, { ...h.ingress, signal: observation.signal });
+                    if (result.kind !== 'found') throw new Error('Launcher operation missing');
+                    return result.operation;
+                } },
+            });
+            return { result: await coordinator.run({ ...accepted.snapshot, runId }), rows: store.list() };
+        };
+        const missingInbox = await run('missing-inbox');
+        expect(missingInbox.result).toMatchObject({ state: 'failed', reason: 'workflow_not_set_up' });
+        expect(missingInbox.rows.find(row => row.blockId === 'start-app')).toMatchObject({ reason: 'test_inbox_service_missing' });
+        await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+
+        const appDefinition = await readFile(definitionFile, 'utf8');
+        try {
+            await writeFile(definitionFile, JSON.stringify({ ...JSON.parse(appDefinition), environmentVariables: [] }));
+            const request = { ...h.request, targetId: serviceId, declaration: { ...h.request.declaration, selection: mailbox } };
+            const context = { ...h.context, actionRequestId: 'launch-inbox' };
+            const selected = await h.starter.resolveStartTarget(request, h.ingress, context);
+            if (!selected.ok) throw new Error(selected.reasonCode);
+            expect(await h.routes.startTarget!({ ...request, expectedEffectDigest: selected.declaration.reviewedEffectDigest }, h.ingress, context))
+                .toMatchObject({ status: 'succeeded' });
+        } finally { await writeFile(definitionFile, appDefinition); }
+        await vi.waitFor(async () => expect((await fetch(`http://127.0.0.1:${webPort}/api/v1/info`)).ok).toBe(true));
+        const unavailableInbox = await run('unavailable-inbox');
+        expect(unavailableInbox.result).toMatchObject({ state: 'failed', reason: 'workflow_not_set_up' });
+        expect(unavailableInbox.rows.find(row => row.blockId === 'start-app')).toMatchObject({ reason: 'test_inbox_service_unavailable' });
+        await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+        await rm(suppressGreeting);
+        provideSecret(false);
+        const missingSecret = await run('missing-secret');
+        expect(missingSecret.result).toMatchObject({ state: 'failed', reason: 'workflow_not_set_up' });
+        expect(missingSecret.rows.find(row => row.blockId === 'start-app')).toMatchObject({ reason: 'project_environment_binding_unavailable' });
+        await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+
+        provideSecret(true);
+        const success = await run('ready');
+        expect(success.rows.find(row => row.blockId === 'start-app')).toMatchObject({ lifecycle: 'completed' });
+        // The only child test is skipped by design. The app start is the completed Setup step.
+        expect(success.result).toMatchObject({ state: 'skipped' });
+        await vi.waitFor(async () => expect(JSON.parse(await readFile(marker, 'utf8'))).toEqual({ matches: true, mailAccepted: true }));
+        expect(JSON.parse(await readFile(mailed, 'utf8'))).toEqual({ received: true });
+        const app = h.owner.listProjectServices().find(service => service.serviceId === h.request.targetId)!;
+        const evidence = JSON.stringify([missingInbox, unavailableInbox, missingSecret, success, h.operationSnapshots,
+            await app.readLogs?.(), await readFile(marker, 'utf8'), await readFile(mailed, 'utf8')]);
+        expect(evidence.includes(secret)).toBe(false);
+    });
+
+    it('starts a Project app with the branch and test mode Saved Secret names', async () => {
+        const h = await fixture();
+        const marker = join(h.root, 'app-binding-names');
+        const appFile = join(h.root, 'app.cjs');
+        const fixtures = { DATABASE_URL: 'branch-value-fixture', EXAMPLE_TEST_KEY: 'test-mode-value-fixture', EXAMPLE_OTHER_KEY: 'other-test-mode-value-fixture' };
+        const expected = Object.entries(fixtures).map(([name, value]) => [name, createHash('sha256').update(value).digest('hex')]);
+        await writeFile(appFile, `
+            const names = ${JSON.stringify(expected)}.filter(([name, digest]) =>
+                require('node:crypto').createHash('sha256').update(process.env[name] ?? '').digest('hex') === digest
+            ).map(([name]) => name);
+            require('node:fs').writeFileSync(process.argv[2], JSON.stringify(names));
+            setInterval(() => {}, 1000);
+        `);
+        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...h.manifest,
+            environmentVariables: Object.keys(fixtures).map(name => ({ name, kind: 'secret', required: true })),
+            services: { worker: { source: { kind: 'command', command: [process.execPath, appFile, marker].map(value => JSON.stringify(value)).join(' ') } } },
+        }));
+        h.runtime.secretEnvironment = withSavedSecretMaterializer({ accountSettings: {
+            secrets: [
+                { id: 'database-branch', encryptedValue: { _isSecretValue: true, value: fixtures.DATABASE_URL } },
+                { id: 'service-test-mode', encryptedValue: { _isSecretValue: true, value: fixtures.EXAMPLE_TEST_KEY } },
+                { id: 'other-test-mode', encryptedValue: { _isSecretValue: true, value: fixtures.EXAMPLE_OTHER_KEY } },
+            ],
+        }, settingsSecretsReadKeys: [] });
+        const request = DaemonLocalServiceLauncherStartRequestV1Schema.parse({
+            ...h.request,
+            environmentBindings: { v: 1, bindings: { DATABASE_URL: { ref: 'database-branch' } } },
+            testSecrets: { v: 1, bindings: { EXAMPLE_TEST_KEY: { ref: 'service-test-mode' }, EXAMPLE_OTHER_KEY: { ref: 'other-test-mode' } } },
+        });
+        const selected = await h.starter.resolveStartTarget(request, h.ingress, h.context);
+        if (!selected.ok) throw new Error(selected.reasonCode);
+        const result = await h.routes.startTarget!({ ...request, expectedEffectDigest: selected.declaration.reviewedEffectDigest }, h.ingress, h.context);
+        expect(result).toMatchObject({ status: 'succeeded' });
+        await vi.waitFor(async () => expect(JSON.parse(await readFile(marker, 'utf8'))).toEqual(Object.keys(fixtures)));
+        const handle = h.owner.listProjectServices()[0]!;
+        await handle.stop();
+        const publicEvidence = JSON.stringify([result, h.operationSnapshots, handle.snapshot()]);
+        for (const value of Object.values(fixtures)) expect(publicEvidence.includes(value)).toBe(false);
     });
 
     it.each(['authority withdrawal', 'local cancellation'] as const)('keeps one admitted setup review sensitive only to local cancellation (%s)', async change => {
@@ -1695,10 +1943,13 @@ describe('accepted Project Service declaration starter', () => {
         expect(f.owner.listProjectServices()[0]?.snapshot().state).toBe('running');
     });
 
-    it('starts a selected declaration without traversing unrelated package trees', async () => {
+    it('walks the selected Workspace for the picker but skips package walks on exact manifest Start', async () => {
         const f = await fixture();
+        const child = join(f.root, 'child');
         const unrelated = await mkdtemp(join(tmpdir(), 'happier-unrelated-service-'));
         cleanups.push(() => rm(unrelated, { recursive: true, force: true }));
+        await mkdir(child);
+        await writeFile(join(child, 'package.json'), JSON.stringify({ name: 'child', scripts: { dev: 'vite' } }));
         await mkdir(join(unrelated, 'child'));
         await writeFile(join(unrelated, 'child/package.json'), JSON.stringify({ name: 'unrelated', scripts: { dev: 'vite' } }));
         const feed = createLocalServiceLauncherFeed({ machineId: f.request.machineId, history: f.history,
@@ -1707,14 +1958,20 @@ describe('accepted Project Service declaration starter', () => {
             runTargets: (roots, options) => discoverLocalServiceRunTargets({ roots: roots ?? [f.root, unrelated],
                 acceptedWorkspaceRefs: [f.workspace], ...options }) });
         const routes = createLocalServiceLauncherRoutes({ feed, history: f.history, ...f.starter });
-        await routes.getSnapshot({ workspaceRoot: f.root });
-        const review = await f.selectStart();
         const reads = vi.spyOn(filesystem, 'readdir');
+        const visits = (path: string) => reads.mock.calls.filter(([directory]) => String(directory) === path);
+        const picker = await routes.getSnapshot({ workspaceRoot: f.root });
+        expect(picker.targets).toContainEqual(expect.objectContaining({ cwd: child,
+            sourceClass: expect.objectContaining({ kind: 'package_script', packageName: 'child', scriptName: 'dev' }) }));
+        expect(visits(child)).toHaveLength(1);
+        reads.mockClear();
+        const review = await f.selectStart();
         const started = await routes.startTarget!({ machineId: f.request.machineId, targetId: f.request.targetId,
             workspaceId: f.workspace.id, expectedEffectDigest: review.reviewedEffectDigest }, f.ingress, f.context);
         expect(reads.mock.calls.filter(([path]) => String(path).startsWith(unrelated))).toHaveLength(0);
         expect(started.status).toBe('succeeded');
         expect(f.owner.listProjectServices()[0]?.snapshot().state).toBe('running');
+        expect(visits(child)).toHaveLength(0);
     });
 
     it('retains admitted primary execution from the real starter through the installed Move route', async () => {
@@ -2116,7 +2373,7 @@ describe('accepted Project Service declaration starter', () => {
                     reasonCode: 'service_control_unsupported',
                 } } }) };
             const signal = options?.signal instanceof AbortSignal ? options.signal : f.ingress.signal;
-            const response = await executeExternalAction({ actionId, envelope, executionAuthorization: request.executionAuthorization!,
+            const response = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, executionAuthorization: request.executionAuthorization!,
                 principal: { accountId: 'owner', authority: 'account_automation', authentication: { kind: 'terminal', tokenEpoch: 1 } },
                 currentMachineId: f.targetWorkspace.machineId, currentServerId: 'home', currentAccountId: 'owner',
                 currentServerHttpBaseUrl: 'https://home.example', currentInstallationId: f.ingress.machineAdmission!.installationId,
@@ -2283,8 +2540,9 @@ describe('accepted Project Service declaration starter', () => {
             ...f.manifest, services: { worker: { ...f.manifest.services!.worker, port: address.port } },
         })));
         const executor = await f.createRuntimeActionExecutor();
-        const action = (input: unknown) => executor({ actionId: 'localServices.launcher.start', input,
-            context: { ...f.context, actionRequestId: 'occupied-port-start-replay' } });
+        const action = (input: unknown, actionRequestId = 'occupied-port-start-replay') => executor({
+            actionId: 'localServices.launcher.start', input, context: { ...f.context, actionRequestId },
+        });
         const review = await f.selectStart();
         if (!review.reviewedEffectDigest) throw new Error('Missing service review');
         const result = DaemonLocalServiceLauncherStartResponseV1Schema.parse(await action({
@@ -2327,6 +2585,42 @@ describe('accepted Project Service declaration starter', () => {
         expect((await feed.getSnapshot()).targets).toEqual([expect.objectContaining({ serviceState: 'failed', actions: ['manage'] })]);
         expect(resolveLocalServiceActionEligibility({ action: 'restart_managed', target: { kind: 'managed_service', handle: failedHandle! },
             terminateEnabled: false, restartAdmitted: true })).toMatchObject({ enabled: true });
+    });
+
+    it('shows a second failed start after hiding the first occurrence of the same declaration', async () => {
+        const { f, address, action } = await startIntoOccupiedPort();
+        const [first] = f.owner.listProjectServices();
+        const machineId = f.request.machineId;
+        const failure = { cause: 'port_in_use', port: address.port };
+        const failedRow = (instanceId: string) => ({
+            id: f.request.targetId, serviceState: 'failed', actions: ['manage'],
+            sourceClass: { kind: 'managed_service', managedServiceId: instanceId },
+            diagnostics: expect.arrayContaining([
+                expect.objectContaining({ message: expect.stringContaining(`EADDRINUSE: address already in use 127.0.0.1:${address.port}`) }),
+            ]),
+        });
+        expect((await f.routes.getSnapshot()).targets).toContainEqual(expect.objectContaining(failedRow(first!.instanceId)));
+        const actionRoutes = createLocalServiceActionRoutes({
+            machineId, projectManagedServices: f.owner, launcherHistory: f.history,
+            inventoryRegistry: createLocalServiceInventoryRegistry(),
+        });
+        const execute = await f.createRuntimeActionExecutor(undefined, actionRoutes);
+        await expect(execute({
+            actionId: 'localServices.actions.forget',
+            input: { requestId: 'hide-failed-service', action: 'forget', force: false,
+                target: { kind: 'managed_service', machineId, managedServiceId: first!.instanceId } },
+            context: { ...f.context, actionRequestId: 'hide-failed-service' },
+        })).resolves.toMatchObject({ status: 'succeeded' });
+        expect((await f.routes.getSnapshot()).targets).toContainEqual(expect.objectContaining({
+            id: f.request.targetId, serviceState: 'stopped', actions: ['start'],
+        }));
+
+        const review = await f.selectStart();
+        expect(await action({ ...f.request, expectedEffectDigest: review.reviewedEffectDigest }, 'occupied-port-second-start'))
+            .toMatchObject({ status: 'failed', establishmentFailure: failure });
+        const [second] = f.owner.listProjectServices();
+        expect(second?.instanceId).not.toBe(first!.instanceId);
+        expect((await f.routes.getSnapshot()).targets).toContainEqual(expect.objectContaining(failedRow(second!.instanceId)));
     });
 
     it.skipIf(process.platform === 'win32')('retains a real Unix-socket collision without blaming the declared TCP port', async () => withSocketTempDir(async socketRoot => {
@@ -2407,6 +2701,33 @@ describe('accepted Project Service declaration starter', () => {
             ]);
         });
     }
+
+    it('starts a Project service with the current port declaration after discovery', async () => {
+        const script = 'require("node:net").createServer().listen(Number(process.env.PORT), "127.0.0.1", () => { '
+            + 'require("node:fs").writeFileSync("service-ports.json", JSON.stringify([process.env.PORT, process.env.HAPPIER_WORKTREE_PORT_1])); });';
+        const f = await fixture(false, { kind: 'command', command: `${JSON.stringify(process.execPath)} -e ${JSON.stringify(script)}` });
+        onTestFinished(async () => { await getHostWorktreePortsOwner().release({ rootPath: f.root }); });
+        const writePorts = (slots: number) => writeFile(join(f.root, '.happier/project.json'), JSON.stringify({
+            ...f.manifest, worktreePorts: { enabled: true, slots },
+            services: { worker: { ...f.manifest.services!.worker, runtime: { primary: true } } },
+        }));
+        await writePorts(1);
+        const snapshot = await f.routes.getSnapshot({ workspaceRoot: f.root });
+        expect(snapshot.worktreePorts?.declaredSlots).toBe(1);
+
+        await writePorts(2);
+        const review = await f.selectStart();
+        expect(review.reviewedEffectDigest).toEqual(expect.any(String));
+        expect(await f.routes.startTarget!({ ...f.request, expectedEffectDigest: review.reviewedEffectDigest }, f.ingress, f.context))
+            .toMatchObject({ status: 'succeeded' });
+        const outputPath = join(f.root, 'service-ports.json');
+        await expect.poll(async () => {
+            try { return JSON.parse(await readFile(outputPath, 'utf8')); }
+            catch { return null; }
+        }).toEqual([expect.stringMatching(/^[1-9]\d*$/), expect.stringMatching(/^[1-9]\d*$/)]);
+        const [primary, secondary] = JSON.parse(await readFile(outputPath, 'utf8'));
+        expect(primary).not.toBe(secondary);
+    });
 
     it.each(['ordinary', 'long_unicode'] as const)('emits registered launcher/Start/Stop outputs from real declaration discovery and supervision (%s)', async kind => {
         const script = `setInterval(() => {}, 1000); /* ${kind === 'long_unicode' ? '界🚀'.repeat(700) : 'service'} */`;
@@ -2782,13 +3103,60 @@ describe('accepted Project Service declaration starter', () => {
             .toMatchObject({ state: 'succeeded', result: { cleanup: 'completed' } });
     });
 
+    it.each([
+        { tool: 'npm', requestedVersion: '10.9.0', installedVersion: '11.21.3' },
+        { tool: 'pnpm', requestedVersion: '9.15.0', installedVersion: '10.2.0' },
+        { tool: 'npm', requestedVersion: '10', installedVersion: '10.9.0' },
+        { tool: 'bun', requestedVersion: '1.1.0' },
+        { tool: 'npm', requestedVersion: '10.9.0', installedVersion: '10.9.0' },
+    ])('starts an existing service with $tool $installedVersion when it asks for $requestedVersion', async facts => {
+        const h = await fixture(false, { kind: 'native', tool: 'package_script', file: 'package.json', target: 'dev' });
+        await writeFile(join(h.root, 'package.json'), JSON.stringify({ packageManager: `${facts.tool}@${facts.requestedVersion}`, scripts: { dev: 'native service' } }));
+        h.setNativeTool({ executablePath: process.execPath, version: facts.installedVersion,
+            args: ['-e', 'setInterval(() => {}, 1000)', '--'] });
+
+        const review = await h.selectStart();
+        expect(review).toMatchObject({ reviewedEffectDigest: expect.any(String) });
+        const started = await h.routes.startTarget!({ ...h.request, expectedEffectDigest: review.reviewedEffectDigest }, h.ingress, h.context);
+        try {
+            const result = DaemonLocalServiceLauncherStartResponseV1Schema.parse(started);
+            expect(result).toMatchObject({ status: 'succeeded' });
+            const running = result.snapshot.targets.find(target => target.serviceState === 'running');
+            expect(running).toBeDefined();
+            const notes = running?.diagnostics?.filter(diagnostic => diagnostic.code === 'package_manager_version_difference') ?? [];
+            expect(notes).toEqual(facts.requestedVersion === facts.installedVersion ? []
+                : [{ code: 'package_manager_version_difference', severity: 'info', details: { packageManagerVersion: facts } }]);
+        } finally {
+            await h.owner.listProjectServices()[0]?.stop();
+        }
+    });
+
+    it('shows the package manager’s own refusal when it exits before the service starts', async () => {
+        const source = { kind: 'native' as const, tool: 'package_script' as const, file: 'package.json', target: 'dev' };
+        const h = await fixture(false, source, true, undefined, 'home', 'home', undefined, undefined, false, false, true);
+        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...h.manifest,
+            services: { worker: { source, port: await reserveEphemeralPort() } } }));
+        await writeFile(join(h.root, 'package.json'), JSON.stringify({ packageManager: 'yarn@4.6.0', scripts: { dev: 'native service' } }));
+        const output = 'This project is configured to use Yarn 4.6.0.';
+        h.setNativeTool({ executablePath: process.execPath, version: '1.22.22',
+            args: ['-e', `console.error(${JSON.stringify(output)}); process.exit(1)`, '--'] });
+
+        const review = await h.selectStart();
+        const started = await h.routes.startTarget!({ ...h.request, expectedEffectDigest: review.reviewedEffectDigest }, h.ingress, h.context);
+        const result = DaemonLocalServiceLauncherStartResponseV1Schema.parse(started);
+        expect(result).toMatchObject({ status: 'failed', reasonCode: 'plugin_managed_service_establishment_failed',
+            establishmentFailure: { cause: 'process_exited', exitCode: 1, lastStderrLine: output } });
+        expect(result.packageManagerVersion).toBeUndefined();
+    });
+
     it('reviews fresh accepted bytes, starts a URL-less owned process through final Exec, and retains exact requester custody', async () => {
         const h = await fixture();
         const review = await h.selectStart();
         expect(review).toMatchObject({ reviewedEffectDigest: expect.any(String) });
         if (!review.reviewedEffectDigest) throw new Error('Expected reviewed effect');
         const request = { ...h.request, expectedEffectDigest: review.reviewedEffectDigest };
-        h.history.dismiss(request.targetId);
+        h.history.record(request.targetId);
+        h.history.clear([request.targetId]);
         expect((await h.routes.getSnapshot()).targets).toMatchObject([
             { id: request.targetId, declaration: request.declaration, serviceState: 'stopped', actions: ['start'] },
         ]);
@@ -2857,7 +3225,7 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
         expect(await h.routes.startTarget!({ ...h.request, expectedEffectDigest: review.reviewedEffectDigest }, h.ingress, h.context))
             .toMatchObject({ status: 'succeeded' });
         const handle = h.owner.listProjectServices()[0]!;
-        h.history.dismiss(handle.serviceId);
+        h.history.dismiss(handle.serviceId, handle.instanceId);
         expect((await h.routes.getSnapshot()).targets).toMatchObject([
             { id: handle.serviceId, declaration: h.request.declaration, serviceState: 'stopped', actions: ['start'] },
         ]);
@@ -3965,8 +4333,10 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
         } });
         if (!review.reviewedEffectDigest) throw new Error('Expected native effect review');
         const request = { ...selectedRequest, expectedEffectDigest: review.reviewedEffectDigest };
+        const reads = vi.spyOn(filesystem, 'readdir');
         expect(await h.routes.startTarget!(request, h.ingress, h.context)).toMatchObject({ status: 'succeeded' });
         expect(h.owner.listProjectServices()[0]?.snapshot()).toMatchObject({ state: 'running', baseUrl: null });
+        expect(reads.mock.calls.filter(([directory]) => String(directory) === h.root).length).toBeGreaterThan(0);
         await h.owner.listProjectServices()[0]?.stop();
     });
 
@@ -4062,6 +4432,46 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
         expect(h.setupProcesses).toEqual([]);
     });
 
+    it('asks before starting a Workspace Service when Remember predates changed setup even under Direct policy', async () => {
+        const h = await fixture(true);
+        const initial = await h.starter.resolveStartTarget(h.request, h.ingress, h.context);
+        if (initial.ok || !initial.reviewedEffectDigest) throw new Error('Expected initial Setup review');
+        h.trustSetupDigest(initial.reviewedEffectDigest);
+        const command = 'echo changed setup';
+        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify(ProjectManifestV1Schema.parse({
+            ...h.manifest, workspace: { setup: [{ kind: 'command', command }] },
+        })));
+        const context = { ...h.context, surface: 'rpc' as const, actionsSettings: normalizeActionsSettingsV1({
+            v: 1, actions: { 'projects.prepare': { approvalRequiredSurfaces: [] } },
+        }) };
+
+        const direct = h.routes.startTarget!(h.request, h.ingress, context);
+        const blocked = await Promise.race([direct, h.setupStarted.then(() => ({ status: 'setup_started' }))]);
+        if (blocked.status === 'setup_started') {
+            h.setupProcesses[0]?.pty.exit(0);
+            await direct;
+        }
+        expect(blocked).toMatchObject({
+            status: 'denied', reasonCode: 'project_setup_consent_required',
+            reviewedEffectDigest: expect.any(String), reviewedEffect: { commands: [{ command }] },
+        });
+        expect(h.setupProcesses).toEqual([]);
+        expect(h.owner.listProjectServices()).toEqual([]);
+
+        const approved = LocalServiceStartApprovalReviewV1Schema.parse(
+            await h.routes.prepareStartApproval!(h.request, h.ingress, context));
+        expect(approved.setup?.reviewedEffectDigest).not.toBe(initial.reviewedEffectDigest);
+        expect(approved.setup?.reviewedEffect).toMatchObject({ commands: [{ command }] });
+        expect(h.setupProcesses).toEqual([]);
+        const completion = h.routes.startTarget!(h.request, h.ingress, { ...context, nativeServiceStartApproval: approved });
+        await Promise.race([h.setupStarted, completion]);
+        expect(h.setupProcesses).toHaveLength(1);
+        expect(h.setupProcesses[0]?.params.args).toContain(command);
+        h.setupProcesses[0]!.pty.exit(0);
+        expect(await completion).toMatchObject({ status: 'succeeded' });
+        await h.owner.listProjectServices()[0]?.stop();
+    });
+
     it.each([
         { exit: [3] as const, ended: { exitCode: 3 } },
         // A PTY reports a placeholder code beside the signal that ended the command.
@@ -4132,6 +4542,49 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
         expect(h.owner.listProjectServices()[0]?.snapshot()).toMatchObject({ state: 'running', baseUrl: null });
         await h.owner.listProjectServices()[0]?.stop();
     });
+    it.skipIf(process.platform !== 'linux')('starts a Linux Service and only the autostart reviewed for Linux', async () => {
+        const h = await fixture(true);
+        const command = `${JSON.stringify(process.execPath)} -e "setInterval(() => {}, 1000)"`;
+        const service = (platform: 'windows' | 'linux') => ({
+            source: { kind: 'command', command, platforms: [platform] }, runtime: { autostart: true },
+        });
+        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify(ProjectManifestV1Schema.parse({
+            ...h.manifest, services: { ...h.manifest.services, windowsOnly: service('windows'), linuxOnly: service('linux') },
+        })));
+        const windowsSelection = { kind: 'manifest' as const, name: 'windowsOnly' };
+        const windowsRequest = { ...h.request, targetId: createProjectServiceDeclarationTargetIdV1(h.workspace, windowsSelection),
+            declaration: { ...h.request.declaration, selection: windowsSelection } };
+        const setupReview = await h.starter.resolveStartTarget(h.request, h.ingress, h.context);
+        if (setupReview.ok || !setupReview.reviewedEffectDigest) throw new Error('Expected Setup review');
+        h.trustSetupDigest(setupReview.reviewedEffectDigest);
+        expect(await h.starter.resolveStartTarget(windowsRequest, h.ingress, h.context))
+            .toMatchObject({ ok: false, reasonCode: 'project_service_platform_unsupported' });
+        const review = await h.selectStart();
+        const request = { ...h.request, expectedEffectDigest: review.reviewedEffectDigest };
+        const childExecutor = createActionExecutor({ runtimeActionExecute: await h.createRuntimeActionExecutor() });
+        const childStarts: unknown[] = [];
+        const completion = h.starter.startManagedDeclaration(review, request, h.ingress, {
+            ...h.context, surface: 'agent', runtimeAccountId: 'owner',
+            executeHostReviewedChildAction: (actionId, input, context) => {
+                // The fixture enters the parent below the Action executor that normally assigns child request IDs.
+                const actionRequestId = deriveActionChildRequestIdV1({ parentRequestId: h.context.actionRequestId,
+                    parentActionId: 'localServices.launcher.start', childActionId: actionId, position: childStarts.length });
+                childStarts.push(input);
+                return childExecutor.execute(actionId, input, { ...context, actionRequestId });
+            },
+        });
+        await Promise.race([h.setupStarted, completion]);
+        expect(h.setupProcesses).toHaveLength(1);
+        h.setupProcesses[0]!.pty.exit(0);
+        const started = await completion;
+        expect(started, JSON.stringify(started)).toMatchObject({ status: 'succeeded' });
+        expect(childStarts).toEqual([expect.objectContaining({ declaration: { workspaceRefId: h.workspace.id,
+            selection: { kind: 'manifest', name: 'linuxOnly' } } })]);
+        expect(h.owner.listProjectServices().map(service => service.declaration?.selection)).toEqual(expect.arrayContaining([
+            { kind: 'manifest', name: 'linuxOnly' }, { kind: 'manifest', name: 'worker' },
+        ]));
+    });
+
     it.each(['rpc', 'agent', 'restart-waived-agent', 'waived-agent'] as const)('restarts the exact occurrence through fresh Start admission on %s, retaining independent Start approval', async policy => {
         const surface = policy === 'rpc' ? 'rpc' : 'agent';
         const settings = normalizeActionsSettingsV1({ v: 1, actions: {}, approvalWaivedSurfaces: {
@@ -4368,6 +4821,7 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
                     approvalsUpdate: async ({ request }) => { artifact = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
                     isApprovalExecutionOriginCurrent: async () => true,
                     prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({
+                        receivingCustody: testAccountActionCustody,
                         machineId: 'machine', serverId: 'home', serverBaseUrl: 'https://home.example',
                         daemonWorkSignal: h.ingress.signal!,
                         prepareRequesterAccountContext: request => prepareRequesterAccountActionContext({ ...request,

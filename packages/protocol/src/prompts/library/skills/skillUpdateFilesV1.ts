@@ -27,6 +27,11 @@ export type SkillUpdateFileChoicesV1 = Readonly<{
   hunkChoices?: Readonly<Record<string, Readonly<Record<string, SkillUpdateChoiceV1>>>>;
 }>;
 
+/** The whole-file side used by both update review and Apply. */
+export function resolveSkillUpdateWholeFileChoiceV1(file: SkillUpdateFileV1, choice?: 'mine' | 'theirs'): 'mine' | 'theirs' {
+  return choice ?? (file.base !== undefined && !equal(file.mine, file.base) ? 'mine' : 'theirs');
+}
+
 /** Binary/removal choices stay whole-file; text choices resolve overlaps while retaining disjoint edits. */
 export function resolveSkillUpdateFilesV1(files: readonly SkillUpdateFileV1[], input: SkillUpdateFileChoicesV1):
   Readonly<{ ok: true; files: SkillFileInputV1[]; changed: boolean }> | Readonly<{ ok: false; code: 'invalid_update_choice' }> {
@@ -52,9 +57,7 @@ export function resolveSkillUpdateFilesV1(files: readonly SkillUpdateFileV1[], i
       continue;
     }
     if (choice === 'both' || Object.keys(input.hunkChoices?.[file.path] ?? {}).length) return { ok: false, code: 'invalid_update_choice' };
-    const selected = choice === 'mine' ? file.mine : choice === 'theirs' ? file.theirs
-      : file.base !== undefined && !equal(file.mine, file.base) ? file.mine : file.theirs;
-    accept(file, selected);
+    accept(file, file[resolveSkillUpdateWholeFileChoiceV1(file, choice)]);
   }
   return { ok: true, files: resolved, changed };
 }

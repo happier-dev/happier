@@ -24,6 +24,7 @@ import {
 import { SENTRY_FAILURE_CODES, type SentryFailureV1 } from '../sentryContracts.js';
 import type { SentryApiClientV1 } from '../api/sentryApiClient.js';
 import { classifySentryFailure } from '../api/sentryFailure.js';
+import { decodeSentryResponse } from '../api/sentryResponse.js';
 import { readSentryNextPageRelation } from '../api/sentryLinkHeader.js';
 import { mapSentryIssueForInvokedInstance } from '../entries/sentryIssueMapping.js';
 import type { SentryIssueSnapshotV1 } from '../entries/sentryIssueTypes.js';
@@ -151,18 +152,7 @@ export async function executeSentryScanPage(
   if (outcome.kind === 'failed') return failedResult(outcome.failure);
 
   const { response } = outcome;
-  if (response.status !== 200) {
-    // The page is not applied; the continuation is discarded and a later
-    // view-driven scan starts from the initial request.
-    return failedResult(classifySentryFailure({
-      kind: 'status',
-      operation: 'issuesList',
-      nowMs: input.nowMs,
-      response,
-    }));
-  }
-
-  if (hasSentryDirectHitMarker(response.headers)) {
+  if (response.status === 200 && hasSentryDirectHitMarker(response.headers)) {
     // `scan` never sends `shortIdLookup`, so a direct hit can only mean the
     // request was not the one this source built.
     return failedResult(Object.freeze({
@@ -171,14 +161,11 @@ export async function executeSentryScanPage(
     }));
   }
 
-  let rows: unknown;
-  try {
-    rows = JSON.parse(response.bodyText);
-  } catch {
-    return failedResult(classifySentryFailure({ kind: 'unparseable', operation: 'issuesList' }));
-  }
+  const decoded = decodeSentryResponse(response, 'issuesList', input.nowMs);
+  if (!decoded.ok) return failedResult(decoded.failure);
+  const rows = decoded.body;
   if (!Array.isArray(rows)) {
-    return failedResult(classifySentryFailure({ kind: 'unparseable', operation: 'issuesList' }));
+    return failedResult(classifySentryFailure({ kind: 'unparseable', operation: 'issuesList', response }));
   }
 
   // A duplicate row is expected on a live mutating keyset: the last occurrence

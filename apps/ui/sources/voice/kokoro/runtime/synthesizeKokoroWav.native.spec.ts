@@ -10,7 +10,8 @@ import {
   synthesizeKokoroWav,
 } from '@/voice/kokoro/runtime/synthesizeKokoroWav.native';
 import { createMemFs, createMemNativeDownload } from '@/dev/testkit/mocks/modelPackFileSystem';
-import { ensureModelPackInstalled } from '@/voice/modelPacks/installer.native';
+import { ensureModelPackInstalled, getModelPackInstallSummary } from '@/voice/modelPacks/installer.native';
+import { readInstalledKokoroVoiceSelection } from '@/voice/kokoro/assets/readInstalledKokoroVoices.native';
 import { filePathToUri } from '@/platform/fileUri';
 
 const nativeArtifactDownload = vi.hoisted(() => vi.fn());
@@ -202,6 +203,36 @@ describe('synthesizeKokoroWav (native)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('uses the installed pack default for inherited playback after the saved voice is removed', async () => {
+    class File {
+      constructor(readonly uri: string) {}
+      async arrayBuffer() { return new Uint8Array([1]).buffer; }
+      delete() {}
+    }
+    const packId = 'kokoro-retired-inherited';
+    const configuredVoiceId = 'retired-voice';
+    const fs = await createInstalledKokoroFs({
+      packId, kind: 'tts_sherpa', model: 'kokoro', version: 'v1',
+      voices: [{ id: 'alternate', title: 'Alternate', sid: 0 }, { id: 'pack-default', title: 'Pack default', sid: 2 }],
+      defaultVoiceId: 'pack-default',
+    }, { File, Paths: { cache: 'file:///tmp/', document: 'file:///docs/' } });
+    const installSummary = await getModelPackInstallSummary({ packId }, { fs });
+    const selection = await readInstalledKokoroVoiceSelection({ packId, configuredVoiceId, installSummary });
+    const kokoroNativeModule = {
+      initialize: vi.fn().mockResolvedValue(undefined),
+      listVoices: vi.fn().mockResolvedValue(loadedNativeVoices),
+      synthesizeToWavFile: vi.fn().mockResolvedValue({ wavPath: 'file:///tmp/out.wav', sampleRate: 24_000 }),
+      cancel: vi.fn().mockResolvedValue(undefined),
+    };
+    await synthesizeKokoroWav({
+      text: 'Hello', assetSetId: packId, voiceId: configuredVoiceId, speed: 1,
+      timeoutMs: 5000, signal: new AbortController().signal,
+    }, { fs, kokoroNativeModule, resolveOutWavPath: () => 'file:///tmp/out.wav' });
+
+    expect(selection.selectedVoiceId).toBe('pack-default');
+    expect(kokoroNativeModule.synthesizeToWavFile).toHaveBeenCalledWith(expect.objectContaining({ sid: 2 }));
   });
 
   it.each(['bad', null])('rejects a manifest SID outside the loaded model instead of synthesizing speaker zero (%s)', async (voiceId) => {
@@ -934,7 +965,7 @@ describe('synthesizeKokoroWav (native)', () => {
     }
   });
 
-  it('does not poison the speaker-count cache when the first lookup fails (retry succeeds)', async () => {
+  it.each(['unavailable', 'aborted', 'timeout'] as const)('retries an uncached speaker lookup after %s', async outcome => {
     // L4-5: a transient listVoices failure must not be cached. A poisoned cache
     // would pin the failed `null` speaker count for the assets dir forever,
     // permanently degrading speaker-id resolution on every later synth.
@@ -950,11 +981,14 @@ describe('synthesizeKokoroWav (native)', () => {
       delete = fileDelete;
     }
 
-    // First lookup rejects (transient); the retry resolves the real 11-speaker
-    // (v0.19) catalog.
-    const listVoices = vi
-      .fn()
-      .mockRejectedValueOnce(new Error('transient_list_voices_failure'))
+    let lookupStarted!: () => void;
+    const lookupEntered = new Promise<void>(resolve => { lookupStarted = resolve; });
+    const listVoices = vi.fn()
+      .mockImplementationOnce(async () => {
+        lookupStarted();
+        if (outcome === 'unavailable') throw new Error('transient_list_voices_failure');
+        return new Promise<never>(() => {});
+      })
       .mockResolvedValueOnce(
         Array.from({ length: 11 }).map((_, i) => ({ id: `sid:${i}`, title: `Speaker ${i}`, sid: i })),
       );
@@ -968,9 +1002,10 @@ describe('synthesizeKokoroWav (native)', () => {
 
     // Unique assets dir so the module-level cache is not pre-populated by a
     // sibling test.
+    const packId = `kokoro-lookup-${outcome}`;
     const overrides = {
       kokoroNativeModule,
-      fs: await createInstalledKokoroFs({ packId: 'kokoro-cache-poison-test',
+      fs: await createInstalledKokoroFs({ packId,
           kind: 'tts_sherpa',
           model: 'kokoro',
           version: '1.0.0' }, { File, Paths: { cache: 'file:///tmp/', document: 'file:///docs/' } } as any),
@@ -979,15 +1014,23 @@ describe('synthesizeKokoroWav (native)', () => {
 
     const baseOpts = {
       text: 'hello',
-      assetSetId: 'kokoro-cache-poison-test',
+      assetSetId: packId,
       voiceId: 'af_bella',
       speed: 1,
       timeoutMs: 5000,
     };
 
-    // An unavailable catalog cannot establish a named speaker identity.
-    await expect(synthesizeKokoroWav({ ...baseOpts, signal: new AbortController().signal }, overrides))
-      .rejects.toThrow('kokoro_voice_unavailable');
+    const caller = new AbortController();
+    if (outcome === 'timeout') vi.useFakeTimers();
+    try {
+      const lookup = synthesizeKokoroWav({ ...baseOpts, signal: caller.signal }, overrides).catch(error => error);
+      await lookupEntered;
+      if (outcome === 'aborted') caller.abort();
+      if (outcome === 'timeout') await vi.advanceTimersByTimeAsync(baseOpts.timeoutMs);
+      expect(await lookup).toHaveProperty('message', outcome === 'unavailable' ? 'kokoro_voice_unavailable' : outcome);
+    } finally {
+      vi.useRealTimers();
+    }
     expect(kokoroNativeModule.synthesizeToWavFile).not.toHaveBeenCalled();
 
     // Second call (same assets dir): listVoices now succeeds with 11 speakers.

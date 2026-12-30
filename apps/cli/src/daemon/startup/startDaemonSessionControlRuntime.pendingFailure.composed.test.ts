@@ -28,13 +28,18 @@ import { clearSessionMarkerConnectedServiceRestartIntent, hashProcessCommand, wr
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { SessionTeamCredentialBindingIntentV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
-import { TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDiscoverInputV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDiscoverInputV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialDirectMaterialOpenRequestV1Schema, teamCredentialDirectMaterialPathV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import { generateConnectedServiceMaterializationIdentityV1 } from '@/daemon/connectedServices/materialization/identity';
 import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
 import { TEAM_CREDENTIAL_ACTION_PATHS_V1 } from '@happier-dev/protocol/teams/credentials/actionsV1';
 import { TeamsPageV1Schema, resolveTeamAdmissionProjectionV1 } from '@happier-dev/protocol/teams/projections';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
 import { projectAgentProviderBrokerApplications } from '@/providers/broker/applicationProjection';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { readStoredCredentialsForServerId } from '@/persistence';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { resolveSessionAutoResumeAdmissionV1, SESSION_EXPLICIT_STOP_METADATA_KEY } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
@@ -130,6 +135,7 @@ it.each([
   { route: 'public-later-stop', stop: 'guard' },
   { route: 'owner', stop: 'mismatched-context' },
   { route: 'ordinary-owner', stop: 'guard-background' },
+  { route: 'ordinary-owner', stop: 'absent' },
   { route: 'follow', stop: 'guard' },
   { route: 'follow', stop: 'persisted' },
 ] as const)('honors Stop for pending activation ($route / $stop / delivery $heldDeliveryAt / person message $personMessageAt)', async scenario => withTempHappyCliEntrypoint(async runner => {
@@ -203,10 +209,12 @@ it.each([
   const followedRun = { kind: 'workflow_run' as const, runId: 'followed-run' };
   const followInputs: unknown[] = [];
   let sessionReads = 0;
+  const sessionReadPurposes: string[] = [];
   // Public wake reaches the canonical pre-preparation admission after its
   // requester lookup; Pending first performs its own authorization read.
   const launchAdmissionRead = scenario.route === 'public' ? 2 : 3;
   let stopAdmissionCurrentnessReads = 0;
+  const ordinaryPendingHomeQuestions: string[] = [];
   const readStopSignalAuthorityPhase = () => {
     const phase = [...diagnostic.mock.calls].reverse().find(([message]) =>
       message === '[DAEMON STOP] Physical Stop phase started' || message === '[DAEMON STOP] Physical Stop phase settled');
@@ -219,7 +227,13 @@ it.each([
   const get = vi.mocked(axios.get).getMockImplementation()!;
   vi.mocked(axios.get).mockImplementation(async (url, ...args) => {
     const path = new URL(String(url)).pathname;
+    if (scenario.route === 'ordinary-owner') {
+      if (path === '/v1/machines/machine') ordinaryPendingHomeQuestions.push('machine');
+      if (path === `/v2/sessions/${h.sessionId}/pending`) ordinaryPendingHomeQuestions.push('pending');
+      if (path === `/v2/sessions/${h.sessionId}`) ordinaryPendingHomeQuestions.push(String(args[0]?.headers?.['X-Happier-Request-Purpose']));
+    }
     if (path === `/v2/sessions/${h.sessionId}`) {
+      sessionReadPurposes.push(String(args[0]?.headers?.['X-Happier-Request-Purpose']));
       // Home commits Stop after Pending's final authorization read, before the
       // canonical launch owner revalidates persisted admission.
       if (++sessionReads === launchAdmissionRead && scenario.stop === 'during-preparation') {
@@ -240,9 +254,7 @@ it.each([
         stopAdmissionCurrentnessReads++;
       }
     }
-    if (path === `/v2/sessions/${h.sessionId}/follows/sessions`) return { status: 200, data: { sources: [{ source: followedRun,
-      destinationSessionId: h.sessionId, relation: 'follower', policy: { preset: 'important' }, deliveryState: 'eligible',
-      sourceAvailability: 'available', hasPendingUpdates: true }] } };
+    if (path === `/v2/sessions/${h.sessionId}/follows/sessions`) return { status: 200, data: { sources: [{ source: followedRun, deliveryState: 'eligible' }] } };
     if (path === `/v2/sessions/${h.sessionId}/pending`) return { status: 200, data: { pending: [
       { localId: requestId, messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' }, deliveryStatus: { status: 'queued' },
         ...(personMessageAt === undefined ? {} : { authorAccountId: 'requester', personMessageAt }) },
@@ -516,6 +528,19 @@ it.each([
     // earlier automatic Stop like any Send, and never the person's own hold.
     await h.daemon.dispatchSessionFollowOccurrence({ destinationSessionId: h.sessionId, observations: [] });
     expect(followInputs).toHaveLength(1);
+  } else if (scenario.route === 'ordinary-owner') {
+    const credentials = await readStoredCredentialsForServerId('session-home');
+    if (!credentials) throw new Error('Missing the installed Account sign-in');
+    result = await runWithServerHttpBaseUrl(h.requester.bootstrap.serverHttpBaseUrl, () =>
+      activatePendingInactiveSession({ ...h.daemon, credentials,
+        machineId: 'machine', sessionId: h.sessionId, requestId, pendingVersion: 1,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_requester_home', machineId: 'machine' }) }));
+    expect(launches).toHaveLength(1);
+    const launchRead = ordinaryPendingHomeQuestions.indexOf('session-detail:session-control');
+    expect(launchRead).toBeGreaterThan(0);
+    expect(ordinaryPendingHomeQuestions.slice(0, launchRead)).toEqual([
+      'session-detail:manual-recovery', 'pending', 'pending', 'session-detail:manual-recovery', 'machine',
+    ]);
   } else if (scenario.route === 'owner') {
     result = await activatePendingInactiveSession({ ...h.daemon, credentials: h.requester.bootstrap.credentials,
       machineId: 'machine', sessionId: h.sessionId, requestId, pendingVersion: 1 });
@@ -539,6 +564,8 @@ it.each([
       expect(launches).toHaveLength(0);
     } else {
       expect(launches).toHaveLength(1);
+      expect(sessionReadPurposes.filter(purpose => purpose === 'session-detail:session-control'
+        || purpose === 'session-detail:manual-recovery')).toEqual(['session-detail:session-control']);
     }
     expect(failureReports).toEqual([]);
     expect(raw.pendingCount).toBe(1);
@@ -773,6 +800,134 @@ it.each([
     expect([child.exitCode, child.signalCode], 'A refused Stop signals nothing').toEqual([null, null]);
     expect(patch).not.toHaveBeenCalled();
   }
+}), 120_000);
+
+it('carries the Direct Agent sign-in refusal on queued Send and explicit Resume of a stopped borrower Session', async () => withTempHappyCliEntrypoint(async runner => {
+  vi.stubEnv('HAPPIER_CLI_SUBPROCESS_ENTRYPOINT', runner);
+  const resolveOrigin = async () => ({ serverIdentityId: 'srv_requester_home', machineId: 'machine' });
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'claude', false, undefined, pluginReloadController, {
+    processEnv: { HAPPIER_CLAUDE_PATH: process.execPath },
+    resolveCurrentMachineExecutionOriginContext: resolveOrigin,
+    resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+    agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+  });
+  h.trackedSessionsByKey.clear();
+  const spawn = vi.mocked(cliProcess.spawnHappyCLI).mockClear();
+  const nativeSpawn = childProcesses.spawn;
+  const runnerLaunches: unknown[] = [];
+  vi.spyOn(childProcesses, 'spawn').mockImplementation((...args: Parameters<typeof nativeSpawn>) => {
+    if (args[1]?.includes('--started-by')) {
+      runnerLaunches.push(args[1]);
+      throw new Error('Unexpected runner launch after Home refusal');
+    }
+    return nativeSpawn(...args);
+  });
+  syncBuiltinESMExports();
+
+  const resourceId = 'lender-direct-resource';
+  const reason = 'connected_service_credential_reconnect_required';
+  const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+  const selection = { source: 'team_resource', resourceId, deliveryMode: 'direct', disclosedMember: { service, accountId: 'lender' } };
+  const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+    id: resourceId, teamId: null, displayName: { content: { t: 'plain', v: 'Shared Claude sign-in' }, recipientEnvelope: null },
+    resourceRevision: 2, readiness: { kind: 'source_unavailable' }, recoveryAction: 'source_owner_action', mayBroker: false, mayReceiveDirect: false,
+    directMaterialState: 'current', sessionUsePolicy: 'personal_allowed', providerModels: [], connectedServiceSelections: [],
+    sourcePresentation: { kind: 'connected_service', service },
+  });
+  const stop = { v: 1, cause: 'explicit_stop', requestId: 'person-stop', requestedAtMs: 20 };
+  const requestId = 'pending-after-stop';
+  const requestedAt = 30;
+  const raw = createSessionRecordFixture({
+    id: h.sessionId, ownerAccountId: 'requester', machineId: 'machine', path: h.cwd, encryptionMode: 'plain',
+    metadata: JSON.stringify({
+      machineId: 'machine', path: h.cwd, flavor: 'claude', claudeSessionId: 'original-conversation',
+      connectedServices: { v: 2, bindingsByServiceId: { [service.pluginId + '/' + service.localId]: selection } },
+      connectedServiceMaterializationIdentityV1: generateConnectedServiceMaterializationIdentityV1(),
+      sessionExplicitStopV1: stop,
+    }),
+    pendingCount: 1, pendingVersion: 1,
+    pendingActivationAuthorization: { requestId, requestedAt, status: 'waiting', admittedTarget: {
+      homeId: 'srv_requester_home', accountId: 'requester', sessionId: h.sessionId, machineId: 'machine',
+      installationId: h.f.installation.installationId,
+    } },
+  });
+  const pending = [{
+    localId: requestId, messageRole: 'user', authorAccountId: 'requester', personMessageAt: requestedAt,
+    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Keep my queued message' } } },
+    requestedAction: { v: 1, kind: 'enqueue' }, deliveryStatus: { status: 'queued' },
+  }];
+  const get = vi.mocked(axios.get).getMockImplementation()!;
+  vi.mocked(axios.get).mockImplementation(async (url, ...args) => {
+    const path = new URL(String(url)).pathname;
+    if (path === `/v2/sessions/${h.sessionId}`) return { status: 200, data: { session: raw } };
+    if (path === `/v2/sessions/${h.sessionId}/pending`) return { status: 200, data: { pending } };
+    if (path === `/v1/access-keys/${h.sessionId}/machine`) return { status: 200, data: { accessKey: { id: 'existing-session-machine-tuple' } } };
+    return get(url, ...args);
+  });
+  const directPath = teamCredentialDirectMaterialPathV1({ teamId: null, resourceId });
+  const opens: unknown[] = [];
+  const pendingWrites: unknown[] = [];
+  vi.spyOn(axios, 'request').mockImplementation(async config => {
+    const { pathname } = new URL(String(config.url));
+    if (pathname !== TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) {
+      throw new Error('Unexpected Home Action: ' + pathname);
+    }
+    const request = TeamCredentialResourceDiscoverInputV1Schema.parse(config.data);
+    expect(request).toMatchObject({ includeAccountShares: true, resourceIds: [resourceId] });
+    const page = { resources: [resource], nextCursor: null };
+    return { status: 200, data: { ...page, failures: [],
+      ...(request.applications ? { applicationPages: request.applications.map(() => page) } : {}) } };
+  });
+  const post = vi.mocked(axios.post).getMockImplementation()!;
+  vi.mocked(axios.post).mockImplementation(async (url, data, config) => {
+    const { origin, pathname } = new URL(String(url));
+    if (pathname === directPath) {
+      expect(origin).toBe('https://session-home.test');
+      expect(config?.headers?.Authorization).toBe(`Bearer ${h.requester.bootstrap.credentials.token}`);
+      opens.push(TeamCredentialDirectMaterialOpenRequestV1Schema.parse(data));
+      return { status: 400, data: { error: reason } };
+    }
+    if (pathname === `/v2/sessions/${h.sessionId}/pending/activation/fail`) {
+      expect(origin).toBe('https://session-home.test');
+      expect(config?.headers?.Authorization).toBe(`Bearer ${h.requester.bootstrap.credentials.token}`);
+      pendingWrites.push({ body: PendingActivationFailureRequestV1Schema.parse(data),
+        details: PendingActivationFailureDetailsV1Schema.parse(JSON.parse(String(config?.params?.failureDetails))) });
+      if (raw.pendingActivationAuthorization) {
+        raw.pendingActivationAuthorization = { ...raw.pendingActivationAuthorization,
+          status: 'failed', failureCode: 'runtime_start_failed' };
+      }
+      return { status: 200, data: { ok: true, didFail: true } };
+    }
+    return post(url, data, config);
+  });
+  const openContract = { resourceId, consumer: { kind: 'session', sessionId: h.sessionId },
+    slot: { kind: 'connected_service_purpose', purpose: { consumer: { pluginId: service.pluginId, localId: 'claude' },
+      purpose: 'model_upstream' } } };
+  const refused = { type: 'error', errorDetail: { kind: 'launch_error', code: reason,
+    teamCredential: { v: 1, resourceId, reasonCode: reason } } };
+  const pendingSpawn = vi.spyOn(h.daemon, 'spawnSessionForInternalResume');
+  await activateRequesterPendingSession({ ...h.daemon, machineId: 'machine',
+    binding: { sessionId: h.sessionId, attribution: h.requester.bootstrap.attribution },
+    resolveRequesterSessionRuntimeContext: h.resolveRequesterRuntime,
+    releaseRequesterSessionRuntimeContext: context => releaseUnretainedRequesterSessionRuntimeContext(context,
+      [...h.trackedSessionsByKey.values()].map(tracked => tracked.requesterSessionRuntimeContext)),
+    resolveCurrentMachineExecutionOriginContext: resolveOrigin,
+  });
+  expect.soft(opens.splice(0)).toMatchObject([openContract]);
+  expect.soft(await pendingSpawn.mock.results[0]?.value).toMatchObject(refused);
+
+  const explicitResume = await h.daemon.spawnSession({ directory: h.cwd, existingSessionId: h.sessionId, resume: 'original-conversation',
+    backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+    executionAuthorization: { provenance: 'user_request', requestId: 'person-resume' },
+  });
+  expect.soft(opens).toMatchObject([openContract]);
+  expect.soft(explicitResume).toMatchObject(refused);
+  expect.soft(pendingWrites).toMatchObject([{
+    body: { requestId, requestedAt, failureCode: 'runtime_start_failed' },
+    details: { reason: 'spawn-rejected', runtimeReason: TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1 + reason },
+  }]);
+  expect.soft(runnerLaunches).toEqual([]);
+  expect.soft(spawn).not.toHaveBeenCalled();
 }), 120_000);
 
 it.each((['definite', 'transient', 'replaced', 'wrong-target', 'continuation', 'continuation-stale',

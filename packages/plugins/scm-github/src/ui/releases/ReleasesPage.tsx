@@ -62,6 +62,7 @@ import {
   ReleaseMarks,
   ReleaseNotes,
   ReleaseSessionHelpButton,
+  isUsableReleaseSessionSelectorV1,
   formatGithubPermissionsV1,
   type ReleaseSessionHelpV1,
 } from './ReleaseStory.js';
@@ -305,7 +306,11 @@ function ReleasesBody(
       ...listInput,
       cursor: walk.continuation,
     }, signal);
-    if (signal?.aborted || context.signal.aborted) return false;
+    if (context.signal.aborted) return false;
+    if (signal?.aborted) {
+      if (token.current === next) dispatch({ kind: 'walkAbandoned' });
+      return false;
+    }
     if (result.kind === 'value')
       dispatch({ kind: 'pageSettled', token: next, page: result.value });
     else if (result.kind === 'unavailable')
@@ -363,7 +368,7 @@ function ReleasesBody(
   const published = rows.filter((row) => !row.draft);
   const newest = published[0] ?? null;
   const earlier = published.slice(1);
-  const editor = useReleaseEditorLifetimeV1({ authorityKey, signal: context.signal, target: { repository },
+  const { editor, retireCompose } = useReleaseEditorLifetimeV1({ authorityKey, signal: context.signal, target: { repository },
     selected: route.kind === 'compose' ? (firstPage ? 'compose' : null) : detail.release?.draft ? detail.release : null,
     seed: { tagName: suggestNextReleaseTagV1(newest?.tagName ?? null), targetCommitish: target.branch ?? '', previousTagName: newest?.tagName ?? '' },
     onSaved: (release, effect) => {
@@ -386,6 +391,11 @@ function ReleasesBody(
         void navigate('');
       }
     } });
+  const proposedSelector = React.useMemo(() => ({
+    kind: 'proposed' as const,
+    tagName: suggestNextReleaseTagV1(newest?.tagName ?? null),
+    targetCommitish: target.branch ?? '',
+  }), [newest?.tagName, target.branch]);
   const helpWithCurrentFields = React.useCallback<ReleaseSessionHelpV1>(async (intent, _evidence, choice) => {
     const snapshot = intent.kind === 'notes' ? editor?.getSnapshot() : null;
     const fields = snapshot?.fields;
@@ -393,13 +403,15 @@ function ReleasesBody(
     return sessionHelp?.(intent, {
       selector: intent.kind === 'notes' && intent.releaseId !== null
         ? { kind: 'existingDraft', releaseId: intent.releaseId }
-        : { kind: 'proposed', tagName: fields?.tagName ?? suggestNextReleaseTagV1(newest?.tagName ?? null),
-            targetCommitish: fields?.targetCommitish ?? target.branch ?? '',
+        : { ...proposedSelector, tagName: fields?.tagName ?? proposedSelector.tagName,
+            targetCommitish: fields?.targetCommitish ?? proposedSelector.targetCommitish,
             ...(previousTagName ? { previousTagName } : {}) },
       ...(fields ? { proposedNotes: fields.body } : {}),
     }, choice);
-  }, [editor, sessionHelp, newest?.tagName, target.branch]);
-  const boundSessionHelp = sessionHelp ? helpWithCurrentFields : undefined;
+  }, [editor, sessionHelp, newest?.tagName, proposedSelector]);
+  const boundSessionHelp = React.useMemo(() => sessionHelp
+    ? Object.assign(helpWithCurrentFields, { agentLabel: sessionHelp.agentLabel, onButtonMount: sessionHelp.onButtonMount })
+    : undefined, [sessionHelp, helpWithCurrentFields]);
   const mountId = useSurfaceContext().mountId;
   const scope = usePluginUiEphemeralSharedScope();
   // The page's operandless controls. The person's buttons and the mounted Action run this same path and guards.
@@ -420,10 +432,16 @@ function ReleasesBody(
         if (editing && editor && !editor.requestClose()) return { status: 'applied' };
         if (route.kind === 'list') return { status: 'unavailable' };
         return settled(await navigate(''));
-      case 'discard':
+      case 'discard': {
         if (!editor || !snapshot?.closing) return { status: 'rejected' };
-        editor.discard();
-        return settled(await navigate(''));
+        if (snapshot.saved) {
+          editor.discard();
+          return settled(await navigate(''));
+        }
+        const left = await navigate('');
+        if (left) retireCompose();
+        return settled(left);
+      }
       case 'checkStatus': {
         const outcome = snapshot?.outcome;
         if (!editor || !reads || outcome?.kind !== 'outcome_unknown' || !outcome.releaseId) return { status: 'unavailable' };
@@ -457,8 +475,7 @@ function ReleasesBody(
     command: (command, signal) => runCommand(command, signal),
     loadMore: async (resource, signal) => {
       if (resource === 'list') return loadMore(signal);
-      if (resource !== 'assets' || !detail.release?.assets.continuation || detail.assetsStatus.pending) return false;
-      return detail.loadMoreAssets(signal);
+      return resource === 'assets' && detail.loadMoreAssets(signal);
     },
   });
   React.useEffect(() => scope && mountId ? bindReleaseMountedActionsV1(scope, mountId,
@@ -621,7 +638,7 @@ function ReleasesBody(
         }}
         onOpenGithub={openOnGithub}
         signInAction={signInAction}
-        loadMoreAssets={detail.loadMoreAssets}
+        assetsControl={detail.assetsControl}
       />
     ) : null;
 
@@ -630,7 +647,7 @@ function ReleasesBody(
       phone={phone}
       newest={newest}
       draft={drafts[0] ?? null}
-      sessionHelp={boundSessionHelp}
+      sessionHelp={drafts[0] || isUsableReleaseSessionSelectorV1(proposedSelector) ? boundSessionHelp : undefined}
       locale={locale}
       onDraft={() => {
         void runCommand('compose');
@@ -682,7 +699,7 @@ function ReleasesBody(
             locale={locale}
             compact={phone}
             downloads={downloads}
-            onShowAll={() => { void detail.loadMoreAssets(); }}
+            control={detail.assetsControl}
             onDownload={(asset) => {
               return download(release, asset);
             }}
@@ -707,10 +724,6 @@ function ReleasesBody(
             )}
             action={
               <Row gap="small" align="center" wrap justify="center">
-                <ReleaseSessionHelpButton
-                  help={boundSessionHelp}
-                  intent={{ kind: 'notes', releaseId: null }}
-                />
                 <Button
                   title={t(
                     'plugins.github.releases.empty.action',
@@ -835,7 +848,7 @@ function ReleasesBody(
                 locale={locale}
                 compact
                 downloads={downloads}
-                onShowAll={() => { void detail.loadMoreAssets(); }}
+                control={detail.assetsControl}
                 onDownload={(asset) => {
                   return download(paneRelease, asset);
                 }}

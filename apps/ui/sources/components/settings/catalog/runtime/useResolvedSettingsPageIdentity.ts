@@ -37,7 +37,7 @@ type ResolvedSettingsPageTree = ResolvedSettingsPageIdentity & Readonly<{
 
 type CatalogVisibilityContext = Readonly<{
     devModeEnabled: boolean;
-    tauriDesktop: boolean;
+    host: SettingsHost;
     features: Readonly<Record<string, boolean>>;
     teamsAdmitted: boolean;
     homeAdministrationAdmitted: boolean;
@@ -48,6 +48,7 @@ function resolveGateVisibility(node: SettingsPageNode, ctx: CatalogVisibilityCon
     // Each destination consumes its exact Home-set admission owner.
     if (node.id === 'teams' && !ctx.teamsAdmitted) return false;
     if (node.id === 'homeAdministration' && !ctx.homeAdministrationAdmitted) return false;
+    if (node.id === 'planFunding') return ctx.planSurface === 'paid';
     return resolveSettingsPageGateUnavailableReason(node.gate, ctx) === undefined;
 }
 
@@ -124,8 +125,8 @@ export function useResolvedSettingsPageTree(enabled: boolean): ResolvedSettingsP
     const pathname = usePathname();
     const pluginUiProjection = useAppShellPluginSettingsDeclarationProjection(enabled);
     const devModeEnabled = Boolean(useLocalSetting('devModeEnabled'));
-    const { os: hostOs, desktop: tauriDesktop } = resolveSettingsHost();
-    const host = React.useMemo<SettingsHost>(() => ({ os: hostOs, desktop: tauriDesktop }), [hostOs, tauriDesktop]);
+    const { os: hostOs, desktop: desktopHost } = resolveSettingsHost();
+    const host = React.useMemo<SettingsHost>(() => ({ os: hostOs, desktop: desktopHost }), [hostOs, desktopHost]);
     const teamsAdmission = useTeamsSettingsAdmission({ enabled });
     const homeAdministrationAdmission = useHomeAdministrationSettingsAdmission({ enabled });
     const teamsShown = useTeamsDestinationShown(enabled ? teamsAdmission.capableServerIds : NO_SERVER_IDS);
@@ -142,9 +143,9 @@ export function useResolvedSettingsPageTree(enabled: boolean): ResolvedSettingsP
         baseCatalog: SETTINGS_PAGE_CATALOG, projection: pluginUiProjection, locale, localize,
     }) : [], [enabled, pluginUiProjection, locale, localize]);
     const tree = React.useMemo(() => resolveTree(catalog, {
-        devModeEnabled, tauriDesktop, features: featureSnapshot, teamsAdmitted, homeAdministrationAdmitted,
+        devModeEnabled, host, features: featureSnapshot, teamsAdmitted, homeAdministrationAdmitted,
         planSurface,
-    }), [catalog, planSurface, devModeEnabled, featureSnapshot, teamsAdmitted, homeAdministrationAdmitted, locale, tauriDesktop]);
+    }), [catalog, planSurface, devModeEnabled, featureSnapshot, teamsAdmitted, homeAdministrationAdmitted, locale, host]);
     // Visibility does not retire a mounted route's identity; plugin lifecycle still owns its leaves.
     const flat = React.useMemo(() => flattenSettingsPageCatalog(catalog), [catalog]);
     const activePageId = React.useMemo(() => resolveActivePageIdFromPathname(pathname ?? '/', flat), [flat, pathname]);

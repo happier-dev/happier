@@ -1,3 +1,6 @@
+import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from './workflowStarterOriginV1.js';
+import { WorkflowCommittedRevisionV1Schema } from './workflowWorkspaceV1.js';
+import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -7,14 +10,98 @@ import type { WorkflowBlock, WorkflowDefinitionV1, WorkflowLeafExecutionTargetV1
 import type { WorkflowAcceptedSnapshotV1 } from './workflowDefinitionV1.js';
 import type { ActionSessionAddressV1 } from '../actions/sessionTargetV1.js';
 import { validateInputFieldSchema } from '../inputs/inputTypeRuntime.js';
-import { workflowInputToFieldHint, type WorkflowValidationIssue } from './workflowV1.js';
+import { workflowChildLists, workflowInputToFieldHint, type WorkflowValidationIssue } from './workflowV1.js';
+import { createWorkflowAuthoredOccurrenceLocatorV1 } from './workflowInvocationStructureV1.js';
+import { parseWorkflowDefinitionRefV1, type WorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
+import type { WorkflowAcceptedTestSelectionV1, WorkflowSelectedTestV1, WorkflowTestSelectionRequestV1 } from './workflowTestSelectionV1.js';
+import type { WorkflowIngressContextV1 } from './workflowV1.js';
 import { findWorkflowStepRefusingSessionV1 } from './workflowInputSessionV1.js';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
-import { ReviewStartInputSchema, reviewReviewerIdForSelectionV1, type ReviewReviewerSelectionV1 } from '../reviews/reviewStart.js';
+import { readReviewEngineOptionsV1, ReviewStartInputSchema, reviewReviewerIdForSelectionV1, type ReviewReviewerSelectionV1 } from '../reviews/reviewStart.js';
 import { resolveWorkflowAcceptedStepSelectionV1 } from './workflowStepSelectionV1.js';
 
 export type WorkflowResolvedSessionTargetV1 = Readonly<{ address: ActionSessionAddressV1; machineId: string }>;
 export type ResolveWorkflowSessionTargetV1 = (value: JsonValue) => Promise<WorkflowResolvedSessionTargetV1 | null>;
+
+/** A suite's tests in authored order; its setup, cleanup and failure steps are not tests. */
+export function listWorkflowSuiteTestsV1(definition: Pick<WorkflowDefinitionV1, 'blocks'>) {
+  const tests: Extract<WorkflowBlock, { kind: 'workflow' }>[] = [];
+  const visit = (blocks: readonly WorkflowBlock[]) => {
+    for (const block of blocks) {
+      if (block.runWhen === 'always' || block.runWhen === 'failure'
+        || (block.kind === 'group' && block.purpose === 'setup')) continue;
+      if (block.kind === 'workflow') tests.push(block);
+      for (const list of workflowChildLists(block)) {
+        if (list.path[0] !== 'always' && list.path[0] !== 'onFailure') visit(list.blocks);
+      }
+    }
+  };
+  visit(definition.blocks);
+  return tests;
+}
+
+export function createWorkflowSuiteTestLocatorV1(definition: WorkflowDefinitionV1) {
+  const members = new Map(listWorkflowSuiteTestsV1(definition).map(test => [test.id, test]));
+  const locate = createWorkflowAuthoredOccurrenceLocatorV1(definition, {});
+  return ({ blockId, scope }: WorkflowSelectedTestV1) => {
+    const member = members.get(blockId);
+    return member && (scope === undefined || sameStrictJsonValue(locate({ blockId, scope })?.block, member))
+      ? member : undefined;
+  };
+}
+
+/** Freeze the selection against the same source reads used by Run materialization. */
+export async function resolveWorkflowRunTestSelectionV1(params: Readonly<{
+  definition: WorkflowDefinitionV1;
+  request: WorkflowTestSelectionRequestV1;
+  /** A trigger's saved choice can outlive a test: the others still run, and the Run says how many are gone. */
+  saved?: boolean;
+  priorFailures?: readonly Readonly<{ test: WorkflowSelectedTestV1; workflowRef: string }>[];
+  ingressContext?: WorkflowIngressContextV1;
+  readDefinition: (ref: WorkflowDefinitionRefV1) => Promise<Readonly<{ definition: unknown }> | null>;
+  matchesChangedPaths: (patterns: readonly string[], paths: readonly string[]) => boolean;
+}>): Promise<WorkflowAcceptedTestSelectionV1> {
+  const { definition, request } = params;
+  if (definition.purpose !== 'suite') throw new WorkflowInputErrorV1('testSelection', 'invalid_input');
+  const tests = listWorkflowSuiteTestsV1(definition);
+  const testBlockIds = tests.map(test => test.id);
+  if (request.kind === 'failed_in_run') {
+    if (!params.priorFailures) throw new WorkflowInputErrorV1('testSelection', 'invalid_input');
+    const locate = createWorkflowSuiteTestLocatorV1(definition);
+    const tests: WorkflowSelectedTestV1[] = [];
+    const missingTests: WorkflowSelectedTestV1[] = [];
+    for (const { test, workflowRef } of params.priorFailures) {
+      (locate(test)?.workflowRef === workflowRef ? tests : missingTests).push(test);
+    }
+    return { request, testBlockIds, tests, ...(missingTests.length ? { missingTests } : {}) };
+  }
+  if (request.kind === 'exact') {
+    const locate = createWorkflowSuiteTestLocatorV1(definition);
+    const missingTests = request.tests.filter(test => !locate(test));
+    const missing = missingTests[0];
+    if (missing && params.saved && missingTests.length < request.tests.length) {
+      return { request, testBlockIds, tests: request.tests.filter(test => locate(test)), missingTests };
+    }
+    if (missing) throw new WorkflowInputErrorV1('testSelection', 'invalid_input', {
+      blockId: missing.blockId, message: `The suite has no test at the selected location for "${missing.blockId}".`,
+    });
+    return { request, testBlockIds, tests: request.tests };
+  }
+  if (!request.complete || request.paths === undefined) {
+    return { request, testBlockIds, tests: tests.map(({ id }) => ({ blockId: id })), changedFilesIncomplete: true };
+  }
+  const { validateWorkflowDefinition } = await import('./workflowValidationV1.js');
+  const selected: WorkflowAcceptedTestSelectionV1['tests'] = [];
+  for (const test of tests) {
+    const ref = parseWorkflowDefinitionRefV1(test.workflowRef);
+    const source = ref ? await params.readDefinition(ref) : null;
+    const child = source ? validateWorkflowDefinition(source.definition, { context: params.ingressContext }) : null;
+    // Let ordinary materialization carry a missing or invalid source's typed refusal.
+    const patterns = child?.normalizedDefinition?.pathPatterns;
+    if (!patterns?.length || params.matchesChangedPaths(patterns, request.paths)) selected.push({ blockId: test.id });
+  }
+  return { request, testBlockIds, tests: selected };
+}
 
 export const WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 = 'previousRoundContext';
 
@@ -35,7 +122,7 @@ export function resolveWorkflowContextInputDefaultsV1(definition: Pick<WorkflowD
   return inputs;
 }
 
-type WorkflowInputStepsV1 = Pick<WorkflowDefinitionV1, 'inputs'> & Partial<Pick<WorkflowDefinitionV1, 'blocks' | 'defaults' | 'onRunFailure' | 'alwaysAtEnd'>>;
+type WorkflowInputStepsV1 = Pick<WorkflowDefinitionV1, 'inputs'> & Partial<Pick<WorkflowDefinitionV1, 'blocks' | 'defaults' | 'onRunFailure' | 'alwaysAtEnd' | 'starterOrigin'>>;
 
 /** Refuses an existing Session chosen for a step that works somewhere else. A Run and a saved trigger ask the same. */
 export function assertWorkflowInputSessionsV1(definition: WorkflowInputStepsV1, inputs: Readonly<Record<string, JsonValue>> | undefined): void {
@@ -153,7 +240,10 @@ function projectWorkflowReviewNewRoundReviewersV1(
       const leaf = leaves.get(id);
       if (!leaf) return undefined;
       if (reviewer.kind === 'engine') {
+        const options = readReviewEngineOptionsV1({ reviewers: [reviewer], engines: parsed.data.engines });
+        const runnerAgentTarget = reviewer.runnerAgentTarget ?? parsed.data.runnerAgentTarget;
         rows.push({ id, reviewer: Object.assign({}, reviewer,
+          options === undefined ? {} : { options }, runnerAgentTarget ? { runnerAgentTarget } : {},
           reviewer.profileId ?? parsed.data.profileId ? { profileId: reviewer.profileId ?? parsed.data.profileId } : {},
           reviewer.profileSourceCustody ?? parsed.data.profileSourceCustody
             ? { profileSourceCustody: reviewer.profileSourceCustody ?? parsed.data.profileSourceCustody } : {}), continuity: 'fresh' });
@@ -345,7 +435,7 @@ export function prepareWorkflowRunStartV1(params: Readonly<{
   const discussion = accepted && 'origin' in accepted ? accepted.origin?.discussion : undefined;
   const reviewReviewers = accepted && params.replay?.intent === 'another_round'
     ? projectWorkflowReviewNewRoundReviewersV1(accepted) : undefined;
-  const { onRunFailure, alwaysAtEnd, ...inlineDefinitionRest } = definition;
+  const { onRunFailure, alwaysAtEnd, pathPatterns, ...inlineDefinitionRest } = definition;
   return {
     definition,
     inputs: params.inputs ?? accepted?.inputs,
@@ -353,6 +443,7 @@ export function prepareWorkflowRunStartV1(params: Readonly<{
       kind: 'inline',
       definition: {
         ...inlineDefinitionRest,
+        ...(pathPatterns === undefined ? {} : { pathPatterns: [...pathPatterns] }),
         inputs: [...definition.inputs],
         blocks: [...definition.blocks],
         ...(onRunFailure === undefined ? {} : { onRunFailure: [...onRunFailure] }),
@@ -374,7 +465,7 @@ export function prepareWorkflowRunStartV1(params: Readonly<{
 }
 
 /** Declared input/default admission shared by every start surface. */
-export function resolveWorkflowRunStartInputsV1(definition: Pick<WorkflowDefinitionV1, 'inputs'>, supplied: Readonly<Record<string, JsonValue>> | undefined): Record<string, JsonValue> {
+export function resolveWorkflowRunStartInputsV1(definition: Pick<WorkflowDefinitionV1, 'inputs' | 'starterOrigin'>, supplied: Readonly<Record<string, JsonValue>> | undefined): Record<string, JsonValue> {
   const inputs: Record<string, JsonValue> = {};
   const known = new Set(definition.inputs.map(input => input.name));
   for (const key of Object.keys(supplied ?? {})) if (!known.has(key)) throw workflowInputErrorV1(key, 'invalid_input');
@@ -389,6 +480,12 @@ export function resolveWorkflowRunStartInputsV1(definition: Pick<WorkflowDefinit
       || (input.valueType === 'boolean' && typeof value !== 'boolean')
       || (input.enum !== undefined && (typeof value !== 'string' || !input.enum.includes(value)))) throw workflowInputErrorV1(input.name, 'invalid_input');
     inputs[input.name] = value;
+  }
+  if (definition.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN && inputs.keepVersion) {
+    const { keepVersion, mode, versions } = inputs;
+    if (mode !== 'compare' || !WorkflowCommittedRevisionV1Schema.safeParse(keepVersion).success
+      || !Array.isArray(versions) || !versions.some(version => version && typeof version === 'object'
+        && !Array.isArray(version) && version.revision === keepVersion)) throw workflowInputErrorV1('keepVersion', 'invalid_input');
   }
   return inputs;
 }

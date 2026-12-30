@@ -2,7 +2,8 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { useUnistyles } from 'react-native-unistyles';
-import type { DeploymentEnvironmentReadDetailV1, DeploymentReadControllerV1, DeploymentReadDemandV1 } from '@happier-dev/deployments';
+import { readPlatformResourceName, type DeploymentEnvironmentReadDetailV1, type DeploymentReadControllerV1,
+  type DeploymentReadDemandV1 } from '@happier-dev/deployments';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Item } from '@/components/ui/lists/Item';
 import { SegmentedChoiceItem, type SegmentedChoiceOption } from '@/components/ui/lists/SegmentedChoiceItem';
@@ -14,7 +15,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
 import type { createDeploymentActions } from './deploymentActions';
-import { deploymentPreviewAvailability } from './deploymentPresentation';
+import { deploymentPreviewAvailability, previewRuntimeUnavailableMessage, readDeploymentPreviewSettingsRuntime } from './deploymentPresentation';
 import { DeploymentPreviewBranchChoice } from './DeploymentPreviewBranchChoice';
 import { DeploymentPreviewNativeChoice } from './DeploymentPreviewNativeChoice';
 import { showDeploymentSheet } from './deploymentSheet';
@@ -82,7 +83,12 @@ export function PreviewTemplateRows(props: PreviewTemplateRowsProps) {
   }, [template]);
   const previewAvailability = props.previewAvailability ?? deploymentPreviewAvailability(props.detail);
   if (previewAvailability === 'preview') return null;
-  if (previewAvailability === 'needsRepository') {
+  const runtime = readDeploymentPreviewSettingsRuntime(props.detail, template?.runtimeTargetLinkId);
+  const unavailableRuntime = runtime.kind === 'unavailable' ? (
+    <Item testID={`${props.testID}.${runtime.reason}`} title={previewRuntimeUnavailableMessage(runtime.reason)}
+      mode="info" titleLines={0} />
+  ) : null;
+  if (previewAvailability === 'needsRepository' && !unavailableRuntime) {
     return (
       <Item
         testID={`${props.testID}.needsRepository`}
@@ -94,16 +100,21 @@ export function PreviewTemplateRows(props: PreviewTemplateRowsProps) {
   }
   if (!template) {
     const { previewAvailability: _resolvedFromSavedContent, ...setup } = props;
-    return <PreviewSetupRow {...setup} onSave={onSaveTemplate} />;
+    return unavailableRuntime ?? <PreviewSetupRow {...setup} onSave={onSaveTemplate} />;
   }
   const { onSave } = props;
   const runtimeLinks = props.detail.targetLinks.map((row) => row.targetLink).filter((link) => link.role === 'runtime');
+  const hosted = runtime.kind === 'vercel';
   const linkName = (link: (typeof runtimeLinks)[number] | undefined) => {
-    const machines = link && 'machines' in link && Array.isArray(link.machines) ? link.machines.map(props.machineName) : [];
-    return machines.join(', ') || link?.targetKind || '';
+    if (!link) return '';
+    if (link.source.kind === 'plugin') {
+      return readPlatformResourceName(props.detail.targetLinks.find(row => row.targetLink.id === link.id)?.content, link.targetKind) ?? '';
+    }
+    return link.machines?.map(props.machineName).join(', ') || link.targetKind;
   };
   const link = runtimeLinks.find((candidate) => candidate.id === template.runtimeTargetLinkId);
-  const sharesProduction = template.runtimeTargetLinkId === (props.detail.environment.runtimeTargetLinkId ?? props.detail.runtimeTargetLink?.id);
+  const sharesProduction = runtime.kind === 'ownServer'
+    && template.runtimeTargetLinkId === (props.detail.environment.runtimeTargetLinkId ?? props.detail.runtimeTargetLink?.id);
   const savedDataKind = previewDataKind(template);
   const dataKind = props.unresolvedData ?? savedDataKind;
   const save = (patch: Partial<PreviewTemplate>) => onSave?.({ ...template, ...patch });
@@ -130,6 +141,16 @@ export function PreviewTemplateRows(props: PreviewTemplateRowsProps) {
     finally { setWatcherBusy(false); }
   };
   const nativeSelection = template.data.find(selection => selection.kind === 'template');
+  const requiresOwnServer = nativeSelection !== undefined || template.domain !== null || template.forkPreviews !== 'off';
+  const runtimeOptions = runtimeLinks.map(candidate => {
+    const candidateRuntime = candidate.id === template.runtimeTargetLinkId ? runtime
+      : readDeploymentPreviewSettingsRuntime(props.detail, candidate.id);
+    const reason = candidateRuntime.kind === 'unavailable' ? previewRuntimeUnavailableMessage(candidateRuntime.reason)
+      : candidateRuntime.kind === 'vercel' && requiresOwnServer
+        ? t('projects.deployments.settingsSections.previewsVercelRequiresHostedOptions') : undefined;
+    return { id: candidate.id, label: linkName(candidate), disabled: !!reason,
+      reason: candidate.id === template.runtimeTargetLinkId && unavailableRuntime ? undefined : reason };
+  });
   const openNative = () => {
     const lifetime = props.lifetime;
     if (!lifetime) return;
@@ -146,11 +167,12 @@ export function PreviewTemplateRows(props: PreviewTemplateRowsProps) {
     && props.detail.targetLinks.some(row => row.targetLink.role === 'data' && row.targetLink.source.kind === 'plugin');
   // A reason marks its segment unavailable (the shared segmented row rule), so only an option that cannot be chosen carries
   // one. Under the row the reason stands alone, so a single unavailable option names itself.
-  const ownUnavailable = !props.lifetime && !seenData.own && dataKind !== 'own';
+  const ownUnavailable = hosted || !props.lifetime && !seenData.own && dataKind !== 'own';
   const branchUnavailable = !seenData.branch && dataKind !== 'branch' && !canChooseBranch;
-  const bothUnavailable = ownUnavailable && branchUnavailable;
-  const unavailable = (own: boolean) => bothUnavailable ? t('projects.deployments.settingsSections.previewsDataUnavailable')
-    : own ? t('projects.deployments.settingsSections.previewsDataOwnUnavailable')
+  const neitherAvailable = !hosted && ownUnavailable && branchUnavailable;
+  const unavailable = (own: boolean) => neitherAvailable ? t('projects.deployments.settingsSections.previewsDataUnavailable')
+    : own ? t(hosted ? 'projects.deployments.settingsSections.previewsVercelNativeDataUnavailable'
+      : 'projects.deployments.settingsSections.previewsDataOwnUnavailable')
       : t('projects.deployments.settingsSections.previewsDataBranchUnavailable');
   const dataOptions: ReadonlyArray<SegmentedChoiceOption<PreviewData>> = [
     { id: 'own', label: t('projects.deployments.settingsSections.previewsDataOwn'),
@@ -161,6 +183,36 @@ export function PreviewTemplateRows(props: PreviewTemplateRowsProps) {
   ];
   const runsOnSubtitle = sharesProduction ? t('projects.deployments.settingsSections.previewsProductionTarget') : undefined;
   const runsOnLeading = sharesProduction ? <StatusDot size={6} color={theme.colors.state.warning.foreground} /> : undefined;
+  const runsOn = onSave && runtimeLinks.length > 0 && runtimeLinks.length <= 4 && (runtimeLinks.length > 1 || props.requireRuntimeChoice) ? (
+    <SegmentedChoiceItem<string>
+      testID={`${props.testID}.runsOn`}
+      testIDPrefix={`${props.testID}.runsOn`}
+      title={t('projects.deployments.settingsSections.previewsRunsOn')}
+      subtitle={runsOnSubtitle}
+      subtitleLeading={runsOnLeading}
+      accessoryLayout="adaptive"
+      options={runtimeOptions.map(({ id, label, disabled, reason }) => ({ id, label, disabled, unavailableReason: reason }))}
+      value={props.requireRuntimeChoice ? null : template.runtimeTargetLinkId}
+      disabled={props.saving}
+      onChange={chooseRuntime}
+    />
+  ) : onSave && runtimeLinks.length > 4 ? (
+    <DropdownMenu testID={`${props.testID}.runsOn`} open={runtimeOpen} onOpenChange={setRuntimeOpen}
+      items={runtimeOptions.map(({ id, label, disabled, reason }) => ({ id, title: label, disabled, subtitle: reason }))}
+      selectedId={props.requireRuntimeChoice ? null : template.runtimeTargetLinkId}
+      onSelect={runtimeTargetLinkId => { setRuntimeOpen(false); chooseRuntime(runtimeTargetLinkId); }}
+      itemTrigger={{ title: t('projects.deployments.settingsSections.previewsRunsOn'), subtitle: runsOnSubtitle, showSelectedSubtitle: false,
+        detailFormatter: () => linkName(link), itemProps: { accessoryLayout: 'adaptive', disabled: props.saving } }} />
+  ) : (
+    <Item
+      testID={`${props.testID}.runsOn`}
+      title={t('projects.deployments.settingsSections.previewsRunsOn')}
+      subtitle={[linkName(link), runsOnSubtitle].filter(Boolean).join('\n')}
+      subtitleLeading={runsOnLeading}
+      mode="info"
+    />
+  );
+  if (unavailableRuntime) return <>{runsOn}{unavailableRuntime}</>;
   return (
     <>
       <Item
@@ -182,36 +234,8 @@ export function PreviewTemplateRows(props: PreviewTemplateRowsProps) {
         value={undefined} onChoose={account => { setWatcher(null); onSave({ ...template, enabled: true }, account); }}
         onConnected={enable} testID={props.testID} /> : null}
       {watcherFailure ? <PreviewWatcherFailure title={watcherFailure} /> : null}
-      {onSave && runtimeLinks.length > 0 && runtimeLinks.length <= 4 && (runtimeLinks.length > 1 || props.requireRuntimeChoice) ? (
-        <SegmentedChoiceItem<string>
-          testID={`${props.testID}.runsOn`}
-          testIDPrefix={`${props.testID}.runsOn`}
-          title={t('projects.deployments.settingsSections.previewsRunsOn')}
-          subtitle={runsOnSubtitle}
-          subtitleLeading={runsOnLeading}
-          accessoryLayout="adaptive"
-          options={runtimeLinks.map((candidate) => ({ id: candidate.id, label: linkName(candidate) }))}
-          value={props.requireRuntimeChoice ? null : template.runtimeTargetLinkId}
-          disabled={props.saving}
-          onChange={chooseRuntime}
-        />
-      ) : onSave && runtimeLinks.length > 4 ? (
-        <DropdownMenu testID={`${props.testID}.runsOn`} open={runtimeOpen} onOpenChange={setRuntimeOpen}
-          items={runtimeLinks.map(candidate => ({ id: candidate.id, title: linkName(candidate) }))}
-          selectedId={props.requireRuntimeChoice ? null : template.runtimeTargetLinkId}
-          onSelect={runtimeTargetLinkId => { setRuntimeOpen(false); chooseRuntime(runtimeTargetLinkId); }}
-          itemTrigger={{ title: t('projects.deployments.settingsSections.previewsRunsOn'), subtitle: runsOnSubtitle,
-            detailFormatter: () => linkName(link), itemProps: { accessoryLayout: 'adaptive', disabled: props.saving } }} />
-      ) : (
-        <Item
-          testID={`${props.testID}.runsOn`}
-          title={t('projects.deployments.settingsSections.previewsRunsOn')}
-          subtitle={[linkName(link), runsOnSubtitle].filter(Boolean).join('\n')}
-          subtitleLeading={runsOnLeading}
-          mode="info"
-        />
-      )}
-      {onSave ? <DeploymentPreviewDomainChoice controller={props.controller} demand={props.demand}
+      {runsOn}
+      {hosted ? null : onSave ? <DeploymentPreviewDomainChoice controller={props.controller} demand={props.demand}
         environmentId={props.detail.environment.id} domain={template.domain} saving={props.saving}
         onSave={domain => save({ domain })} testID={props.testID} /> : template.domain ? (
         <Item testID={`${props.testID}.address`} title={t('projects.deployments.settingsSections.previewsAddress')}
@@ -247,7 +271,7 @@ export function PreviewTemplateRows(props: PreviewTemplateRowsProps) {
           mode="info"
         />
       )}
-      {onSave && props.lifetime && nativeSelection && dataKind === 'own' ? (
+      {!hosted && onSave && props.lifetime && nativeSelection && dataKind === 'own' ? (
         <Item testID={`${props.testID}.native.selected`} title={t('projects.deployments.settingsSections.previewEditor.nativeTemplate')}
           detail={nativeSelection.templateRef.itemId} mode="info" rightElement={
             <SectionActionButton testID={`${props.testID}.native.configure`} title={t('common.edit')}
@@ -255,10 +279,10 @@ export function PreviewTemplateRows(props: PreviewTemplateRowsProps) {
       ) : null}
       {onSave && props.lifetime && props.inspect && (choosingBranch || dataKind === 'branch') ? (
         <DeploymentPreviewBranchChoice detail={props.detail} lifetime={props.lifetime} inspect={props.inspect}
-          saving={props.saving} onSave={(data) => save({ data })}
+          saving={props.saving} onSave={data => save({ data: savedDataKind === 'branch' ? data : data.filter(row => row.kind === 'managed') })}
           onPendingChange={pending => props.onUnresolvedData?.(pending ? 'branch' : undefined)} testID={`${props.testID}.branch`} />
       ) : null}
-      {onSave && props.prepareForkPolicy ? (
+      {!hosted && onSave && props.prepareForkPolicy ? (
         <PreviewForkChoice environment={props.detail.environment} template={template} prepare={props.prepareForkPolicy}
           runtimeTargetLinkRevision={link?.revision ?? null}
           saving={props.saving} onSave={next => save({ forkPreviews: next })}
@@ -409,7 +433,9 @@ function PreviewTurnOnRow(props: Readonly<{
   const watcherChoice = watcher && watcher.options.length !== 1
     ? <PreviewWatcherChoice watcher={watcher} lifetime={props.lifetime} value={watcherAccount}
       onChoose={setWatcherAccount} onConnected={start} testID={props.testID} /> : null;
-  const canSave = !props.saving && !requireRuntimeChoice && !unresolvedData && (!watcher || Boolean(watcherAccount));
+  const draftRuntime = draft && readDeploymentPreviewSettingsRuntime(props.detail, draft.runtimeTargetLinkId);
+  const canSave = draftRuntime?.kind !== 'unavailable'
+    && !props.saving && !requireRuntimeChoice && !unresolvedData && (!watcher || Boolean(watcherAccount));
   // The template rows below carry the one Runs on row for the draft.
   if (draft && props.detail.content) return <>
     {watcherChoice}

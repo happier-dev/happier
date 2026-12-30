@@ -64,6 +64,27 @@ installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 
 describe('TranscriptEventRow', () => {
+    it('localizes a saved model fallback retained in the conversation', async () => {
+        const message = 'Retired is no longer available. Using Active.';
+        const raw = RawRecordSchema.parse({
+            role: 'agent', content: { type: 'event', id: 'model-fallback', data: {
+                type: 'message', message, savedModelFallbackV1: { requested: 'Retired', active: 'Active' },
+            } },
+        });
+        const event = normalizeRawMessage('model-fallback', null, 1000, raw);
+        if (event?.role !== 'event') throw new Error('Missing saved model fallback');
+        await preloadTranslationsForSettings('es');
+        setPreferredLanguageFromSettings('es');
+        try {
+            const screen = await renderScreen(<TranscriptEventRow event={event.content} />);
+            expect(screen.getTextContent()).toContain(t('message.savedModelFallback', { requested: 'Retired', active: 'Active' }));
+            expect(screen.getTextContent()).not.toContain(message);
+            await screen.unmount();
+        } finally {
+            setPreferredLanguageFromSettings(null);
+        }
+    });
+
     it('presents a retained user-stopped turn through the existing event row', async () => {
         const normalized = normalizeRawMessage('stop', null, 1000, {
             role: 'agent', content: { type: 'acp', agentId: 'opencode', data: { type: 'turn_cancelled', id: 'turn', cause: 'user' } },
@@ -74,6 +95,25 @@ describe('TranscriptEventRow', () => {
         if (message?.kind !== 'agent-event') throw new Error('Missing stop event');
         const screen = await renderScreen(<TranscriptEventRow event={message.event} />);
         expect(JSON.stringify(screen.tree.toJSON())).toContain(t('machineGuard.session.stopped'));
+    });
+
+    it('shows that the answer stopped when the retained prompt ends in provider cancellation', async () => {
+        const prompt = normalizeRawMessage('prompt', 'send-id', 1000, {
+            role: 'user', content: { type: 'text', text: 'Work before the computer restarts' },
+        }, { seq: 1 });
+        const cancellation = normalizeRawMessage('stop', null, 2000, {
+            role: 'agent', content: {
+                type: 'acp', agentId: 'opencode', data: { type: 'turn_cancelled', id: 'turn', cause: 'providerCancelled' },
+            },
+        }, { seq: 3 });
+        if (!prompt || !cancellation) throw new Error('Missing retained input or cancellation');
+        const result = reducer(createReducer(), [prompt, cancellation]);
+        const message = result.messages[1];
+        expect(message?.kind).toBe('agent-event');
+        if (message?.kind !== 'agent-event') throw new Error('Missing cancellation event');
+        const screen = await renderScreen(<TranscriptEventRow event={message.event} />);
+        expect(screen.findByTestId('transcript-event-turn-stopped')).toBeTruthy();
+        expect(screen.getTextContent()).toContain(t('machineGuard.session.stopped'));
     });
 
     it('retains canonical MCP accounting evidence without displaying it as an unknown conversation event', async () => {
@@ -128,12 +168,12 @@ describe('TranscriptEventRow', () => {
         {
             reason: 'access_only_expired',
             cause: 'The sign-in lent to this session expired.',
-            nextStep: 'Stop the session, then send a message',
+            nextStep: 'Reconnect in Connected Accounts, then send a message',
         },
         {
             reason: 'provider_access_withdrawn',
             cause: 'The provider ended the sign-in lent to this session.',
-            nextStep: 'Reconnect in Connected Accounts, then stop the session and send a message',
+            nextStep: 'In Connected Accounts, choose or allow the account again, then send a message',
         },
     ])('shows the cause and recovery step when a lent sign-in ends ($reason)', async ({ reason, cause, nextStep }) => {
         for (const includeDiagnostic of [false, true]) {
@@ -149,9 +189,6 @@ describe('TranscriptEventRow', () => {
             try {
                 expect(screen.getTextContent()).toContain(cause);
                 expect(screen.getTextContent()).toContain(nextStep);
-                if (reason === 'access_only_expired') {
-                    expect(screen.getTextContent()).not.toContain('Reconnect');
-                }
             } finally {
                 await screen.unmount();
             }
@@ -166,7 +203,7 @@ describe('TranscriptEventRow', () => {
             profileId: 'work', groupId: 'pool', terminal: true, reason: 'pool_used_up', ...(nextRetryAtMs ? { nextRetryAtMs } : {}),
         }} />);
         expect(screen.getTextContent()).toContain(key === 'message.connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil'
-            ? t(key, { time: new Date(nextRetryAtMs!).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) })
+            ? t(key, { time: new Date(nextRetryAtMs!).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) })
             : t(key));
     });
     it('keeps a guard stop intent quiet without claiming exit or freed memory before current settlement', async () => {
@@ -457,6 +494,25 @@ describe('TranscriptEventRow', () => {
         expect(JSON.stringify(executeDefaultAction.mock.calls)).toContain('links.openExternal');
     });
 
+    it('opens a web address in a retained transcript notice', async () => {
+        executeDefaultAction.mockReset().mockResolvedValue({ ok: true, result: { status: 'opened' } });
+        const url = 'https://example.com/build/123';
+        const raw = RawRecordSchema.parse({ role: 'agent', content: { id: 'notice', type: 'event',
+            data: { type: 'message', message: `Notice: Build results at ${url}.` } } });
+        const normalized = normalizeRawMessage('notice', null, 1000, raw);
+        if (normalized?.role !== 'event') throw new Error('Expected the retained notice event');
+        const screen = await renderScreen(<TranscriptEventRow event={normalized.content} />);
+
+        expect(screen.getTextContent()).toContain('Notice: Build results at');
+        expect(screen.getTextContent()).toContain(url);
+        const link = screen.findAll((node) => typeof node.type === 'string' && node.props.href === url)[0];
+        expect(link).toBeDefined();
+        await act(async () => { link.props.onPress({ preventDefault() {} }); });
+        await vi.waitFor(() => expect(executeDefaultAction).toHaveBeenCalledWith(
+            'links.openExternal', { url }, expect.objectContaining({ surface: 'ui' }),
+        ));
+    });
+
     it('does not offer terminal composer clearing when the transcript row has no session id', async () => {
         const screen = await renderScreen(
             <TranscriptEventRow
@@ -539,7 +595,7 @@ describe('TranscriptEventRow', () => {
         expect(serialized).not.toContain('to profile');
     });
 
-    it.each(['owner', 'guest'] as const)('renders one switch notice with the names the reading Account has (%s)', async (viewer) => {
+    it.each(['owner', 'guest'] as const)('renders the account switch notice for %s access', async (viewer) => {
         const browserStorage = installLocalStorageMock();
         const browserLocks = installWebLockManagerMock();
         const initial = storage.getState();
@@ -553,9 +609,13 @@ describe('TranscriptEventRow', () => {
             const scope = { serverId: target.id, accountId: owner };
             const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
             storage.getState().activateProfileScope(scope);
-            storage.getState().applyProfileForScope(scope, viewer === 'guest' ? { ...profileDefaults, id: owner } : { ...profileDefaults, id: owner,
+            storage.setState({ sessions: { ...initial.sessions, 'switch-session': createSessionFixture({
+                id: 'switch-session', serverId: target.id, ...(viewer === 'guest' ? { accessLevel: 'view' as const } : {}),
+            }) } });
+            storage.getState().applyProfileForScope(scope, { ...profileDefaults, id: owner,
                 connectedAccountGroupsV4: [QualifiedConnectedAccountGroupV4Schema.parse({
-                    v: 1, ref: { service, groupId: 'pool-routing-id' }, incarnation: 'incarnation', displayName: 'Night shift',
+                    v: 1, ref: { service, groupId: 'pool-routing-id' }, incarnation: 'incarnation',
+                    displayName: viewer === 'owner' ? 'Night shift' : 'Day shift',
                     policy: ConnectedServiceAuthGroupPolicyV2Schema.parse({}), activeConnectedAccountId: 'backup-routing-id',
                     generation: 2, runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 1, members: [],
                 })], connectedAccountsV4:
@@ -587,7 +647,7 @@ describe('TranscriptEventRow', () => {
             const normalized = normalizeRawMessage('switch-accounts', null, 200, raw);
             if (normalized?.role !== 'event') throw new Error('Expected the normalized account switch');
             storage.getState().applyLocalSettings({ hideConnectedAccountIdentities: false });
-            row = await renderScreen(<TranscriptEventRow event={normalized.content} serverId={target.id} />);
+            row = await renderScreen(<TranscriptEventRow event={normalized.content} sessionId="switch-session" serverId={target.id} />);
             if (viewer === 'guest') {
                 expect(row.getTextContent()).toMatch(/account from \S+ account( 2)? to \S+ account( 2)?$/);
                 expect(row.getTextContent()).not.toContain('routing-id');
@@ -595,6 +655,13 @@ describe('TranscriptEventRow', () => {
             }
             expect(row.getTextContent()).toContain('pool Night shift from Same name · work@example.com to Happier');
             expect(row.getTextContent()).not.toContain('routing-id');
+            const left = await renderScreen(<TranscriptEventRow sessionId="switch-session" serverId={target.id} event={{
+                type: 'connected-service-account-switch', serviceId: 'happier.agent.codex/openai-codex', groupId: null,
+                fromGroupId: 'pool-routing-id', fromProfileId: null, toProfileId: 'personal-routing-id', reason: 'manual', mode: 'hot_apply',
+            }} />);
+            expect(left.getTextContent()).toContain('from Night shift to Same name');
+            expect(left.getTextContent()).not.toContain('routing-id');
+            await left.unmount();
             await act(async () => storage.getState().applyLocalSettings({ hideConnectedAccountIdentities: true }));
             expect(row.getTextContent()).toContain('from wo•••@e•••.com to ba•••@e•••.com');
             expect(row.getTextContent()).not.toMatch(/Same name|Happier/);
@@ -605,7 +672,7 @@ describe('TranscriptEventRow', () => {
             retireActiveServerAccountScopeLifetime();
             resetRuntimeFetch();
             invalidateAccountEncryptionModeCache();
-            storage.setState({ profile: initial.profile, profileScope: initial.profileScope });
+            storage.setState({ profile: initial.profile, profileScope: initial.profileScope, sessions: initial.sessions });
             storage.getState().applyLocalSettings({ hideConnectedAccountIdentities: initial.localSettings.hideConnectedAccountIdentities });
             browserLocks.restore(); browserStorage.restore();
         }
@@ -710,7 +777,7 @@ describe('TranscriptEventRow', () => {
         expect(waiting.findByProps({ testID: 'transcript-event-agent-quota-wait' })).toBeTruthy();
         expect(waiting.getTextContent()).toContain(t('multiProviderPools.exhausted'));
         expect(waiting.getTextContent()).toContain(t('message.agentQuotaWait', {
-            time: new Date(1_000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            time: new Date(1_000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
         }));
 
         const recovered = await renderScreen(
@@ -962,19 +1029,22 @@ describe('TranscriptEventRow', () => {
         expect(serialized).not.toContain(t('message.unknownEvent'));
     });
 
-    it('O1: renders connected-service-account-switch-deferral events without falling back to Unknown event', async () => {
+    it.each([
+        { policy: 'defer_until_turn_boundary', label: t('message.connectedServiceSwitchDeferred') },
+        { policy: 'defer_until_idle', label: t('message.connectedServiceSwitchDeferredIdle') },
+    ] as const)('renders the waiting notice for $policy', async ({ policy, label }) => {
         const deferred = await renderScreen(
             <TranscriptEventRow
                 event={{
                     type: 'connected-service-account-switch-deferral',
-                    policy: 'defer_until_idle',
-                    awaitingBoundary: false,
+                    policy,
+                    awaitingBoundary: policy === 'defer_until_turn_boundary',
                     timeoutMs: 60_000,
                 }}
             />,
         );
         expect(deferred.findByProps({ testID: 'transcript-event-connected-service-account-switch-deferral' })).toBeTruthy();
-        expect(JSON.stringify(deferred.tree.toJSON())).not.toContain('Unknown event');
+        expect(deferred.getTextContent()).toContain(label);
     });
 
     it('O1: renders connected-service-account-switch-deferral-completed events without falling back to Unknown event', async () => {
@@ -983,12 +1053,12 @@ describe('TranscriptEventRow', () => {
                 event={{
                     type: 'connected-service-account-switch-deferral-completed',
                     policy: 'defer_until_turn_boundary',
-                    reason: 'turn_boundary_reached',
+                    reason: 'completed_at_boundary',
                 }}
             />,
         );
         expect(completed.findByProps({ testID: 'transcript-event-connected-service-account-switch-deferral-completed' })).toBeTruthy();
-        expect(JSON.stringify(completed.tree.toJSON())).not.toContain('Unknown event');
+        expect(completed.getTextContent()).toContain(t('message.connectedServiceSwitchDeferralCompleted'));
 
         const cancelled = await renderScreen(
             <TranscriptEventRow
@@ -999,7 +1069,7 @@ describe('TranscriptEventRow', () => {
             />,
         );
         expect(cancelled.findByProps({ testID: 'transcript-event-connected-service-account-switch-deferral-completed' })).toBeTruthy();
-        expect(JSON.stringify(cancelled.tree.toJSON())).not.toContain('Unknown event');
+        expect(cancelled.getTextContent()).toContain(t('message.connectedServiceSwitchDeferralCancelled'));
     });
 
     it('O1: renders connected-service-account-switch-deferral-superseded events without falling back to Unknown event', async () => {

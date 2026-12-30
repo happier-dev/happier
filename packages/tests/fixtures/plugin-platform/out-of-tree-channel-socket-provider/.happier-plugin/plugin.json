@@ -181,6 +181,11 @@
                 "providerConfig": {
                   "x-happier-max-serialized-utf8-bytes": 49152
                 },
+                "canonicalSetupInput": {
+                  "type": "object",
+                  "properties": {},
+                  "additionalProperties": {}
+                },
                 "integrationPrincipal": {
                   "type": "object",
                   "properties": {
@@ -511,6 +516,13 @@
                                 "kind": {
                                   "const": "telegramSenderAllowListV1"
                                 },
+                                "allowedSenderIds": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "pattern": "^[1-9][0-9]{0,19}$"
+                                  }
+                                },
                                 "chatId": {
                                   "type": "string",
                                   "pattern": "^-?[1-9][0-9]*$(?![\\s\\S])"
@@ -519,27 +531,19 @@
                                   "anyOf": [
                                     {
                                       "type": "string",
-                                      "pattern": "^[1-9][0-9]*$(?![\\s\\S])"
+                                      "pattern": "^[1-9][0-9]{0,19}$"
                                     },
                                     {
                                       "type": "null"
                                     }
                                   ]
-                                },
-                                "allowedSenderIds": {
-                                  "type": "array",
-                                  "items": {
-                                    "type": "string",
-                                    "pattern": "^[1-9][0-9]*$(?![\\s\\S])"
-                                  },
-                                  "minItems": 1
                                 }
                               },
                               "required": [
                                 "kind",
+                                "allowedSenderIds",
                                 "chatId",
-                                "messageThreadId",
-                                "allowedSenderIds"
+                                "messageThreadId"
                               ],
                               "additionalProperties": false
                             },
@@ -907,6 +911,10 @@
               "minLength": 28,
               "maxLength": 28,
               "pattern": "^wh_ep_[A-Za-z0-9_-]{21}[AQgw]$(?![\\s\\S])"
+            },
+            "expectedWebhookUrl": {
+              "type": "string",
+              "minLength": 1
             }
           },
           "required": [

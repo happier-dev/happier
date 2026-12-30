@@ -155,7 +155,7 @@ export function ProviderEndpointOverridesSection(props: Readonly<{
         endpointTemplateId: string;
         scope: 'account' | 'machine';
         publicHeaders: Record<string, string> | null;
-    }>) => void;
+    }>) => Promise<boolean>;
     /** Resolves the contributing plugin's localized header hints. */
     localizeText: (value: unknown) => string;
 }>): React.ReactElement | null {

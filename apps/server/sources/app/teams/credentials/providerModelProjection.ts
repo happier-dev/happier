@@ -1,9 +1,9 @@
-import { TeamCredentialRequestPolicyModelSupportV1Schema, TeamCredentialProviderModelCatalogEntryV1Schema, type TeamCredentialRequestPolicyModelSupportV1, type TeamCredentialProviderModelCatalogEntryV1, type TeamCredentialResourceSourcePresentationV1, type TeamCredentialRequestPolicyV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialRequestPolicyModelSupportV1Schema, TeamCredentialProviderModelCatalogEntryV1Schema, type TeamCredentialRequestPolicyModelSupportV1, type TeamCredentialProviderModelCatalogEntryV1, type TeamCredentialResourceSourcePresentationV1, type TeamCredentialRequestPolicyV1, type TeamCredentialRequestProtocolKindV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
-import { type ProviderBrokerApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { matchesTeamCredentialProviderApplicationV1, type TeamCredentialProviderApplicationQueryV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import { type TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
-import { admitTeamCredentialSourceModelRowsV1, DaemonProviderTeamCredentialRequestPolicySupportResponseV1Schema, type TeamCredentialSourceModelProjectionFailureV1, type DaemonProviderTeamCredentialRequestPolicySupportV1, type DaemonProviderModelProjectionRequestV1 } from '@happier-dev/protocol/rpc/providers';
+import { admitTeamCredentialSourceModelRowsV1, DaemonProviderTeamCredentialRequestPolicySupportResponseV1Schema, readTeamCredentialRequestProtocolKindForApplicationV1, type TeamCredentialSourceModelProjectionFailureV1, type DaemonProviderTeamCredentialRequestPolicySupportV1, type DaemonProviderModelProjectionRequestV1 } from '@happier-dev/protocol/rpc/providers';
 import {
     selectMachinePoolCandidate,
     type MachinePoolSelectableMemberV1,
@@ -11,7 +11,7 @@ import {
 
 /** Project the already resolved Home source into the custodian's catalog request. */
 export function projectTeamCredentialSourceCatalogQuery(source: TeamCredentialSourceBindingV1,
-    share?: Readonly<{ teamId: string; resourceId: string; modelId?: string; sourceRevision?: string }>): Pick<
+    share?: Readonly<{ teamId: string | null; resourceId: string; modelId?: string; sourceRevision?: string }>): Pick<
     DaemonProviderModelProjectionRequestV1, 'providerConnection' | 'connectedAccountTarget' | 'connectedAccountSourcePurpose' | 'connectedPoolShare'
 > {
     if (source.kind === 'provider_connection') return { providerConnection: {
@@ -31,13 +31,16 @@ export function projectTeamCredentialSourceCatalogQuery(source: TeamCredentialSo
 }
 
 function providerModelCandidateKey(model: TeamCredentialProviderModelCatalogEntryV1): string {
+    const application = model.application;
+    const identity = 'implementationIdentity' in application
+        ? [application.implementationIdentity.pluginId, application.implementationIdentity.localId]
+        : [application.kind];
     return JSON.stringify([
         model.selection.modelId,
-        model.application.agentTargetKey,
-        model.application.implementationIdentity.pluginId,
-        model.application.implementationIdentity.localId,
-        model.application.endpointTemplateId,
-        model.application.protocol,
+        application.agentTargetKey,
+        ...identity,
+        application.endpointTemplateId,
+        application.protocol,
         model.selection.deliveryMode,
         model.availability,
     ]);
@@ -160,11 +163,12 @@ export function selectPoolBackedTeamCredentialProviderModels(
 
 type TeamCredentialProviderModelInput = Readonly<{
     resourceId: string;
-    teamId: string;
+    teamId: string | null;
     resourceRevision: number;
     agentTargetKey: string;
-    application: ProviderBrokerApplicationBindingV1;
+    application: TeamCredentialProviderApplicationQueryV1;
     allowedModelIds: readonly string[] | null;
+    allowedProtocolKinds?: readonly TeamCredentialRequestProtocolKindV1[] | null;
     reasoningEffort?: TeamCredentialRequestPolicyV1['reasoningEffort'];
     source: TeamCredentialSourceBindingV1;
     deliveryMode: 'brokered' | 'direct' | 'vendor-native';
@@ -182,7 +186,7 @@ export function isTeamCredentialModelAllowed(allowedModelIds: readonly string[] 
     return allowedModelIds === null || allowedModelIds.includes(modelId);
 }
 
-function projectMemberReasoningEffort(
+export function projectMemberReasoningEffort(
     descriptor: ProviderModelDescriptorV1,
     policy: NonNullable<TeamCredentialRequestPolicyV1['reasoningEffort']>,
 ): ProviderModelDescriptorV1 {
@@ -207,6 +211,9 @@ export function projectAdmittedTeamCredentialProviderModels(
 ): TeamCredentialProviderModelProjection {
     if (admitted.status !== 'success') return { ...admitted, models: [] };
     const allowed = input.allowedModelIds === null ? null : new Set(input.allowedModelIds);
+    const allowedProtocols = input.allowedProtocolKinds;
+    const protocolKind = allowedProtocols ? readTeamCredentialRequestProtocolKindForApplicationV1(input.application.protocol) : null;
+    const protocolAllowed = !allowedProtocols || (protocolKind !== null && allowedProtocols.includes(protocolKind));
     let sourceRowCount = 0;
     let applicationRowCount = 0;
     let sourcePresentation: ProviderSourcePresentation | undefined;
@@ -217,14 +224,17 @@ export function projectAdmittedTeamCredentialProviderModels(
                 || authority?.connectionSecurityFingerprint !== input.source.connectionSecurityFingerprint
             )) return [];
             sourceRowCount += 1;
-            if (row.application.agentTargetKey !== input.application.agentTargetKey
-                || row.application.implementationIdentity.pluginId !== input.application.implementationIdentity.pluginId
-                || row.application.implementationIdentity.localId !== input.application.implementationIdentity.localId
-                || row.application.endpointTemplateId !== input.application.endpointTemplateId
-                || row.application.protocol !== input.application.protocol) return [];
+            if (!matchesTeamCredentialProviderApplicationV1(input.application, row.application)) return [];
             applicationRowCount += 1;
             if (row.application.agentTargetKey !== input.agentTargetKey
+                || !protocolAllowed
                 || (allowed !== null && !allowed.has(row.descriptor.id))) return [];
+            // Custom applications are source-owned witnesses for their Direct route.
+            // Home only returns its admitted opaque reference to the recipient.
+            const direct = input.deliveryMode === 'direct'
+                && input.directMaterialReferences?.length === 1
+                && (row.directMaterialization || !('implementationIdentity' in row.application))
+                ? input.directMaterialReferences[0] : null;
             const candidate = TeamCredentialProviderModelCatalogEntryV1Schema.safeParse({
                 selection: {
                     kind: "team_credential_provider_model",
@@ -245,21 +255,16 @@ export function projectAdmittedTeamCredentialProviderModels(
                 sourceRevision,
                 ...(input.deliveryMode === 'vendor-native' && row.nativeSource
                     ? { nativeSource: { providerTicket: row.nativeSource.providerTicket } } : {}),
-                direct: input.deliveryMode === 'direct'
-                    && input.directMaterialReferences?.length === 1
-                    && row.directMaterialization
-                    ? input.directMaterialReferences[0]
-                    : null,
+                direct,
                 availability: input.deliveryMode === 'vendor-native' && !row.nativeSource
                     ? 'source_owner_required'
                     : input.deliveryMode === 'direct'
-                    && !(input.directMaterialReferences?.length === 1 && row.directMaterialization)
+                    && direct === null
                     ? "source_owner_required"
                     : "available",
             });
             if (!candidate.success) return [];
-            // Computers read these rows too, and an older one refuses the whole list over a provider without an
-            // identity. A row with models needs no presentation, so one set up by hand carries none here.
+            // A custom connection is presented through its model rows.
             if (authority?.provider) sourcePresentation ??= { kind: 'provider', provider: authority.provider };
             return [candidate.data];
     });

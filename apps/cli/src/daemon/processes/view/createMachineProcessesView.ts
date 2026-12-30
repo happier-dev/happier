@@ -93,10 +93,9 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
         discovery: NonNullable<typeof discovery>;
         candidates: readonly number[];
         sessionMembers: readonly number[];
-        identities: ProcessRequesterDisplayIdentities | undefined;
     }>;
     type ScopedDemand = { kind: MachineProcessesScopedWatchInputV1['kind']; scopes: readonly Scope[]; resolve: () => Promise<void> };
-    const scopes = new Map<string, Promise<Scope>>();
+    const scopes = new Map<string, Scope>();
     const demands = new Map<() => void, ScopedDemand>();
     const broadListeners = new Set<() => void>();
     let unsubscribeVitals: (() => void) | undefined;
@@ -460,40 +459,31 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
             }
         };
     }
-    const scopedProjectionOptions = (indexed: NonNullable<typeof discovery>, scope: Pick<Scope, 'candidates' | 'identities'>) => ({
-        ...options, discovery: indexed, candidates: scope.candidates, requesterIdentities: scope.identities,
+    const scopedProjectionOptions = (indexed: NonNullable<typeof discovery>, candidates: readonly number[]) => ({
+        ...options, discovery: indexed, candidates,
         bootTimeMs, allProcessesVisible: false, confirmed: [], metrics: currentMetrics,
     });
     function resolveScope(read: Extract<ProcessOwnershipRead, { status: 'ok' }>, indexed: NonNullable<typeof discovery>,
         request: Pick<MachineProcessesScopedWatchInputV1, 'serverId' | 'machineId'>, requester: ProcessRequester, sessionId: string,
-        retain = true): Promise<Scope> {
+        retain = true): Scope {
         const candidates = indexed.bySession.get(sessionId) ?? [];
         if (candidates.length === 0 && !indexed.byOwner.has(processOwnerKey({ kind: 'session', sessionId }))) {
-            return Promise.resolve({ discovery: indexed, candidates, sessionMembers: [], identities: undefined });
+            return { discovery: indexed, candidates, sessionMembers: [] };
         }
         const key = JSON.stringify([request.serverId, request.machineId, requester.custodianAccountId, requester.accountId, sessionId]);
         const retained = retain ? scopes.get(key) : undefined;
         if (retained) return retained;
-        let identities: ProcessRequesterDisplayIdentities | undefined;
-        // Retained discovery shares labels by Account; an unretained read asks Home itself.
-        const readIdentities = retain ? readDiscoveryIdentities : options.readRequesterIdentities;
-        const resolveIdentities: ReadProcessRequesterIdentities | undefined = readIdentities
-            ? async accountIds => {
-                identities = await readIdentities(accountIds);
-                return identities;
-            }
-            : undefined;
         const disclosed: number[] = [];
         const sessionMembers: number[] = [];
-        const projected = projectMachineProcesses(read, { machineId: request.machineId, sessionId, scope: 'happier', view: 'tree' },
+        projectMachineProcesses(read, { machineId: request.machineId, sessionId, scope: 'happier', view: 'tree' },
             requester, {
-                ...scopedProjectionOptions(indexed, { candidates, identities }), readCeiling: undefined,
+                ...scopedProjectionOptions(indexed, candidates), readCeiling: undefined,
                 onDisclosedMember(pid, owner, custody) {
                     disclosed.push(pid);
                     if (owner.kind === 'session' && custody === 'proven') sessionMembers.push(pid);
                 },
-            }, resolveIdentities);
-        const admitted = Promise.resolve(projected).then(() => ({ discovery: indexed, candidates: disclosed, sessionMembers, identities }));
+            });
+        const admitted = { discovery: indexed, candidates: disclosed, sessionMembers };
         if (retain) scopes.set(key, admitted);
         return admitted;
     }
@@ -509,8 +499,8 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
             ...(unavailable === 'monitoring_off' ? { canChangeMonitoring: requester.accountId === requester.custodianAccountId } : {}) };
         return { state: 'ready' as const, indexed, scope, read, observedAtMs: latestMetricAtMs ?? read.snapshot.capturedAtMs };
     }
-    function scopedDetail(request: Extract<MachineProcessesScopedWatchInputV1, { kind: 'detail' }>, requester: ProcessRequester,
-        scope: Scope | undefined): MachineProcessesScopedDetailV1 {
+    async function scopedDetail(request: Extract<MachineProcessesScopedWatchInputV1, { kind: 'detail' }>, requester: ProcessRequester,
+        scope: Scope | undefined): Promise<MachineProcessesScopedDetailV1> {
         const base = { kind: 'detail' as const, sessionId: request.sessionId, platform: options.platform,
             evidenceModel: options.platform === 'darwin' ? 'tree_and_marker' as const : 'fenced' as const };
         const reading = scopedObservation(requester, scope, scope?.candidates);
@@ -521,10 +511,10 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
             : reading;
         if (observed.state !== 'ready') return { ...base, ...observed };
         const selection = request.process;
-        const projected = projectMachineProcesses(observed.read, { machineId: request.machineId, sessionId: request.sessionId, scope: 'happier',
+        const projected = await projectMachineProcesses(observed.read, { machineId: request.machineId, sessionId: request.sessionId, scope: 'happier',
             view: 'tree', detailToken: selection?.ref }, requester, {
-            ...scopedProjectionOptions(observed.indexed, observed.scope), indexedPorts,
-        });
+            ...scopedProjectionOptions(observed.indexed, observed.scope.candidates), indexedPorts,
+        }, readDiscoveryIdentities);
         return toScopedDetail(base, projected.owners, observed.indexed, currentMetrics, observed.observedAtMs,
             selection && { ref: selection.ref, readHistory: () => metrics.history(selection.historySince, [selection.ref])[selection.ref] });
     }
@@ -548,11 +538,11 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
         return true;
     }
     function readScopedResolution(ids: readonly string[], target: Pick<MachineProcessesScopedWatchInputV1, 'machineId' | 'serverId'>,
-        requester: ProcessRequester): { discovery: typeof discovery; scopes: Promise<readonly Scope[]> } {
+        requester: ProcessRequester): { discovery: typeof discovery; scopes: readonly Scope[] } {
         const indexed = discovery;
         const read = latestRead;
         return { discovery: indexed, scopes: read?.status === 'ok' && indexed
-            ? Promise.all(ids.map(id => resolveScope(read, indexed, target, requester, id))) : Promise.resolve([]) };
+            ? ids.map(id => resolveScope(read, indexed, target, requester, id)) : [] };
     }
     async function listSessionSummary(request: MachineProcessesSessionSummaryInputV1 & { serverId: string }, requester: ProcessRequester,
         signal?: AbortSignal): Promise<MachineProcessesSessionSummaryResultV1> {
@@ -566,17 +556,12 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
             const read = await capture('shared');
             if (disposed || signal?.aborted) return failed;
             const indexed = read.status === 'ok' ? indexProcessDiscovery(read) : undefined;
-            const scoped = read.status === 'ok' && indexed ? await resolveScope(read, indexed, request, requester, request.sessionId, false) : undefined;
-            if (disposed || signal?.aborted) return failed;
+            const scoped = read.status === 'ok' && indexed ? resolveScope(read, indexed, request, requester, request.sessionId, false) : undefined;
             return { ...envelope, result: scopedSummary(requester, scoped, { read, discovery: indexed }) };
         }
-        if (await refreshScopedDiscovery(true, false, signal)) {
-            while (!disposed && !signal?.aborted) {
-                const resolution = readScopedResolution([request.sessionId], request, requester);
-                const [scoped] = await resolution.scopes;
-                if (disposed || signal?.aborted) break;
-                if (resolution.discovery === discovery) return { ...envelope, result: scopedSummary(requester, scoped) };
-            }
+        if (await refreshScopedDiscovery(true, false, signal) && !disposed && !signal?.aborted) {
+            const [scoped] = readScopedResolution([request.sessionId], request, requester).scopes;
+            return { ...envelope, result: scopedSummary(requester, scoped) };
         }
         return failed;
     }
@@ -594,23 +579,27 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
         let subscribed: (() => void) | undefined;
         let admitted: readonly Scope[] = [];
         const resolve = async () => {
-            while (!disposed) {
-                const indexed = discovery;
-                if (!resolution || resolution.discovery !== indexed) resolution = readScopedResolution(ids, request, requester);
-                const scopes = await resolution.scopes;
-                if (indexed !== discovery) continue;
-                admitted = scopes;
-                const demand = subscribed && demands.get(subscribed);
-                if (demand && demand.scopes !== scopes) {
-                    demand.scopes = scopes;
-                    syncWatchDemand();
-                }
-                return;
+            if (!resolution || resolution.discovery !== discovery) resolution = readScopedResolution(ids, request, requester);
+            admitted = resolution.scopes;
+            const demand = subscribed && demands.get(subscribed);
+            if (demand && demand.scopes !== admitted) {
+                demand.scopes = admitted;
+                syncWatchDemand();
             }
         };
-        const snapshot = () => {
-            const answer = request.kind === 'detail' ? scopedDetail(request, requester, admitted[0])
-                : { kind: 'summary' as const, sessions: ids.map((sessionId, index) => ({ sessionId, result: scopedSummary(requester, admitted[index]) })) };
+        const snapshot = async () => {
+            let indexed = discovery;
+            let answer: MachineProcessesScopedDetailV1 | { kind: 'summary'; sessions: Array<{ sessionId: string; result: SessionProcessSummaryV1 }> };
+            if (request.kind === 'detail') {
+                answer = await scopedDetail(request, requester, admitted[0]);
+                while (indexed !== discovery && !controller.signal.aborted && !disposed) {
+                    await resolve();
+                    indexed = discovery;
+                    answer = await scopedDetail(request, requester, admitted[0]);
+                }
+            } else {
+                answer = { kind: 'summary', sessions: ids.map((sessionId, index) => ({ sessionId, result: scopedSummary(requester, admitted[index]) })) };
+            }
             // A position is private to this qualified selector and the facts it
             // can display. The collection clock alone does not wake the waiter.
             const semantic = answer.kind === 'detail'
@@ -632,15 +621,15 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
         try {
             await resolve();
             if (controller.signal.aborted || disposed) return unchangedWatch(signal);
-            let current = snapshot();
+            let current = await snapshot();
             const result = await parkWatch({
                 isNewer: () => current.cursor !== request.cursor,
                 read: () => current,
                 subscribe(settle) {
                     const check = () => {
-                        void resolve().then(() => {
+                        void resolve().then(snapshot).then(next => {
                             if (!subscribed || controller.signal.aborted) return;
-                            current = snapshot();
+                            current = next;
                             if (current.cursor !== request.cursor) settle();
                         }).catch(() => {});
                     };
@@ -658,15 +647,16 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
     const scope = (requester: ProcessRequester) => requester.accountId === requester.custodianAccountId && options.allProcessesVisible() ? 'all' as const : 'happier' as const;
     async function list(request: MachineProcessesAssociatedListInputV1, requester: ProcessRequester) {
         await prepare();
-        // Port presentation follows the inventory watch. Unrelated endpoint/HTTP
-        // probes must not hold the custody rows (or their fresh identity checks).
+        // Answer from the published inventory while its owner refreshes stale ports.
         const observedPorts = options.localServiceRoutes?.readCurrentSnapshot();
+        void options.localServiceRoutes?.getSnapshot().catch(() => undefined);
         const read = await capture('shared');
         return project(read, { ...request, scope: request.scope ?? 'happier', view: request.view ?? 'tree' }, requester, false, { ports: observedPorts });
     }
     async function detailed(request: MachineProcessesGetInputV1 | MachineProcessesCheckInputV1, requester: ProcessRequester, detailToken?: string) {
         await prepare();
         const observedPorts = options.localServiceRoutes?.readCurrentSnapshot();
+        if ('ref' in request) void options.localServiceRoutes?.getSnapshot().catch(() => undefined);
         const read = await capture('fresh');
         if (read.status !== 'ok') throw new Error(`Process evidence unavailable: ${read.reason}`);
         const answer = await project(read, { machineId: request.machineId, scope: scope(requester), view: 'tree', ...(detailToken ? { detailToken } : {}) }, requester, true, { ports: observedPorts });
@@ -743,7 +733,8 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
             return { row, ...(owner ? { owner } : {}), ...(row && answer.history?.[row.ref] ? { history: [...answer.history[row.ref]] } : {}) };
         },
         async check(request: MachineProcessesCheckInputV1, requester: ProcessRequester): Promise<MachineProcessesCheckResultV1> {
-            const { answer, unreadable } = await detailed(request, requester);
+            // One process carries why it's this owner's, as `get` does: the kill confirmation shows it.
+            const { answer, unreadable } = await detailed(request, requester, request.refs.length === 1 ? request.refs[0] : undefined);
             const rows = visibleRows(answer);
             const rowByPid = new Map<number, ProcessRowV1 | NotHappierRowV1>();
             for (const row of rows) {

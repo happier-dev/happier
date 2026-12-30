@@ -1,6 +1,5 @@
 import { DISCUSSION_CHANGE_HINT_V1, DISCUSSION_READ_STATE_CHANGE_HINT_V1, DISCUSSION_SETTINGS_CHANGE_HINT_V1, type DiscussionChangeHintV1 } from '@happier-dev/protocol/discussions';
 import { assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication, markAccountsChanged, type AccountChangePublication } from '@/app/changes/markAccountChanged';
-import { scheduleAccountActivityBadgeRefresh } from '@/app/activity/refreshAccountActivityBadgePushes';
 import { afterTx, getTransactionContext, type Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { resolveDiscussionAudienceInTx, resolveDiscussionAudiencesInTx } from './access';
@@ -133,15 +132,4 @@ export async function markDiscussionPrivateReaderChangedInTx(input: Readonly<{
     tx: Tx; discussionId: string; accountId: string;
 }>): Promise<void> {
     await markAccountsChanged(input.tx, { accountIds: [input.accountId], kind: 'discussion', entityId: input.discussionId, hint: DISCUSSION_READ_STATE_CHANGE_HINT_V1 });
-}
-
-/** Badge policy remains at the Account activity owner; Discussion adds no notifier. */
-export function scheduleDiscussionBadgeRefreshInTx(input: Readonly<{
-    tx: Tx; accountIds: readonly string[];
-}>): void {
-    afterTx(input.tx, () => { scheduleAccountActivityBadgeRefresh({ badgeAttentionChanged: true, accountIds: [...input.accountIds] }); });
-}
-
-export function scheduleDiscussionReaderBadgeRefreshInTx(input: Readonly<{ tx: Tx; accountId: string }>): void {
-    scheduleDiscussionBadgeRefreshInTx({ tx: input.tx, accountIds: [input.accountId] });
 }

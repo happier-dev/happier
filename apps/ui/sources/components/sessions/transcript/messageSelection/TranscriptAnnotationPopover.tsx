@@ -16,9 +16,14 @@ type Props = React.ComponentProps<typeof TranscriptAnnotationEditor> & Readonly<
 export function TranscriptAnnotationPopover(props: Props) {
     const native = Platform.OS !== 'web';
     const draft = React.useRef(props.note ?? '');
+    const onNoteChange = (note: string) => {
+        draft.current = note;
+        props.onNoteChange?.(note);
+    };
     React.useEffect(() => {
         if (!native) return;
-        const id = Modal.show({ component: TranscriptAnnotationEditor, props,
+        const id = Modal.show({ component: TranscriptAnnotationEditor, props: { ...props, onNoteChange },
+            onDismissRequest: (reason) => reason !== 'shared' || !draft.current.trim(),
             onRequestClose: props.onCancel,
             chrome: { kind: 'card', header: 'none', title: t('transcriptPassage.noteTitle'), phonePresentation: 'sheet' } });
         return () => Modal.hide(id);
@@ -31,10 +36,7 @@ export function TranscriptAnnotationPopover(props: Props) {
         onRequestClose={() => { if (!draft.current.trim()) props.onCancel(); }}
         portal={{ web: true, native: true, matchAnchorWidth: false, anchorAlign: 'start', sizeToContent: true }}>
         {({ maxHeight }) => <FloatingOverlay maxHeight={maxHeight} surfaceChrome="theme">
-            <TranscriptAnnotationEditor {...props} onNoteChange={(note) => {
-                draft.current = note;
-                props.onNoteChange?.(note);
-            }} />
+            <TranscriptAnnotationEditor {...props} onNoteChange={onNoteChange} />
         </FloatingOverlay>}
     </Popover>;
 }

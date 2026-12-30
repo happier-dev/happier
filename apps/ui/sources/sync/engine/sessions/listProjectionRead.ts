@@ -13,6 +13,7 @@ import type { Encryption } from '@/sync/encryption/encryption';
 import type { SessionContentReader } from '@/sync/encryption/scopedAccountEncryption';
 import { createOperationAccountCurrentnessSource, fetchSessionByIdWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope';
 import { captureSessionListRetirementFence, wasSessionRetiredSinceFence } from '@/sync/store/domains/sessions';
+import { applyQueuedSocketSessionUpdates } from '@/sync/engine/socket/socket';
 import { createSessionReadObservation } from './snapshotMembership';
 import type { SessionListRowPublication } from './sessionById';
 
@@ -42,6 +43,7 @@ type ListProjectionReadInput = Pick<ScopedRead,
 }>;
 
 function applyRows(entries: readonly SessionListRowPublication[]): void {
+    applyQueuedSocketSessionUpdates(entries.map(({ row }) => row.id));
     const byServer = new Map<string, SessionListRenderableSession[]>();
     for (const { serverId, row } of entries) {
         const rows = byServer.get(serverId) ?? [];

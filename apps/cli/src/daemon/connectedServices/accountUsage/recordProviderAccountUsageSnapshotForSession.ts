@@ -1,6 +1,8 @@
 import { normalizeAcquiredProviderAccountUsageSnapshot, type AcquiredProviderAccountUsageSnapshot } from './acquiredSnapshot';
 import type { QualifiedProviderAccountUsageIdentity } from './qualifiedAccountIdentity';
 import { mergeProviderAccountSubscription } from '@happier-dev/protocol/connect/accountSubscription';
+import { isConnectedServiceQuotaCreditMeter } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
+import { readFreshConnectedServiceQuotaObservationUntilMs } from '@happier-dev/protocol/connect/quotaObservationTime';
 import type { ConnectedServiceUsageSourceV1, ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol';
 import { logger } from '@/ui/logger';
 import {
@@ -179,13 +181,32 @@ export async function recordProviderAccountUsageSnapshotForSession(input: Readon
         live: true,
         ...(qualifiedSources ? { sources: qualifiedSources } : {}),
     };
-    const subscription = mergeProviderAccountSubscription(
-        input.store.resolveRecordId(snapshot.recordId)?.subscription,
-        snapshot.subscription,
-    );
-    const currentSnapshot = subscription
-        ? { ...snapshot, subscription }
-        : snapshot;
+    const previous = input.store.resolveRecordId(snapshot.recordId);
+    const subscription = mergeProviderAccountSubscription(previous?.subscription, snapshot.subscription);
+    const planLabel = qualifiedSources?.length
+        && snapshot.source === 'runtimeSignal' && snapshot.state === 'loaded_data'
+        && snapshot.planLabel === undefined
+        ? previous?.planLabel
+        : snapshot.planLabel;
+    // A runtime event can report a spent window without measuring credits. Retain the last
+    // credit measurement through that partial observation, with its original freshness bound.
+    const previousCreditFreshUntil = previous?.state === 'loaded_data'
+        && snapshot.source === 'runtimeSignal' && snapshot.state === 'loaded_data'
+        && !snapshot.meters.some(isConnectedServiceQuotaCreditMeter)
+        ? readFreshConnectedServiceQuotaObservationUntilMs({
+            observedAtMs: previous.fetchedAtMs, nowMs: snapshot.fetchedAtMs, maxAgeMs: previous.staleAfterMs,
+        })
+        : null;
+    const retainedCredits = previousCreditFreshUntil === null ? [] : previous?.meters.filter(isConnectedServiceQuotaCreditMeter) ?? [];
+    const currentSnapshot = {
+        ...snapshot,
+        ...(subscription ? { subscription } : {}),
+        ...(planLabel === undefined ? {} : { planLabel }),
+        ...(previousCreditFreshUntil !== null && retainedCredits.length > 0 ? {
+            meters: [...snapshot.meters, ...retainedCredits],
+            staleAfterMs: Math.min(snapshot.staleAfterMs, previousCreditFreshUntil - snapshot.fetchedAtMs),
+        } : {}),
+    };
 
     let persisted = false;
     let unpersistedObservation: UnpersistedSnapshotObservation | undefined;

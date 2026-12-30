@@ -5,6 +5,8 @@ import { decodeBase64, defineProtocolArray, defineProtocolObject, defineProtocol
 
 import { CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1 } from '../bounds.js';
 import { encodeConversationAttachmentBytesV1 } from './attachments.js';
+import type { ConversationNotificationDestinationSetupResultV1 } from './notifications.js';
+import { ConversationEndpointResolveResultV1Schema } from './resolution.js';
 import {
     type ConversationProviderConnectionInputV1,
     ConversationProviderConnectionsSnapshotV1Schema,
@@ -12,6 +14,8 @@ import {
 } from './connection.js';
 import { type ConversationDeliveryResultV1, ConversationDeliveryInputV1Schema, ConversationDeliveryResultV1Schema } from './delivery.js';
 import { ConversationNotificationDestinationV1Schema } from './notifications.js';
+import { deliverConversationTextChunksV1 } from './deliveryChunks.js';
+import type { ConversationOutboundTextLimitV1 } from './setup.js';
 
 export const CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1 = 'notifications/deliver';
 
@@ -52,12 +56,30 @@ export async function readConversationNotificationConnectionV1(
     return { v, connectionId, providerConnectionKey, providerConfigVersion, providerConfig, credentialRef };
 }
 
+/** The endpoint Action admits the credential on the selected Channels connection. */
+export async function searchConversationNotificationDestinationsV1(
+    connection: ConversationProviderConnectionInputV1,
+    endpointAction: Readonly<{ pluginId: string; localId: string }>,
+    query: string,
+    context: Pick<ConversationNotificationContextV1, 'signal' | 'services'>,
+): Promise<ConversationNotificationDestinationSetupResultV1> {
+    const executed = await context.services.actions.execute(
+        endpointAction, { ...connection, query }, { signal: context.signal },
+    );
+    if (isPluginActionApprovalRequestCreated(executed)) return { kind: 'unavailable', reason: 'approval_required' };
+    const result = ConversationEndpointResolveResultV1Schema.parse(executed);
+    return result.kind === 'resolved'
+        ? { kind: 'resolved', destinations: result.candidates.map(endpoint => ({ connectionId: connection.connectionId, endpoint })) }
+        : { kind: 'unavailable', reason: result.reason };
+}
+
 /** A notification invokes the same finite credential admission used by targeted transport Actions. */
 export function createConversationNotificationDeliveryV1<TContext extends ConversationNotificationContextV1>(options: Readonly<{
     pluginId: string;
     channelContributionId: string;
     credentialPurpose: string;
     hostAccess: readonly string[];
+    outboundTextLimit?: ConversationOutboundTextLimitV1;
     deliver(input: unknown, context: TContext, attachments?: readonly NotificationAttachment[]): Promise<ConversationDeliveryResultV1>;
 }>) {
     const action = {
@@ -75,9 +97,14 @@ export function createConversationNotificationDeliveryV1<TContext extends Conver
                 throw new PluginError({ code: 'notification_sender_required', message: 'Delivery requires the registered notification sender.' });
             }
             const { delivery, attachments } = notificationDeliveryInput.parse(input);
-            return options.deliver(delivery, context, attachments?.map(({ filename, mime, base64 }) => ({
-                filename, mime, bytes: decodeBase64(base64),
-            })));
+            const files = attachments?.map(({ filename, mime, base64 }) => ({ filename, mime, bytes: decodeBase64(base64) }));
+            const result = await deliverConversationTextChunksV1({
+                delivery,
+                ...(options.outboundTextLimit === undefined ? {} : { limit: options.outboundTextLimit }),
+                signal: context.signal,
+                deliver: chunk => options.deliver(chunk, context, chunk.chunkIndex ? undefined : files),
+            });
+            return result.kind === 'suppressedBeforeProviderEffect' ? { kind: 'notDelivered', retry: 'safe' } as const : result;
         },
     } as const;
 
@@ -113,6 +140,9 @@ export function createConversationNotificationDeliveryV1<TContext extends Conver
         if (result.kind === 'delivered') return { ...identity, status: 'accepted', evidence: 'provider' };
         if (result.kind === 'outcomeUnknown' || result.kind === 'partial') {
             return { ...identity, status: 'outcomeUnknown', code: 'plugin_notification_outcome_unknown' };
+        }
+        if (result.kind === 'endpointArchived') {
+            return { ...identity, status: 'failed', code: result.recovery, retryable: false };
         }
         return { ...identity, status: 'failed', code: 'notification_delivery_unavailable',
             retryable: result.kind === 'notDelivered' && result.retry !== 'never' };

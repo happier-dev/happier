@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
+import { clickWelcomeSignupProvider } from '../../src/testkit/uiE2e/clickWelcomeSignupProvider';
 import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi';
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
@@ -30,26 +31,18 @@ function querySqliteJson(dbPath: string, sql: string): unknown {
 
 async function readKeyedSecretFromLocalStorage(page: { evaluate: <T>(fn: () => T | Promise<T>) => Promise<T> }): Promise<string> {
   const secrets = await page.evaluate(() => {
-    const safeParse = (raw: string) => {
-      try {
-        return JSON.parse(raw);
-      } catch {
-        return null;
-      }
-    };
-
+    // No named function in here: the test loader adds a helper to those that the browser does not have.
     const found: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
       if (!key) continue;
-      if (!key.startsWith('auth_credentials__srv_')) continue;
+      if (!key.startsWith('auth_credentials__')) continue;
       const value = localStorage.getItem(key);
       if (typeof value !== 'string' || !value) continue;
-      const parsed: any = safeParse(value);
-      if (!parsed || typeof parsed !== 'object') continue;
-      if (typeof parsed.secret === 'string' && parsed.secret.trim().length > 0) {
-        found.push(parsed.secret.trim());
-      }
+      try {
+        const parsed = JSON.parse(value) as { secret?: unknown } | null;
+        if (typeof parsed?.secret === 'string' && parsed.secret.trim()) found.push(parsed.secret.trim());
+      } catch {}
     }
     return found;
   });
@@ -80,7 +73,8 @@ test.describe('ui e2e: keyed GitHub OAuth restore + lost access', () => {
     const uiReturnBaseUrl = `http://127.0.0.1:${uiPort}`;
 
     const serverPort = await reserveAvailablePort();
-    const serverBaseUrl = `http://127.0.0.1:${serverPort}`;
+    // The App keeps every loopback address as localhost. A Home that calls itself 127.0.0.1 makes it ask "Is this the right Home?".
+    const serverBaseUrl = `http://localhost:${serverPort}`;
 
     server = await startServerLight({
       testDir: suiteDir,
@@ -99,6 +93,7 @@ test.describe('ui e2e: keyed GitHub OAuth restore + lost access', () => {
 
         HAPPIER_FEATURE_AUTH_RECOVERY__PROVIDER_RESET_ENABLED: '1',
 
+        HAPPIER_CANONICAL_SERVER_URL: serverBaseUrl,
         GITHUB_CLIENT_ID: 'gh_client',
         GITHUB_CLIENT_SECRET: 'gh_secret',
         GITHUB_REDIRECT_URL: `${serverBaseUrl}/v1/oauth/github/callback`,
@@ -116,7 +111,7 @@ test.describe('ui e2e: keyed GitHub OAuth restore + lost access', () => {
       env: {
         ...process.env,
         EXPO_PUBLIC_DEBUG: '1',
-        EXPO_PUBLIC_HAPPY_SERVER_URL: server.baseUrl,
+        EXPO_PUBLIC_HAPPY_SERVER_URL: serverBaseUrl,
         EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: `e2e-${run.runId}`,
       },
     });
@@ -139,12 +134,10 @@ test.describe('ui e2e: keyed GitHub OAuth restore + lost access', () => {
 
     await gotoDomContentLoadedWithRetries(page, uiBaseUrl);
     await waitForInitialAppUi({ page, timeoutMs: 120_000 });
-    await page.getByTestId('welcome-signup-provider').click();
+    await clickWelcomeSignupProvider({ page });
 
     await expect.poll(() => new URL(page.url()).pathname, { timeout: 120_000 }).toBe('/');
-    await expect
-      .poll(async () => await page.getByTestId('session-getting-started-kind-connect_machine').count(), { timeout: 120_000 })
-      .toBeGreaterThan(0);
+    await expect(page.getByTestId('home-hub')).toBeVisible({ timeout: 120_000 });
 
     const secret = await readKeyedSecretFromLocalStorage(page);
 
@@ -166,7 +159,7 @@ test.describe('ui e2e: keyed GitHub OAuth restore + lost access', () => {
     try {
       await gotoDomContentLoadedWithRetries(page2, uiBaseUrl);
       await waitForInitialAppUi({ page: page2, timeoutMs: 120_000 });
-      await page2.getByTestId('welcome-signup-provider').click();
+      await clickWelcomeSignupProvider({ page: page2 });
 
       await expect.poll(() => new URL(page2.url()).pathname, { timeout: 120_000 }).toBe('/restore');
 
@@ -175,9 +168,7 @@ test.describe('ui e2e: keyed GitHub OAuth restore + lost access', () => {
       await page2.getByTestId('restore-manual-submit').click();
 
       await expect(page2.getByTestId('restore-manual-secret-input')).toHaveCount(0, { timeout: 120_000 });
-      await expect
-        .poll(async () => await page2.getByTestId('tabbar-start-new-session').count(), { timeout: 120_000 })
-        .toBeGreaterThan(0);
+      await expect(page2.getByTestId('home-hub')).toBeVisible({ timeout: 120_000 });
     } finally {
       await ctx2.close();
     }
@@ -198,15 +189,11 @@ test.describe('ui e2e: keyed GitHub OAuth restore + lost access', () => {
     try {
       await gotoDomContentLoadedWithRetries(p, uiBaseUrl);
       await waitForInitialAppUi({ page: p, timeoutMs: 120_000 });
-      await p.getByTestId('welcome-signup-provider').click();
+      await clickWelcomeSignupProvider({ page: p });
       await expect.poll(() => new URL(p.url()).pathname, { timeout: 120_000 }).toBe('/restore');
 
-      if ((await p.getByTestId('restore-open-lost-access').count()) === 0) {
-        await expect(p.getByTestId('restore-show-qr-instead')).toHaveCount(1, { timeout: 120_000 });
-        await p.getByTestId('restore-show-qr-instead').click();
-        await expect.poll(() => new URL(p.url()).pathname, { timeout: 120_000 }).toBe('/restore/show-qr');
-      }
-
+      // The way on without the key stands on the recovery key's own step.
+      await p.getByTestId('restore-open-manual').click({ timeout: 120_000 });
       await expect(p.getByTestId('restore-open-lost-access')).toHaveCount(1, { timeout: 120_000 });
       await p.getByTestId('restore-open-lost-access').click();
 
@@ -217,9 +204,7 @@ test.describe('ui e2e: keyed GitHub OAuth restore + lost access', () => {
       await expect(p.getByTestId('web-modal-confirm')).toHaveCount(1, { timeout: 120_000 });
       await p.getByTestId('web-modal-confirm').click({ timeout: 120_000 });
 
-      await expect
-        .poll(async () => await p.getByTestId('tabbar-start-new-session').count(), { timeout: 120_000 })
-        .toBeGreaterThan(0);
+      await expect(p.getByTestId('home-hub')).toBeVisible({ timeout: 120_000 });
     } finally {
       await ctx.close();
     }

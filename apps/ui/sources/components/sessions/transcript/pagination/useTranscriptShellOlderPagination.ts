@@ -23,6 +23,7 @@ import type {
     TranscriptViewportObservedOffset,
 } from '@/components/sessions/transcript/viewport/driver/transcriptViewportFacts';
 import { useCommittedTranscriptRef } from '@/components/sessions/transcript/viewport/lifecycle/host/useCommittedTranscriptRef';
+import { resolveTranscriptPaneFit } from '@/components/sessions/transcript/viewport/lifecycle/transcriptPaneFit';
 import {
     applySidechainCommittedLayoutObservation,
     applySidechainOlderLoadObservation,
@@ -288,6 +289,10 @@ export function useTranscriptShellOlderPagination<TItem>(
     const observeOlderPaginationScroll = React.useCallback((
         observation: SidechainOlderLoadObservationInput,
     ) => {
+        // Legend can emit scroll events at offset zero during layout. Only
+        // committed layout can advance an underfilled viewport.
+        if (resolveTranscriptPaneFit(listContentHeightRef.current, listLayoutHeightRef.current) === 'fits') return;
+
         // Estimate-immune item-space proximity from the driver fact seam, attached at the ONE
         // observation choke point (scroll + edge-reached callers): the native canonical px
         // offset is derived from estimated content height, so the pagination machine must not
@@ -338,18 +343,34 @@ export function useTranscriptShellOlderPagination<TItem>(
         syncTuning,
     ]);
 
+    const observeUnderfilledLayout = React.useCallback((wasUnderfilled = false): boolean => {
+        const layoutUnderfilled = resolveTranscriptPaneFit(listContentHeightRef.current, listLayoutHeightRef.current) === 'fits'
+            && readersRef.current.readRenderedItemCount() > 0;
+        // A populated layout that fits is already at its older edge. When it
+        // starts to overflow, leave that edge until a real scroll position is observed.
+        if (layoutUnderfilled || wasUnderfilled) {
+            dispatchOlderPaginationObservation({
+                offsetY: 0,
+                scrollable: false,
+                trigger: 'layout-committed',
+                layoutUnderfilled,
+            });
+        }
+        return layoutUnderfilled;
+    }, [dispatchOlderPaginationObservation]);
+
     const observeCommittedProjectionLayout = React.useCallback(() => {
+        if (observeUnderfilledLayout()) return;
         applySidechainCommittedLayoutObservation({
             nativeObservedOffset: readCurrentNativeObservedOffset(),
             onObservation: observeOlderPaginationScroll,
             platformOS: Platform.OS,
-            viewportGuardThresholdPx: resolveViewportGuardThresholdPx(listLayoutHeightRef.current),
             webElement: webScrollElementRef.current,
         });
     }, [
         observeOlderPaginationScroll,
+        observeUnderfilledLayout,
         readCurrentNativeObservedOffset,
-        resolveViewportGuardThresholdPx,
     ]);
 
     const observeRenderedOlderEdge = React.useCallback((reachedEdge: 'start' | 'end') => {
@@ -361,7 +382,6 @@ export function useTranscriptShellOlderPagination<TItem>(
             nativeObservedOffset: readCurrentNativeObservedOffset(),
             reachedEdge,
             resolveReachedEdge,
-            viewportGuardThresholdPx: resolveViewportGuardThresholdPx(listLayoutHeightRef.current),
             webElement: webScrollElementRef.current,
         });
         if (!ingress.ok) return;
@@ -373,7 +393,6 @@ export function useTranscriptShellOlderPagination<TItem>(
         observeOlderPaginationScroll,
         readCurrentNativeObservedOffset,
         resolveNativeFactSource,
-        resolveViewportGuardThresholdPx,
     ]);
 
     const onStartReached = React.useCallback(() => {
@@ -387,20 +406,23 @@ export function useTranscriptShellOlderPagination<TItem>(
         const height = event?.nativeEvent?.layout?.height;
         if (typeof height !== 'number' || !Number.isFinite(height)) return;
         if (listLayoutHeightRef.current !== height) {
+            const wasUnderfilled = resolveTranscriptPaneFit(listContentHeightRef.current, listLayoutHeightRef.current) === 'fits';
             listLayoutHeightRef.current = height;
             setListLayoutHeight(height);
+            observeUnderfilledLayout(wasUnderfilled);
         }
-    }, []);
+    }, [observeUnderfilledLayout]);
 
     const onContentSizeChange = React.useCallback((_width: number, height: number) => {
         if (typeof height !== 'number' || !Number.isFinite(height)) return;
+        const wasUnderfilled = resolveTranscriptPaneFit(listContentHeightRef.current, listLayoutHeightRef.current) === 'fits';
         listContentHeightRef.current = height;
-    }, []);
+        observeUnderfilledLayout(wasUnderfilled);
+    }, [observeUnderfilledLayout]);
 
     const onScroll = React.useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
         const ingress = resolveSidechainOlderLoadScrollEventObservation({
             event,
-            viewportGuardThresholdPx: resolveViewportGuardThresholdPx(listLayoutHeightRef.current),
         });
         if (!ingress.ok) return;
         if (ingress.webElement) {
@@ -412,7 +434,6 @@ export function useTranscriptShellOlderPagination<TItem>(
     }, [
         attachNativeObservedOffset,
         observeOlderPaginationScroll,
-        resolveViewportGuardThresholdPx,
     ]);
 
     const readWebScrollElement = React.useCallback(

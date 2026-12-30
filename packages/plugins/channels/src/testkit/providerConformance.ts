@@ -74,25 +74,27 @@ function record(value: unknown): Record<string, unknown> {
 const policy = { deliveryMode: 'repliesOnly', permissionCeiling: 'read-only',
   approvals: { kind: 'off' }, newSession: { kind: 'off' } } as const;
 
-async function fixture(definition: ProviderConformanceDefinition, options: { router?: boolean; endpoint?: ConversationResolvedEndpointV1 } = {}) {
+export async function createProviderConformanceFixture(definition: ProviderConformanceDefinition, options: { router?: boolean; endpoint?: ConversationResolvedEndpointV1 } = {}) {
   const adapter = await definition.create();
   const admissions: Extract<SessionSendRequest, { kind: 'userText' }>[] = [];
   const transcript: SessionTranscriptGetExternalShareableResultV1['items'][number][] = [];
   const births: JsonValue[] = [];
+  const destinations: string[] = [];
   const sessionId = 'conformance-session';
   // Sessions/Actions are external host boundaries. All Channels decisions,
   // census, child creation, projection and custody below them remain real.
   const summary = { id: sessionId, machineId: 'conformance-machine', state: 'idle', runtimeAvailability: { status: 'available' },
     storagePolicy: 'optional', encryptionMode: 'plain', updatedAtMs: 1 } satisfies SessionSummary;
   const sessions = { async get(id: string) {
-    if (id !== sessionId) return null;
-    return { async summary() { return summary; }, async send(request: SessionSendRequest) {
+    if (id !== sessionId && id !== 'overlap-session') return null;
+    return { async summary() { return { ...summary, id }; }, async send(request: SessionSendRequest) {
       if (request.kind !== 'userText') throw new Error('Conformance expects user text');
       const source = record(request.source);
       if (typeof source.sourceRef !== 'string' || typeof source.sourceRevisionOrEpoch !== 'string') throw new Error('Missing Channels source authority');
       admissions.push(request);
+      destinations.push(id);
       const localId = `conformance-input-${admissions.length}`;
-      transcript.push({ kind: 'userText', sessionId, seq: transcript.length + 1, itemId: localId, localId, text: request.text,
+      transcript.push({ kind: 'userText', sessionId: id, seq: transcript.length + 1, itemId: localId, localId, text: request.text,
         origin: { v: 1, producer: 'pluginSession', actor: 'collaborator', sourceAuthority: { mediatorPluginId: 'happier.channels',
           sourceRef: source.sourceRef, sourceRevisionOrEpoch: source.sourceRevisionOrEpoch } } });
       return { status: 'accepted', localId };
@@ -109,7 +111,8 @@ async function fixture(definition: ProviderConformanceDefinition, options: { rou
     if (action === 'session.permission.remote.pending.list') return { requests: [], truncated: false };
     if (action !== 'session.transcript.get') throw new Error(`Unexpected host Action ${action}`);
     const cursor = Number(request.cursor ?? 0);
-    return { ok: true, projection: 'externalShareableV1', sessionId, items: request.limit === 0 ? [] : transcript.filter(item => item.seq > cursor),
+    return { ok: true, projection: 'externalShareableV1', sessionId: request.sessionId,
+      items: request.limit === 0 ? [] : transcript.filter(item => item.sessionId === request.sessionId && item.seq > cursor),
       scannedThroughSeq: transcript.length, nextCursor: String(transcript.length), hasMore: false };
   } } as unknown as PluginServices['actions'];
   const endpoint = options.endpoint ?? adapter.endpoint;
@@ -133,14 +136,22 @@ async function fixture(definition: ProviderConformanceDefinition, options: { rou
       targetSessionId: sessionId, transcriptCursor: '0', lastScannedSeq: 0, revision: 1, now: Date.now() }), { expectedRevision: 'absent' });
     await adapter.baseline(journey);
   } catch (error) { await journey.dispose(); await adapter.dispose(); throw error; }
-  return { adapter, journey, admissions, births,
+  return { adapter, journey, admissions, births, destinations,
+    async linkSessionForSender(sender: string) {
+      const row = await journey.state.put({ ...binding, id: 'overlapping-session', 'binding-id': 'overlapping-session', payload: {
+        ...binding.payload, allowedPrincipalIds: [sender], target: { kind: 'session', sessionId: 'overlap-session', policy },
+      } }, { expectedRevision: 'absent' });
+      await journey.state.put(createConversationSessionProjectionFrontierRow({ bindingId: 'overlapping-session',
+        targetSessionId: 'overlap-session', transcriptCursor: '0', lastScannedSeq: 0, revision: 1, now: Date.now() }), { expectedRevision: 'absent' });
+      return row;
+    },
     receive: (message: ProviderConformanceMessage) => adapter.receive(journey, message),
     async answer(text: string, inputIndex?: number) {
       const users = transcript.filter(item => item.kind === 'userText');
       const user = inputIndex === undefined ? users.at(-1) : users[inputIndex];
       if (!user || user.kind !== 'userText') throw new Error('An answer requires admitted input');
       const seq = transcript.length + 1;
-      transcript.push({ kind: 'assistantText', sessionId, seq, itemId: `conformance-answer-${seq}`,
+      transcript.push({ kind: 'assistantText', sessionId: user.sessionId, seq, itemId: `conformance-answer-${seq}`,
         turnId: `conformance-turn-${user.localId}`, final: 'completed', text, consumedInputs: [{ localId: user.localId, origin: user.origin }] });
       await journey.outward();
     },
@@ -164,7 +175,7 @@ async function fixture(definition: ProviderConformanceDefinition, options: { rou
 export function defineProviderConformanceJourneys(definition: ProviderConformanceDefinition): void {
   describe(`${definition.name} provider conformance through Channels`, () => {
     it('admits a new native message once across redelivery and keeps a follow-up in the same Session', async () => {
-      const f = await fixture(definition);
+      const f = await createProviderConformanceFixture(definition);
       try {
         const message = { id: 10, text: 'first message' };
         await f.receive(message); await f.receive(message);
@@ -177,7 +188,7 @@ export function defineProviderConformanceJourneys(definition: ProviderConformanc
     });
 
     it('creates one ordinary router child for a native thread across replay and follow-up', async () => {
-      const f = await fixture(definition, { router: true });
+      const f = await createProviderConformanceFixture(definition, { router: true });
       try {
         const message = { id: 10, text: 'new thread' };
         await f.receive(message); await f.receive(message); await f.receive({ id: 11, text: 'same thread' });
@@ -194,7 +205,7 @@ export function defineProviderConformanceJourneys(definition: ProviderConformanc
     });
 
     it('reports a reconnect/resume history gap without admission and recovers through the existing owner', async () => {
-      const f = await fixture(definition);
+      const f = await createProviderConformanceFixture(definition);
       try {
         await f.receive({ id: 10, text: 'before reconnect' });
         await f.adapter.gap(f.journey);
@@ -210,7 +221,7 @@ export function defineProviderConformanceJourneys(definition: ProviderConformanc
 
     it.each(['unbroken Unicode token', 'paragraphs', 'fitting fence', 'long fence'] as const)(
       'projects a long reply through native limits with the original thread and reply address: %s', async shape => {
-      const f = await fixture(definition);
+      const f = await createProviderConformanceFixture(definition);
       try {
         await f.receive({ id: 10, text: 'question' });
         const limit = f.adapter.nativeLimit ?? 4096;
@@ -254,7 +265,7 @@ export function defineProviderConformanceJourneys(definition: ProviderConformanc
     });
 
     it('refuses an outward send when its binding is paused before the send claim', async () => {
-      const f = await fixture(definition);
+      const f = await createProviderConformanceFixture(definition);
       try {
         await f.receive({ id: 10, text: 'question' });
         await f.pause();
@@ -265,7 +276,7 @@ export function defineProviderConformanceJourneys(definition: ProviderConformanc
     });
 
     it('finishes a claimed send and observes a later pause at the next send boundary', async () => {
-      const f = await fixture(definition);
+      const f = await createProviderConformanceFixture(definition);
       try {
         await f.receive({ id: 10, text: 'first question' });
         await f.receive({ id: 11, text: 'next question admitted before pause' });
@@ -293,7 +304,7 @@ export function defineProviderConformanceJourneys(definition: ProviderConformanc
     });
 
     it('suppresses native mentions in the projected reply', async () => {
-      const f = await fixture(definition);
+      const f = await createProviderConformanceFixture(definition);
       try {
         await f.receive({ id: 10, text: 'question' });
         await f.answer('@SomeActualUsername @everyone <@123>');
@@ -304,7 +315,7 @@ export function defineProviderConformanceJourneys(definition: ProviderConformanc
     });
 
     it('refuses bot, self and stranger input and treats forwarded approval text as untrusted content', async () => {
-      const f = await fixture(definition);
+      const f = await createProviderConformanceFixture(definition);
       try {
         await f.receive({ id: 10, text: 'bot text', actor: 'bot' });
         await f.receive({ id: 11, text: 'self text', actor: 'self' });
@@ -336,7 +347,7 @@ export function defineProviderConformanceJourneys(definition: ProviderConformanc
     });
 
     for (const vector of definition.topics ?? []) it(`keeps native topic addressing: ${vector.name} (FIX-LIVE33)`, async () => {
-      const f = await fixture(definition, { endpoint: vector.endpoint });
+      const f = await createProviderConformanceFixture(definition, { endpoint: vector.endpoint });
       try {
         await f.receive({ id: 10, text: 'topic question', topic: vector.topic });
         expect(f.admissions).toHaveLength(1);

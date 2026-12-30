@@ -1,3 +1,4 @@
+import { formatSeoNumber } from './seoIntlCache.js';
 import { ENGLISH_WORDS, type SeoWords } from './words.js';
 /**
  * The Speed tab's view model: three sources of Core Web Vitals kept apart (Real users from Happier Analytics, Chrome
@@ -51,14 +52,17 @@ export function speedBand(
   return value <= good ? 'good' : value > poor ? 'poor' : 'needsImprovement';
 }
 
+export const formatMilliseconds = (value: number, locale?: string): string => `${formatCount(value, locale)} ms`;
+
 export function formatSpeed(
   metric: SeoCwvMetric | SeoLabMetric,
   value: number,
+  locale?: string,
 ): string {
-  if (metric === 'cls') return value.toFixed(2);
+  if (metric === 'cls') return formatSeoNumber(value, locale, { min: 2, max: 2 });
   if (metric === 'inp' || metric === 'tbt' || value < 1000)
-    return `${Math.round(value)} ms`;
-  return `${(value / 1000).toFixed(value < 10_000 ? 2 : 1).replace(/0$/u, '')} s`;
+    return formatMilliseconds(value, locale);
+  return `${formatSeoNumber(value / 1000, locale, value < 10_000 ? { min: 1, max: 2 } : { max: 1 })} s`;
 }
 
 const bandWords = (text: SeoWords['text']): Readonly<Record<SeoSpeedBand, string>> => ({
@@ -71,10 +75,10 @@ const bandWords = (text: SeoWords['text']): Readonly<Record<SeoSpeedBand, string
 export function bandTip(
   metric: SeoCwvMetric | SeoLabMetric,
   band: SeoSpeedBand,
-  { text }: SeoWords = ENGLISH_WORDS,
+  { text, locale }: SeoWords = ENGLISH_WORDS,
 ): string {
   const [good = '', poor = ''] = THRESHOLDS[metric].map((value) =>
-    formatSpeed(metric, value),
+    formatSpeed(metric, value, locale),
   );
   const range =
     band === 'good'
@@ -170,7 +174,7 @@ function laneValue(metric: SeoCwvMetric | SeoLabMetric, value: SeoMeasure, words
     return { valueText: '—', band: null, tip: null };
   const band = speedBand(metric, value.value);
   return {
-    valueText: formatSpeed(metric, value.value),
+    valueText: formatSpeed(metric, value.value, words.locale),
     band,
     tip: bandTip(metric, band, words),
   };
@@ -301,7 +305,7 @@ export function speedLanes(
             { icon: 'pulse', text: labMetric === 'tbt' ? text('plugins.seo.ui.blockingTimeStandsInFor', 'Blocking time stands in for INP') : labRunLabel(labLast.source, words) },
             { icon: 'waiting', text: ago(labLast.observedAt, now, text) },
           ] : [],
-    points: runs.map((run) => ({
+    points: runs.filter((run) => run.source === labLast?.source).map((run) => ({
       at: run.observedAt,
       value: run.metrics[labMetric] ?? null,
     })),
@@ -337,7 +341,7 @@ const labLabels = (text: SeoWords['text']): Readonly<Record<SeoLabMetric, string
 });
 
 /** The lab grid: LCP, TBT, CLS, FCP, SI, TTFB. There is deliberately no INP cell; a metric the run lacks reads a dash. */
-export function labFacts(run: SeoLabRun, { text }: SeoWords = ENGLISH_WORDS): readonly SeoLabFact[] {
+export function labFacts(run: SeoLabRun, { text, locale }: SeoWords = ENGLISH_WORDS): readonly SeoLabFact[] {
   const labels = labLabels(text);
   return LAB_GRID.map((metric) => {
     const value = run.metrics[metric];
@@ -345,7 +349,7 @@ export function labFacts(run: SeoLabRun, { text }: SeoWords = ENGLISH_WORDS): re
       ? {
           metric,
           label: labels[metric],
-          value: formatSpeed(metric, value),
+          value: formatSpeed(metric, value, locale),
           band: speedBand(metric, value),
         }
       : { metric, label: labels[metric], value: '—', band: null };
@@ -359,13 +363,13 @@ export const labRunLabel = (source: SeoLabRun['source'], { text }: SeoWords = EN
 /** The run row's one comparison: how blocking time moved since the run before this deploy; null without one. */
 export function labDeployDelta(
   run: SeoLabRun,
-  { text }: SeoWords = ENGLISH_WORDS,
+  { text, locale }: SeoWords = ENGLISH_WORDS,
 ): Readonly<{ text: string; worse: boolean }> | null {
   const delta = run.diff?.metrics.tbt;
   if (typeof delta !== 'number') return null;
   const sign = delta > 0 ? '+' : delta < 0 ? '−' : '±';
   return {
-    text: text('plugins.seo.ui.sinceLastDeploy', '{change} since last deploy', { change: `${sign}${formatSpeed('tbt', Math.abs(delta))}` }),
+    text: text('plugins.seo.ui.sinceLastDeploy', '{change} since last deploy', { change: `${sign}${formatSpeed('tbt', Math.abs(delta), locale)}` }),
     worse: delta > 0,
   };
 }
@@ -382,7 +386,7 @@ export type SeoLabDiffRow = Readonly<{
 }>;
 
 /** Since the last deploy: each lab metric both runs measured. Worse is higher for every lab metric. */
-export function labDiffRows(run: SeoLabRun, { text }: SeoWords = ENGLISH_WORDS): readonly SeoLabDiffRow[] {
+export function labDiffRows(run: SeoLabRun, { text, locale }: SeoWords = ENGLISH_WORDS): readonly SeoLabDiffRow[] {
   const diff = run.diff;
   const labels = labLabels(text);
   if (!diff) return [];
@@ -394,8 +398,8 @@ export function labDiffRows(run: SeoLabRun, { text }: SeoWords = ENGLISH_WORDS):
       {
         metric,
         label: labels[metric],
-        before: formatSpeed(metric, after - delta),
-        after: formatSpeed(metric, after),
+        before: formatSpeed(metric, after - delta, locale),
+        after: formatSpeed(metric, after, locale),
         worse: delta > 0,
       },
     ];

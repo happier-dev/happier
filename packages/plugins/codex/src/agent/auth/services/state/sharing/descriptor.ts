@@ -1,3 +1,5 @@
+const sqliteHomeConfig = { entry: 'config.toml', key: 'sqlite_home' } as const;
+
 export const codexStateSharingDescriptor = {
   providerId: 'codex',
   providerSupportStatus: 'supported',
@@ -5,7 +7,7 @@ export const codexStateSharingDescriptor = {
     supported: true,
     modes: ['linked', 'copied', 'isolated'],
     entries: [
-      { path: 'config.toml', mode: 'force_copied' },
+      { path: sqliteHomeConfig.entry, mode: 'force_copied' },
       { path: 'environments.toml', mode: 'linked_or_copied' },
       { path: 'hooks.json', mode: 'force_copied' },
       { path: 'AGENTS.md', mode: 'linked_or_copied' },
@@ -22,6 +24,7 @@ export const codexStateSharingDescriptor = {
     supported: true,
     modes: ['isolated', 'shared'],
     rootEnvironmentKey: 'CODEX_SQLITE_HOME',
+    rootConfig: sqliteHomeConfig,
     entries: [
       { path: 'sessions', mode: 'linked', createIfMissing: 'directory' },
       { path: 'archived_sessions', mode: 'linked', createIfMissing: 'directory' },
@@ -38,12 +41,14 @@ export const codexStateSharingDescriptor = {
   },
   transforms: [
     {
-      entry: 'config.toml',
+      entry: sqliteHomeConfig.entry,
       kind: 'rewrite_toml',
       spec: {
         setStringValues: {
           cli_auth_credentials_store: 'file',
         },
+        // The state-sharing environment supplies the root for this home.
+        removeKeyPaths: [[sqliteHomeConfig.key]],
         preserveTableEntries: [{
           tablePath: ['hooks', 'state'],
           keyPrefixEntry: 'hooks.json',

@@ -192,33 +192,14 @@ export async function pageClaudeJsonlSessionFiles(params: Readonly<{
     scanned: number;
 }>> {
     throwIfAborted(params.signal);
-    const configDir = resolveClaudeConfigDir({ source: params.source, env: params.env });
-    const authorizedProjectsRoot = await resolveAuthorizedClaudeProjectsRoot({
-        configDir,
-        ...(params.signal ? { signal: params.signal } : {}),
-    });
-    if (!authorizedProjectsRoot) {
-        return {
-            entries: [],
-            hasMore: false,
-            sourceGeneration: createHash('sha256').update('empty').digest('base64url'),
-            nextScanPoint: null,
-            scanned: 0,
-        };
-    }
-    const projectsDir = authorizedProjectsRoot.projectsRoot;
+    const projects = await readClaudeBrowseProjects(params);
+    const projectsDir = projects?.projectsRoot;
     const preferredProjectId = resolvePreferredProjectId(params.source);
     const afterTraversalKey = params.afterTraversalKey ?? '';
     const skip = Math.max(0, Math.trunc(params.skip ?? 0));
     const limit = Math.max(1, Math.trunc(params.limit));
-    const projectEntries = await readdir(projectsDir, { withFileTypes: true }).catch(() => []);
-    const projectIds = projectEntries
-        .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink())
-        .map((entry) => String(entry.name))
-        .filter((projectId) => isSafeClaudeJsonlPathSegment(projectId))
-        .filter((projectId) => !preferredProjectId || projectId === preferredProjectId)
-        .sort((left, right) => left.localeCompare(right));
-    if (projectIds.length === 0) {
+    const projectIds = projects?.projectIds.filter((projectId) => !preferredProjectId || projectId === preferredProjectId) ?? [];
+    if (!projectsDir || projectIds.length === 0) {
         return {
             entries: [],
             hasMore: false,
@@ -476,14 +457,6 @@ function compareClaudeJsonlSessionPrecedence(
  * Resolve that storage root first; every project and file must remain physically
  * inside it, regardless of whether the config home or state entry is linked.
  */
-async function resolveAuthorizedClaudeProjectsRoot(params: Readonly<{
-    configDir: string;
-    signal?: AbortSignal;
-}>): Promise<AuthorizedClaudeProjectsRoot | null> {
-    const result = await inspectClaudeProjectsRoot(params);
-    return 'projectsRoot' in result ? result : null;
-}
-
 export async function inspectClaudeProjectsRoot(params: Readonly<{
     configDir: string;
     signal?: AbortSignal;
@@ -623,6 +596,33 @@ export async function listAuthorizedClaudeProjectIds(params: Readonly<{
     return candidateProjectIds;
 }
 
+export class ClaudeBrowseProjectsLookupError extends Error {
+    constructor(readonly failure: ClaudeTranscriptLookupFailure) {
+        super(`Claude projects lookup failed (${failure.code}).`);
+    }
+}
+
+async function readClaudeBrowseProjects(params: Readonly<{
+    source: ClaudeExternalSessionSource;
+    env: NodeJS.ProcessEnv;
+    signal?: AbortSignal;
+    exactProjectId?: string | null;
+}>): Promise<Readonly<{ projectsRoot: string; projectIds: readonly string[] }> | null> {
+    const configDir = resolveClaudeConfigDir({ source: params.source, env: params.env });
+    const root = await inspectClaudeProjectsRoot({ configDir, signal: params.signal });
+    if ('code' in root) {
+        if (root.code === 'transcript_missing') return null;
+        throw new ClaudeBrowseProjectsLookupError(root);
+    }
+    if (params.exactProjectId) return { ...root, projectIds: [params.exactProjectId] };
+    const projectIds = await listAuthorizedClaudeProjectIds({ ...root, signal: params.signal });
+    if ('code' in projectIds) {
+        if (projectIds.code === 'transcript_missing') return null;
+        throw new ClaudeBrowseProjectsLookupError(projectIds);
+    }
+    return { ...root, projectIds: [...projectIds].sort((left, right) => left.localeCompare(right)) };
+}
+
 export async function resolveClaudeJsonlSessionFile(params: ClaudeSessionFileLookup): Promise<ResolvedClaudeJsonlSessionFile | null> {
     const result = await lookupClaudeJsonlSessionFile(params);
     return 'filePath' in result ? result : null;
@@ -721,26 +721,14 @@ export async function findClaudeJsonlSessionsById(params: Readonly<{
         };
     }
 
-    const configDir = resolveClaudeConfigDir({ source: params.source, env: params.env });
-    const authorizedProjectsRoot = await resolveAuthorizedClaudeProjectsRoot({
-        configDir,
-        ...(params.signal ? { signal: params.signal } : {}),
-    });
-    if (!authorizedProjectsRoot) {
+    const projects = await readClaudeBrowseProjects({ ...params, exactProjectId: resolvePreferredProjectId(params.source) });
+    if (!projects) {
         return {
             matches: [],
             sourceGeneration: createHash('sha256').update('empty').digest('base64url'),
         };
     }
-    const projectsDir = authorizedProjectsRoot.projectsRoot;
-    const preferredProjectId = resolvePreferredProjectId(params.source);
-    const projectIds = preferredProjectId
-        ? [preferredProjectId]
-        : (await readdir(projectsDir, { withFileTypes: true }).catch(() => []))
-            .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink())
-            .map((entry) => String(entry.name))
-            .filter((projectId) => isSafeClaudeJsonlPathSegment(projectId))
-            .sort((left, right) => left.localeCompare(right));
+    const { projectsRoot: projectsDir, projectIds } = projects;
     const candidateSourceGeneration = projectIds.length > 0
         ? resolveProjectListGeneration(projectIds)
         : createHash('sha256').update('empty').digest('base64url');
@@ -761,7 +749,7 @@ export async function findClaudeJsonlSessionsById(params: Readonly<{
             throwIfAborted(params.signal);
             if (file.isSymbolicLink() || !file.isFile()) return;
             const authorizedProject = await inspectClaudeProjectPath({
-                projectsRoot: authorizedProjectsRoot.projectsRoot,
+                projectsRoot: projectsDir,
                 projectPath,
                 ...(params.signal ? { signal: params.signal } : {}),
             });
@@ -808,16 +796,12 @@ export async function discoverClaudeJsonlSessions(params: Readonly<{
     env: NodeJS.ProcessEnv;
 }>): Promise<readonly DiscoveredClaudeJsonlSession[]> {
     const configDir = resolveClaudeConfigDir({ source: params.source, env: params.env });
-    const authorizedProjectsRoot = await resolveAuthorizedClaudeProjectsRoot({ configDir });
-    if (!authorizedProjectsRoot) return [];
-    const projectsDir = authorizedProjectsRoot.projectsRoot;
-    const projectEntries = await readdir(projectsDir, { withFileTypes: true }).catch(() => []);
+    const root = await inspectClaudeProjectsRoot({ configDir });
+    if ('code' in root) return [];
+    const projectsDir = root.projectsRoot;
+    const projectIds = await listAuthorizedClaudeProjectIds(root);
+    if ('code' in projectIds) return [];
     const sessions: DiscoveredClaudeJsonlSession[] = [];
-
-    const projectIds = projectEntries
-        .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink())
-        .map((entry) => (typeof entry.name === 'string' ? entry.name : String(entry.name)))
-        .filter((projectId) => isSafeClaudeJsonlPathSegment(projectId));
 
     type DiscoverTask = Readonly<{
         projectId: string;
@@ -828,7 +812,7 @@ export async function discoverClaudeJsonlSessions(params: Readonly<{
     const tasks: DiscoverTask[] = [];
     await mapWithConcurrency(projectIds, DISCOVERY_CONCURRENCY, async (projectId) => {
         const authorizedProject = await inspectClaudeProjectPath({
-            projectsRoot: authorizedProjectsRoot.projectsRoot,
+            projectsRoot: projectsDir,
             projectPath: join(projectsDir, projectId),
         });
         if ('code' in authorizedProject) return;

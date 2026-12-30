@@ -1,6 +1,6 @@
 import type * as React from 'react';
 import { readManagedCredentialSelectionValueV1, type ManagedMachineEnrollmentIdentityV1, type ValidatedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import type { MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { readMachineProvisionerSessionPlacementV1, type MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { actionInputOptionValueKey, resolveEffectiveActionInputFields, type ActionInputHints } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { deriveActionInputHints } from '@happier-dev/protocol/actions/schemaInputHints';
 import type { JsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
@@ -8,20 +8,20 @@ import { readInputPath } from '@happier-dev/protocol/inputs';
 import { resolveActionFieldPresentationForInput, formatActionInputFieldChoice } from '@/components/sessions/actions/ActionInputFields';
 import { buildSessionActionFieldOptionsResolver } from '@/components/sessions/actions/sessionActionFieldOptions';
 import { deliveryModeLabel } from '@/sync/domains/teams/teamCredentialDeliveryPresentation';
-import { describeManagedSize as describeSharedManagedSize, managedSizeDimensions as sharedManagedSizeDimensions,
-    formatManagedSizeBytes, resolveManagedConfigurationCost,
+import { formatManagedSizeBytes, resolveManagedConfigurationCost,
     type ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 export { formatManagedSizeBytes } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import type { MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { cloudComputerSizeFacts, describeCloudComputerPayer } from './cloudComputerPresentation';
+import { cloudComputerSizeFacts } from './cloudComputerPresentation';
+import { describeManagedSize, managedSizeDimensions } from './managedSizePresentation';
 import type { ManagedReceiptModel } from './MachineConfigurationReceipt';
 import { countryFlag, type ManagedReceiptCost } from './managedMachineDisplay';
 import type { ManagedLocalResourceFactsV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import type { MachineRetentionOverrideV1 } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
 import type { BillingCapabilitiesV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { t } from '@/text';
-import { describeProviderStopDeletion, describeRetention, describeRetentionPolicy, formatRetentionDuration } from './managedRetentionPresentation';
+import { describeStopDeletion, describeRetention, describeRetentionPolicy, formatRetentionDuration } from './managedRetentionPresentation';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import type { PluginLocalizedStringV2 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -107,6 +107,16 @@ export type ManagedConfigurationReceiptInput = Readonly<{
     /** The page already says the managing computer can't be read: the cost doesn't repeat it as unchecked headroom. */
     headroomUnreadable?: boolean;
 }>;
+/**
+ * The declared billing for these choices. A provider that also makes machines elsewhere says which choices keep one on the
+ * managing computer; until those are chosen it is not known to be free, so the provider is named as the one who bills.
+ */
+export function readDeclaredManagedBilling(descriptor: MachineProvisionerContributionV1 | undefined, choices: unknown,
+    billing: BillingCapabilitiesV1 | undefined = descriptor?.billing): BillingCapabilitiesV1 | undefined {
+    return billing?.location === 'local' && descriptor?.sessionPlacement?.when && !readMachineProvisionerSessionPlacementV1(descriptor, choices)
+        ? { ...billing, location: 'unknown' } : billing;
+}
+
 /** Account-default sign-in is display data, independent of reviewed native launch facts. */
 export function managedAgentSignInReceiptFacts(agentSignIn: ManagedConfigurationReceiptInput['agentSignIn']): ManagedReceiptModel['facts'] {
     const signIn = agentSignIn ?? [];
@@ -114,6 +124,11 @@ export function managedAgentSignInReceiptFacts(agentSignIn: ManagedConfiguration
     return signIn.length ? [{ id: 'agents', label: t('managedMachines.receipt.agentsSignInAs'),
         value: signIn.some(entry => entry.account === null) ? null : signIn.length === 1
             ? signIn[0]!.account : signIn.map(entry => `${entry.agent} · ${entry.account}`).join(', ') }] : [];
+}
+
+function readConfiguredImage(reviewedFacts: ManagedConfigurationFactsV1 | undefined,
+    savedFacts: ReturnType<typeof savedConfigurationFacts> | undefined) {
+    return reviewedFacts?.nativeFacts?.image ?? savedFacts?.image;
 }
 
 export function buildManagedConfigurationReceipt(input: ManagedConfigurationReceiptInput): ManagedReceiptModel {
@@ -131,7 +146,7 @@ export function buildManagedConfigurationReceipt(input: ManagedConfigurationRece
     const savedFacts = savedConfigurationFacts(input.launch, input.savedLaunchPresentation?.inputHints);
     const size = facts?.nativeFacts?.size ?? savedFacts.size;
     for (const dimension of billingLocation === 'local' ? ['image', 'location', 'network'] as const : ['location', 'image', 'network'] as const) {
-        const fact = facts?.nativeFacts?.[dimension] ?? (dimension === 'image' ? savedFacts.image : undefined);
+        const fact = dimension === 'image' ? readConfiguredImage(facts, savedFacts) : facts?.nativeFacts?.[dimension];
         if (!fact) continue;
         const value = localized(fact.title);
         if (facts?.nativeFacts?.[dimension]) nativeLabels.push(value);
@@ -227,7 +242,7 @@ export function buildManagedConfigurationReceipt(input: ManagedConfigurationRece
         if (facts.nativeFacts?.monthlyCapStatus) rows.push({ id: 'monthly-cap', label: t('managedMachines.billing.monthlyCap'),
             value: t(facts.nativeFacts.monthlyCapStatus === 'none' ? 'managedMachines.billing.noMonthlyCap' : 'managedMachines.billing.unknownMonthlyCap') });
         if (!input.created && !input.keepEditedBelow) rows.push({ id: 'retention', label: t('managedRetention.keepIt'), value: describeRetentionPolicy(facts) });
-        const providerStopDeletion = !input.created ? describeProviderStopDeletion(facts.retentionCapabilities) : undefined;
+        const providerStopDeletion = !input.created ? describeStopDeletion(facts.retentionCapabilities) : undefined;
         if (providerStopDeletion) rows.push({ id: 'provider-stop-deletion', label: t('managedMachines.actions.stop'), value: providerStopDeletion });
         if (facts.retentionCapabilities.nativeExpiry && !input.created) {
             const expiry = facts.retentionCapabilities.nativeExpiry;
@@ -258,7 +273,9 @@ export function buildManagedConfigurationReceipt(input: ManagedConfigurationRece
             // An unnamed controller is "the computer that manages it" in the cost's sentences, never "Unknown".
             : cost.kind === 'local' ? describeLocalCost({ computer: input.pooledController ? input.pooledController.sentenceName
                 : input.controllerName === null ? null : input.controllerName ?? t('managedMachines.receipt.managingComputer'), size,
-                resources: input.created ? undefined : facts?.localResources, omitHeadroom: input.created === true || !!input.pooledController || input.headroomUnreadable === true })
+                resources: input.created ? undefined : facts?.localResources, omitHeadroom: input.created === true || !!input.pooledController || input.headroomUnreadable === true
+                    // A container has no size of its own: with no measurement either, there was nothing to compare.
+                    || facts !== undefined && !size && !facts.localResources })
                 // Without any billing fact no one can be named as the biller (a local VM is billed by no one).
                 : cost };
 }
@@ -266,12 +283,15 @@ export function buildManagedConfigurationReceipt(input: ManagedConfigurationRece
 /**
  * The phone's summary bar (lab `m-config` Ap): the chosen size, then the place for a cloud machine or
  * the system for a local one (the receipt's own lead fact), then what Keep it does. It reads the same
- * reviewed facts as the receipt; without any native dimension it says nothing of its own.
+ * reviewed facts as the receipt. Without any native dimension `title` leads, when there is one. Keep it is always
+ * said, by the provider's own end (`nativeEnd`, null when it gave none) where that is the rule.
  */
 export function describeManagedConfigurationSummary(facts: ManagedConfigurationFactsV1,
-    localized: (value: PluginLocalizedStringV2) => string = fallbackLocalized): string | null {
+    localized: (value: PluginLocalizedStringV2) => string = fallbackLocalized,
+    options: Readonly<{ title?: string | null; nativeEnd?: string | null }> = {}): string {
     const dimensions = managedSummaryDimensions(facts, localized);
-    return dimensions.length ? [...dimensions, describeRetention(facts.retention)].join(' · ') : null;
+    return [...(dimensions.length ? dimensions : [options.title]),
+        options.nativeEnd === undefined ? describeRetention(facts.retention) : options.nativeEnd].filter(Boolean).join(' · ');
 }
 
 function fallbackLocalized(value: PluginLocalizedStringV2): string {
@@ -304,27 +324,29 @@ type ManagedPresetOfferInput = Readonly<{
 }>;
 
 /**
- * A preset's offer facts, each on its own: the provider it creates on, its size dimensions ("4 cores", "8 GiB"), where
+ * A preset's offer facts, each on its own: the provider it creates on, its size dimensions ("4 vCPU", "8 GiB"), where
  * it runs (or a local machine's image) and the Keep it rule it sets now. The picker's one line and the Presets table's
  * Size column and provider line read these same facts.
  */
 export function describeManagedPresetFacts(preset: ManagedPresetOfferInput,
     localized: (value: PluginLocalizedStringV2) => string = fallbackLocalized): Readonly<{
-    provider: string | null; size: readonly string[]; place: readonly string[]; keep: string | null;
+    provider: string | null; size: readonly string[]; place: readonly string[]; location: string | null; image: string | null; keep: string | null;
 }> {
     const native = preset.reviewedFacts?.nativeFacts;
     const size = preset.funding?.kind === 'home' ? managedSizeDimensions(cloudComputerSizeFacts(preset.funding.size))
         : native?.size ? [localized(native.size.title)] : [];
-    const lead = preset.reviewedFacts ? (preset.reviewedFacts.billing.location === 'local' ? native?.image : native?.location) : undefined;
-    const place = lead ? [localized(lead.title)] : [];
-    if (preset.launch) {
-        const savedFacts = savedConfigurationFacts(preset.launch, preset.savedLaunchPresentation?.inputHints);
-        if (!native?.size && savedFacts.size) size.push(...managedSizeDimensions(savedFacts.size));
-        if (!native?.image && savedFacts.image) place.push(localized(savedFacts.image.title));
-    }
+    const local = preset.reviewedFacts?.billing.location === 'local';
+    const location = !local && native?.location ? localized(native.location.title) : null;
+    const savedFacts = preset.launch ? savedConfigurationFacts(preset.launch, preset.savedLaunchPresentation?.inputHints) : undefined;
+    const configuredImage = readConfiguredImage(preset.reviewedFacts, savedFacts);
+    const image = configuredImage ? localized(configuredImage.title) : null;
+    if (!native?.size && savedFacts?.size) size.push(...managedSizeDimensions(savedFacts.size));
+    const lead = local && native?.image ? image : location;
+    const place = lead === null ? [] : [lead];
+    if (!native?.image && image) place.push(image);
     const keep = preset.retention
         ? describeRetentionPolicy({ retention: preset.retention, wakeOnAcceptedMessage: preset.wakeOnAcceptedMessage === true }) : null;
-    return { provider: preset.providerTitle && preset.providerTitle !== preset.name ? preset.providerTitle : null, size, place, keep };
+    return { provider: preset.providerTitle && preset.providerTitle !== preset.name ? preset.providerTitle : null, size, place, location, image, keep };
 }
 
 /**
@@ -349,7 +371,7 @@ export function describeManagedPresetOffer(preset: ManagedPresetOfferInput,
 
 /**
  * What agreeing to a start from this preset makes: a cloud computer or a machine on one's own, then in one line where
- * and how big, and who pays for it: a Team whose hours it uses is named. A fact the preset doesn't carry is left out.
+ * and how big, and who pays for it: a Team that pays is named. A fact the preset doesn't carry is left out.
  */
 export function describeMachineMadeFromPreset(preset: Pick<ManagedMachinePresetContentV1, 'name' | 'launch' | 'reviewedFacts' | 'funding'>
     & MachineRetentionOverrideV1, provider: Readonly<{ descriptor: MachineProvisionerContributionV1; inputHints?: ActionInputHints }> | null,
@@ -358,8 +380,8 @@ export function describeMachineMadeFromPreset(preset: Pick<ManagedMachinePresetC
     const providerTitle = provider && !homePays ? fallbackLocalized(provider.descriptor.title) : null;
     const facts = describeManagedPresetFacts({ ...preset, providerTitle,
         ...(provider ? { savedLaunchPresentation: { schema: provider.descriptor.launchSchema, inputHints: provider.inputHints } } : {}) });
-    const local = !homePays && (preset.reviewedFacts?.billing ?? provider?.descriptor.billing)?.location === 'local';
-    const payer = homePays ? teamName ? describeCloudComputerPayer({ team: { name: teamName } }) : t('common.homeProductName')
+    const local = !homePays && (preset.reviewedFacts?.billing ?? readDeclaredManagedBilling(provider?.descriptor, preset.launch?.choices))?.location === 'local';
+    const payer = homePays ? teamName ?? t('common.homeProductName')
         : !local && providerTitle ? t('managedMachines.receipt.paidByAccount', { provider: providerTitle }) : null;
     return { label: t(local ? 'newSession.managedMachine.title' : 'managedMachines.receipt.newCloudComputer'), note: [
         [t('artifacts.teamReferences.kinds.preset'), facts.provider, ...facts.size, ...facts.place, facts.keep].filter(Boolean).join(' · '),
@@ -382,16 +404,6 @@ function declaredSchemaTitle(schema: JsonSchemaObject, path: string): boolean {
 }
 
 type NativeSizeFact = NonNullable<NonNullable<ManagedConfigurationFactsV1['nativeFacts']>['size']>;
-
-/** The labelled native dimensions a size declares, as the receipt says them: "4 cores", "8 GiB", "80 GiB". */
-export function managedSizeDimensions(size: Pick<NativeSizeFact, 'cpuCores' | 'memoryBytes' | 'diskBytes'>): string[] {
-    return sharedManagedSizeDimensions(size, count => t('managedMachines.receipt.cores', { count }));
-}
-
-/** "CX32 · 4 cores · 8 GiB · 80 GiB": the size's name, then whichever dimensions it declares. */
-export function describeManagedSize(title: string, size: NativeSizeFact): string {
-    return describeSharedManagedSize(title, size, count => t('managedMachines.receipt.cores', { count }));
-}
 
 /**
  * Local resource disclosure: running guest CPU allocations against host topology when reported,

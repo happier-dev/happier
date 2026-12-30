@@ -41,7 +41,7 @@ which before you choose one.
 | --- | --- |
 | **Device STT (experimental)** / **Device TTS (experimental)** | The browser or operating system speech service. Depending on the platform and the configured service, that can be off-device. |
 | **OpenAI-compatible endpoint** | Whatever endpoint you configured — your own server, or a remote one. |
-| Google Gemini STT / Google Cloud TTS | Google, reached through the selected execution machine using that machine's Google credential. |
+| Google Gemini STT / Google Cloud TTS | Google, using your configured Google credential. |
 | **Local speech and voice models** | On web, the daemon, which needs the **Machine speech** feature. On native, downloadable on-device model packs. |
 
 Happier shows the exact processing disclosure for whatever you have selected under
@@ -351,6 +351,8 @@ depend on the platform.
 
 Use these providers when you already run your own OpenAI-style speech endpoints.
 
+In 0.3 development builds, Happier uses your execution machine when it is available. If no execution machine is reachable, the app sends requests directly using the Saved Secret selected for your Account, if the endpoint requires one. For a private endpoint, connect your phone or browser to the endpoint’s Wi-Fi or VPN. An address such as `http://localhost:8000` then means the device running the app, not your computer. Browser access also depends on the endpoint allowing the app’s origin and on the browser’s local network permissions.
+
 ### STT
 
 OpenAI-compatible STT expects:
@@ -395,6 +397,8 @@ batch during playback. You may still hear a pause if the service takes longer
 than the current audio clip.
 
 ## Google providers
+
+In 0.3 development builds, Google speech can also run without an execution machine. When no execution machine is reachable, the app opens the Google API key you selected for your Account and sends the request to Google directly.
 
 ### Google Gemini STT
 
@@ -501,6 +505,11 @@ choose to install them through the existing download controls.
 Streaming Voice conversations and native-device recognition retain **Zipformer English**
 (June 2023, chunk-16/left-128, int8), about 72.7 MB including notices.
 **Zipformer English Compact** is also available for English recognition.
+When conversations run speech on your computer, you can also choose a model that hears a whole
+utterance at once, such as Parakeet v3. It works without hands-free: you end each turn yourself,
+and the finished recording is then turned into text on that computer. Choosing one in the web or
+desktop app sets **Local neural execution** to **On a machine**, because a phone can't run these
+models itself.
 Zipformer English stays selectable as a smaller Dictation option. Existing Zipformer English setups,
 including those without an explicit model choice, and other saved model choices
 stay selected; this change does not replace or download an installed model.

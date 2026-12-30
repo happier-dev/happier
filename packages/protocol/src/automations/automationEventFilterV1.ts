@@ -9,10 +9,8 @@ const MAX_AUTOMATION_EVENT_FILTER_POINTER_DEPTH = 32;
 
 export const AUTOMATION_EVENT_DECIMAL_V1_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/u;
 
+// String operands are matched exactly, including filesystem names in their original spelling.
 const AutomationJsonStringV1Schema = lazyZodSchema(() => z.string().check(z.superRefine((value, context) => {
-    if (value !== value.normalize('NFC')) {
-      context.addIssue({ code: "custom", message: 'Filter strings must be NFC-normalized' });
-    }
     if (Array.from(value).length > MAX_AUTOMATION_EVENT_FILTER_VALUE_CODE_POINTS) {
       context.addIssue({ code: "custom", message: 'Filter strings exceed the code-point limit' });
     }

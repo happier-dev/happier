@@ -32,6 +32,22 @@ describe('Account Security mutation transport settlement', () => {
         });
     });
 
+    it.each([
+        [503, { error: 'database_transaction_timeout', statusCode: 503, transactionOutcome: 'rolled_back' }, 'database_transaction_timeout'],
+        [429, { statusCode: 429, error: 'Too Many Requests' }, 'rate_limited'],
+    ])('preserves a definite HTTP %s refusal for password and email changes', async (status, body, code) => {
+        const request: ServerFetch = async (_path, _init, options) => {
+            options?.onIssued?.();
+            return Response.json(body, { status });
+        };
+        for (const result of [
+            () => submitAccountPasswordChange(request, input),
+            () => changeAccountSignInEmail(request, { verificationToken: 'verification-token' }),
+        ]) {
+            await expect(result()).rejects.toMatchObject({ status, code });
+        }
+    });
+
     it('keeps a malformed successful mutation acknowledgement uncertain', async () => {
         const request: ServerFetch = async (_path, _init, options) => {
             options?.onIssued?.();
@@ -41,6 +57,7 @@ describe('Account Security mutation transport settlement', () => {
     });
 
     it.each([
+        [503, '{"error":"database_transaction_timeout","statusCode":503}'],
         [502, '<html>proxy unavailable</html>'],
         [500, '{"error":"internal_server_error"}'],
         [200, '{'],

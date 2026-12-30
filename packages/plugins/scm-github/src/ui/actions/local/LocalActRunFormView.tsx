@@ -73,7 +73,7 @@ export function localActPermissionKindV1(
   snapshot: NonNullable<FormValue['snapshot']>,
 ): PermissionKind {
   const preference = snapshot.inspection?.preference;
-  if (!preference) return 'loading';
+  if (!preference) return !snapshot.loading && snapshot.inspectionError !== null ? 'unavailable' : 'loading';
   if (snapshot.permissionPending) return 'busy';
   if (snapshot.permissionNeedsObservation) return 'unknown';
   const permissionResult = snapshot.permissionResult?.ok ? snapshot.permissionResult.result : null;
@@ -294,7 +294,8 @@ export function LocalActRunFormView(
   const labels = props.form.runnerRequirements?.kind === 'ready' ? props.form.runnerRequirements.labels : [];
   const permission = localActPermissionKindV1(snapshot);
   const permissionNotice = permissionCopy(t, permission);
-  const toolMissing = inspection?.tool.kind === 'unavailable';
+  const toolFailure = inspection?.tool.kind === 'unavailable' ? inspection.tool.code : null;
+  const toolMissing = toolFailure === 'system_tool_missing';
   const validation = workflow
     ? validateLocalActWorkflowSelectionV1(selection, workflow)
     : null;
@@ -314,7 +315,7 @@ export function LocalActRunFormView(
         'plugins.github.localRun.why.act',
         'Run is available once act is found.',
       )
-    : permission === 'locked'
+    : toolFailure !== null ? null : permission === 'locked'
       ? t(
           'plugins.github.localRun.why.locked',
           'Run is available once the project setting is unlocked.',
@@ -365,21 +366,25 @@ export function LocalActRunFormView(
                         );
 
   const prerequisite = (() => {
-    if (toolMissing)
+    if (toolFailure !== null)
       return (
         <Item
           icon={<Icon name="warning" size="small" tone="attention" />}
-          title={t('plugins.github.localRun.act.missing', 'act wasn’t found')}
-          subtitle={t(
+          title={toolMissing
+            ? t('plugins.github.localRun.act.missing', 'act wasn’t found')
+            : toolFailure === 'act_flags_unsupported'
+              ? t('plugins.github.localRun.act.unsupported', 'Update act and retry')
+              : t('plugins.github.localRun.act.probeFailed', 'Couldn’t check act')}
+          subtitle={toolMissing ? t(
             'plugins.github.localRun.act.missingBody',
             'act runs workflow jobs in containers. Install it on {machine} by the official instructions, then retry. Happier doesn’t install it for you.',
             { machine },
-          )}
+          ) : toolFailure}
           accessoryWraps
           accessoryOutsidePressable
           accessory={
             <Row gap="small">
-              <Button
+              {toolMissing ? <Button
                 size="small"
                 variant="secondary"
                 icon={<Icon name="external" size="small" />}
@@ -392,7 +397,7 @@ export function LocalActRunFormView(
                     .openExternalLink(ACT_INSTALL_URL)
                     .catch(() => {});
                 }}
-              />
+              /> : null}
               <Button
                 size="small"
                 variant="plain"
@@ -496,6 +501,8 @@ export function LocalActRunFormView(
     );
   })();
 
+  const workflowOptions = props.form.workflowChoices.map((path) => ({ value: path, label: path }));
+  const workflowLabel = t('plugins.github.actions.workflow', 'Workflow');
   const jobOptions = (workflow?.jobs ?? []).map((row) => ({
     value: row.id,
     label: row.id,
@@ -511,9 +518,23 @@ export function LocalActRunFormView(
 
   const form = (
     <ItemGroup surface="sheet" testID="github-local-run-operands">
+      {workflowOptions.length > 0 ? (
+        <Item
+          title={workflowLabel}
+          {...field}
+          accessory={
+            <Select
+              presentation="field"
+              label={workflowLabel}
+              value={selection.workflowPath}
+              options={workflowOptions}
+              onChange={(value) => set({ workflowPath: String(value) })}
+            />
+          }
+        />
+      ) : null}
       <Item
         title={t('plugins.github.localRun.job', 'Job')}
-        subtitle={selection.workflowPath || undefined}
         {...field}
         accessory={
           jobOptions.length > 0 ? (
@@ -949,7 +970,7 @@ export function LocalActRunFormView(
         {secretsGuide}
         {limits}
         <Row gap="small" align="center" wrap>
-          <Text variant="meta" tone="muted" value={why} />
+          {why === null ? null : <Text variant="meta" tone="muted" value={why} />}
           <Stack grow gap="none" />
           {props.onClose ? (
             <Button

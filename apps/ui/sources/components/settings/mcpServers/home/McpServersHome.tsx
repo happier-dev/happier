@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { formatHappierCapabilityCount as formatCapabilityCount, HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { listToolServerSecretRefsV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartToolServersV1';
 import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -391,6 +392,8 @@ function needsConsequence(server: McpHomeServer): string | null {
       switch (server.signIn?.state) {
         case 'did_not_finish':
           return t('capabilities.mcpSignIn.didNotFinishBody');
+        case 'https_address_required':
+          return t('capabilities.mcpSignIn.httpsAddressBody');
         case 'no_machine_online':
           return t('capabilities.mcpSignIn.noMachineBody');
         case 'client_refused':
@@ -635,10 +638,7 @@ function legendFact(server: McpHomeServer, names: WhereItsOnNames): string | und
       ? t('capabilities.mcpHome.factAs', { identity: server.identity })
       : t('capabilities.mcpHome.factSignedIn');
   }
-  const keyed = Object.values(server.server.remote?.headers ?? {}).some(
-    (ref) => ref.t === 'savedSecret' || ref.t === 'template',
-  );
-  return keyed ? t('capabilities.mcpHome.factKey') : undefined;
+  return usesSavedSecret(server) ? t('capabilities.mcpHome.factKey') : undefined;
 }
 
 const LegendRow = React.memo(function LegendRow(
@@ -736,6 +736,10 @@ function toolCountText(count: number): string {
   return t('capabilities.facts.toolCount', { count, shown: formatCapabilityCount(count) });
 }
 
+function usesSavedSecret(server: McpHomeServer): boolean {
+  return listToolServerSecretRefsV1(server.server).length > 0;
+}
+
 function previewLine(server: McpHomeServer): string {
   if (server.off) return t('capabilities.mcpHome.previewOff');
   if (server.status) {
@@ -751,7 +755,10 @@ function previewLine(server: McpHomeServer): string {
   if (server.server.remote?.auth?.kind === 'oauth') {
     return `${server.identity ? t('capabilities.mcpHome.previewSignedInAs', { identity: server.identity }) : t('capabilities.mcpHome.previewSignedIn')}${tools}`;
   }
-  return `${t('capabilities.mcpHome.previewKey')}${tools}`;
+  const remote = usesSavedSecret(server)
+    ? t('capabilities.mcpHome.previewKey')
+    : t('capabilities.mcpAdd.detail.runsRemote');
+  return `${remote}${tools}`;
 }
 
 /** The line's counts read as facts: in ink, a step heavier (lab `hm-num`). */

@@ -489,6 +489,7 @@ describe("W94-TX1: interactive transaction serialization across discussions, rev
                 actorAccountId: owner.id,
                 ownerAccountId: owner.id,
                 taskId,
+                request: { expectedVersion: row.version, changes: [] },
             }),
         );
         expect(mDelete.result).toEqual({ ok: true, value: { deleted: true } });

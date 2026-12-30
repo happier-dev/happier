@@ -1,3 +1,4 @@
+import type { ServerAccountReadContext } from './serverAccountReadContext';
 import { QualifiedProviderAccountUsageWriteSuccessV4Schema, QualifiedProviderAccountUsageWriteV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { throwConnectedServiceApiError } from './connectedServiceApiError';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -64,11 +65,10 @@ export async function publishQualifiedAccountQuotaObservation(
     options.signal?.throwIfAborted();
     account.assertCurrent();
     const body = QualifiedProviderAccountUsageWriteV4Schema.parse(write);
-    options.onTransportIssued?.();
     const response = await account.request('/v4/connect/qualified/provider-account-usage', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body), signal: options.signal,
-    });
+    }, { onIssued: options.onTransportIssued });
     if (!response.ok) await throwConnectedServiceApiError(response);
     return QualifiedProviderAccountUsageWriteSuccessV4Schema.parse(await response.json());
 }
@@ -1602,6 +1602,26 @@ export async function getAddressedProviderAccountUsageRecord(
     const id = parseRecordId(recordId);
     return await readProviderSnapshotWithOwner(credentials, id, opts,
         undefined, response => readSnapshotRecord(response, id));
+}
+
+export async function resolveAddressedProviderAccountUsageStorage(
+    account: ServerAccountReadContext,
+    signal?: AbortSignal,
+): Promise<AccountScopedStorageContext> {
+    const assertCurrent = () => {
+        throwIfAborted(signal);
+        if (!account.accountLifetime.isCurrent()) {
+            throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable');
+        }
+    };
+    assertCurrent();
+    const storage = await resolveAccountScopedStorageContext(account.credentials, {
+        serverId: account.accountLifetime.scope.serverId, serverUrl: account.serverUrl,
+        signal, usage: 'identity', allowPredecessorHome: true,
+        request: account.request, readTransport: account.readTransport,
+    });
+    assertCurrent();
+    return storage;
 }
 
 export async function resolveActiveProviderAccountUsageStorage(

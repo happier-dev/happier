@@ -367,6 +367,7 @@ export type SkillAddTranslation = Readonly<{
     neverRuns: string;
     reading: string;
     invalidName: (params: Readonly<{ file: string }>) => string;
+    nameConflict: (params: Readonly<{ file: string; other: string }>) => string;
     unreadable: (params: Readonly<{ file: string }>) => string;
     found: (params: Count) => string;
     noSkill: string;
@@ -469,6 +470,8 @@ const enSkillAdd: SkillAddTranslation = {
     reading: 'Reading…',
     invalidName: ({ file }) =>
       `“${file}” has a name that can’t be saved on every machine. Rename it and try again.`,
+    nameConflict: ({ file, other }) =>
+      `“${file}” can’t be saved next to “${other}” on every machine. Rename one of them and try again.`,
     found: ({ count }) =>
       count === 1
         ? 'One skill in this upload'
@@ -791,6 +794,8 @@ const caSkillAdd: SkillAddTranslation = {
     reading: 'Llegint…',
     invalidName: ({ file }) =>
       `«${file}» té un nom que no es pot desar a totes les màquines. Canvia-li el nom i torna-ho a provar.`,
+    nameConflict: ({ file, other }) =>
+      `«${file}» no es pot desar al costat de «${other}» a totes les màquines. Canvia el nom d’un dels dos i torna-ho a provar.`,
     found: ({ count }) =>
       count === 1
         ? 'Una habilitat en aquesta càrrega'
@@ -1057,6 +1062,8 @@ const deSkillAdd: SkillAddTranslation = {
     reading: 'Wird gelesen…',
     invalidName: ({ file }) =>
       `„${file}“ hat einen Namen, der nicht auf jedem Rechner gespeichert werden kann. Benenne sie um und versuche es erneut.`,
+    nameConflict: ({ file, other }) =>
+      `„${file}“ kann nicht auf jedem Rechner neben „${other}“ gespeichert werden. Benenne eine der beiden um und versuche es erneut.`,
     found: ({ count }) =>
       count === 1
         ? 'Ein Skill in diesem Upload'
@@ -1315,6 +1322,8 @@ const esSkillAdd: SkillAddTranslation = {
     reading: 'Leyendo…',
     invalidName: ({ file }) =>
       `«${file}» tiene un nombre que no se puede guardar en todas las máquinas. Cámbiale el nombre y vuelve a intentarlo.`,
+    nameConflict: ({ file, other }) =>
+      `«${file}» no se puede guardar junto a «${other}» en todas las máquinas. Cambia el nombre de uno de los dos y vuelve a intentarlo.`,
     found: ({ count }) =>
       count === 1
         ? 'Una habilidad en esta subida'
@@ -1577,7 +1586,9 @@ const frSkillAdd: SkillAddTranslation = {
     neverRuns: 'Les imports sont vérifiés ici et ne s’exécutent jamais.',
     reading: 'Lecture…',
     invalidName: ({ file }) =>
-      `« ${file} » a un nom qui ne peut pas être enregistré sur toutes les machines. Renommez-le et réessayez.`,
+      `« ${file} » a un nom qui ne peut pas être enregistré sur toutes les machines. Renomme-le et réessaie.`,
+    nameConflict: ({ file, other }) =>
+      `« ${file} » ne peut pas être enregistré à côté de « ${other} » sur toutes les machines. Renomme l’un des deux et réessaie.`,
     found: ({ count }) =>
       count === 1
         ? 'Un skill dans cet envoi'
@@ -1834,6 +1845,8 @@ const itSkillAdd: SkillAddTranslation = {
     reading: 'Lettura…',
     invalidName: ({ file }) =>
       `«${file}» ha un nome che non può essere salvato su ogni macchina. Rinominalo e riprova.`,
+    nameConflict: ({ file, other }) =>
+      `«${file}» non può essere salvato accanto a «${other}» su ogni macchina. Rinomina uno dei due e riprova.`,
     found: ({ count }) =>
       count === 1
         ? 'Una skill in questo caricamento'
@@ -2090,6 +2103,8 @@ const jaSkillAdd: SkillAddTranslation = {
     reading: '読み込み中…',
     invalidName: ({ file }) =>
       `「${file}」はすべてのマシンで保存できない名前です。名前を変えてからもう一度お試しください。`,
+    nameConflict: ({ file, other }) =>
+      `「${file}」は、すべてのマシンで「${other}」と並べて保存することができません。どちらかの名前を変えてからもう一度お試しください。`,
     found: ({ count }) =>
       `このアップロードにスキルが ${count} 件あります`,
     unreadable: ({ file }) => `「${file}」を読み込めませんでした。`,
@@ -2396,6 +2411,8 @@ const plSkillAdd: SkillAddTranslation = {
     reading: 'Odczytywanie…',
     invalidName: ({ file }) =>
       `„${file}” ma nazwę, której nie da się zapisać na każdej maszynie. Zmień ją i spróbuj ponownie.`,
+    nameConflict: ({ file, other }) =>
+      `„${file}” nie da się zapisać obok „${other}” na każdej maszynie. Zmień jedną z tych nazw i spróbuj ponownie.`,
     found: ({ count }) =>
       count === 1
         ? 'Jedna umiejętność w tym przesłanym pliku'
@@ -2654,6 +2671,8 @@ const ptSkillAdd: SkillAddTranslation = {
     reading: 'Lendo…',
     invalidName: ({ file }) =>
       `“${file}” tem um nome que não pode ser salvo em todas as máquinas. Renomeie e tente de novo.`,
+    nameConflict: ({ file, other }) =>
+      `“${file}” não pode ser salvo ao lado de “${other}” em todas as máquinas. Renomeie um dos dois e tente de novo.`,
     found: ({ count }) =>
       count === 1
         ? 'Uma habilidade neste envio'
@@ -2973,6 +2992,8 @@ const ruSkillAdd: SkillAddTranslation = {
     reading: 'Читаем…',
     invalidName: ({ file }) =>
       `У «${file}» имя, которое нельзя сохранить на всех машинах. Переименуйте и повторите попытку.`,
+    nameConflict: ({ file, other }) =>
+      `«${file}» нельзя сохранить рядом с «${other}» на всех машинах. Переименуйте один из них и повторите попытку.`,
     found: ({ count }) =>
       pickForm(russianForm(count), {
         one:
@@ -3226,6 +3247,8 @@ const zhHansSkillAdd: SkillAddTranslation = {
     reading: '正在读取…',
     invalidName: ({ file }) =>
       `“${file}”的名称无法在所有机器上保存。请重命名后重试。`,
+    nameConflict: ({ file, other }) =>
+      `“${file}”无法在所有机器上与“${other}”放在一起保存。请重命名其中一个后重试。`,
     found: ({ count }) =>
       `此上传中有 ${count} 个技能`,
     unreadable: ({ file }) => `无法读取“${file}”。`,
@@ -3472,6 +3495,8 @@ const zhHantSkillAdd: SkillAddTranslation = {
     reading: '正在讀取…',
     invalidName: ({ file }) =>
       `「${file}」的名稱無法在所有機器上儲存。請重新命名後重試。`,
+    nameConflict: ({ file, other }) =>
+      `「${file}」無法在所有機器上與「${other}」放在一起儲存。請重新命名其中一個後重試。`,
     found: ({ count }) =>
       `此上傳中有 ${count} 個技能`,
     unreadable: ({ file }) => `無法讀取「${file}」。`,

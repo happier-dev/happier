@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { buildCodeLinesFromFile } from '@/components/ui/code/model/buildCodeLinesFromFile';
 import { buildCodeLinesFromUnifiedDiff } from '@/components/ui/code/model/buildCodeLinesFromUnifiedDiff';
+import { resolveCodeLineAnchor } from './resolveCodeLineAnchor';
 import { computeLineContentHash } from '@/utils/text/lineContentHash';
 
 import {
@@ -165,6 +166,18 @@ describe('buildReviewCommentDraftFromCodeLine', () => {
         const draft = buildReviewCommentDraftFromCodeLineRange({ filePath: 'a.ts', source: 'diff', lines, rangeLines, body: 'Before', contextRadius: 0, id: 'before', nowMs: 1 });
         expect(draft.anchor).toMatchObject({ kind: 'range', side: 'before', startLine: 1, endLine: 3, selectedTextHash: computeLineContentHash('first();\nold();\nlast();') });
         expect(draft.snapshot.selectedLines).toEqual(['first();', 'old();', 'last();']);
+    });
+
+    it('reopens a Preview comment on the same CRLF file in Source', () => {
+        const markdown = '# Intro\r\n\r\nFirst  \r\nSecond\r\n\r\nLast\r\n';
+        const draft = buildReviewCommentDraftFromMarkdownRange({
+            filePath: 'notes.md', markdown, sourceRange: { startLine: 3, endLine: 4 },
+            body: 'Review these lines', contextRadius: 1, nowMs: 1, id: 'preview-comment',
+        });
+        const source = buildCodeLinesFromFile({ text: markdown });
+        const resolved = resolveCodeLineAnchor({ filePath: draft.filePath, source: draft.source, lines: source, anchor: draft.anchor });
+        expect(resolved.lines.map((line) => line.renderCodeText)).toEqual(['First  ', 'Second']);
+        expect(draft.snapshot).toEqual({ selectedLines: ['First  ', 'Second'], beforeContext: ['# Intro'], afterContext: ['Last'] });
     });
 
     it('builds a normalized range anchor and snapshot from markdown source ranges', () => {

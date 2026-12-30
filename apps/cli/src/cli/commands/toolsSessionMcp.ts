@@ -35,7 +35,7 @@ export const SESSION_TOOL_OPERATION_IDS = {
 export function unwrapSessionToolCall(outcome: ToolResult): ToolResult {
   if (!outcome.ok) return outcome;
   const result = SessionToolsCallOutputV1Schema.parse(outcome.result);
-  return result.ok ? result : { ok: false, errorCode: result.errorCode, error: result.errorCode,
+  return result.ok ? result : { ok: false, errorCode: result.errorCode, error: result.signInMessage ?? result.errorCode,
     ...(result.refusalCause ? { failureCause: result.refusalCause } : {}) };
 }
 
@@ -141,9 +141,7 @@ async function sessionToolOperationInput(operation: ScriptToolOperation, args: R
   if (!spec?.bindings?.mcpToolName) {
     throw new Error(`Missing MCP tool binding for action: ${SESSION_TOOL_OPERATION_IDS[operation]}`);
   }
-  return { source: 'happier', toolName: spec.bindings.mcpToolName,
-    // A script reads the whole answer; only an Agent's own call takes the default number of matches.
-    args: operation === 'search' ? { limit: null, ...args } : args, signal, toolCallId };
+  return { source: 'happier', toolName: spec.bindings.mcpToolName, args, signal, toolCallId };
 }
 
 export function callSessionMcpToolByTarget(input: Parameters<typeof callSessionMcpTool>[0], useQualifiedTarget: boolean): Promise<ToolResult> {

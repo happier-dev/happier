@@ -1,3 +1,10 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { ScmFileAtRevisionRequest } from '@happier-dev/protocol/scm';
+import { gitFileAtRevision } from '../../../../../../packages/plugins/scm-git/src/operations/fileAtRevision';
+import { runWithRealGitScmRuntime } from '../../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -22,6 +29,13 @@ import { useFilePreviewSource, type FilePreviewSource } from './useFilePreviewSo
 import { buildWorkspacePreviewIdentity } from './buildWorkspacePreviewIdentity';
 import { buildImageCompareModel, projectImageComparePreview } from '@/components/workspaces/scm/review/imageCompare/imageCompareModel';
 import { useImageCompare } from '@/components/workspaces/scm/review/imageCompare/useImageCompare';
+
+const revisionBoundary = vi.hoisted(() => ({ read: null as null | ((request: ScmFileAtRevisionRequest) => unknown) }));
+vi.mock('@/sync/ops/scm/machineScm', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/sync/ops/scm/machineScm')>();
+    return { ...actual, machineScmFileRead: (...args: Parameters<typeof actual.machineScmFileRead>) =>
+        revisionBoundary.read ? revisionBoundary.read(args[1]) : actual.machineScmFileRead(...args) };
+});
 
 const files = vi.hoisted(() => new Map<string, { exists: boolean; chunks: Uint8Array[]; closed: number; deletes: number }>());
 const handoffs = vi.hoisted(() => ({ copies: [] as string[], shares: [] as number[][] }));
@@ -73,6 +87,20 @@ vi.mock('expo-file-system', () => ({
         }; }
     },
 }));
+
+vi.mock('expo-image', () => ({ Image: (props: object) => React.createElement('DecodedImage', props) }));
+
+const readPosterFrame = vi.hoisted(() => vi.fn());
+vi.mock('@/components/workspaces/files/file/videoFrameAccess', () => ({
+    withVideoFrameSource: (_uri: string, read: (controls: { readFrame: typeof readPosterFrame }) => unknown) =>
+        Promise.resolve().then(() => read({ readFrame: readPosterFrame })),
+}));
+vi.mock('@legendapp/list/react-native', async (importOriginal) => {
+    const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
+    return createCapturingLegendListMock({
+        original: await importOriginal<Record<string, unknown>>(), renderItems: true,
+    }).module;
+});
 
 describe('useFilePreviewSource', () => {
     let transfer: ReturnType<typeof createSessionFileNativeTransferBoundary>;
@@ -127,6 +155,57 @@ describe('useFilePreviewSource', () => {
             } });
     });
     afterEach(async () => { await fixture.dispose(); });
+
+    it.each([false, true])('compares the real Head, index and working images (renamed: %s)', async (renamed) => {
+        const cwd = mkdtempSync(join(tmpdir(), 'image-compare-'));
+        const path = 'drawing.svg';
+        const previousPath = renamed ? 'old-drawing.svg' : path;
+        const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+        const image = (color: string) => `<svg xmlns="http://www.w3.org/2000/svg"><rect fill="${color}" width="1" height="1"/></svg>`;
+        const head = image('red');
+        const index = image('green');
+        const working = image('blue');
+        try {
+            git('init', '-q');
+            writeFileSync(join(cwd, previousPath), head);
+            git('add', previousPath);
+            git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'base');
+            if (renamed) git('mv', previousPath, path);
+            writeFileSync(join(cwd, path), index);
+            git('add', path);
+            writeFileSync(join(cwd, path), working);
+            transfer.setPayload(readFileSync(join(cwd, path)), path);
+            revisionBoundary.read = request => runWithRealGitScmRuntime(() => gitFileAtRevision({
+                context: { cwd, projectKey: 'pictures', detection: { isRepo: true, rootPath: cwd, mode: '.git' } },
+                request,
+            }));
+
+            const compare = await renderHook((area: 'included' | 'pending' | 'both') => useImageCompare({
+                enabled: true, scope: fixture.scope, filePath: path,
+                source: { kind: 'workingTree', changeKind: renamed ? 'renamed' : 'modified', area,
+                    ...(renamed ? { previousPath } : {}) },
+            }), { initialProps: 'included' });
+            try {
+                for (const [area, before, after] of [
+                    ['included', head, index], ['pending', index, working], ['both', head, working],
+                ] as const) {
+                    await compare.rerender(area);
+                    await vi.waitFor(() => {
+                        const model = compare.getCurrent();
+                        expect(model.before.kind).toBe('present');
+                        expect(model.after.kind).toBe('present');
+                        if (model.before.kind !== 'present' || model.after.kind !== 'present') return;
+                        const bytes = (uri: string) => new TextDecoder().decode(new Uint8Array(files.get(uri)!.chunks.flatMap(chunk => [...chunk])));
+                        expect(bytes(model.after.uri)).toBe(after);
+                        expect(bytes(model.before.uri)).toBe(before);
+                    });
+                }
+            } finally { await compare.unmount(); }
+        } finally {
+            revisionBoundary.read = null;
+            rmSync(cwd, { recursive: true, force: true });
+        }
+    });
 
     it('does not serialize an undemanded repository revision, and still loads changed bytes on demand', async () => {
         const marker = 'fileopen-cost-revision';
@@ -220,6 +299,49 @@ describe('useFilePreviewSource', () => {
         await closed.unmount();
         await inline.unmount();
         await stage.unmount();
+    });
+
+    it('downloads corrected bytes once when the inline picture is retried after decode failure', async () => {
+        const { ImageWell } = await import('./ImageWell');
+        const readBytes = vi.fn().mockResolvedValueOnce(new Uint8Array([0, 0, 0]))
+            .mockResolvedValue(new Uint8Array([7, 8, 9]));
+        const source = { kind: 'resource' as const, id: 'decode-retry', name: 'retry.png', readBytes,
+            lifetime: { isCurrent: () => true, onRetire: () => ({ dispose() {} }) } };
+        const picture = (title: string) => <ImageWell testID="retry-well" kind="image" title={title} alphaCapable={false} layout="inline"
+            source={{ source, enabled: true, retryCount: 2, cacheKey: 'same-picture', mimeType: 'image/png', sizeBytes: 3 }} />;
+        const screen = await renderScreen(picture('Picture'));
+        const decoded = () => screen.findByTestId('retry-well-picture');
+        try {
+            await vi.waitFor(() => expect(decoded()?.type).toBe('DecodedImage'));
+            expect(files.get(decoded()!.props.source.uri)?.chunks).toEqual([new Uint8Array([0, 0, 0])]);
+            await act(async () => { decoded()!.props.onError({ error: 'Invalid image bytes' }); });
+            const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+            const retry = screen.findAllByType(SurfaceStateCard)[0]?.props.action;
+            expect(retry).toBeDefined();
+            await act(async () => { await retry.onPress(); });
+            await vi.waitFor(() => expect(files.get(decoded()?.props.source.uri)?.chunks).toEqual([new Uint8Array([7, 8, 9])]));
+            await screen.update(picture('Updated title'));
+            expect(files.get(decoded()?.props.source.uri)?.chunks).toEqual([new Uint8Array([7, 8, 9])]);
+            expect(readBytes).toHaveBeenCalledTimes(2);
+        } finally { await screen.unmount(); }
+    });
+
+    it('reads raw Office preview bytes on demand once for each retained edition', async () => {
+        const first = new Uint8Array([1, 2, 3]);
+        const second = new Uint8Array([4, 5, 6]);
+        const readBytes = vi.fn().mockResolvedValueOnce({ rawBytes: first }).mockResolvedValueOnce({ rawBytes: second });
+        const source = { kind: 'resource' as const, id: 'office-preview-editions', name: 'Prices.xlsx', readBytes,
+            lifetime: { isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) } };
+        const hidden = await renderHook(() => useFilePreviewSource({ source, cacheKey: 'first', enabled: false }));
+        expect(readBytes).not.toHaveBeenCalled();
+        await hidden.unmount();
+
+        for (const [cacheKey, bytes] of [['first', first], ['first', first], ['second', second]] as const) {
+            const preview = await renderHook(() => useFilePreviewSource({ source, cacheKey, enabled: true }));
+            await vi.waitFor(() => expect(preview.getCurrent()).toMatchObject({ status: 'loaded', bytes }));
+            await preview.unmount();
+        }
+        expect(readBytes).toHaveBeenCalledTimes(2);
     });
 
     it('retires cache-owned resource bytes after the last preview consumer unmounts', async () => {
@@ -590,6 +712,38 @@ describe('useFilePreviewSource', () => {
         await first.unmount();
     });
 
+    it.each([true, false])('settles a gallery video tile after its platform decoder answers (supported: %s)', async (supported) => {
+        const { GalleryGrid } = await import('@/components/workspaces/files/gallery/GalleryGrid');
+        const { classifyGalleryFile, groupGalleryMedia } = await import('@/hooks/workspaces/files/gallery/galleryModel');
+        const { HappierUiEnvironmentProvider, projectHappierUiEnvironment } = await import('@happier-dev/plugin-ui/environment');
+        const { createSurfaceContextFixture } = await import('@happier-dev/plugin-sdk/testing');
+        const name = supported ? 'good-clip.mp4' : 'unsupported-clip.mp4';
+        transfer.setPayload(Uint8Array.of(1, 2, 3, 4), name);
+        readPosterFrame.mockReset();
+        if (supported) readPosterFrame.mockResolvedValue({ uri: 'data:image/png;base64,still', durationSeconds: 2 });
+        else readPosterFrame.mockRejectedValue(new DOMException('Unsupported video', 'NotSupportedError'));
+        const item = classifyGalleryFile({ name, path: name, sizeBytes: 4, modifiedMs: 1 }, fixture.scope, 'folder')!;
+        const { sections } = groupGalleryMedia([item]);
+        const environment = projectHappierUiEnvironment(createSurfaceContextFixture());
+        const open = vi.fn();
+        const screen = await fixture.render(<HappierUiEnvironmentProvider environment={environment}>
+            <GalleryGrid folders={[]} sections={sections} loading={false} stale={false} insetPx={12}
+                onOpenItem={open} />
+        </HappierUiEnvironmentProvider>);
+        try {
+            const grid = screen.findAll(node => typeof node.props.onLayout === 'function')[0]!;
+            await act(async () => grid.props.onLayout({ nativeEvent: { layout: { width: 340, height: 800, x: 0, y: 0 } } }));
+            await vi.waitFor(() => expect(readPosterFrame).toHaveBeenCalledOnce());
+            if (supported) {
+                await vi.waitFor(() => expect(JSON.stringify(screen.tree.toJSON())).toContain('data:image/png;base64,still'));
+            } else {
+                await vi.waitFor(() => expect(screen.findAll(node => node.props.children === name).length).toBeGreaterThan(0));
+            }
+            await act(async () => screen.pressByTestId(`gallery-tile-${name}`));
+            expect(open).toHaveBeenCalledWith(0);
+        } finally { await screen.unmount(); }
+    });
+
     it('does not take ownership of pre-materialized URIs', async () => {
         const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
         const hook = await renderHook(() => useFilePreviewSource({ enabled: true, source: { kind: 'uri', uri: 'blob:plugin-owned' } }));
@@ -637,6 +791,35 @@ describe('useFilePreviewSource', () => {
         await hook.unmount();
     });
 
+    it.each([false, true])('shows a Session Review image after one successful Machine read (retry: %s)', async (retry) => {
+        const { ChangedFilesReviewDiffBlock } = await import('@/components/workspaces/scm/review/ChangedFilesReviewDiffBlock');
+        const { createChangedFilesReviewDiffStateSource } = await import('@/components/workspaces/scm/review/ChangedFilesReviewDiffStore');
+        const { createThemeFixture } = await import('@/dev/testkit/fixtures/themeFixtures');
+        const { MediaPicture } = await import('./MediaPicture');
+        const path = 'drawing.png';
+        const bytes = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jPMsAAAAASUVORK5CYII=', 'base64'));
+        transfer.setPayload(bytes, path);
+        if (retry) downloadFailure = { success: false, status: 'failed', error: 'Download failed', errorCode: 'machine_carrier_transport_failed' };
+        const source = createChangedFilesReviewDiffStateSource();
+        source.setDiffState(path, { status: 'loaded', diff: '', error: null });
+        const screen = await renderScreen(<ChangedFilesReviewDiffBlock theme={createThemeFixture()} sessionId={fixture.session.id}
+            snapshotSignature="changed" filePath={path} diffStateSource={source} reviewCommentsEnabled={false} reviewCommentDrafts={[]} />);
+        try {
+            if (retry) {
+                const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+                await vi.waitFor(() => expect(screen.tree.findByType(SurfaceStateCard).props.kind).toBe('error'));
+                downloadFailure = null;
+                await act(async () => screen.tree.findByType(SurfaceStateCard).props.action.onPress());
+            }
+            await vi.waitFor(() => {
+                const picture = screen.tree.findByType(MediaPicture);
+                expect(picture.props.accessibilityLabel).toBe(path);
+                expect(files.get(picture.props.uri)?.chunks.flatMap(chunk => [...chunk])).toEqual([...bytes]);
+            });
+            expect(transfer.prepares).toHaveLength(1);
+        } finally { await screen.unmount(); }
+    });
+
     it('waits for the session workspace target and retries once it becomes available', async () => {
         // Not hydrated yet: neither the Session nor this Home's list row carries the workspace. (An
         // equal-revision `metadata: null` apply is not a newer fact, and the scoped row keeps its own copy.)
@@ -673,7 +856,7 @@ describe('useFilePreviewSource', () => {
         const session = {
             ...fixture.session,
             metadataLayoutVersion: 1 as const,
-            metadata: { v: 1 as const },
+            metadata: { v: 1, path: '', host: '' },
             ownerMetadataView: null,
             access: createSessionAccessFixture('view'),
         };

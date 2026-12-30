@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
-import { isPluginDeclarativeDataNodeV1, validatePluginDeclarativeDataNodeV1, type PluginDeclarativeDataSourceV1 } from './declarativeDataV1.js';
+import { actionInputRefinementMessage } from '../../../actions/executor/actionInputValidation.js';
+import { isPluginDeclarativeDataNodeV1, PluginDeclarativeCountedGroupsError, validatePluginDeclarativeDataNodeV1, type PluginDeclarativeDataSourceV1 } from './declarativeDataV1.js';
 
 import {
   PluginDeclarativeNodeV2Schema,
@@ -36,7 +37,13 @@ export const PluginDeclarativeDocumentV1Schema: z.ZodMiniType<PluginDeclarativeD
     const node = pending.pop()!;
     if (isPluginDeclarativeDataNodeV1(node)) {
       try { validatePluginDeclarativeDataNodeV1(node); }
-      catch { context.addIssue({ code: 'custom', message: 'Declarative data input, output schema or field projection is invalid' }); }
+      catch (error) {
+        if (error instanceof PluginDeclarativeCountedGroupsError) {
+          context.addIssue({ code: 'custom', ...actionInputRefinementMessage(error.message) });
+        } else {
+          context.addIssue({ code: 'custom', message: 'Declarative data input, output schema or field projection is invalid' });
+        }
+      }
     }
     if ('children' in node) pending.push(...node.children);
   }

@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
-import { readManagedMachineRead } from './readManagedMachine';
+import { readManagedMachinePreset, readManagedMachineRead } from './readManagedMachine';
+import { resolveCliMachinePresetArchiveExecutionTarget } from './accountPresetArchive';
 import { ManagedGetOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 afterEach(() => vi.restoreAllMocks());
@@ -30,4 +31,22 @@ it('reads the original Workflow creation by retained run identity without select
     const read = await readManagedMachineRead(request);
     expect(read).toEqual(row);
     expect(paths).toEqual(['/v1/machines/managed/actions/get']);
+});
+
+it.each([
+    [404, { kind: 'refused', code: 'preset_not_found' }, 'preset_not_found'],
+    [403, { kind: 'refused', code: 'permission_denied' }, 'permission_denied'],
+    [403, { code: 'permission_denied' }, 'permission_denied'],
+    [404, { kind: 'refused', code: 'invalid-code' }, 'managed_request_failed'],
+    [403, { kind: 'refused', code: 'permission_denied', unexpected: true }, 'managed_request_failed'],
+] as const)('preserves the typed preset read result at HTTP %i with body %j', async (status, data, code) => {
+    vi.spyOn(axios, 'post').mockResolvedValue({ status, data });
+    await expect(resolveCliMachinePresetArchiveExecutionTarget({ homeId: 'srv_home', id: 'preset', expectedRevision: 1 },
+        { serverUrl: 'https://home.test', credentials: { token: 'reader-token', encryption: null } })).rejects.toMatchObject({ status, code });
+});
+
+it('rejects malformed preset read data even on HTTP success', async () => {
+    vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { kind: 'found' } });
+    await expect(readManagedMachinePreset({ credentials: { token: 'reader-token', encryption: null },
+        serverHttpBaseUrl: 'https://home.test', homeId: 'srv_home', id: 'preset' })).rejects.toThrow();
 });

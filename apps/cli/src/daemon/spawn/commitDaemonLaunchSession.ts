@@ -8,17 +8,21 @@ import { pickDefinedSpawnSessionOptions, SpawnDaemonSessionRequestSchema } from 
 import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { SPAWN_SESSION_ERROR_DETAIL_KINDS } from '@happier-dev/protocol/spawnSession';
 import { canStartDirectSessionV1, startsDirectBySavedChoiceV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
-import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { SessionCreationTagV1Schema, type SessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 
 import type { ApiClient } from '@/api/api';
 import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
 import type { SessionCreationOutcome } from '@/api/types';
 import type { SessionBirthProjectPlacement } from '@/workspaces/resolveSessionProjectKey';
+import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
 import { keepSessionStartLimits } from '@/api/session/keepSessionStartLimits';
 import { RestrictedSessionSocketProofSchema, buildRestrictedSessionRuntime, type SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
 import type { StoredCredentials } from '@/persistence';
-import { findAssignedProviderModelCredentialBinding, type SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { isSessionModelRefSourceBound } from '@happier-dev/protocol/providers/selection/v2';
+import { findAssignedProviderModelCredentialBinding, readTeamCredentialProviderModelSelection, replaceProviderModelCredentialBinding,
+  resolveRetainedTeamProviderBindingRevisionV1,
+  type SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import {
@@ -33,27 +37,35 @@ import {
   readConnectedServiceMaterializationIdentityFromMetadata,
   resolveConnectedServiceMaterializationIdentityForSpawn,
 } from '../connectedServices/materialization/identity';
+import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountModeAdmission';
+import { SessionStoredContentError } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { buildExistingSessionAttachContext, resolveExistingSessionAttachContext } from '../sessionEncryption/resolveExistingSessionAttachContext';
 import type { OpenedBirthOwnerMetadata } from '../sessionEncryption/requesterSessionCredentials';
 import { buildSessionCreationTerminalSpawnErrorResult } from '../sessions/onHappySessionWebhook';
 import { mapExistingSessionAttachFailureToSpawnError } from './resolveSpawnBackendIdentity';
-import { readRestrictedSessionBirthCarrier } from '../sessionEncryption/restrictedSessionBirthCarrier';
+import { listRestrictedStartProviderSessionGrantsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { readPlainWorkflowStepGrants, readPlainWorkflowStepProviderEnvironment, readRestrictedSessionBirthCarrier } from '../sessionEncryption/restrictedSessionBirthCarrier';
 import type { HostAgentIsolationLaunchContext } from '../agentIsolation/agentIsolationLaunchPolicy';
 import { guestAgentRunsAsAnotherUser } from '../agentIsolation/sessionPreparation';
 import { SessionMoveRecapUnavailableError } from '../sessions/moveRecap';
 import { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority } from './commitRestrictedDaemonSessionBirth';
-import { allowsNativeAccountCredentials, isScopedSessionLaunch, readScopedSessionRequester, readScopedSessionStart } from './scopedSessionLaunch';
+import { allowsNativeAccountCredentials, canPickScopedSessionConnectedAccount, isScopedSessionLaunch,
+  readScopedConnectedAccountChoices, readScopedSessionRequester, readScopedSessionStart } from './scopedSessionLaunch';
 import { describeMissingStartSecrets, readRestrictedDaemonSessionEnvironment, startProjectMissing, type RestrictedDaemonSessionGrants } from './readRestrictedDaemonSessionEnvironment';
+import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { openRestrictedDaemonSession, readCopiedSessionRecap, resolveRestrictedDaemonSessionAttach } from './resolveRestrictedDaemonSessionAttach';
 import { createScopedSessionTeamModelReads } from './scopedSessionHomeCalls';
-import { bindRestrictedSessionSocketSigningPathV1, readRestrictedSpawnConnectedServiceSelectionV1,
+import { bindRestrictedSessionSocketSigningPathV1,
   readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { listStartToolKeysV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartToolServersV1';
 import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/parseConnectedServicesBindings';
 import { parseActionExecuteFailure, readActionErrorCodeV1, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionInitialTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { readHttpStatus } from '@/api/client/httpStatusError';
+import { REQUESTER_HOME_READ_UNAVAILABLE_MESSAGE } from '../sessionEncryption/requesterCurrentness';
 import { logger } from '@/ui/logger';
+import { readPublishableSessionProjectSourceId } from '@/session/metadata/sessionProjectSourceId';
 
 
 type SpawnError = Extract<SpawnSessionResult, { type: 'error' }>;
@@ -66,10 +78,15 @@ export type CommittedDaemonLaunchSession = Readonly<{
   sessionCreationOutcome?: SessionCreationOutcome;
   machineAccessBindingCommittedFor?: string;
   openedBirthMetadata?: OpenedBirthOwnerMetadata;
-  launchPlacement?: Extract<SessionBirthProjectPlacement, { workspaceId: string }>;
+  registrationBirthRow?: RawSessionRecord;
+  launchPlacement?: Pick<Extract<SessionBirthProjectPlacement, { workspaceId: string }>, 'projectKey' | 'workspaceId'>;
   attachPayload: SessionAttachFilePayload;
   /** The launch continues as an attach to this Session with these options. */
   options: SpawnSessionOptions;
+  pendingBirth?: Readonly<{
+    sessionCreationTag: SessionCreationTagV1;
+    submit: Awaited<ReturnType<ApiClient['preparePendingSessionCreation']>>['submit'];
+  }>;
   releaseNativeBindingOnLaunchFailure?: () => Promise<void>;
   restrictedEnvironment?: Readonly<Record<string, string>>;
   /** Each picked connected account's credential, opened from this Session's own grant; never read from an Account. */
@@ -80,6 +97,7 @@ export type CommittedDaemonLaunchSession = Readonly<{
   restrictedTeamModelMaterial?: NonNullable<RestrictedDaemonSessionGrants['teamModel']>['material'];
   /** The Skills chosen for this Session, as its start brought them. */
   restrictedStartSkills?: RestrictedDaemonSessionGrants['startSkills'];
+  admittedRunOwnAgents?: RestrictedDaemonSessionGrants['runOwnAgents'];
 }>;
 
 /**
@@ -90,7 +108,9 @@ export type CommittedDaemonLaunchSession = Readonly<{
  * then attaches to that exact Session, as to any existing Session.
  */
 export async function commitDaemonLaunchSession(input: Readonly<{
-  api: Pick<ApiClient, 'getOrCreateSession'>;
+  api: Pick<ApiClient, 'getOrCreateSession'> & Partial<Pick<ApiClient, 'getServerFeaturesSnapshot'>>;
+  preparePendingBirth?: (options: Parameters<ApiClient['preparePendingSessionCreation']>[0]) =>
+    ReturnType<ApiClient['preparePendingSessionCreation']>;
   credentials: StoredCredentials;
   options: SpawnSessionOptions;
   /** The Agent this launch runs. Only a Direct start needs it. */
@@ -122,8 +142,9 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   | Readonly<{ ok: false; result: SpawnError }>
 > {
   const scoped = isScopedSessionLaunch({ token: input.credentials.token, options: input.options });
+  const managedCreation = input.options.sessionCreationCorrespondence?.recipe.managedCreation;
   // A cloud computer goes away, and the conversation with it.
-  const computerStays = !input.options.managedCreation && !input.options.managedTargetPlacement;
+  const computerStays = !managedCreation && !input.options.managedTargetPlacement;
   const signal = input.signal ?? input.options.projectSetupOperation?.signal;
   signal?.throwIfAborted();
   const savedDirect = input.options.transcriptStorage === undefined && computerStays
@@ -163,41 +184,108 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const selection = options.secretReferenceOverlay
       ? readRestrictedSpawnSavedSecretSelectionV1(options.secretReferenceOverlay) : [];
     const connectedServices = ConnectedServicesBindingsIngressSchema.safeParse(options.connectedServices);
-    const connectedSelection = connectedServices.success
-      ? readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: connectedServices.data })
+    const { scopedSessionReopen } = options;
+    const requester = readScopedSessionRequester({ token, options });
+    const mayUsePreviouslyLentAccounts = !!scopedSessionReopen && canPickScopedSessionConnectedAccount(requester);
+    const connectedChoices = connectedServices.success
+      ? readScopedConnectedAccountChoices(connectedServices.data, mayUsePreviouslyLentAccounts ? requester?.automaticConnectedServices : undefined)
       : null;
-    const teamSelection = connectedServices.success
-      ? readRestrictedSpawnTeamSelectionV1({ connectedServices: connectedServices.data,
-        teamCredentialBindings: options.teamCredentialBindings, modelSelection: options.modelSelection })
-      : null;
+    const connectedSelection = connectedChoices?.connectedSelection;
     if (!authority) return refuse('home_authorization');
     if (!selection) return refuse('secret_selection');
+    for (const { name, ref } of listRestrictedStartProviderSessionGrantsV1(authorization.binding.startProvider)) {
+      const parsed = parseSavedSecretRefV1(ref);
+      const picked = parsed.kind === 'shared_resource'
+        && authorization.binding.startSavedSecrets?.find(({ resourceId }) => resourceId === parsed.resourceId);
+      if (!picked || selection.some(item => item.name === name)) return refuse('secret_selection');
+      selection.push({ name, ref, credential: { kind: 'savedSecret', ...picked } });
+    }
     if (!connectedSelection) return refuse('connected_service_selection');
-    if (!teamSelection) return refuse('team_selection');
     if (options.initialTriggers?.length || input.initialTriggerDrafts?.length) {
       return { ok: false, result: buildSessionCreationTerminalSpawnErrorResult({
         kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_INITIAL_TRIGGER_REFUSED,
         code: SPAWN_SESSION_ERROR_CODES.AUTOMATIONS_UNSUPPORTED_ON_RESTRICTED_MACHINE,
       }) };
     }
-    // A picked connected account materializes under this new Session's own identity, as an ordinary birth's does.
-    const mintedIdentity = connectedSelection.length > 0 || teamSelection.length > 0
-      ? resolveConnectedServiceMaterializationIdentityForSpawn({ options }) : undefined;
-    const { scopedSessionReopen } = options;
-    const launchMetadata = buildCommittedLaunchMetadata({ options, directory: input.directory,
-      agentModeId: input.agentModeId, agentModeUpdatedAt: input.agentModeUpdatedAt,
-      ...(mintedIdentity ? { materializationIdentity: mintedIdentity } : {}) });
-    // A reopening attaches to the Session its first start created. A move uses the Home's signed Session ID
-    // and brings its key when encrypted. The Home puts the Session here when the person's device publishes its grants.
+    const readRecordedTeamModel = input.readRecordedTeamModel
+      ?? ((id, readSignal) => createScopedSessionTeamModelReads({ authority, token, sessionId: id }).readRecorded(readSignal));
     const { movesSession } = authorization.binding;
-    const existingSessionId = scopedSessionReopen?.sessionId ?? movesSession?.sessionId;
-    if (!scopedSessionReopen && movesSession && authorization.binding.accountEncryptionMode === 'e2ee'
-      && readRestrictedSessionBirthCarrier(authorization)?.birth.sessionId !== movesSession.sessionId) return refuse('move_birth_carrier');
-    const requester = readScopedSessionRequester({ token, options });
     const unreadRecap = (error: unknown) => {
       if (error instanceof SessionMoveRecapUnavailableError) return { unread: error };
       throw error;
     };
+    const sessionRead = (sessionId: string) => ({ sessionId, binding: authorization.binding, authority, token, signal,
+      sessionKeyDigest: requester?.sessionKeyDigest, reportHomeReadFailure: true as const, onRefusal: noteRefusal });
+    const retainedTeamModel = scopedSessionReopen ? readTeamCredentialProviderModelSelection(options) : null;
+    const teamModelNeedsHomeBinding = retainedTeamModel !== null && retainedTeamModel.deliveryMode !== 'vendor-native';
+    const attachSession = async (sessionId: string) => {
+      const attach = await resolveRestrictedDaemonSessionAttach({ ...sessionRead(sessionId),
+        ...(scopedSessionReopen ? { waitingMessageId: scopedSessionReopen.waitingMessageId, requestedAt: scopedSessionReopen.requestedAt,
+          localPersonStopAt: scopedSessionReopen.localPersonStopAt, readWaitingPersonModel: teamModelNeedsHomeBinding } : {}),
+        // Once the Agent has answered here it resumes its own conversation instead.
+        ...(movesSession && !options.resume ? { goesOnFromRecap: { directory: input.directory, recap: requester?.startValues?.recap } } : {}),
+      }).catch(unreadRecap);
+      if (attach && 'unread' in attach) return { ok: false as const, result: projectSpawnValidationFailure(attach.unread.code, attach.unread.message) };
+      if (attach && 'transportUnavailable' in attach) return { ok: false as const, result: {
+        ...projectSpawnValidationFailure('server_unreachable', REQUESTER_HOME_READ_UNAVAILABLE_MESSAGE), runtimeFailureReason: 'transport_unavailable' as const } };
+      if (attach && 'unopenedMessage' in attach) return { ok: false as const, result: {
+        ...projectSpawnValidationFailure('encryption_material_unavailable'), runtimeFailureReason: 'encryption_material_unavailable' as const } };
+      if (attach && 'resumeRefusal' in attach && attach.resumeRefusal) {
+        return { ok: false as const, result: projectSpawnValidationFailure(attach.resumeRefusal) };
+      }
+      if (!attach?.ok || !attach.attachPayload.snapshot) return refuse('attach.snapshot');
+      return { ok: true as const, attach, snapshot: attach.attachPayload.snapshot };
+    };
+    const reopened = scopedSessionReopen ? await attachSession(scopedSessionReopen.sessionId) : undefined;
+    if (reopened?.ok === false) return reopened;
+
+    let admittedOptions = options;
+    let readAcceptedTeamModel = readRecordedTeamModel;
+    if (scopedSessionReopen && reopened) {
+      // Read the model and its binding from the same signed Home snapshot. The stopped marker can still name the prior model.
+      const accepted = reopened.snapshot.acceptedTeamCredentialBinding;
+      const retainedTarget = options.modelSelection?.ref.agentTargetKey ?? retainedTeamModel?.agentTargetKey;
+      const unavailable = () => ({ ok: false as const, result: projectSpawnValidationFailure('team_credential_provider_binding_unavailable') });
+      if (accepted?.slot.kind === 'provider_model' && accepted.resourceId !== null && accepted.deliveryMode !== 'vendor-native') {
+        const { slot, ...binding } = accepted;
+        const oldRecordOfSameResource = accepted.resourceId === retainedTeamModel?.resourceId && accepted.teamId === retainedTeamModel.teamId;
+        const selection = accepted.providerModelSelection ?? (oldRecordOfSameResource ? retainedTeamModel : undefined);
+        if (!accepted.teamId || !selection || (retainedTarget && selection.agentTargetKey !== retainedTarget)) return unavailable();
+        admittedOptions = { ...options,
+          teamCredentialBindings: replaceProviderModelCredentialBinding(options.teamCredentialBindings, { ...binding, slot }),
+          modelSelection: { v: 2, updatedAt: options.modelSelection?.updatedAt ?? 0,
+            ref: { source: 'team_resource', teamId: accepted.teamId, resourceId: accepted.resourceId,
+              expectedResourceRevision: accepted.expectedResourceRevision, deliveryMode: accepted.deliveryMode,
+              agentTargetKey: selection.agentTargetKey, modelId: selection.modelId } },
+        };
+      } else if (teamModelNeedsHomeBinding) {
+        const { personModelSelection } = reopened.attach;
+        if (accepted !== null || !personModelSelection || personModelSelection.ref.agentTargetKey !== retainedTeamModel.agentTargetKey
+          || isSessionModelRefSourceBound(personModelSelection.ref)) return unavailable();
+        const { requester: keptRequester } = scopedSessionReopen;
+        const teamCredentialBindings = replaceProviderModelCredentialBinding(options.teamCredentialBindings, null);
+        admittedOptions = { ...options, modelSelection: personModelSelection, teamCredentialBindings,
+          providerBindingMetadataV1: undefined, connectedAccountProviderAdmissionV1: undefined,
+          scopedSessionReopen: { ...scopedSessionReopen, requester: { ...keptRequester,
+            picks: { ...keptRequester.picks, teamCredentialBindings } } },
+        };
+      }
+      readAcceptedTeamModel = async () => accepted;
+    }
+    const teamSelection = readRestrictedSpawnTeamSelectionV1({ connectedServices: connectedServices.data,
+      teamCredentialBindings: admittedOptions.teamCredentialBindings, modelSelection: admittedOptions.modelSelection });
+    if (!teamSelection) return refuse('team_selection');
+    const birthIdentity = !scopedSessionReopen && (connectedSelection.length > 0 || teamSelection.length > 0)
+      ? resolveConnectedServiceMaterializationIdentityForSpawn({ options }) : undefined;
+    const launchMetadata = (identity: SpawnSessionOptions['connectedServiceMaterializationIdentityV1']) =>
+      buildCommittedLaunchMetadata({ options: admittedOptions, directory: input.directory,
+      agentModeId: input.agentModeId, agentModeUpdatedAt: input.agentModeUpdatedAt,
+      ...(identity ? { materializationIdentity: identity } : {}) });
+    // A reopening attaches to the Session its first start created. A move uses the Home's signed Session ID
+    // and brings its key when encrypted. The Home puts the Session here when the person's device publishes its grants.
+    const existingSessionId = scopedSessionReopen?.sessionId ?? movesSession?.sessionId;
+    if (!scopedSessionReopen && movesSession && authorization.binding.accountEncryptionMode === 'e2ee'
+      && readRestrictedSessionBirthCarrier(authorization)?.birth.sessionId !== movesSession.sessionId) return refuse('move_birth_carrier');
     // Read before the birth, so a conversation that can't be read leaves no empty copy.
     const copied = requester && !options.resume
       ? await readCopiedSessionRecap({ requester, directory: input.directory, token, authority, signal }).catch(unreadRecap) : undefined;
@@ -205,7 +293,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const birth = existingSessionId !== undefined
       ? { sessionId: existingSessionId, created: false, organizationPlacement: { folderId: null, tagIds: [] } }
       : await commitRestrictedDaemonSessionBirth({ authorization, authority, token, signal,
-      metadata: launchMetadata, keptOutsideHome: direct, managedCreation: options.managedCreation,
+      metadata: launchMetadata(birthIdentity), keptOutsideHome: direct, managedCreation,
       onHttpRefusal: status => noteRefusal('birth', status),
     }).catch(error => {
       const errorDetail = readSessionCreationTerminalSpawnErrorDetail(error);
@@ -226,40 +314,44 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       if (direct && 'currentStorageState' in birth && birth.currentStorageState !== 'machine_only') return { ok: false, result: keptByHome() };
     }
     // The grants and the Session open with one key: the one the person's sealed start brought.
-    const sessionRead = { sessionId: birth.sessionId, binding: authorization.binding, authority, token, signal,
-      sessionKeyDigest: requester?.sessionKeyDigest, reportHomeReadFailure: true as const, onRefusal: noteRefusal };
     const grants = await readRestrictedDaemonSessionEnvironment({
       sessionId: birth.sessionId, binding: authorization.binding, authority, token, selection, connectedSelection, teamSelection, signal,
+      automaticConnectedServices: connectedChoices?.automaticConnectedServices,
+      ...(requester?.guestWorkKey ? { keptConnectedAccountAuthority: {
+        key: requester.guestWorkKey, original: requester.startConnectedAccounts ?? [],
+      } } : {}),
       suppliedSecretNames: requester?.startValues?.secretEnvironmentNames ?? [], chosenSkills: requester?.startValues?.skills ?? [],
+      admitted: readPlainWorkflowStepGrants(authorization),
       bringsProject: requester?.startValues?.project === true,
+      projectRead: scopedSessionReopen ? 'reopen' : 'birth',
+      bringsRunOwnAgents: requester?.startValues?.bringsRunOwnAgents,
       ...(scopedSessionReopen && requester?.startValues?.mcp
         ? { optionalSecretNames: listStartToolKeysV1(requester.startValues.mcp).map(({ name }) => name) } : {}),
-      openSession: () => openRestrictedDaemonSession(sessionRead),
+      openSession: () => openRestrictedDaemonSession(sessionRead(birth.sessionId)),
       onRefusal: noteRefusal,
-      readRecordedTeamModel: input.readRecordedTeamModel
-        ?? ((id, readSignal) => createScopedSessionTeamModelReads({ authority, token, sessionId: id }).readRecorded(readSignal)),
+      readRecordedTeamModel: readAcceptedTeamModel,
       onReadiness: input.onRestrictedBirthReadiness, remainingStartupMs: options.projectSetupOperation?.remainingStartupMs,
     });
-    if (!grants || 'refusal' in grants || 'connectedAccountMissing' in grants) return refuse('grants');
+    if (!grants || 'refusal' in grants || 'projectAuthenticationFailure' in grants) return refuse('grants');
+    if ('connectedAccountMissing' in grants) return { ok: false as const, result: projectSpawnValidationFailure('connected_account_session_binding_unavailable',
+      "The connected account you chose isn't available. Choose another sign-in or start the Session in the Happier app.") };
     if ('projectMissing' in grants) return { ok: false as const, result: projectSpawnValidationFailure(startProjectMissing.code, startProjectMissing.message) };
     if ('teamCredentialMissing' in grants) return { ok: false as const, result: projectSpawnValidationFailure('team_credential_provider_binding_unavailable') };
     if ('missingSecretNames' in grants) return { ok: false as const, result: projectSpawnValidationFailure('saved_secret_unavailable',
       describeMissingStartSecrets(grants.missingSecretNames, requester?.startValues, scopedSessionReopen !== undefined)) };
     // The Team owner's reason passes through as the refusal, so the member sees why their pick was not delivered.
     if ('withheld' in grants) return { ok: false as const, result: projectSpawnValidationFailure(teamCredentialRefusalCodeV1(grants.withheld)) };
-    refusal = undefined;
-    const attach = await resolveRestrictedDaemonSessionAttach({ ...sessionRead,
-      ...(scopedSessionReopen ? { waitingMessageId: scopedSessionReopen.waitingMessageId, localPersonStopAt: scopedSessionReopen.localPersonStopAt } : {}),
-      // Once the Agent has answered here it resumes its own conversation instead.
-      ...(movesSession && !options.resume ? { goesOnFromRecap: { directory: input.directory, recap: requester?.startValues?.recap } } : {}),
-    }).catch(unreadRecap);
-    if (attach && 'unread' in attach) return { ok: false as const, result: projectSpawnValidationFailure(attach.unread.code, attach.unread.message) };
-    if (attach && 'unopenedMessage' in attach) return { ok: false as const, result: {
-      ...projectSpawnValidationFailure('encryption_material_unavailable'), runtimeFailureReason: 'encryption_material_unavailable' as const } };
-    if (attach && 'resumeRefusal' in attach && attach.resumeRefusal) {
-      return { ok: false as const, result: projectSpawnValidationFailure(attach.resumeRefusal) };
+    if (scopedSessionReopen && authorization.binding.accountId !== authorization.binding.custodianAccountId) {
+      const { readPreviouslyLentConnectedAccountRefusal } = await import('../connectedServices/sessionGrants/lendConnectedAccounts');
+      for (const { account, content } of grants.connectedServices.values()) {
+        const blocked = readPreviouslyLentConnectedAccountRefusal(account, content.authenticationModeId, false);
+        if (blocked) return { ok: false as const, result: projectSpawnValidationFailure(blocked, CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE) };
+      }
     }
-    if (!attach?.ok || !attach.attachPayload.snapshot) return refuse('attach.snapshot');
+    refusal = undefined;
+    const attached = reopened ?? await attachSession(birth.sessionId);
+    if (!attached.ok) return attached;
+    const { attach, snapshot } = attached;
     const sign = async (path: string) => RestrictedSessionSocketProofSchema.safeParse(
       await authority.authorizeRequest({ method: 'GET', path }, signal));
     const proof = await sign(bindRestrictedSessionSocketSigningPathV1(birth.sessionId));
@@ -268,26 +360,47 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     if (!detailProof.success) return refuse('attach.detail_proof');
     const creationOutcome = { disposition: birth.created ? 'created' as const : 'rejoined' as const,
       organizationPlacement: birth.organizationPlacement };
-    const { secretReferenceOverlay: _selectedGrants, ...launchOptions } = options;
+    const { secretReferenceOverlay: _selectedGrants, ...launchOptions } = admittedOptions;
+    if ((requester?.guestWorkKey || mayUsePreviouslyLentAccounts) && connectedServices.data) {
+      // Only a later pick gives Automatic a meaning here. Resolve it to the loan for this launch.
+      const bindingsByServiceId = Object.fromEntries(Object.entries(connectedServices.data.bindingsByServiceId)
+        .filter(([, binding]) => binding.source !== 'native'));
+      for (const [serviceId, grant] of grants.connectedServices) {
+        bindingsByServiceId[serviceId] = { source: 'connected', selection: 'profile', profileId: grant.account.accountId };
+      }
+      launchOptions.connectedServices = { v: 2, bindingsByServiceId };
+    }
+    // An Automatic loan is known only after the grants arrive. A scoped reopen keeps the Session's private home.
+    const reopenIdentity = scopedSessionReopen && (grants.connectedServices.size > 0 || teamSelection.length > 0)
+      ? resolveConnectedServiceMaterializationIdentityForSpawn({ options, previousMaterializationKey: scopedSessionReopen.sessionId })
+      : undefined;
     // A rejoined birth carries no identity here; the existing-Session identity owner refuses it visibly.
-    const identity = birth.created || !scopedSessionReopen && movesSession ? mintedIdentity : undefined;
+    const identity = reopenIdentity ?? (birth.created || movesSession ? birthIdentity : undefined);
     const startSkills = requester?.startValues?.skillsIncomplete
       ? { ...(grants.startSkills ?? { chosen: [], contents: new Map() }), incomplete: true as const }
       : grants.startSkills;
+    const lead = requester?.startValues?.agent;
+    const leadSecretNames = requester?.startValues?.agentSecretEnvironmentNames;
+    const admittedRunOwnAgents = (grants.runOwnAgents ?? []).filter(({ definition }) => definition.id !== lead?.id);
+    if (lead && leadSecretNames && leadSecretNames.every(name => Object.hasOwn(grants.environment, name))) {
+      admittedRunOwnAgents.push({ definition: lead,
+        secretEnvironment: Object.fromEntries(leadSecretNames.map(name => [name, grants.environment[name]])) });
+    }
     return { ok: true, session: {
       sessionId: birth.sessionId, created: birth.created, sessionCreationOutcome: creationOutcome,
-      restrictedEnvironment: grants.environment,
+      restrictedEnvironment: { ...grants.environment, ...readPlainWorkflowStepProviderEnvironment(authorization) },
       ...(grants.connectedServices.size > 0 ? { restrictedConnectedServices: grants.connectedServices } : {}),
       ...(grants.teamCredentials.length > 0 ? { restrictedTeamCredentials: grants.teamCredentials } : {}),
       ...(grants.teamModel?.material ? { restrictedTeamModelMaterial: grants.teamModel.material } : {}),
       ...(startSkills ? { restrictedStartSkills: startSkills } : {}),
+      ...(admittedRunOwnAgents.length > 0 ? { admittedRunOwnAgents } : {}),
       attachPayload: { ...attach.attachPayload,
         restrictedSessionRuntime: buildRestrictedSessionRuntime({ sessionId: birth.sessionId, binding: authorization.binding,
           projection: authority.projection, machineBearer: token, proof: proof.data, detailProof: detailProof.data }),
         // The person's sealed settings don't open here, so the runner gets what limits the start with it.
-        snapshot: { ...attach.attachPayload.snapshot, sessionCreationOutcome: creationOutcome,
+        snapshot: { ...snapshot, sessionCreationOutcome: creationOutcome,
           ...(grants.teamModel ? { acceptedTeamCredentialBinding: grants.teamModel.binding } : {}),
-          metadata: { ...keepSessionStartLimits(launchMetadata, attach.attachPayload.snapshot.metadata),
+          metadata: { ...keepSessionStartLimits(launchMetadata(reopenIdentity ?? birthIdentity), snapshot.metadata),
             ...('replaySeedV1' in attach ? { replaySeedV1: attach.replaySeedV1 } : copied ? { replaySeedV1: copied } : {}) } },
       },
       options: { ...launchOptions, existingSessionId: birth.sessionId,
@@ -315,6 +428,11 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   if (projectResult.status === 'rejected') throw projectResult.reason;
   const accountSettings = accountSettingsResult.value;
   const project = projectResult.value;
+  const checkout = project && project.projectKey !== null ? project : undefined;
+  const homeFeatures = checkout?.projectSourceId ? await input.api.getServerFeaturesSnapshot?.() : undefined;
+  const projectSourceId = readPublishableSessionProjectSourceId(
+    checkout?.projectSourceId, homeFeatures?.status === 'ready' ? homeFeatures.features : undefined,
+  );
   let prepared: Awaited<ReturnType<typeof import('./prepareRawDaemonBirthAutomations').prepareRawDaemonBirthAutomations>> | undefined;
   if (input.initialTriggerDrafts?.length) {
     const { prepareRawDaemonBirthAutomations } = await import('./prepareRawDaemonBirthAutomations');
@@ -344,44 +462,66 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     materializationIdentity: mintedIdentity,
     ...(accountSettings ? { accountSettings } : {}),
   });
-  const starting = startingMachineId === null ? undefined : await beginDaemonSessionStarting({
+  const preparePendingBirth = direct || initialTriggers?.length || options.initialAccess
+    || options.primaryTeamId || options.teamCredentialBindings?.length ? undefined : input.preparePendingBirth;
+  const starting = preparePendingBirth || startingMachineId === null ? undefined : await beginDaemonSessionStarting({
     credentials: input.credentials, tag, machineId: startingMachineId, startingAt,
   });
+  const creationOptions: Parameters<ApiClient['getOrCreateSession']>[0] = {
+    ...pickSessionCreateOriginFields(options),
+    ...(signal ? { signal } : {}),
+    tag,
+    ...(!preparePendingBirth ? { requestLaunchWitness: true } : {}),
+    ...(direct ? { currentStorageState: 'machine_only' as const } : {}),
+    ...(input.localBirthMachineId ? { localBirthMachineId: input.localBirthMachineId } : {}),
+    ...(options.creationAuthorization ? { creationAuthorization: options.creationAuthorization } : {}),
+    ...(project ? { initialProjectKey: project.projectKey } : {}),
+    metadata: {
+      ...(starting ? applySessionLifecycle(birthMetadata, 'starting', startingAt) : birthMetadata),
+      ...(checkout ? { workspaceId: checkout.workspaceId, projectId: checkout.projectKey } : {}),
+      ...(projectSourceId === undefined ? {} : { projectSourceId }),
+    },
+    state: { controlledByUser: false },
+    ...(options.initialAccess !== undefined ? { initialAccess: options.initialAccess } : {}),
+    ...(initialTriggers !== undefined ? { initialTriggers } : {}),
+    ...(preparedFinalSessionId ? { preparedFinalSessionId } : {}),
+    ...(options.manager !== undefined ? { manager: options.manager } : {}),
+    ...(options.primaryTeamId !== undefined ? { primaryTeamId: options.primaryTeamId } : {}),
+    ...(options.teamCredentialBindings !== undefined
+      ? { teamCredentialBindings: options.teamCredentialBindings }
+      : {}),
+    ...(options.sessionCreationCorrespondence
+      ? { organizationPlacement: options.sessionCreationCorrespondence.recipe.organization }
+      : {}),
+  };
   let created: Awaited<ReturnType<ApiClient['getOrCreateSession']>>;
   try {
-    created = await input.api.getOrCreateSession({
-      ...pickSessionCreateOriginFields(options),
-      ...(signal ? { signal } : {}),
-      tag,
-      requestLaunchWitness: true,
-      ...(direct ? { currentStorageState: 'machine_only' as const } : {}),
-      ...(input.localBirthMachineId ? { localBirthMachineId: input.localBirthMachineId } : {}),
-      ...(options.creationAuthorization ? { creationAuthorization: options.creationAuthorization } : {}),
-      ...(project ? { initialProjectKey: project.projectKey } : {}),
-      metadata: {
-        ...(starting ? applySessionLifecycle(birthMetadata, 'starting', startingAt) : birthMetadata),
-        ...(project && project.projectKey !== null ? { workspaceId: project.workspaceId, projectId: project.projectKey } : {}),
-      },
-      state: { controlledByUser: false },
-      ...(options.initialAccess !== undefined ? { initialAccess: options.initialAccess } : {}),
-      ...(initialTriggers !== undefined ? { initialTriggers } : {}),
-      ...(preparedFinalSessionId ? { preparedFinalSessionId } : {}),
-      ...(options.manager !== undefined ? { manager: options.manager } : {}),
-      ...(options.primaryTeamId !== undefined ? { primaryTeamId: options.primaryTeamId } : {}),
-      ...(options.teamCredentialBindings !== undefined
-        ? { teamCredentialBindings: options.teamCredentialBindings }
-        : {}),
-      ...(options.sessionCreationCorrespondence
-        ? { organizationPlacement: options.sessionCreationCorrespondence.recipe.organization }
-        : {}),
-    });
+    if (preparePendingBirth) {
+      const prepared = await preparePendingBirth(creationOptions);
+      return {
+        ok: true,
+        session: {
+          sessionId: prepared.sessionId,
+          created: false,
+          attachPayload: prepared.attachPayload,
+          pendingBirth: { sessionCreationTag: SessionCreationTagV1Schema.parse(tag), submit: prepared.submit },
+          options: withoutFreshSessionCreationFields({ ...options, existingSessionId: prepared.sessionId }),
+        },
+      };
+    }
+    created = await input.api.getOrCreateSession(creationOptions);
   } catch (error) {
     starting?.releasePreparation();
+    if (error instanceof AccountModeDowngradeUnverifiedError || error instanceof SessionStoredContentError) {
+      await starting?.discard().catch(() => undefined);
+      await prepared?.releaseUnusedCustody?.().catch(() => undefined);
+      return { ok: false, result: projectSpawnValidationFailure(error.code, error.message) };
+    }
     const errorDetail = readSessionCreationTerminalSpawnErrorDetail(error);
     if (errorDetail) await starting?.discard().catch(() => undefined);
     if (errorDetail) {
       await prepared?.releaseUnusedCustody?.();
-      return { ok: false, result: buildSessionCreationTerminalSpawnErrorResult(errorDetail) };
+      return { ok: false, result: buildSessionCreationTerminalSpawnErrorResult(errorDetail, error) };
     }
     throw error;
   }
@@ -425,6 +565,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       })
     : await resolveExistingSessionAttachContext({
         token: input.credentials.token, sessionId, credentials: input.credentials,
+        admittedE2ee: created.encryptionMode === 'e2ee',
       });
   const acceptedTeamModel = attach.ok ? attach.attachPayload.snapshot?.acceptedTeamCredentialBinding : null;
   const missingTeamModelWitness = requestedTeamResourceId !== undefined
@@ -498,7 +639,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       sessionId,
       created: createdHere,
       ...(committedStarting ? { starting: committedStarting } : {}),
-      ...(createdHere && project && project.projectKey !== null ? { launchPlacement: project } : {}),
+      ...(createdHere && checkout ? { launchPlacement: { projectKey: checkout.projectKey, workspaceId: checkout.workspaceId } } : {}),
       ...(createdHere && created.machineAccessBindingCommittedFor
         ? { machineAccessBindingCommittedFor: created.machineAccessBindingCommittedFor } : {}),
       sessionCreationOutcome: creationOutcome,
@@ -511,6 +652,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
         },
       } : attach.attachPayload,
       ...(openedBirthMetadata ? { openedBirthMetadata } : {}),
+      ...(committedLaunchTuple && rawSession ? { registrationBirthRow: rawSession } : {}),
       options: {
         ...optionsWithoutIdentity,
         existingSessionId: sessionId,
@@ -528,6 +670,7 @@ export function withoutFreshSessionCreationFields(options: SpawnSessionOptions):
     initialTriggers: _initialTriggers,
     preparedFinalSessionId: _preparedFinalSessionId,
     initialTitle: _initialTitle,
+    startProvenance: _startProvenance,
     authoringOrigin: _authoringOrigin,
     identity: _initialIdentity,
     memoryEnabled: _initialMemoryEnabled,
@@ -535,6 +678,7 @@ export function withoutFreshSessionCreationFields(options: SpawnSessionOptions):
     approvalProfileTeamOrGroupDerived: _initialApprovalProfileTeamOrGroupDerived,
     promptStack: _initialPromptStack,
     manager: _manager,
+    tellLeadWhenQuietAfterMs: _tellLeadWhenQuietAfterMs,
     initialSessionRolesV1: _initialSessionRolesV1,
     multiProviderPoolLaunchAdmission: _multiProviderPoolLaunchAdmission,
     originKind: _originKind,

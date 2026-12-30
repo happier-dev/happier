@@ -50,23 +50,3 @@ export async function resolveServerRuntimeTransitiveExternalPackagePatterns(proj
   const dependencies = await readPrivacyKitRuntimeDependencies(projectDir);
   return Object.keys(dependencies).flatMap((packageName) => [packageName, `${packageName}/*`]);
 }
-
-export async function resolveAdditionalServerRuntimeDependencies(params: Readonly<{
-  projectDir: string;
-  dependencies: Record<string, string>;
-}>): Promise<Record<string, string>> {
-  const output = { ...params.dependencies };
-
-  if (typeof output['privacy-kit'] !== 'string') {
-    return output;
-  }
-
-  const privacyKitDependencies = await readPrivacyKitRuntimeDependencies(params.projectDir);
-  for (const [packageName, rawVersion] of Object.entries(privacyKitDependencies)) {
-    const version = String(rawVersion ?? '').trim();
-    if (!version) continue;
-    output[packageName] = version;
-  }
-
-  return output;
-}

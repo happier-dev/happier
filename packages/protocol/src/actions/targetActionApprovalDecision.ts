@@ -1,9 +1,9 @@
 import type { TargetActionApprovalRequestV1 } from '../approvals/targetActionApprovalRequestV1.js';
 import type { TargetActionApprovalTransitionOptions } from '../approvals/targetActionApprovalRequestTransition.js';
-import { projectTargetActionApprovalInvocationV1, TargetActionApprovalRequestV1Schema } from '../approvals/targetActionApprovalRequestV1.js';
+import { isSavedDataApprovalRefusal, projectTargetActionApprovalInvocationV1, TargetActionApprovalRequestV1Schema } from '../approvals/targetActionApprovalRequestV1.js';
 import { admitApprovalRequesterDecisionV1 } from '../approvals/approvalRequestV1.js';
 import { isApiTokenGrantTargetMemberV1 } from '../auth/apiTokenGrant.js';
-import { withActionAutomationNoticesV1, type ActionExecuteResult } from './actionExecutionResult.js';
+import { withActionAutomationNoticesV1, type ActionExecuteFailure, type ActionExecuteResult } from './actionExecutionResult.js';
 import { withActionFailureCauseDiagnostic } from './executor/actionFailureDiagnostic.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './executor/types.js';
 import { resolveApprovalRequestApproveAdmission } from './actionApprovalPresentation.js';
@@ -19,6 +19,7 @@ import type { ApprovalAutomaticContinuationV1 } from './executor/automaticApprov
 import { readApprovalExecutionFailure } from '../approvals/approvalExecutionFailure.js';
 import type { ActionAutomationPortV1 } from './executor/actionAutomationAdmission.js';
 import { withApprovalResultDeliveryV1 } from './executor/approvalResults.js';
+import { normalizeActionExecutorThrownError } from './executor/resultProjection.js';
 import { isApprovalRequestExecutionApproved, isApprovedTargetActionUnclaimed } from '../approvals/approvalAutomaticChecks.js';
 
 /** The existing target Artifact uses the same pending engine as built-in Actions. */
@@ -87,6 +88,11 @@ export function createTargetActionApprovalDecision(deps: Readonly<{
   now?: () => number;
   /** Only the original execution host can make a process-local liveness assertion. */
   hasLiveInvocation?: (artifactId: string) => boolean;
+  /** A streamed approval operand stays open while the original invocation consumes it. */
+  hasDecisionCollectionContinuation?: (
+    authorization: NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>,
+    origin: TargetActionApprovalRequestV1['executionOriginV1'],
+  ) => boolean;
   isRequesterSourceCurrent?: (request: TargetActionApprovalRequestV1, signal?: AbortSignal) => Promise<boolean>;
   executeApproved?: (args: Readonly<{
     artifactId: string;
@@ -97,9 +103,10 @@ export function createTargetActionApprovalDecision(deps: Readonly<{
       Promise<ActionExecuteResult | null>;
     nextTimestamp: (request: TargetActionApprovalRequestV1) => number;
   }>) => Promise<ActionExecuteResult>;
-}>): NonNullable<ActionExecutorDeps['targetActionApprovalReplay']> {
-  return async args => {
-    // A refused decision publishes nothing; the finished request is the last one this decision read or wrote.
+}>): (args: Parameters<NonNullable<ActionExecutorDeps['targetActionApprovalReplay']>>[0],
+  settingsRefusal?: ActionExecuteFailure) => Promise<ActionExecuteResult | null> {
+  return async (args, settingsRefusal) => {
+    // The finished request is the last one this decision read or wrote.
     const held: { request: TargetActionApprovalRequestV1 | null; wrote: boolean } = { request: null, wrote: false };
     const result = await createDecision({ ...deps,
       read: async (artifactId, initialRead) => held.request = await deps.read(artifactId, initialRead),
@@ -107,15 +114,18 @@ export function createTargetActionApprovalDecision(deps: Readonly<{
         const updated = await deps.update(update);
         if (updated.ok) Object.assign(held, { request: update.request, wrote: true });
         return updated;
-      } })(args);
+      } }, settingsRefusal)(args);
     if (!result || !held.wrote && !result.ok && result.errorCode !== 'approval_execution_outcome_unknown') return result;
-    return await publishTargetActionApprovalResult({ artifactId: args.artifactId.trim(), request: held.request, result,
+    const published = await publishTargetActionApprovalResult({ artifactId: args.artifactId.trim(), request: held.request, result,
       update: deps.update, publishResult: args.publishResult });
+    return args.bySettings && published.ok && held.request && isSavedDataApprovalRefusal(held.request)
+      ? readApprovalExecutionFailure(held.request) ?? published : published;
   };
 }
 
-function createDecision(deps: Parameters<typeof createTargetActionApprovalDecision>[0]): NonNullable<ActionExecutorDeps['targetActionApprovalReplay']> {
-  return async ({ artifactId: rawArtifactId, decision, triggerConsent, bySettings, initialRead, context: decidingContext, callerGrant, signal }) => {
+function createDecision(deps: Parameters<typeof createTargetActionApprovalDecision>[0],
+  settingsRefusal?: ActionExecuteFailure): NonNullable<ActionExecutorDeps['targetActionApprovalReplay']> {
+  return async ({ artifactId: rawArtifactId, decision, cancelIfOpen, triggerConsent, bySettings, initialRead, context: decidingContext, callerGrant, signal }) => {
     // Nobody looked at an answer from the settings, so it carries no person's authority.
     const context = bySettings ? { ...decidingContext, authority: 'account_automation' as const } : decidingContext;
     const actionAutomations = deps.actionAutomations ?? context?.actionAutomationPort;
@@ -127,22 +137,30 @@ function createDecision(deps: Parameters<typeof createTargetActionApprovalDecisi
     // The family probe can use the host's admitted body. The target Action
     // lifecycle owner re-reads the subject for CAS. Consent readback runs only after a failed write.
     try { existing = await deps.read(artifactId, initialRead); }
-    catch (error) { return withActionFailureCauseDiagnostic(failure('approval_context_unavailable'), error, 'target_action.approval.read'); }
+    catch (error) {
+      return withActionFailureCauseDiagnostic<ActionExecuteFailure>({
+        ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable', effectAttempted: false,
+      }, error, 'target_action.approval.read');
+    }
     // Ordinary approval Artifacts remain with the generic Action owner.
     if (!existing) return null;
-    if (bySettings && (decision !== 'approve' || !existing.askedForSavedData || existing.status !== 'open' || existing.targetAsksEveryTime
-      || existing.requesterConfirmation || existing.automaticChecks?.phase === 'override')) return failure('present_user_required');
+    const savedDataRefused = isSavedDataApprovalRefusal(existing);
+    if (bySettings && (decision !== 'approve' || !existing.askedForSavedData || existing.status !== 'open' && !savedDataRefused
+      || existing.requesterConfirmation || !settingsRefusal && !savedDataRefused
+        && (existing.targetAsksEveryTime || existing.automaticChecks?.phase === 'override'))) return failure('present_user_required');
     const originalInvocation = projectTargetActionApprovalInvocationV1(existing);
     if (!originalInvocation) return failure('approval_invalid');
     const requesterAdmission = await admitApprovalRequesterDecisionV1({
       request: { ...existing, ...originalInvocation }, context: context ?? {},
     });
     if (!requesterAdmission.ok) return requesterAdmission;
-    const isRequesterSourceCurrent = async (request: TargetActionApprovalRequestV1) =>
-      deps.isRequesterSourceCurrent !== undefined
-        && await deps.isRequesterSourceCurrent(request, signal).catch(() => false);
-    if (existing.requesterConfirmation && !['executed', 'failed', 'outcome_unknown', 'rejected', 'canceled'].includes(existing.status)
-      && !await isRequesterSourceCurrent(existing)) return failure('approval_stale');
+    if (existing.requesterConfirmation && !['executed', 'failed', 'outcome_unknown', 'rejected', 'canceled'].includes(existing.status)) {
+      try {
+        if (!await deps.isRequesterSourceCurrent?.(existing, signal)) return failure('approval_stale');
+      } catch (error) {
+        return { ok: false, ...normalizeActionExecutorThrownError(error) };
+      }
+    }
     const decidingActor = deriveActionActorV1(context ?? {}, 'approval.request.decide');
     const decidingAccountId = decidingActor?.actorKind === 'person' ? decidingActor.accountId : undefined;
     const decisionAttribution = {
@@ -155,6 +173,8 @@ function createDecision(deps: Parameters<typeof createTargetActionApprovalDecisi
         authority: 'present_user' as const, decidingAccountId: existing.requesterConfirmation.requesterAccountId,
         ...(context?.requesterApprovalDecision?.decisionSource === 'voice' ? { decidedVia: 'voice' as const } : {}),
       } : {}),
+      ...(decidingActor?.actorKind === 'agent' && context?.authority !== 'present_user' && !existing.requesterConfirmation
+        ? { decidedVia: 'agent' as const } : {}),
       ...(bySettings ? { decidedVia: 'settings' as const } : {}),
     };
     const executor = resolveApprovalExecutor(existing);
@@ -168,8 +188,7 @@ function createDecision(deps: Parameters<typeof createTargetActionApprovalDecisi
         : { kind: 'machine' as const, machineId: executor.machineId } : null);
     if (callerGrant && !isApiTokenGrantTargetMemberV1(callerGrant, decisionTarget,
       origin?.machineId ?? (executor.kind === 'daemon' ? executor.machineId : existing.replayPlacement?.machineId))) return failure('credential_scope_denied');
-    if (existing.deciderRequirement === 'person' && existing.status === 'open' && decision === 'approve'
-      && (callerGrant || resolveHostStampedAuthority(context ?? {}) !== 'present_user')) return failure('present_user_required');
+    if (cancelIfOpen && existing.status !== 'open') return failure('approval_not_open');
     if (existing.status === 'outcome_unknown') return failure('approval_execution_outcome_unknown');
     const nextTimestamp = (request: TargetActionApprovalRequestV1) => Math.max((deps.now ?? Date.now)(), request.updatedAtMs);
     const persist = async (request: TargetActionApprovalRequestV1, revalidateDecision = false,
@@ -188,6 +207,14 @@ function createDecision(deps: Parameters<typeof createTargetActionApprovalDecisi
     const coordinator = getSharedBlockingApprovalCoordinator();
     const executionContext = (request: TargetActionApprovalRequestV1) =>
       restoreApprovalAutomaticContextV1(request, request.qualifiedActionId, context ?? {}, actionAutomations);
+    if (bySettings && settingsRefusal && existing.status === 'open') {
+      const updatedAtMs = nextTimestamp(existing);
+      const failed: TargetActionApprovalRequestV1 = { ...existing, status: 'failed', updatedAtMs,
+        execution: { executedAtMs: updatedAtMs, ok: false, effectAttempted: false, errorCode: settingsRefusal.errorCode, error: settingsRefusal.error } };
+      return await persist(failed) ?? buildTargetActionApprovalDecisionResult(failed);
+    }
+    if (existing.deciderRequirement === 'person' && existing.status === 'open' && decision === 'approve'
+      && (callerGrant || resolveHostStampedAuthority(context ?? {}) !== 'present_user')) return failure('present_user_required');
     if (decision === 'cancel') {
       if (existing.status === 'canceled') return buildTargetActionApprovalDecisionResult(existing);
       if (existing.status === 'failed' && existing.execution?.errorCode === 'approval_canceled'
@@ -250,6 +277,7 @@ function createDecision(deps: Parameters<typeof createTargetActionApprovalDecisi
       if (resumed.kind === 'pending') return buildTargetActionApprovalDecisionResult(existing);
       coordinator.notifyApprovalUpdated({ artifactId, request: existing });
     }
+    if (savedDataRefused) return buildTargetActionApprovalDecisionResult(existing);
     if (existing.status === 'failed' && existing.automaticChecks?.phase === 'refused') return readApprovalExecutionFailure(existing);
     if ((existing.status === 'executed' || existing.status === 'failed') && isApprovalRequestExecutionApproved(existing)) {
       return buildTargetActionApprovalDecisionResult(existing);
@@ -306,7 +334,8 @@ function createDecision(deps: Parameters<typeof createTargetActionApprovalDecisi
       const proof = context?.requesterApprovalDecision;
       const decisionAuthorization = context?.externalActionExecutionAuthorization;
       const delivery = await coordinator.resolveBlockingDecision({ artifactId, request: approved, decision: 'approve', decisionAuthority: context?.authority ?? 'account_automation',
-        ...(proof ? { requesterApprovalDecision: proof } : {}), ...(decisionAuthorization ? { decisionAuthorization } : {}) });
+        ...(proof ? { requesterApprovalDecision: proof } : {}), ...(decisionAuthorization ? { decisionAuthorization } : {}),
+        ...(decisionAuthorization && deps.hasDecisionCollectionContinuation?.(decisionAuthorization, approved.executionOriginV1) ? { waitForEffect: true } : {}) });
       // Persisted consent cannot wake a different process's private waiter.
       // Reuse the existing no-effect refusal when no live decision was delivered.
       return delivery.resolved ? buildTargetActionApprovalDecisionResult(approved) : await settleUnavailable();

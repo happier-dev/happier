@@ -15,6 +15,8 @@ import {
   publishGitlabMergeRequestThreadReply,
 } from './operations.js';
 
+import { GitlabReviewPublicationResultV1Schema } from './contracts.js';
+
 const ROUTING_TOKEN = 'group/project';
 const ITEM_URL = `https://gitlab.com/api/v4/projects/${encodeURIComponent(ROUTING_TOKEN)}/merge_requests/7`;
 const DRAFTS_URL = `${ITEM_URL}/draft_notes`;
@@ -382,9 +384,11 @@ describe('gitlab/merge-request/submit-review', () => {
     { verdict: 'approve', losePublishAnswer: false, verdictResult: 'published' },
     { verdict: 'approve', losePublishAnswer: true, verdictResult: 'published' },
     { verdict: 'requestChanges', losePublishAnswer: false, verdictResult: 'published' },
-    { verdict: 'requestChanges', losePublishAnswer: false, verdictResult: 'failed' },
+    { verdict: 'requestChanges', losePublishAnswer: false, verdictResult: 'failed', errors: ['Cannot request changes'] },
+    { verdict: 'requestChanges', losePublishAnswer: false, verdictResult: 'failed', errors: ['Cannot request changes', 'The review is locked'] },
+    { verdict: 'requestChanges', losePublishAnswer: false, verdictResult: 'failed', errors: ['Cannot request changes\n' + 'é'.repeat(2000)] },
     { verdict: 'requestChanges', losePublishAnswer: false, verdictResult: 'uncertain' },
-  ] as const)('confirms inline DiscussionNotes and submits $verdict last ($verdictResult, lost publish answer: $losePublishAnswer)', async ({ verdict, losePublishAnswer, verdictResult }) => {
+  ] as const)('confirms inline DiscussionNotes and submits $verdict last ($verdictResult, lost publish answer: $losePublishAnswer)', async ({ verdict, losePublishAnswer, verdictResult, ...scenario }) => {
     let draftCreates = 0;
     const pending = new Map<number, Record<string, unknown>>();
     const published: Array<{ id: number; body: string; type: 'DiscussionNote' | null }> = [];
@@ -419,7 +423,7 @@ describe('gitlab/merge-request/submit-review', () => {
       if (request.method === 'POST' && request.url === 'https://gitlab.com/api/graphql') {
         expect(bodyOf(request)).toMatchObject({ variables: { projectPath: ROUTING_TOKEN, iid: '7' } });
         expect(bodyOf(request).query).toEqual(expect.stringContaining('mergeRequestRequestChanges'));
-        if (verdictResult === 'failed') return { status: 200, body: { data: { mergeRequestRequestChanges: { errors: ['Cannot request changes'], mergeRequest: null } } } };
+        if (verdictResult === 'failed') return { status: 200, body: { data: { mergeRequestRequestChanges: { errors: 'errors' in scenario ? scenario.errors : [], mergeRequest: null } } } };
         if (verdictResult === 'uncertain') return { status: 200, body: { data: { mergeRequestRequestChanges: { errors: [], mergeRequest: null } } } };
         return { status: 200, body: { data: { mergeRequestRequestChanges: { errors: [], mergeRequest: { id: 'gid://gitlab/MergeRequest/7' } } } } };
       }
@@ -436,6 +440,15 @@ describe('gitlab/merge-request/submit-review', () => {
         verdict: { outcome: { kind: verdictResult, externalRef: '92' } },
       },
     });
+    if (verdictResult === 'failed') {
+      // The Publish controls read the Action answer through this same schema.
+      expect(GitlabReviewPublicationResultV1Schema.parse(result)).toMatchObject({
+        kind: 'settled',
+        failure: { code: 'gitlab-request-changes-rejected', detail: expect.stringContaining('Cannot request changes') },
+        publication: { verdict: { outcome: { kind: 'failed', code: 'gitlab-request-changes-rejected',
+          externalRef: '92', message: expect.stringContaining('Cannot request changes') } } },
+      });
+    }
     expect(transport.requests.map((request) => `${request.method} ${request.url}`)).toEqual([
       `GET ${ITEM_URL}`,
       `GET ${DRAFTS_LIST_URL}`,
@@ -812,6 +825,43 @@ describe('gitlab/merge-request/submit-review', () => {
     }]);
   });
 
+  it.each(['review', 'single', 'missing', 'verdict'] as const)('uses the reviewed diff version after a push (%s)', async mode => {
+    const movedHead = 'f'.repeat(40);
+    const version = { id: 23, base_commit_sha: OBSERVED_BASE, start_commit_sha: OBSERVED_START, head_commit_sha: OBSERVED_HEAD };
+    let note = '';
+    const transport = createTransport((request) => {
+      if (request.url === ITEM_URL) return { status: 200, body: mergeRequestBody({
+        sha: movedHead, diff_refs: { base_sha: OBSERVED_BASE, head_sha: movedHead, start_sha: 'd'.repeat(40) },
+      }) };
+      if (request.url.startsWith(`${ITEM_URL}/versions?`)) return { status: 200, body: mode === 'missing' ? [] : [version] };
+      if (request.url === DRAFTS_LIST_URL || request.url === NOTES_LIST_URL) return { status: 200, body: [] };
+      if (request.url === DISCUSSIONS_LIST_URL) return { status: 200, body: note ? [discussion(91, note)] : [] };
+      if (request.method === 'POST' && request.url === DISCUSSIONS_URL) {
+        note = String(bodyOf(request).body);
+        return { status: 201, body: discussion(91, note) };
+      }
+      if (request.method === 'POST' && request.url === DRAFTS_URL) {
+        note = String(bodyOf(request).note);
+        return { status: 201, body: { id: 81 } };
+      }
+      if (request.method === 'PUT') return { status: 204 };
+      return undefined;
+    });
+    const input = actionInput({ publicationPlan: mode === 'verdict' ? plan() : plan({ verdict: null }) });
+    const result = await (mode === 'single' ? publishGitlabMergeRequestReviewComment : publishGitlabMergeRequestReview)(input, transport.context);
+    const posts = transport.requests.filter(request => request.method === 'POST');
+    if (mode === 'missing' || mode === 'verdict') {
+      expect(result).toMatchObject({ kind: 'rejected', reason: 'head_advanced' });
+      expect(transport.claimCount()).toBe(0);
+      expect(posts).toEqual([]);
+    } else {
+      expect(result).toMatchObject({ kind: 'settled', publication: { entries: [{ outcome: { kind: 'published' } }] } });
+      expect(posts).toHaveLength(1);
+      expect(bodyOf(posts[0])).toMatchObject({ position: { base_sha: OBSERVED_BASE, head_sha: OBSERVED_HEAD,
+        start_sha: OBSERVED_START, new_line: 12 } });
+    }
+  });
+
   it('rejects a moved base before claiming', async () => {
     const transport = createTransport((request) => request.method === 'GET' && request.url === ITEM_URL
       ? { status: 200, body: mergeRequestBody({ diff_refs: { base_sha: 'd'.repeat(40), head_sha: OBSERVED_HEAD, start_sha: OBSERVED_START } }) }
@@ -821,6 +871,31 @@ describe('gitlab/merge-request/submit-review', () => {
     expect(moved).toMatchObject({ kind: 'rejected', reason: 'base_advanced' });
     expect(transport.claimCount()).toBe(0);
     expect(transport.requests).toHaveLength(1);
+  });
+
+  it('publishes a deleted line inline when the capture has the current base and head only', async () => {
+    let note = '';
+    const transport = createTransport((request) => {
+      if (request.url === ITEM_URL) return { status: 200, body: mergeRequestBody() };
+      if (request.url === DRAFTS_LIST_URL || request.url === NOTES_LIST_URL) return { status: 200, body: [] };
+      if (request.url === DISCUSSIONS_LIST_URL) return { status: 200, body: note ? [discussion(91, note)] : [] };
+      if (request.method === 'POST' && request.url === DRAFTS_URL) {
+        note = String(bodyOf(request).note);
+        return { status: 201, body: { id: 81 } };
+      }
+      if (request.method === 'PUT') return { status: 204 };
+      return undefined;
+    });
+    const entry = plan().entries[0]!;
+    const result = await publishGitlabMergeRequestReview(actionInput({ publicationPlan: plan({ verdict: null, entries: [{
+      ...entry, anchor: { ...entry.anchor, side: 'before' },
+      snapshot: { ...entry.snapshot, diffContext: { side: 'before', baseSha: OBSERVED_BASE, headSha: OBSERVED_HEAD } },
+    }] }) }), transport.context);
+
+    expect(result).toMatchObject({ kind: 'settled', publication: { entries: [{ outcome: { kind: 'published', externalRef: '91' } }] } });
+    expect(bodyOf(transport.requests.find(request => request.method === 'POST' && request.url === DRAFTS_URL)))
+      .toMatchObject({ position: { old_line: 12, base_sha: OBSERVED_BASE, head_sha: OBSERVED_HEAD, start_sha: OBSERVED_START } });
+    expect(transport.requests.some(request => request.url.startsWith(`${ITEM_URL}/versions`))).toBe(false);
   });
 
   it.each([
@@ -1048,6 +1123,86 @@ describe('gitlab/merge-request/submit-review', () => {
     ]);
   });
 
+  it.each(['pending', 'pending then missing', 'duplicate published', 'duplicate pending', 'unmarked'] as const)(
+    'reconciles a lost summary publish response with %s evidence', async (evidence) => {
+      let draft: { id: number; note: string } | undefined;
+      let published: { id: number; body: string }[] = [];
+      let loseResponse = true;
+      const transport = createStubGitlabTransport({ respond: (request) => {
+        if (request.url === ITEM_URL) return { status: 200, body: mergeRequestBody() };
+        if (request.url === NOTES_LIST_URL) return { status: 200, body: published };
+        if (request.url === DRAFTS_LIST_URL) {
+          const drafts = draft === undefined ? [] : evidence === 'duplicate pending'
+            ? [draft, { ...draft, id: 83 }]
+            : [evidence === 'unmarked' ? { ...draft, note: 'An unrelated draft.' } : draft];
+          return { status: 200, body: drafts };
+        }
+        if (request.method === 'POST' && request.url === DRAFTS_URL) {
+          draft = { id: 82, note: String(bodyOf(request).note) };
+          return { status: 201, body: { id: draft.id } };
+        }
+        if (request.method === 'PUT' && request.url === `${DRAFTS_URL}/82/publish`) {
+          if (loseResponse) {
+            loseResponse = false;
+            throw new Error('simulated publish response loss before effect');
+          }
+          if (draft === undefined) throw new Error('no pending draft to publish');
+          published.push({ id: 92, body: draft.note });
+          draft = undefined;
+          return { status: 204 };
+        }
+        return undefined;
+      } });
+      let disposition: 'dispatch' | 'reconcile' = 'dispatch';
+      let priorResult: unknown = null;
+      Object.assign(transport.context.services, { actions: { async execute() {
+        return {
+          disposition, dispatchToken: disposition === 'dispatch' ? 'dispatch-token-1' : null,
+          publicationPlanId: PLAN_ID, entries: [], verdict: { publicationCorrelationId: VERDICT_CORRELATION },
+          instructions: { entries: [], verdict: disposition }, priorResult,
+        };
+      } } });
+      const input = actionInput({ publicationPlan: plan({ entries: [], verdict: { kind: 'comment', body: 'Ready.' } }) });
+      const first = await publishGitlabMergeRequestReview(input, transport.context);
+      expect(first).toMatchObject({ kind: 'settled', publication: { verdict: { outcome: { kind: 'uncertain' } } } });
+      if (first.kind !== 'settled' || draft === undefined) throw new Error('Expected a pending summary');
+      disposition = 'reconcile';
+      priorResult = first.publication;
+      if (evidence === 'duplicate published') {
+        published = [{ id: 92, body: draft.note }, { id: 93, body: draft.note }];
+      }
+      const reopened = await publishGitlabMergeRequestReview(input, transport.context);
+      expect(reopened).toMatchObject({ kind: 'rejected', reason: 'preexisting_drafts' });
+      if (reopened.kind !== 'rejected') throw new Error('Expected acknowledgement request');
+      const retry = { ...input, acknowledgedPreexistingDraftIds: reopened.preexistingDraftIds };
+      const writes = () => transport.requests.filter(request => request.method !== 'GET').map(request => request.url);
+      const reconciled = await publishGitlabMergeRequestReview(retry, transport.context);
+      const hadPending = evidence === 'pending' || evidence === 'pending then missing';
+      expect(reconciled).toMatchObject({ kind: 'settled', publication: { verdict: { outcome: hadPending
+        ? { kind: 'failed', code: 'gitlab-publication-draft-pending' } : { kind: 'uncertain' } } } });
+      expect(writes()).toEqual([DRAFTS_URL, `${DRAFTS_URL}/82/publish`]);
+      if (!hadPending || reconciled.kind !== 'settled') return;
+
+      // The next explicit publish is admitted by Home after it records the failed settlement.
+      disposition = 'dispatch';
+      priorResult = reconciled.publication;
+      if (evidence === 'pending then missing') {
+        draft = undefined;
+        await expect(publishGitlabMergeRequestReview(retry, transport.context)).resolves.toMatchObject({
+          kind: 'settled', publication: { verdict: { outcome: { kind: 'uncertain' } } },
+        });
+        expect(writes()).toEqual([DRAFTS_URL, `${DRAFTS_URL}/82/publish`]);
+        return;
+      }
+
+      await expect(publishGitlabMergeRequestReview(retry, transport.context)).resolves.toMatchObject({
+        kind: 'settled', publication: { verdict: { outcome: { kind: 'published', externalRef: '92' } } },
+      });
+      expect(writes()).toEqual([DRAFTS_URL, `${DRAFTS_URL}/82/publish`, `${DRAFTS_URL}/82/publish`]);
+      expect(published).toHaveLength(1);
+    },
+  );
+
   it('publishes the verdict summary draft it already created instead of creating a second', async () => {
     let notesReads = 0;
     const transport = createStubGitlabTransport({
@@ -1220,6 +1375,7 @@ function installSingleClaim(
 
 describe('GitLab single-comment publication Actions', () => {
   it.each([
+    { title: 'publishes a deleted line when an exact capture omits the start SHA', side: 'before', line: 12, evidence: 'exact', published: true },
     { title: 'publishes a current added line with the current MR position', side: 'after', line: 12, evidence: 'matching', published: true },
     { title: 'publishes a first new-file line when the version proves it', side: 'after', line: 1, evidence: 'firstHeadLine', published: true },
     { title: 'refuses a first new-file line when the patch starts at zero', side: 'after', line: 1, evidence: 'zeroHeadStart', published: false },
@@ -1286,7 +1442,9 @@ describe('GitLab single-comment publication Actions', () => {
           anchor: { ...capture.anchor, line, side },
           snapshot: {
             ...capture.snapshot,
-            diffContext: { ...capture.snapshot.diffContext, baseSha: capturedBase, startSha: capturedStart, side },
+            diffContext: evidence === 'exact'
+              ? { baseSha: OBSERVED_BASE, headSha: OBSERVED_HEAD, side }
+              : { ...capture.snapshot.diffContext, baseSha: capturedBase, startSha: capturedStart, side },
           },
         }],
       }),
@@ -1294,7 +1452,7 @@ describe('GitLab single-comment publication Actions', () => {
 
     const writes = transport.requests.filter((request) => request.method !== 'GET');
     if (published) {
-      expect(result.kind === 'rejected' ? result.reason : result.kind, 'The verified added line must be admitted')
+      expect(result.kind === 'rejected' ? result.reason : result.kind, 'The verified line must be admitted')
         .toBe('settled');
       expect(result).toMatchObject({
         kind: 'settled',
@@ -1308,7 +1466,7 @@ describe('GitLab single-comment publication Actions', () => {
         position_type: 'text',
         old_path: 'src/index.ts',
         new_path: 'src/index.ts',
-        new_line: line,
+        [side === 'before' ? 'old_line' : 'new_line']: line,
       });
     } else {
       expect(result).toMatchObject(evidence === 'refused'

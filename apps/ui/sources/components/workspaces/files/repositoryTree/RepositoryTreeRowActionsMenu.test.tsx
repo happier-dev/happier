@@ -20,11 +20,11 @@ const { RepositoryTreeRowActionsMenu } = await import('./RepositoryTreeRowAction
 const { ActionListSection } = await import('@/components/ui/lists/ActionListSection');
 
 describe('canonical repository row menu', () => {
-    async function render(input: { kind: 'file' | 'directory'; downloadActionsEnabled: boolean; disableWriteActions?: boolean; fileMenuContext?: FileMenuContext;
+    async function render(input: { path?: string; kind: 'file' | 'directory'; downloadActionsEnabled: boolean; disableWriteActions?: boolean; fileMenuContext?: FileMenuContext;
         share?: import('./RepositoryTreeRowActionsMenu').RepositoryTreeRowShareTarget;
         folderCreation?: { newFolder: boolean; upload: boolean } }) {
         const selected: RepositoryTreeRowActionMenuItemId[] = [];
-        const screen = await renderScreen(<RepositoryTreeRowActionsMenu path="folder.ts" kind={input.kind}
+        const screen = await renderScreen(<RepositoryTreeRowActionsMenu path={input.path ?? "folder.ts"} kind={input.kind}
             downloadActionsEnabled={input.downloadActionsEnabled} disableWriteActions={input.disableWriteActions ?? false}
             fileMenuContext={input.fileMenuContext} share={input.share} folderCreation={input.folderCreation}
             control={{ open: true, onOpenChange: () => {}, triggerHidden: true }} onSelect={item => selected.push(item)} />);
@@ -45,17 +45,41 @@ describe('canonical repository row menu', () => {
         expect(discardAll).not.toHaveBeenCalled();
     });
 
-    it('keeps a managed folder out of the physical Machine Artifact publication flow', async () => {
+    it.each(['file', 'directory'] as const)('keeps a managed %s out of the physical Machine Artifact publication flow', async kind => {
         const scope = { serverId: 'home', machineId: 'controller', rootPath: '/repo' };
         const actionScope = { serverId: scope.serverId, accountId: 'owner' };
         const workspace = { v: 2, kind: 'managed', serverId: scope.serverId, workspaceId: 'checkout',
             managedId: 'guest', controller: { machineId: scope.machineId, installationId: 'installation' }, rootPath: scope.rootPath } as const;
-        const { screen: physical } = await render({ kind: 'directory', downloadActionsEnabled: false,
+        const { screen: physical } = await render({ kind, downloadActionsEnabled: false,
             share: { actionScope, workspaceScope: scope } });
-        const { screen: managed } = await render({ kind: 'directory', downloadActionsEnabled: false,
+        const { screen: managed } = await render({ kind, downloadActionsEnabled: false,
             share: { actionScope, workspaceScope: { ...scope, workspace } } });
         expect(physical.findByTestId('repository-tree-menuitem-saveAsArtifact')).toBeTruthy();
         expect(managed.findByTestId('repository-tree-menuitem-saveAsArtifact')).toBeNull();
+    });
+
+    it('keeps Copy path for a managed PDF when it has no export source', async () => {
+        const { Platform } = await import('react-native');
+        const priorPlatform = Platform.OS;
+        Platform.OS = 'android';
+        const scope = { serverId: 'home', machineId: 'controller', rootPath: '/repo' };
+        const workspace = { v: 2, kind: 'managed', serverId: scope.serverId, workspaceId: 'checkout',
+            managedId: 'guest', controller: { machineId: scope.machineId, installationId: 'installation' },
+            rootPath: scope.rootPath } as const;
+        try {
+            const { screen, selected } = await render({
+                path: 'report.pdf', kind: 'file', downloadActionsEnabled: false,
+                share: { actionScope: null, workspaceScope: { ...scope, workspace } },
+            });
+            try {
+                expect(screen.findByTestId('repository-tree-menuitem-copy-path')).toBeTruthy();
+                expect(screen.findByTestId('repository-tree-menuitem-download')).toBeNull();
+                expect(screen.findByTestId('repository-tree-menuitem-openInDefaultApp')).toBeNull();
+                expect(screen.findByTestId('repository-tree-menuitem-shareFile')).toBeNull();
+                await screen.pressByTestIdAsync('repository-tree-menuitem-copy-path');
+                expect(selected).toEqual(['repository-tree-menuitem-copy-path']);
+            } finally { await screen.unmount(); }
+        } finally { Platform.OS = priorPlatform; }
     });
 
     it('offers file and directory downloads by actual entry kind and dispatches the selected action', async () => {

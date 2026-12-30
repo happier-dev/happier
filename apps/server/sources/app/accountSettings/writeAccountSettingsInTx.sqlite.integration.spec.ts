@@ -1,5 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { mutateNotificationChannelCatalog } from "@/app/account/notifications/channelRows";
+import { setHomeSettings } from "@/app/home/settings/homeSettings";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -7,7 +9,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { eventRouter } from "@/app/events/eventRouter";
 import { deriveAccountRemoteAlertPolicyV1 } from "@happier-dev/protocol";
 import { prepareAccountSettingsReseal } from '@happier-dev/protocol/account/settings/accountSettingsReseal';
-import { decryptSecretValueForAccount, encryptSecretStringForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
+import { decryptSecretValueForAccount, deriveSettingsSecretsKeySetV1, encryptSecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 
@@ -43,6 +45,7 @@ describe("writeAccountSettingsInTx (SQLite integration)", () => {
         await harness.resetDbTables([
             () => db.accountChange.deleteMany(),
             () => db.accountSettingsSnapshot.deleteMany(),
+            () => db.homeSettings.deleteMany(),
             () => db.account.deleteMany(),
         ]);
     });
@@ -86,9 +89,8 @@ describe("writeAccountSettingsInTx (SQLite integration)", () => {
         const switchedAt = new Date('2026-12-05T21:40:00Z');
         const policy = { material, randomBytes,
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: switchedAt.getTime() }) };
-        const nested = { _isSecretValue: true as const, encryptedValue: encryptSecretStringForAccount('stored secret', { material, randomBytes,
-            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-        }) };
+        const nested = { _isSecretValue: true as const,
+            encryptedValue: encryptSecretStringV1('stored secret', deriveSettingsSecretsKeySetV1(material).writeKey, randomBytes) };
         const original = sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material, randomBytes,
             payload: { retained: { extension: [['settings value']] }, nested } });
         const account = await db.account.create({ data: {
@@ -142,6 +144,42 @@ describe("writeAccountSettingsInTx (SQLite integration)", () => {
         expect(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toMatchObject({
             settingsVersion: 3, remoteAlertPolicy: null,
         });
+    });
+
+    it("prunes Settings saved by a paired notification channel write using the live Home history limit", async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: "none" });
+        delete process.env.HAPPIER_ACCOUNT_SETTINGS_HISTORY_LIMIT;
+        const account = await db.account.create({
+            data: { encryptionMode: "plain", homeRole: "owner", status: "active" },
+        });
+        const setLimit = (expectedRevision: number, limit: number) => setHomeSettings({
+            actorAccountId: account.id,
+            write: { expectedRevision, values: { HAPPIER_ACCOUNT_SETTINGS_HISTORY_LIMIT: limit } },
+        });
+        const save = (expectedVersion: number, preferredLanguage: string) => inTx(tx => writeAccountSettingsInTx({
+            tx,
+            accountId: account.id,
+            expectedVersion,
+            next: { kind: "v2", content: { t: "plain", v: { preferredLanguage } } },
+        }));
+        await expect(setLimit(0, 4)).resolves.toMatchObject({ status: "applied" });
+        await expect(save(0, "en")).resolves.toMatchObject({ status: "success", version: 1 });
+        await expect(save(1, "de")).resolves.toMatchObject({ status: "success", version: 2 });
+        await expect(setLimit(1, 2)).resolves.toMatchObject({ status: "applied" });
+        await expect(mutateNotificationChannelCatalog({
+            accountId: account.id,
+            expectedRevision: "absent",
+            sourceSettingsVersion: 2,
+            content: { t: "plain", v: { v: 1, channels: [] } },
+            savedSecretRevisions: [],
+            settingsMutation: { expectedSettingsVersion: 2, content: { t: "plain", v: { preferredLanguage: "fr" } } },
+        })).resolves.toMatchObject({ status: "updated", settingsVersion: 3 });
+
+        expect(await db.accountSettingsSnapshot.findMany({
+            where: { accountId: account.id },
+            select: { version: true },
+            orderBy: { version: "desc" },
+        })).toEqual([{ version: 3 }, { version: 2 }]);
     });
 
     it("commits the Settings CAS, history, change cursor, and publications together", async () => {

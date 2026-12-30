@@ -92,6 +92,17 @@ function defaultAgentDir(product: SessionFileStoreProductDescriptorV1, homeDir?:
   return join(expandHomePath('~', homeDir), ...product.defaultAgentDirSegments);
 }
 
+function settingsFilePaths(params: Readonly<{
+  product: SessionFileStoreProductDescriptorV1;
+  agentDir: string;
+  cwd?: string;
+}>): readonly string[] {
+  return [
+    ...(params.cwd ? [join(params.cwd, params.product.configDirName, 'settings.json')] : []),
+    join(params.agentDir, 'settings.json'),
+  ];
+}
+
 async function readSettingsSessionDir(params: Readonly<{
   product: SessionFileStoreProductDescriptorV1;
   agentDir: string;
@@ -99,17 +110,13 @@ async function readSettingsSessionDir(params: Readonly<{
   cwd?: string;
 }>): Promise<string | null> {
   if (!params.product.readsSettingsSessionDir) return null;
-  const files = [
-    join(params.agentDir, 'settings.json'),
-    ...(params.cwd ? [join(params.cwd, params.product.configDirName, 'settings.json')] : []),
-  ];
-  for (const filePath of files) {
+  for (const filePath of settingsFilePaths(params)) {
     try {
       const parsed = JSON.parse(await readFile(filePath, 'utf8')) as unknown;
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
       const sessionDir = readNonEmpty((parsed as Record<string, unknown>).sessionDir);
       if (!sessionDir) continue;
-      return resolveConfiguredSessionDir(sessionDir, { homeDir: params.homeDir, cwd: params.cwd, relativeTo: filePath });
+      return resolveConfiguredSessionDir(sessionDir, params);
     } catch {
       // Invalid or missing settings do not make discovery fail.
     }
@@ -124,17 +131,13 @@ function readSettingsSessionDirSync(params: Readonly<{
   cwd?: string;
 }>): string | null {
   if (!params.product.readsSettingsSessionDir) return null;
-  const files = [
-    join(params.agentDir, 'settings.json'),
-    ...(params.cwd ? [join(params.cwd, params.product.configDirName, 'settings.json')] : []),
-  ];
-  for (const filePath of files) {
+  for (const filePath of settingsFilePaths(params)) {
     try {
       const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as unknown;
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
       const sessionDir = readNonEmpty((parsed as Record<string, unknown>).sessionDir);
       if (!sessionDir) continue;
-      return resolveConfiguredSessionDir(sessionDir, { homeDir: params.homeDir, cwd: params.cwd, relativeTo: filePath });
+      return resolveConfiguredSessionDir(sessionDir, params);
     } catch {
       // Invalid or missing settings do not make discovery fail.
     }
@@ -162,18 +165,15 @@ export async function resolveSessionFileStoreDirs(
   }
 
   const envAgentDir = readNonEmpty(env[input.product.agentDirEnvVar]);
-  if (envAgentDir) {
-    const agentDir = await canonicalizePath(resolveConfiguredPath(envAgentDir, input));
-    return { agentDir, sessionsRoot: join(agentDir, 'sessions'), resolvedFrom: 'agentDirEnv' };
-  }
-
-  const defaultDir = await canonicalizePath(defaultAgentDir(input.product, input.homeDir));
+  const agentDir = await canonicalizePath(envAgentDir
+    ? resolveConfiguredPath(envAgentDir, input)
+    : defaultAgentDir(input.product, input.homeDir));
   const legacySessionDir = input.product.legacySessionDirEnvVars
     .map((envVar) => readNonEmpty(env[envVar]))
     .find((value): value is string => value != null);
   if (legacySessionDir) {
     return {
-      agentDir: defaultDir,
+      agentDir,
       sessionsRoot: await canonicalizePath(resolveConfiguredSessionDir(legacySessionDir, input)),
       resolvedFrom: 'legacySessionDirEnv',
     };
@@ -181,19 +181,23 @@ export async function resolveSessionFileStoreDirs(
 
   const settingsSessionDir = await readSettingsSessionDir({
     product: input.product,
-    agentDir: defaultDir,
+    agentDir,
     homeDir: input.homeDir,
     cwd: input.cwd,
   });
   if (settingsSessionDir) {
     return {
-      agentDir: defaultDir,
+      agentDir,
       sessionsRoot: await canonicalizePath(settingsSessionDir),
       resolvedFrom: 'settingsSessionDir',
     };
   }
 
-  return { agentDir: defaultDir, sessionsRoot: join(defaultDir, 'sessions'), resolvedFrom: 'productDefault' };
+  return {
+    agentDir,
+    sessionsRoot: join(agentDir, 'sessions'),
+    resolvedFrom: envAgentDir ? 'agentDirEnv' : 'productDefault',
+  };
 }
 
 export function resolveSessionFileStoreDirsSync(
@@ -207,18 +211,15 @@ export function resolveSessionFileStoreDirsSync(
   }
 
   const envAgentDir = readNonEmpty(env[input.product.agentDirEnvVar]);
-  if (envAgentDir) {
-    const agentDir = canonicalizePathSync(resolveConfiguredPath(envAgentDir, input));
-    return { agentDir, sessionsRoot: join(agentDir, 'sessions'), resolvedFrom: 'agentDirEnv' };
-  }
-
-  const defaultDir = canonicalizePathSync(defaultAgentDir(input.product, input.homeDir));
+  const agentDir = canonicalizePathSync(envAgentDir
+    ? resolveConfiguredPath(envAgentDir, input)
+    : defaultAgentDir(input.product, input.homeDir));
   const legacySessionDir = input.product.legacySessionDirEnvVars
     .map((envVar) => readNonEmpty(env[envVar]))
     .find((value): value is string => value != null);
   if (legacySessionDir) {
     return {
-      agentDir: defaultDir,
+      agentDir,
       sessionsRoot: canonicalizePathSync(resolveConfiguredSessionDir(legacySessionDir, input)),
       resolvedFrom: 'legacySessionDirEnv',
     };
@@ -226,19 +227,23 @@ export function resolveSessionFileStoreDirsSync(
 
   const settingsSessionDir = readSettingsSessionDirSync({
     product: input.product,
-    agentDir: defaultDir,
+    agentDir,
     homeDir: input.homeDir,
     cwd: input.cwd,
   });
   if (settingsSessionDir) {
     return {
-      agentDir: defaultDir,
+      agentDir,
       sessionsRoot: canonicalizePathSync(settingsSessionDir),
       resolvedFrom: 'settingsSessionDir',
     };
   }
 
-  return { agentDir: defaultDir, sessionsRoot: join(defaultDir, 'sessions'), resolvedFrom: 'productDefault' };
+  return {
+    agentDir,
+    sessionsRoot: join(agentDir, 'sessions'),
+    resolvedFrom: envAgentDir ? 'agentDirEnv' : 'productDefault',
+  };
 }
 
 export async function listSessionFileStoreRoots(

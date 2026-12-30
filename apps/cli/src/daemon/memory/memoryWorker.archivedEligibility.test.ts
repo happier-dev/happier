@@ -11,7 +11,7 @@ import type { Credentials } from '@/persistence';
 await import('@/api/api');
 await import('./testkit/startMemoryWorker');
 
-type SessionsPageArgs = Readonly<{ activeOnly?: boolean; archivedOnly?: boolean; cursor?: string; limit?: number }>;
+type SessionsPageArgs = Readonly<{ activeOnly?: boolean; archivedOnly?: boolean; includePinned?: boolean; cursor?: string; limit?: number }>;
 
 const CREDENTIALS: Credentials = {
   token: 't',
@@ -209,6 +209,30 @@ describe('memoryWorker archived eligibility and derived-index removal', () => {
     worker.stop();
   });
 
+  it.each(['last_30_days', 'new_only'] as const)('reaches the next eligible page despite old pins under %s', async backfillPolicy => {
+    const now = Date.now();
+    const first = sessionRow('eligible-first', { createdAt: now - 1_000, meaningfulActivityAt: now - 1_000 });
+    const second = sessionRow('eligible-second', { createdAt: now - 2_000, meaningfulActivityAt: now - 2_000 });
+    const old = sessionRow('old-pin', { meaningfulActivityAt: 1_000 });
+    mockSessionsHttp(({ archivedOnly, cursor, includePinned }) => {
+      if (archivedOnly) return { sessions: [], nextCursor: null, hasNext: false };
+      if (cursor === 'next') return { sessions: [second], nextCursor: null, hasNext: false };
+      // Home prepends pins in pin order, dedupes the ordinary rows and retains
+      // the ordinary cursor. For New only, the first ordinary row is itself pinned.
+      const sessions = includePinned === false ? [first] : backfillPolicy === 'new_only' ? [first, old] : [old, first];
+      return { sessions, nextCursor: 'next', hasNext: true };
+    });
+    const worker = await startWorker({
+      backfillPolicy, enabledAtMs: now - 3_000, worker: { sessionListPageLimit: 1 },
+    });
+
+    await worker.ensureUpToDate();
+
+    expect(worker.getWorkerStatus().sessionProgress?.map(row => row.sessionId)).toEqual(
+      expect.arrayContaining(['eligible-first', 'eligible-second']),
+    );
+  });
+
   it('reports a background indexing failure instead of remaining indexing', async () => {
     vi.useFakeTimers();
     mockDaemonProcess();
@@ -346,28 +370,80 @@ describe('memoryWorker archived eligibility and derived-index removal', () => {
     worker.stop();
   });
 
-  it('keeps archive exclusion pending and rethrows when a live archive purge fails', async () => {
-    mockSessionsHttp(() => ({ sessions: [], nextCursor: null, hasNext: false }));
-    const worker = await startWorker({ includeArchivedSessions: false });
+  it('keeps a failed live archive hidden while other memory work continues', async () => {
+    let reportArchive = false;
+    mockSessionsHttp(({ archivedOnly }) => ({
+      sessions: archivedOnly && reportArchive ? [sessionRow('archive-purge-failure', { archivedAt: 9_000 })] : [],
+      nextCursor: null,
+      hasNext: false,
+    }));
+    const worker = await startWorker({ indexMode: 'deep', includeArchivedSessions: false, embeddings: { mode: 'disabled' } });
     const tier1DbPath = worker.getTier1DbPath()!;
-    await seedIndexedSession(tier1DbPath, 'archive-purge-failure');
-    // Fail the real persistent database boundary, keeping purge/admission
-    // logic real and ensuring this Session actually has something to remove.
+    const { openDeepIndexDb } = await import('./deepIndex/deepIndexDb');
+    const deep = openDeepIndexDb({ dbPath: worker.getDeepDbPath()! });
+    try {
+      for (const sessionId of ['archive-purge-failure', 'later-deleted', 'kept']) {
+        await seedIndexedSession(tier1DbPath, sessionId);
+        deep.insertChunk({
+          sessionId, seqFrom: 1, seqTo: 1, createdAtFromMs: 1, createdAtToMs: 1, text: 'transcript about migrations',
+        });
+      }
+    } finally { deep.close(); }
+
+    const { RpcHandlerManager } = await import('@/api/rpc/RpcHandlerManager');
+    const { registerMachineMemoryRpcHandlers } = await import('@/api/machine/rpcHandlers.memory');
+    const { RPC_METHODS } = await import('@happier-dev/protocol/rpc/methods');
+    const { readMemorySettingsFromDisk } = await import('@/settings/memorySettings');
+    const manager = new RpcHandlerManager({ scopePrefix: 'machine_1', encryptionMode: 'plain' });
+    registerMachineMemoryRpcHandlers({ rpcHandlerManager: manager, memoryWorker: worker });
+    const expectSearch = async (sessionIds: string[]) => {
+      for (const mode of ['hints', 'deep'] as const) {
+        const result = await manager.invokeLocal(RPC_METHODS.DAEMON_MEMORY_SEARCH, {
+          v: 1, query: 'migrations', mode, scope: { type: 'global' },
+        });
+        expect(result).toMatchObject({ ok: true, hits: expect.arrayContaining(
+          sessionIds.map(sessionId => expect.objectContaining({ sessionId })),
+        ) });
+        expect(result).toHaveProperty('hits.length', sessionIds.length);
+      }
+    };
+    await expectSearch(['archive-purge-failure', 'later-deleted', 'kept']);
+
     const { openProtectedSqliteDatabaseSync } = await import('../persistence/sqliteSync');
     const db = openProtectedSqliteDatabaseSync(tier1DbPath);
     try {
       db.exec(`CREATE TRIGGER reject_archive_purge BEFORE DELETE ON summary_shards
         WHEN OLD.sessionId = 'archive-purge-failure'
         BEGIN SELECT RAISE(ABORT, 'archive_purge_failed'); END;`);
+      await expect(worker.applySessionArchivedState({
+        sessionId: 'archive-purge-failure',
+        archived: true,
+      })).rejects.toThrow('archive_purge_failed');
+      db.exec('DROP TRIGGER reject_archive_purge');
     } finally { db.close(); }
-
-    await expect(worker.applySessionArchivedState({
-      sessionId: 'archive-purge-failure',
-      archived: true,
-    })).rejects.toThrow('archive_purge_failed');
 
     expect(worker.getSettings().includeArchivedSessions).toBe(true);
     expect(await listIndexedSessionIds(tier1DbPath)).toContain('archive-purge-failure');
+    await expectSearch(['later-deleted', 'kept']);
+
+    const saved = await readMemorySettingsFromDisk();
+    await expect(manager.invokeLocal(RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET, saved)).resolves.toEqual(saved);
+    await worker.waitForReady();
+
+    await worker.removeSessions(['later-deleted']);
+    expect(worker.listIndexedSessionIds()).not.toContain('later-deleted');
+    expect(await listIndexedSessionIds(tier1DbPath)).toContain('archive-purge-failure');
+    await expectSearch(['kept']);
+
+    // Taken out of the archive again, its still indexed content is findable at once.
+    await worker.applySessionArchivedState({ sessionId: 'archive-purge-failure', archived: false });
+    await expectSearch(['archive-purge-failure', 'kept']);
+
+    reportArchive = true;
+    await worker.reloadSettings();
+    expect(worker.getSettings().includeArchivedSessions).toBe(false);
+    expect(worker.listIndexedSessionIds()).not.toContain('archive-purge-failure');
+    await expectSearch(['kept']);
   });
 
   it('retains a session that becomes archived while archived eligibility is on', async () => {
@@ -587,6 +663,25 @@ describe('memoryWorker archived eligibility and derived-index removal', () => {
       try { await worker?.stop(); }
       finally { Reflect.set(configuration, 'isDaemonProcess', previousDaemonProcess); }
     }
+  });
+
+  it('qualifies the cold retained index with active inventory alone when archives are off', async () => {
+    const { calls } = mockSessionsHttp(({ archivedOnly, cursor }) => archivedOnly
+      ? { sessions: [], nextCursor: cursor ? null : 'archive-page-2', hasNext: !cursor }
+      : { sessions: [sessionRow('cold-active', { archivedAt: null })], nextCursor: null, hasNext: false });
+    const settings = { includeArchivedSessions: false };
+    const first = await startWorker(settings);
+    const tier1Path = first.getTier1DbPath()!;
+    await seedIndexedSession(tier1Path, 'cold-active');
+    await seedIndexedSession(tier1Path, 'cold-archived');
+    await first.stop();
+    calls.length = 0;
+
+    const reopened = await startWorker(settings);
+    expect(reopened.getSettings().includeArchivedSessions).toBe(false);
+    expect(await searchIndexedSessionIds(tier1Path)).toEqual(['cold-active']);
+    expect(calls.some(call => call.archivedOnly !== true)).toBe(true);
+    expect(calls.filter(call => call.archivedOnly === true)).toEqual([]);
   });
 
   it('removes archived retained Sessions during access reconciliation when archive indexing is disabled', async () => {

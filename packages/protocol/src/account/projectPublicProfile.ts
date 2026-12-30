@@ -6,11 +6,11 @@ import { PublicProfileViewV1Schema, PublicProfileContextV1Schema, type PublicPro
   type PublicProfileLocalPreviewViewV1 } from './publicProfilePublication.js';
 import { PublicProfileLayoutV1Schema, type PublicProfileLayoutV1, type WidgetPublicSnapshotDocumentV1 } from '../widgets/widgetPublicSnapshotV1.js';
 import { zodSchemaToJsonSchemaObject, type JsonSchemaObject } from '../actions/actionInputJsonSchema.js';
-import { freezePluginDeclarativeDataNodeV1, isPluginDeclarativeDataNodeV1, validatePluginDeclarativeDataNodeFieldTypesV1, type PluginDeclarativeDataNodeV1,
+import { excludePluginDeclarativeDataFieldsV1, freezePluginDeclarativeDataNodeV1, isPluginDeclarativeDataNodeV1, readPluginDeclarativeDataFieldsV1, validatePluginDeclarativeDataNodeFieldTypesV1, type PluginDeclarativeDataNodeV1,
   type PluginDeclarativeDataFieldV1 } from '../plugins/contributions/ui/declarativeDataV1.js';
 import type { PluginDeclarativeNodeV2 } from '../plugins/contributions/ui/v2.js';
 import type { BuiltinUsagePublicPresentationV1 } from '../widgets/builtinWidgetDescriptorV1.js';
-import type { UsageRelativePeriod } from '../inputs/usageQuery.js';
+import type { UsageQuery, UsageRelativePeriod } from '../inputs/usageQuery.js';
 import { isUnattributedUsageAgentId } from '../usage/usageFormatting.js';
 
 /** Which consent field discloses each public fact: the one map projection, figure eyes and demand read. */
@@ -28,10 +28,15 @@ function enabled(policy: PublicProfilePolicyV1, field: PublicProfileField): bool
 /** Source demand follows the same admitted fields as the public disclosure mask. */
 export function resolvePublicProfileUsageDemand(policy: PublicProfilePolicyV1) {
   const selected = (...fields: PublicProfileField[]) => fields.some(field => enabled(policy, field));
+  const calendar = selected('activeDays', 'currentStreak', 'bestStreak', 'calendar', 'agentActiveDays');
+  const weekdayHour = selected('punch', 'dayNightActivity');
+  const activityResolution: UsageQuery['activityResolution'] = calendar && weekdayHour ? 'both'
+    : calendar ? 'calendar' : weekdayHour ? 'weekdayHour' : undefined;
   return {
     includeComparison: false,
     includeAccounting: selected(...Object.values(PUBLIC_PROFILE_FACT_FIELDS_V1)),
-    includeActivity: selected('activeDays', 'currentStreak', 'bestStreak', 'calendar', 'punch', 'agentActiveDays'),
+    includeActivity: activityResolution !== undefined,
+    activityResolution,
     includeSessionEvidence: selected('agentTime', 'peakParallel', 'weeklyPeakParallel', 'sessionDurations', 'dayNightActivity'),
     includeWorkEvidence: selected('mergedPrs'),
     includeQuota: false,
@@ -87,21 +92,27 @@ function projectAdmittedSnapshot(snapshot: PublicProfileSnapshotV1, policy: Publ
   const { lenses: _lenses, ...rest } = snapshot;
   return { ...rest, facts: projectFacts(snapshot.facts, policy),
     fieldCoverage: Object.fromEntries(Object.entries(snapshot.fieldCoverage).filter(([field]) => enabled(policy, field as PublicProfileField))),
-    ...(enabled(policy, 'sourceSplit') && snapshot.lenses ? { lenses: snapshot.lenses.map(lens => ({ ...lens, facts: projectFacts(lens.facts, policy) })) } : {}),
+    ...(enabled(policy, 'sourceSplit') && snapshot.lenses ? { lenses: snapshot.lenses.map(({ facts, ...lens }) => {
+      // Hourly activity is recorded for all sources together, so it says nothing about one of them.
+      const { dayNightActivity: _dayNightActivity, ...sourceFacts } = facts;
+      return { ...lens, facts: projectFacts(sourceFacts, policy) };
+    }) } : {}),
   };
 }
 export function projectPublicProfileMetadata(input: PublicProfileMetadataV1, policy: PublicProfilePolicyV1): PublicProfileMetadataV1 {
   const metadata = PublicProfileMetadataV1Schema.parse(input);
   return Object.fromEntries(Object.entries(metadata).filter(([field]) => enabled(policy, field as PublicProfileField)));
 }
-export function projectPublicProfileIdentity(input: PublicProfileIdentityV1, policy: PublicProfilePolicyV1): PublicProfileIdentityV1 {
+export function projectPublicProfileIdentity(input: PublicProfileIdentityV1, policy: PublicProfilePolicyV1,
+  selection?: PublicProfileMetadataV1['avatar']): PublicProfileIdentityV1 {
   const identity = PublicProfileIdentityV1Schema.parse(input);
-  const avatarEnabled = enabled(policy, 'avatar');
-  return { ...(enabled(policy, 'name') && identity.name !== undefined ? { name: identity.name } : {}),
+  const projected: PublicProfileIdentityV1 = { ...(enabled(policy, 'name') && identity.name !== undefined ? { name: identity.name } : {}),
     ...(enabled(policy, 'since') && identity.sinceMs !== undefined ? { sinceMs: identity.sinceMs } : {}),
-    ...(enabled(policy, 'supporter') && identity.supporter !== undefined ? { supporter: identity.supporter } : {}),
-    ...(avatarEnabled && identity.avatarUrl !== undefined ? { avatarUrl: identity.avatarUrl } : {}),
-    ...(avatarEnabled && identity.avatar !== undefined ? { avatar: identity.avatar } : {}) };
+    ...(enabled(policy, 'supporter') && identity.supporter !== undefined ? { supporter: identity.supporter } : {}) };
+  if (!enabled(policy, 'avatar')) return projected;
+  if (selection?.kind === 'planet') return { ...projected, avatar: { kind: 'planet' } };
+  if (identity.avatarUrl !== undefined) return { ...projected, avatarUrl: identity.avatarUrl };
+  return identity.avatar ? { ...projected, avatar: identity.avatar } : projected;
 }
 
 function record(value: unknown): JsonSchemaObject | undefined {
@@ -181,9 +192,7 @@ function assertField(field: PluginDeclarativeDataFieldV1, prefix: readonly strin
   if (!schema || schema.type !== field.type && !(schema.type === 'integer' && field.type === 'number')) throw new Error('public_profile_binding_invalid');
 }
 function fields(node: PluginDeclarativeDataNodeV1): readonly PluginDeclarativeDataFieldV1[] {
-  return node.kind === 'metric' ? [node.value, ...(node.comparison ? [node.comparison.value] : [])]
-    : node.kind === 'chart' ? [node.x, ...('y' in node ? [node.y] : [node.series, node.value])]
-    : [...node.columns.map(column => column.field), ...(node.mark ? [node.mark.field] : [])];
+  return node.kind === 'chart' && 'y' in node ? [node.x, node.y] : readPluginDeclarativeDataFieldsV1(node);
 }
 /** Symbolic dependencies need only the layout, never a counterfactual snapshot or model rebuild. */
 export function resolvePublicProfileFieldDependencies(input: PublicProfileLayoutV1): ReadonlyMap<string, ReadonlySet<PublicProfileField>> {
@@ -246,6 +255,10 @@ function compileNode(node: PluginDeclarativeNodeV2, view: Readonly<{ snapshot: P
       if (!allowed(node.value)) return null;
       const { comparison, ...rest } = node;
       selected = { ...rest, ...(comparison && allowed(comparison.value) ? { comparison } : {}) };
+    } else if (node.kind === 'countedGroups') {
+      const groups = excludePluginDeclarativeDataFieldsV1(node, field => !allowed(field));
+      if (!groups) return null;
+      selected = groups;
     } else if (fields(node).some(field => !allowed(field))) return null;
     try { return freezePluginDeclarativeDataNodeV1({ ...selected, data: { kind: 'value', value: view } }, view); }
     catch { return null; }
@@ -273,8 +286,14 @@ export function createPublicProfileProjector(input: PublicProfileSnapshotV1): Pu
       const context = PublicProfileContextV1Schema.parse(input.context);
       if (!context.handle) return null;
       const policy = PublicProfilePolicyV1Schema.parse(input.policy);
-      const safe = { snapshot: projectAdmittedSnapshot(snapshot, policy), metadata: projectPublicProfileMetadata(input.metadata, policy),
-        identity: projectPublicProfileIdentity(context.identity, policy), handle: context.handle };
+      const metadata = projectPublicProfileMetadata(input.metadata, policy);
+      if (metadata.projects) {
+        // The owner edition retains one link per selector, including aliases.
+        const links = new Map(metadata.projects.map(link => [JSON.stringify(link), link]));
+        metadata.projects = [...links.values()];
+      }
+      const safe = { snapshot: projectAdmittedSnapshot(snapshot, policy), metadata,
+        identity: projectPublicProfileIdentity(context.identity, policy, metadata.avatar), handle: context.handle };
       return { view: { v: 1, ...safe, ...(input.relativePeriod === undefined ? {} : { relativePeriod: input.relativePeriod }),
         indexable: policy.indexable, state: 'published', service: context.service, urls: context.urls },
         projectLayout: input => projectAdmittedLayout(validatePublicProfileLayout(input), safe, policy) };

@@ -1,3 +1,8 @@
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeStoredCredentials } from '@/persistence';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
+import { sealSessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,12 +14,13 @@ import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/i
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SessionInputMachineTargetV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createCompactSessionListQueryResponseFixture, createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createRequesterSessionCredentialCustody, createRequesterSessionRuntimeContextResolver, resolveRequesterSessionBootstrap,
   resolveRequesterSessionBootstrapFromCustody,
-  listRequesterSessionCredentialBindings, type RequesterSessionMachineAdmissionBoundary } from '../sessionEncryption/requesterSessionCredentials';
+  listRequesterSessionCredentialBindings, readRequesterSessionExecutionCustodyForHost, type RequesterSessionRuntimeContext, type RequesterSessionMachineAdmissionBoundary } from '../sessionEncryption/requesterSessionCredentials';
 import { activateRequesterPendingSession, readRequesterPendingSessionActivation, settleRequesterPendingSessionPreparationRefusal } from './pendingSessionActivationRecovery';
+import type { PendingSessionActivationInput } from './pendingSessionActivationRecovery';
 import { activatePendingInactiveSession } from './activatePendingInactiveSession';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
@@ -136,7 +142,7 @@ describe('requester pending reconnect through protected custody and the Home net
     const resolveCurrentMachineExecutionOriginContext = createCurrentMachineExecutionOriginContextResolver({ serverUrl: origin,
       resolveCurrentMachineId: () => boundary.machineId });
     const recovery = { sessionId: target.sessionId, bootstrap, resolveCurrentMachineExecutionOriginContext };
-    expect(await readRequesterPendingSessionActivation(recovery)).toEqual({
+    expect(await readRequesterPendingSessionActivation(recovery)).toMatchObject({
       sessionId: target.sessionId, target, requestId: 'input-1', requestedAt: 12, pendingVersion: 9, source: 'scan',
     });
     const spawned: SpawnSessionOptions[] = [];
@@ -154,9 +160,9 @@ describe('requester pending reconnect through protected custody and the Home net
     const createResolveRuntime = (machineAdmissionBoundary = boundary) => createRequesterSessionRuntimeContextResolver({ trackedSessions: new Map(),
       // A refused cold preparation must never reach runtime/process construction.
       getCreateRuntime: () => async () => { throw new Error('Refused preparation must not construct a runtime'); },
-      onRecoveryRefused: refusal => {
+      onRecoveryRefused: async refusal => {
         defaultRefusedSessions.push(refusal.sessionId);
-        return settleRequesterPendingSessionPreparationRefusal({ refusal,
+        await settleRequesterPendingSessionPreparationRefusal({ refusal,
           onActivationRejected: async event => { defaultRejected.push(event); } });
       },
       recoverBootstrap: input => resolveRequesterSessionBootstrapFromCustody({ happyHomeDir: directory!,
@@ -393,5 +399,247 @@ describe('requester pending reconnect through protected custody and the Home net
     expect(spawned).toHaveLength(2);
     expect(reads.filter(read => !read.path.endsWith('/admission/verify')).every(read => read.bearer === 'Bearer bob-private')).toBe(true);
     expect(reads.filter(read => read.path.endsWith('/admission/verify')).every(read => read.bearer === 'Bearer alice-daemon')).toBe(true);
+  });
+});
+
+describe('first catalogue Bot prompt on the requester’s own computer', () => {
+  it.each([
+    { name: 'durable hint uses the admitted sign-in', source: 'changes', retained: false },
+    { name: 'durable hint uses the retained requester sign-in', source: 'changes', retained: true },
+    { name: 'reconnect uses the admitted sign-in', source: 'reconnect', retained: false },
+    { name: 'durable hint starts an own Session with an ended handover', source: 'changes', retained: false, ended: true },
+    { name: 'reconnect starts an own Session with an ended handover', source: 'reconnect', retained: false, ended: true },
+    { name: 'runner exit starts an own Session with an ended handover', source: 'exit', retained: false, ended: true },
+    { name: 'runner exit starts an own Session with an ended retained sign-in', source: 'exit', retained: true, ended: true },
+    { name: 'runner exit leaves another Account’s Session waiting after sign-out', source: 'exit', retained: false, ended: true, otherAccount: true },
+    { name: 'durable hint retries when the handover lookup is unavailable', source: 'changes', retained: false, lookupUnavailable: true },
+  ] satisfies ReadonlyArray<{
+    name: string;
+    source: 'changes' | 'reconnect' | 'exit';
+    retained: boolean;
+    ended?: boolean;
+    otherAccount?: boolean;
+    lookupUnavailable?: boolean;
+  }>)('$name', async ({ source, retained, ended, otherAccount, lookupUnavailable }) => {
+    directory = await mkdtemp(join(tmpdir(), 'catalogue-bot-pending-'));
+    const happyHomeDir = directory;
+    const installation = await readOrCreateInstallationIdentity();
+    const accountId = otherAccount ? 'alice' : attribution.accountId;
+    const catalogueAttribution = { ...attribution, accountId, installationId: installation.installationId };
+    const catalogueTarget = { ...target, accountId, installationId: installation.installationId };
+    const installed = decodeStoredCredentials({ token: 'e30.eyJzdWIiOiJib2IifQ.installed' })!;
+    const requester = decodeStoredCredentials({
+      token: otherAccount ? 'e30.eyJzdWIiOiJhbGljZSJ9.requester' : 'e30.eyJzdWIiOiJib2IifQ.requester',
+    })!;
+    const scope = { happyHomeDir, sessionId: catalogueTarget.sessionId, attribution: catalogueAttribution, homeServerIdentityId: catalogueTarget.homeId };
+    const persistRequester = () => createRequesterSessionCredentialCustody({ ...scope, credentials: requester });
+    if (retained) await persistRequester();
+    const sealed = sealSessionRequesterBootstrapRpcRequestV1({ installationId: catalogueAttribution.installationId,
+      ...await readOwnInstallationRecipient(installation), randomBytes: tweetnacl.randomBytes,
+      request: { kind: 'requester_session_bootstrap_v1',
+        input: { executionTarget: { serverId: catalogueAttribution.serverId, machineId: catalogueAttribution.machineId },
+          directory: { kind: 'path', path: happyHomeDir },
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+        requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token: requester.token },
+          sessionId: catalogueTarget.sessionId, sessionCreationDisposition: 'created' } } });
+    const descriptor = { target: catalogueTarget, requestId: 'input-1', requesterBootstrap: sealed.requesterBootstrap };
+    const authorization = { status: 'waiting' as const, requestId: 'input-1', requestedAt: 12 };
+    const row = { ...createSessionNotificationContextFixture(catalogueTarget.sessionId), active: false, encryptionMode: 'plain' as const,
+      pendingActivationAuthorization: authorization, pendingCount: 1, pendingVersion: 9,
+      metadata: JSON.stringify({ machineId: catalogueAttribution.machineId, path: happyHomeDir, flavor: 'codex',
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' } }) };
+    app = fastify();
+    let settlementAttempts = 0;
+    let installedDetailReads = 0;
+    const measureRequesterHandoff = source === 'changes' && retained && !ended;
+    const requesterActivationReads: string[] = [];
+    const finalSessionRead = createDeferred<void>();
+    const releaseFinalSessionRead = createDeferred<void>();
+    app.addHook('onRequest', async (request, reply) => {
+      const sessionPath = '/v2/sessions/bob-session';
+      const path = request.url.split('?')[0];
+      if (path === sessionPath && request.headers.authorization === `Bearer ${installed.token}`) {
+        installedDetailReads += 1;
+        if (otherAccount) return reply.code(404).send({ error: 'Session not found' });
+      }
+      if (ended && request.headers.authorization === `Bearer ${requester.token}`) {
+        if (path === sessionPath || path === `${sessionPath}/pending/activation/fail`) settlementAttempts += 1;
+        return reply.code(401).send({ error: 'Invalid authentication token', code: 'invalid_token' });
+      }
+    });
+    const rejected: unknown[] = [];
+    const onActivationRejected = async (event: unknown) => { rejected.push(event); };
+    app.get('/v1/account/profile', async () => ({ id: catalogueTarget.accountId }));
+    app.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1,
+      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
+    app.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: {} }, version: 1 }));
+    app.get('/v2/sessions', async () => createCompactSessionListQueryResponseFixture({ sessions: [row],
+      nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false }));
+    app.get('/v2/sessions/bob-session', async request => {
+      const purpose = request.headers['x-happier-request-purpose'];
+      if (measureRequesterHandoff && request.headers.authorization === `Bearer ${requester.token}`
+        && (purpose === 'session-detail:session-control' || purpose === 'session-detail:manual-recovery')) {
+        const afterPending = requesterActivationReads.includes('pending');
+        requesterActivationReads.push(afterPending ? 'session after pending' : 'session before pending');
+        if (afterPending) {
+          finalSessionRead.resolve();
+          await releaseFinalSessionRead.promise;
+        }
+      }
+      return { session: { ...row, pendingActivationAuthorization: { ...authorization, admittedTarget: catalogueTarget } } };
+    });
+    app.post('/v2/sessions/bob-session/pending/activation/fail', async () => ({ ok: true, didFail: true }));
+    app.get('/v1/machines/alice-machine', async () => ({ machine: { id: catalogueTarget.machineId, installationId: catalogueTarget.installationId,
+      metadata: null, metadataVersion: 1, daemonState: null, daemonStateVersion: 1,
+      access: { custodian: { accountId: catalogueTarget.accountId, displayName: 'Bob' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+    } }));
+    app.get('/v1/access-keys/bob-session/alice-machine', async () => ({ accessKey: { id: 'existing-owner-key' } }));
+    app.post('/v1/machines/alice-machine/admission/verify', async (request, reply) => {
+      const body = request.body as { context: SocketRpcMachineAdmissionContextV1;
+        purpose: { kind: 'requester_session_currentness'; sessionId: string };
+        proof: Parameters<typeof verifyMachineInstallationProof>[0]['proof'] };
+      const valid = body.purpose.sessionId === catalogueTarget.sessionId
+        && verifyMachineInstallationProof({ publicKey: decodeBase64(installation.publicKey, 'base64url'), proof: body.proof,
+          payload: { version: 1, accountId: catalogueTarget.accountId, machineId: catalogueTarget.machineId,
+            installationId: catalogueTarget.installationId, rpcAdmission: { context: body.context, purpose: body.purpose } } });
+      return valid ? { v: 1, ok: true } : reply.code(403).send({ error: 'access_denied' });
+    });
+    app.get('/v2/sessions/bob-session/pending', async () => {
+      if (measureRequesterHandoff) requesterActivationReads.push('pending');
+      return { pending: [{ localId: descriptor.requestId, messageRole: 'user',
+        requestedAction: { v: 1, kind: 'send_now' }, deliveryStatus: { status: 'queued' } }] };
+    });
+    await app.ready();
+    restore = installAxiosFastifyAdapter({ app, origin });
+    currentnessChannel = await createRequesterCurrentnessSocketHarness();
+    const boundary: RequesterSessionMachineAdmissionBoundary = { machineId: catalogueTarget.machineId, daemonToken: installed.token,
+      isHomeCurrent: () => true, getObservedServerIdentityId: () => catalogueTarget.homeId,
+      readInstallation: () => ({ installationId: catalogueTarget.installationId, privateKey: installation.privateKey }) };
+    const resolveRuntime = createRequesterSessionRuntimeContextResolver({ trackedSessions: new Map(),
+      // The Agent boundary only needs the real recovered bootstrap and its lifetime.
+      getCreateRuntime: () => async bootstrap => ({
+        bootstrap, isCurrent: bootstrap.isCurrent, dispose: bootstrap.dispose,
+      } as RequesterSessionRuntimeContext),
+      onRecoveryRefused: async refusal => {
+        await settleRequesterPendingSessionPreparationRefusal({ refusal, onActivationRejected });
+      },
+      recoverBootstrap: input => resolveRequesterSessionBootstrapFromCustody({ ...scope, serverId: catalogueAttribution.serverId,
+        expectedAttribution: input.attribution, readInstalledAccountCredentials: async () => installed, serverHttpBaseUrl: origin, machineAdmissionBoundary: boundary,
+        pendingBootstrap: input.pendingBootstrap, signal: input.signal, onRecoveryRefused: input.onRecoveryRefused }),
+    });
+    let descriptorConsumed = false;
+    const hasHandover = !(source === 'exit' && retained);
+    let onHint: ((hint: PendingSessionActivationInput) => void | Promise<void>) | undefined;
+    let onConnect: (() => void | Promise<void>) | undefined;
+    type MachineClient = NonNullable<Awaited<ReturnType<BootstrapMachineSyncRuntimeParams['createConnectedApiMachine']>>>;
+    const transport = {
+      ...createApiMachineTransportFixture(),
+      connect: (options: { onConnect?: typeof onConnect }) => { onConnect = options.onConnect; },
+      onPendingSessionActivationHint: (listener: NonNullable<typeof onHint>) => { onHint = listener; return () => {}; },
+      listPendingRequesterSessionBootstraps: async () => {
+        if (lookupUnavailable) throw new Error('Pending requester handover lookup disconnected');
+        return !hasHandover || descriptorConsumed ? [] : [descriptor];
+      },
+      listWaitingGuestStarts: async () => [],
+      requestSessionMessageReplyRecoveryForSession: async () => {},
+      getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
+      consumePendingRequesterSessionBootstrap: async () => {
+        expect(await readRequesterSessionExecutionCustodyForHost({ ...scope, credentials: requester })).toBe('retained');
+        descriptorConsumed = true;
+      },
+      setRPCHandlers: () => ({ restoreSessionAccountUsageLimitRecovery: async () => {} }),
+      updateDaemonState: async () => 'published' as const,
+      updateMachineMetadata: async () => 'published' as const,
+    };
+    const launchSignIns: string[] = [];
+    const replies: string[] = [];
+    const runtime = await runWithServerHttpBaseUrl(origin, () => bootstrapMachineSyncRuntime({
+      cliVersion: 'test', machineId: catalogueTarget.machineId,
+      machine: { id: catalogueTarget.machineId, encryptionMode: 'plain', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
+      credentials: installed, preferredHost: 'host', happyHomeDir, happyLibDir: happyHomeDir, filesystemAccessPolicy: { kind: 'osUser' },
+      takeoverRequested: false, isShuttingDown: () => false,
+      createConnectedApiMachine: () => transport as unknown as MachineClient,
+      attachTransferRuntimeStatePublisher: async () => {}, startAutomationWorkerForMachine: () => null,
+      startMemoryWorkerForMachine: async () => null, startVoiceInferenceWorkerForMachine: async () => null,
+      spawnSessionForInternalResume: async options => {
+        expect(options.existingSessionId).toBe(catalogueTarget.sessionId);
+        const runningCredentials = options.requesterSessionBootstrap?.credentials ?? installed;
+        const admitted = runningCredentials.token === requester.token;
+        launchSignIns.push(admitted ? 'requester' : 'installed');
+        // If the installed runner got ahead of the handover, publish the
+        // real custody record before its first Agent/MCP call.
+        if (!admitted && !retained && !ended && !lookupUnavailable) await persistRequester();
+        // Compare the stored sign-in projection without the private runtime scope.
+        const launchSignIn = decodeStoredCredentials({ token: runningCredentials.token })!;
+        if (await readRequesterSessionExecutionCustodyForHost({ ...scope, credentials: launchSignIn }) === 'retained') {
+          replies.push('first prompt answered');
+        }
+        return { type: 'success', sessionId: catalogueTarget.sessionId };
+      },
+      spawnSession: async () => { throw new Error('Pending must use internal resume'); },
+      stopSession: async () => ({ status: 'stopped' }), isSessionAlreadyRunning: async () => replies.length > 0,
+      requesterServerId: catalogueAttribution.serverId,
+      resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: catalogueTarget.homeId, machineId: catalogueTarget.machineId }),
+      readRequesterSessionCredentialBindings: () => listRequesterSessionCredentialBindings({ ...scope,
+        serverId: catalogueAttribution.serverId, machineId: catalogueTarget.machineId, installationId: catalogueTarget.installationId }),
+      resolveRequesterSessionRuntimeContext: resolveRuntime,
+      onActivationRejected,
+      releaseRequesterSessionRuntimeContext: async context => { await context.dispose(); },
+      loadLocalSessionMetadataForHandoff: async () => null, beforeShutdown: async () => {}, requestShutdown: () => {},
+      directPeerServerLifecycle: null, directTransferRegistryHost: createCliRegistryHostV1(),
+      connectedServiceRefreshLoopHandle: null, connectedServiceQuotasLoopHandle: null,
+      daemonServerWorkScheduler: createDaemonServerWorkScheduler({
+        budget: createDaemonServerWorkBudget({ maxConcurrentWrites: 1 }),
+      }),
+    }));
+    try {
+      const activate = () => runWithServerHttpBaseUrl(origin, async () => {
+        if (source === 'exit') {
+          await runtime.recoverWaitingSessionStart(catalogueTarget.sessionId);
+        } else if (source === 'reconnect') {
+          if (!onConnect) throw new Error('Missing connect callback');
+          await onConnect();
+        } else {
+          if (!onHint) throw new Error('Missing Pending hint callback');
+          await onHint({ sessionId: catalogueTarget.sessionId, requestId: descriptor.requestId, pendingVersion: 9, source });
+        }
+      });
+      if (lookupUnavailable) {
+        await expect(activate()).rejects.toThrow('Pending requester handover lookup disconnected');
+        expect(launchSignIns).toEqual([]);
+        return;
+      }
+      if (measureRequesterHandoff) {
+        const activation = activate();
+        try {
+          await Promise.race([finalSessionRead.promise, activation]);
+          expect(launchSignIns).toEqual([]);
+          expect(requesterActivationReads).toEqual(['session before pending', 'pending', 'pending', 'session after pending']);
+        } finally {
+          releaseFinalSessionRead.resolve();
+          await activation;
+        }
+      } else {
+        await activate();
+      }
+      if (ended) {
+        expect(launchSignIns).toEqual(otherAccount ? [] : ['installed']);
+        expect(settlementAttempts).toBe(1);
+        expect(rejected).toEqual([]);
+        if (otherAccount) expect(installedDetailReads).toBe(0);
+        return;
+      }
+      expect(launchSignIns).toEqual(['requester']);
+      expect(replies).toEqual(['first prompt answered']);
+      expect(descriptorConsumed).toBe(true);
+      // The same disk reader still rejects credentials for another Account.
+      const otherScope = { ...scope, attribution: { ...catalogueAttribution, accountId: 'another-account' } };
+      const otherCredentials = decodeStoredCredentials({ token: 'other-private' })!;
+      await expect(createRequesterSessionCredentialCustody({ ...otherScope, credentials: otherCredentials }))
+        .rejects.toThrow('requester_session_custody_mismatch');
+      const other = { ...otherScope, sessionId: 'other-account-session' };
+      await createRequesterSessionCredentialCustody({ ...other, credentials: otherCredentials });
+      expect(await readRequesterSessionExecutionCustodyForHost({ ...other, credentials: installed })).toBe('unavailable');
+    } finally { await retireMachineSyncRuntimeAttempt(runtime); }
   });
 });

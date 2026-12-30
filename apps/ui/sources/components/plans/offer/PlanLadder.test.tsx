@@ -192,9 +192,22 @@ describe('PlanLadder', () => {
     expect(screen.findHostByTestId('plan-ladder-current-plus')).not.toBeNull();
     expect(screen.findHostByTestId('plan-ladder-cta-free')).toBeNull();
     await screen.pressByTestIdAsync('plan-ladder-cta-pro');
-    expect(choose).toHaveBeenCalledWith('pro');
+    expect(choose).toHaveBeenCalledWith('pro', 'month');
     await screen.pressByTestIdAsync('plan-ladder-move-free');
     expect(move).toHaveBeenCalledTimes(1);
+  });
+
+  it('upgrades to the next plan and offers a plan beyond it as a choice (plans-system r2)', async () => {
+    const { PlanLadder } = await import('./PlanLadder');
+    const screen = await renderScreen(
+      <PlanLadder showSupporter columns={ladder(null)} team={null} compact={false} purchasable busyPlanId={null}
+        onChoosePlan={() => {}} onMovePlan={null} onSetUpTeam={null} />,
+    );
+    const text = screen.getTextContent();
+    expect(text).toContain('Upgrade to Plus');
+    expect(text).toContain('Choose Pro');
+    expect(text).not.toContain('Upgrade to Pro');
+    await screen.unmount();
   });
 
   it('compares every plan on a phone too, each limit naming itself above its values', async () => {
@@ -270,7 +283,7 @@ describe('PlanLadder', () => {
 
   it.each([false, true])('compares the paid Team offer without promising Pro allowances or a Supporter Pack (compact=%s)', async (compact) => {
     const { PlanLadder } = await import('./PlanLadder');
-    const pro = plan('pro', 'Pro · Always-On', 1900, {
+    const pro = plan('team', 'Personal · Always-On', 1900, {
       registeredPersistentMachinesMax: 50, hostedIngressEventsPerMonth: 25_000, hostedAnalyticsEventsPerMonth: 350_000,
     });
     const legacy = {
@@ -299,6 +312,9 @@ describe('PlanLadder', () => {
       />,
     );
     const screen = await render(teams);
+    // The Team prints the plans' own facts from its seat, so history, pins and the rest stand on one line across.
+    expect.soft(screen.findHostByTestId('plan-ladder-fact-team-history')).not.toBeNull();
+    expect.soft(screen.findHostByTestId('plan-ladder-fact-team-pins')).not.toBeNull();
     await screen.pressByTestIdAsync('plan-ladder-compare-toggle');
     expect.soft(rowText(screen, 'machines')).toMatch(/\| 50 \| 25$/);
     expect.soft(rowText(screen, 'alwaysOnEvents')).toMatch(/\| 25,000\/mo \| 10,000\/mo$/);
@@ -351,6 +367,20 @@ describe('PlanLadder with a yearly price', () => {
     expect(screen.getTextContent()).toContain('$19');
     expect(screen.getTextContent()).toContain('Billed monthly');
     await screen.unmount();
+  });
+
+  it('keeps the annual-only current plan in the compact monthly view', async () => {
+    const onMovePlan = vi.fn();
+    const columns = withYearly('plus').map((column) => column.id === 'plus' ? { ...column, price: null } : column);
+    const screen = await render({ columns, compact: true, interval: 'month', billing: { interval: 'year' },
+      onMovePlan, onSwitchInterval: vi.fn() });
+    try {
+      expect(screen.getTextContent()).toContain('Billed yearly, $69');
+      expect(screen.findHostByTestId('plan-ladder-current-plus')).not.toBeNull();
+      expect(screen.findByTestId('plan-ladder-switch-interval')).toBeNull();
+      await screen.pressByTestIdAsync('plan-ladder-move-free');
+      expect(onMovePlan).toHaveBeenCalledOnce();
+    } finally { await screen.unmount(); }
   });
 
   it('offers the other interval on the person\u2019s own plan, and the way back while a change waits', async () => {

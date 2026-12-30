@@ -1,10 +1,12 @@
 import { resolve } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import {
   buildHappierReplayPromptFromDialog,
 } from '@happier-dev/agents';
 import {
+  FeaturesResponseSchema,
   MENTION_KIND_V1,
   buildComposerReferenceMentionPayloadV1,
   buildMentionRefForKindV1,
@@ -21,8 +23,12 @@ import type {
 import { combinePermissionModeQueuedPrompts } from '@/agent/runtime/permissions/queuedPrompt';
 import type { RuntimeTurnOperations } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { StructuredInputComposerReferenceResolver } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
+import { DiscussionSummaryV1Schema } from '@happier-dev/protocol/discussions/models';
+import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
+import { materializeDiscussionInputAttachments, type DiscussionAttachmentDispatchInput, type DiscussionAttachmentDispatchResult } from '@/discussions/materializeDiscussionInputAttachments';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import {
   runPermissionModePromptLoop,
@@ -55,7 +61,6 @@ function createRuntime(): PermissionModePromptLoopTurnOperations & Readonly<{
     readSessionIdentity: vi.fn(() => ({ sessionId: 'runtime-session' })),
     updateSessionRuntimeConfig: vi.fn<RuntimeTurnOperations['updateSessionRuntimeConfig']>(async () => {}),
     resetOrDisposeRuntime: vi.fn(async () => {}),
-    shouldResumeAfterPermissionModeChange: vi.fn(() => true),
   } as unknown as PermissionModePromptLoopTurnOperations & Readonly<{
     sendTurnPrompt: ReturnType<typeof vi.fn>;
     updateSessionRuntimeConfig: RuntimeConfigUpdateMock;
@@ -137,6 +142,8 @@ async function runOneStructuredInputPrompt(params: Readonly<{
   inputContextBlock?: string;
   localId?: string;
   runtime?: StructuredInputRuntime;
+  discussionAddressing?: PermissionModeQueuedPrompt['discussionAddressing'];
+  materializeDiscussionAttachmentsForDispatch?: (input: DiscussionAttachmentDispatchInput) => Promise<DiscussionAttachmentDispatchResult>;
   sessionMedia?: PermissionModeQueuedPrompt['sessionMedia'];
   resolveComposerAttachmentForDispatch?: Parameters<typeof runPermissionModePromptLoop>[0]['resolveComposerAttachmentForDispatch'];
 }>) {
@@ -145,6 +152,9 @@ async function runOneStructuredInputPrompt(params: Readonly<{
     overrides: {
       sessionId: 'session-structured-input',
       observeProviderInputSettlement,
+      ...(params.materializeDiscussionAttachmentsForDispatch
+        ? { materializeDiscussionAttachmentsForDispatch: params.materializeDiscussionAttachmentsForDispatch }
+        : {}),
       async enqueueAgentMessageCommitted() {
         return { persisted: true, delivered: false };
       },
@@ -163,6 +173,7 @@ async function runOneStructuredInputPrompt(params: Readonly<{
     userMessageSeq: 42,
     userMessageSeqs: [42],
     structuredInput: params.structuredInput,
+    ...(params.discussionAddressing ? { discussionAddressing: params.discussionAddressing } : {}),
     ...(params.sessionMedia ? { sessionMedia: params.sessionMedia } : {}),
     ...(params.inputContextBlock ? { inputContextBlock: params.inputContextBlock } : {}),
   }, { permissionMode: 'default' });
@@ -334,14 +345,10 @@ describe('runPermissionModePromptLoop Session reference dispatch', () => {
       },
     });
 
-    // The provider parses this text with its own command grammar, so the host
-    // must not prepend a context block to it...
     const nativePrompt = result.runtime.sendTurnPrompt.mock.calls[0]?.[0] ?? '';
     expect(nativePrompt.startsWith('/goal fix authentication')).toBe(true);
-    expect(nativePrompt).toContain('PROVENANCE_MARKER');
+    expect(nativePrompt).not.toContain('PROVENANCE_MARKER');
     expect(nativePrompt).toContain('ATTACHMENT_MARKER');
-    // ...but the message was durably accepted with an attachment, so the
-    // resolved envelope still has to reach the Agent input contract.
     const meta = result.runtime.sendTurnPrompt.mock.calls[0]?.[1];
     expect(meta?.structuredInput?.resolvedComposerAttachments).toEqual([
       expect.objectContaining({ instanceId: 'review-comment-1' }),
@@ -567,6 +574,63 @@ describe('runPermissionModePromptLoop Session reference dispatch', () => {
     }));
   });
 
+  it.each(['removed', 'reader unavailable'] as const)('settles Discussion attachment input before provider dispatch when %s', async state => {
+    const blobId = '7578de54-3f59-4d6d-8293-ff6e4682fd10';
+    const discussionAddressing = { discussionId: 'discussion', messageId: 'question', throughSeq: 1,
+      participantSessionId: 'session-structured-input' };
+    const message = {
+      id: 'question', discussionId: 'discussion', localId: 'question', seq: 1, authorAccountId: 'owner',
+      accountActor: { v: 1, accountId: 'owner', profile: null }, producerV1: null, mentionedAccountIds: [], createdAt: 1,
+      content: { t: 'plain', v: { v: 1, parts: [{ t: 'attachment', attachment: { kind: 'file', id: blobId, name: 'notes.txt',
+        file: { blobId, mime: 'text/plain', sizeBytes: 5, sha256: 'a'.repeat(64) } } }] } },
+    };
+    const summary = DiscussionSummaryV1Schema.parse({
+      id: 'discussion', ownerAccountId: 'owner', encryptionMode: 'plain', dataEncryptionKey: null, keyReadiness: true,
+      anchor: null, access: 'owner', creationLocalId: 'creation', titleContent: { t: 'plain', v: { v: 1, title: 'Evidence' } },
+      latestMessage: { id: 'question', localId: 'question', seq: 1, authorAccountId: 'owner',
+        accountActor: { v: 1, accountId: 'owner', profile: null }, producerV1: null, createdAt: 1 },
+      messageSeq: 1, lastReadSeq: 0, unreadCount: 1, unreadMentionCount: 0, recentAuthorAccountIds: ['owner'], archivedAt: null,
+      capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+    });
+    const http = vi.spyOn(axios, 'request').mockImplementation(async request => {
+      const path = new URL(String(request.url)).pathname;
+      if (path.endsWith('/messages')) return { status: 200, data: { messages: [message], messageSeq: 1, hasMoreOlder: false } };
+      if (path.includes('/attachments/')) {
+        expect(path).toContain(`/messages/question/attachments/${blobId}`);
+        if (state === 'reader unavailable') return { status: 503, data: {} };
+        return { status: 200, data: { blobId, removedByAccountId: 'owner' } };
+      }
+      return { status: 200, data: { discussion: summary } };
+    });
+    const discussion = createDiscussionActionDeps({ credentials: { token: 'fixture', encryption: null },
+      serverId: 'home', serverHttpBaseUrl: 'https://home.example',
+      resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+        features: { sessions: { enabled: true, conversations: { enabled: true } },
+          sharing: { enabled: true, session: { enabled: true } } }, capabilities: {},
+      }) }) });
+    const startTransfer = vi.fn(async () => ({ success: false }));
+    try {
+      const result = await runOneStructuredInputPrompt({
+        text: 'Read the attached notes', structuredInput: undefined, discussionAddressing,
+        materializeDiscussionAttachmentsForDispatch: async ({ addressing, localId, signal }) => {
+          await materializeDiscussionInputAttachments({ serverId: 'home', discussion, addressing, signal,
+            target: { sessionId: addressing.participantSessionId, messageLocalId: localId, rpc: { invokeLocal: startTransfer },
+              resolveSessionAttachment: () => null } });
+          return null;
+        },
+      });
+      expect(startTransfer).not.toHaveBeenCalled();
+      expect(result.runtime.beginTurnLifecycle).not.toHaveBeenCalled();
+      expect(result.runtime.sendTurnPrompt).not.toHaveBeenCalled();
+      expect(result.observeProviderInputSettlement).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        kind: 'rejected_before_effect', localId: 'local-structured-input', userMessageSeq: 42,
+        ...(state === 'removed'
+          ? { reason: 'attachment_unavailable', retryable: false, diagnostic: expect.objectContaining({ code: 'discussion_attachment_removed' }) }
+          : { reason: 'runtime_config_blocked', retryable: true, diagnostic: expect.objectContaining({ code: 'discussion_attachment_preparation_unavailable' }) }),
+      }));
+    } finally { http.mockRestore(); }
+  });
+
   it.each([{}, { status: 'preparation_pending', retryable: false }])('settles a permanent pre-turn failure as a terminal Pending rejection (%j)', async failureFacts => {
     const runtime = createRuntime() as StructuredInputRuntime;
     runtime.updateSessionRuntimeConfig.mockRejectedValueOnce(
@@ -624,6 +688,8 @@ describe('runPermissionModePromptLoop Session reference dispatch', () => {
       attachments?: PermissionModeQueuedPrompt['attachments'];
       uploadWorkspace?: string;
       failAssociationRelease?: boolean;
+      resolveAgentCompositionBeforeDispatch?: Parameters<typeof runPermissionModePromptLoop>[0]['resolveAgentCompositionBeforeDispatch'];
+      nextPrompt?: string;
       onHarnessCreated?: (harness: Readonly<{
         runtime: ReturnType<typeof createRuntime>;
         session: ReturnType<typeof createMutableApiSessionClientFixture<PromptLoopMetadata>>;
@@ -710,6 +776,7 @@ describe('runPermissionModePromptLoop Session reference dispatch', () => {
         permissionHandler: { setPermissionMode: vi.fn(), reset: vi.fn() },
         runtime,
         ...(params.resolveComposerAttachmentForDispatch ? { resolveComposerAttachmentForDispatch: params.resolveComposerAttachmentForDispatch } : {}),
+        resolveAgentCompositionBeforeDispatch: params.resolveAgentCompositionBeforeDispatch,
         uploadWorkspace: params.uploadWorkspace,
         createOverrideSynchronizer: () => ({ syncFromMetadata: () => {}, flushPendingAfterStart: async () => {} }),
         messageBuffer: new MessageBuffer(),
@@ -718,6 +785,10 @@ describe('runPermissionModePromptLoop Session reference dispatch', () => {
         keepAlive: () => {},
         setThinking: () => {},
         sendReady: () => {
+          if (params.nextPrompt && runtime.sendTurnPrompt.mock.calls.length === 0) {
+            queue.push({ text: params.nextPrompt, localId: 'next-seeded-prompt' }, { permissionMode: 'default' });
+            return;
+          }
           shouldExit = true;
         },
         currentPermissionModeUpdatedAt: 0,
@@ -833,6 +904,31 @@ describe('runPermissionModePromptLoop Session reference dispatch', () => {
       expect(prompt).toContain('omitted to fit the context budget');
     });
 
+    it('keeps both recorded turns when a Session reference leaves room only without replay guidance', async () => {
+      const older = 'Earlier decision: ' + 'a'.repeat(200);
+      const newest = 'Newest reply: ' + 'b'.repeat(200);
+      const seedText = buildHappierReplayPromptFromDialog({
+        previousSessionId: 'source-session', strategy: 'recent_messages', recentMessagesCount: null,
+        dialog: [
+          { role: 'User', createdAt: 1, text: older },
+          { role: 'Assistant', createdAt: 2, text: newest },
+        ],
+      });
+      const closer = '</recent_transcript>';
+      const { prompt: referenceOnlyPrompt } = await runSeededPrompt({ withSessionReference: true, seedText: '' });
+      const cap = referenceOnlyPrompt.length - USER_TEXT.length + seedText.indexOf(closer) + closer.length;
+      const env = createEnvKeyScope(['HAPPIER_REPLAY_MAX_SEED_CHARS']);
+      env.patch({ HAPPIER_REPLAY_MAX_SEED_CHARS: String(cap) });
+      reloadConfiguration();
+      onTestFinished(() => { env.restore(); reloadConfiguration(); });
+
+      const { prompt } = await runSeededPrompt({ withSessionReference: true, seedText });
+
+      expect(prompt).toContain('session_id="source-session"');
+      expect(prompt).toContain(`User: ${older}\nAssistant: ${newest}\n${closer}\n\n${USER_TEXT}`);
+      expect(prompt.length - USER_TEXT.length - 2).toBeLessThanOrEqual(cap);
+    });
+
     // Retiring the seed destroys it — the consume updater writes `seedText: ''`.
     // So the one thing that must never happen is retiring a seed that was not
     // delivered at all. When the reference block's reservation leaves no room,
@@ -870,6 +966,18 @@ describe('runPermissionModePromptLoop Session reference dispatch', () => {
 
       const seed = (session.__getMetadata() as { replaySeedV1?: { seedText?: string } } | null)?.replaySeedV1;
       expect(seed?.seedText?.length ?? 0).toBeGreaterThan(0);
+    });
+
+    it('takes the next prompt after releasing an undispatched seed fails', async () => {
+      const resolveAgentCompositionBeforeDispatch = vi.fn(async () => undefined)
+        .mockRejectedValueOnce(new Error('Cannot prepare the first prompt'));
+      const run = await runSeededPrompt({
+        withSessionReference: false, seedText: 'KEEP THE CONTEXT', failAssociationRelease: true,
+        nextPrompt: 'second message', resolveAgentCompositionBeforeDispatch,
+      });
+      expect(run.prompt).toContain('KEEP THE CONTEXT');
+      expect(run.prompt).toContain('second message');
+      expect(run.prompt).not.toContain(USER_TEXT);
     });
 
     it('does not send a plain prompt when its replay-seed association cannot be released', async () => {

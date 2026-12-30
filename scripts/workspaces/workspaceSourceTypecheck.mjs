@@ -38,9 +38,19 @@ export async function withFiniteTypecheckProjectInputs(directory, check, { signa
   }
 }
 
+/** Where the declarations of a package's sources are made for a type check. The place is inside the package, because
+ * its declarations find their own dependencies from there; outside dist, which running programs read; and not below
+ * node_modules, where the compiler takes a file for a foreign one and can't write an import of it. */
+export const packageDeclarationsDirectory = packageDir => resolve(packageDir, '.happier/typescript-package-build/declarations');
+
+function madeDeclaration(repoRoot, packageDir, sourcePath) {
+  return resolve(packageDeclarationsDirectory(packageDir), relative(repoRoot, sourcePath)).replace(/\.([cm]?)tsx?$/u, '.d.$1ts');
+}
+
 export async function readWorkspaceTypecheckSources(directory) {
   const repoRoot = coerceHappyMonorepoRootFromPath(directory);
   const packages = repoRoot ? await readWorkspacePackages(repoRoot) : new Map();
+  const paths = workspaceSourceCompilerPaths(packages);
   const declarationPaths = {};
   for (const [name, { root, manifest }] of packages) {
     const exports = manifest.exports;
@@ -48,34 +58,33 @@ export async function readWorkspaceTypecheckSources(directory) {
       ? Object.entries(exports) : [['.', exports ?? manifest.types]];
     for (const [key, value] of entries) {
       const target = resolvePackageDeclarationTarget(value);
-      if (target) declarationPaths[key === '.' ? name : name + key.slice(1)] = [resolve(root, target)];
+      const specifier = key === '.' ? name : name + key.slice(1);
+      const source = paths[specifier]?.[0];
+      if (target) declarationPaths[specifier] = [source && isPackageBuildDistOutputTarget(target) && !/\.d\.[cm]?ts$/u.test(source)
+        ? madeDeclaration(repoRoot, root, source) : resolve(root, target)];
     }
   }
-  return { repoRoot, packageNames: new Set(packages.keys()), paths: workspaceSourceCompilerPaths(packages),
+  return { repoRoot, packages, packageNames: new Set(packages.keys()), paths,
     declarationPaths, packageRoots: new Map([...packages].map(([name, { root }]) => [name, root])) };
 }
 
+/** An authored route into a package's dist says that its declarations are read; its manifest says where each one is. */
 function workspaceDeclarationPaths(options, configPath, sources) {
   const base = options.baseUrl ?? options.pathsBasePath ?? dirname(configPath);
-  const declarationTargets = new Set(Object.values(sources.declarationPaths ?? {}).flat());
-  const declarationHost = {
-    // The manifest owns declaration routes even before publication creates dist.
-    fileExists: file => declarationTargets.has(resolve(file)),
-    readFile: () => undefined,
-    getCurrentDirectory: () => base,
-  };
-  return Object.fromEntries(Object.entries(options.paths ?? {})
-    .filter(([name, targets]) => {
-      if (!sources.packageNames.has(packageNameOfSpecifier(name)) || !targets.length) return false;
-      if (targets.every(target => resolvePackageDeclarationTarget(target))) return true;
-      const specifiers = Object.keys(sources.paths).filter(specifier => !specifier.includes('*') && matchesTypecheckPath(specifier, name));
-      return specifiers.length > 0 && specifiers.every(specifier => {
-        const resolved = ts.resolveModuleName(specifier, configPath,
-          { ...options, paths: { [name]: targets } }, declarationHost).resolvedModule;
-        return resolved && resolvePackageDeclarationTarget(resolved.resolvedFileName);
-      });
-    })
-    .map(([name, targets]) => [name, targets.map(target => resolve(base, target))]));
+  const declarations = {};
+  const built = [];
+  for (const [name, targets] of Object.entries(options.paths ?? {})) {
+    const root = sources.packageRoots.get(packageNameOfSpecifier(name));
+    if (!root || !targets.length) continue;
+    const paths = targets.map(target => resolve(base, target));
+    if (paths.every(path => relative(root, path).replaceAll('\\', '/').startsWith('dist/'))) built.push(name);
+    else if (paths.every(path => resolvePackageDeclarationTarget(path))) declarations[name] = paths;
+  }
+  for (const [specifier, target] of Object.entries(sources.declarationPaths ?? {})) {
+    // An exact route goes before a pattern, as in the compiler.
+    if (built.some(name => name === specifier || (matchesTypecheckPath(specifier, name) && !options.paths[specifier]))) declarations[specifier] = target;
+  }
+  return declarations;
 }
 
 export function matchesTypecheckPath(name, pattern) {
@@ -139,8 +148,7 @@ function publishedDeclarationPackages(sources, paths) {
   const distRoutes = Object.entries(paths).flatMap(([specifier, targets]) => {
     const name = packageNameOfSpecifier(specifier);
     const root = sources.packageRoots.get(name);
-    return root && targets.some(target => isPackageBuildDistOutputTarget(relative(root, target).replaceAll('\\', '/')))
-      ? [name] : [];
+    return root && targets.some(target => target.startsWith(packageDeclarationsDirectory(root))) ? [name] : [];
   });
   return new Set(distRoutes);
 }
@@ -159,7 +167,7 @@ export async function publishRoutedDeclarations(cwd, configPaths, { signal } = {
   }));
   if (!routed.size) return;
   const { prepareWorkspaceTypecheckDeclarations } = await import('./prepareReferencedTypecheckDeclarations.mjs');
-  const result = await prepareWorkspaceTypecheckDeclarations(cwd, { workspaceImports: routed, importsFromProjectRoots: routed, signal });
+  const result = await prepareWorkspaceTypecheckDeclarations(cwd, routed, { signal });
   return result.ok ? undefined : { component: cwd, ...result.failure };
 }
 
@@ -169,9 +177,7 @@ export async function publishRoutedDeclarations(cwd, configPaths, { signal } = {
 export async function planWorkspaceSourceTypecheckProjects(projects, cwd) {
   const sources = await readWorkspaceTypecheckSources(cwd);
   if (!sources.repoRoot) return;
-  const declarationImports = new Map();
-  const distOnlyPackages = publishedDeclarationPackages(sources, Object.fromEntries(
-    Object.entries(sources.declarationPaths).filter(([specifier]) => !Object.hasOwn(sources.paths, specifier))));
+  const declarationPackages = new Set();
   const preparedProjects = new Map();
   const { readWorkspaceTypecheckProjectImports } = await import('./deriveTypecheckProjects.mjs');
   for (const project of projects) {
@@ -180,19 +186,11 @@ export async function planWorkspaceSourceTypecheckProjects(projects, cwd) {
     const original = options.configFilePath;
     const useDeclarations = options.disableSourceOfProjectReferenceRedirect !== true;
     const compilerOptions = sourceTypecheckCompilerOptions(options, original, sources, { declarations: useDeclarations });
-    const publishedPackages = publishedDeclarationPackages(sources, compilerOptions.paths ?? {});
-    if (publishedPackages.size || distOnlyPackages.size || project.observedDistImports?.size) {
-      const componentDir = dirname(resolve(cwd, project.authoredProject ?? original));
-      const imports = declarationImports.get(componentDir)
-        ?? { workspaceImports: new Set(), importsFromProjectRoots: new Set() };
-      const observedDistImports = project.observedDistImports ?? new Set();
-      const selection = project.workspaceImports ?? readWorkspaceTypecheckProjectImports(original, sources, options, observedDistImports);
-      for (const name of selection) {
-        if (!publishedPackages.has(name) && !distOnlyPackages.has(name) && !observedDistImports.has(name)) continue;
-        imports.workspaceImports.add(name);
-        if (!project.workspaceImports) imports.importsFromProjectRoots.add(name);
+    const routed = publishedDeclarationPackages(sources, compilerOptions.paths ?? {});
+    if (routed.size) {
+      for (const name of project.workspaceImports ?? readWorkspaceTypecheckProjectImports(original, sources, options)) {
+        if (routed.has(name)) declarationPackages.add(name);
       }
-      declarationImports.set(componentDir, imports);
     }
     const authored = ts.readConfigFile(original, ts.sys.readFile);
     if (authored.error) throw new Error(ts.flattenDiagnosticMessageText(authored.error.messageText, '\n'));
@@ -225,23 +223,17 @@ export async function planWorkspaceSourceTypecheckProjects(projects, cwd) {
     if (!replaced) project.args.push('--project', target);
     project.project = target;
   }
-  return { declarationImports, preparedProjects };
+  return { repoRoot: sources.repoRoot, declarationPackages, preparedProjects };
 }
 
 export async function publishWorkspaceSourceTypecheckProjects(plan, { signal } = {}) {
   if (!plan) return [];
-  const { declarationImports, preparedProjects } = plan;
+  const { declarationPackages, preparedProjects } = plan;
   const failures = [];
-  // A hundred projects import the same few packages. What one of them made current is current for the others.
-  const prepared = new Set();
-  const due = names => new Set([...names].filter(name => !prepared.has(name)));
-  for (const [componentDir, imports] of declarationImports) {
-    const workspaceImports = due(imports.workspaceImports);
-    if (!workspaceImports.size) continue;
+  if (declarationPackages.size) {
     const { prepareWorkspaceTypecheckDeclarations } = await import('./prepareReferencedTypecheckDeclarations.mjs');
-    const result = await prepareWorkspaceTypecheckDeclarations(componentDir, { workspaceImports, importsFromProjectRoots: due(imports.importsFromProjectRoots), signal });
-    for (const name of result.prepared ?? []) prepared.add(name);
-    if (!result.ok) failures.push({ component: componentDir, ...result.failure });
+    const result = await prepareWorkspaceTypecheckDeclarations(plan.repoRoot, declarationPackages, { signal });
+    if (!result.ok) failures.push(result.failure);
   }
   await Promise.all([...preparedProjects.values()].map(async ({ project, target, config }) => {
     const references = config.references.map(reference => ({ ...reference,

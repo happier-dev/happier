@@ -37,6 +37,7 @@ export function DeploymentTemplateChoices(props: Readonly<{
     services?: readonly string[];
     /** The Environment's own variable names: only these can be replaced. */
     existingVariableNames?: readonly string[];
+    composeConflict?: Readonly<{ service: string; keys: readonly string[] }>;
     domainChoices?: ReturnType<typeof projectDeploymentTemplateDomainChoices>;
 }>) {
     const { template, value, onChange, testID } = props;
@@ -66,7 +67,9 @@ export function DeploymentTemplateChoices(props: Readonly<{
     const variables = template.variables.filter(variable => !variable.valueFrom);
     const exportKeys = [...new Set(Object.values(template.exports ?? {}).flatMap(output => Object.keys(output.env ?? {})))];
     const existing = new Set(props.existingVariableNames ?? []);
-    const replaceKeys = [...new Set([...template.variables.map(variable => variable.key), ...exportKeys])].filter(key => existing.has(key));
+    const savedKeys = [...template.variables.map(variable => variable.key), ...exportKeys].filter(key => existing.has(key));
+    const composeKeys = props.composeConflict?.service === value.connectTo?.service ? props.composeConflict?.keys : undefined;
+    const replaceKeys = [...new Set([...savedKeys, ...(composeKeys ?? []), ...(value.replace ?? [])])];
     return <>
         {variables.length ? <ItemGroup title={t('projects.deployments.tabVariables')}>
             {variables.map(variable => {
@@ -127,7 +130,12 @@ export function DeploymentTemplateChoices(props: Readonly<{
             <DropdownMenu testID={`${testID}.connectTo`} open={connectionsOpen} onOpenChange={setConnectionsOpen}
                 items={[{ id: '', title: t('capabilities.store.appPage.choices.connectNone') }, ...props.services.map(service => ({ id: service, title: service }))]}
                 selectedId={value.connectTo?.service ?? ''} search
-                onSelect={service => { setConnectionsOpen(false); onChange({ ...value, connectTo: service ? { service } : undefined }); }}
+                onSelect={service => {
+                    setConnectionsOpen(false);
+                    if (service === (value.connectTo?.service ?? '')) return;
+                    onChange({ ...value, connectTo: service ? { service } : undefined,
+                        replace: value.replace?.filter(key => !exportKeys.includes(key)) });
+                }}
                 itemTrigger={{ title: t('capabilities.store.appPage.choices.connectApp'), placeholder: t('capabilities.store.appPage.choices.connectNone') }} />
         </ItemGroup> : null}
         {props.services ? <DeploymentBindingReplacementChoices names={replaceKeys} selected={value.replace ?? []}

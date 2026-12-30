@@ -42,7 +42,7 @@ describe.skipIf(process.platform === 'win32')('prepareHerdrTerminalContext', () 
                         ...(contract !== 'fresh' ? { existingSessionId: 'same-session' } : {}),
                         processEnv: { ...process.env, HERDR_BIN_PATH: binary, SYNTHETIC_SELECTED_SOCKET: selected.socketPath } });
                     if (contract === 'fresh' || contract === 'retained') {
-                        await expect(preparing).resolves.toEqual({ sessionName: 'selected', socketPath: selected.socketPath });
+                        await expect(preparing).resolves.toEqual({ sessionName: 'selected', socketPath: selected.socketPath, binary });
                         expect(selected.requests.map(request => request.method)).toEqual(['session.snapshot']);
                     } else {
                         await expect(preparing).rejects.toMatchObject(contract === 'unsupported'

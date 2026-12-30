@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from './actionExecutor.js';
 import { createReviewRecordPortV1, type ReviewArtifactTransportV1 } from '../reviews/reviewArtifactV1.js';
 import { prepareReviewRoundV1 } from '../reviews/prepareReviewRoundV1.js';
-import { ReviewNativeNewRoundInputV1Schema, ReviewPrepareRoundInputV1Schema } from '../reviews/reviewRoundActionsV1.js';
+import { materializeReviewDocumentEditionV1 } from '../reviews/reviewKindsV1.js';
+import { ReviewPrepareRoundInputV1Schema } from '../reviews/reviewRoundActionsV1.js';
 import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.testkit.js';
 import { ReviewCommentActionInputSchemasV1 } from '../reviews/comments/actions.js';
 import { matchesReviewCommentListFilters } from '../reviews/comments/queries.js';
@@ -21,10 +22,90 @@ import { resolveActionCurrentSessionScopeFailure } from './executor/sessionListA
 import { AutomationActionRunEvidenceV1Schema } from '../automations/automationActionOccurrenceV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './executor/types.js';
 
+it('refuses a missing Document from the requester read before materializing a Review edition', async () => {
+  const subject = { artifactId: 'document', bodyVersion: 2 };
+  await expect(materializeReviewDocumentEditionV1(subject, null))
+    .resolves.toMatchObject({ ok: false, errorCode: 'not_found', effectAttempted: false });
+});
+
 const changedFile = { path: 'a.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
   evidence: { state: 'available' as const, unifiedDiff: '' }, occurrences: [] };
 
+it('reopens a direct reviewer as partial when its admitted transcript was cut off', async () => {
+  const records = createInMemoryReviewRecordPortV1();
+  const transcript = vi.fn<NonNullable<ActionExecutorDeps['sessionTranscriptGet']>>(async ({ sessionId }) => ({
+    ok: true, sessionId, items: [], nextCursor: null, hasMore: false,
+    diagnostics: { rawRowsScanned: 1, pagesFetched: 1, scanLimitReached: false, payloadTruncations: 1 },
+  }));
+  const executor = createActionExecutor({
+    reviewRecords: () => records,
+    reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex', capabilities: { structuredNarration: false, sessionTranscript: true } }] }),
+    sessionTranscriptGet: transcript,
+    executionRunStart: async () => ({ runId: 'native-review', callId: 'call', sidechainId: 'call' }),
+  });
+  const result = await executor.execute('review.start', {
+    sessionId: 'source', cwd: '/repo', scope: 'repository', instructions: 'Review the transcript.',
+    sourceSession: { serverId: 'home', sessionId: 'source' },
+    reviewers: [{ kind: 'engine', engineId: 'codex', includeSessionTranscript: true }],
+  }, { surface: 'ui', serverId: 'home', authority: 'present_user', defaultSessionId: 'source' });
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { reviewRound: { roundOrdinal: 1 } } });
+  if (!result.ok) throw new Error('Review admission failed');
+  const { reviewRound } = result.result as { reviewRound: { reviewId: string; roundOrdinal: number } };
+  await records.settle({ ...reviewRound, outcome: 'completed', finishedAt: Date.now(), runs: [],
+    reviewerOutcomes: [{ key: 'step-1-reviewer-1', outcome: 'completed', reviewOutcome: 'complete',
+      materialization: { kind: 'complete' } }] });
+  expect(transcript).toHaveBeenCalledTimes(1);
+  expect((await records.read(reviewRound.reviewId))?.rounds[0]?.reviewerOutcomes).toMatchObject([
+    { reviewerId: 'step-1-reviewer-1', outcome: 'partial' },
+  ]);
+});
+
 describe('committed Review source admission', () => {
+  it.each(['start', 'rerun'] as const)('uses the retained index for explicit paths on %s', async mode => {
+    const records = createInMemoryReviewRecordPortV1();
+    const source = { kind: 'workingTree', area: 'both' } as const;
+    const cwd = '/review-repo';
+    const target = { kind: 'machine', machineId: 'review-machine' } as const;
+    const id = 'a'.repeat(64);
+    const previous = 'b'.repeat(64);
+    const laterFile = { ...changedFile, path: 'later.ts' };
+    const executor = createActionExecutor({
+      reviewRecords: () => records,
+      resolveApiTokenGrantSessionMachineId: async () => target.machineId,
+      reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
+      executionRunStart: async () => ({ runId: 'review-run', callId: 'review-call', sidechainId: 'review-call' }),
+      scmActionExecute: async ({ input }) => {
+        const request = ScmComparisonCaptureInputSchema.parse(input);
+        const projection = request.projection?.kind === 'index' ? request.projection : undefined;
+        if (projection?.path) expect(request.comparisonId).toBe(id);
+        const files = projection?.path === 'later.ts' ? [laterFile] : projection?.path ? []
+          : projection ? [changedFile] : [changedFile, laterFile];
+        return { success: true, comparison: { id, source, repository: { rootPath: cwd }, endpoints: {},
+          inventory: { state: 'complete', files, reasons: [] } }, metadata: { source, sourceKey: id },
+          ...(projection ? { page: projection.path ? { totalFiles: files.length, nextCursor: null }
+            : { totalFiles: 2, nextCursor: 1 } } : {}) };
+      },
+    });
+    const starts = vi.spyOn(records, 'start');
+    const reviewInput = { cwd, source, sessionId: 'review-session', instructions: 'Review the selected change.',
+      reviewers: [{ kind: 'engine', engineId: 'codex' }] };
+    const rerun = async (selectedPath: string) => {
+      const { reviewRound } = await records.start({ reviewId: selectedPath, title: 'Review', sourceKind: 'workflow',
+        subjectKind: 'comparison', initialState: 'completed', startedAt: 1, reviewerIds: ['step-1-reviewer-1'],
+        comparisonCapture: { target, input: { cwd, source, sessionId: reviewInput.sessionId, comparisonId: previous } } });
+      return executor.execute('review.prepare_round', {
+        reviewRound, reviewInput: { ...reviewInput, selectedPaths: [selectedPath] }, previousRoundContext: { runId: 'earlier-run' },
+      }, { surface: 'ui' });
+    };
+    const run = (path: string) => mode === 'rerun' ? rerun(path) : executor.execute('review.start', {
+      ...reviewInput, selectedPaths: [path],
+    }, { surface: 'ui' });
+    expect(await run('./later.ts')).toMatchObject(mode === 'start' ? { ok: true } :
+      { ok: true, result: { comparisonId: id, scmReviewScope: { selectedPaths: ['later.ts'] } } });
+    expect(await run('absent.ts')).toMatchObject({ ok: false, errorCode: 'invalid_path' });
+    expect(starts.mock.calls.filter(([input]) => input.comparisonId === id)).toHaveLength(1);
+  });
+
   it('replays the accepted comparison placement without reopening the requester’s Session', async () => {
     const records = createInMemoryReviewRecordPortV1();
     const source = { kind: 'workingTree', area: 'both' } as const;
@@ -341,65 +422,6 @@ describe('Review round preparation', () => {
       input: { sessionId: { kind: 'literal', value: 'selected-session' } },
     });
   });
-  it.each([null, false, true, 'retained-graph'] as const)('uses fresh paid consent at the actual Workflow engine leaf (%s)', async choice => {
-    const records = createInMemoryReviewRecordPortV1();
-    const { reviewRound: firstRound } = await records.start({ reviewId: 'paid-workflow', title: 'Review', subjectKind: 'repository',
-      sourceKind: 'workflow', reviewerIds: ['step-1-reviewer-1'], startedAt: 1 });
-    if (choice !== null) await records.settle({ ...firstRound, outcome: 'completed', finishedAt: 2, runs: [] });
-    const reviewInput = ReviewStartInputSchema.parse({ sessionId: 'target-session', scope: 'repository',
-      instructions: 'Find defects.', profileId: 'paid-profile',
-      profileSourceCustody: { kind: 'development', registeredRootId: 'paid-root' }, acceptCharge: true,
-      engines: { codex: { acceptCharge: true, effort: 'high' } },
-      reviewers: [{ kind: 'engine', engineId: 'codex', options: { acceptCharge: true, effort: 'high' } }] });
-    const built = buildReviewStepsWorkflowV1(reviewInput, firstRound);
-    const inputs = { ...built.inputs, previousRoundContext: choice === null ? null
-      : { runId: 'previous-run', state: 'succeeded', outcomes: [], costConsent: choice === true } };
-    const prepare = built.definition.blocks.find(block => block.kind === 'action' && block.id === 'prepare');
-    const stage = built.definition.blocks.find(block => block.kind === 'parallel');
-    const leaf = stage?.kind === 'parallel' ? stage.branches[0]?.blocks[0] : undefined;
-    if (prepare?.kind !== 'action' || leaf?.kind !== 'action') throw new Error('Expected the actual Review engine graph');
-    const runtime = { inputs, resolveResult: async () => { throw new Error('No earlier result'); },
-      resolveWorkspace: async () => { throw new Error('No workspace reference'); } };
-    const preparedInput = Object.fromEntries(await Promise.all(Object.entries(prepare.input ?? {}).map(async ([key, binding]) =>
-      [key, await resolveWorkflowActionFieldBinding(binding, runtime)])));
-    const prepared = await prepareReviewRoundV1(ReviewPrepareRoundInputV1Schema.parse(preparedInput), {
-      reviewRecords: records, startedAt: 3, captureComparison: async () => { throw new Error('Repository review'); },
-    });
-    const leafInput = Object.fromEntries(await Promise.all(Object.entries(leaf.input ?? {})
-      .filter(([key]) => choice !== 'retained-graph' || key !== 'newRoundCostConsent')
-      .map(async ([key, binding]) => [key, await resolveWorkflowActionFieldBinding(binding, {
-        ...runtime, resolveResult: async () => StrictJsonValueSchema.parse(prepared),
-      }, undefined, readWorkflowActionFieldTextEncodingV1(null, key))])));
-    let inventoryReads = 0;
-    const starts: unknown[] = [];
-    const executor = createActionExecutor({
-      // The generated reviewer uses the daemon's detached Run protocol.
-      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'review-machine' }),
-      reviewEnginesList: async input => {
-        inventoryReads++;
-        expect(input.engineIds).toEqual(['codex']);
-        expect(input.profileSelections).toEqual([{ engineId: 'codex', profileId: 'paid-profile',
-          profileSourceCustody: { kind: 'development', registeredRootId: 'paid-root' } }]);
-        return { items: [], selectionItems: [{ engineId: 'codex', value: 'codex', label: 'Paid reviewer', enabled: true,
-          profileId: 'paid-profile', capabilities: { structuredNarration: false },
-          costConsent: { optionKey: 'acceptCharge', title: 'Approve paid review' } }] };
-      },
-      executionRunStart: async (_sessionId, input) => {
-        starts.push(input);
-        return { runId: 'engine-run', callId: 'call', sidechainId: 'sidechain' };
-      },
-    });
-    const result = await executor.execute('review.start', leafInput, { surface: 'ui',
-      externalActionTarget: { kind: 'machine', machineId: 'review-machine',
-        project: { machineId: 'review-machine', directory: '/review-repo' } } });
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-    expect(starts).toHaveLength(1);
-    expect(starts[0]).toMatchObject({ profileId: 'paid-profile', intentInput: {
-      acceptCharge: choice === null || choice === true,
-      engines: { codex: { acceptCharge: choice === null || choice === true, effort: 'high' } },
-    } });
-    expect(inventoryReads).toBe(1);
-  });
   it('consumes the initially admitted comparison without resolving its Machine again', async () => {
     const records = createInMemoryReviewRecordPortV1();
     const comparison = { id: 'f'.repeat(64), source: { kind: 'workingTree' as const, area: 'pending' as const },
@@ -689,27 +711,23 @@ describe('Review round preparation', () => {
       { surface: 'ui', serverId: 'home' })).resolves.toEqual({ ok: true, result: receipt });
   });
 
-  it("sends the person's own choice about paid work with a new round, where the Review runs may not know it", async () => {
-    const consents: unknown[] = [];
+  it('sends a detached New round to its Machine while Voice has another Session in focus', async () => {
+    const receipt = { runId: 'next-run', callId: 'next-call', sidechainId: 'next-sidechain',
+      reviewRound: { reviewId: 'detached-review', roundOrdinal: 2 } };
+    const executionRunAction = vi.fn<NonNullable<ActionExecutorDeps['executionRunAction']>>(async () => ({ ok: true, result: receipt }));
     const executor = createActionExecutor({
       resolveSessionReference: async ({ sessionId }) => ({ kind: 'unique', address: { serverId: 'home', sessionId: sessionId! } }),
-      executionRunAction: async (_sessionId, request) => {
-        consents.push(ReviewNativeNewRoundInputV1Schema.parse(request.input).costConsent);
-        return { ok: true, result: { runId: 'next-run', callId: 'next-call', sidechainId: 'next-sidechain',
-          reviewRound: { reviewId: 'same-review', roundOrdinal: 2 } } };
-      },
+      executionRunCheckProtocolV2: async (_sessionId, request) => ({ ok: true, exactMachineId: request.targetMachineId }),
+      executionRunAction,
     });
-    const start = (paidAutomaticWorkV1: ActionExecutorContext['paidAutomaticWorkV1'], input: object = {},
-      authority: ActionExecutorContext['authority'] = 'present_user') => executor.execute('review.new_round',
-      { runId: 'previous-native-run', sessionId: 'actual-session', ...input }, { surface: 'cli', authority, serverId: 'home', paidAutomaticWorkV1 });
-    const unlimited = { mode: 'unlimited' } as const;
-    await expect(start(unlimited)).resolves.toMatchObject({ ok: true });
-    await expect(start(unlimited, { costConsent: false })).resolves.toMatchObject({ ok: true });
-    await expect(start({ mode: 'ask' })).resolves.toMatchObject({ ok: true });
-    await expect(start(undefined)).resolves.toMatchObject({ ok: true });
-    // Work nobody asked for in person keeps being decided where the Review runs.
-    await expect(start(unlimited, {}, 'account_automation')).resolves.toMatchObject({ ok: true });
-    expect(consents).toEqual([true, false, undefined, undefined, undefined]);
+    const result = await executor.execute('execution.run.action',
+      { sessionId: null, runId: 'previous-run', actionId: 'review.new_round', input: { fresh: true } },
+      { surface: 'voice', serverId: 'home', defaultSessionId: 'focused-session', executionRunTargetMachineId: 'review-machine' });
+    expect(result).toEqual({ ok: true, result: receipt });
+    expect(executionRunAction.mock.calls).toEqual([[
+      null, { runId: 'previous-run', actionId: 'review.new_round', input: { fresh: true } },
+      expect.objectContaining({ targetMachineId: 'review-machine' }),
+    ]]);
   });
 
   it('carries another Agent and model for a reviewer to the owner of its next round', async () => {

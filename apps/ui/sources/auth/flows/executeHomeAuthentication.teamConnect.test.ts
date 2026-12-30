@@ -1,9 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { teamSignInReturnPath } from '@/components/teams/entry/teamSignInPath';
+import { getTempData, storeTempData } from '@/utils/sessions/tempDataStore';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
-import { executeHomeAuthentication } from './executeHomeAuthentication';
+import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
+import { executeHomeAuthentication, proveCurrentAccountTeamSignIn } from './executeHomeAuthentication';
 
 // Network, the OS URL opener and the person-facing alert are the boundaries; TokenStorage,
 // the github provider, the first-key guard and key generation stay real.
@@ -11,6 +14,7 @@ const boundary = vi.hoisted(() => ({
     request: vi.fn<RuntimeFetch>(),
     openUrl: vi.fn<(url: string) => Promise<void>>(),
     alert: vi.fn(),
+    certificateOrigin: { current: '' },
 }));
 
 vi.mock('react-native', async () => {
@@ -19,6 +23,22 @@ vi.mock('react-native', async () => {
         Linking: { openURL: boundary.openUrl },
     });
 });
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    HomeClientCertificatePasswordInput: null,
+    homeClientCertificateNative: {
+        async prepareBinding(origin: string) {
+            return origin === boundary.certificateOrigin.current
+                ? { status: 'ready', bindingId: 'approved' }
+                : { status: 'unbound' };
+        },
+        async startEndpoint() {
+            return { handle: 'approved', port: 49_151, capability: 'local-certificate-admission' };
+        },
+        async stopEndpoint() {},
+        async isEndpointListening() { return true; },
+    },
+}));
+
 vi.mock('@/utils/system/runtimeFetch', () => {
     // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type.
     const mocked = { runtimeFetch: boundary.request ,
@@ -40,7 +60,7 @@ function teamHome(name: string) {
         authority: 'trusted_enrollment' as const,
         descriptor: {
             v: 1 as const,
-            homeServerIdentityId: `home-${name}`,
+            homeServerIdentityId: `srv_home-${name}`,
             canonicalServerUrl: `https://${name}.example.test`,
             revision: 1,
             endpoints: [{ kind: 'https' as const, url: `https://edge-${name}.example.test` }],
@@ -57,7 +77,7 @@ function teamHome(name: string) {
         request,
         returnTo: `/teams/team-1/sign-in?target=home-${name}`,
         endpoint: `https://edge-${name}.example.test`,
-        credentialTarget: { serverUrl: `https://${name}.example.test`, serverId: `home-${name}` },
+        credentialTarget: { serverUrl: `https://${name}.example.test`, serverId: `srv_home-${name}` },
     };
 }
 
@@ -68,6 +88,7 @@ function requests(): Array<Readonly<{ url: URL; init: RequestInit | undefined }>
 describe('executeHomeAuthentication Team admission for a signed-in Account', () => {
     beforeEach(() => {
         boundary.request.mockReset();
+        boundary.certificateOrigin.current = '';
         boundary.openUrl.mockReset();
         boundary.alert.mockReset();
         boundary.openUrl.mockResolvedValue(undefined);
@@ -85,41 +106,78 @@ describe('executeHomeAuthentication Team admission for a signed-in Account', () 
         });
     });
 
-    it('links the Team identity to the Account this device already holds instead of minting a keypair', async () => {
-        const { request, returnTo, endpoint, credentialTarget } = teamHome('signed-in');
+    it.each(['entry', 'settings'] as const)('uses the existing Account and Home certificate from Team %s', async (entry) => {
+        const { request, returnTo, endpoint, credentialTarget } = teamHome(`signed-in-${entry}`);
+        boundary.certificateOrigin.current = endpoint;
         expect(await TokenStorage.setCredentialsForServerUrl(
             credentialTarget.serverUrl, { serverId: credentialTarget.serverId }, { token: 'existing-account-token' },
         )).toBe(true);
         const onExternalAuthStarted = vi.fn();
+        let pendingTarget = credentialTarget;
 
-        await executeHomeAuthentication({
-            request,
-            loginWithCredentials: vi.fn(),
-            returnTo,
-            teamAdmission: { teamId: 'team-1', origin: 'team' },
-            onAuthenticated: vi.fn(),
-            onExternalAuthStarted,
-        });
+        if (entry === 'settings') {
+            const profile = await adoptHomeProfile({
+                descriptor: {
+                    serverUrl: credentialTarget.serverUrl,
+                    canonicalServerUrl: credentialTarget.serverUrl,
+                    homeServerIdentityId: credentialTarget.serverId,
+                },
+                source: 'manual',
+                addressSelection: {
+                    serverIdentityId: credentialTarget.serverId,
+                    enteredUrl: endpoint,
+                    canonicalServerUrl: credentialTarget.serverUrl,
+                    useCanonical: false,
+                },
+            });
+            pendingTarget = { ...credentialTarget, serverId: profile.id };
+            await expect(proveCurrentAccountTeamSignIn({
+                target: { kind: 'saved_profile', profileRef: profile.id },
+                teamId: 'team-1',
+                providerId: 'github',
+                presentation: undefined,
+                returnTo,
+            })).resolves.toBeUndefined();
+        } else {
+            await executeHomeAuthentication({
+                request,
+                loginWithCredentials: vi.fn(),
+                returnTo,
+                teamAdmission: { teamId: 'team-1', origin: 'team' },
+                onAuthenticated: vi.fn(),
+                onExternalAuthStarted,
+            });
+            expect(onExternalAuthStarted).toHaveBeenCalledTimes(1);
+        }
 
         expect(boundary.alert).not.toHaveBeenCalled();
         // One authenticated connect start at the exact Home, proven by the saved bearer;
         // the provisioning start (whose fresh seed would become a new Account) never runs.
         expect(requests().map(({ url }) => `${url.origin}${url.pathname}`)).toEqual([
-            `${endpoint}/v1/connect/external/github/params`,
+            'http://127.0.0.1:49151/v1/connect/external/github/params',
         ]);
         const [connect] = requests();
         expect(Object.fromEntries(connect!.url.searchParams)).toEqual({ purpose: 'team_admission', teamId: 'team-1', origin: 'team' });
-        expect(new Headers(connect!.init?.headers).get('Authorization')).toBe('Bearer existing-account-token');
+        const headers = new Headers(connect!.init?.headers);
+        expect(headers.get('Authorization')).toBe('Bearer existing-account-token');
+        expect(headers.get('x-happier-home-client-certificate-admission')).toBe('local-certificate-admission');
         // The continuation is bound to the exact Home whose credential started it,
         // never to whichever Home happens to be focused when the browser returns.
-        expect(await TokenStorage.getPendingExternalConnect()).toEqual({ provider: 'github', returnTo, ...credentialTarget });
+        expect(await TokenStorage.getPendingExternalConnect()).toEqual({ provider: 'github', returnTo, ...pendingTarget });
         expect((await TokenStorage.readPendingExternalAuthState()).value).toBeNull();
         expect(boundary.openUrl).toHaveBeenCalledWith('https://github.example.test/authorize?state=connect');
-        expect(onExternalAuthStarted).toHaveBeenCalledTimes(1);
     });
 
     it('keeps the provisioning start for a device with no credential on that Home', async () => {
-        const { request, returnTo, endpoint, credentialTarget } = teamHome('new-device');
+        const { request, endpoint, credentialTarget } = teamHome('new-device');
+        const scope = { serverId: credentialTarget.serverId, accountId: 'draft-account' };
+        const draftIntent = { kind: 'newSessionTeamSignIn', draftId: 'draft-1', draftScope: scope, scope, teamId: 'team-1' };
+        const intentId = storeTempData(draftIntent);
+        const draftReturnTo = '/new?' + new URLSearchParams({
+            draftId: 'draft-1', draftServerId: scope.serverId, draftAccountId: scope.accountId,
+            spawnServerId: scope.serverId, teamSignInIntentId: intentId,
+        });
+        const returnTo = teamSignInReturnPath({ teamId: 'team-1', carrier: 'home-new-device', returnTo: draftReturnTo });
         await executeHomeAuthentication({
             request,
             loginWithCredentials: vi.fn(),
@@ -146,8 +204,11 @@ describe('executeHomeAuthentication Team admission for a signed-in Account', () 
             secret: expect.any(String),
             teamContinuation: {
                 purpose: 'team_admission', admissionReference: 'provision-attempt-1', teamId: 'team-1', homeServerIdentityId: credentialTarget.serverId,
+                returnTo: draftReturnTo,
+                draftIntent,
             },
         });
+        expect(getTempData(intentId)).toEqual(draftIntent);
         expect(boundary.openUrl).toHaveBeenCalledWith('https://github.example.test/authorize?state=provision');
     });
 });

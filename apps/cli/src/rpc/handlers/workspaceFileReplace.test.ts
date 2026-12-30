@@ -3,8 +3,9 @@ import * as ripgrep from '@/integrations/ripgrep/index';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { createHash } from 'node:crypto';
+import * as filesystemSync from 'node:fs';
 import * as filesystem from 'node:fs/promises';
-import { access, chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Duplex } from 'node:stream';
@@ -28,12 +29,13 @@ import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecyc
 import { configuration } from '@/configuration';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { createCliFilesystemActionDeps } from '@/session/actions/cliActionDeps/filesystem';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { registerAccountHomeHttp, registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { adoptServerProfileHomeConnectionDescriptor, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -43,6 +45,7 @@ import { spawnSessionHolderChild, type SessionHolderTarget } from '@/subprocess/
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 // Keep the filesystem real while exposing its write boundary as a configurable spy.
 vi.mock('node:fs/promises', async () => {
@@ -54,7 +57,7 @@ const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('h
 
 /** The direct test transport supplies verified Home ingress, not a new IO owner. */
 async function admittedPersonFacts(actionId: string, input: unknown, accountId = 'account', machineId = 'machine', home?: string) {
-  const installationId = readOrCreateInstallationIdentitySync().installationId;
+  const installationId = (await readOrCreateInstallationIdentity()).installationId;
   const existingHome = await resolveServerProfileHomeIdentityId(configuration.activeServerId);
   const serverIdentityId = home ?? existingHome ?? 'srv_replace_owner_fixture';
   if (!existingHome) await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: configuration.activeServerId,
@@ -155,6 +158,7 @@ describe('registered workspace replace transport', () => {
         workspaceFilesReplace: f.machine.createWorkspaceFileReplaceActionExecutor(f.serverId) });
       f.machine.setRPCHandlers({ spawnSession: async () => { throw new Error('No Session spawn expected'); },
         stopSession: async () => true, requestShutdown() {} }, { externalActionIngressOwner: {
+        receivingCustody: testAccountActionCustody,
         currentServerId: f.serverId, executor, resolveTarget: async () => ({ kind: 'machine', machineId: 'machine' }),
       } });
       const signed = async (actionId: 'workspace.files.replace.preview' | 'workspace.files.replace', request: Record<string, unknown>) => {
@@ -235,6 +239,7 @@ describe('registered workspace replace transport', () => {
     const receiver: RpcActionExecutor = { execute: (id, input, context) => executor.execute(id, input, { ...context, serverId: f.serverId }) };
     f.machine.setRPCHandlers({ spawnSession: async () => { throw new Error('No Session spawn expected'); },
       stopSession: async () => true, requestShutdown() {} }, { externalActionIngressOwner: {
+      receivingCustody: testAccountActionCustody,
       currentServerId: f.serverId, executor: receiver, resolveTarget: async () => ({ kind: 'machine', machineId: 'machine' }),
     } });
     for (const path of ['a.txt', 'b.txt']) await writeFile(join(f.directory, path), 'old');
@@ -349,6 +354,44 @@ describe('registered workspace replace transport', () => {
     expect(await readFile(join(root, 'a.txt'))).toEqual(bytes);
   });
 
+  it.each(['workspace.files.replace.preview', 'workspace.files.replace'] as const)(
+    'preserves a registered Machine root refusal for the CLI Action %s', async actionId => {
+      const accessPolicy = { kind: 'restrictedRoots', roots: [root] } as const;
+      const receiver = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+        workspaceFilesReplacePreview: ({ machineId: _machineId, ...request }) =>
+          previewWorkspaceFileReplace(request, root, accessPolicy),
+        workspaceFilesReplace: ({ machineId: _machineId, ...request }) => applyWorkspaceFileReplace(request, root, accessPolicy),
+      });
+      registerWorkspaceFileReplaceHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, root, {
+        machineId: 'machine', actionExecutor: receiver,
+      });
+      const invoke = async ({ method, request }: { method: string; request: unknown }) =>
+        handlers.get(method)!(request, { ...personContext(), localActionContext: { surface: 'ui', authority: 'present_user' } });
+      const deps = createCliFilesystemActionDeps({ credentials: { token: 'cli-token', encryption: null } }, {
+        callMachineAction: invoke, isMachineActionServerScopeCurrent: async () => true, readRecord: () => ({}),
+      });
+      const caller = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps,
+        readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'workspace.files.replace': ['cli'] } }),
+      });
+      const request = actionId === 'workspace.files.replace.preview'
+        ? matcher : { operation: { kind: 'replace', matcher, files: [{ path: 'file.txt', expectedHash: hash(Buffer.from('old')) }] } };
+      const target = { kind: 'machine', machineId: 'machine' } as const;
+      const context = { surface: 'cli', authority: 'present_user', externalActionTarget: target } as const;
+      const outcome = await caller.execute(actionId, { ...request, machineId: target.machineId, rootPath: join(root, '..') }, context);
+      expect(outcome).toMatchObject({ ok: false, errorCode: 'root_not_allowed' });
+
+      await writeFile(join(root, 'file.txt'), 'old');
+      const success = await caller.execute(actionId, { ...request, machineId: target.machineId, rootPath: root }, context);
+      if (actionId === 'workspace.files.replace.preview') {
+        expect(success).toMatchObject({ ok: true, result: { ok: true, files: [{ path: 'file.txt', matchCount: 1 }] } });
+        expect(await readFile(join(root, 'file.txt'), 'utf8')).toBe('old');
+      } else {
+        expect(success).toMatchObject({ ok: true, result: { ok: true, results: [{ path: 'file.txt', status: 'replaced' }] } });
+        expect(await readFile(join(root, 'file.txt'), 'utf8')).toBe('new');
+      }
+    },
+  );
+
   it('refuses a workspace command with its typed cause while the Machine has no Action owner', async () => {
     handlers.clear();
     dispose = registerSessionHandlers({ registerHandler: (id, handler) => { handlers.set(id, handler); } }, root, {
@@ -409,9 +452,9 @@ describe('registered workspace replace transport', () => {
     await writeFile(join(root, 'a.txt'), original);
     await writeFile(join(root, 'b.txt'), original);
     const controller = new AbortController();
-    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
-    const renameBoundary = vi.spyOn(filesystem, 'rename').mockImplementation(async (source, destination) => {
-      await actual.rename(source, destination);
+    const { renameSync } = filesystemSync;
+    const renameBoundary = vi.spyOn(filesystemSync, 'renameSync').mockImplementation((source, destination) => {
+      renameSync(source, destination);
       if (destination === join(root, 'renamed.txt')) controller.abort();
     });
     const edits = [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 3 } }, text: 'new' }];
@@ -444,16 +487,21 @@ describe('registered workspace replace transport', () => {
       runActionOperation: runtime.runActionOperation });
     client.setRPCHandlers({ spawnSession: async () => ({ type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'unused' }),
       stopSession: async () => true, requestShutdown: () => {} }, { externalActionIngressOwner: {
+      receivingCustody: testAccountActionCustody,
       currentServerId: f.serverId, executor, resolveTarget: async () => ({ kind: 'machine', machineId: 'machine' }),
     } });
-    const { rename: renameFile } = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
-    let cancellation: unknown;
-    // Cancel after the first actual publication, not during temporary staging:
-    // a cancellation before publication must now leave that file unchanged.
-    const renameBoundary = vi.spyOn(filesystem, 'rename').mockImplementation(async (source, path) => {
-      await renameFile(source, path);
-      if (!cancellation && typeof path === 'string' && path === join(root, 'a.txt'))
-        cancellation = await runtime.handlers.cancel({ operationId: 'replace-operation' });
+    const { renameSync } = filesystemSync;
+    let cancellation: ReturnType<typeof runtime.handlers.cancel> | undefined;
+    // Stop after publication of the first file. Hold a later file read until Stop reaches the operation.
+    const renameBoundary = vi.spyOn(filesystemSync, 'renameSync').mockImplementation((source, path) => {
+      renameSync(source, path);
+      if (!cancellation && path === join(root, 'a.txt'))
+        cancellation = runtime.handlers.cancel({ operationId: 'replace-operation' });
+    });
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    const readBoundary = vi.spyOn(filesystem, 'readFile').mockImplementation(async (...args: Parameters<typeof filesystem.readFile>) => {
+      await cancellation;
+      return actual.readFile(...args);
     });
     try {
       expect(await executor.execute('workspace.files.replace.preview', { machineId: 'machine', rootPath: root, ...matcher },
@@ -472,7 +520,7 @@ describe('registered workspace replace transport', () => {
         actionRequestId: 'replace-request', externalActionTarget: { kind: 'machine', machineId: 'machine' } });
       expect(accepted).toEqual({ ok: true, result: { operation: { operationId: 'replace-operation' } } });
       const terminal = await runtime.handlers.getV2({ operationId: 'replace-operation', waitForTerminal: true });
-      expect(cancellation).toEqual({ kind: 'requested' });
+      expect(await cancellation).toEqual({ kind: 'requested' });
       expect(terminal).toMatchObject({ kind: 'found', operation: { state: 'succeeded', result: {
         ok: true, results: [{ path: 'a.txt', status: 'replaced' }], cancelled: ['b.txt'],
       } } });
@@ -482,6 +530,7 @@ describe('registered workspace replace transport', () => {
       expect(await readFile(join(root, 'a.txt'))).toEqual(Buffer.from('\uFEFFnew\r\n'));
       expect(await readFile(join(root, 'b.txt'))).toEqual(bytes);
       renameBoundary.mockRestore();
+      readBoundary.mockRestore();
       expect(await apply({ kind: 'restore', files: result.results.map(file => ({ path: file.path,
         expectedHash: file.hash, edits: file.edits })) })).toMatchObject({ results: [{ status: 'restored' }] });
       expect(await readFile(join(root, 'a.txt'))).toEqual(bytes);
@@ -539,7 +588,7 @@ describe('registered workspace replace transport', () => {
           throw new Error('Missing approval Artifact body');
         return StoredApprovalRequestSchema.parse(JSON.parse(storedBody.body));
       };
-      readOrCreateInstallationIdentitySync();
+      await readOrCreateInstallationIdentity();
       const client = new ApiMachineClient(token, { id: machineId, encryptionKey: new Uint8Array(32).fill(7),
         encryptionVariant: 'legacy', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
       const resolveCurrentMachineExecutionOriginContext = createCurrentMachineExecutionOriginContextResolver({
@@ -569,6 +618,7 @@ describe('registered workspace replace transport', () => {
       });
       client.setRPCHandlers({ spawnSession: async () => ({ type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'unused' }),
         stopSession: async () => true, requestShutdown: () => {} }, { externalActionIngressOwner: {
+        receivingCustody: testAccountActionCustody,
         currentServerId: serverId, executor, resolveTarget: async () => ({ kind: 'machine', machineId }),
         ...(scenario === 'missing-witness' ? {} : { resolvePluginExecutionOriginContext: async () => {
           readingNativeWitness = true;
@@ -800,6 +850,55 @@ describe('registered workspace replace transport', () => {
     expect(await readFile(join(root, 'b.ts'), 'utf8')).toBe("import './a';\n");
   });
 
+  it('refuses a semantic rename onto a link whose target is missing before any importer changes', async () => {
+    await writeFile(join(root, 'a.ts'), 'export const value = 1;\n');
+    await writeFile(join(root, 'b.ts'), "import './a';\n");
+    await symlink('generated-later.ts', join(root, 'renamed.ts'));
+    expect(await apply({ kind: 'editSet', files: [
+      { path: 'b.ts', expectedHash: hash(Buffer.from("import './a';\n")), edits: [
+        { range: { start: { line: 0, character: 10 }, end: { line: 0, character: 11 } }, text: 'renamed' }] },
+      { path: 'a.ts', expectedHash: hash(Buffer.from('export const value = 1;\n')), edits: [], renameTo: 'renamed.ts' },
+    ] })).toMatchObject({ results: [{ status: 'skipped', reason: 'edit_set_aborted' }, { status: 'changed', reason: 'expected_file_absent' }] });
+    expect(await readlink(join(root, 'renamed.ts'))).toBe('generated-later.ts');
+    expect(await readFile(join(root, 'a.ts'), 'utf8')).toBe('export const value = 1;\n');
+    expect(await readFile(join(root, 'b.ts'), 'utf8')).toBe("import './a';\n");
+  });
+
+  it.skipIf(process.platform === 'win32')('previews and replaces in the folder whose name ends in a space, not in its sibling', async () => {
+    const chosen = join(root, 'project ');
+    const sibling = join(root, 'project');
+    for (const [folder, text] of [[chosen, 'old chosen'], [sibling, 'old sibling']] as const) {
+      await mkdir(folder);
+      await writeFile(join(folder, 'a.txt'), text);
+    }
+    expect(await preview({ rootPath: chosen })).toMatchObject({ ok: true, files: [{ path: 'a.txt', hash: hash(Buffer.from('old chosen')) }] });
+    const replace = (text: string) => applyWorkspaceFileReplace({ rootPath: chosen, operation: { kind: 'replace', matcher,
+      files: [{ path: 'a.txt', expectedHash: hash(Buffer.from(text)), excludedMatches: [] }] } }, root, { kind: 'osUser' });
+    expect(await replace('old sibling')).toMatchObject({ results: [{ status: 'changed' }] });
+    expect(await readFile(join(sibling, 'a.txt'), 'utf8')).toBe('old sibling');
+    expect(await replace('old chosen')).toMatchObject({ results: [{ status: 'replaced' }] });
+    expect(await readFile(join(chosen, 'a.txt'), 'utf8')).toBe('new chosen');
+    expect(await readFile(join(sibling, 'a.txt'), 'utf8')).toBe('old sibling');
+  });
+
+  it('renames a file nobody may write and still updates its importer', async () => {
+    const source = 'export const value = 1;\n';
+    const importer = "import './a';\n";
+    await writeFile(join(root, 'a.ts'), source, { mode: 0o444 });
+    await writeFile(join(root, 'b.ts'), importer);
+    const result = await applyWorkspaceFileReplace({ rootPath: root, operation: { kind: 'editSet', files: [
+      { path: 'a.ts', expectedHash: hash(Buffer.from(source)), edits: [], renameTo: 'renamed.ts' },
+      { path: 'b.ts', expectedHash: hash(Buffer.from(importer)), edits: [
+        { range: { start: { line: 0, character: 10 }, end: { line: 0, character: 11 } }, text: 'renamed' },
+      ] },
+    ] } }, root, { kind: 'osUser' });
+    expect(result).toEqual({ ok: true, results: [
+      { path: 'a.ts', status: 'replaced', hash: hash(Buffer.from(source)), edits: [], renameTo: 'renamed.ts' },
+      expect.objectContaining({ path: 'b.ts', status: 'replaced' }),
+    ] });
+    expect(await readFile(join(root, 'b.ts'), 'utf8')).toBe("import './renamed';\n");
+  });
+
   it('maps an agent write during staging to changed through the real guarded writer', async () => {
     const dest = join(root, 'a.txt');
     await writeFile(dest, 'old');
@@ -885,10 +984,13 @@ describe('registered workspace replace transport', () => {
     expect(await readFile(join(root, 'a.txt'))).toEqual(bytes);
   });
 
-  it('continues bounded previews without losing or reselecting matches across pages', async () => {
+  it.each([false, true])('continues bounded previews and reports final coverage (early omission: %s)', async (omitEarlyFile) => {
+    const omittedPath = '00-oversized.txt';
+    const omittedText = 'old '.repeat(3000);
+    if (omitEarlyFile) await writeFile(join(root, omittedPath), omittedText);
     const text = `old ${'é'.repeat(Math.floor(WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES / 6))}\n`;
     for (const path of ['a.txt', 'b.txt', 'c.txt', 'd.txt']) await writeFile(join(root, path), text);
-    const paths: string[] = [];
+    const files: { path: string; expectedHash: string }[] = [];
     let pages = 0;
     let cursor: { path: string } | undefined;
     do {
@@ -897,12 +999,16 @@ describe('registered workspace replace transport', () => {
       if (!page.ok) return;
       pages++;
       expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES);
-      paths.push(...page.files.map(file => file.path));
+      files.push(...page.files.map(({ path, hash }) => ({ path, expectedHash: hash })));
       cursor = page.cursor;
       expect(page.hasMore).toBe(Boolean(cursor));
+      if (!cursor) expect(page.coverage).toBe(omitEarlyFile ? 'partial' : 'complete');
     } while (cursor);
     expect(pages).toBeGreaterThan(1);
-    expect(paths).toEqual(['a.txt', 'b.txt', 'c.txt', 'd.txt']);
+    expect(files.map(file => file.path)).toEqual(['a.txt', 'b.txt', 'c.txt', 'd.txt']);
+    const result = await apply({ kind: 'replace', matcher, files });
+    expect(result).toMatchObject({ ok: true, results: files.map(({ path }) => ({ path, status: 'replaced' })) });
+    if (omitEarlyFile) expect(await readFile(join(root, omittedPath), 'utf8')).toBe(omittedText);
   });
 
   it('skips invalid UTF8 and binary bytes while preserving text preview/apply parity', async () => {
@@ -955,6 +1061,88 @@ describe('registered workspace replace transport', () => {
     expect(await preview({ query: '\\bfoo', regex: true })).toMatchObject({ ok: true, files: [{ path: 'unicode.txt', matchCount: 1 }] });
   });
 
+  it.each(['replace', 'editSet'] as const)('sizes %s receipts with work proportional to the files', async kind => {
+    const original = 'old';
+    const expectedHash = hash(Buffer.from(original));
+    const edits = [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 3 } }, text: 'new' }];
+    const stringify = JSON.stringify;
+    for (const count of [16, 64]) {
+      const files = Array.from({ length: count }, (_, index) => ({
+        path: `note-${String(index).padStart(2, '0')}.txt`, expectedHash,
+      }));
+      await Promise.all(files.map(file => writeFile(join(root, file.path), original)));
+      let serializedBytes = 0;
+      const measure = vi.spyOn(JSON, 'stringify').mockImplementation((value, replacer, space) => {
+        const json = stringify(value, replacer, space);
+        if (value && typeof value === 'object'
+          && ('results' in value || ('path' in value && 'status' in value) || 'startUtf16' in value)) {
+          serializedBytes += Buffer.byteLength(json);
+        }
+        return json;
+      });
+      const operation = kind === 'replace' ? { kind, matcher, files }
+        : { kind, files: files.map(file => ({ ...file, edits })) };
+      const result = await applyWorkspaceFileReplace({ rootPath: root, operation }, root, { kind: 'osUser' })
+        .finally(() => measure.mockRestore());
+
+      expect(result.ok && result.results.length === count
+        && result.results.every(file => file.status === 'replaced' && file.edits?.length === 1)).toBe(true);
+      expect(serializedBytes).toBeLessThanOrEqual(6 * Buffer.byteLength(stringify(result)));
+    }
+  });
+
+  it.each([
+    ['replace', 0], ['replace', 1], ['editSet', 0], ['editSet', 1],
+  ] as const)('applies %s at the UTF-8 reply limit plus %i byte', async (kind, extraByte) => {
+    const paths = ['café.txt', '😀.txt'];
+    const query = 'é😀a*';
+    const replacement = '雪';
+    const receipt = (path: string, originalText: string) => ({
+      path, status: 'replaced', hash: hash(Buffer.from(replacement)),
+      ...(kind === 'replace' ? { matchCount: 1 } : {}),
+      edits: [{ startUtf16: 0, deleteLength: originalText.length, insertText: replacement, originalText }],
+    });
+    const first = 'é😀';
+    const reply = (last: string) => ({ ok: true, results: [receipt(paths[0], first), receipt(paths[1], last)] });
+    // The UTF-16 delete length in the second receipt also takes space in JSON.
+    const emptyPaddingSize = Buffer.byteLength(JSON.stringify(reply(first)));
+    const guess = first + 'a'.repeat(WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES - emptyPaddingSize + extraByte);
+    const excess = Buffer.byteLength(JSON.stringify(reply(guess))) - WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES - extraByte;
+    const last = guess.slice(0, guess.length - excess);
+    const expected = reply(last);
+    expect(Buffer.byteLength(JSON.stringify(expected))).toBe(WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES + extraByte);
+
+    const files = await Promise.all([first, last].map(async (text, index) => {
+      const path = paths[index];
+      await writeFile(join(root, path), text);
+      return { path, expectedHash: hash(Buffer.from(text)), edits: [{
+        range: { start: { line: 0, character: 0 }, end: { line: 0, character: text.length } }, text: replacement,
+      }] };
+    }));
+    const result = await apply(kind === 'replace'
+      ? { kind, matcher: { query, replacement, matchCase: true, regex: true },
+        files: files.map(({ path, expectedHash }) => ({ path, expectedHash })) }
+      : { kind, files });
+
+    if (extraByte) {
+      expect(result).toEqual({ ok: true, results: [
+        kind === 'replace' ? expected.results[0] : { path: paths[0], status: 'skipped', reason: 'edit_set_aborted' },
+        { path: paths[1], status: 'failed', reason: 'transport_ceiling' },
+      ] });
+    } else {
+      expect(JSON.stringify(result) === JSON.stringify(expected)).toBe(true);
+    }
+    const contents = () => Promise.all(paths.map(path => readFile(join(root, path), 'utf8')));
+    expect(await contents()).toEqual([extraByte && kind === 'editSet' ? first : replacement, extraByte ? last : replacement]);
+
+    if (!result.ok) throw new Error('Expected file receipts');
+    const undo = buildWorkspaceFileRestoreOperation(result.results);
+    expect(await apply(undo)).toEqual({ ok: true, results: undo.files.map(file => ({
+      path: file.path, status: 'restored', hash: files.find(original => original.path === file.path)!.expectedHash,
+    })) });
+    expect(await contents()).toEqual([first, last]);
+  });
+
   it('does not write when the inverse edits cannot fit the transport result', async () => {
     await writeFile(join(root, 'a.txt'), 'old old');
     const result = await apply({ kind: 'replace', matcher: { ...matcher, replacement: 'n'.repeat(WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES / 2) },
@@ -980,6 +1168,16 @@ describe('registered workspace replace transport', () => {
     const page = await preview();
     expect(page).toMatchObject({ ok: true, coverage: 'partial', hasMore: false, files: [{ path: 'small.txt' }] });
     if (page.ok) expect(page.files).toHaveLength(1);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('answers an empty preview as incomplete when one file cannot be read', async () => {
+    await writeFile(join(root, 'readable.txt'), 'hay\n');
+    const unreadable = join(root, 'private.txt');
+    await writeFile(unreadable, 'hay\n');
+    await chmod(unreadable, 0o000);
+    try {
+      expect(await preview()).toMatchObject({ ok: true, files: [], hasMore: false, coverage: 'partial' });
+    } finally { await chmod(unreadable, 0o600); }
   });
 
   it('runs replace preview ripgrep discovery with bounded threads and background scheduling', async () => {

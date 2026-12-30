@@ -53,6 +53,7 @@ export function GithubWorkflowDetail({
   ci,
   view,
   branch,
+  headSha,
   localRun,
   workflow,
   translate,
@@ -66,6 +67,7 @@ export function GithubWorkflowDetail({
   view: ForgeCiMountedViewV1 | null;
   /** The Project's current branch; the run form opens on it and lets the person pick another ref. */
   branch: string | null;
+  headSha: string | null;
   localRun: GithubLocalRunOpenV1 | null;
   workflow: ForgeCiWorkflowV1;
   translate: Translate;
@@ -96,7 +98,7 @@ export function GithubWorkflowDetail({
   const runsLease = useForgeCiPagedQueryV1(reads, 'listRuns', {
     repository,
     workflowId: workflow.id,
-    filters: {},
+    filters: headSha === null ? {} : { headSha },
     pageSize: GITHUB_ACTIONS_RUNS_PAGE_SIZE_V1,
   });
   const runs = useForgeCiQueryValueV1(runsLease);
@@ -129,7 +131,7 @@ export function GithubWorkflowDetail({
   );
   const { anatomy, model, selection, selectionBar } = useGithubRunsCollectionV1({
     ci,
-    scopeKey: JSON.stringify([repository, workflow.id]),
+    scopeKey: JSON.stringify([repository, workflow.id, headSha]),
     page: runs,
     translate,
     workflowNames,
@@ -213,6 +215,16 @@ export function GithubWorkflowDetail({
           }
         />
       </ItemGroup>
+      <ForgeCiStateNotice
+        presentation="banner"
+        state={readForgeOperationStateV1({
+          mutation: toggle.state.last?.result ?? null,
+          account: ci.account,
+          hasRetainedValue: true,
+          targetUrl: fileUrl,
+        })}
+        about={{ ...ci.about, subject: workflow.name }}
+      />
       {workflow.path === undefined ? null : (
         <ItemGroup
           title={translate('plugins.github.actions.workflow.file', 'File')}

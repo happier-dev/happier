@@ -1,7 +1,12 @@
+import { Platform } from 'react-native';
+
+import { openExternalAuthenticationUrl } from '@/auth/flows/openExternalAuthenticationUrl';
+import { isSafeExternalAuthUrl } from '@/auth/providers/externalAuthUrl';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
+import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
 
 export type HomeAppRefusal = Error & Readonly<{ code: string }>;
@@ -30,16 +35,19 @@ export async function postToHome(lifetime: ServerAccountScopeLifetime, path: str
     }
 }
 
-/**
- * Opens the provider's approval. It opens a new document on the web, so the page that finishes it is kept where
- * every connect keeps it.
- */
+/** Saves the return before leaving for the provider's approval. */
 export async function openHomeAppApproval(
     lifetime: ServerAccountScopeLifetime, provider: string, authorizeUrl: string, returnTo: string,
 ): Promise<void> {
-    const { serverId } = lifetime.scope;
-    await TokenStorage.setPendingExternalConnect({
-        provider, serverId, serverUrl: getServerProfileById(serverId)?.serverUrl, returnTo,
-    });
-    if (!await openExternalUrl(authorizeUrl)) throw homeAppRefusal(null);
+    const { serverId, accountId } = lifetime.scope;
+    const serverUrl = getServerProfileById(serverId)?.serverUrl;
+    if (!lifetime.isCurrent() || !serverUrl || !isSafeExternalAuthUrl(authorizeUrl)) throw homeAppRefusal(null);
+    if (!await TokenStorage.setPendingExternalConnect({ provider, serverId, accountId, serverUrl, returnTo })) {
+        throw homeAppRefusal(null);
+    }
+    if (Platform.OS === 'web' && !isDesktopHost()) {
+        await openExternalAuthenticationUrl(authorizeUrl);
+    } else if (!await openExternalUrl(authorizeUrl)) {
+        throw homeAppRefusal(null);
+    }
 }

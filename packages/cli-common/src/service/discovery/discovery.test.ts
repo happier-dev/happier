@@ -12,7 +12,6 @@ import {
   parseSystemdUnit,
   parseWindowsScheduledTaskWrapperPs1,
   readLaunchdLoadedStatus,
-  readScheduledTaskStatus,
   readSystemdUnitStatus,
 } from './index.js';
 
@@ -244,33 +243,6 @@ describe('service status readers', () => {
       unitFileState: 'disabled',
       fragmentPath: null,
       mainPid: null,
-    });
-  });
-
-  it('parses schtasks query output', () => {
-    expect(
-      readScheduledTaskStatus({
-        output: [
-          'TaskName: \\Happier\\happier-daemon.cloud',
-          'Scheduled Task State: Enabled',
-          'Status: Running',
-          'Last Run Time: 4/7/2026 8:00:00 AM',
-          'Next Run Time: 4/7/2026 8:15:00 AM',
-          'Last Result: 0',
-          'Task To Run: C:\\Users\\me\\.happier\\services\\happier-daemon.cloud.ps1',
-          '',
-        ].join('\n'),
-      }),
-    ).toEqual({
-      taskName: '\\Happier\\happier-daemon.cloud',
-      scheduledTaskState: 'Enabled',
-      status: 'Running',
-      enabled: true,
-      running: true,
-      lastRunTime: '4/7/2026 8:00:00 AM',
-      nextRunTime: '4/7/2026 8:15:00 AM',
-      lastResult: 0,
-      taskToRun: 'C:\\Users\\me\\.happier\\services\\happier-daemon.cloud.ps1',
     });
   });
 });

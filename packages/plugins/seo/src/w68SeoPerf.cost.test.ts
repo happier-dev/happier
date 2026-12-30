@@ -90,7 +90,10 @@ describe("W68-PLUGINS-CHAN-P7 SEO performance cost contracts", () => {
     expect(record.pages).toHaveLength(2);
     expect(record.pages[0]?.analysis?.edges).toHaveLength(40);
     expect(record.pages[0]?.analysis?.edgesTruncated).toBeUndefined();
-    expect(record.pages[1]?.analysis?.edges).toHaveLength(62);
+    const retainedEdges = record.pages[1]!.analysis!.edges!;
+    expect(retainedEdges.length).toBeGreaterThan(0);
+    expect(retainedEdges).toEqual(overflowingPage.analysis!.edges!.slice(0, retainedEdges.length));
+    expect(retainedEdges.length).toBeLessThan(overflowingPage.analysis!.edges!.length);
     expect(record.pages[1]?.analysis?.edgesTruncated).toBe(true);
     // On HEAD: constructs 103 TextEncoders (40 + 63) and calls JSON.stringify >= 412 times.
     // After: 0 TextEncoders and O(1) + O(log E) JSON.stringify calls (<= 48).

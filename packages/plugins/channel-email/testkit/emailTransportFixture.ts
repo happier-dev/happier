@@ -15,7 +15,7 @@ import { MemoryCollection } from '../../channels/src/testkit/memoryCollection.js
 import { createCurrentConversationConnectionFixture } from '../../channels/src/testkit/currentConnectionFixture.js';
 import { createConversationOutwardDeliveryCollectionStore, type ConversationOutwardDeliveryObligation } from '../../channels/src/outwardDelivery.js';
 import { deliverConversationOutwardDeliveryThroughProviderAction, reconcileConversationOutwardDeliveryAttemptThroughProviderAction } from '../../channels/src/outwardDeliveryProviderActions.js';
-import { EmailTransportsContributionProtocolV1 as protocol, EmailTransportFetchRawInputV1Schema,
+import { EmailTransportsContributionProtocolV1 as protocol, EmailTransportFetchRawInputV1Schema, EmailTransportListSinceInputV1Schema,
   EmailTransportSubmitRawInputV1Schema, EmailTransportFindSentInputV1Schema,
   type EmailTransportSubmitRawInputV1 } from '../src/transports.js';
 import { ConversationTransportFactReportInputV1Schema, type ConversationTransportFactReportInputV1,
@@ -28,14 +28,18 @@ export const incoming = Buffer.from(['From: Alice <alice@example.com>', 'Message
   'Subject: Re: Question', 'Content-Type: text/plain; charset=utf-8', '', 'ANSWER',
   'On Monday, Alice wrote:', '> HISTORY'].join('\r\n'));
 
-export async function createEmailTransportFixture(options: { findSent?: boolean; providerConfig?: typeof config; logger?: PluginServices['logger'] } = {}) {
+export async function createEmailTransportFixture(options: { findSent?: boolean; partialAcceptance?: boolean; providerConfig?: typeof config; logger?: PluginServices['logger'] } = {}) {
   const configured = options.providerConfig ?? config;
   const sent = new Map<string, Uint8Array>();
   const submissions: EmailTransportSubmitRawInputV1[] = [];
   const messages = new Map<string, Uint8Array>([['opaque-incoming', incoming], ['<incoming@example.com>', incoming]]);
   const facts: ConversationTransportFactReportInputV1[] = [];
   const connectionReadRequests: string[] = [];
+  const fetchRequests: string[] = [];
   let refs = ['opaque-incoming'];
+  // Mail set after a batch was listed is newer: a checkpoint skips only the batch it was issued for.
+  let position = 1;
+  let listed = false;
   let forceNotFound = false;
   let retainedCatalog: ReturnType<PluginTestkit['readTargetedContributionFixture']> | undefined;
   let ambiguous = false;
@@ -50,10 +54,18 @@ export async function createEmailTransportFixture(options: { findSent?: boolean;
       surfaces: role === 'fetchRaw' ? [...d.surfaces, 'cli' as const] : d.surfaces, dangerLevel: d.dangerLevel, run };
   }
   const transportPlugin = definePlugin({ id: 'acme.email.fixture', version: '0.0.0', actions: {
-    list: transportAction('listSince', async () => ({ kind: 'batch', refs, checkpointAfterBatch: { position: refs.length === 0 ? 0 : 1 } })),
+    list: transportAction('listSince', async input => {
+      const { checkpoint } = EmailTransportListSinceInputV1Schema.parse(input);
+      const consumed = checkpoint !== null && typeof checkpoint === 'object' && 'position' in checkpoint
+        && checkpoint.position === position;
+      if (consumed || refs.length === 0) return { kind: 'batch', refs: [], checkpointAfterBatch: { position: consumed ? position : position - 1 } };
+      listed = true;
+      return { kind: 'batch', refs, checkpointAfterBatch: { position } };
+    }),
     fetch: transportAction('fetchRaw', async (input): Promise<JsonValue> => {
       if (fetchFailure !== undefined) throw fetchFailure;
       const { ref } = EmailTransportFetchRawInputV1Schema.parse(input);
+      fetchRequests.push(ref);
       const raw = lookupOverride ?? messages.get(ref) ?? sent.get(ref);
       return raw ? { kind: 'raw', mimeBase64: Buffer.from(raw).toString('base64'), receivedAtMs } : { kind: 'notReady', reason: 'unsupported' };
     }),
@@ -62,6 +74,9 @@ export async function createEmailTransportFixture(options: { findSent?: boolean;
       submissions.push(request);
       sent.set(request.messageId, Buffer.from(request.mimeBase64, 'base64'));
       if (submitFailure !== undefined) throw submitFailure;
+      if (options.partialAcceptance === true && request.envelope.to.length > 1) {
+        return { kind: 'partial', providerMessageIds: [request.messageId], failedChunk: 0 };
+      }
       return ambiguous ? { kind: 'outcomeUnknown' } : { kind: 'delivered', providerMessageIds: [request.messageId] };
     }),
     test: transportAction('connectionTest', async () => ({ kind: 'ready', mailbox })),
@@ -203,11 +218,11 @@ export async function createEmailTransportFixture(options: { findSent?: boolean;
   } });
   channels = await createPluginTestkit({ manifest: channelsPlugin.manifest, module: channelsPlugin, actionTargets: [email],
     targetedContributionContributors: [email] });
-  return { sent, submissions, facts, connectionReadRequests, receivedAtMs, email, state, materializationRef, setInvocationTime(value: number) { invokedAtMs = value; },
+  return { sent, submissions, facts, connectionReadRequests, fetchRequests, receivedAtMs, email, state, materializationRef, setInvocationTime(value: number) { invokedAtMs = value; },
     setAmbiguous(value: boolean) { ambiguous = value; }, replaceFetched(raw: Uint8Array) { lookupOverride = raw; },
     setFetchFailure(error: unknown) { fetchFailure = error; },
     setSubmitFailure(error: unknown) { submitFailure = error; },
-    setMessages(values: readonly (readonly [string, Uint8Array])[]) { for (const [ref, raw] of values) messages.set(ref, raw); refs = values.map(([ref]) => ref); },
+    setMessages(values: readonly (readonly [string, Uint8Array])[]) { for (const [ref, raw] of values) messages.set(ref, raw); refs = values.map(([ref]) => ref); if (listed) position += 1; listed = false; },
     addMessage(ref: string, raw: Uint8Array) { messages.set(ref, raw); },
     setNotFound() { forceNotFound = true; },
     loseNextSettlement() { loseSettlement = true; },

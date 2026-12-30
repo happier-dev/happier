@@ -50,8 +50,6 @@ export async function resolveStableGitHubReleaseArchive(params: Readonly<{
         githubToken: (params.env ?? process.env).GITHUB_TOKEN,
         signal: params.signal,
         ...(params.tagPrefix ? { family: { tagPrefix: params.tagPrefix,
-            // Cua's installer selects from the first ten 100-row release pages.
-            ...(isCuaRepo ? { maxPages: 10 } : {}),
             ...(isCuaDriver ? { allowStableFormPrereleases: true, withdrawnVersions } : {}),
         } } : {}),
     });

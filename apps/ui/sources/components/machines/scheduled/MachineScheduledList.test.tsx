@@ -24,7 +24,7 @@ describe('Machine → Scheduled (lab mSched; MACH-SCHEDULED-READ-1112)', () => {
         }],
       } }} />);
     expect(screen.findByTestId('machine-scheduled.job.daily')).not.toBeNull();
-    expect(screen.findByTestId(failure === 'read' ? 'machine-scheduled.stale' : 'machine-scheduled.source.cron:user.observation')).not.toBeNull();
+    expect(screen.findByTestId(failure === 'read' ? 'machine-scheduled.stale' : 'machine-scheduled.source.cron:user.unavailable')).not.toBeNull();
     expect(screen.findByTestId('machine-scheduled.empty')).toBeNull();
     expect(screen.findByTestId('machine-scheduled.source.cron:user.none')).toBeNull();
   });
@@ -114,6 +114,18 @@ describe('Machine → Scheduled (lab mSched; MACH-SCHEDULED-READ-1112)', () => {
     expect(row('nightly').props.title).toBe(formatCronSentence('30 3 * * *'));
     expect(row('nightly').props.subtitle).toBe(`root · ${t('machineScheduled.systemCrontab')}`);
     expect(row('paused').props.title).toBe(`${formatCronSentence('17 * * * *')} · ${t('machineScheduled.off')}`);
+  });
+
+  it('says first what it could not read, however many jobs it did read', async () => {
+    const jobs = Array.from({ length: 8 }, (_, hour) => ({ id: `job-${hour}`, name: 'root', schedule: `0 ${hour} * * *` }));
+    const screen = await renderScreen(<MachineScheduledList machineName="machine" onRefresh={() => {}} onMore={() => {}}
+      state={{ status: 'ready', snapshot: { kind: 'snapshot', revision: 1, nextOffset: null, sources: [
+        { source: 'cron:/etc/crontab', kind: 'available', totalJobs: 8, jobs },
+        { source: 'cron:user', kind: 'available', totalJobs: 0, jobs: [], observation: { kind: 'unavailable' as const, reason: 'watch_native_EACCES' } },
+      ] } }} />);
+    const text = screen.getTextContent();
+    expect(text).toContain(t('machineScheduled.userCrontab'));
+    expect(text.indexOf(t('machineScheduled.userCrontab'))).toBeLessThan(text.indexOf(t('machineScheduled.systemCrontab')));
   });
 
   it('says an unreadable source with no jobs once, never also as none', async () => {

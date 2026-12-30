@@ -98,22 +98,23 @@ it('takes a cold SQL/HTTP proposal through the real codec and repository into Ne
     let coverage: 'complete' | 'partial' = 'complete';
     const read = (): InboxModel => {
         if (retireOnRead) current = false;
+        const projectedItems = items();
         return {
             ...createInboxAttentionFixture(scope.serverId),
             source: { isDataReady: true, sessionsById: {}, sessionListRowsByServerId: {},
                 ordinarySessionListMembershipByServerId: {}, sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {} },
-            openApprovals: [], openUsageNotices: [], friendRequests: [], items: items(),
+            openApprovals: [], openUsageNotices: [], friendRequests: [], items: projectedItems, ungroupedItems: projectedItems,
             discussionAttention: { ...createInboxAttentionFixture().discussionAttention, available: true, coverage,
                 source: { scope: capturedScope, entries: repository.getSnapshot().attention.discussions } },
             sessionPresentation: base.sessionPresentation, workGroups: [], targetBySessionAddress: new Map(),
             actionOperationEntries: [], pendingReadKeys: new Set(), markAllPending: false, isLoading: false,
             readUnavailableReasonBySessionAddress: new Map(), markAllReadUnavailableReason: null,
-            hasPrimaryAttention: true, hasContent: items().length > 0, showCaughtUp: items().length === 0, spansHomes: false,
+            hasPrimaryAttention: true, hasContent: projectedItems.length > 0, showCaughtUp: projectedItems.length === 0, spansHomes: false,
             dismissUsageNotice: async () => {}, markRead: async () => new Map(), resolveActionOperation: () => {},
             settle: async () => {}, setReminder: async () => {},
         };
     };
-    const remove = registerMountedInboxReadOwner({ scope, isCurrent: () => current, read });
+    const remove = registerMountedInboxReadOwner({ scope, isCurrent: () => current, read: () => ({ model: read(), liveItemsIncomplete: false }) });
     const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
     const execute = createFrontDoorActionExecute();
     const readAction = async (surface: 'ui' | 'voice' | 'cli' = 'ui') => {

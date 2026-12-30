@@ -2,6 +2,7 @@ import React from 'react';
 import { afterEach, beforeEach, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import type { RenderScreenResult } from '@/dev/testkit';
+import type { DesktopHostInvokeArgs } from '@/utils/platform/desktopHostIdentity';
 import type {
     DesktopWindowChromePolicy,
     DesktopWindowState,
@@ -39,6 +40,10 @@ const notificationNativeState = vi.hoisted(() => ({
 }));
 const desktopSecureStorageState = vi.hoisted(() => ({
     boundary: null as null | ReturnType<typeof import('@/dev/testkit/mocks/desktopSecureStorage').createDesktopSecureStorageBoundary>,
+}));
+const desktopHostInvoke = vi.hoisted(() => vi.fn(async (command: string, args?: DesktopHostInvokeArgs) => {
+    if (!desktopSecureStorageState.boundary) throw new Error('Desktop secure-storage fixture is not installed');
+    return await desktopSecureStorageState.boundary.invoke(command, args instanceof Uint8Array ? undefined : args) ?? null;
 }));
 const desktopWindowBridgeState = vi.hoisted(() => ({
     getDesktopWindowChromePolicy: vi.fn<() => Promise<DesktopWindowChromePolicy>>(async () => ({ strategy: 'none' })),
@@ -157,14 +162,14 @@ async function createRootDesktopHostModule(importOriginal: <T>() => Promise<T>) 
     return (await import('@/dev/testkit/mocks/desktopHost')).createDesktopHostModuleMock({ importOriginal, overrides: {
     isDesktopHost: () => shellChromeState.isDesktopHost,
     desktopHostKind: () => shellChromeState.isDesktopHost ? 'tauri' : null,
-    invokeDesktopHost: vi.fn(async (command: string, args?: Readonly<Record<string, unknown>>) => {
-        if (!desktopSecureStorageState.boundary) throw new Error('Desktop secure-storage fixture is not installed');
-        return await desktopSecureStorageState.boundary.invoke(command, args) ?? null;
-    }),
     listenDesktopHostEvent: vi.fn(async () => () => {}),
     } });
 }
 vi.mock('@/utils/platform/desktopHost', createRootDesktopHostModule);
+vi.mock('@/utils/platform/desktopHostIdentity', async importOriginal => ({
+    ...await importOriginal<typeof import('@/utils/platform/desktopHostIdentity')>(),
+    readHostInvoke: () => desktopHostInvoke,
+}));
 
 vi.mock('@/utils/platform/desktopWindowBridge', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/platform/desktopWindowBridge')>(),
@@ -485,6 +490,7 @@ export function installRootLayoutFixture() {
         options,
         bootCredentialsState,
         desktopOverlayWindowState,
+        desktopHostInvoke,
         desktopWindowBridgeState,
         loadAsyncMock,
         fromModuleMock,

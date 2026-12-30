@@ -80,13 +80,13 @@ async function readJson<T>(filePath: string): Promise<T> {
 }
 
 describe('session client durable mutation custody across processes', () => {
-    it('replays an acknowledged exact wait cancel after the daemon dies before Home commits', async () => {
+    it.each(['installed', 'guest', 'guest-shared'] as const)('replays an acknowledged exact wait cancel for the %s Account after the daemon dies before Home commits', async (account) => {
         const homeDir = await mkdtemp(join(tmpdir(), 'happier-wait-cancel-restart-'));
         const sessionId = 'c123456789012345678901239';
         const homeWrite = join(homeDir, 'home-write');
         const replyPath = join(homeDir, 'cancel-reply.json');
         const committedPath = join(homeDir, 'committed-wait.json');
-        const stage = startChild({ mode: 'wait-cancel-stage', args: [sessionId, homeWrite, replyPath], homeDir });
+        const stage = startChild({ mode: 'wait-cancel-stage', args: [sessionId, homeWrite, replyPath, account], homeDir });
         const stageExit = stage.completion.catch((error: unknown) => error);
         let restarted: RunningChild | undefined;
         onTestFinished(async () => {
@@ -107,7 +107,7 @@ describe('session client durable mutation custody across processes', () => {
         await stageExit;
         expect(stage.child.signalCode).toBe('SIGKILL');
 
-        restarted = startChild({ mode: 'wait-cancel-restart', args: [sessionId, homeWrite, committedPath], homeDir });
+        restarted = startChild({ mode: 'wait-cancel-restart', args: [sessionId, homeWrite, committedPath, account], homeDir });
         await restarted.completion;
         expect(await readJson(committedPath)).toMatchObject({ ...reply.expected, status: 'cancelled' });
     }, 120_000);

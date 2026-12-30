@@ -642,9 +642,10 @@ export function createKiloExternalSessionsContribution(env: NodeJS.ProcessEnv = 
 export const kiloExternalSessionsContribution: AgentExternalSessionsContribution = createKiloExternalSessionsContribution();
 
 export const kiloExternalSessionObservation = createExternalSessionFileObservation({
-  resourceIdentity: ({ source }) => [String(source.storageRoot)],
+  resourceIdentity: ({ source }) => [String(source.databasePath ?? source.storageRoot)],
   async resolveFiles({ source }, signal) {
-    const store = await resolveKiloStore(source, process.env);
+    // Observation receives the identity returned by resolveLinkedIdentity.
+    const store = await resolveKiloStore(source, process.env, source.databasePath != null ? true : undefined);
     if (!store.databasePath) return null;
     const wal = `${store.databasePath}-wal`;
     const files = await regularFileExists(wal) ? [store.databasePath, wal] : [store.databasePath];

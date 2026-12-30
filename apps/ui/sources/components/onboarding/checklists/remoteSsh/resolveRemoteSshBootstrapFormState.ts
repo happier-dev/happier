@@ -13,14 +13,16 @@ export function buildRemoteSshBootstrapFormStateFromSshConfig(params: Readonly<{
     installRelayRuntime: boolean;
 }>): RemoteSshBootstrapFormState {
     const parsed = parseSshTarget(params.config.sshTarget);
+    const draftPassword = params.draft.password;
     return {
         sshUsername: String(parsed.username ?? params.draft.username).trim(),
         sshHost: String(parsed.host ?? params.draft.host).trim(),
         sshPort: params.config.sshPort ? String(params.config.sshPort) : '',
         sshAuth: params.config.sshAuth,
-        sshPassword: String(params.draft.password ?? '').trim() || params.config.password,
-        passwordSource: String(params.draft.password ?? '').trim() ? 'draft' : 'saved_host',
+        sshPassword: draftPassword || params.config.password,
+        passwordSource: draftPassword ? 'draft' : 'saved_host',
         identityFilePath: params.config.identityFilePath,
+        sshConfigFilePath: params.config.sshConfigFilePath,
         identityPrivateKey: params.config.identityPrivateKey,
         installRelayRuntime: params.installRelayRuntime,
     };

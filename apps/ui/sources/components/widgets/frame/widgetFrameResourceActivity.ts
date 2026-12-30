@@ -48,6 +48,7 @@ export function useWidgetFrameResourceStoreActivity(store: PluginUiResourceStore
                 };
                 return Object.freeze(reported);
             },
+            ...(store.requiresMachine ? { requiresMachine: store.requiresMachine.bind(store) } : {}),
             dispose: () => store.dispose(),
         };
         return Object.freeze(observed);

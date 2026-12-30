@@ -8,12 +8,10 @@ import { sync } from '@/sync/sync';
 /** Collection rows retain the exact Home and Machine even when a Run has no Session, or its Session is gone. */
 export function useOpenExecutionRunDetails() {
     const router = useRouter();
-    return React.useCallback(async (target: Readonly<{
-        sessionId: string | null;
-        serverId: string;
-        machineId: string;
-        runId: string;
-    }>) => {
+    return React.useCallback(async (target: Readonly<{ serverId: string; runId: string }> & (
+        | Readonly<{ sessionId: string | null; machineId: string }>
+        | Readonly<{ sessionId: string; machineId?: undefined }>
+    )) => {
         let sessionRemoved = false;
         if (target.sessionId !== null) {
             // A Run can outlive its Session on this Home; such a row opens the Machine details below.
@@ -21,13 +19,14 @@ export function useOpenExecutionRunDetails() {
                 serverId: target.serverId,
                 hydrateMessages: false,
             });
-            if (session.kind !== 'missing') {
+            if (session.kind !== 'missing' || session.cause !== 'not_found' || target.machineId === undefined) {
                 const href = buildSessionExecutionRunRouteHref({ ...target, sessionId: target.sessionId });
                 if (href) router.push(href as Href);
                 return;
             }
             sessionRemoved = true;
         }
+        if (target.machineId === undefined) return;
         // Load the existing details surface on demand; collection rendering never loads its composer.
         const { SessionExecutionRunDetailsView } = await import('./details/SessionExecutionRunDetailsView');
         let modalId = '';

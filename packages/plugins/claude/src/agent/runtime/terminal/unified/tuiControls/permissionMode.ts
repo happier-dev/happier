@@ -14,7 +14,7 @@ import {
 } from '../screenState.js';
 import type { ClaudeTuiControlTelemetrySink } from './telemetry.js';
 import { CLAUDE_NATIVE_PERMISSION_MODES } from '../../../../permissionModes.js';
-import { mapToClaudePermissionMode } from '../../../permissionMode.js';
+import { mapToClaudePermissionMode, readClaudeSessionPermissionModeOverride } from '../../../permissionMode.js';
 
 /**
  * Permission/plan mode control via verified raw ShiftTab cycling.
@@ -38,11 +38,22 @@ export type PermissionModeDesired = Readonly<{
  */
 export type PermissionModeCycleWindow = 'idle' | 'in_flight_steer';
 
+export type PendingPermissionModeCycle = Readonly<{
+  target: ClaudeTuiModeMarker;
+  visited: ReadonlySet<ClaudeTuiModeMarker>;
+  awaitingChangeFrom: ClaudeTuiModeMarker;
+}>;
+
+function awaitPermissionModePaint(modeCycle: PendingPermissionModeCycle): ControlAttemptResult {
+  return { kind: 'scheduled', timing: 'queued_until_safe_window', reason: 'delivered_unverified', modeCycle };
+}
+
 export type PermissionModeContext = Readonly<{
   runtime: ControlRuntime;
   telemetry?: ClaudeTuiControlTelemetrySink | undefined;
   maxAttempts?: number | undefined;
   window?: PermissionModeCycleWindow | undefined;
+  pendingCycle?: PendingPermissionModeCycle | undefined;
 }>;
 
 export type TargetModeResolution =
@@ -68,8 +79,8 @@ function resolveModeCycleBlockedReason(
 }
 
 export function resolveTargetModeMarker(desired: PermissionModeDesired): TargetModeResolution {
-  const agentModeId = typeof desired.agentModeId === 'string' ? desired.agentModeId.trim() : '';
-  if (agentModeId === 'plan') return { kind: 'cyclable', marker: 'plan' };
+  const override = readClaudeSessionPermissionModeOverride(desired.agentModeId);
+  if (override !== null) return { kind: 'cyclable', marker: override };
 
   const permissionMode = typeof desired.permissionMode === 'string'
     && Object.hasOwn(CLAUDE_NATIVE_PERMISSION_MODES, desired.permissionMode)
@@ -110,21 +121,33 @@ export async function applyPermissionModeControl(
       && screen.generating
       && resolveClaudeScreenModeCycleVeto(screen) === null);
 
-  const initial = await captureScreenState(port);
-  if (initial.kind !== 'state') return captureFailureToResult(initial);
+  let cycle = ctx.pendingCycle;
+  let initial;
+  try {
+    initial = await captureScreenState(port);
+  } catch (error) {
+    if (cycle) return awaitPermissionModePaint(cycle);
+    throw error;
+  }
+  if (initial.kind !== 'state') {
+    return cycle && initial.kind === 'capture_failed'
+      ? awaitPermissionModePaint(cycle)
+      : captureFailureToResult(initial);
+  }
 
   let state = initial.state;
+  // A repeated footer immediately after Shift+Tab does not prove a cycle or a lost key.
+  // Resume on the next readiness observation of a changed footer, without repeating that press.
+  if (cycle && (state.modeMarker === null || state.modeMarker === cycle.awaitingChangeFrom)) {
+    return awaitPermissionModePaint(cycle);
+  }
   if (!isSafeWindow(state)) {
-    // Generation/dialog/draft/unknown: never cycle blindly. Queue for the next safe window unless the
-    // screen is wholly unknown (no interactive composer at all).
-    if (state.generating || state.inputBoxInteractive) {
-      return {
-        kind: 'scheduled',
-        timing: 'queued_until_safe_window',
-        reason: resolveModeCycleBlockedReason(state, ctx.window),
-      };
-    }
-    return { kind: 'failed', reason: 'unsafe_or_unknown_screen' };
+    return {
+      kind: 'scheduled',
+      timing: 'queued_until_safe_window',
+      reason: resolveModeCycleBlockedReason(state, ctx.window),
+      modeCycle: cycle,
+    };
   }
 
   if (state.modeMarker === null) {
@@ -134,39 +157,55 @@ export async function applyPermissionModeControl(
     return { kind: 'already_effective', effective: target.marker };
   }
 
-  const visited = new Set<ClaudeTuiModeMarker>([state.modeMarker]);
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+  const visited = new Set(cycle?.target === target.marker ? cycle.visited : undefined);
+  while (true) {
+    const marker: ClaudeTuiModeMarker | null = state.modeMarker;
+    if (marker === null) {
+      return { kind: 'scheduled', timing: 'queued_until_safe_window', reason: 'permission_mode_not_visible' };
+    }
+    if (marker === target.marker) {
+      return { kind: 'applied', effective: target.marker, timing: 'current_window' };
+    }
+    if (visited.has(marker)) {
+      ctx.telemetry?.emit({
+        name: 'unified.control.verification_mismatch',
+        properties: { key: 'permissionMode', expected: target.marker, observed: marker },
+      });
+      return { kind: 'unreachable', reason: `${target.marker}_not_reachable` };
+    }
+    if (visited.size >= maxAttempts) {
+      return { kind: 'unreachable', reason: `${target.marker}_not_reached_within_${maxAttempts}_attempts` };
+    }
+
     if (!isSafeWindow(state)) {
       return {
         kind: 'scheduled',
         timing: 'queued_until_safe_window',
         reason: resolveModeCycleWindowVeto(state, ctx.window) ?? 'safe_window_lost',
+        modeCycle: cycle,
       };
     }
 
-    const sendShiftTab = sendResultToFailure(await port.sendSpecialKey('ShiftTab'));
-    if (sendShiftTab) return sendShiftTab;
+    let captured;
+    try {
+      const sendFailure = sendResultToFailure(await port.sendSpecialKey('ShiftTab'));
+      if (sendFailure) return cycle ? awaitPermissionModePaint(cycle) : sendFailure;
 
-    await wait(timings.modeCycleSettleMs);
-    const captured = await captureScreenState(port);
-    if (captured.kind !== 'state') return captureFailureToResult(captured);
+      visited.add(marker);
+      cycle = { target: target.marker, visited, awaitingChangeFrom: marker };
+      await wait(timings.modeCycleSettleMs);
+      captured = await captureScreenState(port);
+    } catch (error) {
+      if (cycle) return awaitPermissionModePaint(cycle);
+      throw error;
+    }
+    if (captured.kind !== 'state') {
+      return captured.kind === 'capture_failed' ? awaitPermissionModePaint(cycle) : captureFailureToResult(captured);
+    }
     state = captured.state;
 
-    if (state.modeMarker === null) {
-      return { kind: 'scheduled', timing: 'queued_until_safe_window', reason: 'permission_mode_not_visible' };
+    if (state.modeMarker === null || state.modeMarker === marker) {
+      return awaitPermissionModePaint(cycle);
     }
-    if (state.modeMarker === target.marker) {
-      return { kind: 'applied', effective: target.marker, timing: 'current_window' };
-    }
-    if (visited.has(state.modeMarker)) {
-      ctx.telemetry?.emit({
-        name: 'unified.control.verification_mismatch',
-        properties: { key: 'permissionMode', expected: target.marker, observed: state.modeMarker },
-      });
-      return { kind: 'unreachable', reason: `${target.marker}_not_reachable` };
-    }
-    visited.add(state.modeMarker);
   }
-
-  return { kind: 'unreachable', reason: `${target.marker}_not_reached_within_${maxAttempts}_attempts` };
 }

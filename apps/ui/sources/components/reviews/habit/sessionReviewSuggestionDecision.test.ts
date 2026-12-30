@@ -55,11 +55,47 @@ describe('resolveSessionReviewSuggestion', () => {
   it('says how many changed files no completed Review of this Session has covered, from the coverage owner', () => {
     expect(resolveSessionReviewSuggestion(base)).toEqual({
       unreviewedCount: 3,
+      unreviewedUiCount: 0,
+      latestTurnHasUnreviewedUiChanges: false,
     });
     // A Review that started after turn 1 covers a.ts; b.ts and c.ts changed again in turn 2.
     expect(
       resolveSessionReviewSuggestion({ ...base, reviews: [completed(15)] }),
-    ).toEqual({ unreviewedCount: 2 });
+    ).toEqual({ unreviewedCount: 2, unreviewedUiCount: 0, latestTurnHasUnreviewedUiChanges: false });
+  });
+  it('counts each unreviewed UI file once and excludes files covered by a completed Review', () => {
+    const mixedChanges = {
+      turns: changeSet.turns,
+      files: [
+        { filePath: 'Covered.tsx', turns: ['t1'] },
+        { filePath: 'Page.tsx', turns: ['t1', 't2'] },
+        { filePath: 'page.css', turns: ['t2'] },
+        { filePath: 'server.ts', turns: ['t2'] },
+      ],
+    };
+
+    expect(resolveSessionReviewSuggestion({
+      ...base, changeSet: mixedChanges, reviews: [completed(15)],
+    })).toEqual({ unreviewedCount: 3, unreviewedUiCount: 2, latestTurnHasUnreviewedUiChanges: true });
+  });
+
+  it('counts every unreviewed file when all changes are to UI files', () => {
+    expect(resolveSessionReviewSuggestion({
+      ...base,
+      changeSet: {
+        turns: changeSet.turns,
+        files: [{ filePath: 'Page.vue', turns: ['t2'] }, { filePath: 'page.less', turns: ['t2'] }],
+      },
+    })).toEqual({ unreviewedCount: 2, unreviewedUiCount: 2, latestTurnHasUnreviewedUiChanges: true });
+  });
+  it('keeps older unreviewed UI files in the count after a server-only turn', () => {
+    expect(resolveSessionReviewSuggestion({
+      ...base,
+      changeSet: {
+        turns: changeSet.turns,
+        files: [{ filePath: 'Page.tsx', turns: ['t1'] }, { filePath: 'server.ts', turns: ['t2'] }],
+      },
+    })).toEqual({ unreviewedCount: 2, unreviewedUiCount: 1, latestTurnHasUnreviewedUiChanges: false });
   });
   it('says nothing once every change is reviewed, while the agent is working, or while a review habit is on', () => {
     expect(
@@ -129,6 +165,15 @@ describe('isSessionReviewHabitOn', () => {
         { changedFiles: true },
       ),
     ).toBe(true);
+  });
+  it('treats a commit habit as active only for a turn with a commit', () => {
+    const commit = lifecycle('t', true, { events: ['turnCommitted'] });
+    const sessionHabit = [set('s', review, commit, 'session-1')];
+    const accountHabit = [set('a', review, commit, null)];
+    expect(isSessionReviewHabitOn(sessionHabit, [], { changedFiles: true })).toBe(false);
+    expect(isSessionReviewHabitOn([], accountHabit, { changedFiles: true })).toBe(false);
+    expect(isSessionReviewHabitOn(sessionHabit, [], { changedFiles: true, committed: true })).toBe(true);
+    expect(isSessionReviewHabitOn([], accountHabit, { changedFiles: true, committed: true })).toBe(true);
   });
   it('is off when the review trigger is off or another workflow runs each turn', () => {
     expect(

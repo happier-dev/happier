@@ -1,6 +1,8 @@
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { getSessionDraftDocumentField } from './sessionDraftDocumentFields';
 
+export const SESSION_DRAFT_STORAGE_PREFIX = 'session-drafts-repository-v1:';
+
 type SerializedSessionDraftScope = Readonly<Record<string, unknown> & { v: 1 | 2; replicas: Record<string, unknown> }>;
 
 function sessionDraftJsonValuesEqual(left: unknown, right: unknown): boolean {
@@ -110,6 +112,25 @@ export function sessionDraftStoredRecordsEqual(left: string | undefined, right: 
     if (left === undefined || right === undefined) return false;
     try {
         return sessionDraftJsonValuesEqual(expandReplica(JSON.parse(left), 2), expandReplica(JSON.parse(right), 2));
+    } catch {
+        return false;
+    }
+}
+
+/** Whether a withheld write carries local-only edits absent from the stored copy. */
+export function sessionDraftHasWithheldLocalEdits(
+    next: string | undefined,
+    previous: string | undefined,
+    stored: string | undefined,
+): boolean {
+    const localSupplement = (raw: string | undefined): unknown => {
+        const row: unknown = raw === undefined ? undefined : JSON.parse(raw);
+        return isRecord(row) ? row.localSupplement ?? {} : {};
+    };
+    try {
+        const proposed = localSupplement(next);
+        return !sessionDraftJsonValuesEqual(proposed, localSupplement(previous))
+            && !sessionDraftJsonValuesEqual(proposed, localSupplement(stored));
     } catch {
         return false;
     }

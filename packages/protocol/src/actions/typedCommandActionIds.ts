@@ -1,6 +1,6 @@
 import type { ActionId } from './actionIds.js';
 import type { ActionSpec } from './actionSpecs.js';
-import { MACHINE_ACCESS_GRANT_REMOVE_ACTION_ID_V1, MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1 } from './specs/machine/accessActionIdsV1.js';
+import { MACHINE_ACCESS_GRANT_REMOVE_ACTION_ID_V1, MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1, MACHINE_ACCESS_LEAVE_ACTION_ID_V1 } from './specs/machine/accessActionIdsV1.js';
 
 /**
  * A command that a person types at their own command line is their yes. These Actions still ask there, and so does every
@@ -35,8 +35,8 @@ const LETS_OTHERS_IN: readonly ActionId[] = [
 
 /** The Home takes these only from the App's sign-in. Without a request the command could only be refused. */
 const TAKEN_FROM_APP_ONLY: readonly ActionId[] = [
-  MACHINE_ACCESS_GRANT_REMOVE_ACTION_ID_V1, 'machines.replacement.set', 'machines.replacement.clear',
-  'account.password.enroll', 'account.password.change', 'account.email.change.request',
+  MACHINE_ACCESS_GRANT_REMOVE_ACTION_ID_V1, MACHINE_ACCESS_LEAVE_ACTION_ID_V1, 'machines.replacement.set', 'machines.replacement.clear',
+  'account.password.enroll', 'account.password.change',
   'account.apiTokens.approvalProfile.retry',
 ];
 
@@ -53,6 +53,41 @@ const ASKS_DESPITE_TYPED_COMMAND: ReadonlySet<string> = new Set([...LETS_OTHERS_
 
 export function asksDespiteTypedCommandV1(actionId: string): boolean {
   return ASKS_DESPITE_TYPED_COMMAND.has(actionId);
+}
+
+/**
+ * A person's own press in the App is their yes. Of the Actions that declare `uiConfirmation: 'policy'`, only these and the
+ * ones that can't be undone still ask once. The list adds no question to an Action without that declaration.
+ */
+const ASKS_DESPITE_APP_PRESS: ReadonlySet<string> = new Set<ActionId>([
+  ...LETS_OTHERS_IN, ...SHOWS_WHAT_THE_HOST_FOUND,
+  // Destruction, withdrawal, interrupted work or removal of a recovery path.
+  'deployments.broker.credentials.withdraw', 'registries.sources.delete', 'projects.worker.copy.retire',
+  'widgets.area.layout.delete', 'widgets.definition.delete', 'widgets.fragment.delete',
+  'launch_profiles.delete', 'launch_profiles.legacy.convert', 'launch_profiles.legacy.resolve_conflict',
+  'mcp.servers.delete', 'skills.machine.uninstall', 'providers.connections.delete',
+  'remote_hosts.daemon.stop', 'remote_hosts.relay.stop', 'remote_hosts.tunnel.stop',
+  'account.signOut', 'notifications.push.tokens.remove', 'machines.agents.uninstall',
+  'homes.clientCertificate.remove', 'machines.terminal.close', 'machines.terminal.restart', 'machines.processes.kill',
+  'machines.reboot', 'workspace.sync.relationship.terminate', 'memory.clear_index', 'agents.acp.backends.delete',
+  'plugins.uninstall', 'plugins.sessionHooks.uninstall', 'plugins.settings.reset', 'plugin.webhook.delivery.discard',
+  'account.identity.disconnect', 'machines.managed.cancel', 'machines.setup.remove',
+  'machines.managed.rebuild', 'machines.managed.retire', 'teams.archive', 'teams.groups.members.remove',
+  // Changes to spend or running capacity.
+  'billing.plan.change', 'billing.plan.cancel', 'deployments.services.copies', 'machines.managed.resize',
+  // Changes to access or the audience for content.
+  'deployments.broker.credentials.set', 'providers.connections.endpoint.set', 'widgets.item.network.set', 'widgets.snapshot.post',
+  'remote_hosts.relay.configure', 'machines.homeClientCertificate.set', 'machines.access.prepareKeys',
+  'machines.agentIsolation.set', 'machines.setup.adminAccess.set', 'machines.reachability.configure',
+  'plugin.webhook.endpoint.credential.private.write', 'machines.managed.credentials.install',
+  'store.publish', 'store.listing.publish_version', 'store.listing.update_metadata', 'store.withdraw',
+  // A prepared review shows the work or code the host will run.
+  'deployments.promote', 'notifications.test', 'agents.acp.backends.installFromRegistry', 'plugins.install', 'plugins.sessionHooks.install',
+  'machines.setup.apply', 'machines.setup.updates.apply', 'machines.setup.updates.rollout', 'teams.setup.run',
+]);
+
+export function asksDespiteAppPressV1(actionId: string): boolean {
+  return ASKS_DESPITE_APP_PRESS.has(actionId);
 }
 
 /** Whether a person is asked by default after typing this command. Small enough for a help page, unlike the approval policy. */

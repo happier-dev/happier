@@ -28,7 +28,7 @@ type SheetProps = Readonly<{
     machineId: string | null;
     /** The one need being set up, in its own kind. */
     needs: SetupNeedsV1;
-    onInstalling: () => void;
+    onInstalling: (operationId: string) => void;
 }>;
 
 export function showCrewNeedSetupSheet(props: SheetProps) {
@@ -71,7 +71,7 @@ export function CrewNeedSetupSheet({ crewId, scope, machineId, needs, onInstalli
                 if (settled.effect && 'serverId' in settled.effect) addedServerId.current = settled.effect.serverId;
                 throw settled.bindingError;
             }
-            if (software && settled.effect) onInstalling();
+            if (software && settled.effect && 'operationId' in settled.effect) onInstalling(settled.effect.operationId);
             onClose();
         } catch (error) {
             setFailure(presentActionExecutionFailure(

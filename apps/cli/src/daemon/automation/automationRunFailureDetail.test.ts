@@ -161,7 +161,8 @@ describe('Automation Run failure detail sealing', () => {
     if (invalidInput) {
       expect(openAutomationRunFailureDetailStoredEnvelopeV1({ mode, envelope,
         ...(material ? { material: material.material } : {}) })).toMatchObject({
-        kind: 'available', failureCause: { errorCode: 'invalid_input', workflowInputReason: 'unknown_field' },
+        kind: 'available', detail: expect.stringContaining('unexpectedField'),
+        failureCause: { errorCode: 'invalid_input', workflowInputReason: 'unknown_field' },
       });
       if (mode === 'e2ee') expect(String(failure?.errorDetailEnvelope)).not.toContain('unknown_field');
       return;

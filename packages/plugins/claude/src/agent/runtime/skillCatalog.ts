@@ -1,6 +1,6 @@
 import { readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import type { AgentSessionCatalogControl, AgentSessionOpenRequest, AgentSessionSkillDelivery, SkillCatalogItemV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionCatalogControl, AgentSessionOpenRequest, AgentSessionRuntimeContext, AgentSessionSkillDelivery, SkillCatalogItemV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 import { readSkillFrontmatterV1 } from '@happier-dev/plugin-sdk/resources';
 import { CLAUDE_NATIVE_CATALOG_COMMAND, parseClaudeNativeCatalogsOutput } from '../preflight/catalogs.js';
@@ -46,7 +46,7 @@ async function attachSourcePaths(items: readonly SkillCatalogItemV1[], request: 
     if (request.skills) roots.push({ path: request.skills.skillsRoot, prefix: 'happier:', source: 'plugin' });
     const home = env.HOME ?? env.USERPROFILE;
     if (home) for (const root of await resolveClaudeNativePluginSkillRoots({ homeDirectory: home, directory: request.cwd }, env)) {
-      if (root.status !== 'ok') throw new Error('Claude plugin skill sources are unavailable');
+      if (root.status !== 'ok') continue;
       roots.push({ path: root.path, prefix: `${root.pluginName}:`, source: 'plugin', single: root.layout === 'skill', confinementRoot: root.confinementRoot });
     }
     const matchesByRoot = await Promise.all(roots.map(async (root) => {
@@ -95,6 +95,45 @@ async function attachSourcePaths(items: readonly SkillCatalogItemV1[], request: 
   });
 }
 
+export async function readClaudeSessionNativeCatalog(
+  launch: AgentSessionOpenRequest,
+  context: Pick<AgentSessionRuntimeContext, 'services'>,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
+  const env = resolveClaudeNativeBaseLaunchEnvironment({ launchEnvironment: launch.launchEnvironment, exec: context.services.exec });
+  const command = CLAUDE_NATIVE_CATALOG_COMMAND;
+  const [snapshot, resolved] = await Promise.all([
+    context.services.settings.forScope({ kind: 'account' }).snapshot(),
+    context.services.exec.systemTools.resolve({ toolId: command.toolId, purpose: 'Read Claude Session command and skill catalog', cwd: launch.cwd, signal }),
+  ]);
+  const values = snapshot.values;
+  const otherVendor = readClaudeOtherVendorSource(launch);
+  const prepared = command.prepareCommand({ accountSettings: null, environment: {}, pluginSettings: { account: values } });
+  // The settings travel in this start's private file, as for every other Claude start.
+  const launchArgs = materializeClaudeMcpConfigArgsForSpawn(resolveClaudeLaunchSettingsOverlayArgs({
+    args: [...prepared.args, ...buildClaudePluginDirArgs({ skills: launch.skills })],
+    interactionKind: 'noninteractive_sdk', permissionMode: null, launchSettings: {}, launchEnv: env,
+    cwd: launch.cwd,
+    ...(otherVendor ? { providerSettingsEnv: await readClaudeProviderSettingsEnv(env, otherVendor, launch.cwd) } : {}),
+    skillOverrides: Object.fromEntries((launch.skills?.nativeDisables ?? []).map(item => [item.name, 'off' as const])),
+  }), message => context.services.logger.warn(message), ['--settings']);
+  let result;
+  try {
+    result = await context.services.exec.run({ executable: resolved.executable,
+      args: launchArgs.args, cwd: launch.cwd, env,
+      stdin: new TextEncoder().encode(command.stdin),
+    }, { signal });
+  } finally {
+    // A file left behind is already reported and doesn't change the list.
+    await Promise.resolve().then(launchArgs.cleanup).catch(() => undefined);
+  }
+  const exitCode = result.termination.observed.kind === 'exit' ? result.termination.observed.exitCode : null;
+  const native = parseClaudeNativeCatalogsOutput({ ok: exitCode === 0, exitCode,
+    stdout: new TextDecoder().decode(result.stdout), stderr: new TextDecoder().decode(result.stderr) });
+  return { native, env };
+}
+
 export function createClaudeSessionSkillCatalog() {
   const launches = new Map<string, { request: AgentSessionOpenRequest }>();
   const control: AgentSessionCatalogControl = {
@@ -105,36 +144,7 @@ export function createClaudeSessionSkillCatalog() {
       const signal = options?.signal ?? context.signal;
       try {
         signal?.throwIfAborted();
-        const env = resolveClaudeNativeBaseLaunchEnvironment({ launchEnvironment: launch.launchEnvironment, exec: context.services.exec });
-        const command = CLAUDE_NATIVE_CATALOG_COMMAND;
-        const [snapshot, resolved] = await Promise.all([
-          context.services.settings.forScope({ kind: 'account' }).snapshot(),
-          context.services.exec.systemTools.resolve({ toolId: command.toolId, purpose: 'Read Claude Session skill catalog', cwd: launch.cwd, signal }),
-        ]);
-        const values = snapshot.values;
-        const otherVendor = readClaudeOtherVendorSource(launch);
-        const prepared = command.prepareCommand({ accountSettings: null, environment: {}, pluginSettings: { account: values } });
-        // The settings travel in this start's private file, as for every other Claude start.
-        const launchArgs = materializeClaudeMcpConfigArgsForSpawn(resolveClaudeLaunchSettingsOverlayArgs({
-          args: [...prepared.args, ...buildClaudePluginDirArgs({ skills: launch.skills })],
-          interactionKind: 'noninteractive_sdk', permissionMode: null, launchSettings: {}, launchEnv: env,
-          cwd: launch.cwd,
-          ...(otherVendor ? { providerSettingsEnv: await readClaudeProviderSettingsEnv(env, otherVendor, launch.cwd) } : {}),
-          skillOverrides: Object.fromEntries((launch.skills?.nativeDisables ?? []).map(item => [item.name, 'off' as const])),
-        }), message => context.services.logger.warn(message), ['--settings']);
-        let result;
-        try {
-          result = await context.services.exec.run({ executable: resolved.executable,
-            args: launchArgs.args, cwd: launch.cwd, env,
-            stdin: new TextEncoder().encode(command.stdin),
-          }, { signal });
-        } finally {
-          // A file left behind is already reported and doesn't change the list.
-          await Promise.resolve().then(launchArgs.cleanup).catch(() => undefined);
-        }
-        const exitCode = result.termination.observed.kind === 'exit' ? result.termination.observed.exitCode : null;
-        const native = parseClaudeNativeCatalogsOutput({ ok: exitCode === 0, exitCode,
-          stdout: new TextDecoder().decode(result.stdout), stderr: new TextDecoder().decode(result.stderr) });
+        const { native, env } = await readClaudeSessionNativeCatalog(launch, context, signal);
         const items = await attachSourcePaths(native.skills, launch, env);
         signal?.throwIfAborted();
         return { status: 'ok', kind: 'skills', items };

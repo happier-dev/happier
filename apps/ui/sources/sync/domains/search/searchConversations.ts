@@ -1,4 +1,4 @@
-import { isMemorySessionSearchHitV1, isMemoryExternalTranscriptSearchHitV1, type MemoryDocumentSearchCoverageV1, type MemorySearchHitV1, type MemorySearchQueryV1, type MemorySearchResultHitV1 } from '@happier-dev/protocol/memory/memorySearch';
+import { isMemorySessionSearchHitV1, isMemoryExternalTranscriptSearchHitV1, resolveMemorySearchCorporaV1, type MemoryDocumentSearchCoverageV1, type MemorySearchHitV1, type MemorySearchQueryV1, type MemorySearchResultHitV1 } from '@happier-dev/protocol/memory/memorySearch';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ExternalSessionCandidateV1, ExternalSessionsCandidatesListResponse, ExternalSessionsSource } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
@@ -33,8 +33,26 @@ export type ConversationSearchResult = Readonly<{
     completedStandardSources?: readonly Readonly<{ machineId: string; agentId: string; sourceKey: string }>[];
 }>;
 
-function conversationSourceKey(machineId: string | null, agentId: string, sourceKey: string): string {
+export function conversationSourceKey(machineId: string | null, agentId: string, sourceKey: string): string {
     return `${machineId === null ? '-' : `${machineId.length}:${machineId}`}|${agentId.length}:${agentId}|${sourceKey.length}:${sourceKey}`;
+}
+
+export function retireSupersededConversationIndex(
+    query: MemorySearchQueryV1,
+    completedSourceKeys: ReadonlySet<string>,
+    hits: readonly ConversationSearchHit[],
+    continuations: NonNullable<ConversationSearchResult['continuations']>,
+) {
+    if (completedSourceKeys.size === 0) return { hits, continuations };
+    const source = query.externalSource;
+    const scopedIndex = source && resolveMemorySearchCorporaV1(query).every(corpus => corpus === 'external_transcripts');
+    return {
+        hits: hits.filter(row => row.mode !== 'indexed' || !isMemoryExternalTranscriptSearchHitV1(row.hit)
+            || !completedSourceKeys.has(conversationSourceKey(row.machineId, row.hit.source.agentId, row.hit.source.sourceKey))),
+        // Mixed indexes may still hold results outside the completed scan.
+        continuations: scopedIndex ? continuations.filter(page => page.sourceKey !== undefined
+            || !completedSourceKeys.has(conversationSourceKey(page.machineId, source.agentId, source.sourceKey))) : continuations,
+    };
 }
 
 /** Unknown source coverage remains eligible for an explicit scan. */
@@ -122,6 +140,7 @@ export async function searchConversations(input: Readonly<{
     concurrencyLimit?: number;
     mode?: 'auto' | 'indexed' | 'standard';
     homeSessions?: boolean;
+    readHomeEligibleSessionIds?: () => Promise<readonly string[]>;
     daemonEnabled?: boolean;
     includeThreads?: boolean;
     /** Source materialization is shared with the History browser's projection owner. */
@@ -162,6 +181,8 @@ export async function searchConversations(input: Readonly<{
             nonRetryableFailureKeys.add(conversationSourceKey(failure.machineId, failure.agentId, failure.sourceKey));
         }
     };
+    const recordRetryableSourceFailure = (source: Pick<ConversationSearchSourceFailureV1, 'machineId' | 'agentId' | 'sourceKey'>) =>
+        recordFailure({ ...source, errorCode: 'internal_error', retryable: true });
     const completedStandardSources: NonNullable<ConversationSearchResult['completedStandardSources']>[number][] = [];
     const completedStandardSourceKeys = new Set<string>();
     const admittedBySession = new Map<string, MemorySearchHitV1[]>();
@@ -221,16 +242,9 @@ export async function searchConversations(input: Readonly<{
                 }
             }
         }
-        // A complete current scan supersedes only its own stale indexed projection.
-        const currentHits = completedStandardSourceKeys.size === 0
-            ? hits
-            : hits.filter(row => {
-                if (row.mode !== 'indexed') return true;
-                const hit = row.hit;
-                return !isMemoryExternalTranscriptSearchHitV1(hit)
-                    || !completedStandardSourceKeys.has(conversationSourceKey(row.machineId, hit.source.agentId, hit.source.sourceKey));
-            });
-        const remainingContinuations = pendingContinuation ? [pendingContinuation, ...continuations] : continuations;
+        const { hits: currentHits, continuations: remainingContinuations } = retireSupersededConversationIndex(
+            query, completedStandardSourceKeys, hits, pendingContinuation ? [pendingContinuation, ...continuations] : continuations,
+        );
         const result = { machines, ...(failures.length ? { failures: [...failures] } : {}),
             ...(homeStatus ? { homeStatus } : {}), ...(sourcesResult.length ? { sources: [...sourcesResult] } : {}),
             ...(remainingContinuations.length ? { continuations: [...remainingContinuations] } : {}), ...(resetSources.length ? { resetSources: [...resetSources] } : {}),
@@ -259,9 +273,13 @@ export async function searchConversations(input: Readonly<{
     if (cursor && !continuation && (input.machines.length !== 1 || usesHome)) {
         throw new Error('Conversation search cursor requires an exact producing index');
     }
-    const home = query.query.trim().length > 0 && input.homeSessions && mode !== 'standard' && (!query.corpora || query.corpora.includes('sessions'))
-        && (!continuation || continuation.machineId === null)
-        ? searchHomeMemory({ ...query, cursor: continuation?.cursor, serverId: input.serverId, accountId: input.accountId, signal: input.signal })
+    const home = query.query.trim().length > 0 && usesHome && (!continuation || continuation.machineId === null)
+        ? (async () => {
+            const eligibleSessionIds = input.readHomeEligibleSessionIds
+                ? await input.readHomeEligibleSessionIds() : query.eligibleSessionIds;
+            return searchHomeMemory({ ...query, eligibleSessionIds, cursor: continuation?.cursor,
+                serverId: input.serverId, accountId: input.accountId, signal: input.signal });
+        })()
         : null;
     const searchMachine = async (machine: ConversationSearchMachine): Promise<ConversationSearchMachineStatus> => {
         input.signal?.throwIfAborted();
@@ -306,17 +324,19 @@ export async function searchConversations(input: Readonly<{
                 const queuePending = status?.queue ? status.queue.queuedSessionCount + status.queue.indexingSessionCount + status.queue.failedSessionCount + status.queue.waitingSessionCount : 0;
                 indexed = isDaemonMemorySearchUsable(status) || nativeReady;
                 machineStatus = status === null ? statusFailure ?? 'outdated' : indexed ? 'ok' : 'partial';
-                if (indexed && query.query.trim()) {
+                if (query.query.trim()) {
                     const corpora = (query.corpora ?? ['sessions', 'external_transcripts']).filter(corpus =>
                         (corpus !== 'sessions' || !input.homeSessions) && (corpus !== 'external_transcripts' || settings.conversationSearch.indexExternal.enabled));
                     // Document admission reads current attachments before disclosure. It
                     // must not hold already indexed conversations behind that separate IO.
-                    const separateDocuments = corpora.includes('documents') && corpora.some(corpus => corpus !== 'documents');
-                    const documentSearch = separateDocuments && !continuation && !cursor
+                    const includesDocuments = corpora.includes('documents');
+                    const separateDocuments = includesDocuments && corpora.some(corpus => corpus !== 'documents');
+                    // A computer too old to say its status can't search documents either: it needs an update, not half an answer.
+                    const documentSearch = separateDocuments && !continuation && !cursor && statusFailure !== 'outdated'
                         ? searchDaemonMemory({ ...query, ...target, status, corpora: ['documents'], cursor: undefined }).catch(() => null)
                         : null;
                     if (documentSearch) documents = 'pending';
-                    if (corpora.length > 0) {
+                    if (corpora.length > 0 && (indexed || (includesDocuments && !separateDocuments))) {
                         const result = await searchDaemonMemory({ ...query, ...target, status,
                             corpora: separateDocuments ? corpora.filter(corpus => corpus !== 'documents') : corpora,
                             cursor: continuation?.cursor ?? cursor }).catch(() => {
@@ -417,8 +437,7 @@ export async function searchConversations(input: Readonly<{
                         machineStatus = isRpcMethodNotAvailableError(error) || isRpcMethodNotFoundError(error) ? 'outdated' : 'partial';
                         // No native failure envelope arrived. Preserve a retryable
                         // operation failure without inventing an Agent diagnosis.
-                        if (machineStatus !== 'outdated') recordFailure({ machineId: machine.id, agentId: source.agentId, sourceKey: source.sourceKey,
-                            errorCode: 'internal_error', retryable: true });
+                        if (machineStatus !== 'outdated') recordRetryableSourceFailure({ machineId: machine.id, agentId: source.agentId, sourceKey: source.sourceKey });
                         await publish();
                         continue;
                     }
@@ -449,8 +468,12 @@ export async function searchConversations(input: Readonly<{
                 : indexReadFailed ? 'partial' : machineStatus, standardSearchEnabled, ...(documents ? { documents } : {}) };
         } catch (error) {
             input.signal?.throwIfAborted();
-            return { machineId: machine.id,
-                status: isRpcMethodNotAvailableError(error) || isRpcMethodNotFoundError(error) ? 'outdated' : 'partial',
+            const status = isRpcMethodNotAvailableError(error) || isRpcMethodNotFoundError(error) ? 'outdated' : 'partial';
+            if (status === 'partial' && standardSearchEnabled === undefined && input.retrySource) {
+                const { machineId, agentId, sourceKey } = input.retrySource;
+                recordRetryableSourceFailure({ machineId, agentId, sourceKey });
+            }
+            return { machineId: machine.id, status,
                 ...(standardSearchEnabled === undefined ? {} : { standardSearchEnabled }) };
         }
     };

@@ -66,6 +66,33 @@ function flick(gesture: TestGesture, event: Readonly<{
 }
 
 describe('useCompanionNativePanGesture', () => {
+    it('suppresses a drag release press but allows the first tap after a canceled press', async () => {
+        const hook = await renderHook(() => useCompanionNativePanGesture({
+            bounds, initialPoint: { x: 120, y: 200 }, noDragRegions: [],
+            releaseMotion: VOICE_ORB_RELEASE_MOTION, motionPolicy: 'snap',
+        }));
+        try {
+            const gesture = hook.getCurrent().gesture as unknown as TestGesture;
+            const touch = { absoluteX: 120, absoluteY: 200 };
+            const touchDown = () => gesture.__handlers.onTouchesDown({ allTouches: [touch] }, { fail: vi.fn() });
+            const drag = () => {
+                touchDown();
+                flick(gesture, { translationX: 20, translationY: 10, velocityX: 0, velocityY: 0 });
+                gesture.__handlers.onFinalize();
+            };
+            await act(async () => { drag(); });
+            expect(hook.getCurrent().shouldSuppressPress()).toBe(true);
+            await act(async () => {
+                drag();
+                // The platform cancels the nested press, so it never consumes suppression.
+                touchDown();
+                gesture.__handlers.onBegin(touch);
+                gesture.__handlers.onFinalize();
+            });
+            expect(hook.getCurrent().shouldSuppressPress()).toBe(false);
+        } finally { await hook.unmount(); }
+    });
+
     it('settles geometry from a resize binding without its controlled echo cutting the movement spring', async () => {
         const hook = await renderHook((initialPoint: CompanionPoint) => useCompanionNativePanGesture({
             bounds, initialPoint, noDragRegions: [], releaseMotion: VOICE_ORB_RELEASE_MOTION,

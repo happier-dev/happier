@@ -75,7 +75,9 @@ describe('Voice Action reference catalog', () => {
   it.runIf(existsSync(new URL('../../../../../packages/voice-visual', import.meta.url)))(
     'keeps the Computer target across replies and handler instances for one person turn', async () => {
     const accountId = 'alice';
-    const serverId = await home.addHome({ name: 'Computer', serverUrl: 'https://voice-computer.test', accountId, currentAccount: true });
+    const serverId = await home.addHome({ name: 'Computer', serverUrl: 'https://voice-computer.test',
+      serverIdentityId: 'srv_voice_computer_turn', accountId, currentAccount: true });
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
     const { beginVoiceSessionRuntimePreparation, resetVoiceSessionStoreForTests } = await import('../session/voiceSessionStore');
     const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
     const { admitVoiceVisualTurn, finishVoiceVisualTurn } = await import('./handlers');
@@ -91,44 +93,56 @@ describe('Voice Action reference catalog', () => {
       const visual = feature;
       preparation.adopt({ ...snapshot, status: 'connected' });
       const signal = new AbortController().signal;
+      const machine = { machineId: 'machine', installationId: 'installation', tokenEpoch: 0, requesterInvocation: 'optional' } as const;
+      const geometry = { captureWidth: 1, captureHeight: 1, nativeWidth: 1, nativeHeight: 1, scaleX: 1, scaleY: 1,
+        originX: 0, originY: 0, crop: { x: 0, y: 0, width: 1, height: 1 } };
+      const capture = vi.fn((operands: unknown) => {
+        const { sourceId, target } = operands as { sourceId: string; target: { kind: 'display'; displayId: string } };
+        return { status: 'captured', sourceId, target, provider: 'cua', captureId: sourceId,
+          geometry, frame: { mimeType: 'image/png', base64: 'CQ==' } };
+      });
+      let selectedDisplay = 'first';
+      await answerExternalActionAccountForHome(home, serverId, { ...machine, actionId: 'computer.target.get',
+        execute: () => ({ sourceId: selectedDisplay, provider: 'cua',
+          selectedTarget: { kind: 'display', displayId: selectedDisplay }, consentGranted: true,
+          approvalDisplay: { machineDisplayName: 'Machine', requiresTargetSelection: false } }) });
+      await answerExternalActionAccountForHome(home, serverId, { ...machine, actionId: 'computer.capture', execute: capture });
+      await home.setActionPolicy(serverId, ['computer.capture'], 'voice', 'allowed');
       async function share(sourceId: string) {
+        selectedDisplay = sourceId;
         const target = { kind: 'display', displayId: sourceId } as const;
         const binding = await visual.reviewComputerShare({ source: { machineId: 'machine', target, provider: 'cua' },
           processingDestination: 'Voice', access: 'see',
         }, { sourceId, signal, accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) } }).share();
         if (!('marks' in binding)) throw new Error('Expected Computer share');
-        visual.presentComputerCapture(binding, { ok: true, result: { status: 'captured', sourceId, target, provider: 'cua', captureId: sourceId,
-          geometry: { captureWidth: 1, captureHeight: 1, nativeWidth: 1, nativeHeight: 1, scaleX: 1, scaleY: 1, originX: 0, originY: 0,
-            crop: { x: 0, y: 0, width: 1, height: 1 } }, frame: { mimeType: 'image/png', base64: 'CQ==' },
-        } });
-        const picture = binding.marks.read()?.picture;
-        if (!picture) throw new Error('Expected a picture');
-        binding.marks.update(picture, 'person', [{ id: 'mark', kind: 'ellipse', color: 'red', size: 's', rect: { x: 0, y: 0, width: 1, height: 1 } }]);
       }
       const ledger = createVoiceSpokenDecisionLedger();
       const handlers = () => createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: serverId, decisionLedger: ledger });
       const firstHandler = handlers();
-      const call = async (handler: ReturnType<typeof handlers>, personTurnSeq?: number) =>
+      const call = async (handler: ReturnType<typeof handlers>, callId: string, personTurnSeq?: number) =>
         JSON.parse(await handler.action_execute!({ actionId: 'computer.capture', input: {} },
-          { serverId, personTurnSeq, turnOrigin: 'person' }));
+          { serverId, callId, personTurnSeq, turnOrigin: 'person' }));
       await share('first');
       const first = ledger.beginPersonTurn();
       await admitVoiceVisualTurn(ledger, first, scope);
       const attachImage = vi.fn();
       const firstCapture = JSON.parse(await firstHandler.action_execute!({ actionId: 'computer.capture', input: {} },
-        { serverId, personTurnSeq: first, turnOrigin: 'person', attachImage }));
+        { serverId, callId: 'capture-first', personTurnSeq: first, turnOrigin: 'person', attachImage }));
       expect(firstCapture, JSON.stringify(firstCapture)).toMatchObject({ ok: true, result: { captureId: 'first' } });
       expect(attachImage).toHaveBeenCalledWith(expect.objectContaining({ kind: 'image', bytes: new Uint8Array([9]) }),
         expect.any(AbortSignal), expect.any(Function));
       await share('second');
-      expect(await call(firstHandler, first)).toMatchObject({ ok: false, errorCode: 'tool_cancelled' });
-      expect(await call(handlers(), first)).toMatchObject({ ok: false, errorCode: 'tool_cancelled' });
-      expect(await call(handlers())).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+      expect(await call(firstHandler, 'stale-reply', first)).toMatchObject({ ok: false, errorCode: 'tool_cancelled' });
+      expect(await call(handlers(), 'stale-handler', first)).toMatchObject({ ok: false, errorCode: 'tool_cancelled' });
+      expect(await call(handlers(), 'no-admission')).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
       const next = ledger.beginPersonTurn();
       await admitVoiceVisualTurn(ledger, next, scope);
-      expect(await call(handlers(), next)).toMatchObject({ ok: true, result: { captureId: 'second' } });
+      expect(await call(handlers(), 'capture-second', next)).toMatchObject({ ok: true, result: { captureId: 'second' } });
       finishVoiceVisualTurn(ledger, next);
-      await vi.waitFor(() => expect(visual.readComputerShare()?.marks.read()).toBeNull());
+      expect(capture.mock.calls.map(([operands]) => operands)).toEqual([
+        expect.objectContaining({ sourceId: 'first' }), expect.objectContaining({ sourceId: 'second' }),
+      ]);
+      expect(visual.readComputerShare()?.marks.read()?.picture).toMatchObject({ id: 'second', chosen: true });
     } finally {
       preparation.dispose();
       resetVoiceSessionStoreForTests();
@@ -162,10 +176,14 @@ describe('Voice Action reference catalog', () => {
       const frame = (captureId: string, base64: string) => ({
         ...identity, status: 'captured', captureId, geometry, frame: { mimeType: 'image/png', base64 },
       });
-      let inputDenied = false;
+      let inputStatus: 'dispatched' | 'verified' | 'interrupted' | 'failed' = 'dispatched';
       let pictureDenied = false;
-      const input = vi.fn((_operands: unknown) => inputDenied
-        ? { ...identity, status: 'failed', code: 'stale_capture' } : { ...identity, status: 'dispatched' });
+      const input = vi.fn((_operands: unknown) => ({
+        ...identity, status: inputStatus,
+        ...(inputStatus === 'verified' ? { property: 'button_pressed' } : {}),
+        ...(inputStatus === 'interrupted' ? { completion: 'unknown' } : {}),
+        ...(inputStatus === 'failed' ? { code: 'stale_capture' } : {}),
+      }));
       const capture = vi.fn((_operands: unknown) => pictureDenied
         ? { ...identity, status: 'failed', code: 'capture_failed' } : frame('fresh', 'Cg=='));
       await answerExternalActionAccountForHome(home, serverId, { ...machine, actionId: 'computer.target.get',
@@ -191,7 +209,8 @@ describe('Voice Action reference catalog', () => {
 
       const sent = await call('first', 'original');
       expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, result: { status: 'dispatched',
-        check: expect.stringMatching(/only in the attached picture/i), observation: { captureId: 'fresh', geometry } } });
+        check: expect.stringMatching(/if a picture is available/i), observation: { captureId: 'fresh', geometry } } });
+      expect(sent.result.check).toMatch(/a click alone does not confirm that the application saved/i);
       expect(capture).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(identity), expect.anything());
       expect(attachImage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ bytes: Uint8Array.of(10) }),
         expect.any(AbortSignal), expect.any(Function));
@@ -210,13 +229,22 @@ describe('Voice Action reference catalog', () => {
       expect(share.marks.read()?.voice.marks).toHaveLength(1);
       pictureDenied = true;
       expect(await call('second', 'fresh')).toMatchObject({ ok: true, result: { status: 'dispatched', imageStatus: 'unavailable',
-        check: expect.stringMatching(/could not see/i) } });
+        check: expect.stringMatching(/could not confirm/i) } });
       expect(input.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({ ...identity, captureId: 'fresh' }));
-      inputDenied = true;
+      inputStatus = 'verified';
+      const verified = await call('verify', 'fresh');
+      const followUp = buildToolResultsFollowUpPrompt([{ t: 'action_execute', args: { actionId: 'computer.input' }, result: verified }],
+        { shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false });
+      expect(parseVoiceToolResultsFollowUp(followUp)).toMatchObject({ toolResults: [{ result: { ok: true, result: {
+        status: 'verified', property: 'button_pressed', imageStatus: 'unavailable', check: expect.stringMatching(/could not confirm/i),
+      } } }] });
+      inputStatus = 'interrupted';
+      expect(await call('interrupted', 'fresh')).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+      inputStatus = 'failed';
       expect(await call('third', 'fresh')).toMatchObject({ ok: false, errorCode: 'stale_capture',
         details: { explanation: expect.stringMatching(/^I haven't pressed or typed anything yet/) } });
       expect(feature.readComputerControlResult(share)).toMatchObject({ ok: true, value: { status: 'failed', code: 'stale_capture' } });
-      expect(capture).toHaveBeenCalledTimes(2);
+      expect(capture).toHaveBeenCalledTimes(3);
       expect(attachImage).toHaveBeenCalledTimes(1);
       // Shared to look at only: nothing is pressed, and Voice can tell why.
       const inputs = input.mock.calls.length;
@@ -237,6 +265,30 @@ describe('Voice Action reference catalog', () => {
       storage.setState({ profileScope: previousProfileScope });
     }
   });
+  it('opens the Session on the explicitly named Home without requiring a Session title', async () => {
+    const currentHome = await home.addHome({ name: 'Current', serverUrl: 'https://voice-open-current.test',
+      serverIdentityId: 'srv_voice_open_current', accountId: 'alice', currentAccount: true });
+    const requestedHome = await home.addHome({ name: 'Requested', serverUrl: 'https://voice-open-requested.test',
+      serverIdentityId: 'srv_voice_open_requested', accountId: 'alice' });
+    const features = createRootLayoutFeaturesResponse({ features: {
+      encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: true } }, voice: { enabled: true },
+    } });
+    const sessionId = 'same-session-id';
+    for (const serverId of [currentHome, requestedHome]) {
+      answerHomeFeatures(serverId, features);
+      const session = createSessionFixture({ id: sessionId, serverId, active: true, encryptionMode: 'plain' });
+      home.answer(serverId, `GET /v2/sessions/${sessionId}`, { body: createPlainSessionByIdResponseFixture(session) });
+    }
+    const handlers = createVoiceToolHandlers({ resolveSessionId: () => sessionId, currentServerId: currentHome,
+      resolveCurrentSessionAddress: async () => ({ sessionId, serverId: currentHome }) });
+    const result = JSON.parse(await handlers.openSession!({ sessionId, serverId: requestedHome }, {
+      serverId: currentHome, turnOrigin: 'person',
+    }));
+    const { areServerProfileIdentifiersEquivalent } = await import('@/sync/domains/server/serverProfiles');
+    expect(result).toMatchObject({ ok: true, status: 'opened', address: { sessionId } });
+    expect(areServerProfileIdentifiersEquivalent(result.address.serverId, requestedHome)).toBe(true);
+  });
+
   it('uses the Folder tools on the selected Home and honors its Voice Action policy', async () => {
     const serverId = await home.addHome({ name: 'Folders Home', serverUrl: 'https://voice-folders.test',
       accountId: 'alice', currentAccount: true });
@@ -1242,7 +1294,15 @@ describe('Voice Action reference catalog', () => {
         expect(version).toBe(1);
       } finally { mountedAccount.dispose(); }
     }
-    if (decisionPath === 'voice') decisionLedger.markReadoutBegun();
+    if (decisionPath === 'voice') {
+      const readout = decisionLedger.snapshotPendingReadout();
+      decisionLedger.markReadoutBegun(readout);
+      const during = decisionLedger.beginPersonTurn();
+      const cutIn = JSON.parse(await handlers.approval_request_decide!({ artifactId: ask.id, decision: 'approve' },
+        { turnOrigin: 'person', personTurnSeq: during }));
+      expect(cutIn).toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
+      decisionLedger.markReadoutFinished(readout);
+    }
     const replyTurn = decisionPath === 'voice' ? decisionLedger.beginPersonTurn() : undefined;
     const decided = decisionPath === 'voice'
       ? JSON.parse(await handlers.approval_request_decide!({ artifactId: ask.id, decision: 'approve' }, { turnOrigin: 'person', personTurnSeq: replyTurn }))
@@ -1539,7 +1599,7 @@ describe('Voice Action reference catalog', () => {
       expect(sameTurn.execution, JSON.stringify(sameTurn)).toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
 
       // Spoken read-out finishes on the shared local conversation ledger, then person says yes in turn 2.
-      localConv.ledger.markReadoutBegun(localConv.ledger.snapshotPendingReadout());
+      localConv.ledger.markReadoutFinished(localConv.ledger.snapshotPendingReadout());
       const turn2 = localConv.ledger.beginPersonTurn();
       handle.toolTurnContext!.current = { turnOrigin: 'person', personTurnSeq: turn2 };
       const approved = await receive({

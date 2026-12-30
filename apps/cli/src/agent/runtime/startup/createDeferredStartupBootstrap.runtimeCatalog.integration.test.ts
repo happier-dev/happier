@@ -1,4 +1,6 @@
 import { createServer } from 'node:http';
+import { createTimedDeferredStartupBootstrap } from './createTimedDeferredStartupBootstrap';
+import { createStartupTiming } from './startupTiming';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -467,6 +469,8 @@ describe('createDeferredStartupBootstrap', () => {
 
   it('publishes the resolved machine id before starting background session attach', async () => {
     const order: string[] = [];
+    let nowMs = 0;
+    const timing = createStartupTiming({ enabled: true, nowMs: () => nowMs });
     const pushSender = {
       sendToAllDevices: vi.fn(),
       sendToAllDevicesAsync: vi.fn(async () => true),
@@ -507,7 +511,7 @@ describe('createDeferredStartupBootstrap', () => {
     } as unknown as ApiClient;
     const initialMutation = { fieldId: 'runtime.activity' } as const;
 
-    const bootstrap = await createDeferredStartupBootstrap({
+    const deferred = await createDeferredStartupBootstrap({
       credentials: { token: 't' } as never,
       startedBy: 'terminal',
       initialMachineId: 'machine-1',
@@ -525,15 +529,18 @@ describe('createDeferredStartupBootstrap', () => {
         permissionMode: 'default',
         permissionModeUpdatedAt: 1,
       } as never,
-      createInitializedSessionMetadata: (machineId) => ({
-        metadata: {
-          path: '/tmp/workspace',
-          permissionMode: 'default',
-          permissionModeUpdatedAt: 1,
-          machineId,
-        } as never,
-        state: { controlledByUser: false },
-      }),
+      createInitializedSessionMetadata: (machineId) => {
+        nowMs = 21;
+        return {
+          metadata: {
+            path: '/tmp/workspace',
+            permissionMode: 'default',
+            permissionModeUpdatedAt: 1,
+            machineId,
+          } as never,
+          state: { controlledByUser: false },
+        };
+      },
       uiLogPrefix: '[test]',
       startupMetadataOverrides: createStartupMetadataOverrides({
         permissionMode: 'default',
@@ -548,14 +555,15 @@ describe('createDeferredStartupBootstrap', () => {
       afterComposerAttachmentMessageAccepted,
       machineAdmissionTransport,
       deps: {
-        initializeBackendApiContextFn: async () => ({
-          api,
-          machineId: 'machine-1',
-        }),
+        initializeBackendApiContextFn: async () => {
+          nowMs = 15;
+          return { api, machineId: 'machine-1' };
+        },
         initializeBackendRunSessionFn: async ({ api: runtimeApi }) => {
           const session = await runtimeApi.sessionSyncClient({
             id: 'session-live',
           } as never);
+          nowMs = 42;
           return {
             session,
             reconnectionHandle: { cancel: vi.fn() },
@@ -564,7 +572,8 @@ describe('createDeferredStartupBootstrap', () => {
           };
         },
       },
-    });
+    }, timing);
+    const bootstrap = createTimedDeferredStartupBootstrap({ bootstrap: deferred, timing, logPrefix: '[test]' });
 
     expect(bootstrap.session).toBeInstanceOf(DeferredApiSessionClient);
     expect(bootstrap.machineId).toBe('machine-1');
@@ -572,6 +581,7 @@ describe('createDeferredStartupBootstrap', () => {
       machineId: 'machine-1',
     }));
 
+    nowMs = 5;
     await (
       bootstrap.start as unknown as (
         options: Readonly<{
@@ -582,6 +592,7 @@ describe('createDeferredStartupBootstrap', () => {
       prepareSession: async (session) => {
         expect(session).toBe(attachedSession);
         order.push('prepare');
+        nowMs = 100;
       },
     });
 
@@ -601,6 +612,8 @@ describe('createDeferredStartupBootstrap', () => {
       },
     );
     expect(order).toEqual(['prepare', 'attached', 'push']);
+    expect(timing.getSpan('initialize_backend_api_context')).toEqual({ startMs: 5, endMs: 15 });
+    expect(timing.getSpan('initialize_backend_run_session')).toEqual({ startMs: 21, endMs: 42 });
   });
 
   it('keeps the initial machine id in bootstrap metadata and publishes rotated identity on attach', async () => {

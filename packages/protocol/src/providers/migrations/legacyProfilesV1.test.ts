@@ -101,7 +101,7 @@ describe('migrateLegacyAiLaunchProfilesV1', () => {
     })]);
   });
 
-  it('keeps retained configured-container compatibility representable during Provider conversion', () => {
+  it('keeps the existing preset when V2 cannot carry its configured-container compatibility', () => {
     const raw = { profiles: [{ id: 'work', name: 'Work', defaultBackendTargetKey: 'agent:claude',
       compatibilityByTargetKey: { 'agent:custom-acp': false }, createdAt: 1, updatedAt: 2 }] };
     const result = migrateLegacyAiLaunchProfilesV1(raw, DEFAULT_PROVIDER_SETTINGS_V1, {
@@ -109,18 +109,16 @@ describe('migrateLegacyAiLaunchProfilesV1', () => {
     }, { lastUsedProfile: null });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.settings.profiles).toEqual([expect.objectContaining({
-      defaultBackendTargetKey: 'agent:happier.agent.claude/claude', compatibilityByTargetKey: { 'agent:custom-acp': false },
-    })]);
+    expect(result.settings.profiles).toEqual(raw.profiles);
+    expect(result.providerSettings.connections).toEqual([]);
   });
 
-  it('refuses conflicting predecessor Agent and Provider model migration without losing either intent', () => {
+  it('retains the predecessor when the Provider model is for a different Agent', () => {
     const raw = { profiles: [{ id: 'work', name: 'Work', defaultBackendTargetKey: 'agent:codex', createdAt: 1, updatedAt: 2 }] };
     const result = migrateLegacyAiLaunchProfilesV1(raw, DEFAULT_PROVIDER_SETTINGS_V1, {
       migratedAt: 20, candidates: [connectionCandidate('work', 'pc-work')], pendingCustomProfileIds: [],
     }, { lastUsedProfile: null });
-    expect(result).toMatchObject({ ok: false, changed: false, reason: 'migration_conflict', settings: raw,
-      providerSettings: DEFAULT_PROVIDER_SETTINGS_V1 });
+    expect(result).toMatchObject({ ok: true, changed: false, settings: raw, providerSettings: DEFAULT_PROVIDER_SETTINGS_V1 });
   });
 
   it('keeps deletion guards only while the actual current builtin remains selectable from source evidence', () => {
@@ -254,7 +252,7 @@ describe('migrateLegacyAiLaunchProfilesV1', () => {
     expect(result).not.toHaveProperty('lastUsedProfileClear');
   });
 
-  it('preserves a private machine-login prerequisite when its Provider connection is converted', () => {
+  it('keeps the whole preset when it needs a machine-login prerequisite', () => {
     const profile = AIBackendProfileSchema.parse({ id: 'company', name: 'Company', authMode: 'machineLogin',
       requiresMachineLoginTargetKey: 'agent:claude', environmentVariables: [
         { name: 'DEEPSEEK_AUTH_TOKEN', value: '${DEEPSEEK_AUTH_TOKEN}' }, { name: 'TEAM_FLAG', value: 'public' }],
@@ -263,10 +261,9 @@ describe('migrateLegacyAiLaunchProfilesV1', () => {
       company: { DEEPSEEK_AUTH_TOKEN: 'secret-a', OTHER_TOKEN: 'private-secret' } },
     }, DEFAULT_PROVIDER_SETTINGS_V1, { migratedAt: 20, candidates: [connectionCandidate('company', 'pc-company')], pendingCustomProfileIds: [] },
     { lastUsedProfile: 'company' }, { profileRecordIds: ['company'] });
-    expect(result).toMatchObject({ ok: true, settings: { profiles: [{ id: 'company', authMode: 'machineLogin',
-      requiresMachineLoginTargetKey: normalizeBackendTargetKeyV2Input('agent:claude'), environmentVariables: [{ name: 'TEAM_FLAG', value: 'public' }], envVarRequirements: [] }],
-      secretBindingsByProfileId: { company: { OTHER_TOKEN: 'private-secret' } } } });
-    expect(result.ok && result.providerSettings).toMatchObject({ connections: [{ id: 'pc-company' }] });
+    expect(result).toMatchObject({ ok: true, settings: { profiles: [profile],
+      secretBindingsByProfileId: { company: { DEEPSEEK_AUTH_TOKEN: 'secret-a', OTHER_TOKEN: 'private-secret' } } } });
+    expect(result.ok && result.providerSettings.connections).toEqual([]);
     expect(result).not.toHaveProperty('lastUsedProfileClear');
   });
 
@@ -617,6 +614,7 @@ describe('migrateLegacyAiLaunchProfilesV1', () => {
             source: { kind: 'contribution', contributionKey: `happier.provider.${fixture.id}/${fixture.id}` },
           },
           selectedModel: { agentTargetKey: fixture.agentTargetKey, modelId: fixture.modelId },
+          removedEnvironmentVariableNames: [...base.removedEnvironmentVariableNames, ...fixture.migrated.map(entry => entry.name)],
           manualModels: [{ id: fixture.modelId, addedAt: 20 }],
         }],
         pendingCustomProfileIds: [],

@@ -9,8 +9,14 @@ import { presentConnectSheet } from '@/components/settings/connectedServices/set
 import { useWaitingMachine } from '@/components/settings/machines/managed/useWaitingMachine';
 import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import { SavedSecretReferenceChoice } from '@/components/ui/forms/valueRefs/SavedSecretPickerModal';
-import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
+import { areServerAccountScopesEqual, serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
+import { readCurrentProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
+import { selectMostRecentSourceCheckout } from '@/sync/domains/workspaces/workspaceRefs';
 import { t } from '@/text';
+import { createNativeArtifactCoverPresenter } from '../hostedWeb/NativeArtifactCoverList';
+import { ChannelWake } from './ChannelWake';
+import { ChannelEmailConsent } from './ChannelEmailConsent';
 import { PluginInlineActionControl } from './MountedPluginActionControls';
 import {
     createPluginUiPrivatePresentationHost,
@@ -20,9 +26,9 @@ import {
 
 const SAVED_SECRET_ADD_INLINE: ViewStyle = { alignSelf: 'flex-start' };
 
-/** A plugin's saved-secret choice reads the signed-in Account's catalog, as Happier's own picker does. */
-function PluginUiPrivateSavedSecretChoice(input: SavedSecretChoiceListProps): React.ReactElement {
-    const scope = useAccountSettingsScope();
+/** The picker and Connect sheet share the mounted surface's Account scope. */
+function PluginUiPrivateSavedSecretChoice(input: SavedSecretChoiceListProps & Readonly<{ scope: ServerAccountScope | null }>): React.ReactElement {
+    const { scope } = input;
     if (input.onConnect) {
         const onConnect = input.onConnect;
         // Adding a key is a step inside a form, not the form's lead action: one ordinary inline secondary button.
@@ -51,11 +57,20 @@ export function createMountedPluginUiPresentationHost(
     const host = createPluginUiPrivatePresentationHost(brand, options);
     const automations = options?.automations;
     const actionControls = options?.actionControls;
+    const lifetime = automations?.accountLifetime;
     return Object.freeze({
         ...host,
         shareSheet: SHARE_SHEET_HOST,
+        ...(lifetime ? {
+            artifactCovers: createNativeArtifactCoverPresenter(lifetime),
+            renderChannelWake: (input: Parameters<NonNullable<PluginUiPresentationHost['renderChannelWake']>>[0]) =>
+                <React.Fragment key={serverAccountScopedResourceKey(lifetime.scope, input.sourceInstanceId)}>
+                    {input.email ? <ChannelEmailConsent scope={lifetime.scope} endpoint={input.email} registerEmailSave={input.registerEmailSave} /> : null}
+                    <ChannelWake {...input} lifetime={lifetime} />
+                </React.Fragment>,
+        } : {}),
         renderSavedSecretChoiceList(input: SavedSecretChoiceListProps) {
-            return <PluginUiPrivateSavedSecretChoice {...input} />;
+            return <PluginUiPrivateSavedSecretChoice {...input} scope={automations?.accountLifetime?.scope ?? null} />;
         },
         useWaitingMachine(machine: PluginUiMachineTarget) {
             const page = automations?.context?.externalActionTarget;
@@ -65,6 +80,15 @@ export function createMountedPluginUiPresentationHost(
         ...(automations ? {
             databaseWorkbench: {
                 ...host.databaseWorkbench,
+                readEnvironmentProjectPlacement(environment) {
+                    if (!automations.isCurrent()) return undefined;
+                    const state = readRegisteredStorageState();
+                    const rows = state && readCurrentProjectAccountRows(state);
+                    if (!rows || !areServerAccountScopesEqual(rows.scope, automations.accountLifetime?.scope)) return undefined;
+                    const checkout = selectMostRecentSourceCheckout(rows.workspaceRefs, environment.projectSourceId, environment.serverId, 'machine');
+                    return checkout ? { kind: 'exactTarget', serverId: checkout.serverId, machineId: checkout.machineId, directory: checkout.rootPath }
+                        : undefined;
+                },
                 renderEnvironmentAccessObserver: input => <DeploymentWorkbenchAccessObserver {...input} scope={automations} />,
                 renderEnvironmentAccessSettings: input => <DeploymentWorkbenchAccessSettings {...input} scope={automations} />,
             },

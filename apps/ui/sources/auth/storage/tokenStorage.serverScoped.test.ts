@@ -384,6 +384,29 @@ describe('TokenStorage (web) server-scoped credentials', () => {
         await expect(TokenStorage.getCredentials()).resolves.toEqual({ token: 'token-b', secret: 'secret-b' });
     });
 
+    it('retains the Home key saved by a second writer until that sign-in is reviewed', async () => {
+        restoreLocalStorage = installLocalStorageMock().restore;
+        const endpoint = 'https://reviewed-replacement.example.test';
+        const makeCredential = (accountId: string, seed: number) => ({
+            token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+            secret: encodeBase64(new Uint8Array(32).fill(seed), 'base64url'),
+        });
+        const original = makeCredential('one', 1);
+        const incoming = makeCredential('two', 2);
+        const newer = makeCredential('three', 3);
+        expect(await TokenStorage.setCredentialsForServerUrl(endpoint, {}, original)).toBe(true);
+        const reviewedCredentials = await TokenStorage.getCredentialsForServerUrl(endpoint);
+        expect(await TokenStorage.setCredentialsForServerUrl(endpoint, {}, newer)).toBe(true);
+        const reviewedWrite = { reviewedCredentials, preserveHistoricalEncryption: true };
+        await expect(TokenStorage.setCredentialsForServerUrl(endpoint, reviewedWrite, incoming))
+            .rejects.toThrow('Stored sign-in changed during review');
+        const current = await TokenStorage.getCredentialsForServerUrl(endpoint);
+        expect(current?.token === newer.token && holdsAccountE2eeMaterial(current)).toBe(true);
+        const reviewedAgain = { ...reviewedWrite, reviewedCredentials: current };
+        expect(await TokenStorage.setCredentialsForServerUrl(endpoint, reviewedAgain, incoming)).toBe(true);
+        expect((await TokenStorage.getCredentialsForServerUrl(endpoint))?.token === incoming.token).toBe(true);
+    });
+
     it('refuses an old credential removal after a new writer owns the same Home, and preserves idempotent absence', async () => {
         restoreLocalStorage = installLocalStorageMock().restore;
         const endpoint = 'https://guarded-removal.example.test';
@@ -396,6 +419,29 @@ describe('TokenStorage (web) server-scoped credentials', () => {
         await expect(TokenStorage.removeCredentialsForServerUrl(endpoint, { expectedCredentials: replacement })).resolves.toBe(true);
         await expect(TokenStorage.getCredentialsForServerUrl(endpoint)).resolves.toBeNull();
         await expect(TokenStorage.removeCredentialsForServerUrl(endpoint, { expectedCredentials: replacement })).resolves.toBe(true);
+    });
+
+    it('signs out a renewed Home sign-in and preserves a different sign-in on the same Account', async () => {
+        restoreLocalStorage = installLocalStorageMock().restore;
+        const home = { serverId: 'srv_renewed_signout', serverUrl: 'https://renewed-signout.test' };
+        const token = (sid: string, jti: string) => `e30.${Buffer.from(JSON.stringify({
+            sub: 'account-a', sid, jti, tokenEpoch: 0,
+            provenance: { v: 1, kind: 'account', authority: 'present_user' },
+        })).toString('base64url')}.signature`;
+        const original = { token: token('sign-in-a', 'before-renewal'), secret: 'account-key' };
+        const renewed = { ...original, token: token('sign-in-a', 'after-renewal'), refreshCredential: 'renewed-refresh' };
+        const replacement = { ...original, token: token('sign-in-b', 'new-sign-in') };
+        const removal = { ...home, expectedCredentials: original, acceptRenewedSignIn: true, deliberateSignOut: true } as const;
+
+        expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, home, replacement)).toBe(true);
+        await expect(TokenStorage.removeCredentialsForServerUrl(home.serverUrl, removal)).resolves.toBe(false);
+        await expect(TokenStorage.readHomeAutomaticSignInIntent(home)).resolves.toBe('eligible');
+        await expect(TokenStorage.getCredentialsForServerUrl(home.serverUrl, home)).resolves.toEqual(replacement);
+
+        expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, home, renewed)).toBe(true);
+        await expect(TokenStorage.removeCredentialsForServerUrl(home.serverUrl, removal)).resolves.toBe(true);
+        await expect(TokenStorage.readHomeAutomaticSignInIntent(home)).resolves.toBe('signed_out');
+        await expect(TokenStorage.getCredentialsForServerUrl(home.serverUrl, home)).resolves.toBeNull();
     });
 
     it('retains unreadable credential custody when a guarded removal cannot verify its expected bearer', async () => {

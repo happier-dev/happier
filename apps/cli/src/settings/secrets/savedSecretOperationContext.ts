@@ -1,4 +1,4 @@
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, type RequesterAccountMaterialUnavailableDetailsV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -80,7 +80,7 @@ export function captureInvocationSecretMaterial(
     ? { ...resource, resourceDataKey: new Uint8Array(resource.resourceDataKey) } : resource) };
 }
 
-export function createRequesterSettingsUnavailableError(requirement: 'requester_actions_policy' | 'requester_account_settings' | 'saved_secret',
+export function createRequesterSettingsUnavailableError(requirement: RequesterAccountMaterialUnavailableDetailsV1['requirement'],
   reason?: typeof REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1) {
   const errorCode = 'requester_account_material_unavailable';
   return createActionExecuteFailureError({

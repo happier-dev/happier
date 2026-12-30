@@ -3,6 +3,7 @@ import * as React from 'react';
 import type { GalleryDetailsResource } from '@/components/appShell/panes/details/galleryDetailsTab';
 import { useSessionMachineName } from '@/components/sessions/agents/presentation/useSessionMachineName';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
+import { useSessionFilePaneNavigation } from '@/components/sessions/panes/useSessionFileDetailsOpener';
 import { FolderGalleryView } from '@/components/workspaces/files/gallery/FolderGalleryView';
 import { SessionMediaGalleryView } from '@/components/workspaces/files/gallery/SessionMediaGalleryView';
 import { RepositoryTreeRootErrorState } from '@/components/workspaces/files/repositoryTree/RepositoryTreeRootErrorState';
@@ -20,12 +21,16 @@ export function SessionGalleryDetailsView(
   props: Readonly<{
     sessionId: string;
     serverId: string | null;
+    scopeId: string;
     resource: GalleryDetailsResource;
     onNavigate: (path: string) => void;
     onOpenFile: (path: string) => void;
   }>,
 ) {
-  const target = useSessionWorkspaceTarget(props.sessionId, props.serverId);
+  const { openFiles } = useSessionFilePaneNavigation({
+    scopeId: props.scopeId, sessionId: props.sessionId, serverId: props.serverId,
+  });
+  const target = useSessionWorkspaceTarget(props.sessionId, props.serverId, { includeOffline: true });
   const scope = React.useMemo(
     () =>
       target
@@ -52,8 +57,9 @@ export function SessionGalleryDetailsView(
     (path: string) => {
       setView('list');
       if (path) revealPath(path, { focus: true });
+      openFiles();
     },
-    [revealPath, setView],
+    [openFiles, revealPath, setView],
   );
   if ('scope' in props.resource) {
     return (

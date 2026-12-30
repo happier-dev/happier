@@ -193,4 +193,13 @@ export function renderDeployPlanBriefV1(description: string, recommendation: Dep
     ].join('\n\n');
 }
 
-export const DEPLOY_SUGGESTION_INSTRUCTIONS_V1 = 'Suggest deployable app setups using only the supplied catalog ids and facts. Never invent ids or prices. Variables contain names, secret flags and purposes only, never values. Give each recommendation a short title of a few words and one why sentence; whatToBuild says what to build. Keep starter, catalogApp and scratch sources separate, and managed stores separate from self-hosted catalog apps. Return recommendations and, when clarification is needed, questions in the declared canonical format. Code is built in a Session; never deploy Production.';
+export const DEPLOY_SUGGESTION_INSTRUCTIONS_V1 = [
+    'Suggest deployable app setups using only the supplied catalog ids and facts. Never invent ids or prices.',
+    'Variables contain names, secret flags and purposes only, never values.',
+    'Give each recommendation a short title of a few words and one why sentence; whatToBuild says what to build.',
+    'Keep starter, catalogApp and scratch sources separate, and managed stores separate from self-hosted catalog apps.',
+    'New apps built from a starter or from scratch require a code host from the supplied catalog to hold their repository. A catalog app does not require a code host.',
+    'Reflect this requirement in recommendations and answers about setup, even when the deployment target is Own server.',
+    'Return recommendations and, when clarification is needed, questions in the declared canonical format.',
+    'Code is built in a Session; never deploy Production.',
+].join(' ');

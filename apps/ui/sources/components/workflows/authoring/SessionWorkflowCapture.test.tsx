@@ -1,0 +1,268 @@
+import * as React from 'react';
+import 'fake-indexeddb/auto';
+import { act } from 'react-test-renderer';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import type { WorkflowSessionCaptureSourcesV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
+import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowV1';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createWorkflowActionHttpTransport } from '@/dev/testkit/fixtures/workflowActionHttpTransport';
+
+const router = vi.hoisted(() => ({ value: null as { spies: { push: ReturnType<typeof vi.fn> } } | null }));
+/** What the Session's own computer answers: the plan and helper records it keeps. */
+const computer = vi.hoisted(() => ({ answer: vi.fn() }));
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('expo-router', async () => {
+    const mock = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock();
+    router.value = mock;
+    return mock.module;
+});
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
+vi.mock('@/components/ui/popover', async (importOriginal) =>
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal,
+        { maxHeight: 800, maxWidth: 520, placement: 'bottom' }));
+
+const home = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(home);
+installDisconnectedServerSocketBoundary();
+await loadSyncSingletonForTests();
+const { createSessionFixture, renderHook, renderScreen, standardCleanup } = await import('@/dev/testkit');
+const { createPlainSessionByIdResponseFixture, createSessionAccessFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+const { ModalProvider } = await import('@/modal/ModalProvider');
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+const { getStorage } = await import('@/sync/domains/state/storageStore');
+const { settingsDefaults } = await import('@/sync/domains/settings/settings');
+const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { restoreConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
+const accountTransport = await import('@/sync/api/externalActionAccountTransport');
+const { useSessionUseAgain } = await import('@/components/sessions/work/useSessionUseAgain');
+
+const SESSION_ID = 'finished-session';
+const claude = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+const work: WorkflowSessionCaptureSourcesV1['items'] = [
+    { id: 'plan:notes', kind: 'plan_item', title: 'Write the release notes', requestText: 'Write the release notes', outcome: 'complete', order: 0, dependsOnIds: [] },
+    { id: 'plan:publish', kind: 'plan_item', title: 'Publish the release', requestText: 'Publish the release', outcome: 'complete', order: 1, dependsOnIds: ['plan:notes'] },
+    { id: 'run:review', kind: 'helper_run', title: 'Reviewer', requestText: 'Read the notes as a customer', actor: { kind: 'agent', agentTarget: claude },
+        outcome: 'succeeded', order: 2, dependsOnIds: [] },
+];
+let serverId = '';
+let credentials: React.ComponentProps<typeof InjectedAuthProvider>['credentials'] = null;
+
+beforeEach(async () => {
+    await home.reset();
+    computer.answer.mockReset().mockImplementation(async () => ({ ok: true, result: { kind: 'session_sources', items: work } }));
+    // The network to the Session's computer. The Action, the capture graph and the panel run for real around it.
+    vi.spyOn(accountTransport, 'executeOriginalAccountMachineAction').mockImplementation(async params => {
+        if (params.actionId !== 'workflow.definition.capture') throw new Error(`unexpected_machine_action:${params.actionId}`);
+        return computer.answer(params);
+    });
+    router.value?.spies.push.mockClear();
+    serverId = await home.addHome({ serverUrl: 'https://capture.test', name: 'Capture', accountId: 'account-a' });
+    home.answer(serverId, '/v1/auth/ping', { body: { success: true } });
+    home.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+    const { features } = createWorkflowActionHttpTransport({ fixtureResponse: async () => ({ ok: true, result: { definitions: [] } }), accountId: () => 'account-a' });
+    home.answer(serverId, '/v1/features', { body: features });
+    home.answer(serverId, '/v1/features/authenticated', { body: features });
+    credentials = await TokenStorage.getCredentialsForServerUrl('https://capture.test');
+    if (!credentials) throw new Error('Test Home must be signed in');
+    await restoreConnectionToActiveServer(credentials);
+    getStorage().setState({ profileScope: { serverId, accountId: 'account-a' }, settings: settingsDefaults });
+    getStorage().getState().applySettingsLocal({ experiments: true, featureToggles: { automations: true, workflows: true } });
+    await getServerFeaturesSnapshot({ serverId, force: true });
+});
+afterEach(async () => { await standardCleanup(); await disconnectActiveServerConnection(); });
+
+/** The Session's ⋯ menu, as its header uses it: the row is pressed, then its panel stands beside it. */
+async function openSaveAsWorkflow() {
+    const session = createSessionFixture({ id: SESSION_ID, serverId, active: false, archivedAt: 1, encryptionMode: 'plain', access: createSessionAccessFixture(),
+        metadata: { path: '/work/app', host: 'devbox', machineId: 'devbox', summary: { text: 'Release 3.0', updatedAt: 1 } } });
+    home.answer(serverId, `/v2/sessions/${SESSION_ID}`, { body: createPlainSessionByIdResponseFixture(session) });
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('missing_account_scope');
+    let latest: ReturnType<typeof useSessionUseAgain> | undefined;
+    function Header({ accessLevel }: Readonly<{ accessLevel?: 'view' }>) {
+        latest = useSessionUseAgain({ sessionId: SESSION_ID, serverId, session: accessLevel ? { ...session, accessLevel } : session,
+            accountScope: lifetime!.scope, accountLifetime: lifetime, iconColor: 'black', openWork: () => {} });
+        return <>{latest.panel}</>;
+    }
+    const wrapper = ({ children }: React.PropsWithChildren) =>
+        <InjectedAuthProvider credentials={credentials}><ModalProvider>{children}</ModalProvider></InjectedAuthProvider>;
+    const screen = await renderScreen(<Header />, { wrapper });
+    const offered = () => latest?.item?.submenu?.readChoices?.().some(row => row.id === 'header.useAgain.workflow') === true;
+    const press = () => act(async () => { latest!.select('header.useAgain.workflow'); });
+    expect(offered()).toBe(true);
+    await press();
+    const row = (id: string) => screen.findByTestId(`discussion-pattern-capture-message:${id}`);
+    const editor = () => screen.findByTestId('discussion-pattern-capture-open-editor');
+    const settled = (check: () => void) => vi.waitFor(async () => { await act(async () => {}); check(); });
+    return { screen, row, editor, settled, press, offered, asViewer: () => screen.update(<Header accessLevel="view" />) };
+}
+
+it('makes a workflow of what a Session did: choose, settle what is open, open the unsaved draft', async () => {
+    const { screen, row, editor, settled } = await openSaveAsWorkflow();
+    await settled(() => expect(row('plan:notes'), screen.getTextContent()).not.toBeNull());
+    // The plan is chosen from the start. Without its first step the second one uses something that isn't there.
+    expect(['plan:notes', 'plan:publish', 'run:review'].map(id => row(id)?.props.accessibilityState?.checked)).toEqual([true, true, false]);
+    await screen.pressByTestIdAsync('discussion-pattern-capture-message:plan:notes');
+    await screen.pressByTestIdAsync('discussion-pattern-capture-message:run:review');
+    await screen.pressByTestIdAsync('discussion-pattern-capture-review');
+    await settled(() => expect(screen.getTextContent()).toContain('workflows.start.capture.session.missingUse'));
+    expect(editor()?.props.disabled).toBe(true);
+
+    await screen.pressByTestIdAsync('discussion-pattern-capture-point:plan:publish:add');
+    await settled(() => expect(screen.findByTestId('discussion-pattern-capture-step:plan:notes')).not.toBeNull());
+    // Which agent does it is asked at each run: that keeps nobody from the editor.
+    await settled(() => expect(editor()?.props.disabled).not.toBe(true));
+    expect(screen.getTextContent()).not.toContain('workflows.start.capture.session.missingUse');
+
+    await screen.pressByTestIdAsync('discussion-pattern-capture-step:run:review:header');
+    await act(async () => { screen.changeTextByTestId('discussion-pattern-capture-instruction:run:review', 'Read the notes as a new customer'); });
+    await act(async () => { screen.changeTextByTestId('discussion-pattern-capture-name', 'Release again'); });
+    expect(router.value?.spies.push).not.toHaveBeenCalled();
+    // The words just typed come along without leaving their field first.
+    await screen.pressByTestIdAsync('discussion-pattern-capture-open-editor');
+    await settled(() => expect(router.value?.spies.push).toHaveBeenCalledTimes(1));
+
+    const entry = router.value?.spies.push.mock.calls[0]?.[0] as { params: { id: string; definitionDraftSeedId: string } };
+    expect(entry.params.id).toBe('new');
+    const seed = readWorkflowDefinitionDraftSeed(entry.params.definitionDraftSeedId, { serverId, accountId: 'account-a' });
+    expect(seed).toMatchObject({ name: 'Release again', sessionCaptureProvenance: { items: [{ id: 'plan:notes' }, { id: 'plan:publish' }, { id: 'run:review' }] } });
+    // The two pieces of the plan have no Agent yet: each Run asks for them by their step.
+    const numbers = listWorkflowBlockOrdinalsV1(seed!.definition!.blocks);
+    const asked = walkWorkflowBlocks(seed!.definition!.blocks).flatMap(block => block.kind === 'step' && block.execution?.participant?.kind === 'input'
+        ? [{ name: block.execution.participant.name, title: `workflows.start.capture.session.agentFor(number=${numbers.get(block.id)})` }] : []);
+    expect(asked).toHaveLength(2);
+    expect(seed?.definition?.inputs.map(input => ({ name: input.name, title: input.presentation?.title }))).toEqual(asked);
+    const definition = JSON.stringify(seed?.definition);
+    expect(definition).toContain('Read the notes as a new customer');
+    expect(definition).not.toContain('Read the notes as a customer');
+    expect(screen.findByTestId('discussion-pattern-capture')).toBeNull();
+});
+
+it('asks for a piece at each run or leaves it out, and keeps the choice while the panel is closed', async () => {
+    const { screen, row, editor, settled, press } = await openSaveAsWorkflow();
+    await settled(() => expect(row('plan:notes')).not.toBeNull());
+    await screen.pressByTestIdAsync('discussion-pattern-capture-review');
+    await settled(() => expect(editor()?.props.disabled).not.toBe(true));
+    await screen.pressByTestIdAsync('discussion-pattern-capture-step:plan:notes:header');
+    await screen.pressByTestIdAsync('discussion-pattern-capture-role:plan:notes:input');
+    await settled(() => expect(screen.findByTestId('discussion-pattern-capture-step-input:plan:notes')).not.toBeNull());
+
+    await screen.pressByTestIdAsync('discussion-pattern-capture-cancel');
+    expect(screen.findByTestId('discussion-pattern-capture')).toBeNull();
+    await press();
+    await settled(() => expect(screen.findByTestId('discussion-pattern-capture-step-input:plan:notes')).not.toBeNull());
+
+    // With nothing left to do there is no workflow, and the panel says what to change.
+    await screen.pressByTestIdAsync('discussion-pattern-capture-step:plan:publish:header');
+    await screen.pressByTestIdAsync('discussion-pattern-capture-role:plan:publish:exclude');
+    await settled(() => expect(screen.getTextContent()).toContain('workflows.start.capture.session.reasons.no_steps'));
+    expect(editor()?.props.disabled).toBe(true);
+    expect(router.value?.spies.push).not.toHaveBeenCalled();
+});
+
+it('numbers its steps as the editor does when the first piece is asked at each run', async () => {
+    const { screen, row, editor, settled } = await openSaveAsWorkflow();
+    await settled(() => expect(row('plan:notes')).not.toBeNull());
+    await screen.pressByTestIdAsync('discussion-pattern-capture-message:run:review');
+    await screen.pressByTestIdAsync('discussion-pattern-capture-review');
+    await settled(() => expect(editor()?.props.disabled).not.toBe(true));
+    await screen.pressByTestIdAsync('discussion-pattern-capture-step:plan:notes:header');
+    await screen.pressByTestIdAsync('discussion-pattern-capture-role:plan:notes:input');
+    await settled(() => expect(screen.findByTestId('discussion-pattern-capture-step-input:plan:notes')).not.toBeNull());
+    await settled(() => expect(editor()?.props.disabled).not.toBe(true));
+    const shown = (id: string) => String(screen.findByTestId(`discussion-pattern-capture-step:${id}:header`)?.props.accessibilityLabel);
+    const named = (id: string) => shown(id).split('.')[0]!.trim();
+    const labels = { notes: named('plan:notes'), publish: named('plan:publish'), review: named('run:review'), uses: shown('plan:publish') };
+
+    await screen.pressByTestIdAsync('discussion-pattern-capture-open-editor');
+    await settled(() => expect(router.value?.spies.push).toHaveBeenCalledTimes(1));
+    const entry = router.value?.spies.push.mock.calls[0]?.[0] as { params: { definitionDraftSeedId: string } };
+    const { blocks } = readWorkflowDefinitionDraftSeed(entry.params.definitionDraftSeedId, { serverId, accountId: 'account-a' })!.definition!;
+    const ordinals = listWorkflowBlockOrdinalsV1(blocks);
+    const inEditor = (text: string) => ordinals.get(walkWorkflowBlocks(blocks).find(block => block.kind === 'step' && block.document.text === text)!.id);
+    expect(labels.publish).toBe(`${inEditor('Publish the release')} Publish the release`);
+    expect(labels.review).toBe(`${inEditor('Read the notes as a customer')} Reviewer`);
+    // What is asked at each run is no step: no number, and it is used by its name.
+    expect(labels.notes).toBe('Write the release notes');
+    expect(labels.uses).toContain('steps=Write the release notes');
+});
+
+it('ticks the default Uses link and keeps it cleared when opening the editor', async () => {
+    computer.answer.mockResolvedValue({ ok: true, result: { kind: 'session_sources',
+        items: work.map(item => ({ ...item, dependsOnIds: [] })) } });
+    const { screen, row, editor, settled } = await openSaveAsWorkflow();
+    await settled(() => expect(row('plan:notes')).not.toBeNull());
+    await screen.pressByTestIdAsync('discussion-pattern-capture-review');
+    await settled(() => expect(editor()?.props.disabled).not.toBe(true));
+    await screen.pressByTestIdAsync('discussion-pattern-capture-step:plan:publish:header');
+    const useId = 'discussion-pattern-capture-use:plan:publish:plan:notes';
+    const checked = () => screen.findByTestId(useId)?.props.accessibilityState?.checked;
+    expect(checked()).toBe(true);
+    await screen.pressByTestIdAsync(useId);
+    await settled(() => expect(checked()).toBe(false));
+
+    await screen.pressByTestIdAsync('discussion-pattern-capture-open-editor');
+    await settled(() => expect(router.value?.spies.push).toHaveBeenCalledTimes(1));
+    const entry = router.value?.spies.push.mock.calls[0]?.[0] as { params: { definitionDraftSeedId: string } };
+    expect(readWorkflowDefinitionDraftSeed(entry.params.definitionDraftSeedId, { serverId, accountId: 'account-a' }))
+        .toMatchObject({ definition: { blocks: [{ kind: 'parallel' }] } });
+});
+
+it('lists what each run asks for in the order of the steps', async () => {
+    // The first step uses the second one, so the workflow runs them the other way round.
+    computer.answer.mockImplementation(async () => ({ ok: true, result: { kind: 'session_sources', items: [
+        { ...work[1]!, dependsOnIds: ['plan:notes'] }, { ...work[0]!, kind: 'helper_run', order: 1 }] } }));
+    const { screen, row, editor, settled } = await openSaveAsWorkflow();
+    await settled(() => expect(row('plan:notes')).not.toBeNull());
+    await screen.pressByTestIdAsync('discussion-pattern-capture-message:plan:notes');
+    await screen.pressByTestIdAsync('discussion-pattern-capture-review');
+    await settled(() => expect(editor()?.props.disabled).not.toBe(true));
+    const asked = screen.findByTestId('discussion-pattern-capture-asked')!.findAll(node => typeof node.type === 'string'
+        && /^discussion-pattern-capture-ask:/.test(String(node.props.testID))).map(node => node.props.testID as string);
+    // `participant_2` is the Agent of the step shown first, which runs second.
+    expect([...new Set(asked)]).toEqual(['discussion-pattern-capture-ask:participant_2', 'discussion-pattern-capture-ask:participant_1']);
+});
+
+it('says when the work could not be read and reads it again, or that there is nothing yet', async () => {
+    computer.answer.mockResolvedValueOnce({ ok: false, errorCode: 'execution_run_state_unavailable', error: 'execution_run_state_unavailable' })
+        .mockResolvedValueOnce({ ok: true, result: { kind: 'session_sources', items: [] } });
+    const { screen, settled, offered, asViewer } = await openSaveAsWorkflow();
+    await settled(() => expect(screen.findByTestId('discussion-pattern-capture-sources-failed')).not.toBeNull());
+    await screen.pressByTestIdAsync('discussion-pattern-capture-sources-retry');
+    await settled(() => expect(screen.findByTestId('discussion-pattern-capture-empty')).not.toBeNull());
+    expect(screen.findByTestId('discussion-pattern-capture-review')?.props.disabled).toBe(true);
+    // Somebody who can only read the Session did none of its work.
+    await asViewer();
+    expect(offered()).toBe(false);
+});
+
+it.each([
+    { status: 200, line: { text: 'workflows.start.capture.subtitle(title=Release 3.0)', link: true } },
+    { status: 403, line: { text: 'workflows.run.origin.fromSession', link: false } },
+    { status: 404, line: null },
+])('says where a workflow came from, and leads there only for a person who can open that Session ($status)', async ({ status, line }) => {
+    const { useWorkflowOriginFact } = await import('@/components/workflows/editor/useWorkflowOriginFact');
+    const session = createSessionFixture({ id: SESSION_ID, serverId, active: false, archivedAt: 1, encryptionMode: 'plain', access: createSessionAccessFixture(),
+        metadata: { path: '/work/app', host: 'devbox', machineId: 'devbox', summary: { text: 'Release 3.0', updatedAt: 1 } } });
+    home.answer(serverId, `/v2/sessions/${SESSION_ID}`, status === 200 ? { body: createPlainSessionByIdResponseFixture(session) }
+        : { status, body: { error: status === 404 ? 'Session not found' : 'forbidden' } });
+    const draft = { blocks: [], sessionCaptureProvenance: { session: { serverId, sessionId: SESSION_ID }, items: [] } } as unknown as WorkflowEditorDraft;
+    const store = { get: () => draft, subscribe: () => () => {} };
+    const hook = await renderHook(() => useWorkflowOriginFact(store, serverId));
+    // Until the Session is read, a bar keeps the line's place.
+    await vi.waitFor(async () => {
+        await act(async () => {});
+        const fact = hook.getCurrent()?.[0];
+        expect(fact ? { text: fact.text, link: fact.onPress !== undefined, pending: fact.pending === true } : null).toEqual(line && { ...line, pending: false });
+    }, 10_000);
+});

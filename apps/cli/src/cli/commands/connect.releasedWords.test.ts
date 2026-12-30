@@ -1,3 +1,4 @@
+import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -17,7 +18,10 @@ vi.mock('./connect/connectedAccountDaemonClient', () => ({ createConnectedAccoun
 
 let directory: string;
 let registry: ResolvedContributionRegistry;
-const begun: unknown[] = [];
+type AuthenticationRequest = Parameters<ConnectedAccountDaemonClient['authenticate']>[0];
+const begun: AuthenticationRequest[] = [];
+const described: string[] = [];
+let profiles: QualifiedConnectedAccountProfileV4[] = [];
 
 beforeAll(async () => {
   directory = await mkdtemp(join(tmpdir(), 'connect-words-'));
@@ -33,16 +37,22 @@ beforeAll(async () => {
     readContributions: async () => registry,
     control: async (command: Parameters<ConnectedAccountDaemonClient['control']>[0]) => {
       if (command.operation !== 'describeService') throw new Error(`Unexpected ${command.operation}`);
+      described.push(command.service.localId);
       const descriptor = registry.connectedAccountDescriptors?.find(candidate => candidate.pluginId === command.service.pluginId
         && candidate.definition.id === command.service.localId)?.definition;
-      return { status: 'described', service: command.service, descriptor, generation: 'g', immutableGenerationId: 'i', accounts: [] };
+      return { status: 'described', service: command.service, descriptor, generation: 'g', immutableGenerationId: 'i', accounts: profiles.filter(profile => profile.ref.service.localId === command.service.localId) };
     },
-    authenticate: async (command: unknown) => { begun.push(command); return { status: 'cancelled', attemptId: 'attempt' }; },
+    readAccountLabels: async () => ({
+      'happier.agent.claude%2Fanthropic/anthropic-work': 'Work',
+      'happier.agent.claude%2Fclaude-subscription/subscription-work': 'Work',
+      'happier.agent.claude%2Fclaude-subscription/subscription-default': 'default',
+    }),
+    authenticate: async (command: AuthenticationRequest) => { begun.push(command); return { status: 'cancelled', attemptId: 'attempt' }; },
     dispose: async () => undefined,
   });
 }, 60_000);
 afterAll(async () => await rm(directory, { recursive: true, force: true }));
-beforeEach(() => { begun.length = 0; });
+beforeEach(() => { begun.length = 0; described.length = 0; profiles = []; });
 
 async function connect(words: string): Promise<string> {
   const output = captureConsoleLogAndMuteStdout();
@@ -50,10 +60,48 @@ async function connect(words: string): Promise<string> {
   try {
     const { handleConnectCommand } = await import('./connect');
     const failure = await handleConnectCommand(words.split(' ')).then(() => null, (reason: unknown) => String(reason));
-    const first = begun[0] as { service: { localId: string }; modeId: string } | undefined;
-    return first ? `${first.service.localId}: ${first.modeId}` : String(failure);
+    const first = begun[0];
+    if (first?.operation === 'beginConnect') return `${first.service.localId}: ${first.modeId}`;
+    if (first?.operation === 'beginReconnect') return `${first.account.service.localId}: ${first.account.accountId}`;
+    return String(failure);
   } finally { error.mockRestore(); output.restore(); }
 }
+
+function claudeProfile(localId: string, accountId: string): QualifiedConnectedAccountProfileV4 {
+  return {
+    ref: { service: { pluginId: 'happier.agent.claude', localId }, accountId },
+    status: 'connected', authenticationModeId: localId === 'anthropic' ? 'api-key' : 'setup-token',
+    revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+    configurationReady: true, configurationRevision: 'configuration-1', scopes: [],
+  };
+}
+
+it('selects a named Claude account across eligible services', async () => {
+  profiles = [claudeProfile('anthropic', 'anthropic-work')];
+  expect(await connect('claude')).toBe('claude-subscription: setup-token');
+  expect(described).toEqual(['claude-subscription']);
+  begun.length = 0;
+  expect.soft(await connect('claude --account Work')).toBe('anthropic: anthropic-work');
+
+  profiles.push(claudeProfile('claude-subscription', 'subscription-work'));
+  begun.length = 0;
+  expect.soft(await connect('claude --account Work')).toContain('fits several');
+  expect(begun).toEqual([]);
+  expect(await connect('claude --api-key --account Work')).toBe('anthropic: anthropic-work');
+  begun.length = 0;
+  expect(await connect('anthropic --account Work')).toBe('anthropic: anthropic-work');
+});
+
+it('treats an explicit default profile as an account name', async () => {
+  profiles = [claudeProfile('claude-subscription', 'subscription-default')];
+  expect(await connect('claude --profile default')).toBe('claude-subscription: subscription-default');
+});
+
+it.each(['--account', '--profile'])('requires an operand after %s before describing services', async (flag) => {
+  expect(await connect(`claude ${flag}`)).toContain(flag);
+  expect(described).toEqual([]);
+  expect(begun).toEqual([]);
+});
 
 // What each of these did in 0.2.
 it.each([

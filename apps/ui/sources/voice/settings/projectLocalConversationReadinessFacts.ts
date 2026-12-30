@@ -10,6 +10,7 @@ import {
 } from '@/voice/local/localVoiceSettings';
 import type {
   VoiceCredentialReadinessFact,
+  VoiceModelReadinessFact,
   VoiceReadinessFact,
   VoiceRoleReadiness,
   VoiceSettingsReadinessFact,
@@ -17,6 +18,8 @@ import type {
 } from '@/voice/registry/readiness';
 import { resolveVoiceRoleReadiness } from '@/voice/registry/readiness';
 import type { VoiceSelectedAgentRuntimeReadiness } from '@/voice/agent/projectVoiceAgentSelection';
+import { VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE } from '@/voice/agent/projectVoiceConfiguredAgentTarget';
+import { resolveVoiceMachineErrorTranslationKey } from '@/voice/runtime/machine/voiceMachineErrorCopy';
 import { projectVoiceProviderSettings, type VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 import type { SavedSecretReferenceResolution } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { projectVoiceSpeechCredentialReadiness } from '@/voice/registry/speechCredentialReadiness';
@@ -30,9 +33,11 @@ import {
   type VoiceLocalProviderModeAvailability,
 } from './resolveVoiceProviderAvailability';
 import {
+  isVoiceDaemonFeatureOrMachineReadiness,
   projectVoiceDaemonExecutionMachineReadinessFact,
   projectVoiceDaemonModelReadinessFact,
   projectVoiceDaemonRuntimeReadinessFact,
+  projectVoiceServerFeatureReadinessFact,
   resolveVoiceDaemonHeavyAudioReadiness,
 } from './voiceProviderLocalAvailability';
 
@@ -49,11 +54,9 @@ export function projectLocalConversationProviderReadiness(
   projected: VoiceRoleReadiness,
 ): VoiceRoleReadiness {
   const daemon = facts.daemonRouteReadiness;
-  return daemon && (daemon.code === 'server_feature_disabled' || daemon.code === 'feature_policy_disabled' || daemon.code === 'execution_machine_missing'
-    || daemon.code === 'execution_machine_incompatible' || daemon.code === 'execution_machine_unknown'
-    || projected.code === 'execution_machine_missing')
-    ? daemon : projected.code.startsWith('runtime_') && facts.thinkReadiness.selectedAgent
-      && facts.thinkReadiness.status !== 'ready' ? facts.thinkReadiness : projected;
+  return daemon && (isVoiceDaemonFeatureOrMachineReadiness(daemon) || projected.code === 'execution_machine_missing')
+    ? daemon : projected.code.startsWith('runtime_') && facts.thinkReadiness.status !== 'ready'
+      && (facts.thinkReadiness.selectedAgent || facts.thinkReadiness.code === VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE) ? facts.thinkReadiness : projected;
 }
 
 function projectPathFact(
@@ -114,6 +117,7 @@ export function projectLocalConversationReadinessFacts(input: Readonly<{
   voiceAvailability?: FeatureAvailabilityArm;
   /** Selected Agent's observed inventory readiness; never a speech runtime fact. */
   voiceAgentRuntime?: VoiceSelectedAgentRuntimeReadiness;
+  agentSelectionErrorCode?: typeof VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE;
   selectedAgent?: VoiceRoleReadiness['selectedAgent'];
   rawCredentialAuthorizationByContribution?: Readonly<Record<string, Readonly<{
     contribution: Readonly<{ pluginId: string; localId: string }>;
@@ -128,7 +132,7 @@ export function projectLocalConversationReadinessFacts(input: Readonly<{
   serverFeature: VoiceServerFeatureReadinessFact;
   executionMachine: VoiceReadinessFact;
   runtime: VoiceSelectedAgentRuntimeReadiness;
-  model: VoiceReadinessFact;
+  model: VoiceModelReadinessFact;
   endpoint: VoiceReadinessFact;
   credential: VoiceCredentialReadinessFact;
   daemonRouteReadiness: VoiceRoleReadiness | null;
@@ -192,18 +196,17 @@ export function projectLocalConversationReadinessFacts(input: Readonly<{
   ] as const;
   const credential: VoiceCredentialReadinessFact = credentialFacts.includes('missing')
     ? 'missing'
+    : credentialFacts.includes('machine_required')
+      ? 'machine_required'
     : credentialFacts.includes('approval_required')
       ? 'approval_required'
     : credentialFacts.includes('unknown')
       ? 'unknown'
       : 'ready';
   const conversation = local.adapterId === 'local_conversation' ? local.config : null;
-  const serverFeature: VoiceServerFeatureReadinessFact = conversation?.conversationMode !== 'agent'
-    || input.voiceAgentAvailability === 'available'
+  const serverFeature = conversation?.conversationMode !== 'agent'
     ? 'ready'
-    : input.voiceAgentAvailability === 'policy_disabled' ? 'policy_disabled'
-      : input.voiceAgentAvailability === 'checking' || input.voiceAgentAvailability === 'unknown' ? 'unknown'
-        : 'missing';
+    : projectVoiceServerFeatureReadinessFact(input.voiceAgentAvailability);
   const adapterEntry = input.registry.get(local.adapterId);
   const adapterSettings = adapterEntry
     ? projectVoiceProviderSettings(adapterEntry, input.voice.providers[local.adapterId] ?? null)
@@ -214,7 +217,7 @@ export function projectLocalConversationReadinessFacts(input: Readonly<{
     : needsAgent && conversation.agent.agentSource === 'agent' && !conversation.agent.agentId.trim()
       ? 'missing_required_setting'
       : 'ready';
-  const agentRuntime = input.voiceAgentRuntime ?? 'unknown';
+  const agentRuntime = input.agentSelectionErrorCode ? 'unknown' : input.voiceAgentRuntime ?? 'unknown';
   const agentReadiness = resolveVoiceRoleReadiness({
     registry: input.registry,
     role: 'conversation_stt',
@@ -230,8 +233,15 @@ export function projectLocalConversationReadinessFacts(input: Readonly<{
   });
   const thinkReadiness: VoiceRoleReadiness = {
     ...agentReadiness,
-    ...(agentReadiness.code === 'runtime_unknown' && agentRuntime === 'unavailable'
-      ? { code: 'runtime_unavailable', recoveryAction: 'retry' as const } : {}),
+    ...(agentReadiness.code === 'runtime_unknown' && input.agentSelectionErrorCode
+      ? {
+          status: 'needs_setup' as const,
+          code: input.agentSelectionErrorCode,
+          reasonKey: resolveVoiceMachineErrorTranslationKey('provider_setup_required', input.agentSelectionErrorCode),
+          recoveryAction: 'open_provider_settings' as const,
+        }
+      : agentReadiness.code === 'runtime_unknown' && agentRuntime === 'unavailable'
+        ? { code: 'runtime_unavailable', recoveryAction: 'retry' as const } : {}),
     ...(needsAgent && input.selectedAgent ? { selectedAgent: input.selectedAgent } : {}),
     ...(needsAgent && agentReadiness.code.startsWith('runtime_') && agentReadiness.code !== 'runtime_unknown'
       && input.selectedAgent ? {
@@ -258,6 +268,8 @@ export function projectLocalConversationReadinessFacts(input: Readonly<{
       platformOs: input.platform,
     }).preferredExecution === 'daemon';
     const daemonSpeech = requiresDaemonSpeech ? input.localInput?.daemon?.speech?.[speechRole] : undefined;
+    const nativeModel = providerId === 'local_neural' && !requiresDaemonSpeech
+      ? input.localInput?.nativeDevice?.speechModels?.[speechRole] : undefined;
     const daemonReadiness = requiresDaemonSpeech ? resolveVoiceDaemonHeavyAudioReadiness({
       role, providerId, daemon: input.localInput?.daemon,
       executionMachineId: input.executionMachineId,
@@ -276,11 +288,12 @@ export function projectLocalConversationReadinessFacts(input: Readonly<{
         executionMachine: projectVoiceExecutionMachineReadiness(input.executionMachineSelectionKind, input.executionMachineId),
         endpoint: roleEndpoint,
         credential: roleCredential,
-        runtime: projectVoiceDaemonRuntimeReadinessFact(daemonSpeech),
-        model: projectVoiceDaemonModelReadinessFact(daemonSpeech),
+        runtime: nativeModel === undefined ? projectVoiceDaemonRuntimeReadinessFact(daemonSpeech) : 'ready',
+        model: nativeModel ?? projectVoiceDaemonModelReadinessFact(daemonSpeech),
       },
     });
-    return { settings: settingsStatus, readiness: readiness.code.endsWith('_unknown') ? null : readiness };
+    return { settings: settingsStatus, readiness: readiness.code.endsWith('_unknown')
+      && readiness.code !== 'server_feature_unknown' ? null : readiness };
   };
   const hear = projectSpeechReadiness('conversation_stt', stt.provider, endpointFacts[0], credentialFacts[0]);
   const speak = projectSpeechReadiness('conversation_tts', tts.provider, endpointFacts[1], credentialFacts[1]);
@@ -360,12 +373,13 @@ export function projectLocalConversationReadinessFacts(input: Readonly<{
     runtime = projectUnselectedRuntimeFact(input.local);
   }
 
-  let model: VoiceReadinessFact = 'ready';
-  if (selectedExecutions.length > 0) {
-    model = !requiresDaemon
-      ? 'unknown'
-      : projectVoiceDaemonModelReadinessFact(input.localInput?.daemon);
-  }
+  const nativeModels = input.localInput?.nativeDevice?.speechModels;
+  const modelFacts: (VoiceModelReadinessFact | undefined)[] = [nativeModels?.stt, nativeModels?.tts];
+  if (requiresDaemon) modelFacts.push(projectVoiceDaemonModelReadinessFact(input.localInput?.daemon));
+  const model: VoiceModelReadinessFact = modelFacts.find(fact => fact === 'language_unavailable')
+    ?? modelFacts.find(fact => fact && fact !== 'ready' && fact !== 'unknown')
+    ?? (modelFacts.includes('unknown') || (selectedExecutions.length > 0 && modelFacts.every(fact => fact === undefined))
+      ? 'unknown' : 'ready');
 
   return {
     settings,

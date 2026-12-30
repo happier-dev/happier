@@ -28,6 +28,7 @@ function fakeHost() {
   const registered: string[] = [];
   const continuationUpdates: Array<Readonly<Record<string, unknown>>> = [];
   const finished: unknown[] = [];
+  const foregroundUpdates: Readonly<Record<string, unknown>>[] = [];
   const host: AgentAcpProviderTurnSourceHost = {
     sessionId: PARENT, cwd: '/redacted', env: {}, signal: new AbortController().signal,
     followJournal: async () => { throw new Error('not used'); },
@@ -36,11 +37,11 @@ function fakeHost() {
       update: async update => { continuationUpdates.push(update); },
       finish: async outcome => { finished.push(outcome); },
     }),
-    releaseClaimedUpdates: async () => {},
+    releaseClaimedUpdates: async updates => { foregroundUpdates.push(...updates); },
     releaseToolCalls() {},
     fail(error) { throw error; },
   };
-  return { host, registered, continuationUpdates, finished };
+  return { host, registered, continuationUpdates, finished, foregroundUpdates };
 }
 
 it('keeps an invoke_subagent card open past the foreground turn until the subagent reports, then closes it with the report and model', async () => {
@@ -128,7 +129,7 @@ it('closes a subagent launched inside a provider continuation and then lets that
   await source.dispose();
 });
 
-it('reopens, once attached in a new process, the card of a subagent agy still records at work, retains it past that continuation, and closes it when the subagent reports', async () => {
+it('shows recovered subagent cards on foreground turns without admitting them as continuations', async () => {
   const profile = await mkdtemp(join(tmpdir(), 'agy-continuation-'));
   roots.push(profile);
   await write(brain(profile, PARENT, 'subagents', `${CHILD}.json`), {
@@ -138,17 +139,24 @@ it('reopens, once attached in a new process, the card of a subagent agy still re
     id: 'launch', sender: PARENT, recipient: CHILD, content: 'Task.', timestamp: new Date(Date.now() - 60_000).toISOString(),
     sourceMetadata: { conversationId: PARENT, tool: { conversationId: PARENT, toolCall: { id: 'call_alpha', name: 'invoke_subagent', argumentsJson: '{"Role":"Runner"}' } } },
   });
-  const { host, registered, continuationUpdates, finished } = fakeHost();
-  const source = await createAntigravityBackgroundContinuation({ settleMs: 5, stallMs: 60_000 }, { profileDir: profile, subagents: createAntigravitySubagentWork() })(host);
+  const { host, registered, continuationUpdates, foregroundUpdates } = fakeHost();
+  const source = await createAntigravityBackgroundContinuation({}, { profileDir: profile, subagents: createAntigravitySubagentWork() })(host);
 
-  await expect.poll(() => finished.length).toBe(1);
-  expect(continuationUpdates).toEqual([{ sessionUpdate: 'tool_call_update', toolCallId: 'call_alpha', status: 'in_progress', kind: 'other', title: 'Run invoke_subagent', rawInput: { Role: 'Runner' } }]);
-  expect(registered).toEqual(['call_alpha']);
+  await source.catchUp({ foregroundActive: false });
+  expect(continuationUpdates).toEqual([]);
+
+  await source.catchUp({ foregroundActive: true });
+  expect(foregroundUpdates).toEqual([{ sessionUpdate: 'tool_call_update', toolCallId: 'call_alpha', status: 'in_progress', kind: 'other', title: 'Run invoke_subagent', rawInput: { Role: 'Runner' } }]);
+  expect(source.onForegroundTurnFinished!({ kind: 'completed' })).toEqual(['call_alpha']);
+  await source.catchUp({ foregroundActive: false });
+  expect(registered).toEqual([]);
 
   await write(brain(profile, PARENT, 'messages', 'report.json'), { sender: CHILD, content: 'Done.', timestamp: new Date().toISOString() });
   await source.claimLiveUpdate!({ sessionUpdate: 'usage_update', used: 10, size: 100 }, { foregroundActive: false });
-  await expect.poll(() => continuationUpdates.find(update => update.status === 'completed')).toMatchObject({
-    toolCallId: 'call_alpha', rawOutput: { status: 'completed', content: 'Done.' },
+  expect(continuationUpdates).toEqual([]);
+  await source.catchUp({ foregroundActive: true });
+  expect(foregroundUpdates.at(-1)).toMatchObject({
+    toolCallId: 'call_alpha', status: 'completed', rawOutput: { status: 'completed', content: 'Done.' },
   });
   await source.dispose();
 });

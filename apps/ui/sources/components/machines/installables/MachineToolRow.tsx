@@ -8,7 +8,7 @@ import type {
   InstallableDepDataLike,
   InstallableRegistryEntry,
 } from '@/capabilities/installablesRegistry';
-import { isInstallableDepUpdateAvailable } from '@/capabilities/installablesUpdateAvailable';
+import { canReinstallInstallableDep, isInstallableDepUpdateAvailable } from '@/capabilities/installablesUpdateAvailable';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
@@ -60,7 +60,7 @@ function describeToolState(
       // Not installed is said by its section (Can be installed), not by every row.
       if (!status.installed) return null;
       const latest = readLatestVersion(status);
-      if (isInstallableDepUpdateAvailable(status) && latest)
+      if (entry.canInstall && isInstallableDepUpdateAvailable(status) && latest)
         return t('machineDetailPage.toolsPage.versionAvailable', {
           version: latest,
         });
@@ -134,8 +134,8 @@ export const MachineToolRow = React.memo(function MachineToolRow(
   const testID = `machine-tool-${entry.key}`;
   const canAct = props.capabilitiesStatus === 'loaded' && !isInstalling;
   const installed = status?.installed === true;
-  const updateAvailable = installed && isInstallableDepUpdateAvailable(status);
-  const action = !props.canManage ? null : !installed
+  const updateAvailable = isInstallableDepUpdateAvailable(status);
+  const action = !entry.canInstall || !props.canManage ? null : !installed
     ? props.capabilitiesStatus === 'loaded' || isInstalling
       ? t('common.install')
       : null
@@ -201,7 +201,7 @@ export const MachineToolRow = React.memo(function MachineToolRow(
     >
       {expanded ? (
         <ToolDetailRows>
-          <Item
+          {entry.canInstall && <Item
             testID={`${testID}.autoInstall`}
             title={t('machineDetailPage.toolsPage.autoInstallTitle')}
             subtitle={t('machineDetailPage.toolsPage.autoInstallDescription')}
@@ -223,8 +223,8 @@ export const MachineToolRow = React.memo(function MachineToolRow(
                 });
               }
             }}
-          />
-          <SegmentedChoiceItem<InstallableAutoUpdateMode>
+          />}
+          {entry.canInstall && <SegmentedChoiceItem<InstallableAutoUpdateMode>
             title={t('machineDetailPage.toolsPage.autoUpdateTitle')}
             options={props.autoUpdateModeOptions}
             value={policy.autoUpdateMode}
@@ -233,7 +233,7 @@ export const MachineToolRow = React.memo(function MachineToolRow(
               if (props.canManage) onPolicyChange(entry.key, { autoUpdateMode: next });
             }}
             testIDPrefix={`machine-installables-auto-update-${entry.key}`}
-          />
+          />}
           {latestVersion && !updateAvailable ? (
             <Item
               title={t('deps.ui.latest')}
@@ -277,7 +277,7 @@ export const MachineToolRow = React.memo(function MachineToolRow(
               onPress={() => void openExternalUrl(entry.setupUrl!)}
             />
           ) : null}
-          {installed && !updateAvailable ? (
+          {entry.canInstall && canReinstallInstallableDep(status) && !updateAvailable ? (
             <Item
               testID={`${testID}.reinstall`}
               title={entry.installLabels.reinstall}

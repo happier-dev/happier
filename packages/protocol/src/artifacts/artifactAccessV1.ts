@@ -176,6 +176,7 @@ export const ArtifactRecipientKeyEnvelopeCommitInputV1Schema = lazyZodSchema(() 
   artifactId: z.string().check(z.minLength(1)),
   projectSourceId: z.optional(z.string().check(z.minLength(1))),
   projectSourcePatch: z.optional(ProjectSourcePublicationPatchV1Schema),
+  versionEnvironmentId: z.optional(z.string().check(z.minLength(1))),
   expectedProvenanceDataEncryptionKey: z.optional(z.nullable(SessionDataKeyEnvelopeBytesV1Schema)),
   recipientKeyEnvelopes: ArtifactRecipientKeyEnvelopesV1Schema,
 }));
@@ -193,11 +194,29 @@ export const ArtifactAccessErrorCodeV1Schema = lazyZodSchema(() => z.enum([
 ]));
 export type ArtifactAccessErrorCodeV1 = z.infer<typeof ArtifactAccessErrorCodeV1Schema>;
 
+export const ARTIFACT_VIEW_ONLY_V1 = 'artifact_view_only';
+
+export function readArtifactWriteAccessRefusalV1(code: unknown) {
+  return code === ARTIFACT_VIEW_ONLY_V1 || code === 'artifact_access_forbidden' ? code : undefined;
+}
+
 /** An authorized Plain recipient cannot open an encrypted Artifact. */
 export const ArtifactPlainRecipientReadRefusalV1Schema = lazyZodSchema(() => z.strictObject({
   error: z.literal('recipient_key_unavailable'),
   reason: z.literal('plain_account'),
 }));
+
+/** An authorized recipient has no key copy yet; someone who manages the Artifact still hands it out. */
+export const ArtifactKeyNotHeldReadRefusalV1Schema = lazyZodSchema(() => z.strictObject({
+  error: z.literal('artifact_content_unavailable'),
+  reason: z.literal('key_not_held'),
+}));
+
+/** Request the owner-only audience fact on Artifact inventory and exact reads. */
+export const ARTIFACT_SHARED_WITH_OTHERS_HTTP_PROJECTION_V1 = 'application/vnd.happier.artifact-audience+json';
+
+/** Request the owner-only audience fact without changing the selected POST path, body or Accept. */
+export const ARTIFACT_SHARED_WITH_OTHERS_HTTP_CONTENT_TYPE_V1 = 'application/json; artifact-audience=1';
 
 /** Exact authenticated HTTP read, shared by single and selected batch reads. Closed V1 objects;
  * header/body/provenance strings remain opaque content owned by their existing codecs. */
@@ -215,6 +234,10 @@ export const ArtifactHttpReadV1Schema = lazyZodSchema(() => z.strictObject({
   kindHint: z.optional(z.nullable(z.string())),
   header: z.string(), headerVersion: z.number(), body: z.string(), bodyVersion: z.number(),
   publicAudience: z.enum(['retained', 'none']),
+  /** Only the Account owner receives this. Omitted when the audience is unknown. */
+  sharedWithOthers: z.optional(z.boolean()),
+  hasOpenDesignPreviewLink: z.optional(z.literal(true)),
+  hasOpenLinkedPublication: z.optional(z.literal(true)),
   sharedTeamIds: z.optional(z.array(z.string().check(z.minLength(1)))),
   sharedWithTeamScope: z.optional(ResourceTeamShareScopeV1Schema),
   provenance: z.optional(z.nullable(z.string())), provenanceDataEncryptionKey: z.optional(z.nullable(z.string())),

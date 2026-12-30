@@ -1,4 +1,3 @@
-// @happier-test-preparation source
 import { spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { open } from 'node:fs/promises';

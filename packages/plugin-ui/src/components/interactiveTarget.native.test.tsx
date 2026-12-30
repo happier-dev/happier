@@ -204,7 +204,9 @@ describe('public interactive families use the provider-owned native target polic
         // A tab's strip clips above and below it; every other control reaches the full target.
         expect(slop.top, testID).toBe(testID.startsWith('tabs:') ? 0 : reach);
         expect(slop.bottom, testID).toBe(testID.startsWith('tabs:') ? 0 : reach);
-        expect(slop.left + 28 + slop.right, testID).toBeGreaterThanOrEqual(testID.startsWith('tabs:') ? 28 : minimum);
+        // A text link never reaches sideways over the words beside it.
+        if (testID === 'link') expect([slop.left, slop.right]).toEqual([0, 0]);
+        else expect(slop.left + 28 + slop.right, testID).toBeGreaterThanOrEqual(testID.startsWith('tabs:') ? 28 : minimum);
       }
 
       // The platform switch keeps the platform's own size; a press beside it reaches it.

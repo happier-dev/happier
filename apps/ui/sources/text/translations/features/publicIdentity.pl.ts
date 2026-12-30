@@ -25,6 +25,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         sharing: ({ item }: { item: string }) => `Udostępnianie: ${item}…`,
         hidden: ({ item }: { item: string }) => `${item} jest ukryte na Twojej stronie publicznej.`,
         shared: ({ item }: { item: string }) => `${item} jest udostępnione na Twojej stronie publicznej.`,
+        enabledWithoutContent: ({ item }: { item: string }) => `Udostępnianie jest włączone dla pozycji ${item}. Dodaj treść w sekcji Szczegóły i zastosuj zmiany, aby ją wyświetlić.`,
         failedHide: ({ item }: { item: string }) => `Nie udało się ukryć: ${item}. Twoja strona publiczna się nie zmieniła.`,
         failedShare: ({ item }: { item: string }) => `Nie udało się udostępnić: ${item}. Twoja strona publiczna się nie zmieniła.`,
         uncertain: ({ item }: { item: string }) => `Nie wiadomo, czy zmiana (${item}) została zapisana. Sprawdź stronę, zanim spróbujesz ponownie.`,
@@ -79,7 +80,6 @@ export const publicIdentity: PublicIdentityTranslations = {
       removeRepository: ({ name }: { name: string }) => `Usuń ${name}`,
       addRepository: "Dodaj repozytorium",
       repositoryPlaceholder: "właściciel/repozytorium lub jego adres",
-      repositoryPrivate: "To repozytorium nie jest publiczne, więc nie może być na Twojej stronie.",
       add: "Dodaj",
       pageTitle: "Twoja strona",
       periodDescription: "Wszystkie liczby, kalendarz, odznaki i karta obejmują te same dni.",
@@ -230,12 +230,12 @@ export const publicIdentity: PublicIdentityTranslations = {
       loadFailedBody: 'Nic się nie zmieniło. Spróbuj ponownie za chwilę.',
       retry: 'Spróbuj ponownie',
       actionFailed: 'To się nie udało. Nic się nie zmieniło.',
-      actionUncertain: 'Usługa nie odpowiedziała. Twoja strona poniżej to to, co pokazuje teraz.',
+      actionUncertain: 'Nie udało się potwierdzić zmiany. Sprawdź swój profil przed ponowną próbą.',
       reasons: {
         feature_disabled: 'Profile publiczne są wyłączone w tej usłudze.',
         username_required: 'Najpierw wybierz nazwę użytkownika.',
         report_contact_unconfigured:
-          'Ta usługa nie ustawiła jeszcze kontaktu do zgłoszeń, więc nie można publikować stron. Zapytaj jej operatora.',
+          'Ta usługa nie ustawiła jeszcze kontaktu do zgłoszeń, więc nie można publikować stron. Właściciel może go dodać w Ustawieniach Home: wyszukaj „report”.',
         public_ingress_unconfigured:
           'Ta usługa nie ustawiła jeszcze publicznego adresu, więc nie można publikować stron. Zapytaj jej operatora.',
         not_published: 'Twoja strona nie jest opublikowana.',
@@ -250,7 +250,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         invalid_snapshot: 'Nie udało się przygotować Twojego użycia do udostępnienia. Spróbuj ponownie.',
         usage_query_result_invalid: 'Twoje użycie wróciło niekompletne. Spróbuj ponownie.',
         project_visibility_unavailable:
-          'Nie udało się potwierdzić, że projekt jest publiczny. Pozostaje poza Twoją stroną.',
+          'Nie udało się potwierdzić, że projekt jest publiczny. Sprawdza to jedna z Twoich maszyn: połącz maszynę zalogowaną do usługi Git projektu (np. GitHub) i spróbuj ponownie albo wyłącz Projekty w sekcji Dane publiczne.',
         preparation_unavailable: 'To urządzenie nie może teraz przygotować Twojej strony.',
       },
     },

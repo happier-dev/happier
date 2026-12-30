@@ -16,6 +16,7 @@ import { z } from 'zod';
 import type { WorkflowAcceptedWorkspaceTargetV1, WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows';
 import { createProductionWorkflowRunCoordinator, DurableWorkflowCoordinatorStore } from './production';
 import { workflowInvocationKey } from './coordinator';
+import { createWorkflowRunRecoveryReader } from './recovery';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import { executeClaimedRun } from '@/daemon/automation/automationRunExecutor';
 import { createAutomationClaimClient } from '@/daemon/automation/automationClaimClient';
@@ -192,6 +193,50 @@ function heartbeatHttpFailure(status?: number) {
 }
 
 describe('Workflow root recovery', () => {
+  it.each([false, true])('records the recovered image receipt (published answer: %s)', async published => {
+    const h = await interruptedRoot('running', 'direct', 'onlyWhen', { version: 1, inputs: [], defaults: {
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
+    }, blocks: [
+      { kind: 'wait', id: 'picture', document: { text: 'Attach a picture', references: [], attachments: [] } },
+      { kind: 'step', id: 'describe', document: { text: 'Describe it', references: [], attachments: [] },
+        imageInputs: [{ kind: 'result', producer: { blockId: 'picture', scope: { kind: 'current' } }, path: [], optional: true }],
+        result: { kind: 'json', schema: { type: 'object', required: ['summary'], additionalProperties: false,
+          properties: { summary: { type: 'string' } } } }, pauseForReview: published },
+    ] });
+    const key = workflowInvocationKey({ runId, blockId: 'describe', scope: [], attempt: 0 });
+    const execution = { kind: 'detached_run' as const, runId: 'native-run', localInputId: 'describe-input', runtimeSelection: {} };
+    await h.store.ensureIntent({ key, recordId: 'describe', runId, blockId: 'describe', blockKind: 'step',
+      parentKey: h.rootKey, memberOrdinal: '1', path: { blockId: 'describe', scope: [] }, attempt: 0,
+      acceptedAtMs: 1, lifecycle: 'pending' });
+    await h.store.commitFact({ key, lifecycle: 'admitting', execution });
+    await h.store.commitFact({ key, lifecycle: 'running', execution,
+      ...(published ? { result: { value: { summary: 'Human answer' }, consumedImageCount: 0 },
+        review: { resultSource: { kind: 'published' as const, by: 'user' as const } } } : {}) });
+    const nativeGet = vi.fn(async () => ({ run: { runId: execution.runId, callId: 'call', sidechainId: 'side', intent: 'agent',
+      backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'default', retentionPolicy: 'resumable',
+      runClass: 'long_lived', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
+      inputTurns: { occurrenceId: 'occurrence', last: { turnId: 'turn', inputIds: [execution.localInputId],
+        state: 'completed', result: { kind: 'json', value: { summary: 'Agent answer' } }, consumedWorkflowImageCount: 1 } } } }));
+    const reconcileInvocation = createWorkflowInvocationRecoveryObserver({ machineId, credentials: { token: 'token', encryption: null },
+      actionExecutor: { execute: async () => { throw new Error('Recovery must observe the original input'); } },
+      nativeActionRuns: { get: nativeGet, wait: async () => { throw new Error('The input has completed'); }, stop: async () => { throw new Error('The input has completed'); } } });
+    await h.storage.execute({ operation: 'transition', runId, parentAttempt: 0, accountCurrentness: encryption.witness,
+      expectedRevision: h.storage.run().revision, state: 'interrupted',
+      checkpointEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId, runId }, checkpoint: h.checkpoint,
+      })) });
+    await createWorkflowRunRecoveryReader({ accountId, machineId, reconcileInvocation,
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: encryption.witness }),
+      storage: { execute: async operation => operation.operation === 'recovery.list'
+        ? { candidates: [{ run: h.storage.run(), parentAttempt: 0 }] } : await h.storage.execute(operation) },
+    })('reconnect', undefined, runId);
+    expect(nativeGet).toHaveBeenCalledWith(execution.runId, undefined);
+    const { invocation } = WorkflowActionOutputSchemasV1['workflow.run.invocations.get'].parse(await h.reader.execute({
+      actionId: 'workflow.run.invocations.get', input: { runId, invocationId: 'describe' }, context: {},
+    }));
+    expect(invocation.index.lifecycle).toBe(published ? 'waiting_for_review' : 'completed');
+    expect(invocation.progress.result).toEqual({ value: { summary: published ? 'Human answer' : 'Agent answer' }, consumedImageCount: 1 });
+  });
   it.each(['succeeded', 'failed', 'cancelled'] as const)('retains a Review child Workflow across durable reload and observes its %s outcome without replay', async terminalState => {
     const h = await interruptedRoot('running');
     const childId = 'child-workflow';
@@ -558,7 +603,7 @@ describe('Workflow root recovery', () => {
     const child = await h.store.ensureIntent({ key: workflowInvocationKey({ runId, blockId: 'check', scope: [], attempt: 0 }),
       recordId: 'inherited-check', runId, blockId: 'check', path: { blockId: 'check', scope: [] },
       attempt: 0, acceptedAtMs: Date.now(), lifecycle: 'pending', blockKind: 'wait', parentKey: h.rootKey, memberOrdinal: '0' });
-    await h.store.commitFact({ key: child.key, lifecycle: 'skipped' });
+    await h.store.commitFact({ key: child.key, lifecycle: 'skipped', reason: 'condition_false' });
     let store = h.store;
     let currentRootId = rootId;
     const context = { surface: 'ui' as const, authority: 'present_user' as const, callerPermissionMode: 'yolo' as const };

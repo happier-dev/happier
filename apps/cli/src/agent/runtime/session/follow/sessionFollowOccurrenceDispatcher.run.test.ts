@@ -2,6 +2,7 @@ import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createSessionFollowOccurrenceDispatcher } from './sessionFollowOccurrenceDispatcher.testkit';
 import { createAccountRunFollowRoutes } from './accountRunFollowRoutes';
+import type { RunFollowAvailability } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { createAccountEncryptionCurrentnessFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { SessionFollowInputV1Schema, deriveSessionFollowInputLocalIdV1, resolveExecutionRunFollowOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type { RunFollowOriginalV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
@@ -170,12 +171,14 @@ it('loads Run interests on reconnect and uses that projection for Session arriva
   } finally { dispatcher.dispose(); }
 });
 
-it('holds unavailable Account discovery without per-arrival retries and repairs it on the next Follow change', async () => {
+it.each(['http', 'transport'] as const)('holds unavailable Account discovery without per-arrival retries and repairs it on the next Follow change (%s)', async failure => {
   let available = false;
   const source = { kind: 'execution_run' as const, sessionId: 'watched-session', runId: 'watched-run' };
-  const reads = vi.spyOn(axios, 'get').mockImplementation(async () => available
-    ? { status: 200, data: { follows: [{ source, following: true, persistent: true, policy: { preset: 'important' } }] } }
-    : { status: 503, data: {} });
+  const reads = vi.spyOn(axios, 'get').mockImplementation(async () => {
+    if (available) return { status: 200, data: { follows: [{ source, following: true, persistent: true, policy: { preset: 'important' } }] } };
+    if (failure === 'transport') throw new Error('Connection interrupted');
+    return { status: 503, data: {} };
+  });
   const posts = vi.spyOn(axios, 'post').mockResolvedValue({ status: 409, data: { ok: false, v: 1, error: 'source_unavailable' } });
   const lifetime = new AbortController();
   const dispatcher = createSessionFollowOccurrenceDispatcher({ accountId: 'account-1', credentials: {
@@ -242,6 +245,64 @@ it('does not replace a pushed Follow configuration with an older unfinished disc
     await dispatcher.dispatchExecutionRunSourceChange(newSource);
     expect(posts.mock.calls.map(([, body]) => body)).toEqual([{ v: 1, source: newSource }, { v: 1, source: newSource }]);
   } finally { finishOldRead(page(oldSource)); await initial; dispatcher.dispose(); }
+});
+
+it('delivers the other held Run when one Machine recovery read throws, then recovers the first on the next push', async () => {
+  const sources = [
+    { kind: 'execution_run', sessionId: 'session', runId: 'first-run' },
+    { kind: 'execution_run', sessionId: 'session', runId: 'second-run' },
+  ] as const;
+  const credentials = { token: 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature', encryption: null };
+  const signal = new AbortController().signal;
+  const serverHttpBaseUrl = 'http://run-follow.test';
+  let push: ((change: RunFollowAvailability) => void) | undefined;
+  const runRoutes = createAccountRunFollowRoutes({ credentials, serverHttpBaseUrl, signal,
+    subscribeAvailability: listener => { push = listener; return () => { push = undefined; }; } });
+  vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { follows: sources.map(source => ({
+    source, following: true, persistent: true, policy: { preset: 'important' }, once: null,
+  })) } });
+  let available = false;
+  let interruptFirstRun = true;
+  const posts = vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
+    const source = (body as { source: typeof sources[number] }).source;
+    if (!available) return { status: 409, data: { ok: false, v: 1, error: 'source_unavailable', targetMachineId: 'machine' } };
+    if (source.runId === sources[0].runId && interruptFirstRun) {
+      interruptFirstRun = false;
+      throw new Error('Connection interrupted');
+    }
+    return { status: 200, data: { ok: true, v: 1, original: { source, terminalEventId: 'terminal' },
+      event: { kind: 'finished' }, personal: { policy: { preset: 'important' }, alreadyRepresented: false }, routes: [] } };
+  });
+  const effects = vi.fn();
+  const dispatcher = createSessionFollowOccurrenceDispatcher({ accountId: 'account-1', credentials, serverId: 'home',
+    serverHttpBaseUrl, machineId: 'machine', installationId: 'installation', signal, runRoutes, isCurrent: async () => true,
+    subscribeInvalidation: () => () => {}, resolveSourceKeyContext: async () => null,
+    isPersonalCurrent: () => true, dispatchPersonal: effects });
+  try {
+    await dispatcher.dispatchAccountSourceRange();
+    expect(posts.mock.calls.map(([, body]) => body)).toEqual(sources.map(source => ({ v: 1, source })));
+    expect(effects).not.toHaveBeenCalled();
+
+    available = true;
+    const change = { kind: 'machine' as const, machineId: 'machine' };
+    push?.(change);
+    await vi.waitFor(() => expect(effects).toHaveBeenCalledWith(
+      expect.objectContaining({ occurrence: expect.objectContaining({ original: expect.objectContaining({ source: sources[1] }) }) }),
+      expect.any(Function)));
+    // Neither ordinary demand nor an unrelated Machine should release the failed recovery.
+    push?.({ ...change, machineId: 'other-machine' });
+    expect(await runRoutes.read({ v: 1, source: sources[0] }, { personalOnly: true })).toBeNull();
+    expect(posts).toHaveBeenCalledTimes(4);
+    expect(effects).toHaveBeenCalledTimes(1);
+
+    push?.(change);
+    await vi.waitFor(() => expect(effects).toHaveBeenCalledTimes(2));
+    expect(effects.mock.calls[1]).toEqual([
+      expect.objectContaining({ occurrence: expect.objectContaining({ original: expect.objectContaining({ source: sources[0] }) }) }),
+      expect.any(Function),
+    ]);
+    expect(posts.mock.calls.slice(2).map(([, body]) => body)).toEqual([sources[0], sources[1], sources[0]].map(source => ({ v: 1, source })));
+  } finally { dispatcher.dispose(); runRoutes.dispose(); }
 });
 
 it('holds unavailable Discussion demand across dispatcher replacement and unrelated arrivals until exact source availability', async () => {
@@ -398,12 +459,14 @@ it.each([
     ? { ...original, terminalEventId: 'replacement-terminal' }
     : 'permissionRequests' in original ? { ...original, permissionRequests: [{ requestId: 'permission-one', createdAt: 2 }] }
     : { ...original, revision: original.revision + 1 };
-  vi.spyOn(axios, 'get').mockImplementation(async url => {
+  vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
     const path = new URL(String(url)).pathname;
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
     if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
-    if (path.endsWith('/follows/sessions')) return { status: 200, data: { sources: [{ source, destinationSessionId,
-      relation: 'follower', policy, deliveryState: 'eligible', sourceAvailability: 'available', hasPendingUpdates: true }] } };
+    if (path.endsWith('/follows/sessions')) {
+      expect(options?.params).toEqual({ projection: 'recovery' });
+      return { status: 200, data: { sources: [{ source, deliveryState: 'eligible' }] } };
+    }
     if (path === '/v2/account/session-follow-rules') return { status: 200, data: { rules: [] } };
     if (path === '/v2/account/session-follow-preferences') return { status: 200,
       data: { assigned: false, direct: false, team: false, group: false } };

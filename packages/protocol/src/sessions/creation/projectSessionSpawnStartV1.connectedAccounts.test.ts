@@ -8,8 +8,89 @@ import { buildQualifiedPluginContributionKey } from '../../plugins/contributionI
 import { readSessionSetupConnectedResourceIdsV1, usesRequesterSessionSetupConnectedAccountsV1,
   type SessionStartConnectedServiceFactsV1 } from './sessionStartConnectedServicesV1.js';
 import type { ManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
-import { projectSessionSpawnStartV1 } from './projectSessionSpawnStartV1.js';
+import { projectSessionSpawnStartV1, readSessionStartSetupConnectedAccountsV1 } from './projectSessionSpawnStartV1.js';
 import { SessionSpawnNewActionInputV2Schema } from './sessionSpawnNewInputV2.js';
+
+it('uses native sign-in from a Preset over saved and Crew accounts, unless the start chooses an account', () => {
+  const agentTarget = { kind: 'agent', identity: { pluginId: 'test.agent', localId: 'agent' } } as const;
+  const key = buildBackendTargetKeyV2(agentTarget);
+  const service = { pluginId: 'test.accounts', localId: 'auth' };
+  const purpose = { consumer: agentTarget.identity, purpose: 'auth' };
+  const account = (accountId: string) => ({ kind: 'account' as const, account: { service, accountId } });
+  const serviceId = buildQualifiedPluginContributionKey(service);
+  const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'native', name: 'Native',
+    createdAt: 1, updatedAt: 1, connectedAccounts: null });
+  const row = { connectedAccounts: [{ purpose, choice: { account: 'personal' as const, target: account('crew') } }] };
+  const start = (documents: { preset: typeof preset; row?: typeof row }, connectedServices?: Parameters<typeof projectSessionSpawnStartV1>[0]['connectedServices']) => {
+    const input = { agentTarget, connectedServices };
+    const choices = readSessionStartSetupConnectedAccountsV1(input, documents);
+    return projectSessionSpawnStartV1(input, { documents, managed: {},
+      routingFor: candidate => candidate === key ? { target: agentTarget, key } : undefined,
+      setupConnectedServiceFacts: choices === undefined ? undefined
+        : { purposes: [{ purpose, service, teamResource: null, target: account('saved') }] },
+    });
+  };
+  const native = { v: 2, bindingsByServiceId: { [serviceId]: { source: 'native' } } };
+  expect.soft(start({ preset })).toMatchObject({ ok: true, input: { connectedServices: native } });
+  expect.soft(start({ preset, row })).toMatchObject({ ok: true, input: { connectedServices: native } });
+  const explicit = { v: 2, bindingsByServiceId: {
+    [serviceId]: { source: 'connected', selection: 'profile', profileId: 'launch' },
+  } } as const;
+  expect(start({ preset, row }, explicit)).toMatchObject({ ok: true, input: { connectedServices: explicit } });
+});
+
+it('reads both saved account purposes before completing a Session start', () => {
+  const agentTarget = { kind: 'agent', identity: { pluginId: 'test.agent', localId: 'agent' } } as const;
+  const key = buildBackendTargetKeyV2(agentTarget);
+  const choice = (id: string) => {
+    const service = { pluginId: 'test.accounts', localId: id };
+    const purpose = { consumer: agentTarget.identity, purpose: id };
+    const selection = { source: 'team_resource', resourceId: id, deliveryMode: 'brokered' } as const;
+    const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+      id, teamId: 'studio', resourceRevision: 7, readiness: { kind: 'available' }, mayBroker: true, mayReceiveDirect: false,
+      displayName: null, sourceOwnerDisplayName: null, recoveryAction: null, directMaterialState: 'never_delivered',
+      sessionUsePolicy: 'personal_allowed', providerModels: [], connectedServiceSelections: [selection],
+      sourcePresentation: { kind: 'connected_service', service },
+    });
+    return { selected: { purpose, choice: { account: 'team' as const, resourceId: id } },
+      fact: { purpose, service, target: null, teamResource: null }, resource };
+  };
+  const auth = choice('auth');
+  const search = choice('search');
+  const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'work', name: 'Work',
+    createdAt: 1, updatedAt: 1, connectedAccounts: [auth.selected] });
+  const documents = { preset, row: { connectedAccounts: [search.selected] } };
+  const input = { agentTarget };
+  const choices = readSessionStartSetupConnectedAccountsV1(input, documents);
+  if (choices === undefined) throw new Error('Expected saved account choices');
+  const purposes = [auth.fact, search.fact];
+  const resourceIds = readSessionSetupConnectedResourceIdsV1(choices, purposes, input);
+  const start = (facts: SessionStartConnectedServiceFactsV1) => projectSessionSpawnStartV1(input, { documents, managed: {},
+    routingFor: candidate => candidate === key ? { target: agentTarget, key } : undefined,
+    setupConnectedServiceFacts: facts,
+  });
+  expect(start({ purposes, resources: [auth.resource, search.resource].filter(item => resourceIds.includes(item.id)) }))
+    .toMatchObject({ ok: true, input: { teamCredentialBindings: [
+      { resourceId: 'auth', deliveryMode: 'brokered' }, { resourceId: 'search', deliveryMode: 'brokered' },
+    ] } });
+
+  const resourceDiscovery = { resourceIds, failures: [
+    { teamId: 'search-team', error: 'team_authentication_required' as const },
+  ] };
+  const unknownOwner = { purposes, resources: [], resourceDiscovery };
+  const genericRefusal = { ok: false, refusal: { code: 'resource_unavailable', purpose: auth.fact.purpose,
+    recovery: 'use_own_account_for_start' } };
+  expect(start(unknownOwner)).toMatchObject(genericRefusal);
+
+  const knownOwner = { ...unknownOwner, purposes: [{ ...auth.fact, teamResource: {
+    teamId: auth.resource.teamId, selection: auth.resource.connectedServiceSelections[0]!,
+  } }, search.fact] };
+  expect(start(knownOwner)).toMatchObject(genericRefusal);
+  expect(start({ ...knownOwner, resourceDiscovery: { ...resourceDiscovery, failures: [...resourceDiscovery.failures,
+    { teamId: auth.resource.teamId, error: 'team_authentication_policy_unavailable' as const },
+  ] } })).toMatchObject({ ok: false, refusal: { code: 'team_authentication_policy_unavailable', purpose: auth.fact.purpose,
+    recovery: 'use_own_account_for_start' } });
+});
 
 it('preserves the Home refusal for a saved Team account whose routes are unavailable', () => {
   const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
@@ -89,7 +170,7 @@ it('overrides only the named service and skips readiness for its displaced Team 
     });
   };
 
-  expect(readSessionSetupConnectedResourceIdsV1(preset.connectedAccounts!, purposes, { connectedServices: nativeAuth }))
+  expect(readSessionSetupConnectedResourceIdsV1({ preset: preset.connectedAccounts! }, purposes, { connectedServices: nativeAuth }))
     .toEqual([publisher.id]);
   expect(decide(nativeAuth)).toMatchObject({ ok: true, input: {
     connectedServices: { v: 2, bindingsByServiceId: {
@@ -102,9 +183,9 @@ it('overrides only the named service and skips readiness for its displaced Team 
     code: 'update_required', purpose: auth, recovery: 'use_own_account_for_start',
   } });
 
-  expect(readSessionSetupConnectedResourceIdsV1(preset.connectedAccounts!, purposes, { useOwnAccountForPurpose: auth }))
+  expect(readSessionSetupConnectedResourceIdsV1({ preset: preset.connectedAccounts! }, purposes, { useOwnAccountForPurpose: auth }))
     .toEqual([publisher.id]);
-  expect(usesRequesterSessionSetupConnectedAccountsV1(preset.connectedAccounts!, purposes, { useOwnAccountForPurpose: auth })).toBe(true);
+  expect(usesRequesterSessionSetupConnectedAccountsV1({ preset: preset.connectedAccounts! }, purposes, { useOwnAccountForPurpose: auth })).toBe(true);
   const own = decide(undefined, auth);
   expect(own).toMatchObject({ ok: true, input: {
     connectedServices: { v: 2, bindingsByServiceId: {
@@ -157,8 +238,8 @@ it('signs an Agent in with the account named for this start, then the one its Pr
   expect(decide([personal('subscription'), personal('key')])).toMatchObject({ code: 'connected_account_selection_conflict' });
 
   const team = [{ purpose: purposeOf('subscription'), choice: { account: 'team' as const, resourceId: 'team-subscription' } }];
-  expect(readSessionSetupConnectedResourceIdsV1(team, purposes)).toEqual(['team-subscription']);
-  expect(readSessionSetupConnectedResourceIdsV1(team, purposes, { connectedServices: { v: 2, bindingsByServiceId: bound('key', 'mine') } })).toEqual([]);
+  expect(readSessionSetupConnectedResourceIdsV1({ preset: team }, purposes)).toEqual(['team-subscription']);
+  expect(readSessionSetupConnectedResourceIdsV1({ preset: team }, purposes, { connectedServices: { v: 2, bindingsByServiceId: bound('key', 'mine') } })).toEqual([]);
 });
 
 it.each([{}, { approvalProfileId: null }])('projects an independent Start as JSON while preserving an explicit profile clear (%j)', approval => {

@@ -27,6 +27,8 @@ export type PetSpriteProps = Readonly<{
     frame: ResolvedPetAnimationFrame;
     spriteVersionNumber?: 1 | 2;
     spritesheetSource?: ImageProps['source'];
+    /** The picture arrived but can't be drawn. */
+    onSpritesheetError?: () => void;
     scale?: number;
     /** A Bot face's square box: the pet's opaque bounds fitted whole, centred (replaces `scale`). */
     fit?: PetSpriteFit;
@@ -104,6 +106,7 @@ export function PetSprite(props: PetSpriteProps): React.ReactElement {
                     >
                         <Image
                             source={props.spritesheetSource}
+                            onError={props.onSpritesheetError}
                             contentFit="fill"
                             pointerEvents="none"
                             style={{ width: layout.atlasWidth, height: layout.atlasHeight, backgroundColor: 'transparent' }}

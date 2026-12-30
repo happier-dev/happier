@@ -143,6 +143,7 @@ async function setup(options: Readonly<{
   currentAccount?: boolean;
   serviceRuntime?: ReturnType<typeof createFrontDoorRuntimeActionExecutor>;
   waiveStartApproval?: boolean;
+  poolIds?: readonly string[];
   onStart?: (request: Readonly<{ machineId: string; params: unknown }>) => unknown;
   startResponse?: () => unknown;
   beforeRender?: (serverId: string) => void | Promise<void>;
@@ -249,7 +250,11 @@ async function setup(options: Readonly<{
             cursor: writes.length,
           });
         }
-        if (path === '/v1/machines/pools/list') return json({ pools: [] });
+        if (path === '/v1/machines/pools/list') {
+          const { createMachinePoolPrivateViewFixture, createMachinePoolViewFixture } = await import('@/dev/testkit/fixtures/machinePoolFixtures');
+          return json({ pools: (options.poolIds ?? []).map(id => createMachinePoolPrivateViewFixture(
+            createMachinePoolViewFixture({ id, name: 'Build', memberMachineIds: ['pool-worker'] }))) });
+        }
         if (path === '/v1/machines/pools/get') {
           const { poolId } = JSON.parse(String(init?.body)) as { poolId: string };
           poolReads.push({ poolId });
@@ -1365,6 +1370,23 @@ describe('Service Runs on through the placement and relocation Actions', () => {
     await vi.waitFor(() => expect(h.screen.findByTestId('placement.move.retry')).toBeTruthy());
     await h.screen.unmount();
   });
+  it('distinguishes same-named pools in service placement and saves the selected pool', async () => {
+    const poolIds = ['00000000-0000-4000-8000-000000000031', '00000000-0000-4000-8000-000000000032'];
+    const { screen, writes, serverId } = await setup({ running: false, offerWorker: true, currentAccount: true, poolIds });
+    try {
+      await screen.pressByTestIdAsync('placement.runsOn');
+      const [first, second] = poolIds.map(id => `placement.picker-pool-option:${serverId}:${id}`);
+      await vi.waitFor(() => expect(screen.findByTestId(second)).not.toBeNull());
+      expect(screen.findByTestId(first)).not.toBeNull();
+      expect(screen.getTextContent()).toContain(poolIds[0]);
+      expect(screen.getTextContent()).toContain(poolIds[1]);
+      await screen.pressByTestIdAsync(second);
+      await vi.waitFor(() => expect(writes[0]?.services.server?.runsOn).toEqual({
+        kind: 'workers', destination: { kind: 'pool', poolId: poolIds[1], selection: 'automatic' },
+      }));
+    } finally { await screen.unmount(); }
+  });
+
   it('opens Move confirmation after choosing an eligible worker through the open Runs on picker', async () => {
     const { screen, writes } = await setup({ running: true, serviceState: 'healthy', sharedObservation: true,
       offerWorker: true, waiveMoveApproval: false, currentAccount: true });
@@ -2149,6 +2171,21 @@ describe('Service Runs on through the placement and relocation Actions', () => {
       unavailable: 'fail',
     });
     expect(screen.findByTestId('placement.move')).toBeNull();
+  });
+
+  it('explains a deleted saved pool without promising the next start there', async () => {
+    const poolId = '00000000-0000-4000-8000-000000000032';
+    const saved = {
+      runsOn: { kind: 'workers', destination: { kind: 'pool', poolId, selection: 'automatic' } },
+      unavailable: 'fail',
+    } as const;
+    const missing = await setup({ running: false, saved, poolIds: [], currentAccount: true });
+    await vi.waitFor(() => expect(missing.screen.getTextContent()).toContain('projectServices.destinationMissing'));
+    expect(missing.screen.getTextContent()).not.toContain('projectServices.willStartOn');
+    await missing.screen.unmount();
+
+    const available = await setup({ running: false, saved, poolIds: [poolId], currentAccount: true });
+    await vi.waitFor(() => expect(available.screen.getTextContent()).toContain('projectServices.anyWorker · Build'));
   });
 
   it('saves a stopped service’s same-pool change from Ask to Automatic', async () => {

@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from 'node:util';
-import { getMachineLiveStreamPayloadDecodedByteLength } from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
 import { isMachineLiveStreamTerminalReceiptV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/receipts';
 import { MachineLiveStreamStartRequestV1Schema, createMachineLiveStreamRelayAuthorizationSigningInputV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { PEER_MEDIATION_RECEIPTS } from '@happier-dev/protocol/machines/peer/mediation/receipts';
@@ -336,7 +335,7 @@ export function createMachineLiveStreamRelayTerminator(input: Readonly<{
             let relayActive = false;
 
             const emitCapturedFrame = (frame: MachineLiveStreamFrameV1): void => {
-                active.bytesOut += getMachineLiveStreamPayloadDecodedByteLength(frame.payloadBase64);
+                active.bytesOut += frame.payloadSizeBytes;
                 input.emitEnvelope(frameEnvelope({
                     sourceMachineId: active.startRequest.sourceMachineId,
                     targetMachineId: active.startRequest.targetMachineId,

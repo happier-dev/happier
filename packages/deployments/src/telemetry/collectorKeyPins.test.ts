@@ -2,8 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
-import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import { prepareRuntimeLinkCollectorPinHeaderV1 } from './collectorKeyPins.js';
+import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import tweetnacl from 'tweetnacl';
 import { prepareSourceTelemetryCollectorGrantV1, readSavedHealthWatcherKeyPinV1, readTelemetryCollectorKeyPinsV1 } from './export.js';
 
 // The Home header read and the Account Artifact opener are the reader's genuine boundaries.
@@ -100,6 +107,79 @@ describe('Environment collector key pins', () => {
     await expect(readFor('outsider').catch(parseActionExecuteFailure)).resolves.toMatchObject({
       ok: false, errorCode: 'deployment_content_unavailable',
     });
+  });
+
+  it.each(['pinned', 'unpinned', 'missing-key', 'plain', 'invalid-plain'] as const)('reads a redacted Environment runtime Link (%s)', async mode => {
+    const present = mode === 'pinned' || mode === 'missing-key';
+    const plain = mode === 'plain' || mode === 'invalid-plain';
+    const row = environment('shared');
+    const link = createDeploymentTargetLinkHeaderV1({ environmentId: row.header.id });
+    const runtimeLinkPin = { ...pin, installationId: 'collector-installation' };
+    const artifact = {
+      ...row.artifact, artifactId: link.contentArtifactId, access: 'read' as const,
+      revision: { headerVersion: link.contentHeaderVersion, bodyVersion: link.contentBodyVersion },
+      encryptionMode: plain ? 'plain' as const : 'e2ee' as const,
+      dataKey: plain || mode === 'missing-key' ? null : new Uint8Array(32),
+      header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Runtime',
+        ...(present ? { telemetryCollectorPin: { environmentId: row.header.id, collector: runtimeLinkPin } } : {}) },
+      body: mode === 'invalid-plain' ? 'unreadable content' : '{}',
+    };
+    const result = await readTelemetryCollectorKeyPinsV1([row.header.id], {
+      listEnvironments: async () => [{ ...row.header, contentRedacted: true as const, contentArtifactId: null,
+        runtimeTargetLinkId: link.id }],
+      readArtifacts: async () => { throw new Error('A redacted Environment has no content to open'); },
+      readRuntimeLink: async () => link,
+      readArtifactWithKey: async (id: string) => id === link.contentArtifactId ? artifact : null,
+    }).catch(parseActionExecuteFailure);
+    if (mode === 'plain') {
+      expect(result).toEqual([{ environmentId: row.header.id, runtimeLinkPin: 'plain' }]);
+      return;
+    }
+    if (mode === 'invalid-plain') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'deployment_content_unavailable' });
+      return;
+    }
+    expect(result).toEqual(mode === 'pinned' ? [{ environmentId: row.header.id, runtimeLinkPin }] : expect.objectContaining({
+      errorCode: 'telemetry_collector_owner_open_required', details: { environmentIds: [row.header.id], recovery: 'owner_open_environment' },
+    }));
+  });
+
+  it('replaces an old pin with the current installation verified by the owner device', () => {
+    const row = environment('shared');
+    const link = createDeploymentTargetLinkHeaderV1({ environmentId: row.header.id });
+    const recipient = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+    const contentRoot = new Uint8Array(32).fill(7);
+    const xWing = new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES).fill(8);
+    const identity = { homeId: 'home', accountId: 'owner', machineId: 'current-machine', installationId: 'current-installation' };
+    const machine = {
+      id: identity.machineId, installationId: identity.installationId,
+      installationPublicKey: encodeBase64(recipient.publicKey),
+      installationXWingPublicKey: encodeBase64(xWing, 'base64url'),
+      installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({
+        contentRoot, target: { ...identity, installationPublicKey: recipient.publicKey, installationXWingPublicKey: xWing },
+        randomBytes: tweetnacl.randomBytes,
+      }),
+    };
+    const artifact = {
+      ...row.artifact, artifactId: link.contentArtifactId,
+      revision: { headerVersion: link.contentHeaderVersion, bodyVersion: link.contentBodyVersion },
+      header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Runtime',
+        telemetryCollectorPin: { environmentId: row.header.id, collector: { ...pin, installationId: 'previous' } } },
+      body: '{}',
+    };
+    const options = { ...identity, contentRoot, environmentId: row.header.id, link, artifact, machine };
+    const changed = prepareRuntimeLinkCollectorPinHeaderV1(options);
+    expect(changed).toEqual({ ...artifact.header,
+      telemetryCollectorPin: { environmentId: row.header.id, collector: {
+        machineId: identity.machineId, installationId: identity.installationId,
+        installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(recipient.publicKey),
+      } } });
+    expect(prepareRuntimeLinkCollectorPinHeaderV1({ ...options,
+      machine: { ...machine, installationKeySelfBindingV1: undefined } })).toBeUndefined();
+    if (!changed) throw new Error('Expected the verified pin to be published');
+    const saved = { ...artifact, header: changed };
+    expect(readDeploymentTargetLinkArtifactV1(link, saved)).toMatchObject({ ok: true, content: {} });
+    expect(prepareRuntimeLinkCollectorPinHeaderV1({ ...options, artifact: saved })).toBeUndefined();
   });
 
   it('uses the admitted Artifact revision and carries only its key without listing Environments', async () => {

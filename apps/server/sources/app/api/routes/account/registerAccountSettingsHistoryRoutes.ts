@@ -29,6 +29,7 @@ import {
     AccountSettingsStorageUnavailableResponseSchema,
     resolveAccountSettingsStorageUnavailableRouteError,
 } from "./accountSettingsStorageUnavailableRouteError";
+import { readDatabaseErrorCode } from "@/storage/transactionErrors";
 
 const AccountSettingsHistoryVersionParamsSchema = z.object({
     version: z.coerce.number().check(z.int(), z.minimum(0)),
@@ -67,6 +68,7 @@ export function registerAccountSettingsHistoryRoutes(app: Fastify): void {
             }));
             return reply.send(result);
         } catch (error) {
+            if (readDatabaseErrorCode(error)) throw error;
             const unavailable = resolveAccountSettingsStorageUnavailableRouteError(error);
             if (unavailable) return reply.code(unavailable.statusCode).send(unavailable.body);
             log({ module: "api", level: "error" }, "Failed to mutate exact account settings history snapshot");
@@ -94,6 +96,7 @@ export function registerAccountSettingsHistoryRoutes(app: Fastify): void {
             }));
             return reply.send({ results });
         } catch (error) {
+            if (readDatabaseErrorCode(error)) throw error;
             const unavailable = resolveAccountSettingsStorageUnavailableRouteError(error);
             if (unavailable) return reply.code(unavailable.statusCode).send(unavailable.body);
             log({ module: "api", level: "error" }, "Failed to mutate account settings history snapshot batch");
@@ -142,6 +145,7 @@ export function registerAccountSettingsHistoryRoutes(app: Fastify): void {
             if (result.statusCode === 200) return sendJsonWithHttpEntityTag(request, reply, result.body);
             return reply.code(result.statusCode).send(result.body);
         } catch (error) {
+            if (readDatabaseErrorCode(error)) throw error;
             const storageUnavailable = resolveAccountSettingsStorageUnavailableRouteError(error);
             if (storageUnavailable) {
                 return reply.code(storageUnavailable.statusCode).send(storageUnavailable.body);
@@ -222,6 +226,7 @@ export function registerAccountSettingsHistoryRoutes(app: Fastify): void {
             if (result.statusCode === 200) return sendJsonWithHttpEntityTag(request, reply, result.body);
             return reply.code(result.statusCode).send(result.body);
         } catch (error) {
+            if (readDatabaseErrorCode(error)) throw error;
             const storageUnavailable = resolveAccountSettingsStorageUnavailableRouteError(error);
             if (storageUnavailable) {
                 return reply.code(storageUnavailable.statusCode).send(storageUnavailable.body);

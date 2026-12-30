@@ -16,14 +16,18 @@ export function deploymentDomainHealthStatusMatchesV1(status: number, expectStat
     return expectStatus === undefined ? status < 500 : status === expectStatus;
 }
 
+export function readDeploymentDomainDefaultHealthCheckPathV1(visitorPath?: string): string {
+    return visitorPath ?? '/';
+}
+
 /**
- * The outside check a native Domain gets when its author names none: the root path, any answer below 500. Provider
- * Domains route at the platform and keep no check of ours; an authored check is kept as written.
+ * The outside check a native Domain gets when its author names none: the visitor path, any answer below 500.
+ * Provider Domains route at the platform and keep no check of ours; an authored check is kept as written.
  */
 export function withDeploymentDomainHealthCheckDefaultV1<T extends Readonly<{
-    target: Readonly<{ kind?: string }>;
+    target: Readonly<{ kind?: string; path?: string }>;
     healthCheck?: DeploymentDomainHealthCheckV1;
 }>>(content: T): T {
     if (content.healthCheck || content.target.kind === 'provider') return content;
-    return { ...content, healthCheck: { path: '/' } };
+    return { ...content, healthCheck: { path: readDeploymentDomainDefaultHealthCheckPathV1(content.target.path) } };
 }

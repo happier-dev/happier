@@ -19,6 +19,27 @@ const item = {
 };
 
 describe('buildSessionBoardItemActions', () => {
+    it('begins with being told about a number, also for somebody who can only read the item', () => {
+        const bell = { label: 'Tell me when…', hint: 'When it passes a limit', active: false, onPress: vi.fn() };
+        const actions = buildSessionBoardItemActions({ density: 'compact', canEdit: false, item, onAddToCompanion: vi.fn(), bell });
+        expect(actions[0]).toMatchObject({ title: 'Tell me when…', subtitle: 'When it passes a limit', onPress: bell.onPress });
+        expect(actions.length).toBeGreaterThan(1);
+    });
+
+    it('offers one way to keep a live page at hand, and waits until it knows whether it is kept', () => {
+        const input = { density: 'compact' as const, canEdit: false, item, onAddToCompanion: vi.fn() };
+        const keep = { kept: false, settled: true, onKeep: vi.fn(), onTakeOut: vi.fn() };
+        const row = (value: typeof keep) => buildSessionBoardItemActions({ ...input, keep: value }).find(action => action.id === 'keep-in-overview');
+        expect(buildSessionBoardItemActions({ ...input, keep }).map(action => action.id)).not.toContain('add-to-companion');
+        expect(buildSessionBoardItemActions(input).map(action => action.id)).toContain('add-to-companion');
+        expect(row(keep)?.onPress).toBe(keep.onKeep);
+        expect(row({ ...keep, kept: true })?.onPress).toBe(keep.onTakeOut);
+        expect(row({ ...keep, settled: false })).toMatchObject({ disabled: true });
+        // A page somebody already put beside the chat can still be taken from there.
+        expect(buildSessionBoardItemActions({ density: 'compact', canEdit: false, item, keep, onRemoveFromCompanion: vi.fn() })
+            .map(action => action.id)).toEqual(expect.arrayContaining(['remove-from-companion', 'keep-in-overview']));
+    });
+
     it('offers native builtin reading, pinning and supported Session-to-Account copies', () => {
         const actions = buildSessionBoardItemActions({ density: 'compact', canEdit: false,
             item: { ...item, source: { kind: 'widget', instance: { v: 1, id: 'usage',

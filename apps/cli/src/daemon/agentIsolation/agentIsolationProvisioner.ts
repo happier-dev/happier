@@ -38,6 +38,7 @@ export type AgentIsolationEffectDependencies = Readonly<{
   readSessionsToReplace(): number;
   readMemberBindingScope?(): AgentIsolationMemberBindingScope | null;
   protectedRoots?: readonly string[];
+  scmRegistry?: import('@/scm/registry').ScmBackendRegistry;
   /** The native setup adapter is the OS boundary, shared with root APPLY. */
   backend?: MachineSetupBackend;
   /** Present only at the daemon composition; optional OS override is for native boundary tests. */

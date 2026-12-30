@@ -5,17 +5,19 @@ import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributi
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
+import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { mcpServerRoute } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
 import { findMcpSignInGrant } from '@/components/settings/mcpServers/signIn/mcpSignInGrantView';
 import { useMcpSignInGrantDiagnostics } from '@/components/settings/mcpServers/signIn/useMcpSignInGrantDiagnostics';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { areServerAccountScopesEqual, serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
+import { getConnectedAccountAuthentication, getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { areServerAccountScopesEqual, serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { usePersistentUiStateValue } from '@/sync/domains/state/persistentUiState';
 import { useStorage } from '@/sync/domains/state/storageStore';
-import { useActiveServerAccountScopeLifetime, useMachineField } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useMachineField } from '@/sync/store/hooks';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
@@ -29,11 +31,18 @@ import { buildPluginDetailRoute, type PluginsSurfaceHost } from './pluginsSurfac
 /** The daemon declaration wins; the Account declaration is the same fallback in listing and detail. `demand` waits while a Machine is still being read. */
 export function usePluginSetupSettingsDeclaration(pluginId: string, projection: PluginProjectionEntry | null,
     reader: PluginAccountAvailabilityReader | null, demand = true): PluginPortableReleaseManifestV1 | null {
-    const declaration = React.useMemo(() => {
+    const scope = useActiveServerAccountScope();
+    const current = React.useMemo(() => {
         if (projection || !pluginId || !reader) return null;
         const admission = reader.readCurrentSettingsDeclaration({ pluginId });
         return admission.kind === 'available' ? admission.declaration : null;
     }, [pluginId, projection, reader]);
+    const [held, setHeld] = React.useState<Readonly<{ pluginId: string; scope: ServerAccountScope | null;
+        declaration: PluginPortableReleaseManifestV1 }> | null>(null);
+    if (current && held?.declaration !== current) setHeld({ pluginId, scope, declaration: current });
+    // A change withdraws the Account's answer until it is read again (`undefined`); the page keeps what it said meanwhile.
+    const declaration = current ?? (!projection && held?.pluginId === pluginId && areServerAccountScopesEqual(held.scope, scope)
+        && reader?.readCurrentAccountIntent(pluginId) === undefined ? held.declaration : null);
     // A plugin that comes with the App brings its settings when asked, so an Account key needs no computer online.
     const wanted = demand && declaration === null && projection === null && pluginId !== '';
     React.useEffect(() => {
@@ -91,6 +100,8 @@ export function useInstalledPluginSetup(input: Readonly<{
             ? { profiles: profile.connectedAccountsV4, groups: profile.connectedAccountGroupsV4 }
             : null;
     }, observeConnections ? { profileScope: true, profile: ['id', 'connectedAccountsV4', 'connectedAccountGroupsV4'] } : {}, shallow);
+    const observeAuthentication = observeConnections && declarations.connections.length > 0;
+    const authenticationRevision = useAppShellPluginUiProjection(value => value.connectedAccountProjectionRevision, observeAuthentication);
     const profiles = connections?.profiles;
     const mcpGrants = React.useMemo(() => new Map(declarations.mcpServers.flatMap(server => {
         const grant = findMcpSignInGrant(profiles, server.id);
@@ -104,17 +115,22 @@ export function useInstalledPluginSetup(input: Readonly<{
     });
     const dismissalKey = canUseAccountFacts ? serverAccountScopedResourceKey(lifetime.scope, pluginId) : null;
     const skippedStepIds = usePersistentUiStateValue(installedPluginSetupDismissals, dismissalKey);
-    const setup = React.useMemo(() => projectInstalledPluginSetup({
-        pluginId,
-        projection,
-        connections,
-        mcpGrants,
-        mcpDiagnostics,
-        settings,
-        machineId,
-        machineSetup: machineSetup ?? null,
-        skippedStepIds,
-    }, declarations), [connections, declarations, pluginId, projection, mcpGrants, mcpDiagnostics, settings, machineId, machineSetup, skippedStepIds]);
+    const setup = React.useMemo(() => {
+        const registry = observeAuthentication ? getConnectedServiceRegistrySnapshot(lifetime.scope) : null;
+        return projectInstalledPluginSetup({
+            pluginId,
+            projection,
+            connections,
+            resolveAuthentication: service => registry ? getConnectedAccountAuthentication(service, registry) : null,
+            mcpGrants,
+            mcpDiagnostics,
+            settings,
+            machineId,
+            machineSetup: machineSetup ?? null,
+            skippedStepIds,
+        }, declarations);
+    }, [authenticationRevision, observeAuthentication, lifetime, connections, declarations, pluginId, projection,
+        mcpGrants, mcpDiagnostics, settings, machineId, machineSetup, skippedStepIds]);
     const skip = React.useCallback((row: InstalledPluginSetupRow) => {
         if (dismissalKey === null || lifetime?.isCurrent() !== true) return;
         skipInstalledPluginSetupStep(dismissalKey, row.id);

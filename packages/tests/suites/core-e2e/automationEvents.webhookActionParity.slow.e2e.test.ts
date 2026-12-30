@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHmac, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
@@ -165,7 +166,7 @@ it('adds an owned Workflow webhook through signed CLI, native Agent MCP and exte
   };
   console.info('[webhook-action-parity] start Home');
   const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite',
-    daemonAuthentication: 'existing-terminal', personActionSurface: 'coreAction', daemonEnv: features, guestReachableHome: true,
+    daemonAuthentication: 'existing-terminal', personActionSurface: 'coreAction', daemonEnv: features, guestReachableHome: { host: hostname() },
     serverEnv: { ...features,
       HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
       HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain', HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '0' } });
@@ -361,7 +362,7 @@ it('adds an owned Workflow webhook through signed CLI, native Agent MCP and exte
       clientInfo: { name: 'qa-team4-row34-webhook-action-parity', version: '1' } });
     expect(initialized.protocolVersion).toBe(protocol);
     await mcpRpc(undefined, 'notifications/initialized', {});
-    const { tools } = await mcpRpc(2, 'tools/list', {});
+    const { tools } = await mcpRpc(2, 'tools/list', { query: toolName });
     assert(Array.isArray(tools));
     const named = tools.find(tool => object(tool).name === toolName);
     assert(named, 'Named Workflow add Action is advertised');

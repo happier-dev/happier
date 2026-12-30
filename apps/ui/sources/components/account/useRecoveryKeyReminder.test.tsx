@@ -36,6 +36,41 @@ afterEach(() => {
 });
 
 describe('useRecoveryKeyReminder', () => {
+    it('shows the focused Home reminder while an earlier Home read is still pending', async () => {
+        setRuntimeFetch(async (url) => new URL(String(url)).pathname === '/v1/features'
+            ? Response.json(createRootLayoutFeaturesResponse())
+            : Response.json({ error: 'not_found' }, { status: 404 }));
+        const a = await upsertServerProfileOnly({ serverUrl: 'https://reminder-a.test', name: 'Home A' });
+        const b = await upsertServerProfileOnly({ serverUrl: 'https://reminder-b.test', name: 'Home B' });
+        await setActiveServer({ serverId: a.id });
+        await TokenStorage.setRecoveryKeyReminderDismissed(true);
+        const read = TokenStorage.getRecoveryKeyReminderDismissed.bind(TokenStorage);
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const delay = vi.spyOn(TokenStorage, 'getRecoveryKeyReminderDismissed').mockImplementation(async target => {
+            const answer = await read(target);
+            if (target === undefined || (target.kind !== 'account_service' && target.serverId === a.id)) await held;
+            return answer;
+        });
+        const credentials = { token: 'test-token', secret: Buffer.alloc(32, 7).toString('base64') } satisfies AuthCredentials;
+        const hook = await renderHook(() => useRecoveryKeyReminder({ surface: 'banner' }), {
+            wrapper: ({ children }) => <InjectedAuthProvider credentials={credentials}>{children}</InjectedAuthProvider>,
+        });
+        try {
+            expect(delay).toHaveBeenCalled();
+            await act(async () => { await setActiveServer({ serverId: b.id }); });
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ needed: true, step: 'pending' }));
+            await act(async () => { release(); await held; });
+            expect(hook.getCurrent()).toMatchObject({ needed: true, step: 'pending' });
+
+            await act(async () => { await setActiveServer({ serverId: a.id }); });
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ needed: false, step: 'done' }));
+        } finally {
+            release();
+            await hook.unmount();
+            delay.mockRestore();
+        }
+    });
     it('offers only a real legacy sign-in key, shares completion, and lets a hub carry the reminder', async () => {
         setRuntimeFetch(async (url) => new URL(String(url)).pathname === '/v1/features'
             ? Response.json(createRootLayoutFeaturesResponse())

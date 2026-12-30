@@ -1,6 +1,10 @@
 import type { PluginServices } from '@happier-dev/plugin-sdk';
+import type { HttpStreamResponse } from '@happier-dev/plugin-sdk/http';
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { isPluginErrorData } from '@happier-dev/protocol/plugins/errorPredicate';
 import { z } from 'zod/mini';
+
+import { wrapPluginHttpStream } from '../../fetch/stream';
 
 /** Private, same-binary stdio ABI. This is not an independently versioned SDK wire surface. */
 export type BackgroundServiceProcessBridgeValue =
@@ -13,6 +17,7 @@ export type BackgroundServiceProcessBridgeValue =
     | Readonly<{ t: 'promise'; id: string }>
     | Readonly<{ t: 'errorValue'; error: BridgeError }>
     | Readonly<{ t: 'snapshot'; value: BackgroundServiceProcessBridgeValue }>
+    | Readonly<{ t: 'httpStream'; value: BackgroundServiceProcessBridgeValue }>
     | Readonly<{ t: 'scopeSelector'; account: BackgroundServiceProcessBridgeValue; daemon: BackgroundServiceProcessBridgeValue }>
     | Readonly<{ t: 'throw'; error: BridgeError }>
     | Readonly<{ t: 'signal'; id: string; aborted: boolean; reason?: BackgroundServiceProcessBridgeValue }>;
@@ -44,6 +49,7 @@ const bridgeValueSchema: z.ZodMiniType<BackgroundServiceProcessBridgeValue> = z.
     z.strictObject({ t: z.literal('promise'), id: z.string() }),
     z.strictObject({ t: z.literal('errorValue'), error: bridgeErrorSchema }),
     z.strictObject({ t: z.literal('snapshot'), value: bridgeValueSchema }),
+    z.strictObject({ t: z.literal('httpStream'), value: bridgeValueSchema }),
     z.strictObject({ t: z.literal('scopeSelector'), account: bridgeValueSchema, daemon: bridgeValueSchema }),
     z.strictObject({ t: z.literal('throw'), error: bridgeErrorSchema }),
     z.strictObject({ t: z.literal('signal'), id: z.string(), aborted: z.boolean(), reason: z.optional(bridgeValueSchema) }),
@@ -56,6 +62,17 @@ const bridgeMessageSchema: z.ZodMiniType<BackgroundServiceProcessBridgeMessage> 
     z.strictObject({ kind: z.literal('release'), ids: z.array(z.string()) }),
     z.strictObject({ kind: z.literal('close') }),
 ]);
+
+type HttpStreamHandle = Omit<HttpStreamResponse, 'chunks'> & Pick<AsyncIterator<Uint8Array>, 'next'>;
+
+function isHttpStreamResponse(value: object): value is HttpStreamResponse {
+    return 'status' in value && typeof value.status === 'number'
+        && 'finalUrl' in value && typeof value.finalUrl === 'string'
+        && 'headers' in value && typeof value.headers === 'object' && value.headers !== null
+        && 'dispose' in value && typeof value.dispose === 'function'
+        && 'chunks' in value && typeof value.chunks === 'object' && value.chunks !== null
+        && Symbol.asyncIterator in value.chunks && typeof value.chunks[Symbol.asyncIterator] === 'function';
+}
 
 function closedError(): PluginError {
     return new PluginError({ code: 'background_service_process_bridge_closed', message: 'Background service process transport closed' });
@@ -94,11 +111,8 @@ function createPeer(send: Send, signal?: AbortSignal) {
     }
     function decodeError(error: BridgeError): Error {
         if (error.data !== undefined) {
-            // PluginError owns validation of its public diagnostic data.
             const data = decode(error.data);
-            if (typeof data === 'object' && data !== null && 'code' in data && typeof data.code === 'string' && 'message' in data && typeof data.message === 'string') {
-                return new PluginError(data as ConstructorParameters<typeof PluginError>[0]);
-            }
+            if (isPluginErrorData(data)) return new PluginError(data);
         }
         const result = new Error(error.message);
         result.name = error.name;
@@ -167,6 +181,12 @@ function createPeer(send: Send, signal?: AbortSignal) {
             if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) {
                 throw new PluginError({ code: 'background_service_process_value_unsupported', message: 'Service objects must expose their public structural contract' });
             }
+            if (isHttpStreamResponse(value)) {
+                const { chunks, ...response } = wrapPluginHttpStream(value);
+                const iterator = chunks[Symbol.asyncIterator]();
+                const handle: HttpStreamHandle = { ...response, next: () => iterator.next() };
+                return { t: 'httpStream', value: encode(handle, scope, undefined, undefined, ancestors) };
+            }
             return { t: 'object', entries: Object.entries(value).map(([key, entry]) => [key, encode(entry, scope, key, value, ancestors)] as const) };
         } finally { ancestors.delete(value); }
     }
@@ -213,6 +233,10 @@ function createPeer(send: Send, signal?: AbortSignal) {
                 }
                 return [key, decoded];
             }));
+            case 'httpStream': {
+                const { next, ...response } = decode(value.value, onDispose) as HttpStreamHandle;
+                return wrapPluginHttpStream({ ...response, chunks: { [Symbol.asyncIterator]: () => ({ next }) } });
+            }
             case 'snapshot': return () => decode(value.value);
             case 'throw': return () => { throw decodeError(value.error); };
             case 'scopeSelector': return (scope: { kind: 'account' | 'daemon' }) => {
@@ -287,6 +311,7 @@ function createPeer(send: Send, signal?: AbortSignal) {
         if (value.t === 'function' || value.t === 'promise') return true;
         if (value.t === 'object') return value.entries.some(([, entry]) => hasReferences(entry));
         if (value.t === 'array') return value.items.some(hasReferences);
+        if (value.t === 'httpStream') return hasReferences(value.value);
         return false;
     }
     function receive(input: unknown): void {

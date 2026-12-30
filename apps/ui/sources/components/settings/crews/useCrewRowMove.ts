@@ -7,7 +7,7 @@ import type { TreeInstruction } from '@/components/ui/treeDragDrop/treeDragDropT
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { crewBranch, resolveCrewMove, type CrewRows } from './crewRows';
 
-export function useCrewRowMove(rows: CrewRows, depthLimit: number, onDrop: (rowId: string, instruction: TreeInstruction) => void) {
+export function useCrewRowMove(rows: CrewRows, depthLimit: number | null, onDrop: (rowId: string, instruction: TreeInstruction) => void) {
     const [staged, setStaged] = React.useState<{ rowId: string; state: TreeStagedMoveState } | null>(null);
     const candidatesFor = (rowId: string) => {
         const excluded = new Set(crewBranch(rows, rowId).map(entry => entry.row.rowId));

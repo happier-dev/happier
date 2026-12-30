@@ -1,6 +1,7 @@
 import React from 'react';
 import { FEATURE_IDS, featureRequiresServerSnapshot, getFeatureDependencies, isFeatureServerRepresented, type FeatureId } from '@happier-dev/protocol/features/catalog';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
+import { useDestinationParamsSelector } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -21,12 +22,25 @@ import { useEffectiveServerSelection } from '@/hooks/server/useEffectiveServerSe
 import {
     useServerFeaturesMainSelectionSnapshot,
     useServerFeaturesRuntimeSnapshot,
+    type ServerFeaturesRuntimeSnapshot,
 } from '@/sync/domains/features/featureDecisionRuntime';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingAnchor, SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
-import { settingRendersOnHost } from '@/components/settings/catalog/settingDeclarations';
+import { settingRendersOnHost, type SettingRef } from '@/components/settings/catalog/settingDeclarations';
 import { FEATURES_SETTINGS, resolveFeatureToggleSetting } from '@/components/settings/features/featuresSettings';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
+import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
+
+function readWorkflowRecoveryHome(params: Readonly<Record<string, string | string[] | undefined>>): string | undefined {
+    const workflowAnchor = resolveFeatureToggleSetting('workflows')?.anchor;
+    if (!workflowAnchor || params.setting !== workflowAnchor) return undefined;
+    return Array.isArray(params.serverId) ? params.serverId[0] : params.serverId;
+}
+
+function snapshotDisablesFeature(snapshot: ServerFeaturesRuntimeSnapshot | undefined, serverFeatureIds: readonly FeatureId[]): boolean {
+    return snapshot?.status === 'unsupported'
+        || (snapshot?.status === 'ready' && serverFeatureIds.some(id => readServerEnabledBit(snapshot.features, id) !== true));
+}
 
 export const WorkspaceRouteBody = React.memo(function FeaturesSettingsScreen() {
     const experiments = useSetting('experiments');
@@ -34,11 +48,13 @@ export const WorkspaceRouteBody = React.memo(function FeaturesSettingsScreen() {
     const featureToggles = useSetting('featureToggles');
     const [terminalRendererPreference, setTerminalRendererPreference] = useLocalSettingMutable('terminalRendererPreference');
     const [useMachinePickerSearch, setUseMachinePickerSearch] = useSettingMutable('useMachinePickerSearch');
-    const [usePathPickerSearch, setUsePathPickerSearch] = useSettingMutable('usePathPickerSearch');
     const [devModeEnabled] = useLocalSettingMutable('devModeEnabled');
 
     const toggleDefinitions = React.useMemo(() => listUiFeatureToggleDefinitions(), []);
     const selection = useEffectiveServerSelection();
+    const workflowRecoveryHome = useDestinationParamsSelector(readWorkflowRecoveryHome);
+    const recoveryHomeIds = React.useMemo(() => workflowRecoveryHome ? [workflowRecoveryHome] : [], [workflowRecoveryHome]);
+    const probeRecoveryHome = Boolean(workflowRecoveryHome) && getFeatureBuildPolicyDecision('workflows') !== 'deny';
 
     const shouldProbeServerForToggleVisibility = React.useMemo(() => {
         for (const def of toggleDefinitions) {
@@ -56,6 +72,7 @@ export const WorkspaceRouteBody = React.memo(function FeaturesSettingsScreen() {
     }, [toggleDefinitions]);
 
     const serverSnapshot = useServerFeaturesMainSelectionSnapshot(selection.serverIds, { enabled: shouldProbeServerForToggleVisibility });
+    const recoverySnapshot = useServerFeaturesMainSelectionSnapshot(recoveryHomeIds, { enabled: probeRecoveryHome });
     const runtimeServerSnapshot = useServerFeaturesRuntimeSnapshot({ enabled: shouldProbeRuntimeServerForToggleVisibility });
 
     const serverProbeFeatureIdsByFeatureId = React.useMemo(() => {
@@ -99,64 +116,31 @@ export const WorkspaceRouteBody = React.memo(function FeaturesSettingsScreen() {
         return typeof featureId === 'string' && (FEATURE_IDS as readonly string[]).includes(featureId);
     }, []);
 
-    const isRuntimeFeatureHardDisabledByServer = React.useCallback(
-        (featureId: FeatureId): boolean => {
-            if (!isKnownFeatureId(featureId)) return false;
-            if (!featureRequiresServerSnapshot(featureId)) return false;
-            if (runtimeServerSnapshot.status === 'loading') return false;
-            if (runtimeServerSnapshot.status === 'error') return false;
-            if (runtimeServerSnapshot.status === 'unsupported') return true;
-
-            const serverFeatureIdsToProbe = serverProbeFeatureIdsByFeatureId.get(featureId) ?? [];
-            if (serverFeatureIdsToProbe.length === 0) return false;
-
-            for (const serverFeatureId of serverFeatureIdsToProbe) {
-                const enabled = readServerEnabledBit(runtimeServerSnapshot.features, serverFeatureId) === true;
-                if (!enabled) return true;
-            }
-
-            return false;
-        },
-        [isKnownFeatureId, runtimeServerSnapshot, serverProbeFeatureIdsByFeatureId],
-    );
-
     const isFeatureHardDisabledByServer = React.useCallback(
         (definition: UiFeatureToggleDefinition): boolean => {
             const featureId = definition.featureId;
             if (!isKnownFeatureId(featureId)) return false;
             if (!featureRequiresServerSnapshot(featureId)) return false;
-            if (definition.serverVisibilityScope === 'runtime') {
-                return isRuntimeFeatureHardDisabledByServer(featureId);
-            }
-            if (serverSnapshot.status !== 'ready') return false;
-            if (serverSnapshot.serverIds.length === 0) return false;
-
             const serverFeatureIdsToProbe = serverProbeFeatureIdsByFeatureId.get(featureId) ?? [];
-            if (serverFeatureIdsToProbe.length === 0) return false;
+
+            if (featureId === 'workflows' && workflowRecoveryHome) {
+                return snapshotDisablesFeature(recoverySnapshot.snapshotsByServerId[workflowRecoveryHome], serverFeatureIdsToProbe);
+            }
+            if (definition.serverVisibilityScope === 'runtime') {
+                return snapshotDisablesFeature(runtimeServerSnapshot, serverFeatureIdsToProbe);
+            }
+            if (serverSnapshot.status !== 'ready' || serverFeatureIdsToProbe.length === 0) return false;
 
             for (const serverId of serverSnapshot.serverIds) {
                 const snapshot = serverSnapshot.snapshotsByServerId[serverId];
-                if (!snapshot) {
-                    // Unexpected in ready state; do not hide based on incomplete data.
-                    return false;
-                }
-                if (snapshot.status === 'error') {
-                    // Probe failures are not definitive; keep the toggle visible.
-                    return false;
-                }
-                if (snapshot.status === 'unsupported') {
-                    return true;
-                }
-
-                for (const serverFeatureId of serverFeatureIdsToProbe) {
-                    const enabled = readServerEnabledBit(snapshot.features, serverFeatureId) === true;
-                    if (!enabled) return true;
-                }
+                // An incomplete or failed probe gives no definitive answer.
+                if (!snapshot || snapshot.status === 'error') return false;
+                if (snapshotDisablesFeature(snapshot, serverFeatureIdsToProbe)) return true;
             }
 
             return false;
         },
-        [isKnownFeatureId, isRuntimeFeatureHardDisabledByServer, serverProbeFeatureIdsByFeatureId, serverSnapshot],
+        [isKnownFeatureId, recoverySnapshot, runtimeServerSnapshot, serverProbeFeatureIdsByFeatureId, serverSnapshot, workflowRecoveryHome],
     );
 
     const visibleToggleDefinitions = React.useMemo(() => {
@@ -193,10 +177,15 @@ export const WorkspaceRouteBody = React.memo(function FeaturesSettingsScreen() {
         return resolveUiFeatureToggleEnabled(toggleSettings, 'terminal.embeddedPty');
     }, [isFeatureHardDisabledByServer, isLocallyBlockedByDependencies, toggleDefinitions, toggleSettings]);
 
+    const writeFeaturePreference = React.useCallback(async (setting: SettingRef, next: boolean) => {
+        const result = await writeSetting(setting, next);
+        if (!result.ok && writeSetting.isCurrent(setting)) presentSettingWriteFailure(result);
+    }, [writeSetting]);
+
     const applyLocalToggleChange = React.useCallback((featureId: FeatureId, next: boolean) => {
         const setting = resolveFeatureToggleSetting(featureId);
-        if (setting) void writeSetting(setting, next);
-    }, [writeSetting]);
+        if (setting) void writeFeaturePreference(setting, next);
+    }, [writeFeaturePreference]);
 
     const renderToggleRow = (d: UiFeatureToggleDefinition) => {
         const denial = getOrganizationPolicyFeatureDenial(d.featureId);
@@ -244,11 +233,6 @@ export const WorkspaceRouteBody = React.memo(function FeaturesSettingsScreen() {
                 <SettingRow
                     setting={FEATURES_SETTINGS.settings.machinePickerSearch}
                     rightElement={<Switch value={useMachinePickerSearch} onValueChange={setUseMachinePickerSearch} />}
-                    showChevron={false}
-                />
-                <SettingRow
-                    setting={FEATURES_SETTINGS.settings.pathPickerSearch}
-                    rightElement={<Switch value={usePathPickerSearch} onValueChange={setUsePathPickerSearch} />}
                     showChevron={false}
                 />
             </ItemGroup>
@@ -304,7 +288,7 @@ export const WorkspaceRouteBody = React.memo(function FeaturesSettingsScreen() {
                             testID="settings-feature-experiments-toggle"
                             value={experiments}
                             onValueChange={(next) => {
-                                void writeSetting(FEATURES_SETTINGS.settings.experimentalFeatures, next);
+                                void writeFeaturePreference(FEATURES_SETTINGS.settings.experimentalFeatures, next);
                             }}
                         />
                     }

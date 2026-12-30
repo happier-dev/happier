@@ -18,6 +18,9 @@ import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping
 import { createCliWidgetInputActionDepsV1 } from '@/session/actions/widgetInputActionDeps';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { waitFailureDispositionV1 } from '@happier-dev/protocol/actions/executor/waitAction';
+import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
+import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
+import { runWithServerHttpBaseUrl } from './serverHttpBaseUrl';
 import axios from './credentialAxios';
 
 it.each([
@@ -218,6 +221,60 @@ it('reads a receipt with first-Store-deploy proof sizes through the default pars
   }
 });
 
+it.each([
+  { filters: { turnIds: ['older+one', 'older two'] }, expected: ['older+one', 'older two'] },
+  { filters: { recentCommittedTurns: 1 }, expected: ['latest'] },
+] as const)('verifies a signed Turns read with filters $filters', async ({ filters, expected }) => {
+  const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+  const sessionId = 'c123456789012345678901234';
+  const target = { kind: 'session' as const, sessionId };
+  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-turn-read', binding: {
+    accountId: 'owner', custodianAccountId: 'owner', serverIdentityId: 'home', machineId: 'controller',
+    installationId: 'installed-controller', actionId: 'session.status', authentication: { kind: 'account', tokenEpoch: 1 },
+    accountEncryptionMode: 'plain', requestId: 'turn-read', requestEnvelopeDigest: 'a'.repeat(43), target,
+  } });
+  const proof = { authorizationToken: authorization.token, effectActionId: authorization.binding.actionId,
+    target, installationId: authorization.binding.installationId, requestId: authorization.binding.requestId };
+  const turns = ['older+one', 'older two', 'latest'].map((turnId, index) => ({
+    turnId, status: 'completed' as const, startedAt: index + 1, updatedAt: index + 1,
+  }));
+  const server = createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const frame = decodeExternalActionHttpBodyV1(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+    const path = request.url ?? '';
+    const verified = request.method === 'POST' && request.headers[EXTERNAL_ACTION_HTTP_BODY_HEADER_V1] === EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1
+      && verifyExternalActionMachineRequestV1({ ...proof, method: 'GET', path, publicKey: keys.publicKey,
+        signature: frame?.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] ?? '' });
+    if (!verified) {
+      response.writeHead(403).end();
+      return;
+    }
+    const query = new URL(path, 'http://fixture.invalid').searchParams;
+    const ids = query.getAll('turnIds');
+    const recent = query.get('recentCommittedTurns');
+    const selected = ids.length ? turns.filter(turn => ids.includes(turn.turnId)) : recent ? turns.slice(-Number(recent)) : turns;
+    response.writeHead(200, { 'content-type': 'application/json' })
+      .end(JSON.stringify(buildSessionTurnsProjectionV1({ sessionId, updatedAt: 4, turns: selected })));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing listener');
+  try {
+    const result = await runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () => fetchSessionTurnsProjection({
+      sessionId, token: 'fixture', ...filters,
+      resolveAuthorizationHeaders: ({ method, path }) => createExternalActionAuthorizedRequestHeaders({
+        authorization, effectActionId: proof.effectActionId, target, installationId: proof.installationId,
+        privateKey: keys.secretKey, method, path,
+      }),
+    }));
+    expect(result?.turns.map(turn => turn.turnId)).toEqual(expected);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});
+
 it('sends an accepted-input wake policy proof through the default parser without an oversized header', async () => {
   // The proof embeds the original Action authorization; this opaque size is the observed 431 on a guest wake.
   const proof = 'p'.repeat(maxHeaderSize + 2000);
@@ -291,7 +348,8 @@ it.each([
           : status === 403 ? 'credential_scope_denied' : 'invalid_token';
       const error = await request.then(() => { throw new Error('Expected signed Home refusal'); }, (reason: unknown) => reason);
       expect(error).toMatchObject({
-        ok: false, code: errorCode, errorCode, error: `action_forbidden (home_signed_authorization_rejected:${phase})`,
+        ok: false, code: errorCode, errorCode, error: phase === 'verification_purpose' ? expect.stringMatching(/^Home refused a request outside the scope of this approved Action\./)
+          : `action_forbidden (home_signed_authorization_rejected:${phase})`,
         response: { status },
         failureCause: { phase: `home.authorization.${phase}`, httpStatus: status,
           ...(phase === 'deployment_domain_preparation' ? { errorCode } : {}) },

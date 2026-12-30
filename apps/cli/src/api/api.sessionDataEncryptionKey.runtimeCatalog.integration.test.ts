@@ -7,6 +7,7 @@ import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, deriveAccountMachineKe
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { SESSION_CREATION_AUTHORIZATION_HEADER_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
@@ -24,13 +25,13 @@ import { getOrCreateSessionByTag } from '@/session/transport/http/sessionCreatio
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { deriveBoxPublicKeyFromSeed, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { ApiClient } from './api';
 import * as sessionKeyOpener from './client/openSessionDataEncryptionKey';
 import {
   encodeBase64,
   encrypt,
-  libsodiumEncryptForPublicKey,
-  libsodiumPublicKeyFromSecretKey,
+  getRandomBytes,
 } from './encryption';
 
 const SESSION_BIRTH_HOME_ID = 'srv_session_birth';
@@ -67,6 +68,7 @@ vi.mock('@/configuration', () => ({
   configuration: {
     serverUrl: 'https://api.example.com',
     apiServerUrl: 'https://api.example.com',
+    readHomeClientCertificateForUrl: () => undefined,
     organizationPolicy: { status: 'absent' },
     get happyHomeDir() { return testHome.directory; },
     get serversDir() { return testHome.directory; },
@@ -116,7 +118,7 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
     const machineSeed = new Uint8Array(32).fill(11);
     const publicKey = credentialKind === 'legacy'
       ? nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(machineSeed)).publicKey
-      : libsodiumPublicKeyFromSecretKey(machineSeed);
+      : deriveBoxPublicKeyFromSeed(machineSeed);
 
     const credential = {
       token: 'token-test',
@@ -140,7 +142,7 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
     };
 
     const encryptedMetadata = encodeBase64(encrypt(sessionDataKey, 'dataKey', metadata));
-    const boxed = libsodiumEncryptForPublicKey(sessionDataKey, publicKey);
+    const boxed = sealBoxBundle({ plaintext: sessionDataKey, recipientPublicKey: publicKey, randomBytes: getRandomBytes });
     const dataEncryptionKeyBundle = new Uint8Array(boxed.length + 1);
     dataEncryptionKeyBundle[0] = 0;
     dataEncryptionKeyBundle.set(boxed, 1);
@@ -187,7 +189,7 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
     const installedPredecessorKey = deriveAccountMachineKeyFromRecoverySecret(secret);
     const publicKey = kind === 'non-rotated requester'
       ? nacl.box.keyPair.fromSecretKey(secret).publicKey
-      : libsodiumPublicKeyFromSecretKey(kind === 'recovery' || initiallyEnrolledOwner ? installedPredecessorKey : secret);
+      : deriveBoxPublicKeyFromSeed(kind === 'recovery' || initiallyEnrolledOwner ? installedPredecessorKey : secret);
     const usesPredecessorMetadata = kind === 'non-rotated requester' || initiallyEnrolledOwner;
     const unrotatedRequester = kind === 'non-rotated requester' || kind === 'non-rotated requester with current metadata';
     const requester = kind === 'rotated requester' || unrotatedRequester;
@@ -292,7 +294,7 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
       const secret = new Uint8Array(32).fill(fill);
       const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
       const contentRoot = deriveAccountContentRootV2(secret);
-      return { contentRoot, machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey),
+      return { contentRoot, machineKey, publicKey: deriveBoxPublicKeyFromSeed(machineKey),
         token: terminalToken(accountId),
         enrollment: await createFirstAccountPqEnrollmentFromRecoverySecretV1({
           homeId: SESSION_BIRTH_HOME_ID, accountId, recoverySecret: secret, randomBytes: nacl.randomBytes,
@@ -409,7 +411,7 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
       const enrollment = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
         homeId: SESSION_BIRTH_HOME_ID, accountId, recoverySecret: secret, randomBytes: nacl.randomBytes,
       });
-      const publicKey = libsodiumPublicKeyFromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret));
+      const publicKey = deriveBoxPublicKeyFromSeed(deriveAccountMachineKeyFromRecoverySecret(secret));
       const older = { mode: 'e2ee' as const, version: 1, signingKeyFingerprint: 'signing',
         contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey), updatedAt: 1, settingsVersion: 0,
         accountScopedWriteV2At: null,
@@ -506,14 +508,15 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
       { creator: 'daemon', answer: 'plain' }, { creator: 'tagged', answer: 'plain' },
     ] as const)('sends nothing more when the Home then names no newer format ($creator, $answer)', async ({ creator, answer }) => {
       const home = await startEnrollingHome(answer);
-      await expect(creators[creator](home)).rejects.toMatchObject({ code: refusal.code });
+      const code = answer === 'plain' ? ACCOUNT_MODE_DOWNGRADE_UNVERIFIED : refusal.code;
+      await expect(creators[creator](home)).rejects.toMatchObject({ code });
       expect(home.births.map(readKeyFormat)).toEqual([ENCRYPTED_DATA_KEY_LEGACY_TAG]);
     });
   });
 
   it.each(['AAECAw==', '', 123])('throws when a present server envelope is unusable (%j), even when Account fallback could decrypt the metadata', async (invalidEnvelope) => {
     const machineSeed = new Uint8Array(32).fill(11);
-    const publicKey = libsodiumPublicKeyFromSecretKey(machineSeed);
+    const publicKey = deriveBoxPublicKeyFromSeed(machineSeed);
 
     const credential = {
       token: 'token-test',

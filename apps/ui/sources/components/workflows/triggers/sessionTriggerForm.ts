@@ -13,8 +13,9 @@ import {
     type AutomationSessionLifecyclePolicy,
     type AutomationSessionLifecycleSubjectV1,
 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
-import { projectFollowEventConditionPickerV1, type AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
-import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectFollowEventConditionPickerV1, resolveDefaultAutomationOverlapPolicyV1, type AutomationOverlapPolicyV1, type AutomationScheduleTriggerInput, type AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { resolveAutomationScheduleOccurrenceTimezone } from '@happier-dev/protocol/automations/automationSchedule';
+import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { TriggerTargetV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import type { WorkflowBlock, WorkflowDefinitionV1, WorkflowSessionAuthoringSelection } from '@happier-dev/protocol/workflows/workflowV1';
 import type { AutomationRunLifecycleTrigger } from '@happier-dev/protocol/automations/automationRunLifecycle';
@@ -25,10 +26,12 @@ import { readSessionAttentionKindFilter, readSessionLifecycleKind, SESSION_ATTEN
     type SessionNumericThresholdField, type TriggerSummarySource } from './formatTriggerSummary';
 import { buildSimpleScheduleCron, parseSimpleSchedule, resolveOnceSchedule, type OnceScheduleDraft, type SimpleSchedule, type TriggerIntervalUnit } from './triggerSchedule';
 import { toHappierLocalDateTimeDraft } from '@happier-dev/plugin-ui/presentation';
+import type { PluginEventAutomationFilterClauseDraft } from '@/components/automations/editor/pluginEventAutomationFilterBuilder';
+import { readDeviceTimeZone } from '@/utils/datetime/cachedIntlFormatters';
 import { withWorkflowAuthoringEngineFields } from '@/sync/domains/workflows/workflowAuthoringEngineSelection';
 import { projectWorkflowRunInputFields, buildWorkflowRunStartInputs, type WorkflowRunInputFieldState } from '@/sync/domains/workflows/workflowAuthoring';
 
-export { readSessionAttentionKindFilter };
+export { readDeviceTimeZone, readSessionAttentionKindFilter };
 export { readSessionNumericThresholdFilter, type SessionNumericThresholdField } from './formatTriggerSummary';
 
 /**
@@ -61,28 +64,37 @@ export type SessionLifecycleWhen = {
         filter?: AutomationEventFilterV1;
         /** An unfinished editor operand must never become an unfiltered saved habit. */
         filterInvalid?: true;
+        /** Unfinished clauses stay in the editable When until the filter is complete. */
+        filterDraft?: readonly PluginEventAutomationFilterClauseDraft[];
         /** Keep a saved subset until the person chooses a different Event group. */
         events?: readonly AutomationSessionLifecycleEvent[];
+        /** A saved current-turn policy stays bound to its original turn. */
+        sourceTurnId?: string;
         nextTimeOnly?: true;
         /** Retained until the person deliberately chooses a different firing policy. */
         policy?: Extract<AutomationSessionLifecyclePolicy, { kind: 'nextMatches' }>;
         /** Invalid or unfinished count text stays in the editable When, outside the saved definition. */
         policyCountDraft?: string;
-    }> & (Kind extends 'turnEnds' ? Readonly<{ sourceTurnId?: string }> : object);
+    }>;
 }[keyof typeof AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1];
 
-type PluginEventSourceStatus = Extract<WorkflowTriggerSetV1['triggers'][number], { kind: 'pluginEvent' }>['sourceStatus'];
+type SavedPluginEventTrigger = Extract<WorkflowTriggerSetV1['triggers'][number], { kind: 'pluginEvent' }>;
 
 export type TriggerWhenValue =
     | AutomationRunLifecycleTrigger
     | AutomationActionTrigger
     | Readonly<{ kind: 'pluginEvent'; value: PluginEventTriggerInput | null; eventRef?: Readonly<{ pluginId: string; localId: string }>;
         observationOnly?: Readonly<{ kind: 'observationOnly' }>; payloadSchema?: PluginJsonSchemaV2 | null;
-        sourceStatus?: PluginEventSourceStatus }>
+        sourceSetupRequired?: SavedPluginEventTrigger['sourceSetupRequired'];
+        sourceStatus?: SavedPluginEventTrigger['sourceStatus'];
+        /** The Machine a saved source is watched from; a new one names its own in `value`. */
+        watcherMachineId?: string }>
     | SessionLifecycleWhen
     /** A simple schedule, a raw cron, an interval, or one absolute occurrence. */
     | Readonly<{ kind: 'schedule'; schedule: SimpleSchedule | null; expression: string; everyMs?: number; timezone: string | null;
-        intervalUnit?: TriggerIntervalUnit; once?: OnceScheduleDraft }>
+        intervalUnit?: TriggerIntervalUnit; once?: OnceScheduleDraft;
+        /** What the saved schedule does with a date that comes while an earlier one waits; choosing another Repeat lets it go. */
+        overlapPolicy?: AutomationOverlapPolicyV1 }>
     | Readonly<{ kind: 'prComment' | 'ciFailed'; pullRequest: Readonly<{ repository: string; number: number }> | null;
         deadline?: Extract<AutomationTriggerDefinitionInput, { kind: 'prComment' | 'ciFailed' }>['deadline'];
         /** Chosen here: null is the person's own approval settings; absent means nothing was chosen. */
@@ -168,8 +180,8 @@ export type TriggerThenValue =
         /** Keep retained settings that the compact prompt and Agent controls do not edit. */
         sourceDefinition?: WorkflowDefinitionV1 }>
     /** One Action step with literal field values, its fields drawn from the Action's own input hints. */
-    | Readonly<{ kind: 'doAction'; actionId: string | null; input: Readonly<Record<string, unknown>> }>
-    | Readonly<{ kind: 'notifyMe'; message: string; title: string; channels: readonly NotificationSendTo[] }>
+    | Readonly<{ kind: 'doAction'; actionId: string | null; input: Readonly<Record<string, unknown>>; stepId?: string }>
+    | Readonly<{ kind: 'notifyMe'; message: string; title: string; channels: readonly NotificationSendTo[]; stepId?: string }>
     | Readonly<{ kind: 'runWorkflow'; ref: string | null; inputs: Readonly<Record<string, JsonValue>> }>
     /** Steps this popover does not author (several steps, an Action step): kept exactly as they are. */
     | Readonly<{ kind: 'kept'; target: TriggerTargetV1; inputs: Readonly<Record<string, JsonValue>> }>;
@@ -187,15 +199,24 @@ export type TriggerFormValue = ExecutableTriggerFormValue | ObservationOnlyTrigg
 
 /** Trigger input presentation delegates ordinary fields to the shared authoring owner. */
 export function projectSessionTriggerWorkflowInputFields(
-    params: Parameters<typeof projectWorkflowRunInputFields>[0] & Readonly<{ when: TriggerWhenValue; manual?: boolean }>,
+    params: Omit<Parameters<typeof projectWorkflowRunInputFields>[0], 'admittedScheduleTimezone'> & Readonly<{
+        when?: TriggerWhenValue;
+        schedules?: readonly AutomationScheduleTriggerInput['schedule'][];
+        manual?: boolean;
+    }>,
 ): readonly WorkflowRunInputFieldState[] {
-    const inputs = (params.when.kind === 'prComment' || params.when.kind === 'ciFailed') && params.when.deadline === undefined
+    const { when } = params;
+    const inputs = (when?.kind === 'prComment' || when?.kind === 'ciFailed') && when.deadline === undefined
         ? params.inputs.filter(input => input.name !== 'prUpdate' || input.valueType !== 'json')
         : params.inputs;
     // The admitted lifecycle occurrence supplies its own Session. Keep an
     // explicit value, but do not turn the editor's context into a saved input.
-    const deferOriginSessionDefault = params.deferOriginSessionDefault || (!params.manual && isSessionLifecycleWhen(params.when));
-    return projectWorkflowRunInputFields({ ...params, inputs, deferOriginSessionDefault,
+    const deferOriginSessionDefault = params.deferOriginSessionDefault || (!params.manual && when !== undefined && isSessionLifecycleWhen(when));
+    const zones = params.manual ? undefined : params.schedules?.map(schedule =>
+        resolveAutomationScheduleOccurrenceTimezone(schedule.kind, 'timezone' in schedule ? schedule.timezone : null));
+    // A shared input can stay blank only if every schedule can provide it. A zoneless schedule needs the Workflow fallback.
+    const admittedScheduleTimezone = zones?.includes(null) ? null : zones?.[0];
+    return projectWorkflowRunInputFields({ ...params, inputs, deferOriginSessionDefault, admittedScheduleTimezone,
         originSession: deferOriginSessionDefault ? undefined : params.originSession });
 }
 
@@ -237,15 +258,6 @@ export function matchesSessionLifecycleEvents(
     const actual = new Set(events);
     const expected = LIFECYCLE_EVENTS[kind];
     return actual.size === expected.length && expected.every(event => actual.has(event));
-}
-
-/** The device's own zone, which a new schedule is written in (07 S4 "At", its description). */
-export function readDeviceTimeZone(): string | null {
-    try {
-        return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
-    } catch {
-        return null;
-    }
 }
 
 export function createDefaultWhen(
@@ -291,6 +303,11 @@ export function createDefaultThen(kind: TriggerThenKind): TriggerThenValue {
     }
 }
 
+/** A written definition names its overlap only where it isn't what the Home does anyway. */
+export function authoredScheduleOverlap(policy: AutomationOverlapPolicyV1 | undefined): Readonly<{ overlapPolicy?: AutomationOverlapPolicyV1 }> {
+    return policy === undefined || policy === resolveDefaultAutomationOverlapPolicyV1('schedule') ? {} : { overlapPolicy: policy };
+}
+
 /** The trigger definition for a When, or null while it is not complete (a schedule without a valid cron). */
 export function buildTriggerDefinition(params: Readonly<{
     when: TriggerWhenValue;
@@ -308,11 +325,14 @@ export function buildTriggerDefinition(params: Readonly<{
             return scheduledAt === null ? null : { kind: 'schedule', enabled, schedule: { kind: 'once', scheduledAt } };
         }
         if (when.schedule === null && when.everyMs !== undefined) {
-            return { kind: 'schedule', enabled, schedule: { kind: 'interval', scheduleExpr: null, everyMs: when.everyMs, timezone: when.timezone } };
+            return { kind: 'schedule', enabled, schedule: { kind: 'interval', scheduleExpr: null, everyMs: when.everyMs, timezone: when.timezone },
+                ...authoredScheduleOverlap(when.overlapPolicy) };
         }
         const expression = when.schedule ? buildSimpleScheduleCron(when.schedule) : when.expression.trim();
         if (expression.length === 0) return null;
-        return { kind: 'schedule', enabled, schedule: { kind: 'cron', scheduleExpr: expression, everyMs: null, timezone: when.timezone } };
+        return { kind: 'schedule', enabled, schedule: { kind: 'cron', scheduleExpr: expression, everyMs: null, timezone: when.timezone },
+            // Every month's date counts, also those that came while the computer was off.
+            ...authoredScheduleOverlap(when.overlapPolicy ?? (when.schedule?.repeat === 'monthlyWeekday' ? 'queue_all' : undefined)) };
     }
     if ('pullRequest' in when) {
         return params.sessionId === null || when.pullRequest === null ? null : { kind: when.kind, enabled, pullRequest: when.pullRequest,
@@ -320,14 +340,14 @@ export function buildTriggerDefinition(params: Readonly<{
             ...(when.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: when.defaultApprovalProfileId }) };
     }
     if (when.filterInvalid || when.policyCountDraft !== undefined || (enabled && !isSessionLifecycleFilterComplete(when))) return null;
-    if (when.kind === 'turnEnds' && when.sourceTurnId !== undefined && when.subject?.kind !== 'session') return null;
+    if (when.sourceTurnId !== undefined && when.subject?.kind !== 'session') return null;
     return {
         kind: 'sessionLifecycle',
         enabled,
         ...(when.subject === undefined ? {} : { subject: when.subject }),
         ...(when.filter === undefined ? {} : { filter: when.filter }),
         events: [...(when.events ?? LIFECYCLE_EVENTS[when.kind])],
-        policy: when.kind === 'turnEnds' && when.sourceTurnId !== undefined
+        policy: when.sourceTurnId !== undefined
             ? { kind: 'currentTurn', sourceTurnId: when.sourceTurnId }
             : when.policy ?? (when.nextTimeOnly ? { kind: 'firstMatch' } : { kind: 'everyMatch' }),
     };
@@ -362,7 +382,7 @@ export function buildInitialTriggerDefinition(params: Readonly<{
             ...(when.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: when.defaultApprovalProfileId }) };
     }
     if (when.filterInvalid || when.policyCountDraft !== undefined || (enabled && !isSessionLifecycleFilterComplete(when))) return null;
-    if (when.kind === 'turnEnds' && when.sourceTurnId !== undefined) return null;
+    if (when.sourceTurnId !== undefined) return null;
     return SessionInitialTriggerDefinitionV1Schema.parse({
         kind: 'sessionLifecycle', enabled, events: [...(when.events ?? LIFECYCLE_EVENTS[when.kind])],
         ...(when.filter === undefined ? {} : { filter: when.filter }),
@@ -433,7 +453,7 @@ export function buildTriggerTarget(then: TriggerThenValue, scope: 'session' | 'a
             const input = Object.fromEntries(Object.entries(then.input)
                 .filter(([, value]) => value !== undefined && value !== '')
                 .map(([key, value]) => [key, { kind: 'literal', value }]));
-            const definition = normalizeInline({ version: 1, blocks: [{ kind: 'action', id: 'action', actionId: then.actionId, input }] });
+            const definition = normalizeInline({ version: 1, blocks: [{ kind: 'action', id: then.stepId ?? 'action', actionId: then.actionId, input }] });
             return definition === null ? null : { kind: 'inline', definition };
         }
         case 'notifyMe': {
@@ -444,7 +464,7 @@ export function buildTriggerTarget(then: TriggerThenValue, scope: 'session' | 'a
                 version: 1,
                 blocks: [{
                     kind: 'action',
-                    id: 'notify',
+                    id: then.stepId ?? 'notify',
                     actionId: NOTIFY_ME_ACTION_ID,
                     input: {
                         message: { kind: 'literal', value: message },
@@ -516,24 +536,29 @@ export function readTriggerThen(
     if (only?.kind === 'action' && only.actionId === NOTIFY_ME_ACTION_ID) {
         const message = readLiteralString(only.input['message']);
         if (message !== null) {
-            return {
+            const compact: TriggerThenValue = {
                 kind: 'notifyMe',
+                ...(only.id === 'notify' ? {} : { stepId: only.id }),
                 message,
                 title: readLiteralString(only.input['title']) ?? '',
                 channels: readNotificationSendTo(Object.fromEntries(Object.entries(only.input)
                     .flatMap(([key, binding]) => binding.kind === 'literal' ? [[key, binding.value]] : []))),
             };
+            if (sameStrictJsonValue(buildTriggerTarget(compact, 'account'), target)) return compact;
         }
+        return { kind: 'kept', target, inputs };
     }
     if (only?.kind === 'action') {
         const entries = Object.entries(only.input);
-        // Only literal values are this popover's to edit; a step bound to anything else is kept.
+        // Only literal values are this popover's to edit. A step with more (another binding, a condition) is kept.
         if (entries.every(([, binding]) => binding.kind === 'literal')) {
-            return {
+            const compact: TriggerThenValue = {
                 kind: 'doAction',
+                ...(only.id === 'action' ? {} : { stepId: only.id }),
                 actionId: only.actionId,
                 input: Object.fromEntries(entries.map(([key, binding]) => [key, binding.kind === 'literal' ? binding.value : undefined])),
             };
+            if (sameStrictJsonValue(buildTriggerTarget(compact, 'account'), target)) return compact;
         }
     }
     return { kind: 'kept', target, inputs };
@@ -564,7 +589,10 @@ export function readTriggerWhen(
     observationOnly?: Readonly<{ kind: 'observationOnly' }>,
 ): TriggerWhenValue | null {
     if (trigger.kind === 'pluginEvent') return { kind: 'pluginEvent', value: null, eventRef: trigger.eventRef,
+        ...('sourceSetupRequired' in trigger && trigger.sourceSetupRequired ? { sourceSetupRequired: trigger.sourceSetupRequired } : {}),
         ...('sourceStatus' in trigger && trigger.sourceStatus ? { sourceStatus: trigger.sourceStatus } : {}),
+        ...('observation' in trigger && trigger.observation.kind !== 'durablePush' && trigger.observation.watcher
+            ? { watcherMachineId: trigger.observation.watcher.machineId } : {}),
         ...(observationOnly ? { observationOnly } : {}) };
     if (trigger.kind === 'prComment' || trigger.kind === 'ciFailed') {
         const deadline = 'watch' in trigger ? trigger.watch?.deadline
@@ -573,7 +601,8 @@ export function readTriggerWhen(
             ...(deadline === undefined ? {} : { deadline }),
             ...(trigger.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: trigger.defaultApprovalProfileId }) };
     }
-    if (trigger.kind === 'schedule') return readScheduleWhen(trigger.schedule);
+    if (trigger.kind === 'schedule') return { ...readScheduleWhen(trigger.schedule),
+        ...(trigger.overlapPolicy === undefined ? {} : { overlapPolicy: trigger.overlapPolicy }) };
     if (trigger.kind === 'runLifecycle') return { kind: 'runLifecycle', source: trigger.source, condition: trigger.condition };
     if (trigger.kind === 'action' && !('consentFor' in trigger)) {
         // Home derives reach on admission. The editor compares only the authored definition.
@@ -588,8 +617,7 @@ export function readTriggerWhen(
             ...(trigger.filter === undefined ? {} : { filter: trigger.filter }),
         };
         const retained = matchesSessionLifecycleEvents(trigger.events, kind) ? source : { ...source, events: trigger.events };
-        // A trigger bound to one turn stays bound when edited.
-        return kind === 'turnEnds' && trigger.policy.kind === 'currentTurn'
+        return trigger.policy.kind === 'currentTurn'
             ? { kind, ...retained, sourceTurnId: trigger.policy.sourceTurnId }
             : trigger.policy.kind === 'firstMatch' ? { kind, ...retained, nextTimeOnly: true }
                 : trigger.policy.kind === 'nextMatches' ? { kind, ...retained, policy: trigger.policy } : { kind, ...retained };

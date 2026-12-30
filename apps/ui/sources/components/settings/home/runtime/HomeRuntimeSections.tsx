@@ -235,7 +235,7 @@ type HomeRestartNowBannerProps = Readonly<{
      * Discard (§3.14 r3): offered beside Restart now, or as the banner's own action when this device
      * cannot restart the runtime. Owners only.
      */
-    discard?: Readonly<{ onPress: () => void; loading: boolean }>;
+    discard?: Readonly<{ onPress: () => void; loading: boolean; disabled?: boolean }>;
     onRestarted?: (reason?: HomeSettingsRefreshReason) => void | Promise<void>;
 }>;
 
@@ -264,7 +264,7 @@ function HomeRestartNowBannerContent(props: HomeRestartNowBannerProps & Readonly
             testID: 'home-runtime-pending-restart.discard',
             onPress: discard.onPress,
             loading: discard.loading,
-            disabled: restarting || !context.mutationsAvailable,
+            disabled: restarting || !context.mutationsAvailable || discard.disabled,
         }
         : null;
     // Restart now is the banner's action with Discard beside it (lab `hcSignin-RS`); a device that

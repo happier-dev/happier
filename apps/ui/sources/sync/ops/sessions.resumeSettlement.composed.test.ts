@@ -39,6 +39,61 @@ describe('Resume settlement through the real Action executor and Home transport'
             || request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE);
     }
 
+    it('clears Resuming for the signed-out Home while its Resume reply is pending', async () => {
+        const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { createDefaultActionExecutor } = await import('./actions/defaultActionExecutor');
+        const syncBridge = await loadSyncSingletonForTests();
+        const dispatched = Promise.withResolvers<void>();
+        const acknowledged = Promise.withResolvers<void>();
+        try {
+            const otherHome = await boundary.addHome('https://resume-other.example.test', 'resume-other-account');
+            const machine = machineFixtures.createHydratedPlainMachineFixture({ id: 'machine-1', accountId: home.accountId,
+                machine: { activeAt: Date.now(), managedMachineRef: null } });
+            await publishMachineInventoryForTest({ serverId: home.id, accountId: home.accountId }, [machine]);
+            const sessionId = 'c123456789012345678901234';
+            const otherSessionId = 'c234567890123456789012345';
+            storage.setState({ sessions: {
+                [sessionId]: fixtures.createSessionFixture({ id: sessionId, serverId: home.id, active: false,
+                    metadata: metadata.MetadataSchema.parse({ path: '/tmp', host: 'host.local', machineId: machine.id,
+                        runtimeDescriptorV1: { v: 1, agentId: DEFAULT_AGENT_ID, agent: {} } }) }),
+                [otherSessionId]: fixtures.createSessionFixture({ id: otherSessionId, serverId: otherHome.id, active: false }),
+            } });
+            boundary.setRpcAckResponder(async request => {
+                if (request.method !== RPC_METHODS.SPAWN_HAPPY_SESSION
+                    && request.method !== RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE) {
+                    return { ok: false, error: 'Not available', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
+                }
+                dispatched.resolve();
+                await acknowledged.promise;
+                return { ok: true, result: { type: 'success', sessionId } };
+            });
+
+            // Compose the same optimistic Session presentation that the button sets
+            // before loading the Action, with the real Action and Home credential owners.
+            storage.getState().markSessionResuming(sessionId);
+            storage.getState().markSessionResuming(otherSessionId);
+            const execution = createDefaultActionExecutor().execute('session.open', { sessionId, serverId: home.id, intent: 'resume' }, {
+                serverId: home.id, surface: 'ui', authority: 'present_user', bypassApprovals: true,
+            });
+            void execution.catch(dispatched.reject);
+            try {
+                await Promise.race([
+                    dispatched.promise,
+                    execution.then(result => { throw new Error(`Resume settled before its Home request: ${JSON.stringify(result)}`); }),
+                ]);
+                expect(storage.getState().sessions[sessionId]?.resumingAt).toEqual(expect.any(Number));
+                expect(await TokenStorage.invalidateCredentialsTokenForServerUrl(home.serverUrl, home.token, { serverId: home.id })).toBe(true);
+                expect(storage.getState().sessions[sessionId]?.resumingAt).toBeNull();
+                expect(storage.getState().sessions[otherSessionId]?.resumingAt).toEqual(expect.any(Number));
+            } finally {
+                acknowledged.resolve();
+                await execution.catch(() => undefined);
+            }
+        } finally { syncBridge.dispose(); }
+    });
+
     it.each(['acknowledged', 'refused', 'retained-refusal', 'cancelled-before-admission', 'open-before-navigation', 'caller-retired-before-ack'] as const)(
         'keeps the %s Resume result across caller cancellation through the real Action executor', async disposition => {
         const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');

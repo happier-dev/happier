@@ -15,13 +15,14 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { accessProviderRefsEqualV1, type AccessProviderMembershipFactsV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import { MachineRecipeSelectionV1Schema, type MachineRecipeStepV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
+import { selectPublicSshEndpointsV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
 import { machineSetupRecipeInputsAcceptedV1 } from '@happier-dev/protocol/machines/setup/machineSetupPreparationV1';
-import { buildMachineReachabilityConfigureInput, MachineReachabilityConfigureFailureDetailsV1Schema, MachineReachabilityPlanV1Schema, type MachineReachabilityChangeV1, type MachineReachabilityInspectInputV1, type MachineReachabilityConfigureInputV1, type MachineReachabilityConfigureResultV1, type MachineReachabilityPlanBasisV1, type MachineReachabilityPlanV1 } from '@happier-dev/protocol/machines/reachability/actionsV1';
+import { buildMachineReachabilityConfigureInput, MACHINE_REACHABILITY_PUBLICATION_UNAVAILABLE, MachineReachabilityConfigureFailureDetailsV1Schema, MachineReachabilityPlanV1Schema, type MachineReachabilityChangeV1, type MachineReachabilityInspectInputV1, type MachineReachabilityConfigureInputV1, type MachineReachabilityConfigureResultV1, type MachineReachabilityPlanBasisV1, type MachineReachabilityPlanV1 } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import type { MachineReachabilityObservationV1 } from '@happier-dev/protocol/machines/reachability/machineReachabilityPostureV1';
 import { captureNativeCaddyFirewallScope, checkMachineSetupEffectPlan, createMachineSetupEffectPlan, createMachineSetupNativeBackend, findMachineSetupBlockingObservationV1,
-  type MachineSetupNativeCommand, type MachineSetupNativeCommandResult } from '@happier-dev/cli-common/machineSetup';
+  materializeMachineFirewallTransitionV1, type MachineSetupNativeCommand, type MachineSetupNativeCommandResult } from '@happier-dev/cli-common/machineSetup';
 import type { ApiMachineClient } from '@/api/apiMachine';
-import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { isHostAgentIsolationPolicyUnread, type HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readAgentIsolationNativeIdentity } from '@/daemon/agentIsolation/agentIsolationNativeIdentity';
 import { machineNativeEffectAdmission, MachineNativeEffectAdmissionError } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { readNativeDockerEffectEngines } from '@/daemon/local/services/launch/nativeComposeEngine';
@@ -103,15 +104,21 @@ function providerHost(deps: MachineReachabilityHostDependencies, actionId: strin
 }
 
 async function readCredentialPreparation(deps: MachineReachabilityHostDependencies) {
-  const isolation = deps.agentIsolation.read();
-  if (!isolation?.enabled || isolation.status.kind !== 'effective') return refuse('agent_isolation_unavailable');
+  const readIsolationEnabled = () => {
+    const snapshot = deps.agentIsolation.read();
+    if (!snapshot || isHostAgentIsolationPolicyUnread(snapshot)
+      || (snapshot.enabled && snapshot.status.kind !== 'effective')) return refuse('agent_isolation_unavailable');
+    return snapshot.enabled;
+  };
+  const isolationEnabled = readIsolationEnabled();
   const observation = await deps.elevation.observe();
-  const identity = await readAgentIsolationNativeIdentity(deps.context.signal, undefined, observation.daemonPrimaryGroup ?? undefined);
-  if (!observation.daemonUsername || observation.daemonUid === null || !observation.daemonPrimaryGroup
-    || identity.agentUid === observation.daemonUid || !identity.groups
-    || identity.groups.agentGroupIds.includes(identity.groups.daemonGroupId)) return refuse('agent_isolation_unavailable');
-  const stillIsolated = deps.agentIsolation.read();
-  if (!stillIsolated?.enabled || stillIsolated.status.kind !== 'effective') return refuse('agent_isolation_unavailable');
+  if (isolationEnabled) {
+    const identity = await readAgentIsolationNativeIdentity(deps.context.signal, undefined, observation.daemonPrimaryGroup ?? undefined);
+    if (!observation.daemonUsername || observation.daemonUid === null || !observation.daemonPrimaryGroup
+      || identity.agentUid === observation.daemonUid || !identity.groups
+      || identity.groups.agentGroupIds.includes(identity.groups.daemonGroupId)) return refuse('agent_isolation_unavailable');
+  }
+  if (readIsolationEnabled() !== isolationEnabled) return refuse('agent_isolation_unavailable');
   const review: NonNullable<MachineReachabilityPlanBasisV1['credentialFileReview']> = {
     purpose: 'network.join', path: credentialFilePath(deps.target.installationId),
     owner: 'root', group: 'root', mode: 0o600, ownerUid: 0, groupGid: 0,
@@ -301,7 +308,8 @@ async function prepare(input: MachineReachabilityInspectInputV1 | MachineReachab
     && sameStrictJsonValue(change.posture, readObservedInitialPosture(reviewedNative));
   const reviewFirewall = change?.kind === 'posture'
     && (sshChanged || change.posture.management.publicSsh.kind === 'closed' && !settingsOnlyFirstSave);
-  if (inspectCurrentPosture && !reviewCurrentPosture || unchangedFirstSave) {
+  const inspectPrivateNetwork = actionId === 'machines.reachability.inspect' && change?.kind === 'privateNetwork';
+  if ((inspectCurrentPosture || inspectPrivateNetwork) && !reviewCurrentPosture || unchangedFirstSave) {
     const published = deps.readPublishedReachability?.();
     const publishedNative = published?.nativeFirewall;
     if (unchangedFirstSave) {
@@ -346,8 +354,7 @@ async function prepare(input: MachineReachabilityInspectInputV1 | MachineReachab
         env: Object.fromEntries(Object.entries(deps.nativeEffects.hostEnvironment ?? process.env)
           .filter((entry): entry is [string, string] => typeof entry[1] === 'string')), signal: deps.context.signal })).dockerEngineIds].sort();
     }
-    const publicSsh = facts.status === 'unavailable' ? 'unknown' : facts.retainedSshEndpoints.some(endpoint =>
-      facts.externalInterfaces.includes(endpoint.interfaceName) && endpoint.sourceCidrs.length > 0) ? 'open' : 'closed';
+    const publicSsh = facts.status === 'unavailable' ? 'unknown' : selectPublicSshEndpointsV1(facts).length > 0 ? 'open' : 'closed';
     observation = { ...observation, nativeFirewall: facts,
       management: { ...observation.management, publicSsh } };
     if (initialPostureReview) {
@@ -375,8 +382,14 @@ async function prepare(input: MachineReachabilityInspectInputV1 | MachineReachab
         const { caddy: _caddy, ...sshFacts } = facts;
         nativeFirewall = sshFacts;
       }
-      if (needsTransition) firewallTransition = { setupRevision: setup.policy.revision, dockerEngineIds,
-        intent: { v: 1, kind: 'retainSsh', caddy: bindings, publicSsh: change.posture.management.publicSsh } };
+      if (needsTransition) {
+        const intent = { v: 1, kind: 'retainSsh', caddy: bindings, publicSsh: change.posture.management.publicSsh } as const;
+        const materialized = materializeMachineFirewallTransitionV1(intent, facts);
+        if (materialized.status === 'review_required' && materialized.reason === 'ssh_open_port_conflict') {
+          return refuse(materialized.reason);
+        }
+        firewallTransition = { setupRevision: setup.policy.revision, dockerEngineIds, intent };
+      }
     }
   }
   const plannedChange = change ?? observedInitialChange;
@@ -531,6 +544,7 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
       return refuse(result.status === 'conflict' ? 'plan_changed' : 'machine_metadata_unavailable');
     };
     let status: MachineReachabilityConfigureResultV1['status'] = 'applied';
+    let confirmedMembership = false;
     let verifiedPublicSsh: 'closed' | undefined;
     let firewallRecovery: MachineFirewallRecoveryV1 | undefined;
     let failureCode: string | undefined;
@@ -708,7 +722,8 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
                 { ...deps.elevation, verifyCurrent: credentialCurrent });
             });
             if (installed.outcome !== 'applied') {
-              if (installed.outcome === 'not_applied' || installed.outcome === 'needs_attendance') {
+              if (installed.outcome === 'needs_attendance'
+                || installed.outcome === 'not_applied' && installed.failure?.phase !== 'apply') {
                 anyNativeEffectPossible = previouslyAttempted;
                 roleMayHaveChangedMembership = false;
               }
@@ -737,6 +752,9 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
               steps: [file], signal: deps.context.signal }, elevation);
             if (stagingCheck.outcome !== 'checked') return refuseMembershipElevation(stagingCheck);
             const staged = stagingCheck.plan;
+            if (staged.nativeFacts.some(fact => fact.status === 'unavailable' && fact.reason === 'required_fact_unavailable')) {
+              return refuse('credential_unavailable');
+            }
             if (staged.nativeFacts.some(fact => fact.facts.present === true && fact.status !== 'satisfied')) return refuse('foreign_effect_conflict');
             const fileAlreadyPresent = staged.nativeFacts.some(fact => fact.facts.present === true);
             let fileMayExist = fileAlreadyPresent;
@@ -755,7 +773,8 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
                   effect: { kind: 'setupOperation', plans } }, elevation);
               });
               if (installed.outcome !== 'applied') {
-                if (installed.outcome === 'not_applied' || installed.outcome === 'needs_attendance') {
+                if (installed.outcome === 'needs_attendance'
+                  || installed.outcome === 'not_applied' && installed.failure?.phase !== 'apply') {
                   anyNativeEffectPossible = previouslyAttempted;
                   roleMayHaveChangedMembership = false;
                   fileMayExist = fileAlreadyPresent;
@@ -783,7 +802,6 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
                 } catch { /* Unconfirmed cleanup is reported alongside the Join result. */ }
               }
             }
-            if (!cleanupConfirmed) return refuse('recoveryRequired');
           });
           }
         } else {
@@ -806,10 +824,11 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
         await settleTailnetReconnect().catch(() => undefined);
         metadataPort = tailnetReconnect?.port ?? metadataPort;
         const observed = await observeMachineReachability({ state: currentState, providers,
-          additionalSelection: change.selection, isCurrent: current });
+          additionalSelection: change.selection, isCurrent: current, retainUnrelatedFailures: true });
         const network = observed.privateNetworks.find(network => accessProviderRefsEqualV1(network.provider, change.selection.provider));
         const expectedMembership = change.intent === 'join' ? 'ready' : isBuiltinTailscale ? 'needsAuth' : 'stopped';
         if (network?.state !== expectedMembership) return refuse('outcome_unknown');
+        confirmedMembership = true;
         if (change.intent === 'leave' && prepared.removeSavedSelection) await write(change);
       }
     } catch (error) {
@@ -819,7 +838,7 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
       const definiteRefusal = error instanceof NativeRoleFailure ? error.refused
         : !roleMayHaveChangedMembership && (!anyNativeEffectPossible || setupApplied);
       if (!metadataOutcomeUnknown && cleanupConfirmed && definiteRefusal
-        && (anyNativeEffectPossible || await restorePriorSelection())) {
+        && await restorePriorSelection()) {
         let details = error && typeof error === 'object' && 'details' in error ? error.details : undefined;
         if (setupApplied) {
           const setup = { setupOutcome: 'applied' as const };
@@ -831,14 +850,16 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
           ...(details === undefined ? {} : { details }) };
       } else {
         status = 'outcome_unknown';
-        if (cleanupConfirmed && (selectionRecordWritten && !anyNativeEffectPossible || metadataOutcomeUnknown)) failureCode = 'recoveryRequired';
+        if (cleanupConfirmed && (selectionRecordWritten && (!anyNativeEffectPossible || definiteRefusal) || metadataOutcomeUnknown)) {
+          failureCode = 'recoveryRequired';
+        }
         // Loss of native confirmation can precede Home's one reconnect. Preserve
         // the native cause and give the observation a chance to reach Home.
         await settleTailnetReconnect().catch(() => undefined);
       }
     }
     const observed = await observeMachineReachability({ state: currentState, providers,
-      isCurrent: deps.isCurrent }).catch(error => {
+      isCurrent: deps.isCurrent, ...(confirmedMembership ? { retainUnrelatedFailures: true } : {}) }).catch(error => {
         if (isPluginError(error) && error.code === 'plugin_exec_termination_incomplete') {
           machineNativeEffectAdmission.markUnsettled(native);
           if (!knownFailure) {
@@ -854,13 +875,13 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
           sourceRanges: [], magicDnsEnabled: null, state: 'unknown' as const })),
       };
     });
-    let observation: MachineReachabilityObservationV1 = observed;
     const settled = verifiedPublicSsh
       ? { ...observed, management: { ...observed.management, publicSsh: verifiedPublicSsh } }
       : plan.basis.nativeFirewall && !plan.basis.firewallTransition
         ? { ...observed, nativeFirewall: prepared.observation.nativeFirewall,
           management: { ...observed.management, publicSsh: prepared.observation.management.publicSsh } }
         : observed;
+    let observation = settled;
     try {
       observation = await deps.publish(settled).catch(async (error: unknown) => {
         // The changed membership can take the Home connection with it only now; the same observation goes out once more.
@@ -869,11 +890,12 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
       });
     } catch (error) {
       if (knownFailure) return knownFailure;
-      // An admitted Join or Leave can move Home's route. Keep its native
-      // observation and any file recovery in the unknown receipt when publication fails.
-      if (cleanupConfirmed && (!roleMayHaveChangedMembership || status !== 'outcome_unknown')) {
+      // Publishing the native result is separate from changing membership.
+      if (confirmedMembership && status === 'applied') {
+        failureCode = MACHINE_REACHABILITY_PUBLICATION_UNAVAILABLE;
+      } else if (cleanupConfirmed && (!roleMayHaveChangedMembership || status !== 'outcome_unknown')) {
         const code = status === 'outcome_unknown' ? failureCode ?? 'outcome_unknown'
-          : 'machine_reachability_publication_unavailable';
+          : MACHINE_REACHABILITY_PUBLICATION_UNAVAILABLE;
         return { ok: false as const, errorCode: code, error: code,
           failureCause: projectActionFailureCauseV1(error, 'machines.reachability.publication'),
           effectAttempted: anyNativeEffectPossible || roleMayHaveChangedMembership || metadataOutcomeUnknown
@@ -888,7 +910,8 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
     return { status, machineId: deps.target.machineId, ...currentState, observation,
       ...(status === 'saved_not_enforced' ? { nextStep: 'apply_firewall_recipe' as const } : {}),
       ...(firewallRecovery ? { recovery: firewallRecovery } : {}),
-      ...(!cleanupConfirmed ? { credentialCleanup: 'recoveryRequired' as const } : {}),
+      ...(!cleanupConfirmed ? { credentialCleanup: 'recoveryRequired' as const,
+        credentialCleanupPath: plan.basis.credentialFileReview?.path } : {}),
       ...(failureCode ? { errorCode: failureCode } : {}) };
   });
   } catch (error) {

@@ -140,20 +140,6 @@ describe('eraseCurrentAccountPluginData', () => {
         });
     });
 
-    it('keeps a bounded transition cleanup pending for an explicit retry', async () => {
-        const client = await loadClient({
-            response: new Response(JSON.stringify({ status: 'transition-cleanup-pending' }), {
-                status: 200,
-                headers: { 'Content-Type': 'application/json' },
-            }),
-        });
-
-        await expect(client.eraseCurrentAccountPluginData(input)).resolves.toEqual({
-            status: 'pending',
-            reason: 'transition-cleanup',
-        });
-    });
-
     it('maps a present-user authority denial to the strict data-arm failure without exposing server details', async () => {
         const client = await loadClient({
             response: new Response(JSON.stringify({

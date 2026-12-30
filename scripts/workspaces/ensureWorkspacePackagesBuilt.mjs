@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
-import { readBundledPluginPackageNames } from '../../apps/cli/scripts/build-owned/bundledPluginMembership.ts';
+import { bundledPluginPackageName } from '../../apps/cli/scripts/build-owned/bundledPluginMembership.ts';
 import { createCliSourceLoader } from '../../packages/cli-common/cliSourceLoader.mjs';
 
 import { createOwnedBuildStaging } from '../../apps/stack/scripts/utils/fs/abandoned_build_staging.mjs';
@@ -167,82 +167,12 @@ export async function hasUsableWorkspaceLastGreen(componentDir, { requiredFiles 
     const state = await inspectWorkspacePackageOutput(packageDir, metadata, {
       inputFingerprint: record.fingerprint,
       builtDependencies: readWorkspaceBuiltDependencies({ monorepoRoot, dependencyDirs }),
-      allowQaFailure: true,
       requireCompleteDigests: true,
       env: { [WORKSPACE_BUILD_MODE_ENV]: 'qa-runtime' },
     });
     if (!state.complete) return false;
   }
   return true;
-}
-
-function compilerDiagnosticSummary(error) {
-  if (!(error instanceof WorkspacePackageBuildError) || error.code !== 'EEXIT') return null;
-  const cause = error.cause;
-  if (cause?.signal || cause?.exitCode === null) return null;
-  return summarizeTypeScriptDiagnostics(error.message)?.diagnosticSummary ?? null;
-}
-
-/** One semantic-diagnostic admission for retained-package and current CLI QA output. */
-export function summarizeTypeScriptDiagnostics(text) {
-  const lines = String(text).replace(/\u001b\[[0-9;]*m/g, '').split(/\r?\n/)
-    .filter((line) => /\berror TS\d+:/.test(line));
-  if (!lines.length) return null;
-  // TypeScript's 1000-range diagnostics are parser failures. A partial source
-  // edit must abort both retained-output admission and current CLI publication.
-  if (lines.some(line => /\berror TS1\d{3}:/.test(line))) return null;
-  const files = [...new Set(lines.flatMap((line) => {
-    const match = line.match(/^(.+?)\(\d+,\d+\):\s*error TS\d+:/);
-    return match ? [match[1].replaceAll('\\', '/')] : [];
-  }))].sort();
-  return { diagnosticSummary: lines.join('\n'), errorCount: lines.length, files };
-}
-
-function readQaStalePackage(packageDir, packageName, { monorepoRoot, dependencyDirs }) {
-  const record = JSON.parse(readFileSync(join(packageDir, 'dist', BUILD_INPUT_RECORD), 'utf8'));
-  if (!record.qaFailure || !isWorkspacePackageOutputValid(packageDir, { monorepoRoot, dependencyDirs })) return null;
-  const { qaFailure, ...lastGreenBuildRecord } = record;
-  const hash = createHash('sha256').update('happier:qa-last-green-output:v1\0');
-  hash.update(JSON.stringify({ fingerprint: record.fingerprint, dependencies: record.dependencies,
-    outputs: record.outputs.map(({ path, digest }) => ({ path, digest })), files: record.files }));
-  for (const path of record.files) {
-    const outputPath = resolve(packageDir, 'dist', path);
-    if (!outputPath.startsWith(`${resolve(packageDir, 'dist')}${sep}`)) throw new Error(`[workspace-build] invalid recorded output: ${path}`);
-    hash.update(`${path}\0${readWorkspaceBuildFileDigestAtStat(outputPath, lstatSync(outputPath, { bigint: true }),
-      record.outputs.find(output => output.path === path))}\0`);
-  }
-  return { packageName, lastGreenBuildRecord, lastGreenBuiltAt: qaFailure.lastGreenBuiltAt,
-    diagnosticSummary: qaFailure.diagnosticSummary, outputIdentity: hash.digest('hex') };
-}
-
-/** Project QA failures from the same package records used by source-dev. */
-export async function inspectWorkspaceQaStalePackages(monorepoPath, packageNames, { includeDevDependencies = false } = {}) {
-  const monorepoRoot = coerceHappyMonorepoRootFromPath(monorepoPath);
-  if (!monorepoRoot) return [];
-  const graph = await readWorkspacePackageGraph(monorepoRoot);
-  const plan = planWorkspacePackageBuilds(packageNames, graph, { includeDevDependencies });
-  const stalePackages = [];
-  for (const [packageName, input] of [...plan].sort(([a], [b]) => a.localeCompare(b))) {
-    const { dir: packageDir } = input;
-    const recordPath = join(packageDir, 'dist', BUILD_INPUT_RECORD);
-    if (!existsSync(recordPath)) continue;
-    const dependencyDirs = plannedWorkspaceFingerprintDirectories(packageName, input, graph.packageDirsByName);
-    const stale = readQaStalePackage(packageDir, packageName, { monorepoRoot, dependencyDirs });
-    if (stale) stalePackages.push(stale);
-  }
-  return stalePackages;
-}
-
-/** Read the same dependency outputs admitted by the component preflight. */
-export async function inspectWorkspaceQaStalePackagesForComponent(componentDir) {
-  const monorepoRoot = coerceHappyMonorepoRootFromPath(componentDir);
-  if (!monorepoRoot || !existsSync(join(componentDir, 'package.json'))) return [];
-  const component = await readJson(join(componentDir, 'package.json'));
-  const { packageDirsByName } = await readWorkspacePackageGraph(monorepoRoot);
-  const names = collectInternalWorkspaceDependencyNames(component, component.name, {
-    workspacePackageNames: packageDirsByName.keys(),
-  });
-  return await inspectWorkspaceQaStalePackages(monorepoRoot, names, { includeDevDependencies: true });
 }
 
 function createAsyncConcurrencyLimiter(maxConcurrent) {
@@ -649,15 +579,6 @@ function hasBundledWorkspaceDependencies(packageJson) {
   return collectBundledWorkspaceDependencyNames(packageJson).length > 0;
 }
 
-function isBundledPluginUiWorkspacePackage(packageJson, { monorepoRoot, packageDir }) {
-  const packageName = String(packageJson.name ?? '');
-  return packageName.startsWith('@happier-dev/plugins-')
-    && typeof packageJson.scripts?.['build:ui'] === 'string'
-    && Boolean(packageJson.scripts['build:ui'].trim())
-    && resolve(packageDir) === resolve(monorepoRoot, 'packages/plugins', packageName.slice('@happier-dev/plugins-'.length))
-    && readBundledPluginPackageNames(monorepoRoot).includes(packageName);
-}
-
 function collectExpectedPackageOutputTargets(packageJson) {
   const candidates = collectPackageBuildOutputTargets(packageJson);
   // A declared plugin UI build is part of the package's atomic dist contract,
@@ -976,10 +897,9 @@ function collectPublishedDistFiles(distDir, relativeDir = '') {
   }).sort();
 }
 
-function readVerifiedOutputRecord(distDir, inputFingerprint, { requirePruned = false, requireCompleteDigests = false, allowQaFailure = true, buildMode = 'qa-runtime' } = {}) {
+function readVerifiedOutputRecord(distDir, inputFingerprint, { requirePruned = false, requireCompleteDigests = false, buildMode = 'qa-runtime' } = {}) {
   try {
     const record = JSON.parse(readFileSync(join(distDir, BUILD_INPUT_RECORD), 'utf8'));
-    if (!allowQaFailure && record.qaFailure) return false;
     if (buildMode === 'strict' && record.buildMode === 'qa-runtime') return false;
     if (record.version !== 2 || record.fingerprint !== inputFingerprint || !Array.isArray(record.outputs) || record.outputs.length === 0) {
       return false;
@@ -1049,7 +969,7 @@ export function isWorkspacePackageOutputCurrent(packageDir, { dependencyDirs = [
     packageDir, dependencyDirs, env, monorepoRootForBuiltDependencies: coerceHappyMonorepoRootFromPath(packageDir) ?? packageDir,
   });
   const distDir = join(packageDir, 'dist');
-  return publishedOutputsMatch(distDir, inputFingerprint, { allowQaFailure: false, buildMode })
+  return publishedOutputsMatch(distDir, inputFingerprint, { buildMode })
     && publishedDependencyOutputsMatch(distDir, builtDependencies);
 }
 
@@ -1166,7 +1086,6 @@ async function inspectWorkspacePackageOutput(packageDir, packageJson, {
   inputFingerprint,
   builtDependencies = [],
   publicationMode = 'live',
-  allowQaFailure = false,
   outputDir = join(packageDir, 'dist'),
   requireCompleteDigests = false,
 } = {}) {
@@ -1198,7 +1117,6 @@ async function inspectWorkspacePackageOutput(packageDir, packageJson, {
     && readVerifiedOutputRecord(distDir, inputFingerprint, {
       requirePruned: publicationMode === 'artifact',
       requireCompleteDigests,
-      allowQaFailure,
       buildMode: resolveWorkspaceBuildMode({ env }),
     });
   if (verifiedOutput) {
@@ -1235,8 +1153,7 @@ async function inspectWorkspacePackageOutput(packageDir, packageJson, {
   else {
     try {
       const record = await readJson(join(distDir, BUILD_INPUT_RECORD));
-      if (record.qaFailure && !allowQaFailure) invalidation = 'previous-compiler-failure';
-      else if (record.buildMode === 'qa-runtime' && resolveWorkspaceBuildMode({ env }) === 'strict') invalidation = 'unchecked-qa-output';
+      if (record.buildMode === 'qa-runtime' && resolveWorkspaceBuildMode({ env }) === 'strict') invalidation = 'unchecked-qa-output';
       else if (record.fingerprint !== inputFingerprint) invalidation = 'inputs-changed';
     } catch { invalidation = 'missing-build-record'; }
   }
@@ -1722,7 +1639,7 @@ async function consumeWorkspacePackageBuildInputs({
   let refreshOnly = !force && state.compileComplete;
   let checkOnly = !force && buildMode === 'strict' && state.invalidation === 'unchecked-qa-output'
     && publishedOutputsMatch(distDir, inputFingerprint, {
-      requireCompleteDigests: true, allowQaFailure: false,
+      requireCompleteDigests: true,
     }) && publishedDependencyOutputsMatch(distDir, builtDependencies);
   const priorRecord = refreshOnly || checkOnly ? await readJson(join(distDir, BUILD_INPUT_RECORD)) : null;
   // The record this preparation replaces: this tree's own, else the newest
@@ -1779,14 +1696,18 @@ async function consumeWorkspacePackageBuildInputs({
   builtDependencies = capture.builtDependencies;
   let publishedRecord;
   const publishOutputs = async (tmpDistDir) => {
-    if (isBundledPluginUiWorkspacePackage(packageJson, { monorepoRoot, packageDir })) {
+    const pluginPackageName = dirname(buildPackageDir) === resolve(capture.repoDir, 'packages/plugins')
+      && typeof packageJson.scripts?.['build:ui'] === 'string'
+      && packageJson.scripts['build:ui'].trim()
+      && bundledPluginPackageName(basename(buildPackageDir), packageJson);
+    if (pluginPackageName) {
       // Derive the UI compiler's manifest from the same private authored inputs.
       // Later checkout edits invalidate the next demand, never this publication.
       bundledPluginUiManifestGenerator ??= createCliSourceLoader('happier-workspace-plugin-generator')
         .then(loader => loader.import(new URL('../../apps/cli/scripts/build-owned/generateBundledPluginEntries.ts', import.meta.url).href, import.meta.url));
       const { prepareBundledPluginUiManifestForWorkspaceBuild } = await bundledPluginUiManifestGenerator;
       await prepareBundledPluginUiManifestForWorkspaceBuild({
-        repoRoot: capture.repoDir, packageName: packageJson.name, env: capture.env,
+        repoRoot: capture.repoDir, packageName: pluginPackageName, env: capture.env,
       });
     }
     const buildEnv = {
@@ -1796,9 +1717,7 @@ async function consumeWorkspacePackageBuildInputs({
       [WORKSPACE_PACKAGE_PREREQUISITES_READY_ENV_VAR]: '1',
       [WORKSPACE_DIST_CHECK_ONLY_ENV]: checkOnly ? '1' : '0',
     };
-    // QA fallback needs the compiler's diagnostic even when preparation is
-    // verbose. The adapters transport evidence; this owner decides eligibility.
-    const options = { env: buildEnv, quiet, timeoutMs, captureFailureDiagnostic: quiet || buildMode !== 'strict' };
+    const options = { env: buildEnv, quiet, timeoutMs, captureFailureDiagnostic: quiet };
     try {
       if (refreshOnly) {
         const runScript = workspaceBuildBoundary.runPackageScript ?? defaultWorkspaceBuildBoundary.runPackageScript;
@@ -1857,7 +1776,7 @@ async function consumeWorkspacePackageBuildInputs({
       onRetry: reportImportRetry,
     });
     if (JSON.stringify(readWorkspaceBuiltDependencies({ monorepoRoot: capture.repoDir, dependencyDirs: capture.dependencyDirs })) !== JSON.stringify(builtDependencies)
-      || (checkOnly && !publishedOutputsMatch(distDir, inputFingerprint, { requireCompleteDigests: true, allowQaFailure: false }))) {
+      || (checkOnly && !publishedOutputsMatch(distDir, inputFingerprint, { requireCompleteDigests: true }))) {
       // A compiler must not rewrite its admitted dependency outputs or the
       // checked candidate. Source generators may derive private inputs.
       throw new BuildInputDriftError(`[workspace-build] dependency or checked output changed while building ${packageJson.name ?? packageDir}; candidate not published; rerun the phase`);
@@ -1897,27 +1816,6 @@ async function consumeWorkspacePackageBuildInputs({
         publicationMode, fingerprint: () => publishedRecord.fingerprint, buildMode, packageName: packageJson.name ?? packageDir,
       });
     }
-  } catch (error) {
-    // Compiler diagnostics retain the existing development-only fallback.
-    // Unsafe dependency/output drift never admits retained output as success.
-    const diagnosticSummary = buildMode !== 'strict' && !refreshOnly ? compilerDiagnosticSummary(error) : null;
-    if (!diagnosticSummary || !isWorkspacePackageOutputValid(packageDir, { monorepoRoot, dependencyDirs })) throw error;
-    const recordPath = join(distDir, BUILD_INPUT_RECORD);
-    const record = await readJson(recordPath);
-    const lastGreen = await inspectWorkspacePackageOutput(packageDir, packageJson, {
-      env: { ...env, [WORKSPACE_BUILD_MODE_ENV]: 'qa-runtime' },
-      inputFingerprint: record.fingerprint, builtDependencies, allowQaFailure: true,
-    });
-    if (!lastGreen.complete || !Array.isArray(record.files) || record.files.some((path) => !existsSync(join(distDir, path)))) throw error;
-    await writeJsonAtomic(recordPath, { ...record, qaFailure: {
-      diagnosticSummary,
-      lastGreenBuiltAt: record.builtAt ?? record.qaFailure?.lastGreenBuiltAt ?? statSync(recordPath).mtime.toISOString(),
-    } });
-    const stalePackage = readQaStalePackage(packageDir, packageJson.name, { monorepoRoot, dependencyDirs });
-    if (!stalePackage) throw error;
-    await onPackageBuildDone?.({ packageDir, packageName: packageJson.name, stalePackage });
-    process.stderr.write(`[workspace-build] QA last-green fallback: ${packageJson.name}; output=${stalePackage.outputIdentity}; builtAt=${stalePackage.lastGreenBuiltAt}; dist=${distDir}\n${diagnosticSummary}\n`);
-    return { built: false, reason: 'qa-last-green', stalePackage };
   } finally {
     await capture.cleanup();
   }
@@ -2147,6 +2045,12 @@ async function preparePlannedProtocolExports(plan, packageJsonByDir, { env, publ
   if (!protocol) return;
   const generator = join(protocol.dir, 'scripts/generate-exports.mjs');
   if (!existsSync(generator)) return;
+  // The exports are read from the sources, and Git ignores this one: a fresh checkout has to make it first.
+  const policies = join(protocol.dir, 'scripts/generate-embedded-feature-policies.mjs');
+  if (existsSync(policies) && !existsSync(join(protocol.dir, 'src/features/embeddedFeaturePolicies.generated.ts'))) {
+    const { writeEmbeddedFeaturePolicies } = await import(pathToFileURL(policies).href);
+    await writeEmbeddedFeaturePolicies({ repoRoot: join(protocol.dir, '../..'), env });
+  }
   const { prepareProtocolExports } = await import(pathToFileURL(generator).href);
   try {
     const manifest = await prepareProtocolExports({ packageRoot: protocol.dir, env, publicationMode, signal });
@@ -2215,7 +2119,6 @@ async function ensureWorkspacePackageNamesBuiltPass(monorepoRoot, packageNames, 
   const refreshed = [];
   const outcomes = [];
   const pluginFailures = [];
-  const stalePackages = new Map();
   let firstBuildError;
   signal?.throwIfAborted();
   const forced = new Set(forcePackageNames);
@@ -2306,8 +2209,6 @@ async function ensureWorkspacePackageNamesBuiltPass(monorepoRoot, packageNames, 
         elapsedMs: performance.now() - startedAt, queueWaitMs: startedAt - queuedAt });
       outcomes.push({ packageName, ...result });
       if (result.built && packageName) built.push(packageName);
-      if (result.stalePackage) stalePackages.set(packageName, result.stalePackage);
-      else stalePackages.delete(packageName);
       if (result.refreshed && packageName) refreshed.push(packageName);
     });
   const summary = summarizeWorkspacePackageOutcomes(outcomes, { detailed: !quiet });
@@ -2315,7 +2216,6 @@ async function ensureWorkspacePackageNamesBuiltPass(monorepoRoot, packageNames, 
 
   return {
     built: [...new Set(built)].sort((left, right) => left.localeCompare(right)),
-    ...(stalePackages.size ? { stalePackages: [...stalePackages.values()].sort((a, b) => a.packageName.localeCompare(b.packageName)) } : {}),
     ...(refreshed.length > 0 ? { refreshed: [...new Set(refreshed)].sort((left, right) => left.localeCompare(right)) } : {}),
     ...(pluginFailures.length > 0 ? {
       pluginFailures: pluginFailures.sort((left, right) => left.packageName.localeCompare(right.packageName)),

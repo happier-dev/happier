@@ -2,6 +2,7 @@ import { DaemonPluginHostPresentedComposerCurrentIntentV1Schema, type DaemonPlug
 import { PluginActionPlacementV2Schema, PluginActionScopeV2Schema, type PluginActionExecutionV2, type PluginActionPlacementV2, type PluginActionScopeV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { PluginContributionIdentityV1Schema, buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ConnectedAccountActionFormSelectionV1Schema } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
+import { connectedAccountActionOptionLabel } from '@/sync/domains/teams/teamCredentialSharerPresentation';
 import { resolveQualifiedConnectedAccountLabel } from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
 import type { DaemonPluginActionFormConnectedAccountOption } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
@@ -1525,7 +1526,7 @@ export function createPluginContributedActionController(params: Readonly<{
                     ? { kind: 'stale', reason: 'action_retired' }
                     : { kind: 'unavailable', reason: 'host_unavailable', failure: projectPluginActionFailure(result.result) };
             }
-            optionsByPath.set(field.path, result.result.options.map(({ value, label }) => ({ value, label })));
+            optionsByPath.set(field.path, result.result.options.map(option => ({ value: option.value, label: connectedAccountActionOptionLabel(option) })));
             if (result.result.service) connectedAccountServices[field.path] = result.result.service;
             nativeChoices.push(...readNativeCredentialFormChoices(field.path, result.result.options));
         }
@@ -1729,7 +1730,7 @@ export function createPluginContributedActionController(params: Readonly<{
         if (!result.result.ok) return result.result.code === 'plugin_occurrence_stale'
             ? { kind: 'stale', reason: 'action_retired' }
             : { kind: 'unavailable', reason: 'host_unavailable', failure: projectPluginActionFailure(result.result) };
-        const options = result.result.options.map(({ value, label }) => ({ value, label }));
+        const options = result.result.options.map(option => ({ value: option.value, label: connectedAccountActionOptionLabel(option) }));
         try {
             return { nativeChoices: readNativeCredentialFormChoices(field.path, result.result.options), choosesConnectedAccount: true,
                 connectedAccountServices: result.result.service ? { [field.path]: result.result.service } : {}, inputHints: ActionInputHintsSchema.parse({

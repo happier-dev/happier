@@ -24,6 +24,7 @@ import {
     readRpcRequestDisposition,
     socketRpcCodec,
     type HappierSocketRole,
+    type NativeAnswerRetentionOptions,
     type SocketRpcContinuationHandler,
     type SocketRpcContent,
     waitForAccountEncryptionObservation,
@@ -105,7 +106,7 @@ import { createSocketConnectionSupervisor } from '@/sync/runtime/connectivity/cr
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { createNotAuthenticatedError } from '@/sync/runtime/connectivity/authErrors';
 import { registerExternalSessionStatusDemandTransport } from '@/sync/runtime/orchestration/externalSessions/externalSessionStatusDemandCoordinator';
-import { isServerRuntimeTransportPublished, resolveActiveServerRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
+import { isServerRuntimeTransportPublished, readPublishedServerRuntimeOrigin, requiresSelectedHomeTransport, resolveActiveServerRuntimeOrigin, resolveSavedHomeRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { getActiveServerCertificateEndpoint, getActiveServerHomeCarrier } from '@/sync/domains/server/serverRuntime';
 import { ServerScopedTransportUnavailableError, type HomeCarrier } from '@/sync/runtime/homeCarrier';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
@@ -130,7 +131,7 @@ import { FOREGROUND_SOCKET_VERIFICATION_GRACE_MS, SERVER_PEER_LIVENESS_WINDOW_MS
 import { withTimeout } from '@/utils/timing/time';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { runAdmittedMachineRpcRead, type MachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
-import type { ScopedSocketClient } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
+import type { ScopedSocketClient, ScopedSocketConnectParams } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
 import { createSocketAccountEncryptionObservation, invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { bindCurrentAccountEncryptionObservation, matchesAccountEncryptionObservationCredentials, type AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 
@@ -370,6 +371,7 @@ export type SyncSocketMessageContext = Readonly<{
 type SyncSocketMessageHandler = (data: any, context: SyncSocketMessageContext) => void | Promise<unknown>;
 
 type SessionRpcOptions = Readonly<{
+    retainNativeAnswer?: NativeAnswerRetentionOptions;
     timeoutMs?: number | null;
     onIssued?: () => void;
     signal?: AbortSignal;
@@ -421,6 +423,7 @@ class ApiSocket {
     private messageHandlers: Map<string, Set<SyncSocketMessageHandler>> = new Map();
     private messageHandlerSnapshots: Map<string, readonly SyncSocketMessageHandler[]> = new Map();
     private reconnectedListeners: Set<() => void | Promise<unknown>> = new Set();
+    private readonly borrowedAccountSocketRetirementListeners = new Set<() => void>();
     private sessionConsumptionAdmittedListeners = new Set<(event: Readonly<{ serverId: string; sessionIds: readonly string[] }>) => void>();
     private statusListeners: Set<(status: ApiSocketStatus) => void> = new Set();
     private connectionStateListeners: Set<(state: ManagedConnectionState, scope?: object) => void> = new Set();
@@ -616,6 +619,7 @@ class ApiSocket {
         });
         const runtimeOrigin = this.config.runtimeOrigin
             || (hasCapturedServerTarget || awaitsVerifiedHomeCarrier ? null : resolveActiveServerRuntimeOrigin(snapshot))
+            || resolveSavedHomeRuntimeOrigin(serverUrl, this.config.serverId)
             || serverUrl;
 
         this.observeManagedReachability(serverUrl, token, config.certificateEndpoint);
@@ -1226,25 +1230,35 @@ class ApiSocket {
      * this socket installation and credential: once either is replaced it reports disconnected
      * and refuses to emit, so a captured caller can never be retargeted to another Home.
      */
-    lendScopedSocketClient(target: Readonly<{ serverUrl: string; reachabilityServerUrl?: string; token: string; certificateEndpoint?: PreparedHomeCertificateEndpoint }>): ScopedSocketClient | null {
-        return this.lendConnectedAccountSocket(config => {
+    lendScopedSocketClient(target: Pick<ScopedSocketConnectParams, 'serverUrl' | 'reachabilityServerUrl' | 'token' | 'certificateEndpoint' | 'onCertificateRetired'>): ScopedSocketClient | null {
+        return this.lendConnectedAccountSocket((config, socket) => {
             const endpointKey = createServerUrlComparableKey(config.endpoint);
-            return Boolean(config.token && config.token === target.token && endpointKey
+            // The supervisor keeps its original lookup token across a same-sign-in renewal.
+            const issuedToken = typeof socket.auth === 'object' ? socket.auth.token : undefined;
+            return Boolean(target.token && issuedToken === target.token && endpointKey
                 && config.certificateEndpoint?.endpoint.leaseId === target.certificateEndpoint?.endpoint.leaseId
                 && endpointKey === createServerUrlComparableKey(target.reachabilityServerUrl ?? target.serverUrl));
-        });
+        }, target.onCertificateRetired);
     }
 
-    private lendConnectedAccountSocket(matches: (config: SyncSocketConfig) => boolean): ScopedSocketClient | null {
+    private lendConnectedAccountSocket(
+        matches: (config: SyncSocketConfig, socket: Socket) => boolean,
+        onCertificateRetired?: () => void,
+    ): ScopedSocketClient | null {
         const config = this.config;
         const socket = this.socket;
         if (!config || !socket?.connected || config.request || config.isCurrent?.() === false) return null;
         if (this.socketClientType !== 'user-scoped' || this.currentConnectionState.phase === 'auth_failed') return null;
-        if (!matches(config) || !config.serverId || !config.credentials
+        if (!matches(config, socket) || !config.serverId || !config.credentials
             || !isAppliedActiveServerCredentialAdmitted(config.serverId, config.credentials)) return null;
         const token = config.token;
         const isCurrent = () => this.socket === socket && this.config === config && config.token === token
             && config.isCurrent?.() !== false;
+        const retirementListeners = this.borrowedAccountSocketRetirementListeners;
+        const notifyRetirement = onCertificateRetired && function notifyRetirement() {
+            if (!isCurrent() && retirementListeners.delete(notifyRetirement)) onCertificateRetired();
+        };
+        if (notifyRetirement) retirementListeners.add(notifyRetirement);
         const listeners: Array<readonly [string, (...args: any[]) => void]> = [];
         let released = false;
         const requireUsable = () => {
@@ -1272,6 +1286,7 @@ class ApiSocket {
             // The connection owner keeps the socket; a caller's disconnect only drops its listeners.
             disconnect: () => {
                 released = true;
+                if (notifyRetirement) retirementListeners.delete(notifyRetirement);
                 for (const [event, listener] of listeners.splice(0)) socket.off(event, listener);
             },
         };
@@ -1357,7 +1372,7 @@ class ApiSocket {
 
     installBrowserAutomationReverseDispatch(
         machineId: string,
-        view: Readonly<{ browserSessionId: string; viewId: string; sessionId: string }>,
+        view: Readonly<{ browserSessionId: string; viewId: string; sessionId: string; accountScope?: ServerAccountScope }>,
     ): () => void {
         return this.registerMachineScopedRpcHandler(machineId, uiBrowserAutomationDispatchMethod(view), async (params, context) => {
             const { handleUiBrowserAutomationDispatchRequest } = await import('@/sync/domains/browser/automation/reverseDispatchHandler');
@@ -1995,9 +2010,18 @@ class ApiSocket {
             serverId: config.serverId ?? snapshot.serverId,
             carrier,
         })) throw new ServerScopedTransportUnavailableError();
-        const transportEndpoint = config.runtimeOrigin
-            || (hasCapturedServerTarget ? null : resolveActiveServerRuntimeOrigin(snapshot))
+        const selectedOrigin = config.runtimeOrigin
+            || (!config.request && !hasCapturedServerTarget
+                && (!config.serverId || config.serverId === snapshot.serverId)
+                && canonicalizeServerUrl(config.endpoint) === canonicalizeServerUrl(snapshot.serverUrl)
+                ? readPublishedServerRuntimeOrigin(snapshot) : undefined);
+        const transportEndpoint = selectedOrigin
+            || resolveSavedHomeRuntimeOrigin(config.endpoint, config.serverId)
             || config.endpoint;
+        if (!selectedOrigin && !config.homeCarrier && !config.certificateEndpoint
+            && requiresSelectedHomeTransport(getServerProfileById(config.serverId ?? snapshot.serverId), transportEndpoint)) {
+            throw new ServerScopedTransportUnavailableError();
+        }
         // A replaced carrier is a replaced transport even when the endpoint URL
         // is unchanged — which is exactly the browser Iroh case, where the URL is
         // always the canonical Home URL — so it belongs in the identity key.
@@ -2198,6 +2222,11 @@ class ApiSocket {
         for (const detach of this.detachSocketTransportListeners.splice(0)) detach();
         this.accountEncryptionObservation?.dispose('transport-withdrawal', { retainAdmitted: candidate !== undefined });
         if (!candidate) {
+            // Installing a different route detaches the old disconnect listener.
+            // Carry that subscription gap to the replacement's connected event.
+            if (this.socketTransport && this.socketTransportKey !== target.key) {
+                this.pendingReconnectNotification = true;
+            }
             void this.socketTransport?.disconnect({ intentional: true });
             void this.socketTransport?.destroy();
         }
@@ -2262,6 +2291,9 @@ class ApiSocket {
             }
             this.hasConnectedOnce = true;
             this.pendingReconnectNotification = false;
+            if (accountScoped) {
+                for (const listener of [...this.borrowedAccountSocketRetirementListeners]) listener();
+            }
         };
 
         this.detachSocketTransportListeners = [

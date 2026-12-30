@@ -1,4 +1,5 @@
-import { SessionTurnFactsV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { SessionTurnFactsV1Schema, type SessionTurnWorkflowInvocationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import type { SessionInputReturnedAnswerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { SessionMessageProvenance, SessionTurnFactsV1 } from '@happier-dev/protocol';
 
 /**
@@ -8,18 +9,21 @@ import type { SessionMessageProvenance, SessionTurnFactsV1 } from '@happier-dev/
 export function stampTurnFacts(input: Readonly<{
     sessionWorkDepth: number;
     provenance?: SessionMessageProvenance;
+    returnedAnswer?: SessionInputReturnedAnswerV1;
     hostContextOnly?: boolean;
-    workflowInvocation?: Readonly<{ runId: string; invocationRecordId: string }>;
+    workflowInvocation?: Readonly<SessionTurnWorkflowInvocationV1>;
     workflowWorkDepth?: number;
 }>): SessionTurnFactsV1 {
-    const provenance = input.provenance;
-    const invocation = input.workflowInvocation ?? (provenance?.kind === 'workflow_invocation'
-        ? { runId: provenance.runId, invocationRecordId: provenance.invocationRecordId }
-        : undefined);
+    const { provenance, returnedAnswer } = input;
+    const workflow = provenance?.kind === 'workflow_invocation' ? provenance
+        : returnedAnswer?.delivery === 'wake' && returnedAnswer.outcome === 'answer'
+            && returnedAnswer.answeredBy?.kind === 'workflow_invocation' ? returnedAnswer.answeredBy : undefined;
+    const invocation = input.workflowInvocation ?? (workflow
+        ? { runId: workflow.runId, invocationRecordId: workflow.invocationRecordId } : undefined);
     if (invocation) {
         return SessionTurnFactsV1Schema.parse({
             initiator: 'workflow', workDepth: input.workflowWorkDepth
-                ?? (provenance?.kind === 'workflow_invocation' ? provenance.workDepth : undefined) ?? input.sessionWorkDepth,
+                ?? workflow?.workDepth ?? input.sessionWorkDepth,
             workflowInvocation: invocation,
         });
     }

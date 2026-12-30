@@ -1,6 +1,6 @@
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
-import type { ProjectDefinitionDetectionV1, ProjectDevcontainerSelectionV1, ProjectToolchainSelectionV1, ProjectExecutionInputV1, ProjectNativeRefV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
+import type { ProjectPackageManagerVersionV1, ProjectDefinitionDetectionV1, ProjectDevcontainerSelectionV1, ProjectToolchainSelectionV1, ProjectExecutionInputV1, ProjectNativeRefV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import type { PluginProjectNativeCommandResultV1 } from '@happier-dev/plugin-sdk';
 import { preserveUnconfirmedNativeProcess, type ProjectNativeAdapterProductionV1 } from '@/plugins/runtime/lifecycle/contributions/targetProjectNativeAdapters';
 import { readProjectDefinitionFileBytes } from './nativeDefinitionFiles';
@@ -9,9 +9,10 @@ import { getPathRemainderWithinBase } from '@/session/handoff/paths/sessionHando
 import { inspectProjectDefinitionFacts } from './nativeDefinitionInspection';
 import { collectNativeDiscoveryFiles, collectNativePackageDirectories, isNativeDefinitionRecord, parseNativePackage, resolveNativePackageManager, type NativePackage, type NativePackageManagerSelection } from './nativePackageScripts';
 import { createFloxServiceActivationArgs } from './floxServiceActivation';
+import { projectNativeSourceKey } from './projectNativeSourceKey';
 import { MANAGED_SERVICE_NUMERIC_CONTRACT } from '@/plugins/runtime/invocation/services/managedServiceSpecNormalization';
 
-export type ProjectNativeRefusal = Readonly<{ kind: 'refused'; reason: 'missing' | 'outside_root' | 'invalid' | 'dynamic_unsupported' | 'unavailable' | 'unsupported' | 'cancelled'; code: string }>;
+export type ProjectNativeRefusal = Readonly<{ kind: 'refused'; reason: 'missing' | 'outside_root' | 'invalid' | 'dynamic_unsupported' | 'unavailable' | 'unsupported' | 'cancelled'; code: string; packageManagerVersion?: ProjectPackageManagerVersionV1 }>;
 export type ProjectNativeFileFact = Readonly<{ file: string; content: string }>;
 export type ProjectNativeCommandIo = Readonly<{
     /** Resolve an installed managed/system tool only. No installation or command execution. */
@@ -19,6 +20,7 @@ export type ProjectNativeCommandIo = Readonly<{
 }>;
 export type ProjectNativeCommandResult = ProjectNativeRefusal | Readonly<{
     kind: 'resolved'; command: string; args: readonly string[]; cwd: string;
+    packageManagerVersion?: ProjectPackageManagerVersionV1;
     reviewInputs: readonly ProjectNativeFileFact[];
     /** Checkout files the selected package script or recipe lines run; part of every reviewed effect. */
     executedFiles?: readonly LiteralCommandFileFactV1[];
@@ -300,6 +302,7 @@ export async function resolveProjectDevcontainerSelection(params: Readonly<{ roo
 }
 
 type NativeCommandIntent = Readonly<{
+    usage: 'script' | 'service' | 'setup';
     kind: 'selected'; tool: string; args: readonly string[]; cwd: string; reviewInputs: readonly ProjectNativeFileFact[];
     /** Read lazily on the review path: what the target runs; the files it names join the reviewed effect. */
     executedInputs?: () => Promise<NativeExecutedInputs>;
@@ -410,7 +413,7 @@ async function selectNativeCommand(input: Readonly<{
                 nativeCommandToolchain = { kind: 'toolchain', tool: 'devenv', configPath: fact.file }; break;
         }
     }
-    return { kind: 'selected', tool, args, cwd, reviewInputs, ...(executedInputs ? { executedInputs } : {}), ...(packageManager ? { packageManager } : {}),
+    return { kind: 'selected', usage: input.usage, tool, args, cwd, reviewInputs, ...(executedInputs ? { executedInputs } : {}), ...(packageManager ? { packageManager } : {}),
         ...(nativeCommandToolchain ? { nativeCommandToolchain } : {}), ...(environmentOverlay ? { environmentOverlay } : {}) };
 }
 
@@ -424,8 +427,15 @@ async function resolveSelectedNativeCommand(intent: NativeCommandIntent, io: Pro
         if (signal?.aborted) return cancelled();
         if (!executable) return refuse('unavailable', 'native_tool_unavailable');
         if (!isAbsolute(executable.executablePath) || executable.executablePath.includes('\0')) return refuse('invalid', 'native_tool_invalid');
-        if (packageManager?.version && executable.version === undefined) return refuse('unavailable', 'native_tool_version_unresolved');
-        if (packageManager?.version && executable.version !== packageManager.version) return refuse('unavailable', 'native_tool_version_mismatch');
+        // Corepack integrity metadata stays in the declaration and receipt lookup.
+        const requestedVersion = packageManager?.version?.replace(/\+sha(?:1|224|256|384|512)\.[0-9a-f]+$/i, '');
+        const installedVersion = executable.version;
+        const packageManagerVersion = requestedVersion && requestedVersion !== installedVersion
+            ? { tool, requestedVersion, ...(installedVersion ? { installedVersion } : {}) }
+            : undefined;
+        if (packageManagerVersion && intent.usage === 'setup') {
+            return { ...refuse('unavailable', installedVersion ? 'native_tool_version_mismatch' : 'native_tool_version_unresolved'), packageManagerVersion };
+        }
         const floxService = tool === 'flox' && args[0] === 'services' && args[1] === 'start';
         if (floxService) {
             args = createFloxServiceActivationArgs({ command: executable.executablePath, prefixArgs: executable.args ?? [],
@@ -433,7 +443,8 @@ async function resolveSelectedNativeCommand(intent: NativeCommandIntent, io: Pro
             environmentOverlay = { ...environmentOverlay, FLOX_SHELL: '/bin/bash' };
         } else args = [...(executable.args ?? []), ...args];
         if (executable.environmentOverlay) environmentOverlay = { ...executable.environmentOverlay, ...environmentOverlay };
-        return { kind: 'resolved', command: executable.executablePath, args, cwd, reviewInputs, toolchain: { tool, ...(executable.version ? { version: executable.version } : {}) },
+        return { kind: 'resolved', command: executable.executablePath, args, cwd, reviewInputs,
+            ...(packageManagerVersion ? { packageManagerVersion } : {}), toolchain: { tool, ...(executable.version ? { version: executable.version } : {}) },
             reviewInvocation: { args: floxService ? args.slice(executable.args?.length ?? 0) : intent.args,
                 ...((floxService ? environmentOverlay : intent.environmentOverlay) ? { environmentOverlay: floxService ? environmentOverlay : intent.environmentOverlay } : {}) },
             ...(packageManager ? { packageManager } : {}), ...(nativeCommandToolchain ? { nativeCommandToolchain } : {}), ...(environmentOverlay ? { environmentOverlay } : {}) };
@@ -490,7 +501,7 @@ export async function resolveProjectNativeCommand(input: Readonly<{
 export type ProjectImportCandidate = Readonly<{
     source: ProjectNativeRefV1; usage: ProjectDefinitionDetectionV1['entries'][number]['usage'];
     availability: 'available' | 'unavailable' | 'unresolved' | 'ambiguous'; code?: string; preselected: boolean;
-    invocation?: Readonly<{ tool: string; args: readonly string[]; cwd: string; requestedVersion?: string }>;
+    invocation?: Readonly<{ tool: string; args: readonly string[]; cwd: string; requestedVersion?: string; packageManagerVersion?: ProjectPackageManagerVersionV1 }>;
     executionInputs?: readonly ProjectExecutionInputV1[];
 }>;
 
@@ -509,12 +520,6 @@ async function readExecutionInputs(root: string, files: readonly string[], execu
         inputs.push({ file: file.replaceAll('\\', '/'), hash: createHash('sha256').update(read.bytes).digest('hex') });
     }
     return inputs;
-}
-
-/** Native reference identity shared by passive imports and named Service discovery. */
-export function projectNativeSourceKey(root: string, source: ProjectNativeRefV1): string {
-    return JSON.stringify([source.kind, source.kind === 'native' ? source.tool : [source.adapter.pluginId, source.adapter.localId],
-        relative(resolve(root), resolve(root, source.file.replaceAll('\\', '/'))).replaceAll('\\', '/'), source.target]);
 }
 
 /** Passive import projection. It never probes versions or invokes plugin effect callbacks. */
@@ -599,7 +604,10 @@ async function inspectImportCandidates(input: Readonly<{
             args: intent.args.map((arg, index) => arg === configPath && index < intent.args.length - 1
                 ? relative(intent.cwd, configPath) || '.' : arg), cwd: intent.cwd,
             ...(intent.packageManager?.version ? { requestedVersion: intent.packageManager.version } : {}) } } : {};
-        const selectedFacts = () => ({ ...preview, ...(executionInputs ? { executionInputs } : {}) });
+        const selectedFacts = (packageManagerVersion?: ProjectPackageManagerVersionV1) => ({
+            ...(preview.invocation ? { invocation: { ...preview.invocation, ...(packageManagerVersion ? { packageManagerVersion } : {}) } } : {}),
+            ...(executionInputs ? { executionInputs } : {}),
+        });
         if (!input.io) { candidates.push({ ...entry, ...selectedFacts(), availability: 'unresolved', code: 'native_tool_resolution_unavailable', preselected: false }); continue; }
         const result = intent.kind === 'refused' ? intent : await resolveSelectedNativeCommand(intent, input.io, input.signal);
         if (result.kind === 'resolved' && executionInputs) {
@@ -607,10 +615,10 @@ async function inspectImportCandidates(input: Readonly<{
         }
         if (result.kind !== 'resolved') {
             const code = result.kind === 'refused' ? result.code : 'native_adapter_availability_unresolved';
-            candidates.push({ ...entry, ...selectedFacts(), availability: code === 'native_tool_version_unresolved' || code === 'native_resolution_cancelled' ? 'unresolved' : 'unavailable', code, preselected: false });
+            candidates.push({ ...entry, ...selectedFacts(result.packageManagerVersion), availability: code === 'native_tool_version_unresolved' || code === 'native_resolution_cancelled' ? 'unresolved' : 'unavailable', code, preselected: false });
         } else if ((labelCounts.get(label(entry)) ?? 0) > 1) {
-            candidates.push({ ...entry, ...selectedFacts(), availability: 'ambiguous', code: 'native_import_name_ambiguous', preselected: false });
-        } else candidates.push({ ...entry, ...selectedFacts(), availability: 'available', preselected: true });
+            candidates.push({ ...entry, ...selectedFacts(result.packageManagerVersion), availability: 'ambiguous', code: 'native_import_name_ambiguous', preselected: false });
+        } else candidates.push({ ...entry, ...selectedFacts(result.packageManagerVersion), availability: 'available', preselected: true });
     }
     return candidates;
 }

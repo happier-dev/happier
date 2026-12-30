@@ -1,5 +1,7 @@
-import { Keyboard, Platform } from 'react-native';
+import { Platform } from 'react-native';
 import { KeyboardController } from 'react-native-keyboard-controller';
+
+import { blurActiveElementOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
 
 /**
  * Closes the on-screen keyboard, whichever field holds it.
@@ -11,7 +13,7 @@ import { KeyboardController } from 'react-native-keyboard-controller';
  */
 export function dismissKeyboard(): void {
   if (Platform.OS === 'web') {
-    Keyboard.dismiss();
+    blurActiveElementOnWeb();
     return;
   }
   void KeyboardController.dismiss();

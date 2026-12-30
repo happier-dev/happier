@@ -101,6 +101,19 @@ describe('EndpointHeadersEditor', () => {
     editor.view.unmount();
   });
 
+  it('keeps saved header values editable and refuses text the endpoint cannot receive', async () => {
+    const onChange = vi.fn();
+    const editor = mount({ layer: 'account', values: { 'x-client': '東京' }, inherited: {}, onChange });
+    expect(editor.input('x-client')?.value).toBe('東京');
+    await editor.commit('x-client', '北京');
+    expect(onChange).not.toHaveBeenCalled();
+    expect(editor.row('x-client')).toContain('Use only Latin-1 characters in public header values.');
+    await editor.commit('x-client', 'Café');
+    expect(onChange).toHaveBeenLastCalledWith({ 'x-client': 'Café' });
+    expect(editor.row('x-client')).not.toContain('Use only Latin-1 characters in public header values.');
+    editor.view.unmount();
+  });
+
   it('asks for a required header nothing supplies and opens on it', async () => {
     const onChange = vi.fn();
     const editor = mount({ layer: 'draft', values: null, inherited: { 'x-collect-log': 'false' }, required: ['x-gateway-id'], onChange });

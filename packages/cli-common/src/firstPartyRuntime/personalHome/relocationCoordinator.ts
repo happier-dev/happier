@@ -237,7 +237,9 @@ export async function assertPersonalHomeRelocationSourceAllowsActivation(dataDir
   }
   if (marker && marker.phase !== 'returning_to_source' && marker.phase !== 'returned_to_source') {
     throw new PersonalHomeRelocationSourceActivationBlockedError(
-      'This Personal Home is a stopped relocation source. Finish or recover the move before starting it.',
+      marker.phase === 'committed'
+        ? 'This Home has moved to another computer. Use it there. The copy on this computer stays stopped.'
+        : 'This Personal Home is a stopped relocation source. Finish or recover the move before starting it.',
     );
   }
 }
@@ -401,6 +403,18 @@ function throwIfRelocationCancelled(params: PersonalHomeRelocationSourceCoordina
   if (params.signal?.aborted) throw new PersonalHomeRelocationCancelledError();
 }
 
+async function abortDestinationForSourceReturn(
+  params: PersonalHomeRelocationSourceCoordinatorParams,
+  marker: SourceMarker,
+): Promise<SourceMarker> {
+  const cleanup = await params.destination.abort(marker.operationId);
+  if (cleanup.transferCleanupNeedsAttention === true) {
+    return { ...marker, destinationTransferCleanupNeedsAttention: true };
+  }
+  const { destinationTransferCleanupNeedsAttention: _attention, ...cleanedMarker } = marker;
+  return cleanedMarker;
+}
+
 async function returnStagedRelocationToSource(
   params: PersonalHomeRelocationSourceCoordinatorParams,
   marker: SourceMarker,
@@ -415,13 +429,7 @@ async function returnStagedRelocationToSource(
   if (!current || !descriptorMatchesSource(current, marker.sourceDescriptor)) {
     return pendingRelocation(marker, 'finish_move');
   }
-  const cleanup = await params.destination.abort(params.operationId);
-  if (cleanup.transferCleanupNeedsAttention === true) {
-    marker = { ...marker, destinationTransferCleanupNeedsAttention: true };
-  } else {
-    const { destinationTransferCleanupNeedsAttention: _attention, ...cleanedMarker } = marker;
-    marker = cleanedMarker;
-  }
+  marker = await abortDestinationForSourceReturn(params, marker);
   params.progress?.('returning_to_source');
   await releaseReservationToSource(
     params,
@@ -483,6 +491,9 @@ export async function coordinatePersonalHomeRelocation(
   let createdReservation = false;
   let staged: PersonalHomeRelocationDestinationFacts;
   if (!marker) {
+    if (params.recoveryAction) {
+      throw new Error('No matching Personal Home relocation is available to recover.');
+    }
     params.progress?.('preflight');
     throwIfRelocationCancelled(params);
     const destinationPreflight = await params.destination.status(params.operationId);
@@ -586,6 +597,9 @@ export async function coordinatePersonalHomeRelocation(
       if (!current || !descriptorMatchesSource(current, marker.sourceDescriptor)) {
         return pendingRelocation(marker, 'return_to_source');
       }
+      if (destinationStatus.transferCleanupNeedsAttention === true) {
+        marker = await abortDestinationForSourceReturn(params, marker);
+      }
       await releaseReservationToSource(
         params,
         marker,
@@ -609,6 +623,7 @@ export async function coordinatePersonalHomeRelocation(
     }
     if (destinationStatus.status !== 'absent'
       && destinationStatus.status !== 'receiving'
+      && destinationStatus.status !== 'staged'
       && destinationStatus.status !== 'quarantined') {
       throw new Error('Reserved relocation destination state cannot be safely resumed.');
     }
@@ -634,6 +649,7 @@ export async function coordinatePersonalHomeRelocation(
         expectedHomeServerIdentityId: params.homeServerIdentityId,
         expectedCanonicalServerUrl: params.sourceCanonicalServerUrl,
         sourceDescriptorRevision: params.sourceDescriptorRevision,
+        ...(destinationStatus.status !== 'absent' ? { destinationStatus: destinationStatus.status } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
       });
     } catch (error) {
@@ -646,8 +662,11 @@ export async function coordinatePersonalHomeRelocation(
       }
       try {
         destinationStatus = await params.destination.status(params.operationId);
+        if (destinationStatus.status === 'absent' && destinationStatus.transferCleanupNeedsAttention === true) {
+          marker = await abortDestinationForSourceReturn(params, marker);
+        }
       } catch {
-        // The destination outcome is unknown. Keep the source stopped behind
+        // The destination outcome or upload cleanup is unknown. Keep the source stopped behind
         // its durable reservation until a later authoritative status read.
         throw error;
       }
@@ -696,13 +715,14 @@ export async function coordinatePersonalHomeRelocation(
       return pendingRelocation(marker, returnRecovery ? 'return_to_source' : 'finish_move');
     }
     if (recoveredDestinationStatus.status !== 'quarantined'
+      && recoveredDestinationStatus.status !== 'activating'
       && recoveredDestinationStatus.status !== 'active'
       && !verifiedRecoveryCandidate
       && !(returnRecovery && recoveredDestinationStatus.status === 'aborted')) {
       throw new Error('Relocation destination recovery state is not verified and quarantined.');
     }
     staged = recoveredDestinationStatus;
-    if (staged.status === 'active' || marker.phase === 'destination_published' || marker.phase === 'committed') {
+    if (staged.status === 'activating' || staged.status === 'active' || marker.phase === 'destination_published' || marker.phase === 'committed') {
       // Writable authority already moved to the destination. Only idempotent
       // publication readback and commit may converge; returning to the source
       // would abort a Home that may already have accepted writes.
@@ -781,26 +801,28 @@ export async function coordinatePersonalHomeRelocation(
   // after this point cannot establish whether publication committed.
   const publicationWasAlreadyDurable = marker.phase === 'destination_published'
     || marker.phase === 'committed'
+    || staged.status === 'activating'
     || staged.status === 'active';
   params.progress?.('publishing_destination');
   if (!publicationWasAlreadyDurable && params.signal?.aborted) {
     return await returnStagedRelocationToSource(params, marker, 'automatic_rollback');
   }
-  try {
-    HomeConnectionDescriptorV1Schema.parse(await params.publishDestination(
-      destinationPublicationFacts(params.operationId, staged),
-    ));
-  } catch {
-    // The publication request may have committed while its response was lost.
-    // Fresh readback below is the sole authority for deciding whether cutover
-    // may continue; neither Home is activated from a missing response.
+  if (!publicationWasAlreadyDurable) {
+    try {
+      HomeConnectionDescriptorV1Schema.parse(await params.publishDestination(
+        destinationPublicationFacts(params.operationId, staged),
+      ));
+    } catch {
+      // The publisher may have committed while its response was lost. Read back
+      // authoritative facts before activating either Home.
+    }
   }
   const readback = z.nullable(HomeConnectionDescriptorV1Schema).parse(
     await params.readPublishedDescriptor(params.homeServerIdentityId),
   );
   const authoritative = descriptorMatchesDestination(readback, staged) ? readback : null;
   if (!authoritative) {
-    marker = { ...marker, phase: 'pending' };
+    marker = { ...marker, phase: publicationWasAlreadyDurable ? 'destination_published' : 'pending' };
     await writeSourceMarker(params.sourceDataDir, marker);
     return pendingRelocation(marker, 'finish_move');
   }

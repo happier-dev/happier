@@ -18,11 +18,20 @@ import {
   type StorageReasonV1,
 } from '@happier-dev/protocol/storage/storageV1';
 
+import { readResourceProposalProcessResult } from './resourceProposalPresentation';
+
 export type ResourceProposalVerdict = StorageItemV1['verdict'];
 
 export const RESOURCE_PROPOSAL_ACTION_IDS = [
   'machines.storage.trash.move', 'machines.storage.deleteNow', 'machines.processes.stop', 'machines.processes.kill', 'machines.processes.leftBehind.cleanUp',
 ] as const;
+
+type StorageResourceProposalActionId = Extract<typeof RESOURCE_PROPOSAL_ACTION_IDS[number], `machines.storage.${string}`>;
+
+export function isStorageResourceProposalActionId(actionId: unknown): actionId is StorageResourceProposalActionId {
+  return typeof actionId === 'string' && actionId.startsWith('machines.storage.')
+    && RESOURCE_PROPOSAL_ACTION_IDS.some(id => id === actionId);
+}
 
 /** One requested item: what the agent claimed when it proposed, and the admitted operand itself. */
 export type ResourceProposalItem = Readonly<{
@@ -55,7 +64,7 @@ export type ResourceProposalModel = Readonly<{
 
 function readStorage(
   args: MachineStorageTrashMoveInputV1 | MachineStorageDeleteNowInputV1,
-  actionId: 'machines.storage.trash.move' | 'machines.storage.deleteNow',
+  actionId: StorageResourceProposalActionId,
 ): ResourceProposalModel {
   return {
     kind: 'storage',
@@ -81,7 +90,7 @@ function readStorage(
 
 function readProcesses(
   args: MachineProcessesStopInputV1 | MachineProcessesKillInputV1 | MachineProcessesCleanUpInputV1,
-  actionId: Exclude<ResourceProposalModel['actionId'], 'machines.storage.trash.move' | 'machines.storage.deleteNow'>,
+  actionId: Exclude<ResourceProposalModel['actionId'], StorageResourceProposalActionId>,
 ): ResourceProposalModel {
   const targets: readonly MachineProcessTargetV1[] = 'targets' in args
     ? args.targets : args.refs.map(ref => ({ ref, expect: { level: 'left_behind' } }));
@@ -110,12 +119,12 @@ function readProcesses(
 
 /**
  * The proposal card's reader (plan 60 AGW-6): an approval of a resource set Action is a proposal.
- * Pending proposals use admitted arguments. A compact Storage receipt uses its original Machine and retry references.
+ * Pending proposals use admitted arguments. Compact receipts use the original Machine and recorded references.
  */
 export function readResourceProposalApproval(
   approval: ApprovalRequest | Pick<ApprovalRequest, 'actionId' | 'actionArgs'>,
 ): ResourceProposalModel | null {
-  if ((approval.actionId === 'machines.storage.trash.move' || approval.actionId === 'machines.storage.deleteNow')
+  if (isStorageResourceProposalActionId(approval.actionId)
     && 'v' in approval && approval.v === 2 && approval.status === 'executed'
     && approval.settledReceiptV1?.storageRetryRefs && approval.executionOriginV1.machineId) {
     const { machineId, serverId } = approval.executionOriginV1;
@@ -150,7 +159,28 @@ export function readResourceProposalApproval(
     const parsed = MachineProcessesStopInputV1Schema.safeParse(
       approval.actionArgs,
     );
-    return parsed.success ? readProcesses(parsed.data, approval.actionId) : null;
+    if (parsed.success) return readProcesses(parsed.data, approval.actionId);
+    if (!('v' in approval) || approval.v !== 2 || approval.status !== 'executed' || !approval.executionOriginV1.machineId) {
+      return null;
+    }
+    const result = readResourceProposalProcessResult(approval.actionId, approval.execution?.result);
+    if (!result) return null;
+    const { machineId, serverId } = approval.executionOriginV1;
+    return {
+      kind: 'processes',
+      storageMode: null,
+      actionId: approval.actionId,
+      machineId,
+      serverId,
+      items: result.outcomes.filter(outcome => outcome.outcome === 'ended').map(({ ref }) => ({
+        key: ref, path: ref, claimedVerdict: 'check', reason: null, owner: null, operand: { ref },
+      })),
+      notIncluded: [],
+      goalBytes: null,
+      emptyAfter: false,
+      retry: false,
+      args: { machineId },
+    };
   }
   if (approval.actionId === 'machines.processes.kill') {
     const parsed = MachineProcessesKillInputV1Schema.safeParse(approval.actionArgs);

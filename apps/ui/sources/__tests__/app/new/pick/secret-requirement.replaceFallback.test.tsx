@@ -164,6 +164,7 @@ describe('SecretRequirementPickerScreen replace fallback', () => {
 
         const { SecretRequirementScreen } = await import('@/components/secrets/requirements');
         const props = screen.findByType(SecretRequirementScreen).props;
+        expect(props).toMatchObject({ machineId: 'machine-2', machineServerId: 'srv_picker_2' });
         expect(typeof props?.onResolve).toBe('function');
 
         await act(async () => {

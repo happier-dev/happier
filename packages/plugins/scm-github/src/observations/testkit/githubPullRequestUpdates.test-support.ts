@@ -17,6 +17,7 @@ export function createGithubPullRequestUpdatesFixture() {
     nativeSummary: {} as Record<string, unknown>, graphqlErrors: [] as unknown[] };
   const client: GithubApiMediaClientV1 = {
     requestWithoutFollowingRedirects: async () => { throw new Error('No redirect reads'); },
+    async requestMediaStream() { throw new Error('No download reads'); },
     async requestMedia({ url }) { requests.push(url); return { status: 200, headers: {}, body: new TextEncoder().encode('2026-08-10T12:00:00Z ##[group]Run test\n2026-08-10T12:00:00Z assertion failed\n2026-08-10T12:00:00Z ##[endgroup]\n') }; },
     async request({ url, body }) {
       requests.push(url);

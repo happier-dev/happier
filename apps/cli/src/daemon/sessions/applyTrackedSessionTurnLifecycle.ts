@@ -187,19 +187,20 @@ export async function applyTrackedSessionTurnLifecycle(input: Readonly<{
       trackingKey: tracked.trackingKey,
       sessionId: input.sessionId,
       activeTurnId: nextActiveTurnId,
-      ...(isTerminal ? { expectedActiveTurnId: turnId } : {}),
+      ...(isTerminal ? { expectedActiveTurnId: turnId, allowMissingMarker: true } : {}),
       ...(retainedAdmission
         ? { agentRuntimeDaemonServiceActiveAdmission: retainedAdmission }
         : {}),
     });
   } catch (error) {
-    if (!acceptedNativeBegin) throw error;
+    if (!acceptedNativeBegin && !isTerminal) throw error;
     try {
-      logger.infoFile('[session-turn] Marker persistence unavailable; daemon retains accepted turn custody', {
+      logger.infoFile('[session-turn] Marker persistence unavailable', {
         sessionId: input.sessionId, turnId,
       });
     } catch { /* Diagnostics cannot release accepted turn custody. */ }
-    return { status: 'recorded', activeTurnId: turnId };
+    if (acceptedNativeBegin) return { status: 'recorded', activeTurnId: turnId };
+    markerUpdated = true;
   }
   if (!markerUpdated) {
     if (acceptedNativeBegin && tracked.activeTurnId === turnId) {

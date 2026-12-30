@@ -14,6 +14,11 @@ export default mergeConfig(createUiProductionHooksVitestConfig(), defineConfig({
         extends: true,
         test: {
           name: 'core-in-process',
+          // These tests create their own build fixtures; CI prepared only the journey workspace.
+          env: {
+            HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '0',
+            HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: '0',
+          },
           include: [
             'suites/contracts/**/*.test.ts',
             'suites/runtime-unification/**/*.test.ts',

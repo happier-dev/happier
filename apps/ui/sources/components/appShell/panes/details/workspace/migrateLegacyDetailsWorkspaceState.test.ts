@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest';
+import { buildTriageEntryRouteSegmentV1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/triage-protocol/v1';
 
 import {
     applyCloseDetailsOverlay,
     applyOpenDetailsOverlay,
     applyOpenDetailsTab,
+    applyPinDetailsTab,
     applyReplaceDetailsTab,
     applySetMaximizedDetailsGroup,
     applySplitDetailsGroup,
     createEmptyPaneDetailsState,
 } from './detailsWorkspaceReducer';
+import { createPluginDetailsDestinationTab } from './pluginDetailsDestinationResource';
 import {
     migrateLegacyDetailsWorkspaceState,
     serializeDetailsWorkspaceState,
@@ -27,6 +30,44 @@ function createFileTab(path: string) {
 }
 
 describe('migrateLegacyDetailsWorkspaceState', () => {
+    it('does not reopen the Details pane for an unsaved Discussion Task draft', () => {
+        const draft = createPluginDetailsDestinationTab({
+            destination: { pluginId: 'happier.triage', localId: 'discussion-task-details' },
+            instanceKey: '248b494b-f651-4c62-9fb5-2177296990d4',
+            title: 'Triage',
+        });
+        const open = applyOpenDetailsTab(createEmptyPaneDetailsState(), { tab: draft, openAs: 'pinned' });
+        expect(open.isOpen).toBe(true);
+        const restored = migrateLegacyDetailsWorkspaceState(JSON.parse(JSON.stringify(serializeDetailsWorkspaceState(open))));
+        expect(restored).toMatchObject({ isOpen: false, root: null });
+        expect(Object.keys(restored.tabsByKey)).toEqual([]);
+    });
+
+    it('drops old draft and saved placeholders and keeps addressable Task and Session resource tabs', () => {
+        const taskAddress = buildTriageEntryRouteSegmentV1({
+            source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-saved'),
+        });
+        const draftId = '248b494b-f651-4c62-9fb5-2177296990d4';
+        const destination = (localId: string, instanceKey: string) => createPluginDetailsDestinationTab({
+            destination: { pluginId: 'happier.triage', localId },
+            instanceKey,
+            title: 'Triage',
+        });
+        const task = destination('discussion-task-details', taskAddress);
+        const staleSaved = destination('discussion-task-details', `${draftId}:saved`);
+        const sessionDraft = destination('resource-details', draftId);
+        const pullRequest = destination('resource-details', 'https://github.com/acme/repo/pull/42');
+        const open = [task, pullRequest, staleSaved, sessionDraft].reduce(
+            (details, tab) => applyOpenDetailsTab(details, { tab, openAs: 'pinned' }),
+            createEmptyPaneDetailsState(),
+        );
+        const restored = migrateLegacyDetailsWorkspaceState(JSON.parse(JSON.stringify(serializeDetailsWorkspaceState(open))));
+        expect(restored.isOpen).toBe(true);
+        expect(Object.keys(restored.tabsByKey).sort()).toEqual([task.key, pullRequest.key].sort());
+        expect(restored.groupsById['group:1']).toMatchObject({ tabKeys: [task.key, pullRequest.key], activeTabKey: pullRequest.key });
+        expect(restored.tabsByKey[task.key]?.resource).toEqual(task.resource);
+    });
+
     it('restores a viewer source without serializing its live host binding', () => {
         const source = createFileTab('demo.cast');
         const selected = { key: 'plugin-viewer', kind: 'pluginDetailsDestination', title: 'Recording',
@@ -312,7 +353,7 @@ describe('migrateLegacyDetailsWorkspaceState', () => {
         expect(restored.tabState).toEqual({});
     });
 
-    it('restores the builtin workspace-file tab instead of persisting its selected plugin viewer without custody', () => {
+    it('restores a workspace-file source with the pin made while its plugin viewer was selected', () => {
         const builtinTab = {
             key: 'file:README.txt',
             kind: 'workspace-file',
@@ -353,9 +394,11 @@ describe('migrateLegacyDetailsWorkspaceState', () => {
             restoreSourceOnRehydrate: true,
         });
 
-        const serialized = serializeDetailsWorkspaceState(selectedPluginViewer);
+        const pinnedViewer = applyPinDetailsTab(selectedPluginViewer, selectedPluginViewerTab.key);
+        const pinnedBuiltinTab = { ...builtinTab, isPinned: true, isPreview: false };
+        const serialized = serializeDetailsWorkspaceState(pinnedViewer);
         expect(serialized.tabsByKey).toEqual({
-            [builtinTab.key]: builtinTab,
+            [builtinTab.key]: pinnedBuiltinTab,
             'file:src/neighbor.ts': createFileTab('src/neighbor.ts'),
         });
         expect(serialized.groupsById['group:1']?.tabKeys).toEqual([builtinTab.key]);
@@ -372,7 +415,7 @@ describe('migrateLegacyDetailsWorkspaceState', () => {
 
         const restored = migrateLegacyDetailsWorkspaceState(serialized);
         expect(restored.tabsByKey).toEqual({
-            [builtinTab.key]: builtinTab,
+            [builtinTab.key]: pinnedBuiltinTab,
             'file:src/neighbor.ts': createFileTab('src/neighbor.ts'),
         });
         expect(restored.groupsById['group:1']?.tabKeys).toEqual([builtinTab.key]);
@@ -383,7 +426,7 @@ describe('migrateLegacyDetailsWorkspaceState', () => {
         expect(restored.tabState).toEqual({});
     });
 
-    it('keeps the original builtin rehydration fallback when one selected plugin viewer replaces another', () => {
+    it('restores the original builtin tab after switching from a legacy plugin key to the file key', () => {
         const builtinTab = {
             key: 'file:README.txt',
             kind: 'workspace-file',
@@ -404,7 +447,7 @@ describe('migrateLegacyDetailsWorkspaceState', () => {
             },
         };
         const secondPluginViewerTab = {
-            key: 'plugin-details:plugin.preview:markdown-viewer',
+            key: builtinTab.key,
             kind: 'pluginDetailsDestination',
             title: 'Markdown preview',
             subtitle: null,

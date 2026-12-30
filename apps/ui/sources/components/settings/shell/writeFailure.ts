@@ -15,5 +15,5 @@ export function presentSettingWriteFailure(failure: unknown, actionId = 'setting
         : undefined;
     if (code === 'action_account_scope_changed' || isActionApprovalDeclinedErrorCode(code)) return;
     if (presentActionTurnedOffNoticeIfOff({ errorCode: code }, actionId)) return;
-    Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(failure, t('common.unavailable')));
+    Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(failure, t('common.requestFailed')));
 }

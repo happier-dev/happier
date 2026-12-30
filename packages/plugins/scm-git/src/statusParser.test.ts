@@ -1,3 +1,8 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import { deriveGitWorktreeId } from './deriveGitWorktreeId.js';
@@ -23,6 +28,54 @@ function findEntryByPath(entries: unknown[], path: string): SnapshotEntry | unde
 }
 
 describe('git status snapshot parser', () => {
+    it('keeps AA, DD and UU index conflicts distinct from ordinary changes', () => {
+        const root = mkdtempSync(join(tmpdir(), 'happier-unmerged-status-'));
+        const git = (args: string[], input?: string) => execFileSync('git', args, { cwd: root, encoding: 'utf8', input });
+        try {
+            git(['init']);
+            for (const path of ['both-deleted', 'both-modified', 'deleted']) writeFileSync(join(root, path), 'base');
+            git(['add', '.']);
+            git(['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'Initial']);
+            const base = git(['rev-parse', 'HEAD:both-modified']).trim();
+            const ours = git(['hash-object', '-w', '--stdin'], 'ours').trim();
+            const theirs = git(['hash-object', '-w', '--stdin'], 'theirs').trim();
+            const zero = '0'.repeat(base.length);
+            git(['update-index', '--index-info'], [
+                `100644 ${ours} 2\tboth-added`,
+                `100644 ${theirs} 3\tboth-added`,
+                `0 ${zero}\tboth-deleted`,
+                `100644 ${base} 1\tboth-deleted`,
+                `0 ${zero}\tboth-modified`,
+                `100644 ${base} 1\tboth-modified`,
+                `100644 ${ours} 2\tboth-modified`,
+                `100644 ${theirs} 3\tboth-modified`,
+                '',
+            ].join('\n'));
+            rmSync(join(root, 'both-deleted'));
+            writeFileSync(join(root, 'both-added'), 'ours');
+            writeFileSync(join(root, 'added'), 'new');
+            git(['add', 'added']);
+            git(['rm', 'deleted']);
+
+            const snapshot = buildGitSnapshot({
+                projectKey: root, rootPath: root, fetchedAt: 0,
+                statusOutput: git(['status', '--porcelain=v2', '-z', '--branch']),
+                includedNumStatOutput: git(['diff', '--cached', '--numstat', '-z']),
+                pendingNumStatOutput: git(['diff', '--numstat', '-z']),
+            });
+            expect(snapshot.entries.filter(entry => entry.kind === 'conflicted')
+                .map(({ path, includeStatus, pendingStatus }) => [path, includeStatus, pendingStatus])).toEqual([
+                ['both-added', 'A', 'A'], ['both-deleted', 'D', 'D'], ['both-modified', 'U', 'U'],
+            ]);
+            expect(snapshot.entries).toEqual(expect.arrayContaining([
+                expect.objectContaining({ path: 'added', kind: 'added', includeStatus: 'A', pendingStatus: '.' }),
+                expect.objectContaining({ path: 'deleted', kind: 'deleted', includeStatus: 'D', pendingStatus: '.' }),
+            ]));
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
     it('parses porcelain-v2 -z status with rename, conflict, untracked, and numstat totals', () => {
         const statusOutput =
             '# branch.oid 1111111111111111111111111111111111111111\0' +

@@ -1,8 +1,23 @@
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import Fastify from 'fastify';
+import axios, { AxiosError } from 'axios';
+import tweetnacl from 'tweetnacl';
+import { createKeyChallengeProofSigningInputV3, KeyChallengeV2AuthRequestSchema } from '@happier-dev/protocol/auth/keyChallenge';
+import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { AccountPqEnrollmentMutationRequestV1Schema } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { verifyAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
+import { HomeTargetResolutionError } from '@happier-dev/cli-common/homeTarget';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { logger } from '@/ui/logger';
+import { BufferedFileAppender } from '@/ui/logFileAppender';
+import { basename, dirname, join } from 'node:path';
 
 import type { BackgroundServiceSetupGuidance } from '@happier-dev/cli-common/systemTasks';
 import { resolveInstalledFirstPartyComponentPaths, type SyncInstalledFirstPartyShimsResult } from '@happier-dev/cli-common/firstPartyRuntime';
@@ -17,6 +32,11 @@ import { AUTHENTICATION_DECLINED_EXIT_CODE } from './auth/exitCodes';
 import { reconcileCreatedPersonalHome } from './home/createLocalPersonalHome';
 import { handleHomeCommand, type HomeCommandDeps } from './home';
 import type { CliAccountServiceSetupEntryInput } from '@/auth/accountService/cliAccountServiceSetupEntry';
+import { runCliAccountServiceHomeEntry } from '@/auth/accountService/cliAccountServiceHomeEntry';
+import {
+  createCliAccountServiceSessionOwner,
+  resolveCliAccountServiceSessionRecordPath,
+} from '@/auth/accountService/cliAccountServiceSession';
 
 const { validateStoredAuthTokenAgainstActiveServerMock } = vi.hoisted(() => ({
   validateStoredAuthTokenAgainstActiveServerMock: vi.fn<
@@ -118,6 +138,8 @@ function withoutAgentCliPathOverrides(): () => void {
   });
 
   beforeEach(() => {
+    // As shipped: the build names a sign-in service.
+    process.env.HAPPIER_BUILD_DEFAULT_PROFILE_JSON = JSON.stringify({ accountService: { url: 'https://api.happier.dev' } });
     output.restore();
     output = captureConsoleLogAndMuteStdout();
     validateStoredAuthTokenAgainstActiveServerMock.mockReset();
@@ -705,6 +727,83 @@ function withoutAgentCliPathOverrides(): () => void {
     });
   });
 
+  it.each([
+    { name: 'split', announced: 'https://split.home.example.test:9501', expectedAppPort: 9501 },
+    { name: 'descriptor', announced: 'https://descriptor.home.example.test:9501', expectedAppPort: 9501, useDescriptor: true },
+    { name: 'same-origin', expectedAppPort: 9499 },
+    { name: 'invalid', announced: 'file:///not-an-app', expectedAppPort: 9499 },
+    { name: 'explicit', announced: 'https://explicit.home.example.test:9501', explicit: 'https://explicit.home.example.test:9499', expectedAppPort: 9499 },
+    { name: 'saved', announced: 'https://saved.home.example.test:9501', saved: 'https://saved.home.example.test:9502', expectedAppPort: 9502 },
+    { name: 'legacy', announced: 'https://legacy.home.example.test:9501', saved: 'https://legacy.home.example.test:9499', expectedAppPort: 9499 },
+  ])('prints the selected App approval address for setup ($name)', async ({ name, announced, explicit, saved, expectedAppPort, useDescriptor }) => {
+    await withTempDir('happier-setup-app-address-', async (homeDir) => {
+      const homeUrl = `https://${name}.home.example.test:9499`;
+      const expectedApp = `https://${name}.home.example.test:${expectedAppPort}`;
+      const descriptor: HomeConnectionDescriptorV1 = {
+        v: 1, revision: 1, homeServerIdentityId: 'srv_app_address', canonicalServerUrl: homeUrl,
+        endpoints: [{ kind: 'https', url: homeUrl }],
+      };
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined,
+        HAPPIER_WEBAPP_URL: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined });
+      reloadConfiguration();
+      const { getServerProfile, upsertServerProfileByUrl } = await import('@/server/serverProfiles');
+      if (saved) await upsertServerProfileByUrl({ name, serverUrl: homeUrl, webappUrl: saved });
+      const authEnv = createEnvKeyScope(['HAPPIER_AUTH_METHOD', 'HAPPIER_NO_BROWSER_OPEN', 'HAPPIER_TAILSCALE_AUTO_PUBLIC_URL']);
+      authEnv.patch({ HAPPIER_AUTH_METHOD: 'web', HAPPIER_NO_BROWSER_OPEN: '1', HAPPIER_TAILSCALE_AUTO_PUBLIC_URL: '0' });
+      vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+        if (String(input) !== `${homeUrl}/v1/features`) return new Response(null, { status: 404 });
+        return Response.json({
+          features: {},
+          capabilities: {
+            ...CURRENT_HOME_CAPABILITIES, server: { canonicalServerUrl: homeUrl, webappUrl: announced },
+            serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId },
+          },
+          homeConnectionDescriptor: descriptor,
+          signInService: { v: 1, mode: 'self' },
+        });
+      });
+      const app = Fastify();
+      app.post('/v1/auth/request', async () => ({}));
+      app.get('/v1/auth/request/status', async () => ({ status: 'not_found', declined: true }));
+      const restoreAxios = installAxiosFastifyAdapter({ app, origin: homeUrl });
+      const { handleAuthCommand } = await import('./auth');
+      try {
+        const { handleSetupCommand } = await importHandleSetupCommand();
+        const targetArgs = useDescriptor ? ['--home-descriptor-file', 'home.json'] : ['--home-url', homeUrl];
+        await handleSetupCommand([...targetArgs, ...(explicit ? ['--webapp-url', explicit] : []),
+          '--skip-daemon', '--skip-providers'], {
+          readHomeDescriptorTextFn: async () => JSON.stringify(descriptor),
+          isInteractiveTerminalFn: () => true,
+          promptInputFn: async () => 'd',
+          runHappyCliStepFn: async ([command, ...args]) => {
+            expect(command).toBe('auth');
+            const childExited = new Error('Auth child exited');
+            const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw childExited; });
+            try {
+              await handleAuthCommand(args);
+              throw new Error('Expected the auth child to exit after decline');
+            } catch (error) {
+              if (error !== childExited) throw error;
+              return Number(exit.mock.calls[0]?.[0]);
+            } finally {
+              exit.mockRestore();
+            }
+          },
+        });
+
+        const approvalAddress = output.logs.map(stripAnsi)
+          .flatMap(line => line.match(/https:\/\/[^\s]+\/terminal\/connect(?=#)/u) ?? [])[0];
+        expect(approvalAddress).toBe(`${expectedApp}/terminal/connect`);
+        expect((await getServerProfile(homeUrl)).webappUrl).toBe(expectedApp);
+        expect(process.exitCode).toBe(AUTHENTICATION_DECLINED_EXIT_CODE);
+      } finally {
+        restoreAxios();
+        authEnv.restore();
+        await app.close();
+      }
+    });
+  });
+
   it('routes an explicit HTTPS Home through targeted service policy discovery before direct authentication', async () => {
     await withTempDir('happier-setup-targeted-https-service-', async (homeDir) => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://api.happier.dev', HAPPIER_ACTIVE_SERVER_ID: undefined });
@@ -817,6 +916,234 @@ function withoutAgentCliPathOverrides(): () => void {
       expect(methodPrompt.indexOf('Sign in directly to this Home')).toBeLessThan(methodPrompt.indexOf('Use the recommended sign-in service'));
       expect(fetchMock.mock.calls.some(([input]) => String(input).startsWith(serviceUrl))).toBe(false);
       expect(childCalls).toEqual([['auth', 'login', '--wait-timeout', '300', '--no-daemon-start']]);
+    });
+  });
+
+  it.each([
+    { host: '10.200.95.2', signup: 'open', answer: 'received', recoverFromService: false },
+    { host: 'personal-home.private-tailnet.ts.net', signup: 'open', answer: 'received', recoverFromService: false },
+    { host: '10.200.95.2', signup: 'open', answer: 'received', recoverFromService: true },
+    { host: '10.200.95.3', signup: 'open', answer: 'received', recoverFromService: false, ownAddress: 'http://own-name.private-tailnet.ts.net:3005' },
+    { host: '10.200.95.2', signup: 'open', answer: 'lost', recoverFromService: false },
+    { host: '10.200.95.2', signup: 'open', answer: 'unavailable', recoverFromService: false },
+    { host: '10.200.95.2', signup: 'closed', answer: 'received', recoverFromService: false },
+    { host: '10.200.95.2', signup: 'plain', answer: 'received', recoverFromService: false },
+    { host: 'public-home.example.test', signup: 'open', answer: 'received', recoverFromService: false },
+  ] as const)('creates a key only at an eligible private Home ($host, $signup, answer: $answer, service recovery: $recoverFromService, own address: $ownAddress)', async ({ host, signup, answer, recoverFromService, ...row }) => {
+    await withTempDir('happier-setup-http-home-', async (homeDir) => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://api.happier.dev', HAPPIER_ACTIVE_SERVER_ID: undefined });
+      const { handleSetupCommand } = await importHandleSetupCommand();
+      const homeUrl = `http://${host}:3005`;
+      const canonicalServerUrl = row.ownAddress ?? homeUrl;
+      const serverIdentityId = 'srv_private_home';
+      const descriptor: HomeConnectionDescriptorV1 = {
+        v: 1, homeServerIdentityId: serverIdentityId, canonicalServerUrl, revision: 1,
+        endpoints: [{ kind: 'https', url: homeUrl }],
+      };
+      const features = {
+        features: {},
+        capabilities: {
+          ...CURRENT_HOME_CAPABILITIES,
+          server: { canonicalServerUrl },
+          serverIdentity: { serverIdentityId },
+        },
+        homeConnectionDescriptor: descriptor,
+        signInService: { v: 1, mode: 'self' },
+      };
+      const app = Fastify();
+      const prompts: string[] = [];
+      const accounts = new Set<string>();
+      const requests: string[] = [];
+      const childCalls: string[][] = [];
+      let creationRequests = 0;
+      let machineRegistrations = 0;
+      const tokenFor = (sid: string) => `header.${Buffer.from(JSON.stringify({
+        sub: 'account-1', sid, tokenEpoch: 0, provenance: { v: 1, kind: 'account', authority: 'present_user' },
+      })).toString('base64url')}.signature`;
+      const provisionToken = tokenFor('provision');
+      const recoveryToken = tokenFor('recovery');
+      const enrollmentToken = tokenFor('enrollment');
+      const retiredTokens: string[] = [];
+      const signInService = { v: 1, mode: 'self' };
+      const login = { kind: 'authenticate', methodId: 'key_challenge', origin: 'home', action: 'login', mode: 'keyed',
+        presentation: { displayName: 'Account key' } };
+      app.get('/v1/features', async () => features);
+      app.get('/v1/features/authenticated', async () => features);
+      app.post('/v1/auth/entry', async (request) => {
+        expect(request.body).toEqual({ v: 1, scope: { kind: 'home' } });
+        return { v: 1, state: 'ready', scope: { kind: 'home' }, signInService, autoRedirect: null,
+          actions: signup === 'closed' ? [login] : [login, { ...login, action: 'provision',
+            recommendedProvisionMode: signup === 'plain' ? 'plain' : 'e2ee' }] };
+      });
+      const challenges = new Map<string, {
+        challengeId: string; nonce: string; audience: { origin: string; serverIdentityId: string };
+        issuedAt: string; expiresAt: string; expectedAccountId?: string;
+      }>();
+      let issued = 0;
+      app.post<{ Body: { expectedAccountId?: string } }>('/v1/auth/challenge', async (request) => {
+        const challengeId = `key-challenge-${++issued}`;
+        const challenge = { challengeId, nonce: 'bm9uY2U', audience: { origin: canonicalServerUrl, serverIdentityId },
+          issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString() };
+        challenges.set(challengeId, { ...challenge, ...request.body });
+        return challenge;
+      });
+      app.post('/v1/auth', async (request, reply) => {
+        const proof = KeyChallengeV2AuthRequestSchema.parse(request.body);
+        const challenge = challenges.get(proof.challengeId)!;
+        expect(challenges.delete(proof.challengeId)).toBe(true);
+        // Model a new Home Account that has no post-quantum enrollment yet.
+        if (proof.proofSuite !== 'ed25519') return reply.code(401).send({ error: 'Invalid signature' });
+        const publicKey = Buffer.from(proof.publicKey, 'base64');
+        expect(tweetnacl.sign.detached.verify(createKeyChallengeProofSigningInputV3({
+          proofSuite: 'ed25519', purpose: 'account', credentialKind: 'account', locator: publicKey,
+          challenge: { ...challenge, ...(proof.requireExistingAccount ? { requireExistingAccount: true } : {}) },
+        }), Buffer.from(proof.signature, 'base64'), publicKey)).toBe(true);
+        if (proof.requireExistingAccount) {
+          expect(accounts.has(proof.publicKey)).toBe(true);
+          expect(output.logs.filter(line => line.startsWith('Account recovery key: ')).length).toBe(1);
+          return { success: true, token: recoveryToken };
+        }
+        if (challenge.expectedAccountId === 'account-1') {
+          expect(accounts.has(proof.publicKey)).toBe(true);
+          return { success: true, token: enrollmentToken };
+        }
+        creationRequests++;
+        expect(verifyAccountContentKeyBindingV1({
+          accountSigningPublicKey: publicKey,
+          contentPublicKey: Buffer.from(proof.contentPublicKey ?? '', 'base64'),
+          signature: Buffer.from(proof.contentPublicKeySig ?? '', 'base64'),
+        }) !== null).toBe(true);
+        accounts.add(proof.publicKey);
+        if (answer === 'unavailable') return reply.code(503).send({ error: 'unavailable' });
+        return { success: true, token: provisionToken };
+      });
+      let currentness = createAccountEncryptionCurrentnessFixture({
+        mode: 'e2ee', pqEnrollmentAvailable: true,
+        recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+      });
+      app.get('/v1/account/encryption/currentness', async () => currentness);
+      app.patch('/v1/account/encryption', async request => {
+        expect(request.headers.authorization === `Bearer ${enrollmentToken}`).toBe(true);
+        const body = AccountPqEnrollmentMutationRequestV1Schema.parse(request.body);
+        const facts = { homeId: serverIdentityId, accountId: 'account-1', predecessorInstallations: [],
+          ed25519Pk: Buffer.from([...accounts][0]!, 'base64').toString('base64url') };
+        if (body.operation === 'prepare_pq_enrollment') return { status: 'ready', ...facts };
+        const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = body;
+        const enrollment = { binding: { v: 1 as const, ...facts, mlDsa65Pk, xWingDraft11Pk },
+          incumbentSignature, possessionSignature };
+        currentness = createAccountEncryptionCurrentnessFixture({
+          mode: 'e2ee', signedXWingRecipient: enrollment, recipientEd25519Pk: facts.ed25519Pk,
+        });
+        return { status: 'enrolled', enrollment };
+      });
+      app.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 1 }));
+      app.post('/v1/account/sign-ins/logout', async request => {
+        retiredTokens.push(request.headers.authorization ?? '');
+        return { status: 'signed_out' };
+      });
+      app.post('/v1/machines', async (request) => {
+        machineRegistrations++;
+        const body = request.body as { id: string; metadata: string; dataEncryptionKey: string };
+        return { machine: { id: body.id, metadata: body.metadata, metadataVersion: 1,
+          daemonState: null, daemonStateVersion: 0, dataEncryptionKey: body.dataEncryptionKey } };
+      });
+      app.addHook('onRequest', async request => { requests.push(request.routeOptions.url ?? request.url); });
+      const restoreAxios = installAxiosFastifyAdapter({ app, origin: homeUrl });
+      if (answer === 'lost') {
+        const inject = axios.getAdapter(axios.defaults.adapter);
+        axios.defaults.adapter = async config => {
+          const response = await inject(config);
+          if (response.data?.token === provisionToken) {
+            throw new AxiosError('The connection closed before the Home response arrived.', AxiosError.ERR_NETWORK, config);
+          }
+          return response;
+        };
+      }
+      const nativeFetch = globalThis.fetch;
+      vi.stubGlobal('fetch', async (...[input, init]: Parameters<typeof fetch>) => {
+        const request = new Request(input, init);
+        const url = new URL(request.url);
+        if (url.protocol === 'data:') return await nativeFetch(input, init);
+        if (url.origin !== homeUrl) return new Response(null, { status: 404 });
+        const response = await app.inject({ method: request.method as 'GET' | 'POST', url: url.pathname,
+          headers: Object.fromEntries(request.headers), ...(request.body ? { payload: await request.text() } : {}) });
+        return new Response(response.payload, { status: response.statusCode, headers: { 'Content-Type': 'application/json' } });
+      });
+      const notice = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const debug = vi.spyOn(logger, 'debug');
+      const logWrites = vi.spyOn(BufferedFileAppender.prototype, 'append');
+      try {
+        const enterAddress = host === '10.200.95.2' && signup === 'open' && answer === 'received';
+        try {
+          await handleSetupCommand([...(enterAddress ? [] : ['--home-url', homeUrl]), '--skip-providers', '--skip-daemon'], {
+            readCredentialsFn: async () => null,
+            readMachineRegistrationFn: async () => ({}),
+            isInteractiveTerminalFn: () => true,
+            promptInputFn: async prompt => {
+              prompts.push(prompt);
+              if (prompt.includes('New here? Create an account key')) return 'n';
+              if (prompt.includes('How will you connect to the Home?')) return 'h';
+              if (prompt === 'Home address: ') return homeUrl;
+              if (prompt.includes('How would you like to set up this computer?')) return recoverFromService ? 'f' : 'e';
+              if (prompt.includes('Connect to an existing Home')) return 'h';
+              return 'd';
+            },
+            runHappyCliStepFn: async argv => { childCalls.push([...argv]); return 1; },
+          });
+        } catch (error) {
+          if (host !== 'public-home.example.test') throw error;
+          expect(error).toBeInstanceOf(HomeTargetResolutionError);
+          expect(error).toMatchObject({ code: 'invalid_target' });
+        }
+        const offered = prompts.some(prompt => prompt.includes('New here? Create an account key'));
+        if (host === 'public-home.example.test') {
+          expect(requests).toEqual([]);
+          expect(offered).toBe(false);
+          expect(childCalls).toEqual([]);
+          return;
+        }
+        if (signup !== 'open') {
+          expect(offered).toBe(false);
+          expect(accounts.size).toBe(0);
+          expect(creationRequests).toBe(0);
+          expect(childCalls).toEqual([['auth', 'login', '--wait-timeout', '300', '--no-daemon-start']]);
+          return;
+        }
+        expect(offered, JSON.stringify({
+          requests, choices: prompts.map(prompt => stripAnsi(prompt).match(/How[^\n]*\?|Home address: /u)?.[0] ?? null),
+        })).toBe(true);
+        expect(notice.mock.calls).toContainEqual(["This address isn't encrypted. Others in this network could read along, including your sign-in."]);
+        expect(accounts.size).toBe(1);
+        expect(creationRequests).toBe(1);
+        const failurePhase = notice.mock.calls.flat().map(String)
+          .find(line => line.startsWith('Recovery-key login failed'))?.match(/^Recovery-key login failed during [a-z_]+/u)?.[0];
+        expect(machineRegistrations, JSON.stringify({ requests, failurePhase })).toBe(1);
+        expect(retiredTokens.includes(`Bearer ${recoveryToken}`)).toBe(false);
+        expect(retiredTokens.includes(`Bearer ${provisionToken}`)).toBe(answer === 'received');
+        expect(childCalls).toEqual([]);
+        expect(output.logs.some(line => line.includes('Setup complete.'))).toBe(true);
+        const keys = output.logs.filter(line => line.startsWith('Account recovery key: '));
+        expect(keys.length).toBe(1);
+        const key = keys[0]!.slice('Account recovery key: '.length);
+        const parsed = parseRecoveryKey(key);
+        expect(parsed.ok).toBe(true);
+        if (parsed.ok) {
+          const keyPair = tweetnacl.sign.keyPair.fromSeed(parsed.bytes);
+          try {
+            expect(accounts.has(Buffer.from(keyPair.publicKey).toString('base64'))).toBe(true);
+          } finally {
+            keyPair.secretKey.fill(0);
+            parsed.bytes.fill(0);
+          }
+        }
+        expect([...debug.mock.calls, ...logWrites.mock.calls].some(call => JSON.stringify(call).includes(key))).toBe(false);
+      } finally {
+        logWrites.mockRestore();
+        debug.mockRestore();
+        notice.mockRestore();
+        restoreAxios();
+        await app.close();
+      }
     });
   });
 
@@ -1035,6 +1362,35 @@ function withoutAgentCliPathOverrides(): () => void {
     });
   });
 
+  it.each(['missing', 'unreadable'] as const)('starts with a Home on this computer with no build default and %s sign-in storage', async (storage) => {
+    await withTempDir('happier-setup-own-home-first-', async (homeDir) => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined,
+        HAPPIER_BUILD_DEFAULT_PROFILE_JSON: undefined });
+      if (storage === 'unreadable') {
+        const path = resolveCliAccountServiceSessionRecordPath(homeDir);
+        await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+        await writeFile(path, '{', { mode: 0o600 });
+      }
+      const { handleSetupCommand } = await importHandleSetupCommand();
+      const calls: string[][] = [];
+      const prompts: string[] = [];
+      const accountServiceEntry = vi.fn(async () => ({ kind: 'account_connected_no_homes' as const }));
+
+      await handleSetupCommand(['--skip-providers'], {
+        readCredentialsFn: async () => null,
+        readMachineRegistrationFn: async () => ({}),
+        isInteractiveTerminalFn: () => true,
+        promptInputFn: async (prompt) => { prompts.push(stripAnsi(prompt)); return ''; },
+        runAccountServiceHomeEntryFn: accountServiceEntry,
+        runHappyCliStepFn: async (argv) => { calls.push([...argv]); return 0; },
+      });
+
+      expect(calls).toEqual([['home', 'create']]);
+      expect(accountServiceEntry).not.toHaveBeenCalled();
+      expect(prompts.join('\n')).not.toContain('linked Homes');
+    });
+  });
+
   it('offers a saved Home before discovery and routes it through the existing selection owner', async () => {
     await withTempDir('happier-setup-saved-home-choice-', async (homeDir) => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://api.happier.dev', HAPPIER_ACTIVE_SERVER_ID: undefined });
@@ -1144,11 +1500,13 @@ function withoutAgentCliPathOverrides(): () => void {
 
   it.each([
     ['key_required', 'account key'],
+    ['account-not-found', 'uses this account key'],
     ['update_required', 'cannot complete sign-in'],
     ['identity_mismatch', 'different identity'],
     ['destination_mismatch', 'different destination'],
     ['timed_out', 'timed out'],
     ['failed', 'did not complete'],
+    ['account_mode_downgrade_unverified', 'Ask whoever runs this sign-in service'],
   ] as const)('offers Home actions instead of a dead end for the %s sign-in-service outcome', async (kind, sentence) => {
     await withTempDir(`happier-setup-typed-outcome-${kind}-`, async (homeDir) => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://api.happier.dev', HAPPIER_ACTIVE_SERVER_ID: undefined });
@@ -1166,12 +1524,22 @@ function withoutAgentCliPathOverrides(): () => void {
           if (stripAnsi(prompt).includes(sentence)) return 'c';
           return '';
         },
-        runAccountServiceHomeEntryFn: async () => ({ kind }),
+        runAccountServiceHomeEntryFn: async () => {
+          if (kind === 'account_mode_downgrade_unverified') {
+            const { CliAccountModeDowngradeUnverifiedError } = await import('@/api/client/accountModeAdmission');
+            throw new CliAccountModeDowngradeUnverifiedError('account_service');
+          }
+          if (kind === 'key_required') {
+            return { kind, service: { endpoint: 'https://accounts.example.test', expectedServerIdentityId: 'srv_accounts' } };
+          }
+          return { kind };
+        },
         runHappyCliStepFn: async (argv) => { calls.push([...argv]); return 0; },
       });
 
       const rendered = stripAnsi(output.logs.join('\n'));
       expect(prompts.join('\n')).toContain(sentence);
+      if (kind === 'key_required') expect(prompts.join('\n').replace(/\s+/gu, ' ')).toContain('auth service use https://accounts.example.test');
       expect(prompts.join('\n')).toContain('Create a Personal Home on this computer');
       expect(rendered).not.toContain('Setup could not enter a Home.');
       expect(calls).toEqual([['home', 'create']]);
@@ -1702,7 +2070,7 @@ function withoutAgentCliPathOverrides(): () => void {
     });
   });
 
-  it('reuses an exact default background service instead of reinstalling it during setup', async () => {
+  it('moves a running background service to the Home that was just created without reinstalling it', async () => {
     await withTempDir('happier-setup-reuse-default-background-service-', async (homeDir) => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://relay.example.test', HAPPIER_ACTIVE_SERVER_ID: undefined });
       const { handleSetupCommand } = await importHandleSetupCommand();
@@ -1745,6 +2113,7 @@ function withoutAgentCliPathOverrides(): () => void {
       );
 
       expect(calls).toEqual([
+        ['service', 'restart'],
         ['agents', 'setup', '--yes'],
       ]);
     });
@@ -1835,6 +2204,34 @@ function withoutAgentCliPathOverrides(): () => void {
         ['service', 'restart'],
         ['agents', 'setup', '--yes'],
       ]);
+    });
+  });
+
+  it('keeps the reason of a step that failed after the Home was made', async () => {
+    await withTempDir('happier-setup-quiet-step-reason-', async (homeDir) => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://new-relay.example.test', HAPPIER_ACTIVE_SERVER_ID: undefined });
+      const { handleSetupCommand } = await importHandleSetupCommand();
+      // Only the child process is a stand-in: it fails the way a real step does, with its reason on stderr.
+      const spawnCli = await import('@/utils/spawnHappyCLI');
+      const spawned = vi.spyOn(spawnCli, 'spawnHappyCLI').mockImplementation((_args, options) => spawn(
+        process.execPath, ['-e', "console.error('The Home did not answer.'); process.exitCode = 1"], options ?? {},
+      ));
+      try {
+        await expect(handleSetupCommand(['--relay-url', 'https://new-relay.example.test', '--yes'], {
+          quiet: true,
+          invocation: 'authenticated-home-create-continuation',
+          applyServerSelectionFromArgs: async () => ['--yes'],
+          readCredentialsFn: async () => ({ encryption: { type: 'legacy', secret: new Uint8Array([1]) }, token: 't' } as any),
+          readMachineRegistrationFn: async () => ({ machineId: 'mid_123', confirmedByServer: true }),
+          isInteractiveTerminalFn: () => false,
+          isUserServiceManagerAvailableFn: () => true,
+          readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance({
+            targetServerUrl: 'https://new-relay.example.test', exactDefaultServiceExists: true, exactDefaultServiceRunning: false,
+          }),
+        })).rejects.toThrow(/Setup step failed \(exit 1\): .*service start\nThe Home did not answer\./);
+      } finally {
+        spawned.mockRestore();
+      }
     });
   });
 
@@ -2126,10 +2523,14 @@ function withoutAgentCliPathOverrides(): () => void {
     });
   });
 
-  it('warns that no coding agent is installed when setup finishes and none resolve', async () => {
+  it.each([false, true])('prints a runnable command when no coding agent resolves (off PATH: %s)', async (offPath) => {
+    const windows = process.platform === 'win32';
+    const systemRoot = process.env.SystemRoot ?? 'C:\\Windows';
+    const cmdPath = process.env.ComSpec ?? join(systemRoot, 'System32', 'cmd.exe');
     await withTempDir('happier-setup-no-agent-', async (homeDir) => {
+      const installHome = offPath ? join(homeDir, 'Happier files') : homeDir;
       envScope.patch({
-        HAPPIER_HOME_DIR: homeDir,
+        HAPPIER_HOME_DIR: installHome,
         HAPPIER_SERVER_URL: 'https://relay.example.test',
         HAPPIER_ACTIVE_SERVER_ID: undefined,
         // Agent CLI resolution reads PATH, HOME and HAPPIER_HOME_DIR; pointing all
@@ -2138,6 +2539,21 @@ function withoutAgentCliPathOverrides(): () => void {
         PATH: '',
         HOME: homeDir,
       });
+      if (offPath) {
+        const { shimPaths } = resolveInstalledFirstPartyComponentPaths({
+          componentId: 'happier-cli', channel: 'stable', processEnv: process.env,
+        });
+        const shim = shimPaths.find(path => basename(path) === (windows ? 'happier.exe' : 'happier'));
+        if (!shim) throw new Error('Expected the stable Happier shim');
+        await mkdir(dirname(shim), { recursive: true });
+        if (windows) {
+          await copyFile(process.execPath, shim);
+          // The printed setup command starts the stand-in with a script named "agents".
+          await writeFile(join(homeDir, 'agents'), 'process.stdout.write(JSON.stringify(process.argv.slice(2)))');
+        } else {
+          await writeFile(shim, '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o700 });
+        }
+      }
       const restoreOverrides = withoutAgentCliPathOverrides();
       const { handleSetupCommand } = await importHandleSetupCommand();
 
@@ -2160,7 +2576,28 @@ function withoutAgentCliPathOverrides(): () => void {
       const text = stripAnsi(output.logs.join('\n'));
       expect(text).toContain('No coding agent found on this computer.');
       for (const agentId of getAgentCliSetupRecommendedIds()) {
-        expect(text).toContain(`happier agents install ${agentId}`);
+        if (offPath && windows) {
+          const install = text.split('\n').map(line => line.trim())
+            .find(line => line.startsWith('PowerShell: ') && line.includes(` 'install' '${agentId}'`));
+          const match = install?.match(/^PowerShell: (.*) or cmd\.exe: (.*)$/u);
+          if (!match) throw new Error('Expected both Windows shell commands');
+          const powerShell = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+          const fromPowerShell = execFileSync(powerShell, ['-NoProfile', '-NonInteractive', '-Command', match[1]!], {
+            cwd: homeDir, encoding: 'utf8',
+          });
+          const fromCmd = spawnSync(cmdPath, ['/D', '/S', '/C', `"${match[2]}"`], {
+            cwd: homeDir, encoding: 'utf8', windowsVerbatimArguments: true,
+          }).stdout;
+          expect(JSON.parse(fromPowerShell)).toEqual(['install', agentId]);
+          expect(JSON.parse(fromCmd)).toEqual(['install', agentId]);
+        } else if (offPath) {
+          const install = text.split('\n').map(line => line.trim()).find(line => line.endsWith(` 'install' '${agentId}'`) || line.endsWith(` install ${agentId}`));
+          expect(install).toBeDefined();
+          expect(execFileSync('/bin/sh', ['-c', install!], { encoding: 'utf8' }).trim().split('\n'))
+            .toEqual(['agents', 'install', agentId]);
+        } else {
+          expect(text).toContain(`happier agents install ${agentId}`);
+        }
       }
       expect(text).toContain('Setup complete.');
     });
@@ -2365,9 +2802,10 @@ function withoutAgentCliPathOverrides(): () => void {
         });
 
         expect(runAccountServiceHomeEntryFn).toHaveBeenCalledTimes(1);
-        expect(runAccountServiceHomeEntryFn).toHaveBeenCalledWith(expect.objectContaining({
-          builtInNoTargetDefault: { endpoint: 'https://api.happier.dev' },
-        }));
+        expect(runAccountServiceHomeEntryFn.mock.calls[0]?.[0]).toMatchObject({
+          context: { kind: 'none' },
+          intent: { kind: 'enter', target: { kind: 'automatic' } },
+        });
         expect(runAccountServiceHomeEntryFn.mock.calls[0]?.[0]).not.toHaveProperty('timeoutMs');
         expect(childCalls).not.toContainEqual(expect.arrayContaining(['auth', 'login']));
       });
@@ -2468,6 +2906,120 @@ function withoutAgentCliPathOverrides(): () => void {
         expect(accountServiceEntry).toHaveBeenCalledOnce();
         expect(retry).toHaveBeenCalledOnce();
         expect(childCalls).toEqual([]);
+      });
+    });
+
+    it('stops when the person exits the Home material check', async () => {
+      await withTempDir('happier-setup-account-service-material-exit-', async (homeDir) => {
+        envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://api.happier.dev', HAPPIER_ACTIVE_SERVER_ID: undefined });
+        const { handleSetupCommand } = await importHandleSetupCommand();
+        const prompts: string[] = [];
+        const laterWork: string[] = [];
+
+        await handleSetupCommand(['--skip-providers'], {
+          readCredentialsFn: async () => null,
+          readMachineRegistrationFn: async () => ({}),
+          isInteractiveTerminalFn: () => true,
+          promptInputFn: async (prompt) => {
+            prompts.push(prompt);
+            return prompt.includes('How would you like to set up this computer?') ? 'f' : 'x';
+          },
+          runAccountServiceHomeEntryFn: async () => ({
+            kind: 'failure',
+            stage: 'material',
+            homeServerIdentityId: 'srv_home_studio',
+            profileId: 'studio',
+            homeCredentialCommitted: true,
+            recovery: 'retry_stage',
+            retry: async () => {
+              laterWork.push('retry');
+              return { kind: 'failed' };
+            },
+          }),
+          prepareServerSelectionFromArgsFn: async () => {
+            laterWork.push('select');
+            return { rest: ['--skip-providers'], profileId: 'studio' };
+          },
+          useHomeProfileFn: async (profileId) => {
+            laterWork.push('focus');
+            return { id: profileId } as never;
+          },
+          isUserServiceManagerAvailableFn: () => true,
+          readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance(),
+          runHappyCliStepFn: async (argv) => {
+            laterWork.push(argv.join(' '));
+            return 0;
+          },
+        });
+
+        expect(prompts.filter((prompt) => prompt.includes('Retry the Home material check'))).toHaveLength(1);
+        expect(prompts).toHaveLength(2);
+        expect(laterWork).toEqual([]);
+        expect(process.exitCode).toBe(1);
+      });
+    });
+
+    it('stops when the person declines the service replacement after entering the Home', async () => {
+      await withTempDir('happier-setup-account-service-replacement-declined-', async (homeDir) => {
+        envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://old-home.example.test', HAPPIER_ACTIVE_SERVER_ID: undefined });
+        const { handleSetupCommand } = await importHandleSetupCommand();
+        const prompts: string[] = [];
+        const laterWork: string[] = [];
+
+        await handleSetupCommand(['--skip-providers'], {
+          readCredentialsFn: async () => null,
+          readMachineRegistrationFn: async () => ({}),
+          isInteractiveTerminalFn: () => true,
+          promptInputFn: async (prompt) => {
+            prompts.push(prompt);
+            return prompt.includes('How would you like to set up this computer?') ? 'f' : 'n';
+          },
+          runAccountServiceHomeEntryFn: async (input) => await runCliAccountServiceHomeEntry({
+            service: { endpoint: 'https://accounts.example.test' },
+            existingAuthentication: {
+              kind: 'authenticated',
+              target: { endpoint: 'https://accounts.example.test', serverIdentityId: 'srv_accounts' },
+              credential: { token: 'account-service-token' },
+            },
+          }, {
+            authenticateExactMethod: async () => ({ kind: 'failed' }),
+            runDirectoryJourney: async () => ({
+              kind: 'home_entered', homeServerIdentityId: 'srv_new_home', profileId: 'new-home', selection: 'sole',
+            }),
+            openSelectedHome: async () => ({ kind: 'opened' }),
+            continueMachineAndService: input.continueMachineAndService!,
+          }),
+          prepareServerSelectionFromArgsFn: async () => {
+            laterWork.push('select');
+            return { rest: ['--skip-providers'], profileId: 'new-home' };
+          },
+          useHomeProfileFn: async (profileId) => {
+            laterWork.push('focus');
+            return { id: profileId } as never;
+          },
+          isUserServiceManagerAvailableFn: () => true,
+          readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance({
+            conflictingServices: [{
+              label: 'com.happier.cli.daemon.stable.default',
+              releaseChannel: 'stable',
+              targetMode: 'pinned',
+              running: true,
+              serverUrl: 'https://other.example.test',
+              happierHomeDir: homeDir,
+            }],
+            shouldPromptForServiceReplacement: true,
+          }),
+          runHappyCliStepFn: async (argv) => {
+            laterWork.push(argv.join(' '));
+            return 0;
+          },
+        });
+
+        // The way to set up, then the one replacement question.
+        expect(prompts).toHaveLength(2);
+        expect(laterWork).toEqual([]);
+        expect(process.exitCode).toBe(1);
+        expect(stripAnsi(output.logs.join('\n'))).not.toContain('Finishing machine registration');
       });
     });
 
@@ -2710,12 +3262,16 @@ function withoutAgentCliPathOverrides(): () => void {
 
         const selectionArgs: string[][] = [];
         const calls: string[][] = [];
-        const persistedAccountServiceEndpoint = 'https://accounts.company.example';
-        const contactedAccountServiceEndpoints: string[] = [];
-        const accountServiceEntry = vi.fn(async (input: CliAccountServiceSetupEntryInput) => {
-          contactedAccountServiceEndpoints.push(input.endpoint ?? persistedAccountServiceEndpoint);
-          return await completeAccountServiceHomeEntry(input);
+        const endpoint = 'https://accounts.company.example';
+        const serverIdentityId = 'srv_company_account_service';
+        const session = createCliAccountServiceSessionOwner({ happyHomeDir: homeDir });
+        await session.selectService({
+          endpoint,
+          canonicalServerUrl: endpoint,
+          serverIdentityId,
+          advertisedMethods: { keyLoginAvailable: true, oauthProviderIds: [], preferredProvisionProviderId: null },
         });
+        const accountServiceEntry = vi.fn(completeAccountServiceHomeEntry);
         await handleSetupCommand(
           ['--skip-providers'],
           {
@@ -2739,7 +3295,6 @@ function withoutAgentCliPathOverrides(): () => void {
 
         expect(selectionArgs).toEqual([]);
         expect(accountServiceEntry).toHaveBeenCalledWith(expect.not.objectContaining({ endpoint: expect.anything() }));
-        expect(contactedAccountServiceEndpoints).toEqual([persistedAccountServiceEndpoint]);
         expect(calls).toEqual([
           ['service', 'install'],
           ['service', 'start'],
@@ -2805,7 +3360,7 @@ function withoutAgentCliPathOverrides(): () => void {
         }, controller.signal);
 
         expect(accountServiceEntry).toHaveBeenCalledWith(expect.objectContaining({ signal: controller.signal }));
-        expect(childSteps).toHaveBeenCalledWith(expect.any(Array), undefined);
+        expect(childSteps).toHaveBeenCalledWith(expect.any(Array), expect.not.objectContaining({ signal: expect.anything() }));
       });
     });
 
@@ -2984,6 +3539,134 @@ function withoutAgentCliPathOverrides(): () => void {
         use: params.use,
       });
     }
+
+    const ACTIVE_HOME_ENV = {
+      HAPPIER_SERVER_URL: undefined,
+      HAPPIER_LOCAL_SERVER_URL: undefined,
+      HAPPIER_PUBLIC_SERVER_URL: undefined,
+      HAPPIER_WEBAPP_URL: undefined,
+      HAPPIER_ACTIVE_SERVER_ID: undefined,
+    } as const;
+
+    function signInToken(account: string, expiresInSeconds: number): string {
+      const claims = { sub: account, sid: `sign-in-${account}`, session: 'paired-terminal', exp: Math.floor(Date.now() / 1000) + expiresInSeconds };
+      return `e30.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
+    }
+
+    /** Saves a Home this computer is signed in to and registered with; returns its credential file. */
+    async function seedSignedInHome(params: Readonly<{
+      name: string; serverUrl: string; use: boolean; token: string; refreshCredential?: string;
+    }>): Promise<string> {
+      await seedServerProfile(params);
+      reloadConfiguration();
+      const { getServerProfile } = await import('@/server/serverProfiles');
+      const { writeStoredCredentialsForServerId } = await import('@/persistence');
+      const { updateMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+      const profile = await getServerProfile(params.name);
+      await writeStoredCredentialsForServerId(profile.id, {
+        token: params.token,
+        encryption: null,
+        ...(params.refreshCredential ? { refreshCredential: params.refreshCredential } : {}),
+      });
+      await updateMachineRegistration(() => ({ machineId: `machine-${params.name}`, confirmedByServer: true }), profile.id);
+      return join(configuration.serversDir, profile.id, 'access.key');
+    }
+
+    async function withCountingHome(run: (home: Readonly<{ url: string; requests: string[] }>) => Promise<void>): Promise<void> {
+      const requests: string[] = [];
+      const server = createServer((request, response) => {
+        requests.push(`${request.method} ${request.url}`);
+        response.writeHead(503).end();
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      try {
+        await run({ url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, requests });
+      } finally {
+        server.closeAllConnections();
+        await new Promise((resolve) => server.close(resolve));
+      }
+    }
+
+    async function planJson(args: readonly string[]): Promise<Readonly<{ relayUrl: string; steps: readonly Readonly<{ id: string }>[] }>> {
+      const { handleSetupCommand } = await importHandleSetupCommand();
+      output.restore();
+      const jsonOutput = captureStdoutJsonOutput<{ data: { relayUrl: string; steps: readonly { id: string }[] } }>();
+      try {
+        await handleSetupCommand(['plan', ...args, '--json']);
+        return jsonOutput.json().data;
+      } finally {
+        jsonOutput.restore();
+        output = captureConsoleLogAndMuteStdout();
+      }
+    }
+
+    it('plans signing in to a chosen Home without touching the active one, whose sign-in is due for renewal', async () => {
+      await withTempDir('happier-setup-plan-unsigned-home-', async (homeDir) => {
+        await withCountingHome(async (active) => {
+          envScope.patch({ HAPPIER_HOME_DIR: homeDir, ...ACTIVE_HOME_ENV });
+          const credentialFile = await seedSignedInHome({
+            name: 'company', serverUrl: active.url, use: true, token: signInToken('company', 30), refreshCredential: 'hpr1.signin.company',
+          });
+          await seedServerProfile({ name: 'staging', serverUrl: 'https://staging.example.test', use: false });
+          const files = [join(homeDir, 'settings.json'), credentialFile];
+          const before = await Promise.all(files.map((file) => readFile(file, 'utf8')));
+
+          const plan = await planJson(['--server', 'staging']);
+
+          expect(plan.relayUrl).toBe('https://staging.example.test');
+          expect(plan.steps.map((step) => step.id)).toContain('auth_login');
+          expect(active.requests).toEqual([]);
+          expect(validateStoredAuthTokenAgainstActiveServerMock).not.toHaveBeenCalled();
+          expect(await Promise.all(files.map((file) => readFile(file, 'utf8')))).toEqual(before);
+        });
+      });
+    });
+
+    it.each([
+      ['its saved name', ['--server', 'staging']],
+      ['its address', ['--home-url', 'https://staging.example.test']],
+    ])('plans no sign-in for a Home named by %s when this computer is already signed in there', async (_label, target) => {
+      await withTempDir('happier-setup-plan-signed-in-home-', async (homeDir) => {
+        envScope.patch({ HAPPIER_HOME_DIR: homeDir, ...ACTIVE_HOME_ENV });
+        await seedServerProfile({ name: 'company', serverUrl: 'https://company.example.test', use: true });
+        const stagingToken = signInToken('staging', 86_400);
+        await seedSignedInHome({ name: 'staging', serverUrl: 'https://staging.example.test', use: false, token: stagingToken });
+        const validatedAgainst: string[] = [];
+        validateStoredAuthTokenAgainstActiveServerMock.mockImplementation(async (token) => {
+          validatedAgainst.push(`${configuration.serverUrl} ${token}`);
+          return { state: 'valid', httpStatus: 200, accountId: 'staging' };
+        });
+
+        const plan = await planJson(target);
+
+        expect(plan.steps.map((step) => step.id)).not.toContain('auth_login');
+        expect(validatedAgainst).toEqual([`https://staging.example.test ${stagingToken}`]);
+        expect(configuration.serverUrl).toBe('https://company.example.test');
+        expect(process.env.HAPPIER_SERVER_URL).toBeUndefined();
+      });
+    });
+
+    it.each([
+      ['ends soon', 30, { state: 'valid', httpStatus: 200, accountId: 'company' }],
+      ['has ended', -3_600, { state: 'invalid', httpStatus: 401, reasonCode: 'not_authenticated' }],
+    ] as const)('plans no sign-in and renews nothing when the active sign-in %s but can be renewed', async (_label, expiresInSeconds, answer) => {
+      await withTempDir('happier-setup-plan-active-home-', async (homeDir) => {
+        await withCountingHome(async (active) => {
+          envScope.patch({ HAPPIER_HOME_DIR: homeDir, ...ACTIVE_HOME_ENV });
+          validateStoredAuthTokenAgainstActiveServerMock.mockResolvedValue(answer);
+          const credentialFile = await seedSignedInHome({
+            name: 'company', serverUrl: active.url, use: true, token: signInToken('company', expiresInSeconds), refreshCredential: 'hpr1.signin.company',
+          });
+          const before = await readFile(credentialFile, 'utf8');
+
+          const plan = await planJson([]);
+
+          expect(plan.steps.map((step) => step.id)).not.toContain('auth_login');
+          expect(active.requests).toEqual([]);
+          expect(await readFile(credentialFile, 'utf8')).toBe(before);
+        });
+      });
+    });
 
     it('does not persist a relay switch when planning with --relay-url', async () => {
       await withTempDir('happier-setup-plan-no-persist-', async (homeDir) => {

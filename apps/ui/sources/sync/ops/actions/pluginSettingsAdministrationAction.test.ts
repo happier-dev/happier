@@ -131,6 +131,50 @@ describe('UI plugin Settings Action owner', () => {
             expect(configured).toBe(declined);
         }
     });
+    it.each(['bind', 'delete'] as const)('returns the mounted Account %s settlement with its cleanup warning', async kind => {
+        const originalRef = 'happier:shared-secret:v1:original-resource';
+        const selectedRef = 'happier:shared-secret:v1:selected-resource';
+        const pluginId = 'acme.settings';
+        const localId = 'token';
+        const target = { kind: 'account' as const, serverIdentityId: 'srv_a' };
+        let snapshot = { revision: 5, settings: applyAccountSettingsSavedSecretMutation({}, {
+            kind: 'replacePluginSecret', target: { pluginId, localId }, expectedSecretId: null,
+            expectedSecretUpdatedAt: null, secretId: originalRef,
+        }).settings };
+        const secretAdapter = createAccountPluginSecretSettingsAdapter({
+            readSnapshot: () => snapshot,
+            async deleteResource() { throw new Error('resource deletion failed'); },
+            async writeOnce(input) {
+                snapshot = { revision: snapshot.revision + 1, settings: input.mutate(snapshot.settings) };
+                return { status: 'applied', revision: snapshot.revision, snapshot };
+            },
+        });
+        const groups = projectAccountDeclaredPluginSettingsGroups({ pluginId, declaration: { id: pluginId,
+            contributes: { settings: [PluginSettingsContributionV2Schema.parse({ id: 'preferences', title: 'Preferences',
+                scope: 'account', target: { kind: 'plugin' }, fields: [{ id: localId, title: 'Token',
+                    schema: { type: 'string' }, secret: { custody: 'account' } }] })] } } });
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            hostActionApprovalLifetime: { actionId: kind === 'bind' ? 'plugins.settings.secret.bind' : 'plugins.settings.secret.delete',
+                signal: new AbortController().signal, surface: 'ui' },
+            presentUserActionConfirmation: async () => true,
+            isApprovalExecutionOriginCurrent: async () => true,
+            pluginSettingsAdministrationAction: settingsStoragePort({ target, groups,
+                adapter: secretAdapter, secretAdapter, assertCurrent() {} }),
+        }));
+        const mounted = createScopedPluginSettingsActionAdapter({ adapter: secretAdapter,
+            accountLifetime: { scope: { serverId: 'home-a', accountId: 'alice' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+            execute: (id, input, context) => executor.execute(id, input, { ...context, authority: 'present_user',
+                actionCaller: { kind: 'host' }, actionRequestId: 'account-settings-receipt' }),
+        });
+        const result = await mounted.write({ pluginId, scope: { kind: 'account' }, target,
+            fields: [{ key: localId, redacted: true }], fieldId: localId, expectedRevision: { kind: 'account-secret', value: 5 },
+            mutation: kind === 'bind' ? { kind, savedSecretId: selectedRef } : { kind },
+        });
+        expect(resolveAccountSettingsPluginSecretBinding(snapshot.settings, { pluginId, localId })?.savedSecretId)
+            .toBe(kind === 'bind' ? selectedRef : undefined);
+        expect(result).toEqual({ status: 'applied', revision: { kind: 'account-secret', value: 6 }, cleanup: 'incomplete' });
+    });
+
     it.each(['reject', 'canceled'] as const)('settles %s without field errors, recovery reads or persisted changes', async decision => {
         let revision = 7;
         let values: Readonly<Record<string, unknown>> = { enabled: false, endpoint: 'before' };

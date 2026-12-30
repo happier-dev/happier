@@ -2,6 +2,7 @@ import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import * as React from 'react';
 import type { Metadata } from '@happier-dev/session-core/state';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
+import { SessionViewerSourceAccountScopeProvider } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { useHydrateSession } from '@/hooks/session/useHydrateSessionForRoute';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -15,6 +16,7 @@ import { resolveCollectionSessionRequest,
     type CollectionSessionRequestRef, type CollectionSessionRequestResolution } from './collectionRequestRef';
 import { CollectionRequestPeekScope } from './CollectionRequestPeekScope';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { collectionRequestRefKey } from './collectionRequestRef';
 import { t } from '@/text';
 
@@ -34,11 +36,11 @@ type Props = Readonly<{
 /** Closed rows mount no request hooks, transcript demand, credentials or private body projection. */
 export function CollectionSessionRequestPeekData(props: Props): React.ReactNode {
     return <CollectionRequestPeekScope request={props.request} open={props.open} onRetire={props.onRetire}>
-        {state => state.kind === 'current' ? <OpenedSessionRequest {...props} /> : props.children(state)}
+        {state => state.kind === 'current' ? <OpenedSessionRequest {...props} accountLifetime={state.binding} /> : props.children(state)}
     </CollectionRequestPeekScope>;
 }
 
-function OpenedSessionRequest(props: Props): React.ReactNode {
+function OpenedSessionRequest(props: Props & Readonly<{ accountLifetime: ServerCredentialAccountScopeBinding }>): React.ReactNode {
     const hydration = useHydrateSession(props.request.sessionId, 'collection.requestPeek', {
         serverId: props.request.serverId, hydrateMessages: true,
     });
@@ -47,9 +49,11 @@ function OpenedSessionRequest(props: Props): React.ReactNode {
         key: retryKey, title: t('common.retry'), invoke: hydration.retry,
     }], [hydration.retry, retryKey]));
     const retry = React.useCallback(() => commands.invoke(retryKey), [commands, retryKey]);
-    return <AppSessionTranscriptSourceProvider sessionId={props.request.sessionId} serverId={props.request.serverId}>
-        <CurrentSessionRequest {...props} loading={hydration.kind === 'loading'} retry={retry} />
-    </AppSessionTranscriptSourceProvider>;
+    return <SessionViewerSourceAccountScopeProvider accountLifetime={props.accountLifetime}>
+        <AppSessionTranscriptSourceProvider sessionId={props.request.sessionId} serverId={props.request.serverId}>
+            <CurrentSessionRequest {...props} loading={hydration.kind === 'loading'} retry={retry} />
+        </AppSessionTranscriptSourceProvider>
+    </SessionViewerSourceAccountScopeProvider>;
 }
 
 function CurrentSessionRequest(props: Props & Readonly<{ loading: boolean; retry: () => Promise<boolean> }>): React.ReactNode {

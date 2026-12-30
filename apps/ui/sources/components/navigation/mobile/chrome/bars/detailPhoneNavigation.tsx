@@ -13,14 +13,17 @@ import { NavigationPlacementTabMenu } from '@/components/ui/navigation/Navigatio
 import { useDetailPageTabsPosition, useNavigationSurfacePlacement } from '@/components/ui/navigation/useNavigationSurfacePlacement';
 import type { DetailNavigationCustomizerProps } from '@/components/ui/navigation/NavigationPlacementCustomizer';
 import { type NavigationPlacementAddress, type NavigationPlacementPreferences } from '@/sync/domains/settings/navigationPlacement';
+import { useResolvedUiTextScale } from '@/components/ui/text/resolvedUiTextScale';
 import { useSetting } from '@/sync/domains/state/storage';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { Modal } from '@/modal';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { CockpitTabBarAction, type CockpitTabBarTabDefinition } from './CockpitTabBar';
+import { usePhoneMoreSheetMaxHeightPx } from './phoneMoreSheet';
 import { sfSymbolForCockpitTabIcon } from './cockpitTabSymbols';
-import { resolveDetailPhoneBarFit, resolveDetailPhonePlacement, type PhonePlacementItem } from './detailPhoneNavigationProjection';
+import type { NamedTabMeasure } from './namedTabTrack';
+import { resolveDetailPhoneBarFit, resolveDetailPhonePlacement, type PhoneBarNames, type PhonePlacementItem } from './detailPhoneNavigationProjection';
 import { resolveDetailPhoneNavigationItem } from '@/components/appShell/rightSidebar/detailNavigationItems';
 import { CockpitBarFoldedContext } from '../pageBarChromeFold';
 import { useDetailPageMenuActions } from '../pageMenuActions';
@@ -43,7 +46,7 @@ const styles = StyleSheet.create((theme) => ({
     nativeAnchor: { width: 0, height: 0 },
 }));
 
-export type DetailPhonePreviewMetrics = Readonly<{ metrics: ReturnType<typeof resolveTabBarMetrics>; slotCount: number | null }>;
+export type DetailPhonePreviewMetrics = Readonly<{ metrics: ReturnType<typeof resolveTabBarMetrics>; slotCount: number | null; names: PhoneBarNames | null }>;
 
 export function detailNavigationTab(item: Pick<PhoneMenuItem, 'id' | 'title' | 'icon' | 'disabledReason' | 'count'>): CockpitTabBarTabDefinition<string> & Readonly<{ sfSymbol: string }> {
     // A tab's status rides on it (owner 11-06): its leading count as the badge, its full words in its name.
@@ -65,6 +68,29 @@ export function useDetailPhonePlacement<T extends PhonePlacementItem>(items: rea
     const { preferences } = useNavigationSurfacePlacement(address, enabled);
     const pageTabs = useDetailPageTabsPosition(pageKind, enabled);
     return React.useMemo(() => ({ ...resolveDetailPhonePlacement(items, preferences, pageTabs), preferences }), [items, preferences, pageTabs]);
+}
+
+/**
+ * What the bar's names measured, kept while its names, window and size stay the same. A tab held in More keeps the width
+ * it had on the bar, and the open tab's heavier face counts for the tab, so opening one does not move another into More.
+ */
+function usePhoneBarNames(input: Readonly<{ enabled: boolean; signature: string; tabMinWidth: number }>) {
+    const { enabled, tabMinWidth } = input;
+    const signature = `${useResolvedUiTextScale()}:${input.signature}`;
+    const [measured, setMeasured] = React.useState<Readonly<{ signature: string; names: PhoneBarNames }> | null>(null);
+    const onNamesMeasure = React.useCallback((next: NamedTabMeasure) => {
+        const { room } = next;
+        if (room === null) return;
+        setMeasured(current => {
+            const known = current?.signature === signature ? current.names : null;
+            const grown = next.tabs.filter(tab => tab.width > (known?.widths.get(tab.id) ?? 0));
+            if (known && grown.length === 0 && known.room === room && known.trailing === next.trailing) return current;
+            const widths = new Map(known?.widths);
+            for (const tab of grown) widths.set(tab.id, tab.width);
+            return { signature, names: { room, trailing: next.trailing, tabMinWidth, widths } };
+        });
+    }, [signature, tabMinWidth]);
+    return { names: enabled && measured?.signature === signature ? measured.names : null, onNamesMeasure: enabled ? onNamesMeasure : undefined };
 }
 
 /** One overflow/menu owner for floating and native detail presenters. */
@@ -101,17 +127,21 @@ export function useDetailPhoneBarPresentation<T extends PhoneMenuItem>(input: Re
     // More also opens Customize, so it occupies one measured slot even before any item overflows.
     // Folded into a page's own bar, More is the bar: it lists every item, and nothing can be pinned to a bar not shown.
     const folded = React.useContext(CockpitBarFoldedContext);
+    const { names, onNamesMeasure } = usePhoneBarNames({
+        enabled: metrics.showLabels && input.overflowBehavior === 'more' && !input.native,
+        signature: `${width}:${tabBarSize}:${input.items.map(item => item.title).join('\u0000')}`, tabMinWidth: metrics.tabMinWidth,
+    });
     // More is never replaced (owner 11-10): an open item from More rides the bar just before it.
     const fit = React.useMemo(
-        () => resolveDetailPhoneBarFit(stablePlacement, tabSlotCount, input.overflowBehavior, { activeId: folded ? null : input.activeId }),
-        [folded, input.activeId, input.overflowBehavior, stablePlacement, tabSlotCount],
+        () => resolveDetailPhoneBarFit(stablePlacement, tabSlotCount, input.overflowBehavior, { activeId: folded ? null : input.activeId, names }),
+        [folded, input.activeId, input.overflowBehavior, names, stablePlacement, tabSlotCount],
     );
     const behindMore = React.useMemo(
         () => (folded ? placements.ordered.filter(item => placements.effectivePlacements[item.id] !== 'hidden') : fit.behindMore),
         [fit.behindMore, folded, placements.effectivePlacements, placements.ordered],
     );
-    // Only a folded bar has no tabs, so only there does More name the open item.
-    const foldedActive = folded ? behindMore.find(item => item.id === input.activeId)
+    // Only a folded bar has no tabs, so only there does More name the open item, unless the page's tabs on top show it.
+    const foldedActive = folded && !input.placement.topPages.some(item => item.id === input.activeId) ? behindMore.find(item => item.id === input.activeId)
         ?? input.items.find(item => item.id === input.activeId && item.phonePlacement === 'none') : undefined;
     // A retained item the phone does not offer (an unavailable Terminal still open) rides the bar the same way.
     const retained = folded || fit.visitor || input.placement.topPages.length > 0 ? undefined
@@ -131,7 +161,7 @@ export function useDetailPhoneBarPresentation<T extends PhoneMenuItem>(input: Re
     const onSelect = useEventCallback(input.select);
     const customize = useEventCallback(() => {
         setMoreOpen(false);
-        if (input.onCustomize) { input.onCustomize({ metrics, slotCount }); return; }
+        if (input.onCustomize) { input.onCustomize({ metrics, slotCount, names }); return; }
         const customizer = input.customizer;
         fireAndForget(import('@/components/ui/navigation/NavigationPlacementCustomizer').then(({ DetailNavigationCustomizer }) => {
             Modal.show({ component: DetailNavigationCustomizer, props: customizer });
@@ -210,7 +240,7 @@ export function useDetailPhoneBarPresentation<T extends PhoneMenuItem>(input: Re
             item={resolveDetailPhoneNavigationItem(heldItem)} preferences={preferences} open={tabMenu.open} anchorRef={tabAnchor}
             onOpenChange={closeTabMenu} onCustomize={customize} /> : null}
     </>;
-    return { ...fit, shown, behindMore, layout: barLayout, menu, openMore, metrics, slotCount, onTabLongPress: input.native ? undefined : holdTab };
+    return { ...fit, shown, behindMore, layout: barLayout, menu, openMore, metrics, slotCount, onNamesMeasure, onTabLongPress: input.native ? undefined : holdTab };
 }
 
 const PAGE_ACTION_PREFIX = 'page-action:';
@@ -259,6 +289,7 @@ export const DetailPhoneMoreMenu = React.memo(function DetailPhoneMoreMenu(props
 }>) {
     const { entries, open, testIDPrefix: prefix } = props;
     const pageActions = props.pageActions ?? NO_PAGE_ACTIONS;
+    const sheetMaxHeight = usePhoneMoreSheetMaxHeightPx();
     const pinnedTitle = t('phoneNav.bar.pinnedSection');
     const categoryTitles = React.useMemo(() => ({ pinned: pinnedTitle }), [pinnedTitle]);
     const { items, selectedId } = React.useMemo<{ items: readonly DropdownMenuItem[]; selectedId: string | null }>(() => {
@@ -315,5 +346,5 @@ export const DetailPhoneMoreMenu = React.memo(function DetailPhoneMoreMenu(props
         separateCategories={pageActions.length > 0}
         selectedId={selectedId}
         onSelect={handleMenuSelect}
-        matchTriggerWidth={false} placement="top" trigger={renderTrigger} />;
+        matchTriggerWidth={false} placement="top" maxHeightCap={sheetMaxHeight} trigger={renderTrigger} />;
 });

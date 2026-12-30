@@ -5,6 +5,7 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import type { BotTemplateContentV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { PageAsideColumns } from '@/components/ui/layout/PageAsideColumns';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { useContainedPageScope } from '@/components/ui/lists/listPresentation';
 import { KeyboardStickyFooter } from '@/components/ui/keyboardAvoidance/KeyboardStickyFooter';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { PageFrame } from '@/components/ui/layout/PageFrame';
@@ -29,7 +30,8 @@ export function BotTemplatePageLayout(
     header: React.ReactNode;
     notice?: React.ReactNode;
     content: BotTemplateContentV1;
-    children: React.ReactNode;
+    /** As a function, the sections say themselves what comes along wherever the summary has no column of its own. */
+    children: React.ReactNode | ((columns: Readonly<{ sideBySide: boolean }>) => React.ReactNode);
     /**
      * The page's primary step, pinned under the scroll (setup's Create, a phone preview's Make my own):
      * beside its note on wide layouts, full width beneath it on a phone.
@@ -41,12 +43,15 @@ export function BotTemplatePageLayout(
   }>,
 ) {
   const compact = useDeviceType() === 'phone';
+  // In a window the list ends at its last row; the window's own margin follows it.
+  const contained = useContainedPageScope();
   const list = (
-    <ItemList keyboardAware pageColumn="wide" testID={props.testID}>
+    <ItemList keyboardAware pageColumn="wide" containerStyle={contained ? styles.windowEnd : undefined} testID={props.testID}>
       {props.header}
       {props.notice}
       <PageAsideColumns
         compact={compact}
+        compactAside={typeof props.children === 'function' ? 'none' : undefined}
         aside={<BotTemplateWhatYouGet content={props.content} />}
       >
         {props.children}
@@ -198,6 +203,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   quiet: { color: theme.colors.text.secondary },
   page: { flex: 1, minHeight: 0 },
+  windowEnd: { paddingBottom: theme.space.s20 },
   footerRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, paddingHorizontal: HAPPIER_PAGE_METRICS.sheetInsetPx },
   footerStacked: { gap: theme.space.s8 },
   actionsStacked: { flexDirection: 'column-reverse', gap: theme.space.s8 },

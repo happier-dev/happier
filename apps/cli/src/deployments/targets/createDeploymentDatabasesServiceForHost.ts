@@ -1,6 +1,6 @@
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { DeploymentDatabasesServiceV1, DeploymentTargetPreparationBaseV1, DeploymentTargetDatabaseRuntimeV1 } from '@happier-dev/plugin-sdk';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionFailureCauseV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     type DatabaseCompletenessV1,
@@ -103,6 +103,13 @@ type AdmittedEnvironmentHost = Readonly<{
     host: AttachmentHost;
     context: NonNullable<PluginInvocationServicesSeed['approvalContext']>;
 }>;
+
+const discoveryUnavailable = { complete: false, reason: 'transport_unproven' } as const;
+
+function mergeDiscoveryCompleteness(current: DatabaseCompletenessV1, next: DatabaseCompletenessV1): DatabaseCompletenessV1 {
+    if (next.complete || (!current.complete && current.reason === discoveryUnavailable.reason)) return current;
+    return next;
+}
 
 function managedDatabaseOrigin(
     origin: DatabaseDescriptorV1['origin'],
@@ -486,17 +493,24 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                     return { targets, completeness: result.completeness };
                 } finally { bound.dispose(); }
             };
-            const pending = readLink();
-            // Consume results in catalogue order, including the first typed refusal.
-            void pending.catch(() => {});
-            managed.push(pending);
+            managed.push(readLink());
         }
-        const targets = await native;
+        const [targets, results] = await Promise.all([native, Promise.allSettled(managed)]);
+        input.seed.signal.throwIfAborted();
         let completeness: DatabaseCompletenessV1 = { complete: true };
-        for (const pending of managed) {
-            const result = await pending;
-            targets.push(...result.targets);
-            if (!result.completeness.complete) completeness = result.completeness;
+        const readable = targets.length > 0 || results.some(result => result.status === 'fulfilled');
+        for (const result of results) {
+            if (result.status === 'rejected') {
+                // With nothing readable beside it, the person needs this cause and its next step.
+                if (!readable) throw result.reason;
+                logger.warnLocalFile('[Deployment] Database Link discovery failed', {
+                    failureCause: projectActionFailureCauseV1(result.reason, 'deployment.database.discovery'),
+                });
+                completeness = discoveryUnavailable;
+                continue;
+            }
+            targets.push(...result.value.targets);
+            completeness = mergeDiscoveryCompleteness(completeness, result.value.completeness);
         }
         return { targets, completeness };
     };
@@ -542,7 +556,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
         createReadAccess(request) {
             return setupReadAccess(request.target, request.mode, owner => owner.create(request));
         },
-        async admitTelemetryRead(request) {
+        async admitTelemetryRead(request, requiredCapability) {
             const readSubject = input.readTelemetryFindingWorkflowSubject;
             const workflow = readSubject ? { readFindingWorkflowSubject: (endpointKey: string) =>
                 readSubject({ ...request, endpointKey }, input.seed.signal) } : {};
@@ -592,6 +606,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
             const admission = await readEnvironment({ kind: 'environment', environment: request }, undefined, { nativeMember: true });
             const environment = admission.detail.environment;
             if (environment.telemetryMachineId !== admission.host.machineId) return refuse('machine_unavailable');
+            if (requiredCapability && environment.capabilities[requiredCapability] !== true) return refuse('source_access_denied');
             const content = admission.detail.content;
             const runtime = selectDeploymentRuntimeTargetLinkV1(admission.detail);
             return { environment: { serverId: environment.serverId, environmentId: environment.id, revision: environment.revision },
@@ -637,7 +652,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
         },
         async listTargets(request) {
             if (request.scope.kind === 'catalog') {
-                const unavailable = { complete: false, reason: 'transport_unproven' } as const;
+                const unavailable = discoveryUnavailable;
                 const targets: DatabaseDescriptorV1[] = [];
                 const signal = input.seed.signal;
                 if (!context) return { targets, completeness: unavailable };
@@ -749,7 +764,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                             targets.push(projectName === undefined ? descriptor
                                 : { ...descriptor, origin: { ...descriptor.origin, projectName } });
                         }
-                        if (!result.data.completeness.complete) completeness = result.data.completeness;
+                        completeness = mergeDiscoveryCompleteness(completeness, result.data.completeness);
                     }
                 }
                 return { targets, completeness };

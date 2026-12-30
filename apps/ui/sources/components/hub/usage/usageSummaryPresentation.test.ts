@@ -25,6 +25,19 @@ describe('usage amounts across saved summaries and provider grouping', () => {
             .toMatchObject({ remainingPct: null, reportedAmount: amount, status: 'estimated' });
     });
 
+    it('shows a dated saved meter once while the same account is loading', () => {
+        const saved = buildUsageSummaryCache([summary]);
+        const loading = { key: summary.key, serviceGroupKey: summary.serviceGroupKey, serviceLabel: summary.serviceLabel,
+            legacyServiceId: null, accountLabel: summary.accountLabel, profileLabel: null, accountEmail: null,
+            accountId: summary.accountId, state: 'loading' as const };
+        const independent = { ...loading, key: 'service/other', accountId: 'other' };
+        const restored = buildUsageSummary({ live: null, saved, accountsWithoutUsage: [loading, independent] });
+        const accounts = groupUsageByProvider(restored.accounts)[0]?.accounts;
+        expect(accounts?.map(account => account.key)).toEqual([summary.key, independent.key]);
+        expect(accounts?.[0]?.windows[0]).toMatchObject({ reportedAmount: amount });
+        expect(restored.shownReadAt).toBe(summary.fetchedAt);
+    });
+
     it('keeps when the earliest shown read goes stale, through cold restoration', () => {
         const fresh = { ...summary, key: 'service/fresh', fetchedAt: 5_000, staleAfterMs: 10_000 };
         const old = { ...summary, key: 'service/old', fetchedAt: 1_000, staleAfterMs: 2_000 };

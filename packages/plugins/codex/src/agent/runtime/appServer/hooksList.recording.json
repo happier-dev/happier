@@ -1,0 +1,146 @@
+{
+  "plain": {
+    "data": [
+      {
+        "cwd": "/work",
+        "hooks": [
+          {
+            "key": "/home/user/.codex/hooks.json:stop:0:0",
+            "eventName": "stop",
+            "handlerType": "command",
+            "command": "true",
+            "async": false,
+            "matcher": null,
+            "timeoutSec": 600,
+            "statusMessage": null,
+            "additionalContextLimit": null,
+            "sourcePath": "/home/user/.codex/hooks.json",
+            "source": "user",
+            "pluginId": null,
+            "environmentId": null,
+            "displayOrder": 0,
+            "enabled": true,
+            "isManaged": false,
+            "currentHash": "sha256:2ba34c7a02841fada06b868a093d041fd3d9de81883c789a321916b0aa118851",
+            "trustStatus": "untrusted"
+          }
+        ],
+        "warnings": [],
+        "errors": []
+      }
+    ]
+  },
+  "interrupt": {
+    "data": [
+      {
+        "cwd": "/work",
+        "hooks": [
+          {
+            "key": "/home/user/.codex/hooks.json:stop:0:0",
+            "eventName": "stop",
+            "handlerType": "command",
+            "command": "true",
+            "async": false,
+            "matcher": null,
+            "timeoutSec": 600,
+            "statusMessage": null,
+            "additionalContextLimit": null,
+            "sourcePath": "/home/user/.codex/hooks.json",
+            "source": "user",
+            "pluginId": null,
+            "environmentId": null,
+            "displayOrder": 0,
+            "enabled": true,
+            "isManaged": false,
+            "currentHash": "sha256:2ba34c7a02841fada06b868a093d041fd3d9de81883c789a321916b0aa118851",
+            "trustStatus": "untrusted"
+          },
+          {
+            "key": "/home/user/.codex/hooks.json:interrupt:0:0",
+            "eventName": "interrupt",
+            "handlerType": "command",
+            "command": "true",
+            "async": false,
+            "matcher": null,
+            "timeoutSec": 1,
+            "statusMessage": null,
+            "additionalContextLimit": null,
+            "sourcePath": "/home/user/.codex/hooks.json",
+            "source": "user",
+            "pluginId": null,
+            "environmentId": null,
+            "displayOrder": 1,
+            "enabled": true,
+            "isManaged": false,
+            "currentHash": "sha256:fb1ffe26e8dbd2e7fb8855d602d1545f7e1b53854ebfb71aead8f18db9e7607a",
+            "trustStatus": "untrusted"
+          }
+        ],
+        "warnings": [],
+        "errors": []
+      }
+    ]
+  },
+  "model": {
+    "data": [
+      {
+        "cwd": "/work",
+        "hooks": [
+          {
+            "key": "/home/user/.codex/hooks.json:pre_model_request:0:0",
+            "eventName": "preModelRequest",
+            "handlerType": "command",
+            "command": "true",
+            "async": false,
+            "matcher": null,
+            "timeoutSec": 600,
+            "statusMessage": null,
+            "additionalContextLimit": null,
+            "sourcePath": "/home/user/.codex/hooks.json",
+            "source": "user",
+            "pluginId": null,
+            "environmentId": null,
+            "displayOrder": 0,
+            "enabled": true,
+            "isManaged": false,
+            "currentHash": "sha256:2bcf04118419bd6fb936ade193b6b3543b9ef29c3433b9d09014e869593c598a",
+            "trustStatus": "untrusted"
+          }
+        ],
+        "warnings": [],
+        "errors": []
+      }
+    ]
+  },
+  "mcptool": {
+    "data": [
+      {
+        "cwd": "/work",
+        "hooks": [
+          {
+            "key": "/home/user/.codex/hooks.json:post_tool_use:0:0",
+            "eventName": "postToolUse",
+            "handlerType": "mcpTool",
+            "server": "notes",
+            "tool": "write",
+            "matcher": null,
+            "timeoutSec": 600,
+            "statusMessage": null,
+            "additionalContextLimit": null,
+            "sourcePath": "/home/user/.codex/hooks.json",
+            "source": "user",
+            "pluginId": null,
+            "environmentId": null,
+            "displayOrder": 0,
+            "enabled": true,
+            "isManaged": false,
+            "currentHash": "sha256:ab95f1d28fa07e9f4bea8d708ae1b6fa8294ed818d1f84e19b16c1d5e0be2a19",
+            "trustStatus": "untrusted"
+          }
+        ],
+        "warnings": [],
+        "errors": []
+      }
+    ]
+  }
+}

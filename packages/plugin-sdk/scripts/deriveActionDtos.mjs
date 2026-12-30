@@ -14,6 +14,10 @@ const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
 const flags = ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.UseStructuralFallback
   | ts.TypeFormatFlags.MultilineObjectLiterals | ts.TypeFormatFlags.InTypeAlias
   | ts.TypeFormatFlags.UseSingleQuotesForStringLiteralType;
+// `typeToString` cuts a type after a million characters, even with NoTruncation,
+// and leaves `any` or `...` in its place. `writeType` takes the limit as an argument.
+const printType = (checker, type) =>
+  checker.writeType(type, undefined, flags, ts.createTextWriter(''), Number.MAX_SAFE_INTEGER);
 
 const supportBindings = [
   ['sessions/messages/sessionInputHandoffV1.ts', 'SessionInputHandoffSessionChoiceV1'],
@@ -259,7 +263,7 @@ function selectSchemaRows(protocol, keys, readSource) {
         : ts.isExportDeclaration(node) ? node.exportClause : undefined;
       if (bindings && (ts.isNamedImports(bindings) || ts.isNamedExports(bindings))
         && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier) && node.moduleSpecifier.text.startsWith('.')
-        && bindings.elements.some(n => /ACTION_SPECS(?:_V\d+)?$/u.test((n.propertyName ?? n.name).text))) {
+        && bindings.elements.some(n => /(?:ACTION_SPECS(?:_V\d+)?|ActionSpecsV\d+)$/u.test((n.propertyName ?? n.name).text))) {
         addImportedSpecOwners(resolve(dirname(path), node.moduleSpecifier.text.replace(/\.js$/u, '.ts')));
       }
     }
@@ -627,7 +631,13 @@ function deriveProgram({ repoRoot, keys, bindings, extraNames = [], extraInputNa
   };
   const normalize = (text, input = false, parameters = new Set()) => {
     const file = ts.createSourceFile('dto.ts', `type Dto = ${text};`, ts.ScriptTarget.ES2022, true);
-    if (file.parseDiagnostics.length) throw Error('Schema projection did not parse');
+    const [diagnostic] = file.parseDiagnostics;
+    if (diagnostic) {
+      // A family prints one row per Action, so the row names the schema that failed.
+      const row = file.statements[0]?.type?.members?.findLast(member => member.pos <= diagnostic.start)?.name?.getText(file);
+      throw Error(`Schema projection did not parse${row ? ` in ${row}` : ''}: ${JSON.stringify(
+        file.text.slice(Math.max(0, diagnostic.start - 80), diagnostic.start + 40))}`);
+    }
     const transformed = ts.transform(file.statements[0].type, [context => {
       const expand = text => {
         const source = ts.createSourceFile('expanded.ts', `type Expanded = ${text};`, ts.ScriptTarget.ES2022, true);
@@ -776,7 +786,7 @@ function deriveProgram({ repoRoot, keys, bindings, extraNames = [], extraInputNa
                 const readonly = (ts.getCheckFlags(property) & ts.CheckFlags.Readonly) !== 0
                   || property.declarations?.some(declaration =>
                     declaration.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ReadonlyKeyword));
-                return `${readonly ? 'readonly ' : ''}${JSON.stringify(property.name)}${property.flags & ts.SymbolFlags.Optional ? '?' : ''}: ${checker.typeToString(value, undefined, flags)};`;
+                return `${readonly ? 'readonly ' : ''}${JSON.stringify(property.name)}${property.flags & ts.SymbolFlags.Optional ? '?' : ''}: ${printType(checker, value)};`;
               });
               return expand(normalize(`{ ${members.join('\n')} }`, input, parameters));
             }
@@ -787,14 +797,14 @@ function deriveProgram({ repoRoot, keys, bindings, extraNames = [], extraInputNa
             // InTypeAlias expands that alias at the root, before the family
             // overlay disappears and support dependencies are resolved.
             const type = checker.getDeclaredTypeOfSymbol(findSymbol(name));
-            return expand(normalize(checker.typeToString(type, undefined, flags), input, parameters));
+            return expand(normalize(printType(checker, type), input, parameters));
           }
           if (input && name === 'PluginJsonValueV2' && ts.isUnionTypeNode(node.parent)) {
             // An optional JSON union is projected member by member: its outer
             // containers retain mutability while nested values use JsonValue.
             // Expand the canonical union rather than inventing another JSON type.
             const canonical = checker.getDeclaredTypeOfSymbol(findSymbol(name));
-            const projected = normalize(checker.typeToString(canonical, undefined, flags), true, parameters);
+            const projected = normalize(printType(checker, canonical), true, parameters);
             // These nodes belong to a different source; detach their positions
             // before the enclosing declaration is printed against its source.
             return expand(projected);
@@ -850,8 +860,8 @@ function deriveProgram({ repoRoot, keys, bindings, extraNames = [], extraInputNa
       const readonly = (ts.getCheckFlags(property) & ts.CheckFlags.Readonly) !== 0
         || property.declarations?.some(declaration =>
           declaration.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ReadonlyKeyword));
-      return `${readonly ? 'readonly ' : ''}${JSON.stringify(property.name)}${property.flags & ts.SymbolFlags.Optional ? '?' : ''}: ${checker.typeToString(value, undefined, flags)};`;
-    }).join('\n')} }` : checker.typeToString(type, undefined, flags);
+      return `${readonly ? 'readonly ' : ''}${JSON.stringify(property.name)}${property.flags & ts.SymbolFlags.Optional ? '?' : ''}: ${printType(checker, value)};`;
+    }).join('\n')} }` : printType(checker, type);
     const text = normalize(projection, input, parameters);
     declarations.set(outputName, `export type ${outputName}${parameterText} = ${text};\n`);
   };

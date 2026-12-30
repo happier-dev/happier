@@ -26,11 +26,11 @@ export function useSessionRowPluginActions(params: Readonly<{
     serverId: string | null;
     sessionId: string;
     open: boolean;
+    closeMenus?: () => void;
 }>) {
+    const { closeMenus, serverId, sessionId } = params;
     const [actionDemand, setActionDemand] = React.useState(false);
     const demanded = params.open || actionDemand;
-    const serverId = params.serverId;
-    const sessionId = params.sessionId;
     const machine = useSessionMachineControlTarget(demanded && serverId ? sessionId : '', serverId);
     const machineId = demanded ? machine?.machineId ?? null : null;
     const bindings = useServerCredentialAccountScopeBindings(demanded && serverId ? [serverId] : []);
@@ -103,15 +103,17 @@ export function useSessionRowPluginActions(params: Readonly<{
     }, [admittedProjection, controller, localize, params.open]);
     const items = React.useMemo((): readonly DropdownMenuItem[] => actions.length ? actions.map(action => ({
         id: action.qualifiedActionId, title: action.title,
+        keepMenuOpen: true,
         ...(action.description ? { subtitle: action.description } : {}),
     })) : EMPTY_ITEMS, [actions]);
     const select = React.useCallback(async (itemId: string, selection?: DropdownMenuSelection): Promise<boolean> => {
         const action = actions.find(candidate => candidate.qualifiedActionId === itemId);
         if (!action) return false;
-        // Menu dismissal is not form retirement. Explicit selected demand
-        // keeps the same Account/projection owner until the form settles.
+        // Keep the row's Account and projection alive while its menu closes and its Action settles.
         setActionDemand(true);
-        const opened = await openPluginContributedAction({ controller, action, signal: scope.signal, anchor: selection?.anchor });
+        const opened = await openPluginContributedAction({
+            controller, action, signal: scope.signal, anchor: selection?.anchor, dismiss: closeMenus,
+        });
         if (opened.kind !== 'form' || opened.form.isRetired()) {
             if (!scope.signal.aborted) setActionDemand(false);
         } else {
@@ -126,6 +128,6 @@ export function useSessionRowPluginActions(params: Readonly<{
             });
         }
         return true;
-    }, [actions, controller, scope]);
+    }, [actions, closeMenus, controller, scope]);
     return { items, select };
 }

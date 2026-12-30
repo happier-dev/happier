@@ -7,6 +7,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import type { CodeEditorCommand, CodeEditorDocumentChange, CodeEditorFindHandle, CodeEditorFindSnapshot, CodeEditorHandle, CodeEditorProps, CodeEditorHistory, EditorDecoration, EditorDecorationLayer } from '../codeEditorTypes';
 import { decodeChunkedEnvelope, serializeChunkedEnvelope } from '@/components/ui/webview/bridge/chunkedBridge';
+import { useWebViewHtmlAfterSnapshot } from '@/components/ui/webview/bridge/useWebViewHtmlAfterSnapshot';
 import { buildCodeMirrorWebViewHtml } from '../bridge/codemirrorWebViewHtml';
 import { resolveCodeMirrorWebViewLanguageSpec } from '../bridge/resolveCodeMirrorWebViewLanguageSpec';
 import { resolveCodeEditorTheme } from '../editorTheme';
@@ -84,6 +85,10 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
     );
     const webViewRef = React.useRef<WebView>(null);
     const readyRef = React.useRef(false);
+    const retryingRef = React.useRef(false);
+    const [reloadNonce, setReloadNonce] = React.useState<number | null>(0);
+    // Native messages already queued can arrive before React unmounts the dead WebView.
+    const page = React.useMemo(() => ({ retired: false }), [props.resetKey, reloadNonce]);
     const intelligenceRef = React.useRef<CodeEditorLanguageIntelligence | null>(null);
     const intelligenceSubscriptionRef = React.useRef<(() => void) | null>(null);
     const nextEditSubscriptionRef = React.useRef<(() => void) | null>(null);
@@ -100,7 +105,6 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
     const signatureRef = React.useRef<LanguageIntelligenceSignatureHelp | null>(null);
     const [signatureListeners] = React.useState(() => new Set<() => void>());
     const signatureListenersRef = React.useRef(signatureListeners);
-    const pendingInitRef = React.useRef<null | { doc: string }>(null);
     const lastDocRef = React.useRef(props.value);
     const propsRef = React.useRef(props);
     propsRef.current = props;
@@ -142,12 +146,15 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
     React.useEffect(() => {
         lastDocRef.current = props.value;
         historyCommandRef.current = null;
-        pendingInitRef.current = { doc: props.value };
+        retryingRef.current = false;
+        setReloadNonce(nonce => nonce ?? 0);
         pendingRevealRef.current = props.initialLine ? { line: props.initialLine, behavior: 'instant' } : null;
         historyRef.current = { canUndo: false, canRedo: false };
         for (const listener of historyListenersRef.current) listener(historyRef.current);
         geometryRef.current.clear();
-        geometryWatchRef.current.clear();
+        for (const [key, watch] of geometryWatchRef.current) {
+            if (watch.subscribers === 0) geometryWatchRef.current.delete(key);
+        }
     }, [props.resetKey]);
     const [decorations] = React.useState(() => new Map<EditorDecorationLayer, readonly EditorDecoration[]>());
     const decorationsRef = React.useRef(decorations);
@@ -160,14 +167,16 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
         selectionRef.current = selection;
         for (const listener of selectionListenersRef.current) listener();
     }, []);
-    // Geometry the host draws over (Track's caret and wash): asked of the WebView once per line/position and
-    // answered again as the text moves. Rects arrive in the WebView's coordinates; the container adds its origin.
+    // Geometry the host draws over (Track's caret and wash), answered again as the text moves. Rects arrive in the
+    // WebView's coordinates; the container adds its origin.
     type GeometryRect = NonNullable<ReturnType<NonNullable<CodeEditorHandle['getLineRect']>>>;
+    type GeometryPosition = Parameters<NonNullable<CodeEditorHandle['watchGeometry']>>[0][number];
     const containerRef = React.useRef<View | null>(null);
     const originRef = React.useRef({ x: 0, y: 0 });
     const [geometryMap] = React.useState(() => new Map<string, GeometryRect | null>());
     const geometryRef = React.useRef(geometryMap);
-    const [geometryWatchMap] = React.useState(() => new Map<string, { line: number; character: number | null }>());
+    // Zero subscribers: a single read asked for the position. It stays measured, so a later read isn't out of date.
+    const [geometryWatchMap] = React.useState(() => new Map<string, { position: GeometryPosition; subscribers: number }>());
     const geometryWatchRef = React.useRef(geometryWatchMap);
 
     const wrapLines = props.wrapLines ?? true;
@@ -204,8 +213,6 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
             wrapLines,
         ],
     );
-
-    const webViewSource = React.useMemo(() => ({ html }), [html]);
 
     const postEnvelope = React.useCallback(
         (envelope: { v: 1; type: string; payload: unknown }) => {
@@ -392,16 +399,50 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
         return pending;
     }, [requestDocumentSnapshot]);
 
+    const postGeometryWatches = React.useCallback(() => {
+        if (!readyRef.current) return;
+        postEnvelope({ v: 1, type: 'geometry.watch', payload: {
+            positions: Array.from(geometryWatchRef.current.values(), ({ position }) => position),
+        } });
+    }, [postEnvelope]);
+
+    const watchGeometry = React.useCallback<NonNullable<CodeEditorHandle['watchGeometry']>>((positions) => {
+        let changed = false;
+        const keys = positions.map((position) => {
+            const key = `${position.line}:${position.character ?? ''}`;
+            const watch = geometryWatchRef.current.get(key);
+            if (watch) {
+                watch.subscribers += 1;
+            } else {
+                geometryWatchRef.current.set(key, { position, subscribers: 1 });
+                changed = true;
+            }
+            return key;
+        });
+        if (changed) postGeometryWatches();
+        return () => {
+            let removed = false;
+            for (const key of keys) {
+                const watch = geometryWatchRef.current.get(key)!;
+                watch.subscribers -= 1;
+                if (watch.subscribers > 0) continue;
+                geometryWatchRef.current.delete(key);
+                geometryRef.current.delete(key);
+                removed = true;
+            }
+            if (removed) postGeometryWatches();
+        };
+    }, [postGeometryWatches]);
+
     const readGeometry = React.useCallback((line: number, character: number | null): GeometryRect | null => {
         const key = `${line}:${character ?? ''}`;
         if (!geometryWatchRef.current.has(key)) {
-            geometryWatchRef.current.set(key, { line, character });
-            if (readyRef.current) postEnvelope({ v: 1, type: 'geometry.watch', payload: { positions: [...geometryWatchRef.current.values()] } });
-            return null;
+            geometryWatchRef.current.set(key, { position: { line, character }, subscribers: 0 });
+            postGeometryWatches();
         }
         const rect = geometryRef.current.get(key);
         return rect ? { ...rect, x: rect.x + originRef.current.x, y: rect.y + originRef.current.y } : null;
-    }, [postEnvelope]);
+    }, [postGeometryWatches]);
     React.useImperativeHandle(
         ref,
         () => ({
@@ -417,6 +458,7 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
             getSelection: () => selectionRef.current,
             getLineRect: (line) => readGeometry(line, null),
             getPositionRect: (line, character) => readGeometry(line, character),
+            watchGeometry,
             subscribeSelection: (listener) => {
                 selectionListenersRef.current.add(listener);
                 return () => { selectionListenersRef.current.delete(listener); };
@@ -466,15 +508,13 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
             getSignatureHelp: () => signatureRef.current,
             subscribeSignatureHelp: listener => { signatureListenersRef.current.add(listener); return () => { signatureListenersRef.current.delete(listener); }; },
         }),
-        [find, flushPendingChange, inlineSuggestions, postEnvelope, readGeometry, replaceDocumentIfCurrent, runCommand, setLanguageIntelligence],
+        [find, flushPendingChange, inlineSuggestions, postEnvelope, readGeometry, replaceDocumentIfCurrent, runCommand, setLanguageIntelligence, watchGeometry],
     );
 
     const sendInit = React.useCallback(() => {
         if (!readyRef.current) return;
         settleNextEditApply(false);
-        const doc = pendingInitRef.current?.doc ?? lastDocRef.current;
-        pendingInitRef.current = null;
-        lastDocRef.current = doc;
+        const doc = lastDocRef.current;
         postEnvelope({
             v: 1,
             type: 'init',
@@ -493,12 +533,11 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
         postNextEdit();
         if (findRequestRef.current) postFind({ v: 1, type: 'find.set', payload: findRequestRef.current });
         for (const [layer, items] of decorationsRef.current) postEnvelope({ v: 1, type: 'decorations.set', payload: { layer, items } });
-        if (geometryWatchRef.current.size) postEnvelope({ v: 1, type: 'geometry.watch', payload: { positions: [...geometryWatchRef.current.values()] } });
-    }, [postEnvelope, postFind, postIntelligence, postNextEdit, settleNextEditApply]);
+        if (geometryWatchRef.current.size) postGeometryWatches();
+    }, [postEnvelope, postFind, postGeometryWatches, postIntelligence, postNextEdit, settleNextEditApply]);
 
     React.useEffect(() => {
         if (lastDocRef.current === props.value) return;
-        pendingInitRef.current = { doc: props.value };
         lastDocRef.current = props.value;
         if (readyRef.current) {
             postEnvelope({
@@ -509,33 +548,61 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
         }
     }, [props.value]);
 
+    // After the effect above, so an outside value reaches the page before it is read.
+    const shownHtml = useWebViewHtmlAfterSnapshot(html, readyRef, requestDocumentSnapshot);
+    const webViewSource = React.useMemo(() => ({ html: shownHtml }), [shownHtml]);
+
     React.useEffect(() => {
         if (!readyRef.current) return;
         sendInit();
     }, [props.language, readOnly, sendInit, props.lineNumberDigits, props.reviewLaneWidth]);
 
+    const retirePage = React.useCallback(() => {
+        readyRef.current = false;
+        settleNextEditApply(false);
+        for (const request of intelligenceRequestsRef.current.values()) request.abort();
+        intelligenceRequestsRef.current.clear();
+        for (const resolve of formatRequestsRef.current.values()) resolve();
+        formatRequestsRef.current.clear();
+        focusedRef.current = false;
+        cursorRef.current = null;
+        inlineContextRef.current = null;
+        inlineSuggestionRef.current = null;
+        for (const listener of inlineListenersRef.current) listener();
+        for (const listener of pointerListenersRef.current) listener(null);
+        publishSelection(null);
+        for (const pending of pendingDocRequestRef.current.values()) {
+            clearTimeout(pending.timeoutId);
+            pending.resolve(false);
+        }
+        pendingDocRequestRef.current.clear();
+    }, [publishSelection, settleNextEditApply]);
+
     React.useEffect(() => {
         return () => {
-            readyRef.current = false;
-            settleNextEditApply(false);
+            retirePage();
             intelligenceSubscriptionRef.current?.(); intelligenceSubscriptionRef.current = null;
             nextEditSubscriptionRef.current?.(); nextEditSubscriptionRef.current = null;
-            for (const request of intelligenceRequestsRef.current.values()) request.abort(); intelligenceRequestsRef.current.clear();
-            for (const resolve of formatRequestsRef.current.values()) resolve(); formatRequestsRef.current.clear();
-            focusedRef.current = false;
-            cursorRef.current = null;
-            inlineContextRef.current = null;
-            inlineSuggestionRef.current = null;
-            for (const listener of inlineListenersRef.current) listener();
-            for (const listener of pointerListenersRef.current) listener(null);
-            publishSelection(null);
-            for (const pending of pendingDocRequestRef.current.values()) {
-                clearTimeout(pending.timeoutId);
-                pending.resolve(false);
-            }
-            pendingDocRequestRef.current.clear();
         };
-    }, [props.resetKey, html, settleNextEditApply]);
+    }, [props.resetKey, shownHtml, retirePage]);
+
+    const handleProcessGone = React.useCallback(() => {
+        if (page.retired || reloadNonce === null) return;
+        page.retired = true;
+        retirePage();
+        historyCommandRef.current = null;
+        geometryRef.current.clear();
+        signatureRef.current = null;
+        for (const listener of signatureListenersRef.current) listener();
+        historyRef.current = { canUndo: false, canRedo: false };
+        for (const listener of historyListenersRef.current) listener(historyRef.current);
+        if (retryingRef.current) {
+            setReloadNonce(null);
+        } else {
+            retryingRef.current = true;
+            setReloadNonce(reloadNonce + 1);
+        }
+    }, [page, reloadNonce, retirePage]);
 
     const onMessageRef = React.useRef<(event: { nativeEvent: { data: string } }) => void>(() => {});
     onMessageRef.current = (event) => {
@@ -696,7 +763,11 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
                         sendInit();
                         return;
                     }
-                    if (decoded.type === 'editor.ready') { onReadyRef.current?.(); return; }
+                    if (decoded.type === 'editor.ready') {
+                        retryingRef.current = false;
+                        onReadyRef.current?.();
+                        return;
+                    }
                     if (decoded.type === 'find.open') { find.open(); return; }
                     if (decoded.type === 'keyboard.shortcut') {
                         const payload = decoded.payload;
@@ -749,9 +820,11 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
                             if (!item || typeof item !== 'object') continue;
                             const value = item as Record<string, unknown>;
                             if (!Number.isInteger(value.line) || (value.character !== null && !Number.isInteger(value.character))) continue;
+                            const key = `${value.line}:${value.character ?? ''}`;
+                            if (!geometryWatchRef.current.has(key)) continue;
                             const rect = value.rect && typeof value.rect === 'object' ? value.rect as Record<string, unknown> : null;
                             const valid = rect && ['x', 'y', 'width', 'height'].every((key) => typeof rect[key] === 'number' && Number.isFinite(rect[key]));
-                            geometryRef.current.set(`${value.line}:${value.character ?? ''}`, valid
+                            geometryRef.current.set(key, valid
                                 ? { x: Number(rect.x), y: Number(rect.y), width: Number(rect.width), height: Number(rect.height) } : null);
                         }
                         for (const listener of selectionListenersRef.current) listener();
@@ -829,8 +902,8 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
                     }
     };
     const handleWebViewMessage = React.useCallback((event: { nativeEvent: { data: string } }) => {
-        onMessageRef.current(event);
-    }, []);
+        if (!page.retired) onMessageRef.current(event);
+    }, [page]);
 
     const containerStyle = React.useMemo(
         () => ({
@@ -851,13 +924,17 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
             testID={props.testID}
             style={containerStyle}
         >
-            <MemoizedWebView
-                key={props.resetKey}
-                ref={webViewRef}
-                source={webViewSource}
-                style={CODEMIRROR_WEBVIEW_STYLE}
-                onMessage={handleWebViewMessage}
-            />
+            {reloadNonce !== null && (
+                <MemoizedWebView
+                    key={`${props.resetKey}:${reloadNonce}`}
+                    ref={webViewRef}
+                    source={webViewSource}
+                    style={CODEMIRROR_WEBVIEW_STYLE}
+                    onMessage={handleWebViewMessage}
+                    onContentProcessDidTerminate={handleProcessGone}
+                    onRenderProcessGone={handleProcessGone}
+                />
+            )}
         </View>
     );
 });

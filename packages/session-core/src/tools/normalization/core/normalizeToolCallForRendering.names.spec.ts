@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { resolveToolStatusIndicatorKind } from '../../toolStatusIndicatorKind.js';
 import { normalizeToolCallForRendering } from "./normalizeToolCallForRendering.js";
 import { makeTool } from "./normalizeToolCallForRendering._testHelpers.js";
 
@@ -17,6 +18,48 @@ describe('normalizeToolCallForRendering (names)', () => {
         expect(normalizeToolCallForRendering(native)).toMatchObject({ name: 'Script', input: native.input, result: native.result });
     });
 
+    it('reads a native command item the same from an object and from stored text', () => {
+        const receipt = JSON.stringify({ ok: true, result: { count: 2 }, calls: [{ operation: 'search', ok: true }] });
+        const input = { command: "happier tools run --agent-bridge --code 'return 2;'" };
+        const item = { type: 'commandExecution', id: 'call', status: 'completed', exitCode: 0, aggregatedOutput: receipt, stderr: 'reading sources' };
+        for (const result of [item, JSON.stringify(item), JSON.stringify({ ...item, stdout: receipt })]) {
+            expect(normalizeToolCallForRendering(makeTool({ name: 'Bash', input, result }))).toMatchObject({
+                name: 'Script',
+                result: { output: { count: 2 }, stderr: 'reading sources', calls: [{ tool: 'search', status: 'completed' }] },
+            });
+        }
+        const own = JSON.stringify({ stdout: 'the script printed this field' });
+        expect(normalizeToolCallForRendering(makeTool({ name: 'Bash', input, result: own })).result)
+            .toMatchObject({ output: { stdout: 'the script printed this field' } });
+    });
+
+    it('uses the shell outcome to distinguish a failed raw script from identical successful output', () => {
+        const input = { command: `happier tools run --agent-bridge --raw --code 'return 2;'` };
+        const receipt = { ok: false, error: { message: 'Tool unavailable' }, calls: [{ operation: 'search', ok: false }] };
+        const stdout = JSON.stringify(receipt);
+        const command = { type: 'commandExecution', aggregatedOutput: stdout };
+        const success = makeTool({ name: 'Bash', input, state: 'completed', result: { ...command, exitCode: 0 } });
+        expect(normalizeToolCallForRendering(success).result).toEqual({ stdout, output: receipt });
+        for (const failed of [
+            makeTool({ name: 'Bash', input, state: 'completed', result: JSON.stringify({ ...command, exitCode: 1 }) }),
+            makeTool({ name: 'Bash', input, state: 'error', result: stdout }),
+        ]) {
+            expect(normalizeToolCallForRendering(failed).result).toEqual({
+                stdout, error: 'Tool unavailable', calls: [{ tool: 'search', status: 'error' }],
+            });
+        }
+    });
+
+    it('keeps a declined script command as a declined command', () => {
+        const input = { command: "happier tools run --agent-bridge --code 'return 2;'" };
+        const item = { type: 'commandExecution', id: 'call', status: 'declined', exitCode: null, aggregatedOutput: null };
+        for (const result of [item, JSON.stringify(item)]) {
+            const normalized = normalizeToolCallForRendering(makeTool({ name: 'Bash', state: 'completed', input, result }));
+            expect(normalized.name).toBe('Bash');
+            expect(resolveToolStatusIndicatorKind(normalized)).toBe('permission_blocked');
+        }
+    });
+
     it('projects stdin source and preserves a structured shell failure', () => {
         const command = '"$HAPPIER_CLI_BIN" tools run --agent-bridge - <<\'SCRIPT\'\nreturn await tools.search({ query: "issues" });\nSCRIPT';
         const result = { exitCode: 1, output: 'script could not connect' };
@@ -30,14 +73,14 @@ describe('normalizeToolCallForRendering (names)', () => {
 
     it('projects the inline runner source and its completed and refused calls from the CLI receipt', () => {
         const code = 'await tools.search({ query: "issues" });\nawait mcp.issues.update();';
-        const refusalCause = { kind: 'access_denied' };
+        const refusalCause = { phase: 'dispatch', errorClass: 'Error', errorCode: 'permission_denied', httpStatus: 403 };
         const command = `happier tools run --agent-bridge --code '${code}'`;
         const result = JSON.stringify({
             ok: false,
             error: { code: 'permission_denied', message: 'Tool permission denied.', failureCause: refusalCause },
             calls: [
                 { operation: 'search', ok: true },
-                { operation: 'call', source: 'issues', tool: 'update', ok: false, errorCode: 'permission_denied' },
+                { operation: 'call', source: 'issues', tool: 'update', ok: false, errorCode: 'permission_denied', failureCause: refusalCause },
             ],
         });
         expect(normalizeToolCallForRendering(makeTool({ name: 'Bash', input: { command }, result }))).toMatchObject({

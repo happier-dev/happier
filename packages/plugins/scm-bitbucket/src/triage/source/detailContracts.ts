@@ -259,6 +259,7 @@ const CommitOidSchema = defineProtocolString({ pattern: '^[a-f0-9]{40}$' });
 export const BitbucketDiffInputV1Schema = defineProtocolObject({
   ...pagedPlaneFields,
   comparison: defineProtocolUnion([
+    defineProtocolLiteral(true),
     defineProtocolLiteral('head'),
     defineProtocolObject({ baseOid: CommitOidSchema, headOid: CommitOidSchema }, { policy: 'closed' }),
   ]).optional(),

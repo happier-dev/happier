@@ -1,4 +1,5 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { MACHINE_RPC_MAX_RESPONSE_UTF8_BYTES } from '@happier-dev/plugin-sdk/actions/external-action-limits';
 import { growthGscRowV1Schema, growthRowSchema, type GrowthRow } from '@happier-dev/plugin-sdk/protocol';
 import type { DaemonDatabase, DaemonDatabaseReadTransaction, DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import { insertSeoRows, readJsonPage, SEO_HISTORY_ORDER, SEO_HISTORY_TABLES, type SeoHistoryTable } from './database.js';
@@ -35,17 +36,33 @@ export async function exportSiteHistoryPage(db: DaemonDatabase, siteId: string, 
     if (!Object.hasOwn(SEO_HISTORY_TABLES, table)) throw new PluginError({ code: 'seo_history_table_invalid' });
     const fields = await columns(db, table);
     const keys: readonly string[] = descriptor.key;
-    const cursor = parseCursor(after, keys.length);
+    let cursor = parseCursor(after, keys.length);
+    let nextCursor = after;
     const value = `json_object('row',json_object(${fields.map(field => `'${field}',${field}`).join(',')}),
         'key',json_array(${keys.join(',')}))`;
-    const page = await readJsonPage<{ row: SqlRow; key: DaemonDatabaseValue[] }>(db, `
-        SELECT ${keys.join(',')}, ${value} AS value FROM ${table}
-        WHERE ${descriptor.predicate}${cursor ? ` AND (${keys.join(',')}) > (${keys.map(() => '?').join(',')})` : ''}
-    `, [siteId, ...(cursor ?? [])], keys.join(','), signal);
-    const rows = page.items.map(item => growthRowSchema.parse({ kind: 'seoHistory',
-        id: seoHistoryRowId(table, ...item.key), value: { table, row: item.row } }));
-    const last = page.items.at(-1);
-    return { rows, nextCursor: page.hasMore && last ? JSON.stringify(last.key) : null };
+    const rows: GrowthRow[] = [];
+    // The result rides inside the daemon Action reply. The inner SQLite reads keep their per-query budget.
+    let bytes = Buffer.byteLength('{"ok":true,"result":{"rows":[],"nextCursor":}}');
+    for (;;) {
+        const page = await readJsonPage<{ row: SqlRow; key: DaemonDatabaseValue[] }>(db, `
+            SELECT ${keys.join(',')}, ${value} AS value FROM ${table}
+            WHERE ${descriptor.predicate}${cursor ? ` AND (${keys.join(',')}) > (${keys.map(() => '?').join(',')})` : ''}
+        `, [siteId, ...(cursor ?? [])], keys.join(','), signal);
+        const batch = page.items.map(item => growthRowSchema.parse({ kind: 'seoHistory',
+            id: seoHistoryRowId(table, ...item.key), value: { table, row: item.row } }));
+        const batchBytes = batch.reduce((total, row) => total + Buffer.byteLength(JSON.stringify(row)) + 1, 0)
+            - Number(rows.length === 0 && batch.length > 0);
+        const last = page.items.at(-1);
+        const next = page.hasMore && last ? JSON.stringify(last.key) : null;
+        if (rows.length && bytes + batchBytes + Buffer.byteLength(JSON.stringify(next)) > MACHINE_RPC_MAX_RESPONSE_UTF8_BYTES) {
+            return { rows, nextCursor };
+        }
+        rows.push(...batch);
+        if (!page.hasMore || !last) return { rows, nextCursor: null };
+        bytes += batchBytes;
+        cursor = last.key;
+        nextCursor = next;
+    }
 }
 
 function asSqlRow(value: unknown): SqlRow {
@@ -79,7 +96,7 @@ function nativeRow(item: GrowthRow, siteId: string): { table: SeoHistoryTable; r
             site_id: siteId, source: 'gsc', property: value.property, dimension: value.dimension,
             key: value.key, clicks: value.clicks, impressions: value.impressions, ctr: value.ctr,
             position: value.position, window_start: value.windowStart, window_end: value.windowEnd,
-            incomplete: 0, synced_at: syncedAt,
+            incomplete: value.incomplete ? 1 : 0, synced_at: syncedAt,
         } };
     }
     return null;

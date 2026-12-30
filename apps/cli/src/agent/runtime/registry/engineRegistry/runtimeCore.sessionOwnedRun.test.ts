@@ -1238,7 +1238,14 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
     }
   });
 
-  it('opens with the Run-bound tool profile and materializes terminal images after committing to the Run sidechain', async () => {
+  it.each([
+    { title: 'opens with the Run-bound tool profile and materializes terminal images after committing to the Run sidechain', refuse: false },
+    { title: 'preserves a Run context refusal when retiring source follow fails', refuse: true },
+  ])('$title', async ({ refuse }) => {
+    const refusal = Object.assign(new Error('Run tool binding refused'), { code: 'test_run_tool_binding_refused' });
+    const retireSourceFollow = vi.fn(async () => {
+      if (refuse) throw new Error('test source follow retirement failed');
+    });
     const { backend, agent } = createContributions();
     const runtimeLifetime = new AbortController();
     const witness: AgentInvocationTurnAdmissionWitness = {
@@ -1284,6 +1291,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       items: [{ name: 'child-only', skillId: 'child-skill', digest: 'sha256:child', directory: '/skills/session-a/runs/run-a/skills/child-only' }], nativeDisables: [] };
     let toolBindingRequest: NativeAgentSessionRunToolBindingRequest | null = null;
     const composeRunToolBinding = vi.fn(async (request: NativeAgentSessionRunToolBindingRequest) => {
+      if (refuse) throw refusal;
       toolBindingRequest = request;
       return {
         mcpServers: { happier: { command: 'happier-mcp', args: ['--run', request.runId] } },
@@ -1323,7 +1331,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
           });
           return { status: 'following', startingCursor: null, subscription: { dispose: async () => undefined } };
         },
-        retire: async () => undefined,
+        retire: retireSourceFollow,
       }),
     };
     const executionSurfaces: Parameters<typeof resolveBackendRuntimeCore>[0]['executionSurfaces'] = {
@@ -1400,6 +1408,13 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
     expect(runtime, 'retained Session-owned Run runtime').toBeTruthy();
 
     const openFailure = await runtime!.provisionRuntime().catch((error: unknown) => error);
+
+    if (refuse) {
+      expect(retireSourceFollow).toHaveBeenCalledTimes(1);
+      expect(open).not.toHaveBeenCalled();
+      expect(openFailure).toMatchObject({ message: refusal.message, code: refusal.code });
+      return;
+    }
 
     // The Run's own tool profile reached the provider open request.
     expect(openedMcpServers).toEqual({ happier: { command: 'happier-mcp', args: ['--run', 'run-a'] } });

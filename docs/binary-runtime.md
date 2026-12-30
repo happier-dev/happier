@@ -64,9 +64,14 @@ The generic release adapter uses the selected descriptor for status, launch,
 installation and updates; it does not select a built-in Agent implicitly.
 Machine tools and update views use that declaration's capability and display metadata.
 Release asset targeting remains optional; status and installation share the
-same release selector. Explicit overrides retain priority, followed by the
+same release selector. A release with declared targets is offered only on a host
+that one of them covers, including the C library on Linux. Explicit overrides retain priority, followed by the
 requested system or managed preference. Existing install consent and dependency-keyed install state remain
 with the runtime installable owner.
+
+Plugins can declare the same install key. The installables registry gives each
+key one owner, and Agent setup offers and installs a required tool only for the
+plugin that owns its key.
 
 Codex ACP declares its historical npm shims through this same launch contract.
 Windows tries `.cmd`, `.exe`, then the extensionless shim; POSIX tries the
@@ -501,19 +506,25 @@ versions retain `0.2.10`. Stack source builds advertise `home-payload`; release
 binary, standalone server bundle and Docker producers stamp `public-release`.
 The identity also carries the Home's public release channel (`stable`, `preview`,
 or `publicdev`, the dev channel); release packaging supplies that channel.
-Older Homes without a valid identity report `guest_cli_identity_unavailable`;
-the supplier does not infer a release line from their package version.
+Older Homes without a valid identity report `guest_cli_identity_unavailable`.
+An official Alpha App or CLI connecting over standalone SSH can still use its
+signed rolling Alpha release when the Home's identity is missing or unreadable.
 
-Managed guest recovery uses the same source decision even when the guest daemon
-cannot connect. A `home-payload` Home does not expose that controller-local
-archive as a guest download. Restore a compatible controller with the Home's
-payload and its retained Account/Home profile, then run the existing managed
-Machine Update/Retry install. Keep the guest's enrollment and data; copying a
-payload or selecting a public release is not this recovery path. For a
-`public-release` Home, the existing native/SSH supplier can acquire the exact
-same-line, same-channel signed release without a running guest daemon. The
-standalone `self update` command retains its installed-channel contract; it is
-not an automatic Home-aware managed-guest upgrader.
+Official Happier controllers install signed CLI releases on other computers,
+including when the Home was built from source. The supplier stays on the Home's
+major.minor line and chooses the newest release in the first eligible channel
+with a release. It tries the Home's channel, the controller's channel, Stable,
+then the other public channels. Only Alpha releases can go into the Alpha
+profile. All other profiles use non-Alpha releases. If no eligible release has
+been published, update the Home or the App to a released version.
+
+On a managed computer with a Stable release in its Dev profile, `happier self update` follows Dev. The App or Home selects a release again on Update or Retry.
+
+A source-built controller can recover a managed guest with the Home's local
+payload and its retained Account/Home profile. Use the existing managed Machine
+Update/Retry install to keep the guest's enrollment and data. A source-built
+Home can also opt into its own admitted rental enrollment with a digest-pinned
+archive. The standalone `self update` command uses its installed channel.
 
 On a managed SSH guest, service verification runs `happier daemon status --json`
 under the admitted guest account. The SSH call uses the setup operation's
@@ -622,10 +633,10 @@ explicit managed install or update refreshes the GitHub release lookup even
 when the update inventory already has a cached release. Plugin-managed release
 binaries promote their recorded version together with the executable, so the
 background updater can compare releases even when a binary lacks `--version`. A
-cross-platform acquisition reuses an existing staging directory when it already
+Session target acquisition reuses an existing staging directory when it already
 contains the selected release, or refreshes it at the next acquisition.
 
-In 0.3 development, a GitHub-release Agent CLI (`github_release_binary`) can also be staged for another platform than this Machine's, for a Session target (container, VM) of another CPU architecture: `installAgentCliForTarget` (`packages/cli-common/src/agents/install.ts`) plans with the target platform, selects the asset for the target architecture from the same catalog declaration (`assetNameByPlatform`, else the conventional names), downloads and digest-verifies it through the same managed installer and promotion, and keeps it under `tools/targets/<platform>-<arch>/providers/<id>` (resolved by `resolveAgentCliManagedInstallRootForRuntime(..., { target })`; the host's own platform resolves to the ordinary root). A staged release is never this Machine's CLI; detection is the same managed command path. The Session target launch step places its declared files in the target (`docs/cli-architecture.md`).
+In 0.3 development, `installAgentCliForTarget` (`packages/cli-common/src/agents/install.ts`) can stage a GitHub-release Agent CLI (`github_release_binary`) for a Session target (container, VM) on the same or a different platform. It selects the asset for the target OS and architecture from the same catalog declaration (`assetNameByPlatform`, else the conventional names) and uses the managed installer to download, verify and promote it. The target release lives under `tools/targets/<platform>-<arch>/providers/<id>`, with a release-tag subdirectory for pinned releases. Machine installation and launch use `tools/providers/<id>`. The Session target launch step places its declared files in the target (`docs/cli-architecture.md`).
 
 In 0.3 development, managed Agent installation publishes the providers directory, install
 root and promoted runtime code for separate execution users through the same
@@ -737,8 +748,10 @@ One request-scoped exception exists: `AgentCliSourcePolicy` (`packages/cli-commo
 The isolated-member launch path uses the same owner with `sourcePolicy: 'member'`. It ignores endpoint path overrides and inherited `PATH`, then resolves the member's declared user install locations or the managed install. The native member launch boundary qualifies that selected executable before launch, so a vendor-recipe Agent installed for the member can run without allowing an owner-private binary or configuration to substitute.
 
 Configured Agent bin directories such as `PI_CODING_AGENT_DIR` resolve relative
-paths against the resolver's working directory. The launcher receives an
-absolute executable path.
+paths against the resolver's working directory. In 0.3 development source, an
+explicit relative Agent CLI path supplied for a Session resolves from that
+Session's working directory. The launch and its Agent prerequisite checks use
+the admitted absolute executable path.
 
 Model Provider endpoints are not Agent executables. Provider discovery may use only the bounded detector and local-command declarations owned by the Provider contribution and the canonical local-services/runtime abstractions. An adopted local service is observed but never stopped or restarted by Happier. A Provider process started through the managed-local-service path is owned by that path; Provider code must not spawn `node`, package managers, or vendor commands directly. See [Providers](./providers.md#local-discovery-and-process-ownership).
 
@@ -857,6 +870,13 @@ otherwise it follows `HAPPIER_INSTALL_DIR`, falling back to `%USERPROFILE%\.happ
 The binary install directory can remain separate from an explicit data home.
 On Windows, `HAPPIER_NO_PATH_UPDATE` skips PATH changes only, not state-home persistence.
 This does not copy or migrate credentials from a previous data home.
+
+Alpha defaults to its own install and state home, `~/.happier-alpha` on POSIX
+and `%USERPROFILE%\.happier-alpha` on Windows. The shell installer, SSH setup,
+Desktop setup, and the CLI updater use this same layout. Alpha exposes
+`halpha` and leaves the default `happier` command and user-wide state-home
+setting in place. On Windows, alpha treats the stock stable user-wide
+`HAPPIER_HOME_DIR` as part of the stable installation.
 
 ## Desktop component cleanup
 
@@ -1078,7 +1098,9 @@ Source-runtime stacks and shipped CLIs share its pin in
 source-build policy `packages/cli-common/mutagen-engine.json`. Workspace Sync validates
 the selected manager/agent payload against that pin before broker startup; an older
 installed version triggers exact-version acquisition rather than running a mismatched
-engine. The Sync-wait engine is `0.18.1-happier.13`, published from fork commit
+engine. Acquisition may replace the pinned version after the installer verifies under
+its mutation lock that the existing payload is incomplete. A healthy version keeps its
+immutable payload. The Sync-wait engine is `0.18.1-happier.13`, published from fork commit
 `cf42513354a158df665847b96057dafa4092c346` with signed checksums for all five policy
 targets. Separate install homes acquire it independently, using fixed
 `https://github.com/<owner>/<repo>/releases/download/<pinned-tag>/<asset-name>`
@@ -1302,10 +1324,10 @@ to use authored workspace exports independently of finite preparation.
 Remaining workspace dist consumers share build-mode selection and compiler
 arguments through `packages/cli-common/workspaceChildBuildEnv.mjs`, including the
 generic package emitter and cli-common's atomic compiler. `source-dev` and
-`qa-runtime` use incremental unchecked emission; ordinary builds default to
-strict, and public packing/publishing forces semantic checks before replacing
-last-green output. This policy concerns package outputs, not native source
-construction or the public no-emit typecheck.
+`qa-runtime` use incremental unchecked emission and publish fresh JavaScript
+when only declaration emission fails. A required compiler failure stops workspace
+preparation. Ordinary builds default to strict, and public packing/publishing
+forces semantic checks before replacing the published output.
 
 In current 0.3 development, admitted package builds retain the shared foreground
 process custody until cancellation settles. Cancelling a running build reaps its
@@ -2085,10 +2107,20 @@ Linux x64 workers can also build Linux ARM64 daemon support when npm, Python, ma
 packages in isolated npm CPU/OS-selected trees, cross-builds node-pty through node-gyp, and
 runs FFmpeg's installer with its target architecture. Host build dependencies remain native.
 The existing finalizer projects esbuild, Iroh and bare prebuilds as well as PTY/Sharp onto the target.
-Linux CLI artifacts retain the Sharp builds for both glibc and musl. When the
+Standalone Linux CLI archives carry the glibc build of Sharp. Optional component
+archives and the npm package retain both libc variants wherever they ship Sharp. When the
 POSIX esbuild command is a byte- and mode-identical copy of its target esbuild
 executable, the finalizer points the command in the package manifest at that
 executable and ships one copy. The Windows command shim remains available.
+CLI archives ship iOS simulator support files only for macOS. A Linux archive uses
+its host custody executable for same-architecture guests when both staged
+executables have identical bytes and permissions. The other Linux architecture
+has its own guest executable.
+
+CLI archives and npm packages omit external source maps and first-party build
+input records. The bundled plugin records needed to advertise compiled Account
+Resources keep their version, manifest and manifest digest.
+
 Other daemon cross-target pairs still require a matching native computer; missing cross prerequisites
 are reported before the build starts.
 Transfer archives are staging files, not retained runtime artifacts. Downloaded

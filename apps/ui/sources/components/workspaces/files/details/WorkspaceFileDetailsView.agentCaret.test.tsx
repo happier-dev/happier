@@ -48,7 +48,7 @@ beforeEach(async () => {
     const read = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-file-views.test',
         serverIdentityId: 'srv_agent_caret', accountId: 'alice', machineId: 'm1', tokenEpoch: 0,
         actionId: 'daemon.filesystem.readFile', execute: () => ({ success: true, content: Buffer.from(text).toString('base64') }) });
-    fixture = await createSessionFilesViewFixture({ serverIdentityId: 'srv_agent_caret',
+    fixture = await createSessionFilesViewFixture({ serverIdentityId: 'srv_agent_caret', rootPath: '/repo',
         credentials: { token: createAccountTokenForTests('alice', { currentAccount: true }) },
         request: async (url, init) => {
             const parsed = new URL(String(url));
@@ -58,14 +58,14 @@ beforeEach(async () => {
         rpc: request => request.method === 'scm.diff.file'
             ? { success: true, diff: `--- a/${filePath}\n+++ b/${filePath}\n@@ -0,0 +1,24 @@\n${text.split('\n').map(line => `+${line}`).join('\n')}\n` }
             : ({ success: true, exists: true, kind: 'file', sizeBytes: Buffer.byteLength(text) }) });
-    fixture.storage.getState().updateWorkspaceScmSnapshot(fixture.scope, fileViewSnapshot({ entries: [
+    fixture.storage.getState().updateWorkspaceScmSnapshot(fixture.scope, fileViewSnapshot({ rootPath: '/repo', entries: [
         ScmWorkingEntrySchema.parse({ path: filePath, kind: 'untracked', includeStatus: ' ', pendingStatus: '?', hasPendingDelta: true }),
     ] }));
 });
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); });
 
 it('hands the read body the agent caret region in the file Track follows, and lets go when the agent moves on', async () => {
-    const presence: TrackPresence = { path: filePath, region: { startLine: 14, endLine: 15 }, agentId: 'claude', agentName: 'Claude' };
+    const presence: TrackPresence = { rootPath: '/repo', path: filePath, region: { startLine: 14, endLine: 15 }, agentId: 'claude', agentName: 'Claude' };
     const screen = await fixture.render(<TrackedFilePane presence={presence} />);
     try {
         await vi.waitFor(() => expect(screen.findAllByType(CodeLinesViewCore)).toHaveLength(1));
@@ -75,8 +75,17 @@ it('hands the read body the agent caret region in the file Track follows, and le
     } finally { await screen.unmount(); }
 });
 
+it('does not draw a Session-CWD caret on a same-named file under the repository root', async () => {
+    const presence = { path: filePath, rootPath: '/repo/sub', region: { startLine: 14, endLine: 15 }, agentId: 'claude', agentName: 'Claude' };
+    const screen = await fixture.render(<TrackedFilePane presence={presence} />);
+    try {
+        await vi.waitFor(() => expect(screen.findAllByType(CodeLinesViewCore)).toHaveLength(1));
+        await vi.waitFor(() => expect(bodyPresence(screen)).toBeNull());
+    } finally { await screen.unmount(); }
+});
+
 it('places the caret on the text an Edit replaces when the call names no lines', async () => {
-    const presence: TrackPresence = { path: filePath, anchorText: 'const line9 = 9;\nconst line10 = 10;', agentId: 'claude', agentName: 'Claude' };
+    const presence: TrackPresence = { rootPath: '/repo', path: filePath, anchorText: 'const line9 = 9;\nconst line10 = 10;', agentId: 'claude', agentName: 'Claude' };
     const screen = await fixture.render(<TrackedFilePane presence={presence} />);
     try {
         await vi.waitFor(() => expect(bodyPresence(screen)).toMatchObject({ startLine: 9, endLine: 10 }));
@@ -87,7 +96,7 @@ it.each(['file', 'diff'] as const)('scrolls the %s body to the region Track asks
   const { FileContentPanel } = await import('../file/FileContentPanel');
   const { act } = await import('@/dev/testkit');
   const { FilePageHeader } = await import('../file/FilePageHeader');
-  const presence: TrackPresence = { path: filePath, anchorText: 'const line19 = 19;', agentId: 'claude', agentName: 'Claude', reveal: { seq: 1 } };
+  const presence: TrackPresence = { rootPath: '/repo', path: filePath, anchorText: 'const line19 = 19;', agentId: 'claude', agentName: 'Claude', reveal: { seq: 1 } };
   const screen = await fixture.render(<TrackedFilePane presence={presence} />);
   try {
     if (mode === 'diff') await act(async () => { screen.findByType(FilePageHeader).props.onDisplayMode('diff'); });

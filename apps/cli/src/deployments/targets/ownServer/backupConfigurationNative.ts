@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BACKUP_TEST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { StoragePathCapacityV1 } from '@happier-dev/protocol/storage/storageV1';
 import type { BackupVaultTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
@@ -47,7 +48,8 @@ export async function executeDeploymentBackupConfigurationNativeForHost(input: D
         const runtime = createOwnServerNativeRuntime({ cwd: directory, signal, isCurrent: () => active });
         return await withNativeBackupRepositoryForHost({ cwd: directory, directory,
             environmentInstanceId: identity.environmentInstanceId, projectName: identity.projectName,
-            operation: { operationId, kind: 'deployments.backups.configure', signal }, runtime,
+            operation: { operationId, kind: input.intent === 'test' ? DEPLOYMENT_BACKUP_TEST_ACTION_ID_V1
+                : DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, signal }, runtime,
             prepareDestination: nativeSignal => host.prepareDestination(input.intent === 'rekeyAndSave'
                 ? { environment: input.previousEnvironment, configuration: input.configuration, context: input.context, intent: 'save', signal: nativeSignal }
                 : { ...input, signal: nativeSignal }),
@@ -57,7 +59,7 @@ export async function executeDeploymentBackupConfigurationNativeForHost(input: D
             ? await addDeploymentBackupRepositoryKeyV1({ environmentId: input.environment.environment.id, ...native,
                 successorAccess: native.successorAccess ?? (() => { throw new PluginError({ code: 'operation_unavailable', message: 'Backup re-key custody is unavailable' }); })() })
             : await testDeploymentBackupDestinationV1({ environmentId: input.environment.environment.id,
-                operationId, ...native, initializeIfMissing: input.intent === 'initializeAndSave' }),
+                operationId, ...native, destinationRef: input.configuration.destinationRef, initializeIfMissing: input.intent === 'initializeAndSave' }),
             ...(native.capacity ? { capacity: native.capacity } : {}) }));
     } finally { active = false; await rm(directory, { recursive: true, force: true }); }
 }

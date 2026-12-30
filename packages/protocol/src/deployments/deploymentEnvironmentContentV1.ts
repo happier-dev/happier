@@ -9,6 +9,7 @@ import { WorkflowRunIdV1Schema } from '../workflows/workflowIdsV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { readDeploymentArtifactContentV1, readDeploymentArtifactHeaderV1, type RetainedDeploymentArtifactContentReferenceV1,
     type DeploymentArtifactDocumentV1, type DeploymentArtifactHeaderV1, type DeploymentArtifactReadResultV1 } from './deploymentArtifactContentReferenceV1.js';
+import { DeploymentEnvironmentCopyRestoreV1Schema } from './deploymentEnvironmentCopyV1.js';
 import { EnvironmentSecretAnchorV1Schema } from './environmentSecretAnchorV1.js';
 import { DeploymentEnvironmentHeaderWithContentV1Schema, hasCompleteDeploymentPreviewRelationV1 } from './deploymentHeadersV1.js';
 import { deploymentStoredContentV1Schema } from './deploymentStoredContentV1.js';
@@ -45,6 +46,8 @@ const environmentContentShape = () => ({
     /** Presentation of a saved draft, until a runtime Link records the actual target. */
     intendedPlatform: DeploymentEnvironmentIntendedPlatformV1Schema,
     ownServer: z.optional(OwnServerEnvironmentConfigurationV1Schema),
+    /** The computer chosen to watch the first Domain; it stays out of `ownServer`, whose policy the deploy reviews. */
+    healthObserverMachineId: z.optional(text),
     ingress: z.optional(DeploymentIngressV1Schema),
     /** Vendor-acknowledged creation of the Environment's shared tunnel. */
     cloudflareTunnels: z.optional(z.array(z.strictObject({ accountId: text, tunnelId: text }))),
@@ -63,6 +66,7 @@ const environmentContentShape = () => ({
     secretAnchor: z.optional(EnvironmentSecretAnchorV1Schema),
     savedHealthWatcherPins: z.optional(z.array(DeploymentSavedHealthWatcherPinV1Schema)),
     template: z.optional(DeploymentEnvironmentTemplateProvenanceV1Schema),
+    pendingCopyRestores: z.optional(z.array(DeploymentEnvironmentCopyRestoreV1Schema)),
     previewTemplate: z.optional(DeploymentPreviewTemplateV1Schema),
     previewProvenance: z.optional(DeploymentPreviewProvenanceV1Schema),
     /** The fork Create's admitted Event source, retained with its exact head for approval replay. */

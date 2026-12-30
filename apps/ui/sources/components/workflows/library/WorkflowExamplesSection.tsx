@@ -34,7 +34,8 @@ import { storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workf
 import { listWorkflowStarters, resolveWorkflowStarter } from '@/sync/domains/workflows/resolveWorkflowStarter';
 import { formatWorkflowProblemMessage } from '../presentation/workflowProblemPresentation';
 import { useWorkflowExistingSessionOptions } from '../screens/useWorkflowExistingSessionOptions';
-import { resolveWorkflowSessionChoice, WORKFLOW_SESSION_RETRY_ITEM_ID, workflowSessionMenuState } from '../presentation/workflowSessionChoice';
+import { resolveWorkflowSessionChoice, workflowSessionMenuState } from '../presentation/workflowSessionChoice';
+import { WorkflowSessionRetry } from '../presentation/WorkflowSessionRetry';
 import { workflowSessionOptionRow } from '../presentation/workflowSessionOptionRow';
 import { readDeviceTimeZone } from '../triggers/sessionTriggerForm';
 import { WorkflowFlowView } from '../flow/WorkflowFlowView';
@@ -279,15 +280,15 @@ function ExampleSessionChooser(props: Readonly<{
     const menu = workflowSessionMenuState(choice, tLoose('workflows.examples.noSessions'));
     return <View style={styles.chooser}>
         <DropdownMenu open onOpenChange={(open) => { if (!open) props.onClose(); }} search searchPlaceholder={t('sessionsList.searchSessionsPlaceholder')}
-            items={[...menu.leadingItems, ...sessions.map(session => ({ id: session.sessionId, title: session.label, ...workflowSessionOptionRow(session) }))]} selectedId={null}
+            items={sessions.map(session => ({ id: session.sessionId, title: session.label, ...workflowSessionOptionRow(session) }))} selectedId={null}
             {...(menu.emptyLabel === undefined ? {} : { emptyLabel: menu.emptyLabel })}
+            {...(menu.retryItem ? { footer: <WorkflowSessionRetry item={menu.retryItem} onRetry={retrySessionOptions} /> } : {})}
             matchTriggerWidth={false} popoverAccessibilityLabel={t('workflows.conversation.chooseExistingSession')}
             closeOnSelect={false}
             trigger={({ toggle }) => <RoundButton testID={`workflow-examples:${props.example.key}:use`} size="small" display="secondary"
                 title={t('workflows.examples.chooseSession')}
                 accessibilityLabel={`${t('workflows.examples.chooseSession')}: ${tLoose(props.example.titleKey)}`} onPress={toggle} />}
             onSelect={(sessionId) => {
-                if (sessionId === WORKFLOW_SESSION_RETRY_ITEM_ID) { retrySessionOptions(); return; }
                 if (!lifetime?.isCurrent()) return;
                 const session = sessions.find(candidate => candidate.sessionId === sessionId);
                 if (!session) return;

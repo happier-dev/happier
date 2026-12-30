@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import axios from '@/api/client/credentialAxios';
-import { buildTrustedHostSessionInputAdmissionV1, SessionInputRequestV1Schema,
-  type SessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildTrustedHostSessionInputAdmissionV1, SessionInputRequestV1Schema, readSessionInputAuthority, readSessionInputRequest,
+  type SessionMessageProvenance, type SessionInputReplyIntentV1, type SessionInputSourceSessionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionMessageReplyReturnLocalIdV1, SessionMessageReplyReadResultV1Schema,
   SessionMessageReplyWaitResultV1Schema, SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1, SESSION_MESSAGE_REPLY_PUBLICATION_QUERY_V1, isSessionMessageReplyReadSettledV1,
   SESSION_MESSAGE_REPLY_OBSERVE_PUBLISHER_LOSS_QUERY_V1,
@@ -14,6 +14,8 @@ import { deriveSessionMessageReplyReturnLocalIdV1, SessionMessageReplyReadResult
   type SessionMessageReplyAccountMutationV1,
   type SessionMessageReplyMutationResultV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import type { SessionMessageRefV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageRefV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/sameStrictJsonValue';
+import { findPersistedSessionUserMessageAdmission } from '@/api/session/client/transcript/sessionUserMessageAdmissionRejoin';
 import { V2SessionByIdNotFoundSchema } from '@happier-dev/protocol/sessions/control/contract';
 import type { SessionMessageReplyOutcomeV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import type { DiscussionAddressingV1 } from '@happier-dev/protocol/discussions/participants';
@@ -27,6 +29,7 @@ import { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/sha
 import { callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 import { logger } from '@/ui/logger';
+import { resolveSessionTransportContext, type ResolvedSessionTransportTarget } from './resolveSessionTransportContext';
 import { sendSessionMessage, waitForSessionInputResult } from './sendSessionMessage';
 
 type ReplyPublisher = Pick<ApiSessionClient, 'mutateSessionMessageReply'>;
@@ -149,6 +152,7 @@ export async function projectSessionMessageReplyOutcome(input: Readonly<{
   localId: string;
   outcome: SessionMessageReplyOutcomeV1;
   signal?: AbortSignal;
+  resolvedSessionTarget?: ResolvedSessionTransportTarget;
 }>): Promise<Readonly<{ message: string; sourceMessageRef?: SessionMessageRefV1 }> | null> {
   const outcome = input.outcome;
   if (outcome.kind === 'declined') return null;
@@ -156,6 +160,7 @@ export async function projectSessionMessageReplyOutcome(input: Readonly<{
     // Reuse the exact input/result reader; never select a later assistant row.
     const result = await waitForSessionInputResult({ credentials: input.credentials, serverId: input.serverId,
       idOrPrefix: input.sessionId, localId: input.localId, ...(input.signal ? { signal: input.signal } : {}),
+      ...(input.resolvedSessionTarget ? { resolvedSessionTarget: input.resolvedSessionTarget } : {}),
       observeReply: true, observation: { kind: 'absolute_deadline', deadlineMs: Date.now() } });
     if (!result.ok || result.result.kind !== (outcome.kind === 'answer' ? 'final_text' : 'cancelled')) return null;
     const resolved = result.result;
@@ -209,6 +214,7 @@ export async function deliverSessionMessageReply(input: Readonly<{
   sessionId: string;
   requestSessionId: string;
   requestLocalId: string;
+  questionOccurrenceKey?: string;
   /** Pre-provider cancellation/failure has no accepted turn. */
   acceptedTurnId?: string;
   requestKind?: 'question' | 'session_input';
@@ -234,6 +240,7 @@ export async function deliverSessionMessageReply(input: Readonly<{
   const localId = input.requestKind !== 'session_input' && input.acceptedTurnId === undefined
     ? `question-reply-v1:${createHash('sha256').update(JSON.stringify([
         'happier.question-answer.v1', input.requestSessionId, input.requestLocalId, input.sessionId,
+        ...(input.questionOccurrenceKey === undefined ? [] : [input.questionOccurrenceKey]),
       ])).digest('base64url')}`
     : deriveSessionMessageReplyReturnLocalIdV1({ sessionId: input.requestSessionId,
         localId: input.requestLocalId, acceptedTurnId: input.acceptedTurnId });
@@ -261,6 +268,17 @@ export async function deliverSessionMessageReply(input: Readonly<{
     ...(input.machineAdmissionTransport ? { machineAdmissionTransport: input.machineAdmissionTransport } : {}),
     ...(input.machineResumeTransport ? { machineResumeTransport: input.machineResumeTransport } : {}),
   });
+}
+
+function replyDestination(
+  discussion: DiscussionAddressingV1 | undefined,
+  humanOrigin: NonNullable<SessionInputReplyIntentV1['humanOrigin']> | undefined,
+  sourceSession: SessionInputSourceSessionV1 | undefined,
+) {
+  if (discussion) return { kind: 'discussion', address: discussion };
+  if (humanOrigin) return { kind: 'human', address: humanOrigin };
+  if (sourceSession) return { kind: 'session', address: sourceSession };
+  return null;
 }
 
 /**
@@ -313,8 +331,31 @@ export async function recoverSessionMessageRepliesForMachine(input: Readonly<{
       if (!await current()) return;
       const outcome = progress.outcome;
       if (outcome.kind === 'declined') continue;
+      const target = await resolveSessionTransportContext({ reason: 'session-control', usage: 'fresh-read', exact: true,
+        credentials: input.credentials, idOrPrefix: entry.requestSessionId, signal: input.signal }).catch(() => null);
+      if (!target?.ok || target.sessionId !== entry.requestSessionId) {
+        logger.debug('[SessionReply] Original Session unavailable', {
+          requestSessionId: entry.requestSessionId, requestLocalId: entry.requestLocalId,
+        });
+        continue;
+      }
+      if (target.mode === 'e2ee') {
+        const original = await findPersistedSessionUserMessageAdmission({
+          token: input.credentials.token, sessionId: entry.requestSessionId, localId: entry.requestLocalId,
+          queryContext: { encryptionMode: 'e2ee', ...target.ctx }, signal: input.signal, includeRetainedInput: true,
+        }).catch(() => null);
+        const request = original && (readSessionInputRequest(original.meta, 'stored') ?? readSessionInputAuthority(original.meta, 'stored'));
+        const destination = request && replyDestination(request.discussionAddressing, request.replyIntent?.humanOrigin, request.sourceSession);
+        if (!destination || !sameStrictJsonValue(destination, replyDestination(progress.discussion, progress.humanOrigin, progress.sourceSession))) {
+          logger.debug('[SessionReply] Original return destination unavailable or inconsistent', {
+            requestSessionId: entry.requestSessionId, requestLocalId: entry.requestLocalId,
+          });
+          continue;
+        }
+      }
+      if (!await current()) return;
       const projection = await projectSessionMessageReplyOutcome({ credentials: input.credentials, serverId: input.serverId,
-        sessionId: entry.requestSessionId, localId: entry.requestLocalId, outcome, signal: input.signal });
+        sessionId: entry.requestSessionId, localId: entry.requestLocalId, outcome, signal: input.signal, resolvedSessionTarget: target });
       if (!projection) continue;
       const { message, sourceMessageRef } = projection;
       if (!await current()) return;

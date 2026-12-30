@@ -1,33 +1,15 @@
-import type { UsageAnalyticsQueryRequest, UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import type { UsageAnalyticsContribution, UsageAnalyticsQueryRequest, UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 
 import type { UsageMessageCounts } from "./loadUsageMessageStatsForQuery";
 import { usageContributionEventCount, type ScopedUsageContribution } from "./resolveScopedUsageContributions";
 import { createUsageFixedBucketResolver, resolveUsageBucketBounds as resolveBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
 import { resolveUsageContributionDimensionKey } from '@happier-dev/protocol/usage/usageCostFacts';
 import { resolveUsageDayStreaks } from '@happier-dev/protocol/usage/usageActivitySummary';
-import { canonicalUsageModelPriceId } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import { projectUsageRecordedActivity } from '@happier-dev/protocol/usage/usageActivityProjectionFacts';
 import { addUsageMeasurements, compareUsageMeasurementsDescending, resolveUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
 
-type UsageEventRow = Pick<
-    ScopedUsageContribution,
-    | "sessionId"
-    | "observedAt"
-    | "agentId"
-    | "backendMode"
-    | "modelId"
-    | "projectKey"
-    | "workspaceId"
-    | "machineId"
-    | "source"
-    | "metadata"
-    | "accountingEvidence"
-    | "tokens"
-    | "cost"
-    | "contributingEventIds"
-    | "repeatsCountedUsage"
-    | "eventCount"
->;
+type UsageInsightRow = Pick<UsageAnalyticsContribution, 'observedAtMs' | 'sessionId' | 'agentId' |
+    'backendMode' | 'modelId' | 'projectKey' | 'workspaceId' | 'source' | 'tokens' | 'cost' | 'eventCount'>;
 
 type UsageInsights = NonNullable<UsageAnalyticsQueryResponse["insights"]>;
 type UsageActivity = NonNullable<UsageAnalyticsQueryResponse["activity"]>;
@@ -56,7 +38,7 @@ export interface UsageContributionBucketGroup<Row> {
     rows: Row[];
 }
 
-export function groupUsageContributionsByBucket<Row extends Pick<UsageEventRow, "observedAt">>(
+export function groupUsageContributionsByBucket<Row extends Pick<UsageAnalyticsContribution, "observedAtMs">>(
     rows: readonly Row[],
     granularity: UsageAnalyticsQueryRequest["granularity"],
     timeZoneOffsetMinutes = 0,
@@ -64,10 +46,10 @@ export function groupUsageContributionsByBucket<Row extends Pick<UsageEventRow, 
     if (rows.length === 0) return [];
     const resolveBounds = granularity === "month"
         ? (timestampMs: number) => resolveBucketBounds("month", timestampMs, timeZoneOffsetMinutes)
-        : createUsageFixedBucketResolver(granularity, rows[0]!.observedAt.getTime(), timeZoneOffsetMinutes);
+        : createUsageFixedBucketResolver(granularity, rows[0]!.observedAtMs, timeZoneOffsetMinutes);
     const buckets = new Map<number, UsageContributionBucketGroup<Row>>();
     for (const row of rows) {
-        const bounds = resolveBounds(row.observedAt.getTime());
+        const bounds = resolveBounds(row.observedAtMs);
         let bucket = buckets.get(bounds.bucketStartMs);
         if (!bucket) {
             bucket = {
@@ -83,7 +65,7 @@ export function groupUsageContributionsByBucket<Row extends Pick<UsageEventRow, 
 }
 
 export function buildUsageActivity(
-    rows: readonly Pick<UsageEventRow, 'observedAt' | 'contributingEventIds' | 'repeatsCountedUsage' | 'metadata' | 'eventCount'>[],
+    rows: readonly Pick<ScopedUsageContribution, 'observedAt' | 'contributingEventIds' | 'repeatsCountedUsage' | 'metadata' | 'eventCount'>[],
     resolution: UsageAnalyticsQueryRequest["activityResolution"],
     timeZoneOffsetMinutes = 0,
 ): UsageActivity | undefined {
@@ -103,36 +85,13 @@ function buildTopKeyedLabel(values: Map<string, number | null>): { key: string; 
         .map(([key]) => ({ key, label: key }))[0];
 }
 
-function countFavoriteModelChanges(rows: Iterable<{ modelId: string | null }>): number {
-    let previous: string | null = null;
-    let changes = 0;
-
-    for (const row of rows) {
-        const modelId = canonicalUsageModelPriceId(row.modelId);
-        if (!modelId) {
-            continue;
-        }
-        if (!previous) {
-            previous = modelId;
-            continue;
-        }
-        if (modelId !== previous) {
-            changes += 1;
-            previous = modelId;
-        }
-    }
-
-    return changes;
-}
-
 export function buildUsageInsights(
-    rows: UsageEventRow[],
+    rows: readonly UsageInsightRow[],
     messageCounts: UsageMessageCounts,
+    counted: { sessionCount: number; modelChangeCount: number },
     timeZoneOffsetMinutes = 0,
-    modelOrderRows: Iterable<{ modelId: string | null }> = rows,
 ): UsageInsights {
     const dayEvents = new Map<string, number>();
-    const sessions = new Set<string>();
     const models = new Map<string, number | null>();
     const months = new Map<string, number | null>();
     const days = new Map<string, number | null>();
@@ -140,12 +99,9 @@ export function buildUsageInsights(
     let cacheSavingsUsd = 0;
 
     for (const row of rows) {
-        const observedAtMs = row.observedAt.getTime();
+        const { observedAtMs } = row;
         const dateKey = getLocalBucketKey(observedAtMs, "day", timeZoneOffsetMinutes);
-        dayEvents.set(dateKey, (dayEvents.get(dateKey) ?? 0) + usageContributionEventCount(row));
-        if (row.sessionId) {
-            sessions.add(row.sessionId);
-        }
+        dayEvents.set(dateKey, (dayEvents.get(dateKey) ?? 0) + (row.eventCount ?? 1));
         const modelId = resolveUsageContributionDimensionKey(row, 'model');
         const { total } = resolveUsageMeasuredTokens(row.tokens);
         if (modelId) {
@@ -164,11 +120,11 @@ export function buildUsageInsights(
     return {
         activeDays: daySummary.activeDays ?? 0,
         longestStreakDays: daySummary.longestStreakDays ?? 0,
-        sessionsUsed: sessions.size,
+        sessionsUsed: counted.sessionCount,
         messagesUsed: messageCounts.messageCount,
         modelsTried: models.size,
         favoriteModel: buildTopKeyedLabel(models),
-        favoriteModelChangeCount: countFavoriteModelChanges(modelOrderRows),
+        favoriteModelChangeCount: counted.modelChangeCount,
         busiestMonth: buildTopKeyedLabel(months),
         busiestDay: buildTopKeyedLabel(days),
         busiestHour: buildTopKeyedLabel(hours),

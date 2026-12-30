@@ -5,6 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
+import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -85,7 +86,8 @@ export const CommitProposalView = React.memo(function CommitProposalView(props: 
     const hookActions = React.useMemo(() => ({ ...actions, onIncludeHookChanges: actions.onIncludeHookChanges
         ? () => { if (hookEvidence.state === 'ready') actions.onIncludeHookChanges?.(); } : undefined }), [actions, hookEvidence.state]);
     const [focused, setFocused] = React.useState<string | null>(null);
-    const [openGroups, setOpenGroups] = React.useState<ReadonlySet<string>>(() => new Set());
+    /** The commits the person opened or closed; every other one follows its state. */
+    const [chosenOpen, setChosenOpen] = React.useState<ReadonlyMap<string, boolean>>(() => new Map());
     const scrollRef = React.useRef<ScrollView | null>(null);
     const [groupY] = React.useState(() => ({ current: new Map<string, number>() }));
     /** Group positions are measured inside the groups column; the column's own offset completes them. */
@@ -103,7 +105,7 @@ export const CommitProposalView = React.memo(function CommitProposalView(props: 
     }, []);
     React.useEffect(() => {
         if (!scrollTarget) { scrolledTo.current = null; return; }
-        if (props.focusGroupId) setOpenGroups((current) => (current.has(props.focusGroupId!) ? current : new Set(current).add(props.focusGroupId!)));
+        if (props.focusGroupId) setChosenOpen((current) => (current.get(props.focusGroupId!) ? current : new Map(current).set(props.focusGroupId!, true)));
         if (scrolledTo.current !== scrollTarget) scrollToGroup(scrollTarget);
     }, [props.focusGroupId, scrollTarget, scrollToGroup]);
 
@@ -219,18 +221,19 @@ export const CommitProposalView = React.memo(function CommitProposalView(props: 
     );
 
     const isOpen = (group: CommitProposalGroup, index: number) => {
-        if (openGroups.has(group.id)) return true;
+        const chosen = chosenOpen.get(group.id);
+        if (chosen !== undefined) return chosen;
         if (group.state === 'landed') return false;
         if (group.state === 'paused') return true;
         if (group.state === 'failed') return false;
         if (phone) return index === 0 && !proposal.applying && !hasLanded;
         return group.state !== 'notCreated' || group.editable;
     };
-    const toggle = (groupId: string) => setOpenGroups((current) => {
-        const next = new Set(current);
-        if (next.has(groupId)) next.delete(groupId); else next.add(groupId);
-        return next;
-    });
+    const toggle = (groupId: string) => {
+        const index = proposal.groups.findIndex((group) => group.id === groupId);
+        const group = proposal.groups[index];
+        if (group) setChosenOpen((current) => new Map(current).set(groupId, !isOpen(group, index)));
+    };
 
     const groupCards = proposal.groups.map((group, index) => (
         <CommitGroupCard
@@ -313,11 +316,12 @@ export const CommitProposalView = React.memo(function CommitProposalView(props: 
         const createLabel = phone
             ? t('commitProposal.footer.createShort', { count: remaining })
             : hasLanded ? t('commitProposal.outcome.createRest', { count: remaining }) : t('commitProposal.footer.create', { count: remaining });
-        const blocked = proposal.emptyGroupIds.length > 0;
+        const writing = props.isGenerating === true;
+        const blocked = !writing && proposal.emptyGroupIds.length > 0;
         return (
             <FooterBar phone={phone} bottomInset={insets.bottom}>
                 <Text style={[styles.footerText, blocked ? styles.footerWarning : null]} numberOfLines={2}>
-                    {blocked ? t('commitProposal.footer.emptyGroupReason') : phone ? t('commitProposal.footer.phone') : (
+                    {writing ? t('commitProposal.none.writing') : blocked ? t('commitProposal.footer.emptyGroupReason') : phone ? t('commitProposal.footer.phone') : (
                         <>
                             <Text style={styles.footerStrong}>{t('commitProposal.footer.commits', { count: remaining })}</Text>
                             {props.branch ? t('commitProposal.footer.onBranch', { branch: props.branch }) : t('commitProposal.footer.detached')}
@@ -327,12 +331,12 @@ export const CommitProposalView = React.memo(function CommitProposalView(props: 
                 {!phone && actions.onDiscard ? (
                     <RoundButton testID="commit-proposal-discard" size="small" display="inverted" title={t('commitProposal.footer.discard')} onPress={actions.onDiscard} />
                 ) : null}
-                {actions.onCreate ? (
+                {actions.onCreate || writing ? (
                     <RoundButton
                         testID="commit-proposal-create"
                         size={phone ? 'normal' : 'small'}
                         title={createLabel}
-                        disabled={!canCreate || props.busy === true}
+                        disabled={!canCreate || writing || props.busy === true}
                         loading={props.busy === true}
                         accessibilityHint={blocked ? t('commitProposal.footer.emptyGroupReason') : undefined}
                         onPress={actions.onCreate}
@@ -470,11 +474,14 @@ export const CommitGroupCard = React.memo(function CommitGroupCard(props: Readon
 });
 
 function FooterBar(props: Readonly<{ phone: boolean; bottomInset: number; children: React.ReactNode }>) {
-    return (
-        <View testID="commit-proposal-footer" style={[styles.footer, props.phone ? { paddingHorizontal: 14, paddingBottom: Math.max(props.bottomInset, 12) } : null]}>
-            <View style={[styles.footerInner, props.phone ? styles.footerInnerPhone : null]}>{props.children}</View>
-        </View>
-    );
+    if (props.phone) {
+        return <View testID="commit-proposal-footer" style={[styles.footer, { paddingHorizontal: 14, paddingBottom: Math.max(props.bottomInset, 12) }]}>
+            <View style={[styles.footerInner, styles.footerInnerPhone]}>{props.children}</View>
+        </View>;
+    }
+    return <PagePinnedBar appearance="embedded" testID="commit-proposal-footer" style={styles.footer}>
+        <View style={styles.footerInner}>{props.children}</View>
+    </PagePinnedBar>;
 }
 
 const styles = StyleSheet.create((theme) => ({

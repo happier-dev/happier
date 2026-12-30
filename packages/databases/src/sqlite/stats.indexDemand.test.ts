@@ -2,6 +2,27 @@ import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
 import { compileSqliteStatsV1 } from './stats.js';
 
+it.each([true, false])('lists user tables and indexes starting with sqlite (dbstat=%s)', dbstat => {
+    const db = new DatabaseSync(':memory:');
+    try {
+        db.exec(`CREATE TABLE sqliteJobs (id INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT);
+            CREATE INDEX sqliteJobsValue ON sqliteJobs(value);
+            INSERT INTO sqliteJobs (value) VALUES ('ready');
+            ANALYZE;`);
+        const selection = { schema: 'main', page: { rows: 10 } };
+        for (const [group, column, expected] of [
+            ['tables', 'relation_name', 'sqliteJobs'],
+            ['indexes', 'index_name', 'sqliteJobsValue'],
+        ] as const) {
+            const plan = compileSqliteStatsV1({ kind: 'stats.read', group, selection }, { dbstat });
+            if (plan.status !== 'compiled') throw new Error('Expected compiled SQLite stats');
+            const statement = plan.statements[0]!;
+            const bindings = Object.fromEntries(statement.parameters.map((value, index) => [`?${index + 1}`, value]));
+            expect(db.prepare(statement.sql).all(bindings).map(row => row[column])).toEqual([expected]);
+        }
+    } finally { db.close(); }
+});
+
 it('projects SQLite index details only for the selected page and lookahead', () => {
     const db = new DatabaseSync(':memory:');
     try {

@@ -1,4 +1,3 @@
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   readSessionVoicePreferenceV1,
   readSessionVoiceSettingFieldV1,
@@ -7,9 +6,13 @@ import {
 } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1';
 import type { VoiceProviderSettingsJsonValueV1 } from '@happier-dev/protocol/voice/realtime/providerSettings';
 import * as React from 'react';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { resolveVoiceSettingsRecoveryTarget } from '@/voice/settings/voiceSettingsRouteFocus';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { happierPageTextMetrics, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
+import { SessionSetupApprovalNotice } from '@/components/sessions/work/SessionSetupApprovalNotice';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 
@@ -154,6 +157,7 @@ const SessionVoicePicker = React.memo(function SessionVoicePicker(
   );
   const [open, setOpen] = React.useState(false);
   const [customOpen, setCustomOpen] = React.useState(false);
+  const { execute, approval } = useMountedActionExecution(serverId);
   const [saving, setSaving] = React.useState(false);
   const [refused, setRefused] = React.useState(false);
   // A choice the Session was no longer at the revision for is held, not lost: the picker keeps the current choice.
@@ -233,25 +237,14 @@ const SessionVoicePicker = React.memo(function SessionVoicePicker(
       fireAndForget(
         (async () => {
           try {
-            const { createDefaultActionExecutor } =
-              await import('@/sync/ops/actions/defaultActionExecutor');
-            const result = await createDefaultActionExecutor().execute(
-              'session.voice.preference.set',
-              {
-                sessionId: session.id,
-                serverId,
-                expectedMetadataRevision: session.metadataVersion,
-                preference: next,
-              },
-              { serverId, surface: 'ui', authority: 'present_user' },
-            );
+            const result = await execute('session.voice.preference.set', {
+              sessionId: session.id,
+              serverId,
+              expectedMetadataRevision: session.metadataVersion,
+              preference: next,
+            });
             if (isStaleSessionIntent(result)) setHeld({ preference: next });
             else if (!result.ok) setRefused(true);
-            else if (
-              ActionApprovalRequestCreatedResultSchema.safeParse(result.result)
-                .success
-            )
-              return;
           } catch {
             setRefused(true);
           } finally {
@@ -261,7 +254,7 @@ const SessionVoicePicker = React.memo(function SessionVoicePicker(
         { tag: 'SessionVoice.setPreference' },
       );
     },
-    [serverId, session.id, session.metadataVersion],
+    [execute, serverId, session.id, session.metadataVersion],
   );
   const select = React.useCallback(
     (value: VoiceProviderSettingsJsonValueV1, displayName?: string) => {
@@ -276,6 +269,13 @@ const SessionVoicePicker = React.memo(function SessionVoicePicker(
     [field.path, providerId, write],
   );
 
+  const router = useRouter();
+  const repairCredential = React.useCallback(() => {
+    const target = resolveVoiceSettingsRecoveryTarget('configure_credential', providerId);
+    if (!target) return;
+    setOpen(false);
+    router.push(target);
+  }, [providerId, router]);
   const { statusRows, catalogRows: voiceRows } = useRealtimeCatalogMenuItems({
     catalog,
     credentialUsable: true,
@@ -286,6 +286,7 @@ const SessionVoicePicker = React.memo(function SessionVoicePicker(
     inUseId: inUse?.providerContributionId === providerId ? inUseId : null,
     category: t('sessionVoice.voicesHeading', { provider: providerLabel }),
     onRetry: requestCatalog,
+    onCredentialRepair: repairCredential,
   });
   const accountVoiceName = nameOf(accountVoiceId);
   const items = React.useMemo(
@@ -336,6 +337,7 @@ const SessionVoicePicker = React.memo(function SessionVoicePicker(
 
   return (
     <>
+      <SessionSetupApprovalNotice testID="session-work-voice.approval" approval={approval} />
       {held ? (
         <SessionIntentConflictLine
           testID="session-work-voice.conflict"

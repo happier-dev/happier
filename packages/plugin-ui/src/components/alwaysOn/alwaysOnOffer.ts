@@ -50,7 +50,7 @@ export type AlwaysOnOffer =
       checkPack: Readonly<{ checks: number; price: AlwaysOnPrice }> | null;
       /** Cloud checks the Home runs for this Account now; null when the Home does not report it. */
       activeServerMonitors: number | null;
-      /** Cloud checks this Account may run: the plan's plus every pack bought; 0 while Always-On is for sale. */
+      /** Cloud checks this Account may run under its current entitlement, including any packs. */
       serverMonitorCapacity: number;
       /** Packs of cloud checks bought on top of the plan; an add-on change sets this total. */
       serverMonitorAddOnUnits: number;
@@ -223,10 +223,9 @@ export function resolveAlwaysOnOffer(
     extraServerPrice: minorPrice(homeOffer?.managedServers.unitPriceCents, currency, input.locale),
     managedServerAddOnUnits: homeOffer?.managedServers.addOnUnits ?? 0,
     activeServerMonitors: homeOffer?.serverMonitors.active ?? null,
-    serverMonitorCapacity: active
-      ? plan.limits.serverMonitors ?? includedServerMonitors
-        + (homeOffer?.serverMonitors.addOnUnits ?? 0) * (homeOffer?.serverMonitors.addOnPackSize ?? 0)
-      : 0,
+    serverMonitorCapacity: plan.limits.serverMonitors
+      ?? allowance(homeOffer?.serverMonitors.included ?? plan.limits.includedServerMonitors)
+        + (active ? (homeOffer?.serverMonitors.addOnUnits ?? 0) * (homeOffer?.serverMonitors.addOnPackSize ?? 0) : 0),
     serverMonitorAddOnUnits: homeOffer?.serverMonitors.addOnUnits ?? 0,
     checkPack: (() => {
       const packPrice = minorPrice(homeOffer?.serverMonitors.packPriceCents, currency, input.locale);
@@ -285,12 +284,13 @@ export function resolveManagedServerBilling(
   };
 }
 
-/** How many cloud checks an Account with Always-On runs, out of how many, and whether one more needs a pack. */
+/** Current cloud check usage and whether there is room for another. */
 export type CloudCheckUsage = Readonly<{ used: number; capacity: number; full: boolean }>;
 
-/** Null unless Always-On is active on a hosted Home that reports its count (nothing is counted while it is for sale). */
+/** Usage on a hosted Home that reports its count for the current plan. */
 export function resolveCloudCheckUsage(offer: AlwaysOnOffer): CloudCheckUsage | null {
-  if (offer.kind !== 'hosted' || offer.status !== 'active' || offer.activeServerMonitors === null) return null;
+  if (offer.kind !== 'hosted' || offer.activeServerMonitors === null
+    || (offer.status === 'available' && offer.serverMonitorCapacity === 0)) return null;
   const used = offer.activeServerMonitors;
   return { used, capacity: offer.serverMonitorCapacity, full: used >= offer.serverMonitorCapacity };
 }

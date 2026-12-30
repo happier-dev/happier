@@ -52,13 +52,10 @@ export const AppPaneDriverContext = createContext<AppPaneContextValue['getDriver
 type FileTabFrontSubscription = Readonly<{
     subscribe: (listener: () => void) => () => void;
     read: (scopeId: string, path: string, rootPath?: string) => boolean;
-    /**
-     * Whether the active pane scope is this resource's (any window instance of it) and its Details pane is
-     * open; a phone presents that Details as the full page.
-     */
-    readActiveDetailsOpen: (resourceScopeId: string) => boolean;
-    /** Whether the active pane scope is this resource's and its terminal workspace holds at least one terminal. */
-    readActiveTerminalsOpen: (resourceScopeId: string) => boolean;
+    /** Whether Details is open for the active instance matching this instance or bare resource ID. */
+    readActiveDetailsOpen: (scopeId: string) => boolean;
+    /** Whether the active instance matching this instance or bare resource ID has terminals. */
+    readActiveTerminalsOpen: (scopeId: string) => boolean;
 }>;
 
 export const AppPaneFileFrontContext = createContext<FileTabFrontSubscription | null>(null);
@@ -66,6 +63,13 @@ export const AppPaneFileFrontContext = createContext<FileTabFrontSubscription | 
 /** A read-only projection of the provider's current state, never another state owner. */
 export function createFileTabFrontSubscription(readState: () => AppPaneState): FileTabFrontSubscription & Readonly<{ notify: () => void }> {
     const listeners = new Set<() => void>();
+    const readMatchingActiveScope = (scopeId: string) => {
+        const { activeScopeId, scopes } = readState();
+        if (activeScopeId === null) return undefined;
+        return activeScopeId === scopeId || readResourcePaneScopeId(activeScopeId) === scopeId
+            ? scopes[activeScopeId]
+            : undefined;
+    };
     return {
         subscribe(listener) {
             listeners.add(listener);
@@ -76,18 +80,12 @@ export function createFileTabFrontSubscription(readState: () => AppPaneState): F
             return details?.isOpen === true && details.focusedGroupId !== null
                 && details.groupsById[details.focusedGroupId]?.activeTabKey === workspaceFileDetailsTabKey(path, rootPath, scopeId);
         },
-        readActiveDetailsOpen(resourceScopeId) {
-            const state = readState();
-            const active = state.activeScopeId;
-            return active !== null && readResourcePaneScopeId(active) === resourceScopeId
-                && state.scopes[active]?.details.isOpen === true;
+        readActiveDetailsOpen(scopeId) {
+            return readMatchingActiveScope(scopeId)?.details.isOpen === true;
         },
-        readActiveTerminalsOpen(resourceScopeId) {
-            const state = readState();
-            const active = state.activeScopeId;
-            if (active === null || readResourcePaneScopeId(active) !== resourceScopeId) return false;
+        readActiveTerminalsOpen(scopeId) {
             // A scope that never opened a terminal has no record (a Project starts empty); only a stored workspace counts.
-            const stored = state.scopes[active]?.bottom.tabState.terminal;
+            const stored = readMatchingActiveScope(scopeId)?.bottom.tabState.terminal;
             return stored !== undefined && readSessionTerminalWorkspace(stored).tabs.length > 0;
         },
         notify() {

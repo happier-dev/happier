@@ -20,6 +20,7 @@ import type { ComposerReferenceSearchHost } from '@/components/autocomplete/comp
 import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import { t } from '@/text';
 import { resolveComposerEntityDrop } from './composerEntityDrop';
+import { describeComposerPlace } from './composerPlace';
 import { describeComposerEntityDropReason } from './composerEntityDropReason';
 import { useOptionalWorkspaceNavigation, useWorkspaceRouterFacts, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { hrefForDestinationRef, resolveDestinationRefFromHref } from '@/components/appShell/destinations/compactAppDestinationCatalog';
@@ -77,6 +78,8 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
     externalFilesActive?: boolean;
     fileScope?: FileSuggestionScope | null;
     referenceHost?: ComposerReferenceSearchHost | null;
+    /** The field's own spoken name, for a composer that is one of several in its Session or Workflow. */
+    fieldLabel?: string;
     kinds: readonly import('@/components/autocomplete/composerSuggestionKinds').ComposerSuggestionKindId[];
 }>): React.ReactElement | null {
     const runtime = useEntityDragDropRuntime();
@@ -275,7 +278,11 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
                 if (typeof offset === 'number') dropPosition.current = { pointer, offset };
             },
             getDestinationKey: () => null,
-            listDestinations: () => [{ destination: null, label: t('entityDragDrop.composer.mentionInComposer') }],
+            listDestinations: () => {
+                const { props: { refValue, scope, fieldLabel } } = targetRuntimeState.current;
+                const place = describeComposerPlace(refValue, scope, fieldLabel);
+                return [{ destination: null, label: t('entityDragDrop.composer.mentionInComposer'), place: place.label, icon: place.icon }];
+            },
             resolve: ({ item, pointer }) => {
                 const { props: liveProps, routerFacts: liveRouterFacts, catalog: liveCatalog, dragSources: liveDragSources, preview: livePreview, isCurrent: liveIsCurrent } = targetRuntimeState.current;
                 const sessionId = liveProps.refValue.kind === 'session' ? liveProps.refValue.sessionId : null;

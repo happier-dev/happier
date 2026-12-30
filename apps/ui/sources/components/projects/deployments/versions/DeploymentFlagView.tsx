@@ -1,0 +1,318 @@
+import * as React from 'react';
+import { Pressable, View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { Slider } from '@/components/ui/forms/Slider';
+import { NavigationBackChromeProvider } from '@/components/ui/layout/NavigationBackChrome';
+import { PageHeader } from '@/components/ui/layout/PageHeader';
+import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
+import { usePageBackControl } from '@/components/ui/layout/usePageBackControl';
+import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemList } from '@/components/ui/lists/ItemList';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { Text } from '@/components/ui/text/Text';
+import { Modal } from '@/modal';
+import { t } from '@/text';
+import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
+import { formatMoment } from '@/utils/datetime/formatMoment';
+import { useDeviceType } from '@/utils/platform/responsive';
+
+import { Crowd } from './Crowd';
+import { CrowdFaces, type FlagUs } from './CrowdFaces';
+import type { DeploymentChangeView, DeploymentClosedEnvironmentView, DeploymentVersionActions, DeploymentVersionAudienceView, DeploymentVersionHistoryView, DeploymentVersionView } from './deploymentVersionViews';
+import { audienceAt, FLAG_PLACES, flagPlaceEffect, flagPlaceName, flagPlaceShare, flagPosition, hasNames, type FlagPlace } from './flagPlaces';
+import { FlagAbout, type FlagCodeLine, type FlagPageChange } from './FlagAbout';
+import { FlagFaces } from './FlagFaces';
+import { FlagPanel, SIDE_GAP_PHONE_PX, SIDE_GAP_PX } from './FlagPanel';
+import { flagTidy } from './flagTidy';
+import { servedChoice } from './servedChange';
+import { TestLinks, VersionDesignLink } from './TestLinks';
+import type { TestMakingFacts } from './TestMaking';
+import { TestNextStepLine, testNextStepAction } from './TestNextStepLine';
+import { useVersionEffect } from './useVersionEffect';
+import { VersionEffectLine, VersionNotes, type VersionNote } from './VersionNotes';
+import { Icon } from '@/components/ui/icons/Icon';
+import { audienceWords, changeTitle, offForWords, offInTest, ruleWords, versionLetter, versionName, versionTestHolds } from './versionWords';
+
+const DAY_MS = 86_400_000;
+
+function lastAskedWords(day: string | null, nowMs: number): string {
+    if (day === null) return t('visitorVersions.notSeenYet');
+    const today = new Date(nowMs).toISOString().slice(0, 10);
+    if (day === today) return t('visitorVersions.lastAskedToday');
+    if (day === new Date(nowMs - DAY_MS).toISOString().slice(0, 10)) return t('visitorVersions.lastAskedYesterday');
+    return formatCalendarDate(new Date(`${day}T12:00:00`), undefined, nowMs);
+}
+
+const NO_GROUPS: readonly Readonly<{ id: string; name: string }>[] = [];
+const NO_CLOSED: readonly DeploymentClosedEnvironmentView[] = [];
+const NO_HISTORY: readonly DeploymentVersionHistoryView[] = [];
+
+/** One flag: what it shows, who gets it in each Environment, and one line to move it on. */
+export const DeploymentFlagView = React.memo(function DeploymentFlagView({ change, environmentId, actions, nowMs, onBack, onSelectEnvironment, closedEnvironments = NO_CLOSED, complete = closedEnvironments.length === 0, groups = NO_GROUPS, groupsAgain, onSetUpGroups, us, history = NO_HISTORY, historyAgain, code = null, pageChange, onWhy, onTryWithVisitors, onRemoveFromCode, making, onOpenPage, onOpenTest, onOpenApproval }: Readonly<{
+    change: DeploymentChangeView;
+    environmentId: string;
+    actions: Pick<DeploymentVersionActions, 'setAudience' | 'turnOff' | 'save' | 'keepOnPurpose'>;
+    nowMs: number;
+    onBack: () => void;
+    onSelectEnvironment: (environmentId: string) => void;
+    closedEnvironments?: readonly DeploymentClosedEnvironmentView[];
+    /** Every Environment of the app was read. */
+    complete?: boolean;
+    /** Groups the app itself knows. */
+    groups?: readonly Readonly<{ id: string; name: string }>[];
+    /** They couldn't be read; asks for them again. */
+    groupsAgain?: () => void;
+    /** The app never named a group: shows how its server can. */
+    onSetUpGroups?: () => void;
+    /** Who "us" is; undefined while they are read, null when that can't be said. */
+    us?: FlagUs | null;
+    history?: readonly DeploymentVersionHistoryView[];
+    /** It couldn't be read; asks for it again. */
+    historyAgain?: () => void;
+    code?: readonly FlagCodeLine[] | null;
+    /** It lies over the live page and isn't in the code. */
+    pageChange?: FlagPageChange;
+    onWhy?: () => void;
+    /** Opens a test from who sees it now. */
+    onTryWithVisitors?: () => void;
+    onRemoveFromCode?: () => void;
+    /** Where the change is being made and what comes next. */
+    making?: TestMakingFacts;
+    /** Opens the page so that it knows this person on this device. */
+    onOpenPage?: () => void;
+    onOpenTest: () => void;
+    onOpenApproval: (approvalId: string) => void;
+}>) {
+    const version = change.environments.find((candidate) => candidate.environmentId === environmentId) ?? change.environments[0]!;
+    const { theme } = useUnistyles();
+    const phone = useDeviceType() === 'phone';
+    const backControl = usePageBackControl('visitor-flag.back', onBack, t('visitorVersions.flags'));
+    const { busy, note, run, setNote } = useVersionEffect(version.environmentName);
+    const [choosing, setChoosing] = React.useState(false);
+    const [draft, setDraft] = React.useState<FlagPlace | null>(null);
+    React.useEffect(() => { setDraft(null); }, [version.environmentId, version.revision]);
+    const { audience, key, revision, choices } = version;
+    const testRuns = versionTestHolds(version);
+    const position = flagPosition(version);
+    const named = hasNames(audience);
+    const original = choices.find((choice) => choice.original) ?? choices[0]!;
+    const changed = servedChoice(version) ?? original;
+    const share = draft ? flagPlaceShare(draft) : version.off ? 0 : audience.share;
+    const next = FLAG_PLACES.find((place, index) => index > position) ?? null;
+    const target = draft ?? next;
+
+    const pick = (place: FlagPlace) => {
+        setNote(null);
+        setDraft(FLAG_PLACES.indexOf(place) === position ? null : place);
+    };
+    const setChosen = (next: DeploymentVersionAudienceView) => void run('people', () => actions.setAudience({ environmentId: version.environmentId, key, expectedRevision: revision, audience: next }));
+    const choose = async (id: string) => {
+        if (id === 'setUpGroups') {
+            onSetUpGroups?.();
+            return;
+        }
+        const base = version.off ? { us: false, people: [], groups: [], share: 0 } : audience;
+        if (id === 'us') {
+            setChosen({ ...base, us: !base.us });
+            return;
+        }
+        const group = groups.find((candidate) => `group:${candidate.id}` === id);
+        if (group) {
+            setChosen({ ...base, groups: [...base.groups, group] });
+            return;
+        }
+        const entered = (await Modal.prompt(t('visitorVersions.somebody'), t('visitorVersions.somebodyBody'), { confirmText: t('visitorVersions.somebodyAdd') }))?.trim();
+        if (entered && !base.people.some((person) => person.id === entered)) setChosen({ ...base, people: [...base.people, { id: entered, name: null }] });
+    };
+    const chooseItems: DropdownMenuItem[] = [
+        { id: 'us', title: t('visitorVersions.us'), checked: audience.us && !version.off, icon: <Icon name="user-circle" size={16} color={theme.colors.text.secondary} /> },
+        ...groups.filter((group) => !audience.groups.some((chosen) => chosen.id === group.id)).map((group) => ({ id: `group:${group.id}`, title: group.name, icon: <Icon name="users" size={16} color={theme.colors.text.secondary} /> })),
+        { id: 'person', title: t('visitorVersions.somebodyElse'), icon: <Icon name="user-plus" size={16} color={theme.colors.text.secondary} /> },
+        ...(onSetUpGroups && groups.length === 0 ? [{ id: 'setUpGroups', title: t('visitorVersions.appGroups'), icon: <Icon name="users" size={16} color={theme.colors.text.secondary} /> }] : []),
+    ];
+    const typed = changed.value.kind === 'text' || changed.value.kind === 'number' ? changed.value : null;
+    const changeValue = async () => {
+        if (!typed) return;
+        const before = typed.kind === 'number' ? String(typed.number) : typed.text;
+        const entered = (await Modal.prompt(t('visitorVersions.changeValue'), changeTitle(change), { defaultValue: before, confirmText: t('common.save') }))?.trim();
+        if (!entered || entered === before) return;
+        const number = Number(entered.replace(',', '.'));
+        if (typed.kind === 'number' && !Number.isFinite(number)) {
+            setNote({ tone: 'refused', text: t('visitorVersions.notANumber') });
+            return;
+        }
+        await run('value', () => actions.save({ environmentId: version.environmentId, expectedRevision: revision, draft: { key, title: changeTitle(change), sentence: change.sentence,
+            choices: choices.map(({ id, name, sentence, value }) => ({ id, name, sentence, value: id !== changed.id ? value : typed.kind === 'number' ? { kind: 'number', number } : { kind: 'text', text: entered } })) } }));
+    };
+    const apply = (place: FlagPlace) => void run('audience', () => place === 'nobody'
+        ? actions.turnOff({ environmentId: version.environmentId, key, expectedRevision: revision })
+        : actions.setAudience({ environmentId: version.environmentId, key, expectedRevision: revision, audience: audienceAt(place, audience) }));
+    const production = change.environments.find((candidate) => candidate.production && candidate.environmentId !== version.environmentId);
+    const copyToProduction = async (to: DeploymentVersionView) => {
+        const confirmed = await Modal.confirm(t('visitorVersions.copyToProduction'), changeTitle(change), {
+            confirmText: t('visitorVersions.copyToProduction'),
+            facts: [{ label: to.environmentName, value: `${audienceWords(to)} → ${audienceWords(version)}` }],
+        });
+        if (confirmed) await run('copy', () => version.off
+            ? actions.turnOff({ environmentId: to.environmentId, key, expectedRevision: to.revision })
+            : actions.setAudience({ environmentId: to.environmentId, key, expectedRevision: to.revision, audience }));
+    };
+    const menu: PageHeaderMenuAction[] = [];
+    const tidy = flagTidy(change, nowMs, complete);
+    if (production && audienceWords(production) !== audienceWords(version)) menu.push({ id: 'copy', testID: 'visitor-flag.copy', title: t('visitorVersions.copyToProduction'), onSelect: () => void copyToProduction(production) });
+
+    if (onTryWithVisitors && !testRuns) menu.push({ id: 'try', testID: 'visitor-flag.try', title: `${t('visitorVersions.tryWithVisitors')}…`, subtitle: t('visitorVersions.tryHint'), onSelect: onTryWithVisitors });
+    if (onRemoveFromCode && tidy === 'removable') menu.push({ id: 'remove', testID: 'visitor-flag.remove', title: t('visitorVersions.removeFromCode'), onSelect: onRemoveFromCode });
+    const { keepOnPurpose } = actions;
+    if (tidy || version.keptOnPurpose) menu.push({ id: 'keep', testID: 'visitor-flag.keep', title: t('visitorVersions.keepOnPurpose'), checked: version.keptOnPurpose,
+        onSelect: () => void run('keep', () => keepOnPurpose({ environmentId: version.environmentId, key, expectedRevision: revision, keep: !version.keptOnPurpose })) });
+    const somebody = testRuns ? null : (
+        <DropdownMenu testID="visitor-flag.people" open={choosing} onOpenChange={setChoosing} items={chooseItems} selectedId="" matchTriggerWidth={false} onSelect={(id) => { setChoosing(false); void choose(id); }}
+            trigger={({ toggle }) => <TextLinkButton testID="visitor-flag.people" icon="plus" label={t('visitorVersions.somebody')} disabled={busy !== null} onPress={toggle} />} />
+    );
+
+    const environments = change.environments.length + closedEnvironments.length > 1 ? (
+        <SegmentedTabBar<string> testIDPrefix="visitor-flag.environment" activeTabId={version.environmentId} onSelectTab={onSelectEnvironment} segmentSizing="content"
+            accessibilityLabel={t('projects.deployments.environments')}
+            tabs={[...change.environments, ...closedEnvironments].sort((a, b) => Number(b.production) - Number(a.production)).map((candidate) => ({ id: candidate.environmentId, label: candidate.environmentName }))} />
+    ) : null;
+    const tested = offInTest(version);
+    const turnsOff = (version.off && !tested) || (position === 0 && !testRuns && !tested) ? null : {
+        testID: 'visitor-flag.off', title: t(testRuns ? 'visitorVersions.turnOffTest' : 'visitorVersions.turnOff'), loading: busy === 'off',
+        onPress: () => void run('off', () => actions.turnOff({ environmentId: version.environmentId, key, expectedRevision: revision })),
+    };
+    const shown = draft ? audienceAt(draft, audience) : audience;
+    const names = [...(shown.us ? [t(named ? 'visitorVersions.us' : 'visitorVersions.onlyUs')] : []), ...shown.people.map((person) => person.name ?? person.id), ...shown.groups.map((group) => group.name)];
+    const people = names.length > 0 && (draft || !version.off) ? names.join(', ') : null;
+    // Past its result date a test gives everybody the original until somebody chooses.
+    const tests = !testRuns ? null : version.test?.state === 'decide' ? 0 : version.test?.shares.find((part) => part.versionId === changed.id)?.percent ?? null;
+    const originalLabel = t(tests === null && share >= 100 ? 'visitorVersions.before' : 'visitorVersions.today');
+    const sides = tests !== null ? [
+        { choice: original, who: t('visitorVersions.ofHundred', { count: 100 - tests }), count: 100 - tests },
+        { choice: changed, who: t('visitorVersions.ofHundred', { count: tests }), count: tests },
+    ] : [
+        { choice: original, who: share >= 100 ? t('visitorVersions.nobody') : share > 0 ? t('visitorVersions.ofHundred', { count: 100 - share }) : t('visitorVersions.everybody'), count: 100 - share },
+        { choice: changed, who: share >= 100 ? t('visitorVersions.everybody') : share > 0 ? t('visitorVersions.ofHundred', { count: share }) : people ?? t('visitorVersions.nobody'), count: share },
+    ];
+    const nameOf = (choice: (typeof choices)[number]) => pageChange && phone ? t(choice.original ? 'visitorVersions.today' : 'visitorVersions.newOne') : pageChange ? t(choice.original ? 'pageEditor.pictureToday' : 'pageEditor.pictureNew') : versionName(choice) || (choice.original ? originalLabel : t('visitorVersions.newOne'));
+    // Only we, or whom we chose by name, get it.
+    const chosenOnly = !version.off && position === 1;
+    // What stands is said out loud once visitors get it; before that, and while somebody chooses, it is only a hint.
+    const quiet = draft !== null || chosenOnly;
+    const grow = phone ? styles.grow : undefined;
+    const effect = target ? flagPlaceEffect(target, audience) : null;
+    // While the change isn't online yet, that is the page's one button; moving the line makes that press the main one again.
+    const nextStep = making && !draft ? testNextStepAction(making.nextStep) : undefined;
+    const notes: VersionNote[] = [];
+    if (groupsAgain) notes.unshift({ id: 'groups', icon: 'warning-circle', text: t('visitorVersions.groupsNotRead'), action: { label: t('common.retry'), onPress: groupsAgain } });
+    // Somebody chosen by name can keep a third version, which the two pictures don't show.
+    for (const rule of version.serving.rules) {
+        if (rule.off || rule.versionId === changed.id || rule.versionId === original.id) continue;
+        const at = choices.findIndex((choice) => choice.id === rule.versionId);
+        notes.unshift({ id: `other:${rule.id}`, icon: 'users', text: `${ruleWords(rule, version)}: ${(choices[at] && versionName(choices[at])) || versionLetter(at)}` });
+    }
+    const offFor = offForWords(version);
+    if (offFor) notes.unshift({ id: 'offFor', icon: 'minus-circle', text: t('visitorVersions.offForLine', { who: offFor }) });
+    if (testRuns) notes.unshift({ id: 'off', icon: 'arrow-counter-clockwise', text: t(version.off ? 'visitorVersions.offBackAll' : 'visitorVersions.offBackThese') });
+    if (onOpenPage && audience.us && !version.off && !testRuns) notes.unshift({ id: 'known', icon: 'user-circle', text: t('visitorVersions.openOnce'), ...(pageChange ? { action: { label: t('visitorVersions.openToLook'), onPress: onOpenPage } } : {}) });
+    return (
+        <NavigationBackChromeProvider control={backControl}>
+            <ItemList testID="visitor-flag" pageColumn="wide">
+                <PageHeader testID="visitor-flag.header" title={changeTitle(change)} alwaysShowTitle alwaysShowBack
+                    {...(change.sentence ? { description: change.sentence } : {})}
+                    {...(phone ? turnsOff ? { primaryAction: { ...turnsOff, presentation: 'secondary' as const } } : {}
+                        : { actionsPlacement: 'page' as const, actions: <>{somebody}{environments}{turnsOff ? <RoundButton testID={turnsOff.testID} display="secondary" title={turnsOff.title} loading={turnsOff.loading} onPress={turnsOff.onPress} /> : null}</>, ...(nextStep ? { primaryAction: nextStep } : {}) })}
+                    {...(menu.length > 0 ? { menu: <PageHeaderMenu testID="visitor-flag.menu" actions={menu} /> } : {})} />
+                <ItemGroup surface="none" header="none"><BareSectionContent>
+                    <View style={styles.page}>
+                        {phone && (environments || somebody) ? <View style={styles.headPhone}>{environments}{somebody}</View> : null}
+                        <VersionEffectLine note={note} onOpenApproval={onOpenApproval} />
+                        {making ? <TestNextStepLine step={making.nextStep} startable={Boolean(onTryWithVisitors) && !testRuns} action={phone ? nextStep : undefined} /> : null}
+                        <FlagPanel sides={sides.map(({ choice, who }) => ({ choice, who, name: nameOf(choice), below: <>
+                            {choice === changed && !choice.original && typed && !testRuns ? <TextLinkButton testID="visitor-flag.value" label={t('visitorVersions.changeValue')} disabled={busy !== null} onPress={() => void changeValue()} /> : null}
+                            {making ? <VersionDesignLink links={making.links} versionId={choice.id} /> : null}
+                        </> }))}>
+                            {testRuns ? null : <CrowdFaces us={us} end={shown.us && (draft !== null || !version.off) || share >= 100} gapPx={phone ? SIDE_GAP_PHONE_PX : SIDE_GAP_PX} phone={phone}>
+                                {draft || !version.off ? <FlagFaces audience={shown} disabled={busy !== null || draft !== null} phone={phone}
+                                    onRemove={(kind, id) => setChosen({ ...audience, [kind]: audience[kind].filter((entry) => entry.id !== id) })} /> : null}
+                            </CrowdFaces>}
+                            <Crowd count={sides[1]!.count} gapPx={phone ? SIDE_GAP_PHONE_PX : SIDE_GAP_PX} phone={phone} />
+                            {testRuns ? null : (
+                                <View style={styles.line}>
+                                    <View style={phone ? styles.trackPhone : styles.track}>
+                                        <Slider stops testID="visitor-flag.line" min={0} max={FLAG_PLACES.length - 1} step={1} value={draft ? FLAG_PLACES.indexOf(draft) : position}
+                                            onValueChange={(value) => pick(FLAG_PLACES[Math.round(value)]!)} disabled={busy !== null}
+                                            accessibilityLabel={t('visitorVersions.whoSees', { name: changeTitle(change) })} formatValueText={(value) => flagPlaceName(FLAG_PLACES[Math.round(value)]!, named)} />
+                                    </View>
+                                    <View style={phone ? styles.placesPhone : styles.places}>
+                                        {FLAG_PLACES.map((place, index) => {
+                                            const now = draft ? draft === place : position === index;
+                                            return (
+                                                <Pressable key={place} testID={`visitor-flag.place.${place}`} accessibilityRole="button" accessibilityState={{ selected: now }}
+                                                    disabled={busy !== null} onPress={() => pick(place)}
+                                                    accessibilityLabel={flagPlaceName(place, named)} style={[styles.place, { left: `${index * 25}%` }]}>
+                                                    <Text variant="body" emphasis="medium" style={{ color: now ? theme.colors.text.primary : theme.colors.text.secondary }} numberOfLines={1}>{flagPlaceName(place, named, phone)}</Text>
+                                                </Pressable>
+                                            );
+                                        })}
+                                    </View>
+                                </View>
+                            )}
+                            <View style={styles.footer}>
+                            <View style={[styles.foot, phone ? styles.footPhone : null]}>
+                                <Text testID="visitor-flag.sentence" variant={quiet ? 'body' : 'reading'} style={[styles.sentence, quiet ? styles.sentenceQuiet : null]}>
+                                    {tested ? t('visitorVersions.offTestRuns') : testRuns ? t('visitorVersions.testDecides', { environment: version.environmentName })
+                                        : draft && effect ? effect.sentence : pageChange && position <= 1 ? t(chosenOnly ? 'visitorVersions.lookAsThey' : 'visitorVersions.keptHere') : pageChange && share >= 100 ? t('visitorVersions.everybodyOnPage') : position === 0 ? t('visitorVersions.offLine') : position <= 1 ? t(!audience.us ? 'visitorVersions.onlyChosen' : 'visitorVersions.lookFirst') : share >= 100 ? t('visitorVersions.everybodyNow') : t('visitorVersions.pullShare', { count: share })}
+                                </Text>
+                                {testRuns ? <RoundButton testID="visitor-flag.test" display="secondary" title={t('visitorVersions.openTest')} onPress={onOpenTest} />
+                                    : <View style={phone ? styles.buttonsPhone : styles.buttons}>
+                                        {pageChange ? pageChange.onLook && !draft && chosenOnly ? <RoundButton testID="visitor-flag.look" style={grow} display="secondary" title={t('visitorVersions.lookAsVisitor')} leading={<Icon name="eye" size={16} />} onPress={pageChange.onLook} /> : null
+                                            : onOpenPage && !draft && audience.us && !version.off ? <RoundButton testID="visitor-flag.openPage" style={grow} display="secondary" title={t('visitorVersions.openToLook')} onPress={onOpenPage} /> : null}
+                                        {pageChange?.onMakePartOfCode && !draft && share >= 100 ? <RoundButton testID="visitor-flag.partOfCode" style={grow} display="secondary" title={t('visitorVersions.makePartOfCode')} onPress={pageChange.onMakePartOfCode} /> : null}
+                                        {draft ? <RoundButton testID="visitor-flag.undo" style={grow} display="inverted" title={t('visitorVersions.pullBack')} disabled={busy !== null} onPress={() => setDraft(null)} /> : null}
+                                        {target && effect ? <RoundButton testID="visitor-flag.apply" style={grow} display={!draft && (nextStep || position === 0 || (share <= 0 && !audience.us)) ? 'secondary' : 'default'} title={effect.button} loading={busy === 'audience'} onPress={() => apply(target)} /> : null}
+                                    </View>}
+                            </View>
+                            {pageChange && !testRuns && !draft && share > 0 && share < 100 ? <View style={[styles.beyond, phone ? styles.beyondPhone : null]}>
+                                {pageChange.onLook ? <TextLinkButton testID="visitor-flag.look" icon="eye" label={t('visitorVersions.lookAsVisitor')} onPress={pageChange.onLook} /> : null}
+                                {onTryWithVisitors ? <TextLinkButton testID="visitor-flag.compare" icon="flask" label={t('visitorVersions.compareToday')} onPress={onTryWithVisitors} /> : null}
+                            </View> : null}
+                            </View>
+                        </FlagPanel>
+                        {making ? <TestLinks links={making.links} /> : null}
+                        <VersionNotes notes={notes} />
+                        <FlagAbout history={history} historyAgain={historyAgain} code={code} page={pageChange} asked={version.environmentName === version.environmentId ? null : { where: version.environmentName, when: lastAskedWords(version.lastAskedOnDay, nowMs) }} flagKey={key} nowMs={nowMs} onWhy={onWhy} />
+                    </View>
+                </BareSectionContent></ItemGroup>
+            </ItemList>
+        </NavigationBackChromeProvider>
+    );
+});
+
+const styles = StyleSheet.create((theme) => ({
+    page: { gap: theme.space.s24, paddingTop: theme.space.s16, paddingBottom: theme.space.s40 },
+    headPhone: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: theme.space.s12 },
+    line: { gap: 0 },
+    footer: { gap: theme.space.s8 },
+    beyond: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s24, rowGap: theme.space.s8 },
+    beyondPhone: { columnGap: theme.space.s12 },
+    // The thumb's own margin inside the slider is 9.
+    track: { marginHorizontal: 25 },
+    trackPhone: { marginHorizontal: 11 },
+    places: { height: 32, marginHorizontal: 34 },
+    placesPhone: { height: 32, marginHorizontal: 20 },
+    place: { position: 'absolute', top: 0, width: 120, marginLeft: -60, minHeight: 32, alignItems: 'center', paddingVertical: theme.space.s2 },
+    foot: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s16, borderTopWidth: 1, borderTopColor: theme.colors.border.divider, paddingTop: theme.space.s14 },
+    footPhone: { flexDirection: 'column', alignItems: 'stretch' },
+    sentence: { flex: 1, color: theme.colors.text.primary },
+    sentenceQuiet: { color: theme.colors.text.secondary },
+    // Beside each other; a long word takes its own row.
+    buttonsPhone: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s10 },
+    grow: { flexGrow: 1 },
+    buttons: { flexDirection: 'row', gap: theme.space.s8, justifyContent: 'flex-end' },
+}));

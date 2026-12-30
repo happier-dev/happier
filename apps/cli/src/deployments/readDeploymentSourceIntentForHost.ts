@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { normalizeWorkspacePath } from '@/scm/workspace/workspaceExportPackaging/normalizeWorkspacePath';
 import { reviewComposeCopyStorage } from '@/workspaces/projectSetup/nativeComposeSource';
 import { rethrowDeploymentSourceAcquisitionFailure } from './deploymentFailure';
-import { projectDeploymentRailpackComposeSelectionV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { projectDeploymentRepositoryBuildSelectionV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { refuseDeploymentAuthorization } from './deploymentAuthorizationFailure';
 import type { ActionExecutorContext, DeploymentEnvironmentCopyReviewV1 } from '@happier-dev/protocol';
 import { readHostAdmittedReviewedChildV1, readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -39,7 +39,7 @@ import { requireRepositorySavedForEnvironment } from './secrets/environmentSecre
 import { captureDeploymentFolderSourceForHost } from './captureDeploymentFolderSourceForHost';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
-import { canReadRequesterCheckoutOnDaemonForHost, type HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { canReadRequesterCheckoutOnDaemonForHost, isHostCustodianSessionAgent, type HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 
 export type DeploymentSourceRequesterIdentityResolver = (context: ActionExecutorContext) => Promise<
     HostRequesterExecutionIdentity & Readonly<{ canExecuteWorkspaceOnDaemon?: boolean }>
@@ -57,6 +57,8 @@ type DeploymentSourceRequest = Readonly<{
     requireWorkspace?: boolean;
     /** The materialization owner takes custody of the admitted snapshot. */
     retainFolderExport?: true;
+    /** The selected link's upload provider, when the target is contributed. */
+    folderTargetPluginId?: string;
     /** The selected target's retained repository observation. */
     gitRepository?: Readonly<{ access?: DeploymentTargetRepositoryAccessV1 }>;
     /** The selected Git target builds a published commit from a declared forge; local edits stay out of it. */
@@ -85,9 +87,11 @@ type DeploymentSourceReadInput = Readonly<{
     }>;
 }>;
 
-async function requireWorkspaceRequester(context: ActionExecutorContext, resolveRequesterIdentity: DeploymentSourceRequesterIdentityResolver) {
+async function requireWorkspaceRequester(context: ActionExecutorContext, resolveRequesterIdentity: DeploymentSourceRequesterIdentityResolver,
+    savedRepository = false) {
     const requester = await resolveRequesterIdentity(context);
     if (requester.canExecuteWorkspaceOnDaemon ?? canReadRequesterCheckoutOnDaemonForHost(requester)) return;
+    if (savedRepository && isHostCustodianSessionAgent(requester, context)) return;
     const details: DeploymentSourceAdmissionFailureV1 = requester.kind === 'unknown'
         ? { phase: 'deployment_source_admission', reason: requester.reason,
             requiredFact: 'verified_root_requester', remedy: 'retry_original_request' }
@@ -108,8 +112,14 @@ function runWithAdmittedDaemonScmRunner<T>(signal: AbortSignal | undefined, run:
 type FolderSelection = Parameters<typeof captureDeploymentFolderSourceForHost>[0]['selection'];
 
 async function captureOwnedFolder(workspace: WorkspaceRefV1 | undefined, folder: FolderSelection,
-    host: DeploymentSourceReadInput['host'], machineRead: Parameters<typeof readDeploymentMachineForHost>[2]) {
-    if (!workspace || isManagedWorkspaceRefV2(workspace)) return refuse('deployment_source_unavailable');
+    host: DeploymentSourceReadInput['host'], machineRead: Parameters<typeof readDeploymentMachineForHost>[2], targetPluginId?: string) {
+    if (!workspace) {
+        // The requester's own folders were read; somebody else's stays with the person who added it.
+        const errorCode = 'deployment_folder_source_not_shared';
+        throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode, effectAttempted: false,
+            details: projectDeploymentFailureRecoveryV1({}, errorCode) });
+    }
+    if (isManagedWorkspaceRefV2(workspace)) return refuse('deployment_source_unavailable');
     const { signal } = machineRead;
     if (workspace.machineId !== host.machineId) {
         const errorCode = 'deployment_folder_source_other_machine';
@@ -123,12 +133,12 @@ async function captureOwnedFolder(workspace: WorkspaceRefV1 | undefined, folder:
     return runWithAdmittedDaemonScmRunner(signal, () => runWithWorkspaceSource(localWorkspaceSource, () => captureDeploymentFolderSourceForHost({ workspace,
         selection: { kind, workspaceId, ...(includeEnvFiles === undefined ? {} : { includeEnvFiles }),
             ...(compose === undefined ? {} : { compose }) },
-        signal }))).catch(rethrowDeploymentSourceAcquisitionFailure);
+        signal, targetPluginId }))).catch(rethrowDeploymentSourceAcquisitionFailure);
 }
 
 /** Create previews may open only the authored WorkspaceRef on this Machine. */
 export async function previewDeploymentFolderOnHost(folder: FolderSelection, context: ActionExecutorContext,
-    host: DeploymentSourceReadInput['host'], copyReview?: DeploymentEnvironmentCopyReviewV1) {
+    host: DeploymentSourceReadInput['host'], copyReview?: DeploymentEnvironmentCopyReviewV1, targetPluginId?: string) {
     await requireWorkspaceRequester(context, host.resolveRequesterIdentity);
     const authorization = context.externalActionExecutionAuthorization;
     const rows = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => readProjectAccountRowsObservation({
@@ -140,10 +150,10 @@ export async function previewDeploymentFolderOnHost(folder: FolderSelection, con
         && ref.serverId === host.serverId);
     const captured = await captureOwnedFolder(workspace, folder, host, {
         authorization, effectActionId: authorization?.binding.actionId, signal: context.signal,
-    });
+    }, targetPluginId);
     try {
         if (copyReview && folder.compose) {
-            const path = normalizeWorkspacePath(folder.compose.path);
+            const path = normalizeWorkspacePath(folder.compose.path.trim());
             const file = captured.captured.workspaceExportArtifacts.manifest.entries
                 .find(entry => entry.relativePath === path);
             const blob = file?.kind === 'file' ? captured.captured.blobProvider.getBlobFilePath(file.digest) : undefined;
@@ -171,9 +181,11 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
         : request.context.signal ?? host.signal;
     signal?.throwIfAborted();
     if (request.sha && (request.sourceIntent || environment.content.definition.kind !== 'repository')) return refuse('deployment_invalid');
+    // An earlier deployment keeps the Source revision it was made from; later Source changes don't rule it out.
+    const retained = request.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 || request.retainedSourceIntent !== undefined;
     const selected = request.retainedSourceIntent ?? request.sourceIntent;
     let intent = selected ? structuredClone(selected) : undefined;
-    if (intent && request.actionId !== DEPLOYMENT_ROLLBACK_ACTION_ID_V1 && !request.retainedSourceIntent) admitDeploymentSourceIntent(environment, intent);
+    if (intent && !retained) admitDeploymentSourceIntent(environment, intent);
     const selectedSource = intent ?? environment.content.definition;
     const repository = selectedSource.kind === 'repository';
     const folder = selectedSource.kind === 'folder' ? selectedSource : undefined;
@@ -181,15 +193,13 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
     const publishedGitProviders = request.publishedGitProviders;
     if (publishedGitProviders && !repository) return refuse('repository_required');
     const needsWorkspace = folder !== undefined || repository && (publishedGitProviders !== undefined || request.requireWorkspace !== false);
-    if (needsWorkspace) await requireWorkspaceRequester(request.context, host.resolveRequesterIdentity);
+    if (needsWorkspace) await requireWorkspaceRequester(request.context, host.resolveRequesterIdentity, repository && !retained);
     const custody = repository ? selectActionRequesterCustody(request.context) : undefined;
     const withRepositoryCredentials = custody?.kind === 'another_account' ? <T>(effect: () => T): T =>
         readScmRequesterCredentials() === undefined ? runWithAdmittedScmRequesterCredentials(null, effect) : effect() : undefined;
     // Local reads need the scope too: in a partial checkout Git fetches a missing object on demand.
     const runRepositoryGit = <T>(effect: () => T): T => withRepositoryCredentials ? withRepositoryCredentials(effect) : effect();
     const sourceId = intent?.kind === 'repository' ? intent.projectSourceId : environment.environment.projectSourceId;
-    // An earlier deployment keeps the Source revision it was made from; later Source changes don't rule it out.
-    const retained = request.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 || request.retainedSourceIntent !== undefined;
     let sourceRevision = intent?.kind === 'repository' && !retained ? intent.sourceRevision : undefined;
     let sourceRepository: ProjectSourceRepositorySelectorV1 | undefined;
     let sourceDefaults: Pick<ProjectSourceV1, 'defaultRef' | 'subdir'> = {};
@@ -219,8 +229,9 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
         if (!sourceActions.projectSourcesRead) return refuse('deployment_source_unavailable');
         const result = await sourceActions.projectSourcesRead({ serverId: host.serverId, sourceId }, request.context);
         if (!result.ok) {
-            if ('errorCode' in result && result.errorCode === 'action_forbidden') return refuseDeploymentAuthorization('home_project_source_read_forbidden', result);
-            return refuse('errorCode' in result ? result.errorCode : result.error);
+            if (!('errorCode' in result)) return refuse(result.error);
+            if (result.errorCode === 'action_forbidden') return refuseDeploymentAuthorization('home_project_source_read_forbidden', result);
+            throw createActionExecuteFailureError(result);
         }
         if (result.source.id !== sourceId) return refuse('target_mismatch');
         if (sourceRevision !== undefined && result.source.revision !== sourceRevision) return refuse('deployment_conflict');
@@ -260,7 +271,7 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
     let workspace = folder ? workspaceRefs.find(ref => ref.serverId === host.serverId && ref.id === folder.workspaceId) : undefined;
     let folderExport: DeploymentSourceIntentForHost['folderExport'];
     if (folder) {
-        const captured = await captureOwnedFolder(workspace, folder, host, { ...requesterRows, signal });
+        const captured = await captureOwnedFolder(workspace, folder, host, { ...requesterRows, signal }, request.folderTargetPluginId);
         if (intent?.kind === 'folder' && intent.manifestFingerprint !== captured.sourceIntent.manifestFingerprint) {
             await captured.captured.dispose();
             return refuse('deployment_conflict');
@@ -309,6 +320,7 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
     if (repository && needsWorkspace) {
         await runWithAdmittedDaemonScmRunner(signal, async () => {
         let checkoutMissingCommit: typeof workspace;
+        let missingUnpinnedRef: Error | undefined;
         for (const checkout of machineCheckouts) {
             if (checkout.source?.sourceId !== sourceId || checkout.source.revision !== sourceRevision) continue;
             try {
@@ -319,7 +331,12 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
                     // Without a connected account of their own, a member's Git reads no remote here: they deploy what it holds.
                     const readsRemote = !withRepositoryCredentials || readScmRequesterCredentials()?.repositoryRelay === true;
                     sha = await runRepositoryGit(() => resolveWorkspaceCommitRef({ sourcePath: checkout.rootPath,
-                        ref: definition.ref, ...(cloneUrl && readsRemote ? { cloneUrl } : {}), signal }));
+                        ref: definition.ref, ...(cloneUrl && readsRemote ? { cloneUrl } : {}), signal })).catch(error => {
+                        if (!(error instanceof Error && 'code' in error && error.code === SCM_OPERATION_ERROR_CODES.NOT_FOUND)) throw error;
+                        missingUnpinnedRef ??= error;
+                        return undefined;
+                    });
+                    if (!sha) continue;
                 } else if (publishedGitProviders || pullRequestHead) {
                     // The platform builds the published commit; a PR head is fetched into this repository.
                     await runRepositoryGit(() => requireWorkspaceCommitRepository(checkout.rootPath, signal));
@@ -346,6 +363,7 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
             workspace = checkout;
             break;
         }
+        if (!workspace && missingUnpinnedRef) rethrowDeploymentSourceAcquisitionFailure(missingUnpinnedRef);
         if (!workspace && checkoutMissingCommit && fetchableCommitSha && sourceRepository) {
             const cloneUrl = sourceRepository.protocol === 'ssh'
                 ? sourceRepository.repository.sshUrl : sourceRepository.repository.cloneUrl;
@@ -381,9 +399,7 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
             }
             if (!sha) return refuse('deployment_source_unavailable');
             intent = { kind: 'repository', projectSourceId: sourceId, sourceRevision,
-                ...(definition.railpack !== undefined ? { railpack: definition.railpack,
-                    compose: projectDeploymentRailpackComposeSelectionV1() }
-                    : definition.compose === undefined ? {} : { compose: definition.compose }),
+                ...projectDeploymentRepositoryBuildSelectionV1(definition),
                 ...(previewHead ? { pullRequestHead: previewHead } : {}), sha };
         }
     }

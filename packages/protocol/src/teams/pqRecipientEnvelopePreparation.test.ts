@@ -3,6 +3,8 @@ import { x25519 } from '@noble/curves/ed25519';
 import nacl from 'tweetnacl';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { sealSavedSecretResourceRecipientEnvelopesV1 } from '../account/settings/savedSecretResourceContentV1.js';
+import type { SavedSecretResourceEnvelopeCensusRecipientV1 } from '../account/settings/savedSecretCatalogV1.js';
 import { sealArtifactRecipientKeyEnvelopesV1 } from '../artifacts/artifactRecipientKeyPreparationV1.js';
 import { signAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindingV1.js';
 import * as accountMlDsa65 from '../crypto/accountMlDsa65.js';
@@ -14,7 +16,7 @@ import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '../crypto/
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '../crypto/xWingDraft11.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 import type { ResourceRecipientCensusRowV1 } from './resourceGrantAccessV1.js';
-import { sealResourceRecipientKeyEnvelopesV1 } from './resourceRecipientKeyPreparationV1.js';
+import { prepareOwedResourceRecipientKeysV1, summarizeResourceRecipientReadinessV1, sealResourceRecipientKeyEnvelopesV1 } from './resourceRecipientKeyPreparationV1.js';
 
 const homeId = 'srv_recipient-preparation';
 const dataKey = new Uint8Array(32).fill(11);
@@ -110,8 +112,11 @@ describe('PQ recipient envelope preparation', () => {
       await expect(seal({ ...params, recipients: [{ ...inconsistent, encryptedDataKey: null }] }))
         .rejects.toMatchObject({ code: 'recipient_key_unavailable', reason: 'encryption_inconsistent' });
       expect(verification).toHaveBeenCalledTimes(1);
-      await expect(seal({ ...params, recipients: [{ ...missing, encryptedDataKey: null }] }))
-        .rejects.toMatchObject({ code: 'recipient_key_unavailable', reason: 'encryption_setup_required' });
+      const owed = [{ ...missing, encryptedDataKey: null }, { ...select(member!), encryptedDataKey: null }];
+      const prepared = await seal({ ...params, recipients: owed });
+      expect(prepared.map(row => row.recipientAccountId)).toEqual([member!.row.recipientAccountId]);
+      expect(member!.open(prepared[0]!.encryptedDataKey, purpose)).toEqual(dataKey);
+      expect(summarizeResourceRecipientReadinessV1('e2ee', owed).unavailableCounts.encryption_setup_required).toBe(1);
     });
 
     it('fully verifies every recipient when replacing current envelopes', async () => {
@@ -127,6 +132,82 @@ describe('PQ recipient envelope preparation', () => {
       expect(possession).toHaveBeenCalledTimes(selected.length);
       expect(incumbent).toHaveBeenCalledTimes(selected.length);
     });
+  });
+
+  it.each(['discussion', 'artifact', 'saved-secret'] as const)('lets other work run while preparing %s recipients', async purpose => {
+    const members = await Promise.all(Array.from({ length: 50 }, (_, index) => createRecipient(index)));
+    const recipients = members.map(({ row }) => row);
+    const saveRecipients = recipients.map((row): SavedSecretResourceEnvelopeCensusRecipientV1 => ({
+      account: { kind: 'account', accountId: row.recipientAccountId, firstName: 'Member', lastName: null, username: null, avatarUrl: null },
+      readiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+      envelopeStatus: 'stale',
+      signedXWingRecipient: row.signedXWingRecipient,
+      recipientEd25519Pk: row.recipientEd25519Pk,
+    }));
+    const verify = vi.spyOn(accountMlDsa65, 'verifyAccountMlDsa65');
+    const params = { homeId, actor: { accountId: 'owner' }, admits: () => true, randomBytes, replaceExisting: true };
+    const start = performance.now();
+    let lastSample = start;
+    let longestTurn = 0;
+    let samples = 0;
+    const sample = () => {
+      const now = performance.now();
+      longestTurn = Math.max(longestTurn, now - lastSample);
+      lastSample = now;
+    };
+    const timer = setInterval(() => {
+      samples++;
+      sample();
+    }, 0);
+    try {
+      const prepared = purpose === 'saved-secret'
+        ? await sealSavedSecretResourceRecipientEnvelopesV1({ ...params, purpose, resourceDataKey: dataKey, recipients: saveRecipients })
+        : purpose === 'artifact'
+          ? await sealArtifactRecipientKeyEnvelopesV1({ ...params, contentPurpose: purpose, dataKey, recipients, provenanceDataKey })
+          : await sealResourceRecipientKeyEnvelopesV1({ ...params, purpose, dataKey, recipients });
+      sample();
+      if (process.env.HAPPIER_MEASURE_CRYPTO_YIELD === '1') {
+        console.info(`${purpose}: 50 recipients, longest turn ${longestTurn.toFixed(1)} ms, elapsed ${(lastSample - start).toFixed(1)} ms`);
+      }
+      expect(prepared.map(entry => entry.recipientAccountId)).toEqual(recipients.map(row => row.recipientAccountId));
+      expect(verify).toHaveBeenCalledTimes(recipients.length);
+      expect(samples).toBeGreaterThan(0);
+    } finally {
+      clearInterval(timer);
+    }
+  });
+
+  it('verifies each proof once across all items in an owed repair pass', async () => {
+    const selected = audience.slice(0, 2);
+    const items = [1, 2, 3].map(value => ({ dataKey: new Uint8Array(32).fill(value),
+      recipients: selected.map(member => ({ ...structuredClone(member.row), encryptedDataKey: null })) }));
+    const incumbent = vi.spyOn(nacl.sign.detached, 'verify');
+    await prepareOwedResourceRecipientKeysV1({
+      readOwedPage: async () => ({ items, nextCursor: null }),
+      prepare: async (item, verifyRecipient) => {
+        const prepared = await sealResourceRecipientKeyEnvelopesV1({ ...item, verifyRecipient, homeId,
+          randomBytes, actor: { accountId: 'owner' }, admits: () => true, purpose: 'discussion' });
+        expect(prepared.map((row, i) => selected[i]!.open(row.encryptedDataKey, 'discussion')))
+          .toEqual(selected.map(() => item.dataKey));
+      },
+    });
+    expect(incumbent).toHaveBeenCalledTimes(2);
+  });
+
+  it('refreshes an Artifact wrap for a rotated recipient and skips a recipient without a key', async () => {
+    const [member] = audience;
+    const { artifactRow, open } = member!;
+    const rotated = { ...artifactRow, recipientContentPublicKeyFingerprint: `content-public-key-sha256:${'0'.repeat(64)}` };
+    const plain: ResourceRecipientCensusRowV1 = {
+      recipientAccountId: 'plain', contentKey: { status: 'unavailable', reason: 'plain_account' },
+      contentPublicKeyFingerprint: null, recipientContentPublicKeyFingerprint: null, encryptedDataKey: null,
+    };
+    const prepared = await sealArtifactRecipientKeyEnvelopesV1({ dataKey, homeId, randomBytes, contentPurpose: 'artifact',
+      actor: { accountId: 'owner' }, admits: () => true, recipients: [plain, rotated] });
+
+    expect(prepared.map(row => row.recipientAccountId)).toEqual([rotated.recipientAccountId]);
+    expect(prepared[0]!.recipientContentPublicKeyFingerprint).toBe(rotated.contentPublicKeyFingerprint);
+    expect(open(prepared[0]!.encryptedDataKey, 'artifact')).toEqual(dataKey);
   });
 
   it('verifies a provenance-only Artifact recipient before retaining its existing content wrap', async () => {

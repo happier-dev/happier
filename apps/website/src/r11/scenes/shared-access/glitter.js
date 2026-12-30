@@ -1,0 +1,46 @@
+// Glitter. It is given in a second, and you never get it back: it is on the dog, in the butter and in somebody's eyebrow for the rest of the year. That
+// is what giving somebody the key itself is like. Happier lets you, and says so before.
+import { STILL, TAU, clamp, ease, hash, lerp, press, run } from '../scene.js';
+import { actor, keys, line, n1, on, put, quote, rig, say, stage } from './parts.js';
+
+const H = 500, FLOOR = 440, HUE = ['#ffd34d', '#fff3b8', '#ff8fc0', '#9fd8ff', '#c9a8ff', '#ffb35c'];
+const DOG = '<g class="gl-dog"><path class="gl-tail" d="M58-46q26-10 22-38" fill="none" stroke="#c98b4a" stroke-width="12" stroke-linecap="round"/><path d="M-44 0v-40M-24 0v-36M30 0v-36M52 0v-42" stroke="#b5793b" stroke-width="14" stroke-linecap="round"/><path d="M-58-62q0-22 34-22h56q32 2 34 28 0 24-28 24h-66q-30 0-30-30z" fill="#c98b4a"/><path d="M-58-90q0-30 -34-30-34 0-34 28 0 14 10 20-6 12 8 14l26 2q24-4 24-34z" fill="#c98b4a"/><path d="M-66-118q22-4 24 24-2 22-16 20-14-6-8-44z" fill="#8f5c2a"/><circle cx="-96" cy="-96" r="4" fill="#221d1b"/><path d="M-130-86q-6-8 4-10 8 0 8 8-6 8-12 2z" fill="#221d1b"/><path d="M-118-70q8 6 18 2" fill="none" stroke="#221d1b" stroke-width="3" stroke-linecap="round"/></g>';
+const JAR = '<g transform="translate(0 -8)"><path d="M-24-52h48v50q0 10-10 10h-28q-10 0-10-10z" fill="#eaf4ff" opacity=".9"/><path class="gl-in" d="M-20-34h40v32q0 6-6 6h-28q-6 0-6-6z" fill="#ffd34d"/><path d="M-26-60h52v12h-52z" fill="#b94a78"/><path d="M-17-28h34v18h-34z" fill="#fff"/><g transform="translate(0 -19)" fill="none" stroke="#6b2a52" stroke-width="3" stroke-linecap="round"><circle cx="-7" r="4"/><path d="M-3 0h13M7 0v4"/></g></g>';
+const VAC = '<path d="M0 6L50 74" stroke="#9aa1b2" stroke-width="8" stroke-linecap="round"/><path d="M30 70h54l7 14H26z" fill="#d8443a"/>', TANK = '<g class="gl-tank"><path d="M-128-10q-26-46 20-50h44q30 4 30 50z" fill="#d8443a"/><circle cx="-108" cy="-6" r="11" fill="#22242c"/><circle cx="-56" cy="-6" r="11" fill="#22242c"/><path d="M-100-44h36" stroke="#fff" stroke-opacity=".6" stroke-width="6" stroke-linecap="round"/></g>';
+const ROOM = `<path d="M-1300 ${FLOOR - 22}h2600v100h-2600z" fill="var(--floor)"/><path d="M-1300 ${FLOOR - 26}h2600v6h-2600z" fill="var(--line)"/><g fill="none" stroke="var(--line)" stroke-width="5"><path d="M-650 90h150v120h-150zM470 70h120v150h-120z"/></g><path d="M-640 200l44-60 34 36 26-22 30 46z" fill="var(--line)"/><circle cx="530" cy="132" r="26" fill="var(--line)"/>
+  <g transform="translate(610 ${FLOOR + 6})"><path d="M0 0V-200" stroke="var(--line)" stroke-width="8"/><path d="M-34 0h68" stroke="var(--line)" stroke-width="10" stroke-linecap="round"/><path d="M-52-190l22-66h60l22 66z" fill="#ffdf9a"/></g>
+  <g transform="translate(-20 ${FLOOR + 14})"><path d="M-120-118L-134 0M120-118L134 0" stroke="#a8703f" stroke-width="13" stroke-linecap="round"/><path d="M-160-134h320v18h-320z" fill="#c98b4a"/></g><g transform="translate(-86 ${FLOOR - 120})"><path d="M-40-4h80v8q0 6-8 6h-64q-8 0-8-6z" fill="#fff"/><path d="M-28-28h56v24h-56z" fill="#ffe27a"/><path d="M-28-28h56v7h-56z" fill="#fff3b8"/></g><g transform="translate(44 ${FLOOR - 116})"><path d="M-40-26q40-26 80 0v20q0 6-8 6h-64q-8 0-8-6z" fill="#d9a05a"/><path d="M-22-32l8 14M-2-37l8 15M18-34l8 13" stroke="#b5793b" stroke-width="5" stroke-linecap="round"/></g>`;
+const SAYS = ['<b>Happier asks first.</b> It names who will hold the key, and nothing is given before you say&nbsp;yes.', '<b>Most of it, yes.</b> You stop sharing, and nobody new gets it. A copy somebody made stays with them, until you change the key at its&nbsp;provider.'];
+
+export const html = `<div class="gl" data-s="1">${stage(H, `${ROOM}<g transform="translate(-330 ${FLOOR + 16})">${DOG}</g>${actor('jules', { x: 240, y: FLOOR + 22, k: 1.02, cls: 'gl-j' })}${actor('ana', { x: -196, y: FLOOR + 18, k: 1, cls: 'gl-a', r: [40, -96], l: [-14, -96], held: JAR })}${actor('claude', { x: 390, y: FLOOR + 24, k: 1.2, cls: 'gl-c' })}<g class="gl-v">${actor('codex', { x: 640, y: FLOOR + 26, k: 1.2, cls: 'gl-r', wear: TANK, held: VAC, r: [40, -58], l: [14, -50] })}</g>`,
+  `${quote('gl-q1', -196, 206, 'Here, have it!', 'r')}${quote('gl-q2', 240, 206, 'It’s in the butter.', 'r')}${quote('gl-q3', 390, 256, 'You have some… there.')}`, { behind: '<canvas class="sa-c" aria-hidden="true"></canvas>' })}
+  ${keys('The key itself', ['Give them the key itself', 'Take it back'], 1)}${line(SAYS[1], SAYS)}</div>`;
+
+const N = 640, LAST = [3, 5.6], FROM = [-150, 330];
+/** Where each piece lies in the end. The first ones are where nobody ever gets them out: dog, butter, eyebrow, lamp, bread. */
+const PLACES = [[-440, 366, 30], [-352, 384, 60], [-300, 392, 34], [-106, 304, 30], [242, 280, 9], [610, 220, 40], [26, 306, 34], [390, 300, 26], [-196, 266, 14]], STAY = 78;
+const place = (i) => { if (i < STAY) { const [x, y, r] = PLACES[i % PLACES.length], a = hash(i, 1) * TAU, q = Math.sqrt(hash(i, 2)) * r; return [x + Math.cos(a) * q, y + Math.sin(a) * q * 0.55]; } const x = (hash(i, 1) - 0.5) * 2500; return i % 5 === 0 && Math.abs(x + 20) < 150 ? [x, 318 + hash(i, 2) * 5] : [x, FLOOR - 14 + hash(i, 2) * 66]; };
+export function mount(host) {
+  const el = host.querySelector('.gl'), $ = (s) => el.querySelector(s), ana = rig($('.gl-a'), 'ana'), jules = rig($('.gl-j'), 'jules'), claude = rig($('.gl-c'), 'claude'), vac = rig($('.gl-r'), 'codex'), dog = $('.gl-dog'), tail = $('.gl-tail'), full = $('.gl-in'), buttons = [...el.querySelectorAll('.sa-k button')], text = $('.sa-say > span'), q = [1, 2, 3].map((i) => $(`.gl-q${i}`));
+  const bits = Array.from({ length: N }, (_, i) => { const [x, y] = place(i), d = Math.abs(x - FROM[0]); return { x, y, late: 0.28 + d / 1500 * 0.62 + hash(i, 4) * 0.2, high: 120 + hash(i, 5) * 230, size: 3 + hash(i, 6) * 4.4, hue: HUE[i % 6], turn: hash(i, 7) * TAU }; });
+  let s = STILL ? 1 : 0, v = STILL ? 5 : 0, hold = 0, W = 0, u = 1;
+  const go = (k, mine) => { s = k; v = STILL ? [2.4, 5][k] : 0; hold = mine ? 2.5 : 0; press(buttons, k); say(text, SAYS[k]); };
+  run({ el, canvas: $('canvas'), still: 1, layout(w, h) { W = w; u = h / H; }, frame(c, t, dt) {
+    if (!STILL) { v += dt; if (v > LAST[s] + hold) go(1 - s); }
+    const cam = parseFloat(getComputedStyle(el.firstElementChild).getPropertyValue('--cam')) || 0, half = W / u / 2; c.scale(u, u); c.translate(half + cam, 0);
+    // The vacuum cleaner goes from one side to the other and takes what lies on the floor.
+    const sweep = s === 1 ? clamp((v - 0.15) / 4.1) : 0, nozzle = lerp(half + 60, -half - 120, sweep), clean = s === 1 && (STILL || true);
+    for (let i = 0; i < N; i++) { const b = bits[i]; let x = b.x, y = b.y, size = b.size, a = 1;
+      if (s === 0) { const w = (v - b.late + 0.22) / 0.9; if (w <= 0) continue; if (w < 1) { const e = 1 - (1 - w) ** 2; x = lerp(FROM[0], b.x, e); y = lerp(FROM[1], b.y, w * w) - Math.sin(Math.PI * Math.sqrt(w)) * b.high; } }
+      else if (clean && i >= STAY) { const over = (b.x - nozzle) / 120; if (over > 0) { if (over > 1) continue; x = lerp(b.x, nozzle, over); y = lerp(b.y, FLOOR + 18, over); size *= 1 - over; } }
+      if (x < -half - cam - 20 || x > half - cam + 20) continue; const tw = Math.sin(t * 5 + b.turn * 3); a = 0.62 + 0.38 * tw; c.globalAlpha = a; c.fillStyle = tw > 0.86 ? '#fff' : b.hue; const r = size * (tw > 0.86 ? 1.35 : 1), an = b.turn + t * (s === 0 && v < 2 ? 5 : 0.5), co = Math.cos(an) * r, si = Math.sin(an) * r; c.beginPath(); c.moveTo(x + co, y + si); c.lineTo(x - si, y + co); c.lineTo(x - co, y - si); c.lineTo(x + si, y - co); c.fill(); }
+    c.globalAlpha = 1;
+    const throws = s === 0 ? ease((v - 0.05) / 0.2) * (1 - ease((v - 0.75) / 0.4)) : 0, wow = s === 0 && v > 0.5; ana.pose({ x: -196, y: FLOOR + 18 - Math.abs(Math.sin(v * 9)) * 10 * throws, k: 1, turn: throws * 9 + Math.sin(t * 1.7), r: [40 + throws * 30, -96 - throws * 62], l: throws > 0.2 ? [-46, -170] : [-14, -96] }); full.style.opacity = s === 1 || v > 0.42 ? 0.12 : 1;
+    jules.pose({ x: 240, y: FLOOR + 22 - (wow && v < 1.7 ? Math.abs(Math.sin(v * 8)) * 12 : 0), k: 1.02, turn: Math.sin(t * 1.9) * 1.6 - (s === 1 ? 5 : 0), l: wow && v < 1.9 ? [-46, -190] : s === 1 ? [-20, -176] : [-36, -56], r: wow && v < 1.9 ? [46, -190] : [36, -56] });
+    claude.pose({ x: 390, y: FLOOR + 24, k: 1.2, turn: Math.sin(t * 2.2) * 2, l: s === 1 && v > 1.6 && v < 4.6 ? [-52, -100] : wow ? [-42, -122] : [-40, -18], r: wow ? [42, -122] : [40, -18] });
+    const x = nozzle + 118, inside = s === 1 && !STILL; vac.node.style.visibility = inside ? '' : 'hidden'; vac.pose({ x, y: FLOOR + 26 - Math.abs(Math.sin(t * 9)) * 5, k: 1.2, flip: -1, turn: Math.sin(t * 9) * 2, r: [44 + Math.sin(t * 8) * 8, -58], l: [16 + Math.sin(t * 8) * 8, -48] });
+    put(dog, `translate(0 ${wow && v < 1.6 ? n1(-Math.abs(Math.sin(v * 10)) * 22) : 0}) rotate(${s === 1 && v > 2.2 && v < 3.2 ? n1(Math.sin(v * 46) * 5) : 0})`); put(tail, `rotate(${n1(Math.sin(t * 13) * 16)} 58 -46)`);
+    on(q[0], 'data-on', s === 0 && v > 0.02 && v < 1.4); on(q[1], 'data-on', s === 1 && (STILL || (v > 0.5 && v < 2.7))); on(q[2], 'data-on', s === 1 && !STILL && v > 2.7 && v < 5.2);
+  } });
+  go(s); buttons.forEach((b, k) => { b.onclick = () => { go(k, true); if (STILL) dispatchEvent(new Event('resize')); }; });
+}

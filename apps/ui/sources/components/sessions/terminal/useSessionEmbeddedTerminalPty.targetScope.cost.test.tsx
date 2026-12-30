@@ -171,6 +171,7 @@ describe('useSessionEmbeddedTerminalPty target subscription scope cost contract'
                 cwd: '/explicit/cwd',
                 machineRpcTargetAvailable: true,
             });
+            expect(capturedTerminalSessionArgs.current.sessionId).toBeUndefined();
 
             // Control 1: Unrelated session mutations while targeting explicit machine_shell -> 0 commits.
             commits = 0;

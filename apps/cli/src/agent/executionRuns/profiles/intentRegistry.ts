@@ -1,3 +1,4 @@
+import { readAgentRoutingIdForContributionIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import type {
   ExecutionRunIntent,
   PluginExecutionRunProfileContributionV2,
@@ -10,7 +11,12 @@ import { PluginSourceCustodyV1Schema, pluginSourceCustodyV1Equal } from '@happie
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { ReviewEngineScope } from '@happier-dev/protocol/reviews/reviewEngines';
-import { readReviewEngineOptionsV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import {
+  projectReviewRunnerOptionContextV1,
+  readHiddenReviewRunnerOptionPathsV1,
+  readReviewEngineOptionsV1,
+} from '@happier-dev/protocol/reviews/reviewStart';
+import { readPersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 
 import type { ExecutionRunIntentProfile } from './ExecutionRunIntentProfile';
@@ -67,12 +73,14 @@ export type OwnedExecutionRunProfileDescriptor = Readonly<{
   sourceCustody: PluginSourceCustodyV1 | null;
   qualifiedId: string;
   definition: PluginExecutionRunProfileContributionV2;
+  compatibleAgentIds: readonly string[];
 }>;
 
 export type ExecutionRunProfileCatalogOptions = Readonly<{
   resolveReviewScmScope?: Parameters<NonNullable<ExecutionRunIntentProfile['prepareStartParams']>>[0]['resolveReviewScmScope'];
   loadScmCommitMessageContext?: Parameters<NonNullable<ExecutionRunIntentProfile['prepareStartParams']>>[0]['loadScmCommitMessageContext'];
   captureScmCommitTarget?: Parameters<NonNullable<ExecutionRunIntentProfile['prepareStartParams']>>[0]['captureScmCommitTarget'];
+  agentRoutingIds?: ReadonlyMap<string, string>;
   resolveAgentIdentity?: (agentId: string) => Readonly<{
     pluginId: string;
     localId: string;
@@ -145,22 +153,21 @@ function isCompatibleAgentId(
   requestedAgentId: string,
   options: Pick<ExecutionRunProfileCatalogOptions, 'resolveAgentIdentity'>,
 ): boolean {
-  const requestedIdentity = options.resolveAgentIdentity
-    ? options.resolveAgentIdentity(requestedAgentId)
-    : null;
-  const compatible = descriptor.definition.compatibleAgents.some((reference) => {
-    if (!requestedIdentity) {
-      return (typeof reference === 'string' ? reference : reference.localId) === requestedAgentId;
-    }
-    const compatibleIdentity = typeof reference === 'string'
-      ? descriptor.pluginId
-        ? { pluginId: descriptor.pluginId, localId: reference }
-        : null
-      : reference;
+  if (!options.resolveAgentIdentity) return descriptor.compatibleAgentIds.includes(requestedAgentId);
+  const requestedIdentity = options.resolveAgentIdentity(requestedAgentId);
+  if (!requestedIdentity) return false;
+  return descriptor.definition.compatibleAgents.some((reference) => {
+    const compatibleIdentity = readProfileAgentIdentity(descriptor.pluginId, reference);
     return compatibleIdentity?.pluginId === requestedIdentity.pluginId
       && compatibleIdentity.localId === requestedIdentity.localId;
   });
-  return compatible && (!options.resolveAgentIdentity || requestedIdentity !== null);
+}
+
+function readProfileAgentIdentity(
+  pluginId: string | null,
+  reference: PluginExecutionRunProfileContributionV2['compatibleAgents'][number],
+) {
+  return typeof reference !== 'string' ? reference : pluginId ? { pluginId, localId: reference } : null;
 }
 
 function profileDefaultsPatch(
@@ -173,7 +180,10 @@ function profileDefaultsPatch(
   });
 }
 
-function normalizeDescriptor(input: ExecutionRunProfileContributionCatalogInput): OwnedExecutionRunProfileDescriptor {
+function normalizeDescriptor(
+  input: ExecutionRunProfileContributionCatalogInput,
+  agentRoutingIds: ExecutionRunProfileCatalogOptions['agentRoutingIds'],
+): OwnedExecutionRunProfileDescriptor {
   const owned = 'definition' in input;
   const definition = owned ? input.definition : input;
   const pluginId = owned ? input.pluginId : null;
@@ -185,6 +195,12 @@ function normalizeDescriptor(input: ExecutionRunProfileContributionCatalogInput)
       ? buildQualifiedPluginContributionKey(createPluginContributionIdentity({ pluginId, localId: definition.id }))
       : definition.id,
     definition,
+    compatibleAgentIds: definition.compatibleAgents.flatMap(reference => {
+      if (!agentRoutingIds) return [typeof reference === 'string' ? reference : reference.localId];
+      const identity = readProfileAgentIdentity(pluginId, reference);
+      const routingId = identity && readAgentRoutingIdForContributionIdentity(agentRoutingIds, identity);
+      return routingId ? [routingId] : [];
+    }),
   };
 }
 
@@ -233,6 +249,16 @@ function withDescriptorBehavior(
         : input && typeof input === 'object' && !Array.isArray(input)
         && 'engines' in input && input.engines && typeof input.engines === 'object' && !Array.isArray(input.engines)
         ? (input.engines as Record<string, unknown>)[agentId] : undefined;
+      if (baseProfile.intent === 'review' && descriptor.optionsInputHints) {
+        const target = readPersistedBackendTargetRefV2(params.request.backendTarget);
+        const context = projectReviewRunnerOptionContextV1(params.request,
+          target.kind === 'agent' && 'identity' in target ? target.identity : options.resolveAgentIdentity?.(agentId),
+          params.hasExplicitReviewRunnerBinding);
+        if (readHiddenReviewRunnerOptionPathsV1(descriptor.optionsInputHints, engineOptions, context).length > 0) {
+          return failProfileSelection('execution_run_profile_options_invalid',
+            `Engine options do not match the reviewer for execution-run profile '${ownedDescriptor.qualifiedId}'`);
+        }
+      }
       if (descriptor.optionsSchema) {
         const validate = compilePluginJsonSchema(descriptor.optionsSchema);
         if (!isValidPluginJsonSchemaValue(validate, engineOptions === undefined ? {} : engineOptions)) {
@@ -334,7 +360,7 @@ export function buildExecutionRunProfileCatalog(
     : BUILT_IN_PROFILE_MAP;
 
   for (const input of profileDescriptors) {
-    const descriptor = normalizeDescriptor(input);
+    const descriptor = normalizeDescriptor(input, options.agentRoutingIds);
     if (profileDescriptorsById.has(descriptor.qualifiedId)) {
       throw new Error(`Duplicate execution-run profile contribution '${descriptor.qualifiedId}'`);
     }

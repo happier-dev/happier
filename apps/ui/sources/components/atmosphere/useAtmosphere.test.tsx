@@ -16,6 +16,8 @@ import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { useAtmosphereRouteSurface } from './useAtmosphereRouteSurface';
 
+const pictureAccountScope = { serverId: 'home-a', accountId: 'account-a' };
+
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('./pictureStore', async () => import('./pictureStore.web'));
@@ -35,7 +37,7 @@ describe('Atmosphere input locality', () => {
             } } }));
         storage.getState().applyServerScopedSessionListRows(scope.serverId,
             [buildSessionListRenderableFromSession(session)], { source: 'ordinary', mode: 'append' });
-        await pictureStore.put({ localId: 'shared-viewer-picture', kind: 'user', data: new Blob(['viewer pixels']) });
+        await pictureStore.put({ localId: 'shared-viewer-picture', kind: 'user', accountScope: pictureAccountScope, data: new Blob(['viewer pixels']) });
         let shown: ReturnType<typeof useAtmosphere> | undefined;
         function Probe() { shown = useAtmosphere({ session: { serverId: scope.serverId, sessionId: session.id } }); return null; }
         const screen = await renderScreen(<Probe />);
@@ -43,7 +45,7 @@ describe('Atmosphere input locality', () => {
             await vi.waitFor(() => expect(shown?.pictureRecord?.localId).toBe('shared-viewer-picture'));
             expect(shown?.shown).toBe(true);
             expect(storage.getState().projectAccountRows).toBeNull();
-        } finally { await screen.unmount(); await pictureStore.remove('shared-viewer-picture'); }
+        } finally { await screen.unmount(); await pictureStore.remove('shared-viewer-picture', pictureAccountScope); }
     });
     it('reads a cached built-in once per arriving reader without preparing or downloading it again', async () => {
         const picture = ATMOSPHERE_PICTURES.find(picture => picture.id === 'snowy-alps')!;
@@ -73,11 +75,12 @@ describe('Atmosphere input locality', () => {
             expect(fetch).not.toHaveBeenCalled();
         } finally { await screen?.unmount(); transaction.mockRestore(); fetch.mockRestore(); await pictureStore.remove(localId); }
     });
-    it.each([true, false])('shows a cached thumbnail before acquisition settles (success=%s)', async success => {
+    it.each([true, false])('shows the current thumbnail ahead of stale full bytes (acquisition success=%s)', async success => {
         const picture = ATMOSPHERE_PICTURES.find(picture => picture.id === 'snowy-alps')!;
         const localId = 'builtin:' + picture.id;
         const thumbId = 'builtin-thumb:' + picture.id;
-        await pictureStore.remove(localId);
+        await pictureStore.put({ localId, kind: 'builtin', data: new Blob(['old full']),
+            source: { full: 'old-full', thumb: 'old-thumb' } });
         await pictureStore.put({ localId: thumbId, kind: 'builtin', data: new Blob(['thumbnail']), source: picture.src });
         storage.setState(state => ({ settings: { ...state.settings, homeAtmosphere: {
             ...DEFAULT_HOME_ATMOSPHERE, source: 'picture', moments: { idleResettle: false },
@@ -120,7 +123,7 @@ describe('Atmosphere input locality', () => {
         const scope = { serverId: 'project-atmosphere-home', accountId: 'project-atmosphere-account' };
         const project = { serverId: scope.serverId, projectKey: 'accepted-project' };
         const localId = 'project-atmosphere-picture';
-        await pictureStore.put({ localId, kind: 'user', data: new Blob(['project pixels']) });
+        await pictureStore.put({ localId, kind: 'user', accountScope: pictureAccountScope, data: new Blob(['project pixels']) });
         const override = { ...DEFAULT_HOME_ATMOSPHERE, source: 'picture' as const,
             showOn: ['sessions', 'pages'] as ('sessions' | 'pages')[],
             picture: { ref: { kind: 'user' as const, localId }, layout: 'wallpaper' as const } };
@@ -160,7 +163,7 @@ describe('Atmosphere input locality', () => {
             await act(async () => { storage.setState({ profileScope: { ...scope, accountId: 'different-account' } }); });
             expect(sessionShown?.source).toBe('none');
             expect(pageShown?.source).toBe('none');
-        } finally { await screen.unmount(); await pictureStore.remove(localId); }
+        } finally { await screen.unmount(); await pictureStore.remove(localId, pictureAccountScope); }
     });
     it('does no picture I/O for excluded pages and reuses the picture across shown page navigation without waking unrelated readers', async () => {
         const epoch = 1_800_000_000_000;
@@ -296,7 +299,7 @@ describe('Atmosphere input locality', () => {
 
     it('keeps newer same-id bytes when an older IndexedDB read completes later', async () => {
         const localId = 'same-id-read-order';
-        await pictureStore.put({ localId, kind: 'user', data: new Blob(['old']) });
+        await pictureStore.put({ localId, kind: 'user', accountScope: pictureAccountScope, data: new Blob(['old']) });
         storage.setState(state => ({ settings: { ...state.settings, homeAtmosphere: {
             ...DEFAULT_HOME_ATMOSPHERE, source: 'picture',
             picture: { ...DEFAULT_HOME_ATMOSPHERE.picture, ref: { kind: 'user', localId } },
@@ -316,7 +319,7 @@ describe('Atmosphere input locality', () => {
         const screen = await renderScreen(<Probe />);
         try {
             await act(async () => {
-                await pictureStore.put({ localId, kind: 'user', data: new Blob(['new']) });
+                await pictureStore.put({ localId, kind: 'user', accountScope: pictureAccountScope, data: new Blob(['new']) });
                 await pictureStore.get(localId);
             });
             const newest = shown?.pictureRecord;
@@ -376,7 +379,7 @@ describe('Atmosphere input locality', () => {
         await renderScreen(<Probe />);
         renders = 0;
         await act(async () => {
-            await pictureStore.put({ localId: 'unrelated-to-planet', kind: 'user', data: new Blob(['pixels']) });
+            await pictureStore.put({ localId: 'unrelated-to-planet', kind: 'user', accountScope: pictureAccountScope, data: new Blob(['pixels']) });
         });
         expect(renders).toBe(0);
     });

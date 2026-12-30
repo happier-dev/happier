@@ -22,16 +22,17 @@ import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { Machine } from '@/api/types';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { reloadConfiguration } from '@/configuration';
-import { createRequesterEncryptionResolver, requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createRequesterEncryptionResolver, requesterActionContext, retainRequesterWorkspaceSyncRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { StoredCredentials } from '@/persistence';
 import { adoptServerProfileHomeConnectionDescriptor, setServerProfileEndpointsById } from '@/server/serverProfiles';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import { installationRecipientFixture, installationKeysAnswerFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { installationKeyRefusedMessage } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { deriveWorkspaceSyncRelationshipId } from '@/workspaces/sync/workspaceSyncRelationshipIdentity';
+import { openRestrictedProjectCopyReceiverV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 
 beforeEach(() => {
   vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
@@ -466,7 +467,7 @@ async function setupCrossAccountProjectOpenFixture(config: ScenarioConfig, run: 
             targetWorkspaceRefId: 'ws-target-1',
             endpointRole: 'beta' as const,
             policyDigest: contentPolicy.policyDigest,
-            createIfMissing: true,
+            createIfMissing: true, seedRequestKey: 'a'.repeat(64),
             targetBootstrap: 'materialize_from_source_workspace' as const,
           };
       const targetContent = createWorkspaceSyncTargetContent({
@@ -559,6 +560,56 @@ async function setupCrossAccountProjectOpenFixture(config: ScenarioConfig, run: 
     });
   });
 }
+
+it('opens a Restricted copy using the receiver carrier without requester Account custody', async () => {
+  await setupCrossAccountProjectOpenFixture({
+    custodianVariant: 'dataKey', requesterVariant: 'dataKey', workspaceActionKind: 'copy_once',
+  }, async ctx => {
+    const targetKey = Buffer.from(ctx.targetIdentity.privateKey, 'base64url');
+    const receivingInstallation = { machineId: ctx.targetMachineId, ...installationRecipientAnswerFixture({
+      publicKey: ctx.targetIdentity.publicKey, privateKey: ctx.targetIdentity.privateKey,
+    }, ctx.targetInstallationId) };
+    const authorization = sealExternalActionRequesterAccountContextV1({
+      authorization: ExternalActionExecutionAuthorizationV1Schema.parse({
+        ...ctx.wireAuthorization, binding: { ...ctx.wireAuthorization.binding, restrictedTarget: true, admittedMachineRole: 'use',
+          ...(ctx.envelope.v === 2 && ctx.envelope.machineRuntimeDemand ? { machineRuntimeDemand: ctx.envelope.machineRuntimeDemand } : {}) },
+      }),
+      purpose: { kind: 'external_action' },
+      ...installationRecipientFixture({ publicKey: Buffer.from(ctx.targetIdentity.publicKey, 'base64url'), secretKey: targetKey }, ctx.targetInstallationId),
+      randomBytes: tweetnacl.randomBytes,
+      transportMaterial: { type: 'dataKey', machineKey: new Uint8Array(32).fill(42) },
+      accountProofKeys: { contentRoot: new Uint8Array(32).fill(27) },
+      restrictedProjectCopy: {
+        request: ctx.openInput,
+        rows: { workspaceRefs: [ctx.sourceWorkspace, {
+          id: 'ws-restricted-target', serverId: ctx.homeId, machineId: ctx.targetMachineId,
+          rootPath: '/srv/target-repo', createdAtMs: 1,
+        }] },
+        receivingInstallation,
+        source: { machineId: ctx.sourceMachineId, installationId: ctx.sourceInstallationId, ...installationRecipientFixture({
+          publicKey: Buffer.from(ctx.sourceIdentity.publicKey, 'base64url'),
+          secretKey: Buffer.from(ctx.sourceIdentity.privateKey, 'base64url'),
+        }, ctx.sourceInstallationId) } },
+    });
+    const copy = openRestrictedProjectCopyReceiverV1({ authorization, machineId: ctx.targetMachineId,
+      installationId: ctx.targetInstallationId, serverIdentityId: ctx.homeId, installationXWing: installationXWingFixture(targetKey) });
+    if (!copy) throw new Error('The receiver could not open the fixture carrier');
+    const machineAdmission = { machineId: ctx.targetMachineId, installationId: ctx.targetInstallationId,
+      actorAccountId: ctx.requesterAccountId, custodianAccountId: ctx.custodianAccountId,
+      encryptionMode: 'e2ee' as const, role: 'use' as const };
+    const context = { surface: 'ui' as const, authority: 'present_user' as const,
+      machineAdmission, verifyMachineAdmissionCurrent: async () => true,
+      externalActionExecutionAuthorization: authorization, originalActionEnvelope: ctx.envelope };
+    const invoke = () => ctx.client.callProjectOpen({ input: ctx.openInput, context, rpcContext: {
+      machineAdmission, verifyMachineAdmissionCurrent: context.verifyMachineAdmissionCurrent,
+      signal: new AbortController().signal, callerInputAuthorization: authorization,
+    } });
+    ctx.rpcHandlerManager.registerHandler(RPC_METHODS.PROJECTS_OPEN, () => ({ kind: 'refused', code: 'agent_isolation_unavailable' }));
+    await expect(invoke()).resolves.toMatchObject({ kind: 'refused', code: 'project_open_unavailable' });
+    retainRequesterWorkspaceSyncRows(authorization, copy.rows, { sourceSeal: copy.source });
+    await expect(invoke()).resolves.toMatchObject({ kind: 'refused', code: 'agent_isolation_unavailable' });
+  });
+});
 
 describe('ApiMachineClient cross-Account E2EE projects.open writer-target callbacks', () => {
   it.each([

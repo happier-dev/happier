@@ -124,9 +124,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
             content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'hi' } } } })) });
         await db.$executeRawUnsafe('ANALYZE "Session", "SessionMessage", "SessionShare", "AccountSessionFollow"');
         const measure = async (label: string, payload: Record<string, unknown>) => {
-            const requests: Array<{ action: string; args: unknown }> = [];
+            const requests: Array<{ action: string; args: { where?: Prisma.SessionWhereInput } }> = [];
             const stop = observePrismaRequests(db, { before(request) {
-                if (request.model === 'Session') requests.push({ action: request.action, args: request.args });
+                if (request.model === 'Session') requests.push({ action: request.action, args: request.args as { where?: Prisma.SessionWhereInput } });
             } });
             const started = performance.now();
             let body: { sessions: Array<{ id: string }>; nextCursor?: string | null; hasNext?: boolean;
@@ -158,7 +158,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                 console.info('SESSION_QUERY_EXPLAIN', JSON.stringify({
                     label, branch: plans.length, query: query.query, params: JSON.parse(query.params), plan,
                 }));
-                plans.push({ executionMs: Math.round(plan['Execution Time']), replayMs: Math.round(performance.now() - replayStarted),
+                // Before the list branches, one read finds the Account's running linked copies.
+                const linkedCopies = request.args.where?.active === true
+                    && request.args.where.currentStorageState === 'snapshot_complete';
+                plans.push({ linkedCopies, executionMs: Math.round(plan['Execution Time']), replayMs: Math.round(performance.now() - replayStarted),
                     returned: plan.Plan['Actual Rows'], ...summarize(plan.Plan),
                     ...(process.env.HAPPIER_TEST_LIST_COST_SQL === '1' ? { sql: query.query.slice(0, 4000) } : {}) });
             }
@@ -256,7 +259,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
             const candidateTiming = /happier_v2_sessions_candidates;desc="(\d+)\/(\d+)"/.exec(quiet.serverTiming);
             expect(candidateTiming).not.toBeNull();
             expect(Number(candidateTiming![1])).toBeLessThanOrEqual(Number(candidateTiming![2]));
-            expect.soft(quiet.plans[0]?.scanned).toBeLessThanOrEqual(SESSION_PERSONAL_ATTENTION_SCAN_BATCH_SIZE + 2);
+            expect.soft(quiet.plans.filter(plan => plan.linkedCopies)).toHaveLength(1);
+            expect.soft(quiet.plans.find(plan => !plan.linkedCopies)?.scanned).toBeLessThanOrEqual(SESSION_PERSONAL_ATTENTION_SCAN_BATCH_SIZE + 2);
             expect.soft(Math.max(...quiet.plans.map(plan => plan.scanned))).toBeLessThanOrEqual(rareKindScan);
             expect.soft(quiet.requests.length).toBeLessThan(ordinary.requests.length + 10);
             const budgetMs = readDatabaseTransactionConfigFromEnv(process.env, 'postgres').timeoutMs;
@@ -265,7 +269,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                 includeInactive: false, includeAttention: false, cursor: quiet.body.nextCursor,
             });
             expect(continued.status).toBe(200);
-            expect.soft(continued.plans[0]?.scanned).toBeLessThanOrEqual(2 * SESSION_PERSONAL_ATTENTION_SCAN_BATCH_SIZE + 2);
+            expect.soft(continued.plans.find(plan => !plan.linkedCopies)?.scanned).toBeLessThanOrEqual(2 * SESSION_PERSONAL_ATTENTION_SCAN_BATCH_SIZE + 2);
             expect.soft(Math.max(...continued.plans.map(plan => plan.scanned))).toBeLessThanOrEqual(rareKindScan);
             const walkStarted = performance.now();
             let cursor = quiet.body.nextCursor;

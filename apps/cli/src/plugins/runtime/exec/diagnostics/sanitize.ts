@@ -6,7 +6,7 @@ import {
     classifyConnectedServiceSensitiveDiagnosticKey,
     resolveConnectedServiceSensitiveDiagnosticMarker,
 } from '@/daemon/connectedServices/runtimeAuth/sensitiveConnectedServiceDiagnosticFields';
-import { sanitizeConnectedServiceDiagnosticString } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceDiagnosticString';
+import { redactConnectedServiceDiagnosticString } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceDiagnosticString';
 
 const DEFAULT_MAX_STRING_BYTES = 2_000;
 const DEFAULT_MAX_ARRAY_ITEMS = 20;
@@ -101,10 +101,7 @@ function classifySensitiveKey(key: string | undefined, options: NormalizedSaniti
 
 function sanitizeString(value: string, options: NormalizedSanitizerOptions): string | TruncatedStringValue {
     return clipStringByBytes(
-        sanitizeConnectedServiceDiagnosticString(value, {
-            maxLength: value.length,
-            redactedValues: options.redactedValues,
-        }),
+        redactConnectedServiceDiagnosticString(value, options.redactedValues),
         options.maxStringBytes,
     );
 }

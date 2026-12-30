@@ -5,7 +5,7 @@ import { ApprovalProfileArtifactChangeV1Schema, ApprovalProfileArtifactChangeRes
   ReadableApprovalProfileV1Schema } from './approvalProfileArtifactV1.js';
 import { ActionSurfaceSchema, ActionToolExposureModeSchema, ActionToolExposureSurfaceSchema } from './metadata.js';
 import { ActionUiPlacementSchema } from './actionUiPlacements.js';
-import { ActionApprovalScopeV1Schema, ActionPolicyAudienceV1Schema, normalizeActionSettingsActionId } from './actionSettings.js';
+import { AccountActionApprovalScopeV1Schema, ActionApprovalScopeV1Schema, ActionPolicyAudienceV1Schema, normalizeActionSettingsActionId } from './actionSettings.js';
 import { SessionApprovalConsentRowV1Schema } from './sessionApprovalConsentsV1.js';
 export { ACTION_POLICY_ACTION_IDS, isActionPolicyActionId, type ActionPolicyActionId } from './actionPolicyActionIds.js';
 
@@ -13,7 +13,7 @@ export type ActionAudiencePolicyMode = 'allowed' | 'ask_first' | 'off' | 'defaul
 const actionId = lazyZodSchema(() => z.string().check(z.refine(value => normalizeActionSettingsActionId(value) === value)));
 const target = { actionId, audience: ActionPolicyAudienceV1Schema };
 const mode = lazyZodSchema(() => z.enum(['allowed', 'ask_first', 'off', 'default']));
-const scopedTarget = { ...target, audience: lazyZodSchema(() => z.keyof(ActionSurfaceSchema)), scope: ActionApprovalScopeV1Schema };
+const scopedTarget = { ...target, audience: lazyZodSchema(() => z.keyof(ActionSurfaceSchema)), scope: AccountActionApprovalScopeV1Schema };
 /** "Allow for this Session": the caller names the Session; the server admits only its owner's writes. */
 const session = lazyZodSchema(() => z.strictObject({ sessionId: z.string().check(z.trim(), z.minLength(1)) }));
 const sessionTarget = { actionId, audience: lazyZodSchema(() => z.keyof(ActionSurfaceSchema)), session,
@@ -25,14 +25,14 @@ const sessionMoveTarget = lazyZodSchema(() => z.strictObject({
   fromSessionId: z.string().check(z.trim(), z.minLength(1)), toSessionId: z.string().check(z.trim(), z.minLength(1)) }));
 const sessionMove = lazyZodSchema(() => z.strictObject({ sessionConsentsMove: sessionMoveTarget }));
 const selectedTarget = lazyZodSchema(() => z.union([z.strictObject(target), z.strictObject(scopedTarget), z.strictObject(sessionTarget)]));
-const result = lazyZodSchema(() => z.strictObject({ ...target, scope: z.optional(ActionApprovalScopeV1Schema), mode, actionEnabled: z.boolean(), enabled: z.boolean() }));
+const result = lazyZodSchema(() => z.strictObject({ ...target, scope: z.optional(AccountActionApprovalScopeV1Schema), mode, actionEnabled: z.boolean(), enabled: z.boolean() }));
 const sessionResult = lazyZodSchema(() => z.strictObject({ ...sessionTarget, mode: sessionMode }));
 const sessionRows = lazyZodSchema(() => z.strictObject({ session, rows: z.array(SessionApprovalConsentRowV1Schema) }));
 const sessionMoved = lazyZodSchema(() => z.strictObject({ sessionConsentsMove: sessionMoveTarget, moved: z.boolean() }));
 const changes = <T extends z.core.$ZodShape>(more: T) => z.union([
   // Removal is the only intent accepting a retained, no-longer-installed Action id.
   z.strictObject({ actionId: z.string().check(z.minLength(1)), change: z.strictObject({
-    kind: z.literal('scoped_approval_remove'), scope: ActionApprovalScopeV1Schema,
+    kind: z.literal('scoped_approval_remove'), scope: AccountActionApprovalScopeV1Schema,
   }), ...more }),
   z.strictObject({ actionId, change: z.union([
     z.strictObject({ kind: z.literal('enabled'), enabled: z.boolean() }),

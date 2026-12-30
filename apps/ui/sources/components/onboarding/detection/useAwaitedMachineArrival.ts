@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { useActiveMachineFacts, useMachineListByServerId } from '@/sync/domains/state/storage';
+import { useActiveMachineFacts } from '@/sync/domains/state/storage';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { listServerProfiles, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -10,7 +10,7 @@ import { isMachineOnline } from '@/utils/sessions/machineUtils';
 import { isMachineActivityPlaceholder, readMachineActivity, readMachinePresenceAnswer, subscribeMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useHasMachineForGettingStartedGuidance } from '@/components/sessions/guidance/useHasMachineForGettingStartedGuidance';
-import { useServerScopedMachineRecordSelection } from '@/sync/store/hooks';
+import { useMachineListForServer, useServerScopedMachineRecordSelection } from '@/sync/store/hooks';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 
 /**
@@ -55,17 +55,6 @@ function resolveServerProfileIdForUrl(serverUrl: string): string | null {
     if (!key) return null;
     const matches = listServerProfiles().filter((profile) => createServerUrlComparableKey(profile.serverUrl) === key);
     return matches.length === 1 ? matches[0]!.id : null;
-}
-
-function selectMachinesForScope(params: Readonly<{
-    allMachines: readonly Machine[];
-    machineListByServerId: Readonly<Record<string, Machine[] | null>>;
-    serverId: string | null;
-}>): readonly Machine[] {
-    if (!params.serverId) return params.allMachines;
-    const scoped = params.machineListByServerId[params.serverId];
-    if (Array.isArray(scoped)) return scoped;
-    return EMPTY_MACHINES;
 }
 
 function readMachineActivitySortValue(machine: Machine): number {
@@ -147,7 +136,7 @@ export function useAwaitedMachineArrival(input: AwaitedMachineArrivalInput = {})
     const exactArrival = React.useSyncExternalStore(subscribeExactPresence, readExactArrival, readExactArrival);
     const readsActiveServer = enabled && serverId === null && !serverUrl;
     const allMachines = useActiveMachineFacts(readsActiveServer);
-    const machineListByServerId = useMachineListByServerId(true, 'facts', enabled && serverId !== null);
+    const scopedMachines = useMachineListForServer(serverId ?? '', enabled);
     // The wait starts from the loaded list: a snapshot of a list still loading would make every
     // existing computer look new the moment it loads.
     const activeMachineListKnown = useHasMachineForGettingStartedGuidance(readsActiveServer) !== null;
@@ -164,9 +153,9 @@ export function useAwaitedMachineArrival(input: AwaitedMachineArrivalInput = {})
     const presenceById = useStorage(state => !enabled ? undefined : presenceScopeId
         ? state.machinePresenceByServerId[presenceScopeId]
         : !serverUrl ? state.machinePresenceById : undefined, presenceScope);
-    const machineListKnown = serverId !== null ? Array.isArray(machineListByServerId[serverId]) : !serverUrl && activeMachineListKnown;
+    const machineListKnown = serverId !== null ? scopedMachines !== null : !serverUrl && activeMachineListKnown;
     // A named but unresolved/loading Home never borrows the active Home's computers.
-    const machines = serverId || !serverUrl ? selectMachinesForScope({ allMachines, machineListByServerId, serverId }) : EMPTY_MACHINES;
+    const machines = serverId ? scopedMachines ?? EMPTY_MACHINES : !serverUrl ? allMachines : EMPTY_MACHINES;
     const scope = serverId ?? serverUrl;
     const snapshotRef = React.useRef<Readonly<{ scope: string; baseline: AwaitedMachineArrivalBaseline }> | null>(null);
     const provided = input.baseline;

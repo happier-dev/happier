@@ -8,6 +8,7 @@ import {
   type PluginDeclarativePreparedTargetedSurfaceInventoryEntryV1,
 } from './declarativeDocument.js';
 import { PluginDeclarativeProjectedModelV1Schema } from './declarativeProjectedModelV1.js';
+import type { PluginDeclarativeDataNodeV1 } from './declarativeDataV1.js';
 import { PluginIdSchema } from '../../pluginId.js';
 import {
   PluginUiRendererV2Schema,
@@ -108,7 +109,7 @@ export type StablePluginDeclarativeActionNode =
     }>);
 
 export type StablePluginDeclarativeNode =
-    | (Extract<PluginDeclarativeNormalizedNodeV1, { kind: 'metric' | 'table' | 'rows' | 'chart' }>)
+    | (Extract<PluginDeclarativeNormalizedNodeV1, { kind: PluginDeclarativeDataNodeV1['kind'] }>)
     | (StablePluginDeclarativeNodeBase & Readonly<{ kind: 'dragSource'; source: PluginDeclarativeQualifiedReferenceV1; reference: PluginJsonValueV2; organizing?: boolean; children: readonly StablePluginDeclarativeNode[] }>)
     | (StablePluginDeclarativeNodeBase & Readonly<{ kind: 'dropTarget'; target: PluginDeclarativeQualifiedReferenceV1; input?: PluginJsonValueV2; children: readonly StablePluginDeclarativeNode[] }>)
     | (StablePluginDeclarativeNodeBase & Readonly<{ kind: 'widgetArea'; area: string; context?: Readonly<Record<string, PluginJsonValueV2>> }>)
@@ -450,16 +451,6 @@ function createStablePluginDeclarativeActionPresentations(input: Readonly<{
     return byQualifiedId;
 }
 
-function createStablePluginDeclarativeDestinationInventory(input: Readonly<{
-    pluginId: string;
-    occurrenceId?: string;
-    destinations: readonly PluginContributionIdentityV1[];
-}>): readonly StablePluginDeclarativeDestinationBinding[] {
-    return Object.freeze(input.destinations
-        .filter((identity) => identity.pluginId === input.pluginId)
-        .map((identity) => qualifiedReference(identity, input.occurrenceId)));
-}
-
 export function createStablePluginDeclarativeModel(params: Readonly<{
     pluginId: string;
     /** Manifest roots can be projected without activating their installation. */
@@ -471,7 +462,7 @@ export function createStablePluginDeclarativeModel(params: Readonly<{
     dragSources?: readonly Readonly<{ identity: PluginContributionIdentityV1; referenceSchema: PluginJsonSchemaV2 }>[];
     dropTargets?: readonly PluginContributionIdentityV1[];
     actionPresentations?: readonly StablePluginDeclarativeActionPresentation[];
-    /** Same-plugin surface contributions admitted for fixed row navigation. */
+    /** Installed Surface and Settings destinations admitted for fixed row navigation. */
     destinations?: readonly PluginContributionIdentityV1[];
     /** Data's normalized projection, never a manifest declaration. */
     uiQueries?: readonly NormalizedPluginCollectionUiQueryDescriptorV1[];
@@ -541,11 +532,8 @@ export function createStablePluginDeclarativeModel(params: Readonly<{
         presentations: actionPresentations,
         availability,
     });
-    const destinationsInventory = createStablePluginDeclarativeDestinationInventory({
-        pluginId,
-        occurrenceId,
-        destinations: params.destinations ?? [],
-    });
+    const destinationsInventory = Object.freeze((params.destinations ?? [])
+        .map((identity) => qualifiedReference(identity, occurrenceId)));
     const uiQueriesInventory = Object.freeze([...(params.uiQueries ?? [])]);
     const settingsByQualifiedId = new Map(
         settingsInventory.map((setting) => [setting.qualifiedId, setting]),
@@ -590,6 +578,7 @@ export function createStablePluginDeclarativeModel(params: Readonly<{
             case 'table':
             case 'rows':
             case 'chart':
+            case 'countedGroups':
                 projected = Object.freeze({ ...source });
                 break;
             case 'dragSource':

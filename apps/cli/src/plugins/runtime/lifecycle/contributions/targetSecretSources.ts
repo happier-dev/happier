@@ -35,6 +35,9 @@ export type TargetSecretSourcesV1 = Readonly<{
         options?: SecretSourceCallOptionsV1): Promise<PluginSecretSourceVerifyResultV1>;
 }>;
 
+/** All that reading a Saved Secret needs: a Session runner reaches the daemon's sources through it. */
+export type SavedSecretSourceReaderV1 = Pick<TargetSecretSourcesV1, 'acquire'>;
+
 /** The sign-in is whatever Account secret the source's own plugin declares. */
 async function hasConfiguredSignIn(target: Parameters<typeof collectDeclaredPluginSecrets>[0][number],
     context: PluginInvocationContext): Promise<boolean> {

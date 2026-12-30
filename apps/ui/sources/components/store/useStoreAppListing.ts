@@ -122,7 +122,8 @@ export function useStoreAppListing(input: Readonly<{
                 const { projectSourceId, newProject } = prepared.project;
                 const project = projectSourceId !== undefined ? { projectSourceId } : newProject ? { newProject } : null;
                 if (!project) return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
-                const controllerMachineId = prepared.creationDefaults.values.controllerMachineId;
+                // An install takes only these; the Home applies every other default itself.
+                const { controllerMachineId, buildMachineId, retainPreviousDeployments } = prepared.creationDefaults.values;
                 if (!controllerMachineId) return { ok: false, errorCode: 'client_required', error: 'client_required' };
                 let currentAttempt = attempt.current;
                 if (!currentAttempt || currentAttempt.prepared !== prepared || currentAttempt.input.environment.name !== choices.name
@@ -136,7 +137,7 @@ export function useStoreAppListing(input: Readonly<{
                         templateRef: prepared.templateRef, ...(appMappingCorrection ? { appMappingCorrection } : {}),
                         environment: { kind: 'create', requestKey: randomUUID(), name: choices.name,
                             protection: choices.protection, deployerMode: choices.deployerMode, purpose: 'standard',
-                            ...prepared.creationDefaults.values, controllerMachineId },
+                            controllerMachineId, ...(buildMachineId ? { buildMachineId } : {}), retainPreviousDeployments },
                         deploy: { requestKey: randomUUID() },
                         ...(choices.domainBindings ? { domainBindings: choices.domainBindings } : {}),
                         ...(choices.volumeBindings ? { volumeBindings: choices.volumeBindings } : {}),

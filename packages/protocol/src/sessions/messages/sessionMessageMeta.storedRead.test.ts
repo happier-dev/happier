@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { SIDE_QUESTION_TRANSCRIPT_META_KEY } from '../../execution/runs/runPrimitives.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { readSessionMessageModelSelectionV1 } from '../../providers/selection/v1.js';
 import { SessionMessageMetaSchema } from './sessionMessageMeta.js';
@@ -38,5 +39,22 @@ describe('stored message model intent', () => {
     const malformed = reader.parse({ model: 'legacy-fallback-must-not-run', modelSelectionV1: { v: 2 } });
     expect(malformed.modelSelectionV1).toEqual({ v: 2 });
     expect(readSessionMessageModelSelectionV1(malformed)).toEqual({ status: 'invalid' });
+  });
+});
+
+describe('stored Side Question recall reference', () => {
+  it('retains the reference and keeps messages readable when it is malformed', () => {
+    const reader = createStoredReadSchema(SessionMessageMetaSchema);
+    const reference = {
+      runId: 'side-question-run', askerAccountId: 'asking-account', startedAtMs: 42, question: 'Where is the draft?',
+    };
+    expect(reader.parse({ source: 'cli', [SIDE_QUESTION_TRANSCRIPT_META_KEY]: reference })).toEqual({
+      source: 'cli', [SIDE_QUESTION_TRANSCRIPT_META_KEY]: reference,
+    });
+    const malformed = reader.parse({
+      source: 'cli', [SIDE_QUESTION_TRANSCRIPT_META_KEY]: { ...reference, askerAccountId: '' },
+    });
+    expect(malformed.source).toBe('cli');
+    expect(malformed[SIDE_QUESTION_TRANSCRIPT_META_KEY]).toBeUndefined();
   });
 });

@@ -7,8 +7,10 @@ import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRunt
 import { BrowserViewFrame } from './BrowserViewFrame.web';
 
 describe('BrowserViewFrame web', () => {
-    it('hands an inline document to the shared opaque frame, never to a URL or the frame markup', async () => {
-        const browser = await installBrowserRuntimeForTests({ url: 'https://app.example.test/' });
+    it.each(['', '/app'])('hands inline documents to the opaque frame at the export base %j', async (basePath) => {
+        vi.stubEnv('EXPO_BASE_URL', basePath);
+        onTestFinished(() => { vi.unstubAllEnvs(); });
+        const browser = await installBrowserRuntimeForTests({ url: `https://app.example.test${basePath}/sessions/example` });
         onTestFinished(() => browser.restore());
         const html = '<!doctype html><html><body><button>Local document</button></body></html>';
         const screen = await renderScreen(
@@ -25,7 +27,7 @@ describe('BrowserViewFrame web', () => {
 
         const iframe = screen.findByType('iframe');
         expect(iframe.props.srcDoc).toBeUndefined();
-        expect(new URL(iframe.props.src).pathname).toBe('/mcp-app-sandbox.html');
+        expect(new URL(iframe.props.src).pathname).toBe(`${basePath}/mcp-app-sandbox.html`);
         expect(iframe.props.src).not.toContain('Local');
         expect(iframe.props.sandbox).toBe('allow-scripts');
     });

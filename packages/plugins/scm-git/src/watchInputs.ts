@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 
 import { inspectGitCheckoutIdentity } from './checkoutIdentity.js';
 import { buildScmNonInteractiveEnv } from './providers/shared/nonInteractiveEnv.js';
+import { readGitPathOutput } from './readGitPathOutput.js';
 import { readScmEnvironment, runScmCommand } from './runtime.js';
 import type { ScmBackend } from './types.js';
 
@@ -12,13 +13,16 @@ export const readGitWorkspaceWatchInputs: NonNullable<NonNullable<ScmBackend['wo
     if (!identity) throw Object.assign(new Error('Git checkout metadata is unavailable.'), { code: 'COMMAND_FAILED' });
     const env = buildScmNonInteractiveEnv();
     const environment = readScmEnvironment();
-    const [origins, excludes, globalConfig, systemConfig] = await Promise.all([
+    const branchRef = identity.branchName ? `refs/heads/${identity.branchName}` : null;
+    const [origins, excludes, globalConfig, systemConfig, upstream] = await Promise.all([
         runScmCommand({ bin: 'git', cwd: context.cwd, env,
             args: ['config', '--show-origin', '--name-only', '--null', '--list', '--includes'] }),
         runScmCommand({ bin: 'git', cwd: context.cwd, env,
             args: ['config', '--path', '--default', `${environment.XDG_CONFIG_HOME || '~/.config'}/git/ignore`, '--get', 'core.excludesFile'] }),
         runScmCommand({ bin: 'git', cwd: context.cwd, env, args: ['var', 'GIT_CONFIG_GLOBAL'] }),
         runScmCommand({ bin: 'git', cwd: context.cwd, env, args: ['var', 'GIT_CONFIG_SYSTEM'] }),
+        branchRef ? runScmCommand({ bin: 'git', cwd: context.cwd, env,
+            args: ['for-each-ref', '--count=1', '--format=%(refname)%09%(upstream)', branchRef] }) : null,
     ]);
     if (!origins.success || !excludes.success) {
         throw Object.assign(new Error('Git ignore configuration sources are unavailable.'), { code: 'COMMAND_FAILED' });
@@ -37,12 +41,12 @@ export const readGitWorkspaceWatchInputs: NonNullable<NonNullable<ScmBackend['wo
         join(identity.gitDirPath, 'index'),
         join(identity.commonDirPath, 'info', 'exclude'),
     ];
-    // Branch refs, stash, and packed-refs invalidate SCM status only; they cannot alter ignore rules or watched config paths.
+    // Branch refs, upstream, stash, and packed refs affect status without changing ignore rules.
     const statusMetadata = [
         join(identity.commonDirPath, 'packed-refs'),
         join(identity.commonDirPath, 'refs', 'stash'),
     ];
-    if (identity.branchName) statusMetadata.push(join(identity.commonDirPath, 'refs', 'heads', identity.branchName));
+    if (branchRef) statusMetadata.push(join(identity.commonDirPath, branchRef));
     const paths = new Set(configMetadata.map(toHostPath));
     const ignorePaths = new Set(ignoreMetadata.map(toHostPath));
     const statusPaths = new Set(statusMetadata.map(toHostPath));
@@ -51,10 +55,17 @@ export const readGitWorkspaceWatchInputs: NonNullable<NonNullable<ScmBackend['wo
         try {
             target.add(toHostPath(absolute));
         } catch (error) {
-            // System and global configuration outside the admitted workspace are not observable here.
+            // Paths outside the admitted workspace are not observable here.
             if (error instanceof Error && 'code' in error && error.code === 'workspace_root_unsafe') return;
             throw error;
         }
+    }
+    const [trackedBranchRef, upstreamRef] = upstream?.success ? upstream.stdout.trimEnd().split('	') : [];
+    if (trackedBranchRef === branchRef && upstreamRef?.startsWith('refs/')) {
+        const upstreamPath = await runScmCommand({ bin: 'git', cwd: context.cwd, env,
+            args: ['rev-parse', '--git-path', upstreamRef] });
+        const path = readGitPathOutput(upstreamPath.stdout);
+        if (upstreamPath.success && path) addWatchPath(statusPaths, path);
     }
     const fields = origins.stdout.split('\0');
     for (let index = 0; index + 1 < fields.length; index += 2) {

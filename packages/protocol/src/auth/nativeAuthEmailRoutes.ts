@@ -50,8 +50,7 @@ export const NativeEmailPasswordLoginRequestV1Schema = z.strictObject({
     /**
      * Ask for the restricted Account Directory credential an account service
      * issues, instead of an ordinary Home credential. Refused on a server that
-     * is not an account service. E2EE Accounts reach the same credential by
-     * redeeming their unlocked key at the Account Directory Key Challenge.
+     * is not an account service. E2EE Accounts name the same target at the unlock.
      */
     credentialTarget: z.optional(z.literal('account_directory')),
     credentialKind: z.optional(z.literal('terminal')),
@@ -63,6 +62,8 @@ export type NativeEmailPasswordLoginResponseV1 = z.infer<typeof NativeEmailPassw
 export const NativeEmailPasswordUnlockRequestV1Schema = z.strictObject({
     v: z.literal(1), email: RequestedEmailSchema,
     authKey: PasswordDerivedAuthenticationKeyV1Schema,
+    /** Also issue the challenge for the restricted Account Directory credential. */
+    credentialTarget: z.optional(z.literal('account_directory')),
 });
 export type NativeEmailPasswordUnlockRequestV1 = z.infer<typeof NativeEmailPasswordUnlockRequestV1Schema>;
 /**
@@ -75,6 +76,8 @@ export type NativeEmailPasswordUnlockRequestV1 = z.infer<typeof NativeEmailPassw
 export const NativeEmailPasswordUnlockResponseV1Schema = z.strictObject({
     envelope: PasswordWrappedRecoverySecretSchema, expectedAccountId: z.string().check(z.minLength(1)),
     challenge: KeyChallengeV2IssueResponseSchema,
+    /** Present exactly when the unlock named the Account Directory. */
+    directoryChallenge: z.optional(KeyChallengeV2IssueResponseSchema),
     proofSuite: z.optional(z.literal('ml-dsa-65')),
 });
 export type NativeEmailPasswordUnlockResponseV1 = z.infer<typeof NativeEmailPasswordUnlockResponseV1Schema>;

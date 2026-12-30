@@ -24,6 +24,7 @@ export async function promptConfirmYesNo(
     default: YesNoDefault;
     maxAttempts?: number;
     signal?: AbortSignal;
+    output?: 'stderr';
     promptInputFn?: typeof promptInput;
   }> = { default: 'yes' },
 ): Promise<boolean> {
@@ -32,10 +33,11 @@ export async function promptConfirmYesNo(
   // The question reads like the rest of the CLI: bold, with the answer hint quiet beside it.
   const fullPrompt = `${emphasis(message.trimEnd())}${dim(suffix)}`;
   const readInput = opts.promptInputFn ?? promptInput;
+  const promptOptions = opts.signal || opts.output ? { ...(opts.signal ? { signal: opts.signal } : {}), ...(opts.output ? { output: opts.output } : {}) } : undefined;
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    const raw = (opts.signal
-      ? await readInput(fullPrompt, { signal: opts.signal })
+    const raw = (promptOptions
+      ? await readInput(fullPrompt, promptOptions)
       : await readInput(fullPrompt)).trim().toLowerCase();
     if (raw === '') {
       return opts.default === 'yes';

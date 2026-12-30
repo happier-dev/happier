@@ -772,6 +772,53 @@ describe('the tabbed detail body (r0.42)', () => {
     expect(scrollAncestor(FALLBACK)).not.toBeNull();
   });
 
+  it('keeps the tabs pinned when opening linked Files and restores the Overview viewport', async () => {
+    const plan = planTriageDetailTabsV1({
+      workflowSubject: 'issue',
+      entryTabs: [{ kind: 'shared', id: 'overview' }],
+      fixPullRequest: { detailTabs: [{ kind: 'shared', id: 'files', scrollOwner: 'list' }] },
+    });
+    if (plan.kind !== 'tabs') throw new Error('Expected tabs');
+    const fixInput = { ...INPUT, observation: { ...INPUT.observation,
+      entryRef: { ...INPUT.observation.entryRef, entryId: 'fix-pr-7' } } };
+    fixMount = { surface: SURFACE, input: fixInput, instanceKey: 'fix-a' };
+    pushed = true;
+    const title = 'Entry title and facts';
+    pageLead = <Text value={title} />;
+    try {
+      const body = await mountBody(plan.tabs, <Text value={PANEL_BODY} />, undefined, 'files', undefined, 'list');
+      const leadScroller = () => {
+        const leaf = [...document.querySelectorAll<HTMLElement>('*')].find(
+          node => node.children.length === 0 && node.textContent === title,
+        );
+        let node = leaf?.parentElement ?? null;
+        while (node && !['auto', 'scroll'].includes(getComputedStyle(node).overflowY)) node = node.parentElement;
+        if (!node || !leaf) throw new Error('Expected the page lead in its scroll area');
+        let lead = leaf.parentElement;
+        while (lead && lead !== node && typeof Reflect.get(lead, '__reactLayoutHandler') !== 'function') {
+          lead = lead.parentElement;
+        }
+        if (!lead || lead === node) throw new Error('Expected the measured lead');
+        return { node, lead };
+      };
+      const overview = leadScroller();
+      await act(async () => {
+        Reflect.get(overview.lead, '__reactLayoutHandler')({
+          nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 60 } },
+        });
+        overview.node.scrollTop = 140;
+        overview.node.dispatchEvent(new Event('scroll'));
+      });
+      await act(async () => { await body.press(await body.getByRole('tab', { name: 'Files' })); });
+      const files = leadScroller();
+      expect(files.node).not.toBe(overview.node);
+      expect(files.node.scrollTop).toBe(60);
+      await act(async () => { await body.press(await body.getByRole('tab', { name: 'Overview' })); });
+      expect(leadScroller().node).toBe(overview.node);
+      expect(overview.node.scrollTop).toBe(140);
+    } finally { pushed = false; pageLead = null; }
+  });
+
   it('keeps the Files viewport across pane → compact page → pane handoff', async () => {
     const label = 'Changed files in fixture';
     const findScroller = () => {

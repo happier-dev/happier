@@ -15,6 +15,7 @@ import {
     type PluginUiSettingsGroupProjection,
     type PluginUiSettingsPageProjection,
     type PluginUiSessionHeaderActionProjection,
+    type PluginUiSessionInfoSectionProjection,
     type PluginUiSearchProviderProjection,
     type PluginUiMediaSourceProjection,
     type PluginUiPhysicalSurfacePlacementProjection,
@@ -487,6 +488,7 @@ function deriveInstalledPluginUiProjection(
         hostedWebById: mergeFamily('hostedWebById', { artifactFacts: true, uiCensus: true }),
         reactNativeBundlesById: mergeFamily('reactNativeBundlesById', { artifactFacts: true, uiCensus: true }),
         surfacePlacementsById: mergeFamily('surfacePlacementsById', { hostDeclarations: true, uiCensus: true }),
+        openableContentViewersById: mergeSimpleFamily('openableContentViewersById', viewer => Boolean(readPluginUiAccountExecutableOrigin(viewer))),
         settingsGroupsById: mergeFamily('settingsGroupsById', { uiCensus: true }),
         settingsPagesById: mergeFamily('settingsPagesById', { hostDeclarations: true, uiCensus: true }),
         // The installed pluginUi census cannot withdraw independent contribution
@@ -1573,6 +1575,11 @@ function declarationContent(record: UnknownRecord): UnknownRecord {
     }
     const renderer = asRecord(content.renderer);
     if (renderer?.kind !== 'declarative' || renderer.model === undefined) return content;
+    if (renderer.documentSource !== undefined) {
+        // The Resource identifies the authored document. Its model carries hydrated host bindings.
+        const { model: _model, ...declaration } = renderer;
+        return { ...content, renderer: declaration };
+    }
     // Registry projection already owns model admission. Fleet agreement compares
     // authored semantics, excluding generated occurrence/availability facts.
     return { ...content, renderer: { ...renderer,
@@ -2389,6 +2396,7 @@ function derivePluginUiProjectionUnion(
     const translationsByPluginId: Record<string, PluginUiTranslationsProjection> = {};
     const installedPackagesById: Record<string, PluginProjectionInstalledPackageV2> = {};
     const sessionHeaderActionsById: Record<string, PluginUiSessionHeaderActionProjection> = {};
+    const sessionInfoSectionsById: Record<string, PluginUiSessionInfoSectionProjection> = {};
     const searchProvidersById: Record<string, PluginUiSearchProviderProjection> = {};
     const mediaSourcesById: Record<string, PluginUiMediaSourceProjection> = {};
     const hostedWebById: Record<string, PluginUiHostedWebProjection> = {};
@@ -2460,6 +2468,10 @@ function derivePluginUiProjectionUnion(
         for (const [id, entry] of families.sessionHeaderActionsById) {
             const origin = originFor(entry, 'sessionHeaderActionsById');
             if (origin) publishFirstAdmitted(member, sessionHeaderActionsById, id, entry, origin);
+        }
+        for (const [id, entry] of families.sessionInfoSectionsById) {
+            const origin = originFor(entry, 'sessionInfoSectionsById');
+            if (origin) publishFirstAdmitted(member, sessionInfoSectionsById, id, entry, origin);
         }
         for (const [id, entry] of families.searchProvidersById) {
             const origin = originFor(entry, 'searchProvidersById');
@@ -2673,7 +2685,7 @@ function derivePluginUiProjectionUnion(
 
     // A selected source can settle absence only for fields it has answered.
     // Other rows retain their declaration and supplies while that source establishes.
-    const publishedMaps: readonly Record<string, unknown>[] = [translationsByPluginId, sessionHeaderActionsById, searchProvidersById, mediaSourcesById,
+    const publishedMaps: readonly Record<string, unknown>[] = [translationsByPluginId, sessionHeaderActionsById, sessionInfoSectionsById, searchProvidersById, mediaSourcesById,
         hostedWebById, reactNativeBundlesById, surfacePlacementsById, openableContentViewersById, settingsGroupsById, settingsPagesById, actionsById,
         voiceProvidersById, dragSourcesById, workItemsById, dropTargetsById, atmospherePicturesById, themesById, soundsById, registrySourcesById, subjectKindsById, storeKindsById, backupDestinationsById, machineRecipesById, machineSetupPresetsById, notificationCategoriesById, skillsById, listExtensionsById, unknownEntriesById, inputTypesById,
         composerControlsById, composerRegionsById, composerReferencesById, resourcesById];
@@ -2698,6 +2710,7 @@ function derivePluginUiProjectionUnion(
     const generation = resolveUnionGeneration(admittedContributing);
     const entryCount = Object.keys(translationsByPluginId).length
         + Object.keys(sessionHeaderActionsById).length
+        + Object.keys(sessionInfoSectionsById).length
         + Object.keys(searchProvidersById).length
         + Object.keys(mediaSourcesById).length
         + Object.keys(hostedWebById).length
@@ -2761,6 +2774,7 @@ function derivePluginUiProjectionUnion(
         machineProvisionersById: EMPTY_PLUGIN_UI_PROJECTION.machineProvisionersById,
         translationsByPluginId: Object.freeze(translationsByPluginId),
         sessionHeaderActionsById: Object.freeze(sessionHeaderActionsById),
+        sessionInfoSectionsById: Object.freeze(sessionInfoSectionsById),
         searchProvidersById: Object.freeze(searchProvidersById),
         mediaSourcesById: Object.freeze(mediaSourcesById),
         hostedWebById: Object.freeze(hostedWebById),
@@ -2792,7 +2806,6 @@ function derivePluginUiProjectionUnion(
         openableContentViewersById: Object.freeze(openableContentViewersById),
         unknownEntriesById: Object.freeze(unknownEntriesById),
         transcriptActivitiesById: Object.freeze({}),
-        sessionInfoSectionsById: Object.freeze({}),
     });
 
     return Object.freeze({

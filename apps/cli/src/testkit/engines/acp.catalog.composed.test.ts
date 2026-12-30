@@ -1,10 +1,12 @@
 import { withKimiEngine, withQwenEngine, withKiroEngine, withAuggieEngine, withCodeBuddyEngine, withQuietAntigravityEngine, withQuietKimiEngine } from './acp';
 import { appendFileSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { describeEngine } from './engineContract';
 import { openSession, startRun, type EngineConversation } from './host';
 import type { SimulatedEngine } from './types';
+import { withAcpTestTargetWorkspace } from '@/agent/acp/testkit/subprocessHarness';
 
 describeEngine('Kimi', withKimiEngine);
 describeEngine('Qwen', withQwenEngine);
@@ -52,6 +54,7 @@ it.each([
       expect(await conversation.outcome()).toEqual({ status: 'cancelled', reason: '' });
       await conversation.send('Second message');
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2), { timeout: 5_000 });
+      await vendor.say('The second answer.');
       await vendor.finishTurn();
       expect(await conversation.outcome()).toEqual({ status: 'completed', reason: '' });
     } finally {
@@ -160,3 +163,62 @@ it.each(['Session', 'background Run'] as const)('Kimi, %s: points to the plan wh
     }
   });
 });
+
+it.each(['local', 'target'] as const)('Kimi reads and writes through the selected filesystem on a %s workspace', kind =>
+  withKimiEngine(async engine => {
+    const cwd = join(engine.cwd, 'workspace');
+    await mkdir(cwd);
+    const planDir = join(engine.env!.KIMI_CODE_HOME!, 'plans');
+    const plan = '# Plan\n\n1. Write made.txt SAYPLAN\n';
+    const { vendor } = engine;
+
+    const exercise = async () => {
+      const session = await openSession({ ...engine, cwd }, kind === 'local' ? 'Plan the change.' : 'Write made.txt when approved.');
+      try {
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+        if (kind === 'local') {
+          // Kimi routes even private plan files through ACP when the client advertises write support.
+          const planPath = join(planDir, 'plan.md');
+          await mkdir(planDir, { recursive: true });
+          if (vendor.fsCapabilities.writeTextFile) {
+            await vendor.requestAcpExtension!('fs/write_text_file', { path: planPath, content: plan });
+          } else {
+            await writeFile(planPath, plan);
+          }
+          await expect(readFile(planPath, 'utf8')).resolves.toBe(plan);
+          expect(vendor.fsCapabilities).toEqual({ readTextFile: false, writeTextFile: false });
+          await expect(vendor.requestAcpExtension!('fs/read_text_file', { path: planPath }))
+            .rejects.toMatchObject({ code: -32601 });
+          await vendor.say(await readFile(planPath, 'utf8'));
+          await vendor.finishTurn();
+          expect(await session.outcome()).toMatchObject({ status: 'completed' });
+          await vi.waitFor(() => expect(session.shown()).toContain('Write made.txt SAYPLAN'));
+          await session.send('Write made.txt.');
+          await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2), { timeout: 5_000 });
+          // The same Session still routes Kimi's tool approval through Happier.
+          const path = join(engine.cwd, 'made.txt');
+          const approval = vendor.askForFileEdit({ path, oldText: '', newText: 'SAYPLAN' });
+          await session.answer('approved');
+          expect(await approval).toBe('allowed');
+          await writeFile(path, 'SAYPLAN');
+          await expect(readFile(path, 'utf8')).resolves.toBe('SAYPLAN');
+        } else {
+          expect(vendor.fsCapabilities).toEqual({ readTextFile: true, writeTextFile: true });
+          const path = join(cwd, 'made.txt');
+          await writeFile(path, 'before');
+          const writing = vendor.requestAcpExtension!('fs/write_text_file', { path, content: 'SAYPLAN' });
+          void writing.catch(() => undefined);
+          await Promise.race([session.answer('approved'), writing]);
+          await expect(writing).resolves.toEqual({});
+          await expect(vendor.requestAcpExtension!('fs/read_text_file', { path })).resolves.toEqual({ content: 'SAYPLAN' });
+        }
+        await vendor.say('SAYPLAN');
+        await vendor.finishTurn();
+        expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      } finally {
+        await session.dispose();
+      }
+    };
+    if (kind === 'target') await withAcpTestTargetWorkspace(cwd, exercise);
+    else await exercise();
+  }));

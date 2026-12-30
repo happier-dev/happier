@@ -1,6 +1,9 @@
 import { AUTH_TOKEN_KIND_AUTHORITIES } from '@happier-dev/protocol/auth/authToken';
 import type { TeamInvitationPostAuthContinuationV1 } from '@happier-dev/protocol/teams/invitation';
 
+import { ensureSameServiceHomeEntryInTx, type SameServiceHomeEntryPreparation } from "@/app/accountDirectory/accountDirectoryService";
+import { isAuthSignupProviderEnabled } from "@/app/auth/authPolicy";
+import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { qualifyTeamAuthenticationInTx } from "@/app/auth/entry/qualifyTeamAuthentication";
 import { resolveTeamAuthenticationPolicyInTx } from "@/app/auth/entry/resolveTeamAuthenticationPolicy";
 import { auth } from "@/app/auth/auth";
@@ -12,7 +15,7 @@ import { acceptsMtlsIdentityBinding, readMtlsMappingAdmission, resolveNewMtlsMap
 import { provisionFreshAccountInTx } from "@/app/auth/provisionFreshAccountInTx";
 import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import type { HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
-import { projectHomeEnvAfterCertificateGatewayRestart, readHomeConfigEnvAndPolicyInTx, recordFirstMtlsMappingInTx } from "@/app/home/settings/homeSettings";
+import { projectHomeSignInEnvAfterRestart, readHomeConfigEnvAndPolicyInTx, recordFirstMtlsMappingInTx } from "@/app/home/settings/homeSettings";
 import { shouldDenyPublicSignupProvisioningAction } from "@/app/integrations/publicUrl/publicSignupProvisioningPolicy";
 import { requireTeamInvitationFreshAccountAdmissionReferenceInTx } from "@/app/teams/invitations/freshAccountAdmission";
 import { readActiveTeamInvitationAdmissionReferenceInTx } from "@/app/teams/invitations/invitationLifecycle";
@@ -29,10 +32,10 @@ import {
     type MtlsTeamInvitationReference,
 } from "./mtlsClaimCode";
 
-export type MtlsFinalizationError = "invalid-code" | "not-eligible" | "account-disabled" | "e2ee-required" | "restore-required";
+export type MtlsFinalizationError = "invalid-code" | "not-eligible" | "account-disabled" | "e2ee-required" | "restore-required" | "keyed-authentication-required" | "signup-provider-disabled";
 
 export class MtlsFinalizationAbort extends Error {
-    constructor(readonly code: MtlsFinalizationError) {
+    constructor(readonly code: MtlsFinalizationError, readonly teamInvitation?: true) {
         super(code);
         this.name = "MtlsFinalizationAbort";
     }
@@ -85,21 +88,66 @@ export type PreparedExistingMtlsSignIn = Readonly<{
     account: NonNullable<Awaited<ReturnType<typeof readMtlsAuthenticationAccountInTx>>>;
 }>;
 
-export async function prepareExistingMtlsIdentityForSignInInTx(
+export type MtlsInvitationRestore = Readonly<{
+    restoreRequired: true;
+    teamInvitationContinuation: TeamInvitationPostAuthContinuationV1;
+}>;
+
+export async function retainMtlsTeamInvitationInTx(
     tx: Tx,
-    current: PreparedExistingMtlsSignIn["identity"],
-    next: MtlsIdentity,
-): Promise<void> {
-    if (isDeepStrictEqual(current.profile, next.profile) && current.providerLogin === next.providerLogin) {
-        await acquireAccountSessionOwnerMetadataFencesInTx(tx, [current.accountId], "content");
-        return;
+    claim: AcquiredMtlsAuthenticationClaim,
+    invitation: MtlsTeamInvitationReference,
+    accountId: string,
+): Promise<TeamInvitationPostAuthContinuationV1> {
+    const claimed = await claimTeamInvitationPostAuthContinuationInTx(tx, {
+        reference: claim.key,
+        expectedValue: claim.value,
+        accountId,
+        invitation,
+    });
+    if (!claimed) abort("invalid-code");
+    return claimed.continuation;
+}
+
+export async function prepareExistingMtlsSignInInTx(
+    tx: Tx,
+    input: Readonly<{
+        current: PreparedExistingMtlsSignIn["identity"];
+        identity: MtlsIdentity;
+        restoreExisting: boolean;
+        confirmNew?: boolean;
+        directory?: boolean;
+        claim?: AcquiredMtlsAuthenticationClaim;
+    }>,
+): Promise<PreparedExistingMtlsSignIn | MtlsInvitationRestore> {
+    const { current, identity, claim } = input;
+    const evidenceChanged = !input.confirmNew
+        && (!isDeepStrictEqual(current.profile, identity.profile) || current.providerLogin !== identity.providerLogin);
+    await acquireAccountSessionOwnerMetadataFencesInTx(tx, [current.accountId], (evidenceChanged || input.directory) ? "exclusive" : "content");
+    const account = await readMtlsAuthenticationAccountInTx(tx, current.accountId);
+    if (!account) abort("not-eligible");
+    if (account.status !== "active") abort("account-disabled");
+    const currentness = input.directory ? null : deriveAccountEncryptionCurrentnessFromRow(account);
+    if (currentness?.status === "inconsistent") abort(input.restoreExisting ? "restore-required" : "not-eligible");
+    if (currentness?.currentness.encryptionMode === "e2ee") {
+        if (!input.restoreExisting) abort("not-eligible");
+        const invitation = claim?.claim.team?.invitation;
+        if (!claim || !invitation) abort("restore-required");
+        if (!await readActiveTeamInvitationAdmissionReferenceInTx(tx, invitation)) abort("not-eligible");
+        return {
+            restoreRequired: true,
+            teamInvitationContinuation: await retainMtlsTeamInvitationInTx(tx, claim, invitation, current.accountId),
+        };
     }
-    try {
-        await applyMtlsIdentityChangesInTx(tx, [{ current, next }]);
-    } catch (error) {
-        if (error instanceof MtlsIdentitySnapshotStaleError) abort("not-eligible");
-        throw error;
+    if (evidenceChanged) {
+        try {
+            await applyMtlsIdentityChangesInTx(tx, [{ current, next: identity }]);
+        } catch (error) {
+            if (error instanceof MtlsIdentitySnapshotStaleError) abort("not-eligible");
+            throw error;
+        }
     }
+    return { identity: current, account };
 }
 
 export async function finalizeMtlsAuthenticationInTx(
@@ -113,6 +161,11 @@ export async function finalizeMtlsAuthenticationInTx(
         }>;
         claim?: AcquiredMtlsAuthenticationClaim;
         credentialKind?: "terminal";
+        provisionPlain?: true;
+        directory?: Readonly<{
+            preparation: SameServiceHomeEntryPreparation;
+            termsAcceptance?: HostedTermsAcceptance;
+        }>;
         env: NodeJS.ProcessEnv;
         homeGovernancePolicy: HomeGovernancePolicyRecord;
     }>,
@@ -122,8 +175,10 @@ export async function finalizeMtlsAuthenticationInTx(
     accountId: string;
     teamId?: string | null;
     teamInvitationContinuation?: TeamInvitationPostAuthContinuationV1;
-}>> {
-    const { env, homeGovernancePolicy } = params;
+}> | MtlsInvitationRestore> {
+    const { env, homeGovernancePolicy, directory } = params;
+    if (directory?.preparation.status === "not_dual_role"
+        && directory.preparation.reason === "server_identity_mismatch") abort("not-eligible");
     if (params.team?.invitation && !await isTeamMembershipAdmissionEnabled({ tx, env })) abort("not-eligible");
     const team = params.team
         ? await tx.team.findUnique({
@@ -138,6 +193,7 @@ export async function finalizeMtlsAuthenticationInTx(
     const mapping = readMtlsMappingAdmission(env, settings);
     if (mapping === "changed") abort("not-eligible");
     const invitation = params.team?.invitation;
+    if (invitation && team?.admissionMode !== "invite_only") abort("not-eligible");
     const admission = resolveMtlsHomeAdmission({
         env,
         homeAuthenticationPolicy: homeGovernancePolicy.authentication,
@@ -147,20 +203,30 @@ export async function finalizeMtlsAuthenticationInTx(
     let accountId: string;
     if (existingIdentity) {
         if (!admission.keylessLogin && !admission.restoreExisting) abort("not-eligible");
+        let existingAccountMode = prepared?.account.encryptionMode;
         if (!prepared) {
             if (!acceptsMtlsIdentityBinding(env, existingIdentity, params.identity, settings)) abort("not-eligible");
-            await prepareExistingMtlsIdentityForSignInInTx(tx, existingIdentity, params.identity);
+            const existing = await prepareExistingMtlsSignInInTx(tx, {
+                current: existingIdentity,
+                identity: params.identity,
+                restoreExisting: admission.restoreExisting,
+                claim: params.claim,
+                directory: directory !== undefined,
+            });
+            if ("restoreRequired" in existing) return existing;
+            existingAccountMode = existing.account.encryptionMode;
         }
-        const account = prepared?.account ?? await readMtlsAuthenticationAccountInTx(tx, existingIdentity.accountId);
-        if (!account) abort("not-eligible");
-        if (account.status !== "active") abort("account-disabled");
-        const currentness = deriveAccountEncryptionCurrentnessFromRow(account);
-        if (currentness.status === "inconsistent" || currentness.currentness.encryptionMode === "e2ee") {
-            abort(admission.restoreExisting ? "restore-required" : "not-eligible");
-        }
-        if (!admission.keylessLogin) abort("not-eligible");
+        if (directory) {
+            if (params.provisionPlain || (existingAccountMode === "e2ee"
+                ? !admission.restoreExisting : !admission.keylessLogin)) abort("not-eligible");
+        } else if (!admission.keylessLogin) abort("not-eligible");
         accountId = existingIdentity.accountId;
+        if (directory) await ensureSameServiceHomeEntryInTx(tx, { accountId, preparation: directory.preparation, env });
     } else {
+        if (directory) {
+            if (!params.provisionPlain || directory.preparation.status !== "ready") abort("keyed-authentication-required");
+            if (!isAuthSignupProviderEnabled(env, "mtls")) abort("signup-provider-disabled");
+        }
         if (!admission.provision.plain
             || (!invitation && shouldDenyPublicSignupProvisioningAction({
                 env,
@@ -168,9 +234,9 @@ export async function finalizeMtlsAuthenticationInTx(
                 methodId: "mtls",
                 mode: "keyless",
             }))) abort("not-eligible");
-        // A fresh Plain Account starts with only this certificate. A saved gateway
-        // change can already have made that route unavailable at the next startup.
-        const afterRestart = projectHomeEnvAfterCertificateGatewayRestart(env);
+        // A fresh Plain Account starts with only this certificate. A saved gateway or
+        // storage policy change can already have made that route unavailable at the next startup.
+        const afterRestart = projectHomeSignInEnvAfterRestart(env, homeGovernancePolicy.authentication);
         if (afterRestart && !resolveMtlsHomeAdmission({
             env: afterRestart,
             homeAuthenticationPolicy: homeGovernancePolicy.authentication,
@@ -179,12 +245,21 @@ export async function finalizeMtlsAuthenticationInTx(
         if (!eligibility.ok) abort(eligibility.error);
         const newMapping = await resolveNewMtlsMappingAdmissionInTx(tx, env, settings, params.identity.profile, mapping);
         if (newMapping === "inherited") abort("not-eligible");
+        if (!directory && !params.provisionPlain) {
+            if (invitation && params.claim && !await readActiveTeamInvitationAdmissionReferenceInTx(tx, invitation)) abort("invalid-code");
+            throw new MtlsFinalizationAbort("keyed-authentication-required", invitation ? true : undefined);
+        }
         if (newMapping === "first_link") await recordFirstMtlsMappingInTx(tx, settings);
         accountId = randomUUID();
         await provisionFreshAccountInTx(tx, {
             insertSemantics: { kind: "must_create", accountId },
             publicKey: null,
             encryptionMode: eligibility.encryptionMode,
+            ...(directory ? {
+                directoryPreparation: directory.preparation,
+                requireSameServiceHomeEntry: true,
+                ...(directory.termsAcceptance ? { termsAcceptance: directory.termsAcceptance } : {}),
+            } : {}),
             ...(invitation ? { teamInvitationTeamId: invitation.teamId } : {}),
             identityConnection: {
                 connectInTx: async (identityTx) => await linkIdentityInTx(identityTx, {
@@ -213,7 +288,6 @@ export async function finalizeMtlsAuthenticationInTx(
 
     let pendingSeat = false;
     if (invitation) {
-        if (!team || team.admissionMode !== "invite_only") abort("not-eligible");
         if (existingAccount) {
             if (!await readActiveTeamInvitationAdmissionReferenceInTx(tx, invitation)) abort("not-eligible");
         } else {
@@ -221,12 +295,12 @@ export async function finalizeMtlsAuthenticationInTx(
                 ...invitation,
                 accountId,
             });
-            if (admitted.teamId !== team.id) abort("not-eligible");
+            if (admitted.teamId !== invitation.teamId) abort("not-eligible");
             pendingSeat = admitted.outcome === "seat_pending";
         }
     }
 
-    const kind = params.credentialKind ?? "account";
+    const kind = directory ? "account_directory" : params.credentialKind ?? "account";
     const token = await auth.createTokenInTx(tx, accountId, undefined, { signIn: "new", signInMethod: "mtls",
         kind,
         authority: AUTH_TOKEN_KIND_AUTHORITIES[kind],
@@ -234,15 +308,8 @@ export async function finalizeMtlsAuthenticationInTx(
     });
 
     let teamInvitationContinuation: TeamInvitationPostAuthContinuationV1 | undefined;
-    if (params.claim && invitation && existingAccount) {
-        const claimed = await claimTeamInvitationPostAuthContinuationInTx(tx, {
-            reference: params.claim.key,
-            expectedValue: params.claim.value,
-            accountId,
-            invitation,
-        });
-        if (!claimed) abort("invalid-code");
-        teamInvitationContinuation = claimed.continuation;
+    if (params.claim && invitation && (existingAccount || pendingSeat)) {
+        teamInvitationContinuation = await retainMtlsTeamInvitationInTx(tx, params.claim, invitation, accountId);
     } else if (params.claim && !await consumeAcquiredMtlsAuthenticationClaimInTx(tx, params.claim)) {
         abort("invalid-code");
     }

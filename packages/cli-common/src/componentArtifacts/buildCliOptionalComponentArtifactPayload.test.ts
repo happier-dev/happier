@@ -134,7 +134,7 @@ it('produces an independently resolvable target-specific memory runtime, preserv
     .toBe(await realpath(join(transformers, 'dist/transformers.node.mjs')));
   expect(await readFile(join(transformers, 'dist/transformers.node.mjs'), 'utf8')).toContain('pipeline');
   expect(await readFile(join(transformers, 'LICENSE'), 'utf8')).toBe('transformers license');
-  expect((await readdir(join(transformers, 'dist'))).sort()).toEqual(['index.js.map', 'runtime.cjs', 'runtime.json', 'transformers.node.mjs']);
+  expect((await readdir(join(transformers, 'dist'))).sort()).toEqual(['runtime.cjs', 'runtime.json', 'transformers.node.mjs']);
   const onnx = join(transformers, 'node_modules/onnxruntime-node');
   expect(await readdir(join(onnx, 'bin/napi-v3'))).toEqual(['darwin']);
   expect(await readdir(join(onnx, 'bin/napi-v3/darwin'))).toEqual(['arm64']);

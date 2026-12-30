@@ -241,6 +241,9 @@ function resolveLocalDevelopmentDiagnosticSourceRoot(
     target: ActivationTarget,
     source: PluginActivationSource<PluginDaemonModuleNamespace>,
 ): string | undefined {
+    if (source.sourceAuthority?.kind === 'development') {
+        return source.sourceAuthority.canonicalRoot;
+    }
     if (
         source.kind !== 'file_backed'
         || source.useDevelopmentEntry !== true
@@ -804,6 +807,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
                 const context: BackgroundServiceContext = Object.freeze({
                         plugin: seed.plugin,
                         contribution: seed.contribution,
+                        ...(requesterWorkAttributionV1 ? { requesterAccount: { accountId: requesterWorkAttributionV1.accountId } } : {}),
                         ...(materialization ? { materialization } : {}),
                         surface: 'background' as const,
                         invokedAtMs: lifetime.invokedAtMs,
@@ -815,6 +819,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
                                 get deployedAppPort() { return telemetry.deployedAppPort; },
                                 readAssignments: telemetry.readAssignments,
                                 subscribeAssignmentsChanged: telemetry.subscribeAssignmentsChanged,
+                                ...(telemetry.readPublicPageFile ? { readPublicPageFile: telemetry.readPublicPageFile } : {}),
                                 ...(telemetry.databaseBindings ? { databaseBindings: telemetry.databaseBindings } : {}),
                                 reportReceiverStartupFailure: telemetry.reportReceiverStartupFailure,
                                 exposeEndpoint: telemetry.exposeEndpoint,
@@ -1167,7 +1172,6 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
         mergeMapEntries(envAllowedNamesByPluginId, registry.envAllowedNamesByPluginId);
         mergeMapEntries(filesystemReadAllowedPathsByPluginId, registry.filesystemReadAllowedPathsByPluginId);
         mergeMapEntries(runtimeCapabilitiesByPluginId, registry.runtimeCapabilitiesByPluginId);
-        mergeMapEntries(eventDeclarationsByPluginId, registry.eventDeclarationsByPluginId);
         actions.push(...registry.actions);
         for (const pluginId of Object.keys(registry.pluginDiagnosticsByPluginId)) {
             mergeDiagnosticsFromRegistry(registry, pluginId);

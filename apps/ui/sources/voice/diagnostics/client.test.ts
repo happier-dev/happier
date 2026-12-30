@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred, createHydratedPlainMachineFixture } from '@/dev/testkit';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -6,6 +6,8 @@ import { createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixture
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { VoiceSpeechDiagnosticsConfigureRequestV1Schema, VoiceSpeechDiagnosticsSettingsV1Schema, VoiceSpeechDiagnosticsStatusResponseV1Schema,
   resolveVoiceSpeechDiagnosticsStoragePolicy } from '@happier-dev/protocol/voice/diagnostics';
+
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
 vi.mock('socket.io-client', async (importOriginal) => (
   await import('@/dev/testkit/harness/serverAccountConnectionHarness')
@@ -62,6 +64,46 @@ describe('voice diagnostics client', () => {
       'diagnostics-machine:daemon.voiceDiagnostics.configure',
       'diagnostics-machine:daemon.voiceDiagnostics.deleteAll',
     ]);
+  });
+
+  it('saves the chosen artifact from transfer metadata and reports when it has expired', async () => {
+    const { invokeVoiceSettingsOperation } = await import('@/voice/settings/voiceSettingsOperationInvoker');
+    const downloadId = 'abcdef12-dead-4eef-beef-0123456789ab';
+    const artifactId = 'abcdef12-dead-beef';
+    const click = vi.fn();
+    const anchor = { click, remove: vi.fn(), style: {}, download: '' };
+    vi.stubGlobal('document', { createElement: () => anchor });
+    const blob = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:diagnostic');
+    onTestFinished(() => { blob.mockRestore(); vi.unstubAllGlobals(); });
+    invoke = async method => {
+      if (method.endsWith('.init')) return {
+        success: true, downloadId, chunkSizeBytes: 3, sizeBytes: 3, name: 'selected-diagnostic.wav',
+      };
+      if (method.endsWith('.chunk')) return { success: true, contentBase64: 'AQID', isLast: true };
+      if (method.endsWith('.finalize')) return { success: true };
+      throw new Error(`unexpected ${method}`);
+    };
+    const exportArtifact = () => invokeVoiceSettingsOperation('diagnostics_export', 'conversation', {
+      input: { kind: 'diagnostics_export', artifactId },
+      isCurrent: () => true,
+      readSettings: async () => storage.getState().settings,
+      mutateSettings: async () => { throw new Error('unexpected Settings mutation'); },
+    });
+
+    await expect(exportArtifact()).resolves.toMatchObject({ status: 'completed' });
+    expect(anchor.download).toBe('selected-diagnostic.wav');
+    expect(click).toHaveBeenCalledOnce();
+    expect(new Uint8Array(await (blob.mock.calls[0]![0] as Blob).arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
+    expect(requests.map(({ method }) => method.split(':')[1])).toEqual([
+      'daemon.voiceDiagnostics.artifact.download.init',
+      'daemon.voiceDiagnostics.artifact.download.chunk',
+      'daemon.voiceDiagnostics.artifact.download.finalize',
+    ]);
+    requests.length = 0;
+    invoke = async () => ({ success: false, error: 'transfer_not_found', errorCode: 'transfer_not_found' });
+    await expect(exportArtifact()).resolves.toEqual({ status: 'unavailable', reason: 'diagnostics_artifact_not_found' });
+    expect(requests.map(({ method }) => method.split(':')[1])).toEqual(['daemon.voiceDiagnostics.artifact.download.init']);
+    expect(click).toHaveBeenCalledOnce();
   });
 
   it('starts artifact export only with explicit confirmation intent and the selected artifact id', async () => {

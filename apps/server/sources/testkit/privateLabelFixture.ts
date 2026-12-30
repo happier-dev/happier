@@ -7,9 +7,9 @@ import {
     type PrivateLabelStoredV1,
 } from "@happier-dev/protocol/crypto/privateLabelV1";
 import {
-    prepareSavedSecretResourceRecipientEnvelopesV1,
     sealSavedSecretResourceRecipientEnvelopesV1,
 } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
+import { prepareLegacySavedSecretResourceRecipientEnvelopesFixtureV1 } from "@happier-dev/protocol/testing/savedSecretResourceRecipientEnvelopeFixture";
 import tweetnacl from "tweetnacl";
 
 import {
@@ -64,7 +64,7 @@ export async function prepareE2eePrivateLabelForAccount(
         ownerAccountId: accountId,
         ...audience,
     }, "classical"), { readOnly: true });
-    return sealE2eeFixtureLabel(binding, value, async dataKey => prepareSavedSecretResourceRecipientEnvelopesV1({
+    return sealE2eeFixtureLabel(binding, value, async dataKey => prepareLegacySavedSecretResourceRecipientEnvelopesFixtureV1({
         recipients,
         resourceDataKey: dataKey,
         randomBytes: tweetnacl.randomBytes,

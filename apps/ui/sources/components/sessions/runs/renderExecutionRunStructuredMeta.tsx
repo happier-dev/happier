@@ -88,6 +88,7 @@ export function renderExecutionRunStructuredMeta(params: Readonly<{
             <PlanOutputMessageCard
                 payload={parsed.data}
                 sessionId={params.sessionId}
+                serverId={params.serverId}
                 canSendMessages={params.interaction.canSendMessages === true}
                 presentation={presentation}
                 after={params.after}

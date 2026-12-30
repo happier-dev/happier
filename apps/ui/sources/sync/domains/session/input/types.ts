@@ -16,7 +16,7 @@ import type { SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/
 import type { PendingActivationAuthorizationV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import type { PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import type {
-    PendingRequestedActionV1} from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+    PendingMessageRequestedActionV1} from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type {
     ParticipantRecipientV1} from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import type {
@@ -130,7 +130,7 @@ export type SubmitSessionUserMessageOptions = Readonly<{
     homeKeepsMessage?: true;
     forceImmediate?: boolean;
     /** Action explicitly selected for an already-durable row. */
-    requestedAction?: PendingRequestedActionV1;
+    requestedAction?: PendingMessageRequestedActionV1;
     profileId?: string | null;
     localId?: string | null;
     existingDurablePendingMessage?: boolean;
@@ -138,6 +138,8 @@ export type SubmitSessionUserMessageOptions = Readonly<{
     resumeTargetOverride?: SessionSubmitWakeTargetOverride | null;
     permissionOverride?: PermissionModeOverrideForSpawn | null;
     serverId?: string | null;
+    /** Exact local picture sources for an immediate ordinary Home Action. */
+    homePictureSubmission?: import('@/sync/api/homeSessionInputPictures').HomeSessionPictureSubmission;
     /** Exact route credential lifetime; authoritative for every asynchronous admission effect. */
     accountLifetime?: ServerAccountScopeLifetime;
     /** Original in-process Action custody; never persisted with pending input. */
@@ -224,7 +226,7 @@ export interface SessionSubmitPort {
             recipient?: ParticipantRecipientV1;
             hostAdmissionOrigin?: SessionMessageHostAdmissionOrigin;
             onLocalPendingProjectionCreated?: (event: DirectMessageLocalPendingProjection) => void;
-            requestedAction: PendingRequestedActionV1;
+            requestedAction: PendingMessageRequestedActionV1;
             /** `false`: the sender starts Sessions themselves, so Home asks for no start either. */
             resumeWhenAvailable?: boolean;
             /** Activation intent for the Action transport if it holds input in Home, from the sender's own setting. */
@@ -280,7 +282,7 @@ export interface SessionSubmitPort {
     updatePendingRequestedAction?(
         sessionId: string,
         localId: string,
-        requestedAction: PendingRequestedActionV1,
+        requestedAction: PendingMessageRequestedActionV1,
         options?: Readonly<{
             resumeWhenAvailable?: boolean;
             serverId?: string | null;
@@ -299,5 +301,5 @@ export interface SessionSubmitPort {
      * uses it only to prevent an incompatible remote target from taking the
      * active-socket direct fallback.
      */
-    isSessionTargetRemoteToActiveServer(sessionId: string): boolean;
+    isSessionTargetRemoteToActiveServer(sessionId: string, serverId?: string | null): boolean;
 }

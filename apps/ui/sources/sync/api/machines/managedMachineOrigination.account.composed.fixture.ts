@@ -38,6 +38,7 @@ import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/action
 import { PluginError, isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
 import type { ManagedMachineAcquisitionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { testAccountActionCustody } from '../../../../../cli/src/rpc/handlers/externalAction.testkit';
 
 const packaged = vi.hoisted(() => ({ artifacts: [] as unknown[], declarations: [] as unknown[],
     files: new Map<number, Uint8Array>(), reads: 0 }));
@@ -489,8 +490,8 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                 return response;
             }
             if (path === '/v4/connect/qualified/accounts') return Response.json({ service: selected.service, accounts: (connections === 'original' ? [{ ref: selected }]
-                : [{ ref: { ...selected, accountId: 'other-organization' }, organizationId: 'org-b' },
-                    ...(connections === 'reconnected' ? [{ ref: replacement, organizationId: 'org-a' }] : [])]).map(({ ref, ...identity }) => ({
+                : [{ ref: { ...selected, accountId: 'other-organization' }, organizationId: 'team_other' },
+                    ...(connections === 'reconnected' ? [{ ref: replacement, organizationId: 'team_one' }] : [])]).map(({ ref, ...identity }) => ({
                 ref, status: 'connected', authenticationModeId: 'token', configurationReady: true,
                 configurationRevision: 'selected-config', revisionSemantics: 'revisioned',
                 credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', scopes: [],
@@ -778,7 +779,7 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                     const installationId = receiver.machine.installationId;
                     if (!installationId) throw new Error('Receiver installation unavailable');
                     const privateKey = receiver.installationPrivateKey;
-                    const result = await executeExternalAction({ actionId: 'action.invoke', envelope: context.envelope,
+                    const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'action.invoke', envelope: context.envelope,
                         principal: { accountId, authentication: { kind: 'account', tokenEpoch: 0 }, authority: 'present_user' },
                         currentMachineId: machineId, currentInstallationId: installationId,
                         currentAccountId: accountId, currentServerId: serverId, currentServerHttpBaseUrl: serverUrl,
@@ -1209,12 +1210,11 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                         submittedNativeEffect: { requestId: 'prior-delete', intentRevision: 2, intent: 'delete' } });
                 }
                 if (reconnectedDelete) {
-                    // Stands in for a provider that writes its organization into the resource, with the removal already asked for.
                     // A Preset's native facts are in its sealed content, never on the Home's row.
                     const sealed = plainPreset ? admittedPresetContent!.content as { v: { nativeResult: { resource: NonNullable<ManagedMachineFullV1['resource']> } } } : undefined;
                     const resource = sealed?.v.nativeResult.resource ?? managed!.resource;
                     if (!resource || typeof resource.value !== 'object' || resource.value === null) throw new Error('Missing native resource');
-                    const native = { resource: { ...resource, value: { ...resource.value, organizationId: 'org-a' } },
+                    const native = { resource,
                         nativeOperationRef: { contributionRef: resource.contributionRef, schemaVersion: resource.schemaVersion,
                             value: { kind: 'delete', resource: resource.value, phase: 'delete', snapshotIds: [] } } };
                     if (sealed) admittedPresetContent = { ...admittedPresetContent!, content: { ...sealed, v: { ...sealed.v,

@@ -88,7 +88,11 @@ export const TriageSourceKindDescriptorV1ProtocolSchema = defineProtocolObject({
     pluralDisplayName: TriageTextV1ProtocolSchema.optional(),
     pluralDisplayNameKey: TriageTextV1ProtocolSchema.optional(),
     task: defineProtocolLiteral(true).optional(),
+    /** The source Edit Action accepts expectedVersion from its exact Get. */
+    versionedEdits: defineProtocolLiteral(true).optional(),
     taskCapabilities: TriageTaskCapabilitiesV1Schema.optional(),
+    /** The source answers `summaryOnly` on an exact read. Omission: it is asked for the whole entry. */
+    summaryRead: defineProtocolLiteral(true).optional(),
     /**
      * The detail tabs this kind supports (r0.42). Absent: the source keeps its
      * whole detail body, mounted without a `panel`, exactly as before.

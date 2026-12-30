@@ -1,4 +1,4 @@
-import { formatStepNotes } from '@happier-dev/protocol/sessions/media/imageMarksV1';
+import { formatFlattenedStepNotes } from '@/components/ui/media/annotation/imageMarkDisclosure';
 
 import { readAgentInputImageNumbers } from '../agentInput/agentInputContracts';
 import type { AttachmentDraft } from './attachmentDraftModel';
@@ -22,7 +22,7 @@ export function appendPictureStepNotes(
       drafts.map(projectAttachmentDraftToAgentInputRowItem),
     );
     const number = numbers.get(draft.id);
-    const steps = formatStepNotes(draft.edit.document,
+    const steps = formatFlattenedStepNotes(draft.edit.document,
       number === undefined ? {} : { label: `Numbered marks on [Image #${number}]` });
     if (steps) blocks.push(steps);
   }

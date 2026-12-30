@@ -14,6 +14,8 @@ const MIME_BY_EXTENSION: Readonly<Record<string, string>> = Object.freeze({
   '.webp': 'image/webp',
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
+  '.wasm': 'application/wasm',
+  '.zst': 'application/zstd',
 });
 
 export function resolveHostedWebAssetContentTypeV1(path: string): string | null {

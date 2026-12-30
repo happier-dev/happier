@@ -1,4 +1,5 @@
 import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
+import { AgentExternalSessionTranscriptRawRecordSchema } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionUnsupportedTranscriptItem, projectPiV3SessionEntry } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { record, type AuggieSession } from './source.js';
 
@@ -78,11 +79,20 @@ export function projectAuggieTranscript(session: AuggieSession, signal: AbortSig
           if (!cwd && Array.isArray(folders) && record(folders[0])) {
             const folder: unknown = folders[0].repository_root ?? folders[0].folder_root; if (typeof folder === 'string') cwd = folder;
           }
-        } else if (side === 'response' && ((node.type === 5 && record(node.tool_use)
-          && typeof node.tool_use.tool_use_id === 'string' && typeof node.tool_use.tool_name === 'string')
-          || (node.type === 8 && record(node.thinking)) || (node.type === 9 && record(node.billing_metadata))
+        } else if (side === 'response' && node.type === 5 && record(node.tool_use)
+          && typeof node.tool_use.tool_use_id === 'string' && typeof node.tool_use.tool_name === 'string') {
+          const tool = node.tool_use;
+          let input: unknown = {};
+          if (typeof tool.input_json === 'string') {
+            try { input = JSON.parse(tool.input_json); } catch { unsupported(id, at); continue; }
+          }
+          const raw = AgentExternalSessionTranscriptRawRecordSchema.safeParse({ role: 'agent', content: { type: 'acp', agentId: 'auggie',
+            data: { type: 'tool-call', callId: tool.tool_use_id, name: tool.tool_name, input } } });
+          if (raw.success) items.push({ id, localId: id, createdAtMs: at, messageRole: 'event', raw: raw.data });
+          else unsupported(id, at);
+        } else if (side === 'response' && ((node.type === 8 && record(node.thinking)) || (node.type === 9 && record(node.billing_metadata))
           || (node.type === 10 && record(node.token_usage)))) {
-          // Tool input, thinking, model/usage and finalization are not body text.
+          // Thinking, model/usage and finalization are not body text.
         } else if (side === 'request' && node.type === 10) unsupported(id, at);
         else unsupported(id, at);
       }
@@ -142,11 +152,12 @@ export function extractAuggieMetadata(session: AuggieSession, signal: AbortSigna
           if (!cwd && Array.isArray(folders) && record(folders[0])) {
             const folder: unknown = folders[0].repository_root ?? folders[0].folder_root; if (typeof folder === 'string') cwd = folder;
           }
-        } else if (side === 'response' && ((node.type === 5 && record(node.tool_use)
-          && typeof node.tool_use.tool_use_id === 'string' && typeof node.tool_use.tool_name === 'string')
-          || (node.type === 8 && record(node.thinking)) || (node.type === 9 && record(node.billing_metadata))
+        } else if (side === 'response' && node.type === 5 && record(node.tool_use)
+          && typeof node.tool_use.tool_use_id === 'string' && typeof node.tool_use.tool_name === 'string') {
+          messageCount += 1;
+        } else if (side === 'response' && ((node.type === 8 && record(node.thinking)) || (node.type === 9 && record(node.billing_metadata))
           || (node.type === 10 && record(node.token_usage)))) {
-          // Tool input, thinking, model/usage and finalization are not body text.
+          // Thinking, model/usage and finalization are not body text.
         } else if (side === 'request' && node.type === 10) addUnsupported();
         else addUnsupported();
       }

@@ -29,3 +29,20 @@ export function renderConversationPairingDeepLink(input: Readonly<{
     return null;
   }
 }
+
+/** The same Telegram pairing token can start a private chat or be offered to a group. */
+export function readTelegramPairingLink(value: string | null) {
+  if (value === null) return null;
+  try {
+    const url = new URL(value);
+    const botUsername = url.pathname.slice(1);
+    const token = url.searchParams.get('start');
+    if (url.origin !== 'https://t.me' || !/^[A-Za-z0-9_]{5,32}$/u.test(botUsername)
+      || token === null || token !== normalizeConversationPairingToken(token)) return null;
+    url.searchParams.delete('start');
+    url.searchParams.set('startgroup', token);
+    return { botUsername, groupLinkUrl: url.href, groupCommand: `/start@${botUsername} ${token}` };
+  } catch {
+    return null;
+  }
+}

@@ -18,7 +18,7 @@ export type EditorialFeaturePageProps = {
  * the lazy `r11-editorial` island.
  */
 export function EditorialFeaturePage({ slug, data }: EditorialFeaturePageProps) {
-    const F = (FEATURES as AnyRec)[slug] || { sky: 'daybreak' };
+    const F = (FEATURES as AnyRec)[slug] || data.feature || { sky: 'daybreak' };
     const html = renderEditorialHtml(slug, data);
 
     return (

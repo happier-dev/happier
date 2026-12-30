@@ -2,6 +2,7 @@ import type { OwnerRemainderPort } from '@/daemon/processes/endOwnerRemainder';
 import type { TrackedSession } from '@/daemon/types';
 import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { resolveTrackedSessionExitSettlementEvidence } from '@/daemon/sessions/resolveTrackedSessionExitSettlementEvidence';
+import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { probeAdoptableSessionHolder, stopDetachedLocalSessionHolder, type SessionHeldAgentV1 } from '@/subprocess/supervision/sessionHolder';
 import { logger } from '@/ui/logger';
 
@@ -49,8 +50,6 @@ export type SessionTargetRelayRecovery =
 
 export type SparedHeldAgentTransaction = Readonly<{
     held: SessionHeldAgentV1;
-    /** The turn the Agent is still answering: the respawned runner completes it. */
-    turnId: string | null;
     handOff(): void;
     abandon(): Promise<void>;
 }>;
@@ -91,8 +90,10 @@ export function createSparedHeldAgentCustody(input: Readonly<{
     }>;
 }>) {
     type Spared = Pick<TrackedSession, 'trackingKey' | 'pid' | 'sessionRunnerPid' | 'happySessionId' | 'activeTurnId'>
-        & Readonly<{ held: SessionHeldAgentV1; placedOwner: TrackedSession | null }>;
+        & { held: SessionHeldAgentV1 | Promise<void> | null; placedOwner: TrackedSession | null };
     const spared = new Map<string, Spared>();
+    const adoptable = (entry: Spared | undefined): SessionHeldAgentV1 | null =>
+        entry?.held && !(entry.held instanceof Promise) ? entry.held : null;
     /** Relays served again for runners this daemon reattached, by tracked Session: released when that runner exits. */
     const restoredRelays = new Map<TrackedSession, () => void>();
     const releaseRelay = (tracked: TrackedSession): boolean => {
@@ -113,12 +114,25 @@ export function createSparedHeldAgentCustody(input: Readonly<{
     const end = async (sessionId: string): Promise<void> => {
         const turn = spared.get(sessionId);
         if (!turn) return;
-        spared.delete(sessionId);
-        if (turn.placedOwner) await input.target?.end(turn.placedOwner, turn.held);
-        else await stopDetachedLocalSessionHolder(turn.held);
-        const result = await input.ownerRemainder.end({ kind: 'session', sessionId });
-        logger.infoFile('[DAEMON RUN] Ended the held Agent of a crashed runner that is not respawned', { sessionId, status: result.status, target: Boolean(turn.placedOwner) });
-        if (turn.activeTurnId) await input.endTurn(turn);
+        const held = turn.held;
+        if (held instanceof Promise) return await held;
+        // Give-up withdraws adoption immediately. The turn stays here until its journal accepts it.
+        turn.held = Promise.resolve().then(async () => {
+            if (held) {
+                if (turn.placedOwner) await input.target?.end(turn.placedOwner, held);
+                else await stopDetachedLocalSessionHolder(held);
+                const result = await input.ownerRemainder.end({ kind: 'session', sessionId });
+                logger.infoFile('[DAEMON RUN] Ended the held Agent of a crashed runner that is not respawned',
+                    { sessionId, status: result.status, target: Boolean(turn.placedOwner) });
+            }
+            if (turn.activeTurnId) await input.endTurn(turn);
+            spared.delete(sessionId);
+        }).catch(error => {
+            // Terminal settlement can re-enter with the same turn after the refusal.
+            turn.held = null;
+            throw error;
+        });
+        await turn.held;
     };
     return Object.freeze({
         isHeldAgentAlive,
@@ -147,18 +161,22 @@ export function createSparedHeldAgentCustody(input: Readonly<{
             // A crashed runner's restored relay ends with it; a respawn places the Session anew.
             releaseRelay(tracked);
             const sessionId = tracked.happySessionId?.trim();
+            if (!sessionId) return null;
+            const previous = spared.get(sessionId);
+            const previouslyHeld = adoptable(previous);
+            if (previous && !previouslyHeld) return null;
             const own = tracked.heldAgentsV1?.find(agent => agent.role === 'primary');
             // A replacement that ends before it was accepted never owned the Agent: the respawn
             // cycle still does, and its next replacement takes the same Agent over.
-            const pending = own || !sessionId ? undefined : spared.get(sessionId);
-            const held = own ?? pending?.held;
+            const pending = own ? undefined : previous;
+            const held = own ?? previouslyHeld;
             const placed = sessionAgentRunsInManagedTarget(tracked);
-            if (!held || !sessionId || modelAddressEndsWithRunner(tracked)) return null;
+            if (!held || modelAddressEndsWithRunner(tracked)) return null;
             const canRecover = placed
                 ? await isHeldAgentAlive(tracked, held)
                 : await probe(held, { acceptExitedTail: true });
-            if (!canRecover) return null;
-            if (pending) return Object.freeze({ held, turnId: pending.activeTurnId ?? null, handOff: () => undefined, abandon: async () => undefined });
+            if (!canRecover || spared.get(sessionId) !== previous || adoptable(previous) !== previouslyHeld) return null;
+            if (pending) return Object.freeze({ held, handOff: () => undefined, abandon: async () => undefined });
             const evidence = resolveTrackedSessionExitSettlementEvidence(tracked);
             spared.set(sessionId, { trackingKey: tracked.trackingKey, pid: evidence.pid, sessionRunnerPid: evidence.sessionRunnerPid,
                 happySessionId: sessionId, activeTurnId: evidence.activeTurnId, held, placedOwner: placed ? tracked : null });
@@ -166,7 +184,6 @@ export function createSparedHeldAgentCustody(input: Readonly<{
             let settled = false;
             return Object.freeze({
                 held,
-                turnId: evidence.activeTurnId ?? null,
                 handOff: () => { settled = true; },
                 abandon: async () => {
                     if (settled) return;
@@ -183,12 +200,13 @@ export function createSparedHeldAgentCustody(input: Readonly<{
          */
         handOver(sessionId: string, runner: TrackedSession | null): SessionTrackingKey | null {
             const entry = spared.get(sessionId);
-            if (!entry) return null;
+            const agent = adoptable(entry);
+            if (!entry || !agent) return null;
             if (!runner) return entry.trackingKey;
             spared.delete(sessionId);
             if (runner.heldAgentsV1?.length) return entry.trackingKey;
             // The previous placement's relay ended with its runner.
-            const { relaySocketPath: _relaySocketPath, ...held } = entry.held;
+            const { relaySocketPath: _relaySocketPath, ...held } = agent;
             runner.heldAgentsV1 = [held];
             input.persistHeldAgents?.(runner);
             return entry.trackingKey;
@@ -214,7 +232,14 @@ export function createSparedHeldAgentCustody(input: Readonly<{
             logger.infoFile('[DAEMON RUN] Ended the target-held Agent of a reattached runner that left without it', { sessionId: tracked.happySessionId });
         },
         /** Whether a crashed runner's Agent waits for this Session's next runner, with its turn. */
-        isKept: (sessionId: string): boolean => spared.has(sessionId),
+        isKept: (sessionId: string): boolean => adoptable(spared.get(sessionId)) !== null,
+        readAdoptableHeldAgent(sessionId: string): SpawnSessionOptions['adoptSessionHolder'] {
+            const entry = spared.get(sessionId);
+            const held = adoptable(entry);
+            if (!held) return undefined;
+            return { socketPath: held.socketPath, holderPid: held.holderPid, agentPid: held.agentPid,
+                ...(entry?.activeTurnId ? { turnId: entry.activeTurnId } : {}) };
+        },
         end,
     });
 }

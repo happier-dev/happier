@@ -1,11 +1,17 @@
+import { WorkflowTurnPurposeV1Schema } from './workflowTurnPurposeV1.js';
 import { SerializedUsageCostUsdSchema } from '../usage/usageMoney.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { WorkflowRunSummariesRequestV1 } from './actionsV1.js';
+import type { WorkflowRunReadingsRequestV1 } from './workflowRunReadingsV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { WORKFLOW_ACTION_APPROVAL_SIGNING_KIND_BYTE } from '../crypto/accountScopedCipherEnvelope.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { AgentPermissionIntentV1Schema } from '../runtime/permissionIntentV1.js';
+import { SessionInputEnqueueResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
+import { WorkflowInvocationRecordIdSchema } from './workflowIdsV1.js';
 import { deriveWorkflowReplacementId } from './workflowInvocationIdentityV1.js';
 
 export const WorkflowRunObservationReservationResponseV1Schema = lazyZodSchema(() => z.strictObject({
@@ -25,6 +31,8 @@ export const WorkflowPaidWorkMonthV1Schema = lazyZodSchema(() => z.strictObject(
 }));
 
 export const WORKFLOW_RUN_STORAGE_HTTP_PATH = '/v3/automations/runs/workflow-storage';
+/** A worker carrying a pressed Run names it before Home considers the held assignment. This is a routing hint. */
+export const PRESSED_WORKFLOW_RUN_HEADER_V1 = 'x-happier-pressed-workflow-run';
 
 /** A host-owned sibling of the execution root, outside the authored member slots. */
 export const WORKFLOW_ADMISSION_REVIEW_SLOT_V1 = Object.freeze({
@@ -105,6 +113,7 @@ export function isWorkflowRunExecutorStorageOperationV1(operation: unknown): boo
     case 'wait':
     case 'list':
     case 'summaries':
+    case 'readings':
     case 'delivery.pull':
     case 'delivery.ack':
     case 'origin-input.withdrawn':
@@ -125,6 +134,30 @@ export function isWorkflowRunExecutorStorageOperationV1(operation: unknown): boo
       return true;
   }
 }
+export const WorkflowRunHomeOriginInputV1Schema = lazyZodSchema(() => z.strictObject({
+  invocationRecordId: WorkflowInvocationRecordIdSchema,
+  text: z.string().check(z.minLength(1)),
+  permissionMode: z.optional(asProtocolZod(AgentPermissionIntentV1Schema)),
+  turnPurpose: z.optional(WorkflowTurnPurposeV1Schema),
+}));
+export type WorkflowRunHomeOriginInputV1 = z.infer<typeof WorkflowRunHomeOriginInputV1Schema>;
+
+export const WorkflowRunHomeOriginCancelV1Schema = lazyZodSchema(() => z.strictObject({
+  invocationRecordId: WorkflowInvocationRecordIdSchema,
+  sessionId: z.string().check(z.minLength(1)),
+}));
+export type WorkflowRunHomeOriginCancelV1 = z.infer<typeof WorkflowRunHomeOriginCancelV1Schema>;
+
+export const WorkflowRunHomeOriginResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('machine') }),
+  z.strictObject({ kind: z.literal('home'), sessionId: z.string().check(z.minLength(1)) }),
+  z.strictObject({ kind: z.literal('cancel'), sessionId: z.string().check(z.minLength(1)),
+    result: z.enum(['withdrawn', 'unconfirmed']) }),
+  z.strictObject({ kind: z.literal('refused'), code: z.string().check(z.minLength(1)) }),
+  z.strictObject({ kind: z.literal('input'), sessionId: z.string().check(z.minLength(1)), result: SessionInputEnqueueResultV1Schema }),
+]));
+export type WorkflowRunHomeOriginResponseV1 = z.infer<typeof WorkflowRunHomeOriginResponseV1Schema>;
+
 /** Storage operations sent by workflow owners and workers. */
 export type WorkflowRunStorageOperation = Readonly<Record<string, unknown> & {
   operation:
@@ -132,12 +165,12 @@ export type WorkflowRunStorageOperation = Readonly<Record<string, unknown> & {
     | 'admit' | 'accepted-snapshot.resolve' | 'initialize' | 'get' | 'wait' | 'pause' | 'resume' | 'cancel' | 'delete' | 'read_state.set' | 'list' | 'recovery.list'
     | 'observation.reserve' | 'invocations.list' | 'invocations.admit' | 'invocations.record_admission' | 'invocations.read_admission' | 'invocations.get' | 'invocations.current' | 'invocations.fact'
     | 'invocations.publish_draft' | 'invocations.complete_review' | 'transition' | 'invocations.recover'
-    | 'delivery.pull' | 'delivery.ack' | 'origin-input.withdrawn' | 'run-key.census' | 'run-key.commit';
+    | 'delivery.pull' | 'delivery.ack' | 'origin-input.withdrawn' | 'origin-input.home' | 'run-key.census' | 'run-key.commit';
 }> | Readonly<Record<string, unknown> & {
   operation: 'summaries';
   request: WorkflowRunSummariesRequestV1;
   pageByteLimit: number;
-}> | Readonly<Record<string, unknown> & {
+}> | Readonly<Record<string, unknown> & WorkflowRunReadingsRequestV1> | Readonly<Record<string, unknown> & {
   runId: string;
   parentAttempt: number;
 } & (

@@ -95,7 +95,9 @@ export async function startRemoteHostSetupTask(input: TaskAdmission & Readonly<{
     if (!lifetime || !areServerAccountScopesEqual(lifetime.scope, input.scope)) {
         return { status: 'unavailable', reason: 'action_account_scope_changed' };
     }
-    const spec = buildRemoteHostBootstrapSystemTaskSpec(input);
+    const spec = buildRemoteHostBootstrapSystemTaskSpec({
+        ...input, ...(input.runner.mode === 'tauri' ? { expectedAccountId: input.scope.accountId } : {}),
+    });
     const started = await startAdmittedRemoteHostSystemTask(input, spec);
     observeRemoteHostSystemTaskCompletion({ runner: input.runner, taskId: started.taskId, lifetime,
         onRetire: () => { void input.runner.cancel(started.taskId).catch(() => undefined); }, onSuccess: completion => {
@@ -136,9 +138,10 @@ export async function connectRemoteHostFromDevice(input: TaskAdmission & Readonl
         return { status: 'connected' };
     }
     if (input.runner.mode !== 'tauri') return { status: 'unavailable', reason: 'remote_host_connection_unavailable' };
-    return startAdmittedRemoteHostSystemTask(input, buildSshTunnelEnsureSystemTaskSpec(buildSshTunnelEnsureRequestFromRemoteHostConfig({
-        ...input, serverId: input.serverId,
-    })));
+    const request = buildSshTunnelEnsureRequestFromRemoteHostConfig(input);
+    return startAdmittedRemoteHostSystemTask(
+        input, buildSshTunnelEnsureSystemTaskSpec(request, input.config.identityPrivateKey),
+    );
 }
 
 /** This target is transient task input, never a durable catalog or Action observation. */

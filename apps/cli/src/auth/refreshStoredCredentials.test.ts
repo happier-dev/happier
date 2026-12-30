@@ -122,7 +122,7 @@ describe('stored CLI refresh credential', () => {
     const refreshCredential = 'hpr1.signin.first';
     await writeCredentialsLegacy({ token: old, secret: new Uint8Array(32).fill(5) });
     const bootstrapBearers: (string | null)[] = [];
-    vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+    vi.stubGlobal('fetch', async (...args: ConstructorParameters<typeof Request>) => {
       const request = new Request(...args);
       const authorization = request.headers.get('authorization');
       switch (new URL(request.url).pathname) {

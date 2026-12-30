@@ -1,5 +1,5 @@
 import type { CodeLinesViewProps } from '@/components/ui/code/view/CodeLinesView';
-import type { CodeLine } from '@/components/ui/code/model/codeLineTypes';
+import type { CodeLine, CodeLineCommentTarget } from '@/components/ui/code/model/codeLineTypes';
 import type { ReactNode } from 'react';
 import type { FindController } from '@happier-dev/plugin-ui/presentation';
 import type { ReviewUnit } from '@happier-dev/protocol/scm/comparisonOccurrences';
@@ -88,6 +88,8 @@ export type DiffViewerBaseProps = Readonly<{
     presentationStyleOverride?: 'unified' | 'split';
     scrollToLineId?: string;
     scrollToLineRequestId?: CodeLinesViewProps['scrollToLineRequestId'];
+    scrollToLineAlignment?: CodeLinesViewProps['scrollToLineAlignment'];
+    onRememberReadingAnchor?: CodeLinesViewProps['onRememberReadingAnchor'];
     onScrollToLine?: CodeLinesViewProps['onScrollToLine'];
     externalScrollView?: CodeLinesViewProps['externalScrollView'];
     highlightLineId?: string;
@@ -109,10 +111,10 @@ export type DiffViewerBaseProps = Readonly<{
     interactionMode?: CodeLinesViewProps['interactionMode'];
     rangeSelectionActive?: CodeLinesViewProps['rangeSelectionActive'];
     onPressLine?: CodeLinesViewProps['onPressLine'];
-    onPressLineRange?: CodeLinesViewProps['onPressLineRange'];
+    onPressLineRange?: (lines: readonly CodeLine[], side?: CodeLineCommentTarget['diffSide']) => void;
     pressLineWhenNotSelectable?: CodeLinesViewProps['pressLineWhenNotSelectable'];
     onPressAddComment?: CodeLinesViewProps['onPressAddComment'];
-    isCommentActive?: CodeLinesViewProps['isCommentActive'];
+    isCommentActive?: (line: CodeLine, side?: 'before' | 'after') => boolean;
     renderAfterLine?: CodeLinesViewProps['renderAfterLine'];
     /** The code view's leading lane (Blame on the new side); removed lines get an empty cell. */
     renderLeadingLane?: CodeLinesViewProps['renderLeadingLane'];
@@ -148,6 +150,7 @@ export type TextDiffViewerProps = DiffViewerBaseProps & Readonly<{
     oldText: string;
     newText: string;
     contextLines?: number;
+    precomputedLines?: readonly CodeLine[];
     /**
      * `prose`: R5, the reading face for instructions people read (two labelled sides, proportional type,
      * soft bands, no hunk headers). `code` (default) is the code diff.
@@ -162,9 +165,10 @@ export type TextDiffViewerProps = DiffViewerBaseProps & Readonly<{
      * `inBody`: the words stand in a Markdown body in place of its paragraph, so they read at that body's scale.
      * `by`: one person's version (`newText`) read against the base (`oldText`): their name beside only the lines they
      * changed, with only their changed words marked (an update review's author and recipient rows).
+     * `before`: the row shows the wording that was replaced, so lines that only gained words stay out.
      */
     prose?: Readonly<{ oldLabel?: ReactNode; newLabel?: ReactNode; kept?: 'old' | 'new' | null; inline?: boolean; words?: boolean; inBody?: boolean;
-        by?: string }>;
+        by?: string; before?: boolean }>;
 }>;
 
 export type DiffViewerProps = UnifiedDiffViewerProps | TextDiffViewerProps;

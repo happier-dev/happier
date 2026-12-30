@@ -3,6 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { homeConnectionDescriptorFixture } from '@/dev/testkit/fixtures/homeConnectionFixtures';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createDesktopHostInternals, desktopHttpFrame } from '@/dev/testkit/harness/desktopHttpHost';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+
+// Keep the interactive modal renderer outside this native HTTP boundary test.
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
 const origin = 'https://managed.example.test:8443';
 const endpoint = `${origin}/home`;
@@ -15,8 +20,13 @@ const policy = JSON.stringify({
 function installDesktop(organizationPolicyJson = policy, http?: (url: string, method: unknown) => ArrayBuffer,
     browserWindow?: object, prepareError?: string) {
     let currentHandle = 'native-lease';
+    const secureStorage = createDesktopSecureStorageBoundary();
     const host = createDesktopHostInternals(({ command, args }) => {
         switch (command) {
+            case 'desktop_secure_storage_read':
+            case 'desktop_secure_storage_write':
+            case 'desktop_secure_storage_remove':
+                return secureStorage.invoke(command, args);
             case 'desktop_home_certificate_prepare':
                 if (prepareError) throw prepareError;
                 return { handle: currentHandle, port: 49152, host: true };
@@ -195,6 +205,10 @@ describe('Tauri managed Home certificate transport', () => {
                 loginWithCredentials,
                 returnTo: '/',
             })).resolves.toEqual({ kind: 'certificate_failed', reason: 'restore_required' });
+            expect(host.calls.filter(call => call.command === 'desktop_http_fetch'
+                && (call.args.clientConfig as { url: string }).url === `${endpoint}/v1/auth/mtls`).map(call => call.args.clientConfig)).toEqual([
+                expect.objectContaining({ method: 'POST', certificateLease: 'native-lease', maxRedirections: 0 }),
+            ]);
             expect(loginWithCredentials).not.toHaveBeenCalled();
             expect(host.calls.some(call => call.command === 'plugin:opener|open_url')).toBe(false);
         } finally {
@@ -213,4 +227,57 @@ describe('Tauri installed-policy admission', () => {
         });
         expect(host.calls).toEqual([]);
     });
+});
+
+it('answers remote setup over the selected Home transport and leaves a local setup on direct HTTP', async () => {
+    const browser = await installBrowserRuntimeForTests({ url: 'https://tauri.localhost' });
+    const managed = JSON.parse(policy);
+    const host = installDesktop(JSON.stringify({ ...managed, home: { ...managed.home, locked: false } }), (url, method) => {
+        const status = method === 'GET';
+        expect(new URL(url).pathname).toBe(status ? '/home/v1/auth/request/status' : '/home/v1/auth/response');
+        return desktopHttpFrame({ status: 200, statusText: 'OK', url,
+            headers: [['content-type', 'application/json']], streamed: false },
+        JSON.stringify(status ? { status: 'pending', supportsV2: false } : { success: true }));
+    }, browser.window);
+    const { Platform } = await import('react-native');
+    const platform = Object.getOwnPropertyDescriptor(Platform, 'OS');
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+    const { resetRuntimeFetch, setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+    const direct = vi.fn(async (input: unknown, init?: RequestInit) => {
+        const url = String(input);
+        const status = url.startsWith('http://127.0.0.1:49153/') ? 200 : 403;
+        return Response.json(init?.method === 'POST' ? { success: true } : { status: 'pending', supportsV2: false }, { status });
+    });
+    setRuntimeFetch(direct);
+    try {
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+        const { respondToTokenOnlyAuthRequestPrompt } = await import('@/components/systemTasks/approveSystemTaskAuthRequestPrompt');
+        const local = 'http://127.0.0.1:49153';
+        const accountId = 'account-setup';
+        const profile = await upsertServerProfile({ serverUrl: endpoint, source: 'manual' });
+        const credentials = { token: createAccountTokenForTests(accountId) };
+        expect(await TokenStorage.setCredentialsForServerUrl(endpoint, { serverId: profile.id }, credentials)).toBe(true);
+        expect(await TokenStorage.setCredentialsForServerUrl(local, {}, credentials)).toBe(true);
+        const localProfile = await upsertServerProfile({ serverUrl: local, source: 'manual' });
+        const approve = (relayUrl: string, serverId?: string) => respondToTokenOnlyAuthRequestPrompt({
+            approval: { expectedRelayUrl: relayUrl, expectedAccountId: accountId, serverId },
+            prompt: { relayUrl, publicKey: 'fixture-key', response: 'fixture-response', cliProvenance: 'managed', cliCommand: null },
+            confirmUnmanagedCli: vi.fn(),
+            respond: vi.fn(),
+        });
+        await expect(approve(local)).resolves.toEqual({ approved: true });
+        await expect(approve(local, localProfile.id)).resolves.toEqual({ approved: true });
+        await expect(approve(endpoint, profile.id)).resolves.toEqual({ approved: true });
+        expect(direct.mock.calls.map(([url]) => new URL(String(url)).origin)).toEqual([local, local, local, local]);
+        expect(host.calls.filter(call => call.command === 'desktop_http_fetch').map(call => call.args.clientConfig))
+            .toEqual([
+                expect.objectContaining({ method: 'GET', certificateLease: 'native-lease' }),
+                expect.objectContaining({ url: `${endpoint}/v1/auth/response`, certificateLease: 'native-lease' }),
+            ]);
+    } finally {
+        resetRuntimeFetch();
+        if (platform) Object.defineProperty(Platform, 'OS', platform);
+        browser.restore();
+    }
 });

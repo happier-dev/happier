@@ -1,6 +1,24 @@
 import { expect, it } from 'vitest';
+import { resolveEffectiveInputFields, seedInputByFieldHints } from '@happier-dev/protocol/inputs/inputFieldRuntime';
+import { normalizePluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { MachineRecipeV1Schema, resolveMachineRecipeStepInputsV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { BACKUP_RECEIVER_RECIPE } from './backupReceiver.js';
+
+it('asks every input as its own field, never as a JSON object, and starts from the usual login and service', () => {
+  const recipe = MachineRecipeV1Schema.parse({ id: 'backup-receiver', ...BACKUP_RECEIVER_RECIPE });
+  const inputHints = normalizePluginActionInputHintsV2(recipe.inputHints, recipe.inputSchema);
+  const seeded = seedInputByFieldHints({ inputHints }, {});
+  expect(seeded).toEqual({ username: 'happier-backup', sshServiceUnit: 'ssh.service' });
+  const fields = resolveEffectiveInputFields({ inputHints }, seeded);
+  expect(fields.map(field => field.path)).toEqual(['endpoint.host', 'endpoint.port', 'chrootPath', 'repositoryPath', 'senderPublicKey',
+    'connection.host', 'connection.address', 'administrator.username', 'administrator.host', 'administrator.address',
+    'username', 'sshServiceUnit', 'previousSenderPublicKey']);
+  expect(fields.every(field => field.widget !== 'json')).toBe(true);
+  // The address is optional as a whole; one half of it asks for the other.
+  expect(fields.filter(field => field.path.startsWith('endpoint.') && field.required)).toEqual([]);
+  expect(resolveEffectiveInputFields({ inputHints }, { endpoint: { host: '100.64.0.12' } })
+    .find(field => field.path === 'endpoint.port')?.required).toBe(true);
+});
 
 it('requires effective receiver restrictions on apply and preserves only administrator policy on removal', () => {
   const recipe = MachineRecipeV1Schema.parse({ id: 'backup-receiver', ...BACKUP_RECEIVER_RECIPE });

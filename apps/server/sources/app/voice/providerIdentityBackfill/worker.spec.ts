@@ -29,7 +29,7 @@ describe("Voice provider identity upgrade reporting", () => {
     });
 
     it("stays quiet on a startup with nothing to backfill", async () => {
-        runVoiceProviderIdentityBackfillMock.mockResolvedValueOnce({ conversationsProcessed: 0, leasesProcessed: 0 });
+        runVoiceProviderIdentityBackfillMock.mockResolvedValueOnce({ conversationsProcessed: 0 });
         await startVoiceProviderIdentityBackfillWorker().done;
         expect(warn).not.toHaveBeenCalled();
         expect(log).not.toHaveBeenCalled();
@@ -44,9 +44,7 @@ describe("startVoiceProviderIdentityBackfillWorker", () => {
                 stopReason: "zero",
                 batches: 1,
                 conversationsProcessed: 25,
-                leasesProcessed: 0,
                 remainingConversations: 0,
-                remainingLeases: 0,
             });
 
         const worker = startVoiceProviderIdentityBackfillWorker();

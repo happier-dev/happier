@@ -48,14 +48,14 @@ describe('UI execution-run preflight through real capability observation', () =>
         expect({ preflight, stop }).toMatchObject({ preflight: expected, stop: expected });
     });
     it.each([
-        undefined,
-        { version: 2, available: false, features: { detachedScope: true, startAndWait: true } },
-        { version: 2, available: true, features: { detachedScope: 'true', startAndWait: true } },
-    ])('refuses missing, disabled or malformed describe support', async protocol => {
+        [undefined, 'execution_run_protocol_unsupported'],
+        [{ version: 2, available: false, features: { detachedScope: true, startAndWait: true } }, 'execution_run_not_allowed'],
+        [{ version: 2, available: true, features: { detachedScope: 'true', startAndWait: true } }, 'execution_run_protocol_unsupported'],
+    ])('classifies describe availability %j as %s', async (protocol, errorCode) => {
         rpc.mockResolvedValue({ protocolVersion: 1,
             capabilities: [{ id: 'tool.executionRuns', kind: 'tool', protocol }], checklists: {} });
         expect(await createUiExecutionRunActionDeps().executionRunCheckProtocolV2?.(null, requirement,
-            { targetMachineId: 'machine-1' })).toMatchObject({ ok: false, errorCode: 'execution_run_protocol_unsupported' });
+            { targetMachineId: 'machine-1' })).toMatchObject({ ok: false, errorCode });
         expect(await detectDetachedExecutionRunSupport({ machineId: 'machine-1' }))
             .toBe('unsupported');
     });

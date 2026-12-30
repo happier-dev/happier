@@ -25,7 +25,9 @@ export function PosthogAssigneeProperty({ input, assignment, reading, held, sett
     const currentChoice = current === undefined || current === null ? undefined : choices.find(choice =>
         choice.assignee.type === current.type && choice.assignee.id === current.id);
     const currentId = currentChoice === undefined ? null : `${currentChoice.assignee.type}:${currentChoice.assignee.id}`;
-    const shown = current === null ? text('plugins.posthog.ui.assignment.unassigned', 'Unassigned') : currentChoice?.name;
+    const shown = assignment?.kind !== 'ready' ? undefined : current === null
+        ? text('plugins.posthog.ui.assignment.unassigned', 'Unassigned')
+        : currentChoice?.name ?? text('plugins.posthog.ui.assignment.currentUnavailable', 'Current assignee is unavailable');
     const commit = async (id: string | null) => {
         const choice = choices.find(candidate => `${candidate.assignee.type}:${candidate.assignee.id}` === id);
         const target = PosthogIssueAssignInputV1Schema.safeParse({ v: 1, ...request, assignee: id === null ? null : choice?.assignee });
@@ -49,10 +51,8 @@ export function PosthogAssigneeProperty({ input, assignment, reading, held, sett
         {reading ? <LoadingState layout="line" title={text('plugins.posthog.ui.assignment.loading', 'Loading people…')} />
             : assignment?.kind === 'ready' && choices.length === 0
                 ? <Text variant="meta" tone="secondary" value={text('plugins.posthog.ui.assignment.empty', 'No one to assign in {project}', { project: input.observation.snapshot.scopeLabel ?? 'PostHog' })} />
-                : assignment?.kind !== 'ready' || shown === undefined
-                ? <ErrorState layout="line" title={assignment?.kind === 'ready'
-                    ? text('plugins.posthog.ui.assignment.currentUnavailable', 'Current assignee is unavailable')
-                    : text('plugins.posthog.ui.assignment.failed', 'Could not load assignable people')}
+                : assignment?.kind !== 'ready'
+                ? <ErrorState layout="line" title={text('plugins.posthog.ui.assignment.failed', 'Could not load assignable people')}
                     action={<Button variant="plain" size="small" title={text('plugins.posthog.ui.assignment.retry', 'Retry')} onPress={onRefresh} />} />
                 : null}
         {reading || assignment?.kind !== 'unavailable' ? null : <TriageSourceReadFailureDetails failures={[assignment.failure]} />}

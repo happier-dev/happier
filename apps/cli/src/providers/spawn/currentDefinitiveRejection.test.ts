@@ -9,6 +9,7 @@ import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunL
 import { resolveAgentSpawnPurposeDeclarations } from '@/daemon/connectedServices/requestAuth/agentPurposeDeclarations';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { inspectSessionContinuation } from '@/session/agentTransition/sessionContinuationInspection';
+import { createSessionTransportResolverFixture } from '@/testkit/backends/sessionFixtures';
 import { commitActiveConnectedAccountCatalog, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
   resetActiveAccountSettingsSnapshotForTests,
   setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -52,8 +53,9 @@ describe('resolveCurrentProviderSpawnDefinitiveRejection', () => {
           request: { v: 1, sourceSessionId: 'source-session', selection: { v: 1, agentId: fixture.agentId } },
           // Network transport is the boundary; catalog publication, identity,
           // metadata reader and definitive Provider inspection remain real.
-          deps: { resolveSessionTransportContext: async () => ({ ok: true, sessionId: 'source-session',
-            rawSession, accountEncryptionCurrentness, ctx: null, mode: 'plain' }) },
+          deps: { resolveSessionTransportContext: createSessionTransportResolverFixture(async () => ({
+            ok: true, sessionId: 'source-session', rawSession, accountEncryptionCurrentness, ctx: null, mode: 'plain',
+          })) },
         })).resolves.toEqual({ type: 'available', protocolVersion: 1, sameSessionTransition: true });
         await expect(resolveCurrentProviderSpawnDefinitiveRejection({ ...target, selection: {} }))
           .resolves.toEqual({ ok: true, ref: null });

@@ -29,5 +29,6 @@ export * from './communityIndexReadV1.js';
 export * from './communityStoreListingLinkV1.js';
 export * from './registryAssetPackV1.js';
 export * from './registryWorkflowPublicationV1.js';
+export * from './registryWorkflowSetupV1.js';
 export * from './registryCopyLineageV1.js';
 export { StoreAdoptResultV1Schema, materializeStoreItemCopyV1, recordStoreCommunityUseV1, type StoreAdoptKindV1 } from './registryStoreCopyV1.js';

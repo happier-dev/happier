@@ -89,6 +89,26 @@ describe('Git repository worktree status enrichment', () => {
         });
     });
 
+    it.each(['facts', undefined] as const)('excludes the current linked checkout from alternatives in a nested directory (%s)', async (detail) => {
+        const repoRoot = await initRepoWithCommit('git-snapshot-nested-worktree-');
+        const workspace = await makeTempDir('git-snapshot-nested-worktrees-');
+        cleanups.push(() => rm(repoRoot, { recursive: true, force: true }), () => rm(workspace, { recursive: true, force: true }));
+        const current = join(workspace, 'current');
+        const alternate = join(workspace, 'alternate');
+        await runGit(repoRoot, ['worktree', 'add', '-b', 'current', current]);
+        await runGit(repoRoot, ['worktree', 'add', '-b', 'alternate', alternate]);
+        const cwd = join(current, 'nested');
+        await mkdir(cwd);
+
+        const detection = await runWithRealGitScmRuntime(() => detectGitRepo({ cwd }));
+        const result = await readSnapshot({ context: { cwd, detection, projectKey: `test:${cwd}` }, request: { detail } });
+        expect(result).toMatchObject({ success: true });
+        expect(result.snapshot?.repo.worktrees.find(worktree => worktree.isCurrent)?.branch).toBe('current');
+        expect(result.snapshot?.repo.worktrees
+            .filter(worktree => !worktree.isCurrent && !worktree.isMain)
+            .map(worktree => worktree.branch)).toEqual(['alternate']);
+    });
+
     it.each([false, true])('reads one-file snapshot metadata without repeated Git processes (linked worktree: %s)', async (linked) => {
         const repoRoot = await initRepoWithCommit('git-snapshot-process-count-');
         cleanups.push(() => rm(repoRoot, { recursive: true, force: true }));
@@ -295,6 +315,23 @@ describe('Git repository worktree status enrichment', () => {
         const response = await runWithRealGitScmRuntime(() => runWithGitScmCommandRunner(command, () => getGitSnapshot({ context: buildContext(repoRoot) })));
         expect(response.snapshot?.entries.find((entry) => entry.path === 'new.txt')?.stats.pendingAdded).toBe(1);
         expect(command.mock.calls.filter(([input]) => input.args[0] === 'ls-files')).toHaveLength(0);
+    });
+
+    it.each(['full', 'facts'] as const)('names the configured remote and branch of an upstream whose text is ambiguous (%s)', async (detail) => {
+        const repoRoot = await initRepoWithCommit('git-snap-slash-remote-');
+        cleanups.push(() => rm(repoRoot, { recursive: true, force: true }));
+        const head = await runGit(repoRoot, ['rev-parse', 'HEAD']);
+        for (const remote of ['team', 'team/upstream']) {
+            await runGit(repoRoot, ['config', `remote.${remote}.url`, 'https://example.test/repo.git']);
+            await runGit(repoRoot, ['config', `remote.${remote}.fetch`, `+refs/heads/*:refs/remotes/${remote}/*`]);
+        }
+        await runGit(repoRoot, ['update-ref', 'refs/remotes/team/upstream/feature/x', head]);
+        for (const [remote, branch] of [['team/upstream', 'feature/x'], ['team', 'upstream/feature/x']] as const) {
+            await runGit(repoRoot, ['config', 'branch.main.remote', remote]);
+            await runGit(repoRoot, ['config', 'branch.main.merge', `refs/heads/${branch}`]);
+            const response = await readSnapshot({ context: buildContext(repoRoot), ...(detail === 'facts' ? { request: { detail } } : {}) });
+            expect(response.snapshot?.branch).toMatchObject({ upstream: 'team/upstream/feature/x', upstreamTarget: { remote, branch } });
+        }
     });
 
     it('keeps included-only diffs empty for untracked files and reads both areas in an unborn repository', async () => {

@@ -34,6 +34,7 @@ export type BrowserSidecarInteractions = Readonly<{
 
 type LiveView = {
     view: View;
+    handle: BrowserSidecarCdpPageHandle;
     state: BrowserInteractionStateV1;
     frames: Map<string, string | undefined>;
     chooserNodeId?: number;
@@ -184,8 +185,7 @@ export function createBrowserSidecarInteractions(input: Readonly<{
                     ? { ...item, state: params.state as typeof item.state, receivedBytes: params.receivedBytes as number, totalBytes: params.totalBytes as number } : item) });
                 continue;
             }
-            const handle = input.resolvePageHandle(live.view);
-            if (!handle || event.sessionId !== handle.sessionId) continue;
+            if (event.sessionId !== live.handle.sessionId) continue;
             if (event.method === 'Page.fileChooserOpened' && typeof params.backendNodeId === 'number') {
                 live.chooserNodeId = params.backendNodeId;
                 update(live, { ...live.state, fileChooser: { chooserId: randomUUID(), multiple: params.mode === 'selectMultiple' } });
@@ -230,37 +230,49 @@ export function createBrowserSidecarInteractions(input: Readonly<{
             }
             return;
         }
-        if (views.has(viewKey)) return;
-        const live: LiveView = { view: { browserSessionId: event.browserSessionId, viewId: event.viewId },
-            state: { dialog: null, fileChooser: null, downloads: [],
-                ...(!dispatchBrowserCommand || (downloadSetupUnavailable && views.size > 0)
-                    ? { unavailable: { download: 'runtime_unavailable' as const } } : {}) },
-            frames: new Map(), uploads: new Set() };
-        views.set(viewKey, live);
-        if (views.size === 1) {
-            downloadSetupUnavailable = false;
-            unsubscribeEvents = input.transport.subscribeCdpEvents?.(receive);
-            if (dispatchBrowserCommand) track(setDownloadBehavior(true).catch(() => {
-                downloadSetupUnavailable = true;
-                for (const current of views.values()) markUnavailable(current, 'download');
-            }));
+        const view = { browserSessionId: event.browserSessionId, viewId: event.viewId };
+        const handle = input.resolvePageHandle(view);
+        if (!handle) return;
+        const previous = views.get(viewKey);
+        if (previous?.handle.targetId === handle.targetId && previous.handle.sessionId === handle.sessionId) return;
+
+        const state: BrowserInteractionStateV1 = { dialog: null, fileChooser: null, downloads: previous?.state.downloads ?? [],
+            ...(!dispatchBrowserCommand || (downloadSetupUnavailable && views.size > 0)
+                ? { unavailable: { download: 'runtime_unavailable' } } : {}) };
+        const live: LiveView = previous ?? { view, handle, state, frames: new Map(), uploads: new Set() };
+        if (previous) {
+            live.handle = handle;
+            live.frames.clear();
+            live.chooserNodeId = undefined;
+            update(live, state);
+        } else {
+            views.set(viewKey, live);
+            if (views.size === 1) {
+                downloadSetupUnavailable = false;
+                unsubscribeEvents = input.transport.subscribeCdpEvents?.(receive);
+                if (dispatchBrowserCommand) track(setDownloadBehavior(true).catch(() => {
+                    downloadSetupUnavailable = true;
+                    for (const current of views.values()) markUnavailable(current, 'download');
+                }));
+            }
         }
         if (!input.transport.subscribeCdpEvents) {
             markUnavailable(live, 'download'); markUnavailable(live, 'fileChooser');
         }
-        const handle = input.resolvePageHandle(live.view);
-        if (handle) {
-            if (dispatchBrowserCommand) {
-                track(input.transport.dispatchPageCommand({ ...handle, method: 'Page.setInterceptFileChooserDialog', params: { enabled: true } })
-                    .catch(() => markUnavailable(live, 'fileChooser')));
-                track(input.transport.dispatchPageCommand({ ...handle, method: 'Page.getFrameTree' })
-                    .then((tree) => { if (views.get(viewKey) === live) addFrameTree(live, record(tree).frameTree); })
-                    .catch(() => markUnavailable(live, 'download')));
-            } else {
-                // Personal tabs need event delivery while retaining Chrome's native chooser.
-                track(input.transport.dispatchPageCommand({ ...handle, ...input.initializationScope, method: 'Page.enable' })
-                    .catch(() => markUnavailable(live, 'fileChooser')));
-            }
+        const isCurrent = () => views.get(viewKey) === live && live.handle === handle;
+        const markCurrentUnavailable = (capability: 'download' | 'fileChooser') => {
+            if (isCurrent()) markUnavailable(live, capability);
+        };
+        if (dispatchBrowserCommand) {
+            track(input.transport.dispatchPageCommand({ ...handle, method: 'Page.setInterceptFileChooserDialog', params: { enabled: true } })
+                .catch(() => markCurrentUnavailable('fileChooser')));
+            track(input.transport.dispatchPageCommand({ ...handle, method: 'Page.getFrameTree' })
+                .then((tree) => { if (isCurrent()) addFrameTree(live, record(tree).frameTree); })
+                .catch(() => markCurrentUnavailable('download')));
+        } else {
+            // Personal tabs need event delivery while retaining Chrome's native chooser.
+            track(input.transport.dispatchPageCommand({ ...handle, ...input.initializationScope, method: 'Page.enable' })
+                .catch(() => markCurrentUnavailable('fileChooser')));
         }
     });
 

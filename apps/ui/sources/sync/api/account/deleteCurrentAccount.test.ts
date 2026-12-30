@@ -47,7 +47,7 @@ describe('deleteCurrentAccount', () => {
     serverFetch.mockResolvedValueOnce(new Response(JSON.stringify({ status: 'pending' }), { status: 200 }));
     await expect(deleteCurrentAccount({ token: 'signed' })).rejects.toThrow('account_delete_invalid_response');
   });
-  it.each(['account_erasure_transition_cleanup_pending', 'account_erasure_upload_pending'])('preserves %s as a typed refusal without reporting deletion', async code => {
+  it.each(['account_erasure_upload_pending'])('preserves %s as a typed refusal without reporting deletion', async code => {
     serverFetch.mockResolvedValue(new Response(JSON.stringify({ error: code }), { status: 409 }));
     await expect(deleteCurrentAccount({ token: 'signed' })).rejects.toMatchObject({
       code,

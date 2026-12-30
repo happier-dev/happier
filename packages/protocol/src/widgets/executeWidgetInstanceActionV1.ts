@@ -1,3 +1,4 @@
+import { readArtifactWriteAccessRefusalV1 } from '../artifacts/artifactAccessV1.js';
 import { ActionExecuteFailureSchema, type ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../actions/executor/types.js';
 import {
@@ -6,22 +7,24 @@ import {
   readWidgetActionSurfaceV1,
   type WidgetInstanceActionIdV1, type WidgetSurfaceMutationV1, type WidgetActionSurfacePortV1, type WidgetProjectAreaV1, type WidgetSurfaceReadV1, type WidgetCatalogSourceEntryV1,
 } from './actionsV1.js';
-import { WidgetInstanceRefV1Schema, WidgetSurfaceRefV1Schema, setWidgetInputBindingsV1, type WidgetSurfaceRefV1, type WidgetInstanceRefV1, type WidgetInstanceV1 } from './widgetInstanceV1.js';
+import { WidgetInstanceRefV1Schema, WidgetSurfaceRefV1Schema, setWidgetInputBindingsV1, type WidgetSurfaceRefV1, type WidgetInstanceRefV1, type WidgetInstanceV1, type WidgetInputBindingsV1 } from './widgetInstanceV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { SessionBoardErrorCodeSchema } from '../sessions/board/errors.js';
 import { createHomeWidgetActionPortV1 } from './homeWidgetActionPortV1.js';
 import { createWorkBoardWidgetActionPortV1 } from './workBoardWidgetActionPortV1.js';
 import { createSessionBoardWidgetActionPortV1 } from './sessionBoardWidgetActionPortV1.js';
 import { admitWidgetActionSurfaceV1, readWidgetActionAccountScopeAdmissionV1, readWidgetActionSurfaceAdmissionV1 } from './widgetActionScopeV1.js';
-import { resolveWidgetSizeChoicesV1, normalizeWidgetSizeForSurfaceV1, supportsWidgetGroupsV1, type WidgetSizeV1 } from './widgetPresentationV1.js';
+import { resolveWidgetSizeChoicesV1, normalizeWidgetSizeForSurfaceV1, type WidgetSizeV1 } from './widgetPresentationV1.js';
 import { isWidgetTargetHostableV1 } from './widgetInputAdmissionV1.js';
 import { readBuiltinWidgetDescriptorV1 } from './builtinWidgetDescriptorV1.js';
 import { buildWidgetSurfaceArtifactIdV1, WidgetAreaMutationErrorV1 } from './widgetSurfaceArtifactV1.js';
 import { findWidgetLayoutItemV1, findWidgetLayoutParentV1, WidgetLayoutMutationErrorV1 } from './widgetLayoutItemV1.js';
 import { admitWidgetCatalogueOffersV1, isPublicProfileWidgetSurfaceV1, projectWidgetPublicProfileDescriptorV1 } from './widgetPublicProfileAdmissionV1.js';
+import { resolveWidgetGroupWidthFitV1 } from './widgetPresentationV1.js';
 import { createWidgetAreaReadFailureV1, projectWidgetAreaReadExceptionV1 } from './widgetAreaReadFailureV1.js';
 import { isUsageWidgetFollowSurfaceV1 } from './usageWidgetPresetsV1.js';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '../rpc/errors.js';
+import { prepareWidgetDefinitionPublicationV1 } from './widgetDefinitionPublicationV1.js';
 
 const failure = (errorCode: string): Extract<ActionExecuteResult, { ok: false }> => ({ ok: false, errorCode, error: errorCode });
 export const readWidgetActionSurfacePortV1 = (deps: Pick<ActionExecutorDeps, 'widgetSurfaceActions' | 'homeHubArtifacts' | 'workBoardArtifacts' | 'sessionBoardAction'>, surface: WidgetSurfaceRefV1): WidgetActionSurfacePortV1 | undefined => deps.widgetSurfaceActions?.[surface.owner.kind]
@@ -162,7 +165,7 @@ export function isWidgetAdmissionUndecidableHereV1(refusal: Extract<ActionExecut
 
 /** A refused owner write is known not to have committed; all other failures stay unknown. */
 const knownRefusal = (code: string) => SessionBoardErrorCodeSchema.safeParse(code).success
-  || code === 'widget_shared_input_forbidden' || code === 'artifact_access_forbidden'
+  || code === 'widget_shared_input_forbidden' || readArtifactWriteAccessRefusalV1(code) !== undefined
   || code === 'widget_private_connection_selection' || code === 'widget_shared_resource_input_literal'
   || code === 'widget_group_width_no_fit' || code === 'widget_group_not_found' || code === 'widget_group_nesting_forbidden'
   || /^(widget_(instance_(changed|already_exists|not_found)|placement_(changed|ambiguous|required|unsupported)|index_placement_unsupported|size_unsupported|edit_denied|view_not_found)|widgets_move_conflict|invalid_widget_shared_content|account_target_mismatch|server_target_mismatch)$/.test(code);
@@ -237,17 +240,23 @@ async function transferWidget(
     const captured = WidgetMoveCaptureV1Schema.safeParse(captureValue);
     if (!captured.success) return refused('widget_source_capture_unavailable');
     if (!sameStrictJsonValue(captured.data.expectedInstance, instance)) return refused('widget_instance_changed');
+    if (isPublicProfileWidgetSurfaceV1(fromRef.surface) && !isPublicProfileWidgetSurfaceV1(to.surface)
+      && (instance.definition.kind === 'artifact' || instance.definition.kind === 'inline')) {
+      const publication = await prepareWidgetDefinitionPublicationV1(deps, { surface: to.surface, instance }, context);
+      if (!publication.ok) return refused(publication.errorCode);
+      destinationInstance = publication.input.instance;
+    }
     if (!deps.widgetInputs) return refused('widget_inputs_unavailable');
-    const validation = await deps.widgetInputs.resolve({ ref: toRef, instance, context, admission: 'configuration', admittedSurfaceRead: target.data, ...(groupBindings ? { groupBindings } : {}), ...(context.signal ? { signal: context.signal } : {}) });
+    const validation = await deps.widgetInputs.resolve({ ref: toRef, instance: destinationInstance, context, admission: 'configuration', admittedSurfaceRead: target.data, ...(groupBindings ? { groupBindings } : {}), ...(context.signal ? { signal: context.signal } : {}) });
     if (validation.status !== 'ready') return refused(`widget_destination_${validation.status}`);
-    const choices = await readSizeChoices(deps, toRef, instance, context, groupBindings, target.data);
+    const choices = await readSizeChoices(deps, toRef, destinationInstance, context, groupBindings, target.data);
     if (!choices) return refused('widget_type_unavailable');
     context.signal?.throwIfAborted();
     phase = 'destination_add';
     const sourcePresentation = captured.data.expectedPresentation;
     const normalized = normalizeWidgetSizeForSurfaceV1(to.surface.owner.kind, sourcePresentation?.size);
     const size = normalized && choices.sizes.includes(normalized) ? normalized : choices.defaultSize;
-    const added = await destinationPort.apply(to.surface, { kind: 'add', instance,
+    const added = await destinationPort.apply(to.surface, { kind: 'add', instance: destinationInstance,
       position: { index: to.index, ...(to.tabId ? { tabId: to.tabId } : {}), ...(to.area ? { area: to.area } : {}), ...(to.groupId ? { groupId: to.groupId } : {}) }, captureForMove: true,
       presentation: { ...(size ? { size } : {}), ...(sourcePresentation?.frameStyle ? { frameStyle: sourcePresentation.frameStyle } : {}) },
     }, context, context.signal);
@@ -255,7 +264,7 @@ async function transferWidget(
     const payload = added.result && typeof added.result === 'object' ? added.result : {};
     const destinationCapture = WidgetMoveCaptureV1Schema.safeParse(Reflect.get(payload, 'moveCapture'));
     if (!sameStrictJsonValue(Reflect.get(payload, 'ref'), toRef) || !destinationCapture.success
-      || !matchesWidgetWriteAcknowledgement(to.surface, instance, destinationCapture.data.expectedInstance)) return await observe('widget_destination_ack_unknown');
+      || !matchesWidgetWriteAcknowledgement(to.surface, destinationInstance, destinationCapture.data.expectedInstance)) return await observe('widget_destination_ack_unknown');
     destinationInstance = destinationCapture.data.expectedInstance;
     destinationArea = destinationCapture.data.expectedPresentation?.area;
     phase = 'source_remove';
@@ -281,6 +290,7 @@ export async function executeWidgetInstanceActionV1(
   deps: ActionExecutorDeps, actionId: WidgetInstanceActionIdV1, input: unknown, context: ActionExecutorContext,
   admittedSurfaceRead?: WidgetSurfaceReadV1,
   reviewGroupAdd?: true,
+  addGroupBindings?: WidgetInputBindingsV1,
 ): Promise<ActionExecuteResult> {
   const args = WidgetInstanceActionInputSchemasV1[actionId].parse(input);
   const ref = 'ref' in args ? args.ref : undefined;
@@ -331,7 +341,7 @@ export async function executeWidgetInstanceActionV1(
         { serverId: catalog.boundSession.serverId, accountId: surface.accountId, owner: surface.owner, ...(surface.artifactId ? { artifactId: surface.artifactId } : {}) }, context);
       if (!boundScope.ok) return boundScope;
     }
-    const source = await deps.widgetCatalog.list(surface, context, context.signal, catalog.boundSession);
+    const source = await deps.widgetCatalog.list(surface, context, context.signal, catalog.boundSession, admission.read ?? undefined);
     const failed = ActionExecuteFailureSchema.safeParse(source);
     if (failed.success) return failed.data;
     if (!Array.isArray(source)) return failure('invalid_action_output');
@@ -355,12 +365,15 @@ export async function executeWidgetInstanceActionV1(
   if (!port) return failure('unsupported_widget_surface');
   // Admission already read Artifact-backed placements in this execution. No user/policy await
   // intervenes on this path; the writer still obtains fresh access/revision for its CAS below.
-  const read = admission.read ?? await port.read(surface, context, context.signal);
-  const refused = ActionExecuteFailureSchema.safeParse(read);
-  if (refused.success) return refused.data;
-  const parsedRead = WidgetSurfaceReadV1Schema.safeParse(read);
-  if (!parsedRead.success || JSON.stringify(parsedRead.data.surface) !== JSON.stringify(WidgetSurfaceRefV1Schema.parse(surface))) return failure('invalid_action_output');
-  const state = parsedRead.data;
+  let state = admission.read;
+  if (!state) {
+    const read = await port.read(surface, context, context.signal);
+    const refused = ActionExecuteFailureSchema.safeParse(read);
+    if (refused.success) return refused.data;
+    const parsedRead = WidgetSurfaceReadV1Schema.safeParse(read);
+    if (!parsedRead.success || JSON.stringify(parsedRead.data.surface) !== JSON.stringify(WidgetSurfaceRefV1Schema.parse(surface))) return failure('invalid_action_output');
+    state = parsedRead.data;
+  }
   if (actionId === 'widgets.item.list') return { ok: true, result: state };
   const item = ref && state.items ? findWidgetLayoutItemV1(state.items, ref.instanceId) : undefined;
   if (actionId.startsWith('widgets.group.') || item?.kind === 'group') {
@@ -408,12 +421,21 @@ export async function executeWidgetInstanceActionV1(
       if (refusal) return refusal;
     }
     if (groupIntent.kind === 'group_add') {
-      for (const child of groupIntent.group.children) {
+      const { group } = groupIntent;
+      const snapshot = isPublicProfileWidgetSurfaceV1(surface);
+      const children: typeof group.children = [];
+      for (const child of group.children) {
         const childRef = { surface, instanceId: child.instance.id };
-        const admitSize = () => admitWidgetInstanceSizeV1(deps, childRef, child.instance, child.size, context, groupIntent.group.context, state);
+        const admitSize = () => admitWidgetInstanceSizeV1(deps, childRef, child.instance, child.size, context, group.context, state);
         const size = reviewGroupAdd ? await readWidgetPlacementReviewFacts(admitSize) : { ok: true as const, value: await admitSize() };
         if (!size.ok) return size;
         if ('ok' in size.value) return size.value;
+        children.push(snapshot && size.value.size ? { ...child, size: size.value.size } : child);
+      }
+      if (snapshot) {
+        const fit = resolveWidgetGroupWidthFitV1(children).widths.find(choice => choice.width === group.width)!;
+        if (!fit.available) return { ...failure('widget_group_width_no_fit'), details: { blockingChildId: fit.blockingChildId } };
+        groupIntent = { ...groupIntent, group: { ...group, children } };
       }
       if (reviewGroupAdd) return { ok: true, result: null };
     }
@@ -437,12 +459,11 @@ export async function executeWidgetInstanceActionV1(
     case 'widgets.item.add': {
       const add = WidgetInstanceActionInputSchemasV1[actionId].parse(args);
       if (add.area && surface.owner.kind !== 'project') return failure('widget_placement_unsupported');
-      if (add.groupId && !supportsWidgetGroupsV1(surface.owner.kind)) return failure('widget_placement_unsupported');
       // Reject invalid declarations before binding and size admission.
       const native = readBuiltinWidgetDescriptorV1(add.instance.definition);
       if (native && !isWidgetTargetHostableV1(native, surface.owner.kind)) return failure('unsupported_widget_surface');
       if (state.instances.some(entry => entry.instance.id === add.instance.id)) return failure('widget_instance_already_exists');
-      const admitted = await admitWidgetInstanceSizeV1(deps, { surface, instanceId: add.instance.id }, add.instance, add.size, context, undefined, state);
+      const admitted = await admitWidgetInstanceSizeV1(deps, { surface, instanceId: add.instance.id }, add.instance, add.size, context, addGroupBindings, state);
       if ('ok' in admitted) return admitted;
       const { size } = admitted;
       intent = { kind: 'add', instance: add.instance, ...(add.area ? { area: add.area } : {}), ...(size ? { presentation: { size } } : {}), ...(add.toIndex === undefined ? {} : { toIndex: add.toIndex }), ...(add.placement ? { placement: add.placement } : {}), ...(add.groupId ? { groupId: add.groupId } : {}) };
@@ -527,7 +548,7 @@ export async function executeWidgetInstanceActionV1(
   }
   if (intent.kind === 'add') {
     const instanceRef = WidgetInstanceRefV1Schema.parse({ surface, instanceId: intent.instance.id });
-    const refusal = await admitWidgetInstanceConfigurationV1(deps, instanceRef, intent.instance, context, undefined, undefined, state);
+    const refusal = await admitWidgetInstanceConfigurationV1(deps, instanceRef, intent.instance, context, addGroupBindings, undefined, state);
     if (refusal) return refusal;
     let added: ActionExecuteResult;
     try { added = await port.apply(surface, intent, context, context.signal); }

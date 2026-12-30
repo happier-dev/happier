@@ -67,7 +67,10 @@ describe('authorized selected-field usage file bytes', () => {
       expect(content).toContain('Private workstation');
       expect(content).not.toContain('Private session');
       const unselected = buildUsageFileResult({ query, format, fields: ['totals'] }, value, 100);
-      expect(new TextDecoder().decode(decodeBase64(unselected.base64))).not.toContain('Private workstation');
+      const totalsContent = new TextDecoder().decode(decodeBase64(unselected.base64));
+      expect(totalsContent).toContain('incomplete_history');
+      expect(totalsContent).not.toContain('Private workstation');
+      expect(unselected.fields).toEqual(['totals']);
     }
   });
   it('keeps monetary absence and selected basis explicit in every format without unselected labels', () => {

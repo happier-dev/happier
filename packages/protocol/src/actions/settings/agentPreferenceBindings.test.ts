@@ -6,6 +6,7 @@ import { buildQualifiedConnectedAccountLocalSubjectId } from '../../connect/qual
 
 describe('declared Agent Account preference owners', () => {
   it.each([
+    ['permissions.agentStorage', 'newSessionDefaultPersistenceModeByTargetKeyV1', 'direct'],
     ['agents.defaultPermission', 'sessionDefaultPermissionModeByTargetKey', 'default'],
     ['agents.enabled', 'backendEnabledByTargetKey', false],
     ['agents.executableSource', 'backendCliSourcePreferenceByTargetKey', 'managed-first'],

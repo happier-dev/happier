@@ -1,10 +1,12 @@
 /**
  * Atomic file writer
  *
- * Used for replacing durable files so consumers never read partially-written content.
+ * Replaces durable files with fully staged content. Create-only writes use an
+ * exclusive copy when the filesystem does not support hard links.
  */
 
-import { mkdir, rename, unlink, writeFile, chmod, open, stat, lstat, readFile } from 'node:fs/promises';
+import { renameSync } from 'node:fs';
+import { constants, copyFile, mkdir, link, rename, unlink, writeFile, chmod, open, stat, lstat, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -31,8 +33,13 @@ export async function renameWithWindowsRetries(
   for (let attempt = 1; attempt <= WINDOWS_RENAME_MAX_ATTEMPTS; attempt += 1) {
     try {
       if (prepareAttempt) await prepareAttempt();
-      beforeAttempt?.();
-      await rename(sourcePath, destinationPath);
+      if (beforeAttempt) {
+        // Keep the content guard and publication in the same turn as other local writes.
+        beforeAttempt();
+        renameSync(sourcePath, destinationPath);
+      } else {
+        await rename(sourcePath, destinationPath);
+      }
       return;
     } catch (error) {
       if (!isRetryableWindowsRenameError(error) || attempt === WINDOWS_RENAME_MAX_ATTEMPTS) {
@@ -43,18 +50,55 @@ export async function renameWithWindowsRetries(
   }
 }
 
+async function linkOrCopyExclusive(tmpPath: string, path: string, fsync: boolean | undefined): Promise<void> {
+  try {
+    await link(tmpPath, path);
+    return;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    // Linux filesystems can refuse unsupported links with EPERM. On Windows,
+    // libuv maps CreateHardLinkW's ERROR_INVALID_FUNCTION to EISDIR.
+    if (code !== 'ENOTSUP'
+      && !(process.platform === 'linux' && code === 'EPERM')
+      && !(process.platform === 'win32' && code === 'EISDIR')) {
+      throw error;
+    }
+  }
+
+  // copyFile owns cleanup if copying fails after it creates the destination.
+  await copyFile(tmpPath, path, constants.COPYFILE_EXCL);
+  if (!fsync) return;
+
+  // The copy has its own inode, so flushing the staged file did not flush it.
+  try {
+    const copied = await open(path, 'r+');
+    try {
+      await copied.sync();
+    } catch (error) {
+      await copied.close().catch(() => {});
+      throw error;
+    }
+    await copied.close();
+  } catch (error) {
+    await unlink(path).catch(() => {});
+    throw error;
+  }
+}
+
 export async function writeFileAtomically(input: Readonly<{
   path: string;
   writeTemporaryFile: (temporaryPath: string) => Promise<void>;
-  /** Synchronous currentness fence immediately before the final rename. */
+  /** Synchronous currentness fence immediately before publication. */
   beforeCommit?: () => void;
   /** Await caller authority after staging, before the synchronous publication fence. */
   prepareCommit?: () => Promise<void>;
   /** Workspace replacements retain permission bits; durable private stores stay 0600. */
   mode?: 'preserve';
+  /** Publish the staged bytes only if the destination has no directory entry. */
+  createOnly?: true;
   /** Flush staged bytes before the currentness fence and publication. */
   fsync?: boolean;
-}>): Promise<void> {
+}>): Promise<'published' | 'destination_exists'> {
   const path = input.path;
   const dir = dirname(path);
   await mkdir(dir, { recursive: true });
@@ -65,7 +109,7 @@ export async function writeFileAtomically(input: Readonly<{
     const staged = input.fsync ? await open(tmpPath, 'r+') : null;
     try {
       if (input.mode === 'preserve') {
-        const destination = await stat(path).catch((error: unknown) => {
+        const destination = input.createOnly ? null : await stat(path).catch((error: unknown) => {
           if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
           throw error;
         });
@@ -77,8 +121,22 @@ export async function writeFileAtomically(input: Readonly<{
     } finally {
       await staged?.close();
     }
-    await renameWithWindowsRetries(tmpPath, path, input.beforeCommit, input.prepareCommit);
+    if (input.createOnly) {
+      await input.prepareCommit?.();
+      input.beforeCommit?.();
+      try {
+        await linkOrCopyExclusive(tmpPath, path, input.fsync);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') throw error;
+        await unlink(tmpPath).catch(() => {});
+        return 'destination_exists';
+      }
+      await unlink(tmpPath).catch(() => {});
+    } else {
+      await renameWithWindowsRetries(tmpPath, path, input.beforeCommit, input.prepareCommit);
+    }
     if (input.mode !== 'preserve') await bestEffortChmod0600(path);
+    return 'published';
   } catch (error) {
     await unlink(tmpPath).catch(() => {});
     throw error;

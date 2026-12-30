@@ -84,7 +84,7 @@ describe('SelectableMenuResults (React Native Web Pressable)', () => {
             expect(container.querySelector('[data-testid="dropdown-option-ui_session_stop"]')).toBe(stop);
             await act(async () => {
                 stop!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, cancelable: true }));
-                stop!.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, cancelable: true }));
+                stop!.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, cancelable: true, detail: 1 }));
             });
             expect(selected).toEqual([SESSION_ACTION_STOP_ID]);
         } finally {
@@ -215,7 +215,7 @@ describe('SelectableMenuResults (React Native Web Pressable)', () => {
             expect(onPressItem).toHaveBeenCalledWith(expect.objectContaining({ id: 'session.fork' }));
 
             act(() => {
-                option!.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
+                option!.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0, detail: 1 }));
             });
 
             expect(onPressItem).toHaveBeenCalledTimes(1);

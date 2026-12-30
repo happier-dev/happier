@@ -13,7 +13,9 @@ import {
     type HoverPreviewHandlers,
     type HoverPreviewScope,
 } from '@/components/ui/popover/useHoverPreviewPopover';
+import { useWebOpeningFocus } from '@/components/ui/popover/useWebOpeningFocus';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 
 import { AppShellMaterialPlane } from '../appShellMaterialPlane';
 import type { AppShellShownColumn } from './appRailModel';
@@ -75,17 +77,14 @@ export function AppShellPeekProvider(props: Readonly<{
         [columnShown, currentId, enabled],
     );
     const { close, open, triggerHoverProps, mode } = hover;
-    React.useEffect(() => {
-        if (mode === 'closed' || Platform.OS !== 'web' || typeof document === 'undefined') return;
-        const onKeyDown = (event: KeyboardEvent) => {
-            if (event.key !== 'Escape') return;
-            close();
-            focusReturnRef.current?.focus?.();
-            focusReturnRef.current = null;
-        };
-        document.addEventListener('keydown', onKeyDown);
-        return () => document.removeEventListener('keydown', onKeyDown);
-    }, [close, mode]);
+    useEscapeLayer({
+        enabled: mode !== 'closed' && Platform.OS === 'web',
+        priority: ESCAPE_LAYER_PRIORITIES.overlay,
+        passive: true,
+        allowEditableTarget: true,
+        focusReturnRef: mode === 'open' ? focusReturnRef : undefined,
+        onEscape: close,
+    });
     // Navigating closes a peek: the destination's own column (or none) stands there now.
     React.useEffect(() => close(), [close, currentId]);
     const peekKind = mode !== 'closed' ? hover.target : null;
@@ -182,12 +181,9 @@ export function AppShellPeekLayer(props: Readonly<{
     const column = columnKind ? props.resolveColumn(columnKind) : null;
     // Focus moves in once the column it asked for has rendered.
     const focusReady = focus && columnKind === peek?.kind;
-    React.useEffect(() => {
-        if (!focusReady || Platform.OS !== 'web') return;
-        const node = layerRef.current as unknown as HTMLElement | null;
-        const target = node?.querySelector?.<HTMLElement>('button, [href], input, [tabindex]:not([tabindex="-1"])');
-        target?.focus();
-    }, [focusReady, peek?.kind]);
+    useWebOpeningFocus(focus ? peek?.kind ?? null : null, {
+        getContentDomElement: () => focusReady ? layerRef.current as unknown as HTMLElement | null : null,
+    });
     if (!context || !shown || !props.resolveColumn(shown.kind)) return null;
     const leaving = peek === null;
     // Not ready in the open column's place: still invisible there, so the open column keeps the pointer.

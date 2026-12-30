@@ -37,6 +37,7 @@ import {
   runConversationOutwardDeliveryCycle,
 } from './outwardDeliverySupervisor.js';
 import { deleteConversationBindingForInvocation, finalizeConversationConnectionDeletesForInvocation } from './management.js';
+import { deliverConversationAutomationResultForInvocation } from './automationResultDelivery.js';
 import { startConversationForInvocation } from './conversationStart.js';
 import { isChannelStateJsonRecord } from './accountLocalBindingPolicy.js';
 import { resolveConversationDeliveryForInvocation } from './management.js';
@@ -735,6 +736,60 @@ function permissionWaitOutwardObligation(): ConversationOutwardDeliveryObligatio
 }
 
 describe('Channels outward-delivery supervisor', () => {
+  it('only drives computer-owned custody after restarting with retained encrypted deliveries', async () => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await seedProjectionState(state);
+    const store = createConversationOutwardDeliveryCollectionStore({
+      stateCollection: state as never, deliveriesCollection: deliveries as never,
+      signal: new AbortController().signal, now: () => 1,
+    });
+    const retained: StoredRow[] = [];
+    for (const phase of ['ready', 'attempting', 'retryDue'] as const) {
+      const { bindingId: _bindingId, ...bound } = outwardObligation();
+      const foreign = await store.ensure({
+        ...bound,
+        routeAuthority: { connectionAuthorityEpoch: 4 },
+        source: { kind: 'automationResult', resultDelivery: 'finalResult', automationId: 'schedule', automationRunId: phase, resultId: phase },
+        deliveryKey: phase,
+      });
+      if (foreign.kind !== 'created') throw new Error('Expected retained Home custody');
+      if (phase !== 'ready') {
+        expect(await store.compareAndSwap({
+          custodyId: foreign.record.custodyId, expectedRevision: foreign.record.revision,
+          custody: {
+            ...foreign.record.custody, state: phase, attemptCount: 1,
+            ...(phase === 'attempting' ? { attemptId: 'original' } : { retryNotBefore: 80_000 }),
+          },
+        })).toMatchObject({ kind: 'updated' });
+      }
+      const row = deliveries.rows.get(foreign.record.custodyId)!;
+      const marked = { ...row, keyCopyNotAccountMade: true };
+      deliveries.rows.set(foreign.record.custodyId, marked);
+      retained.push(deliveries.rows.get(foreign.record.custodyId)!);
+    }
+
+    const execute = vi.fn(async (action: string) => action === 'session.permission.remote.pending.list'
+      ? emptyPendingPermissionPage() : { ok: true, projection: 'externalShareableV1', sessionId: 'session-1',
+        scannedThroughSeq: 0, nextCursor: '0', hasMore: false, items: [] });
+    const deliver = vi.fn(async () => ({
+      result: { kind: 'delivered', providerMessageIds: ['account-send'] },
+      executionOrigin: providerTransportOrigin,
+    }));
+    const options = { state, deliveries, execute, executeAdmittedTargetedOperationWithExecutionOrigin: deliver };
+    const cycle = await runConversationOutwardDeliveryCycle({ context: backgroundContext(options), now: () => 40_000 });
+    expect(deliver).not.toHaveBeenCalled();
+    expect(cycle.hasPendingRetainedDeliveries).toBeUndefined();
+    expect(cycle.nextWakeAt).toBeUndefined();
+
+    const own = await store.ensure(outwardObligation());
+    if (own.kind !== 'created') throw new Error('Expected retained computer custody');
+    await runConversationOutwardDeliveryCycle({ context: backgroundContext(options), now: () => 90_000 });
+    expect(deliver).toHaveBeenCalledTimes(1);
+    expect(await deliveries.get(own.record.custodyId)).toMatchObject({ value: { payload: { state: 'delivered' } } });
+    for (const row of retained) expect(deliveries.rows.get(row.rowId)).toEqual(row);
+  });
+
   it.each([false, true, undefined])('gates empty-turn continuation on exact tool evidence (%s)', async toolsRan => {
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();
@@ -1211,6 +1266,7 @@ describe('Channels outward-delivery supervisor', () => {
     const binding = bindingRow();
     await state.put({ ...binding, id: 'router-1', 'binding-id': 'router-1', payload: {
       ...binding.payload,
+      endpoint: { kind: 'shared', audience: 'shared', id: endpoint.id },
       target: { kind: 'threadRouter', principalGroups: [{ id: 'brief', principalIds: ['principal-1', 'principal-2'] }], routes: [] },
       allowedPrincipalIds: ['principal-1', 'principal-2'],
     } }, { expectedRevision: 'absent' });
@@ -2059,6 +2115,199 @@ describe('Channels outward-delivery supervisor', () => {
     } finally { generation.abort(); await running; await supervisor.dispose(); vi.useRealTimers(); }
   });
 
+  it.each(['retention forget', 'settlement reply'] as const)(
+    'delivers a newly accepted Workflow reply once and parks while a %s overlaps its wake', async boundary => {
+      vi.useFakeTimers();
+      vi.setSystemTime(31 * 24 * 60 * 60 * 1_000);
+      const state = new MemoryCollection();
+      const deliveries = new MemoryCollection();
+      await seedProjectionState(state);
+      const binding = bindingRow();
+      const automationBindingId = 'automation-binding';
+      await state.put({ ...binding, id: automationBindingId, 'binding-id': automationBindingId, 'session-id': null,
+        payload: { ...binding.payload,
+          target: { kind: 'automation', automationId: 'automation-1', policy: { resultDelivery: 'finalResult' } },
+        },
+      }, { expectedRevision: 'absent' });
+      const execute = vi.fn(async (action: string) => action === 'session.permission.remote.pending.list'
+        ? emptyPendingPermissionPage()
+        : { ok: true, projection: 'externalShareableV1', sessionId: 'session-1', scannedThroughSeq: 0,
+          nextCursor: '0', hasMore: false, items: [] });
+      const sent: string[] = [];
+      const deliver = vi.fn(async (_operation: unknown, request: unknown) => {
+        const { content } = ConversationDeliveryInputV1Schema.parse(request);
+        sent.push(content.text);
+        return { result: { kind: 'delivered', providerMessageIds: [content.text] }, executionOrigin: providerTransportOrigin };
+      });
+      const context = backgroundContext({ state, deliveries, execute, executeAdmittedTargetedOperationWithExecutionOrigin: deliver });
+      const store = createConversationOutwardDeliveryCollectionStore({ stateCollection: state as never,
+        deliveriesCollection: deliveries as never, signal: context.signal, now: () => 0 });
+      const predecessor = await store.ensure(retireableControlOutwardObligation('older-reply'));
+      if (predecessor.kind !== 'created') throw new Error('Expected predecessor custody');
+      const predecessorId = predecessor.record.custodyId;
+      let releaseHeld: () => void = () => {};
+      const held = new Promise<void>(resolve => { releaseHeld = resolve; });
+      let atBoundary = false;
+      if (boundary === 'retention forget') {
+        const settled = await store.compareAndSwap({ custodyId: predecessorId, expectedRevision: predecessor.record.revision,
+          custody: { state: 'delivered', attemptCount: 1, providerMessageIds: ['previously-sent'] } });
+        expect(settled.kind).toBe('updated');
+        const forget = deliveries.forget.bind(deliveries);
+        vi.spyOn(deliveries, 'forget').mockImplementation(async (id, request) => {
+          atBoundary = true;
+          await held;
+          return await forget(id, request);
+        });
+      } else {
+        const put = deliveries.put.bind(deliveries);
+        vi.spyOn(deliveries, 'put').mockImplementation(async (value, request) => {
+          const saved = await put(value, request);
+          if (saved.rowId === predecessorId && isChannelStateJsonRecord(value.payload) && value.payload.state === 'delivered') {
+            atBoundary = true;
+            await held;
+          }
+          return saved;
+        });
+      }
+      const query = vi.spyOn(deliveries, 'query');
+      const supervisor = createConversationOutwardDeliverySupervisor();
+      const running = supervisor.run(context);
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(atBoundary).toBe(true);
+        const priorSends = boundary === 'retention forget' ? [] : ['retained body'];
+        expect(sent).toEqual(priorSends);
+        const accepted = await deliverConversationAutomationResultForInvocation({
+          v: 1, handoffId: 'workflow-handoff', runId: 'run-1', automationId: 'automation-1',
+          source: { kind: 'automationResult', automationRunId: 'run-1', resultId: 'workflow-handoff',
+            automationId: 'automation-1', resultDelivery: 'finalResult' },
+          result: { v: 1, kind: 'text', text: 'Workflow reply' },
+          opaqueContext: { v: 1, kind: 'conversationAutomationResultDelivery', connectionId: 'connection-1',
+            bindingId: automationBindingId, bindingRevision: 1, connectionAuthorityEpoch: 4, bindingAuthorityEpoch: 7,
+            endpoint, reply: { providerMessageId: 'workflow-input' }, linkPreviewPolicy: 'suppress' },
+        }, { ...context, caller: { kind: 'automationRun', automationId: 'automation-1', runId: 'run-1', cause: {
+          kind: 'conversation', occurrenceKey: 'a'.repeat(43) as Extract<NonNullable<Extract<PluginInvocationContext['caller'],
+            { kind: 'automationRun' }>['cause']>, { kind: 'conversation' }>['occurrenceKey'], occurredAt: Date.now(),
+        } } });
+        if (accepted.kind !== 'accepted') throw new Error('Expected accepted Workflow reply: ' + JSON.stringify(accepted));
+        releaseHeld();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(deliveries.rows.get(accepted.custodyId)?.value.payload).toMatchObject({ state: 'delivered' });
+        expect(sent).toEqual([...priorSends, 'Workflow reply']);
+        const idleReads = query.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(query).toHaveBeenCalledTimes(idleReads);
+        expect(sent).toEqual([...priorSends, 'Workflow reply']);
+      } finally {
+        releaseHeld();
+        await supervisor.dispose();
+        await running;
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([true, false])(
+    'preserves a Workflow reply across binding rediscovery when custody is present: %s', async hasReply => {
+      vi.useFakeTimers();
+      vi.setSystemTime(1_700_000_000_000);
+      const state = new MemoryCollection();
+      const deliveries = new MemoryCollection();
+      await state.put(connectionRow(), { expectedRevision: 'absent' });
+      const binding = bindingRow();
+      const bindingId = 'automation-binding';
+      await state.put({ ...binding, id: bindingId, 'binding-id': bindingId, 'session-id': null,
+        payload: { ...binding.payload,
+          target: { kind: 'automation', automationId: 'automation-1', policy: { resultDelivery: 'finalResult' } },
+        },
+      }, { expectedRevision: 'absent' });
+      const watchState = state.watch.bind(state);
+      vi.spyOn(state, 'watch').mockImplementation((request, next) => watchState(request, notice => {
+        next(notice.kind === 'changed' ? { ...notice, rowIds: [bindingId] } : notice);
+      }));
+      const watchDeliveries = deliveries.watch.bind(deliveries);
+      let resetWillCoverAdmission = false;
+      vi.spyOn(deliveries, 'watch').mockImplementation((request, next) => watchDeliveries(request, notice => {
+        if (!resetWillCoverAdmission) next(notice);
+      }));
+      let releaseRead: () => void = () => {};
+      const heldRead = new Promise<void>(resolve => { releaseRead = resolve; });
+      const deliver = vi.fn(async () => ({
+        result: { kind: 'delivered', providerMessageIds: ['workflow-receipt'] }, executionOrigin: providerTransportOrigin,
+      }));
+      const context = backgroundContext({ state, deliveries, execute: vi.fn(),
+        executeAdmittedTargetedOperationWithExecutionOrigin: deliver });
+      const stateQueries = vi.spyOn(state, 'query');
+      const deliveryQueries = vi.spyOn(deliveries, 'query');
+      const supervisor = createConversationOutwardDeliverySupervisor();
+      const running = supervisor.run(context);
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        const get = state.get.bind(state);
+        let targetedReadStarted = false;
+        vi.spyOn(state, 'get').mockImplementation(async rowId => {
+          if (rowId === bindingId && !targetedReadStarted) {
+            targetedReadStarted = true;
+            await heldRead;
+          }
+          return get(rowId);
+        });
+        await state.put({ ...binding, id: bindingId, 'binding-id': bindingId, 'session-id': null,
+          payload: { ...binding.payload,
+            target: { kind: 'automation', automationId: 'automation-1', policy: { resultDelivery: 'finalResult' } },
+          },
+        }, { expectedRevision: 1 });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(targetedReadStarted).toBe(true);
+        let custodyId: string | undefined;
+        if (hasReply) {
+          // The reset is the only wake that reports the newly admitted row.
+          resetWillCoverAdmission = true;
+          const accepted = await deliverConversationAutomationResultForInvocation({
+            v: 1, handoffId: 'workflow-handoff', runId: 'run-1', automationId: 'automation-1',
+            source: { kind: 'automationResult', automationRunId: 'run-1', resultId: 'workflow-handoff',
+              automationId: 'automation-1', resultDelivery: 'finalResult' },
+            result: { v: 1, kind: 'text', text: 'Workflow reply' },
+            opaqueContext: { v: 1, kind: 'conversationAutomationResultDelivery', connectionId: 'connection-1',
+              bindingId, bindingRevision: 1, connectionAuthorityEpoch: 4, bindingAuthorityEpoch: 7,
+              endpoint, reply: { providerMessageId: 'workflow-input' }, linkPreviewPolicy: 'suppress' },
+          }, { ...context, caller: { kind: 'automationRun', automationId: 'automation-1', runId: 'run-1', cause: {
+            kind: 'conversation', occurrenceKey: 'a'.repeat(43) as Extract<NonNullable<Extract<PluginInvocationContext['caller'],
+              { kind: 'automationRun' }>['cause']>, { kind: 'conversation' }>['occurrenceKey'], occurredAt: Date.now(),
+          } } });
+          resetWillCoverAdmission = false;
+          if (accepted.kind !== 'accepted') throw new Error('Expected accepted Workflow reply: ' + JSON.stringify(accepted));
+          custodyId = accepted.custodyId;
+        }
+        const scansBeforeReset = deliveryQueries.mock.calls.length;
+        state.resetObservation();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(deliveryQueries.mock.calls.length).toBeGreaterThan(scansBeforeReset);
+        expect(deliver).not.toHaveBeenCalled();
+        const scansBeforeRelease = deliveryQueries.mock.calls.length;
+        releaseRead();
+        await vi.advanceTimersByTimeAsync(0);
+        if (custodyId !== undefined) {
+          expect(deliveries.rows.get(custodyId)?.value.payload).toMatchObject({ state: 'delivered' });
+          expect(deliver).toHaveBeenCalledOnce();
+        } else {
+          expect(deliveryQueries).toHaveBeenCalledTimes(scansBeforeRelease);
+          expect(deliver).not.toHaveBeenCalled();
+        }
+        const idleStateReads = stateQueries.mock.calls.length;
+        const idleDeliveryReads = deliveryQueries.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(stateQueries).toHaveBeenCalledTimes(idleStateReads);
+        expect(deliveryQueries).toHaveBeenCalledTimes(idleDeliveryReads);
+      } finally {
+        releaseRead();
+        await supervisor.dispose();
+        await running;
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('discovers ready custody arriving behind an exhausted scan without waiting for an unrelated future retry', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_700_000_000_000);
@@ -2112,6 +2361,101 @@ describe('Channels outward-delivery supervisor', () => {
       await vi.advanceTimersByTimeAsync(49_999);
       expect(deliver).toHaveBeenCalledTimes(1);
     } finally { generation.abort(); await running; await supervisor.dispose(); vi.useRealTimers(); }
+  });
+
+  it('delivers a different Workflow reply that reuses an earlier local batch cursor after reset', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await state.put(connectionRow(), { expectedRevision: 'absent' });
+    const binding = bindingRow();
+    const bindingId = 'automation-binding';
+    await state.put({ ...binding, id: bindingId, 'binding-id': bindingId, 'session-id': null,
+      payload: { ...binding.payload,
+        target: { kind: 'automation', automationId: 'automation-1', policy: { resultDelivery: 'finalResult' } },
+      },
+    }, { expectedRevision: 'absent' });
+    const reservation = await finalizingReservationRow();
+    await state.put({ id: 'connection-identity-key', 'record-kind': 'connection-identity-key', v: 1,
+      'created-at': 0, 'updated-at': 0,
+      payload: { connectionIdentityKey: FINALIZING_CONNECTION_IDENTITY_KEY },
+    }, { expectedRevision: 'absent' });
+    await state.put(finalizingConnectionRow(), { expectedRevision: 'absent' });
+    await state.put(reservation, { expectedRevision: 'absent' });
+    await state.put(finalizingBindingRow(), { expectedRevision: 'absent' });
+    const deliver = vi.fn(async () => ({
+      result: { kind: 'delivered', providerMessageIds: ['workflow-receipt'] }, executionOrigin: providerTransportOrigin,
+    }));
+    const context = backgroundContext({ state, deliveries, execute: vi.fn(),
+      executeAdmittedTargetedOperationWithExecutionOrigin: deliver });
+    const store = createConversationOutwardDeliveryCollectionStore({ stateCollection: state as never,
+      deliveriesCollection: deliveries as never, signal: context.signal, now: Date.now });
+    const old = await store.ensure(finalizingOutwardObligation());
+    if (old.kind !== 'created') throw new Error('Expected custody for connection finalization.');
+    const watch = deliveries.watch.bind(deliveries);
+    const retryNoticeCursors: number[] = [];
+    vi.spyOn(deliveries, 'watch').mockImplementation((request, next) => watch(request, notice => {
+      if ('index' in request && request.index === CHANNEL_DELIVERIES_INDEX_ID.byRetryDue && notice.kind === 'changed') {
+        retryNoticeCursors.push(notice.changeCursor);
+      }
+      next(notice);
+    }));
+    const batch = deliveries.batch.bind(deliveries);
+    let releaseBatch: () => void = () => {};
+    const heldBatch = new Promise<void>(resolve => { releaseBatch = resolve; });
+    let oldBatchCursor: number | undefined;
+    vi.spyOn(deliveries, 'batch').mockImplementation(async operations => {
+      const result = await batch(operations);
+      if (result.status === 'updated' && result.results.some(row => row.rowId === old.record.custodyId)) {
+        oldBatchCursor = result.changeCursor;
+        await heldBatch;
+      }
+      return result;
+    });
+    const query = vi.spyOn(deliveries, 'query');
+    const supervisor = createConversationOutwardDeliverySupervisor();
+    const running = supervisor.run(context);
+    try {
+      await vi.waitFor(() => expect(oldBatchCursor).toBeTypeOf('number'));
+      if (oldBatchCursor === undefined) throw new Error('Expected a local settlement batch.');
+      expect(retryNoticeCursors).toEqual([oldBatchCursor]);
+      releaseBatch();
+      await vi.waitFor(() => expect(state.rows.get(FINALIZING_CONNECTION_ID)?.deleted).toBe(true));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(deliveries.rows.get(old.record.custodyId)?.value.payload).toMatchObject({ state: 'notSent' });
+      expect(deliver).not.toHaveBeenCalled();
+
+      const reusedCursor = oldBatchCursor;
+      deliveries.resetObservation(reusedCursor - 1);
+      await vi.advanceTimersByTimeAsync(0);
+      const accepted = await deliverConversationAutomationResultForInvocation({
+        v: 1, handoffId: 'workflow-handoff', runId: 'run-1', automationId: 'automation-1',
+        source: { kind: 'automationResult', automationRunId: 'run-1', resultId: 'workflow-handoff',
+          automationId: 'automation-1', resultDelivery: 'finalResult' },
+        result: { v: 1, kind: 'text', text: 'Workflow reply' },
+        opaqueContext: { v: 1, kind: 'conversationAutomationResultDelivery', connectionId: 'connection-1',
+          bindingId, bindingRevision: 1, connectionAuthorityEpoch: 4, bindingAuthorityEpoch: 7,
+          endpoint, reply: { providerMessageId: 'workflow-input' }, linkPreviewPolicy: 'suppress' },
+      }, { ...context, caller: { kind: 'automationRun', automationId: 'automation-1', runId: 'run-1', cause: {
+        kind: 'conversation', occurrenceKey: 'a'.repeat(43) as Extract<NonNullable<Extract<PluginInvocationContext['caller'],
+          { kind: 'automationRun' }>['cause']>, { kind: 'conversation' }>['occurrenceKey'], occurredAt: Date.now(),
+      } } });
+      if (accepted.kind !== 'accepted') throw new Error('Expected accepted Workflow reply: ' + JSON.stringify(accepted));
+      expect(retryNoticeCursors.slice(0, 2)).toEqual([reusedCursor, reusedCursor]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(deliveries.rows.get(accepted.custodyId)?.value.payload).toMatchObject({ state: 'delivered' });
+      expect(deliver).toHaveBeenCalledOnce();
+      const idleReads = query.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(query).toHaveBeenCalledTimes(idleReads);
+      expect(deliver).toHaveBeenCalledOnce();
+    } finally {
+      releaseBatch();
+      await supervisor.dispose();
+      await running;
+      vi.useRealTimers();
+    }
   });
 
   it('retires known terminal custody at the exact thirty-day cutoff while preserving ambiguity', async () => {
@@ -3393,7 +3737,7 @@ describe('Channels outward-delivery supervisor', () => {
     });
   });
 
-  it('retains attempted permission-wait custody after a complete exact negative pending list', async () => {
+  it('reconciles an attempted permission wait without resending after an exact negative pending list', async () => {
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();
     await state.put(connectionRow(), { expectedRevision: 'absent' });
@@ -3414,7 +3758,9 @@ describe('Channels outward-delivery supervisor', () => {
       }
       throw new Error(`Unexpected Action ${action}`);
     });
-    const executeAdmittedTargetedOperationWithExecutionOrigin = vi.fn();
+    const executeAdmittedTargetedOperationWithExecutionOrigin = vi.fn(async (_operation: unknown) => ({
+      result: { kind: 'outcomeUnknown' }, executionOrigin: providerTransportOrigin,
+    }));
     const context = backgroundContext({
       state,
       deliveries,
@@ -3445,14 +3791,12 @@ describe('Channels outward-delivery supervisor', () => {
     await runConversationOutwardDeliveryCycle({ context, now: () => 100 });
 
     expect(deliveries.rows.get(admitted.record.custodyId)?.value).toMatchObject({
-      terminal: false,
-      payload: {
-        state: 'attempting',
-        attemptCount: 1,
-        attemptId: 'permission-wait-attempt-1',
-      },
+      terminal: true,
+      attention: true,
+      payload: { state: 'outcomeUnknown', attemptCount: 1 },
     });
-    expect(executeAdmittedTargetedOperationWithExecutionOrigin).not.toHaveBeenCalled();
+    expect(executeAdmittedTargetedOperationWithExecutionOrigin.mock.calls.map(([operation]) => operation))
+      .toEqual([providerDeliveryReconcileAction]);
   });
 
   it.each([
@@ -3679,7 +4023,7 @@ describe('Channels outward-delivery supervisor', () => {
   it.each([
     { scope: 'connection', computer: 'gone' }, { scope: 'connection', computer: 'this one' },
     { scope: 'binding', computer: 'gone' }, { scope: 'binding', computer: 'this one' },
-  ] as const)('finishes a $scope deletion by itself when its computer is $computer', async ({ scope, computer }) => {
+  ] as const)('finishes a $scope deletion with an interrupted permission wait when its computer is $computer', async ({ scope, computer }) => {
     vi.useFakeTimers();
     vi.setSystemTime(100);
     const state = new MemoryCollection({ enforceUniqueBatchRows: true });
@@ -3723,7 +4067,9 @@ describe('Channels outward-delivery supervisor', () => {
       const created = await store.ensure({
         ...(scope === 'connection' ? finalizingOutwardObligation()
           : bindingDeleteOutwardObligation(bindingId, 'channels:delivery:v1:left-over')),
-        source: { kind: 'sessionProjection', sessionId: 'session-1', semanticItemId: `left-over-${index}` },
+        source: index === 1
+          ? permissionWaitOutwardObligation().source
+          : { kind: 'sessionProjection', sessionId: 'session-1', semanticItemId: `left-over-${index}` },
         deliveryKey: `channels:delivery:v1:left-over-${index}`,
       });
       if (created.kind !== 'created') throw new Error('Expected a delivery.');
@@ -3746,6 +4092,8 @@ describe('Channels outward-delivery supervisor', () => {
       if (scope === 'binding') expect(state.rows.get(connectionId)?.deleted).not.toBe(true);
       expect(custodyIds.map(id => (deliveries.rows.get(id)?.value.payload as { state?: unknown }).state))
         .toEqual(['notSent', 'resolved', 'resolved', 'resolved']);
+      expect(deliveries.rows.get(custodyIds[1]!)?.value.payload)
+        .toMatchObject({ state: 'resolved', outcome: 'discarded', attemptCount: 1 });
       expect(custodyIds.every(id => deliveries.rows.get(id)?.value.attention === false)).toBe(true);
       expect(deliver).not.toHaveBeenCalled();
     } finally { generation.abort(); await running; await supervisor.dispose(); vi.useRealTimers(); }
@@ -3894,11 +4242,23 @@ describe('Channels outward-delivery supervisor', () => {
     expect(await state.get(BINDING_DELETE_BINDING_ID)).toBeNull();
   });
 
-  it('retains a direct-delete binding while its outward custody may have reached the provider', async () => {
+  it.each([
+    { scope: 'binding', homeCustody: false },
+    { scope: 'binding', homeCustody: true },
+    { scope: 'connection', homeCustody: true },
+  ])('waits only for computer custody during $scope deletion (Home custody: $homeCustody)', async ({ scope, homeCustody }) => {
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();
-    await state.put(bindingDeleteConnectionRow(), { expectedRevision: 'absent' });
-    await state.put(finalizingBindingDeleteRow(), { expectedRevision: 'absent' });
+    const connection = scope === 'connection' ? finalizingConnectionRow() : bindingDeleteConnectionRow();
+    const binding = scope === 'connection' ? finalizingBindingRow() : finalizingBindingDeleteRow();
+    await state.put(connection, { expectedRevision: 'absent' });
+    await state.put(binding, { expectedRevision: 'absent' });
+    if (scope === 'connection') {
+      await state.put({ id: 'connection-identity-key', 'record-kind': 'connection-identity-key', v: 1,
+        'created-at': 0, 'updated-at': 0,
+        payload: { connectionIdentityKey: FINALIZING_CONNECTION_IDENTITY_KEY } }, { expectedRevision: 'absent' });
+      await state.put(await finalizingReservationRow(), { expectedRevision: 'absent' });
+    }
     const signal = new AbortController().signal;
     const custodyStore = createConversationOutwardDeliveryCollectionStore({
       stateCollection: state as never,
@@ -3906,10 +4266,11 @@ describe('Channels outward-delivery supervisor', () => {
       signal,
       now: () => 1,
     });
-    const custody = await custodyStore.ensure(bindingDeleteOutwardObligation(
-      BINDING_DELETE_BINDING_ID,
+    const obligation = scope === 'connection' ? finalizingOutwardObligation() : bindingDeleteOutwardObligation(
+      binding.id,
       'channels:delivery:v1:binding-delete-attempting',
-    ));
+    );
+    const custody = await custodyStore.ensure(obligation);
     if (custody.kind !== 'created') throw new Error('Expected retained direct-delete custody.');
     const claimed = await custodyStore.compareAndSwap({
       custodyId: custody.record.custodyId,
@@ -3923,6 +4284,11 @@ describe('Channels outward-delivery supervisor', () => {
       },
     });
     if (claimed.kind !== 'updated') throw new Error('Expected direct-delete custody claim.');
+    if (homeCustody) {
+      const row = deliveries.rows.get(custody.record.custodyId)!;
+      const marked = { ...row, keyCopyNotAccountMade: true };
+      deliveries.rows.set(custody.record.custodyId, marked);
+    }
     const context = backgroundContext({
       state,
       deliveries,
@@ -3932,7 +4298,11 @@ describe('Channels outward-delivery supervisor', () => {
 
     await finalizeConversationConnectionDeletesForInvocation(context as never);
 
-    expect(state.rows.get(BINDING_DELETE_BINDING_ID)?.deleted).not.toBe(true);
+    expect(state.rows.get(binding.id)?.deleted === true).toBe(homeCustody);
+    if (scope === 'connection') {
+      await finalizeConversationConnectionDeletesForInvocation(context as never);
+      expect(await state.get(connection.id)).toBeNull();
+    }
     expect(deliveries.rows.get(custody.record.custodyId)?.value).toMatchObject({
       payload: { state: 'attempting', attemptId: 'binding-delete-attempt-1' },
       terminal: false,
@@ -4212,7 +4582,7 @@ describe('Channels outward-delivery supervisor', () => {
   it.each([
     { scope: 'connection', resume: 'live host' }, { scope: 'binding', resume: 'live host' },
     { scope: 'connection', resume: 'next host start' }, { scope: 'binding', resume: 'next host start' },
-  ] as const)('finishes $scope deletion after ingress custody settles on $resume without requiring another structural change', async ({ scope, resume }) => {
+  ] as const)('finishes $scope deletion after ingress settles on $resume, with an unrelated Session wake on the live host', async ({ scope, resume }) => {
     vi.useFakeTimers();
     vi.setSystemTime(100);
     const state = new MemoryCollection({ enforceUniqueBatchRows: true });
@@ -4239,10 +4609,22 @@ describe('Channels outward-delivery supervisor', () => {
     const connectionId = scope === 'connection' ? FINALIZING_CONNECTION_ID : BINDING_DELETE_CONNECTION_ID;
     const bindingId = scope === 'connection' ? FINALIZING_BINDING_ID : BINDING_DELETE_BINDING_ID;
     let generation = new AbortController();
-    const execute = vi.fn();
+    let sessionChanged: (() => void) | undefined;
+    if (resume === 'live host') await seedProjectionState(state);
+    const execute = vi.fn(async (action: string) => {
+      if (action === 'session.permission.remote.pending.list') return emptyPendingPermissionPage();
+      if (action === 'session.transcript.get') return { ok: true, projection: 'externalShareableV1',
+        sessionId: 'session-1', scannedThroughSeq: 0, nextCursor: '0', hasMore: false, items: [] };
+      throw new Error(`Unexpected Action ${action}`);
+    });
     const deliver = vi.fn();
     let context = { ...backgroundContext({ state, deliveries, execute,
-      executeAdmittedTargetedOperationWithExecutionOrigin: deliver }), signal: generation.signal };
+      executeAdmittedTargetedOperationWithExecutionOrigin: deliver,
+      watchSession: (listener, sessionId) => {
+        if (sessionId === 'session-1') sessionChanged = listener;
+        return { dispose() {} };
+      },
+    }), signal: generation.signal };
     const store = createConversationOutwardDeliveryCollectionStore({ stateCollection: state as never,
       deliveriesCollection: deliveries as never, signal: generation.signal, now: () => Date.now() });
     const custody = await store.ensure(scope === 'connection' ? finalizingOutwardObligation()
@@ -4253,9 +4635,11 @@ describe('Channels outward-delivery supervisor', () => {
     if (held.kind !== 'updated') throw new Error('Expected delivered custody.');
     const reads = vi.spyOn(state, 'query');
     let completedCycles = 0;
+    let sessionOnlyCycles = 0;
     const createSupervisor = () => createConversationOutwardDeliverySupervisor({ runCycle: async input => {
       const result = await runConversationOutwardDeliveryCycle(input);
       completedCycles += 1;
+      if (input.runDeleteFinalization === false && input.bindingIds?.includes('binding-1')) sessionOnlyCycles += 1;
       return result;
     } });
     let supervisor = createSupervisor();
@@ -4277,6 +4661,14 @@ describe('Channels outward-delivery supervisor', () => {
         generation.abort();
         await running;
         await supervisor.dispose();
+      }
+      if (resume === 'live host') {
+        if (sessionChanged === undefined) throw new Error('Expected the unrelated Session to be watched.');
+        const earlierCycles = sessionOnlyCycles;
+        sessionChanged();
+        await vi.waitFor(() => expect(sessionOnlyCycles).toBeGreaterThan(earlierCycles), { interval: 0 });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(state.rows.get(bindingId)?.deleted).not.toBe(true);
       }
       const stoppedReads = reads.mock.calls.length;
       const row = [...state.rows.values()].find(row => row.value['record-kind'] === 'ingress-obligation');
@@ -4314,7 +4706,7 @@ describe('Channels outward-delivery supervisor', () => {
         payload: { state: 'delivered', providerMessageIds: ['settled-before-delete'] },
       });
       if (scope === 'binding') expect(state.rows.get(connectionId)?.deleted).not.toBe(true);
-      expect(execute).not.toHaveBeenCalled();
+      if (resume === 'next host start') expect(execute).not.toHaveBeenCalled();
       expect(deliver).not.toHaveBeenCalled();
     } finally { generation.abort(); await running; await supervisor.dispose(); vi.useRealTimers(); }
   });

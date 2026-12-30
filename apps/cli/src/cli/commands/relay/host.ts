@@ -3,6 +3,8 @@ export { showRelayHostHelp } from './hostHelp';
 import { existsSync, lstatSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
+import { HttpsOrLoopbackApplicationOriginV1Schema } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
+import { reportTempDirCleanupFailure } from '@happier-dev/cli-common/tempDirOwnership';
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import type { ServerProfile } from '@/server/serverProfiles';
 import type { ServerSelectionMutationMode } from '../backgroundServiceFollowUp';
@@ -26,8 +28,19 @@ type RelayHostStatusJson = Readonly<{
 type RelayHostInstallJson = Readonly<{
   relayUrl: string;
   mode: 'user' | 'system';
+  /** The newer version already installed, when this install changed nothing. */
+  keptInstalledVersion?: string;
 }>;
 
+function formatDataTime(iso: string): string {
+  return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+function describeInstalledHome(installed: RelayHostInstallJson): string {
+  return installed.keptInstalledVersion
+    ? `A newer version (${installed.keptInstalledVersion}) is already installed here. Nothing was changed.`
+    : 'Home installed';
+}
 
 function normalizeRelayUrlForComparison(raw: string): string {
   const value = String(raw ?? '').trim();
@@ -73,13 +86,16 @@ function resolveInstalledRelayProfileTarget(params: Readonly<{
   configuredWebappUrl: string;
   defaultNameFromUrl: (url: string) => string;
   defaultWebappUrlFromServerUrl: (url: string) => string;
+  isEligibleHomeUrl: (url: string) => boolean;
 }>): Readonly<{
   name: string;
   serverUrl: string;
   localServerUrl?: string;
   webappUrl: string;
-}> {
+}> | null {
   const relayUrl = params.relayUrl;
+  // The bind address can stand in for the selected address when it is this computer or uses HTTPS.
+  const localServerUrl = HttpsOrLoopbackApplicationOriginV1Schema.safeParse(relayUrl).success ? { localServerUrl: relayUrl } : {};
   const configuredServerUrl = params.configuredServerUrl;
   const configuredApiServerUrl = params.configuredApiServerUrl;
   const configuredWebappUrl = params.configuredWebappUrl;
@@ -98,7 +114,7 @@ function resolveInstalledRelayProfileTarget(params: Readonly<{
     return {
       name: active && active.id !== 'cloud' ? active.name : params.defaultNameFromUrl(configuredServerUrl),
       serverUrl: configuredServerUrl,
-      localServerUrl: relayUrl,
+      ...localServerUrl,
       webappUrl: configuredWebappUrl || params.defaultWebappUrlFromServerUrl(configuredServerUrl),
     };
   }
@@ -107,7 +123,7 @@ function resolveInstalledRelayProfileTarget(params: Readonly<{
     return {
       name: active.name,
       serverUrl: active.serverUrl,
-      localServerUrl: relayUrl,
+      ...localServerUrl,
       webappUrl: active.webappUrl,
     };
   }
@@ -117,11 +133,12 @@ function resolveInstalledRelayProfileTarget(params: Readonly<{
     return {
       name: active && active.id !== 'cloud' ? active.name : params.defaultNameFromUrl(reachableServerUrl),
       serverUrl: reachableServerUrl,
-      localServerUrl: relayUrl,
+      ...localServerUrl,
       webappUrl: params.defaultWebappUrlFromServerUrl(reachableServerUrl),
     };
   }
 
+  if (!params.isEligibleHomeUrl(relayUrl)) return null;
   return {
     name: active && active.id !== 'cloud' ? active.name : params.defaultNameFromUrl(relayUrl),
     serverUrl: relayUrl,
@@ -386,6 +403,7 @@ async function buildSshRunner(ssh: SystemTaskSshConnectionConfig, signal?: Abort
     copyLocalDirectoryToRemote: async (localPath: string, remotePath: string) => {
       ensureTrustedHostKeySeeded(ssh, knownHostsMode, writeKnownHostsTextSync);
       await transferOpenSshFile({
+        timeoutMs: null,
         scpBin: 'scp',
         direction: 'upload',
         recursive: true,
@@ -521,6 +539,8 @@ export async function runRelayHostSubcommand(
   rest = exposeFlag.rest;
   const hostFlag = takeFlagValue(rest, '--host');
   rest = hostFlag.rest;
+  const goBackFlag = takeFlag(rest, '--go-back');
+  rest = goBackFlag.rest;
   const yesFlag = takeFlag(rest, '--yes');
   rest = yesFlag.rest;
   const jsonFlag = takeFlag(rest, '--json');
@@ -539,6 +559,10 @@ export async function runRelayHostSubcommand(
   }
   if (bindFlagCount > 0 && op !== 'install') {
     throw createInvalidArgumentsError('--lan, --expose, and --host can only be used with the install subcommand.');
+  }
+
+  if (goBackFlag.present && (op !== 'install' || sshFlag.value || serverBinaryFlag.value || selfHostServerBinaryFlag.value || bindFlagCount > 0 || envFlag.values.length > 0)) {
+    throw createInvalidArgumentsError('--go-back only works with the install subcommand on the computer the Home runs on, without --ssh, --server-binary, --env or an address.');
   }
 
   const channel = await normalizeChannel(channelFlag.value);
@@ -578,7 +602,9 @@ export async function runRelayHostSubcommand(
   }
 
   const taskParams = resolveRelayRuntimeTaskParams({ channel, mode, ssh });
-  const env = envFlag.values.length > 0 ? parseEnvOverrides(envFlag.values) : null;
+  // The purpose of a Home moved here over SSH arrives with its other settings.
+  const { HAPPIER_MANAGED_RELAY_PURPOSE: managedPurpose, ...envOverrides } = parseEnvOverrides(envFlag.values);
+  const env = Object.keys(envOverrides).length > 0 ? envOverrides : null;
   const selfHostRelayBinaryOverride = String(serverBinaryFlag.value ?? selfHostServerBinaryFlag.value ?? '').trim() || null;
   const [{ createRelayHostEngine }, { createStepPrinter, definitionList, sectionTitle, warn }] = await Promise.all([
     import('@happier-dev/cli-common/relayHost'),
@@ -611,6 +637,7 @@ export async function runRelayHostSubcommand(
       relayUrl: status.installed ? status.baseUrl : null,
       healthy: status.healthy,
       ...(status.warnings && status.warnings.length > 0 ? { warnings: status.warnings } : {}),
+      ...(status.unfinishedUpdate ? { unfinishedUpdate: status.unfinishedUpdate } : {}),
     }));
 
     const status = await payload;
@@ -634,6 +661,35 @@ export async function runRelayHostSubcommand(
     for (const warning of status.warnings ?? []) {
       console.log(`  ${warn(warning)}`);
     }
+    if (status.unfinishedUpdate) {
+      const { previous } = status.unfinishedUpdate;
+      const { readCliToolName } = await import('@/cli/runtime/publicReleaseChannel');
+      console.log(`  ${warn('The last update did not finish.')}`);
+      console.log(`  Try again: ${readCliToolName()} relay host install`);
+      if (previous) console.log(`  Go back to version ${previous.version} with the data from ${formatDataTime(previous.dataFrom)}: ${readCliToolName()} relay host install --go-back`);
+    }
+    return;
+  }
+
+  if (op === 'install' && goBackFlag.present) {
+    const engine = await createLocalRelayHostEngine({});
+    const { unfinishedUpdate } = await engine.readStatus(taskParams as RelayRuntimeTaskParams);
+    if (unfinishedUpdate?.previous && !yesFlag.present) {
+      const { isInteractiveTerminal, promptInput } = await import('@/terminal/prompts/promptInput');
+      const { version, dataFrom } = unfinishedUpdate.previous;
+      const consequence = `Going back to version ${version} loses everything since ${formatDataTime(dataFrom)}.`;
+      if (json || !isInteractiveTerminal()) throw createInvalidArgumentsError(`${consequence} Add --yes to confirm.`);
+      const answer = await promptInput(`${consequence} Continue? [y/N] `);
+      if (!/^y(es)?$/iu.test(answer.trim())) {
+        console.log('Nothing was changed.');
+        return;
+      }
+    }
+    const steps = createStepPrinter({ enabled: !json });
+    const data = await steps.run('Going back to the previous version', () => engine.installOrUpdate({
+      ...(taskParams as RelayRuntimeTaskParams), goBackToPreviousVersion: true,
+    }));
+    if (json) await printJsonEnvelope({ ok: true, kind: 'relay_host_install', data });
     return;
   }
 
@@ -643,7 +699,7 @@ export async function runRelayHostSubcommand(
       configMod,
       { isInteractiveTerminal, promptInput },
       { buildServerUrlReachabilityHintLines },
-      { getActiveServerProfile, upsertServerProfileByUrl },
+      { getActiveServerProfile, selectServerProfileByUrl },
       { completeServerSelectionMutation },
       { FirstPartyAcquisitionError, prepareFirstPartyComponentPayloadFromGitHubRelease, readUnfinishedPersonalHomeUpdatePayload },
       { defaultNameFromUrl, defaultWebappUrlFromServerUrl },
@@ -666,22 +722,24 @@ export async function runRelayHostSubcommand(
       if (entries.length === 0) {
         throw new Error('No LAN/Tailscale network interfaces detected. Use --host <ip> to specify a bind address explicitly.');
       }
+      const writeLanLine = json ? console.error : console.log;
+      const promptOutput = json ? 'stderr' : undefined;
       if (entries.length === 1) {
         bindHost = entries[0].address;
-        console.log(chalk.gray(`→ Binding to ${entries[0].label} ${entries[0].address}`));
-      } else if (isInteractiveTerminal()) {
-        console.log('Multiple network interfaces found. Which one should the Home listen on?\n');
+        writeLanLine(chalk.gray(`→ Binding to ${entries[0].label} ${entries[0].address}`));
+      } else if (isInteractiveTerminal(promptOutput)) {
+        writeLanLine('Multiple network interfaces found. Which one should the Home listen on?\n');
         for (let i = 0; i < entries.length; i++) {
-          console.log(`  ${i + 1}) ${entries[i].label}   ${entries[i].address}`);
+          writeLanLine(`  ${i + 1}) ${entries[i].label}   ${entries[i].address}`);
         }
-        console.log('');
-        const answer = await promptInput(`Enter a number (1–${entries.length}): `);
+        writeLanLine('');
+        const answer = await promptInput(`Enter a number (1–${entries.length}): `, { output: promptOutput });
         const index = Number(answer.trim()) - 1;
         if (!Number.isInteger(index) || index < 0 || index >= entries.length) {
           throw new Error(`Invalid selection. Expected a number between 1 and ${entries.length}.`);
         }
         bindHost = entries[index].address;
-        console.log(chalk.gray(`→ Binding to ${entries[index].label} ${bindHost}`));
+        writeLanLine(chalk.gray(`→ Binding to ${entries[index].label} ${bindHost}`));
       } else {
         const list = entries.map((e, i) => `  ${i + 1}) ${e.label}   ${e.address}`).join('\n');
         throw new Error(`Multiple LAN/Tailscale interfaces detected:\n${list}\nUse --host <ip> to specify one explicitly.`);
@@ -698,6 +756,9 @@ export async function runRelayHostSubcommand(
       : null;
     const installParams: RelayRuntimeTaskParams = {
       ...taskParams,
+      ...(managedPurpose === 'personal-home' ? {
+        purpose: { kind: managedPurpose, canonicalServerUrl: envOverrides.HAPPIER_CANONICAL_SERVER_URL ?? '' },
+      } : {}),
       onDatabaseUpgradeLine: line => console.error(line),
       ...(mergedEnv ? { env: mergedEnv } : {}),
       ...(selfHostRelayBinaryOverride ? { selfHostRelayBinaryOverride } : {}),
@@ -729,7 +790,7 @@ export async function runRelayHostSubcommand(
                 ...(options.signal ? { signal: options.signal } : {}),
               }, {
                 resolveRemoteReleaseTarget: async () => await resolveRemoteReleaseTarget(),
-                runRemoteText: async ({ remoteCommand }) => await runner.runRemoteText(remoteCommand),
+                runRemoteText: async ({ remoteCommand, timeoutMs }) => await runner.runRemoteText(remoteCommand, timeoutMs),
                 copyLocalDirectoryToRemote: async ({ localPath, remotePath }) => {
                   await runner.copyLocalDirectoryToRemote(localPath, remotePath);
                 },
@@ -765,7 +826,7 @@ export async function runRelayHostSubcommand(
           steps.info('- [..] Installing the Home over SSH');
           try {
             const installed = await engine.installOrUpdate(installParams);
-            steps.stop('✓', 'Home installed');
+            steps.stop('✓', describeInstalledHome(installed));
             return installed;
           } catch (error) {
             steps.stop('x', 'Installing the Home over SSH');
@@ -822,10 +883,10 @@ export async function runRelayHostSubcommand(
                 ...installParams,
                 selfHostRelayBinaryOverride: serverBinaryPath,
               }),
-              () => 'Home installed',
+              describeInstalledHome,
             );
           } finally {
-            await prepared.cleanup();
+            await prepared.cleanup().catch(reportTempDirCleanupFailure);
           }
         })();
 
@@ -841,6 +902,7 @@ export async function runRelayHostSubcommand(
     // use. `--json` callers (including the SSH installer, which drives a remote
     // `relay host install --json`) are left exactly as they were: probing this
     // machine's interfaces would be answering the wrong question for them.
+    const { isEligibleHomeUrl, resolveRelayHostReachableServerUrl } = await import('./hostReachability');
     const configuredProfile = resolveInstalledRelayProfileTarget({
       relayUrl: payload.relayUrl,
       activeProfileBeforeInstall,
@@ -849,33 +911,37 @@ export async function runRelayHostSubcommand(
       configuredWebappUrl: configMod.configuration.webappUrl,
       defaultNameFromUrl,
       defaultWebappUrlFromServerUrl,
+      isEligibleHomeUrl,
     });
     const shouldResolveReachableUrl =
-      !json && !ssh && relayUrlsMatch(configuredProfile.serverUrl, payload.relayUrl);
+      !json && !ssh && (!configuredProfile || relayUrlsMatch(configuredProfile.serverUrl, payload.relayUrl));
     const reachable = shouldResolveReachableUrl
-      ? await (await import('./hostReachability')).resolveRelayHostReachableServerUrl({
+      ? await resolveRelayHostReachableServerUrl({
           relayUrl: payload.relayUrl,
           interactive: isInteractiveTerminal() && !yesFlag.present,
         })
       : null;
 
+    if (reachable?.rejectedAnswer) {
+      console.log(chalk.yellow(`  Not a usable Home address: ${reachable.rejectedAnswer}`));
+      console.log(chalk.yellow('  Use HTTPS or HTTP on this computer or a private network.'));
+    }
     if (reachable?.kind === 'localOnly') {
       for (const line of buildServerUrlReachabilityHintLines(payload.relayUrl)) {
         console.log(chalk.gray(`  ${line}`));
       }
-    } else if (reachable?.kind === 'selected') {
-      if (reachable.chosenBy === 'default') {
+    } else if (reachable) {
+      const showCandidates = reachable.chosenBy === 'default';
+      if (showCandidates) {
         console.log(chalk.gray('  Reachable from other devices at:'));
         for (const candidate of reachable.candidates) {
           console.log(chalk.gray(`    ${candidate.url} (${candidate.label})`));
         }
-        if (reachable.rejectedAnswer) {
-          console.log(chalk.yellow(`  Not a usable Home address: ${reachable.rejectedAnswer}`));
-        }
       }
       console.log(chalk.gray(`  Using ${reachable.url} as this Home’s address.`));
-      if (reachable.chosenBy === 'default') {
-        console.log(chalk.gray('  Run `happier server add` to use a different address.'));
+      if (showCandidates) {
+        const { readCliToolName } = await import('@/cli/runtime/publicReleaseChannel');
+        console.log(chalk.gray(`  Run \`${readCliToolName()} server add\` to use a different address.`));
       }
     }
 
@@ -888,11 +954,16 @@ export async function runRelayHostSubcommand(
       configuredWebappUrl: configMod.configuration.webappUrl,
       defaultNameFromUrl,
       defaultWebappUrlFromServerUrl,
+      isEligibleHomeUrl,
     });
-    const activeProfileAfterInstall = await upsertServerProfileByUrl({
-      ...installedProfile,
-      use: !preserveActiveServer,
-    });
+    const activeProfileAfterInstall = installedProfile
+      ? await selectServerProfileByUrl({ ...installedProfile, use: !preserveActiveServer })
+      : activeProfileBeforeInstall;
+    if (!installedProfile && !json) {
+      const { readCliToolName } = await import('@/cli/runtime/publicReleaseChannel');
+      console.log(chalk.yellow('  You can’t sign in to this Home at its plain HTTP address, so it was not selected.'));
+      console.log(chalk.yellow(`  Run \`${readCliToolName()} server add\` with an HTTPS address or an address on your private network.`));
+    }
     configMod.reloadConfiguration();
 
     if (json) {
@@ -909,6 +980,7 @@ export async function runRelayHostSubcommand(
     // keeps talking to the previous relay while the install reports success.
     if (
       !preserveActiveServer
+      && activeProfileAfterInstall
       && relayProfileConnectionIdentity(activeProfileBeforeInstall)
         !== relayProfileConnectionIdentity(activeProfileAfterInstall)
     ) {

@@ -3,8 +3,6 @@ set -euo pipefail
 
 CHANNEL="${HAPPIER_CHANNEL:-dev}"
 PRODUCT="${HAPPIER_PRODUCT:-cli}"
-INSTALL_DIR="${HAPPIER_INSTALL_DIR:-$HOME/.happier}"
-STATE_HOME_DIR="${HAPPIER_HOME_DIR:-${INSTALL_DIR}}"
 BIN_DIR="${HAPPIER_BIN_DIR:-$HOME/.local/bin}"
 WITH_DAEMON="${HAPPIER_WITH_DAEMON-}"
 WITH_DAEMON_EXPLICIT=0
@@ -929,7 +927,7 @@ action_uninstall() {
     local fallback_channel=""
     local fallback_root=""
     local candidate_channel=""
-    for candidate_channel in stable preview publicdev alpha; do
+    for candidate_channel in stable preview publicdev; do
       local candidate_root=""
       candidate_root="$(cli_managed_install_root "${candidate_channel}")"
       if [[ -x "${INSTALL_DIR}/${candidate_root}/current/happier" ]]; then
@@ -1099,6 +1097,7 @@ restore_cli_payload_reversion_publications() {
 }
 
 cli_default_channel_matches_selected_channel() {
+  [[ "${CHANNEL}" != "alpha" ]] || return 1
   local state_path="${INSTALL_DIR}/default-cli-release-channel.json"
   if [[ -f "${state_path}" ]]; then
     grep -Eq "\"releaseChannel\"[[:space:]]*:[[:space:]]*\"${CHANNEL}\"" "${state_path}"
@@ -1320,15 +1319,25 @@ normalize_installer_boolean() {
   esac
 }
 
+is_folder_of_another_happier() {
+  local folder="$1"
+  [[ -n "${folder}" ]] || return 1
+  [[ -e "${folder}/cli/current" || -e "${folder}/cli-preview/current" || -e "${folder}/cli-dev/current" ]] \
+    || grep -q '"machineIdByServerId' "${folder}/settings.json" 2>/dev/null
+}
+
 default_daemon_install_choice() {
   if [[ "${NONINTERACTIVE}" == "1" ]]; then
     echo "0"
     return
   fi
-  case "${CHANNEL}" in
-    stable) echo "1" ;;
-    *) echo "0" ;;
-  esac
+  # Beside an installed service only stable suggests changing what starts automatically.
+  # Alpha's service is always its own, so it never replaces another one.
+  if [[ "${1:-0}" == "1" && "${CHANNEL}" != "stable" ]]; then
+    echo "0"
+    return
+  fi
+  echo "1"
 }
 
 prompt_for_daemon_install_choice() {
@@ -1397,12 +1406,12 @@ resolve_with_daemon_choice() {
     return
   fi
 
-  local default_choice
-  default_choice="$(default_daemon_install_choice)"
   local has_existing_services="0"
   if background_service_inventory_is_supported "${services_json}" && ! background_service_inventory_is_empty "${services_json}"; then
     has_existing_services="1"
   fi
+  local default_choice
+  default_choice="$(default_daemon_install_choice "${has_existing_services}")"
 
   if [[ "${NONINTERACTIVE}" == "1" ]]; then
     if [[ "${has_existing_services}" == "1" ]]; then
@@ -1586,7 +1595,9 @@ should_read_background_service_preflight() {
     return 1
   fi
 
-  if daemon_service_operations_are_explicitly_disabled; then
+  # The legacy preflight inventories every namespace. Alpha's service
+  # installation goes through its own CLI, with no shared-default prompt.
+  if [[ "${CHANNEL}" == "alpha" ]] || daemon_service_operations_are_explicitly_disabled; then
     return 1
   fi
 
@@ -2225,6 +2236,20 @@ case "${ACTION}" in
 esac
 
 CHANNEL="$(normalize_channel "${CHANNEL}")"
+DEFAULT_INSTALL_DIR="$HOME/.happier"
+if [[ "${CHANNEL}" == "alpha" ]]; then
+  DEFAULT_INSTALL_DIR="$HOME/.happier-alpha"
+  # Stable writes a folder of the person's choice into the shell. The alpha never shares it
+  # (same signs as readHappierHomeDirOverride in cli-common).
+  if is_folder_of_another_happier "${HAPPIER_HOME_DIR:-}"; then
+    if [[ "${ACTION}" == "install" ]]; then
+      echo "Another Happier uses ${HAPPIER_HOME_DIR}. The alpha keeps its own data in ${DEFAULT_INSTALL_DIR}." >&2
+    fi
+    unset HAPPIER_HOME_DIR
+  fi
+fi
+INSTALL_DIR="${HAPPIER_INSTALL_DIR:-${DEFAULT_INSTALL_DIR}}"
+STATE_HOME_DIR="${HAPPIER_HOME_DIR:-${INSTALL_DIR}}"
 
 if [[ -n "${INSTALL_VERSION}" ]]; then
   validate_requested_install_version "${INSTALL_VERSION}" || {
@@ -2495,6 +2520,24 @@ should_hand_off_to_guided_setup() {
   [[ "${POST_INSTALL_MACHINE_IS_CONFIGURED}" != "1" ]] || return 1
   installer_can_prompt || return 1
   installed_cli_supports_command_surface "${cli_bin}" "setup"
+}
+
+# Guided setup chooses the Home and then installs the background service for it. Until then the service has no Home
+# to serve and the CLI refuses it. A service that is already here keeps its own update path.
+guided_setup_installs_background_service() {
+  local cli_bin="$1"
+  local services_json="$2"
+
+  if background_service_inventory_is_supported "${services_json}" && ! background_service_inventory_is_empty "${services_json}"; then
+    return 1
+  fi
+  read_post_install_machine_configuration_state "${cli_bin}"
+  [[ "${POST_INSTALL_MACHINE_IS_CONFIGURED}" != "1" ]] || return 1
+  if [[ -n "${RUN_ACTION}" ]]; then
+    [[ "${RUN_ACTION}" == "setup" ]]
+    return
+  fi
+  should_hand_off_to_guided_setup "${cli_bin}"
 }
 
 # The one-liner must never end on a version string. Name the commands that take
@@ -2967,7 +3010,8 @@ run_installer_step "Verifying release signature" verify_release_signature
 # loader's own error.
 ensure_linux_libatomic() {
   [[ "${OS}" == "linux" ]] || return 0
-  LC_ALL=C ldd "$1" 2>/dev/null | grep -Fq 'libatomic.so.1 => not found' || return 0
+  # Read whole: with pipefail, a grep that stops at its match can end ldd early and hide the missing library.
+  [[ "$(LC_ALL=C ldd "$1" 2>/dev/null || true)" == *'libatomic.so.1 => not found'* ]] || return 0
   local command=""
   if command -v apt-get >/dev/null 2>&1; then
     command="apt-get update && apt-get install -y libatomic1"
@@ -3014,6 +3058,7 @@ ensure_linux_libatomic "${PAYLOAD_BINARY_PATH}"
 mkdir -p "${INSTALL_DIR}/bin" "${BIN_DIR}"
 TARGET_BIN="${INSTALL_DIR}/bin/${EXE_NAME}"
 DISPLAY_BINARY_PATH="${TARGET_BIN}"
+DISPLAY_VERSION="${VERSION}"
 DISPLAY_SHIM_PATH="${BIN_DIR}/${EXE_NAME}"
 INSTALL_SHIM_PATH="${TARGET_BIN}"
 CLI_USED_LEGACY_FALLBACK="0"
@@ -3029,13 +3074,17 @@ if [[ "${PRODUCT}" == "cli" ]]; then
   }
   DISPLAY_BINARY_PATH="${INSTALL_DIR}/${CLI_MANAGED_ROOT}/current/${EXE_NAME}"
   DISPLAY_SHIM_PATH="${BIN_DIR}/${CLI_SHIM_NAME}"
+  CLI_VERSION_INTENT_FLAG=""
+  if [[ -n "${INSTALL_VERSION}" ]]; then
+    CLI_VERSION_INTENT_FLAG="--version-explicit"
+  fi
   PROMOTION_OUTPUT=""
   if ! PROMOTION_OUTPUT="$(
     HAPPIER_HOME_DIR="${INSTALL_DIR}" "${PAYLOAD_BINARY_PATH}" self __install-payload \
       --component happier-cli \
       --payload-root "${PAYLOAD_ROOT}" \
       --version "${VERSION}" \
-      --channel "${CHANNEL}" \
+      --channel "${CHANNEL}" ${CLI_VERSION_INTENT_FLAG:+"$CLI_VERSION_INTENT_FLAG"} \
       2>&1
   )"; then
     if printf '%s' "${PROMOTION_OUTPUT}" | grep -Eq 'Unknown self subcommand: __install-payload'; then
@@ -3056,7 +3105,11 @@ if [[ "${PRODUCT}" == "cli" ]]; then
     fi
     mv -f "${STAGED_BIN}" "${TARGET_BIN}"
     chmod +x "${TARGET_BIN}"
+  elif [[ -n "${PROMOTION_OUTPUT}" ]]; then
+    printf '%s\n' "${PROMOTION_OUTPUT}"
   fi
+  installed_version="$("${DISPLAY_BINARY_PATH}" --version 2>/dev/null || true)"
+  DISPLAY_VERSION="${installed_version:-${VERSION}}"
   # An explicit terminal install takes responsibility for this channel, including older payloads
   # whose internal installer predates Desktop creation tracking.
   rm -f "${INSTALL_DIR}/${CLI_MANAGED_ROOT}.desktop-ownership.json"
@@ -3149,9 +3202,18 @@ if should_read_background_service_preflight; then
 fi
 
 WITH_DAEMON="$(resolve_with_daemon_choice "${services_json}")"
+if [[ "${WITH_DAEMON}" == "1" ]] && guided_setup_installs_background_service "${DISPLAY_SHIM_PATH}" "${services_json}"; then
+  WITH_DAEMON="0"
+fi
 
 if [[ "${PRODUCT}" == "cli" && "${WITH_DAEMON}" == "1" ]]; then
-  if background_service_inventory_is_supported "${services_json}"; then
+  if [[ "${CHANNEL}" == "alpha" ]]; then
+    info "Setting up automatic startup (user-mode)..."
+    if ! run_background_service_install_compatibly "${DISPLAY_SHIM_PATH}"; then
+      echo "Warning: background service install failed. You can retry manually:" >&2
+      echo "  $(background_service_install_manual_command "${DISPLAY_SHIM_PATH}")" >&2
+    fi
+  elif background_service_inventory_is_supported "${services_json}"; then
     install_strategy="$(resolve_existing_background_service_install_strategy "${services_json}")"
     skip_background_service_install="0"
     echo
@@ -3159,7 +3221,7 @@ if [[ "${PRODUCT}" == "cli" && "${WITH_DAEMON}" == "1" ]]; then
     install_command="$(background_service_install_manual_command "${DISPLAY_SHIM_PATH}")"
     case "${install_strategy}" in
       replace-all)
-        if run_background_service_repair_if_supported "${DISPLAY_SHIM_PATH}"; then
+        if HAPPIER_INSTALLER_DAEMON_SERVICE_STRATEGY=replace-all run_background_service_repair_if_supported "${DISPLAY_SHIM_PATH}"; then
           info "Updating automatic startup to this release channel..."
         else
           repair_status=$?
@@ -3230,12 +3292,12 @@ echo
 echo "${INSTALL_NAME} installed:"
 echo "  binary: ${DISPLAY_BINARY_PATH}"
 echo "  shim:   ${DISPLAY_SHIM_PATH}"
-echo "  version: ${VERSION}"
+echo "  version: ${DISPLAY_VERSION}"
 echo
 if [[ "${NONINTERACTIVE}" != "1" ]]; then
   if [[ "${PRODUCT}" == "server" ]]; then
     "${DISPLAY_BINARY_PATH}" --help >/dev/null 2>&1 || true
-  else
+  elif [[ "${PRODUCT}" != "cli" ]]; then
     "${DISPLAY_BINARY_PATH}" --version >/dev/null 2>&1 || true
   fi
 fi

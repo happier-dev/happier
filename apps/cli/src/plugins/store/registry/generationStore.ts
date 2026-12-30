@@ -112,6 +112,10 @@ const ValidatedAgentSessionRunnerFactoryFactV1Schema = z.strictObject({
   loadMode: z.enum(['immutable-js', 'source-ts']),
 });
 
+function compareRunnerFactoryIds(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
 export const ValidatedAgentSessionRunnerFactoriesRecordV1Schema = z.strictObject({
   t: z.literal('happier_agent_session_runner_factories_v1'),
   schemaVersion: z.literal(1),
@@ -121,10 +125,7 @@ export const ValidatedAgentSessionRunnerFactoriesRecordV1Schema = z.strictObject
   factories: z.array(ValidatedAgentSessionRunnerFactoryFactV1Schema).check(z.maxLength(256)),
 }).check(z.superRefine((record, context) => {
   const ids = record.factories.map((factory) => factory.localAgentId);
-  if (
-    new Set(ids).size !== ids.length
-    || ids.some((id, index) => index > 0 && ids[index - 1]! >= id)
-  ) {
+  if (ids.some((id, index) => index > 0 && compareRunnerFactoryIds(ids[index - 1]!, id) >= 0)) {
     context.addIssue({
       code: 'custom',
       path: ['factories'],
@@ -905,6 +906,8 @@ export async function createImmutablePluginGenerationRecordFromSource(input: Rea
   });
 }
 
+class InvalidImmutablePluginGenerationError extends Error {}
+
 async function readGenerationRecord(
   path: string,
 ): Promise<ImmutablePluginGenerationRecord> {
@@ -913,9 +916,13 @@ async function readGenerationRecord(
   try {
     value = JSON.parse(raw) as unknown;
   } catch (error) {
-    throw new Error('Invalid immutable plugin generation record', { cause: error });
+    throw new InvalidImmutablePluginGenerationError('Invalid immutable plugin generation record', { cause: error });
   }
-  return StoredImmutablePluginGenerationRecordSchema.parse(value);
+  const parsed = StoredImmutablePluginGenerationRecordSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new InvalidImmutablePluginGenerationError('Invalid immutable plugin generation record', { cause: parsed.error });
+  }
+  return parsed.data;
 }
 
 /**
@@ -947,6 +954,12 @@ export class ContainedGenerationFileError extends Error {
     this.failure = failure;
     this.relativePath = relativePath;
   }
+}
+
+export function isPluginGenerationMissingOrDamaged(error: unknown): boolean {
+  return error instanceof InvalidImmutablePluginGenerationError
+    || error instanceof ContainedGenerationFileError
+    || (error as NodeJS.ErrnoException | null)?.code === 'ENOENT';
 }
 
 async function assertGenerationRootDirectory(root: string): Promise<void> {
@@ -1109,7 +1122,7 @@ async function readAndVerifyPersistedGeneration(
       (pluginId !== undefined && record.pluginId !== pluginId)
       || (immutableGenerationId !== undefined && record.immutableGenerationId !== immutableGenerationId)
     ) {
-      throw new Error(mismatchMessage);
+      throw new InvalidImmutablePluginGenerationError(mismatchMessage);
     }
   }
   if (options?.expected !== undefined && !isDeepStrictEqual(record, options.expected)) {
@@ -1119,7 +1132,7 @@ async function readAndVerifyPersistedGeneration(
     (file) => file.relativePath === record.manifestRelativePath,
   );
   if (!manifestFile) {
-    throw new Error('Immutable plugin generation manifest is absent from the structural inventory');
+    throw new InvalidImmutablePluginGenerationError('Immutable plugin generation manifest is absent from the structural inventory');
   }
   await assertContainedRegularFileWithinVerifiedRoot(
     root,
@@ -1149,7 +1162,7 @@ export async function persistValidatedAgentSessionRunnerFactories(input: Readonl
   const generation = ImmutablePluginGenerationRecordSchema.parse(input.record);
   await assertGenerationNotRetired(input.paths, generation.immutableGenerationId);
   const sortedFactories = [...input.factories].sort((left, right) =>
-    left.localAgentId.localeCompare(right.localAgentId));
+    compareRunnerFactoryIds(left.localAgentId, right.localAgentId));
   const validated = ValidatedAgentSessionRunnerFactoriesRecordV1Schema.parse({
     t: 'happier_agent_session_runner_factories_v1',
     schemaVersion: 1,
@@ -1239,26 +1252,26 @@ export function createPluginOptionalAccessResolver(
   return (pluginId) => installations?.[pluginId]?.optionalAccess ?? empty;
 }
 
-export async function readCurrentCommittedPluginGenerations(
-  paths: PluginStorePaths,
-  options?: Readonly<{
-    isolateInvalidInstalledGenerations?: boolean;
-  }>,
-): Promise<Readonly<{
+export function projectRejectedPluginGeneration(pluginId: string, immutableGenerationId: string, error: unknown) {
+  return Object.freeze({
+    pluginId,
+    immutableGenerationId,
+    message: error instanceof Error ? error.message : String(error),
+    cause: classifyPluginModuleFailure(error, 'resolve'),
+  });
+}
+
+type CommittedPluginGenerations = Readonly<{
   commit: PluginRegistryCommitRecord | null;
   generations: ReadonlyMap<string, CurrentCommittedPluginGeneration>;
   rejectedGenerations: ReadonlyMap<string, RejectedCommittedPluginGeneration>;
-  resolveOptionalAccess?: ReturnType<typeof createPluginOptionalAccessResolver>;
-  /**
-   * Reads only the current durable execution selection for one plugin. It does
-   * not re-admit or re-hash generation bytes; retained runtimes use it to apply
-   * current enabled/access/trust policy while their admitted generation remains
-   * leased by the host.
-   */
-  readCurrentExecutionSelection?: (
-    pluginId: string,
-  ) => Promise<CurrentPluginExecutionSelection | null>;
-}> | null> {
+}>;
+
+async function readCommittedPluginGenerationView(
+  paths: PluginStorePaths,
+  purpose: 'execution' | 'inspection',
+  isolateInvalidInstalledGenerations?: boolean,
+) {
   const commit = await readPluginRegistryCommitRecord(paths);
   if (!commit) return null;
 
@@ -1286,10 +1299,10 @@ export async function readCurrentCommittedPluginGenerations(
     const rootPath = await realpath(generationRootPath);
     const catalogRecord = installationState?.runtimeCatalog?.plugins[pluginId];
     const catalogTrust = catalogRecord?.install.trust;
-    if (!installation.trust || (catalogRecord && !catalogTrust)) {
+    if (purpose === 'execution' && (!installation.trust || (catalogRecord && !catalogTrust))) {
       return null;
     }
-    if (catalogTrust && JSON.stringify(installation.trust) !== JSON.stringify(catalogTrust)) {
+    if (installation.trust && catalogTrust && JSON.stringify(installation.trust) !== JSON.stringify(catalogTrust)) {
       throw new Error(`Committed plugin generation catalog trust identity mismatch for '${pluginId}'`);
     }
     return Object.freeze({
@@ -1306,13 +1319,8 @@ export async function readCurrentCommittedPluginGenerations(
       if (result.value) generations.set(pluginId, result.value);
     } else {
       const error: unknown = result.reason;
-      if (!options?.isolateInvalidInstalledGenerations) throw error;
-      rejectedGenerations.set(pluginId, Object.freeze({
-        pluginId,
-        immutableGenerationId: reference.immutableGenerationId,
-        message: error instanceof Error ? error.message : String(error),
-        cause: classifyPluginModuleFailure(error, 'resolve'),
-      }));
+      if (!isolateInvalidInstalledGenerations) throw error;
+      rejectedGenerations.set(pluginId, projectRejectedPluginGeneration(pluginId, reference.immutableGenerationId, error));
     }
   }
 
@@ -1338,11 +1346,37 @@ export async function readCurrentCommittedPluginGenerations(
     }
     break;
   }
+  return { view: Object.freeze({ commit, generations, rejectedGenerations }), installationState };
+}
+
+/** Inspect committed custody and structure even when execution trust has been withdrawn. */
+export async function inspectCurrentCommittedPluginGenerations(
+  paths: PluginStorePaths,
+): Promise<CommittedPluginGenerations | null> {
+  const inspected = await readCommittedPluginGenerationView(paths, 'inspection', true);
+  return inspected?.view ?? null;
+}
+
+export async function readCurrentCommittedPluginGenerations(
+  paths: PluginStorePaths,
+  options?: Readonly<{ isolateInvalidInstalledGenerations?: boolean }>,
+): Promise<(CommittedPluginGenerations & Readonly<{
+  resolveOptionalAccess?: ReturnType<typeof createPluginOptionalAccessResolver>;
+  /**
+   * Reads only the current durable execution selection for one plugin. It does
+   * not re-admit or re-hash generation bytes; retained runtimes use it to apply
+   * current enabled/access/trust policy while their admitted generation remains
+   * leased by the host.
+   */
+  readCurrentExecutionSelection?: (
+    pluginId: string,
+  ) => Promise<CurrentPluginExecutionSelection | null>;
+}>) | null> {
+  const selected = await readCommittedPluginGenerationView(paths, 'execution', options?.isolateInvalidInstalledGenerations);
+  if (!selected) return null;
   return Object.freeze({
-    commit,
-    generations,
-    rejectedGenerations,
-    resolveOptionalAccess: createPluginOptionalAccessResolver(installationState?.plugins),
+    ...selected.view,
+    resolveOptionalAccess: createPluginOptionalAccessResolver(selected.installationState?.plugins),
     async readCurrentExecutionSelection(
       pluginId: string,
     ): Promise<CurrentPluginExecutionSelection | null> {

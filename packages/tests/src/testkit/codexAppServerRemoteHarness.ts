@@ -92,12 +92,16 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
   /** Emit the native modelNotFound variant for this test prompt. */
   refuseModelForPrompt?: string;
   /**
-   * Access tokens the vendor refuses. Like native Codex, a refused turn asks the
-   * host for new tokens, retries five times and then fails without an auth code.
+   * Exercise native token rejection: either simulate a vendor 401 for listed
+   * tokens, or ask a loopback vendor endpoint with the installed token.
    */
-  refusedAccessTokens?: readonly string[];
+  refusedAccessTokens?: readonly string[] | Readonly<{ vendorUrl: string; readNativeHome?: true }>;
+  /** Ask the stand-in ChatGPT inference endpoint with the installed access token. */
+  chatgptTurnUrl?: string;
   /** Send inference through the provider config supplied to the native thread. */
   answerFromConfiguredResponses?: boolean;
+  /** Loopback vendor standing in for the native OpenAI Responses endpoint. */
+  responsesFixtureUrl?: string;
   distinctThreadStarts?: boolean;
   /** Keep the native rollout with its messages and report its path, for tests that restart Codex or read its conversation. */
   persistThreadRollouts?: boolean;
@@ -108,6 +112,18 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
    * a `thread/resume` request that names any other native thread.
    */
   expectedResumeThreadId?: string;
+  /**
+   * Play Codex's own terminal too (`--remote <server> resume <thread>`), and run this command in every turn.
+   * As in Codex, every client of the shared server then sees each turn: the input, the command and the reply.
+   */
+  terminalCommand?: string;
+  /** A turn whose input contains `text` stays at work until this file exists. */
+  holdTurn?: Readonly<{ text: string; untilFile: string }>;
+  /**
+   * A turn whose input contains `text` asks every client of the shared server before it runs `command`.
+   * The first answer counts. Every answer is kept in the request log as `permission/answer`.
+   */
+  askPermission?: Readonly<{ text: string; command: string }>;
   initialGoal?: FakeCodexAppServerGoal | null;
   goalSetBehavior?: 'objectiveRequired' | 'nativePartial';
   vendorPlugins?: readonly FakeCodexAppServerVendorPlugin[];
@@ -129,7 +145,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
 
     'import { createServer } from "node:http";',
     'import { connect } from "node:net";',
-    'import { mkdir, readdir } from "node:fs/promises";',
+    'import { mkdir, readdir, stat } from "node:fs/promises";',
     'import { dirname, join } from "node:path";',
     'import { randomUUID } from "node:crypto";',
     `import WebSocketPackage from ${JSON.stringify(pathToFileURL(createRequire(import.meta.url).resolve('ws')).href)};`,
@@ -137,6 +153,34 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     `const nativeVersion = ${JSON.stringify(FAKE_CODEX_APP_SERVER_VERSION)};`,
     'if (process.argv.includes("--version")) { console.log(`codex-cli ${nativeVersion}`); process.exit(0); }',
     'if (process.argv[2] === "features" || process.argv[2] === "login") process.exit(0);',
+    `const terminalCommand = ${JSON.stringify(params.terminalCommand ?? null)};`,
+    `const holdTurn = ${JSON.stringify(params.holdTurn ?? null)};`,
+    `const askPermission = ${JSON.stringify(params.askPermission ?? null)};`,
+    'let permissionRequests = 0;',
+    'if (terminalCommand && process.argv.includes("--remote")) {',
+    '  const endpoint = process.argv[process.argv.indexOf("--remote") + 1];',
+    '  const threadId = process.argv[process.argv.indexOf("resume") + 1];',
+    '  const client = new WebSocketPackage(`ws+unix://${endpoint.slice("unix://".length)}:/`, { perMessageDeflate: false });',
+    '  let sent = 0;',
+    '  const send = (method, params) => client.send(JSON.stringify({ id: ++sent, method, params }));',
+    '  client.on("open", () => {',
+    '    send("initialize", { clientInfo: { name: "codex-tui", title: null, version: nativeVersion } });',
+    '    send("thread/resume", { threadId });',
+    '  });',
+    '  client.on("message", (payload) => {',
+    '    const message = JSON.parse(payload.toString());',
+    '    if (message.id === 2) console.log("CODEX TERMINAL READY");',
+    '    if (message.method === "item/completed" && message.params.item.type === "agentMessage") console.log(message.params.item.text);',
+    '    if (message.method === "item/commandExecution/requestApproval") console.log(`PERMISSION ${message.id} OPEN`);',
+    '    if (message.method === "serverRequest/resolved") console.log(`PERMISSION ${message.params.requestId} CLOSED`);',
+    '  });',
+    '  client.on("close", () => process.exit(0));',
+    '  client.on("error", (error) => { console.error(error.message); process.exit(1); });',
+    '  for await (const line of readline.createInterface({ input: process.stdin })) {',
+    '    if (line.trim()) send("turn/start", { threadId, clientUserMessageId: randomUUID(), input: [{ type: "text", text: line.trim(), text_elements: [] }] });',
+    '  }',
+    '  process.exit(0);',
+    '}',
     'if (process.argv[3] === "proxy") {',
     '  const socket = connect(process.argv[process.argv.indexOf("--sock") + 1]);',
     '  process.stdin.pipe(socket); socket.pipe(process.stdout);',
@@ -145,6 +189,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '  await new Promise(() => {});',
     '}',
     `const requestLogPath = ${JSON.stringify(params.requestLogPath)};`,
+    `const chatgptTurnUrl = ${JSON.stringify(params.chatgptTurnUrl ?? null)};`,
     `const distinctThreadStarts = ${JSON.stringify(params.distinctThreadStarts === true)};`,
     `const persistThreadRollouts = ${JSON.stringify(params.persistThreadRollouts === true)};`,
     'const rollouts = new Map();',
@@ -159,8 +204,22 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     `const turnResponseUsage = ${JSON.stringify(params.turnResponseUsage ?? null)};`,
     `const refuseModelForPrompt = ${JSON.stringify(params.refuseModelForPrompt ?? null)};`,
     `const answerFromConfiguredResponses = ${params.answerFromConfiguredResponses === true};`,
-    `const refusedAccessTokens = new Set(${JSON.stringify(params.refusedAccessTokens ?? [])});`,
+    `const responsesFixtureUrl = ${JSON.stringify(params.responsesFixtureUrl ?? null)};`,
+    `const refusedSignIn = ${JSON.stringify(params.refusedAccessTokens ?? null)};`,
+    'const refusedAccessTokens = new Set(Array.isArray(refusedSignIn) ? refusedSignIn : []);',
+    'const readTurnStatus = async () => {',
+    '  if (!refusedSignIn?.vendorUrl) return refusedAccessTokens.has(accessToken) ? 401 : 200;',
+    '  const response = await fetch(refusedSignIn.vendorUrl, { method: "POST", headers: { authorization: `Bearer ${accessToken}` },',
+    '    body: JSON.stringify({ accessToken }) });',
+    '  await response.arrayBuffer();',
+    '  return response.status;',
+    '};',
     'let accessToken = null;',
+    // Native Sign-in with auth.json stays in the App Server's process.
+    'if (refusedSignIn?.readNativeHome && process.env.CODEX_HOME) {',
+    '  const homeAuth = await readFile(join(process.env.CODEX_HOME, "auth.json"), "utf8").then(JSON.parse, () => null);',
+    '  accessToken = homeAuth?.tokens?.access_token ?? null;',
+    '}',
     'let previousAccountId = null;',
     'let hostRequests = 0;',
     'const hostReplies = new Map();',
@@ -181,11 +240,18 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '}',
     'async function readRefusal(write, onRetry) {',
     '  for (let attempt = 0; ; attempt += 1) {',
-    '    if (!refusedAccessTokens.has(accessToken)) return null;',
+    '    const status = await readTurnStatus();',
+    '    if (status === 200) return null;',
+    '    if (status === 403) return { message: "unexpected status 403 Forbidden",',
+    '      codexErrorInfo: { httpConnectionFailed: { httpStatusCode: status } }, additionalDetails: null, misalignment: null };',
+    '    if (status !== 401) throw new Error(`Unexpected fixture turn status ${status}`);',
+    '    if (refusedSignIn?.readNativeHome) return { message: "unexpected status 401 Unauthorized",',
+    '      codexErrorInfo: { httpConnectionFailed: { httpStatusCode: status } }, additionalDetails: null, misalignment: null };',
     '    const problem = await askHostForTokens(write);',
-    '    if (!problem && !refusedAccessTokens.has(accessToken)) return null;',
-    '    const message = problem ?? "unexpected status 401 Unauthorized: ";',
-    '    const codexErrorInfo = problem ? "other" : { httpConnectionFailed: { httpStatusCode: 401 } };',
+    '    if (!problem && await readTurnStatus() === 200) return null;',
+    // Match the native terminal status observed after a refused renewal.
+    '    const message = problem ?? "unexpected status 401 Unauthorized";',
+    '    const codexErrorInfo = { httpConnectionFailed: { httpStatusCode: problem ? 403 : 401 } };',
     '    const error = { message, codexErrorInfo, additionalDetails: null, misalignment: null };',
     '    if (attempt === 5) return error;',
     '    onRetry(error, attempt + 1);',
@@ -295,6 +361,10 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     'async function handleRequest(line, write) {',
     '  if (!line.trim()) return;',
     '  const msg = JSON.parse(line);',
+    '  if (msg.method === undefined && Number.isInteger(msg.id) && msg.id < permissionRequests) {',
+    '    await appendFile(requestLogPath, JSON.stringify({ method: "permission/answer", params: { requestId: msg.id, answer: msg.result ?? msg.error } }) + "\\n");',
+    '    if (!hostReplies.has(msg.id)) return;',
+    '  }',
     '  if (msg.method === undefined && hostReplies.has(msg.id)) {',
     '    const settle = hostReplies.get(msg.id);',
     '    hostReplies.delete(msg.id);',
@@ -474,7 +544,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '      }, turnDelayMs + 5);',
     '      return;',
     '    }',
-    '    if (refusedAccessTokens.size > 0) {',
+    '    if (refusedSignIn) {',
     '      void (async () => {',
     '        write(JSON.stringify({ method: "turn/started", params: { threadId, turn: projectTurn(turnId, turnId, "inProgress", "notLoaded") } }) + "\\n");',
     '        const error = await readRefusal(write, (cause, attempt) => write(JSON.stringify({ method: "error", params: { threadId, turnId, willRetry: true,',
@@ -488,26 +558,76 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '      })();',
     '      return;',
     '    }',
+    '    if (chatgptTurnUrl) {',
+    '      const response = await fetch(chatgptTurnUrl, { method: "POST", headers: { "content-type": "application/json" },',
+    '        body: JSON.stringify({ accessToken, prompt: promptText }) });',
+    '      if (response.status === 429) {',
+    '        const error = await response.json();',
+    '        write(JSON.stringify({ method: "turn/started", params: { threadId, turn: projectTurn(turnId, turnId, "inProgress", "notLoaded") } }) + "\\n");',
+    '        write(JSON.stringify({ method: "error", params: { threadId, turnId, willRetry: false, error } }) + "\\n");',
+    '        write(JSON.stringify({ method: "turn/completed", params: { threadId, turn: { ...projectTurn(turnId, turnId, "failed", "summary"), error } } }) + "\\n");',
+    '        activeTurn = null;',
+    '        activeTurnId = null;',
+    '        return;',
+    '      }',
+    '      if (!response.ok) throw Error("ChatGPT inference fixture returned " + response.status);',
+    '    }',
     '    await keepMessage(threadId, "user", promptText);',
     '    let responseText = assistantReply;',
     '    if (answerFromConfiguredResponses) {',
     '      if (!selectedProvider?.base_url || !selectedModel) throw Error("No native Responses provider was supplied");',
-    '      const response = await fetch(selectedProvider.base_url.replace(/\\/$/, "") + "/responses", { method: "POST",',
+    '      const response = await fetch(responsesFixtureUrl ?? selectedProvider.base_url.replace(/\\/$/, "") + "/responses", { method: "POST",',
     '        headers: { "content-type": "application/json", authorization: "Bearer " + process.env[selectedProvider.env_key] },',
     '        body: JSON.stringify({ model: selectedModel, input: promptText, stream: false }) });',
+    '      if (responsesFixtureUrl && response.status === 429) {',
+    '        const error = await response.json();',
+    '        write(JSON.stringify({ method: "turn/started", params: { threadId, turn: projectTurn(turnId, turnId, "inProgress", "notLoaded") } }) + "\\n");',
+    '        write(JSON.stringify({ method: "error", params: { threadId, turnId, willRetry: false, error } }) + "\\n");',
+    '        write(JSON.stringify({ method: "turn/completed", params: { threadId, turn: { ...projectTurn(turnId, turnId, "failed", "summary"), error } } }) + "\\n");',
+    '        if (activeTurn?.id === turnId) { completedTurns.push(activeTurn); activeTurn = null; }',
+    '        if (activeTurnId === turnId) activeTurnId = null;',
+    '        return;',
+    '      }',
     '      if (!response.ok) throw Error("Native Responses inference returned " + response.status);',
     '      responseText = (await response.json()).output[0].content[0].text;',
     '    }',
     '    await keepMessage(threadId, "assistant", responseText ?? `reply:${promptText}:done`);',
     '    setTimeout(() => {',
     '      write(JSON.stringify({ method: "turn/started", params: { threadId, turn: projectTurn(turnId, turnId, "inProgress", "notLoaded") } }) + "\\n");',
+    '      if (terminalCommand) {',
+    '        const command = { id: `cmd_${turnCounter}`, type: "commandExecution", command: terminalCommand, cwd: process.cwd() };',
+    '        const items = [[{ id: `user_${turnCounter}`, type: "userMessage", clientId: msg.params.clientUserMessageId ?? null, content: input }], [command, { ...command, stdout: "ok\\n", exitCode: 0 }]];',
+    '        for (const [started, completed = started] of items) {',
+    '          write(JSON.stringify({ method: "item/started", params: { threadId, turnId, item: started } }) + "\\n");',
+    '          write(JSON.stringify({ method: "item/completed", params: { threadId, turnId, item: completed } }) + "\\n");',
+    '        }',
+    '      }',
     '    }, turnDelayMs + 5);',
+    '    while (holdTurn && promptText.includes(holdTurn.text) && !(await stat(holdTurn.untilFile).catch(() => null))) await new Promise((resolve) => setTimeout(resolve, 50));',
+    // Codex 0.162.1, as in the recordings codex-approval and codex-script-refusal.
+    '    if (askPermission && promptText.includes(askPermission.text)) {',
+    // Codex asks only after an answer of its model.
+    '      await new Promise((resolve) => setTimeout(resolve, turnDelayMs + 250));',
+    '      const { command } = askPermission;',
+    '      const commandActions = [{ type: "unknown", command }];',
+    '      const item = { type: "commandExecution", id: `${turnId}-asked`, command, cwd: process.cwd(), processId: null, source: "agent", status: "inProgress", commandActions, aggregatedOutput: null, exitCode: null, durationMs: null };',
+    '      const requestId = permissionRequests++;',
+    '      write(JSON.stringify({ method: "item/started", params: { threadId, turnId, item } }) + "\\n");',
+    '      const { result } = await new Promise((resolve) => {',
+    '        hostReplies.set(requestId, resolve);',
+    '        write(JSON.stringify({ method: "item/commandExecution/requestApproval", id: requestId, params: { kind: "command", threadId, turnId, itemId: item.id, environmentId: "local", reason: null, command, cwd: item.cwd, commandActions,',
+    '          proposedExecpolicyAmendment: [command], availableDecisions: ["accept", { acceptWithExecpolicyAmendment: { execpolicy_amendment: [command] } }, "cancel"] } }) + "\\n");',
+    '      });',
+    '      write(JSON.stringify({ method: "serverRequest/resolved", params: { threadId, requestId } }) + "\\n");',
+    '      write(JSON.stringify({ method: "item/completed", params: { threadId, turnId, item: result?.decision === "accept"',
+    '        ? { ...item, status: "completed", aggregatedOutput: "ok\\n", exitCode: 0, durationMs: 1 } : { ...item, status: "declined" } } }) + "\\n");',
+    '    }',
     '    setTimeout(() => {',
-    '      write(JSON.stringify({ method: "item/agentMessage/delta", params: { itemId: messageId, delta: responseText ?? `reply:${promptText}:` } }) + "\\n");',
+    '      write(JSON.stringify({ method: "item/agentMessage/delta", params: { ...(terminalCommand ? { threadId, turnId } : {}), itemId: messageId, delta: responseText ?? `reply:${promptText}:` } }) + "\\n");',
     '    }, turnDelayMs + 6);',
     '    setTimeout(() => {',
     '      if (activeTurn?.id === turnId) activeTurn.items.push({ id: messageId, type: "agentMessage", text: responseText ?? `reply:${promptText}:done` });',
-    '      write(JSON.stringify({ method: "item/completed", params: { item: { id: messageId, type: "agentMessage", text: responseText ?? `reply:${promptText}:done` } } }) + "\\n");',
+    '      write(JSON.stringify({ method: "item/completed", params: { ...(terminalCommand ? { threadId, turnId } : {}), item: { id: messageId, type: "agentMessage", text: responseText ?? `reply:${promptText}:done` } } }) + "\\n");',
     '    }, turnDelayMs + 7);',
     '    setTimeout(() => {',
     '      if (turnResponseUsage) write(JSON.stringify({ method: "rawResponse/completed", params: { threadId, turnId, responseId: turnId + "-response", usage: turnResponseUsage, usageMetadata: null } }) + "\\n");',
@@ -596,7 +716,10 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '  const sockets = new WebSocketServer({ server, perMessageDeflate: false });',
     '  sockets.on("connection", socket => {',
     '    socket.on("message", payload => {',
-    '      void handleRequest(payload.toString(), line => { if (socket.readyState === socket.OPEN) socket.send(line.trimEnd()); });',
+    '      void handleRequest(payload.toString(), line => {',
+    '        const receivers = terminalCommand && JSON.parse(line).method !== undefined ? sockets.clients : [socket];',
+    '        for (const receiver of receivers) if (receiver.readyState === receiver.OPEN) receiver.send(line.trimEnd());',
+    '      });',
     '    });',
     '  });',
     '  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(socketPath, resolve); });',
@@ -637,6 +760,7 @@ export type StartedCodexAppServerRemoteHarness = Readonly<{
   fakeAppServerPath: string;
   readySession: SessionV2;
   waitForProviderStartup: () => Promise<void>;
+  stopSession: () => Promise<void>;
   stopRuntime: () => Promise<void>;
   stop: () => Promise<void>;
 }>;
@@ -758,11 +882,12 @@ export async function startCodexAppServerRemoteHarness(params: Readonly<{
     stderrPath: resolve(join(params.testDir, 'cli.stderr.log')),
   });
 
+  const stopSession = () => proc.stop();
   let runtimeStopped = false;
   const stopRuntime = async (): Promise<void> => {
     if (runtimeStopped) return;
     runtimeStopped = true;
-    await proc.stop().catch(() => {});
+    await stopSession().catch(() => {});
     await daemon.stop();
   };
 
@@ -794,6 +919,7 @@ export async function startCodexAppServerRemoteHarness(params: Readonly<{
         return (await readFakeCodexAppServerRequestLog(requestLogPath)).some(request => request.method === 'initialize');
       }, { timeoutMs: resolveDaemonStartupPhaseTimeoutMs(cliEnv, undefined), failFast: true,
         context: 'native Codex provider initialize request' }),
+      stopSession,
       stopRuntime,
       stop,
     };

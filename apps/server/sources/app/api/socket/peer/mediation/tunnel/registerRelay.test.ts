@@ -20,6 +20,11 @@ vi.mock('@/storage/db', async () => {
     return { db: boundary.db };
 });
 
+vi.mock('@/storage/prisma', async (importOriginal) => {
+    const { db } = await import('@/storage/db');
+    return { ...await importOriginal<typeof import('@/storage/prisma')>(), withSqliteReadSnapshot: db.$transaction };
+});
+
 import {
     createRelayTestCoordinator,
     disconnectRelayTestMachine,

@@ -31,7 +31,11 @@ export async function listConversationConnectionsForInvocation(input: JsonValue,
     deliveriesCollection: storage.collection(CHANNEL_DELIVERIES_COLLECTION), signal: context.signal,
     connections: page.connections,
   });
-  return ConversationConnectionListResultV1Schema.parse({ ...page, connections });
+  // The endpoint ID belongs to the Channels settings projection, not the public list Action.
+  return ConversationConnectionListResultV1Schema.parse({
+    ...page,
+    connections: connections.map(({ webhookEndpointId: _webhookEndpointId, ...connection }) => connection),
+  });
 }
 export async function listConversationBindingsForInvocation(input: JsonValue, context: PluginInvocationContext) {
   return ConversationBindingListResultV1Schema.parse(await readConversationBindingManagementPage({

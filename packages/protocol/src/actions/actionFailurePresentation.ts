@@ -1,12 +1,13 @@
 import type { ActionExecuteFailure } from './actionExecutionResult.js';
 import { SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import type { ActionSurfaceAvailabilityReason } from './actionSurfaceAvailability.js';
+import { DEPLOYMENT_BROKER_SIGNER_UNAVAILABLE_REMEDY_V1 } from '../deployments/deploymentBrokerRecoveryV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { readTeamCreationPolicyRefusalV1 } from '../teams/errors.js';
 import { WorkflowValidationIssueV1Schema } from '../workflows/workflowValidationIssueV1.js';
 import { z } from '../zodRuntimePolicy.js';
 
-const AutomaticCheckStartRefusalV1Schema = z.strictObject({
+export const AutomaticCheckStartRefusalV1Schema = z.strictObject({
   kind: z.literal('automatic_check_start_refusal'),
   automationId: z.string().check(z.minLength(1)),
   triggerId: z.string().check(z.minLength(1)),
@@ -57,9 +58,13 @@ export function projectActionFailureForAgentV1(
         return { ...failure, error: 'Ask the person to select a Home in Happier.' };
     }
   }
-  if (voice && failure.errorCode === 'action_disabled') {
+  if (failure.errorCode === 'action_disabled') {
     const { reason } = readRecord(failure.details);
-    if (typeof reason === 'string' && Object.hasOwn(voiceAvailabilityGuidance, reason)) {
+    if (reason === 'unknown_action') return { ...failure, error: voiceAvailabilityGuidance.unknown_action };
+    if (reason === 'unsupported_surface' && !voice) {
+      return { ...failure, error: 'This Action is unavailable here. Look up a supported Action before making another call.' };
+    }
+    if (voice && typeof reason === 'string' && Object.hasOwn(voiceAvailabilityGuidance, reason)) {
       return { ...failure, error: voiceAvailabilityGuidance[reason as keyof typeof voiceAvailabilityGuidance] };
     }
   }
@@ -78,6 +83,12 @@ export function projectActionFailureForAgentV1(
   const presentation = readActionFailurePresentationV1(failure.errorCode, failure.details);
   if (!presentation) {
     if (failure.error !== failure.errorCode) return failure;
+    if (failure.errorCode === 'workspace_write_denied') {
+      return { ...failure, error: 'Workspace writes are disabled for this request.' };
+    }
+    if (failure.errorCode === 'broker_signer_unavailable') {
+      return { ...failure, error: DEPLOYMENT_BROKER_SIGNER_UNAVAILABLE_REMEDY_V1 };
+    }
     if (failure.errorCode === 'requester_account_material_unavailable' && readRecord(failure.failureCause).phase === 'requester.settings') {
       return { ...failure, error: "Your Account settings aren't available on this computer. Try running it on your own computer." };
     }

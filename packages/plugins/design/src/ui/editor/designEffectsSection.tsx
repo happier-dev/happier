@@ -4,7 +4,7 @@
  * (a dashed stroke lives in the Stroke section). Every control writes the layer's CSS through `set_styles`, or one atomic `layers/edit` batch for the grading
  * filter and the progressive blur band, so each change is one Undo and Export writes what the canvas shows.
  */
-import { useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type {
   DesignLayerEditV1,
   DesignWorkV1,
@@ -85,6 +85,8 @@ export type DesignEffectsProps = {
   onFocusGradient?: ((kind: 'mask' | 'progressive') => void) | undefined;
   /** The canvas renderer's asset URL owner, for the Levels histogram of an image layer. */
   resolveAsset?: ((assetId: string) => string | null) | undefined;
+  /** In the phone sheet Add effect is a page of the sheet; elsewhere it is a menu on its button. */
+  phone?: boolean;
 };
 
 const TEXT_SHADOW_INK = 'rgba(28, 27, 24, 0.45)';
@@ -171,8 +173,57 @@ function ColorAlpha({
                 )
             : undefined,
           '%',
+          { min: 0, max: 100 },
         )}
       </span>
+    </div>
+  );
+}
+
+/**
+ * A fade as a ramp with its two ends to drag; the ramp and its captions follow the drag, and the end is written once.
+ * It is a second, pointer-only way to the two sliders below it, which carry the names and the keyboard.
+ */
+function FadeRamp({
+  fade,
+  onCommit,
+}: {
+  fade: DesignFade;
+  onCommit: ((fade: DesignFade) => void) | undefined;
+}) {
+  const [held, setHeld] = useState<DesignFade | null>(null);
+  const { from, to } = held ?? fade;
+  const end = (value: number, at: (value: number) => DesignFade) => (
+    <input
+      type="range"
+      min={0}
+      max={100}
+      tabIndex={-1}
+      value={value}
+      disabled={!onCommit}
+      onChange={(event) => setHeld(at(Number(event.currentTarget.value)))}
+      onPointerUp={() => {
+        if (held) onCommit?.(held);
+        setHeld(null);
+      }}
+      onPointerCancel={() => setHeld(null)}
+    />
+  );
+  return (
+    <div className="dce-fade" aria-hidden="true">
+      <div
+        className="ramp"
+        style={{
+          background: `linear-gradient(90deg,color-mix(in srgb,var(--dce-text) 4%,transparent) ${from}%,color-mix(in srgb,var(--dce-text) 52%,transparent) ${to}%)`,
+        }}
+      >
+        {end(from, (next) => ({ ...fade, from: Math.min(next, to) }))}
+        {end(to, (next) => ({ ...fade, to: Math.max(next, from) }))}
+      </div>
+      <div className="ends">
+        <span>{say('plugins.design.ui.fadeClearAt', '{value}% · clear', { value: from })}</span>
+        <span>{say('plugins.design.ui.fadeFullAt', '{value}% · full', { value: to })}</span>
+      </div>
     </div>
   );
 }
@@ -272,6 +323,7 @@ function ShadowEditor({
                     set({ [key]: key === 'blur' ? Math.max(0, next) : next })
                 : undefined,
               null,
+              key === 'blur' ? { min: 0 } : {},
             )}
           </label>
         ))}
@@ -304,6 +356,18 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
   const { work, frameId, layerId, styles, tokens, onEdit } = props;
   // Effects added from the menu with nothing written yet (Filters, Clip & mask) stay open; keyed by layer at the mount.
   const [added, setAdded] = useState<ReadonlySet<string>>(new Set());
+  const [adding, setAdding] = useState(false);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const effects = useRef<HTMLElement>(null);
+  // The page opens at its start. Back from it, or with a mask or clip added, the Effects list and what follows it come into view.
+  const reveal = useRef(false);
+  useLayoutEffect(() => {
+    const body = effects.current?.closest('.dce-ibody');
+    if (!reveal.current || !effects.current) return;
+    reveal.current = false;
+    addButton.current?.focus({ preventScroll: true });
+    if (body) body.scrollTop += effects.current.getBoundingClientRect().top - body.getBoundingClientRect().top;
+  }, [adding, styles['mask-image'], styles['clip-path']]);
   const tree = work.frames[frameId]!.layerTree;
   const layer = tree.nodes[layerId];
   if (layer?.kind !== 'element') return null;
@@ -319,12 +383,18 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
   const open = (name: string) =>
     setAdded((current) => new Set(current).add(name));
 
+  const blendMode = styles['mix-blend-mode']?.trim() || 'normal';
   const filter = parseDesignFilter(styles.filter);
   const entries = designShadowEntries(styles, filter ?? null);
   const writeShadows = (next: readonly DesignShadowEntry[]) =>
     patch?.(designShadowsPatch(styles, next));
   const adjusted = filter ? designFilterAdjusted(filter) : [];
   const blur = designBlurOf(styles, filter ?? null);
+  const layerBlurPatch = designBlurPatch(styles, { mode: 'layer', amount: blur?.amount ?? 8 });
+  const glassBlurPatch = designBlurPatch(styles, { mode: 'glass', amount: blur?.amount ?? 18 });
+  const writeBlur = (next: DesignStylePatch | undefined) => {
+    if (next) patch?.(next);
+  };
   const progressive = designProgressiveBlurOf(tree, layerId);
   const clip = designClipOf(styles);
   const fade = designMaskFadeOf(styles);
@@ -335,7 +405,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
   const hasText =
     layer.namespace === 'html' &&
     layer.children.some((id) => tree.nodes[id]?.kind === 'text');
-  const grading = designGradingMenuEntry({ tree, layerId, onBatch: batch });
+  const grading = designGradingMenuEntry({ tree, layerId, filter, onBatch: batch });
   const showFilters = adjusted.length > 0 || added.has('filters');
   const showClip =
     clip.kind !== 'none' || fade !== undefined || layerMask !== undefined || added.has('clip');
@@ -418,18 +488,12 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
         {
           icon: 'blur',
           title: say('plugins.design.ui.layerBlur', 'Layer blur'),
-          run: blur
-            ? undefined
-            : () =>
-                patch?.(designBlurPatch(styles, { mode: 'layer', amount: 8 })),
+          run: !blur && layerBlurPatch ? () => writeBlur(layerBlurPatch) : undefined,
         },
         {
           icon: 'blur',
           title: say('plugins.design.ui.backgroundGlass', 'Background glass'),
-          run: blur
-            ? undefined
-            : () =>
-                patch?.(designBlurPatch(styles, { mode: 'glass', amount: 18 })),
+          run: !blur && glassBlurPatch ? () => writeBlur(glassBlurPatch) : undefined,
         },
         {
           icon: 'progressiveBlur',
@@ -480,14 +544,14 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
           hint: say('plugins.design.ui.insetOrEllipse', 'Inset or ellipse'),
           run:
             clip.kind === 'none'
-              ? () => patch?.(designClipPatch({ kind: 'inset', amount: 8 }))
+              ? () => { reveal.current = true; patch?.(designClipPatch({ kind: 'inset', amount: 8 })); }
               : undefined,
         },
         {
           icon: 'mask',
           title: say('plugins.design.ui.gradientFade', 'Gradient fade'),
           hint: say('plugins.design.ui.anAlphaMask', 'An alpha mask'),
-          run: maskAvailable ? () => patch?.(designMaskFadePatch(DEFAULT_FADE)) : undefined,
+          run: maskAvailable ? () => { reveal.current = true; patch?.(designMaskFadePatch(DEFAULT_FADE)); } : undefined,
         },
       ],
     ],
@@ -508,6 +572,9 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
   }
 
   const rotation = designRotationOf(styles) ?? 0;
+  // CSS writes a layer's opacity as a number or a percentage; the field reads both as a percentage.
+  const written = Number.parseFloat(styles.opacity ?? '');
+  const opacity = Number.isFinite(written) ? Math.round(styles.opacity!.trim().endsWith('%') ? written : written * 100) : 100;
   const rotationLabel = say('plugins.design.ui.rotation', 'Rotation');
   const flip = (axis: 'x' | 'y') => {
     const next = designFlipPatch(styles, axis);
@@ -517,7 +584,53 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
     entry.shadow.inset ? say('plugins.design.ui.innerShadow', 'Inner shadow') : say('plugins.design.ui.dropShadow', 'Drop shadow');
   const gradientFill = designGradientTextOf(styles);
   const stroke = designTextStrokeOf(styles);
-  const textShadow = parseDesignShadows(styles['text-shadow'])?.[0];
+  const [textShadow, ...otherTextShadows] = parseDesignShadows(styles['text-shadow']) ?? [];
+  const editTextShadow = (shadow: DesignShadow) =>
+    patch?.({ 'text-shadow': serializeDesignShadows([shadow, ...otherTextShadows]) });
+
+  const addRows = (close: () => void) =>
+    groups.map(([group, items]) => (
+      <div key={group} role="group" aria-label={group}>
+        <div className="h" aria-hidden="true">
+          {group}
+        </div>
+        {items.map((item) => (
+          <button
+            key={item.title}
+            type="button"
+            role="menuitem"
+            className="dce-mi2 dce-fx-mi"
+            disabled={!item.run}
+            onClick={() => {
+              close();
+              item.run?.();
+            }}
+          >
+            <DesignIcon name={item.icon} />
+            <span className="x">
+              <b>{item.title}</b>
+              {item.hint ? <span>{item.hint}</span> : null}
+            </span>
+          </button>
+        ))}
+      </div>
+    ));
+  const closeAdd = () => { reveal.current = true; setAdding(false); };
+  if (adding && onEdit) return (
+    <div ref={(page) => { effects.current = page; }} className="dce-fx-page" onKeyDown={(event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      closeAdd();
+    }}>
+      <div className="dce-fx-pagehead">
+        <button type="button" className="dce-btn ghost" autoFocus onClick={closeAdd} aria-label={say('plugins.design.ui.style', 'Style')}>
+          <DesignIcon name="back" />{say('plugins.design.ui.style', 'Style')}
+        </button>
+        <b>{say('plugins.design.ui.addEffect', 'Add effect')}</b>
+      </div>
+      <div className="dce-fx-add" role="menu" aria-label={say('plugins.design.ui.addEffect', 'Add effect')}>{addRows(closeAdd)}</div>
+    </div>
+  );
 
   return (
     <>
@@ -580,46 +693,22 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
         </div>
       </section>
 
-      <section className="dce-sec">
+      <section className="dce-sec" ref={effects}>
         <div className="dce-sh">
           <span>{say('plugins.design.ui.effects', 'Effects')}</span>
-          <DesignMenu
+          {props.phone ? (
+            <button ref={addButton} type="button" className="dce-ib" aria-label={say('plugins.design.ui.addEffect', 'Add effect')} disabled={!onEdit}
+              onClick={() => { reveal.current = true; setAdding(true); }}><DesignIcon name="plus" /></button>
+          ) : <DesignMenu
             label={say('plugins.design.ui.addEffect', 'Add effect')}
             trigger={<DesignIcon name="plus" />}
             triggerClassName="dce-ib"
             menuClassName="dce-fx-add"
-            align="end"
+            side="beside"
             disabled={!onEdit}
           >
-            {(close) =>
-              groups.map(([group, items]) => (
-                <div key={group} role="group" aria-label={group}>
-                  <div className="h" aria-hidden="true">
-                    {group}
-                  </div>
-                  {items.map((item) => (
-                    <button
-                      key={item.title}
-                      type="button"
-                      role="menuitem"
-                      className="dce-mi2 dce-fx-mi"
-                      disabled={!item.run}
-                      onClick={() => {
-                        close();
-                        item.run?.();
-                      }}
-                    >
-                      <DesignIcon name={item.icon} />
-                      <span className="x">
-                        <b>{item.title}</b>
-                        {item.hint ? <span>{item.hint}</span> : null}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              ))
-            }
-          </DesignMenu>
+            {addRows}
+          </DesignMenu>}
         </div>
         <div className="dce-fx-list">
           {entries ? (
@@ -699,7 +788,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
                   name="blur"
                   onRemove={
                     patch
-                      ? () => patch(designBlurPatch(styles, null))
+                      ? () => writeBlur(designBlurPatch(styles, null))
                       : undefined
                   }
                 />
@@ -708,14 +797,12 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
               <Segmented
                 name={say('plugins.design.ui.blurType', 'Blur type')}
                 value={blur.mode}
-                disabled={!patch}
+                disabled={!patch || !layerBlurPatch || !glassBlurPatch}
                 options={[
                   ['glass', say('plugins.design.ui.backgroundGlass', 'Background glass')],
                   ['layer', say('plugins.design.ui.layerBlur', 'Layer blur')],
                 ]}
-                onPick={(mode) =>
-                  patch?.(designBlurPatch(styles, { ...blur, mode }))
-                }
+                onPick={(mode) => writeBlur(mode === 'layer' ? layerBlurPatch : glassBlurPatch)}
               />
               <Slider
                 name={say('plugins.design.ui.amount', 'Amount')}
@@ -725,7 +812,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
                 max={40}
                 disabled={!patch}
                 onCommit={(amount) =>
-                  patch?.(designBlurPatch(styles, { ...blur, amount }))
+                  writeBlur(designBlurPatch(styles, { ...blur, amount }))
                 }
               />
             </EffectRow>
@@ -787,6 +874,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
                         <DesignIcon name="rotate" />,
                       )}
                     </div>
+                    <FadeRamp fade={progressive.fade} onCommit={batch ? (fade) => set({ fade }) : undefined} />
                     <Slider
                       name={say('plugins.design.ui.clearUntil', 'Clear until')}
                       unit="%"
@@ -905,10 +993,37 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
           <DesignGradingRow
             tree={tree}
             layerId={layerId}
+            tokens={tokens}
             onBatch={batch}
             onPreview={props.onPreviewGrading}
             resolveAsset={props.resolveAsset}
           />
+          {clip.kind !== 'none' ? (
+            <EffectRow
+              icon="clipShape"
+              title={say('plugins.design.ui.clip', 'Clip')}
+              summary={clip.kind === 'inset' ? say('plugins.design.ui.inset', 'Inset') : clip.kind === 'ellipse' ? say('plugins.design.ui.ellipse', 'Ellipse') : label('custom')}
+              actions={
+                <RemoveButton
+                  name={inSentence(say('plugins.design.ui.clip', 'Clip'))}
+                  onRemove={patch ? () => patch(designClipPatch({ kind: 'none' })) : undefined}
+                />
+              }
+            />
+          ) : null}
+          {fade ? (
+            <EffectRow
+              icon="mask"
+              title={say('plugins.design.ui.mask', 'Mask')}
+              summary={say('plugins.design.ui.gradientFade', 'Gradient fade')}
+              actions={
+                <RemoveButton
+                  name={inSentence(say('plugins.design.ui.mask', 'Mask'))}
+                  onRemove={patch ? () => patch(designMaskFadePatch(null)) : undefined}
+                />
+              }
+            />
+          ) : null}
           {!filter ? (
             <Field
               lead={say('plugins.design.ui.filter', 'Filter')}
@@ -1183,21 +1298,13 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
                           say('plugins.design.ui.textShadow2', 'Text shadow {key}', { key }),
                           textShadow[key],
                           patch
-                            ? (next) =>
-                                patch({
-                                  'text-shadow': serializeDesignShadows([
-                                    {
-                                      ...textShadow,
-                                      spread: 0,
-                                      [key]:
-                                        key === 'blur'
-                                          ? Math.max(0, next)
-                                          : next,
-                                    },
-                                  ]),
-                                })
+                            ? (next) => editTextShadow({
+                                ...textShadow,
+                                [key]: key === 'blur' ? Math.max(0, next) : next,
+                              })
                             : undefined,
                           null,
+                          key === 'blur' ? { min: 0 } : {},
                         )}
                       </label>
                     ))}
@@ -1208,12 +1315,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
                     tokens={tokens}
                     onChange={
                       patch
-                        ? (color) =>
-                            patch({
-                              'text-shadow': serializeDesignShadows([
-                                { ...textShadow, spread: 0, color },
-                              ]),
-                            })
+                        ? (color) => editTextShadow({ ...textShadow, color })
                         : undefined
                     }
                   />
@@ -1241,7 +1343,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
               <>
                 <DesignIcon name="blend" size={14} />
                 <span className="v">
-                  {label(styles['mix-blend-mode'] ?? 'normal')}
+                  {label(blendMode)}
                 </span>
                 <DesignIcon name="chevD" size={12} />
               </>
@@ -1249,7 +1351,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
           >
             {(close) =>
               DESIGN_BLEND_MODES.map((mode) => {
-                const on = (styles['mix-blend-mode'] ?? 'normal') === mode;
+                const on = blendMode === mode;
                 return (
                   <button
                     key={mode}
@@ -1270,6 +1372,17 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
               })
             }
           </DesignMenu>
+          <span className="dce-fx-alpha">
+            {numberField(
+              say('plugins.design.ui.opacity', 'Opacity'),
+              opacity,
+              patch
+                ? (next) => patch({ opacity: String(Math.min(100, Math.max(0, next)) / 100) })
+                : undefined,
+              '%',
+              { min: 0, max: 100 },
+            )}
+          </span>
         </div>
       </section>
     </>
@@ -1282,8 +1395,8 @@ export const DESIGN_EFFECTS_CSS = `
 .dce-fx-row{display:flex;align-items:center;gap:8px;min-height:30px;padding:0 6px;border-radius:8px}
 .dce-fx-row:hover{background:var(--dce-row-sel)}
 .dce-fx-row .g{width:16px;display:grid;place-items:center;color:var(--dce-text2);flex:none}
-.dce-fx-row .t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--dce-text)}
-.dce-fx-row em{font-style:normal;font-size:var(--dce-meta-size);color:var(--dce-text3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.dce-fx-row .t{flex:1 0 auto;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--dce-text)}
+.dce-fx-row em{min-width:0;overflow:hidden;text-overflow:ellipsis;font-style:normal;font-size:var(--dce-meta-size);color:var(--dce-text3);font-variant-numeric:tabular-nums;white-space:nowrap}
 .dce-fx-row .dce-ib{width:24px;height:24px}
 .dce-fx-body{display:flex;flex-direction:column;gap:8px;padding:4px 6px 8px 24px}
 .dce-fx-body .dce-seg button{min-width:0;padding:0 8px}
@@ -1320,7 +1433,19 @@ export const DESIGN_EFFECTS_CSS = `
 .dce-fx-presets i{display:block;width:30px;height:22px;border-radius:6px;background:var(--dce-base)}
 .dce-fx-link{font-size:var(--dce-meta-size);color:var(--dce-text);text-decoration:underline;text-underline-offset:2px}
 .dce-fx-add{min-width:264px;padding:6px}
-.dce-fx-add .h{padding:8px 10px 4px;font-size:var(--dce-meta-size);color:var(--dce-text3)}
+.dce-fx-add .h{padding:8px 10px 4px;font-size:var(--dce-meta-size);font-weight:var(--dce-semi);color:var(--dce-text2)}
+.dce-fx-add [role=group]+[role=group]{margin-top:6px;border-top:1px solid var(--dce-divider);padding-top:2px}
+/* Phone: Add effect takes the sheet's place until a press or Back returns to the layer. */
+.dce-ins:has(.dce-fx-page)>:not(.dce-ibody),.dce-ibody:has(.dce-fx-page)>:not(:has(.dce-fx-page)),.dce-ibody :has(>.dce-fx-page)>:not(.dce-fx-page){display:none}
+.dce-fx-pagehead{position:sticky;top:0;z-index:1;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;min-height:44px;background:var(--dce-float)}
+.dce-fx-pagehead .dce-btn{justify-self:start;margin-left:-10px}
+.dce-fx-pagehead b{font-size:17px;line-height:22px;font-weight:var(--dce-semi)}
+.dce-sheet .dce-fx-list,.dce-sheet .dce-fx-list > .dce-f{margin:0}
+.dce-sheet .dce-fx-row{padding:0}
+.dce-fx-page .dce-fx-add{padding:0 0 16px}
+.dce-fx-page .dce-fx-add .h{padding:12px 0 4px;font-weight:var(--dce-semi)}
+.dce-fx-page [role=group]+[role=group]{margin-top:8px;border-top:1px solid var(--dce-divider)}
+.dce-fx-page .dce-fx-mi{width:100%;padding:6px 0;gap:12px}
 .dce-fx-mi{height:auto;min-height:34px;padding:6px 10px;align-items:flex-start}
 .dce-fx-mi svg{margin-top:2px}
 .dce-fx-mi .x{display:flex;flex-direction:column;min-width:0}
@@ -1349,10 +1474,16 @@ ${DESIGN_SWITCH_CSS}
 .dce-lvt input.white::-moz-range-thumb{clip-path:none;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 10'%3E%3Cpath d='M6 .9 11.2 9.5H.8Z' fill='%23fff' stroke='%238a8780'/%3E%3C/svg%3E") center/12px 10px no-repeat}
 .dce-lvt input:focus-visible{outline:none}
 .dce-lvt input:focus-visible::-webkit-slider-thumb{outline:var(--dce-focus-w) solid var(--dce-sel)}
+.dce-fade{display:flex;flex-direction:column;gap:4px}
+.dce-fade .ramp{position:relative;height:18px;border-radius:5px;box-shadow:inset 0 0 0 1px var(--dce-divider)}
+.dce-fade input{position:absolute;inset:0;width:100%;height:100%;margin:0;background:none;-webkit-appearance:none;appearance:none;pointer-events:none}
+.dce-fade input::-webkit-slider-thumb{-webkit-appearance:none;pointer-events:auto;width:12px;height:12px;border-radius:50%;background:var(--dce-float);border:1.5px solid var(--dce-text);cursor:ew-resize}
+.dce-fade input::-moz-range-thumb{pointer-events:auto;box-sizing:border-box;width:12px;height:12px;border-radius:50%;background:var(--dce-float);border:1.5px solid var(--dce-text);cursor:ew-resize}
+.dce-fade .ends{display:flex;justify-content:space-between;font-size:var(--dce-meta-size);color:var(--dce-text2);font-variant-numeric:tabular-nums}
 .dce-ramp{height:10px;border-radius:5px;box-shadow:inset 0 0 0 1px var(--dce-divider)}
 .dce-wells{display:grid;grid-template-columns:1fr 1fr;gap:6px}
 .dce-well{display:flex;align-items:center;gap:8px;min-width:0}
 .dce-well .x{display:flex;flex-direction:column;min-width:0}
 .dce-well .x b{font-weight:var(--dce-regular)}
-.dce-well .x span{font-size:var(--dce-meta-size);color:var(--dce-text3)}
+.dce-well .x span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--dce-meta-size);color:var(--dce-text3)}
 `;

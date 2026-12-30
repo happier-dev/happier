@@ -8,7 +8,7 @@ import {
   SessionSpawnNewResultV1Schema,
 } from './sessionSpawnNewResultV1.js';
 import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
-import { createProviderErrorV1 } from '../../providers/errors.js';
+import { createProviderErrorV1, createSavedSecretProviderErrorV1 } from '../../providers/errors.js';
 import { completeSpawnActionResult, settleActionOutput } from '../../actions/executor/resultProjection.js';
 import { SessionSpawnNewResultV1Schema as preObservationResultSchema } from './testFixtures/sessionSpawnResultBeforeCommitObservation.js';
 
@@ -274,6 +274,21 @@ describe('Session creation initial-access failures', () => {
 });
 
 describe('projectSessionSpawnNewRefusalFailureV1', () => {
+  it('explains how to recover when access to a Saved Secret is withdrawn', () => {
+    const refusal = { type: 'error', code: 'spawn_failed', retryable: false } as const;
+    const providerError = createSavedSecretProviderErrorV1('reference_forbidden');
+    const forbidden = projectSessionSpawnNewRefusalFailureV1({ ...refusal, providerError });
+    const missing = projectSessionSpawnNewRefusalFailureV1({
+      ...refusal,
+      providerError: createSavedSecretProviderErrorV1('reference_missing'),
+    });
+
+    expect(forbidden.details).toMatchObject({ providerError: { savedSecretReason: 'reference_forbidden' } });
+    expect(forbidden.error).toContain('no longer shared with you');
+    expect(forbidden.error).toContain('Ask its owner to share it again, or choose another Saved Secret.');
+    expect(missing.error).toContain('Add a Saved Secret to the Provider connection.');
+  });
+
   it('preserves OS spawnFailure errno and reason on SPAWN_NO_PID without leaking cwd', () => {
     const refusal = {
       type: 'error' as const,

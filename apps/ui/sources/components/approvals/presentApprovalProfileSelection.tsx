@@ -37,7 +37,7 @@ export function ApprovalProfileSelectionList(props: Readonly<{
 }>) {
     const selectedOptionId = approvalProfileChoiceId('session', props.profileId);
     const profiles = [EXTERNAL_RESTRICTED_APPROVAL_PROFILE_V1, ...props.profiles];
-    const options = buildApprovalProfileChoices('session', profiles, 'approval-profile-picker').map(choice => ({
+    const options = buildApprovalProfileChoices('session', profiles, 'approval-profile-picker', null, undefined, selectedOptionId).map(choice => ({
         id: choice.id,
         label: choice.title,
         ...(choice.id === APPROVAL_PROFILE_ACCOUNT_OPTION_ID

@@ -5,6 +5,7 @@ import type { FileFindSeed } from '@/components/appShell/panes/fileFindSeedHando
 import { buildCodeLinesFromFile } from '@/components/ui/code/model/buildCodeLinesFromFile';
 import { buildCodeLinesFromUnifiedDiff } from '@/components/ui/code/model/buildCodeLinesFromUnifiedDiff';
 import { projectMarkdownFindText, type FindDisplayText } from '@/components/markdown/rendering/markdownFindProjection';
+import type { WorkspaceFileDetailsFileContent } from './workspaceFileDetails/refreshWorkspaceFileDetails';
 
 /** What a file's Find keeps when its page is rebuilt (a resize between the desktop pane and the phone page). */
 /**
@@ -13,7 +14,12 @@ import { projectMarkdownFindText, type FindDisplayText } from '@/components/mark
  */
 export type FileViewerFindMemory = Readonly<{ query: string; open: boolean; options?: FindOptions; line?: number | null }>;
 
-export type FileViewerFindContent = Readonly<{ path: string; mode: 'file' | 'diff' | 'markdown'; text: string | null }>;
+export type FileViewerFindContent = Readonly<{
+    path: string;
+    mode: 'file' | 'diff' | 'markdown';
+    text: string | null;
+    partial?: Pick<NonNullable<WorkspaceFileDetailsFileContent['partial']>, 'slice' | 'length'> | null;
+}>;
 
 type FileViewerFindMatch = Readonly<{ lineId: string | null; line: number; ranges: readonly FindTextRange[] }>;
 export type FileViewerFindSnapshot = Readonly<{
@@ -142,17 +148,18 @@ export function createFileViewerFindModel(read: () => FileViewerFindContent, ini
             markdownLineTarget: target && !target.lineId ? target.line : null,
             revealRevision: snapshot.revealRevision + 1 });
     };
-    const results = () => decorate({ kind: 'results', current: current < 0 ? null : current + 1,
-        total: matches.length, coverage: markdown?.incomplete ? 'partialErrors' : 'complete' });
+    const resultStatus = (): FindStatus => ({
+        kind: 'results', current: current < 0 ? null : current + 1, total: matches.length,
+        coverage: markdown?.incomplete ? 'partialErrors' : read().partial ? 'loaded' : 'complete',
+    });
+    const results = () => decorate(resultStatus());
     const stepLineRanges = () => {
-        const status: FindStatus = { kind: 'results', current: current < 0 ? null : current + 1,
-            total: matches.length, coverage: 'complete' };
         const nextLineId = current >= 0 ? matches[current]?.lineId ?? null : null;
         const nextMap = nextLineId
             ? createOverlayLineRanges(baseLineRanges, nextLineId, buildLineRangesForLineId(nextLineId))
             : baseLineRanges;
         publish({
-            status,
+            status: resultStatus(),
             lineRanges: nextMap,
             markdownRanges: snapshot.markdownRanges,
             lineTarget: nextLineId,
@@ -261,6 +268,6 @@ export function useFileViewerFind(content: FileViewerFindContent, active = true,
     const latest = React.useRef(content);
     latest.current = content;
     const model = React.useMemo(() => createFileViewerFindModel(() => latest.current, initial), [content.path]);
-    React.useEffect(() => { if (active) model.refresh(); }, [model, active, content.mode, content.text]);
+    React.useEffect(() => { if (active) model.refresh(); }, [model, active, content.mode, content.text, content.partial]);
     return model;
 }

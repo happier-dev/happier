@@ -3,6 +3,7 @@ import * as cliHappierRuntime from '@happier-dev/cli-common/happierRuntime';
 import { collectSupportMaintenanceContext, type SupportMaintenanceContext } from '../runtime/collectSupportMaintenanceContext.js';
 
 export type UninstallSupportCommandResult = Readonly<{
+    ok: boolean;
     output: string;
     executed: boolean;
 }>;
@@ -42,12 +43,14 @@ export async function runUninstallSupportCommand(
         inferredUnsupportedSource: cliHappierRuntime.parseUnsupportedInstallSourceFromInstallationId(
             context.installations?.activeInvocation?.installationId ?? null,
         ),
+        inferredUnsupportedPath: context.installations?.activeInvocation?.path,
         services: context.services ?? [],
         keepService: input.keepService,
     });
 
     if (plan.kind === 'unsupported-install-source') {
         return {
+            ok: false,
             output: printJson({
                 ok: false,
                 error: 'unsupported_install_source',
@@ -60,6 +63,7 @@ export async function runUninstallSupportCommand(
 
     if (plan.kind === 'active-installation-not-found') {
         return {
+            ok: false,
             output: printJson({ ok: false, error: 'active_installation_not_found' }),
             executed: false,
         };
@@ -67,6 +71,7 @@ export async function runUninstallSupportCommand(
 
     if (!input.yes || input.dryRun) {
         return {
+            ok: true,
             output: printJson(plan.kind === 'npm-global-installation'
                 ? {
                     ok: true,
@@ -78,7 +83,7 @@ export async function runUninstallSupportCommand(
                         path: plan.installation.path,
                     },
                     actions: [{
-                        command: [plan.command.cmd, ...plan.command.args].join(' '),
+                        command: plan.previewCommand,
                         reason: 'npm-global-installation',
                     }],
                 }
@@ -102,6 +107,7 @@ export async function runUninstallSupportCommand(
 
     if (cliHappierRuntime.cliUninstallPlanRequiresRoot({ plan, uid: resolveProcessUid() })) {
         return {
+            ok: false,
             output: printJson({
                 ok: false,
                 error: 'root_privileges_required',
@@ -116,6 +122,7 @@ export async function runUninstallSupportCommand(
         processEnv: process.env,
     });
     return {
+        ok: true,
         output: printJson({
             ok: true,
             executed: true,

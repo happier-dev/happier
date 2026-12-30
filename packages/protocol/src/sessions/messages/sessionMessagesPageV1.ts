@@ -6,8 +6,8 @@ import { SessionMessageAccountActorV1Schema } from './sessionMessageAccountActor
 import { SessionInputAdmissionReceiptV1Schema } from './sessionInputAdmission.js';
 import { SessionMessageAttentionImpactSchema } from './transcriptRawRecordV1.js';
 import { SessionMessageDeliveryResolutionV1Schema, SessionMessageNotDeliveredV1Schema } from './sessionMessageDeliveryResolutionV1.js';
-import { SessionMessageRoleSchema, type SessionMessageRole } from './sessionMessageRole.js';
-import { SessionMessageToolOutputAvailabilitySchema, SessionStoredMessageContentSchema, StrictSessionStoredMessageContentEnvelopeSchema } from './sessionStoredMessageContent.js';
+import { type SessionMessageRole } from './sessionMessageRole.js';
+import { SessionMessageToolOutputAvailabilitySchema, SessionStoredMessageContentSchema, SessionStoredTranscriptRowV1Schema, SessionTranscriptPageCursorV1Schema, StrictSessionStoredMessageContentEnvelopeSchema } from './sessionStoredMessageContent.js';
 import { SessionTranscriptObservationProvenanceV1Schema, SessionTranscriptSurfaceItemReferenceInputV1Schema } from './transcriptObservationV1.js';
 import { FollowDeliveryProjectionV1Schema } from '../follow/sessionFollowDeliveryProjectionV1.js';
 import {
@@ -21,17 +21,16 @@ import {
  */
 export const SESSION_MESSAGE_CLAIMED_INPUT_QUERY_V1 = 'claimedInput' as const;
 
+/** Reply recovery's owner-only exact read can also find the retained Pending original without a transcript position. */
+export const SESSION_MESSAGE_RETAINED_INPUT_QUERY_V1 = 'retainedInput' as const;
+
 /** Additive reader projection; unknown presentation fields are dropped, never trusted. */
 export const SessionMessageV1Schema = lazyZodSchema(() => z.object({
-  id: z.string().check(z.minLength(1)), seq: z.number().check(z.int(), z.minimum(0), z.maximum(Number.MAX_SAFE_INTEGER)), localId: z.nullish(z.string()),
-  sidechainId: z.optional(z.nullable(z.string())),
-  messageRole: z.nullish(SessionMessageRoleSchema),
+  ...SessionStoredTranscriptRowV1Schema.shape,
   attentionImpact: z.optional(SessionMessageAttentionImpactSchema),
-  content: SessionStoredMessageContentSchema,
   reactions: z.optional(z.array(ReactionFactV1Schema)),
   toolOutputAvailability: z.optional(SessionMessageToolOutputAvailabilitySchema),
   toolOutputPart: z.optional(StrictSessionStoredMessageContentEnvelopeSchema),
-  createdAt: z.number(), updatedAt: z.optional(z.number()),
   sourceCreatedAt: z.optional(z.number().check(z.int(), z.minimum(0))),
   sourceUpdatedAt: z.optional(z.number().check(z.int(), z.minimum(0))),
   transcriptObservationProvenance: z.optional(SessionTranscriptObservationProvenanceV1Schema),
@@ -66,12 +65,12 @@ export const SessionMessageSelectionAbsentV1Schema = lazyZodSchema(() =>
 export const SessionMessagesPageV1Schema = lazyZodSchema(() => z.object({
   activity: z.optional(SessionMessagePageActivityV1Schema),
   selectedMessageSeq: z.optional(SessionMessageSelectionSeqV1Schema),
-  messages: z.array(SessionMessageV1Schema), hasMore: z.optional(z.boolean()),
-  nextBeforeSeq: z.optional(z.nullable(z.number().check(z.int(), z.minimum(0), z.maximum(Number.MAX_SAFE_INTEGER)))), nextAfterSeq: z.optional(z.nullable(z.number().check(z.int(), z.minimum(0), z.maximum(Number.MAX_SAFE_INTEGER)))),
+  messages: z.array(SessionMessageV1Schema),
+  ...SessionTranscriptPageCursorV1Schema.shape,
+  nextAfterSeq: z.optional(z.nullable(z.number().check(z.int(), z.minimum(0), z.maximum(Number.MAX_SAFE_INTEGER)))),
 }));
 export type SessionMessagesPageV1 = z.infer<typeof SessionMessagesPageV1Schema>;
-/** The standard loaded transcript window shared by Session roster readers. */
-export const SESSION_MESSAGES_PAGE_SIZE = 150;
+export { SESSION_MESSAGES_PAGE_SIZE } from './sessionStoredMessageContent.js';
 // An external publication row may be an opaque cursor witness. Invalid content
 // and coarse actors are omitted; Account identity never crosses this projection.
 export const SessionExternalShareableMessagesPageV1Schema = lazyZodSchema(() => z.extend(z.omit(SessionMessagesPageV1Schema, { activity: true, selectedMessageSeq: true }), {
@@ -91,6 +90,7 @@ export const SessionExternalShareableMessagesPageV1Schema = lazyZodSchema(() => 
 export type SessionMessagesPageScope = 'main' | 'sidechain' | 'all';
 export type BuildSessionMessagesPathParams = Readonly<{
   sessionId: string; scope: SessionMessagesPageScope; sidechainId?: string | null;
+  targetExecutionRunId?: string;
   limit?: number; beforeSeq?: number; afterSeq?: number; messageId?: string; messageSeq?: number; includeToolOutput?: true;
   role?: SessionMessageRole; roles?: readonly SessionMessageRole[]; projection?: 'turns' | 'externalShareableV1' | 'activity';
 }>;
@@ -106,12 +106,13 @@ export function buildSessionMessagesPath(params: BuildSessionMessagesPathParams)
     (params.messageSeq !== undefined && params.limit !== undefined))) {
     throw new Error('Exact message selection cannot be combined with paging or projection');
   }
-  if (params.includeToolOutput && !params.messageId) {
-    throw new Error('Tool output requires exact message selection');
+  if (params.includeToolOutput && params.projection !== undefined) {
+    throw new Error('Tool output cannot be combined with a projection');
   }
   const query = new URLSearchParams({ scope: params.scope });
   if (params.includeToolOutput) query.set('includeToolOutput', 'true');
   if (params.role) query.set('role', params.role);
+  if (params.targetExecutionRunId !== undefined) query.set('targetExecutionRunId', params.targetExecutionRunId);
   if (params.roles?.length) query.set('roles', params.roles.join(','));
   if (params.projection) query.set('projection', params.projection);
   if (params.messageId !== undefined) query.set('messageId', params.messageId);

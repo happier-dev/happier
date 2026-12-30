@@ -7,6 +7,9 @@ import {
     PrivateLabelRecipientCensusResponseV1Schema,
 } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 
+import { admitPrivateLabelRecipientsV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { admitTeamMemberInTx } from '@/app/teams/memberships/membershipService';
@@ -15,6 +18,8 @@ import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { sealE2eePrivateLabelForCensus } from '@/testkit/privateLabelFixture';
+import { prepareTeamCredentialResourceDisplayNameForWriteInTx } from '@/app/teams/credentials/privateLabels';
 
 import {
     registerAccountDirectoryPrivateLabelRecipientCensusRoute,
@@ -102,6 +107,66 @@ describe('private-label recipient census route authentication', () => {
         });
     });
 
+    it('prepares an exact standalone credential label for a friend and keeps existing grants editable', async () => {
+        const author = await createRotatedE2eeAccount({ seed: 70 });
+        const friend = await createRotatedE2eeAccount({ seed: 71 });
+        const plainFriend = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const waitingFriend = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
+        const unrelated = await createRotatedE2eeAccount({ seed: 72 });
+        const accountIds = [friend.accountId, plainFriend.id, waitingFriend.id];
+        const resourceId = 'standalone-credential-label';
+        await db.userRelationship.createMany({ data: accountIds.flatMap(accountId => [
+            { fromUserId: author.accountId, toUserId: accountId, status: 'friend' },
+            { fromUserId: accountId, toUserId: author.accountId, status: 'friend' },
+        ]) });
+
+        await withAuthenticatedTestApp(registerPrivateLabelRecipientCensusRoute, async app => {
+            const read = (owner: unknown, authorId = author.accountId) => app.inject({
+                method: 'POST', url: PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
+                headers: { 'x-test-user-id': authorId }, payload: { owner },
+            });
+            const owner = { kind: 'account_audience', resourceId, accountIds } as const;
+            expect((await read({ kind: 'account', accountId: author.accountId })).statusCode).toBe(200);
+            const first = await read(owner);
+            expect(first.statusCode, first.body).toBe(200);
+            const census = PrivateLabelRecipientCensusResponseV1Schema.parse(first.json());
+            expect(census.contentEncryptionMode).toBe('e2ee');
+            expect(first.json().unencryptedAccountIds).toEqual([plainFriend.id]);
+            expect(census.recipients.map(({ account }) => account.accountId).sort())
+                .toEqual([author.accountId, friend.accountId].sort());
+            const admits = admitPrivateLabelRecipientsV1({ ...owner, accountIds }, author.accountId);
+            expect(census.recipients.every(({ account }) => admits(account.accountId))).toBe(true);
+            expect(admits(unrelated.accountId)).toBe(false);
+            const label = await sealE2eePrivateLabelForCensus(
+                census.recipients, teamCredentialDisplayNamePrivateLabelBindingV1(resourceId), 'Private shared credential',
+            );
+            const written = await inTx(tx => prepareTeamCredentialResourceDisplayNameForWriteInTx({
+                tx, ownerAccountId: author.accountId, teamId: null, recipientAccountIds: accountIds, label,
+            }));
+            if (written.kind !== 'ready') throw new Error(`The writer refused the prepared label: ${written.kind}`);
+
+            const denied = await read({ ...owner, accountIds: [...accountIds, unrelated.accountId] });
+            expect(denied.statusCode).toBe(403);
+            expect(denied.json()).toEqual({ error: 'forbidden' });
+
+            await db.teamCredentialResource.create({ data: {
+                id: resourceId, custodianAccountId: author.accountId, teamId: null,
+                displayName: written.serialized,
+                sourceBindingJson: '{}', disclosureCeiling: 'direct_allowed', sessionUsePolicy: 'personal_allowed',
+                accountGrants: { create: accountIds.map(accountId => ({ accountId, deliveryMode: 'direct' })) },
+            } });
+            await db.userRelationship.deleteMany({ where: {
+                OR: [{ fromUserId: author.accountId }, { toUserId: author.accountId }],
+            } });
+            const retained = await read(owner);
+            expect(retained.statusCode, retained.body).toBe(200);
+            expect(PrivateLabelRecipientCensusResponseV1Schema.parse(retained.json()).recipients)
+                .toEqual(census.recipients);
+            expect((await read({ ...owner, resourceId: 'another-offer' })).statusCode).toBe(403);
+            expect((await read(owner, unrelated.accountId)).statusCode).toBe(403);
+        });
+    });
+
     it('serves the prepared Team label audience while keeping the ordinary census complete', async () => {
         const author = await createRotatedE2eeAccount({ seed: 68 });
         const peer = await createRotatedE2eeAccount({ seed: 69 });
@@ -171,6 +236,10 @@ describe('private-label recipient census route authentication', () => {
                     request('/v1/account-directory/private-labels/recipient-census', 'account', { kind: 'account', accountId: account.id }),
                     request('/v1/account-directory/private-labels/recipient-census', 'account_directory', { kind: 'team', teamId: 'team-1' }),
                 ]);
+
+                const malformed = await request('/v1/account-directory/private-labels/recipient-census', 'account_directory', { kind: 'account' });
+                expect(malformed.statusCode).toBe(400);
+                expect(malformed.json()).toMatchObject({ error: 'invalid-params' });
 
                 expect(normalAccount.statusCode).toBe(200);
                 expect(normalTerminal.statusCode).toBe(200);

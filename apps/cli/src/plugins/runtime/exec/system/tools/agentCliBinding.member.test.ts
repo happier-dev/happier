@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { chmod, copyFile, cp, mkdir, mkdtemp, rm, unlink, writeFile } from 'node:fs/promises';
+import { createNativeInactiveGoalAdapter } from '@/agent/catalog/nativeInactiveSessionControlAdapters';
+import { commonRouteParams } from '@/agent/catalog/nativeInactiveSessionControlAdapters.testkit';
+import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -18,6 +20,12 @@ import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { observeAgentIsolationMemberLaunchReadiness, type AgentIsolationReadinessSystem } from '@/daemon/agentIsolation/agentIsolationReadiness';
 import { executeAgentLaunchPayload } from '@/daemon/agentIsolation/agentLaunchShim';
 import { createAgentCliSystemToolService } from './agentCliBinding';
+import { createRunnerDaemonPluginServicesHost } from '@/daemon/agentRuntime/runnerDaemonPluginServicesHost';
+import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
+import { authorizeRunnerManagedServiceSupervision } from '@/plugins/runtime/invocation/services/runnerManagedServiceSupervisionAuthorization';
+import { PLUGIN_MANIFEST as OPENCODE_MANIFEST } from '@happier-dev/plugins-opencode/manifest';
 import { resolveSpawnChildEnvironment, validateSpawnAgentCliLaunch } from '@/daemon/spawn/resolveSpawnChildEnvironment';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
@@ -52,12 +60,19 @@ vi.mock('node:fs/promises', async importOriginal => {
 vi.mock('node:child_process', async importOriginal => {
     const actual = await importOriginal<typeof import('node:child_process')>();
     return { ...actual, spawn: (...args: Parameters<typeof actual.spawn>) => {
-        if (nativeBoundary.enabled && args[0] === 'sudo' && Array.isArray(args[1]) && args[1].at(-1) === 'agent-launch') {
-            expect(args[1].at(-2)).toBe(nativeBoundary.binary);
-            const child = actual.spawn(nativeBoundary.binary, ['mapped-agent-launch'], args[2]);
-            // Expose loader failures from this secret-free fixture child.
-            child.stderr?.pipe(process.stderr);
-            return child;
+        if (nativeBoundary.enabled && Array.isArray(args[1])
+            && args[1].at(-2) === nativeBoundary.binary && args[1].at(-1) === 'agent-launch') {
+            if (args[0] === 'sudo') {
+                const child = actual.spawn(nativeBoundary.binary, ['mapped-agent-launch'], args[2]);
+                // Expose loader failures from this secret-free fixture child.
+                child.stderr?.pipe(process.stderr);
+                return child;
+            }
+            const commandIndex = args[1].indexOf('--') + 1;
+            if (args[1][0] === 'serve' && commandIndex > 0 && args[1][commandIndex] === 'sudo') {
+                // A stopped Codex control launches its app server through a real Session holder.
+                return actual.spawn(args[0], [...args[1].slice(0, commandIndex), nativeBoundary.binary, 'mapped-agent-launch'], args[2]);
+            }
         }
         return actual.spawn(...args);
     } };
@@ -206,6 +221,172 @@ it.skipIf(process.platform !== 'linux').each(['muse', 'claude'] as const)('launc
     });
 });
 
+it.skipIf(process.platform !== 'linux')('resolves explicit OpenCode V2 in the member home without borrowing the daemon program', async () => {
+    await withTempDir('member-opencode-v2-', async home => {
+        const manifest = PluginManifestV2Schema.parse(OPENCODE_MANIFEST);
+        const agent = manifest.contributes.agents[0];
+        if (!agent?.cli) throw new Error('Expected the OpenCode CLI declaration');
+        const program = join(home, '.opencode', 'bin', 'opencode');
+        const daemonProgram = join(home, 'daemon', 'opencode2');
+        for (const executable of [program, daemonProgram]) {
+            await mkdir(dirname(executable), { recursive: true });
+            await writeFile(executable, '#!/bin/sh\nprintf "2.6.7\n"\n', { mode: 0o755 });
+        }
+        const processEnv = { PATH: dirname(daemonProgram), HAPPIER_OPENCODE_PATH: daemonProgram,
+            [FIRST_PARTY_INSTALL_HOME_ENV_KEY]: join(home, 'public-install') };
+        const nativeBoundary = mapNativeUserBoundary();
+        const member = memberLaunch(home);
+        const requester = { serverId: 'server', accountId: 'member', machineId: 'machine', installationId: 'installation' };
+        const policy = { enabled: true, memberProvisioning: 'linuxUsersV1',
+            status: { kind: 'effective', platform: 'linux' }, workspaceRoots: [] } as const;
+        const agentIsolation: HostAgentIsolationLaunchContext = {
+            requesterIdentity: { kind: 'isolated', separationRequired: true, requester },
+            read: () => policy,
+            // The Linux fixture supplies a prepared launch in its temporary member home.
+            async prepareLaunch() {
+                return { read: () => ({ ...policy, memberIdentity: member.memberIdentity, launch: {
+                    managedHappierBinaryPath: member.managedHappierBinaryPath, runtimeHome: member.runtimeHome,
+                    selectedEnvironmentKeys: [], selectedMaterials: [],
+                } }) };
+            },
+        };
+        const services = createUnavailablePluginServices();
+        const host = createRunnerDaemonPluginServicesHost({ createInvocation: async () => ({
+            services, agentIsolation, resourceDescriptors: {},
+            subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
+            dispose() {}, authorizeOperation: () => true, executeCurrentGlobalAction: async () => null,
+            currentGlobalMcp: services.mcp, currentGlobalExternalSessions: services.sessions.external,
+        }) });
+        const retainedAgent = createAgentSessionRunnerFactoryBinding({
+            v: 1, pluginId: manifest.id, pluginVersion: manifest.version, agentId: 'opencode', localAgentId: agent.id,
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'generation', installSource: 'localPath' },
+            locator: { module: './agent.js', export: 'createRuntime', runtimeApiVersion: 1 },
+            normalizedModulePath: 'agent.js', loadMode: 'immutable-js',
+        });
+        const authority = { sessionId: 'member-session', runner: {
+            pid: 123, processStartTimeMs: 1, processCommandHash: '4'.repeat(64), snapshotIdentity: 'snapshot',
+        }, retainedAgent };
+        const invocationId = 'member-opencode';
+        try {
+            await host.dispatch({ ...authority, operation: { kind: 'plugin_services.prepare_v1', requestId: 'prepare', invocationId } });
+            await expect(host.authorizeManagedAgentServiceSupervision({ ...authority, sessionId: 'other-session', invocationId }))
+                .rejects.toMatchObject({ code: 'plugin_services_invocation_unavailable' });
+            const launchAuthority = await host.authorizeManagedAgentServiceSupervision({ ...authority, invocationId });
+            const authorize = () => authorizeRunnerManagedServiceSupervision({
+                attested: { binding: retainedAgent, manifest, sourceKind: 'managed', cacheIdentity: 'generation',
+                    manifestAuthority: 'bundled_first_party', declaredAgent: agent, async assertStillAvailable() {} },
+                request: { contributionId: `${manifest.id}/agents/${agent.id}`, sourceCustody: retainedAgent.sourceCustody,
+                    serverId: 'opencode-server', executable: { kind: 'systemTool', id: 'opencode-cli-v2' },
+                    environmentKeys: [] },
+                processEnv, ...launchAuthority,
+            });
+            await expect(authorize()).resolves.toMatchObject({ launch: { kind: 'daemonResolved', value: { command: program } } });
+            await unlink(program);
+            await expect(authorize()).rejects.toMatchObject({ code: 'agent_cli_not_runnable' });
+        } finally {
+            await host.dispose();
+            nativeBoundary.mockRestore();
+        }
+    });
+});
+
+it.skipIf(process.platform !== 'linux').each([
+    { kind: 'Session', toolId: 'opencode-cli-v2', missing: false },
+    { kind: 'Session', toolId: 'opencode-cli-v2', missing: true },
+    { kind: 'Session', toolId: 'opencode-cli', missing: false },
+    { kind: 'Session', toolId: 'opencode-cli', missing: true },
+    { kind: 'Run', toolId: 'opencode-cli-v2', missing: false },
+    { kind: 'Run', toolId: 'opencode-cli-v2', missing: true },
+    { kind: 'Session', toolId: 'opencode-cli-stable', missing: false },
+    { kind: 'Session', toolId: 'opencode-cli-v2', missing: true, unreadPolicy: true },
+] as const)('resolves retained $kind $toolId only in the member environment (missing: $missing, unread: $unreadPolicy)', async inputs => {
+    const { kind, toolId, missing } = inputs;
+    const unreadPolicy = 'unreadPolicy' in inputs;
+    await withTempDir('retained-member-opencode-', async home => {
+        const ownerProgram = join(home, 'daemon', toolId === 'opencode-cli-v2' ? 'opencode2' : 'opencode');
+        const memberProgram = join(home, 'requester', '.opencode', 'bin', 'opencode');
+        const presetProgram = join(home, 'daemon', 'preset-opencode');
+        for (const [executable, marker] of [[ownerProgram, 'owner'], [memberProgram, 'member'], [presetProgram, 'preset']]) {
+            await mkdir(dirname(executable), { recursive: true });
+            await writeFile(executable, `#!/bin/sh\nprintf "${marker}\n"\n`, { mode: 0o755 });
+        }
+        vi.stubEnv('PATH', dirname(ownerProgram) + ':' + process.env.PATH);
+        vi.stubEnv('HAPPIER_OPENCODE_PATH', ownerProgram);
+        const native = mapNativeUserBoundary();
+        const member = memberLaunch(join(home, 'requester'));
+        const policy = { enabled: true, memberProvisioning: 'linuxUsersV1',
+            status: { kind: 'effective', platform: 'linux' }, workspaceRoots: [] } as const;
+        const prepared: HostAgentIsolationLaunchContext = { read: () => missing ? policy : {
+            ...policy, memberIdentity: member.memberIdentity, launch: {
+                managedHappierBinaryPath: member.managedHappierBinaryPath, runtimeHome: member.runtimeHome,
+                selectedEnvironmentKeys: [], selectedMaterials: [],
+            },
+        } };
+        const requester = { serverId: 'server', accountId: 'member', machineId: 'machine', installationId: 'installation' };
+        // Only native preparation is supplied by the fixture. The retained
+        // registry, Agent binding and member CLI resolver all run in production code.
+        const agentIsolation: HostAgentIsolationLaunchContext = {
+            read: () => unreadPolicy ? { enabled: true, status: { kind: 'unavailable', code: 'metadata_unavailable' },
+                workspaceRoots: [] } : policy,
+            ...(kind === 'Session' ? {
+                requesterIdentity: { kind: 'isolated', separationRequired: true, requester },
+                async prepareLaunch() { return prepared; },
+            } : {}),
+        };
+        const happyHomeDir = join(home, 'daemon-home');
+        await mkdir(happyHomeDir);
+        const fixture = await createAdmittedPluginRuntimeFixture({ happyHomeDir, runtimeOptions: {
+            pluginIds: [OPENCODE_MANIFEST.id], agentIsolation: { read: () => policy },
+        } });
+        try {
+            const { registry } = fixture;
+            const agent = [...registry.contributes.agentDefinitionsById.values()]
+                .find(definition => definition.identity?.pluginId === OPENCODE_MANIFEST.id);
+            if (!agent?.identity) throw new Error('Missing installed OpenCode declaration');
+            await registry.activateContributionsOnDemand([{ ...agent.identity, family: 'agents' }]);
+            const binding = registry.agentRuntimesByAgentId.get(agent.id)?.sessionRunnerFactoryBinding;
+            if (!binding || !registry.createRetainedRunnerAgentInvocationServices) {
+                throw new Error(`Missing retained OpenCode binding: ${JSON.stringify(registry.pluginDiagnosticsByPluginId[OPENCODE_MANIFEST.id])}`);
+            }
+            const retention = await registry.reserveManagedDependencyRetention?.(binding);
+            if (!retention) throw new Error('Missing OpenCode retention');
+            try {
+                const invocation = {
+                    binding, sessionId: 'carrier', correlationId: kind, cwd: home, environment: {},
+                    managedDependencyRetention: retention.retention, providerBindingActive: false,
+                    signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+                    agentIsolation,
+                    ...(kind === 'Session' ? {
+                        agentCliLaunch: { localAgentId: 'opencode', spec: {
+                            source: 'override' as const, resolvedPath: ownerProgram, command: ownerProgram, args: [],
+                        } },
+                    } : {
+                        presetAgentCliEnvironment: { HAPPIER_OPENCODE_PATH: presetProgram },
+                        async prepareNativeOperation(signal: AbortSignal) {
+                            return { signal, agentIsolation: prepared, workingDirectory: home,
+                                requesterIdentity: { kind: 'isolated' as const, separationRequired: true, requester },
+                                async dispose() {} };
+                        },
+                    }),
+                };
+                const selection = registry.createRetainedRunnerAgentInvocationServices(invocation)
+                    .then(retained => retained.services.exec.systemTools.resolve({ toolId, purpose: 'OpenCode startup' }));
+                if (missing) {
+                    await expect(selection).rejects.toMatchObject({ code: 'agent_isolation_unavailable', retryable: unreadPolicy });
+                } else {
+                    const { executablePath } = await selection;
+                    await expect(processBoundary.execFileWithDeadline(executablePath, ['--version'],
+                        { cwd: home, encoding: 'utf8' })).resolves.toMatchObject({ stdout: 'member\n' });
+                }
+            } finally { retention.release(); }
+        } finally {
+            await fixture.dispose();
+            native.mockRestore();
+            vi.unstubAllEnvs();
+        }
+    });
+});
+
 it.skipIf(process.platform !== 'linux')('returns a closed member refusal before Session commit', async () => {
     await withTempDir('member-agent-preflight-', async home => {
         const manifest = PluginManifestV2Schema.parse(PLUGIN_MANIFEST);
@@ -231,6 +412,72 @@ it.skipIf(process.platform !== 'linux')('returns a closed member refusal before 
                 errorMessage: 'agent_cli_not_runnable', agentId: 'codex' });
         } finally { nativeBoundary.mockRestore(); await fixture.dispose(); }
     });
+});
+
+it.skipIf(process.platform !== 'linux')('launches the admitted member program for stopped Codex Goal controls and refuses missing material', async () => {
+    await withTempDir('stopped-member-codex-', async root => {
+        const home = join(root, 'member');
+        const ownerProgram = join(root, 'owner-codex');
+        const memberProgram = resolveAgentCliManagedCommandPathForRuntime(getAgentCliRuntimeSpec('codex')!, { processEnv: { HOME: home } });
+        const appServerStarts = join(root, 'app-server-starts');
+        await mkdir(dirname(memberProgram), { recursive: true });
+        await writeFile(appServerStarts, '');
+        for (const [program, identity] of [[ownerProgram, 'owner'], [memberProgram, 'member']]) {
+            // Model the vendor's probes and observe which executable starts the app server.
+            await writeFile(program, `#!/bin/sh
+if [ "$1" = "--version" ]; then printf 'codex-cli 0.162.1\\n'; exit 0; fi
+if [ "$1" = "features" ]; then exit 0; fi
+printf '%s\\n' "${identity}" >> "${appServerStarts}"
+`, { mode: 0o755 });
+        }
+        vi.stubEnv('HAPPIER_CODEX_PATH', ownerProgram);
+        vi.stubEnv('HAPPIER_EXPERIMENTAL_CODEX_APP_SERVER', '1');
+        const policy = { enabled: true, memberProvisioning: 'linuxUsersV1',
+            status: { kind: 'effective', platform: 'linux' }, workspaceRoots: [root] } as const;
+        const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
+            pluginIds: [PLUGIN_MANIFEST.id], agentIsolation: { read: () => policy },
+        } });
+        const native = mapNativeUserBoundary();
+        try {
+            const { memberIdentity, managedHappierBinaryPath, runtimeHome } = memberLaunch(home);
+            // The stopped Session's admission owner has already captured this member operation.
+            const nativeOperation: HostAgentIsolationLaunchContext = {
+                requesterIdentity: { kind: 'isolated', separationRequired: true, requester: {
+                    serverId: 'server', accountId: 'member', machineId: 'machine', installationId: 'installation',
+                } },
+                read: () => ({
+                    ...policy, memberIdentity: { ...memberIdentity, workspaceRoot: root },
+                    localTransport: { agentUid: memberIdentity.agentUid, agentGid: memberIdentity.agentGid },
+                    launch: { managedHappierBinaryPath, runtimeHome, environment: {}, selectedEnvironmentKeys: [], selectedMaterials: [] },
+                }),
+            };
+            const adapter = (admitted: boolean) => createNativeInactiveGoalAdapter({
+                agentId: 'codex', native: { get: true, set: false, clear: false },
+                dependencies: {
+                    async acquireRuntimeRegistryLease() {
+                        const lease = fixture.controller.tryAcquireRuntimeRegistry();
+                        if (!lease) throw new Error('Fixture runtime retired');
+                        return lease;
+                    },
+                    async resolveLaunchScope() {
+                        return { environment: { HAPPIER_CODEX_PATH: ownerProgram }, connectedAccounts: [],
+                            ...(admitted ? { nativeOperation } : {}), async assertCurrent() {}, async dispose() {} };
+                    },
+                },
+            });
+            const input = (sessionId: string) => ({ ...commonRouteParams(sessionId), cwd: root, sessionMachineId: null });
+            await expect(adapter(false).getGoal!(input('missing-member'))).resolves.toMatchObject({
+                ok: false, errorCode: 'codex_goal_read_failed', details: { stage: 'client_creation' },
+            });
+            expect(await readFile(appServerStarts, 'utf8')).toBe('');
+            await adapter(true).getGoal!(input('stopped-member'));
+            expect(await readFile(appServerStarts, 'utf8')).toBe('member\n');
+        } finally {
+            native.mockRestore();
+            vi.unstubAllEnvs();
+            await fixture.dispose();
+        }
+    }, '/tmp');
 });
 
 const current = userInfo();

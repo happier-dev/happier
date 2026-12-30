@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { t } from '@/text';
+import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { PluginDiagnosticDataV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
@@ -20,6 +20,23 @@ const neonConfigurationValues: ConnectedAccountAuthenticationContext['configurat
 const supabaseConfigurationValues: ConnectedAccountAuthenticationContext['configuration']['values'] = { organizationSlug: 'org-example' };
 
 describe('connected-service settings errors', () => {
+  it('explains why an HTTP Office editor address is refused', () => {
+    expect(resolveConnectedServiceSettingsErrorMessage({ status: 'rejected', diagnostic: {
+      code: 'office_editor_https_required', severity: 'error',
+    } })).toBe(t('homeGovernance.reach.httpsRequired'));
+  });
+  it('shows the translated missing proof key reason and next step in Settings', async () => {
+    await preloadTranslations('de');
+    setPreferredLanguageFromSettings('de');
+    try {
+      const error = { status: 'rejected', diagnostic: { code: 'office_editor_discovery_proof_missing', severity: 'error' } };
+      expect(resolveConnectedServiceSettingsErrorMessage(error)).toBe(
+        `${t('files.pane.page.connectedEditorNoKey')} ${t('files.pane.page.connectedEditorNoKeyFix')}`,
+      );
+    } finally {
+      setPreferredLanguageFromSettings(null);
+    }
+  });
   it('repairs missing account configuration without asking for a new sign-in', () => {
     expect(resolveConnectedAccountRepair('vercel_project_required')).toBe('configuration');
     expect(resolveConnectedAccountRepair('credential_unavailable')).toBeUndefined();
@@ -28,6 +45,41 @@ describe('connected-service settings errors', () => {
     const message = 'Reconnect Vercel to grant access to this team.';
     expect(resolveConnectedServiceSettingsErrorMessage({ code: 'scope_switch_requires_reconnect',
       details: { diagnostic: { code: 'scope_switch_requires_reconnect', severity: 'error', message } } })).toBe(message);
+  });
+  it('localizes a Neon refusal and preserves the provider’s organization choices', async () => {
+    await preloadTranslations('de');
+    setPreferredLanguageFromSettings('de');
+    try {
+      const organizations = 'Research (org-research), Studio (org-studio)';
+      const multiple = resolveConnectedServiceSettingsErrorMessage({ status: 'rejected', diagnostic: {
+        code: 'neon_organization_selection_required', severity: 'error',
+        message: `This key reaches several Neon organizations: ${organizations}. Enter the ID of the one to use.`,
+        details: { organizations },
+      } });
+      expect(multiple).toContain(organizations);
+      expect(multiple).not.toContain('This key reaches');
+      const none = resolveConnectedServiceSettingsErrorMessage({ status: 'rejected', diagnostic: {
+        code: 'neon_no_organization', severity: 'error',
+        message: 'This key reaches no Neon organization. Create the key in the organization you want to use.',
+      } });
+      expect(none).not.toContain('This key reaches');
+      expect(none).not.toBe(t('connectedServices.errors.accountAuthenticationRejected'));
+    } finally {
+      setPreferredLanguageFromSettings(null);
+    }
+  });
+  it('presents the connected-account signer refusal with the sign-in explanation', () => {
+    const failure = { ok: false, errorCode: 'broker_signer_unavailable', error: 'broker_signer_unavailable' };
+    expect(resolveConnectedServiceSettingsErrorMessage(failure)).toBe(t('connectedServices.errors.signInDeviceUnavailable'));
+  });
+  it.each([
+    ['account_encryption_required', 'signInNeedsEncryption'],
+    ['another_cause', 'signInDeviceUnavailable'],
+  ] as const)('explains a refused sign-in from its %s cause', (errorCode, copy) => {
+    const code = 'broker_signer_unavailable';
+    const failureCause = { phase: 'connected_account.admission', errorClass: 'Error', errorCode, httpStatus: null };
+    expect(resolveConnectedServiceSettingsErrorMessage({ status: 'unavailable', code,
+      diagnostic: { code, severity: 'error', details: { failureCause } } })).toBe(t(`connectedServices.errors.${copy}`));
   });
   it('names app-side artifact failure without blaming the selected Machine', () => {
     expect(resolveConnectedServiceSettingsErrorMessage({ code: 'connected_account_app_service_unavailable' }))

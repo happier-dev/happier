@@ -114,7 +114,9 @@ const ExternalApiContent = React.memo(function ExternalApiContent(props: Readonl
     const { context, resourceId } = props;
     const readFailureAction = useTeamReadFailureAction(context.address);
     const view = useTeamCredentialResourceView({ context, resourceId, includeRecipient: true, failureTestIDPrefix: 'team-credential-external-resource' });
-    const canReadKeys = view.canManage || view.catalogResource?.mayBroker === true;
+    const canReadKeys = view.canManage
+        || view.resource?.capabilities.readOwnExternalApiKeys === true
+        || view.catalogResource?.mayBroker === true;
     const availability = useTeamCredentialExternalApiAvailability(context.scope.serverId);
     const roster = useTeamMembersRoster({
         scope: context.scope,

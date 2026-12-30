@@ -1,0 +1,252 @@
+import { describe, expect, it, vi } from 'vitest';
+import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import { normalizeRawMessage } from '@happier-dev/session-core/raw';
+import {
+    buildSessionAgentTransitionDividerLocalId, readSessionTransitionDivider, SESSION_AGENT_TRANSITION_DIVIDER_MESSAGE,
+    SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY,
+} from '@happier-dev/protocol/sessions/agentTransitionDivider';
+
+vi.hoisted(() => {
+    vi.stubGlobal('window', { location: new URL('https://app.example.test/embed/s1'), addEventListener() {}, removeEventListener() {} });
+});
+vi.mock('react-native', async () => (await import('../../../../../ui/sources/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { SessionInputResultGetResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputResultV1';
+import { normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/sessions/spawnSession';
+import { projectActionAnswerForRequester, projectHttpAnswerForRequester } from './embedVisitorFailureProjection';
+import { resolveResumeFailurePresentation, resumeFailureNeedsOwner } from '../../../../../ui/sources/sync/domains/session/resume/resolveResumeFailurePresentation';
+import { createMcpAlwaysAllowController } from '../../../../../ui/sources/components/tools/shell/permissions/mcpAlwaysAllow';
+import { requireActionSuccess } from '../../../../../ui/sources/sync/ops/actions/actionResult';
+import { readSessionSpawnNewFailure } from '../../../../../ui/sources/sync/ops/actions/sessionSpawnFailurePresentation';
+
+const words = 'MARK-COMPUTER: cannot read My Project/MARK-FOLDER';
+const request = { apiTokenPrincipal: { parentTokenId: 'embed', embedConfig: { v: 1 }, grant: API_TOKEN_FULL_GRANT_V1 } } as unknown as
+    Parameters<typeof projectActionAnswerForRequester>[0];
+type Execution = Readonly<{ ok: boolean; errorCode?: string; error?: string; details?: unknown; result?: unknown }>;
+const tell = (actionId: string, execution: Execution): Execution => projectActionAnswerForRequester(request, { actionId, execution }).execution;
+const diagnostic = (code: string) => ({ code, failurePhase: 'materialization', source: 'spawn_resume', retryable: false,
+    profileId: 'MARK-PROFILE', suggestedActions: ['reconnect_profile'] });
+
+const eventMessage = (data: unknown, seq = 1) => ({
+    id: 'm' + seq, localId: null, createdAt: seq, seq,
+    content: { t: 'plain', v: { role: 'agent', content: { type: 'event', id: 'event-' + seq, data } } },
+});
+
+function readTranscript(messages: readonly ReturnType<typeof eventMessage>[]) {
+    return reducer(createReducer(), messages.map(row => {
+        const normalized = normalizeRawMessage(row.id, row.localId, row.createdAt, row.content.v, { seq: row.seq });
+        if (!normalized) throw new Error('Expected a transcript message');
+        return normalized;
+    })).messages;
+}
+
+/** The computer's answer, Home's projection and the frame's own decision, each one real. */
+describe("what the frame knows from a visitor's reduced answer", () => {
+    it('keeps the stopped turn in the visitor transcript', () => {
+        const data = TranscriptRawAgentEventV1Schema.parse({ type: 'task-lifecycle', event: 'turn_cancelled', cause: 'user' });
+        const messages = [eventMessage(data)];
+        const projected = projectHttpAnswerForRequester(request, { messages });
+        const expected = { kind: 'agent-event', event: { type: 'task-lifecycle', event: 'turn_cancelled', cause: 'user' } };
+        expect(readTranscript(messages)).toEqual([expect.objectContaining(expected)]);
+        expect(readTranscript(projected.messages)).toEqual([expect.objectContaining(expected)]);
+    });
+
+    it('keeps a compaction as the latest row when usage evidence follows it', () => {
+        const usageEvents = [
+            { type: 'mcp-binding-usage', usage: {
+                v: 1, evidenceId: 'sample-usage', sessionId: 'sample-session', turnId: 'sample-turn',
+                observedAtMs: 1, window: { startMs: 0, endMs: 1 }, coverage: 'complete',
+                bindings: [{ serverId: 'sample-server', bindingId: 'sample-binding', serverRevision: 0,
+                    bindingRevision: 0, catalogRevision: 0, toolCallCount: 1, schemaBytes: null }],
+            } },
+            { type: 'prompt-composition', composition: {
+                v: 1, evidenceId: 'sample-composition', sessionId: 'sample-session', turnId: null, inputId: 'sample-input',
+                observedAtMs: 1, boundary: 'host_pre_dispatch', deliveryKind: 'newTurn', coverage: 'host_only',
+                components: [], nativePrefix: null, contextWindowTokens: null,
+            } },
+        ].map(value => TranscriptRawAgentEventV1Schema.parse(value));
+        for (const event of usageEvents) {
+            const messages = [eventMessage({ type: 'context-compaction', phase: 'started' }), eventMessage(event, 2)];
+            const projected = projectHttpAnswerForRequester(request, { messages });
+            const expected = { kind: 'agent-event', event: { type: 'context-compaction', phase: 'started' } };
+            expect(readTranscript(messages)).toEqual([expect.objectContaining(expected)]);
+            expect.soft(readTranscript(projected.messages)).toEqual([expect.objectContaining(expected)]);
+            expect.soft(projected.messages.map(row => row.seq)).toEqual([1, 2]);
+            expect.soft(TranscriptRawAgentEventV1Schema.safeParse(projected.messages[1]?.content.v.content.data))
+                .toMatchObject({ success: true, data: { type: 'mcp-binding-usage', usage: { bindings: [] } } });
+            expect.soft(JSON.stringify(projected)).not.toContain('sample-');
+        }
+    });
+
+    it('keeps a worker update without its intended recipient', () => {
+        const data = { type: 'worker-update', update: {
+            v: 1, workerKind: 'session', workerId: 'worker-session', ownerState: 'settled',
+            wake: 'finished', headline: 'Finished', canInspect: false,
+            meantFor: { kind: 'execution_run', runId: 'starter-run', sessionId: 'starter-session', requestLocalId: 'starter-request' },
+        } };
+        const answer = { message: eventMessage(data) };
+        const projected = projectHttpAnswerForRequester(request, answer);
+        const projectedEvent = TranscriptRawAgentEventV1Schema.parse(projected.message.content.v.content.data);
+        expect(projectedEvent).toMatchObject({ type: 'worker-update', update: { headline: 'Finished' } });
+        expect(projectedEvent).not.toHaveProperty('update.meantFor');
+        expect(projectHttpAnswerForRequester({ ...request, externalActionExecutionAuthorized: true }, answer)).toEqual(answer);
+    });
+
+    it('draws the same waiting line from the stored event and the answer sent to the frame', async () => {
+        const { renderScreen } = await import('../../../../../ui/sources/dev/testkit');
+        const { drawnEventRows, eventRow } = await import('../../../../../ui/sources/components/sessions/transcript/events/ownerEventRows.testkit');
+        const { TranscriptEventRow: Row } = await import('../../../../../ui/sources/components/sessions/transcript/events/TranscriptEventRow');
+        const { filterVisibleTranscriptMessageIds: filter } = await import('../../../../../ui/sources/components/sessions/transcript/events/runtimeIssueRepeatProjection');
+        const answer = { message: { id: 'm1', localId: 'm1-local', createdAt: 1, seq: 1, content: {
+            t: 'plain', v: { role: 'agent', content: { type: 'event', id: 'm1-local', data: {
+                type: 'agent-quota-wait', serviceId: 'happier.agent.codex/openai-codex', profileId: 'sample-profile', resetAtMs: 100, reason: 'usage_limit',
+            } } },
+        } } };
+        const projected = projectHttpAnswerForRequester(request, answer);
+        const render = async ({ message }: typeof answer) => {
+            const normalized = normalizeRawMessage(message.id, message.localId, message.createdAt, message.content.v);
+            const event = normalized?.role === 'event' ? normalized.content : null;
+            expect(event).not.toBeNull();
+            return (await renderScreen(drawnEventRows({ filter, Row }, [eventRow(message.id, event)]))).getTextContent();
+        };
+        expect(await render(answer)).toContain('Nobody can answer right now.');
+        expect(await render(projected)).toEqual(await render(answer));
+        expect(JSON.stringify(projected)).not.toContain('sample-profile');
+    });
+
+    it('keeps the plain transition divider labels without its replay details', async () => {
+        const { eventRow } = await import('../../../../../ui/sources/components/sessions/transcript/events/ownerEventRows.testkit');
+        const { filterVisibleTranscriptMessageIds: filter } = await import('../../../../../ui/sources/components/sessions/transcript/events/runtimeIssueRepeatProjection');
+        const localId = buildSessionAgentTransitionDividerLocalId('sample-submission');
+        const answer = { message: { id: 'm1', localId, createdAt: 1, seq: 1, content: {
+            t: 'plain', v: { role: 'agent', content: { type: 'event', id: localId, data: {
+                type: 'message', message: SESSION_AGENT_TRANSITION_DIVIDER_MESSAGE,
+                [SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY]: {
+                    v: 1, fromAgentId: 'claude', toAgentId: 'codex',
+                    sourceCutoffSeqInclusive: 42, returningAgentLastSeenSeqInclusive: 16,
+                },
+            } } },
+        } } };
+        const read = ({ message }: typeof answer) => {
+            const normalized = normalizeRawMessage(message.id, message.localId, message.createdAt, message.content.v);
+            const event = normalized?.role === 'event' ? normalized.content : null;
+            const row = eventRow(message.id, event, message.localId);
+            expect(filter([message.id], { [message.id]: row })).toEqual([message.id]);
+            return readSessionTransitionDivider({ event, localId: message.localId });
+        };
+        const projected = projectHttpAnswerForRequester(request, answer);
+        expect(read(answer)).toMatchObject({ v: 1, fromAgentId: 'claude', toAgentId: 'codex' });
+        expect(read(projected)).toMatchObject({ v: 1, fromAgentId: 'claude', toAgentId: 'codex' });
+        expect(JSON.stringify(projected)).not.toContain('sample-submission');
+        expect(projected.message.content.v.content.data[SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY])
+            .toMatchObject({ v: 1, fromAgentId: 'claude', toAgentId: 'codex', sourceCutoffSeqInclusive: 0 });
+        expect(projected.message.content.v.content.data[SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY])
+            .not.toHaveProperty('returningAgentLastSeenSeqInclusive');
+        expect(projectHttpAnswerForRequester({ ...request, externalActionExecutionAuthorized: true }, answer)).toEqual(answer);
+        const encrypted = { message: { ...answer.message, content: { t: 'encrypted', c: 'sealed' } } };
+        expect(projectHttpAnswerForRequester(request, encrypted)).toEqual(encrypted);
+    });
+
+    it('groups compaction phases from the same lifecycle in the frame', async () => {
+        const { filterVisibleTranscriptMessageIds: filter } = await import('../../../../../ui/sources/components/sessions/transcript/events/runtimeIssueRepeatProjection');
+        const { eventRow } = await import('../../../../../ui/sources/components/sessions/transcript/events/ownerEventRows.testkit');
+        const messages = ['started', 'completed'].map((phase, index) => ({
+            id: 'm' + (index + 1), localId: null, createdAt: index + 1, seq: index + 1,
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'event', id: phase, data: {
+                type: 'context-compaction', phase, trigger: 'manual', lifecycleId: 'compaction-1', agentSessionId: 'sample-native-session',
+            } } } },
+        }));
+        const visible = (rows: typeof messages) => {
+            const byId = Object.fromEntries(rows.map(row => {
+                const normalized = normalizeRawMessage(row.id, row.localId, row.createdAt, row.content.v);
+                expect(normalized?.role).toBe('event');
+                return [row.id, eventRow(row.id, normalized?.content)];
+            }));
+            return filter(rows.map(row => row.id), byId);
+        };
+        const projected = projectHttpAnswerForRequester(request, { messages });
+        expect(visible(messages)).toEqual(['m2']);
+        expect(visible(projected.messages)).toEqual(['m2']);
+        expect(projected.messages.map(row => row.content.v.content.data.lifecycleId)).toEqual(['compaction-1', 'compaction-1']);
+        expect(JSON.stringify(projected)).not.toContain('sample-native-session');
+    });
+
+    it.each([
+        ['no usable account in the pool', { kind: 'launch_error', code: 'spawn_validation_failed', message: words,
+            connectedAccountPool: { serviceId: 'happier.agent.codex/openai-codex', excluded: [{ profileId: 'MARK-PROFILE', reason: 'auth_invalid' }] } }, true],
+        ...['codex_continuation_unreachable', 'AGENT_RESUME_PROVIDER_STATE_MISSING'].map(reason => [reason, { kind: 'connected_service_resume_unreachable',
+            continuityErrorCode: 'provider_session_state_unavailable_for_resume', failurePhase: 'continuity', agentId: 'codex', reason }, true] as const),
+        ['another reopen reason', { kind: 'connected_service_resume_unreachable', continuityErrorCode: 'provider_session_state_unavailable_for_resume',
+            failurePhase: 'continuity', agentId: 'codex', reason: 'MARK-OTHER' }, false],
+        ['an account to reconnect', { kind: 'launch_error', code: 'spawn_validation_failed', message: words,
+            uxDiagnostic: diagnostic('connected_service_credential_reconnect_required') }, true],
+        ['signed-out Agent', { kind: 'launch_error', code: 'agent_signed_out', message: words }, true],
+        ['missing folder', { kind: 'launch_error', code: 'SESSION_DIRECTORY_MISSING', message: words }, true],
+        ['a program that ended', { kind: 'launch_error', code: 'child_exited', message: words }, false],
+    ] as const)('still knows whether only the owner can go on: %s', (_name, errorDetail, needsOwner) => {
+        expect(normalizeSpawnSessionErrorDetail(errorDetail)).toBeDefined();
+        const execution: Execution = { ok: false, errorCode: 'resume_failed', error: words, details: { errorDetail } };
+        const decide = ({ errorCode, error, details }: Execution) => resumeFailureNeedsOwner(resolveResumeFailurePresentation(
+            { errorCode, errorMessage: error, details }, 'Resume failed'));
+        const told = tell('session.open', execution);
+        expect(decide(execution)).toBe(needsOwner);
+        expect(decide(told)).toBe(needsOwner);
+        expect(JSON.stringify(told)).not.toContain('MARK-');
+    });
+
+    it.each([
+        ['a launch', { code: 'spawn_failed', retryable: true, launchError: { kind: 'launch_error', code: 'child_exited', message: words } }],
+        ['a Provider', { code: 'spawn_failed', retryable: false, providerError: createProviderErrorV1('provider_connection_invalid', { connectionId: 'MARK-CONNECTION', machineId: 'MARK-COMPUTER' }) }],
+        ['a policy', { code: 'permission_exceeds_ceiling', retryable: false,
+            launchError: { kind: 'launch_error', code: 'permission_exceeds_ceiling', message: words, policyPath: 'permissionMode' } }],
+        ['a signed-out Agent', { code: 'agent_signed_out', retryable: false, agentId: 'claude', launchError: { kind: 'launch_error', code: 'agent_signed_out', message: words } }],
+        ['an older computer', { code: 'update_required', retryable: false,
+            details: { kind: 'update_required', operation: 'session.spawn_new', component: 'daemon', reason: 'session_initial_access_update_required' } }],
+        ['a shared credential', { code: 'session_team_credential_binding_rejected', retryable: false, reason: 'access_removed' }],
+    ])("reads a new chat's refusal by %s, whichever way it arrives", (_name, facts) => {
+        const refusal = { type: 'error', ...facts };
+        expect(readSessionSpawnNewFailure(refusal)).not.toBeNull();
+        for (const execution of [{ ok: true, result: refusal }, { ok: false, errorCode: facts.code, error: words, details: refusal }]) {
+            const told = tell('session.spawn_new', execution);
+            expect(readSessionSpawnNewFailure(told)).toMatchObject({ type: 'error', code: facts.code, retryable: facts.retryable });
+            expect(JSON.stringify(told)).not.toContain('MARK-');
+        }
+    });
+
+    it('tells a failed input read and a slowed follow without their words', () => {
+        const read = { ok: true, sessionId: 'session', localId: 'one', result: { kind: 'failed', message: words,
+            runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 1, sanitizedPreview: words } } };
+        expect(SessionInputResultGetResultV1Schema.safeParse(read).success).toBe(true);
+        const told = tell('session.input.result.get', { ok: true, result: read });
+        expect(SessionInputResultGetResultV1Schema.parse(told.result)).toMatchObject({ result: { kind: 'failed', runtimeIssueV1: { code: 'answer_failed_for_now' } } });
+        expect(JSON.stringify(told)).not.toContain('MARK-');
+        expect(tell('transcript.follow', { ok: false, errorCode: 'rate_limited', error: words, details: { retryAfterMs: 500, note: words } }))
+            .toEqual({ ok: false, errorCode: 'rate_limited', error: 'rate_limited', details: { retryAfterMs: 500 } });
+        expect(tell('session.turn.cancel', { ok: false, errorCode: 'failed', error: words, details: { errorDetail: words, status: words } }))
+            .toEqual({ ok: false, errorCode: 'failed', error: 'failed' });
+    });
+
+    it('still offers only the extra step again once a permission answer arrived', async () => {
+        const followUp = { actionId: 'mcp.servers.tools.set', input: { serverId: 'docs', tools: { write: 'allow' } } };
+        const told = tell('session.permission.respond', { ok: false, errorCode: 'approval_request_created', error: words,
+            details: { kind: 'approval_request_created', artifactId: 'ask', actionId: followUp.actionId, note: words, answered: true, followUp } });
+        const choice = createMcpAlwaysAllowController({ followUp, identity: { server: 'docs', tool: 'write', item: { serverId: 'docs' }, serverTitle: 'Docs',
+            decision: { exposed: true, approval: 'ask', effectClass: 'unknown', source: 'server_default' } },
+            answerForSession: async () => { requireActionSuccess(told as Parameters<typeof requireActionSuccess>[0]); },
+            execute: async () => ({ ok: true, result: {} }) });
+        await choice.allow();
+        expect(choice.getSnapshot()).toEqual({ status: 'save_failed', answered: true, errorCode: 'approval_request_created', followUp });
+        expect(JSON.stringify(told)).not.toContain('MARK-');
+    });
+
+    it('tells what an approved Action came to by its code', () => {
+        const execution = { executedAtMs: 1, ok: false, errorCode: 'resume_failed', error: words };
+        const told = { ...execution, error: 'resume_failed' };
+        expect(tell('approval.request.decide', { ok: true, result: { ok: true, status: 'failed', execution } }))
+            .toEqual({ ok: true, result: { ok: true, status: 'failed', execution: told } });
+        expect(tell('approval.request.get', { ok: true, result: { artifactId: 'ask', request: { status: 'failed', execution } } }))
+            .toEqual({ ok: true, result: { artifactId: 'ask', request: { status: 'failed', execution: told } } });
+    });
+});

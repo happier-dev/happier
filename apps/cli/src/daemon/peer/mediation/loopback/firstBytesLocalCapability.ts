@@ -68,13 +68,14 @@ export type FirstBytesLocalCapabilityProxy = Readonly<{
  * capability as the first bytes; those bytes never reach the application.
  */
 export async function startFirstBytesLocalCapabilityProxy(input: Readonly<{
-  targetPort: number;
   /** Cancels an abandoned one-shot target until the exact capability is accepted. */
   abortSignalUntilClaimed?: AbortSignal;
-  onTargetConnected?: (input: Readonly<{ localPort: number }>) => void;
-}>): Promise<FirstBytesLocalCapabilityProxy> {
+}> & (
+  | { targetPort: number; onTargetConnected?: (input: Readonly<{ localPort: number }>) => void }
+  | { acceptSocket: (socket: Socket) => void }
+)): Promise<FirstBytesLocalCapabilityProxy> {
   input.abortSignalUntilClaimed?.throwIfAborted();
-  if (!Number.isInteger(input.targetPort) || input.targetPort < 1 || input.targetPort > 65_535) {
+  if ('targetPort' in input && (!Number.isInteger(input.targetPort) || input.targetPort < 1 || input.targetPort > 65_535)) {
     throw new Error('Local capability proxy target port is invalid');
   }
   const localCapability = createFirstBytesLocalCapability();
@@ -130,6 +131,16 @@ export async function startFirstBytesLocalCapabilityProxy(input: Readonly<{
       void closeListeningServer(server);
       input.abortSignalUntilClaimed?.removeEventListener('abort', onAbortedBeforeClaim);
       if (closed) return;
+      socket.once('error', () => { void close(); });
+      socket.once('close', () => { void close(); });
+      if ('acceptSocket' in input) {
+        try {
+          input.acceptSocket(socket);
+        } catch {
+          await close();
+        }
+        return;
+      }
       target = connect({ host: '127.0.0.1', port: input.targetPort, allowHalfOpen: true });
       target.setNoDelay(true);
       target.once('connect', () => {
@@ -144,8 +155,6 @@ export async function startFirstBytesLocalCapabilityProxy(input: Readonly<{
         target!.pipe(socket);
         socket.resume();
       });
-      socket.once('error', () => { void close(); });
-      socket.once('close', () => { void close(); });
       target.once('error', () => { void close(); });
       target.once('close', () => { void close(); });
     })();

@@ -1,9 +1,10 @@
-import { classifyProviderLimitEvidence, resolveConnectedServiceQuotaMeterLabel } from '@happier-dev/plugin-sdk/connected-accounts';
+import { classifyProviderLimitEvidence, normalizeNonNegativeSafeMilliseconds, resolveConnectedServiceQuotaMeterLabel } from '@happier-dev/plugin-sdk/connected-accounts';
 import {
   parseClaudeProviderTimestampMs,
   parseClaudeUsageLimitReset,
   readClaudeAnthropicHeaderResetAtMs,
 } from './reset.js';
+import { readClaudeLimitMeterId } from '../quota/resets.js';
 import { parseTimestampMs } from '@happier-dev/plugin-sdk';
 
 export type NormalizedClaudeUsageLimitDetails = Readonly<{
@@ -134,8 +135,9 @@ function readSdkRateLimitObservation(value: unknown): NormalizedClaudeRuntimeRat
   if (!isRecord(value) || value.type !== 'rate_limit_event' || !isRecord(value.rate_limit_info)) return null;
   const info = value.rate_limit_info;
   const unifiedWindows = isRecord(info.unifiedWindows) ? info.unifiedWindows : {};
-  const meters = Object.entries(unifiedWindows).flatMap(([meterId, raw]) => {
+  const meters = Object.entries(unifiedWindows).flatMap(([name, raw]) => {
     if (!isRecord(raw)) return [];
+    const meterId = readClaudeLimitMeterId(name);
     const utilizationPct = readSdkUtilizationPercent(raw.utilization, true);
     if (utilizationPct === null) return [];
     return [{ meterId, label: resolveConnectedServiceQuotaMeterLabel(meterId), utilizationPct,
@@ -143,7 +145,7 @@ function readSdkRateLimitObservation(value: unknown): NormalizedClaudeRuntimeRat
   });
   const extraUsage = readSdkExtraUsageMeter(info);
   if (meters.length > 0) return { status: 'loaded_data', meters: extraUsage ? [...meters, extraUsage] : meters };
-  const meterId = readString(info.rateLimitType ?? info.rate_limit_type);
+  const meterId = readClaudeLimitMeterId(readString(info.rateLimitType ?? info.rate_limit_type) ?? '');
   const utilizationPct = readSdkUtilizationPercent(info.utilization, false);
   if (meterId && utilizationPct !== null) {
     const window: NormalizedClaudeRuntimeRateLimitMeter = { meterId, label: resolveConnectedServiceQuotaMeterLabel(meterId),
@@ -284,7 +286,7 @@ function readSyntheticProviderLimitId(records: readonly Record<string, unknown>[
   for (const record of records) {
     for (const name of ['providerLimitId', 'provider_limit_id', 'rateLimitType', 'rate_limit_type', 'limit', 'limitType', 'limit_type']) {
       const text = readString(record[name]);
-      if (text) return text;
+      if (text) return readClaudeLimitMeterId(text);
     }
   }
   return undefined;
@@ -295,7 +297,14 @@ function readSyntheticProviderLimitId(records: readonly Record<string, unknown>[
 // No retry-after is sent; the cap lifts only when the organization's spend allows it again.
 const ANTHROPIC_ORGANIZATION_SPEND_LIMIT_CODES = new Set(['enforced_spend_limit_reached', 'contract_spend_limit_reached']);
 
-/** `credits_required` on a rate-limit event, `long_context_credits_required` on a refused message. */
+/** These refusal codes describe model access, while rate-limit events describe account availability. */
+export function readClaudeUsageCreditsRequirement(evidence: unknown) {
+  if (!isRecord(evidence)) return null;
+  const code = evidence.api_error ?? evidence.apiError;
+  return code === 'long_context_credits_required' || code === 'model_requires_usage_credits' ? code : null;
+}
+
+
 function namesMissingCredits(code: unknown): boolean {
   return /(?:^|_)credits_required$/u.test(readString(code) ?? '');
 }
@@ -309,9 +318,9 @@ function hasOrganizationSpendLimitCode(records: readonly Record<string, unknown>
 }
 
 function readSyntheticResetAtMs(records: readonly Record<string, unknown>[]): number | null {
-  return readTimestampMs(readFirstField(records, [
-    'resetAtMs',
-    'reset_at_ms',
+  const epochMs = readNonNegativeIntegerLike(readFirstField(records, ['resetsAtMs', 'resets_at_ms', 'resetAtMs', 'reset_at_ms']));
+  const normalizedEpochMs = epochMs === null ? null : normalizeNonNegativeSafeMilliseconds(epochMs);
+  return normalizedEpochMs ?? readTimestampMs(readFirstField(records, [
     'resetsAt',
     'resets_at',
     'resetAt',
@@ -333,6 +342,7 @@ function readSyntheticRetryAfterMs(records: readonly Record<string, unknown>[]):
 function mapSyntheticClaudeApiErrorToUsageDetails(
   record: Record<string, unknown>,
   knownProviderFailure = false,
+  rejectedAllowance: NormalizedClaudeUsageLimitDetails | null = null,
 ): NormalizedClaudeUsageLimitDetails | null {
   const canBeAssistantApiError =
     (record.type === 'assistant' || record.type === 'assistant_response')
@@ -356,6 +366,7 @@ function mapSyntheticClaudeApiErrorToUsageDetails(
       resetAtMs: null, retryAfterMs: null, planType: null, utilization: null, overage: null, action: null, connectedService: null,
     };
   }
+  if (readClaudeUsageCreditsRequirement(record)) return null;
   const records = collectSyntheticApiErrorRecords(record);
   const status = readHttpStatus(readFirstField(records, [
     'apiErrorStatus',
@@ -392,7 +403,12 @@ function mapSyntheticClaudeApiErrorToUsageDetails(
   const hasDeclaredUsageLimit = organizationSpendLimit || creditsRequired || declaredLimit.category === 'usage_limit';
   const hasTransientThrottleEvidence = records.some(containsTransientThrottleEvidence);
   const hasProviderCapacityEvidence = status === 529 || records.some(containsProviderCapacityEvidence);
-  const providerLimitId = hasProviderCapacityEvidence ? 'server_overloaded' : readSyntheticProviderLimitId(records);
+  const headers = readHeaders(record);
+  const unifiedClaim = !hasProviderCapacityEvidence && !hasTransientThrottleEvidence
+    && headers?.['anthropic-ratelimit-unified-status'] === 'rejected'
+    ? readString(headers['anthropic-ratelimit-unified-representative-claim']) : null;
+  const providerLimitId = hasProviderCapacityEvidence ? 'server_overloaded'
+    : readSyntheticProviderLimitId(records) ?? (unifiedClaim ? readClaudeLimitMeterId(unifiedClaim) : undefined);
   const hasUsageLimitEvidence = hasDeclaredUsageLimit || records.some(containsUsageLimitEvidence)
     || (!hasProviderCapacityEvidence && !hasTransientThrottleEvidence && providerLimitId !== undefined);
   const hasAnyLimitEvidence =
@@ -406,19 +422,31 @@ function mapSyntheticClaudeApiErrorToUsageDetails(
   const isStructuredCapacityError = canBeStructuredCapacityError && hasProviderCapacityEvidence;
   if (!isAssistantApiError && !isResultApiError && !isStructuredCapacityError) return null;
 
+  const matchingAllowance = rejectedAllowance && !hasProviderCapacityEvidence && !hasTransientThrottleEvidence
+    && !organizationSpendLimit && !creditsRequired
+    && (!providerLimitId || providerLimitId === rejectedAllowance.providerLimitId)
+    ? rejectedAllowance : null;
+  const unifiedResetAtMs = unifiedClaim && providerLimitId === readClaudeLimitMeterId(unifiedClaim)
+    ? readTimestampMs(headers?.['anthropic-ratelimit-unified-reset']) : null;
+  const structuredResetAtMs = readSyntheticResetAtMs(records) ?? unifiedResetAtMs
+    ?? matchingAllowance?.resetAtMs ?? readClaudeAnthropicHeaderResetAtMs(headers ?? {});
   const timing = parseClaudeUsageLimitReset({
-    headers: readHeaders(record),
+    headers,
     body: {
       ...record,
+      ...(structuredResetAtMs !== null && (hasUsageLimitEvidence || matchingAllowance)
+        ? { resetsAtMs: structuredResetAtMs } : {}),
       ...(stopFailureText ? { message: [record.message, ...stopFailureText] } : {}),
       'retry-after': readFirstField(records, ['retry-after', 'retryAfter', 'retry_after']),
     },
     nowMs: Date.now(),
   });
-  const resetAtMs = readSyntheticResetAtMs(records)
-    ?? readClaudeAnthropicHeaderResetAtMs(readHeaders(record) ?? {})
-    ?? (hasUsageLimitEvidence ? timing.resetAtMs : null);
+  const resetAtMs = structuredResetAtMs ?? (hasUsageLimitEvidence ? timing.resetAtMs : null);
   const retryAfterMs = readSyntheticRetryAfterMs(records) ?? timing.retryAfterMs;
+  if (matchingAllowance && !providerLimitId) {
+    return { ...matchingAllowance, resetAtMs: resetAtMs ?? matchingAllowance.resetAtMs,
+      retryAfterMs: retryAfterMs ?? matchingAllowance.retryAfterMs };
+  }
 
   return {
     v: 1,
@@ -457,7 +485,10 @@ const NON_FAILURE_SDK_MESSAGE_TYPES = new Set([
 
 // Known provider failures (including StopFailure) use the same evidence parser as
 // SDK API-error records, without inventing a quota-window ID from an error class.
-export function mapClaudeProviderFailureToUsageDetails(evidence: unknown): NormalizedClaudeUsageLimitDetails | null {
+export function mapClaudeProviderFailureToUsageDetails(
+  evidence: unknown,
+  rejectedAllowance: NormalizedClaudeUsageLimitDetails | null = null,
+): NormalizedClaudeUsageLimitDetails | null {
   if (isRecord(evidence)) {
     const type = evidence.type;
     if (typeof type === 'string' && NON_FAILURE_SDK_MESSAGE_TYPES.has(type)) {
@@ -469,7 +500,7 @@ export function mapClaudeProviderFailureToUsageDetails(evidence: unknown): Norma
       || type === 'assistant_response'
       || type === 'result'
     ) {
-      const usage = mapClaudeRateLimitEventToUsageDetails(evidence);
+      const usage = mapClaudeRateLimitEventToUsageDetails(evidence, rejectedAllowance);
       return usage ? { ...usage, limitCategory: usage.limitCategory ?? 'rate_limit' } : null;
     }
   }
@@ -499,18 +530,21 @@ function mapClaudeHeadersToUsageDetails(value: unknown): NormalizedClaudeUsageLi
   };
 }
 
-export function mapClaudeRateLimitEventToUsageDetails(event: unknown): NormalizedClaudeUsageLimitDetails | null {
+export function mapClaudeRateLimitEventToUsageDetails(
+  event: unknown,
+  rejectedAllowance: NormalizedClaudeUsageLimitDetails | null = null,
+): NormalizedClaudeUsageLimitDetails | null {
   const record = isRecord(event) ? event : null;
   if (record?.type !== 'rate_limit_event') {
     return record
-      ? mapSyntheticClaudeApiErrorToUsageDetails(record) ?? mapClaudeHeadersToUsageDetails(event)
+      ? mapSyntheticClaudeApiErrorToUsageDetails(record, false, rejectedAllowance) ?? mapClaudeHeadersToUsageDetails(event)
       : mapClaudeHeadersToUsageDetails(event);
   }
   const info = isRecord(record.rate_limit_info) ? record.rate_limit_info : null;
   if (!info) return null;
   const status = readString(info.status);
   if (status !== 'rejected') return null;
-  const rateLimitType = readString(info.rateLimitType ?? info.rate_limit_type);
+  const rateLimitType = readClaudeLimitMeterId(readString(info.rateLimitType ?? info.rate_limit_type) ?? '');
   const observation = readSdkRateLimitObservation(event);
   const limitedWindow = observation?.status === 'loaded_data'
     ? observation.meters.find((meter) => meter.meterId === rateLimitType)
@@ -527,7 +561,7 @@ export function mapClaudeRateLimitEventToUsageDetails(event: unknown): Normalize
 
   return {
     v: 1,
-    resetAtMs: readTimestampMs(info.resetsAt ?? info.resets_at) ?? limitedWindow?.resetsAtMs ?? null,
+    resetAtMs: readSyntheticResetAtMs([info]) ?? limitedWindow?.resetsAtMs ?? null,
     retryAfterMs: null,
     limitCategory: rateLimitType || creditsRequired ? 'usage_limit' : 'rate_limit',
     quotaScope: rateLimitType && !sharedBudget ? 'account' : 'unknown',

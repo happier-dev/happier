@@ -11,6 +11,8 @@ import {
     SavedSecretResourceEnvelopeCensusResponseV1Schema,
 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 
+import { SessionDeleteResultSchema } from '@happier-dev/protocol/sessions/control/contract';
+
 const runtimeFetchMock = vi.hoisted(() => vi.fn());
 
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -98,6 +100,25 @@ afterEach(async () => {
 });
 
 describe('requestHomeDomain', () => {
+    it('keeps a confirmed Home reply when local Session retirement throws', async () => {
+        const home = await addHome('Home A', 'https://home-a.example');
+        await focusHome(home);
+        await plainCredentialsFor('account');
+        runtimeFetchMock.mockResolvedValueOnce(jsonResponse({ success: true }, 200));
+
+        const result = await requestHomeDomain({
+            scope: createServerAccountScope(home, 'account')!,
+            method: 'DELETE',
+            path: '/v1/sessions/session',
+            effect: 'write',
+            input: undefined,
+            schema: SessionDeleteResultSchema,
+            projectCurrentAccountResult: () => { throw new Error('injected projection failure'); },
+        });
+
+        expect(result).toEqual({ ok: true, value: { success: true } });
+    });
+
     it('posts the declared input to the exact Home path and parses the strict domain result', async () => {
         const homeA = await addHome('Home A', 'https://home-a.example');
         await focusHome(homeA);
@@ -353,7 +374,7 @@ describe('requestHomeDomain', () => {
         });
     });
 
-    it.each(['account_erasure_transition_cleanup_pending', 'account_erasure_upload_pending', 'account_erasure_deployment_cleanup_required'])('keeps an erasure blocked by %s retryable', async code => {
+    it.each(['account_erasure_upload_pending', 'account_erasure_deployment_cleanup_required'])('keeps an erasure blocked by %s retryable', async code => {
         const homeA = await addHome('Home A', 'https://home-a.example');
         await focusHome(homeA);
         await plainCredentialsFor('account');

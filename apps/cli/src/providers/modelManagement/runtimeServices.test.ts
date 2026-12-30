@@ -1,4 +1,5 @@
-import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import { applySessionProviderBindingMetadataV1, SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
 import { plainShareAdmission, recordedShareAdmission, shareEntry } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { TeamCredentialShareRecordUnavailableError } from '@/providers/broker/teamCredentialShareAdmission';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol';
@@ -66,6 +67,7 @@ import { registerMachineProviderRpcHandlers } from '@/api/machine/rpcHandlers.pr
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createLegacyProfileMigrationRpcServices } from '@/providers/migrations/rpc';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
+import { resolveProviderRuntimeCatalogSelectionObservation, type ProviderRuntimeModelProjectionReader } from '@/providers/spawn/runtimeCatalog';
 import * as providerContributions from '@/providers/registry/contributions';
 import {
   resolveProviderProbeAuthorization,
@@ -79,6 +81,8 @@ import { createRuntimeProviderConnectionServices } from '@/providers/connections
 import { setProviderConnectionGrant } from '@/providers/connections/service/grants';
 import { createRuntimeProviderServices } from '@/providers/probe/runtimeServices';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
+import { readPersistedProviderResumeState } from '@/providers/lifecycle/readPersistedResumeSelection';
+import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 import type { ProviderModelSettingsMutationIntent } from '@/providers/connections';
 import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
@@ -216,6 +220,65 @@ it('reads the CLI-refreshed Provider catalog through all three Machine-selected 
   }
 });
 
+it('retains the active probe-only model for a local launch after the managed gateway becomes unavailable', async () => {
+  const fixture = await createManagedRunLaunchFixture({ probeCatalog: true });
+  try {
+    const { machineId, agentTargetKey, record, snapshot, providerSettings, contributes } = fixture;
+    const resolveManagedPurposeBindingIntent = async (): Promise<never> => {
+      throw new Error('This gateway declares no Connected Account purposes');
+    };
+    let modelIds = ['retained', 'removed'];
+    let status = 200;
+    const services = createRuntimeProviderModelManagementServices({
+      machineId, happyHomeDir: fixture.happyHomeDir, registry: contributes,
+      featureGate: { isEnabled: () => true }, getAccountSettingsSnapshot: () => snapshot,
+      acquireRuntimeLease: async () => ({ ...fixture.lease, release: async () => {} }),
+      resolveManagedPurposeBindingIntent,
+      // Simulate only the supervised gateway process and its HTTP transport.
+      managedCatalogRuntime: { launch: async () => ({
+        ok: true, endpointUrl: () => 'http://127.0.0.1:45123/v1', isCurrent: () => true, close: async () => {},
+        access: { request: async () => ({
+          status, headers: { 'content-type': 'application/json' },
+          body: new Response(JSON.stringify({ object: 'list', data: modelIds.map(id => ({ id, object: 'model' })) })).body,
+        }) },
+      }) },
+      modelSettingsMutation: async () => { throw new Error('A catalog read cannot mutate settings'); },
+    });
+    const connectionId = record.connectionId;
+    const modelRequest = { machineId, connectionId };
+    const probe = () => services.probe(modelRequest);
+    const signal = new AbortController().signal;
+    const select = (modelId: string) => resolveProviderRuntimeCatalogSelectionObservation(withSavedSecretMaterializer({
+      selection: { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: connectionId, modelId } },
+      machineId, accountSettings: snapshot.settings, providerSettings, registry: contributes,
+      dnsEvidenceByEndpointUrl: new Map(),
+      resolveManagedPurposeBindingIntent, runtimeStateStore: services.runtimeStore,
+      readModelProjection: ((request, readSignal) => services.projectModels(request, readSignal)) satisfies ProviderRuntimeModelProjectionReader,
+      signal,
+    }));
+
+    const initial = await probe();
+    expect(initial, JSON.stringify(initial)).toMatchObject({ status: 'success', models: expect.arrayContaining([
+      expect.objectContaining({ id: 'retained' }), expect.objectContaining({ id: 'removed' }),
+    ]) });
+    modelIds = ['retained'];
+    const refreshed = await probe();
+    expect(refreshed).toMatchObject({ status: 'success', models: [expect.objectContaining({ id: 'retained' })] });
+    expect((await services.runtimeStore.read()).catalogs[0]?.state.staleProbeModels).toMatchObject([{ id: 'removed' }]);
+    status = 503;
+    await expect(probe()).resolves.toMatchObject({ status: 'error', error: { code: 'provider_endpoint_unavailable' } });
+    const saved = await services.projectModels({ machineId, agentTargetKey, mode: 'management',
+      sourceConnectionId: connectionId, refreshPolicy: 'current_only' });
+    expect.soft(saved).toMatchObject({ status: 'success', groups: [{
+      rows: expect.arrayContaining([expect.objectContaining({
+        descriptor: expect.objectContaining({ id: 'retained' }), catalog: expect.objectContaining({ stale: true }),
+      })]),
+    }] });
+    await expect(select('retained')).resolves.toMatchObject({ model: { id: 'retained' }, loadState: 'unknown' });
+    await expect(select('removed')).rejects.toMatchObject({ code: 'provider_model_not_found' });
+  } finally { await fixture.cleanup(); }
+});
+
 it('reconciles an admitted binding for a credentialless external connection on this Machine', async () => {
   const fixture = await createManagedRunLaunchFixture({
     externalProvider: true, credentiallessProvider: true, probeCatalog: true,
@@ -270,6 +333,133 @@ it('reconciles an admitted binding for a credentialless external connection on t
     })).resolves.toEqual({ status: 'current' });
   } finally { await fixture.cleanup(); }
 });
+
+it('explains why a saved local OpenCode model is missing from the Machine picker', async () => {
+  const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.opencode'] } });
+  try {
+    await runtime.registry.acquireAgentCatalogEntry?.('opencode');
+    const { lease, happyHomeDir, registry: { contributes: registry } } = runtime;
+    const machineId = 'machine-a';
+    const agentTargetKey = 'agent:happier.agent.opencode/opencode';
+    const connectionId = ProviderConnectionIdSchema.parse('pc_local_chat');
+    const template = normalizeCustomProviderTemplateV1({
+      name: 'Local chat', protocol: 'openai-chat', baseUrl: 'http://127.0.0.1:1234/v1', catalog: 'manual',
+    });
+    let catalog = splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1).catalog;
+    const save = createAccountProviderActionExecuteV1({
+      assertCurrent() {}, now: () => 1, readDefinitions: async () => [],
+      readCatalog: async () => ({ status: 'ready', revision: 1, catalog }),
+      writeCatalog: async input => { catalog = input.catalog; return { status: 'updated' }; },
+    });
+    expect(await save({ actionId: 'providers.connections.create_custom', input: {
+      action: 'createCustom', connectionId, template, savedSecretId: null, enable: true, manualModels: [{ id: 'local-chat' }],
+    } }, { surface: 'ui' })).toMatchObject({ ok: true, result: { status: 'success',
+      connection: { grants: { accountEnabled: true, enabledMachineIds: [] } },
+    } });
+    const snapshot: ActiveAccountSettingsSnapshot = { ...providerSnapshot(DEFAULT_PROVIDER_SETTINGS_V1),
+      providerConnectionsCatalog: { status: 'ready', revision: 1, catalog },
+    };
+    const services = createRuntimeProviderModelManagementServices({
+      machineId, happyHomeDir, registry, featureGate: { isEnabled: () => true },
+      getAccountSettingsSnapshot: () => snapshot,
+      acquireRuntimeLease: async () => ({ ...lease, release: async () => undefined }),
+      client: createProviderProbeHttpClient({ transport: async () => { throw new Error('An ungranted endpoint must not be probed'); } }),
+      modelSettingsMutation: async () => { throw new Error('Unexpected model-settings effect'); },
+    });
+
+    const request = { machineId, agentTargetKey };
+    const refusal = { code: 'provider_not_enabled_on_machine', connectionId, machineId };
+    await expect(services.projectModels({ ...request, sourceConnectionId: connectionId, mode: 'management' }))
+      .resolves.toMatchObject({ status: 'success', groups: [{ connectionId, authorization: { authorized: false, error: refusal } }] });
+    for (const picker of [{ mode: 'picker' }, {}, { mode: 'picker', forceRefresh: true }] as const) {
+      await expect(services.projectModels({ ...request, ...picker }))
+        .resolves.toMatchObject({ status: 'success', groups: [], refreshFailures: [{ connectionId, error: refusal }] });
+    }
+  } finally { await runtime.dispose(); }
+});
+
+it.each(['allowed', 'catalog-only'] as const)(
+  'reopens a saved Codex model after a successful empty custom catalog probe with policy %s', async manualModelPolicy => {
+    const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
+    try {
+      const acquireAgentCatalogEntry = runtime.registry.acquireAgentCatalogEntry;
+      if (!acquireAgentCatalogEntry) throw new Error('Expected the runtime fixture to support Agent catalog acquisition');
+      await acquireAgentCatalogEntry('codex');
+      const { lease, happyHomeDir, registry: { contributes: registry } } = runtime;
+      const machineId = 'machine-a';
+      const agentTargetKey = 'agent:happier.agent.codex/codex';
+      const baseUrl = 'https://custom.example/v1';
+      const connectionId = ProviderConnectionIdSchema.parse('pc_custom_reopen');
+      const modelId = 'saved-model';
+      const template = normalizeCustomProviderTemplateV1({ name: 'Custom Responses', protocol: 'openai-responses',
+        baseUrl, catalog: 'probe' });
+      const settings = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [{
+        v: 1, id: connectionId, role: 'named', displayName: 'Custom Responses', displayNameMode: 'custom',
+        source: { kind: 'custom', template: { ...template, catalog: { ...template.catalog, manualModelPolicy } } },
+        revision: 1, createdAt: 1, updatedAt: 1,
+      }] });
+      const addresses = ['93.184.216.34'];
+      const resolved = resolveProviderConnectionForMachine({ connectionId, machineId, providerSettings: settings,
+        registry, dnsEvidenceByEndpointUrl: new Map([[baseUrl, addresses]]) });
+      if (resolved.status !== 'resolved') throw new Error(`Custom connection: ${resolved.status}`);
+      const snapshot = providerSnapshot(setProviderConnectionGrant({ settings, connectionId, machineId, scope: 'account',
+        enabled: true, connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint,
+        endpointSetFingerprint: resolved.record.endpointSetFingerprint, now: 1 }));
+      const resolveAddresses = async () => addresses;
+      let modelIds = [modelId];
+      const services = createRuntimeProviderModelManagementServices({
+        machineId, happyHomeDir, registry, featureGate: { isEnabled: () => true },
+        teamCredentialShareAdmission: plainShareAdmission(), getAccountSettingsSnapshot: () => snapshot,
+        acquireRuntimeLease: async () => ({ ...lease, release: async () => undefined }), resolveAddresses,
+        client: createProviderProbeHttpClient({ resolveAddresses, transport: async request => {
+          expect(request.url).toBe(`${baseUrl}/models`);
+          return { status: 200, headers: { 'content-type': 'application/json' },
+            body: Buffer.from(JSON.stringify({ object: 'list', data: modelIds.map(id => ({ id, object: 'model' })) })) };
+        } }),
+        modelSettingsMutation: async () => { throw new Error('Probe and reopen must not change model settings'); },
+      });
+      const selection = { v: 2, updatedAt: 1, ref: {
+        source: 'account_provider_connection', agentTargetKey, providerConnectionId: connectionId, modelId,
+      } } as const;
+      const admit = (savedSelection: NonNullable<ReturnType<typeof readPersistedProviderResumeState>['selection']>, reopensSession?: true) =>
+        createRuntimeProviderSpawnAuthorizationAttempt({ selection: savedSelection, reopensSession,
+          machineId, agentTargetKey, agentId: 'codex', lease, getAccountSettingsSnapshot: () => snapshot,
+          resolveAddresses, materializationBaseDir: happyHomeDir, sessionId: 'saved-codex-session',
+          readModelProjection: (request, signal) => services.projectModels(request, signal),
+        });
+
+      await expect(services.probe({ machineId, connectionId })).resolves.toMatchObject({ status: 'success', models: [{ id: modelId }] });
+      const first = await admit(selection);
+      if (!first.ok || !('materializeAfterHooks' in first.attempt)) throw new Error(JSON.stringify(first));
+      let saved: ReturnType<typeof readPersistedProviderResumeState>;
+      try {
+        const materialized = await first.attempt.materializeAfterHooks();
+        if (!materialized.ok) throw new Error(JSON.stringify(materialized.error));
+        saved = readPersistedProviderResumeState(JSON.parse(JSON.stringify(applySessionProviderBindingMetadataV1({
+          modelSelectionIntentV2: selection,
+        }, materialized.sessionBindingMetadata))));
+      } finally { first.attempt.cleanupOnFailure(); }
+      if (!saved.selection) throw new Error('Expected the persisted Codex model selection');
+
+      modelIds = [];
+      await expect(services.probe({ machineId, connectionId }, 'manual_refresh')).resolves.toMatchObject({ status: 'success', models: [] });
+      await expect(services.projectModels({ machineId, agentTargetKey, sourceConnectionId: connectionId,
+        refreshPolicy: 'current_only', mode: 'management' })).resolves.toMatchObject({ status: 'success',
+        groups: [{ connectionId, authorization: { authorized: true }, catalogObserved: true, rows: [] }],
+      });
+      const reopened = await admit(saved.selection, true);
+      try {
+        if (manualModelPolicy === 'catalog-only') {
+          expect(reopened).toMatchObject({ ok: false, error: { code: 'provider_model_not_found', connectionId } });
+        } else {
+          expect(reopened).toMatchObject({ ok: true, attempt: { authorization: {
+            sessionBindingMetadata: { connectionId, model: { id: modelId } },
+          } } });
+        }
+      } finally { if (reopened.ok) reopened.attempt.cleanupOnFailure(); }
+    } finally { await runtime.dispose(); }
+  },
+);
 
 /** What the running Session was started with, before its Provider catalog became unreadable. */
 const runGatewayLaunchBinding = SessionProviderBindingMetadataV1Schema.parse({ v: 1,
@@ -516,7 +706,7 @@ it('settles steady source-any eligibility across three Agents without replaying 
   const calls: Promise<unknown>[] = [];
   const poll = () => {
     const call = services.resolveTeamCredentialBrokerEligibility(request).then(result => {
-      expect(result).toEqual({ status: 'unavailable', reason: 'source_unavailable' });
+      expect(result).toEqual({ status: 'unavailable', reason: 'shared_connection_changed' });
     });
     void call.catch(() => {});
     calls.push(call);
@@ -558,7 +748,7 @@ it('settles steady source-any eligibility across three Agents without replaying 
   }
 });
 
-it.each(['owner', 'joined'] as const)('cancels %s broker eligibility inside its pending catalog HTTP read', async custody => {
+it.each(['owner', 'joined'] as const)('cancels %s broker eligibility while the Account catalog read continues', async custody => {
   const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [] } });
   const credentials = { token: 'eligibility-cancellation', encryption: null };
   const snapshot = providerSnapshot(DEFAULT_PROVIDER_SETTINGS_V1);
@@ -605,7 +795,7 @@ it.each(['owner', 'joined'] as const)('cancels %s broker eligibility inside its 
     await vi.waitFor(() => expect(readCredentials).toHaveBeenCalledTimes(1));
     controller.abort();
     await vi.waitFor(() => expect(settled).toBe(true));
-    expect(transportAborted).toBe(custody === 'owner');
+    expect(transportAborted).toBe(false);
     await expect(eligibility).resolves.toMatchObject({ status: 'unavailable' });
   } finally { releaseRow(); await eligibility; await maintenance; await runtime.dispose(); }
 });
@@ -618,7 +808,7 @@ async function runtimeStoreWithState(state = createEmptyProviderRuntimeStateFile
   return store;
 }
 
-it.each(['projection', 'manualAdd', 'models'] as const)('cancels the registered Provider %s handler inside its pending Home catalog read', async operation => {
+it.each(['projection', 'manualAdd', 'models'] as const)('cancels the registered Provider %s handler while the Account catalog read continues', async operation => {
   const credentials = { token: 'provider-read-cancellation', encryption: null };
   setActiveAccountSettingsSnapshot({ ...providerSnapshot(DEFAULT_PROVIDER_SETTINGS_V1),
     scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), providerConnectionsCatalog: undefined });
@@ -672,7 +862,7 @@ it.each(['projection', 'manualAdd', 'models'] as const)('cancels the registered 
     await Promise.race([rowEntered, pending.then(result => { throw new Error(`Settled before Home read: ${JSON.stringify(result)}`); })]);
     controller.abort();
     await vi.waitFor(() => expect(settled).toBe(true));
-    expect(transportSignal?.aborted).toBe(true);
+    expect(transportSignal?.aborted).toBe(false);
     await expect(pending).resolves.toMatchObject({ error: { name: 'ProviderOperationAbandonedError', reason: 'cancelled' } });
   } finally { releaseRow(); await pending; }
 });
@@ -1031,6 +1221,57 @@ describe('runtime provider model-management composition', () => {
     } finally { await fixture.cleanup(); }
   });
 
+  it('retains the healthy catalog beside the unreadable connected account in the combined picker', async () => {
+    const fixture = await createManagedRunLaunchFixture({ physicalGateway: true,
+      connectedAccountModels: [{ id: 'healthy-model', name: 'Healthy model' }] });
+    const healthy = { service: { pluginId: 'acme.shared-registry', localId: 'accounts' }, accountId: 'healthy-account' };
+    const unreadable = { service: { pluginId: 'acme.shared-registry', localId: 'unreadable' }, accountId: 'unreadable-account' };
+    const target = { kind: 'account' as const, account: unreadable };
+    try {
+      const contributes = fixture.lease.registry.contributes;
+      const providersByContributionKey = new Map(contributes.providersByContributionKey);
+      const gateway = providersByContributionKey.get('acme.shared-registry/gateway')!;
+      const definition = ProviderContributionV1Schema.parse({ ...gateway.definition,
+        connectedAccounts: [...gateway.definition.connectedAccounts ?? [], {
+          purpose: 'unreadable-upstream', service: unreadable.service, endpointTemplateIds: ['api'],
+          catalogObservation: { agent: contributes.agentDefinitionsById.get(fixture.agentId)!.identity },
+        }],
+      });
+      providersByContributionKey.set('acme.shared-registry/gateway', { ...gateway, definition,
+        connectedAccountDeclarations: resolveProviderConnectedAccountDeclarationsV1({ identity: gateway.identity, definition }),
+      });
+      const lease = { ...fixture.lease, registry: { ...fixture.lease.registry,
+        contributes: { ...contributes, providersByContributionKey },
+      } };
+      const snapshot = savedPickerConnectionSnapshot(fixture);
+      const services = createRuntimeProviderModelManagementServices({
+        teamCredentialShareAdmission: plainShareAdmission(), machineId: fixture.machineId,
+        featureGate: { isEnabled: () => true }, acquireRuntimeLease: async () => lease,
+        happyHomeDir: fixture.happyHomeDir, getAccountSettingsSnapshot: () => snapshot,
+        resolveManagedPurposeBindingIntentSelection: fixture.gateway!.purposeBindingOwner.resolveBindingIntentSelection,
+        // The native capability can answer without a dynamic catalog for this account.
+        invokeConnectedAccountNativeModels: async () => ({ ok: true, result: {
+          agentId: fixture.agentId, source: 'static', availableModels: [], supportsFreeform: false,
+        } }),
+        modelSettingsMutation: unexpectedModelSettingsMutation,
+      });
+      const bindingsByServiceId = Object.fromEntries([healthy, unreadable].map(({ service, accountId }) => [
+        `${service.pluginId}/${service.localId}`, { source: 'connected', selection: 'profile', profileId: accountId },
+      ]));
+      const picker = await services.projectModels(parseCombinedPickerProjectionRequest({
+        machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey,
+        connectedServices: { v: 2, bindingsByServiceId }, includeSavedConnections: true,
+      }));
+      expect(picker.status === 'success' ? picker.combinedProjection?.managedSources : picker).toMatchObject({ status: 'success' });
+      if (picker.status !== 'success') throw new Error('Expected combined picker projection');
+      expect(picker.groups.map(group => group.connectionId)).toContain('pc_saved_picker');
+      expect(picker.groups.flatMap(group => group.rows.map(row => row.descriptor.id))).toContain('healthy-model');
+      expect(picker.refreshFailures).toMatchObject([{ error: {
+        code: 'provider_catalog_unavailable', connectedAccountTarget: target,
+      } }]);
+    } finally { await fixture.cleanup(); }
+  });
+
   it('starts saved and managed catalog work before either section settles', async () => {
     const fixture = await createManagedRunLaunchFixture({ physicalGateway: true });
     const resolveSelection = fixture.gateway!.purposeBindingOwner.resolveBindingIntentSelection;
@@ -1104,6 +1345,7 @@ describe('runtime provider model-management composition', () => {
       resolveManagedPurposeBindingIntentSelection: purposes.resolveBindingIntentSelection,
       readPoolTeamModels: async ({ target: pool, applications }) => {
         reads.push(pool);
+        if (pool.groupId === 'removed-pool') return null;
         return applications.flatMap(application => [['shared-model', 'available'], ['refused-model', 'policy_denied']] .map(([id, availability]) =>
           TeamCredentialProviderModelCatalogEntryV1Schema.parse({
             selection: { kind: 'team_credential_provider_model', resourceId: 'resource', teamId: 'team', expectedResourceRevision: 1,
@@ -1122,6 +1364,23 @@ describe('runtime provider model-management composition', () => {
         gatewaySlots: [{ purpose: { consumer, purpose: 'upstream' }, target }], confidence: 'probe', compatibility: { confirmed: true },
       }] }] });
       expect(reads).toEqual([target]);
+
+      const favoritePool = { ...target, groupId: 'favorite-pool' };
+      const removedPool = { ...target, groupId: 'removed-pool' };
+      const favoriteRef = { source: 'connected_account' as const, agentTargetKey: fixture.agentTargetKey,
+        modelId: 'shared-model', endpointTemplateId: 'api', purpose: { consumer, purpose: 'upstream' } };
+      const withFavorites = { ...request, favoriteConnectedAccountModels: [target, favoritePool, removedPool].map(pool => ({
+        ref: favoriteRef, binding: { purpose: favoriteRef.purpose, target: pool },
+      })) };
+      reads.length = 0;
+      const favorites = await services.projectModels(withFavorites);
+      expect(favorites).toMatchObject({ status: 'success', groups: [
+        { connectedAccountTarget: target },
+        { connectedAccountTarget: favoritePool, rows: [{ ref: favoriteRef, gatewaySlots: [{ target: favoritePool }] }] },
+      ] });
+      expect(reads).toHaveLength(3);
+      expect(reads).toEqual(expect.arrayContaining([target, favoritePool, removedPool]));
+
       // A Run inside a Session asks the same list which of its Accounts the choice means.
       await expect(services.projectModels({ ...request, connectedAccountSourcePurpose: { consumer, purpose: 'upstream' } }))
         .resolves.toMatchObject({ status: 'success', groups: [{ connectedAccountTarget: target }] });
@@ -1646,6 +1905,7 @@ describe('runtime provider model-management composition', () => {
       const diagnostic = admitTeamCredentialSourceModelRowsV1(response);
       if (diagnostic.status !== 'success' || !diagnostic.rows[0]) throw new Error('Expected diagnostic Pool model');
       const produced = diagnostic.rows[0];
+      if (!('implementationIdentity' in produced.row.application)) throw new Error('Expected the registered Connected Account application');
       expect(produced.row).toMatchObject({ confidence: 'account_unverified', sources: { static: true, probe: false } });
       const sourceEligibility = { machineId: fixture.machineId, teamId: 'team', resourceId: 'resource',
         expectedResourceRevision: 1, source: eligibilityRequest.source, application: produced.row.application,

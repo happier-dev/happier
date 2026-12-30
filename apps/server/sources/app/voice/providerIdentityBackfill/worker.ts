@@ -7,7 +7,7 @@ import { runVoiceProviderIdentityBackfill } from "./run";
 export function startVoiceProviderIdentityBackfillWorker(): { done: Promise<void>; stop: () => Promise<void> } {
     const controller = new AbortController();
     const done = runVoiceProviderIdentityBackfill({ signal: controller.signal }).then(result => {
-        if (result.conversationsProcessed > 0 || result.leasesProcessed > 0) {
+        if (result.conversationsProcessed > 0) {
             log({ module: "voice-provider-identity-backfill", ...result }, "Voice provider identities upgraded");
         }
     }).catch((error: unknown) => {

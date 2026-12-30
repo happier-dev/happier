@@ -137,7 +137,8 @@ async function observeFail2ban(stepId: string, probe: Extract<SecurityProbe, { k
                 return observation(stepId, 'drifted');
             }
             const failure = commandFailure(stepId, 'fail2ban-client', result);
-            if (failure) return failure;
+            if (failure) return failure.status === 'unavailable'
+                ? { ...failure, facts: { requiredFact: 'fail2banLiveJail' } } : failure;
             if (!/^\d+$/.test(result.stdout.trim())) return unavailable(stepId);
             if (Number(result.stdout.trim()) !== expected) return observation(stepId, 'drifted');
         }
@@ -218,6 +219,7 @@ function auditWatchIdentity(rule: string): string | undefined {
 
 async function observeAudit(stepId: string, probe: Extract<SecurityProbe, { kind: 'audit' }>, run: NativeRun) {
     let result: MachineSetupNativeCommandResult;
+    let disabled = false;
     if (probe.state !== 'absent') {
         const [statusResult, listResult] = await Promise.all([
             run('auditctl', ['-s'], locale),
@@ -227,24 +229,24 @@ async function observeAudit(stepId: string, probe: Extract<SecurityProbe, { kind
         if (statusFailure) return statusFailure;
         const enabled = /^enabled\s+([012])\s*$/m.exec(statusResult.stdout)?.[1];
         if (enabled === undefined) return unavailable(stepId);
-        if (enabled === '0') return observation(stepId, 'drifted');
+        disabled = enabled === '0';
         result = listResult;
     } else {
         result = await run('auditctl', ['-l'], locale);
     }
     const failure = commandFailure(stepId, 'auditctl', result);
-    if (failure) return failure;
+    if (failure) return disabled ? observation(stepId, 'drifted') : failure;
     const lines = result.stdout.split(/\r?\n/);
-    if (probe.state !== 'absent' && lines.some(line => /^\s*-[aA]\s+(?:never,task|task,never)(?:\s|$)/.test(line))) {
+    if (!disabled && probe.state !== 'absent' && lines.some(line => /^\s*-[aA]\s+(?:never,task|task,never)(?:\s|$)/.test(line))) {
         return observation(stepId, 'unavailable', 'foreign_effect_conflict');
     }
     const loaded = new Set(lines.map(auditWatchIdentity).filter(identity => identity !== undefined));
-    for (const rule of probe.rules) {
-        const identity = auditWatchIdentity(rule);
-        if (identity === undefined) return unavailable(stepId);
-        if (loaded.has(identity) === (probe.state === 'absent')) return observation(stepId, 'drifted');
-    }
-    return observation(stepId, 'satisfied');
+    const rules = probe.rules.map(auditWatchIdentity);
+    if (rules.some(identity => identity === undefined)) return unavailable(stepId);
+    const matches = rules.map(identity => identity !== undefined && loaded.has(identity));
+    const present = matches.some(Boolean);
+    const satisfied = probe.state === 'absent' ? !present : !disabled && matches.every(Boolean);
+    return observation(stepId, satisfied ? 'satisfied' : 'drifted', undefined, { present });
 }
 
 export async function observeNativeFileProbe(stepId: string, probe: SecurityProbe, run: NativeRun): Promise<MachineSetupStepObservationV1> {

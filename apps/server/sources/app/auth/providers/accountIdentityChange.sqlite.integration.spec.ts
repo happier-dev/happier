@@ -192,7 +192,7 @@ describe('linked-identity AccountChange durability', () => {
           ...afterRemoval.map((change) => change.cursor),
         );
 
-        // A later unrelated settings write still replaces `self` but not the identity fact.
+        // A later settings write keeps telling a reader from before the removal that more than settings changed.
         await inTx((tx) =>
           markAccountChanged(tx, {
             accountId: account.id,
@@ -205,7 +205,7 @@ describe('linked-identity AccountChange durability', () => {
         expect(caughtUp.filter(readAccountIdentitiesChangeV1)).toHaveLength(1);
         expect(
           caughtUp.find((change) => change.entityId === 'self')?.hint,
-        ).toEqual({ settingsVersion: 3 });
+        ).toEqual({ accountChanged: true, settingsVersion: 3 });
         expect(caughtUp.some(isAccountCurrentnessChangeV1)).toBe(true);
 
         // Cursor-relative: a reader that already consumed the removal sees only the settings fact.

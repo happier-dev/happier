@@ -2,30 +2,37 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { HappierFieldBoxTrigger, HappierPressable, resolveHappierFieldBoxLabel } from '@happier-dev/plugin-ui/presentation';
 import { useRouter } from 'expo-router';
+import { Switch } from '@/components/ui/forms/Switch';
 import { useUnistyles } from 'react-native-unistyles';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 
+import { readMachineServicesEventRoleId } from '@happier-dev/plugins-machine-services/health-results';
+import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
+import { MachineWatchOffNotice } from '@/components/machines/security/MachineWatchOffNotice';
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 import { useInstalledPluginBrandPresentation } from '@/components/plugins/shared/installedPluginBrandPresentation';
 import { getPluginExecutionOriginCandidateOrigin, getPluginExecutionOriginCandidateVersion } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { PluginPresentedExecutionOriginProjectionDemand, readPluginPresentedExecutionOriginProjectionTargets } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
 import { EventSourceApprovalProfile } from './EventSourceApprovalProfile';
 import type { GithubHomeAppApproval } from './githubHomeAppDelivery';
-import type { PluginEventAutomationWatcherFailure } from './pluginEventAutomationObservationBinding';
+import { EVENT_WATCHER_NOT_OWNED, type PluginEventAutomationWatcherFailure } from './pluginEventAutomationObservationBinding';
+import { isGithubDeploymentWatchSetup } from './pluginEventAutomationDraft';
 import { resolvePluginExecutionOriginReasonDetail as originReasonDetail } from '@/sync/domains/surfaces/copy';
 import { resolvePluginEventSourceFailureCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
-import { resolvePluginOwnFailureText } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { resolveActionExecutionFailureMessage, resolvePluginOwnFailureText } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveGithubHomeAppFailureCopy } from '@/components/plugins/homeChannelApps/githubHomeAppFailureCopy';
+import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { flattenSettingsPageCatalog, SETTINGS_PAGE_CATALOG } from '@/components/settings/catalog/pageCatalog';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { useMachineDisplayNamesById, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { Text } from '@/components/ui/text/Text';
+import { StartEllipsisText } from '@/components/ui/text/StartEllipsisText';
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
-import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { SegmentedTabBar, type SegmentedTab } from '@/components/ui/navigation/SegmentedTabBar';
 import { Icon } from '@/components/ui/icons/Icon';
 import {
     SelectionList,
@@ -47,6 +54,7 @@ type Props = Readonly<{
     watcherOnly?: boolean;
     /** The Workflow draft already names the Folder Watch Event on its trigger. */
     folderSetup?: boolean;
+    movesSavedWebhook?: boolean;
 }>;
 
 function watcherKey(origin: PluginMachineExecutionOriginV1): string {
@@ -62,9 +70,10 @@ function watcherTechnicalId(origin: PluginMachineExecutionOriginV1): string {
 
 /** Why a watcher cannot observe the selected Event, in the Machines picker's words. */
 function watcherFailureDetail(failure: PluginEventAutomationWatcherFailure): string {
-    return failure.reason === 'observer_binding_unavailable'
-        ? t('automations.form.trigger.watcherCannotObserve')
-        : originReasonDetail(failure.reason);
+    return failure.reason === 'not_owned' ? t('automations.form.trigger.watcherNotOwned')
+        : failure.reason === 'observer_binding_unavailable'
+            ? t('automations.form.trigger.watcherCannotObserve')
+            : originReasonDetail(failure.reason);
 }
 
 /** A settings remedy is named by the page it opens, as the settings rail names it. */
@@ -204,19 +213,19 @@ export function PluginEventAutomationComposerContent(props: Props) {
         props.model.catalogServerId ? { serverId: props.model.catalogServerId } : {});
     const watcherDisplayLabel = React.useCallback((origin: PluginMachineExecutionOriginV1): string =>
         watcherMachineNames[getPluginMachineExecutionOriginRef(origin).machineId] ?? t('machine.unnamedMachine'), [watcherMachineNames]);
-    // Where it is watched from is a Machine to the person; a webhook is received on one.
+    const showsReceiveOn = !props.movesSavedWebhook && props.model.observationTransport === 'durablePush';
     const observationPlacementTitle = props.watcherOnly ? t('projects.deployments.services.checkFrom')
         : props.folderSetup ? t('newSession.wizardSection.machine')
-        : props.model.observationTransport === 'durablePush'
+        : showsReceiveOn
         ? t('automations.form.trigger.receiveOn')
         : t('automations.form.trigger.watchFrom');
-    const chooseObservationPlacement = props.watcherOnly || props.model.observationTransport !== 'durablePush'
+    const chooseObservationPlacement = props.watcherOnly || !showsReceiveOn
         ? t('projects.open.chooseMachine')
         : t('automations.form.trigger.receiveOn');
     const fieldColors = resolveFieldBoxColors(theme);
-    const selectedEventAvailability = selectedEvent
-        ? props.model.getPluginPresentation(selectedEvent).availability
-        : null;
+    const selectedEventPlugin = selectedEvent ? props.model.getPluginPresentation(selectedEvent) : null;
+    const selectedEventAvailability = selectedEventPlugin?.availability ?? null;
+    const webhookService = selectedEventPlugin?.displayName ?? null;
     // Index producer-supplied facts without deriving eligibility again. Full
     // origins keep equal Machine ids on different Homes distinct.
     const watcherFailureByOrigin = React.useMemo(() => new Map((props.model.watcherFailures ?? []).map(failure => [
@@ -292,7 +301,8 @@ export function PluginEventAutomationComposerContent(props: Props) {
                 testID: `automation-event-watcher-option-${key}`,
                 label: watcherDisplayLabel(origin),
                 // The Machines picker's own reason words, ahead of the version they qualify.
-                subtitle: props.watcherOnly ? (failure ? watcherFailureDetail(failure) : undefined)
+                // The version says nothing about a Machine that can't be chosen for whose it is.
+                subtitle: props.watcherOnly || failure?.reason === 'not_owned' ? (failure ? watcherFailureDetail(failure) : undefined)
                     : failure ? `${watcherFailureDetail(failure)} · ${version}` : version,
                 subtitleLines: failure ? 2 : 1,
                 disabled: failure !== null,
@@ -306,7 +316,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
     const watcherSettingsRemedies = React.useMemo(() => {
         const paths = new Set<string>();
         for (const failure of watcherFailureByOrigin.values()) {
-            if (failure.remediation.kind === 'openSettings') paths.add(failure.remediation.path);
+            if (failure.remediation?.kind === 'openSettings') paths.add(failure.remediation.path);
         }
         return [...paths].map(settingsRemedy);
     }, [watcherFailureByOrigin]);
@@ -332,11 +342,17 @@ export function PluginEventAutomationComposerContent(props: Props) {
         || selectedWatcherCurrent !== true
         || !props.model.filterValid
         || !props.model.maximumObservationAgeMsValid;
+    const configuredSourceLabel = props.model.sourceStatus === 'configured' && !sourceCurrentnessUnavailable
+        ? props.model.sourceDisplayLabel : null;
     const sourceDisplayText = props.model.sourceStatus === 'configured' && !sourceCurrentnessUnavailable
-        ? props.model.sourceDisplayLabel ?? t('automations.form.trigger.sourceConfigured')
+        ? configuredSourceLabel ?? t('automations.form.trigger.sourceConfigured')
         : props.model.sourceStatus === 'settingUp'
             ? t(props.model.homeApp?.approval ? 'connect.waitingForApproval' : 'common.loading')
             : props.folderSetup ? t('session.composerBanners.promptLink.chooseFolder') : t('automations.form.trigger.configureSource');
+    const sourceDisplayIsPath = configuredSourceLabel !== null && selectedEvent !== null
+        && isFolderFileArrivedEventRefV1(selectedEvent.event.identity);
+    const sourceDisplayStyle = [resolveHappierFieldBoxLabel({ value: sourceDisplayText,
+        placeholder: sourceDisplayText, colors: fieldColors }).style, styles.fieldValueText];
     const sourceUnavailable = props.model.eventCatalogStatus !== 'loading'
         && (props.model.sourceStatus === 'unavailable' || sourceCurrentnessUnavailable);
     const sourceFailureDetails = sourceUnavailable && props.model.sourceFailure ? (
@@ -350,9 +366,16 @@ export function PluginEventAutomationComposerContent(props: Props) {
     const sourceSettingsPath = props.model.sourceFailure?.remediation?.kind === 'openSettings'
         ? props.model.sourceFailure.remediation.path
         : null;
+    const pluginFailureCopy = props.model.sourceFailure && selectedEvent
+        ? resolvePluginOwnFailureText(props.model.sourceFailure, selectedEvent.event.identity.pluginId)?.reason ?? null : null;
+    // What the Home said comes before the plugin's sentence, which only knows that a webhook is missing.
     const sourceFailureCopy = resolvePluginEventSourceFailureCopy(props.model.sourceFailure)
-        ?? (props.model.sourceFailure && selectedEvent
-            ? resolvePluginOwnFailureText(props.model.sourceFailure, selectedEvent.event.identity.pluginId)?.reason : null);
+        ?? (props.model.sourceFailure?.code === 'webhook_endpoint_unavailable' && props.model.sourceFailure.failureCause
+            ? resolveActionExecutionFailureMessage({ ok: false, errorCode: props.model.sourceFailure.failureCause.errorCode,
+                failureCause: props.model.sourceFailure.failureCause }, pluginFailureCopy ?? t('automations.form.trigger.sourceUnavailable')) : null)
+        ?? (props.model.sourceFailure?.code === EVENT_WATCHER_NOT_OWNED.code && props.model.sourceFailure.reason === EVENT_WATCHER_NOT_OWNED.reason
+            ? watcherFailureDetail(EVENT_WATCHER_NOT_OWNED) : null)
+        ?? pluginFailureCopy;
     const sourceUnavailableCopy = sourceUnavailable
         ? sourceFailureCopy ?? (selectedWatcherFailure
             ? watcherFailureDetail(selectedWatcherFailure)
@@ -373,14 +396,17 @@ export function PluginEventAutomationComposerContent(props: Props) {
     // leave a stale credential on screen next to a new endpoint, and requiring
     // live source currentness means an out-of-date event/watcher binding — the
     // shape an Account or target change leaves behind — stops disclosing it.
+    // For an MCP server's event Happier subscribes itself, so there is nothing to add elsewhere.
     const webhookEndpoint = props.model.sourceStatus === 'configured'
+        && props.model.selectedEvent?.event.identity.pluginId !== SEP3415_MCP_EVENTS_PLUGIN_ID_V1
         && selectedEventAvailability === 'available' && selectedWatcherCurrent === true
         ? props.model.webhookEndpoint
         : null;
 
 
     const { homeApp } = props.model;
-    const deliveryTabs: { id: DeliveryTabId; testID: string; label: string }[] = props.model.availableObservationTransports.map((kind) => ({
+    const webhooksOffReason = props.model.webhooksOff ? t('errors.heartbeatPluginWebhooksDisabled') : undefined;
+    const deliveryTabs: SegmentedTab<DeliveryTabId>[] = props.model.availableObservationTransports.map((kind) => ({
         id: kind,
         testID: `automation-event-observation-${kind}`,
         label: kind === 'durablePush'
@@ -388,6 +414,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
             : kind === 'socket'
                 ? t('automations.form.trigger.observationSocket')
                 : t('automations.form.trigger.observationCheckpointedPull'),
+        ...(kind === 'durablePush' && webhooksOffReason ? { disabled: true, unavailableReason: webhooksOffReason } : {}),
     }));
     if (homeApp) deliveryTabs.push({ id: 'homeApp', testID: 'automation-event-observation-homeApp',
         label: t('settingsPlugins.eventAutomationComposer.githubHomeApp.tab') });
@@ -571,7 +598,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
                             {watcherPicker}
                             {props.model.eventCatalogStatus === 'ready' && selectedEvent ? (
                                 <>
-                                    {deliveryTabs.length > 1 ? (
+                                    {deliveryTabs.length > 1 && !isGithubDeploymentWatchSetup(selectedEvent) ? (
                                         <>
                                             <Text style={styles.fieldLabel}>
                                                 {t('automations.form.trigger.observationTransport')}
@@ -588,10 +615,18 @@ export function PluginEventAutomationComposerContent(props: Props) {
                                             </View>
                                         </>
                                     ) : null}
+                                    {webhooksOffReason ? (
+                                        <Text testID="automation-event-webhooks-off" style={styles.optionDescription}>{webhooksOffReason}</Text>
+                                    ) : null}
                                     {selectedWatcher && props.model.observationTransport !== 'durablePush' ? (
                                         <CloudWatcherNote serverId={props.model.catalogServerId ?? null}
                                             machineId={getPluginMachineExecutionOriginRef(selectedWatcher).machineId}
-                                            webhookOffered={homeApp != null || props.model.availableObservationTransports.includes('durablePush')} />
+                                            webhookOffered={!props.model.webhooksOff && (homeApp != null || props.model.availableObservationTransports.includes('durablePush'))} />
+                                    ) : null}
+                                    {selectedWatcher && props.model.observationTransport !== 'durablePush'
+                                        && readMachineServicesEventRoleId(selectedEvent.event.identity) !== null ? (
+                                        <MachineWatchOffNotice testID="automation-event-role-off" serverId={props.model.catalogServerId ?? null}
+                                            machineId={getPluginMachineExecutionOriginRef(selectedWatcher).machineId} watches="events" />
                                     ) : null}
 
                                     <Text style={styles.fieldLabel}>{t(props.folderSetup ? 'workflows.events.folder' : 'automations.form.trigger.source')}</Text>
@@ -611,10 +646,9 @@ export function PluginEventAutomationComposerContent(props: Props) {
                                     >
                                         <HappierFieldBoxTrigger colors={fieldColors} span="row"
                                             trailing={<Icon name={props.folderSetup ? 'folder-open' : 'gear'} size={14} color={theme.colors.text.secondary} />}>
-                                            <Text numberOfLines={1} style={[resolveHappierFieldBoxLabel({ value: sourceDisplayText,
-                                                placeholder: sourceDisplayText, colors: fieldColors }).style, styles.fieldValueText]}>
-                                                {sourceDisplayText}
-                                            </Text>
+                                            {sourceDisplayIsPath
+                                                ? <StartEllipsisText style={sourceDisplayStyle}>{sourceDisplayText}</StartEllipsisText>
+                                                : <Text numberOfLines={1} style={sourceDisplayStyle}>{sourceDisplayText}</Text>}
                                         </HappierFieldBoxTrigger>
                                     </HappierPressable>
                                     {sourceUnavailableCopy ? (
@@ -651,7 +685,9 @@ export function PluginEventAutomationComposerContent(props: Props) {
                                     ) : webhookEndpoint ? (
                                         <View testID="automation-event-webhook-endpoint" style={styles.webhookEndpoint}>
                                             <Text style={styles.webhookEndpointTitle}>
-                                                {t('automations.form.trigger.webhookEndpointTitle')}
+                                                {webhookService
+                                                    ? t('automations.form.trigger.webhookEndpointTitle', { service: webhookService })
+                                                    : t('automations.form.trigger.observationDurablePush')}
                                             </Text>
                                             <Text style={styles.webhookEndpointInstructions}>
                                                 {t('automations.form.trigger.webhookEndpointInstructions')}
@@ -738,6 +774,39 @@ export function PluginEventAutomationComposerContent(props: Props) {
                                         setFilterFieldPickerOpenFor, setFilterOperatorPickerOpenFor,
                                         pickerTriggerRef, notePickerCollapsed, notePickerTriggerPressed,
                                     }} />
+
+                                    {props.model.labelledTaskQueue ? (
+                                        <View style={styles.labelledTaskQueueRow}>
+                                            {props.model.labelledTaskQueue.matches ? (
+                                                <View style={styles.labelledTaskQueueGroup}>
+                                                    <Text style={styles.fieldLabel}>{t('settingsPlugins.eventAutomationComposer.existingTasks', {
+                                                        count: props.model.labelledTaskQueue.matches.count,
+                                                    })}</Text>
+                                                    <Text style={styles.fieldLabel} aria-hidden>·</Text>
+                                                    <HappierPressable
+                                                        testID="automation-event-open-matching-tasks"
+                                                        accessibilityRole="link"
+                                                        style={styles.labelledTaskQueueLink}
+                                                        onPress={() => {
+                                                            const href = props.model.labelledTaskQueue?.matches?.href;
+                                                            if (href) router.push(href as never);
+                                                        }}
+                                                    >
+                                                        <Text style={styles.labelledTaskQueueLinkText}>{t('settingsPlugins.eventAutomationComposer.openMatchingTasks')}</Text>
+                                                    </HappierPressable>
+                                                </View>
+                                            ) : null}
+                                            <View style={styles.labelledTaskQueueGroup}>
+                                                <Text style={styles.fieldLabel}>{t('settingsPlugins.eventAutomationComposer.alsoWorkOnThese')}</Text>
+                                                <Switch
+                                                    testID="automation-event-include-existing-tasks"
+                                                    accessibilityLabel={t('settingsPlugins.eventAutomationComposer.alsoWorkOnThese')}
+                                                    value={props.model.labelledTaskQueue.includeExisting}
+                                                    onValueChange={props.model.labelledTaskQueue.setIncludeExisting}
+                                                />
+                                            </View>
+                                        </View>
+                                    ) : null}
 
                                     {/* What the person chose stays above; raw identities, payload pointers, the sample and the
                                         observation age are support's words, on request only (MF-4). */}

@@ -1,3 +1,5 @@
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents';
+
 import { LruMap } from '@/utils/cache/lruMap';
 
 import { readSessionListShellCacheMaxEntriesFromEnv } from '../sessionListShellCacheConfig';
@@ -57,7 +59,9 @@ export function resolveSessionViewModeOptionIds(
         return cached;
     }
 
-    if (sessionModeState?.agentId === agentId && Array.isArray(sessionModeState.availableModes)) {
+    if (sessionModeState?.agentId
+        && areSameAgentRoutingIdentity(sessionModeState.agentId, agentId)
+        && Array.isArray(sessionModeState.availableModes)) {
         const normalized = normalizeSessionViewModeOptionIds(sessionModeState.availableModes);
         SESSION_VIEW_MODE_OPTION_IDS_CACHE.set(cacheKey, normalized);
         return normalized;

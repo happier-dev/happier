@@ -98,6 +98,7 @@ export const RoleActionOutputSchemasV1 = {
   'session.notes.set': RoleActionUpdatedV1Schema,
   'session.roles.apply_to_reports': z.strictObject({ updatedSessionIds: z.array(z.string().check(z.minLength(1))) }),
   'roles.list': z.strictObject({ items: z.array(RoleActionEntryV1Schema), diagnostics: z.array(RoleSourceDiagnosticV1Schema),
+    sourceStatus: z.optional(z.enum(['ready', 'partial'])),
     lockedArtifactIds: z.optional(z.array(z.string().check(z.minLength(1)))),
   }),
   'roles.get': RoleActionEntryV1Schema,

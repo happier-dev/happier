@@ -14,6 +14,7 @@ fun interface TermuxEventSink {
 interface TermuxRemoteSession {
   val diagnostic: TermuxBridgeDiagnostic
 
+  fun writeDisplayBytes(bytes: ByteArray): Boolean
   fun writeBytes(bytes: ByteArray, byteOffset: Long): TermuxWriteResult
   fun sendInputBytes(bytes: ByteArray): TermuxWriteResult
   fun sendTextInput(text: CharSequence): TermuxWriteResult
@@ -152,6 +153,8 @@ private class UnavailableTermuxRemoteSession(
   override val diagnostic: TermuxBridgeDiagnostic = makeUnavailableTermuxBridgeDiagnostic(overrideDetail)
   private val callbacks = TermuxRemoteSessionCallbacks(surfaceId, eventSink)
   private var disposed = false
+
+  override fun writeDisplayBytes(bytes: ByteArray): Boolean = false
 
   override fun writeBytes(bytes: ByteArray, byteOffset: Long): TermuxWriteResult {
     if (disposed) {

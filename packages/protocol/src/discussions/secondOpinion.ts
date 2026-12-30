@@ -52,6 +52,7 @@ export const DiscussionSecondOpinionPreviewV1Schema = lazyZodSchema(() => z.stri
   sourceAudienceAccountIds: z.array(DiscussionIdSchema),
   sourceContentReady: z.boolean(),
   discussionAudienceAccountIds: z.array(DiscussionIdSchema),
+  additionalDiscussionAccountIds: z.optional(z.array(DiscussionIdSchema)),
   missingDiscussionSourceAccountIds: z.array(DiscussionIdSchema),
   discussionDisclosure: DiscussionSecondOpinionDisclosureV1Schema,
   canGrantSource: z.boolean(),
@@ -91,7 +92,12 @@ export function resolveDiscussionSecondOpinionSourceGrantsV1(preview: Discussion
   | Readonly<{ ok: true; accountIds: string[] }>
   | Readonly<{ ok: false; errorCode: 'encryption_material_unavailable' | 'discussion_access_forbidden' }> {
   if (!preview.sourceContentReady) return { ok: false, errorCode: 'encryption_material_unavailable' };
-  if (preview.publisher && !preview.publisher.disclosure.ok) return { ok: false, errorCode: 'discussion_access_forbidden' };
+  if (preview.publisher) {
+    const discussionAudience = new Set(preview.discussionAudienceAccountIds);
+    if (!preview.publisher.disclosure.ok || !preview.publisher.audienceAccountIds.every(accountId => discussionAudience.has(accountId))) {
+      return { ok: false, errorCode: 'discussion_access_forbidden' };
+    }
+  }
   const audiences = [{ disclosure: preview.discussionDisclosure,
     missingSourceAccountIds: preview.missingDiscussionSourceAccountIds, canGrantSource: preview.canGrantSource }, ...preview.reviewers];
   for (const audience of audiences) {

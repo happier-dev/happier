@@ -41,6 +41,7 @@ import { createDaemonApprovalExecutionAuthorizationPreparer } from './approvalEx
 import { executeExternalAction } from './executeExternalAction';
 import { projectInstalledAccountEncryption } from './installedAccountEncryption';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationIdentity, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -107,7 +108,7 @@ it.each(['approved', 'consent withdrawn'] as const)('holds an assistant write as
       externalActionMachineRequestPrivateKey: installation.secretKey, externalActionMachineInstallationId: installationId,
       pluginActionExecutionOwner: 'current_process',
       actionsSettingsProvider: { getActionsSettings: () => settings, getAccountSettings: () => null },
-      prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({ machineId,
+      prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({ receivingCustody: testAccountActionCustody, machineId,
         serverId: serverIdentityId, serverBaseUrl: address, daemonWorkSignal: daemonWork.signal, resolveEncryption,
         resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId }) }) });
     const joined = new Promise<void>(resolve => io.once('connection', socket => {
@@ -121,6 +122,7 @@ it.each(['approved', 'consent withdrawn'] as const)('holds an assistant write as
     daemon.on(SOCKET_RPC_EVENTS.REQUEST, async (packet: SocketRpcRequestPayload, acknowledge: (response: unknown) => void) => {
       const request = ExternalActionDaemonDispatchRequestSchema.parse(packet.params);
       const result = await runWithServerHttpBaseUrl(address, () => executeExternalAction({
+        receivingCustody: testAccountActionCustody,
         ...request, currentMachineId: machineId, currentAccountId: accountId, currentInstallationId: installationId,
         machineAdmission: SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: request.principal.accountId,
           custodianAccountId: accountId, machineId, installationId, role: 'manage', encryptionMode: 'e2ee' }),
@@ -129,7 +131,7 @@ it.each(['approved', 'consent withdrawn'] as const)('holds an assistant write as
         verifyExecutionAuthorization: args => verifyExternalActionExecutionAuthorizationCurrent({ ...args,
           privateKey: installation.secretKey, installationId, serverHttpBaseUrl: address }),
         resolveEncryption, resolveTarget: async () => ({ kind: 'machine', machineId }),
-        executor, resolvePatExecutor: () => executor,
+        executor,
       }));
       acknowledge(result.kind === 'response' ? { kind: 'response', body: new TextEncoder().encode(result.prepared.body) } : result);
     });

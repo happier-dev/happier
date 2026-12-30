@@ -9,11 +9,9 @@ import type { TeamSetupFFixture } from '../testkit/teamSetupF';
 
 // The Server keeps its own compiler alias program; only this structural port crosses it.
 const serverDbPath = '../../../../apps/server/sources/storage/db';
-const serverInTxPath = '../../../../apps/server/sources/storage/inTx';
 const serverFilesPath = '../../../../apps/server/sources/storage/blob/files';
 const serverPrivateFilesPath = '../../../../apps/server/sources/storage/privateFiles/accountPrivateFileCustody';
 type AccountLookup = Readonly<{ where: Readonly<{ id: string }> }>;
-type ServerTransaction = Readonly<{ uploadedFile: unknown }>;
 const { db, initDbPostgres, shutdownDbClient } = await import(serverDbPath) as {
   initDbPostgres(): void;
   shutdownDbClient(): Promise<void>;
@@ -23,25 +21,21 @@ const { db, initDbPostgres, shutdownDbClient } = await import(serverDbPath) as {
       Promise<Readonly<{ status: string; tokenEpoch: number }>>;
   }> }>;
 };
-const { inTx } = await import(serverInTxPath) as { inTx<T>(run: (tx: ServerTransaction) => Promise<T>): Promise<T> };
 const { initFilesLocalFromEnv, loadFiles } = await import(serverFilesPath) as {
   initFilesLocalFromEnv(): void; loadFiles(): Promise<void>;
 };
 const { discussionAttachmentWritingUploadPrefix, discussionAttachmentRejectedUploadPrefix,
-  writeAccountPrivateFileCandidate, settleAccountPrivateFileUploadInTx } = await import(serverPrivateFilesPath) as {
+  writeAccountPrivateFileCandidate } = await import(serverPrivateFilesPath) as {
   discussionAttachmentWritingUploadPrefix: string;
   discussionAttachmentRejectedUploadPrefix: string;
   writeAccountPrivateFileCandidate(input: Readonly<{
     accountId: string; path: string; bytes: Uint8Array; writingReuseKey: string; rejectedReuseKey: string;
   }>): Promise<void>;
-  settleAccountPrivateFileUploadInTx(tx: ServerTransaction, input: Readonly<{
-    accountId: string; file: Readonly<{ path: string }>; writingReuseKey: string; reuseKey: string;
-  }>): Promise<'settled' | 'account_unavailable' | 'custody_unavailable'>;
 };
 
 /** J6: a real captured upload, real erasure HTTP/Action routes and real disk IO.
  * The producer deliberately remains between capture and settle, as after an
- * interrupted upload; the erasure owner and its status decision are never stubbed. */
+ * interrupted upload, which must not keep the Account; the erasure owner and its status decision are never stubbed. */
 export async function runAccountErasureJourney(fixture: TeamSetupFFixture, databaseUrl: string) {
   const server = fixture.server;
   const restoreEnv = applyEnvOverrides({ HAPPIER_DB_PROVIDER: 'postgres', HAPPY_DB_PROVIDER: 'postgres',
@@ -127,22 +121,6 @@ export async function runAccountErasureJourney(fixture: TeamSetupFFixture, datab
       const writingReuseKey = `${discussionAttachmentWritingUploadPrefix}${blobId}`;
       const rejectedReuseKey = `${discussionAttachmentRejectedUploadPrefix}${blobId}`;
       await writeAccountPrivateFileCandidate({ accountId, path, bytes: new Uint8Array([1, 2, 3]), writingReuseKey, rejectedReuseKey });
-      if (ingress === 'self') {
-        const refused = await removeSelf(account);
-        expect(refused.result, 'Pending upload must remain a typed refusal at the real UI lifecycle Action result')
-          .toMatchObject({ ok: false, errorCode: 'account_erasure_upload_pending' });
-        expect(refused.after, 'A retryable refusal must retain the signed-in Account credentials').toEqual(refused.before);
-      } else {
-        expect(await removeByAdministrator(accountId), 'Home Action must preserve the pre-retirement cause')
-          .toMatchObject({ ok: false, errorCode: 'account_erasure_upload_pending' });
-      }
-      expect(await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true, tokenEpoch: true } }))
-        .toEqual(before);
-      expect((await readWithOriginalBearer()).status, 'A refusal before retirement must preserve the original bearer').toBe(200);
-      console.info(`[account-erasure-journey] ${ingress} pending-upload refusal preserved active credentials`);
-      await fixture.assertKnownGoodMachineControl(account, machine);
-      expect(await inTx(tx => settleAccountPrivateFileUploadInTx(tx, { accountId, file: { path }, writingReuseKey,
-        reuseKey: rejectedReuseKey }))).toBe('settled');
 
       // A directory at the exact captured locator produces a genuine local
       // filesystem refusal, after retirement; no result or storage mock is used.

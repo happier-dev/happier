@@ -4,7 +4,7 @@ import { ReadWorkspaceSyncFileResultV1Schema, ReadWorkspaceSyncFileV1Schema, Wor
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { WorkspaceSyncRelationshipsListActionOutputV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { WorkspaceSyncRelationshipsListActionOutputV1Schema, WorkspaceSyncRelationshipTerminateRpcResultV1Schema, type WorkspaceSyncRelationshipTerminateRpcResultV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { WorkspaceSyncRelationshipsListRpcRequestV1Schema, WorkspaceSyncRelationshipsListRpcResultV1Schema,
     type WorkspaceSyncRequesterAvailabilityV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { createRpcCallError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
@@ -253,8 +253,11 @@ export async function enableWorkspaceSyncRelationship(
 
 export async function terminatePersistedWorkspaceSyncRelationship(
     scope: WorkspaceSyncRelationshipScope,
-): Promise<void> {
-    await runRelationshipLifecycleCommand(scope, RPC_METHODS.DAEMON_WORKSPACE_SYNC_TERMINATE);
+): Promise<WorkspaceSyncRelationshipTerminateRpcResultV1> {
+    const method = RPC_METHODS.DAEMON_WORKSPACE_SYNC_TERMINATE;
+    const payload = WorkspaceSyncRelationshipIdV1Schema.parse({ relationshipId: scope.relationshipId });
+    const parsed = WorkspaceSyncRelationshipTerminateRpcResultV1Schema.safeParse(await callWorkspaceSync(scope, method, payload));
+    return parsed.success ? parsed.data : unsupported(method);
 }
 
 export async function listWorkspaceSyncConflicts(

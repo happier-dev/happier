@@ -20,6 +20,15 @@ describe('sessionHandoffPathNormalization', () => {
         )).toBe('Packages/MixedCase');
     });
 
+    it('keeps a backslash and an edge space in a POSIX folder name', () => {
+        expect(getPathRemainderWithinBase('/repo\\a', '/repo/a')).toBeNull();
+        expect(getPathRemainderWithinBase('/repo\\a', '/repo')).toBeNull();
+        expect(getPathRemainderWithinBase('/work/app ', '/work/app')).toBeNull();
+        expect(getPathRemainderWithinBase('/repo\\a/sub\\dir', '/repo\\a/')).toBe('sub\\dir');
+        expect(resolveSessionHandoffWorkspaceSessionPath({ targetRoot: '/repo\\a', sessionRelativeCwd: 'sub\\dir' })).toBe('/repo\\a/sub\\dir');
+        expect(expandHomeRelativePath({ path: '/work/app ', homeDir: '/home/alice' })).toBe('/work/app ');
+    });
+
     it('appends only a safe contained session-relative cwd to the target repository root', () => {
         expect(resolveSessionHandoffWorkspaceSessionPath({
             targetRoot: '/target/repository',

@@ -338,8 +338,8 @@ describe('Wave-26 hostedDeploymentFindPreview batching, secret dedup & bounded l
                 fetchProvider: mockFetch,
             }));
 
-            expect(n1.result).toHaveLength(1);
-            expect(n5.result).toHaveLength(5);
+            expect(n1.result.nativePreviews).toHaveLength(1);
+            expect(n5.result.nativePreviews).toHaveLength(5);
             for (const env of multi.environments) {
                 expect(authHeadersSeen.get(env.providerResourceId)).toBe('Bearer vercel-secret-n5');
             }
@@ -359,7 +359,7 @@ describe('Wave-26 hostedDeploymentFindPreview batching, secret dedup & bounded l
             expect(countTableVerb(n5.summary, 'INSERT', 'HomeAdministrationEvent')).toBe(1);
             expect(n5.summary.sqlCount).toBe(n1.summary.sqlCount);
 
-            // Distinct credentials in the same transaction stay isolated and each opens once.
+            // One batched query opens distinct credentials without mixing their provider tokens.
             const secondSecret = await createHostedSecret(app, single.ownerToken, { value: 'vercel-secret-distinct' });
             const distinctEnv = await createAndLinkHostedEnvironment(app, {
                 ownerId: single.owner.id,
@@ -382,11 +382,11 @@ describe('Wave-26 hostedDeploymentFindPreview batching, secret dedup & bounded l
                 signal: new AbortController().signal,
                 fetchProvider: mockFetch,
             }));
-            expect(distinctRun.result).toHaveLength(2);
+            expect(distinctRun.result.nativePreviews).toHaveLength(2);
             expect(distinctRun.maxConcurrentTxOps, JSON.stringify(distinctRun.overlaps)).toBe(1);
             expect(countTableVerb(distinctRun.summary, 'SELECT', 'DeploymentEnvironment')).toBe(1);
             expect(countTableVerb(distinctRun.summary, 'SELECT', 'ProjectSource')).toBe(1);
-            expect(countTableVerb(distinctRun.summary, 'SELECT', 'SavedSecretResource')).toBe(2);
+            expect(countTableVerb(distinctRun.summary, 'SELECT', 'SavedSecretResource')).toBe(1);
             expect(authHeadersSeen.get(single.environments[0]!.providerResourceId)).toBe('Bearer vercel-secret-n1');
             expect(authHeadersSeen.get(distinctEnv.providerResourceId)).toBe('Bearer vercel-secret-distinct');
         }, { authentication: 'real' });
@@ -421,7 +421,7 @@ describe('Wave-26 hostedDeploymentFindPreview batching, secret dedup & bounded l
             let peakInFlight = 0;
             const completionOrder: string[] = [];
 
-            const results = await readHostedNativePreviewsForRepository({
+            const { nativePreviews: results } = await readHostedNativePreviewsForRepository({
                 serverId,
                 projectSourceId: fixture.source.id,
                 repository: fixture.previewRepository,
@@ -604,7 +604,7 @@ describe('Wave-26 hostedDeploymentFindPreview batching, secret dedup & bounded l
 
             // 1. Non-standard, machine-controlled, and soft-deleted environments are excluded; only the valid hosted standard environment executes.
             const calledProjects: string[] = [];
-            const validOnly = await readHostedNativePreviewsForRepository({
+            const { nativePreviews: validOnly } = await readHostedNativePreviewsForRepository({
                 serverId,
                 projectSourceId: source.source.id,
                 repository: previewRepository,
@@ -633,7 +633,7 @@ describe('Wave-26 hostedDeploymentFindPreview batching, secret dedup & bounded l
             };
 
             // 2. Non-present_user authentication is refused with 0 provider calls.
-            const automated = await readHostedNativePreviewsForRepository({
+            const { nativePreviews: automated } = await readHostedNativePreviewsForRepository({
                 serverId,
                 projectSourceId: source.source.id,
                 repository: previewRepository,
@@ -648,7 +648,7 @@ describe('Wave-26 hostedDeploymentFindPreview batching, secret dedup & bounded l
             expect(refusedFetchCalls).toBe(0);
 
             // 3. Mismatched serverId is refused with 0 provider calls.
-            const wrongServer = await readHostedNativePreviewsForRepository({
+            const { nativePreviews: wrongServer } = await readHostedNativePreviewsForRepository({
                 serverId: `srv_${'f'.repeat(32)}`,
                 projectSourceId: source.source.id,
                 repository: previewRepository,
@@ -668,6 +668,7 @@ describe('Wave-26 hostedDeploymentFindPreview batching, secret dedup & bounded l
                 where: { id: validEnv.targetLinkId },
                 select: { contentArtifactId: true },
             });
+            if (linkRow.contentArtifactId === null) throw new Error('Expected live Target Link content');
             await db.artifactGrant.create({
                 data: {
                     artifactId: linkRow.contentArtifactId,
@@ -699,7 +700,7 @@ describe('Wave-26 hostedDeploymentFindPreview batching, secret dedup & bounded l
                 },
             });
 
-            const wrongOwner = await readHostedNativePreviewsForRepository({
+            const { nativePreviews: wrongOwner } = await readHostedNativePreviewsForRepository({
                 serverId,
                 projectSourceId: source.source.id,
                 repository: previewRepository,

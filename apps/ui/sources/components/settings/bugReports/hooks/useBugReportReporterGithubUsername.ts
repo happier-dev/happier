@@ -4,9 +4,10 @@ import type { Profile } from '@/sync/domains/profiles/profile';
 import { getLinkedProvider, profileDefaults } from '@/sync/domains/profiles/profile';
 
 export function useBugReportReporterGithubUsername(profile: Profile | null): {
-	  reporterGithubUsername: string;
-	  setReporterGithubUsername: (value: string) => void;
-	} {
+  reporterGithubUsername: string;
+  reporterGithubUsernameEdited: boolean;
+  setReporterGithubUsername: (value: string) => void;
+} {
 	  const touched = React.useRef(false);
 	  const resolvedProfile = profile ?? profileDefaults;
 	  const githubLinkedProvider = React.useMemo(() => getLinkedProvider(resolvedProfile, 'github'), [resolvedProfile]);
@@ -26,6 +27,7 @@ export function useBugReportReporterGithubUsername(profile: Profile | null): {
 
   return {
     reporterGithubUsername: state,
+    reporterGithubUsernameEdited: touched.current,
     setReporterGithubUsername,
   };
 }

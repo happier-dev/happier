@@ -63,11 +63,13 @@ export type WorktreeBranchSourceKind = 'local' | 'remote';
  * A fully-resolved request to create a new worktree: the base ref to branch
  * from, where that ref came from (local/remote), and the user-chosen (or
  * suggested, already git-sanitized) name for the new branch + worktree.
+ * `branchMode: 'existing'` opens the branch `name` itself instead of a new one.
  */
 export type WorktreeCreateSelection = Readonly<{
     baseRef: string;
     sourceKind: WorktreeBranchSourceKind;
     name: string;
+    branchMode?: 'existing';
 }>;
 
 export type WorktreeSelectionListBuilderParams = Readonly<{
@@ -274,17 +276,27 @@ function findWorktreeForBranch(
  *    create the custom-named worktree and close the popover),
  *  - "Use suggested name: <name>" commits the generated suggestion,
  *  - a non-interactive hint row signals that a custom name can be typed,
- *  - an empty / git-invalid input falls back to the suggestion on commit.
+ *  - an empty / git-invalid input falls back to the suggestion on commit,
+ *  - with `canOpenBranch`, a row and the branch's exact name open that branch itself.
  */
 export function buildWorktreeNameStep(params: Readonly<{
     baseRef: string;
     sourceKind: WorktreeBranchSourceKind;
     worktreeNameSuggestion: string;
     rowIconColor: string;
+    /** The base is a local branch no worktree has checked out, so the worktree can be on that branch itself. */
+    canOpenBranch?: boolean;
     onCreateWorktreeWithName: NonNullable<WorktreeSelectionListBuilderParams['onCreateWorktreeWithName']>;
 }>): SelectionListStep {
     const { baseRef, sourceKind, worktreeNameSuggestion, rowIconColor, onCreateWorktreeWithName } = params;
     const create = (name: string) => onCreateWorktreeWithName({ baseRef, sourceKind, name });
+    const openBranch = () => onCreateWorktreeWithName({ baseRef, sourceKind, name: baseRef, branchMode: 'existing' });
+    const namesBranch = (input: string) => params.canOpenBranch === true && input.trim() === baseRef;
+    const useBranchRow = {
+        label: t('newSession.worktree.nameStep.useBranch', { branch: baseRef }),
+        icon: <Icon name="git-branch" size={WORKTREE_ROW_ICON_SIZE} color={rowIconColor} />,
+        onSelect: openBranch,
+    };
 
     return {
         id: 'worktree-name',
@@ -302,7 +314,7 @@ export function buildWorktreeNameStep(params: Readonly<{
         // created), then the live "Create …" row once the user types.
         resolveDefaultFocusedOptionId: (input) =>
             (input.trim().length > 0 ? 'worktree-name-create' : 'worktree-name-suggested'),
-        onCommitInputValue: (raw) => create(resolveWorktreeNameForCommit(raw, worktreeNameSuggestion)),
+        onCommitInputValue: (raw) => (namesBranch(raw) ? openBranch() : create(resolveWorktreeNameForCommit(raw, worktreeNameSuggestion))),
         // The custom-name row is ALWAYS present (the first synthesized input row).
         // While the field is empty it is a PROMPT, not a commit: activating it
         // (tap / Enter) sets `requiresInputValue`, so SelectionList focuses +
@@ -321,6 +333,7 @@ export function buildWorktreeNameStep(params: Readonly<{
                     requiresInputValue: true,
                 };
             }
+            if (namesBranch(input)) return { id: 'worktree-name-create', ...useBranchRow };
             const name = resolveWorktreeNameForCommit(input, worktreeNameSuggestion);
             return {
                 id: 'worktree-name-create',
@@ -341,6 +354,7 @@ export function buildWorktreeNameStep(params: Readonly<{
                         icon: <Icon name="sparkle" size={WORKTREE_ROW_ICON_SIZE} color={rowIconColor} />,
                         onSelect: () => create(worktreeNameSuggestion),
                     },
+                    ...(params.canOpenBranch ? [{ id: 'worktree-use-branch', ...useBranchRow }] : []),
                 ],
             },
         ],
@@ -453,7 +467,8 @@ export function buildWorktreeBranchOption(params: Readonly<{
     onReuseExistingWorktreeForBranch: NonNullable<WorktreeSelectionListBuilderParams['onReuseExistingWorktreeForBranch']>;
 }>): SelectionListOption {
     const sourceKind: WorktreeBranchSourceKind = params.branch.type === 'remote' ? 'remote' : 'local';
-    const remoteNames = params.remoteNames ?? resolveRemoteNamesFromSnapshot(params.snapshot);
+    // Only a remote-tracking row stands for a local branch of another name; a local branch may itself be called `origin/fix`.
+    const remoteNames = sourceKind === 'remote' ? params.remoteNames ?? resolveRemoteNamesFromSnapshot(params.snapshot) : [];
     const existingWorktree = findWorktreeForBranch(params.snapshot, params.branch.name, remoteNames);
     // Canonical comparison so trailing slashes / separators / tilde-expansion don't trick us into
     // routing through "reuse" when the existing worktree IS the canonical current dir.
@@ -505,6 +520,7 @@ export function buildWorktreeBranchOption(params: Readonly<{
             sourceKind,
             worktreeNameSuggestion: params.worktreeNameSuggestion,
             rowIconColor: params.rowIconColor,
+            canOpenBranch: sourceKind === 'local' && existingWorktree === null && params.snapshot?.branch.head !== params.branch.name,
             onCreateWorktreeWithName: params.onCreateWorktreeWithName,
         }),
     };

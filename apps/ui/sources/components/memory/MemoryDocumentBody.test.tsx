@@ -71,7 +71,7 @@ import {
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { HappierDisclosure } from '@happier-dev/plugin-ui/presentation';
-import { readPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { readPresentationNotice, readPresentationNotices, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import type { MemoryDocumentSource } from './useMemoryDocument';
@@ -98,7 +98,7 @@ vi.mock('@/text', async () => {
     translate: (key: string, options?: Record<string, unknown>) =>
       key === 'memoryContext.memory.factCount'
         ? `${options?.count} facts`
-        : key,
+        : key === 'memoryContext.memory.forgot' ? `forgot ${options?.count}` : key,
   });
 });
 // The picker and entry menus keep their real controls inside an inline platform portal.
@@ -143,6 +143,7 @@ const { useMemoryDocument } = await import('./useMemoryDocument');
 const { useMemoryDocumentSummary } = await import('./useMemoryDocumentSummary');
 const { MemoryDocumentBody } = await import('./MemoryDocumentBody');
 const { MemoryDocumentScreen } = await import('./MemoryDocumentScreen');
+const { PresentationNoticeHost } = await import('@/components/sessions/presentation/PresentationNoticeHost');
 const { ContextMemorySection } =
   await import('@/components/settings/prompts/context/ContextMemorySection');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
@@ -1022,7 +1023,10 @@ it('keeps an honest error with Retry when the chosen Memory Machine fails to ans
   await screen.unmount();
 });
 
-it('says it is offline once and keeps the retained facts, instead of an error with Retry on the counts', async () => {
+it.each([
+  [null, 'memoryContext.memory.offlineHeld'],
+  ['server_restarting', 'homeGovernance.runtime.waitingForHome'],
+] as const)('shows the Home interruption (%s) once and keeps the retained facts', async (reason, noticeKey) => {
   const ref = await seedDocument({
     v: 1,
     index: [fact('one', 'One')],
@@ -1035,7 +1039,7 @@ it('says it is offline once and keeps the retained facts, instead of an error wi
   await act(async () =>
     storage.getState().setEndpointConnectivity({
       status: 'offline',
-      reason: null,
+      reason,
       attempt: 1,
       nextRetryAt: null,
       lastConnectedAt: Date.UTC(2026, 9, 28, 10, 40),
@@ -1046,7 +1050,7 @@ it('says it is offline once and keeps the retained facts, instead of an error wi
   await settled(() =>
     expect(screen.findByTestId('memory.offline')).toBeTruthy(),
   );
-  expect(screen.getTextContent()).toContain('memoryContext.memory.offlineHeld');
+  expect(screen.getTextContent()).toContain(noticeKey);
   expect(screen.getTextContent()).toContain('One');
   // Retained rows keep full strength: the one offline line carries the state (SurfaceFreshnessLine: rows never dim).
   const slot = factSlot(screen, 'one');
@@ -1065,6 +1069,8 @@ describe('a save that cannot be written', () => {
     const ref = await seedDocument({ v: 1, index: [fact('one', 'One')], topics: [] });
     const screen = await renderDocument(ref, { composing: true });
     if (offline) {
+      // Save asks the Home again before refusing. Its probe must see the outage too.
+      homes.answer(serverId, '/v1/auth/ping', { select: () => { throw new TypeError('Failed to fetch'); } });
       await act(async () =>
         storage.getState().setEndpointConnectivity({
           status: 'offline', reason: null, attempt: 1, nextRetryAt: null,
@@ -1098,7 +1104,7 @@ describe('a save that cannot be written', () => {
     await flushHookEffects();
     expect(screen.findByTestId('memory.offline')).toBeTruthy();
     expect(screen.findByTestId('memory.refused')).toBeNull();
-    expect(screen.findByTestId('memory.draft')).toBeTruthy();
+    expect(screen.findByTestId('memory.draft')?.props.value).toBe('A fact that cannot be saved');
     await screen.unmount();
   });
 });
@@ -2185,6 +2191,36 @@ describe('MemoryDocumentBody', () => {
     expect(displayed.target?.isCurrent()).toBe(false);
   });
 
+  it('opens Share on the Home that supplied the memory document', async () => {
+    const original = await seedDocument({ v: 1, index: [], topics: [] });
+    const foreignHome = await homes.addHome({
+      name: 'Foreign memory', serverUrl: 'https://memory-sharing.test', accountId: 'foreign-a', active: false,
+    });
+    homes.answer(foreignHome, '/v1/account/encryption/currentness', {
+      body: createPlainAccountEncryptionCurrentnessFixture(),
+    });
+    const stored = homes.artifacts(serverId).read(original.artifactId)!;
+    const created = await homes.artifacts(foreignHome).handle('/v1/artifacts', {
+      method: 'POST',
+      body: JSON.stringify({ id: stored.id, header: stored.header, body: stored.body, dataEncryptionKey: stored.dataEncryptionKey }),
+    });
+    expect(created?.ok).toBe(true);
+    homes.answer(serverId, '/v1/artifacts/' + original.artifactId, { status: 404, body: { error: 'artifact_not_found' } });
+    const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+    installHomeGovernanceBoundaries(homes);
+    setRuntimeFetch(homes.request);
+    if (!connection) throw new Error('Expected the Memory Home connection fixture');
+    const screen = await renderScreen(<InjectedAuthProvider credentials={connection.credentials}>
+      <MemoryDocumentScreen artifactId={original.artifactId} serverId={foreignHome} />
+    </InjectedAuthProvider>);
+    await settled(() => expect(screen.findByTestId('memory-document.share')).toBeTruthy());
+    await screen.pressByTestIdAsync('memory-document.share');
+    expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({
+      artifactId: original.artifactId, scope: { serverId: foreignHome, accountId: 'foreign-a' },
+    }) }));
+    expect(storage.getState().profileScope).toEqual({ serverId: homeIdentity, accountId: 'account-a' });
+  });
+
   it('retires a foreign Home memory view when its credentials change without changing the focused Account', async () => {
     const original = await seedDocument({
       v: 1,
@@ -2372,7 +2408,10 @@ describe('MemoryDocumentBody', () => {
     });
     storage.getState().applySessions([session]);
     const current = () => storage.getState().sessions[session.id]!;
-    const stack = () => readSessionOwnerMetadataView(current())?.work?.promptStack;
+    const stack = () => {
+      const work: unknown = readSessionOwnerMetadataView(current())?.work;
+      return work && typeof work === 'object' && 'promptStack' in work ? work.promptStack : undefined;
+    };
     const sessionHttp = createSessionMetadataHttpBoundary(() => ({ [session.id]: current() }));
     let refuseAttachment = false;
     const answer = { select: async (_: unknown, request: { url: string; init?: RequestInit }) => {
@@ -2828,8 +2867,9 @@ describe('MemoryDocumentBody', () => {
     expect(Boolean(screen.findByTestId('memory.topic.archive'))).toBe(true);
   });
 
-  it('remembers into an optional topic and re-reads the persisted fact', async () => {
+  it('keeps a reserved-topic Remember draft and saves it after the topic is corrected', async () => {
     const ref = await seedDocument({ v: 1, index: [], topics: [] });
+    const before = await readMemory(ref);
     const screen = await renderDocument(ref, { composing: true });
     await React.act(async () => {
       screen.changeTextByTestId(
@@ -2837,6 +2877,15 @@ describe('MemoryDocumentBody', () => {
         '  Ana reviews sync changes.  ',
       );
     });
+    await React.act(async () => {
+      screen.changeTextByTestId('memory.draftTopic', MEMORY_ARCHIVE_TOPIC_TITLE_V1);
+    });
+    await screen.pressByTestIdAsync('memory.draft.save');
+    await settled(() => expect(screen.findByTestId('memory.refused')).toBeTruthy());
+    expect(screen.findByTestId('memory.draft')?.props.value).toBe('  Ana reviews sync changes.  ');
+    expect(screen.findByTestId('memory.draftTopic')?.props.value).toBe(MEMORY_ARCHIVE_TOPIC_TITLE_V1);
+    expect(await readMemory(ref)).toEqual(before);
+    expect(storedBody(ref)).toEqual({ v: 1, index: [], topics: [] });
     await React.act(async () => {
       screen.changeTextByTestId('memory.draftTopic', 'reviews');
     });
@@ -2930,13 +2979,31 @@ describe('MemoryDocumentBody', () => {
         'Prefer PostgreSQL for storage',
       );
     });
+    const target = screen.findByType(MemoryDocumentBody).props.source.target!;
+    homes.artifacts(serverId).beforeNextUpdate(async () => {
+      expect(await memoryDocumentActions.update(target, {
+        factId: 'existing', text: 'Use PostgreSQL 16 for storage',
+      })).toMatchObject({ ok: true });
+    });
+    await screen.pressByTestIdAsync('memory.draft.save');
+    await settled(() => expect(screen.findByTestId('memory.conflict')).toBeTruthy());
+    const replacement = storedBody(ref).index[0]!;
+    expect(replacement.text).toBe('Use PostgreSQL 16 for storage');
+    expect(screen.findByTestId('memory.draft')?.props.value).toBe('Prefer PostgreSQL for storage');
+
+    await screen.pressByTestIdAsync('memory.draft.save');
+    await settled(() => expect(
+      screen.findByTestId(`memory.draft.duplicate.candidate.${replacement.id}`),
+    ).toBeTruthy());
+    expect(storedBody(ref).index).toEqual([replacement]);
+    await screen.pressByTestIdAsync('memory.draft.duplicate.choice:replace');
     await screen.pressByTestIdAsync('memory.draft.save');
     await savedDraft(screen);
     const after = storedBody(ref);
     expect(after.index.map((entry) => entry.text)).toEqual([
       'Prefer PostgreSQL for storage',
     ]);
-    expect(after.index[0]?.supersedes).toBe('existing');
+    expect(after.index[0]?.supersedes).toBe(replacement.id);
   });
 
   it('with no document yet, the first fact reaches the Session target and its Account attachment', async () => {
@@ -3209,6 +3276,300 @@ describe('MemoryDocumentBody', () => {
     },
   );
 
+  describe('Undo after leaving the Memory page', () => {
+    afterEach(() => retirePresentationNotice());
+    const original: MemoryFactV1 = {
+      ...fact('left', 'Send map corrections to the blue inbox.'),
+      sourceSessionRef: { serverId: 'source-home', sessionId: 'source-session' },
+    };
+    async function openPage(ref: PromptDocArtifactRefV1) {
+      if (!connection) throw new Error('Missing admitted Account fixture');
+      const screen = await renderScreen(
+        <InjectedAuthProvider credentials={connection.credentials}>
+          <MemoryDocumentScreen artifactId={ref.artifactId} serverId={serverId} topic="Field notes" />
+        </InjectedAuthProvider>,
+      );
+      await settled(() => expect(screen.findByType(MemoryDocumentBody).props.source.status).toBe('ready'));
+      return screen;
+    }
+    async function forgetOnPage() {
+      const ref = await seedDocument({ v: 1, index: [],
+        topics: [{ title: 'Field notes', summary: 'Notes', facts: [original] }] });
+      const screen = await openPage(ref);
+      const actions: readonly ItemAction[] = screen.findByType(ItemRowActions).props.actions;
+      await React.act(async () => { actions.find((action) => action.id === 'forget')!.onPress!(); });
+      await settled(() => {
+        expect(readPresentationNotice()?.undo).toBeTruthy();
+        expect(screen.findByType(MemoryDocumentBody).props.source.status).toBe('ready');
+      });
+      return { ref, screen };
+    }
+    const place = (ref: PromptDocArtifactRefV1, title: string) =>
+      storedBody(ref).topics.find((section) => section.title === title)?.facts ?? [];
+    /** Through the real notice, which retires itself after its control has run. */
+    async function pressUndo(times = 1) {
+      const host = await renderScreen(<PresentationNoticeHost />);
+      const press = host.findByTestId('current-session-presentation-notice-undo')!.props.onPress;
+      await React.act(async () => { for (let i = 0; i < times; i += 1) press(); });
+      await host.unmount();
+    }
+    const notes = ['blue inbox', 'orchid shelf', 'shipping manifest'].map((text, index) => fact(`note-${index}`, text));
+    const seedNotes = () => seedDocument({ v: 1, index: [],
+      topics: [{ title: 'Field notes', summary: 'Notes', facts: notes }] });
+    async function forgetNote(screen: Awaited<ReturnType<typeof openPage>>, note: MemoryFactV1, says: string) {
+      const row = screen.findAllByType(ItemRowActions).find((entry) => entry.props.title === note.text)!;
+      const actions: readonly ItemAction[] = row.props.actions;
+      await React.act(async () => { actions.find((action) => action.id === 'forget')!.onPress!(); });
+      await settled(() => {
+        expect(readPresentationNotices().map((entry) => entry.message)).toEqual([says]);
+        expect(screen.findByType(MemoryDocumentBody).props.source.status).toBe('ready');
+      });
+    }
+    const restores = (ref: PromptDocArtifactRefV1, start: number) => homes.requests.slice(start)
+      .filter((request) => request.path === '/v1/artifacts/' + ref.artifactId && request.input !== null).length;
+
+    it.each([2, 3])('one Undo restores %i facts forgotten one after the other, once each', async (count) => {
+      const ref = await seedNotes();
+      const screen = await openPage(ref);
+      for (let i = 0; i < count; i += 1) await forgetNote(screen, notes[i]!, `forgot ${i + 1}`);
+      expect(place(ref, MEMORY_ARCHIVE_TOPIC_TITLE_V1)).toEqual(notes.slice(0, count));
+      const start = homes.requests.length;
+      await pressUndo(2);
+      await settled(() => {
+        expect(place(ref, MEMORY_ARCHIVE_TOPIC_TITLE_V1)).toEqual([]);
+        expect(screen.findAllByType(ItemRowActions)).toHaveLength(notes.length);
+      });
+      expect(place(ref, 'Field notes')).toEqual([...notes.slice(count), ...notes.slice(0, count)]);
+      expect(restores(ref, start)).toBe(count);
+      expect(readPresentationNotices()).toEqual([]);
+    });
+
+    it('keeps Undo only for the fact that could not be restored', async () => {
+      const ref = await seedNotes();
+      const screen = await openPage(ref);
+      await forgetNote(screen, notes[0]!, 'forgot 1');
+      await forgetNote(screen, notes[1]!, 'forgot 2');
+      const boundary = homes.artifacts(serverId);
+      const path = '/v1/artifacts/' + ref.artifactId;
+      let writes = 0;
+      homes.answer(serverId, 'POST ' + path, { select: async (_input, request) => {
+        writes += 1;
+        if (writes === 1) return { status: 403, body: { error: 'forbidden' } };
+        const response = await boundary.handle(path, request.init);
+        return { status: response!.status, body: await response!.json() };
+      } });
+      await pressUndo();
+      await settled(() => expect(readPresentationNotice()).toMatchObject({
+        severity: 'error', message: 'memoryContext.memory.refused' }));
+      expect(place(ref, 'Field notes')).toEqual([notes[2], notes[1]]);
+      expect(place(ref, MEMORY_ARCHIVE_TOPIC_TITLE_V1)).toEqual([notes[0]]);
+      await pressUndo();
+      await settled(() => expect(place(ref, 'Field notes')).toEqual([notes[2], notes[1], notes[0]]));
+      expect(writes).toBe(3);
+      expect(readPresentationNotices()).toEqual([]);
+    });
+
+    it('joins facts forgotten before and after the page was left', async () => {
+      const ref = await seedNotes();
+      const screen = await openPage(ref);
+      await forgetNote(screen, notes[0]!, 'forgot 1');
+      await screen.unmount();
+      await forgetNote(await openPage(ref), notes[1]!, 'forgot 2');
+      await pressUndo();
+      await settled(() => expect(place(ref, 'Field notes')).toEqual([notes[2], notes[0], notes[1]]));
+      expect(place(ref, MEMORY_ARCHIVE_TOPIC_TITLE_V1)).toEqual([]);
+    });
+
+    it('keeps two memories apart: Undo restores only the later one', async () => {
+      const [first, second] = [await seedNotes(), await seedNotes()];
+      const screen = await openPage(first);
+      await forgetNote(screen, notes[0]!, 'forgot 1');
+      await screen.unmount();
+      await forgetNote(await openPage(second), notes[1]!, 'forgot 1');
+      await pressUndo();
+      await settled(() => expect(place(second, MEMORY_ARCHIVE_TOPIC_TITLE_V1)).toEqual([]));
+      expect(place(first, MEMORY_ARCHIVE_TOPIC_TITLE_V1)).toEqual([notes[0]]);
+    });
+
+    it('restores the exact fact from the page opened again', async () => {
+      const { ref, screen } = await forgetOnPage();
+      await screen.unmount();
+      const again = await openPage(ref);
+      expect(again.findByTestId('memory-document.fact.left')).toBeNull();
+      await pressUndo();
+      await settled(() => expect(place(ref, 'Field notes')).toEqual([original]));
+      expect(place(ref, MEMORY_ARCHIVE_TOPIC_TITLE_V1)).toEqual([]);
+      expect(readPresentationNotice()).toBeNull();
+      await deliverMemoryBodyUpdate(ref);
+      await settled(() => expect(again.findByTestId('memory-document.fact.left')).toBeTruthy());
+    });
+
+    it('restores the exact fact while away, beside a similar fact saved since', async () => {
+      const { ref, screen } = await forgetOnPage();
+      await screen.unmount();
+      const { revision } = await readMemory(ref);
+      expect(await createDefaultActionExecutor().execute('memory.remember', {
+        ref, topic: 'Field notes', expectedRevision: revision, text: 'Send map corrections to the green inbox.',
+      }, { serverId, surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
+      await pressUndo();
+      await settled(() => expect(place(ref, 'Field notes')).toHaveLength(2));
+      expect(place(ref, 'Field notes')).toEqual(expect.arrayContaining([
+        original, expect.objectContaining({ text: 'Send map corrections to the green inbox.' }),
+      ]));
+      expect(place(ref, MEMORY_ARCHIVE_TOPIC_TITLE_V1)).toEqual([]);
+    });
+
+    it.each(['before', 'after'] as const)('says a refused restore and keeps Undo when the page is left %s the press', async (left) => {
+      const { ref, screen } = await forgetOnPage();
+      const boundary = homes.artifacts(serverId);
+      const path = '/v1/artifacts/' + ref.artifactId;
+      const reached = createDeferred<void>();
+      const answer = createDeferred<void>();
+      let refuse = true;
+      homes.answer(serverId, 'POST ' + path, { select: async (_input, request) => {
+        if (refuse) {
+          reached.resolve();
+          await answer.promise;
+          return { status: 403, body: { error: 'forbidden' } };
+        }
+        const response = await boundary.handle(path, request.init);
+        return { status: response!.status, body: await response!.json() };
+      } });
+      if (left === 'before') await screen.unmount();
+      await pressUndo();
+      await reached.promise;
+      if (left === 'after') await screen.unmount();
+      answer.resolve();
+      await settled(() => expect(readPresentationNotice()).toMatchObject({
+        severity: 'error', message: 'memoryContext.memory.refused' }));
+      expect(place(ref, MEMORY_ARCHIVE_TOPIC_TITLE_V1)).toEqual([original]);
+      vi.useFakeTimers();
+      try {
+        const host = await renderScreen(<PresentationNoticeHost />);
+        await React.act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+        expect(readPresentationNotice()?.undo).toBeDefined();
+        await host.unmount();
+      } finally {
+        vi.useRealTimers();
+      }
+      refuse = false;
+      await pressUndo();
+      await settled(() => expect(place(ref, 'Field notes')).toEqual([original]));
+      expect(readPresentationNotice()).toBeNull();
+    });
+
+    it('changes nothing for a replacement Account that can edit the same memory, and says so', async () => {
+      const { ref, screen } = await forgetOnPage();
+      await screen.unmount();
+      await connection?.dispose();
+      connection = null;
+      await homes.switchAccount(serverId, 'account-b');
+      homes.artifacts(serverId).seedAccountGrant(ref.artifactId, 'account-b', 'edit');
+      connection = await restoreServerAccountForTest({
+        serverUrl: 'https://memory-body.test', serverIdentityId: homeIdentity, accountId: 'account-b', request: homes.request,
+      });
+      installHomeGovernanceBoundaries(homes);
+      await React.act(async () => {
+        storage.getState().activateProfileScope(accountScope('account-b'));
+      });
+      const requestIndex = homes.requests.length;
+      await pressUndo();
+      expect(readPresentationNotice()).toMatchObject({ severity: 'error', message: 'memoryContext.memory.refused' });
+      expect(readPresentationNotice()?.undo).toBeUndefined();
+      expect(homes.requests.slice(requestIndex).filter((request) => request.path.startsWith('/v1/artifacts'))).toEqual([]);
+      expect(place(ref, MEMORY_ARCHIVE_TOPIC_TITLE_V1)).toEqual([original]);
+    });
+  });
+
+  it('recovers Undo after the read following a committed Forget fails', async () => {
+    const topic = 'Build';
+    const original = fact('refresh-failure', 'Use the build script.');
+    const ref = await seedDocument({
+      v: 1,
+      index: [],
+      topics: [{ title: topic, summary: 'Build details', facts: [original] }],
+    });
+    const screen = await renderDocument(ref, { topic });
+    const boundary = homes.artifacts(serverId);
+    const path = '/v1/artifacts/' + ref.artifactId;
+    let failArchivedRead = true;
+    homes.answer(serverId, 'GET ' + path, { select: async (_input, request) => {
+      if (failArchivedRead && storedBody(ref).topics.some((section) =>
+        section.title === MEMORY_ARCHIVE_TOPIC_TITLE_V1 && section.facts.some(({ id }) => id === original.id))) {
+        return { status: 503, body: { error: 'temporarily_unavailable' } };
+      }
+      const response = await boundary.handle(path, request.init);
+      return { status: response!.status, body: await response!.json() };
+    } });
+    const actions: readonly ItemAction[] = screen.findByType(ItemRowActions).props.actions;
+    await React.act(async () => {
+      actions.find((action) => action.id === 'forget')!.onPress!();
+    });
+    await settled(() => expect(screen.findByTestId('memory.unavailable') ?? screen.findByTestId('memory.refused')).toBeTruthy());
+    expect(storedBody(ref).topics.find((section) => section.title === MEMORY_ARCHIVE_TOPIC_TITLE_V1)?.facts).toEqual([original]);
+    expect(screen.findByType(MemoryDocumentBody).props.source).toMatchObject({ status: 'unavailable', stale: true, target: null });
+    await forgetOutcome(screen);
+    const undo = readPresentationNotice()?.undo;
+    expect(undo).toBeTruthy();
+
+    failArchivedRead = false;
+    await React.act(async () => { undo!.run(); });
+    await settled(() => {
+      expect(screen.findByType(MemoryDocumentBody).props.source.status).toBe('ready');
+      expect(screen.findByTestId(`memory.fact.${original.id}`)).toBeTruthy();
+    });
+    expect(await readMemory(ref, topic)).toMatchObject({ topic: { facts: [original] } });
+    expect(await readMemory(ref, MEMORY_ARCHIVE_TOPIC_TITLE_V1)).toMatchObject({ topic: { facts: [] } });
+  });
+
+  it('recovers Undo through Retry after the Home refuses the first restore', async () => {
+    const topic = 'Build';
+    const original = fact('restore-refusal', 'Use the build script.');
+    const ref = await seedDocument({
+      v: 1,
+      index: [],
+      topics: [{ title: topic, summary: 'Build details', facts: [original] }],
+    });
+    const screen = await renderDocument(ref, { topic });
+    const actions: readonly ItemAction[] = screen.findByType(ItemRowActions).props.actions;
+    await React.act(async () => {
+      actions.find((action) => action.id === 'forget')!.onPress!();
+    });
+    await forgetOutcome(screen);
+    const undo = readPresentationNotice()?.undo;
+    expect(undo).toBeTruthy();
+    const archived = storedBody(ref);
+    expect(archived.topics.find((section) => section.title === MEMORY_ARCHIVE_TOPIC_TITLE_V1)?.facts).toEqual([original]);
+    const afterForget = (await readMemory(ref, topic)).revision;
+
+    const boundary = homes.artifacts(serverId);
+    const path = '/v1/artifacts/' + ref.artifactId;
+    let refuseRestore = true;
+    homes.answer(serverId, 'POST ' + path, { select: async (_input, request) => {
+      if (refuseRestore) return { status: 403, body: { error: 'forbidden' } };
+      const response = await boundary.handle(path, request.init);
+      return { status: response!.status, body: await response!.json() };
+    } });
+    await React.act(async () => { undo!.run(); });
+    await settled(() => expect(screen.findByTestId('memory.refused')).toBeTruthy());
+    expect(storedBody(ref)).toEqual(archived);
+    expect(readPresentationNotice()).toBeNull();
+    expect(screen.findByTestId('memory.restore.duplicate')).toBeNull();
+    expect(screen.findByTestId('memory.restore.save')).toBeTruthy();
+
+    refuseRestore = false;
+    await screen.pressByTestIdAsync('memory.restore.save');
+    await settled(() => {
+      expect(screen.findByTestId('memory.restore.save')).toBeNull();
+      expect(screen.findByTestId(`memory.fact.${original.id}`)).toBeTruthy();
+    });
+    expect(await readMemory(ref, topic)).toMatchObject({
+      revision: { bodyVersion: afterForget.bodyVersion + 1 },
+      topic: { facts: [original] },
+    });
+    expect(await readMemory(ref, MEMORY_ARCHIVE_TOPIC_TITLE_V1)).toMatchObject({ topic: { facts: [] } });
+  });
+
   it('an Undo that meets a related saved fact asks the duplicate choice in place and restores with it', async () => {
     const ref = await seedDocument({
       v: 1,
@@ -3242,20 +3603,29 @@ describe('MemoryDocumentBody', () => {
       Boolean(screen.findByTestId('memory.restore.duplicate.candidate.kept')),
     ).toBe(true);
     expect(storedBody(ref).index.map((entry) => entry.id)).toEqual(['kept']);
-    await screen.pressByTestIdAsync(
-      'memory.restore.duplicate.choice:keep_both',
-    );
+    const target = screen.findByType(MemoryDocumentBody).props.source.target!;
+    homes.artifacts(serverId).beforeNextUpdate(async () => {
+      expect(await memoryDocumentActions.update(target, {
+        factId: 'kept', text: 'Use PostgreSQL 16 for storage',
+      })).toMatchObject({ ok: true });
+    });
+    await screen.pressByTestIdAsync('memory.restore.duplicate.choice:keep_both');
     await screen.pressByTestIdAsync('memory.restore.save');
-    await settled(() =>
-      expect(Boolean(screen.findByTestId('memory.restore.duplicate'))).toBe(
-        false,
-      ),
-    );
-    expect(
-      storedBody(ref)
-        .index.map((entry) => entry.id)
-        .sort(),
-    ).toEqual(['gone', 'kept']);
+    await settled(() => expect(screen.findByTestId('memory.conflict')).toBeTruthy());
+    const replacement = storedBody(ref).index[0]!;
+    expect(replacement.text).toBe('Use PostgreSQL 16 for storage');
+
+    await screen.pressByTestIdAsync('memory.restore.save');
+    await settled(() => expect(
+      screen.findByTestId(`memory.restore.duplicate.candidate.${replacement.id}`),
+    ).toBeTruthy());
+    expect(storedBody(ref).index).toEqual([replacement]);
+    await screen.pressByTestIdAsync('memory.restore.duplicate.choice:keep_both');
+    await screen.pressByTestIdAsync('memory.restore.save');
+    await settled(() => expect(screen.findByTestId('memory.restore.save')).toBeNull());
+    expect(storedBody(ref).index).toEqual(expect.arrayContaining([
+      replacement, expect.objectContaining({ id: 'gone', text: 'Prefer PostgreSQL for storage' }),
+    ]));
   });
 
   it.each([undefined, 'Checkout'])('renews an expired fact with an explicit date through memory.update, keeping its placement and history (%s)', async (topic) => {
@@ -3321,6 +3691,7 @@ describe('MemoryDocumentBody', () => {
       );
       await settled(() => expect(detail.findByType(MemoryDocumentBody).props.source.status).toBe('ready'));
       // Direct edit links and the detail's Edit/Expires actions share the row's eligibility.
+      expect(detail.findByTestId('memory-document.factDetail.agentLine')).toBeNull();
       expect(Boolean(detail.findByTestId('memory-document.factDetail.edit'))).toBe(eligible);
       expect(detail.findAllByTestId('memory-document.factDetail.expires').some(node => typeof node.props.onPress === 'function')).toBe(eligible);
       await settled(() => expect(Boolean(detail.findByTestId('memory-document.draft'))).toBe(eligible));
@@ -3371,13 +3742,27 @@ describe('MemoryDocumentBody', () => {
     expect(after.index[0]!.expiresAtMs).toBeUndefined();
   });
 
-  it('opens a duplicate candidate’s saved fact and source in the same form, then Back keeps the draft and effect', async () => {
+  it.each([undefined, 'Storage'])('shows agent context only for index facts in both detail views (topic: %s)', async (topic) => {
     const saved: MemoryFactV1 = {
       ...fact('existing', 'Use PostgreSQL for storage'),
       createdAtMs: Date.now() - 86_400_000,
     };
-    const ref = await seedDocument({ v: 1, index: [saved], topics: [] });
-    const screen = await renderDocument(ref, { composing: true });
+    const ref = await seedDocument({
+      v: 1,
+      index: topic ? [] : [saved],
+      topics: topic ? [{ title: topic, summary: 'Storage decisions', facts: [saved] }] : [],
+    });
+    if (!connection) throw new Error('Missing admitted Account fixture');
+    const detail = await renderScreen(
+      <InjectedAuthProvider credentials={connection.credentials}>
+        <MemoryDocumentScreen artifactId={ref.artifactId} serverId={serverId} topic={topic} factId={saved.id} />
+      </InjectedAuthProvider>,
+    );
+    await settled(() => expect(detail.findByTestId('memory-document.factDetail.saved')).toBeTruthy());
+    expect.soft(Boolean(detail.findByTestId('memory-document.factDetail.agentLine'))).toBe(topic === undefined);
+    await detail.unmount();
+
+    const screen = await renderDocument(ref, { composing: true, topic });
     await React.act(async () => {
       screen.changeTextByTestId(
         'memory.draft',
@@ -3404,6 +3789,7 @@ describe('MemoryDocumentBody', () => {
     );
     // The comparison steps aside while the saved fact is open; its state stays mounted for Back.
     expect(screen.findByTestId('memory.draft.savedFact')).toBeTruthy();
+    expect(Boolean(screen.findByTestId('memory.draft.savedFact.agentLine'))).toBe(topic === undefined);
     await screen.pressByTestIdAsync('memory.draft.savedFact.back');
     expect(screen.findByTestId('memory.draft')?.props.value).toBe(
       'Prefer PostgreSQL for storage',
@@ -3413,7 +3799,9 @@ describe('MemoryDocumentBody', () => {
     ).toBe(true);
     await screen.pressByTestIdAsync('memory.draft.save');
     await savedDraft(screen);
-    expect(storedBody(ref).index[0]).toMatchObject({
+    const updated = storedBody(ref);
+    const facts = topic ? updated.topics.find((section) => section.title === topic)?.facts : updated.index;
+    expect(facts?.[0]).toMatchObject({
       text: 'Prefer PostgreSQL for storage',
       supersedes: 'existing',
     });
@@ -3487,10 +3875,16 @@ describe('MemoryDocumentBody', () => {
     );
   });
 
-  it('Undo refuses a concurrent document change instead of rebasing the archived fact', async () => {
+  it('keeps the newer document and allows Remember after a conflicting Undo', async () => {
     const original = fact('original', 'Keep the original fact.');
     const ref = await seedDocument({ v: 1, index: [original], topics: [] });
-    const screen = await renderDocument(ref);
+    if (!connection) throw new Error('Missing admitted Account fixture');
+    const screen = await renderScreen(
+      <InjectedAuthProvider credentials={connection.credentials}>
+        <MemoryDocumentScreen artifactId={ref.artifactId} serverId={serverId} />
+      </InjectedAuthProvider>,
+    );
+    await settled(() => expect(screen.findByType(MemoryDocumentBody).props.source.status).toBe('ready'));
     const actions: readonly ItemAction[] =
       screen.findByType(ItemRowActions).props.actions;
     await React.act(async () => {
@@ -3498,7 +3892,6 @@ describe('MemoryDocumentBody', () => {
     });
     await forgetOutcome(screen);
     await settled(() => {
-      expect(factSlot(screen, 'original')?.props.expanded).toBe(false);
       expect(readPresentationNotice()?.undo).toBeTruthy();
       expect(
         screen.findByType(MemoryDocumentBody).props.source.target,
@@ -3537,18 +3930,18 @@ describe('MemoryDocumentBody', () => {
     await settled(() =>
       expect(
         Boolean(
-          screen.findByTestId('memory.conflict') ||
-          screen.findByTestId('memory.refused') ||
+          screen.findByTestId('memory-document.conflict') ||
+          screen.findByTestId('memory-document.refused') ||
           vi.mocked(Modal.alert).mock.calls.length > 0,
         ),
       ).toBe(true),
     );
     expect(
-      Boolean(screen.findByTestId('memory.conflict')),
+      Boolean(screen.findByTestId('memory-document.conflict')),
       boundaryDiagnostic(),
     ).toBe(true);
     expect(
-      Boolean(screen.findByTestId('memory.refused')),
+      Boolean(screen.findByTestId('memory-document.refused')),
       boundaryDiagnostic(),
     ).toBe(false);
     expect(vi.mocked(Modal.alert).mock.calls, boundaryDiagnostic()).toEqual([]);
@@ -3561,6 +3954,19 @@ describe('MemoryDocumentBody', () => {
     expect(
       beforeUndo.topics.find((section) => section.title === 'archive')?.facts,
     ).toEqual([original]);
+
+    await screen.pressByTestIdAsync('memory-document.remember');
+    expect(screen.findByTestId('memory-document.draft')).toBeTruthy();
+    expect(screen.findByTestId('memory-document.conflict')).toBeTruthy();
+    await React.act(async () => {
+      screen.changeTextByTestId('memory-document.draft', 'Review the deployment window.');
+    });
+    await screen.pressByTestIdAsync('memory-document.draft.save');
+    await settled(() => expect(storedBody(ref).index.map((entry) => entry.text)).toEqual([
+      'A concurrent fact.',
+      'Review the deployment window.',
+    ]));
+    expect(storedBody(ref).topics).toEqual(beforeUndo.topics);
   });
 
   it.each(['current', 'retired'] as const)(

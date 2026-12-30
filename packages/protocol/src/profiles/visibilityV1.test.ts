@@ -24,7 +24,7 @@ describe('resolveVisibleBuiltInAiLaunchProfilesV1', () => {
   it('hides fresh and machine-login profiles, evidence-gates compatibility profiles, and honors terminal migration', () => {
     expect(resolveVisibleBuiltInAiLaunchProfilesV1({ evidence: evidence([]) })).toEqual([]);
     expect(resolveVisibleBuiltInAiLaunchProfilesV1({ evidence: evidence(['anthropic', 'deepseek', 'azure-openai']) })
-      .map((profile) => profile.id)).toEqual(['azure-openai']);
+      .map((profile) => profile.id)).toEqual(['azure-openai', 'deepseek']);
     expect(resolveVisibleBuiltInAiLaunchProfilesV1({
       evidence: evidence(['deepseek', 'azure-openai']),
       migration: {
@@ -67,6 +67,6 @@ describe('resolveVisibleBuiltInAiLaunchProfilesV1', () => {
     }).map((profile) => profile.id)).toEqual(['azure-openai']);
     expect(resolveVisibleBuiltInAiLaunchProfilesV1({
       evidence: { ...base, secretBindingsByProfileId: { deepseek: { DEEPSEEK_AUTH_TOKEN: 'saved-secret-id' } } },
-    })).toEqual([]);
+    }).map((profile) => profile.id)).toEqual(['deepseek']);
   });
 });

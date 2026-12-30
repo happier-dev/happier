@@ -3,7 +3,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { GITLAB_PLUGIN } from '@happier-dev/plugins-scm-gitlab/manifest';
+import { ScmHostingProviderContributionSchema } from '@happier-dev/protocol';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import type { HostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting';
+import { createScmHostingProviderRegistry } from '@/scm/hostingProviders/registry';
+import { resolveScmHostingRepositoryAddress } from '@/scm/hostingProviders/resolveAddress';
 import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/plugins/scm-git/src/backend';
 import { runWithRealGitScmRuntime } from '../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
 import { createScmHostingProviderRuntimeServicesForTest } from '../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
@@ -17,13 +23,16 @@ await import('@/scm/workspace/workspaceCheckoutOperations');
 
 const temporaryRoots: string[] = [];
 const git = promisify(execFile);
-function cloneRegistry(providers: ReturnType<typeof makeProviderRegistry>) {
+function cloneRegistry(
+  providers: Parameters<typeof createScmHostingProviderRuntimeServicesForTest>[0],
+  services?: Pick<HostingProviderRuntimeServices, 'resolveScmHostingTokenMaterialization'>,
+) {
   const registration = createGitScmBackendRuntimeRegistration();
   if (!registration.runtime) throw new Error('Git SCM test runtime is unavailable');
   return createScmBackendRegistry([createRegisteredScmBackendAdapter({
     definition: { id: 'git', kind: 'git' }, qualifiedId: 'happier.scm.git/git',
     executableDefinition: registration.runtime, registration,
-    hostingProviderRuntimeServices: createScmHostingProviderRuntimeServicesForTest(providers),
+    hostingProviderRuntimeServices: { ...createScmHostingProviderRuntimeServicesForTest(providers), ...services },
   })]);
 }
 async function temporaryRoot() {
@@ -36,6 +45,57 @@ afterEach(async () => {
 });
 
 describe('materializeProjectCheckout', () => {
+  it('opens a pasted GitLab SSH URL using the advertised URL and port', async () => {
+    const parent = await temporaryRoot();
+    const remote = createBareRemoteRepository();
+    temporaryRoots.push(join(remote, '..'));
+    const baseUrl = 'https://forge.example.test:2222';
+    const repository = 'team/nested/app';
+    const sshUrl = `ssh://git@forge.example.test:2222/${repository}.git`;
+    const kit = await createPluginTestkit({ manifest: GITLAB_PLUGIN.manifest, module: { activate: GITLAB_PLUGIN.activate } });
+    try {
+      const declaration = GITLAB_PLUGIN.manifest.contributes.scmHostingProviders?.[0];
+      if (!declaration) throw new Error('Missing GitLab declaration');
+      const { title, ...contribution } = ScmHostingProviderContributionSchema.parse(declaration);
+      const registration = kit.registration('scmHostingProviders', contribution.id);
+      if (!registration) throw new Error('Missing GitLab registration');
+      const pluginId = GITLAB_PLUGIN.manifest.id;
+      const hosting = createScmHostingProviderRegistry({
+        providers: [{ ...contribution, pluginId, displayName: typeof title === 'string' ? title : title.fallback }],
+        configuredDeploymentsByProviderId: new Map([[`${pluginId}/${contribution.id}`, { bases: [baseUrl], status: 'complete' }]]),
+        runtimeRegistrations: [{ pluginId, occurrenceId: 'gitlab-open-test', registration: { id: contribution.id, ...registration } }],
+      });
+      vi.stubGlobal('fetch', async (url: string) => {
+        expect(url).toBe(`${baseUrl}/api/v4/projects/team%2Fnested%2Fapp`);
+        return Response.json({
+          path_with_namespace: repository, web_url: `${baseUrl}/${repository}`,
+          http_url_to_repo: `${baseUrl}/${repository}.git`, ssh_url_to_repo: sshUrl,
+          visibility: 'public', default_branch: 'main',
+        });
+      });
+      // Keep the real Git clone local while preserving the original remote in its config.
+      vi.stubEnv('GIT_CONFIG_COUNT', '1');
+      vi.stubEnv('GIT_CONFIG_KEY_0', `url.${remote}.insteadOf`);
+      vi.stubEnv('GIT_CONFIG_VALUE_0', sshUrl);
+      const resolved = await resolveScmHostingRepositoryAddress({ address: sshUrl, registry: hosting });
+      expect(resolved).toMatchObject({ kind: 'resolved', selector: { protocol: 'ssh' } });
+      if (resolved.kind !== 'resolved') throw new Error('GitLab SSH address was not resolved');
+      const checkout = await runWithRealGitScmRuntime(() => materializeProjectCheckout({
+        selector: resolved.selector,
+        registry: cloneRegistry(hosting, {
+          resolveScmHostingTokenMaterialization: async () => ({ kind: 'available', token: 'fixture-token' }),
+        }),
+        materialization: { kind: 'clone', destinationParentPath: parent, destinationDirectoryName: 'app' },
+      }));
+      expect(runGit(checkout.rootPath, ['config', '--get', 'remote.origin.url'])).toBe(sshUrl);
+      expect(runGit(checkout.rootPath, ['rev-parse', 'HEAD'])).toBe(runGit(remote, ['rev-parse', 'main']));
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      await kit.dispose();
+    }
+  });
+
   it('uses the captured private workspace root for one repository and separate Session worktrees', async () => {
     const root = await temporaryRoot();
     const remote = createBareRemoteRepository();
@@ -140,7 +200,7 @@ describe('materializeProjectCheckout', () => {
     await expect(runWithRealGitScmRuntime(() => materializeProjectCheckout({
       selector: { provider: request.provider, repository: request.repository, protocol: request.protocol }, registry,
       materialization: { kind: 'clone', destinationParentPath: parent, destinationDirectoryName: 'refused' },
-    }))).rejects.toMatchObject({ code: 'REMOTE_AUTH_REQUIRED', failureCause, remediation });
+    }))).rejects.toMatchObject({ code: 'REMOTE_AUTH_REQUIRED', data: { failureCause, details: { checkout: { remediation } } } });
   });
 
   it.each(['commit', 'branch'] as const)('clones a selected %s through the real Git checkout owner without moving branch refs', async selection => {

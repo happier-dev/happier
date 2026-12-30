@@ -1,4 +1,3 @@
-import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -12,23 +11,9 @@ import type {
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-installNavigationCommonModuleMocks({
-    reactNative: async () => {
-        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-        return createReactNativeWebMock({
-            FlatList: ({ data, renderItem, keyExtractor, ...rest }: any) => React.createElement(
-                'FlatList',
-                { ...rest, data },
-                (data ?? []).map((item: any, index: number) => React.createElement(
-                    React.Fragment,
-                    { key: keyExtractor ? keyExtractor(item, index) : String(index) },
-                    renderItem?.({ item, index }),
-                )),
-            ),
-        });
-    },
-});
+installNavigationCommonModuleMocks();
 
+vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 
 const { TranscriptNavigationEntryList } = await import('./TranscriptNavigationEntryList');
@@ -76,6 +61,7 @@ async function renderList(params: Readonly<{
         <TranscriptNavigationEntryList
             entries={params.entries}
             activeEntryId={null}
+            newestEntryId={null}
             onEntryPress={params.onEntryPress}
             testIDPrefix="nav"
         />,

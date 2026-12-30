@@ -216,7 +216,7 @@ describe("W71 clean server A20 SQL & TX cost contracts (SQLite WAL integration)"
         }, { authentication: "real" });
     });
 
-    it("machine-update-state coalesces daemonState and presence into a single UPDATE Machine without regressing offline recovery or monotonicity", async () => {
+    it("machine-update-state coalesces daemonState and liveness and records the first connection only on recovery", async () => {
         const account = await db.account.create({
             data: { publicKey: randomUUID(), encryptionMode: "plain" },
             select: { id: true },
@@ -288,7 +288,7 @@ describe("W71 clean server A20 SQL & TX cost contracts (SQLite WAL integration)"
         registerMachineDaemonStateHandler(account.id, machineSocket as unknown as Socket);
         const handler = getSocketHandler(machineSocket, "machine-update-state");
 
-        // 1) Offline -> online transition: must emit machine-activity recovery AND execute only 1 UPDATE Machine.
+        // First connection retains presence history in addition to the folded state and liveness write.
         const stateV2 = encodePlainMachineStoredContent({ status: "running", pid: 200 });
         const offlineUpdate = await captureSqlTelemetry(async () => {
             let ack: unknown;
@@ -307,9 +307,9 @@ describe("W71 clean server A20 SQL & TX cost contracts (SQLite WAL integration)"
         expect(afterOffline.lastActiveAt.getTime()).toBeGreaterThan(initialLastActiveAt.getTime());
         expect(emitted.some(e => e.event === "ephemeral")).toBe(true);
         const offlineMachineUpdates = countFingerprint(offlineUpdate.summary!.sqlFingerprints, "UPDATE", "Machine");
-        expect(offlineMachineUpdates, `offline fp=${JSON.stringify(offlineUpdate.summary!.sqlFingerprints)}`).toBe(1);
+        expect(offlineMachineUpdates, `offline fp=${JSON.stringify(offlineUpdate.summary!.sqlFingerprints)}`).toBe(2);
 
-        // 2) Steady-state online update: must execute only 1 UPDATE Machine!
+        // A steady-state update does not write presence history.
         const stateV3 = encodePlainMachineStoredContent({ status: "running", pid: 201 });
         const onlineUpdate = await captureSqlTelemetry(async () => {
             let ack: unknown;

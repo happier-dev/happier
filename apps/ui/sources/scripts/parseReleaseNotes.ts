@@ -5,7 +5,7 @@
  *
  * Validation:
  *   - JSON schema (zod) for each authored release.
- *   - Translation-key references must exist in every locale file.
+ *   - Translation-key references must exist in every host locale bundle.
  *   - Remote media-key references must resolve to a present authored asset.
  *   - Bundled image-key references must resolve to the story-deck asset registry.
  *
@@ -16,25 +16,22 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
 
-import * as ts from 'typescript';
 import { z } from 'zod/mini';
+
+import { SUPPORTED_LANGUAGE_CODES } from '../text/_all';
 
 import {
     STORY_DECK_LIST_CARD_MAX_ROWS,
     STORY_DECK_MAX_CARDS,
 } from '../changelog/releaseNotes/storyDeckCardLimits';
+import { collectReleaseMediaKeys } from '../changelog/releaseNotes/releaseMediaKeys';
 import { hasStoryDeckBundledImageAssetKey } from '../components/ui/storyDeck/storyDeckBundledAssetRegistry';
 
 const ROOT = path.resolve(__dirname, '../../');
 const RELEASES_DIR = path.join(ROOT, 'release-notes/releases');
 const ASSETS_DIR = path.join(ROOT, 'release-notes/assets');
-const TRANSLATIONS_DIR = path.join(ROOT, 'sources/text/translations');
 const OUT_PATH = path.join(ROOT, 'sources/changelog/releaseNotes/manifest.generated.json');
 const OUT_ASSET_INDEX_PATH = path.join(ROOT, 'sources/changelog/releaseNotes/asset-index.generated.json');
-
-const REQUIRED_LOCALES = [
-    'ca', 'en', 'es', 'it', 'ja', 'pl', 'pt', 'ru', 'zh-Hans', 'zh-Hant',
-] as const;
 
 const ListCardSchema = z.object({
     kind: z.literal('list'),
@@ -197,66 +194,21 @@ function collectTranslationKeyRefs(card: AuthoredCard): string[] {
     return keys;
 }
 
-function readLocaleTranslationPaths(locale: string): Set<string> {
-    const filePath = path.join(TRANSLATIONS_DIR, `${locale}.ts`);
-    if (!fs.existsSync(filePath)) return new Set();
-    return collectReleaseNotesTranslationPaths(fs.readFileSync(filePath, 'utf-8'));
-}
+export async function collectReleaseNotesTranslationErrors(keys: ReadonlySet<string>): Promise<string[]> {
+    const { getHostTranslationValue, preloadLocaleBundle, readLocaleBundle } = await import('../text/localeBundlesSync');
+    await Promise.all(SUPPORTED_LANGUAGE_CODES.map(preloadLocaleBundle));
 
-function getPropertyNameText(name: ts.PropertyName): string | null {
-    if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)) {
-        return name.text;
-    }
-    return null;
-}
-
-function collectObjectPaths(node: ts.Expression, prefix: string, paths: Set<string>): void {
-    paths.add(prefix);
-    if (ts.isObjectLiteralExpression(node)) {
-        for (const property of node.properties) {
-            if (!ts.isPropertyAssignment(property)) continue;
-            const name = getPropertyNameText(property.name);
-            if (!name) continue;
-            collectObjectPaths(property.initializer, `${prefix}.${name}`, paths);
+    const errors: string[] = [];
+    for (const locale of SUPPORTED_LANGUAGE_CODES) {
+        const bundle = readLocaleBundle(locale);
+        if (!bundle) throw new Error(`Could not load locale ${locale}`);
+        // Release notes render with tLoose, which only displays string leaves.
+        const missing = [...keys].filter((key) => typeof getHostTranslationValue(bundle.host, key) !== 'string');
+        if (missing.length > 0) {
+            errors.push(`Locale ${locale} is missing translation keys: ${missing.join(', ')}`);
         }
-        return;
     }
-    if (ts.isArrayLiteralExpression(node)) {
-        node.elements.forEach((element, index) => {
-            collectObjectPaths(element, `${prefix}.${index}`, paths);
-        });
-    }
-}
-
-function collectReleaseNotesTranslationPaths(source: string): Set<string> {
-    const sourceFile = ts.createSourceFile('locale.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-    const paths = new Set<string>();
-
-    function visit(node: ts.Node): void {
-        if (ts.isPropertyAssignment(node) && getPropertyNameText(node.name) === 'releaseNotes') {
-            collectObjectPaths(node.initializer, 'releaseNotes', paths);
-            return;
-        }
-        ts.forEachChild(node, visit);
-    }
-
-    visit(sourceFile);
-    return paths;
-}
-
-function validateTranslationKeysExistInLocale(
-    keys: ReadonlyArray<string>,
-    localePaths: Set<string>,
-): string[] {
-    const missing: string[] = [];
-    for (const key of keys) {
-        if (!localePaths.has(key)) missing.push(key);
-    }
-    return missing;
-}
-
-function validateTranslationKeyPathsForTests(source: string, keys: ReadonlyArray<string>): string[] {
-    return validateTranslationKeysExistInLocale(keys, collectReleaseNotesTranslationPaths(source));
+    return errors;
 }
 
 function listAuthoredAssetKeys(): Set<string> {
@@ -277,25 +229,6 @@ function listAuthoredAssetKeys(): Set<string> {
     return result;
 }
 
-function collectMediaKeyRefs(release: AuthoredRelease): string[] {
-    const keys: string[] = [];
-    for (const card of release.cards) {
-        if (card.kind === 'image') {
-            if (card.media.key) keys.push(card.media.key);
-            if (card.media.mobile?.key) keys.push(card.media.mobile.key);
-            if (card.media.desktop?.key) keys.push(card.media.desktop.key);
-        } else if (card.kind === 'video') {
-            keys.push(card.media.key);
-            if (card.media.posterKey) keys.push(card.media.posterKey);
-            if (card.media.mobile?.key) keys.push(card.media.mobile.key);
-            if (card.media.mobile?.posterKey) keys.push(card.media.mobile.posterKey);
-            if (card.media.desktop?.key) keys.push(card.media.desktop.key);
-            if (card.media.desktop?.posterKey) keys.push(card.media.desktop.posterKey);
-        }
-    }
-    return keys;
-}
-
 function collectBundledImageAssetKeyRefs(release: AuthoredRelease): string[] {
     const keys: string[] = [];
     for (const card of release.cards) {
@@ -310,14 +243,6 @@ function collectBundledImageAssetKeyRefs(release: AuthoredRelease): string[] {
         }
     }
     return keys;
-}
-
-function normalizeReleaseAssetKey(releaseId: string, key: string): string {
-    return key.startsWith(`${releaseId}/`) ? key : `${releaseId}/${key}`;
-}
-
-function logicalPathForReleaseAsset(releaseId: string, assetKey: string): string {
-    return assetKey.startsWith(`${releaseId}/`) ? assetKey.slice(releaseId.length + 1) : assetKey;
 }
 
 function buildFlatPublishedFileName(releaseId: string, logicalPath: string): string {
@@ -356,12 +281,11 @@ function buildReleaseNotesAssetIndex(params: {
 } {
     const assets: Record<string, ReleaseNotesAssetIndexEntry> = {};
     for (const release of params.releases) {
-        for (const key of collectMediaKeyRefs(release)) {
-            const assetKey = normalizeReleaseAssetKey(release.releaseId, key);
-            const logicalPath = logicalPathForReleaseAsset(release.releaseId, assetKey);
+        for (const assetKey of collectReleaseMediaKeys(release)) {
+            const logicalPath = assetKey.slice(release.releaseId.length + 1);
             const assetPath = path.join(params.assetsDir, assetKey);
             if (!fs.existsSync(assetPath)) {
-                throw new Error(`Release ${release.releaseId} references missing asset: ${key}`);
+                throw new Error(`Release ${release.releaseId} references missing asset: ${assetKey}`);
             }
             const fileStat = fs.statSync(assetPath);
             const fileName = buildFlatPublishedFileName(release.releaseId, logicalPath);
@@ -411,7 +335,7 @@ function buildManifest(releases: AuthoredRelease[]): {
     };
 }
 
-function main() {
+async function main() {
     console.log('Parsing release notes...');
     const releases = listAuthoredReleases();
     const generatedAt = new Date().toISOString();
@@ -436,13 +360,6 @@ function main() {
         return;
     }
 
-    // Validate translation keys.
-    const localeKeyMaps = new Map<string, Set<string>>();
-    for (const locale of REQUIRED_LOCALES) {
-        localeKeyMaps.set(locale, readLocaleTranslationPaths(locale));
-    }
-
-    const errors: string[] = [];
     const allTranslationKeys = new Set<string>();
     for (const release of releases) {
         allTranslationKeys.add(release.titleKey);
@@ -454,20 +371,13 @@ function main() {
         }
     }
 
-    for (const [locale, keys] of localeKeyMaps.entries()) {
-        const missing = validateTranslationKeysExistInLocale(Array.from(allTranslationKeys), keys);
-        if (missing.length > 0) {
-            errors.push(`Locale ${locale} is missing translation keys: ${missing.join(', ')}`);
-        }
-    }
+    const errors = await collectReleaseNotesTranslationErrors(allTranslationKeys);
 
     // Validate media keys.
     const authoredAssets = listAuthoredAssetKeys();
     for (const release of releases) {
-        const mediaKeys = collectMediaKeyRefs(release);
-        for (const key of mediaKeys) {
-            const absoluteKey = normalizeReleaseAssetKey(release.releaseId, key);
-            if (!authoredAssets.has(absoluteKey) && !authoredAssets.has(key)) {
+        for (const key of collectReleaseMediaKeys(release)) {
+            if (!authoredAssets.has(key)) {
                 errors.push(`Release ${release.releaseId} references missing asset: ${key}`);
             }
         }
@@ -504,14 +414,11 @@ function main() {
 }
 
 if (require.main === module) {
-    try {
-        main();
-    } catch (error) {
-        console.error((error as Error).message);
-        process.exit(1);
-    }
+    main().catch((error: unknown) => {
+        console.error(error instanceof Error ? error.message : String(error));
+        process.exitCode = 1;
+    });
 }
 
 export { main as parseReleaseNotes };
-export { validateTranslationKeyPathsForTests };
 export { buildReleaseNotesAssetIndex as buildReleaseNotesAssetIndexForTests };

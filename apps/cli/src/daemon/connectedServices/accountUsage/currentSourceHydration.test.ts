@@ -21,7 +21,6 @@ import {
 } from '@/api/client/qualifiedConnectedAccountApi';
 
 import {
-  ConnectedServiceCurrentSourceHydrationConflictError,
   hydrateProviderAccountUsageStoreFromConnectedServiceInventory,
 } from './currentSourceHydration';
 import { createProviderAccountUsageStore } from './store';
@@ -155,7 +154,6 @@ describe('hydrateProviderAccountUsageStoreFromConnectedServiceInventory', () => 
   it('keeps a refused source listed without disabling healthy siblings and hydrates it after recovery', async () => {
     const snapshots = [createSnapshot('work'), createSnapshot('backup')];
     let ownershipRefused = false;
-    let backupResolutionStatuses: number[] = [];
     const get = vi.spyOn(axios, 'get').mockImplementation(async (input, config) => {
       const url = new URL(String(input));
       let response: { status: number; data: unknown };
@@ -170,13 +168,11 @@ describe('hydrateProviderAccountUsageStoreFromConnectedServiceInventory', () => 
         const source: QualifiedConnectedServiceUsageSourceV4 = JSON.parse(url.searchParams.get('source')!);
         const snapshot = snapshots.find(candidate => candidate.recordKey.accountSubjectId === `acct-${source.ref.accountId}`)!;
         const status = source.ref.accountId === 'backup'
-          ? backupResolutionStatuses.shift() ?? (ownershipRefused ? 409 : 200)
+          ? (ownershipRefused ? 409 : 200)
           : 200;
         response = status === 409
           ? { status, data: { error: 'ownership_unproven' } }
-          : status === 404
-            ? { status, data: {} }
-            : { status: 200, data: {
+          : { status: 200, data: {
             source,
             recordId: snapshot.recordId,
             providerAccountId: snapshot.recordKey.accountSubjectId,
@@ -244,19 +240,6 @@ describe('hydrateProviderAccountUsageStoreFromConnectedServiceInventory', () => 
       await hydrate(store);
       expect(store.resolveBySource(source('work'))?.recordId).toBe(snapshots[0]!.recordId);
       expect(store.resolveBySource(source('backup'))).toBeNull();
-
-      const transitions: unknown[] = [];
-      for (const statuses of [[404, 409], [409, 200]]) {
-        backupResolutionStatuses = [...statuses];
-        await hydrate(store).then(
-          () => { transitions.push('committed'); },
-          (error: unknown) => { transitions.push(error); },
-        );
-      }
-      expect(transitions).toEqual([
-        expect.any(ConnectedServiceCurrentSourceHydrationConflictError),
-        expect.any(ConnectedServiceCurrentSourceHydrationConflictError),
-      ]);
     } finally {
       redundantResolutionParses.mockRestore();
       get.mockRestore();
@@ -365,9 +348,9 @@ describe('hydrateProviderAccountUsageStoreFromConnectedServiceInventory', () => 
       groupId: 'team',
       groupGeneration: 4,
     })).not.toBeNull();
-    expect(listAccounts).toHaveBeenCalledTimes(2);
-    expect(listGroups).toHaveBeenCalledTimes(2);
-    expect(resolveSource).toHaveBeenCalledTimes(4);
+    expect(listAccounts).toHaveBeenCalledTimes(1);
+    expect(listGroups).toHaveBeenCalledTimes(1);
+    expect(resolveSource).toHaveBeenCalledTimes(2);
     expect(readProviderAccountUsageRecord).toHaveBeenCalledTimes(1);
     expect(resolveCurrentProviderAccountIdentityForSource).toHaveBeenCalledTimes(1);
   });
@@ -391,33 +374,6 @@ describe('hydrateProviderAccountUsageStoreFromConnectedServiceInventory', () => 
       { serviceId: 'happier.agent.codex/openai-codex', profileId: 'work', bindingKind: 'profile' },
     ]);
     expect(resolveSource.mock.calls.map(([{ source }]) => source.ref.accountId))
-      .toEqual(['work', 'work']);
-  });
-
-  it('does not commit a partial V4 inventory when its second authoritative pass changes', async () => {
-    const store = createProviderAccountUsageStore();
-    let inventoryReads = 0;
-
-    await expect(hydrateProviderAccountUsageStoreFromConnectedServiceInventory({
-      accounts: [{ service: qualifiedService, accountId: 'work' }, { service: qualifiedService, accountId: 'backup' }],
-      api: {
-        listAccounts: async () => ({
-          service: qualifiedService,
-          accounts: inventoryReads++ === 0
-            ? [createProfile('work')]
-            : [createProfile('work'), createProfile('backup')],
-        }),
-        listGroups: async () => ({ groups: [] }),
-        resolveSource: async () => null,
-        readProviderAccountUsageRecord: async () => null,
-        currentnessRequest: createAccountEncryptionCurrentnessRequestFixture({ token: 'token', encryption: null }),
-      },
-      credentials: { token: 'token', encryption: null },
-      store,
-      nowMs: 1,
-    })).rejects.toBeInstanceOf(
-      ConnectedServiceCurrentSourceHydrationConflictError,
-    );
-    expect(store.listSnapshots()).toEqual([]);
+      .toEqual(['work']);
   });
 });

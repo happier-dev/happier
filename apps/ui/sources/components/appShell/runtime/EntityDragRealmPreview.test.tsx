@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import * as React from 'react';
-import { Platform } from 'react-native';
+import { Dimensions, Platform, StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -168,6 +168,20 @@ describe('one app-realm carried preview', () => {
         expect(JSON.stringify(screen.tree.toJSON())).toContain('Zen task');
         await act(async () => { runtime.cancel('cancel'); });
         expect(screen.findAllHostsByTestId('entity-drag-carried-preview')).toHaveLength(0);
+    });
+
+    it.each([['tablet', 1180, 820, 304], ['phone', 390, 844, undefined]] as const)('sizes the card for a %s under a finger', async (_name, width, height, cardWidth) => {
+        Reflect.set(Platform, 'OS', 'ios');
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height, scale: 2, fontScale: 1 });
+        try {
+            const screen = await renderScreen(<Realm page="Tasks" />);
+            const scope = { serverId: 'home-a', accountId: 'account-a' };
+            retire.push(runtime.registerSource({ id: 'todo', scope, isCurrent: () => true,
+                getItem: () => ({ kind: 'todo', scope, todoId: 'task' }), describe: () => ({ title: 'Task' }) }));
+            await act(async () => { runtime.begin('todo')!.move({ x: 340, y: 220 }); });
+            const card = screen.findByTestId('entity-drag-carried-preview');
+            expect(StyleSheet.flatten(card!.props.style).width).toBe(cardWidth);
+        } finally { dimensions.mockRestore(); }
     });
 
     it('keeps one web cancellation boundary across navigation and retires it with the feedback host', async () => {

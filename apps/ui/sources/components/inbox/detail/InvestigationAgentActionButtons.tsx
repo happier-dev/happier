@@ -66,7 +66,7 @@ export function InvestigationAgentActionButtons(props: Readonly<{
   const otherGroups = others.length === 0 ? undefined : [{
     id: 'other-agent-actions',
     accessibilityLabel: t('common.more'),
-    items: others.map((action, index) => ({ id: `${OTHER_ACTION_PREFIX}${index}`, label: action.label })),
+    items: others.map((action, index) => ({ id: `${OTHER_ACTION_PREFIX}${index}`, icon: 'run' as const, label: action.label })),
   }];
   // Core draws the public presenter inside the core Happier UI scope, as every other core consumer does.
   return (

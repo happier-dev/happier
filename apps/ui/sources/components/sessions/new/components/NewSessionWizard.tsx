@@ -1,3 +1,4 @@
+import type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
 import * as React from 'react';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachineManagedPresence } from '@/components/machines/useMachineManagedPresence';
@@ -24,7 +25,6 @@ import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMe
 import { PathSelectionList } from '@/components/sessions/new/components/PathSelectionList';
 import type { NewSessionSimplePanelProps } from '@/components/sessions/new/components/NewSessionSimplePanel';
 import { NewSessionModelSelectionContent } from '@/components/sessions/new/components/NewSessionModelSelectionContent';
-import { ProfilesList } from '@/components/profiles/ProfilesList';
 import { AdaptiveSelectionSection } from '@/components/ui/selection/AdaptiveSelectionSection';
 import { layout } from '@/components/ui/layout/layout';
 import { Modal } from '@/modal';
@@ -34,7 +34,7 @@ import { isProfileCompatibleWithAgent, type AIBackendProfile } from '@/sync/doma
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { PermissionMode, ModelMode } from '@/sync/domains/permissions/permissionTypes';
 import type { OrganizationPolicyLock } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
-import { getPermissionModeLabelForAgentType, getPermissionModeOptionsForAgentType, restrictPermissionModeOptions } from '@/sync/domains/permissions/permissionModeOptions';
+import { getPermissionModeLabelForAgentType, getPermissionModeOptionsForAuthoring, restrictPermissionModeOptions } from '@/sync/domains/permissions/permissionModeOptions';
 import { describeNativeSandbox } from '@/sync/domains/permissions/describeEffectivePermissionMode';
 import { OrganizationPolicyManagedLine } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import type { SecretSatisfactionResult } from '@/utils/secrets/secretSatisfaction';
@@ -55,7 +55,6 @@ import type { HandleCreateSessionOptions } from '../hooks/useCreateNewSession';
 import type { NewSessionAutomationSubmit } from '../hooks/screenModel/useNewSessionAutomationCreation';
 import { NewSessionAutomationStatusLine, type NewSessionAutomationStatusLineProps } from './NewSessionAutomationStatusLine';
 import { buildNewSessionProfileSelectionPopover } from '@/components/sessions/new/components/buildNewSessionProfileSelectionPopover';
-import { NewSessionProfilesBrowserContent } from '@/components/sessions/new/components/NewSessionProfilesBrowserContent';
 import type {
     AcpConfigOptionOverridesV1} from '@happier-dev/protocol/sessions/metadata/overrides';
 import type {
@@ -96,6 +95,7 @@ import {
 import { NewSessionManagedRunSlot } from '@/components/sessions/new/components/NewSessionManagedRunSlot';
 import type { NewSessionLaunchAttempt } from '@/components/sessions/new/modules/newSessionLaunchAttempt';
 import { NewSessionProviderLaunchError } from '@/components/sessions/new/components/NewSessionProviderLaunchError';
+import { CloudComputerStartNote } from '@/components/sessions/new/placement/CloudComputerStartNote';
 import { NewSessionRequesterFolderHint } from '@/components/sessions/new/components/NewSessionRequesterFolderHint';
 import { NewSessionCreationReviewLine } from '@/components/sessions/new/components/NewSessionCreationReviewLine';
 import { NewSessionLaunchApprovalNotice, type NewSessionLaunchApprovalNoticeState } from '@/components/sessions/new/components/NewSessionLaunchApprovalNotice';
@@ -130,8 +130,15 @@ export interface NewSessionWizardProfilesProps {
     setFavoriteProfileIds: (ids: string[]) => void | Promise<void>;
     selectedProfileId: string | null;
     startAsLabel?: string;
-    roleSelection?: Readonly<{ value: string | null; onChange: (roleId: string) => void }>;
+    /** The folder and permission this composer starts with, for the details of a choice that leaves them to it. */
+    startAsFolder?: import('../startAs/startAsPickerTypes').StartAsFolder | null;
+    startAsPermissionLabel?: string;
+    /** What this start applies and where each value comes from; called only while the Start as picker is open. */
+    readStartSetup?: () => import('../startAs/startAsPickerTypes').NewSessionStartSetup;
+    roleSelection?: import('../startAs/startAsPickerTypes').NewSessionRoleSelection;
     crewSelection?: import('../startAs/startAsPickerTypes').NewSessionCrewSelection;
+    /** Puts a way of working's request into the message being written. */
+    onUseRequest?: (request: string) => void;
     useOwnAccountForThisStart?: () => void;
     openStartAs?: () => void;
     closeStartAs?: () => void;
@@ -172,6 +179,7 @@ export interface NewSessionWizardAgentProps {
     selectedBackendEntry?: ResolvedBackendCatalogEntry | null;
     modelOptions: ReadonlyArray<{ value: ModelMode; label: string; description: string }>;
     modelOptionsProbe?: React.ComponentProps<typeof AgentInput>['modelOptionsOverrideProbe'];
+    modelCatalogReadsOnOpen?: boolean;
     onModelPickerOpenChange?: (open: boolean) => void;
     onAgentPickerVisibilityChange?: React.ComponentProps<typeof AgentInput>['onAgentPickerVisibilityChange'];
     modelPickerPresentation?: React.ComponentProps<typeof AgentInput>['modelPickerPresentation'];
@@ -251,7 +259,6 @@ export interface NewSessionWizardMachineProps {
     favoriteMachines: ReadonlyArray<string>;
     selectedPath: string;
     recentPaths: ReadonlyArray<string>;
-    usePathPickerSearch: boolean;
     favoriteDirectories: ReadonlyArray<string>;
     setFavoriteDirectories: (dirs: string[]) => void;
 }
@@ -259,6 +266,7 @@ export interface NewSessionWizardMachineProps {
 export interface NewSessionWizardFooterProps {
     textOnlyReason?: string;
     hostedByHome?: boolean;
+    homePictureLimits?: AgentUiCloudDeclarationV1['inputPictures'];
     isTemporaryComputer?: boolean;
     machineName?: string;
     promptStore: NewSessionPromptStore;
@@ -285,12 +293,15 @@ export interface NewSessionWizardFooterProps {
     creationReviewSummary?: string | null;
     /** The requester's own folders on someone else's machine (MEMBER-WORKSPACE): read state and its hint. */
     requesterIsolation?: ReturnType<typeof import('@/hooks/machine/useMachineOwnIsolationStatus').useMachineOwnIsolationStatus>;
+    /** Where the draft runs: a new cloud computer says under the composer who can read it. */
+    sessionIsolation?: NewSessionSimplePanelProps['sessionIsolation'];
     submitAccessibilityLabel?: React.ComponentProps<typeof AgentInput>['submitAccessibilityLabel'];
     emptyAutocompleteKinds: React.ComponentProps<typeof AgentInput>['autocompleteKinds'];
     emptyAutocompleteSuggestions: React.ComponentProps<typeof AgentInput>['autocompleteSuggestions'];
     connectionStatus?: React.ComponentProps<typeof AgentInput>['connectionStatus'];
     statusBadges?: React.ComponentProps<typeof AgentInput>['statusBadges'];
     composerTopContent?: React.ReactNode;
+    inputPlaceholder?: string;
     /** The one-off machine this draft is creating, drawn directly above the composer. */
     managedRun?: import('@/components/sessions/pending/ManagedRunTranscriptSurface').ManagedRunPresentation | null;
     composerPickerRequest?: NewSessionSimplePanelProps['composerPickerRequest'];
@@ -432,6 +443,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         flowId: props.footer.attachmentFlowId,
         textOnlyReason: props.footer.textOnlyReason,
         hostedByHome: props.footer.hostedByHome,
+        homePictureLimits: props.footer.homePictureLimits,
         isCreating: props.footer.isCreating,
         promptStore: props.footer.promptStore,
         handleCreateSession: props.footer.handleCreateSession,
@@ -603,7 +615,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
     } = props.footer;
 
     const machineDisplayName = getMachineDisplayName(selectedMachine) ?? (props.profiles.selectedMachineId || undefined);
-    const { sharedProfilesListProps, profilePopover } = React.useMemo(() => {
+    const { profilePopover } = React.useMemo(() => {
         return buildNewSessionProfileSelectionPopover({
             profilesProps: props.profiles,
             serverId,
@@ -617,8 +629,8 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         sectionPresentation.profiles,
         profiles.length > 8 ? 'compact' : 'expanded',
     );
-    const profileSection = {
-        title: t('newSession.wizardSection.profile'),
+    const startAsSection = {
+        title: t('newSession.wizardSection.startAs'),
         description: t('newSession.selectAiProfileDescription'),
     };
     const canonicalBackendPickerOptions = React.useMemo(
@@ -633,9 +645,11 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         sectionPresentation.backends,
         backendOptionCount > 6 ? 'compact' : 'expanded',
     );
+    // A catalog read on open must keep the same picker mounted when its rows arrive.
     const modelPresentation = resolveWizardAdaptivePresentation(
         sectionPresentation.models,
-        modelOptions.length + (providerModelGroups ?? []).reduce((count, group) => count + group.rows.length, 0) > 8
+        props.agent.modelCatalogReadsOnOpen
+            || modelOptions.length + (providerModelGroups ?? []).reduce((count, group) => count + group.rows.length, 0) > 8
             ? 'compact'
             : 'expanded',
     );
@@ -678,9 +692,11 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         sectionPresentation.paths,
         pathVisibleRowCount >= WIZARD_AUTO_DROPDOWN_MIN_VISIBLE_ROWS ? 'compact' : 'expanded',
     );
+    const pathDropdown = pathPresentation === 'compact' ? props.footer.pathPopover : undefined;
+    const acceptsGenericPermissions = selectedBackendEntry?.kind === 'configuredBackend';
     const permissionOptions = React.useMemo(() => restrictPermissionModeOptions(
-        getPermissionModeOptionsForAgentType(agentType), allowedPermissionModes,
-    ), [agentType, allowedPermissionModes]);
+        getPermissionModeOptionsForAuthoring(agentType, acceptsGenericPermissions), allowedPermissionModes,
+    ), [agentType, acceptsGenericPermissions, allowedPermissionModes]);
     const permissionPresentation = resolveWizardAdaptivePresentation(
         sectionPresentation.permissions,
         permissionOptions.length > 6 ? 'compact' : 'expanded',
@@ -840,7 +856,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         })}
                                         isSending={isCreating || props.footer.automationSubmit?.pending === true}
                                         submitAccessibilityLabel={props.footer.submitAccessibilityLabel}
-                                        placeholder={t('session.inputPlaceholder')}
+                                        placeholder={props.footer.inputPlaceholder ?? t('session.inputPlaceholder')}
                                         autocompleteKinds={emptyAutocompleteKinds}
                                         autocompleteSuggestions={emptyAutocompleteSuggestions}
                                         extraActionChips={actionChips}
@@ -917,6 +933,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                             onEnvVarsClick: undefined,
                                         } : {})}
                                         />
+                                        <CloudComputerStartNote isolation={props.footer.sessionIsolation} />
                                         {props.footer.composerBottomContent}
                                         {props.footer.composerDocument?.afterComposer}
                                     </PluginContextualResourceStoreProvider>
@@ -943,26 +960,23 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                     <AdaptiveSelectionSection
                                         presentation={profilePresentation}
                                         expandedContent={(
-                                            <NewSessionProfilesBrowserContent
-                                                profilesListProps={sharedProfilesListProps}
-                                                machineId={selectedMachineId}
-                                                serverId={serverId}
-                                                machineName={machineDisplayName}
-                                                inlinePreviewSpacingTop={16}
-                                                renderListContent={(profilesListProps) => (
-                                                    <ProfilesList {...profilesListProps} presentation="embedded" section={profileSection} />
-                                                )}
-                                            />
+                                            <ItemGroup title={startAsSection.title} description={startAsSection.description} clipContent>
+                                                {typeof profilePopover?.renderContent === 'function' ? profilePopover.renderContent({
+                                                    maxHeight: profilePopover.maxHeightCap ?? 560,
+                                                    requestClose: () => {},
+                                                    inline: true,
+                                                }) : profilePopover?.renderContent}
+                                            </ItemGroup>
                                         )}
                                         compactContent={(
-                                            <ItemGroup title={profileSection.title} description={profileSection.description}>
+                                            <ItemGroup title={startAsSection.title} description={startAsSection.description}>
                                                 <NewSessionWizardPopoverItem
                                                     testID="new-session-profile-dropdown-trigger"
-                                                    title={
+                                                    title={props.profiles.startAsLabel ?? (
                                                         selectedProfileId
                                                             ? (resolvedProfileMap.get(selectedProfileId)?.name ?? getBuiltInProfile(selectedProfileId)?.name ?? selectedProfileId)
                                                             : t('profiles.noProfile')
-                                                    }
+                                                    )}
                                                     popover={profilePopover}
                                                     boundaryRef={props.popoverBoundaryRef}
                                                 />
@@ -1268,35 +1282,45 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         <ItemGroup
                                             title={t('newSession.wizardSection.folder')}
                                             description={t('newSession.selectWorkingDirectoryDescription')}
-                                            clipContent
+                                            clipContent={!pathDropdown}
                                         >
-                                            <PathSelectionList
-                                                autoFocusInput={false}
-                                                initialValue={selectedPath}
-                                                machineHomeDir={selectedMachineHomeDir}
-                                                favorites={favoriteDirectories.map((path) => ({ path }))}
-                                                recents={recentPaths.map((path, index) => ({ path, lastUsedAt: index }))}
-                                                machineId={selectedMachine?.id ?? null}
-                                                serverId={serverId ?? null}
-                                                machinePlatform={machineMetadataPlatformToTarget(selectedMachine?.metadata?.platform)}
-                                                onCommit={(path) => {
-                                                    setDraftSelectedPath?.(path);
-                                                    setSelectedPath(path);
-                                                }}
-                                                onChangeDraftPath={setDraftSelectedPath}
-                                                onRequestClose={() => {}}
-                                                isFavorite={(path) =>
-                                                    favoriteDirectoryKeys.has(resolveDirectoryFavoriteComparisonKey(path, selectedMachineHomeDir))
-                                                }
-                                                onToggleFavorite={(path) => {
-                                                    setFavoriteDirectories([...toggleHomeAwareDirectoryFavorite(
-                                                        favoriteDirectories,
-                                                        path,
-                                                        selectedMachineHomeDir,
-                                                    )]);
-                                                }}
-                                                maxHeight={pathPresentation === 'compact' ? 320 : 420}
-                                            />
+                                            {pathDropdown ? (
+                                                <NewSessionWizardPopoverItem
+                                                    testID="new-session-folder-dropdown-trigger"
+                                                    title={selectedPath || t('newSession.selectWorkingDirectoryTitle')}
+                                                    icon={renderIconNode('folder', 24, theme.colors.text.secondary)}
+                                                    popover={pathDropdown}
+                                                    boundaryRef={props.popoverBoundaryRef}
+                                                />
+                                            ) : (
+                                                <PathSelectionList
+                                                    autoFocusInput={false}
+                                                    initialValue={selectedPath}
+                                                    machineHomeDir={selectedMachineHomeDir}
+                                                    favorites={favoriteDirectories.map((path) => ({ path }))}
+                                                    recents={recentPaths.map((path, index) => ({ path, lastUsedAt: index }))}
+                                                    machineId={selectedMachine?.id ?? null}
+                                                    serverId={serverId ?? null}
+                                                    machinePlatform={machineMetadataPlatformToTarget(selectedMachine?.metadata?.platform)}
+                                                    onCommit={(path) => {
+                                                        setDraftSelectedPath?.(path);
+                                                        setSelectedPath(path);
+                                                    }}
+                                                    onChangeDraftPath={setDraftSelectedPath}
+                                                    onRequestClose={() => {}}
+                                                    isFavorite={(path) =>
+                                                        favoriteDirectoryKeys.has(resolveDirectoryFavoriteComparisonKey(path, selectedMachineHomeDir))
+                                                    }
+                                                    onToggleFavorite={(path) => {
+                                                        setFavoriteDirectories([...toggleHomeAwareDirectoryFavorite(
+                                                            favoriteDirectories,
+                                                            path,
+                                                            selectedMachineHomeDir,
+                                                        )]);
+                                                    }}
+                                                    maxHeight={420}
+                                                />
+                                            )}
                                         </ItemGroup>
                                     </View>
                                 </View>

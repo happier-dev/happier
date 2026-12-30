@@ -10,8 +10,9 @@ import type { SessionActivityAttention } from '@/activity/attention/activityAtte
 import { buildActivityOverviewFromCandidates } from '@/activity/attention/buildActivityOverviewSnapshot';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { storage } from '@/sync/domains/state/storageStore';
+import { listPendingSessionRequests } from '@/sync/domains/session/pending/listPendingSessionRequests';
 
-import { buildInboxSessionPresentation, classifyInboxSessionCandidate } from './buildInboxSessionPresentation';
+import { applyInboxPendingRequestRead, buildInboxSessionPresentation, classifyInboxSessionCandidate, readInboxSessionTopRequest } from './buildInboxSessionPresentation';
 import { buildInboxWorkGroups } from './buildInboxWorkGroups';
 import { buildInboxItems, selectInboxItemsForView } from '@/components/inbox/inboxItems';
 import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
@@ -202,6 +203,29 @@ describe('buildInboxSessionPresentation', () => {
             { serverId: 'server-a', sessionId: 'permission' },
             { serverId: 'server-b', sessionId: 'question' },
         ]);
+    });
+
+    it('ranks a Session Action confirmation ahead of a question before and after hydration', () => {
+        const session = createSessionFixture({ id: 'confirmation', serverId: 'server-a',
+            active: true, activeAt: 1_000,
+            agentState: { requests: {
+                ask: { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: 900,
+                    questionV1: { mode: 'wait', type: 'decision', lasting: false }, currentHandler: { kind: 'person' } },
+                confirm: { tool: 'Happier Action confirmation', kind: 'user_action', source: 'happier_action',
+                    createdAt: 950, turnId: 'turn-confirm', arguments: { actionId: 'session.activity.get',
+                        sessionId: 'confirmation', turnId: 'turn-confirm', preview: { summary: 'Read activity' } } },
+            } },
+        });
+        const current = buildSessionActivityAttention({ session, nowMs: 1_000 });
+        const held = buildInboxSessionPresentation({ overview: buildActivityOverviewFromCandidates([current]), order: 'oldest' });
+        expect(held.sessionsNeedingAttention).toHaveLength(1);
+        const entry = held.sessionsNeedingAttention[0]!;
+        const cold = applyInboxPendingRequestRead({ ...entry, pendingPermissions: [], pendingUserActions: [] },
+            { kind: 'available', session, messages: [], requests: listPendingSessionRequests(session, []) }, 'oldest');
+        expect(readInboxSessionTopRequest(entry)?.id).toBe('confirm');
+        expect(readInboxSessionTopRequest(cold)?.id).toBe('confirm');
+        expect(cold.pendingUserActions.map(request => request.id)).toEqual(['confirm', 'ask']);
+        expect(held.pendingRequestHydrationTargets).toEqual([]);
     });
 
     it('carries a hydrated request without scheduling another load', () => {

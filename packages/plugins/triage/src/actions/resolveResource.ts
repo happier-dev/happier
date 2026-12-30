@@ -1,8 +1,9 @@
 import { indexTriageAdmittedSourcesV1, readAccountDataSourceRecordsV1 } from '../corpus/configuration/accountDataSources.js';
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountStorageConsumerContext } from '@happier-dev/plugin-sdk/storage';
-import type { TriageConfiguredSourceInstanceV1, TriageEntryRefV1, TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
+import { TriageConfiguredSourceConnectedAccountInstanceV1Schema, type TriageConfiguredSourceInstanceV1, type TriageEntryRefV1, type TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
 import { readActiveConfiguredSourceRows } from '../corpus/configuration/readConfiguredSourceRows.js';
 import { readExactConfiguredSourceInstanceRow } from '../corpus/configuration/administerConfiguredSourceInstance.js';
@@ -120,7 +121,12 @@ export function createTriageResolveResourceActionHandler(): TriageDataActionHand
   return async (input, context) => {
     throwIfAborted(context.signal);
     const options = { signal: context.signal };
-    const resource = 'resource' in input ? input.resource : await resourceForSession(input, context);
+    const amongLinks = 'kind' in input && input.kind === 'conversationAmongLinks';
+    const resources: readonly SourceResource[] = 'resource' in input ? [input.resource]
+      : input.kind === 'conversationAmongLinks'
+        ? input.links.flatMap(({ url }) => [{ kind: 'issue', url }, { kind: 'pullRequest', url }])
+        : [await resourceForSession(input, context)];
+    if (resources.length === 0) return disconnectedSource();
     const { sourceInstances } = bindCorpusCollections(requireTriageAccountStorage(context));
     const observation = context.services.targetedContributions.observeForSelf(
       TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1, { onInvalidated: () => {} },
@@ -132,7 +138,22 @@ export function createTriageResolveResourceActionHandler(): TriageDataActionHand
         ...options, accountDataSources: readAccountDataSourceRecordsV1(sources),
       });
       throwIfAborted(context.signal);
-      if (configured.rows.length > 0) {
+      if ('resource' in input && input.configuredOrder) {
+        const { source, preferredAccount } = input.configuredOrder;
+        const admittedSource = sources.get(renderSourceQualifiedId(source));
+        const candidates = configured.rows.map(row => row.configured)
+          .filter(instance => 'account' in instance.binding && sameTriageSourceIdentity(instance.instance.source, source))
+          .map(instance => TriageConfiguredSourceConnectedAccountInstanceV1Schema.parse(instance));
+        const preferred = preferredAccount ? candidates.filter(instance => sameQualifiedConnectedAccountRef(instance.binding.account, preferredAccount)) : [];
+        const ordered = [...preferred, ...candidates.filter(instance => !preferred.includes(instance))];
+        for (const instance of ordered) {
+          const resolved = await resolveConfiguredResource(admittedSource, instance, input.resource, context);
+          if (resolved.kind === 'resolved') return { ...resolved, configured: instance };
+        }
+        return disconnectedSource();
+      }
+      for (const resource of resources) {
+        if (configured.rows.length === 0) break;
         const probeController = new AbortController();
         const abortProbes = () => probeController.abort();
         context.signal.addEventListener('abort', abortProbes, { once: true });
@@ -147,20 +168,24 @@ export function createTriageResolveResourceActionHandler(): TriageDataActionHand
           });
           const resolved = await Promise.any(probes);
           throwIfAborted(context.signal);
-          probeController.abort();
           return resolved;
         } catch (error) {
           throwIfAborted(context.signal);
           if (!(error instanceof AggregateError)) throw error;
+          if (amongLinks) continue;
           const refusal = readSourceRefusal(error.errors);
           if (refusal) throw sourceResourceReadError(refusal);
+          const placementRefusal = (error.errors as unknown[]).find(
+            (decline) => decline instanceof PluginError && decline.code === 'plugin_action_machine_required',
+          );
+          if (placementRefusal) throw placementRefusal;
         } finally {
           probeController.abort();
           context.signal.removeEventListener('abort', abortProbes);
         }
       }
       throwIfAborted(context.signal);
-      if ('resource' in input) return disconnectedSource();
+      if (amongLinks || 'resource' in input) return disconnectedSource();
       throw disconnectedSourceError();
     } finally {
       observation.dispose();

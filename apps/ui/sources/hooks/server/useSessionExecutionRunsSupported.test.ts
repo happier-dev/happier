@@ -123,11 +123,44 @@ async function warmLiveSupport(sessionId: string, server = home) {
       ok: true, checkedAt: 1, data: { backends: { codex: { available: true, intents: ['delegate'] } } },
     } } });
   const { prefetchMachineCapabilities } = await import('./useMachineCapabilitiesCache');
-  await prefetchMachineCapabilities({ machineId, serverId: server.id, request: { requests: [{ id: 'tool.executionRuns' }] } });
+  const { getMachineContributionRegistryProjectionRevision } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
+  await prefetchMachineCapabilities({ machineId, serverId: server.id,
+    cacheKeySalt: getMachineContributionRegistryProjectionRevision({ machineId, serverId: server.id }), request: { requests: [{ id: 'tool.executionRuns' }] } });
   return machineId;
 }
 
 describe('useSessionExecutionRunsSupported', () => {
+  it('requests Machine capabilities only when Execution Runs is enabled', async () => {
+    const sessionId = 'session-cold-capability';
+    const machineId = 'machine-cold-capability';
+    seedSession(sessionId, home, { machineId });
+    storage.setState({
+      machineListByServerId: { [home.id]: [createMachineFixture({ id: machineId })] },
+      settings: { ...storage.getState().settings, featureToggles: { 'execution.runs': false } },
+    });
+    network.setRpcResponder(async request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST
+      ? { runs: [] }
+      : { protocolVersion: 1, results: { 'tool.executionRuns': {
+        ok: true, checkedAt: 1, data: { backends: { codex: { available: true, intents: ['delegate'] } } },
+      } } });
+    const detects = () => network.requests.filter(request => request.method === 'capabilities.detect');
+    const hook = await renderSupport(sessionId, home.id);
+    try {
+      await expectSupport(hook, false);
+      // Let the disabled cold mount finish the same asynchronous socket-acquisition path
+      // measured by the enabled mount before taking the baseline.
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)); });
+      const disabled = detects().length;
+      await act(async () => { storage.setState({
+        settings: { ...storage.getState().settings, featureToggles: { 'execution.runs': true } },
+      }); });
+      await expectSupport(hook, true);
+      expect([disabled, detects().length]).toEqual([0, 1]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   it('keeps the shell support reader idle for admitted text arrivals while execution-run support stays fresh', async () => {
     const sessionId = 'session-streaming-support';
     seedSession(sessionId);

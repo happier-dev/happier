@@ -44,7 +44,8 @@ export function presentSideQuestionRefusal(refusal: ActionExecuteFailure): strin
  * Why a question that started has no answer; offline has its own line (it names the Machine). A question changes
  * nothing, so one whose end was lost is simply asked again rather than "check before trying again".
  */
-export function presentSideQuestionFailure(status: Pick<SideQuestionStatus, 'phase' | 'failure'>): string | null {
+export function presentSideQuestionFailure(status: Pick<SideQuestionStatus, 'phase' | 'failure' | 'readFailure'>): string | null {
+  if (status.readFailure !== undefined) return t('workflows.readState.storageBody');
   if (status.phase === 'stopped') return t('sideQuestion.stopped');
   if (status.phase !== 'failed') return null;
   if (!status.failure || isActionOutcomeUnknownErrorCodeV1(status.failure.code)) return t('sideQuestion.failed');
@@ -78,16 +79,12 @@ export function resolveSideQuestionFix(
   return 'try_again';
 }
 
-/**
- * Whether "Continue as side chat" is offered: an answered question, or a stopped one whose Run host still holds a
- * continuation (`lifecycle` recoverable, the Run owner's own resumable reading). The promote Action decides the rest
- * and its typed refusal is shown as is.
- */
+/** Use the Run host's lifecycle to decide whether there is a continuation to offer. */
 export function canContinueSideQuestionAsSideChat(
   phase: SideQuestionPhase,
   lifecycle: ExecutionRunLifecycleV1 | null | undefined,
 ): boolean {
-  if (phase === 'answered') return true;
+  if (phase === 'answered') return lifecycle?.state !== 'unavailable' && lifecycle?.state !== 'recovering';
   return phase === 'stopped'
     && (lifecycle?.state === 'recoverable' || lifecycle?.state === 'recoverable_with_input');
 }

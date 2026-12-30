@@ -89,6 +89,8 @@ export {
   readRetainedProviderSessionIdV1,
   AgentSessionConfigurationSnapshotV1Schema,
   AgentSessionConfigurationUpdateV1Schema,
+  AgentSessionSelectionV1Schema,
+  type AgentSessionSelectionV1,
   type AgentSessionProviderResumeV1,
   type AgentSessionConfigurationSnapshotV1,
   type AgentSessionConfigurationUpdateV1,
@@ -294,6 +296,8 @@ const OutputSchemas = [
     turnId: z.optional(HostIdSchema),
     kind: z.literal('message-delta'),
     messageId: zMini.optional(ProviderIdSchema),
+    /** Provider reply identity when distinct from the committed message ID. */
+    streamMessageId: z.optional(ProviderIdSchema),
     channel: z.enum(['assistant', 'reasoning']),
     text: z.string(),
     phase: z.optional(AssistantMessagePhaseV1Schema),
@@ -333,6 +337,8 @@ const OutputSchemas = [
   lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(EventBaseSchema, {
     kind: z.literal('transcript-message-committed'),
     messageId: ProviderIdSchema,
+    /** Provider reply identity used on the earlier assistant deltas. */
+    streamMessageId: z.optional(ProviderIdSchema),
     role: z.enum(['user', 'assistant', 'reasoning']),
     text: z.string(),
     phase: z.optional(AssistantMessagePhaseV1Schema),

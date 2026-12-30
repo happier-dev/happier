@@ -12,7 +12,7 @@ import { createSaveWidgetGroupAttemptV1 } from '@/components/widgets/definitions
 import { WidgetFlowShell } from '@/components/widgets/flow/WidgetFlowShell';
 import type { WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { storage } from '@/sync/domains/state/storage';
-import { readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRows';
+import { readCurrentProjectAccountRows } from '@/sync/store/domains/projectAccountRows';
 import { t } from '@/text';
 
 import {
@@ -56,7 +56,7 @@ export function useWidgetGroupKeepFlows(
       const { group, scope, candidates } = latest.current;
       if (!scope)
         return { ok: false, message: t('widgetFrame.groupSaveFailed') };
-      const origin = describeWidgetGroupOrigin(scope, readProjectWorkspaceRefs(storage.getState()));
+      const origin = describeWidgetGroupOrigin(scope, readCurrentProjectAccountRows(storage.getState()));
       const inputs = buildWidgetGroupInputsCandidate({
         title: name,
         candidates,

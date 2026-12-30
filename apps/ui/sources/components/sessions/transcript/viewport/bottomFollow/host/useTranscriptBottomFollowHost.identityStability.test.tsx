@@ -77,6 +77,7 @@ function createStableMembers() {
 function buildDeps(members: ReturnType<typeof createStableMembers>): BottomFollowHostDeps {
     return {
         ...members,
+        autoFollowWhenPinned: true,
         followBottomIntentKey: null,
         latestCommittedActivityKey: 'activity-1',
         jumpToSeq: null,

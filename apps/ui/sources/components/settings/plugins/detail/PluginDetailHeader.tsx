@@ -11,10 +11,10 @@ import {
     type CompactAppPluginDestination,
 } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { PageHeader, type PageHeaderMetaFact } from '@/components/ui/layout/PageHeader';
+import { PageHeader, type PageHeaderMetaFact, type PageHeaderPrimaryAction } from '@/components/ui/layout/PageHeader';
 import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { PageHeaderMenu, PageHeaderStateSwitch, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
-import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
+import { readablePluginVersion, readBundledPluginDescription, readBundledPluginName, resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import { t } from '@/text';
 
 import type { InstalledPluginEntry } from '../model/pluginMarketplaceModel';
@@ -77,7 +77,7 @@ export function resolvePluginDetailFacts(
         ? 'trusted'
         : provenance?.trustPolicy ?? installed.source.trustPolicy;
     const sourceKind = provenance?.sourceKind ?? installed.source.kind;
-    const version = projection?.version ?? installed.version;
+    const version = readablePluginVersion(projection?.version ?? installed.version ?? '');
     const omissions = describePluginContentOmissions(installed.source.notImported);
     // The status the plugin reports, with its detail (often the reason, e.g. what failed).
     const statusLabel = projection?.status?.label ?? null;
@@ -100,30 +100,37 @@ export function resolvePluginDetailFacts(
 }
 
 /**
- * The page a person opens the plugin at: its first app page in the destination catalog's own order. Null while it
- * has none or none can open here; the catalog decides both.
+ * The page a person opens the plugin at: the one it puts in the navigation, else its first app page in the destination
+ * catalog's own order. Null while it has none or none can open here; the catalog decides both.
  */
 export function selectPluginOpenDestination(
     catalog: readonly CompactAppDestination[],
     pluginId: string,
 ): CompactAppPluginDestination | null {
-    return catalog.find((destination): destination is CompactAppPluginDestination => destination.kind === 'plugin'
+    const pages = catalog.filter((destination): destination is CompactAppPluginDestination => destination.kind === 'plugin'
         && destination.container === 'appPage'
         && destination.destination.pluginId === pluginId
-        && isCompactAppDestinationInvokable(destination)) ?? null;
+        && isCompactAppDestinationInvokable(destination));
+    return pages.find(page => !page.contextual) ?? pages[0] ?? null;
+}
+
+/** The plugin's own page and the way to it. */
+export function usePluginOpenDestination(pluginId: string): Readonly<{ destination: CompactAppPluginDestination | null; open: () => void }> {
+    const catalog = useCompactAppDestinations();
+    const activate = useActivateAppDestination();
+    const destination = React.useMemo(() => selectPluginOpenDestination(catalog, pluginId), [catalog, pluginId]);
+    return { destination, open: () => { if (destination) activate(destination); } };
 }
 
 /** "Open": the plugin's own page, beside its settings (lab cplugins G2). */
 const PluginOpenButton = React.memo(function PluginOpenButton(props: Readonly<{ pluginId: string }>) {
-    const catalog = useCompactAppDestinations();
-    const activate = useActivateAppDestination();
-    const destination = React.useMemo(() => selectPluginOpenDestination(catalog, props.pluginId), [catalog, props.pluginId]);
+    const { destination, open } = usePluginOpenDestination(props.pluginId);
     if (!destination) return null;
     return <RoundButton
         testID={`settings.plugins.detail.${props.pluginId}.open`}
         display="secondary"
         title={t('common.open')}
-        onPress={() => activate(destination)}
+        onPress={open}
     />;
 });
 
@@ -192,7 +199,8 @@ export const PluginDetailHeader = React.memo(function PluginDetailHeader(props: 
 
 /**
  * The recovery route can remain available from Account-scoped data after its daemon projection has
- * disappeared. Its header names the plugin without implying that it is installed or active.
+ * disappeared. Its header names the plugin without implying that it is installed or active. A plugin that ships with
+ * Happier is part of the App either way: it keeps its own mark and says what it does.
  */
 export function PluginDetailRecoveryHeader(props: Readonly<{
     pluginId: string;
@@ -202,15 +210,18 @@ export function PluginDetailRecoveryHeader(props: Readonly<{
      * the page's notice asks for the Machine.
      */
     unavailable?: boolean;
+    primaryAction?: PageHeaderPrimaryAction;
 }>) {
     const title = props.title || props.pluginId;
-    const unavailable = props.unavailable !== false;
+    const included = readBundledPluginName(props.pluginId) !== null;
+    const unavailable = props.unavailable !== false && !included;
     return (
         <PageHeader
             testID={`settings.plugins.detail.${props.pluginId}.recoveryHeader`}
             alwaysShowTitle
             title={title}
-            description={unavailable ? t('common.unavailable') : undefined}
+            description={unavailable ? t('common.unavailable') : readBundledPluginDescription(props.pluginId) ?? undefined}
+            pagePrimaryAction={props.primaryAction}
             markSpan={unavailable ? undefined : 'title'}
             leading={unavailable
                 ? <PageHeaderMarkIcon name="cloud-slash" />

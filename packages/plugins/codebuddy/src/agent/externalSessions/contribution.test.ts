@@ -41,6 +41,114 @@ async function setup() {
 }
 
 describe('CodeBuddy native conversation reader', () => {
+  it('recovers the tool call on an older page than its result', async () => {
+    const t = await setup();
+    const items = [];
+    let cursor: string | undefined;
+    do {
+      const page = await t.page(cursor, 1);
+      if (!page.ok) throw new Error(page.code);
+      items.unshift(...page.value.items);
+      cursor = page.value.nextCursor ?? undefined;
+    } while (cursor);
+    expect(items.filter(item => item.messageRole === 'event')).toMatchObject([
+      { id: 'call1', raw: { content: { data: { type: 'tool-call', callId: 'call-1', name: 'Read',
+        input: { path: 'tool-metadata-only' } } } } },
+      { id: 'result1', raw: { content: { data: { type: 'tool-result', callId: 'call-1',
+        output: 'A settled tool output.' } } } },
+    ]);
+  });
+
+  it('browses by latest activity across one-row pages, including ties', async () => {
+    const t = await setup();
+    const older = join(t.project, 'a-old.jsonl');
+    const tied = join(t.project, 'z-tied.jsonl');
+    await copyFile(t.file, older);
+    await copyFile(t.file, tied);
+    await utimes(older, 100, 100);
+    await utimes(t.file, 200, 200);
+    await utimes(tied, 200, 200);
+    const first = await t.list();
+    expect(first).toMatchObject({ ok: true, value: { candidates: [{ remoteSessionId: 'fixture-session' }] } });
+    if (!first.ok || !first.value.nextCursor) throw new Error('Missing first Browse cursor');
+    const second = await t.list(undefined, first.value.nextCursor);
+    expect(second).toMatchObject({ ok: true, value: { candidates: [{ remoteSessionId: 'z-tied' }] } });
+    if (!second.ok || !second.value.nextCursor) throw new Error('Missing second Browse cursor');
+    expect(await t.list(undefined, second.value.nextCursor)).toMatchObject({
+      ok: true, value: { candidates: [{ remoteSessionId: 'a-old' }], nextCursor: null },
+    });
+  });
+
+  it('follows a native Read result with a singleton text block and the next answer', async () => {
+    const t = await setup();
+    const initial = await t.page(undefined, 20);
+    if (!initial.ok || !initial.value.tailCursor) throw new Error('Expected the original CodeBuddy tail');
+    // CodeBuddy's real file puts one text block directly in output.
+    const text = '   1→sample content\n<system-reminder>Fixture reminder</system-reminder>';
+    await appendFile(t.file, [
+      { id: 'read-result', parentId: 'result1', type: 'function_call_result', name: 'Read',
+        callId: 'call_read_sample', output: { type: 'text', text } },
+      { id: 'later-answer', parentId: 'read-result', type: 'message', role: 'assistant',
+        content: [{ type: 'output_text', text: 'SAYMSGAANSWER.' }] },
+    ].map(row => JSON.stringify(row) + '\n').join(''));
+
+    for (const result of [await t.page(undefined, 20), await t.contribution.readAfterTranscript({
+      ...t.invocation, source: t.source, remoteSessionId: 'fixture-session', maxItems: 20, cursor: initial.value.tailCursor,
+    })]) {
+      expect(result).toMatchObject({ ok: true, value: { items: expect.arrayContaining([
+        expect.objectContaining({ id: 'read-result', raw: expect.objectContaining({ content: {
+          type: 'acp', agentId: 'codebuddy', data: { type: 'tool-result', id: 'read-result', callId: 'call_read_sample', output: text },
+        } }) }),
+        expect.objectContaining({ id: 'later-answer', messageRole: 'agent' }),
+      ]) } });
+      expect(JSON.stringify(result)).not.toContain('unsupported_native_record');
+    }
+  });
+
+  it.each([true, false])('fits a partial native row on a one-item page (readable: %s)', async readable => {
+    const t = await setup();
+    const content = [...(readable ? [{ type: 'output_text', text: 'Readable answer' }] : []), { type: 'unknown' }];
+    await appendFile(t.file, JSON.stringify({ type: 'message', role: 'assistant', id: 'mixed', content }) + '\n');
+    expect(await t.page(undefined, 1)).toMatchObject({ ok: true, value: {
+      items: readable ? [{ id: 'mixed', raw: { content: { data: { message: 'Readable answer' } } } }]
+        : [{ id: 'mixed:unsupported' }],
+      tailCursor: expect.any(String),
+      diagnostics: [{ code: 'unsupported_native_record', severity: 'required' }],
+    } });
+  });
+
+  it.each(['history', 'follow', 'branch follow'] as const)('shortens an over-budget %s envelope without skipping records', async operation => {
+    const t = await setup();
+    const initial = await t.page(undefined, 10);
+    if (!initial.ok || !initial.value.tailCursor) throw new Error('Missing original tail');
+    const readAfter = (cursor: string) => t.contribution.readAfterTranscript({
+      ...t.invocation, source: t.source, remoteSessionId: 'fixture-session', maxItems: 2, cursor,
+    });
+    const records = [
+      ...(operation === 'branch follow' ? [{ id: 'branch', type: 'resend-fork-notice', parentId: 'result1' }] : []),
+      ...['first', 'second'].map((id, index) => ({
+        id, parentId: index === 0 ? 'result1' : 'first', type: 'message', role: 'assistant', content: 'a'.repeat(2800),
+      })),
+    ];
+    await appendFile(t.file, records.map(record => JSON.stringify(record) + '\n').join(''));
+    const read = () => operation === 'history' ? t.page() : readAfter(initial.value.tailCursor!);
+    const wide = await read();
+    expect(wide).toMatchObject({ ok: true, value: { items: [{ id: 'first' }, { id: 'second' }] } });
+    t.invocation.maxSerializedBytes = Buffer.byteLength(JSON.stringify(wide)) - 1;
+    const first = await read();
+    expect(first).toMatchObject({ ok: true, value: {
+      items: [{ id: operation === 'history' ? 'second' : 'first' }], hasMore: true, nextCursor: expect.any(String),
+    } });
+    if (!first.ok || !('nextCursor' in first.value) || !first.value.nextCursor) throw new Error('Missing fitted continuation');
+    if (operation === 'history') {
+      expect(await t.page(first.value.nextCursor, 1)).toMatchObject({ ok: true, value: { items: [{ id: 'first' }] } });
+    } else {
+      const second = await readAfter(first.value.nextCursor);
+      expect(second).toMatchObject({ ok: true, value: { items: [{ id: 'second' }], hasMore: false } });
+      if (!second.ok || second.value.outcome !== 'advanced') throw new Error('Missing second append');
+      expect(await readAfter(second.value.nextCursor)).toMatchObject({ ok: true, value: { outcome: 'already_current' } });
+    }
+  });
 
   it.each(['page', 'follow'] as const)('keeps the scanner malformed UTF-8 diagnostic in %s', async operation => {
     const t = await setup();
@@ -75,8 +183,21 @@ describe('CodeBuddy native conversation reader', () => {
     }
     expect(await t.list('tool-metadata-only')).toMatchObject({ ok: true, value: { candidates: [], contentCoverage: 'complete' } });
     const page = await t.page(undefined, 10);
-    expect(page).toMatchObject({ ok: true, value: { items: [{ id: 'u1', messageRole: 'user' }, { id: 'a1' }, { id: 'result1' }], nextCursor: null } });
+    expect(page).toMatchObject({ ok: true, value: { items: [{ id: 'u1', messageRole: 'user' }, { id: 'a1' }, { id: 'call1' }, { id: 'result1' }], nextCursor: null } });
     if (page.ok) for (const item of page.value.items) expect(AgentExternalSessionTranscriptRawRecordSchema.safeParse(item.raw).success).toBe(true);
+  });
+
+  it('finds a content query spanning two decoded blocks after a native miss', async () => {
+    const t = await setup();
+    const query = 'first block\nsecond block';
+    await appendFile(t.file, JSON.stringify({
+      id: 'joined', parentId: 'result1', type: 'message', role: 'assistant',
+      content: [{ type: 'output_text', text: 'first block' }, { type: 'output_text', text: 'second block' }],
+    }) + '\n');
+    t.invocation.ripgrep.run = async () => ({ exitCode: 1, stdout: '', stderr: '' });
+    expect(await t.list(query)).toMatchObject({ ok: true, value: {
+      candidates: [{ match: { sourceItemId: 'joined', snippet: expect.stringContaining(query) } }], contentCoverage: 'complete',
+    } });
   });
 
   it('retains text beyond previews and marks unknown records/version as partial without disclosing payload', async () => {
@@ -151,8 +272,8 @@ describe('CodeBuddy native conversation reader', () => {
 
   it('pages older items and reads appends, rejecting rewrites and branch rewinds', async () => {
     const t = await setup();
-    const recent = await t.page();
-    expect(recent).toMatchObject({ ok: true, value: { items: [{ id: 'a1' }, { id: 'result1' }], nextCursor: expect.any(String), tailCursor: expect.any(String) } });
+    const recent = await t.page(undefined, 3);
+    expect(recent).toMatchObject({ ok: true, value: { items: [{ id: 'a1' }, { id: 'call1' }, { id: 'result1' }], nextCursor: expect.any(String), tailCursor: expect.any(String) } });
     if (!recent.ok || !recent.value.nextCursor || !recent.value.tailCursor) throw new Error('Missing transcript cursors');
     expect(await t.page(recent.value.nextCursor)).toMatchObject({ ok: true, value: { items: [{ id: 'u1' }], nextCursor: null } });
     const appended = { id: 'a2', parentId: 'result1', type: 'message', role: 'assistant', content: 'fresh append needle', timestamp: 1788851510000 };

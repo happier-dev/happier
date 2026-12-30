@@ -1,9 +1,12 @@
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { WORKFLOW_OPERATION_PROBLEM_COPY_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { readHappierActionToolFailure } from '@happier-dev/protocol/actions/happierActionToolResult';
 import type { ActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionCurrentSessionScopeFailureDetailsV1 } from '@happier-dev/protocol/actions/executor/sessionListAccess';
 
+import { isMachineAgentStartRefusalCode } from '@/components/machines/agents/machineAgentStartRefusalCode';
+import { presentExecutionRunResultFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveMachineAccessWithdrawalCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
@@ -25,10 +28,10 @@ export type ToolActionFailurePresentation = Readonly<{
 
 /** The Action vocabulary's policy, permission and authority denials: the call was not allowed, it did not break. */
 const REFUSAL_CODES: ReadonlySet<string> = new Set([
-    'unsupported_action', 'permission_denied', 'credential_scope_denied', 'action_disabled', 'present_user_required',
-    'subtree_denied', 'policy_denied_field', 'target_declined', 'denied', 'workspace_write_denied',
+    'unsupported_action', 'permission_denied', 'credential_scope_denied', 'action_disabled', 'feature_disabled', 'present_user_required',
+    'subtree_denied', 'action_scope_restricted', 'policy_denied_field', 'target_declined', 'denied', 'workspace_write_denied',
     'run_access_denied', 'review_comment_permission_denied', 'review_comment_account_custody_denied',
-    'codex_tool_restriction_unsupported_auth',
+    'codex_tool_restriction_unsupported_auth', 'permission_exceeds_ceiling',
 ]);
 const REFUSAL_CAUSES: ReadonlySet<string> = new Set(['external_authorization_refused']);
 
@@ -46,6 +49,7 @@ const SCOPE_CAUSE_KIND: Readonly<Record<ScopeCause, 'outside' | 'unverified'>> =
 
 function resolveCauseSummary(cause: string | null): string | null {
     if (cause === null) return null;
+    if (cause === 'unsupported_surface') return t('voice.readiness.short.unavailableHere');
     if (cause === 'machine_manage_required') return t('toolView.actionOutcome.cause.machineManageRequired');
     const withdrawal = resolveMachineAccessWithdrawalCopy(cause);
     if (withdrawal) return withdrawal;
@@ -76,14 +80,21 @@ export function resolveToolActionFailure(tool: ToolCall): ToolActionFailurePrese
     const failure = readHappierActionToolFailure(tool.name, tool.input, tool.result);
     if (!failure) return null;
     const refused = failure.outcome === 'refused' || isActionApprovalDeclinedErrorCode(failure.code) || REFUSAL_CODES.has(failure.code) || (failure.cause !== null && REFUSAL_CAUSES.has(failure.cause));
+    const featureSummary = failure.code === 'feature_disabled' && failure.featureId === 'workflows'
+        ? t(WORKFLOW_OPERATION_PROBLEM_COPY_V1.feature_disabled.key) : null;
+    // A Run whose Agent couldn't start says itself what was missing; the general sentence would contradict it.
+    const runGivesReason = isMachineAgentStartRefusalCode(failure.code) && presentExecutionRunResultFailure(tool.result) !== null;
     return {
         outcome: refused ? 'refused' : 'failed',
         code: failure.code,
         cause: failure.cause,
-        message: failure.message,
+        message: failure.code === 'action_disabled' && failure.cause === 'unsupported_surface'
+            ? t('actionConfirmations.turnedOffShortMessage') : failure.message,
         ...(failure.messageTrust ? { messageTrust: failure.messageTrust } : {}),
-        summary: formatApprovalDecisionFailureLabel(failure.code) ?? (failure.code === 'codex_tool_restriction_unsupported_auth'
-            ? t('toolView.actionOutcome.cause.toolPolicyUnsupportedAuth') : resolveCauseSummary(failure.cause))
+        summary: runGivesReason ? null : featureSummary ?? formatApprovalDecisionFailureLabel(failure.code) ?? (failure.code === 'codex_tool_restriction_unsupported_auth'
+            ? t('toolView.actionOutcome.cause.toolPolicyUnsupportedAuth')
+            // The general sentence tells a person to choose a lower mode; here an Agent asked, for example while its plan waits.
+            : failure.code === 'permission_exceeds_ceiling' ? t('toolView.actionOutcome.cause.beyondAgentMode') : resolveCauseSummary(failure.cause))
             ?? resolveTypedFailureSummary(failure.code) ?? resolveTypedFailureSummary(failure.cause),
     };
 }

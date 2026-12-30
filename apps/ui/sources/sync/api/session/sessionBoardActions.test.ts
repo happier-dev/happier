@@ -1,3 +1,4 @@
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { describe, expect, it } from 'vitest';
 import { createSessionBoardActionAdapter as createAdapter } from './sessionBoardActions';
 import { prepareSessionBoardItemForUi } from './sessionBoardActions';
@@ -8,7 +9,7 @@ import { SecretBoxEncryption } from '@/sync/encryption/encryptor';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { parseSessionBoardActionExecuteOutcomeV1, SessionBoardOutcomeUnknownDetailsV1Schema, SessionBoardAuthoredItemUpsertInputV1Schema,
     SessionSurfaceItemV1Schema, type SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board';
-import { createWidgetActionInputResolverV1 } from '@happier-dev/protocol/widgets';
+import { createSessionBoardWidgetActionPortV1, createWidgetActionInputResolverV1 } from '@happier-dev/protocol/widgets';
 
 const scope = { serverId: 'home-a', accountId: 'alice' };
 const session = { serverId: scope.serverId, sessionId: 'session-one' };
@@ -97,6 +98,24 @@ describe('Session Board Action adapter', () => {
         await execute({ actionId: 'session.board.item.upsert', context: { surface: 'ui', authority: 'present_user' }, input: {
             sessionId: session.sessionId, itemId: 'note', expectedItemRevision: null, item: { ...item, destination: 'transcript' } } });
         expect(writes.map(write => write.itemContent.v.fromAnotherPerson)).toEqual([fromAnotherPerson]);
+    });
+    it.each(['press', 'agent', 'html', 'copy'] as const)('sends the Board content write authority for a %s', async origin => {
+        const authority = origin === 'agent' || origin === 'html' ? 'account_automation' : 'present_user';
+        const ceilings: (string | null)[] = [];
+        const execute = createSessionBoardActionAdapter({ scope, session, contentContext: { mode: 'plain' },
+            capabilities: { readTranscript: true, editSessionRecords: true }, request: async (_path, init) => {
+                if (init?.method !== 'PUT') return Response.json({ record: null });
+                ceilings.push(new Headers(init.headers).get(AUTHORITY_CEILING_HEADER_V1));
+                return Response.json({ operation: 'upsert_item', itemId: 'note', outcome: 'created', itemRevision: revision });
+            } });
+        const source = origin === 'copy' ? { copySource: { serverId: scope.serverId, sessionId: 'other-persons-session',
+            itemId: 'original', expectedItemRevision: revision } } : {};
+        await expect(execute({ actionId: 'session.board.item.upsert', context: { surface: 'ui', authority,
+            ...(origin === 'html' ? { agentAuthoredContent: true } : {}) }, input: {
+            ...source, sessionId: session.sessionId, itemId: 'note', expectedItemRevision: null, destination: 'transcript',
+            item: { ...item, destination: 'transcript' },
+        } })).resolves.toMatchObject({ result: { outcome: 'created' } });
+        expect(ceilings).toEqual([origin === 'press' ? null : 'account_automation']);
     });
     it('creates and removes a transcript visual without reading or writing Board layout', async () => {
         const writes: unknown[] = [];
@@ -778,6 +797,46 @@ describe('Session Board Action adapter', () => {
             details: { currentLayoutRevision: revision },
         });
         expect(writes).toBe(2);
+    });
+    it.each([1, 10])('reuses the mixed Session Board inventory for %i widgets and keeps public inventory summary-only', async count => {
+      const ids = Array.from({ length: count }, (_, index) => `status-${index}`);
+      const widgets = ids.map(id => ({ ...installed, source: { ...installed.source, instance: { ...installed.source.instance, id } } }));
+      const record = (kind: 'item.v1' | 'layout.v1', localId: string, value: unknown) => ({
+        id: `row-${localId}`, address: { owner: 'host', namespace: 'surface', kind, localId },
+        content: { t: 'plain', v: value }, revision, createdAt: '2026-09-05T00:00:00.000Z', updatedAt: '2026-09-05T00:00:00.000Z',
+      });
+      const rows = new Map(ids.map((id, index) => [id, record('item.v1', id, widgets[index])]));
+      rows.set('note', record('item.v1', 'note', item));
+      const order = [...ids].reverse();
+      const layout = { v: 1, tabs: [{ id: 'overview', title: 'Overview',
+        items: ['note', ...order].map(itemId => ({ itemId, width: 'medium' })) }] };
+      const counts = { list: 0, layout: 0, point: 0, items: 0 };
+      const read = (id: string) => {
+        if (id === 'layout') { counts.layout++; return { record: record('layout.v1', 'layout', layout) }; }
+        counts.point++;
+        counts.items++;
+        return { record: rows.get(id) ?? null };
+      };
+      const list = () => {
+        counts.list++;
+        counts.items += rows.size;
+        return { records: [...rows.values()], nextCursor: null, hasNext: false };
+      };
+      const execute = createSessionBoardActionAdapter({ scope, session, contentContext: { mode: 'plain' },
+        capabilities: { readTranscript: true, editSessionRecords: true },
+        request: async path => {
+          const url = new URL(path, 'https://home-a');
+          return Response.json(url.pathname.endsWith('/record') ? read(url.searchParams.get('localId')!) : list());
+        },
+      });
+      const port = createSessionBoardWidgetActionPortV1(execute);
+      const surface = { ...scope, owner: { kind: 'sessionBoard' as const, sessionId: session.sessionId } };
+      const result = await port.read(surface, {});
+      expect(result).toMatchObject({ surface, instances: order.map(id => ({ instance: { id }, size: 'medium' })) });
+      expect.soft(counts).toEqual({ list: 1, layout: 1, point: 0, items: count + 1 });
+      const inventory = await execute({ actionId: 'session.board.get', input: { sessionId: session.sessionId }, context: {} });
+      expect(inventory).toMatchObject({ items: [...ids, 'note'].map(itemId => ({ itemId, revision })) });
+      expect((inventory as { items: object[] }).items.every(entry => !Object.hasOwn(entry, 'item'))).toBe(true);
     });
     it.each([2, 20, 500])('reads %i requested items by page while preserving order and omissions', async (count) => {
         const requested = Array.from({ length: count }, (_, index) => `note-${index}`);

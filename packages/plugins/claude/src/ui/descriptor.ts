@@ -1,4 +1,6 @@
 
+import { CLAUDE_ASK_FIRST_MODE_ID } from '../agent/permissionModes.js';
+
 export const CLAUDE_UI_DESCRIPTOR = Object.freeze({
   kind: 'plugin.ui.v1',
   pluginId: 'happier.agent.claude',
@@ -9,6 +11,7 @@ export const CLAUDE_UI_DESCRIPTOR = Object.freeze({
     nameKey: 'agentInput.agent.claude',
     subtitleKey: 'profiles.aiBackend.claudeSubtitle',
     permissionModeI18nPrefix: 'agentInput.permissionMode',
+    ownDefaultMayBeAuto: true,
     permissions: { promptProtocol: 'claude' },
     availability: { experimental: false },
     connectedService: {
@@ -28,6 +31,11 @@ export const CLAUDE_UI_DESCRIPTOR = Object.freeze({
           id: 'plan',
           nameKey: 'agentInput.mode.plan',
           descriptionKey: 'agentInput.mode.planDescription',
+        },
+        {
+          id: CLAUDE_ASK_FIRST_MODE_ID,
+          nameKey: 'settingsActions.modes.askFirst',
+          descriptionKey: 'agentInput.mode.askFirstDescription',
         },
       ],
     },

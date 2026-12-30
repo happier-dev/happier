@@ -175,6 +175,32 @@ describe('external-session daemon host-operation owner', () => {
         await owner.retire();
     });
 
+    it('ends a pending installation wait on request cancellation or owner retirement', async () => {
+        const owner = createExternalSessionHostOperationOwner();
+        const request = new AbortController();
+        const canceledOpen = owner.waitForInstallation(request.signal);
+        const shutdownOpen = owner.waitForInstallation();
+
+        request.abort();
+        await expect(canceledOpen).resolves.toBe(false);
+        await owner.retire();
+        await expect(shutdownOpen).resolves.toBe(false);
+    });
+
+    it('releases pending opens when the installed generation has no follow operation', async () => {
+        const owner = createExternalSessionHostOperationOwner();
+        const open = owner.waitForInstallation();
+
+        await installOperations(owner, { followOperation: null });
+        await expect(open).resolves.toBe(true);
+        await expect(owner.bind(createBindingInput()).executeFollow(followRequest())).resolves.toEqual({
+            status: 'unavailable',
+            code: 'plugin_external_follow_unavailable',
+            retryable: false,
+        });
+        await owner.retire();
+    });
+
     it('fails closed before exact follow for unavailable or malformed provider-session targets', async () => {
         const resolveTarget = vi.fn(async () => Object.freeze({
             status: 'unavailable' as const,

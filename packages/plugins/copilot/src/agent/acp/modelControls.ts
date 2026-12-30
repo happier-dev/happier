@@ -1,4 +1,7 @@
+import { PluginError } from '@happier-dev/plugin-sdk';
 import type { AgentAcpModelControls, AgentAcpModelOption } from '@happier-dev/plugin-sdk/agents/runtime';
+
+import { readCopilotAutoTierId } from './autoTiers.js';
 
 function record(value: unknown): Readonly<Record<string, unknown>> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : null;
@@ -50,6 +53,14 @@ export function projectCopilotPreflightModels({ currentModelId, models, configOp
 
 export const COPILOT_ACP_MODEL_CONTROLS = Object.freeze({
   projectModel: (_raw, normalized) => normalized,
+  resolveModelUpdate({ modelId }) {
+    if (readCopilotAutoTierId(modelId)) throw new PluginError({
+      code: 'copilot_auto_tier_restart_required',
+      message: 'Copilot applies the selected Auto tier when the session opens.',
+      details: { status: 'requires_restart' },
+    });
+    return { modelId };
+  },
   projectSetModelResponse: ({ response, requestedModelId, targetModel }) => {
     const configOptions = record(response)?.configOptions;
     if (!Array.isArray(configOptions)) return null;

@@ -65,6 +65,7 @@ export const TELEMETRY_PRODUCTION_FINDING_SETUP_ACTION_ID_V1 =
 export const TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1 = 'happier.telemetry/actions/capture/exceptions/issues/read' as const;
 export const TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1 = 'happier.telemetry/actions/capture/exceptions/occurrences/read' as const;
 export const TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1 = 'happier.telemetry/actions/capture/exceptions/issues/transition' as const;
+export const TELEMETRY_EXCEPTION_STATUS_TRANSITIONS_V1 = ['resolve', 'reopen', 'ignore', 'unignore'] as const;
 export const TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1 = 'happier.telemetry/actions/capture/exceptions/issues/refresh' as const;
 
 export const TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1 = 'happier.telemetry/actions/events/names/list' as const;
@@ -77,13 +78,23 @@ export const TELEMETRY_EVENTS_LIVE_ACTION_ID_V1 = 'happier.telemetry/actions/eve
 export const TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1 = 'happier.telemetry/actions/events/export' as const;
 export const TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1 = 'happier.telemetry/actions/events/delete-actor' as const;
 export const TELEMETRY_EVENTS_WEB_VITALS_ACTION_ID_V1 = 'happier.telemetry/actions/events/web-vitals' as const;
+export const TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1 = 'happier.telemetry/actions/events/bot-traffic' as const;
 export const TELEMETRY_EVENTS_REFERRAL_CHANNELS_ACTION_ID_V1 = 'happier.telemetry/actions/events/referral-channels' as const;
+export const TELEMETRY_GOAL_RATE_READ_ACTION_ID_V1 = 'happier.telemetry/actions/events/goal-rate' as const;
 export const TELEMETRY_FUNNEL_READ_ACTION_ID_V1 = 'happier.telemetry/actions/funnel/read' as const;
+export const TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1 = 'happier.telemetry/actions/version-comparison/read' as const;
 export const TELEMETRY_FUNNEL_SET_ACTION_ID_V1 = 'happier.telemetry/actions/funnel/set' as const;
 
 export function isTelemetryCollectorDestructiveActionV1(id: string):
     id is typeof DATABASE_CAPTURE_CLEAR_ACTION_ID_V1 | typeof TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1 {
     return id === DATABASE_CAPTURE_CLEAR_ACTION_ID_V1 || id === TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1;
+}
+
+/** What an issue's own page reads and changes: the grouped issues, their occurrences, the request behind one, and the status. */
+export function isTelemetryIssueActionV1(id: string): boolean {
+    return id === TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1 || id === TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1
+        || id === TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1
+        || id === DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1 || id === DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1;
 }
 
 /** Collector-hosted Actions whose inputs name their Environment directly. */
@@ -105,6 +116,7 @@ export function telemetryCollectorActionSourceV1(id: string): 'source' | 'source
             return 'source';
         case TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1:
         case TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1:
+        case TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1:
         case TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1:
         case TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1:
         case TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1:
@@ -115,8 +127,11 @@ export function telemetryCollectorActionSourceV1(id: string): 'source' | 'source
         case TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1:
         case TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1:
         case TELEMETRY_EVENTS_WEB_VITALS_ACTION_ID_V1:
+        case TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1:
         case TELEMETRY_EVENTS_REFERRAL_CHANNELS_ACTION_ID_V1:
+        case TELEMETRY_GOAL_RATE_READ_ACTION_ID_V1:
         case TELEMETRY_FUNNEL_READ_ACTION_ID_V1:
+        case TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1:
         case TELEMETRY_FUNNEL_SET_ACTION_ID_V1:
         case TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1:
             return 'environment';
@@ -177,7 +192,9 @@ export const DATABASE_ACTION_IDS_V1 = [
     TELEMETRY_EVENTS_LIVE_ACTION_ID_V1,
     TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1,
     TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1,
+    TELEMETRY_GOAL_RATE_READ_ACTION_ID_V1,
     TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
+    TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1,
     TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
     TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
     TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1,

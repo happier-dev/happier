@@ -1,4 +1,5 @@
 import { setupTelegramNotificationDestination } from './channelActions.js';
+import { TELEGRAM_MAX_MESSAGE_CODE_POINTS } from './telegramBotApi.js';
 import {
   ConversationProvidersContributionProtocolV1,
   CONVERSATION_CORE_PLUGIN_ID_V1,
@@ -58,6 +59,7 @@ const notifications = createConversationNotificationDeliveryV1<PluginInvocationC
   channelContributionId: TELEGRAM_NOTIFICATION_CHANNEL_V1.localId,
   credentialPurpose: TELEGRAM_BOT_CREDENTIAL_PURPOSE,
   hostAccess: ['telegram-bot-api', TELEGRAM_BOT_CREDENTIAL_PURPOSE],
+  outboundTextLimit: { maximum: TELEGRAM_MAX_MESSAGE_CODE_POINTS, unit: 'unicodeCodePoints', formatting: 'preservesNativeUnits' },
   deliver: deliverTelegramHostMessage,
 });
 
@@ -225,7 +227,6 @@ function createTelegramPluginDefinition() {
       inputHints: { description: { key: 'plugins.channelTelegram.text.findTheTelegramChatHappierSendsNotifications', fallback: 'Find the Telegram chat Happier sends notifications to.' }, submitLabel: { key: 'bundledPlugins.shared.search', fallback: 'Search' },
         fields: [{ path: 'connectionId', title: { key: 'bundledPlugins.shared.connection', fallback: 'Connection' }, widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'connectionId' } } },
           { path: 'query', title: { key: 'plugins.channelTelegram.text.chat', fallback: 'Chat' }, description: { key: 'plugins.channelTelegram.text.aChatOrGroupYourBotIs', fallback: 'A chat or group your bot is in.' }, placeholder: { key: 'plugins.channelTelegram.text.releaseTeam', fallback: 'Release team' }, widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } }] },
-      hostAccess: ['telegram-bot-api', TELEGRAM_BOT_CREDENTIAL_PURPOSE],
       run: setupTelegramNotificationDestination,
     },
     [TELEGRAM_CHANNEL_ACTION_IDS.setup]: {
@@ -262,8 +263,8 @@ function createTelegramPluginDefinition() {
             path: 'transport',
             title: { key: 'channels.telegram.setup.transport', fallback: 'Receive messages' },
             description: {
-              key: 'channels.telegram.setup.transport.description',
-              fallback: 'If Telegram sends them, a message can wake a computer that is asleep. This works for one private chat, which you link with a code later. Regular checks also work for groups, but messages don’t wake the computer.',
+              key: 'channels.telegram.setup.transport.wakeDescription',
+              fallback: 'If Telegram sends them, a message can wake a sleeping computer, and the bot serves one private chat, group or topic. With regular checks the bot can serve several, but messages wait until the computer is on.',
             },
             widget: 'select',
             defaultValue: 'checkpointedPull',

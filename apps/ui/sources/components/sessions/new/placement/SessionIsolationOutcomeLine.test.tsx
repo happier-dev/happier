@@ -18,6 +18,7 @@ await import('./SessionIsolationOutcomeLine');
 await import('@/sync/ops/actions/defaultActionExecutor');
 
 import { describeSessionIsolationOutcome, type SessionIsolationOutcomeInput } from './sessionIsolationOutcome';
+import { describeAgentPlaceRefusal, resolveSessionTargetPlace } from './sessionTargetPlace';
 
 const docker = { pluginId: 'happier.machine.docker-sandboxes', localId: 'docker-sandboxes' };
 const policy: MachineIsolationPolicyV1 = {
@@ -275,6 +276,34 @@ describe('session isolation outcome line', () => {
             remoteWorkspace: { ...remoteWorkspace, placement: 'copy', copyOptionId: 'copy_once' } });
         const copyScreen = await renderScreen(<SessionIsolationOutcomeLine serverId={null} outcome={copy} />);
         expect(copyScreen.findAllByType(SegmentedTabBar as never)).toHaveLength(0);
+    });
+
+    it('shows where a copied workspace runs, with the Agent refusal for a sandbox', async () => {
+        const remoteWorkspace = {
+            workspaceName: 'api-dev', controllerName: 'devbox', rootPath: '/home/dev/api', providerTitle: null,
+            providerPluginId: null, isSsh: true, providerGlyph: 'hard-drives' as const,
+            placement: 'copy' as const, agent: 'controller' as const, copyOptionId: 'copy_once' as const,
+        };
+        const proposal = proposeMachineIsolationOutcome(stored, 'sessions');
+        const agent = { title: 'Local Agent', runsInSessionTarget: false };
+        const inPlace = { ...remoteWorkspace, placement: 'in_place' as const, agent: 'workspace' as const };
+        const copy = await render({ snapshot: stored, outcome: proposal, remoteWorkspace });
+        expect.soft(copy.text).toContain('machineDetailPage.isolation.outcome.fresh');
+        expect.soft(copy.text).toContain('newSession.remoteWorkspaceWhere.outcomeCopyOnce');
+        expect.soft(describeAgentPlaceRefusal(agent, resolveSessionTargetPlace({
+            startsElsewhere: false, isolation: proposal, remoteWorkspace,
+        }))).toBe('machineAgents.cannotRunInSandbox');
+
+        const shared = await render({ remoteWorkspace, sharedMachine: { owner: 'Sam', machine: 'devbox' } });
+        expect.soft(shared.text).toContain('newSession.remoteWorkspaceWhere.outcomeCopyOnce');
+        expect.soft(shared.text).toContain('machineRequester.runsOn');
+
+        const original = await render({ snapshot: stored, outcome: proposal, remoteWorkspace: inPlace });
+        expect(original.text).toContain('newSession.remoteWorkspaceWhere.agentInWorkspaceOutcome');
+        expect(original.text).not.toContain('machineDetailPage.isolation.outcome.fresh');
+        expect(original.text).not.toContain('newSession.remoteWorkspaceWhere.outcomeCopyOnce');
+        expect(resolveSessionTargetPlace({ startsElsewhere: false, isolation: proposal, remoteWorkspace: inPlace }))
+            .toEqual({ kind: 'workspace', name: 'api-dev' });
     });
 
     it('renders Coder and SSH default remote workspace outcomes and all four controller-copy mode consequences', async () => {

@@ -14,8 +14,10 @@ import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protoco
 import { SessionHumanPresenceVisibleReplaceV1Schema } from '@happier-dev/protocol/sessions';
 import { attachSessionHumanPresenceSocket } from '@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime';
 
-import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import type { DiscussionRepositoryClient } from '@/sync/ops/discussions/discussionRepository';
 import { clearDiscussionRepositoryRegistryForTests } from '@/sync/ops/discussions/discussionRepositoryRegistry';
@@ -42,7 +44,8 @@ const network = vi.hoisted(() => ({ client: null as null | Record<string, unknow
 const sourceSessionReads = vi.hoisted(() => vi.fn());
 const transcriptProps = vi.hoisted(() => ({ current: null as null | Record<string, unknown> }));
 const scrollToIndex = vi.hoisted(() => vi.fn());
-const composerProps = vi.hoisted(() => ({ current: null as null | Readonly<{ onSend: (content: DiscussionMessageContentV1) => void }> }));
+type ComposerProps = Pick<Parameters<typeof import('./DiscussionComposer').DiscussionComposer>[0], 'onSend' | 'isSendDisabled'>;
+const composerProps = vi.hoisted(() => ({ current: null as ComposerProps | null }));
 const exactHomeBinding = { accountId: 'viewer', scope: { serverId: 'server-a', accountId: 'viewer' } };
 const draftState = vi.hoisted(() => ({
     title: '', text: '', mentions: [] as readonly ComposerStructuredInputMention[], status: 'clean' as const, conflict: null,
@@ -64,6 +67,8 @@ const draftState = vi.hoisted(() => ({
     purgeSourcePresentation: async () => undefined,
 }));
 
+// Who reacted is a sheet on a phone; the web dialog under it needs a DOM this renderer lacks.
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
 vi.mock('@/sync/api/discussions/discussionActions', () => ({
     createDiscussionClient: () => network.client,
@@ -95,8 +100,9 @@ vi.mock('@/sync/sync', () => ({ sync: { patchSessionMetadataWithRetry: vi.fn(), 
 vi.mock('@/components/discussions/useDiscussionDraft', () => ({
     useDiscussionDraft: () => draftState,
     useDiscussionDraftComposerValue: () => draftState,
+    useDiscussionDraftHasText: () => draftState.text.trim() !== '',
 }));
-vi.mock('@/components/discussions/DiscussionComposer', () => ({ DiscussionComposer: (props: Readonly<{ onSend: (content: DiscussionMessageContentV1) => void }>) => { composerProps.current = props; return null; } }));
+vi.mock('@/components/discussions/DiscussionComposer', () => ({ DiscussionComposer: (props: ComposerProps) => { composerProps.current = props; return null; } }));
 vi.mock('@/components/sessions/transcript/viewport/shell/TranscriptListShell', () => ({
     TranscriptListShell: (props: { ref?: React.Ref<unknown>; data: readonly unknown[]; renderItem: (input: { item: unknown }) => React.ReactNode }) => {
         transcriptProps.current = props;
@@ -108,6 +114,7 @@ vi.mock('@/components/sessions/transcript/viewport/shell/TranscriptListShell', (
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { DiscussionDetailsView } = await import('@/components/discussions/DiscussionDetailsView');
+const { useDraftDiscussionAgents } = await import('./draftDiscussionAgents');
 const { t } = await import('@/text');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 
@@ -138,7 +145,8 @@ function message(seq: number, opened: boolean): DiscussionOpenedMessageV1 {
     };
 }
 
-function installNetwork(rows: () => readonly DiscussionOpenedMessageV1[], lastReadSeq = 0, archivedAt: number | null = null) {
+function installNetwork(rows: () => readonly DiscussionOpenedMessageV1[], lastReadSeq = 0, archivedAt: number | null = null,
+    older: readonly DiscussionOpenedMessageV1[] = []) {
     const messageSeq = () => rows().at(-1)?.seq ?? 0;
     const readState = vi.fn<DiscussionRepositoryClient['readState']>(async (_discussionId, lastReadSeq) => ({
         kind: 'succeeded',
@@ -149,6 +157,7 @@ function installNetwork(rows: () => readonly DiscussionOpenedMessageV1[], lastRe
     const mutateReaction = vi.fn<DiscussionRepositoryClient['mutateReaction']>(async () => ({ kind: 'failed', errorCode: 'unexpected-test-write' }));
     const client: DiscussionRepositoryClient = {
         readBatch: async () => ({ kind: 'failed', errorCode: 'unexpected-test-read' }),
+        exactMessages: async () => ({ kind: 'failed', errorCode: 'unexpected-test-read' }),
         attention: async () => ({ kind: 'failed', errorCode: 'unexpected-test-read' }),
         getSettings: async () => ({ kind: 'failed', errorCode: 'unexpected-test-read' }),
         setSettings: async () => ({ kind: 'failed', errorCode: 'unexpected-test-write' }),
@@ -165,9 +174,10 @@ function installNetwork(rows: () => readonly DiscussionOpenedMessageV1[], lastRe
         removeGrant: vi.fn<DiscussionRepositoryClient['removeGrant']>(async () => ({ kind: 'failed', errorCode: 'unexpected-test-write' })),
         list: vi.fn(async () => ({ kind: 'succeeded', value: { v: 1, serverId: address.serverId, discussions: [summary(messageSeq(), lastReadSeq)], nextCursor: null, incomplete: false } })) as never,
         get: vi.fn(async () => ({ kind: 'succeeded', value: { v: 1, serverId: address.serverId, discussion: { ...summary(messageSeq(), lastReadSeq), archivedAt } } })) as never,
-        read: vi.fn(async (_discussionId: string, input?: { afterSeq?: number }) => {
+        read: vi.fn(async (_discussionId: string, input?: { afterSeq?: number; messageId?: string }) => {
             const all = rows();
-            const page = input?.afterSeq === undefined ? all : all.filter((row) => row.seq > input.afterSeq!);
+            const exact = older.filter(row => row.id === input?.messageId);
+            const page = exact.length > 0 ? exact : input?.afterSeq === undefined ? all : all.filter((row) => row.seq > input.afterSeq!);
             return { kind: 'succeeded', value: { v: 1, serverId: address.serverId, discussionId: 'discussion-a', messages: [...page], hasMoreOlder: false, messageSeq: messageSeq(), incomplete: page.some((row) => row.content === null) } };
         }) as never,
         create,
@@ -273,7 +283,7 @@ describe('DiscussionDetailsView visible read', () => {
         expect.soft(post).not.toHaveBeenCalled();
         await screen.pressByTestIdAsync(`session-discussion-delivery-retry-${pending.id}`);
         expect(post).toHaveBeenCalledWith(expect.objectContaining({ discussionId: pending.discussionId,
-            localId: pending.localId, content: pending.content }), undefined);
+            localId: pending.localId, content: pending.content }), undefined, undefined, [participantSessionId]);
         expect(screen.findHostByTestId(`session-discussion-participant-pending-${pending.id}-${participantSessionId}`)).not.toBeNull();
         expect(screen.findByTestId(`session-discussion-delivery-retry-${pending.id}`)).not.toBeNull();
         post.mockResolvedValueOnce({ kind: 'succeeded', value: { v: 1, serverId: address.serverId,
@@ -402,6 +412,26 @@ describe('DiscussionDetailsView visible read', () => {
         expect(scrollToIndex).toHaveBeenCalledTimes(reveals.length);
     });
 
+    it('names a readable Session in the waiting preview of a submitted post', async () => {
+        const { post } = installNetwork(() => [message(1, true)]);
+        post.mockResolvedValueOnce({ kind: 'failed', errorCode: 'discussion_access_forbidden', missingAccountIds: ['alex'] });
+        const sessionId = 'waiting-review-session';
+        const session = createSessionFixture({ id: sessionId, serverId: address.serverId });
+        getStorage().setState({ sessions: { [sessionId]: { ...session, metadata: { ...session.metadata!, name: 'Release review' } } } });
+        const content: DiscussionMessageContentV1 = { v: 1, parts: [
+            { t: 'text', text: 'Could you check this, ' },
+            { t: 'mention', participant: { kind: 'session', sessionId } },
+        ] };
+        const screen = await renderScreen(<DiscussionDetailsView target={target} active standaloneSurface />);
+        await vi.waitFor(() => expect(composerProps.current).not.toBeNull());
+        await act(async () => { composerProps.current!.onSend(content); });
+        await vi.waitFor(() => expect(post.mock.calls[0]?.[0].content).toEqual(content));
+        await vi.waitFor(() => {
+            const preview = screen.findAllByType(MarkdownView).find(node => node.props.markdown?.includes('Could you check this'));
+            expect(preview?.props.inlineReferences.resolve(`session:${sessionId}`)).toMatchObject({ label: 'Release review' });
+        });
+    });
+
     it('opens route focus for navigation without turning a new post into a reply', async () => {
         const network = installNetwork(() => [message(1, true)]);
         await renderScreen(<DiscussionDetailsView target={{ ...target, messageId: 'message-1' }} active standaloneSurface />);
@@ -414,14 +444,15 @@ describe('DiscussionDetailsView visible read', () => {
     });
 
     it('posts the explicit draft Reply target even when route focus points elsewhere and the parent is outside the loaded page', async () => {
-        const network = installNetwork(() => [message(1, true)]);
-        draftState.replyTarget = { kind: 'message', messageId: 'older-parent' };
-        await renderScreen(<DiscussionDetailsView target={{ ...target, messageId: 'message-1' }} active standaloneSurface />);
-        await vi.waitFor(() => expect(composerProps.current).not.toBeNull());
+        const network = installNetwork(() => [message(5, true)], 0, null, [message(2, true)]);
+        draftState.replyTarget = { kind: 'message', messageId: 'message-2' };
+        await renderScreen(<DiscussionDetailsView target={{ ...target, messageId: 'message-5' }} active standaloneSurface />);
+        // Where the reply goes is read from its parent before it can be sent.
+        await vi.waitFor(() => expect(composerProps.current?.isSendDisabled).toBe(false));
         const content = buildDiscussionContentFromPendingText({ previousText: '', pendingText: 'Deliberate reply', mentions: [] });
         await act(async () => { composerProps.current!.onSend(content); });
         await vi.waitFor(() => expect(network.post).toHaveBeenCalled());
-        expect(network.post.mock.calls[0]![0].replyTarget).toEqual({ kind: 'message', messageId: 'older-parent' });
+        expect(network.post.mock.calls[0]![0].replyTarget).toEqual({ kind: 'message', messageId: 'message-2' });
     });
 
     it('shows a message\'s reactions as pills and withdraws the viewer\'s own through the thread repository', async () => {
@@ -442,11 +473,12 @@ describe('DiscussionDetailsView visible read', () => {
         await vi.waitFor(() => expect(screen.findByTestId('session-discussion-reactions-message-1:pill:unicode:🚀')?.props['aria-pressed']).toBe(false));
     });
 
-    it('shows both reactors from the phone message menu and offers Remove only in an active Discussion', async () => {
+    it('identifies a guest reactor in the phone menu and offers Remove only in an active Discussion', async () => {
         const reaction = { kind: 'unicode', emoji: '🚀' } as const;
         const own = { actorId: 'viewer', equalityToken: 'A'.repeat(43), reaction };
         const other = { actorId: 'alice', equalityToken: 'B'.repeat(42) + 'A', reaction };
-        const rows = () => [{ ...message(1, true), reactions: [own, other] }];
+        const guest = { actorId: 'public-guest', equalityToken: 'C'.repeat(42) + 'A', reaction, guest: true as const };
+        const rows = () => [{ ...message(1, true), reactions: [own, other, guest] }];
         const archived = installNetwork(rows, 1, 123);
         const openDetails = async (screen: Awaited<ReturnType<typeof renderScreen>>) => {
             const menuId = 'session-discussion-message-menu-message-1';
@@ -456,6 +488,8 @@ describe('DiscussionDetailsView visible read', () => {
             await act(async () => { menu.props.onSelect('reactions'); });
             expect(screen.findByTestId('session-discussion-reactors-message-1:actor:viewer')).not.toBeNull();
             expect(screen.findByTestId('session-discussion-reactors-message-1:actor:alice')).not.toBeNull();
+            expect(screen.findByTestId('session-discussion-reactors-message-1:actor:public-guest')).not.toBeNull();
+            expect(screen.getTextContent()).toContain('Guest');
         };
         const archivedScreen = await renderScreen(<DiscussionDetailsView target={target} active standaloneSurface />);
         await openDetails(archivedScreen);
@@ -554,6 +588,37 @@ describe('DiscussionDetailsView visible read', () => {
 
         await vi.waitFor(() => expect(create).toHaveBeenCalled());
         expect(create.mock.calls[0]![0].title).toBe('@Alex2');
+    });
+
+    it('invites the agents chosen before the create once the Discussion exists, and says when one could not be added', async () => {
+        const { create } = installNetwork(() => [message(1, true)]);
+        const client = network.client as unknown as DiscussionRepositoryClient;
+        const invite = vi.mocked(client.inviteExecutableParticipant);
+        create.mockImplementation(async input => ({ kind: 'succeeded', value: { v: 1, serverId: address.serverId,
+            discussion: { ...summary(1), creationLocalId: input.creationLocalId }, firstMessage: { ...message(1, true), localId: input.messageLocalId } } }) as never);
+        const preset = (presetId: string) => ({ kind: 'agent' as const, choice: { kind: 'preset' as const, presetId, presetName: presetId },
+            placement: { executionTarget: { serverId: address.serverId, machineId: 'machine-a' }, directory: { kind: 'managed' as const } } });
+        const chosen = await renderHook(() => useDraftDiscussionAgents(exactHomeBinding.scope, undefined));
+        await act(async () => { chosen.getCurrent().toggle(preset('first')); chosen.getCurrent().toggle(preset('second')); });
+        draftState.title = 'Review';
+        const screen = await renderScreen(<DiscussionDetailsView target={{ kind: 'new', address }} active standaloneSurface />);
+        await vi.waitFor(() => expect(composerProps.current).not.toBeNull());
+        expect(invite).not.toHaveBeenCalled();
+        await act(async () => { composerProps.current!.onSend({ v: 1, parts: [{ t: 'text', text: 'Hello' }] }); });
+
+        await vi.waitFor(() => expect(screen.findByTestId('discussion-participants-retry')).not.toBeNull());
+        expect(create.mock.calls[0]![0]).not.toHaveProperty('participants');
+        expect(invite).toHaveBeenCalledOnce();
+        const first = invite.mock.calls[0]![0];
+        expect(first).toMatchObject({ discussionId: 'discussion-a', selection: preset('first') });
+
+        invite.mockResolvedValue({ kind: 'succeeded', value: {} } as never);
+        await screen.pressByTestIdAsync('discussion-participants-retry');
+        await vi.waitFor(() => expect(invite).toHaveBeenCalledTimes(3));
+        // Trying again is the same invitation; the next one follows once it is in.
+        expect(invite.mock.calls[1]![0]).toEqual(first);
+        expect(invite.mock.calls[2]![0]).toMatchObject({ selection: preset('second') });
+        await vi.waitFor(() => expect(screen.findByTestId('session-discussion-draft-agents-invite')).toBeNull());
     });
 
     it.each(['create', 'post'] as const)('admits meaningful flushed %s content while the synchronized draft still reads empty', async (kind) => {

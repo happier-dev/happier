@@ -71,7 +71,8 @@ describe('the launch screen when the App’s code fails to load', () => {
     const shell = openShell(['de-DE', 'en']);
     shell.failScript();
     expect(shell.panel()?.getAttribute('lang')).toBe('de');
-    expect(shell.panel()?.textContent).toContain(launchShellLoadFailureTranslations.de.title);
+    expect(shell.panel()?.querySelector('h1')?.textContent).toBe('Happier konnte nicht starten');
+    expect(shell.panel()?.querySelector('button')?.textContent).toBe('Erneut versuchen');
   });
 
   it('shows the panel when the entry script throws before the App mounts', () => {

@@ -2,8 +2,9 @@ import { z } from "zod/mini";
 
 import { resolveLiveActivityRemoteTransportConfig } from "@/app/activity/liveActivities/resolveLiveActivityRemoteTransport";
 import { decryptLiveActivityTargetSecret, encryptLiveActivityTargetSecret } from "@/app/activity/liveActivities/providers/directApnsLiveActivityProvider";
+import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
-import { db } from "@/storage/db";
+import { db, getActivePrismaRuntime } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import type { Fastify } from "../../types";
@@ -105,7 +106,7 @@ async function lockOwnedSessionForLiveActivityWriteInTx(
     return session !== null;
 }
 
-async function registerDirectApnsTarget(_accountId: string, input: LiveActivityTargetRegistration) {
+async function registerDirectApnsTarget(config: ReturnType<typeof resolveLiveActivityRemoteTransportConfig>, input: LiveActivityTargetRegistration) {
     if (input.tokenKind !== "activitykit_update_token") {
         return {
             ok: false as const,
@@ -113,7 +114,6 @@ async function registerDirectApnsTarget(_accountId: string, input: LiveActivityT
             body: { code: "live_activity_invalid_target_kind" },
         };
     }
-    const config = resolveLiveActivityRemoteTransportConfig(process.env);
     if (!config.directApns.configured) {
         return {
             ok: false as const,
@@ -164,7 +164,7 @@ async function registerDirectApnsTarget(_accountId: string, input: LiveActivityT
     };
 }
 
-async function registerHostedRelayTarget(_accountId: string, input: LiveActivityTargetRegistration) {
+async function registerHostedRelayTarget(config: ReturnType<typeof resolveLiveActivityRemoteTransportConfig>, input: LiveActivityTargetRegistration) {
     if (input.tokenKind !== "activitykit_update_token") {
         return {
             ok: false as const,
@@ -172,7 +172,6 @@ async function registerHostedRelayTarget(_accountId: string, input: LiveActivity
             body: { code: "live_activity_invalid_target_kind" },
         };
     }
-    const config = resolveLiveActivityRemoteTransportConfig(process.env);
     const hostedDiagnostics = config.capabilityDiagnostics.modes.hosted_happier_relay;
     if (config.modeResolution.mode !== "hosted_happier_relay") {
         return {
@@ -213,7 +212,7 @@ async function registerHostedRelayTarget(_accountId: string, input: LiveActivity
     };
 }
 
-async function registerBackgroundWakeTarget(accountId: string, input: LiveActivityTargetRegistration) {
+async function registerBackgroundWakeTarget(config: ReturnType<typeof resolveLiveActivityRemoteTransportConfig>, accountId: string, input: LiveActivityTargetRegistration) {
     if (input.tokenKind !== "expo_push_token") {
         return {
             ok: false as const,
@@ -221,7 +220,6 @@ async function registerBackgroundWakeTarget(accountId: string, input: LiveActivi
             body: { code: "live_activity_invalid_target_kind" },
         };
     }
-    const config = resolveLiveActivityRemoteTransportConfig(process.env);
     if (!config.backgroundWake.enabled) {
         return {
             ok: false as const,
@@ -293,12 +291,13 @@ export function liveActivityTargetsRoutes(app: Fastify) {
             return reply.code(404).send({ code: "live_activity_session_not_found" });
         }
 
+        const config = resolveLiveActivityRemoteTransportConfig(await readRequestHomeEnv(request));
         const transportData =
             input.transportMode === "direct_apns"
-                ? await registerDirectApnsTarget(accountId, input)
+                ? await registerDirectApnsTarget(config, input)
                 : input.transportMode === "hosted_happier_relay"
-                    ? await registerHostedRelayTarget(accountId, input)
-                    : await registerBackgroundWakeTarget(accountId, input);
+                    ? await registerHostedRelayTarget(config, input)
+                    : await registerBackgroundWakeTarget(config, accountId, input);
         if (!transportData.ok) {
             return reply.code(transportData.status).send(transportData.body);
         }
@@ -319,10 +318,20 @@ export function liveActivityTargetsRoutes(app: Fastify) {
             },
             select: LIVE_ACTIVITY_TARGET_EXISTING_SELECT,
         });
-        if (
-            existing
+        const keepDeliveryState = existing !== null
             && existing.endedAt === null
-            && existing.lastFailureCode === null
+            && existing.expoPushToken === transportData.data.expoPushToken
+            && (transportData.data.rawToken === null
+                ? existing.rawTokenEncrypted === null
+                : existing.rawTokenEncrypted !== null && (() => {
+                    try {
+                        return decryptLiveActivityTargetSecret(existing, "rawToken") === transportData.data.rawToken;
+                    } catch {
+                        return false;
+                    }
+                })());
+        if (
+            keepDeliveryState
             && existing.deviceId === input.deviceId
             && existing.serverId === input.serverId
             && existing.sessionId === input.sessionId
@@ -336,33 +345,22 @@ export function liveActivityTargetsRoutes(app: Fastify) {
             && existing.clientServerUrl === clientServerUrl
             && existing.previewCeiling === previewCeiling
             && existing.signInId === signInId
-            && existing.expoPushToken === transportData.data.expoPushToken
         ) {
-            const rawTokenMatches =
-                transportData.data.rawToken === null
-                    ? existing.rawTokenEncrypted === null
-                    : existing.rawTokenEncrypted !== null && (() => {
-                        try {
-                            return decryptLiveActivityTargetSecret(existing, "rawToken") === transportData.data.rawToken;
-                        } catch {
-                            return false;
-                        }
-                    })();
-            if (rawTokenMatches) {
-                return reply.send({ success: true, target: redactLiveActivityTarget(existing) });
-            }
+            return reply.send({ success: true, target: redactLiveActivityTarget(existing) });
         }
 
-        const rawTokenEncrypted = transportData.data.rawToken === null
-            ? null
-            : encryptLiveActivityTargetSecret({
-                accountId,
-                serverId: input.serverId,
-                sessionId: input.sessionId,
-                activityId: input.activityId,
-                field: "rawToken",
-                value: transportData.data.rawToken,
-            });
+        const rawTokenEncrypted = keepDeliveryState
+            ? existing.rawTokenEncrypted
+            : transportData.data.rawToken === null
+                ? null
+                : encryptLiveActivityTargetSecret({
+                    accountId,
+                    serverId: input.serverId,
+                    sessionId: input.sessionId,
+                    activityId: input.activityId,
+                    field: "rawToken",
+                    value: transportData.data.rawToken,
+                });
         const target = await inTx(async (tx) => {
             if (!await lockOwnedSessionForLiveActivityWriteInTx(tx, accountId, input.sessionId)) {
                 return null;
@@ -385,13 +383,19 @@ export function liveActivityTargetsRoutes(app: Fastify) {
                     bundleId,
                     environment,
                     tokenKind: input.tokenKind,
-                    rawTokenEncrypted,
-                    expoPushToken: transportData.data.expoPushToken,
                     clientServerUrl,
                     previewCeiling,
                     signInId,
-                    endedAt: null,
-                    lastFailureCode: null,
+                    ...(keepDeliveryState ? {} : {
+                        rawTokenEncrypted,
+                        expoPushToken: transportData.data.expoPushToken,
+                        endedAt: null,
+                        lastPushedAt: null,
+                        lastPayloadHash: null,
+                        failureCount: 0,
+                        lastFailureCode: null,
+                        diagnostics: getActivePrismaRuntime().DbNull,
+                    }),
                 },
                 create: {
                     accountId,

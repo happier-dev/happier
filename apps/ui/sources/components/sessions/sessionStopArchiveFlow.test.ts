@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 import { standardCleanup } from '@/dev/testkit';
@@ -45,7 +46,7 @@ describe('stopSessionAndMaybeArchive', () => {
     });
     it('tells the user how to retry a Stop refused by an unavailable Machine and retains the original diagnostic', async () => {
         const { stopSessionAndRunAction } = await import('./sessionStopArchiveFlow');
-        const failureCause = {
+        const failureCause: ActionFailureCauseV1 = {
             phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: 403,
         };
         await expect(stopSessionAndRunAction({

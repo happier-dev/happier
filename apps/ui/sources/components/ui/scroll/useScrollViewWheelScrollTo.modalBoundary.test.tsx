@@ -42,6 +42,23 @@ describe('useScrollViewWheelScrollTo (modal boundary)', () => {
         expect(scrollTo).not.toHaveBeenCalled();
     });
 
+    it('moves immediately in reverse from the actual scroll boundary before a scroll event arrives', async () => {
+        const { useScrollViewWheelScrollTo } = await import('./useScrollViewWheelScrollTo');
+        const node = { scrollTop: 40 };
+        const scrollTo = ({ y }: { y: number }) => { node.scrollTop = Math.min(100, y); };
+        function Harness() {
+            const scrollRef = React.useRef({ scrollTo, getScrollableNode: () => node });
+            const { onWheel } = useScrollViewWheelScrollTo(scrollRef, { enabled: true });
+            return React.createElement('div', { onWheel, 'data-testid': 'wheel-region' });
+        }
+        const screen = await renderScreen(<Harness />);
+        const wheel = screen.findByTestId('wheel-region')!.props.onWheel;
+        wheel({ deltaY: 400 });
+        expect(node.scrollTop).toBe(100);
+        wheel({ deltaY: -30 });
+        expect(node.scrollTop).toBe(70);
+    });
+
     it('translates wheel deltas when rendered inside BaseModal', async () => {
         const { ModalBoundaryProvider } = await import('@/modal/context/ModalBoundaryContext');
         const { useScrollViewWheelScrollTo } = await import('./useScrollViewWheelScrollTo');

@@ -86,7 +86,7 @@ async function endReplacedReviewRoundRuns(reviewId: string, currentRoundOrdinal:
         select: { id: true, accountId: true } });
     for (const { id: runId, accountId } of runs) {
         try {
-            const waiting = await db.automationRun.findFirst({ where: { id: runId, AND: [workflowRunAttentionWhere(accountId)] },
+            const waiting = await db.automationRun.findFirst({ where: { id: runId, AND: [workflowRunAttentionWhere(accountId, { includeInterruptedFailure: false })] },
                 select: { state: true, revision: true, finishedAt: true } });
             if (!waiting) continue;
             if (waiting.state !== 'failed') await cancelWorkflowRun({ accountId, runId, expectedRevision: waiting.revision });
@@ -155,7 +155,9 @@ export async function writeReviewRoundState(tx: Tx, input: Readonly<{ isCreate?:
         if (current.state === metadata.state && current.finishedAt?.getTime() === metadata.finishedAt) return false;
         // Person-only admission starts completed; its original Artifact CAS may
         // correct a refused reviewer request before any subsequent content write.
-        if (!(current.state === 'completed' && current.finishedAt?.getTime() === current.startedAt.getTime()
+        // A failed round can still get its own Run's late result: who may bring it stands in the sealed
+        // round, which its writer has read at the version this same write compares.
+        if (current.state !== 'failed' && !(current.state === 'completed' && current.finishedAt?.getTime() === current.startedAt.getTime()
             && (metadata.state === 'failed' || metadata.state === 'cancelled'))) notAdmitted();
     }
     await tx.reviewMetadata.update({ where: { artifactId: reviewId }, data: { state: metadata.state, finishedAt: new Date(metadata.finishedAt) } });

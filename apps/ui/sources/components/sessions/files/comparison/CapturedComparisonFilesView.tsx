@@ -21,7 +21,7 @@ import { projectCapturedScmViewed } from './useCapturedScmComparison';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { useReviewListHunkReview } from '@/components/workspaces/scm/review/hunkReview/useReviewListHunkReview';
-import type { ScmDiffSummaryHost } from '@/sync/ops/scmDiffSummary/results';
+import type { ScmComparisonReadHost } from '@/sync/ops/scmDiffSummary/generate';
 import type { CapturedScmRead } from '@/sync/domains/scm/diffSummary/state';
 import { useCapturedComparisonEvidence } from './useCapturedComparisonEvidence';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
@@ -58,7 +58,7 @@ export function CapturedComparisonFilesView(props: Readonly<{
     discardEnabled?: boolean;
     onRefresh?: () => void;
     serverId?: string | null;
-    host?: ScmDiffSummaryHost;
+    host?: ScmComparisonReadHost;
     comparisonSessionId?: string;
     page?: CapturedScmRead['page'];
     onLoadMore?: () => Promise<void>;
@@ -70,9 +70,10 @@ export function CapturedComparisonFilesView(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     const host = props.host ?? (props.sessionId ? { sessionId: props.sessionId }
-        : props.workspaceScope ? { machineId: props.workspaceScope.machineId } : null);
+        : props.workspaceScope ? { machineId: props.workspaceScope.machineId, workspace: props.workspaceScope.workspace } : null);
     const evidence = useCapturedComparisonEvidence(props.comparison, {
-        host, serverId: props.serverId ?? props.workspaceScope?.serverId, comparisonSessionId: props.comparisonSessionId,
+        host,
+        serverId: props.serverId ?? props.workspaceScope?.serverId, comparisonSessionId: props.comparisonSessionId,
     });
     const comparison = evidence.comparison ?? props.comparison;
     const evidenceKey = evidence.key;
@@ -175,7 +176,7 @@ export function CapturedComparisonFilesView(props: Readonly<{
         {resolvingEvidence ? <SurfaceStateCard kind="loading" title={t('common.loading')} />
             : props.workspaceScope ? <CapturedReviewControls key={JSON.stringify([evidenceKey, comparison.endpoints.after])} scope={props.workspaceScope} comparison={comparison}
             active={props.active !== false}
-            sessionId={props.sessionId} host={props.host} comparisonSessionId={props.comparisonSessionId}
+            sessionId={props.sessionId} host={host ?? undefined} comparisonSessionId={props.comparisonSessionId}
             marks={props.marks} page={props.page} discard={props.discardEnabled === true}
             refresh={props.onRefresh ?? doNotOpenWorkingFile}>{renderReview}</CapturedReviewControls> : renderReview()}
     </View>;
@@ -183,7 +184,7 @@ export function CapturedComparisonFilesView(props: Readonly<{
 
 function CapturedReviewControls(props: Readonly<{
     scope: WorkspaceScopeBase; comparison: ScmComparison; sessionId?: string; marks?: ScmReviewedMarks;
-    host?: ScmDiffSummaryHost; comparisonSessionId?: string;
+    host?: ScmComparisonReadHost; comparisonSessionId?: string;
     active?: boolean;
     page?: CapturedScmRead['page'];
     discard: boolean; refresh: () => void;
@@ -193,7 +194,7 @@ function CapturedReviewControls(props: Readonly<{
     const ownedMarks = useScmReviewedMarks({
         comparison: local && !props.marks && props.active !== false ? props.comparison : null,
         serverId: props.scope.serverId ?? null,
-        host: props.host ?? (props.sessionId ? { sessionId: props.sessionId } : { machineId: props.scope.machineId }),
+        host: props.host ?? null,
         comparisonSessionId: props.comparisonSessionId,
         observation: 'keyed',
     });
@@ -210,7 +211,8 @@ function CapturedReviewControls(props: Readonly<{
     }) : undefined, [local, props.comparison, props.page, record, pending, unavailableReason]);
     const [hideViewed, setHideViewed] = React.useState(false);
     const viewedActions = props.comparison.source.kind === 'pullRequest' ? props.comparison.source.locator.fileViewedActions : undefined;
-    const available = props.active !== false && (local || (props.comparison.freshness !== 'stale' && viewedActions !== undefined));
+    const available = props.active !== false && (local ? !props.host?.workspace
+        : props.comparison.freshness !== 'stale' && viewedActions !== undefined);
     const commands = useCurrentUiContextLocalCommands(available ? [{
         key: HIDE_VIEWED_COMMAND,
         title: t('hunkReview.hideViewed'),

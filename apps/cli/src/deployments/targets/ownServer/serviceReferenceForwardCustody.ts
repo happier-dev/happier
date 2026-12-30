@@ -98,6 +98,7 @@ export function createServiceReferenceForwardCustody(input: Readonly<{
     input.signal.addEventListener('abort', retire, { once: true });
     return {
         retire,
+        isRetained: () => retained,
         adopt(forward: ServiceExportMachineForward) {
             signal.throwIfAborted();
             forwards.set(forward, { forward: Promise.resolve(forward) });

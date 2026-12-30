@@ -4,7 +4,7 @@ import {
 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
 import { isMachineUnreachableFailureCode } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { isExecutionRunTargetUnavailable } from '@/sync/runtime/executionRuns/executionRunHeaderReads';
+import { isExecutionRunTargetUnavailable, type ExecutionRunHeaderSnapshot } from '@/sync/runtime/executionRuns/executionRunHeaderReads';
 
 import type { SessionSideQuestionPresentation } from './sessionSideQuestionUiState';
 
@@ -26,10 +26,7 @@ export type SideQuestionChipMark =
   | 'warning';
 
 /** The Run's lean header as its read owner (`executionRunHeaderReads`) last published it. */
-export type SideQuestionRunRead = Readonly<{
-  run?: ExecutionRunPublicState;
-  unavailable?: 'target_unavailable';
-}>;
+export type SideQuestionRunRead = Partial<Pick<ExecutionRunHeaderSnapshot, 'run' | 'unavailable' | 'failed' | 'readFailure'>>;
 
 export type SideQuestionFailure = Pick<
   NonNullable<ExecutionRunPublicState['error']>,
@@ -43,11 +40,14 @@ export type SideQuestionStatus = Readonly<{
   dismissStops: boolean;
   /** The Run owner's typed cause, passed through unchanged. */
   failure: SideQuestionFailure | null;
+  /** A failed header read, with its typed cause when the reader returned one. */
+  readFailure?: SideQuestionFailure | null;
 }>;
 
 function resolvePhase(read: SideQuestionRunRead | null): SideQuestionPhase {
   if (read?.unavailable) return 'offline';
   const run = read?.run;
+  if (!run && read?.failed) return 'failed';
   // Admitted and not read yet: the Run was just started, so it is working.
   if (!run || run.status === 'running')
     return !run || isExecutionRunActive(run) ? 'running' : 'answered';
@@ -82,10 +82,12 @@ export function resolveSideQuestionStatus(
         : phase === 'answered' && presentation.unread
           ? 'unread'
           : 'question';
+  const failedRunRead = phase === 'failed' && !presentation.refusal && !read?.run;
   return {
     phase,
     mark,
     dismissStops: phase === 'running',
     failure: phase === 'failed' && !presentation.refusal ? (read?.run?.error ?? null) : null,
+    ...(failedRunRead ? { readFailure: read?.readFailure ?? null } : {}),
   };
 }

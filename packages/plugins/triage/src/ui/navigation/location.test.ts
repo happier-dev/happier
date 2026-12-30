@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { TriageEntryRefV1Schema, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
+import { buildTriageLabelledTaskQueuePageV1, INTERNAL_TASK_OWNERSHIP_SCOPE_V1, INTERNAL_TASK_SOURCE_V1, TriageEntryRefV1Schema, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
 import { PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1 } from '@happier-dev/plugin-sdk/ui';
 
@@ -20,6 +20,17 @@ import { CORPUS_DEFAULT_SMART_POLICY_V1 } from '../../corpus/query/smartPolicy.j
 import { TRIAGE_LIST_NO_FILTERS_V1 } from '../../projection/listWindow.js';
 import { TRIAGE_APP_PAGE_LOCAL_ID_V1 } from '../../composer/openEntryDetails.js';
 import { applyTriageSettledSubPathV1 } from '../shell/settledLocation.js';
+
+it('opens an owned, ready, unstarted queue with the exact label from the trigger', () => {
+  const page = buildTriageLabelledTaskQueuePageV1('agent, web/ui');
+  const current = parseTriageRouteSubPathV1(page.subPath);
+  expect(current.filters).toMatchObject({
+    scopes: [{ source: INTERNAL_TASK_SOURCE_V1, unitId: INTERNAL_TASK_OWNERSHIP_SCOPE_V1.mine }],
+    labels: ['agent, web/ui'],
+    ready: 'unstarted',
+  });
+  expect(buildTriageRouteSubPathV1(current)).toBe(page.subPath);
+});
 
 const SOURCE = { pluginId: 'acme.scm', localId: 'github' } as const;
 
@@ -518,7 +529,7 @@ describe('PRs & Issues route owner', () => {
     const filtered = lens({
       filters: {
         ...TRIAGE_LIST_NO_FILTERS_V1,
-        scopes: Array.from({ length: 16 }, (_u, i) => scopeValue(i)),
+        scopes: Array.from({ length: 64 }, (_u, i) => scopeValue(i)),
       },
     });
 

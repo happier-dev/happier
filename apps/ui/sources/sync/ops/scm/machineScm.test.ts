@@ -517,6 +517,20 @@ describe('machineScm', () => {
         )).rejects.toBe(transportError);
     });
 
+    it('returns backend unavailable from a Home Machine refusal during a status read', async () => {
+        const { machineScmStatusSnapshot } = await import('./machineScm');
+        const { socketRpcCodec } = await import('@happier-dev/sync-client');
+        const refusal = { ok: false as const, error: 'RPC target unavailable', errorCode: 'target_unavailable',
+            effectAttempted: false,
+            failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: null },
+            machineAvailabilityDiagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } };
+        machineRpcWithServerScopeMock.mockImplementation(() => socketRpcCodec.decodeResult({ mode: 'plain' }, refusal, 'status'));
+        await expect(machineScmStatusSnapshot('machine-1', { cwd: '/repo' }, { serverId })).resolves.toMatchObject({
+            success: false, errorCode: SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE,
+            actionErrorCode: 'target_unavailable', effectAttempted: false,
+        });
+    });
+
     it('maps unavailable machine-rpc failures to the standard backend unavailable SCM response', async () => {
         setScmSettings({
             settings: {

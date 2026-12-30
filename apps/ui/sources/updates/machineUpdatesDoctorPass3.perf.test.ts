@@ -91,7 +91,7 @@ vi.mock('./buildMachineUpdateGroups', () => ({
     buildMachineUpdateGroups: () => ({ groups: [], remotes: [], uncheckedMachineCount: 0, checkedAt: null }),
 }));
 vi.mock('./items/buildUpdatesSummary', () => ({
-    buildUpdatesSummary: () => ({ actionableCount: 0, uncheckedMachineCount: 0, status: 'upToDate' }),
+    buildUpdatesSummary: () => ({ actionableCount: 0, batchCount: 0, uncheckedMachineCount: 0, status: 'upToDate' }),
 }));
 vi.mock('./machineCapabilitySnapshots', () => ({
     useMachinesCapabilitySnapshots: () => new Map(),

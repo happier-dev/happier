@@ -1,6 +1,7 @@
 import type { SocketCollector } from '../socketClient';
 import type { StoredCredentials } from '../../../../../apps/cli/src/persistence';
 import { callSocketRpc, type SocketRpcContent } from '@happier-dev/sync-client';
+import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import type { TestAuth } from '../auth';
 import { buildTestAccountCliAuthCredentials } from '../cliAuth';
@@ -60,9 +61,9 @@ export function createCliMachineRpcClient(params: Readonly<{ credentials: Stored
   };
 }
 
-/** The same call signed in as a computer of an encrypted test Account: `token` is what `seedCliAuthForTestAccount` returned. */
+/** The same call signed in as a computer: `token` is that computer's own. Without `auth` the Account is unencrypted. */
 export function createTestAccountMachineRpcClient(params: Readonly<{
-  auth: TestAuth; token: string; serverUrl: string; mode?: 'dataKey' | 'legacy';
+  auth?: TestAuth; token: string; serverUrl: string; mode?: 'dataKey' | 'legacy';
 }>): ReturnType<typeof createCliMachineRpcClient> {
   const online = new Set<string>();
   return {
@@ -71,14 +72,15 @@ export function createTestAccountMachineRpcClient(params: Readonly<{
       if (!online.has(machineId)) {
         // A computer is listed a few seconds before it is online, and the Home refuses calls until then.
         await waitFor(async () => (await fetchJson<Array<{ id?: string; active?: boolean }>>(`${params.serverUrl}/v1/machines`, {
-          headers: { Authorization: `Bearer ${params.token}` }, timeoutMs: 5_000,
+          headers: { Authorization: `Bearer ${params.token}`,
+            ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) }, timeoutMs: 5_000,
         })).data.some(machine => machine.id === machineId && machine.active === true),
         { timeoutMs: 120_000, intervalMs: 250, context: `computer ${machineId} online` });
         online.add(machineId);
       }
       const { decodeStoredCredentials } = await import('../../../../../apps/cli/src/persistence');
-      const credentials = decodeStoredCredentials(buildTestAccountCliAuthCredentials({
-        auth: { ...params.auth, token: params.token }, mode: params.mode ?? 'dataKey' }));
+      const credentials = decodeStoredCredentials(params.auth ? buildTestAccountCliAuthCredentials({
+        auth: { ...params.auth, token: params.token }, mode: params.mode ?? 'dataKey' }) : { token: params.token });
       if (!credentials) throw new Error('Expected the sign-in of the test Account');
       return await createCliMachineRpcClient({ credentials, serverUrl: params.serverUrl }).call(...args);
     },

@@ -518,7 +518,7 @@ async function main() {
         // Canonical publication build: every included generator-owned plugin compiles from
         // current source, the bundled plugin inventory is regenerated from those outputs,
         // and the CLI dist build runs after that regeneration.
-        for (const step of resolveCliPublicationBuildSteps({ repoRoot })) {
+        for (const step of resolveCliPublicationBuildSteps({ repoRoot, controllerBuildOrigin: 'official' })) {
           // The release job's own limit bounds a cold build of every plugin; it takes over an hour on GitHub.
           run(opts, step.command, step.args, { cwd: step.cwd, env: step.env, timeoutMs: 0 });
         }

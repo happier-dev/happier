@@ -1,6 +1,5 @@
 import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/managedPluginWebhookDispatcher';
 import { pruneExpiredKeyChallengesV2 } from '@/app/auth/keyChallengeV2';
-import { cleanupExpiredAccountEncryptionTransitions } from '@/app/encryption/accountEncryptionTransitionCoordinator';
 import {
     pruneExpiredTerminalHostedSandboxLeases,
     type HostedSandboxLeasePruneCursor,
@@ -161,13 +160,6 @@ export function createIntrinsicExpiryRetentionRules(forwardManagedPluginWebhook?
                 examined: result.examined,
             };
         }, true),
-        intrinsicRule('accountEncryptionTransitionExpiry', async () => {
-            // One bounded chunk of the earliest expired transition per call; the sweep
-            // calls again while a chunk made progress.
-            const result = await cleanupExpiredAccountEncryptionTransitions();
-            const changed = result.expiredTransitionCount + result.removedStageCount;
-            return { changed, full: changed > 0 };
-        }),
         intrinsicRule('sessionSubagentCustodyReceiptExpiry', async (batchSize, now) => {
             const result = await pruneExpiredSessionSubagentCustodyReceipts({ batchSize, now });
             return { changed: result.deleted, full: result.hasMore };

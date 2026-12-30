@@ -1,3 +1,12 @@
+import { resolveWorkosBrokerConnection, resolveWorkosBrokerSignInReturnUrl, submitWorkosBrokerStandingRead, submitWorkosBrokerLinkPress } from '@/app/integrations/workos/workosBrokerHome';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { BrokerPermissionRefV1Schema } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { z } from 'zod/mini';
+import {
+    BROKER_JOBS_PATH_V1, BrokerJobSuccessV1Schema, BrokerScopedOwnerV1Schema, sameBrokerOwnerV1, type BrokerJobV1,
+} from '@happier-dev/protocol/broker/brokerJobV1';
+import { WORKOS_BROKER_ACTIONS, TeamIdentityWorkosConnectionCandidateV1Schema, WorkosBrokerSignInLinkV1Schema, type WorkosBrokerSignInLinkV1, type TeamIdentityWorkosAdminPortalLinkCreateResultV1, type WorkosBrokerPlatformBindingV1 } from '@happier-dev/protocol/teams';
+import { submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import type {
     TeamIdentityErrorCodeV1,
     TeamIdentityWorkosConnectionCreateInputV1,
@@ -16,6 +25,7 @@ import {
 } from "@/app/home/governance/governancePolicy";
 import { createWorkosAdministrationAdapter } from "@/app/integrations/workos/workosAdministrationAdapter";
 import {
+    readWorkosBrokerHomeConfiguration,
     resolveWorkosPlatformConfig,
     resolveWorkosPlatformRequestPolicy,
     type WorkosPlatformConfigResolution,
@@ -150,7 +160,8 @@ export async function createTeamWorkosConnection(
         if (resolveIdentityConnectionProviderKindPolicy(home, identityConnectionOwner(input.teamId), "workos_sso") !== "allowed") {
             return { ok: false, error: "team_identity_not_allowed" };
         }
-        if (!resolvePlatform(input.env, dependencies)) {
+        const broker = readWorkosBrokerHomeConfiguration(input.env);
+        if (broker ? !broker.binding : !resolvePlatform(input.env, dependencies)) {
             return { ok: false, error: "workos_platform_unavailable" };
         }
 
@@ -280,9 +291,13 @@ function mapConnectionMutationError(status: string): TeamIdentityErrorCodeV1 {
 }
 
 function mapWorkosError(error: unknown): TeamIdentityErrorCodeV1 {
-    const code = error instanceof Error ? error.message : "";
-    if (code === "workos_organization_mismatch") return "workos_organization_mismatch";
-    if (code === "workos_connection_mismatch") return "workos_connection_mismatch";
+    return mapWorkosErrorCode(error instanceof Error ? error.message : "");
+}
+
+export function mapWorkosErrorCode(code: string): TeamIdentityErrorCodeV1 {
+    if (code === 'workos_organization_mismatch' || code === 'workos_organization_link_required'
+        || code === 'workos_platform_unavailable') return code;
+    if (code === "workos_connection_mismatch" || code === "workos_connection_link_required") return "workos_connection_mismatch";
     return "identity_provider_unavailable";
 }
 
@@ -293,10 +308,11 @@ export async function createTeamWorkosAdminPortalLink(
         connectionId: string;
         directorySourceId?: string;
         intent: "sso" | "dsync";
+        brokerJob?: BrokerJobV1;
         env: NodeJS.ProcessEnv;
     }>,
     dependencies: WorkosAdministrationDependencies = {},
-): Promise<Result<Readonly<{ url: string }>>> {
+): Promise<Result<TeamIdentityWorkosAdminPortalLinkCreateResultV1>> {
     const preflight = await inTx(async (tx) => {
         const result = await preflightWorkosConnectionInTx(tx, input);
         const organizationId = result.ok ? result.value.connection.externalReference.organizationId : null;
@@ -307,6 +323,11 @@ export async function createTeamWorkosAdminPortalLink(
     if (!preflight.ok) return preflight;
     if (input.teamId === null && input.intent !== "sso") return { ok: false, error: "identity_connection_invalid" };
     const initialConnectionRevision = preflight.value.connection.revision;
+    const broker = readWorkosBrokerHomeConfiguration(input.env);
+    if (broker) {
+        if (!broker.binding || !input.brokerJob) return { ok: false, error: 'workos_platform_unavailable' };
+        return openBrokerWorkosAdminPortal({ ...input, brokerJob: input.brokerJob }, preflight.value, broker.binding);
+    }
     const platform = resolvePlatform(input.env, dependencies);
     if (!platform) return { ok: false, error: "workos_platform_unavailable" };
 
@@ -319,6 +340,7 @@ export async function createTeamWorkosAdminPortalLink(
         teamId: input.teamId,
         connectionId: input.connectionId,
         purpose: 'workos_admin_portal',
+        ...(input.intent === 'dsync' ? { directory: { sourceId: input.directorySourceId } } : {}),
     });
     if (!returnUrl) return { ok: false, error: "identity_connection_invalid" };
     const adapter = createWorkosAdministrationAdapter(platform.client);
@@ -385,6 +407,88 @@ export async function createTeamWorkosAdminPortalLink(
     return { ok: true, value: { url } };
 }
 
+type WorkosPortalInput = Parameters<typeof createTeamWorkosAdminPortalLink>[0];
+
+async function openBrokerWorkosAdminPortal(
+    input: WorkosPortalInput & { brokerJob: BrokerJobV1 },
+    preflight: WorkosConnectionPreflight,
+    binding: WorkosBrokerPlatformBindingV1,
+): Promise<Result<TeamIdentityWorkosAdminPortalLinkCreateResultV1>> {
+    const { brokerJob: job } = input;
+    const { request } = job.press;
+    const stored = preflight.connection.externalReference;
+    const link = stored.brokerOrganization;
+    if (stored.organizationId !== null && (!link || link.operatorEntryDigest !== binding.entryDigest)) {
+        return { ok: false, error: 'workos_organization_mismatch' };
+    }
+    const owner = identityConnectionOwner(input.teamId);
+    const continuingOrganization = link && link.setupOperationId !== request.operationId ? link : undefined;
+    const expectedAction = continuingOrganization ? WORKOS_BROKER_ACTIONS.createOrganizationPortal
+        : input.teamId === null ? WORKOS_BROKER_ACTIONS.setupHome : WORKOS_BROKER_ACTIONS.createTeamOrganization;
+    const control = z.object({
+        owner: BrokerScopedOwnerV1Schema, intent: z.enum(['sso', 'dsync']),
+        setupOperationId: z.optional(z.uuid()), organizationId: z.optional(z.string()),
+    }).safeParse(job.input);
+    const entryDigest = request.entries[0]?.entryDigest;
+    if (!control.success || !sameBrokerOwnerV1(control.data.owner, owner) || control.data.intent !== input.intent
+        || request.requester.accountId !== input.actorAccountId || request.schedulePermission
+        || request.homeId !== binding.homeId || request.brokerId !== binding.brokerId
+        || request.entries.length !== 1 || !entryDigest || request.actionId !== expectedAction
+        || (input.teamId === null && entryDigest !== binding.entryDigest)
+        || (link && entryDigest !== link.entryDigest)
+        || (continuingOrganization && (control.data.setupOperationId !== continuingOrganization.setupOperationId
+            || control.data.organizationId !== continuingOrganization.organizationId))) {
+        return { ok: false, error: 'identity_connection_invalid' };
+    }
+    const outcome = await submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1, job, BrokerJobSuccessV1Schema,
+        new AbortController().signal, input.env);
+    if (!outcome.ok) return { ok: false, error: mapWorkosError(new Error(outcome.errorCode)) };
+    const portal = z.object({
+        portal: z.string().check(z.minLength(1)),
+        organizationId: z.optional(z.string().check(z.minLength(1))),
+        operatorEntryDigest: z.optional(z.string()),
+        entryDigest: z.optional(z.string()),
+        permission: z.optional(BrokerPermissionRefV1Schema),
+    }).safeParse(outcome.result);
+    if (!portal.success) return { ok: false, error: 'identity_connection_invalid' };
+    if (!link) {
+        const { organizationId } = portal.data;
+        if (!organizationId || portal.data.entryDigest !== entryDigest
+            || (input.teamId !== null && (!portal.data.permission || portal.data.operatorEntryDigest !== binding.entryDigest))) {
+            return { ok: false, error: 'workos_organization_mismatch' };
+        }
+        const persisted = await inTx(async tx => {
+            await acquireTeamIdentityConnectionMutationAdmissionInTx(tx, input);
+            const current = await preflightWorkosConnectionInTx(tx, input);
+            if (!current.ok) return current;
+            const connected = current.value.connection;
+            const installed = connected.externalReference.brokerOrganization;
+            if (installed?.setupOperationId === request.operationId && installed.organizationId === organizationId
+                && installed.entryDigest === entryDigest) return { ok: true as const };
+            if (connected.revision !== preflight.connection.revision || connected.externalReference.organizationId !== null) {
+                return { ok: false as const, error: 'identity_connection_conflict' as const };
+            }
+            const updated = await updateTeamIdentityConnectionInTx(tx, {
+                id: input.connectionId, teamId: input.teamId, expectedRevision: connected.revision,
+                externalReference: {
+                    ...connected.externalReference, organizationId,
+                    brokerOrganization: {
+                        setupOperationId: request.operationId, organizationId, entryDigest, operatorEntryDigest: binding.entryDigest,
+                        ...(portal.data.permission ? { permission: portal.data.permission } : {}),
+                    },
+                },
+            });
+            if (updated.status !== 'applied') return { ok: false as const, error: mapConnectionMutationError(updated.status) };
+            await publishCommittedHomeProviderMutationInTx(tx, owner, updated.connection.providerInstanceId, true, {
+                actorAccountId: input.actorAccountId, action: 'identity_provider.update',
+            });
+            return { ok: true as const };
+        }, { isolationLevel: 'ReadCommitted' });
+        if (!persisted.ok) return persisted;
+    }
+    return { ok: true, value: { sealedAnswer: portal.data.portal } };
+}
+
 async function recordWorkosCandidateInTx(
     tx: Tx,
     input: Readonly<{
@@ -395,12 +499,14 @@ async function recordWorkosCandidateInTx(
             strategy: string;
             status: string;
         }>;
+        brokerSignIn?: WorkosBrokerSignInLinkV1;
         now: Date;
         env: NodeJS.ProcessEnv;
     }>,
 ): Promise<Result<IdentityConnectionV1>> {
     let connection = input.preflight.connection;
-    if (connection.externalReference.connectionId !== input.candidate.connectionId) {
+    if (connection.externalReference.connectionId !== input.candidate.connectionId
+        || (input.brokerSignIn && !sameStrictJsonValue(connection.externalReference.brokerSignIn ?? null, input.brokerSignIn))) {
         // Whether the exact connection may still change is the connection
         // lifecycle's decision, not a second rule here: it refuses the write once
         // the binding has been enabled or an AccountIdentity was issued under this
@@ -414,6 +520,7 @@ async function recordWorkosCandidateInTx(
             externalReference: {
                 ...connection.externalReference,
                 connectionId: input.candidate.connectionId,
+                ...(input.brokerSignIn ? { brokerSignIn: input.brokerSignIn } : {}),
             },
         });
         if (updated.status !== "applied") {
@@ -444,6 +551,31 @@ async function recordWorkosCandidateInTx(
         : { ok: false, error: mapConnectionMutationError(observed.status) };
 }
 
+export async function listBrokerWorkosConnectionCandidates(
+    env: NodeJS.ProcessEnv,
+    teamId: string | null,
+    reference: TeamIdentityConnectionView["externalReference"],
+) {
+    const binding = resolveWorkosBrokerConnection(env, teamId, reference)?.binding;
+    if (!binding) return { ok: false as const, error: "workos_platform_unavailable" as const };
+    const outcome = await submitWorkosBrokerStandingRead(env, binding, WORKOS_BROKER_ACTIONS.listConnections);
+    if (!outcome.ok) return { ok: false as const, error: mapWorkosErrorCode(outcome.errorCode) };
+    const parsed = z.strictObject({ connections: z.array(TeamIdentityWorkosConnectionCandidateV1Schema) }).safeParse(outcome.result);
+    return parsed.success
+        ? { ok: true as const, value: parsed.data.connections }
+        : { ok: false as const, error: "identity_provider_unavailable" as const };
+}
+
+export function missingWorkosConnectionPresentation(connection: TeamIdentityConnectionView, connectionId: string, lastCheckedAt: Date) {
+    const previous = connection.lastObservation?.kind === "workos_sso" ? connection.lastObservation.presentation : null;
+    return {
+        displayName: previous?.displayName ?? connectionId,
+        strategy: previous?.strategy ?? "unknown",
+        status: "missing",
+        lastCheckedAt,
+    };
+}
+
 export async function reconcileTeamWorkosConnection(
     input: Partial<TeamOperationAuthenticationContext> & Readonly<{
         actorAccountId: string;
@@ -458,14 +590,20 @@ export async function reconcileTeamWorkosConnection(
     if (!preflight.ok) return preflight;
     const organizationId = preflight.value.connection.externalReference.organizationId;
     if (organizationId === null) return { ok: false, error: "identity_connection_invalid" };
-    const platform = resolvePlatform(input.env, dependencies);
-    if (!platform) return { ok: false, error: "workos_platform_unavailable" };
-    const adapter = createWorkosAdministrationAdapter(platform.client);
+    const broker = readWorkosBrokerHomeConfiguration(input.env);
     let listedCandidates;
-    try {
-        listedCandidates = await adapter.listSsoConnections(organizationId);
-    } catch (error) {
-        return { ok: false, error: mapWorkosError(error) };
+    if (broker) {
+        const listed = await listBrokerWorkosConnectionCandidates(input.env, input.teamId, preflight.value.connection.externalReference);
+        if (!listed.ok) return listed;
+        listedCandidates = listed.value;
+    } else {
+        const platform = resolvePlatform(input.env, dependencies);
+        if (!platform) return { ok: false, error: "workos_platform_unavailable" };
+        try {
+            listedCandidates = await createWorkosAdministrationAdapter(platform.client).listSsoConnections(organizationId);
+        } catch (error) {
+            return { ok: false, error: mapWorkosError(error) };
+        }
     }
 
     // An exact selection belongs to the immutable provider namespace: once chosen it is only
@@ -483,7 +621,8 @@ export async function reconcileTeamWorkosConnection(
             ? []
             : [selectedCandidate];
 
-    if (selectedConnectionId === null && candidates.length > 1) {
+    const requiresSignedSelection = broker && !preflight.value.connection.externalReference.brokerSignIn;
+    if (candidates.length > 0 && (requiresSignedSelection || (selectedConnectionId === null && candidates.length > 1))) {
         return {
             ok: true,
             value: projectIdentityConnectionResult(
@@ -513,17 +652,7 @@ export async function reconcileTeamWorkosConnection(
                 expectedRevision,
                 presentation: externalReference.connectionId === null
                     ? null
-                    : {
-                        displayName: current.value.connection.lastObservation?.kind === "workos_sso"
-                            ? current.value.connection.lastObservation.presentation?.displayName
-                                ?? externalReference.connectionId
-                            : externalReference.connectionId,
-                        strategy: current.value.connection.lastObservation?.kind === "workos_sso"
-                            ? current.value.connection.lastObservation.presentation?.strategy ?? "unknown"
-                            : "unknown",
-                        status: "missing",
-                        lastCheckedAt: (dependencies.now ?? (() => new Date()))(),
-                    },
+                    : missingWorkosConnectionPresentation(current.value.connection, externalReference.connectionId, (dependencies.now ?? (() => new Date()))()),
             });
             if (result.status === "applied") {
                 await publishCommittedHomeProviderMutationInTx(tx, identityConnectionOwner(input.teamId), result.connection.providerInstanceId, true, null);
@@ -573,6 +702,7 @@ export async function setTeamWorkosConnection(
         connectionId: string;
         expectedRevision: number;
         workosConnectionId: string;
+        brokerJob?: BrokerJobV1;
         env: NodeJS.ProcessEnv;
     }>,
     dependencies: WorkosAdministrationDependencies = {},
@@ -581,16 +711,43 @@ export async function setTeamWorkosConnection(
     if (!preflight.ok) return preflight;
     const organizationId = preflight.value.connection.externalReference.organizationId;
     if (organizationId === null) return { ok: false, error: "identity_connection_invalid" };
-    const platform = resolvePlatform(input.env, dependencies);
-    if (!platform) return { ok: false, error: "workos_platform_unavailable" };
+    const broker = readWorkosBrokerHomeConfiguration(input.env);
     let candidate;
-    try {
-        candidate = await createWorkosAdministrationAdapter(platform.client).getSsoConnection({
-            organizationId,
-            connectionId: input.workosConnectionId,
-        });
-    } catch (error) {
-        return { ok: false, error: mapWorkosError(error) };
+    let brokerSignIn: WorkosBrokerSignInLinkV1 | undefined;
+    if (broker) {
+        const binding = resolveWorkosBrokerConnection(input.env, input.teamId, preflight.value.connection.externalReference)?.binding;
+        if (!binding) return { ok: false, error: 'workos_platform_unavailable' };
+        const job = input.brokerJob;
+        const signIn = job && z.object({ signIn: WorkosBrokerSignInLinkV1Schema }).safeParse(job.input);
+        if (!signIn?.success || !resolveWorkosBrokerSignInReturnUrl(input.env, preflight.value.connection.providerInstanceId)) {
+            return { ok: false, error: 'identity_connection_invalid' };
+        }
+        const outcome = await submitWorkosBrokerLinkPress(input.env, binding, input.actorAccountId,
+            WORKOS_BROKER_ACTIONS.bindConnection, { connectionId: input.workosConnectionId, signIn: signIn.data.signIn }, job);
+        if (!outcome) return { ok: false, error: 'identity_connection_invalid' };
+        if (!outcome.ok) return { ok: false, error: mapWorkosError(new Error(outcome.errorCode)) };
+        const parsed = z.strictObject({
+            kind: z.literal('workos-sso-connection'), entryDigest: z.literal(binding.permit.entryDigest),
+            organizationId: z.literal(organizationId), connectionId: z.literal(input.workosConnectionId),
+            candidate: TeamIdentityWorkosConnectionCandidateV1Schema, signIn: WorkosBrokerSignInLinkV1Schema,
+        }).safeParse(outcome.result);
+        if (!parsed.success || parsed.data.candidate.connectionId !== input.workosConnectionId
+            || !sameStrictJsonValue(parsed.data.signIn, signIn.data.signIn)) {
+            return { ok: false, error: 'workos_connection_mismatch' };
+        }
+        candidate = parsed.data.candidate;
+        brokerSignIn = parsed.data.signIn;
+    } else {
+        const platform = resolvePlatform(input.env, dependencies);
+        if (!platform) return { ok: false, error: "workos_platform_unavailable" };
+        try {
+            candidate = await createWorkosAdministrationAdapter(platform.client).getSsoConnection({
+                organizationId,
+                connectionId: input.workosConnectionId,
+            });
+        } catch (error) {
+            return { ok: false, error: mapWorkosError(error) };
+        }
     }
     if (candidate.status.toLowerCase() !== "active") {
         return { ok: false, error: "workos_connection_mismatch" };
@@ -603,6 +760,7 @@ export async function setTeamWorkosConnection(
         const result = await recordWorkosCandidateInTx(tx, {
             preflight: current.value,
             candidate,
+            brokerSignIn,
             now,
             env: input.env,
         });

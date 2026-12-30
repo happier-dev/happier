@@ -138,7 +138,7 @@ const ITEMS = [
   }),
 ];
 
-async function renderList(onAction = vi.fn()) {
+async function renderList(onAction = vi.fn(), items: readonly DesktopActivityOverlayItemRowModel[] = ITEMS) {
   await act(async () =>
     harness.root.render(
       <DesktopActivityOverlayExpandedCards
@@ -149,7 +149,7 @@ async function renderList(onAction = vi.fn()) {
           expanded: {
             title: 'Sessions',
             rows: ROWS,
-            items: ITEMS,
+            items,
             cards: [
               {
                 id: 'multi-session-list',
@@ -204,6 +204,23 @@ describe('DesktopActivityOverlay item rows', () => {
     expect(query('desktop-activity-overlay-item-review-row-wait')?.textContent).toMatch(/^\d+:\d{2}$/);
   });
 
+  it('distinguishes Runs with the same ask using the names their privacy permits', async () => {
+    const held = ITEMS[0]!;
+    await renderList(vi.fn(), [
+      held,
+      { ...held, key: 'other', title: 'Weekend release' },
+      { ...held, key: 'withheld', privacyMode: 'status_only', title: 'Waiting for review', askHeadline: undefined },
+    ]);
+    const label = (key: string) => harness.container
+      .querySelector(`[data-testid="desktop-activity-overlay-item-${key}-row"]`)
+      ?.getAttribute('aria-label');
+    expect(label('hold')).toContain('Nightly release');
+    expect(label('other')).toContain('Weekend release');
+    expect(label('hold')).toContain(held.askHeadline);
+    expect(label('other')).toContain(held.askHeadline);
+    expect(label('withheld')).toBe('A workflow is waiting for your review');
+  });
+
   it('says what waits in the island\'s words when its content is withheld', async () => {
     await renderList();
     const verdict = harness.container.querySelector('[data-testid="desktop-activity-overlay-item-verdict-row"]')!;
@@ -226,6 +243,26 @@ describe('DesktopActivityOverlay item rows', () => {
     expect(query('desktop-activity-overlay-item-triage-queue-count')).toBeNull();
     // At rest the queue's depth is its state: no generic update word beside it.
     expect(query('desktop-activity-overlay-item-triage-row')?.textContent).not.toContain('Updates');
+  });
+
+  it('draws the Workflow’s mixed execution children and keeps the step rail for a Run without children', async () => {
+    const held = ITEMS[0]!;
+    await renderList(vi.fn(), [
+      { ...held, executionRun: { children: [
+        { state: 'done' }, { state: 'waiting' }, { state: 'running' }, { state: 'stalled' },
+      ] } },
+      ITEMS[1]!,
+    ]);
+    const branch = harness.container.querySelector('[data-testid="desktop-activity-overlay-item-hold-branch"]');
+    expect(branch).not.toBeNull();
+    expect([...branch!.querySelectorAll('[data-testid*="-node-"]')].map(testId)).toEqual([
+      'desktop-activity-overlay-item-hold-branch-node-0-done',
+      'desktop-activity-overlay-item-hold-branch-node-1-held',
+      'desktop-activity-overlay-item-hold-branch-node-2-current',
+      'desktop-activity-overlay-item-hold-branch-node-3-ahead',
+    ]);
+    expect(harness.container.querySelector('[data-testid="desktop-activity-overlay-item-hold-rail"]')).toBeNull();
+    expect(harness.container.querySelector('[data-testid="desktop-activity-overlay-item-docs-rail-node-2-current"]')).not.toBeNull();
   });
 
   it('keeps one decision row, on a hold only', async () => {

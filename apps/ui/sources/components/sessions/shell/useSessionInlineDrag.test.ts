@@ -278,10 +278,9 @@ describe('useSessionInlineDrag', () => {
         return { ...base, ...overrides };
     }
 
-    it('resolves one canonical drop result on update and writes numeric overlay geometry', async () => {
+    it('forwards the current pointer and reports the resolved drop result', async () => {
         const { useSessionInlineDrag } = await import('./useSessionInlineDrag');
 
-        const overlayShared = sharedOverlayValues();
         const onDragUpdate = vi.fn();
         const resolveDropResult = vi.fn(() => resolvedDrop(
             lineResult('session:server:target', 2),
@@ -289,7 +288,6 @@ describe('useSessionInlineDrag', () => {
         ));
 
         const hook = await renderHook(() => useSessionInlineDrag(dragParams({
-            overlayShared,
             onDragUpdate,
             resolveDropResult,
         })));
@@ -312,14 +310,6 @@ describe('useSessionInlineDrag', () => {
             groupKey: 'g1',
             result: lineResult('session:server:target', 2),
         });
-        expect(overlayShared.overlayVisible.value).toBe(1);
-        expect(overlayShared.overlayKind.value).toBe(TREE_DROP_OVERLAY_KIND_LINE);
-        expect(overlayShared.overlayTop.value).toBe(12);
-        expect(overlayShared.overlayHeight.value).toBe(2);
-        expect(overlayShared.overlayLeft.value).toBe(24);
-        expect(overlayShared.overlayRight.value).toBe(204);
-        expect(overlayShared.overlayDepth.value).toBe(2);
-
         await hook.unmount();
     });
 
@@ -397,7 +387,9 @@ describe('useSessionInlineDrag', () => {
             absoluteY: 64,
         });
 
-        expect(overlayShared.overlayKind.value).toBe(TREE_DROP_OVERLAY_KIND_LINE);
+        // The list owner publishes the live cue before the gesture is cancelled.
+        overlayShared.overlayVisible.value = 1;
+        overlayShared.overlayKind.value = TREE_DROP_OVERLAY_KIND_LINE;
 
         gesture.handlers.onTouchesCancelled?.();
         gesture.handlers.onFinalize?.({

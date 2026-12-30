@@ -21,7 +21,10 @@ type ExecuteResult = Awaited<ReturnType<Execute>>;
 /** Filesystem execution lives on the remote daemon, outside this UI process. */
 type MachineFilesystemEffects = Pick<import('@happier-dev/protocol/actions/executor/types').ActionExecutorDeps,
     'languageIntelligenceApply' | 'workspaceFilesReplace' | 'workspaceFilesReplacePreview'>;
+type MachineServiceEffects = Pick<import('@happier-dev/protocol/actions/executor/types').ActionExecutorDeps,
+    'machineServiceScope' | 'machineServiceExec'>;
 type SessionSend = import('@happier-dev/protocol/actions/executor/types').ActionExecutorDeps['sessionSendMessage'];
+type SessionAnswer = import('@happier-dev/protocol/actions/executor/types').ActionExecutorDeps['sessionUserActionAnswer'];
 
 /**
  * An explicit UI proposal through the public approval Action. Ordinary UI
@@ -216,8 +219,10 @@ export async function replayApprovedAsDaemon(input: Readonly<{
     /** Runtime-native Actions use their real owner over the caller's daemon IO boundary. */
     runtimeActionExecute?: import('@happier-dev/protocol/actions/executor/types').RuntimeActionExecute;
     artifactAction?: import('@happier-dev/protocol/actions/executor/types').ActionExecutorDeps['artifactAction'];
+    machineServiceEffects?: MachineServiceEffects;
     machineFilesystemEffects?: MachineFilesystemEffects;
     sessionSendMessage?: SessionSend;
+    sessionUserActionAnswer?: SessionAnswer;
     /** The Home external-Action ingress decides before replaying at that daemon. */
     decision?: 'approve' | 'reject';
 }>): Promise<ExecuteResult> {
@@ -249,11 +254,13 @@ export async function replayApprovedAsDaemon(input: Readonly<{
         const read = (artifactId: string) => account.fetchArtifact(artifactId);
         const deps = {
             ...input.machineFilesystemEffects,
+            ...input.machineServiceEffects,
             ...createMachineConnectionActionDeps(),
             resolveServerProfileScopeId: resolveServerProfileScopeIdForIdentifier,
             ...(input.runtimeActionExecute ? { runtimeActionExecute: input.runtimeActionExecute } : {}),
             ...(input.artifactAction ? { artifactAction: input.artifactAction } : {}),
             ...(input.sessionSendMessage ? { sessionSendMessage: input.sessionSendMessage } : {}),
+            ...(input.sessionUserActionAnswer ? { sessionUserActionAnswer: input.sessionUserActionAnswer } : {}),
             readApprovalProfile: (id, context) => readBoundApprovalProfile(account, id, context.signal),
             connectedServiceAction: createUiConnectedServiceAction(account),
             providerActionExecute: createUiProviderActionExecuteV1(account),
@@ -305,7 +312,9 @@ export async function executeOwnMachineApprovalDecisionBoundary(input: Readonly<
     signal?: AbortSignal | null;
     runtimeActionExecute?: import('@happier-dev/protocol/actions/executor/types').RuntimeActionExecute;
     machineFilesystemEffects?: MachineFilesystemEffects;
+    machineServiceEffects?: MachineServiceEffects;
     sessionSendMessage?: SessionSend;
+    sessionUserActionAnswer?: SessionAnswer;
 }>) {
     const [{ ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema }, { getActionSpec }] = await Promise.all([
         import('@happier-dev/protocol/actions/externalActionApi'),
@@ -321,7 +330,9 @@ export async function executeOwnMachineApprovalDecisionBoundary(input: Readonly<
         artifactId: decision.artifactId, decision: decision.decision, ...(input.signal ? { signal: input.signal } : {}),
         ...(input.runtimeActionExecute ? { runtimeActionExecute: input.runtimeActionExecute } : {}),
         ...(input.machineFilesystemEffects ? { machineFilesystemEffects: input.machineFilesystemEffects } : {}),
+        ...(input.machineServiceEffects ? { machineServiceEffects: input.machineServiceEffects } : {}),
         ...(input.sessionSendMessage ? { sessionSendMessage: input.sessionSendMessage } : {}),
+        ...(input.sessionUserActionAnswer ? { sessionUserActionAnswer: input.sessionUserActionAnswer } : {}),
     });
     return ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'approval.request.decide', requestId: envelope.requestId, execution: result });
 }
@@ -334,6 +345,7 @@ export async function installOwnMachineApprovalReplayBoundary(input: Readonly<{
     machineId: string;
     runtimeActionExecute?: import('@happier-dev/protocol/actions/executor/types').RuntimeActionExecute;
     machineFilesystemEffects?: MachineFilesystemEffects;
+    machineServiceEffects?: MachineServiceEffects;
 }>) {
     const { createPlainMachineRowFixture } = await import('../fixtures/machineFixtures');
     const machine = {

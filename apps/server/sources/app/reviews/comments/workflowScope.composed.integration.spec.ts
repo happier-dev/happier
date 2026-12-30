@@ -65,7 +65,7 @@ function actionDependencies(overrides: Partial<ActionExecutorDeps>): ActionExecu
         sessionSendMessage: unused, sessionPermissionRespond: unused, sessionUserActionAnswer: unused,
         sessionModeSet: unused, sessionModesList: unused, sessionTargetPrimarySet: unused,
         sessionTargetTrackedSet: unused, sessionList: unused, sessionActivityGet: unused,
-        sessionRecentMessagesGet: unused, resetGlobalVoiceAgent: () => { throw new Error('unexpected_voice_dependency'); },
+        resetGlobalVoiceAgent: () => { throw new Error('unexpected_voice_dependency'); },
         teleportVoiceAgentToSessionRoot: unused,
         daemonMemorySearch: unused, daemonMemoryGetWindow: unused, daemonMemoryEnsureUpToDate: unused,
         ...overrides,

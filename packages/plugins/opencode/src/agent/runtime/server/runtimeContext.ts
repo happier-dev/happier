@@ -62,7 +62,8 @@ export type OpenCodeRuntimeContext = Readonly<{
   ui: Pick<AgentRuntimeContext['services']['interactions'], 'askQuestions'>;
   sessions: Readonly<{
     current: Readonly<{
-      transcripts?: Pick<AgentSessionRuntimeContext['session']['services']['transcripts'], 'reconcileSourceIdentities' | 'publishSessionEvent'>;
+      transcripts?: Pick<AgentSessionRuntimeContext['session']['services']['transcripts'],
+        'readNativeForkCopiedHistoryBeforeMs' | 'reconcileSourceIdentities' | 'publishSessionEvent'>;
       subagents?: Pick<
         AgentSessionRuntimeContext['session']['services']['subagents'],
         'observe'

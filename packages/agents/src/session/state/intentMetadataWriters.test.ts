@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import { computeMonotonicUpdatedAt } from '../timestamps/monotonic.js';
 import {
   computeNextMetadataConfigOptionOverrideV1,
-  computeNextMetadataStringOverrideV1,
   computeNextPermissionIntentMetadata,
 } from './intentMetadataWriters.js';
 
@@ -75,48 +74,6 @@ describe("session state intent metadata writers", () => {
         expect(next).toEqual({
             permissionMode: "default",
             permissionModeUpdatedAt: 42,
-        });
-    });
-
-    it("never writes the deployed modelOverrideV1 compatibility field", () => {
-        const metadata = {
-            modelOverrideV1: {
-                v: 1,
-                updatedAt: 10,
-                modelId: "gpt-4",
-            },
-        };
-        const next = computeNextMetadataStringOverrideV1({
-            metadata,
-            overrideKey: "modelOverrideV1",
-            valueKey: "modelId",
-            value: "gpt-5",
-            updatedAt: 20,
-        });
-
-        expect(next).toBe(metadata);
-    });
-
-    it("dual-writes canonical and legacy session mode override keys", () => {
-        const next = computeNextMetadataStringOverrideV1({
-            metadata: {},
-            overrideKey: "acpSessionModeOverrideV1",
-            valueKey: "modeId",
-            value: "plan",
-            updatedAt: 20,
-        });
-
-        expect(next).toMatchObject({
-            sessionModeOverrideV1: {
-                v: 1,
-                updatedAt: 20,
-                modeId: "plan",
-            },
-            acpSessionModeOverrideV1: {
-                v: 1,
-                updatedAt: 20,
-                modeId: "plan",
-            },
         });
     });
 

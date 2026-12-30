@@ -54,7 +54,7 @@ import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { connectRoutes } from "./connectRoutes";
 import { auth } from "@/app/auth/auth";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
-import { mutateConnectedServiceCredential, mutateLegacyConnectedServiceVendorToken } from "./credentials/mutation";
+import { mutateConnectedServiceCredential } from "./credentials/mutation";
 import {
     deleteQualifiedConnectedServiceCredentialForStorageMode,
 } from "./qualifiedConnectedAccounts/credentialRepository";
@@ -132,8 +132,13 @@ describe("connectRoutes (connected services v3) plaintext credential endpoints (
         await db.account.deleteMany().catch(() => {});
     });
 
-    it("stores and returns a plaintext credential envelope for plaintext accounts (server sealed at rest)", async () => {
+    it.each([
+        { url: 'https://own.example.test', status: 200 },
+        { url: 'https://api.happier.dev', status: 503 },
+        { url: 'https://api-alpha.happier.dev', status: 503 },
+    ])("handles a plaintext credential envelope on $url", async ({ url, status }) => {
         harness.resetEnv({
+            HAPPIER_CANONICAL_SERVER_URL: url,
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "plain",
             HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_CREDENTIALS_AT_REST: "server_sealed",
@@ -179,7 +184,12 @@ describe("connectRoutes (connected services v3) plaintext credential endpoints (
                 expectedCredentialRevision: null,
             },
         });
-        expect(register.statusCode).toBe(200);
+        expect(register.statusCode).toBe(status);
+        if (status === 503) {
+            expect(register.json()).toEqual({ error: 'broker_operation_unavailable' });
+            await expect(db.serviceAccountToken.count({ where: { accountId: user.id } })).resolves.toBe(0);
+            return;
+        }
         expect(register.json()).toEqual(expect.objectContaining({ success: true, credentialRevision: expect.any(String) }));
 
         const getOne = await app.inject({
@@ -496,12 +506,11 @@ describe("connectRoutes (connected services v3) plaintext credential endpoints (
         const base = {
             serviceId: "openai-codex", profileId: "work", token: new Uint8Array([1]),
             metadata: { v: 2, format: "account_scoped_v1", kind: "oauth", providerEmail: null, providerAccountId: null },
-            expiresAt: null, incomingIdentity: { providerEmail: null, providerAccountId: null }, allowProviderIdentityChange: false,
+            expiresAt: null, allowProviderIdentityChange: false,
             expectedCredentialRevision: null,
         } as const;
         await expect(mutateConnectedServiceCredential({ ...base, accountId: plain.id, storageMode: "sealed" })).resolves.toEqual({ status: "storage_mode_mismatch" });
         await expect(mutateConnectedServiceCredential({ ...base, accountId: e2ee.id, storageMode: "plain" })).resolves.toEqual({ status: "storage_mode_mismatch" });
-        await expect(mutateLegacyConnectedServiceVendorToken({ accountId: e2ee.id, vendor: "anthropic" })).resolves.toEqual({ status: "revision_required" });
         expect(await db.serviceAccountToken.count()).toBe(0);
     });
 
@@ -1109,10 +1118,6 @@ describe("connectRoutes (connected services v3) plaintext credential endpoints (
             },
             expiresAt: null,
             storageMode: "sealed",
-            incomingIdentity: {
-                providerEmail: null,
-                providerAccountId: null,
-            },
             allowProviderIdentityChange: false,
             expectedCredentialRevision: null,
         } as const;

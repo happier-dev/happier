@@ -200,6 +200,27 @@ describe('resolveForkInheritedOverridesFromMetadata', () => {
     ]);
   });
 
+  it('retains distinct native and legacy option IDs when the forked Session opens', () => {
+    const inherited = resolveForkInheritedOverridesFromMetadata({
+      sessionConfigOptionOverridesV1: { v: 1, updatedAt: 20,
+        overrides: { ' speed ': { value: 'fast', updatedAt: 20 } } },
+      acpConfigOptionOverridesV1: { v: 1, updatedAt: 10,
+        overrides: { speed: { value: 'slow', updatedAt: 10 } } },
+    }, codexTarget);
+    const child = mergeSessionMetadataForStartup({
+      current: { ...createTestMetadata(), ...inherited.metadata },
+      next: createTestMetadata(), mode: 'attach', nowMs: 30,
+    });
+    expect.soft(inherited.spawn.sessionConfigOptionOverrides?.overrides).toEqual({
+      ' speed ': { value: 'fast', updatedAt: 20 },
+      speed: { value: 'slow', updatedAt: 10 },
+    });
+    expect(resolveSessionConfigOptionOverridesFromMetadataSnapshot({ metadata: child })).toEqual([
+      { configId: 'speed', valueId: 'slow', updatedAt: 10 },
+      { configId: ' speed ', valueId: 'fast', updatedAt: 20 },
+    ]);
+  });
+
   it('retains config override intent despite retired parent fields', () => {
     const result = resolveForkInheritedOverridesFromMetadata({
       sessionConfigOptionOverridesV1: { v: 1, updatedAt: 2, retiredField: true,

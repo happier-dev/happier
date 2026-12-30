@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { runWithBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
 
 import { createRealGitScmBackendRuntimeServices, runWithGitScmCommandRunner, runWithRealGitScmRuntime } from '../testkit/scmRuntime.test-support.js';
 import { observeGitBranchIntegrations, readGitCommitReach } from './branchIntegration.js';
@@ -95,6 +96,101 @@ describe('merge facts for many branches', () => {
         expect(launches.filter(args => args[0] === 'rev-list' && args.includes('--merges'))).toEqual([]);
         expect(launches.filter(args => args[0] === 'diff' && args.includes('--name-only'))).toEqual([]);
     }, 60_000);
+
+    it('reads each shared base patch once across rebase proofs and squash fallback', async () => {
+        const ancestor = '0'.repeat(40);
+        const branchA = 'a'.repeat(40);
+        const branchB = 'b'.repeat(40);
+        const whitespaceBranch = 'c'.repeat(40);
+        const baseA = 'd'.repeat(40);
+        const baseB = 'e'.repeat(40);
+        const patchA = '1'.repeat(40);
+        const patchB = '2'.repeat(40);
+        const whitespacePatch = '3'.repeat(40);
+        const patchIds = new Map([
+            [branchA, patchA], [branchB, patchB], [whitespaceBranch, whitespacePatch],
+            [baseA, patchA], [baseB, patchB],
+        ]);
+        const nameLog = (commits: readonly string[]) => commits.map(commit => `\0${commit}\0\nshared\0`).join('');
+        const result = (stdout: string) => ({ success: true, stdout, stderr: '', exitCode: 0 });
+
+        async function compare(heads: readonly string[], options: { failBranch?: string; distinctMergeBases?: true } = {}) {
+            const boundary = (head: string) => options.distinctMergeBases && head === branchB ? baseA : ancestor;
+            async function runCommand({ args, stdin }: { args: readonly string[]; stdin?: string }) {
+                if (args[0] === 'rev-list') {
+                    return result((stdin ?? '').trim().split('\n').filter(head => head !== ancestor)
+                        .map(head => `${head} ${boundary(head)}\n`).join(''));
+                }
+                if (args[0] === 'merge-base' && args[1] === '--octopus') return result(`${ancestor}\n`);
+                if (args[0] === 'diff-tree') {
+                    return result((stdin ?? '').trim().split('\n').map(line =>
+                        `${line.split(' ')[0]}\0:100644 100644 a b M\0shared\0`).join(''));
+                }
+                if (args[0] === 'log' && args.includes('--name-only')) {
+                    const branch = [branchA, branchB, whitespaceBranch].find(head => args.includes(`${boundary(head)}..${head}`));
+                    if (branch) return result(nameLog([branch]));
+                    return result(nameLog(args.includes(`${baseA}..main`) ? [baseB] : [baseA, baseB]));
+                }
+                // Git cherry treats the whitespace mismatch as an equivalence candidate, too.
+                if (args[0] === 'cherry') return result(`- ${args[2]}\n`);
+                throw new Error(`Unexpected Git command: ${args.join(' ')}`);
+            }
+
+            const patchInputs: string[][] = [];
+            const aggregateReads: string[] = [];
+            const integration = await runWithBackendRuntimeServices({
+                readEnvironment: () => ({}),
+                runCommand,
+                async runCommandStreaming(input) {
+                    const response = await runCommand(input);
+                    input.stdoutConsumer(Buffer.from(response.stdout));
+                    return result('');
+                },
+                async runGitPatchId({ args, stdin }) {
+                    if (args[0] === 'diff') {
+                        aggregateReads.push(args[args.length - 1]!);
+                        return result(`${whitespacePatch} ${ancestor}\n`);
+                    }
+                    const commits = (stdin ?? '').trim().split('\n');
+                    patchInputs.push(commits);
+                    if (options.failBranch && commits.includes(options.failBranch)) return { ...result(''), success: false, exitCode: 1 };
+                    return result(commits.map(commit => `${patchIds.get(commit)} ${commit}\n`).join(''));
+                },
+            }, () => observeGitBranchIntegrations({ cwd: '/repo', baseRef: 'main', heads }));
+            return { integration, patchInputs, aggregateReads };
+        }
+
+        const ancestry = await compare([ancestor]);
+        expect(ancestry.integration.get(ancestor)).toEqual({ mergeStatus: 'merged_ancestry' });
+        expect(ancestry.patchInputs).toEqual([]);
+        expect(ancestry.aggregateReads).toEqual([]);
+
+        const single = await compare([branchA]);
+        expect(single.integration.get(branchA)).toEqual({ mergeStatus: 'merged_patch_id' });
+        expect(single.patchInputs.map(input => [...input].sort())).toEqual([[branchA, baseA, baseB]]);
+        expect(single.aggregateReads).toEqual([]);
+
+        const batch = await compare([branchA, branchB, whitespaceBranch, branchA, ancestor]);
+        expect(batch.integration).toEqual(new Map([
+            [branchA, { mergeStatus: 'merged_patch_id' }],
+            [branchB, { mergeStatus: 'merged_patch_id' }],
+            [whitespaceBranch, { mergeStatus: 'unmerged' }],
+            [ancestor, { mergeStatus: 'merged_ancestry' }],
+        ]));
+        expect(batch.aggregateReads).toEqual([`${ancestor}..${whitespaceBranch}`]);
+        const orderedInputs = batch.patchInputs.flat().sort();
+        expect(orderedInputs).toEqual([branchA, branchB, whitespaceBranch, baseA, baseB]);
+
+        // Branch B forked later so its base candidates only include baseB.
+        const overlapping = await compare([branchB, branchA], { distinctMergeBases: true });
+        expect(overlapping.integration.get(branchA)).toEqual({ mergeStatus: 'merged_patch_id' });
+        expect(overlapping.integration.get(branchB)).toEqual({ mergeStatus: 'merged_patch_id' });
+        expect(overlapping.patchInputs.flat().sort()).toEqual([branchA, branchB, baseA, baseB]);
+
+        const failed = await compare([branchA, branchB], { failBranch: branchA });
+        expect(failed.integration.get(branchA)).toEqual({ mergeStatus: 'unmerged', incomplete: true });
+        expect(failed.integration.get(branchB)).toEqual({ mergeStatus: 'merged_patch_id' });
+    });
 
     it('starts no Git process for another branch that has not landed', async () => {
         const f = await fixture();

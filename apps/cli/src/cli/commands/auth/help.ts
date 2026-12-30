@@ -2,7 +2,7 @@ import chalk from 'chalk';
 import { cmd, warn } from '@happier-dev/cli-common/output';
 import { USAGE as API_TOKEN_USAGE } from './apiTokensHelp';
 import { AUTH_DEVICES_USAGE } from './devicesHelp';
-import { ACCOUNT_SECURITY_COMMAND_USAGE, ACCOUNT_SECURITY_USAGE } from './accountSecurityHelp';
+import { ACCOUNT_EMAIL_CHANGE_REQUEST_HELP, ACCOUNT_SECURITY_COMMAND_USAGE, ACCOUNT_SECURITY_USAGE } from './accountSecurityHelp';
 import { NATIVE_EMAIL_USAGE } from './nativeEmailHelp';
 import { USAGE as AUTH_SERVICE_USAGE } from './serviceHelp';
 
@@ -38,7 +38,7 @@ ${chalk.bold('happier auth')} - Authentication management
 ${chalk.bold('Usage:')}
   happier auth login [--no-open] [--force [--keep-machine-id]] [--yes] [--method web|mobile] [--server <name-or-id> | --server-url <url> [--webapp-url <url>] [--persist|--no-persist]]    Authenticate with Happier. Asks first when it would delete what may be the only copy of your recovery key
   happier auth login --email <email> --password <password> [--invitation-token <token>] [--json]   Use native email/password on the selected Home
-  happier auth login --key <recovery-key> [--json]   Sign in with a recovery key on the selected Home
+  happier auth login --key <recovery-key> [--yes] [--json]   Sign in with a recovery key on the selected Home
   happier auth request --json [--server <name-or-id> | --server-url <url> [--webapp-url <url>] [--persist|--no-persist]]                                    Create a claim-gated auth request (headless-friendly)
   happier auth approve --public-key <base64> --json [--request-json-file <path>] [--authorize-unattended-team-access] [--server <name-or-id> | --server-url <url> [--webapp-url <url>] [--persist|--no-persist]]              Approve an auth request using your local credentials
   happier auth approve <device-code-link> [--confirm] [--json]              Review and approve an app device code on the selected Home
@@ -54,16 +54,16 @@ ${chalk.bold('Usage:')}
   happier auth security get [--json]   View Account security (sign-in email, password state)
   happier auth security connect-certificate|replace-certificate|disconnect-certificate [--yes] [--json]   Manage the Account certificate
   happier auth password enroll|change|remove [--json]   Approve and finish in the signed-in Happier app Inbox
-  happier auth email login --email <email> --password <password> [--invitation-token <token>] [--json]
-  happier auth email provision --email <email> [--mode plain|e2ee --password <password> --verification-token <token>] [--json]
+  happier auth email login --email <email> --password <password> [--invitation-token <token>] [--yes] [--json]
+  happier auth email provision --email <email> [--password <password> --verification-token <token> [--mode plain|e2ee]] [--yes] [--json]   Without --mode, asks when the Home allows both kinds of account; without a terminal, uses the kind the Home recommends
   happier auth email connect [--json]   Request password enrollment in the App Inbox
   happier auth email verify-request --email <email> [--json]
   happier auth email reset-request --email <email> [--json]
   happier auth email reset-submit --token <bearer> --new-password <password> [--json]
-  happier auth email change-request --email <new-email> [--yes] [--json]   Approve and finish in the signed-in Happier app under Account Security
+  ${ACCOUNT_EMAIL_CHANGE_REQUEST_HELP}
   happier auth email change-complete --verification-token <token> [--json]   Approve and finish in the signed-in Happier app under Account Security
   happier auth recovery-key validate --key <recovery-key> [--json]
-  happier auth recovery-key login --key <recovery-key> [--force --keep-machine-id] [--keep-encryption-keys] [--json]
+  happier auth recovery-key login --key <recovery-key> [--force --keep-machine-id] [--keep-encryption-keys] [--yes] [--json]
   happier auth vault-recovery export   Show this Machine's Backup Vault restic recovery phrase
   happier auth vault-recovery import   Enter a Backup Vault recovery phrase on this Machine
   happier auth service status     Show the selected sign-in service, verified against its current identity and role
@@ -83,7 +83,7 @@ ${chalk.bold('Options:')}
   --recover-account-material  Recheck the selected Home mode and recover missing E2EE material (normally used by setup)
   --print-configure-links  Print advanced URL compatibility links for tooling (rare)
   --all      When used with logout, sign out of all Homes and delete the local Happier data; a Home hosted on this computer is kept
-  --yes      Confirm a logout, an Account security change or revoke-all without an interactive prompt
+  --yes      Confirm a sign-in, a logout, an Account security change or revoke-all without an interactive prompt
   --revision  Expected password credential revision for change/remove (defaults to 1; use "security get" to read the current revision)
   --recover   Replace an E2EE password using the Account recovery key
   --invitation-token  Preserve a bounded Team invitation reference through native login/provision; membership stays with the invitation owner

@@ -7,12 +7,13 @@ import { buildWorkspacePreviewIdentity } from '@/components/ui/media/buildWorksp
 import { createImagePreviewAcquisition } from '@/components/ui/media/imagePreviewCache';
 import type { MediaStageItem } from '@/components/ui/media/stage/mediaStageItems';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
+import { resolveScmBeforePath } from '@/scm/scmStatusFiles';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { buildImageCompareModel, projectImageComparePreview } from './imageCompareModel';
 
 export type ImageCompareSource =
     | Readonly<{ kind: 'captured'; file: ScmComparisonFile; comparisonId: string }>
-    | Readonly<{ kind: 'workingTree'; changeKind: string; area: ScmDiffArea; signature?: string | null; sizeBytes?: number | null }>;
+    | Readonly<{ kind: 'workingTree'; changeKind: string; previousPath?: string | null; area: ScmDiffArea; signature?: string | null; sizeBytes?: number | null }>;
 
 /** A changed picture or PDF opens in the Media stage as itself. */
 function stageItemKind(kind: ReturnType<typeof resolveFileViewerKind>['kind']): MediaStageItem['kind'] {
@@ -35,7 +36,8 @@ export function useImageCompare(input: Readonly<{
     const beforeAbsent = changeKind === 'added' || changeKind === 'untracked';
     const afterAbsent = changeKind === 'deleted';
     const viewer = resolveFileViewerKind({ path: input.filePath });
-    const beforeViewer = resolveFileViewerKind({ path: captured?.file.previousPath ?? input.filePath });
+    const beforePath = captured?.file.previousPath ?? resolveScmBeforePath(input.filePath, live?.previousPath, live?.area ?? 'both');
+    const beforeViewer = resolveFileViewerKind({ path: beforePath });
     // A side whose read did not finish is read again on Retry; the other side keeps its bytes.
     const [attempts, retry] = React.useReducer((current: Readonly<{ before: number; after: number }>, side: 'before' | 'after') =>
         ({ ...current, [side]: current[side] + 1 }), { before: 0, after: 0 });
@@ -43,19 +45,20 @@ export function useImageCompare(input: Readonly<{
     const afterBlobId = captured?.file.afterBlobId;
     const before = useFileAtRevisionPreview({
         enabled: input.enabled && !beforeAbsent && (!captured || Boolean(beforeBlobId)),
-        scope: input.scope, path: captured?.file.previousPath ?? input.filePath,
+        scope: input.scope, path: beforePath,
         selector: beforeBlobId ? { blobId: beforeBlobId } : { side: 'before', area: live?.area ?? 'both' },
         mimeType: beforeViewer.mimeType, signature: captured?.comparisonId ?? live?.signature, attempt: attempts.before,
     });
-    const capturedAfter = useFileAtRevisionPreview({
-        enabled: input.enabled && !afterAbsent && Boolean(captured && afterBlobId),
+    const afterFromRevision = Boolean(captured) || live?.area === 'included';
+    const revisionAfter = useFileAtRevisionPreview({
+        enabled: input.enabled && !afterAbsent && afterFromRevision && (!captured || Boolean(afterBlobId)),
         scope: input.scope, path: input.filePath,
-        selector: afterBlobId ? { blobId: afterBlobId } : { side: 'before', area: 'both' },
-        mimeType: viewer.mimeType, signature: captured?.comparisonId, attempt: attempts.after,
+        selector: afterBlobId ? { blobId: afterBlobId } : { side: 'before', area: 'pending' },
+        mimeType: viewer.mimeType, signature: captured?.comparisonId ?? live?.signature, attempt: attempts.after,
     });
     const { serverId, machineId, rootPath, workspace } = input.scope;
     const liveAfterInput = React.useMemo<UseFilePreviewSourceInput>(() => {
-        const enabled = input.enabled && !afterAbsent && Boolean(live);
+        const enabled = input.enabled && !afterAbsent && !afterFromRevision;
         const scope = { serverId, machineId, rootPath, ...(workspace ? { workspace } : {}) };
         const identity = enabled ? buildWorkspacePreviewIdentity(scope, input.filePath, live?.sizeBytes, live?.signature) : null;
         return {
@@ -67,7 +70,7 @@ export function useImageCompare(input: Readonly<{
             // The preview owner retries keyed and unkeyed reads without inventing a version for either.
             retryCount: attempts.after,
         };
-    }, [input.enabled, afterAbsent, Boolean(live), serverId, machineId, rootPath, workspace, input.filePath, viewer.mimeType,
+    }, [input.enabled, afterAbsent, afterFromRevision, serverId, machineId, rootPath, workspace, input.filePath, viewer.mimeType,
         live?.sizeBytes, live?.signature, attempts.after]);
     const liveAfter = useFilePreviewSource(liveAfterInput);
     const beforePreview = captured && !beforeAbsent && !beforeBlobId
@@ -76,11 +79,11 @@ export function useImageCompare(input: Readonly<{
     const afterPreview = captured && !afterAbsent && !afterBlobId
         ? { status: 'error' as const, error: 'blob_unavailable', errorCode: 'blob_unavailable' }
         // An over-budget live after says its size; the working-tree listing knows it.
-        : projectImageComparePreview(captured ? capturedAfter
+        : projectImageComparePreview(afterFromRevision ? revisionAfter
             : liveAfter.status === 'error' ? { ...liveAfter, sizeBytes: live?.sizeBytes ?? null } : liveAfter);
     const beforeItem: MediaStageItem = { kind: stageItemKind(beforeViewer.kind), title: input.beforeTitle ?? input.filePath, source: before.previewInput, alphaCapable: beforeViewer.alphaCapable,
         ...('sizeBytes' in before ? { sizeBytes: before.sizeBytes } : {}), ...(input.openFile ? { openFile: input.openFile } : {}) };
-    const afterInput = captured ? capturedAfter.previewInput : liveAfterInput;
+    const afterInput = afterFromRevision ? revisionAfter.previewInput : liveAfterInput;
     const afterItem: MediaStageItem = { kind: stageItemKind(viewer.kind), title: input.afterTitle ?? input.filePath, source: afterInput, alphaCapable: viewer.alphaCapable,
         ...(afterPreview.status === 'loaded' ? { sizeBytes: afterPreview.sizeBytes } : {}), ...(input.openFile ? { openFile: input.openFile } : {}) };
     const model = buildImageCompareModel({ changeKind, before: beforePreview, after: afterPreview, beforeItem, afterItem });

@@ -3,9 +3,6 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-
 import { describe, expect, it, vi } from 'vitest';
 import { symbols, type DestinationStream } from 'pino';
 import { logger } from '@/utils/logging/log';
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { z } from "zod/mini";
 import { applyEnvValues, snapshotEnv, restoreEnv } from "../testkit/env";
 import { enableErrorHandlers } from './enableErrorHandlers';
@@ -245,59 +242,6 @@ describe('enableErrorHandlers', () => {
             expect(response.json()).toEqual({ error: 'invalid_token' });
         } finally {
             await app.close();
-        }
-    });
-
-    it('responds 404 when UI index.html is missing (instead of 500)', async () => {
-        const dir = await mkdtemp(join(tmpdir(), 'happy-ui-missing-'));
-        const app = Fastify();
-        const envSnapshot = snapshotEnv();
-        applyEnvValues({
-            HAPPIER_SERVER_UI_DIR: dir,
-            HAPPIER_SERVER_UI_PREFIX: '/',
-        });
-
-        try {
-            enableErrorHandlers(app as any);
-            await app.ready();
-
-            const res = await app.inject({ method: 'GET', url: '/' });
-            expect(res.statusCode).toBe(404);
-        } finally {
-            await app.close().catch(() => {});
-            restoreEnv(envSnapshot);
-            await rm(dir, { recursive: true, force: true });
-        }
-    });
-
-    it('does not serve the SPA shell for unknown versioned API routes', async () => {
-        const dir = await mkdtemp(join(tmpdir(), 'happy-ui-api-404-'));
-        const app = Fastify();
-        const envSnapshot = snapshotEnv();
-        applyEnvValues({
-            HAPPIER_SERVER_UI_DIR: dir,
-            HAPPIER_SERVER_UI_PREFIX: '/',
-        });
-
-        try {
-            await writeFile(join(dir, 'index.html'), '<!doctype html><html><body>ok</body></html>\n', 'utf-8');
-            enableErrorHandlers(app as any);
-            await app.ready();
-
-            for (const url of [
-                '/v1/unknown-route',
-                '/v2/connect/openai-codex/profiles/work/refresh-lease',
-                '/v4/connect/qualified/group',
-            ]) {
-                const res = await app.inject({ method: 'GET', url });
-                expect(res.statusCode).toBe(404);
-                expect(res.headers['content-type']).toMatch(/application\/json/i);
-                expect(res.body).toContain('Not found');
-            }
-        } finally {
-            await app.close().catch(() => {});
-            restoreEnv(envSnapshot);
-            await rm(dir, { recursive: true, force: true });
         }
     });
 

@@ -2,6 +2,7 @@
 import * as Shared_accountDisplayTranslations from '../accountDisplayTranslations.shared';
 import * as Shared_accountEncryptionRecoveryTranslations from '../accountEncryptionRecoveryTranslations.shared';
 import * as Shared_accountPopoverTranslations from '../accountPopoverTranslations.shared';
+import { en as keptPagesEnglish } from '../keptPagesTranslations.shared';
 import * as Shared_accountServiceOAuthTranslations from '../accountServiceOAuthTranslations.shared';
 import * as Shared_actionConfirmationTranslations from '../actionConfirmationTranslations.shared';
 import * as Shared_fileContentSearchTranslations from '../fileContentSearchTranslations.shared';
@@ -988,7 +989,7 @@ return { reviewWalkthroughTranslations };
 const Domain_rolesTranslations = (() => {
 type RolesTranslations = Shared_rolesTranslations.RolesTranslations;
 
-const rolesTranslations = Shared_rolesTranslations.rolesTranslationsEnglish;
+const rolesTranslations = Shared_rolesTranslations.createRolesTranslationsEnglish('No limit');
 
 return { rolesTranslations };
 })();
@@ -1745,10 +1746,13 @@ const workspaceTabTranslations = Shared_workspaceTabTranslations.workspaceTabTra
 return { workspaceTabTranslations };
 })();
 
+const Domain_keptPagesTranslations = { keptPagesTranslations: { en: keptPagesEnglish } } as const;
+
 export {
     Domain_accountDisplayTranslations as accountDisplayTranslations,
     Domain_accountEncryptionRecoveryTranslations as accountEncryptionRecoveryTranslations,
     Domain_accountPopoverTranslations as accountPopoverTranslations,
+    Domain_keptPagesTranslations as keptPagesTranslations,
     Domain_accountServiceOAuthTranslations as accountServiceOAuthTranslations,
     Domain_actionConfirmationTranslations as actionConfirmationTranslations,
     Domain_fileContentSearchTranslations as fileContentSearchTranslations,

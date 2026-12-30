@@ -18,6 +18,7 @@ export type ManagedLifecycleState =
   | Readonly<{ kind: 'creationWaiting'; name: string }>
   /** A submitted create the provider has not bound yet, while its acquire runs. */
   | Readonly<{ kind: 'creating'; name: string }>
+  | Readonly<{ kind: 'joining'; name: string }>
   /** Provider calls run where the account lives; nothing is created until that machine is back. */
   | Readonly<{
       kind: 'controllerWaiting';
@@ -27,13 +28,13 @@ export type ManagedLifecycleState =
     }>
   | Readonly<{ kind: 'creationDisabled' }>
   /** `sandbox`: its computer runs it, so Happier never connects from inside it and there is nothing to wait for. */
-  | Readonly<{ kind: 'resourceReady'; sandbox?: true; observedPower?: NonNullable<ProviderObservationV1['power']> }>
+  | Readonly<{ kind: 'resourceReady'; sandbox?: true; enrollmentMissing?: true; observedPower?: NonNullable<ProviderObservationV1['power']> }>
   /** Nobody uses it, but the Home can't turn it off: it is still on. */
   | Readonly<{ kind: 'stopRefused'; cause: string }>
   | Readonly<{ kind: 'observationUnavailable' }>
   | Readonly<{ kind: 'creationCanceledCleanup'; cost?: ManagedCost }>
-  /** Canceled before any resource was made: nothing exists, so nothing "no longer exists". */
-  | Readonly<{ kind: 'creationCanceled'; refusal?: string }>
+  /** A canceled creation may already have reached the provider before its absence was confirmed. */
+  | Readonly<{ kind: 'creationCanceled'; observedAbsent?: boolean; refusal?: string }>
   /** Creation settled without a bound native resource. */
   | Readonly<{ kind: 'notCreated'; refusal?: string }>
   | Readonly<{ kind: 'stopPending' }>
@@ -63,7 +64,7 @@ export type ManagedLifecycleState =
   | Readonly<{ kind: 'cleanupPending'; reason?: string; cost?: ManagedCost; /** Its Delete failed: whose. */ failedName?: string }>
   /** The Home is still deleting it. */
   /** `refusal`: why the Home gave up making it, so it removes what is left. */
-  | Readonly<{ kind: 'deleting'; refusal?: string; /** Nobody has asked the provider yet: its managing computer will, or only the person can. */ notStarted?: 'manager' | 'person' }>
+  | Readonly<{ kind: 'deleting'; refusal?: string; notStarted?: ManagedDeletionWaiting }>
   /** `keyMayHaveChanged`: the provider doesn't find it, which another team's key says of every machine. */
   /** `keyUnavailable`: Happier has no key for it now, in the words that say what to do. */
   | Readonly<{ kind: 'cleanupUnknown'; keyMayHaveChanged?: true; keyUnavailable?: string }>
@@ -80,7 +81,7 @@ export type ManagedLifecycleState =
   | Readonly<{ kind: 'controllerRequired'; controller: string }>
   | Readonly<{ kind: 'stoppedCharges'; charges: string }>
   | Readonly<{ kind: 'resumeUnsupported' }>
-  | Readonly<{ kind: 'mayExist'; name: string }>;
+  | Readonly<{ kind: 'mayExist'; name: string; deletable?: boolean }>;
 
 export function describeManagedNativePower(power: NonNullable<ProviderObservationV1['power']>): string {
   return power === 'unknown' ? t('status.unknown') : t(`managedMachines.detail.power.${power}`);
@@ -100,6 +101,10 @@ export type ManagedLifecycleAction =
   | 'deleteNow'
   | 'cancel'
   | 'change';
+
+type ManagedDeletionWaiting =
+  | Readonly<{ kind: 'home'; providerCharges?: boolean }>
+  | Readonly<{ kind: 'person' | 'manager' | 'offline' | 'gone'; name?: string; location?: 'cloud' | 'local'; canMove: boolean }>;
 
 export type ManagedLifecyclePresentation = Readonly<{
   /** `pending` draws the activity mark: something was requested and is not yet observed. */
@@ -188,6 +193,8 @@ export function describeManagedLifecycleState(
         { detail: t('managedMachines.creation.creating', { name: state.name }) },
         [],
       ), word: t('managedMachines.creation.creatingShort') };
+    case 'joining':
+      return present('pending', { detail: t('managedMachines.creation.joining', { name: state.name }) }, []);
     case 'controllerWaiting':
       return present(
         'neutral',
@@ -206,6 +213,10 @@ export function describeManagedLifecycleState(
         },
       );
     case 'resourceReady':
+      if (state.enrollmentMissing && !state.sandbox) {
+        const offline = t('status.offline');
+        return { ...present('neutral', { detail: offline }, ['checkNow']), word: offline };
+      }
       return present(
         'neutral',
         { detail: state.observedPower ? describeManagedNativePower(state.observedPower) : state.sandbox ? t('status.ready') : t('managedMachines.creation.resourceReady') },
@@ -250,7 +261,7 @@ export function describeManagedLifecycleState(
       );
     case 'stoppedStorage': {
       const startable = canStartAsleepManagedMachine(state.wake);
-      // Without hours the line itself says why nothing starts it; an earlier refusal would only repeat it.
+      // The current offer can explain why nothing starts it, superseding an earlier refusal.
       const refusal = startable ? state.refusal : undefined;
       return { ...present(
         refusal ? 'warning' : 'neutral',
@@ -274,11 +285,12 @@ export function describeManagedLifecycleState(
     case 'creationCanceled':
       return state.refusal
         ? { ...present('warning', { cause: state.refusal }, ['remove']), word: t('inbox.actionOperations.status.failed') }
-        : { ...present('neutral', { detail: t('managedMachines.creation.canceledBeforeCreate') }, [
+        : { ...present('neutral', { detail: state.observedAbsent
+          ? t('managedPower.resourceAbsent') : t('managedMachines.creation.canceledBeforeCreate') }, [
           'remove',
         ]), word: t('managedMachines.creation.canceledShort') };
     case 'notCreated':
-      return { ...present(state.refusal ? 'warning' : 'neutral', { cause: state.refusal, detail: t('managedMachines.inspect.notCreated') }, ['remove']),
+      return { ...present(state.refusal ? 'warning' : 'neutral', { cause: state.refusal, detail: t('managedMachines.inspect.notCreated') }, ['remove', 'createAnother']),
         word: t('managedMachines.inspect.notCreated') };
     // An ended resource can't come back; creating another is its own step through the configurator.
     case 'absent':
@@ -351,9 +363,25 @@ export function describeManagedLifecycleState(
         { title: state.failedName === undefined ? t('managedCleanup.pendingTitle')
           : t('managedMachines.creation.removalFailedTitle', { name: state.failedName }) },
       ), word: t('managedMachines.creation.cleanupPendingShort') };
-    case 'deleting':
-      return present('pending', { cause: state.refusal, detail: t(state.notStarted === 'manager' ? 'managedMachines.cleanup.notStartedDetail'
-        : state.notStarted === 'person' ? 'managedMachines.cleanup.notStartedPressAgain' : 'managedMachines.cleanup.running') }, ['checkNow', 'remove', 'openProvider']);
+    case 'deleting': {
+      const waiting = state.notStarted;
+      const actions = ['checkNow', 'remove', 'openProvider'] as const;
+      if (!waiting) return present('pending', { cause: state.refusal, detail: t('managedMachines.cleanup.running') }, actions);
+      const word = waiting.kind === 'home' ? t('managedMachines.cleanup.waitingHome')
+        : waiting.kind === 'person' ? t('managedMachines.cleanup.notStartedPressAgain')
+        : waiting.kind === 'gone' ? t('managedMachines.cleanup.waitingGone')
+        : waiting.kind === 'offline' && waiting.name ? t('managedMachines.cleanup.waitingOffline', { controller: waiting.name })
+        : t('managedMachines.cleanup.notStartedDetail');
+      const next = waiting.kind === 'home' ? (waiting.providerCharges ? [t('managedMachines.cleanup.waitingCharges')] : [])
+        : waiting.location === 'local' ? [waiting.name
+          ? t('managedMachines.cleanup.waitingLocal', { controller: waiting.name }) : t('managedMachines.cleanup.waitingLocalUnnamed')]
+        : waiting.location === 'cloud' ? [t('managedMachines.cleanup.waitingCharges'),
+          ...(waiting.kind === 'gone' || waiting.kind === 'offline' ? [
+            t(waiting.canMove ? 'managedMachines.cleanup.waitingMove' : 'managedMachines.cleanup.waitingProvider'),
+          ] : [])] : [];
+      const copy = present('pending', { cause: word, detail: next.join(' ') }, actions);
+      return { ...copy, word };
+    }
     case 'cleanupUnknown':
       return { ...present(
         'warning',
@@ -447,7 +475,7 @@ export function describeManagedLifecycleState(
           }),
           detail: t('managedMachines.creation.unknownDetail'),
         },
-        ['checkNow', 'openProvider'],
+        state.deletable ? ['checkNow', 'openProvider', 'deleteNow'] : ['checkNow', 'openProvider'],
       ), word: t('managedMachines.creation.mayExistShort') };
   }
 }
@@ -493,6 +521,7 @@ function describeAsleepLine(wake: ManagedAsleepWake | undefined): string {
     case 'waitsForController': return wake.controller === null ? t('managedPower.asleepWaitsForControllerUnnamed')
       : t('managedPower.asleepWaitsForController', { controller: wake.controller });
     case 'hoursUsedUp': return [t('managedPower.asleep'), t('cloudComputers.noneUntil', { date: formatCloudComputerHoursReset(Date.now()) })].join(' · ');
+    case 'acquisition_disabled': return [t('managedPower.asleep'), t('session.startFailure.cause.acquisition_disabled')].join(' · ');
     case 'hoursGone':
     case 'off': return t('managedPower.asleepNoWake');
     case undefined: return t('managedPower.asleep');
@@ -501,7 +530,7 @@ function describeAsleepLine(wake: ManagedAsleepWake | undefined): string {
 
 /**
  * Asleep is a state, not a failure (UI refinements 2026-11-24). What a destination row says after its power word
- * ("Asleep · …"): that Send starts it, or else what does, from the same wake rule the asleep line above reads.
+ * ("Asleep · …"): that Send starts it, or else what can start a new Session here.
  */
 export function describeAsleepDestinationClause(input: Readonly<{
   startsOnSend: boolean;
@@ -510,9 +539,8 @@ export function describeAsleepDestinationClause(input: Readonly<{
   shared: boolean;
 }>): string {
   if (input.startsOnSend) return t('managedWake.startsOnSend');
-  const wake = input.runtime;
-  if (wake?.asleepWake === 'waitsForController'
-    || (wake?.newSessionWake?.kind === 'unavailable' && wake.newSessionWake.reason === 'controller_unavailable')) {
+  const wake = input.runtime?.newSessionWake;
+  if (wake?.kind === 'unavailable' && wake.reason === 'controller_unavailable') {
     return t('managedPower.startsWhenManagerOnline');
   }
   return input.shared ? t('managedPower.ownerStartsIt') : t('managedPower.startFromMachine');

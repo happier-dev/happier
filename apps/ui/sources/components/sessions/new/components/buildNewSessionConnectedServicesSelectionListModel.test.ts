@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { GestureResponderEvent } from 'react-native';
 import { buildConnectedServiceAccountGroupOptionsByServiceId } from '../modules/connectedServicesNewSessionBindings';
 import { ConnectedServiceQuotaSnapshotV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
+import { buildProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
+import type { ProviderAccountUsagePaceReading } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
 
 import {
     buildNewSessionConnectedServicesSelectionListModel,
@@ -62,6 +64,36 @@ function buildModel(overrides: Partial<Parameters<typeof buildNewSessionConnecte
 }
 
 describe('buildNewSessionConnectedServicesSelectionListModel', () => {
+    it.each([['account rows', undefined], ['the route row', { agentTargetKey: 'agent:happier.agent.claude/claude', active: true, onSelect: vi.fn() }]] as const)(
+        'offers a guest Automatic instead of that computer’s own sign-in in %s', (_place, nativeRoute) => {
+            const automatic = firstStaticSection(buildModel({ accountChoice: 'guest_session', nativeRoute })).options.find(isSelectedRow);
+            expect(automatic).toMatchObject({ label: 'connectedServices.authModal.automaticTitle', selected: true });
+            expect(automatic?.accessibilityLabel).toContain('connectedServices.authModal.automaticTitle');
+            expect(automatic?.accessibilityLabel).not.toContain('nativeAuth');
+            expect(automatic?.subtitle).toBeUndefined();
+        });
+
+    it('adds qualified unused allowance to the existing account line without moving the row', () => {
+        const now = Date.UTC(2026, 11, 12);
+        const day = 86_400_000;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+        try {
+            const reading: ProviderAccountUsagePaceReading = {
+                recordId: buildProviderAccountUsageRecordId({ providerId: 'claude', accountSubjectId: 'work', subjectKind: 'account', quotaScope: 'account' }),
+                fetchedAtMs: now, observedAtMs: now, staleAfterMs: day, state: 'loaded_data', confidence: 'confirmed',
+                meters: [{ meterId: 'weekly', label: 'Weekly', used: 31, limit: 100, unit: 'requests', utilizationPct: 31,
+                    resetsAt: now + 3.5 * day, windowDurationMs: 7 * day, status: 'ok', details: {} }],
+            };
+            const inputs = { translate: t, quotaPaceReadingsByKey: { 'anthropic/work': reading } };
+            const complete = firstStaticSection(buildModel(inputs)).options;
+            const baseline = firstStaticSection(buildModel({ translate: t })).options;
+            expect(complete.map(row => row.id)).toEqual(baseline.map(row => row.id));
+            const account = createConnectedServiceOptionId('anthropic', 'work');
+            expect(complete.find(row => row.id === account)?.subtitle).toContain('38%');
+            expect(baseline.find(row => row.id === account)?.subtitle ?? '').not.toContain('38%');
+        } finally { clock.mockRestore(); }
+    });
+
     it('offers the future requester’s own account without offering the editor’s personal account', () => {
         const setup = { accountChoice: 'session_setup' as const };
         const model = buildModel({
@@ -392,6 +424,34 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
             .toMatchObject({ label: t('connectedServicesCollection.accountLabel', { service: 'service:anthropic' }) });
         row?.onSelect?.();
         expect(setBindingForService).toHaveBeenCalledWith('anthropic', { source: 'connected', selection: 'profile', profileId: 'opaque-route-42' });
+    });
+
+    it('distinguishes unavailable sign-ins with the same name and Team by who shared them', () => {
+        const service = { pluginId: 'service.plugin', localId: 'mail' } as const;
+        const people = ['Avery', 'Morgan'];
+        const resources = people.map((name, i) => ({
+            id: `connection-${i}`, teamId: 'team-1', displayName: null,
+            sourceOwnerDisplayName: name, resourceRevision: 7,
+            readiness: { kind: 'broker_unavailable' as const }, recoveryAction: null,
+            mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered' as const,
+            sessionUsePolicy: 'personal_allowed' as const, providerModels: [],
+            sourcePresentation: { kind: 'connected_service' as const, service },
+            connectedServiceSelections: [{ source: 'team_resource' as const, resourceId: `connection-${i}`, deliveryMode: 'brokered' as const }],
+        }));
+        const model = buildModel({
+            supportedServiceIds: ['service.plugin/mail'], profileOptionsByServiceId: {}, bindingsByServiceId: {},
+            includeNativeAuthOption: false, teamCredentialResources: resources,
+            teamCredentialDisplayNames: { 'connection-0': 'Work account', 'connection-1': 'Work account' },
+            teamNameById: { 'team-1': 'Work Team' },
+        });
+        for (const [i, name] of people.entries()) {
+            const id = createTeamResourceServiceOptionId(resources[i]!.connectedServiceSelections[0]!);
+            const row = firstStaticSection(model).options.find(option => option.id === id);
+            const sharedBy = t('session.sharing.sharedBy', { name });
+            expect(row).toMatchObject({ label: 'Work account', disabled: true });
+            expect(row?.subtitle).toContain(sharedBy);
+            expect(row?.accessibilityLabel).toContain(sharedBy);
+        }
     });
 
     it('offers each brokered Connected Account and Pool resource exactly once', () => {

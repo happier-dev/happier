@@ -89,10 +89,24 @@ it('shows loading in the summary and row while fitted health is pending and a se
   expect(screen.findByTestId('status.coverage-loading-spinner')).not.toBeNull();
   expect(screen.getTextContent()).toContain(`Production · ${loading}`);
 
-  const healthAggregate = { ...item.healthAggregate!, status: 'unknown' as const, savedChecksUnavailable: true, members: [] };
-  const settled = await render(false, 8, [{ ...item, healthAggregate }]);
+  const settled = await render(false, 8, [{ ...item,
+    healthAggregate: { ...item.healthAggregate!, status: 'unknown', savedChecksUnavailable: true, members: [] } }]);
   expect(settled.screen.getTextContent()).toContain(unknown);
   expect(settled.screen.getTextContent()).not.toContain(loading);
+});
+
+it('says an App without a running version is not deployed instead of loading its health', async () => {
+  const item = ITEMS[2]!;
+  const { activeDeploymentId: _none, ...runtimeTargetLink } = item.runtimeTargetLink!;
+  const idle = { ...item, runtimeTargetLink, currentDeployment: null, healthAggregate: undefined };
+  const { screen } = await render(false, 8, [idle, ITEMS[3]!]);
+  expect(screen.getTextContent()).toContain(`Production · ${t('projects.deployments.services.filterNotDeployed')}`);
+  expect(screen.getTextContent()).not.toContain(t('common.loading'));
+  expect(screen.getTextContent()).toContain('1 of 1');
+
+  const alone = await render(false, 8, [idle]);
+  expect(alone.screen.findByTestId('status.summary')).toBeNull();
+  expect(alone.screen.findByTestId('status.coverage')).toBeNull();
 });
 
 it('reports observed Apps without waiting for health outside the fitted rows', async () => {

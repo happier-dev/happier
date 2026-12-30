@@ -3,6 +3,8 @@ import { listActionCliCommandDeclarations } from '@happier-dev/protocol/actions/
 import { SessionStatusResultSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { listPendingRequests, projectSessionStatusPendingRequestsV1 } from '@happier-dev/session-core/pending';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { printActionCliSuccessWarning } from '@/cli/actions/commandPresentation';
 import { compileActionCliCommands } from '@/cli/actions/compiledCommands';
 import { captureConsoleText, captureStdout } from '@/testkit/logger/captureOutput';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -65,6 +67,35 @@ describe('Session stop presentation', () => {
       await SESSION_STOP_PRESENTATION.presentSuccess!(payload, { command: command(), json: false, input: { sessionId: 'session' }, callerInput: {} });
       expect(output.text()).toContain('Could not save the Stop hold until Resume.');
       expect(output.text()).toContain('stop could not be confirmed');
+    } finally {
+      output.restore();
+    }
+  });
+
+  it('points to computer removal when the missing daemon cannot confirm Stop', () => {
+    expect(SESSION_STOP_PRESENTATION.classifyResult!(payload, { actionId: 'session.stop' })).toMatchObject({
+      errorCode: 'session_stop_unconfirmed',
+      errorMessage: expect.stringContaining('Machines → Details → Remove machine'),
+    });
+  });
+});
+
+describe('Approval decision presentation', () => {
+  it('prints the leftover setup key path and retains rewind warnings on the registered decision route', async () => {
+    const path = '/var/lib/happier/join.key';
+    const output = captureConsoleText();
+    try {
+      await printActionCliSuccessWarning(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { execution: { ok: true, result: {
+        status: 'applied', machineId: 'target-machine', metadataVersion: 4, posture: null, selections: [],
+        observation: { revision: 1, management: { daemon: 'ready', providers: [], publicSsh: 'unknown' },
+          privateNetworks: [], ingress: [] },
+        credentialCleanup: 'recoveryRequired', credentialCleanupPath: path,
+      } } });
+      await printActionCliSuccessWarning(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { execution: { ok: true, result: {
+        rangePublicationFailure: { code: 'session_rollback_range_not_recorded' },
+      } } });
+      expect(output.text()).toContain(`Ask an administrator to remove the leftover setup key file at ${path}`);
+      expect(output.text()).toContain('session_rollback_range_not_recorded');
     } finally {
       output.restore();
     }

@@ -48,7 +48,7 @@ import type {
   WorkspaceSyncMachineTunnelOpen,
   WorkspaceSyncMachineTunnelOpenInput,
 } from '@/workspaces/sync/workspaceSyncMachineCarrierStream';
-import type { WorkspaceSyncSidecarProcess } from '@/workspaces/sync/workspaceSyncSidecarLifecycle';
+import type { WorkspaceSyncSidecarBroker, WorkspaceSyncSidecarProcess } from '@/workspaces/sync/workspaceSyncSidecarLifecycle';
 import { createWorkspaceSyncPeerIdentityValidator } from '@/workspaces/sync/transport/workspaceSyncPeerIdentity';
 import { machineCarrierUnavailableError } from '@/daemon/peer/iroh/machineCarrier';
 import { computeWorkspaceSyncPolicyDigest } from '@/workspaces/sync/workspaceSyncTypes';
@@ -532,6 +532,7 @@ async function startLiveRuntime(input: Readonly<{
   binaries: Readonly<{ manager: string; agent: string; custody: string }>;
   relationship: WorkspaceSyncRelationshipV1 | null;
   relationships?: readonly WorkspaceSyncRelationshipV1[];
+  additionalWorkspaceRefIds?: readonly string[];
   remote?: Readonly<{
     localMachineId: string;
     endpointMachineIds: Readonly<{ alpha: string; beta: string; gamma: string }>;
@@ -540,16 +541,21 @@ async function startLiveRuntime(input: Readonly<{
     openMachineCarrierTunnel: WorkspaceSyncMachineTunnelOpen;
   }>;
   conflictApprovalAuthority?: LiveConflictApprovalAuthority;
+  observeBroker?: (broker: WorkspaceSyncSidecarBroker) => WorkspaceSyncSidecarBroker;
   onSidecarSpawned?: (process: WorkspaceSyncSidecarProcess) => void | Promise<void>;
 }>): Promise<DaemonWorkspaceSyncRuntime> {
   const alphaRoot = join(input.root, 'alpha');
   const betaRoot = join(input.root, 'beta');
   const gammaRoot = join(input.root, 'gamma');
   const dataRoot = join(input.root, 'daemon');
+  const additionalRefs = (input.additionalWorkspaceRefIds ?? []).map((id) => ({
+    id, serverId: 'server-1', machineId: 'local-machine', rootPath: join(input.root, id), createdAtMs: 1,
+  }));
   await Promise.all([
     mkdir(alphaRoot, { recursive: true }),
     mkdir(betaRoot, { recursive: true }),
     ...(input.relationships ? [mkdir(gammaRoot, { recursive: true })] : []),
+    ...additionalRefs.map(({ rootPath }) => mkdir(rootPath, { recursive: true })),
   ]);
   const activeRelationships = input.relationships ?? (input.relationship ? [input.relationship] : []);
   const refs = [
@@ -558,6 +564,7 @@ async function startLiveRuntime(input: Readonly<{
     ...(input.relationships
       ? [{ id: 'gamma-ref', serverId: 'server-1', machineId: input.remote?.endpointMachineIds.gamma ?? 'local-machine', rootPath: gammaRoot, createdAtMs: 1 }]
       : []),
+    ...additionalRefs,
   ];
   const snapshot = {
     source: 'network' as const, accountMode: 'plain' as const,
@@ -673,7 +680,7 @@ async function startLiveRuntime(input: Readonly<{
       const validator = createWorkspaceSyncPeerIdentityValidator({
         resolveExecutable: () => input.binaries.custody,
       });
-      return await createDaemonWorkspaceSyncBroker({
+      const broker = await createDaemonWorkspaceSyncBroker({
         ...brokerInput,
         openExternalStream: async (context) => await brokerInput.openExternalStream(context).catch((error: unknown) => {
           peerIdentityEvents.push(`open:${error instanceof Error ? error.message : String(error)}:${typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : 'untyped'}`);
@@ -692,6 +699,7 @@ async function startLiveRuntime(input: Readonly<{
           },
         },
       });
+      return input.observeBroker?.(broker) ?? broker;
     },
     spawnSidecar: async (request) => {
       const process = await spawnWorkspaceSyncSidecar(request);
@@ -1132,7 +1140,7 @@ describe.skipIf(runInstalledArtifactIntegration)(
                 targetWorkspaceRefId: definition.betaWorkspaceRefId,
                 endpointRole: 'beta',
                 policyDigest: definition.contentPolicy.policyDigest,
-                createIfMissing: true,
+                createIfMissing: true, seedRequestKey: 'a'.repeat(64),
                 targetBootstrap: 'use_existing',
               });
               await targetAuthority.releaseBootstrapHere({
@@ -1372,6 +1380,93 @@ describe.skipIf(runInstalledArtifactIntegration)(
           await assertStillAbsent(join(betaRoot, 'after-copy.txt'));
         },
       );
+    });
+
+    it('publishes a link conflict while a Copy Once session is still listed by the pinned manager', async () => {
+      const binaries = await requireLiveBinaries();
+      const relationshipId = 'live-link-with-copy';
+      const operationId = 'live-held-copy';
+      const flushReached = Promise.withResolvers<void>();
+      const releaseFlush = Promise.withResolvers<void>();
+      const root = await realpath(await mkdtemp(join(tmpdir(), 'hwsl-')));
+      let rawBroker: WorkspaceSyncSidecarBroker | undefined;
+      let runtime: DaemonWorkspaceSyncRuntime | undefined;
+      let copy: Promise<unknown> | undefined;
+      try {
+        runtime = await startLiveRuntime({
+          root,
+          binaries,
+          relationship: liveRelationship({ relationshipId, mode: 'keep_both_in_sync' }),
+          additionalWorkspaceRefIds: ['copy-alpha', 'copy-beta'],
+          observeBroker: (broker) => {
+            rawBroker = broker;
+            return {
+              ...broker,
+              command: async (command, signal, commandOperationId) => {
+                if (command.t === 'flush' && commandOperationId === operationId) {
+                  flushReached.resolve();
+                  await releaseFlush.promise;
+                }
+                return await broker.command(command, signal, commandOperationId);
+              },
+            };
+          },
+        });
+        const sync = runtime.managedWorkspaceSync;
+        const baseline = await sync.watchStatuses({ relationshipIds: [relationshipId] });
+        if (!baseline.changed || !rawBroker) throw new Error('Persistent link was not ready for observation');
+        expect(baseline.snapshot.statuses).toEqual([expect.objectContaining({ relationshipId, conflictCount: 0 })]);
+        await writeFile(join(root, 'copy-alpha', 'copy.txt'), 'copy payload\n');
+        copy = sync.copyOnce({
+          v: 1,
+          operationId,
+          controllerMachineId: 'local-machine',
+          alphaWorkspaceRefId: 'copy-alpha',
+          betaWorkspaceRefId: 'copy-beta',
+          contentPolicy: { ...contentPolicy, policyDigest: computeWorkspaceSyncPolicyDigest(contentPolicy) },
+        });
+        await Promise.race([
+          flushReached.promise,
+          copy.then(() => { throw new Error('Copy Once completed before its flush response was held'); }),
+        ]);
+        const inventory = await rawBroker.command({ t: 'list', requestId: 'held-copy-inventory', limit: 100 });
+        const { sessions } = inventory as { sessions: { identifier: string; labels: Record<string, string> }[] };
+        expect(sessions.map((session) => session.labels['external.relationship_id']).sort())
+          .toEqual([operationId, relationshipId].sort());
+        expect(new Set(sessions.map((session) => session.identifier)).size).toBe(2);
+        console.info(`[workspace-sync-inventory] ${JSON.stringify(sessions.map(({ identifier, labels }) => ({ identifier, relationshipId: labels['external.relationship_id'] })))}`);
+        const linkSession = sessions.find((session) => session.labels['external.relationship_id'] === relationshipId)!;
+
+        const signal = AbortSignal.timeout(45_000);
+        let revision = baseline.snapshot.revision;
+        let status;
+        const nextWatch = () => sync.watchStatuses({ relationshipIds: [relationshipId], sinceRevision: revision }, signal);
+        let watching = nextWatch();
+        await Promise.all([
+          writeFile(join(root, 'alpha', 'divergent.txt'), 'alpha edit\n'),
+          writeFile(join(root, 'beta', 'divergent.txt'), 'beta edit\n'),
+        ]);
+        await expect(rawBroker.command({
+          t: 'flush', requestId: 'held-copy-link-conflict', sessionIdentifier: linkSession.identifier,
+        }, signal)).resolves.toMatchObject({ conflictCount: 1 });
+        while (true) {
+          const result = await watching;
+          if (!result.changed) break;
+          status = result.snapshot.statuses.find((row) => row.relationshipId === relationshipId);
+          if (status?.state === 'conflicted') break;
+          revision = result.snapshot.revision;
+          watching = nextWatch();
+        }
+        expect(status).toMatchObject({ relationshipId, state: 'conflicted', conflictCount: 1 });
+        releaseFlush.resolve();
+        await expect(copy).resolves.toMatchObject({ relationshipId: operationId, mode: 'copy_once' });
+        await expect(readFile(join(root, 'copy-beta', 'copy.txt'), 'utf8')).resolves.toBe('copy payload\n');
+      } finally {
+        releaseFlush.resolve();
+        await copy?.catch(() => undefined);
+        await runtime?.stop();
+        await rm(root, { recursive: true, force: true });
+      }
     });
 
     it('keep_synced (one-way-safe) preserves target-only files and installs an approved target version upstream', async () => {
@@ -1865,7 +1960,7 @@ describe.skipIf(runInstalledArtifactIntegration)(
               targetWorkspaceRefId: definition.betaWorkspaceRefId,
               endpointRole: 'beta',
               policyDigest: definition.contentPolicy.policyDigest,
-              createIfMissing: true,
+              createIfMissing: true, seedRequestKey: 'a'.repeat(64),
               targetBootstrap: 'use_existing',
             });
             await target.releaseBootstrapHere({

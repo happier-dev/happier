@@ -1033,7 +1033,8 @@ export async function runBrowserMachineTransferJourney({
     const acceptorAfterCorruptedGrant = await fixture.machineAcceptorStatus(machineTarget);
     observe(
       'corruptedSignedGrantRejectedBeforeApplicationBytes',
-      corruptedGrantAttempt?.ok === false
+      corruptedGrantAttempt?.ok === true
+        && corruptedGrantAttempt.leaseKind === 'server_rpc'
         && corruptedGrantRejected === true
         && acceptorAfterCorruptedGrant?.streamsAccepted === acceptorBeforeRejections?.streamsAccepted
         && home.machineRpcInvocations.length === rpcRequestsBeforeRejections,
@@ -1090,8 +1091,10 @@ export async function runBrowserMachineTransferJourney({
     const acceptorRejectionStatus = await fixture.machineAcceptorStatus(machineTarget);
     observe(
       'wrongPeerRoleEndpointOrGrantRejectedBeforeApplicationBytes',
-      impostorAttempt?.ok === false
-        && wrongEndpointAttempt?.ok === false
+      impostorAttempt?.ok === true
+        && impostorAttempt.leaseKind === 'server_rpc'
+        && wrongEndpointAttempt?.ok === true
+        && wrongEndpointAttempt.leaseKind === 'server_rpc'
         && acceptorAfterRejections === true
         && acceptorRejectionStatus?.streamsAccepted === acceptorBeforeRejections?.streamsAccepted
         && home.machineRpcInvocations.length === rpcRequestsBeforeRejections,

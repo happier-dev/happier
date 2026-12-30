@@ -1,3 +1,5 @@
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { ManagedResourceDependencyV1Schema } from '../machines/managed/managedResourceDependencyV1.js';
 import { z } from '../zodRuntimePolicy.js';
 
 export const CONNECTED_SERVICE_ERROR_CODES = {
@@ -37,3 +39,8 @@ export const ConnectedServiceErrorCodeSchema = z.enum([
 ]);
 
 export type ConnectedServiceErrorCode = z.infer<typeof ConnectedServiceErrorCodeSchema>;
+
+export const ConnectedAccountManagedResourcesReviewRequiredSchema = lazyZodSchema(() => z.strictObject({
+    error: z.literal('managed_resources_review_required'),
+    resources: z.array(ManagedResourceDependencyV1Schema),
+}));

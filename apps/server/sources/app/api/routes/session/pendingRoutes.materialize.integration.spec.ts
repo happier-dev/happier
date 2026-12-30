@@ -8,7 +8,6 @@ const buildMessageUpdatedUpdate = vi.fn(() => ({ type: "message-updated" }));
 const buildPendingChangedUpdate = vi.fn(() => ({ type: "pending-changed" }));
 const buildUpdateSessionUpdate = vi.fn(() => ({ type: "update-session" }));
 const markAccountChanged = vi.fn(async () => 10);
-const scheduleTrackedSessionBadgeRefresh = vi.fn(async () => {});
 const sessionFindUnique = vi.fn();
 
 const HOSTED_RECIPIENT_PROJECTION = {
@@ -44,13 +43,16 @@ vi.mock("@/app/events/eventRouter", () => ({
 
 vi.mock("@/utils/keys/randomKeyNaked", () => ({ randomKeyNaked: () => "k" }));
 vi.mock("@/app/changes/markAccountChanged", () => ({ markAccountChanged }));
-vi.mock("@/app/activity/refreshAccountActivityBadgePushes", () => ({ scheduleTrackedSessionBadgeRefresh }));
 vi.mock("@/storage/inTx", () => ({
     inTx: vi.fn(async (fn: (tx: unknown) => unknown) => await fn({})),
 }));
-vi.mock("@/storage/db", () => ({
-    db: { session: { findUnique: sessionFindUnique }, sessionPendingMessage: { findMany: vi.fn(async () => []) } },
-}));
+vi.mock("@/storage/db", async () => {
+    const { createPrismaRuntimeMock } = await import("@/app/api/testkit/dbMocks");
+    return {
+        ...await createPrismaRuntimeMock(),
+        db: { session: { findUnique: sessionFindUnique }, sessionPendingMessage: { findMany: vi.fn(async () => []) } },
+    };
+});
 
 vi.mock("@/app/session/pending/pendingMessageService", async (importOriginal) => {
     const actual = await importOriginal<typeof import("@/app/session/pending/pendingMessageService")>();
@@ -76,7 +78,6 @@ describe("sessionPendingRoutes (materialize-next)", () => {
         buildUpdateSessionUpdate.mockClear();
         markAccountChanged.mockReset();
         markAccountChanged.mockResolvedValue(10);
-        scheduleTrackedSessionBadgeRefresh.mockReset();
         sessionFindUnique.mockReset();
         sessionFindUnique.mockResolvedValue(HOSTED_RECIPIENT_PROJECTION);
         materializeNextPendingMessage.mockReset();
@@ -254,7 +255,6 @@ describe("sessionPendingRoutes (materialize-next)", () => {
             pendingBlockedCount: 1,
             pendingVersion: 4,
             recipientCursors: [{ accountId: "u1", cursor: 40 }],
-            badgeAttentionChanged: true,
             didUpdate: true,
         });
         sendPendingDeliveryAsNew.mockResolvedValueOnce({
@@ -263,7 +263,6 @@ describe("sessionPendingRoutes (materialize-next)", () => {
             pendingBlockedCount: 0,
             pendingVersion: 5,
             recipientCursors: [{ accountId: "u1", cursor: 50 }],
-            badgeAttentionChanged: true,
             didWrite: true,
             newLocalId: "l-provider-new",
         });
@@ -273,7 +272,6 @@ describe("sessionPendingRoutes (materialize-next)", () => {
             pendingBlockedCount: 0,
             pendingVersion: 6,
             recipientCursors: [{ accountId: "u1", cursor: 60 }],
-            badgeAttentionChanged: true,
             didResolve: true,
         });
 
@@ -355,7 +353,6 @@ describe("sessionPendingRoutes (materialize-next)", () => {
             pendingBlockedCount: 0,
             pendingVersion: 5,
             recipientCursors: [{ accountId: "u1", cursor: 50 }],
-            badgeAttentionChanged: true,
         });
 
         const { sessionPendingRoutes } = await import("./pendingRoutes");
@@ -414,7 +411,6 @@ describe("sessionPendingRoutes (materialize-next)", () => {
         });
         expect(buildPendingChangedUpdate).not.toHaveBeenCalled();
         expect(emitUpdate).not.toHaveBeenCalled();
-        expect(scheduleTrackedSessionBadgeRefresh).not.toHaveBeenCalled();
     });
 
     it("emits pending-changed when handled provider delivery blocks on transcript conflict", async () => {
@@ -426,7 +422,6 @@ describe("sessionPendingRoutes (materialize-next)", () => {
             pendingBlockedCount: 1,
             pendingVersion: 9,
             recipientCursors: [{ accountId: "u1", cursor: 63 }],
-            badgeAttentionChanged: true,
         });
 
         const { sessionPendingRoutes } = await import("./pendingRoutes");
@@ -455,10 +450,6 @@ describe("sessionPendingRoutes (materialize-next)", () => {
             "k",
         );
         expect(emitUpdate).toHaveBeenCalledTimes(1);
-        expect(scheduleTrackedSessionBadgeRefresh).toHaveBeenCalledWith({
-            badgeAttentionChanged: true,
-            sessionId: "s1",
-        });
     });
 
 });

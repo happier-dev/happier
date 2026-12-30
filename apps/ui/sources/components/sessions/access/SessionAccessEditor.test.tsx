@@ -4,6 +4,7 @@ import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { SessionAccessEditor } from './SessionAccessEditor';
 import { HistoricalSessionSharingError } from '@/sync/api/session/sessionAccessHttpFailure';
 import { presentSessionAccessFailure } from './presentSessionAccessFailure';
+import { projectSessionAccessEncryptionSection } from './projectSessionAccessEncryptionSection';
 import { createSessionAccessQuery } from './sessionAccessQuery';
 import type { SessionAccessCandidateRowModel, SessionAccessEditorActions, SessionAccessEditorModel, SessionAccessGrantRowModel } from './sessionAccessEditorTypes';
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -159,7 +160,7 @@ describe('SessionAccessEditor', () => {
         await screen.pressByTestIdAsync('session-access-grant-account:alice');
         await screen.pressByTestIdAsync('session-access-retry:account:alice');
 
-        expect(intent.retryMutation).toHaveBeenCalledWith(failed.grant);
+        expect(intent.retryMutation).toHaveBeenCalledWith(failed.grant, 'account:alice');
     });
     it.each(['compact', 'full'] as const)('renders the same truthful inspection-only access projection in %s', async (presentation) => {
         const screen = await renderScreen(<SessionAccessEditor model={model({
@@ -324,22 +325,22 @@ describe('SessionAccessEditor', () => {
         const screen = await renderScreen(<SessionAccessEditor model={model()} actions={intent} presentation="compact" />);
         await screen.pressByTestIdAsync('session-access-grant-account:alice');
         await screen.pressByTestIdAsync('session-access-level:account:alice:view');
-        expect(intent.setAccessLevel).toHaveBeenCalledWith(alice.grant, 'view');
+        expect(intent.setAccessLevel).toHaveBeenCalledWith(alice.grant, 'view', 'account:alice');
         expect(intent.setPermissionDelegation).not.toHaveBeenCalled();
         await screen.pressByTestIdAsync('session-access-remove:account:alice');
-        expect(intent.requestRemove).toHaveBeenCalledWith(alice.grant);
+        expect(intent.requestRemove).toHaveBeenCalledWith(alice.grant, 'account:alice');
         expect(intent.confirmRemove).not.toHaveBeenCalled();
         const removableTeam: SessionAccessGrantRowModel = { ...team, requiredByTeamPolicy: false, removal: { kind: 'allowed' } };
         await screen.update(<SessionAccessEditor model={model({ revision: 2, grants: [alice, removableTeam] })} actions={intent} presentation="compact" />);
         await screen.pressByTestIdAsync('session-access-grant-team:acme');
         await screen.pressByTestIdAsync('session-access-remove:team:acme');
-        expect(intent.requestRemove).toHaveBeenCalledWith(team.grant);
+        expect(intent.requestRemove).toHaveBeenCalledWith(team.grant, 'team:acme');
         const confirmingTeam: SessionAccessGrantRowModel = {
             ...removableTeam, removal: { kind: 'confirming', consequences: ['Deploy key will be unavailable.'] },
         };
         await screen.update(<SessionAccessEditor model={model({ revision: 3, grants: [alice, confirmingTeam] })} actions={intent} presentation="compact" />);
         await screen.pressByTestIdAsync('session-access-remove-confirm:team:acme');
-        expect(intent.confirmRemove).toHaveBeenCalledWith(team.grant);
+        expect(intent.confirmRemove).toHaveBeenCalledWith(team.grant, 'team:acme');
     });
     it('offers the anchored composer editor a route into the full Collaboration surface', async () => {
         const intent = actions();
@@ -366,8 +367,11 @@ describe('SessionAccessEditor', () => {
     it('explains a policy lock and exposes no read-only mutations', async () => {
         const intent = actions();
         const screen = await renderScreen(<SessionAccessEditor model={model()} actions={intent} presentation="full" />);
+        expect(screen.getTextContent()).not.toContain('Team policy requires this access.');
         await screen.pressByTestIdAsync('session-access-level:team:acme');
-        expect(intent.explain).toHaveBeenCalledWith(team.level.kind === 'locked' ? team.level.reason : undefined);
+        // Said beneath the pressed row, where every held level's reason stands.
+        expect(screen.getTextContent()).toContain('Team policy requires this access.');
+        expect(intent.explain).not.toHaveBeenCalled();
         expect(intent.requestRemove).not.toHaveBeenCalled();
         await screen.update(<SessionAccessEditor model={model({ accessMode: 'read_only' })} actions={intent} presentation="full" />);
         await screen.pressByTestIdAsync('session-access-grant-account:alice');
@@ -575,6 +579,55 @@ describe('SessionAccessEditor', () => {
         expect(screen.findByTestId('session-access-grant-account:alice') !== null).toBe(directGrant);
     });
 
+    it.each(['grant', 'diagnostic'] as const)('keeps individual repair available with bulk preparation in the %s', async (placement) => {
+        const intent = actions();
+        const contentKey = {
+            status: 'available' as const,
+            accountSigningPublicKey: '01'.repeat(32),
+            contentPublicKey: Buffer.alloc(32, 1).toString('base64'),
+            contentPublicKeySignature: Buffer.alloc(64, 1).toString('base64'),
+        };
+        const encryption = projectSessionAccessEncryptionSection({
+            preparation: { kind: 'settled', status: 'incomplete', summary: { prepared: 1, pending: 1, invalid: 0, recipientKeyUnavailable: 0 } },
+            recipients: {
+                view: 'all', nextCursor: null, loading: false, error: null,
+                rows: [
+                    { recipientAccountId: 'alice', envelopeState: 'prepared', contentKey },
+                    { recipientAccountId: 'bob', envelopeState: 'missing', contentKey },
+                ],
+            },
+            displayNameForAccount: (id) => id,
+            shareStatement: undefined,
+        });
+        const screen = await renderScreen(<SessionAccessEditor
+            model={model({ grants: placement === 'grant' ? [alice, team] : [team], encryption })}
+            actions={intent} presentation="full" />);
+        if (placement === 'grant') await screen.pressByTestIdAsync('session-access-grant-account:alice');
+        await screen.pressByTestIdAsync('session-access-reprepare-alice');
+        await screen.pressByTestIdAsync('session-access-prepare');
+        expect(intent.prepareAccess).toHaveBeenNthCalledWith(1, 'alice');
+        expect(intent.prepareAccess).toHaveBeenNthCalledWith(2);
+    });
+
+    it.each([
+        { origin: 'discovery', accessMode: 'editable' },
+        { origin: 'discovery', accessMode: 'read_only' },
+        { origin: 'manual', accessMode: 'editable' },
+    ] as const)('retries $origin through its own operation when access is $accessMode', async ({ origin, accessMode }) => {
+        const intent = actions();
+        const encryption = projectSessionAccessEncryptionSection({
+            preparation: { kind: 'failed', origin, error: { code: 'session_access_failed', message: 'Unavailable', retryable: true } },
+            recipients: { view: 'exceptions', rows: [], nextCursor: null, loading: false, error: null },
+            displayNameForAccount: () => undefined,
+            shareStatement: undefined,
+        });
+        const screen = await renderScreen(<SessionAccessEditor
+            model={model({ accessMode, encryption })} actions={intent} presentation="full" />);
+        await screen.pressByTestIdAsync('session-access-prepare');
+        expect(intent.retryContent).toHaveBeenCalledTimes(origin === 'discovery' ? 1 : 0);
+        expect(intent.prepareAccess).toHaveBeenCalledTimes(origin === 'manual' ? 1 : 0);
+    });
+
     it('announces the material preparation transitions and stays silent through progress', async () => {
         const intent = actions();
         const preparing = (preparedCount: number) => model({ encryption: {
@@ -726,25 +779,31 @@ describe('SessionAccessEditor', () => {
         expect(screen.findByTestId('session-access-principal-visual:group:acme:dev')?.props.accessibilityElementsHidden).toBe(true);
     });
 
-    it('moves selection off an acknowledged removal and announces it, never on an ordinary row mutation', async () => {
+    it('keeps an open row with its person and opens nobody else once they are removed', async () => {
         const intent = actions();
-        const screen = await renderScreen(<SessionAccessEditor model={model()} actions={intent} presentation="full" />);
+        const bob: SessionAccessGrantRowModel = { ...alice, grant: { kind: 'account', accountId: 'bob' },
+            principal: { ...alice.principal, ref: { kind: 'account', accountId: 'bob' }, key: 'account:bob',
+                displayName: 'Bob', accessibilityLabel: 'Bob, Account' } };
+        const render = (revision: number, grants: readonly SessionAccessGrantRowModel[]) =>
+            <SessionAccessEditor model={model({ revision, grants })} actions={intent} presentation="full" />;
+        const screen = await renderScreen(render(1, [alice, bob, team]));
         await screen.pressByTestIdAsync('session-access-grant-account:alice');
         expect(screen.findByTestId('session-access-remove:account:alice')).not.toBeNull();
 
-        // An acknowledged level change republishes the same row: the open body and
-        // the selection anchor must survive it untouched.
-        await screen.update(<SessionAccessEditor actions={intent} presentation="full" model={model({
-            revision: 2,
-            grants: [{ ...alice, level: { kind: 'editable', value: 'view', options: alice.level.kind === 'editable' ? alice.level.options : [] } }, team],
-        })} />);
+        // A new level and a new place in the list are still the same person: their row stays the open one.
+        const viewer: SessionAccessGrantRowModel = { ...alice,
+            level: { kind: 'editable', value: 'view', options: alice.level.kind === 'editable' ? alice.level.options : [] } };
+        await screen.update(render(2, [team, viewer, bob]));
         expect(announceAccessibilityMessage).not.toHaveBeenCalled();
         expect(screen.findByTestId('session-access-remove:account:alice')).not.toBeNull();
+        expect(screen.findByTestId('session-access-remove:account:bob')).toBeNull();
 
-        await screen.update(<SessionAccessEditor model={model({ revision: 3, grants: [team] })} actions={intent} presentation="full" />);
+        // Once they are gone, a second press where Remove access stood must not reach the next person.
+        await screen.update(render(3, [team, bob]));
         expect(announceAccessibilityMessage).toHaveBeenCalledWith(expect.stringContaining('Alice'));
-        // Selection moved to the next remaining grant, so that row's body is the open one.
-        expect(screen.findByTestId('session-access-remove-reason:team:acme')).not.toBeNull();
         expect(screen.findByTestId('session-access-remove:account:alice')).toBeNull();
+        expect(screen.findByTestId('session-access-remove:account:bob')).toBeNull();
+        expect(screen.findByTestId('session-access-remove-reason:team:acme')).toBeNull();
+        expect(screen.findByTestId('session-access-grant-account:bob')).not.toBeNull();
     });
 });

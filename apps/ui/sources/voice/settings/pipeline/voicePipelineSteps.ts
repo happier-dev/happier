@@ -8,7 +8,8 @@ import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { parseLocalVoiceSttSettings, parseLocalVoiceTtsSettings, resolveLocalVoiceAdapterSettingsFromVoice } from '@/voice/local/localVoiceSettings';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { projectVoiceProviderSettings, type VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
-import { projectVoiceProviderRequirements, type VoiceRoleReadiness } from '@/voice/registry/readiness';
+import { projectVoiceProviderRequirements, type VoiceProviderCredentialSourceKind, type VoiceRoleReadiness } from '@/voice/registry/readiness';
+import { getBundledDirectSpeech } from '@/voice/registry/internalContributions';
 import type { LocalSttProviderSpec } from '@/voice/settings/panels/localStt/providers/_types';
 import { getLocalSttProviderSpec } from '@/voice/settings/panels/localStt/providers/registry';
 import { getLocalTtsProviderSpec } from '@/voice/settings/panels/localTts/providers/registry';
@@ -17,7 +18,7 @@ import {
     type VoiceSettingsPipeline,
     type VoiceSettingsPipelineStep,
 } from '@/voice/settings/projectVoiceSettingsPipeline';
-import { resolveVoiceProviderId } from '@/voice/settings/resolveVoiceProviderId';
+import { resolveStoredVoiceProviderId, resolveVoiceProviderId } from '@/voice/settings/resolveVoiceProviderId';
 import type { LocalVoiceSpeechReadiness } from '@/voice/settings/projectLocalConversationReadinessFacts';
 import { projectVoiceSpeechProcessingDisclosure } from '@/voice/settings/projectVoiceProcessingDisclosures';
 
@@ -25,7 +26,11 @@ const defaultRegistry = createDefaultVoiceProviderRegistry();
 
 type Placement = VoiceSettingsPipelineStep['placement'];
 
-export type VoicePipelineMachine = Readonly<{ machineId: string | null; machineLabel: string | null }>;
+export type VoicePipelineMachine = Readonly<{
+    machineId: string | null;
+    machineLabel: string | null;
+    reachableMachineId?: string | null;
+}>;
 
 function onMachine(machine: VoicePipelineMachine): Placement {
     return {
@@ -47,6 +52,7 @@ function speechPlacement(
     machine: VoicePipelineMachine,
     spec: Pick<LocalSttProviderSpec, 'resolvePreferredExecution'> | null,
 ): Placement {
+    if (providerId === 'hosted') return { kind: 'cloud' };
     const execution = spec?.resolvePreferredExecution?.(localNeuralExecution);
     if (execution) {
         return execution === 'daemon'
@@ -54,7 +60,8 @@ function speechPlacement(
             : { kind: 'this_device' };
     }
     const entry = registry.get(providerId);
-    if (entry && projectVoiceProviderRequirements(entry, null)?.includes('execution_machine')) return onMachine(machine);
+    if (entry && (projectVoiceProviderRequirements(entry, null)?.includes('execution_machine')
+        || (machine.reachableMachineId && getBundledDirectSpeech(entry)))) return onMachine(machine);
     return { kind: 'this_device' };
 }
 
@@ -145,6 +152,7 @@ export function buildRealtimeServiceStep(input: Readonly<{
  */
 export function buildVoiceConversationsPipeline(input: Readonly<{
     credentialResolving?: boolean;
+    credentialSourceKind?: VoiceProviderCredentialSourceKind | null;
     voice: VoiceSettings;
     serviceTitle: string | null;
     readiness: VoiceRoleReadiness | null;
@@ -154,7 +162,9 @@ export function buildVoiceConversationsPipeline(input: Readonly<{
     localThinkReadiness?: VoiceRoleReadiness | null;
 }>): Readonly<{ pipeline: VoiceSettingsPipeline; cardReadiness: VoiceRoleReadiness | null }> | null {
     const registry = input.registry ?? defaultRegistry;
-    const providerId = resolveVoiceProviderId(input.voice.providerId);
+    const savedProviderId = resolveStoredVoiceProviderId(input.voice.providerId);
+    const providerId = resolveVoiceProviderId(savedProviderId, registry)
+        ?? (input.readiness?.providerId === savedProviderId ? savedProviderId : null);
     if (!providerId) return null;
     if (providerId === 'local_conversation' || providerId === 'local_direct') {
         const steps = buildLocalVoiceConversationSteps(input.voice, input.machine, registry, input.localSpeechReadiness, input.localThinkReadiness);
@@ -178,7 +188,7 @@ export function buildVoiceConversationsPipeline(input: Readonly<{
     const entry = registry.get(providerId);
     const settingsProjection = entry ? projectVoiceProviderSettings(entry, input.voice.providers[providerId] ?? null) : null;
     const requiresMachine = entry
-        ? projectVoiceProviderRequirements(entry, settingsProjection?.modeId, null, settingsProjection?.requirements)?.includes('execution_machine') === true
+        ? projectVoiceProviderRequirements(entry, settingsProjection?.modeId, input.credentialSourceKind, settingsProjection?.requirements)?.includes('execution_machine') === true
         : false;
     return {
         pipeline: projectVoiceSettingsPipeline({

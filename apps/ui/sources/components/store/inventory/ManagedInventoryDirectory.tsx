@@ -106,7 +106,7 @@ export type ManagedInventoryDirectoryProps = Readonly<{
    * inventory draws no Needs you group and no included group of its own. Only with `groupBy="kind"`.
    */
   kindSections?: readonly ManagedInventoryKindSection[];
-  /** A host's search: only rows whose title contains it are listed, and a section with none is left out. */
+  /** A host's search: only rows whose title contains it are listed. Native pages can still move between matches. */
   query?: string;
 }>;
 
@@ -172,13 +172,13 @@ function ManagedInventoryDirectoryContent(
     if (kindSections) {
       const matches = (row: InstalledRow) => needle.length === 0
         || (state.presentations.get(row.key)?.facts.title ?? row.key).toLocaleLowerCase().includes(needle);
-      return kindSections.flatMap((entry) => {
+      return kindSections.map((entry) => {
         const rows = added.filter((row) => entry.kinds.includes(row.kind) && matches(row));
-        const family = entry.kinds.length === 1 ? state.families.find((candidate) => candidate.kind === entry.kinds[0]) : undefined;
-        if (rows.length === 0 && !entry.action) return [];
-        return [{ key: entry.key, title: entry.title, ...(entry.description ? { description: entry.description } : {}),
+        const family = state.families.find(candidate => entry.kinds.includes(candidate.kind)
+          && (entry.kinds.length === 1 || candidate.kind === 'app'));
+        return { key: entry.key, title: entry.title, ...(entry.description ? { description: entry.description } : {}),
           ...(entry.descriptionPlacement ? { descriptionPlacement: entry.descriptionPlacement } : {}),
-          ...(entry.action ? { action: entry.action } : {}), rows, ...(family ? { family } : {}) }];
+          ...(entry.action ? { action: entry.action } : {}), rows, ...(family ? { family } : {}) };
       });
     }
     const shipped = new Set(included);
@@ -252,6 +252,12 @@ function ManagedInventoryDirectoryContent(
     !added.some((row) => row.kind === 'plugin')
       ? state.families.find((entry) => entry.kind === 'plugin')
       : undefined;
+  const appFamily = state.families.find((entry) => entry.kind === 'app')?.result;
+  // As in a section: Next waits while a preview still hides this page's Apps.
+  const appPages = appFamily && 'navigation' in appFamily && !sections.some((section) => section.family?.kind === 'app'
+    || (props.preview !== null && section.rows.length > props.preview && !props.expandedSections.has(`section:${section.key}`)
+      && section.rows.slice(props.preview).some((row) => row.kind === 'app')))
+    ? appFamily.navigation : undefined;
   // The App catalogs' listings, read once per source by the same summary owner Discover uses, give each row its mark.
   const appListings = React.useMemo(() => state.rows.flatMap((row) => row.kind === 'app' && row.native.catalogTemplate
     ? [{ reference: { type: 'registryItem' as const, kind: 'app' as const, ...row.native.catalogTemplate }, title: row.native.title }] : []),
@@ -309,6 +315,12 @@ function ManagedInventoryDirectoryContent(
           initialWidthPx={initialWidthPx}
         />
       ))}
+      {/* The Apps rail stands under their own section; without one (other groupings, no match here) it stands alone. */}
+      {appPages && (appPages.hasPreviousPage || appPages.hasNextPage) ? (
+        <ItemGroup testID={`${props.testIDPrefix}.section.app`} title={inventoryKindTitle('app')} surface="none">
+          <InventoryPaging navigation={appPages} testID={`${props.testIDPrefix}.section.app`} />
+        </ItemGroup>
+      ) : null}
       {included.length > 0 && !kindSections ? (
         <InventorySection
           section={{
@@ -323,7 +335,8 @@ function ManagedInventoryDirectoryContent(
           input={input}
           names={names}
           go={go}
-          mixed={new Set(included.map((row) => row.kind)).size > 1}
+          // Its title says where the rows come from, not what they are: every row names its kind.
+          mixed
           nested={props.nested === true}
           columns={props.columns}
           // A few are simply shown; many sit behind the closed line, as on the Plugins page.
@@ -423,8 +436,6 @@ export function RowMark(
         bundledPluginId: row.subject === 'recipe' ? row.native.ref.pluginId : null, iconToken: row.presentation.icon ?? null }} size={MARK_PX} />;
     case 'watchedService':
       return <Icon name="eye" size={GLYPH_PX} color={theme.colors.text.secondary} />;
-    case 'setup':
-      return <Icon name="stack" size={GLYPH_PX} color={theme.colors.text.secondary} />;
     case 'configuredCheck':
       return <Icon name="pulse" size={GLYPH_PX} color={theme.colors.text.secondary} />;
     case 'configuredBackup':
@@ -498,7 +509,7 @@ function InventorySection(
   ) : undefined;
   // The page rail moves only from a fully open page: under the preview, Next would skip this page's unseen rows.
   const rail = paging && !hidden && (paging.hasPreviousPage || paging.hasNextPage) ? paging : undefined;
-  if (section.rows.length === 0 && !section.action) return null;
+  if (section.rows.length === 0 && !section.action && !rail) return null;
   // A section of names alone (Agents) is a genuinely title-only collection: compact rows, not the described floor
   // its columns would otherwise stand at; one described row keeps its peers on the catalog floor (S10 §5.2).
   const titleOnly = shown.every((row) => !state.presentations.get(row.key)?.facts.context && !props.providerReasons?.has(row.key));
@@ -506,6 +517,7 @@ function InventorySection(
     const presentation = state.presentations.get(row.key);
     const title = presentation?.facts.title ?? row.key;
     const context = presentation?.facts.context;
+    const backupHistoryHref = presentation?.backupHistoryHref;
     const reason = props.providerReasons?.get(row.key);
     const machineId = (presentation && inventoryRowGroupMachine(presentation, section.machineGroupKey)?.machineId)
       ?? props.input.machine?.machineId;
@@ -527,6 +539,9 @@ function InventorySection(
         divider={false}
         action={row.kind === 'software' && row.subject === 'recipe' ? (
           <SoftwareRecipeRemovalAction row={row} name={title} machineId={machineId} testID={`${props.testID}.row.${row.key}`} />
+        ) : backupHistoryHref ? (
+          <SectionActionButton destination title={t('projects.deployments.databaseHistoryTitle')}
+            testID={`${props.testID}.row.${row.key}.backupHistory`} onPress={() => props.go(backupHistoryHref)} />
         ) : undefined}
         onPress={presentation?.home.href ? () => props.go(inventoryRowHomeHref(presentation, section.machineGroupKey)) : undefined}
       />

@@ -12,7 +12,7 @@ import type { PluginWebSocketConnection } from '@happier-dev/plugin-sdk/http';
 import { describe, expect, it } from 'vitest';
 
 import { deliverSlackMessage, setupSlackChannels, testSlackConnection, SLACK_SETUP_INPUT_PROTOCOL_SCHEMA } from '../../channel-slack/src/slackActions.js';
-import { mapSlackEventToIngress } from '../../channel-slack/src/slackObservation.js';
+import { mapSlackMessageCallbackToIngress, readSlackMessageCallback } from '../../channel-slack/src/slackObservation.js';
 import { isChannelStateJsonRecord } from './accountLocalBindingPolicy.js';
 import { CHANNEL_DELIVERIES_COLLECTION, CHANNEL_STATE_COLLECTION } from './collections.js';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/plugin-sdk/manifest';
@@ -158,10 +158,16 @@ async function slackJourney(options: Readonly<{ rateLimited?: boolean; disableAf
     const journey = core;
     return { ...journey, prepared, admissions, nativeMessages, consumed, answer(text: string) { answer = text; answerSeq += 1; },
       async ingestSlack(eventId = 'Ev1', event: Readonly<Record<string, unknown>> = {}) {
-        const normalized = mapSlackEventToIngress({ identity, channel: { id: 'C1', isIm: false, isMpim: false, isPrivate: false, isArchived: false },
-          payload: { type: 'event_callback', team_id: 'T1', api_app_id: 'A1', event_id: eventId, event_time: eventTime,
-            event: { type: 'message', user: 'U1', channel: 'C1', text: '<@UBOT> inspect this deployment',
-              ts: `${eventTime}.000002`, thread_ts: rootTs, ...event } } });
+        const callback = readSlackMessageCallback({
+          type: 'event_callback', team_id: 'T1', api_app_id: 'A1', event_id: eventId, event_time: eventTime,
+          event: { type: 'message', user: 'U1', channel: 'C1', text: '<@UBOT> inspect this deployment',
+            ts: `${eventTime}.000002`, thread_ts: rootTs, ...event },
+        }, identity);
+        if (callback === null) return;
+        const normalized = mapSlackMessageCallbackToIngress({
+          callback, identity, transport: 'socket',
+          channel: { id: 'C1', isIm: false, isMpim: false, isPrivate: false, isArchived: false },
+        });
         if (normalized === null) return;
         await journey.ingest({ connectionId: 'connection-1', authorityEpoch: 1, entry: { observation: normalized, eventCandidate: null } });
       },

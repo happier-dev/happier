@@ -71,6 +71,25 @@ describe('CLI command Action host', () => {
         expect(admissionChecks() - admittedBefore).toBe(1);
     });
 
+    it.skipIf(process.platform === 'win32').each([
+        { exitCode: 0, successExitCodes: undefined, accepted: true },
+        { exitCode: 1, successExitCodes: [1], accepted: true },
+        { exitCode: 0, successExitCodes: [1], accepted: false },
+    ])('applies accepted exit codes $successExitCodes to shell exit $exitCode', async ({ exitCode, successExitCodes, accepted }) => {
+        const { deps, context, machineId } = await createLocalCommandDeps();
+        const directory = await realpath(tmpdir());
+        const result = await createActionExecutor(deps).execute('machines.command.run', {
+            command: `printf captured; printf diagnostic >&2; exit ${exitCode}`,
+            ...(successExitCodes === undefined ? {} : { successExitCodes }),
+        }, { ...context, bypassApprovals: true,
+            externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } },
+        });
+        const output = { exitCode, stdout: 'captured', stderr: 'diagnostic' };
+        expect(result).toMatchObject(accepted
+            ? { ok: true, result: output }
+            : { ok: false, errorCode: 'command_failed', details: output });
+    });
+
     it.each(['draining', 'shutting_down', 'missing cwd', 'exited'] as const)(
         'classifies an installed command that is %s with exit 1 accepted', async outcome => {
             const admissionDrain = createDaemonAdmissionDrain();

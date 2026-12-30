@@ -7,7 +7,8 @@ import { SESSION_TRANSCRIPT_GET_MAX_LIMIT } from '@happier-dev/protocol/actions/
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
 import type { RawSessionListRow } from '@/session/transport/http/sessionsHttp';
-import { readSessionPresentationContent, resolveExactSessionOrCredentialCryptoContext, openSessionStoredContent } from '@/session/transport/encryption/sessionEncryptionContext';
+import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
+import { openSessionForRead, openSessionStoredContent } from '@/session/transport/encryption/sessionEncryptionContext';
 import { listSessionSystemRecordsV1 } from '@/session/transport/http/sessionSystemRecordsHttp';
 import { MEMORY_SYSTEM_RECORD_KINDS, MEMORY_SYSTEM_RECORD_NAMESPACE, openMemorySystemRecordPayload } from '@/session/systemRecords/memory/memorySystemRecords';
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
@@ -15,14 +16,18 @@ import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncr
 /** Authenticated exact-Session readers only; no arbitrary record address is caller-controlled. */
 export async function readSessionRecap(params: Readonly<{
   credentials: StoredCredentials; row: RawSessionListRow; currentness: AccountEncryptionCurrentnessResponse;
+  currentnessAuthorizationHeaders: Readonly<Record<string, string>>;
   resolveAuthorizationHeaders: (request: Readonly<{ method: 'GET'; path: string }>) => Readonly<Record<string, string>> | null;
   signal?: AbortSignal;
 }>): Promise<SessionRecapState> {
   const unavailable = { status: 'unavailable', recap: null } as const;
-  const presentation = readSessionPresentationContent({ credentials: params.credentials,
+  const { presentation, crypto } = await withCliReadRecoveryHistory({
+    credentials: params.credentials, admittedCurrentness: params.currentness,
+    authorizationHeaders: params.currentnessAuthorizationHeaders, signal: params.signal,
+  }, history => openSessionForRead({ credentials: params.credentials, rawSession: params.row,
     accountEncryptionMode: params.currentness.mode, recipientEnvelopeReadiness: params.currentness.recipientEnvelopeReadiness,
-    rawSession: params.row });
-  const crypto = await resolveExactSessionOrCredentialCryptoContext(params, params.row.id, params.row);
+    history }));
+  params.signal?.throwIfAborted();
   if (!presentation.metadata || !crypto) return unavailable;
   const memoryEnabled = readSessionMemoryEnabledV1(presentation.metadata);
   const synopses: Array<{ synopsis: string; seqTo: number; updatedAtMs: number }> = [];

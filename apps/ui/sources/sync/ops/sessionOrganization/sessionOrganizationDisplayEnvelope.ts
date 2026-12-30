@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { createSessionOrganizationDisplayReaderV1, openSessionOrganizationDisplayEnvelopeV1, prepareSessionOrganizationDisplayEnvelopeForAccountModeV1, SessionOrganizationContentEnvelopeSchema, type SessionOrganizationContentEnvelope, type SessionOrganizationDisplayState as ProtocolSessionOrganizationDisplayState } from '@happier-dev/protocol/sessions/organization/content';
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -46,7 +47,7 @@ function displayScopeRequest(scope: SessionOrganizationDisplayScope) {
             return await createServerFetchAtEndpoint({ ...transport, endpointUrl: transport.canonicalServerUrl, credentials })(
                 path, init, undefined, bufferResponse);
         } finally {
-            await transport.release();
+            await releaseCompletedServerRequest(transport);
         }
     };
 }
@@ -90,16 +91,16 @@ export async function captureSessionOrganizationDisplayWriter(params: SessionOrg
     const storage = await resolveAccountScopedStorageContext(params.credentials, {
         usage: 'fresh-authority', allowPredecessorHome: true, request: displayScopeRequest(params), serverId: params.serverId, serverUrl: params.serverUrl,
     });
-    return (envelope: SessionOrganizationContentEnvelope | null | undefined): SessionOrganizationContentEnvelope | null =>
+    return { mode: storage.mode, prepare: (envelope: SessionOrganizationContentEnvelope | null | undefined) =>
         prepareSessionOrganizationDisplayEnvelopeForAccountModeV1({
             envelope, accountMode: storage.mode, material: storage.material, writePolicy: storage.writePolicy, randomBytes: getRandomBytes,
-        });
+        }) };
 }
 
 export async function prepareSessionOrganizationDisplayEnvelope(params: SessionOrganizationDisplayScope & Readonly<{
     value: unknown;
 }>): Promise<SessionOrganizationContentEnvelope> {
-    const prepare = await captureSessionOrganizationDisplayWriter(params);
+    const { prepare } = await captureSessionOrganizationDisplayWriter(params);
     const envelope = prepare(plainEnvelope(params.value));
     if (!envelope) throw new Error('Session organization display is unavailable');
     return envelope;

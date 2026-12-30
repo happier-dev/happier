@@ -1,5 +1,5 @@
-import { isPermissionMode, type Metadata, type PermissionMode } from '@/api/types';
-import { AcpConfigOptionOverridesV1Schema, AcpSessionModeOverrideV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
+import { isPermissionMode, type Metadata } from '@/api/types';
+import { AcpSessionModeOverrideV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { AgentModelOptionOverrideRuleReadSchema } from '@happier-dev/protocol/models/descriptor';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -12,17 +12,17 @@ import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol
 import { readPersistedProviderResumeState } from '@/providers/lifecycle/readPersistedResumeSelection';
 import { readSessionStateFieldFromMetadata } from '@happier-dev/agents/session/state/bindings/publishField';
 import { resolveInheritedApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfiles';
-import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
+import { parsePermissionIntentAlias, type PermissionIntent } from '@happier-dev/agents/permissions';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readSessionMetadataConnectedServiceBindings } from '@happier-dev/agents/runtime/identity/session-metadata';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import {
+  readAcpConfigOptionOverridesFromMetadata,
   readAcpSessionModeIntentFromMetadata,
   resolveModelSelectionIntentFromSessionMetadata,
   resolvePermissionIntentFromSessionMetadata,
 } from '@happier-dev/agents/session/state/metadataReaders';
 import {
-  applyAcpConfigOptionIntentSessionMetadata,
   applyAcpSessionModeIntentSessionMetadata,
   applyDisplayTitleSessionMetadata,
   applyModelIntentSessionMetadata,
@@ -32,7 +32,7 @@ import {
 type ForkInheritedSpawnOverrides = {
   approvalProfileId?: string | null;
   approvalProfileTeamOrGroupDerived?: boolean;
-  permissionMode?: PermissionMode;
+  permissionMode?: PermissionIntent;
   permissionModeUpdatedAt?: number;
   agentModeId?: string;
   agentModeUpdatedAt?: number;
@@ -197,54 +197,6 @@ function cloneSessionConfigOptionsState(
   };
 }
 
-function readAcpConfigOptionOverrides(metadata: Record<string, unknown> | null | undefined): Array<{
-  configId: string;
-  value: string | number | boolean | null;
-  updatedAt: number;
-}> {
-  const roots = [
-    AcpConfigOptionOverridesV1Schema.safeParse(metadata?.sessionConfigOptionOverridesV1),
-    AcpConfigOptionOverridesV1Schema.safeParse(metadata?.acpConfigOptionOverridesV1),
-  ].filter((parsed) => parsed.success);
-  const latestByConfigId = new Map<string, { configId: string; value: string | number | boolean | null; updatedAt: number }>();
-  for (const root of roots) {
-    if (!root.success) continue;
-    for (const [configIdRaw, entry] of Object.entries(root.data.overrides)) {
-      const configId = configIdRaw.trim();
-      if (!configId) continue;
-      const current = latestByConfigId.get(configId);
-      if (current && entry.updatedAt <= current.updatedAt) continue;
-      latestByConfigId.set(configId, {
-        configId,
-        value: entry.value,
-        updatedAt: entry.updatedAt,
-      });
-    }
-  }
-  return Array.from(latestByConfigId.values());
-}
-
-function buildAcpConfigOptionOverrides(entries: ReadonlyArray<{
-  configId: string;
-  value: string | number | boolean | null;
-  updatedAt: number;
-}>): AcpConfigOptionOverridesV1 | null {
-  if (entries.length === 0) return null;
-  const updatedAt = Math.max(...entries.map((entry) => entry.updatedAt));
-  const parsed = AcpConfigOptionOverridesV1Schema.safeParse({
-    v: 1,
-    updatedAt,
-    overrides: Object.fromEntries(entries.map((entry) => [
-      entry.configId,
-      {
-        updatedAt: entry.updatedAt,
-        value: entry.value,
-      },
-    ])),
-  });
-  return parsed.success ? parsed.data : null;
-}
-
 function resolveInheritedConnectedServices(
   metadata: Record<string, unknown> | null | undefined,
   agentTarget: BackendTargetRefV2 | null,
@@ -401,24 +353,15 @@ export function resolveForkInheritedOverridesFromMetadata(
     }
   }
 
-  const configOptionOverrides = readAcpConfigOptionOverrides(metadata);
-  const spawnConfigOptionOverrides = buildAcpConfigOptionOverrides(configOptionOverrides);
-  // Provider forks commit inherited options in the replay row before launch.
-  // Keep the launch carrier reserved for explicit requests; native/ACP forks
-  // still need their seed because they publish child metadata after opening.
-  if (spawnConfigOptionOverrides && model?.selection?.providerConnectionId == null) {
-    spawn.sessionConfigOptionOverrides = spawnConfigOptionOverrides;
-  }
-  for (const entry of configOptionOverrides) {
-    Object.assign(
-      metadataOverrides,
-      applyAcpConfigOptionIntentSessionMetadata(metadataOverrides, {
-        v: 1,
-        configId: entry.configId,
-        value: entry.value,
-        updatedAt: entry.updatedAt,
-      }),
-    );
+  const configOptionOverrides = readAcpConfigOptionOverridesFromMetadata(metadata ?? {});
+  if (configOptionOverrides && Object.keys(configOptionOverrides.overrides).length > 0) {
+    // Provider forks commit inherited options in the replay row before launch.
+    // Native/ACP forks also need the launch seed because they publish child metadata after opening.
+    if (model?.selection?.providerConnectionId == null) {
+      spawn.sessionConfigOptionOverrides = configOptionOverrides;
+    }
+    metadataOverrides.sessionConfigOptionOverridesV1 = configOptionOverrides;
+    metadataOverrides.acpConfigOptionOverridesV1 = configOptionOverrides;
   }
 
   const connectedServices = resolveInheritedConnectedServices(metadata, agentTarget);

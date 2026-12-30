@@ -2,9 +2,12 @@ import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks }
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, renderSettingsView, standardCleanup } from '@/dev/testkit';
+import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { closeCustomModal } from '@/dev/testkit/harness/closeCustomModal';
 import { AccountPqEnrollmentMutationResponseV1Schema } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { resolveBootCredentials } from '@/boot/resolveBootCredentials';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { AuthProvider } from '@/auth/context/AuthContext';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -14,6 +17,7 @@ import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { DiscussionAccountEncryptionInventoryV1Schema } from '@happier-dev/protocol/discussions/accountEncryptionMigration';
 import { SESSION_FOLLOW_RULES_ROUTE_V1, ListSessionFollowRulesResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { SessionDraftListResponseV2StoredContentSchema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
@@ -135,10 +139,10 @@ function retainedSession(sessionId: string, encryptionMode: 'plain' | 'e2ee') {
 }
 
 /** Replacement Homes have real token-only Accounts and complete empty bootstrap replies. */
-function restoreOtherHome(serverUrl: string) {
+function restoreOtherHome(serverUrl: string, features = createRootLayoutFeaturesResponse()) {
     return restoreServerAccountForTest({ serverUrl, request: async (url, init) => {
         const path = new URL(String(url)).pathname;
-        if (path === '/v1/features' || path === '/v1/features/authenticated') return json(createRootLayoutFeaturesResponse());
+        if (path === '/v1/features' || path === '/v1/features/authenticated') return json(features);
         if (path === '/v1/account/encryption') return json(AccountEncryptionModeResponseSchema.parse({ mode: 'plain', updatedAt: 1 }));
         if (path === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
         if (path === '/v1/account/profile') return json(AccountProfileSchema.parse({ ...profileDefaults, id: 'account-a' }));
@@ -152,12 +156,16 @@ async function mount(params: Readonly<{
     runs?: RunRow[];
     failInventory?: boolean; conflict?: boolean; beforeInventory?: () => Promise<void>; waitForControls?: boolean;
     initialMode?: 'plain' | 'e2ee';
+    focusControl?: { setActive?: (active: boolean) => void };
+    isDestinationFocused?: () => boolean;
     modeAfterRestore?: 'plain' | 'e2ee';
     /** Answers the Account mode on whichever read carries it: the mode route or the observation's currentness read. */
     modeReadResponse?: (mode: 'plain' | 'e2ee') => Promise<Response | undefined> | Response | undefined;
     managedMachinePresetsInventory?: ManagedMachinePresetAccountEncryptionMigrationInventoryV1;
     /** This device's custody of its keys; a plain fixture defaults to retained history. */
     initialCustody?: 'active' | 'historical';
+    refreshCredential?: string;
+    migrationRefusal?: Readonly<{ status: number; body: unknown }>;
     /** A Plain Account gives another device a sign-in and no key. */
     signedInWithoutKey?: true;
     currentnessOverride?: () => ReturnType<typeof createPlainAccountEncryptionCurrentnessFixture> | null;
@@ -174,6 +182,7 @@ async function mount(params: Readonly<{
     d10CatalogRows?: Readonly<Record<string, unknown>>;
     beforeD10Read?: () => Promise<void>;
     settingsVersion?: number;
+    renewableBearer?: boolean;
     rawSettings?: Readonly<Record<string, unknown>>;
     settingsHistoryPages?: readonly Readonly<{ items: readonly unknown[]; nextBeforeVersion: number | null }>[];
 }> = {}) {
@@ -194,9 +203,14 @@ async function mount(params: Readonly<{
     let settingsVersion = params.settingsVersion ?? 0;
     const accountVersion = () => committedAccountVersion ?? params.readAccountVersion?.() ?? 1;
     const createdSessions: Array<Omit<ReturnType<typeof retainedSession>, 'dataEncryptionKey'> & { dataEncryptionKey: string | null }> = [];
-    const token = 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature';
-    const initialCredentials: AuthCredentials = params.signedInWithoutKey ? { token } : { token, secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url'),
+    const signIn = { currentAccount: true, signInId: 'historical-material-sign-in' };
+    const token = params.renewableBearer
+        ? createAccountTokenForTests('account-a', signIn)
+        : 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature';
+    const initialCredentials: AuthCredentials = params.signedInWithoutKey ? { token } : {
+        token, ...(params.refreshCredential ? { refreshCredential: params.refreshCredential } : {}), secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url'),
         ...((params.initialCustody ?? (mode === 'plain' ? 'historical' : 'active')) === 'historical' ? { custody: 'historical' as const } : {}) };
+    let requiredToken: string | null = null;
     const seed = new Uint8Array(32).fill(7);
     const contentBinding = await buildContentKeyBinding(seed);
     const signingKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(deriveAccountSigningPublicKey(seed));
@@ -211,6 +225,12 @@ async function mount(params: Readonly<{
         credentials: initialCredentials,
         request: async (url, init) => {
             const target = new URL(String(url));
+            if (requiredToken && (target.pathname === '/v1/account/encryption/currentness'
+                || target.pathname === '/v1/account/encryption'
+                || target.pathname.startsWith('/v3/automations/'))
+                && new Headers(init?.headers).get('authorization') !== `Bearer ${requiredToken}`) {
+                return json({ error: 'invalid_token' }, 401);
+            }
             if (target.pathname === '/health') return json({});
             if (target.pathname === '/v1/features' || target.pathname === '/v1/features/authenticated') return json(createRootLayoutFeaturesResponse({
                 features: { encryption: { accountOptOut: { enabled: true }, plaintextStorage: { enabled: true } } },
@@ -248,6 +268,7 @@ async function mount(params: Readonly<{
             if (target.pathname === '/v1/account/encryption/migrate' && init?.method === 'POST') {
                 const migration = AccountEncryptionMigrateRequestSchema.parse(JSON.parse(String(init.body)));
                 migrations.push(migration);
+                if (params.migrationRefusal) return json(params.migrationRefusal.body, params.migrationRefusal.status);
                 if (params.readAccountVersion && migration.expectedAccountVersion !== params.readAccountVersion()) {
                     return json({ error: 'invalid-params', reason: 'migration_inventory_changed' }, 400);
                 }
@@ -383,7 +404,28 @@ async function mount(params: Readonly<{
         clientEncryptionRequirementV1: 'follow_account', clientEncryptionRequirementLocalV1: 'follow_account' });
     await updateEffectiveHomeViewState(current => ({ ...current, activeTargetKind: 'server', activeTargetId: restored.home.id }), { scope: 'tab' });
     const { AccountEncryptionSettingsSection } = await import('./AccountEncryptionSettingsSection');
-    const rendered = await renderSettingsView(<AuthProvider initialCredentials={initialCredentials}><ModalProvider><AccountEncryptionSettingsSection /></ModalProvider></AuthProvider>);
+    const Section = () => {
+        const [active, setActive] = React.useState(true);
+        if (params.isDestinationFocused) {
+            return <DestinationInstanceContext.Provider value={{
+                tabId: 'security',
+                ref: { kind: 'settings', params: {} },
+                pathname: '/settings/account/security',
+                focused: true,
+                visible: true,
+                isFocused: params.isDestinationFocused,
+                navigation: { push: vi.fn(), replace: vi.fn(), back: vi.fn() },
+            }}>
+                <AccountEncryptionSettingsSection />
+            </DestinationInstanceContext.Provider>;
+        }
+        if (!params.focusControl) return <AccountEncryptionSettingsSection />;
+        params.focusControl.setActive = setActive;
+        return <PluginSurfaceFocusEligibilityProvider active={active} presentationActive={true}>
+            <AccountEncryptionSettingsSection />
+        </PluginSurfaceFocusEligibilityProvider>;
+    };
+    const rendered = await renderSettingsView(<AuthProvider initialCredentials={initialCredentials}><ModalProvider><Section /></ModalProvider></AuthProvider>);
     const screen = { ...rendered, unmount: async () => {
         await rendered.unmount();
         // Auth's credential adoption can still be switching the live Account.
@@ -403,6 +445,15 @@ async function mount(params: Readonly<{
     const expectCredentialsUnchanged = async () => { expect(await readCredentials()).toEqual(initialCredentials); };
     return { screen, restored, writes, migrations, request, createdSessions, unmatchedHttpRequests, d10CatalogReads, settingsHistoryReads,
         readCredentials, expectCredentialsUnchanged,
+        renewWhileAuthLags: async () => {
+            const renewedToken = createAccountTokenForTests('account-a', { ...signIn, expiresAtSeconds: 4_102_444_000 });
+            await expect(TokenStorage.setCredentialsForServerUrl(restored.home.serverUrl, {
+                serverId: restored.home.id,
+            }, { ...initialCredentials, token: renewedToken })).resolves.toBe(true);
+            expect(getCurrentAuth()?.credentials?.token === token).toBe(true);
+            requiredToken = renewedToken;
+            return renewedToken;
+        },
         /** Another device moved the Account mode; its owner publishes the change for this Home. */
         publishModeChangedElsewhere: (nextMode: 'e2ee' | 'plain') => {
             mode = nextMode;
@@ -562,7 +613,7 @@ describe('Account encryption historical material custody', () => {
             try {
                 await act(async () => { pending = modeSwitch().props.onValueChange(false); });
                 await vi.waitFor(() => expect(Modal.alertAsync).toHaveBeenCalledWith(
-                    'common.error', 'actionConfirmations.turnedOffUnnamedMessage',
+                    'common.error', expect.stringMatching(/^actionConfirmations\.turnedOffUnnamedMessage\n\nbrowserDiagnostics\.host\.devtools\.fields\.requestId: [\da-f-]+$/),
                 ));
                 disabledWhileAlertOpen = modeSwitch().props.disabled;
             } finally {
@@ -852,6 +903,59 @@ describe('Account encryption historical material custody', () => {
         finally { await h.screen.unmount(); await h.restored.dispose(); }
     });
 
+    it('recovers historical templates with a renewed sign-in', async () => {
+        const h = await mount({ templates: [row('renewed-target')], renewableBearer: true });
+        try {
+            await h.renewWhileAuthLags();
+            await h.screen.pressByTestIdAsync('settings-account-encryption-recover-templates');
+            await vi.waitFor(() => expect(h.writes).toMatchObject([{ id: 'renewed-target', expectedTemplateVersion: 2 }]));
+        } finally { await h.screen.unmount(); await h.restored.dispose(); }
+    });
+
+    it('forgets the old key while preserving a renewed sign-in and its refresh credential', async () => {
+        const h = await mount({ refreshCredential: 'renewable-test-sign-in', renewableBearer: true });
+        try {
+            const token = await h.renewWhileAuthLags();
+            vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+            await forgetWithReview(h.screen);
+            await vi.waitFor(async () => expect(await h.readCredentials()).toEqual({ token, refreshCredential: 'renewable-test-sign-in' }));
+        } finally { await h.screen.unmount(); await h.restored.dispose(); }
+    });
+
+    it('keeps restored material as history using a renewed sign-in', async () => {
+        const h = await mount({ initialMode: 'e2ee', modeAfterRestore: 'plain', initialCustody: 'active', waitForControls: false, renewableBearer: true });
+        try {
+            await vi.waitFor(() => expect(h.screen.findByTestId('settings-account-encryption-keep-key')).not.toBeNull());
+            const token = await h.renewWhileAuthLags();
+            await h.screen.pressByTestIdAsync('settings-account-encryption-keep-key');
+            await vi.waitFor(async () => expect(await h.readCredentials()).toMatchObject({ token, custody: 'historical' }));
+        } finally { await h.screen.unmount(); await h.restored.dispose(); }
+    });
+
+    it.each(['artifact_key_handoff_required', 'e2ee-required'] as const)('presents the specific Home refusal to turn encryption off (%s)', async error => {
+        const documents = [{ id: 'withheld-design', title: 'Release design' }, { id: 'withheld-notes', title: 'Operations notes' }];
+        const body = error === 'artifact_key_handoff_required'
+            ? { error, items: documents.map(({ id }) => ({ artifactId: id, teamId: 'team-a', kind: null })) }
+            : { error };
+        const h = await mount({ initialMode: 'e2ee', migrationRefusal: { status: 409, body } });
+        try {
+            await act(async () => storage.getState().applyArtifacts(documents.map(({ id, title }) => ({
+                id, title, isDecrypted: true, header: { title }, headerVersion: 1, bodyVersion: 1,
+                seq: 1, body: '', createdAt: 1, updatedAt: 1, access: 'owner', storageMode: 'e2ee',
+            }))));
+            await convertWithReview(h.screen, false);
+            expect(h.migrations).toHaveLength(1);
+            const message = vi.mocked(Modal.alertAsync).mock.calls.at(-1)?.[1];
+            if (error === 'artifact_key_handoff_required') {
+                expect(message).toContain('teams.members.keyHandoffRequired');
+                for (const { title } of documents) expect(message).toContain(title);
+            } else {
+                expect(message).toBe('settingsAccount.encryptionRequiredByHome');
+            }
+            await h.expectCredentialsUnchanged();
+        } finally { await h.screen.unmount(); await h.restored.dispose(); }
+    });
+
     it('recovers a plain-target template only on explicit action, through template CAS', async () => {
         const current = [serializeAutomationStoredDefinitionExecutionRecipeV1({ v: 1, templateVersion: 2,
             template: { t: 'plain', v: { v: 1, prompt: 'Current task' } }, triggerEvidence: null,
@@ -1054,6 +1158,33 @@ describe('Account encryption historical material custody', () => {
         } finally { await h.screen.unmount(); await h.restored.dispose(); }
     });
 
+    it('restores a renewable sign-in after forgetting the older key and reloading', async () => {
+        const refreshCredential = 'test-device-refresh';
+        const h = await mount({ refreshCredential });
+        try {
+            vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+            await forgetWithReview(h.screen);
+            const saved = await h.readCredentials();
+            expect(Object.keys(saved ?? {}).sort()).toEqual(['refreshCredential', 'token']);
+            expect(saved?.refreshCredential === refreshCredential).toBe(true);
+        } finally {
+            await h.screen.unmount();
+            try {
+                const reloaded = await resolveBootCredentials('web', { serverId: h.restored.home.id, accountId: 'account-a' });
+                expect(reloaded).not.toBeNull();
+                const screen = await renderSettingsView(<AuthProvider initialCredentials={reloaded}>{null}</AuthProvider>);
+                try {
+                    expect(getCurrentAuth()?.isAuthenticated).toBe(true);
+                    expect(getCurrentAuth()?.credentials?.refreshCredential === refreshCredential).toBe(true);
+                    expect(Object.keys(getCurrentAuth()?.credentials ?? {}).sort()).toEqual(['refreshCredential', 'token']);
+                } finally {
+                    await screen.unmount();
+                    await disconnectActiveServerConnection();
+                }
+            } finally { await h.restored.dispose(); }
+        }
+    });
+
     it('does not adopt token-only credentials when the Home changes during Forget confirmation', async () => {
         const h = await mount();
         const other: { current: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null } = { current: null };
@@ -1141,6 +1272,32 @@ describe('Account encryption historical material custody', () => {
         } finally { await h.screen.unmount(); await h.restored.dispose(); }
     });
 
+    it('does not open a late Encryption off confirmation after Settings loses focus', async () => {
+        const focusControl: { setActive?: (active: boolean) => void } = {};
+        const h = await mount({ initialMode: 'e2ee', focusControl, beforeInventory: async () => {
+            await act(async () => focusControl.setActive?.(false));
+        } });
+        try {
+            vi.mocked(Modal.show).mockClear();
+            await convertWithReview(h.screen, false);
+            expect(Modal.show).not.toHaveBeenCalled();
+            expect(h.migrations).toHaveLength(0);
+        } finally { await h.screen.unmount(); await h.restored.dispose(); }
+    });
+
+    it('does not present a late question after the Workspace navigates while the Security page is still presented', async () => {
+        let focused = true;
+        const h = await mount({ initialMode: 'e2ee', isDestinationFocused: () => focused, beforeInventory: async () => {
+            focused = false;
+        } });
+        try {
+            vi.mocked(Modal.show).mockClear();
+            await convertWithReview(h.screen, false);
+            expect(Modal.show).not.toHaveBeenCalled();
+            expect(h.migrations).toHaveLength(0);
+        } finally { await h.screen.unmount(); await h.restored.dispose(); }
+    });
+
     it('keeps a committed conversion successful when its Account lifetime retires before the POST acknowledgement', async () => {
         const h = await mount({ initialMode: 'plain',
             beforeMigrationAcknowledgement: () => {
@@ -1159,7 +1316,10 @@ describe('Account encryption historical material custody', () => {
     it('does not replace the newly selected Home mode with an old Home conversion acknowledgement', async () => {
         let other: Awaited<ReturnType<typeof restoreOtherHome>> | undefined;
         const h = await mount({ initialMode: 'plain', beforeMigrationAcknowledgement: async () => {
-            other = await restoreOtherHome(`https://conversion-ack-other-${crypto.randomUUID()}.test`);
+            other = await restoreOtherHome(`https://conversion-ack-other-${crypto.randomUUID()}.test`, createRootLayoutFeaturesResponse({
+                features: { encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: false } } },
+                capabilities: { encryption: { storagePolicy: 'optional' } },
+            }));
         } });
         try {
             await convertWithReview(h.screen, true);

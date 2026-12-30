@@ -18,16 +18,16 @@ export function useHomeUsageQueryModel(input: Readonly<{
     serverId: string;
     /** Reads only while the Home's signed-in Account is this one. */
     accountId?: string;
-    query: UsageQuery;
+    query: UsageQuery | null;
     instanceId: string;
 }>): UsageWidgetBodyModel {
     const { serverId, accountId, query, instanceId } = input;
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
-    const rows = React.useMemo(() => [{ query, key: getUsageQueryKey(query) }] as const, [query]);
+    const rows = React.useMemo(() => query ? [{ query, key: getUsageQueryKey(query) }] as const : [], [query]);
     const [read, setRead] = React.useState<{ request: object; resource: UsageRead } | null>(null);
     // One request per credential binding and query. Live demand follows presentation inside the query model
     // (`useUsageWidgetResourceSubscription`), so a tab or focus change keeps the shown value and reads nothing again.
-    const request = React.useMemo(() => binding && (accountId === undefined || accountId === binding.accountId)
+    const request = React.useMemo(() => query && binding && (accountId === undefined || accountId === binding.accountId)
         ? { binding, query } : null,
     [accountId, binding, query]);
     React.useEffect(() => {

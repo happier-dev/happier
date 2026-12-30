@@ -7,6 +7,11 @@ import {
   type ProviderResetTiming,
 } from './quotaTiming.js';
 
+// Native Agents retry short throttles themselves. Longer vendor waits enter account recovery.
+export function isLongProviderRateLimitWait(retryAfterMs: number | null): boolean {
+  return (retryAfterMs ?? 0) >= 120_000;
+}
+
 export type ProviderResetTextEvidenceParser = (
   text: string,
   context: Readonly<{ nowMs: number }>,
@@ -78,14 +83,54 @@ function extractResetDelayText(value: unknown): string | null {
   return match?.[1]?.trim() ?? null;
 }
 
-// google.rpc.ErrorInfo / RetryInfo fields inside error text, in the Go-map rendering
-// (`quotaResetDelay:4m42s`) or the HTTP JSON body (`"quotaResetDelay": "4m42s"`).
-const EMBEDDED_DELAY_FIELD = /\b(?:quotaResetDelay|retryDelay)"?\s*:\s*"?([^\s\]",}]+)/u;
-const EMBEDDED_TIMESTAMP_FIELD = /\bquotaResetTime[Ss]tamp"?\s*:\s*"?([^\s\]",}]+)/u;
+function readJsonRecord(value: unknown): Record<string, unknown> | null {
+  if (typeof value !== 'string' || !value.trimStart().startsWith('{')) return null;
+  try {
+    const decoded: unknown = JSON.parse(value);
+    return isRecord(decoded) ? decoded : null;
+  } catch {
+    return null;
+  }
+}
 
-function timingFromEmbeddedFields(text: string, nowMs: number): ProviderResetTiming | null {
-  return timingFromDuration(EMBEDDED_DELAY_FIELD.exec(text)?.[1], nowMs)
-    ?? timingFromTimestamp(EMBEDDED_TIMESTAMP_FIELD.exec(text)?.[1], nowMs);
+function timingFromGoogleDelay(value: unknown, nowMs: number): ProviderResetTiming | null {
+  const duration = normalizeString(value);
+  // Google sends protobuf seconds or compact quota durations such as 1m30.5s.
+  if (!duration || !/^(?:\d+(?:\.\d+)?\s*(?:ns|us|\u00b5s|\u03bcs|ms|s|m|h|d)\s*)+$/iu.test(duration)) return null;
+  const timing = timingFromDuration(duration, nowMs);
+  return timing?.retryAfterMs ? timing : null;
+}
+
+function timingFromGoogleDetails(body: Record<string, unknown> | null, nowMs: number): ProviderResetTiming | null {
+  const error = body?.error;
+  const details = isRecord(error) ? error.details : body?.details;
+  if (!Array.isArray(details)) return null;
+
+  const entries = details.filter(isRecord);
+  for (const detail of entries) {
+    if (detail['@type'] !== 'type.googleapis.com/google.rpc.ErrorInfo'
+      || detail.reason !== 'QUOTA_EXHAUSTED' || !isRecord(detail.metadata)) continue;
+    const metadata = detail.metadata;
+    const timestamp = timingFromTimestamp(metadata.quotaResetTimeStamp ?? metadata.quotaResetTimestamp, nowMs);
+    if (timestamp?.retryAfterMs) return timestamp;
+    const timing = timingFromGoogleDelay(metadata.quotaResetDelay, nowMs);
+    if (timing) return timing;
+  }
+  for (const detail of entries) {
+    if (detail['@type'] !== 'type.googleapis.com/google.rpc.RetryInfo') continue;
+    const timing = timingFromGoogleDelay(detail.retryDelay, nowMs);
+    if (timing) return timing;
+  }
+  return null;
+}
+
+// Some Google clients print the same typed quota ErrorInfo as a Go map.
+function timingFromGoogleQuotaMap(text: string, nowMs: number): ProviderResetTiming | null {
+  const metadata = /\bmap\[@type:type\.googleapis\.com\/google\.rpc\.ErrorInfo\s+[^\[\]]*?metadata:map\[([^\]]*)\]\s+reason:QUOTA_EXHAUSTED\]/u.exec(text)?.[1];
+  if (!metadata) return null;
+  const timestamp = timingFromTimestamp(/(?:^|\s)quotaResetTime[Ss]tamp:(\S+)/u.exec(metadata)?.[1], nowMs);
+  if (timestamp?.retryAfterMs) return timestamp;
+  return timingFromGoogleDelay(/(?:^|\s)quotaResetDelay:(\S+)/u.exec(metadata)?.[1], nowMs);
 }
 
 // Z.ai's plan refusals (1308, 1310, 1316 to 1321) name the reset without a zone, on the service's
@@ -127,7 +172,7 @@ export function parseProviderResetAt(input: Readonly<{
   textEvidenceParsers?: readonly ProviderResetTextEvidenceParser[];
 }>): ProviderResetTiming {
   const headers = isRecord(input.headers) ? input.headers : null;
-  const body = isRecord(input.body) ? input.body : null;
+  const body = isRecord(input.body) ? input.body : readJsonRecord(input.body);
   const retryAfterMs = readCaseInsensitive(headers, 'retry-after-ms')
     ?? body?.['retry-after-ms']
     ?? body?.retryAfterMs
@@ -178,22 +223,30 @@ export function parseProviderResetAt(input: Readonly<{
     if (timing) return timing;
   }
 
+  const googleTiming = timingFromGoogleDetails(body, input.nowMs);
+  if (googleTiming) return googleTiming;
+
   const textCandidates: string[] = [];
-  collectStringCandidates(input.body, textCandidates);
+  collectStringCandidates(body ?? input.body, textCandidates);
   for (const candidate of textCandidates) {
-    const embeddedTiming = timingFromEmbeddedFields(candidate, input.nowMs);
+    const jsonStart = candidate.search(/(?:^|\n)[ \t]*\{/u);
+    const decoded = jsonStart < 0 ? null : readJsonRecord(candidate.slice(jsonStart));
+    const embeddedTiming = timingFromGoogleDetails(decoded, input.nowMs);
     if (embeddedTiming) return embeddedTiming;
-    const zaiTiming = timingFromZaiResetText(candidate, input.nowMs);
+    const message = decoded ? candidate.slice(0, jsonStart) : candidate;
+    const mapTiming = timingFromGoogleQuotaMap(message, input.nowMs);
+    if (mapTiming) return mapTiming;
+    const zaiTiming = timingFromZaiResetText(message, input.nowMs);
     if (zaiTiming) return zaiTiming;
-    const freeModelDayTiming = timingFromFreeModelDayText(candidate, input.nowMs);
+    const freeModelDayTiming = timingFromFreeModelDayText(message, input.nowMs);
     if (freeModelDayTiming) return freeModelDayTiming;
     for (const parseTextEvidence of input.textEvidenceParsers ?? []) {
-      const textEvidenceTiming = parseTextEvidence(candidate, { nowMs: input.nowMs });
+      const textEvidenceTiming = parseTextEvidence(message, { nowMs: input.nowMs });
       if (textEvidenceTiming) return textEvidenceTiming;
     }
-    const timing = timingFromDuration(extractResetDelayText(candidate), input.nowMs);
+    const timing = timingFromDuration(extractResetDelayText(message), input.nowMs);
     if (timing) return timing;
-    const timestamp = timingFromTimestamp(candidate, input.nowMs);
+    const timestamp = timingFromTimestamp(message, input.nowMs);
     if (timestamp) return timestamp;
   }
 

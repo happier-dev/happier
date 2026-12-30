@@ -1,3 +1,5 @@
+import { isTriageSourceSortFallbackV1 } from '@happier-dev/triage-protocol/v1';
+
 import type { TriageListWindowV1 } from '../../projection/listWindow.js';
 import type { TriageListLoadMoreV1 } from '../../projection/listWindowStore.js';
 import type { TriageTextResolverV1 } from '../shell/windowState.js';
@@ -172,6 +174,15 @@ export function readTriageWindowStatementV1(input: Readonly<{
         : text('plugins.triage.surface.window.more', '{names} may have more', { names: names.join(', ') }));
     }
   }
+  const ordinarySources = window?.lanes.flatMap((lane) => {
+    if (!isTriageSourceSortFallbackV1(lane.health)) return [];
+    const connection = input.configuredSources.find((source) => source.sourceInstanceId === lane.sourceInstanceId);
+    const name = connection?.displayLabel || connectionName(input, lane.sourceInstanceId);
+    return name === undefined ? [] : [name];
+  });
+  if (ordinarySources?.length) parts.push(text('plugins.triage.surface.window.sortFallback',
+    'Entries from {names} are shown in their usual order because date sorting is unavailable.',
+    { names: [...new Set(ordinarySources)].join(', ') }));
   if (input.pins != null) parts.push(input.pins.title);
   return parts.length === 0 ? undefined : parts;
 }

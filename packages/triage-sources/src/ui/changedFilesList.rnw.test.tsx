@@ -8,6 +8,7 @@ import {
   type PluginUiTestkit,
 } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import type { HostChangedFilesDisplay, HostChangedFilesTreeRow } from '@happier-dev/plugin-ui/hostApi';
 import type { ScmFileViewedFile, ScmFileViewedSource } from '@happier-dev/plugin-sdk/scm';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -170,5 +171,120 @@ describe('TriageChangedFilesList Viewed marks', () => {
     // gamma has no answer yet: no control is offered, its hidden box holds the column.
     await expect(files.queryByRole('checkbox', { name: 'Viewed: src/gamma.ts' })).resolves.toBeUndefined();
     expect(document.querySelector('[data-testid="triage-file-viewed:src/gamma.ts-unknown"]')).not.toBeNull();
+  });
+});
+
+describe('TriageChangedFilesList as folders', () => {
+  /** The host boundary: this person's list | tree choice, and the folders the host's own lists would draw. */
+  function hostDisplay(layout: 'list' | 'tree'): HostChangedFilesDisplay {
+    return {
+      layout,
+      layoutSwitch: <div data-testid="host-layout-switch" />,
+      planTree: (files, closed) => {
+        const rows: HostChangedFilesTreeRow[] = [];
+        for (const folder of [...new Set(files.map(({ fullPath }) => fullPath.slice(0, fullPath.lastIndexOf('/'))))]) {
+          const expanded = !closed.has(folder);
+          rows.push({ kind: 'folder', path: folder, name: folder, depth: 0, expanded });
+          if (expanded) for (const { fullPath } of files.filter((file) => file.fullPath.startsWith(`${folder}/`)))
+            rows.push({ kind: 'file', path: fullPath, name: fullPath.slice(folder.length + 1), depth: 1, expanded: false });
+        }
+        return rows;
+      },
+      renderTreeRowLead: () => null,
+    };
+  }
+
+  const FILES = [
+    { path: 'src/ui/list.tsx', lines: { additions: 10, deletions: 2 }, diffAvailable: true },
+    { path: 'src/ui/row.tsx', lines: { additions: 5, deletions: 1 }, diffAvailable: true },
+    { path: 'docs/list.md', lines: { additions: 3, deletions: 0 }, diffAvailable: true },
+  ] as const;
+
+  async function mountFolders(layout: 'list' | 'tree', initialFiles: readonly { path: string; diffAvailable: boolean }[] = FILES) {
+    let focus!: (path: string | null) => void;
+    let replaceFiles!: (files: typeof initialFiles) => void;
+    function Files() {
+      const [files, setFiles] = React.useState(initialFiles);
+      replaceFiles = setFiles;
+      const [focusPath, setFocusPath] = React.useState<string | null>(null);
+      focus = setFocusPath;
+      return (
+        <TriageChangedFilesList
+          accessibilityLabel="Changed files"
+          accessibilityLabelKey="fixture.files"
+          sections={[
+            { key: 'source', title: 'Source', data: files.slice(0, 2) },
+            { key: 'docs', title: 'Docs', data: files.slice(2) },
+          ]}
+          focusPath={focusPath}
+          onFocusPath={setFocusPath}
+          active
+          viewed={null}
+          renderBody={(row) => <div>{`diff of ${row.path}`}</div>}
+          header={<TriageChangedFilesProgress value="0 of 3 viewed" />}
+        />
+      );
+    }
+    let fixture!: PluginUiTestkit;
+    await act(async () => {
+      fixture = await createPluginUiTestkit({
+        identity: { instanceId: 'files-folders', mountNonce: 'files-folders-mount' },
+        authorPlugin: { id: 'fixture.source', version: '0.0.0' },
+        surface: defineUiSurface(() => <Files />),
+        surfaceContext: createSurfaceContextFixture(),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, changedFilesDisplay: () => hostDisplay(layout) }),
+        launchInput: null,
+      });
+    });
+    mounted.push(fixture);
+    return {
+      fixture,
+      focus: (path: string | null) => act(async () => { focus(path); }),
+      replaceFiles: (files: typeof initialFiles) => act(async () => { replaceFiles(files); }),
+    };
+  }
+
+  it('closes a folder over its files, keeps its line total, and opens it again for a file that is asked for', async () => {
+    const { fixture, focus } = await mountFolders('tree');
+    expect(document.querySelector('[data-testid="host-layout-switch"]')).not.toBeNull();
+    const folder = await fixture.getByRole('button', { name: 'src/ui, +15 −3' });
+    expect(folder.state?.expanded).toBe(true);
+    // One tree, not one per band: the folders are the grouping.
+    await expect(fixture.queryByText('Docs')).resolves.toBeUndefined();
+    await expect(fixture.getByRole('button', { name: 'src/ui/row.tsx, +5 −1' })).resolves.toBeDefined();
+
+    await act(async () => { await fixture.press(folder); });
+    await expect(fixture.queryByRole('button', { name: 'src/ui/row.tsx, +5 −1' })).resolves.toBeUndefined();
+    await expect(fixture.getByRole('button', { name: 'docs/list.md, +3' })).resolves.toBeDefined();
+    expect(document.body.textContent).toContain('+15 −3');
+
+    await focus('src/ui/row.tsx');
+    await expect(fixture.getByRole('button', { name: 'src/ui/row.tsx, +5 −1' })).resolves.toBeDefined();
+    expect(document.body.textContent).toContain('diff of src/ui/row.tsx');
+    // Reading a file does not hold its folder open.
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'src/ui, +15 −3' })); });
+    await expect(fixture.queryByRole('button', { name: 'src/ui/row.tsx, +5 −1' })).resolves.toBeUndefined();
+  });
+
+  it('removes a folder on refresh when a real filename matches its list key', async () => {
+    const otherFile = { path: 'folder:src/ui', diffAvailable: true };
+    const { fixture, focus, replaceFiles } = await mountFolders('tree', [
+      { path: 'src/ui/row.tsx', diffAvailable: true }, otherFile,
+    ]);
+    await expect(fixture.getByRole('button', { name: 'src/ui, 1' })).resolves.toBeDefined();
+    await focus(otherFile.path);
+    await expect(fixture.getByText('diff of folder:src/ui')).resolves.toBeDefined();
+
+    await replaceFiles([{ path: 'docs/guide.md', diffAvailable: true }, otherFile]);
+    await expect(fixture.queryByRole('button', { name: 'src/ui, 1' })).resolves.toBeUndefined();
+    await expect(fixture.getByText('diff of folder:src/ui')).resolves.toBeDefined();
+  });
+
+  it('keeps the bands and whole paths in the flat list, under the same switch', async () => {
+    const { fixture } = await mountFolders('list');
+    expect(document.querySelector('[data-testid="host-layout-switch"]')).not.toBeNull();
+    await expect(fixture.getByText('Docs')).resolves.toBeDefined();
+    expect(document.body.textContent).toContain('src/ui/row.tsx');
+    expect(document.querySelector('[data-testid^="triage-file-folder:"]')).toBeNull();
   });
 });

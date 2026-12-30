@@ -35,7 +35,7 @@ export function createLocalServicesDaemonFeatureGate(params: {
   // quotas + the browser daemon gate. The gate (not the call site) owns caching the snapshot.
   resolveServerFeaturesSnapshot: () => Promise<CliServerFeaturesSnapshot | undefined> | CliServerFeaturesSnapshot | undefined;
   onError?: (error: unknown) => void;
-}): LocalServicesDaemonFeatureGate {
+}): LocalServicesDaemonFeatureGate & Readonly<{ readTemporaryPreviewMaxTtlMs(): number | undefined }> {
   let cachedServerFeaturesSnapshot: CliServerFeaturesSnapshot | undefined;
 
   const isEnabled = (featureId: LocalServicesDaemonFeatureGateId): boolean => {
@@ -56,5 +56,11 @@ export function createLocalServicesDaemonFeatureGate(params: {
     }
   };
 
-  return { isEnabled, refresh };
+  return {
+    isEnabled,
+    refresh,
+    readTemporaryPreviewMaxTtlMs: () => cachedServerFeaturesSnapshot?.status === 'ready'
+      ? cachedServerFeaturesSnapshot.features.capabilities.localServices?.publicPreview?.maxTtlMs
+      : undefined,
+  };
 }

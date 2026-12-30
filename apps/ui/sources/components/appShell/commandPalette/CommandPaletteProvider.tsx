@@ -8,7 +8,8 @@ import { WorkspaceRecentPlacesBridge } from '@/components/appShell/workspace/Wor
 import { CommandPalettePluginActionProjectionDemand, useCommandPalettePluginActionPresentation } from './useCommandPalettePluginActionPresentation';
 import { KeyboardCommandPaletteBridge } from './KeyboardCommandPaletteBridge';
 import { sessionPanelKeyboardCommands } from '@/keyboard/commands';
-import { buildSessionCommands, setSessionCommandPalettePresented, type SessionCommandDemand } from './sessionCommands';
+import { WORKFLOWS_NEW_SUITE_ROUTE } from '@/components/workflows/workflowsRoutes';
+import { buildBoardCommands, buildSessionCommands, setSessionCommandPalettePresented, type SessionCommandDemand } from './sessionCommands';
 import type { KeyboardCommandControls } from './buildCommandPaletteCommands';
 export { useCommandPalettePluginActionPresentation, type CommandPalettePluginActionPresentation } from './useCommandPalettePluginActionPresentation';
 import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/useOpenExecutionRunLauncherDraft';
@@ -29,6 +30,7 @@ import type { UniversalSearchModalProps } from '@/components/appShell/search/Uni
 import {
     UniversalSearchRuntimeProvider,
     resolveUniversalSearchInvocationScope,
+    type UniversalSearchFileSearchMode,
     type UniversalSearchRuntime,
     type UniversalSearchOpenOptions,
     type UniversalSearchScopeSeed,
@@ -36,11 +38,13 @@ import {
 import { storage, useSetting } from '@/sync/domains/state/storage';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useVoiceTransportAvailability } from '@/components/voice/attempt/useVoiceTransportAvailability';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { readDocumentFocusReturnTarget } from '@/keyboard/focusReturn';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
+import { settingRendersOnHost } from '@/components/settings/catalog/settingDeclarations';
 import { PETS_SETTINGS } from '@/components/settings/pets/petsSettings';
 import { requestCodexPetRefresh } from '@/components/settings/pets/petSettingsCommandEvents';
 import {
@@ -52,10 +56,12 @@ import {
     useAppShellPluginUiProjection,
 } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { selectSessionRunActionOwner } from '@/components/sessions/shell/sessionViewStableSession';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getChangelogEntries } from '@/changelog';
-import { getFeatureBuildPolicyDecision } from '@/sync/domains/features/featureBuildPolicy';
+import { isChangelogHistoryEnabled } from '@/changelog/releaseNotes/featureGate';
 import { useApplyLocalSettings, useApplySettings } from '@/sync/store/settingsWriters';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
@@ -64,7 +70,8 @@ import { buildCommandPaletteCommands, type FileViewCommandControls, type PetComm
 import { useWorkflowsAvailability } from '@/components/workflows/gating/workflowsAvailability';
 import { executeCommandPaletteKeyboardCommand, isPaletteActionShortcutAvailable, registerCommandPaletteActionCatalog } from './commandPaletteActionRuntime';
 import { useSavedWorkflowCommands } from '@/components/workflows/run/useSavedWorkflowCommands';
-import { hasBoundPluginActionKeyboardShortcut, resolveKeyboardCommands } from '@/keyboard/commands';
+import { readBoundPluginActionKeyboardPluginIds, resolveKeyboardCommands } from '@/keyboard/commands';
+import { isActionKeyboardCommand, type KeyboardActionInvocation } from '@/keyboard/runtime';
 import { KeyboardShortcutProvider, buildKeyboardShortcutLabels, resolveKeyboardPlatform, type KeyboardShortcutHandlers } from '@/keyboard';
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { useDesktopAppWindowCommands } from '@/desktop/window/useDesktopAppWindowCommands';
@@ -166,7 +173,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
         [segments],
     );
     const commandContextSessionId = universalSearchRouteActive
-        ? normalizeSessionId(routeParams.sessionId)
+        ? normalizeSessionId(routeParams.sessionId) || null
         : activeSessionId;
     const commandContextServerId = normalizeSessionId(routeParams.serverId);
     const universalSearchRouteOpenRequestedRef = React.useRef(universalSearchRouteActive);
@@ -189,12 +196,14 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
     });
     const keyboardCommandsRef = React.useRef<KeyboardCommandControls | null>(null);
     // A bound plugin Action shortcut runs through the closed palette's catalog, so it keeps the presentation demanded.
-    const pluginActionShortcutBound = useMemo(() => hasBoundPluginActionKeyboardShortcut(keyboardShortcutOverridesV1 ?? {}),
+    const boundPluginIds = useMemo(() => readBoundPluginActionKeyboardPluginIds(keyboardShortcutOverridesV1 ?? {}),
         [keyboardShortcutOverridesV1]);
+    const pluginActionShortcutBound = boundPluginIds.length > 0;
     const pluginActionPresentation = useCommandPalettePluginActionPresentation(commandContextSessionId,
         paletteOpen || universalSearchRouteActive, paletteOpen || universalSearchRouteActive || pluginActionShortcutBound);
     const executionRunsEnabled = useFeatureEnabled('execution.runs');
-    const voiceEnabled = useFeatureEnabled('voice');
+    const { enabled: voiceEnabled, showControls: showVoiceControls } = useVoiceTransportAvailability();
+    const voiceEndOnly = showVoiceControls && !voiceEnabled;
     const petsCompanionEnabled = useFeatureEnabled('pets.companion');
     const { available: workflowsEnabled } = useWorkflowsAvailability();
     const configuredWorkflowIds = React.useMemo(() => Object.keys(keyboardShortcutOverridesV1 ?? {}).filter(id => id.startsWith('workflow:')),
@@ -204,8 +213,17 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
         configuredWorkflowIds,
         { demanded: savedWorkflowsDemanded },
     );
+    const savedWorkflowCommandListeners = React.useRef(new Set<() => void>());
+    const subscribeSavedWorkflowCommands = React.useCallback((listener: () => void) => {
+        savedWorkflowCommandListeners.current.add(listener);
+        return () => { savedWorkflowCommandListeners.current.delete(listener); };
+    }, []);
+    React.useEffect(() => {
+        for (const listener of savedWorkflowCommandListeners.current) listener();
+    }, [savedWorkflows.commands]);
     const { start: startAskHappier } = useAskHappierStarter();
     const openNewWorkflow = useCallback(() => { router.push('/workflows/new' as never); }, [router]);
+    const openNewSuite = useCallback(() => { router.push(WORKFLOWS_NEW_SUITE_ROUTE as never); }, [router]);
     const compactAppDestinations = useCompactAppDestinations();
     // Search is this palette's own runtime, so it is not listed as a command inside it.
     const paletteDestinations = useMemo(
@@ -222,7 +240,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
     const keyboardPlatform = useMemo(resolveKeyboardPlatform, []);
     const derivedKeyboardCommands = useMemo(
         () => resolveKeyboardCommands(keyboardShortcutOverridesV1 ?? {})
-            .filter(({ id }) => id.startsWith('action:') || id.startsWith('session.action:') || (workflowsEnabled && id.startsWith('workflow:'))),
+            .filter(({ id }) => isActionKeyboardCommand(id) || (workflowsEnabled && id.startsWith('workflow:'))),
         [keyboardShortcutOverridesV1, workflowsEnabled],
     );
     const labelHandlers = useMemo<KeyboardShortcutHandlers>(
@@ -333,7 +351,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
                     }
                     : { petsEnabledOverride: 'disabled' });
             },
-            resetPosition: desktop
+            resetPosition: settingRendersOnHost(PETS_SETTINGS.settings.desktopOverlayResetPosition)
                 ? () => {
                     const operation = actionExecutor.execute('settings.invoke', { anchor: PETS_SETTINGS.settings.desktopOverlayResetPosition.anchor }, { surface: 'ui' }).then(() => {});
                     fireAndForget(operation, {
@@ -350,8 +368,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
     }, [actionExecutor, applyLocalSettings, applySettings, router]);
 
     const openExecutionRunDraft = useOpenExecutionRunLauncherDraft();
-    const textSearchOpener = React.useRef<(scope?: UniversalSearchScopeSeed, replace?: boolean) => void>(() => undefined);
-    const fileSearchOpener = React.useRef<(source: 'files' | 'symbols', scope?: UniversalSearchScopeSeed, symbols?: UniversalSearchOpenOptions['symbols']) => void>(() => undefined);
+    const fileSearchOpener = React.useRef<(mode: UniversalSearchFileSearchMode, scope?: UniversalSearchScopeSeed, symbols?: UniversalSearchOpenOptions['symbols']) => void>(() => undefined);
     const isExactSessionContext = useCallback((requestedActiveSessionId: string | null, requestedScope?: UniversalSearchScopeSeed) => {
         if (requestedActiveSessionId !== commandContextSessionId) return false;
         const ambientSession = requestedActiveSessionId
@@ -403,7 +420,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
             selectedActionTargets: exactSessionContext ? currentUiContextReader?.readSelectedActionTargets?.() : undefined,
             activeSessionServerId: focusedSessionTargets !== null ? listTarget?.serverId ?? null : requestedScope?.serverId
                 ?? (requestedActiveSessionId === commandContextSessionId ? commandContextServerId : null),
-            features: { executionRunsEnabled, voiceEnabled, petsCompanionEnabled, workflowsEnabled },
+            features: { executionRunsEnabled, voiceEnabled, voiceEndOnly, petsCompanionEnabled, workflowsEnabled },
             savedWorkflowCommands: exactSessionContext && workflowsEnabled ? savedWorkflows.build(requestedActiveSessionId && askHappierLifetime
                 ? { serverId: requestedScope?.serverId ?? commandContextServerId ?? askHappierLifetime.scope.serverId, sessionId: requestedActiveSessionId }
                 : undefined) : [],
@@ -413,6 +430,10 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
             shortcutLabels,
             keyboardCommandId,
             ...(keyboardCommandsRef.current ? { keyboardCommands: keyboardCommandsRef.current } : {}),
+            boardCommands: exactSessionContext && !requestedActiveSessionId && !keyboardCommandId
+                ? buildBoardCommands({ reader: currentUiContextReader,
+                    execute: (actionId, input) => actionExecutor.execute(actionId, input, { surface: 'ui' }) })
+                : [],
             sessionCommands: exactSessionContext ? buildSessionCommands({ reader: currentUiContextReader, shortcutLabels,
                 navigateToSession,
                 targetCommandIds: !requestedActiveSessionId ? derivedKeyboardCommands.filter(command => command.id.startsWith('session.action:')).map(command => command.id) : [],
@@ -435,20 +456,18 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
             compactAppDestinations: paletteDestinations,
             onActivateCompactAppDestination: activateCompactAppDestination,
             // "About this update" asks about the newest release the changelog owner lists.
-            ...(getFeatureBuildPolicyDecision('app.ui.changelog') !== 'deny' && getChangelogEntries()[0]
+            ...(isChangelogHistoryEnabled() && getChangelogEntries()[0]
                 ? { askHappierRelease: getChangelogEntries()[0] } : {}),
             nav: {
                 push: (path) => router.push(path as any),
                 openNewSession,
                 ...(desktopWindowCommands.available ? { openNewWindow: desktopWindowCommands.open } : {}),
                 openNewWorkflow,
+                openNewSuite,
                 openAskHappier: async (context) => {
                     await startAskHappier({ lifetime: askHappierLifetime, context, currentUiContext: askHappierCurrentContext });
                 },
-                openTextInFiles: () => textSearchOpener.current(requestedScope),
-                openReplaceInFiles: () => textSearchOpener.current(requestedScope, true),
-                openFiles: () => fileSearchOpener.current('files', requestedScope, symbols),
-                openSymbols: () => fileSearchOpener.current('symbols', requestedScope, symbols),
+                openFileSearch: mode => fileSearchOpener.current(mode, requestedScope, symbols),
                 openHomePairingModal: async () => {
                     const { showHomePairingModal } = await import('@/components/auth/pairing/HomePairingModal');
                     showHomePairingModal('phone');
@@ -463,7 +482,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
                 await Modal.alertAsync(title, message);
             },
         });
-    }, [derivedKeyboardCommands, savedWorkflows.build, openExecutionRunDraft, isExactSessionContext, commandContextSessionId, resolveModelPickerServerId, commandContextServerId, currentUiContextReader, executionRunsEnabled, voiceEnabled, petsCompanionEnabled, workflowsEnabled, paletteDestinations, activateCompactAppDestination, shortcutLabels, petControls, pluginActionPresentation, router, openNewSession, openNewWorkflow, navigateToSession, actionExecutor, desktopWindowCommands, fileViewControls, loadThemeCommands, startAskHappier, togglePaneArrangement]);
+    }, [derivedKeyboardCommands, savedWorkflows.build, openExecutionRunDraft, isExactSessionContext, commandContextSessionId, resolveModelPickerServerId, commandContextServerId, currentUiContextReader, executionRunsEnabled, voiceEnabled, voiceEndOnly, petsCompanionEnabled, workflowsEnabled, paletteDestinations, activateCompactAppDestination, shortcutLabels, petControls, pluginActionPresentation, router, openNewSession, openNewWorkflow, openNewSuite, navigateToSession, actionExecutor, desktopWindowCommands, fileViewControls, loadThemeCommands, startAskHappier, togglePaneArrangement]);
 
     const actionCommandBuilder = React.useRef(buildCommands);
     actionCommandBuilder.current = buildCommands;
@@ -505,15 +524,17 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
     });
     // The requested Session's Home and metadata determine its commands. Search owns visible recents.
     const openPaletteSessionFacts = React.useRef<readonly unknown[] | null>(null);
-    const readOpenPaletteSessionFacts = (activeSessionId: string | null): readonly unknown[] => {
-        const sessions = storage.getState().sessions as Record<string, (Partial<Pick<Session, 'serverId' | 'metadata' | 'ownerMetadataView'>> & { accountId?: string }) | undefined>;
+    const readOpenPaletteSessionFacts = (activeSessionId: string | null, serverId?: string | null): readonly unknown[] => {
+        const state = storage.getState();
+        const sessions = state.sessions as Record<string, (Partial<Pick<Session, 'serverId' | 'metadata' | 'ownerMetadataView'>> & { accountId?: string }) | undefined>;
         const active = activeSessionId ? sessions[activeSessionId] : undefined;
-        return [active?.serverId ?? null, active?.accountId ?? null, active?.metadata ?? null, active?.ownerMetadataView ?? null];
+        return [active?.serverId ?? null, active?.accountId ?? null, active?.metadata ?? null, active?.ownerMetadataView ?? null,
+            Boolean(activeSessionId && selectSessionRunActionOwner(state, activeSessionId, serverId))];
     };
     const refreshOpenPaletteCommands = React.useCallback(() => {
         const openModal = openUniversalSearchModalRef.current;
         if (!openModal) return;
-        openPaletteSessionFacts.current = readOpenPaletteSessionFacts(openModal.activeSessionId);
+        openPaletteSessionFacts.current = readOpenPaletteSessionFacts(openModal.activeSessionId, openModal.scope.serverId);
         Modal.update<UniversalSearchModalProps>(openModal.id, {
             commands: buildCommands(openModal.activeSessionId, openModal.scope, openModal.symbols),
             openWorkspaceFile,
@@ -532,11 +553,11 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
                 const openModal = openUniversalSearchModalRef.current;
                 const previous = openPaletteSessionFacts.current;
                 if (openModal && previous) {
-                    const next = readOpenPaletteSessionFacts(openModal.activeSessionId);
+                    const next = readOpenPaletteSessionFacts(openModal.activeSessionId, openModal.scope.serverId);
                     if (next.length === previous.length && next.every((fact, index) => fact === previous[index])) return;
                 }
                 refreshOpenPaletteCommands();
-            }, { sessions: [openSessionId] })
+            }, { sessions: [openSessionId], sessionListRowsByServerId: resolveSessionListHomeSubscriptionKeys(openModal.scope.serverId) })
             : undefined;
         refreshOpenPaletteCommands();
         return () => {
@@ -642,7 +663,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
                     if (sessionCommandDemandRelease.current === releaseSessionCommands) sessionCommandDemandRelease.current = null;
                 }
             };
-            openPaletteSessionFacts.current = readOpenPaletteSessionFacts(invocationScope.sessionId);
+            openPaletteSessionFacts.current = readOpenPaletteSessionFacts(invocationScope.sessionId, invocationScope.serverId);
             modalId = Modal.show({
                 component: UniversalSearchModal,
                 focusReturnRef,
@@ -656,6 +677,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
                 props: {
                     commands: actionCommandBuilder.current(invocationScope.sessionId, invocationScope, symbols),
                     openWorkspaceFile,
+                    navigateToSession,
                     ...(symbols ? { symbols } : {}),
                     ...(initialQuery ? { initialQuery } : {}),
                     ...(options?.source ? { initialSource: options.source } : {}),
@@ -690,19 +712,23 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
     const universalSearchRuntime = useMemo<UniversalSearchRuntime>(() => ({
         open: showCommandPalette,
         buildCommands: buildRuntimeCommands,
+        ownsOpenModal: modalId => openUniversalSearchModalRef.current?.id === modalId,
+        subscribeSavedWorkflowCommands,
         subscribeModelFavorites: subscribeRuntimeModelFavorites,
         get routeSymbols() { return routeSymbolsRef.current; },
         releaseSessionCommands: () => { sessionCommandDemandRelease.current?.(); sessionCommandDemandRelease.current = null; },
         demandSavedWorkflows,
-    }), [buildRuntimeCommands, demandSavedWorkflows, showCommandPalette, subscribeRuntimeModelFavorites]);
-    textSearchOpener.current = (requestedScope, replace) => showCommandPalette(undefined, requestedScope, { source: 'fileContent', ...(replace ? { replace } : {}) });
-    fileSearchOpener.current = (source, requestedScope, symbols) => showCommandPalette(undefined, requestedScope, { source, ...(symbols ? { symbols } : {}) });
+    }), [buildRuntimeCommands, demandSavedWorkflows, showCommandPalette, subscribeRuntimeModelFavorites, subscribeSavedWorkflowCommands]);
+    fileSearchOpener.current = (mode, requestedScope, symbols) => showCommandPalette(undefined, requestedScope, {
+        ...mode,
+        ...(mode.source !== 'fileContent' && symbols ? { symbols } : {}),
+    });
 
     const toggleTheme = useToggleThemeMode();
     const keyboardHandlers = useMemo<KeyboardShortcutHandlers>(
         () => ({
             ...destinationKeyboardHandlers,
-            ...Object.fromEntries(derivedKeyboardCommands.map(command => [command.id, (invocation?: import('@/keyboard/runtime').KeyboardActionInvocation) => executeCommandPaletteKeyboardCommand(command.id, invocation)])),
+            ...Object.fromEntries(derivedKeyboardCommands.map(command => [command.id, (invocation?: KeyboardActionInvocation) => executeCommandPaletteKeyboardCommand(command.id, invocation)])),
             'commandPalette.open': showCommandPalette,
             'project.script.pick': () => {
                 const checkout = readScriptCheckout(commandContextSessionId);
@@ -750,8 +776,8 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
                 {keyboardDeliveryAvailable ? <><WorkspaceKeyboardShortcuts /><WorkspaceRecentPlacesBridge /></> : null}
                 <KeyboardCommandPaletteBridge target={keyboardCommandsRef} />
                 <NextPendingNavigationHost />
-                {!commandContextSessionId && (paletteOpen || universalSearchRouteActive)
-                    ? <CommandPalettePluginActionProjectionDemand /> : null}
+                {!commandContextSessionId && (paletteOpen || universalSearchRouteActive || pluginActionShortcutBound)
+                    ? <CommandPalettePluginActionProjectionDemand boundPluginIds={boundPluginIds} /> : null}
                 {children}
             </KeyboardShortcutProvider>
         </UniversalSearchRuntimeProvider>

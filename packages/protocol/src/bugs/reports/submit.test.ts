@@ -46,6 +46,57 @@ const baseForm: BugReportFormPayload = {
 };
 
 describe('submitBugReportToService', () => {
+
+  it.each([200, 503])('handles artifact PUT %s within the request deadline', async status => {
+    vi.useFakeTimers();
+    const timeoutMs = 1_000;
+    let uploadSignal: AbortSignal | undefined;
+    let body: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const upload = new Response(new ReadableStream<Uint8Array>({
+      start(controller) { body = controller; },
+    }), { status });
+    const issue = { reportId: 'report-1', issueNumber: 1, issueUrl: 'https://github.com/happier-dev/happier/issues/1' };
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init: RequestInit) => {
+      if (init.method === 'PUT') {
+        uploadSignal = init.signal ?? undefined;
+        uploadSignal?.addEventListener('abort', () => body?.error(uploadSignal?.reason), { once: true });
+        return upload;
+      }
+      if (String(input).endsWith('/session')) {
+        return Response.json({ reportId: issue.reportId, uploadTargets: [
+          { artifactId: 'artifact-1', objectKey: 'report/log', uploadUrl: 'https://storage.example.test/log', requiredHeaders: {} },
+        ] });
+      }
+      return Response.json(issue);
+    });
+    const result = submitBugReportToService({
+      providerUrl: 'https://reports.example.test',
+      timeoutMs,
+      form: baseForm,
+      artifacts: [{ filename: 'log.txt', sourceKind: 'cli', contentType: 'text/plain', content: 'log' }],
+      issueOwner: 'happier-dev',
+      issueRepo: 'happier',
+    }).catch((error: unknown) => error);
+    try {
+      await vi.advanceTimersByTimeAsync(timeoutMs);
+      expect(uploadSignal).toBeDefined();
+      if (status === 200) {
+        expect(upload.bodyUsed).toBe(false);
+        expect(uploadSignal?.aborted).toBe(false);
+        expect(await result).toEqual(issue);
+      } else {
+        expect(upload.bodyUsed).toBe(true);
+        expect(uploadSignal?.aborted).toBe(true);
+        expect(await result).toMatchObject({ message: 'Artifact upload failed (503): unknown error' });
+      }
+    } finally {
+      if (!uploadSignal?.aborted) body?.close();
+      await result;
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
   });

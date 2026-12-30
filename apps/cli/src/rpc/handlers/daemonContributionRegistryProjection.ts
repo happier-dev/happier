@@ -66,6 +66,7 @@ import {
 import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
 import type { ScopedSettingsService } from '@happier-dev/plugin-sdk/settings';
 import { computePluginUiArtifactSha256DigestV1, isPluginUiHermesBytecodeArtifactV1, verifyPluginUiArtifactFileSetIntegrityV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
+import { sha256Bytes } from '@/utils/crypto/sha256Bytes';
 import { PluginUiSurfaceBindingV1Schema, selectPluginUiRendererChainMemberV1 } from '@happier-dev/protocol/plugins/contributions/ui/surfaceRegistry';
 import { projectPluginUiTargetedContributionIdentityV1, projectPluginUiTargetedContributionsV1, projectPluginUiTargetedContributionsWireV1 } from '@happier-dev/protocol/plugins/ui/targetedContributions';
 import { shareDaemonPluginUiTargetedContributionsReadResponse, type DaemonPluginUiTargetedContributionsSharedReadResponse } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -155,6 +156,7 @@ import {
     resolveRegistryConnectedAccountActionFormPurposeAuthorization,
 } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
 import type {
+    DaemonConnectedAccountActionFormOption,
     DaemonConnectedAccountPurposeBindingRuntime,
 } from '@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
 import {
@@ -482,7 +484,7 @@ type ProjectionOutputContext = Readonly<{
     externalSessionNativeImport?: boolean;
     actionSecretInputPaths?: boolean;
     selection?: ProjectionClientContext['selection'];
-    actionPluginIds?: readonly string[];
+    normalizedActionPluginIds?: readonly string[];
     pluginUiHostRuntime?: ReturnType<typeof resolvePluginUiProjectionHostRuntime>;
     requestedLocale?: string;
 }>;
@@ -493,8 +495,7 @@ function createProjectionOutputContext(input: ProjectionOutputContext) {
     const reactNative = input.pluginUiHostRuntime?.reactNativeBundles;
     return {
         selection: input.selection ?? 'full',
-        actionPluginIds: input.selection === 'workflowMaterialization' && input.actionPluginIds
-            ? normalizeActionPluginIds(input.actionPluginIds) : null,
+        actionPluginIds: input.normalizedActionPluginIds ?? null,
         eventObservationBindings: full && input.eventObservationBindings === true,
         externalSessionNativeImport: input.externalSessionNativeImport === true,
         actionSecretInputPaths: full && input.actionSecretInputPaths === true,
@@ -686,8 +687,7 @@ function readMountedTargetedContributionSnapshots(input: Readonly<{
         });
     }
     const points = [...(input.runtimeRegistry.contributes.pluginContributionPoints ?? [])]
-        .filter((candidate) => candidate.pluginId === input.mountedTarget.pluginId)
-        .sort((left, right) => left.definition.id.localeCompare(right.definition.id));
+        .filter((candidate) => candidate.pluginId === input.mountedTarget.pluginId);
     // A current contributor with no declared target points has one truthful,
     // empty target snapshot. It needs no runtime reader and must not be treated
     // as unavailable merely because there is nothing to admit.
@@ -701,8 +701,7 @@ function readMountedTargetedContributionSnapshots(input: Readonly<{
     }
     const snapshots: MountedTargetedContributionSnapshot[] = [];
     for (const point of points) {
-        for (const protocol of [...point.definition.protocols]
-            .sort((left, right) => left.id.localeCompare(right.id) || left.version - right.version)) {
+        for (const protocol of point.definition.protocols) {
             const snapshot = readAdmitted({
                 targetPluginId: input.mountedTarget.pluginId,
                 pointId: point.definition.id,
@@ -1428,13 +1427,15 @@ async function readDaemonPluginSecretStatus(params: Readonly<{
     });
 }
 
-async function mutateDaemonPluginSecret(params: Parameters<typeof readDaemonPluginSecretStatus>[0] & Readonly<{
+async function mutateDaemonPluginSecret(params: Omit<Parameters<typeof readDaemonPluginSecretStatus>[0], 'port' | 'signal'> & Readonly<{
     serverIdentityId: string;
     machineId: string;
-    mutate(): Promise<unknown>;
+    state: 'configured' | 'missing';
+    mutate(): Promise<Readonly<{ revision: string }>>;
 }>) {
+    let revision: string;
     try {
-        await params.mutate();
+        ({ revision } = await params.mutate());
     } catch (error) {
         if (!isPluginError(error) || !error.details || typeof error.details !== 'object') throw error;
         const details = readDaemonPluginSecretConflictDetailsV1(error.code, {
@@ -1447,7 +1448,13 @@ async function mutateDaemonPluginSecret(params: Parameters<typeof readDaemonPlug
         // The socket codec restores this acknowledged refusal as a PluginError.
         return { name: 'PluginError' as const, code: error.code, message: error.message, details };
     }
-    return await readDaemonPluginSecretStatus(params);
+    return DaemonPluginSecretStatusResponseSchema.parse({
+        protocolVersion: 1,
+        pluginId: params.pluginId,
+        secretId: params.secretId,
+        state: params.state,
+        revision,
+    });
 }
 
 async function readPluginSettingsSnapshot(params: Readonly<{
@@ -1607,8 +1614,12 @@ async function withProjectionBuild<T>(
         }
         const projectionBuildsByKey = scopedBuilds.complete;
         const inFlightProjectionBuildsByKey = scopedBuilds.pending;
+        const normalizedActionPluginIds = context.selection === 'workflowMaterialization'
+            ? normalizeActionPluginIds(context.actionPluginIds)
+            : undefined;
         const contextKey = JSON.stringify(createProjectionOutputContext({
             selection: context.selection,
+            normalizedActionPluginIds,
             pluginUiHostRuntime: resolvedPluginUiHostRuntime,
             requestedLocale: context.locale,
             eventObservationBindings: context.eventObservationBindings,
@@ -1620,9 +1631,6 @@ async function withProjectionBuild<T>(
         // than being read and serialized again for every body page.
         const complete = lease.runtimeRegistry ? projectionBuildsByKey.get(contextKey) : undefined;
         if (context.sectionRead && complete) return await consume(complete, lease);
-        const normalizedActionPluginIds = context.selection === 'workflowMaterialization'
-            ? normalizeActionPluginIds(context.actionPluginIds)
-            : undefined;
         const selectedActionPluginIdSet = normalizedActionPluginIds ? new Set(normalizedActionPluginIds) : undefined;
         const pluginExecutionOriginsByPluginId = execution ? await timeWebLatencyPhase('pluginProjection.executionOrigins', () => resolvePluginExecutionOriginsForProjection(
             opts,
@@ -1666,6 +1674,7 @@ async function withProjectionBuild<T>(
                 externalSessionNativeImport: currentInputs.externalSessionNativeImport,
                 actionSecretInputPaths: currentInputs.actionSecretInputPaths,
                 selection: context.selection, pluginUiHostRuntime: resolvedPluginUiHostRuntime,
+                normalizedActionPluginIds,
                 brandAssetsByPluginId: currentInputs.brandAssetsByPluginId,
                 ...(brandAssetsResult ? { brandAssetsSerialized: brandAssetsResult.serialized } : {}),
                 pluginExecutionOriginsByPluginId: currentInputs.pluginExecutionOriginsByPluginId,
@@ -2450,15 +2459,19 @@ function findGeneratedHostedWebArtifactGraph(params: Readonly<{
     return resolved.entry?.digest === params.identity.artifactDigest ? resolved.entry : null;
 }
 
+type DaemonPluginUiArtifactReadFailure = Extract<DaemonPluginUiArtifactBytesReadResponse, { ok: false }>;
+type DaemonPluginUiArtifactReadSuccess = Extract<DaemonPluginUiArtifactBytesReadResponse, { ok: true }>;
+type DaemonPluginUiArtifactFileSetReadResult = DaemonPluginUiArtifactReadFailure | (
+    (Omit<Extract<DaemonPluginUiArtifactReadSuccess, { artifactFamily: 'reactNative' }>, 'files'>
+        | Omit<Extract<DaemonPluginUiArtifactReadSuccess, { artifactFamily: 'hostedWeb' }>, 'files'>)
+    & Readonly<{ files: readonly Readonly<{ relativePath: string; bytes: Uint8Array; digest: PluginUiArtifactDigestV1 }>[] }>
+);
+
 function artifactBytesError(
-    code: Extract<DaemonPluginUiArtifactBytesReadResponse, { ok: false }>['code'],
+    code: DaemonPluginUiArtifactReadFailure['code'],
     diagnostics: readonly string[],
-): DaemonPluginUiArtifactBytesReadResponse {
-    return DaemonPluginUiArtifactBytesReadResponseSchema.parse({
-        ok: false,
-        code,
-        diagnostics,
-    });
+): DaemonPluginUiArtifactReadFailure {
+    return { ok: false, code, diagnostics: [...diagnostics] };
 }
 
 async function readVerifiedGeneratedPluginUiArtifactGraph(params: Readonly<{
@@ -2484,7 +2497,7 @@ async function readVerifiedGeneratedPluginUiArtifactGraph(params: Readonly<{
         entry: Readonly<{ relativePath: string; bytes: Uint8Array; digest: PluginUiArtifactDigestV1 }>;
         files: readonly Readonly<{ relativePath: string; bytes: Uint8Array; digest: PluginUiArtifactDigestV1 }>[];
     }>
-    | Readonly<{ ok: false; response: DaemonPluginUiArtifactBytesReadResponse }>
+    | Readonly<{ ok: false; response: DaemonPluginUiArtifactReadFailure }>
 > {
     params.signal?.throwIfAborted();
     const uniqueFiles = new Set(params.graph.files.map((file) => file.relativePath));
@@ -2505,7 +2518,7 @@ async function readVerifiedGeneratedPluginUiArtifactGraph(params: Readonly<{
     type LoadedArtifactFile = Readonly<{ relativePath: string; bytes: Uint8Array; digest: PluginUiArtifactDigestV1 }>;
     type ArtifactFileLoadOutcome =
         | Readonly<{ ok: true; file: LoadedArtifactFile }>
-        | Readonly<{ ok: false; response: DaemonPluginUiArtifactBytesReadResponse }>;
+        | Readonly<{ ok: false; response: DaemonPluginUiArtifactReadFailure }>;
     const fileReader = params.readArtifactFile
         ?? ((path: string) => readFile(path, params.signal ? { signal: params.signal } : undefined));
     const settled = await Promise.allSettled(
@@ -2525,7 +2538,9 @@ async function readVerifiedGeneratedPluginUiArtifactGraph(params: Readonly<{
             try {
                 const bytes = await fileReader(resolved.absolutePath);
                 params.signal?.throwIfAborted();
-                const digest = bytes.byteLength === file.byteSize ? computePluginUiArtifactSha256DigestV1(bytes) : null;
+                const digest = bytes.byteLength === file.byteSize
+                    ? await computePluginUiArtifactSha256DigestV1(bytes, sha256Bytes)
+                    : null;
                 if (digest === null || digest !== file.digest) {
                     return Object.freeze({
                         ok: false,
@@ -2559,7 +2574,7 @@ async function readVerifiedGeneratedPluginUiArtifactGraph(params: Readonly<{
         loadedFiles.push(outcome.value.file);
     }
 
-    const integrity = verifyPluginUiArtifactFileSetIntegrityV1({
+    const integrity = await verifyPluginUiArtifactFileSetIntegrityV1({
         files: loadedFiles,
         integrity: {
             digest: params.graph.digest,
@@ -2567,7 +2582,8 @@ async function readVerifiedGeneratedPluginUiArtifactGraph(params: Readonly<{
             contributionId: params.contributionId,
             artifactKind: params.artifactKind,
         },
-    });
+    }, sha256Bytes);
+    params.signal?.throwIfAborted();
     if (!integrity.ok) {
         return Object.freeze({
             ok: false,
@@ -2605,7 +2621,7 @@ type GeneratedReactNativeArtifactReadParams = Readonly<{
  */
 async function readGeneratedReactNativeArtifactBytesByCacheIdentity(
     params: GeneratedReactNativeArtifactReadParams,
-): Promise<DaemonPluginUiArtifactBytesReadResponse> {
+): Promise<DaemonPluginUiArtifactFileSetReadResult> {
     const graph = findGeneratedReactNativeArtifactGraph(params);
     if (!graph || graph.tier !== 'reactNative' || graph.builtWith.bundler !== 'esbuild') {
         return artifactBytesError('artifact_not_found', [
@@ -2637,13 +2653,7 @@ async function readGeneratedReactNativeArtifactBytesByCacheIdentity(
     if (isPluginUiHermesBytecodeArtifactV1(loaded.entry.bytes)) {
         return artifactBytesError('unsupported_artifact_format', ['hermes_bytecode_unsupported']);
     }
-    const files = loaded.files.map((file) => Object.freeze({
-        relativePath: file.relativePath,
-        digest: file.digest,
-        byteSize: file.bytes.byteLength,
-        bytesBase64: Buffer.from(file.bytes).toString('base64'),
-    }));
-    const response = {
+    return {
         ok: true,
         artifactFamily: 'reactNative',
         cacheIdentity: params.identity,
@@ -2654,9 +2664,8 @@ async function readGeneratedReactNativeArtifactBytesByCacheIdentity(
             format: 'plainJs',
             byteSize: loaded.entry.bytes.byteLength,
         },
-        files,
+        files: loaded.files,
     };
-    return DaemonPluginUiArtifactBytesReadResponseSchema.parse(response);
 }
 
 async function readGeneratedHostedWebArtifactBytesByCacheIdentity(params: Readonly<{
@@ -2664,7 +2673,7 @@ async function readGeneratedHostedWebArtifactBytesByCacheIdentity(params: Readon
     identity: Readonly<{ artifactDigest: PluginUiArtifactDigestV1 }>;
     readArtifactFile?: (path: string) => Promise<Uint8Array>;
     signal?: AbortSignal;
-}>): Promise<DaemonPluginUiArtifactBytesReadResponse> {
+}>): Promise<DaemonPluginUiArtifactFileSetReadResult> {
     const graph = findGeneratedHostedWebArtifactGraph(params);
     if (!graph || graph.tier !== 'hostedWeb' || graph.builtWith.staging !== 'staticDirectory') {
         return artifactBytesError('artifact_not_found', ['generated_hosted_web_artifact_graph_not_found']);
@@ -2688,7 +2697,7 @@ async function readGeneratedHostedWebArtifactBytesByCacheIdentity(params: Readon
     });
     if (!loaded.ok) return loaded.response;
 
-    return DaemonPluginUiArtifactBytesReadResponseSchema.parse({
+    return {
         ok: true,
         artifactFamily: 'hostedWeb',
         cacheIdentity: params.identity,
@@ -2697,13 +2706,8 @@ async function readGeneratedHostedWebArtifactBytesByCacheIdentity(params: Readon
             digest: loaded.digest,
             byteSize: loaded.entry.bytes.byteLength,
         },
-        files: loaded.files.map((file) => Object.freeze({
-            relativePath: file.relativePath,
-            digest: file.digest,
-            byteSize: file.bytes.byteLength,
-            bytesBase64: Buffer.from(file.bytes).toString('base64'),
-        })),
-    });
+        files: loaded.files,
+    };
 }
 
 async function readHostedWebArtifactBytesByCacheIdentity(params: Readonly<{
@@ -2711,7 +2715,7 @@ async function readHostedWebArtifactBytesByCacheIdentity(params: Readonly<{
     identity: Readonly<{ artifactDigest: PluginUiArtifactDigestV1 }>;
     readArtifactFile?: (path: string) => Promise<Uint8Array>;
     signal?: AbortSignal;
-}>): Promise<DaemonPluginUiArtifactBytesReadResponse> {
+}>): Promise<DaemonPluginUiArtifactFileSetReadResult> {
     const generatedOwner = collectResolvedGeneratedHostedWebArtifactOwners(params.registry)
         .map((owner) => ({ owner, graph: findGeneratedHostedWebArtifactGraph({ owner, identity: params.identity }) }))
         .filter((candidate) => candidate.graph !== null)
@@ -2753,11 +2757,11 @@ function readPluginUiResourceWatchFailure(error: unknown): Readonly<{
 }
 
 /** One verified Artifact reader for prepared transfers and host-local consumers. */
-export async function readDaemonPluginUiArtifactBytes(
+export async function readDaemonPluginUiArtifactFileSet(
     raw: unknown,
     opts?: DaemonContributionRegistryProjectionRegistrationOptions,
     signal?: AbortSignal,
-): Promise<DaemonPluginUiArtifactBytesReadResponse> {
+): Promise<DaemonPluginUiArtifactFileSetReadResult> {
     signal?.throwIfAborted();
     const request = DaemonPluginUiArtifactBytesReadRequestSchema.safeParse(raw);
     if (!request.success) {
@@ -2791,6 +2795,25 @@ export async function readDaemonPluginUiArtifactBytes(
     } finally {
         await lease.release();
     }
+}
+
+/** Legacy JSON byte envelope for App versions that omit the ZIP preference. */
+export async function readDaemonPluginUiArtifactBytes(
+    raw: unknown,
+    opts?: DaemonContributionRegistryProjectionRegistrationOptions,
+    signal?: AbortSignal,
+): Promise<DaemonPluginUiArtifactBytesReadResponse> {
+    const response = await readDaemonPluginUiArtifactFileSet(raw, opts, signal);
+    if (!response.ok) return response;
+    return DaemonPluginUiArtifactBytesReadResponseSchema.parse({
+        ...response,
+        files: response.files.map(({ relativePath, digest, bytes }) => ({
+            relativePath,
+            digest,
+            byteSize: bytes.byteLength,
+            bytesBase64: Buffer.from(bytes).toString('base64'),
+        })),
+    });
 }
 
 export function registerDaemonContributionRegistryProjectionHandler(
@@ -2979,7 +3002,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
             request.pluginId,
             context?.signal,
             ({ port, signal }) => mutateDaemonPluginSecret({
-                ...request, port, signal, mutate: () => port.set({ ...request, signal }),
+                ...request, state: 'configured', mutate: () => port.set({ ...request, signal }),
             }),
         );
     });
@@ -2994,7 +3017,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
             request.pluginId,
             context?.signal,
             ({ port, signal }) => mutateDaemonPluginSecret({
-                ...request, port, signal, mutate: () => port.delete({ ...request, signal }),
+                ...request, state: 'missing', mutate: () => port.delete({ ...request, signal }),
             }),
         );
     });
@@ -3123,6 +3146,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 expectedCallerOccurrenceId: request.data.expectedCallerOccurrenceId,
                 callerPluginId: request.data.callerPluginId,
                 resourceId: request.data.resource.localId,
+                ...(request.data.fresh ? { fresh: request.data.fresh } : {}),
                 ...(request.data.context === undefined ? {} : { context: request.data.context }),
                 ...(context?.signal ? { signal: context.signal } : {}),
             });
@@ -3403,6 +3427,9 @@ export function registerDaemonContributionRegistryProjectionHandler(
             if (databaseReference && context?.originalActionEnvelope && isPluginError(error)) {
                 const details = readDatabaseProviderReadRecoveryDetailsV1(error.code, error.details);
                 if (details) throw createDaemonHostResourceActionFailure({ ok: false, errorCode: error.code, error: error.code, details });
+                if (error.code === 'plugin_service_unavailable' && error.remediation?.kind === 'openSettings') {
+                    throw createDaemonHostResourceActionFailure({ ok: false, errorCode: error.code, error: error.code, details: error.data });
+                }
             }
             if (!('callerPluginId' in request.data) && context?.originalActionEnvelope
                 && readDaemonHostResourceActionFailure(error)) throw error;
@@ -3909,10 +3936,40 @@ export function registerDaemonContributionRegistryProjectionHandler(
                     code: 'plugin_action_form_connected_account_options_unavailable',
                 });
             }
+            const inputSchema = lease.registry.contributes.actionsById?.get(request.data.qualifiedActionId)?.definition.inputSchema;
+            const referencePath = ['$defs', 'actionInput'];
+            let referenceRoot: typeof inputSchema;
+            const compileField = (fieldPath: string) => {
+                if (!inputSchema) return null;
+                const leaves = resolveDeclaredInputLeaves(inputSchema, fieldPath, 'conditional-field');
+                if (!leaves) return null;
+                // A field's references still resolve against the complete Action declaration.
+                return compilePluginJsonSchema({
+                    $defs: { actionInput: referenceRoot ??= embedProtocolJsonSchema(inputSchema, referencePath) },
+                    anyOf: leaves.map(leaf => embedProtocolJsonSchema(leaf, referencePath)),
+                });
+            };
+            const eventSourceCredential = lease.registry.contributes.automationEligibleEvents?.some(({ event, setupAction }) =>
+                setupAction.id === request.data.qualifiedActionId
+                && setupAction.occurrenceId === request.data.expectedOccurrenceId
+                && event.automation.source.connectedAccountPurposeBindings?.some(binding =>
+                    binding.purpose === authorization.purpose.purpose));
+            const credentialField = compileField(request.data.fieldPath);
+            const nativeField = authorization.nativeServicePath ? compileField(authorization.nativeServicePath) : null;
+            const selectOption = (option: DaemonConnectedAccountActionFormOption) => {
+                // Retained Event watchers can redeem brokered Team resources.
+                if (eventSourceCredential && 'selection' in option.value
+                    && (option.value.teamId === null || option.value.selection.deliveryMode === 'direct')) return null;
+                const validate = 'nativeServicePath' in option
+                    ? (option.nativeServicePath === authorization.nativeServicePath ? nativeField : null)
+                    : credentialField;
+                return validate !== null && isValidPluginJsonSchemaValue(validate, option.value) ? option : null;
+            };
             const options = await runtime.listActionFormConnectedAccountOptions({
                 purpose: authorization.purpose,
                 serviceRefs: authorization.serviceRefs,
                 ...(authorization.nativeServicePath ? { nativeServicePath: authorization.nativeServicePath } : {}),
+                selectOption,
                 signal: context?.signal ?? new AbortController().signal,
             });
             const currentAuthorization = resolveRegistryConnectedAccountActionFormPurposeAuthorization({
@@ -3946,40 +4003,9 @@ export function registerDaemonContributionRegistryProjectionHandler(
                     code: 'plugin_occurrence_stale',
                 });
             }
-            const inputSchema = lease.registry.contributes.actionsById?.get(request.data.qualifiedActionId)?.definition.inputSchema;
-            const referencePath = ['$defs', 'actionInput'];
-            let referenceRoot: typeof inputSchema;
-            const compileField = (fieldPath: string) => {
-                if (!inputSchema) return null;
-                const leaves = resolveDeclaredInputLeaves(inputSchema, fieldPath, 'conditional-field');
-                if (!leaves) return null;
-                // A field's references still resolve against the complete Action declaration.
-                return compilePluginJsonSchema({
-                    $defs: { actionInput: referenceRoot ??= embedProtocolJsonSchema(inputSchema, referencePath) },
-                    anyOf: leaves.map(leaf => embedProtocolJsonSchema(leaf, referencePath)),
-                });
-            };
-            const credentialField = options.some(option => !('nativeServicePath' in option))
-                ? compileField(request.data.fieldPath) : null;
-            const nativeField = currentAuthorization.nativeServicePath && options.some(option => 'nativeServicePath' in option)
-                ? compileField(currentAuthorization.nativeServicePath) : null;
-            const eventSourceCredential = lease.registry.contributes.automationEligibleEvents?.some(({ event, setupAction }) =>
-                setupAction.id === request.data.qualifiedActionId
-                && setupAction.occurrenceId === request.data.expectedOccurrenceId
-                && event.automation.source.connectedAccountPurposeBindings?.some(binding =>
-                    binding.purpose === currentAuthorization.purpose.purpose));
             return DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema.parse({
                 ok: true,
-                options: options.filter(option => {
-                    // Retained Event watchers can redeem brokered Team resources.
-                    if (eventSourceCredential && 'selection' in option.value && option.value.selection.deliveryMode === 'direct') {
-                        return false;
-                    }
-                    const validate = 'nativeServicePath' in option
-                        ? (option.nativeServicePath === currentAuthorization.nativeServicePath ? nativeField : null)
-                        : credentialField;
-                    return validate !== null && isValidPluginJsonSchemaValue(validate, option.value);
-                }),
+                options,
                 ...(currentAuthorization.serviceRefs.length === 1 ? { service: currentAuthorization.serviceRefs[0] } : {}),
             });
         } catch (error) {

@@ -1,9 +1,10 @@
 import * as React from 'react';
-import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { useServerCredentialAccountScopeBindings, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useSessionConversationsAvailability } from '@/components/sessions/conversations/useSessionConversationsAvailability';
 import { createDiscussionClient } from '@/sync/api/discussions/discussionActions';
 import { getDiscussionRepository } from '@/sync/ops/discussions/discussionRepositoryRegistry';
-import type { DiscussionRepositoryAttentionSnapshot } from '@/sync/ops/discussions/discussionRepository';
+import type { DiscussionRepository, DiscussionRepositoryAttentionSnapshot } from '@/sync/ops/discussions/discussionRepository';
 import type { InboxDiscussionSource, InboxItem } from '@/components/inbox/inboxItems';
 import { readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
 import { useDiscussionSessionLabelProjection } from '@/components/discussions/discussionSessionLabel';
@@ -14,8 +15,16 @@ import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactT
 const emptySnapshot = () => null;
 const emptySubscribe = () => () => {};
 
+type InboxDiscussionAttention = {
+    available: boolean;
+    binding: ServerCredentialAccountScopeBinding | null;
+    repository: DiscussionRepository | null;
+    attention: DiscussionRepositoryAttentionSnapshot | null;
+    source: InboxDiscussionSource | null;
+};
+
 /** Shared attention demand only. N2 retains paging, access, messages and private read custody. */
-export function useInboxDiscussionAttention(serverId: string | null) {
+export function useInboxDiscussionAttention(serverId: string | null): InboxDiscussionAttention {
     const available = useSessionConversationsAvailability(serverId ?? '');
     const serverIds = React.useMemo(() => available && serverId ? [serverId] : [], [available, serverId]);
     const bindings = useServerCredentialAccountScopeBindings(serverIds);
@@ -62,11 +71,11 @@ export function useInboxDiscussionSource(serverId: string | null) {
         ? { ...attentionSource, sessionDisplayNames, docDisplayNames } : null, [attentionSource, sessionDisplayNames, docDisplayNames]);
     const coverage = !available || !binding || !attention ? 'unavailable' : attention.status !== 'ready' || attention.incomplete || attention.nextCursor !== null
         ? 'partial' : 'complete';
-    const markOpened = React.useCallback(async (item: InboxItem) => {
+    const markOpened = React.useCallback(async (item: InboxItem, intent?: 'explicit') => {
         if (!repository || !binding?.isCurrent() || !item.discussion || item.source.serverId !== binding.scope.serverId
             || item.discussion.accountId !== binding.accountId) return;
-        const result = await repository.setReadState(item.source.id, item.discussion.seq);
-        if (result.kind !== 'succeeded') throw new Error(result.errorCode);
+        const result = await repository.setReadState(item.source.id, item.discussion.seq, undefined, intent);
+        if (result.kind !== 'succeeded') throw createActionExecuteFailureError({ ok: false, errorCode: result.errorCode, error: result.errorCode });
     }, [binding, repository]);
     const refresh = React.useCallback(() => repository?.refreshAttention(), [repository]);
     const loadMore = React.useCallback(() => repository?.loadMoreAttention(), [repository]);

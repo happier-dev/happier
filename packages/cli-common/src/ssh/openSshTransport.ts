@@ -1,6 +1,8 @@
+import { isIPv6 } from 'node:net';
+
 import { parseTimeoutSeconds } from './keyscanInvocation.js';
 import { buildSshAskpassEnv } from './sshAskpass.js';
-import { SSH_COMMAND_FAILURE_MESSAGES, type SshCommandFailureCode } from '@happier-dev/protocol/ssh/commandFailure';
+import { readSshHostKeyFailure, SSH_COMMAND_FAILURE_MESSAGES, type SshCommandFailureCode } from '@happier-dev/protocol/ssh/commandFailure';
 import { buildSshTarget, parseSshTarget } from '@happier-dev/protocol/ssh/sshTarget';
 
 export type OpenSshAuth =
@@ -17,10 +19,9 @@ export function readOpenSshSignInFailure(diagnostic: string, login?: Readonly<{
   mode: OpenSshAuth['mode'];
 }>): Readonly<{ code: SshCommandFailureCode; message: string }> | undefined {
   let code: SshCommandFailureCode;
-  if (/REMOTE HOST IDENTIFICATION HAS CHANGED/iu.test(diagnostic)) {
-    code = 'ssh_host_key_changed';
-  } else if (/Host key verification failed/iu.test(diagnostic)) {
-    code = 'ssh_host_key_unverified';
+  const hostKeyFailure = readSshHostKeyFailure(diagnostic);
+  if (hostKeyFailure) {
+    code = hostKeyFailure;
   } else if (/password (?:has expired|change required)|required to change your password/iu.test(diagnostic)) {
     code = 'ssh_password_expired';
   } else if (login) {
@@ -30,7 +31,7 @@ export function readOpenSshSignInFailure(diagnostic: string, login?: Readonly<{
     if (!diagnostic.split('\n').some(line => line.startsWith(prefix)
       && /^Permission denied \([\w@.,+-]+\)\.$/u.test(line.slice(prefix.length).trimEnd()))) return;
     if (login.mode === 'password') code = 'ssh_password_authentication_failed';
-    else if (login.mode === 'keyFile') code = 'native_ssh_key_authentication_failed';
+    else if (login.mode === 'keyFile' || login.mode === 'agent') code = 'native_ssh_key_authentication_failed';
     else return;
   } else {
     return;
@@ -54,6 +55,7 @@ function validateOpenSshTarget(target: string): string {
 
 function buildOpenSshTransportArgs(params: Readonly<{
   sshConfigFile?: string;
+  logLevel?: 'VERBOSE';
   knownHostsPath?: string;
   knownHostsMode?: OpenSshKnownHostsMode;
   auth: OpenSshAuth;
@@ -67,7 +69,7 @@ function buildOpenSshTransportArgs(params: Readonly<{
   if (params.auth.mode === 'keyFile' && !String(params.auth.privateKeyPath ?? '').trim()) {
     throw new Error('privateKeyPath is required for keyFile auth');
   }
-  if (params.auth.mode === 'password' && !String(params.auth.password ?? '').trim()) {
+  if (params.auth.mode === 'password' && !params.auth.password) {
     throw new Error('password is required for password auth');
   }
 
@@ -84,7 +86,7 @@ function buildOpenSshTransportArgs(params: Readonly<{
     '-o',
     `BatchMode=${params.auth.mode === 'password' || params.auth.mode === 'passwordPrompt' ? 'no' : 'yes'}`,
     '-o',
-    'LogLevel=ERROR',
+    `LogLevel=${params.logLevel ?? 'ERROR'}`,
     '-o',
     `ConnectTimeout=${parseTimeoutSeconds(params.connectTimeoutSec, 10)}`,
     '-o',
@@ -135,6 +137,7 @@ export function buildOpenSshCommand(params: Readonly<{
   target: string;
   remoteCommand: readonly string[];
   sshConfigFile?: string;
+  logLevel?: 'VERBOSE';
   knownHostsPath?: string;
   knownHostsMode?: OpenSshKnownHostsMode;
   auth: OpenSshAuth;
@@ -152,6 +155,7 @@ export function buildOpenSshCommand(params: Readonly<{
   const target = validateOpenSshTarget(params.target);
   const { args, env } = buildOpenSshTransportArgs({
     sshConfigFile: params.sshConfigFile,
+    logLevel: params.logLevel,
     knownHostsMode: params.knownHostsMode,
     knownHostsPath: params.knownHostsPath,
     auth: params.auth,
@@ -210,10 +214,13 @@ export function buildOpenScpCommand(params: Readonly<{
     portFlag: '-P',
   });
 
+  const { username, host } = parseSshTarget(target);
+  const remoteTarget = isIPv6(host) ? buildSshTarget({ username, host: `[${host}]` }) : target;
+  const remoteOperand = `${remoteTarget}:${params.remotePath}`;
   const direction = params.direction ?? 'upload';
   const endpoints = direction === 'upload'
-    ? [params.localPath, `${target}:${params.remotePath}`]
-    : [`${target}:${params.remotePath}`, params.localPath];
+    ? [params.localPath, remoteOperand]
+    : [remoteOperand, params.localPath];
   return {
     command: params.scpBin,
     args: [...args, ...(params.preserveAttributes ? ['-p'] : []), ...(params.recursive === false ? [] : ['-r']), ...endpoints],

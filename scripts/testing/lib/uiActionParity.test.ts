@@ -614,6 +614,28 @@ test('current-context hook commands use opaque keys while arbitrary invoke calls
   ]);
 });
 
+test('checks settings operation anchors at local settings.invoke wrappers', () => {
+  const report = collectUiActionParity([{ filePath: 'apps/ui/sources/components/Pictures.tsx', content: `
+    const invoke = React.useCallback((anchor: string, input: unknown) =>
+      execution.execute('settings.invoke', { anchor, input }), []);
+    invoke('appearance.addPicture', {});
+    invoke('appearance.missing', {});
+    invoke('appearance.storageOnly', {});
+    executor.invoke('demo.missing', {});
+  ` }], [...specs, { id: 'settings.invoke', surfaces: { ui: true, agent: true } }], [
+    { anchor: 'appearance.addPicture', operation: { kind: 'picture_add' } },
+    { anchor: 'appearance.storageOnly', storage: { scope: 'account', key: 'picture' } },
+  ]);
+  assert.deepEqual(report.settings.map(site => site.key), [
+    'appearance.addPicture', 'appearance.missing', 'appearance.storageOnly',
+  ]);
+  assert.deepEqual(report.findings.map(site => [site.code, site.operation]), [
+    ['setting_unmapped', 'appearance.missing'],
+    ['setting_unmapped', 'appearance.storageOnly'],
+    ['unregistered_action', 'demo.missing'],
+  ]);
+});
+
 test('declaration shadowing preserves typed local Action adapter argument positions', () => {
   const report = collectUiActionParity([{ filePath: 'apps/ui/sources/components/ScopedCommands.tsx', content: `
     type ScopedActionId = 'demo.edit';

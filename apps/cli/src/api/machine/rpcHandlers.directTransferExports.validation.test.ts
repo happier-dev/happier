@@ -51,7 +51,7 @@ describe('direct transfer export request validation', () => {
             prepareExportSession: async () => { throw privateSyncEffectError(Object.assign(new Error('Portable Git metadata unavailable'),
                 { ...(code === SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE ? { errorCode: code } : { code }), failureCause })); } });
         const response = await registrar.handlers.get(RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE)!({
-            t: 'workspace_sync_seed_v1', operationId: 'seed', sourceWorkspaceRefId: 'source', targetMachineId: 'target',
+            t: 'workspace_sync_seed_v1', operationId: 'seed', sourceWorkspaceRefId: 'source', targetMachineId: 'target', seedRequestKey: 'a'.repeat(64),
             contentPolicy: { v: 1, selection: 'all_files', extraIncludePatterns: [], extraIgnorePatterns: [],
                 policyDigest: computeWorkspaceSyncPolicyDigest({ v: 1, selection: 'all_files', extraIncludePatterns: [], extraIgnorePatterns: [] }) },
         });
@@ -61,7 +61,7 @@ describe('direct transfer export request validation', () => {
             // Without a signed request the copy is asked for with the Account's own sign-in.
             callWorkspaceSeedExport: async () => null, callMachineRpc: async () => response,
         });
-        const prepared = prepare({ operationId: 'seed', sourceMachineId: 'target', sourceWorkspaceRefId: 'source',
+        const prepared = prepare({ operationId: 'seed', sourceMachineId: 'target', sourceWorkspaceRefId: 'source', seedRequestKey: 'seed-request-key',
             contentPolicy: { v: 1, selection: 'all_files', extraIncludePatterns: [], extraIgnorePatterns: [], policyDigest: computeWorkspaceSyncPolicyDigest({ v: 1, selection: 'all_files', extraIncludePatterns: [], extraIgnorePatterns: [] }) } });
         await expect(prepared).rejects.toMatchObject({ code, data: { failureCause } });
         const projected = await prepared.catch(error => projectWorkspaceSyncRpcError(error, RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE));

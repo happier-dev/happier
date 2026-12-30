@@ -400,13 +400,15 @@ state in 0.3. The 0.3 migration drops the generated `Session.needsAttention`
 column after the viewer state has migrated. A 0.2 server still reads that
 column, so the migrated database cannot run a 0.2 server.
 
-In 0.3 development, `follow.preferences.set` writes the four relationship choices as
-`defaultRules: { assigned, direct, team, group }`, alongside any supplied
-`managerPolicy`, `runReportPolicy` and `discussionReceivePolicy`. The shared reader
-also accepts the legacy four top-level booleans and normalizes both forms to the
-existing Account columns. This names the existing operational defaults; arbitrary
-private rules still use the ordinary Follow rule owner. Omitted creation policies
-keep their saved values, and existing relationships are unchanged.
+In 0.3 development, `follow.preferences.set` sends changed relationship choices in
+`defaultRules`, alongside any changed `managerPolicy`, `runReportPolicy` and
+`discussionReceivePolicy`. The Home also accepts the legacy top-level booleans.
+It applies the supplied fields to the latest Account preferences and returns all
+saved choices. Existing relationships are unchanged. Home can execute these
+default Actions, personal Session Follow operations, selected personal Follow
+lists, and personal delivery mute Actions with no connected computer. Full
+Follow lists that include private rule definitions still use the Follow rule
+owner.
 
 A creation request may name the level of its lead link in `manager.policy`;
 without it `managerPolicy` applies. A workflow step names `quiet` unless the
@@ -961,14 +963,17 @@ and access changes can make a Session match. The App uses the same canonical rul
 Activity and foreground viewing. On first open, a current match uses the existing read-cursor
 advance to start at the sequence the App observed, bounded by the Home's publication ceiling.
 Later opens advance that position. The automatic advance leaves Follow Once receipts intact.
-Unfollow takes precedence, and loss of transcript access retires the recipient's read position.
+Unfollow takes precedence for that Session, including when a private Follow rule matched it. The rule
+still applies to other matching Sessions. Loss of transcript access retires the recipient's read position.
 A re-granted default starts again on first open. Owner tracking remains implicit.
 
 Activity on a Home advertising Account Follow candidates pages through readable
-Sessions with retained Account Changes since rule inception or possible open
-requests in the live published view. Only a Session's owning Account can match
-through its private Agent state. The device applies its private rule selectors
-to those rows. A Home that lacks the candidate query or can no longer prove its
+Sessions in enabled default relationships, or Sessions with retained Account Changes
+since authored rule inception or possible open requests in the live published view.
+Only a Session's owning Account can match through its private Agent state. The
+device applies the default and private rule policies to those rows. When the share
+defaults are Off and there are no enabled authored Account rules, Activity uses its
+personal Session list, which already includes assignments. A Home that lacks the candidate query or can no longer prove its
 retained Changes coverage serves the ordinary readable corpus for catch-up.
 In current development source, a browser tab holds this private receiver open
 while a surface presents Follow results. Native and desktop hosts also admit
@@ -1062,6 +1067,9 @@ Protocol owns the contract under `packages/protocol/src/discussions/**`; the ser
 transactions under `apps/server/sources/app/discussions/**`. Human invitations are direct
 resource grants, with explicit Team/Group grants evaluated through the same shared grant
 policy used by Artifacts. View reads, edit posts, and owner/admin manages the resource.
+Removing an explicit Discussion grant directly from its Share sheet uses the
+ordinary Action admission. An explicit Ask, company policy, and requester policy
+can require approval.
 In unreleased 0.3 source, anyone with posting authority may add an executable
 participant, including to a teammate's Doc thread. Invitation and model Session
 birth use that same writer-level authority at the server participant owner;
@@ -1166,7 +1174,9 @@ In unreleased 0.3 source, Get a second opinion and Discuss open the shared
 [Start pane or sheet](app-shell-panes.md), including in transcript hosts without
 pane columns. The inline participant, recipe and Where controls prepare the
 existing opinion request. Ask retains the source-disclosure preview and pending
-approval; only an accepted result replaces Start with the Discussion. The source
+approval; only an accepted result replaces Start with the Discussion. A Team
+Doc passage uses the Artifact owner's credential-qualified read decision and
+offers a source grant only to a person who can manage its sharing. The source
 marker reopens that result. Quoted source and the request controller remain
 memory-only while their pane lives: after a reload, reopen from the source
 answer if the retained request is unavailable.
@@ -1174,7 +1184,9 @@ answer if the retained request is unavailable.
 Starting a Workflow from a Discussion likewise keeps its configuration and
 accepted Run in that Details destination. The existing Workflow controller owns
 reviewed inputs and pending submission across dismissal; the Discussion adapter
-keeps report-back and draft currentness. Ordinary Discussion creation, replies
+keeps report-back and draft currentness. It prepares typed references and model
+slots through ordinary Discussion Send and suppresses addressing the Sessions
+the Workflow already asks. Ordinary Discussion creation, replies
 and prepared text sent to a Session continue through their existing owners.
 
 In unreleased 0.3 source, `DiscussionWaitingApprovalCard` uses the shared
@@ -1756,8 +1768,11 @@ The root token alone never authorizes model birth.
 
 Preview writes no grants or messages. Explicit Ask confirms the current human
 Discussion audience, publishing Agent Session when present, reviewer runtime and
-source access before any mutation. Every reviewer reads the source; one who can't
-yet needs a confirmed grant. Confirmed read grants use the ordinary whole-Session or
+source access before any mutation. The preview names the additional readers of the
+selected reviewer Sessions. Ask adds them as Discussion participants without
+addressing them in the question. If the proposed audience changes, the person sees
+the updated preview before committing. Every reviewer reads the source, so anyone
+who needs source access gets a confirmed grant. Confirmed read grants use the ordinary whole-Session or
 Artifact view grant and remain until revoked through that resource's owner;
 they are not temporary Discussion-scoped grants.
 
@@ -2302,8 +2317,9 @@ response must not create another final answer. A validated informational return
 does not ask the original producer again; explicit typed Session mentions still
 create new asks. When an Agent Session asked, the published answer goes back to
 that Session as information: the append owner adds it to the answer's watchers,
-Follow intake admits it as a `returnedAnswer` with `delivery: 'next_turn'`, and
-Pending holds it as context for that Session's next Turn. It never starts a Turn
+Follow intake reads the committed answer row and admits it as a `returnedAnswer`
+with `delivery: 'next_turn'`. A direct ask still loads its reply ancestry.
+Pending holds the answer as context for that Session's next Turn. It never starts a Turn
 or a stopped Session, whatever the Follow level, and owes no reply, so two Agents
 cannot keep answering each other. It names no causal Session, so an answer from
 another Account's Session needs nothing from that private Session. A draft, a

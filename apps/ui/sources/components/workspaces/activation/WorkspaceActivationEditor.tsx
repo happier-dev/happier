@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { computeWorkspaceSyncPolicyDigest, type HandoffWorkspaceActionV1, type WorkspaceContentPolicyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { computeWorkspaceSyncPolicyDigest, workspaceContentPolicySupportsIncludes, type HandoffWorkspaceActionV1, type WorkspaceContentPolicyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 
 import { MachineSelector, type MachineSelectorProps } from '@/components/sessions/new/components/MachineSelector';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -84,6 +84,7 @@ export function WorkspaceActivationModeField(props: Readonly<{
 
 type WorkspaceActivationContentPolicyProps = Readonly<{
     contentSelection: 'git_worktree' | 'all_files';
+    extraIgnorePatterns?: readonly string[];
     onContentSelectionChange: (value: 'git_worktree' | 'all_files') => void;
     includeIgnoredMode: 'exclude' | 'include_selected';
     onIncludeIgnoredModeChange: (value: 'exclude' | 'include_selected') => void;
@@ -104,6 +105,10 @@ export function WorkspaceActivationContentPolicyFields(props: WorkspaceActivatio
 export function WorkspaceActivationContentPolicyRows(props: WorkspaceActivationContentPolicyProps) {
     const [openMenu, setOpenMenu] = React.useState<'content' | 'ignored' | null>(null);
     const selectedContent = SESSION_HANDOFF_CONTENT_SELECTION_OPTIONS.find((option) => option.id === props.contentSelection)!;
+    const supportsIncludes = workspaceContentPolicySupportsIncludes({
+        selection: props.contentSelection, extraIgnorePatterns: props.extraIgnorePatterns,
+    });
+    const exclusions = props.contentSelection === 'all_files' ? props.extraIgnorePatterns : undefined;
     // Preference rows carry no icon (anatomy: only navigation rows and identity marks do).
     return <>
         <WorkspaceActivationModeField
@@ -116,21 +121,24 @@ export function WorkspaceActivationContentPolicyRows(props: WorkspaceActivationC
             items={SESSION_HANDOFF_CONTENT_SELECTION_OPTIONS.map((option) => ({ id: option.id, title: t(option.titleKey), subtitle: t(option.subtitleKey) }))}
             onSelect={(id) => { props.onContentSelectionChange(id as 'git_worktree' | 'all_files'); setOpenMenu(null); }}
         />
-        <WorkspaceActivationModeField
-            open={openMenu === 'ignored'} onOpenChange={(open) => setOpenMenu(open ? 'ignored' : null)}
-            selectedId={props.includeIgnoredMode}
-            title={t('settingsSession.handoff.includeIgnoredMode.title')}
-            testID={props.testIdPrefix ? `${props.testIdPrefix}-ignored-mode-trigger` : undefined}
-            disabled={props.disabled}
-            items={SESSION_HANDOFF_INCLUDE_IGNORED_MODE_OPTIONS.map((option) => ({ id: option.id, title: t(option.titleKey), subtitle: t(option.subtitleKey) }))}
-            onSelect={(id) => { props.onIncludeIgnoredModeChange(id as 'exclude' | 'include_selected'); setOpenMenu(null); }}
-        />
-        {props.includeIgnoredMode === 'include_selected' ? <WorkspaceSyncIgnoredIncludePatternsField
-            value={props.patternsDraft}
-            onChangeText={props.onPatternsDraftChange}
-            onEndEditing={props.onPatternsEndEditing}
-            editable={!props.disabled}
-        /> : null}
+        {supportsIncludes ? <>
+            <WorkspaceActivationModeField
+                open={openMenu === 'ignored'} onOpenChange={(open) => setOpenMenu(open ? 'ignored' : null)}
+                selectedId={props.includeIgnoredMode}
+                title={t('settingsSession.handoff.includeIgnoredMode.title')}
+                subtitle={exclusions?.map(pattern => t('workspaceSync.review.configuredExclude', { pattern })).join(' · ')}
+                testID={props.testIdPrefix ? `${props.testIdPrefix}-ignored-mode-trigger` : undefined}
+                disabled={props.disabled}
+                items={SESSION_HANDOFF_INCLUDE_IGNORED_MODE_OPTIONS.map((option) => ({ id: option.id, title: t(option.titleKey), subtitle: t(option.subtitleKey) }))}
+                onSelect={(id) => { props.onIncludeIgnoredModeChange(id as 'exclude' | 'include_selected'); setOpenMenu(null); }}
+            />
+            {props.includeIgnoredMode === 'include_selected' ? <WorkspaceSyncIgnoredIncludePatternsField
+                value={props.patternsDraft}
+                onChangeText={props.onPatternsDraftChange}
+                onEndEditing={props.onPatternsEndEditing}
+                editable={!props.disabled}
+            /> : null}
+        </> : null}
     </>;
 }
 
@@ -147,16 +155,22 @@ export function useWorkspaceContentPolicyRows(input: Readonly<{
     testIdPrefix?: string;
 }>): WorkspaceActivationContentPolicyProps | null {
     const policy = input.policy;
-    const hasIncludes = Boolean(policy?.extraIncludePatterns.length);
-    const [includeIgnoredMode, setIncludeIgnoredMode] = React.useState<'exclude' | 'include_selected'>(hasIncludes ? 'include_selected' : 'exclude');
-    const [patternsDraft, setPatternsDraft] = React.useState(() => policy?.extraIncludePatterns.join(', ') ?? '');
     const patterns = policy?.extraIncludePatterns;
-    React.useEffect(() => { setIncludeIgnoredMode(hasIncludes ? 'include_selected' : 'exclude'); }, [hasIncludes]);
+    const [{ includeIgnoredMode, patternsDraft }, setDraft] = React.useState<{
+        includeIgnoredMode: WorkspaceActivationContentPolicyProps['includeIgnoredMode'];
+        patternsDraft: string;
+    }>(() => ({
+        includeIgnoredMode: patterns?.length ? 'include_selected' : 'exclude',
+        patternsDraft: patterns?.join(', ') ?? '',
+    }));
     React.useEffect(() => {
-        setPatternsDraft(current => {
-            const parsed = parseSessionHandoffIgnoredIncludeGlobs(current);
-            return parsed.length === (patterns?.length ?? 0) && parsed.every((value, index) => value === patterns?.[index])
-                ? current : patterns?.join(', ') ?? '';
+        setDraft(current => {
+            const parsed = parseSessionHandoffIgnoredIncludeGlobs(current.patternsDraft);
+            if (parsed.length === (patterns?.length ?? 0) && parsed.every((value, index) => value === patterns?.[index])) return current;
+            return {
+                includeIgnoredMode: patterns?.length ? 'include_selected' : 'exclude',
+                patternsDraft: patterns?.join(', ') ?? '',
+            };
         });
     }, [patterns]);
     if (!policy) return null;
@@ -168,15 +182,16 @@ export function useWorkspaceContentPolicyRows(input: Readonly<{
     const commitOnEnd = input.commitPatterns === 'endEditing';
     return {
         contentSelection: policy.selection,
+        extraIgnorePatterns: policy.extraIgnorePatterns,
         onContentSelectionChange: selection => updatePolicy({ selection }),
         includeIgnoredMode,
         onIncludeIgnoredModeChange: mode => {
-            setIncludeIgnoredMode(mode);
+            setDraft(current => ({ ...current, includeIgnoredMode: mode }));
             updatePolicy({ extraIncludePatterns: mode === 'include_selected' ? parseSessionHandoffIgnoredIncludeGlobs(patternsDraft) : [] });
         },
         patternsDraft,
         onPatternsDraftChange: value => {
-            setPatternsDraft(value);
+            setDraft(current => ({ ...current, patternsDraft: value }));
             if (!commitOnEnd) updatePolicy({ extraIncludePatterns: parseSessionHandoffIgnoredIncludeGlobs(value) });
         },
         ...(commitOnEnd ? { onPatternsEndEditing: () => {
@@ -214,7 +229,9 @@ export function WorkspaceActivationSyncFields(props: Readonly<{
     const options = SESSION_HANDOFF_WORKSPACE_SYNC_MODE_OPTIONS.filter(option => option.id !== 'none');
     const selected = options.find(option => option.id === selectedId);
     const contentTitle = policy ? SESSION_HANDOFF_CONTENT_SELECTION_OPTIONS.find(option => option.id === policy.selection)?.titleKey : undefined;
-    const ignoredTitle = SESSION_HANDOFF_INCLUDE_IGNORED_MODE_OPTIONS.find(option => option.id === includeIgnoredMode)!.titleKey;
+    const ignoredTitle = policy && workspaceContentPolicySupportsIncludes(policy)
+        ? SESSION_HANDOFF_INCLUDE_IGNORED_MODE_OPTIONS.find(option => option.id === includeIgnoredMode)!.titleKey
+        : undefined;
     return <>
         <WorkspaceActivationModeField
             open={open} onOpenChange={setOpen}
@@ -248,7 +265,7 @@ export function WorkspaceActivationSyncFields(props: Readonly<{
             header={(state) => <Item {...state.headerProps}
                 testID={props.testIdPrefix ? `${props.testIdPrefix}.files` : undefined}
                 title={t('projects.open.copyFiles')}
-                subtitle={[contentTitle ? t(contentTitle) : null, t(ignoredTitle)].filter(Boolean).join(' · ')}
+                subtitle={[contentTitle ? t(contentTitle) : null, ignoredTitle ? t(ignoredTitle) : null].filter(Boolean).join(' · ')}
                 showChevron />}
         ><WorkspaceActivationContentPolicyRows {...policyRows} /></ExpandableItem> : null}
     </>;

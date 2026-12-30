@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import type { HostedVoiceBalance } from '@happier-dev/protocol/voice/hostedVoice';
+import type { HostedVoiceBalance, HostedVoiceFundingSplit } from '@happier-dev/protocol/voice/hostedVoice';
 import { fetchHostedVoiceBalance, HostedVoiceBalanceRequestError } from '@/sync/api/voice/apiVoice';
 import { resolveRuntimeFeatureDecisionOrThrow } from '@/sync/domains/features/featureDecisionInputs';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -12,6 +12,7 @@ import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/app
 export type HostedVoiceBalanceEntry = Readonly<{
     data: HostedVoiceBalance | null;
     status: 'idle' | 'loading' | 'ready' | 'unavailable' | 'error';
+    lastCallFundingSplit?: HostedVoiceFundingSplit;
 }>;
 
 const IDLE: HostedVoiceBalanceEntry = Object.freeze({ data: null, status: 'idle' });
@@ -41,12 +42,17 @@ function publish(balance: ActiveBalance, entry: HostedVoiceBalanceEntry): void {
     for (const listener of listeners) listener();
 }
 
+function publishFetch(balance: ActiveBalance, entry: HostedVoiceBalanceEntry): void {
+    const { lastCallFundingSplit } = balance.entry;
+    publish(balance, lastCallFundingSplit ? { ...entry, lastCallFundingSplit } : entry);
+}
+
 function load(balance: ActiveBalance): Promise<void> {
     if (balance.inFlight) return balance.inFlight;
     const server = getAppliedActiveServerSnapshot();
     const signal = balance.controller.signal;
     const inFlight = Promise.resolve().then(async () => {
-        if (balance.entry.status === 'idle') publish(balance, { data: null, status: 'loading' });
+        if (balance.entry.status === 'idle') publishFetch(balance, { data: null, status: 'loading' });
         while (balance.demand > 0 && balance.account.isCurrent()) {
             balance.invalidated = false;
             let entry: HostedVoiceBalanceEntry;
@@ -58,7 +64,7 @@ function load(balance: ActiveBalance): Promise<void> {
                 });
                 if (!balance.account.isCurrent() || balance.demand === 0) return;
                 if (decision.state !== 'enabled') {
-                    publish(balance, UNAVAILABLE);
+                    publishFetch(balance, UNAVAILABLE);
                     return;
                 }
                 // Refreshes during feature discovery are included in this balance read.
@@ -73,7 +79,7 @@ function load(balance: ActiveBalance): Promise<void> {
             if (!balance.account.isCurrent()) return;
             // A settlement or checkout may have happened after the in-flight response was produced.
             if (balance.invalidated) continue;
-            publish(balance, entry);
+            publishFetch(balance, entry);
             return;
         }
     }).finally(() => { balance.inFlight = null; });
@@ -81,8 +87,7 @@ function load(balance: ActiveBalance): Promise<void> {
     return inFlight;
 }
 
-function retain(account: ActiveServerAccountScopeLifetime): () => void {
-    if (!account.isCurrent()) return () => {};
+function getOrCreateBalance(account: ActiveServerAccountScopeLifetime): ActiveBalance {
     if (activeBalance?.account !== account) {
         const balance: ActiveBalance = {
             account, controller: new AbortController(), entry: IDLE, demand: 0, inFlight: null, invalidated: false,
@@ -93,7 +98,12 @@ function retain(account: ActiveServerAccountScopeLifetime): () => void {
             balance.controller.abort();
         });
     }
-    const balance = activeBalance;
+    return activeBalance;
+}
+
+function retain(account: ActiveServerAccountScopeLifetime): () => void {
+    if (!account.isCurrent()) return () => {};
+    const balance = getOrCreateBalance(account);
     balance.demand += 1;
     if (balance.demand === 1) void load(balance);
     return () => { balance.demand -= 1; };
@@ -123,6 +133,22 @@ export async function readRefreshedHostedVoiceBalance(account: ActiveServerAccou
 /** Settlement callers can pass the Account lifetime they captured when starting Voice. */
 export function invalidateHostedVoiceBalance(account?: ActiveServerAccountScopeLifetime | null): void {
     void refreshHostedVoiceBalance(account);
+}
+
+/** The completion response owns the split; the balance read still obeys presentation demand. */
+export function recordHostedVoiceCompletion(
+    account: ActiveServerAccountScopeLifetime | null,
+    fundingSplit: HostedVoiceFundingSplit | undefined,
+): void {
+    if (!account?.isCurrent()) return;
+    const balance = fundingSplit ? getOrCreateBalance(account) : activeBalance;
+    if (balance?.account !== account) return;
+    const { lastCallFundingSplit, ...entry } = balance.entry;
+    const nextSplit = retainDeep(lastCallFundingSplit, fundingSplit);
+    if (nextSplit !== lastCallFundingSplit) {
+        publish(balance, nextSplit ? { ...entry, lastCallFundingSplit: nextSplit } : entry);
+    }
+    invalidateHostedVoiceBalance(account);
 }
 
 const unsubscribe = () => () => {};

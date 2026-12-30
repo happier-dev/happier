@@ -93,7 +93,15 @@ describe('committed Session expression presentation', () => {
     const serverId = home.homes.transcript!.id;
     expect((await resolveServerCredentialAccountScope(serverId)).kind).toBe('bound');
     const meta = JSON.parse(persistedMeta);
-    meta.happierStructuredInputV1.composerAttachments[0].value.packId = 'community:configured/crew-stickers';
+    const [sticker] = meta.happierStructuredInputV1.composerAttachments;
+    sticker.value.packId = 'community:configured/crew-stickers';
+    meta.happierStructuredInputV1.composerAttachments.push({
+      ...sticker,
+      instanceId: 'emoji',
+      key: 'pack:wave',
+      value: { ...sticker.value, packId: 'community:configured/crew-emoji', assetId: 'wave', label: 'wave' },
+      presentation: { label: 'wave', typeLabel: 'Emoji', expressionItemType: 'emoji' },
+    });
     const screen = await renderScreen(
       <ComposerExpressionRow
         sessionId="session-1"
@@ -103,6 +111,10 @@ describe('committed Session expression presentation', () => {
       />,
     );
     expect(screen.findByTestId('transcript-composer-expression:m1:sticker:pack')).toBeNull();
+    expect(screen.findByTestId('transcript-composer-expression:m1:emoji')).not.toBeNull();
+    expect(screen.getTextContent()).toContain(':wave:');
+    expect(screen.findAll(node => node.props.testID === 'transcript-composer-expression:m1:emoji'
+      && node.props.accessibilityRole === 'button')).toHaveLength(0);
 
     await screen.pressByTestIdAsync('transcript-composer-expression:m1:sticker');
 

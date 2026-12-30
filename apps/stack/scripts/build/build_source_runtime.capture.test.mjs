@@ -1,4 +1,3 @@
-// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { access, chmod, cp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
@@ -678,7 +677,8 @@ test('daemon capture retains the real Iroh Cargo workspace independently of npm 
   const { stdout } = await promisify(execFile)('cargo', ['metadata', '--offline', '--no-deps', '--format-version=1',
     '--manifest-path', join(rust, 'Cargo.toml')], { env: { ...process.env, CARGO_TARGET_DIR: fixture.path('cargo-target') } })
     .catch(error => {
-      if (error.code !== 'ENOENT') throw error;
+      // rustup without a toolchain has no Cargo either.
+      if (error.code !== 'ENOENT' && !/no default is configured/.test(error.stderr)) throw error;
       return {};
     });
   if (stdout === undefined) return t.skip('Cargo is required to resolve the real Iroh workspace members');

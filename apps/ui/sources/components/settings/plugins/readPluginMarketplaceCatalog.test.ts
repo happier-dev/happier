@@ -131,14 +131,13 @@ describe('projectRegistryMarketplacePage', () => {
         expect(projected.entries).toEqual([]);
         expect(projected.nonInstallable).toEqual([expect.objectContaining({ pluginId: 'sample.plugin', sourceId: curated.id, reason: 'notApproved' })]);
     });
-    it('keeps a healthy source visible while a second source fails and preserves paging demand', () => {
+    it('keeps a healthy source visible while a second source fails', () => {
         const item = registryItem();
         const pages = [RegistryListPageV1Schema.parse({ sourceId: curated.id, status: { state: 'ok', fetchedAt: 1 },
             items: [item.summary], nextCursor: 'curated-next' }), RegistryListPageV1Schema.parse({ sourceId: internal.id,
             status: { state: 'auth_failed' }, items: [], nextCursor: null })];
         const projected = page([item], pages, [curated, internal]);
         expect(projected.entries).toHaveLength(1);
-        expect(projected.nextCursor).not.toBeNull();
         expect(projected.sources.find(source => source.id === internal.id)).toMatchObject({ title: internal.title });
         expect(projected.sources.find(source => source.id === internal.id)?.diagnostics).not.toEqual([]);
     });

@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { ENGLISH_WORK_MAP_LABELS_V1, projectWorkMapV1 } from '@happier-dev/protocol/workflows/workMapProjectionV1';
 import {
     CommunityIndexListingDetailsV1Schema,
     readRegistryAssetMemberBytesV1,
@@ -7,7 +8,6 @@ import {
     type CommunityIndexListingUpdatesV1,
     type HappierCatalogV1,
     type RegistryAssetMemberBytesV1,
-    type RegistryAssetPackPayloadV1,
     type RegistryItemPayloadV1,
     type RegistryItemV1,
 } from '@happier-dev/protocol/registries';
@@ -17,7 +17,7 @@ import { publicProfileServerDependencies } from '@/app/account/profile/publicPro
 import { readPublicProfileForAccount } from '@/app/account/profile/publicProfileRead';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { readCommunityIndexCatalogTagInTx, writeCommunityIndexCatalogRevisionInTx } from './catalogRevision';
-import { listingGallerySelectionFields, readListingGallerySelection } from './listingGallerySelection';
+import { listingGallerySelectionFields, readListingGalleryMediaInTx, readListingGallerySelection } from './listingGallerySelection';
 import {
     listingFields, publishedVersionWhere, readLiveListingSummaries, readSelectedThemeMetadata, summaryForVersion, themeMetadataForPayload, versionOrder, versionSummaryFields,
 } from './listingSummaries';
@@ -31,7 +31,11 @@ const liveListing = { status: 'live' } as const;
 type Unavailable = typeof notFound | { status: 'restricted'; reason: string };
 type Conditional<T> = Unavailable | { status: 'not_modified'; etag: string } | { status: 'ready'; etag: string; value: T };
 type IfNoneMatch = string | string[] | undefined;
-type ListingProjection = Readonly<{ creatorProfileEnv?: NodeJS.ProcessEnv; includeListingDetails?: boolean }>;
+type ListingProjection = Readonly<{
+    creatorProfileEnv?: NodeJS.ProcessEnv;
+    includeListingDetails?: boolean;
+    includeWorkflowPreview?: boolean;
+}>;
 
 function availability(listing: { status: string; restrictionReason: string | null } | null, allowRetained = false): Unavailable | null {
     if (listing?.status === 'restricted') return { status: 'restricted', reason: listing.restrictionReason ?? '' };
@@ -47,17 +51,27 @@ function conditional<T>(value: T, ifNoneMatch: IfNoneMatch): Conditional<T> {
 }
 
 export async function readCommunityIndexCatalog(ifNoneMatch: IfNoneMatch): Promise<Conditional<HappierCatalogV1>> {
-    const tag = await inReadSnapshot(readCommunityIndexCatalogTagInTx, { singleStatementRead: true });
-    if (tag && matchesHttpIfNoneMatch(ifNoneMatch, tag)) return { status: 'not_modified', etag: tag };
-    if (tag === null) await inTx(tx => writeCommunityIndexCatalogRevisionInTx(tx, 'initialize'));
+    const conditionalTag = ifNoneMatch === undefined ? undefined
+        : await inReadSnapshot(readCommunityIndexCatalogTagInTx, { singleStatementRead: true });
+    if (conditionalTag && matchesHttpIfNoneMatch(ifNoneMatch, conditionalTag)) {
+        return { status: 'not_modified', etag: conditionalTag };
+    }
     // A miss assembles the tag and representation from the same snapshot.
-    return inReadSnapshot(async tx => {
-        const etag = await readCommunityIndexCatalogTagInTx(tx);
+    const readSnapshot = async (tx: Tx, etag: string | null): Promise<Conditional<HappierCatalogV1>> => {
         if (etag && matchesHttpIfNoneMatch(ifNoneMatch, etag)) return { status: 'not_modified', etag };
         const items = (await readLiveListingSummaries(tx)).map(summary => ({ summary }));
         const value = { v: 1, kind: 'happier-catalog', items } satisfies HappierCatalogV1;
         return etag ? { status: 'ready', etag, value } : conditional(value, ifNoneMatch);
-    });
+    };
+    if (conditionalTag !== null) {
+        const result = await inReadSnapshot(async tx => {
+            const etag = await readCommunityIndexCatalogTagInTx(tx);
+            return etag ? readSnapshot(tx, etag) : null;
+        });
+        if (result) return result;
+    }
+    await inTx(tx => writeCommunityIndexCatalogRevisionInTx(tx, 'initialize'));
+    return inReadSnapshot(async tx => readSnapshot(tx, await readCommunityIndexCatalogTagInTx(tx)));
 }
 
 export async function readFollowedCommunityIndexListings(followerAccountId: string) {
@@ -100,7 +114,7 @@ export async function readCommunityIndexEngagement(accountId: string, slug: stri
 }
 
 export async function readCommunityIndexListing(
-    slug: string, ifNoneMatch: IfNoneMatch, { creatorProfileEnv, includeListingDetails }: ListingProjection = {},
+    slug: string, ifNoneMatch: IfNoneMatch, { creatorProfileEnv, includeListingDetails, includeWorkflowPreview }: ListingProjection = {},
 ) {
     return inReadSnapshot(async tx => {
         const listing = await tx.communityIndexListing.findUnique({
@@ -119,6 +133,9 @@ export async function readCommunityIndexListing(
             ? await readCommunityIndexCreatorProfile(tx, listing.publisherAccountId, creatorProfileEnv)
             : undefined;
         const themeMetadata = await readSelectedThemeMetadata(tx, [{ kind: listing.kind, versions: [latest] }]);
+        const workflowPreview = includeWorkflowPreview && listing.kind === 'workflow'
+            ? await readWorkflowPreview(tx, latest.id)
+            : undefined;
         return conditional({
             status: 'live' as const,
             summary: summaryForVersion(listing, latest, themeMetadata.get(latest.id)),
@@ -127,6 +144,7 @@ export async function readCommunityIndexListing(
             ...readListingGallerySelection(listing),
             creatorAccountId: listing.publisherAccountId,
             ...(creatorProfile ? { creatorProfile } : {}),
+            ...(workflowPreview ? { workflowPreview } : {}),
             versions: listing.versions.map(({ version, changelog, createdAt }) => ({ version, changelog, createdAt: createdAt.getTime() })),
         }, ifNoneMatch);
     });
@@ -164,6 +182,64 @@ function decodeVersionPayload(payloadBytes: Uint8Array): RegistryItemPayloadV1 {
     return payload;
 }
 
+function projectStoredVersion(
+    summary: RegistryItemV1['summary'],
+    version: { createdAt: Date; payloadBytes: Uint8Array },
+): RegistryItemV1 {
+    const payload = decodeVersionPayload(version.payloadBytes);
+    const themeMetadata = themeMetadataForPayload(payload);
+    return {
+        summary: themeMetadata ? { ...summary, themeMetadata } : summary,
+        payload,
+        fetchedAt: version.createdAt.getTime(),
+    };
+}
+
+/** The moderation owner admits the report before reading any listing content. */
+export async function readReportedListingInTx(tx: Tx, listingId: string, compareVersion?: string) {
+    const listing = await tx.communityIndexListing.findUniqueOrThrow({
+        where: { id: listingId },
+        select: {
+            ...listingFields, status: true, markdownDescription: true, tags: true, ...listingGallerySelectionFields,
+            versions: { where: publishedVersionWhere, select: versionFields, orderBy: versionOrder },
+        },
+    });
+    const latest = listing.versions[0];
+    const earlier = compareVersion === undefined ? undefined : listing.versions.find(version => version.version === compareVersion);
+    const selected = [latest, earlier].flatMap(version => version ? [version.id] : []);
+    const bytes = selected.length ? await tx.communityIndexVersion.findMany({
+        where: { id: { in: selected } },
+        select: { id: true, payloadBytes: true },
+    }) : [];
+    const stored = new Map(bytes.map(({ id, payloadBytes }) => [id, payloadBytes]));
+    const project = (version: typeof latest | undefined) => {
+        if (!version) return null;
+        const payloadBytes = stored.get(version.id);
+        return payloadBytes ? projectStoredVersion(summaryForVersion(listing, version), { ...version, payloadBytes }) : null;
+    };
+    const { galleryKeys } = readListingGallerySelection(listing);
+    const preview = project(latest);
+    return {
+        id: listingId, status: listing.status, comparison: project(earlier),
+        preview: preview && { ...preview, listingDetails: CommunityIndexListingDetailsV1Schema.parse({
+            markdownDescription: listing.markdownDescription, tags: listing.tags, galleryKeys }) },
+        // Comparing two versions leaves the listing's pictures as the first read showed them.
+        ...(compareVersion === undefined ? { gallery: await readListingGalleryMediaInTx(tx, listingId, galleryKeys) } : {}),
+        versions: listing.versions.map(({ version, changelog, createdAt }) => ({ version, changelog, createdAt: createdAt.getTime() })),
+    };
+}
+
+async function readWorkflowPreview(tx: Tx, versionId: string) {
+    const { payloadBytes } = await tx.communityIndexVersion.findUniqueOrThrow({
+        where: { id: versionId },
+        select: { payloadBytes: true },
+    });
+    const payload = decodeVersionPayload(payloadBytes);
+    if (payload.kind !== 'workflow') return undefined;
+    return projectWorkMapV1(payload.definition, ENGLISH_WORK_MAP_LABELS_V1)
+        .map(({ nodeId, parentNodeId, label }) => ({ nodeId, parentNodeId, label }));
+}
+
 export async function readCommunityIndexVersion(
     slug: string, version: string | undefined, ifNoneMatch: IfNoneMatch,
     { creatorProfileEnv, includeListingDetails }: ListingProjection = {},
@@ -173,7 +249,7 @@ export async function readCommunityIndexVersion(
         const listing = await tx.communityIndexListing.findUnique({
             where: { slug },
             select: { ...listingFields, status: true, restrictionReason: true,
-                ...(includeListingDetails ? { markdownDescription: true, tags: true } : {}),
+                ...(includeListingDetails ? { markdownDescription: true, tags: true, ...listingGallerySelectionFields } : {}),
                 versions: {
                     where: { ...publishedVersionWhere, version },
                     select: { ...versionFields, payloadBytes: eagerPayload },
@@ -195,6 +271,7 @@ export async function readCommunityIndexVersion(
         if (creatorProfile) projection.push(JSON.stringify(creatorProfile));
         const listingDetails = includeListingDetails ? CommunityIndexListingDetailsV1Schema.parse({
             markdownDescription: listing.markdownDescription, tags: listing.tags,
+            galleryKeys: readListingGallerySelection(listing).galleryKeys,
         }) : undefined;
         if (listingDetails) projection.push(JSON.stringify(listingDetails));
         const etag = makeHttpEntityTag(JSON.stringify([summary, exact.id, exact.createdAt, ...projection]));
@@ -202,35 +279,12 @@ export async function readCommunityIndexVersion(
         const payloadBytes = eagerPayload
             ? exact.payloadBytes
             : (await tx.communityIndexVersion.findUniqueOrThrow({ where: { id: exact.id }, select: { payloadBytes: true } })).payloadBytes;
-        const payload = decodeVersionPayload(payloadBytes);
-        const themeMetadata = themeMetadataForPayload(payload);
         return { status: 'ready', etag, value: {
-            summary: themeMetadata ? { ...summary, themeMetadata } : summary, payload, fetchedAt: exact.createdAt.getTime(),
+            ...projectStoredVersion(summary, { createdAt: exact.createdAt, payloadBytes }),
             ...(creatorProfile ? { creatorProfile } : {}),
             ...(listingDetails ? { listingDetails } : {}),
         } };
     });
-}
-
-export async function readPublishedCommunityAssetPackInTx(
-    tx: Tx, input: Readonly<{ packId: string; version: string; allowRetained: boolean }>,
-): Promise<RegistryAssetPackPayloadV1 | null> {
-    const listing = await tx.communityIndexListing.findUnique({
-        where: { slug: input.packId },
-        select: {
-            id: true, slug: true, kind: true, status: true, restrictionReason: true,
-            versions: {
-                where: { ...publishedVersionWhere, version: input.version },
-                select: { version: true, payloadBytes: true },
-                take: 1,
-            },
-        },
-    });
-    if (!listing || listing.slug !== input.packId || listing.kind !== 'asset' || availability(listing, input.allowRetained)) return null;
-    const version = listing.versions[0];
-    if (!version || version.version !== input.version) return null;
-    const payload = decodeVersionPayload(version.payloadBytes);
-    return payload.kind === 'asset' ? payload : null;
 }
 
 type PublishedAssetMemberMeta = Readonly<{
@@ -238,24 +292,19 @@ type PublishedAssetMemberMeta = Readonly<{
     etag: string;
 }>;
 const MAX_PUBLISHED_ASSET_PACK_META_ENTRIES = 512;
-const publishedAssetPackMemberMeta = new Map<string, ReadonlyMap<string, PublishedAssetMemberMeta>>();
+const publishedAssetPackMemberMeta = new Map<string, Map<string, PublishedAssetMemberMeta>>();
 
-function rememberPublishedAssetPackMemberMeta(versionId: string, pack: RegistryAssetPackPayloadV1): ReadonlyMap<string, PublishedAssetMemberMeta> {
+function rememberPublishedAssetPackMemberMeta(versionId: string, assetId: string, meta: PublishedAssetMemberMeta): void {
     const existing = publishedAssetPackMemberMeta.get(versionId);
-    if (existing) return existing;
-    const members = new Map<string, PublishedAssetMemberMeta>();
-    for (const item of pack.items) {
-        const member = readRegistryAssetMemberBytesV1({ ...pack, items: [item] }, { version: pack.version, assetId: item.id });
-        if (member) {
-            members.set(item.id, { mediaType: member.mediaType, etag: makeHttpEntityTag(member.bytes) });
-        }
+    if (existing) {
+        existing.set(assetId, meta);
+        return;
     }
     if (publishedAssetPackMemberMeta.size >= MAX_PUBLISHED_ASSET_PACK_META_ENTRIES) {
         const oldest = publishedAssetPackMemberMeta.keys().next().value;
         if (oldest !== undefined) publishedAssetPackMemberMeta.delete(oldest);
     }
-    publishedAssetPackMemberMeta.set(versionId, members);
-    return members;
+    publishedAssetPackMemberMeta.set(versionId, new Map([[assetId, meta]]));
 }
 
 export type PublishedCommunityAssetMemberReadResult =
@@ -301,13 +350,9 @@ export async function readPublishedCommunityAssetMemberInTx(
     const version = listing.versions[0];
     if (!version || version.version !== input.version) return { status: 'unavailable' };
     if (!eagerPayload) {
-        const cachedMembers = publishedAssetPackMemberMeta.get(version.id);
-        if (cachedMembers) {
-            const meta = cachedMembers.get(input.assetId);
-            if (!meta) return { status: 'unavailable' };
-            if (matchesHttpIfNoneMatch(input.ifNoneMatch, meta.etag)) {
-                return { status: 'not_modified', etag: meta.etag, mediaType: meta.mediaType };
-            }
+        const meta = publishedAssetPackMemberMeta.get(version.id)?.get(input.assetId);
+        if (meta && matchesHttpIfNoneMatch(input.ifNoneMatch, meta.etag)) {
+            return { status: 'not_modified', ...meta };
         }
     }
     const payloadBytes = eagerPayload
@@ -315,13 +360,10 @@ export async function readPublishedCommunityAssetMemberInTx(
         : (await tx.communityIndexVersion.findUniqueOrThrow({ where: { id: version.id }, select: { payloadBytes: true } })).payloadBytes;
     const payload = decodeVersionPayload(payloadBytes);
     if (payload.kind !== 'asset') return { status: 'unavailable' };
-    const members = rememberPublishedAssetPackMemberMeta(version.id, payload);
-    const meta = members.get(input.assetId);
-    if (!meta) return { status: 'unavailable' };
-    if (!eagerPayload && matchesHttpIfNoneMatch(input.ifNoneMatch, meta.etag)) {
-        return { status: 'not_modified', etag: meta.etag, mediaType: meta.mediaType };
-    }
     const member = readRegistryAssetMemberBytesV1(payload, { version: input.version, assetId: input.assetId });
     if (!member) return { status: 'unavailable' };
-    return { status: 'ready', etag: meta.etag, mediaType: member.mediaType, bytes: member.bytes };
+    const meta = { etag: makeHttpEntityTag(member.bytes), mediaType: member.mediaType };
+    rememberPublishedAssetPackMemberMeta(version.id, input.assetId, meta);
+    if (matchesHttpIfNoneMatch(input.ifNoneMatch, meta.etag)) return { status: 'not_modified', ...meta };
+    return { status: 'ready', ...meta, bytes: member.bytes };
 }

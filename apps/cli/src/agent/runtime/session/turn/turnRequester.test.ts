@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { readAccountChangeRefusalV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { SessionInputAdmissionReceiptV1Schema, settleSessionInputRequestV1, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type { UserMessage } from '@/api/types';
@@ -8,20 +8,23 @@ import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt } f
 import type { StoredSender } from '@/session/services/transcript/typedSender';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 
 const askedBy = (accountId: string, requestRef: string): ActionRequestAttributionV1 => ({ requestRef,
   requester: { serverId: 'srv_turn_requester', accountId }, persona: { serverId: 'srv_turn_requester', sessionId: 'session-1' }, origin: null });
 
 /** The real intake and queue of a Session of `owner`; only its connection to the Home is replaced. */
 function openSession(readLastTypedSender: () => Promise<StoredSender | null> = async () => null, createdHere = false,
-  didOthersWrite: () => Promise<boolean> = async () => false) {
+  didOthersWrite: () => Promise<boolean> = async () => false, getServerIdentityId: () => string | undefined = () => 'home') {
   let receive: ((message: UserMessage) => unknown) | undefined;
   const stored = vi.fn(readLastTypedSender);
   const session = createMutableApiSessionClientFixture({ sessionId: 'session-1', metadata: createTestMetadata({}),
-    overrides: { onUserMessage: handler => { receive = handler; }, readLastTypedSender: stored, didOthersWrite, createdHere, ownAccountId: 'owner', getServerIdentityId: () => 'home' } });
+    overrides: { onUserMessage: handler => { receive = handler; }, readLastTypedSender: stored, didOthersWrite, createdHere, ownAccountId: 'owner', getServerIdentityId } });
   const state = createPermissionModeQueueState({ session, agentTargetKey: 'agent:happier.agent.codex/codex', initialPermissionMode: 'default' });
   const send = (localId: string, message: Partial<UserMessage>) => receive!({ role: 'user', localId, content: { type: 'text', text: localId }, ...message } as UserMessage);
   return { stored,
+    chooseMode: (modeId: string | null, updatedAt: number) => session.updateMetadata(metadata =>
+      applyAcpSessionModeIntentSessionMetadata(metadata, { v: 1, modeId, updatedAt })),
     typed: (accountId: string, localId: string) => send(localId, { actionRequestAttributionV1: askedBy(accountId, localId), meta: {},
       inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId, sessionRelationship: accountId === 'owner' ? 'owner' : 'sharedEditor' } }),
     send,
@@ -41,6 +44,18 @@ function openSession(readLastTypedSender: () => Promise<StoredSender | null> = a
     } };
 }
 
+it('holds a Goal continuation through a typed answer and lets separately admitted work continue', async () => {
+  const session = openSession();
+  session.typedInTerminal('typed-turn');
+  expect(session.goesOnFor(undefined, 'owner')).toEqual({ person: undefined });
+  await session.chooseMode('plan', 1);
+  session.typed('owner', 'ordinary-answer');
+  expect.soft(session.goesOnFor(undefined, 'owner')).toBeNull();
+  expect(session.goesOnFor(askedBy('guest', 'already-admitted'))).toEqual({ person: askedBy('guest', 'already-admitted') });
+  await session.chooseMode(null, 2);
+  expect(session.goesOnFor(undefined, 'owner')).toEqual({ person: undefined });
+});
+
 it('uses the owner’s terminal input, then the other person whose Agent sent the next Session input', () => {
   const session = openSession();
   session.typedInTerminal('typed-turn');
@@ -57,6 +72,27 @@ it('does not use stored history as the admitted input for a goal after reopening
   expect(session.goesOnFor(undefined, 'guest')).toBeNull();
   session.typed('guest', 'after-restart');
   expect(session.goesOnFor(undefined, 'guest')).toMatchObject({ person: { requester: { accountId: 'guest' } } });
+});
+
+it.each([
+  { createdHere: true, othersWrote: false, home: 'home', localId: 'wake' },
+  { createdHere: false, othersWrote: false, home: 'home', localId: 'wake' },
+  { createdHere: false, othersWrote: false, home: undefined, localId: 'wake' },
+  { createdHere: false, othersWrote: false, home: 'home', localId: null },
+  { createdHere: false, othersWrote: true, home: 'home', localId: 'wake' },
+])('scopes an unnamed wake to the Session’s history ($createdHere, $othersWrote, $home, $localId)', async row => {
+  const session = openSession(async () => { throw new Error('Last sender is irrelevant'); },
+    row.createdHere, async () => row.othersWrote, () => row.home);
+  const wake = await session.resolve({
+    text: '', localId: row.localId, nobodyTyped: true,
+    inputProvenance: { v: 2, kind: 'workflow_invocation', runId: 'workflow', invocationRecordId: 'step' },
+  });
+  const refusal = readAccountChangeRefusalV1({ actionRequestAttributionV1: wake, runtimeAccountId: 'owner' });
+  if (row.othersWrote) expect(refusal?.errorCode).toBe('permission_denied');
+  else {
+    expect(refusal).toBeNull();
+    if (row.home && row.localId) expect(wake?.requester).toEqual({ serverId: row.home, accountId: 'owner' });
+  }
 });
 
 const fromHost = { v: 1, kind: 'host', producer: 'sessionAction' };
@@ -175,6 +211,17 @@ it.each(['guest', 'visitor', 'Channel\u2019s sender'])('leaves a turn without a 
   session.typed('owner', 'owner-afterwards');
   expect(await session.withoutCause('later')).toBeNull();
   expect(read).not.toHaveBeenCalled();
+});
+
+it('leaves a turn without a known cause to nobody after another person sends a file review note', async () => {
+  const session = openSession(undefined, true);
+  expect(await session.withoutCause('before')).not.toBeNull();
+  session.send('review-note', {
+    actionRequestAttributionV1: askedBy('guest', 'review-note'),
+    inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine', nextTurnNote: 'file_review_note.v1' },
+    meta: { happier: { kind: 'file_review_note.v1', payload: { action: 'discard', paths: ['src/app.ts'] } } },
+  });
+  expect(await session.withoutCause('after')).toBeNull();
 });
 
 it('leaves a turn without a known cause to nobody once a goal was set, which anybody with access may do without a message', async () => {

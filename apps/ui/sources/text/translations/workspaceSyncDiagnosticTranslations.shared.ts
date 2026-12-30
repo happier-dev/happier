@@ -35,6 +35,7 @@ export type WorkspaceSyncDiagnosticTranslation = Readonly<{
         unverifiedFile: string;
         /** What a yes to an asked resolution does. A machine this device can't name is null. */
         approvalConsequence: (params: Readonly<{ source: string | null; targets: string | null }>) => string;
+        approvalRemoval: (params: Readonly<{ targets: string | null }>) => string;
         approvalKeepsOther: string;
     }>;
 }>;
@@ -51,7 +52,7 @@ export type WorkspaceSyncLocale = keyof typeof workspaceSyncDiagnosticTranslatio
 
 export type WorkspaceSyncTranslationCore = Omit<WorkspaceSyncTranslation, 'availableOn' | 'addMachine' | 'attention' | 'diagnostics' | 'error' | 'resolve' | 'review'> & Readonly<{
     error: Omit<WorkspaceSyncTranslation['error'], 'updateRequired' | 'conflictRecoveryNeeded'>;
-    resolve: Omit<WorkspaceSyncTranslation['resolve'], 'title' | 'body' | 'approvalConsequence' | 'approvalKeepsOther' | 'unverifiedFile'>;
+    resolve: Omit<WorkspaceSyncTranslation['resolve'], 'title' | 'body' | 'approvalConsequence' | 'approvalRemoval' | 'approvalKeepsOther' | 'unverifiedFile'>;
 }>;
 
 

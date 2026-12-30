@@ -2,9 +2,18 @@ import type { CommandContext } from '@/cli/commandRegistry';
 
 import { argvBeforeOptionTerminator, hasFlagValue } from '@/cli/commands/shared/argvFlags';
 import { showAuthHelp } from './auth/help';
+import type { SignInFailure } from './auth/exitCodes';
 import { wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
-export async function handleAuthCommand(args: string[], signal?: AbortSignal): Promise<void> {
+const PREPARE_HOSTED_MANAGED_PAIRING_AUTH_SUBCOMMAND = 'prepare-hosted-managed-pairing';
+
+/** `login` returns the failure it already reported, so a command that runs it cannot take it for a sign-in. */
+export async function handleAuthCommand(
+  args: string[],
+  signal?: AbortSignal,
+  explicitServerSelection?: CommandContext['explicitServerSelection'],
+): Promise<SignInFailure | void> {
   const subcommand = args[0];
   if (subcommand === 'password') {
     await (await import('./auth/accountSecurity')).handleAuthPasswordCommand(args.slice(1), signal);
@@ -43,24 +52,23 @@ export async function handleAuthCommand(args: string[], signal?: AbortSignal): P
       return;
     case 'login':
       if (hasFlagValue(args.slice(1), '--key')) {
-        await (await import('./auth/nativeEmail')).handleAuthEmailNativeCommand(['recovery-key', 'login', ...args.slice(1)], signal);
-        return;
+        return await (await import('./auth/nativeEmail')).handleAuthEmailNativeCommand(['recovery-key', 'login', ...args.slice(1)], signal);
       }
       if (argvBeforeOptionTerminator(args).includes('--keep-machine-id')) {
-        await (await import('./auth/login')).handleAuthLogin(args.slice(1), signal);
-        return;
+        return await (await import('./auth/login')).handleAuthLogin(args.slice(1), signal, explicitServerSelection);
       }
       if (hasFlagValue(args.slice(1), '--email')) {
-        await (await import('./auth/nativeEmail')).handleAuthEmailNativeCommand(['login', ...args.slice(1)], signal);
-        return;
+        return await (await import('./auth/nativeEmail')).handleAuthEmailNativeCommand(['login', ...args.slice(1)], signal);
       }
-      await (await import('./auth/login')).handleAuthLogin(args.slice(1), signal);
-      return;
+      return await (await import('./auth/login')).handleAuthLogin(args.slice(1), signal, explicitServerSelection);
     case 'request':
       await (await import('./auth/request')).handleAuthRequest(args.slice(1), signal);
       return;
+    case PREPARE_HOSTED_MANAGED_PAIRING_AUTH_SUBCOMMAND:
+      await (await import('./auth/request')).handleAuthRequest(args.slice(1), signal, undefined, 'hosted-pairing');
+      return;
     case 'approve':
-      await (await import('./auth/approve')).handleAuthApprove(args.slice(1), signal);
+      await (await import('./auth/approve')).handleAuthApprove(args.slice(1), signal, explicitServerSelection);
       return;
     case 'wait':
       await (await import('./auth/wait')).handleAuthWait(args.slice(1), signal);
@@ -74,9 +82,15 @@ export async function handleAuthCommand(args: string[], signal?: AbortSignal): P
     case 'logout':
       await (await import('./auth/logout')).handleAuthLogout(args.slice(1), signal);
       return;
-    case 'status':
-      await (await import('./auth/status')).handleAuthStatus(args.slice(1), signal);
+    case 'status': {
+      const endHomeWaits = (await import('@/api/client/silentHomeWait')).waitOnceForSilentHomes();
+      try {
+        await (await import('./auth/status')).handleAuthStatus(args.slice(1), signal);
+      } finally {
+        endHomeWaits();
+      }
       return;
+    }
     case 'keep-encryption-keys':
       await (await import('./auth/keepEncryptionKeys')).handleAuthKeepEncryptionKeys(args.slice(1), signal);
       return;
@@ -85,7 +99,7 @@ export async function handleAuthCommand(args: string[], signal?: AbortSignal): P
       return;
     default:
       const { errorFrame } = await import('@happier-dev/cli-common/output');
-      console.error(errorFrame('Error:', ['Unknown auth subcommand. Run `happier auth help` for supported commands.']));
+      console.error(errorFrame('Error:', [`Unknown auth subcommand. Run \`${readCliToolName()} auth help\` for supported commands.`]));
       showAuthHelp();
       process.exit(1);
   }
@@ -93,7 +107,7 @@ export async function handleAuthCommand(args: string[], signal?: AbortSignal): P
 
 export async function handleAuthCliCommand(context: CommandContext): Promise<void> {
   try {
-    await handleAuthCommand(context.args.slice(1), context.signal);
+    await handleAuthCommand(context.args.slice(1), context.signal, context.explicitServerSelection);
   } catch (error) {
     const [
       { projectSafeAuthError },
@@ -110,7 +124,7 @@ export async function handleAuthCliCommand(context: CommandContext): Promise<voi
       ? readGuestAuthCarrierFailure(diagnostic.code, error.carrierFailure) : undefined;
     const exitCode = phase === 'wait' && diagnostic.code === 'AUTH_WAIT_INVALID_ARGUMENT' ? 2 : 1;
     if (phase === 'approve' && wantsJson(context.args)
-      && context.args.some((await import('./auth/approve')).isCliHomeQrApprovalLink)) {
+      && (await import('./auth/approve')).usesCliHomeQrApprovalInput(context.args.slice(2))) {
       await writeJsonStdout({ success: false, error: diagnostic });
       process.exit(exitCode);
     }
@@ -135,20 +149,22 @@ export async function handleAuthCliCommand(context: CommandContext): Promise<voi
       } });
       process.exit(exitCode);
     }
-    if ((phase === 'request' || phase === 'wait') && wantsJson(context.args)) {
+    if ((phase === 'request' || phase === PREPARE_HOSTED_MANAGED_PAIRING_AUTH_SUBCOMMAND || phase === 'wait')
+      && wantsJson(context.args)) {
       // Auth errors may carry HTTP bodies and pairing secrets. Finite remote
       // enrollment consumes only this credential-free diagnostic projection.
       const { classifyServerEndpointError } = await import('@/api/client/classifyServerEndpointError');
       const availability = classifyServerEndpointError(error);
       const registrationRefusal = (await import('@/api/machine/machineRegistrationErrors')).readMachineRegistrationRefusal(error);
       const homeUnavailable = phase === 'wait' && ['network', 'timeout', 'server_error', 'dependency_unavailable', 'rate_limited'].includes(availability.kind);
-      await writeJsonStdout({ v: 1, ok: false, kind: `auth_${phase}`, error: {
+      await writeJsonStdout({ v: 1, ok: false, kind: phase === 'wait' ? 'auth_wait' : 'auth_request', error: {
         code: homeUnavailable ? 'AUTH_WAIT_HOME_UNAVAILABLE'
           : readGuestAuthErrorCode(diagnostic.code) ?? (phase === 'wait' ? 'AUTH_WAIT_FAILED' : 'AUTH_REQUEST_FAILED'),
         category,
         // These texts are the CLI's own next step, never Home or credential data.
         ...(registrationRefusal ? { message: registrationRefusal.message }
-          : diagnostic.code === 'HOME_TOO_OLD' ? { message: diagnostic.message } : {}),
+          : diagnostic.code === 'HOME_TOO_OLD' || (phase === 'wait' && diagnostic.code === 'AUTH_REQUEST_DECLINED')
+            ? { message: diagnostic.message } : {}),
         ...(carrierFailure ? { carrierFailure } : {}),
         ...(diagnostic.status !== undefined ? { status: diagnostic.status } : {}),
         ...(diagnostic.serverCode !== undefined ? { serverCode: diagnostic.serverCode } : {}),
